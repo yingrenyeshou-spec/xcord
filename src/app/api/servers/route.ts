@@ -10,7 +10,7 @@ import { pushServerEvent, pushUserEvent } from "@/lib/realtimeNotify";
 import { nextServerPosition } from "@/lib/serverPosition";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 import { safeText } from "@/lib/validation";
-import { safeHref } from "@/lib/safeHref";
+import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
 
 // 参加中のサーバー一覧
 export async function GET() {
@@ -72,8 +72,11 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "説明に制御文字は使用できません" }, { status: 400 });
   }
   const iconUrl = typeof body.iconUrl === "string" ? body.iconUrl.trim() : "";
-  if (iconUrl && !safeHref(iconUrl)) {
-    return NextResponse.json({ error: "アイコンURLの形式が不正です" }, { status: 400 });
+  // B1 (2026-11-21 01:41 #3): アイコンも投稿画像と同じ allowlist で弾く。
+  // safeHref だけだと任意 https ホストが通り、サーバーアイコンが
+  // トラッキングピクセルになる。
+  if (iconUrl && !isAllowedPostImageUrl(iconUrl)) {
+    return NextResponse.json({ error: "アイコンはアップロードした画像を指定してください" }, { status: 400 });
   }
 
   // #33: 所有＋参加サーバーの合計に上限を設ける (Discord と同じ 100 件)。

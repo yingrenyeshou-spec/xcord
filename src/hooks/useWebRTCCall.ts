@@ -1,21 +1,11 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getSocket } from "@/lib/socket";
+import { getIceServers } from "@/lib/iceServers";
+import { captureScreen } from "@/lib/screenCapture";
 
 // DM用 1対1 WebRTC通話フック
 // callId をルームキーとしてP2P接続を確立する(2人専用のシンプルなmesh)
-
-const TURN_URL = process.env.NEXT_PUBLIC_TURN_URL?.trim();
-const TURN_USERNAME = process.env.NEXT_PUBLIC_TURN_USERNAME?.trim();
-const TURN_CREDENTIAL = process.env.NEXT_PUBLIC_TURN_CREDENTIAL?.trim();
-
-const ICE_SERVERS: RTCIceServer[] = [
-  { urls: "stun:stun.l.google.com:19302" },
-  { urls: "stun:stun1.l.google.com:19302" },
-  ...(TURN_URL
-    ? [{ urls: TURN_URL, username: TURN_USERNAME || undefined, credential: TURN_CREDENTIAL || undefined }]
-    : []),
-];
 
 export interface RemotePeer {
   socketId: string;
@@ -29,7 +19,23 @@ export function useWebRTCCall() {
   const [connected, setConnected] = useState(false);
   const [videoEnabled, setVideoEnabled] = useState(true);
   const [audioEnabled, setAudioEnabled] = useState(true);
+  // D5 (2026-11-21): 1:1通話の画面共有。ボイスチャンネル側と同じ方式
+  // （replaceTrack＋必要時のみ再ネゴシエーション）。
+  const [screenSharing, setScreenSharing] = useState(false);
+  const [localScreenStream, setLocalScreenStream] = useState<MediaStream | null>(null);
+  // D5: 相手の画面共有中かどうか（ヒューリスティック。replaceTrack で
+  // 映像トラックが差し替わると ontrack が再発火するため、最初の映像
+  // トラックをカメラとみなし、それと違うトラックが来たら共有中とみなす）。
+  const [remoteScreenSharing, setRemoteScreenSharing] = useState(false);
+  const screenTrackRef = useRef<MediaStreamTrack | null>(null);
+  // #12 (2026-11-21): 画面共有のシステム音声トラック。マイクとは別トラックで送る。
+  const screenAudioTrackRef = useRef<MediaStreamTrack | null>(null);
+  const cameraTrackRef = useRef<MediaStreamTrack | null>(null);
+  const remoteCameraTrackIdRef = useRef<string | null>(null);
   const pcsRef = useRef<Map<string, RTCPeerConnection>>(new Map());
+  // #3 フォローアップ (2026-11-21 2141): call:peer-joined の socketId → userId 対応表。
+  // remotePeers の userId は常に "" のため、置き換え検出はここで行う。
+  const peerUserIdRef = useRef<Map<string, string>>(new Map());
   const callIdRef = useRef<string | null>(null);
   const myUserIdRef = useRef<string | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
@@ -51,10 +57,16 @@ export function useWebRTCCall() {
     iceRestartAttemptsRef.current.delete(socketId);
     pcsRef.current.get(socketId)?.close();
     pcsRef.current.delete(socketId);
+    peerUserIdRef.current.delete(socketId);
     setRemotePeers((prev) => prev.filter((p) => p.socketId !== socketId));
     // 他に接続中のピアが無ければ通話中表示も落とす (failed 時に connected が
     // true のままタイマーが動き続ける不具合の修正)。
-    if (pcsRef.current.size === 0) setConnected(false);
+    if (pcsRef.current.size === 0) {
+      setConnected(false);
+      // D5: 相手がいなくなったら画面共有の検出状態もリセットする。
+      remoteCameraTrackIdRef.current = null;
+      setRemoteScreenSharing(false);
+    }
   }, []);
   // startCall で登録した call:* リスナーの解除関数。外さないと通話を繰り返す
   // たびに古いハンドラが残り、2回目以降の通話でシグナリングを二重処理する。
@@ -68,6 +80,7 @@ export function useWebRTCCall() {
     iceRestartAttemptsRef.current.clear();
     pcsRef.current.forEach((pc) => pc.close());
     pcsRef.current.clear();
+    peerUserIdRef.current.clear();
     pendingCandidatesRef.current.clear();
     setRemotePeers([]);
     setConnected(false);
@@ -78,6 +91,14 @@ export function useWebRTCCall() {
     localStreamRef.current?.getTracks().forEach((t) => t.stop());
     localStreamRef.current = null;
     setLocalStream(null);
+    // D5: 共有中の画面トラックも止める（切断後に共有が残らないように）。
+    screenTrackRef.current?.stop();
+    screenTrackRef.current = null;
+    // #12: 画面共有のシステム音声トラックも止める。
+    screenAudioTrackRef.current?.stop();
+    screenAudioTrackRef.current = null;
+    setLocalScreenStream(null);
+    setScreenSharing(false);
   }, []);
 
   // A2 (2026-11-19): ICE 失敗時の再接続。restartIce() があれば呼び、
@@ -129,7 +150,7 @@ export function useWebRTCCall() {
   }, [restartIceForPeer]);
 
   const createPeerConnection = useCallback((targetSocketId: string, callId: string, stream: MediaStream) => {
-    const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
+    const pc = new RTCPeerConnection({ iceServers: getIceServers() });
     stream.getTracks().forEach((track) => pc.addTrack(track, stream));
 
     pc.onicecandidate = (e) => {
@@ -141,11 +162,35 @@ export function useWebRTCCall() {
       }
     };
     pc.ontrack = (e) => {
+      const stream = e.streams[0];
+      // D5: 相手の画面共有の検出（ヒューリスティック）。replaceTrack で
+      // 映像トラックが差し替わると ontrack が再発火する。最初の映像
+      // トラックをカメラとみなし、それと違うトラックが来たら共有中とみなす。
+      // カメラのON/OFFはトラックの enabled 切替だけで ontrack は来ないため、
+      // 誤検出しない。未確認の挙動のため、表示はラベル止まりにする。
+      const videoTrack = stream?.getVideoTracks?.()[0];
+      if (videoTrack) {
+        if (!remoteCameraTrackIdRef.current) {
+          remoteCameraTrackIdRef.current = videoTrack.id;
+          setRemoteScreenSharing(false);
+        } else {
+          setRemoteScreenSharing(videoTrack.id !== remoteCameraTrackIdRef.current);
+        }
+      }
       setRemotePeers((prev) => {
         const idx = prev.findIndex((p) => p.socketId === targetSocketId);
-        const stream = e.streams[0];
         if (idx >= 0) {
           const updated = [...prev];
+          // #12: 画面共有のシステム音声は映像なしの別ストリームで届く。
+          // 既存ストリームを上書きすると相手のマイク音声が止まるため、
+          // 未登録の音声トラックだけ既存ストリームへ足す。
+          const existing = updated[idx].stream;
+          if (existing && stream && stream.getVideoTracks().length === 0 && stream.getAudioTracks().length > 0) {
+            const fresh = stream.getAudioTracks().filter((t) => !existing.getTracks().includes(t));
+            if (fresh.length === 0) return prev;
+            updated[idx] = { ...updated[idx], stream: new MediaStream([...existing.getTracks(), ...fresh]) };
+            return updated;
+          }
           updated[idx] = { ...updated[idx], stream };
           return updated;
         }
@@ -207,7 +252,16 @@ export function useWebRTCCall() {
     };
     s.on("connect", onConnect);
 
-    const onPeerJoined = async ({ socketId }: { socketId: string }) => {
+    const onPeerJoined = async ({ socketId, userId }: { socketId: string; userId?: string }) => {
+      // #3 フォローアップ (2026-11-21 2141): 置き換えられた旧ソケットのピアが
+      // 残っていると相手側に古いピアが残る。同じ userId の peer-joined が来たら
+      // 古い方を先に外す。サーバーは call:peer-left を送らないため、ここで掃除する。
+      if (userId) {
+        for (const [oldSocketId, oldUserId] of peerUserIdRef.current.entries()) {
+          if (oldUserId === userId && oldSocketId !== socketId) dropPeer(oldSocketId);
+        }
+        peerUserIdRef.current.set(socketId, userId);
+      }
       // #15: offer 作成・送信の失敗を握りつぶさない。失敗時はピアを外して
       // トーストを出す (無言で接続が止まるのを防ぐ)。
       try {
@@ -346,7 +400,99 @@ export function useWebRTCCall() {
     if (track) { track.enabled = !track.enabled; setAudioEnabled(track.enabled); }
   }, [localStream]);
 
+  // D5: 1:1通話の画面共有。ボイスチャンネル側の toggleScreenShare と同じ方式
+  // （送信中の映像トラックを replaceTrack で差し替え、映像 sender が無い
+  // 場合だけ addTrack＋再ネゴシエーション）。終了時はカメラに戻す。
+  const stopScreenShare = useCallback(async () => {
+    screenTrackRef.current?.stop();
+    screenTrackRef.current = null;
+    // #12: 画面共有のシステム音声トラックも止め、各 PC から外す。
+    const screenAudioTrack = screenAudioTrackRef.current;
+    screenAudioTrackRef.current = null;
+    if (screenAudioTrack) {
+      for (const pc of pcsRef.current.values()) {
+        const sender = pc.getSenders().find((s) => s.track === screenAudioTrack);
+        if (sender) { try { pc.removeTrack(sender); } catch {} }
+      }
+      screenAudioTrack.stop();
+    }
+    setLocalScreenStream(null);
+    const camTrack = cameraTrackRef.current;
+    for (const pc of pcsRef.current.values()) {
+      const sender = pc.getSenders().find((s) => s.track?.kind === "video");
+      await sender?.replaceTrack(camTrack || null);
+    }
+    setScreenSharing(false);
+  }, []);
+
+  const toggleScreenShare = useCallback(async () => {
+    if (!callIdRef.current) return;
+    if (screenTrackRef.current) {
+      await stopScreenShare();
+      return;
+    }
+    try {
+      // #12: システム音声も要求する。取れない環境では映像のみになる
+      // （captureScreen がフォールバックする）。
+      const { videoTrack: screenTrack, audioTrack: screenAudioTrack } = await captureScreen();
+      screenTrackRef.current = screenTrack;
+      setLocalScreenStream(new MediaStream([screenTrack]));
+      cameraTrackRef.current = localStreamRef.current?.getVideoTracks()[0] || cameraTrackRef.current;
+      // システム音声トラックが取れたら覚えておく（停止時に使う）。
+      screenAudioTrackRef.current = screenAudioTrack;
+      const renegotiateTargets: string[] = [];
+      for (const [socketId, pc] of pcsRef.current.entries()) {
+        const sender = pc.getSenders().find((s) => s.track?.kind === "video");
+        if (sender) await sender.replaceTrack(screenTrack);
+        else {
+          pc.addTrack(screenTrack, localStreamRef.current ?? new MediaStream([screenTrack]));
+          renegotiateTargets.push(socketId);
+        }
+        // #12: システム音声はマイクとは別の音声トラックとして送る
+        // （マイクの sender を replaceTrack すると自分の声が消えるため）。
+        // addTrack は新しい m-line になるので再ネゴシエーションが必要。
+        if (screenAudioTrack && screenAudioTrack.readyState === "live") {
+          pc.addTrack(screenAudioTrack, new MediaStream([screenAudioTrack]));
+          if (!renegotiateTargets.includes(socketId)) renegotiateTargets.push(socketId);
+        }
+      }
+      let renegotiated = 0;
+      for (const socketId of renegotiateTargets) {
+        const pc = pcsRef.current.get(socketId);
+        if (!pc) continue;
+        try {
+          const offer = await pc.createOffer();
+          await pc.setLocalDescription(offer);
+          getSocket().emit("call:signal", { callId: callIdRef.current, targetSocketId: socketId, userId: myUserIdRef.current, signal: { type: "offer", sdp: offer } });
+          renegotiated += 1;
+        } catch {
+          const added = pc.getSenders().find((s) => s.track === screenTrack);
+          if (added) { try { pc.removeTrack(added); } catch {} }
+          // #12: 追加したシステム音声の sender も外す。
+          if (screenAudioTrack) {
+            const addedAudio = pc.getSenders().find((s) => s.track === screenAudioTrack);
+            if (addedAudio) { try { pc.removeTrack(addedAudio); } catch {} }
+          }
+          dropPeer(socketId);
+          window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "通話の接続に失敗しました" } }));
+        }
+      }
+      if (renegotiateTargets.length > 0 && renegotiated === 0) {
+        screenTrack.stop();
+        screenTrackRef.current = null;
+        screenAudioTrack?.stop();
+        screenAudioTrackRef.current = null;
+        setLocalScreenStream(null);
+        return;
+      }
+      screenTrack.onended = () => { stopScreenShare(); };
+      setScreenSharing(true);
+    } catch {
+      // 共有がキャンセルされた場合は何もしない
+    }
+  }, [stopScreenShare, dropPeer]);
+
   useEffect(() => () => cleanup(), []); // eslint-disable-line
 
-  return { localStream, remotePeers, connected, videoEnabled, audioEnabled, startCall, endCall, toggleVideo, toggleAudio };
+  return { localStream, remotePeers, connected, videoEnabled, audioEnabled, screenSharing, localScreenStream, remoteScreenSharing, startCall, endCall, toggleVideo, toggleAudio, toggleScreenShare };
 }

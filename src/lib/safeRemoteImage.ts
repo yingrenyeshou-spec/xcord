@@ -324,10 +324,38 @@ function requestPinned(
   });
 }
 
-export async function fetchPinnedText(
+// ---- 固定ホスト向けの素の fetch でも使う共通ヘルパー ----
+// 本文は上限付きで読む。Content-Length が分かれば読む前に弾き、
+// ストリーム中もバイト数を数えて上限超過で打ち切る。
+export async function readCappedBody(res: Response, maxBytes: number): Promise<Buffer> {
+  const len = Number(res.headers.get("content-length") || 0);
+  if (Number.isFinite(len) && len > maxBytes) throw new Error(`応答が大きすぎます (${len} bytes)`);
+  if (!res.body) {
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (buf.length > maxBytes) throw new Error(`応答が大きすぎます (${buf.length} bytes)`);
+    return buf;
+  }
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (!value) continue;
+    total += value.length;
+    if (total > maxBytes) {
+      await reader.cancel().catch(() => {});
+      throw new Error(`応答が大きすぎます (>${maxBytes} bytes)`);
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks);
+}
+
+async function fetchPinnedRaw(
   rawUrl: string,
   opts: { maxBytes?: number; timeoutMs?: number; maxRedirects?: number } = {},
-): Promise<{ finalUrl: string; status: number; contentType: string; text: string }> {
+): Promise<{ finalUrl: string; status: number; contentType: string; body: Buffer }> {
   const maxBytes = opts.maxBytes ?? MAX_FETCH_TEXT_BYTES;
   const timeoutMs = opts.timeoutMs ?? REQUEST_TIMEOUT_MS;
   const maxRedirects = opts.maxRedirects ?? MAX_REDIRECTS;
@@ -349,8 +377,27 @@ export async function fetchPinnedText(
       finalUrl: current.toString(),
       status: response.status,
       contentType: response.contentType,
-      text: response.body.toString("utf8"),
+      body: response.body,
     };
   }
   throw new Error("リダイレクト回数が多すぎます");
+}
+
+export async function fetchPinnedText(
+  rawUrl: string,
+  opts: { maxBytes?: number; timeoutMs?: number; maxRedirects?: number } = {},
+): Promise<{ finalUrl: string; status: number; contentType: string; text: string }> {
+  const r = await fetchPinnedRaw(rawUrl, opts);
+  return { finalUrl: r.finalUrl, status: r.status, contentType: r.contentType, text: r.body.toString("utf8") };
+}
+
+// 画像・音声などバイナリが必要な場合のピン留めフェッチ。DNS 解決・
+// プライベート範囲遮断・IP ピン留め・リダイレクト再検証・サイズ上限は
+// fetchPinnedText と同じ。本文は上限バイト数までしか読まない。
+export async function fetchPinnedBuffer(
+  rawUrl: string,
+  opts: { maxBytes?: number; timeoutMs?: number; maxRedirects?: number } = {},
+): Promise<{ finalUrl: string; status: number; contentType: string; buffer: Buffer }> {
+  const r = await fetchPinnedRaw(rawUrl, opts);
+  return { finalUrl: r.finalUrl, status: r.status, contentType: r.contentType, buffer: r.body };
 }

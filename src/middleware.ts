@@ -10,14 +10,81 @@ const PUBLIC_PATHS = ["/login", "/register", "/support", "/recover"];
 // 自分自身へ叩く内部専用エンドポイント。ブラウザのセッションCookieを持たないため、
 // ここでセッション必須にすると常に401になってしまう。認可は各ルート内の
 // x-internal-secret チェックで担保しているので、ミドルウェアの認証は素通りさせる。
-const PUBLIC_API_PREFIXES = ["/api/auth", "/api/register", "/api/support", "/api/health", "/api/account-switch", "/api/account-recovery", "/api/internal"];
+// /api/webhooks/* と /api/bot/* も同じく Cookie を使わない公開エンドポイント
+// （URL トークン / Bearer トークンで各ルートが自前認証する。Discord の Webhook と
+// 同じ考え方で、GitHub Actions 等の外部サービスが任意のオリジンから叩く）。
+// ここに入れないと外部からの Webhook/Bot 呼び出しが 401 になる。
+const PUBLIC_API_PREFIXES = ["/api/auth", "/api/register", "/api/support", "/api/health", "/api/account-switch", "/api/account-recovery", "/api/internal", "/api/webhooks/", "/api/bot/"];
+
+// 全 API のボディ上限 (2MB)。/api/upload と /api/ai/ (base64 画像添付) は
+// 個別の上限があるので対象外。Content-Length が無いチャンク転送はここでは
+// 弾けない (parseJsonBody を使うルートは別途 1MB で弾く)。
+const MAX_API_BODY_BYTES = 2 * 1024 * 1024;
+const BODY_LIMIT_EXEMPT_API_PREFIXES = ["/api/upload", "/api/ai/"];
+
+// CSRF: Cookie 認証に依存する書き込み API は、ブラウザが送る Origin/Referer が
+// 自サイトと一致することだけを受け入れる。Origin・Referer の両方が無い
+// リクエスト (curl・サーバー間呼び出し等) は通す。
+// トークン認証の公開エンドポイント (/api/webhooks/*・/api/bot/*) は Cookie を
+// 使わないため対象外 (PUBLIC_API_PREFIXES の素通りより後ろの判定でも二重に除外)。
+const CSRF_EXEMPT_API_PREFIXES = ["/api/webhooks/", "/api/bot/"];
+
+function isSameOriginRequest(req: NextRequest): boolean {
+  // 比較対象は Host ヘッダー (ブラウザが実際に使ったホスト)。
+  // req.nextUrl.origin は使えない: カスタムサーバー (server.js) が
+  // hostname "0.0.0.0" で起動しているため、nextUrl は http://0.0.0.0:3101
+  // のようなバインド用アドレスになってしまう。
+  // スキームは比較しない (同一ホストなら http/https どちらも自サイト)。
+  const host = req.headers.get("host") || "";
+  const origin = req.headers.get("origin");
+  if (origin) {
+    try {
+      return new URL(origin).host === host;
+    } catch {
+      return false;
+    }
+  }
+  const referer = req.headers.get("referer");
+  if (referer) {
+    try {
+      return new URL(referer).host === host;
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
 
 export async function middleware(req: NextRequest) {
   const { pathname } = req.nextUrl;
 
+  // ボディ上限は認証の前に弾く (未ログインの /api/register 等にも巨大ボディを送れたため)。
+  if (
+    pathname.startsWith("/api/") &&
+    req.method !== "GET" &&
+    req.method !== "HEAD" &&
+    !BODY_LIMIT_EXEMPT_API_PREFIXES.some((p) => pathname.startsWith(p))
+  ) {
+    const len = Number(req.headers.get("content-length") || 0);
+    if (Number.isFinite(len) && len > MAX_API_BODY_BYTES) {
+      return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    }
+  }
+
   const isPublicPage = PUBLIC_PATHS.some((p) => pathname === p || pathname.startsWith(p + "/"));
   const isPublicApi = PUBLIC_API_PREFIXES.some((p) => pathname.startsWith(p));
   if (isPublicPage || isPublicApi) return NextResponse.next();
+
+  // CSRF チェック: 非 GET の /api/* で Origin/Referer が自サイトと違うものは 403。
+  if (
+    pathname.startsWith("/api/") &&
+    req.method !== "GET" &&
+    req.method !== "HEAD" &&
+    !CSRF_EXEMPT_API_PREFIXES.some((p) => pathname.startsWith(p)) &&
+    !isSameOriginRequest(req)
+  ) {
+    return NextResponse.json({ error: "オリジンが一致しません" }, { status: 403 });
+  }
 
   // 注意: next-auth の getToken() は本来、NEXTAUTH_URL が "https://" で始まるか
   // (または Vercel 環境か) を見て Cookie 名 ("__Secure-" プレフィックス有無) を

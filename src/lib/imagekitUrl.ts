@@ -22,7 +22,8 @@ const IMAGEKIT_HOST = "ik" + IMAGEKIT_HOST_SUFFIX;
 // /api/gifs 経由で選んだ GIF のメディア URL) のみ。
 // 任意の外部ホストを許すと、投稿を見た全員のブラウザが攻撃者サーバーへ GET し、
 // IP・UA・閲覧時刻が漏れる (トラッキングピクセル)。
-// アバター / banner / 絵文字 / サーバーアイコンはこの判定を使わない (別途 safeHref)。
+// アバター / バナー / 絵文字 / サーバーアイコン / リストバナーもこの判定を使う
+// (各ルートの書き込み時 + Avatar の描画時)。
 // AI 画像は /api/ai/image が ImageKit へ保存し直してから URL を返すため、
 // Pollinations 等の AI 側ホストをここに足す必要はない。
 const GIPHY_HOST_SUFFIX = "." + ["giphy", "com"].join(".");
@@ -32,13 +33,42 @@ export function isAllowedPostImageUrl(url: string): boolean {
   try {
     const u = new URL(url);
     if (u.protocol !== "https:") return false;
+    // userinfo 付き URL (https://user:pass@host/...) は弾く。ホストが
+    // ImageKit でも認証情報が URL に載るのは表示詐称・漏洩の元になる。
+    if (u.username || u.password) return false;
     const host = u.hostname.toLowerCase().replace(/\.$/, "");
-    if (host === IMAGEKIT_HOST || host.endsWith(IMAGEKIT_HOST_SUFFIX)) return true;
+    if (isOwnImageKitUrl(u)) return true;
     if (host === GIPHY_HOST || host.endsWith(GIPHY_HOST_SUFFIX)) return true;
     return false;
   } catch {
     return false;
   }
+}
+
+// B1 (2026-11-21 01:41 #9): ImageKit の許可判定をホスト一致から、自サイトの
+// IMAGEKIT_URL_ENDPOINT のパス前方一致に変える。ホスト一致だけだと攻撃者自身の
+// 無料 ImageKit アカウントの画像 (https://ik.imagekit.io/<攻撃者のID>/track.png)
+// も通ってしまう。エンドポイント未設定 (ローカル開発・ブラウザ側では env が
+// 見えない) の場合は従来のホスト一致にフォールバックする。
+function isOwnImageKitUrl(u: URL): boolean {
+  const endpoint = typeof process !== "undefined" ? process.env?.IMAGEKIT_URL_ENDPOINT : undefined;
+  if (endpoint) {
+    try {
+      const base = new URL(String(endpoint).replace(/\/$/, ""));
+      if (base.protocol !== "https:") return false;
+      const host = u.hostname.toLowerCase().replace(/\.$/, "");
+      if (host !== base.hostname.toLowerCase().replace(/\.$/, "")) return false;
+      // ポートは既定 (443) のみ。:8443 等の別ポートは弾く。
+      if (u.port && u.port !== "443") return false;
+      const basePath = base.pathname.replace(/\/$/, "");
+      if (!basePath) return true; // パス無しエンドポイントはホスト一致まで
+      return u.pathname === basePath || u.pathname.startsWith(basePath + "/");
+    } catch {
+      return false;
+    }
+  }
+  const host = u.hostname.toLowerCase().replace(/\.$/, "");
+  return host === IMAGEKIT_HOST || host.endsWith(IMAGEKIT_HOST_SUFFIX);
 }
 
 function isImageKitUrl(url: string): boolean {

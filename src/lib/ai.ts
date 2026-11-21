@@ -20,6 +20,7 @@
 
 import { logger } from "./logger";
 import { recordAiUsage, checkAiUserCap, AiCapExceededError } from "./aiProviderRouter";
+import { readCappedBody } from "./safeRemoteImage";
 
 export type AiProvider = "openrouter" | "gemini" | "groq";
 
@@ -689,10 +690,12 @@ export async function fetchPollinationsImage(
   opts?: { width?: number; height?: number; seed?: number; model?: string }
 ): Promise<{ buffer: Buffer; contentType: string }> {
   const url = buildPollinationsUrl(prompt, opts);
-  const res = await fetch(url);
+  // 生成には時間がかかることがあるため 120 秒まで待つ。無期限ハングはさせない。
+  // 本文は上限付きで読む (生成画像は 1K PNG でも数 MB。10MB 上限)。
+  const res = await fetchWithTimeout(url, {}, 120_000);
   if (!res.ok) throw new Error(`Pollinations error ${res.status}`);
-  const arrayBuffer = await res.arrayBuffer();
-  return { buffer: Buffer.from(arrayBuffer), contentType: res.headers.get("content-type") || "image/jpeg" };
+  const buffer = await readCappedBody(res, 10_000_000);
+  return { buffer, contentType: res.headers.get("content-type") || "image/jpeg" };
 }
 
 // ---- 共通ヘルパー ----

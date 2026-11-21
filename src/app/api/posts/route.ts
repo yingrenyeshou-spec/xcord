@@ -165,8 +165,17 @@ export async function GET(req: Request) {
   // フィード専用にして検索と予算を共有しない)。タブ切替・スクロールでの
   // 連続取得は 30回/分に十分収まる。429 の形は search と同じ
   // { error } + 429。
-  if (scope === "recommended" || scope === "following" || scope === "all") {
-    if (isRateLimited(`post-feed:${meId ?? "anon"}`, 30, 60_000)) {
+  // 2026-11-21 B8 #2: マルチバッチの全スコープに同じ制限を適用する
+  // （従来は recommended/following/all の3つだけ）。未認証は IP 別の
+  // バケットにする（全員共有の "anon" だと1人の連打で全員 429 になる。
+  // search スコープと同じ方式）。search は専用の制限があるため対象外。
+  // ids は単発の IN クエリ（100件まで）、likes は単発クエリのため対象外。
+  const MULTI_BATCH_SCOPES = new Set([
+    "recommended", "following", "all", "close", "hashtag",
+    "replies", "bookmarks", "media", "video", "user",
+  ]);
+  if (MULTI_BATCH_SCOPES.has(scope)) {
+    if (isRateLimited(`post-feed:${meId ?? `ip:${getClientIp(req.headers)}`}`, 30, 60_000)) {
       return NextResponse.json({ error: "フィードの取得が多すぎます。少し待ってください" }, { status: 429 });
     }
   }
@@ -358,15 +367,25 @@ export async function GET(req: Request) {
     const raw = (searchParams.get("q") || "").trim().slice(0, 200);
     if (!raw) return NextResponse.json([]);
     // 検索は最大 5 バッチ×200 件の重いクエリのため、ユーザーごとに 30 回/分に制限する。
-    if (isRateLimited(`post-search:${meId ?? "anon"}`, 30, 60_000)) {
+    // 未ログイン時は IP 別のバケットにする (全員共有の "anon" だと 1 人の連打で全員 429 になる)。
+    if (isRateLimited(`post-search:${meId ?? `ip:${getClientIp(req.headers)}`}`, 30, 60_000)) {
       return NextResponse.json({ error: "検索が多すぎます。少し待ってください" }, { status: 429 });
     }
     const excludeIds = Array.from(await getExcludeIds());
     // 高度な検索の演算子: from:ユーザー名 / has:image|video|link|poll / since:YYYY-MM-DD /
     // until:YYYY-MM-DD / #ハッシュタグ。残りは本文の部分一致。
-    const tokens = raw.split(/\s+/).filter(Boolean);
-    const text: string[] = [];
+    // 2026-11-21 B2: from:"John Doe" の引用符付き表示名に対応する。
+    // 空白で割る前に引用符付き from: を抜き出しておく (割ると
+    // from:"John と Doe" に分裂して表示名が拾えないため)。
     let from: string | null = null;
+    let searchText = raw;
+    const fromQuoted = raw.match(/from:"([^"]+)"/i) || raw.match(/from:'([^']+)'/i);
+    if (fromQuoted) {
+      from = fromQuoted[1].trim() || null;
+      searchText = raw.replace(fromQuoted[0], " ");
+    }
+    const tokens = searchText.split(/\s+/).filter(Boolean);
+    const text: string[] = [];
     let has: string | null = null;
     let since: Date | null = null;
     let until: Date | null = null;
@@ -377,9 +396,11 @@ export async function GET(req: Request) {
       const hm = t.match(/^has:(image|video|link|poll)$/i);
       if (hm) { has = hm[1].toLowerCase(); continue; }
       const sm = t.match(/^since:(\d{4}-\d{2}-\d{2})$/);
-      if (sm) { const d = new Date(`${sm[1]}T00:00:00.000Z`); if (!Number.isNaN(d.getTime())) since = d; continue; }
+      // 2026-11-21 B2: 日付境界は JST (+09:00) で解釈する。UTC だと
+      // since: は当日 0〜9 時の投稿を拾わず、until: は翌日 9 時まで含みすぎる。
+      if (sm) { const d = new Date(`${sm[1]}T00:00:00+09:00`); if (!Number.isNaN(d.getTime())) since = d; continue; }
       const um = t.match(/^until:(\d{4}-\d{2}-\d{2})$/);
-      if (um) { const d = new Date(`${um[1]}T23:59:59.999Z`); if (!Number.isNaN(d.getTime())) until = d; continue; }
+      if (um) { const d = new Date(`${um[1]}T23:59:59.999+09:00`); if (!Number.isNaN(d.getTime())) until = d; continue; }
       if (t.startsWith("#") && t.length > 1) { tags.push(t.slice(1)); continue; }
       text.push(t);
     }
@@ -388,7 +409,17 @@ export async function GET(req: Request) {
     // 2026-11-20 07:41 #19: 複数語は各トークンを AND で contains 検索する。
     // 従来は " " 結合したフレーズ一致のみで、「A B」と検索しても A と B を
     // 別々に含む投稿がヒットしなかった。
-    const and: any[] = [...rootAnd, ...tags.map((tag) => ({ content: { contains: `#${tag}`, mode: "insensitive" } })), ...text.map((t) => ({ content: { contains: t, mode: "insensitive" } }))];
+    // 2026-11-21 B2: 本文だけでなく引用文・投票文も検索対象にする
+    // (ミュートワード判定と同じ 3 箇所を見る)。
+    const textCond = (t: string) => ({
+      OR: [
+        { content: { contains: t, mode: "insensitive" } },
+        { quotePost: { content: { contains: t, mode: "insensitive" } } },
+        { poll: { question: { contains: t, mode: "insensitive" } } },
+        { poll: { options: { some: { label: { contains: t, mode: "insensitive" } } } } },
+      ],
+    });
+    const and: any[] = [...rootAnd, ...tags.map((tag) => ({ content: { contains: `#${tag}`, mode: "insensitive" } })), ...text.map(textCond)];
     // 複合カーソル (createdAt, id) + 50 件集まるまで繰り返し取得。
     // has:image/video/link は添付の拡張子・本文の URL で判定するため JS で
     // 後処理する。1 バッチでは 50 件に届かないことがあるので、生の取得位置
@@ -689,6 +720,14 @@ export async function GET(req: Request) {
       if (Object.keys(visibilityWhere).length > 0) postAnd.push(visibilityWhere);
     }
     if (excludeIds.size > 0) postAnd.push({ authorId: { notIn: Array.from(excludeIds) } });
+    // 2026-11-21 B8 #3: feedHide（興味なし）も適用する（recommended/ids と同じ）。
+    if (meId) {
+      const likeHides = await prisma.feedHide.findMany({ where: { userId: meId }, select: { postId: true, authorId: true } }).catch(() => [] as { postId: string | null; authorId: string | null }[]);
+      const likeHiddenAuthorIds = likeHides.map((h) => h.authorId).filter(Boolean);
+      const likeHiddenPostIds = likeHides.map((h) => h.postId).filter(Boolean);
+      if (likeHiddenAuthorIds.length > 0) postAnd.push({ authorId: { notIn: likeHiddenAuthorIds } });
+      if (likeHiddenPostIds.length > 0) postAnd.push({ id: { notIn: likeHiddenPostIds } });
+    }
     if (postAnd.length > 0) where.post = { is: { AND: postAnd } };
     // サーバー駆動の hasMore: 51 件取って 50 件返し、51 件目があれば次ページあり。
     const likeReactions = await prisma.postReaction.findMany({
@@ -782,6 +821,13 @@ export async function GET(req: Request) {
   // レスポンスは他スコープと同じ投稿配列 (cursor + cursorId で次ページ)。
   if (scope === "video") {
     const excludeIds = await getExcludeIds();
+    // 2026-11-21 B8 #3: feedHide（興味なし）も適用する（recommended/ids と同じ）。
+    const videoHides = meId
+      ? await prisma.feedHide.findMany({ where: { userId: meId }, select: { postId: true, authorId: true } }).catch(() => [] as { postId: string | null; authorId: string | null }[])
+      : [];
+    const videoHiddenAuthorIds = new Set(videoHides.map((h) => h.authorId).filter(Boolean));
+    const videoHiddenPostIds = new Set(videoHides.map((h) => h.postId).filter(Boolean));
+    const videoExcludedAuthors = new Set<string>([...excludeIds, ...videoHiddenAuthorIds]);
     const PAGE_SIZE = 50;
     const BATCH_SIZE = 100;
     const MAX_BATCHES = 5;
@@ -789,8 +835,11 @@ export async function GET(req: Request) {
       cursorDate ? { createdAt: cursorDate, id: cursorIdParam || "" } : null;
     const collected: any[] = [];
     for (let b = 0; b < MAX_BATCHES && collected.length < PAGE_SIZE; b++) {
-      const where: any = { ...visibleRootFilter };
-      if (excludeIds.size > 0) where.authorId = { notIn: Array.from(excludeIds) };
+      // 2026-11-21 B8 #8: 返信は動画フィードに入れない（他スコープと同じく
+      // parentId: null を付ける）。
+      const where: any = { ...visibleRootFilter, parentId: null };
+      if (videoExcludedAuthors.size > 0) where.authorId = { notIn: Array.from(videoExcludedAuthors) };
+      if (videoHiddenPostIds.size > 0) where.id = { notIn: Array.from(videoHiddenPostIds) };
       if (cursor) {
         const cursorCond = cursor.id
           ? { OR: [{ createdAt: { lt: cursor.createdAt } }, { createdAt: cursor.createdAt, id: { lt: cursor.id } }] }
@@ -942,6 +991,17 @@ export async function GET(req: Request) {
       if (Object.keys(visibilityWhere).length > 0) repostPostAnd.push(visibilityWhere);
     }
     if (excludeIds.size > 0) repostPostAnd.push({ authorId: { notIn: Array.from(excludeIds) } });
+    // 2026-11-21 B8 #3: feedHide（興味なし）の投稿単位フィルタを適用する
+    // （recommended/ids と同じ）。作者単位は付けない（本人のプロフィール
+    // の投稿タブのため）。リポスト行の投稿にも同じく当てる。
+    const userHides = meId
+      ? await prisma.feedHide.findMany({ where: { userId: meId }, select: { postId: true } }).catch(() => [] as { postId: string | null }[])
+      : [];
+    const userHiddenPostIds = userHides.map((h) => h.postId).filter(Boolean);
+    if (userHiddenPostIds.length > 0) {
+      where.id = { notIn: userHiddenPostIds };
+      repostPostAnd.push({ id: { notIn: userHiddenPostIds } });
+    }
     // 19:41 #2: ミュートワードで弾かれる分を補うため、50 件集まるまで
     // 最大 5 バッチ繰り返し取得する (検索・ハッシュタグと同じ方式)。
     // カーソルは生の取得物のうち最も古い _sortAt から作る
@@ -1348,9 +1408,9 @@ export async function POST(req: Request) {
     const parent = await prisma.post.findUnique({ where: { id: body.parentId }, select: { authorId: true, content: true } });
     if (parent && parent.authorId !== session.user.id && (await shouldNotify(parent.authorId, "comment")) && !(await isNotifyExcluded(parent.authorId))) {
       const recipientCanView = await recipientCanViewNewPost(parent.authorId);
-      await prisma.notification.create({
-        data: { type: "comment", recipientId: parent.authorId, actorId: session.user.id, entityId: post.id },
-      });
+      // 2026-11-21 B2 (0741 #1): comment 行は一覧・集計で表示されない
+      // デッド行のため作らない。返信通知は下の PostReplyNotifState に
+      // 一本化し、バナーは pushNotification が担う。
       await pushNotification({
         recipientId: parent.authorId,
         type: "comment",

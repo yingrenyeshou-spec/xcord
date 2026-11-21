@@ -1,12 +1,10 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getSocket } from "@/lib/socket";
+import { getIceServers } from "@/lib/iceServers";
+import { captureScreen } from "@/lib/screenCapture";
 
 // Discordサーバーの ボイスチャンネル用 mesh WebRTC フック(複数人対応)
-const ICE_SERVERS: RTCIceServer[] = [
-  { urls: "stun:stun.l.google.com:19302" },
-  { urls: "stun:stun1.l.google.com:19302" },
-];
 
 export interface VoicePeer {
   socketId: string;
@@ -19,6 +17,8 @@ export interface VoicePeer {
   video: boolean;
   audio?: boolean;
   screenSharing?: boolean;
+  /** スピーカーミュート（デフン）中かどうか。サーバー側 voiceRooms から配信される */
+  deafened?: boolean;
   /** 0..1 のクライアント計測レベル。直近の声量でアバター枠の発光強度を上げる */
   speakingLevel?: number;
   stream?: MediaStream;
@@ -33,10 +33,36 @@ function loadVoicePref(key: string, fallback: boolean): boolean {
   }
 }
 
-export function useVoiceChannel() {
+export interface VoiceCallEvent {
+  id: number;
+  kind: "join" | "leave";
+  name: string;
+  at: number;
+}
+
+export function useVoiceChannel(options?: { deafened?: boolean }) {
+  // #13 (2026-11-21): サウンドボードは <video> 経由ではないため、デフン
+  // （PeerTile の muted）では止まらない。呼び出し側（VoiceCallContext）
+  // からデフン状態を受け取り、ref 経由で最新の値を読む（joinInner の
+  // クロージャが古い値を掴まないように）。
+  const deafenedRef = useRef(!!options?.deafened);
+  useEffect(() => { deafenedRef.current = !!options?.deafened; }, [options?.deafened]);
   const [joined, setJoined] = useState(false);
   const [localStream, setLocalStream] = useState<MediaStream | null>(null);
   const [peers, setPeers] = useState<VoicePeer[]>([]);
+  // D5 (2026-11-21): 参加・退出の視覚フィードバック用。直近の参加／退出を
+  // 最大3件・6秒だけ保持し、表示側で「○○さんが参加しました」と出す。
+  const [callEvents, setCallEvents] = useState<VoiceCallEvent[]>([]);
+  const callEventIdRef = useRef(0);
+  const peersRef = useRef<VoicePeer[]>([]);
+  useEffect(() => { peersRef.current = peers; }, [peers]);
+  const pushCallEvent = useCallback((kind: "join" | "leave", name: string) => {
+    const id = ++callEventIdRef.current;
+    setCallEvents((prev) => [...prev.slice(-2), { id, kind, name, at: Date.now() }]);
+    window.setTimeout(() => {
+      setCallEvents((prev) => prev.filter((e) => e.id !== id));
+    }, 6000);
+  }, []);
   const [videoEnabled, setVideoEnabled] = useState(false);
   const [audioEnabled, setAudioEnabled] = useState(true);
   const [screenSharing, setScreenSharing] = useState(false);
@@ -82,12 +108,17 @@ export function useVoiceChannel() {
   const localStreamRef = useRef<MediaStream | null>(null);
   const cameraTrackRef = useRef<MediaStreamTrack | null>(null);
   const screenTrackRef = useRef<MediaStreamTrack | null>(null);
+  // #12 (2026-11-21): 画面共有のシステム音声トラック。マイクとは別トラックで
+  // 送る（マイクを replaceTrack すると自分の声が消えるため）。
+  const screenAudioTrackRef = useRef<MediaStreamTrack | null>(null);
   const voiceStateHandlerRef = useRef<((payload: any) => void) | null>(null);
   const joinDeniedHandlerRef = useRef<((payload: any) => void) | null>(null);
   const peerJoinedHandlerRef = useRef<((payload: any) => void) | null>(null);
   const signalHandlerRef = useRef<((payload: any) => void) | null>(null);
   const peerLeftHandlerRef = useRef<((payload: any) => void) | null>(null);
   const soundboardHandlerRef = useRef<((payload: any) => void) | null>(null);
+  // D5: デフン状態の変更通知用。
+  const deafenChangedHandlerRef = useRef<((payload: any) => void) | null>(null);
 
   // #5: ソケットリスナーの共通解除。cleanup() と leave() の両方から使う。
   // 以前は leave() だけが ref 経由で外しており、参加拒否 (onJoinDenied) の
@@ -101,6 +132,7 @@ export function useVoiceChannel() {
     if (peerLeftHandlerRef.current) s.off("voice:peer-left", peerLeftHandlerRef.current);
     if (joinDeniedHandlerRef.current) s.off("voice:join-denied", joinDeniedHandlerRef.current);
     if (soundboardHandlerRef.current) s.off("soundboard:played", soundboardHandlerRef.current);
+    if (deafenChangedHandlerRef.current) s.off("voice:deafen-changed", deafenChangedHandlerRef.current);
     s.off("voice:audio-changed");
     s.off("voice:audio-level");
   }, []);
@@ -164,7 +196,7 @@ export function useVoiceChannel() {
   }, [restartIceForPeer]);
 
   const createPC = useCallback((targetSocketId: string, channelId: string, stream: MediaStream, userId: string) => {
-    const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
+    const pc = new RTCPeerConnection({ iceServers: getIceServers() });
     stream.getTracks().forEach((t) => pc.addTrack(t, stream));
     // 画面共有中は画面トラックも新規参加者向けの PC に載せる。画面トラックは
     // localStream には入っておらず localScreenStream にしか無いため、ここで
@@ -173,6 +205,11 @@ export function useVoiceChannel() {
     const screenTrack = screenTrackRef.current;
     if (screenTrack && screenTrack.readyState === "live" && !stream.getTracks().includes(screenTrack)) {
       pc.addTrack(screenTrack, new MediaStream([screenTrack]));
+    }
+    // #12: 画面共有のシステム音声も同じく新規参加者向けに載せる（映像と同じ扱い）。
+    const screenAudioTrack = screenAudioTrackRef.current;
+    if (screenAudioTrack && screenAudioTrack.readyState === "live") {
+      pc.addTrack(screenAudioTrack, new MediaStream([screenAudioTrack]));
     }
     pc.onicecandidate = (e) => {
       if (e.candidate) {
@@ -184,7 +221,20 @@ export function useVoiceChannel() {
       // その場合に既存の peer.stream を undefined で上書きすると、その人の
       // 音声再生 (<video srcObject>) まで止まってしまうため上書きしない。
       const incoming = e.streams[0];
-      setPeers((prev) => prev.map((p) => p.socketId === targetSocketId ? { ...p, stream: incoming ?? p.stream } : p));
+      setPeers((prev) => prev.map((p) => {
+        if (p.socketId !== targetSocketId) return p;
+        if (!incoming) return p;
+        // #12: 画面共有のシステム音声は映像なしの別ストリームで届く。
+        // 既存ストリームを上書きするとマイク音声まで止まるため、未登録の
+        // 音声トラックだけ既存ストリームへ足して一つの要素で再生する。
+        const existing = p.stream;
+        if (existing && incoming.getVideoTracks().length === 0 && incoming.getAudioTracks().length > 0) {
+          const fresh = incoming.getAudioTracks().filter((t) => !existing.getTracks().includes(t));
+          if (fresh.length === 0) return p;
+          return { ...p, stream: new MediaStream([...existing.getTracks(), ...fresh]) };
+        }
+        return { ...p, stream: incoming };
+      }));
     };
     // A2 (2026-11-19): 以前は onconnectionstatechange が無く、ICE 失敗時に
     // 古いストリームのままタイルが残っていた。failed/disconnected 時に再接続を
@@ -268,7 +318,14 @@ export function useVoiceChannel() {
     const onAudioLevel = ({ socketId, level }: any) => {
       setPeers((prev) => prev.map((p) => (p.socketId === socketId ? { ...p, speakingLevel: Math.min(1, Math.max(0, Number(level) || 0)) } : p)));
     };
-    const onPeerJoined = async ({ socketId, userId: peerUserId }: any) => {
+    // D5: 他人のデフン状態の変更。voice:state でも流れるが、こちらで即時反映する。
+    const onDeafenChanged = ({ socketId, deafened }: any) => {
+      setPeers((prev) => prev.map((p) => (p.socketId === socketId ? { ...p, deafened: !!deafened } : p)));
+    };
+    const onPeerJoined = async ({ socketId, userId: peerUserId, displayName, name }: any) => {
+      // D5: 参加の視覚フィードバック用に名前付きで記録する。
+      // voice:peer-joined は他参加者にだけ届く（自分には voice:state が来る）。
+      pushCallEvent("join", displayName || name || "参加者");
       // #15: offer 作成・送信の失敗を握りつぶさない。未処理の rejected promise
       // になると無言で接続が止まるため、失敗時はピアを外してトーストを出す。
       try {
@@ -328,6 +385,10 @@ export function useVoiceChannel() {
       }
     };
     const onPeerLeft = ({ socketId }: any) => {
+      // D5: 退出の視覚フィードバック用。名前は消す前の peers から引く。
+      // （接続失敗時の dropPeer 経路では出さない。あくまで明示的な退出のみ）
+      const leaving = peersRef.current.find((p) => p.socketId === socketId);
+      if (leaving) pushCallEvent("leave", leaving.displayName || leaving.name || "参加者");
       dropPeer(socketId);
     };
     // B-39: 参加を拒否された（満員・タイムアウト）。取得済みのマイク／カメラを止め、
@@ -352,6 +413,7 @@ export function useVoiceChannel() {
     signalHandlerRef.current = onSignal;
     peerLeftHandlerRef.current = onPeerLeft;
     joinDeniedHandlerRef.current = onJoinDenied;
+    deafenChangedHandlerRef.current = onDeafenChanged;
     s.on("voice:state", onVoiceState);
     s.on("voice:peer-joined", onPeerJoined);
     s.on("voice:join-denied", onJoinDenied);
@@ -359,20 +421,34 @@ export function useVoiceChannel() {
     s.on("voice:peer-left", onPeerLeft);
     s.on("voice:audio-changed", onAudioChanged);
     s.on("voice:audio-level", onAudioLevel);
+    s.on("voice:deafen-changed", onDeafenChanged);
     // サウンドボード: 同じボイスチャンネルの誰かが効果音を鳴らした。
     // <audio> 要素 (HTMLAudioElement) で再生する。ブラウザの自動再生制限で
     // 弾かれた場合は無音でスキップする (参加時のクリック操作があれば通常は鳴る)。
-    const onSoundboardPlayed = ({ audioUrl }: any) => {
+    const onSoundboardPlayed = ({ audioUrl, userId }: any) => {
       if (!audioUrl) return;
+      // #13: デフン中はサウンドボードも聞こえない（Discord と同じ）。
+      // <video> の muted では止まらないため、ここで再生自体をスキップする。
+      if (deafenedRef.current) return;
       try {
         const audio = new Audio(audioUrl);
-        audio.volume = 0.8;
+        // #13: 鳴らした相手の音量設定（PeerTile のスライダーと同じ
+        // xcord.peerVolumes）を適用する。設定が無ければ 1（= 従来の 0.8）。
+        let peerVolume = 1;
+        if (userId) {
+          try {
+            const map = JSON.parse(localStorage.getItem("xcord.peerVolumes") || "{}");
+            const v = map[userId];
+            if (typeof v === "number" && v >= 0 && v <= 1) peerVolume = v;
+          } catch {}
+        }
+        audio.volume = 0.8 * peerVolume;
         void audio.play().catch(() => {});
       } catch {}
     };
     soundboardHandlerRef.current = onSoundboardPlayed;
     s.on("soundboard:played", onSoundboardPlayed);
-  }, [createPC, audioEnabled, dropPeer]);
+  }, [createPC, audioEnabled, dropPeer, pushCallEvent]);
 
   // 二重参加ガード付きの参加処理。連打・二重実行で getUserMedia と
   // ソケットハンドラが重複登録されるのを防ぐ。参加ボタン側は joining で無効化する。
@@ -390,6 +466,14 @@ export function useVoiceChannel() {
     setJoining(true);
     try {
       await joinInner(channelId, userId, name, video, extras);
+      // #15 フォローアップ (2026-11-21 2141): サーバーは join 時の申告フラグを
+      // 無視して video=false で初期化するため、カメラONで参加した場合は
+      // join 直後に toggle で送り直す。同じソケットからの emit は順序通りに
+      // 処理されるため join の後になる。画面共有・デフンは参加時点では OFF
+      // のため送り直しは不要 (共有開始・デフン操作時に toggle が送られる)。
+      if (video) {
+        getSocket().emit("voice:toggle-video", { channelId, video: true });
+      }
     } finally {
       joiningRef.current = false;
       setJoining(false);
@@ -406,6 +490,9 @@ export function useVoiceChannel() {
     localStreamRef.current?.getTracks().forEach((t) => t.stop());
     screenTrackRef.current?.stop();
     screenTrackRef.current = null;
+    // #12: 画面共有のシステム音声トラックも止める。
+    screenAudioTrackRef.current?.stop();
+    screenAudioTrackRef.current = null;
     setScreenSharing(false);
     localStreamRef.current = null;
     setLocalStream(null);
@@ -475,6 +562,17 @@ export function useVoiceChannel() {
     const channelId = channelIdRef.current;
     screenTrackRef.current?.stop();
     screenTrackRef.current = null;
+    // #12: 画面共有のシステム音声トラックも止め、各 PC から外す。
+    // トラックを止めれば受信側は無音になる（再ネゴシエーションは不要）。
+    const screenAudioTrack = screenAudioTrackRef.current;
+    screenAudioTrackRef.current = null;
+    if (screenAudioTrack) {
+      for (const pc of pcsRef.current.values()) {
+        const sender = pc.getSenders().find((s) => s.track === screenAudioTrack);
+        if (sender) { try { pc.removeTrack(sender); } catch {} }
+      }
+      screenAudioTrack.stop();
+    }
     setLocalScreenStream(null);
     const camTrack = cameraTrackRef.current;
     for (const pc of pcsRef.current.values()) {
@@ -495,13 +593,16 @@ export function useVoiceChannel() {
     }
 
     try {
-      const display = await navigator.mediaDevices.getDisplayMedia({ video: true });
-      const screenTrack = display.getVideoTracks()[0];
+      // #12: システム音声も要求する。取れない環境では映像のみになる
+      // （captureScreen がフォールバックする）。
+      const { videoTrack: screenTrack, audioTrack: screenAudioTrack } = await captureScreen();
       screenTrackRef.current = screenTrack;
       // 自分の共有画面を専用エリアに映すためのストリーム (localStream はカメラのまま)。
       setLocalScreenStream(new MediaStream([screenTrack]));
       // 現在のカメラ映像トラックを覚えておく(共有終了時に戻すため)
       cameraTrackRef.current = localStreamRef.current?.getVideoTracks()[0] || cameraTrackRef.current;
+      // システム音声トラックが取れたら覚えておく（途中参加者向け・停止時に使う）。
+      screenAudioTrackRef.current = screenAudioTrack;
 
       // 音声のみ参加時は映像 sender が無く addTrack しただけでは相手に届かない
       // (m-line の追加には再ネゴシエーションが必要)。addTrack した PC は
@@ -518,6 +619,13 @@ export function useVoiceChannel() {
           pc.addTrack(screenTrack, localStreamRef.current ?? new MediaStream([screenTrack]));
           renegotiateTargets.push(socketId);
         }
+        // #12: システム音声はマイクとは別の音声トラックとして送る
+        // （マイクの sender を replaceTrack すると自分の声が消えるため）。
+        // addTrack は新しい m-line になるので再ネゴシエーションが必要。
+        if (screenAudioTrack && screenAudioTrack.readyState === "live") {
+          pc.addTrack(screenAudioTrack, new MediaStream([screenAudioTrack]));
+          if (!renegotiateTargets.includes(socketId)) renegotiateTargets.push(socketId);
+        }
       }
       // 再ネゴシエーション (addTrack した PC だけ)。失敗した PC は追加した
       // トラックを外してピアを外す (#15・#16 と同じ方針)。
@@ -533,6 +641,11 @@ export function useVoiceChannel() {
         } catch {
           const added = pc.getSenders().find((s) => s.track === screenTrack);
           if (added) { try { pc.removeTrack(added); } catch {} }
+          // #12: 追加したシステム音声の sender も外す。
+          if (screenAudioTrack) {
+            const addedAudio = pc.getSenders().find((s) => s.track === screenAudioTrack);
+            if (addedAudio) { try { pc.removeTrack(addedAudio); } catch {} }
+          }
           dropPeer(socketId);
           window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "通話の接続に失敗しました" } }));
         }
@@ -543,6 +656,8 @@ export function useVoiceChannel() {
       if (renegotiateTargets.length > 0 && renegotiated === 0) {
         screenTrack.stop();
         screenTrackRef.current = null;
+        screenAudioTrack?.stop();
+        screenAudioTrackRef.current = null;
         setLocalScreenStream(null);
         return;
       }
@@ -717,5 +832,5 @@ export function useVoiceChannel() {
     };
   }, [joined, pttEnabled]);
 
-  return { joined, joining, localStream, localScreenStream, peers, videoEnabled, audioEnabled, screenSharing, join, leave, toggleVideo, toggleAudio, toggleScreenShare, noiseSuppression, toggleNoiseSuppression, pttEnabled, setPttEnabled, pttActive, setStageAudience };
+  return { joined, joining, localStream, localScreenStream, peers, callEvents, videoEnabled, audioEnabled, screenSharing, join, leave, toggleVideo, toggleAudio, toggleScreenShare, noiseSuppression, toggleNoiseSuppression, pttEnabled, setPttEnabled, pttActive, setStageAudience };
 }

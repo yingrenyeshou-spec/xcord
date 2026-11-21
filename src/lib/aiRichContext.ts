@@ -2,6 +2,7 @@ import { prisma } from "./prisma";
 import { callGeminiParts, callGroqTranscription, safeAiCall } from "./ai";
 import { extractMentions } from "./mentions";
 import { toolXcordTrending } from "./aiTools";
+import { fetchPinnedBuffer, fetchPinnedText } from "./safeRemoteImage";
 
 const URL_RE = /https?:\/\/[^\s<>"']+/gi;
 const MAX_URLS = 2;
@@ -37,54 +38,49 @@ export function extractUrls(text: string): string[] {
   return unique((text.match(URL_RE) || []).map((url) => url.replace(/[.,;:!?)\]}'"]+$/, "")));
 }
 
+// URL の内容取得はピン留めフェッチ (safeRemoteImage.ts) 経由にする。
+// 生 fetch だと投稿内の任意 URL (攻撃者が用意した内部向け URL を含む) へ
+// サーバーから直接届いてしまい、取得内容が LLM プロンプトと公開返信に入る
+// (11-14 High #1)。DNS 解決→プライベート範囲遮断→解決 IP にピン留め、
+// リダイレクト先も毎回解決し直す。本文は最大 1MB・8秒・2リダイレクトまで。
 async function fetchUrlContext(url: string): Promise<string | null> {
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 8000);
-    const res = await fetch(url, {
-      method: "GET",
-      redirect: "follow",
-      headers: {
-        "User-Agent": "Mozilla/5.0 (compatible; XcordAI/1.0)",
-        Accept: "text/html, text/plain;q=0.9, application/xhtml+xml;q=0.8",
-      },
-      signal: controller.signal,
+    const { finalUrl, status, contentType, text } = await fetchPinnedText(url, {
+      maxBytes: 1_000_000,
+      timeoutMs: 8000,
+      maxRedirects: 2,
     });
-    clearTimeout(timer);
-    if (!res.ok) return `- ${url}: 読み込み失敗 (${res.status})`;
+    if (status !== 200) return `- ${url}: 読み込み失敗 (${status})`;
 
-    const type = (res.headers.get("content-type") || "").toLowerCase();
+    const type = contentType.toLowerCase();
     if (!(type.includes("text/html") || type.includes("text/plain") || type.includes("application/xhtml+xml"))) {
       return `- ${url}: テキストとして読めない形式 (${type || "unknown"})`;
     }
 
-    const raw = await res.text();
-    const titleMatch = raw.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+    const titleMatch = text.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
     const title = truncate(stripHtml(titleMatch?.[1] || ""), 120);
-    const body = truncate(stripHtml(raw), 1200);
-    return `- ${url}\n  title: ${title || "(なし)"}\n  excerpt: ${body || "(本文なし)"}`;
+    const body = truncate(stripHtml(text), 1200);
+    return `- ${finalUrl}\n  title: ${title || "(なし)"}\n  excerpt: ${body || "(本文なし)"}`;
   } catch (err) {
     return `- ${url}: 読み込み失敗 (${err instanceof Error ? err.message : String(err)})`;
   }
 }
 
 // 画像は従来通りGeminiで内容を説明し、音声(ボイスメッセージ添付)はGroq Whisperで文字起こしする。
-// 1回のfetchでcontent-typeを見てから振り分けるので、動画/ドキュメント等の非対応形式では単に null を返す。
+// 取得はピン留めフェッチ経由 (プライベートIP遮断・リダイレクト再検証付き)。
+// 本文はストリーム中で上限を数える (音声 15MB まで)。画像は 4MB を超えたら解析を省略。
 async function describeMediaUrl(url: string): Promise<string | null> {
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 10000);
-    const res = await fetch(url, {
-      headers: { "User-Agent": "Mozilla/5.0 (compatible; XcordAI/1.0)" },
-      signal: controller.signal,
+    const { status, contentType, buffer: buf } = await fetchPinnedBuffer(url, {
+      maxBytes: 15_000_000,
+      timeoutMs: 10_000,
+      maxRedirects: 2,
     });
-    clearTimeout(timer);
-    if (!res.ok) return null;
+    if (status !== 200) return null;
 
-    const mime = (res.headers.get("content-type") || "").toLowerCase();
+    const mime = contentType.toLowerCase();
 
     if (mime.startsWith("image/")) {
-      const buf = Buffer.from(await res.arrayBuffer());
       if (buf.length > 4_000_000) return `- ${url}: 画像サイズが大きすぎるため解析を省略`;
       const answer = await safeAiCall("describeImageUrl", () =>
         callGeminiParts(
@@ -100,7 +96,6 @@ async function describeMediaUrl(url: string): Promise<string | null> {
     }
 
     if (mime.startsWith("audio/")) {
-      const buf = Buffer.from(await res.arrayBuffer());
       if (buf.length > 15_000_000) return `- ${url}: 音声サイズが大きすぎるため文字起こしを省略`;
       const filename = url.split("/").pop()?.split("?")[0] || "audio.webm";
       const transcript = await safeAiCall("describeAudioUrl(groqWhisper)", () => callGroqTranscription(buf, filename));
@@ -121,14 +116,15 @@ async function describeMediaUrl(url: string): Promise<string | null> {
 async function describeProfileImage(url: string | null, kind: "アイコン画像" | "プロフィール背景画像"): Promise<string | null> {
   if (!url) return null;
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 8000);
-    const res = await fetch(url, { signal: controller.signal });
-    clearTimeout(timer);
-    if (!res.ok) return null;
-    const mime = (res.headers.get("content-type") || "image/jpeg").toLowerCase();
+    // ピン留めフェッチ経由 (プライベートIP遮断付き)。本文は 4MB までしか読まない。
+    const { status, contentType, buffer: buf } = await fetchPinnedBuffer(url, {
+      maxBytes: 4_000_000,
+      timeoutMs: 8000,
+      maxRedirects: 2,
+    });
+    if (status !== 200) return null;
+    const mime = contentType.toLowerCase();
     if (!mime.startsWith("image/")) return null;
-    const buf = Buffer.from(await res.arrayBuffer());
     if (buf.length > 4_000_000) return null;
     const answer = await safeAiCall(`describeProfileImage(${kind})`, () =>
       callGeminiParts(

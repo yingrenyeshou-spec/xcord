@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { secretsEqual } from "@/lib/internalAuth";
 
 // メインチャットへの報告用: 未報告チケットの一覧。
 // 認証はユーザーセッションではなく、Render の環境変数 SUPPORT_REPORT_KEY
@@ -8,7 +9,7 @@ import { prisma } from "@/lib/prisma";
 // パスワード類は SupportTicket には存在しないため、返却されることもない。
 export async function GET(req: Request) {
   const key = process.env.SUPPORT_REPORT_KEY;
-  if (!key || req.headers.get("x-support-report-key") !== key) {
+  if (!key || !secretsEqual(req.headers.get("x-support-report-key"), key)) {
     return NextResponse.json({ error: "権限なし" }, { status: 403 });
   }
   const tickets = await prisma.supportTicket.findMany({

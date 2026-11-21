@@ -16,9 +16,11 @@ export default function WebhookTab({ server }: { server: any }) {
   const [error, setError] = useState("");
   const [creating, setCreating] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  // 作成直後の Webhook URL (この画面で1回だけ表示。再表示はできない)。
+  const [createdUrl, setCreatedUrl] = useState<string | null>(null);
 
   const webhookUrl = (w: any) =>
-    typeof window !== "undefined" ? `${window.location.origin}/api/webhooks/${w.id}/${w.token}` : "";
+    typeof window !== "undefined" && w.token ? `${window.location.origin}/api/webhooks/${w.id}/${w.token}` : "";
 
   const create = async () => {
     if (!name.trim() || !channelId) return;
@@ -32,6 +34,9 @@ export default function WebhookTab({ server }: { server: any }) {
     const data = await res.json().catch(() => ({}));
     setCreating(false);
     if (!res.ok) { setError(data.error || "作成に失敗しました"); return; }
+    if (data.token && typeof window !== "undefined") {
+      setCreatedUrl(`${window.location.origin}/api/webhooks/${data.id}/${data.token}`);
+    }
     setName("");
     void mutate();
   };
@@ -43,9 +48,18 @@ export default function WebhookTab({ server }: { server: any }) {
   };
 
   const copy = async (w: any) => {
-    await navigator.clipboard.writeText(webhookUrl(w)).catch(() => {});
+    const url = webhookUrl(w);
+    if (!url) return;
+    await navigator.clipboard.writeText(url).catch(() => {});
     setCopiedId(w.id);
     setTimeout(() => setCopiedId((v) => (v === w.id ? null : v)), 2000);
+  };
+
+  const copyCreatedUrl = async () => {
+    if (!createdUrl) return;
+    await navigator.clipboard.writeText(createdUrl).catch(() => {});
+    setCopiedId("created");
+    setTimeout(() => setCopiedId((v) => (v === "created" ? null : v)), 2000);
   };
 
   return (
@@ -65,6 +79,15 @@ export default function WebhookTab({ server }: { server: any }) {
         </button>
       </div>
       {error && <div className="text-sm text-red-400">{error}</div>}
+      {createdUrl && (
+        <div className="text-xs bg-amber-500/10 border border-amber-500/40 rounded-lg p-3 break-all">
+          <div className="font-medium text-amber-300 mb-1">Webhook URL は今だけ表示されます。この画面を離れると再表示できません。</div>
+          <div className="font-mono">{createdUrl}</div>
+          <button className="btn-ghost border border-app text-xs px-2 py-1 mt-2 flex items-center gap-1" onClick={() => void copyCreatedUrl()}>
+            {copiedId === "created" ? <Check size={13} /> : <Copy size={13} />} {copiedId === "created" ? "コピー済み" : "URLをコピー"}
+          </button>
+        </div>
+      )}
       {list.length === 0 ? (
         <div className="text-sm text-muted">まだ Webhook はありません。上のフォームから作れます。</div>
       ) : (
@@ -75,11 +98,17 @@ export default function WebhookTab({ server }: { server: any }) {
               <div className="flex-1 min-w-0">
                 <div className="font-medium truncate">{w.name}</div>
                 <div className="text-xs text-muted">#{w.channel?.name || "?"} · 作成者 {w.creator?.displayName || w.creator?.username || "?"}</div>
-                <div className="text-xs text-muted truncate mt-1 font-mono">{webhookUrl(w)}</div>
+                {w.token ? (
+                  <div className="text-xs text-muted truncate mt-1 font-mono">{webhookUrl(w)}</div>
+                ) : (
+                  <div className="text-xs text-muted mt-1">URLは作成時に1回だけ表示されます（再表示できません）。忘れた場合は作り直してください。</div>
+                )}
               </div>
-              <button className="btn-ghost border border-app text-xs px-2 py-1.5 shrink-0 flex items-center gap-1" onClick={() => void copy(w)}>
-                {copiedId === w.id ? <Check size={13} /> : <Copy size={13} />} {copiedId === w.id ? "コピー済み" : "URLをコピー"}
-              </button>
+              {w.token ? (
+                <button className="btn-ghost border border-app text-xs px-2 py-1.5 shrink-0 flex items-center gap-1" onClick={() => void copy(w)}>
+                  {copiedId === w.id ? <Check size={13} /> : <Copy size={13} />} {copiedId === w.id ? "コピー済み" : "URLをコピー"}
+                </button>
+              ) : null}
               <button className="btn-ghost border border-app text-xs px-2 py-1.5 shrink-0 text-red-400" onClick={() => void remove(w.id)} aria-label="Webhook を削除">
                 <Trash2 size={13} />
               </button>

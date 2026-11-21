@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { createHash } from "crypto";
 import { isRateLimited } from "@/lib/rateLimit";
 import { pushChannelMessage, pushUnreadChanged } from "@/lib/realtimeNotify";
 import { getChannelAudience } from "@/lib/channelAudience";
@@ -15,8 +16,10 @@ export async function POST(req: Request, context: { params: Promise<{ channelId:
   const auth = req.headers.get("authorization") || "";
   const token = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
   if (!token) return NextResponse.json({ error: "トークンが必要です" }, { status: 401 });
+  // トークンは SHA-256 ハッシュで照合する (DB にはハッシュだけ保存)。
+  const tokenHash = createHash("sha256").update(token).digest("hex");
   const bot = await prisma.botToken.findUnique({
-    where: { token },
+    where: { tokenHash },
     include: {
       botUser: { select: { id: true, displayName: true } },
       server: { select: { id: true } },

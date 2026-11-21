@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { isRateLimited } from "@/lib/rateLimit";
+import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
 import dns from "node:dns";
 
 // GET /api/ogp?url= — リンク先の OGP メタデータを取得してカード表示に使う。
@@ -221,7 +222,11 @@ export async function GET(req: Request) {
   let image: string | null = null;
   if (rawImage) {
     try {
-      image = new URL(rawImage, current.href).href;
+      const resolved = new URL(rawImage, current.href).href;
+      // B1 (2026-11-21 01:41 #2): og:image も投稿画像と同じ allowlist で弾く。
+      // 任意ホストを許すと、リンク1つで閲覧者全員の IP・UA が画像ホストへ
+      // 漏れる (トラッキングピクセル)。許可外は画像なしで返す。
+      image = isAllowedPostImageUrl(resolved) ? resolved : null;
     } catch {
       image = null;
     }

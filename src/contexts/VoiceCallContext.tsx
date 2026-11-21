@@ -1,8 +1,9 @@
 "use client";
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { useSession } from "next-auth/react";
-import { useVoiceChannel, VoicePeer } from "@/hooks/useVoiceChannel";
+import { useVoiceChannel, VoicePeer, VoiceCallEvent } from "@/hooks/useVoiceChannel";
 import { getSocket } from "@/lib/socket";
+import { setActivitySource } from "@/lib/activity";
 
 interface VoiceCallTarget {
   channelId: string;
@@ -22,6 +23,10 @@ interface VoiceCallContextValue {
   audioEnabled: boolean;
   screenSharing: boolean;
   deafened: boolean;
+  /** 通話の経過秒数（ボイスチャンネル参加中のみ進む）。 */
+  callElapsedSec: number;
+  /** 直近の参加・退出イベント（最大3件・6秒で消える）。 */
+  callEvents: VoiceCallEvent[];
   /** DM通話中かどうか (GlobalCallManager が app:dm-call-state で知らせる)。 */
   dmCallActive: boolean;
   noiseSuppression: boolean;
@@ -51,12 +56,31 @@ const VoiceCallContext = createContext<VoiceCallContextValue | null>(null);
 
 // レイアウトに1つだけ配置し、どのページに遷移してもボイスチャット接続が切れないようにする
 export function VoiceCallProvider({ children }: { children: React.ReactNode }) {
-  const voice = useVoiceChannel();
+  // #13 (2026-11-21): デフン状態は useVoiceChannel より先に作り、フックへ渡す
+  // （サウンドボードの再生可否の判定に使う）。
+  const [deafened, setDeafened] = useState(false);
+  const voice = useVoiceChannel({ deafened });
   const { data: session } = useSession();
   const meId = (session?.user as any)?.id as string | undefined;
   const [target, setTarget] = useState<VoiceCallTarget | null>(null);
   const targetRef = useRef<VoiceCallTarget | null>(null);
-  const [deafened, setDeafened] = useState(false);
+  // D5: toggleDeafen・再接続時の再送から最新のデフン状態を読むための ref。
+  const deafenedRef = useRef(false);
+  // D5: 通話の経過時間。参加した瞬間を起点に1秒刻みで進める。
+  const [callElapsedSec, setCallElapsedSec] = useState(0);
+  const joinedAtRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!voice.joined) {
+      joinedAtRef.current = null;
+      setCallElapsedSec(0);
+      return;
+    }
+    if (joinedAtRef.current === null) joinedAtRef.current = Date.now();
+    const t = window.setInterval(() => {
+      setCallElapsedSec(Math.floor((Date.now() - (joinedAtRef.current ?? Date.now())) / 1000));
+    }, 1000);
+    return () => window.clearInterval(t);
+  }, [voice.joined]);
   // #3: 再接続時に voice:join を再送するための直近の参加引数。
   const lastJoinRef = useRef<{
     userId: string;
@@ -81,6 +105,9 @@ export function VoiceCallProvider({ children }: { children: React.ReactNode }) {
   // (参加後にカメラを付けた場合でもサーバー側の表示が戻らないようにする)。
   // screenSharing も現在の状態を送る (送らないとサーバー側が false で
   // 上書きし、共有中の画面が他参加者の小さいカメラ枠に押し込まれる)。
+  // #15 (2026-11-21 2141) 以降、サーバーは join の video/screenSharing/deafened
+  // を無視して全て false で初期化するため、上のフラグは表示上の名残。
+  // 実際の状態は join 再送の直後に toggle で送り直す (下記)。
   useEffect(() => {
     const s = getSocket();
     const onConnect = () => {
@@ -95,9 +122,17 @@ export function VoiceCallProvider({ children }: { children: React.ReactNode }) {
         video: v.videoEnabled,
         audio: v.audioEnabled,
         screenSharing: v.screenSharing,
+        // D5: 再接続時もデフン状態を引き継ぐ。
+        deafened: deafenedRef.current,
         displayName: args.extras?.displayName,
         avatarUrl: args.extras?.avatarUrl,
       });
+      // #15 フォローアップ (2026-11-21 2141): サーバーは join 時の申告フラグを
+      // 無視して全て false で初期化するため、join 再送の直後に現在の状態を
+      // toggle で送り直す。false のものはサーバー初期値と一致するため送らない。
+      if (v.videoEnabled) s.emit("voice:toggle-video", { channelId: t.channelId, video: true });
+      if (v.screenSharing) s.emit("voice:toggle-screenshare", { channelId: t.channelId, screenSharing: true });
+      if (deafenedRef.current) s.emit("voice:toggle-deafen", { channelId: t.channelId, deafened: true });
     };
     s.on("connect", onConnect);
     return () => {
@@ -113,6 +148,19 @@ export function VoiceCallProvider({ children }: { children: React.ReactNode }) {
     window.addEventListener("app:dm-call-state", onDmCallState);
     return () => window.removeEventListener("app:dm-call-state", onDmCallState);
   }, []);
+
+  // Discord風アクティビティ表示: ボイス参加中は「🔊 〈チャンネル名〉で通話中」、
+  // DM通話中は「🔊 DM通話で通話中」を公開する。抜けたら消す。
+  useEffect(() => {
+    if (voice.joined && target) {
+      setActivitySource("voice", { type: "voice", label: target.channelName });
+    } else if (dmCallActive) {
+      setActivitySource("voice", { type: "voice", label: "DM通話" });
+    } else {
+      setActivitySource("voice", null);
+    }
+    return () => setActivitySource("voice", null);
+  }, [voice.joined, target, dmCallActive]);
 
   // C-P1-4: ステージの昇格・降格を、チャンネルページにいなくても反映する。
   // StagePanel の強制ミュート effect はチャンネルページにいる場合のみ有効で、
@@ -178,6 +226,11 @@ export function VoiceCallProvider({ children }: { children: React.ReactNode }) {
     lastJoinRef.current = { userId, name, video, extras };
     try {
       await voice.join(nextTarget.channelId, userId, name, video, extras);
+      // D5: チャンネル移動時もデフン状態を引き継ぐ。voice:join 時点では
+      // 常に false で入るため、入室直後に送り直す。
+      if (deafenedRef.current) {
+        getSocket().emit("voice:toggle-deafen", { channelId: nextTarget.channelId, deafened: true });
+      }
     } catch (e) {
       // 参加に失敗したら対象を戻す（VoiceStatusBar 等に残らないようにする）。
       targetRef.current = null;
@@ -199,6 +252,7 @@ export function VoiceCallProvider({ children }: { children: React.ReactNode }) {
     prevSpeakerRef.current = null;
     // 切断時にスピーカーミュートをリセットする。再参加しても無音のままにならない。
     setDeafened(false);
+    deafenedRef.current = false;
     micWasOnBeforeDeafenRef.current = false;
   }, [voice]);
 
@@ -218,18 +272,22 @@ export function VoiceCallProvider({ children }: { children: React.ReactNode }) {
   }, [leave]);
 
   // Discordの「スピーカーをミュート」相当: 相手の音声再生を止めると同時に、
-  // 自分のマイクも自動でミュートする(解除時はミュート前のマイク状態に戻す)
+  // 自分のマイクも自動でミュートする(解除時はミュート前のマイク状態に戻す)。
+  // D5: サーバーへも送り、他参加者の画面に赤ヘッドホンを出す。
   const toggleDeafen = useCallback(() => {
-    setDeafened((prev) => {
-      const next = !prev;
-      if (next) {
-        micWasOnBeforeDeafenRef.current = voice.audioEnabled;
-        if (voice.audioEnabled) voice.toggleAudio();
-      } else if (micWasOnBeforeDeafenRef.current && !voice.audioEnabled) {
-        voice.toggleAudio();
-      }
-      return next;
-    });
+    const next = !deafenedRef.current;
+    deafenedRef.current = next;
+    setDeafened(next);
+    if (next) {
+      micWasOnBeforeDeafenRef.current = voice.audioEnabled;
+      if (voice.audioEnabled) voice.toggleAudio();
+    } else if (micWasOnBeforeDeafenRef.current && !voice.audioEnabled) {
+      voice.toggleAudio();
+    }
+    const channelId = targetRef.current?.channelId;
+    if (channelId && voice.joined) {
+      getSocket().emit("voice:toggle-deafen", { channelId, deafened: next });
+    }
   }, [voice]);
 
   return (
@@ -244,6 +302,8 @@ export function VoiceCallProvider({ children }: { children: React.ReactNode }) {
         audioEnabled: voice.audioEnabled,
         screenSharing: voice.screenSharing,
         deafened,
+        callElapsedSec,
+        callEvents: voice.callEvents,
         dmCallActive,
         channelId: target?.channelId || null,
         channelName: target?.channelName || null,

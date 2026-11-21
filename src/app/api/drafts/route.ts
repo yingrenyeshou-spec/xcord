@@ -11,6 +11,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { imageUrlSchema } from "@/lib/validation";
 import { normalizeVisibility } from "@/lib/visibility";
+import { isRateLimited } from "@/lib/rateLimit";
 
 const DRAFT_MAX_PER_USER = 30;
 
@@ -74,6 +75,29 @@ function sanitizeExtrasDraft(input: any): any[] | null {
   return cleaned.length > 0 ? cleaned : null;
 }
 
+// 2026-11-21 B8 #13: 下書きの pollDraft を投票と同じ形で検証・正規化する。
+// postCreateSchema の poll と同じ bounds（question ≤140字、options ≤4件×≤60字、
+// durationHours 1〜168）。編集中の空文字の選択肢は残す（PollComposer の
+// DEFAULT_POLL は ["", ""] のため、落とすと編集中の投票が消える）。
+// 質問も選択肢も無いものは null にする。
+function sanitizePollDraft(input: any): any | null {
+  if (!input || typeof input !== "object" || Array.isArray(input)) return null;
+  const question = typeof input.question === "string" ? input.question.trim().slice(0, 140) : "";
+  const options = Array.isArray(input.options)
+    ? input.options
+        .filter((o: any) => typeof o === "string")
+        .map((o: string) => o.trim().slice(0, 60))
+        .slice(0, 4)
+    : [];
+  const durationHours =
+    typeof input.durationHours === "number" && Number.isFinite(input.durationHours)
+      ? Math.min(168, Math.max(1, Math.floor(input.durationHours)))
+      : 24;
+  const multiSelect = !!input.multiSelect;
+  if (!question && options.length === 0) return null;
+  return { question, options, durationHours, multiSelect };
+}
+
 export async function GET() {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
@@ -90,6 +114,12 @@ export async function POST(req: Request) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
 
+  // 2026-11-21 B8 #12: 下書き保存の連打で DB へ負荷をかけられないよう、
+  // 軽い制限を付ける（自動保存は頻繁に走るため 60回/分と緩めにする）。
+  if (isRateLimited(`draft-save:${session.user.id}`, 60, 60_000)) {
+    return NextResponse.json({ error: "下書きの保存が多すぎます。少し待ってください" }, { status: 429 });
+  }
+
   const body = await req.json().catch(() => ({}));
   const content = String(body.content || "").slice(0, 500);
   // C1 (2026-11-19): 下書き保存時も投稿と同じホスト制限を適用する。
@@ -103,7 +133,12 @@ export async function POST(req: Request) {
   const quotePostId = typeof body.quotePostId === "string" ? body.quotePostId : null;
   const quoteMode = ["normal", "image-only", "none"].includes(body.quoteMode) ? body.quoteMode : "normal";
   const replyToId = typeof body.replyToId === "string" ? body.replyToId : null;
-  const pollDraft = body.pollDraft && typeof body.pollDraft === "object" ? body.pollDraft : null;
+  // 2026-11-21 B8 #13: 下書きの pollDraft を投票と同じ形で検証・正規化する
+  // （question ≤140字、options 2〜4件×≤60字、durationHours 1〜168）。
+  // 従来は型チェックのみで、API 直叩きで任意の巨大・不正形 JSON を保存でき、
+  // 復元時に PollComposer へそのまま渡されていた。編集中の投票
+  // （空文字の選択肢を含む）は落とさず、形と大きさだけ整える。
+  const pollDraft = sanitizePollDraft(body.pollDraft);
   const isAuto = !!body.isAuto;
   // 日次 11-16 #1: 動画メタデータ (ポスター等) と画像の alt テキストも下書きに残す。
   // 復元時に動画メタ・alt が失われていた問題の対応。添付 URL のものだけに絞る。

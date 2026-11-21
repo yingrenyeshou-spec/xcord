@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import useSWR from "swr";
 import { ArrowLeft } from "lucide-react";
@@ -19,6 +19,12 @@ export default function PostThreadPage() {
   const postId = params?.id as string;
   const { data: session } = useSession();
   const { data: post, mutate } = useSWR(postId ? `/api/posts/${postId}` : null, fetcher);
+  // 2026-11-21 B8 #1: ライブ返信の表示可否判定に使う設定
+  // （ホームの newPostFilterRef と同じ SWR キー。キャッシュは共有されるため取得は増えない）。
+  const { data: blocksData } = useSWR("/api/me/blocks", fetcher);
+  const { data: feedHideData } = useSWR("/api/feed/hide", fetcher);
+  const { data: mutedWordsData } = useSWR("/api/me/muted-words", fetcher);
+  const { data: meData } = useSWR("/api/me", fetcher);
   // 返信の並び替え（B-44）。X と同じ3種：新しい順・古い順・話題の順。
   const [replySort, setReplySort] = useState<"latest" | "oldest" | "top">("oldest");
   // 返信の追加ページング（#5）。API は先頭ページに repliesNextCursor
@@ -27,6 +33,63 @@ export default function PostThreadPage() {
   const [extraCursor, setExtraCursor] = useState<string | null | undefined>(undefined);
   const [loadingMoreReplies, setLoadingMoreReplies] = useState(false);
   useEffect(() => { setExtraReplies([]); setExtraCursor(undefined); }, [postId]);
+  // 2026-11-21 B8 #1: ミュート/ブロックした作者、feedHide した作者・投稿、
+  // センシティブ非表示、ミュートワード該当（本文・引用・投票文）を弾く
+  // 判定（ホームの isHiddenPost と同じ意味論）。ソケットハンドラは
+  // 登録時の値を閉じ込めるため、ref 経由で読む。
+  const replyFilter = useMemo(() => {
+    const mutedWordsLower: string[] = ((mutedWordsData?.words || []).map((w: any) => w.word).filter(Boolean) as string[]).map((w) => w.toLowerCase());
+    return {
+      mutedAuthorIds: new Set<string>((blocksData?.muted || []).map((u: any) => u.id)),
+      blockedAuthorIds: new Set<string>((blocksData?.blocked || []).map((u: any) => u.id)),
+      hiddenPostIds: new Set<string>((Array.isArray(feedHideData) ? feedHideData : []).map((h: any) => h.postId).filter(Boolean)),
+      hiddenAuthorIds: new Set<string>((Array.isArray(feedHideData) ? feedHideData : []).map((h: any) => h.authorId).filter(Boolean)),
+      mutedWordsLower,
+      sensitiveHide: meData?.sensitiveVisibility === "hide",
+    };
+  }, [blocksData, feedHideData, mutedWordsData, meData]);
+  const replyFilterRef = useRef(replyFilter);
+  useEffect(() => { replyFilterRef.current = replyFilter; }, [replyFilter]);
+  const isHiddenReply = (reply: any, f: typeof replyFilter) => {
+    if (!reply?.id) return false;
+    if (f.mutedAuthorIds.has(reply.author?.id) || f.blockedAuthorIds.has(reply.author?.id)) return true;
+    if (f.hiddenPostIds.has(reply.id) || f.hiddenAuthorIds.has(reply.author?.id)) return true;
+    if (f.sensitiveHide && reply.isSensitive && reply.author?.id !== session?.user?.id) return true;
+    if (f.mutedWordsLower.length > 0) {
+      const pollText = reply.poll
+        ? `${reply.poll.question || ""} ${(reply.poll.options || []).map((o: any) => o.label || "").join(" ")}`
+        : "";
+      const text = `${reply.content || ""} ${reply.quotePost?.content || ""} ${pollText}`.toLowerCase();
+      if (f.mutedWordsLower.some((w) => w && text.includes(w))) return true;
+    }
+    return false;
+  };
+  // 2026-11-21 B8 #5/#14: スレッド内の投稿 ID・作者を引くための ref。
+  // onReply の replyToUsername 解決と onUpdated の対象判定に使う。
+  const threadPostIdsRef = useRef(new Set<string>());
+  const threadAuthorByIdRef = useRef(new Map<string, any>());
+  useEffect(() => {
+    const ids = new Set<string>();
+    const authors = new Map<string, any>();
+    const addPost = (p: any) => {
+      if (!p?.id) return;
+      ids.add(p.id);
+      if (p.author) authors.set(p.id, p.author);
+      if (p.quotePost?.id) ids.add(p.quotePost.id);
+    };
+    addPost(post);
+    for (const a of post?.ancestors || []) addPost(a);
+    for (const r of post?.replies || []) addPost(r);
+    for (const r of extraReplies) addPost(r);
+    threadPostIdsRef.current = ids;
+    threadAuthorByIdRef.current = authors;
+  }, [post, extraReplies]);
+  // 2026-11-21 B8 #6: 深い階層の返信の追加ページング用。
+  // childCursors[親ID] = 次ページのカーソル（`ISO|id`）。null は読み切り。
+  const [childCursors, setChildCursors] = useState<Record<string, string | null>>({});
+  const [extraCappedIds, setExtraCappedIds] = useState<string[]>([]);
+  const [loadingChildId, setLoadingChildId] = useState<string | null>(null);
+  useEffect(() => { setChildCursors({}); setExtraCappedIds([]); }, [postId]);
   // 他の場所で投稿が削除・更新されたらこの詳細ページも即座に反映する
   // (ホームの post:new と同じ購読)。
   useEffect(() => {
@@ -41,20 +104,40 @@ export default function PostThreadPage() {
       setExtraReplies((prev) => prev.filter((x: any) => x.id !== deletedId));
       mutate();
     };
-    const onUpdated = () => mutate();
-    // 11:41 #2: 他人の新規返信をライブで届ける。サーバー側 (別班) が
-    // 返信作成時に `post:reply` ({ post }、post は整形済み返信投稿で
+    // 2026-11-21 B8 #14: 表示中の投稿・祖先・返信・引用先の編集のときだけ
+    // 再取得する。無関係な投稿の編集で毎回 API を叩かないようにする。
+    const onUpdated = (updated: any) => {
+      const updatedId = typeof updated === "string" ? updated : updated?.id;
+      if (!updatedId) return;
+      if (updatedId === postId || threadPostIdsRef.current.has(updatedId)) mutate();
+    };
+    // 11:41 #2: 他人の新規返信をライブで届ける。サーバー側が
+    // 返信作成時に `post:reply` ({ post, rootPostId }、post は整形済み返信投稿で
     // parentId を含む) を配信する。表示中の投稿への返信のときだけ
     // SWR を再取得する (楽観的な prepend はしない)。
     const onReply = (payload: any) => {
       const reply = payload?.post;
-      if (!reply?.parentId || reply.parentId !== postId) return;
+      if (!reply?.id || !reply?.parentId) return;
+      // 2026-11-21 B8 #1: ブロック／ミュート／ミュートワードに当たる返信は
+      // 一覧へ追加しない（ホームの onNew と同じ判定）。
+      if (isHiddenReply(reply, replyFilterRef.current)) return;
+      const isDirect = reply.parentId === postId;
+      // 2026-11-21 B8 #5: ネストした返信（返信への返信）は rootPostId で判定する。
+      const isNested = !isDirect && payload?.rootPostId === postId;
+      if (!isDirect && !isNested) return;
       mutate();
       // 2026-11-20 19:41 #3: 101件目以降の返信は先頭ページ (100件) に入らないため
       // mutate() の再取得だけでは表示されない。ライブで届いた返信は extraReplies
       // へ追加する (allReplies の重複排除で、再取得後に先頭ページに入った分は
-      // 二重表示にならない)。
-      setExtraReplies((prev) => (prev.some((x: any) => x.id === reply.id) ? prev : [...prev, reply]));
+      // 二重表示にならない)。ネスト返信は replyToUsername を現在の
+      // スレッドから引く（無ければ付けない）。
+      const withReplyTo = isNested
+        ? (() => {
+            const parentAuthor = threadAuthorByIdRef.current.get(reply.parentId);
+            return parentAuthor?.username ? { ...reply, replyToUsername: parentAuthor.username } : reply;
+          })()
+        : reply;
+      setExtraReplies((prev) => (prev.some((x: any) => x.id === reply.id) ? prev : [...prev, withReplyTo]));
     };
     // 11:41 #14: 公開範囲を狭められた投稿の即時反映 (ホームの
     // onVisibilityNarrowed と同じペイロード { postId, authorId }、
@@ -99,14 +182,16 @@ export default function PostThreadPage() {
   };
   // 2026-11-20 19:41 #3: 先頭ページと extraReplies の重複を除く
   // (ライブ追加分が再取得で先頭ページに入った場合)。
+  // 2026-11-21 B8 #1: ライブ追加分はブロック／ミュート／ミュートワードでも
+  // 絞る（設定を変えた後に届いた分が残らないように）。
   const allReplies = useMemo(() => {
     const seen = new Set<string>();
-    return [...(post?.replies || []), ...extraReplies].filter((r: any) => {
+    return [...(post?.replies || []), ...extraReplies.filter((r: any) => !isHiddenReply(r, replyFilter))].filter((r: any) => {
       if (seen.has(r.id)) return false;
       seen.add(r.id);
       return true;
     });
-  }, [post?.replies, extraReplies]);
+  }, [post?.replies, extraReplies, replyFilter]);
   const sortedReplies = useMemo(() => {
     const list = [...allReplies];
     const engagement = (r: any) => {
@@ -122,6 +207,32 @@ export default function PostThreadPage() {
     }
     return list.sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
   }, [allReplies, replySort]);
+  // 2026-11-21 B8 #6: 深い階層の返信の追加読み込み。API は
+  // ?repliesParentId=<親ID> でその親の子返信だけを返す（50件ずつ）。
+  const cappedIds = useMemo(
+    () => new Set<string>([...(post?.cappedReplyIds || []), ...extraCappedIds]),
+    [post?.cappedReplyIds, extraCappedIds]
+  );
+  const loadMoreChildReplies = async (parentId: string) => {
+    if (loadingChildId) return;
+    const cursor = childCursors[parentId];
+    if (cursor === null) return; // 読み切り
+    setLoadingChildId(parentId);
+    try {
+      const [iso, id] = cursor ? String(cursor).split("|") : ["", ""];
+      const qs = cursor ? `&repliesCursor=${encodeURIComponent(iso)}&repliesCursorId=${encodeURIComponent(id || "")}` : "";
+      const data = await fetcher(`/api/posts/${postId}?repliesParentId=${encodeURIComponent(parentId)}${qs}`);
+      const seen = new Set([...(post?.replies || []), ...extraReplies].map((x: any) => x.id));
+      const fresh = (data?.replies || []).filter((r: any) => !seen.has(r.id));
+      setExtraReplies((prev) => [...prev, ...fresh]);
+      setChildCursors((prev) => ({ ...prev, [parentId]: data?.repliesNextCursor ?? null }));
+      if (Array.isArray(data?.cappedReplyIds) && data.cappedReplyIds.length > 0) {
+        setExtraCappedIds((prev) => Array.from(new Set([...prev, ...data.cappedReplyIds])));
+      }
+    } finally {
+      setLoadingChildId(null);
+    }
+  };
   const autoFocusReply = searchParams?.get("reply") === "1";
 
   // 返信制限：メンション限定で自分がメンションされていない場合は返信欄を出さない。
@@ -223,6 +334,13 @@ export default function PostThreadPage() {
             {sortedReplies.map((r: any, i: number) => (
               <div key={r.id} className="reply-scroll-item">
                 <PostCard post={r} onDelete={() => { setExtraReplies((prev) => prev.filter((x: any) => x.id !== r.id)); mutate(); }} index={i} />
+                {cappedIds.has(r.id) && childCursors[r.id] !== null && (
+                  <div className="px-4 pb-2">
+                    <button onClick={() => loadMoreChildReplies(r.id)} disabled={loadingChildId === r.id} className="text-xs text-muted hover:text-primary disabled:opacity-50">
+                      {loadingChildId === r.id ? "読み込み中…" : "返信をもっと見る"}
+                    </button>
+                  </div>
+                )}
               </div>
             ))}
           </div>

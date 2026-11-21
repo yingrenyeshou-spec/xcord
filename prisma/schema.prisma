@@ -50,6 +50,8 @@ model User {
   notifyMentions Boolean @default(true)
   notifyFollows  Boolean @default(true)
   notifyGameHosted Boolean @default(true)
+  // 2026-11-21 B2 日次#1: 管理者からの全体通知 (announcement) のオプトアウト。既定ON。
+  notifyAnnouncement Boolean @default(true)
   // 通知を画面上部バナー（TopBannerCenter）で表示するか。既定ON。
   // OFF にするとバナーは出ない（赤バッジ・未読・通知一覧は通常どおり更新される）。
   notifyBanner   Boolean @default(true)
@@ -1109,6 +1111,8 @@ model GroupMessage {
   imageUrl       String?
   images         String[]          @default([])
   replyToId      String?
+  replyTo        GroupMessage?     @relation("GroupMessageReply", fields: [replyToId], references: [id], onDelete: SetNull)
+  replies        GroupMessage[]    @relation("GroupMessageReply")
   editedAt       DateTime?
   expiresAt      DateTime? // 消えるメッセージ: この時刻を過ぎたら会話から表示しない (定期クリーンアップで削除)
   conversation   GroupConversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
@@ -1253,6 +1257,8 @@ model VerificationRequest {
 
 // Bot アカウント（B-53）。サーバーごとに Bot を作り、トークンで投稿する。
 // Bot は専用の User 行（isBot=true）を持ち、サーバーのメンバーでもある。
+// トークンは SHA-256 ハッシュだけ保存し、平文は作成時のレスポンスで1回だけ返す
+// （アカウント切替トークンと同じ方式。DB 漏洩時にそのまま使われないように）。
 model BotToken {
   id         String   @id @default(cuid())
   serverId   String
@@ -1260,7 +1266,7 @@ model BotToken {
   botUserId  String   @unique
   botUser    User     @relation("BotTokenUser", fields: [botUserId], references: [id], onDelete: Cascade)
   name       String
-  token      String   @unique
+  tokenHash  String   @unique
   creatorId  String
   creator    User     @relation("BotTokenCreator", fields: [creatorId], references: [id], onDelete: Cascade)
   createdAt  DateTime @default(now())
@@ -1287,7 +1293,9 @@ model Webhook {
   channelId  String
   name       String
   avatarUrl  String?
-  token      String           @unique
+  // トークンは SHA-256 ハッシュだけ保存し、平文は作成時のレスポンスで1回だけ返す
+  // （BotToken と同じ方式。DB 漏洩時にそのまま使われないように）。
+  tokenHash  String           @unique
   creatorId  String
   channel    Channel          @relation(fields: [channelId], references: [id], onDelete: Cascade)
   server     Server           @relation(fields: [serverId], references: [id], onDelete: Cascade)

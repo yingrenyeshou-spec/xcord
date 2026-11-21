@@ -5,9 +5,9 @@ import { prisma } from "@/lib/prisma";
 import { logAudit } from "@/lib/auditLog";
 import { hasServerPermission, canViewChannel } from "@/lib/permissions";
 import { pushServerEvent, pushUserEvent } from "@/lib/realtimeNotify";
-import { parseJsonBody } from "@/lib/safeJson";
+import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 import { safeText } from "@/lib/validation";
-import { safeHref } from "@/lib/safeHref";
+import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
 import { isRateLimited } from "@/lib/rateLimit";
 
 // ページング用クエリの解析。未指定なら undefined (従来通り全件)。
@@ -46,7 +46,7 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
       members: {
         ...(paginatingMembers ? { take: membersLimit, skip: membersOffset, orderBy: { joinedAt: "asc" as const } } : {}),
         include: {
-          user: { select: { id: true, username: true, displayName: true, avatarUrl: true, bannerUrl: true, accentColor: true, customStatus: true, avatarDecoration: true, badges: true, isAdmin: true, createdAt: true, bio: true } },
+          user: { select: { id: true, username: true, displayName: true, avatarUrl: true, bannerUrl: true, accentColor: true, customStatus: true, avatarDecoration: true, badges: true, isAdmin: true, isBot: true, createdAt: true, bio: true } },
           roles: { include: { role: true } },
         },
       },
@@ -120,7 +120,13 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
     }
   }
 
-  const body: any = await parseJsonBody(req);
+  let body: any;
+  try {
+    body = await parseJsonBody(req);
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    throw e;
+  }
   if (!body) return NextResponse.json({ error: "リクエストの形式が不正です" }, { status: 400 });
   const data: any = {};
   if (typeof body.isPublic === "boolean") data.isPublic = body.isPublic;
@@ -155,17 +161,18 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
     }
     data.description = description.trim() || null;
   }
+  // B1 (2026-11-21 01:41 #3): iconUrl・bannerUrl も投稿画像と同じ allowlist で弾く。
   if (typeof body.iconUrl === "string") {
     const iconUrl = body.iconUrl.trim();
-    if (iconUrl && !safeHref(iconUrl)) {
-      return NextResponse.json({ error: "アイコンURLの形式が不正です" }, { status: 400 });
+    if (iconUrl && !isAllowedPostImageUrl(iconUrl)) {
+      return NextResponse.json({ error: "アイコンはアップロードした画像を指定してください" }, { status: 400 });
     }
     data.iconUrl = iconUrl || null;
   }
   if (typeof body.bannerUrl === "string") {
     const bannerUrl = body.bannerUrl.trim();
-    if (bannerUrl && !safeHref(bannerUrl)) {
-      return NextResponse.json({ error: "バナーURLの形式が不正です" }, { status: 400 });
+    if (bannerUrl && !isAllowedPostImageUrl(bannerUrl)) {
+      return NextResponse.json({ error: "バナーはアップロードした画像を指定してください" }, { status: 400 });
     }
     data.bannerUrl = bannerUrl || null;
   }

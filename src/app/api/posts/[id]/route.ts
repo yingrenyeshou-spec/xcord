@@ -175,11 +175,19 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
     return NextResponse.json({ error: "この投稿は表示できません" }, { status: 403 });
   }
 
+  // 2026-11-21 B8 #6: ?repliesParentId=<ID> は、その親の子返信だけを
+  // 50件ずつ返す追加読み込み用（深い階層の101件目以降を読む手段）。
+  // 子返信の追加読み込みでは閲覧数を数えない（「もっと見る」のたびに
+  // +1 されるのを防ぐ）。
+  const replyParams = new URL(req.url).searchParams;
+  const repliesParentId = (replyParams.get("repliesParentId") || "").trim();
+  const isChildFetch = repliesParentId.length > 0;
+
   // P1-13: 閲覧数。canView を通った (表示が許可された) 閲覧だけを数える。
   // 見られない投稿の閲覧が件数に漏れることはない。同一閲覧者の連打・再読み込みは
   // shouldCountView (同一ユーザー/同一日は 1 回) で弾く。
   const viewerKey = meId || `ip:${getClientIp(req.headers)}`;
-  if (shouldCountView(viewerKey, params.id)) {
+  if (!isChildFetch && shouldCountView(viewerKey, params.id)) {
     await prisma.post.update({
       where: { id: params.id },
       data: { viewCount: { increment: 1 } },
@@ -190,7 +198,8 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
   // 祖先スレッド(この投稿が返信している元投稿を、遡れるところまで遡って取得)
   // タイムライン上で「何に対する返信か」がひと目で分かるよう、本文付きで返す。
   const ancestors: any[] = [];
-  {
+  // 子返信の追加読み込みでは祖先は不要（クライアントは既に持っている）。
+  if (!isChildFetch) {
     let cursorParentId: string | null | undefined = post.parentId;
     let guard = 0;
     while (cursorParentId && guard < MAX_DEPTH) {
@@ -216,7 +225,6 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
   // カーソル (repliesNextCursor) は `ISO|id` 形式で返す。
   const REPLY_LEVEL_TAKE = 100;
   const REPLY_PAGE_TAKE = 50;
-  const replyParams = new URL(req.url).searchParams;
   const cursorRaw = (replyParams.get("repliesCursor") || "").trim();
   const cursorIdRaw = (replyParams.get("repliesCursorId") || "").trim();
   const cursorDate = cursorRaw ? new Date(cursorRaw) : null;
@@ -227,20 +235,28 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
       ? { OR: [{ createdAt: { gt: cursorDate } }, { createdAt: cursorDate, id: { gt: cursorIdRaw } }] }
       : { createdAt: { gt: cursorDate } };
   }
-  const firstLevelTake = hasCursor ? REPLY_PAGE_TAKE : REPLY_LEVEL_TAKE;
+  // 子返信の追加読み込みは常に 50 件ずつ（カーソル無しの初回も）。
+  const firstLevelTake = hasCursor || isChildFetch ? REPLY_PAGE_TAKE : REPLY_LEVEL_TAKE;
 
   const allReplies: any[] = [];
-  let parentIds = [params.id];
+  let parentIds = isChildFetch ? [repliesParentId] : [params.id];
   let firstLevelFetched: any[] = [];
   let repliesHasMore = false;
+  // 2026-11-21 B8 #6: 上限に達した階層の親ごとの取得件数を記録する。
+  // 後で groupBy と突き合わせて「子が上限超で頭打ちの親」を出す。
+  const levelStats: { parentIds: string[]; fetchedByParent: Map<string, number>; take: number }[] = [];
   for (let depth = 0; depth < MAX_DEPTH && parentIds.length > 0; depth += 1) {
+    const take = depth === 0 ? firstLevelTake : REPLY_LEVEL_TAKE;
     const level = await prisma.post.findMany({
       where:
         depth === 0
           ? { parentId: { in: parentIds }, ...replyCursorWhere }
           : { parentId: { in: parentIds } },
-      orderBy: { createdAt: "asc" },
-      take: depth === 0 ? firstLevelTake : REPLY_LEVEL_TAKE,
+      // 2026-11-21 最終レビュー: カーソルは (createdAt, id) の複合のため
+      // 並び順も同じ複合キーにする。createdAt だけだと同ミリ秒の行の順序が
+      // 不定になり、2ページ目以降で重複・欠落が出る (createMany の一括作成時)。
+      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+      take,
       include: replyInclude,
     });
     if (level.length === 0) break;
@@ -248,6 +264,9 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
       firstLevelFetched = level;
       repliesHasMore = level.length >= firstLevelTake;
     }
+    const fetchedByParent = new Map<string, number>();
+    for (const row of level) fetchedByParent.set(row.parentId, (fetchedByParent.get(row.parentId) || 0) + 1);
+    levelStats.push({ parentIds: [...parentIds], fetchedByParent, take });
     const visibleLevel = level.filter((r) => canView(r));
     allReplies.push(...visibleLevel);
     // 2026-11-20 11:41 #7: 次階層の親集合はフィルタ前の全件にする。
@@ -256,6 +275,25 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
     parentIds = level.map((p) => p.id);
   }
   allReplies.sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
+
+  // 2026-11-21 B8 #6/#7: 上限に達した階層だけ、親ごとの総子件数を数えて
+  // 頭打ちの親を出す（groupBy は1階層1クエリ。頭打ちしていない階層は
+  // 全件取得できているため数える必要はない）。
+  const cappedParentIds = new Set<string>();
+  for (const stat of levelStats) {
+    const fetchedTotal = Array.from(stat.fetchedByParent.values()).reduce((a, b) => a + b, 0);
+    if (fetchedTotal < stat.take) continue;
+    const totals = await prisma.post.groupBy({
+      by: ["parentId"],
+      where: { parentId: { in: stat.parentIds } },
+      _count: { _all: true },
+    }).catch(() => [] as { parentId: string | null; _count: { _all: number } }[]);
+    for (const t of totals) {
+      if (!t.parentId) continue;
+      if ((t._count?._all ?? 0) > (stat.fetchedByParent.get(t.parentId) || 0)) cappedParentIds.add(t.parentId);
+    }
+  }
+  const cappedReplyIds = Array.from(cappedParentIds);
 
   // 次ページ用のカーソルは、取得した直接の返信のうち最後の1件から作る
   // (見えない返信が混ざっていても位置がずれないよう、フィルタ前の行を使う)。
@@ -291,15 +329,45 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
     poll: (p as any).poll ? shapePoll((p as any).poll, meId) : null,
   });
 
-  const byId = new Map<string, any>([[post.id, post], ...allReplies.map((r) => [r.id, r] as const)]);
+  // 2026-11-21 B8 #6: 子返信の追加読み込みでは、親（repliesParentId）の
+  // 作者も replyToUsername 解決用に入れる（親自体は allReplies に無いため）。
+  let childParent: any = null;
+  if (isChildFetch) {
+    childParent = await prisma.post.findUnique({
+      where: { id: repliesParentId },
+      select: { id: true, author: { select: authorSelect } },
+    }).catch(() => null);
+  }
+  const byId = new Map<string, any>([
+    [post.id, post],
+    ...(childParent ? [[childParent.id, childParent] as const] : []),
+    ...allReplies.map((r) => [r.id, r] as const),
+  ]);
+  // 2026-11-21 B8 #7: 返信カードの _count.replies は不可視の返信も数えるため、
+  // 可視の子返信数に置き換える。頭打ちの親（子が上限超で全件が分からない
+  // もの）とカーソル付き取得時は元の件数のままにする（19:41 #3 と同じ扱い）。
+  const visibleChildCount = new Map<string, number>();
+  for (const r of allReplies) {
+    if (!r.parentId) continue;
+    visibleChildCount.set(r.parentId, (visibleChildCount.get(r.parentId) || 0) + 1);
+  }
   const shapedReplies = allReplies.map((r) => {
     const extra: any = {};
     if (r.parentId !== params.id) {
       const parentAuthor = byId.get(r.parentId)?.author;
       if (parentAuthor) extra.replyToUsername = parentAuthor.username;
     }
-    return { ...shape(r), ...extra };
+    const shaped = { ...shape(r), ...extra };
+    if (!hasCursor && !cappedParentIds.has(r.id)) {
+      shaped._count = { ...(r as any)._count, replies: visibleChildCount.get(r.id) ?? 0 };
+    }
+    return shaped;
   });
+
+  // 2026-11-21 B8 #6: 子返信の追加読み込みは、子返信＋カーソル＋頭打ち親だけ返す。
+  if (isChildFetch) {
+    return NextResponse.json({ replies: shapedReplies, repliesNextCursor, repliesHasMore, cappedReplyIds });
+  }
 
   // 2026-11-20 11:41 #12: _count.replies は不可視の返信も数えるため、
   // BFS で得た可視のトップレベル返信数に置き換える。カーソル付きの追加ページ
@@ -320,7 +388,7 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
     visibleTopLevelReplyCount === null
       ? shape(post)
       : { ...shape(post), _count: { ...(post as any)._count, replies: visibleTopLevelReplyCount } };
-  return NextResponse.json({ ...detailPost, ancestors: ancestors.map(shape), replies: shapedReplies, repliesNextCursor, repliesHasMore });
+  return NextResponse.json({ ...detailPost, ancestors: ancestors.map(shape), replies: shapedReplies, repliesNextCursor, repliesHasMore, cappedReplyIds });
 }
 
 // P1-9: 投稿の編集 (本文・画像・公開範囲)。投稿者本人または管理者のみ。

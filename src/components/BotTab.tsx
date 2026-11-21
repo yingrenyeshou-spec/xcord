@@ -15,6 +15,8 @@ export default function BotTab({ server }: { server: any }) {
   const [error, setError] = useState("");
   const [creating, setCreating] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  // 作成直後の平文トークン (この画面で1回だけ表示。再表示はできない)。
+  const [createdToken, setCreatedToken] = useState<{ id: string; token: string } | null>(null);
 
   const create = async () => {
     if (!name.trim()) return;
@@ -28,6 +30,7 @@ export default function BotTab({ server }: { server: any }) {
     const data = await res.json().catch(() => ({}));
     setCreating(false);
     if (!res.ok) { setError(data.error || "作成に失敗しました"); return; }
+    if (data.token) setCreatedToken({ id: data.id, token: data.token });
     setName("");
     void mutate();
   };
@@ -39,7 +42,9 @@ export default function BotTab({ server }: { server: any }) {
   };
 
   const copy = async (b: any) => {
-    await navigator.clipboard.writeText(b.token).catch(() => {});
+    const token = createdToken && createdToken.id === b.id ? createdToken.token : "";
+    if (!token) return;
+    await navigator.clipboard.writeText(token).catch(() => {});
     setCopiedId(b.id);
     setTimeout(() => setCopiedId((v) => (v === b.id ? null : v)), 2000);
   };
@@ -62,6 +67,12 @@ export default function BotTab({ server }: { server: any }) {
         </button>
       </div>
       {error && <div className="text-sm text-red-400">{error}</div>}
+      {createdToken && (
+        <div className="text-xs bg-amber-500/10 border border-amber-500/40 rounded-lg p-3 break-all">
+          <div className="font-medium text-amber-300 mb-1">トークンは今だけ表示されます。この画面を離れると再表示できません。</div>
+          <code className="font-mono">{createdToken.token}</code>
+        </div>
+      )}
       {list.length === 0 ? (
         <div className="text-sm text-muted">まだ Bot がありません。</div>
       ) : (
@@ -77,11 +88,17 @@ export default function BotTab({ server }: { server: any }) {
                 </button>
               </div>
               <div className="flex items-center gap-2">
-                <code className="text-xs bg-tertiary rounded px-2 py-1 truncate flex-1">{b.token}</code>
-                <button className="btn-ghost border border-app text-xs flex items-center gap-1" onClick={() => copy(b)}>
-                  {copiedId === b.id ? <Check size={13} /> : <Copy size={13} />}
-                  {copiedId === b.id ? "コピー済み" : "トークンをコピー"}
-                </button>
+                {createdToken && createdToken.id === b.id ? (
+                  <>
+                    <code className="text-xs bg-tertiary rounded px-2 py-1 truncate flex-1">{createdToken.token}</code>
+                    <button className="btn-ghost border border-app text-xs flex items-center gap-1" onClick={() => copy(b)}>
+                      {copiedId === b.id ? <Check size={13} /> : <Copy size={13} />}
+                      {copiedId === b.id ? "コピー済み" : "トークンをコピー"}
+                    </button>
+                  </>
+                ) : (
+                  <span className="text-xs text-muted">トークンは作成時に1回だけ表示されます（再表示できません）。忘れた場合は作り直してください。</span>
+                )}
               </div>
             </div>
           ))}

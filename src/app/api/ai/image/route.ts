@@ -65,24 +65,34 @@ async function editWithGemini(prompt: string, imageInput: string) {
   for (const model of IMAGE_EDIT_MODELS) {
     for (const key of keys) {
       try {
-        const response = await fetch("https://generativelanguage.googleapis.com/v1beta/interactions", {
-          method: "POST",
-          headers: { "x-goog-api-key": key, "Content-Type": "application/json" },
-          body: JSON.stringify({
-            model,
-            input: [
-              { type: "image", mime_type: source.mimeType, data: source.base64 },
-              {
-                type: "text",
-                text:
-                  `${prompt.slice(0, 1800)}\n\n` +
-                  "元画像の構図や主要な被写体は、指示がない限りできるだけ維持してください。" +
-                  "編集対象だけを自然に変更し、変更していない部分は不要に作り替えないでください。",
-              },
-            ],
-            response_format: { type: "image", mime_type: "image/png", image_size: "1K" },
-          }),
-        });
+        // 画像編集は時間がかかることがあるため 1 回の試行は 120 秒まで。
+        // タイムアウト時は次のモデル/キーへフォールオーバーする。
+        const editController = new AbortController();
+        const editTimer = setTimeout(() => editController.abort(), 120_000);
+        let response: Response;
+        try {
+          response = await fetch("https://generativelanguage.googleapis.com/v1beta/interactions", {
+            method: "POST",
+            headers: { "x-goog-api-key": key, "Content-Type": "application/json" },
+            signal: editController.signal,
+            body: JSON.stringify({
+              model,
+              input: [
+                { type: "image", mime_type: source.mimeType, data: source.base64 },
+                {
+                  type: "text",
+                  text:
+                    `${prompt.slice(0, 1800)}\n\n` +
+                    "元画像の構図や主要な被写体は、指示がない限りできるだけ維持してください。" +
+                    "編集対象だけを自然に変更し、変更していない部分は不要に作り替えないでください。",
+                },
+              ],
+              response_format: { type: "image", mime_type: "image/png", image_size: "1K" },
+            }),
+          });
+        } finally {
+          clearTimeout(editTimer);
+        }
         if (!response.ok) {
           const text = await response.text().catch(() => "");
           throw new Error(`Gemini image edit ${response.status}: ${text.slice(0, 300)}`);

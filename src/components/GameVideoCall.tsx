@@ -13,12 +13,15 @@
 import { useEffect, useState } from "react";
 import { useSession } from "next-auth/react";
 import useSWR from "swr";
-import { Loader2, Mic, MicOff, Phone, PhoneOff, ScreenShare, ScreenShareOff, Users, Video, VideoOff } from "lucide-react";
+import { Loader2, Mic, MicOff, Phone, PhoneOff, ScreenShare, ScreenShareOff, Users, Video, VideoOff, Headphones } from "lucide-react";
 import { useVoiceCall } from "@/contexts/VoiceCallContext";
 import { startOutgoingCall } from "@/components/GlobalCallManager";
 import Avatar from "@/components/Avatar";
 import FloatingCallWindow from "@/components/FloatingCallWindow";
 import ScreenShareView from "@/components/ScreenShareView";
+import { useMicLevel, speakingRingStyle } from "@/hooks/useVoiceActivity";
+import { formatCallDuration } from "@/lib/voiceFormat";
+import VoiceCallEvents from "@/components/VoiceCallEvents";
 import type { VoicePeer } from "@/hooks/useVoiceChannel";
 
 const fetcher = async (url: string) => {
@@ -27,12 +30,19 @@ const fetcher = async (url: string) => {
   return res.json();
 };
 
-function PeerVideoTile({ peer }: { peer: VoicePeer }) {
+function PeerVideoTile({ peer, focused, onFocus }: { peer: VoicePeer; focused?: boolean; onFocus?: () => void }) {
   // 画面共有中の相手の映像は共有画面そのものなので、タイルには映さない
   // （共有画面は ScreenShareView に出す）。video 要素は残して音声を保つ。
   const showVideo = peer.video && !peer.screenSharing && peer.stream;
+  // D5: 発言リング（チャンネル画面と同じく声量に比例）。カメラON時はタイル枠を光らせる。
+  const level = Math.min(1, Math.max(0, peer.speakingLevel || 0));
   return (
-    <div className="relative aspect-video bg-tertiary rounded-lg overflow-hidden flex items-center justify-center">
+    <div
+      onClick={onFocus}
+      title={focused ? "クリックでフォーカス解除" : "クリックで大きく表示"}
+      className={`relative aspect-video bg-tertiary rounded-lg overflow-hidden flex items-center justify-center animate-fade-up cursor-pointer ${focused ? "col-span-2 ring-2 ring-emerald-500" : ""}`}
+      style={level > 0 ? speakingRingStyle(level) : undefined}
+    >
       <video
         ref={(el) => {
           if (el) el.srcObject = peer.stream || null;
@@ -46,16 +56,29 @@ function PeerVideoTile({ peer }: { peer: VoicePeer }) {
       <span className="absolute bottom-1 left-1 text-[10px] bg-black/60 text-white px-1.5 py-0.5 rounded truncate max-w-[calc(100%-8px)]">
         {peer.displayName || peer.name}
         {peer.screenSharing ? "（共有中）" : ""}
+        {focused ? "（フォーカス中）" : ""}
+        {level > 0 && <span className="ml-1 inline-block w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" aria-label="発言中" />}
       </span>
-      {peer.audio === false && <MicOff size={12} className="absolute top-1 right-1 text-red-400" />}
+      {/* D5: デフン中は赤ヘッドホン（ミュートの赤マイクより優先） */}
+      {peer.deafened ? (
+        <Headphones size={12} className="absolute top-1 right-1 text-red-400" />
+      ) : (
+        peer.audio === false && <MicOff size={12} className="absolute top-1 right-1 text-red-400" />
+      )}
     </div>
   );
 }
 
-function LocalVideoTile({ stream, video, audio, name }: { stream: MediaStream | null; video: boolean; audio: boolean; name: string }) {
+function LocalVideoTile({ stream, video, audio, name, deafened, focused, onFocus }: { stream: MediaStream | null; video: boolean; audio: boolean; name: string; deafened?: boolean; focused?: boolean; onFocus?: () => void }) {
   const showVideo = video && stream;
+  const myLevel = useMicLevel(stream, audio && !deafened);
   return (
-    <div className="relative aspect-video bg-tertiary rounded-lg overflow-hidden flex items-center justify-center">
+    <div
+      onClick={onFocus}
+      title={focused ? "クリックでフォーカス解除" : "クリックで大きく表示"}
+      className={`relative aspect-video bg-tertiary rounded-lg overflow-hidden flex items-center justify-center animate-fade-up cursor-pointer ${focused ? "col-span-2 ring-2 ring-emerald-500" : ""}`}
+      style={myLevel > 0 ? speakingRingStyle(myLevel) : undefined}
+    >
       <video
         ref={(el) => {
           if (el) el.srcObject = stream;
@@ -67,8 +90,12 @@ function LocalVideoTile({ stream, video, audio, name }: { stream: MediaStream | 
         style={{ display: showVideo ? "block" : "none" }}
       />
       {!showVideo && <Avatar src={null} name={name} size={44} />}
-      <span className="absolute bottom-1 left-1 text-[10px] bg-black/60 text-white px-1.5 py-0.5 rounded">{name}（あなた）</span>
-      {!audio && <MicOff size={12} className="absolute top-1 right-1 text-red-400" />}
+      <span className="absolute bottom-1 left-1 text-[10px] bg-black/60 text-white px-1.5 py-0.5 rounded">{name}（あなた）{focused ? "（フォーカス中）" : ""}</span>
+      {deafened ? (
+        <Headphones size={12} className="absolute top-1 right-1 text-red-400" />
+      ) : (
+        !audio && <MicOff size={12} className="absolute top-1 right-1 text-red-400" />
+      )}
     </div>
   );
 }
@@ -191,7 +218,8 @@ export default function GameVideoCall() {
     }
   };
 
-  // 画面共有の一覧（自分の共有＋相手の共有）。フローティング内では先頭の1件だけ出す。
+  // 画面共有の一覧（自分の共有＋相手の共有）。複数人同時共有時はタブで切り替える
+  // （グループ通話と同じ。以前は先頭の1件だけ表示だった）。
   const shares: { id: string; name: string; stream: MediaStream | null; isLocal: boolean }[] = [
     ...(voice.screenSharing && voice.localScreenStream
       ? [{ id: "local", name: meDisplayName, stream: voice.localScreenStream as MediaStream, isLocal: true }]
@@ -200,7 +228,11 @@ export default function GameVideoCall() {
       .filter((p) => p.screenSharing && p.stream)
       .map((p) => ({ id: p.socketId, name: p.displayName || p.name, stream: p.stream as MediaStream, isLocal: false })),
   ];
-  const activeShare = shares[0] ?? null;
+  const [activeShareId, setActiveShareId] = useState<string | null>(null);
+  const activeShare = shares.find((s) => s.id === activeShareId) ?? shares[0] ?? null;
+  // D5: タイルのフォーカス切替（クリックで大きく表示。もう一度クリックで解除）。
+  const [focusedId, setFocusedId] = useState<string | null>(null);
+  const toggleFocus = (id: string) => setFocusedId((prev) => (prev === id ? null : id));
 
   const inCall = voice.joined;
   const memberCount = inCall ? voice.peers.length + 1 : 0;
@@ -226,26 +258,40 @@ export default function GameVideoCall() {
       {open && (
         <FloatingCallWindow
           title={inCall ? `通話中：${voice.channelName ?? "ボイスチャンネル"}` : "ビデオ通話"}
-          subtitle={inCall ? `${memberCount}人参加中` : "ゲームをしながら通話できます"}
+          subtitle={inCall ? `${memberCount}人参加中・${formatCallDuration(voice.callElapsedSec)}` : "ゲームをしながら通話できます"}
           onClose={() => setOpen(false)}
         >
           {inCall ? (
             <div className="p-3 space-y-3">
+              <VoiceCallEvents />
               {activeShare && (
                 <div>
+                  {shares.length > 1 && (
+                    <div className="flex gap-1.5 mb-1.5 overflow-x-auto">
+                      {shares.map((s) => (
+                        <button
+                          key={s.id}
+                          type="button"
+                          onClick={() => setActiveShareId(s.id)}
+                          className={`shrink-0 text-[11px] px-2 py-1 rounded-full flex items-center gap-1 ${s.id === activeShare.id ? "accent-bg text-white" : "bg-secondary text-muted"}`}
+                        >
+                          <ScreenShare size={11} />
+                          {s.name} の画面{s.isLocal ? "（あなた）" : ""}
+                        </button>
+                      ))}
+                    </div>
+                  )}
                   <div className="text-[11px] text-muted font-bold mb-1">{activeShare.name} の画面共有</div>
                   <ScreenShareView stream={activeShare.stream} name={activeShare.name} isLocal={activeShare.isLocal} />
                 </div>
               )}
-              <div className="grid grid-cols-2 gap-2">
-                <LocalVideoTile stream={voice.localStream} video={voice.videoEnabled} audio={voice.audioEnabled} name={meDisplayName} />
-                {voice.peers.slice(0, 3).map((p) => (
-                  <PeerVideoTile key={p.socketId} peer={p} />
+              {/* D5: 参加者3人の上限を撤廃し全員表示する（多い場合はスクロール）。 */}
+              <div className="grid grid-cols-2 gap-2 max-h-[300px] overflow-y-auto pr-0.5">
+                <LocalVideoTile stream={voice.localStream} video={voice.videoEnabled} audio={voice.audioEnabled} name={meDisplayName} deafened={voice.deafened} focused={focusedId === "local"} onFocus={() => toggleFocus("local")} />
+                {voice.peers.map((p) => (
+                  <PeerVideoTile key={p.socketId} peer={p} focused={focusedId === p.socketId} onFocus={() => toggleFocus(p.socketId)} />
                 ))}
               </div>
-              {voice.peers.length > 3 && (
-                <div className="text-[11px] text-muted text-center">他 {voice.peers.length - 3} 人が参加中</div>
-              )}
               {voice.peers.length === 0 && (
                 <div className="text-[11px] text-muted text-center">他のメンバーの参加を待っています…</div>
               )}
@@ -276,6 +322,15 @@ export default function GameVideoCall() {
                   aria-label="画面共有"
                 >
                   {voice.screenSharing ? <ScreenShareOff size={17} /> : <ScreenShare size={17} />}
+                </button>
+                <button
+                  type="button"
+                  onClick={voice.toggleDeafen}
+                  className={`w-10 h-10 rounded-full flex items-center justify-center ${voice.deafened ? "bg-red-500 text-white" : "bg-secondary"}`}
+                  title={voice.deafened ? "スピーカーミュートを解除" : "スピーカーをミュート"}
+                  aria-label={voice.deafened ? "スピーカーミュートを解除" : "スピーカーをミュート"}
+                >
+                  <Headphones size={17} className={voice.deafened ? "opacity-70" : ""} />
                 </button>
                 <button
                   type="button"

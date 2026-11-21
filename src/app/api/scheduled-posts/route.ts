@@ -6,6 +6,7 @@ import { isRateLimited } from "@/lib/rateLimit";
 import { normalizeVisibility, canViewPost, getCloseFriendOwnerIds, getFollowingIds } from "@/lib/visibility";
 import { attachmentMetaSchema, contentSchema, imageUrlSchema } from "@/lib/validation";
 import { hasActiveTimeout } from "@/lib/timeout";
+import { requireAdminSession } from "@/lib/requireAdmin";
 
 const MAX_SCHEDULE_DAYS = 30;
 const MAX_ACTIVE = 100;
@@ -110,20 +111,23 @@ export async function POST(req: Request) {
     // 2026-11-20 03:41 #10: 予約作成時も通常投稿 (posts/route.ts:1107-1131)
     // と同じ引用チェックを適用する (鍵アカ・visibility・close/self 引用禁止)。
     // 存在確認だけでは見られないはずの投稿を予約経由で引用できてしまう。
+    // 2026-11-21 B8 #10: JWT の isAdmin クレームは降格後も最大 30 日残るため、
+    // 管理者判定は DB で再確認する (通常投稿・投票と同じ)。
+    const isAdmin = session.user.isAdmin ? !!(await requireAdminSession()) : false;
     const [followingIdsForQuote, closeFriendOwnerIdsForQuote] = await Promise.all([
       getFollowingIds(me),
       getCloseFriendOwnerIds(me),
     ]);
     const quoteAccountAllowed = canViewPrivateAccount({
       meId: me,
-      isAdmin: !!session.user.isAdmin,
+      isAdmin,
       authorId: quoted.authorId,
       authorPrivate: quoted.author.isPrivate,
       allowedAuthorIds: followingIdsForQuote,
     });
     const quoteVisibilityAllowed = canViewPost({
       meId: me,
-      isAdmin: !!session.user.isAdmin,
+      isAdmin,
       authorId: quoted.authorId,
       visibility: quoted.visibility,
       followingIds: followingIdsForQuote,

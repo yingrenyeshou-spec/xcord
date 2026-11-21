@@ -1,6 +1,6 @@
 import { prisma } from "./prisma";
 
-const PREF_FIELD: Record<string, "notifyLikes" | "notifyReposts" | "notifyReplies" | "notifyMentions" | "notifyFollows" | "notifyGameHosted"> = {
+const PREF_FIELD: Record<string, "notifyLikes" | "notifyReposts" | "notifyReplies" | "notifyMentions" | "notifyFollows" | "notifyGameHosted" | "notifyAnnouncement"> = {
   like: "notifyLikes",
   reaction: "notifyLikes",
   repost: "notifyReposts",
@@ -9,6 +9,8 @@ const PREF_FIELD: Record<string, "notifyLikes" | "notifyReposts" | "notifyReplie
   follow: "notifyFollows",
   // 2026-11-20 日次スイープ #9: ゲーム開催通知の ON/OFF。
   game_hosted: "notifyGameHosted",
+  // 2026-11-21 B2 日次スイープ #1: 管理者からの全体通知 (announcement) のオプトアウト。
+  announcement: "notifyAnnouncement",
 };
 
 // 通知タイプごとのON/OFF設定を見て、送るべきかどうかを判定する。

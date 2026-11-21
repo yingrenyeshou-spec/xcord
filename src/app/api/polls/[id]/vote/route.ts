@@ -18,9 +18,14 @@ export async function GET(_req: Request, context: { params: Promise<{ id: string
   const params = await context.params;
   const session = await getServerSession(authOptions);
   const meId = session?.user?.id;
+  // 2026-11-21 B8 #11: 全投票行ではなく「選択肢ごとの件数（_count）＋自分の投票」
+  // だけ取得する（フィード・詳細と同じ shapePoll の _count 形式）。
   const poll = await prisma.poll.findUnique({
     where: { id: params.id },
-    include: { options: true, votes: true },
+    include: {
+      options: { include: { _count: { select: { votes: true } } } },
+      votes: meId ? { where: { userId: meId }, select: { optionId: true, userId: true } } : false,
+    },
   });
   if (!poll) return NextResponse.json({ error: "投票が見つかりません" }, { status: 404 });
   // 2026-11-20 19:41 #16: JWT の isAdmin クレームは降格後も最大 30 日残るため、
@@ -114,7 +119,10 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
 
   const updated = await prisma.poll.findUnique({
     where: { id: poll.id },
-    include: { options: true, votes: true },
+    include: {
+      options: { include: { _count: { select: { votes: true } } } },
+      votes: { where: { userId: session.user.id }, select: { optionId: true, userId: true } },
+    },
   });
   return NextResponse.json(shapePoll(updated, session.user.id));
 }

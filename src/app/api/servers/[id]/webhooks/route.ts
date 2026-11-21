@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
-import { randomBytes } from "crypto";
+import { randomBytes, createHash } from "crypto";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { hasServerPermission } from "@/lib/permissions";
@@ -39,11 +39,12 @@ export async function GET(_: Request, context: { params: Promise<{ id: string }>
       creator: { select: { id: true, username: true, displayName: true } },
     },
   });
+  // 注意: token は一覧では返さない。平文は作成時のレスポンスでのみ返す
+  // (tokenHash も返さない)。URL は作成直後に表示されたものを使うこと。
   return NextResponse.json(webhooks.map((w) => ({
     id: w.id,
     name: w.name,
     avatarUrl: w.avatarUrl,
-    token: w.token,
     channelId: w.channelId,
     channel: w.channel,
     creator: w.creator,
@@ -75,13 +76,15 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   if (count >= MAX_WEBHOOKS_PER_SERVER) {
     return NextResponse.json({ error: "Webhook は1サーバー10個までです" }, { status: 400 });
   }
+  const rawToken = randomBytes(24).toString("hex");
+  const tokenHash = createHash("sha256").update(rawToken).digest("hex");
   const webhook = await prisma.webhook.create({
     data: {
       serverId: params.id,
       channelId,
       name,
       avatarUrl: typeof body.avatarUrl === "string" && body.avatarUrl.startsWith("http") ? body.avatarUrl.slice(0, 500) : null,
-      token: randomBytes(24).toString("hex"),
+      tokenHash,
       creatorId: session.user.id,
     },
   });
@@ -89,7 +92,7 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     id: webhook.id,
     name: webhook.name,
     avatarUrl: webhook.avatarUrl,
-    token: webhook.token,
+    token: rawToken,
     channelId: webhook.channelId,
     createdAt: webhook.createdAt,
   }, { status: 201 });

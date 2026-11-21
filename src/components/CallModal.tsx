@@ -1,6 +1,6 @@
 "use client";
-import { useEffect, useRef, useState } from "react";
-import { Phone, PhoneOff, Video, VideoOff, Mic, MicOff } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Phone, PhoneOff, Video, VideoOff, Mic, MicOff, ScreenShare, ScreenShareOff, Headphones } from "lucide-react";
 import { useWebRTCCall } from "@/hooks/useWebRTCCall";
 import { getSocket } from "@/lib/socket";
 import FloatingCallWindow from "@/components/FloatingCallWindow";
@@ -31,18 +31,60 @@ function formatDuration(sec: number) {
 
 // 1:1 通話モーダル。通話時間の表示 / 切断時の DB ログ保存 / 「不在着信」「何分電話したか」の記録を行う
 export default function CallModal({ callId, myUserId, partnerName, video, isIncoming, onAccept, onDecline, onEnd, autoStart, partnerUserId, floating }: CallModalProps) {
-  const { localStream, remotePeers, connected, videoEnabled, audioEnabled, startCall, endCall, toggleVideo, toggleAudio } = useWebRTCCall();
+  const { localStream, remotePeers, connected, videoEnabled, audioEnabled, screenSharing, localScreenStream, remoteScreenSharing, startCall, endCall, toggleVideo, toggleAudio, toggleScreenShare } = useWebRTCCall();
   const localVideoRef = useRef<HTMLVideoElement>(null);
   const remoteVideoRef = useRef<HTMLVideoElement>(null);
+  // D5: 自分の共有画面の表示用。
+  const localScreenVideoRef = useRef<HTMLVideoElement>(null);
+  useEffect(() => {
+    if (localScreenVideoRef.current) localScreenVideoRef.current.srcObject = localScreenStream;
+  }, [localScreenStream]);
+  // D5: 1:1通話のスピーカーミュート（デフン）。DM通話はボイスチャンネルの
+  // サーバー部屋を使わないためローカルのみ：相手の音声（remote video 要素）を
+  // ミュートし、自分のマイクも連動ミュートする（解除時はミュート前の状態に戻す）。
+  // #11 (2026-11-21): 相手映像のデフンは muted JSX prop で付ける。
+  // 従来は [deafened] の effect で remoteVideoRef.current.muted を設定する
+  // だけだったため、画面共有の切替で <video> が再マウントされると muted が
+  // 外れていた。GroupCallPanel の PeerTile と同じ方式。prop があれば
+  // 再マウント時も React が muted を付け直すため effect は不要。
+  const [deafened, setDeafened] = useState(false);
+  const micWasOnBeforeDeafenRef = useRef(false);
+  const toggleDeafen = () => {
+    const next = !deafened;
+    setDeafened(next);
+    if (next) {
+      micWasOnBeforeDeafenRef.current = audioEnabled;
+      if (audioEnabled) toggleAudio();
+    } else if (micWasOnBeforeDeafenRef.current && !audioEnabled) {
+      toggleAudio();
+    }
+  };
   const started = useRef(false);
   const answeredRef = useRef<boolean>(false);
   const [elapsed, setElapsed] = useState(0);
   const [callError, setCallError] = useState("");
+  // #14 (2026-11-21): startCall が失敗したかどうか。再招待インターバルは
+  // このフラグで止める（失敗したまま 60 秒呼び出し続けると、相手が応答しても
+  // 誰もいない通話に入ってしまうため）。
+  const [startFailed, setStartFailed] = useState(false);
+  // #14: startCall の失敗時の共通処理。エラーを表示し、再招待を止め、
+  // 相手の着信画面を消すために call:cancel を送る。
+  const handleStartCallError = useCallback(() => {
+    setCallError("マイク・カメラへのアクセス、または通信の確立に失敗しました");
+    setStartFailed(true);
+    if (partnerUserId) getSocket().emit("call:cancel", { to: partnerUserId, callId });
+  }, [partnerUserId, callId]);
   const endingRef = useRef(false);
   // startCall が返す call:* リスナーの解除関数。終了時・アンマウント時に呼ぶ。
   const callListenersCleanupRef = useRef<(() => void) | null>(null);
   // 呼び出しタイムアウト用の effect から最新の handleEnd を呼ぶための ref
-  const handleEndRef = useRef<(status?: "completed" | "cancelled" | "declined" | "failed") => Promise<void>>(() => Promise.resolve());
+  const handleEndRef = useRef<(status?: "completed" | "cancelled" | "declined" | "failed", opts?: { silent?: boolean }) => Promise<void>>(() => Promise.resolve());
+  // B1 (2026-11-21 01:41 #7): call:peer-left の socketId 照合用。
+  // remotePeers は useWebRTCCall が実際に PeerConnection を張った相手の
+  // socketId だけを持つ。レンダーごとに ref へ写し、onEnded から読む
+  // (effect のクロージャは古い remotePeers を掴むため)。
+  const remotePeerSocketIdsRef = useRef<Set<string>>(new Set());
+  remotePeerSocketIdsRef.current = new Set(remotePeers.map((p) => p.socketId));
 
   useEffect(() => {
     if (autoStart && !started.current) {
@@ -50,9 +92,9 @@ export default function CallModal({ callId, myUserId, partnerName, video, isInco
       answeredRef.current = true;
       startCall(callId, myUserId, video)
         .then((off) => { callListenersCleanupRef.current = off; })
-        .catch(() => { setCallError("マイク・カメラへのアクセス、または通信の確立に失敗しました"); });
+        .catch(() => { handleStartCallError(); });
     }
-  }, [autoStart, callId, myUserId, video, startCall]);
+  }, [autoStart, callId, myUserId, video, startCall, handleStartCallError]);
 
   // アンマウント時 (handleEnd を経ずにモーダルが消える経路) にもリスナーを外す。
   useEffect(() => () => {
@@ -86,7 +128,13 @@ export default function CallModal({ callId, myUserId, partnerName, video, isInco
     return () => clearInterval(t);
   }, [connected]);
 
-  const handleEnd = async (status: "completed" | "cancelled" | "declined" | "failed" = "completed") => {
+  // opts.silent: 置き換えられた旧タブの終了 (#3 フォローアップ)。メディア停止と
+  // モーダルを閉じるだけ行い、call:cancel と PATCH end は送らない。
+  // call:cancel は相手の GlobalCallManager が callId 一致でモーダルを閉じるため、
+  // 新タブで継続中の通話まで閉じてしまう。PATCH end status=failed は通話ログの
+  // status を failed にし durationSec を短く固定してしまう (後の正常終了 PATCH
+  // では上書きされない)。
+  const handleEnd = async (status: "completed" | "cancelled" | "declined" | "failed" = "completed", opts?: { silent?: boolean }) => {
     if (endingRef.current) return;
     endingRef.current = true;
     callListenersCleanupRef.current?.();
@@ -94,11 +142,11 @@ export default function CallModal({ callId, myUserId, partnerName, video, isInco
     // まだ繋がっていない（呼び出し中）に切った場合、相手の着信画面を消す。
     // call:leave は通話ルーム内の相手にしか届かず、未応答の相手には届かないため、
     // ここで明示的に call:cancel を送る必要がある。繋がった後の切断は call:leave で十分。
-    if (!connected && partnerUserId) {
+    if (!connected && partnerUserId && !opts?.silent) {
       getSocket().emit("call:cancel", { to: partnerUserId, callId });
     }
     endCall();
-    if (partnerUserId) {
+    if (partnerUserId && !opts?.silent) {
       // 通話を切断したらサーバーに記録 (自分が発信側 = from, 着信側 = to)。
       // ログは相互に作成しどちらの DM ページにも表示する。
       try {
@@ -120,14 +168,27 @@ export default function CallModal({ callId, myUserId, partnerName, video, isInco
   useEffect(() => {
     if (!partnerUserId) return;
     const s = getSocket();
-    const onEnded = ({ callId: id }: any) => {
-      if (id === callId) void handleEndRef.current("completed");
+    const onEnded = ({ callId: id, socketId }: any) => {
+      if (id !== callId) return;
+      // B1 (2026-11-21 01:41 #7): 既知の相手の socketId と一致するか確認する。
+      // 相手ピアがまだ WebRTC 接続前 (remotePeers が空) の場合は callId だけで
+      // 判断する (着信直後の切断を逃さないため)。未知の socketId 付きの
+      // peer-left は無視する。サーバー側も call:leave で部屋在籍を確認する。
+      if (socketId && remotePeerSocketIdsRef.current.size > 0 && !remotePeerSocketIdsRef.current.has(socketId)) return;
+      void handleEndRef.current("completed");
     };
     // 2026-11-19: サーバーが call:join を拒否した場合 (期限切れの通話・
     // レート制限など) は、無言で「呼び出し中…」のまま60秒固まらず、
     // トーストを出してモーダルを閉じる。
-    const onJoinDenied = ({ callId: id }: any) => {
-      if (id === callId) {
+    const onJoinDenied = ({ callId: id, reason }: any) => {
+      if (id !== callId) return;
+      // #3 フォローアップ (2026-11-21 2141): reason=replaced は別タブに置き換えられた
+      // 旧タブ。メディア停止とモーダルを閉じるだけにし、PATCH end と call:cancel
+      // は送らない (送ると継続中の新タブ側の通話ログ・相手モーダルを壊す)。
+      if (reason === "replaced") {
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "別のタブで通話に参加したため、このタブの通話を終了しました" } }));
+        void handleEndRef.current("completed", { silent: true });
+      } else {
         window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "通話に参加できませんでした" } }));
         void handleEndRef.current("failed");
       }
@@ -160,7 +221,7 @@ export default function CallModal({ callId, myUserId, partnerName, video, isInco
   // 画面の読み込み中だったりすると着信画面が一生出ないため、5秒おきに再送する。
   // 以前は呼び出しに上限がなく、相手に届かないまま発信側が無限に呼び出し続けていた。
   useEffect(() => {
-    if (!autoStart || connected || !partnerUserId) return;
+    if (!autoStart || connected || !partnerUserId || startFailed) return;
     const RING_TIMEOUT_MS = 60_000;
     const startedAt = Date.now();
     const sendInvite = () => getSocket().emit("call:invite", { to: partnerUserId, callId, video });
@@ -174,7 +235,7 @@ export default function CallModal({ callId, myUserId, partnerName, video, isInco
       sendInvite();
     }, 5000);
     return () => window.clearInterval(t);
-  }, [autoStart, connected, partnerUserId, callId, video]);
+  }, [autoStart, connected, partnerUserId, callId, video, startFailed]);
 
   const handleDecline = async () => {
     if (!isIncoming) { onDecline?.(); return; }
@@ -196,7 +257,7 @@ export default function CallModal({ callId, myUserId, partnerName, video, isInco
     }
     startCall(callId, myUserId, video)
       .then((off) => { callListenersCleanupRef.current = off; })
-      .catch(() => { setCallError("マイク・カメラへのアクセス、または通信の確立に失敗しました"); });
+      .catch(() => { handleStartCallError(); });
     onAccept?.();
   };
 
@@ -238,8 +299,12 @@ export default function CallModal({ callId, myUserId, partnerName, video, isInco
             {callError && !connected && (
               <div className="absolute top-2 left-2 right-2 z-10 bg-red-500/90 text-white px-2 py-1.5 rounded-lg text-[11px] text-center">{callError}</div>
             )}
-            {remotePeers[0]?.stream ? (
-              <video ref={remoteVideoRef} autoPlay playsInline className="w-full h-full object-cover" />
+            {/* D5: 自分が共有中は自分の画面をメインに、相手が共有中は相手の映像
+                （共有画面そのもの）がそのままメインに出る。 */}
+            {screenSharing && localScreenStream ? (
+              <video ref={localScreenVideoRef} autoPlay playsInline muted className="w-full h-full object-cover" />
+            ) : remotePeers[0]?.stream ? (
+              <video ref={remoteVideoRef} autoPlay playsInline muted={deafened} className="w-full h-full object-cover" />
             ) : (
               <div className="w-full h-full flex flex-col items-center justify-center text-white">
                 <div className="w-14 h-14 rounded-full accent-bg flex items-center justify-center text-xl font-bold mb-2">
@@ -247,6 +312,12 @@ export default function CallModal({ callId, myUserId, partnerName, video, isInco
                 </div>
                 <div className="text-sm">{connected ? partnerName : `${partnerName} を呼び出し中...`}</div>
               </div>
+            )}
+            {screenSharing && (
+              <div className="absolute top-2 left-2 z-10 bg-black/50 backdrop-blur px-2 py-0.5 rounded-full text-white text-[11px] flex items-center gap-1"><ScreenShare size={11} /> あなたの画面を共有中</div>
+            )}
+            {!screenSharing && remoteScreenSharing && remotePeers[0]?.stream && (
+              <div className="absolute top-2 left-2 z-10 bg-black/50 backdrop-blur px-2 py-0.5 rounded-full text-white text-[11px] flex items-center gap-1"><ScreenShare size={11} /> 相手が画面を共有中</div>
             )}
             {videoEnabled && localStream && (
               <video ref={localVideoRef} autoPlay playsInline muted
@@ -259,6 +330,12 @@ export default function CallModal({ callId, myUserId, partnerName, video, isInco
             </button>
             <button onClick={toggleVideo} className={`w-10 h-10 rounded-full flex items-center justify-center ${videoEnabled ? "bg-secondary text-white" : "bg-red-500 text-white"}`} title={videoEnabled ? "カメラOFF" : "カメラON"}>
               {videoEnabled ? <Video size={17} /> : <VideoOff size={17} />}
+            </button>
+            <button onClick={toggleScreenShare} className={`w-10 h-10 rounded-full flex items-center justify-center ${screenSharing ? "accent-bg text-white" : "bg-secondary text-white"}`} title="画面共有">
+              {screenSharing ? <ScreenShareOff size={17} /> : <ScreenShare size={17} />}
+            </button>
+            <button onClick={toggleDeafen} className={`w-10 h-10 rounded-full flex items-center justify-center ${deafened ? "bg-red-500 text-white" : "bg-secondary text-white"}`} title={deafened ? "スピーカーミュートを解除" : "スピーカーをミュート"}>
+              <Headphones size={17} className={deafened ? "opacity-70" : ""} />
             </button>
             <button onClick={() => handleEnd("completed")} className="w-10 h-10 rounded-full bg-red-500 text-white flex items-center justify-center hover:bg-red-600" title="通話終了 (相手にも伝わります)">
               <PhoneOff size={17} />
@@ -282,8 +359,21 @@ export default function CallModal({ callId, myUserId, partnerName, video, isInco
             {formatDuration(elapsed)}
           </div>
         )}
-        {remotePeers[0]?.stream ? (
-          <video ref={remoteVideoRef} autoPlay playsInline className="w-full h-full object-cover" />
+        {screenSharing && (
+          <div className="absolute top-3 left-3 z-10 bg-black/50 backdrop-blur px-2.5 py-1 rounded-full text-white text-xs flex items-center gap-2" style={{ top: connected ? 52 : 12 }}>
+            <ScreenShare size={12} /> あなたの画面を共有中
+          </div>
+        )}
+        {!screenSharing && remoteScreenSharing && remotePeers[0]?.stream && (
+          <div className="absolute top-3 left-3 z-10 bg-black/50 backdrop-blur px-2.5 py-1 rounded-full text-white text-xs flex items-center gap-2" style={{ top: connected ? 52 : 12 }}>
+            <ScreenShare size={12} /> 相手が画面を共有中
+          </div>
+        )}
+        {/* D5: 自分が共有中は自分の画面をメインに表示する。 */}
+        {screenSharing && localScreenStream ? (
+          <video ref={localScreenVideoRef} autoPlay playsInline muted className="w-full h-full object-cover" />
+        ) : remotePeers[0]?.stream ? (
+          <video ref={remoteVideoRef} autoPlay playsInline muted={deafened} className="w-full h-full object-cover" />
         ) : (
           <div className="w-full h-full flex flex-col items-center justify-center text-white">
             <div className="w-20 h-20 rounded-full accent-bg flex items-center justify-center text-2xl font-bold mb-3">
@@ -303,6 +393,12 @@ export default function CallModal({ callId, myUserId, partnerName, video, isInco
         </button>
         <button onClick={toggleVideo} className={`w-12 h-12 rounded-full flex items-center justify-center ${videoEnabled ? "bg-secondary text-white" : "bg-red-500 text-white"}`} title={videoEnabled ? "カメラOFF" : "カメラON"}>
           {videoEnabled ? <Video size={20} /> : <VideoOff size={20} />}
+        </button>
+        <button onClick={toggleScreenShare} className={`w-12 h-12 rounded-full flex items-center justify-center ${screenSharing ? "accent-bg text-white" : "bg-secondary text-white"}`} title="画面共有">
+          {screenSharing ? <ScreenShareOff size={20} /> : <ScreenShare size={20} />}
+        </button>
+        <button onClick={toggleDeafen} className={`w-12 h-12 rounded-full flex items-center justify-center ${deafened ? "bg-red-500 text-white" : "bg-secondary text-white"}`} title={deafened ? "スピーカーミュートを解除" : "スピーカーをミュート"}>
+          <Headphones size={20} className={deafened ? "opacity-70" : ""} />
         </button>
         <button onClick={() => handleEnd("completed")} className="w-12 h-12 rounded-full bg-red-500 text-white flex items-center justify-center hover:bg-red-600" title="通話終了 (相手にも伝わります)">
           <PhoneOff size={20} />

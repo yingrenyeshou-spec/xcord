@@ -1,7 +1,10 @@
 // P0-8: ヘルスチェックは DB 到達も確認する。従来の { status: "ok" } だけでは
 // Render のヘルスチェックが「DB に繋がらないのに起動済み」と誤判定した。
 import { NextResponse } from "next/server";
+import { getServerSession } from "next-auth";
+import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { secretsEqual } from "@/lib/internalAuth";
 
 // 復旧・バックアップの診断フィールドは5分キャッシュする。
 // health は DbDownBanner から30秒ごとに叩かれるため、毎回 COUNT(*) しない。
@@ -56,7 +59,7 @@ async function getDiagnostics(): Promise<Record<string, unknown>> {
   return data;
 }
 
-export async function GET() {
+export async function GET(req: Request) {
   try {
     await prisma.$queryRaw`SELECT 1`;
   } catch {
@@ -65,6 +68,24 @@ export async function GET() {
       { status: 503 },
     );
   }
+  // 診断情報 (投稿数・最古/最新投稿・バックアップ滞留・復旧状況) は公開しない。
+  // 内部シークレット付き、または管理者が ?detail=1 付きで開いたときだけ返す。
+  // 通常のポーリング (DbDownBanner・Render ヘルスチェック・監視) は管理者判定
+  // (DB 参照) を走らせない。診断を読む監視は x-internal-secret ヘッダー
+  // (INTERNAL_API_SECRET と同じ値) を付けること。
+  const url = new URL(req.url);
+  let showDetail = secretsEqual(req.headers.get("x-internal-secret"), process.env.INTERNAL_API_SECRET);
+  if (!showDetail && url.searchParams.get("detail") === "1") {
+    const session = await getServerSession(authOptions);
+    if (session?.user?.id) {
+      const me = await prisma.user
+        .findUnique({ where: { id: session.user.id }, select: { isAdmin: true } })
+        .catch(() => null);
+      showDetail = !!me?.isAdmin;
+    }
+  }
+  const base = { status: "ok", db: "ok", time: new Date().toISOString() };
+  if (!showDetail) return NextResponse.json(base);
   // 復旧の状態を外部から確認できるようにする（2026-11-18 の復旧不完全を受けて）。
   // 失敗してもヘルス自体は ok のまま（診断情報だけ欠ける）。
   let restoreMarker: boolean | null = null;
@@ -83,9 +104,7 @@ export async function GET() {
     // 診断情報なしでもヘルスは返す
   }
   return NextResponse.json({
-    status: "ok",
-    db: "ok",
-    time: new Date().toISOString(),
+    ...base,
     restoreMarker,
     postMaxCreatedAt,
     ...(await getDiagnostics()),

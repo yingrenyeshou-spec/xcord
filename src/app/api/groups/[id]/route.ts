@@ -5,7 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 import { pushGroupMemberRemoved, pushGroupUpdated } from "@/lib/realtimeNotify";
 import { groupNameSchema } from "@/lib/validation";
-import { safeHref } from "@/lib/safeHref";
+import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
 
 const userSelect = { id: true, username: true, displayName: true, avatarUrl: true } as const;
 
@@ -54,8 +54,16 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
     }
     data.name = nameRaw || null;
   }
-  // iconUrl は safeHref + http(s) 限定 (カスタム絵文字の imageUrl と同じ)。
-  if (typeof body.iconUrl === "string") data.iconUrl = safeHref(body.iconUrl.trim().slice(0, 1000)) || null;
+  // B1 (2026-11-21 01:41 #5): グループアイコンも投稿画像と同じ allowlist で弾く。
+  // safeHref + https だけだと任意ホストが通り、グループアイコンが
+  // トラッキングピクセルになる。
+  if (typeof body.iconUrl === "string") {
+    const iconUrl = body.iconUrl.trim().slice(0, 1000);
+    if (iconUrl && !isAllowedPostImageUrl(iconUrl)) {
+      return NextResponse.json({ error: "グループアイコンはアップロードした画像を指定してください" }, { status: 400 });
+    }
+    data.iconUrl = iconUrl || null;
+  }
   if (typeof body.onlyAdminsInvite === "boolean") {
     const conversation = await prisma.groupConversation.findUnique({
       where: { id: params.id },

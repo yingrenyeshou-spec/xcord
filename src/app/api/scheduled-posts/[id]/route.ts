@@ -4,6 +4,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { contentSchema } from "@/lib/validation";
 import { POST_VISIBILITIES } from "@/lib/visibility";
+import { isRateLimited } from "@/lib/rateLimit";
 
 const MAX_SCHEDULE_DAYS = 30;
 
@@ -33,6 +34,12 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   const existing = await prisma.scheduledPost.findUnique({ where: { id: params.id } });
   if (!existing) return NextResponse.json({ error: "予約投稿が見つかりません" }, { status: 404 });
   if (existing.authorId !== me) return NextResponse.json({ error: "この予約を編集する権限がありません" }, { status: 403 });
+
+  // 2026-11-21 B8 #12: 予約編集の連打で DB へ負荷をかけられないよう、
+  // 軽い制限を付ける（予約作成の 20件/時より緩い 30回/分）。
+  if (isRateLimited(`schedule-edit:${me}`, 30, 60_000)) {
+    return NextResponse.json({ error: "予約の編集が多すぎます。少し待ってください" }, { status: 429 });
+  }
 
   const body = await req.json().catch(() => ({}));
   const data: any = {};

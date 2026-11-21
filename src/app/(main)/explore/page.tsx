@@ -76,7 +76,10 @@ export default function ExplorePage() {
       setLoadingMoreSearch(false);
     }
   };
-  const { data: posts, mutate } = useSWR(!q ? "/api/posts?scope=all" : null, fetcher);
+  // 2026-11-21 B8 #9: 429 等のエラー時は SWR の error を拾って再試行を出す
+  // （従来は error を読まず、失敗時にスケルトンのまま止まっていた。
+  // 429 時の自動リトライで制限を悪化させないよう shouldRetryOnError は切る）。
+  const { data: posts, error: postsError, mutate } = useSWR(!q ? "/api/posts?scope=all" : null, fetcher, { shouldRetryOnError: false });
   // 2026-11-20 11:41 #22: 「最新の投稿」も 50 件ずつ「もっと見る」で追加する
   // (検索結果と同じ複合カーソル cursor=createdAt & cursorId=id)。
   const [extraPosts, setExtraPosts] = useState<any[]>([]);
@@ -383,7 +386,12 @@ export default function ExplorePage() {
       {!q && (
         <div>
           <div className="font-bold mb-2">最新の投稿</div>
-          {!posts && (
+          {postsError && (
+            <div className="text-sm text-red-400 p-2">
+              最新の投稿の読み込みに失敗しました <button onClick={() => mutate()} className="underline">再試行</button>
+            </div>
+          )}
+          {!posts && !postsError && (
             <div className="space-y-3">
               {[0, 1, 2].map((i) => (
                 <div key={i} className="flex gap-3">

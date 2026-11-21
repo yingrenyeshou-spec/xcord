@@ -111,14 +111,24 @@ export async function POST(req: Request) {
               closeFriendOwnerIds,
             });
             if (!quoteAccountAllowed || !quoteVisibilityAllowed || ["close", "self"].includes(quoted.visibility)) {
-              logger.warn("scheduled-post publish skipped: quote no longer viewable", { scheduledPostId: sp.id, quotePostId: publishQuotePostId });
-              continue;
+              // 2026-11-21 B8 #4: 引用元が見られなくなった予約は、予約時刻から
+              // 24時間以上過ぎたら引用を外して公開する（60秒ごとの再試行が
+              // 永遠に続いて永久に公開されないのを防ぐ。鍵アカ化・限定化は
+              // 恒久化しうるため、回数ではなく経過時間で判断する）。
+              const overdueMs = Date.now() - new Date(sp.scheduledAt).getTime();
+              if (overdueMs > 24 * 60 * 60 * 1000) {
+                logger.warn("scheduled-post publish: quote dropped after 24h overdue", { scheduledPostId: sp.id, quotePostId: publishQuotePostId });
+                publishQuotePostId = null;
+              } else {
+                logger.warn("scheduled-post publish skipped: quote no longer viewable", { scheduledPostId: sp.id, quotePostId: publishQuotePostId });
+                continue;
+              }
             }
             // 2026-11-20 11:41 #19: 引用の引用は禁止 (通常投稿と同じ)。
             // 予約作成時に弾くのが本筋だが、修正前に作られた予約の
             // 公開時は引用を外して公開する (引用元が削除された場合と
             // 同じ扱い)。内側の引用が無言で落ちるのを防ぐ。
-            if (quoted.quotePostId) {
+            if (publishQuotePostId && quoted.quotePostId) {
               logger.warn("scheduled-post publish: quote-of-quote dropped", { scheduledPostId: sp.id, quotePostId: publishQuotePostId });
               publishQuotePostId = null;
             }

@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
-import { randomBytes } from "crypto";
+import { randomBytes, createHash } from "crypto";
 import bcrypt from "bcryptjs";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
@@ -39,7 +39,9 @@ export async function GET(_: Request, context: { params: Promise<{ id: string }>
       creator: { select: { id: true, username: true, displayName: true } },
     },
   });
-  return NextResponse.json(bots);
+  // tokenHash は返さない (ハッシュが漏れてもオフライン総当たりの手がかりになるため)。
+  // 平文トークンは作成時のレスポンスでのみ返す。
+  return NextResponse.json(bots.map(({ tokenHash: _tokenHash, ...bot }) => bot));
 }
 
 export async function POST(req: Request, context: { params: Promise<{ id: string }> }) {
@@ -82,12 +84,14 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
       create: { serverMemberId: member.id, roleId: everyoneRole.id },
     });
   }
+  const rawToken = randomBytes(24).toString("hex");
+  const tokenHash = createHash("sha256").update(rawToken).digest("hex");
   const bot = await prisma.botToken.create({
     data: {
       serverId: params.id,
       botUserId: botUser.id,
       name,
-      token: randomBytes(24).toString("hex"),
+      tokenHash,
       creatorId: session.user.id,
     },
     include: {
@@ -95,5 +99,7 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
       creator: { select: { id: true, username: true, displayName: true } },
     },
   });
-  return NextResponse.json(bot, { status: 201 });
+  // 平文トークンはこのレスポンスでのみ返す (一覧では二度と表示されない)。
+  const { tokenHash: _tokenHash, ...botPublic } = bot;
+  return NextResponse.json({ ...botPublic, token: rawToken }, { status: 201 });
 }

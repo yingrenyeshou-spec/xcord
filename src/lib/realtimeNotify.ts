@@ -143,7 +143,19 @@ export async function pushPostReply(post: any): Promise<void> {
     if (!io) return;
     const safe = await guardTimelinePost(post);
     if (!safe) return;
-    io.to("timeline").emit("post:reply", { post: safe });
+    // 2026-11-21 B8 #5: ネストした返信（返信への返信）も詳細ページへ
+    // ライブで届けるため、ルート投稿（スレッドの最上位）の ID を載せる。
+    // 親チェーンを最大 12 段まで辿る（詳細 GET の MAX_DEPTH と同じ）。
+    // 途中で親が見つからなければ直近の親をルートとする。
+    let rootPostId: string = safe.parentId;
+    let cursorParentId: string | null | undefined = safe.parentId;
+    for (let guard = 0; guard < 12 && cursorParentId; guard += 1) {
+      const parent = await prisma.post.findUnique({ where: { id: cursorParentId }, select: { id: true, parentId: true } }).catch(() => null);
+      if (!parent) break;
+      rootPostId = parent.id;
+      cursorParentId = parent.parentId;
+    }
+    io.to("timeline").emit("post:reply", { post: safe, rootPostId });
   } catch (err) {
     console.error("[pushPostReply] failed", err);
   }
@@ -515,9 +527,24 @@ export async function pushGroupMemberRemoved(conversationId: string, userId: str
     console.error("[pushGroupMemberRemoved] voice evict failed", err);
   }
   try {
-    io.to(`user:${userId}`).emit("group:member-removed", { conversationId });
+    // 2026-11-21 21:41 #5: 本人への通知に userId を付ける
+    // (ページ側が自分か他人かを区別できるようにする)。
+    io.to(`user:${userId}`).emit("group:member-removed", { conversationId, userId });
   } catch (err) {
     console.error("[pushGroupMemberRemoved] notify failed", err);
+  }
+  // 2026-11-21 21:41 #5: 残りメンバーへも group:updated を送り、
+  // メンバーリストと人数を即時更新させる。group:member-removed を
+  // group:<id> 部屋へ送る方式は取らない: VoiceCallContext.tsx:257 の
+  // group:member-removed 受信処理は userId を見ず、通話中のグループと
+  // 一致すれば leave() するため、部屋全体へ送るとキック／退出のたびに
+  // 通話中の全員が通話から抜けてしまう (同ファイルは本ラウンドの編集対象外)。
+  // group:updated はページ側の onGroupUpdated が mutateGroup() するだけの
+  // 安全な経路で、目的 (残りメンバーの一覧更新) を満たす。
+  try {
+    io.to(`group:${conversationId}`).emit("group:updated", { groupId: conversationId });
+  } catch (err) {
+    console.error("[pushGroupMemberRemoved] group update failed", err);
   }
 }
 

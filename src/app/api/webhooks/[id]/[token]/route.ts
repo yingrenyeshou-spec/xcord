@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { createHash } from "crypto";
 import { isRateLimited } from "@/lib/rateLimit";
 import { pushChannelMessage, pushUnreadChanged } from "@/lib/realtimeNotify";
 import { getChannelAudience } from "@/lib/channelAudience";
@@ -18,8 +19,10 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     where: { id: params.id },
     include: { channel: { select: { id: true, serverId: true, name: true, type: true, server: { select: { blockedWords: true } } } } },
   });
-  // セキュリティ: トークン比較は定数時間で行う (タイミング攻撃の手がかりを与えない)
-  if (!webhook || !secretsEqual(params.token, webhook.token)) {
+  // セキュリティ: トークン比較は定数時間で行う (タイミング攻撃の手がかりを与えない)。
+  // DB には SHA-256 ハッシュだけ保存しているため、提示された平文をハッシュ化してから比較する。
+  const tokenHash = createHash("sha256").update(params.token).digest("hex");
+  if (!webhook || !secretsEqual(tokenHash, webhook.tokenHash)) {
     return NextResponse.json({ error: "Webhook が見つかりません" }, { status: 404 });
   }
   if (webhook.channel.type !== "text") {

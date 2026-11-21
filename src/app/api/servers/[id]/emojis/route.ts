@@ -3,8 +3,9 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { hasServerPermission } from "@/lib/permissions";
-import { parseJsonBody } from "@/lib/safeJson";
+import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 import { safeHref } from "@/lib/safeHref";
+import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
 
 // Nitro相当の絵文字枠拡張を全員に無料開放(30→50)
 const MAX_EMOJI_PER_SERVER = 50;
@@ -52,16 +53,23 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   const check = await ensureCanManageEmojis(params.id, session.user.id);
   if (!check.ok) return NextResponse.json({ error: check.error }, { status: check.status });
 
-  const body: any = await parseJsonBody(req);
+  let body: any;
+  try {
+    body = await parseJsonBody(req);
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    throw e;
+  }
   if (!body) return NextResponse.json({ error: "リクエストの形式が不正です" }, { status: 400 });
   const name = String(body.name || "").trim().toLowerCase();
-  // 絵文字画像は https の安全な URL のみ (投稿画像と同じ扱い)。
-  // トラッキング用 URL や壊れた URL の登録を防ぐ。
+  // B1 (2026-11-21 01:41 #4): 絵文字画像も投稿画像と同じ allowlist で弾く。
+  // safeHref + https だけだと任意ホストが通り、絵文字1つで全メッセージ
+  // 閲覧者の IP が漏れる (トラッキングピクセル)。
   const imageUrl = safeHref(String(body.imageUrl || ""));
   if (!NAME_RE.test(name)) {
     return NextResponse.json({ error: "絵文字名は英数字とアンダースコアで2〜20文字にしてください" }, { status: 400 });
   }
-  if (!imageUrl || !imageUrl.startsWith("https://")) return NextResponse.json({ error: "画像は https の URL を指定してください" }, { status: 400 });
+  if (!imageUrl || !isAllowedPostImageUrl(imageUrl)) return NextResponse.json({ error: "画像は ImageKit または Giphy の画像 URL を指定してください" }, { status: 400 });
 
   const count = await prisma.serverEmoji.count({ where: { serverId: params.id } });
   if (count >= MAX_EMOJI_PER_SERVER) {

@@ -9,7 +9,7 @@ import { prisma } from "./prisma";
 import { logger } from "./logger";
 import { getCloseFriendOwnerIds, getFollowingIds, canViewPost } from "./visibility";
 import { checkPromptInjection, chatComplete } from "./ai";
-import { fetchPinnedText } from "./safeRemoteImage";
+import { fetchPinnedText, readCappedBody } from "./safeRemoteImage";
 
 export interface ToolDef {
   type: "function";
@@ -257,7 +257,8 @@ export async function toolWebSearch(query: string): Promise<string> {
     headers: { "User-Agent": "Mozilla/5.0 (compatible; XcordAgent/1.0)" },
   });
   if (!res.ok) throw new Error(`検索に失敗しました (status ${res.status})`);
-  const html = await res.text();
+  // 検索結果 HTML は上限付きで読む (巨大な応答を丸ごとメモリに載せない)。
+  const html = (await readCappedBody(res, 2_000_000)).toString("utf8");
 
   const results: { title: string; url: string; snippet: string }[] = [];
   const blockRe = /<a[^>]*class="result__a"[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>[\s\S]*?<a[^>]*class="result__snippet"[^>]*>([\s\S]*?)<\/a>/g;
