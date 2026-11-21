@@ -163,8 +163,11 @@ async function buildUserProfileSummary(userId: string, full = false): Promise<st
       isAdmin: true,
       isPrivate: true,
       aiPersonaNotes: true,
-      _count: { select: { posts: true, followers: true, following: true } },
+      // 2026-11-21: 投稿数はゴミ箱を除く。
+      _count: { select: { posts: { where: { deletedAt: null } }, followers: true, following: true } },
       posts: {
+        // 2026-11-21: ゴミ箱の投稿は AI の要約・文脈に入れない。
+        where: { deletedAt: null },
         orderBy: { createdAt: "desc" },
         take: full ? MAX_PROFILE_POSTS_FULL : MAX_PROFILE_POSTS_LIGHT,
         select: { id: true, content: true, createdAt: true, images: true, visibility: true },
@@ -364,6 +367,8 @@ export async function buildAiPostExtraContext(params: {
           content: true,
           images: true,
           authorId: true,
+          // 2026-11-21: ゴミ箱の親・引用先の本文は AI 文脈に入れない。
+          deletedAt: true,
           author: { select: { id: true, username: true, displayName: true, bio: true, avatarUrl: true } },
         },
       },
@@ -373,12 +378,17 @@ export async function buildAiPostExtraContext(params: {
           content: true,
           images: true,
           authorId: true,
+          // 2026-11-21: ゴミ箱の親・引用先の本文は AI 文脈に入れない。
+          deletedAt: true,
           author: { select: { id: true, username: true, displayName: true, bio: true, avatarUrl: true } },
         },
       },
     },
   });
   if (!current) return "";
+  // 2026-11-21: ゴミ箱の親・引用先は無かったことにする。
+  if ((current as any).parent?.deletedAt) (current as any).parent = null;
+  if ((current as any).quotePost?.deletedAt) (current as any).quotePost = null;
 
   const fullAnalyze = shouldFullAnalyze(current.content);
 

@@ -248,6 +248,8 @@ export async function GET(req: Request) {
           id: true,
           content: true,
           createdAt: true,
+          // 2026-11-21: ゴミ箱の投稿への返信グループを弾くため。
+          deletedAt: true,
           author: {
             select: {
               id: true,
@@ -314,6 +316,9 @@ export async function GET(req: Request) {
   }
 
   for (const r of replyGroups) {
+    // 2026-11-21: ゴミ箱の投稿への返信グループは表示しない
+    // (投稿本文のプレビューが通知一覧に漏れるため)。
+    if (!r.post || (r.post as any).deletedAt) continue;
     const fullActor = r.lastActorId ? replyActorById.get(r.lastActorId) : null;
     const actor = fullActor || (r.lastActorName ? { displayName: r.lastActorName } : null);
     groups.push({

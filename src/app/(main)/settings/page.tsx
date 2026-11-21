@@ -8,6 +8,7 @@ import { MessageSquare, Rss, LayoutGrid, Monitor, Smartphone, LogOut, Lock, Lock
 import { compressImage } from "@/lib/upload";
 import UserBadge from "@/components/UserBadge";
 import MutedWordsManager from "@/components/MutedWordsManager";
+import PostTrashTab from "@/components/PostTrashTab";
 import SupportForm from "@/components/SupportForm";
 import VerificationRequestCard from "@/components/VerificationRequestCard";
 import ProfileBadgeShelf from "@/components/ProfileBadgeShelf";
@@ -51,7 +52,14 @@ const UI_MODES = [
 
 export default function SettingsPage() {
   const { data: me, mutate } = useSWR("/api/me", fetcher);
-  const [tab, setTab] = useState<"profile" | "appearance" | "uimode" | "password" | "privacy" | "notifications" | "devices" | "accounts" | "ai" | "support">("profile");
+  const [tab, setTab] = useState<"profile" | "appearance" | "uimode" | "password" | "privacy" | "notifications" | "devices" | "accounts" | "ai" | "support" | "trash">("profile");
+  // 2026-11-21: ?tab=trash でゴミ箱タブを直接開ける (プロフィール画面の
+  // 「ゴミ箱」リンク用。useSearchParams は Suspense 境界が要るため、
+  // マウント時に window.location.search を読む)。
+  useEffect(() => {
+    const t = new URLSearchParams(window.location.search).get("tab");
+    if (t === "trash") setTab("trash");
+  }, []);
   const [msg, setMsg] = useState("");
   const [savingProfile, setSavingProfile] = useState(false);
   // B3 (2026-11-18 23:41): パスワード変更の連打ガード (saveProfile の
@@ -458,6 +466,7 @@ export default function SettingsPage() {
           <TabBtn active={tab === "appearance"} onClick={() => setTab("appearance")}>外観・テーマ</TabBtn>
           <TabBtn active={tab === "uimode"} onClick={() => setTab("uimode")}>UIモード</TabBtn>
           <TabBtn active={tab === "password"} onClick={() => setTab("password")}>パスワード</TabBtn>
+          <TabBtn active={tab === "trash"} onClick={() => setTab("trash")}>ゴミ箱</TabBtn>
         </div>
         <div className="settings-page-sidebar-group">
           <div className="settings-page-sidebar-label">アプリ設定</div>
@@ -481,6 +490,7 @@ export default function SettingsPage() {
             <TabBtn active={tab === "appearance"} onClick={() => setTab("appearance")}>外観・テーマ</TabBtn>
             <TabBtn active={tab === "uimode"} onClick={() => setTab("uimode")}>UIモード</TabBtn>
             <TabBtn active={tab === "password"} onClick={() => setTab("password")}>パスワード</TabBtn>
+            <TabBtn active={tab === "trash"} onClick={() => setTab("trash")}>ゴミ箱</TabBtn>
             <TabBtn active={tab === "notifications"} onClick={() => setTab("notifications")}>通知</TabBtn>
             <TabBtn active={tab === "privacy"} onClick={() => setTab("privacy")}>プライバシー</TabBtn>
             <TabBtn active={tab === "devices"} onClick={() => setTab("devices")}>端末</TabBtn>
@@ -851,6 +861,8 @@ export default function SettingsPage() {
       )}
 
       {tab === "devices" && <DevicesTab />}
+
+      {tab === "trash" && <PostTrashTab />}
 
       {tab === "privacy" && (
         <div className="card space-y-4">

@@ -417,7 +417,10 @@ export default function ProfilePage() {
               <ProfileBadgeShelf user={user} size={20} />
             </div>
             {isMe && (
-              <Link href="/settings" className="btn-ghost border border-app text-sm shrink-0">プロフィール編集</Link>
+              <div className="flex gap-2 shrink-0">
+                <Link href="/settings?tab=trash" className="btn-ghost border border-app text-sm shrink-0">ゴミ箱</Link>
+                <Link href="/settings" className="btn-ghost border border-app text-sm shrink-0">プロフィール編集</Link>
+              </div>
             )}
           </div>
           <div className="text-muted">@{normalizeHandle(user.username)}</div>

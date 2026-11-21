@@ -416,7 +416,8 @@ export default function PostCard({
   };
 
   const del = async () => {
-    if (!confirm("この投稿を削除しますか?")) return;
+    // 2026-11-21: 削除はゴミ箱行き (30日以内なら設定の「ゴミ箱」から復元できる)。
+    if (!confirm("この投稿をゴミ箱に移動しますか？30日以内なら復元できます。")) return;
     try {
       const res = await fetch(`/api/posts/${post.id}`, { method: "DELETE" });
       if (res.ok) {

@@ -20,7 +20,12 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
 
   if (action === "remove") {
     if (report.targetType === "post") {
-      await prisma.post.deleteMany({ where: { id: report.targetId } });
+      // 2026-11-21: 通報対応の削除もゴミ箱行きにする (完全削除ではなく、
+      // 誤って消した場合に投稿者・管理者が復元できるように)。
+      // deleteMany は拡張の対象外のため、updateMany で deletedAt を付ける。
+      await prisma.post.updateMany({ where: { id: report.targetId }, data: { deletedAt: new Date() } });
+      await prisma.notification.deleteMany({ where: { entityId: report.targetId } });
+      await prisma.postReplyNotifState.deleteMany({ where: { postId: report.targetId } });
     } else if (report.targetType === "channel_message") {
       await prisma.channelMessage.deleteMany({ where: { id: report.targetId } });
     } else {

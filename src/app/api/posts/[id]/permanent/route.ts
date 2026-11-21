@@ -1,0 +1,31 @@
+import { NextResponse } from "next/server";
+import { getServerSession } from "next-auth";
+import { authOptions } from "@/lib/auth";
+import { prisma } from "@/lib/prisma";
+import { requireAdminSession } from "@/lib/requireAdmin";
+
+// ゴミ箱からの完全削除 (2026-11-21)。投稿者本人または管理者のみ。
+// ゴミ箱に入っていない投稿には使えない (まず DELETE でゴミ箱へ)。
+// 完全削除は元に戻せない。Post の onDelete: Cascade により
+// 返信・いいね・リポスト・ブックマーク等も一緒に消える。
+export async function DELETE(_: Request, context: { params: Promise<{ id: string }> }) {
+  const params = await context.params;
+  const session = await getServerSession(authOptions);
+  if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+
+  // ゴミ箱の投稿は通常の取得では見えないため、deletedAt を明示して探す
+  // (src/lib/prisma.ts の拡張は deletedAt を明示したクエリは素通しする)。
+  const post = await prisma.post.findFirst({
+    where: { id: params.id, deletedAt: { not: null } },
+    select: { id: true, authorId: true },
+  });
+  if (!post) return NextResponse.json({ error: "ゴミ箱にこの投稿がありません" }, { status: 404 });
+  // 管理者かどうかは DB で再確認する (JWT クレームは降格後も最大 30 日残る)。
+  if (post.authorId !== session.user.id && !(await requireAdminSession())) {
+    return NextResponse.json({ error: "権限がありません" }, { status: 403 });
+  }
+
+  await prisma.post.delete({ where: { id: params.id } });
+  await prisma.notification.deleteMany({ where: { entityId: params.id } });
+  return NextResponse.json({ ok: true, permanentlyDeleted: true });
+}

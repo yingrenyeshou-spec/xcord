@@ -92,7 +92,8 @@ function shapePost(
     liked: (p.reactions || []).some((r: any) => r.emoji === "❤️" && (r.reacted ?? r.userId === meId)),
     reposted: (p.reposts && p.reposts.length > 0) || false,
     bookmarked: bookmarkedIds.has(p.id),
-    quotePost: canViewQuoted ? p.quotePost : null,
+    // 2026-11-21: ゴミ箱の引用先は表示しない (引用元の本文が漏れるため)。
+    quotePost: canViewQuoted && !p.quotePost.deletedAt ? p.quotePost : null,
     poll: p.poll ? shapePoll(p.poll, meId) : null,
   };
 }
@@ -124,8 +125,10 @@ const postInclude = {
       authorId: true,
       isAnnouncement: true,
       visibility: true,
-      // 2026-11-19 03:41 連続スイープ D3: 引用先のセンシティブ判定に使う。
+      // 2026-11-21 03:41 連続スイープ D3: 引用先のセンシティブ判定に使う。
       isSensitive: true,
+      // 2026-11-21: ゴミ箱の引用先を shapePost で null にするため。
+      deletedAt: true,
       author: { select: authorSelect },
     },
   },
@@ -301,6 +304,8 @@ export async function GET(req: Request) {
     extraPostAnd: any[] = []
   ) => {
     const repostPostAnd: any[] = [...extraPostAnd];
+    // 2026-11-21: ゴミ箱の投稿のリポストはフィードに出さない。
+    repostPostAnd.push({ deletedAt: null });
     if (!isAdmin) {
       if (Object.keys(privateAccountFilter).length > 0) repostPostAnd.push(privateAccountFilter);
       if (Object.keys(visibilityWhere).length > 0) repostPostAnd.push(visibilityWhere);

@@ -31,7 +31,8 @@ export async function GET(_: Request, context: { params: Promise<{ username: str
       isAdmin: true,
       avatarDecoration: true,
       badges: true,
-      _count: { select: { posts: true, followers: true, following: true } },
+      // 2026-11-21: 投稿数はゴミ箱を除く (プロフィールの投稿数と一覧が一致するように)。
+      _count: { select: { posts: { where: { deletedAt: null } }, followers: true, following: true } },
     },
   });
   if (!user) return NextResponse.json({ error: "見つかりません" }, { status: 404 });

@@ -119,6 +119,8 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
         visibility: true,
         // 2026-11-19 03:41 連続スイープ D3: 引用先のセンシティブ判定に使う。
         isSensitive: true,
+        // 2026-11-21: ゴミ箱の引用先を shape で null にするため。
+        deletedAt: true,
         author: { select: authorSelect },
       },
     },
@@ -152,6 +154,8 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
           visibility: true,
           // 2026-11-19 03:41 連続スイープ D3: 引用先のセンシティブ判定に使う。
           isSensitive: true,
+          // 2026-11-21: ゴミ箱の引用先を shape で null にするため。
+          deletedAt: true,
           author: { select: authorSelect },
         },
       },
@@ -281,7 +285,8 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
     liked: (p.reactions || []).some((r: any) => r.emoji === "❤️" && (r.reacted ?? r.userId === meId)),
     reposted: (p.reposts && p.reposts.length > 0) || false,
     bookmarked: bookmarkedIds.has(p.id),
-    quotePost: p.quotePost && canView(p.quotePost) ? p.quotePost : null,
+    // 2026-11-21: ゴミ箱の引用先は表示しない (引用元の本文が漏れるため)。
+    quotePost: p.quotePost && canView(p.quotePost) && !p.quotePost.deletedAt ? p.quotePost : null,
     // 2026-11-17 19:41 連続スイープ #1: 投票も整形して返す (フィードの shape と同じ)。
     poll: (p as any).poll ? shapePoll((p as any).poll, meId) : null,
   });
@@ -471,6 +476,12 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   return NextResponse.json(responsePost);
 }
 
+// 2026-11-21: 削除はゴミ箱行き (ソフトデリート)。
+// 投稿そのものは残し deletedAt を付ける。30日以内なら復元できる
+// (POST /api/posts/[id]/restore)。30日経つと完全削除される。
+// ゴミ箱の投稿は src/lib/prisma.ts の拡張により、deletedAt を明示しない
+// 全ての Post 取得から見えなくなる (フィード・プロフィール・検索・詳細・
+// OGP・引用・リポスト・通知)。完全削除は DELETE /api/posts/[id]/permanent。
 export async function DELETE(_: Request, context: { params: Promise<{ id: string }> }) {
   const params = await context.params;
   const session = await getServerSession(authOptions);
@@ -481,10 +492,13 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
   if (post.authorId !== session.user.id && !(await requireAdminSession())) {
     return NextResponse.json({ error: "権限がありません" }, { status: 403 });
   }
-  await prisma.post.delete({ where: { id: params.id } });
-  // 削除されたツイートに紐づく通知(いいね/リアクション/リポスト/メンションなど)も消す
+  await prisma.post.update({ where: { id: params.id }, data: { deletedAt: new Date() } });
+  // ゴミ箱に入った投稿に紐づく通知(いいね/リアクション/リポスト/メンションなど)も消す
+  // (復元しても通知は戻らない。投稿自体は完全に復元される)。
   await prisma.notification.deleteMany({ where: { entityId: params.id } });
+  // 返信通知のグループ状態も一緒に消す (通知一覧に本文プレビューが残らないように)。
+  await prisma.postReplyNotifState.deleteMany({ where: { postId: params.id } });
   // 19:41 #1: 削除を他のユーザーのタイムラインへ即時反映する。
   await pushPostDeleted(params.id);
-  return NextResponse.json({ ok: true });
+  return NextResponse.json({ ok: true, trashed: true });
 }

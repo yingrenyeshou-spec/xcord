@@ -138,6 +138,8 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
         authorId: true, isAnnouncement: true, visibility: true,
         // 2026-11-19 03:41 連続スイープ D3: 引用先のセンシティブ判定に使う。
         isSensitive: true,
+        // 2026-11-21: ゴミ箱の引用先を shaped で null にするため。
+        deletedAt: true,
         author: { select: { id: true, username: true, displayName: true, avatarUrl: true, isPrivate: true, isVerified: true, isAdmin: true } },
       },
     },
@@ -190,6 +192,8 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
   const shaped = visible.map((p: any) => {
     const canViewQuoted =
       p.quotePost &&
+      // 2026-11-21: ゴミ箱の引用先は表示しない (引用元の本文が漏れるため)。
+      !p.quotePost.deletedAt &&
       (!p.quotePost.author?.isPrivate || p.quotePost.authorId === meId || isAdmin || followingIds.has(p.quotePost.authorId)) &&
       canViewPost({
         meId,
