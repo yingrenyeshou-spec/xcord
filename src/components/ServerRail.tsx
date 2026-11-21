@@ -3,7 +3,7 @@ import Link from "next/link";
 import useSWR from "swr";
 import { usePathname } from "next/navigation";
 import { Home, Plus, Mail, Bell, Settings, Compass, ArrowUp, ArrowDown, FolderPlus, ListOrdered, Trash2, X, MessagesSquare, CheckCheck, BellOff, UserPlus, LogOut, Check } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { getUiModeSpec } from "@/lib/uiModeSpec";
 import { getSocket } from "@/lib/socket";
@@ -73,6 +73,40 @@ export default function ServerRail({ uiMode = "hybrid" }: { uiMode?: string }) {
     await fetch("/api/read-states", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ serverId }) }).catch(() => {});
     void mutateRs();
   };
+  // D3: Ctrl+Alt+↑↓ サーバー移動 / Shift+Esc サーバー既読化の受け手。
+  // 表示順はレールと同じ（未分類 → フォルダ作成順）で、ref に最新を保持する。
+  const serverOrderRef = useRef<string[]>([]);
+  useEffect(() => {
+    const folderList: any[] = Array.isArray(folders) ? folders : [];
+    const ordered: any[] = Array.isArray(servers) ? servers : [];
+    serverOrderRef.current = [
+      ...ordered.filter((s: any) => !s.folderId).map((s: any) => s.id),
+      ...folderList.flatMap((f: any) => ordered.filter((s: any) => s.folderId === f.id).map((s: any) => s.id)),
+    ];
+  });
+  useEffect(() => {
+    const onServerNav = (ev: Event) => {
+      const dir = (ev as CustomEvent).detail?.dir ?? 1;
+      const order = serverOrderRef.current;
+      if (!order.length) return;
+      const cur = pathname?.match(/^\/servers\/([^/]+)/)?.[1];
+      const i = order.indexOf(cur);
+      const next = i < 0 ? (dir > 0 ? order[0] : order[order.length - 1]) : order[(i + dir + order.length) % order.length];
+      if (next && next !== cur) router.push(`/servers/${next}`);
+    };
+    const onMarkServerRead = () => {
+      const cur = pathname?.match(/^\/servers\/([^/]+)/)?.[1];
+      if (cur) void markServerRead(cur);
+    };
+    window.addEventListener("app:server-nav", onServerNav);
+    window.addEventListener("app:mark-server-read", onMarkServerRead);
+    return () => {
+      window.removeEventListener("app:server-nav", onServerNav);
+      window.removeEventListener("app:mark-server-read", onMarkServerRead);
+    };
+    // markServerRead は fetch + mutateRs だけの安定した関数として扱う。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pathname, router]);
   const setServerNotify = async (serverId: string, level: "all" | "mentions" | "none") => {
     await fetch(`/api/servers/${serverId}/mute`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ notifyLevel: level }) }).catch(() => {});
     void mutateRs();

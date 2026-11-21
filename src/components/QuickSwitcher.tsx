@@ -4,6 +4,9 @@ import { useRouter } from "next/navigation";
 import useSWR from "swr";
 import { Search, Home, Bell, Mail, Settings, Compass, Bookmark, Users, Hash, Volume2, Keyboard } from "lucide-react";
 import Avatar from "./Avatar";
+import { registerEsc } from "@/lib/escStack";
+
+type SwitcherKind = "channel" | "voice" | "dm" | "user" | "nav" | "server";
 
 const fetcher = async (url: string) => {
   const r = await fetch(url);
@@ -20,6 +23,7 @@ type SwitcherItem = {
   icon?: React.ReactNode;
   avatarUrl?: string | null;
   keywords?: string;
+  kind?: SwitcherKind;
 };
 
 // Discordの「クイック切り替え(Ctrl+K)」を参考にした、サーバー・チャンネル・DM・ユーザー・
@@ -31,6 +35,11 @@ export default function QuickSwitcher() {
   const [highlight, setHighlight] = useState(0);
   const [userResults, setUserResults] = useState<SwitcherItem[]>([]);
   const inputRef = useRef<HTMLInputElement>(null);
+  const itemRefs = useRef(new Map<string, HTMLButtonElement>());
+  // D3: 直近の移動履歴（localStorage、最大8件）。クエリが空のときに「最近」として出す。
+  const HISTORY_KEY = "xcord:quickswitcher-history";
+  type HistoryEntry = { id: string; label: string; sub?: string; href: string; kind: SwitcherKind; avatarUrl?: string | null };
+  const [history, setHistory] = useState<HistoryEntry[]>([]);
 
   const { data: servers } = useSWR(open ? "/api/servers" : null, fetcher);
   const { data: conversations } = useSWR(open ? "/api/dm" : null, fetcher);
@@ -40,8 +49,6 @@ export default function QuickSwitcher() {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setOpen((o) => !o);
-      } else if (e.key === "Escape" && open) {
-        setOpen(false);
       }
     };
     const openHandler = () => setOpen(true);
@@ -53,6 +60,37 @@ export default function QuickSwitcher() {
     };
   }, [open]);
 
+  // D3: Esc は優先順位スタックへ（モーダル扱い・優先度100）。
+  useEffect(() => {
+    if (!open) return;
+    return registerEsc({
+      id: "quickswitcher",
+      priority: 100,
+      close: () => {
+        setOpen(false);
+        return true;
+      },
+    });
+  }, [open ]);
+
+  // D3: 開くたびに履歴を読み直す。
+  useEffect(() => {
+    if (!open) return;
+    try {
+      const parsed = JSON.parse(localStorage.getItem(HISTORY_KEY) || "[]");
+      setHistory(Array.isArray(parsed) ? parsed : []);
+    } catch {
+      setHistory([]);
+    }
+  }, [open ]);
+
+  // D3: プレフィックス絞り込み（Discord）。# チャンネル / @ ユーザー・DM / ! ボイス / * サーバー。
+  const rawQuery = query.trim();
+  const prefixMode = rawQuery[0] === "#" || rawQuery[0] === "@" || rawQuery[0] === "!" || rawQuery[0] === "*"
+    ? (rawQuery[0] as "#" | "@" | "!" | "*")
+    : null;
+  const searchTerm = prefixMode ? rawQuery.slice(1).trim() : rawQuery;
+
   useEffect(() => {
     if (open) {
       setQuery("");
@@ -63,14 +101,14 @@ export default function QuickSwitcher() {
 
   // ユーザー検索(デバウンス付き)
   useEffect(() => {
-    if (!open || query.trim().length === 0) {
+    if (!open || searchTerm.length === 0) {
       setUserResults([]);
       return;
     }
     const controller = new AbortController();
     const timer = window.setTimeout(async () => {
       try {
-        const res = await fetch(`/api/users/search?q=${encodeURIComponent(query.trim())}`, { signal: controller.signal });
+        const res = await fetch(`/api/users/search?q=${encodeURIComponent(searchTerm)}`, { signal: controller.signal });
         if (!res.ok) return;
         const data = await res.json();
         setUserResults(
@@ -81,6 +119,7 @@ export default function QuickSwitcher() {
                 sub: `@${u.username}`,
                 href: `/profile/${u.username}`,
                 avatarUrl: u.avatarUrl,
+                kind: "user" as SwitcherKind,
               }))
             : []
         );
@@ -92,7 +131,7 @@ export default function QuickSwitcher() {
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [open, query]);
+  }, [open, searchTerm]);
 
   const staticItems: SwitcherItem[] = useMemo(
     () => [
@@ -110,7 +149,7 @@ export default function QuickSwitcher() {
         icon: <Keyboard size={16} />,
         action: () => window.dispatchEvent(new CustomEvent("app:shortcuts-open")),
       },
-    ],
+    ].map((i) => ({ ...i, kind: "nav" as SwitcherKind })),
     []
   );
 
@@ -126,10 +165,24 @@ export default function QuickSwitcher() {
           href: `/servers/${s.id}/channels/${c.id}`,
           icon: c.type === "voice" ? <Volume2 size={16} /> : <Hash size={16} />,
           keywords: `${s.name} ${c.name}`,
+          kind: c.type === "voice" ? "voice" : "channel",
         });
       }
     }
     return items;
+  }, [servers]);
+
+  // D3: `*` プレフィックス用のサーバー一覧。
+  const serverItems: SwitcherItem[] = useMemo(() => {
+    return (Array.isArray(servers) ? servers : []).map((s: any) => ({
+      id: `server-${s.id}`,
+      label: s.name,
+      sub: "サーバー",
+      href: `/servers/${s.id}`,
+      icon: <Compass size={16} />,
+      keywords: s.name,
+      kind: "server" as SwitcherKind,
+    }));
   }, [servers]);
 
   const dmItems: SwitcherItem[] = useMemo(
@@ -143,42 +196,114 @@ export default function QuickSwitcher() {
         href: `/dm/${c.partner.id}`,
         avatarUrl: c.partner.avatarUrl,
         keywords: `${c.partner.displayName} ${c.partner.username}`,
+        kind: "dm" as SwitcherKind,
       })),
     [conversations]
   );
 
-  const q = query.trim().toLowerCase();
-  const filteredStatic = q ? staticItems.filter((i) => i.label.toLowerCase().includes(q)) : staticItems;
-  const filteredChannels = q
-    ? channelItems.filter((i) => (i.keywords || i.label).toLowerCase().includes(q))
-    : channelItems.slice(0, 6);
-  const filteredDms = q ? dmItems.filter((i) => (i.keywords || i.label).toLowerCase().includes(q)) : dmItems.slice(0, 6);
+  const q = searchTerm.toLowerCase();
+  const matches = (i: SwitcherItem) => !q || (i.keywords || i.label).toLowerCase().includes(q);
+  const filteredStatic = prefixMode ? [] : q ? staticItems.filter((i) => i.label.toLowerCase().includes(q)) : staticItems;
+  const filteredChannels =
+    prefixMode === "@" || prefixMode === "*"
+      ? []
+      : prefixMode === "!"
+        ? channelItems.filter((i) => i.kind === "voice" && matches(i)).slice(0, q ? 20 : 6)
+        : prefixMode === "#"
+          ? channelItems.filter((i) => i.kind !== "voice" && matches(i)).slice(0, q ? 20 : 6)
+          : q
+            ? channelItems.filter((i) => (i.keywords || i.label).toLowerCase().includes(q))
+            : channelItems.slice(0, 6);
+  const filteredDms =
+    prefixMode && prefixMode !== "@"
+      ? []
+      : q
+        ? dmItems.filter((i) => (i.keywords || i.label).toLowerCase().includes(q))
+        : dmItems.slice(0, 6);
+  const filteredServers = prefixMode === "*" ? serverItems.filter(matches) : [];
+  // D3: 履歴はクエリが空のときだけ「最近」に出す。
+  const historyItems: SwitcherItem[] =
+    !rawQuery && history.length > 0
+      ? history.map((h) => ({
+          id: h.id,
+          label: h.label,
+          sub: h.sub,
+          href: h.href,
+          avatarUrl: h.avatarUrl,
+          kind: h.kind,
+          icon:
+            h.kind === "channel"
+              ? <Hash size={16} />
+              : h.kind === "voice"
+                ? <Volume2 size={16} />
+                : h.kind === "server"
+                  ? <Compass size={16} />
+                  : h.kind === "nav"
+                    ? staticItems.find((s) => s.id === h.id)?.icon
+                    : undefined,
+        }))
+      : [];
 
   const sections = [
+    { title: "最近", items: historyItems },
     { title: "ユーザー", items: userResults },
     { title: "移動", items: filteredStatic },
+    { title: "サーバー", items: filteredServers },
     { title: "サーバー・チャンネル", items: filteredChannels },
     { title: "ダイレクトメッセージ", items: filteredDms },
   ].filter((s) => s.items.length > 0);
 
   const flatItems = sections.flatMap((s) => s.items);
+  const safeHighlight = Math.min(highlight, Math.max(flatItems.length - 1, 0));
+
+  // D3: ハイライト行が一覧の外に出ないようスクロールで追従する。
+  useEffect(() => {
+    const el = itemRefs.current.get(flatItems[safeHighlight]?.id || "");
+    el?.scrollIntoView({ block: "nearest" });
+  }, [safeHighlight, flatItems]);
 
   const go = (item: SwitcherItem) => {
     setOpen(false);
-    if (item.action) item.action();
-    else if (item.href) router.push(item.href);
+    if (item.action) {
+      item.action();
+      return;
+    }
+    if (!item.href) return;
+    // D3: 移動履歴に残す（localStorage、最大8件）。
+    try {
+      const prev: HistoryEntry[] = JSON.parse(localStorage.getItem(HISTORY_KEY) || "[]");
+      const next = [
+        { id: item.id, label: item.label, sub: item.sub, href: item.href, kind: item.kind || "nav", avatarUrl: item.avatarUrl || null },
+        ...prev.filter((h) => h.href !== item.href),
+      ].slice(0, 8);
+      localStorage.setItem(HISTORY_KEY, JSON.stringify(next));
+    } catch {}
+    router.push(item.href);
   };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
+    const max = Math.max(flatItems.length - 1, 0);
     if (e.key === "ArrowDown") {
       e.preventDefault();
-      setHighlight((h) => Math.min(h + 1, Math.max(flatItems.length - 1, 0)));
+      setHighlight((h) => Math.min(h + 1, max));
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
       setHighlight((h) => Math.max(h - 1, 0));
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      setHighlight(0);
+    } else if (e.key === "End") {
+      e.preventDefault();
+      setHighlight(max);
+    } else if (e.key === "PageDown") {
+      e.preventDefault();
+      setHighlight((h) => Math.min(h + 10, max));
+    } else if (e.key === "PageUp") {
+      e.preventDefault();
+      setHighlight((h) => Math.max(h - 10, 0));
     } else if (e.key === "Enter") {
       e.preventDefault();
-      if (flatItems[highlight]) go(flatItems[highlight]);
+      if (flatItems[safeHighlight]) go(flatItems[safeHighlight]);
     }
   };
 
@@ -187,7 +312,7 @@ export default function QuickSwitcher() {
   let runningIndex = -1;
 
   return (
-    <div className="modal-overlay fixed inset-0 bg-black/60 flex items-start justify-center pt-[12vh] z-[90]" onClick={() => setOpen(false)}>
+    <div data-quickswitcher className="modal-overlay fixed inset-0 bg-black/60 flex items-start justify-center pt-[12vh] z-[90]" onClick={() => setOpen(false)}>
       <div className="modal-panel card w-full max-w-lg p-0 overflow-hidden" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center gap-2 px-4 py-3 border-b border-app">
           <Search size={16} className="text-muted shrink-0" />
@@ -216,10 +341,14 @@ export default function QuickSwitcher() {
                   <button
                     key={item.id}
                     type="button"
+                    ref={(el) => {
+                      if (el) itemRefs.current.set(item.id, el);
+                      else itemRefs.current.delete(item.id);
+                    }}
                     onMouseEnter={() => setHighlight(index)}
                     onClick={() => go(item)}
                     className={`w-full flex items-center gap-3 px-4 py-2 text-left text-sm transition-colors ${
-                      index === highlight ? "bg-tertiary" : "hover:bg-tertiary/60"
+                      index === safeHighlight ? "bg-tertiary" : "hover:bg-tertiary/60"
                     }`}
                   >
                     {item.avatarUrl !== undefined ? (
@@ -244,6 +373,7 @@ export default function QuickSwitcher() {
           <span className="flex items-center gap-1">
             <kbd className="border border-app rounded px-1">Enter</kbd> 移動
           </span>
+          <span className="hidden sm:inline"># チャンネル / @ ユーザー / ! ボイス / * サーバー</span>
         </div>
       </div>
     </div>

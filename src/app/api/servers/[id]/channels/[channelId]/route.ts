@@ -171,6 +171,10 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
     if (remaining <= 1) return NextResponse.json({ error: "最後の1つのチャンネルは削除できません" }, { status: 400 });
   }
   await prisma.channel.delete({ where: { id: params.channelId } });
+  // 2026-11-21 B2 (daily #5): 削除したチャンネルへのメンション通知は残さない。
+  await prisma.notification.deleteMany({
+    where: { type: "mention", entityId: params.channelId },
+  }).catch(() => null);
   await logAudit({ serverId: params.id, actorId: session.user.id, action: "channel.delete", targetType: "channel", targetId: params.channelId, targetName: deletedChannel?.name || null });
   pushServerEvent(params.id, "server:channel-update", { action: "deleted", channelId: params.channelId });
   return NextResponse.json({ ok: true });

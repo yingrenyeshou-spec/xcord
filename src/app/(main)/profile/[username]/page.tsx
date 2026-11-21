@@ -13,6 +13,8 @@ import ReportModal from "@/components/ReportModal";
 import ProfileBadgeShelf from "@/components/ProfileBadgeShelf";
 import MentionText from "@/components/MentionText";
 import { usePresence } from "@/hooks/usePresence";
+import { useActivity } from "@/hooks/useActivity";
+import { activityText } from "@/lib/activity";
 import LoadingScreen from "@/components/LoadingScreen";
 import ProfileSocialLinks from "@/components/ProfileSocialLinks";
 import ListsSection from "@/components/ListsSection";
@@ -156,6 +158,8 @@ export default function ProfilePage() {
     user && meId !== user.id ? `/api/friends/status/${username}` : null, fetcher
   );
   const presence = usePresence(user?.id ? [user.id] : []);
+  // Discord風アクティビティ表示: このユーザーが今していること。
+  const activities = useActivity(user?.id ? [user.id] : []);
 
   const togglePin = async (postId: string) => {
     if (pinLoading) return;
@@ -424,6 +428,14 @@ export default function ProfilePage() {
             )}
           </div>
           <div className="text-muted">@{normalizeHandle(user.username)}</div>
+          {/* Discord風アクティビティ表示: 今していることを全件出す (最大3件)。 */}
+          {user?.id && (activities[user.id] || []).length > 0 && (
+            <div className="mt-1 space-y-0.5">
+              {activities[user.id].map((a, i) => (
+                <div key={i} className="text-sm" title={activityText(a)}>{activityText(a)}</div>
+              ))}
+            </div>
+          )}
           {isFriend && <div className="text-xs accent mt-1">✓ フレンド</div>}
           {user.isBlocked && <div className="text-xs text-red-400 mt-1">このユーザーをブロック中です</div>}
           {user.blockedByThem && <div className="text-xs text-red-400 mt-1">このユーザーからブロックされています</div>}

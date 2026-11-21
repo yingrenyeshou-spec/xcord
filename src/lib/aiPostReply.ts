@@ -133,10 +133,21 @@ export async function maybeGenerateAiPostReply(post: {
   // (これまでpushAiPost/DB保存のみでnotificationが一切作られておらず、
   //  メンションされた側にリプライ通知が届かない不具合になっていた)
   const recipientId = target?.authorId;
-  if (recipientId && recipientId !== aiUser.id && (await safeAiCall("shouldNotify(aiReply)", () => shouldNotify(recipientId, "comment")))) {
-    await prisma.notification.create({
-      data: { type: "comment", recipientId, actorId: aiUser.id, entityId: created.id },
-    });
+  // 2026-11-21 B2 (daily #2): 通常の返信と同じブロック/ミュート除外を通す。
+  // @Xcord をブロック/ミュートした相手には AI 返信の通知を送らない
+  // (返信投稿自体はスレッドに残る。通知だけを止める)。
+  let aiReplyExcluded = false;
+  if (recipientId && recipientId !== aiUser.id) {
+    const [blockedByRecipient, blockedByAi, mutedByRecipient] = await Promise.all([
+      prisma.block.findFirst({ where: { blockerId: recipientId, blockedId: aiUser.id }, select: { id: true } }),
+      prisma.block.findFirst({ where: { blockerId: aiUser.id, blockedId: recipientId }, select: { id: true } }),
+      prisma.mute.findFirst({ where: { muterId: recipientId, mutedId: aiUser.id }, select: { id: true } }),
+    ]);
+    aiReplyExcluded = !!(blockedByRecipient || blockedByAi || mutedByRecipient);
+  }
+  // 2026-11-21 B2 (0741 #1): comment 行は一覧・集計で表示されない
+  // デッド行のため作らない。返信通知は PostReplyNotifState に一本化する。
+  if (!aiReplyExcluded && recipientId && recipientId !== aiUser.id && (await safeAiCall("shouldNotify(aiReply)", () => shouldNotify(recipientId, "comment")))) {
     await pushNotification({
       recipientId,
       type: "comment",

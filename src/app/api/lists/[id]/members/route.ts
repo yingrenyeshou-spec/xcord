@@ -80,6 +80,10 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
 export async function DELETE(req: Request, { params }: { params: Promise<{ id: string }> }) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  // 2026-11-21 B2 (daily #17): メンバー削除の連打を防ぐ (POST と同じ 10回/分)。
+  if (isRateLimited(`list-member-remove:${session.user.id}`, 10, 60_000)) {
+    return NextResponse.json({ error: "削除が多すぎます。少し待ってください" }, { status: 429 });
+  }
   const { id } = await params;
   const { searchParams } = new URL(req.url);
   const userId = (searchParams.get("userId") || "").trim();

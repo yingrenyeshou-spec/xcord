@@ -3,6 +3,7 @@ import { useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Image as ImageIcon, Loader2, X } from "lucide-react";
 import { compressImage } from "@/lib/upload";
+import { useModalDialog } from "@/hooks/useModalDialog";
 
 // P1-8: サーバー作成モーダルの共通コンポーネント。
 // 従来は ServerRail / MobileServerStrip (と発見ページの案内文) に
@@ -24,6 +25,9 @@ export default function CreateServerModal({
   const [uploadingIcon, setUploadingIcon] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const iconInputRef = useRef<HTMLInputElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
+  // D4: Esc閉じ・フォーカストラップ・フォーカス復帰を共通フックへ統一。
+  useModalDialog({ onClose, panelRef });
 
   const uploadIcon = async (file: File | null) => {
     if (!file) return;
@@ -72,8 +76,8 @@ export default function CreateServerModal({
   if (typeof document === "undefined") return null;
 
   return createPortal(
-    <div className="fixed inset-0 z-[1000] flex items-center justify-center bg-black/65 p-4" onMouseDown={() => onClose()}>
-      <div className="modal-panel card w-full max-w-md shadow-2xl" onMouseDown={(e) => e.stopPropagation()}>
+    <div className="modal-overlay fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4" onMouseDown={() => onClose()}>
+      <div ref={panelRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label="新しいサーバーを作成" className="modal-panel card w-full max-w-md shadow-2xl" onMouseDown={(e) => e.stopPropagation()}>
         <div className="flex items-start justify-between gap-4 mb-5">
           <div>
             <h3 className="text-xl font-bold">新しいサーバーを作成</h3>

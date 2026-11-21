@@ -38,6 +38,20 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
 
   // 承認: Follow を作ってから申請を approved にする。既にフォロー済み
   // (承認済みの別経路など) の場合は重複作成しない。
+  // 2026-11-21 B2 (0741 #2): 承認時にブロック関係があれば 403 にする。
+  // ブロック中に承認すると、解除後に鍵アカのフォロワーになってしまうため。
+  const blockedRelation = await prisma.block.findFirst({
+    where: {
+      OR: [
+        { blockerId: session.user.id, blockedId: request.requesterId },
+        { blockerId: request.requesterId, blockedId: session.user.id },
+      ],
+    },
+    select: { id: true },
+  });
+  if (blockedRelation) {
+    return NextResponse.json({ error: "ブロック関係のため承認できません" }, { status: 403 });
+  }
   const existing = await prisma.follow.findUnique({
     where: {
       followerId_followingId: { followerId: request.requesterId, followingId: request.targetId },

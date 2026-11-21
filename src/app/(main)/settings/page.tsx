@@ -4,7 +4,7 @@ import { useRouter } from "next/navigation";
 import useSWR from "swr";
 import Link from "next/link";
 import { signIn } from "next-auth/react";
-import { MessageSquare, Rss, LayoutGrid, Monitor, Smartphone, LogOut, Lock, LockKeyhole, ImageIcon, EyeOff, Upload, AtSign, BellRing, UserPlus, Trash2 } from "lucide-react";
+import { MessageSquare, Rss, LayoutGrid, Monitor, Smartphone, LogOut, Lock, LockKeyhole, ImageIcon, EyeOff, Upload, AtSign, BellRing, UserPlus, Trash2, Activity } from "lucide-react";
 import { compressImage } from "@/lib/upload";
 import UserBadge from "@/components/UserBadge";
 import MutedWordsManager from "@/components/MutedWordsManager";
@@ -19,6 +19,7 @@ import { jacketStyle, CoverImage } from "@/components/SongCover";
 import { AVATAR_DECORATION_IDS, AVATAR_DECORATION_LABELS, BADGE_META, EQUIPPABLE_BADGE_IDS, MAX_EQUIPPED_BADGES } from "@/lib/badges";
 import { SavedAccount, readSavedAccounts, removeSavedAccount, saveAccount, cacheCurrentSessionToken, activateSavedAccount } from "@/lib/savedAccounts";
 import { isValidAccentColor } from "@/lib/validation";
+import { isActivityHidden, setActivityHidden } from "@/lib/activity";
 import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
 
 const fetcher = async (url: string) => {
@@ -53,6 +54,27 @@ const UI_MODES = [
 export default function SettingsPage() {
   const { data: me, mutate } = useSWR("/api/me", fetcher);
   const [tab, setTab] = useState<"profile" | "appearance" | "uimode" | "password" | "privacy" | "notifications" | "devices" | "accounts" | "ai" | "support" | "trash">("profile");
+  const mainScrollRef = useRef<HTMLElement>(null);
+  // D4: Esc で設定を閉じる（閉じるボタンの ESC 表示どおり。/home へ戻る）。
+  // 入力欄での Esc はブラウザ既定のままにするため、入力要素に
+  // フォーカスがある時は閉じない。
+  const router = useRouter();
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      const el = document.activeElement as HTMLElement | null;
+      if (el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT" || el.isContentEditable)) return;
+      router.push("/home");
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [router]);
+  // D4: タブ切替時はスクロール位置を先頭に戻す（Discordと同じ。
+  // 従来は .settings-page-main のスクロール位置がタブをまたいで
+  // 持ち越され、別タブが途中から表示されていた）。
+  useEffect(() => {
+    mainScrollRef.current?.scrollTo({ top: 0 });
+  }, [tab]);
   // 2026-11-21: ?tab=trash でゴミ箱タブを直接開ける (プロフィール画面の
   // 「ゴミ箱」リンク用。useSearchParams は Suspense 境界が要るため、
   // マウント時に window.location.search を読む)。
@@ -90,6 +112,8 @@ export default function SettingsPage() {
   const [uiMode, setUiMode] = useState("hybrid");
   const [isPrivate, setIsPrivate] = useState(false);
   const [hideOnlineStatus, setHideOnlineStatus] = useState(false);
+  // Discord風アクティビティ表示の公開設定 (localStorageのみ。DB変更なし)。
+  const [hideActivity, setHideActivity] = useState(false);
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [newPassword2, setNewPassword2] = useState("");
@@ -100,6 +124,7 @@ export default function SettingsPage() {
     notifyMentions: true,
     notifyFollows: true,
     notifyGameHosted: true,
+    notifyAnnouncement: true,
   });
   // 通知バナーの表示（既定ON）。OFF にしても赤バッジ・未読・通知一覧は更新される。
   const [notifyBanner, setNotifyBanner] = useState(true);
@@ -133,6 +158,12 @@ export default function SettingsPage() {
     setIllitBgmSong(id);
     notifyIllitBgmChanged();
   };
+
+  // Discord風アクティビティ表示の公開設定は localStorage のみ (SSRとの不一致を
+  // 避けるためマウント後に読む)。
+  useEffect(() => {
+    setHideActivity(isActivityHidden());
+  }, []);
 
   // 2026-11-20 07:41 #3: フォーム state は初回だけサーバー値で初期化する。
   // 従来は me が変わるたびに全項目を上書きしていたため、別タブでの保存
@@ -169,6 +200,7 @@ export default function SettingsPage() {
           notifyMentions: me.notifyMentions !== false,
           notifyFollows: me.notifyFollows !== false,
           notifyGameHosted: me.notifyGameHosted !== false,
+          notifyAnnouncement: me.notifyAnnouncement !== false,
         });
         setNotifyBanner(me.notifyBanner !== false);
         setSensitiveVisibility(["show", "blur", "hide"].includes(me.sensitiveVisibility) ? me.sensitiveVisibility : "blur");
@@ -478,7 +510,7 @@ export default function SettingsPage() {
           <TabBtn active={tab === "support"} onClick={() => setTab("support")}>サポート</TabBtn>
         </div>
       </aside>
-      <section className="settings-page-main">
+      <section ref={mainScrollRef} className="settings-page-main">
         <div className="settings-page-main-inner">
           {/* S-MOB1: 幅900px以下ではサイドバーが非表示になるため、ここに
               モバイル用タブバーを置く（.settings-mobile-tabs は
@@ -595,7 +627,8 @@ export default function SettingsPage() {
           </div>
           <div>
             <label className="text-sm text-muted">表示名</label>
-            <input className="input" value={displayName} onChange={(e) => setDisplayName(e.target.value)} />
+            <input className="input" value={displayName} onChange={(e) => setDisplayName(e.target.value)} maxLength={30} />
+            <div className="text-xs text-muted mt-1">30字まで</div>
           </div>
           <div>
             <label className="text-sm text-muted">現在のパスワード (ユーザー名変更時に必要)</label>
@@ -608,7 +641,8 @@ export default function SettingsPage() {
           </div>
           <div>
             <label className="text-sm text-muted">自己紹介</label>
-            <textarea className="input min-h-[100px]" value={bio} onChange={(e) => setBio(e.target.value)} maxLength={300} />
+            <textarea className="input min-h-[100px]" value={bio} onChange={(e) => setBio(e.target.value)} maxLength={160} />
+            <div className="text-xs text-muted mt-1">160字まで</div>
           </div>
           <div>
             <label className="text-sm text-muted">場所</label>
@@ -794,6 +828,7 @@ export default function SettingsPage() {
             <NotifyToggle label="@メンション" checked={notifyPrefs.notifyMentions} onChange={() => toggleNotifyPref("notifyMentions")} />
             <NotifyToggle label="フォロー" checked={notifyPrefs.notifyFollows} onChange={() => toggleNotifyPref("notifyFollows")} />
             <NotifyToggle label="伝言ゲームの開催" checked={notifyPrefs.notifyGameHosted} onChange={() => toggleNotifyPref("notifyGameHosted")} />
+            <NotifyToggle label="全体通知（管理者からのお知らせ）" checked={notifyPrefs.notifyAnnouncement} onChange={() => toggleNotifyPref("notifyAnnouncement")} />
           </div>
           <div className="card space-y-1">
             <div className="font-bold">センシティブな投稿</div>
@@ -882,6 +917,15 @@ export default function SettingsPage() {
             </div>
             <button type="button" role="switch" aria-checked={hideOnlineStatus} onClick={() => patchPrivacy({ hideOnlineStatus: !hideOnlineStatus }, !hideOnlineStatus ? "オンライン表示を非表示にしました" : "オンライン表示を公開しました")} className={`w-11 h-6 rounded-full relative transition-colors shrink-0 ${hideOnlineStatus ? "accent-bg" : "bg-tertiary"}`}>
               <span className={`absolute top-0.5 left-0.5 w-5 h-5 bg-white rounded-full transition-transform ${hideOnlineStatus ? "translate-x-5" : ""}`} />
+            </button>
+          </div>
+          <div className="flex items-start justify-between gap-4 p-3 rounded-2xl bg-tertiary/40">
+            <div>
+              <div className="font-medium inline-flex items-center gap-2"><Activity size={16} /> アクティビティを公開しない</div>
+              <div className="text-sm text-muted mt-1">Discordの「アクティビティの公開」と同じものです。有効にすると、聴いている曲・プレイ中のゲーム・通話中のチャンネルが他のユーザーに表示されなくなります。この設定はこの端末だけに保存されます。</div>
+            </div>
+            <button type="button" role="switch" aria-checked={hideActivity} onClick={() => { const next = !hideActivity; setHideActivity(next); setActivityHidden(next); }} className={`w-11 h-6 rounded-full relative transition-colors shrink-0 ${hideActivity ? "accent-bg" : "bg-tertiary"}`}>
+              <span className={`absolute top-0.5 left-0.5 w-5 h-5 bg-white rounded-full transition-transform ${hideActivity ? "translate-x-5" : ""}`} />
             </button>
           </div>
           <div>
@@ -1271,7 +1315,9 @@ function PostNotifySubscriptionsCard() {
 }
 
 function DevicesTab() {
-  const { data: sessions, mutate } = useSWR("/api/me/sessions", fetcher);
+  // 2026-11-21 B2 (0741 #9): 失敗時に throw する strictFetcher を使う。
+  // 従来の fetcher は !r.ok 時に undefined を返し、無言の空白になっていた。
+  const { data: sessions, error: sessionsError, mutate } = useSWR("/api/me/sessions", strictFetcher);
 
   const logout = async (id: string) => {
     if (!confirm("この端末をログアウトさせますか?")) return;
@@ -1292,7 +1338,8 @@ function DevicesTab() {
   return (
     <div className="card space-y-2">
       <p className="text-sm text-muted mb-2">現在ログイン中の端末の一覧です。見覚えのない端末はログアウトさせることができます。</p>
-      {sessions?.length === 0 && <div className="text-sm text-muted">ログイン中の端末はありません</div>}
+      {sessionsError && <div className="text-sm text-red-400">端末一覧の読み込みに失敗しました。通信状況を確認して、設定を開き直してください。</div>}
+      {!sessionsError && sessions?.length === 0 && <div className="text-sm text-muted">ログイン中の端末はありません</div>}
       {sessions?.map((s: any) => (
         <div key={s.id} className="flex items-center gap-3 p-2 rounded-lg bg-tertiary/40">
           {/iphone|ipad|android/i.test(s.userAgent || "") ? <Smartphone size={20} className="text-muted shrink-0" /> : <Monitor size={20} className="text-muted shrink-0" />}

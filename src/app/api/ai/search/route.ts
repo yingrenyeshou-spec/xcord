@@ -6,13 +6,17 @@ import { callOpenRouter } from "@/lib/ai";
 import { isRateLimited } from "@/lib/rateLimit";
 import { checkAiUserCap, AiCapExceededError } from "@/lib/aiProviderRouter";
 import { getCloseFriendOwnerIds, getFollowingIds, canViewPost } from "@/lib/visibility";
+import { getExcludedAuthorIds } from "@/lib/postAccess";
+import { getClientIp } from "@/lib/clientIp";
 
 // サイト内AI検索(簡易RAG)。
 // 1) クエリからキーワードを抜き出し、投稿本文を全文検索(contains)で複数件取得
 // 2) 閲覧可能な投稿だけに絞り込み
 // 3) 取得した投稿をまとめてOpenRouterに渡し、要約・整理した回答を生成させる
-const MAX_CANDIDATES = 20;
 const MAX_CONTEXT_POSTS = 10;
+// 候補の 1 バッチあたり取得件数 (可視性フィルタで弾かれる分を補充するため多めに取る)。
+const CANDIDATE_BATCH_SIZE = 60;
+const CANDIDATE_MAX_BATCHES = 4;
 
 function extractKeywords(query: string): string[] {
   return Array.from(
@@ -31,7 +35,9 @@ export async function POST(req: Request) {
   const meId = session?.user?.id;
   const isAdmin = !!session?.user?.isAdmin;
 
-  if (isRateLimited(`ai-search:${meId || "anon"}`, 10, 60_000)) {
+  // 未ログイン時は IP 別のバケットにする (全員共有の "anon" だと
+  // 1 人の連打で他の全ログアウトユーザーの検索も 429 になる)。
+  if (isRateLimited(`ai-search:${meId || `ip:${getClientIp(req.headers)}`}`, 10, 60_000)) {
     return NextResponse.json({ error: "検索回数が多すぎます。しばらくしてからお試しください" }, { status: 429 });
   }
 
@@ -51,32 +57,61 @@ export async function POST(req: Request) {
   const keywords = extractKeywords(query);
   const searchTerms = keywords.length > 0 ? keywords : [query];
 
-  const candidates = await prisma.post.findMany({
-    where: {
-      OR: searchTerms.map((term) => ({ content: { contains: term, mode: "insensitive" as const } })),
-    },
-    orderBy: { createdAt: "desc" },
-    take: MAX_CANDIDATES,
-    select: {
-      id: true,
-      content: true,
-      authorId: true,
-      visibility: true,
-      createdAt: true,
-      author: { select: { username: true, displayName: true, isPrivate: true } },
-      _count: { select: { replies: true, reposts: true } },
-    },
-  });
-
+  // 2026-11-21 B2: ブロック/ミュートした相手の投稿は候補から除外する
+  // (通常検索と同じ getExcludedAuthorIds。DB 条件に入れる)。
+  const excludedIds = await getExcludedAuthorIds(meId);
   const [followingIds, closeFriendOwnerIds] = await Promise.all([
     getFollowingIds(meId),
     getCloseFriendOwnerIds(meId),
   ]);
-
-  const visible = candidates.filter((p) => {
+  const isVisibleCandidate = (p: {
+    authorId: string;
+    visibility: string | null;
+    author: { isPrivate: boolean };
+  }) => {
     if (p.author.isPrivate && !isAdmin && p.authorId !== meId && !followingIds.has(p.authorId)) return false;
     return isAdmin || canViewPost({ meId, isAdmin, authorId: p.authorId, visibility: p.visibility, followingIds, closeFriendOwnerIds });
-  }).slice(0, MAX_CONTEXT_POSTS);
+  };
+  // 可視性フィルタで弾かれる分を補うため、10 件集まるまでカーソルで
+  // 取り直す (最新 20 件で打ち切ると、見られる投稿があっても空振りする)。
+  const collected: any[] = [];
+  let searchCursor: { createdAt: Date; id: string } | null = null;
+  for (let b = 0; b < CANDIDATE_MAX_BATCHES && collected.length < MAX_CONTEXT_POSTS; b++) {
+    const batch = await prisma.post.findMany({
+      where: {
+        AND: [
+          { OR: searchTerms.map((term) => ({ content: { contains: term, mode: "insensitive" as const } })) },
+          ...(excludedIds.size > 0 ? [{ authorId: { notIn: Array.from(excludedIds) } }] : []),
+          ...(searchCursor
+            ? [
+                {
+                  OR: [
+                    { createdAt: { lt: searchCursor.createdAt } },
+                    { createdAt: searchCursor.createdAt, id: { lt: searchCursor.id } },
+                  ],
+                },
+              ]
+            : []),
+        ],
+      },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      take: CANDIDATE_BATCH_SIZE,
+      select: {
+        id: true,
+        content: true,
+        authorId: true,
+        visibility: true,
+        createdAt: true,
+        author: { select: { username: true, displayName: true, isPrivate: true } },
+        _count: { select: { replies: true, reposts: true } },
+      },
+    });
+    if (batch.length === 0) break;
+    searchCursor = { createdAt: batch[batch.length - 1].createdAt, id: batch[batch.length - 1].id };
+    collected.push(...batch.filter(isVisibleCandidate));
+    if (batch.length < CANDIDATE_BATCH_SIZE) break;
+  }
+  const visible = collected.slice(0, MAX_CONTEXT_POSTS);
 
   if (visible.length === 0) {
     return NextResponse.json({ answer: "関連する投稿が見つかりませんでした。別のキーワードでお試しください。", posts: [] });

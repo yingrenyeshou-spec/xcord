@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { getSocket } from "@/lib/socket";
 import { stopGameWaitIf } from "@/lib/gameWait";
+import { setActivitySource } from "@/lib/activity";
 import { uploadDrawingPng } from "@/lib/upload";
 import { randomGarticPrompt } from "@/lib/garticPrompts";
 import Avatar from "@/components/Avatar";
@@ -138,6 +139,17 @@ export default function GamePanel({
   // 止める (フローティング表示を消す)。別ゲームの待機は残す。
   useEffect(() => {
     if (gameId) stopGameWaitIf(gameId);
+  }, [gameId]);
+
+  // Discord風アクティビティ表示: 伝言ゲームに参加中は
+  // 「🎮 ガーティックフォンで遊び中」を公開する。最小化中 (待機) も参加中のため
+  // 出し続け、パネルを閉じる (アンマウント)・抜けると消す。
+  useEffect(() => {
+    setActivitySource(
+      "game",
+      gameId ? { type: "playing", label: "ガーティックフォン", detail: "伝言ゲームで遊び中" } : null
+    );
+    return () => setActivitySource("game", null);
   }, [gameId]);
 
   const fetchState = useCallback(async (id: string, quiet = false) => {

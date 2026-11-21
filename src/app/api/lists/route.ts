@@ -37,22 +37,29 @@ export async function POST(req: Request) {
   }
   const parsed = userListCreateSchema.safeParse(await req.json().catch(() => null));
   if (!parsed.success) return NextResponse.json({ error: "入力内容が不正です" }, { status: 400 });
-  const count = await prisma.userList.count({ where: { ownerId: session.user.id } });
-  if (count >= 50) {
-    return NextResponse.json({ error: "リストは 50 個までです" }, { status: 400 });
-  }
+  // 2026-11-21 B2 (0741 #8): 50 件上限のチェック→作成のレースを防ぐため、
+  // ユーザー単位のアドバイザリロックで直列化してから件数を数え直す
+  // (保存済み検索・メンバー追加と同じ方式)。
   try {
-    const list = await prisma.userList.create({
-      data: {
-        ownerId: session.user.id,
-        name: parsed.data.name,
-        description: parsed.data.description ?? null,
-        isPublic: parsed.data.isPublic ?? false,
-        bannerUrl: parsed.data.bannerUrl ?? null,
-      },
+    const list = await prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${"list-create:" + session.user.id}))`;
+      const count = await tx.userList.count({ where: { ownerId: session.user.id } });
+      if (count >= 50) throw new Error("LIST_LIMIT");
+      return tx.userList.create({
+        data: {
+          ownerId: session.user.id,
+          name: parsed.data.name,
+          description: parsed.data.description ?? null,
+          isPublic: parsed.data.isPublic ?? false,
+          bannerUrl: parsed.data.bannerUrl ?? null,
+        },
+      });
     });
     return NextResponse.json(list, { status: 201 });
-  } catch (err) {
+  } catch (err: any) {
+    if (err?.message === "LIST_LIMIT") {
+      return NextResponse.json({ error: "リストは 50 個までです" }, { status: 400 });
+    }
     return prismaErrorResponse(err, "POST /api/lists");
   }
 }

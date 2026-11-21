@@ -1,8 +1,8 @@
 // 画面上部バナー（スマホの着信・通知バナー風）の共通基盤。
 // 通話・DM・通知・不在着信をすべて同じキュー/イベントで扱う。
 // 表示は TopBannerCenter（(main) レイアウト + フルスクリーンゲーム内に配置）が担当。
-// DiscordToast（左下・エラー系トースト）とは別系統。通知系は app:toast ではなく
-// こちらへ送ることで、同じ通知が上下2か所に出る二重表示を防ぐ。
+// 2026-11-21 D4: エラー系の app:toast も TopBannerCenter へ取り込み、
+// 通知は上部バナーの1系統に統一した（旧・左下トースト DiscordToast は廃止）。
 
 export type IncomingCallInfo = {
   callId: string;
@@ -14,7 +14,7 @@ export type IncomingCallInfo = {
 export type BannerKind = "message" | "notification" | "missed-call";
 
 export type BannerItemInput = {
-  /** 同じタグのバナーは1枚にまとめて件数を増やす（DiscordToast と同じ方式） */
+  /** 同じタグのバナーは1枚にまとめて件数を増やす */
   tag: string;
   kind: BannerKind;
   /** 太字で出す見出し（送信者名など）。無ければ "Xcord" */

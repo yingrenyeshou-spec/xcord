@@ -53,6 +53,11 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
 
   const targetUser = await prisma.user.findUnique({ where: { id: target.userId }, select: { username: true } });
   await prisma.serverMember.delete({ where: { id: params.memberId } });
+  // 2026-11-21 B2 (daily #5): 退出/キックしたメンバーの、そのサーバーへの
+  // チャンネルメンション通知は残さない (開けないチャンネルへ誘導するため)。
+  await prisma.notification.deleteMany({
+    where: { type: "mention", recipientId: target.userId, serverId: params.id },
+  }).catch(() => null);
   if (!isSelf) await logAudit({ serverId: params.id, actorId: session.user.id, action: "member.kick", targetType: "user", targetId: target.userId, targetName: targetUser ? `@${targetUser.username}` : null });
   pushServerEvent(params.id, "server:member-update", { action: isSelf ? "left" : "removed", memberId: params.memberId, userId: target.userId });
   // 本人のサーバー一覧(サーバーレール)を更新し、そのサーバーを開いていれば画面から退出させる

@@ -8,7 +8,7 @@ import { useSession } from "next-auth/react";
 import {
   Hash, Send, Plus, Users, Volume2, Mic, MicOff, Video, VideoOff, PhoneOff, Headphones, Lock,
   Trash2, UserPlus, Settings, Smile, MoreVertical, Pin, Pencil, Search, X, ScreenShare, ScreenShareOff, FolderPlus, UserMinus, CornerUpLeft,
-  Clock, Ban, ExternalLink, MessageCircle, ShieldCheck, ChevronDown, Copy, ChevronLeft, ChevronUp, LogOut, Link2, Mail, Bell, BellOff, Check, Flag, Calendar, Forward, AudioLines, Keyboard, MessagesSquare, Megaphone,
+  Clock, Ban, ExternalLink, MessageCircle, ShieldCheck, ChevronDown, Copy, ChevronLeft, ChevronUp, LogOut, Link2, Mail, Bell, BellOff, Check, CheckCheck, Flag, Calendar, Forward, AudioLines, Keyboard, MessagesSquare, Megaphone, FileText,
 } from "lucide-react";
 import { getSocket } from "@/lib/socket";
 import { startGameWait } from "@/lib/gameWait";
@@ -16,7 +16,8 @@ import { extractGameIdFromContent, stripGameMarker } from "@/lib/gameState";
 import { formatClockTime, normalizeChannelName } from "@/lib/utils";
 import { isValidAccentColor } from "@/lib/validation";
 import MentionText from "@/components/MentionText";
-import MentionInput from "@/components/MentionInput";
+import MentionInput, { type MentionInputHandle } from "@/components/MentionInput";
+import { uploadAttachments } from "@/lib/upload";
 import ChannelGameButton from "@/components/ChannelGameButton";
 import GameInviteCard from "@/components/GameInviteCard";
 import dynamic from "next/dynamic";
@@ -46,8 +47,12 @@ import ServerSearchModal from "@/components/ServerSearchModal";
 import { recordEmojiUse } from "@/lib/recentEmojis";
 import { ReplyComposerBanner, ReplyReference } from "@/components/ChatReply";
 import { DiscordDateDivider, formatFullTime, isSameDay } from "@/components/DiscordMessageRow";
+import { registerEsc } from "@/lib/escStack";
 import { useVoiceCall } from "@/contexts/VoiceCallContext";
+import { useColumnWidth } from "@/hooks/useColumnWidth";
 import ScreenShareView from "@/components/ScreenShareView";
+import VoiceCallEvents from "@/components/VoiceCallEvents";
+import { formatCallDuration } from "@/lib/voiceFormat";
 import { useMicLevel, speakingRingStyle } from "@/hooks/useVoiceActivity";
 import { runChatCommand } from "@/lib/chatCommands";
 
@@ -57,7 +62,22 @@ const NOTIFY_OPTIONS: { value: "all" | "mentions" | "none"; label: string }[] = 
   { value: "mentions", label: "メンションのみ" },
   { value: "none", label: "通知しない" },
 ];
+
+// D2: メンバー一覧の開閉の既定値。ユーザーの明示的な開閉を localStorage に
+// 覚え、未設定ならデスクトップ幅 (md以上) では開く (Discord と同じ既定)。
+const MEMBERS_OPEN_KEY = "xcord:members-open";
+function defaultMembersOpen(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    const saved = window.localStorage.getItem(MEMBERS_OPEN_KEY);
+    if (saved === "1") return true;
+    if (saved === "0") return false;
+  } catch {}
+  return window.innerWidth >= 768;
+}
 import { usePresenceStatus } from "@/hooks/usePresenceStatus";
+import { useActivity } from "@/hooks/useActivity";
+import { activityText } from "@/lib/activity";
 import { usePeerVolume } from "@/hooks/usePeerVolume";
 import { useReadStatesCached } from "@/hooks/useSharedData";
 import Tooltip from "@/components/Tooltip";
@@ -71,6 +91,26 @@ import RoleIcon from "@/components/RoleIcon";
 import LoadingScreen from "@/components/LoadingScreen";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
+
+// D4: チャンネル切替時のメッセージ行スケルトン（Discord風）。
+// messages が未取得（SWR 読み込み中）の間だけ表示する。
+function ChannelMessageSkeleton() {
+  const widths = [28, 22, 34, 26, 30];
+  return (
+    <div className="px-3 py-2 space-y-5" aria-hidden="true">
+      {widths.map((w, i) => (
+        <div key={i} className="flex gap-3">
+          <div className="skeleton w-10 h-10 rounded-full shrink-0" />
+          <div className="flex-1 min-w-0 space-y-2 py-1">
+            <div className="skeleton h-3 rounded" style={{ width: `${w}%` }} />
+            <div className="skeleton h-3 rounded w-11/12" />
+            <div className="skeleton h-3 rounded w-3/5" />
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
 
 // モバイル版discordのように、画面左端からの右スワイプでサーバー/チャンネル一覧を開く。
 // (誤爆を避けるため、開始位置が画面端に近いスワイプだけを対象にする)
@@ -164,6 +204,29 @@ export default function ChannelPage() {
     }
   }, [server, currentChannel, serverId, channelId, router]);
 
+  // D3: Alt+↑↓ チャンネル移動（Discord）。表示順はサイドバーと同じ
+  // （未分類 → カテゴリ順、各カテゴリ内は表示順）で、テキストチャンネルのみ対象。
+  useEffect(() => {
+    const onChannelNav = (ev: Event) => {
+      if (!server?.channels) return;
+      const dir = (ev as CustomEvent).detail?.dir ?? 1;
+      const categories = server.categories || [];
+      const isText = (c: any) => c.type === "text" || !c.type;
+      const ordered = [
+        ...server.channels.filter((c: any) => !c.categoryId && isText(c)),
+        ...categories.flatMap((cat: any) =>
+          server.channels.filter((c: any) => c.categoryId === cat.id && isText(c))
+        ),
+      ];
+      if (!ordered.length) return;
+      const i = ordered.findIndex((c: any) => c.id === channelId);
+      const next = i < 0 ? (dir > 0 ? ordered[0] : ordered[ordered.length - 1]) : ordered[(i + dir + ordered.length) % ordered.length];
+      if (next && next.id !== channelId) router.push(`/servers/${serverId}/channels/${next.id}`);
+    };
+    window.addEventListener("app:channel-nav", onChannelNav);
+    return () => window.removeEventListener("app:channel-nav", onChannelNav);
+  }, [server, serverId, channelId, router]);
+
   // 未読状態(サーバー/チャンネル単位) → チャンネルリストで「新着あり」を whitish にする
   // #15: /api/read-states のポーラーは ServerRail（レイアウト常駐）に集約済み。
   // ここはキャッシュ読み取りのみ（SWR が ServerRail の更新を全フックへ配信する）。
@@ -194,8 +257,12 @@ export default function ChannelPage() {
   const [newChannelType, setNewChannelType] = useState<"text" | "voice" | "forum" | "stage">("text");
   const [newChannelCategory, setNewChannelCategory] = useState<string | null>(null);
   const [newChannelPrivate, setNewChannelPrivate] = useState(false);
-  const [showMembers, setShowMembers] = useState(false);
+  const [showMembers, setShowMembers] = useState(defaultMembersOpen);
   const [showChannels, setShowChannels] = useState(false);
+  // D4: チャンネル一覧・メンバー一覧の幅リサイズ（デスクトップのみ。
+  // 幅は localStorage に保存する。モバイルのドロワー幅には干渉しない）。
+  const channelListW = useColumnWidth("xcord:channel-list-w", 240);
+  const memberListW = useColumnWidth("xcord:member-list-w", 240);
   const [showInvite, setShowInvite] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [showServerNotifMenu, setShowServerNotifMenu] = useState(false);
@@ -239,6 +306,55 @@ export default function ChannelPage() {
       window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "通知設定の変更に失敗しました。", kind: "discord" } }));
     });
     // 失敗時は mutateReadStates() の再取得で楽観更新を巻き戻す。
+    mutateReadStates();
+  };
+  // D2: チャンネル行の右クリックメニュー用。任意チャンネルの通知レベル。
+  const notifyLevelByChannel = new Map<string, string>(
+    ((readStates as any)?.mutes?.channels || []).map((c: any) => [c.channelId, c.notifyLevel || "all"])
+  );
+  // D2: 任意チャンネルを既読にする（右クリック「既読にする」用）。
+  // TextChannelPanel の markChannelRead と同じ POST + 楽観更新で、
+  // 行の未読バッジ・メンションバッジが即座に消える。
+  const markChannelReadById = async (targetChannelId: string) => {
+    mutateReadStates((prev: any) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        channels: (prev.channels || []).map((c: any) =>
+          c.channelId === targetChannelId ? { ...c, count: 0 } : c
+        ),
+        mentions: (prev.mentions || []).map((m: any) =>
+          m.channelId === targetChannelId ? { ...m, read: true, count: 0 } : m
+        ),
+      };
+    }, { revalidate: false });
+    try {
+      await fetch("/api/read-states", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ channelId: targetChannelId }),
+      });
+    } catch {}
+    mutateReadStates();
+  };
+  // D2: 任意チャンネルの通知レベルを変更する（右クリックメニュー用）。
+  const setChannelNotifyLevelFor = async (targetChannelId: string, level: "all" | "mentions" | "none") => {
+    mutateReadStates((prev: any) => {
+      if (!prev) return prev;
+      const channels = [...(prev.mutes?.channels || [])];
+      const i = channels.findIndex((c: any) => c.channelId === targetChannelId);
+      const entry = { channelId: targetChannelId, muted: level === "none", notifyLevel: level };
+      if (i >= 0) channels[i] = entry; else channels.push(entry);
+      return { ...prev, mutes: { ...(prev.mutes || { servers: [] }), channels } };
+    }, { revalidate: false });
+    try {
+      const res = await fetch(`/api/channels/${targetChannelId}/mute`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ notifyLevel: level, muted: level === "none" }),
+      });
+      if (!res.ok) throw new Error("mute failed");
+    } catch {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "通知設定の変更に失敗しました。", kind: "discord" } }));
+    }
     mutateReadStates();
   };
   // 伝言ゲームのパネル。{ open, gameId } (gameId=null なら新規作成フォーム)。
@@ -301,6 +417,9 @@ export default function ChannelPage() {
   const isOwner = server?.ownerId === meId;
   const me = server?.members?.find((m: any) => m.userId === meId);
   const memberPresence = usePresenceStatus((server?.members || []).map((m: any) => m.userId));
+  // Discord風アクティビティ表示: メンバー一覧・プロフィールカード用。
+  // ソケットの presence には activity が載っていないため、API 経由で取る。
+  const memberActivities = useActivity((server?.members || []).map((m: any) => m.userId));
   // P1-8: 退出・キック・BAN の確認はネイティブ confirm() ではなく
   // 確認モーダル (ConfirmModal) で行う。confirmState に確認内容と実行する
   // 処理を入れ、モーダルの「実行」で呼ぶ。
@@ -565,8 +684,16 @@ export default function ChannelPage() {
 
   useEffect(() => {
     setShowChannels(false);
-    setShowMembers(false);
+    setShowMembers(defaultMembersOpen());
   }, [channelId]);
+
+  // D2: メンバー一覧の開閉はユーザーの明示的な操作として覚える。
+  // チャンネル切替時のリセットは defaultMembersOpen() 経由でこの値を読む。
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(MEMBERS_OPEN_KEY, showMembers ? "1" : "0");
+    } catch {}
+  }, [showMembers]);
 
   useEffect(() => {
     document.body.classList.toggle("mobile-channel-list-open", showChannels);
@@ -609,7 +736,8 @@ export default function ChannelPage() {
         onTouchStart={closeSwipe.onTouchStart}
         onTouchMove={closeSwipe.onTouchMove}
         onTouchEnd={closeSwipe.onTouchEnd}
-        className={`fixed inset-y-0 left-0 z-40 w-[86vw] max-w-[320px] bg-secondary flex flex-col border-r border-app transform transition-transform duration-200 md:static md:left-0 md:translate-x-0 md:w-60 ${showChannels ? "translate-x-0 mobile-channel-drawer-with-rail" : "-translate-x-full md:translate-x-0"}`}>
+        style={{ "--col-w": `${channelListW.width}px` } as React.CSSProperties}
+        className={`fixed inset-y-0 left-0 z-40 w-[86vw] max-w-[320px] bg-secondary flex flex-col border-r border-app transform transition-transform duration-200 md:static md:left-0 md:translate-x-0 md:w-[var(--col-w,240px)] ${showChannels ? "translate-x-0 mobile-channel-drawer-with-rail" : "-translate-x-full md:translate-x-0"}`}>
         <div
           className={`channel-sidebar-header ${server.bannerUrl ? "has-banner" : ""}`}
           style={server.bannerUrl ? { backgroundImage: `linear-gradient(180deg, rgba(0,0,0,.1), rgba(0,0,0,.65)), url(${server.bannerUrl})` } : undefined}
@@ -686,7 +814,8 @@ export default function ChannelPage() {
             canManage={canManageChannels} categories={categories} onMutate={mutateServer} unreadByChannel={unreadByChannel}
             mentionsByChannel={mentionsByChannel}
             onMoveChannel={moveChannelTo} voiceParticipantsByChannel={voiceParticipantsByChannelWithSelf}
-            serverRoles={server.roles} serverMembers={server.members} />
+            serverRoles={server.roles} serverMembers={server.members}
+            notifyLevelByChannel={notifyLevelByChannel} onMarkChannelRead={markChannelReadById} onSetChannelNotify={setChannelNotifyLevelFor} />
           {categories.map((cat: any, i: number) => (
             <CategoryGroup key={cat.id} category={cat} channels={server.channels.filter((c: any) => c.categoryId === cat.id)}
               serverId={serverId} channelId={channelId} canManage={canManageChannels}
@@ -695,7 +824,8 @@ export default function ChannelPage() {
               mentionsByChannel={mentionsByChannel}
               onMoveChannel={moveChannelTo} onReorderCategory={reorderCategories} voiceParticipantsByChannel={voiceParticipantsByChannelWithSelf}
               collapsed={collapsedCategories.has(cat.id)} onToggleCollapsed={() => toggleCategoryCollapsed(cat.id)}
-              serverRoles={server.roles} serverMembers={server.members} />
+              serverRoles={server.roles} serverMembers={server.members}
+              notifyLevelByChannel={notifyLevelByChannel} onMarkChannelRead={markChannelReadById} onSetChannelNotify={setChannelNotifyLevelFor} />
           ))}
           {/* P1-8: カテゴリ追加のインライン入力 (右クリックメニューから開く) */}
           {showAddCategory && canManageChannels && (
@@ -728,23 +858,33 @@ export default function ChannelPage() {
 
       {showChannels && <button className="fixed inset-0 z-30 bg-black/50 md:hidden" onClick={() => setShowChannels(false)} aria-label="チャンネル一覧を閉じる" />}
 
+      {/* D4: チャンネル一覧の幅リサイズハンドル（デスクトップのみ。ドラッグで幅を変更） */}
+      <div
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="チャンネル一覧の幅を変更"
+        title="ドラッグで幅を変更"
+        onMouseDown={(e) => channelListW.onResizeStart(e, "right")}
+        className="hidden md:block w-1.5 shrink-0 cursor-col-resize hover:bg-[color-mix(in_srgb,var(--accent)_45%,transparent)] active:bg-[color-mix(in_srgb,var(--accent)_60%,transparent)]"
+      />
+
       {/* メイン */}
       {isForum ? (
         <ForumPanel serverId={serverId} channelId={channelId} channelName={currentChannel?.name || ""} channel={currentChannel} />
       ) : isVoice ? (
-        <VoiceChannelPanel channelId={channelId} channelName={currentChannel.name} channel={currentChannel} channelNotifyLevel={channelNotifyLevel} onChannelNotify={setChannelNotifyLevel} serverId={serverId} meId={meId} meName={meName} setShowChannels={setShowChannels} meDisplayName={meData?.displayName || meName} meAvatarUrl={meData?.avatarUrl || (session?.user as any)?.image || null} mutateReadStates={mutateReadStates} memberPresence={memberPresence} voiceParticipants={voiceParticipantsByChannelWithSelf[channelId] || []}
-          members={server.members} canManageMessages={channelCanManageMessages} canSendMessages={channelCanSend}
+        <VoiceChannelPanel channelId={channelId} channelName={currentChannel.name} channel={currentChannel} channelNotifyLevel={channelNotifyLevel} onChannelNotify={setChannelNotifyLevel} serverId={serverId} meId={meId} meName={meName} setShowChannels={setShowChannels} meDisplayName={meData?.displayName || meName} meAvatarUrl={meData?.avatarUrl || (session?.user as any)?.image || null} mutateReadStates={mutateReadStates} memberPresence={memberPresence} memberActivities={memberActivities} voiceParticipants={voiceParticipantsByChannelWithSelf[channelId] || []}
+          members={server.members} channels={server.channels} canManageMessages={channelCanManageMessages} canSendMessages={channelCanSend}
           serverRoles={server.roles} ownerId={server.ownerId} friendIds={friendIds} blockedUserIds={blockedUserIds}
           canKick={canKick} canBan={canBan} canTimeout={canTimeout} canManageRoles={canManageRoles} myTopRolePosition={myTopRolePosition}
           kickMember={kickMember} banMember={banMember} timeoutMember={timeoutMember} clearTimeout={clearTimeout_}
           assignRole={assignRole} unassignRole={unassignRole} />
       ) : (
         <TextChannelPanel initialReadAt={readStates?.channels?.find((c: any) => c.channelId === channelId)?.lastReadAt || null} channelId={channelId} channelName={currentChannel?.name} channel={currentChannel} channelNotifyLevel={channelNotifyLevel} onChannelNotify={setChannelNotifyLevel} showMembers={showMembers} setShowMembers={setShowMembers} setShowChannels={setShowChannels} canManageChannels={canManageChannels}
-          serverId={serverId} members={server.members} canManageMessages={channelCanManageMessages} canSendMessages={channelCanSend}
+          serverId={serverId} members={server.members} channels={server.channels} canManageMessages={channelCanManageMessages} canSendMessages={channelCanSend}
           onOpenGame={(gameId: string | null) => setGamePanel({ open: true, gameId })}
           onSeen={() => mutateReadStates()}
           mutateReadStates={mutateReadStates}
-          mutateServer={mutateServer} memberPresence={memberPresence}
+          mutateServer={mutateServer} memberPresence={memberPresence} memberActivities={memberActivities}
           serverRoles={server.roles} ownerId={server.ownerId} friendIds={friendIds}
           canKick={canKick} canBan={canBan} canTimeout={canTimeout} canManageRoles={canManageRoles} myTopRolePosition={myTopRolePosition}
           kickMember={kickMember} banMember={banMember} timeoutMember={timeoutMember} clearTimeout={clearTimeout_}
@@ -753,7 +893,17 @@ export default function ChannelPage() {
 
       {/* メンバー */}
       {showMembers && !isVoice && (
-        <aside className={`${showMembers ? "translate-x-0 md:block" : "translate-x-full md:hidden"} member-panel fixed inset-y-0 right-0 z-40 w-[88vw] max-w-[320px] bg-secondary border-l border-app overflow-y-auto transition-transform duration-200 md:static md:w-60`}>
+        <>
+        {/* D4: メンバー一覧の幅リサイズハンドル（デスクトップのみ。ドラッグで幅を変更） */}
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="メンバー一覧の幅を変更"
+          title="ドラッグで幅を変更"
+          onMouseDown={(e) => memberListW.onResizeStart(e, "left")}
+          className="hidden md:block w-1.5 shrink-0 cursor-col-resize hover:bg-[color-mix(in_srgb,var(--accent)_45%,transparent)] active:bg-[color-mix(in_srgb,var(--accent)_60%,transparent)]"
+        />
+        <aside style={{ "--col-w": `${memberListW.width}px` } as React.CSSProperties} className={`${showMembers ? "translate-x-0 md:block" : "translate-x-full md:hidden"} member-panel fixed inset-y-0 right-0 z-40 w-[88vw] max-w-[320px] bg-secondary border-l border-app overflow-y-auto transition-transform duration-200 md:static md:w-[var(--col-w,240px)]`}>
           <div className="member-section-title">メンバー — {server.members.length}</div>
           {/* P2-4: メンバー検索 (表示名・ユーザー名)。 */}
           <div className="px-2 pb-2">
@@ -769,6 +919,7 @@ export default function ChannelPage() {
             title={`オンライン — ${onlineMembers.length}`}
             members={onlineMembers}
             memberPresence={memberPresence}
+            memberActivities={memberActivities}
             canKick={canKick}
             canBan={canBan}
             canTimeout={canTimeout}
@@ -789,6 +940,7 @@ export default function ChannelPage() {
             title={`オフライン — ${offlineMembers.length}`}
             members={offlineMembers}
             memberPresence={memberPresence}
+            memberActivities={memberActivities}
             canKick={canKick}
             canBan={canBan}
             canTimeout={canTimeout}
@@ -807,6 +959,7 @@ export default function ChannelPage() {
             dimOffline
           />
         </aside>
+        </>
       )}
 
       {showMembers && <button className="fixed inset-0 z-30 bg-black/50 md:hidden" onClick={() => setShowMembers(false)} aria-label="メンバー一覧を閉じる" />}
@@ -941,7 +1094,7 @@ function ConfirmModal({ title, message, confirmLabel = "削除", onConfirm, onCa
   );
 }
 
-function UncategorizedChannels({ channels, serverId, channelId, canManage, categories, onMutate, unreadByChannel, mentionsByChannel, onMoveChannel, voiceParticipantsByChannel, serverRoles, serverMembers }: any) {
+function UncategorizedChannels({ channels, serverId, channelId, canManage, categories, onMutate, unreadByChannel, mentionsByChannel, onMoveChannel, voiceParticipantsByChannel, serverRoles, serverMembers, notifyLevelByChannel, onMarkChannelRead, onSetChannelNotify }: any) {
   const [dragOver, setDragOver] = useState(false);
   if (channels.length === 0) return null;
   return (
@@ -960,13 +1113,13 @@ function UncategorizedChannels({ channels, serverId, channelId, canManage, categ
       }}
     >
       {channels.map((c: any, i: number) => (
-        <ChannelRow key={c.id} channel={c} serverId={serverId} channelId={channelId} canManage={canManage} categories={categories} onMutate={onMutate} index={i} siblings={channels} unread={unreadByChannel.get(c.id) || 0} mentions={mentionsByChannel?.get(c.id) || 0} onMoveChannel={onMoveChannel} voiceParticipants={voiceParticipantsByChannel?.[c.id] || []} serverRoles={serverRoles} serverMembers={serverMembers} />
+        <ChannelRow key={c.id} channel={c} serverId={serverId} channelId={channelId} canManage={canManage} categories={categories} onMutate={onMutate} index={i} siblings={channels} unread={unreadByChannel.get(c.id) || 0} mentions={mentionsByChannel?.get(c.id) || 0} onMoveChannel={onMoveChannel} voiceParticipants={voiceParticipantsByChannel?.[c.id] || []} serverRoles={serverRoles} serverMembers={serverMembers} notifyLevel={notifyLevelByChannel?.get(c.id) || "all"} onMarkChannelRead={onMarkChannelRead} onSetChannelNotify={onSetChannelNotify} />
       ))}
     </div>
   );
 }
 
-function CategoryGroup({ category, channels, serverId, channelId, canManage, onAdd, categories, onMutate, index, unreadByChannel, mentionsByChannel, onMoveChannel, onReorderCategory, voiceParticipantsByChannel, collapsed, onToggleCollapsed, serverRoles, serverMembers }: any) {
+function CategoryGroup({ category, channels, serverId, channelId, canManage, onAdd, categories, onMutate, index, unreadByChannel, mentionsByChannel, onMoveChannel, onReorderCategory, voiceParticipantsByChannel, collapsed, onToggleCollapsed, serverRoles, serverMembers, notifyLevelByChannel, onMarkChannelRead, onSetChannelNotify }: any) {
   const [dragOver, setDragOver] = useState(false);
   // P1-8: カテゴリ名の変更は prompt() ではなくインライン入力で行う。
   const [renaming, setRenaming] = useState(false);
@@ -1054,7 +1207,7 @@ function CategoryGroup({ category, channels, serverId, channelId, canManage, onA
         </div>
       </div>
       {!collapsed && channels.map((c: any, i: number) => (
-        <ChannelRow key={c.id} channel={c} serverId={serverId} channelId={channelId} canManage={canManage} categories={categories} onMutate={onMutate} index={i} siblings={channels} unread={unreadByChannel.get(c.id) || 0} mentions={mentionsByChannel?.get(c.id) || 0} onMoveChannel={onMoveChannel} voiceParticipants={voiceParticipantsByChannel?.[c.id] || []} serverRoles={serverRoles} serverMembers={serverMembers} />
+        <ChannelRow key={c.id} channel={c} serverId={serverId} channelId={channelId} canManage={canManage} categories={categories} onMutate={onMutate} index={i} siblings={channels} unread={unreadByChannel.get(c.id) || 0} mentions={mentionsByChannel?.get(c.id) || 0} onMoveChannel={onMoveChannel} voiceParticipants={voiceParticipantsByChannel?.[c.id] || []} serverRoles={serverRoles} serverMembers={serverMembers} notifyLevel={notifyLevelByChannel?.get(c.id) || "all"} onMarkChannelRead={onMarkChannelRead} onSetChannelNotify={onSetChannelNotify} />
       ))}
       {confirmDelete && (
         <ConfirmModal
@@ -1068,7 +1221,7 @@ function CategoryGroup({ category, channels, serverId, channelId, canManage, onA
   );
 }
 
-function ChannelRow({ channel, serverId, channelId, canManage, categories, onMutate, index, siblings, unread, mentions = 0, onMoveChannel, voiceParticipants = [], serverRoles, serverMembers }: any) {
+function ChannelRow({ channel, serverId, channelId, canManage, categories, onMutate, index, siblings, unread, mentions = 0, onMoveChannel, voiceParticipants = [], serverRoles, serverMembers, notifyLevel = "all", onMarkChannelRead, onSetChannelNotify }: any) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [dragOver, setDragOver] = useState(false);
   const [showPermModal, setShowPermModal] = useState(false);
@@ -1106,6 +1259,25 @@ function ChannelRow({ channel, serverId, channelId, canManage, categories, onMut
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [menuOpen]);
+
+  // D2: チャンネル行の右クリックメニュー（一般ユーザー向け。管理者向けの
+  // 「…」メニューとは別）。Esc で閉じる。
+  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number } | null>(null);
+  const [showNotifySub, setShowNotifySub] = useState(false);
+  useEffect(() => {
+    if (!ctxMenu) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") { setCtxMenu(null); setShowNotifySub(false); } };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [ctxMenu]);
+  const copyText = async (text: string, done: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: done, kind: "discord" } }));
+    } catch {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "コピーに失敗しました。", kind: "discord" } }));
+    }
+  };
 
   const saveRename = async () => {
     const input = renameValue.trim();
@@ -1198,6 +1370,14 @@ function ChannelRow({ channel, serverId, channelId, canManage, categories, onMut
         if (!data || data.kind !== "channel" || data.id === channel.id) return;
         onMoveChannel(data.id, channel.categoryId ?? null, channel.position ?? index);
       }}
+      // D2: 右クリックメニュー（一般ユーザー向け）。サイドバー全体の管理者向け
+      // メニューよりこちらを優先するため stopPropagation する。
+      onContextMenu={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        setShowNotifySub(false);
+        setCtxMenu({ x: e.clientX, y: e.clientY });
+      }}
     >
       <span className="channel-unread-dot" />
       <Link href={`/servers/${serverId}/channels/${channel.id}`}
@@ -1248,7 +1428,12 @@ function ChannelRow({ channel, serverId, channelId, canManage, categories, onMut
               </div>
               <span className="truncate min-w-0 flex-1">{participant.displayName || participant.name || "参加者"}</span>
               {participant.screenSharing && <ScreenShare size={11} className="text-emerald-400 shrink-0" />}
-              {participant.audio === false && <MicOff size={11} className="text-red-400 shrink-0" />}
+              {/* D5: デフン中は赤ヘッドホン（ミュートの赤マイクより優先） */}
+              {participant.deafened ? (
+                <Headphones size={11} className="text-red-400 shrink-0" />
+              ) : (
+                participant.audio === false && <MicOff size={11} className="text-red-400 shrink-0" />
+              )}
             </div>
           ))}
         </div>
@@ -1273,6 +1458,39 @@ function ChannelRow({ channel, serverId, channelId, canManage, categories, onMut
             <button key={cat.id} onClick={() => moveTo(cat.id)} className="w-full text-left px-3 py-1.5 hover:bg-tertiary truncate">{cat.name}</button>
           ))}
           <button onClick={() => { setMenuOpen(false); setConfirmDelete(true); }} className="w-full text-left px-3 py-1.5 hover:bg-tertiary text-red-400 flex items-center gap-2"><Trash2 size={13} /> 削除</button>
+          </div>
+        </>,
+        document.body,
+      )}
+      {/* D2: チャンネル行の右クリックメニュー（一般ユーザー向け）。 */}
+      {ctxMenu && createPortal(
+        <>
+          <button className="fixed inset-0 z-40 cursor-default" onClick={() => { setCtxMenu(null); setShowNotifySub(false); }} aria-label="メニューを閉じる" />
+          <div
+            className="fixed z-50 w-56 bg-secondary border border-app rounded-lg shadow-xl py-1 text-sm"
+            style={{
+              top: Math.max(8, Math.min(ctxMenu.y, window.innerHeight - 268 - 8)),
+              left: Math.max(8, Math.min(ctxMenu.x, window.innerWidth - 224 - 8)),
+            }}
+            onClick={(e) => e.stopPropagation()}
+            role="menu"
+          >
+            <button onClick={() => { setCtxMenu(null); onMarkChannelRead?.(channel.id); }} className="w-full text-left px-3 py-1.5 hover:bg-tertiary flex items-center gap-2"><CheckCheck size={14} /> 既読にする</button>
+            <button onClick={() => { setCtxMenu(null); onSetChannelNotify?.(channel.id, notifyLevel === "none" ? "all" : "none"); }} className="w-full text-left px-3 py-1.5 hover:bg-tertiary flex items-center gap-2">{notifyLevel === "none" ? <Bell size={14} /> : <BellOff size={14} />} {notifyLevel === "none" ? "ミュートを解除" : "ミュートする"}</button>
+            <button onClick={() => setShowNotifySub((v) => !v)} className="w-full text-left px-3 py-1.5 hover:bg-tertiary flex items-center gap-2 justify-between"><span className="flex items-center gap-2"><Bell size={14} /> 通知設定</span><ChevronDown size={13} className={showNotifySub ? "rotate-180" : ""} /></button>
+            {showNotifySub && (
+              <div className="py-1 bg-tertiary/40">
+                {NOTIFY_OPTIONS.map((opt) => (
+                  <button key={opt.value} onClick={() => { setCtxMenu(null); setShowNotifySub(false); onSetChannelNotify?.(channel.id, opt.value); }} className={`w-full text-left pl-9 pr-3 py-1.5 hover:bg-tertiary flex items-center justify-between ${notifyLevel === opt.value ? "text-primary font-medium" : "text-muted"}`}>
+                    {opt.label}
+                    {notifyLevel === opt.value && <Check size={14} />}
+                  </button>
+                ))}
+              </div>
+            )}
+            <div className="border-t border-app my-1" />
+            <button onClick={() => { setCtxMenu(null); copyText(`${window.location.origin}/servers/${serverId}/channels/${channel.id}`, "チャンネルのリンクをコピーしました。"); }} className="w-full text-left px-3 py-1.5 hover:bg-tertiary flex items-center gap-2"><Link2 size={14} /> リンクをコピー</button>
+            <button onClick={() => { setCtxMenu(null); copyText(channel.id, "チャンネルIDをコピーしました。"); }} className="w-full text-left px-3 py-1.5 hover:bg-tertiary flex items-center gap-2"><Copy size={14} /> チャンネルIDをコピー</button>
           </div>
         </>,
         document.body,
@@ -1518,7 +1736,7 @@ function ChannelSettingsModal({ channel, serverId, onClose, onSaved }: any) {
 }
 
 function MemberSection({
-  title, members, memberPresence, canKick, canBan, canTimeout, canManageRoles, myTopRolePosition, serverRoles, friendIds,
+  title, members, memberPresence, memberActivities, canKick, canBan, canTimeout, canManageRoles, myTopRolePosition, serverRoles, friendIds,
   kickMember, banMember, timeoutMember, clearTimeout, assignRole, unassignRole, ownerId, meId, dimOffline = false,
 }: any) {
   // P2-4: ロール別グループ表示。オーナー → position の高いロール順 → ロール無し
@@ -1551,8 +1769,14 @@ function MemberSection({
     g.members.push(m);
   }
   groups.sort((a, b) => b.sortKey - a.sortKey || a.label.localeCompare(b.label, "ja"));
+  // D2: グループ内は参加順ではなく名前順 (Discord と同じ)。
+  for (const g of groups) {
+    g.members.sort((a, b) =>
+      (a.user?.displayName || a.user?.username || "").localeCompare(b.user?.displayName || b.user?.username || "", "ja")
+    );
+  }
   const renderMember = (m: any) => (
-    <MemberRow key={m.id} member={m} presence={memberPresence[m.userId]} dimOffline={dimOffline}
+    <MemberRow key={m.id} member={m} presence={memberPresence[m.userId]} activity={memberActivities?.[m.userId]?.[0]} activities={memberActivities?.[m.userId] || []} dimOffline={dimOffline}
       canKick={canKick} canBan={canBan} canTimeout={canTimeout} canManageRoles={canManageRoles}
       myTopRolePosition={myTopRolePosition} serverRoles={serverRoles} isFriend={friendIds?.has(m.userId)}
       kickMember={kickMember} banMember={banMember} timeoutMember={timeoutMember} clearTimeout={clearTimeout}
@@ -1581,7 +1805,7 @@ function MemberSection({
 // メンバー一覧の overflow-y-auto な枠にクリップされたり、オフラインメンバーの
 // dim(opacity-60)を引き継いで薄く見えたりすることがない。
 function MemberRow({
-  member: m, presence, dimOffline, canKick, canBan, canTimeout, canManageRoles, myTopRolePosition, serverRoles, isFriend,
+  member: m, presence, activity, activities, dimOffline, canKick, canBan, canTimeout, canManageRoles, myTopRolePosition, serverRoles, isFriend,
   kickMember, banMember, timeoutMember, clearTimeout, assignRole, unassignRole, ownerId, meId,
 }: any) {
   const [open, setOpen] = useState(false);
@@ -1610,10 +1834,15 @@ function MemberRow({
         <div className="truncate min-w-0 flex-1">
           <div className={`member-name truncate flex items-center gap-1 ${isGradientRole(colorRole) ? "role-gradient-text" : ""}`} style={getRoleTextStyle(colorRole)}>
             {m.user.displayName}
+            {/* D2: メンバー一覧にも BOT タグを出す（メッセージ側の著者名と同じ表示）。 */}
+            {m.user?.isBot && <span className="text-[10px] font-bold bg-[#5865f2] text-white rounded px-1 py-px leading-none">BOT</span>}
             <RoleIcon role={iconRole} size={14} />
             {isTimedOut && <Clock size={11} className="text-amber-400 shrink-0" />}
           </div>
-          <div className="member-sub truncate">{m.user.customStatus || colorRole?.name || m.role}</div>
+          {/* Discord風アクティビティ表示: 何かしている時はカスタムステータス/
+              ロール名の代わりにアクティビティを出す (Discord と同じ並び)。
+              カスタムステータスはプロフィールカード側で引き続き見られる。 */}
+          <div className="member-sub truncate">{activity ? activityText(activity) : (m.user.customStatus || colorRole?.name || m.role)}</div>
         </div>
       </button>
 
@@ -1621,6 +1850,7 @@ function MemberRow({
         <ServerProfileCard
           targetUser={m.user}
           presence={presence}
+          activities={activities}
           joinedAt={m.joinedAt}
           colorRole={colorRole}
           iconRole={iconRole}
@@ -1653,7 +1883,7 @@ function MemberRow({
 // メンバー一覧・チャットのメンバー名クリックの両方から使う、サーバー用プロフィールカードの中身。
 // ロールバッジ表示・(権限があれば)ロールの付け外し・フレンドならDMボタン・モデレーション操作をまとめる。
 function ServerProfileCard({
-  targetUser, presence, joinedAt, colorRole, iconRole, isTargetOwner, isSelf, isTimedOut, timedOutUntil, roles, serverRoles,
+  targetUser, presence, activities, joinedAt, colorRole, iconRole, isTargetOwner, isSelf, isTimedOut, timedOutUntil, roles, serverRoles,
   canManageRoles, myTopRolePosition, canModerateTarget, canKick, canBan, canTimeout, isFriend,
   onKick, onBan, onSetTimeout, onClearTimeout, onAssignRole, onUnassignRole, onClose,
 }: any) {
@@ -1701,6 +1931,14 @@ function ServerProfileCard({
           </div>
           <div className="text-xs text-muted truncate">@{targetUser.username} ・ {statusLabel}</div>
           {targetUser.customStatus && <div className="custom-status-text truncate mt-1">{targetUser.customStatus}</div>}
+          {/* Discord風アクティビティ表示: 今していることを全件出す (最大3件)。 */}
+          {activities?.length > 0 && (
+            <div className="mt-1.5 space-y-0.5">
+              {activities.map((a: any, i: number) => (
+                <div key={i} className="text-xs truncate" title={activityText(a)}>{activityText(a)}</div>
+              ))}
+            </div>
+          )}
         </div>
         {isTargetOwner && <div className="text-[11px] text-amber-400 mt-2">サーバー作成者</div>}
         {joinedLabel && <div className="text-[11px] text-muted mt-1">サーバー参加日: {joinedLabel}</div>}
@@ -1841,7 +2079,7 @@ function formatTypingLabel(names: string[]): string {
 }
 
 function TextChannelPanel({
-  initialReadAt = null, channelId, channelName, channel, channelNotifyLevel, onChannelNotify, showMembers, setShowMembers, setShowChannels, serverId, members, canManageMessages, canSendMessages, canManageChannels, onSeen, mutateReadStates, mutateServer, memberPresence, blockedUserIds,
+  initialReadAt = null, channelId, channelName, channel, channelNotifyLevel, onChannelNotify, showMembers, setShowMembers, setShowChannels, serverId, members, channels, canManageMessages, canSendMessages, canManageChannels, onSeen, mutateReadStates, mutateServer, memberPresence, memberActivities, blockedUserIds,
   serverRoles, ownerId, friendIds, canKick, canBan, canTimeout, canManageRoles, myTopRolePosition,
   kickMember, banMember, timeoutMember, clearTimeout: clearTimeoutProp, assignRole, unassignRole,
   onOpenGame,
@@ -1889,13 +2127,36 @@ function TextChannelPanel({
     }).catch(() => {});
     void mutateServer();
   };
-  const { data: messages, mutate } = useSWR(`/api/channels/${channelId}/messages`, fetcher, {
+  // D4: messages が未取得の間はスケルトンを出す。通信失敗時は
+  // SWR の error を見てスケルトンを出しっぱなしにしない。
+  const { data: messages, error: messagesLoadError, mutate } = useSWR(`/api/channels/${channelId}/messages`, fetcher, {
     // Socket.IOを主経路にし、HTTPはフォールバック同期にする (15秒→30秒→60秒)。
     refreshInterval: 60000,
     revalidateOnFocus: true,
   });
   const [text, setText] = useState("");
   const [images, setImages] = useState<string[]>([]);
+  // D1: 送信前添付（まだアップロードしていないファイル）。送信時にまとめて上げる。
+  const [pendingFiles, setPendingFiles] = useState<{ file: File; url: string; name: string; kind: "image" | "video" | "audio" | "file" }[]>([]);
+  const composerRef = useRef<MentionInputHandle>(null);
+  const stageFiles = (files: File[]) => {
+    const room = 4 - images.length - pendingFiles.length;
+    if (room <= 0) return;
+    const staged = files.slice(0, room).map((file) => ({
+      file,
+      url: URL.createObjectURL(file),
+      name: file.name,
+      kind: (file.type.startsWith("image/") ? "image" : file.type.startsWith("video/") ? "video" : file.type.startsWith("audio/") ? "audio" : "file") as "image" | "video" | "audio" | "file",
+    }));
+    setPendingFiles((prev) => [...prev, ...staged]);
+  };
+  const removePendingFile = (url: string) => {
+    setPendingFiles((prev) => {
+      const target = prev.find((p) => p.url === url);
+      if (target) URL.revokeObjectURL(target.url);
+      return prev.filter((p) => p.url !== url);
+    });
+  };
   const [showEmoji, setShowEmoji] = useState(false);
   const [showGif, setShowGif] = useState(false);
   const [showSearch, setShowSearch] = useState(false);
@@ -2077,8 +2338,9 @@ function TextChannelPanel({
       const isMyMessage = msg.user?.id === meId;
       if (wasNearBottom || isMyMessage) {
         // 自分のメッセージは常に最下部へスクロール
+        // D3: Discordと同じく瞬時に追従させる（smooth だと連投時に追いつかない）。
         requestAnimationFrame(() => {
-          requestAnimationFrame(() => bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" }));
+          requestAnimationFrame(() => bottomRef.current?.scrollIntoView({ behavior: "auto", block: "end" }));
         });
         // 自分のメッセージが届いたら未読カウントも消す
         if (isMyMessage || document.visibilityState === "visible") {
@@ -2147,6 +2409,10 @@ function TextChannelPanel({
         // 最下部から離れたら「未読にする」の抑制を解除する。
         suppressAutoMarkRef.current = false;
       }
+      // D3: 上端までスクロールしたら過去ログを自動で読み込む（Discord。ボタン式のみだった）。
+      if (viewport.scrollTop < 200 && hasMoreHistory && !loadingMore && !showSearch) {
+        void loadMoreHistory();
+      }
       if (scrollSaveTimer.current) clearTimeout(scrollSaveTimer.current);
       scrollSaveTimer.current = setTimeout(() => {
         try { localStorage.setItem(`xcord:channel-scroll:${channelId}`, String(viewport.scrollTop)); } catch {}
@@ -2161,7 +2427,8 @@ function TextChannelPanel({
   // messages?.length を依存に入れる。無いと effect 内の messages が
   // チャンネル切替直後（SWR 読込前＝undefined）の値のままになり、
   // 最下部にスクロールしても既読化が走らない。
-  }, [channelId, messages?.length]);
+  // showSearch / hasMoreHistory / loadingMore は上端自動読み込みの判定に使うため依存に入れる。
+  }, [channelId, messages?.length, showSearch, hasMoreHistory, loadingMore]);
 
   useEffect(() => {
     if (showSearch || !messages?.length) return;
@@ -2173,12 +2440,14 @@ function TextChannelPanel({
       let saved: number | null = null;
       try { const raw = localStorage.getItem(`xcord:channel-scroll:${channelId}`); if (raw !== null) saved = Number(raw); } catch {}
       const hasUnread = !!initialReadAtRef.current && messages.some((m: any) => new Date(m.createdAt).getTime() > new Date(initialReadAtRef.current as string).getTime());
-      if (saved !== null && Number.isFinite(saved)) {
-        viewport.scrollTop = Math.max(0, Math.min(saved, viewport.scrollHeight - viewport.clientHeight));
-      } else if (hasUnread) {
+      // D3: Discordと同じく未読先頭を最優先にする。保存済みスクロール位置は
+      // 未読が無い場合のみ使う（未読があるのに会話の途中に着地するのを防ぐ）。
+      if (hasUnread) {
         const firstUnread = messages.find((m: any) => new Date(m.createdAt).getTime() > new Date(initialReadAtRef.current as string).getTime());
         const target = firstUnread ? viewport.querySelector(`[data-message-id="${firstUnread.id}"]`) as HTMLElement | null : null;
         target?.scrollIntoView({ block: "start" });
+      } else if (saved !== null && Number.isFinite(saved)) {
+        viewport.scrollTop = Math.max(0, Math.min(saved, viewport.scrollHeight - viewport.clientHeight));
       } else {
         bottomRef.current?.scrollIntoView({ behavior: "auto", block: "end" });
       }
@@ -2188,11 +2457,62 @@ function TextChannelPanel({
     });
   }, [channelId, messages?.length, showSearch]);
 
+  // D3: グローバルショートカット（GlobalShortcuts）からの指示を受け取る。
+  useEffect(() => {
+    const onSearchOpen = () => setShowSearch(true);
+    const onPinsOpen = () => setShowPinned(true);
+    const onToggleMembers = () => setShowMembers((v: boolean) => !v);
+    const onEmojiOpen = () => setShowEmoji(true);
+    window.addEventListener("app:channel-search-open", onSearchOpen);
+    window.addEventListener("app:pins-open", onPinsOpen);
+    window.addEventListener("app:toggle-members", onToggleMembers);
+    window.addEventListener("app:emoji-picker-open", onEmojiOpen);
+    return () => {
+      window.removeEventListener("app:channel-search-open", onSearchOpen);
+      window.removeEventListener("app:pins-open", onPinsOpen);
+      window.removeEventListener("app:toggle-members", onToggleMembers);
+      window.removeEventListener("app:emoji-picker-open", onEmojiOpen);
+    };
+  }, [setShowMembers]);
+
+  // D3: Esc 優先順位スタックへ登録する（モーダル → ピッカー → 検索 → 既読化）。
+  useEffect(() => {
+    if (!showPinned) return;
+    return registerEsc({ id: "pinned-messages", priority: 100, close: () => { setShowPinned(false); return true; } });
+  }, [showPinned]);
+  useEffect(() => {
+    if (!showEmoji) return;
+    return registerEsc({ id: "emoji-picker", priority: 60, close: () => { setShowEmoji(false); return true; } });
+  }, [showEmoji]);
+  useEffect(() => {
+    if (!showGif) return;
+    return registerEsc({ id: "gif-picker", priority: 60, close: () => { setShowGif(false); return true; } });
+  }, [showGif]);
+  useEffect(() => {
+    if (!showSearch) return;
+    return registerEsc({ id: "channel-search", priority: 50, close: () => { setShowSearch(false); setSearchQuery(""); return true; } });
+  }, [showSearch]);
+  // D3: Esc の最終段。何も開いていなければチャンネルを既読にする（Discord）。
+  // 入力候補・メッセージ編集中はそちらの Esc に任せる。
+  useEffect(() => {
+    return registerEsc({
+      id: "channel-mark-read",
+      priority: 0,
+      close: () => {
+        if (document.querySelector(".suggest-list")) return false;
+        if (document.querySelector("[data-editing-message]")) return false;
+        markChannelRead(true);
+        return true;
+      },
+    });
+  }, [channelId]);
+
   const jumpToLatest = () => {
     setNewMessageCount(0);
     isNearBottomRef.current = true;
     setIsNearBottom(true);
-    bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+    // D3: Discordと同じく瞬時に移動する。
+    bottomRef.current?.scrollIntoView({ behavior: "auto", block: "end" });
     markChannelRead(true);
   };
 
@@ -2247,7 +2567,8 @@ function TextChannelPanel({
     // 読み込んだ直後は DOM に無い場合があるため、次の描画を待ってから探す。
     requestAnimationFrame(() => {
       const el = viewport.querySelector(`[data-message-id="${target.id}"]`) as HTMLElement | null;
-      if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+      // D3: Discordと同じく瞬時に移動する。
+      if (el) el.scrollIntoView({ behavior: "auto", block: "start" });
       else jumpToLatest();
     });
     setNewMessageCount(0);
@@ -2287,23 +2608,45 @@ function TextChannelPanel({
 
   useEffect(() => () => { stopTyping(); }, [channelId]);
 
-  const send = async () => {
-    if (!text.trim() && images.length === 0) return;
+  const send = async (opts?: { text?: string; images?: string[]; keepDraft?: boolean }) => {
+    const content = opts?.text ?? text;
+    const baseImages = opts?.images ?? images;
+    if (!content.trim() && baseImages.length === 0 && pendingFiles.length === 0) return;
     if (sendingRef.current) return;
     sendingRef.current = true;
-    const finalText = runChatCommand(text) ?? text;
+    // D1: 添付は送信時にまとめてアップロードする（選んだ瞬間には上げない）。
+    let finalImages = baseImages;
+    if (pendingFiles.length > 0 && !opts?.images) {
+      try {
+        const { urls, errors } = await uploadAttachments(pendingFiles.map((p) => p.file), "channels", Math.max(0, 4 - baseImages.length));
+        if (errors.length > 0) {
+          window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: errors[0], kind: "discord" } }));
+          sendingRef.current = false;
+          return;
+        }
+        finalImages = [...baseImages, ...urls];
+      } catch {
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "添付のアップロードに失敗しました", kind: "discord" } }));
+        sendingRef.current = false;
+        return;
+      }
+    }
+    const finalText = runChatCommand(content) ?? content;
     try {
       const res = await fetch(`/api/channels/${channelId}/messages`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ content: finalText, images, replyToId: replyTo?.id || null }),
+        body: JSON.stringify({ content: finalText, images: finalImages, replyToId: replyTo?.id || null }),
       });
       const data = await res.json().catch(() => ({}));
       if (res.ok) {
         const unicodeMatches = finalText.match(/\p{Extended_Pictographic}/gu) || [];
         const customMatches = finalText.match(/:[a-zA-Z0-9_]+:/g) || [];
         [...unicodeMatches, ...customMatches].forEach(recordEmojiUse);
-        setText(""); setImages([]); setReplyTo(null);
+        if (!opts?.keepDraft) {
+          setText(""); setImages([]); setReplyTo(null);
+          setPendingFiles((prev) => { prev.forEach((p) => URL.revokeObjectURL(p.url)); return []; });
+        }
         stopTyping();
         // 送信後は既読リセット(送信前ガードをリセットし、次の既読更新を通す)
         hasMarkedReadRef.current = false;
@@ -2311,8 +2654,9 @@ function TextChannelPanel({
         const { _notif, ...msg } = data;
         mutate((prev: any[] = []) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]), { revalidate: false });
         // 自分が送ったメッセージは必ず最下部へスクロール
+        // D3: Discordと同じく瞬時に追従させる（smooth だと連投時に追いつかない）。
         requestAnimationFrame(() => {
-          requestAnimationFrame(() => bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" }));
+          requestAnimationFrame(() => bottomRef.current?.scrollIntoView({ behavior: "auto", block: "end" }));
         });
       } else {
         const msg = (data as any)?.error || "メッセージの送信に失敗しました。もう一度お試しください。";
@@ -2338,15 +2682,18 @@ function TextChannelPanel({
     }
   };
 
-  const insertEmoji = (name: string) => {
-    setText((t) => `${t}:${name}: `);
-    setShowEmoji(false);
+  // D1: 絵文字はカーソル位置へそのまま挿入する（Unicode は生文字、
+  // カスタム絵文字はピッカー側が渡す :name: のまま）。旧実装は文末追記＋
+  // コロン囲みで「:😀:」のまま送られるバグがあった。閉じる処理と
+  // フォーカス復帰は EmojiPicker（制御モード）＋ insertAtCursor が行う。
+  const insertEmoji = (token: string) => {
+    composerRef.current?.insertAtCursor(token);
   };
 
-  // GIF ピッカーで選んだ GIF を画像添付として追加する（最大4件）。
+  // D1: GIF は選んだら即送信する（Discord と同じ）。下書きテキストは残す。
   const addGif = (gif: { url: string; title: string }) => {
-    setImages((prev) => (prev.length >= 4 ? prev : [...prev, gif.url]));
     setShowGif(false);
+    void send({ text: "", images: [gif.url], keepDraft: true });
   };
 
   const startEdit = (m: any) => { setEditingId(m.id); setEditText(m.content); };
@@ -2547,14 +2894,14 @@ function TextChannelPanel({
   const list = showSearch && debouncedSearchQuery.trim() ? (Array.isArray(searchResults) ? searchResults : []) : mergedMessages;
   // ↑キーで直前の自分のメッセージを編集する（Discordと同じ）。入力中は発火しない。
   const editLastOwnMessage = () => {
-    if (text.trim() || images.length > 0) return;
+    if (text.trim() || images.length > 0 || pendingFiles.length > 0) return;
     const mine = [...(mergedMessages || [])].reverse().find((m: any) => m.user?.id === meId && !m.isSystem);
     if (mine) startEdit(mine);
   };
   const authorPopoverProps = {
     meId, ownerId, serverRoles, friendIds, canKick, canBan, canTimeout, canManageRoles, myTopRolePosition,
     kickMember, banMember, timeoutMember, clearTimeout: clearTimeoutProp, assignRole, unassignRole,
-    memberPresence,
+    memberPresence, memberActivities,
   };
 
   return (
@@ -2631,7 +2978,7 @@ function TextChannelPanel({
         </div>
       )}
       {showServerSearch && <ServerSearchModal serverId={serverId} onClose={() => setShowServerSearch(false)} />}
-      <div ref={messagesViewportRef} className="flex-1 overflow-y-auto py-2 chat-message-scroll">
+      <div ref={messagesViewportRef} tabIndex={-1} className="flex-1 overflow-y-auto py-2 chat-message-scroll">
         {showSearch && debouncedSearchQuery.trim() && !searchError && list?.length === 0 && <div className="text-muted text-center">「{debouncedSearchQuery}」に一致するメッセージは見つかりませんでした</div>}
         {showSearch && debouncedSearchQuery.trim() && searchError && <div className="text-muted text-center">{searchError}</div>}
         {!showSearch && messages?.length > 0 && hasMoreHistory && (
@@ -2650,6 +2997,11 @@ function TextChannelPanel({
           <div className="px-3 py-6 text-center text-sm text-muted">{messagesError}</div>
         )}
         {!showSearch && !messagesError && list?.length === 0 && <ChannelWelcome channel={channel} />}
+        {/* D4: チャンネル切替時のスケルトン（messages 未取得の間だけ表示） */}
+        {!showSearch && !messagesError && !messages && !messagesLoadError && <ChannelMessageSkeleton />}
+        {!showSearch && messagesLoadError && (
+          <div className="px-3 py-6 text-center text-sm text-muted">メッセージを読み込めませんでした。通信状態を確認して再度お試しください。</div>
+        )}
         {!showSearch && channel?.threadOfId && channel?.rootMessage && (
           <div className="mx-3 mt-2 mb-1 rounded-lg border border-app bg-secondary p-3 text-sm">
             <div className="text-xs text-muted mb-1">スレッドの元メッセージ · {channel.rootMessage.user?.displayName || "ユーザー"}</div>
@@ -2669,8 +3021,11 @@ function TextChannelPanel({
           // 目印は表示から取り除き、代わりに「参加する / 結果を見る」ボタンを出す。
           const gameIdFromMsg = m.isSystem ? extractGameIdFromContent(m.content) : null;
           const prevMsg = !(showSearch && searchQuery.trim()) ? list[idx - 1] : null;
+          // D3: グルーピング条件を Discord と同じにする（7分以内・返信付きは不参加・日付またぎで分断）。
           const grouped = !!prevMsg && (prevMsg.webhookId || prevMsg.user.id) === authorKey &&
-            new Date(m.createdAt).getTime() - new Date(prevMsg.createdAt).getTime() < 5 * 60 * 1000;
+            !m.replyTo &&
+            isSameDay(prevMsg.createdAt, m.createdAt) &&
+            new Date(m.createdAt).getTime() - new Date(prevMsg.createdAt).getTime() < 7 * 60 * 1000;
           const firstUnread = !showSearch && !!initialReadAtRef.current && !!list?.length && new Date(m.createdAt).getTime() > new Date(initialReadAtRef.current).getTime() && (idx === 0 || new Date(list[idx - 1]?.createdAt || 0).getTime() <= new Date(initialReadAtRef.current).getTime());
           // 日付区切り（Discord と同じく日が変わるたびに表示。検索時は出さない）。
           const showDateDivider = !showSearch && (idx === 0 || !isSameDay(list[idx - 1]?.createdAt, m.createdAt));
@@ -2768,7 +3123,7 @@ function TextChannelPanel({
                 {isEditing ? (
                   <div className="flex gap-2 mt-1">
                     <input className="input flex-1" value={editText} onChange={(e) => setEditText(e.target.value)}
-                      onKeyDown={(e) => { if (e.key === "Enter") saveEdit(); if (e.key === "Escape") setEditingId(null); }} autoFocus />
+                      onKeyDown={(e) => { if (e.key === "Enter") saveEdit(); if (e.key === "Escape") setEditingId(null); }} autoFocus data-editing-message />
                     <button className="btn text-sm" onClick={saveEdit}>保存</button>
                     <button className="btn-ghost text-sm" onClick={() => setEditingId(null)}>キャンセル</button>
                   </div>
@@ -2958,21 +3313,48 @@ function TextChannelPanel({
         <div className="border-t border-app p-4 text-center text-sm text-muted">このチャンネルではメッセージを送信できません</div>
       ) : (
       <div className="chat-composer relative mobile-composer-shell">
-        {showEmoji && <EmojiPicker onSelect={insertEmoji} />}
+        {showEmoji && <EmojiPicker open={showEmoji} onClose={() => setShowEmoji(false)} onSelect={insertEmoji} />}
         {showGif && <GifPicker onSelect={addGif} onClose={() => setShowGif(false)} />}
         {replyTo && (
           <div className="chat-composer-reply">
             <ReplyComposerBanner message={replyTo} onClear={() => setReplyTo(null)} />
           </div>
         )}
-        {images.length > 0 && (
+        {(images.length > 0 || pendingFiles.length > 0) && (
           <div className="chat-composer-attachments">
-            <ImageUploadButton images={images} setImages={setImages} folder="channels" />
+            <ImageUploadButton images={images} setImages={setImages} folder="channels" deferUpload onFilesSelected={stageFiles} />
+              {pendingFiles.length > 0 && (
+                <div className="flex gap-2 mt-2 flex-wrap">
+                  {pendingFiles.map((p) => (
+                    <div key={p.url} className="relative w-20 h-20">
+                      {p.kind === "image" && <img src={p.url} className="w-full h-full object-cover rounded-lg" alt="" />}
+                      {p.kind === "video" && <video src={p.url} className="w-full h-full object-cover rounded-lg bg-black" muted />}
+                      {p.kind === "audio" && (
+                        <div className="w-full h-full rounded-lg border border-app bg-tertiary/50 flex flex-col items-center justify-center gap-1 px-1">
+                          <Mic size={18} />
+                          <span className="text-[9px] text-muted truncate w-full text-center">{p.name}</span>
+                        </div>
+                      )}
+                      {p.kind === "file" && (
+                        <div className="w-full h-full rounded-lg border border-app bg-tertiary/50 flex flex-col items-center justify-center gap-1 px-1">
+                          <FileText size={18} />
+                          <span className="text-[9px] text-muted truncate w-full text-center">{p.name}</span>
+                        </div>
+                      )}
+                      <button type="button" onClick={() => removePendingFile(p.url)}
+                        className="absolute -top-1.5 -right-1.5 bg-red-500 rounded-full p-0.5 text-white">
+                        <X size={12} />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
           </div>
         )}
         <div className="chat-composer-row">
-          {images.length === 0 && <ImageUploadButton images={images} setImages={setImages} folder="channels" />}
+          {images.length === 0 && <ImageUploadButton images={images} setImages={setImages} folder="channels" deferUpload onFilesSelected={stageFiles} />}
           <MentionInput
+            ref={composerRef}
             className="chat-composer-input"
             placeholder={`#${channelName} にメッセージを送信`}
             value={text}
@@ -2983,6 +3365,11 @@ function TextChannelPanel({
             allowSpecialMentions
             mobileEnterCreatesNewLine
             submitOnEnter
+            multiline
+            onFiles={stageFiles}
+            serverMembers={members}
+            serverRoles={serverRoles}
+            channels={channels}
             onArrowUp={editLastOwnMessage}
           />
           <button onClick={() => setShowEmoji((v) => !v)} className="chat-composer-icon-btn" title="絵文字" aria-label="絵文字">
@@ -2992,7 +3379,7 @@ function TextChannelPanel({
             <span className="text-[11px] font-extrabold leading-none">GIF</span>
           </button>
           <VoiceMessageRecorder folder="channels" disabled={images.length >= 4} onRecorded={(url) => setImages((current) => [...current, url].slice(0, 4))} />
-                    <button className="chat-composer-send shrink-0" onClick={send} disabled={!text.trim() && images.length === 0} aria-label="送信"><Send size={16} /></button>
+                    <button className="chat-composer-send shrink-0" onClick={() => send()} disabled={!text.trim() && images.length === 0 && pendingFiles.length === 0} aria-label="送信"><Send size={16} /></button>
         </div>
       </div>
       )}
@@ -3006,7 +3393,7 @@ function TextChannelPanel({
 // メッセージ一覧も overflow-y-auto なので、MemberRow と同じく FloatingPanel で portal 表示する。
 function MessageAuthorPopover({
   user, member, colorRole, children,
-  meId, ownerId, serverRoles, friendIds, canKick, canBan, canTimeout, canManageRoles, myTopRolePosition, memberPresence,
+  meId, ownerId, serverRoles, friendIds, canKick, canBan, canTimeout, canManageRoles, myTopRolePosition, memberPresence, memberActivities,
   kickMember, banMember, timeoutMember, clearTimeout, assignRole, unassignRole,
 }: { user: any; member?: any; colorRole?: any; children: React.ReactNode } & Record<string, any>) {
   const [open, setOpen] = useState(false);
@@ -3027,6 +3414,7 @@ function MessageAuthorPopover({
         <ServerProfileCard
           targetUser={user}
           presence={memberPresence?.[user.id]}
+          activities={memberActivities?.[user.id] || []}
           joinedAt={member?.joinedAt}
           colorRole={colorRole || null}
           iconRole={iconRole}
@@ -3084,16 +3472,15 @@ function PinnedMessagesModal({ channelId, onClose }: { channelId: string; onClos
     </div>
   );
 }
-
 function VoiceChannelPanel({
-  channelId, channelName, channel, channelNotifyLevel, onChannelNotify, serverId, meId, meName, meDisplayName, meAvatarUrl, setShowChannels, memberPresence, voiceParticipants = [],
-  members, canManageMessages, canSendMessages, serverRoles, ownerId, friendIds, blockedUserIds,
+  channelId, channelName, channel, channelNotifyLevel, onChannelNotify, serverId, meId, meName, meDisplayName, meAvatarUrl, setShowChannels, memberPresence, memberActivities, voiceParticipants = [],
+  members, channels, canManageMessages, canSendMessages, serverRoles, ownerId, friendIds, blockedUserIds,
   canKick, canBan, canTimeout, canManageRoles, myTopRolePosition, mutateReadStates,
   kickMember, banMember, timeoutMember, clearTimeout: clearTimeoutProp, assignRole, unassignRole,
 }: any) {
   const {
     joined, channelId: activeChannelId, localStream, localScreenStream, peers,
-    videoEnabled, audioEnabled, screenSharing, deafened,
+    videoEnabled, audioEnabled, screenSharing, deafened, callElapsedSec,
     join, leave, toggleVideo, toggleAudio, toggleScreenShare, toggleDeafen,
     noiseSuppression, toggleNoiseSuppression, pttEnabled, setPttEnabled, pttActive,
     joining,
@@ -3157,7 +3544,7 @@ function VoiceChannelPanel({
           {channel?.isNsfw && <span className="shrink-0 rounded bg-red-500/20 text-red-400 text-[10px] font-bold px-1.5 py-0.5">NSFW</span>}
           {channel?.isAnnouncement && <span className="shrink-0 rounded bg-tertiary text-muted text-[10px] font-bold px-1.5 py-0.5">お知らせ</span>}
           {channel?.topic && <span className="hidden lg:inline text-xs text-muted truncate" title={channel.topic}>{channel.topic}</span>}
-          <span className="text-muted text-sm ml-2 shrink-0">{participantCount}人が参加中{channel?.userLimit ? ` / 上限${channel.userLimit}人` : ""}</span>
+          <span className="text-muted text-sm ml-2 shrink-0">{participantCount}人が参加中{channel?.userLimit ? ` / 上限${channel.userLimit}人` : ""}{isThisChannel ? `・通話中 ${formatCallDuration(callElapsedSec)}` : ""}</span>
           <div className="relative ml-auto">
             <Tooltip label="通知設定" side="bottom">
               <button onClick={() => setShowNotifMenu((v) => !v)} className={`header-icon-btn ${showNotifMenu ? "is-active" : ""}`} aria-label="通知設定">
@@ -3197,6 +3584,11 @@ function VoiceChannelPanel({
           {joined && !isThisChannel && (
             <div className="mb-4 text-sm text-muted bg-tertiary/40 rounded-lg p-3">
               現在、別のボイスチャンネルに接続中です。このチャンネルに参加すると、そちらの接続は切断されます。
+            </div>
+          )}
+          {isThisChannel && (
+            <div className="max-w-5xl mx-auto mb-3">
+              <VoiceCallEvents />
             </div>
           )}
           {isThisChannel && activeShare && (
@@ -3295,8 +3687,8 @@ function VoiceChannelPanel({
 
       {showChat && (
         <VoiceChatSidebar
-          channelId={channelId} channelName={channelName} channel={channel} serverId={serverId} onClose={() => setShowChat(false)} mutateReadStates={mutateReadStates} blockedUserIds={blockedUserIds} memberPresence={memberPresence}
-          members={members} canManageMessages={canManageMessages} canSendMessages={canSendMessages}
+          channelId={channelId} channelName={channelName} channel={channel} serverId={serverId} onClose={() => setShowChat(false)} mutateReadStates={mutateReadStates} blockedUserIds={blockedUserIds} memberPresence={memberPresence} memberActivities={memberActivities}
+          members={members} channels={channels} canManageMessages={canManageMessages} canSendMessages={canSendMessages}
           serverRoles={serverRoles} ownerId={ownerId} friendIds={friendIds}
           canKick={canKick} canBan={canBan} canTimeout={canTimeout} canManageRoles={canManageRoles} myTopRolePosition={myTopRolePosition}
           kickMember={kickMember} banMember={banMember} timeoutMember={timeoutMember} clearTimeout={clearTimeoutProp}
@@ -3311,7 +3703,7 @@ function VoiceChannelPanel({
 // テキストチャンネルのチャット機能(送信・編集・削除・返信・リアクション・画像添付・メンション)を
 // そのまま踏襲しつつ、常設サイドバーとして使えるようピン留め・検索・タイピング表示は省いた軽量版。
 function VoiceChatSidebar({
-  channelId, channelName, channel, serverId, onClose, members, canManageMessages, canSendMessages, mutateReadStates, blockedUserIds, memberPresence,
+  channelId, channelName, channel, serverId, onClose, members, channels, canManageMessages, canSendMessages, mutateReadStates, blockedUserIds, memberPresence, memberActivities,
   serverRoles, ownerId, friendIds, canKick, canBan, canTimeout, canManageRoles, myTopRolePosition,
   kickMember, banMember, timeoutMember, clearTimeout: clearTimeoutProp, assignRole, unassignRole,
 }: any) {
@@ -3340,7 +3732,9 @@ function VoiceChatSidebar({
       createThreadRef.current = false;
     }
   };
-  const { data: messages, mutate } = useSWR(`/api/channels/${channelId}/messages`, fetcher, {
+  // D4: messages が未取得の間はスケルトンを出す。通信失敗時は
+  // SWR の error を見てスケルトンを出しっぱなしにしない。
+  const { data: messages, error: messagesLoadError, mutate } = useSWR(`/api/channels/${channelId}/messages`, fetcher, {
     // Socket.IOがプロキシや再接続の影響で一時的に使えない場合でも、開いているチャンネルは短時間で追随する。
     // 無料プランのサーバーへの負荷を抑えるため、ポーリング間隔は 2.5秒 → 10秒 → 30秒 → 60秒に緩めた。
     refreshInterval: 60000,
@@ -3348,6 +3742,27 @@ function VoiceChatSidebar({
   });
   const [text, setText] = useState("");
   const [images, setImages] = useState<string[]>([]);
+  // D1: 送信前添付（まだアップロードしていないファイル）。送信時にまとめて上げる。
+  const [pendingFiles, setPendingFiles] = useState<{ file: File; url: string; name: string; kind: "image" | "video" | "audio" | "file" }[]>([]);
+  const composerRef = useRef<MentionInputHandle>(null);
+  const stageFiles = (files: File[]) => {
+    const room = 4 - images.length - pendingFiles.length;
+    if (room <= 0) return;
+    const staged = files.slice(0, room).map((file) => ({
+      file,
+      url: URL.createObjectURL(file),
+      name: file.name,
+      kind: (file.type.startsWith("image/") ? "image" : file.type.startsWith("video/") ? "video" : file.type.startsWith("audio/") ? "audio" : "file") as "image" | "video" | "audio" | "file",
+    }));
+    setPendingFiles((prev) => [...prev, ...staged]);
+  };
+  const removePendingFile = (url: string) => {
+    setPendingFiles((prev) => {
+      const target = prev.find((p) => p.url === url);
+      if (target) URL.revokeObjectURL(target.url);
+      return prev.filter((p) => p.url !== url);
+    });
+  };
   const [showEmoji, setShowEmoji] = useState(false);
   const [showGif, setShowGif] = useState(false);
   const [showSearch, setShowSearch] = useState(false);
@@ -3491,8 +3906,9 @@ function VoiceChatSidebar({
       setTypingNames((prev) => (name ? prev.filter((n) => n !== name) : prev));
       const isMyMessage = msg.user?.id === meId;
       if (wasNearBottom || isMyMessage) {
+        // D3: Discordと同じく瞬時に追従させる。
         requestAnimationFrame(() => {
-          requestAnimationFrame(() => bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" }));
+          requestAnimationFrame(() => bottomRef.current?.scrollIntoView({ behavior: "auto", block: "end" }));
         });
       } else {
         setNewMessageCount((count) => count + 1);
@@ -3538,7 +3954,8 @@ function VoiceChatSidebar({
     if (showSearch) return;
     if (!messages?.length || initialScrolledChannelRef.current === channelId) return;
     initialScrolledChannelRef.current = channelId;
-    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+    // D3: Discordと同じく瞬時に最下部へ（ボイス側チャットには未読先頭の情報が無いため最下部のまま）。
+    bottomRef.current?.scrollIntoView({ behavior: "auto" });
   }, [messages, channelId, showSearch]);
 
   // 最下部付近にいるか追跡する（テキスト側と同じ 96px 判定）。離れている間の
@@ -3555,17 +3972,55 @@ function VoiceChatSidebar({
         setNewMessageCount(0);
         if (messages?.length) markChannelRead();
       }
+      // D3: 上端までスクロールしたら過去ログを自動で読み込む（Discord）。
+      if (viewport.scrollTop < 200 && hasMoreHistory && !loadingMore && !showSearch) {
+        void loadMoreHistory();
+      }
     };
     update();
     viewport.addEventListener("scroll", update, { passive: true });
     return () => viewport.removeEventListener("scroll", update);
-  }, [channelId, messages?.length]);
+  }, [channelId, messages?.length, showSearch, hasMoreHistory, loadingMore]);
+
+  // D3: グローバルショートカット（GlobalShortcuts）からの指示を受け取る。
+  useEffect(() => {
+    const onSearchOpen = () => setShowSearch(true);
+    const onPinsOpen = () => setShowPinned(true);
+    const onEmojiOpen = () => setShowEmoji(true);
+    window.addEventListener("app:channel-search-open", onSearchOpen);
+    window.addEventListener("app:pins-open", onPinsOpen);
+    window.addEventListener("app:emoji-picker-open", onEmojiOpen);
+    return () => {
+      window.removeEventListener("app:channel-search-open", onSearchOpen);
+      window.removeEventListener("app:pins-open", onPinsOpen);
+      window.removeEventListener("app:emoji-picker-open", onEmojiOpen);
+    };
+  }, []);
+
+  // D3: Esc 優先順位スタックへ登録する（モーダル → ピッカー → 検索）。
+  useEffect(() => {
+    if (!showPinned) return;
+    return registerEsc({ id: "pinned-messages", priority: 100, close: () => { setShowPinned(false); return true; } });
+  }, [showPinned]);
+  useEffect(() => {
+    if (!showEmoji) return;
+    return registerEsc({ id: "emoji-picker", priority: 60, close: () => { setShowEmoji(false); return true; } });
+  }, [showEmoji]);
+  useEffect(() => {
+    if (!showGif) return;
+    return registerEsc({ id: "gif-picker", priority: 60, close: () => { setShowGif(false); return true; } });
+  }, [showGif]);
+  useEffect(() => {
+    if (!showSearch) return;
+    return registerEsc({ id: "channel-search", priority: 50, close: () => { setShowSearch(false); setSearchQuery(""); return true; } });
+  }, [showSearch]);
 
   const jumpToLatest = () => {
     setNewMessageCount(0);
     isNearBottomRef.current = true;
     setIsNearBottom(true);
-    bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+    // D3: Discordと同じく瞬時に移動する。
+    bottomRef.current?.scrollIntoView({ behavior: "auto", block: "end" });
   };
 
   // B-54: さらに古いメッセージを読み込む（テキスト側と同じ）。追加した分だけ
@@ -3700,24 +4155,48 @@ function VoiceChatSidebar({
 
   const sendingRef = useRef(false);
   const [sending, setSending] = useState(false);
-  const send = async () => {
-    if (!text.trim() && images.length === 0) return;
+  const send = async (opts?: { text?: string; images?: string[]; keepDraft?: boolean }) => {
+    const content = opts?.text ?? text;
+    const baseImages = opts?.images ?? images;
+    if (!content.trim() && baseImages.length === 0 && pendingFiles.length === 0) return;
     if (sendingRef.current) return;
     sendingRef.current = true;
     setSending(true);
-    const finalText = runChatCommand(text) ?? text;
+    // D1: 添付は送信時にまとめてアップロードする（選んだ瞬間には上げない）。
+    let finalImages = baseImages;
+    if (pendingFiles.length > 0 && !opts?.images) {
+      try {
+        const { urls, errors } = await uploadAttachments(pendingFiles.map((p) => p.file), "channels", Math.max(0, 4 - baseImages.length));
+        if (errors.length > 0) {
+          window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: errors[0], kind: "discord" } }));
+          sendingRef.current = false;
+          setSending(false);
+          return;
+        }
+        finalImages = [...baseImages, ...urls];
+      } catch {
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "添付のアップロードに失敗しました", kind: "discord" } }));
+        sendingRef.current = false;
+          setSending(false);
+        return;
+      }
+    }
+    const finalText = runChatCommand(content) ?? content;
     try {
       const res = await fetch(`/api/channels/${channelId}/messages`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ content: finalText, images, replyToId: replyTo?.id || null }),
+        body: JSON.stringify({ content: finalText, images: finalImages, replyToId: replyTo?.id || null }),
       });
       const data = await res.json().catch(() => ({}));
       if (res.ok) {
         const unicodeMatches = finalText.match(/\p{Extended_Pictographic}/gu) || [];
         const customMatches = finalText.match(/:[a-zA-Z0-9_]+:/g) || [];
         [...unicodeMatches, ...customMatches].forEach(recordEmojiUse);
-        setText(""); setImages([]); setReplyTo(null);
+        if (!opts?.keepDraft) {
+          setText(""); setImages([]); setReplyTo(null);
+          setPendingFiles((prev) => { prev.forEach((p) => URL.revokeObjectURL(p.url)); return []; });
+        }
         getSocket().emit("channel:typing", { channelId, active: false });
         lastTypingEmitRef.current = 0;
         const { _notif, ...msg } = data;
@@ -3747,20 +4226,23 @@ function VoiceChatSidebar({
     }
   };
 
-  const insertEmoji = (name: string) => {
-    setText((t) => `${t}:${name}: `);
-    setShowEmoji(false);
+  // D1: 絵文字はカーソル位置へそのまま挿入する（Unicode は生文字、
+  // カスタム絵文字はピッカー側が渡す :name: のまま）。旧実装は文末追記＋
+  // コロン囲みで「:😀:」のまま送られるバグがあった。閉じる処理と
+  // フォーカス復帰は EmojiPicker（制御モード）＋ insertAtCursor が行う。
+  const insertEmoji = (token: string) => {
+    composerRef.current?.insertAtCursor(token);
   };
 
-  // GIF ピッカーで選んだ GIF を画像添付として追加する（最大4件）。
+  // D1: GIF は選んだら即送信する（Discord と同じ）。下書きテキストは残す。
   const addGif = (gif: { url: string; title: string }) => {
-    setImages((prev) => (prev.length >= 4 ? prev : [...prev, gif.url]));
     setShowGif(false);
+    void send({ text: "", images: [gif.url], keepDraft: true });
   };
 
   const startEdit = (m: any) => { setEditingId(m.id); setEditText(m.content); };
   const editLastOwnMessage = () => {
-    if (text.trim() || images.length > 0) return;
+    if (text.trim() || images.length > 0 || pendingFiles.length > 0) return;
     const mine = [...(messages || [])].reverse().find((m: any) => m.user?.id === meId && !m.isSystem);
     if (mine) startEdit(mine);
   };
@@ -3855,7 +4337,7 @@ function VoiceChatSidebar({
   const authorPopoverProps = {
     meId, ownerId, serverRoles, friendIds, canKick, canBan, canTimeout, canManageRoles, myTopRolePosition,
     kickMember, banMember, timeoutMember, clearTimeout: clearTimeoutProp, assignRole, unassignRole,
-    memberPresence,
+    memberPresence, memberActivities,
   };
 
   // 検索時は検索結果、そのまま。普段は「読み込んだ過去分 + 最新50件」を
@@ -3899,7 +4381,7 @@ function VoiceChatSidebar({
         </div>
       )}
       {showServerSearch && <ServerSearchModal serverId={serverId} onClose={() => setShowServerSearch(false)} />}
-      <div ref={messagesViewportRef} className="flex-1 overflow-y-auto py-2 chat-message-scroll">
+      <div ref={messagesViewportRef} tabIndex={-1} className="flex-1 overflow-y-auto py-2 chat-message-scroll">
         {showSearch && debouncedSearchQuery.trim() && !searchError && list?.length === 0 && <div className="text-muted text-center text-sm px-3">「{debouncedSearchQuery}」に一致するメッセージは見つかりませんでした</div>}
         {showSearch && debouncedSearchQuery.trim() && searchError && <div className="text-muted text-center text-sm px-3">{searchError}</div>}
         {!showSearch && messages?.length > 0 && hasMoreHistory && (
@@ -3912,6 +4394,11 @@ function VoiceChatSidebar({
           <div className="px-3 py-6 text-center text-sm text-muted">{messagesError}</div>
         )}
         {!showSearch && !messagesError && list?.length === 0 && <ChannelWelcome channel={channel} />}
+        {/* D4: チャンネル切替時のスケルトン（messages 未取得の間だけ表示） */}
+        {!showSearch && !messagesError && !messages && !messagesLoadError && <ChannelMessageSkeleton />}
+        {!showSearch && messagesLoadError && (
+          <div className="px-3 py-6 text-center text-sm text-muted">メッセージを読み込めませんでした。通信状態を確認して再度お試しください。</div>
+        )}
         {list?.map((m: any, idx: number) => {
           const reactions = aggregateReactions(m.reactions, meId);
           const isMine = m.user.id === meId;
@@ -3922,8 +4409,11 @@ function VoiceChatSidebar({
           const authorKey = m.webhookId || m.user.id;
           const isEditing = editingId === m.id;
           const prevMsg = !(showSearch && searchQuery.trim()) ? list[idx - 1] : null;
+          // D3: グルーピング条件を Discord と同じにする（7分以内・返信付きは不参加・日付またぎで分断）。
           const grouped = !!prevMsg && (prevMsg.webhookId || prevMsg.user.id) === authorKey &&
-            new Date(m.createdAt).getTime() - new Date(prevMsg.createdAt).getTime() < 5 * 60 * 1000;
+            !m.replyTo &&
+            isSameDay(prevMsg.createdAt, m.createdAt) &&
+            new Date(m.createdAt).getTime() - new Date(prevMsg.createdAt).getTime() < 7 * 60 * 1000;
           // ブロックしたユーザーのメッセージは内容を隠し、折りたたみ表示にする（Discord と同じ）。
           const isBlockedMsg = blockedUserIds?.has(m.user.id) && !revealedBlockedIds.has(m.id);
           const replyAuthorId = m.replyTo?.user?.id || m.replyTo?.sender?.id;
@@ -4004,7 +4494,7 @@ function VoiceChatSidebar({
                 {isEditing ? (
                   <div className="flex gap-1.5 mt-1">
                     <input className="input flex-1 text-sm" value={editText} onChange={(e) => setEditText(e.target.value)}
-                      onKeyDown={(e) => { if (e.key === "Enter") saveEdit(); if (e.key === "Escape") setEditingId(null); }} autoFocus />
+                      onKeyDown={(e) => { if (e.key === "Enter") saveEdit(); if (e.key === "Escape") setEditingId(null); }} autoFocus data-editing-message />
                     <button className="btn text-xs" onClick={saveEdit}>保存</button>
                     <button className="btn-ghost text-xs" onClick={() => setEditingId(null)}>キャンセル</button>
                   </div>
@@ -4183,21 +4673,48 @@ function VoiceChatSidebar({
         <div className="border-t border-app p-4 text-center text-sm text-muted">このチャンネルではメッセージを送信できません</div>
       ) : (
       <div className="chat-composer relative mobile-composer-shell">
-        {showEmoji && <EmojiPicker onSelect={insertEmoji} />}
+        {showEmoji && <EmojiPicker open={showEmoji} onClose={() => setShowEmoji(false)} onSelect={insertEmoji} />}
         {showGif && <GifPicker onSelect={addGif} onClose={() => setShowGif(false)} />}
         {replyTo && (
           <div className="chat-composer-reply">
             <ReplyComposerBanner message={replyTo} onClear={() => setReplyTo(null)} />
           </div>
         )}
-        {images.length > 0 && (
+        {(images.length > 0 || pendingFiles.length > 0) && (
           <div className="chat-composer-attachments">
-            <ImageUploadButton images={images} setImages={setImages} folder="channels" />
+            <ImageUploadButton images={images} setImages={setImages} folder="channels" deferUpload onFilesSelected={stageFiles} />
+              {pendingFiles.length > 0 && (
+                <div className="flex gap-2 mt-2 flex-wrap">
+                  {pendingFiles.map((p) => (
+                    <div key={p.url} className="relative w-20 h-20">
+                      {p.kind === "image" && <img src={p.url} className="w-full h-full object-cover rounded-lg" alt="" />}
+                      {p.kind === "video" && <video src={p.url} className="w-full h-full object-cover rounded-lg bg-black" muted />}
+                      {p.kind === "audio" && (
+                        <div className="w-full h-full rounded-lg border border-app bg-tertiary/50 flex flex-col items-center justify-center gap-1 px-1">
+                          <Mic size={18} />
+                          <span className="text-[9px] text-muted truncate w-full text-center">{p.name}</span>
+                        </div>
+                      )}
+                      {p.kind === "file" && (
+                        <div className="w-full h-full rounded-lg border border-app bg-tertiary/50 flex flex-col items-center justify-center gap-1 px-1">
+                          <FileText size={18} />
+                          <span className="text-[9px] text-muted truncate w-full text-center">{p.name}</span>
+                        </div>
+                      )}
+                      <button type="button" onClick={() => removePendingFile(p.url)}
+                        className="absolute -top-1.5 -right-1.5 bg-red-500 rounded-full p-0.5 text-white">
+                        <X size={12} />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
           </div>
         )}
         <div className="chat-composer-row">
-          {images.length === 0 && <ImageUploadButton images={images} setImages={setImages} folder="channels" />}
+          {images.length === 0 && <ImageUploadButton images={images} setImages={setImages} folder="channels" deferUpload onFilesSelected={stageFiles} />}
           <MentionInput
+            ref={composerRef}
             className="chat-composer-input"
             placeholder={`${channelName} にメッセージを送信`}
             value={text}
@@ -4205,6 +4722,11 @@ function VoiceChatSidebar({
             onSubmit={send}
             allowSpecialMentions
             mobileEnterCreatesNewLine
+            multiline
+            onFiles={stageFiles}
+            serverMembers={members}
+            serverRoles={serverRoles}
+            channels={channels}
             onArrowUp={editLastOwnMessage}
           />
           <button onClick={() => setShowEmoji((v) => !v)} className="chat-composer-icon-btn" title="絵文字" aria-label="絵文字">
@@ -4214,7 +4736,7 @@ function VoiceChatSidebar({
             <span className="text-[11px] font-extrabold leading-none">GIF</span>
           </button>
           <VoiceMessageRecorder folder="channels" disabled={images.length >= 4} onRecorded={(url) => setImages((current) => [...current, url].slice(0, 4))} />
-                    <button className="chat-composer-send shrink-0" onClick={send} disabled={(!text.trim() && images.length === 0) || sending} aria-label="送信"><Send size={14} /></button>
+                    <button className="chat-composer-send shrink-0" onClick={() => send()} disabled={(!text.trim() && images.length === 0 && pendingFiles.length === 0) || sending} aria-label="送信"><Send size={14} /></button>
         </div>
       </div>
       )}
@@ -4243,7 +4765,12 @@ function PeerTile({ peer, deafened }: { peer: any; deafened?: boolean }) {
   const ringAlpha = level > 0 ? Math.min(0.95, 0.45 + level * 1.4) : 0;
   const ringThickness = 2 + level * 3;
   return (
-    <div className="group relative aspect-video bg-tertiary rounded-lg overflow-hidden flex items-center justify-center">
+    <div
+      className="group relative aspect-video bg-tertiary rounded-lg overflow-hidden flex items-center justify-center animate-fade-up"
+      // D5: カメラON時はタイル枠自体を光らせる（Discordはビデオタイル枠が緑になる）。
+      // カメラOFF時（アバター表示）は従来通りアバターのリングだけ。
+      style={showVideo && level > 0 ? speakingRingStyle(level) : undefined}
+    >
       {/* 音声のみの相手でも音が聞こえるよう、video要素は常にマウントしたまま
           見た目だけ切り替える(video非表示時にDOMごと外すと音声トラックも止まってしまうため) */}
       <video
@@ -4274,7 +4801,12 @@ function PeerTile({ peer, deafened }: { peer: any; deafened?: boolean }) {
         {peer.screenSharing && <span className="text-emerald-300">画面共有中</span>}
         {level > 0 && <span className="ml-1 inline-block w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" aria-label="発言中" />}
       </span>
-      {peer.audio === false && <MicOff size={14} className="absolute top-2 right-2 text-red-400" />}
+      {/* D5: デフン中は赤ヘッドホン（ミュートの赤マイクより優先） */}
+      {peer.deafened ? (
+        <Headphones size={14} className="absolute top-2 right-2 text-red-400" />
+      ) : (
+        peer.audio === false && <MicOff size={14} className="absolute top-2 right-2 text-red-400" />
+      )}
       <div className="absolute bottom-2 right-2 flex items-center gap-1 bg-black/60 rounded px-1.5 py-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity" onClick={(e) => e.stopPropagation()}>
         <Volume2 size={12} className="text-white shrink-0" />
         <input type="range" min={0} max={100} step={10} value={Math.round(volume * 100)} onChange={(e) => setVolume(Number(e.target.value) / 100)} className="w-20 accent-emerald-500" aria-label={`${peer.displayName || peer.name} の音量`} />

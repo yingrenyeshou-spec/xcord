@@ -23,20 +23,23 @@ export async function GET(req: Request) {
   const meId = session?.user?.id as string | undefined;
   const normalizedQuery = q.toLowerCase();
 
+  // 2026-11-21 B2: ブロック/ミュート除外を take の前に DB 条件へ入れる。
+  // 取得後に弾くと、上位 50 件が除外対象ばかりのときに一致が欠落する。
+  const excludedIds = await getExcludedAuthorIds(meId);
   const users = await prisma.user.findMany({
     where: {
       OR: [
         { username: { contains: normalizedQuery } },
         { displayName: { contains: q, mode: "insensitive" } },
       ],
+      ...(excludedIds.size > 0 ? { id: { notIn: Array.from(excludedIds) } } : {}),
     },
     select: USER_SELECT,
     take: 50,
   });
 
-  // 2026-11-20 07:41 #12: ブロック/ミュートしたユーザーを検索結果から除外する。
-  const excludedIds = await getExcludedAuthorIds(meId);
-  const visibleUsers = users.filter((user) => !excludedIds.has(user.id));
+  // 除外は上の where で済んでいるため、ここではそのまま使う。
+  const visibleUsers = users;
 
   if (!meId) {
     return NextResponse.json(

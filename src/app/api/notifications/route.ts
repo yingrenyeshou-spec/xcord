@@ -14,7 +14,9 @@ import { pushUnreadChanged } from "@/lib/realtimeNotify";
 // 削除は一覧を開いたときに行われる）。
 async function countUnreadNotifications(me: string): Promise<number> {
   const recent = await prisma.notification.findMany({
-    where: { recipientId: me },
+    // 2026-11-21 B2 (0741 #1): comment 行は作られなくなったが、
+    // 既存のデッド行が 200 件枠を食わないよう取得から除外する。
+    where: { recipientId: me, type: { not: "comment" } },
     orderBy: { createdAt: "desc" },
     take: 200,
     select: { id: true, type: true, entityId: true, actorId: true, read: true, serverId: true },
@@ -132,9 +134,25 @@ export async function GET(req: Request) {
     return NextResponse.json({ count });
   }
 
+  // 2026-11-21 B2 (0741 #3): 複合カーソル (createdAt, id) でページングする。
+  // cursor が無ければ先頭ページ。comment 行は取得から除外する (#1)。
+  const cursorParam = searchParams.get("cursor");
+  const cursorIdParam = searchParams.get("cursorId") || "";
+  const cursorDate = cursorParam && !Number.isNaN(Date.parse(cursorParam)) ? new Date(cursorParam) : null;
   const notifs = await prisma.notification.findMany({
-    where: { recipientId: me },
-    orderBy: { createdAt: "desc" },
+    where: {
+      recipientId: me,
+      type: { not: "comment" },
+      ...(cursorDate
+        ? {
+            OR: [
+              { createdAt: { lt: cursorDate } },
+              ...(cursorIdParam ? [{ createdAt: cursorDate, id: { lt: cursorIdParam } }] : []),
+            ],
+          }
+        : {}),
+    },
+    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
     take: 200,
     include: {
       actor: {
@@ -150,6 +168,9 @@ export async function GET(req: Request) {
       },
     },
   });
+  // 既存のデッド comment 行を掃除する (一覧・集計では表示されない行)。
+  // 取得から除外しただけでは DB に残り続けるため、開くたびに消す。
+  prisma.notification.deleteMany({ where: { recipientId: me, type: "comment" } }).catch(() => {});
 
   // 投稿系の通知は、元ツイート削除 or いいね/リポスト取り消し済みなら除外する
   // (チャンネル@メンションは entityId がチャンネルIDのため対象外)。
@@ -200,17 +221,51 @@ export async function GET(req: Request) {
   const hostedGames = hostedGameIds.length
     ? await prisma.game.findMany({
         where: { id: { in: hostedGameIds } },
-        select: { id: true, channelId: true },
+        select: { id: true, channelId: true, status: true },
       })
     : [];
   const hostedChannelByGameId = new Map(hostedGames.map((g) => [g.id, g.channelId]));
+  const hostedGameById = new Map(hostedGames.map((g) => [g.id, g]));
+
+  // 2026-11-21 B2 (daily #5): サーバー退出/キック/チャンネル削除後も残る
+  // チャンネルメンション通知を弾く (メンバーシップ＋チャンネル存在を確認)。
+  const channelMentionNotifs = notifs.filter((n) => n.type === "mention" && n.serverId && n.entityId);
+  const mentionServerIds = Array.from(new Set(channelMentionNotifs.map((n) => n.serverId as string)));
+  const mentionChannelIds = Array.from(new Set(channelMentionNotifs.map((n) => n.entityId as string)));
+  const [myMemberships, existingChannels] = await Promise.all([
+    mentionServerIds.length
+      ? prisma.serverMember.findMany({ where: { userId: me, serverId: { in: mentionServerIds } }, select: { serverId: true } })
+      : [],
+    mentionChannelIds.length
+      ? prisma.channel.findMany({ where: { id: { in: mentionChannelIds } }, select: { id: true } })
+      : [],
+  ]);
+  const memberServerIds = new Set(myMemberships.map((m) => m.serverId));
+  const existingChannelIds = new Set(existingChannels.map((c) => c.id));
 
   const staleIds: string[] = [];
   const liveNotifs = notifs.filter((n) => {
+    // 2026-11-21 B2 (daily #4): 終了・キャンセル済み (または削除済み) の
+    // ゲームの開催通知は陳腐化として消す。
+    if (n.type === "game_hosted" && n.entityId) {
+      const g = hostedGameById.get(n.entityId);
+      if (!g || g.status === "finished" || g.status === "cancelled") {
+        staleIds.push(n.id);
+        return false;
+      }
+    }
     if (!POST_LINKED_TYPES.has(n.type) || !n.entityId) return true;
     // チャンネル@メンション (serverId 付き) は entityId がチャンネルIDのため
     // 投稿存在チェックの対象外。対象にすると一覧を開いた瞬間に DB から消える。
-    if (n.type === "mention" && n.serverId) return true;
+    if (n.type === "mention" && n.serverId) {
+      // メンバーでなくなったサーバー・削除されたチャンネルへの
+      // メンションは陳腐化として消す (daily #5)。
+      if (n.entityId && (!memberServerIds.has(n.serverId) || !existingChannelIds.has(n.entityId))) {
+        staleIds.push(n.id);
+        return false;
+      }
+      return true;
+    }
     const post = postById.get(n.entityId);
     if (!post) {
       staleIds.push(n.id); // ツイートが削除されている
@@ -239,7 +294,10 @@ export async function GET(req: Request) {
     prisma.notification.deleteMany({ where: { id: { in: staleIds } } }).catch(() => {});
   }
 
-  const replyGroups = await prisma.postReplyNotifState.findMany({
+  // 2026-11-21 B2 (0741 #3): 返信グループは別テーブルでカーソルを持てないため
+  // 先頭ページにだけ載せる。2 ページ目以降は通知行だけを返す。
+  const replyGroups = !cursorDate
+    ? await prisma.postReplyNotifState.findMany({
     where: { userId: me },
     orderBy: { lastSeenAt: "desc" },
     include: {
@@ -264,7 +322,8 @@ export async function GET(req: Request) {
         },
       },
     },
-  });
+  })
+    : [];
 
   // postReplyNotifState は lastActorName (文字列)しか持っておらず、これまで
   // 通知一覧では最後にリプライしたユーザーのアイコン・認証マークが表示できていなかった
@@ -345,7 +404,15 @@ export async function GET(req: Request) {
   let out = groups;
   if (types) out = out.filter((g: any) => types.has(g.type));
   if (unreadOnly) out = out.filter((g: any) => !g.read);
-  return NextResponse.json(out.slice(0, 100));
+  // 2026-11-21 B2 (0741 #3): 200 件の窓が満杯なら続きがある。
+  // 次ページのカーソルは窓の最後の行にする (返したグループはすべて
+  // 窓内に収まるため、途中で切って取りこぼす心配がない)。
+  const lastRow = notifs.length >= 200 ? notifs[notifs.length - 1] : null;
+  return NextResponse.json({
+    items: out,
+    nextCursor: lastRow ? lastRow.createdAt.toISOString() : null,
+    nextCursorId: lastRow ? lastRow.id : null,
+  });
 }
 
 export async function PATCH() {

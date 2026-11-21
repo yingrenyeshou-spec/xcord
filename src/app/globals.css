@@ -68,12 +68,20 @@
      テーマ非依存の生の値。既存の --bg-* 等とは名前空間を分離し、
      既存コンポーネントの見た目に影響を与えずに追加。
      -------------------------------------------------------- */
-  --p-ease-standard: cubic-bezier(0.2, 0, 0, 1);
-  --p-ease-emphasized: cubic-bezier(0.3, 0, 0, 1);
-  --p-ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
-  --p-dur-fast: 160ms;
-  --p-dur-base: 240ms;
-  --p-dur-slow: 400ms;
+  /* ---------------------------------------------------------
+     モーション時間トークン（単一の定義。D4で3系統を集約）。
+     旧 --p-dur-* / --ui-motion* / --x-fast・--x-normal・--x-emph は
+     すべてここへ統一した。値は使用回数の多いものを採用：
+     fast 140ms（旧 --x-fast と同値。旧 --ui-motion-fast 120ms から+20ms）、
+     base 180ms（旧 --ui-motion と同値。旧 --p-dur-base 240ms から-60ms、
+     body の背景遷移1か所のみ）、slow 400ms（旧 --p-dur-slow と同値）。
+     spring は3系統とも同じベジェだったため値変更なし。
+     -------------------------------------------------------- */
+  --motion-fast: 140ms;
+  --motion-base: 180ms;
+  --motion-slow: 400ms;
+  --motion-spring: cubic-bezier(.22, 1, .36, 1);
+  --motion-ease: cubic-bezier(0.2, 0, 0, 1);
 
   /* Aurora 環境光背景 — テーマごとに色相を持たせるためのトークン化
      (旧: body に直書きされていた紫/金の固定色を変数化) */
@@ -90,9 +98,9 @@
 
 @media (prefers-reduced-motion: reduce) {
   :root {
-    --p-dur-fast: 0ms;
-    --p-dur-base: 0ms;
-    --p-dur-slow: 0ms;
+    --motion-fast: 0ms;
+    --motion-base: 0ms;
+    --motion-slow: 0ms;
   }
 }
 
@@ -122,7 +130,7 @@ body {
     radial-gradient(circle at 84% 10%, rgba(var(--aurora-2), var(--aurora-opacity-2)), transparent 20%),
     radial-gradient(circle at 50% 100%, rgba(var(--aurora-3), var(--aurora-opacity-3)), transparent 28%),
     linear-gradient(180deg, color-mix(in srgb, var(--bg-primary) 92%, black) 0%, var(--bg-primary) 48%, color-mix(in srgb, var(--bg-primary) 96%, black) 100%);
-  transition: background-color var(--p-dur-base, 240ms) var(--p-ease-standard, ease);
+  transition: background-color var(--motion-base) var(--motion-ease);
   color: var(--text-primary);
   height: 100%;
   min-height: 100dvh;
@@ -309,10 +317,7 @@ html.rose {
   --aurora-opacity-3: 0.07;
 }
 
-::-webkit-scrollbar { width: 8px; height: 8px; }
-::-webkit-scrollbar-track { background: transparent; }
-::-webkit-scrollbar-thumb { background: var(--bg-tertiary); border-radius: 4px; }
-::-webkit-scrollbar-thumb:hover { background: var(--text-muted); }
+
 
 .no-scrollbar { scrollbar-width: none; }
 .no-scrollbar::-webkit-scrollbar { display: none; }
@@ -508,14 +513,6 @@ html.rose {
   from { opacity: 0; transform: translateX(24px); }
   to   { opacity: 1; transform: translateX(0); }
 }
-@keyframes toastIn {
-  from { opacity: 0; transform: translateY(-12px) scale(.95); }
-  to   { opacity: 1; transform: translateY(0) scale(1); }
-}
-@keyframes toastOut {
-  from { opacity: 1; transform: translateY(0) scale(1); max-height: 100px; }
-  to   { opacity: 0; transform: translateY(-8px) scale(.95); max-height: 0; }
-}
 @keyframes heartPop {
   0%   { transform: scale(1); }
   30%  { transform: scale(1.35); }
@@ -557,8 +554,7 @@ html.rose {
 .modal-overlay { animation: overlayFadeIn .18s ease both; }
 .modal-panel   { animation: modalScaleIn .22s cubic-bezier(.34,1.56,.64,1) both; }
 
-.toast-enter { animation: toastIn .32s cubic-bezier(.34,1.56,.64,1) both; }
-.toast-leave { animation: toastOut .22s ease-in forwards; }
+
 
 .post-enter {
   animation: fadeSlideUp .35s cubic-bezier(.22,1,.36,1) both;
@@ -1865,32 +1861,48 @@ html[data-ui-mode="x"] .chat-composer:has(.chat-composer-reply) { border-radius:
     min-height: 20px;
   }
 }
+/* タイピング表示（単一の定義。D4で4重定義を集約。実効値は変更なし）
+   旧3ブロックをプロパティ単位で突き合わせて勝っていた値を採用：
+   strip は3px 20px 7px / min-height 24px、ピルは角丸8px・背景なし・
+   font-weight 560、ドットは4px・xcord-dot 1.1s・遅延 .13s/.26s。
+   モバイル用（@media max-width: 767px）と UIモード別の上書きは
+   スコープ付きの意図的なもののため残す。 */
 .typing-strip {
-  padding: 2px 20px 6px;
-  min-height: 22px;
+  position: relative;
+  padding: 3px 20px 7px;
+  min-height: 24px;
   display: flex; align-items: center;
 }
 .typing-strip-pill {
   display: inline-flex; align-items: center; gap: 8px;
-  padding: 5px 12px;
-  border-radius: 9999px;
-  background: var(--bg-tertiary);
+  min-height: 22px;
+  padding: 2px 8px;
+  border-radius: 8px;
+  background: transparent;
   color: var(--text-muted);
-  font-size: 12.5px;
-  font-weight: 500;
-  animation: fadeSlideUp .18s ease both;
+  font-size: 12px;
+  font-weight: 560;
+  animation: typingReveal .16s cubic-bezier(.2,.8,.25,1) both;
+}
+@keyframes typingReveal {
+  from { opacity: 0; transform: translateY(3px); }
+  to { opacity: 1; transform: translateY(0); }
 }
 .typing-strip-dots {
-  display: inline-flex; align-items: center; gap: 3px;
+  display: inline-flex; align-items: center; justify-content: center; gap: 3px;
+  width: 22px;
+  height: 18px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 13%, transparent);
 }
 .typing-strip-dots span {
-  width: 5px; height: 5px;
+  width: 4px; height: 4px;
   border-radius: 50%;
   background: var(--accent);
-  animation: typingBounce 1.1s ease-in-out infinite;
+  animation: xcord-dot 1.1s infinite ease-in-out;
 }
-.typing-strip-dots span:nth-child(2) { animation-delay: .15s; }
-.typing-strip-dots span:nth-child(3) { animation-delay: .3s; }
+.typing-strip-dots span:nth-child(2) { animation-delay: .13s; }
+.typing-strip-dots span:nth-child(3) { animation-delay: .26s; }
 .typing-strip-name { color: var(--text-primary); font-weight: 700; }
 
 /* =========================================================
@@ -3025,22 +3037,17 @@ html[data-ui-mode="x"] .reply-scroll-item:last-child::after {
 :root {
   --ui-radius-card: 16px;
   --ui-radius-control: 10px;
-  --ui-motion-fast: 120ms;
-  --ui-motion: 180ms;
-  --ui-motion-spring: cubic-bezier(.22,1,.36,1);
+  /* D4: モーション時間はファイル先頭の --motion-* へ統一（旧 --ui-motion* は削除）。 */
 }
 
 button, a, input, textarea, select {
   -webkit-tap-highlight-color: transparent;
 }
 
-button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible {
-  outline: 2px solid color-mix(in srgb, var(--accent) 78%, white);
-  outline-offset: 2px;
-}
+
 
 .post-shell, .message-row, .channel-row, .member-row, .nav-item {
-  transition: background-color var(--ui-motion) ease, transform var(--ui-motion) var(--ui-motion-spring), border-color var(--ui-motion) ease, opacity var(--ui-motion) ease;
+  transition: background-color var(--motion-base) ease, transform var(--motion-base) var(--motion-spring), border-color var(--motion-base) ease, opacity var(--motion-base) ease;
 }
 
 .post-shell:hover { background: color-mix(in srgb, var(--bg-secondary) 65%, transparent); }
@@ -3048,7 +3055,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
 .post-shell:active, .channel-row:active, .member-row:active { transform: translateY(0.5px); }
 
 .message-row.msg-pop-in, .post-shell.post-live-in {
-  animation: xcordLiveIn 420ms var(--ui-motion-spring) both;
+  animation: xcordLiveIn 420ms var(--motion-spring) both;
 }
 
 @keyframes xcordLiveIn {
@@ -3077,11 +3084,11 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
 
 .server-settings-nav-btn {
   border-radius: 8px; min-height: 40px;
-  transition: background-color var(--ui-motion-fast) ease, color var(--ui-motion-fast) ease, transform var(--ui-motion-fast) ease;
+  transition: background-color var(--motion-fast) ease, color var(--motion-fast) ease, transform var(--motion-fast) ease;
 }
 .server-settings-nav-btn:hover { transform: translateX(1px); }
 
-.server-settings-content { animation: fadeSlideUp 220ms var(--ui-motion-spring) both; }
+.server-settings-content { animation: fadeSlideUp 220ms var(--motion-spring) both; }
 
 .ai-studio-shell {
   background: radial-gradient(circle at 50% -20%, color-mix(in srgb, var(--accent) 8%, transparent), transparent 38%), var(--bg-primary);
@@ -3090,7 +3097,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
   box-shadow: 0 -12px 40px rgba(0,0,0,.12);
 }
 .ai-studio-message {
-  transition: transform var(--ui-motion) var(--ui-motion-spring), box-shadow var(--ui-motion) ease;
+  transition: transform var(--motion-base) var(--motion-spring), box-shadow var(--motion-base) ease;
 }
 .ai-studio-message:hover { transform: translateY(-1px); }
 
@@ -3117,47 +3124,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
   70% { opacity: 1; transform: translateY(-1px) scale(1.002); }
   100% { opacity: 1; transform: translateY(0) scale(1); filter: saturate(1); }
 }
-.typing-strip {
-  position: relative;
-  padding: 3px 20px 7px;
-  min-height: 24px;
-  display: flex;
-  align-items: center;
-}
-.typing-strip-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 20px;
-  padding: 2px 9px 2px 2px;
-  border-radius: 999px;
-  color: var(--text-muted);
-  font-size: 12px;
-  font-weight: 600;
-  animation: typingReveal .16s cubic-bezier(.2,.8,.25,1) both;
-}
-@keyframes typingReveal {
-  from { opacity: 0; transform: translateY(3px); }
-  to { opacity: 1; transform: translateY(0); }
-}
-.typing-strip-dots {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 22px;
-  height: 18px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--accent) 13%, transparent);
-}
-.typing-strip-dots span {
-  width: 4px;
-  height: 4px;
-  border-radius: 50%;
-  background: var(--accent);
-  animation: typingBounce 1s ease-in-out infinite;
-}
-.typing-strip-dots span:nth-child(2) { animation-delay: .12s; }
-.typing-strip-dots span:nth-child(3) { animation-delay: .24s; }
+
 .new-message-jump {
   position: sticky;
   top: 8px;
@@ -3193,9 +3160,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
   top: auto;
   bottom: 8px;
 }
-html[data-ui-mode="x"] .typing-strip-pill {
-  background: transparent;
-}
+
 html[data-ui-mode="x"] .new-message-jump {
   border-radius: 999px;
 }
@@ -3276,10 +3241,7 @@ main h2.text-xl, main h2.text-2xl {
   font-size: var(--ui-text-md);
   line-height: 1.35;
 }
-.input:focus, .btn:focus-visible, .btn-ghost:focus-visible, a:focus-visible, button:focus-visible {
-  outline: none;
-  box-shadow: var(--ui-focus-ring);
-}
+
 
 /* カード: 現状の「箱が連続して見える」印象を弱め、情報のまとまりだけ残す。 */
 .card, .glass-panel {
@@ -3343,19 +3305,7 @@ button.border-b-2 {
   opacity: .78;
 }
 
-/* 入力中: 常設の大きなバナーにせず、会話の脈動だけを残す。 */
-.typing-strip-pill {
-  min-height: 22px;
-  padding: 2px 8px;
-  border-radius: 8px;
-  background: transparent;
-  font-size: 12px;
-  font-weight: 560;
-}
-.typing-strip-dots span {
-  width: 4px;
-  height: 4px;
-}
+
 
 /* 新着: 「音もなく現れた」ではなく、視界の端で気付ける程度の演出 */
 .message-row.msg-pop-in, .discord-msg-row {
@@ -3409,6 +3359,10 @@ button.border-b-2 {
   color: var(--text-primary);
 }
 
+/* スクロールバー（単一の定義。D4で3重定義を集約。実効値は変更なし。
+   旧3定義のうち詳細度で勝っていた html::-webkit-scrollbar（10px・丸型サム）
+   を正として残し、8px版・6px版は削除。.scroll-thin は特定箇所用の
+   意図的なバリエーションのため残す） */
 html {
   scrollbar-width: thin;
   scrollbar-color: color-mix(in srgb, var(--text-muted) 42%, transparent) transparent;
@@ -3718,12 +3672,7 @@ html[data-ui-mode="x"] .quote-post-frame {
   border-color: rgba(255,255,255,0.14);
 }
 
-/* ------- フォーカスリング統一 ------- */
-:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-  border-radius: 4px;
-}
+
 
 /* ------- 読み込みスケルトン強化 ------- */
 .skeleton {
@@ -3738,21 +3687,7 @@ html[data-ui-mode="x"] .quote-post-frame {
   border-radius: 8px;
 }
 
-/* ------- スクロールバー洗礼 ------- */
-::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
-}
-::-webkit-scrollbar-track {
-  background: transparent;
-}
-::-webkit-scrollbar-thumb {
-  background: color-mix(in srgb, var(--text-muted) 30%, transparent);
-  border-radius: 3px;
-}
-::-webkit-scrollbar-thumb:hover {
-  background: color-mix(in srgb, var(--text-muted) 50%, transparent);
-}
+
 
 /* ------- テキスト選択カラー ------- */
 ::selection {
@@ -3831,52 +3766,9 @@ html[data-ui-mode="x"] .post-shell {
 }
 
 
-/* ------- Discord / X スタイル トースト通知 ------- */
-.discord-toast {
-  background: var(--bg-secondary);
-  border: 1px solid var(--panel-border);
-  border-radius: 12px;
-  padding: 12px 14px;
-  box-shadow:
-    0 8px 24px rgba(0,0,0,0.36),
-    0 2px 6px rgba(0,0,0,0.20);
-  cursor: default;
-  max-width: 360px;
-  width: 100%;
-  /* ホバーで少し持ち上がる */
-  transition: box-shadow 0.15s ease, transform 0.15s ease;
-}
-.discord-toast:hover {
-  box-shadow:
-    0 12px 32px rgba(0,0,0,0.42),
-    0 2px 8px rgba(0,0,0,0.22);
-  transform: translateY(-1px);
-}
-/* Discord モード: さらにダーク */
-html[data-ui-mode="discord"] .discord-toast,
-html[data-ui-mode="hybrid"] .discord-toast {
-  background: #2b2d31;
-  border-color: rgba(0,0,0,0.28);
-  border-radius: 8px;
-}
-/* X モード: より角丸に */
-html[data-ui-mode="x"] .discord-toast {
-  border-radius: 16px;
-  border-color: rgba(255,255,255,0.1);
-  background: #1e2732;
-}
-
-/* 通知の自動消去はホバー中の一時停止・sticky(不在着信)に対応するため、
-   固定時間のCSSタイマーバーは使わずJS側(DiscordToast)で制御する */
 /* ------- no-scrollbar ユーティリティ ------- */
 .no-scrollbar::-webkit-scrollbar { display: none; }
 .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
-
-/* ------- ライトモード・discord-toast ------- */
-html.light .discord-toast {
-  background: #ffffff;
-  border-color: rgba(0,0,0,0.1);
-}
 
 /* ------- モバイルボトムシート: スライドアップアニメーション ------- */
 @keyframes slideUp {
@@ -4164,11 +4056,6 @@ html.light[data-ui-mode="hybrid"] .chat-composer {
 html.light[data-ui-mode="discord"] .discord-msg-row:hover {
   background: rgba(0,0,0,0.04);
 }
-html.light .discord-toast {
-  background: #fff;
-  border-color: rgba(0,0,0,0.1);
-  box-shadow: 0 8px 24px rgba(0,0,0,0.12), 0 2px 6px rgba(0,0,0,0.06);
-}
 html.light .notif-header {
   background: rgba(255,255,255,.92);
 }
@@ -4184,18 +4071,24 @@ html.light .notif-header {
 
 
 /* XCORD FINAL UX CONTRACT */
-:root{--x-font:Inter,ui-sans-serif,-apple-system,BlinkMacSystemFont,"Segoe UI","Noto Sans JP","Hiragino Kaku Gothic ProN",Meiryo,sans-serif;--x-fast:140ms;--x-normal:220ms;--x-emph:cubic-bezier(.22,1,.36,1)}
+:root{--x-font:Inter,ui-sans-serif,-apple-system,BlinkMacSystemFont,"Segoe UI","Noto Sans JP","Hiragino Kaku Gothic ProN",Meiryo,sans-serif}
+/* D4: モーション時間はファイル先頭の --motion-* へ統一（旧 --x-fast・--x-normal・--x-emph は削除）。 */
 html,body{font-family:var(--x-font);text-rendering:optimizeLegibility;-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale}
 button,input,textarea,select{font:inherit}
 button,a{-webkit-tap-highlight-color:transparent}
-:focus-visible{outline:2px solid color-mix(in srgb,var(--accent) 82%,white);outline-offset:2px}
+/* フォーカスリング（単一の定義。D4で4重定義を集約。実効値は変更なし）
+   優先順位: .input/.btn等は影リング > input/textarea/selectは78%アウトライン > その他は82%アウトライン。
+   .settings-tab と .message-action-btn の個別指定は意図的な上書きのため残す。 */
+:focus-visible{outline:2px solid color-mix(in srgb,var(--accent) 82%,white);outline-offset:2px;border-radius:4px}
+input:focus-visible,textarea:focus-visible,select:focus-visible{outline:2px solid color-mix(in srgb,var(--accent) 78%,white)}
+.input:focus,.btn:focus-visible,.btn-ghost:focus-visible,a:focus-visible,button:focus-visible{outline:none;box-shadow:var(--ui-focus-ring)}
 .server-rail{isolation:isolate;z-index:30}.server-rail-item{z-index:1}.server-rail-item>a,.server-rail-item>button{position:relative;z-index:2}
 [data-tooltip]::after{z-index:10000!important;pointer-events:none;white-space:nowrap}
 .stories-avatar-wrap{position:relative;overflow:visible;isolation:isolate}.stories-add-button{z-index:20;box-shadow:0 2px 9px rgb(0 0 0/.30)}
-.discord-message-row{transition:background var(--x-fast) ease,transform var(--x-fast) var(--x-emph)}.discord-message-row:hover{background:color-mix(in srgb,currentColor 4%,transparent)}
-.message-row.is-new{animation:xcord-message-in 360ms var(--x-emph)}@keyframes xcord-message-in{from{opacity:0;transform:translateY(6px) scale(.992)}to{opacity:1;transform:translateY(0) scale(1)}}
-.chat-composer{transition:transform var(--x-fast) var(--x-emph),box-shadow var(--x-fast) ease,border-color var(--x-fast) ease}.chat-composer:focus-within{transform:translateY(-1px);box-shadow:0 8px 28px rgb(0 0 0/.16)}
-.typing-strip-dots span{animation:xcord-dot 1.1s infinite ease-in-out}.typing-strip-dots span:nth-child(2){animation-delay:.13s}.typing-strip-dots span:nth-child(3){animation-delay:.26s}@keyframes xcord-dot{0%,60%,100%{transform:translateY(0);opacity:.45}30%{transform:translateY(-2px);opacity:1}}
+.discord-message-row{transition:background var(--motion-fast) ease,transform var(--motion-fast) var(--motion-spring)}.discord-message-row:hover{background:color-mix(in srgb,currentColor 4%,transparent)}
+.message-row.is-new{animation:xcord-message-in 360ms var(--motion-spring)}@keyframes xcord-message-in{from{opacity:0;transform:translateY(6px) scale(.992)}to{opacity:1;transform:translateY(0) scale(1)}}
+.chat-composer{transition:transform var(--motion-fast) var(--motion-spring),box-shadow var(--motion-fast) ease,border-color var(--motion-fast) ease}.chat-composer:focus-within{transform:translateY(-1px);box-shadow:0 8px 28px rgb(0 0 0/.16)}
+@keyframes xcord-dot{0%,60%,100%{transform:translateY(0);opacity:.45}30%{transform:translateY(-2px);opacity:1}}
 .new-messages-divider{position:sticky;top:8px;z-index:18;display:flex;justify-content:center;pointer-events:none}.new-messages-divider>*{pointer-events:auto}
 [role=dialog],.popover,.dropdown-menu,.floating-panel{isolation:isolate;z-index:100}
 @media(pointer:coarse){button,[role=button],a.nav-item{min-height:44px}}

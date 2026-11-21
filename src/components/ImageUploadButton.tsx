@@ -12,7 +12,7 @@ import { getAttachmentKind, getAttachmentFileName } from "@/lib/attachments";
 // 動画の事前チェック結果 (メタデータ/警告) は onMeta / onVideoWarning で呼び出し側へ返す。
 import { type AttachmentMeta } from "@/lib/videoLimits";
 
-export default function ImageUploadButton({ images, setImages, max = 4, className = "", folder = "posts", videoLimits, onMeta, onVideoWarning }: { images: string[]; setImages: Dispatch<SetStateAction<string[]>>; max?: number; className?: string; folder?: "posts" | "avatars" | "dm" | "channels" | "emojis" | "stories" | "servers"; videoLimits?: { maxSeconds: number; maxBytes: number }; onMeta?: (meta: AttachmentMeta[]) => void; onVideoWarning?: (warning: string) => void }) {
+export default function ImageUploadButton({ images, setImages, max = 4, className = "", folder = "posts", videoLimits, onMeta, onVideoWarning, deferUpload, onFilesSelected }: { images: string[]; setImages: Dispatch<SetStateAction<string[]>>; max?: number; className?: string; folder?: "posts" | "avatars" | "dm" | "channels" | "emojis" | "stories" | "servers"; videoLimits?: { maxSeconds: number; maxBytes: number }; onMeta?: (meta: AttachmentMeta[]) => void; onVideoWarning?: (warning: string) => void; /** D1: true のとき選んだ瞬間にアップロードせず、ファイルを呼び出し側へ渡すだけ（送信時にまとめて上げる）。 */ deferUpload?: boolean; onFilesSelected?: (files: File[]) => void }) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -20,6 +20,13 @@ export default function ImageUploadButton({ images, setImages, max = 4, classNam
 
   const handleFiles = async (files: FileList | null) => {
     if (!files || files.length === 0 || uploadingRef.current) return;
+    // D1: 遅延モードではここではアップロードしない。呼び出し側が
+    // プレビュー表示し、送信時に uploadAttachments でまとめて上げる。
+    if (deferUpload && onFilesSelected) {
+      onFilesSelected(Array.from(files).slice(0, Math.max(0, max - images.length)));
+      if (inputRef.current) inputRef.current.value = "";
+      return;
+    }
     uploadingRef.current = true;
     setLoading(true);
     setError(null);

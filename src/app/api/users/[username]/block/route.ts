@@ -50,5 +50,25 @@ export async function POST(_: Request, context: { params: Promise<{ username: st
       ],
     },
   });
+  // 2026-11-21 B2 (0741 #2): 両方向の pending フォロー申請も消す。
+  // 残すと、ブロック中に承認されて解除後に鍵アカのフォロワーになれる。
+  await prisma.followRequest.deleteMany({
+    where: {
+      status: "pending",
+      OR: [
+        { requesterId: session.user.id, targetId: target.id },
+        { requesterId: target.id, targetId: session.user.id },
+      ],
+    },
+  });
+  await prisma.notification.deleteMany({
+    where: {
+      type: "follow_request",
+      OR: [
+        { recipientId: session.user.id, actorId: target.id },
+        { recipientId: target.id, actorId: session.user.id },
+      ],
+    },
+  });
   return NextResponse.json({ blocked: true });
 }

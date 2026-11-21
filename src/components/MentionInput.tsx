@@ -1,9 +1,19 @@
 "use client";
 
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { forwardRef, useEffect, useId, useImperativeHandle, useMemo, useRef, useState } from "react";
 import useSWR from "swr";
+import { Hash } from "lucide-react";
 import { CHAT_COMMANDS, type ChatCommandMeta } from "@/lib/chatCommands";
+import { ALL_EMOJIS } from "./EmojiPicker";
+import { topColorRole } from "@/lib/permissions";
 import UserBadge from "./UserBadge";
+
+/** 親コンポーザーから呼ぶ imperative API（D1: カーソル位置への絵文字挿入用）。 */
+export type MentionInputHandle = {
+  /** value のカーソル位置にテキストを挿入し、入力欄へフォーカスを戻す。 */
+  insertAtCursor: (text: string) => void;
+  focus: () => void;
+};
 
 type Suggestion = {
   id: string;
@@ -17,6 +27,20 @@ type Suggestion = {
    *  投稿にテキストとして挿入されるだけ。MentionText 側でチップ表示に切替わる。 */
   isSpecial?: boolean;
   description?: string;
+  /** サーバー内での表示色（最上位ロールの色）。 */
+  color?: string | null;
+};
+
+type RoleSuggestion = {
+  id: string;
+  name: string;
+  color?: string | null;
+};
+
+type ChannelSuggestion = {
+  id: string;
+  name: string;
+  type?: string;
 };
 
 type EmojiSuggestion = {
@@ -36,7 +60,7 @@ type MentionInputProps = {
   className?: string;
   autoFocus?: boolean;
   onSubmit?: () => void;
-  /** 入力が空の状態で ↑ キーを押したとき（直前の自分のメッセージ編集用）。 */ 
+  /** 入力が空の状態で ↑ キーを押したとき（直前の自分のメッセージ編集用）。 */
   onArrowUp?: () => void;
   allowSpecialMentions?: boolean;
   mobileEnterCreatesNewLine?: boolean;
@@ -44,6 +68,14 @@ type MentionInputProps = {
   submitOnEnter?: boolean;
   onBlur?: React.FocusEventHandler<HTMLTextAreaElement | HTMLInputElement>;
   onFocus?: React.FocusEventHandler<HTMLTextAreaElement | HTMLInputElement>;
+  /** ペースト／ドラッグ＆ドロップされたファイル（画像等）。渡すと入力欄が受け付ける。 */
+  onFiles?: (files: File[]) => void;
+  /** 同一サーバーのメンバー（user + roles 付き）。渡すと @ 候補がサーバー内に限定される。 */
+  serverMembers?: any[];
+  /** 同一サーバーのロール。渡すと @ 候補にロールが出る。 */
+  serverRoles?: any[];
+  /** 同一サーバーのチャンネル。渡すと # 補完が出る。 */
+  channels?: any[];
 };
 
 const emojiFetcher = (url: string) => fetch(url).then((r) => r.json());
@@ -110,30 +142,49 @@ function detectCommandTrigger(text: string, cursor: number) {
   };
 }
 
-export default function MentionInput({
-  value,
-  onChange,
-  placeholder,
-  multiline = false,
-  rows = 3,
-  maxLength,
-  className,
-  autoFocus,
-  onSubmit,
-  onArrowUp,
-  allowSpecialMentions = false,
-  mobileEnterCreatesNewLine = false,
-  submitOnEnter = false,
-  onBlur,
-  onFocus,
-}: MentionInputProps) {
+// "#" チャンネル補完のトリガー検出。@ と同じく行頭／空白後のみ。
+function detectChannelTrigger(text: string, cursor: number) {
+  const before = text.slice(0, cursor);
+  const match = before.match(/(?:^|\s)#([\p{L}\p{N}_-]{0,30})$/u);
+  if (!match) return null;
+
+  return {
+    start: cursor - match[1].length - 1,
+    query: match[1],
+  };
+}
+
+const MentionInput = forwardRef<MentionInputHandle, MentionInputProps>(function MentionInput(
+  {
+    value,
+    onChange,
+    placeholder,
+    multiline = false,
+    rows = 3,
+    maxLength,
+    className,
+    autoFocus,
+    onSubmit,
+    onArrowUp,
+    allowSpecialMentions = false,
+    mobileEnterCreatesNewLine = false,
+    submitOnEnter = false,
+    onBlur,
+    onFocus,
+    onFiles,
+    serverMembers,
+    serverRoles,
+    channels,
+  }: MentionInputProps,
+  ref
+) {
   const inputRef = useRef<HTMLInputElement | HTMLTextAreaElement>(null);
   const wrapperRef = useRef<HTMLDivElement>(null);
   const activeMentionRef = useRef("");
   const listboxId = useId();
 
-  // "mention" = @ユーザー検索, "emoji" = :カスタム絵文字, "command" = /ショートカットコマンド
-  const [mode, setMode] = useState<"mention" | "emoji" | "command" | null>(null);
+  // "mention" = @ユーザー検索, "emoji" = :カスタム絵文字, "command" = /ショートカットコマンド, "channel" = #チャンネル
+  const [mode, setMode] = useState<"mention" | "emoji" | "command" | "channel" | null>(null);
   const [query, setQuery] = useState<string | null>(null);
   const [triggerStart, setTriggerStart] = useState(-1);
   const [results, setResults] = useState<Suggestion[]>([]);
@@ -185,6 +236,19 @@ export default function MentionInput({
       return;
     }
 
+    const channel = detectChannelTrigger(text, cursor);
+    if (channel) {
+      const channelKey = `channel:${channel.start}:${channel.query}`;
+      if (activeMentionRef.current !== channelKey) {
+        activeMentionRef.current = channelKey;
+        setHighlight(0);
+      }
+      setMode("channel");
+      setTriggerStart(channel.start);
+      setQuery(channel.query);
+      return;
+    }
+
     const command = detectCommandTrigger(text, cursor);
     if (command) {
       const commandKey = `command:${command.query}`;
@@ -212,6 +276,62 @@ export default function MentionInput({
     updateSuggestions(target.value, target.selectionStart ?? target.value.length);
   };
 
+  // D1: カーソル位置へテキストを挿入する（絵文字ピッカー用）。
+  // 旧 insertEmoji は文末追記＋コロン囲みで「:😀:」のまま送られるバグがあった。
+  // ここでは受け取った文字列をそのまま（Unicode絵文字は生文字、カスタム絵文字は :name: のまま）
+  // カーソル位置へ挿入し、入力欄へフォーカスを戻す。
+  const insertAtCursor = (inserted: string) => {
+    const input = inputRef.current;
+    const start = input?.selectionStart ?? value.length;
+    const end = input?.selectionEnd ?? value.length;
+    const next = value.slice(0, start) + inserted + value.slice(end);
+    onChange(next);
+    requestAnimationFrame(() => {
+      const position = start + inserted.length;
+      input?.focus();
+      input?.setSelectionRange(position, position);
+      updateSuggestions(next, position);
+    });
+  };
+
+  useImperativeHandle(ref, () => ({
+    insertAtCursor,
+    focus: () => inputRef.current?.focus(),
+  }));
+
+  // D1: 複数行 textarea は内容に合わせて自動で高さを伸ばす（上限 200px）。
+  const renderTextarea = multiline || isMobileInput;
+  useEffect(() => {
+    const el = inputRef.current;
+    if (!renderTextarea || !el || !(el instanceof HTMLTextAreaElement)) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
+  }, [value, renderTextarea]);
+
+  // D1: 画像ペースト／ドラッグ＆ドロップ。ファイルが含まれていれば
+  // 親（コンポーザー）へ渡し、テキスト貼り付けは既定動作に任せる。
+  const handlePaste = (event: React.ClipboardEvent<HTMLTextAreaElement | HTMLInputElement>) => {
+    if (!onFiles) return;
+    const files = Array.from(event.clipboardData?.files || []);
+    if (files.length > 0) {
+      event.preventDefault();
+      onFiles(files);
+    }
+  };
+  const handleDrop = (event: React.DragEvent<HTMLTextAreaElement | HTMLInputElement>) => {
+    if (!onFiles) return;
+    const files = Array.from(event.dataTransfer?.files || []);
+    if (files.length > 0) {
+      event.preventDefault();
+      onFiles(files);
+    }
+  };
+  const handleDragOver = (event: React.DragEvent<HTMLTextAreaElement | HTMLInputElement>) => {
+    if (onFiles && Array.from(event.dataTransfer?.types || []).includes("Files")) {
+      event.preventDefault();
+    }
+  };
+
 
   useEffect(() => {
     if (!mobileEnterCreatesNewLine) {
@@ -226,8 +346,15 @@ export default function MentionInput({
     return () => query.removeEventListener("change", update);
   }, [mobileEnterCreatesNewLine]);
 
-  // @メンション: サーバー検索(デバウンス付き)
+  // @メンション: サーバー検索(デバウンス付き)。
+  // D1: serverMembers が渡されている場合はグローバル検索を使わず、
+  // サーバーメンバー内だけで絞り込む（Discord と同じくサーバー外は出ない）。
   useEffect(() => {
+    if (serverMembers) {
+      setResults([]);
+      setLoading(false);
+      return;
+    }
     if (mode !== "mention" || !query) {
       if (mode !== "mention") setResults([]);
       setLoading(false);
@@ -265,7 +392,50 @@ export default function MentionInput({
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [mode, query]);
+  }, [mode, query, serverMembers]);
+
+  // D1: サーバー内メンション候補（クライアント側フィルタ）。
+  // @ だけのときは先頭8人、文字入力時は表示名／ユーザー名の部分一致。
+  const localMemberResults = useMemo<Suggestion[]>(() => {
+    if (mode !== "mention" || query === null || !serverMembers?.length) return [];
+    const q = query.toLowerCase();
+    return serverMembers
+      .filter((m: any) => {
+        const name = String(m?.user?.displayName || "");
+        const uname = String(m?.user?.username || "");
+        return !q || name.toLowerCase().includes(q) || uname.toLowerCase().includes(q);
+      })
+      .slice(0, 8)
+      .map((m: any) => ({
+        id: m?.user?.id || m?.userId || String(m?.id || ""),
+        username: m?.user?.username || "",
+        displayName: m?.user?.displayName || m?.user?.username || "",
+        avatarUrl: m?.user?.avatarUrl ?? null,
+        isVerified: (m?.user as any)?.isVerified ?? null,
+        isAdmin: (m?.user as any)?.isAdmin ?? null,
+        color: topColorRole(m?.roles || [])?.color ?? null,
+      }));
+  }, [mode, query, serverMembers]);
+
+  // D1: ロール候補。@ のクエリに部分一致するロールを出す。
+  const roleResults = useMemo<RoleSuggestion[]>(() => {
+    if (mode !== "mention" || query === null || !serverRoles?.length) return [];
+    const q = query.toLowerCase();
+    return serverRoles
+      .filter((r: any) => !q || String(r?.name || "").toLowerCase().includes(q))
+      .slice(0, 5)
+      .map((r: any) => ({ id: String(r?.id), name: String(r?.name || ""), color: r?.color ?? null }));
+  }, [mode, query, serverRoles]);
+
+  // D1: # チャンネル候補（クライアント側フィルタ）。
+  const channelResults = useMemo<ChannelSuggestion[]>(() => {
+    if (mode !== "channel" || query === null || !channels?.length) return [];
+    const q = query.toLowerCase();
+    return channels
+      .filter((c: any) => !q || String(c?.name || "").toLowerCase().includes(q))
+      .slice(0, 8)
+      .map((c: any) => ({ id: String(c?.id), name: String(c?.name || ""), type: c?.type }));
+  }, [mode, query, channels]);
 
   // :絵文字 候補: 既に取得済みのサーバー絵文字一覧をクライアント側で前方一致フィルタするだけなので即時表示できる
   const emojiResults = useMemo(() => {
@@ -273,6 +443,17 @@ export default function MentionInput({
     const q = query.toLowerCase();
     return allEmojis.filter((e) => e.name.toLowerCase().startsWith(q)).slice(0, 8);
   }, [mode, query, allEmojis]);
+
+  // D1: :絵文字 候補に Unicode 絵文字も出す（キーワード／文字の部分一致）。
+  // 旧実装はカスタム絵文字のみで、Unicode は候補に出なかった。
+  const unicodeEmojiResults = useMemo(() => {
+    if (mode !== "emoji" || query === null) return [];
+    const q = query.toLowerCase();
+    if (!q) return ALL_EMOJIS.slice(0, 8);
+    return ALL_EMOJIS.filter(
+      (e) => e.char.includes(q) || e.keywords.some((k) => k.toLowerCase().includes(q))
+    ).slice(0, 8);
+  }, [mode, query]);
 
   // @everyone / @here のように「実ユーザーが居ない特殊メンション」は、ユーザーが
   // @ を打った瞬間に候補の先頭に並べておく。query が空のうちも両方表示する。
@@ -320,24 +501,54 @@ export default function MentionInput({
     replaceTriggerWithText(`:${emoji.name}: `);
   };
 
+  // D1: Unicode 絵文字は :name: ではなく文字そのものを挿入する。
+  const selectUnicodeEmoji = (char: string) => {
+    replaceTriggerWithText(`${char} `);
+  };
+
   const selectCommand = (cmd: ChatCommandMeta) => {
     replaceTriggerWithText(`${cmd.command} `);
+  };
+
+  // D1: ロールメンションは "@ロール名 " のテキスト挿入で完結する。
+  // 注意：現状の extractMentions は ASCII ユーザー名のみ抽出するため、
+  // ロールへの通知は飛ばない（補完のみの対応。通知対応は別途サーバー側の仕事）。
+  const selectRole = (role: RoleSuggestion) => {
+    replaceTriggerWithText(`@${role.name} `);
+  };
+
+  // D1: # チャンネルは "#チャンネル名 " のテキスト挿入で完結する。
+  const selectChannel = (channel: ChannelSuggestion) => {
+    replaceTriggerWithText(`#${channel.name} `);
   };
 
   // 候補リスト全体を構築(特殊メンション → 実ユーザー の順)。
   // これを使って open 判定も行うので、特殊メンションのみが候補でも
   // ドロップダウンは表示される(ユーザーが @ を打った瞬間に候補を出したい)。
-  const mergedMentions = useMemo(() => [...specialResults, ...results], [specialResults, results]);
+  // D1: serverMembers がある場合はローカル候補を使う。
+  const mergedMentions = useMemo(
+    () => [...specialResults, ...(serverMembers ? localMemberResults : results)],
+    [specialResults, results, serverMembers, localMemberResults]
+  );
 
-  const mentionOpen = mode === "mention" && query !== null && (loading || mergedMentions.length > 0);
-  const emojiOpen = mode === "emoji" && query !== null && emojiResults.length > 0;
+  const mentionOpen = mode === "mention" && query !== null && (loading || mergedMentions.length > 0 || roleResults.length > 0);
+  const emojiOpen = mode === "emoji" && query !== null && (unicodeEmojiResults.length > 0 || emojiResults.length > 0);
+  const channelOpen = mode === "channel" && query !== null && channelResults.length > 0;
   const commandOpen = mode === "command" && query !== null && commandResults.length > 0;
-  const open = mentionOpen || emojiOpen || commandOpen;
-  const activeCount = mentionOpen ? mergedMentions.length : emojiOpen ? emojiResults.length : commandResults.length;
+  const open = mentionOpen || emojiOpen || channelOpen || commandOpen;
+  const activeCount = mentionOpen
+    ? mergedMentions.length + roleResults.length
+    : emojiOpen
+    ? unicodeEmojiResults.length + emojiResults.length
+    : channelOpen
+    ? channelResults.length
+    : commandResults.length;
 
   // グローバル index でハイライトを制御するための先頭オフセット
   const mentionSpecialCount = mentionOpen ? specialResults.length : 0;
   const mentionUserOffset = mentionSpecialCount;
+  const mentionRoleOffset = mentionOpen ? mergedMentions.length : 0;
+  const emojiUnicodeCount = emojiOpen ? unicodeEmojiResults.length : 0;
 
   // 候補一覧を入力欄の上/下どちらに開くか判定する。
   // ツイート投稿欄のように画面上部にあり上の余白が足りない場合は下に開く。
@@ -375,10 +586,19 @@ export default function MentionInput({
       if ((event.key === "Enter" || event.key === "Tab") && activeCount > 0) {
         event.preventDefault();
         if (mentionOpen) {
-          const target = mergedMentions[highlight];
-          if (target) selectUser(target);
+          if (highlight < mergedMentions.length) {
+            const target = mergedMentions[highlight];
+            if (target) selectUser(target);
+          } else {
+            const role = roleResults[highlight - mentionRoleOffset];
+            if (role) selectRole(role);
+          }
         }
-        else if (emojiOpen) selectEmoji(emojiResults[highlight]);
+        else if (emojiOpen) {
+          if (highlight < emojiUnicodeCount) selectUnicodeEmoji(unicodeEmojiResults[highlight].char);
+          else selectEmoji(emojiResults[highlight - emojiUnicodeCount]);
+        }
+        else if (channelOpen) selectChannel(channelResults[highlight]);
         else selectCommand(commandResults[highlight]);
         return;
       }
@@ -430,6 +650,9 @@ export default function MentionInput({
     onClick: handleCursorChange,
     onKeyUp: handleCursorChange,
     onKeyDown: handleKeyDown,
+    onPaste: handlePaste,
+    onDrop: handleDrop,
+    onDragOver: handleDragOver,
     onBlur,
     onFocus,
     role: "combobox",
@@ -439,15 +662,20 @@ export default function MentionInput({
     "aria-activedescendant":
       open
         ? mentionOpen
-          ? (mergedMentions[highlight] ? `${listboxId}-${mergedMentions[highlight].id}` : undefined)
+          ? highlight < mergedMentions.length
+            ? (mergedMentions[highlight] ? `${listboxId}-${mergedMentions[highlight].id}` : undefined)
+            : (roleResults[highlight - mentionRoleOffset] ? `${listboxId}-role-${roleResults[highlight - mentionRoleOffset].id}` : undefined)
           : emojiOpen
-          ? (emojiResults[highlight] ? `${listboxId}-${emojiResults[highlight].id}` : undefined)
+          ? highlight < emojiUnicodeCount
+            ? `${listboxId}-uni-${highlight}`
+            : (emojiResults[highlight - emojiUnicodeCount] ? `${listboxId}-${emojiResults[highlight - emojiUnicodeCount].id}` : undefined)
+          : channelOpen
+          ? (channelResults[highlight] ? `${listboxId}-channel-${channelResults[highlight].id}` : undefined)
           : (commandResults[highlight] ? `${listboxId}-${commandResults[highlight].command}` : undefined)
         : undefined,
   };
 
   const dropdownPositionClass = dropUp ? "bottom-full mb-1" : "top-full mt-1";
-  const renderTextarea = multiline || isMobileInput;
 
   return (
     <div className="relative flex-1 min-w-0" ref={wrapperRef}>
@@ -526,13 +754,54 @@ export default function MentionInput({
                   )}
                 </div>
                 <div className="min-w-0 flex-1">
-                  <div className="suggest-primary font-medium inline-flex items-center gap-1">
+                  <div
+                    className="suggest-primary font-medium inline-flex items-center gap-1"
+                    style={user.color ? { color: user.color } : undefined}
+                  >
                     {user.displayName}
                     {(user.isVerified || user.isAdmin) && (
                       <UserBadge isVerified={user.isVerified} isAdmin={user.isAdmin} size={12} />
                     )}
                   </div>
                   <div className="suggest-secondary">@{user.username}</div>
+                </div>
+              </button>
+            );
+          })}
+          {/* D1: ロール候補（@ の後にロール名で絞り込める）。 */}
+          {roleResults.map((role, offset) => {
+            const index = mentionRoleOffset + offset;
+            return (
+              <button
+                id={`${listboxId}-role-${role.id}`}
+                key={`role-${role.id}`}
+                type="button"
+                role="option"
+                aria-selected={index === highlight}
+                onMouseDown={(event) => {
+                  event.preventDefault();
+                  selectRole(role);
+                }}
+                onMouseEnter={() => setHighlight(index)}
+                className={`suggest-row w-full text-left text-sm transition-colors ${
+                  index === highlight ? "bg-tertiary" : "hover:bg-tertiary/60"
+                }`}
+              >
+                <span
+                  aria-hidden
+                  className="w-6 h-6 rounded-full flex items-center justify-center text-[11px] font-bold shrink-0"
+                  style={{ backgroundColor: role.color || "var(--bg-tertiary)", color: "#fff" }}
+                >
+                  @
+                </span>
+                <div className="min-w-0 flex-1">
+                  <div
+                    className="suggest-primary font-medium"
+                    style={role.color ? { color: role.color } : undefined}
+                  >
+                    @{role.name}
+                  </div>
+                  <div className="suggest-secondary">ロール</div>
                 </div>
               </button>
             );
@@ -545,7 +814,33 @@ export default function MentionInput({
           role="listbox"
           className={`suggest-list absolute ${dropdownPositionClass} left-0 w-64 max-w-[90vw] dropdown-menu z-50`}
         >
-          {emojiResults.map((emoji, index) => (
+          {/* D1: Unicode 絵文字（:キーワード で検索。選ぶと文字そのものを挿入）。 */}
+          {unicodeEmojiResults.map((emoji, index) => (
+            <button
+              id={`${listboxId}-uni-${index}`}
+              key={`uni-${emoji.char}`}
+              type="button"
+              role="option"
+              aria-selected={index === highlight}
+              onMouseDown={(event) => {
+                event.preventDefault();
+                selectUnicodeEmoji(emoji.char);
+              }}
+              onMouseEnter={() => setHighlight(index)}
+              className={`suggest-row w-full text-left text-sm transition-colors ${
+                index === highlight ? "bg-tertiary" : "hover:bg-tertiary/60"
+              }`}
+            >
+              <span className="text-xl leading-none shrink-0 w-6 text-center">{emoji.char}</span>
+              <div className="min-w-0 flex-1">
+                <div className="suggest-primary font-medium">{emoji.char}</div>
+                <div className="suggest-secondary">{emoji.keywords.slice(0, 3).join("・")}</div>
+              </div>
+            </button>
+          ))}
+          {emojiResults.map((emoji, offset) => {
+            const index = emojiUnicodeCount + offset;
+            return (
             <button
               id={`${listboxId}-${emoji.id}`}
               key={emoji.id}
@@ -567,6 +862,45 @@ export default function MentionInput({
                 {emoji.server?.name && (
                   <div className="suggest-secondary">{emoji.server.name}</div>
                 )}
+              </div>
+            </button>
+            );
+          })}
+        </div>
+      )}
+      {channelOpen && (
+        <div
+          id={listboxId}
+          role="listbox"
+          className={`suggest-list absolute ${dropdownPositionClass} left-0 w-80 max-w-[92vw] dropdown-menu z-50`}
+        >
+          {channelResults.map((channel, index) => (
+            <button
+              id={`${listboxId}-channel-${channel.id}`}
+              key={channel.id}
+              type="button"
+              role="option"
+              aria-selected={index === highlight}
+              onMouseDown={(event) => {
+                event.preventDefault();
+                selectChannel(channel);
+              }}
+              onMouseEnter={() => setHighlight(index)}
+              className={`suggest-row w-full text-left text-sm transition-colors ${
+                index === highlight ? "bg-tertiary" : "hover:bg-tertiary/60"
+              }`}
+            >
+              <span
+                aria-hidden
+                className="w-6 h-6 rounded-full flex items-center justify-center text-[11px] font-bold shrink-0 bg-tertiary"
+              >
+                <Hash size={13} />
+              </span>
+              <div className="min-w-0 flex-1">
+                <div className="suggest-primary font-medium">#{channel.name}</div>
+                <div className="suggest-secondary">
+                  {channel.type === "voice" ? "ボイスチャンネル" : "テキストチャンネル"}
+                </div>
               </div>
             </button>
           ))}
@@ -602,4 +936,6 @@ export default function MentionInput({
       )}
     </div>
   );
-}
+});
+
+export default MentionInput;

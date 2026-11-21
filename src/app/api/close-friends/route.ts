@@ -66,20 +66,23 @@ export async function POST(req: Request) {
   if (isRateLimited(`close-friends:${session.user.id}`, 30, 60_000)) {
     return NextResponse.json({ error: "追加の回数が多すぎます。少し待ってください" }, { status: 429 });
   }
-  const count = await prisma.closeFriend.count({ where: { ownerId: session.user.id } });
-  const alreadyAdded = await prisma.closeFriend.findUnique({
-    where: { ownerId_targetId: { ownerId: session.user.id, targetId: target.id } },
-    select: { id: true },
+  // 2026-11-21 B2 (0741 #10): 100 人上限のチェック→追加のレースを防ぐため、
+  // ユーザー単位のアドバイザリロックで直列化してから件数を数え直す。
+  const added = await prisma.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${"close-friends:" + session.user.id}))`;
+    const alreadyAdded = await tx.closeFriend.findUnique({
+      where: { ownerId_targetId: { ownerId: session.user.id, targetId: target.id } },
+      select: { id: true },
+    });
+    if (alreadyAdded) return true;
+    const count = await tx.closeFriend.count({ where: { ownerId: session.user.id } });
+    if (count >= MAX_CLOSE_FRIENDS) return false;
+    await tx.closeFriend.create({ data: { ownerId: session.user.id, targetId: target.id } });
+    return true;
   });
-  if (!alreadyAdded && count >= MAX_CLOSE_FRIENDS) {
+  if (!added) {
     return NextResponse.json({ error: `親しい友達は${MAX_CLOSE_FRIENDS}人までです` }, { status: 400 });
   }
-
-  await prisma.closeFriend.upsert({
-    where: { ownerId_targetId: { ownerId: session.user.id, targetId: target.id } },
-    create: { ownerId: session.user.id, targetId: target.id },
-    update: {},
-  });
 
   return NextResponse.json({ ok: true, user: target });
 }

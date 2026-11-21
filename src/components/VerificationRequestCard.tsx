@@ -3,11 +3,17 @@ import { useState } from "react";
 import useSWR from "swr";
 import { BadgeCheck, CheckCircle2, Clock, XCircle } from "lucide-react";
 
-const fetcher = (url: string) => fetch(url).then((r) => r.json());
+// 2026-11-21 B2 (0741 #9): 失敗時に throw する。r.json() だけだと
+// 401/500 時の {error} が「申請なし」として表示されてしまう。
+const fetcher = async (url: string) => {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(`読み込みに失敗しました (${r.status})`);
+  return r.json();
+};
 
 // 認証バッジの申請カード（B-48）。設定ページのプライバシータブに置く。
 export default function VerificationRequestCard() {
-  const { data, mutate } = useSWR<any>("/api/me/verification-request", fetcher);
+  const { data, error: loadError, mutate } = useSWR<any>("/api/me/verification-request", fetcher);
   const [reason, setReason] = useState("");
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -36,6 +42,7 @@ export default function VerificationRequestCard() {
       <div className="flex items-center gap-2 font-bold">
         <BadgeCheck size={18} className="text-sky-400" /> 認証バッジ
       </div>
+      {loadError && <div className="text-sm text-red-400">認証バッジの状態を読み込めませんでした。通信状況を確認して、設定を開き直してください。</div>}
       {isVerified ? (
         <div className="flex items-center gap-2 text-sm">
           <CheckCircle2 size={16} className="text-sky-400" />

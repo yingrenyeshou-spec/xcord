@@ -51,7 +51,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
     if (blocked) return NextResponse.json({ error: "リストが見つかりません" }, { status: 404 });
   }
   const memberIds = list.members.map((m) => m.userId);
-  if (memberIds.length === 0) return NextResponse.json([]);
+  if (memberIds.length === 0) return NextResponse.json({ items: [], hasMore: false, nextCursor: null, nextCursorId: null });
 
   // 2026-11-20 07:41 #5: posts route と同じミュートワード・feedHide フィルタ。
   const [followingIds, closeFriendOwnerIds, excludedIds, mutedWordRows, hides] = await Promise.all([
@@ -64,11 +64,11 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
     prisma.feedHide.findMany({ where: { userId: meId }, select: { postId: true, authorId: true } }),
   ]);
   const visibleMemberIds = memberIds.filter((uid) => !excludedIds.has(uid));
-  if (visibleMemberIds.length === 0) return NextResponse.json([]);
+  if (visibleMemberIds.length === 0) return NextResponse.json({ items: [], hasMore: false, nextCursor: null, nextCursorId: null });
   const hiddenAuthorIds = new Set(hides.map((h) => h.authorId).filter((x): x is string => !!x));
   const hiddenPostIds = new Set(hides.map((h) => h.postId).filter((x): x is string => !!x));
   const feedVisibleMemberIds = visibleMemberIds.filter((uid) => !hiddenAuthorIds.has(uid));
-  if (feedVisibleMemberIds.length === 0) return NextResponse.json([]);
+  if (feedVisibleMemberIds.length === 0) return NextResponse.json({ items: [], hasMore: false, nextCursor: null, nextCursorId: null });
 
   const mutedWords = mutedWordRows.map((w) => w.word.toLowerCase()).filter(Boolean);
   const isMutedPost = (p: any): boolean => {
@@ -154,6 +154,10 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
     ? { createdAt: cursorDate, id: cursorIdParam }
     : null;
   const collected: any[] = [];
+  // 2026-11-21 B2 (daily #16): バッチが枯渇したかどうかで hasMore を決める。
+  // 2 段目の canViewPost で 50 件未満になっても、古い投稿が残っていれば
+  // hasMore は true のままにする (返却件数で判定すると「もっと見る」が消える)。
+  let exhausted = false;
   for (let b = 0; b < MAX_BATCHES && collected.length < PAGE_SIZE; b++) {
     const batch = await prisma.post.findMany({
       where: { ...baseWhere, ...cursorWhereFor(cursor) },
@@ -161,10 +165,16 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
       take: BATCH_SIZE,
       include,
     });
-    if (batch.length === 0) break;
+    if (batch.length === 0) {
+      exhausted = true;
+      break;
+    }
     cursor = { createdAt: batch[batch.length - 1].createdAt, id: batch[batch.length - 1].id };
     collected.push(...batch.filter((p) => !isMutedPost(p)));
-    if (batch.length < BATCH_SIZE) break;
+    if (batch.length < BATCH_SIZE) {
+      exhausted = true;
+      break;
+    }
   }
   const posts = collected.slice(0, PAGE_SIZE);
 
@@ -212,5 +222,13 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
       poll: p.poll ? shapePoll(p.poll, meId) : null,
     };
   });
-  return NextResponse.json(shaped);
+  // 次ページのカーソルは、取得した最後の生投稿 (2 段目で弾かれた分も含む)。
+  // 返した最終投稿の id だと、弾かれた分を次ページで重複取得する。
+  const hasMore = !exhausted;
+  return NextResponse.json({
+    items: shaped,
+    hasMore,
+    nextCursor: hasMore && cursor ? cursor.createdAt.toISOString() : null,
+    nextCursorId: hasMore && cursor ? cursor.id : null,
+  });
 }

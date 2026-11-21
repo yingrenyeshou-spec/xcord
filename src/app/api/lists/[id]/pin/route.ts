@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { isRateLimited } from "@/lib/rateLimit";
 
 // POST /api/lists/[id]/pin — リストをホームに固定する/外す（C-11 の残り）。
 // 自分のリストも、見られる公開リストも固定できる。固定は最大5つまで。
@@ -33,14 +34,50 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     if (blocked) return NextResponse.json({ error: "リストが見つかりません" }, { status: 404 });
   }
 
-  const me = await prisma.user.findUnique({ where: { id: meId }, select: { pinnedListIds: true } });
-  const current: string[] = me?.pinnedListIds || [];
-  if (pinned && !current.includes(id) && current.length >= 5) {
-    return NextResponse.json({ error: "固定できるリストは5つまでです" }, { status: 400 });
+  // 2026-11-21 B2 (daily #17): ピン切替の連打を防ぐ (10回/分)。
+  if (isRateLimited(`list-pin:${meId}`, 10, 60_000)) {
+    return NextResponse.json({ error: "固定の切り替えが多すぎます。少し待ってください" }, { status: 429 });
   }
-  const next = pinned
-    ? [...current.filter((x) => x !== id), id]
-    : current.filter((x) => x !== id);
-  await prisma.user.update({ where: { id: meId }, data: { pinnedListIds: next } });
+  // 2026-11-21 B2 (残存ピン・レース + daily #13): pinnedListIds の
+  // read-modify-write をユーザー単位のアドバイザリロックで直列化する。
+  // 判定前に、削除済み・非公開化・ブロック関係ができたリストの id を
+  // 除去してから数える (死んだ id が固定枠を消費しないように)。
+  const result = await prisma.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${"user-pins:" + meId}))`;
+    const me = await tx.user.findUnique({ where: { id: meId }, select: { pinnedListIds: true } });
+    const current: string[] = me?.pinnedListIds || [];
+    let cleaned = current;
+    if (current.length > 0) {
+      const lists = await tx.userList.findMany({
+        where: { id: { in: current } },
+        select: { id: true, ownerId: true, isPublic: true },
+      });
+      const byId = new Map(lists.map((l) => [l.id, l]));
+      const blockedOwners = new Set(
+        (
+          await tx.block.findMany({
+            where: { OR: [{ blockerId: meId }, { blockedId: meId }] },
+            select: { blockerId: true, blockedId: true },
+          })
+        ).map((b) => (b.blockerId === meId ? b.blockedId : b.blockerId))
+      );
+      cleaned = current.filter((x) => {
+        const l = byId.get(x);
+        if (!l) return false;
+        if (l.ownerId !== meId && !l.isPublic) return false;
+        if (l.ownerId !== meId && blockedOwners.has(l.ownerId)) return false;
+        return true;
+      });
+    }
+    if (pinned && !cleaned.includes(id) && cleaned.length >= 5) {
+      return { error: "固定できるリストは5つまでです" as const };
+    }
+    const next = pinned
+      ? [...cleaned.filter((x) => x !== id), id]
+      : cleaned.filter((x) => x !== id);
+    await tx.user.update({ where: { id: meId }, data: { pinnedListIds: next } });
+    return { ok: true as const };
+  });
+  if ("error" in result) return NextResponse.json({ error: result.error }, { status: 400 });
   return NextResponse.json({ pinned, listId: id });
 }

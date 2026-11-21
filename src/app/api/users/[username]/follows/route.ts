@@ -14,7 +14,8 @@ const userSelect = {
   isPrivate: true,
   isVerified: true,
   isAdmin: true,
-  _count: { select: { followers: true, following: true, posts: true } },
+  // 2026-11-21 B2 (0741 #5): 投稿数はゴミ箱 (deletedAt 付き) を除く。
+  _count: { select: { followers: true, following: true, posts: { where: { deletedAt: null } } } },
 };
 
 export async function GET(request: Request, context: { params: Promise<{ username: string }> }) {

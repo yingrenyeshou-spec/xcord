@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import type { ReactNode } from "react";
 import useSWR, { mutate as globalMutate } from "swr";
 import { useSession } from "next-auth/react";
@@ -14,6 +14,7 @@ import { getRoleBadgeStyle, getRoleTextStyle, getRoleSwatchStyle, isGradientRole
 import { VERIFICATION_LEVELS } from "@/lib/serverSafety";
 import Avatar from "./Avatar";
 import RoleIcon from "./RoleIcon";
+import { useModalDialog } from "@/hooks/useModalDialog";
 // P2-6: 招待タブは ServerSettingsInvitesTab.tsx に抽出済み (挙動変更なし)。
 import ServerSettingsInvitesTab from "./ServerSettingsInvitesTab";
 import AuditLogTab from "./AuditLogTab";
@@ -72,15 +73,14 @@ export default function ServerSettingsModal({ server, onClose, onSaved }: { serv
   const canManageRoles = isOwner || hasServerPermission("MANAGE_ROLES", { isOwner: false, roles: myRoles });
   const canManageEmojis = isOwner || hasServerPermission("MANAGE_EMOJIS", { isOwner: false, roles: myRoles });
   const [section, setSection] = useState<Section>("overview");
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  const panelRef = useRef<HTMLDivElement>(null);
+  // D4: Esc閉じ・フォーカストラップ・フォーカス復帰を共通フックへ統一
+  // （従来の window keydown リスナーを置き換え。重なったモーダルが
+  // ある時は最前面だけが Esc を処理する）。
+  useModalDialog({ onClose, panelRef });
 
   return (
-    <div className="fixed inset-0 z-50 bg-primary flex flex-col md:flex-row" style={{ animation: "fadeIn .15s ease" }}>
+    <div ref={panelRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label="サーバー設定" className="fixed inset-0 z-50 bg-primary flex flex-col md:flex-row" style={{ animation: "fadeIn .15s ease" }}>
       {/* サイドバー */}
       <div className="md:w-56 lg:w-60 w-full bg-secondary shrink-0 md:h-full flex md:flex-col border-b md:border-b-0 md:border-r border-app">
         <div className="flex items-center justify-between gap-3 px-4 pt-4 pb-2 md:block md:pt-5 md:pb-2">

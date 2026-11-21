@@ -17,6 +17,10 @@ export default function ListTimelinePage() {
   const id = params?.id as string;
   const { data: list, mutate: mutateList } = useSWR(id ? `/api/lists/${id}` : null, fetcher);
   const { data: posts, mutate: mutatePosts } = useSWR(id ? `/api/lists/${id}/timeline` : null, fetcher);
+  // 2026-11-21 B2 (daily #16): タイムラインは {items, hasMore,
+  // nextCursor, nextCursorId} を返す。旧形式 (配列) も読める。
+  const timelinePosts: any[] = Array.isArray(posts) ? posts : (posts?.items ?? []);
+  const [timelineNext, setTimelineNext] = useState<{ cursor: string | null; cursorId: string | null } | null>(null);
   // 2026-11-20 07:41 #9: タイムラインのページング。50 件ずつ「もっと見る」で
   // 追加する (複合カーソル。サーバー側は補充ループ付き)。
   const [extraPosts, setExtraPosts] = useState<any[]>([]);
@@ -25,24 +29,32 @@ export default function ListTimelinePage() {
   useEffect(() => {
     setExtraPosts([]);
     setHasMore(true);
+    setTimelineNext(null);
   }, [id]);
   useEffect(() => {
-    if (posts) setHasMore(posts.length >= 50);
+    if (posts) {
+      setHasMore(Array.isArray(posts) ? posts.length >= 50 : !!posts.hasMore);
+      if (!Array.isArray(posts)) setTimelineNext({ cursor: posts.nextCursor ?? null, cursorId: posts.nextCursorId ?? null });
+    }
   }, [posts]);
   const loadMore = async () => {
     if (!id || loadingMore || !hasMore) return;
-    const all = [...(Array.isArray(posts) ? posts : []), ...extraPosts];
+    const all = [...timelinePosts, ...extraPosts];
     const last = all[all.length - 1];
-    if (!last?.createdAt) return;
+    // サーバーが返す nextCursor があればそれを使い、無ければ最終投稿から作る。
+    const cursor = timelineNext?.cursor || last?.createdAt;
+    const cursorId = timelineNext?.cursorId || last?.id;
+    if (!cursor) return;
     setLoadingMore(true);
     try {
-      const data = await fetcher(`/api/lists/${id}/timeline?cursor=${encodeURIComponent(last.createdAt)}&cursorId=${encodeURIComponent(last.id)}`);
-      const list = Array.isArray(data) ? data : [];
+      const data = await fetcher(`/api/lists/${id}/timeline?cursor=${encodeURIComponent(cursor)}${cursorId ? `&cursorId=${encodeURIComponent(cursorId)}` : ""}`);
+      const list = Array.isArray(data) ? data : (data?.items ?? []);
       setExtraPosts((prev) => {
-        const existing = new Set([...(Array.isArray(posts) ? posts : []), ...prev].map((p: any) => p.id));
+        const existing = new Set([...timelinePosts, ...prev].map((p: any) => p.id));
         return [...prev, ...list.filter((p: any) => !existing.has(p.id))];
       });
-      setHasMore(list.length >= 50);
+      setHasMore(Array.isArray(data) ? list.length >= 50 : !!data.hasMore);
+      if (!Array.isArray(data)) setTimelineNext({ cursor: data.nextCursor ?? null, cursorId: data.nextCursorId ?? null });
     } finally {
       setLoadingMore(false);
     }
@@ -67,6 +79,35 @@ export default function ListTimelinePage() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  // 2026-11-21 B2 (daily #14): リスト名・説明文の編集 (所有者のみ)。
+  const [editOpen, setEditOpen] = useState(false);
+  const [editName, setEditName] = useState("");
+  const [editDesc, setEditDesc] = useState("");
+  const [savingEdit, setSavingEdit] = useState(false);
+  useEffect(() => {
+    if (list && !editOpen) {
+      setEditName(list.name || "");
+      setEditDesc(list.description || "");
+    }
+  }, [list, editOpen]);
+  const saveListEdit = useCallback(async () => {
+    if (!list) return;
+    const name = editName.trim();
+    if (!name) { setError("リスト名が必要です"); return; }
+    setSavingEdit(true);
+    setError(null);
+    const res = await fetch(`/api/lists/${id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name, description: editDesc.trim() || null }),
+    });
+    const data = await res.json().catch(() => ({}));
+    setSavingEdit(false);
+    if (!res.ok) { setError(data.error || "保存に失敗しました"); return; }
+    setEditOpen(false);
+    await mutateList();
+  }, [id, list, editName, editDesc, mutateList]);
+
   const addMember = useCallback(async () => {
     const name = username.trim().replace(/^@/, "");
     if (!name || busy) return;
@@ -89,6 +130,9 @@ export default function ListTimelinePage() {
   }, [username, busy, id, mutateList, mutatePosts]);
 
   const removeMember = useCallback(async (userId: string) => {
+    // 2026-11-21 B2 (daily #17): 誤タップ防止のため確認を出す
+    // (リスト削除と同じく confirm ありにする)。
+    if (!confirm("このメンバーをリストから外しますか?")) return;
     const res = await fetch(`/api/lists/${id}/members?userId=${encodeURIComponent(userId)}`, { method: "DELETE" });
     if (res.ok) {
       await mutateList();
@@ -193,6 +237,13 @@ export default function ListTimelinePage() {
               {list.isPublic ? <Globe size={14} /> : <Lock size={14} />}
               {list.isPublic ? "公開リスト" : "非公開リスト"}
             </button>
+            <button
+              type="button"
+              onClick={() => setEditOpen((v) => !v)}
+              className="inline-flex items-center gap-1.5 text-sm px-3 py-1.5 rounded-full bg-tertiary hover:bg-tertiary/70"
+            >
+              名前・説明を編集
+            </button>
             <label className="inline-flex items-center gap-1.5 text-sm px-3 py-1.5 rounded-full bg-tertiary hover:bg-tertiary/70 cursor-pointer">
               <ImagePlus size={14} /> バナー画像
               <input
@@ -206,6 +257,31 @@ export default function ListTimelinePage() {
               <button type="button" onClick={removeBanner} className="text-sm text-muted hover:text-red-400">バナーを外す</button>
             )}
             <span className="text-xs text-muted">公開にすると、誰でもこのリストのタイムラインとメンバーを見られます。</span>
+          </section>
+        )}
+
+        {list?.isMine && editOpen && (
+          <section className="border-b border-app px-4 py-3 space-y-2">
+            <input
+              className="input w-full"
+              placeholder="リスト名"
+              value={editName}
+              maxLength={50}
+              onChange={(e) => setEditName(e.target.value)}
+            />
+            <textarea
+              className="input w-full min-h-[64px]"
+              placeholder="説明文 (200字まで)"
+              value={editDesc}
+              maxLength={200}
+              onChange={(e) => setEditDesc(e.target.value)}
+            />
+            <div className="flex gap-2">
+              <button onClick={saveListEdit} disabled={savingEdit || !editName.trim()} className="btn disabled:opacity-50">
+                {savingEdit ? "保存中…" : "保存"}
+              </button>
+              <button onClick={() => setEditOpen(false)} className="text-sm text-muted hover:text-primary px-3 py-1.5">キャンセル</button>
+            </div>
           </section>
         )}
 
@@ -244,11 +320,11 @@ export default function ListTimelinePage() {
         )}
 
         {!posts && <div className="p-8 text-center text-muted">読み込み中...</div>}
-        {posts?.length === 0 && <div className="p-8 text-center text-muted">メンバーの投稿はまだありません</div>}
-        {[...(Array.isArray(posts) ? posts : []), ...extraPosts].map((p: any, i: number) => (
+        {posts && timelinePosts.length === 0 && extraPosts.length === 0 && <div className="p-8 text-center text-muted">メンバーの投稿はまだありません</div>}
+        {[...timelinePosts, ...extraPosts].map((p: any, i: number) => (
           <PostCard key={p.id} post={p} onDelete={() => mutatePosts()} index={i} />
         ))}
-        {Array.isArray(posts) && posts.length >= 50 && hasMore && (
+        {posts && hasMore && (
           <button onClick={loadMore} disabled={loadingMore} className="w-full py-3 text-sm text-muted hover:text-primary disabled:opacity-50">
             {loadingMore ? "読み込み中…" : "もっと見る"}
           </button>

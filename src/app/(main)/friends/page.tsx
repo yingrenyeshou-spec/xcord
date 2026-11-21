@@ -6,6 +6,8 @@ import Avatar from "@/components/Avatar";
 import UserBadge from "@/components/UserBadge";
 import { useMemo } from "react";
 import { usePresenceStatus } from "@/hooks/usePresenceStatus";
+import { useActivity } from "@/hooks/useActivity";
+import { activityText } from "@/lib/activity";
 
 const STATUS_LABEL: Record<string, string> = { online: "オンライン", idle: "退席中", dnd: "取り込み中" };
 
@@ -15,6 +17,8 @@ export default function FriendsPage() {
   const { data, mutate } = useSWR("/api/friends", fetcher);
   const friendIds = useMemo(() => (data?.friends || []).map((f: any) => f.id), [data?.friends]);
   const presence = usePresenceStatus(friendIds);
+  // Discord風アクティビティ表示: フレンドが今していること。
+  const activities = useActivity(friendIds);
   // オンラインの人を上に並べる(同じ状態の中では名前順)
   const sortedFriends = useMemo(() => {
     return [...(data?.friends || [])].sort((a: any, b: any) => {
@@ -72,6 +76,7 @@ export default function FriendsPage() {
                     <UserBadge isVerified={f.isVerified} isAdmin={f.isAdmin} isPrivate={f.isPrivate} size={14} />
                   </Link>
                   <div className="text-sm text-muted truncate">@{f.username} · {online ? STATUS_LABEL[info?.status || "online"] : "オフライン"}</div>
+                  {activities[f.id]?.[0] && <div className="text-xs text-muted truncate">{activityText(activities[f.id][0])}</div>}
                 </div>
                 <Link href={`/dm/${f.id}`} className="btn-ghost border border-app text-sm">DM</Link>
                 <button onClick={() => removeFriend(f.id)} className="btn-ghost border border-app text-sm">解除</button>

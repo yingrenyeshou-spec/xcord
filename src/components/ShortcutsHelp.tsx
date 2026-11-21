@@ -2,16 +2,27 @@
 import { useEffect, useState } from "react";
 import { Keyboard } from "lucide-react";
 import { CHAT_COMMANDS } from "@/lib/chatCommands";
+import { registerEsc } from "@/lib/escStack";
 
 // Discordの「キーボードショートカット」設定画面を参考にした、
 // このアプリで使えるキーボードショートカット & チャットコマンドの一覧モーダル。
 // Shift+/ ("?") キー、またはサイドバーのボタンから開く。
 const KEY_SHORTCUTS: { keys: string[]; desc: string }[] = [
   { keys: ["Ctrl", "K"], desc: "クイック切り替え(サーバー・チャンネル・DM・ユーザーへジャンプ)" },
+  { keys: ["Ctrl", "Alt", "↑", "↓"], desc: "サーバーを移動" },
+  { keys: ["Alt", "↑", "↓"], desc: "チャンネルを移動" },
+  { keys: ["Shift", "Esc"], desc: "今のサーバーを既読にする" },
+  { keys: ["Ctrl", "F"], desc: "チャンネル内検索" },
+  { keys: ["Ctrl", "E"], desc: "絵文字ピッカーを開く" },
+  { keys: ["Ctrl", "G"], desc: "DMへ移動" },
+  { keys: ["Ctrl", "P"], desc: "ピン留めされたメッセージ" },
+  { keys: ["Ctrl", "U"], desc: "メンバー一覧の表示切替" },
+  { keys: ["Ctrl", "/"], desc: "このショートカット一覧を開く" },
+  { keys: ["F6"], desc: "サーバー一覧 → チャンネル一覧 → メッセージ → 入力欄へフォーカス移動" },
   { keys: ["Shift", "?"], desc: "このショートカット一覧を開く" },
   { keys: ["Enter"], desc: "投稿・メッセージを送信" },
   { keys: ["Shift", "Enter"], desc: "投稿欄・複数行入力欄で改行" },
-  { keys: ["Esc"], desc: "開いているモーダル・入力候補を閉じる" },
+  { keys: ["Esc"], desc: "開いているものを閉じる（モーダル → ピッカー → 検索 → 既読化）" },
   { keys: ["↑", "↓"], desc: "メンション・絵文字・コマンド候補を選択" },
 ];
 
@@ -26,7 +37,6 @@ export default function ShortcutsHelp() {
         e.preventDefault();
         setOpen(true);
       }
-      if (e.key === "Escape") setOpen(false);
     };
     const openHandler = () => setOpen(true);
     window.addEventListener("keydown", keyHandler);
@@ -37,10 +47,23 @@ export default function ShortcutsHelp() {
     };
   }, []);
 
+  // D3: Esc は優先順位スタックへ（モーダル扱い・優先度100）。
+  useEffect(() => {
+    if (!open) return;
+    return registerEsc({
+      id: "shortcuts-help",
+      priority: 100,
+      close: () => {
+        setOpen(false);
+        return true;
+      },
+    });
+  }, [open]);
+
   if (!open) return null;
 
   return (
-    <div className="modal-overlay fixed inset-0 bg-black/60 flex items-center justify-center z-[95]" onClick={() => setOpen(false)}>
+    <div data-shortcuts-help className="modal-overlay fixed inset-0 bg-black/60 flex items-center justify-center z-[95]" onClick={() => setOpen(false)}>
       <div className="modal-panel card w-full max-w-md max-h-[80vh] overflow-y-auto" onClick={(e) => e.stopPropagation()}>
         <h3 className="font-bold mb-3 flex items-center gap-2">
           <Keyboard size={18} /> ショートカット

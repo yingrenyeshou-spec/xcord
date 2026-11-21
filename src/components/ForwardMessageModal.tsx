@@ -1,9 +1,10 @@
 "use client";
 // メッセージ転送モーダル（同じサーバー内のチャンネルへ転送する）。
-import { useState } from "react";
+import { useRef, useState } from "react";
 import useSWR from "swr";
 import { Hash, Volume2, X, Forward } from "lucide-react";
 import Avatar from "@/components/Avatar";
+import { useModalDialog } from "@/hooks/useModalDialog";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
 
@@ -19,6 +20,9 @@ export default function ForwardMessageModal({ serverId, message, onClose }: Prop
   const [targetId, setTargetId] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const panelRef = useRef<HTMLDivElement>(null);
+  // D4: Esc閉じ・フォーカストラップ・フォーカス復帰を共通フックへ統一。
+  useModalDialog({ onClose, panelRef });
 
   const forward = async () => {
     if (!targetId || saving) return;
@@ -40,9 +44,9 @@ export default function ForwardMessageModal({ serverId, message, onClose }: Prop
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center px-3" role="dialog" aria-modal="true">
+    <div className="modal-overlay fixed inset-0 z-50 flex items-center justify-center px-3" role="dialog" aria-modal="true">
       <div className="absolute inset-0 bg-black/60" onClick={onClose} />
-      <div className="relative w-full max-w-md bg-secondary border border-app rounded-xl shadow-2xl overflow-hidden">
+      <div ref={panelRef} tabIndex={-1} className="modal-panel relative w-full max-w-md bg-secondary border border-app rounded-xl shadow-2xl overflow-hidden">
         <div className="flex items-center justify-between p-3 border-b border-app">
           <div className="font-bold flex items-center gap-2"><Forward size={16} /> メッセージを転送</div>
           <button onClick={onClose} className="text-muted hover:text-primary" aria-label="閉じる"><X size={18} /></button>

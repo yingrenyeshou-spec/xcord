@@ -72,6 +72,13 @@ export default function HomePage() {
   const postsRef = useRef<any[] | null>(null);
   // 前のタブの投稿を、切り替え先の読み込み失敗時に誤表示しないための識別子。
   const loadedScopeRef = useRef(scope);
+  // 2026-11-21 B2: 固定リストの先頭ページが返すページング情報
+  // (hasMore/nextCursor/nextCursorId)。fetchFirstPage が埋める。
+  const listPageRef = useRef<{ hasMore: boolean; nextCursor: string | null; nextCursorId: string | null }>({
+    hasMore: true,
+    nextCursor: null,
+    nextCursorId: null,
+  });
   useEffect(() => {
     postsRef.current = posts;
     postIdsRef.current = new Set((posts || []).map((p: any) => (p.repostId ? `rp-${p.repostId}` : p.id)));
@@ -116,10 +123,36 @@ export default function HomePage() {
       const data = await fetcher(`/api/lists/${scope.slice(5)}/timeline`);
       // 03:41 #1: 取得失敗時は undefined を返す。空配列にすると呼び出し側が
       // タイムラインを空にしてしまう。
-      return Array.isArray(data) ? data : undefined;
+      if (!data) return undefined;
+      // 2026-11-21 B2 (daily #16): タイムラインは {items, hasMore,
+      // nextCursor, nextCursorId} を返す。ページング情報は ref に保持する。
+      if (!Array.isArray(data)) {
+        listPageRef.current = {
+          hasMore: !!data.hasMore,
+          nextCursor: data.nextCursor ?? null,
+          nextCursorId: data.nextCursorId ?? null,
+        };
+        return Array.isArray(data.items) ? data.items : undefined;
+      }
+      listPageRef.current = { hasMore: data.length >= PAGE_SIZE, nextCursor: null, nextCursorId: null };
+      return data;
     }
     const data = await fetcher(`/api/posts?scope=${scope}`);
     return Array.isArray(data) ? data : undefined;
+  }, [scope]);
+
+  // 先頭ページ読み込み後のカーソル・hasMore 設定。固定リストはサーバーが
+  // 返すページング情報 (nextCursor/nextCursorId/hasMore) を使う。
+  const applyFirstPageMeta = useCallback((list: any[]) => {
+    if (scope.startsWith("list:")) {
+      setCursor(listPageRef.current.nextCursor ?? (list.length > 0 ? list[list.length - 1].createdAt : null));
+      setCursorId(listPageRef.current.nextCursorId ?? (list.length > 0 ? list[list.length - 1].id : null));
+      setHasMore(listPageRef.current.hasMore);
+      return;
+    }
+    setCursor(list.length > 0 ? list[list.length - 1]._sortAt || list[list.length - 1].createdAt : null);
+    setCursorId(list.length > 0 ? list[list.length - 1].repostId || list[list.length - 1].id : null);
+    setHasMore(list.length >= PAGE_SIZE);
   }, [scope]);
 
   const loadFirstPage = useCallback(async () => {
@@ -139,11 +172,7 @@ export default function HomePage() {
       setPosts(list);
       loadedScopeRef.current = scope;
       setFeedError(false);
-      // リポストが混ざるため、カーソルは _sortAt (リポスト日時)・
-      // cursorId は repostId を使う (プロフィール投稿タブと同じ方式)。
-      setCursor(list.length > 0 ? list[list.length - 1]._sortAt || list[list.length - 1].createdAt : null);
-      setCursorId(list.length > 0 ? list[list.length - 1].repostId || list[list.length - 1].id : null);
-      setHasMore(list.length >= PAGE_SIZE);
+      applyFirstPageMeta(list);
     } catch {
       if (requestId !== requestIdRef.current) return;
       // 読み込みに失敗してもスケルトンのまま止めず、再試行できる状態にする。
@@ -155,7 +184,7 @@ export default function HomePage() {
         setHasMore(false);
       }
     }
-  }, [scope, fetchFirstPage]);
+  }, [scope, fetchFirstPage, applyFirstPageMeta]);
 
   // 手動更新 (今の一覧を消さずに読み直す)。
   const [refreshing, setRefreshing] = useState(false);
@@ -172,9 +201,7 @@ export default function HomePage() {
       setPosts(list);
       loadedScopeRef.current = scope;
       setFeedError(false);
-      setCursor(list.length > 0 ? list[list.length - 1]._sortAt || list[list.length - 1].createdAt : null);
-      setCursorId(list.length > 0 ? list[list.length - 1].repostId || list[list.length - 1].id : null);
-      setHasMore(list.length >= PAGE_SIZE);
+      applyFirstPageMeta(list);
     } catch {
       // 初回読み込み中に手動更新した場合も、スケルトンだけが残らないようにする。
       setPosts((current) => current ?? []);
@@ -184,7 +211,7 @@ export default function HomePage() {
       // 古い refresh の finally が新しい読み込みを邪魔することはない)。
       setRefreshing(false);
     }
-  }, [fetchFirstPage, refreshing, scope]);
+  }, [fetchFirstPage, refreshing, scope, applyFirstPageMeta]);
 
   useEffect(() => {
     loadFirstPage();
@@ -244,19 +271,28 @@ export default function HomePage() {
     try {
       if (scope.startsWith("list:")) {
         // 固定リストはタイムライン API の cursor で次の 50 件を足す。
+        // 2026-11-21 B2 (daily #15): cursorId も渡す (同一ミリ秒の欠落防止)。
+        // (daily #16): hasMore はサーバー判定を使い、件数では決めない。
         if (!cursor) return;
-        const data = await fetcher(`/api/lists/${scope.slice(5)}/timeline?cursor=${encodeURIComponent(cursor)}`);
+        const data = await fetcher(`/api/lists/${scope.slice(5)}/timeline?cursor=${encodeURIComponent(cursor)}${cursorId ? `&cursorId=${encodeURIComponent(cursorId)}` : ""}`);
         if (requestId !== requestIdRef.current) return;
         // 取得失敗時はカーソルを進めず、通知して次回の再試行に備える。
-        if (!Array.isArray(data)) throw new Error("List timeline page request failed");
-        const list = data;
+        if (!data || (!Array.isArray(data) && !Array.isArray(data.items))) throw new Error("List timeline page request failed");
+        const list = Array.isArray(data) ? data : data.items;
         setPosts((prev) => {
           const existingIds = new Set((prev || []).map((p: any) => p.repostId ? `rp-${p.repostId}` : p.id));
           const fresh = list.filter((p: any) => !existingIds.has(p.repostId ? `rp-${p.repostId}` : p.id));
           return [...(prev || []), ...fresh];
         });
-        setCursor(list.length > 0 ? list[list.length - 1].createdAt : cursor);
-        setHasMore(list.length >= PAGE_SIZE);
+        if (!Array.isArray(data)) {
+          setCursor(data.nextCursor ?? (list.length > 0 ? list[list.length - 1].createdAt : cursor));
+          setCursorId(data.nextCursorId ?? (list.length > 0 ? list[list.length - 1].id : cursorId));
+          setHasMore(!!data.hasMore);
+        } else {
+          setCursor(list.length > 0 ? list[list.length - 1].createdAt : cursor);
+          setCursorId(list.length > 0 ? list[list.length - 1].id : cursorId);
+          setHasMore(list.length >= PAGE_SIZE);
+        }
         return;
       }
       if (!cursor) return;
@@ -278,7 +314,7 @@ export default function HomePage() {
     } finally {
       setLoadingMore(false);
     }
-  }, [scope, cursor, hasMore, loadingMore]);
+  }, [scope, cursor, cursorId, hasMore, loadingMore]);
 
   useEffect(() => {
     const el = sentinelRef.current;

@@ -1,7 +1,9 @@
 "use client";
+import { useRef } from "react";
 import useSWR from "swr";
 import { X, MessagesSquare, Archive, ArchiveRestore } from "lucide-react";
 import { formatClockTime } from "@/lib/utils";
+import { useModalDialog } from "@/hooks/useModalDialog";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
 
@@ -18,6 +20,9 @@ export default function ThreadListModal({ serverId, channelId, channelName, meId
 }) {
   const { data, mutate } = useSWR<any[]>(`/api/servers/${serverId}/channels/${channelId}/threads`, fetcher);
   const threads = Array.isArray(data) ? data : [];
+  const panelRef = useRef<HTMLDivElement>(null);
+  // D4: Esc閉じ・フォーカストラップ・フォーカス復帰を共通フックへ統一。
+  useModalDialog({ onClose, panelRef });
 
   const toggleArchive = async (t: any) => {
     await fetch(`/api/servers/${serverId}/channels/${channelId}/threads/${t.id}/archive`, {
@@ -29,8 +34,8 @@ export default function ThreadListModal({ serverId, channelId, channelName, meId
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onClick={onClose}>
-      <div className="card w-full max-w-lg max-h-[80vh] overflow-y-auto p-4" onClick={(e) => e.stopPropagation()}>
+    <div className="modal-overlay fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onClick={onClose}>
+      <div ref={panelRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label="スレッド一覧" className="modal-panel card w-full max-w-lg max-h-[80vh] overflow-y-auto p-4" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between mb-3">
           <h2 className="font-bold text-lg flex items-center gap-2">
             <MessagesSquare size={18} /> #{channelName} のスレッド

@@ -13,6 +13,8 @@ import {
   ACHIEVEMENTS, GAME_KEYS, GAME_LABELS, dailyGame, levelFromXp, loadStats, rankTitle, resetServerResults, resetStats,
   subscribeGameResult, subscribeGameStats, type GameKey, type GameStats,
 } from "@/lib/gameStats";
+import { getMusicSong } from "@/lib/musicLibrary";
+import { setActivitySource } from "@/lib/activity";
 import GameVideoCall from "@/components/GameVideoCall";
 
 const GameLoading = () => (
@@ -143,6 +145,28 @@ export default function GamesHub() {
   }, []);
 
   useEffect(() => subscribeGameStats(() => setStats(loadStats())), []);
+
+  // Discord風アクティビティ表示: 開いているゲームを「🎮 ○○をプレイ中」として公開する。
+  // FighterOnline.tsx / FighterGame.tsx 自体は触らず、ハブ側の開閉状態だけを見る。
+  // 一覧に戻る・タブ切替・閉じるときは消す。
+  useEffect(() => {
+    if (!activeId) {
+      setActivitySource("game", null);
+      return;
+    }
+    const g = GAMES.find((x) => x.id === activeId);
+    if (!g) {
+      setActivitySource("game", null);
+      return;
+    }
+    let detail: string | undefined;
+    if (activeId === "fighter") detail = fighterOnline ? "オンライン対戦" : "CPU・2人対戦";
+    else if (activeId === "rhythm" && rhythmSongId) detail = getMusicSong(rhythmSongId)?.title;
+    else if (activeId === "rhythm-versus") detail = "対戦中";
+    else if (activeId === "mario" && marioCoop) detail = "協力プレイ";
+    setActivitySource("game", { type: "playing", label: g.title, detail });
+    return () => setActivitySource("game", null);
+  }, [activeId, fighterOnline, rhythmSongId, marioCoop]);
 
   const pushToast = useCallback((text: string, tone: Toast["tone"]) => {
     const id = ++toastId.current;

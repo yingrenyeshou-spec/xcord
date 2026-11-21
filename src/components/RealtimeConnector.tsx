@@ -3,6 +3,7 @@ import { useEffect } from "react";
 import { getSocket, reconnectSocket } from "@/lib/socket";
 import { refreshUnreadSoon } from "@/lib/unreadSync";
 import { pushBanner } from "@/lib/bannerBus";
+import { setDnd } from "@/lib/dndState";
 
 // アプリ全体で1度だけソケット接続を確立、通知を受け取る
 // uiMode を渡すと、Xモードで見ている最中にDiscordモード(チャンネル)の
@@ -23,6 +24,9 @@ export default function RealtimeConnector({
   useEffect(() => {
     const s = getSocket();
     let currentStatus = initialStatus;
+    // D4: 「取り込み中」をモジュールレベルで共有する（TopBannerCenter が
+    // エラー系トーストの DND 抑止に使う）。初期値もここで反映する。
+    setDnd(initialStatus === "dnd");
 
     // 在席設定(非表示/ステータス)はサーバーがDBから読むので、ここでは部屋への参加だけを行う。
     // 以前はレイアウトのSSR時の古い値を接続・フォーカスのたびに送っていて、
@@ -44,6 +48,7 @@ export default function RealtimeConnector({
     const onStatusChanged = (event: Event) => {
       const detail = (event as CustomEvent<{ status: string }>).detail;
       currentStatus = detail?.status || "online";
+      setDnd(currentStatus === "dnd");
       s.emit("presence:set-status", { status: currentStatus });
     };
 

@@ -42,6 +42,24 @@ export default function NotificationsPage() {
       : `/api/notifications?type=${TYPE_PARAMS[tab]}`;
   const { data, error, mutate } = useSWR(swrKey, fetcher);
 
+  // 2026-11-21 B2 (0741 #3): 一覧 API は {items, nextCursor, nextCursorId} を
+  // 返す。旧形式 (配列) が返ってきた場合も読めるよう両対応する。
+  const baseItems: any[] = Array.isArray(data) ? data : (data?.items ?? []);
+  const [extraItems, setExtraItems] = useState<any[]>([]);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [hasMore, setHasMore] = useState(false);
+  const nextCursorRef = useRef<{ cursor: string | null; cursorId: string | null }>({ cursor: null, cursorId: null });
+  // タブ切替時は追加分を捨てる。
+  useEffect(() => {
+    setExtraItems([]);
+    setLoadingMore(false);
+  }, [swrKey]);
+  // 先頭ページの nextCursor を覚えておく。
+  useEffect(() => {
+    setHasMore(!!(data as any)?.nextCursor);
+    nextCursorRef.current = { cursor: (data as any)?.nextCursor ?? null, cursorId: (data as any)?.nextCursorId ?? null };
+  }, [data]);
+
   // 「未読のみ」は、開いた瞬間の既読化 PATCH より前に SWR が取得した
   // 最初の未絞り込み一覧から未読のキーを覚えておき、その場で絞る。
   // （PATCH 後に ?unread=1 で取り直すと全て既読済みで空になってしまうため、
@@ -49,8 +67,8 @@ export default function NotificationsPage() {
   // 未読通知も拾えるよう、未読キーは和集合で増やしていく。）
   const [unreadKeys, setUnreadKeys] = useState<Set<string> | null>(null);
   useEffect(() => {
-    if (!Array.isArray(data) || (tab !== "all" && tab !== "unread")) return;
-    const fresh = (data as any[]).filter((n: any) => !n.read).map(rowKey);
+    if (tab !== "all" && tab !== "unread") return;
+    const fresh = baseItems.filter((n: any) => !n.read).map(rowKey);
     setUnreadKeys((prev) => {
       const next = new Set(prev ?? []);
       fresh.forEach((k) => next.add(k));
@@ -58,9 +76,66 @@ export default function NotificationsPage() {
     });
   }, [data, tab]);
 
+  // 2026-11-21 B2 (daily #6): 「未読のみ」は unreadKeys だけでなく
+  // n.read も見る。別タブで既読になった通知が残り続けないようにする。
   const list = tab === "unread"
-    ? (Array.isArray(data) ? data : []).filter((n: any) => unreadKeys?.has(rowKey(n)))
-    : (Array.isArray(data) ? data : []);
+    ? [...baseItems, ...extraItems].filter((n: any) => !n.read && unreadKeys?.has(rowKey(n)))
+    : [...baseItems, ...extraItems];
+
+  // 追加ページの読み込み。窓の境界で割れたいいね/リアクショングループは
+  // 同じキー (type:entityId) で束ね直す。重複行は rowKey で弾く。
+  const loadMore = async () => {
+    if (loadingMore || !hasMore) return;
+    const { cursor, cursorId } = nextCursorRef.current;
+    if (!cursor) return;
+    setLoadingMore(true);
+    try {
+      const typeQ = tab !== "all" && tab !== "unread" ? `&type=${encodeURIComponent(TYPE_PARAMS[tab])}` : "";
+      const res = await fetch(`/api/notifications?cursor=${encodeURIComponent(cursor)}${cursorId ? `&cursorId=${encodeURIComponent(cursorId)}` : ""}${typeQ}`);
+      if (!res.ok) throw new Error("load more failed");
+      const page = await res.json();
+      const items: any[] = Array.isArray(page) ? page : (page?.items ?? []);
+      setExtraItems((prev) => {
+        const all = [...baseItems, ...prev];
+        const seen = new Set(all.map(rowKey));
+        const merged = [...prev];
+        const indexByKey = new Map<string, number>();
+        merged.forEach((g, i) => {
+          if ((g.type === "like" || g.type === "reaction") && g.entityId) indexByKey.set(`${g.type}:${g.entityId}`, i);
+        });
+        for (const g of items) {
+          if (seen.has(rowKey(g))) continue;
+          seen.add(rowKey(g));
+          const key = (g.type === "like" || g.type === "reaction") && g.entityId ? `${g.type}:${g.entityId}` : null;
+          if (key && indexByKey.has(key)) {
+            const t = merged[indexByKey.get(key)!];
+            const seenActorIds = new Set((t.actors || []).map((a: any) => a?.id).filter(Boolean));
+            merged[indexByKey.get(key)!] = {
+              ...t,
+              actors: [...(t.actors || []), ...(g.actors || []).filter((a: any) => !a?.id || !seenActorIds.has(a.id))],
+              count: (t.count || 1) + (g.count || 1),
+              read: t.read && g.read,
+            };
+          } else {
+            if (key) indexByKey.set(key, merged.length);
+            merged.push(g);
+          }
+        }
+        return merged;
+      });
+      setUnreadKeys((prev) => {
+        const next = new Set(prev ?? []);
+        items.filter((n: any) => !n.read).forEach((n: any) => next.add(rowKey(n)));
+        return next;
+      });
+      nextCursorRef.current = { cursor: page?.nextCursor ?? null, cursorId: page?.nextCursorId ?? null };
+      setHasMore(!!page?.nextCursor);
+    } catch {
+      // 失敗時は hasMore を残し、再試行できるようにする。
+    } finally {
+      setLoadingMore(false);
+    }
+  };
 
   // 既読化 PATCH は最初の GET が返ってから打つ。PATCH が先に着地すると
   // 最初の GET が全既読を返し、上の未読スナップショットが空になるため。
@@ -68,7 +143,7 @@ export default function NotificationsPage() {
   // 同じコミットではスナップショットが先に走る。)
   const didMarkRead = useRef(false);
   useEffect(() => {
-    if (!Array.isArray(data) || didMarkRead.current) return;
+    if (!data || didMarkRead.current) return;
     didMarkRead.current = true;
     fetch("/api/notifications", { method: "PATCH" })
       .then(() => {
@@ -194,6 +269,11 @@ export default function NotificationsPage() {
         );
         return <Link key={n.id || `${n.type}-${i}`} href={linkFor(n)}>{content}</Link>;
       })}
+      {data && hasMore && (
+        <button onClick={loadMore} disabled={loadingMore} className="w-full py-3 text-sm text-muted hover:text-primary disabled:opacity-50">
+          {loadingMore ? "読み込み中…" : "もっと見る"}
+        </button>
+      )}
     </div>
   );
 }

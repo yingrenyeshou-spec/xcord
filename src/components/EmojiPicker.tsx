@@ -385,10 +385,30 @@ const CATEGORIES: Category[] = [
   },
 ];
 
-const ALL_EMOJIS: EmojiEntry[] = CATEGORIES.flatMap((c) => c.emojis);
+export type { EmojiEntry };
 
-export default function EmojiPicker({ onSelect, align = "left" }: { onSelect: (emoji: string) => void; align?: "left" | "right" }) {
-  const [open, setOpen] = useState(false);
+export const ALL_EMOJIS: EmojiEntry[] = CATEGORIES.flatMap((c) => c.emojis);
+
+export default function EmojiPicker({
+  onSelect,
+  align = "left",
+  open: controlledOpen,
+  onClose,
+}: {
+  onSelect: (emoji: string) => void;
+  align?: "left" | "right";
+  /** 渡すと制御モード：内部の SmilePlus ボタンは出さず、パネルのみ描画する。
+   *  コンポーザーは自分の 😀 ボタンで開閉する（D1: 二重ボタンの統合）。 */
+  open?: boolean;
+  onClose?: () => void;
+}) {
+  const isControlled = controlledOpen !== undefined;
+  const [internalOpen, setInternalOpen] = useState(false);
+  const open = isControlled ? !!controlledOpen : internalOpen;
+  const close = () => {
+    if (isControlled) onClose?.();
+    else setInternalOpen(false);
+  };
   const [tab, setTab] = useState<string>("recent");
   const [query, setQuery] = useState("");
   // B-55: 肌の色の選択（localStorage に保存。手・腕の絵文字に適用）。
@@ -440,10 +460,10 @@ export default function EmojiPicker({ onSelect, align = "left" }: { onSelect: (e
 
   useEffect(() => {
     const onClick = (e: MouseEvent) => {
-      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
+      if (ref.current && !ref.current.contains(e.target as Node)) close();
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpen(false);
+      if (e.key === "Escape") close();
     };
     document.addEventListener("mousedown", onClick);
     document.addEventListener("keydown", onKey);
@@ -451,7 +471,7 @@ export default function EmojiPicker({ onSelect, align = "left" }: { onSelect: (e
       document.removeEventListener("mousedown", onClick);
       document.removeEventListener("keydown", onKey);
     };
-  }, []);
+  }, [isControlled, onClose]);
 
   // 開いた瞬間、最近使ったものが無ければ最初のカテゴリを既定タブにする
   useEffect(() => {
@@ -466,7 +486,42 @@ export default function EmojiPicker({ onSelect, align = "left" }: { onSelect: (e
     const toned = applySkinTone(emoji, tone);
     onSelect(toned);
     recordEmojiUse(toned);
-    setOpen(false);
+    // D1: 選んだら即閉じる。フォーカス復帰は呼び出し側（insertAtCursor）が行う。
+    close();
+  };
+
+  // 矢印キー操作：検索欄で ↓ を押すと最初の絵文字へ、絵文字上では
+  // グリッド内を矢印で移動する（列数はグリッドの実スタイルから読む）。
+  // Enter / Space はフォーカス中のボタンがネイティブで発火する。
+  const handlePanelKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (!["ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight"].includes(e.key)) return;
+    const panel = panelRef.current;
+    if (!panel) return;
+    const buttons = Array.from(panel.querySelectorAll<HTMLButtonElement>(".emoji-pick-btn"));
+    if (buttons.length === 0) return;
+    const active = document.activeElement as HTMLElement | null;
+    const activeIndex = active ? buttons.indexOf(active as HTMLButtonElement) : -1;
+    if (activeIndex < 0) {
+      // 検索欄など絵文字ボタン以外にフォーカスがあるときは ↓ だけ受け付ける。
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        buttons[0].focus();
+      }
+      return;
+    }
+    const grid = buttons[activeIndex].closest("div");
+    const cols = grid
+      ? getComputedStyle(grid).gridTemplateColumns.split(" ").filter(Boolean).length || 1
+      : 1;
+    let next = activeIndex;
+    if (e.key === "ArrowRight") next = Math.min(buttons.length - 1, activeIndex + 1);
+    else if (e.key === "ArrowLeft") next = Math.max(0, activeIndex - 1);
+    else if (e.key === "ArrowDown") next = Math.min(buttons.length - 1, activeIndex + cols);
+    else if (e.key === "ArrowUp") next = Math.max(0, activeIndex - cols);
+    if (next !== activeIndex) {
+      e.preventDefault();
+      buttons[next].focus();
+    }
   };
 
   // 検索結果(絵文字 + サーバー絵文字を横断)
@@ -488,19 +543,24 @@ export default function EmojiPicker({ onSelect, align = "left" }: { onSelect: (e
 
   return (
     <div className="relative inline-flex" ref={ref}>
-      <button
-        type="button"
-        onClick={() => setOpen(!open)}
-        className="text-muted hover:text-yellow-400 transition-colors press-scale"
-        title="リアクションを追加"
-        aria-label="絵文字を追加"
-      >
-        <SmilePlus size={18} />
-      </button>
+      {/* 制御モードでは呼び出し側のボタンだけを使う（二重ボタン解消）。
+          非制御モード（リアクション等）は従来通り内蔵ボタンで開く。 */}
+      {!isControlled && (
+        <button
+          type="button"
+          onClick={() => setInternalOpen(!open)}
+          className="text-muted hover:text-yellow-400 transition-colors press-scale"
+          title="リアクションを追加"
+          aria-label="絵文字を追加"
+        >
+          <SmilePlus size={18} />
+        </button>
+      )}
 
       {open && (
         <div
           ref={panelRef}
+          onKeyDown={handlePanelKeyDown}
           className={`modal-panel absolute ${pos?.below ? "top-[calc(100%+8px)]" : "bottom-[calc(100%+8px)]"} bg-secondary border border-app rounded-xl shadow-2xl z-[80] w-[360px] max-w-[min(92vw,360px)] flex flex-col overflow-hidden`}
           style={pos ? { left: pos.left, width: pos.width, maxHeight: pos.maxHeight } : { maxHeight: 420 }}
         >
@@ -702,7 +762,7 @@ function EmojiGrid({
             key={`${e}-${i}`}
             type="button"
             onClick={() => onPick(e)}
-            className="emoji-btn text-2xl hover:bg-tertiary rounded p-1 transition-colors press-scale flex items-center justify-center aspect-square"
+            className="emoji-btn emoji-pick-btn text-2xl hover:bg-tertiary rounded p-1 transition-colors press-scale flex items-center justify-center aspect-square"
             title={e}
           >
             {custom || e}
@@ -727,7 +787,7 @@ function CustomEmojiGrid({
           key={e.id}
           type="button"
           onClick={() => onPick(e.name)}
-          className="hover:bg-tertiary rounded p-1 transition-colors press-scale"
+          className="emoji-pick-btn hover:bg-tertiary rounded p-1 transition-colors press-scale"
           title={`${e.name} (${e.server?.name || "不明なサーバー"})`}
         >
           <span className="relative inline-block">

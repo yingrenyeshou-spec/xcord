@@ -34,10 +34,21 @@ export async function POST(req: Request) {
     },
   });
 
-  const recipients = await prisma.user.findMany({
-    where: { id: { not: session.user.id } },
+  // 2026-11-21 B2 (daily #1): 管理者とブロック関係にあるユーザーには送らない
+  // (両方向。管理者をブロックした相手に全体通知が届くのはブロックの無効化)。
+  // 2026-11-21 最終レビュー (notifyAnnouncement): 全体通知を OFF にしている
+  // ユーザーにも送らない。pushNotification は設定を自前で見ないため、ここで
+  // 配信対象から除外する (Notification 行の createMany とソケット配信の両方)。
+  const blocks = await prisma.block.findMany({
+    where: { OR: [{ blockerId: session.user.id }, { blockedId: session.user.id }] },
+    select: { blockerId: true, blockedId: true },
+  });
+  const blockedUserIds = new Set(blocks.map((b) => (b.blockerId === session.user.id ? b.blockedId : b.blockerId)));
+  const allRecipients = await prisma.user.findMany({
+    where: { id: { not: session.user.id }, NOT: { notifyAnnouncement: false } },
     select: { id: true },
   });
+  const recipients = allRecipients.filter((u) => !blockedUserIds.has(u.id));
 
   if (recipients.length > 0) {
     await prisma.notification.createMany({

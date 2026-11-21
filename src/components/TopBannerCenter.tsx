@@ -15,6 +15,7 @@ import {
   type IncomingCallInfo,
 } from "@/lib/bannerBus";
 import { isRingtoneMuted, setRingtoneMuted } from "@/lib/ringtone";
+import { isDnd } from "@/lib/dndState";
 
 // 画面上部バナーの表示センター。通話バナー（最優先・常時1枚）と
 // DM・通知バナー（最大3枚・新しいものが上）を同じ場所に重ねて出す。
@@ -49,6 +50,33 @@ export default function TopBannerCenter({ placement }: { placement: "app" | "ful
       if (!input?.tag || !input?.text) return;
       setItems((prev) => coalescePush(prev, input, Date.now(), ++idRef.current));
     };
+    // D4: 旧・左下トースト (DiscordToast) への app:toast を上部バナーへ
+    // 取り込む。通知は上部バナーの1系統に統一した（DiscordToast は廃止）。
+    // DND（取り込み中）の間はエラー系トーストを出さない。ただし sticky
+    // （セッション期限切れなど、見逃すと困るもの）は DND 中でも出す。
+    const onLegacyToast = (e: Event) => {
+      const detail = (e as CustomEvent).detail || {};
+      if (!detail.text) return;
+      if (isDnd() && !detail.sticky) return;
+      const kind: BannerItemInput["kind"] =
+        detail.kind === "dm" ? "message" : detail.kind === "missed-call" ? "missed-call" : "notification";
+      setItems((prev) =>
+        coalescePush(
+          prev,
+          {
+            tag: detail.tag || `toast-${++idRef.current}`,
+            kind,
+            title: detail.title || "Xcord",
+            text: String(detail.text),
+            avatarUrl: detail.avatarUrl as string | null | undefined,
+            href: detail.href as string | undefined,
+            sticky: !!detail.sticky,
+          },
+          Date.now(),
+          ++idRef.current
+        )
+      );
+    };
     const onDismiss = (e: Event) => {
       const tag = (e as CustomEvent<{ tag?: string }>).detail?.tag;
       if (!tag) return;
@@ -67,6 +95,7 @@ export default function TopBannerCenter({ placement }: { placement: "app" | "ful
     };
     window.addEventListener(BANNER_EVENTS.push, onPush);
     window.addEventListener(BANNER_EVENTS.dismiss, onDismiss);
+    window.addEventListener("app:toast", onLegacyToast);
     window.addEventListener(BANNER_EVENTS.callIncoming, onCallIncoming);
     window.addEventListener(BANNER_EVENTS.callCleared, onCallCleared);
     // DM ページが会話を開いた時に送る既存イベントも、バナーの消去として扱う
@@ -74,6 +103,7 @@ export default function TopBannerCenter({ placement }: { placement: "app" | "ful
     return () => {
       window.removeEventListener(BANNER_EVENTS.push, onPush);
       window.removeEventListener(BANNER_EVENTS.dismiss, onDismiss);
+      window.removeEventListener("app:toast", onLegacyToast);
       window.removeEventListener(BANNER_EVENTS.callIncoming, onCallIncoming);
       window.removeEventListener(BANNER_EVENTS.callCleared, onCallCleared);
       window.removeEventListener("app:toast-dismiss", onDismiss);

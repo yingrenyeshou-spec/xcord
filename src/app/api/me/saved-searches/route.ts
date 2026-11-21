@@ -25,11 +25,14 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "保存回数が多すぎます。少し待ってください" }, { status: 429 });
   }
   const body = await req.json().catch(() => ({}));
-  const query = typeof body.query === "string" ? body.query.trim().slice(0, 200) : "";
+  // 2026-11-21 B2 (0741 #6): 検索自体が大文字小文字を区別しないため、
+  // 保存時も小文字に正規化する ("IVE" と "ive" の二重保存を防ぐ)。
+  // 既存の混在表記の行も拾えるよう、重複判定は insensitive で行う。
+  const query = typeof body.query === "string" ? body.query.trim().slice(0, 200).toLowerCase() : "";
   if (!query) return NextResponse.json({ error: "検索語が必要です" }, { status: 400 });
 
-  const existing = await prisma.savedSearch.findUnique({
-    where: { userId_query: { userId: session.user.id, query } },
+  const existing = await prisma.savedSearch.findFirst({
+    where: { userId: session.user.id, query: { equals: query, mode: "insensitive" } },
     select: { id: true, query: true, createdAt: true },
   });
   if (existing) return NextResponse.json({ saved: existing, alreadySaved: true });

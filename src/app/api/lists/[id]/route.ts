@@ -82,5 +82,20 @@ export async function DELETE(_req: Request, { params }: { params: Promise<{ id: 
     return NextResponse.json({ error: "リストが見つかりません" }, { status: 404 });
   }
   await prisma.userList.delete({ where: { id } });
+  // 2026-11-21 B2 (daily #13): 削除したリストの id が各ユーザーの
+  // pinnedListIds に残ると、固定枠 (5つ) を永久に消費する。
+  // ピンしている全ユーザーから当該 id を外す。
+  const pinners = await prisma.user.findMany({
+    where: { pinnedListIds: { has: id } },
+    select: { id: true, pinnedListIds: true },
+  });
+  await Promise.all(
+    pinners.map((u) =>
+      prisma.user.update({
+        where: { id: u.id },
+        data: { pinnedListIds: u.pinnedListIds.filter((x) => x !== id) },
+      })
+    )
+  );
   return NextResponse.json({ ok: true });
 }

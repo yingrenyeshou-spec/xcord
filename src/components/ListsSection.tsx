@@ -15,6 +15,7 @@ const fetcher = async (url: string) => {
 export default function ListsSection({ hideForm = false }: { hideForm?: boolean } = {}) {
   const { data: lists, mutate } = useSWR("/api/lists", fetcher);
   const [name, setName] = useState("");
+  const [description, setDescription] = useState("");
   const [showForm, setShowForm] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -27,7 +28,7 @@ export default function ListsSection({ hideForm = false }: { hideForm?: boolean 
     const res = await fetch("/api/lists", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name: trimmed }),
+      body: JSON.stringify({ name: trimmed, description: description.trim() || null }),
     });
     const data = await res.json().catch(() => ({}));
     setBusy(false);
@@ -36,6 +37,7 @@ export default function ListsSection({ hideForm = false }: { hideForm?: boolean 
       return;
     }
     setName("");
+    setDescription("");
     setShowForm(false);
     await mutate();
   };
@@ -61,16 +63,25 @@ export default function ListsSection({ hideForm = false }: { hideForm?: boolean 
         )}
       </div>
       {showForm && !hideForm && (
-        <div className="flex items-center gap-2 mb-3 px-1">
+        <div className="mb-3 px-1 space-y-2">
+          <div className="flex items-center gap-2">
+            <input
+              className="input flex-1"
+              placeholder="リスト名 (例: 仲のいい友達)"
+              value={name}
+              maxLength={50}
+              onChange={(e) => setName(e.target.value)}
+              onKeyDown={(e) => { if (e.key === "Enter") createList(); }}
+            />
+            <button onClick={createList} disabled={busy || !name.trim()} className="btn disabled:opacity-50">作成</button>
+          </div>
           <input
-            className="input flex-1"
-            placeholder="リスト名 (例: 仲のいい友達)"
-            value={name}
-            maxLength={50}
-            onChange={(e) => setName(e.target.value)}
-            onKeyDown={(e) => { if (e.key === "Enter") createList(); }}
+            className="input w-full"
+            placeholder="説明文 (任意・200字まで)"
+            value={description}
+            maxLength={200}
+            onChange={(e) => setDescription(e.target.value)}
           />
-          <button onClick={createList} disabled={busy || !name.trim()} className="btn disabled:opacity-50">作成</button>
         </div>
       )}
       {error && <div className="text-sm text-red-400 px-1 mb-2">{error}</div>}

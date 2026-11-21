@@ -174,6 +174,8 @@ export async function cancelEmptyLobby(game: LoadedGame): Promise<LoadedGame> {
   const active = (game.players ?? []).filter((p: any) => !p.leftAt);
   if (active.length > 0) return game;
   await prisma.game.update({ where: { id: game.id }, data: { status: "cancelled", stepEndsAt: null } }).catch(() => null);
+  // 2026-11-21 B2 (daily #4): キャンセルしたゲームの開催通知は残さない。
+  await prisma.notification.deleteMany({ where: { type: "game_hosted", entityId: game.id } }).catch(() => null);
   const fresh = await loadGame(game.id);
   if (fresh) pushGameState(fresh);
   return fresh ?? game;
@@ -295,6 +297,8 @@ export async function cancelGameServer(gameId: string, reason: string): Promise<
     }
   }
   await prisma.game.update({ where: { id: gameId }, data: { status: "cancelled", stepEndsAt: null } }).catch(() => null);
+  // 2026-11-21 B2 (daily #4): キャンセルしたゲームの開催通知は残さない。
+  await prisma.notification.deleteMany({ where: { type: "game_hosted", entityId: gameId } }).catch(() => null);
   const fresh = await loadGame(gameId);
   if (fresh) pushGameState(fresh);
 }
@@ -402,7 +406,22 @@ export async function notifyGameHosted(game: LoadedGame): Promise<void> {
       .map((m: any) => m.userId);
     // 2026-11-20 日次スイープ #9: ゲーム開催通知を OFF にしている
     // ユーザーには送らない (設定 > 通知 > 「伝言ゲームの開催」)。
-    const recipients = await filterNotifiable(viewable, "game_hosted");
+    let recipients = await filterNotifiable(viewable, "game_hosted");
+    // 2026-11-21 B2 (daily #3): ホストとブロック関係にある受信者には送らない
+    // (両方向。グループメッセージの送信時除外と同じ考え方)。
+    if (recipients.length > 0) {
+      const hostBlocks = await prisma.block.findMany({
+        where: {
+          OR: [
+            { blockerId: { in: recipients }, blockedId: game.hostId },
+            { blockerId: game.hostId, blockedId: { in: recipients } },
+          ],
+        },
+        select: { blockerId: true, blockedId: true },
+      });
+      const hostBlockedIds = new Set(hostBlocks.map((b) => (b.blockerId === game.hostId ? b.blockedId : b.blockerId)));
+      recipients = recipients.filter((id) => !hostBlockedIds.has(id));
+    }
     if (recipients.length === 0) return;
     const actor = await prisma.user.findUnique({
       where: { id: game.hostId },

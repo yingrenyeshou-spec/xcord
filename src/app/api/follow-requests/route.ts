@@ -18,5 +18,19 @@ export async function GET() {
       },
     },
   });
-  return NextResponse.json(requests);
+  // 2026-11-21 B2 (0741 #2): ブロック関係のある申請は一覧に出さない。
+  const requesterIds = Array.from(new Set(requests.map((r) => r.requesterId)));
+  const blocks = requesterIds.length
+    ? await prisma.block.findMany({
+        where: {
+          OR: [
+            { blockerId: session.user.id, blockedId: { in: requesterIds } },
+            { blockerId: { in: requesterIds }, blockedId: session.user.id },
+          ],
+        },
+        select: { blockerId: true, blockedId: true },
+      })
+    : [];
+  const blockedRequesters = new Set(blocks.map((b) => (b.blockerId === session.user.id ? b.blockedId : b.blockerId)));
+  return NextResponse.json(requests.filter((r) => !blockedRequesters.has(r.requesterId)));
 }

@@ -1,7 +1,8 @@
 "use client";
 // 通報モーダル（投稿・ユーザー・チャンネルメッセージ共通）。
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Flag } from "lucide-react";
+import { useModalDialog } from "@/hooks/useModalDialog";
 
 const REASONS = ["スパム", "嫌がらせ・いじめ", "不適切なコンテンツ", "なりすまし", "その他"];
 
@@ -19,6 +20,9 @@ export default function ReportModal({
   const [reason, setReason] = useState(REASONS[0]);
   const [details, setDetails] = useState("");
   const [saving, setSaving] = useState(false);
+  const panelRef = useRef<HTMLDivElement>(null);
+  // D4: Esc閉じ・フォーカストラップ・フォーカス復帰を共通フックへ統一。
+  useModalDialog({ onClose, panelRef });
 
   const submit = async () => {
     setSaving(true);
@@ -38,8 +42,8 @@ export default function ReportModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4" onClick={onClose}>
-      <div className="bg-secondary rounded-lg w-full max-w-sm p-4 space-y-3" onClick={(e) => e.stopPropagation()}>
+    <div className="modal-overlay fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4" onClick={onClose}>
+      <div ref={panelRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label="通報する" className="modal-panel bg-secondary rounded-lg w-full max-w-sm p-4 space-y-3" onClick={(e) => e.stopPropagation()}>
         <div className="font-bold flex items-center gap-2"><Flag size={16} /> 通報する</div>
         <div className="text-sm text-muted truncate">{targetLabel}</div>
         <div>

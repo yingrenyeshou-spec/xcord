@@ -9,7 +9,7 @@
 // ゲーム画面を邪魔しないよう小さく・ドラッグで移動でき、
 // キーボードは使わない (ゲームのキー操作と競合させない)。
 // ボタンはクリック後にフォーカスを外す (Space などがゲームに届くように)。
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { usePathname, useRouter } from "next/navigation";
 import {
@@ -37,6 +37,7 @@ import {
   playIllitQueue,
   playableBgmSongIds,
   prevIllitSong,
+  seekIllitBgmBySeconds,
   seekIllitBgmToRatio,
   setIllitBgmVolume,
   stopIllitBgm,
@@ -44,6 +45,11 @@ import {
   ILLIT_PLAYER_EVENT,
   type IllitPlayerState,
 } from "@/lib/illitBgm";
+import {
+  useMusicMediaSession,
+  type MusicMediaSessionTrack,
+} from "@/lib/useMusicMediaSession";
+import { setActivitySource } from "@/lib/activity";
 
 const MINI_KEY = "xcord:global-music:mini";
 const USER_VOLUME_KEY = "xcord:global-music:user-volume";
@@ -271,13 +277,11 @@ export default function GlobalMusicMiniPlayer() {
     }
   }, [userVolume, changeUserVolume]);
 
-  /** 再生 / 一時停止 (/music のプレイヤーバーと同じ方式)。 */
-  const togglePlay = useCallback(() => {
+  /** 停止中の再生を再開する (キューが残っていればそこから、なければ最後の
+   * キューから、それもなければ全曲キューから。/music のプレイヤーバーと同じ方式)。
+   * Media Session の play ハンドラからも呼ぶ。 */
+  const resumePlay = useCallback(() => {
     const st = getIllitPlayerState();
-    if (st.playing) {
-      stopIllitBgm(true);
-      return;
-    }
     // エンジンにキューが残っていればそこから、なければ最後に再生した
     // キューから、それもなければ全曲キューから再生する。
     if (st.songId && st.queue.length > 0) {
@@ -290,8 +294,66 @@ export default function GlobalMusicMiniPlayer() {
       return;
     }
     const ids = playableBgmSongIds();
-    if (ids.length > 0) playIllitQueue(ids, 0);
+    // キューも履歴も無い状態からの新規再生なので、曲は頭から始める
+    // (fromStart: true)。1・2番目の分岐は一時停止からの再開なので付けない。
+    if (ids.length > 0) playIllitQueue(ids, 0, { fromStart: true });
   }, []);
+
+  /** 再生 / 一時停止 (/music のプレイヤーバーと同じ方式)。 */
+  const togglePlay = useCallback(() => {
+    const st = getIllitPlayerState();
+    if (st.playing) {
+      stopIllitBgm(true);
+      return;
+    }
+    resumePlay();
+  }, [resumePlay]);
+
+  // 今の曲 (Media Session のメタデータ用。純粋な静的参照なので
+  // early return より前で求めてよい)。
+  const currentSong = player.songId ? getMusicSong(player.songId) ?? null : null;
+  const artist = currentSong ? getMusicArtist(currentSong.artist) : null;
+  const songTitle = currentSong
+    ? `${currentSong.title} — ${artist ? artist.name : ""}`
+    : null;
+
+  // Media Session 対応: ロック画面・通知欄・イヤホン・メディアキーからの
+  // 再生 / 一時停止 / 前の曲 / 次の曲 / シークと、曲情報の OS 表示。
+  // 再生エンジンは触らず、ここのコールバック経由で操作するだけ。
+  const mediaTrack = useMemo<MusicMediaSessionTrack | null>(() => {
+    if (!currentSong) return null;
+    return {
+      title: currentSong.title,
+      artist: artist ? artist.name : "",
+      album: currentSong.album,
+      artworkSrc: currentSong.cover ?? null,
+    };
+  }, [currentSong, artist]);
+  useMusicMediaSession(mediaTrack, player.playing, times.positionSec, times.durationSec, {
+    play: resumePlay,
+    pause: () => {
+      if (getIllitPlayerState().playing) stopIllitBgm(true);
+    },
+    next: nextIllitSong,
+    prev: prevIllitSong,
+    seekTo: (sec: number) => {
+      const t = getIllitPlayerTimes();
+      if (t.durationSec > 0) seekIllitBgmToRatio(sec / t.durationSec);
+    },
+    seekBy: (delta: number) => seekIllitBgmBySeconds(delta),
+  });
+
+  // Discord風アクティビティ表示: 再生中の曲を「🎵 ○○を聴いている」として公開する。
+  // 停止・曲なしのときは消す。アンマウント時も消す。
+  useEffect(() => {
+    setActivitySource(
+      "music",
+      player.playing && currentSong
+        ? { type: "listening", label: currentSong.title, detail: artist ? artist.name : undefined }
+        : null
+    );
+    return () => setActivitySource("music", null);
+  }, [player.playing, currentSong, artist]);
 
   const seekFromBarClick = useCallback(
     (e: React.MouseEvent<HTMLDivElement>) => {
@@ -357,12 +419,6 @@ export default function GlobalMusicMiniPlayer() {
 
   if (!mounted || typeof document === "undefined") return null;
 
-  const currentSong = player.songId ? getMusicSong(player.songId) ?? null : null;
-  const artist = currentSong ? getMusicArtist(currentSong.artist) : null;
-  const songTitle = currentSong
-    ? `${currentSong.title} — ${artist ? artist.name : ""}`
-    : null;
-
   const body = geom.collapsed ? (
     // 折りたたみ時は丸いボタンだけ (邪魔にならない)。
     <button
@@ -401,6 +457,11 @@ export default function GlobalMusicMiniPlayer() {
         >
           <span className="block text-[13px] font-bold truncate">
             {currentSong ? currentSong.title : "まだ曲がありません"}
+            {currentSong?.audioFile && (
+              <span className="ml-1.5 text-[10px] font-bold bg-[var(--accent)]/15 text-[var(--accent)] px-1.5 py-0.5 rounded-full whitespace-nowrap">
+                {player.quality}
+              </span>
+            )}
           </span>
           <span className="block text-[11px] text-muted truncate">
             {currentSong

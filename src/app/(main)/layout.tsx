@@ -6,16 +6,17 @@ import SidebarNav from "@/components/SidebarNav";
 import ServerRail from "@/components/ServerRail";
 import MobileServerStrip from "@/components/MobileServerStrip";
 import RealtimeConnector from "@/components/RealtimeConnector";
+import TabTitleNotifier from "@/components/TabTitleNotifier";
 import RankWatchdog from "@/components/RankWatchdog";
 import GlobalCallManager from "@/components/GlobalCallManager";
 import GameWaitFloat from "@/components/GameWaitFloat";
 import TopBannerCenter from "@/components/TopBannerCenter";
 import UiModeApplier from "@/components/UiModeApplier";
-import DiscordToast from "@/components/DiscordToast";
 import DbDownBanner from "@/components/DbDownBanner";
 import VoiceStatusBar from "@/components/VoiceStatusBar";
 import QuickSwitcher from "@/components/QuickSwitcher";
 import ShortcutsHelp from "@/components/ShortcutsHelp";
+import GlobalShortcuts from "@/components/GlobalShortcuts";
 import ComposePostModal from "@/components/ComposePostModal";
 import { VoiceCallProvider } from "@/contexts/VoiceCallContext";
 
@@ -48,6 +49,8 @@ export default async function MainLayout({ children }: { children: React.ReactNo
             ここで先にマウントしておくことで自分の join:user (オンライン登録) が、
             メンバー一覧などの presence:subscribe より先に処理される */}
         <RealtimeConnector userId={session.user.id} uiMode={uiMode} hiddenOnlineStatus={!!me?.hideOnlineStatus} initialStatus={me?.status || "online"} notifyBanner={me?.notifyBanner !== false} />
+        {/* D2: タブのタイトル／ファビコン通知 (Discord風)。未読メンション数と赤ドット。 */}
+        <TabTitleNotifier />
         {/* ランキング抜かれ通知の常時監視（5 分おきに自分の順位を確認）。ゲーム中も動く */}
         <RankWatchdog />
         <main className="flex-1 overflow-hidden flex flex-col min-w-0 pb-[env(safe-area-inset-bottom,0px)] md:pb-0 app-main">
@@ -60,12 +63,13 @@ export default async function MainLayout({ children }: { children: React.ReactNo
         <GameWaitFloat />
         {/* ILLIT BGM のグローバルプレイヤーはルートレイアウト (src/app/layout.tsx)
             に置いてある。(main) の外へ移動しても音楽が途切れないようにするため。 */}
-        {/* 画面上部バナー（通話・DM・通知）。通常画面用。フルスクリーン中は描画を止め、ゲーム内ホストが出す */}
+        {/* 画面上部バナー（通話・DM・通知・エラー）。通常画面用。フルスクリーン中は描画を止め、ゲーム内ホストが出す */}
+        {/* D4: 通知は上部バナーの1系統に統一。旧・左下トースト (DiscordToast) は廃止し、app:toast も TopBannerCenter が受け取る */}
         <TopBannerCenter placement="app" />
-        <DiscordToast />
         <VoiceStatusBar />
         <QuickSwitcher />
         <ShortcutsHelp />
+        <GlobalShortcuts />
         <ComposePostModal />
       </div>
     </VoiceCallProvider>

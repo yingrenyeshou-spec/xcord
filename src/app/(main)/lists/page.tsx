@@ -38,6 +38,7 @@ export default function ListsPage() {
     }
   };
   const [name, setName] = useState("");
+  const [description, setDescription] = useState("");
   const [isPublic, setIsPublic] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -50,7 +51,7 @@ export default function ListsPage() {
     const res = await fetch("/api/lists", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name: trimmed, isPublic }),
+      body: JSON.stringify({ name: trimmed, description: description.trim() || null, isPublic }),
     });
     const data = await res.json().catch(() => ({}));
     setBusy(false);
@@ -59,6 +60,7 @@ export default function ListsPage() {
       return;
     }
     setName("");
+    setDescription("");
     setIsPublic(false);
     window.location.href = `/lists/${data.id}`;
   };
@@ -91,6 +93,13 @@ export default function ListsPage() {
             </label>
             <button onClick={() => void createList()} disabled={busy || !name.trim()} className="btn disabled:opacity-50">作成</button>
           </div>
+          <input
+            className="input w-full mt-2"
+            placeholder="説明文 (任意・200字まで)"
+            value={description}
+            maxLength={200}
+            onChange={(e) => setDescription(e.target.value)}
+          />
           {error && <div className="text-sm text-red-400 mt-2">{error}</div>}
         </section>
 
