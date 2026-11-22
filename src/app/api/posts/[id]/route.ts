@@ -566,6 +566,22 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
   await prisma.notification.deleteMany({ where: { entityId: params.id } });
   // 返信通知のグループ状態も一緒に消す (通知一覧に本文プレビューが残らないように)。
   await prisma.postReplyNotifState.deleteMany({ where: { postId: params.id } });
+  // 2026-11-22 1541 #3: 削除した投稿が返信なら、親投稿の返信グループの
+  // 件数も 1 減らす。従来は減らず、返信件数・バッジが永久に膨らんだ。
+  // 0 件になったグループ行は消す (復元しても通知は戻らない仕様のため、
+  // 復元時に戻さない)。
+  if (post.parentId) {
+    const parent = await prisma.post.findUnique({ where: { id: post.parentId }, select: { authorId: true } });
+    if (parent) {
+      await prisma.postReplyNotifState.updateMany({
+        where: { userId: parent.authorId, postId: post.parentId, count: { gt: 0 } },
+        data: { count: { decrement: 1 } },
+      });
+      await prisma.postReplyNotifState.deleteMany({
+        where: { userId: parent.authorId, postId: post.parentId, count: { lte: 0 } },
+      });
+    }
+  }
   // 19:41 #1: 削除を他のユーザーのタイムラインへ即時反映する。
   await pushPostDeleted(params.id);
   return NextResponse.json({ ok: true, trashed: true });

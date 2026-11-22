@@ -19,6 +19,9 @@ export async function GET(req: Request) {
     select: { blockerId: true, blockedId: true },
   });
   const hiddenOwnerIds = new Set(blocks.flatMap((b) => [b.blockerId, b.blockedId]));
+  // 2026-11-22 1541b: ブロック関係には自分自身も含まれるため、me を弾かない
+  // と誰か1人でもブロックした途端に自分の公開リストが一覧に出なくなる。
+  hiddenOwnerIds.delete(me);
   const lists = await prisma.userList.findMany({
     where: {
       isPublic: true,
@@ -36,11 +39,20 @@ export async function GET(req: Request) {
         : {}),
     },
     orderBy: [{ updatedAt: "desc" }, { id: "desc" }],
-    take: 20,
+    // 2026-11-22 1541 #18: 21 件取って hasMore を決める。ちょうど 20 件で
+    // 「もっと見る」が空振りするのを防ぐ。
+    take: 21,
     include: {
       owner: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
       _count: { select: { members: true } },
     },
   });
-  return NextResponse.json(lists);
+  const page = lists.slice(0, 20);
+  const last = page[page.length - 1];
+  return NextResponse.json({
+    items: page,
+    hasMore: lists.length > 20,
+    nextCursor: last ? new Date(last.updatedAt).toISOString() : null,
+    nextCursorId: last ? last.id : null,
+  });
 }

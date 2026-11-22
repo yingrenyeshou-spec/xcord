@@ -4,23 +4,65 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import useSWR from "swr";
 import { ArrowLeft, Search, Users, UserPlus, UserCheck, Loader2 } from "lucide-react";
-import { useMemo, useState, type MouseEvent } from "react";
+import { useEffect, useMemo, useState, type MouseEvent } from "react";
 import Avatar from "@/components/Avatar";
 import UserBadge from "@/components/UserBadge";
 import LoadingScreen from "@/components/LoadingScreen";
 import { normalizeHandle } from "@/lib/displayName";
 
 type FollowListType = "followers" | "following";
-const fetcher = (url: string) => fetch(url).then((r) => r.json());
+// 2026-11-22 1541 #11: 失敗時に throw する。従来は fetch の reject 時に
+// data が undefined のまま LoadingScreen が延々表示された。
+const fetcher = async (url: string) => {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(`読み込みに失敗しました (${r.status})`);
+  return r.json();
+};
 
 export default function ProfileFollowListPage({ type }: { type: FollowListType }) {
   const params = useParams();
   const username = params?.username as string;
   const [query, setQuery] = useState("");
-  const { data } = useSWR(username ? `/api/users/${username}/follows?type=${type}` : null, fetcher);
+  const { data, error, mutate } = useSWR(username ? `/api/users/${username}/follows?type=${type}` : null, fetcher);
+  // 2026-11-22 1541 #10: サーバー駆動のページング (50 件ずつ)。
+  const [extraItems, setExtraItems] = useState<any[]>([]);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [hasMore, setHasMore] = useState(true);
+  const baseItems: any[] = Array.isArray(data?.items) ? data.items : [];
+  useEffect(() => {
+    // タブ切替・ユーザー切替時は追加分を捨てる。
+    setExtraItems([]);
+    setLoadingMore(false);
+    setHasMore(true);
+  }, [username, type]);
+  useEffect(() => {
+    if (data) setHasMore(!!(data as any).hasMore);
+  }, [data]);
+  const loadMore = async () => {
+    if (loadingMore || !hasMore) return;
+    const all = [...baseItems, ...extraItems];
+    const last = all[all.length - 1];
+    if (!last?.followedAt) return;
+    setLoadingMore(true);
+    try {
+      const page = await fetcher(
+        `/api/users/${encodeURIComponent(username)}/follows?type=${type}&cursor=${encodeURIComponent(new Date(last.followedAt).toISOString())}${last.followId ? `&cursorId=${encodeURIComponent(last.followId)}` : ""}`
+      );
+      const list: any[] = Array.isArray(page?.items) ? page.items : [];
+      setExtraItems((prev) => {
+        const existing = new Set([...baseItems, ...prev].map((i: any) => i.id));
+        return [...prev, ...list.filter((i: any) => !existing.has(i.id))];
+      });
+      setHasMore(!!page?.hasMore);
+    } catch {
+      // 失敗時は hasMore を変えず、「もっと見る」を残して再試行できるようにする。
+    } finally {
+      setLoadingMore(false);
+    }
+  };
 
   const items = useMemo(() => {
-    const raw = Array.isArray(data?.items) ? data.items : [];
+    const raw = [...baseItems, ...extraItems];
     const q = query.trim().toLowerCase();
     if (!q) return raw;
     return raw.filter((item: any) =>
@@ -28,8 +70,16 @@ export default function ProfileFollowListPage({ type }: { type: FollowListType }
       String(item.username || "").toLowerCase().includes(q) ||
       String(item.bio || "").toLowerCase().includes(q)
     );
-  }, [data?.items, query]);
+  }, [baseItems, extraItems, query]);
 
+  if (error) {
+    return (
+      <div className="flex-1 p-8 text-center text-muted">
+        フォロー一覧の読み込みに失敗しました
+        <button onClick={() => mutate()} className="block mx-auto mt-2 text-sm text-[var(--accent)] hover:underline">再試行する</button>
+      </div>
+    );
+  }
   if (!data) return <LoadingScreen />;
   if (data.error) return <div className="flex-1 p-8 text-muted">{data.error}</div>;
 
@@ -80,6 +130,11 @@ export default function ProfileFollowListPage({ type }: { type: FollowListType }
           <div className="xc-follow-list">
             {items.map((item: any) => <FollowUserRow key={item.id} item={item} viewerId={data.viewerId || null} />)}
           </div>
+        )}
+        {!query && hasMore && items.length > 0 && (
+          <button onClick={loadMore} disabled={loadingMore} className="w-full py-3 text-sm text-muted hover:text-primary disabled:opacity-50">
+            {loadingMore ? "読み込み中…" : "もっと見る"}
+          </button>
         )}
       </div>
     </div>

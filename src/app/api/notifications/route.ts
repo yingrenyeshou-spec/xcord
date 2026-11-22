@@ -6,7 +6,9 @@ import { isRateLimited } from "@/lib/rateLimit";
 import { pushUnreadChanged } from "@/lib/realtimeNotify";
 
 // 未読バッジ用の軽量カウント。GET の一覧と同じ数え方にするため、
-// 対象は最新 200 件の通知に限り、陳腐化した通知（削除された投稿への
+// 2026-11-22 1541 #4: 対象は未読の最新 200 件に限る。従来は最新 200 件
+// の窓しか見ず、最新 200 件が全て既読だと古い未読があっても 0 と数えた。
+// 陳腐化した通知（削除された投稿への
 // いいね/リアクション/リポスト、取り消されたいいね等）を除外し、
 // いいね/リアクションは (type, entityId) ごとに1グループとして数え、
 // 返信グループは件数合計を加える。アクター情報や投稿本文などの
@@ -16,7 +18,7 @@ async function countUnreadNotifications(me: string): Promise<number> {
   const recent = await prisma.notification.findMany({
     // 2026-11-21 B2 (0741 #1): comment 行は作られなくなったが、
     // 既存のデッド行が 200 件枠を食わないよう取得から除外する。
-    where: { recipientId: me, type: { not: "comment" } },
+    where: { recipientId: me, type: { not: "comment" }, read: false },
     orderBy: { createdAt: "desc" },
     take: 200,
     select: { id: true, type: true, entityId: true, actorId: true, read: true, serverId: true },
@@ -230,10 +232,14 @@ export async function GET(req: Request) {
   const cursorParam = searchParams.get("cursor");
   const cursorIdParam = searchParams.get("cursorId") || "";
   const cursorDate = cursorParam && !Number.isNaN(Date.parse(cursorParam)) ? new Date(cursorParam) : null;
+  // 2026-11-22 1541 #9: 種別タブ (?type=) は DB 側で絞る。従来は 200 件窓を
+  // 取ってから JS で絞っていたため、窓外にしか該当行がないと「まだありません」
+  // と誤表示された。返信グループは別テーブルから付けるため、type=comment
+  // でも返信グループはそのまま付く (JS 側のフィルタは安全網として残す)。
   const notifs = await prisma.notification.findMany({
     where: {
       recipientId: me,
-      type: { not: "comment" },
+      type: types ? { in: Array.from(types) } : { not: "comment" },
       ...(cursorDate
         ? {
             OR: [
@@ -439,10 +445,13 @@ export async function GET(req: Request) {
 
   // 2026-11-21 B2 (0741 #3): 返信グループは別テーブルでカーソルを持てないため
   // 先頭ページにだけ載せる。2 ページ目以降は通知行だけを返す。
+  // 2026-11-22 1541 #16: 返信グループも 50 件で打ち切る。従来は無制限で、
+  // 返信の多いユーザーの初回ページが重かった。
   const replyGroups = !cursorDate
     ? await prisma.postReplyNotifState.findMany({
     where: { userId: me },
     orderBy: { lastSeenAt: "desc" },
+    take: 50,
     include: {
       post: {
         select: {

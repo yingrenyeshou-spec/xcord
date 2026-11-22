@@ -8,7 +8,13 @@ import { compressImage } from "@/lib/upload";
 import PostCard from "@/components/PostCard";
 import Avatar from "@/components/Avatar";
 
-const fetcher = (url: string) => fetch(url).then((r) => r.json());
+// 2026-11-22 1541 #7: 失敗時に throw する。従来は {error} が空配列扱いになり、
+  // TL取得失敗時に「メンバーの投稿はまだありません」と誤表示された。
+const fetcher = async (url: string) => {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(`読み込みに失敗しました (${r.status})`);
+  return r.json();
+};
 
 // P2-3: リストのタイムライン (所有者のみ)。メンバーの投稿を時系列で表示し、
 // 所有者はここでメンバーを追加・削除できる。
@@ -19,7 +25,7 @@ export default function ListTimelinePage() {
   // 「他 N 人を表示」で全件 (最大 500 件) に広げる。
   const [membersLimit, setMembersLimit] = useState(50);
   const { data: list, mutate: mutateList } = useSWR(id ? `/api/lists/${id}?membersLimit=${membersLimit}` : null, fetcher);
-  const { data: posts, mutate: mutatePosts } = useSWR(id ? `/api/lists/${id}/timeline` : null, fetcher);
+  const { data: posts, error: postsError, mutate: mutatePosts } = useSWR(id ? `/api/lists/${id}/timeline` : null, fetcher);
   // 2026-11-21 B2 (daily #16): タイムラインは {items, hasMore,
   // nextCursor, nextCursorId} を返す。旧形式 (配列) も読める。
   const timelinePosts: any[] = Array.isArray(posts) ? posts : (posts?.items ?? []);
@@ -327,8 +333,14 @@ export default function ListTimelinePage() {
           </section>
         )}
 
-        {!posts && <div className="p-8 text-center text-muted">読み込み中...</div>}
-        {posts && timelinePosts.length === 0 && extraPosts.length === 0 && <div className="p-8 text-center text-muted">メンバーの投稿はまだありません</div>}
+        {!posts && !postsError && <div className="p-8 text-center text-muted">読み込み中...</div>}
+        {postsError && (
+          <div className="p-8 text-center text-muted">
+            投稿の読み込みに失敗しました
+            <button onClick={() => mutatePosts()} className="block mx-auto mt-2 text-sm text-[var(--accent)] hover:underline">再試行する</button>
+          </div>
+        )}
+        {posts && !postsError && timelinePosts.length === 0 && extraPosts.length === 0 && <div className="p-8 text-center text-muted">メンバーの投稿はまだありません</div>}
         {[...timelinePosts, ...extraPosts].map((p: any, i: number) => (
           <PostCard key={p.id} post={p} onDelete={() => mutatePosts()} index={i} />
         ))}

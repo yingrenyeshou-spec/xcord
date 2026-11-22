@@ -3,6 +3,8 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { getExcludedAuthorIds } from "@/lib/postAccess";
+import { isRateLimited } from "@/lib/rateLimit";
+import { getClientIp } from "@/lib/clientIp";
 
 const USER_SELECT = {
   id: true,
@@ -16,11 +18,19 @@ const USER_SELECT = {
 
 export async function GET(req: Request) {
   const { searchParams } = new URL(req.url);
-  const q = (searchParams.get("q") || "").trim();
+  // 2026-11-22 1541 #5: 投稿検索と同じ 30回/分＋100字切り詰め。
+  // 従来はレート制限も長さ上限もなく、キー入力ごとに叩かれるため
+  // LIKE スキャンを無制限に連打できた。
+  const q = (searchParams.get("q") || "").trim().slice(0, 100);
   if (!q) return NextResponse.json([]);
 
   const session = await getServerSession(authOptions);
   const meId = session?.user?.id as string | undefined;
+  // 2026-11-22 1541 #5: 投稿検索と同じ 30回/分に制限する。未ログイン時は
+  // IP 別のバケットにする (全員共有の "anon" だと 1 人の連打で全員 429 になる)。
+  if (isRateLimited(`user-search:${meId ?? `ip:${getClientIp(req.headers)}`}`, 30, 60_000)) {
+    return NextResponse.json({ error: "検索が多すぎます。少し待ってください" }, { status: 429 });
+  }
   const normalizedQuery = q.toLowerCase();
 
   // 2026-11-21 B2: ブロック/ミュート除外を take の前に DB 条件へ入れる。

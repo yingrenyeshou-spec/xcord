@@ -394,6 +394,14 @@ export async function GET(req: Request) {
     let since: Date | null = null;
     let until: Date | null = null;
     const tags: string[] = [];
+    // 2026-11-22 1541 #15: 存在しない日付 (2026-02-30 等) は Date が
+    // 翌月に繰り上げるため、月日の範囲を先に検証し、不正なら 400 を返す。
+    const parseJstDate = (str: string, endOfDay: boolean): Date | null => {
+      const [y, m, d] = str.split("-").map(Number);
+      if (m < 1 || m > 12 || d < 1 || d > new Date(Date.UTC(y, m, 0)).getUTCDate()) return null;
+      const dt = new Date(`${str}T${endOfDay ? "23:59:59.999" : "00:00:00"}+09:00`);
+      return Number.isNaN(dt.getTime()) ? null : dt;
+    };
     for (const t of tokens) {
       const fm = t.match(/^from:(.+)$/i);
       if (fm) { from = fm[1]; continue; }
@@ -404,9 +412,9 @@ export async function GET(req: Request) {
       const sm = t.match(/^since:(\d{4}-\d{2}-\d{2})$/);
       // 2026-11-21 B2: 日付境界は JST (+09:00) で解釈する。UTC だと
       // since: は当日 0〜9 時の投稿を拾わず、until: は翌日 9 時まで含みすぎる。
-      if (sm) { const d = new Date(`${sm[1]}T00:00:00+09:00`); if (!Number.isNaN(d.getTime())) since = d; continue; }
+      if (sm) { const d = parseJstDate(sm[1], false); if (!d) return NextResponse.json({ error: `日付が正しくありません: ${sm[1]}` }, { status: 400 }); since = d; continue; }
       const um = t.match(/^until:(\d{4}-\d{2}-\d{2})$/);
-      if (um) { const d = new Date(`${um[1]}T23:59:59.999+09:00`); if (!Number.isNaN(d.getTime())) until = d; continue; }
+      if (um) { const d = parseJstDate(um[1], true); if (!d) return NextResponse.json({ error: `日付が正しくありません: ${um[1]}` }, { status: 400 }); until = d; continue; }
       // 2026-11-22 0741 #27: 全角 ＃ (U+FF03) もハッシュタグとして扱う。
       if ((t.startsWith("#") || t.startsWith("＃")) && t.length > 1) { tags.push(t.slice(1)); continue; }
       text.push(t);
@@ -563,7 +571,7 @@ export async function GET(req: Request) {
       ...visibleRootFilter,
       ...(excludeIds.length > 0 ? { authorId: { notIn: excludeIds } } : {}),
     };
-    const tagRe = new RegExp(`[#＃${tag}(?![\\p{L}\\p{N}_])`, "iu");
+    const tagRe = new RegExp(`[#＃]${tag}(?![\\p{L}\\p{N}_])`, "iu");
     // 複合カーソル (createdAt, id) + 正規表現フィルタで弾かれる分を補うため、
     // 50 件集まるまで繰り返し取得する (生の取得位置でカーソルを進める)。
     const PAGE_SIZE = 50;
@@ -880,7 +888,9 @@ export async function GET(req: Request) {
     let cursor: { createdAt: Date; id: string } | null =
       cursorDate ? { createdAt: cursorDate, id: cursorIdParam || "" } : null;
     const collected: any[] = [];
-    for (let b = 0; b < MAX_BATCHES && collected.length < PAGE_SIZE; b++) {
+    // 2026-11-22 1541 #17: 51 件集めて hasMore を決める (likes タブと同じ)。
+    // ちょうど 50 件で「もっと見る」が空振りするのを防ぐ。
+    for (let b = 0; b < MAX_BATCHES && collected.length < PAGE_SIZE + 1; b++) {
       const found = await prisma.post.findMany({
         where: buildWhere(cursor),
         orderBy: [{ createdAt: "desc" }, { id: "desc" }],
@@ -896,7 +906,7 @@ export async function GET(req: Request) {
     const visibleMedia = collected.slice(0, PAGE_SIZE);
     await applyReactionSummaries(visibleMedia, meId);
     await loadBookmarksFor(visibleMedia);
-    return NextResponse.json(visibleMedia.map(shape));
+    return NextResponse.json({ posts: visibleMedia.map(shape), hasMore: collected.length > PAGE_SIZE });
   }
 
   // SNS-1: ショート動画フィード用。動画付きの投稿だけを返す。
@@ -1136,6 +1146,10 @@ export async function GET(req: Request) {
   const PAGE_SIZE = 50;
   const BATCH_SIZE = takeN(PAGE_SIZE);
   const MAX_BATCHES = 5;
+  // 2026-11-22 1541 #18: scope=all (探索の「最新の投稿」) だけ 51 件集めて
+  // hasMore を決める。ちょうど 50 件で「もっと見る」が空振りするのを防ぐ。
+  // 他スコープ (following/close) は従来通り 50 件まで。
+  const COLLECT_TARGET = scope === "all" ? PAGE_SIZE + 1 : PAGE_SIZE;
   // フォロー中タブだけ、フォロー中 + 自分のリポスト行も混ぜる (03:41 #1)。
   // おすすめタブは専用ブランチで同じ処理をしている。「すべて」「親しい友達」は従来通り。
   const withReposts = scope === "following" && !!meId;
@@ -1151,7 +1165,7 @@ export async function GET(req: Request) {
     // (createdAt, id) のタプルで辿る。orderBy も同じ2キーに揃える。
     let cursor: { createdAt: Date; id: string } | null = { createdAt: cursorDate, id: cursorIdParam || "" };
     const collected: any[] = [];
-    for (let b = 0; b < MAX_BATCHES && collected.length < PAGE_SIZE; b++) {
+    for (let b = 0; b < MAX_BATCHES && collected.length < COLLECT_TARGET; b++) {
       const [found, foundReposts] = await Promise.all([
         prisma.post.findMany({
           where: { ...where, ...cursorWhereFor(cursor) },
@@ -1189,7 +1203,7 @@ export async function GET(req: Request) {
     // フォロー中の誰かがリポストした新着アナウンスが2行になっていた）
     const repostExtraPostAnd: any[] = [];
     if (announcements.length > 0) repostExtraPostAnd.push({ id: { notIn: announcements.map((a) => a.id) } });
-    const need = PAGE_SIZE - visibleAnnouncements.length;
+    const need = COLLECT_TARGET - visibleAnnouncements.length;
     let cursor: { createdAt: Date; id: string } | null = null;
     const collected: any[] = [];
     for (let b = 0; b < MAX_BATCHES && collected.length < need; b++) {
@@ -1226,6 +1240,18 @@ export async function GET(req: Request) {
   const page = posts.slice(0, PAGE_SIZE);
   await applyReactionSummaries(page, meId);
   await loadBookmarksFor(page);
+  // 2026-11-22 1541 #18: scope=all だけ {items, hasMore, nextCursor,
+  // nextCursorId} を返す (検索・ハッシュタグと同じ形)。51 件目があれば次ページあり。
+  // 他スコープは従来通り配列のまま。
+  if (scope === "all") {
+    const last = page[page.length - 1];
+    return NextResponse.json({
+      items: page.map(shape),
+      hasMore: posts.length > PAGE_SIZE,
+      nextCursor: last ? new Date(last._sortAt || last.createdAt).toISOString() : null,
+      nextCursorId: last ? last.id : null,
+    });
+  }
   return NextResponse.json(page.map(shape));
 }
 

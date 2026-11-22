@@ -18,10 +18,24 @@ const userSelect = {
   _count: { select: { followers: true, following: true, posts: { where: { deletedAt: null } } } },
 };
 
+// 2026-11-22 1541 #10: 50 件ずつ + 複合カーソル (createdAt, id) でページングする。
+// 従来は全件無制限返却で、フォロワーの多いユーザーで巨大レスポンス＋全行描画だった。
+const PAGE_SIZE = 50;
+
 export async function GET(request: Request, context: { params: Promise<{ username: string }> }) {
   const params = await context.params;
   const url = new URL(request.url);
   const type = (url.searchParams.get("type") || "following") as FollowListType;
+  const cursorParam = url.searchParams.get("cursor");
+  const cursorIdParam = url.searchParams.get("cursorId") || "";
+  const cursorDate = cursorParam && !Number.isNaN(Date.parse(cursorParam)) ? new Date(cursorParam) : null;
+  const cursorWhere = cursorDate
+    ? {
+        OR: cursorIdParam
+          ? [{ createdAt: { lt: cursorDate } }, { createdAt: cursorDate, id: { lt: cursorIdParam } }]
+          : [{ createdAt: { lt: cursorDate } }],
+      }
+    : {};
 
   if (type !== "followers" && type !== "following") {
     return NextResponse.json({ error: "type が不正です" }, { status: 400 });
@@ -60,15 +74,20 @@ export async function GET(request: Request, context: { params: Promise<{ usernam
 
   if (type === "following") {
     const rows = await prisma.follow.findMany({
-      where: { followerId: profileUser.id },
-      orderBy: { createdAt: "desc" },
+      where: { followerId: profileUser.id, ...cursorWhere },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      take: PAGE_SIZE + 1,
       select: {
+        id: true,
         createdAt: true,
         following: { select: userSelect },
       },
     });
+    const hasMore = rows.length > PAGE_SIZE;
+    const pageRows = rows.slice(0, PAGE_SIZE);
+    const last = pageRows[pageRows.length - 1];
 
-    const items = rows.map((row) => ({ ...row.following, followedAt: row.createdAt }));
+    const items = pageRows.map((row) => ({ ...row.following, followedAt: row.createdAt, followId: row.id }));
     const followingIds = viewerId && items.length
       ? new Set((await prisma.follow.findMany({
           where: { followerId: viewerId, followingId: { in: items.map((item) => item.id) } },
@@ -81,19 +100,27 @@ export async function GET(request: Request, context: { params: Promise<{ usernam
       type,
       viewerId,
       items: items.map((item) => ({ ...item, isFollowing: followingIds.has(item.id) })),
+      hasMore,
+      nextCursor: hasMore && last ? last.createdAt.toISOString() : null,
+      nextCursorId: hasMore && last ? last.id : null,
     });
   }
 
   const rows = await prisma.follow.findMany({
-    where: { followingId: profileUser.id },
-    orderBy: { createdAt: "desc" },
+    where: { followingId: profileUser.id, ...cursorWhere },
+    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+    take: PAGE_SIZE + 1,
     select: {
+      id: true,
       createdAt: true,
       follower: { select: userSelect },
     },
   });
+  const hasMore = rows.length > PAGE_SIZE;
+  const pageRows = rows.slice(0, PAGE_SIZE);
+  const last = pageRows[pageRows.length - 1];
 
-  const items = rows.map((row) => ({ ...row.follower, followedAt: row.createdAt }));
+  const items = pageRows.map((row) => ({ ...row.follower, followedAt: row.createdAt, followId: row.id }));
   const followingIds = viewerId && items.length
     ? new Set((await prisma.follow.findMany({
         where: { followerId: viewerId, followingId: { in: items.map((item) => item.id) } },
@@ -106,5 +133,8 @@ export async function GET(request: Request, context: { params: Promise<{ usernam
     type,
     viewerId,
     items: items.map((item) => ({ ...item, isFollowing: followingIds.has(item.id) })),
+    hasMore,
+    nextCursor: hasMore && last ? last.createdAt.toISOString() : null,
+    nextCursorId: hasMore && last ? last.id : null,
   });
 }

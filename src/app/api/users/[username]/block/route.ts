@@ -87,5 +87,16 @@ export async function POST(_: Request, context: { params: Promise<{ username: st
       ],
     },
   });
+  // 2026-11-22 1541 #6: ブロックした相手からのいいね・リアクション・
+  // リポスト・メンション・フォロー・ゲーム開催通知も消す。従来は
+  // follow_request / announcement / post だけ掃除され、残りが一覧と
+  // バッジに残り続けた (announcement・post と同じ方式)。
+  await prisma.notification.deleteMany({
+    where: {
+      recipientId: session.user.id,
+      actorId: target.id,
+      type: { in: ["like", "reaction", "repost", "mention", "follow", "game_hosted"] },
+    },
+  });
   return NextResponse.json({ blocked: true });
 }

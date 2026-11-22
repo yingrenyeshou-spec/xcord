@@ -16,9 +16,12 @@ export default function ListsPage() {
   const [extraLists, setExtraLists] = useState<any[]>([]);
   const [loadingMoreLists, setLoadingMoreLists] = useState(false);
   const [hasMoreLists, setHasMoreLists] = useState(true);
-  const allPublicLists = [...(Array.isArray(publicLists) ? publicLists : []), ...extraLists];
+  // 2026-11-22 1541 #18: /api/lists/public は { items, hasMore } を返す
+  // (サーバー駆動の hasMore)。旧形式の配列のまま返る場合も両対応する。
+  const publicListItems: any[] = Array.isArray(publicLists) ? publicLists : (publicLists?.items ?? []);
+  const allPublicLists = [...publicListItems, ...extraLists];
   useEffect(() => {
-    if (publicLists) setHasMoreLists(publicLists.length >= 20);
+    if (publicLists) setHasMoreLists(!Array.isArray(publicLists) ? !!publicLists.hasMore : publicLists.length >= 20);
   }, [publicLists]);
   const loadMoreLists = async () => {
     if (loadingMoreLists || !hasMoreLists) return;
@@ -27,12 +30,13 @@ export default function ListsPage() {
     setLoadingMoreLists(true);
     try {
       const data = await fetcher(`/api/lists/public?cursor=${encodeURIComponent(last.updatedAt)}&cursorId=${encodeURIComponent(last.id)}`);
-      const list = Array.isArray(data) ? data : [];
+      const list = Array.isArray(data) ? data : (data?.items ?? []);
       setExtraLists((prev) => {
-        const existing = new Set([...(Array.isArray(publicLists) ? publicLists : []), ...prev].map((l: any) => l.id));
+        const existing = new Set([...publicListItems, ...prev].map((l: any) => l.id));
         return [...prev, ...list.filter((l: any) => !existing.has(l.id))];
       });
-      setHasMoreLists(list.length >= 20);
+      // 2026-11-22 1541 #18: サーバー返却の hasMore を使う。
+      setHasMoreLists(data && !Array.isArray(data) ? !!data.hasMore : list.length >= 20);
     } finally {
       setLoadingMoreLists(false);
     }
@@ -108,7 +112,7 @@ export default function ListsPage() {
         <section className="px-4 py-4">
           <h2 className="font-bold flex items-center gap-1.5 mb-3"><Globe size={16} /> 公開リスト</h2>
           {!publicLists && <div className="text-sm text-muted">読み込み中...</div>}
-          {publicLists?.length === 0 && <div className="text-sm text-muted">公開リストはまだありません。</div>}
+          {publicListItems.length === 0 && <div className="text-sm text-muted">公開リストはまだありません。</div>}
           <div className="space-y-1">
             {allPublicLists?.map((l: any) => (
               <Link key={l.id} href={`/lists/${l.id}`} className="flex items-center gap-3 px-3 py-2 rounded-2xl hover:bg-tertiary">
@@ -123,7 +127,7 @@ export default function ListsPage() {
               </Link>
             ))}
           </div>
-          {Array.isArray(publicLists) && publicLists.length >= 20 && hasMoreLists && (
+          {publicListItems.length > 0 && hasMoreLists && (
             <button onClick={loadMoreLists} disabled={loadingMoreLists} className="w-full py-3 text-sm text-muted hover:text-primary disabled:opacity-50">
               {loadingMoreLists ? "読み込み中…" : "もっと見る"}
             </button>

@@ -4,16 +4,18 @@ import useSWR from "swr";
 import Link from "next/link";
 import { ListPlus, Trash2, Globe, Lock } from "lucide-react";
 
+// 2026-11-22 1541 #13: 失敗時に throw する。従来は !r.ok で undefined を返し、
+  // !lists の「読み込み中...」表示が永久に残った。
 const fetcher = async (url: string) => {
   const r = await fetch(url);
-  if (!r.ok) return undefined;
+  if (!r.ok) throw new Error(`読み込みに失敗しました (${r.status})`);
   return r.json();
 };
 
 // P2-3: 自分のプロフィールに出すリスト管理 (所有者のみ)。
 // 作成・一覧・削除だけをここに置き、タイムラインとメンバー編集は /lists/[id] で行う。
 export default function ListsSection({ hideForm = false }: { hideForm?: boolean } = {}) {
-  const { data: lists, mutate } = useSWR("/api/lists", fetcher);
+  const { data: lists, error: listsError, mutate } = useSWR("/api/lists", fetcher);
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [showForm, setShowForm] = useState(false);
@@ -85,7 +87,13 @@ export default function ListsSection({ hideForm = false }: { hideForm?: boolean 
         </div>
       )}
       {error && <div className="text-sm text-red-400 px-1 mb-2">{error}</div>}
-      {!lists && <div className="text-sm text-muted px-1">読み込み中...</div>}
+      {!lists && !listsError && <div className="text-sm text-muted px-1">読み込み中...</div>}
+      {listsError && (
+        <div className="text-sm text-red-400">
+          リストの読み込みに失敗しました
+          <button onClick={() => mutate()} className="block mt-1 text-[var(--accent)] hover:underline">再試行する</button>
+        </div>
+      )}
       {lists?.length === 0 && <div className="text-sm text-muted px-1">まだリストがありません。気になるユーザーをまとめてタイムラインで見られます。</div>}
       <div className="space-y-1">
         {lists?.map((l: any) => (

@@ -102,7 +102,17 @@ export async function POST(req: Request) {
     const batch = await prisma.post.findMany({
       where: {
         AND: [
-          { OR: searchTerms.map((term) => ({ content: { contains: term, mode: "insensitive" as const } })) },
+          // 2026-11-22 1541 #14: 通常検索と同じく、引用文・投票の質問・投票の
+          // 選択肢ラベルも検索対象にする。従来は本文のみで、投票の文言で検索しても
+          // 見つからなかった。
+          {
+            OR: searchTerms.flatMap((term) => [
+              { content: { contains: term, mode: "insensitive" as const } },
+              { quotePost: { content: { contains: term, mode: "insensitive" as const } } },
+              { poll: { question: { contains: term, mode: "insensitive" as const } } },
+              { poll: { options: { some: { label: { contains: term, mode: "insensitive" as const } } } } },
+            ]),
+          },
           ...(excludedIds.size > 0 ? [{ authorId: { notIn: Array.from(excludedIds) } }] : []),
           ...(searchCursor
             ? [

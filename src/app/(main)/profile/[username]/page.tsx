@@ -97,7 +97,8 @@ export default function ProfilePage() {
     }
   }, [posts, tab]);
   useEffect(() => {
-    if (mediaPosts) setHasMoreMedia(mediaPosts.length >= 50);
+    // 2026-11-22 1541 #17: サーバー返却の hasMore を使う (件数では判定しない)。
+    if (mediaPosts) setHasMoreMedia(!Array.isArray(mediaPosts) ? !!mediaPosts.hasMore : mediaPosts.length >= 50);
   }, [mediaPosts]);
 
   // いいねタブは { posts, hasMore } を返す (サーバー駆動の hasMore)。
@@ -106,6 +107,9 @@ export default function ProfilePage() {
     ? (Array.isArray(posts) ? posts : (posts?.posts ?? []))
     : (Array.isArray(posts) ? posts : []);
   const showMorePosts = tab === "likes" ? hasMorePosts : !!postsList && postsList.length >= 50 && hasMorePosts;
+  // 2026-11-22 1541 #17: メディアタブは { posts, hasMore } を返す
+  // (サーバー駆動の hasMore)。旧形式の配列のまま返る場合も両対応する。
+  const mediaItems: any[] = Array.isArray(mediaPosts) ? mediaPosts : (mediaPosts?.posts ?? []);
 
   const loadMorePosts = async () => {
     if (!user || loadingMore || !hasMorePosts) return;
@@ -136,18 +140,19 @@ export default function ProfilePage() {
 
   const loadMoreMedia = async () => {
     if (!user || loadingMore || !hasMoreMedia) return;
-    const all = [...(Array.isArray(mediaPosts) ? mediaPosts : []), ...extraMedia];
+    const all = [...mediaItems, ...extraMedia];
     const last = all[all.length - 1];
     if (!last?.createdAt) return;
     setLoadingMore(true);
     try {
       const data = await fetcher(`/api/posts?scope=media&userId=${user.id}&cursor=${encodeURIComponent(last.createdAt)}&cursorId=${encodeURIComponent(last.id)}`);
-      const list = Array.isArray(data) ? data : [];
+      const list = Array.isArray(data) ? data : (data?.posts ?? []);
       setExtraMedia((prev) => {
-        const existing = new Set([...(Array.isArray(mediaPosts) ? mediaPosts : []), ...prev].map((p: any) => p.id));
+        const existing = new Set([...mediaItems, ...prev].map((p: any) => p.id));
         return [...prev, ...list.filter((p: any) => !existing.has(p.id))];
       });
-      setHasMoreMedia(list.length >= 50);
+      // 2026-11-22 1541 #17: メディアタブはサーバー返却の hasMore を使う。
+      setHasMoreMedia(data && !Array.isArray(data) ? !!data.hasMore : list.length >= 50);
     } catch {
       // 2026-11-20 07:41 #5: loadMorePosts と同じく、失敗時は再試行可能にする。
     } finally {
@@ -161,17 +166,25 @@ export default function ProfilePage() {
   // Discord風アクティビティ表示: このユーザーが今していること。
   const activities = useActivity(user?.id ? [user.id] : []);
 
+  // 2026-11-22 1541 #8: try/finally で pinLoading を必ず戻す。従来は
+  // fetch・res.json() の例外時に true のまま残り、全てのピン留めボタンが
+  // ページ再読込まで押せなくなった (同ファイルの他トグルは try/finally 済み)。
   const togglePin = async (postId: string) => {
     if (pinLoading) return;
     setPinLoading(true);
-    const res = await fetch(`/api/posts/${postId}/pin`, { method: "POST" });
-    const data = await res.json();
-    setPinLoading(false);
-    if (res.ok) {
-      mutate();
-      mutatePinned();
-    } else if (data.error) {
-      alert(data.error);
+    try {
+      const res = await fetch(`/api/posts/${postId}/pin`, { method: "POST" });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        mutate();
+        mutatePinned();
+      } else if (data.error) {
+        alert(data.error);
+      }
+    } catch {
+      alert("ピン留めに失敗しました。通信を確認してもう一度お試しください");
+    } finally {
+      setPinLoading(false);
     }
   };
 
@@ -508,12 +521,12 @@ export default function ProfilePage() {
                 メディアの読み込みに失敗しました<button className="underline ml-2" onClick={() => mutateMedia()}>再読み込み</button>
               </div>
             )}
-            {!mediaError && mediaPosts?.length === 0 && (
+            {!mediaError && mediaItems.length === 0 && (
               <div className="p-8 text-center text-muted">画像付きの投稿がまだありません</div>
             )}
-            {mediaPosts?.length > 0 && (
+            {mediaItems.length > 0 && (
               <div className="grid grid-cols-3 gap-1.5">
-                {[...(Array.isArray(mediaPosts) ? mediaPosts : []), ...extraMedia].map((p: any) => {
+                {[...mediaItems, ...extraMedia].map((p: any) => {
                   const src = p.images?.[0] || p.imageUrl;
                   // C1 (2026-11-19): 修正前に保存された外部ホストの画像・動画は表示しない
                   // (生 URL を <img>/<video> に入れると閲覧者の IP・UA が漏れる)。
@@ -534,7 +547,7 @@ export default function ProfilePage() {
                 })}
               </div>
             )}
-            {mediaPosts && mediaPosts.length >= 50 && hasMoreMedia && (
+            {mediaItems.length > 0 && hasMoreMedia && (
               <button onClick={loadMoreMedia} disabled={loadingMore} className="w-full py-3 text-sm text-muted hover:text-primary disabled:opacity-50">
                 {loadingMore ? "読み込み中…" : "もっと見る"}
               </button>

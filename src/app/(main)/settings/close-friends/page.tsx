@@ -8,13 +8,20 @@ import { useRef, useState } from "react";
 import { Star, X, Search, ArrowLeft } from "lucide-react";
 import Avatar from "@/components/Avatar";
 
-const fetcher = (url: string) => fetch(url).then((r) => r.json());
+// 2026-11-22 1541 #12: 失敗時に throw する。従来は {error} が [] 扱いになり、
+  // 一覧取得失敗時に「まだ誰も追加されていません」と誤表示された。
+const fetcher = async (url: string) => {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(`読み込みに失敗しました (${r.status})`);
+  return r.json();
+};
 
 export default function CloseFriendsSettingsPage() {
-  const { data, mutate, isLoading } = useSWR("/api/close-friends", fetcher);
+  const { data, error, mutate, isLoading } = useSWR("/api/close-friends", fetcher);
   const [q, setQ] = useState("");
   const [results, setResults] = useState<any[]>([]);
   const [searching, setSearching] = useState(false);
+  const [searchError, setSearchError] = useState("");
   const [adding, setAdding] = useState<string | null>(null);
   const [addError, setAddError] = useState("");
   const [removeError, setRemoveError] = useState("");
@@ -33,10 +40,16 @@ export default function CloseFriendsSettingsPage() {
     // 入力のたびに API を叩かないよう 300ms 待つ。
     searchTimer.current = setTimeout(async () => {
       setSearching(true);
+      setSearchError("");
       try {
         const res = await fetch(`/api/users/search?q=${encodeURIComponent(value.trim())}`);
+        if (!res.ok) throw new Error(`検索に失敗しました (${res.status})`);
         const data = await res.json();
         setResults(Array.isArray(data) ? data.slice(0, 8) : []);
+      } catch {
+        // 2026-11-22 1541 #12: 検索の失敗を無言の 0 件とせず、エラーを表示する。
+        setSearchError("検索に失敗しました。もう一度お試しください");
+        setResults([]);
       } finally {
         setSearching(false);
       }
@@ -117,6 +130,7 @@ export default function CloseFriendsSettingsPage() {
           onChange={(e) => search(e.target.value)}
         />
         {searching && <div className="text-xs text-muted mt-2">検索中…</div>}
+        {searchError && <div className="text-xs text-red-500 mt-2">{searchError}</div>}
         {addError && <div className="text-xs text-red-500 mt-2">{addError}</div>}
         {results.length > 0 && (
           <div className="mt-3 rounded-xl border border-app divide-y divide-app overflow-hidden">
@@ -157,8 +171,14 @@ export default function CloseFriendsSettingsPage() {
           <span className="text-xs text-muted tabular-nums">{list.length} 人</span>
         </h2>
         {removeError && <div className="text-xs text-red-500 mt-2">{removeError}</div>}
+        {error && (
+          <div className="text-xs text-red-500">
+            親しい友達の読み込みに失敗しました
+            <button onClick={() => mutate()} className="block mt-1 text-[var(--accent)] hover:underline">再試行する</button>
+          </div>
+        )}
         {isLoading && <div className="text-xs text-muted">読み込み中…</div>}
-        {!isLoading && list.length === 0 && (
+        {!isLoading && !error && list.length === 0 && (
           <div className="text-sm text-muted py-4 text-center">
             まだ誰も追加されていません。上の検索から追加してください。
           </div>

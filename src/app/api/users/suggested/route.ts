@@ -2,11 +2,17 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { isRateLimited } from "@/lib/rateLimit";
+import { getClientIp } from "@/lib/clientIp";
 
 // おすすめフォロー: まだフォローしていない・ブロック関係にないユーザーをフォロワー数順に提案する
 export async function GET(req: Request) {
   const session = await getServerSession(authOptions);
   const meId = session?.user?.id;
+  // 2026-11-22 1541 #5: ユーザー検索と同じ 30回/分に制限する。
+  if (isRateLimited(`user-suggested:${meId ?? `ip:${getClientIp(req.headers)}`}`, 30, 60_000)) {
+    return NextResponse.json({ error: "取得回数が多すぎます。少し待ってください" }, { status: 429 });
+  }
   const { searchParams } = new URL(req.url);
   const limit = Math.min(Number(searchParams.get("limit")) || 5, 20);
 

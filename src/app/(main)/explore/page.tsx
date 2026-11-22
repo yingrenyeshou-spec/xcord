@@ -95,12 +95,15 @@ export default function ExplorePage() {
     setHasMorePosts(true);
     setMorePostsError(false);
   }, [q]);
+  // 2026-11-22 1541 #18: scope=all は { items, hasMore } を返す
+  // (サーバー駆動の hasMore)。旧形式の配列のまま返る場合も両対応する。
+  const postItems: any[] = Array.isArray(posts) ? posts : (posts?.items ?? []);
   useEffect(() => {
-    if (posts) setHasMorePosts(posts.length >= 50);
+    if (posts) setHasMorePosts(!Array.isArray(posts) ? !!posts.hasMore : posts.length >= 50);
   }, [posts]);
   // 削除後の mutate() で先頭 50 件が再取得されたとき、追加分と重複する
   // 投稿を描画時に除く (検索側と同じく key の重複・二重表示を防ぐ)。
-  const allPosts = [...(posts || []), ...extraPosts.filter((p: any) => !(posts || []).some((q: any) => q.id === p.id))];
+  const allPosts = [...postItems, ...extraPosts.filter((p: any) => !postItems.some((q: any) => q.id === p.id))];
 
   const loadMorePosts = async () => {
     if (loadingMorePosts || !hasMorePosts) return;
@@ -110,12 +113,13 @@ export default function ExplorePage() {
     setMorePostsError(false);
     try {
       const data = await fetcher(`/api/posts?scope=all&cursor=${encodeURIComponent(last.createdAt)}&cursorId=${encodeURIComponent(last.id)}`);
-      const list = Array.isArray(data) ? data : [];
+      const list = Array.isArray(data) ? data : (data?.items ?? []);
       setExtraPosts((prev) => {
-        const existing = new Set([...(posts || []), ...prev].map((p: any) => p.id));
+        const existing = new Set([...postItems, ...prev].map((p: any) => p.id));
         return [...prev, ...list.filter((p: any) => !existing.has(p.id))];
       });
-      setHasMorePosts(list.length >= 50);
+      // 2026-11-22 1541 #18: scope=all はサーバー返却の hasMore を使う。
+      setHasMorePosts(data && !Array.isArray(data) ? !!data.hasMore : list.length >= 50);
     } catch {
       setMorePostsError(true);
     } finally {
@@ -414,7 +418,7 @@ export default function ExplorePage() {
             </div>
           )}
           {allPosts.map((p: any, i: number) => <PostCard key={p.id} post={p} onDelete={() => mutate()} index={i} />)}
-          {posts && posts.length >= 50 && hasMorePosts && (
+          {allPosts.length > 0 && hasMorePosts && (
             <button onClick={loadMorePosts} disabled={loadingMorePosts} className="w-full py-3 text-sm text-muted hover:text-primary disabled:opacity-50">
               {loadingMorePosts ? "読み込み中…" : "もっと見る"}
             </button>

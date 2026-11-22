@@ -17,7 +17,7 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
   // (src/lib/prisma.ts の拡張は deletedAt を明示したクエリは素通しする)。
   const post = await prisma.post.findFirst({
     where: { id: params.id, deletedAt: { not: null } },
-    select: { id: true, authorId: true },
+    select: { id: true, authorId: true, parentId: true },
   });
   if (!post) return NextResponse.json({ error: "ゴミ箱にこの投稿がありません" }, { status: 404 });
   // 管理者かどうかは DB で再確認する (JWT クレームは降格後も最大 30 日残る)。
@@ -27,5 +27,20 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
 
   await prisma.post.delete({ where: { id: params.id } });
   await prisma.notification.deleteMany({ where: { entityId: params.id } });
+  // 2026-11-22 1541 #3: 削除した投稿が返信なら、親投稿の返信グループの
+  // 件数も 1 減らす (ゴミ箱化と同じ)。0 件になったグループ行は消す。
+  // 自身への返信グループ行は Post の onDelete: Cascade で消える。
+  if (post.parentId) {
+    const parent = await prisma.post.findUnique({ where: { id: post.parentId }, select: { authorId: true } });
+    if (parent) {
+      await prisma.postReplyNotifState.updateMany({
+        where: { userId: parent.authorId, postId: post.parentId, count: { gt: 0 } },
+        data: { count: { decrement: 1 } },
+      });
+      await prisma.postReplyNotifState.deleteMany({
+        where: { userId: parent.authorId, postId: post.parentId, count: { lte: 0 } },
+      });
+    }
+  }
   return NextResponse.json({ ok: true, permanentlyDeleted: true });
 }
