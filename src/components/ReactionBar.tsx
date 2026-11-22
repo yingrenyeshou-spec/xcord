@@ -11,7 +11,6 @@ import { normalizeHandle } from "@/lib/displayName";
 import { useLongPress } from "@/hooks/useLongPress";
 import { isSuperEmoji, baseEmoji, isSuperEligible, toggleSuperEmoji } from "@/lib/superReaction";
 import { playUiSound } from "@/lib/uiSounds";
-import { recordQuestEvent } from "@/lib/quests";
 
 export interface ReactionItem { emoji: string; count: number; reacted: boolean; }
 
@@ -104,7 +103,6 @@ export default function ReactionBar({
     const wasSuper = isSuperEmoji(emoji);
     onToggle(toggleSuperEmoji(emoji));
     playUiSound("react");
-    if (!wasSuper) recordQuestEvent("react");
   };
   const lp = useLongPress(() => {
     const target = pressTargetRef.current;
@@ -114,7 +112,6 @@ export default function ReactionBar({
     if (lp.consumeFired()) return;
     onToggle(r.emoji);
     playUiSound("react");
-    if (!r.reacted) recordQuestEvent("react");
   };
 
   const hasReactions = reactions.some((r) => r.count > 0);

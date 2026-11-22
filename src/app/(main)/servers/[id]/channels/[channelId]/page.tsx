@@ -46,7 +46,6 @@ import ChannelWelcome from "@/components/ChannelWelcome";
 import ServerSearchModal from "@/components/ServerSearchModal";
 import { recordEmojiUse } from "@/lib/recentEmojis";
 import { playUiSound } from "@/lib/uiSounds";
-import { recordQuestEvent } from "@/lib/quests";
 import { ReplyComposerBanner, ReplyReference } from "@/components/ChatReply";
 import { DiscordDateDivider, formatFullTime, isSameDay } from "@/components/DiscordMessageRow";
 import { registerEsc } from "@/lib/escStack";
@@ -2710,7 +2709,6 @@ function TextChannelPanel({
         hasMarkedReadRef.current = false;
         markChannelRead(true);
         playUiSound("send");
-        recordQuestEvent("message");
         const { _notif, ...msg } = data;
         mutate((prev: any[] = []) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]), { revalidate: false });
         // 自分が送ったメッセージは必ず最下部へスクロール
@@ -4275,7 +4273,6 @@ function VoiceChatSidebar({
         getSocket().emit("channel:typing", { channelId, active: false });
         lastTypingEmitRef.current = 0;
         playUiSound("send");
-        recordQuestEvent("message");
         const { _notif, ...msg } = data;
         mutate((prev: any[] = []) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]), { revalidate: false });
       } else {

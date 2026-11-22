@@ -15,7 +15,6 @@ import MentionText from "./MentionText";
 import { toReactionItems, ReactionItem } from "./ReactionBar";
 import { useLongPress } from "@/hooks/useLongPress";
 import { playUiSound } from "@/lib/uiSounds";
-import { recordQuestEvent } from "@/lib/quests";
 import UserBadge from "./UserBadge";
 import MentionInput from "./MentionInput";
 import PostImages from "./PostImages";
@@ -363,7 +362,6 @@ export default function PostCard({
       if (!res.ok) throw new Error("failed");
       const data = await res.json();
       playUiSound("react");
-      if (!wasLiked) recordQuestEvent("like");
       // 通知は /api/posts/[id]/reaction 側(サーバー)で保存 + プッシュ済み
     } catch {
       // 2026-11-22 日次 #9: 失敗時に無言で戻さない。
@@ -405,7 +403,6 @@ export default function PostCard({
         throw new Error(data.error || "スーパーいいねに失敗しました");
       }
       playUiSound("react");
-      if (!wasSuper) recordQuestEvent("react");
     } catch (e: any) {
       alert(e?.message || "スーパーいいねに失敗しました");
       setReactions((prev) => {

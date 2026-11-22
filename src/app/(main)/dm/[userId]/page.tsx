@@ -19,7 +19,6 @@ import { startOutgoingCall, isCallActive } from "@/components/GlobalCallManager"
 import Avatar from "@/components/Avatar";
 import { runChatCommand } from "@/lib/chatCommands";
 import { playUiSound } from "@/lib/uiSounds";
-import { recordQuestEvent } from "@/lib/quests";
 import { usePresenceStatus } from "@/hooks/usePresenceStatus";
 
 const fetcher = async (url: string) => {
@@ -421,7 +420,6 @@ export default function DMChatPage() {
         setImages([]);
         setReplyTo(null);
         playUiSound("send");
-        recordQuestEvent("dm");
         // 2026-11-19 13:41 #6: サーバーは pushDmMessage を await してから
         // レスポンスを返すため、ソケットの dm:new が先に届くのが通常。
         // onNew と同じく id で重複除去し、2重表示を防ぐ。

@@ -4,7 +4,6 @@ import { getSocket } from "@/lib/socket";
 import { getIceServers } from "@/lib/iceServers";
 import { captureScreen } from "@/lib/screenCapture";
 import { playUiSound } from "@/lib/uiSounds";
-import { noteVoiceJoin, noteVoiceLeave } from "@/lib/quests";
 import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
 
 // Discordサーバーの ボイスチャンネル用 mesh WebRTC フック(複数人対応)
@@ -508,11 +507,10 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
     setJoining(true);
     try {
       // 2026-11-22 1341 #2: 待機中に抜けて参加が取りやめになった場合は、
-      // 参加音・クエスト記録・カメラ再送をしない。
+      // 参加音・カメラ再送をしない。
       const joinedOk = await joinInner(channelId, userId, name, video, extras);
       if (!joinedOk) return;
       playUiSound("join");
-      noteVoiceJoin();
       // #15 フォローアップ (2026-11-21 2141): サーバーは join 時の申告フラグを
       // 無視して video=false で初期化するため、カメラONで参加した場合は
       // join 直後に toggle で送り直す。同じソケットからの emit は順序通りに
@@ -531,9 +529,8 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
     // 2026-11-22 1341 #2: getUserMedia 待機中の参加試行を取り消す。
     // 世代を進めないと、許可後に joinInner が参加を完了してしまう。
     joinGenRef.current++;
-    // 参加していない状態での leave（アンマウント時の掃除など）では音も記録もしない。
+    // 参加していない状態での leave（アンマウント時の掃除など）では音も鳴らさない。
     if (channelIdRef.current) {
-      noteVoiceLeave();
       playUiSound("leave");
     }
     const s = getSocket();

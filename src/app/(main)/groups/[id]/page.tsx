@@ -22,7 +22,6 @@ import GroupCallPanel from "@/components/GroupCallPanel";
 import { useVoiceCall } from "@/contexts/VoiceCallContext";
 import { runChatCommand } from "@/lib/chatCommands";
 import { playUiSound } from "@/lib/uiSounds";
-import { recordQuestEvent } from "@/lib/quests";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
 
@@ -393,7 +392,6 @@ export default function GroupChatPage() {
       if (res.ok) {
         setText(""); setImages([]); setReplyTo(null);
         playUiSound("send");
-        recordQuestEvent("message");
         // サーバーは pushGroupMessage を呼んでからレスポンスを返すため、
         // ソケットの group:new が先に届くのが通常。onNew と同じく
         // id で重複除去し、2重表示を防ぐ。
