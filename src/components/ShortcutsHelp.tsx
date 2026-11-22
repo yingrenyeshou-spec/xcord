@@ -18,6 +18,7 @@ const KEY_SHORTCUTS: { keys: string[]; desc: string }[] = [
   { keys: ["Ctrl", "P"], desc: "ピン留めされたメッセージ" },
   { keys: ["Ctrl", "U"], desc: "メンバー一覧の表示切替" },
   { keys: ["Ctrl", "/"], desc: "このショートカット一覧を開く" },
+  { keys: ["N"], desc: "新規投稿を作成" },
   { keys: ["F6"], desc: "サーバー一覧 → チャンネル一覧 → メッセージ → 入力欄へフォーカス移動" },
   { keys: ["Shift", "?"], desc: "このショートカット一覧を開く" },
   { keys: ["Enter"], desc: "投稿・メッセージを送信" },

@@ -6,6 +6,7 @@ import { pushChannelReaction } from "@/lib/realtimeNotify";
 import { canViewChannel } from "@/lib/permissions";
 import { isRateLimited } from "@/lib/rateLimit";
 import { isValidReactionEmoji } from "@/lib/validation";
+import { isSuperEmoji, checkSuperDailyLimit, SUPER_DAILY_LIMIT } from "@/lib/superReaction";
 
 export async function POST(req: Request, context: { params: Promise<{ id: string; msgId: string }> }) {
   const params = await context.params;
@@ -45,6 +46,10 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     }
     reacted = false;
   } else {
+    // スーパーリアクションは1日5回まで（superReaction.ts）。
+    if (isSuperEmoji(emoji) && !(await checkSuperDailyLimit(prisma.channelReaction, userId))) {
+      return NextResponse.json({ error: `スーパーリアクションは1日${SUPER_DAILY_LIMIT}回までです` }, { status: 429 });
+    }
     try {
       await prisma.channelReaction.create({ data: { userId, messageId, emoji } });
     } catch (e: any) {

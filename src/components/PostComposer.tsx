@@ -15,6 +15,8 @@ import GifPicker from "./GifPicker";
 import MentionInput from "./MentionInput";
 import CharCountRing from "./CharCountRing";
 import { runChatCommand } from "@/lib/chatCommands";
+import { playUiSound } from "@/lib/uiSounds";
+import { recordQuestEvent } from "@/lib/quests";
 import VisibilityPicker, { Visibility } from "./VisibilityPicker";
 import ReplyPolicyPicker, { ReplyPolicy } from "./ReplyPolicyPicker";
 import PollComposer, { DEFAULT_POLL, PollComposerValue } from "./PollComposer";
@@ -360,6 +362,8 @@ export default function PostComposer({
         }
       }
       setExtras(failedIndex === -1 ? [] : extras.slice(failedIndex));
+      playUiSound("send");
+      recordQuestEvent("post");
       onPosted({ ...post, liked: false, reposted: false, bookmarked: false });
     } catch (error) {
       console.error("[PostComposer] submit failed", error);

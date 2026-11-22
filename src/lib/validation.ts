@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { isAllowedPostImageUrl } from "./imagekitUrl";
+import { SUPER_PREFIX } from "./superReaction";
 
 export const forbiddenControlChars = /^[^\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]*$/u;
 export const safeText = (max: number) =>
@@ -79,7 +80,12 @@ export const attachmentMetaSchema = z
 // ピッカーの 299 文字はすべて通る (⌚⭐⭕ 等も Extended_Pictographic)。
 const CUSTOM_EMOJI_RE = /^:[a-zA-Z0-9_]+:$/;
 export function isValidReactionEmoji(value: string): boolean {
-  const emoji = (value || "").trim();
+  const raw = (value || "").trim();
+  if (!raw) return false;
+  // スーパーリアクション（superReaction.ts）の `super:` プレフィックス付きも通す。
+  // 本体がカスタム絵文字の場合はプレフィックス付きだと16文字制限に引っかかるため、
+  // UI側ではUnicode絵文字だけをスーパー対象にしている。
+  const emoji = raw.startsWith(SUPER_PREFIX) ? raw.slice(SUPER_PREFIX.length) : raw;
   if (!emoji) return false;
   if (CUSTOM_EMOJI_RE.test(emoji)) return true;
   // Unicode 絵文字は書記素クラスタがちょうど 1 つで、絵文字の基字を含むものだけ。

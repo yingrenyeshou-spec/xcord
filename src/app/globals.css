@@ -519,6 +519,13 @@ html.rose {
   55%  { transform: scale(.9); }
   100% { transform: scale(1); }
 }
+/* スーパーリアクション：heartPop より大きく・回転を少し入れたポップ */
+@keyframes superPop {
+  0%   { transform: scale(1) rotate(0deg); }
+  30%  { transform: scale(1.6) rotate(-8deg); }
+  55%  { transform: scale(.85) rotate(5deg); }
+  100% { transform: scale(1) rotate(0deg); }
+}
 @keyframes ringBurst {
   0%   { opacity: .55; transform: scale(.3); }
   100% { opacity: 0;   transform: scale(1.8); }
@@ -567,6 +574,8 @@ html.rose {
 .like-btn { position: relative; overflow: visible; }
 .like-btn .like-icon { transition: transform .15s ease; }
 .like-btn.just-liked .like-icon { animation: heartPop .4s cubic-bezier(.34,1.56,.64,1); }
+/* スーパーいいね済みのハートは金色で、付いた瞬間だけ大きくポップする */
+.like-btn.super-liked .like-icon { animation: superPop .5s cubic-bezier(.34,1.56,.64,1); }
 .like-btn .burst-ring {
   position: absolute; inset: 0; margin: auto; width: 100%; height: 100%;
   border-radius: 9999px; border: 2px solid var(--like-color, #f43f5e);

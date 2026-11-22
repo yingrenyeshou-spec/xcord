@@ -57,6 +57,16 @@ export default function GlobalShortcuts() {
         focusCycle();
         return;
       }
+      // N: 新規投稿を作成（入力中でないとき。ComposePostModal を開くイベント）。
+      if (!mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "n" && !overlayOpen()) {
+        const target = e.target as HTMLElement | null;
+        const typing = !!target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable);
+        if (!typing) {
+          e.preventDefault();
+          window.dispatchEvent(new CustomEvent("app:compose-open"));
+          return;
+        }
+      }
       // Ctrl/Cmd+Alt+↑↓: サーバー移動。
       if (mod && e.altKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
         e.preventDefault();

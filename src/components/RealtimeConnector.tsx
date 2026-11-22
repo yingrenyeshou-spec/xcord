@@ -4,6 +4,8 @@ import { getSocket, reconnectSocket } from "@/lib/socket";
 import { refreshUnreadSoon } from "@/lib/unreadSync";
 import { pushBanner } from "@/lib/bannerBus";
 import { setDnd } from "@/lib/dndState";
+import { playUiSound } from "@/lib/uiSounds";
+import { isFighterScreenActive } from "@/lib/fighterNet";
 
 // アプリ全体で1度だけソケット接続を確立、通知を受け取る
 // uiMode を渡すと、Xモードで見ている最中にDiscordモード(チャンネル)の
@@ -106,6 +108,11 @@ export default function RealtimeConnector({
         "group_invite", "group_admin_promoted", "group_admin_demoted",
       ];
       const isMessageLike = ["channel_message", "mention", "dm", "group_message"].includes(n?.type);
+      // UI効果音（C提案）：見ている画面の通知・取り込み中は鳴らさない。
+      // バナー対象の通知だけ鳴らす（バナーのON/OFFとは独立した設定）。
+      if (!viewing && !muted() && bannerTypes.includes(n?.type)) {
+        playUiSound(isMessageLike ? "receive" : "notify");
+      }
       // notifyBanner が OFF の時はバナーを出さない（赤バッジ・未読・通知一覧は
       // 通常どおり更新される。OS通知・不在着信バナー・着信バナーは対象外）。
       if (
@@ -208,6 +215,24 @@ export default function RealtimeConnector({
     s.on("dm:call-log", onCallLog);
     s.on("unread:changed", onUnreadChanged);
     s.on("auth:expired", onAuthExpired);
+    // N-BGM2: クイックプレイのマッチング成立を、ファイター画面の外でも知らせる。
+    // ファイター画面を表示中のときは黙る (画面側が試合開始を処理するため)。
+    // バナーは sticky (自動で消えない) で、タップでファイター画面へ行く。
+    // 「取り込み中」の間は鳴らさない・出さない (他の通知と同じ扱い)。
+    const onFighterStart = () => {
+      if (isFighterScreenActive()) return;
+      if (muted()) return;
+      pushBanner({
+        tag: "fighter-match-found",
+        kind: "notification",
+        title: "スマブラ",
+        text: "対戦相手が見つかりました！タップして対戦画面へ。",
+        href: "/games#fighter-online",
+        sticky: true,
+      });
+      playUiSound("notify");
+    };
+    s.on("fighter:start", onFighterStart);
     window.addEventListener("presence:visibility-changed", onVisibilityChanged as EventListener);
     window.addEventListener("presence:status-changed", onStatusChanged as EventListener);
     // タブに戻った時は、スリープ中に取りこぼした未読を取り直す。
@@ -234,6 +259,7 @@ export default function RealtimeConnector({
       s.off("dm:call-log", onCallLog);
       s.off("unread:changed", onUnreadChanged);
       s.off("auth:expired", onAuthExpired);
+      s.off("fighter:start", onFighterStart);
       window.removeEventListener("presence:visibility-changed", onVisibilityChanged as EventListener);
       window.removeEventListener("presence:status-changed", onStatusChanged as EventListener);
       document.removeEventListener("visibilitychange", onVisible);

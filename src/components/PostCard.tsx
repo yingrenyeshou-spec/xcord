@@ -13,6 +13,9 @@ import PostAnalyticsModal from "@/components/PostAnalyticsModal";
 import { getSocket } from "@/lib/socket";
 import MentionText from "./MentionText";
 import { toReactionItems, ReactionItem } from "./ReactionBar";
+import { useLongPress } from "@/hooks/useLongPress";
+import { playUiSound } from "@/lib/uiSounds";
+import { recordQuestEvent } from "@/lib/quests";
 import UserBadge from "./UserBadge";
 import MentionInput from "./MentionInput";
 import PostImages from "./PostImages";
@@ -274,6 +277,9 @@ export default function PostCard({
   const likeReaction = reactions.find((r) => r.emoji === "❤️");
   const isLiked = !!likeReaction?.reacted;
   const likeCount = likeReaction?.count || 0;
+  // スーパーいいね（`super:❤️` 行。長押しで付ける。件数には数えない）。
+  const superLikeReaction = reactions.find((r) => r.emoji === "super:❤️");
+  const isSuperLiked = !!superLikeReaction?.reacted;
   const postUrl = typeof window !== "undefined" ? `${window.location.origin}/post/${post.id}` : `/post/${post.id}`;
 
   const repost = async () => {
@@ -356,6 +362,8 @@ export default function PostCard({
       });
       if (!res.ok) throw new Error("failed");
       const data = await res.json();
+      playUiSound("react");
+      if (!wasLiked) recordQuestEvent("like");
       // 通知は /api/posts/[id]/reaction 側(サーバー)で保存 + プッシュ済み
     } catch {
       // 2026-11-22 日次 #9: 失敗時に無言で戻さない。
@@ -371,6 +379,49 @@ export default function PostCard({
       likeBusyRef.current = false;
     }
   };
+
+  // スーパーいいねのトグル（長押し用。toggleLike と同じ楽観更新＋ロールバック）。
+  const toggleSuperLike = async () => {
+    if (likeBusyRef.current) return;
+    likeBusyRef.current = true;
+    const wasSuper = isSuperLiked;
+    setReactions((prev) => {
+      const idx = prev.findIndex((r) => r.emoji === "super:❤️");
+      if (idx >= 0) {
+        const updated = [...prev];
+        updated[idx] = { ...updated[idx], count: Math.max(0, updated[idx].count + (wasSuper ? -1 : 1)), reacted: !wasSuper };
+        return updated;
+      }
+      return [...prev, { emoji: "super:❤️", count: 1, reacted: true }];
+    });
+    try {
+      const res = await fetch(`/api/posts/${post.id}/reaction`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ emoji: "super:❤️" }),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data.error || "スーパーいいねに失敗しました");
+      }
+      playUiSound("react");
+      if (!wasSuper) recordQuestEvent("react");
+    } catch (e: any) {
+      alert(e?.message || "スーパーいいねに失敗しました");
+      setReactions((prev) => {
+        const idx = prev.findIndex((r) => r.emoji === "super:❤️");
+        if (idx < 0) return prev;
+        const updated = [...prev];
+        updated[idx] = { ...updated[idx], count: Math.max(0, updated[idx].count + (wasSuper ? 1 : -1)), reacted: wasSuper };
+        return updated;
+      });
+    } finally {
+      likeBusyRef.current = false;
+    }
+  };
+
+  // いいねボタンの長押し（550ms）でスーパーいいねに切り替える。
+  const lpLike = useLongPress(() => { toggleSuperLike(); });
 
   const toggleBookmark = async () => {
     const wasBookmarked = bookmarked;
@@ -554,7 +605,7 @@ export default function PostCard({
   return (
     <>
       <article
-        className={`post-enter post-shell relative border-b border-app ${size === "large" ? "py-4 post-shell-featured" : "py-3"} transition-colors ${announcementTone} ${closeTone} ${selfTone} ${actionMenuOpen ? "z-40 relative" : "z-0"} ${linkToThread ? "cursor-pointer hover:bg-[rgba(255,255,255,0.025)]" : ""}`}
+        className={`post-enter post-shell relative border-b border-app ${size === "large" ? "py-4 post-shell-featured" : "py-3"} transition-colors hover:bg-[rgba(255,255,255,0.025)] ${announcementTone} ${closeTone} ${selfTone} ${actionMenuOpen ? "z-40 relative" : "z-0"} ${linkToThread ? "cursor-pointer" : ""}`}
         style={{ "--enter-delay": `${enterDelay}ms` } as React.CSSProperties}
         onClick={handleArticleClick}
         onKeyDown={handleArticleKeyDown}
@@ -943,9 +994,16 @@ export default function PostCard({
                   </div>
                 )}
               </div>
-              <button onClick={(e) => { e.stopPropagation(); toggleLike(); }} className={`like-btn icon-action hover:text-[var(--action-like)] ${isLiked ? "text-[var(--action-like)]" : ""} ${justLiked ? "just-liked" : ""}`} style={{ "--hover-bg": "var(--action-like-bg)", "--like-color": "var(--action-like)" } as React.CSSProperties}>
+              <button
+                onClick={(e) => { e.stopPropagation(); if (lpLike.consumeFired()) return; toggleLike(); }}
+                onPointerDown={(e) => lpLike.start(e)}
+                onPointerUp={lpLike.cancel}
+                onPointerLeave={lpLike.cancel}
+                onContextMenu={(e) => e.preventDefault()}
+                title={isSuperLiked ? "スーパーいいね済み（長押しで解除）" : "長押しでスーパーいいね"}
+                className={`like-btn icon-action hover:text-[var(--action-like)] ${isSuperLiked ? "text-amber-500 super-liked" : isLiked ? "text-[var(--action-like)]" : ""} ${justLiked ? "just-liked" : ""} ${lpLike.pressing ? "scale-125" : ""}`} style={{ "--hover-bg": "var(--action-like-bg)", "--like-color": "var(--action-like)" } as React.CSSProperties}>
                 <span className="relative inline-flex items-center justify-center">
-                  <Heart size={18} className="like-icon" fill={isLiked ? "currentColor" : "none"} />
+                  <Heart size={18} className="like-icon" fill={isLiked || isSuperLiked ? "currentColor" : "none"} />
                   <span className="burst-ring" />
                   <span className="spark" style={{ "--sx": "-10px", "--sy": "-8px" } as React.CSSProperties} />
                   <span className="spark" style={{ "--sx": "10px", "--sy": "-8px" } as React.CSSProperties} />

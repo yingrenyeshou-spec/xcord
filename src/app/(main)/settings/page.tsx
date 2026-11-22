@@ -20,6 +20,7 @@ import { AVATAR_DECORATION_IDS, AVATAR_DECORATION_LABELS, BADGE_META, EQUIPPABLE
 import { SavedAccount, readSavedAccounts, removeSavedAccount, saveAccount, cacheCurrentSessionToken, activateSavedAccount } from "@/lib/savedAccounts";
 import { isValidAccentColor } from "@/lib/validation";
 import { isActivityHidden, setActivityHidden } from "@/lib/activity";
+import { getUiSoundPrefs, setUiSoundPrefs, playUiSound, type UiSoundPrefs } from "@/lib/uiSounds";
 import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
 
 const fetcher = async (url: string) => {
@@ -52,7 +53,10 @@ const UI_MODES = [
 ];
 
 export default function SettingsPage() {
-  const { data: me, mutate } = useSWR("/api/me", fetcher);
+  // 2026-11-22 1541 #2: /api/me は strictFetcher にする。従来の fetcher は
+  // 失敗時に undefined を返し、読込前に「保存」を押すと空のプロフィールで
+  // 全項目が上書きされた。失敗時は error を表示する。
+  const { data: me, error: meError, mutate } = useSWR("/api/me", strictFetcher);
   const [tab, setTab] = useState<"profile" | "appearance" | "uimode" | "password" | "privacy" | "notifications" | "devices" | "accounts" | "ai" | "support" | "trash">("profile");
   const mainScrollRef = useRef<HTMLElement>(null);
   // D4: Esc で設定を閉じる（閉じるボタンの ESC 表示どおり。/home へ戻る）。
@@ -132,6 +136,8 @@ export default function SettingsPage() {
   });
   // 通知バナーの表示（既定ON）。OFF にしても赤バッジ・未読・通知一覧は更新される。
   const [notifyBanner, setNotifyBanner] = useState(true);
+  // UI効果音（C提案）：この端末だけの設定（localStorage）。
+  const [uiSoundPrefs, setUiSoundPrefsState] = useState<UiSoundPrefs>(() => getUiSoundPrefs());
   // センシティブな投稿の表示方法: "show" | "blur" | "hide"（既定は blur）
   const [sensitiveVisibility, setSensitiveVisibility] = useState<"show" | "blur" | "hide">("blur");
   const [bgmEnabled, setBgmEnabled] = useState(false);
@@ -224,6 +230,12 @@ export default function SettingsPage() {
 
   const saveProfile = async () => {
     if (savingProfile) return;
+    // 2026-11-22 1541 #2: me が読めていない間は保存しない。読込前・読込失敗時に
+    // 空の state を送ると表示名・自己紹介・アバター等が一斉に消える。
+    if (!me) {
+      setMsg("プロフィール情報を読み込めていません。少し待ってからもう一度お試しください");
+      return;
+    }
     setSavingProfile(true);
     try {
     const payload: any = { displayName, bio, location: profileLocation, website, birthday: birthday || null, avatarUrl, bannerUrl, xHandle: normalizeSocialHandle(xHandle), instagramHandle: normalizeSocialHandle(instagramHandle), customStatus, aiPersonaNotes, avatarDecoration, badges: equippedBadges };
@@ -693,7 +705,8 @@ export default function SettingsPage() {
               </div>
             </div>
           </div>
-          <button className="btn" onClick={saveProfile} disabled={savingProfile}>保存</button>
+          <button className="btn" onClick={saveProfile} disabled={savingProfile || !me}>保存</button>
+          {meError && <div className="text-sm text-red-400">プロフィールの読み込みに失敗しました。ページを再読み込みしてください。</div>}
         </div>
       )}
 
@@ -831,6 +844,29 @@ export default function SettingsPage() {
             <div className="font-bold">通知バナー</div>
             <p className="text-sm text-muted mb-2">いいね・フォロー・DM・メンションなどの通知を、画面上部のバナーで表示します（既定：オン）。オフにしても赤バッジ・未読・通知一覧は通常どおり更新されます。着信・不在着信のバナーはこの設定に関わらず表示されます。</p>
             <NotifyToggle label="通知バナーを表示する" checked={notifyBanner} onChange={() => toggleNotifyBanner()} />
+          </div>
+          <div className="card space-y-1">
+            <div className="font-bold">サウンド</div>
+            <p className="text-sm text-muted mb-2">通知・メッセージ送信・ボイス参加などの効果音を鳴らします。この端末だけの設定です。着信音のミュートとは別です。</p>
+            <NotifyToggle
+              label="効果音を鳴らす"
+              checked={uiSoundPrefs.enabled}
+              onChange={() => setUiSoundPrefsState(setUiSoundPrefs({ enabled: !uiSoundPrefs.enabled }))}
+            />
+            <div className="flex items-center gap-2 mt-2">
+              <span className="text-xs text-muted shrink-0">音量</span>
+              <input
+                type="range"
+                min={0}
+                max={100}
+                value={Math.round(uiSoundPrefs.volume * 100)}
+                onChange={(e) => { const v = Number(e.target.value) / 100; setUiSoundPrefsState(setUiSoundPrefs({ volume: v })); }}
+                className="flex-1"
+                aria-label="効果音の音量"
+              />
+              <span className="text-xs text-muted w-9 text-right tabular-nums">{Math.round(uiSoundPrefs.volume * 100)}%</span>
+              <button type="button" onClick={() => playUiSound("notify")} className="btn-ghost px-3 py-1.5 text-xs shrink-0">試聴</button>
+            </div>
           </div>
           <div className="card space-y-1">
             <p className="text-sm text-muted mb-2">通知として受け取りたい種類を選べます。サーバー内のメッセージやDMは常に通知一覧の対象外です(@メンション時を除く)。</p>

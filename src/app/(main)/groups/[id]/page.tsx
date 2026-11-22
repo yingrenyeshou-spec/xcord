@@ -21,6 +21,8 @@ import GroupSettingsModal from "@/components/GroupSettingsModal";
 import GroupCallPanel from "@/components/GroupCallPanel";
 import { useVoiceCall } from "@/contexts/VoiceCallContext";
 import { runChatCommand } from "@/lib/chatCommands";
+import { playUiSound } from "@/lib/uiSounds";
+import { recordQuestEvent } from "@/lib/quests";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
 
@@ -390,12 +392,16 @@ export default function GroupChatPage() {
       const msg = await res.json().catch(() => ({}));
       if (res.ok) {
         setText(""); setImages([]); setReplyTo(null);
+        playUiSound("send");
+        recordQuestEvent("message");
         // サーバーは pushGroupMessage を呼んでからレスポンスを返すため、
         // ソケットの group:new が先に届くのが通常。onNew と同じく
         // id で重複除去し、2重表示を防ぐ。
         mutate((prev: any[] = []) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]), { revalidate: false });
       } else if (res.status === 429) {
-        alert(msg.error);
+        // 2026-11-22 1341 #17: 429 だけネイティブ alert() だったのを、他の失敗と
+        // 同じトーストに統一する（連打でモーダルダイアログが出て操作が止まるのを防ぐ）。
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: msg.error || "メッセージの送信間隔が短すぎます", kind: "discord" } }));
       } else {
         // 429 以外の失敗も無言にしない (入力は残し、再送できるようにする)。
         notifySendFailed();

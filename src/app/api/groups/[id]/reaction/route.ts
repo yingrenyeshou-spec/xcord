@@ -5,6 +5,8 @@ import { prisma } from "@/lib/prisma";
 import { pushGroupReaction } from "@/lib/realtimeNotify";
 import { isRateLimited } from "@/lib/rateLimit";
 import { isValidReactionEmoji } from "@/lib/validation";
+import { isSuperEmoji, checkSuperDailyLimit, SUPER_DAILY_LIMIT } from "@/lib/superReaction";
+import { notExpiredWhere } from "@/lib/dmPrivacy";
 
 // POST /api/groups/[id]/reaction  body: { messageId, emoji }
 // 1:1 DM の /api/dm/[userId]/reaction と同じく、既存なら外し、無ければ付けるトグル。
@@ -25,7 +27,10 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   const userId = session.user.id;
   const member = await prisma.groupMember.findUnique({ where: { conversationId_userId: { conversationId: params.id, userId } } });
   if (!member) return NextResponse.json({ error: "このグループのメンバーではありません" }, { status: 403 });
-  const message = await prisma.groupMessage.findUnique({ where: { id: messageId }, select: { conversationId: true, senderId: true } });
+  // 2026-11-22 1341 #15: 期限切れメッセージにはリアクションできない。
+  // findUnique は where に一意キーしか取れないため findFirst に変え、
+  // notExpiredWhere() を付ける（DM 版のリアクションと同じ方式）。
+  const message = await prisma.groupMessage.findFirst({ where: { id: messageId, ...notExpiredWhere() }, select: { conversationId: true, senderId: true } });
   if (!message || message.conversationId !== params.id) return NextResponse.json({ error: "メッセージが見つかりません" }, { status: 404 });
   // 2026-11-22 05:41 #10: 1:1 DM のリアクションと同じく、リアクターと
   // メッセージ送信者の間にブロック関係があれば 403 にする。無いとブロック
@@ -54,6 +59,10 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     }
     reacted = false;
   } else {
+    // スーパーリアクションは1日5回まで（superReaction.ts）。
+    if (isSuperEmoji(emoji) && !(await checkSuperDailyLimit(prisma.groupMessageReaction, userId))) {
+      return NextResponse.json({ error: `スーパーリアクションは1日${SUPER_DAILY_LIMIT}回までです` }, { status: 429 });
+    }
     try {
       await prisma.groupMessageReaction.create({ data: { userId, messageId, emoji } });
     } catch (e: any) {

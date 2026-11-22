@@ -9,6 +9,7 @@ import { canInteractWithPost } from "@/lib/postAccess";
 import { hasActiveTimeout } from "@/lib/timeout";
 import { requireAdminSession } from "@/lib/requireAdmin";
 import { isValidReactionEmoji } from "@/lib/validation";
+import { isSuperEmoji, checkSuperDailyLimit, SUPER_DAILY_LIMIT } from "@/lib/superReaction";
 
 // 2026-11-20 11:41 #10: いいね/リポスト件数のライブ更新。
 // pushPostCounts は realtimeNotify.ts に集約 (2026-11-20 バックエンド小修正)。
@@ -81,6 +82,10 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
       authorPrivate: post.author?.isPrivate,
     });
     if (!allowed) return NextResponse.json({ error: "この投稿は表示できません" }, { status: 403 });
+    // スーパーリアクションは1日5回まで（superReaction.ts）。
+    if (isSuperEmoji(emoji) && !(await checkSuperDailyLimit(prisma.postReaction, userId))) {
+      return NextResponse.json({ error: `スーパーリアクションは1日${SUPER_DAILY_LIMIT}回までです` }, { status: 429 });
+    }
     try {
       await prisma.postReaction.create({ data: { userId, postId, emoji } });
     } catch (e: any) {

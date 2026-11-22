@@ -18,9 +18,22 @@ import { ReplyComposerBanner, ReplyReference } from "@/components/ChatReply";
 import { startOutgoingCall, isCallActive } from "@/components/GlobalCallManager";
 import Avatar from "@/components/Avatar";
 import { runChatCommand } from "@/lib/chatCommands";
+import { playUiSound } from "@/lib/uiSounds";
+import { recordQuestEvent } from "@/lib/quests";
 import { usePresenceStatus } from "@/hooks/usePresenceStatus";
 
-const fetcher = (url: string) => fetch(url).then((r) => r.json());
+const fetcher = async (url: string) => {
+  const r = await fetch(url);
+  // 2026-11-22 1341 #10: !r.ok 時に throw し、SWR の error で失敗を表示する。
+  // 従来は通信障害時に messages が undefined のまま「会話を始めよう」の空表示になった
+  // （一覧側 dm/page.tsx と同じ修正）。
+  if (!r.ok) {
+    const err: any = new Error(`読み込みに失敗しました (${r.status})`);
+    err.status = r.status;
+    throw err;
+  }
+  return r.json();
+};
 const GROUP_WINDOW_MS = 5 * 60 * 1000;
 
 export default function DMChatPage() {
@@ -30,7 +43,7 @@ export default function DMChatPage() {
   const meId = (session?.user as any)?.id;
   const meName = session?.user?.name || "";
 
-  const { data: messages, mutate, isValidating } = useSWR(otherId ? `/api/dm/${otherId}` : null, fetcher, { refreshInterval: 30000 });
+  const { data: messages, error: messagesLoadError, mutate, isValidating } = useSWR(otherId ? `/api/dm/${otherId}` : null, fetcher, { refreshInterval: 30000 });
   // 2026-11-22 05:41 #1: 消えるメッセージは開いたままの画面でも期限で消す。
   // サーバーは取得時にしか期限切れを除外しない (notExpiredWhere) ため、
   // 描画側で expiresAt を見て除外し、1秒刻みで掃引する。10秒タイマーでも
@@ -407,12 +420,16 @@ export default function DMChatPage() {
         setText("");
         setImages([]);
         setReplyTo(null);
+        playUiSound("send");
+        recordQuestEvent("dm");
         // 2026-11-19 13:41 #6: サーバーは pushDmMessage を await してから
         // レスポンスを返すため、ソケットの dm:new が先に届くのが通常。
         // onNew と同じく id で重複除去し、2重表示を防ぐ。
         mutate((prev: any[] = []) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]), { revalidate: false });
       } else if (res.status === 429) {
-        alert(msg.error);
+        // 2026-11-22 1341 #17（DM側の同型）: 429 だけネイティブ alert() だったのを
+        // 他の失敗と同じトーストに統一する（グループ画面の send() と同じ）。
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: msg.error || "メッセージの送信間隔が短すぎます", kind: "discord" } }));
       } else {
         // 429 以外の失敗も無言にしない (入力は残し、再送できるようにする)。
         notifySendFailed();
@@ -425,6 +442,9 @@ export default function DMChatPage() {
   };
 
   const startEdit = (m: any) => {
+    // 2026-11-22 1341 #8: 画像のみメッセージは本文が空で PATCH が必ず 400 になる
+    // ため、編集自体を開かない（ボタン側でも非表示にする）。
+    if (!m.content) return;
     setEditingId(m.id);
     setEditText(m.content);
   };
@@ -432,7 +452,8 @@ export default function DMChatPage() {
   // ↑キーで直前の自分のメッセージを編集する（チャンネルと同じ）。
   const editLastOwnMessage = () => {
     if (text.trim() || images.length > 0) return;
-    const mine = [...allMessages].reverse().find((m: any) => m.senderId === meId);
+    // 2026-11-22 1341 #8: 画像のみメッセージは編集できないため飛ばす。
+    const mine = [...allMessages].reverse().find((m: any) => m.senderId === meId && m.content);
     if (mine) startEdit(mine);
   };
 
@@ -568,7 +589,9 @@ export default function DMChatPage() {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        alert(data.error || "通話を開始できませんでした");
+        // 2026-11-22 1341 #17（DM側の同型）: 通話開始の失敗もネイティブ alert()
+        // ではなくトーストに統一する。
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: data.error || "通話を開始できませんでした", kind: "discord" } }));
         return;
       }
       // data.callId は API 側で生成された DMCallLog の id。ここで生成済みなので
@@ -811,12 +834,21 @@ export default function DMChatPage() {
         {messagesError && (
           <div className="px-4 py-6 text-center text-sm text-muted">{messagesError}</div>
         )}
-        {!messagesError && safeMessages.length > 0 && hasMoreHistory && (
+        {/* 2026-11-22 1341 #10: 通信障害時は「会話を始めよう」の空表示にせず、
+            エラー表示＋再試行ボタンを出す（SWR の error。{error} JSON の
+            messagesError とは別経路）。 */}
+        {messagesLoadError && !messagesError && (
+          <div className="px-4 py-6 text-center">
+            <div className="text-sm text-muted">メッセージの読み込みに失敗しました</div>
+            <button type="button" className="btn text-sm mt-3" onClick={() => mutate()}>再試行する</button>
+          </div>
+        )}
+        {!messagesError && !messagesLoadError && safeMessages.length > 0 && hasMoreHistory && (
           <button type="button" className="load-more-history" onClick={loadMoreHistory} disabled={loadingMore}>
             {loadingMore ? "読み込み中…" : "さらに古いメッセージを読み込む"}
           </button>
         )}
-        {!timeline.length && !messagesError ? (
+        {!timeline.length && !messagesError && !messagesLoadError ? (
           <div className="discord-chat-empty">
             <Avatar src={partnerUser?.avatarUrl} name={partnerUser?.displayName} size={84} />
             <h2 className="discord-chat-empty-title">{partnerUser?.displayName || "このユーザー"}との会話を始めよう</h2>
@@ -877,6 +909,9 @@ export default function DMChatPage() {
             const isMine = m.senderId === meId;
             const isEditing = editingId === m.id;
             const reactions = aggregateReactions(m.reactions, meId);
+            // 2026-11-22 1341 #11: imageUrl 単体のDM（API直叩き等）も描画する。
+            // 従来は m.images しか見ず、imageUrl だけの行が空の吹き出しになった。
+            const imageUrls = m.images?.length ? m.images : m.imageUrl ? [m.imageUrl] : [];
             const startsBlock = !prevMsg || prevItem?.type !== "message" || prevMsg.senderId !== m.senderId || !isSameDay(prevMsg.createdAt, m.createdAt) || timeDiff(prevMsg.createdAt, m.createdAt) > GROUP_WINDOW_MS;
             const authorName = isMine ? meData?.displayName || meName || "あなた" : m.sender?.displayName || partnerUser?.displayName || "ユーザー";
             const authorAvatar = isMine ? meData?.avatarUrl || (session?.user as any)?.image || null : m.sender?.avatarUrl || partnerUser?.avatarUrl || null;
@@ -914,7 +949,7 @@ export default function DMChatPage() {
                             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10" /><path d="M8 14s1.5 2 4 2 4-2 4-2" /><line x1="9" y1="9" x2="9.01" y2="9" /><line x1="15" y1="9" x2="15.01" y2="9" /></svg>
                           </button>
                           <button onClick={() => beginReply(m)} className="message-action-btn" title="返信" aria-label="返信"><CornerUpLeft size={16} /></button>
-                          {isMine && <button onClick={() => startEdit(m)} className="message-action-btn" title="編集" aria-label="編集"><Pencil size={16} /></button>}
+                          {isMine && !!m.content && <button onClick={() => startEdit(m)} className="message-action-btn" title="編集" aria-label="編集"><Pencil size={16} /></button>}
                           {isMine && <span className="message-actions-divider" aria-hidden />}
                           {isMine && <button onClick={(e) => deleteMessage(m.id, e.shiftKey)} className="message-action-btn is-danger" title="削除(Shift+クリックで確認なしで削除)" aria-label="削除"><Trash2 size={16} /></button>}
                         </div>
@@ -944,7 +979,7 @@ export default function DMChatPage() {
                                 <MentionText content={m.content} edited={!!m.editedAt} />
                               </div>
                             )}
-                            <AttachmentGrid urls={m.images} maxSize={220} />
+                            <AttachmentGrid urls={imageUrls} maxSize={220} />
                             {!startsBlock && (
                               <div className="discord-message-foot">
                                 <span title={new Date(m.createdAt).toLocaleString("ja-JP")}>{formatClockTime(m.createdAt)}</span>

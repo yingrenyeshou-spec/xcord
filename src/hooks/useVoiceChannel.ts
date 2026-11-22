@@ -3,6 +3,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { getSocket } from "@/lib/socket";
 import { getIceServers } from "@/lib/iceServers";
 import { captureScreen } from "@/lib/screenCapture";
+import { playUiSound } from "@/lib/uiSounds";
+import { noteVoiceJoin, noteVoiceLeave } from "@/lib/quests";
 
 // Discordサーバーの ボイスチャンネル用 mesh WebRTC フック(複数人対応)
 
@@ -114,6 +116,10 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
   const stageAudienceRef = useRef(false);
   // 参加処理の実行中フラグ（二重参加ガード用）。
   const joiningRef = useRef(false);
+  // 2026-11-22 1341 #2: getUserMedia 待機中の参加を取り消すための世代番号。
+  // leave() で世代を進め、待機から戻った joinInner はストリームを即止めて
+  // voice:join を送らない（許可ダイアログ表示中に抜けるとゴースト参加になる）。
+  const joinGenRef = useRef(0);
   const [joining, setJoining] = useState(false);
   const channelIdRef = useRef<string | null>(null);
   const userIdRef = useRef<string | null>(null);
@@ -286,12 +292,21 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
     video: boolean,
     extras?: { displayName?: string; avatarUrl?: string }
   ) => {
+    // 2026-11-22 1341 #2: この参加試行の世代を取る。getUserMedia の待機中に
+    // leave() されると世代が進むため、戻った時点で参加を取りやめる。
+    const joinGen = ++joinGenRef.current;
     channelIdRef.current = channelId;
     userIdRef.current = userId;
     const stream = await navigator.mediaDevices.getUserMedia({
       video,
       audio: { echoCancellation: true, noiseSuppression: noiseSuppressionRef.current, autoGainControl: true },
     });
+    // 2026-11-22 1341 #2: 待機中に抜けていたら、取得したストリームを即止めて
+    // 参加しない。止めないと許可後に voice:join が送られマイクが生きたまま残る。
+    if (joinGen !== joinGenRef.current) {
+      stream.getTracks().forEach((t) => t.stop());
+      return false;
+    }
     const audioTrack = stream.getAudioTracks()[0];
     // PTT 中は参加直後から無音（Vキーを押すまで話せない）。
     const initialAudio = pttEnabledRef.current ? false : audioEnabled;
@@ -338,6 +353,7 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
       // D5: 参加の視覚フィードバック用に名前付きで記録する。
       // voice:peer-joined は他参加者にだけ届く（自分には voice:state が来る）。
       pushCallEvent("join", displayName || name || "参加者");
+      playUiSound("join");
       // #15: offer 作成・送信の失敗を握りつぶさない。未処理の rejected promise
       // になると無言で接続が止まるため、失敗時はピアを外してトーストを出す。
       try {
@@ -401,6 +417,7 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
       // （接続失敗時の dropPeer 経路では出さない。あくまで明示的な退出のみ）
       const leaving = peersRef.current.find((p) => p.socketId === socketId);
       if (leaving) pushCallEvent("leave", leaving.displayName || leaving.name || "参加者");
+      playUiSound("leave");
       dropPeer(socketId);
     };
     // B-39: 参加を拒否された（満員・タイムアウト）。取得済みのマイク／カメラを止め、
@@ -412,6 +429,13 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
       localStreamRef.current = null;
       setLocalStream(null);
       cleanup();
+      // 2026-11-22 1341 #6: reason=replaced は別タブで参加し直した旧タブ。
+      // エラーではないため「参加できませんでした」は出さず、DM側と同じ文言で
+      // 静かに抜ける（CallModal の call:join-denied replaced と同じ扱い）。
+      if (reason === "replaced") {
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "別のタブで通話に参加したため、このタブの通話を終了しました" } }));
+        return;
+      }
       const text = reason === "full"
         ? "このボイスチャンネルは満員です"
         : reason === "timeout"
@@ -460,6 +484,7 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
     };
     soundboardHandlerRef.current = onSoundboardPlayed;
     s.on("soundboard:played", onSoundboardPlayed);
+    return true;
   }, [createPC, audioEnabled, dropPeer, pushCallEvent]);
 
   // 二重参加ガード付きの参加処理。連打・二重実行で getUserMedia と
@@ -477,7 +502,12 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
     joiningRef.current = true;
     setJoining(true);
     try {
-      await joinInner(channelId, userId, name, video, extras);
+      // 2026-11-22 1341 #2: 待機中に抜けて参加が取りやめになった場合は、
+      // 参加音・クエスト記録・カメラ再送をしない。
+      const joinedOk = await joinInner(channelId, userId, name, video, extras);
+      if (!joinedOk) return;
+      playUiSound("join");
+      noteVoiceJoin();
       // #15 フォローアップ (2026-11-21 2141): サーバーは join 時の申告フラグを
       // 無視して video=false で初期化するため、カメラONで参加した場合は
       // join 直後に toggle で送り直す。同じソケットからの emit は順序通りに
@@ -493,6 +523,14 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
   }, [joinInner]);
 
   const leave = useCallback(() => {
+    // 2026-11-22 1341 #2: getUserMedia 待機中の参加試行を取り消す。
+    // 世代を進めないと、許可後に joinInner が参加を完了してしまう。
+    joinGenRef.current++;
+    // 参加していない状態での leave（アンマウント時の掃除など）では音も記録もしない。
+    if (channelIdRef.current) {
+      noteVoiceLeave();
+      playUiSound("leave");
+    }
     const s = getSocket();
     if (channelIdRef.current) s.emit("voice:leave", { channelId: channelIdRef.current });
     detachListeners();
@@ -525,9 +563,16 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
         stream.addTrack(track);
         setLocalStream(new MediaStream(stream.getTracks()));
 
+        // 2026-11-22 1341 #3: 画面共有中は映像 sender が画面トラックで
+        // 塞がっている。ここでカメラを addTrack すると映像 sender が2本に
+        // なり、相手にカメラが「○○の画面」として届く。共有中は sender に
+        // 載せず、共有終了時の復帰用に覚えておくだけにする
+        // （stopScreenShare が cameraTrackRef を sender へ戻す）。
+        const sharingScreen = !!screenTrackRef.current && screenTrackRef.current.readyState === "live";
+        if (sharingScreen) cameraTrackRef.current = track;
         const channelId = channelIdRef.current;
         const userId = userIdRef.current;
-        if (channelId && userId) {
+        if (channelId && userId && !sharingScreen) {
           for (const [socketId, pc] of pcsRef.current.entries()) {
             pc.addTrack(track, stream);
             const offer = await pc.createOffer();
@@ -844,11 +889,21 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
       if (channelIdRef.current) getSocket().emit("voice:toggle-audio", { channelId: channelIdRef.current, audio: false });
       setPttActive(false);
     };
+    // 2026-11-22 1341 #5: Vキーを押したまま Alt+Tab すると keyup が別アプリへ
+    // 行き、マイクが開いたままになる。フォーカスを失った時点でマイクを閉じる。
+    const onBlur = () => {
+      const track = localStreamRef.current?.getAudioTracks()[0];
+      if (track) track.enabled = false;
+      if (channelIdRef.current) getSocket().emit("voice:toggle-audio", { channelId: channelIdRef.current, audio: false });
+      setPttActive(false);
+    };
     window.addEventListener("keydown", down);
     window.addEventListener("keyup", up);
+    window.addEventListener("blur", onBlur);
     return () => {
       window.removeEventListener("keydown", down);
       window.removeEventListener("keyup", up);
+      window.removeEventListener("blur", onBlur);
       setPttActive(false);
     };
   }, [joined, pttEnabled]);

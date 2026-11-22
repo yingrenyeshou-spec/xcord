@@ -6,6 +6,7 @@ import { pushDmReaction } from "@/lib/realtimeNotify";
 import { notExpiredWhere } from "@/lib/dmPrivacy";
 import { isRateLimited } from "@/lib/rateLimit";
 import { isValidReactionEmoji } from "@/lib/validation";
+import { isSuperEmoji, checkSuperDailyLimit, SUPER_DAILY_LIMIT } from "@/lib/superReaction";
 
 export async function POST(req: Request, context: { params: Promise<{ userId: string }> }) {
   const params = await context.params;
@@ -61,6 +62,10 @@ export async function POST(req: Request, context: { params: Promise<{ userId: st
     }
     reacted = false;
   } else {
+    // スーパーリアクションは1日5回まで（superReaction.ts）。
+    if (isSuperEmoji(emoji) && !(await checkSuperDailyLimit(prisma.dMReaction, userId))) {
+      return NextResponse.json({ error: `スーパーリアクションは1日${SUPER_DAILY_LIMIT}回までです` }, { status: 429 });
+    }
     try {
       await prisma.dMReaction.create({ data: { userId, messageId, emoji } });
     } catch (e: any) {
