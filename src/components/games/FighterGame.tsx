@@ -23,7 +23,7 @@ import { ALL_BGM_SONGS, getIllitPlayerState } from "@/lib/illitBgm";
 import { interpAttackPose, interpStatePose, interpThrowPose, THROW_RELEASE_F } from "@/lib/fighterKeyframes";
 import { FighterRenderer3D, poseHeightFactor, type Fighter3DInput } from "@/lib/fighterRenderer3d";
 import { reportGameResult } from "@/lib/gameStats";
-import { loadKoStars, recordKoStars, koStarsShown } from "@/lib/fighterKoStars";
+import { loadKoStars, recordMatchKoStars, koStarsShown } from "@/lib/fighterKoStars";
 import { playFighterSfx, isFighterMuted, setFighterMuted, ensureFighterAudio } from "@/lib/fighterSounds";
 import type { FighterSfxKind } from "@/lib/fighterSounds";
 import { playCharSfx } from "@/lib/fighterCharSounds";
@@ -1857,6 +1857,30 @@ function drawGyroItems(ctx: Ctx, m: MatchState) {
     }
     const bob = item.grounded ? 0 : Math.sin(m.time * 5) * 2;
     drawGyro(ctx, item.x, item.y + bob, 13, m.time * 14);
+  }
+}
+
+/** 地面に落ちているリモートボム (L-NEW-2。本家: 投げた爆弾は地面に落ちて誰でも
+    拾える投げアイテムになる)。飛び道具の爆弾と同じ見た目 (暗い球体＋黄色い星＋導火線)。 */
+function drawBombItems(ctx: Ctx, m: MatchState) {
+  for (const item of m.bombItems ?? []) {
+    if (item.grounded) {
+      ctx.fillStyle = "rgba(0,0,0,0.25)";
+      ctx.beginPath();
+      ctx.ellipse(item.x, item.y + 6, 14, 4, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    const bob = item.grounded ? 0 : Math.sin(m.time * 5) * 2;
+    ctx.fillStyle = "#141226";
+    circle(ctx, item.x, item.y + bob, 13);
+    ctx.fillStyle = "#ffd60a";
+    drawStar(ctx, item.x + 8, item.y + bob - 15, 6, 2.5, 5);
+    ctx.strokeStyle = "#8d5524";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(item.x, item.y + bob - 13);
+    ctx.lineTo(item.x + 8, item.y + bob - 17);
+    ctx.stroke();
   }
 }
 
@@ -4101,7 +4125,7 @@ const FRAME_STAND_W: Record<CharacterId, number> = {
 function drawCharacter(
   ctx: Ctx, charId: CharacterId, cx: number, cy: number, size: number,
   facing: 1 | -1, t: number, pose: FighterPose, anim: FighterAnim = IDLE_ANIM,
-  extra?: { crown?: boolean; capeSway?: number; heldCrown?: boolean; egg?: boolean; morphBall?: boolean; parryGlow?: boolean; frameImg?: FighterFrameImage | null; framePose?: string; colorFilter?: string; swallowing?: boolean; inhaling?: boolean; shocked?: boolean },
+  extra?: { crown?: boolean; capeSway?: number; heldCrown?: boolean; heldBomb?: boolean; egg?: boolean; morphBall?: boolean; parryGlow?: boolean; frameImg?: FighterFrameImage | null; framePose?: string; colorFilter?: string; swallowing?: boolean; inhaling?: boolean; shocked?: boolean },
 ) {
   // swallowing/inhaling (K-36): 飲み込み中は体が膨らみ、吸い込み中は口を大きく開ける。
   const ch = getCharacter(charId);
@@ -5254,6 +5278,13 @@ function drawCharacter(
   // オーバーレイ側でも星3個と二重に描いていた)。
   // 拾った王冠を持っている (手元に小さく描く。本家: 投げアイテムとして持つ)。
   if (extra?.heldCrown) drawCrown(ctx, 26, -4, 8, 0.3);
+  // 拾った爆弾を持っている (手元に小さく描く。L-NEW-2。本家: 投げアイテムとして持つ)。
+  if (extra?.heldBomb) {
+    ctx.fillStyle = "#141226";
+    circle(ctx, 26, -4, 8);
+    ctx.fillStyle = "#ffd60a";
+    drawStar(ctx, 31, -14, 4, 1.8, 5);
+  }
   // タマゴ化 (ヨッシーのタマゴ産み): 卵の殻を上から描く。中の被害者は
   // 殻越しに薄く見える (白いシェル + 緑の斑点)。本家にない模様は付けない。
   if (extra?.egg) {
@@ -7888,9 +7919,19 @@ function drawKoKindOverlay(ctx: CanvasRenderingContext2D, m: MatchState, scale: 
       ctx.globalAlpha = Math.max(0, 1 - p);
       ctx.translate(sx, sy);
       const koScale = Math.max(0.3, 1 - p * 0.65);
-      const koFlip = Math.cos(p * Math.PI * 4);
-      ctx.rotate(Math.sin(p * Math.PI * 3) * 0.45);
-      ctx.scale(koScale * Math.max(0.3, Math.abs(koFlip)) * (koFlip < 0 ? -1 : 1), koScale);
+      // V-2209-NEW2: 前向きスピンの例外キャラ (本家 SmashWiki「Star KO」:
+      // Mr. Game & Watch・クラウド・カムイ・ガオガエン・リドリー・インクリング・
+      // シュルク・ジョーカー・ミェンミェン・ホムラ・ヒカリ・ソラは通常のタンブル
+      // 通り前向きにスピンする。他は横向きタンブル。xcord のロースターでは
+      // ジョーカーのみ該当)。
+      if (f.charId === "joker") {
+        ctx.rotate(p * Math.PI * 4);
+        ctx.scale(koScale, koScale);
+      } else {
+        const koFlip = Math.cos(p * Math.PI * 4);
+        ctx.rotate(Math.sin(p * Math.PI * 3) * 0.45);
+        ctx.scale(koScale * Math.max(0.3, Math.abs(koFlip)) * (koFlip < 0 ? -1 : 1), koScale);
+      }
       drawCharacter(ctx, f.charId, 0, 0, f.h, f.facing, m.time, "idle", computeFighterAnim(f, m.time));
       ctx.restore();
       ctx.save();
@@ -8285,7 +8326,7 @@ function drawBobOmb(ctx: CanvasRenderingContext2D, b: { x: number; y: number }, 
 }
 
 // 着地の土ぼこり (メテオ着地 / タンブル着地)。
-type DustPuff = { x: number; y: number; vx: number; vy: number; r: number; life: number; max: number };
+type DustPuff = { x: number; y: number; vx: number; vy: number; r: number; life: number; max: number; light?: boolean; color?: string; dx?: number; dy?: number };
 
 function spawnDustBurst(dust: DustPuff[], x: number, y: number, n: number) {
   for (let i = 0; i < n; i++) {
@@ -8311,19 +8352,45 @@ function spawnTumbleSmoke(dust: DustPuff[], x: number, y: number) {
   if (dust.length > 60) dust.splice(0, dust.length - 60);
 }
 
+// N-0906-B: 光の軌跡 (本家 SmashWiki「Knockback」: 高ふっとびでは攻撃者色の
+// 太い光の軌跡が付く)。煙 (V-E33) と同じ位置に置き、吹っ飛び方向へ筋を引く。
+// 光はその場に留まる (速度を持たないため drawDust の減速・上昇は適用しない)。
+function spawnLightTrail(dust: DustPuff[], x: number, y: number, color: string, dx: number, dy: number) {
+  dust.push({ x, y, vx: 0, vy: 0, r: 11, life: 16, max: 16, light: true, color, dx, dy });
+  if (dust.length > 60) dust.splice(0, dust.length - 60);
+}
+
 function drawDust(ctx: CanvasRenderingContext2D, dust: DustPuff[]) {
   for (let i = dust.length - 1; i >= 0; i--) {
     const p = dust[i];
     p.life -= 1;
-    p.x += p.vx * 0.016;
-    p.y += p.vy * 0.016;
-    p.vx *= 0.96;
-    p.vy = p.vy * 0.96 - 6;
+    if (!p.light) {
+      p.x += p.vx * 0.016;
+      p.y += p.vy * 0.016;
+      p.vx *= 0.96;
+      p.vy = p.vy * 0.96 - 6;
+    }
     if (p.life <= 0) {
       dust.splice(i, 1);
       continue;
     }
     const k = p.life / p.max;
+    // N-0906-B: 光の軌跡 (本家 SmashWiki「Knockback」: 高ふっとびでは攻撃者色の
+    // 太い光の軌跡が付く)。煙と同じ位置に置き、吹っ飛び方向へ筋を引く。
+    if (p.light) {
+      ctx.save();
+      ctx.globalAlpha = k * 0.8;
+      ctx.strokeStyle = p.color ?? "#ffffff";
+      ctx.lineWidth = Math.max(2, p.r * 0.5 * k);
+      ctx.lineCap = "round";
+      const lx = p.dx ?? 1, ly = p.dy ?? 0;
+      ctx.beginPath();
+      ctx.moveTo(p.x - lx * p.r * 1.1, p.y - ly * p.r * 1.1);
+      ctx.lineTo(p.x + lx * p.r * 1.1, p.y + ly * p.r * 1.1);
+      ctx.stroke();
+      ctx.restore();
+      continue;
+    }
     ctx.save();
     ctx.globalAlpha = k * 0.55;
     ctx.fillStyle = "#d8cfc0";
@@ -8344,6 +8411,7 @@ function updateLandingDust(
   meteor: (number | null)[],
   fighters: MatchState["fighters"],
   time: number,
+  colors: string[],
 ) {
   fighters.forEach((f, i) => {
     const p = prev[i];
@@ -8365,6 +8433,13 @@ function updateLandingDust(
     const tumbleSpd = Math.hypot(f.vx, f.vy);
     if (!f.grounded && f.tumble && f.damage >= 80 && tumbleSpd >= 500) {
       spawnTumbleSmoke(dust, f.x + f.w / 2 - (f.vx / tumbleSpd) * 30, f.y + f.h / 2 - (f.vy / tumbleSpd) * 30);
+      // N-0906-B: 光の軌跡 (本家 SmashWiki「Knockback」: 高ふっとびでは
+      // 攻撃者色の太い光の軌跡が付く。煙 (V-E33) より高い閾値 1000px/s で、
+      // 煙と同じ位置に攻撃者色の筋を置く)。
+      if (tumbleSpd >= 1000 && f.lastHitBy != null) {
+        const atk = colors[f.lastHitBy - 1];
+        if (atk) spawnLightTrail(dust, f.x + f.w / 2 - (f.vx / tumbleSpd) * 30, f.y + f.h / 2 - (f.vy / tumbleSpd) * 30, atk, f.vx / tumbleSpd, f.vy / tumbleSpd);
+      }
     }
     // V-1706-20: ダッシュの土煙 (本家: ダッシュ開始・方向転換時に白いパフが出る)。
     // ダッシュ攻撃の発動・走り出し (|vx| が 350 を超えた瞬間)・走行中の方向転換で出す。
@@ -9058,6 +9133,7 @@ function drawFighter(ctx: Ctx, f: MatchState["fighters"][number], t: number, pla
     colorFilter: filter ?? "",
     capeSway: Math.min(9, Math.abs(f.vx) / 55) + (f.grounded ? 0 : 3.5) + (f.hitstun > 0 || f.tumble ? 6 : 0) + (f.attack ? 1.5 : 0),
     heldCrown: f.heldCrownOf != null,
+    heldBomb: f.heldBombOf != null,
     egg: f.swallowed?.egg === true,
     morphBall: f.charId === "samus" && f.samusBallT > 0,
     // K-36: 誰かを飲み込んでいるときは体が膨らみ、吸い込み中は口を大きく開ける。
@@ -10838,7 +10914,7 @@ export default function FighterGame() {
   const pausedRef = useRef(false);
   const phaseRef = useRef<Phase>("select");
   const popRef = useRef<{ x: number; y: number; text: string; life: number; big: boolean; color?: string }[]>([]);
-  const sparkRef = useRef<{ x: number; y: number; life: number; max: number; big: boolean; effect?: HitEffect; shield?: boolean; color?: string }[]>([]);
+  const sparkRef = useRef<{ x: number; y: number; life: number; max: number; big: boolean; effect?: HitEffect; shield?: boolean; color?: string; deadly?: boolean; angleRad?: number }[]>([]);
   // KO スプラッシュ・衝撃波・画面フラッシュ (演出用。エンジンには触らない)。
   const koSplashRef = useRef<{ x: number; y: number; life: number; max: number; final: boolean; dirX: number; dirY: number; color: string }[]>([]);
   const ringRef = useRef<{ x: number; y: number; life: number; max: number }[]>([]);
@@ -10881,6 +10957,10 @@ export default function FighterGame() {
   const [playerCount, setPlayerCount] = useState(4);
   // V-2201-NEW2: ローカル対戦の FSメーター ON/OFF (本家: ルールのトグル)。
   const [fsMeterOn, setFsMeterOn] = useState(false);
+  // S-2211-02: ふっとび率 (本家 Launch rate。既定 1.0。0.5〜2.0)。
+  const [launchRate, setLaunchRate] = useState(1);
+  // S-2211-03: ステージハザード ON/OFF (本家: Ultimate で ON/OFF できる。既定 ON)。
+  const [hazardsOn, setHazardsOn] = useState(true);
   // V-2201-NEW7: 「Ready to fight!」バナーの確認音は初回表示時に 1 回だけ鳴らす。
   const readyBannerPlayedRef = useRef(false);
   const [selP3, setSelP3] = useState<CharacterId>(() => randomCharId("kirby"));
@@ -11086,6 +11166,8 @@ export default function FighterGame() {
           tapJump: ctlSettings.tapJump,
           stickSensitivity: ctlSettings.stickSensitivity,
           fsMeterOn,
+          launchRate,
+          hazardsOn,
         })
       : mode === "training"
       ? createMatch({
@@ -11103,6 +11185,8 @@ export default function FighterGame() {
           trainingFixedDamage: trainingFixed,
           trainingDamage,
           fsMeterOn,
+          launchRate,
+          hazardsOn,
         })
       : createMatch({
           stageId,
@@ -11118,6 +11202,8 @@ export default function FighterGame() {
           tapJump: ctlSettings.tapJump,
           stickSensitivity: ctlSettings.stickSensitivity,
           fsMeterOn,
+          launchRate,
+          hazardsOn,
         });
     // ステージフォーム (P2-11): Ω化／戦場化は足場だけ差し替える (ブラスト・背景は元のステージのまま)。
     applyStageForm(m, stageForm);
@@ -11156,7 +11242,7 @@ export default function FighterGame() {
     tauntMsgIdxRef.current += 1; // V-2106-11: 試合ごとにアピール定型文を回転。
     setPhase("fight");
     phaseRef.current = "fight";
-  }, [selP1, selP2, selP3, selP4, stageId, stocks, timeLimit, stageForm, tagP1, tagP2, tagP3, tagP4, staminaHp, playerCount, trainingBehavior, trainingDamage, trainingFixed, fsMeterOn]);
+  }, [selP1, selP2, selP3, selP4, stageId, stocks, timeLimit, stageForm, tagP1, tagP2, tagP3, tagP4, staminaHp, playerCount, trainingBehavior, trainingDamage, trainingFixed, fsMeterOn, launchRate, hazardsOn]);
 
   useEffect(() => {
     modeRef.current = mode;
@@ -11286,6 +11372,12 @@ export default function FighterGame() {
       taunt: keys.has(KM.taunt) || t.taunt || pad.input.taunt,
       down: keys.has(KM.down) || t.down || pad.input.down,
       shield: keys.has(KM.shield) || t.shield || pad.input.shield,
+      // S-2106-24: すり抜け降りの感度用。ゲームパッドの stickY (D-pad = ±1、
+      // スティック = 生値)。キーボードは undefined (フル傾き扱い)。
+      stickY: pad.input.stickY,
+      // S-2106-18: カズヤの挑発方向 (横だけデモンズラース)。上・下キーで
+      // 方向を決め、どちらも押していなければ横扱い。
+      tauntDir: (keys.has(KM.up) || t.up || pad.input.up) ? "up" : (keys.has(KM.down) || t.down || pad.input.down) ? "down" : "side",
     };
     // S-NEW26: Cスティック (1P のみ。2P には Cスティック相当のキーはない)。
     applyCStickInput(p1, keys, cfg.cstick, cstickRef.current, tRef.current);
@@ -11304,6 +11396,8 @@ export default function FighterGame() {
         special: keys.has(cfg.p2.special),
         grab: keys.has(cfg.p2.grab),
         taunt: keys.has(cfg.p2.taunt),
+        // S-2106-18: カズヤの挑発方向 (横だけデモンズラース)。
+        tauntDir: keys.has(cfg.p2.up) ? "up" : keys.has(cfg.p2.down) ? "down" : "side",
         down: keys.has(cfg.p2.down),
         shield: keys.has(cfg.p2.shield),
       });
@@ -11318,6 +11412,8 @@ export default function FighterGame() {
         special: keys.has(cfg.p2.special),
         grab: keys.has(cfg.p2.grab),
         taunt: keys.has(cfg.p2.taunt),
+        // S-2106-18: カズヤの挑発方向 (横だけデモンズラース)。
+        tauntDir: keys.has(cfg.p2.up) ? "up" : keys.has(cfg.p2.down) ? "down" : "side",
         down: keys.has(cfg.p2.down),
         shield: keys.has(cfg.p2.shield),
       });
@@ -11715,6 +11811,7 @@ export default function FighterGame() {
       detectReflectFlash(m);
       drawCrownItems(ctx, m);
       drawGyroItems(ctx, m);
+      drawBombItems(ctx, m);
       drawSteveWorld(ctx, m);
       drawSteveMinePops(ctx, m);
       detectThrowFlash(m);
@@ -11750,7 +11847,7 @@ export default function FighterGame() {
       if (m.bobOmb) drawBobOmb(ctx, m.bobOmb, m.time);
 
       // 着地の土ぼこり (メテオ着地 / タンブル着地。ワールド座標)。
-      updateLandingDust(dustRef.current, landPrevRef.current, meteorRef.current, m.fighters, m.time);
+      updateLandingDust(dustRef.current, landPrevRef.current, meteorRef.current, m.fighters, m.time, PLAYER_COLORS);
       drawDust(ctx, dustRef.current);
       // 崖つかみパーティクル (V-B2: ledge への遷移で白い小閃光)。
       detectLedgeGrab(m.fighters, prevLedgeRef.current, sparkRef.current);
@@ -11846,6 +11943,45 @@ export default function FighterGame() {
             }
           }
         }
+        // N-0906-A: 致命エフェクト (本家 SmashWiki「Knockback」Deadly Blow:
+        // KO が決まる威力の攻撃が当たった瞬間に赤と黒の稲妻が出る。ヒットより
+        // 少し遅れて出るため、火花より長めに残す)。赤と黒のジグザグ稲妻を
+        // 電気属性と同じ形で描く (色だけ赤・黒に変える)。
+        if (s.deadly) {
+          for (let i = 0; i < 4; i++) {
+            const a = Math.PI / 4 + (i / 4) * Math.PI * 2;
+            const px = Math.cos(a), py = Math.sin(a);
+            const qx = -py, qy = px;
+            const r1 = (s.big ? 64 : 44) + prog * 20;
+            const r0 = 8 + prog * 14;
+            const zig = i % 2 === 0 ? 1 : -1;
+            ctx.strokeStyle = i % 2 === 0 ? "#ff2a2a" : "#111111";
+            ctx.lineWidth = 5;
+            ctx.beginPath();
+            ctx.moveTo(s.x + px * r0, s.y + py * r0);
+            ctx.lineTo(s.x + px * (r1 * 0.35) + qx * 6 * zig, s.y + py * (r1 * 0.35) + qy * 6 * zig);
+            ctx.lineTo(s.x + px * (r1 * 0.6) + qx * -7 * zig, s.y + py * (r1 * 0.6) + qy * -7 * zig);
+            ctx.lineTo(s.x + px * (r1 * 0.85) + qx * 5 * zig, s.y + py * (r1 * 0.85) + qy * 5 * zig);
+            ctx.lineTo(s.x + px * r1, s.y + py * r1);
+            ctx.stroke();
+          }
+        }
+        // N-0906-B: アングルインジケーター (本家 SmashWiki「Knockback」:
+        // ヒット時に吹っ飛び角度を示す破片・泡・線が出る)。吹っ飛び方向
+        // (s.angleRad) に沿って 5 枚の小片を散らす。
+        if (s.angleRad != null) {
+          ctx.strokeStyle = eff === "flame" ? "#ffb020" : eff === "electric" ? "#7fd4ff" : "#ffffff";
+          ctx.lineWidth = 3;
+          for (let i = -2; i <= 2; i++) {
+            const a = s.angleRad + i * 0.22;
+            const r0 = 16 + prog * 10;
+            const r1 = 34 + prog * 22 - Math.abs(i) * 4;
+            ctx.beginPath();
+            ctx.moveTo(s.x + Math.cos(a) * r0, s.y + Math.sin(a) * r0);
+            ctx.lineTo(s.x + Math.cos(a) * r1, s.y + Math.sin(a) * r1);
+            ctx.stroke();
+          }
+        }
         // 魔法は煌めき: 中心の周りに小さな星 (4 点) を散らす。
         if (eff === "magic") {
           ctx.fillStyle = "#7df9ff";
@@ -11909,6 +12045,7 @@ export default function FighterGame() {
       drawRadar(ctx, m, scale, cx, cy, PLAYER_COLORS.map((c, i) => (modeRef.current === "cpu" && i === 1 ? "#9ca3af" : c)), radarSizeRef.current);
       for (const c of m.crownItems ?? []) drawOffscreenItemMarker(ctx, c.x, c.y, "#ffd60a", scale, cx, cy);
       for (const g of m.gyroItems ?? []) drawOffscreenItemMarker(ctx, g.x, g.y, "#c8ccd4", scale, cx, cy);
+      for (const b of m.bombItems ?? []) drawOffscreenItemMarker(ctx, b.x, b.y, "#141226", scale, cx, cy);
       if (m.bobOmb) drawOffscreenItemMarker(ctx, m.bobOmb.x, m.bobOmb.y, "#222222", scale, cx, cy);
 
       // パリィの暗転 (V-P1): パリィ中は画面全体が暗くなる (白フラッシュではない)。
@@ -12014,7 +12151,7 @@ export default function FighterGame() {
             sparkRef.current.push({ x: h.x, y: h.y, life: 18, max: 18, big: false, shield: true, color: shieldColor });
           } else {
             popRef.current.push({ x: h.x, y: h.y - 10, text: `${h.damage}%`, life: 60, big: h.heavy });
-            sparkRef.current.push({ x: h.x, y: h.y, life: 30, max: 30, big: h.heavy, effect: h.effect });
+            sparkRef.current.push({ x: h.x, y: h.y, life: 30, max: 30, big: h.heavy, effect: h.effect, deadly: h.deadly, angleRad: h.angleRad });
             // 被弾フラッシュの大きさ用に直近のヒットを記録 (drawFighter が読む)。
             hitFlashById.set(h.victim, { at: m.time, damage: h.damage });
             // 重い一撃ほど画面フラッシュを大きく (本家式: 白い閃光だけ。画面の揺れは
@@ -12073,12 +12210,9 @@ export default function FighterGame() {
             p2: resultRows[1],
             players: resultRows,
           });
-          // V-T1c: 通算 KO 数を記録 (1試合1回。reportedRef でガード済み。S-NEW24: 全員分)。
-          let ks = koStars;
-          for (const f of m.fighters) {
-            if (f.kos > 0) ks = recordKoStars(f.charId, f.kos, f.charId, 0);
-          }
-          setKoStars(ks);
+          // V-T1c: 前試合の KO 数を記録 (1試合1回。reportedRef でガード済み。S-NEW24: 全員分。本家の
+          // KO スターはその試合で取ったストック数の tally のため、通算ではなく上書きする)。
+          setKoStars(recordMatchKoStars(m.fighters.map((f) => ({ charId: f.charId, kos: f.kos }))));
           const humanWon = modeRef.current === "cpu" ? m.winner === 1 : false;
           if (modeRef.current === "cpu") {
             reportGameResult("fighter", humanWon ? "win" : "lose", {
@@ -12447,9 +12581,9 @@ export default function FighterGame() {
         <PortraitCanvas charId={ch.id} size={64} face />
         <span className="fg-font text-xs font-black leading-none text-white">{ch.name}</span>
         <span className="text-[10px] font-bold leading-none text-white/50">{SERIES_MARK[CHAR_SERIES[ch.id]] ?? "?"} {CHAR_SERIES[ch.id]}</span>
-        {/* V-T1c: 通算 KO スター (本家のセレクト画面の KO スター。5 個まで表示し、6 個以上は ×N)。 */}
+        {/* V-T1c: 前試合の KO スター (本家のセレクト画面の KO スターはその試合で取ったストック数。5 個まで表示し、6 個以上は ×N)。 */}
         {koStars[ch.id] > 0 && (
-          <span className="text-[11px] leading-none text-amber-300" title={`通算KO ${koStars[ch.id]}`}>{"★".repeat(koStarsShown(koStars[ch.id]))}{koStars[ch.id] > 5 ? `×${koStars[ch.id]}` : ""}</span>
+          <span className="text-[11px] leading-none text-amber-300" title={`前試合のKO ${koStars[ch.id]}`}>{"★".repeat(koStarsShown(koStars[ch.id]))}{koStars[ch.id] > 5 ? `×${koStars[ch.id]}` : ""}</span>
         )}
         {(isP1 || isP2) && (
           <span className="absolute left-1 top-1 flex gap-1">
@@ -12471,7 +12605,7 @@ export default function FighterGame() {
       if (sels[s] === id) { setPickSlot(s); return; }
     }
     setters[pickSlot](id);
-    const order: ("p1" | "p2" | "p3" | "p4")[] = mode === "ffa" ? ["p1", "p2", "p3", "p4"] : ["p1", "p2"];
+    const order: ("p1" | "p2" | "p3" | "p4")[] = mode === "ffa" ? (playerCount >= 4 ? ["p1", "p2", "p3", "p4"] : playerCount >= 3 ? ["p1", "p2", "p3"] : ["p1", "p2"]) : ["p1", "p2"];
     const idx = order.indexOf(pickSlot);
     setPickSlot(order[(idx + 1) % order.length]);
   };
@@ -12480,7 +12614,7 @@ export default function FighterGame() {
     const setters = { p1: setSelP1, p2: setSelP2, p3: setSelP3, p4: setSelP4 } as const;
     const sels = { p1: selP1, p2: selP2, p3: selP3, p4: selP4 } as const;
     setters[slot](randomCharId(sels[slot]));
-    const order: ("p1" | "p2" | "p3" | "p4")[] = mode === "ffa" ? ["p1", "p2", "p3", "p4"] : ["p1", "p2"];
+    const order: ("p1" | "p2" | "p3" | "p4")[] = mode === "ffa" ? (playerCount >= 4 ? ["p1", "p2", "p3", "p4"] : playerCount >= 3 ? ["p1", "p2", "p3"] : ["p1", "p2"]) : ["p1", "p2"];
     const idx = order.indexOf(slot);
     setPickSlot(order[(idx + 1) % order.length]);
   };
@@ -12689,13 +12823,42 @@ export default function FighterGame() {
                 </button>
                 <span className="text-[11px] text-white/50">オンにすると必殺ワザゲージがたまり、満タンでビリビリする（最後の切りふだ自体は未実装）。</span>
               </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-white/60">ふっとび率</span>
+                {[
+                  { v: 0.5, label: "0.5倍" },
+                  { v: 1, label: "1.0倍" },
+                  { v: 2, label: "2.0倍" },
+                ].map((o) => (
+                  <button
+                    key={o.v}
+                    type="button"
+                    onClick={() => setLaunchRate(o.v)}
+                    className={`px-2.5 py-1 rounded-full font-bold ${launchRate === o.v ? "bg-white text-slate-900" : "bg-white/10 text-white/80"}`}
+                  >
+                    {o.label}
+                  </button>
+                ))}
+                <span className="text-[11px] text-white/50">ふっとびだけが変わります（ダメージは変わりません）。0.5倍は撃墜しにくく、2.0倍はすぐ撃墜されます。固定ふっとびの技には効きません。</span>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-white/60">ステージハザード</span>
+                <button
+                  type="button"
+                  onClick={() => setHazardsOn((v) => !v)}
+                  className={`rounded-full px-3 py-1 text-xs font-bold transition active:scale-95 ${hazardsOn ? "bg-amber-400 text-slate-900" : "bg-white/10 text-white/80 hover:bg-white/20"}`}
+                >
+                  {hazardsOn ? "ハザード：オン" : "ハザード：オフ"}
+                </button>
+                <span className="text-[11px] text-white/50">オフにするとポケモンスタジアム2の変形とドリーランドの風が止まります（ブリンスタの酸は止まりません）。</span>
+              </div>
               {mode === "ffa" && (
                 <div className="flex flex-wrap items-center gap-1.5">
                   <span className="text-white/60">人数</span>
-                  <button type="button" aria-label="人数を減らす" onClick={() => setPlayerCount((n) => Math.max(3, n - 1))} disabled={playerCount <= 3} className="px-2.5 py-1 rounded-full font-bold bg-white/10 text-white/80 hover:bg-white/20 disabled:opacity-40">－</button>
+                  <button type="button" aria-label="人数を減らす" onClick={() => setPlayerCount((n) => Math.max(2, n - 1))} disabled={playerCount <= 2} className="px-2.5 py-1 rounded-full font-bold bg-white/10 text-white/80 hover:bg-white/20 disabled:opacity-40">－</button>
                   <span className="px-1 font-bold text-white">{playerCount}人</span>
                   <button type="button" aria-label="人数を増やす" onClick={() => setPlayerCount((n) => Math.min(4, n + 1))} disabled={playerCount >= 4} className="px-2.5 py-1 rounded-full font-bold bg-white/10 text-white/80 hover:bg-white/20 disabled:opacity-40">＋</button>
-                  <span className="text-[11px] text-white/50">P1・P2 は人間、P3・P4 は CPU です。5〜8人は対戦人数の拡張が必要なため未対応です。</span>
+                  <span className="text-[11px] text-white/50">2〜4人。P1・P2 は人間、P3・P4 は CPU です。5〜8人は selP5〜8・HUD・エンジンの拡張が必要なため未対応です。</span>
                 </div>
               )}
               {mode === "training" && (
@@ -12769,7 +12932,7 @@ export default function FighterGame() {
             <div className="space-y-3">
               <div className="flex flex-wrap items-center gap-1.5">
                 <span className="text-white/60 text-xs">選ぶ枠</span>
-                {((mode === "ffa" ? ["p1", "p2", "p3", "p4"] : ["p1", "p2"]) as ("p1" | "p2" | "p3" | "p4")[]).map((s) => (
+                {((mode === "ffa" ? (playerCount >= 4 ? ["p1", "p2", "p3", "p4"] : playerCount >= 3 ? ["p1", "p2", "p3"] : ["p1", "p2"]) : ["p1", "p2"]) as ("p1" | "p2" | "p3" | "p4")[]).map((s) => (
                   <button
                     key={s}
                     type="button"
@@ -12779,6 +12942,14 @@ export default function FighterGame() {
                     {s === "p1" ? "1Pを選ぶ" : s === "p2" ? (mode === "cpu" ? "CPUを選ぶ" : mode === "training" ? "ダミーを選ぶ" : "2Pを選ぶ") : s === "p3" ? "3P (CPU) を選ぶ" : "4P (CPU) を選ぶ"}
                   </button>
                 ))}
+                {mode === "ffa" && (
+                  <>
+                    <span className="text-white/60 text-xs">人数</span>
+                    <button type="button" aria-label="人数を減らす" onClick={() => setPlayerCount((n) => Math.max(2, n - 1))} disabled={playerCount <= 2} className="px-2.5 py-1 rounded-full font-bold bg-white/10 text-white/80 hover:bg-white/20 disabled:opacity-40">－</button>
+                    <span className="px-1 font-bold text-white text-xs">{playerCount}人</span>
+                    <button type="button" aria-label="人数を増やす" onClick={() => setPlayerCount((n) => Math.min(4, n + 1))} disabled={playerCount >= 4} className="px-2.5 py-1 rounded-full font-bold bg-white/10 text-white/80 hover:bg-white/20 disabled:opacity-40">＋</button>
+                  </>
+                )}
                 <span className="text-xs text-white/60">
                   1P: <span className="font-bold text-white">{selChar1.name}</span> ／ {mode === "cpu" ? "CPU" : mode === "training" ? "ダミー" : "2P"}: <span className="font-bold text-white">{selChar2.name}</span>
                   {mode === "ffa" && (<> ／ 3P: <span className="font-bold text-white">{getCharacter(selP3).name}</span>{playerCount >= 4 && (<> ／ 4P: <span className="font-bold text-white">{getCharacter(selP4).name}</span></>)}</>)}

@@ -1,6 +1,7 @@
-// V-T1c: 通算 KO 数 (本家のセレクト画面の KO スター用)。
-// gameStats にはキャラ別 KO の通算がないため、軽量な localStorage カウンタで持つ。
-// 試合終了時に勝敗に関係なく両者の KO 数を加算する (1試合1回だけ呼ぶこと)。
+// V-T1c: 前試合の KO 数 (本家のセレクト画面の KO スター用。SmashWiki
+// 「Character selection screen」: 他プレイヤーから取ったストック数を数える =
+// その試合での tally。通算ではないため、試合終了時にその試合の KO 数で
+// 上書きする。表示は 1試合1回だけ呼ぶこと)。
 // オンラインは onEnd で displayRef の最終スナップショットから読む
 // (fighter:end が最終スナップショットより先に届いた場合は最終 KO が 1 個少なく数えることがある)。
 import type { CharacterId } from "./fighterCharacters";
@@ -24,10 +25,12 @@ export function loadKoStars(): Record<string, number> {
   }
 }
 
-export function recordKoStars(p1Char: CharacterId, p1Kos: number, p2Char: CharacterId, p2Kos: number): Record<string, number> {
-  const map = loadKoStars();
-  if (p1Kos > 0) map[p1Char] = (map[p1Char] ?? 0) + Math.floor(p1Kos);
-  if (p2Kos > 0) map[p2Char] = (map[p2Char] ?? 0) + Math.floor(p2Kos);
+/** 前試合の KO 数を記録する (その試合の全員分で上書きする。通算ではない)。 */
+export function recordMatchKoStars(players: { charId: CharacterId; kos: number }[]): Record<string, number> {
+  const map: Record<string, number> = {};
+  for (const p of players) {
+    if (p.kos > 0) map[p.charId] = Math.floor(p.kos);
+  }
   try {
     localStorage.setItem(KO_STARS_KEY, JSON.stringify(map));
   } catch { /* 容量不足時は保存しない */ }

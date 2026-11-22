@@ -38,6 +38,8 @@ export type FighterLobbyInfo = {
   maxPlayers: number;
   stageMode?: FighterStageMode;
   teamMode?: boolean;
+  /** N-TEAM-ATK: 味方攻撃が ON か (サーバーが fighter:lobby に載せる)。 */
+  teamAttack?: boolean;
 };
 
 export type FighterStartInfo = {
@@ -51,8 +53,9 @@ export type FighterStartInfo = {
   /** 相手のユーザーID (サーバーが送る場合のみ。結果の opponentId 送信用) */
   opponentId?: string;
   /** N-FFA-ONLINE: 自分以外の参加者一覧 (3〜4人乱闘。1v1 では 1 人)。 */
-  opponents?: { name: string; userId?: string; slot: number }[];
-  /** N-FFA-ONLINE: 参加人数 (2〜4)。サーバーが fighter:start に載せる。 */
+  opponents?: { name: string; userId?: string; slot: number; charId?: string }[];
+  /** N-FFA-ONLINE: 参加人数 (2〜8)。サーバーが fighter:start に載せる。
+   * N-FFA-58: 5〜8人はサーバー対応後に有効 (現状は 2〜4 のみ)。 */
   playerCount?: number;
   /** P1-1: クイックプレイで組んだ試合かどうか。 */
   quickplay?: boolean;
@@ -64,10 +67,19 @@ export type FighterStartInfo = {
   itemsOn?: boolean;
   /** N-QP-TEAM: チーム戦か (サーバーが fighter:start に載せる)。 */
   teamMode?: boolean;
+  /** N-TEAM-ATK: 味方攻撃が ON か (サーバーが fighter:start に載せる。
+      クイックプレイでは常にオフ)。 */
+  teamAttack?: boolean;
   /** N-QP-TEAM: スロットごとのチーム (0=赤 / 1=青 / -1=なし)。サーバーが fighter:start に載せる。 */
   teams?: number[];
   /** N-HOSTSTAGE: 選ばれたステージ種別 (サーバーが fighter:start に載せる)。 */
   stageMode?: FighterStageMode;
+  /** O-COOP: 協力プレイの試合かどうか (サーバーが fighter:start に載せる。
+   * サーバー対応前は送られてこない。true のとき coopSlot が自分の
+   * 相方 (同じ端末の2人目) のスロット)。 */
+  coop?: boolean;
+  /** O-COOP: 相方 (同じ端末の2人目) のスロット番号 (1〜4)。 */
+  coopSlot?: number;
 };
 
 /** P1-1: 戦闘力 (Elo レート) の増減。サーバーが fighter:end に載せる。 */
@@ -278,6 +290,15 @@ export type FighterAck = {
   allowedDiff?: number;
   /** P1-1: キューから抜けたかどうか (cancel の応答)。 */
   removed?: boolean;
+  /** N-WARN-TIMING2: 利用停止ゲートの照会結果 (fighter:penalty-gate の応答)。
+   * blocked = 利用停止中、warningText = 警告文、suspendReason =
+   * "disconnect" | "grief" | "both"、disconnects/griefs = 直近の違反回数。 */
+  blocked?: boolean;
+  warningText?: string | null;
+  suspendReason?: string | null;
+  disconnects?: number;
+  /** N-BGM: クイックプレイ待機中の確認 ping の応答 (待機秒数)。 */
+  waitSec?: number;
   /** P1-1: 自分のキャラ別レート一覧 (fighter:ratings の応答)。 */
   ratings?: FighterRatingEntry[];
   /** O-RGSP: ロースターGSP (fighter:ratings の応答)。 */
@@ -342,7 +363,7 @@ let matchQuickplay = false;
 // 再接続時にキューから外れている (サーバーが古い socketId の項目を掃除する)
 // ため、connect 時に同じ条件で入り直す。
 let qpQueued = false;
-let qpLastOpts: { charId?: CharacterId; stocks?: number; timeLimit?: number; stageWishes?: string[]; ruleAny?: boolean; staminaHp?: number; stageForm?: FighterStageForm; playerCount?: number; fsMeterOn?: boolean; itemsOn?: boolean; teamMode?: boolean } = {};
+let qpLastOpts: { charId?: CharacterId; stocks?: number; timeLimit?: number; stageWishes?: string[]; ruleAny?: boolean; staminaHp?: number; stageForm?: FighterStageForm; playerCount?: number; fsMeterOn?: boolean; itemsOn?: boolean; teamMode?: boolean; coopCharId?: CharacterId } = {};
 let latestState: MatchState | null = null;
 let inputTimer: ReturnType<typeof setInterval> | null = null;
 let seq = 0;
@@ -376,6 +397,130 @@ let quickplayStatusCb: ((info: FighterQuickplayStatus) => void) | null = null;
 let quickplayRemovedCb: ((info: FighterQuickplayRemovedInfo) => void) | null = null;
 let listenersBound = false;
 
+// N-BGM2: クイックプレイ待機中の維持 ping (30秒ごと)。サーバー側の
+// fighter:quickplay-ping は「ファイター画面外でも30秒ごとに ping を
+// 送る想定」で作られているが、クライアントはどこからも送っていなかった。
+// キューに入っている間だけ送る (qpQueued が false になったら止める)。
+// 5秒のレート制限に当たらないよう 30秒間隔・送信中は重ねない。
+let qpPingTimer: ReturnType<typeof setInterval> | null = null;
+let qpPingInFlight = false;
+function startQuickplayPingLoop() {
+  if (qpPingTimer) return;
+  qpPingTimer = setInterval(() => {
+    if (!qpQueued || qpPingInFlight) return;
+    const socket = getSocket();
+    if (!socket.connected) return;
+    qpPingInFlight = true;
+    socket.emit("fighter:quickplay-ping", {}, () => { qpPingInFlight = false; });
+    // ack が返らなくても次の周期で送れるよう、保険でフラグを戻す。
+    setTimeout(() => { qpPingInFlight = false; }, 8000);
+  }, 30000);
+}
+function stopQuickplayPingLoop() {
+  if (qpPingTimer) { clearInterval(qpPingTimer); qpPingTimer = null; }
+  qpPingInFlight = false;
+}
+
+// N-BGM2: ファイター画面 (FighterOnline) がマウントされているかどうか。
+// RealtimeConnector のグローバルな fighter:start 通知が、画面内にいるときは
+// 黙る (FighterOnline 自身が試合開始を処理するため) ための旗。
+let fighterScreenActive = false;
+/** N-BGM2: ファイター画面の表示状態を登録する (FighterOnline のマウント時に呼ぶ)。 */
+export function setFighterScreenActive(active: boolean) {
+  fighterScreenActive = active;
+}
+/** N-BGM2: ファイター画面が表示中かどうか (グローバル通知の抑止判定用)。 */
+export function isFighterScreenActive(): boolean {
+  return fighterScreenActive;
+}
+
+// O-COOP: 協力プレイ (同じ端末の2人目) の入力。サーバーが fighter:start に
+// coop + coopSlot を載せた試合でのみ有効になる (サーバー対応前は常に無効)。
+// 有効な間は 60Hz の入力送信に bits2 (相方の入力の12ビットパック) を載せる。
+// サーバーは未知のフィールドを無視するため、対応前でも送って害はない。
+let coopActive = false;
+let coopSlot: number | null = null;
+let coopInput: FighterInput | null = null;
+/** O-COOP: 協力プレイの有効/無効と相方のスロットを設定する (fighter:start の coop 応答用)。 */
+export function setCoopActive(active: boolean, slot?: number) {
+  coopActive = active;
+  coopSlot = active && typeof slot === "number" ? slot : null;
+  if (!active) coopInput = null;
+}
+/** O-COOP: 協力プレイ中かどうか。 */
+export function isCoopActive(): boolean {
+  return coopActive;
+}
+/** O-COOP: 相方 (同じ端末の2人目) の最新入力を保持する (60Hz ループが読む)。 */
+export function setCoopInput(input: FighterInput | null) {
+  coopInput = input;
+}
+
+/** N-BGM2: キュー維持 ping を1回送る (待機秒数の確認用。qpQueued のときだけ有効)。 */
+export async function sendQuickplayPing(): Promise<{ ok: boolean; waitSec?: number; error?: string }> {
+  bindListeners();
+  const res = await emitWithAck("fighter:quickplay-ping", {});
+  if (!res.ok) return { ok: false, error: res.error };
+  return { ok: true, waitSec: typeof res.waitSec === "number" ? res.waitSec : undefined };
+}
+
+/** N-WARN-TIMING2: 利用停止ゲートの照会結果。 */
+export type FighterPenaltyGateResult = {
+  ok: boolean;
+  error?: string;
+  blocked?: boolean;
+  warning?: boolean;
+  warningText?: string | null;
+  suspendedUntil?: number | null;
+  suspendReason?: string | null;
+  disconnects?: number;
+  griefs?: number;
+};
+/** N-WARN-TIMING2: 切断・放置/自滅ペナルティのゲート状態をサーバーへ照会する
+ * (ロビー表示・モード選択時用。サーバーは 1ソケットあたり 6秒に1回まで)。
+ * 失敗時 (rate-limited / timeout) は ok: false を返し、呼び出し側は
+ * 保存済みのペナルティ表示を残すこと。 */
+export async function queryPenaltyGate(): Promise<FighterPenaltyGateResult> {
+  bindListeners();
+  const res = await emitWithAck("fighter:penalty-gate", {}, 8000);
+  if (!res.ok) return { ok: false, error: res.error };
+  // 注意: FighterAck.warning は文字列 (警告文) のため、サーバーが返す
+  // warning 真偽値 (boolean) は warningText の有無から導出する
+  // (warning のとき warningText は必ず非空になる)。
+  const warningText = res.warningText ?? null;
+  return {
+    ok: true,
+    blocked: res.blocked === true,
+    warning: typeof warningText === "string" && warningText.length > 0,
+    warningText,
+    suspendedUntil: res.suspendedUntil ?? null,
+    suspendReason: res.suspendReason ?? null,
+    disconnects: res.disconnects ?? 0,
+    griefs: res.griefs ?? 0,
+  };
+}
+
+/** N-REPLAY-ONL2: サーバー記録の入力ペア (リプレイ用) の取得結果。 */
+export type FighterReplayFetchResult = {
+  ok: boolean;
+  error?: string;
+  frames?: Array<{ a: FighterInput; b: FighterInput; n: number }>;
+  total?: number;
+  truncated?: boolean;
+};
+/** N-REPLAY-ONL2: 今の対戦の入力ペアをサーバーから取る (2人対戦のみ記録)。
+ * 試合終了直後 (結果画面) に呼ぶこと。match.state が破棄された後は
+ * no-replay になる。5000件超は末尾だけ返る (truncated)。 */
+export async function fetchMatchReplayInputs(): Promise<FighterReplayFetchResult> {
+  bindListeners();
+  if (!matchId) return { ok: false, error: "no-match" };
+  const res = await emitWithAck("fighter:replay", {}, 15000);
+  if (!res.ok) return { ok: false, error: res.error };
+  const raw = res as unknown as { frames?: unknown; total?: number; truncated?: boolean };
+  if (!Array.isArray(raw.frames)) return { ok: false, error: "failed" };
+  return { ok: true, frames: raw.frames as Array<{ a: FighterInput; b: FighterInput; n: number }>, total: raw.total, truncated: raw.truncated === true };
+}
+
 function emitWithAck(event: string, payload: unknown, timeoutMs = 8000): Promise<FighterAck> {
   const socket = getSocket();
   return new Promise((resolve) => {
@@ -401,7 +546,12 @@ function reportAckError(res: FighterAck) {
  * left=1, right=2, jump=4, attack=8, down=16, shield=32, up=64,
  * special=128, grab=256, taunt=512。送信は約150B → 約40B になる。
  * サーバーは bits を受け取ったら10項目に戻す (旧形式の input オブジェクトも
- * 受け付ける)。seq と tick は残す (順序・遅延計算に要る)。 */
+ * 受け付ける)。seq と tick は残す (順序・遅延計算に要る)。
+ * N-2207-TAUNTDIR: 挑発の方向 (tauntDir) をビット 10-11 に追加する
+ * (0=横/未指定、1=上、2=下。12ビットパック)。古いクライアントは 10 ビット
+ * しか送らないため、サーバーは上位ビットが無ければ side 扱いにする
+ * (エンジン側も input.tauntDir ?? "side" でフォールバックする)。サーバー側の
+ * 展開も 12 ビット対応が必要 (報告のパッチ案参照)。 */
 export function packFighterInput(input: FighterInput): number {
   let bits = 0;
   if (input.left) bits |= 1;
@@ -414,16 +564,22 @@ export function packFighterInput(input: FighterInput): number {
   if (input.special) bits |= 128;
   if (input.grab) bits |= 256;
   if (input.taunt) bits |= 512;
+  // N-2207-TAUNTDIR: 挑発の方向 (tauntDir) をビット 10-11 に載せる。
+  if (input.tauntDir === "up") bits |= 1024;
+  else if (input.tauntDir === "down") bits |= 2048;
   return bits;
 }
 
-/** P1-2: ビットパックされた入力を10項目の真偽値に戻す (検証・互換用)。 */
+/** P1-2: ビットパックされた入力を10項目の真偽値に戻す (検証・互換用)。
+ * N-2207-TAUNTDIR: ビット 10-11 から tauntDir も戻す (無ければ "side")。 */
 export function unpackFighterInput(bits: number): FighterInput {
-  const b = Math.floor(bits) & 0x3ff;
+  const b = Math.floor(bits) & 0xfff;
+  const tauntDirBits = (b >> 10) & 3;
   return {
     left: !!(b & 1), right: !!(b & 2), jump: !!(b & 4), attack: !!(b & 8),
     down: !!(b & 16), shield: !!(b & 32), up: !!(b & 64), special: !!(b & 128),
     grab: !!(b & 256), taunt: !!(b & 512),
+    tauntDir: tauntDirBits === 1 ? "up" : tauntDirBits === 2 ? "down" : "side",
   };
 }
 
@@ -457,7 +613,9 @@ function startInputLoop() {
     // P0-D: 入力にティック刻みを付ける。
     // P1-2: 入力はビットパックして送る (約150B → 約40B)。
     // N-DESYNC: 直近スナップショットの ack (tick + チェックサム) を載せる。
-    socket.emit("fighter:input", { matchId, seq, tick: estimateTick(), bits: packFighterInput(currentInput), ...(lastAckTick >= 0 ? { ackTick: lastAckTick, ackHash: lastAckHash } : {}) });
+    // O-COOP: 協力プレイ中は相方の入力も bits2 に載せる (サーバーは
+    // coopSlot の入力として適用する。未対応サーバーは無視する)。
+    socket.emit("fighter:input", { matchId, seq, tick: estimateTick(), bits: packFighterInput(currentInput), protocolVersion: FIGHTER_PROTOCOL_VERSION, ...(lastAckTick >= 0 ? { ackTick: lastAckTick, ackHash: lastAckHash } : {}), ...(coopActive && coopInput ? { bits2: packFighterInput(coopInput) } : {}) });
   }, 1000 / 60);
 }
 
@@ -536,6 +694,7 @@ function bindListeners() {
     if (typeof info.quickplay === "boolean") matchQuickplay = info.quickplay;
     // P1-1: マッチしたのでキュー待機は終わり (再接続時の入り直し不要)。
     qpQueued = false;
+    stopQuickplayPingLoop();
     mySlot = info.you;
     // P0-D: 新しい試合は simTick が 0 から始まるため推定を初期化する。
     resetTickEstimate();
@@ -608,6 +767,7 @@ function bindListeners() {
   socket.on("fighter:quickplay-removed", (info: FighterQuickplayRemovedInfo) => {
     if (!info || typeof info.reason !== "string") return;
     qpQueued = false;
+    stopQuickplayPingLoop();
     if (quickplayRemovedCb) quickplayRemovedCb(info);
   });
   // 切断から復帰したら同じ対戦に自動で戻る (サーバー側が同一ユーザーとして復帰させる)。
@@ -619,8 +779,12 @@ function bindListeners() {
         socket.emit("fighter:quickplay", qpLastOpts, (res: FighterAck) => {
           if (!res || !res.ok) {
             qpQueued = false;
+            stopQuickplayPingLoop();
             if (res) reportAckError(res);
             if (quickplayRemovedCb) quickplayRemovedCb({ reason: (res && res.error) || "failed" });
+          } else {
+            // N-BGM2: 入り直せたので維持 ping も再開する。
+            startQuickplayPingLoop();
           }
         });
       }
@@ -644,9 +808,9 @@ function bindListeners() {
  * N-FFA-ONLINE: maxPlayers (2/3/4) も送る。サーバーが未対応なら無視される (1v1)。
  * N-HOSTSTAGE / N-QP-FSITEM / N-QP-TEAM: opts でステージ種別・FSメーター・
  * アイテム・チーム戦・作成者のチームも送る (チーム戦は 4 人部屋のときだけ有効)。 */
-export async function createMatch(stageId?: string, charId?: CharacterId, stocks?: number, timeLimit?: number, stageWishes?: string[], color?: number, staminaHp?: number, ctl?: { tapJump?: boolean; stickSensitivity?: number }, maxPlayers?: number, opts?: { stageMode?: FighterStageMode; fsMeterOn?: boolean; itemsOn?: boolean; teamMode?: boolean; team?: number }): Promise<FighterAck> {
+export async function createMatch(stageId?: string, charId?: CharacterId, stocks?: number, timeLimit?: number, stageWishes?: string[], color?: number, staminaHp?: number, ctl?: { tapJump?: boolean; stickSensitivity?: number }, maxPlayers?: number, opts?: { stageMode?: FighterStageMode; fsMeterOn?: boolean; itemsOn?: boolean; teamMode?: boolean; team?: number; teamAttack?: boolean }): Promise<FighterAck> {
   bindListeners();
-  const payload: { stageId?: string; charId?: CharacterId; stocks?: number; timeLimit?: number; stageWishes?: string[]; color?: number; staminaHp?: number; tapJump?: boolean; stickSensitivity?: number; maxPlayers?: number; stageMode?: FighterStageMode; fsMeterOn?: boolean; itemsOn?: boolean; teamMode?: boolean; team?: number; protocolVersion?: number } = {};
+  const payload: { stageId?: string; charId?: CharacterId; stocks?: number; timeLimit?: number; stageWishes?: string[]; color?: number; staminaHp?: number; tapJump?: boolean; stickSensitivity?: number; maxPlayers?: number; stageMode?: FighterStageMode; fsMeterOn?: boolean; itemsOn?: boolean; teamMode?: boolean; team?: number; teamAttack?: boolean; protocolVersion?: number } = {};
   if (stageId) payload.stageId = stageId;
   if (charId) payload.charId = charId;
   if (typeof color === "number") payload.color = Math.max(0, Math.min(7, Math.floor(color)));
@@ -663,7 +827,8 @@ export async function createMatch(stageId?: string, charId?: CharacterId, stocks
   if (Array.isArray(stageWishes) && stageWishes.length > 0) payload.stageWishes = stageWishes.slice(0, 3);
   // N-FFA-ONLINE: 乱闘の人数 (2/3/4。2 = 1v1・既定)。範囲外は送らない
   // (サーバーが 2 に寄せる)。
-  if (typeof maxPlayers === "number" && [2, 3, 4].includes(Math.floor(maxPlayers))) payload.maxPlayers = Math.floor(maxPlayers);
+  // N-FFA-58: 5〜8人も送れるようにする (サーバー対応前は 2 に寄せられる)。
+  if (typeof maxPlayers === "number" && [2, 3, 4, 5, 6, 7, 8].includes(Math.floor(maxPlayers))) payload.maxPlayers = Math.floor(maxPlayers);
   // N-HOSTSTAGE / N-QP-FSITEM / N-QP-TEAM: ステージ種別・FSメーター・
   // アイテム・チーム戦・作成者のチーム。サーバーが未対応なら無視される。
   if (opts?.stageMode) payload.stageMode = opts.stageMode;
@@ -671,6 +836,8 @@ export async function createMatch(stageId?: string, charId?: CharacterId, stocks
   if (opts?.itemsOn === true) payload.itemsOn = true;
   if (opts?.teamMode === true) payload.teamMode = true;
   if (opts?.team === 0 || opts?.team === 1) payload.team = opts.team;
+  // N-TEAM-ATK: 味方攻撃 (既定オフ。オンのときだけ送る。サーバーが未対応なら無視される)。
+  if (opts?.teamAttack === true) payload.teamAttack = true;
   payload.protocolVersion = FIGHTER_PROTOCOL_VERSION;
   const res = await emitWithAck("fighter:create", payload);
   if (res.ok && res.matchId) {
@@ -743,9 +910,9 @@ export async function recoverMatch(): Promise<FighterAck> {
  * N-QP-FSITEM / N-QP-TEAM: fsMeterOn / itemsOn / teamMode で FSメーター・
  * アイテム・チーム戦を希望できる (チーム戦は 4 人のときだけ有効)。
  * ruleAny のときは送らない (相手のルールを採用する)。 */
-export async function joinQuickplay(charId?: CharacterId, stocks?: number, timeLimit?: number, stageWishes?: string[], ruleAny?: boolean, color?: number, staminaHp?: number, stageForm?: FighterStageForm, playerCount?: number, fsMeterOn?: boolean, itemsOn?: boolean, teamMode?: boolean): Promise<FighterAck> {
+export async function joinQuickplay(charId?: CharacterId, stocks?: number, timeLimit?: number, stageWishes?: string[], ruleAny?: boolean, color?: number, staminaHp?: number, stageForm?: FighterStageForm, playerCount?: number, fsMeterOn?: boolean, itemsOn?: boolean, teamMode?: boolean, coopCharId?: CharacterId): Promise<FighterAck> {
   bindListeners();
-  const payload: { charId?: CharacterId; stocks?: number; timeLimit?: number; stageWishes?: string[]; ruleAny?: boolean; timeZone?: string; color?: number; staminaHp?: number; stageForm?: FighterStageForm; playerCount?: number; fsMeterOn?: boolean; itemsOn?: boolean; teamMode?: boolean; protocolVersion?: number } = {};
+  const payload: { charId?: CharacterId; stocks?: number; timeLimit?: number; stageWishes?: string[]; ruleAny?: boolean; timeZone?: string; color?: number; staminaHp?: number; stageForm?: FighterStageForm; playerCount?: number; fsMeterOn?: boolean; itemsOn?: boolean; teamMode?: boolean; coopCharId?: CharacterId; protocolVersion?: number } = {};
   if (charId) payload.charId = charId;
   if (typeof color === "number") payload.color = Math.max(0, Math.min(7, Math.floor(color)));
   if (ruleAny === true) payload.ruleAny = true;
@@ -761,11 +928,15 @@ export async function joinQuickplay(charId?: CharacterId, stocks?: number, timeL
     if (itemsOn === true) payload.itemsOn = true;
     if (teamMode === true) payload.teamMode = true;
   }
+  // O-COOP: 協力プレイ (同じ端末の2人目) のキャラ。サーバー対応前は無視される
+  // (ソロのキューとして扱われる)。チーム戦 (4人) のときだけ送る。
+  if (coopCharId && teamMode === true) payload.coopCharId = coopCharId;
   if (Array.isArray(stageWishes) && stageWishes.length > 0) payload.stageWishes = stageWishes.slice(0, 3);
   // N-STAGEFORM: ステージ形式の希望 (ランダムは送らない = 希望なし)。
   if (stageForm === "nogimmick" || stageForm === "omega" || stageForm === "battlefield" || stageForm === "smallbattle") payload.stageForm = stageForm;
   // N-FFA-ONLINE: 乱闘の希望人数 (3/4。2・未指定 = 1v1)。範囲外は送らない。
-  if (typeof playerCount === "number" && [3, 4].includes(Math.floor(playerCount))) payload.playerCount = Math.floor(playerCount);
+  // N-FFA-58: 5〜8人も送れるようにする (サーバー対応前は 2 に寄せられる)。
+  if (typeof playerCount === "number" && [3, 4, 5, 6, 7, 8].includes(Math.floor(playerCount))) payload.playerCount = Math.floor(playerCount);
   // O-REG: ブラウザのタイムゾーンを送る (サーバーが地域を推定し、
   // 同じ地域の相手を優先する。取れなければ地域不明扱い)。
   try {
@@ -779,8 +950,11 @@ export async function joinQuickplay(charId?: CharacterId, stocks?: number, timeL
     // P1-1: 再接続時の入り直し用に待機中と希望条件を覚えておく。
     qpQueued = true;
     qpLastOpts = payload;
+    // N-BGM2: キューに入ったので維持 ping (30秒ごと) を開始する。
+    startQuickplayPingLoop();
   } else if (res.ok && res.matched) {
     qpQueued = false;
+    stopQuickplayPingLoop();
   }
   return res;
 }
@@ -789,7 +963,10 @@ export async function joinQuickplay(charId?: CharacterId, stocks?: number, timeL
 export async function cancelQuickplay(): Promise<FighterAck> {
   bindListeners();
   const res = await emitWithAck("fighter:quickplay-cancel", {});
-  if (res.ok) qpQueued = false;
+  if (res.ok) {
+    qpQueued = false;
+    stopQuickplayPingLoop();
+  }
   return res;
 }
 
@@ -819,6 +996,9 @@ export function leaveMatch() {
   // P1-1: ロビーに戻るのでキュー待機の再接続入り直しも止める
   // (サーバー側も fighter:leave でキューから外す)。
   qpQueued = false;
+  stopQuickplayPingLoop();
+  // O-COOP: 協力プレイも解除する (次の試合で fighter:start の coop 応答が無ければ無効のまま)。
+  setCoopActive(false);
 }
 
 /** P0-3: 同じ部屋でリマッチを申し込む (本家はキャラ変更不可・即再戦)。
@@ -853,6 +1033,48 @@ export async function respondRematch(accept: boolean, opts?: FighterRematchOptio
   return emitWithAck("fighter:rematch", payload);
 }
 
+/** N-TEAM-SHARE: シェアストックの要求 (サーバー側の fighter:share-stock へ)。
+ * サーバーが未対応の場合は 8 秒でタイムアウトする ({ ok: false, error: "timeout" })。
+ * 呼び出し側は失敗時に「サーバー対応後に使えます」と表示すること。
+ * サーバー側はエンジンの fighterShareStock を呼んで譲渡する (報告のパッチ案参照)。 */
+export async function requestShareStock(): Promise<FighterAck> {
+  bindListeners();
+  if (!matchId) return { ok: false, error: "failed" };
+  return emitWithAck("fighter:share-stock", { matchId });
+}
+
+/** N-TOUR: オンライントーナメントの固定ルール表 (本家 SmashWiki「Online Tourney」)。
+ * 3種: 1-on-1 Tourney (1対1・最大32人)、Smash Tourney (4人乱闘・8〜64人)、
+ * Event Tourney (テーマ限定・最大3日間)。1-on-1 と Smash は 2 日周期で交互開催
+ * (初回 1-on-1: 2019-07-31、Smash: 2019-08-02)。「特記なき限りランダム
+ * ステージ・アイテム オン」。参加受付・トーナメント表・進行管理は未実装
+ * (サーバー側の新規システムが必要)。ここにあるのはルール表のデータ化のみ。 */
+export type OnlineTourneyKind = "1on1" | "smash" | "event";
+export type OnlineTourneyRules = {
+  kind: OnlineTourneyKind;
+  name: string;
+  players: string;
+  mode: string;
+  stocks: number | null;
+  timeLimitSec: number;
+  fsMeterOn: boolean;
+  items: string;
+  stage: string;
+};
+export const ONLINE_TOURNEY_RULES: Record<"1on1" | "smash", OnlineTourneyRules> = {
+  "1on1": { kind: "1on1", name: "1-on-1トーナメント", players: "1対1・最大32人", mode: "ストック制", stocks: 2, timeLimitSec: 240, fsMeterOn: false, items: "なし", stage: "終点化 (Ω Form)" },
+  smash: { kind: "smash", name: "スマッシュトーナメント", players: "4人乱闘・8〜64人", mode: "タイム制", stocks: null, timeLimitSec: 150, fsMeterOn: false, items: "中", stage: "通常" },
+};
+export const ONLINE_TOURNEY_EVENT_RULES: OnlineTourneyRules = { kind: "event", name: "イベントトーナメント", players: "テーマ限定・最大3日間", mode: "タイム制", stocks: null, timeLimitSec: 150, fsMeterOn: true, items: "中", stage: "通常" };
+/** N-TOUR: 指定日のトーナメント種別 (2日周期の交互開催から計算。初回 1-on-1 は
+ * 2019-07-31)。Event は不定期のためこの計算では出ない。 */
+export function currentOnlineTourneyKind(date: Date = new Date()): OnlineTourneyKind {
+  const epoch = Date.UTC(2019, 6, 31);
+  const day = Math.floor((Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()) - epoch) / 86400000);
+  if (day < 0) return "1on1";
+  return Math.floor(day / 2) % 2 === 0 ? "1on1" : "smash";
+}
+
 /** 自分の入力を送る。60Hz のループが最新入力を繰り返し送るため、ここでは
  *  即時送信 + 最新入力の保持だけを行う。対戦中でなければ何もしない。
  *  常に 10 項目そろった入力を送る (6 項目だけのオブジェクトが来ても
@@ -865,6 +1087,9 @@ export function sendInput(input: FighterInput) {
     // (サーバー側も match.quickplay のときだけ落とす)。クイックプレイの
     // ときは送信前に落とす。
     up: !!input.up, special: !!input.special, grab: !!input.grab, taunt: matchQuickplay ? false : !!input.taunt,
+    // N-2207-TAUNTDIR: 挑発の方向も送る (12ビットパックのビット 10-11)。
+    // 古いサーバーは上位ビットを無視し、エンジン側は side フォールバックで動く。
+    tauntDir: input.tauntDir,
   };
   currentInput = full;
   if (!matchId) return;
@@ -874,7 +1099,9 @@ export function sendInput(input: FighterInput) {
   // P0-D: 入力にティック刻みを付ける (エッジ入力も同じ送信に含まれる)。
   // P1-2: 入力はビットパックして送る (約150B → 約40B)。
   // N-DESYNC: 直近スナップショットの ack (tick + チェックサム) を載せる。
-  socket.emit("fighter:input", { matchId, seq, tick: estimateTick(), bits: packFighterInput(currentInput), ...(lastAckTick >= 0 ? { ackTick: lastAckTick, ackHash: lastAckHash } : {}) });
+  // N-PROTO-INPUT: プロトコルバージョンも載せる (サーバー側の入力検査用)。
+  // O-COOP: 協力プレイ中は相方の入力も bits2 に載せる。
+  socket.emit("fighter:input", { matchId, seq, tick: estimateTick(), bits: packFighterInput(currentInput), protocolVersion: FIGHTER_PROTOCOL_VERSION, ...(lastAckTick >= 0 ? { ackTick: lastAckTick, ackHash: lastAckHash } : {}), ...(coopActive && coopInput ? { bits2: packFighterInput(coopInput) } : {}) });
 }
 
 export function getMatchId() { return matchId; }
