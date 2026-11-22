@@ -361,6 +361,32 @@ export interface RecommendedSong {
   reason: string;
 }
 
+/** 人気の曲 (P1-5 のシェルフ用)。手書きの人気曲リスト + 再生回数上位で補う。 */
+export function getPopularSongs(limit = 15): MusicSong[] {
+  const out: MusicSong[] = [];
+  const used = new Set<string>();
+  for (const id of POPULAR_SONG_IDS) {
+    const s = getMusicSong(id);
+    if (s && isMusicSongPlayable(s) && !used.has(s.id)) {
+      used.add(s.id);
+      out.push(s);
+    }
+  }
+  if (out.length < limit) {
+    const history = loadPlayHistory();
+    const top = Object.entries(history)
+      .sort((a, b) => b[1].count - a[1].count || b[1].lastPlayedAt - a[1].lastPlayedAt)
+      .map(([id]) => getMusicSong(id))
+      .filter((s): s is MusicSong => !!s && isMusicSongPlayable(s) && !used.has(s.id));
+    for (const s of top) {
+      if (out.length >= limit) break;
+      used.add(s.id);
+      out.push(s);
+    }
+  }
+  return out.slice(0, limit);
+}
+
 /** プレイ傾向・お気に入り・リズムゲームからおすすめを作る。履歴がなければ人気曲。
  * 1 アーティスト最大 2 件の多様性キャップ付き。seed を変えると人気曲の
  * 埋め合わせの順番が変わる (更新ボタン用)。 */

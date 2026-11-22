@@ -10,11 +10,13 @@
 // キーボードは使わない (ゲームのキー操作と競合させない)。
 // ボタンはクリック後にフォーカスを外す (Space などがゲームに届くように)。
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import dynamic from "next/dynamic";
 import { createPortal } from "react-dom";
-import { usePathname, useRouter } from "next/navigation";
+import { usePathname } from "next/navigation";
 import {
   ChevronDown,
   Clapperboard,
+  ListMusic,
   Music2,
   Pause,
   Play,
@@ -27,6 +29,11 @@ import {
   Volume2,
   VolumeX,
 } from "lucide-react";
+import MusicQueuePanel from "@/components/MusicQueuePanel";
+import type { NowPlayingMode } from "@/components/MusicNowPlaying";
+const MusicNowPlaying = dynamic(() => import("@/components/MusicNowPlaying"), {
+  ssr: false,
+});
 import LyricsFloat, {
   loadLyricsFloatOpen,
   saveLyricsFloatOpen,
@@ -179,7 +186,6 @@ function blurAfter(e: React.SyntheticEvent): void {
 
 export default function GlobalMusicMiniPlayer() {
   const pathname = usePathname();
-  const router = useRouter();
   const [mounted, setMounted] = useState(false);
   const [player, setPlayer] = useState<IllitPlayerState>(() => getIllitPlayerState());
   const [progress, setProgress] = useState(0);
@@ -190,6 +196,10 @@ export default function GlobalMusicMiniPlayer() {
   const [lyricsOpen, setLyricsOpen] = useState(false);
   // MV モーダルで観ている曲 (null のときは閉じている)。
   const [mvSong, setMvSong] = useState<MusicSong | null>(null);
+  // キュー一覧ポップアップ (P1-2) とフルスクリーン再生 (P1-3)。
+  const [queueOpen, setQueueOpen] = useState(false);
+  const [nowPlayingOpen, setNowPlayingOpen] = useState(false);
+  const [nowPlayingMode, setNowPlayingMode] = useState<NowPlayingMode>("player");
   // MV 連続再生プレイリスト (全 MV 曲)。
   const mvSongs = useMemo(() => getMvSongs(), []);
   // 自動再生で続けているときの表示用。
@@ -486,11 +496,14 @@ export default function GlobalMusicMiniPlayer() {
         <button
           className="flex-1 min-w-0 text-left"
           onClick={(e) => {
-            router.push("/music");
+            // 曲名タップはフルスクリーン再生を開く (P1-3)。
+            // /music へはフルスクリーン画面下のリンクから行ける。
+            setNowPlayingMode("player");
+            setNowPlayingOpen(true);
             blurAfter(e);
           }}
-          title="音楽ページを開く"
-          aria-label="音楽ページを開く"
+          title="フルスクリーンで開く"
+          aria-label="フルスクリーンで開く"
         >
           <span className="block text-[13px] font-bold truncate">
             {currentSong ? currentSong.title : "まだ曲がありません"}
@@ -503,7 +516,7 @@ export default function GlobalMusicMiniPlayer() {
           <span className="block text-[11px] text-muted truncate">
             {currentSong
               ? `${artist ? artist.name : ""} ・ ${formatTime(times.positionSec)} / ${formatTime(times.durationSec)}`
-              : "タップで音楽ページへ"}
+              : "タップでフルスクリーン"}
           </span>
         </button>
         <button
@@ -575,6 +588,19 @@ export default function GlobalMusicMiniPlayer() {
           aria-label="繰り返し"
         >
           {player.repeat === "one" ? <Repeat1 size={15} /> : <Repeat size={15} />}
+        </button>
+        {/* キュー一覧 (P1-2)。 */}
+        <button
+          onClick={(e) => {
+            setQueueOpen((v) => !v);
+            blurAfter(e);
+          }}
+          className={`btn !px-1.5 !py-1 shrink-0 ${queueOpen ? "bg-[var(--accent)]/15 font-bold" : ""}`}
+          title="キュー一覧を見る"
+          aria-label="キュー一覧を見る"
+          aria-pressed={queueOpen}
+        >
+          <ListMusic size={15} />
         </button>
         <div
           className="flex-1 h-4 flex items-center cursor-pointer min-w-0"
@@ -710,6 +736,18 @@ export default function GlobalMusicMiniPlayer() {
           positionSec={times.positionSec}
         />
       )}
+      {/* キュー一覧 (P1-2。ミニプレイヤーの「キュー」ボタンから開く小窓)。 */}
+      {queueOpen && <MusicQueuePanel variant="popover" onClose={() => setQueueOpen(false)} />}
+      {/* フルスクリーン再生 (P1-3。モーダル)。 */}
+      <MusicNowPlaying
+        open={nowPlayingOpen}
+        initialMode={nowPlayingMode}
+        onClose={() => setNowPlayingOpen(false)}
+        onOpenMv={(s) => {
+          setNowPlayingOpen(false);
+          setMvSong(s);
+        }}
+      />
       {/* MV プレイヤー (ミニプレイヤーの MV ボタンから開く。連続再生付き)。 */}
       <MvPlayer song={mvSong} onClose={() => setMvSong(null)} playlist={mvSongs} onSongChange={setMvSong} />
     </>,

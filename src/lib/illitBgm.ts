@@ -40,6 +40,7 @@ import { HIGEDAN_SONGS } from "./higedanBgm";
 import { INMUKING_SONGS } from "./inmukingBgm";
 import { versionedAudioUrl } from "./audioCacheVersion";
 import { loadAudioWithFallback } from "./audioSource";
+import { saveMusicQueueSnapshot, clearMusicQueueSnapshot } from "./musicQueue";
 
 export type IllitSongId = string;
 
@@ -2626,6 +2627,7 @@ function advanceIllitQueue(): boolean {
     const next = getIllitSong(illitQueue[illitOrder[illitOrderPos]]);
     const ctx = illitAudioCtx;
     loadIllitSong(next, ctx ? Math.max(ctx.currentTime + 0.02, illitMelNext) : 0, { fromStart: true });
+    saveCurrentIllitQueueSnapshot();
     return true;
   }
   if (illitRepeat === "all") {
@@ -2637,6 +2639,7 @@ function advanceIllitQueue(): boolean {
     const next = getIllitSong(illitQueue[illitOrder[0]]);
     const ctx = illitAudioCtx;
     loadIllitSong(next, ctx ? Math.max(ctx.currentTime + 0.02, illitMelNext) : 0, { fromStart: true });
+    saveCurrentIllitQueueSnapshot();
     return true;
   }
   // キュー終了。自動再生がオンなら、最後の曲をシードにした
@@ -2796,6 +2799,167 @@ export function getIllitNextSongId(): IllitSongId | null {
     return illitQueue[illitOrder[0]] ?? null;
   }
   return null;
+}
+
+// ---- 再生キュー一覧 (P1-2。追加のみ) ----
+// 位置はすべて「再生順 (illitOrder) での位置」(0 起点)。
+// キュー一覧 UI (MusicQueuePanel) が使う。
+
+/** 今の再生順を返す (再生順の id 列 + 現在位置)。シングルモードの
+ * ときは今の曲だけを返す。再生していないときは空。 */
+export function getIllitPlaybackOrder(): {
+  mode: "single" | "queue";
+  ids: IllitSongId[];
+  currentPos: number;
+  shuffle: boolean;
+  repeat: IllitRepeatMode;
+} {
+  if (illitMode !== "queue" || illitQueue.length === 0 || !illitSong) {
+    return {
+      mode: illitMode,
+      ids: illitSong ? [illitSong.id] : [],
+      currentPos: 0,
+      shuffle: illitShuffle,
+      repeat: illitRepeat,
+    };
+  }
+  return {
+    mode: "queue",
+    ids: illitOrder.map((qi) => illitQueue[qi]),
+    currentPos: illitOrderPos,
+    shuffle: illitShuffle,
+    repeat: illitRepeat,
+  };
+}
+
+/** 今のキューをスナップショットに保存する (停止後も一覧を表示するため)。 */
+function saveCurrentIllitQueueSnapshot(): void {
+  if (illitMode !== "queue" || illitQueue.length === 0 || !illitSong) return;
+  saveMusicQueueSnapshot(
+    illitOrder.map((qi) => illitQueue[qi]),
+    illitOrderPos,
+  );
+}
+
+/** キュー内の 1 曲を動かす (fromPos → toPos。再生順での位置)。
+ * 今の曲の追従もする。動かしたら true。 */
+export function moveIllitQueueItem(fromPos: number, toPos: number): boolean {
+  if (illitMode !== "queue" || illitQueue.length < 2) return false;
+  if (
+    fromPos < 0 || fromPos >= illitOrder.length ||
+    toPos < 0 || toPos >= illitOrder.length || fromPos === toPos
+  ) return false;
+  const curQueueIdx = illitOrder[illitOrderPos];
+  const [moved] = illitOrder.splice(fromPos, 1);
+  illitOrder.splice(toPos, 0, moved);
+  illitOrderPos = illitOrder.indexOf(curQueueIdx);
+  saveCurrentIllitQueueSnapshot();
+  emitIllitPlayer();
+  return true;
+}
+
+/** キューから 1 曲を消す (再生順での位置)。
+ * 今の曲を消したときは次の曲へ進み、末尾なら停止する。消したら true。 */
+export function removeIllitQueueItem(pos: number): boolean {
+  if (illitMode !== "queue" || illitQueue.length === 0) return false;
+  if (pos < 0 || pos >= illitOrder.length) return false;
+  if (illitOrder.length === 1) {
+    stopIllitBgm(true);
+    // 最後の 1 曲を消したので、残すスナップショットも消す。
+    clearMusicQueueSnapshot();
+    return true;
+  }
+  const removedQueueIdx = illitOrder[pos];
+  const curQueueIdx = illitOrder[illitOrderPos];
+  const removingCurrent = pos === illitOrderPos;
+  const isLast = pos === illitOrder.length - 1;
+  // キュー本体から抜き、再生順のインデックスを付け直す。
+  illitQueue = illitQueue.filter((_, i) => i !== removedQueueIdx);
+  illitOrder = illitOrder
+    .filter((_, i) => i !== pos)
+    .map((qi) => (qi > removedQueueIdx ? qi - 1 : qi));
+  if (removingCurrent) {
+    if (isLast) {
+      stopIllitBgm(true);
+      return true;
+    }
+    illitOrderPos = pos;
+    illitLoopCount = 0;
+    loadIllitSong(
+      getIllitSong(illitQueue[illitOrder[illitOrderPos]]),
+      illitStartTime(),
+      { fromStart: true },
+    );
+  } else {
+    const curQueueIdxAfter = curQueueIdx > removedQueueIdx ? curQueueIdx - 1 : curQueueIdx;
+    illitOrderPos = illitOrder.indexOf(curQueueIdxAfter);
+  }
+  saveCurrentIllitQueueSnapshot();
+  emitIllitPlayer();
+  return true;
+}
+
+/** 指定の曲を「次に再生」にする (現在の曲の直後に差し込む)。
+ * キューに既にあれば一度抜いてから差し込む (重複を作らない)。
+ * シングルモードのときは今の曲 + 指定の曲のキューを作る
+ * (今の曲は鳴らし続け、終わったら指定の曲へ進む)。 */
+export function playIllitNext(id: IllitSongId): boolean {
+  const song = ALL_BGM_SONGS.find((s) => s.id === id);
+  if (!song || (!song.audioFile && !hasIllitSynthData(song))) return false;
+  if (!illitSong) {
+    playIllitQueue([id], 0, { fromStart: true });
+    return true;
+  }
+  if (id === illitSong.id) return true;
+  if (illitMode === "queue" && illitQueue.length > 0) {
+    // 既にキューにある分を抜く (重複防止。現在の曲は抜かない)。
+    const existingQi = illitQueue.indexOf(id);
+    if (existingQi >= 0) {
+      const curQueueIdx = illitOrder[illitOrderPos];
+      illitQueue = illitQueue.filter((_, i) => i !== existingQi);
+      illitOrder = illitOrder
+        .filter((qi) => qi !== existingQi)
+        .map((qi) => (qi > existingQi ? qi - 1 : qi));
+      illitOrderPos = illitOrder.indexOf(
+        curQueueIdx > existingQi ? curQueueIdx - 1 : curQueueIdx,
+      );
+    }
+    const newQi = illitQueue.length;
+    illitQueue.push(id);
+    illitOrder.splice(illitOrderPos + 1, 0, newQi);
+    saveCurrentIllitQueueSnapshot();
+    emitIllitPlayer();
+    return true;
+  }
+  // シングルモード: 今の曲 + 指定の曲のキューにする。
+  // 今の曲は鳴らし続け (loadIllitSong は呼ばない)、終わったら次へ進む。
+  // 現在のループが最後になるようループ回数を進めておく
+  // (シンセ曲は既定 4 ループのため、そのままでは次へ進むまで 4 ループかかる)。
+  illitMode = "queue";
+  illitQueue = [illitSong.id, id];
+  illitOrder = [0, 1];
+  illitOrderPos = 0;
+  illitLoopCount = Math.max(0, illitSongLoops(illitSong) - 1);
+  illitUserStopped = false;
+  saveCurrentIllitQueueSnapshot();
+  emitIllitPlayer();
+  return true;
+}
+
+/** 再生順の指定位置の曲を今すぐ再生する (キュー一覧からのタップ用)。 */
+export function playIllitQueueAt(pos: number): boolean {
+  if (illitMode !== "queue" || illitQueue.length === 0 || !illitSong) return false;
+  if (pos < 0 || pos >= illitOrder.length) return false;
+  illitOrderPos = pos;
+  illitLoopCount = 0;
+  loadIllitSong(
+    getIllitSong(illitQueue[illitOrder[illitOrderPos]]),
+    illitStartTime(),
+    { fromStart: true },
+  );
+  saveCurrentIllitQueueSnapshot();
+  emitIllitPlayer();
+  return true;
 }
 
 /** 0..n-1 のシャッフル順列 (Fisher-Yates)。 */
@@ -3187,6 +3351,8 @@ export function stopIllitBgm(userInitiated = false): void {
   }
   // haltIllitAudio が曲を消す前に、今の位置をレジューム用に保存する。
   saveCurrentIllitResumePosition();
+  // キューもスナップショットに残す (停止後も一覧を表示・再開できるように)。
+  saveCurrentIllitQueueSnapshot();
   illitSuspended = false;
   haltIllitAudio();
   illitMode = "single";
@@ -3255,12 +3421,27 @@ export function playIllitQueue(
   loadIllitSong(getIllitSong(valid[illitOrder[illitOrderPos]]), illitStartTime(), { fromStart: opts?.fromStart });
   illitTimer = setInterval(illitTick, 30);
   illitTick();
+  saveCurrentIllitQueueSnapshot();
   emitIllitPlayer();
 }
 
-/** 次の曲へ。シングルモードのときは全曲キューに切り替えて次へ進む。 */
+/** 次の曲へ。シングルモードのときは同じアーティストの次の曲にする
+ * (C-2。従来は全曲キューに切り替わっていた)。同じアーティストの
+ * 再生できる曲が 1 曲しかないときだけ従来通り全曲キューにする。 */
 export function nextIllitSong(): void {
   if (illitMode !== "queue" || illitQueue.length === 0) {
+    const curSong = illitSong ?? getIllitSong(getIllitBgmSong());
+    const artist = illitAutoplayArtistOf(curSong.id);
+    const sameArtist = artist
+      ? ALL_BGM_SONGS.filter(
+          (s) => illitAutoplayArtistOf(s.id) === artist && (!!s.audioFile || hasIllitSynthData(s)),
+        ).map((s) => s.id)
+      : [];
+    if (sameArtist.length > 1) {
+      const cur = sameArtist.indexOf(curSong.id);
+      playIllitQueue(sameArtist, (cur + 1) % sameArtist.length, { fromStart: true });
+      return;
+    }
     const ids = playableBgmSongIds();
     const cur = illitSong ? ids.indexOf(illitSong.id) : ids.indexOf(getIllitBgmSong());
     playIllitQueue(ids, (cur + 1) % ids.length, { fromStart: true });
@@ -3314,6 +3495,7 @@ export function setIllitShuffle(on: boolean): void {
     }
     illitOrderPos = illitOrder.indexOf(cur);
   }
+  saveCurrentIllitQueueSnapshot();
   emitIllitPlayer();
 }
 
