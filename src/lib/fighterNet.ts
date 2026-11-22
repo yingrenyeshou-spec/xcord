@@ -807,10 +807,12 @@ function bindListeners() {
  * 送ること (希望が無ければ [stageId] だけ送る)。
  * N-FFA-ONLINE: maxPlayers (2/3/4) も送る。サーバーが未対応なら無視される (1v1)。
  * N-HOSTSTAGE / N-QP-FSITEM / N-QP-TEAM: opts でステージ種別・FSメーター・
- * アイテム・チーム戦・作成者のチームも送る (チーム戦は 4 人部屋のときだけ有効)。 */
-export async function createMatch(stageId?: string, charId?: CharacterId, stocks?: number, timeLimit?: number, stageWishes?: string[], color?: number, staminaHp?: number, ctl?: { tapJump?: boolean; stickSensitivity?: number }, maxPlayers?: number, opts?: { stageMode?: FighterStageMode; fsMeterOn?: boolean; itemsOn?: boolean; teamMode?: boolean; team?: number; teamAttack?: boolean }): Promise<FighterAck> {
+ * アイテム・チーム戦・作成者のチームも送る (チーム戦は 4 人部屋のときだけ有効)。
+ * S-2211-02/03-B: opts でふっとび率 (launchRate 0.5〜2.0・既定 1.0) とハザード
+ * (hazardsOn 既定 true) も送る。サーバーが未対応なら無視される。 */
+export async function createMatch(stageId?: string, charId?: CharacterId, stocks?: number, timeLimit?: number, stageWishes?: string[], color?: number, staminaHp?: number, ctl?: { tapJump?: boolean; stickSensitivity?: number }, maxPlayers?: number, opts?: { stageMode?: FighterStageMode; fsMeterOn?: boolean; itemsOn?: boolean; teamMode?: boolean; team?: number; teamAttack?: boolean; launchRate?: number; hazardsOn?: boolean }): Promise<FighterAck> {
   bindListeners();
-  const payload: { stageId?: string; charId?: CharacterId; stocks?: number; timeLimit?: number; stageWishes?: string[]; color?: number; staminaHp?: number; tapJump?: boolean; stickSensitivity?: number; maxPlayers?: number; stageMode?: FighterStageMode; fsMeterOn?: boolean; itemsOn?: boolean; teamMode?: boolean; team?: number; teamAttack?: boolean; protocolVersion?: number } = {};
+  const payload: { stageId?: string; charId?: CharacterId; stocks?: number; timeLimit?: number; stageWishes?: string[]; color?: number; staminaHp?: number; tapJump?: boolean; stickSensitivity?: number; maxPlayers?: number; stageMode?: FighterStageMode; fsMeterOn?: boolean; itemsOn?: boolean; teamMode?: boolean; team?: number; teamAttack?: boolean; launchRate?: number; hazardsOn?: boolean; protocolVersion?: number } = {};
   if (stageId) payload.stageId = stageId;
   if (charId) payload.charId = charId;
   if (typeof color === "number") payload.color = Math.max(0, Math.min(7, Math.floor(color)));
@@ -838,6 +840,13 @@ export async function createMatch(stageId?: string, charId?: CharacterId, stocks
   if (opts?.team === 0 || opts?.team === 1) payload.team = opts.team;
   // N-TEAM-ATK: 味方攻撃 (既定オフ。オンのときだけ送る。サーバーが未対応なら無視される)。
   if (opts?.teamAttack === true) payload.teamAttack = true;
+  // S-2211-02/03-B: ふっとび率・ハザード。既定値 (1.0倍・オン) のときは送らない
+  // (サーバー既定と同じ)。範囲外は 0.5〜2.0・0.1 刻みに寄せる。
+  if (typeof opts?.launchRate === "number" && Number.isFinite(opts.launchRate)) {
+    const lr = Math.round(Math.max(0.5, Math.min(2, opts.launchRate)) * 10) / 10;
+    if (lr !== 1) payload.launchRate = lr;
+  }
+  if (opts?.hazardsOn === false) payload.hazardsOn = false;
   payload.protocolVersion = FIGHTER_PROTOCOL_VERSION;
   const res = await emitWithAck("fighter:create", payload);
   if (res.ok && res.matchId) {
@@ -909,10 +918,11 @@ export async function recoverMatch(): Promise<FighterAck> {
  * 未対応なら無視される (1v1)。
  * N-QP-FSITEM / N-QP-TEAM: fsMeterOn / itemsOn / teamMode で FSメーター・
  * アイテム・チーム戦を希望できる (チーム戦は 4 人のときだけ有効)。
+ * S-2211-02/03-B: launchRate / hazardsOn でふっとび率・ハザードも希望できる。
  * ruleAny のときは送らない (相手のルールを採用する)。 */
-export async function joinQuickplay(charId?: CharacterId, stocks?: number, timeLimit?: number, stageWishes?: string[], ruleAny?: boolean, color?: number, staminaHp?: number, stageForm?: FighterStageForm, playerCount?: number, fsMeterOn?: boolean, itemsOn?: boolean, teamMode?: boolean, coopCharId?: CharacterId): Promise<FighterAck> {
+export async function joinQuickplay(charId?: CharacterId, stocks?: number, timeLimit?: number, stageWishes?: string[], ruleAny?: boolean, color?: number, staminaHp?: number, stageForm?: FighterStageForm, playerCount?: number, fsMeterOn?: boolean, itemsOn?: boolean, teamMode?: boolean, coopCharId?: CharacterId, launchRate?: number, hazardsOn?: boolean): Promise<FighterAck> {
   bindListeners();
-  const payload: { charId?: CharacterId; stocks?: number; timeLimit?: number; stageWishes?: string[]; ruleAny?: boolean; timeZone?: string; color?: number; staminaHp?: number; stageForm?: FighterStageForm; playerCount?: number; fsMeterOn?: boolean; itemsOn?: boolean; teamMode?: boolean; coopCharId?: CharacterId; protocolVersion?: number } = {};
+  const payload: { charId?: CharacterId; stocks?: number; timeLimit?: number; stageWishes?: string[]; ruleAny?: boolean; timeZone?: string; color?: number; staminaHp?: number; stageForm?: FighterStageForm; playerCount?: number; fsMeterOn?: boolean; itemsOn?: boolean; teamMode?: boolean; coopCharId?: CharacterId; launchRate?: number; hazardsOn?: boolean; protocolVersion?: number } = {};
   if (charId) payload.charId = charId;
   if (typeof color === "number") payload.color = Math.max(0, Math.min(7, Math.floor(color)));
   if (ruleAny === true) payload.ruleAny = true;
@@ -927,6 +937,13 @@ export async function joinQuickplay(charId?: CharacterId, stocks?: number, timeL
     if (fsMeterOn === true) payload.fsMeterOn = true;
     if (itemsOn === true) payload.itemsOn = true;
     if (teamMode === true) payload.teamMode = true;
+    // S-2211-02/03-B: ふっとび率・ハザードの希望。既定値のときは送らない
+    // (サーバー既定と同じ)。ruleAny のときはこの else に入らない (相手のルールを採用)。
+    if (typeof launchRate === "number" && Number.isFinite(launchRate)) {
+      const lr = Math.round(Math.max(0.5, Math.min(2, launchRate)) * 10) / 10;
+      if (lr !== 1) payload.launchRate = lr;
+    }
+    if (hazardsOn === false) payload.hazardsOn = false;
   }
   // O-COOP: 協力プレイ (同じ端末の2人目) のキャラ。サーバー対応前は無視される
   // (ソロのキューとして扱われる)。チーム戦 (4人) のときだけ送る。

@@ -513,6 +513,36 @@ function fighterBehindMeter(f: MatchState["fighters"][number], cam: { x: number;
   return inHalf && sy > STAGE_H - 120;
 }
 
+/** V-1706-NEW10: ダメージメーターの小数点 (本家 Damage meter: 一度でもダメージを
+    受けると小数点セパレータが上にずれたままになる。ストックを失っても 0% に
+    回復しても戻らない)。被弾済み (everDamaged) なら "." だけ上にずらして描く。 */
+function DamageDigits({ value, everDamaged }: { value: number; everDamaged: boolean }) {
+  return (<>{value.toFixed(1).split("").map((ch, di) => (
+    <span key={di} className={ch === "." && everDamaged ? "fg-decimal-up" : undefined}>{ch}</span>
+  ))}</>);
+}
+
+/** V-1706-NEW8: カズヤの投げの専用カメラアングル (本家 SmashWiki「Camera」:
+    カズヤの投げの多くは鉄拳風の専用カメラアングルを使う。1v1 限定。
+    3人以上では代替アングル = 通常カメラ。ステージが遮る場合も代替だが、
+    xcord の 2D 描画ではステージがファイターを遮らないため、人数条件だけを見る)。
+    投げモーション中 (throwAnim・非移行・非担ぎ) の投げ手と相手の中点に寄せ、
+    密着時の最大ズーム 2.3 倍まで寄る。リリース後も actF までは相手を追う
+    (throwAnim.victimId)。 */
+function kazuyaThrowCamTarget(m: MatchState): { x: number; y: number; scale: number } | null {
+  if (m.fighters.length !== 2) return null;
+  const thrower = m.fighters.find((f) => f.charId === "kazuya" && f.throwAnim && !f.throwAnim.transition && !f.throwAnim.cargo);
+  if (!thrower || !thrower.throwAnim) return null;
+  const victimId = thrower.throwAnim.victimId ?? thrower.grabbing;
+  const victim = victimId != null ? m.fighters.find((o) => o.id === victimId) : undefined;
+  if (!victim) return null;
+  return {
+    x: (thrower.x + thrower.w / 2 + victim.x + victim.w / 2) / 2,
+    y: (thrower.y + thrower.h / 2 + victim.y + victim.h / 2) / 2,
+    scale: 2.3,
+  };
+}
+
 /** 多段ヒット技かどうか。engine が AttackDef に hits: [...] を持たせる
     (監査 §14-2)。hits が無ければ単発として扱う。 */
 function isMultiHitAttack(f: MatchState["fighters"][number]): boolean {
@@ -11033,7 +11063,7 @@ export default function FighterGame() {
     const sec = Math.floor(s % 60);
     return `${m}:${String(sec).padStart(2, "0")}`;
   }
-  type FighterResultRow = { charId: CharacterId; name: string; kos: number; koCount: number; sd: number; dealt: number; taken: number; grabs: number; throws: number; edgeGrabs: number; projectiles: number; maxHitDealt: number; groundTime: number; airTime: number; attacksThrown: number; attacksHit: number };
+  type FighterResultRow = { charId: CharacterId; name: string; kos: number; koCount: number; sd: number; dealt: number; taken: number; grabs: number; throws: number; edgeGrabs: number; projectiles: number; maxHitDealt: number; groundTime: number; airTime: number; attacksThrown: number; attacksHit: number; totalHeal: number; peakDamage: number; maxLaunchDist: number; longestNoAttack: number; lastAttackAt: number };
   const [resultSnap, setResultSnap] = useState<{ winner: number | null; timeoutWin: boolean; fightTime: number; p1: FighterResultRow; p2: FighterResultRow; players: FighterResultRow[] } | null>(null);
   // 196L: 勝利時の紙吹雪 (本家の勝利画面の紙吹雪。ClickerGame と同じ 12 枚)。
   const [resultConfetti, setResultConfetti] = useState<{ id: number; left: number; delay: number; dur: number; color: string; size: number }[]>([]);
@@ -11125,11 +11155,11 @@ export default function FighterGame() {
     return {
       // O-HP: 体力制の残り HP (hp) とルールの staminaHp。% 制では hp = 0・staminaHp = 0。
       // V-H25/V-H26/V-H21: レイジ・目の発光・メーター裏判定を HUD に載せる。
-      p1: { name: m.fighters[0].name, damage: m.fighters[0].damage, hp: m.fighters[0].hp ?? 0, stocks: m.fighters[0].stocks, charId: m.fighters[0].charId, steve: steveHudData(m.fighters[0]), wing: wingHudData(m.fighters[0]), rob: robHudData(m.fighters[0]), mac: macHudData(m.fighters[0]), joker: jokerHudData(m.fighters[0]), rage: isRaging(m.fighters[0]), eyeGlow: eyeGlowFor(m.fighters[0]), nearHud: fighterBehindMeter(m.fighters[0], camRef.current, "left") || fighterBehindMeter(m.fighters[1], camRef.current, "left"), fsMeter: m.fighters[0].fsMeter ?? 0 },
-      p2: { name: m.fighters[1].name, damage: m.fighters[1].damage, hp: m.fighters[1].hp ?? 0, stocks: m.fighters[1].stocks, charId: m.fighters[1].charId, steve: steveHudData(m.fighters[1]), wing: wingHudData(m.fighters[1]), rob: robHudData(m.fighters[1]), mac: macHudData(m.fighters[1]), joker: jokerHudData(m.fighters[1]), rage: isRaging(m.fighters[1]), eyeGlow: eyeGlowFor(m.fighters[1]), nearHud: fighterBehindMeter(m.fighters[0], camRef.current, "right") || fighterBehindMeter(m.fighters[1], camRef.current, "right"), fsMeter: m.fighters[1].fsMeter ?? 0 },
+      p1: { name: m.fighters[0].name, damage: m.fighters[0].damage, hp: m.fighters[0].hp ?? 0, stocks: m.fighters[0].stocks, charId: m.fighters[0].charId, steve: steveHudData(m.fighters[0]), wing: wingHudData(m.fighters[0]), rob: robHudData(m.fighters[0]), mac: macHudData(m.fighters[0]), joker: jokerHudData(m.fighters[0]), rage: isRaging(m.fighters[0]), eyeGlow: eyeGlowFor(m.fighters[0]), nearHud: fighterBehindMeter(m.fighters[0], camRef.current, "left") || fighterBehindMeter(m.fighters[1], camRef.current, "left"), fsMeter: m.fighters[0].fsMeter ?? 0, everDamaged: m.fighters[0].everDamaged ?? false, totalHeal: m.fighters[0].totalHeal ?? 0, peakDamage: m.fighters[0].peakDamage ?? 0, maxLaunchDist: m.fighters[0].maxLaunchDist ?? 0, longestNoAttack: m.fighters[0].longestNoAttack ?? 0, lastAttackAt: m.fighters[0].lastAttackAt ?? 0 },
+      p2: { name: m.fighters[1].name, damage: m.fighters[1].damage, hp: m.fighters[1].hp ?? 0, stocks: m.fighters[1].stocks, charId: m.fighters[1].charId, steve: steveHudData(m.fighters[1]), wing: wingHudData(m.fighters[1]), rob: robHudData(m.fighters[1]), mac: macHudData(m.fighters[1]), joker: jokerHudData(m.fighters[1]), rage: isRaging(m.fighters[1]), eyeGlow: eyeGlowFor(m.fighters[1]), nearHud: fighterBehindMeter(m.fighters[0], camRef.current, "right") || fighterBehindMeter(m.fighters[1], camRef.current, "right"), fsMeter: m.fighters[1].fsMeter ?? 0, everDamaged: m.fighters[1].everDamaged ?? false, totalHeal: m.fighters[1].totalHeal ?? 0, peakDamage: m.fighters[1].peakDamage ?? 0, maxLaunchDist: m.fighters[1].maxLaunchDist ?? 0, longestNoAttack: m.fighters[1].longestNoAttack ?? 0, lastAttackAt: m.fighters[1].lastAttackAt ?? 0 },
       // S-NEW24: 3〜4人乱闘の HUD 用に全員分も載せる (p1/p2 は従来の互換用)。
       // nearHud は偶数番が左メーター・奇数番が右メーターの裏にいるかで見る。
-      players: m.fighters.map((f, i) => ({ name: f.name, damage: f.damage, hp: f.hp ?? 0, stocks: f.stocks, charId: f.charId, steve: steveHudData(f), wing: wingHudData(f), rob: robHudData(f), mac: macHudData(f), joker: jokerHudData(f), rage: isRaging(f), eyeGlow: eyeGlowFor(f), nearHud: m.fighters.some((o) => fighterBehindMeter(o, camRef.current, i % 2 === 0 ? "left" : "right")), fsMeter: f.fsMeter ?? 0 })),
+      players: m.fighters.map((f, i) => ({ name: f.name, damage: f.damage, hp: f.hp ?? 0, stocks: f.stocks, charId: f.charId, steve: steveHudData(f), wing: wingHudData(f), rob: robHudData(f), mac: macHudData(f), joker: jokerHudData(f), rage: isRaging(f), eyeGlow: eyeGlowFor(f), nearHud: m.fighters.some((o) => fighterBehindMeter(o, camRef.current, i % 2 === 0 ? "left" : "right")), fsMeter: f.fsMeter ?? 0, everDamaged: f.everDamaged ?? false, totalHeal: f.totalHeal ?? 0, peakDamage: f.peakDamage ?? 0, maxLaunchDist: f.maxLaunchDist ?? 0, longestNoAttack: f.longestNoAttack ?? 0, lastAttackAt: f.lastAttackAt ?? 0 })),
       staminaHp: m.staminaHp ?? 0,
       fsMeterOn: m.fsMeterOn ?? false,
       over: m.over,
@@ -11694,13 +11724,22 @@ export default function FighterGame() {
         // 旧仕様は開始時に視点が中央へ飛んでいた。
         targetScale = Math.min(2.3, targetScale * (1 + (1 - m.blastScale) * 1.0));
       }
+      // V-1706-NEW8: カズヤの投げの専用カメラアングル (本家 SmashWiki「Camera」:
+      // カズヤの投げの多くは鉄拳風の専用カメラアングルを使う。1v1 限定)。
+      const kazThrowCam = kazuyaThrowCamTarget(m);
+      if (kazThrowCam) {
+        mx = kazThrowCam.x;
+        my = kazThrowCam.y;
+        targetScale = Math.max(targetScale, kazThrowCam.scale);
+      }
       // 平滑は dt ベースの指数平滑 (C6)。旧 0.08/フレーム ≒ τ0.2 秒、旧 0.1 ≒ τ0.16 秒。
       // ふっとび中は追従を速くする (C-CAM1: τ 位置 0.16→0.08・ズーム 0.20→0.10)。
       // 2026-11-20: ふっとび中でない時の追従は遅くする (位置 τ0.16→0.25・ズーム
       // τ0.20→0.35)。旧値では歩行・小ジャンプのたびにカメラが追従して画面が
       // 揺れ続けた。本家のカメラは中立時は重く、ふっとび時だけ素早く追う
       // (CAM-SLOW)。ふっとび中の τ は変更なし。
-      const launching = m.fighters.some((f) => f.hitstun > 0.05);
+      // V-1706-NEW8: カズヤの投げ中はふっとび中と同じ速い追従にする (専用アングルへの切り替え)。
+      const launching = m.fighters.some((f) => f.hitstun > 0.05) || kazThrowCam != null;
       const kScale = 1 - Math.exp(-dtS / (launching ? 0.1 : 0.35));
       const kPos = 1 - Math.exp(-dtS / (launching ? 0.08 : 0.25));
       cam.scale += (targetScale - cam.scale) * kScale;
@@ -12201,7 +12240,7 @@ export default function FighterGame() {
           // 196L: 試合終了時点の確定値を凍結する (リザルトパネルはここから読む)。
           const exEnd = engineExtra(m);
           // S-NEW24: リザルトは全員分を凍結する (p1/p2 は従来の互換用)。
-          const resultRows = m.fighters.map((f, i) => ({ charId: f.charId, name: f.name, kos: f.kos, koCount: f.koCount, sd: exEnd.sds[i] ?? 0, dealt: f.dealt, taken: f.taken, grabs: DETAIL_STATS.grabs[i] ?? 0, throws: DETAIL_STATS.throws[i] ?? 0, edgeGrabs: DETAIL_STATS.edgeGrabs[i] ?? 0, projectiles: DETAIL_STATS.projectiles[i] ?? 0, maxHitDealt: f.maxHitDealt, groundTime: f.groundTime, airTime: f.airTime, attacksThrown: f.attacksThrown, attacksHit: f.attacksHit }));
+          const resultRows = m.fighters.map((f, i) => ({ charId: f.charId, name: f.name, kos: f.kos, koCount: f.koCount, sd: exEnd.sds[i] ?? 0, dealt: f.dealt, taken: f.taken, grabs: DETAIL_STATS.grabs[i] ?? 0, throws: DETAIL_STATS.throws[i] ?? 0, edgeGrabs: DETAIL_STATS.edgeGrabs[i] ?? 0, projectiles: DETAIL_STATS.projectiles[i] ?? 0, maxHitDealt: f.maxHitDealt, groundTime: f.groundTime, airTime: f.airTime, attacksThrown: f.attacksThrown, attacksHit: f.attacksHit, totalHeal: f.totalHeal ?? 0, peakDamage: f.peakDamage ?? 0, maxLaunchDist: f.maxLaunchDist ?? 0, longestNoAttack: f.longestNoAttack ?? 0, lastAttackAt: f.lastAttackAt ?? 0 }));
           setResultSnap({
             winner: m.winner,
             timeoutWin: m.timeoutWin,
@@ -12658,6 +12697,8 @@ export default function FighterGame() {
 @keyframes fg-shatter-4 { 0% { transform: translate(0,0) rotate(0deg); opacity: 1; } 100% { transform: translate(-30px,-22px) rotate(-64deg); opacity: 0; } }
 @keyframes fg-shatter-5 { 0% { transform: translate(0,0) rotate(0deg); opacity: 1; } 100% { transform: translate(34px,-38px) rotate(72deg); opacity: 0; } }
 .fg-shatter-digit { display: inline-block; animation: fg-shatter-0 0.9s ease-in forwards; }
+/* V-1706-NEW10: 小数点セパレータの初被弾後の上ずれ (本家 Damage meter)。 */
+.fg-decimal-up { display: inline-block; transform: translateY(-0.22em); }
 .fg-shatter-1 { animation-name: fg-shatter-1; }
 .fg-shatter-2 { animation-name: fg-shatter-2; }
 .fg-shatter-3 { animation-name: fg-shatter-3; }
@@ -12825,20 +12866,18 @@ export default function FighterGame() {
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
                 <span className="text-white/60">ふっとび率</span>
-                {[
-                  { v: 0.5, label: "0.5倍" },
-                  { v: 1, label: "1.0倍" },
-                  { v: 2, label: "2.0倍" },
-                ].map((o) => (
-                  <button
-                    key={o.v}
-                    type="button"
-                    onClick={() => setLaunchRate(o.v)}
-                    className={`px-2.5 py-1 rounded-full font-bold ${launchRate === o.v ? "bg-white text-slate-900" : "bg-white/10 text-white/80"}`}
-                  >
-                    {o.label}
-                  </button>
-                ))}
+                {/* S-2211-02-A: 本家は 0.5〜2.0 を 0.1 刻み (Smashpedia「Rules」)。スライダーで 16 択。 */}
+                <input
+                  type="range"
+                  min={0.5}
+                  max={2}
+                  step={0.1}
+                  value={launchRate}
+                  onChange={(e) => setLaunchRate(parseFloat(e.target.value))}
+                  className="w-32 accent-white"
+                  aria-label="ふっとび率"
+                />
+                <span className="px-1 font-bold text-white">{launchRate.toFixed(1)}倍</span>
                 <span className="text-[11px] text-white/50">ふっとびだけが変わります（ダメージは変わりません）。0.5倍は撃墜しにくく、2.0倍はすぐ撃墜されます。固定ふっとびの技には効きません。</span>
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
@@ -12850,7 +12889,7 @@ export default function FighterGame() {
                 >
                   {hazardsOn ? "ハザード：オン" : "ハザード：オフ"}
                 </button>
-                <span className="text-[11px] text-white/50">オフにするとポケモンスタジアム2の変形とドリーランドの風が止まります（ブリンスタの酸は止まりません）。</span>
+                <span className="text-[11px] text-white/50">オフにするとポケモンスタジアム2の変形・ドリーランドの風・ブリンスタの酸が止まります。</span>
               </div>
               {mode === "ffa" && (
                 <div className="flex flex-wrap items-center gap-1.5">
@@ -13491,7 +13530,7 @@ export default function FighterGame() {
                     const timeoutWin = snap ? snap.timeoutWin : hud.timeoutWin;
                     const wIdx = (winner ?? 1) - 1;
                     const lIdx = 1 - wIdx;
-                    const rows = (snap ? snap.players : m.fighters.map((f, i) => ({ charId: f.charId, name: f.name, kos: f.kos, koCount: f.koCount, sd: ex.sds[i] ?? 0, dealt: f.dealt, taken: f.taken, grabs: DETAIL_STATS.grabs[i] ?? 0, throws: DETAIL_STATS.throws[i] ?? 0, edgeGrabs: DETAIL_STATS.edgeGrabs[i] ?? 0, projectiles: DETAIL_STATS.projectiles[i] ?? 0, maxHitDealt: f.maxHitDealt, groundTime: f.groundTime, airTime: f.airTime, attacksThrown: f.attacksThrown, attacksHit: f.attacksHit }))).map((f, i) => ({
+                    const rows = (snap ? snap.players : m.fighters.map((f, i) => ({ charId: f.charId, name: f.name, kos: f.kos, koCount: f.koCount, sd: ex.sds[i] ?? 0, dealt: f.dealt, taken: f.taken, grabs: DETAIL_STATS.grabs[i] ?? 0, throws: DETAIL_STATS.throws[i] ?? 0, edgeGrabs: DETAIL_STATS.edgeGrabs[i] ?? 0, projectiles: DETAIL_STATS.projectiles[i] ?? 0, maxHitDealt: f.maxHitDealt, groundTime: f.groundTime, airTime: f.airTime, attacksThrown: f.attacksThrown, attacksHit: f.attacksHit, totalHeal: f.totalHeal ?? 0, peakDamage: f.peakDamage ?? 0, maxLaunchDist: f.maxLaunchDist ?? 0, longestNoAttack: f.longestNoAttack ?? 0, lastAttackAt: f.lastAttackAt ?? 0 }))).map((f, i) => ({
                       i, f,
                       label: mode === "cpu" ? (i === 0 ? "あなた" : "CPU") : mode === "training" ? (i === 0 ? "あなた" : "ダミー") : `P${i + 1}`,
                       det: f,
@@ -13578,6 +13617,9 @@ export default function FighterGame() {
                                 <div>つかみ {det.grabs} ／ 投げ {det.throws} ／ 崖つかみ {det.edgeGrabs} ／ 飛び道具 {det.projectiles}</div>
                                 <div>命中率 {f.attacksThrown > 0 ? `${Math.round((f.attacksHit / f.attacksThrown) * 100)}%` : "—"} ／ 最大与ダメ {Math.round(f.maxHitDealt)}%</div>
                                 <div>地上 {fmtStatTime(f.groundTime)} ／ 空中 {fmtStatTime(f.airTime)}</div>
+                                {/* V-2209-NEW6: 回復量・最高蓄積・ふっとばし距離・最長無攻撃 (オンラインの結果画面と同じ項目)。 */}
+                                <div>回復量 {Math.round(f.totalHeal)}% ／ 最高蓄積 {Math.round(f.peakDamage)}%</div>
+                                <div>ふっとばし距離 {f.maxLaunchDist.toFixed(1)}m ／ 最長無攻撃 {fmtStatTime(Math.max(f.longestNoAttack, fightTime - f.lastAttackAt))}</div>
                               </div>
                             </div>
                           ))}
@@ -13586,7 +13628,7 @@ export default function FighterGame() {
                           時間 {Math.floor(fightTime / 60)}:{String(Math.floor(fightTime % 60)).padStart(2, "0")}
                           {timeoutWin ? "（時間切れ）" : ""}
                         </div>
-                        {/* V-1706-13: 獲得ゴールドは勝者の肖像の下に表示する (上の Gold Earned 行)。回復・ふっとび距離はエンジンが記録していないため未表示 (別途エンジン対応が必要)。 */}
+                        {/* V-1706-13: 獲得ゴールドは勝者の肖像の下に表示する (上の Gold Earned 行)。V-2209-NEW6: 回復量・最高蓄積・ふっとばし距離も詳細パネルに表示する。 */}
                       </>
                     );
                   })()}
@@ -13830,7 +13872,7 @@ export default function FighterGame() {
                       ? s.data.damage.toFixed(1).split("").map((ch, di) => (
                         <span key={di} className={`fg-shatter-digit fg-shatter-${di % 6}`}>{ch}</span>
                       ))
-                      : (hud.staminaHp ?? 0) > 0 ? `HP ${Math.max(0, Math.round(s.data.hp ?? 0))}` : s.data.damage.toFixed(1)}
+                      : (hud.staminaHp ?? 0) > 0 ? `HP ${Math.max(0, Math.round(s.data.hp ?? 0))}` : <DamageDigits value={s.data.damage} everDamaged={s.data.everDamaged ?? false} />}
                     </span>
                   </span>
                   {(hud.staminaHp ?? 0) > 0 ? null : <span className="text-sm font-bold opacity-70">%</span>}

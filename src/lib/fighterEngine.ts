@@ -1056,8 +1056,8 @@ export type FighterState = {
   /** 回避の陳腐化 (本家 §5): 2 秒以内の連続回避の回数と、最後の回避開始時刻 (fightTime) */
   dodgeStreak: number;
   dodgeLastT: number;
-  /** 受け身 (本家 §5): 12F 以内にシールドを押したときに残る予約 (秒)。
-      28F のロックアウト中は受け身できない。techFlash は UI の受け身演出用 */
+  /** 受け身 (本家 §5): 11F 以内にシールドを押したときに残る予約 (秒)。
+      40F のロックアウト中は受け身できない。techFlash は UI の受け身演出用 */
   techBuffer: number;
   techLockout: number;
   techFlash: number;
@@ -1752,9 +1752,15 @@ export type FighterState = {
   groundTime: number;
   /** 空中にいた合計時間 (秒。同上)。 */
   airTime: number;
-  /** N-RESULT-MISSING: 回復量 (結果画面の「回復量」用。現状は回復手段が
-      エンジンに存在しないため常に 0。回復手段が追加されたら加算すること)。 */
+  /** N-RESULT-MISSING: 回復量 (結果画面の「回復量」用。毎ティックのダメージ減少分を
+      集計する (V-2209-NEW6)。現状は回復手段がエンジンに存在しないため常に 0)。 */
   totalHeal: number;
+  /** V-1706-NEW10: 一度でもダメージを受けたか (ダメージメーターの小数点シフト用。
+      本家 Damage meter: 一度でもダメージを受けると小数点セパレータが上にずれた
+      ままになる。ストックを失っても 0% に回復しても戻らない)。 */
+  everDamaged: boolean;
+  /** V-2209-NEW6: 回復量の集計用の前ティックのダメージ (内部用)。 */
+  prevDamage: number;
   /** N-RESULT-MISSING: 最高蓄積% (結果画面の「最高蓄積」用)。 */
   peakDamage: number;
   /** N-RESULT-MISSING: 最長ふっとばし距離 (m。結果画面の「ふっとばし距離」用)。
@@ -2587,6 +2593,8 @@ export function createFighter(id: number, name: string, spawn: Vec2, facing: 1 |
     groundTime: 0,
     airTime: 0,
     totalHeal: 0,
+    everDamaged: false,
+    prevDamage: 0,
     peakDamage: 0,
     maxLaunchDist: 0,
     launching: false,
@@ -2771,7 +2779,7 @@ export function createMatch(opts: {
     sds: fighters.map(() => 0),
     lastKoDamage: 0,
     lastKoSlot: -1,
-    recording: !training, // N-REPLAY-ONL2-S1: 練習以外は入力を記録する (オンライン対戦のリプレイ用)。
+    recording: false,
     replayFrames: [],
     steveMinePops: [],
     shieldBreaks: [],
@@ -5883,7 +5891,7 @@ function matchCmdSubsequence(f: FighterState, totalWindow: number, now: number):
   return false;
 }
 
-/** 地上受け身 (本家 §5)。12F 以内にシールドを押していた & 28F ロックアウト中でない
+/** 地上受け身 (本家 §5)。11F 以内にシールドを押していた & 40F ロックアウト中でない
     & 空中回避着地でない & 吹っ飛ばされている、の全てを満たすときのみ成立。方向を押していれば前転・後転受け身、それ以外はその場受け身。
     §4: メテオの叩きつけ (meteorSlam) と地上メテオ (groundMeteor) は受け身不可
     (SmashWiki「Meteor Smash」: Ultimate では地上の相手へのメテオは受け身不可。
@@ -5912,7 +5920,7 @@ function tryGroundTech(f: FighterState, state: MatchState, input: FighterInput):
   // 空中回避が出てしまう)。バッファも 0 にする。
   f.shieldBuffer = 0;
   f.holdUsedShield = true;
-  f.techLockout = 28 / 60;
+  f.techLockout = 40 / 60;
   f.techFlash = 0.4;
   f.hitstun = 0;
   f.tumble = false;
@@ -8884,6 +8892,14 @@ const ACID_DAMAGE = 14; // 酸のダメージ % (本家は 14% 前後・未確�
     → hold (滞留 3 秒) → fall (下降 4 秒) → idle。 */
 function updateAcid(state: MatchState): void {
   if (state.stageId !== "forge") return;
+  // S-2211-03-A: ハザード OFF では酸を止める (本家: ハザード OFF でブリンスタの
+  // 酸は出ない)。進行中の酸も水面まで下げて止め、ヒット判定も行わない。
+  if (!state.hazardsOn) {
+    state.acidPhase = "idle";
+    state.acidT = 0;
+    state.acidY = ACID_SURFACE_Y;
+    return;
+  }
   for (const f of state.fighters) {
     if (f.acidHitT > 0) f.acidHitT -= STEP;
   }
@@ -10087,6 +10103,15 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
     // N-RESULT-MISSING: 最高蓄積 (結果画面用)。ダメージが変わる経路は多いため、
     // 毎ティックの最大値を取る (1 ティックの粒度で十分)。
     f.peakDamage = Math.max(f.peakDamage ?? 0, f.damage);
+    // V-1706-NEW10: 初被弾フラグ (本家 Damage meter: 一度でもダメージを受けると
+    // 小数点セパレータが上にずれたままになる。ストックを失っても 0% に回復しても戻らない)。
+    if (f.damage > 0) f.everDamaged = true;
+    // V-2209-NEW6: 回復量の集計。ダメージが減った分を回復として数える。
+    // 復活中 (respawn > 0) の 0 リセットと練習モードのダミー設定は回復ではないため除外。
+    // 現状は回復手段がエンジンに存在しないため常に 0 のまま。
+    const prevDmg = f.prevDamage ?? f.damage;
+    if (f.damage < prevDmg && f.respawn <= 0 && !state.training) f.totalHeal = (f.totalHeal ?? 0) + (prevDmg - f.damage);
+    f.prevDamage = f.damage;
     // N-RESULT-MISSING: ふっとばし距離の計測。空中でヒットストゥン・タンブル
     // している間を「吹っ飛び中」とし、開始位置からの移動距離を追う。着地・
     // 行動可能・撃墜で確定する (撃墜時は KO 処理側で確定する)。単位は m。
@@ -10619,12 +10644,12 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
       // §38 T-1: ヒットストップ中に押したシールドは受け身の予約になる (本家:
       // Ultimate はヒットストップ中の受け身入力をバッファする)。syncEdges が
       // エッジを消費する前に予約する。ヒットストップ中はバッファが減らない
-      // (タイマー減衰を hitlag 中は止めてある) ため、12F の窓が残る。
+      // (タイマー減衰を hitlag 中は止めてある) ため、11F の窓が残る。
       if (input.shield && !f.prevShield && !f.grounded && (f.hitstun > 0 || f.tumble) && f.techLockout <= 0) {
-        f.techBuffer = 12 / 60;
-        // S-NEW11: シールドを押した時点で 28F の受け身ロックアウトを開始する
-        // (本家: 成功・失敗を問わず押下から 28F は受け身不可)。
-        f.techLockout = 28 / 60;
+        f.techBuffer = 11 / 60;
+        // S-NEW11: シールドを押した時点で 40F の受け身ロックアウトを開始する
+        // (本家: 成功・失敗を問わず押下から 40F は受け身不可)。
+        f.techLockout = 40 / 60;
       }
       syncEdges(f, input);
       continue;
@@ -10866,10 +10891,10 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
     // §38 T-2 長押し受け身: シールドを押しっぱなしでも受け身が出る (本家は
     // シールドを長く押したまま着地しても受け身になる)。フレッシュなエッジは不要。
     if (!f.grounded && (f.hitstun > 0 || f.tumble) && input.shield && f.techLockout <= 0) {
-      f.techBuffer = 12 / 60;
-      // S-NEW11: シールドを押した時点で 28F の受け身ロックアウトを開始する
-      // (本家: 成功・失敗を問わず押下から 28F は受け身不可)。
-      f.techLockout = 28 / 60;
+      f.techBuffer = 11 / 60;
+      // S-NEW11: シールドを押した時点で 40F の受け身ロックアウトを開始する
+      // (本家: 成功・失敗を問わず押下から 40F は受け身不可)。
+      f.techLockout = 40 / 60;
     }
 
     // ---- がけつかまり ----
@@ -16592,7 +16617,7 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
         // バッファも 0 にする (残っているとロック明けまでに減りきらない)。
         f.shieldBuffer = 0;
         f.holdUsedShield = true;
-        f.techLockout = 28 / 60;
+        f.techLockout = 40 / 60;
         f.techFlash = 0.4;
         f.hitstun = 0;
         f.tumble = false;
@@ -16838,8 +16863,8 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
       // (teched はバウンド判定のためブロック冒頭で計算済み)
       if (!teched && f.tumble) {
         // S-NEW11: 受け身失敗で着地した (ダウン化・着地隙に入る) 場合も
-        // 28F の受け身ロックアウトを設定する (本家: 押下から 28F は受け身不可)。
-        f.techLockout = 28 / 60;
+        // 40F の受け身ロックアウトを設定する (本家: 押下から 40F は受け身不可)。
+        f.techLockout = 40 / 60;
         if (f.meteorSlam) {
           // メテオ叩きつけで受け身を取らなかった場合 (P1 で受け身可能になった):
           // 8F の着地隙 (ダウンにはならない)。強いメテオは上のバウンド判定で跳ね返る。
@@ -16871,8 +16896,8 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
       // (空中回避:12319・攻撃:12339・空振り:12413) のため、ここで先に
       // max を取っても後から上書きされない。
       if (!teched && !f.tumble && f.hitstun > 0) {
-        // S-NEW11: ヒットストゥン着地 (受け身失敗) でも 28F のロックアウトを設定する。
-        f.techLockout = 28 / 60;
+        // S-NEW11: ヒットストゥン着地 (受け身失敗) でも 40F のロックアウトを設定する。
+        f.techLockout = 40 / 60;
         f.landingLag = Math.max(f.landingLag, f.hitstun + 1 / 60, ((getCharacter(f.charId).heavyLandingF ?? 4) + 1) / 60);
       }
       // シールドブレイクで吹っ飛んで着地したら、ブレイク時間いっぱいダウンする
@@ -17558,7 +17583,9 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
   // スティーブの設置物 (本家 §1-§4): トロッコ・TNT・ブロック・作業台の更新。
   updateSteveEntities(state, inputs);
 
-  // 虫眼鏡ダメージ (CAMERA §33 / C3): 画面外 (カメラ境界の外) にいる間 1.2%/秒 (1v1)。
+  // 虫眼鏡ダメージ (CAMERA §33 / C3): 画面外 (カメラ境界の外) にいる間ダメージを受ける。
+  // N-0906-F2: 本家 Magnifying-Glass Damage は 1%/秒で、1v1 のときだけ 1.2%/tick。
+  // tick の長さは記事だけでは決め手がないため、現行の STEP 換算 (1.2%/秒・1.0%/秒) を維持する。
   // カメラ式は UI と同じ (2人の中点・距離ズーム・クランプ)。150% で止まる (本家)。
   // 復活中・ストック 0・決着後・カウントダウン中は対象外。
   if (!state.over && state.finishing <= 0 && state.countdown <= 0) {
@@ -17574,11 +17601,13 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
     const lcamX = Math.min(960, Math.max(320, lmx));
     const lcamY = Math.min(460, Math.max(280, lmy));
     const halfW = 640 / lscale, halfH = 360 / lscale;
+    // N-0906-F2: 1v1 は 1.2%/秒、3〜4人乱闘は 1.0%/秒 (本家 Magnifying-Glass Damage)。
+    const loupeRate = state.fighters.length === 2 ? 1.2 : 1.0;
     for (const f of state.fighters) {
       if (f.stocks <= 0 || f.respawn > 0 || f.damage >= 150) continue;
       const ccx = f.x + f.w / 2, ccy = f.y + f.h / 2;
       const off = ccx < lcamX - halfW || ccx > lcamX + halfW || ccy < lcamY - halfH || ccy > lcamY + halfH;
-      if (off) f.damage = Math.min(150, f.damage + 1.2 * STEP);
+      if (off) f.damage = Math.min(150, f.damage + loupeRate * STEP);
     }
   }
 

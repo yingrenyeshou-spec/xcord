@@ -2153,7 +2153,7 @@ app.prepare().then(() => {
               fair: { damage: 6, tip: 22, tipFrom: 60, tipTo: 100, tipFrames: [13, 13], electric: true, semiSpike: true, damageFalloff: [{ damage: 3, fromF: 14 }], startup: fighterFr(14), active: fighterFr(17), recovery: fighterFr(14), landingLagF: 18, autocancel: [[1, 4], [42, Infinity]], baseKb: 300, growthKb: 3.4, lift: 120, reach: 40, radius: 32 }, // ニー: スイート 22% (F14 のみ) / 根元 6% / F15 から 3%。C-NEW-21: tipFrames [13,14]→[13,13] (zoneFrame。実F14 のみ。SmashWiki 技術ページ「sweetspot only lasts one frame」。旧は実F15 も 22% になっていた)。判定 F14-30・総 45F・着地隙 18F (S-M10。本家。旧 判定 F14-25・総 46F・着地隙 10F)。AC 1-4/42+ (S-M12。本家)
               bair: { damage: 8, tip: 13, tipFrames: [9, 10], startup: fighterFr(10), active: fighterFr(6), recovery: fighterFr(19), landingLagF: 10, autocancel: [[1, 4], [19, Infinity]], baseKb: 260, growthKb: 3.0, lift: 120, reach: 48, radius: 34 }, // 発生 10F・判定 F10-11 (早・13%) / F12-15 (遅・8%)。tipFrames [9, 10] は zoneFrame (実F F10-11。C-NEW-9。プローブで F12 が tip になるのを確認し [9, 11] から修正。zoneFrame = 実F - 1)。総 35F (UFD。196C: 旧 active 4F/recovery 21F)
               uair: { damage: 10, tip: 9, startup: fighterFr(7), active: fighterFr(6), recovery: fighterFr(18), landingLagF: 10, autocancel: [[24, Infinity]], baseKb: 250, growthKb: 3.0, lift: 220, reach: 34, radius: 38, damageFalloff: [{ damage: 8, fromF: 10 }] }, // 前半 近 10% / 遠 9% (F7-10)・後半 8% (F11-12)。tip で遠 9%、damageFalloff で後半 8% を再現 (C-NEW-30)。既知の近似: tip 分岐は falloff を見ないため遅+遠は 9% になる (本家 8%)。着地隙 10F (S-M10。本家。旧は landingLagF 未指定で 0F だった)。総Fは近似値（未確認）。AC 24+ (S-M12。本家。初期窓は報告書に無しのため後期窓のみ)
-              dair: { damage: 14, startup: fighterFr(16), active: fighterFr(3), recovery: fighterFr(25), landingLagF: 12, autocancel: [[1, 3], [39, Infinity]], baseKb: 280, growthKb: 3.2, lift: 60, spike: true, reach: 34, radius: 36 }, // 発生 16F・判定 F16-18・メテオ (弱 10% は未再現)。総 44F・着地隙 12F (UFD。196C: 旧 active 4F/recovery 24F)
+              dair: { damage: 14, tip: 14, tipBaseKb: 280, tipGrowthKb: 3.2, hitDir: "down", tipFrom: 50, angleDeg: 0, startup: fighterFr(16), active: fighterFr(3), recovery: fighterFr(25), landingLagF: 12, autocancel: [[1, 3], [39, Infinity]], baseKb: 280, growthKb: 3.2, lift: 60, spike: true, reach: 34, radius: 36 }, // 発生 16F・判定 F16-18。脚 (被害者の中心がファルコンの足元 = 中心間縦距離 50px 以上) は 14%・270° メテオ、腰 (それ以外) は 14%・横方向 0° (KB≧120 で 32°)。UFD は 14% の 1 行のみで腰のダメージ差の出典なしのため両方 14% (旧コメントの「弱 10%」は出典なしのため撤廃)。tipBaseKb/growthKb を明示し TIPPER_KB.dair の倍率 (20/30・80/70) が脚に掛からないようにする。総 44F・着地隙 12F (UFD。196C: 旧 active 4F/recovery 24F)
           },
           specials: {
               // 通常必殺: ファルコンパンチ。反転版は発生 62F / 総 117F / 地上 28% / 空中 25%。
@@ -4057,6 +4057,8 @@ app.prepare().then(() => {
           groundTime: 0,
           airTime: 0,
           totalHeal: 0,
+          everDamaged: false,
+          prevDamage: 0,
           peakDamage: 0,
           maxLaunchDist: 0,
           launching: false,
@@ -4187,7 +4189,7 @@ app.prepare().then(() => {
           sds: fighters.map(() => 0),
           lastKoDamage: 0,
           lastKoSlot: -1,
-          recording: !training, // N-REPLAY-ONL2-S1: 練習以外は入力を記録する (オンライン対戦のリプレイ用)。
+          recording: false,
           replayFrames: [],
           steveMinePops: [],
           shieldBreaks: [],
@@ -7717,7 +7719,7 @@ app.prepare().then(() => {
       }
       return false;
   }
-  /** 地上受け身 (本家 §5)。12F 以内にシールドを押していた & 28F ロックアウト中でない
+  /** 地上受け身 (本家 §5)。11F 以内にシールドを押していた & 40F ロックアウト中でない
       & 空中回避着地でない & 吹っ飛ばされている、の全てを満たすときのみ成立。方向を押していれば前転・後転受け身、それ以外はその場受け身。
       §4: メテオの叩きつけ (meteorSlam) と地上メテオ (groundMeteor) は受け身不可
       (SmashWiki「Meteor Smash」: Ultimate では地上の相手へのメテオは受け身不可。
@@ -7751,7 +7753,7 @@ app.prepare().then(() => {
       // 空中回避が出てしまう)。バッファも 0 にする。
       f.shieldBuffer = 0;
       f.holdUsedShield = true;
-      f.techLockout = 28 / 60;
+      f.techLockout = 40 / 60;
       f.techFlash = 0.4;
       f.hitstun = 0;
       f.tumble = false;
@@ -10878,6 +10880,14 @@ app.prepare().then(() => {
   function fighterUpdateAcid(state) {
       if (state.stageId !== "forge")
           return;
+      // S-2211-03-A: ハザード OFF では酸を止める (本家: ハザード OFF でブリンスタの
+      // 酸は出ない)。進行中の酸も水面まで下げて止め、ヒット判定も行わない。
+      if (!state.hazardsOn) {
+          state.acidPhase = "idle";
+          state.acidT = 0;
+          state.acidY = ACID_SURFACE_Y;
+          return;
+      }
       for (const f of state.fighters) {
           if (f.acidHitT > 0)
               f.acidHitT -= FIGHTER_STEP;
@@ -12102,6 +12112,17 @@ app.prepare().then(() => {
           // N-RESULT-MISSING: 最高蓄積 (結果画面用)。ダメージが変わる経路は多いため、
           // 毎ティックの最大値を取る (1 ティックの粒度で十分)。
           f.peakDamage = Math.max(f.peakDamage ?? 0, f.damage);
+          // V-1706-NEW10: 初被弾フラグ (本家 Damage meter: 一度でもダメージを受けると
+          // 小数点セパレータが上にずれたままになる。ストックを失っても 0% に回復しても戻らない)。
+          if (f.damage > 0)
+              f.everDamaged = true;
+          // V-2209-NEW6: 回復量の集計。ダメージが減った分を回復として数える。
+          // 復活中 (respawn > 0) の 0 リセットと練習モードのダミー設定は回復ではないため除外。
+          // 現状は回復手段がエンジンに存在しないため常に 0 のまま。
+          const prevDmg = f.prevDamage ?? f.damage;
+          if (f.damage < prevDmg && f.respawn <= 0 && !state.training)
+              f.totalHeal = (f.totalHeal ?? 0) + (prevDmg - f.damage);
+          f.prevDamage = f.damage;
           // N-RESULT-MISSING: ふっとばし距離の計測。空中でヒットストゥン・タンブル
           // している間を「吹っ飛び中」とし、開始位置からの移動距離を追う。着地・
           // 行動可能・撃墜で確定する (撃墜時は KO 処理側で確定する)。単位は m。
@@ -12709,12 +12730,12 @@ app.prepare().then(() => {
               // §38 T-1: ヒットストップ中に押したシールドは受け身の予約になる (本家:
               // Ultimate はヒットストップ中の受け身入力をバッファする)。fighterSyncEdges が
               // エッジを消費する前に予約する。ヒットストップ中はバッファが減らない
-              // (タイマー減衰を hitlag 中は止めてある) ため、12F の窓が残る。
+              // (タイマー減衰を hitlag 中は止めてある) ため、11F の窓が残る。
               if (input.shield && !f.prevShield && !f.grounded && (f.hitstun > 0 || f.tumble) && f.techLockout <= 0) {
-                  f.techBuffer = 12 / 60;
-                  // S-NEW11: シールドを押した時点で 28F の受け身ロックアウトを開始する
-                  // (本家: 成功・失敗を問わず押下から 28F は受け身不可)。
-                  f.techLockout = 28 / 60;
+                  f.techBuffer = 11 / 60;
+                  // S-NEW11: シールドを押した時点で 40F の受け身ロックアウトを開始する
+                  // (本家: 成功・失敗を問わず押下から 40F は受け身不可)。
+                  f.techLockout = 40 / 60;
               }
               fighterSyncEdges(f, input);
               continue;
@@ -12962,10 +12983,10 @@ app.prepare().then(() => {
           // §38 T-2 長押し受け身: シールドを押しっぱなしでも受け身が出る (本家は
           // シールドを長く押したまま着地しても受け身になる)。フレッシュなエッジは不要。
           if (!f.grounded && (f.hitstun > 0 || f.tumble) && input.shield && f.techLockout <= 0) {
-              f.techBuffer = 12 / 60;
-              // S-NEW11: シールドを押した時点で 28F の受け身ロックアウトを開始する
-              // (本家: 成功・失敗を問わず押下から 28F は受け身不可)。
-              f.techLockout = 28 / 60;
+              f.techBuffer = 11 / 60;
+              // S-NEW11: シールドを押した時点で 40F の受け身ロックアウトを開始する
+              // (本家: 成功・失敗を問わず押下から 40F は受け身不可)。
+              f.techLockout = 40 / 60;
           }
           // ---- がけつかまり ----
           if (f.ledge) {
@@ -19123,7 +19144,7 @@ app.prepare().then(() => {
                   // バッファも 0 にする (残っているとロック明けまでに減りきらない)。
                   f.shieldBuffer = 0;
                   f.holdUsedShield = true;
-                  f.techLockout = 28 / 60;
+                  f.techLockout = 40 / 60;
                   f.techFlash = 0.4;
                   f.hitstun = 0;
                   f.tumble = false;
@@ -19379,8 +19400,8 @@ app.prepare().then(() => {
                   // (teched はバウンド判定のためブロック冒頭で計算済み)
                   if (!teched && f.tumble) {
                       // S-NEW11: 受け身失敗で着地した (ダウン化・着地隙に入る) 場合も
-                      // 28F の受け身ロックアウトを設定する (本家: 押下から 28F は受け身不可)。
-                      f.techLockout = 28 / 60;
+                      // 40F の受け身ロックアウトを設定する (本家: 押下から 40F は受け身不可)。
+                      f.techLockout = 40 / 60;
                       if (f.meteorSlam) {
                           // メテオ叩きつけで受け身を取らなかった場合 (P1 で受け身可能になった):
                           // 8F の着地隙 (ダウンにはならない)。強いメテオは上のバウンド判定で跳ね返る。
@@ -19413,8 +19434,8 @@ app.prepare().then(() => {
                   // (空中回避:12319・攻撃:12339・空振り:12413) のため、ここで先に
                   // max を取っても後から上書きされない。
                   if (!teched && !f.tumble && f.hitstun > 0) {
-                      // S-NEW11: ヒットストゥン着地 (受け身失敗) でも 28F のロックアウトを設定する。
-                      f.techLockout = 28 / 60;
+                      // S-NEW11: ヒットストゥン着地 (受け身失敗) でも 40F のロックアウトを設定する。
+                      f.techLockout = 40 / 60;
                       f.landingLag = Math.max(f.landingLag, f.hitstun + 1 / 60, (((0, fighterGetCharacter)(f.charId).heavyLandingF ?? 4) + 1) / 60);
                   }
                   // シールドブレイクで吹っ飛んで着地したら、ブレイク時間いっぱいダウンする
@@ -20150,7 +20171,9 @@ app.prepare().then(() => {
       fighterUpdateBombItems(state);
       // スティーブの設置物 (本家 §1-§4): トロッコ・TNT・ブロック・作業台の更新。
       fighterUpdateSteveEntities(state, inputs);
-      // 虫眼鏡ダメージ (CAMERA §33 / C3): 画面外 (カメラ境界の外) にいる間 1.2%/秒 (1v1)。
+      // 虫眼鏡ダメージ (CAMERA §33 / C3): 画面外 (カメラ境界の外) にいる間ダメージを受ける。
+      // N-0906-F2: 本家 Magnifying-Glass Damage は 1%/秒で、1v1 のときだけ 1.2%/tick。
+      // tick の長さは記事だけでは決め手がないため、現行の FIGHTER_STEP 換算 (1.2%/秒・1.0%/秒) を維持する。
       // カメラ式は UI と同じ (2人の中点・距離ズーム・クランプ)。150% で止まる (本家)。
       // 復活中・ストック 0・決着後・カウントダウン中は対象外。
       if (!state.over && state.finishing <= 0 && state.countdown <= 0) {
@@ -20167,13 +20190,15 @@ app.prepare().then(() => {
           const lcamX = Math.min(960, Math.max(320, lmx));
           const lcamY = Math.min(460, Math.max(280, lmy));
           const halfW = 640 / lscale, halfH = 360 / lscale;
+          // N-0906-F2: 1v1 は 1.2%/秒、3〜4人乱闘は 1.0%/秒 (本家 Magnifying-Glass Damage)。
+          const loupeRate = state.fighters.length === 2 ? 1.2 : 1.0;
           for (const f of state.fighters) {
               if (f.stocks <= 0 || f.respawn > 0 || f.damage >= 150)
                   continue;
               const ccx = f.x + f.w / 2, ccy = f.y + f.h / 2;
               const off = ccx < lcamX - halfW || ccx > lcamX + halfW || ccy < lcamY - halfH || ccy > lcamY + halfH;
               if (off)
-                  f.damage = Math.min(150, f.damage + 1.2 * FIGHTER_STEP);
+                  f.damage = Math.min(150, f.damage + loupeRate * FIGHTER_STEP);
           }
       }
       // ---- サドンデス (制限時間切れ) ----
@@ -21698,6 +21723,8 @@ app.prepare().then(() => {
       fsMeterOn: !!match.fsMeterOn,
       itemsOn: !!match.itemsOn,
       teamMode: !!match.teamMode,
+      launchRate: typeof match.launchRate === "number" ? match.launchRate : 1,
+      hazardsOn: match.hazardsOn !== false,
       teams: Array.isArray(match.teams) ? [...match.teams] : null,
       quickplay: !!match.quickplay,
       elite: !!match.elite,
@@ -21809,6 +21836,8 @@ app.prepare().then(() => {
         fsMeterOn: !!data.fsMeterOn,
         itemsOn: !!data.itemsOn,
         teamMode: !!data.teamMode,
+        launchRate: data.launchRate ?? data.state?.launchRate ?? 1,
+        hazardsOn: data.hazardsOn ?? data.state?.hazardsOn ?? true,
         teams: Array.isArray(data.teams) ? data.teams : (data.state && Array.isArray(data.state.fighters) ? data.state.fighters.map((f) => (f && typeof f.team === "number" ? f.team : -1)) : null),
         quickplay: !!data.quickplay,
         elite: !!data.elite,
@@ -22500,6 +22529,9 @@ app.prepare().then(() => {
     if (!!a.fsMeterOn !== !!b.fsMeterOn) optionScore += 20;
     if (!!a.itemsOn !== !!b.itemsOn) optionScore += 20;
     if (!!a.teamMode !== !!b.teamMode) optionScore += 20;
+    // S-2211-02/03-B: ふっとび率・ハザードの希望の不一致もソフトな減点 (+20 ずつ)。
+    if ((typeof a.launchRate === "number" ? a.launchRate : 1) !== (typeof b.launchRate === "number" ? b.launchRate : 1)) optionScore += 20;
+    if ((a.hazardsOn ?? true) !== (b.hazardsOn ?? true)) optionScore += 20;
     return stockDiff * 60 + timeDiff / 4 + staminaScore + formScore + optionScore;
   }
   function fighterRuleAllowedDiff(entry, now) {
@@ -22603,6 +22635,13 @@ app.prepare().then(() => {
     // (片方だけの希望では相手に押し付けない。ルールおまかせの側は相手の希望を採用)。
     const fsMeterOn = entryA.ruleAny ? (entryB.ruleAny ? false : !!entryB.fsMeterOn) : entryB.ruleAny ? !!entryA.fsMeterOn : (!!entryA.fsMeterOn && !!entryB.fsMeterOn);
     const itemsOn = entryA.ruleAny ? (entryB.ruleAny ? false : !!entryB.itemsOn) : entryB.ruleAny ? !!entryA.itemsOn : (!!entryA.itemsOn && !!entryB.itemsOn);
+    // S-2211-02/03-B: ふっとび率・ハザードの解決。ふっとび率は両者が同じ値なら
+    // その値、違えば 1.0。ハザードは両方が ON のときだけ ON (片方だけの希望では
+    // 相手に押し付けない)。ルールおまかせの側は相手の値を採用する。
+    const launchRateA = typeof entryA.launchRate === "number" ? entryA.launchRate : 1;
+    const launchRateB = typeof entryB.launchRate === "number" ? entryB.launchRate : 1;
+    const launchRate = entryA.ruleAny ? (entryB.ruleAny ? 1 : launchRateB) : entryB.ruleAny ? launchRateA : (launchRateA === launchRateB ? launchRateA : 1);
+    const hazardsOn = entryA.ruleAny ? (entryB.ruleAny ? true : entryB.hazardsOn !== false) : entryB.ruleAny ? entryA.hazardsOn !== false : (entryA.hazardsOn !== false && entryB.hazardsOn !== false);
     const id = fighterMakeCode();
     const nameA = (sa.data && sa.data.displayName) || "プレイヤー1";
     const nameB = (sb.data && sb.data.displayName) || "プレイヤー2";
@@ -22614,8 +22653,8 @@ app.prepare().then(() => {
       rematchAllowed: !elite,
       // R-P1-1: 最初に選んだルール (リマッチはこの値で再戦する。
       // state.fighters[].stocks は試合中に減る「残りストック」のため使わない)。
-      stocks, timeLimit, staminaHp, fsMeterOn, itemsOn,
-      state: fighterCreateMatchState({ stageId, p1Name: nameA, p2Name: nameB, p1Char: entryA.charId, p2Char: entryB.charId, stocks, timeLimit, staminaHp, fsMeterOn, itemsOn }),
+      stocks, timeLimit, staminaHp, fsMeterOn, itemsOn, launchRate, hazardsOn,
+      state: fighterCreateMatchState({ stageId, p1Name: nameA, p2Name: nameB, p1Char: entryA.charId, p2Char: entryB.charId, stocks, timeLimit, staminaHp, fsMeterOn, itemsOn, launchRate, hazardsOn }),
       // 196F: 両スロットのカラー番号 [1P, 2P]。fighter:start で両者に送る。
       colors: [typeof entryA.color === "number" ? entryA.color : 0, typeof entryB.color === "number" ? entryB.color : 0],
       players: [
@@ -22643,8 +22682,8 @@ app.prepare().then(() => {
     sb.data.fighterMatchId = id;
     sa.join("fighter:" + id);
     sb.join("fighter:" + id);
-    io.to(sa.id).emit("fighter:start", { matchId: id, stageId, stageForm, you: 1, opponentName: nameB, opponentId: entryB.userId, quickplay: true, elite, colors: match.colors, fsMeterOn, itemsOn });
-    io.to(sb.id).emit("fighter:start", { matchId: id, stageId, stageForm, you: 2, opponentName: nameA, opponentId: entryA.userId, quickplay: true, elite, colors: match.colors, fsMeterOn, itemsOn });
+    io.to(sa.id).emit("fighter:start", { matchId: id, stageId, stageForm, you: 1, opponentName: nameB, opponentId: entryB.userId, quickplay: true, elite, colors: match.colors, fsMeterOn, itemsOn, launchRate, hazardsOn });
+    io.to(sb.id).emit("fighter:start", { matchId: id, stageId, stageForm, you: 2, opponentName: nameA, opponentId: entryA.userId, quickplay: true, elite, colors: match.colors, fsMeterOn, itemsOn, launchRate, hazardsOn });
     fighterStartLoop(match);
     fighterStartNetLoop(match);
     fighterBroadcast(match);
@@ -22685,6 +22724,11 @@ app.prepare().then(() => {
     const fixedOpts = [entryA, entryB].filter((e) => !e.ruleAny);
     const fsMeterOn = fixedOpts.length > 0 ? fixedOpts.every((e) => !!e.fsMeterOn) : false;
     const itemsOn = fixedOpts.length > 0 ? fixedOpts.every((e) => !!e.itemsOn) : false;
+    // S-2211-02/03-B: ふっとび率・ハザードの解決 (協力 2v2)。ふっとび率は
+    // 両者が同じ値ならその値、違えば 1.0。ハザードは両方が ON のときだけ ON。
+    const coopLaunchRates = fixedOpts.map((e) => (typeof e.launchRate === "number" ? e.launchRate : 1));
+    const launchRate = fixedOpts.length > 0 && coopLaunchRates.every((v) => v === coopLaunchRates[0]) ? coopLaunchRates[0] : 1;
+    const hazardsOn = fixedOpts.length > 0 ? fixedOpts.every((e) => e.hazardsOn !== false) : true;
     const teamMode = true;
     const teams = [0, 0, 1, 1];
     const id = fighterMakeCode();
@@ -22697,8 +22741,8 @@ app.prepare().then(() => {
       id, status: "fighting", stageId, stageForm, quickplay: true, elite,
       maxPlayers: 4, coop: true,
       rematchAllowed: false,
-      stocks, timeLimit, staminaHp, fsMeterOn, itemsOn, teamMode, teams,
-      state: fighterCreateMatchState({ stageId, players: slotCharIds.map((charId, i) => ({ name: names[i < 2 ? 0 : 1], charId, team: teams[i] })), stocks, timeLimit, staminaHp, fsMeterOn, itemsOn, teamMode }),
+      stocks, timeLimit, staminaHp, fsMeterOn, itemsOn, teamMode, launchRate, hazardsOn, teams,
+      state: fighterCreateMatchState({ stageId, players: slotCharIds.map((charId, i) => ({ name: names[i < 2 ? 0 : 1], charId, team: teams[i] })), stocks, timeLimit, staminaHp, fsMeterOn, itemsOn, teamMode, launchRate, hazardsOn }),
       colors: [entryA.color || 0, entryA.color || 0, entryB.color || 0, entryB.color || 0],
       players: slotEntries.map((e, i) => ({ userId: e.userId, socketId: sockets[i < 2 ? 0 : 1].id, name: names[i < 2 ? 0 : 1], slot: i + 1, rttMs: typeof e.rttMs === "number" ? [e.rttMs] : [] })),
       inputs: slotEntries.map(() => ({ ...FIGHTER_EMPTY_INPUT })),
@@ -22721,12 +22765,14 @@ app.prepare().then(() => {
     // 両ソケットへ fighter:start を送る (coop: true、coopSlot は本人の相方スロット)。
     // 対戦相手一覧には相方も含める (クライアントは coopSlot で相方を識別する)。
     for (let i = 0; i < 2; i++) {
+      const you = i === 0 ? 1 : 3;
       const opponents = [];
       for (let j = 0; j < 4; j++) {
+        if (j + 1 === you) continue; // 自分は対戦相手一覧に入れない (FFA と同じ)。
         const slotEntry = slotEntries[j];
         opponents.push({ name: names[j < 2 ? 0 : 1], userId: slotEntry.userId, slot: j + 1 });
       }
-      io.to(sockets[i].id).emit("fighter:start", { matchId: id, stageId, stageForm, you: i === 0 ? 1 : 3, opponentName: opponents[0] ? opponents[0].name : "対戦相手", opponentId: opponents[0] ? opponents[0].userId : null, opponents, playerCount: 4, quickplay: true, elite, colors: match.colors, fsMeterOn, itemsOn, teamMode, teams, coop: true, coopSlot: i === 0 ? 2 : 4 });
+      io.to(sockets[i].id).emit("fighter:start", { matchId: id, stageId, stageForm, you, opponentName: opponents[0] ? opponents[0].name : "対戦相手", opponentId: opponents[0] ? opponents[0].userId : null, opponents, playerCount: 4, quickplay: true, elite, colors: match.colors, fsMeterOn, itemsOn, teamMode, launchRate, hazardsOn, teams, coop: true, coopSlot: i === 0 ? 2 : 4 });
     }
     fighterStartLoop(match);
     fighterStartNetLoop(match);
@@ -22776,6 +22822,11 @@ app.prepare().then(() => {
     const fixedOpts = entries.filter((e) => !e.ruleAny);
     const fsMeterOn = fixedOpts.length > 0 ? fixedOpts.every((e) => !!e.fsMeterOn) : false;
     const itemsOn = fixedOpts.length > 0 ? fixedOpts.every((e) => !!e.itemsOn) : false;
+    // S-2211-02/03-B: ふっとび率・ハザードの解決 (乱闘 3〜8人)。ふっとび率は
+    // 全員が同じ値ならその値、1人でも違えば 1.0。ハザードは全員が ON のときだけ ON。
+    const ffaLaunchRates = fixedOpts.map((e) => (typeof e.launchRate === "number" ? e.launchRate : 1));
+    const launchRate = fixedOpts.length > 0 && ffaLaunchRates.every((v) => v === ffaLaunchRates[0]) ? ffaLaunchRates[0] : 1;
+    const hazardsOn = fixedOpts.length > 0 ? fixedOpts.every((e) => e.hazardsOn !== false) : true;
     const teamMode = entries.length === 4 && entries.every((e) => !!e.teamMode);
     // N-TEAM-ATK: チーム割り振りをランダム化する (本家通り。2v2 は [0,0,1,1] をシャッフル)。
     // クイックプレイのキュー項目にチーム希望はないため、希望との競合はない。
@@ -22797,8 +22848,8 @@ app.prepare().then(() => {
       id, status: "fighting", stageId, stageForm, quickplay: true, elite,
       maxPlayers: entries.length,
       rematchAllowed: !elite,
-      stocks, timeLimit, staminaHp, fsMeterOn, itemsOn, teamMode, teams,
-      state: fighterCreateMatchState({ stageId, players: entries.map((e, i) => ({ name: names[i], charId: e.charId, team: teams[i] })), stocks, timeLimit, staminaHp, fsMeterOn, itemsOn, teamMode }),
+      stocks, timeLimit, staminaHp, fsMeterOn, itemsOn, teamMode, launchRate, hazardsOn, teams,
+      state: fighterCreateMatchState({ stageId, players: entries.map((e, i) => ({ name: names[i], charId: e.charId, team: teams[i] })), stocks, timeLimit, staminaHp, fsMeterOn, itemsOn, teamMode, launchRate, hazardsOn }),
       colors: entries.map((e) => (typeof e.color === "number" ? e.color : 0)),
       players: entries.map((e, i) => ({ userId: e.userId, socketId: sockets[i].id, name: names[i], slot: i + 1, rttMs: typeof e.rttMs === "number" ? [e.rttMs] : [] })),
       inputs: entries.map(() => ({ ...FIGHTER_EMPTY_INPUT })),
@@ -22825,7 +22876,7 @@ app.prepare().then(() => {
         if (j === i) continue;
         opponents.push({ name: names[j], userId: entries[j].userId, slot: j + 1 });
       }
-      io.to(sockets[i].id).emit("fighter:start", { matchId: id, stageId, stageForm, you: i + 1, opponentName: opponents[0] ? opponents[0].name : "対戦相手", opponentId: opponents[0] ? opponents[0].userId : null, opponents, playerCount: entries.length, quickplay: true, elite, colors: match.colors, fsMeterOn, itemsOn, teamMode, teams });
+      io.to(sockets[i].id).emit("fighter:start", { matchId: id, stageId, stageForm, you: i + 1, opponentName: opponents[0] ? opponents[0].name : "対戦相手", opponentId: opponents[0] ? opponents[0].userId : null, opponents, playerCount: entries.length, quickplay: true, elite, colors: match.colors, fsMeterOn, itemsOn, teamMode, launchRate, hazardsOn, teams });
     }
     fighterStartLoop(match);
     fighterStartNetLoop(match);
@@ -23463,6 +23514,12 @@ app.prepare().then(() => {
   }
 
   function fighterStartLoop(match) {
+    // N-REPLAY-ONL2-S1: オンライン対戦の入力を記録する (fighter:replay 用)。
+    // エンジンの既定は recording: false のままにする。2215 提案の通り既定を
+    // !training に変えると、fix-check の match() ヘルパーが作る試合の
+    // カウントダウン 385F 分まで記録されて §58A が 2件壊れる (len=505)。
+    // サーバー側でだけ有効化すれば同じ効果が得られ、テスト・ローカル対戦は変わらない。
+    if (match.state && !match.state.training) match.state.recording = true;
     if (match.interval) return;
     match.lastTickAt = Date.now();
     // tickCount はインターバル回数。ゲームティックは match.simTick。
@@ -23756,6 +23813,7 @@ app.prepare().then(() => {
       players: match.players.map((p, s) => ({ name: p ? p.name : `プレイヤー${s + 1}`, charId: newChars[s], team: Array.isArray(match.teams) ? match.teams[s] : -1 })),
       stocks, timeLimit, staminaHp, tapJump, stickSensitivity,
       fsMeterOn: !!match.fsMeterOn, itemsOn: !!match.itemsOn, teamMode: !!match.teamMode,
+      launchRate: match.launchRate ?? match.state?.launchRate ?? 1, hazardsOn: match.hazardsOn ?? match.state?.hazardsOn ?? true,
     });
     // N-STAGEFORM: クイックプレイの形式を再戦にも引き継ぐ。
     fighterApplyStageForm(match.state, match.stageId, match.stageForm);
@@ -23809,6 +23867,7 @@ app.prepare().then(() => {
         colors: match.colors ?? Array.from({ length: n }, () => 0),
         fsMeterOn: !!match.fsMeterOn, itemsOn: !!match.itemsOn,
         teamMode: !!match.teamMode, teams: Array.isArray(match.teams) ? [...match.teams] : null,
+        launchRate: match.launchRate ?? match.state?.launchRate ?? 1, hazardsOn: match.hazardsOn ?? match.state?.hazardsOn ?? true,
         stageMode: fighterSanitizeStageMode(match.stageMode),
       });
     }
@@ -24450,6 +24509,11 @@ app.prepare().then(() => {
         const fsMeterOn = payload?.fsMeterOn === true;
         const itemsOn = payload?.itemsOn === true;
         const teamMode = payload?.teamMode === true && maxPlayers === 4;
+        // S-2211-02/03-B: ふっとび率・ハザード (コード対戦のルール選択)。
+        // 不正値は既定 (1.0・ON) に寄せる (0.1 刻みに丸める)。
+        const launchRate = typeof payload?.launchRate === "number"
+          ? Math.round(Math.max(0.5, Math.min(2.0, payload.launchRate)) * 10) / 10 : 1;
+        const hazardsOn = payload?.hazardsOn === false ? false : true;
         // N-QP-TEAM: スロットごとのチーム (-1 = チームなし)。作成者は赤 (0) が
         // 既定で、UI で青 (1) も選べる。参加者は fighter:join で選ぶ。
         const teams = Array.from({ length: maxPlayers }, () => -1);
@@ -24460,10 +24524,10 @@ app.prepare().then(() => {
           // state.fighters[].stocks は試合中に減る「残りストック」のため使わない)。
           stocks, timeLimit, staminaHp, tapJump, stickSensitivity,
           // N-FFA-ONLINE: 乱闘の人数 (2 = 従来の 1v1)。
-          maxPlayers, stageMode, stagePicks, fsMeterOn, itemsOn, teamMode, teams,
+          maxPlayers, stageMode, stagePicks, fsMeterOn, itemsOn, teamMode, launchRate, hazardsOn, teams,
           state: maxPlayers === 2
-            ? fighterCreateMatchState({ stageId, p1Name: name, p2Name: "対戦相手", p1Char, stocks, timeLimit, staminaHp, tapJump, stickSensitivity, fsMeterOn, itemsOn, teamMode })
-            : fighterCreateMatchState({ stageId, players: Array.from({ length: maxPlayers }, (_, i) => ({ name: i === 0 ? name : "対戦相手", charId: i === 0 ? p1Char : "link", team: teams[i] })), stocks, timeLimit, staminaHp, tapJump, stickSensitivity, fsMeterOn, itemsOn, teamMode }),
+            ? fighterCreateMatchState({ stageId, p1Name: name, p2Name: "対戦相手", p1Char, stocks, timeLimit, staminaHp, tapJump, stickSensitivity, fsMeterOn, itemsOn, teamMode, launchRate, hazardsOn })
+            : fighterCreateMatchState({ stageId, players: Array.from({ length: maxPlayers }, (_, i) => ({ name: i === 0 ? name : "対戦相手", charId: i === 0 ? p1Char : "link", team: teams[i] })), stocks, timeLimit, staminaHp, tapJump, stickSensitivity, fsMeterOn, itemsOn, teamMode, launchRate, hazardsOn }),
           // 196F: 各スロットのカラー番号。fighter:start で全員に送る。
           colors: Array.from({ length: maxPlayers }, (_, i) => (i === 0 ? p1Color : 0)),
           players: Array.from({ length: maxPlayers }, (_, i) => (i === 0 ? { userId, socketId: socket.id, name, slot: 1, rttMs: [] } : null)),
@@ -24647,6 +24711,7 @@ app.prepare().then(() => {
             match.state = fighterCreateMatchState({
               stageId: resolvedStage, stocks, timeLimit, staminaHp, tapJump, stickSensitivity,
               fsMeterOn: !!match.fsMeterOn, itemsOn: !!match.itemsOn, teamMode: !!match.teamMode,
+              launchRate: match.launchRate ?? match.state?.launchRate ?? 1, hazardsOn: match.hazardsOn ?? match.state?.hazardsOn ?? true,
               p1Name: match.players[0] ? match.players[0].name : "プレイヤー1", p2Name: name,
               p1Char, p2Char,
             });
@@ -24661,6 +24726,7 @@ app.prepare().then(() => {
             match.state = fighterCreateMatchState({
               stageId: resolvedStage, stocks, timeLimit, staminaHp, tapJump, stickSensitivity,
               fsMeterOn: !!match.fsMeterOn, itemsOn: !!match.itemsOn, teamMode: !!match.teamMode,
+              launchRate: match.launchRate ?? match.state?.launchRate ?? 1, hazardsOn: match.hazardsOn ?? match.state?.hazardsOn ?? true,
               players: ffaPlayers,
             });
           }
@@ -24671,7 +24737,7 @@ app.prepare().then(() => {
         // (1v1 では 2 人目が入った時点で埋まるため従来通り即開始)。
         const filledCount = match.players.filter((p) => p).length;
         if (filledCount < match.players.length) {
-          io.to("fighter:" + match.id).emit("fighter:lobby", { matchId: match.id, players: match.players.map((p) => (p ? { slot: p.slot, name: p.name, userId: p.userId } : null)), maxPlayers: match.players.length, stageMode: fighterSanitizeStageMode(match.stageMode), teamMode: !!match.teamMode });
+          io.to("fighter:" + match.id).emit("fighter:lobby", { matchId: match.id, players: match.players.map((p) => (p ? { slot: p.slot, name: p.name, userId: p.userId } : null)), maxPlayers: match.players.length, stageMode: fighterSanitizeStageMode(match.stageMode), teamMode: !!match.teamMode, launchRate: match.launchRate ?? match.state?.launchRate ?? 1, hazardsOn: match.hazardsOn ?? match.state?.hazardsOn ?? true });
           return reply({ ok: true, matchId: match.id, you: emptySlot + 1, started: false, stageId: match.stageId, ...fighterGateWarningPart(gate) });
         }
         match.status = "fighting";
@@ -24715,6 +24781,7 @@ app.prepare().then(() => {
           if (match.players.length === 2) {
             match.state = fighterCreateMatchState({
               stageId: startStageId, stocks: stocks0, timeLimit: timeLimit0, staminaHp: staminaHp0, tapJump: tapJump0, stickSensitivity: stickSensitivity0, fsMeterOn: !!match.fsMeterOn, itemsOn: !!match.itemsOn, teamMode: !!match.teamMode,
+              launchRate: match.launchRate ?? match.state?.launchRate ?? 1, hazardsOn: match.hazardsOn ?? match.state?.hazardsOn ?? true,
               p1Name: match.players[0] ? match.players[0].name : "プレイヤー1", p2Name: match.players[1] ? match.players[1].name : "プレイヤー2",
               p1Char: match.state.fighters[0] ? match.state.fighters[0].charId : "mario", p2Char: match.state.fighters[1] ? match.state.fighters[1].charId : "link",
             });
@@ -24726,6 +24793,7 @@ app.prepare().then(() => {
             }));
             match.state = fighterCreateMatchState({
               stageId: startStageId, stocks: stocks0, timeLimit: timeLimit0, staminaHp: staminaHp0, tapJump: tapJump0, stickSensitivity: stickSensitivity0, fsMeterOn: !!match.fsMeterOn, itemsOn: !!match.itemsOn, teamMode: !!match.teamMode,
+              launchRate: match.launchRate ?? match.state?.launchRate ?? 1, hazardsOn: match.hazardsOn ?? match.state?.hazardsOn ?? true,
               players: ffaPlayers,
             });
           }
@@ -24742,7 +24810,7 @@ app.prepare().then(() => {
           const pp = match.players[s];
           if (!pp || !pp.socketId) continue;
           const opponents = match.players.filter((q, qi) => q && qi !== s).map((q) => ({ name: q.name, userId: q.userId, slot: q.slot }));
-          io.to(pp.socketId).emit("fighter:start", { matchId: match.id, stageId: startStageId, stageForm, you: s + 1, opponentName: opponents[0] ? opponents[0].name : "対戦相手", opponentId: opponents[0] ? opponents[0].userId : null, opponents, playerCount: match.players.length, colors: match.colors ?? [0, 0], fsMeterOn: !!match.fsMeterOn, itemsOn: !!match.itemsOn, teamMode: !!match.teamMode, teams: Array.isArray(match.teams) ? [...match.teams] : null, stageMode });
+          io.to(pp.socketId).emit("fighter:start", { matchId: match.id, stageId: startStageId, stageForm, you: s + 1, opponentName: opponents[0] ? opponents[0].name : "対戦相手", opponentId: opponents[0] ? opponents[0].userId : null, opponents, playerCount: match.players.length, colors: match.colors ?? [0, 0], fsMeterOn: !!match.fsMeterOn, itemsOn: !!match.itemsOn, teamMode: !!match.teamMode, launchRate: match.launchRate ?? match.state?.launchRate ?? 1, hazardsOn: match.hazardsOn ?? match.state?.hazardsOn ?? true, teams: Array.isArray(match.teams) ? [...match.teams] : null, stageMode });
         }
         fighterStartLoop(match);
         fighterStartNetLoop(match);
@@ -24851,6 +24919,11 @@ app.prepare().then(() => {
         const fsMeterOn = payload?.fsMeterOn === true;
         const itemsOn = payload?.itemsOn === true;
         const teamMode = payload?.teamMode === true && playerCount === 4;
+        // S-2211-02/03-B: ふっとび率・ハザードの希望 (クイックプレイのルール選択)。
+        // 不正値は既定 (1.0・ON) に寄せる (0.1 刻みに丸める)。
+        const launchRate = typeof payload?.launchRate === "number"
+          ? Math.round(Math.max(0.5, Math.min(2.0, payload.launchRate)) * 10) / 10 : 1;
+        const hazardsOn = payload?.hazardsOn === false ? false : true;
         // O-COOP: 協力プレイの相方キャラ (チーム戦 4人・2v2 のときだけ有効)。
         const coopCharId = teamMode && coopCharIdRaw ? coopCharIdRaw : null;
         // O-COOP: 相方の GSP (協力キャラのレート。未プレイはロースターGSP)。
@@ -24859,7 +24932,7 @@ app.prepare().then(() => {
         // O-QOFF: ルールおまかせのときは相手のルールを採用する
         // (下記 fighterStartQuickplayMatch。ルールは送られてこない)。
         const ruleAny = payload?.ruleAny === true;
-        const entry = { userId, socketId: socket.id, charId, stocks, timeLimit, staminaHp, rating, elite, stageWishes, stageForm, ruleAny, playerCount, fsMeterOn, itemsOn, teamMode, coopCharId, coopRating, region, blockedIds, joinedAt: Date.now(), rttMs: rtt, lastPingAt: Date.now(), color: fighterColorOf(payload) };
+        const entry = { userId, socketId: socket.id, charId, stocks, timeLimit, staminaHp, rating, elite, stageWishes, stageForm, ruleAny, playerCount, fsMeterOn, itemsOn, teamMode, launchRate, hazardsOn, coopCharId, coopRating, region, blockedIds, joinedAt: Date.now(), rttMs: rtt, lastPingAt: Date.now(), color: fighterColorOf(payload) };
         fighterQuickplayQueue.set(userId, entry);
         fighterQuickplayTryMatch();
         if (!fighterQuickplayQueue.has(userId)) {
@@ -25217,6 +25290,7 @@ app.prepare().then(() => {
           match.state = fighterCreateMatchState({
             stageId: match.stageId, stocks, timeLimit, staminaHp, tapJump, stickSensitivity,
             fsMeterOn: !!match.fsMeterOn, itemsOn: !!match.itemsOn, teamMode: !!match.teamMode,
+            launchRate: match.launchRate ?? match.state?.launchRate ?? 1, hazardsOn: match.hazardsOn ?? match.state?.hazardsOn ?? true,
             p1Name: p1 ? p1.name : "プレイヤー1", p2Name: p2 ? p2.name : "プレイヤー2",
             p1Char, p2Char,
           });
@@ -25255,8 +25329,8 @@ app.prepare().then(() => {
           match.lastActive = Date.now();
           if (match.disconnectTimers[0]) { clearTimeout(match.disconnectTimers[0]); match.disconnectTimers[0] = null; }
           if (match.disconnectTimers[1]) { clearTimeout(match.disconnectTimers[1]); match.disconnectTimers[1] = null; }
-          if (p1 && p1.socketId) io.to(p1.socketId).emit("fighter:start", { matchId: match.id, stageId: match.stageId, stageForm: fighterSanitizeStageForm(match.stageForm), you: 1, opponentName: p2 ? p2.name : "プレイヤー2", opponentId: p2 ? p2.userId : null, colors: match.colors ?? [0, 0], fsMeterOn: !!match.fsMeterOn, itemsOn: !!match.itemsOn, teamMode: !!match.teamMode, teams: Array.isArray(match.teams) ? [...match.teams] : null, stageMode: fighterSanitizeStageMode(match.stageMode) });
-          if (p2 && p2.socketId) io.to(p2.socketId).emit("fighter:start", { matchId: match.id, stageId: match.stageId, stageForm: fighterSanitizeStageForm(match.stageForm), you: 2, opponentName: p1 ? p1.name : "プレイヤー1", opponentId: p1 ? p1.userId : null, colors: match.colors ?? [0, 0], fsMeterOn: !!match.fsMeterOn, itemsOn: !!match.itemsOn, teamMode: !!match.teamMode, teams: Array.isArray(match.teams) ? [...match.teams] : null, stageMode: fighterSanitizeStageMode(match.stageMode) });
+          if (p1 && p1.socketId) io.to(p1.socketId).emit("fighter:start", { matchId: match.id, stageId: match.stageId, stageForm: fighterSanitizeStageForm(match.stageForm), you: 1, opponentName: p2 ? p2.name : "プレイヤー2", opponentId: p2 ? p2.userId : null, colors: match.colors ?? [0, 0], fsMeterOn: !!match.fsMeterOn, itemsOn: !!match.itemsOn, teamMode: !!match.teamMode, launchRate: match.launchRate ?? match.state?.launchRate ?? 1, hazardsOn: match.hazardsOn ?? match.state?.hazardsOn ?? true, teams: Array.isArray(match.teams) ? [...match.teams] : null, stageMode: fighterSanitizeStageMode(match.stageMode) });
+          if (p2 && p2.socketId) io.to(p2.socketId).emit("fighter:start", { matchId: match.id, stageId: match.stageId, stageForm: fighterSanitizeStageForm(match.stageForm), you: 2, opponentName: p1 ? p1.name : "プレイヤー1", opponentId: p1 ? p1.userId : null, colors: match.colors ?? [0, 0], fsMeterOn: !!match.fsMeterOn, itemsOn: !!match.itemsOn, teamMode: !!match.teamMode, launchRate: match.launchRate ?? match.state?.launchRate ?? 1, hazardsOn: match.hazardsOn ?? match.state?.hazardsOn ?? true, teams: Array.isArray(match.teams) ? [...match.teams] : null, stageMode: fighterSanitizeStageMode(match.stageMode) });
           fighterStartLoop(match);
           fighterStartNetLoop(match);
           fighterBroadcast(match);

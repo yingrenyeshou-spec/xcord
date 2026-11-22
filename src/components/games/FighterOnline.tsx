@@ -488,6 +488,36 @@ function fighterBehindMeter(f: MatchState["fighters"][number], cam: { x: number;
   return inHalf && sy > STAGE_H - 120;
 }
 
+/** V-1706-NEW10: ダメージメーターの小数点 (本家 Damage meter: 一度でもダメージを
+    受けると小数点セパレータが上にずれたままになる。ストックを失っても 0% に
+    回復しても戻らない)。被弾済み (everDamaged) なら "." だけ上にずらして描く。 */
+function DamageDigits({ value, everDamaged }: { value: number; everDamaged: boolean }) {
+  return (<>{value.toFixed(1).split("").map((ch, di) => (
+    <span key={di} className={ch === "." && everDamaged ? "fg-decimal-up" : undefined}>{ch}</span>
+  ))}</>);
+}
+
+/** V-1706-NEW8: カズヤの投げの専用カメラアングル (本家 SmashWiki「Camera」:
+    カズヤの投げの多くは鉄拳風の専用カメラアングルを使う。1v1 限定。
+    3人以上では代替アングル = 通常カメラ。ステージが遮る場合も代替だが、
+    xcord の 2D 描画ではステージがファイターを遮らないため、人数条件だけを見る)。
+    投げモーション中 (throwAnim・非移行・非担ぎ) の投げ手と相手の中点に寄せ、
+    密着時の最大ズーム 2.3 倍まで寄る。リリース後も actF までは相手を追う
+    (throwAnim.victimId)。 */
+function kazuyaThrowCamTarget(m: MatchState): { x: number; y: number; scale: number } | null {
+  if (m.fighters.length !== 2) return null;
+  const thrower = m.fighters.find((f) => f.charId === "kazuya" && f.throwAnim && !f.throwAnim.transition && !f.throwAnim.cargo);
+  if (!thrower || !thrower.throwAnim) return null;
+  const victimId = thrower.throwAnim.victimId ?? thrower.grabbing;
+  const victim = victimId != null ? m.fighters.find((o) => o.id === victimId) : undefined;
+  if (!victim) return null;
+  return {
+    x: (thrower.x + thrower.w / 2 + victim.x + victim.w / 2) / 2,
+    y: (thrower.y + thrower.h / 2 + victim.y + victim.h / 2) / 2,
+    scale: 2.3,
+  };
+}
+
 /** 多段ヒット技かどうか。engine が AttackDef に hits: [...] を持たせる
     (監査 §14-2)。hits が無ければ単発として扱う。 */
 function isMultiHitAttack(f: MatchState["fighters"][number]): boolean {
@@ -6303,6 +6333,8 @@ type FighterHudPlayer = {
   longestNoAttack: number;
   /** N-RESULT-MISSING: 最後に攻撃を出した時刻 (fightTime。結果画面の余り計算用)。 */
   lastAttackAt: number;
+  /** V-1706-NEW10: 一度でもダメージを受けたか (ダメージメーターの小数点シフト用)。 */
+  everDamaged: boolean;
 };
 
 type FighterHud = {
@@ -11322,6 +11354,9 @@ export default function FighterOnline() {
   const [onlineFsMeterOn, setOnlineFsMeterOn] = useState(false);
   const [onlineItemsOn, setOnlineItemsOn] = useState(false);
   const [onlineTeamMode, setOnlineTeamMode] = useState(false);
+  // S-2211-02/03-B: ふっとび率・ハザード (コード対戦のルール。既定 1.0倍・オン)。
+  const [onlineLaunchRate, setOnlineLaunchRate] = useState(1);
+  const [onlineHazardsOn, setOnlineHazardsOn] = useState(true);
   // N-TEAM-ATK: 味方攻撃 (既定オフ。本家 SmashWiki「Team Battle」: 既定は
   // 味方攻撃オフ、オプションでオン。オンラインのチーム戦は常に無効だが、
   // xcord のコード対戦 (アリーナ) ではホストがオンにできる)。
@@ -11349,6 +11384,9 @@ export default function FighterOnline() {
   const [qpFsMeterOn, setQpFsMeterOn] = useState(false);
   const [qpItemsOn, setQpItemsOn] = useState(false);
   const [qpTeamMode, setQpTeamMode] = useState(false);
+  // S-2211-02/03-B: ふっとび率・ハザードの希望 (QP。既定 1.0倍・オン)。
+  const [qpLaunchRate, setQpLaunchRate] = useState(1);
+  const [qpHazardsOn, setQpHazardsOn] = useState(true);
   // O-COOP: 協力プレイ (同じ端末の2人目と組んで 2v2)。4人チーム戦のときだけ使える。
   // サーバー対応前はオンにしてもソロ扱いになる (ロビーにその旨を表示)。
   const [onlineCoop, setOnlineCoop] = useState(false);
@@ -11895,7 +11933,7 @@ export default function FighterOnline() {
       const mkHudPlayer = (i: number): FighterHudPlayer => {
         const f = state.fighters[i];
         const side = i % 2 === 0 ? "left" : "right";
-        return { name: f.name, damage: f.damage, hp: f.hp ?? 0, stocks: f.stocks, steve: steveHudData(f), wing: wingHudData(f), rob: robHudData(f), mac: macHudData(f), joker: jokerHudData(f), charId: f.charId, kos: f.kos, koCount: f.koCount, dealt: f.dealt, taken: f.taken, sd: ex.sds[i] ?? 0, attacksThrown: f.attacksThrown, attacksHit: f.attacksHit, maxHitDealt: f.maxHitDealt, groundTime: f.groundTime, airTime: f.airTime, rage: isRaging(f), eyeGlow: eyeGlowFor(f), nearHud: state.fighters.some((g) => fighterBehindMeter(g, camRef.current, side)), fsMeter: f.fsMeter ?? 0, fsTriggerT: f.fsTriggerT ?? 0, team: f.team ?? -1, totalHeal: f.totalHeal ?? 0, peakDamage: f.peakDamage ?? 0, maxLaunchDist: f.maxLaunchDist ?? 0, longestNoAttack: f.longestNoAttack ?? 0, lastAttackAt: f.lastAttackAt ?? 0 };
+        return { name: f.name, damage: f.damage, hp: f.hp ?? 0, stocks: f.stocks, steve: steveHudData(f), wing: wingHudData(f), rob: robHudData(f), mac: macHudData(f), joker: jokerHudData(f), charId: f.charId, kos: f.kos, koCount: f.koCount, dealt: f.dealt, taken: f.taken, sd: ex.sds[i] ?? 0, attacksThrown: f.attacksThrown, attacksHit: f.attacksHit, maxHitDealt: f.maxHitDealt, groundTime: f.groundTime, airTime: f.airTime, rage: isRaging(f), eyeGlow: eyeGlowFor(f), nearHud: state.fighters.some((g) => fighterBehindMeter(g, camRef.current, side)), fsMeter: f.fsMeter ?? 0, fsTriggerT: f.fsTriggerT ?? 0, team: f.team ?? -1, totalHeal: f.totalHeal ?? 0, peakDamage: f.peakDamage ?? 0, maxLaunchDist: f.maxLaunchDist ?? 0, longestNoAttack: f.longestNoAttack ?? 0, lastAttackAt: f.lastAttackAt ?? 0, everDamaged: f.everDamaged ?? false };
       };
       const players = state.fighters.map((_, i) => mkHudPlayer(i));
       setHud((prev) => {
@@ -11927,7 +11965,7 @@ export default function FighterOnline() {
           && a.groundTime === b.groundTime && a.airTime === b.airTime && a.rage === b.rage && a.eyeGlow === b.eyeGlow
           && a.nearHud === b.nearHud && a.fsMeter === b.fsMeter && a.fsTriggerT === b.fsTriggerT && a.team === b.team
           && a.totalHeal === b.totalHeal && a.peakDamage === b.peakDamage && a.maxLaunchDist === b.maxLaunchDist
-          && a.longestNoAttack === b.longestNoAttack && a.lastAttackAt === b.lastAttackAt
+          && a.longestNoAttack === b.longestNoAttack && a.lastAttackAt === b.lastAttackAt && a.everDamaged === b.everDamaged
           && JSON.stringify(a.steve ?? null) === JSON.stringify(b.steve ?? null);
         if (prev && prev.players.length === next.players.length
           && next.players.every((pl, i) => samePlayer(prev.players[i], pl))
@@ -12525,13 +12563,22 @@ export default function FighterOnline() {
         // 旧仕様は開始時に視点が中央へ飛んでいた。
         targetScale = Math.min(2.3, targetScale * (1 + (1 - m.blastScale) * 1.0));
       }
+      // V-1706-NEW8: カズヤの投げの専用カメラアングル (本家 SmashWiki「Camera」:
+      // カズヤの投げの多くは鉄拳風の専用カメラアングルを使う。1v1 限定)。
+      const kazThrowCam = kazuyaThrowCamTarget(m);
+      if (kazThrowCam) {
+        mx = kazThrowCam.x;
+        my = kazThrowCam.y;
+        targetScale = Math.max(targetScale, kazThrowCam.scale);
+      }
       // 平滑は dt ベースの指数平滑 (C6)。旧 0.08/フレーム ≒ τ0.2 秒、旧 0.1 ≒ τ0.16 秒。
       // ふっとび中は追従を速くする (C-CAM1: τ 位置 0.16→0.08・ズーム 0.20→0.10)。
       // 2026-11-20: ふっとび中でない時の追従は遅くする (位置 τ0.16→0.25・ズーム
       // τ0.20→0.35)。旧値では歩行・小ジャンプのたびにカメラが追従して画面が
       // 揺れ続けた。本家のカメラは中立時は重く、ふっとび時だけ素早く追う
       // (CAM-SLOW)。ふっとび中の τ は変更なし。
-      const launching = m.fighters.some((f) => f.hitstun > 0.05);
+      // V-1706-NEW8: カズヤの投げ中はふっとび中と同じ速い追従にする (専用アングルへの切り替え)。
+      const launching = m.fighters.some((f) => f.hitstun > 0.05) || kazThrowCam != null;
       const kScale = 1 - Math.exp(-dtS / (launching ? 0.1 : 0.35));
       const kPos = 1 - Math.exp(-dtS / (launching ? 0.08 : 0.25));
       cam.scale += (targetScale - cam.scale) * kScale;
@@ -13269,7 +13316,7 @@ export default function FighterOnline() {
     // N-FFA-UI / N-QP-FSITEM / N-QP-TEAM: 希望人数・FSメーター・アイテム・チーム戦も送る。
     // O-COOP: 協力プレイ (4人チーム戦) のときは相方のキャラも送る
     // (サーバー対応前は無視され、ソロ扱いになる)。
-    const res = await joinQuickplay(charId, qpStocks, qpTimeLimit, stageWishes, onlineRuleAny, myColor, qpStaminaHp, qpStageForm, qpPlayerCount, qpFsMeterOn, qpItemsOn, qpTeamMode, onlineCoop && qpTeamMode && qpPlayerCount === 4 ? coopCharId : undefined);
+    const res = await joinQuickplay(charId, qpStocks, qpTimeLimit, stageWishes, onlineRuleAny, myColor, qpStaminaHp, qpStageForm, qpPlayerCount, qpFsMeterOn, qpItemsOn, qpTeamMode, onlineCoop && qpTeamMode && qpPlayerCount === 4 ? coopCharId : undefined, qpLaunchRate, qpHazardsOn);
     setBusy(false);
     applyPenaltyAck(res);
     if (res.ok && res.queued) {
@@ -13413,7 +13460,7 @@ export default function FighterOnline() {
     // S-CTL1: タップジャンプ・スティック感度 (作成者の設定が部屋全体に適用される)。
     // N-FFA-UI / N-HOSTSTAGE / N-QP-FSITEM / N-QP-TEAM: 人数・ステージ種別・
     // FSメーター・アイテム・チーム戦・作成者のチームも送る。
-    const res = await createMatch(stageId, charId, onlineStocks, onlineTimeLimit, stageWishes, myColor, onlineStaminaHp, ctlSettings, onlinePlayerCount, { stageMode: onlineStageMode, fsMeterOn: onlineFsMeterOn, itemsOn: onlineItemsOn, teamMode: onlineTeamMode, team: joinTeam, teamAttack: onlineTeamMode && onlineTeamAttack });
+    const res = await createMatch(stageId, charId, onlineStocks, onlineTimeLimit, stageWishes, myColor, onlineStaminaHp, ctlSettings, onlinePlayerCount, { stageMode: onlineStageMode, fsMeterOn: onlineFsMeterOn, itemsOn: onlineItemsOn, teamMode: onlineTeamMode, team: joinTeam, teamAttack: onlineTeamMode && onlineTeamAttack, launchRate: onlineLaunchRate, hazardsOn: onlineHazardsOn });
     setBusy(false);
     applyPenaltyAck(res);
     if (res.ok && res.matchId) {
@@ -13649,7 +13696,7 @@ export default function FighterOnline() {
     const p = hud?.players[slot - 1];
     const stamina = (hud?.staminaHp ?? 0) > 0;
     const taken = stamina ? (hud?.staminaHp ?? 0) - (p?.hp ?? 0) : (p?.damage ?? 0);
-    return { stamina, value: stamina ? Math.max(0, Math.round(p?.hp ?? 0)) : (p?.damage ?? 0), color: damageColor(Math.max(0, taken)) };
+    return { stamina, value: stamina ? Math.max(0, Math.round(p?.hp ?? 0)) : (p?.damage ?? 0), color: damageColor(Math.max(0, taken)), everDamaged: p?.everDamaged ?? false };
   };
   const dmg1 = hudDamage(1);
   const dmg2 = hudDamage(2);
@@ -13705,6 +13752,8 @@ export default function FighterOnline() {
 @keyframes fg-shatter-4 { 0% { transform: translate(0,0) rotate(0deg); opacity: 1; } 100% { transform: translate(-30px,-22px) rotate(-64deg); opacity: 0; } }
 @keyframes fg-shatter-5 { 0% { transform: translate(0,0) rotate(0deg); opacity: 1; } 100% { transform: translate(34px,-38px) rotate(72deg); opacity: 0; } }
 .fg-shatter-digit { display: inline-block; animation: fg-shatter-0 0.9s ease-in forwards; }
+/* V-1706-NEW10: 小数点セパレータの初被弾後の上ずれ (本家 Damage meter)。 */
+.fg-decimal-up { display: inline-block; transform: translateY(-0.22em); }
 .fg-shatter-1 { animation-name: fg-shatter-1; }
 .fg-shatter-2 { animation-name: fg-shatter-2; }
 .fg-shatter-3 { animation-name: fg-shatter-3; }
@@ -14107,6 +14156,26 @@ export default function FighterOnline() {
                   {onlineTeamMode ? "チーム戦：オン（2v2）" : "チーム戦：オフ"}
                 </button>
               )}
+              {/* S-2211-02/03-B: ふっとび率・ハザード (サーバー対応前は送るだけで無視される)。 */}
+              <span className="text-xs text-white/60">ふっとび率</span>
+              <input
+                type="range"
+                min={0.5}
+                max={2}
+                step={0.1}
+                value={onlineLaunchRate}
+                onChange={(e) => setOnlineLaunchRate(parseFloat(e.target.value))}
+                className="w-24 accent-white"
+                aria-label="ふっとび率"
+              />
+              <span className="px-1 text-xs font-bold text-white">{onlineLaunchRate.toFixed(1)}倍</span>
+              <button
+                type="button"
+                onClick={() => setOnlineHazardsOn((v) => !v)}
+                className={`rounded-full px-3 py-1 text-xs font-bold transition active:scale-95 ${onlineHazardsOn ? "bg-amber-400 text-slate-900" : "bg-white/10 text-white/80 hover:bg-white/20"}`}
+              >
+                {onlineHazardsOn ? "ハザード：オン" : "ハザード：オフ"}
+              </button>
             </div>
             {onlineItemsOn && (
               <p className="mt-1 text-[11px] leading-snug text-white/50">アイテム自体はまだ実装されていないため、オンにしてもアイテムは出ません（ルールの表示のみ）。</p>
@@ -14300,6 +14369,28 @@ export default function FighterOnline() {
                       {onlineCoop ? "協力プレイ：オン（2人で2v2）" : "協力プレイ：オフ"}
                     </button>
                   )}
+                  {/* S-2211-02/03-B: ふっとび率・ハザードの希望 (ルールおまかせのときは相手のルールになる)。 */}
+                  <span className="text-xs text-white/60">ふっとび率</span>
+                  <input
+                    type="range"
+                    min={0.5}
+                    max={2}
+                    step={0.1}
+                    value={qpLaunchRate}
+                    disabled={onlineRuleAny}
+                    onChange={(e) => setQpLaunchRate(parseFloat(e.target.value))}
+                    className="w-24 accent-white disabled:opacity-40"
+                    aria-label="ふっとび率"
+                  />
+                  <span className="px-1 text-xs font-bold text-white">{qpLaunchRate.toFixed(1)}倍</span>
+                  <button
+                    type="button"
+                    disabled={onlineRuleAny}
+                    onClick={() => setQpHazardsOn((v) => !v)}
+                    className={`rounded-full px-3 py-1 text-xs font-bold transition active:scale-95 disabled:opacity-40 ${qpHazardsOn ? "bg-amber-400 text-slate-900" : "bg-white/10 text-white/80 hover:bg-white/20"}`}
+                  >
+                    {qpHazardsOn ? "ハザード：オン" : "ハザード：オフ"}
+                  </button>
                 </div>
                 {onlineCoop && qpPlayerCount === 4 && qpTeamMode && !onlineRuleAny && (
                   <div className="mt-2 flex flex-wrap items-center gap-1.5">
@@ -14869,7 +14960,7 @@ export default function FighterOnline() {
                       ? dmg1.value.toFixed(1).split("").map((ch, di) => (
                         <span key={di} className={`fg-shatter-digit fg-shatter-${di % 6}`}>{ch}</span>
                       ))
-                      : dmg1.stamina ? `HP ${dmg1.value}` : dmg1.value.toFixed(1)}
+                      : dmg1.stamina ? `HP ${dmg1.value}` : <DamageDigits value={dmg1.value} everDamaged={dmg1.everDamaged} />}
                     </span>
                   </span>{dmg1.stamina ? "" : "%"}
                 </span>
@@ -14977,7 +15068,7 @@ export default function FighterOnline() {
                       ? dmg2.value.toFixed(1).split("").map((ch, di) => (
                         <span key={di} className={`fg-shatter-digit fg-shatter-${di % 6}`}>{ch}</span>
                       ))
-                      : dmg2.stamina ? `HP ${dmg2.value}` : dmg2.value.toFixed(1)}
+                      : dmg2.stamina ? `HP ${dmg2.value}` : <DamageDigits value={dmg2.value} everDamaged={dmg2.everDamaged} />}
                     </span>
                   </span>{dmg2.stamina ? "" : "%"}
                 </span>
@@ -15052,7 +15143,7 @@ export default function FighterOnline() {
                     </div>
                     <div className="flex items-end gap-2">
                       <span className="fg-font text-3xl font-black" style={{ color: d.color }}>
-                        {d.stamina ? `HP ${d.value}` : `${d.value.toFixed(1)}%`}
+                        {d.stamina ? `HP ${d.value}` : (<><DamageDigits value={d.value} everDamaged={d.everDamaged} />%</>)}
                       </span>
                     </div>
                     {hud.fsMeterOn && (
