@@ -28,6 +28,8 @@ import {
   getIllitPlayerTimes,
   seekIllitBgmToRatio,
   playIllitQueue,
+  pauseIllitBgm,
+  resumeIllitBgmUser,
   stopIllitBgm,
   nextIllitSong,
   prevIllitSong,
@@ -114,6 +116,8 @@ export default function MusicPage() {
   // localStorage は描画時には読まない (SSR とのハイドレーション不一致を防ぐため)。
   // 初回は閉じた状態で描画し、マウント後に保存された開閉状態を反映する。
   const [lyricsFloatOpen, setLyricsFloatOpen] = useState(false);
+  // 曲一覧の下に出す歌詞パネル。開いたときだけ表示する (既定は閉じたまま)。
+  const [showLyrics, setShowLyrics] = useState(false);
   // MV を観ている曲 (モーダル表示用)。null のときは閉じている。
   const [mvSong, setMvSong] = useState<MusicSong | null>(null);
   useEffect(() => {
@@ -268,7 +272,19 @@ export default function MusicPage() {
 
   const togglePlay = () => {
     if (player.playing) {
-      stopIllitBgm(true);
+      // 真の一時停止: デコード済みバッファを残すので再開が即鳴る。
+      pauseIllitBgm();
+    } else if (player.songId) {
+      // 止めた曲が残っていればそこから即再開する。
+      if (resumeIllitBgmUser()) return;
+      // 残っていなければ (完全停止していた場合) キューから再生し直す。
+      const last = lastPlayedRef.current;
+      if (last.songId && last.ids.length > 0) {
+        playIllitQueue(last.ids, last.index);
+      } else {
+        const { ids, index } = lastQueueRef.current;
+        playIllitQueue(ids, index);
+      }
     } else {
       // 止めた曲・キューから再開する (エンジンが止めた位置を覚えている)。
       // lastQueueRef は最初に選んだ曲のまま古くなるため、タイマーで
@@ -788,10 +804,22 @@ export default function MusicPage() {
         </div>
 
         {/* 歌詞 (原曲音源の曲だけ。シンセ再現は再生位置が原曲と合わないため出さない)。
+            開いたときだけ表示する (既定は閉じたまま。自動では出さない)。
             外側を不透明な背景で包む (.card は 86% 透過 + blur のため、単体では下が透ける)。 */}
         {currentSong?.audioFile && hasLyrics(currentSong.id) && (
-          <div className="mt-4 rounded-xl bg-primary">
-            <LyricsView songId={currentSong.id} positionSec={times.positionSec} />
+          <div className="mt-4">
+            <button
+              onClick={() => setShowLyrics((v) => !v)}
+              className="btn"
+              aria-expanded={showLyrics}
+            >
+              <ScrollText size={16} /> {showLyrics ? "歌詞を閉じる" : "歌詞を見る"}
+            </button>
+            {showLyrics && (
+              <div className="mt-3 rounded-xl bg-primary">
+                <LyricsView songId={currentSong.id} positionSec={times.positionSec} />
+              </div>
+            )}
           </div>
         )}
 

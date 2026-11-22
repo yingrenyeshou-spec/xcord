@@ -34,8 +34,10 @@ import {
   getIllitPlayerState,
   getIllitPlayerTimes,
   nextIllitSong,
+  pauseIllitBgm,
   playIllitQueue,
   playableBgmSongIds,
+  resumeIllitBgmUser,
   prevIllitSong,
   seekIllitBgmBySeconds,
   seekIllitBgmToRatio,
@@ -281,6 +283,8 @@ export default function GlobalMusicMiniPlayer() {
    * キューから、それもなければ全曲キューから。/music のプレイヤーバーと同じ方式)。
    * Media Session の play ハンドラからも呼ぶ。 */
   const resumePlay = useCallback(() => {
+    // 止めた曲がエンジンに残っていればデコード済みバッファから即再開する。
+    if (resumeIllitBgmUser()) return;
     const st = getIllitPlayerState();
     // エンジンにキューが残っていればそこから、なければ最後に再生した
     // キューから、それもなければ全曲キューから再生する。
@@ -303,7 +307,7 @@ export default function GlobalMusicMiniPlayer() {
   const togglePlay = useCallback(() => {
     const st = getIllitPlayerState();
     if (st.playing) {
-      stopIllitBgm(true);
+      pauseIllitBgm();
       return;
     }
     resumePlay();
@@ -332,7 +336,7 @@ export default function GlobalMusicMiniPlayer() {
   useMusicMediaSession(mediaTrack, player.playing, times.positionSec, times.durationSec, {
     play: resumePlay,
     pause: () => {
-      if (getIllitPlayerState().playing) stopIllitBgm(true);
+      if (getIllitPlayerState().playing) pauseIllitBgm();
     },
     next: nextIllitSong,
     prev: prevIllitSong,

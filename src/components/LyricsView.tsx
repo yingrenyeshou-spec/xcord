@@ -59,23 +59,24 @@ export default function LyricsView({ songId, positionSec, compact, className, ba
   }, [lyrics, positionSec]);
 
   // 現在行が変わったら自動スクロール (ユーザーが手で読んでいるときは邪魔しない)。
+  // ページ全体は動かさず、歌詞の枠の中だけスクロールする
+  // (旧式は scrollIntoView でページ全体を動かしていたため、再生中に
+  // ページが勝手に動いて見えた)。
   useEffect(() => {
     if (compact || currentIndex < 0) return;
     if (Date.now() - userScrolledAtRef.current < 10000) return;
     const el = lineRefs.current[currentIndex];
     if (!el) return;
     programmaticUntilRef.current = Date.now() + 700;
-    if (bare) {
-      // フロート内ではページ全体を動かさず、内側の枠だけスクロールする。
-      const container = containerRef.current;
-      if (!container) return;
-      container.scrollTo({
-        top: el.offsetTop - container.clientHeight / 2 + el.clientHeight / 2,
-        behavior: "smooth",
-      });
-    } else {
+    const container = containerRef.current;
+    if (!container) {
       el.scrollIntoView({ behavior: "smooth", block: "center" });
+      return;
     }
+    container.scrollTo({
+      top: el.offsetTop - container.clientHeight / 2 + el.clientHeight / 2,
+      behavior: "smooth",
+    });
   }, [currentIndex, compact, bare]);
 
   const onScroll = () => {
@@ -173,8 +174,8 @@ export default function LyricsView({ songId, positionSec, compact, className, ba
                   ref={(el) => {
                     lineRefs.current[i] = el;
                   }}
-                  className={`px-2 py-1 rounded-lg transition-colors ${
-                    isCurrent ? "bg-[var(--accent)]/15 font-bold text-base" : "text-sm text-muted"
+                  className={`px-2 py-1.5 rounded-lg transition-colors ${
+                    isCurrent ? "bg-[var(--accent)]/15 font-bold text-lg leading-snug" : "text-sm text-muted"
                   }`}
                 >
                   <div>{line.text || "♪"}</div>
@@ -222,8 +223,8 @@ export default function LyricsView({ songId, positionSec, compact, className, ba
                 ref={(el) => {
                   lineRefs.current[i] = el;
                 }}
-                className={`px-2 py-1 rounded-lg transition-colors ${
-                  isCurrent ? "bg-[var(--accent)]/15 font-bold text-base" : "text-sm text-muted"
+                className={`px-2 py-1.5 rounded-lg transition-colors ${
+                  isCurrent ? "bg-[var(--accent)]/15 font-bold text-lg leading-snug" : "text-sm text-muted"
                 }`}
               >
                 <div>{line.text || "♪"}</div>

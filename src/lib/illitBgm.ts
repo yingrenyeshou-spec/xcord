@@ -3384,9 +3384,11 @@ export function suspendIllitBgm(): void {
   emitIllitPlayer();
 }
 
-/** /games から離れたときに一時停止を解除する。止めた位置から再開する。 */
+/** /games から離れたときに一時停止を解除する。止めた位置から再開する。
+ * ユーザーが明示的に一時停止した曲はここでは再開しない
+ * (再開は resumeIllitBgmUser() から)。 */
 export function resumeIllitBgm(): void {
-  if (!illitSuspended) return;
+  if (!illitSuspended || illitUserStopped) return;
   illitSuspended = false;
   const song = illitSong;
   if (!song) {
@@ -3422,6 +3424,25 @@ export function resumeIllitBgm(): void {
     return;
   }
   applyIllitBgmSettings();
+}
+
+/** ユーザーによる一時停止。suspendIllitBgm と同じく音源・デコード済み
+ * バッファを残したまま止めるため、再開はダウンロード・再デコードなしで
+ * 即鳴る (従来は stopIllitBgm(true) でバッファを捨て、再開時に MEGA から
+ * FLAC を落とし直して全デコードしていたため数秒かかっていた)。
+ * /games 離脱時の自動再開がかからないよう illitUserStopped も立てる。 */
+export function pauseIllitBgm(): void {
+  illitUserStopped = true;
+  suspendIllitBgm();
+}
+
+/** ユーザーによる再開。止めた曲が残っていればデコード済みバッファから
+ * 即鳴る。残っていなければ false を返す (呼び出し側がキューから再生し直す)。 */
+export function resumeIllitBgmUser(): boolean {
+  if (!illitSuspended || !illitSong) return false;
+  illitUserStopped = false;
+  resumeIllitBgm();
+  return true;
 }
 
 /** localStorage の設定を今の再生状態に反映する (グローバルプレイヤー用)。
