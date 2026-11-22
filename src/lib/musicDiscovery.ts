@@ -3,6 +3,7 @@
 // リズムゲームのプレイは、リズムゲーム本体が既に保存しているベストスコア
 // (xcord:rhythm:best:<songId>:<difficulty>) を読むだけ (書き込みなし)。
 import {
+  ALL_MUSIC_SONGS,
   getMusicArtist,
   getMusicSong,
   getMusicSongsByArtist,
@@ -72,8 +73,15 @@ export function loadPlayHistory(): PlayHistory {
   return h;
 }
 
-/** 1 再生を記録する。曲が変わったときだけ呼ぶこと (連打防止は呼び出し側)。 */
+/** 1 再生を記録する。曲が変わったときだけ呼ぶこと (連打防止は呼び出し側)。
+ * /music・ミニプレイヤー・アーティストページの 3 か所から呼ばれるため、
+ * 同じ曲の 30 秒以内の重複記録はここで弾く (再生回数の二重カウント防止)。 */
+const lastRecordedAt = new Map<string, number>();
 export function recordMusicPlay(songId: string): void {
+  const now = Date.now();
+  const prevAt = lastRecordedAt.get(songId);
+  if (prevAt !== undefined && now - prevAt < 30_000) return;
+  lastRecordedAt.set(songId, now);
   const h = loadPlayHistory();
   const prev = h[songId];
   h[songId] = { count: (prev?.count ?? 0) + 1, lastPlayedAt: Date.now() };
@@ -105,7 +113,73 @@ export function getRhythmPlayedSongIds(): Set<string> {
   return out;
 }
 
-// ---- 検索の表記ゆれ吸収 ----
+/** 最近再生した曲 (lastPlayedAt 順。データは既にある履歴から読むだけ)。 */
+export function getRecentPlayedSongs(limit = 10): MusicSong[] {
+  const history = loadPlayHistory();
+  return Object.entries(history)
+    .sort((a, b) => b[1].lastPlayedAt - a[1].lastPlayedAt)
+    .slice(0, limit)
+    .map(([id]) => getMusicSong(id))
+    .filter((s): s is MusicSong => !!s && isMusicSongPlayable(s));
+}
+
+/** リズムゲームで遊んだ曲の、遊んだ中で一番上の難易度
+ * (xcord:rhythm:best:<songId>:<difficulty> のキーから読む。譜面生成はしない)。 */
+export type RhythmDifficultyId = "easy" | "normal" | "hard" | "expert";
+const DIFFICULTY_ORDER: RhythmDifficultyId[] = ["easy", "normal", "hard", "expert"];
+export function getRhythmBestDifficultyBySong(): Record<string, RhythmDifficultyId> {
+  const out: Record<string, RhythmDifficultyId> = {};
+  try {
+    if (typeof window === "undefined" || typeof localStorage === "undefined") return out;
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (!key || !key.startsWith("xcord:rhythm:best:")) continue;
+      if (Number(localStorage.getItem(key) ?? 0) <= 0) continue;
+      // xcord:rhythm:best:<songId>:<difficulty>
+      const parts = key.split(":");
+      const songId = parts[3];
+      const diff = parts[4] as RhythmDifficultyId;
+      if (!songId || !DIFFICULTY_ORDER.includes(diff) || !getMusicSong(songId)) continue;
+      const prev = out[songId];
+      if (!prev || DIFFICULTY_ORDER.indexOf(diff) > DIFFICULTY_ORDER.indexOf(prev)) {
+        out[songId] = diff;
+      }
+    }
+  } catch {
+    /* 読めなくても表示は続ける */
+  }
+  return out;
+}
+
+/** 自動再生キュー (シンプル版): 最後の曲と同じアーティストの曲 →
+ * 人気曲 → その他の再生できる曲の順で、20 曲程度を集める。 */
+export function buildAutoplayQueue(seedSongId: string, count = 20): string[] {
+  const seed = getMusicSong(seedSongId);
+  const out: string[] = [];
+  const used = new Set<string>([seedSongId]);
+  const push = (song: MusicSong | undefined) => {
+    if (!song || used.has(song.id) || !isMusicSongPlayable(song)) return;
+    if (out.length >= count) return;
+    used.add(song.id);
+    out.push(song.id);
+  };
+  if (seed) {
+    // (1) 同じアーティストの他の曲 (Bgm 配列順)。
+    for (const s of getMusicSongsByArtist(seed.artist)) push(s);
+    // (2) 同じアルバムの曲 (他アーティストの同名アルバムは混ざらないよう
+    // アーティストが同じものだけ。実質 (1) と同じ範囲だが順序を寄せる)。
+    for (const s of getMusicSongsByArtist(seed.artist)) {
+      if (s.album === seed.album) push(s);
+    }
+  }
+  // (3) 人気曲。
+  for (const id of POPULAR_SONG_IDS) push(getMusicSong(id));
+  // (4) 足りない分は再生できる曲からライブラリ順に埋める。
+  if (out.length < count) {
+    for (const s of ALL_MUSIC_SONGS) push(s);
+  }
+  return out;
+}
 
 /** カタカナ→ひらがな (ア U+30A2 → あ U+3042 の 0x60 ずらし)。 */
 function katakanaToHiragana(s: string): string {
@@ -275,6 +349,10 @@ const POPULAR_SONG_IDS = [
   "ive-bang-bang",
   "twice-fancy",
   "newjeans-super-shy",
+  // 人気曲リストの更新 (King Gnu / Vaundy / ヒゲダン追加)。
+  "kingnu-hakujitsu",
+  "vaundy-kaiju-no-hanauta",
+  "higedan-pretender",
 ];
 
 export interface RecommendedSong {
@@ -283,8 +361,10 @@ export interface RecommendedSong {
   reason: string;
 }
 
-/** プレイ傾向・お気に入り・リズムゲームからおすすめを作る。履歴がなければ人気曲。 */
-export function buildRecommendations(): RecommendedSong[] {
+/** プレイ傾向・お気に入り・リズムゲームからおすすめを作る。履歴がなければ人気曲。
+ * 1 アーティスト最大 2 件の多様性キャップ付き。seed を変えると人気曲の
+ * 埋め合わせの順番が変わる (更新ボタン用)。 */
+export function buildRecommendations(seed = 0): RecommendedSong[] {
   const history = loadPlayHistory();
   const favorites = loadFavorites();
   const rhythmPlayed = getRhythmPlayedSongIds();
@@ -293,9 +373,13 @@ export function buildRecommendations(): RecommendedSong[] {
 
   const out: RecommendedSong[] = [];
   const used = new Set<string>();
+  const artistCounts = new Map<MusicArtistId, number>();
   const push = (song: MusicSong | undefined, reason: string) => {
     if (!song || used.has(song.id) || !isMusicSongPlayable(song)) return;
+    // 多様性キャップ: 1 アーティスト最大 2 件まで。
+    if ((artistCounts.get(song.artist) ?? 0) >= 2) return;
     used.add(song.id);
+    artistCounts.set(song.artist, (artistCounts.get(song.artist) ?? 0) + 1);
     out.push({ song, reason });
   };
 
@@ -346,7 +430,11 @@ export function buildRecommendations(): RecommendedSong[] {
   }
 
   // (5) 足りない分は人気曲で埋める (初回はここだけになる)。
-  for (const id of POPULAR_SONG_IDS) {
+  // seed で開始位置をずらす (更新ボタンで別の組み合わせを出すため)。
+  const popular = POPULAR_SONG_IDS.length > 0
+    ? [...POPULAR_SONG_IDS.slice(seed % POPULAR_SONG_IDS.length), ...POPULAR_SONG_IDS.slice(0, seed % POPULAR_SONG_IDS.length)]
+    : POPULAR_SONG_IDS;
+  for (const id of popular) {
     if (out.length >= 10) break;
     push(getMusicSong(id), hasSignal ? "人気の曲" : "みんなに人気の曲");
   }

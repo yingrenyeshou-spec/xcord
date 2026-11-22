@@ -42,11 +42,11 @@ function s(
 export const IVE_SONGS: IllitSong[] = [
   // 新曲・タイトル曲で人気が高いため先頭に置く (2026-11-18 追加)。
   s("ive-looks-can-kill", "Looks Can Kill", "Looks Can Kill", 2026, "F♯ minor", 130, 196, "/ive-audio/looks-can-kill.opus.b64", "/ive-audio/looks-can-kill.jpg"),
-  s("ive-mirror-mirror", "Mirror Mirror", "Looks Can Kill", 2026, "E major (推定)", 97, 196, "/ive-audio/mirror-mirror.opus.b64", "/ive-audio/mirror-mirror.jpg"),
-  s("ive-snakeskin", "SNAKESKIN", "Looks Can Kill", 2026, "B♭ major (推定)", 160, 197, "/ive-audio/snakeskin.opus.b64", "/ive-audio/snakeskin.jpg"),
-  s("ive-crumbs", "CRUMBS", "Looks Can Kill", 2026, "A minor (推定)", 130, 185, "/ive-audio/crumbs.opus.b64", "/ive-audio/crumbs.jpg"),
-  s("ive-girls-girls-girls", "Girls Girls Girls", "Looks Can Kill", 2026, "A minor (推定)", 100, 159, "/ive-audio/girls-girls-girls.opus.b64", "/ive-audio/girls-girls-girls.jpg"),
-  s("ive-glow-motion", "Glow Motion", "Looks Can Kill", 2026, "E major (推定)", 140, 175, "/ive-audio/glow-motion.opus.b64", "/ive-audio/glow-motion.jpg"),
+  s("ive-mirror-mirror", "Mirror Mirror", "Looks Can Kill", 2026, "E major (推定)", 97, 200, "/ive-audio/mirror-mirror.opus.b64", "/ive-audio/mirror-mirror.jpg"),
+  s("ive-snakeskin", "SNAKESKIN", "Looks Can Kill", 2026, "B♭ major (推定)", 160, 201, "/ive-audio/snakeskin.opus.b64", "/ive-audio/snakeskin.jpg"),
+  s("ive-crumbs", "CRUMBS", "Looks Can Kill", 2026, "A minor (推定)", 130, 188, "/ive-audio/crumbs.opus.b64", "/ive-audio/crumbs.jpg"),
+  s("ive-girls-girls-girls", "Girls Girls Girls", "Looks Can Kill", 2026, "A minor (推定)", 100, 163, "/ive-audio/girls-girls-girls.opus.b64", "/ive-audio/girls-girls-girls.jpg"),
+  s("ive-glow-motion", "Glow Motion", "Looks Can Kill", 2026, "E major (推定)", 140, 182, "/ive-audio/glow-motion.opus.b64", "/ive-audio/glow-motion.jpg"),
   s("ive-bang-bang", "BANG BANG", "BANG BANG", 2026, "E major (推定)", 152, 178, "/ive-audio/bang-bang.opus.b64", "/ive-audio/bang-bang.jpg"),
   s("ive-eleven", "ELEVEN", "ELEVEN", 2021, "A major", 120, 179, "/ive-audio/eleven.opus.b64", "/ive-audio/eleven.jpg"),
   s("ive-love-dive", "LOVE DIVE", "LOVE DIVE", 2022, "C♯ minor", 118, 177, "/ive-audio/love-dive.opus.b64", "/ive-audio/love-dive.jpg"),

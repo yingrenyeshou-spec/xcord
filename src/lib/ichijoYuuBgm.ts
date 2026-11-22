@@ -39,5 +39,5 @@ function s(
 }
 
 export const ICHIJO_YUU_SONGS: IllitSong[] = [
-  s("ichijo-yuu-tamagawa", "多摩川で、恋…したい♡", "多摩川で、恋…したい♡", 2026, "G major (推定)", 122, 267, "/ichijo-yuu-audio/tamagawa.opus.b64", "/ichijo-yuu-audio/tamagawa.jpg", 2),
+  s("ichijo-yuu-tamagawa", "多摩川で、恋…したい♡", "多摩川で、恋…したい♡", 2026, "G major (推定)", 122, 274, "/ichijo-yuu-audio/tamagawa.opus.b64", "/ichijo-yuu-audio/tamagawa.jpg", 2),
 ];

@@ -38,5 +38,5 @@ function s(
 }
 
 export const AYUMU_IMAZU_SONGS: IllitSong[] = [
-  s("ayumu-imazu-musubi", "結び", "結び", 2026, "D major", 106, 205, "/ayumu-imazu-audio/musubi.opus.b64", "/ayumu-imazu-audio/musubi.jpg"),
+  s("ayumu-imazu-musubi", "結び", "結び", 2026, "D major", 106, 207, "/ayumu-imazu-audio/musubi.opus.b64", "/ayumu-imazu-audio/musubi.jpg"),
 ];

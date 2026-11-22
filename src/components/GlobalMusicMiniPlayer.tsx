@@ -14,10 +14,14 @@ import { createPortal } from "react-dom";
 import { usePathname, useRouter } from "next/navigation";
 import {
   ChevronDown,
+  Clapperboard,
   Music2,
   Pause,
   Play,
+  Repeat,
+  Repeat1,
   ScrollText,
+  Shuffle,
   SkipBack,
   SkipForward,
   Volume2,
@@ -27,12 +31,18 @@ import LyricsFloat, {
   loadLyricsFloatOpen,
   saveLyricsFloatOpen,
 } from "@/components/LyricsFloat";
-import { getMusicArtist, getMusicSong } from "@/lib/musicLibrary";
+import { getMusicArtist, getMusicSong, type MusicSong } from "@/lib/musicLibrary";
+import MvPlayer from "@/components/MvPlayer";
+import { getMvSongs } from "@/components/MvShelf";
+import { hasMv } from "@/lib/mvLibrary";
+import { CoverImage, jacketStyle } from "@/components/SongCover";
 import {
+  cycleIllitRepeat,
   getIllitBgmVolume,
   getIllitPlayerProgress,
   getIllitPlayerState,
   getIllitPlayerTimes,
+  isIllitAutoplayActive,
   nextIllitSong,
   pauseIllitBgm,
   playIllitQueue,
@@ -42,11 +52,14 @@ import {
   seekIllitBgmBySeconds,
   seekIllitBgmToRatio,
   setIllitBgmVolume,
+  setIllitShuffle,
+  setMusicAutoplayEnabled,
   stopIllitBgm,
   subscribeIllitPlayerProgress,
   ILLIT_PLAYER_EVENT,
   type IllitPlayerState,
 } from "@/lib/illitBgm";
+import { recordMusicPlay } from "@/lib/musicDiscovery";
 import {
   useMusicMediaSession,
   type MusicMediaSessionTrack,
@@ -175,6 +188,15 @@ export default function GlobalMusicMiniPlayer() {
   const [userVolume, setUserVolume] = useState(1);
   const [duckInGames, setDuckInGames] = useState(true);
   const [lyricsOpen, setLyricsOpen] = useState(false);
+  // MV モーダルで観ている曲 (null のときは閉じている)。
+  const [mvSong, setMvSong] = useState<MusicSong | null>(null);
+  // MV 連続再生プレイリスト (全 MV 曲)。
+  const mvSongs = useMemo(() => getMvSongs(), []);
+  // 自動再生で続けているときの表示用。
+  const [autoplayActive, setAutoplayActive] = useState(false);
+  // 履歴に記録済みの曲 (同じ曲の繰り返しで重複記録しないため)。
+  // /music 側も記録するため、recordMusicPlay 側の 30 秒ガードと二重で防ぐ。
+  const lastRecordedRef = useRef<string | null>(null);
   // 停止後に再開するための最後のキュー (/music ページと同じ方式)。
   const lastQueueRef = useRef<{ ids: string[]; index: number; songId: string | null }>({
     ids: [],
@@ -213,6 +235,13 @@ export default function GlobalMusicMiniPlayer() {
       if (st.songId) {
         lastQueueRef.current = { ids: st.queue, index: st.queueIndex, songId: st.songId };
       }
+      // どのページで聴いても履歴に記録する (おすすめ・よく聴く順・
+      // 最近再生した曲の元。/music を開いていない間の再生も記録される)。
+      if (st.playing && st.songId && lastRecordedRef.current !== st.songId) {
+        lastRecordedRef.current = st.songId;
+        recordMusicPlay(st.songId);
+      }
+      setAutoplayActive(isIllitAutoplayActive());
     };
     const onPlayer = () => refresh();
     window.addEventListener(ILLIT_PLAYER_EVENT, onPlayer);
@@ -445,10 +474,14 @@ export default function GlobalMusicMiniPlayer() {
       {/* 1行目: 曲情報 + 再生/停止 + 折りたたみ */}
       <div className="flex items-center gap-2 px-2.5 pt-2">
         <div
-          className="w-9 h-9 rounded-lg shrink-0 flex items-center justify-center"
-          style={{ background: artist ? artist.color : "var(--bg-tertiary)" }}
+          className="w-9 h-9 rounded-lg shrink-0 relative overflow-hidden flex items-center justify-center text-white font-bold"
+          style={currentSong ? jacketStyle(currentSong.id) : { background: artist ? artist.color : "var(--bg-tertiary)" }}
         >
-          <Music2 size={18} className="text-white shrink-0" />
+          {currentSong?.cover ? (
+            <CoverImage src={currentSong.cover} alt={currentSong.title} className="absolute inset-0 w-full h-full object-cover" />
+          ) : (
+            <Music2 size={18} className="text-white shrink-0" />
+          )}
         </div>
         <button
           className="flex-1 min-w-0 text-left"
@@ -520,6 +553,29 @@ export default function GlobalMusicMiniPlayer() {
         >
           <SkipForward size={15} />
         </button>
+        <button
+          onClick={(e) => {
+            setIllitShuffle(!player.shuffle);
+            blurAfter(e);
+          }}
+          className={`btn !px-1.5 !py-1 shrink-0 ${player.shuffle ? "bg-[var(--accent)]/15 font-bold" : ""}`}
+          title="シャッフル"
+          aria-label="シャッフル"
+          aria-pressed={player.shuffle}
+        >
+          <Shuffle size={15} />
+        </button>
+        <button
+          onClick={(e) => {
+            cycleIllitRepeat();
+            blurAfter(e);
+          }}
+          className={`btn !px-1.5 !py-1 shrink-0 ${player.repeat !== "off" ? "bg-[var(--accent)]/15 font-bold" : ""}`}
+          title={player.repeat === "all" ? "すべて繰り返し" : player.repeat === "one" ? "1曲繰り返し" : "繰り返しなし"}
+          aria-label="繰り返し"
+        >
+          {player.repeat === "one" ? <Repeat1 size={15} /> : <Repeat size={15} />}
+        </button>
         <div
           className="flex-1 h-4 flex items-center cursor-pointer min-w-0"
           data-nodrag
@@ -575,7 +631,38 @@ export default function GlobalMusicMiniPlayer() {
             <ScrollText size={15} />
           </button>
         )}
+        {/* MV ボタン (MV がある曲だけ。1 タップで MV モーダルを開く)。 */}
+        {currentSong && hasMv(currentSong.id) && (
+          <button
+            onClick={(e) => {
+              setMvSong(currentSong);
+              blurAfter(e);
+            }}
+            className="btn !px-1.5 !py-1 shrink-0"
+            title="MVを観る"
+            aria-label="MVを観る"
+          >
+            <Clapperboard size={15} />
+          </button>
+        )}
       </div>
+      {/* 自動再生で続けているときの表示 (オフにするボタン付き)。 */}
+      {autoplayActive && (
+        <div className="flex items-center gap-2 px-2.5 pb-2">
+          <span className="text-[11px] font-bold text-[var(--accent)]">自動再生で続けています</span>
+          <button
+            onClick={(e) => {
+              setMusicAutoplayEnabled(false);
+              setAutoplayActive(false);
+              blurAfter(e);
+            }}
+            className="btn !px-2 !py-0.5 shrink-0 text-[11px] ml-auto"
+            title="自動再生をオフにする"
+          >
+            オフにする
+          </button>
+        </div>
+      )}
       {/* ゲーム中だけ: ダッキングの表示・切り替え */}
       {inGames && (
         <div className="flex items-center gap-2 px-2.5 pb-2">
@@ -623,6 +710,8 @@ export default function GlobalMusicMiniPlayer() {
           positionSec={times.positionSec}
         />
       )}
+      {/* MV プレイヤー (ミニプレイヤーの MV ボタンから開く。連続再生付き)。 */}
+      <MvPlayer song={mvSong} onClose={() => setMvSong(null)} playlist={mvSongs} onSongChange={setMvSong} />
     </>,
     document.body,
   );

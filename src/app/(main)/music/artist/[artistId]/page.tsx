@@ -50,6 +50,7 @@ import {
 import { jacketStyle, CoverImage } from "@/components/SongCover";
 import LyricsView from "@/components/LyricsView";
 import MvPlayer from "@/components/MvPlayer";
+import MvShelf from "@/components/MvShelf";
 import MusicKeyboardSeek from "@/components/MusicKeyboardSeek";
 import { hasMv } from "@/lib/mvLibrary";
 import { hasLyrics } from "@/lib/lyrics";
@@ -111,6 +112,7 @@ export default function ArtistPage() {
     [artist],
   );
   const playable = useMemo(() => songs.filter(isMusicSongPlayable), [songs]);
+  const mvSongs = useMemo(() => songs.filter((s) => hasMv(s.id)), [songs]);
   const rhythmCount = useMemo(
     () => songs.filter((s) => rhythmIds.has(s.id)).length,
     [songs, rhythmIds],
@@ -284,6 +286,7 @@ export default function ArtistPage() {
                 <p className="text-sm text-white/85 mt-1">{artist.blurb}</p>
                 <p className="text-xs text-white/75 mt-1">
                   {songs.length} 曲・原曲音源 {playable.length} 曲・リズム {rhythmCount} 曲
+                  {mvSongs.length > 0 && `・MV ${mvSongs.length} 曲`}
                 </p>
               </div>
             </div>
@@ -325,6 +328,15 @@ export default function ArtistPage() {
           <span className="text-xs text-muted ml-auto">曲をタップすると詳細 (歌詞・MV・リズム・ベスト) が開きます</span>
         </div>
 
+        {/* このアーティストの MV (ある曲だけ。横スクロールで連続再生できる)。 */}
+        {mvSongs.length > 0 && (
+          <MvShelf
+            songs={mvSongs}
+            title={`${artist.name} のMV`}
+            onOpenMv={(s) => setMvSong(s)}
+          />
+        )}
+
         {visibleSongs.length === 0 && (
           <p className="text-sm text-muted">「{query}」に合う曲がありません。</p>
         )}
@@ -360,6 +372,11 @@ export default function ArtistPage() {
                   >
                     <div className="text-sm font-medium truncate">
                       {song.title}
+                      {hasMv(song.id) && (
+                        <span className="ml-2 inline-flex items-center gap-0.5 align-middle text-[10px] font-bold bg-[var(--accent)]/15 text-[var(--accent)] px-1.5 py-0.5 rounded-full">
+                          <Clapperboard size={10} /> MV
+                        </span>
+                      )}
                       {isCurrent && <span className="ml-2 text-[10px] font-bold bg-black/60 text-white px-2 py-0.5 rounded-full">再生中</span>}
                     </div>
                     <div className="text-xs text-muted truncate">
@@ -557,7 +574,7 @@ export default function ArtistPage() {
           </div>
         </div>
 
-        <MvPlayer song={mvSong} onClose={() => setMvSong(null)} />
+        <MvPlayer song={mvSong} onClose={() => setMvSong(null)} playlist={mvSongs} onSongChange={setMvSong} />
       </div>
     </div>
   );

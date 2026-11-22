@@ -40,8 +40,8 @@ function s(
 }
 
 export const NEWS_SONGS: IllitSong[] = [
-  s("news-chankapana", "チャンカパーナ", "チャンカパーナ", 2012, "A minor (推定)", 130, 286, "/news-audio/chankapana.opus.b64", "/news-audio/chankapana.jpg", 2),
-  s("news-weeeek", "weeeek", "weeeek", 2007, "Ab major (推定)", 110, 228, "/news-audio/weeeek.opus.b64", "/news-audio/weeeek.jpg"),
+  s("news-chankapana", "チャンカパーナ", "チャンカパーナ", 2012, "A minor (推定)", 130, 260, "/news-audio/chankapana.opus.b64", "/news-audio/chankapana.jpg", 2),
+  s("news-weeeek", "weeeek", "weeeek", 2007, "Ab major (推定)", 110, 231, "/news-audio/weeeek.opus.b64", "/news-audio/weeeek.jpg"),
 ];
 
 // 推定メモ (クロマ推定で、出典が見つからず表示用の推定値を使っている曲):

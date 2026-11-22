@@ -11,11 +11,23 @@
 // 透明バグ注意: 以前は bg-[var(--bg)] / border-[var(--border)] を使っていたが、
 // --bg / --border はリポジトリ内に存在しないため背景が完全な透明になっていた。
 // 必ず bg-primary (全テーマで不透明) と border-app を使うこと (LyricsFloat.tsx と同じ修正)。
+// 連続再生: playlist を渡すと「前のMV / 次のMV」ボタンと自動で次へ進む切替が出る。
+// 歌詞: 歌詞がある曲だけ「歌詞を見る」ボタンが出る。歌詞はボタンで開いたときだけ
+// 表示する (自動表示しない。ユーザー決定)。同期位置は MV の映像時刻から
+// MV 開始オフセット (mvOffsetSec) を引いたもの。
+// 再生の確実性 (2026-11-22): 直リンク <video> がエラーになったら 1 回だけ
+// 再読み込みし、それでもダメなら Drive プレビュー iframe に切り替える
+// (無言の黒画面にしない)。プレビューでも観られない場合は直リンクへの
+// 再試行ボタンを出す。MEGA ミラーは未実装 (Drive の 1 日のダウンロード上限に
+// 達したときの最終手段として検討課題に残す)。
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Clapperboard, X } from "lucide-react";
-import { getMvEntry, getMvUrl, MV_PLAYBACK } from "@/lib/mvLibrary";
+import { Clapperboard, ListVideo, ScrollText, SkipBack, SkipForward, X } from "lucide-react";
+import { getMvEntry, getMvPreviewUrl, getMvUrl, MV_PLAYBACK } from "@/lib/mvLibrary";
+import { mvOffsetSec, rhythmMvSongId } from "@/components/RhythmBgMv";
 import { stopIllitBgm } from "@/lib/illitBgm";
+import { hasLyrics } from "@/lib/lyrics";
+import LyricsView from "@/components/LyricsView";
 import type { MusicSong } from "@/lib/musicLibrary";
 
 function formatDuration(sec?: number): string {
@@ -23,43 +35,124 @@ function formatDuration(sec?: number): string {
   return `${Math.floor(sec / 60)}:${String(Math.floor(sec % 60)).padStart(2, "0")}`;
 }
 
+/** 連続再生 (自動で次の MV へ) のオン/オフの localStorage キー。既定はオン。 */
+export const MV_AUTO_ADVANCE_KEY = "xcord:mv:auto-advance";
+
+function loadMvAutoAdvance(): boolean {
+  try {
+    if (typeof localStorage === "undefined") return true;
+    const v = localStorage.getItem(MV_AUTO_ADVANCE_KEY);
+    if (v === null) return true;
+    return v !== "0" && v !== "false";
+  } catch {
+    return true;
+  }
+}
+
+function saveMvAutoAdvance(enabled: boolean): void {
+  try {
+    if (typeof localStorage === "undefined") return;
+    localStorage.setItem(MV_AUTO_ADVANCE_KEY, enabled ? "1" : "0");
+  } catch {
+    /* 保存できなくても進む */
+  }
+}
+
 export default function MvPlayer({
   song,
   onClose,
+  playlist,
+  onSongChange,
 }: {
   /** 観る曲。null のときは表示しない。 */
   song: MusicSong | null;
   onClose: () => void;
+  /** MV 連続再生する曲一覧 (この曲を含む)。渡すと前/次のボタンと自動進行が出る。 */
+  playlist?: MusicSong[] | null;
+  /** 次/前へで曲が変わったとき (親が mvSong を持つ場合に渡す)。
+   * 渡さないときは MvPlayer 内で曲を持ち替える。 */
+  onSongChange?: (song: MusicSong) => void;
 }) {
-  const entry = song ? getMvEntry(song.id) : undefined;
+  // 親が onSongChange を渡さないときの内部持ち替え用。
+  const [localSong, setLocalSong] = useState<MusicSong | null>(null);
+  const effectiveSong = onSongChange ? song : (localSong ?? song);
+  const entry = effectiveSong ? getMvEntry(effectiveSong.id) : undefined;
   const url = entry ? getMvUrl(entry) : null;
-  const [failed, setFailed] = useState(false);
+  const previewUrl = entry ? getMvPreviewUrl(entry) : null;
   const [duration, setDuration] = useState<number | null>(null);
+  // 再生フォールバックの状態: "direct" (直リンク <video>) → エラー時に 1 回再読込 →
+  // それでもダメなら "preview" (Drive プレビュー iframe) → 手動で "direct" に戻せる。
+  const [playbackMode, setPlaybackMode] = useState<"direct" | "preview">("direct");
+  const [retried, setRetried] = useState(false);
+  const [videoKey, setVideoKey] = useState(0);
+  const [autoAdvance, setAutoAdvance] = useState(() => loadMvAutoAdvance());
+  const [showLyrics, setShowLyrics] = useState(false);
+  const [videoTimeSec, setVideoTimeSec] = useState(0);
   const videoRef = useRef<HTMLVideoElement>(null);
+
+  // 連続再生の位置。
+  const playlistIndex =
+    playlist && effectiveSong ? playlist.findIndex((s) => s.id === effectiveSong.id) : -1;
+  const hasPlaylist = !!playlist && playlist.length > 1 && playlistIndex >= 0;
+  const prevSong = hasPlaylist && playlistIndex > 0 ? playlist[playlistIndex - 1] : undefined;
+  const nextSong =
+    hasPlaylist && playlistIndex < playlist.length - 1 ? playlist[playlistIndex + 1] : undefined;
+
+  const navigate = (target: MusicSong) => {
+    if (onSongChange) onSongChange(target);
+    else setLocalSong(target);
+  };
+
+  // 親が別の曲を開いたら内部持ち替えも追従する (onSongChange なしのときだけ)。
+  useEffect(() => {
+    if (!onSongChange) setLocalSong(song);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [song?.id]);
 
   // MV を開いたら BGM を止める (MV の音と二重にならないため)。
   // stopIllitBgm() は今の位置をレジューム用に保存する。
   useEffect(() => {
-    if (!song || !entry) return;
+    if (!effectiveSong || !entry) return;
     stopIllitBgm();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [song?.id]);
+  }, [effectiveSong?.id]);
 
   // 曲が変わったら状態をリセットする。
   useEffect(() => {
-    setFailed(false);
     setDuration(null);
+    setShowLyrics(false);
+    setVideoTimeSec(0);
+    setPlaybackMode("direct");
+    setRetried(false);
+    setVideoKey(0);
   }, [entry?.songId]);
+
+  // 直リンク <video> のエラー処理: 1 回だけ再読み込みし、ダメならプレビューへ。
+  const handleVideoError = () => {
+    if (!retried) {
+      setRetried(true);
+      setVideoKey((k) => k + 1);
+      return;
+    }
+    setPlaybackMode("preview");
+  };
+
+  // プレビューから直リンクに戻して再試行する。
+  const retryDirect = () => {
+    setRetried(false);
+    setVideoKey((k) => k + 1);
+    setPlaybackMode("direct");
+  };
 
   // Esc で閉じる。
   useEffect(() => {
-    if (!song) return;
+    if (!effectiveSong) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [song, onClose]);
+  }, [effectiveSong, onClose]);
 
   const close = () => {
     try {
@@ -70,7 +163,22 @@ export default function MvPlayer({
     onClose();
   };
 
-  if (!song || !entry || typeof document === "undefined") return null;
+  const toggleAutoAdvance = () => {
+    const next = !autoAdvance;
+    setAutoAdvance(next);
+    saveMvAutoAdvance(next);
+  };
+
+  if (!effectiveSong || !entry || typeof document === "undefined") return null;
+
+  const lyricsAvailable = hasLyrics(effectiveSong.id);
+  // 歌詞の同期位置: MV の映像時刻から MV 版の開始オフセットを引く
+  // (MV はアルバム音源よりイントロが長いことが多いため)。
+  // ILLIT は曲 ID が素のもの ("magnetic") なので mvLibrary 形式に直して引く。
+  const lyricPositionSec = Math.max(
+    0,
+    videoTimeSec - mvOffsetSec(rhythmMvSongId(effectiveSong.id, effectiveSong.artist)),
+  );
 
   return createPortal(
     <div
@@ -81,12 +189,17 @@ export default function MvPlayer({
         if (e.target === e.currentTarget) close();
       }}
     >
-      <div className="w-full max-w-3xl rounded-xl border border-app bg-primary shadow-xl overflow-hidden">
+      <div className="w-full max-w-3xl max-h-[calc(100vh-2rem)] overflow-y-auto rounded-xl border border-app bg-primary shadow-xl">
         <div className="flex items-center gap-2 px-3 py-2">
           <Clapperboard size={16} className="shrink-0 text-muted" />
           <span className="text-sm font-bold truncate flex-1" title={`${entry.title} — ${entry.artist}`}>
             {entry.title} — {entry.artist}
           </span>
+          {hasPlaylist && (
+            <span className="text-xs text-muted tabular-nums shrink-0">
+              {playlistIndex + 1} / {playlist.length}
+            </span>
+          )}
           <button onClick={close} className="btn !px-1.5 !py-1 shrink-0" title="MVを閉じる" aria-label="MVを閉じる">
             <X size={16} />
           </button>
@@ -96,20 +209,27 @@ export default function MvPlayer({
             <div className="absolute inset-0 flex items-center justify-center px-6 text-center text-sm text-white/70">
               MVを準備中です
             </div>
-          ) : failed ? (
-            <div className="absolute inset-0 flex items-center justify-center px-6 text-center text-sm text-white/70">
-              MVを読み込めませんでした
-            </div>
-          ) : MV_PLAYBACK === "preview" ? (
-            <iframe
-              src={url}
-              className="absolute inset-0 h-full w-full border-0"
-              allow="autoplay; fullscreen"
-              allowFullScreen
-              title={`MV: ${entry.title}`}
-            />
+          ) : playbackMode === "preview" || MV_PLAYBACK === "preview" ? (
+            previewUrl ? (
+              <iframe
+                key={entry.songId}
+                src={previewUrl}
+                className="absolute inset-0 h-full w-full border-0"
+                allow="autoplay; fullscreen"
+                allowFullScreen
+                title={`MV: ${entry.title}`}
+              />
+            ) : (
+              <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 px-6 text-center text-sm text-white/70">
+                <span>MVを読み込めませんでした</span>
+                <button onClick={retryDirect} className="btn !px-3 !py-1.5">
+                  もう一度試す
+                </button>
+              </div>
+            )
           ) : (
             <video
+              key={`${entry.songId}-${videoKey}`}
               ref={videoRef}
               src={url}
               crossOrigin="anonymous"
@@ -122,13 +242,73 @@ export default function MvPlayer({
                 const d = e.currentTarget.duration;
                 if (Number.isFinite(d)) setDuration(d);
               }}
-              onError={() => setFailed(true)}
+              onTimeUpdate={(e) => setVideoTimeSec(e.currentTarget.currentTime)}
+              onEnded={() => {
+                // 連続再生オンのときだけ自動で次の MV へ。最後の曲では止まる。
+                if (autoAdvance && nextSong) navigate(nextSong);
+              }}
+              onError={handleVideoError}
             />
           )}
         </div>
-        <div className="flex items-center gap-2 px-3 py-2 text-xs text-muted">
-          <span className="tabular-nums">{duration ? formatDuration(duration) : formatDuration(entry.durationSec)}</span>
+        {playbackMode === "preview" && MV_PLAYBACK !== "preview" && (
+          <div className="flex flex-wrap items-center gap-2 px-3 pt-2 text-xs text-muted">
+            <span>直リンクで再生できなかったため、Driveプレビューで再生しています。</span>
+            <button onClick={retryDirect} className="btn !px-2 !py-1">
+              直リンクで再試行
+            </button>
+          </div>
+        )}
+        <div className="flex flex-wrap items-center gap-2 px-3 py-2 text-xs">
+          {hasPlaylist && (
+            <>
+              <button
+                onClick={() => prevSong && navigate(prevSong)}
+                disabled={!prevSong}
+                className="btn !px-2 !py-1 disabled:opacity-40"
+                title={prevSong ? `前のMV: ${prevSong.title}` : "最初のMVです"}
+                aria-label="前のMV"
+              >
+                <SkipBack size={14} /> 前のMV
+              </button>
+              <button
+                onClick={() => nextSong && navigate(nextSong)}
+                disabled={!nextSong}
+                className="btn !px-2 !py-1 disabled:opacity-40"
+                title={nextSong ? `次のMV: ${nextSong.title}` : "最後のMVです"}
+                aria-label="次のMV"
+              >
+                次のMV <SkipForward size={14} />
+              </button>
+              <button
+                onClick={toggleAutoAdvance}
+                className={`btn !px-2 !py-1 ${autoAdvance ? "bg-[var(--accent)]/15 font-bold" : ""}`}
+                title={autoAdvance ? "終わったら自動で次のMVへ進みます" : "終わっても次へ進みません"}
+                aria-pressed={autoAdvance}
+              >
+                <ListVideo size={14} /> 連続再生 {autoAdvance ? "オン" : "オフ"}
+              </button>
+            </>
+          )}
+          {lyricsAvailable && (
+            <button
+              onClick={() => setShowLyrics((v) => !v)}
+              className={`btn !px-2 !py-1 ${showLyrics ? "bg-[var(--accent)]/15 font-bold" : ""}`}
+              title={showLyrics ? "歌詞を閉じる" : "MVを見ながら歌詞を表示する"}
+              aria-pressed={showLyrics}
+            >
+              <ScrollText size={14} /> 歌詞 {showLyrics ? "閉じる" : "見る"}
+            </button>
+          )}
+          <span className="tabular-nums text-muted ml-auto">
+            {duration ? formatDuration(duration) : formatDuration(entry.durationSec)}
+          </span>
         </div>
+        {showLyrics && lyricsAvailable && (
+          <div className="border-t border-app">
+            <LyricsView songId={effectiveSong.id} positionSec={lyricPositionSec} />
+          </div>
+        )}
       </div>
     </div>,
     document.body,

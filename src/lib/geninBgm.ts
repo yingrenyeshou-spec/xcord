@@ -41,5 +41,5 @@ function s(
 }
 
 export const GENIN_SONGS: IllitSong[] = [
-  s("genin-lovelyson", "ラブリーズン", "ラブリーズン", 2026, "F major (推定)", 83, 217, "/genin-audio/lovelyson.opus.b64", "/genin-audio/lovelyson.jpg"),
+  s("genin-lovelyson", "ラブリーズン", "ラブリーズン", 2026, "F major (推定)", 83, 220, "/genin-audio/lovelyson.opus.b64", "/genin-audio/lovelyson.jpg"),
 ];

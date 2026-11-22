@@ -55,7 +55,7 @@ export const A2O_SONGS: IllitSong[] = [
   s("a2o-boss", "BOSS", "BOSS", 2025, "A minor (推定)", 110, 176, "/a2o-audio/boss.opus.b64", "/a2o-audio/boss.jpg"),
   s("a2o-under-my-skin", "Under My Skin (A2O)", "Under My Skin", 2024, "Eb minor (推定)", 100, 214, "/a2o-audio/under-my-skin.opus.b64", "/a2o-audio/under-my-skin.jpg"),
   s("a2o-bbb", "B.B.B (Bigger Badder Better) (feat. A2O LTG)", "B.B.B (Bigger Badder Better)", 2025, "A minor (推定)", 108, 216, "/a2o-audio/bbb.opus.b64", "/a2o-audio/bbb.jpg"),
-  s("a2o-love-got-me-ooh", "Love Got Me Ooh", "Love Got Me Ooh", 2026, "Ab minor (推定)", 196, 174, "/a2o-audio/love-got-me-ooh.opus.b64", "/a2o-audio/love-got-me-ooh.jpg"),
+  s("a2o-love-got-me-ooh", "Love Got Me Ooh", "Love Got Me Ooh", 2026, "Ab minor (推定)", 196, 165, "/a2o-audio/love-got-me-ooh.opus.b64", "/a2o-audio/love-got-me-ooh.jpg"),
   s("a2o-bad-habits-tonite", "BAD HABITS TONITE", "BAD HABITS TONITE", 2025, "F major (推定)", 118, 190, "/a2o-audio/bad-habits-tonite.opus.b64", "/a2o-audio/bad-habits-tonite.jpg"),
   s("a2o-neon", "NEON", "NEON", 2026, "C major (推定)", 130, 208, "/a2o-audio/neon.opus.b64", "/a2o-audio/neon.jpg"),
   s("a2o-superstar", "SUPERSTAR", "SUPERSTAR", 2026, "A♭ minor (推定)", 110, 248, "/a2o-audio/superstar.opus.b64", "/a2o-audio/superstar.jpg"),

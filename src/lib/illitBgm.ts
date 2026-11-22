@@ -164,7 +164,7 @@ const MAGNETIC: IllitSong = {
   year: 2024,
   key: "B♭ minor",
   bpm: 131,
-  durationSec: 159,
+  durationSec: 161,
   loopsPerSong: 1,
   // 原曲音源 (YouTube Music のアルバムトラック SUPER REAL ME から
   // opus 141kbps で取得し、末尾の無音をトリム。MV 版は 2:49 まであり
@@ -229,7 +229,7 @@ const TICK_TACK: IllitSong = {
   year: 2024,
   key: "D major",
   bpm: 130,
-  durationSec: 128,
+  durationSec: 130,
   audioFile: "/illit-audio/tick-tack.opus.b64",
   cover: "/illit-audio/tick-tack.jpg",
   melody: [],
@@ -250,7 +250,7 @@ const MIDNIGHT_FICTION: IllitSong = {
   year: 2024,
   key: "E major",
   bpm: 130,
-  durationSec: 166,
+  durationSec: 168,
   audioFile: "/illit-audio/midnight-fiction.opus.b64",
   cover: "/illit-audio/midnight-fiction.jpg",
   melody: [],
@@ -302,7 +302,7 @@ const PIMPLE: IllitSong = {
   year: 2024,
   key: "E major",
   bpm: 105,
-  durationSec: 157,
+  durationSec: 160,
   audioFile: "/illit-audio/pimple.opus.b64",
   cover: "/illit-audio/pimple.jpg",
   melody: [],
@@ -337,7 +337,7 @@ const LITTLE_MONSTER: IllitSong = {
   year: 2025,
   key: "B♭ major",
   bpm: 128,
-  durationSec: 147,
+  durationSec: 149,
   audioFile: "/illit-audio/little-monster.opus.b64",
   cover: "/illit-audio/little-monster.jpg",
   melody: [],
@@ -355,7 +355,7 @@ const DO_THE_DANCE: IllitSong = {
   year: 2025,
   key: "E major",
   bpm: 130,
-  durationSec: 187,
+  durationSec: 189,
   audioFile: "/illit-audio/do-the-dance.opus.b64",
   cover: "/illit-audio/do-the-dance.jpg",
   melody: [],
@@ -373,7 +373,7 @@ const JELLYOUS: IllitSong = {
   year: 2025,
   key: "A♭ major",
   bpm: 162,
-  durationSec: 161,
+  durationSec: 163,
   audioFile: "/illit-audio/jellyous.opus.b64",
   cover: "/illit-audio/jellyous.jpg",
   melody: [],
@@ -391,7 +391,7 @@ const OOPS: IllitSong = {
   year: 2025,
   key: "C major (推定)",
   bpm: 120,
-  durationSec: 160,
+  durationSec: 162,
   audioFile: "/illit-audio/oops.opus.b64",
   cover: "/illit-audio/oops.jpg",
   melody: [],
@@ -427,7 +427,7 @@ const NOT_CUTE_ANYMORE: IllitSong = {
   year: 2025,
   key: "C# major",
   bpm: 99,
-  durationSec: 130,
+  durationSec: 132,
   audioFile: "/illit-audio/not-cute-anymore.opus.b64",
   cover: "/illit-audio/not-cute-anymore.jpg",
   melody: [],
@@ -461,7 +461,7 @@ const GRWM: IllitSong = {
   year: 2026,
   key: "E major",
   bpm: 162,
-  durationSec: 166,
+  durationSec: 169,
   audioFile: "/illit-audio/grwm.opus.b64",
   cover: "/illit-audio/grwm.jpg",
   melody: [],
@@ -479,7 +479,7 @@ const ITS_ME: IllitSong = {
   year: 2026,
   key: "B♭ minor",
   bpm: 147,
-  durationSec: 136,
+  durationSec: 138,
   audioFile: "/illit-audio/its-me.opus.b64",
   cover: "/illit-audio/its-me.jpg",
   melody: [],
@@ -496,7 +496,7 @@ const PAW_PAW: IllitSong = {
   year: 2026,
   key: "B♭ minor",
   bpm: 143,
-  durationSec: 148,
+  durationSec: 150,
   audioFile: "/illit-audio/paw-paw.opus.b64",
   cover: "/illit-audio/paw-paw.jpg",
   melody: [],
@@ -513,7 +513,7 @@ const MAMIHLAPINATAPAI: IllitSong = {
   year: 2026,
   key: "D major",
   bpm: 123,
-  durationSec: 178,
+  durationSec: 181,
   audioFile: "/illit-audio/mamihlapinatapai.opus.b64",
   cover: "/illit-audio/mamihlapinatapai.jpg",
   melody: [],
@@ -530,7 +530,7 @@ const LOVE_OLDER_YOU: IllitSong = {
   year: 2026,
   key: "C# major",
   bpm: 128,
-  durationSec: 156,
+  durationSec: 158,
   audioFile: "/illit-audio/love-older-you.opus.b64",
   cover: "/illit-audio/love-older-you.jpg",
   melody: [],
@@ -547,7 +547,7 @@ const SUPER_IN_LOVE: IllitSong = {
   year: 2026,
   key: "B♭ major",
   bpm: 120,
-  durationSec: 176,
+  durationSec: 179,
   audioFile: "/illit-audio/super-in-love.opus.b64",
   cover: "/illit-audio/super-in-love.jpg",
   melody: [],
@@ -582,7 +582,7 @@ const YOURE_UNDER_ARREST: IllitSong = {
   year: 2026,
   key: "C minor",
   bpm: 146,
-  durationSec: 179,
+  durationSec: 182,
   audioFile: "/illit-audio/youre-under-arrest.opus.b64",
   cover: "/illit-audio/youre-under-arrest.jpg",
   melody: [],
@@ -617,7 +617,7 @@ const ALMOND_CHOCOLATE: IllitSong = {
   year: 2025,
   key: "B♭ major",
   bpm: 109,
-  durationSec: 200,
+  durationSec: 202,
   audioFile: "/illit-audio/almond-chocolate.opus.b64",
   cover: "/illit-audio/almond-chocolate.jpg",
   melody: [],
@@ -707,7 +707,7 @@ const I_GOT_YOUR_BACK: IllitSong = {
   year: 2026,
   key: "G major (推定)",
   bpm: 118,
-  durationSec: 140,
+  durationSec: 143,
   audioFile: "/illit-audio/i-got-your-back.opus.b64",
   cover: "/illit-audio/i-got-your-back.jpg",
   melody: [],
@@ -725,7 +725,7 @@ const BABY_ITS_BOTH: IllitSong = {
   year: 2024,
   key: "D major",
   bpm: 130,
-  durationSec: 191,
+  durationSec: 193,
   audioFile: "/illit-audio/baby-its-both.opus.b64",
   cover: "/illit-audio/baby-its-both.jpg",
   melody: [],
@@ -761,7 +761,7 @@ const THE_LOOK_IN_YOUR_EYES: IllitSong = {
   year: 2025,
   key: "C major (推定)",
   bpm: 112,
-  durationSec: 226,
+  durationSec: 228,
   audioFile: "/illit-audio/the-look-in-your-eyes.opus.b64",
   cover: "/illit-audio/the-look-in-your-eyes.jpg",
   melody: [],
@@ -814,7 +814,7 @@ const SWINGIN_MAGIC: IllitSong = {
   year: 2026,
   key: "C major (推定)",
   bpm: 124,
-  durationSec: 175,
+  durationSec: 178,
   audioFile: "/illit-audio/swingin-magic.opus.b64",
   cover: "/illit-audio/swingin-magic.jpg",
   melody: [],
@@ -1085,7 +1085,7 @@ const ALMOND_CHOCOLATE_KOREAN_VER: IllitSong = {
   year: 2025,
   key: "B♭ major",
   bpm: 109,
-  durationSec: 207,
+  durationSec: 202,
   audioFile: "/illit-audio/almond-chocolate-korean-ver.opus.b64",
   cover: "/illit-audio/almond-chocolate-korean-ver.jpg",
   melody: [],
@@ -2639,7 +2639,163 @@ function advanceIllitQueue(): boolean {
     loadIllitSong(next, ctx ? Math.max(ctx.currentTime + 0.02, illitMelNext) : 0, { fromStart: true });
     return true;
   }
+  // キュー終了。自動再生がオンなら、最後の曲をシードにした
+  // 自動再生キューを作って続ける (P0-10。既定オン)。
+  if (tryStartIllitAutoplay(illitSong)) return true;
   return false;
+}
+
+// ---- 自動再生 (P0-10。シンプル版。追加のみ) ----
+// キューが終わった後、最後の曲と同じアーティスト → 人気曲で
+// 20 曲程度のキューを作って再生を続ける。既定オンで、
+// localStorage (xcord:music:autoplay) でオフにできる。
+// ユーザーが明示的に停止した後 (illitUserStopped) は自動再生しない。
+
+const MUSIC_AUTOPLAY_KEY = "xcord:music:autoplay";
+const MUSIC_AUTOPLAY_COUNT = 20;
+
+/** 自動再生のオン/オフ (既定オン)。 */
+export function loadMusicAutoplayEnabled(): boolean {
+  try {
+    if (typeof window === "undefined" || typeof localStorage === "undefined") return true;
+    return localStorage.getItem(MUSIC_AUTOPLAY_KEY) !== "0";
+  } catch {
+    return true;
+  }
+}
+
+export function setMusicAutoplayEnabled(on: boolean): void {
+  try {
+    if (typeof window !== "undefined" && typeof localStorage !== "undefined") {
+      localStorage.setItem(MUSIC_AUTOPLAY_KEY, on ? "1" : "0");
+    }
+  } catch {
+    /* 保存できなくても動く */
+  }
+  if (!on) {
+    illitAutoplayActive = false;
+    illitAutoplayQueueIds = [];
+  }
+  emitIllitPlayer();
+}
+
+/** 曲 id → アーティスト (エンジンが既に import している各 Bgm 配列から作る)。 */
+function illitAutoplayArtistOf(id: string): string | null {
+  const lists: [IllitSong[], string][] = [
+    [ILLIT_SONGS, "illit"],
+    [AESPA_SONGS, "aespa"],
+    [H2H_SONGS, "h2h"],
+    [IVE_SONGS, "ive"],
+    [NEWJEANS_SONGS, "newjeans"],
+    [ICHIJO_YUU_SONGS, "ichijo-yuu"],
+    [VAUNDY_SONGS, "vaundy"],
+    [AYUMU_IMAZU_SONGS, "ayumu-imazu"],
+    [MRS_GREEN_APPLE_SONGS, "mrs-green-apple"],
+    [MILK_SONGS, "milk"],
+    [BEFIRST_SONGS, "befirst"],
+    [XG_SONGS, "xg"],
+    [AE_GROUP_SONGS, "ae-group"],
+    [HANA_SONGS, "hana"],
+    [GENIN_SONGS, "genin"],
+    [TWS_SONGS, "tws"],
+    [ISSUE_SONGS, "issue"],
+    [TWICE_SONGS, "twice"],
+    [ATEEZ_SONGS, "ateez"],
+    [A2O_SONGS, "a2o"],
+    [NEWS_SONGS, "news"],
+    [YENA_SONGS, "yena"],
+    [YOASOBI_SONGS, "yoasobi"],
+    [RIIZE_SONGS, "riize"],
+    [LESSERA_SONGS, "lessera"],
+    [KINGNU_SONGS, "kingnu"],
+    [HIGEDAN_SONGS, "higedan"],
+    [INMUKING_SONGS, "inmuking"],
+  ];
+  for (const [songs, artist] of lists) {
+    if (songs.some((s) => s.id === id)) return artist;
+  }
+  return null;
+}
+
+/** 自動再生キューを作る (同じアーティスト → 同じアルバム → 人気曲 → その他)。 */
+function buildIllitAutoplayQueue(seedSong: IllitSong): IllitSongId[] {
+  const artist = illitAutoplayArtistOf(seedSong.id);
+  const popularIds: IllitSongId[] = [
+    "magnetic",
+    "aespa-supernova",
+    "h2h-iconic-heart",
+    "ive-looks-can-kill",
+    "twice-what-is-love",
+    "newjeans-how-sweet",
+    "lucky-girl-syndrome",
+    "aespa-whiplash",
+    "h2h-focus",
+    "ive-bang-bang",
+    "twice-fancy",
+    "newjeans-super-shy",
+    "kingnu-hakujitsu",
+    "vaundy-kaiju-no-hanauta",
+    "higedan-pretender",
+  ];
+  const out: IllitSongId[] = [];
+  const used = new Set<string>([seedSong.id]);
+  const push = (song: IllitSong | undefined) => {
+    if (!song || used.has(song.id) || out.length >= MUSIC_AUTOPLAY_COUNT) return;
+    if (!song.audioFile && !hasIllitSynthData(song)) return;
+    used.add(song.id);
+    out.push(song.id);
+  };
+  if (artist) {
+    for (const s of ALL_BGM_SONGS) {
+      if (illitAutoplayArtistOf(s.id) === artist) push(s);
+    }
+    for (const s of ALL_BGM_SONGS) {
+      if (illitAutoplayArtistOf(s.id) === artist && s.album === seedSong.album) push(s);
+    }
+  }
+  for (const id of popularIds) push(ALL_BGM_SONGS.find((s) => s.id === id));
+  for (const s of ALL_BGM_SONGS) push(s);
+  return out;
+}
+
+/** 今のキューが自動再生で作られたものかどうか (UI の表示用)。
+ * キューが別物に置き換わった・止まった場合は false になる。 */
+let illitAutoplayActive = false;
+let illitAutoplayQueueIds: IllitSongId[] = [];
+
+export function isIllitAutoplayActive(): boolean {
+  if (!illitAutoplayActive || illitQueue.length === 0) return false;
+  if (illitAutoplayQueueIds.length !== illitQueue.length) return false;
+  return illitAutoplayQueueIds.every((id, i) => illitQueue[i] === id);
+}
+
+/** キュー終了時に自動再生キューを作って再生する。作れたら true。 */
+function tryStartIllitAutoplay(seedSong: IllitSong | null): boolean {
+  if (!seedSong) return false;
+  if (illitMode !== "queue") return false;
+  if (illitUserStopped) return false;
+  if (!loadMusicAutoplayEnabled()) return false;
+  const ids = buildIllitAutoplayQueue(seedSong);
+  if (ids.length === 0) return false;
+  playIllitQueue(ids, 0, { fromStart: true });
+  illitAutoplayActive = true;
+  illitAutoplayQueueIds = [...ids];
+  return true;
+}
+
+/** 再生バーに「次：○○」を出すための、次の曲の id。
+ * キューの末尾でリピート all なら先頭、リピート one なら今の曲。
+ * それ以外 (自動再生に任せる場合を含む) は null。 */
+export function getIllitNextSongId(): IllitSongId | null {
+  if (illitMode !== "queue" || illitQueue.length === 0 || !illitSong) return null;
+  if (illitRepeat === "one") return illitSong.id;
+  if (illitOrderPos + 1 < illitOrder.length) {
+    return illitQueue[illitOrder[illitOrderPos + 1]] ?? null;
+  }
+  if (illitRepeat === "all" && illitOrder.length > 0) {
+    return illitQueue[illitOrder[0]] ?? null;
+  }
+  return null;
 }
 
 /** 0..n-1 のシャッフル順列 (Fisher-Yates)。 */

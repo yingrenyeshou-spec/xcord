@@ -38,6 +38,6 @@ function s(
 }
 
 export const MILK_SONGS: IllitSong[] = [
-  s("milk-zattsu-choujou", "ザッツ!超常", "ザッツ!超常", 2026, "A minor (推定)", 152, 203, "/milk-audio/zattsu-choujou.opus.b64", "/milk-audio/zattsu-choujou.jpg"),
+  s("milk-zattsu-choujou", "ザッツ!超常", "ザッツ!超常", 2026, "A minor (推定)", 152, 206, "/milk-audio/zattsu-choujou.opus.b64", "/milk-audio/zattsu-choujou.jpg"),
   s("milk-iijan", "イイじゃん", "M!X", 2025, "A minor (推定)", 135, 198, "/milk-audio/iijan.opus.b64", "/milk-audio/iijan.jpg"),
 ];

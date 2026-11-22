@@ -82,10 +82,38 @@ export function getMvUrl(entry: MvEntry): string | null {
   return `https://drive.google.com/file/d/${entry.driveFileId}/preview`;
 }
 
+/**
+ * mvLibrary の曲 ID と musicLibrary / リズムゲームの曲 ID の違いを吸収する。
+ * ILLIT だけ musicLibrary の ID は素のもの ("magnetic") で、mvLibrary は
+ * "illit-magnetic" のように接頭辞つき (2026-11-20 の第1弾からの慣習)。
+ * どちらで引いても見つかるようにする。見つからなければ undefined。
+ * 注意: この食い違いのせいで以前は Magnetic / Cherish の MV ボタンが
+ * /music に出なかった (getMvEntry("magnetic") が undefined だった)。
+ */
+function findMvEntry(songId: string): MvEntry | undefined {
+  const direct = MV_ENTRIES.find((e) => e.songId === songId);
+  if (direct) return direct;
+  const prefixed = MV_ENTRIES.find((e) => e.songId === `illit-${songId}`);
+  if (prefixed) return prefixed;
+  if (songId.startsWith("illit-")) {
+    const bare = songId.slice("illit-".length);
+    return MV_ENTRIES.find((e) => e.songId === bare);
+  }
+  return undefined;
+}
+
 /** 曲 ID から MV の対応表を引く。MV が無い曲は undefined。 */
 export function getMvEntry(songId: string | null | undefined): MvEntry | undefined {
   if (!songId) return undefined;
-  return MV_ENTRIES.find((e) => e.songId === songId);
+  return findMvEntry(songId);
+}
+
+/** プレビュー iframe 用の URL (直リンクが失敗したときのフォールバック)。
+ * Google の正式なプレビュー表示。サードパーティ Cookie が要るため学校 PC で
+ * 止まる恐れはあるが、直リンクが上限エラー等で死んだときの次善策。 */
+export function getMvPreviewUrl(entry: MvEntry): string | null {
+  if (!entry.driveFileId) return null;
+  return `https://drive.google.com/file/d/${entry.driveFileId}/preview`;
 }
 
 /** その曲の MV が観られるか (対応表にあり、ドライブのファイル ID が入っている)。 */

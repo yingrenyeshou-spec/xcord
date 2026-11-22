@@ -48,7 +48,7 @@ function s(
 export const ATEEZ_SONGS: IllitSong[] = [
   s("ateez-bad", "BAD", "GOLDEN HOUR : Part.5", 2026, "A minor (推定)", 124, 156, "/ateez-audio/bad.opus.b64", "/ateez-audio/bad.jpg"),
   s("ateez-bouncy", "BOUNCY (K-HOT CHILLI PEPPERS)", "THE WORLD EP.2 : OUTLAW", 2023, "G minor (推定)", 100, 187, "/ateez-audio/bouncy.opus.b64", "/ateez-audio/bouncy.jpg"),
-  s("ateez-drip", "Drip", "GOLDEN HOUR : Part.6", 2026, "G minor (推定)", 158, 191, "/ateez-audio/drip.opus.b64", "/ateez-audio/drip.jpg"),
+  s("ateez-drip", "Drip", "GOLDEN HOUR : Part.6", 2026, "G minor (推定)", 158, 182, "/ateez-audio/drip.opus.b64", "/ateez-audio/drip.jpg"),
   s("ateez-lemon-drop", "Lemon Drop", "GOLDEN HOUR: Part.3", 2025, "A minor (推定)", 104, 179, "/ateez-audio/lemon-drop.opus.b64", "/ateez-audio/lemon-drop.jpg"),
 ];
 

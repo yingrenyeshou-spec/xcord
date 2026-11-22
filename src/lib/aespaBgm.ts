@@ -58,7 +58,7 @@ export const AESPA_SONGS: IllitSong[] = [
   s("aespa-hot-mess", "Hot Mess", "Hot Mess", 2024, "D minor (推定)", 128, 192, "/aespa-audio/hot-mess.opus.b64", "/aespa-audio/hot-mess.jpg"),
   s("aespa-dirty-work", "Dirty Work", "Dirty Work", 2025, "G minor (推定)", 124, 180, "/aespa-audio/dirty-work.opus.b64", "/aespa-audio/dirty-work.jpg"),
   s("aespa-rich-man", "Rich Man", "Rich Man", 2025, "A minor (推定)", 122, 198, "/aespa-audio/rich-man.opus.b64", "/aespa-audio/rich-man.jpg"),
-  s("aespa-lemonade", "LEMONADE", "LEMONADE", 2026, "E major (推定)", 128, 191, "/aespa-audio/lemonade.opus.b64", "/aespa-audio/lemonade.jpg"),
+  s("aespa-lemonade", "LEMONADE", "LEMONADE", 2026, "E major (推定)", 128, 187, "/aespa-audio/lemonade.opus.b64", "/aespa-audio/lemonade.jpg"),
   s("aespa-drift", "Drift", "Rich Man", 2025, "A minor (推定)", 200, 177, "/aespa-audio/drift.opus.b64", "/aespa-audio/drift.jpg"),
 ];
 

@@ -354,3 +354,46 @@ export function countMusicAudioSongs(): number {
 export function pendingMusicSongs(): MusicSong[] {
   return ALL_MUSIC_SONGS.filter((s) => !s.audioFile && s.melody.length === 0);
 }
+
+// ---- blurb の曲数の動的生成 (P0-5) ----
+// 一部の blurb に手書きの曲数が残っていて実態とずれていた
+// (ILLIT 36 曲→86 曲等)。曲が増えるたびに手で直す運用は破綻するため、
+// 曲数を含む 6 件の blurb をここで実際の曲数から作り直す。
+// 説明文の本体は残し、曲数の部分だけを動的にする。
+function refreshMusicArtistBlurbs(): void {
+  const counts = new Map<MusicArtistId, { total: number; audio: number }>();
+  for (const a of MUSIC_ARTISTS) {
+    const songs = ALL_MUSIC_SONGS.filter((s) => s.artist === a.id);
+    counts.set(a.id, {
+      total: songs.length,
+      audio: songs.filter((s) => !!s.audioFile).length,
+    });
+  }
+  const set = (id: MusicArtistId, blurb: string) => {
+    const entry = MUSIC_ARTISTS.find((a) => a.id === id);
+    if (entry) entry.blurb = blurb;
+  };
+  const illit = counts.get("illit");
+  if (illit) {
+    set("illit", `原曲音源 ${illit.audio} 曲。音源がない ${illit.total - illit.audio} 曲はシンセ再現で聴けます。`);
+  }
+  const aespa = counts.get("aespa");
+  if (aespa) set("aespa", `全 ${aespa.total} 曲、原曲音源で聴けます。`);
+  const h2h = counts.get("h2h");
+  if (h2h) {
+    set("h2h", `Hearts2Hearts。全 ${h2h.total} 曲、原曲音源で聴けます。日本語版 3 曲＋「Candy Box Lover」も。`);
+  }
+  const ive = counts.get("ive");
+  if (ive) {
+    set("ive", `全 ${ive.total} 曲、原曲音源で聴けます。「Looks Can Kill」EP 全 6 曲＋「BANG BANG」も。`);
+  }
+  const newjeans = counts.get("newjeans");
+  if (newjeans) {
+    set("newjeans", `${newjeans.audio} 曲は原曲音源で聴けます。「New Jeans」は音源がまだで「ダウンロード待ち」です。`);
+  }
+  const yena = counts.get("yena");
+  if (yena) {
+    set("yena", `「SMILEY」「SMARTPHONE」「Hate Rodrigo」「NEMONEMO」など ${yena.total} 曲、原曲音源で聴けます。`);
+  }
+}
+refreshMusicArtistBlurbs();

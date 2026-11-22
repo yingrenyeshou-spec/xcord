@@ -58,23 +58,23 @@ export const H2H_SONGS: IllitSong[] = [
   // Pretty Please 20M / ICONIC HEART 16M / Moonride チャート入り /
   // 以下 FOCUS 収録の B サイド (アルバム曲順) / Butterflies 6M。
   s("h2h-rude", "RUDE!", "Lemon Tang", 2026, "F♯ minor", 128, 200, "/h2h-audio/rude.opus.b64", "/h2h-audio/rude.jpg"),
-  s("h2h-rude-jp", "RUDE! (Japanese Ver.)", "ICONIC HEART", 2026, "F♯ minor", 128, 196, "/h2h-audio/rude-jp.opus.b64", "/h2h-audio/rude-jp.jpg"),
+  s("h2h-rude-jp", "RUDE! (Japanese Ver.)", "ICONIC HEART", 2026, "F♯ minor", 128, 200, "/h2h-audio/rude-jp.opus.b64", "/h2h-audio/rude-jp.jpg"),
   s("h2h-style", "STYLE", "FOCUS", 2025, "C major (推定)", 122, 210, "/h2h-audio/style.opus.b64", "/h2h-audio/style.jpg", 2),
   s("h2h-focus", "FOCUS", "FOCUS", 2025, "E minor", 130, 177, "/h2h-audio/focus.opus.b64", "/h2h-audio/focus.jpg"),
   s("h2h-the-chase", "The Chase", "The Chase", 2025, "D minor (推定)", 120, 179, "/h2h-audio/the-chase.opus.b64", "/h2h-audio/the-chase.jpg"),
   s("h2h-lemon-tang", "Lemon Tang", "Lemon Tang", 2026, "C♯ minor", 125, 163, "/h2h-audio/lemon-tang.opus.b64", "/h2h-audio/lemon-tang.jpg"),
-  s("h2h-lemon-tang-jp", "Lemon Tang (Japanese Ver.)", "ICONIC HEART", 2026, "C♯ minor", 125, 161, "/h2h-audio/lemon-tang-jp.opus.b64", "/h2h-audio/lemon-tang-jp.jpg"),
+  s("h2h-lemon-tang-jp", "Lemon Tang (Japanese Ver.)", "ICONIC HEART", 2026, "C♯ minor", 125, 163, "/h2h-audio/lemon-tang-jp.opus.b64", "/h2h-audio/lemon-tang-jp.jpg"),
   s("h2h-pretty-please", "Pretty Please", "FOCUS", 2025, "F minor", 204, 204, "/h2h-audio/pretty-please.opus.b64", "/h2h-audio/pretty-please.jpg"),
   s("h2h-iconic-heart", "ICONIC HEART", "ICONIC HEART", 2026, "A major", 150, 189, "/h2h-audio/iconic-heart.opus.b64", "/h2h-audio/iconic-heart.jpg"),
   s("h2h-iconic-heart-jp", "ICONIC HEART (Japanese Ver.)", "ICONIC HEART", 2026, "A major", 150, 189, "/h2h-audio/iconic-heart-jp.opus.b64", "/h2h-audio/iconic-heart-jp.jpg"),
-  s("h2h-moonride", "Moonride", "Moonride", 2026, "C major", 129, 175, "/h2h-audio/moonride.opus.b64", "/h2h-audio/moonride.jpg"),
+  s("h2h-moonride", "Moonride", "Moonride", 2026, "C major", 129, 177, "/h2h-audio/moonride.opus.b64", "/h2h-audio/moonride.jpg"),
   s("h2h-apple-pie", "Apple Pie", "FOCUS", 2025, "B minor", 110, 186, "/h2h-audio/apple-pie.opus.b64", "/h2h-audio/apple-pie.jpg"),
   s("h2h-flutter", "Flutter", "FOCUS", 2025, "D major (推定)", 120, 185, "/h2h-audio/flutter.opus.b64", "/h2h-audio/flutter.jpg"),
   s("h2h-blue-moon", "Blue Moon", "FOCUS", 2025, "A♭ major", 95, 177, "/h2h-audio/blue-moon.opus.b64", "/h2h-audio/blue-moon.jpg"),
   s("h2h-butterflies", "Butterflies", "The Chase", 2025, "C♯ minor", 88, 177, "/h2h-audio/butterflies.opus.b64", "/h2h-audio/butterflies.jpg"),
-  s("h2h-candy-box-lover", "Candy Box Lover", "Candy Box Lover", 2026, "A minor (推定)", 128, 175, "/h2h-audio/candy-box-lover.opus.b64", "/h2h-audio/candy-box-lover.jpg"),
+  s("h2h-candy-box-lover", "Candy Box Lover", "Candy Box Lover", 2026, "A minor (推定)", 128, 178, "/h2h-audio/candy-box-lover.opus.b64", "/h2h-audio/candy-box-lover.jpg"),
   s("h2h-baby-steps", "Baby Steps", "Lemon Tang", 2026, "A minor (推定)", 142, 171, "/h2h-audio/baby-steps.opus.b64", "/h2h-audio/baby-steps.jpg"),
-  s("h2h-next-chapter", "Next Chapter", "Next Chapter", 2026, "A minor (推定)", 133, 179, "/h2h-audio/next-chapter.opus.b64", "/h2h-audio/next-chapter.jpg"),
+  s("h2h-next-chapter", "Next Chapter", "Next Chapter", 2026, "A minor (推定)", 133, 169, "/h2h-audio/next-chapter.opus.b64", "/h2h-audio/next-chapter.jpg"),
 ];
 
 // 推定メモ (出典が見つからず、表示用の推定値を使っている曲):

@@ -38,6 +38,6 @@ function s(
 }
 
 export const XG_SONGS: IllitSong[] = [
-  s("xg-depends", "DEPENDS", "DEPENDS", 2026, "D major (推定)", 111, 195, "/xg-audio/depends.opus.b64", "/xg-audio/depends.jpg"),
+  s("xg-depends", "DEPENDS", "DEPENDS", 2026, "D major (推定)", 111, 185, "/xg-audio/depends.opus.b64", "/xg-audio/depends.jpg"),
   s("xg-shooting-star", "SHOOTING STAR", "SHOOTING STAR", 2023, "A major (推定)", 163, 204, "/xg-audio/shooting-star.opus.b64", "/xg-audio/shooting-star.jpg"),
 ];
