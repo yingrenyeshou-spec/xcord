@@ -3,7 +3,7 @@
 import { prisma } from "@/lib/prisma";
 import { canViewChannel } from "@/lib/permissions";
 import { isRateLimited } from "@/lib/rateLimit";
-import { filterNotifiable } from "@/lib/notifyPrefs";
+import { filterNotifiable, getNotifyExcludedRecipientIds } from "@/lib/notifyPrefs";
 import { pushNotification } from "@/lib/realtimeNotify";
 import {
   GAME_ACTIVE_STATUSES,
@@ -225,9 +225,14 @@ export async function submitGameStep(opts: {
   if (kind === "drawing") {
     // 描画は /api/upload ("games") 経由の PNG のみ。ImageKit の URL が
     // 設定済みならそのホストに限定し、外部 URL の差し替えを防ぐ。
+    // 2026-11-22 05:41 #3 (09:41 #3 集約): エンドポイント未設定時は
+    // ホストを検証できないため fail-closed にする (未設定のまま https
+    // なら何でも通る fail-open だった)。
     imageUrl = typeof opts.imageUrl === "string" ? opts.imageUrl : "";
     let urlOk = /^https:\/\//i.test(imageUrl) && imageUrl.length <= 2048;
-    if (urlOk && process.env.IMAGEKIT_URL_ENDPOINT) {
+    if (!process.env.IMAGEKIT_URL_ENDPOINT) {
+      urlOk = false;
+    } else if (urlOk) {
       try {
         const expected = new URL(String(process.env.IMAGEKIT_URL_ENDPOINT).replace(/\/$/, ""));
         urlOk = new URL(imageUrl).hostname === expected.hostname;
@@ -421,6 +426,10 @@ export async function notifyGameHosted(game: LoadedGame): Promise<void> {
       });
       const hostBlockedIds = new Set(hostBlocks.map((b) => (b.blockerId === game.hostId ? b.blockedId : b.blockerId)));
       recipients = recipients.filter((id) => !hostBlockedIds.has(id));
+      // 2026-11-22 0741 #20: ホストをミュートした受信者にも game_hosted が
+      // 届いていた。ブロックと同様にミュートも除外する。
+      const hostMuted = await getNotifyExcludedRecipientIds(game.hostId, recipients);
+      recipients = recipients.filter((id) => !hostMuted.has(id));
     }
     if (recipients.length === 0) return;
     const actor = await prisma.user.findUnique({

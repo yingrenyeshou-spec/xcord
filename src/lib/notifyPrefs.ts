@@ -1,6 +1,6 @@
 import { prisma } from "./prisma";
 
-const PREF_FIELD: Record<string, "notifyLikes" | "notifyReposts" | "notifyReplies" | "notifyMentions" | "notifyFollows" | "notifyGameHosted" | "notifyAnnouncement"> = {
+const PREF_FIELD: Record<string, "notifyLikes" | "notifyReposts" | "notifyReplies" | "notifyMentions" | "notifyFollows" | "notifyGameHosted" | "notifyAnnouncement" | "notifyPosts" | "notifyFollowRequests" | "notifyQuotes" | "notifyGroups"> = {
   like: "notifyLikes",
   reaction: "notifyLikes",
   repost: "notifyReposts",
@@ -11,6 +11,16 @@ const PREF_FIELD: Record<string, "notifyLikes" | "notifyReposts" | "notifyReplie
   game_hosted: "notifyGameHosted",
   // 2026-11-21 B2 日次スイープ #1: 管理者からの全体通知 (announcement) のオプトアウト。
   announcement: "notifyAnnouncement",
+  // 2026-11-22 0741 #14: 投稿通知（購読中のユーザーの新規投稿）の全体 OFF。
+  post: "notifyPosts",
+  // 2026-11-22 0741 #21: フォロー申請だけを黙らせる専用トグル。
+  follow_request: "notifyFollowRequests",
+  // 2026-11-22 0741 #15: 引用だけを黙らせる専用トグル。
+  quote: "notifyQuotes",
+  // 2026-11-22 0741 #4/#7: グループの招待・管理人任命／解任の通知。
+  group_invite: "notifyGroups",
+  group_admin_promoted: "notifyGroups",
+  group_admin_demoted: "notifyGroups",
 };
 
 // 通知タイプごとのON/OFF設定を見て、送るべきかどうかを判定する。

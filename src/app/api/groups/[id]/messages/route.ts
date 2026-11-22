@@ -9,7 +9,7 @@ import { dmCreateSchema } from "@/lib/validation";
 import { hasActiveTimeout } from "@/lib/timeout";
 import { encrypt } from "@/lib/dmCrypto";
 import { decryptMessages, getGroupExpiresAt, notExpiredWhere } from "@/lib/dmPrivacy";
-import { parseJsonBody } from "@/lib/safeJson";
+import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 
 const userSelect = { id: true, username: true, displayName: true, avatarUrl: true } as const;
 // 引用元 (replyTo) にも期限切れフィルタを付ける (1:1 DM の V-M5 と同じ)。
@@ -54,8 +54,12 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
   // 返信ジャンプで、最新 50 件に無い古いメッセージへ飛ぶため (チャンネルと同じ仕組み)。
   const aroundParam = searchParams.get("around");
   if (aroundParam) {
-    const target = await prisma.groupMessage.findUnique({
-      where: { id: aroundParam },
+    // 2026-11-21 21:41 #8: 対象取得にも期限切れフィルタを付ける。
+    // findUnique は where に一意キーしか取れないため findFirst に変え、
+    // notExpiredWhere() を AND する。期限切れなら target が null になり
+    // 下の [] 返却に流れる (前後 12/13 件のクエリと同じ条件)。
+    const target = await prisma.groupMessage.findFirst({
+      where: { id: aroundParam, AND: [notExpiredWhere()] },
       select: { id: true, conversationId: true, createdAt: true },
     });
     if (!target || target.conversationId !== params.id) return NextResponse.json([]);
@@ -123,7 +127,13 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     return NextResponse.json({ error: "メッセージの送信間隔が短すぎます" }, { status: 429 });
   }
 
-  const body = (await parseJsonBody(req)) as Record<string, any> | null;
+  let body;
+  try {
+    body = (await parseJsonBody(req)) as Record<string, any> | null;
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    throw e;
+  }
   if (!body || typeof body !== "object") return NextResponse.json({ error: "JSONが不正です" }, { status: 400 });
   // 編集・1:1 DM と同じ dmCreateSchema で検証する (制御文字チェック付き)。
   // 従来は slice(0, 2000) のみで、制御文字入りの本文が保存できてしまった。
@@ -168,6 +178,8 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   const recipients = (conversation?.members || []).filter((m) => m.userId !== session.user.id);
   // ブロック関係のあるメンバーには通知を送らない（送信者をブロックしている／送信者にブロックされている）。
   // メンション通知も同じ除外。未読バッジの更新も送らない。
+  // 2026-11-22 0741 #22: 送信者をミュートしたメンバーにもプッシュが届いて
+  // いたため、ミュートも同じ除外に入れる。
   const blockedUserIds = new Set<string>();
   if (recipients.length > 0) {
     const recipientIds = recipients.map((m) => m.userId);
@@ -183,6 +195,11 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     for (const b of blocks) {
       blockedUserIds.add(b.blockerId === session.user.id ? b.blockedId : b.blockerId);
     }
+    const mutes = await prisma.mute.findMany({
+      where: { muterId: { in: recipientIds }, mutedId: session.user.id },
+      select: { muterId: true },
+    });
+    for (const m of mutes) blockedUserIds.add(m.muterId);
   }
   const notifyTargets = recipients.filter((m) => !blockedUserIds.has(m.userId));
   await Promise.all(

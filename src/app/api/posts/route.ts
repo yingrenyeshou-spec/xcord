@@ -372,7 +372,7 @@ export async function GET(req: Request) {
       return NextResponse.json({ error: "検索が多すぎます。少し待ってください" }, { status: 429 });
     }
     const excludeIds = Array.from(await getExcludeIds());
-    // 高度な検索の演算子: from:ユーザー名 / has:image|video|link|poll / since:YYYY-MM-DD /
+    // 高度な検索の演算子: from:ユーザー名 / has:image|video|media|link|poll / since:YYYY-MM-DD /
     // until:YYYY-MM-DD / #ハッシュタグ。残りは本文の部分一致。
     // 2026-11-21 B2: from:"John Doe" の引用符付き表示名に対応する。
     // 空白で割る前に引用符付き from: を抜き出しておく (割ると
@@ -386,23 +386,36 @@ export async function GET(req: Request) {
     }
     const tokens = searchText.split(/\s+/).filter(Boolean);
     const text: string[] = [];
-    let has: string | null = null;
+    // 2026-11-22 0741 #29: has: は複数指定可（AND で絞る）。has:media は
+    // image|video と同義。未対応の has: は黙ってリテラル検索にせず
+    // エラーを返す（0 件で困惑する無言の失敗を防ぐ）。
+    const hasSet = new Set<string>();
+    const unknownHas: string[] = [];
     let since: Date | null = null;
     let until: Date | null = null;
     const tags: string[] = [];
     for (const t of tokens) {
       const fm = t.match(/^from:(.+)$/i);
       if (fm) { from = fm[1]; continue; }
-      const hm = t.match(/^has:(image|video|link|poll)$/i);
-      if (hm) { has = hm[1].toLowerCase(); continue; }
+      const hm = t.match(/^has:(image|video|link|poll|media)$/i);
+      if (hm) { hasSet.add(hm[1].toLowerCase()); continue; }
+      const hum = t.match(/^has:(.+)$/i);
+      if (hum) { unknownHas.push(t); continue; }
       const sm = t.match(/^since:(\d{4}-\d{2}-\d{2})$/);
       // 2026-11-21 B2: 日付境界は JST (+09:00) で解釈する。UTC だと
       // since: は当日 0〜9 時の投稿を拾わず、until: は翌日 9 時まで含みすぎる。
       if (sm) { const d = new Date(`${sm[1]}T00:00:00+09:00`); if (!Number.isNaN(d.getTime())) since = d; continue; }
       const um = t.match(/^until:(\d{4}-\d{2}-\d{2})$/);
       if (um) { const d = new Date(`${um[1]}T23:59:59.999+09:00`); if (!Number.isNaN(d.getTime())) until = d; continue; }
-      if (t.startsWith("#") && t.length > 1) { tags.push(t.slice(1)); continue; }
+      // 2026-11-22 0741 #27: 全角 ＃ (U+FF03) もハッシュタグとして扱う。
+      if ((t.startsWith("#") || t.startsWith("＃")) && t.length > 1) { tags.push(t.slice(1)); continue; }
       text.push(t);
+    }
+    if (unknownHas.length > 0) {
+      return NextResponse.json(
+        { error: `対応していない has: 演算子です: ${unknownHas.join(" ")}（使えるのは has:image / has:video / has:media / has:link / has:poll）` },
+        { status: 400 }
+      );
     }
     // visibleRootFilter は非管理者向けに AND を含むため、タグ条件と合成する。
     const rootAnd: any[] = Array.isArray((visibleRootFilter as any).AND) ? [...(visibleRootFilter as any).AND] : [];
@@ -419,7 +432,9 @@ export async function GET(req: Request) {
         { poll: { options: { some: { label: { contains: t, mode: "insensitive" } } } } },
       ],
     });
-    const and: any[] = [...rootAnd, ...tags.map((tag) => ({ content: { contains: `#${tag}`, mode: "insensitive" } })), ...text.map(textCond)];
+    // 2026-11-22 0741 #27: タグ条件は半角 # と全角 ＃ の両方にヒットさせる
+    // （＃IVE で書いた投稿も #IVE の検索で拾う）。
+    const and: any[] = [...rootAnd, ...tags.map((tag) => ({ OR: [{ content: { contains: `#${tag}`, mode: "insensitive" } }, { content: { contains: `＃${tag}`, mode: "insensitive" } }] })), ...text.map(textCond)];
     // 複合カーソル (createdAt, id) + 50 件集まるまで繰り返し取得。
     // has:image/video/link は添付の拡張子・本文の URL で判定するため JS で
     // 後処理する。1 バッチでは 50 件に届かないことがあるので、生の取得位置
@@ -440,7 +455,7 @@ export async function GET(req: Request) {
             }
           : {}),
         ...(since || until ? { createdAt: { ...(since ? { gte: since } : {}), ...(until ? { lte: until } : {}) } } : {}),
-        ...(has === "poll" ? { poll: { isNot: null } } : {}),
+        ...(hasSet.has("poll") ? { poll: { isNot: null } } : {}),
       };
       if (cursor) {
         const cursorCond = cursor.id
@@ -466,12 +481,14 @@ export async function GET(req: Request) {
     // 正規表現に補間しない (ReDoS 対策。contains のまま)。
     const tagRes = tags
       .filter((t) => /^[\p{L}\p{N}_]+$/u.test(t))
-      .map((t) => new RegExp(`#${t}(?![\\p{L}\\p{N}_])`, "iu"));
+      // 2026-11-22 0741 #27: 全角 ＃ のタグも境界付きで判定する。
+      .map((t) => new RegExp(`[#＃]${t}(?![\\p{L}\\p{N}_])`, "iu"));
     const tagOk = (p: any) => tagRes.every((re) => re.test(p.content || ""));
     // has:image/video/link は添付の拡張子・本文の URL で判定するため JS で後処理する。
+    // 2026-11-22 0741 #29: has: は複数指定可（AND）。has:media は image|video。
     const URL_RE = /https?:\/\/\S+/;
     const hasFilter = (p: any) => {
-      if (!has || has === "poll") return true;
+      if (hasSet.size === 0 || (hasSet.size === 1 && hasSet.has("poll"))) return true;
       // 2026-11-22 2341 #17: 引用先のリンク・画像も判定対象にする。
       // リンクが引用先にしかない投稿が has:link から漏れていた。
       const urls = [
@@ -480,9 +497,12 @@ export async function GET(req: Request) {
         ...((p.quotePost?.images) || []),
         ...(p.quotePost?.imageUrl ? [p.quotePost.imageUrl] : []),
       ];
-      if (has === "image") return urls.some((u) => getAttachmentKind(u) === "image");
-      if (has === "video") return urls.some((u) => getAttachmentKind(u) === "video");
-      if (has === "link") return URL_RE.test(p.content) || URL_RE.test(p.quotePost?.content || "");
+      const isImage = urls.some((u) => getAttachmentKind(u) === "image");
+      const isVideo = urls.some((u) => getAttachmentKind(u) === "video");
+      if (hasSet.has("image") && !isImage) return false;
+      if (hasSet.has("video") && !isVideo) return false;
+      if (hasSet.has("media") && !isImage && !isVideo) return false;
+      if (hasSet.has("link") && !(URL_RE.test(p.content) || URL_RE.test(p.quotePost?.content || ""))) return false;
       return true;
     };
     // 2026-11-22 2341 #12: バッチが枯渇したかどうかで hasMore を決める
@@ -529,18 +549,21 @@ export async function GET(req: Request) {
   }
 
   if (scope === "hashtag") {
-    const tag = (searchParams.get("tag") || "").trim().replace(/^#/, "").toLowerCase();
+    const tag = (searchParams.get("tag") || "").trim().replace(/^[#＃]/, "").toLowerCase();
     if (!tag) return NextResponse.json({ items: [], hasMore: false, nextCursor: null, nextCursorId: null });
     // ReDoS 対策: tag を正規表現に補間するため、文字種を限定する。
     // 文字・数字・_ 以外（量指定子や括弧など）は [] を返す。
     if (!/^[\p{L}\p{N}_]+$/u.test(tag)) return NextResponse.json({ items: [], hasMore: false, nextCursor: null, nextCursorId: null });
     const excludeIds = Array.from(await getExcludeIds());
     const where: any = {
-      content: { contains: `#${tag}`, mode: "insensitive" },
+      OR: [
+        { content: { contains: `#${tag}`, mode: "insensitive" } },
+        { content: { contains: `＃${tag}`, mode: "insensitive" } },
+      ],
       ...visibleRootFilter,
       ...(excludeIds.length > 0 ? { authorId: { notIn: excludeIds } } : {}),
     };
-    const tagRe = new RegExp(`#${tag}(?![\\p{L}\\p{N}_])`, "iu");
+    const tagRe = new RegExp(`[#＃${tag}(?![\\p{L}\\p{N}_])`, "iu");
     // 複合カーソル (createdAt, id) + 正規表現フィルタで弾かれる分を補うため、
     // 50 件集まるまで繰り返し取得する (生の取得位置でカーソルを進める)。
     const PAGE_SIZE = 50;
@@ -1452,7 +1475,9 @@ export async function POST(req: Request) {
 
   if (quotePostId) {
     const quoted = await prisma.post.findUnique({ where: { id: quotePostId }, select: { authorId: true } });
-    if (quoted && quoted.authorId !== session.user.id && (await shouldNotify(quoted.authorId, "repost")) && !(await isNotifyExcluded(quoted.authorId))) {
+    // 2026-11-22 0741 #15: 引用は専用の notifyQuotes でゲートする
+    // （従来は repost トグルを共有していた）。
+    if (quoted && quoted.authorId !== session.user.id && (await shouldNotify(quoted.authorId, "quote")) && !(await isNotifyExcluded(quoted.authorId))) {
       const recipientCanView = await recipientCanViewNewPost(quoted.authorId);
       await prisma.notification.create({
         data: { type: "repost", recipientId: quoted.authorId, actorId: session.user.id, entityId: post.id },
@@ -1463,6 +1488,7 @@ export async function POST(req: Request) {
         actorId: session.user.id,
         entityId: post.id,
         preview: recipientCanView ? (content ? content.slice(0, 140) : null) : null,
+        isQuote: true,
       });
     }
   }
@@ -1534,6 +1560,8 @@ export async function POST(req: Request) {
       } else {
         subIds = [];
       }
+      // 2026-11-22 0741 #14: 投稿通知を全体 OFF にしている購読者には送らない。
+      if (subIds.length > 0) subIds = await filterNotifiable(subIds, "post");
       if (subIds.length > 0) {
         await prisma.notification.createMany({
           data: subIds.map((id) => ({
@@ -1607,6 +1635,11 @@ export async function POST(req: Request) {
       }
     }
     if (notifyTargets.length > 0) {
+      // 2026-11-22 0741 #13: 1投稿のメンション通知は最大20人まで。
+      // 上限なしだと約100人へファンアウトでき、通知一覧・バッジ・バナーを
+      // 埋めるメンション爆撃が可能だった。PostMention 行（返信制限の判定用）
+      // は全員分作るが、通知は先着20人まで。
+      notifyTargets = notifyTargets.slice(0, 20);
       await prisma.notification.createMany({
         data: notifyTargets.map((id) => ({
           type: "mention",

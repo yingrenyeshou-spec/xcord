@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { pushDmReaction } from "@/lib/realtimeNotify";
+import { notExpiredWhere } from "@/lib/dmPrivacy";
 import { isRateLimited } from "@/lib/rateLimit";
 import { isValidReactionEmoji } from "@/lib/validation";
 
@@ -21,7 +22,9 @@ export async function POST(req: Request, context: { params: Promise<{ userId: st
   if (!isValidReactionEmoji(emoji)) return NextResponse.json({ error: "絵文字が不正です" }, { status: 400 });
 
   const userId = session.user.id;
-  const message = await prisma.directMessage.findUnique({ where: { id: messageId }, select: { senderId: true, receiverId: true } });
+  // 2026-11-22 05:41 #3: 期限切れメッセージにリアクションを付けられないよう
+  // lookup に notExpiredWhere() を付ける (PATCH #2 と同じ方式)。
+  const message = await prisma.directMessage.findFirst({ where: { id: messageId, ...notExpiredWhere() }, select: { senderId: true, receiverId: true } });
   if (!message) return NextResponse.json({ error: "メッセージが見つかりません" }, { status: 404 });
   if (message.senderId !== userId && message.receiverId !== userId) return NextResponse.json({ error: "アクセス権がありません" }, { status: 403 });
   const partnerId = message.senderId === userId ? message.receiverId : message.senderId;

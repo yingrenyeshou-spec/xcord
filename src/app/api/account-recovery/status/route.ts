@@ -21,17 +21,28 @@ export async function GET(req: NextRequest) {
   const username = typeof token.name === "string" ? token.name : "";
   if (!username) return NextResponse.json({ recoverable: false });
 
+  // 2026-11-22 0941 #1 (07:41 設定 #1): JWT の token.name は改名後に陳腐化
+  // するため、未使用の復旧コード行の username (改名時に更新される) があれ
+  // ばそちらを正とする。restore 側も同じ値で復旧する。
+  const recoveryToken = await prisma.accountRecoveryToken
+    .findFirst({
+      where: { userId: token.id, usedAt: null, expiresAt: { gt: new Date() } },
+      select: { username: true },
+    })
+    .catch(() => null);
+  const effectiveUsername = (recoveryToken?.username || username).trim().toLowerCase();
+
   const existing = await prisma.user.findUnique({ where: { id: token.id }, select: { id: true, username: true } }).catch(() => null);
   if (existing) return NextResponse.json({ recoverable: false, reason: "account_exists" });
 
-  const usernameOwner = await prisma.user.findUnique({ where: { username: username.toLowerCase() }, select: { id: true } }).catch(() => null);
+  const usernameOwner = await prisma.user.findUnique({ where: { username: effectiveUsername }, select: { id: true } }).catch(() => null);
   if (usernameOwner) return NextResponse.json({ recoverable: false, reason: "username_taken" });
 
   return NextResponse.json({
     recoverable: true,
     user: {
       id: token.id,
-      username: username.toLowerCase(),
+      username: effectiveUsername,
       image: typeof token.picture === "string" ? token.picture : null,
       isVerified: !!token.isVerified,
       isAdmin: !!token.isAdmin,

@@ -5,6 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { decryptMessage, notExpiredWhere } from "@/lib/dmPrivacy";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 import { groupNameSchema } from "@/lib/validation";
+import { isRateLimited } from "@/lib/rateLimit";
 import { countGroupUnread } from "@/lib/unreadCounts";
 
 const userSelect = { id: true, username: true, displayName: true, avatarUrl: true } as const;
@@ -64,6 +65,13 @@ export async function GET() {
 export async function POST(req: Request) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  // 2026-11-22 05:41 #8 (作成側): グループ作成はユーザー単位で 5回/時間に制限する。
+  // 制限なしだと認証済みユーザーがグループを量産できる (兄弟エンドポイントは
+  // 制限あり: メッセージ 10/10秒、リアクション 40/30秒)。
+  // 招待側 (members/route.ts) は 07:41班が担当するためここでは触らない。
+  if (isRateLimited(`group-create:${session.user.id}`, 5, 60 * 60 * 1000)) {
+    return NextResponse.json({ error: "グループの作成が多すぎます。しばらく待ってください" }, { status: 429 });
+  }
 
   let body;
   try {
@@ -83,6 +91,11 @@ export async function POST(req: Request) {
     : [];
   if (memberIds.length < 2) {
     return NextResponse.json({ error: "グループDMには自分以外に2人以上必要です" }, { status: 400 });
+  }
+  // 2026-11-22 05:41 #9: 作成時のメンバー数上限（自分含め100人まで）。
+  // 招待側 (members/route.ts) の上限と同じ値。
+  if (memberIds.length > 99) {
+    return NextResponse.json({ error: "グループは100人までです" }, { status: 400 });
   }
 
   const allIds = Array.from(new Set([session.user.id, ...memberIds]));

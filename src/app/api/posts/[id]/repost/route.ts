@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { shouldNotify } from "@/lib/notifyPrefs";
+import { shouldNotify, getNotifyExcludedRecipientIds } from "@/lib/notifyPrefs";
 import { pushNotification, pushPost, pushPostCounts, pushPostRepostRemoved } from "@/lib/realtimeNotify";
 import { canInteractWithPost } from "@/lib/postAccess";
 import { isRateLimited } from "@/lib/rateLimit";
@@ -108,7 +108,11 @@ export async function POST(_: Request, context: { params: Promise<{ id: string }
     create: { userId, postId },
   });
 
-  if (post.authorId !== userId && (await shouldNotify(post.authorId, "repost"))) {
+  // 2026-11-22 0741 #5: 受信者（投稿者）が行為者をミュートしている場合も
+  // 通知を送らない（いいね／リアクションと同じ。ブロックは上の
+  // canInteractWithPost で既に弾かれている）。
+  const repostNotifyExcluded = await getNotifyExcludedRecipientIds(userId, [post.authorId]);
+  if (post.authorId !== userId && !repostNotifyExcluded.has(post.authorId) && (await shouldNotify(post.authorId, "repost"))) {
     // 2026-11-20 11:41 #18: いいね側と同じく、同じ actor・投稿・type の
     // 未読通知が既にある場合は新規作成もプッシュも抑制する（連打スパム防止）。
     // 解除で未読行が消えるので、解除→再度のリポストは正規に再通知される。

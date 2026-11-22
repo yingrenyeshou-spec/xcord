@@ -33,7 +33,16 @@ export default function GroupChatPage() {
   const meName = session?.user?.name || "";
 
   const { data: group, mutate: mutateGroup } = useSWR(groupId ? `/api/groups/${groupId}` : null, fetcher);
-  const { data: messages, mutate } = useSWR(groupId ? `/api/groups/${groupId}/messages` : null, fetcher);
+  const { data: messages, mutate } = useSWR(groupId ? `/api/groups/${groupId}/messages` : null, fetcher, { refreshInterval: 30000 });
+  // 2026-11-22 05:41 #1 (DM と同じ問題がグループにもあるため同様に修正):
+  // 消えるメッセージは開いたままの画面でも期限で消す。サーバーは取得時にしか
+  // 期限切れを除外しないため、描画側で expiresAt を見て除外し、1秒刻みで掃引する。
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    const t = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(t);
+  }, []);
+  const isExpired = useCallback((m: any) => !!m?.expiresAt && new Date(m.expiresAt).getTime() <= nowMs, [nowMs]);
   // 403 等で {error} が返った場合（非メンバー）は一覧を空にして案内を出す。
   const safeMessages = Array.isArray(messages) ? messages : [];
   const messagesError = !Array.isArray(messages) && (messages as any)?.error ? String((messages as any).error) : null;
@@ -235,15 +244,16 @@ export default function GroupChatPage() {
   };
 
   // 読み込んだ過去分 + 最新 50 件を id 重複なしでつなげる。
+  // 2026-11-22 05:41 #1: 取得後に期限を迎えたものも描画から外す。
   const displayMessages = useMemo(() => {
-    if (!olderMessages.length) return safeMessages;
+    if (!olderMessages.length) return safeMessages.filter((m) => !isExpired(m));
     const seen = new Set<string>();
     const out: any[] = [];
     for (const m of [...olderMessages, ...safeMessages]) {
-      if (!seen.has(m.id)) { seen.add(m.id); out.push(m); }
+      if (!seen.has(m.id) && !isExpired(m)) { seen.add(m.id); out.push(m); }
     }
     return out;
-  }, [olderMessages, safeMessages]);
+  }, [olderMessages, safeMessages, isExpired]);
 
   useEffect(() => {
     if (!groupId) return;
@@ -270,12 +280,18 @@ export default function GroupChatPage() {
     // 自分がこのグループから削除されたら、部屋を抜けて案内を出す。
     // (サーバー側でもソケット部屋から外されるが、クライアント側でも確実に抜ける)
     // サーバー側 (pushGroupMemberRemoved) は user:<removedUserId> にのみ
-    // { conversationId } を送るため、受信自体が「自分が外された」ことを
+    // { conversationId, userId } を送るため、受信自体が「自分が外された」ことを
     // 意味する。将来ペイロードに userId が付いた場合に備え、付いていれば
     // 自分かどうかを確認する（他人がキックされても遷移しない）。
+    // 2026-11-21 21:41 #5: 他人のキック／退出でもメンバーリストと人数を
+    // 更新するため、userId が自分以外なら mutateGroup() だけして返す
+    // (退出・遷移・トーストは自分の場合のみ)。
     const onMemberRemoved = ({ conversationId, userId }: any) => {
       if (conversationId !== groupId) return;
-      if (userId && userId !== meId) return;
+      if (userId && userId !== meId) {
+        mutateGroup();
+        return;
+      }
       s.emit("leave:group", groupId);
       // A1 (2026-11-19): そのグループの通話に参加中なら通話からも抜ける。
       // VoiceCallContext はレイアウト共有のため、パネルを閉じるだけでは
@@ -731,6 +747,7 @@ export default function GroupChatPage() {
         <GroupSettingsModal
           group={group}
           isOwner={isOwner}
+          canEditProfile={isGroupAdmin}
           onClose={() => setShowSettings(false)}
           onSaved={(updated) => mutateGroup({ ...group, ...updated }, { revalidate: false })}
         />
@@ -860,7 +877,13 @@ function AddMemberBox({ groupId, memberIds, onAdded, canInvite }: { groupId: str
   const memberIdSet = useMemo(() => new Set(memberIds || []), [memberIds]);
   const visibleUsers = (Array.isArray(users) ? users : []).filter((u: any) => !memberIdSet.has(u.id));
 
-  const add = async (userId: string) => {
+  const add = async (user: { id: string; displayName?: string; username?: string }) => {
+    // 2026-11-22 05:41 #11: 招待はワンクリックで即 POST だったため、
+    // 誤クリックで間違った人を即招待してしまっていた (取り消しはキックのみ)。
+    // キックと同じく confirm() で確認してから送る。
+    const label = user.displayName || user.username || user.id;
+    if (!window.confirm(`${label} をこのグループに招待しますか？`)) return;
+    const userId = user.id;
     const notifyFailed = (text: string) => {
       window.dispatchEvent(new CustomEvent("app:toast", { detail: { text, kind: "discord" } }));
     };
@@ -902,7 +925,7 @@ function AddMemberBox({ groupId, memberIds, onAdded, canInvite }: { groupId: str
       {debouncedQ && visibleUsers.length > 0 && (
         <div className="mt-1.5 space-y-1 max-h-32 overflow-y-auto">
           {visibleUsers.map((u: any) => (
-            <button key={u.id} onClick={() => add(u.id)} className="w-full flex items-center gap-2 p-1.5 rounded hover:bg-tertiary text-left text-sm">
+            <button key={u.id} onClick={() => add(u)} className="w-full flex items-center gap-2 p-1.5 rounded hover:bg-tertiary text-left text-sm">
               <Avatar src={u.avatarUrl} name={u.displayName} size={24} />
               {u.displayName}
             </button>

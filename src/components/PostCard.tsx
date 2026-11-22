@@ -281,10 +281,20 @@ export default function PostCard({
     setShowRepostMenu(false);
     setReposted(!prev);
     setRpCount((c: number) => c + (prev ? -1 : 1));
-    const res = await fetch(`/api/posts/${post.id}/repost`, { method: "POST" });
-    if (!res.ok) {
+    // 2026-11-22 日次 #9: 失敗時に無言で戻さない（del() と同じく alert を出す）。
+    try {
+      const res = await fetch(`/api/posts/${post.id}/repost`, { method: "POST" });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        setReposted(prev);
+        setRpCount((c: number) => c + (prev ? 1 : -1));
+        alert(data.error || "リポストに失敗しました");
+        return;
+      }
+    } catch {
       setReposted(prev);
       setRpCount((c: number) => c + (prev ? 1 : -1));
+      alert("リポストに失敗しました");
       return;
     }
     // 通知は /api/posts/[id]/repost 側(サーバー)で保存 + プッシュ済み。
@@ -348,6 +358,8 @@ export default function PostCard({
       const data = await res.json();
       // 通知は /api/posts/[id]/reaction 側(サーバー)で保存 + プッシュ済み
     } catch {
+      // 2026-11-22 日次 #9: 失敗時に無言で戻さない。
+      alert("いいねに失敗しました");
       setReactions((prev) => {
         const idx = prev.findIndex((r) => r.emoji === "❤️");
         if (idx < 0) return prev;
@@ -367,9 +379,18 @@ export default function PostCard({
       setJustBookmarked(true);
       window.setTimeout(() => setJustBookmarked(false), 400);
     }
-    const res = await fetch(`/api/posts/${post.id}/bookmark`, { method: "POST" });
-    if (!res.ok) {
+    // 2026-11-22 日次 #9: 失敗時に無言で戻さない。
+    try {
+      const res = await fetch(`/api/posts/${post.id}/bookmark`, { method: "POST" });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        setBookmarked(wasBookmarked);
+        alert(data.error || "ブックマークに失敗しました");
+        return;
+      }
+    } catch {
       setBookmarked(wasBookmarked);
+      alert("ブックマークに失敗しました");
       return;
     }
     // 11:41 #13: 成功したときだけ親へ通知する (失敗時はローカルを戻すだけ)。

@@ -634,6 +634,8 @@ export default function PostComposer({
                 setImages(next);
               }}
               className="x-tool-btn"
+              disabled={!!poll}
+              title={poll ? "投票付きの投稿に画像は付けられません" : undefined}
               onMeta={(meta) => setAttachmentMeta((prev) => [...prev, ...meta])}
               onVideoWarning={(w) => setVideoWarning(w)}
             />
@@ -644,8 +646,9 @@ export default function PostComposer({
               <button
                 type="button"
                 onClick={() => setShowGif((v) => !v)}
+                disabled={!!poll}
                 className="x-tool-btn"
-                title="GIFを追加"
+                title={poll ? "投票付きの投稿にGIFは付けられません" : "GIFを追加"}
                 aria-label="GIFを追加"
               >
                 <span className="text-[11px] font-extrabold leading-none">GIF</span>
@@ -685,7 +688,9 @@ export default function PostComposer({
               <button
                 type="button"
                 onClick={saveManualDraft}
-                disabled={(!content.trim() && images.length === 0 && !poll) || savingManualDraft}
+                // 2026-11-22 日次 #7: 引用のみ・スレッド追加のみの下書きも保存できる
+                // よう、saveManualDraft のガードと同じ条件にする。
+                disabled={(!content.trim() && images.length === 0 && !poll && !activeQuote && !extras.some((ex) => ex.content.trim() || ex.images.length > 0)) || savingManualDraft}
                 className="x-tool-btn"
                 title="下書きに保存"
               >

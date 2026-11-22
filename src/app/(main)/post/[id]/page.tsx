@@ -9,7 +9,17 @@ import PostComposer from "@/components/PostComposer";
 import { mentionsUser } from "@/lib/mentions";
 import { getSocket } from "@/lib/socket";
 
-const fetcher = (url: string) => fetch(url).then((r) => r.json());
+const fetcher = async (url: string) => {
+  const r = await fetch(url);
+  // 2026-11-22 日次 #5: !r.ok 時に throw し、SWR の error で失敗を表示する。
+  // 従来は { error } を返してスケルトンのまま止まっていた。
+  if (!r.ok) {
+    const err: any = new Error(`読み込みに失敗しました (${r.status})`);
+    err.status = r.status;
+    throw err;
+  }
+  return r.json();
+};
 
 // 投稿詳細 + スレッド(返信)表示ページ
 export default function PostThreadPage() {
@@ -18,7 +28,7 @@ export default function PostThreadPage() {
   const searchParams = useSearchParams();
   const postId = params?.id as string;
   const { data: session } = useSession();
-  const { data: post, mutate } = useSWR(postId ? `/api/posts/${postId}` : null, fetcher);
+  const { data: post, error: postError, mutate } = useSWR(postId ? `/api/posts/${postId}` : null, fetcher);
   // 2026-11-21 B8 #1: ライブ返信の表示可否判定に使う設定
   // （ホームの newPostFilterRef と同じ SWR キー。キャッシュは共有されるため取得は増えない）。
   const { data: blocksData } = useSWR("/api/me/blocks", fetcher);
@@ -176,6 +186,8 @@ export default function PostThreadPage() {
       const fresh = (data?.replies || []).filter((r: any) => !seen.has(r.id));
       setExtraReplies((prev) => [...prev, ...fresh]);
       setExtraCursor(data?.repliesNextCursor ?? null);
+    } catch {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "返信の読み込みに失敗しました", kind: "discord" } }));
     } finally {
       setLoadingMoreReplies(false);
     }
@@ -229,6 +241,8 @@ export default function PostThreadPage() {
       if (Array.isArray(data?.cappedReplyIds) && data.cappedReplyIds.length > 0) {
         setExtraCappedIds((prev) => Array.from(new Set([...prev, ...data.cappedReplyIds])));
       }
+    } catch {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "返信の読み込みに失敗しました", kind: "discord" } }));
     } finally {
       setLoadingChildId(null);
     }
@@ -242,6 +256,24 @@ export default function PostThreadPage() {
   const replyPolicy = post?.replyPolicy || "everyone";
   const canReply = !post || post.authorId === myId || replyPolicy === "everyone" || (replyPolicy === "mentioned" && myUsername !== "" && mentionsUser(post.content || "", myUsername));
 
+  // 2026-11-22 日次 #5: 通信障害などで取得に失敗したときはスケルトンの
+  // ままにせず、エラー表示＋再試行ボタンを出す。
+  if (postError && !post) {
+    return (
+      <div className="flex-1 overflow-y-auto">
+        <header className="sticky top-0 bg-primary/90 backdrop-blur border-b border-app z-10 px-4 py-3 flex items-center gap-3">
+          <button onClick={() => router.back()} className="icon-action text-muted hover:text-primary" style={{ "--hover-bg": "rgba(255,255,255,.08)" } as React.CSSProperties}>
+            <ArrowLeft size={20} />
+          </button>
+          <span className="font-bold text-lg">投稿</span>
+        </header>
+        <div className="p-8 text-center text-muted animate-fade-in">
+          <p>投稿の読み込みに失敗しました</p>
+          <button onClick={() => mutate()} className="btn mt-4">再試行</button>
+        </div>
+      </div>
+    );
+  }
   if (!post) {
     return (
       <div className="flex-1 overflow-y-auto">

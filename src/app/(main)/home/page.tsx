@@ -373,6 +373,24 @@ export default function HomePage() {
       setNewCount((c) => c + 1);
     };
     s.on("post:new", onNew);
+    // 2026-11-22 日次 #6: 返信が付いたら親投稿の返信件数を +1 する。
+    // サーバーは返信作成時に `post:reply` ({ post, rootPostId }) を配信する
+    // が、ホームは購読していなかったため件数が更新されなかった。
+    // 直の親 (parentId) が一覧に無ければルート投稿 (rootPostId) を増やす。
+    const onReply = (payload: any) => {
+      const reply = payload?.post;
+      if (!reply?.id || !reply?.parentId) return;
+      const parentId = reply.parentId as string;
+      const rootId = payload?.rootPostId as string | undefined;
+      setPosts((prev) =>
+        (prev || []).map((p: any) => {
+          if (p.id !== parentId && p.id !== rootId) return p;
+          const replies = (p._count?.replies ?? 0) + 1;
+          return { ...p, _count: { ...(p._count || {}), replies } };
+        })
+      );
+    };
+    s.on("post:reply", onReply);
     // 19:41 #1: 他のユーザーの削除・編集をタイムラインへ即時反映する。
     const onDeleted = (payload: any) => {
       // pushPostDeleted は { postId } を送る (文字列の旧形式も許容)。
@@ -485,6 +503,7 @@ export default function HomePage() {
     s.on("post:visibility-narrowed", onVisibilityNarrowed);
     return () => {
       s.off("post:new", onNew);
+      s.off("post:reply", onReply);
       s.off("post:deleted", onDeleted);
       s.off("post:updated", onUpdated);
       s.off("post:repost-removed", onRepostRemoved);

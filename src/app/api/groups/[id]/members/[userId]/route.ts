@@ -3,6 +3,8 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { pushGroupMemberRemoved, pushGroupUpdated, pushNotification } from "@/lib/realtimeNotify";
+import { getNotifyExcludedRecipientIds, shouldNotify } from "@/lib/notifyPrefs";
+import { isRateLimited } from "@/lib/rateLimit";
 
 // グループの管理人まわりの権限:
 // - オーナー(GroupConversation.creatorId) は常に全権限を持つ。isAdmin フラグとは別枠で扱い、
@@ -29,6 +31,12 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
 
+  // 2026-11-22 0741 #18: 任命／解任の連打で通知を撒けないよう、
+  // オーナー単位で 10回/分まで。
+  if (isRateLimited(`group-admin:${session.user.id}`, 10, 60_000)) {
+    return NextResponse.json({ error: "管理人の変更が多すぎます。しばらくしてからお試しください" }, { status: 429 });
+  }
+
   const { conversation, target } = await loadContext(params.id, session.user.id, params.userId);
   if (!conversation) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
   if (!target) return NextResponse.json({ error: "このユーザーはグループのメンバーではありません" }, { status: 404 });
@@ -54,25 +62,38 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   // 招待経路 (members/route.ts) と同じく pushNotification はソケット配信のみで、
   // 失敗しても任命自体は成功しているためレスポンスは待たない。
   pushGroupUpdated(params.id);
-  // 2026-11-22 2341 #11: 任命／解任も DB の通知行に残す (招待と同じ理由)。
-  prisma.notification.create({
-    data: {
-      type: body.isAdmin ? "group_admin_promoted" : "group_admin_demoted",
+  // 2026-11-22 0741 #18: 変化なし（既に管理人の人を再度任命する等）の
+  // 再送では通知を作らない。連打で同じ行が溜まるのを防ぐ。
+  // 2026-11-22 0741 #4: 任命者をミュートした相手・グループ通知を OFF に
+  // した相手には DB行＋プッシュを送らない（任命自体は成立する）。
+  const adminNotifType = body.isAdmin ? "group_admin_promoted" : "group_admin_demoted";
+  const adminChanged = target.isAdmin !== body.isAdmin;
+  let adminNotifiable = false;
+  if (adminChanged) {
+    const adminExcluded = await getNotifyExcludedRecipientIds(session.user.id, [params.userId]);
+    adminNotifiable = !adminExcluded.has(params.userId) && (await shouldNotify(params.userId, adminNotifType));
+  }
+  if (adminNotifiable) {
+    // 2026-11-22 2341 #11: 任命／解任も DB の通知行に残す (招待と同じ理由)。
+    prisma.notification.create({
+      data: {
+        type: adminNotifType,
+        recipientId: params.userId,
+        actorId: session.user.id,
+        entityId: params.id,
+        contextLabel: conversation.name || "グループ",
+        preview: body.isAdmin ? "管理人に任命されました" : "管理人を解任されました",
+      },
+    }).catch(() => {});
+    pushNotification({
       recipientId: params.userId,
+      type: adminNotifType,
       actorId: session.user.id,
       entityId: params.id,
       contextLabel: conversation.name || "グループ",
       preview: body.isAdmin ? "管理人に任命されました" : "管理人を解任されました",
-    },
-  }).catch(() => {});
-  pushNotification({
-    recipientId: params.userId,
-    type: body.isAdmin ? "group_admin_promoted" : "group_admin_demoted",
-    actorId: session.user.id,
-    entityId: params.id,
-    contextLabel: conversation.name || "グループ",
-    preview: body.isAdmin ? "管理人に任命されました" : "管理人を解任されました",
-  }).catch(() => {});
+    }).catch(() => {});
+  }
   return NextResponse.json(updated);
 }
 
@@ -105,6 +126,15 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
 
   await prisma.groupMember.delete({
     where: { conversationId_userId: { conversationId: params.id, userId: params.userId } },
+  });
+  // 2026-11-22 0741 #9: キックされた人の、このグループへの招待／任命／解任
+  // 行はもう開けないため一緒に消す（削除済みグループへのデッドリンク防止）。
+  await prisma.notification.deleteMany({
+    where: {
+      type: { in: ["group_invite", "group_admin_promoted", "group_admin_demoted"] },
+      recipientId: params.userId,
+      entityId: params.id,
+    },
   });
   // キックされたメンバーのソケットを group 部屋から外す。外さないと
   // 開いたままの画面へ新着メッセージが復号済みで送られ続ける。

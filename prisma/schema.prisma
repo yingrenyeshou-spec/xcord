@@ -52,6 +52,14 @@ model User {
   notifyGameHosted Boolean @default(true)
   // 2026-11-21 B2 日次#1: 管理者からの全体通知 (announcement) のオプトアウト。既定ON。
   notifyAnnouncement Boolean @default(true)
+  // 2026-11-22 0741 #14: 投稿通知（購読中のユーザーの新規投稿）の全体 OFF。既定ON。
+  notifyPosts Boolean @default(true)
+  // 2026-11-22 0741 #21: フォロー申請だけを黙らせるための専用トグル。既定ON。
+  notifyFollowRequests Boolean @default(true)
+  // 2026-11-22 0741 #15: 引用だけを黙らせるための専用トグル。既定ON。
+  notifyQuotes Boolean @default(true)
+  // 2026-11-22 0741 #4/#7: グループの招待・管理人任命／解任の通知。既定ON。
+  notifyGroups Boolean @default(true)
   // 通知を画面上部バナー（TopBannerCenter）で表示するか。既定ON。
   // OFF にするとバナーは出ない（赤バッジ・未読・通知一覧は通常どおり更新される）。
   notifyBanner   Boolean @default(true)

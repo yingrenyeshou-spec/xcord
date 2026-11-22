@@ -43,7 +43,8 @@ export function mentionsUser(content: string, username: string): boolean {
 }
 
 // #ハッシュタグ を抽出するユーティリティ(日本語・英数字・アンダースコアに対応)
-const HASHTAG_RE = /#([\p{L}\p{N}_]{1,50})/gu;
+// 2026-11-22 0741 #27: 全角 ＃ (U+FF03) も半角 # と同じタグとして扱う。
+const HASHTAG_RE = /[#＃]([\p{L}\p{N}_]{1,50})/gu;
 export function extractHashtags(content: string): string[] {
   const matches = content.match(HASHTAG_RE) || [];
   const tags = matches.map((m) => m.slice(1).toLowerCase());
@@ -63,7 +64,8 @@ const TRAILING_PUNCT = /[.,;:!?)\]}'"]+$/;
 // mention: @username / url: http(s)://... / emoji: :name: (カスタム絵文字ショートコード) / hashtag: #タグ
 export function tokenizeContent(content: string): ContentToken[] {
   const parts: ContentToken[] = [];
-  const regex = /(@[a-zA-Z0-9_]{3,20})|(https?:\/\/[^\s<>"']+)|(:[a-zA-Z0-9_]{2,20}:)|(#[\p{L}\p{N}_]{1,50})/gu;
+  // 2026-11-22 0741 #27: 全角 ＃ (U+FF03) のハッシュタグもリンク化する。
+  const regex = /(@[a-zA-Z0-9_]{3,20})|(https?:\/\/[^\s<>"']+)|(:[a-zA-Z0-9_]{2,20}:)|([#＃][\p{L}\p{N}_]{1,50})/gu;
   let lastIndex = 0;
   let match: RegExpExecArray | null;
 

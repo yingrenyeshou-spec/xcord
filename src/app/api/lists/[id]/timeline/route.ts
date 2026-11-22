@@ -93,6 +93,12 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
     parentId: null,
     authorId: { in: feedVisibleMemberIds },
     ...(hiddenPostIds.size > 0 ? { id: { notIn: Array.from(hiddenPostIds) } } : {}),
+    // 2026-11-22 0741 #28: メンバーにリポストされた投稿は、リポスト版
+    // （リポスト日時で並ぶ）だけを返し、素の投稿としては返さない。
+    // 従来は両クエリに同じカーソルを当てていたため、後のページで同じ投稿が
+    // 素の投稿として再出現し 1 枠を潰していた。リポスト行自体は
+    // reposts クエリが返すため、ここで弾いても欠落は起きない。
+    reposts: { none: { userId: { in: feedVisibleMemberIds } } },
     AND: [
       visibilityWhere,
       isAdmin

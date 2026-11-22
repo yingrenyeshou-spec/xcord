@@ -125,6 +125,10 @@ export default function SettingsPage() {
     notifyFollows: true,
     notifyGameHosted: true,
     notifyAnnouncement: true,
+    notifyPosts: true,
+    notifyFollowRequests: true,
+    notifyQuotes: true,
+    notifyGroups: true,
   });
   // 通知バナーの表示（既定ON）。OFF にしても赤バッジ・未読・通知一覧は更新される。
   const [notifyBanner, setNotifyBanner] = useState(true);
@@ -201,6 +205,10 @@ export default function SettingsPage() {
           notifyFollows: me.notifyFollows !== false,
           notifyGameHosted: me.notifyGameHosted !== false,
           notifyAnnouncement: me.notifyAnnouncement !== false,
+          notifyPosts: me.notifyPosts !== false,
+          notifyFollowRequests: me.notifyFollowRequests !== false,
+          notifyQuotes: me.notifyQuotes !== false,
+          notifyGroups: me.notifyGroups !== false,
         });
         setNotifyBanner(me.notifyBanner !== false);
         setSensitiveVisibility(["show", "blur", "hide"].includes(me.sensitiveVisibility) ? me.sensitiveVisibility : "blur");
@@ -831,6 +839,10 @@ export default function SettingsPage() {
             <NotifyToggle label="返信・コメント" checked={notifyPrefs.notifyReplies} onChange={() => toggleNotifyPref("notifyReplies")} />
             <NotifyToggle label="@メンション" checked={notifyPrefs.notifyMentions} onChange={() => toggleNotifyPref("notifyMentions")} />
             <NotifyToggle label="フォロー" checked={notifyPrefs.notifyFollows} onChange={() => toggleNotifyPref("notifyFollows")} />
+            <NotifyToggle label="フォロー申請" checked={notifyPrefs.notifyFollowRequests} onChange={() => toggleNotifyPref("notifyFollowRequests")} />
+            <NotifyToggle label="引用" checked={notifyPrefs.notifyQuotes} onChange={() => toggleNotifyPref("notifyQuotes")} />
+            <NotifyToggle label="投稿通知（購読中）" checked={notifyPrefs.notifyPosts} onChange={() => toggleNotifyPref("notifyPosts")} />
+            <NotifyToggle label="グループの招待・管理人" checked={notifyPrefs.notifyGroups} onChange={() => toggleNotifyPref("notifyGroups")} />
             <NotifyToggle label="伝言ゲームの開催" checked={notifyPrefs.notifyGameHosted} onChange={() => toggleNotifyPref("notifyGameHosted")} />
             <NotifyToggle label="全体通知（管理者からのお知らせ）" checked={notifyPrefs.notifyAnnouncement} onChange={() => toggleNotifyPref("notifyAnnouncement")} />
           </div>

@@ -322,7 +322,8 @@ function bannerTitleText(n: any): { title: string; text: string } {
     case "reaction":
       return { title: who || "だれか", text: "あなたの投稿にリアクションしました" };
     case "repost":
-      return { title: who || "だれか", text: "あなたの投稿をリポストしました" };
+      // 2026-11-22 0741 #15: 引用は「リポストしました」と誤表示されていた。
+      return { title: who || "だれか", text: n?.isQuote ? "あなたの投稿を引用しました" : "あなたの投稿をリポストしました" };
     case "follow":
       return { title: who || "だれか", text: "あなたをフォローしました" };
     case "follow_request":
@@ -361,7 +362,8 @@ function notifText(n: any) {
     case "reaction":
       return "投稿にリアクションがつきました";
     case "repost":
-      return "投稿がリツイートされました";
+      // 2026-11-22 0741 #15: 引用は「リツイート」と誤表示されていた。
+      return n?.isQuote ? "投稿が引用されました" : "投稿がリツイートされました";
     case "follow":
       return "新しいフォロワーがいます";
     case "follow_request":

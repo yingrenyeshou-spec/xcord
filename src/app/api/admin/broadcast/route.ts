@@ -1,16 +1,30 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { isRateLimited } from "@/lib/rateLimit";
 import { pushNotification } from "@/lib/realtimeNotify";
 import { requireAdminSession } from "@/lib/requireAdmin";
+import { getNotifyExcludedRecipientIds } from "@/lib/notifyPrefs";
+import { forbiddenControlChars } from "@/lib/validation";
 
 export async function POST(req: Request) {
   // C5: JWT クレームではなく DB の isAdmin を再確認する
   const session = await requireAdminSession();
   if (!session?.user?.id) return NextResponse.json({ error: "権限なし" }, { status: 403 });
 
+  // 2026-11-22 0941 #4: 1 回で全ユーザーへ通知ファンアウトするため、
+  // 管理者単位で 5 回/時間に制限する (侵害・誤動作した管理者による連打防止)。
+  if (isRateLimited(`admin-broadcast:${session.user.id}`, 5, 60 * 60_000)) {
+    return NextResponse.json({ error: "全体通知の送信回数が多すぎます。しばらくしてからお試しください" }, { status: 429 });
+  }
+
   const body = await req.json().catch(() => ({}));
   const content = String(body.content || "").trim().slice(0, 500);
   if (!content) return NextResponse.json({ error: "内容が空です" }, { status: 400 });
+  // 2026-11-22 0941 #5: postCreateSchema (制御文字禁止) を迂回しないよう、
+  // me PATCH と同じパターンで制御文字を 400 にする。
+  if (!forbiddenControlChars.test(content)) {
+    return NextResponse.json({ error: "内容に制御文字は使用できません" }, { status: 400 });
+  }
 
   const post = await prisma.post.create({
     data: {
@@ -48,7 +62,13 @@ export async function POST(req: Request) {
     where: { id: { not: session.user.id }, NOT: { notifyAnnouncement: false } },
     select: { id: true },
   });
-  const recipients = allRecipients.filter((u) => !blockedUserIds.has(u.id));
+  // 2026-11-22 0741 #19: 管理者をミュートしたユーザーにも全体通知が
+  // 届いていた。ブロックと同様にミュートも除外する。
+  const mutedExcluded = await getNotifyExcludedRecipientIds(
+    session.user.id,
+    allRecipients.map((u) => u.id)
+  );
+  const recipients = allRecipients.filter((u) => !blockedUserIds.has(u.id) && !mutedExcluded.has(u.id));
 
   if (recipients.length > 0) {
     await prisma.notification.createMany({

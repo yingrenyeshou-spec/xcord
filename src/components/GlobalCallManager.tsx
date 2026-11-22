@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useSession } from "next-auth/react";
 import { usePathname } from "next/navigation";
 import { getSocket } from "@/lib/socket";
@@ -19,6 +19,17 @@ import { startRingtone, stopRingtone } from "@/lib/ringtone";
 // 着信モーダルが一切見えなかった（ユーザー報告の主因）。
 // バナーは (main) レイアウト + 各ゲームのフルスクリーン用ラッパー内に配置し、
 // どちらか一方だけが描画される。着信音もここで鳴らす。
+// 2026-11-22 05:41 #12: 通話中の二重発信ガード用。GlobalCallManager が
+// activeCall の変化をここへ写し、startOutgoingCall が発信前に読む。
+// (DMページの call() は DMCallLog の POST を先に行うため、そちらも
+// isCallActive() で事前に弾く。POST だけ先行すると呼び出しログだけ残る。)
+let activeCallIdForGuard: string | null = null;
+
+/** 現在 DM通話中かどうか (発信ガード用)。 */
+export function isCallActive(): boolean {
+  return !!activeCallIdForGuard;
+}
+
 export default function GlobalCallManager() {
   const { data: session } = useSession();
   const meId = (session?.user as any)?.id;
@@ -36,6 +47,21 @@ export default function GlobalCallManager() {
   useEffect(() => { activeCallRef.current = activeCall; }, [activeCall]);
   // busy 自動拒否の PATCH は1通話につき1回だけ（発信側が5秒おきに再送してくるため）
   const busyDeclinedRef = useRef<Set<string>>(new Set());
+  // 2026-11-22 05:41 #17: busyDeclinedRef が無制限に増えないよう、追加から
+  // 90秒後にエントリを消す (発信側の再送は5秒間隔・呼び出し上限60秒のため、
+  // 90秒あれば重複 PATCH 防止の役目は果たす)。サイズ上限 1000 件も付け、
+  // 万一タイマーが残ってもタブの寿命で肥大化しないようにする。
+  const markBusyDeclined = useCallback((callId: string) => {
+    const set = busyDeclinedRef.current;
+    if (set.has(callId)) return false;
+    if (set.size >= 1000) {
+      const oldest = set.values().next().value;
+      if (oldest) set.delete(oldest);
+    }
+    set.add(callId);
+    window.setTimeout(() => { set.delete(callId); }, 90_000);
+    return true;
+  }, []);
 
   const clearIncoming = (callId?: string) => {
     // callId が指定され、今の着信と違う場合は何もしない（古い通話の
@@ -65,8 +91,7 @@ export default function GlobalCallManager() {
         // C-P1-1: 以前は decline を返すだけで DMCallLog が ringing のまま残り、
         // DM に「不在着信」でも「拒否」でもない宙ぶらりんの記録が残っていた。
         // 話し中拒否もログへ declined として残す（1通話1回）。
-        if (data?.callId && data?.from && !busyDeclinedRef.current.has(data.callId)) {
-          busyDeclinedRef.current.add(data.callId);
+        if (data?.callId && data?.from && markBusyDeclined(data.callId)) {
           fetch(`/api/dm/${data.from}/call`, {
             method: "PATCH",
             headers: { "Content-Type": "application/json" },
@@ -103,8 +128,7 @@ export default function GlobalCallManager() {
       // （話し中拒否の PATCH 自体は onIncoming 側に実装済み。
       //  陳腐化した ringing ログのサーバー側定期掃除は server.js 側の
       //  対応が必要なため、ここでは行わない。）
-      if (callId && current && current.callId === callId && !busyDeclinedRef.current.has(callId)) {
-        busyDeclinedRef.current.add(callId);
+      if (callId && current && current.callId === callId && markBusyDeclined(callId)) {
         fetch(`/api/dm/${current.partnerUserId}/call`, {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
@@ -140,8 +164,7 @@ export default function GlobalCallManager() {
         if (current) {
           // 通話中・着信表示中は call:incoming と同じく話し中拒否。
           if (d.fromId) getSocket().emit("call:decline", { to: d.fromId, callId: d.callId });
-          if (!busyDeclinedRef.current.has(d.callId)) {
-            busyDeclinedRef.current.add(d.callId);
+          if (markBusyDeclined(d.callId)) {
             fetch(`/api/dm/${d.fromId}/call`, {
               method: "PATCH",
               headers: { "Content-Type": "application/json" },
@@ -169,11 +192,25 @@ export default function GlobalCallManager() {
   // のため、DM通話中は無効化して DM通話のマイクが止まらないようにする。
   useEffect(() => {
     window.dispatchEvent(new CustomEvent("app:dm-call-state", { detail: { active: !!activeCall } }));
+    // 2026-11-22 05:41 #12: 二重発信ガード用のモジュール変数も同期する。
+    activeCallIdForGuard = activeCall?.callId ?? null;
   }, [activeCall]);
 
   // 発信側から呼ばれるグローバルイベント(DMページから起動)
   useEffect(() => {
-    const handler = (e: any) => setActiveCall({ ...e.detail, autoStart: true });
+    const handler = (e: any) => {
+      // 2026-11-22 05:41 #12: 通話中に別の相手への発信が来たら無視する。
+      // 従来は activeCall が差し替わり、key の無い同じ CallModal インスタンスが
+      // 再利用されて started.current が true のまま startCall がスキップされ、
+      // 古い通話が新しい相手の名前で動き続けた。startOutgoingCall 側でも
+      // 同じガードがあるが、直接 app:start-call を送る経路もここで弾く。
+      const next = e.detail;
+      if (activeCallRef.current && next?.callId && activeCallRef.current.callId !== next.callId) {
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "通話中です。現在の通話を終了してから発信してください", kind: "discord" } }));
+        return;
+      }
+      setActiveCall({ ...next, autoStart: true });
+    };
     window.addEventListener("app:start-call", handler);
     return () => window.removeEventListener("app:start-call", handler);
   }, []);
@@ -248,6 +285,7 @@ export default function GlobalCallManager() {
     <>
       {activeCall && (
         <CallModal
+          key={activeCall.callId}
           callId={activeCall.callId}
           myUserId={meId}
           partnerUserId={activeCall.partnerUserId}
@@ -267,6 +305,15 @@ export default function GlobalCallManager() {
 // DMCallLog を作成済みのケース)。ここで無条件にもう一度 POST してしまうと、1回の発信につき
 // DMCallLog が2件作成されてしまい、DM画面に「不在着信」が二重に表示される原因になっていた。
 export async function startOutgoingCall(toUserId: string, toName: string, video: boolean, myUserId: string, myName: string, existingCallId?: string) {
+  // 2026-11-22 05:41 #12: 通話中に別の相手へ発信しようとしたら弾く。
+  // 弾かないと call:invite だけが新しい相手へ届き、呼び出し側は古い通話の
+  // モーダルのままになる (key 付きの再マウントだけでは旧通話の終了通知が
+  // 旧相手へ届かないため、発信自体を止めるのが正しい)。同じ callId の
+  // 再送 (再試行) は通す。発信元 (DMページ) も POST 前に isCallActive() で弾く。
+  if (activeCallIdForGuard && existingCallId !== activeCallIdForGuard) {
+    window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "通話中です。現在の通話を終了してから発信してください", kind: "discord" } }));
+    return activeCallIdForGuard;
+  }
   let callId = existingCallId || "";
   if (!callId) {
     // サーバー側で DMCallLog を事前作成し、その id を callId として使う。

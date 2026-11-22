@@ -24,6 +24,11 @@ export async function POST(_: Request, context: { params: Promise<{ username: st
     } catch (e: any) {
       if (e?.code !== "P2025") throw e;
     }
+    // 2026-11-22 0741 #12: 購読解除後も、配信済みの未読の投稿通知が
+    // 一覧とバッジに残るのを防ぐ。
+    await prisma.notification.deleteMany({
+      where: { type: "post", recipientId: session.user.id, actorId: target.id, read: false },
+    });
     return NextResponse.json({ subscribed: false });
   }
 

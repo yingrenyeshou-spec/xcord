@@ -42,5 +42,17 @@ export async function GET(req: Request) {
     take: limit,
   });
 
-  return NextResponse.json(users);
+  // 2026-11-22 日次 #12: 鍵アカへのフォロー申請中かどうかを付ける。
+  // 申請中のユーザーは一覧に残るため、再タップで黙って取り消されないよう
+  // 「申請中」と表示する（プロフィール本体と同じ扱い）。
+  let requestedIds = new Set<string>();
+  if (meId && users.length > 0) {
+    const pending = await prisma.followRequest.findMany({
+      where: { requesterId: meId, targetId: { in: users.map((u) => u.id) }, status: "pending" },
+      select: { targetId: true },
+    });
+    requestedIds = new Set(pending.map((r) => r.targetId));
+  }
+
+  return NextResponse.json(users.map((u) => ({ ...u, followRequested: requestedIds.has(u.id) })));
 }

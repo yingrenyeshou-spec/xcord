@@ -4,12 +4,20 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 import { pushGroupMemberAdded, pushNotification } from "@/lib/realtimeNotify";
+import { getNotifyExcludedRecipientIds, shouldNotify } from "@/lib/notifyPrefs";
+import { isRateLimited } from "@/lib/rateLimit";
 
 // メンバー招待は既定で全員可能。onlyAdminsInvite が有効な場合はオーナー/管理人のみ。
 export async function POST(req: Request, context: { params: Promise<{ id: string }> }) {
   const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+
+  // 2026-11-22 0741 (05:41 #8 集約分): 招待の連打で通知を撒けないよう、
+  // ユーザー単位で 20回/分まで。
+  if (isRateLimited(`group-invite:${session.user.id}`, 20, 60_000)) {
+    return NextResponse.json({ error: "招待が多すぎます。しばらくしてからお試しください" }, { status: 429 });
+  }
 
   const [me, conversation] = await Promise.all([
     prisma.groupMember.findUnique({
@@ -67,23 +75,35 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     return NextResponse.json({ ok: true, alreadyMember: true });
   }
 
+  // 2026-11-22 05:41 #9: メンバー数上限（100人）。招待前に数え、
+  // 上限に達していたら拒否する（無制限に大きくなるのを防ぐ）。
+  const memberCount = await prisma.groupMember.count({ where: { conversationId: params.id } });
+  if (memberCount >= 100) {
+    return NextResponse.json({ error: "このグループはメンバー上限（100人）に達しています" }, { status: 400 });
+  }
+
   await prisma.groupMember.upsert({
     where: { conversationId_userId: { conversationId: params.id, userId } },
     update: {},
     create: { conversationId: params.id, userId },
   });
-  // 2026-11-22 2341 #11: 招待を DB の通知行にも残す。従来はソケット配信
-  // (pushNotification) のみで、オフラインだった招待対象者には通知一覧・
-  // バナーともに痕跡が残らなかった。
-  prisma.notification.create({
-    data: {
-      type: "group_invite",
-      recipientId: userId,
-      actorId: session.user.id,
-      entityId: params.id,
-      contextLabel: conversation.name || "グループ",
-    },
-  }).catch(() => {});
+  // 2026-11-22 0741 #7: 招待者をミュートした相手・グループ通知を OFF に
+  // した相手には招待の DB行＋プッシュを送らない（招待自体は成立する）。
+  // ブロックは上の招待行為レベルで既に 403。
+  const inviteExcluded = await getNotifyExcludedRecipientIds(session.user.id, [userId]);
+  const inviteNotifiable =
+    !inviteExcluded.has(userId) && (await shouldNotify(userId, "group_invite"));
+  if (inviteNotifiable) {
+    prisma.notification.create({
+      data: {
+        type: "group_invite",
+        recipientId: userId,
+        actorId: session.user.id,
+        entityId: params.id,
+        contextLabel: conversation.name || "グループ",
+      },
+    }).catch(() => {});
+  }
   // 2026-11-19 13:41 #4: 招待をグループ部屋の全員へ即時反映し、
   // 招待された本人へ通知を送る (キック時の pushGroupMemberRemoved や
   // メッセージ送信時の通知ブロックと同じ方式)。招待された本人の
@@ -91,12 +111,14 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   // pushNotification (user:<id> 部屋) が必要。失敗しても招待自体は
   // 成功しているため、レスポンスは待たずに返す。
   pushGroupMemberAdded(params.id, userId);
-  pushNotification({
-    recipientId: userId,
-    type: "group_invite",
-    actorId: session.user.id,
-    entityId: params.id,
-    contextLabel: conversation.name || "グループ",
-  }).catch(() => {});
+  if (inviteNotifiable) {
+    pushNotification({
+      recipientId: userId,
+      type: "group_invite",
+      actorId: session.user.id,
+      entityId: params.id,
+      contextLabel: conversation.name || "グループ",
+    }).catch(() => {});
+  }
   return NextResponse.json({ ok: true, alreadyMember: false });
 }

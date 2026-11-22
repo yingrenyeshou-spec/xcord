@@ -45,6 +45,25 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
     throw e;
   }
   if (!body || typeof body !== "object") return NextResponse.json({ error: "JSONが不正です" }, { status: 400 });
+  // 2026-11-22 05:41 #7: グループ名・アイコンの変更は管理人／オーナー限定にする。
+  // 従来はメンバーなら誰でも上書きでき、オーナーの決めた名前・アイコンを
+  // 任意のメンバーが変えられた (onlyAdminsInvite だけがオーナー限定だった)。
+  // 管理人かどうかは GroupMember.isAdmin、オーナーは creatorId で見る
+  // (作成時にオーナーは isAdmin=true だが、譲渡で creatorId が移った後継者は
+  // isAdmin ではない場合があるため両方を見る)。
+  if (typeof body.name === "string" || typeof body.iconUrl === "string") {
+    const [member, conversation] = await Promise.all([
+      prisma.groupMember.findUnique({
+        where: { conversationId_userId: { conversationId: params.id, userId: session.user.id } },
+        select: { isAdmin: true },
+      }),
+      prisma.groupConversation.findUnique({ where: { id: params.id }, select: { creatorId: true } }),
+    ]);
+    const canEditProfile = !!member?.isAdmin || conversation?.creatorId === session.user.id;
+    if (!canEditProfile) {
+      return NextResponse.json({ error: "グループ名・アイコンの変更は管理人のみ行えます" }, { status: 403 });
+    }
+  }
   const data: any = {};
   if (typeof body.name === "string") {
     // 作成時と同じ groupNameSchema を通す (制御文字チェック)。
@@ -105,6 +124,7 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
     const remaining = await tx.groupMember.count({ where: { conversationId: params.id } });
     if (remaining === 0) {
       await tx.groupConversation.deleteMany({ where: { id: params.id } });
+      return { notMember: false, deletedGroup: true };
     } else if (conversation.creatorId === session.user.id) {
       // オーナー退出時: 管理人を優先し、次に最古参の残りメンバーへ creatorId を自動譲渡する。
       // 譲渡しないと管理人の任命・招待制限の変更が誰にもできなくなりグループが管理不能になる。
@@ -126,11 +146,21 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
         // 次のループで findFirst が最新の残りメンバーを拾い直す。
       }
     }
-    return { notMember: false };
+    return { notMember: false, deletedGroup: false };
   });
   if (result.notMember) {
     return NextResponse.json({ error: "このグループのメンバーではありません" }, { status: 403 });
   }
+  // 2026-11-22 0741 #9: 退出した本人の、このグループへの招待／任命／解任
+  // 行はもう開けないため消す。グループ自体が削除された場合は全員分の
+  // 同種の行を消す（削除済みグループへのデッドリンク防止）。
+  await prisma.notification.deleteMany({
+    where: {
+      type: { in: ["group_invite", "group_admin_promoted", "group_admin_demoted"] },
+      entityId: params.id,
+      ...(result.deletedGroup ? {} : { recipientId: session.user.id }),
+    },
+  });
   // 退出した本人のソケットを group 部屋から外し、退出を通知する (キックと同じ経路)。
   // (内部で失敗しても退出自体は成功しているため、レスポンスは待たない)
   pushGroupMemberRemoved(params.id, session.user.id);

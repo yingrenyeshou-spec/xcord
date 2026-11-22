@@ -55,6 +55,8 @@ import VoiceCallEvents from "@/components/VoiceCallEvents";
 import { formatCallDuration } from "@/lib/voiceFormat";
 import { useMicLevel, speakingRingStyle } from "@/hooks/useVoiceActivity";
 import { runChatCommand } from "@/lib/chatCommands";
+import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
+import { recordChannelVisit } from "@/lib/recentChannels";
 
 // 通知レベル（グループDMの NOTIFY_OPTIONS と同じ文言）。
 const NOTIFY_OPTIONS: { value: "all" | "mentions" | "none"; label: string }[] = [
@@ -182,6 +184,15 @@ export default function ChannelPage() {
     try {
       localStorage.setItem(`lastChannel:${serverId}`, channelId);
     } catch {}
+    // 2026-11-22 日次 #4: 「最近のチャンネル」にも訪問を記録する
+    // (isPrivate 付きで記録し、鍵チャンネルに鍵アイコンを出す)。
+    recordChannelVisit({
+      serverId,
+      channelId,
+      channelName: currentChannel.name || "",
+      channelType: currentChannel.type || "text",
+      isPrivate: !!currentChannel.isPrivate,
+    });
   }, [serverId, channelId, currentChannel, isVoice]);
 
   // 開いているチャンネルが削除された／見えなくなった場合はサーバーホームへ。
@@ -539,12 +550,29 @@ export default function ChannelPage() {
     try {
       // 2件の PATCH を並行に送ると、それぞれが「差し込んで全件振り直し」を
       // 行うため連打・同時操作で最終順序が不定になる。逐次にする。
-      await fetch(`/api/servers/${serverId}/categories/${a.id}`, {
+      // 2026-11-22 日次 #3: 各 PATCH の成否を確認する。1件目が失敗したら
+      // 2件目は送らず、トーストを出してサーバー側の順序に巻き戻す。
+      const resA = await fetch(`/api/servers/${serverId}/categories/${a.id}`, {
         method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ position: b.position }),
       });
-      await fetch(`/api/servers/${serverId}/categories/${b.id}`, {
+      if (!resA.ok) {
+        const data = await resA.json().catch(() => ({}));
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: (data as any)?.error || "カテゴリの並び替えに失敗しました。", kind: "discord" } }));
+        mutateServer();
+        return;
+      }
+      const resB = await fetch(`/api/servers/${serverId}/categories/${b.id}`, {
         method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ position: a.position }),
       });
+      if (!resB.ok) {
+        const data = await resB.json().catch(() => ({}));
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: (data as any)?.error || "カテゴリの並び替えに失敗しました。", kind: "discord" } }));
+        mutateServer();
+        return;
+      }
+      mutateServer();
+    } catch {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "カテゴリの並び替えに失敗しました。", kind: "discord" } }));
       mutateServer();
     } finally {
       reorderingCategoriesRef.current = false;
@@ -1141,7 +1169,18 @@ function CategoryGroup({ category, channels, serverId, channelId, canManage, onA
   };
   const remove = async () => {
     setConfirmDelete(false);
-    await fetch(`/api/servers/${serverId}/categories/${category.id}`, { method: "DELETE" });
+    // 2026-11-22 日次 #2: 失敗を無言にしない（チャンネル削除と同じ形）。
+    try {
+      const res = await fetch(`/api/servers/${serverId}/categories/${category.id}`, { method: "DELETE" });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: (data as any)?.error || "カテゴリの削除に失敗しました。", kind: "discord" } }));
+        return;
+      }
+    } catch {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "カテゴリの削除に失敗しました。", kind: "discord" } }));
+      return;
+    }
     onMutate();
   };
 
@@ -1905,7 +1944,7 @@ function ServerProfileCard({
       <div
         className="h-16 w-full relative"
         style={
-          targetUser.bannerUrl
+          targetUser.bannerUrl && isAllowedPostImageUrl(targetUser.bannerUrl)
             ? { backgroundImage: `url(${targetUser.bannerUrl})`, backgroundSize: "cover", backgroundPosition: "center" }
             // accentColor は #RRGGBB のみ使用し、それ以外 (既存の不正値) は既定色に
             // フォールバックする。未検証の値を linear-gradient() に補間すると
@@ -2290,6 +2329,23 @@ function TextChannelPanel({
     jumpFetchingRef.current = false;
     jumpFailedRef.current = false;
     replyJumpFailedRef.current.clear();
+    // 2026-11-22 日次 #1: チャンネル切替時にコンポーザーの下書き・返信先・
+    // 添付・編集中・検索もリセットする（残すと別チャンネルへ誤送信したり、
+    // 他チャンネルの返信先で 400 になったりする）。pendingFiles の
+    // object URL は revoke する。
+    setText("");
+    setImages([]);
+    setPendingFiles((prev) => {
+      prev.forEach((p) => URL.revokeObjectURL(p.url));
+      return [];
+    });
+    setReplyTo(null);
+    setEditingId(null);
+    setEditText("");
+    setShowEmoji(false);
+    setShowGif(false);
+    setShowSearch(false);
+    setSearchQuery("");
   }, [channelId, initialReadAt]);
 
   // 最初の取得が 50 件未満なら、それ以上古いメッセージは無い。
@@ -3847,6 +3903,21 @@ function VoiceChatSidebar({
     setNewMessageCount(0);
     setIsNearBottom(true);
     isNearBottomRef.current = true;
+    // 2026-11-22 日次 #1: ボイス側チャットもテキスト側と同じく、チャンネル
+    // 切替時にコンポーザーの下書き・返信先・添付・編集中・検索をリセットする。
+    setText("");
+    setImages([]);
+    setPendingFiles((prev) => {
+      prev.forEach((p) => URL.revokeObjectURL(p.url));
+      return [];
+    });
+    setReplyTo(null);
+    setEditingId(null);
+    setEditText("");
+    setShowEmoji(false);
+    setShowGif(false);
+    setShowSearch(false);
+    setSearchQuery("");
   }, [channelId]);
   useEffect(() => { if (messages?.length) markChannelRead(); }, [channelId, messages?.length]);
 

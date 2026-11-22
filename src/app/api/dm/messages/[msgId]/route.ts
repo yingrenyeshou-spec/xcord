@@ -3,7 +3,8 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { decrypt, encrypt } from "@/lib/dmCrypto";
-import { parseJsonBody } from "@/lib/safeJson";
+import { notExpiredWhere } from "@/lib/dmPrivacy";
+import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 import { dmCreateSchema } from "@/lib/validation";
 import { pushDmMessageDeleted, pushDmMessageEdited } from "@/lib/realtimeNotify";
 
@@ -12,11 +13,37 @@ export async function PATCH(req: Request, context: { params: Promise<{ msgId: st
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
 
-  const msg = await prisma.directMessage.findUnique({ where: { id: params.msgId } });
+  // 2026-11-22 05:41 #2: 期限切れメッセージは編集できない。findUnique は
+  // where に一意キーしか取れないため findFirst に変え、notExpiredWhere()
+  // を付ける (送信 POST の返信先チェック・around 取得と同じ方式)。
+  // 期限切れなら 404 になり、相手の開いた画面に残っている期限切れ文言を
+  // 新しい内容へ差し替えるすり抜けを防ぐ。
+  const msg = await prisma.directMessage.findFirst({ where: { id: params.msgId, ...notExpiredWhere() } });
   if (!msg) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
   if (msg.senderId !== session.user.id) return NextResponse.json({ error: "権限がありません" }, { status: 403 });
+  // 2026-11-21 21:41 #1: ブロック関係がある相手のDMは編集できない。
+  // DM送信 POST・リアクションと同じ双方向ブロック確認。編集を保存前に
+  // 403 で止める方式を選んだ (pushDmMessageEdited 側のゲート追加では、
+  // 編集内容がDBに残りブロック解除後に見えてしまうため。保存させない方が
+  // 送信・リアクションと挙動が一致し、ライブ配信経路のすり抜けも起きない)。
+  const block = await prisma.block.findFirst({
+    where: {
+      OR: [
+        { blockerId: session.user.id, blockedId: msg.receiverId },
+        { blockerId: msg.receiverId, blockedId: session.user.id },
+      ],
+    },
+    select: { id: true },
+  });
+  if (block) return NextResponse.json({ error: "ブロック関係のため編集できません" }, { status: 403 });
 
-  const raw = await parseJsonBody(req);
+  let raw;
+  try {
+    raw = await parseJsonBody(req);
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    throw e;
+  }
   if (raw === null) return NextResponse.json({ error: "JSONが不正です" }, { status: 400 });
   // 作成時と同じ dmCreateSchema で検証する (制御文字チェック付き)。
   // 編集経由で制御文字入りの本文を保存できないようにする。
@@ -43,6 +70,21 @@ export async function DELETE(_: Request, context: { params: Promise<{ msgId: str
   const msg = await prisma.directMessage.findUnique({ where: { id: params.msgId } });
   if (!msg) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
   if (msg.senderId !== session.user.id) return NextResponse.json({ error: "権限がありません" }, { status: 403 });
+  // 2026-11-22 05:41 #4: DELETE にも PATCH と同じ双方向ブロック確認を入れる。
+  // 無いとブロックされた側が自分のメッセージを消す操作が、ブロックした側の
+  // 開いている画面へ dm:deleted でライブ配信されてしまう (編集が 403 で
+  // 止まるのと挙動が不一致だった)。削除自体は自分のメッセージの整理だが、
+  // 配信を伴う操作のため PATCH・リアクション・送信と揃える。
+  const block = await prisma.block.findFirst({
+    where: {
+      OR: [
+        { blockerId: session.user.id, blockedId: msg.receiverId },
+        { blockerId: msg.receiverId, blockedId: session.user.id },
+      ],
+    },
+    select: { id: true },
+  });
+  if (block) return NextResponse.json({ error: "ブロック関係のため削除できません" }, { status: 403 });
 
   await prisma.directMessage.delete({ where: { id: params.msgId } });
   // 相手の開いている画面からも即時消す。

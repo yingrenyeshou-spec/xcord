@@ -53,10 +53,66 @@ async function countUnreadNotifications(me: string): Promise<number> {
   const existingPosts = entityIds.length
     ? await prisma.post.findMany({
         where: { id: { in: entityIds } },
-        select: { id: true, authorId: true, quotePostId: true },
+        select: { id: true, authorId: true, quotePostId: true, author: { select: { isPrivate: true } } },
       })
     : [];
   const postById = new Map(existingPosts.map((p) => [p.id, p]));
+  // 2026-11-22 0741 #16: 鍵アカ化＋フォロー解除で見られなくなった投稿への
+  // メンション行は数えない。投稿者の isPrivate と自分のフォロー状態を見る。
+  const mentionPosts = postLinked.filter((n) => n.type === "mention");
+  const privateMentionAuthorIds = Array.from(
+    new Set(
+      mentionPosts
+        .map((n) => postById.get(n.entityId as string))
+        .filter((p) => p?.author?.isPrivate && p.authorId !== me)
+        .map((p) => (p as any).authorId as string)
+    )
+  );
+  const followedMentionAuthors = new Set<string>();
+  if (privateMentionAuthorIds.length > 0) {
+    const follows = await prisma.follow.findMany({
+      where: { followerId: me, followingId: { in: privateMentionAuthorIds } },
+      select: { followingId: true },
+    });
+    for (const f of follows) followedMentionAuthors.add(f.followingId);
+  }
+  // 2026-11-22 0741 #8: 終了・キャンセル・削除済みのゲームの game_hosted 行は
+  // 一覧を開くまでバッジに残るため、カウント側でも一覧と同じ存在／
+  // ステータス確認をする（finishGame は server.js 側で削除しないため）。
+  const hostedUnread = unread.filter((n) => n.type === "game_hosted" && n.entityId);
+  let ghostGameIds = new Set<string>();
+  if (hostedUnread.length > 0) {
+    const hostedGames = await prisma.game.findMany({
+      where: { id: { in: Array.from(new Set(hostedUnread.map((n) => n.entityId as string))) } },
+      select: { id: true, status: true },
+    });
+    const hostedById = new Map(hostedGames.map((g) => [g.id, g]));
+    ghostGameIds = new Set(
+      hostedUnread
+        .filter((n) => {
+          const g = hostedById.get(n.entityId as string);
+          return !g || g.status === "finished" || g.status === "cancelled";
+        })
+        .map((n) => n.id)
+    );
+  }
+  // 2026-11-22 0741 #9: 削除済みグループへの招待／任命／解任行は
+  // 一覧・カウントの両方から弾く（削除・キック・退出時の掃除に加え、
+  // 過去に残った行の幽霊カウントも防ぐ）。
+  const groupUnread = unread.filter(
+    (n) => (n.type === "group_invite" || n.type === "group_admin_promoted" || n.type === "group_admin_demoted") && n.entityId
+  );
+  let ghostGroupIds = new Set<string>();
+  if (groupUnread.length > 0) {
+    const existingGroups = await prisma.groupConversation.findMany({
+      where: { id: { in: Array.from(new Set(groupUnread.map((n) => n.entityId as string))) } },
+      select: { id: true },
+    });
+    const existingGroupIds = new Set(existingGroups.map((g) => g.id));
+    ghostGroupIds = new Set(
+      groupUnread.filter((n) => !existingGroupIds.has(n.entityId as string)).map((n) => n.id)
+    );
+  }
   const likeReactionNotifs = postLinked.filter((n) => (n.type === "like" || n.type === "reaction") && n.actorId);
   const reactionRows = likeReactionNotifs.length
     ? await prisma.postReaction.findMany({
@@ -85,9 +141,22 @@ async function countUnreadNotifications(me: string): Promise<number> {
   for (const n of unread) {
     if (n.type === "comment") continue;
     if (ghostMentionIds.has(n.id)) continue;
+    // 2026-11-22 0741 #8/#9: 終了済みゲーム・削除済みグループの幽霊行は数えない。
+    if (ghostGameIds.has(n.id) || ghostGroupIds.has(n.id)) continue;
     if (isPostLinked(n)) {
       const post = postById.get(n.entityId as string);
       if (!post) continue;
+      // 2026-11-22 0741 #16: 鍵アカ化＋フォロー解除で見られなくなった
+      // 投稿へのメンション行は数えない。
+      if (
+        n.type === "mention" &&
+        !n.serverId &&
+        (post as any).author?.isPrivate &&
+        post.authorId !== me &&
+        !followedMentionAuthors.has(post.authorId)
+      ) {
+        continue;
+      }
       if (n.type === "like" && n.actorId && !heartSet.has(`${n.actorId}:${n.entityId}`)) continue;
       if (n.type === "reaction" && n.actorId && !otherReactionSet.has(`${n.actorId}:${n.entityId}`)) continue;
       if (n.type === "repost" && n.actorId) {
@@ -202,14 +271,45 @@ export async function GET(req: Request) {
   const postLinked = notifs.filter(isPostLinked);
   const entityIds = Array.from(new Set(postLinked.map((n) => n.entityId as string)));
 
-  type NotificationPost = { id: string; authorId: string; quotePostId: string | null };
+  type NotificationPost = { id: string; authorId: string; quotePostId: string | null; author?: { isPrivate: boolean } | null };
   const existingPosts: NotificationPost[] = entityIds.length
     ? await prisma.post.findMany({
         where: { id: { in: entityIds } },
-        select: { id: true, authorId: true, quotePostId: true },
+        select: { id: true, authorId: true, quotePostId: true, author: { select: { isPrivate: true } } },
       })
     : [];
   const postById = new Map<string, NotificationPost>(existingPosts.map((p) => [p.id, p]));
+
+  // 2026-11-22 0741 #9: 削除済みグループへの招待／任命／解任行は一覧で
+  // 陳腐化として消す（削除・キック・退出時の掃除で残った分も拾う）。
+  const groupNotifs = notifs.filter(
+    (n) => (n.type === "group_invite" || n.type === "group_admin_promoted" || n.type === "group_admin_demoted") && n.entityId
+  );
+  const groupIds = Array.from(new Set(groupNotifs.map((n) => n.entityId as string)));
+  const existingGroups = groupIds.length
+    ? await prisma.groupConversation.findMany({ where: { id: { in: groupIds } }, select: { id: true } })
+    : [];
+  const existingGroupIds = new Set(existingGroups.map((g) => g.id));
+
+  // 2026-11-22 0741 #16: 鍵アカ化＋フォロー解除で見られなくなった投稿への
+  // メンション行は一覧で陳腐化として消す。
+  const mentionPostNotifs = postLinked.filter((n) => n.type === "mention" && !n.serverId);
+  const privateMentionAuthorIds = Array.from(
+    new Set(
+      mentionPostNotifs
+        .map((n) => postById.get(n.entityId as string))
+        .filter((p) => p?.author?.isPrivate && p.authorId !== me)
+        .map((p) => p!.authorId)
+    )
+  );
+  const followedMentionAuthors = new Set<string>();
+  if (privateMentionAuthorIds.length > 0) {
+    const follows = await prisma.follow.findMany({
+      where: { followerId: me, followingId: { in: privateMentionAuthorIds } },
+      select: { followingId: true },
+    });
+    for (const f of follows) followedMentionAuthors.add(f.followingId);
+  }
 
   const likeReactionNotifs = postLinked.filter((n) => (n.type === "like" || n.type === "reaction") && n.actorId);
   const reactionRows = likeReactionNotifs.length
@@ -267,8 +367,17 @@ export async function GET(req: Request) {
 
   const staleIds: string[] = [];
   const liveNotifs = notifs.filter((n) => {
+    // 2026-11-22 0741 #9: 削除済みグループへの招待／任命／解任行は陳腐化として消す。
+    if (
+      (n.type === "group_invite" || n.type === "group_admin_promoted" || n.type === "group_admin_demoted") &&
+      n.entityId &&
+      !existingGroupIds.has(n.entityId)
+    ) {
+      staleIds.push(n.id);
+      return false;
+    }
     // 2026-11-21 B2 (daily #4): 終了・キャンセル済み (または削除済み) の
-    // ゲームの開催通知は陳腐化として消す。
+    // ゲームの開催通知は陳腐化として消す.
     if (n.type === "game_hosted" && n.entityId) {
       const g = hostedGameById.get(n.entityId);
       if (!g || g.status === "finished" || g.status === "cancelled") {
@@ -291,6 +400,18 @@ export async function GET(req: Request) {
     const post = postById.get(n.entityId);
     if (!post) {
       staleIds.push(n.id); // ツイートが削除されている
+      return false;
+    }
+    // 2026-11-22 0741 #16: 投稿者が鍵アカ化し、受信者がフォロー解除した
+    // 投稿へのメンション行は開けないため陳腐化として消す。
+    if (
+      n.type === "mention" &&
+      !n.serverId &&
+      post.author?.isPrivate &&
+      post.authorId !== me &&
+      !followedMentionAuthors.has(post.authorId)
+    ) {
+      staleIds.push(n.id);
       return false;
     }
     if (n.type === "like" && n.actorId && !heartSet.has(`${n.actorId}:${n.entityId}`)) {
@@ -388,6 +509,17 @@ export async function GET(req: Request) {
       ...n,
       // game_hosted のみ Game から補完した channelId を付ける (遷移先用)。
       ...(n.type === "game_hosted" ? { channelId: hostedChannelByGameId.get(n.entityId as string) ?? null } : {}),
+      // 2026-11-22 0741 #15: 引用の repost 行は「引用しました」と表示する
+      // ため、引用かどうかをクライアントへ渡す（引用元＝自分の投稿を
+      // actor 自身が quotePostId 付きで投稿した場合）。
+      ...(n.type === "repost" && n.entityId
+        ? {
+            isQuote: (() => {
+              const p = postById.get(n.entityId as string);
+              return !!p && p.authorId === n.actorId && !!p.quotePostId;
+            })(),
+          }
+        : {}),
       actors: [n.actor],
       count: 1,
       _kind: n.type === "mention" ? "mention" : n.type,

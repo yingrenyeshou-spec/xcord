@@ -25,8 +25,23 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   const userId = session.user.id;
   const member = await prisma.groupMember.findUnique({ where: { conversationId_userId: { conversationId: params.id, userId } } });
   if (!member) return NextResponse.json({ error: "このグループのメンバーではありません" }, { status: 403 });
-  const message = await prisma.groupMessage.findUnique({ where: { id: messageId }, select: { conversationId: true } });
+  const message = await prisma.groupMessage.findUnique({ where: { id: messageId }, select: { conversationId: true, senderId: true } });
   if (!message || message.conversationId !== params.id) return NextResponse.json({ error: "メッセージが見つかりません" }, { status: 404 });
+  // 2026-11-22 05:41 #10: 1:1 DM のリアクションと同じく、リアクターと
+  // メッセージ送信者の間にブロック関係があれば 403 にする。無いとブロック
+  // した相手がブロックした側のメッセージにリアクションを付けて部屋全体へ
+  // pushGroupReaction で配信できてしまう (グループ送信はブロック相手への
+  // 通知・未読を抑制しているがリアクションは素通りだった)。
+  const block = await prisma.block.findFirst({
+    where: {
+      OR: [
+        { blockerId: userId, blockedId: message.senderId },
+        { blockerId: message.senderId, blockedId: userId },
+      ],
+    },
+    select: { id: true },
+  });
+  if (block) return NextResponse.json({ error: "ブロック関係のためリアクションできません" }, { status: 403 });
   const existing = await prisma.groupMessageReaction.findUnique({ where: { userId_messageId_emoji: { userId, messageId, emoji } } });
 
   let reacted: boolean;

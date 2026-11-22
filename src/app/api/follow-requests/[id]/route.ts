@@ -4,7 +4,7 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { shouldNotify } from "@/lib/notifyPrefs";
+import { shouldNotify, getNotifyExcludedRecipientIds } from "@/lib/notifyPrefs";
 import { pushNotification } from "@/lib/realtimeNotify";
 import { ensureMutualFollowFriendship } from "@/lib/friends";
 
@@ -80,7 +80,9 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
     where: { type: "follow_request", recipientId: session.user.id, actorId: request.requesterId },
   });
   // 申請者へは「フォローが承認された」ことを通知する (type は既存の follow)。
-  if (await shouldNotify(request.requesterId, "follow")) {
+  // 2026-11-22 0741 #6: 申請者が承認者をミュートしている場合は送らない。
+  const approveExcluded = await getNotifyExcludedRecipientIds(session.user.id, [request.requesterId]);
+  if (!approveExcluded.has(request.requesterId) && (await shouldNotify(request.requesterId, "follow"))) {
     await prisma.notification.create({
       data: { type: "follow", recipientId: request.requesterId, actorId: session.user.id },
     });

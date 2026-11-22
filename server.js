@@ -4014,6 +4014,9 @@ app.prepare().then(() => {
           flashing: 0,
           lastHitElectric: false,
           lastHitEffect: null,
+          lastHitDeadly: false,
+          lastHitAngleRad: null,
+          lastHitAt: -99,
           lastHitBy: null,
           jumpBuffer: 0,
           jumpFromTap: false,
@@ -7364,9 +7367,15 @@ app.prepare().then(() => {
           victim.lastHitBy = f.id;
           victim.flashing = 0.1;
           victim.diPending = false;
+          victim.lastHitDeadly = fighterPredictKoBeforeAct(state, victim);
+          const throwSpd = Math.hypot(victim.vx, victim.vy);
+          victim.lastHitAngleRad = throwSpd > 1 ? Math.atan2(victim.vy, victim.vx) : null;
+          victim.lastHitAt = state.time;
           state.hitEvents.push({
               attacker: f.id, victim: victim.id, damage: Math.round(total), x: cx, y: cy,
               kb: Math.round(Math.hypot(vx, vy)), heavy: true, effect,
+              deadly: victim.lastHitDeadly,
+              angleRad: victim.lastHitAngleRad ?? undefined,
           });
       };
       // S-SH6: 巻き込みヒットのシールド削り (本家 Shield damage 表: ヘヴンズドアと
@@ -7876,6 +7885,68 @@ app.prepare().then(() => {
       const dist = Math.hypot(o.x - b.x, o.y - b.y);
       return dist > b.r + o.radius;
   }
+  // KO 予測 (N-0906-A): この攻撃で被害者がヒットストゥン終了前にブラストへ
+  // 到達するかを物理シミュレーションで判定する。ズーム用ブロック (fighterApplyHit 内)
+  // と同型のシミュレーション (キャラ別重力・落下上限・空気摩擦 380/タンブル中
+  // 987・バルーン減速・足場への着地) で、撃墜確度ゲートも同じ
+  // (ブラスト到達がヒットストゥン終了前 + 0.1 秒)。壁・天井・DI は考慮しない
+  // ため、本家同様に発動しても KO が確定するわけではない。ズームの発動条件
+  // (決着済み・サドンデス・残り 5 秒の除外) はズーム専用のため、致命の判定には
+  // 含めない (サドンデス中のヒットも致命になりうる)。
+  function fighterPredictKoBeforeAct(state, victim) {
+      const st = fighterGetStage(state.stageId);
+      const bs = state.blastLineScale;
+      const bcx = st.width / 2, bcy = st.height / 2;
+      const bl = bcx + (st.blast.left - bcx) * bs;
+      const br = bcx + (st.blast.right - bcx) * bs;
+      const bt = bcy + (st.blast.top - bcy) * bs;
+      const bb = bcy + (st.blast.bottom - bcy) * bs;
+      const vchar = fighterWingedChar(victim);
+      const grav = FIGHTER_GRAVITY * vchar.gravity;
+      const maxFall = FIGHTER_MAX_FALL * vchar.fallSpeed;
+      let px = victim.x + victim.w / 2, py = victim.y + victim.h / 2;
+      let pvx = victim.vx, pvy = victim.vy;
+      let bt2 = victim.balloonT;
+      const boost = victim.balloonBoost;
+      const hh = victim.h / 2;
+      const plats = state.platforms;
+      let crossed = false;
+      let crossTicks = 0;
+      for (let i = 0; i < 180; i++) {
+          if (victim.hitstun > 0 && victim.tumble)
+              pvy = pvy + grav * FIGHTER_STEP;
+          else
+              pvy = Math.min(maxFall, pvy + grav * FIGHTER_STEP);
+          pvx = fighterApproach(pvx, 0, (victim.tumble ? LAUNCH_DECAY : FIGHTER_AIR_FRICTION) * FIGHTER_STEP);
+          if (bt2 > 0) {
+              const ex = boost * boost - 1;
+              pvx = fighterApproach(pvx, 0, LAUNCH_DECAY * ex * FIGHTER_STEP);
+              if (pvy < 0)
+                  pvy = fighterApproach(pvy, 0, grav * ex * FIGHTER_STEP);
+              bt2 -= FIGHTER_STEP;
+          }
+          const prevFeet = py + hh;
+          px += pvx * FIGHTER_STEP;
+          py += pvy * FIGHTER_STEP;
+          if (pvy > 0) {
+              let landed = false;
+              for (const pl of plats) {
+                  if (prevFeet <= pl.y + 1 && py + hh >= pl.y && px >= pl.x && px <= pl.x + pl.w) {
+                      landed = true;
+                      break;
+                  }
+              }
+              if (landed)
+                  break;
+          }
+          if (px < bl || px > br || py > bb || py < bt) {
+              crossed = true;
+              crossTicks = i + 1;
+              break;
+          }
+      }
+      return crossed && crossTicks * FIGHTER_STEP <= victim.hitstun + 0.1;
+  }
   function fighterApplyHit(state, attacker, victim, o) {
       // S-NEW16: 崖ぶら下がり中の被弾 (本家 SmashWiki「Edge」)。崖無敵 (63〜123F) が
       // 切れた後は崖にぶら下がっていても攻撃が当たる。無敵中は上の invuln チェックで
@@ -8053,6 +8124,9 @@ app.prepare().then(() => {
       victim.lastHitElectric = !!o.electric;
       // 直近の被弾のヒット火花の属性 (V-SP1)。UI が火花の色・形を分けるために読む。
       victim.lastHitEffect = o.effect ?? null;
+      victim.lastHitDeadly = false;
+      victim.lastHitAngleRad = null;
+      victim.lastHitAt = state.time;
       // カズヤの怒り (本家 §14-9): 怒り中のカズヤの攻撃は全ダメージ ×1.1。
       // 片翼の天使 (本家): 発動中のセフィロスの攻撃は全ダメージ ×1.3
       // (アイテム由来のダメージには乗らない。o.isItem で除外)。
@@ -9152,11 +9226,26 @@ app.prepare().then(() => {
           victim.hitShake = Math.max(victim.hitShake, Math.min(1.5, 0.75 + dmg * 0.02));
           attacker.hitShake = Math.max(attacker.hitShake, 0.35);
       }
+      // N-0906-A: 致命エフェクト判定 (本家 SmashWiki「Knockback」Deadly Blow:
+      // KO が決まる威力の攻撃が当たった瞬間に赤と黒の稲妻が出る。撃墜予測は
+      // ズーム用ブロックと同型の物理シミュレーションで、ヒットストゥン終了前に
+      // ブラストへ到達すれば致命とする。壁・天井・DI は考慮しないため、本家
+      // 同様に発動しても KO が確定するわけではない)。
+      const deadly = fighterPredictKoBeforeAct(state, victim);
+      // N-0906-B: アングルインジケーター用の吹っ飛び方向 (画面座標のラジアン。
+      // 実際に飛んでいるときだけ付ける。ジャブ・ロックや転倒で飛ばないヒットは
+      // 角度なし)。
+      const launchSpd = Math.hypot(victim.vx, victim.vy);
+      const angleRad = launchSpd > 1 ? Math.atan2(victim.vy, victim.vx) : undefined;
+      victim.lastHitDeadly = deadly;
+      victim.lastHitAngleRad = angleRad ?? null;
       state.hitEvents.push({
           attacker: attacker.id, victim: victim.id, damage: Math.round(dealtDmg), x: o.x, y: o.y,
           kb: Math.round(kb), heavy: o.heavy,
           electric: !!o.electric,
           effect: o.effect,
+          deadly,
+          angleRad,
       });
       state.shake = Math.min(1, state.shake + Math.min(0.9, kb / 700));
   }
@@ -11194,6 +11283,9 @@ app.prepare().then(() => {
           victim.grounded = true;
           victim.hitstun = stun;
           victim.lastHitBy = grabber.id;
+          victim.lastHitDeadly = false;
+          victim.lastHitAngleRad = null;
+          victim.lastHitAt = state.time;
           victim.flashing = 0.1;
           victim.diPending = false;
           return;
@@ -11209,6 +11301,10 @@ app.prepare().then(() => {
       // (弱い投げの既定ヒットストゥンを下回らない)。埋め投げは上の早期 return で別扱い。
       victim.hitstun = Math.max(stun, fighterHitstunSeconds(Math.hypot(vx, vy) / 1.0817));
       victim.lastHitBy = grabber.id;
+      victim.lastHitDeadly = fighterPredictKoBeforeAct(state, victim);
+      const throwSpd = Math.hypot(victim.vx, victim.vy);
+      victim.lastHitAngleRad = throwSpd > 1 ? Math.atan2(victim.vy, victim.vx) : null;
+      victim.lastHitAt = state.time;
       victim.flashing = 0.1;
       // 投げの DI (GAME_FEEL §3/§4): タンブルする投げのみ DI が効く。投げはヒットラグが
       // 無いため、投げの瞬間のスティックで角度・速度を変える (fighterApplyDi と同じ計算。
@@ -22964,9 +23060,15 @@ app.prepare().then(() => {
       removePresenceWatching(socket, Array.isArray(payload?.userIds) ? payload.userIds : undefined);
     });
 
-    socket.on("join:dm", ({ a, b } = {}) => {
+    socket.on("join:dm", async ({ a, b } = {}) => {
       if (!isSocketTokenValid(socket)) return;
       if (a && b && [a, b].includes(socket.data.userId)) {
+        // 2026-11-22 05:41 #5: ソケット部屋の参加にもブロック＋申請のゲートを付ける。
+        // 従来はペアの一方であることしか確認せず、ブロックされた相手が dm: ルームに
+        // 入ったままになれた。REST 側の拒否に依存せず、canDmTypeBetween
+        // (ブロック無し＋受信者が送信者をフォロー／申請承認済み) と同じ条件で
+        // 二重化する。dm:typing と同じゲート。
+        if (!(await canDmTypeBetween(a, b))) return;
         const room = [a, b].sort().join(":");
         socket.join(`dm:${room}`);
       }
@@ -23290,8 +23392,14 @@ app.prepare().then(() => {
         if (gameRateLimited(`game:submit:${userId}`, 20, 60 * 1000)) return reply({ ok: false, error: "rate-limited" });
         // 描画は /api/upload ("games") 経由の PNG のみ。ImageKit の URL が
         // 設定済みならそのホストに限定し、外部 URL の差し替えを防ぐ。
+        // 2026-11-22 05:41 #3 (09:41 #3 集約): エンドポイント未設定時は
+        // ホストを検証できないため fail-closed にする (未設定のまま https
+        // なら何でも通る fail-open だった)。アップロード経路自体が
+        // ImageKit 前提のため、未設定時に正規の描画が通ることはない。
         let urlOk = /^https:\/\//i.test(imageUrl) && imageUrl.length <= 2048;
-        if (urlOk && process.env.IMAGEKIT_URL_ENDPOINT) {
+        if (!process.env.IMAGEKIT_URL_ENDPOINT) {
+          urlOk = false;
+        } else if (urlOk) {
           try {
             const expected = new URL(String(process.env.IMAGEKIT_URL_ENDPOINT).replace(/\/$/, ""));
             urlOk = new URL(imageUrl).hostname === expected.hostname;
@@ -24919,6 +25027,18 @@ app.prepare().then(() => {
       if (!isSignalRelayAllowed(signal, "call", socket.id, targetSocketId)) return;
       io.to(targetSocketId).emit("call:signal", { fromSocketId: socket.id, signal, userId: socket.data.userId });
     });
+    // 2026-11-22 05:41 #16: DM通話の画面共有状態の明示シグナル。
+    // 従来は受信側が ontrack のトラック ID をヒューリスティックで見分けていたため、
+    // 相手がカメラOFFで開始してから画面共有すると画面トラックが「カメラ」と
+    // 記録され、後で本物のカメラをONにすると逆に画面共有と誤読された。
+    // 送信側が toggleScreenShare 時に状態を送り、サーバーは call:signal と
+    // 同じく通話部屋の在籍者へだけ中継する (部屋外への漏れなし)。
+    socket.on("call:screen-share", ({ callId, screenSharing } = {}) => {
+      if (!isSocketTokenValid(socket) || !callId || typeof screenSharing !== "boolean") return;
+      const room = callRooms.get(callId);
+      if (!room?.has(socket.id)) return;
+      socket.to(`call:${callId}`).emit("call:screen-share", { fromSocketId: socket.id, screenSharing, userId: socket.data.userId });
+    });
     socket.on("call:leave", ({ callId } = {}) => {
       socket.leave(`call:${callId}`);
       const room = callRooms.get(callId);
@@ -24989,8 +25109,16 @@ app.prepare().then(() => {
       // (テキスト投稿は既にチャンネル側で制限されていたが、ボイスは無制限だった)
       const voiceChannel = await prisma.channel.findUnique({
         where: { id: channelId },
-        select: { serverId: true, userLimit: true },
+        select: { serverId: true, userLimit: true, type: true },
       }).catch(() => null);
+      // 2026-11-22 05:41 #14: voice:join は voice / stage 型のチャンネルだけ許可する。
+      // 従来は type を確認せず、テキストチャンネル ID でも幽霊ボイスルームが
+      // 開けて voice:state が voice-list:<textChannelId> へ配信された。
+      // group: ルームはチャンネル行が無いため対象外 (voiceChannel が null のまま)。
+      if (voiceChannel && voiceChannel.type !== "voice" && voiceChannel.type !== "stage") {
+        socket.emit("voice:join-denied", { channelId, reason: "denied" });
+        return;
+      }
       if (voiceChannel) {
         const voiceMember = await prisma.serverMember.findUnique({
           where: { userId_serverId: { userId, serverId: voiceChannel.serverId } },
@@ -25217,6 +25345,12 @@ app.prepare().then(() => {
       // (分割代入のデフォルトだけでは防げない本体側の throw。)
       if (!channelId) return;
       socket.leave(`voice:${channelId}`);
+      // 2026-11-22 05:41 #15: voice:leave で socket.data.voiceChannelId を消す。
+      // 消さないと後の切断時に古い ID を読んで voice:peer-left＋
+      // broadcastVoiceState／broadcastGroupCallState を再送していた
+      // (二重参加の置き換え経路だけが消していた)。別のチャンネルへ
+      // 移り直した後の leave で新しい参加を消さないよう、同じ ID のときだけ消す。
+      if (socket.data.voiceChannelId === channelId) socket.data.voiceChannelId = null;
       const room = voiceRooms.get(channelId);
       if (room) {
         room.delete(socket.id);

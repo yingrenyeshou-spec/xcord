@@ -44,7 +44,12 @@ export default function RecentChannels({
     }
   };
 
-  // 現在のチャンネルは重複するので除外表示
+  // 2026-11-22 日次 #4: 記録に isPrivate が無い旧レコードでも、一覧
+  // (channels prop) から引いて鍵アイコンを出す。
+  const channelById = useMemo(
+    () => new Map(channels.map((c) => [c.id, c])),
+    [channels]
+  );
   const filtered = useMemo(
     () => recents.filter((r) => r.channelId !== currentChannelId).slice(0, 5),
     [recents, currentChannelId]
@@ -78,7 +83,7 @@ export default function RecentChannels({
                 className="flex items-center gap-1.5 px-2 py-1 rounded text-sm text-muted hover:text-primary hover:bg-tertiary transition-colors group"
                 title={`# ${r.channelName}`}
               >
-                <ChannelTypeIcon type={r.channelType} isPrivate={false} />
+                <ChannelTypeIcon type={r.channelType} isPrivate={r.isPrivate ?? channelById.get(r.channelId)?.isPrivate ?? false} />
                 <span className="truncate flex-1">{r.channelName}</span>
                 <span className="text-[10px] text-muted opacity-0 group-hover:opacity-100">
                   {formatRelative(r.visitedAt)}

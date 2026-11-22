@@ -64,36 +64,47 @@ export async function POST(req: NextRequest) {
   const recoveryToken = await prisma.accountRecoveryToken
     .findUnique({ where: { tokenHash }, select: { id: true, userId: true, username: true, expiresAt: true, usedAt: true } })
     .catch(() => null);
+  // 2026-11-22 0941 #1 (07:41 設定 #1): ユーザー名の照合は userId + ハッシュ
+  // だけにする。JWT の token.name はログイン時にしか更新されず、改名後に
+  // 陳腐化する (auth.ts の jwt コールバックは初回サインイン時のみ設定)。
+  // 一方 AccountRecoveryToken.username は改名時に me/route.ts が更新する
+  // ため、復旧するユーザー名はそちらを正とする。JWT 名との不一致で 401 に
+  // すると、改名→削除→復旧が恒久的に不可能になる。
   if (
     !recoveryToken ||
     recoveryToken.userId !== token.id ||
-    recoveryToken.username !== username ||
     recoveryToken.usedAt ||
     new Date(recoveryToken.expiresAt) <= new Date()
   ) {
     return NextResponse.json({ error: "復旧コードが無効か、有効期限が切れています" }, { status: 401 });
   }
+  const restoredUsername = (recoveryToken.username || username).trim().toLowerCase();
 
   const existingById = await prisma.user.findUnique({ where: { id: token.id }, select: { id: true } }).catch(() => null);
   if (existingById) {
     return NextResponse.json({ error: "このアカウントはすでに復旧されています。通常のログインをお試しください" }, { status: 409 });
   }
 
-  const existingByUsername = await prisma.user.findUnique({ where: { username }, select: { id: true } }).catch(() => null);
+  const existingByUsername = await prisma.user.findUnique({ where: { username: restoredUsername }, select: { id: true } }).catch(() => null);
   if (existingByUsername) {
     return NextResponse.json({ error: "同じユーザー名のアカウントが既に存在します" }, { status: 409 });
   }
 
   const passwordHash = await bcrypt.hash(parsed.data.password, 12);
   const allowRoleRestore = process.env.ACCOUNT_RECOVERY_ALLOW_ROLE_RESTORE === "true";
-  const restoredImage = parsed.data.avatarUrl || (typeof token.picture === "string" ? token.picture : null);
+  // 2026-11-22 0941 #1: token.picture フォールバックにもホスト限定チェック
+  // を適用する。token.picture はログイン時点の DB avatarUrl そのもので、
+  // 修正前 (2026-11-20 07:41 以前) の任意ホスト値が残る行だと、body の
+  // avatarUrl チェックを迂回して書き戻されてしまう。許可外なら null。
+  const rawImage = parsed.data.avatarUrl || (typeof token.picture === "string" ? token.picture : null);
+  const restoredImage = rawImage && isAllowedPostImageUrl(rawImage) ? rawImage : null;
 
   try {
     const user = await prisma.user.create({
       data: {
         id: token.id,
-        username,
-        displayName: parsed.data.displayName || username,
+        username: restoredUsername,
+        displayName: parsed.data.displayName || restoredUsername,
         bio: parsed.data.bio?.trim() || null,
         avatarUrl: restoredImage,
         xHandle: parsed.data.xHandle?.trim().replace(/^@+/, "") || null,

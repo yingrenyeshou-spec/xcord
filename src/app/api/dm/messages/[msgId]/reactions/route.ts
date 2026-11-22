@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { notExpiredWhere } from "@/lib/dmPrivacy";
 
 export async function GET(req: Request, context: { params: Promise<{ msgId: string }> }) {
   const params = await context.params;
@@ -11,7 +12,10 @@ export async function GET(req: Request, context: { params: Promise<{ msgId: stri
   const emoji = String(searchParams.get("emoji") || "").slice(0, 16);
   if (!emoji) return NextResponse.json({ error: "emoji必須" }, { status: 400 });
 
-  const message = await prisma.directMessage.findUnique({ where: { id: params.msgId }, select: { senderId: true, receiverId: true } });
+  // 2026-11-22 05:41 #3: 期限切れメッセージのリアクション一覧は読めない。
+  // 期限切れなら 404 になり、#1 で相手画面に残っている期限切れメッセージの
+  // リアクションが読めるすり抜けを防ぐ (POST 側と同じ notExpiredWhere)。
+  const message = await prisma.directMessage.findFirst({ where: { id: params.msgId, ...notExpiredWhere() }, select: { senderId: true, receiverId: true } });
   if (!message) return NextResponse.json({ error: "メッセージが見つかりません" }, { status: 404 });
   if (message.senderId !== session.user.id && message.receiverId !== session.user.id) {
     return NextResponse.json({ error: "アクセス権がありません" }, { status: 403 });

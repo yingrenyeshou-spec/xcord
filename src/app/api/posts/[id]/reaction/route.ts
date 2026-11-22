@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { shouldNotify } from "@/lib/notifyPrefs";
+import { shouldNotify, getNotifyExcludedRecipientIds } from "@/lib/notifyPrefs";
 import { pushNotification, pushPostCounts } from "@/lib/realtimeNotify";
 import { isRateLimited } from "@/lib/rateLimit";
 import { canInteractWithPost } from "@/lib/postAccess";
@@ -92,7 +92,11 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     }
     reacted = true;
     const notifType = emoji === "❤️" ? "like" : "reaction";
-    if (post.authorId !== userId && (await shouldNotify(post.authorId, notifType))) {
+    // 2026-11-22 0741 #5: 受信者（投稿者）が行為者をミュートしている場合も
+    // 通知を送らない。canInteractWithPost は「行為者がミュートした相手」
+    // しか見ないため、ここで受信者側のミュートを別途確認する。
+    const notifyExcluded = await getNotifyExcludedRecipientIds(userId, [post.authorId]);
+    if (post.authorId !== userId && !notifyExcluded.has(post.authorId) && (await shouldNotify(post.authorId, notifType))) {
       // 2026-11-20 11:41 #18: 同じ actor・投稿・type の未読通知が既にある
       // 場合は新規作成もプッシュも抑制する（連打スパム防止。DB 行の重複は
       // 解除時の deleteMany で消えるが、ライブで届いたプッシュは残るため）。

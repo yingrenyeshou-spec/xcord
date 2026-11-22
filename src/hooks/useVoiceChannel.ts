@@ -46,7 +46,19 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
   // からデフン状態を受け取り、ref 経由で最新の値を読む（joinInner の
   // クロージャが古い値を掴まないように）。
   const deafenedRef = useRef(!!options?.deafened);
-  useEffect(() => { deafenedRef.current = !!options?.deafened; }, [options?.deafened]);
+  // 2026-11-22 05:41 #13: デフン中は PTT (Vキー) でもマイクが開かないよう、
+  // デフンへの遷移時にトラックを強制的に止める。Vキーを押しながらデフン
+  // したケース (keydown が先に track.enabled=true にしている) もここで塞ぐ。
+  // toggleDeafen は PTT 中は toggleAudio() が早期 return するため、デフン開始
+  // 時にすらトラックが止まらなかった。解除時の復帰は Vキー操作に任せる
+  // (PTT ではボタン経由の復帰は無いのが既存の挙動)。
+  useEffect(() => {
+    deafenedRef.current = !!options?.deafened;
+    if (options?.deafened) {
+      const track = localStreamRef.current?.getAudioTracks()[0];
+      if (track) track.enabled = false;
+    }
+  }, [options?.deafened]);
   const [joined, setJoined] = useState(false);
   const [localStream, setLocalStream] = useState<MediaStream | null>(null);
   const [peers, setPeers] = useState<VoicePeer[]>([]);
@@ -811,6 +823,15 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
       // ステージの聴衆は V キーでも話せない。toggleAudio は PTT 中 return するため
       // このハンドラが唯一の抜け道だった（サーバー側の拒否は別ラウンドで対応）。
       if (stageAudienceRef.current) return;
+      // 2026-11-22 05:41 #13: デフン中は V キーでもマイクを開かない。
+      // 従来は deafenedRef を見ず、デフン表示のまま V を押すと声が流れた。
+      // 念のためトラックが開いていたらここで閉じる (デフンへの遷移時に
+      // 止める effect と二重の防壁)。
+      if (deafenedRef.current) {
+        const t = localStreamRef.current?.getAudioTracks()[0];
+        if (t) t.enabled = false;
+        return;
+      }
       const track = localStreamRef.current?.getAudioTracks()[0];
       if (track) track.enabled = true;
       if (channelIdRef.current) getSocket().emit("voice:toggle-audio", { channelId: channelIdRef.current, audio: true });

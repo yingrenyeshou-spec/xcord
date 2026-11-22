@@ -205,7 +205,7 @@ export default function ExplorePage() {
         <div className="flex items-center gap-2">
           <input
             className="input flex-1"
-            placeholder={aiMode ? "AIに質問する内容を入力..." : "ユーザー名・投稿を検索...（from:名前 has:image since:2026-01-01）"}
+            placeholder={aiMode ? "AIに質問する内容を入力..." : "ユーザー名・投稿を検索...（from:名前 has:image has:video has:media has:link has:poll since:2026-01-01）"}
             value={q}
             onChange={(e) => { setQ(e.target.value); setAiQueried(false); }}
             onKeyDown={(e) => { if (e.key === "Enter" && aiMode) runAiSearch(); }}
@@ -282,7 +282,10 @@ export default function ExplorePage() {
               <Link key={u.id} href={`/profile/${u.username}`} className="flex items-center gap-2 p-2 rounded hover:bg-tertiary transition-colors animate-fade-up" style={{ animationDelay: `${i * 30}ms` }}>
                 <Avatar src={u.avatarUrl} name={u.displayName} size={36} />
                 <div>
-                  <div>{u.displayName}</div>
+                  <div className="inline-flex items-center gap-1">
+                    {u.displayName}
+                    <UserBadge isPrivate={u.isPrivate} isVerified={u.isVerified} isAdmin={u.isAdmin} size={13} />
+                  </div>
                   <div className="text-muted text-xs">@{u.username}</div>
                 </div>
               </Link>
@@ -382,7 +385,7 @@ export default function ExplorePage() {
                     <div className="text-muted text-xs truncate">@{u.username}</div>
                   </div>
                 </Link>
-                <button onClick={() => follow(u.username)} disabled={followBusy === u.username} className="btn-ghost border border-app text-xs shrink-0 disabled:opacity-50">フォロー</button>
+                <button onClick={() => follow(u.username)} disabled={followBusy === u.username} className="btn-ghost border border-app text-xs shrink-0 disabled:opacity-50" title={u.followRequested ? "タップで申請を取り消します" : undefined}>{u.followRequested ? "申請中 (タップで取消)" : "フォロー"}</button>
               </div>
             ))}
           </div>

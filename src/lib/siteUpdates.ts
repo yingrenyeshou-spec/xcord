@@ -11,7 +11,7 @@ import { prisma } from "./prisma";
 import { getAiUser } from "./aiBot";
 import { generateAnnouncementText } from "./aiAnnouncement";
 import { pushAiPost, pushNotification } from "./realtimeNotify";
-import { filterNotifiable } from "./notifyPrefs";
+import { filterNotifiable, getNotifyExcludedRecipientIds } from "./notifyPrefs";
 import { logger } from "./logger";
 
 export interface PublishResult {
@@ -74,7 +74,13 @@ export async function publishPendingSiteUpdates(): Promise<PublishResult> {
     "announcement"
   );
   const notifiableSet = new Set(notifiableIds);
-  const finalRecipients = recipients.filter((u) => notifiableSet.has(u.id));
+  // 2026-11-22 0741 #19: AI アカウントをミュートしたユーザーにも
+  // ダイジェスト通知が届いていた。ブロックと同様にミュートも除外する。
+  const mutedExcluded = await getNotifyExcludedRecipientIds(
+    aiUser.id,
+    recipients.map((u) => u.id)
+  );
+  const finalRecipients = recipients.filter((u) => notifiableSet.has(u.id) && !mutedExcluded.has(u.id));
 
   if (finalRecipients.length > 0) {
     await prisma.notification.createMany({

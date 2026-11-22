@@ -52,6 +52,10 @@ export async function GET() {
       notifyFollows: true,
       notifyGameHosted: true,
       notifyAnnouncement: true,
+      notifyPosts: true,
+      notifyFollowRequests: true,
+      notifyQuotes: true,
+      notifyGroups: true,
       notifyBanner: true,
       sensitiveVisibility: true,
     },
@@ -149,7 +153,7 @@ export async function PATCH(req: Request) {
     data.avatarDecoration = isValidDecorationId(body.avatarDecoration) ? body.avatarDecoration : null;
   }
   if (Array.isArray(body.badges)) data.badges = sanitizeBadgeIds(body.badges);
-  for (const key of ["notifyLikes", "notifyReposts", "notifyReplies", "notifyMentions", "notifyFollows", "notifyGameHosted", "notifyAnnouncement", "notifyBanner"] as const) {
+  for (const key of ["notifyLikes", "notifyReposts", "notifyReplies", "notifyMentions", "notifyFollows", "notifyGameHosted", "notifyAnnouncement", "notifyPosts", "notifyFollowRequests", "notifyQuotes", "notifyGroups", "notifyBanner"] as const) {
     if (typeof body[key] === "boolean") data[key] = body[key];
   }
   if (typeof body.sensitiveVisibility === "string" && ["show", "blur", "hide"].includes(body.sensitiveVisibility)) {
@@ -216,6 +220,56 @@ export async function PATCH(req: Request) {
     await prisma.accountRecoveryToken
       .updateMany({ where: { userId: session.user.id, usedAt: null }, data: { username: data.username } })
       .catch(() => {});
+  }
+  // 2026-11-22 0741 #3: 改名時に自分の bio・自分へのメンションがある投稿本文・
+  // 自分の保存済み検索の `@旧名` / `from:旧名` を新名へ置換する。
+  // 置換しないと過去投稿・bio のメンションが 404 リンクになり、
+  // `from:旧名` の保存済み検索が 0 件を返す。失敗しても改名自体は
+  // 成功しているため、ここは best-effort（エラーは握りつぶす）。
+  if (data.username && me?.username && me.username !== data.username) {
+    const oldName = String(me.username);
+    const newName = String(data.username);
+    const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    // `@旧名` の直後がユーザー名文字でない場合だけ置換（@旧名2 への誤置換を防ぐ）。
+    const replaceMention = (text: string) =>
+      text.replace(new RegExp(`@${escapeRegExp(oldName)}(?![a-zA-Z0-9_])`, "gi"), `@${newName}`);
+    try {
+      const cur = await prisma.user.findUnique({ where: { id: session.user.id }, select: { bio: true } });
+      if (cur?.bio) {
+        const nextBio = replaceMention(cur.bio);
+        if (nextBio !== cur.bio) {
+          await prisma.user.update({ where: { id: session.user.id }, data: { bio: nextBio } });
+        }
+      }
+      const mentions = await prisma.postMention.findMany({
+        where: { userId: session.user.id },
+        select: { postId: true },
+      });
+      const mentionedPostIds = Array.from(new Set(mentions.map((m) => m.postId)));
+      for (const postId of mentionedPostIds) {
+        const p = await prisma.post.findUnique({ where: { id: postId }, select: { content: true } });
+        if (!p?.content) continue;
+        const nextContent = replaceMention(p.content);
+        if (nextContent !== p.content) {
+          await prisma.post.update({ where: { id: postId }, data: { content: nextContent } });
+        }
+      }
+      const searches = await prisma.savedSearch.findMany({
+        where: { userId: session.user.id },
+        select: { id: true, query: true },
+      });
+      for (const s of searches) {
+        const nextQuery = s.query.replace(
+          new RegExp(`from:${escapeRegExp(oldName)}(?![a-zA-Z0-9_])`, "gi"),
+          `from:${newName}`
+        );
+        if (nextQuery !== s.query) {
+          await prisma.savedSearch.update({ where: { id: s.id }, data: { query: nextQuery } });
+        }
+      }
+    } catch {
+      // 改名自体は成功しているため握りつぶす
+    }
   }
   // 2026-11-20 07:41 #4: 鍵解除 (公開化) したら、残っているフォロー申請を
   // 全て承認する (Follow 化して申請行を消す)。公開後に「申請中」が残ると、
@@ -348,6 +402,7 @@ export async function DELETE(req: Request) {
       // AccountRecoveryToken はあえて残す: 復旧フロー (/recover) がこの行を鍵に
       // アカウントを再作成するため。消すと復旧が不可能になる。
       await tx.gameResult.deleteMany({ where: { userId: myId } });
+      await tx.gameProgress.deleteMany({ where: { userId: myId } });
       await tx.fighterRating.deleteMany({ where: { userId: myId } });
       await tx.stageSpeaker.deleteMany({ where: { userId: myId } });
       await tx.postMention.deleteMany({ where: { userId: myId } });

@@ -252,17 +252,22 @@ export default function NotificationsPage() {
                   <span className="actor-name">{primaryActor?.displayName || "システム"}</span>
                 )}
                 {others > 0 && <span className="text-muted"> 他{others}人</span>}
-                <span className="text-muted">{label(n.type)}</span>
+                <span className="text-muted">{label(n.type, n)}</span>
                 {n.type === "channel_message" && n.contextLabel && (
                   <div className="notif-context">{n.contextLabel}</div>
                 )}
                 {n.type === "game_hosted" && n.contextLabel && (
                   <div className="notif-context">{n.contextLabel}</div>
                 )}
+                {/* 2026-11-22 0741 #23: チャンネルメンションもサーバー／
+                    チャンネル名 (contextLabel) と本文プレビューを出す。 */}
+                {n.type === "mention" && n.contextLabel && (
+                  <div className="notif-context">{n.contextLabel}</div>
+                )}
                 {(n.type === "group_invite" || n.type === "group_admin_promoted" || n.type === "group_admin_demoted") && n.contextLabel && (
                   <div className="notif-context">{n.contextLabel}</div>
                 )}
-                {(n.type === "channel_message" || n.type === "dm" || n.type === "like" || n.type === "reaction" || n.type === "repost" || n.type === "comment" || n.type === "post" || n.type === "game_hosted" || n.type === "group_admin_promoted" || n.type === "group_admin_demoted") && n.preview && (
+                {(n.type === "channel_message" || n.type === "dm" || n.type === "like" || n.type === "reaction" || n.type === "repost" || n.type === "comment" || n.type === "post" || n.type === "game_hosted" || n.type === "mention" || n.type === "group_admin_promoted" || n.type === "group_admin_demoted") && n.preview && (
                   <div className="notif-preview truncate">{n.preview}</div>
                 )}
                 <div className="notif-time">{timeAgo(n.createdAt)}</div>
@@ -313,6 +318,10 @@ function linkFor(n: any): string {
     case "group_admin_promoted":
     case "group_admin_demoted":
       return n.entityId ? `/groups/${n.entityId}` : "/home";
+    // 2026-11-22 0741 #24: group_message の DB行は現在作られないが、
+    // 将来永続化された場合に備えて行き先を用意する（hardening）。
+    case "group_message":
+      return n.entityId ? `/groups/${n.entityId}` : "/home";
     default:
       return "/home";
   }
@@ -337,16 +346,20 @@ function icon(type: string) {
     case "group_invite": return <Users className={cls} />;
     case "group_admin_promoted":
     case "group_admin_demoted": return <Shield className={cls} />;
+    // 2026-11-22 0741 #24: group_message の表示対応（現在は到達不能の hardening）。
+    case "group_message": return <Users className={cls} />;
     default: return null;
   }
 }
 
-function label(type: string) {
+function label(type: string, n?: any) {
   switch (type) {
     case "announcement": return " が全体通知を投稿しました";
     case "like": return " があなたの投稿にいいねしました";
     case "reaction": return " があなたの投稿にリアクションしました";
-    case "repost": return " があなたの投稿をリポストしました";
+    // 2026-11-22 0741 #15: 引用は「リポストしました」と誤表示されていた。
+    // 一覧 API が付ける isQuote で「引用しました」と表示する。
+    case "repost": return n?.isQuote ? " があなたの投稿を引用しました" : " があなたの投稿をリポストしました";
     case "follow": return " があなたをフォローしました";
     case "follow_request": return " がフォローを申請しました";
     case "comment": return " があなたの投稿に返信しました";
@@ -359,6 +372,8 @@ function label(type: string) {
     case "group_invite": return " があなたをグループに招待しました";
     case "group_admin_promoted": return " があなたをグループの管理人に任命しました";
     case "group_admin_demoted": return " があなたのグループ管理人を解任しました";
+    // 2026-11-22 0741 #24: group_message の表示対応（hardening）。
+    case "group_message": return " がグループにメッセージを送信しました";
     default: return "";
   }
 }

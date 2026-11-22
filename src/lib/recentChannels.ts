@@ -15,6 +15,9 @@ export type RecentChannel = {
   channelId: string;
   channelName: string;
   channelType: string; // "text" | "voice" | "announcement" | "stage" 等
+  // 2026-11-22 日次 #4: 非公開チャンネルに鍵アイコンを出すための記録。
+  // 旧レコードには無いため任意（無い場合は RecentChannels 側で一覧から引く）。
+  isPrivate?: boolean;
   serverName?: string;
   serverIconUrl?: string | null;
   visitedAt: number;

@@ -198,6 +198,9 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     mentionedTargets = notifiableIds.filter((id) => !silenced.has(id)).map((id) => ({ id }));
   }
   if (mentionedTargets.length > 0) {
+    // 2026-11-22 0741 #13: 1件の転送のメンション通知は最大20人まで
+    // （通常送信・投稿と同じ）。
+    mentionedTargets = mentionedTargets.slice(0, 20);
     await prisma.notification.createMany({
       data: mentionedTargets.map((u) => ({
         type: "mention",

@@ -8,6 +8,7 @@ import { checkAiUserCap, AiCapExceededError } from "@/lib/aiProviderRouter";
 import { getCloseFriendOwnerIds, getFollowingIds, canViewPost } from "@/lib/visibility";
 import { getExcludedAuthorIds } from "@/lib/postAccess";
 import { getClientIp } from "@/lib/clientIp";
+import { requireAdminSession } from "@/lib/requireAdmin";
 
 // サイト内AI検索(簡易RAG)。
 // 1) クエリからキーワードを抜き出し、投稿本文を全文検索(contains)で複数件取得
@@ -33,7 +34,10 @@ function extractKeywords(query: string): string[] {
 export async function POST(req: Request) {
   const session = await getServerSession(authOptions);
   const meId = session?.user?.id;
-  const isAdmin = !!session?.user?.isAdmin;
+  // 2026-11-22 0741 #25: JWT の isAdmin は降格後も最大30日残るため、
+  // DB で再確認する（投稿ルート・リストTLと同じ requireAdminSession）。
+  // 従来は JWT を信じて鍵・限定投稿を LLM に渡せていた。
+  const isAdmin = session?.user?.isAdmin ? !!(await requireAdminSession()) : false;
 
   // 未ログイン時は IP 別のバケットにする (全員共有の "anon" だと
   // 1 人の連打で他の全ログアウトユーザーの検索も 429 になる)。
@@ -64,6 +68,24 @@ export async function POST(req: Request) {
     getFollowingIds(meId),
     getCloseFriendOwnerIds(meId),
   ]);
+  // 2026-11-22 0741 #26: 通常検索と同じくミュートワード・feedHide を
+  // 適用する。従来はミュートした単語を含む投稿が AI の回答文と
+  // 「参照した投稿」に出ていた。
+  const [mutedWordRows, hides] = meId
+    ? await Promise.all([
+        prisma.mutedWord.findMany({ where: { userId: meId }, select: { word: true } }).catch(() => [] as { word: string }[]),
+        prisma.feedHide.findMany({ where: { userId: meId }, select: { postId: true, authorId: true } }),
+      ])
+    : [[], []];
+  const mutedWords = mutedWordRows.map((w) => w.word.toLowerCase()).filter(Boolean);
+  const hiddenAuthorIds = new Set(hides.map((h) => h.authorId).filter((x): x is string => !!x));
+  const hiddenPostIds = new Set(hides.map((h) => h.postId).filter((x): x is string => !!x));
+  const isMutedPost = (p: { id: string; content: string | null; authorId: string }): boolean => {
+    if (hiddenPostIds.has(p.id) || hiddenAuthorIds.has(p.authorId)) return true;
+    if (mutedWords.length === 0) return false;
+    const text = (p.content || "").toLowerCase();
+    return mutedWords.some((w) => w && text.includes(w));
+  };
   const isVisibleCandidate = (p: {
     authorId: string;
     visibility: string | null;
@@ -108,7 +130,7 @@ export async function POST(req: Request) {
     });
     if (batch.length === 0) break;
     searchCursor = { createdAt: batch[batch.length - 1].createdAt, id: batch[batch.length - 1].id };
-    collected.push(...batch.filter(isVisibleCandidate));
+    collected.push(...batch.filter(isVisibleCandidate).filter((p) => !isMutedPost(p)));
     if (batch.length < CANDIDATE_BATCH_SIZE) break;
   }
   const visible = collected.slice(0, MAX_CONTEXT_POSTS);

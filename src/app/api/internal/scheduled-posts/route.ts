@@ -199,6 +199,9 @@ export async function POST(req: Request) {
                 }
               }
               if (notifyTargets.length > 0) {
+                // 2026-11-22 0741 #13: 1投稿のメンション通知は最大20人まで
+                // （通常投稿と同じ。PostMention 行は全員分作る）。
+                notifyTargets = notifyTargets.slice(0, 20);
                 await tx.notification.createMany({
                   data: notifyTargets.map((id) => ({ type: "mention", recipientId: id, actorId: sp.authorId, entityId: post.id })),
                 });
@@ -216,7 +219,8 @@ export async function POST(req: Request) {
         // 2026-11-20 03:41 #14: 予約経由の引用でも、通常投稿
         // (posts/route.ts:1214-1231) と同じく引用元へ type "repost" の通知を送る
         // (可視性に応じた preview ガード付き)。公開範囲に関わらず送る。
-        if (publishQuotePostId && result.quotePost && result.quotePost.authorId !== sp.authorId && (await shouldNotify(result.quotePost.authorId, "repost"))) {
+        // 2026-11-22 0741 #15: 引用は専用の notifyQuotes でゲートする。
+        if (publishQuotePostId && result.quotePost && result.quotePost.authorId !== sp.authorId && (await shouldNotify(result.quotePost.authorId, "quote"))) {
           // 2026-11-20 11:41 #1: 通常投稿 (posts/route.ts の
           // isNotifyExcluded) と同じブロック/ミュート除外を適用する。
           // 引用元が予約者をブロック/ミュート、または予約者が引用元を
@@ -240,6 +244,7 @@ export async function POST(req: Request) {
               actorId: sp.authorId,
               entityId: result.id,
               preview: recipientCanView ? (sp.content ? sp.content.slice(0, 140) : null) : null,
+              isQuote: true,
             });
           }
         }
@@ -275,6 +280,8 @@ export async function POST(req: Request) {
             } else {
               subIds = [];
             }
+            // 2026-11-22 0741 #14: 投稿通知を全体 OFF にしている購読者には送らない。
+            if (subIds.length > 0) subIds = await filterNotifiable(subIds, "post");
             if (subIds.length > 0) {
               await prisma.notification.createMany({
                 data: subIds.map((id) => ({

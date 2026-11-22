@@ -32,6 +32,10 @@ export function useWebRTCCall() {
   const screenAudioTrackRef = useRef<MediaStreamTrack | null>(null);
   const cameraTrackRef = useRef<MediaStreamTrack | null>(null);
   const remoteCameraTrackIdRef = useRef<string | null>(null);
+  // 2026-11-22 05:41 #16: 相手から call:screen-share の明示シグナルを
+  // 受け取ったかどうか。受け取った後は ontrack のトラック ID ヒューリスティック
+  // より明示シグナルを優先する (カメラOFF開始→画面共有の誤読を防ぐ)。
+  const remoteScreenSharingSignaledRef = useRef(false);
   const pcsRef = useRef<Map<string, RTCPeerConnection>>(new Map());
   // #3 フォローアップ (2026-11-21 2141): call:peer-joined の socketId → userId 対応表。
   // remotePeers の userId は常に "" のため、置き換え検出はここで行う。
@@ -65,6 +69,7 @@ export function useWebRTCCall() {
       setConnected(false);
       // D5: 相手がいなくなったら画面共有の検出状態もリセットする。
       remoteCameraTrackIdRef.current = null;
+      remoteScreenSharingSignaledRef.current = false;
       setRemoteScreenSharing(false);
     }
   }, []);
@@ -99,6 +104,10 @@ export function useWebRTCCall() {
     screenAudioTrackRef.current = null;
     setLocalScreenStream(null);
     setScreenSharing(false);
+    // 2026-11-22 05:41 #16: 次の通話では明示シグナルを改めて待つ。
+    remoteScreenSharingSignaledRef.current = false;
+    remoteCameraTrackIdRef.current = null;
+    setRemoteScreenSharing(false);
   }, []);
 
   // A2 (2026-11-19): ICE 失敗時の再接続。restartIce() があれば呼び、
@@ -169,7 +178,10 @@ export function useWebRTCCall() {
       // カメラのON/OFFはトラックの enabled 切替だけで ontrack は来ないため、
       // 誤検出しない。未確認の挙動のため、表示はラベル止まりにする。
       const videoTrack = stream?.getVideoTracks?.()[0];
-      if (videoTrack) {
+      // 2026-11-22 05:41 #16: 明示シグナル (call:screen-share) を受け取った
+      // 後の ontrack ではヒューリスティックで上書きしない。シグナル未対応の
+      // 古いクライアント相手のときだけ従来の推測を使う。
+      if (videoTrack && !remoteScreenSharingSignaledRef.current) {
         if (!remoteCameraTrackIdRef.current) {
           remoteCameraTrackIdRef.current = videoTrack.id;
           setRemoteScreenSharing(false);
@@ -262,6 +274,10 @@ export function useWebRTCCall() {
         }
         peerUserIdRef.current.set(socketId, userId);
       }
+      // 2026-11-22 05:41 #16: 新しく参加したピアへ現在の画面共有状態を
+      // 明示する (共有中に参加したピアは ontrack だけでは共有中か分からず、
+      // 最初の映像トラックをカメラと誤認するため)。
+      s.emit("call:screen-share", { callId, screenSharing: !!screenTrackRef.current });
       // #15: offer 作成・送信の失敗を握りつぶさない。失敗時はピアを外して
       // トーストを出す (無言で接続が止まるのを防ぐ)。
       try {
@@ -327,9 +343,18 @@ export function useWebRTCCall() {
       dropPeer(socketId);
     };
 
+    // 2026-11-22 05:41 #16: 相手からの画面共有状態の明示シグナル。
+    // ontrack のヒューリスティックよりこちらを優先する (以降の ontrack では
+    // remoteScreenSharingSignaledRef を見て上書きしない)。
+    const onScreenShare = ({ screenSharing }: { screenSharing?: boolean }) => {
+      remoteScreenSharingSignaledRef.current = true;
+      setRemoteScreenSharing(!!screenSharing);
+    };
+
     s.on("call:peer-joined", onPeerJoined);
     s.on("call:signal", onSignal);
     s.on("call:peer-left", onPeerLeft);
+    s.on("call:screen-share", onScreenShare);
 
     // 前の通話のリスナーが残っていたら先に外す (startCall の二重呼び出し対策)。
     listenersCleanupRef.current?.();
@@ -337,6 +362,7 @@ export function useWebRTCCall() {
       s.off("call:peer-joined", onPeerJoined);
       s.off("call:signal", onSignal);
       s.off("call:peer-left", onPeerLeft);
+      s.off("call:screen-share", onScreenShare);
       s.off("connect", onConnect);
     };
     listenersCleanupRef.current = off;
@@ -423,6 +449,9 @@ export function useWebRTCCall() {
       await sender?.replaceTrack(camTrack || null);
     }
     setScreenSharing(false);
+    // 2026-11-22 05:41 #16: 画面共有の終了を相手へ明示シグナルで送る
+    // (共有トラックの onended 経由の停止もここを通る)。
+    if (callIdRef.current) getSocket().emit("call:screen-share", { callId: callIdRef.current, screenSharing: false });
   }, []);
 
   const toggleScreenShare = useCallback(async () => {
@@ -487,6 +516,9 @@ export function useWebRTCCall() {
       }
       screenTrack.onended = () => { stopScreenShare(); };
       setScreenSharing(true);
+      // 2026-11-22 05:41 #16: 画面共有の開始を相手へ明示シグナルで送る
+      // (相手は ontrack のトラック ID 推測ではなくこちらで表示を決める)。
+      if (callIdRef.current) getSocket().emit("call:screen-share", { callId: callIdRef.current, screenSharing: true });
     } catch {
       // 共有がキャンセルされた場合は何もしない
     }

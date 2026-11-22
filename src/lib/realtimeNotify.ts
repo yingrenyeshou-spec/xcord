@@ -23,6 +23,9 @@ export async function pushNotification(params: {
   // (ソケット配信のペイロードにだけ載せる)。
   channelId?: string | null;
   contextLabel?: string | null;
+  // 2026-11-22 0741 #15: 引用の repost 行はバナーで「引用しました」と
+  // 表示するため、引用かどうかをペイロードに載せる。
+  isQuote?: boolean;
   actor?: { id: string; username: string; displayName: string; avatarUrl: string | null; isVerified?: boolean | null; isAdmin?: boolean | null } | null;
 }) {
   try {
@@ -48,6 +51,7 @@ export async function pushNotification(params: {
       serverId: params.serverId || null,
       channelId: params.channelId || null,
       contextLabel: params.contextLabel || null,
+      isQuote: params.isQuote || false,
       createdAt: new Date().toISOString(),
       read: false,
     });

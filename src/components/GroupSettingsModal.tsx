@@ -7,11 +7,16 @@ import Avatar from "./Avatar";
 export default function GroupSettingsModal({
   group,
   isOwner,
+  canEditProfile,
   onClose,
   onSaved,
 }: {
   group: any;
   isOwner: boolean;
+  // 2026-11-22 05:41 #7: 名前・アイコン欄は管理人／オーナーだけに露出する。
+  // API 側も同じ条件で 403 にするため、ここは表示上のゲート (一般メンバーが
+  // 開いても保存できないことが分かるようにする)。
+  canEditProfile: boolean;
   onClose: () => void;
   onSaved: (updated: any) => void;
 }) {
@@ -42,7 +47,9 @@ export default function GroupSettingsModal({
     setSaving(true);
     setError("");
     try {
-      const body: any = { name: name.trim() || null, iconUrl: iconUrl || null };
+      // 2026-11-22 05:41 #7: 一般メンバーは名前・アイコンを送らない
+      // (送ると API 側で 403 になり、onlyAdminsInvite の保存まで失敗するため)。
+      const body: any = canEditProfile ? { name: name.trim() || null, iconUrl: iconUrl || null } : {};
       if (isOwner) body.onlyAdminsInvite = onlyAdminsInvite;
       const res = await fetch(`/api/groups/${group.id}`, {
         method: "PATCH",
@@ -88,9 +95,9 @@ export default function GroupSettingsModal({
           <button
             type="button"
             onClick={() => inputRef.current?.click()}
-            disabled={uploading}
+            disabled={uploading || !canEditProfile}
             className="relative group disabled:opacity-60"
-            title="アイコンを変更"
+            title={canEditProfile ? "アイコンを変更" : "アイコンの変更は管理人のみ行えます"}
           >
             <Avatar src={iconUrl} name={name || "グループ"} size={72} />
             <span className="absolute inset-0 rounded-full bg-black/40 opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity">
@@ -110,7 +117,11 @@ export default function GroupSettingsModal({
             onChange={(e) => setName(e.target.value)}
             maxLength={50}
             placeholder="グループ名を入力"
+            disabled={!canEditProfile}
           />
+          {!canEditProfile && (
+            <div className="text-xs text-muted mt-1">グループ名・アイコンの変更は管理人のみ行えます</div>
+          )}
         </div>
 
         <div className="border-t border-app pt-3">

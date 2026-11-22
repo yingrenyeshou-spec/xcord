@@ -15,7 +15,7 @@ import GifPicker from "@/components/GifPicker";
 import AttachmentGrid from "@/components/AttachmentGrid";
 import ReactionBar, { aggregateReactions } from "@/components/ReactionBar";
 import { ReplyComposerBanner, ReplyReference } from "@/components/ChatReply";
-import { startOutgoingCall } from "@/components/GlobalCallManager";
+import { startOutgoingCall, isCallActive } from "@/components/GlobalCallManager";
 import Avatar from "@/components/Avatar";
 import { runChatCommand } from "@/lib/chatCommands";
 import { usePresenceStatus } from "@/hooks/usePresenceStatus";
@@ -30,7 +30,18 @@ export default function DMChatPage() {
   const meId = (session?.user as any)?.id;
   const meName = session?.user?.name || "";
 
-  const { data: messages, mutate, isValidating } = useSWR(otherId ? `/api/dm/${otherId}` : null, fetcher);
+  const { data: messages, mutate, isValidating } = useSWR(otherId ? `/api/dm/${otherId}` : null, fetcher, { refreshInterval: 30000 });
+  // 2026-11-22 05:41 #1: 消えるメッセージは開いたままの画面でも期限で消す。
+  // サーバーは取得時にしか期限切れを除外しない (notExpiredWhere) ため、
+  // 描画側で expiresAt を見て除外し、1秒刻みで掃引する。10秒タイマーでも
+  // 最大1秒の遅れで消える。SWR の refreshInterval も 30秒にし、削除・編集の
+  // 取りこぼしも拾う。
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    const t = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(t);
+  }, []);
+  const isExpired = useCallback((m: any) => !!m?.expiresAt && new Date(m.expiresAt).getTime() <= nowMs, [nowMs]);
   // 403 等で {error} が返った場合（ブロック関係）は一覧を空にして案内を出す。
   const safeMessages = Array.isArray(messages) ? messages : [];
   const messagesError = !Array.isArray(messages) && (messages as any)?.error ? String((messages as any).error) : null;
@@ -540,6 +551,13 @@ export default function DMChatPage() {
     // 通話ボタンの連打で POST が 2 本走り DMCallLog が 2 件できないようにする
     // (送信中ガード sendingRef と同じ方式。POST 完了で解除する)。
     if (callingRef.current) return;
+    // 2026-11-22 05:41 #12: 通話中に別の相手へ発信しない。POST を先に行うと
+    // 呼び出しログだけ残るため、POST の前に弾く (startOutgoingCall 側にも
+    // 同じガードがあるが、こちらはログ作成を防ぐためのもの)。
+    if (isCallActive()) {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "通話中です。現在の通話を終了してから発信してください", kind: "discord" } }));
+      return;
+    }
     callingRef.current = true;
     try {
       const partnerName = partnerUser?.displayName || allMessages.find((m: any) => m.senderId === otherId)?.sender?.displayName || "通話";
@@ -582,14 +600,16 @@ export default function DMChatPage() {
   // (API 側も 403 を返す。SWR の古いキャッシュが残っていても表示しないための二重の防壁)。
   const allMessages = useMemo(() => {
     if (isIncomingPending) return [];
-    if (!olderMessages.length) return safeMessages;
+    // 2026-11-22 05:41 #1: 取得後に期限を迎えたものも描画から外す。
+    const live = (list: any[]) => list.filter((m) => !isExpired(m));
+    if (!olderMessages.length) return live(safeMessages);
     const seen = new Set<string>();
     const out: any[] = [];
     for (const m of [...olderMessages, ...safeMessages]) {
-      if (!seen.has(m.id)) { seen.add(m.id); out.push(m); }
+      if (!seen.has(m.id) && !isExpired(m)) { seen.add(m.id); out.push(m); }
     }
     return out;
-  }, [olderMessages, safeMessages, isIncomingPending]);
+  }, [olderMessages, safeMessages, isIncomingPending, isExpired]);
 
   // メッセージと通話ログ(不在着信含む)を1つの時系列に統合して表示する
   const timeline = useMemo(() => {

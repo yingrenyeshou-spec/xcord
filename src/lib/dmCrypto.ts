@@ -3,15 +3,26 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes } from "crypt
 /**
  * DM / グループDM のメッセージ本文の保存時暗号化 (AES-256-GCM)。
  *
- * 形式: "dm1:" + base64(iv 12B + authTag 16B + ciphertext)。
- * "dm1:" マーカーが無い文字列は暗号文ではないとみなし、そのまま返す。
+ * 形式:
+ * - 新規: "dm2:<keyId>:<base64(iv 12B + authTag 16B + ciphertext)>"
+ * - 旧:   "dm1:<base64(iv 12B + authTag 16B + ciphertext)>" (鍵 ID 無し)
+ * "dm1:"/"dm2:" マーカーが無い文字列は暗号文ではないとみなし、そのまま返す。
  * これにより暗号化前の平文行もそのまま読める (段階的移行)。
  *
- * 鍵: DM_ENCRYPTION_KEY (64 文字の hex = 32 バイト) があればそれを使う。
- * 未設定の場合は NEXTAUTH_SECRET から SHA-256 で派生させる (固定ソルト
- * "xcord-dm-encryption-v1")。専用キーの設定が望ましいが、フォールバックでも
- * NEXTAUTH_SECRET が漏れない限り復号できない。
- * 注意: 鍵を変えると過去の暗号文は復号できなくなる (decrypt は入力をそのまま返す)。
+ * 鍵 (2026-11-22 05:41 #6: 鍵ローテーション対応):
+ * - 現行鍵: DM_ENCRYPTION_KEY (64 文字の hex = 32 バイト)、鍵 ID "k1"。
+ *   未設定の場合は NEXTAUTH_SECRET から SHA-256 で派生させる (固定ソルト
+ *   "xcord-dm-encryption-v1")。専用キーの設定が望ましいが、フォールバックでも
+ *   NEXTAUTH_SECRET が漏れない限り復号できない。
+ * - 旧鍵 (復号専用): DM_ENCRYPTION_KEY_OLD (64 文字の hex)、鍵 ID "k0"。
+ *   鍵を変えるときは、変える前の DM_ENCRYPTION_KEY の値を
+ *   DM_ENCRYPTION_KEY_OLD に入れてから DM_ENCRYPTION_KEY を新しい値にする。
+ *   そうすれば過去の暗号文も復号できる (dm2 は鍵 ID で鍵を引き、dm1 は
+ *   全ての既知の鍵を順に試す)。旧鍵を残さずに鍵を変えると、従来通り
+ *   過去の暗号文は復号できなくなる (decrypt は入力をそのまま返す)。
+ * - 派生鍵 (復号専用・移行用): NEXTAUTH_SECRET から派生した鍵、鍵 ID "legacy"。
+ *   DM_ENCRYPTION_KEY を後から設定した場合でも、設定前に派生鍵で暗号化された
+ *   過去の dm1 暗号文を読めるよう、復号候補に残す。
  *
  * Fail-closed (V-H6): 両方の秘密が無い環境では、公開定数
  * `SHA-256("xcord-dm-encryption-v1:")` を鍵にしてはいけないため、起動時
@@ -21,6 +32,11 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes } from "crypt
  * の実行を伴わないので、ビルドを壊さないよう NEXT_PHASE で除外する。
  */
 const PREFIX = "dm1:";
+const PREFIX_V2 = "dm2:";
+
+const KEY_ID_CURRENT = "k1";
+const KEY_ID_OLD = "k0";
+const KEY_ID_LEGACY = "legacy";
 
 function requireConfiguredKey(): void {
   const hex = process.env.DM_ENCRYPTION_KEY;
@@ -36,11 +52,8 @@ if (process.env.NEXT_PHASE !== "phase-production-build") {
   requireConfiguredKey();
 }
 
-function getKey(): Buffer {
-  const hex = process.env.DM_ENCRYPTION_KEY;
-  if (hex && /^[0-9a-fA-F]{64}$/.test(hex)) return Buffer.from(hex, "hex");
-  // フォールバック: NEXTAUTH_SECRET から派生。NEXTAUTH_SECRET 自体は鍵として使わず、
-  // 用途別の固定ソルトを混ぜて SHA-256 で 32 バイトへ落とし込む。
+/** NEXTAUTH_SECRET から派生した鍵 (DM_ENCRYPTION_KEY 未設定時の現行鍵でもある)。 */
+function deriveLegacyKey(): Buffer {
   // 両方とも無い場合はここでも fail-closed (公開定数を鍵にしない)。
   requireConfiguredKey();
   return createHash("sha256")
@@ -48,31 +61,95 @@ function getKey(): Buffer {
     .digest();
 }
 
+type KeyEntry = { id: string; key: Buffer };
+
+/**
+ * 既知の鍵を「暗号化に使う現行鍵が先頭」で返す。
+ * - 先頭: DM_ENCRYPTION_KEY があればそれ (k1)、無ければ派生鍵 (legacy)。
+ * - 2番目以降 (復号専用): DM_ENCRYPTION_KEY_OLD (k0)、および現行鍵が
+ *   DM_ENCRYPTION_KEY の場合の派生鍵 (legacy。設定前に暗号化された dm1 用)。
+ * 形式が不正な環境変数は無視する (起動を壊さない)。
+ */
+function getKnownKeys(): KeyEntry[] {
+  const keys: KeyEntry[] = [];
+  const hex = process.env.DM_ENCRYPTION_KEY;
+  if (hex && /^[0-9a-fA-F]{64}$/.test(hex)) {
+    keys.push({ id: KEY_ID_CURRENT, key: Buffer.from(hex, "hex") });
+  } else {
+    keys.push({ id: KEY_ID_LEGACY, key: deriveLegacyKey() });
+  }
+  const oldHex = process.env.DM_ENCRYPTION_KEY_OLD;
+  if (oldHex && /^[0-9a-fA-F]{64}$/.test(oldHex)) {
+    keys.push({ id: KEY_ID_OLD, key: Buffer.from(oldHex, "hex") });
+  }
+  // 現行鍵が DM_ENCRYPTION_KEY の場合、設定前に派生鍵で暗号化された
+  // dm1 暗号文の復号用に派生鍵も候補に入れる。
+  if (keys[0].id === KEY_ID_CURRENT && process.env.NEXTAUTH_SECRET) {
+    keys.push({ id: KEY_ID_LEGACY, key: deriveLegacyKey() });
+  }
+  return keys;
+}
+
+/** 暗号化に使う現行鍵 (先頭)。 */
+function getKey(): Buffer {
+  return getKnownKeys()[0].key;
+}
+
+function tryDecryptWithKey(buf: Buffer, key: Buffer): string | null {
+  try {
+    if (buf.length < 28) return null; // iv(12) + tag(16) に満たない = 壊れた値
+    const iv = buf.subarray(0, 12);
+    const tag = buf.subarray(12, 28);
+    const ciphertext = buf.subarray(28);
+    const decipher = createDecipheriv("aes-256-gcm", key, iv);
+    decipher.setAuthTag(tag);
+    return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString("utf8");
+  } catch {
+    return null;
+  }
+}
+
 /** 平文 → 暗号文 (base64)。空文字はそのまま返す (画像のみメッセージ用)。 */
 export function encrypt(text: string): string {
   if (!text) return text;
-  const key = getKey();
+  const known = getKnownKeys();
+  const { id, key } = known[0];
   const iv = randomBytes(12);
   const cipher = createCipheriv("aes-256-gcm", key, iv);
   const ciphertext = Buffer.concat([cipher.update(text, "utf8"), cipher.final()]);
   const tag = cipher.getAuthTag();
-  return PREFIX + Buffer.concat([iv, tag, ciphertext]).toString("base64");
+  return `${PREFIX_V2}${id}:` + Buffer.concat([iv, tag, ciphertext]).toString("base64");
 }
 
-/** 暗号文 → 平文。暗号文の形でなければ入力をそのまま返す (旧平文行の互換用)。 */
+/**
+ * 暗号文 → 平文。暗号文の形でなければ入力をそのまま返す (旧平文行の互換用)。
+ * dm2 は鍵 ID で鍵を引き、見つからなければ全ての既知の鍵を試す。
+ * dm1 (鍵 ID 無し) は全ての既知の鍵を順に試す (ローテーション前の暗号文用)。
+ * どの鍵でも復号できない場合は暗号文のまま返す (画面を落とさない)。
+ */
 export function decrypt(b64: string): string {
-  if (!b64 || !b64.startsWith(PREFIX)) return b64;
-  try {
-    const buf = Buffer.from(b64.slice(PREFIX.length), "base64");
-    if (buf.length < 28) return b64; // iv(12) + tag(16) に満たない = 壊れた値
-    const iv = buf.subarray(0, 12);
-    const tag = buf.subarray(12, 28);
-    const ciphertext = buf.subarray(28);
-    const decipher = createDecipheriv("aes-256-gcm", getKey(), iv);
-    decipher.setAuthTag(tag);
-    return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString("utf8");
-  } catch {
-    // 鍵違い・破損などで復号できない場合は暗号文のまま返す (画面を落とさない)。
+  if (!b64) return b64;
+  const known = getKnownKeys();
+  if (b64.startsWith(PREFIX_V2)) {
+    const rest = b64.slice(PREFIX_V2.length);
+    const sep = rest.indexOf(":");
+    if (sep > 0) {
+      const keyId = rest.slice(0, sep);
+      const buf = Buffer.from(rest.slice(sep + 1), "base64");
+      const ordered = [...known].sort((a, b) => (a.id === keyId ? -1 : b.id === keyId ? 1 : 0));
+      for (const { key } of ordered) {
+        const out = tryDecryptWithKey(buf, key);
+        if (out !== null) return out;
+      }
+    }
     return b64;
   }
+  if (!b64.startsWith(PREFIX)) return b64;
+  const buf = Buffer.from(b64.slice(PREFIX.length), "base64");
+  for (const { key } of known) {
+    const out = tryDecryptWithKey(buf, key);
+    if (out !== null) return out;
+  }
+  // 鍵違い・破損などで復号できない場合は暗号文のまま返す (画面を落とさない)。
+  return b64;
 }

@@ -9,13 +9,23 @@ import Avatar from "@/components/Avatar";
 import NotesBar from "@/components/NotesBar";
 import { usePresenceStatus } from "@/hooks/usePresenceStatus";
 
-const fetcher = (url: string) => fetch(url).then((r) => r.json());
+const fetcher = async (url: string) => {
+  const r = await fetch(url);
+  // 2026-11-22 日次 #10: !r.ok 時に throw し、SWR の error で失敗を表示する。
+  // 従来は { error } を空配列扱いにして「会話履歴はまだありません」と誤表示した。
+  if (!r.ok) {
+    const err: any = new Error(`読み込みに失敗しました (${r.status})`);
+    err.status = r.status;
+    throw err;
+  }
+  return r.json();
+};
 
 export default function DMListPage() {
   // DM一覧・グループ・申請はソケット (RealtimeConnector の refreshUnreadSoon)
   // で即時更新されるため、ポーリングは取りこぼし対策の保険のみ (10秒→30秒→60秒)。
-  const { data, mutate } = useSWR("/api/dm", fetcher, { refreshInterval: 60000 });
-  const { data: groups, mutate: mutateGroups } = useSWR("/api/groups", fetcher, { refreshInterval: 60000 });
+  const { data, error: dmError, mutate } = useSWR("/api/dm", fetcher, { refreshInterval: 60000 });
+  const { data: groups, error: groupsError, mutate: mutateGroups } = useSWR("/api/groups", fetcher, { refreshInterval: 60000 });
   const { data: requestsData, mutate: mutateRequests } = useSWR("/api/dm/requests", fetcher, { refreshInterval: 60000 });
   const requests: any[] = requestsData?.requests || [];
   const respondRequest = async (fromUserId: string, action: "accept" | "decline") => {
@@ -400,6 +410,16 @@ export default function DMListPage() {
                 </Link>
               );
             })
+          ) : (dmError || groupsError) ? (
+            <div className="discord-dm-empty-row">
+              一覧の読み込みに失敗しました{" "}
+              <button
+                onClick={() => { mutate(); mutateGroups(); mutateRequests(); }}
+                className="underline"
+              >
+                再試行
+              </button>
+            </div>
           ) : (
             <div className="discord-dm-empty-row">会話履歴はまだありません</div>
           )}

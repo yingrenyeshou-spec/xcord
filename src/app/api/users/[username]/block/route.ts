@@ -70,5 +70,22 @@ export async function POST(_: Request, context: { params: Promise<{ username: st
       ],
     },
   });
+  // 2026-11-22 0741 #11: 配信後に管理者をブロックしても全体通知が残る
+  // のを防ぐ。相手を actor とする未読の announcement 行を消す。
+  await prisma.notification.deleteMany({
+    where: { type: "announcement", recipientId: session.user.id, actorId: target.id, read: false },
+  });
+  // 2026-11-22 0741 #12: ブロック後も配信済みの未読の投稿通知（購読経由）
+  // が残るのを防ぐ。両方向とも消す。
+  await prisma.notification.deleteMany({
+    where: {
+      type: "post",
+      read: false,
+      OR: [
+        { recipientId: session.user.id, actorId: target.id },
+        { recipientId: target.id, actorId: session.user.id },
+      ],
+    },
+  });
   return NextResponse.json({ blocked: true });
 }

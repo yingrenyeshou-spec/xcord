@@ -207,6 +207,10 @@ export default function ProfilePage() {
   const isFollowing = following ?? user?.isFollowing;
   const isFollowRequested = followRequested ?? user?.followRequested;
   const isPostNotifySubscribed = postNotifySubscribed ?? user?.postNotifySubscribed;
+  // 2026-11-22 日次 #11: ブロック関係ではフォロー／ベルは API が 403 を返す
+  // ため、押せるままにしない。鍵アカ＋未フォローのベルも 403 のため同様。
+  const isBlockedRelation = !!(user?.isBlocked || user?.blockedByThem);
+  const bellUnavailable = isBlockedRelation || (!!user?.isPrivate && !isFollowing);
   const isFriend = !!friendStatus?.isFriend;
   const hasMutualFollow = !!friendStatus?.mutual;
   const online = !!(user?.id && presence[user.id]);
@@ -375,14 +379,14 @@ export default function ProfilePage() {
                 <Link href={`/dm/${user.id}`} className="btn-ghost border border-app p-2" title="DM"><MessageCircle size={16} /></Link>
                 <button
                   onClick={togglePostNotify}
-                  disabled={notifyBusy}
-                  className={`btn-ghost border border-app p-2 ${isPostNotifySubscribed ? "accent" : ""}`}
-                  title={isPostNotifySubscribed ? "投稿通知をオフにする" : "新しい投稿を通知で受け取る"}
+                  disabled={notifyBusy || bellUnavailable}
+                  className={`btn-ghost border border-app p-2 ${isPostNotifySubscribed ? "accent" : ""} ${bellUnavailable ? "opacity-50 cursor-not-allowed" : ""}`}
+                  title={isBlockedRelation ? "ブロック関係のため投稿通知は購読できません" : user.isPrivate && !isFollowing ? "鍵アカウントの投稿通知はフォロワーのみ購読できます" : isPostNotifySubscribed ? "投稿通知をオフにする" : "新しい投稿を通知で受け取る"}
                 >
                   {isPostNotifySubscribed ? <BellRing size={16} /> : <Bell size={16} />}
                 </button>
                 <div className="flex items-center gap-1.5">
-                  <button onClick={toggleFollow} disabled={followBusy} className={isFollowing ? "btn-ghost border border-app" : "btn"}>
+                  <button onClick={toggleFollow} disabled={followBusy || isBlockedRelation} title={isBlockedRelation ? "ブロック関係のためフォローできません" : undefined} className={`${isFollowing ? "btn-ghost border border-app" : "btn"} ${isBlockedRelation ? "opacity-50 cursor-not-allowed" : ""}`}>
                     {isFollowing ? "フォロー中" : isFollowRequested ? "申請中 (タップで取消)" : user.isPrivate ? "フォローして閲覧" : "フォロー"}
                   </button>
                   {friendStatus?.theyFollowYou && (
