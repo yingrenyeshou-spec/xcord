@@ -39,7 +39,12 @@ import { KINGNU_SONGS } from "./kingnuBgm";
 import { HIGEDAN_SONGS } from "./higedanBgm";
 import { INMUKING_SONGS } from "./inmukingBgm";
 import { versionedAudioUrl } from "./audioCacheVersion";
-import { loadAudioWithFallback } from "./audioSource";
+import {
+  resolveAudioSource,
+  startMegaFlacDownload,
+  type MegaFlacDownload,
+} from "./audioSource";
+import type { MegaFlacEntry } from "./megaFlac";
 import { saveMusicQueueSnapshot, clearMusicQueueSnapshot } from "./musicQueue";
 
 export type IllitSongId = string;
@@ -2073,6 +2078,47 @@ let illitFlacStopping = false;
 let illitAudioQuality = "Opus";
 /** FLAC 進捗通知の最終送信時刻 (throttle 用)。 */
 let illitFlacLastProgressEmit = 0;
+/** デコード済み FLAC バッファのキャッシュ (最大 2 曲)。
+ *  プリフェッチした次曲と、直前に再生した曲を残し、
+ *  曲戻し・再タップを即再生にする。 */
+const illitFlacBufferCache = new Map<string, AudioBuffer>();
+const ILLIT_FLAC_CACHE_MAX = 2;
+/** 今の曲の FLAC が全ファイル分デコード済みか。false = プレフィックス再生中。 */
+let illitFlacFullReady = false;
+/** 今の曲でデコード済みのプレフィックスの平文バイト数。 */
+let illitFlacPrefixBytes = 0;
+/** 今の曲の FLAC ダウンロードが失敗したか (プレフィックス再生中の
+ *  末尾到達を曲終了扱いにするため)。 */
+let illitFlacDownloadFailed = false;
+/** 進行中の FLAC ダウンロード (曲ごと。プリフェッチ分も含む)。 */
+const illitFlacDownloads = new Map<string, MegaFlacDownload>();
+/** 進行中の FLAC 読み込みの世代 (曲切り替えで古い非同期処理を捨てる)。 */
+let illitFlacLoadGen = 0;
+/** プレフィックスの先頭バイト数 (初回再生の開始目安。6MiB ≈ 25 秒分)。 */
+const ILLIT_FLAC_FIRST_PREFIX_BYTES = 6 * 1024 * 1024;
+/** プレフィックス拡大の最小幅 (到着量がデコード済みの 2 倍かつ
+ *  +4MiB 以上になったらデコードし直す)。 */
+const ILLIT_FLAC_PREFIX_GROW_BYTES = 4 * 1024 * 1024;
+/** プレフィックス到着の待ち時間の上限 (超えたら Opus へフォールバック)。 */
+const ILLIT_FLAC_FIRST_PREFIX_TIMEOUT_MS = 90_000;
+/** プレフィックスの範囲外へのシーク予約 (全バッファ到着まで待つ)。 */
+let illitFlacPendingSeekSec: number | null = null;
+
+/** 短い待ち (ポーリング用)。 */
+function illitSleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** デコード済み FLAC バッファをキャッシュに入れる (最大 2 曲。古いものから捨てる)。 */
+function cacheIllitFlacBuffer(songId: string, buf: AudioBuffer): void {
+  illitFlacBufferCache.delete(songId);
+  illitFlacBufferCache.set(songId, buf);
+  while (illitFlacBufferCache.size > ILLIT_FLAC_CACHE_MAX) {
+    const oldest = illitFlacBufferCache.keys().next().value;
+    if (oldest === undefined) break;
+    illitFlacBufferCache.delete(oldest);
+  }
+}
 
 /** 再生位置の変化の購読 (GlobalMusicMiniPlayer の進捗更新用)。
  * Audio 要素の timeupdate / loadedmetadata / seeked / pause / play /
@@ -2298,20 +2344,25 @@ function illitFlacPosition(): number | null {
   );
 }
 
-/** FLAC の全体の長さ (秒)。 */
+/** FLAC の全体の長さ (秒)。プレフィックス再生中は曲の実測長さを
+ *  全体の長さにする (進捗バー・シーク位置が正しくなる)。 */
 function illitFlacDuration(): number {
-  return illitFlacBuffer ? illitFlacBuffer.duration : 0;
+  if (!illitFlacBuffer) return 0;
+  if (!illitFlacFullReady && illitSong?.durationSec) return illitSong.durationSec;
+  return illitFlacBuffer.duration;
 }
 
-/** FLAC が末尾まで到達したか。 */
+/** FLAC が末尾まで到達したか。プレフィックス再生中は、DL が失敗して
+ *  続きが来ない場合にだけプレフィックス末尾で曲終了扱いにする。 */
 function illitFlacEnded(): boolean {
   if (!illitFlacActive || !illitFlacBuffer) return false;
+  if (!illitFlacFullReady && !illitFlacDownloadFailed) return false;
   const pos = illitFlacPosition();
   return pos != null && pos >= illitFlacBuffer.duration - 0.05;
 }
 
-/** FLAC のソースだけを止める (バッファと音質表示は残す。
- *  曲切り替え時は呼び出し側で illitFlacBuffer = null とする)。 */
+/** FLAC のソースだけを止める (バッファは残す。曲切り替え時は
+ *  呼び出し側がキャッシュへ退避する)。 */
 function stopIllitFlacSource(): void {
   const src = illitFlacSource;
   illitFlacSource = null;
@@ -2339,12 +2390,27 @@ function stopIllitFlacSource(): void {
   }
 }
 
-/** FLAC の再生を完全に止める (曲切り替え・停止時)。 */
+/** FLAC の再生を完全に止める (曲切り替え・停止時)。今の曲以外の
+ *  ダウンロードも止める (プリフェッチ済みの今の曲の DL は残す)。 */
 function stopIllitFlac(): void {
   stopIllitFlacSource();
   illitFlacActive = false;
   illitFlacPausedAt = null;
   illitFlacOffsetSec = 0;
+  illitFlacFullReady = false;
+  illitFlacPrefixBytes = 0;
+  illitFlacDownloadFailed = false;
+  illitFlacPendingSeekSec = null;
+  for (const [id, dl] of [...illitFlacDownloads]) {
+    if (id !== illitSong?.id) {
+      try {
+        dl.cancel();
+      } catch {
+        /* なくても動く */
+      }
+      illitFlacDownloads.delete(id);
+    }
+  }
 }
 
 /** FLAC を offsetSec (秒) の位置から鳴らし始める。既存のソースは止める。 */
@@ -2396,10 +2462,19 @@ function resumeIllitFlac(): void {
   startIllitFlacSource(pos);
 }
 
-/** FLAC を指定位置 (秒) へシークする。 */
+/** FLAC を指定位置 (秒) へシークする。プレフィックスの範囲外への
+ *  シークは、全バッファ到着まで予約だけして待つ。 */
 function seekIllitFlacTo(sec: number): void {
   if (!illitFlacActive || !illitFlacBuffer) return;
-  const target = Math.min(Math.max(0, sec), Math.max(0, illitFlacBuffer.duration - 0.05));
+  const bufDur = illitFlacBuffer.duration;
+  if (!illitFlacFullReady && sec > bufDur - 0.05) {
+    illitFlacPendingSeekSec = Math.min(
+      Math.max(0, sec),
+      Math.max(0, (illitSong?.durationSec ?? bufDur) - 0.05),
+    );
+    return;
+  }
+  const target = Math.min(Math.max(0, sec), Math.max(0, bufDur - 0.05));
   if (illitFlacPausedAt != null) {
     illitFlacPausedAt = target;
     return;
@@ -2447,54 +2522,341 @@ function playIllitAudioEl(el: HTMLAudioElement): void {
   }
 }
 
-/** 原曲音源の再生を開始する (非同期)。読み込みに失敗したら
- * illitAudioFailed を立て、illitTick がシンセにフォールバックする。 */
-async function startIllitAudioEl(song: IllitSong): Promise<void> {
-  stopIllitAudioEl();
-  if (typeof window === "undefined" || typeof Audio === "undefined") {
-    illitAudioFailed = true;
+/** FLAC のバッファを差し替える (プレフィックス→フル、プレフィックスの拡大)。
+ *  同じ位置・同じ音量で 80ms クロスフェードするため、切り替えは聞こえない
+ *  (中身は同じマスターのため位相も一致する)。一時停止中は音を出さず
+ *  バッファだけ差し替える。シーク予約が新しいバッファの範囲内なら適用する。 */
+function swapIllitFlacBuffer(nextBuf: AudioBuffer, fullReady: boolean): void {
+  const ctx = illitAudioCtx;
+  if (!ctx || !illitFlacBuffer) return;
+  const pos = illitFlacPausedAt ?? illitFlacPosition() ?? 0;
+  const wasPaused = illitFlacPausedAt != null;
+  const oldSrc = illitFlacSource;
+  const oldGain = illitFlacGain;
+  const offset = Math.min(Math.max(0, pos), Math.max(0, nextBuf.duration - 0.05));
+  if (wasPaused) {
+    illitFlacBuffer = nextBuf;
+    illitFlacFullReady = fullReady;
+    illitFlacPausedAt = offset;
+    if (illitFlacPendingSeekSec != null && illitFlacPendingSeekSec <= nextBuf.duration - 0.05) {
+      illitFlacPausedAt = illitFlacPendingSeekSec;
+      illitFlacPendingSeekSec = null;
+    }
     return;
   }
-  // MEGA FLAC があれば先に試す。取得・復号に失敗したら Git Opus に
-  // フォールバックする (loadAudioWithFallback が Opus を返す)。
-  const loaded = await loadAudioWithFallback(song);
-  // 読み込み中に曲が変わっていたら破棄する。
-  if (illitSong?.id !== song.id) return;
-  if (loaded.flacBytes) {
-    const ctx = ensureIllitAudio();
-    if (ctx) {
+  const gain = ctx.createGain();
+  gain.gain.value = 0;
+  gain.connect(ctx.destination);
+  const src = ctx.createBufferSource();
+  src.buffer = nextBuf;
+  src.connect(gain);
+  const now = ctx.currentTime;
+  gain.gain.setValueAtTime(0, now);
+  gain.gain.linearRampToValueAtTime(illitVolume, now + 0.08);
+  if (oldGain) {
+    try {
+      oldGain.gain.setValueAtTime(oldGain.gain.value, now);
+      oldGain.gain.linearRampToValueAtTime(0, now + 0.08);
+    } catch {
+      /* なくても動く */
+    }
+  }
+  illitFlacStopping = false;
+  src.onended = () => {
+    if (illitFlacStopping || illitFlacSource !== src) return;
+    if (illitSong == null || illitTimer == null || illitSuspended) return;
+    if (illitFlacEnded()) onIllitAudioEnded();
+  };
+  illitFlacGain = gain;
+  illitFlacSource = src;
+  illitFlacBuffer = nextBuf;
+  illitFlacFullReady = fullReady;
+  illitFlacOffsetSec = offset;
+  illitFlacStartCtx = now;
+  illitFlacPausedAt = null;
+  if (illitFlacPendingSeekSec != null) {
+    const seek = illitFlacPendingSeekSec;
+    illitFlacPendingSeekSec = null;
+    if (seek <= nextBuf.duration - 0.05) seekIllitFlacTo(seek);
+    else illitFlacPendingSeekSec = seek;
+  }
+  try {
+    src.start(0, offset);
+  } catch {
+    /* 開始できなければ tick のフォールバックに任せる */
+  }
+  window.setTimeout(() => {
+    try {
+      oldSrc?.stop();
+    } catch {
+      /* なくても動く */
+    }
+    try {
+      oldSrc?.disconnect();
+    } catch {
+      /* なくても動く */
+    }
+    try {
+      oldGain?.disconnect();
+    } catch {
+      /* なくても動く */
+    }
+  }, 120);
+  emitIllitPlayerProgress();
+}
+
+/** プレフィックス再生中に、到着した分だけプレフィックスを広げる。
+ *  到着量がデコード済みの 2 倍 (かつ +4MiB 以上) になったら
+ *  デコードし直してクロスフェードで差し替える。 */
+async function growIllitFlacPrefix(song: IllitSong, dl: MegaFlacDownload, gen: number): Promise<void> {
+  const ctx = illitAudioCtx;
+  if (!ctx) return;
+  while (
+    gen === illitFlacLoadGen &&
+    illitSong?.id === song.id &&
+    illitFlacActive &&
+    !illitFlacFullReady
+  ) {
+    const downloaded = dl.plainDownloaded();
+    const decoded = illitFlacPrefixBytes;
+    if (
+      downloaded < dl.total() &&
+      downloaded >= decoded * 2 &&
+      downloaded - decoded >= ILLIT_FLAC_PREFIX_GROW_BYTES
+    ) {
       try {
-        const ab = loaded.flacBytes.slice().buffer as ArrayBuffer;
-        const decoded = await ctx.decodeAudioData(ab);
-        if (illitSong?.id !== song.id) return;
-        illitFlacBuffer = decoded;
-        illitAudioQuality = loaded.qualityLabel;
+        const prefix = dl.plainPrefix(downloaded);
+        const buf = await ctx.decodeAudioData(prefix.slice().buffer as ArrayBuffer);
+        if (
+          gen !== illitFlacLoadGen ||
+          illitSong?.id !== song.id ||
+          !illitFlacActive ||
+          illitFlacFullReady
+        ) {
+          return;
+        }
+        illitFlacPrefixBytes = downloaded;
+        swapIllitFlacBuffer(buf, false);
+      } catch {
+        // 拡大デコード失敗 → そのまま今のプレフィックスで続ける。
+      }
+    }
+    await illitSleep(500);
+  }
+}
+
+/** FLAC の全 DL 完了時の処理: フルバッファにデコードして差し替え、
+ *  キャッシュに入れる。プレフィックス再生が始まる前に終わった場合は
+ *  そのままフルで再生開始する。 */
+async function finishIllitFlacDownload(song: IllitSong, dl: MegaFlacDownload, gen: number): Promise<void> {
+  let plain: Uint8Array;
+  try {
+    plain = await dl.done;
+  } catch {
+    if (gen === illitFlacLoadGen && illitSong?.id === song.id) illitFlacDownloadFailed = true;
+    return;
+  }
+  if (gen !== illitFlacLoadGen || illitSong?.id !== song.id) return;
+  const ctx = illitAudioCtx;
+  if (!ctx) return;
+  try {
+    const full = await ctx.decodeAudioData(plain.slice().buffer as ArrayBuffer);
+    if (gen !== illitFlacLoadGen || illitSong?.id !== song.id) return;
+    cacheIllitFlacBuffer(song.id, full);
+    illitFlacDownloads.delete(song.id);
+    if (illitFlacActive && illitFlacBuffer) {
+      swapIllitFlacBuffer(full, true);
+    } else if (illitSong?.id === song.id && !illitFlacActive) {
+      // まだ何も鳴っていない (プレフィックス失敗時など) → フルで開始。
+      illitFlacBuffer = full;
+      illitFlacFullReady = true;
+      illitFlacPrefixBytes = plain.length;
+      illitAudioQuality = resolveAudioSource(song).qualityLabel;
+      illitFlacActive = true;
+      const seekSec =
+        illitPendingSeek && illitPendingSeek.songId === song.id
+          ? illitPendingSeek.positionSec
+          : null;
+      if (illitPendingSeek && illitPendingSeek.songId === song.id) illitPendingSeek = null;
+      if (illitSuspended) {
+        illitFlacPausedAt = seekSec ?? 0;
+      } else {
+        startIllitFlacSource(seekSec ?? 0);
+      }
+      emitIllitPlayer();
+    }
+    maybePrefetchIllitNext();
+  } catch {
+    illitFlacDownloads.delete(song.id);
+    // フルデコード失敗。プレフィックス再生中ならそのまま続ける。
+    // そうでなければ呼び出し側が Opus へフォールバックする。
+  }
+}
+
+/** FLAC をストリーミング再生する (プレフィックス→フル)。
+ *  再生開始できたら true、FLAC が使えなかったら false
+ *  (呼び出し側は Opus にフォールバックする)。 */
+async function playIllitFlacStreaming(
+  song: IllitSong,
+  entry: MegaFlacEntry,
+  gen: number,
+): Promise<boolean> {
+  const ctx = ensureIllitAudio();
+  if (!ctx) return false;
+  let dl = illitFlacDownloads.get(song.id);
+  if (!dl) {
+    illitFlacDownloadFailed = false;
+    dl = startMegaFlacDownload(entry);
+    illitFlacDownloads.set(song.id, dl);
+  }
+  // 全 DL の完了を別途走らせる (フル到着時の差し替え用)。
+  void finishIllitFlacDownload(song, dl, gen);
+  const seekSec =
+    illitPendingSeek && illitPendingSeek.songId === song.id ? illitPendingSeek.positionSec : null;
+  // プレフィックスの初回到着を待つ (100ms 間隔・最大 90 秒)。
+  const deadline = Date.now() + ILLIT_FLAC_FIRST_PREFIX_TIMEOUT_MS;
+  while (Date.now() < deadline) {
+    if (gen !== illitFlacLoadGen || illitSong?.id !== song.id) return false;
+    if (illitFlacActive && illitSong?.id === song.id) return true;
+    if (dl.failed()) return false;
+    if (dl.plainDownloaded() >= ILLIT_FLAC_FIRST_PREFIX_BYTES) {
+      try {
+        const prefix = dl.plainPrefix(ILLIT_FLAC_FIRST_PREFIX_BYTES);
+        const buf = await ctx.decodeAudioData(prefix.slice().buffer as ArrayBuffer);
+        if (gen !== illitFlacLoadGen || illitSong?.id !== song.id) return false;
+        // リロード復帰のシーク位置がプレフィックスの範囲外なら、
+        // プレフィックス再生は始めずフル到着を待つ
+        // (finishIllitFlacDownload が illitPendingSeek を適用する)。
+        if (seekSec != null && seekSec > buf.duration - 0.05) {
+          break;
+        }
+        illitFlacBuffer = buf;
+        illitFlacPrefixBytes = ILLIT_FLAC_FIRST_PREFIX_BYTES;
+        illitFlacFullReady = false;
+        illitAudioQuality = resolveAudioSource(song).qualityLabel;
         illitFlacActive = true;
-        // リロード復帰のシーク位置があれば適用する (読み込み中なら完了後に)。
-        const seekSec =
-          illitPendingSeek && illitPendingSeek.songId === song.id
-            ? illitPendingSeek.positionSec
-            : null;
         if (illitPendingSeek && illitPendingSeek.songId === song.id) illitPendingSeek = null;
         if (illitSuspended) {
           // /games 進入中に読み込みが終わった場合：ここで鳴らさない。
-          // resumeIllitBgm が離れたときに止めた位置から鳴らす。
           illitFlacPausedAt = seekSec ?? 0;
         } else {
           startIllitFlacSource(seekSec ?? 0);
         }
         emitIllitPlayer();
-        return;
+        void growIllitFlacPrefix(song, dl, gen);
+        return true;
       } catch {
-        // デコード失敗 → Opus にフォールバックする。
-        illitFlacBuffer = null;
-        illitFlacActive = false;
+        // プレフィックスのデコード失敗 → 全 DL 待ちに切り替える。
+        break;
       }
     }
+    await illitSleep(100);
   }
+  // プレフィックス再生できなかった場合: 全 DL の完了を待つ。
+  try {
+    await dl.done;
+  } catch {
+    return false;
+  }
+  const t1 = Date.now() + 5000;
+  while (Date.now() < t1) {
+    if (gen !== illitFlacLoadGen || illitSong?.id !== song.id) return false;
+    if (illitFlacActive && illitSong?.id === song.id) return true;
+    if (dl.failed()) return false;
+    await illitSleep(100);
+  }
+  return illitFlacActive && illitSong?.id === song.id;
+}
+
+/** 次の曲を先読みする (キュー再生時のみ)。今の曲のフル読み込みが
+ *  終わってから始める (MEGA の ~2MB/s を今の曲と分け合わないため)。
+ *  FLAC は DL＋全デコードまで済ませてキャッシュに置き、
+ *  Opus は Blob URL を作っておく。失敗は無視する
+ *  (本番の読み込みで再試行する)。 */
+function maybePrefetchIllitNext(): void {
+  if (illitMode !== "queue" || illitTimer == null || illitUserStopped) return;
+  const nextId = getIllitNextSongId();
+  if (!nextId || nextId === illitSong?.id) return;
+  const next = getIllitSong(nextId);
+  if (!next.audioFile) return;
+  if (illitFlacBufferCache.has(nextId)) return;
+  const curId = illitSong?.id;
+  const resolved = resolveAudioSource(next);
+  if (resolved.kind === "git-opus" || !resolved.megaEntry) {
+    void getIllitAudioUrl(next).catch(() => {});
+    return;
+  }
+  if (illitFlacDownloads.has(nextId)) return;
+  const entry = resolved.megaEntry;
+  const dl = startMegaFlacDownload(entry);
+  illitFlacDownloads.set(nextId, dl);
+  void (async () => {
+    try {
+      const plain = await dl.done;
+      if (illitSong?.id !== curId && illitSong?.id !== nextId) return;
+      const ctx = illitAudioCtx;
+      if (!ctx) return;
+      const full = await ctx.decodeAudioData(plain.slice().buffer as ArrayBuffer);
+      cacheIllitFlacBuffer(nextId, full);
+    } catch {
+      /* 先読み失敗は無視 (本番の読み込みで再試行する) */
+    } finally {
+      illitFlacDownloads.delete(nextId);
+    }
+  })();
+}
+
+/** 原曲音源の再生を開始する (非同期)。読み込みに失敗したら
+ * illitAudioFailed を立て、illitTick がシンセにフォールバックする。 */
+async function startIllitAudioEl(song: IllitSong): Promise<void> {
+  stopIllitAudioEl();
+  illitAudioFailed = false;
+  illitAudioQuality = null;
+  illitFlacLoadGen += 1;
+  const gen = illitFlacLoadGen;
+  if (typeof window === "undefined" || typeof Audio === "undefined") {
+    illitAudioFailed = true;
+    return;
+  }
+  if (!song.audioFile) return;
+  const ctx = ensureIllitAudio();
+  if (!ctx) return;
+  const resolved = resolveAudioSource(song);
+  // FLAC: まずキャッシュを当てる (プリフェッチ済み・直前に再生した曲)。
+  if (resolved.megaEntry) {
+    const cached = illitFlacBufferCache.get(song.id);
+    if (cached) {
+      illitFlacBuffer = cached;
+      illitFlacPrefixBytes = resolved.megaEntry.size;
+      illitFlacFullReady = true;
+      illitAudioQuality = resolved.qualityLabel;
+      illitFlacActive = true;
+      const seekSec =
+        illitPendingSeek && illitPendingSeek.songId === song.id ? illitPendingSeek.positionSec : null;
+      if (illitPendingSeek && illitPendingSeek.songId === song.id) illitPendingSeek = null;
+      if (illitSuspended) {
+        // /games 進入中に読み込みが終わった場合：ここで鳴らさない。
+        illitFlacPausedAt = seekSec ?? 0;
+      } else {
+        startIllitFlacSource(seekSec ?? 0);
+      }
+      emitIllitPlayer();
+      maybePrefetchIllitNext();
+      return;
+    }
+    // FLAC があれば FLAC を優先。プレフィックスから再生開始する
+    // (全 DL 待ちはしない。45MB の曲で 20 秒以上かかるため)。
+    const ok = await playIllitFlacStreaming(song, resolved.megaEntry, gen);
+    if (gen !== illitFlacLoadGen || illitSong?.id !== song.id) return;
+    if (ok) return;
+    // FLAC が失敗したら Opus へフォールバックする
+    // (Opus も無ければ getIllitAudioUrl が null を返してシンセへ)。
+  }
+  // Opus: 全文取得は変わらない (平均 3MB ほどで、b64 デコードは数十 ms
+  // のため、ボトルネックは MEGA FLAC ほどではない)。
   const url = await getIllitAudioUrl(song);
   // 読み込み中に曲が変わっていたら破棄する。
-  if (!url || illitSong?.id !== song.id) {
+  if (gen !== illitFlacLoadGen || !url || illitSong?.id !== song.id) {
     if (!url) illitAudioFailed = true;
     return;
   }
@@ -2542,6 +2904,7 @@ async function startIllitAudioEl(song: IllitSong): Promise<void> {
   if (illitSuspended) return;
   playIllitAudioEl(el);
   emitIllitPlayer();
+  maybePrefetchIllitNext();
 }
 
 /** 原曲音源を最初から再生し直す (リピート / ループ用)。
@@ -2606,6 +2969,11 @@ function loadIllitSong(song: IllitSong, startTime: number, opts?: { fromStart?: 
   resetIllitIndices(startTime);
   // シンセ曲はエンジンを先読みしておく (原曲音源の曲は読まない)。
   if (!song.audioFile) void ensureIllitSynth().catch(() => {});
+  // 直前の曲のデコード済み FLAC バッファをキャッシュに退避する
+  // (全ファイル分デコード済みのときだけ)。曲戻し・再タップが即再生になる。
+  if (illitFlacBuffer && illitFlacFullReady && illitSong && illitSong.id !== song.id) {
+    cacheIllitFlacBuffer(illitSong.id, illitFlacBuffer);
+  }
   stopIllitAudioEl();
   if (song.audioFile) {
     void startIllitAudioEl(song);
@@ -3299,6 +3667,12 @@ function haltIllitAudio(): void {
   illitPendingSeek = null;
   illitAudioBlocked = false;
   illitAudioQuality = "Opus";
+  // デコード済みの FLAC バッファをキャッシュに退避する (全ファイル分
+  // デコード済みのときだけ。プレフィックスだけのものは部分的なので
+  // 捨てる)。次に同じ曲を選んだら即再生できる。
+  if (illitFlacBuffer && illitFlacFullReady && illitSong) {
+    cacheIllitFlacBuffer(illitSong.id, illitFlacBuffer);
+  }
   illitFlacBuffer = null;
   stopIllitAudioEl();
   illitSynthMod?.stopIllitSynthNodes();
