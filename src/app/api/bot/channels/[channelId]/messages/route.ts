@@ -5,6 +5,7 @@ import { isRateLimited } from "@/lib/rateLimit";
 import { pushChannelMessage, pushUnreadChanged } from "@/lib/realtimeNotify";
 import { getChannelAudience } from "@/lib/channelAudience";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
+import { dmCreateSchema } from "@/lib/validation";
 
 // Bot 実行エンドポイント（B-53、公開）。
 // POST /api/bot/channels/:channelId/messages
@@ -52,6 +53,11 @@ export async function POST(req: Request, context: { params: Promise<{ channelId:
   if (!body) body = {};
   const content = String(body.content || "").trim().slice(0, 2000);
   if (!content) return NextResponse.json({ error: "content は必須です" }, { status: 400 });
+  // 1741 #2: Webhook ルートと同じく dmCreateSchema で制御文字を弾く。
+  // 通さないと NUL 等を含む投稿ができ、\u0000 は Postgres の text 列が拒否して 500 になる。
+  if (!dmCreateSchema.safeParse({ content, images: [] }).success) {
+    return NextResponse.json({ error: "入力内容が不正です" }, { status: 400 });
+  }
   const msg = await prisma.channelMessage.create({
     data: {
       content,

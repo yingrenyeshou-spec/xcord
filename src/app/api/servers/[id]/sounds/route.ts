@@ -4,6 +4,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { hasServerPermission } from "@/lib/permissions";
 import { safeHref } from "@/lib/safeHref";
+import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
 import { safeText } from "@/lib/validation";
 
 // サウンドボード: 1サーバー最大8個の短い効果音 (Discord のサウンドボード相当)。
@@ -64,6 +65,13 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     return NextResponse.json({ error: "サウンド名に制御文字は使用できません" }, { status: 400 });
   }
   if (!audioUrl) return NextResponse.json({ error: "音声ファイルが必要です" }, { status: 400 });
+  // 1741 #1: 任意ホストの URL を登録できると、再生のたびにボイス参加者全員の
+  // ブラウザが攻撃者サーバーへ GET する (IP・UA 漏れ + 任意の音声の自動再生)。
+  // 絵文字と同じく ImageKit (+Giphy) のみに限定する。正規フローは /api/upload
+  // (ImageKit) 経由のため通る。
+  if (!isAllowedPostImageUrl(audioUrl)) {
+    return NextResponse.json({ error: "音声はアップロードしたファイルの URL を指定してください" }, { status: 400 });
+  }
   if (emoji.length > 8) {
     return NextResponse.json({ error: "絵文字は1つだけ指定できます" }, { status: 400 });
   }

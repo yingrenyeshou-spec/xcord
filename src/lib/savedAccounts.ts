@@ -93,7 +93,7 @@ export function removeSavedAccount(username: string) {
 export async function cacheCurrentSessionToken(account: { username: string; displayName?: string | null; avatarUrl?: string | null }) {
   try {
     const [tokenRes, meRes] = await Promise.all([
-      fetch("/api/account-switch/token", { cache: "no-store", headers: { "x-xcord-device-id": ensureDeviceId() } }),
+      fetch("/api/account-switch/token", { method: "POST", cache: "no-store", headers: { "x-xcord-device-id": ensureDeviceId() } }),
       fetch("/api/me", { cache: "no-store" }),
     ]);
     const tokenData = tokenRes.ok ? await tokenRes.json() : null;
