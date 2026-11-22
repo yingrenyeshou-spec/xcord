@@ -99,6 +99,26 @@ export async function POST(req: Request) {
   }
 
   const allIds = Array.from(new Set([session.user.id, ...memberIds]));
+  // 2026-11-22 1341 #12: 作成時も招待と同じ双方向ブロック確認を入れる。
+  // 無いと招待経路では 403 になるブロック相手を、作成時に直接メンバーに入れられた。
+  const blocks = await prisma.block.findMany({
+    where: {
+      OR: [
+        { blockerId: session.user.id, blockedId: { in: memberIds } },
+        { blockerId: { in: memberIds }, blockedId: session.user.id },
+      ],
+    },
+    select: { id: true },
+  });
+  if (blocks.length > 0) {
+    return NextResponse.json({ error: "ブロック関係のためグループを作成できません" }, { status: 403 });
+  }
+  // 2026-11-22 1341 #13: 存在しない memberId は nested create が FK 違反
+  // (P2003) で 500 になるため、事前に存在確認して 404 を返す（招待側と同じ方式）。
+  const existingUsers = await prisma.user.findMany({ where: { id: { in: memberIds } }, select: { id: true } });
+  if (existingUsers.length !== memberIds.length) {
+    return NextResponse.json({ error: "存在しないユーザーが含まれています" }, { status: 404 });
+  }
   const group = await prisma.groupConversation.create({
     data: {
       name,

@@ -12,6 +12,22 @@ export async function GET(_req: Request, context: { params: Promise<{ userId: st
   const me = session.user.id;
   const other = params.userId;
 
+  // 2026-11-22 1341 #9: ブロック関係では申請の有無・状態・方向が読めないようにする。
+  // 承認 POST 側は 11-21 #7 で修正済みだったが、GET 側に確認が無く、ブロックした側・
+  // された側のどちらからでも {status, direction} が読めた。
+  const targetUser = await prisma.user.findUnique({ where: { id: other }, select: { id: true } });
+  if (!targetUser) return NextResponse.json({ error: "ユーザーが見つかりません" }, { status: 404 });
+  const block = await prisma.block.findFirst({
+    where: {
+      OR: [
+        { blockerId: me, blockedId: other },
+        { blockerId: other, blockedId: me },
+      ],
+    },
+    select: { id: true },
+  });
+  if (block) return NextResponse.json({ error: "ブロック関係のため表示できません" }, { status: 403 });
+
   const request = await prisma.dMRequest.findFirst({
     where: { OR: [{ fromUserId: me, toUserId: other }, { fromUserId: other, toUserId: me }] },
     select: { status: true, fromUserId: true },

@@ -29,7 +29,7 @@ export async function GET() {
   // 会話相手を groupBy で列挙し、相手ごとに最新 1 件だけを取る（履歴の件数に比例しない）。
   // 未読件数も groupBy 集計で取る。レスポンスの形は従来通り
   // [{ partner, lastMessage, unreadCount, isPinned }]。
-  const [sentPartners, receivedPartners, unreadGroups, calls, me, mutedSettings] = await Promise.all([
+  const [sentPartners, receivedPartners, unreadGroups, calls, me, mutedSettings, blocks] = await Promise.all([
     prisma.directMessage.groupBy({
       by: ["receiverId"],
       where: { senderId: uid },
@@ -55,10 +55,17 @@ export async function GET() {
     }),
     prisma.user.findUnique({ where: { id: uid }, select: { pinnedDmIds: true } }),
     prisma.dMNotifySetting.findMany({ where: { userId: uid, level: "none" }, select: { partnerId: true } }),
+    // 2026-11-22 1341 #7: 通話ログループでもブロック相手を除外するための一覧。
+    prisma.block.findMany({
+      where: { OR: [{ blockerId: uid }, { blockedId: uid }] },
+      select: { blockerId: true, blockedId: true },
+    }),
   ]);
   const pinnedDmIds = me?.pinnedDmIds || [];
   // 通知を切った相手の未読は 0 として返す（バッジ・太字表示を出さない）。
   const mutedPartnerIds = new Set(mutedSettings.map((r: any) => r.partnerId));
+  // ブロック関係にある相手の ID 一覧（どちら向きでも相手側の ID を取る）。
+  const blockedPartnerIds = new Set(blocks.map((b: any) => (b.blockerId === uid ? b.blockedId : b.blockerId)));
   const unreadByPartner = new Map(unreadGroups.map((g) => [g.senderId, g._count._all]));
 
   const partnerIds = Array.from(
@@ -142,8 +149,15 @@ export async function GET() {
   // 通話ログは新しい順に並んでいるので、各相手について最初に出てきたものだけが
   // 「その相手との最新の通話」になる。それがテキストメッセージより新しければ上書きする。
   const partnerCache = new Map<string, any>();
+  // 2026-11-22 1341 #7: 通話ログループにも申請中フィルタ（＋ブロック）を適用する。
+  // visiblePartnerSet はメッセージ相手だけの集合のため、通話のみの相手まで
+  // 弾いてしまう。ここでは未承認の送信者（pendingSenders）だけを弾く。
+  const pendingSenderSet = new Set(pendingSenders);
   for (const c of calls) {
     const partnerId = c.fromId === uid ? c.toId : c.fromId;
+    // フォロー外フレンドからの不在着信だけで、未承認・ブロック中の相手が
+    // DM一覧に出てしまうのを防ぐ（却下後に通話しても再表示されない）。
+    if (pendingSenderSet.has(partnerId) || blockedPartnerIds.has(partnerId)) continue;
     const activityAt = c.endedAt || c.startedAt;
     const existing = map.get(partnerId);
     if (existing && new Date(existing.lastMessage.createdAt) >= new Date(activityAt)) continue;

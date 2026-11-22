@@ -90,6 +90,10 @@ export function VoiceCallProvider({ children }: { children: React.ReactNode }) {
   } | null>(null);
   // #8: DM通話中かどうか。GlobalCallManager が app:dm-call-state で知らせる。
   const [dmCallActive, setDmCallActive] = useState(false);
+  // 2026-11-22 1341 #1: join() のクロージャから最新の DM通話状態を読むための ref。
+  // state だけだと join の useCallback が古い値を掴み、DM通話中の参加を弾けない。
+  const dmCallActiveRef = useRef(false);
+  useEffect(() => { dmCallActiveRef.current = dmCallActive; }, [dmCallActive]);
   // ミュート解除復元用: 「スピーカーをミュート」を押した時点でマイクがONだったかを覚えておく
   const micWasOnBeforeDeafenRef = useRef(false);
   // C-P1-4: 直近の自分のスピーカー状態（stage:speakers 受信時の変化検出用）。
@@ -213,6 +217,14 @@ export function VoiceCallProvider({ children }: { children: React.ReactNode }) {
     video: boolean,
     extras?: { displayName?: string; avatarUrl?: string }
   ) => {
+    // 2026-11-22 1341 #1: DM通話中はボイスチャンネルに入れない。両方で
+    // getUserMedia が走ってマイクが二重に生き、エコー／混信する。
+    // DM通話の応答側は GlobalCallManager が app:voice-leave を送って
+    // こちらを抜けてから応答するため、ここは参加要求だけ弾く。
+    if (dmCallActiveRef.current) {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "DM通話中です。DM通話を終了してから参加してください", kind: "discord" } }));
+      return;
+    }
     // 参加処理の実行中は二重参加を防ぐため何もしない（対象チャンネルの上書きもしない）。
     if (voice.joining) return;
     // チャンネルが変わるのでスピーカー状態の変化検出をリセットする。
@@ -255,6 +267,16 @@ export function VoiceCallProvider({ children }: { children: React.ReactNode }) {
     deafenedRef.current = false;
     micWasOnBeforeDeafenRef.current = false;
   }, [voice]);
+
+  // 2026-11-22 1341 #1: DM通話の応答・発信時に GlobalCallManager が送る
+  // 退出要求。ボイス参加中のまま DM通話に入ると両方のマイクが生きるため、
+  // 応答前にこちらを抜ける。DM通話側が終わっても自動で戻らない（戻る場合は
+  // ユーザーが改めて参加ボタンを押す）。
+  useEffect(() => {
+    const onVoiceLeave = () => leave();
+    window.addEventListener("app:voice-leave", onVoiceLeave);
+    return () => window.removeEventListener("app:voice-leave", onVoiceLeave);
+  }, [leave]);
 
   // A1 (2026-11-19): キック／退会されたグループの通話に参加中なら、その場で抜ける。
   // グループ画面を離れた後 (/dm 等) でも VoiceCallContext は生き続けるため、

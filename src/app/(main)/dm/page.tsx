@@ -395,7 +395,8 @@ export default function DMListPage() {
                       <span className="text-[11px] text-muted shrink-0" title={new Date(c.lastMessage.createdAt).toLocaleString("ja-JP")}>{timeAgo(c.lastMessage.createdAt)}</span>
                     </div>
                     <div className={`text-sm truncate ${c.lastMessage.isCall && c.lastMessage.callStatus === "missed" ? "discord-dm-preview-missed" : "text-muted"}`}>
-                      {c.lastMessage.content || (c.lastMessage.images?.length ? "画像を送信しました" : "メッセージ")}
+                      {/* 2026-11-22 1341 #11: imageUrl 単体のDMも「画像を送信しました」と表示する。 */}
+                      {c.lastMessage.content || (c.lastMessage.images?.length || c.lastMessage.imageUrl ? "画像を送信しました" : "メッセージ")}
                     </div>
                   </div>
                   {c.unreadCount > 0 && <span className="discord-dm-unread">{c.unreadCount > 99 ? "99+" : c.unreadCount}</span>}

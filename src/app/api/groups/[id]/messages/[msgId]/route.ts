@@ -5,6 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { decrypt, encrypt } from "@/lib/dmCrypto";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 import { dmCreateSchema } from "@/lib/validation";
+import { notExpiredWhere } from "@/lib/dmPrivacy";
 import { pushGroupMessageDeleted, pushGroupMessageEdited } from "@/lib/realtimeNotify";
 
 // D-P1-1: 送信・リアクション・既読と同じメンバー確認。キック／退出した
@@ -14,15 +15,43 @@ async function ensureMember(conversationId: string, userId: string) {
   return !!member;
 }
 
+// 2026-11-22 1341 #14: 編集・削除が他のメンバーへライブ配信されるため、
+// 送信者と他のメンバーの間にブロック関係があれば止める（DM の編集・削除と
+// 同じ双方向確認。グループ送信 POST は通知・未読だけ抑制しているが、編集・
+// 削除は部屋全体へ無条件 emit されるため、保存自体を 403 で止める方式）。
+async function ensureNoBlockWithMembers(conversationId: string, userId: string) {
+  const others = await prisma.groupMember.findMany({
+    where: { conversationId, userId: { not: userId } },
+    select: { userId: true },
+  });
+  if (others.length === 0) return false;
+  const otherIds = others.map((m) => m.userId);
+  const block = await prisma.block.findFirst({
+    where: {
+      OR: [
+        { blockerId: userId, blockedId: { in: otherIds } },
+        { blockerId: { in: otherIds }, blockedId: userId },
+      ],
+    },
+    select: { id: true },
+  });
+  return !!block;
+}
+
 export async function PATCH(req: Request, context: { params: Promise<{ id: string; msgId: string }> }) {
   const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
 
-  const msg = await prisma.groupMessage.findUnique({ where: { id: params.msgId } });
+  // 2026-11-22 1341 #15: 期限切れメッセージは編集できない。findUnique は
+  // where に一意キーしか取れないため findFirst に変え、notExpiredWhere()
+  // を付ける（DM 版の編集と同じ方式。期限切れなら 404 になる）。
+  const msg = await prisma.groupMessage.findFirst({ where: { id: params.msgId, ...notExpiredWhere() } });
   if (!msg || msg.conversationId !== params.id) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
   if (!(await ensureMember(params.id, session.user.id))) return NextResponse.json({ error: "このグループのメンバーではありません" }, { status: 403 });
   if (msg.senderId !== session.user.id) return NextResponse.json({ error: "権限がありません" }, { status: 403 });
+  // 2026-11-22 1341 #14: 他のメンバーとのブロック関係があれば編集できない。
+  if (await ensureNoBlockWithMembers(params.id, session.user.id)) return NextResponse.json({ error: "ブロック関係のため編集できません" }, { status: 403 });
 
   let raw;
   try {
@@ -54,10 +83,13 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
 
-  const msg = await prisma.groupMessage.findUnique({ where: { id: params.msgId } });
+  // 2026-11-22 1341 #15: 期限切れメッセージは削除できない（PATCH と同じ方式）。
+  const msg = await prisma.groupMessage.findFirst({ where: { id: params.msgId, ...notExpiredWhere() } });
   if (!msg || msg.conversationId !== params.id) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
   if (!(await ensureMember(params.id, session.user.id))) return NextResponse.json({ error: "このグループのメンバーではありません" }, { status: 403 });
   if (msg.senderId !== session.user.id) return NextResponse.json({ error: "権限がありません" }, { status: 403 });
+  // 2026-11-22 1341 #14: 他のメンバーとのブロック関係があれば削除できない。
+  if (await ensureNoBlockWithMembers(params.id, session.user.id)) return NextResponse.json({ error: "ブロック関係のため削除できません" }, { status: 403 });
 
   await prisma.groupMessage.delete({ where: { id: params.msgId } });
   // メンバー全員の開いている画面からも即時消す。

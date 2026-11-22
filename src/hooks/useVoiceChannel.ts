@@ -5,6 +5,7 @@ import { getIceServers } from "@/lib/iceServers";
 import { captureScreen } from "@/lib/screenCapture";
 import { playUiSound } from "@/lib/uiSounds";
 import { noteVoiceJoin, noteVoiceLeave } from "@/lib/quests";
+import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
 
 // Discordサーバーの ボイスチャンネル用 mesh WebRTC フック(複数人対応)
 
@@ -463,6 +464,10 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
     // 弾かれた場合は無音でスキップする (参加時のクリック操作があれば通常は鳴る)。
     const onSoundboardPlayed = ({ audioUrl, userId }: any) => {
       if (!audioUrl) return;
+      // 1741 #1: 修正前に登録された任意ホストの URL が残っていても再生しない
+      // (POST 側の allowlist と二重の防御。new Audio() の時点で取得が走るため、
+      // 再生前に弾く必要がある)。
+      if (!isAllowedPostImageUrl(audioUrl)) return;
       // #13: デフン中はサウンドボードも聞こえない（Discord と同じ）。
       // <video> の muted では止まらないため、ここで再生自体をスキップする。
       if (deafenedRef.current) return;

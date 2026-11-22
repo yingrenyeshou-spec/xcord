@@ -148,9 +148,12 @@ export async function PATCH(req: Request, context: { params: Promise<{ userId: s
       data: { answeredAt: new Date(), status: "completed" },
     });
   } else if (action === "end") {
-    // 着信側が一度も応答していないまま発信者が切った/呼び出しを終えた場合は「不在着信」として残す。
-    // (以前は "completed"/"cancelled" で上書きされ、不在着信の履歴も赤バッジも付かなかった)
-    if (!record.answeredAt && meId === record.fromId && (finalStatus === "completed" || finalStatus === "cancelled")) {
+    // 2026-11-22 1341 #4: 着信側が一度も応答していないまま通話が終わった場合は
+    // 「不在着信」として残す。従来は発信者 (from) が PATCH したときだけ変換し、
+    // 着信側が call:peer-left で handleEnd("completed") した場合は completed の
+    // ままだった（発信側がタブを閉じると着信側に不在着信バッジが付かない）。
+    // declined / failed はそのまま残す。
+    if (!record.answeredAt && (finalStatus === "completed" || finalStatus === "cancelled")) {
       resolvedStatus = "missed";
     }
     // durationSec はクライアント申告を信用しない。サーバー側で answeredAt

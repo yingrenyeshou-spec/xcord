@@ -42,6 +42,10 @@ export function useWebRTCCall() {
   const peerUserIdRef = useRef<Map<string, string>>(new Map());
   const callIdRef = useRef<string | null>(null);
   const myUserIdRef = useRef<string | null>(null);
+  // 2026-11-22 1341 #2: getUserMedia 待機中の通話開始を取り消すための世代番号。
+  // endCall/cleanup で世代を進め、待機から戻った startCall はストリームを即止めて
+  // call:join を送らない（許可ダイアログ表示中に切るとゴースト参加になる）。
+  const callGenRef = useRef(0);
   const localStreamRef = useRef<MediaStream | null>(null);
   const pendingCandidatesRef = useRef<Map<string, RTCIceCandidateInit[]>>(new Map());
   // A2 (2026-11-19): ICE 失敗時の回復用。ソケットごとの再試行回数と、
@@ -78,6 +82,8 @@ export function useWebRTCCall() {
   const listenersCleanupRef = useRef<(() => void) | null>(null);
 
   const cleanup = useCallback(() => {
+    // 2026-11-22 1341 #2: getUserMedia 待機中の開始試行を取り消す。
+    callGenRef.current++;
     listenersCleanupRef.current?.();
     listenersCleanupRef.current = null;
     iceRecoveryTimersRef.current.forEach((t) => window.clearTimeout(t));
@@ -240,9 +246,18 @@ export function useWebRTCCall() {
 
   // 通話開始(発信/着信どちらもこれを呼ぶ)
   const startCall = useCallback(async (callId: string, myUserId: string, video: boolean) => {
+    // 2026-11-22 1341 #2: この開始試行の世代を取る。getUserMedia の待機中に
+    // endCall されると世代が進むため、戻った時点で開始を取りやめる。
+    const callGen = ++callGenRef.current;
     callIdRef.current = callId;
     myUserIdRef.current = myUserId;
     const stream = await navigator.mediaDevices.getUserMedia({ video, audio: true });
+    // 2026-11-22 1341 #2: 待機中に切られていたら、取得したストリームを即止めて
+    // call:join を送らない。止めないと許可後に参加が完了しマイクが生きたまま残る。
+    if (callGen !== callGenRef.current) {
+      stream.getTracks().forEach((t) => t.stop());
+      return () => {};
+    }
     localStreamRef.current = stream;
     setLocalStream(stream);
     setVideoEnabled(video);
@@ -388,9 +403,16 @@ export function useWebRTCCall() {
         stream.addTrack(track);
         setLocalStream(new MediaStream(stream.getTracks()));
 
+        // 2026-11-22 1341 #3: 画面共有中は映像 sender が画面トラックで
+        // 塞がっている。ここでカメラを addTrack すると映像 sender が2本に
+        // なり、相手にカメラが「○○の画面」として届く。共有中は sender に
+        // 載せず、共有終了時の復帰用に覚えておくだけにする
+        // （stopScreenShare が cameraTrackRef を sender へ戻す）。
+        const sharingScreen = !!screenTrackRef.current && screenTrackRef.current.readyState === "live";
+        if (sharingScreen) cameraTrackRef.current = track;
         const callId = callIdRef.current;
         const userId = myUserIdRef.current;
-        if (callId && userId) {
+        if (callId && userId && !sharingScreen) {
           for (const [socketId, pc] of pcsRef.current.entries()) {
             pc.addTrack(track, stream);
             const offer = await pc.createOffer();

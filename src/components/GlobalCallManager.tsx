@@ -252,6 +252,10 @@ export default function GlobalCallManager() {
   const acceptCall = async () => {
     const target = incomingRef.current;
     if (!target) return;
+    // 2026-11-22 1341 #1: ボイスチャンネル参加中のまま DM通話に応答すると
+    // 両方のマイクが生きる。応答前にボイス側へ退出要求を送る
+    // （VoiceCallContext が app:voice-leave を受けて leave() する）。
+    window.dispatchEvent(new CustomEvent("app:voice-leave"));
     // フルスクリーン中に応答した場合、通話画面（CallModal）はフルスクリーン要素の
     // 外側にあるため見えない。先にフルスクリーンを抜けてから通話を開始する。
     try {
@@ -314,6 +318,9 @@ export async function startOutgoingCall(toUserId: string, toName: string, video:
     window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "通話中です。現在の通話を終了してから発信してください", kind: "discord" } }));
     return activeCallIdForGuard;
   }
+  // 2026-11-22 1341 #1: 発信時もボイスチャンネル参加中なら先に抜ける。
+  // 抜けずに発信すると acceptCall 側と同じく両方のマイクが生きる。
+  window.dispatchEvent(new CustomEvent("app:voice-leave"));
   let callId = existingCallId || "";
   if (!callId) {
     // サーバー側で DMCallLog を事前作成し、その id を callId として使う。

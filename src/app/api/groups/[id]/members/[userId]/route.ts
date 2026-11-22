@@ -102,6 +102,11 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
   const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  // 2026-11-22 1341 #16: キックにも任命／解任と同じ方式のレート制限を付ける。
+  // 無いと管理人が短時間に連続キックでメンバーを一掃できる。
+  if (isRateLimited(`group-kick:${session.user.id}`, 10, 60_000)) {
+    return NextResponse.json({ error: "メンバーのキックが多すぎます。しばらく待ってください" }, { status: 429 });
+  }
   if (session.user.id === params.userId) {
     return NextResponse.json({ error: "自分自身をキックすることはできません(退出機能を使ってください)" }, { status: 400 });
   }
