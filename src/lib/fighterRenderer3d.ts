@@ -28,6 +28,8 @@
 //   体が箱に隠れて切れる。three-spike の落とし穴1)。
 // 板の高さは f.h (本家の実測: 立ち姿の高さは f.h そのもの。2D 描画と同じ)。幅は画像のアスペクト比を保つ。
 
+import { crouchHeightFactorOf } from "./fighterCharacters";
+
 export type Fighter3DInput = {
   charId: string;
   /** 当たり判定の左端 x (2Dワールド座標)。 */
@@ -93,9 +95,12 @@ export const POSE_HEIGHT_FACTOR: Record<string, number> = {
   grab: 0.95, fthrow: 1.0, bthrow: 1.0, uthrow: 1.0, dthrow: 1.0, pummel: 0.95,
 };
 
-/** ポーズの高さ係数。未登録のポーズは 1.0 (立ちと同じ)。 */
-export function poseHeightFactor(pose?: string | null): number {
+/** ポーズの高さ係数。未登録のポーズは 1.0 (立ちと同じ)。
+    しゃがみはキャラ別 (2026-11-22 P1-5: 判定側の crouchHeightFactor と統一。
+    charId 未指定時は従来通り 0.6)。 */
+export function poseHeightFactor(pose?: string | null, charId?: string | null): number {
   if (!pose) return 1;
+  if (pose === "crouch" && charId) return crouchHeightFactorOf(charId);
   const v = POSE_HEIGHT_FACTOR[pose];
   return typeof v === "number" && v > 0 ? v : 1;
 }
@@ -991,7 +996,7 @@ export class FighterRenderer3D {
         if (!f.img || !f.img.complete || f.img.naturalWidth <= 0) return false;
         const tex = this.textureFor(f.img, f.filter);
         if (!tex) return false;
-        const poseK = poseHeightFactor(f.pose);
+        const poseK = poseHeightFactor(f.pose, f.charId);
         const perspK = fighterBoardScaleExact(dist, cam.y, f.y, f.h, poseK);
         const boardH = f.h * poseK * perspK;
         const aspectImg = f.img.naturalWidth / Math.max(1, f.img.naturalHeight);

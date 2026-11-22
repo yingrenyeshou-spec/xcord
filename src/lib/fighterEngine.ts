@@ -104,23 +104,21 @@ export type StageDef = {
   wind?: { period: number; blowDur: number };
 };
 
-// ステージ寸法ポリシー (2026-11-18 本家照合・改訂):
+// ステージ寸法ポリシー (2026-11-18 本家照合・改訂。2026-11-22 reach-size-stage で書き直し):
 // 本家 (SmashWiki / LVD 13.0.1 / Ruben 集計) の単位 u を xcord へ換算する。
-// 幾何 (主足場幅・足場の高さと幅・中心位置) は 5.375 px/u (戦場の下足場
-// 24.119u → 130px・上足場 47.189u → 254px が現行値と一致する既存の較正)。
-// ジャンプ高さは 5.83 px/u (11 キャラの実測で検証済み)。この 8.4% の差は
-// 既存のもので、今回のラウンドでは直さない。
-// ブラストは KO 測定で較正済みの絶対値をアンカーに、本家の「比率」だけを
-// 適用する (真の本家スケールにすると中央前スマの撃墜%が ~70% → ~150% になり、
-// 本家の ~74% と合わないため)。アンカー: 横は終点 240u → 半幅 810px
-// (3.375 px/u)、上は終点 180u → -480 (足場上 1040px、5.778 px/u)、
-// 下は終点 -140u → 1120 (足場下 560px、4.0 px/u)。各ステージは
-//   半幅 = 810 × (本家半幅u / 240)、上端 = 560 - 1040 × (本家上端u / 180)、
-//   下端 = 560 + 560 × (本家下端u / 140)
-// で決める。ブラスト全幅は主足場幅の 1.67〜2.07 倍 (全 9 ステージ)。
-// 上ブラスト -270 は本家の値ではなく (5.83 で 142.4u、5.375 で 154.4u)、
-// §6 のフル復帰 (クルール到達点 minFeet -477) を全ステージで破壊するため採用しない。
-// 上ブラストは全ステージ -480 以下 (クルール到達点 -477 より上) にすること。
+// 幾何 (主足場幅・足場の高さと幅・中心位置) とブラストは全軸均一 5.375 px/u
+// (戦場の下足場 24.119u → 130px・上足場 47.189u → 254px が現行値と一致する
+// 既存の較正。全 9 ステージで 5.371〜5.379 px/u、丸め ±1px 以内)。
+// 換算式: 半幅 = 5.375 × 本家半幅u、上端 = 560 - 5.375 × 本家上端u、
+// 下端 = 560 + 5.375 × 本家下端u、主足場幅 = 5.375 × 本家主足場幅u。
+// ジャンプ高さだけ 5.83 px/u のため、ジャンプを物差しにすると全ステージ
+// 一律 -7.8% の系統差がある (既知の系統差として記録し、即修正しない)。
+// 旧記述の軸別アンカー (横 3.375 / 上 5.778 / 下 4.0 px/u、半幅 810px・
+// 上端 -480・下端 1120) は改訂前の旧較正で、現行値と一致しないため削除。
+// ブラスト全幅は主足場幅の 1.67〜2.07 倍 (全 9 ステージ)。
+// 上ブラスト越えの KO は吹っ飛び中のみ (判定は blast 参照箇所)。復帰中の
+// クルールが到達点 -477 まで上がっても即死しないため、「全ステージ -480 以下」
+// の旧ルールは現行の本家準拠値 (-408〜-488) と両立せず廃止する。
 // 変形 (PS2・T&C) と風 (ドリーランド) は fightTime の純粋関数で決定的。
 // 酸 (ブリンスタ) は描画 (192) とセットでないと不公平なため未実装 (残課題)。
 // ヨッシーストーリーは傾斜主足場＋ランドル雲が 1 軸 sine の move 機構で
@@ -140,6 +138,12 @@ export const STAGES: StageDef[] = [
       { x: 321, y: 430, w: 186, h: 18, oneWay: true, move: { axis: "y", amp: 120, period: 53, phase: 0 } },
       { x: 773, y: 430, w: 186, h: 18, oneWay: true, move: { axis: "y", amp: 120, period: 57, phase: -1 } },
       { x: 547, y: 306, w: 186, h: 18, oneWay: true },
+      // 夢の泉の柱 (2026-11-22 reach-size-stage P1-9。本家 SmashWiki「Fountain of Dreams」:
+      // 主足場の下に固体柱があり壁ジャンプ可・ステージ下の回り込み不可)。主足場
+      // (y 560-720) の中央下に続け、y 720-1200 を塞ぐ。幅 200px・中央 x 640 は暫定
+      // (LVD 要確認)。oneWay: false のため横から当たれば壁になり、壁ジャンプも可。
+      // 描画は drawStage の汎用足場描画で自動 (harbor の固体色)。
+      { x: 540, y: 720, w: 200, h: 480, oneWay: false },
     ],
     spawns: [
       { x: 380, y: 480 },
@@ -205,7 +209,8 @@ export const STAGES: StageDef[] = [
     name: "ブリンスタ",
     // 本家 Brinstar: 主足場 116u → 624px (全ステージで最狭)。3足場は戦場と同じ
     // 三角配置。ブラストは本家 185/±190u (全幅が最も狭い。早い撃墜のステージ)。
-    // 下端は本家データなし (酸が覆うため到達しにくい) ので -140u 相当の 1120 を仮置き。
+    // 下端は本家データなし (酸が覆うため到達しにくい。Ruben 表は Depth「-」) ので
+    // -140u 相当の 1312 を仮置き (2026-11-22 P2-4: LVD 原典での確認は未了)。
     // 酸の上昇は描画 (192) とセットでないと不公平なため未実装 (残課題)。
     width: 1280,
     height: 720,
@@ -248,7 +253,8 @@ export const STAGES: StageDef[] = [
     name: "終点",
     // 本家 Final Destination: 主足場 160u → 860px (戦場と同じ長さ)。
     // 860 化は §12/§13/§21 の KO 境界を再測定する (本ラウンドで実施)。
-    // 上ブラスト -480 は本家 180u (足場上 1040px) そのもの。-270 は本家の値ではなく、
+    // 上ブラスト -408 は本家 180u × 5.375 (足場上 968px) そのもの (2026-11-22 P2-2:
+    // 旧コメントの「-480」は 192u 相当で終点の値として誤り)。-270 は本家の値ではなく、
     // §6 のフル復帰 (クルール到達点 minFeet -477) を破壊するため採用しない。
     // ブラストは本家 180/140/±240u。
     width: 1280,
@@ -287,9 +293,12 @@ export const STAGES: StageDef[] = [
     id: "village",
     name: "すま村",
     // 本家 Smashville: 主足場 139.3u → 749px。動く足場は 1つ (幅 47.676u → 256px、
-    // 高さ 28.798u → y=405)、20秒周期で横切る。本家の振幅 ±628px は xcord の
-    // 1280 固定視野では大半が画面外になるため ±450px に圧縮 (主足場の全幅を
-    // 横切り、視野内に収まる妥協値)。ブラストは本家 190/115/±229.5u。
+    // 高さ 28.798u → y=405)、20秒周期で横切る (Smashboards「Stage Stats and Specs」
+    // の正弦波・1199F 周期と一致)。本家の振幅 ±628px はコード内コメントの申告値で
+    // LVD 原典での独立検証は未了 (2026-11-22 reach-size-stage P1-4)。
+    // 振幅 ±450px は意図的な圧縮: 1280 固定視野では ±628px にすると足場が大半
+    // 画面外に消えるため。±628px への復元はカメラの横追従 (または視野の拡大) と
+    // セットで行うこと (残課題)。ブラストは本家 190/115/±229.5u。
     width: 1280,
     height: 720,
     platforms: [
@@ -572,6 +581,9 @@ export type AttackDef = {
   damage: number; baseKb: number; growthKb: number; lift: number;
   /** 判定の広さ (攻撃者の中心からの前方オフセット, 半径) */
   reach: number; radius: number;
+  /** 縦リーチ (足元からの最遠到達 px。上スマ等で指定すると判定が縦長カプセルに
+      なる。未指定時は従来の円判定。マルス上スマ 163px (28.0u)。2026-11-22 P0-6。 */
+  upReach?: number;
   /** 判定の方向。未指定 = front (前方)。back = 後方、up = 上方、down = 下方、center = 全方位、rise = 上昇スピン (体中心の真上・前方オフセットなし) */
   hitDir?: "front" | "back" | "up" | "down" | "center" | "rise";
   /** true = メテオ (相手を真下へ吹っ飛ばす。下空中攻撃など) */
@@ -3676,7 +3688,9 @@ function approach(value: number, target: number, delta: number): number {
 /** 状態別の実効身長係数 (196Z3 1-1。本家: しゃがみ・ガード・ダウン・埋まりで
     ハートボックスの高さが変わる。旧仕様は全状態で立ちサイズ固定だったため、
     ダウン中のマリオ (描画 35px) に判定上端 78px の箱が付いていた)。
-    係数は暫定値 (しゃがみはキャラ別 0.6〜0.78 の範囲で一律 0.7)。
+    しゃがみはキャラ別 (0.6〜0.78。未指定は 0.6 = 描画と統一。2026-11-22 P1-5)。
+    攻撃中・ダッシュ中も姿勢で低くなる (P1-6: ダッシュ攻撃 0.75・下強 0.7・
+    下スマ 0.8・ダッシュ 0.95。クルールのダッシュは 0.65 = P1-7)。
     タンブル中は回転後の AABB に近似 (0.75)。 */
 function stateHeightFactor(f: FighterState): number {
   if (f.downed > 0) return 0.3;
@@ -3684,8 +3698,24 @@ function stateHeightFactor(f: FighterState): number {
   // タンブル中は回転体のため高さはほぼ全身 (1.0)。0.75 倍にすると
   // スクリューアタック等の多段ヒットでタンブル突入後の段が外れる (§28)。
   if (f.tumble) return 1;
+  // 攻撃中の姿勢 (P1-6: 描画 POSE_HEIGHT_FACTOR と統一)。
+  if (f.attack) {
+    const k = f.attack.kind;
+    if (k === "dash") return 0.75;
+    if (k === "dtilt") return 0.7;
+    if (k === "dsmash") return 0.8;
+  }
+  // ダッシュ中の姿勢 (P1-6: 0.95。クルールは四つん這いのため P1-7 で 0.65)。
+  if (f.dashing) {
+    const c = CHARACTERS[f.charId];
+    return c?.dashHeightFactor ?? 0.95;
+  }
   if (f.shielding) return 0.88;
-  if (f.crouchT > 0) return 0.7;
+  // しゃがみ (P1-5: キャラ別。未指定は 0.6 = 描画 POSE_HEIGHT_FACTOR と統一)。
+  if (f.crouchT > 0) {
+    const c = CHARACTERS[f.charId];
+    return c?.crouchHeightFactor ?? 0.6;
+  }
   return 1;
 }
 
@@ -3717,6 +3747,26 @@ function circleHitsBox(cx: number, cy: number, r: number, f: FighterState): bool
   const dx = cx - nx;
   const dy = cy - ny;
   return dx * dx + dy * dy <= r * r;
+}
+
+/** 縦長カプセル判定 (upReach 用)。カプセル = 中央の矩形 + 両端の半円。
+    矩形部分は区間の重なり、両端は既存の円判定で調べる。 */
+function verticalCapsuleHitsBox(cx: number, yTop: number, yBottom: number, r: number, f: FighterState): boolean {
+  const box = hurtboxRect(f);
+  if (box.right >= cx - r && box.left <= cx + r && box.bottom >= yTop && box.top <= yBottom) return true;
+  return circleHitsBox(cx, yTop, r, f) || circleHitsBox(cx, yBottom, r, f);
+}
+
+/** 攻撃の判定が被害者に当たるか。upReach 指定時は縦長カプセル、それ以外は従来の円。
+    upReach は足元からの最遠到達点 (マルス上スマ 163px = 28.0u)。カプセルの
+    線分上端は半径分だけ下 (線分上端 + radius = upReach)。下端は足元付近。 */
+function attackHitboxHits(f: FighterState, def: AttackDef, victim: FighterState): boolean {
+  if (def.upReach != null) {
+    const c = hitboxCenter(f, def);
+    return verticalCapsuleHitsBox(c.x, f.y + f.h - def.upReach + def.radius, f.y + f.h - 6, def.radius, victim);
+  }
+  const c = hitboxCenter(f, def);
+  return circleHitsBox(c.x, c.y, def.radius, victim);
 }
 
 /** 攻撃の判定位置。hitDir があればそれを優先する (後ろ空中は後方、空中ニュートラルは
@@ -15318,13 +15368,18 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
             // 段階 2: 火の玉 6% + 3 段爆発 (反射・吸収もすり抜ける)。
             // 弾速・飛距離は未確認のため projSpeed 600 を使う (ドラフトの仮置き)。
             // 段階 1/2 の火の玉ふっとびはドラフトに値がないため段階 0 と同値で近似。
+            // 射程順序 (SmashWiki「Flare / Megaflare / Gigaflare」): フレアが最長で
+            // 終点の約 2/3、メガフレアはその半分弱、ギガフレアは近接範囲のみ。
+            // 寿命で順序を付ける暫定対応 (2026-11-22 P2-9): フレア 2.5s / メガ 2.0s /
+            // ギガ 1.5s。真の射程 (フレア約 575px・メガ約 290px・ギガ約 90px) からは
+            // まだ長いため、弾速 600 の検証と合わせて寿命の再調整が残課題。
             const stage = Math.round(atk.charge ?? 0);
             const kind = stage >= 2 ? "gigaflare" : stage === 1 ? "megaflare" : "flare";
             const fbDmg = stage >= 2 ? 6 : stage === 1 ? 3.5 : 3;
             spawnProjectile(state, f, kind, {
               damage: fbDmg, baseKb: 308, growthKb: 0.28, lift: 60,
               vx: f.facing * (spec.projSpeed ?? 600), radius: stage >= 2 ? 30 : 22,
-              life: 2.5, gravity: 0, staleKind: "neutralB",
+              life: stage >= 2 ? 1.5 : stage === 1 ? 2.0 : 2.5, gravity: 0, staleKind: "neutralB",
               angleDeg: 82, hitlagMult: 0.5, effect: "magic",
               explodeStages: FLARE_EXPLOSION_STAGES[stage] ?? FLARE_EXPLOSION_STAGES[0],
               blastRadius: 90,
@@ -15939,7 +15994,7 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
             // C-NEW-15: 同一ヒット ID (group) の段は、同じ相手には 2 回当たらない
             // (本家: ファイナルカッター上昇 1・2 段目は同一ヒット ID)。group に当たった
             // 相手はこの段の判定対象から外す。窓が過ぎれば次段へ進む。別の相手には当たる。
-            const victim = state.fighters.find((o) => o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0 && !(h.group != null && atk.hitGroups?.[h.group] === o.id) && (circleHitsBox(center.x, center.y, d.radius, o) || parryBubbleHit(o, center.x, center.y, d.radius)));
+            const victim = state.fighters.find((o) => o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0 && !(h.group != null && atk.hitGroups?.[h.group] === o.id) && (attackHitboxHits(f, segDir != null ? { ...d, hitDir: segDir } : d, o) || parryBubbleHit(o, center.x, center.y, d.radius)));
             // S-2106-20(a): パリィ窓中はフルシールドバブル越しのヒットも検出する。
             if (victim) {
               const last = idx === multiHits.length - 1;
@@ -15976,7 +16031,7 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
                 // S-2106-12: シールドポーク判定用の判定円半径 (技の radius)。
                 radius: d.radius,
                 // S-2106-20(a): バブル越しのパリィ専用ヒット。
-                bubbleOnly: !circleHitsBox(center.x, center.y, d.radius, victim),
+                bubbleOnly: !attackHitboxHits(f, segDir != null ? { ...d, hitDir: segDir } : d, victim),
                 crouch: victim.grounded && !!vInput.down,
                 // 段別ヒットラグ (C-L5: リンク空中回転斬り最終段 2.0 倍)。
                 hitlagMult: h.hitlagMult ?? d.hitlagMult ?? 1,
@@ -16036,7 +16091,7 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
         // N-FFA-HIT: 判定に当たる相手を全員から探す (旧: 先頭の1人だけを判定し、
         // その人が範囲外だと他の相手にも当たらなかった。3〜4人乱闘で技が空振りする)。
         // 前・後ろ・肘の順に探す (従来の優先順と同じ)。
-        const frontVictim = state.fighters.find((o) => o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0 && (circleHitsBox(center.x, center.y, d.radius, o) || parryBubbleHit(o, center.x, center.y, d.radius)));
+        const frontVictim = state.fighters.find((o) => o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0 && (attackHitboxHits(f, d, o) || parryBubbleHit(o, center.x, center.y, d.radius)));
         // S-CLANK: 相殺チェック (本家 SmashWiki「Priority」)。両者の判定円が重なれば
         // 相殺し、このティックのヒットは発生しない (強い方の技は継続する)。
         const clanked = inActive && !!frontVictim
@@ -16121,7 +16176,10 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
             // S-2106-12: シールドポーク判定用の判定円半径。肘判定は半径 30 の円。
             radius: hitElbow ? 30 : d.radius,
             // S-2106-20(a): バブル越しのパリィ専用ヒット (ハートボックスに届いていない場合)。
-            bubbleOnly: !circleHitsBox(hitCenter.x, hitCenter.y, hitElbow ? 30 : d.radius, victim),
+            // 後ろ判定は hitCenter が後ろ円のため後ろ円で見る (前方のカプセル/円で
+            // 見ると後ろの被害者は常に bubbleOnly になり下スマ後ろが 0 ダメージに
+            // なる。2026-11-22 P0-6 修正時の回帰を復旧)。肘判定は半径 30 の円。
+            bubbleOnly: hitElbow ? !circleHitsBox(hitCenter.x, hitCenter.y, 30, victim) : hitBack ? !circleHitsBox(hitCenter.x, hitCenter.y, d.radius, victim) : !attackHitboxHits(f, d, victim),
             heavy: d.baseKb * kbScale > 420 || atk.kind === "special",
             crouch: victim.grounded && !!vInput.down,
             hitlagMult: d.hitlagMult ?? 1,

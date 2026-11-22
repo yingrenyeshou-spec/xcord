@@ -7263,7 +7263,7 @@ function drawCharacter(
       // 3D と同じ POSE_HEIGHT_FACTOR を使い、描画高さ = 66 × 係数 とする。
       // framePose は drawFighter が fighterFramePoseFor で渡す (なければ
       // FighterPose の値をフォールバックにする)。幅はアスペクトを保って連動する。
-      const poseK = poseHeightFactor(extra?.framePose ?? pose);
+      const poseK = poseHeightFactor(extra?.framePose ?? pose, charId);
       let dw = 66 * poseK * (iw / ih);
       let dh = 66 * poseK;
       if (pose === "idle") {
@@ -12583,7 +12583,7 @@ export default function FighterOnline() {
       const kPos = 1 - Math.exp(-dtS / (launching ? 0.08 : 0.25));
       cam.scale += (targetScale - cam.scale) * kScale;
       // カメラ中心の可動域はブラストから決める (ズームと連動)。ブラストラインを
-      // 映さない範囲で、上下はブラスト上端 (-480) まで追えるようにする (旧 [280,460]
+      // 映さない範囲で、上下はブラスト上端 (ステージ別 -408〜-488) まで追えるようにする (旧 [280,460]
       // は狭く、上に吹っ飛んだ相手はすぐ画面外になっていた。C-2)。
       const halfW = STAGE_W / 2 / cam.scale;
       const halfH = STAGE_H / 2 / cam.scale;
