@@ -23017,10 +23017,28 @@ app.prepare().then(() => {
     // lastApplied に残っているため、次のステップの保持フォールバックは壊れない。
     while (q.length && q[0].tick < targetTick) q.shift();
     if (best) return best.input;
+    // N-HEAVY (2026-11-23): ドロップの内訳を数える (debug-stats 用)。
+    // empty = キューが空 (入力が本当に届いていない。緊急ルールの分母は
+    // こちらだけ)。future = キューに未来ティックの入力しかない
+    // (クライアントの 60Hz 送信が 120Hz の刻みを 1 刻み飛ばす位相の穴。
+    // 実測で全ドロップの約97%、差は常にちょうど 1 刻み。D を上げても
+    // 減らない — 実測で D 4→12 の間に未来ドロップは増え続けた — ため
+    // 緊急ルールの分母にしない)。
+    if (!match.dropWhy) match.dropWhy = { empty: [], future: [] };
+    if (q.length === 0) {
+      match.dropWhy.empty[slot] = (match.dropWhy.empty[slot] || 0) + 1;
+      if (!match.dropAt[slot]) match.dropAt[slot] = [];
+      match.dropAt[slot].push(Date.now());
+      if (match.dropAt[slot].length > 500) match.dropAt[slot].splice(0, match.dropAt[slot].length - 500);
+    } else {
+      match.dropWhy.future[slot] = (match.dropWhy.future[slot] || 0) + 1;
+      // 診断: 未来ドロップ時のキュー先頭ティックと targetTick の差 (直近5件)。
+      const gap = q[0].tick - targetTick;
+      if (!match.futureGaps) match.futureGaps = [];
+      match.futureGaps.push(gap);
+      if (match.futureGaps.length > 5) match.futureGaps.shift();
+    }
     match.dropCount[slot] = (match.dropCount[slot] || 0) + 1;
-    if (!match.dropAt[slot]) match.dropAt[slot] = [];
-    match.dropAt[slot].push(Date.now());
-    if (match.dropAt[slot].length > 500) match.dropAt[slot].splice(0, match.dropAt[slot].length - 500);
     return match.lastApplied[slot] || match.inputs[slot];
   }
 
@@ -23081,6 +23099,9 @@ app.prepare().then(() => {
       }
     }
     // 緊急ルール (§3.3.4): 直近10秒のドロップ率が 5% を超えたら即 +1F (上限12F)。
+    // N-HEAVY (2026-11-23): dropAt には空キューのドロップ (入力が本当に
+    // 届いていない) だけが入る。未来ティックのみのドロップは刻み位相の穴
+    // によるもので D を上げても減らないため、ここでは数えない。
     // 2026-11-20: 5秒分 (600ステップ) たまるまで発火しない。試合開始直後は
     // 分母が小さく、カウントダウン中のドロップでドロップ率が 5% を超えて
     // D が無駄に上がる (localhost でも 4→9 まで上がった) ため。
@@ -24174,7 +24195,7 @@ app.prepare().then(() => {
     const pl = match.players[slot];
     if (pl && pl.socketId) {
       try {
-        io.to(pl.socketId).emit("fighter:resync", { matchId: match.id, slot: slot + 1, detail, state: match.state, tick: match.simTick || 0, at: now });
+        io.to(pl.socketId).emit("fighter:resync", { matchId: match.id, slot: slot + 1, detail, state: fighterBroadcastState(match), tick: match.simTick || 0, at: now });
       } catch { /* 送信失敗は無視する (次の検出で再試行する) */ }
     }
     // 全員へ最新のスナップショットも送る (他スロットの表示も合わせる)。
@@ -24188,9 +24209,25 @@ app.prepare().then(() => {
     fighterEndMatch(match, 0, "desync");
   }
 
+  // N-HEAVY (2026-11-23): ライブ配信の state から replayFrames を除く。
+  // replayFrames は録画用にサーバーメモリ (match.state) に残し続けるが、
+  // 30Hz の配信に含めると試合が進むほど肥大化する (実測: 90秒で平均
+  // 2.46MB)。JSON 化コストでイベントループが飽和し、sim が 120 ticks/s
+  // → 40 ticks/s まで落ち、入力遅延が 207ms を超える。DB 保存時
+  // (fighterMatchSnapshotData) と同じ扱いにする。チェックサムは
+  // fighters のみを見るため影響なし。クライアント側は engineExtra で
+  // replayFrames を ?? [] で受けるため空配列でも動く。fighter:replay /
+  // 共有リプレイはサーバーメモリの match.state.replayFrames を読むため
+  // 壊れない。浅いコピーで replayFrames だけ空配列に置き換える
+  // (他フィールドは共有参照のまま。JSON 化コストは変わらない)。
+  function fighterBroadcastState(match) {
+    const s = match.state || {};
+    return { ...s, replayFrames: [] };
+  }
+
   function fighterBroadcast(match) {
     // P0-C: スナップショットに tick (simTick) と送信時刻を載せる。
-    io.to("fighter:" + match.id).emit("fighter:state", { matchId: match.id, state: match.state, tick: match.simTick || 0, at: Date.now() });
+    io.to("fighter:" + match.id).emit("fighter:state", { matchId: match.id, state: fighterBroadcastState(match), tick: match.simTick || 0, at: Date.now() });
     // N-DESYNC: 送ったスナップショットのチェックサムをティック付きで残す
     // (直近 5 秒分。クライアントの ack と突き合わせる)。
     if (!match.stateHashByTick) match.stateHashByTick = new Map();
@@ -25917,7 +25954,7 @@ app.prepare().then(() => {
               io.to(socket.id).emit("fighter:opponent-disconnected", { matchId: match.id });
             }
           }
-          io.to(socket.id).emit("fighter:state", { matchId: match.id, state: match.state, tick: match.simTick || 0, at: Date.now() });
+          io.to(socket.id).emit("fighter:state", { matchId: match.id, state: fighterBroadcastState(match), tick: match.simTick || 0, at: Date.now() });
           // R-P1-2: 終了済みの試合への再参加なら fighter:end を再送する
           // (終了の瞬間に切断していた場合、結果画面が出ないため)。
           if (match.status === "over" && match.endInfo) {
@@ -26289,7 +26326,9 @@ app.prepare().then(() => {
         }
         if (!raw) return;
         const seq = typeof payload.seq === "number" && Number.isFinite(payload.seq) ? payload.seq : 0;
-        if (seq < match.seqs[slot]) return; // 古い入力は捨てる
+        // N-HEAVY (2026-11-23): 捨てた入力の内訳を数える (debug-stats 用)。
+        if (!match.inputDiscard) match.inputDiscard = { future: [], old: [], seq: [] };
+        if (seq < match.seqs[slot]) { match.inputDiscard.seq[slot] = (match.inputDiscard.seq[slot] || 0) + 1; return; } // 古い入力は捨てる
         match.seqs[slot] = seq;
         // 入力は boolean 10 項目だけを採用し、未知のフィールドは無視する。
         // 旧クライアントは 6 項目だけ送ってくる (残りは false 扱い)。
@@ -26334,8 +26373,8 @@ app.prepare().then(() => {
           // D はサーバーの値だけを見る (クライアントの申告は無視する)。
           // (捨てた入力は match.inputs にも残さない。ティック付きスロットの
           // フォールバック経由で適用されるのを防ぐため)。
-          if (tick > (match.simTick || 0) + 30) return;
-          if (tick < (match.simTick || 0) - d - 60) return;
+          if (tick > (match.simTick || 0) + 30) { match.inputDiscard.future[slot] = (match.inputDiscard.future[slot] || 0) + 1; return; }
+          if (tick < (match.simTick || 0) - d - 60) { match.inputDiscard.old[slot] = (match.inputDiscard.old[slot] || 0) + 1; return; }
           match.hasTickedInput[slot] = true;
           match.inputs[slot] = input;
           fighterQueueInput(match, slot, tick, input);
@@ -26889,6 +26928,11 @@ app.prepare().then(() => {
           specEmitMs: Math.round((match.specEmitMs || 0) * 1000) / 1000,
           specEmits: match.specEmits || 0, tickCount: match.tickCount || 0,
           simTick: match.simTick || 0, spectatorCount: fighterSpectatorList(match).length,
+          // N-HEAVY (2026-11-23): ドロップ・入力破棄の内訳 (診断用)。
+          dropCount: match.dropCount || [],
+          dropWhy: match.dropWhy || { empty: [], future: [] },
+          futureGaps: match.futureGaps || [],
+          inputDiscard: match.inputDiscard || { future: [], old: [], seq: [] },
         });
       } catch { return reply({ ok: false, error: "failed" }); }
     });
