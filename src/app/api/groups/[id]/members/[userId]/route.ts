@@ -136,7 +136,7 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
   // 行はもう開けないため一緒に消す（削除済みグループへのデッドリンク防止）。
   await prisma.notification.deleteMany({
     where: {
-      type: { in: ["group_invite", "group_admin_promoted", "group_admin_demoted"] },
+      type: { in: ["group_invite", "group_admin_promoted", "group_admin_demoted", "group_owner_transferred"] },
       recipientId: params.userId,
       entityId: params.id,
     },

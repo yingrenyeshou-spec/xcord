@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState } from "react";
 import useSWR from "swr";
 import Link from "next/link";
-import { Heart, Repeat2, UserPlus, MessageCircle, Mail, AtSign, Smile, Hash, Megaphone, Bell, Gamepad2, Shield, Users } from "lucide-react";
+import { Heart, Repeat2, UserPlus, MessageCircle, Mail, AtSign, Smile, Hash, Megaphone, Bell, Gamepad2, Shield, Users, Crown } from "lucide-react";
 import { timeAgo } from "@/lib/utils";
 import Avatar from "@/components/Avatar";
 import UserBadge from "@/components/UserBadge";
@@ -264,10 +264,10 @@ export default function NotificationsPage() {
                 {n.type === "mention" && n.contextLabel && (
                   <div className="notif-context">{n.contextLabel}</div>
                 )}
-                {(n.type === "group_invite" || n.type === "group_admin_promoted" || n.type === "group_admin_demoted") && n.contextLabel && (
+                {(n.type === "group_invite" || n.type === "group_admin_promoted" || n.type === "group_admin_demoted" || n.type === "group_owner_transferred") && n.contextLabel && (
                   <div className="notif-context">{n.contextLabel}</div>
                 )}
-                {(n.type === "channel_message" || n.type === "dm" || n.type === "like" || n.type === "reaction" || n.type === "repost" || n.type === "comment" || n.type === "post" || n.type === "game_hosted" || n.type === "mention" || n.type === "group_admin_promoted" || n.type === "group_admin_demoted") && n.preview && (
+                {(n.type === "channel_message" || n.type === "dm" || n.type === "like" || n.type === "reaction" || n.type === "repost" || n.type === "comment" || n.type === "post" || n.type === "game_hosted" || n.type === "mention" || n.type === "group_admin_promoted" || n.type === "group_admin_demoted" || n.type === "group_owner_transferred") && n.preview && (
                   <div className="notif-preview truncate">{n.preview}</div>
                 )}
                 <div className="notif-time">{timeAgo(n.createdAt)}</div>
@@ -317,6 +317,8 @@ function linkFor(n: any): string {
     case "group_invite":
     case "group_admin_promoted":
     case "group_admin_demoted":
+    // 2026-11-23 2141 #11: オーナー譲渡の行き先もグループ画面。
+    case "group_owner_transferred":
       return n.entityId ? `/groups/${n.entityId}` : "/home";
     // 2026-11-22 0741 #24: group_message の DB行は現在作られないが、
     // 将来永続化された場合に備えて行き先を用意する（hardening）。
@@ -346,6 +348,8 @@ function icon(type: string) {
     case "group_invite": return <Users className={cls} />;
     case "group_admin_promoted":
     case "group_admin_demoted": return <Shield className={cls} />;
+    // 2026-11-23 2141 #11: オーナー譲渡は王冠アイコン。
+    case "group_owner_transferred": return <Crown className={cls} />;
     // 2026-11-22 0741 #24: group_message の表示対応（現在は到達不能の hardening）。
     case "group_message": return <Users className={cls} />;
     default: return null;
@@ -372,6 +376,8 @@ function label(type: string, n?: any) {
     case "group_invite": return " があなたをグループに招待しました";
     case "group_admin_promoted": return " があなたをグループの管理人に任命しました";
     case "group_admin_demoted": return " があなたのグループ管理人を解任しました";
+    // 2026-11-23 2141 #11: オーナー譲渡の文言 (actor は退出した旧オーナー)。
+    case "group_owner_transferred": return " がグループのオーナー権限をあなたに譲渡しました";
     // 2026-11-22 0741 #24: group_message の表示対応（hardening）。
     case "group_message": return " がグループにメッセージを送信しました";
     default: return "";

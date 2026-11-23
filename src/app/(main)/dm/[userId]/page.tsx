@@ -485,8 +485,15 @@ export default function DMChatPage() {
 
   const saveEdit = async () => {
     if (!editingId) return;
-    const notifyEditFailed = () => {
-      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "メッセージの編集に失敗しました", kind: "discord" } }));
+    // 2026-11-23 2141 #8: 空のまま保存すると API が 400「内容が空です」で
+    // 弾くのに、従来は汎用トーストだけで何が悪いか分からなかった。
+    // 空なら送らずに理由を出し、400 の文言もそのまま表示する。
+    if (!editText.trim()) {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "メッセージが空です", kind: "discord" } }));
+      return;
+    }
+    const notifyEditFailed = (message?: string) => {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: message || "メッセージの編集に失敗しました", kind: "discord" } }));
     };
     try {
       const res = await fetch(`/api/dm/messages/${editingId}`, {
@@ -498,7 +505,8 @@ export default function DMChatPage() {
         setEditingId(null);
         mutate();
       } else {
-        notifyEditFailed();
+        const data = await res.json().catch(() => ({}));
+        notifyEditFailed((data as any)?.error);
       }
     } catch {
       notifyEditFailed();
@@ -994,7 +1002,7 @@ export default function DMChatPage() {
                               }}
                               autoFocus
                             />
-                            <button onClick={saveEdit} className="text-white"><Check size={16} /></button>
+                            <button onClick={saveEdit} disabled={!editText.trim()} title={editText.trim() ? "保存" : "メッセージが空です"} className="text-white disabled:opacity-40"><Check size={16} /></button>
                             <button onClick={() => setEditingId(null)} className="text-white/80"><X size={16} /></button>
                           </div>
                         ) : (

@@ -29,7 +29,7 @@ export async function GET() {
   // 会話相手を groupBy で列挙し、相手ごとに最新 1 件だけを取る（履歴の件数に比例しない）。
   // 未読件数も groupBy 集計で取る。レスポンスの形は従来通り
   // [{ partner, lastMessage, unreadCount, isPinned }]。
-  const [sentPartners, receivedPartners, unreadGroups, calls, me, mutedSettings, blocks] = await Promise.all([
+  const [sentPartners, receivedPartners, unreadGroups, callFrom, callTo, me, mutedSettings, blocks] = await Promise.all([
     prisma.directMessage.groupBy({
       by: ["receiverId"],
       where: { senderId: uid },
@@ -45,13 +45,18 @@ export async function GET() {
       where: { receiverId: uid, read: false, AND: [notExpiredWhere()] },
       _count: { _all: true },
     }),
-    // 不在着信などの通話ログもDM一覧の「最新メッセージ」に反映する(通話がテキストメッセージより
-    // 新しい場合のみ)。直近の会話相手分だけ見れば十分なので新しい順に一定件数取得する。
-    prisma.dMCallLog.findMany({
-      where: { OR: [{ fromId: uid }, { toId: uid }] },
-      orderBy: { startedAt: "desc" },
-      take: 100,
-      select: { id: true, fromId: true, toId: true, video: true, status: true, startedAt: true, endedAt: true },
+    // 2026-11-23 2141 #7: 通話のみの相手も、相手ごとに最新 1 件だけ取る。
+    // 従来の take: 100 は直近 100 件の通話ログしか見ず、通話回数が多いと
+    // 古い通話だけの相手が一覧から消えた。メッセージ側と同じ groupBy 方式。
+    prisma.dMCallLog.groupBy({
+      by: ["fromId"],
+      where: { toId: uid },
+      _max: { startedAt: true },
+    }),
+    prisma.dMCallLog.groupBy({
+      by: ["toId"],
+      where: { fromId: uid },
+      _max: { startedAt: true },
     }),
     prisma.user.findUnique({ where: { id: uid }, select: { pinnedDmIds: true } }),
     prisma.dMNotifySetting.findMany({ where: { userId: uid, level: "none" }, select: { partnerId: true } }),
@@ -61,6 +66,36 @@ export async function GET() {
       select: { blockerId: true, blockedId: true },
     }),
   ]);
+  // 2026-11-23 2141 #7: groupBy で得た相手ごとの最新通話時刻から、その
+  // 通話行だけを取る (同ミリ秒の並走が 2 行返る場合があるが、下のループが
+  // __callSeen で相手ごとに最新 1 件へ絞るため問題ない)。
+  const latestCallAtByPartner = new Map<string, Date>();
+  for (const g of callFrom) {
+    const d = g._max.startedAt;
+    if (d) latestCallAtByPartner.set(g.fromId, d);
+  }
+  for (const g of callTo) {
+    const d = g._max.startedAt;
+    if (!d) continue;
+    const prev = latestCallAtByPartner.get(g.toId);
+    if (!prev || d > prev) latestCallAtByPartner.set(g.toId, d);
+  }
+  const callPairs = Array.from(latestCallAtByPartner.entries());
+  const calls = callPairs.length > 0
+    ? await prisma.dMCallLog.findMany({
+        where: {
+          OR: callPairs.map(([partnerId, startedAt]) => ({
+            startedAt,
+            OR: [
+              { fromId: partnerId, toId: uid },
+              { fromId: uid, toId: partnerId },
+            ],
+          })),
+        },
+        orderBy: { startedAt: "desc" },
+        select: { id: true, fromId: true, toId: true, video: true, status: true, startedAt: true, endedAt: true },
+      })
+    : [];
   const pinnedDmIds = me?.pinnedDmIds || [];
   // 通知を切った相手の未読は 0 として返す（バッジ・太字表示を出さない）。
   const mutedPartnerIds = new Set(mutedSettings.map((r: any) => r.partnerId));

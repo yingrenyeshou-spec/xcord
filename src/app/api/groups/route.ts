@@ -119,6 +119,37 @@ export async function POST(req: Request) {
   if (existingUsers.length !== memberIds.length) {
     return NextResponse.json({ error: "存在しないユーザーが含まれています" }, { status: 404 });
   }
+  // 2026-11-23 2141 #9: メンバー集合が完全一致するグループが既にあれば、
+  // 新規作成せず既存のものを返す。無いと同じ人たちで区別の付かない同一
+  // グループが 2 つ並ぶ (Discord は既存のグループ DM を再利用する)。
+  // 名前は一致条件に入れない (名前違いの再作成も既存グループを開く)。
+  const myMemberships = await prisma.groupMember.findMany({
+    where: { userId: session.user.id },
+    select: { conversationId: true },
+  });
+  if (myMemberships.length > 0) {
+    const memberRows = await prisma.groupMember.findMany({
+      where: { conversationId: { in: myMemberships.map((m) => m.conversationId) } },
+      select: { conversationId: true, userId: true },
+    });
+    const membersByConv = new Map<string, Set<string>>();
+    for (const row of memberRows) {
+      const set = membersByConv.get(row.conversationId) ?? new Set<string>();
+      set.add(row.userId);
+      membersByConv.set(row.conversationId, set);
+    }
+    const targetSet = new Set(allIds);
+    const existingId = Array.from(membersByConv.entries()).find(
+      ([, set]) => set.size === targetSet.size && Array.from(targetSet).every((id) => set.has(id))
+    )?.[0];
+    if (existingId) {
+      const existingGroup = await prisma.groupConversation.findUnique({
+        where: { id: existingId },
+        include: { members: { include: { user: { select: userSelect } } } },
+      });
+      if (existingGroup) return NextResponse.json({ ...existingGroup, existing: true });
+    }
+  }
   const group = await prisma.groupConversation.create({
     data: {
       name,

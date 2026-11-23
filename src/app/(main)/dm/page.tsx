@@ -5,9 +5,12 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Users, Plus, X, Search, MessageSquareText, Pin, PinOff, CheckCheck, Bell, BellOff, Check, LogOut } from "lucide-react";
 import { timeAgo } from "@/lib/utils";
+import { getAttachmentKind } from "@/lib/attachments";
 import Avatar from "@/components/Avatar";
 import NotesBar from "@/components/NotesBar";
 import { usePresenceStatus } from "@/hooks/usePresenceStatus";
+import { useActivity } from "@/hooks/useActivity";
+import { activityText } from "@/lib/activity";
 
 const fetcher = async (url: string) => {
   const r = await fetch(url);
@@ -20,6 +23,18 @@ const fetcher = async (url: string) => {
   }
   return r.json();
 };
+
+// 2026-11-23 2141 #5: 最終メッセージのプレビュー文言。ボイスメッセージは
+// VoiceMessageRecorder が #voice 付き URL を images に入れるため、本文空・
+// images ありだけでは「画像を送信しました」と誤表示される。添付の種類を
+// 見てボイスメッセージと表示する (グループ一覧のプレビューも同じ方式)。
+function previewText(lastMessage: any): string {
+  if (lastMessage?.content) return lastMessage.content;
+  const urls: string[] = [...(lastMessage?.images || []), ...(lastMessage?.imageUrl ? [lastMessage.imageUrl] : [])];
+  if (urls.some((u) => getAttachmentKind(u) === "audio")) return "ボイスメッセージ";
+  if (urls.length > 0) return "画像を送信しました";
+  return "メッセージ";
+}
 
 export default function DMListPage() {
   // DM一覧・グループ・申請はソケット (RealtimeConnector の refreshUnreadSoon)
@@ -57,7 +72,7 @@ export default function DMListPage() {
     const t = window.setTimeout(() => setDebouncedQ(q), 300);
     return () => window.clearTimeout(t);
   }, [q]);
-  const { data: users } = useSWR(debouncedQ ? `/api/users/search?q=${encodeURIComponent(debouncedQ)}` : null, fetcher);
+  const { data: users, error: usersError } = useSWR(debouncedQ ? `/api/users/search?q=${encodeURIComponent(debouncedQ)}` : null, fetcher);
   const [showNewGroup, setShowNewGroup] = useState(false);
   const [pinBusy, setPinBusy] = useState<string | null>(null);
 
@@ -80,6 +95,9 @@ export default function DMListPage() {
   // クラッシュする。セッション切れ後の再取得で全画面エラーにならないようガードする。
   const partnerIds = useMemo(() => (Array.isArray(data) ? data : []).map((c: any) => c.partner.id), [data]);
   const presence = usePresenceStatus(partnerIds);
+  // 2026-11-23 RT-P1-1: DM一覧にもアクティビティを表示する。
+  // 表示形式はチャンネル画面メンバー一覧と同じ (先頭1件を activityText で)。
+  const dmActivities = useActivity(partnerIds);
 
   // DMとグループDMを1つのリストに統合し、ピン留め済み→更新日時の新しい順で並べる
   const items = useMemo(() => {
@@ -104,6 +122,24 @@ export default function DMListPage() {
       return new Date(b.time).getTime() - new Date(a.time).getTime();
     });
   }, [data, groups]);
+
+  // 2026-11-23 2141 #6: 検索欄のキーワードで既存の会話も絞り込む。
+  // 従来はユーザー検索の結果だけを表示し、過去の会話は探せなかった。
+  // DM は相手の表示名・ユーザー名、グループは名前・メンバー名で絞る。
+  const filteredItems = useMemo(() => {
+    const needle = q.trim().toLowerCase();
+    if (!needle) return items;
+    return items.filter((item) => {
+      if (item.kind === "dm") {
+        const p = item.data.partner;
+        return (p.displayName || "").toLowerCase().includes(needle) || (p.username || "").toLowerCase().includes(needle);
+      }
+      const g = item.data;
+      const groupName = g.name || g.members?.map((m: any) => m.user.displayName).join(", ") || "";
+      return groupName.toLowerCase().includes(needle);
+    });
+  }, [items, q]);
+  const usersList: any[] = Array.isArray(users) ? users : [];
 
   const togglePin = async (kind: "dm" | "group", id: string) => {
     if (pinBusy) return;
@@ -276,9 +312,9 @@ export default function DMListPage() {
               <Plus size={16} />
             </button>
           </div>
-          {debouncedQ && users?.length > 0 && (
+          {debouncedQ && (
             <div className="discord-dm-search-results">
-              {users.map((u: any) => (
+              {usersList.map((u: any) => (
                 <Link key={u.id} href={`/dm/${u.id}`} className="discord-dm-search-user">
                   <Avatar src={u.avatarUrl} name={u.displayName} size={34} />
                   <div className="min-w-0">
@@ -287,6 +323,15 @@ export default function DMListPage() {
                   </div>
                 </Link>
               ))}
+              {/* 2026-11-23 2141 #6: 0 件・429 時も無言にしない。users が
+                  undefined の間は読み込み中のため何も出さない。 */}
+              {usersError?.status === 429 ? (
+                <div className="px-3 py-2 text-sm text-muted">検索が多すぎます。少し待ってください</div>
+              ) : usersError ? (
+                <div className="px-3 py-2 text-sm text-muted">検索に失敗しました</div>
+              ) : users !== undefined && usersList.length === 0 && filteredItems.length === 0 ? (
+                <div className="px-3 py-2 text-sm text-muted">「{debouncedQ}」に一致する会話・ユーザーが見つかりませんでした</div>
+              ) : null}
             </div>
           )}
         </div>
@@ -325,12 +370,12 @@ export default function DMListPage() {
         )}
 
         <section className="discord-dm-section">
-          {items.length ? (
-            items.map((item) => {
+          {filteredItems.length ? (
+            filteredItems.map((item) => {
               if (item.kind === "group") {
                 const g = item.data;
                 const groupName = g.name || g.members?.map((m: any) => m.user.displayName).join(", ");
-                const preview = g.messages?.[0]?.content || (g.messages?.[0]?.images?.length ? "画像を送信しました" : "グループDM");
+                const preview = g.messages?.[0] ? previewText(g.messages[0]) : "グループDM";
                 return (
                   <Link key={item.key} href={`/groups/${g.id}`} className="discord-dm-item group/dmitem relative"
                     onContextMenu={(e) => { e.preventDefault(); openMenu(e.clientX, e.clientY, item); }}
@@ -374,6 +419,9 @@ export default function DMListPage() {
               }
               const c = item.data;
               const state = presence[c.partner.id];
+              // チャンネル画面メンバー一覧と同じく、アクティビティがある時は
+              // サブ行にアクティビティを出し、無い時だけ最終メッセージを出す。
+              const dmActivity = dmActivities[c.partner.id]?.[0] ?? null;
               return (
                 <Link key={item.key} href={`/dm/${c.partner.id}`} className="discord-dm-item group/dmitem relative"
                   onContextMenu={(e) => { e.preventDefault(); openMenu(e.clientX, e.clientY, item); }}
@@ -394,9 +442,11 @@ export default function DMListPage() {
                       </span>
                       <span className="text-[11px] text-muted shrink-0" title={new Date(c.lastMessage.createdAt).toLocaleString("ja-JP")}>{timeAgo(c.lastMessage.createdAt)}</span>
                     </div>
-                    <div className={`text-sm truncate ${c.lastMessage.isCall && c.lastMessage.callStatus === "missed" ? "discord-dm-preview-missed" : "text-muted"}`}>
+                    <div className={`text-sm truncate ${dmActivity ? "text-muted" : c.lastMessage.isCall && c.lastMessage.callStatus === "missed" ? "discord-dm-preview-missed" : "text-muted"}`} title={dmActivity ? activityText(dmActivity) : undefined}>
                       {/* 2026-11-22 1341 #11: imageUrl 単体のDMも「画像を送信しました」と表示する。 */}
-                      {c.lastMessage.content || (c.lastMessage.images?.length || c.lastMessage.imageUrl ? "画像を送信しました" : "メッセージ")}
+                      {dmActivity
+                        ? activityText(dmActivity)
+                        : previewText(c.lastMessage)}
                     </div>
                   </div>
                   {c.unreadCount > 0 && <span className="discord-dm-unread">{c.unreadCount > 99 ? "99+" : c.unreadCount}</span>}
@@ -422,7 +472,7 @@ export default function DMListPage() {
               </button>
             </div>
           ) : (
-            <div className="discord-dm-empty-row">会話履歴はまだありません</div>
+            <div className="discord-dm-empty-row">{q.trim() ? `「${q.trim()}」に一致する会話が見つかりませんでした` : "会話履歴はまだありません"}</div>
           )}
         </section>
       </aside>
@@ -525,6 +575,11 @@ function NewGroupModal({ onClose, onCreated }: { onClose: () => void; onCreated:
     const data = await res.json().catch(() => ({}));
     setCreating(false);
     if (res.ok) {
+      // 2026-11-23 2141 #9: 同じメンバーのグループが既にあった場合は
+      // 新規作成せず既存のものを開く (API が existing: true を返す)。
+      if ((data as any)?.existing) {
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "同じメンバーのグループがすでにあるため開きました", kind: "discord" } }));
+      }
       onCreated();
       onClose();
       window.location.href = `/groups/${data.id}`;

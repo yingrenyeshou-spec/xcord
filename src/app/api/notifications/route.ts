@@ -105,7 +105,7 @@ async function countUnreadNotifications(me: string): Promise<number> {
   // 一覧・カウントの両方から弾く（削除・キック・退出時の掃除に加え、
   // 過去に残った行の幽霊カウントも防ぐ）。
   const groupUnread = unread.filter(
-    (n) => (n.type === "group_invite" || n.type === "group_admin_promoted" || n.type === "group_admin_demoted") && n.entityId
+    (n) => (n.type === "group_invite" || n.type === "group_admin_promoted" || n.type === "group_admin_demoted" || n.type === "group_owner_transferred") && n.entityId
   );
   let ghostGroupIds = new Set<string>();
   if (groupUnread.length > 0) {
@@ -299,7 +299,7 @@ export async function GET(req: Request) {
   // 2026-11-22 0741 #9: 削除済みグループへの招待／任命／解任行は一覧で
   // 陳腐化として消す（削除・キック・退出時の掃除で残った分も拾う）。
   const groupNotifs = notifs.filter(
-    (n) => (n.type === "group_invite" || n.type === "group_admin_promoted" || n.type === "group_admin_demoted") && n.entityId
+    (n) => (n.type === "group_invite" || n.type === "group_admin_promoted" || n.type === "group_admin_demoted" || n.type === "group_owner_transferred") && n.entityId
   );
   const groupIds = Array.from(new Set(groupNotifs.map((n) => n.entityId as string)));
   const existingGroups = groupIds.length
@@ -386,7 +386,7 @@ export async function GET(req: Request) {
   const liveNotifs = notifs.filter((n) => {
     // 2026-11-22 0741 #9: 削除済みグループへの招待／任命／解任行は陳腐化として消す。
     if (
-      (n.type === "group_invite" || n.type === "group_admin_promoted" || n.type === "group_admin_demoted") &&
+      (n.type === "group_invite" || n.type === "group_admin_promoted" || n.type === "group_admin_demoted" || n.type === "group_owner_transferred") &&
       n.entityId &&
       !existingGroupIds.has(n.entityId)
     ) {

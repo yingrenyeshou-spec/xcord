@@ -49,6 +49,12 @@ export async function POST(req: Request, context: { params: Promise<{ userId: st
     }
     data.screenshotProtection = body.screenshotProtection;
   }
+  // 2026-11-23 2141 #4: 認識できるフィールドが無いと data={} のまま
+  // upsert され、Prisma のクライアント検証で弾かれて 500 になる。
+  // グループ設定 PATCH (1341 #10) と同じく、空なら 400 を返す。
+  if (Object.keys(data).length === 0) {
+    return NextResponse.json({ error: "変更する項目がありません" }, { status: 400 });
+  }
   const partner = await prisma.user.findUnique({ where: { id: params.userId }, select: { id: true } });
   if (!partner) return NextResponse.json({ error: "ユーザーが見つかりません" }, { status: 404 });
   const blocked = await prisma.block.findFirst({

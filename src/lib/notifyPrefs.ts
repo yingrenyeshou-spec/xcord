@@ -21,6 +21,8 @@ const PREF_FIELD: Record<string, "notifyLikes" | "notifyReposts" | "notifyReplie
   group_invite: "notifyGroups",
   group_admin_promoted: "notifyGroups",
   group_admin_demoted: "notifyGroups",
+  // 2026-11-23 2141 #11: オーナー自動譲渡の通知も同じグループ通知の括り。
+  group_owner_transferred: "notifyGroups",
 };
 
 // 通知タイプごとのON/OFF設定を見て、送るべきかどうかを判定する。

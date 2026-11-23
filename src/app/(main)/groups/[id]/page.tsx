@@ -4,7 +4,7 @@ import { useParams, useRouter } from "next/navigation";
 import { useSession } from "next-auth/react";
 import useSWR from "swr";
 import Link from "next/link";
-import { Send, Users, Pencil, Trash2, LogOut, UserPlus, CornerUpLeft, Bell, BellOff, Check, Crown, Shield, ShieldCheck, Timer, MoreVertical, UserMinus, Settings, Lock, Phone, Video } from "lucide-react";
+import { Send, Users, Pencil, Trash2, LogOut, UserPlus, CornerUpLeft, Bell, BellOff, Check, Crown, Shield, ShieldCheck, Timer, MoreVertical, UserMinus, Settings, Lock, Phone, Video, Search, X } from "lucide-react";
 import { getSocket } from "@/lib/socket";
 import { usePresenceStatus } from "@/hooks/usePresenceStatus";
 import { useActivity } from "@/hooks/useActivity";
@@ -82,6 +82,50 @@ export default function GroupChatPage() {
   const [showMembers, setShowMembers] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [showNotifMenu, setShowNotifMenu] = useState(false);
+  // 2026-11-23 2141 #12: グループ内のメッセージ検索 (チャンネル検索と同じ
+  // くくり。API は直近 500 件を復号して絞るため、それより古いものは対象外)。
+  const [showSearch, setShowSearch] = useState(false);
+  const [searchQ, setSearchQ] = useState("");
+  const [searchResults, setSearchResults] = useState<any[]>([]);
+  const [searching, setSearching] = useState(false);
+  const [searchError, setSearchError] = useState<string | null>(null);
+  const [searchWindowLimited, setSearchWindowLimited] = useState(false);
+  const [searchHasMore, setSearchHasMore] = useState(false);
+  const runSearch = useCallback(async (query: string) => {
+    const trimmed = query.trim();
+    if (!trimmed) {
+      setSearchResults([]);
+      setSearchError(null);
+      setSearchHasMore(false);
+      setSearchWindowLimited(false);
+      return;
+    }
+    setSearching(true);
+    setSearchError(null);
+    try {
+      const res = await fetch(`/api/groups/${groupId}/messages/search?q=${encodeURIComponent(trimmed)}`);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setSearchError((data as any)?.error || "検索に失敗しました");
+        setSearchResults([]);
+        return;
+      }
+      setSearchResults(Array.isArray((data as any)?.results) ? (data as any).results : []);
+      setSearchHasMore(!!(data as any)?.hasMore);
+      setSearchWindowLimited(!!(data as any)?.windowLimited);
+    } catch {
+      setSearchError("検索に失敗しました");
+      setSearchResults([]);
+    } finally {
+      setSearching(false);
+    }
+  }, [groupId]);
+  // 入力のたびに叩かないよう 300ms デバウンスする (DM 一覧の検索と同じ方式)。
+  useEffect(() => {
+    if (!showSearch) return;
+    const t = window.setTimeout(() => { void runSearch(searchQ); }, 300);
+    return () => window.clearTimeout(t);
+  }, [searchQ, showSearch, runSearch]);
   const [editingId, setEditingId] = useState<string | null>(null);
   // 過去メッセージの読み込み（#10）: 初回は最新50件だけ取り、ボタンを押すたびに
   // さらに古い50件を olderMessages にためる。SWR の再検証は最新50件だけを
@@ -573,11 +617,23 @@ export default function GroupChatPage() {
     if (scrollToTarget()) return;
     if (jumpFetchingRef.current) return;
     jumpFetchingRef.current = true;
+    // 2026-11-23 2141 #13: 対象が無い・読み込めないときに無言で return
+    // すると「何も起きない」ように見える。期限切れ・削除済みの返信元は
+    // around が [] を返すため、理由をトーストで出す。
+    const notifyJumpFailed = (text: string) => {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text, kind: "discord" } }));
+    };
     try {
       const res = await fetch(`/api/groups/${groupId}/messages?around=${encodeURIComponent(replyId)}`);
-      if (!res.ok) return;
+      if (!res.ok) {
+        notifyJumpFailed("返信元のメッセージを読み込めませんでした");
+        return;
+      }
       const around = await res.json().catch(() => []);
-      if (!Array.isArray(around) || around.length === 0 || !around.some((m: any) => m.id === replyId)) return;
+      if (!Array.isArray(around) || around.length === 0 || !around.some((m: any) => m.id === replyId)) {
+        notifyJumpFailed("返信元のメッセージが見つかりませんでした");
+        return;
+      }
       setOlderMessages((prev: any[]) => {
         const seen = new Set<string>();
         const all = [...prev, ...around].filter((m: any) => (seen.has(m.id) ? false : (seen.add(m.id), true)));
@@ -590,7 +646,7 @@ export default function GroupChatPage() {
       // 描画を待ってからスクロールする。
       requestAnimationFrame(() => requestAnimationFrame(() => { scrollToTarget(); }));
     } catch {
-      /* 失敗時は無言 (チャンネル画面の ?message= ジャンプと同じ) */
+      notifyJumpFailed("返信元のメッセージを読み込めませんでした");
     } finally {
       jumpFetchingRef.current = false;
     }
@@ -631,6 +687,7 @@ export default function GroupChatPage() {
               )}
             </div>
           )}
+          <button onClick={() => setShowSearch((v) => !v)} className="text-muted hover:text-primary p-2" title="メッセージを検索"><Search size={18} /></button>
           <button onClick={() => setCallVideo(false)} className="text-muted hover:text-primary p-2" title="音声通話を開始"><Phone size={18} /></button>
           <button onClick={() => setCallVideo(true)} className="text-muted hover:text-primary p-2" title="ビデオ通話を開始"><Video size={18} /></button>
           <button onClick={() => setShowSettings(true)} className="text-muted hover:text-primary p-2" title="グループ設定"><Settings size={18} /></button>
@@ -699,6 +756,42 @@ export default function GroupChatPage() {
             )}
           </div>
         </header>
+        {showSearch && (
+          <div className="px-4 py-2 border-b border-app bg-tertiary/40">
+            <div className="flex items-center gap-2">
+              <Search size={16} className="text-muted shrink-0" />
+              <input
+                className="input flex-1"
+                placeholder="メッセージを検索（from:名前 でも絞れます）"
+                value={searchQ}
+                onChange={(e) => setSearchQ(e.target.value)}
+                autoFocus
+              />
+              <button onClick={() => { setShowSearch(false); setSearchQ(""); setSearchResults([]); }} className="text-muted hover:text-primary p-1" title="検索を閉じる"><X size={16} /></button>
+            </div>
+            {searching && <div className="text-xs text-muted mt-2">検索中…</div>}
+            {searchError && <div className="text-xs text-red-400 mt-2">{searchError}</div>}
+            {!searching && !searchError && searchQ.trim() && searchResults.length === 0 && (
+              <div className="text-xs text-muted mt-2">「{searchQ.trim()}」に一致するメッセージが見つかりませんでした</div>
+            )}
+            {searchResults.length > 0 && (
+              <div className="mt-2 max-h-64 overflow-y-auto space-y-1">
+                {searchResults.map((r: any) => (
+                  <button
+                    key={r.id}
+                    onClick={() => { setShowSearch(false); void jumpToReply(r.id); }}
+                    className="w-full text-left px-2 py-1.5 rounded hover:bg-tertiary"
+                  >
+                    <div className="text-xs text-muted">{r.sender?.displayName} · {formatClockTime(r.createdAt)}</div>
+                    <div className="text-sm truncate">{r.content || (r.images?.length ? "画像を送信しました" : "メッセージ")}</div>
+                  </button>
+                ))}
+                {searchHasMore && <div className="text-xs text-muted px-2 py-1">さらに結果があります。キーワードを絞ってください</div>}
+                {searchWindowLimited && <div className="text-xs text-muted px-2 py-1">直近 500 件の中から検索しています</div>}
+              </div>
+            )}
+          </div>
+        )}
         {screenshotProtection && (
           <div className="px-4 py-2 border-b border-app bg-tertiary/40 text-xs text-muted flex items-center gap-2">
             <Shield size={13} className="shrink-0" />

@@ -26,6 +26,21 @@ export default function RealtimeConnector({
   useEffect(() => {
     const s = getSocket();
     let currentStatus = initialStatus;
+    // 2026-11-23 RT-P1-9: idle (退席中) の自動付与。
+    // 手動ステータス: 設定画面・ステータスピッカーで最後に選んだもの
+    // (初期値は initialStatus)。自動idleは manualStatus === "online" の
+    // 時だけ働く。手動で dnd / idle を選んでいる間は自動で変えず、
+    // 操作があっても自動で online に戻さない。自動idleからの復帰だけが
+    // 操作で online に戻る (autoIdle フラグで区別する)。
+    // 自動idleは DB に保存しない (サーバー側は in-memory の userStatus の
+    // み。再接続時は socket.data.status＝DBの設定値に戻る)。
+    const IDLE_AFTER_MS = 5 * 60 * 1000;
+    const IDLE_CHECK_MS = 30 * 1000;
+    const LAST_ACTIVITY_KEY = "xcord-last-activity";
+    let manualStatus = initialStatus;
+    let autoIdle = false;
+    let lastActivityAt = Date.now();
+    let lastSharedWriteAt = 0;
     // D4: 「取り込み中」をモジュールレベルで共有する（TopBannerCenter が
     // エラー系トーストの DND 抑止に使う）。初期値もここで反映する。
     setDnd(initialStatus === "dnd");
@@ -50,9 +65,67 @@ export default function RealtimeConnector({
     const onStatusChanged = (event: Event) => {
       const detail = (event as CustomEvent<{ status: string }>).detail;
       currentStatus = detail?.status || "online";
+      // 手動変更: 自動idleの印を消し、手動ステータスとして記録する。
+      // (手動で idle / dnd を選んだ後は、操作があっても自動で online に戻さない)
+      manualStatus = currentStatus;
+      autoIdle = false;
       setDnd(currentStatus === "dnd");
       s.emit("presence:set-status", { status: currentStatus });
     };
+
+    // 2026-11-23 RT-P1-9: 最終操作時刻の記録と自動idleの判定。
+    // 他タブと localStorage で最終操作時刻を共有するため、別タブで操作中
+    // ならこのタブのタイマーが idle を送らない。書き込みは15秒に1回まで。
+    const readSharedActivity = () => {
+      try {
+        const v = Number(window.localStorage.getItem(LAST_ACTIVITY_KEY) || "0");
+        return Number.isFinite(v) ? v : 0;
+      } catch {
+        return 0;
+      }
+    };
+    const markActivity = () => {
+      const now = Date.now();
+      lastActivityAt = now;
+      if (now - lastSharedWriteAt >= 15_000) {
+        lastSharedWriteAt = now;
+        try {
+          window.localStorage.setItem(LAST_ACTIVITY_KEY, String(now));
+        } catch {}
+      }
+      // 自動idleからの復帰: 手動で online にしていた場合のみ。
+      // 手動で idle / dnd にしている場合は戻さない。
+      if (autoIdle && manualStatus === "online" && currentStatus === "idle") {
+        autoIdle = false;
+        currentStatus = "online";
+        s.emit("presence:set-status", { status: "online" });
+      }
+    };
+    // mousemove は頻繁に来るため、自動idle中でなければ5秒に1回までにする。
+    const onUserActivity = () => {
+      if (!autoIdle && Date.now() - lastActivityAt < 5000) return;
+      markActivity();
+    };
+    const onStorageActivity = (e: StorageEvent) => {
+      if (e.key !== LAST_ACTIVITY_KEY) return;
+      const v = Number(e.newValue || "0");
+      if (Number.isFinite(v) && v > lastActivityAt) lastActivityAt = v;
+    };
+    // visibilitychange でタブが hidden になっても即 idle にはしない
+    // (すぐ戻る場合があるため)。hidden の間は操作イベントが来ないので
+    // 下のタイマーで5分後に idle になる。他タブで操作中なら共有タイム
+    // スタンプが更新されるため idle にならない。visible 復帰時は操作とみなす。
+    const idleTimer = window.setInterval(() => {
+      // 手動で dnd / idle にしている間は自動で変えない。
+      if (manualStatus === "dnd" || manualStatus === "idle") return;
+      if (currentStatus === "idle") return; // 既に idle (復帰は markActivity が行う)
+      const last = Math.max(lastActivityAt, readSharedActivity());
+      if (Date.now() - last >= IDLE_AFTER_MS) {
+        autoIdle = true;
+        currentStatus = "idle";
+        s.emit("presence:set-status", { status: "idle" });
+      }
+    }, IDLE_CHECK_MS);
 
     // いまその通知の行き先を開いていて、画面もアクティブなら、通知は不要(二重に出さない)
     const isViewing = (href?: string) => {
@@ -105,7 +178,8 @@ export default function RealtimeConnector({
         "channel_message", "mention", "dm", "post", "group_message", "announcement",
         "like", "reaction", "repost", "follow", "follow_request", "comment", "game_hosted",
         // 2026-11-22 2341 #11: グループ招待・管理人任命／解任もバナー対象にする。
-        "group_invite", "group_admin_promoted", "group_admin_demoted",
+        // 2026-11-23 2141 #11: オーナー譲渡もバナー対象にする。
+        "group_invite", "group_admin_promoted", "group_admin_demoted", "group_owner_transferred",
       ];
       const isMessageLike = ["channel_message", "mention", "dm", "group_message"].includes(n?.type);
       // UI効果音（C提案）：見ている画面の通知・取り込み中は鳴らさない。
@@ -237,10 +311,17 @@ export default function RealtimeConnector({
     window.addEventListener("presence:status-changed", onStatusChanged as EventListener);
     // タブに戻った時は、スリープ中に取りこぼした未読を取り直す。
     // P0-1: JWT期限切れで切断されていた場合は再接続も試みる (再ログイン済みなら復帰する)。
-    const onVisible = () => { if (document.visibilityState === "visible") { refreshUnreadSoon(); tryRecoverSocket(); } };
-    const onFocus = () => { tryRecoverSocket(); };
+    const onVisible = () => { if (document.visibilityState === "visible") { markActivity(); refreshUnreadSoon(); tryRecoverSocket(); } };
+    const onFocus = () => { markActivity(); tryRecoverSocket(); };
     document.addEventListener("visibilitychange", onVisible);
     window.addEventListener("focus", onFocus);
+    // 2026-11-23 RT-P1-9: 操作イベントで最終操作時刻を更新する。
+    window.addEventListener("mousemove", onUserActivity);
+    window.addEventListener("keydown", onUserActivity);
+    window.addEventListener("pointerdown", onUserActivity);
+    window.addEventListener("wheel", onUserActivity);
+    window.addEventListener("touchstart", onUserActivity);
+    window.addEventListener("storage", onStorageActivity);
 
     // 通知許可は、ページ読み込み直後ではなく最初のユーザー操作の時にお願いする
     // (読み込み直後の自動リクエストはブラウザにブロックされやすく、一度拒否されると戻せない)
@@ -254,6 +335,13 @@ export default function RealtimeConnector({
 
     return () => {
       stopRecoverTimer();
+      window.clearInterval(idleTimer);
+      window.removeEventListener("mousemove", onUserActivity);
+      window.removeEventListener("keydown", onUserActivity);
+      window.removeEventListener("pointerdown", onUserActivity);
+      window.removeEventListener("wheel", onUserActivity);
+      window.removeEventListener("touchstart", onUserActivity);
+      window.removeEventListener("storage", onStorageActivity);
       s.off("connect", onConnect);
       s.off("notification:new", handler);
       s.off("dm:call-log", onCallLog);
@@ -307,6 +395,7 @@ function toastMeta(n: any): { avatarUrl?: string | null; href: string } {
     case "group_invite":
     case "group_admin_promoted":
     case "group_admin_demoted":
+    case "group_owner_transferred":
       return { avatarUrl: n.actor?.avatarUrl, href: n.entityId ? `/groups/${n.entityId}` : "/home" };
     case "like":
     case "reaction":
@@ -375,6 +464,11 @@ function bannerTitleText(n: any): { title: string; text: string } {
     case "group_admin_demoted": {
       const where = n.contextLabel ? `【${n.contextLabel}】` : "";
       return { title: who || "だれか", text: `${where}グループの管理人を解任されました` };
+    }
+    // 2026-11-23 2141 #11: オーナー譲渡のバナー文言。
+    case "group_owner_transferred": {
+      const where = n.contextLabel ? `【${n.contextLabel}】` : "";
+      return { title: who || "だれか", text: `${where}グループのオーナーになりました` };
     }
     default:
       return { title: who || "Xcord", text: notifText(n) };
@@ -448,6 +542,12 @@ function notifText(n: any) {
       const who = n.actor?.displayName || n.actor?.username || "だれか";
       const where = n.contextLabel ? `【${n.contextLabel}】` : "";
       return `${where}${who}さんがあなたのグループ管理人を解任しました`;
+    }
+    // 2026-11-23 2141 #11: オーナー譲渡の OS 通知文言。
+    case "group_owner_transferred": {
+      const who = n.actor?.displayName || n.actor?.username || "だれか";
+      const where = n.contextLabel ? `【${n.contextLabel}】` : "";
+      return `${where}${who}さんがグループのオーナー権限をあなたに譲渡しました`;
     }
     default:
       return "新しい通知";

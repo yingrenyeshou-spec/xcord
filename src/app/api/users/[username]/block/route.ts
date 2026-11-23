@@ -104,7 +104,7 @@ export async function POST(_: Request, context: { params: Promise<{ username: st
     where: {
       recipientId: session.user.id,
       actorId: target.id,
-      type: { in: ["like", "reaction", "repost", "mention", "follow", "game_hosted", "group_invite", "group_admin_promoted", "group_admin_demoted"] },
+      type: { in: ["like", "reaction", "repost", "mention", "follow", "game_hosted", "group_invite", "group_admin_promoted", "group_admin_demoted", "group_owner_transferred"] },
     },
   });
   return NextResponse.json({ blocked: true });

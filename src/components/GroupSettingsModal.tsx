@@ -43,7 +43,15 @@ export default function GroupSettingsModal({
     }
   };
 
+  // 2026-11-23 2141 #10: 一般メンバーは名前・アイコンも招待制限も変更
+  // できず、送る body が {} になって API が 400 になる。変更できる項目が
+  // 無いのに保存ボタンだけ生きていたため、送らずに閉じる (ボタンも無効化)。
+  const nothingEditable = !canEditProfile && !isOwner;
   const save = async () => {
+    if (nothingEditable) {
+      onClose();
+      return;
+    }
     setSaving(true);
     setError("");
     try {
@@ -154,12 +162,15 @@ export default function GroupSettingsModal({
         </div>
 
         {error && <div className="text-sm text-red-400">{error}</div>}
+        {nothingEditable && (
+          <div className="text-xs text-muted">変更できる設定がありません（名前・アイコンは管理人、招待制限はオーナーのみ変更できます）</div>
+        )}
 
         <div className="flex justify-end gap-2 pt-1">
           <button onClick={onClose} className="px-3 py-1.5 text-sm text-muted hover:text-primary">
             キャンセル
           </button>
-          <button onClick={save} disabled={saving || uploading} className="btn text-sm">
+          <button onClick={save} disabled={saving || uploading || nothingEditable} title={nothingEditable ? "変更できる設定がありません" : undefined} className="btn text-sm disabled:opacity-50">
             {saving ? "保存中..." : "保存"}
           </button>
         </div>

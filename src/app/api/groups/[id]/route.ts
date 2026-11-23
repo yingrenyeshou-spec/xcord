@@ -3,7 +3,8 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
-import { pushGroupMemberRemoved, pushGroupUpdated } from "@/lib/realtimeNotify";
+import { pushGroupMemberRemoved, pushGroupUpdated, pushNotification } from "@/lib/realtimeNotify";
+import { getNotifyExcludedRecipientIds, shouldNotify } from "@/lib/notifyPrefs";
 import { groupNameSchema } from "@/lib/validation";
 import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
 
@@ -113,7 +114,7 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   const conversation = await prisma.groupConversation.findUnique({
     where: { id: params.id },
-    select: { id: true, creatorId: true },
+    select: { id: true, creatorId: true, name: true },
   });
   if (!conversation) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
   // 2026-11-19 13:41 #11: 退出＋譲渡を $transaction で包む。
@@ -130,12 +131,13 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
     const remaining = await tx.groupMember.count({ where: { conversationId: params.id } });
     if (remaining === 0) {
       await tx.groupConversation.deleteMany({ where: { id: params.id } });
-      return { notMember: false, deletedGroup: true };
+      return { notMember: false, deletedGroup: true, successorId: null as string | null };
     } else if (conversation.creatorId === session.user.id) {
       // オーナー退出時: 管理人を優先し、次に最古参の残りメンバーへ creatorId を自動譲渡する。
       // 譲渡しないと管理人の任命・招待制限の変更が誰にもできなくなりグループが管理不能になる。
       // 後継者がまだメンバーであることを update の条件に含め、並走する退出で
       // 譲渡が空振りしたら次の後継者を選び直す (最大で残り人数分まで試す)。
+      let successorId: string | null = null;
       for (let attempt = 0; attempt < remaining; attempt++) {
         const successor = await tx.groupMember.findFirst({
           where: { conversationId: params.id },
@@ -147,12 +149,16 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
           where: { id: params.id, members: { some: { userId: successor.userId } } },
           data: { creatorId: successor.userId },
         });
-        if (transferred.count > 0) break;
+        if (transferred.count > 0) {
+          successorId = successor.userId;
+          break;
+        }
         // 空振り = 後継者がこのトランザクションの直前に退出した。
         // 次のループで findFirst が最新の残りメンバーを拾い直す。
       }
+      return { notMember: false, deletedGroup: false, successorId };
     }
-    return { notMember: false, deletedGroup: false };
+    return { notMember: false, deletedGroup: false, successorId: null as string | null };
   });
   if (result.notMember) {
     return NextResponse.json({ error: "このグループのメンバーではありません" }, { status: 403 });
@@ -162,11 +168,39 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
   // 同種の行を消す（削除済みグループへのデッドリンク防止）。
   await prisma.notification.deleteMany({
     where: {
-      type: { in: ["group_invite", "group_admin_promoted", "group_admin_demoted"] },
+      type: { in: ["group_invite", "group_admin_promoted", "group_admin_demoted", "group_owner_transferred"] },
       entityId: params.id,
       ...(result.deletedGroup ? {} : { recipientId: session.user.id }),
     },
   });
+  // 2026-11-23 2141 #11: オーナー自動譲渡のとき新オーナーへ通知を送る。
+  // 従来は group:updated の無言の更新だけで、後継者は自分がオーナーに
+  // なったことに気付かなかった。任命／解任と同じ方式 (DB行＋プッシュ、
+  // ミュート・グループ通知OFFの相手には送らない)。
+  if (result.successorId) {
+    const successorId = result.successorId;
+    const excluded = await getNotifyExcludedRecipientIds(session.user.id, [successorId]);
+    if (!excluded.has(successorId) && (await shouldNotify(successorId, "group_owner_transferred"))) {
+      prisma.notification.create({
+        data: {
+          type: "group_owner_transferred",
+          recipientId: successorId,
+          actorId: session.user.id,
+          entityId: params.id,
+          contextLabel: conversation.name || "グループ",
+          preview: "グループのオーナーになりました",
+        },
+      }).catch(() => {});
+      pushNotification({
+        recipientId: successorId,
+        type: "group_owner_transferred",
+        actorId: session.user.id,
+        entityId: params.id,
+        contextLabel: conversation.name || "グループ",
+        preview: "グループのオーナーになりました",
+      }).catch(() => {});
+    }
+  }
   // 退出した本人のソケットを group 部屋から外し、退出を通知する (キックと同じ経路)。
   // (内部で失敗しても退出自体は成功しているため、レスポンスは待たない)
   pushGroupMemberRemoved(params.id, session.user.id);

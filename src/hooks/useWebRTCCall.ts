@@ -167,6 +167,20 @@ export function useWebRTCCall() {
   const createPeerConnection = useCallback((targetSocketId: string, callId: string, stream: MediaStream) => {
     const pc = new RTCPeerConnection({ iceServers: getIceServers() });
     stream.getTracks().forEach((track) => pc.addTrack(track, stream));
+    // 2026-11-23 2141 #1: 画面共有中は画面トラックも新規ピア向けの PC に
+    // 載せる。画面トラックは localStream には入っておらず
+    // screenTrackRef にしか無いため、ここで足さないと共有開始後の途中参加・
+    // 再参加で共有画面が届かない (ボイスチャンネル側 useVoiceChannel の
+    // createPC と同じ方式)。終了済みのトラックは載せない。
+    const screenTrack = screenTrackRef.current;
+    if (screenTrack && screenTrack.readyState === "live" && !stream.getTracks().includes(screenTrack)) {
+      pc.addTrack(screenTrack, new MediaStream([screenTrack]));
+    }
+    // #12: 画面共有のシステム音声も同じく新規ピア向けに載せる（映像と同じ扱い）。
+    const screenAudioTrack = screenAudioTrackRef.current;
+    if (screenAudioTrack && screenAudioTrack.readyState === "live") {
+      pc.addTrack(screenAudioTrack, new MediaStream([screenAudioTrack]));
+    }
 
     pc.onicecandidate = (e) => {
       if (e.candidate) {
@@ -276,6 +290,13 @@ export function useWebRTCCall() {
       const uid = myUserIdRef.current;
       if (!cid || !uid) return;
       s.emit("call:join", { callId: cid, userId: uid });
+      // 2026-11-23 2141 #1: 自分のソケットが再接続したときも画面共有の
+      // 状態を送り直す。共有中に切断→復帰した場合、相手は新しいピアとして
+      // 作り直すため、共有中ラベルが無いと共有画面が表示されない。
+      // (トラック自体は createPeerConnection で新 PC に載せる)
+      if (screenTrackRef.current && screenTrackRef.current.readyState === "live") {
+        s.emit("call:screen-share", { callId: cid, screenSharing: true });
+      }
     };
     s.on("connect", onConnect);
 
