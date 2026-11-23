@@ -19,7 +19,7 @@
     349,
     192
    ],
-   "feet_offset_y": 96
+   "feet_offset_y": 55
   },
   {
    "f": 5,
@@ -41,21 +41,21 @@
   {
    "f": 7,
    "file": "f0007.webp.b64",
-   "webp_bytes": 29948,
-   "b64_bytes": 39932,
+   "webp_bytes": 24230,
+   "b64_bytes": 32308,
    "bbox": [
-    793,
-    17,
-    1862,
-    605
+    1,
+    133,
+    579,
+    503
    ],
    "size": [
-    349,
+    300,
     192
    ],
-   "feet_offset_y": 96
+   "feet_offset_y": 88
   }
  ],
- "total_b64_bytes": 111024,
+ "total_b64_bytes": 103400,
  "n_frames": 3
 }
