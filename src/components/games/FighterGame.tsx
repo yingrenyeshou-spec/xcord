@@ -3876,12 +3876,7 @@ const TAUNT_MESSAGES_START = [
   "負けないぞ!",
   "楽しもう!",
 ];
-const TAUNT_MESSAGES_RESULT = [
-  "ありがとうございました!",
-  "また対戦しよう!",
-  "いい勝負だった!",
-  "次は負けないぞ!",
-];
+// V-0106-NEW8: 結果画面の勝者セリフ (旧 TAUNT_MESSAGES_RESULT) は本家にないため削除。
 
 // ---- ファイターのサウンド配線 (fighterSounds / fighterCharSounds) ----
 // 同じ kind は 30ms 以内の重複を間引く (多段ヒットの同フレーム重複・両者の同時発火防止)。
@@ -7919,6 +7914,16 @@ function koBlastDir(kx: number, ky: number): { dx: number; dy: number } {
   return { dx: dx / dl, dy: dy / dl };
 }
 
+// V-0106-NEW12: CPU レベルの数字の色 (本家はレベルが上がるほど藍→赤)。
+// Lv1 は藍 (#4f46e5)、Lv9 は赤 (#dc2626) で線形補間する。
+function cpuLevelColor(level: number): string {
+  const t = Math.max(0, Math.min(1, (level - 1) / 8));
+  const r = Math.round(79 + (220 - 79) * t);
+  const g = Math.round(70 + (38 - 70) * t);
+  const b = Math.round(229 + (38 - 229) * t);
+  return `rgb(${r},${g},${b})`;
+}
+
 // 崖つかみパーティクル (V-B2): ledge への遷移を検出し、白い小閃光 (spark) を出す。
 // sparks には sparkRef.current を渡す。prevLedge はファイター数と同じ長さの配列。
 function detectLedgeGrab(
@@ -11102,7 +11107,7 @@ export default function FighterGame() {
   const lastHudRef = useRef(0);
   const tRef = useRef(0);
   const reportedRef = useRef(false);
-  const cpuLevelRef = useRef(5);
+  const cpuLevelRef = useRef(3); // V-0106-NEW12: 本家の既定は Lv3。
   const modeRef = useRef<Mode>("cpu");
   const pausedRef = useRef(false);
   const phaseRef = useRef<Phase>("select");
@@ -11188,7 +11193,8 @@ export default function FighterGame() {
   const [showPauseKeys, setShowPauseKeys] = useState(false);
   // S-NEW26: Cスティックの状態機械 (押された方向・押した時刻・発火済みか)。
   const cstickRef = useRef<CStickState>({ dir: 0, since: 0, fired: false });
-  const [cpuLevelNum, setCpuLevelNum] = useState(5);
+  const [cpuLevelNum, setCpuLevelNum] = useState(3); // V-0106-NEW12: 本家の既定は Lv3。
+  const [cpuLevelMenuOpen, setCpuLevelMenuOpen] = useState(false);
   const [stageId, setStageId] = useState(STAGES[0].id);
   const [stocks, setStocks] = useState(3);
   const [timeLimit, setTimeLimit] = useState(420); // 既定 7分 (本家標準。SELECT_AUDIT P0)
@@ -11437,7 +11443,7 @@ export default function FighterGame() {
       if (playerCount >= 4) preloadFighterFrames(selP4);
     }
     setHud(snapshot(matchRef.current));
-    tauntMsgIdxRef.current += 1; // V-2106-11: 試合ごとにアピール定型文を回転。
+    tauntMsgIdxRef.current += 1; // V-2106-11: 試合ごとにアピール定型文 (試合開始時) を回転。
     setPhase("fight");
     phaseRef.current = "fight";
     // V-0906-NEW7: ステージ曲を試合開始時に反映する (選んだ曲があれば流す)。
@@ -11712,11 +11718,9 @@ export default function FighterGame() {
       ctx.lineWidth = 12;
       ctx.strokeStyle = "rgba(0,0,0,0.7)";
       ctx.strokeText(text, STAGE_W / 2, cy + 20);
-      const g = ctx.createLinearGradient(0, cy - 80, 0, cy + 40);
-      g.addColorStop(0, "#ffe45c");
-      g.addColorStop(0.5, "#ff7a1a");
-      g.addColorStop(1, "#ff3b30");
-      ctx.fillStyle = g;
+      // V-0106-NEW10: 本家 Ultimate は数字全体が均一な炎のオレンジ赤
+      // (SmashWiki「Match timer」)。黄→橙→赤のグラデーションはやめる。
+      ctx.fillStyle = "#ff6a1a";
       ctx.fillText(text, STAGE_W / 2, cy + 20);
       if (sub) {
         ctx.font = "700 28px system-ui, sans-serif";
@@ -11744,7 +11748,8 @@ export default function FighterGame() {
     };
 
         // KO ブラスト (V-B1。画面固定。CAMERA §33 / C10: ワールド座標では見切れるため、
-    // 画面座標に変換して描く)。本家 (SmashWiki「KO」) の「ポート色で KO 方向へ伸びる
+    // 画面座標に変換して描く。V-0106-NEW11: 発生位置はブラストライン上 (画面外) のまま置き、
+    // はみ出し部分だけを描く)。本家 (SmashWiki「KO」) の「ポート色で KO 方向へ伸びる
     // 巨大ブラスト」を再現する。KO 文字・金リング・KO 時の画面白フラッシュは出さない
     // (Star / Screen KO の区別は drawKoKindOverlay が別に描く)。
     const drawKoSplashScreen = (scale: number, cx: number, cy: number) => {
@@ -11754,9 +11759,18 @@ export default function FighterGame() {
         const p = 1 - s.life / s.max;
         const pop = p < 0.18 ? 0.55 + (p / 0.18) * 0.75 : 1.3 - 0.3 * ((p - 0.18) / 0.82);
         const alpha = p > 0.7 ? Math.max(0, 1 - (p - 0.7) / 0.3) : 1;
-        // ワールド座標 → 画面座標に変換し、画面内に収まるようクランプしてから描く。
-        const sx = Math.max(160, Math.min(STAGE_W - 160, (s.x - cx) * scale + STAGE_W / 2));
-        const sy = Math.max(120, Math.min(STAGE_H - 120, (s.y - cy) * scale + STAGE_H / 2));
+        // V-0106-NEW11: 本家はブラストライン上 = 画面外で発生し、巨大なブラストが
+        // 画面内にはみ出す (SmashWiki「Blast line」)。発生位置は画面外のまま置き、
+        // クランプしない。はみ出し部分だけを描く (キャンバスが画面外を切り捨てる)。
+        // ワールド座標 → 画面座標に変換する。
+        const sx = (s.x - cx) * scale + STAGE_W / 2;
+        const sy = (s.y - cy) * scale + STAGE_H / 2;
+        // 発生位置から画面までの距離 (画面内なら 0)。光の半径に足して、
+        // 画面内への食い込み量をクランプ前と同じに保つ。
+        const over = Math.hypot(sx - Math.max(0, Math.min(STAGE_W, sx)), sy - Math.max(0, Math.min(STAGE_H, sy)));
+        // 炎の付け根は画面境界との交点に置く (画面内に残るはみ出し部分)。
+        const ex = Math.max(0, Math.min(STAGE_W, sx));
+        const ey = Math.max(0, Math.min(STAGE_H, sy));
         const ang = Math.atan2(s.dirY, s.dirX);
         // ブラストの大きさ: 最終ストックの KO は少し大きく。進行とともに伸びる。
         const len = (s.final ? 330 : 260) * (0.5 + p * 0.5);
@@ -11764,18 +11778,19 @@ export default function FighterGame() {
         // 外側の柔らかい光 (ポート色)。
         ctx.save();
         ctx.globalAlpha = alpha * 0.5 * (1 - p * 0.6);
-        const glow = ctx.createRadialGradient(sx, sy, 0, sx, sy, 170 * pop);
+        const glow = ctx.createRadialGradient(sx, sy, 0, sx, sy, (170 + over) * pop);
         glow.addColorStop(0, hexA(s.color, 0.85));
         glow.addColorStop(1, hexA(s.color, 0));
         ctx.fillStyle = glow;
         ctx.beginPath();
-        ctx.arc(sx, sy, 170 * pop, 0, Math.PI * 2);
+        ctx.arc(sx, sy, (170 + over) * pop, 0, Math.PI * 2);
         ctx.fill();
         ctx.restore();
         // KO 方向へ伸びる炎状のブラスト (白い芯 → ポート色へ)。
+        // 付け根は画面境界との交点 (ex, ey) に置く。
         ctx.save();
         ctx.globalAlpha = alpha;
-        ctx.translate(sx, sy);
+        ctx.translate(ex, ey);
         ctx.rotate(ang);
         ctx.scale(pop, pop);
         const fg = ctx.createLinearGradient(0, 0, len, 0);
@@ -12958,31 +12973,39 @@ export default function FighterGame() {
               {mode === "two" && <p className="text-[11px] text-white/50">2人対戦では 1P は左半分 (A/D/W/E/S/F/G/R/T・シールドは左Shift)、2P は矢印キー (シールドは Enter) の分割配置になります。</p>}
               {mode === "ffa" && <p className="text-[11px] text-white/50">3〜4人乱闘では P1・P2 は同じキーボード (1P は左半分、2P は矢印キー)、P3・P4 は CPU です。脱落した人から抜け、最後の 1 人が勝ちます。</p>}
               {mode === "training" && <p className="text-[11px] text-white/50">練習モードは時間無制限・ダミー 1 体との練習です。ダミーの行動・ダメージ・速度を変えられます。</p>}
-              <div className="flex flex-wrap items-center gap-1.5">
+              {/* V-0106-NEW12: 本家は数字のみ表示・クリックでメニュー・藍→赤。
+                  スライダー＋ラベル表示はやめる。 */}
+              <div className="relative flex flex-wrap items-center gap-1.5">
                 <span className="text-white/60">CPU Lv.</span>
-                <input
-                  type="range"
-                  min={1}
-                  max={9}
-                  step={1}
-                  value={cpuLevelNum}
+                <button
+                  type="button"
                   disabled={mode !== "cpu"}
-                  onChange={(e) => setCpuLevelNum(Number(e.target.value))}
-                  className="w-28 accent-yellow-300 disabled:opacity-40"
-                  aria-label="CPUレベル"
-                />
-                <span className="font-bold text-white">Lv.{cpuLevelNum} {cpuNumberLabel(cpuLevelNum)}</span>
-                {[1, 5, 9].map((n) => (
-                  <button
-                    key={n}
-                    type="button"
-                    disabled={mode !== "cpu"}
-                    onClick={() => setCpuLevelNum(n)}
-                    className={`px-2 py-1 rounded-full font-bold disabled:opacity-40 ${cpuLevelNum === n ? "bg-white text-slate-900" : "bg-white/10 text-white/80"}`}
-                  >
-                    {n === 1 ? "よわい" : n === 5 ? "ふつう" : "つよい"}
-                  </button>
-                ))}
+                  onClick={() => setCpuLevelMenuOpen((v) => !v)}
+                  className="rounded-lg bg-white/10 px-2.5 py-1 text-base font-black disabled:opacity-40"
+                  style={{ color: cpuLevelColor(cpuLevelNum) }}
+                  aria-label={`CPUレベル Lv.${cpuLevelNum} (クリックで変更)`}
+                >
+                  Lv.{cpuLevelNum}
+                </button>
+                {cpuLevelMenuOpen && mode === "cpu" && (
+                  <>
+                    <button type="button" aria-label="メニューを閉じる" onClick={() => setCpuLevelMenuOpen(false)} className="fixed inset-0 z-10 cursor-default" />
+                    <div className="absolute left-16 top-full z-20 mt-1 flex max-h-56 flex-col overflow-y-auto rounded-xl border border-white/20 bg-slate-900/95 p-1 shadow-xl">
+                      {[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => (
+                        <button
+                          key={n}
+                          type="button"
+                          onClick={() => { setCpuLevelNum(n); setCpuLevelMenuOpen(false); }}
+                          className={`flex items-center justify-between gap-4 rounded-lg px-3 py-1.5 text-sm font-bold hover:bg-white/10 ${cpuLevelNum === n ? "bg-white/15" : ""}`}
+                          style={{ color: cpuLevelColor(n) }}
+                        >
+                          <span>Lv.{n}</span>
+                          <span className="text-white/70">{cpuNumberLabel(n)}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </>
+                )}
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
                 <span className="text-white/60">ストック</span>
@@ -13768,8 +13791,7 @@ export default function FighterGame() {
                         />
                         <span className="fg-font text-lg font-black text-white">{getCharacter(hud.players[(hud.winner ?? 1) - 1].charId).name}</span>
                         <span className="text-sm text-white/85">{VICTORY_POSES[hud.players[(hud.winner ?? 1) - 1].charId]}</span>
-                        {/* V-2106-11: アピールの定型文 (結果画面。勝者の一言)。 */}
-                        <span className="text-sm font-bold text-amber-200">{TAUNT_MESSAGES_RESULT[tauntMsgIdxRef.current % TAUNT_MESSAGES_RESULT.length]}</span>
+                        {/* V-0106-NEW8: 本家の結果画面に勝者のセリフ表示はないため、アピール定型文は出さない。 */}
                         <div className="flex items-center gap-2">
                           {[0, 1, 2].map((i) => (
                             <button

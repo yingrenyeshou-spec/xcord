@@ -6357,7 +6357,7 @@ type FighterHudPlayer = {
   fsUsed: number;
   /** N-QP-TEAM: チーム (0=赤 / 1=青 / -1=なし)。 */
   team: number;
-  /** N-RESULT-MISSING: 回復量 (結果画面用。エンジン側に回復経路がないため現状 0)。 */
+  /** N-RESULT-MISSING: 回復量 (結果画面用。エンジンが fighterEngine.ts:10616 で f.totalHeal に加算し、スナップショット経由で実値が届く)。 */
   totalHeal: number;
   /** N-RESULT-MISSING: 最高蓄積 (結果画面用)。 */
   peakDamage: number;
@@ -7007,12 +7007,7 @@ const TAUNT_MESSAGES_START = [
   "負けないぞ!",
   "楽しもう!",
 ];
-const TAUNT_MESSAGES_RESULT = [
-  "ありがとうございました!",
-  "また対戦しよう!",
-  "いい勝負だった!",
-  "次は負けないぞ!",
-];
+// V-0106-NEW8: 結果画面の勝者セリフ (旧 TAUNT_MESSAGES_RESULT) は本家にないため削除。
 // O-BGM: オンライン対戦の通知音 (WebAudio の短いビープ。控えめに)。
 // クリックゲームと同じく派手な演出は避け、短い正弦波だけにする。
 // 音が出なくても対戦は続ける (失敗は握りつぶす)。
@@ -12527,7 +12522,7 @@ export default function FighterOnline() {
       setGoFlash(false);
       // P1-1: クイックプレイで組んだ試合なら待機表示を消す。
       setQpStatus(null);
-      tauntMsgIdxRef.current += 1; // V-2106-11: 試合ごとにアピール定型文を回転。
+      tauntMsgIdxRef.current += 1; // V-2106-11: 試合ごとにアピール定型文 (試合開始時) を回転。
       setPhase("fight");
       // V-0906-NEW7: ステージ曲を試合開始時に反映する (決まったステージに選んだ曲があれば流す)。
       applyStageMusic(info.stageId ?? "");
@@ -12993,7 +12988,8 @@ export default function FighterOnline() {
     };
 
         // KO ブラスト (V-B1。画面固定。CAMERA §33 / C10: ワールド座標では見切れるため、
-    // 画面座標に変換して描く)。本家 (SmashWiki「KO」) の「ポート色で KO 方向へ伸びる
+    // 画面座標に変換して描く。V-0106-NEW11: 発生位置はブラストライン上 (画面外) のまま置き、
+    // はみ出し部分だけを描く)。本家 (SmashWiki「KO」) の「ポート色で KO 方向へ伸びる
     // 巨大ブラスト」を再現する。KO 文字・金リング・KO 時の画面白フラッシュは出さない
     // (Star / Screen KO の区別は drawKoKindOverlay が別に描く)。
     const drawKoSplashScreen = (scale: number, cx: number, cy: number) => {
@@ -13003,9 +12999,18 @@ export default function FighterOnline() {
         const p = 1 - s.life / s.max;
         const pop = p < 0.18 ? 0.55 + (p / 0.18) * 0.75 : 1.3 - 0.3 * ((p - 0.18) / 0.82);
         const alpha = p > 0.7 ? Math.max(0, 1 - (p - 0.7) / 0.3) : 1;
-        // ワールド座標 → 画面座標に変換し、画面内に収まるようクランプしてから描く。
-        const sx = Math.max(160, Math.min(STAGE_W - 160, (s.x - cx) * scale + STAGE_W / 2));
-        const sy = Math.max(120, Math.min(STAGE_H - 120, (s.y - cy) * scale + STAGE_H / 2));
+        // V-0106-NEW11: 本家はブラストライン上 = 画面外で発生し、巨大なブラストが
+        // 画面内にはみ出す (SmashWiki「Blast line」)。発生位置は画面外のまま置き、
+        // クランプしない。はみ出し部分だけを描く (キャンバスが画面外を切り捨てる)。
+        // ワールド座標 → 画面座標に変換する。
+        const sx = (s.x - cx) * scale + STAGE_W / 2;
+        const sy = (s.y - cy) * scale + STAGE_H / 2;
+        // 発生位置から画面までの距離 (画面内なら 0)。光の半径に足して、
+        // 画面内への食い込み量をクランプ前と同じに保つ。
+        const over = Math.hypot(sx - Math.max(0, Math.min(STAGE_W, sx)), sy - Math.max(0, Math.min(STAGE_H, sy)));
+        // 炎の付け根は画面境界との交点に置く (画面内に残るはみ出し部分)。
+        const ex = Math.max(0, Math.min(STAGE_W, sx));
+        const ey = Math.max(0, Math.min(STAGE_H, sy));
         const ang = Math.atan2(s.dirY, s.dirX);
         // ブラストの大きさ: 最終ストックの KO は少し大きく。進行とともに伸びる。
         const len = (s.final ? 330 : 260) * (0.5 + p * 0.5);
@@ -13013,18 +13018,19 @@ export default function FighterOnline() {
         // 外側の柔らかい光 (ポート色)。
         ctx.save();
         ctx.globalAlpha = alpha * 0.5 * (1 - p * 0.6);
-        const glow = ctx.createRadialGradient(sx, sy, 0, sx, sy, 170 * pop);
+        const glow = ctx.createRadialGradient(sx, sy, 0, sx, sy, (170 + over) * pop);
         glow.addColorStop(0, hexA(s.color, 0.85));
         glow.addColorStop(1, hexA(s.color, 0));
         ctx.fillStyle = glow;
         ctx.beginPath();
-        ctx.arc(sx, sy, 170 * pop, 0, Math.PI * 2);
+        ctx.arc(sx, sy, (170 + over) * pop, 0, Math.PI * 2);
         ctx.fill();
         ctx.restore();
         // KO 方向へ伸びる炎状のブラスト (白い芯 → ポート色へ)。
+        // 付け根は画面境界との交点 (ex, ey) に置く。
         ctx.save();
         ctx.globalAlpha = alpha;
-        ctx.translate(sx, sy);
+        ctx.translate(ex, ey);
         ctx.rotate(ang);
         ctx.scale(pop, pop);
         const fg = ctx.createLinearGradient(0, 0, len, 0);
@@ -16440,12 +16446,12 @@ export default function FighterOnline() {
             {/* V-RTF2: 本家の試合開始は 3・2・1・GO! のみ。「READY TO FIGHT!」の
                 掛け声スプラッシュは出さない (開始ボタンの文言は残す)。 */}
             {/* V-0106-3: カウントダウンはローカルと統一 (120px・上部 21%・
-                #ffe45c→#ff7a1a→#ff3b30 の炎グラデーション。旧: 96px・上端寄せ・
+                均一な炎のオレンジ赤 #ff6a1a (V-0106-NEW10)。旧: 96px・上端寄せ・
                 amber→orange→red)。 */}
             {phase === "fight" && (countdownNum || goFlash) && (
               <>
                 <div className="pointer-events-none absolute inset-x-0 top-[21%] z-10 flex justify-center">
-                  <span key={goFlash ? "GO" : countdownNum} className="fg-cd-pop fg-font bg-gradient-to-b from-[#ffe45c] via-[#ff7a1a] to-[#ff3b30] bg-clip-text text-[120px] font-black leading-none text-transparent drop-shadow-[0_2px_16px_rgba(0,0,0,0.9)]">{goFlash ? "GO!" : countdownNum}</span>
+                  <span key={goFlash ? "GO" : countdownNum} className="fg-cd-pop fg-font text-[120px] font-black leading-none text-[#ff6a1a] drop-shadow-[0_2px_16px_rgba(0,0,0,0.9)]">{goFlash ? "GO!" : countdownNum}</span>
                 </div>
                 {/* V-2106-2: カウントダウン中の曲名 (左上。本家「Match timer」)。 */}
                 {(() => {
@@ -16853,8 +16859,7 @@ export default function FighterOnline() {
                         />
                         <span className="fg-font text-base font-black text-white">{resultWinner?.name ?? ""}</span>
                         <span className="text-sm text-white/85">{resultWinner ? VICTORY_POSES[resultWinner.charId] : ""}</span>
-                        {/* V-2106-11: アピールの定型文 (結果画面。勝者の一言)。 */}
-                        <span className="text-sm font-bold text-amber-200">{TAUNT_MESSAGES_RESULT[tauntMsgIdxRef.current % TAUNT_MESSAGES_RESULT.length]}</span>
+                        {/* V-0106-NEW8: 本家の結果画面に勝者のセリフ表示はないため、アピール定型文は出さない。 */}
                         <div className="mt-2 flex items-center gap-2">
                           {[0, 1, 2].map((i) => (
                             <button
