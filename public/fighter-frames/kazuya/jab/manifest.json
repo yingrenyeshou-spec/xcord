@@ -22,8 +22,8 @@
    "feet_offset_y": 96
   },
   {
-   "f": 8,
-   "file": "f0008.webp.b64",
+   "f": 7,
+   "file": "f0007.webp.b64",
    "webp_bytes": 12058,
    "b64_bytes": 16080,
    "bbox": [
@@ -39,8 +39,8 @@
    "feet_offset_y": 96
   },
   {
-   "f": 10,
-   "file": "f0010.webp.b64",
+   "f": 8,
+   "file": "f0008.webp.b64",
    "webp_bytes": 11360,
    "b64_bytes": 15148,
    "bbox": [
@@ -54,8 +54,127 @@
     192
    ],
    "feet_offset_y": 96
+  },
+  {
+   "f": 11,
+   "file": "f0011.webp.b64",
+   "webp_bytes": 11550,
+   "b64_bytes": 15400,
+   "bbox": [
+    5,
+    1,
+    592,
+    699
+   ],
+   "size": [
+    162,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 12,
+   "file": "f0012.webp.b64",
+   "webp_bytes": 12858,
+   "b64_bytes": 17144,
+   "bbox": [
+    0,
+    1,
+    691,
+    642
+   ],
+   "size": [
+    207,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 14,
+   "file": "f0014.webp.b64",
+   "webp_bytes": 14202,
+   "b64_bytes": 18936,
+   "bbox": [
+    0,
+    0,
+    616,
+    506
+   ],
+   "size": [
+    234,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 16,
+   "file": "f0016.webp.b64",
+   "webp_bytes": 19808,
+   "b64_bytes": 26412,
+   "bbox": [
+    1,
+    0,
+    929,
+    572
+   ],
+   "size": [
+    311,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 18,
+   "file": "f0018.webp.b64",
+   "webp_bytes": 17608,
+   "b64_bytes": 23480,
+   "bbox": [
+    0,
+    0,
+    680,
+    439
+   ],
+   "size": [
+    297,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 24,
+   "file": "f0024.webp.b64",
+   "webp_bytes": 11350,
+   "b64_bytes": 15136,
+   "bbox": [
+    0,
+    28,
+    651,
+    845
+   ],
+   "size": [
+    153,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 29,
+   "file": "f0029.webp.b64",
+   "webp_bytes": 14114,
+   "b64_bytes": 18820,
+   "bbox": [
+    1,
+    7,
+    651,
+    928
+   ],
+   "size": [
+    136,
+    192
+   ],
+   "feet_offset_y": 96
   }
  ],
- "total_b64_bytes": 46788,
- "n_frames": 3
+ "total_b64_bytes": 182116,
+ "n_frames": 10
 }
