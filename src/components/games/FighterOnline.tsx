@@ -16,13 +16,15 @@ import { ALL_BGM_SONGS, getIllitPlayerState, notifyIllitBgmChanged, setIllitBgmS
 import { interpAttackPose, interpStatePose, interpThrowPose, THROW_RELEASE_F } from "@/lib/fighterKeyframes";
 import { FighterRenderer3D, poseHeightFactor, drawZoomBurst, type Fighter3DInput } from "@/lib/fighterRenderer3d";
 import {
-  ARENA_CANNED_MESSAGES, ARENA_ROTATION_LABELS, ARENA_ROTATION_OPTIONS, ARENA_TYPE_LABELS, adoptArenaMatch, buildStageWishes, cancelQuickplay, createArena, createMatch, fetchMyRatings, fighterSpectatorNames, getArenaInfo, getMatchId, getMySlot, getSpectatorCount, isSocketConnected, joinArenaByCode, joinArenaQueue, joinMatch, joinQuickplay, kickFromArena,
-  leaveArenaQueue, leaveMatch, leaveSpectate, onArenaJoinedRing, onArenaLeftRing, onArenaMessage, onArenaRotation, onArenaRulesChanged, onArenaUpdate, onCpuReturn, onCpuTakeover, onDelay, onDesync, onEnd, onError, onKicked, onLobby, onNetStats, onOpponentDisconnected, onOpponentLeft, onOpponentReconnected, onRoomClosed, onSpecState, onSyncStall,
+  ARENA_CANNED_MESSAGES, ARENA_ROTATION_LABELS, ARENA_ROTATION_OPTIONS, ARENA_TYPE_LABELS, ARENA_TYPE_OPTIONS, ARENA_BGM_OPTIONS, arenaBgmLabel, arenaTypeHasGate, sanitizeArenaBgm, adoptArenaMatch, buildStageWishes, cancelQuickplay, createArena, createMatch, fetchMyRatings, fighterSpectatorNames, getArenaInfo, getMatchId, getMySlot, getSpectatorCount, isSocketConnected, joinArenaByCode, joinArenaQueue, joinMatch, joinQuickplay, kickFromArena,
+  leaveArenaQueue, leaveMatch, leaveSpectate, onArenaJoinedRing, onArenaLeftRing, onArenaMatchVoided, onArenaMessage, onArenaRotation, onArenaRulesChanged, onArenaUpdate, onCpuReturn, onCpuTakeover, onDelay, onDesync, onEnd, onError, onKicked, onLobby, onNetStats, onOpponentDisconnected, onOpponentLeft, onOpponentReconnected, onRoomClosed, onSpecState, onSyncStall,
   onQuickplayRemoved, onQuickplayStatus, onRematchDeclined, onRematchRequest, onResync, onStart, onState, recoverMatch, requestRematch,
   requestShareStock, respondRematch, sendArenaMessage, sendFighterReady, sendInput, setCoopActive, setCoopInput, fetchMatchReplayInputs, queryPenaltyGate, setFighterScreenActive, spectateMatch, startArenaMatch, updateArenaRules,
   onFighterReadyWait, onFighterReadyDone, uploadFighterReplay, fetchSharedReplayList, fetchSharedReplayById, deleteSharedReplay,
+  joinArenaVoice, leaveArenaVoice, onArenaVoicePeers, onArenaVoiceStream, setArenaVoiceMuted,
+  requestRandomSpecReplay, sendSpecPredict, finishSpecReplay,
   currentOnlineTourneyKind, ONLINE_TOURNEY_RULES, ONLINE_TOURNEY_EVENT_RULES,
-  type FighterAck, type FighterArenaInfo, type FighterArenaJoinedRingInfo, type FighterArenaLeftRingInfo, type FighterArenaLogEntry, type FighterArenaMessageInfo, type FighterArenaQueueEntry, type FighterArenaRotation, type FighterArenaRotationInfo, type FighterArenaRules, type FighterArenaRulesChangedInfo, type FighterArenaType, type FighterArenaUpdate, type FighterCpuTakeoverInfo, type FighterDelayInfo, type FighterEndInfo, type FighterLobbyInfo, type FighterNetStats,
+  type FighterAck, type FighterArenaInfo, type FighterArenaJoinedRingInfo, type FighterArenaLeftRingInfo, type FighterArenaLogEntry, type FighterArenaMessageInfo, type FighterArenaQueueEntry, type FighterArenaRotation, type FighterArenaRotationInfo, type FighterArenaRules, type FighterArenaRulesChangedInfo, type FighterArenaType, type FighterArenaUpdate, type FighterArenaVoicePeer, type FighterCpuTakeoverInfo, type FighterDelayInfo, type FighterEndInfo, type FighterLobbyInfo, type FighterNetStats,
   type FighterQuickplayStatus, type FighterRatingEntry, type FighterRematchOptions, type FighterRoomClosedInfo, type FighterSpectatorFighter, type FighterSpectatorSnapshot, type FighterStageForm, type FighterStageMode, type FighterStartInfo, type FighterSyncStallInfo,
   type FighterReadyWaitInfo, type FighterReplayConfig, type FighterSharedReplayEntry,
 } from "@/lib/fighterNet";
@@ -4293,6 +4295,33 @@ function drawKoKindOverlay(ctx: CanvasRenderingContext2D, m: MatchState, scale: 
         ctx.beginPath();
         ctx.arc(sx, sy, 130, 0, Math.PI * 2);
         ctx.fill();
+        ctx.restore();
+      }
+      // N-0106-A: 画面KOはキャラが画面に張り付く (本家 SmashWiki「Screen KO」:
+      // シュルクとセフィロスだけが背中から画面に激突する。xcord のロスターでは
+      // セフィロスのみ)。張り付きフェーズ (p<0.25) から滑落の前半 (p<0.6) まで
+      // 体を画面に押し付けた形で描く (横を潰して平たく見せる。専用の平たいモデル
+      // ではないため近似。V-1706-11 は別途残る)。セフィロスは背中向き: 向きを
+      // 反転し、片翼 (体の後ろの描画) を体の手前に描いて背中側をカメラに向ける。
+      // 翼が未発動のときは反転した体だけが背中の目印になる。
+      if (p < 0.6) {
+        const backFirst = f.charId === "sephiroth";
+        const koFacing = (f.facing === 1 ? -1 : 1) as 1 | -1;
+        const bodyA = p < 0.25 ? 0.95 : 0.95 * (1 - (p - 0.25) / 0.35);
+        ctx.save();
+        ctx.globalAlpha = Math.max(0, bodyA);
+        ctx.translate(sx2, sy2);
+        if (heavyFall) ctx.rotate(topple * -f.facing);
+        ctx.scale(0.66, 1);
+        if (backFirst) {
+          drawFighterConditionFront(ctx, f, 0, 0, m.time, koFacing, false);
+          drawCharacter(ctx, f.charId, 0, 0, f.h, koFacing, m.time, "idle", computeFighterAnim(f, m.time));
+          drawFighterConditionBack(ctx, { ...f, facing: koFacing }, 0, 0, m.time);
+        } else {
+          drawFighterConditionBack(ctx, f, 0, 0, m.time);
+          drawCharacter(ctx, f.charId, 0, 0, f.h, f.facing, m.time, "idle", computeFighterAnim(f, m.time));
+          drawFighterConditionFront(ctx, f, 0, 0, m.time, f.facing, false);
+        }
         ctx.restore();
       }
       ctx.save();
@@ -9523,6 +9552,23 @@ function drawFighterConditionFront(ctx: Ctx, f: MatchState["fighters"][number], 
 
 }
 
+// V-0906-13: 復活無敵のキラキラ (本家: 無敵中は体がキラキラ光る。見た目の
+// 数値記述はないため、体の周りに小さな 4 点星を控えめに散らす。点滅で体が消える
+// フレームでもキラキラだけは残るよう、点滅の早期 return より前で呼ぶ)。
+function drawInvulnSparkles(ctx: Ctx, f: MatchState["fighters"][number], cx: number, cy: number, t: number): void {
+  const rx = Math.max(20, f.w * 0.8);
+  const ry = Math.max(24, f.h * 0.7);
+  for (let i = 0; i < 6; i++) {
+    const a = (i / 6) * Math.PI * 2 + 0.35;
+    const tw = 0.5 + 0.5 * Math.sin(t * 9 + i * 1.7);
+    const r = 3 + tw * 3.5;
+    ctx.save();
+    ctx.globalAlpha = 0.25 + tw * 0.55;
+    drawStarShape(ctx, cx + Math.cos(a) * rx, cy + Math.sin(a) * ry, r, i % 2 === 0 ? "#ffffff" : "#dbeafe");
+    ctx.restore();
+  }
+}
+
 function drawFighter(
   ctx: CanvasRenderingContext2D,
   f: MatchState["fighters"][number],
@@ -9583,6 +9629,8 @@ function drawFighter(
   // して背景が透けて見え、ステージの暗い部分で色が変わったように見えた。
   // 点滅は不透明のまま描画を間引く (背景は透けない)。つかみ・投げ中の無敵は
   // 本家で点滅しないため対象外)。
+  // V-0906-13: 復活無敵のキラキラ (点滅で体が消えるフレームでも残す)。
+  if (f.invuln > 0 && f.grabbing == null && !f.throwAnim) drawInvulnSparkles(ctx, f, f.x + f.w / 2, f.y + f.h / 2, t);
   if (f.invuln > 0 && f.grabbing == null && !f.throwAnim && Math.floor(t * 10) % 2 === 1) return;
   ctx.save();
   const cx = f.x + f.w / 2;
@@ -10284,6 +10332,44 @@ function drawFighter(
     } else if (f.charId === "fox") {
       // ファイアフォックス: 速度の逆向きに炎の軌跡 (本家はオレンジ〜黄の炎。
       // 白い円の列だけだった旧表示を、炎色のティアドロップ＋白い芯に変える)。
+      // V-0906-8: ファイアフォックス発射バースト (本家: 発射の瞬間に青白い
+      // バースト。Fire Fox ページに色・形状の記述はないため、GIF 相当の青白い
+      // 発光として描く)。発射直後 (startup から約 11F) だけ出す。
+      const burstT = upT - upDef.startup;
+      if (burstT >= 0 && burstT < 0.18) {
+        const burstP = burstT / 0.18;
+        const bsp = Math.hypot(f.vx, f.vy) || 1;
+        const bdx = f.vx / bsp, bdy = f.vy / bsp;
+        const bang = Math.atan2(bdy, bdx);
+        ctx.save();
+        ctx.globalAlpha = (1 - burstP) * 0.95;
+        const burstG = ctx.createRadialGradient(cx, cy, 0, cx, cy, 30 + burstP * 52);
+        burstG.addColorStop(0, "rgba(255,255,255,0.95)");
+        burstG.addColorStop(0.4, "rgba(147,197,253,0.75)");
+        burstG.addColorStop(1, "rgba(59,130,246,0)");
+        ctx.fillStyle = burstG;
+        ctx.beginPath();
+        ctx.arc(cx, cy, 30 + burstP * 52, 0, Math.PI * 2);
+        ctx.fill();
+        // 発射方向への青白い筋 (6 本)。
+        ctx.strokeStyle = "#dbeafe";
+        ctx.lineWidth = 3;
+        for (let bi = 0; bi < 6; bi++) {
+          const a = bang + (bi - 2.5) * 0.35;
+          const r0 = 14 + burstP * 20, r1 = 44 + burstP * 46;
+          ctx.beginPath();
+          ctx.moveTo(cx + Math.cos(a) * r0, cy + Math.sin(a) * r0);
+          ctx.lineTo(cx + Math.cos(a) * r1, cy + Math.sin(a) * r1);
+          ctx.stroke();
+        }
+        // 広がる青白いリング。
+        ctx.strokeStyle = "rgba(219,234,254,0.9)";
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.arc(cx, cy, 18 + burstP * 48, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
       ctx.save();
       const sp = Math.hypot(f.vx, f.vy) || 1;
       const dx = f.vx / sp, dy = f.vy / sp;
@@ -11418,6 +11504,20 @@ function ColorSwatches({ charId, value, onChange }: { charId: CharacterId; value
   );
 }
 
+/** N-0706-NEW7: アリーナボイスの相手の音声を鳴らす要素 (ストリームを
+ * audio 要素へ渡すだけの小さいコンポーネント)。 */
+function ArenaVoiceAudio({ stream }: { stream: MediaStream }) {
+  const ref = useRef<HTMLAudioElement | null>(null);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    el.srcObject = stream;
+    void el.play().catch(() => {});
+    return () => { el.srcObject = null; };
+  }, [stream]);
+  return <audio ref={ref} autoPlay playsInline className="hidden" />;
+}
+
 export default function FighterOnline() {
   const [phase, setPhase] = useState<Phase>("lobby");
   const [connected, setConnected] = useState(() => isSocketConnected());
@@ -11521,6 +11621,43 @@ export default function FighterOnline() {
   // N-2306-NEW1: ローテーション・タイプ (作成フォーム用。既定は下位1人・誰でもOK)。
   const [arenaRotation, setArenaRotation] = useState<FighterArenaRotation>("bottom-one-leaves");
   const [arenaType, setArenaType] = useState<FighterArenaType>("open");
+  // N-0706-NEW6: 部屋BGM (ロビー曲。既定はおまかせ)。作成・ルール変更で送る。
+  const [arenaBgm, setArenaBgm] = useState("default");
+  // N-0706-NEW7: ボイスチャット可否 (作成・ルール変更で送る。既定オフ)。
+  const [arenaVoiceEnabled, setArenaVoiceEnabled] = useState(false);
+  // N-0706-NEW7: アリーナボイスの参加状態 (参加者向け。voiceEnabled の部屋だけ表示)。
+  const [arenaVoiceJoined, setArenaVoiceJoined] = useState(false);
+  const [arenaVoiceMuted, setArenaVoiceMutedState] = useState(false);
+  const [arenaVoicePeers, setArenaVoicePeers] = useState<FighterArenaVoicePeer[]>([]);
+  const [arenaVoiceStreams, setArenaVoiceStreams] = useState<{ socketId: string; stream: MediaStream }[]>([]);
+  const [arenaVoiceBusy, setArenaVoiceBusy] = useState(false);
+  const [arenaVoiceError, setArenaVoiceError] = useState<string | null>(null);
+  // N-0706-NEW8: ランダム観戦 (勝者予想・プレディクションポイント)。
+  const [specReplayId, setSpecReplayId] = useState<string | null>(null);
+  const specReplayIdRef = useRef<string | null>(null);
+  specReplayIdRef.current = specReplayId;
+  const [specPlayers, setSpecPlayers] = useState<{ name: string; charId: CharacterId }[]>([]);
+  const [specPredicted, setSpecPredicted] = useState<number | null>(null);
+  const specPredictedRef = useRef<number | null>(null);
+  specPredictedRef.current = specPredicted;
+  const [specResult, setSpecResult] = useState<{ points?: number; streak?: number; correct?: boolean } | null>(null);
+  const specFinishSentRef = useRef(false);
+  const [specRandomBusy, setSpecRandomBusy] = useState(false);
+  const [specNoReplay, setSpecNoReplay] = useState(false);
+  // N-0706-NEW6: アリーナのロビー曲。待機中 (ロビー画面) のときだけ、
+  // 部屋の bgm をサイト共通プレイヤーで再生する (試合中の BGM では
+  // ない。試合開始時は applyStageMusic がステージ曲へ切り替える)。
+  // bgm が "default"・未設定のときは既定曲のまま (変えない)。
+  useEffect(() => {
+    if (phase !== "waiting" || !arenaRules) return;
+    const bgm = sanitizeArenaBgm(arenaRules.bgm);
+    if (bgm === "default") return;
+    try {
+      if (getIllitPlayerState().songId === bgm) return;
+    } catch { /* 読めなくても再生を試みる */ }
+    setIllitBgmSong(bgm);
+    notifyIllitBgmChanged();
+  }, [phase, arenaRules?.bgm]);
   // N-2306-NEW1/3: 待機列・ログ・試合数・連勝数 (arena-info / arena-update で更新)。
   const [arenaQueue, setArenaQueue] = useState<FighterArenaQueueEntry[]>([]);
   const [arenaLog, setArenaLog] = useState<FighterArenaLogEntry[]>([]);
@@ -11890,6 +12027,15 @@ export default function FighterOnline() {
     setArenaRules(null);
     setArenaUpdate(null);
     setIsArenaHost(false);
+    // N-0706-NEW7/NEW8: アリーナのボイスとランダム観戦の状態も捨てる
+    // (ボイスの leave は leaveMatch / leaveSpectate から fighterNet 側で送られる)。
+    leaveArenaVoiceUi();
+    setSpecReplayId(null);
+    setSpecPlayers([]);
+    setSpecPredicted(null);
+    setSpecResult(null);
+    specFinishSentRef.current = false;
+    setSpecNoReplay(false);
     specBaseRef.current = null;
     setMatchCode("");
     setMatchUrl("");
@@ -12576,11 +12722,34 @@ export default function FighterOnline() {
         setArenaType(info.arenaType);
         setArenaRules((prev) => (prev ? { ...prev, arenaType: info.arenaType } : prev));
       }
+      // N-0706-NEW6/NEW7: 部屋BGM・ボイス可否も更新する。
+      if (info.bgm) {
+        setArenaBgm(sanitizeArenaBgm(info.bgm));
+        setArenaRules((prev) => (prev ? { ...prev, bgm: sanitizeArenaBgm(info.bgm) } : prev));
+      }
+      if (typeof info.voiceEnabled === "boolean") {
+        setArenaVoiceEnabled(info.voiceEnabled);
+        setArenaRules((prev) => (prev ? { ...prev, voiceEnabled: info.voiceEnabled } : prev));
+      }
     });
     // N-ARENA: ホストに退出させられたらロビーへ戻す。
     onKicked(() => {
       resetToLobby();
       setError("ホストに退出させられました。");
+    });
+    // N-0706-NEW4: 試合中のキックで試合が無効化されたら全員アリーナ待機へ戻す
+    // (敗北・ペナルティ記録なし。ボイスはアリーナ単位のため参加したまま)。
+    onArenaMatchVoided((info) => {
+      stateRef.current = null;
+      setHud(null);
+      setCountdownNum(null);
+      setGoFlash(false);
+      setEndInfo(null);
+      setSyncStalled(false);
+      setRematchState("idle");
+      clearRematchDeadline();
+      setPhase("waiting");
+      showOnlineToast(`${info.kickedName ? `${info.kickedName} が` : ""}キックされたため試合が無効になりました。アリーナ待機へ戻ります。`);
     });
     // N-2306-NEW3: アリーナの定型文メッセージ (トースト + ログへ追加)。
     onArenaMessage((info: FighterArenaMessageInfo) => {
@@ -12597,6 +12766,10 @@ export default function FighterOnline() {
       setArenaRules(info.rules);
       if (info.rules.rotation) setArenaRotation(info.rules.rotation);
       if (info.rules.arenaType) setArenaType(info.rules.arenaType);
+      // N-0706-NEW6/NEW7: 部屋BGM・ボイス可否も更新する (ロビー曲の再生は
+      // 待機中の effect が bgm の変化で切り替える)。
+      if (info.rules.bgm) setArenaBgm(sanitizeArenaBgm(info.rules.bgm));
+      if (typeof info.rules.voiceEnabled === "boolean") setArenaVoiceEnabled(info.rules.voiceEnabled);
       showOnlineToast(`${info.byName} がルールを変更しました`);
     });
     // N-2306-NEW8: 切断者の CPU 交代 / 復帰。
@@ -12605,6 +12778,23 @@ export default function FighterOnline() {
     });
     onCpuReturn((info: FighterCpuTakeoverInfo) => {
       showOnlineToast(`${info.name} が戻りました`);
+    });
+    // N-0706-NEW7: アリーナボイスの参加者一覧・音声ストリームを受け取る
+    // (参加者一覧は名前＋ミュート状態、ストリームは相手のマイク音声)。
+    onArenaVoicePeers((peers) => {
+      setArenaVoicePeers(peers);
+    });
+    onArenaVoiceStream(({ socketId, stream }) => {
+      setArenaVoiceStreams((prev) => {
+        if (!stream) return prev.filter((s) => s.socketId !== socketId);
+        const idx = prev.findIndex((s) => s.socketId === socketId);
+        if (idx >= 0) {
+          const next = [...prev];
+          next[idx] = { socketId, stream };
+          return next;
+        }
+        return [...prev, { socketId, stream }];
+      });
     });
     // N-2306-NEW1/4: ローテーションでリングに入った (観戦→対戦へ)。
     // 対戦者用の matchId / mySlot を引き継ぎ、自動でリマッチを申し込む
@@ -14085,6 +14275,10 @@ export default function FighterOnline() {
       if (player.tick >= player.totalTicks || player.state.over) {
         stopInputReplayTimer();
         setInputReplayUi((prev) => (prev ? { ...prev, playing: false } : prev));
+        // N-0706-NEW8: ランダム観戦のリプレイが終わったので終了を送る
+        // (プレディクションポイントの結果を受け取る)。通常のリプレイでは
+        // specReplayId が無いため何もしない。
+        void finishSpecReplayOnce();
       }
     }, 16);
   };
@@ -14141,6 +14335,13 @@ export default function FighterOnline() {
     stopInputReplayTimer();
     inputReplayRef.current = null;
     setInputReplayUi(null);
+    // N-0706-NEW8: ランダム観戦を途中で閉じた場合は終了を送らない
+    // (ポイントは最後まで観たときだけ)。観戦状態だけ捨てる。
+    setSpecReplayId(null);
+    setSpecPlayers([]);
+    setSpecPredicted(null);
+    setSpecResult(null);
+    specFinishSentRef.current = false;
     // N-2306-NEW6: リプレイを閉じるときもカメラを初期状態に戻す。
     updateReplayCam(resetReplayCamera());
     prevSnapRef.current = null;
@@ -14329,6 +14530,8 @@ export default function FighterOnline() {
       stocks: arenaStocks, timeLimit: arenaTimeLimit, stageMode: arenaStageMode,
       maxPlayers: arenaMaxPlayers, maxSpectators: arenaMaxSpectators,
       rotation: arenaRotation, arenaType,
+      // N-0706-NEW6/NEW7: 部屋BGM・ボイス可否も作成リクエストに送る。
+      bgm: arenaBgm, voiceEnabled: arenaVoiceEnabled,
       ...(arenaPassword ? { arenaPassword } : {}), stageId,
     };
     const res = await createArena(rules, { charId, stageId, color: myColor });
@@ -14355,6 +14558,10 @@ export default function FighterOnline() {
     if (info.arenaStreaks) setArenaStreaks(info.arenaStreaks);
     if (info.rotation) setArenaRotation(info.rotation);
     if (info.arenaType) setArenaType(info.arenaType);
+    // N-0706-NEW6/NEW7: サーバーから返ってきた部屋BGM・ボイス可否も反映する。
+    if (info.rules?.bgm) setArenaBgm(sanitizeArenaBgm(info.rules.bgm));
+    if (typeof info.rules?.voiceEnabled === "boolean") setArenaVoiceEnabled(info.rules.voiceEnabled);
+    if (typeof info.voiceEnabled === "boolean") setArenaVoiceEnabled(info.voiceEnabled);
   };
 
   // N-ARENA: 参加前に部屋を確認する (ホスト・人数・ルール・観戦者数を表示)。
@@ -14377,6 +14584,9 @@ export default function FighterOnline() {
     if (info.arenaStreaks) setArenaStreaks(info.arenaStreaks);
     if (info.rotation) setArenaRotation(info.rotation);
     if (info.arenaType) setArenaType(info.arenaType);
+    // N-0706-NEW6/NEW7: 部屋BGM・ボイス可否も表示用に反映する。
+    if (info.rules?.bgm) setArenaBgm(sanitizeArenaBgm(info.rules.bgm));
+    if (typeof info.rules?.voiceEnabled === "boolean") setArenaVoiceEnabled(info.rules.voiceEnabled);
   };
 
   // N-ARENA: コードで専用部屋に対戦者として参加する。
@@ -14390,7 +14600,12 @@ export default function FighterOnline() {
     setBusy(false);
     applyPenaltyAck(res);
     if (res.ok && res.matchId) {
-      if (res.rules) setArenaRules(res.rules);
+      if (res.rules) {
+        setArenaRules(res.rules);
+        // N-0706-NEW6/NEW7: 参加した部屋の BGM・ボイス可否を反映する。
+        if (res.rules.bgm) setArenaBgm(sanitizeArenaBgm(res.rules.bgm));
+        if (typeof res.rules.voiceEnabled === "boolean") setArenaVoiceEnabled(res.rules.voiceEnabled);
+      }
       setIsArenaHost(false);
       applyJoinResult(res);
       // N-2306-NEW1/3: 待機列・ログも更新する (参加時は arena-update が来ないため)。
@@ -14417,7 +14632,13 @@ export default function FighterOnline() {
       );
       return;
     }
-    if (res.rules) setArenaRules(res.rules);
+    if (res.rules) {
+      setArenaRules(res.rules);
+      // N-0706-NEW6/NEW7: 観戦する部屋の BGM・ボイス可否を反映する
+      // (観戦者にはボイスUIを出さないが、表示用の値は保持する)。
+      if (res.rules.bgm) setArenaBgm(sanitizeArenaBgm(res.rules.bgm));
+      if (typeof res.rules.voiceEnabled === "boolean") setArenaVoiceEnabled(res.rules.voiceEnabled);
+    }
     setSpecCount(res.spectatorCount ?? getSpectatorCount());
     setIsArenaHost(false);
     // N-2306-NEW7: 試合中の入室は次試合まで待たされる (spec-state はまだ届かない)。
@@ -14462,6 +14683,8 @@ export default function FighterOnline() {
     const res = await updateArenaRules({
       stocks: arenaStocks, timeLimit: arenaTimeLimit, stageMode: arenaStageMode,
       maxSpectators: arenaMaxSpectators, rotation: arenaRotation, arenaType,
+      // N-0706-NEW6/NEW7: 部屋BGM・ボイス可否もルール変更で送る。
+      bgm: arenaBgm, voiceEnabled: arenaVoiceEnabled,
     });
     setBusy(false);
     applyPenaltyAck(res);
@@ -14482,6 +14705,93 @@ export default function FighterOnline() {
   const handleSendArenaMessage = async (presetId: string) => {
     const res = await sendArenaMessage(presetId);
     if (!res.ok) setError("メッセージを送れませんでした。");
+  };
+
+  // N-0706-NEW7: アリーナのボイスチャットに参加する (参加者向け。
+  // voiceEnabled の部屋だけ。マイク許可が要る)。
+  const handleJoinArenaVoice = async () => {
+    if (arenaVoiceBusy || !matchCode) return;
+    setArenaVoiceBusy(true);
+    setArenaVoiceError(null);
+    const res = await joinArenaVoice(matchCode);
+    setArenaVoiceBusy(false);
+    if (!res.ok) {
+      setArenaVoiceError(
+        res.error === "mic-denied" ? "マイクが許可されませんでした。ブラウザのマイク許可を確認してください。"
+        : res.error === "mic-unavailable" ? "この端末・ブラウザではマイクが使えません。"
+        : "ボイスチャットに参加できませんでした。",
+      );
+      return;
+    }
+    setArenaVoiceJoined(true);
+    setArenaVoiceMutedState(false);
+  };
+
+  // N-0706-NEW7: 自分のマイクの ON/OFF を切り替える (ミュート状態を配信する)。
+  const handleToggleArenaVoiceMic = () => {
+    if (!arenaVoiceJoined) return;
+    const next = !arenaVoiceMuted;
+    setArenaVoiceMuted(next);
+    setArenaVoiceMutedState(next);
+  };
+
+  // N-0706-NEW7: アリーナのボイスチャットから抜ける (ロビーへ戻るとき用。
+  // leaveMatch / leaveSpectate からも fighterNet 側で leave が送られる)。
+  const leaveArenaVoiceUi = () => {
+    leaveArenaVoice();
+    setArenaVoiceJoined(false);
+    setArenaVoicePeers([]);
+    setArenaVoiceStreams([]);
+    setArenaVoiceMutedState(false);
+    setArenaVoiceError(null);
+  };
+
+  // N-0706-NEW8: ランダム観戦。サーバーから共有リプレイを1件もらい、
+  // 入力リプレイとして再生する。1件も無ければその旨を表示する。
+  const handleSpecRandom = async () => {
+    if (specRandomBusy || !connected) return;
+    setSpecRandomBusy(true);
+    setSpecNoReplay(false);
+    setError(null);
+    const res = await requestRandomSpecReplay();
+    setSpecRandomBusy(false);
+    if (!res.ok || !res.data || !res.replayId) {
+      if (res.error === "no-replay" || res.error === "no-replays") setSpecNoReplay(true);
+      else setError(res.error === "timeout" ? "サーバーからの応答がありませんでした。接続を確認してください。" : "ランダム観戦のリプレイを取得できませんでした。");
+      return;
+    }
+    const raw = res.data as { players?: { name: string; charId: CharacterId }[] };
+    const players = (res.players ?? raw.players ?? []).slice(0, 2);
+    setSpecPlayers(players);
+    setSpecPredicted(null);
+    setSpecResult(null);
+    specFinishSentRef.current = false;
+    setSpecReplayId(res.replayId);
+    startInputReplay(res.data, "ランダム観戦");
+  };
+
+  // N-0706-NEW8: ランダム観戦の勝者予想を送る (再生前・再生中)。
+  // winner は対戦者のスロット番号 (1 始まり。表示は先頭2名)。
+  const handleSpecPredict = async (winner: number) => {
+    if (!specReplayId || specPredicted !== null) return;
+    setSpecPredicted(winner);
+    const res = await sendSpecPredict(specReplayId, winner);
+    if (!res.ok) {
+      setSpecPredicted(null);
+      setError("予想を送れませんでした。もう一度お試しください。");
+    }
+  };
+
+  // N-0706-NEW8: ランダム観戦のリプレイ終了時に1回だけ送り、ポイント
+  // 結果 (プレディクションポイント) を表示する。予想なしは winner 0。
+  const finishSpecReplayOnce = async () => {
+    const replayId = specReplayIdRef.current;
+    if (!replayId || specFinishSentRef.current) return;
+    specFinishSentRef.current = true;
+    const res = await finishSpecReplay(replayId, specPredictedRef.current ?? 0);
+    if (res.ok) {
+      setSpecResult({ points: res.points, streak: res.streak, correct: res.correct });
+    }
   };
 
   // N-2306-NEW4: 観戦から対戦に参加する (待機列経由)。
@@ -14807,7 +15117,19 @@ export default function FighterOnline() {
 @keyframes fg-meter-shake { 0%, 100% { transform: translateX(0); } 20% { transform: translateX(-3px); } 40% { transform: translateX(3px); } 60% { transform: translateX(-2px); } 80% { transform: translateX(2px); } }
 .fg-meter-shake { display: inline-block; animation: fg-meter-shake 0.3s ease-out; }
 @keyframes fg-fs-bolt { 0%, 100% { opacity: 0.15; transform: translateY(0) scale(0.9); } 50% { opacity: 1; transform: translateY(-1px) scale(1.1); } }
-.fg-fs-crackle { pointer-events: none; animation: fg-fs-bolt 0.18s steps(2, end) infinite; filter: drop-shadow(0 0 3px rgba(255,240,120,0.9)); }
+.fg-fs-crackle { pointer-events: none; animation: fg-fs-bolt 0.18s steps(2, end) infinite; filter: drop-shadow(0 0 3px rgba(96,165,250,0.95)); }
+/* V-1706-13: 結果画面の動き (描画でできる範囲。専用アートなしのため既存
+   ポートレートに動きを付ける)。敗者は拍手の上下動、勝利ポーズは枠ごとに
+   違う動き (0=ゆっくりズームイン、1=左右のスウェイ、2=小刻みなバウンス)。
+   キャラ固有の拍手アニメ・勝利アニメ本体は専用アートが必要なため未対応。 */
+@keyframes fg-loser-clap { 0%, 100% { transform: translateY(0) rotate(-2deg); } 50% { transform: translateY(-4px) rotate(2deg); } }
+.fg-loser-clap { display: inline-block; animation: fg-loser-clap 0.7s ease-in-out infinite; }
+@keyframes fg-victory-zoom { from { transform: scale(0.92); } to { transform: scale(1.05); } }
+.fg-victory-zoom { display: inline-block; animation: fg-victory-zoom 2.4s ease-in-out infinite alternate; }
+@keyframes fg-victory-sway { 0%, 100% { transform: translateX(-4px) rotate(-1deg); } 50% { transform: translateX(4px) rotate(1deg); } }
+.fg-victory-sway { display: inline-block; animation: fg-victory-sway 1.8s ease-in-out infinite; }
+@keyframes fg-victory-bounce { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-8px); } }
+.fg-victory-bounce { display: inline-block; animation: fg-victory-bounce 1.1s ease-in-out infinite; }
 @keyframes fg-ready-in { 0% { transform: scale(0.6); opacity: 0; } 60% { transform: scale(1.08); opacity: 1; } 100% { transform: scale(1); opacity: 1; } }
 .fg-ready-banner { animation: fg-ready-in 0.45s cubic-bezier(0.2, 1.4, 0.4, 1) both, fg-start-glow 1.8s ease-in-out infinite; }
 `}</style>
@@ -15638,6 +15960,17 @@ export default function FighterOnline() {
               >
                 一覧を更新
               </button>
+              {/* N-0706-NEW8: ランダム観戦 (共有リプレイからランダムに1件選んで
+                  観る。勝者予想・プレディクションポイント付き)。 */}
+              <button
+                type="button"
+                onClick={() => { void handleSpecRandom(); }}
+                disabled={specRandomBusy || !connected}
+                className="rounded-full bg-amber-400 px-2 py-0.5 text-[10px] font-bold text-slate-900 hover:brightness-110 active:scale-95 disabled:opacity-50"
+              >
+                {specRandomBusy ? "選んでいます…" : "ランダム観戦"}
+              </button>
+              {specNoReplay && <span className="text-[11px] text-white/70">観戦できるリプレイがありません</span>}
               <button
                 type="button"
                 onClick={() => inputReplayFileRef.current?.click()}
@@ -15774,7 +16107,7 @@ export default function FighterOnline() {
               <label className="block text-xs font-bold text-white/70">
                 対戦人数
                 <select value={arenaMaxPlayers} onChange={(e) => setArenaMaxPlayers(Number(e.target.value))} className="mt-1 w-full rounded-xl border border-white/20 bg-white/10 px-3 py-2 text-sm text-white">
-                  {[2, 4].map((n) => (<option key={n} value={n} className="text-slate-900">{n}人</option>))}
+                  {[2, 3, 4].map((n) => (<option key={n} value={n} className="text-slate-900">{n}人</option>))}
                 </select>
               </label>
               <label className="block text-xs font-bold text-white/70">
@@ -15790,11 +16123,29 @@ export default function FighterOnline() {
                   {ARENA_ROTATION_OPTIONS.map((v) => (<option key={v} value={v} className="text-slate-900">{ARENA_ROTATION_LABELS[v]}</option>))}
                 </select>
               </label>
-              {/* N-2306-NEW5: アリーナのタイプ (初心者限定 / エリート限定)。 */}
+              {/* N-2306-NEW5: アリーナのタイプ (N-0706-NEW5 で本家の7種に拡張。
+                  入場制限があるのは初心者のみ・エリートのみだけで、他の5種はラベル)。 */}
               <label className="block text-xs font-bold text-white/70">
                 参加タイプ
                 <select value={arenaType} onChange={(e) => setArenaType(e.target.value as FighterArenaType)} className="mt-1 w-full rounded-xl border border-white/20 bg-white/10 px-3 py-2 text-sm text-white">
-                  {(["open", "beginners", "elite"] as FighterArenaType[]).map((v) => (<option key={v} value={v} className="text-slate-900">{ARENA_TYPE_LABELS[v]}</option>))}
+                  {ARENA_TYPE_OPTIONS.map((v) => (<option key={v} value={v} className="text-slate-900">{ARENA_TYPE_LABELS[v]}</option>))}
+                </select>
+                <span className="mt-0.5 block text-[10px] font-normal text-white/50">入場制限があるのは「初心者のみ」「エリートのみ」だけです（他は表示ラベル）。</span>
+              </label>
+              {/* N-0706-NEW6: 部屋BGM (ロビー曲)。既存のサイトBGMから選ぶ。 */}
+              <label className="block text-xs font-bold text-white/70">
+                部屋のBGM（ロビー曲）
+                <select value={arenaBgm} onChange={(e) => setArenaBgm(e.target.value)} className="mt-1 w-full rounded-xl border border-white/20 bg-white/10 px-3 py-2 text-sm text-white">
+                  {ARENA_BGM_OPTIONS.map((o) => (<option key={o.id} value={o.id} className="text-slate-900">{o.artist ? `${o.title} (${o.artist})` : o.title}</option>))}
+                </select>
+                <span className="mt-0.5 block text-[10px] font-normal text-white/50">ロビー画面で流れます（試合中のBGMではありません）。</span>
+              </label>
+              {/* N-0706-NEW7: ボイスチャット (アリーナ内でマイク通話できるか)。 */}
+              <label className="block text-xs font-bold text-white/70">
+                ボイスチャット
+                <select value={arenaVoiceEnabled ? "on" : "off"} onChange={(e) => setArenaVoiceEnabled(e.target.value === "on")} className="mt-1 w-full rounded-xl border border-white/20 bg-white/10 px-3 py-2 text-sm text-white">
+                  <option value="off" className="text-slate-900">オフ</option>
+                  <option value="on" className="text-slate-900">オン（参加者がマイクで話せます）</option>
                 </select>
               </label>
               <label className="block text-xs font-bold text-white/70">
@@ -15867,7 +16218,9 @@ export default function FighterOnline() {
                     <div>
                       ルール：{arenaInfo.rules.stocks}ストック・{arenaInfo.rules.timeLimit === 0 ? "時間なし" : `${arenaInfo.rules.timeLimit / 60}分`}・ステージ：{STAGE_MODE_LABEL[arenaInfo.rules.stageMode] ?? "ランダム"}・{arenaInfo.rules.maxPlayers}人
                       {arenaInfo.rules.rotation ? `・ローテーション：${ARENA_ROTATION_LABELS[arenaInfo.rules.rotation]}` : ""}
-                      {arenaInfo.rules.arenaType ? `・タイプ：${ARENA_TYPE_LABELS[arenaInfo.rules.arenaType]}` : ""}
+                      {arenaInfo.rules.arenaType ? `・タイプ：${ARENA_TYPE_LABELS[arenaInfo.rules.arenaType]}${arenaTypeHasGate(arenaInfo.rules.arenaType) ? "（入場制限あり）" : ""}` : ""}
+                      {arenaInfo.rules.bgm ? `・ロビー曲：${arenaBgmLabel(arenaInfo.rules.bgm)}` : ""}
+                      {arenaInfo.rules.voiceEnabled ? "・ボイスチャット：オン" : ""}
                     </div>
                   )}
                   <div>観戦者：{arenaInfo.spectatorCount ?? 0}/{arenaInfo.maxSpectators ?? arenaInfo.rules?.maxSpectators ?? 8}人</div>
@@ -15974,7 +16327,60 @@ export default function FighterOnline() {
                   <div className="mt-2 text-xs text-white/70">
                     ルール：{arenaRules.stocks}ストック・{arenaRules.timeLimit === 0 ? "時間なし" : `${arenaRules.timeLimit / 60}分`}・ステージ：{STAGE_MODE_LABEL[arenaRules.stageMode] ?? "ランダム"}・{arenaRules.maxPlayers}人・観戦上限{arenaRules.maxSpectators}人
                     ・ローテーション：{ARENA_ROTATION_LABELS[arenaRules.rotation ?? "bottom-one-leaves"]}・タイプ：{ARENA_TYPE_LABELS[arenaRules.arenaType ?? "open"]}
+                    {arenaRules.bgm ? `・ロビー曲：${arenaBgmLabel(arenaRules.bgm)}` : ""}
+                    {arenaRules.voiceEnabled ? "・ボイスチャット：オン" : ""}
                     {arenaBattles > 0 ? `・${arenaBattles}試合目` : ""}
+                  </div>
+                )}
+                {/* N-0706-NEW7: アリーナのボイスチャット (参加者向け。voiceEnabled の
+                    部屋だけ表示。観戦者には出さない。アリーナを離れたら leave が送られる)。 */}
+                {arenaRules?.voiceEnabled && !spectating && (
+                  <div className="mt-2 rounded-xl bg-white/5 p-3 text-left">
+                    <div className="text-xs font-bold text-white/80">ボイスチャット</div>
+                    {!arenaVoiceJoined ? (
+                      <div className="mt-2">
+                        <button
+                          type="button"
+                          onClick={() => { void handleJoinArenaVoice(); }}
+                          disabled={arenaVoiceBusy || !connected}
+                          className="rounded-full bg-emerald-400 px-4 py-1.5 text-xs font-bold text-slate-900 disabled:opacity-50"
+                        >
+                          {arenaVoiceBusy ? "参加中…" : "ボイスチャットに参加する"}
+                        </button>
+                        <p className="mt-1 text-[11px] text-white/50">マイクを使います。参加すると他の参加者に声が届きます。</p>
+                        {arenaVoiceError && <p className="mt-1 text-[11px] text-red-300">{arenaVoiceError}</p>}
+                      </div>
+                    ) : (
+                      <div className="mt-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={handleToggleArenaVoiceMic}
+                            className={`rounded-full px-4 py-1.5 text-xs font-bold active:scale-95 ${arenaVoiceMuted ? "bg-red-400 text-slate-900" : "bg-emerald-400 text-slate-900"}`}
+                          >
+                            {arenaVoiceMuted ? "マイク：オフ（タップでオン）" : "マイク：オン（タップでミュート）"}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={leaveArenaVoiceUi}
+                            className="rounded-full bg-white/10 px-3 py-1.5 text-xs font-bold text-white hover:bg-white/20 active:scale-95"
+                          >
+                            ボイスから抜ける
+                          </button>
+                        </div>
+                        <div className="mt-2 text-xs text-white/80">
+                          <div className="font-bold text-white/80">参加者 {arenaVoicePeers.length + 1}人（自分含む）</div>
+                          <div className="mt-0.5 space-y-0.5">
+                            <div>あなた {arenaVoiceMuted ? "・ミュート中" : "・話し中"}</div>
+                            {arenaVoicePeers.map((p) => (
+                              <div key={p.socketId}>{p.name}{p.muted ? " ・ミュート中" : " ・話し中"}</div>
+                            ))}
+                            {arenaVoicePeers.length === 0 && <div className="text-white/50">他の参加者はまだボイスに入っていません</div>}
+                          </div>
+                        </div>
+                        {arenaVoiceStreams.map((s) => (<ArenaVoiceAudio key={s.socketId} stream={s.stream} />))}
+                      </div>
+                    )}
                   </div>
                 )}
                 {/* N-2306-NEW1: 待機列。 */}
@@ -16037,7 +16443,23 @@ export default function FighterOnline() {
                   <label className="block text-xs font-bold text-white/70">
                     参加タイプ
                     <select value={arenaType} onChange={(e) => setArenaType(e.target.value as FighterArenaType)} className="mt-1 w-full rounded-xl border border-white/20 bg-white/10 px-3 py-2 text-sm text-white">
-                      {(["open", "beginners", "elite"] as FighterArenaType[]).map((v) => (<option key={v} value={v} className="text-slate-900">{ARENA_TYPE_LABELS[v]}</option>))}
+                      {ARENA_TYPE_OPTIONS.map((v) => (<option key={v} value={v} className="text-slate-900">{ARENA_TYPE_LABELS[v]}</option>))}
+                    </select>
+                    <span className="mt-0.5 block text-[10px] font-normal text-white/50">入場制限があるのは「初心者のみ」「エリートのみ」だけです（他は表示ラベル）。</span>
+                  </label>
+                  {/* N-0706-NEW6: 部屋BGM (ロビー曲) の変更。 */}
+                  <label className="block text-xs font-bold text-white/70">
+                    部屋のBGM（ロビー曲）
+                    <select value={arenaBgm} onChange={(e) => setArenaBgm(e.target.value)} className="mt-1 w-full rounded-xl border border-white/20 bg-white/10 px-3 py-2 text-sm text-white">
+                      {ARENA_BGM_OPTIONS.map((o) => (<option key={o.id} value={o.id} className="text-slate-900">{o.artist ? `${o.title} (${o.artist})` : o.title}</option>))}
+                    </select>
+                  </label>
+                  {/* N-0706-NEW7: ボイスチャットの変更。 */}
+                  <label className="block text-xs font-bold text-white/70">
+                    ボイスチャット
+                    <select value={arenaVoiceEnabled ? "on" : "off"} onChange={(e) => setArenaVoiceEnabled(e.target.value === "on")} className="mt-1 w-full rounded-xl border border-white/20 bg-white/10 px-3 py-2 text-sm text-white">
+                      <option value="off" className="text-slate-900">オフ</option>
+                      <option value="on" className="text-slate-900">オン（参加者がマイクで話せます）</option>
                     </select>
                   </label>
                 </div>
@@ -16325,6 +16747,46 @@ export default function FighterOnline() {
                 <button type="button" onClick={() => updateReplayCam(resetReplayCamera())} className="rounded-full bg-white/10 px-3 py-1 text-xs font-bold text-white hover:bg-white/20 active:scale-95">リセット</button>
               </div>
               <p className="mt-1 text-[11px] text-white/50">入力を1F単位で再現します。CPU戦・乱闘も再生できます (たまにずれることがあります)。</p>
+              {/* N-0706-NEW8: ランダム観戦の勝者予想・プレディクションポイント
+                  (アリーナ観戦には予想を付けない。本家通りランダム観戦だけ)。 */}
+              {specReplayId && (
+                <div className="mt-2 rounded-xl border border-amber-400/40 bg-amber-500/10 p-3">
+                  <div className="text-xs font-bold text-amber-200">勝者予想（ランダム観戦）</div>
+                  {specPlayers.length >= 2 ? (
+                    <div className="mt-2 flex flex-wrap items-center gap-2">
+                      {[0, 1].map((i) => {
+                        const p = specPlayers[i];
+                        const slot = i + 1;
+                        const selected = specPredicted === slot;
+                        return (
+                          <button
+                            key={slot}
+                            type="button"
+                            disabled={specPredicted !== null}
+                            onClick={() => { void handleSpecPredict(slot); }}
+                            className={`rounded-full px-4 py-1.5 text-xs font-bold active:scale-95 disabled:opacity-60 ${selected ? "bg-amber-400 text-slate-900" : "bg-white/10 text-white hover:bg-white/20"}`}
+                          >
+                            {p.name}（{getCharacter(p.charId).name}）が勝つと予想
+                          </button>
+                        );
+                      })}
+                      {specPredicted !== null && <span className="text-xs text-white/70">予想済み：{specPlayers[specPredicted - 1]?.name ?? ""}（再生が終わると結果が出ます）</span>}
+                      {specPredicted === null && <span className="text-xs text-white/60">再生前・再生中にどちらか1人を選んでください。</span>}
+                    </div>
+                  ) : (
+                    <p className="mt-1 text-[11px] text-white/60">対戦者情報が取れなかったため、予想はできません。</p>
+                  )}
+                  {specResult && (
+                    <div className="mt-2 text-sm font-bold text-white">
+                      プレディクションポイント：{specResult.points ?? 0}pt
+                      <span className="ml-2 text-xs font-normal text-white/70">
+                        {specResult.correct ? "予想的中！" : "予想は外れました（ペナルティなし）"}
+                        {typeof specResult.streak === "number" && specResult.streak > 0 ? ` ・ ${specResult.streak}連勝中` : ""}
+                      </span>
+                    </div>
+                  )}
+                </div>
+              )}
               {inputReplayUi.error && <p className="mt-1 text-[11px] text-amber-300">{inputReplayUi.error}</p>}
             </div>
           )}
@@ -16563,17 +17025,18 @@ export default function FighterOnline() {
                   </span>{dmg1.stamina ? "" : "%"}
                 </span>
               </div>
-              {/* N-QP-FSITEM: FSメーター (本家: 必殺ワザゲージ。たまると最後の切りふだ)。 */}
+              {/* N-QP-FSITEM: FSメーター (本家: 必殺ワザゲージ。たまると最後の切りふだ)。
+                      N-0906-I: 満タン時は本家の青い発光＋電撃の放射 (青白いバー＋青い稲妻＋青いグロー)。 */}
               {hud?.fsMeterOn && (
                 <div className="mt-1 flex items-center gap-1">
                   <span className="shrink-0 rounded bg-black/30 px-1 py-0.5 text-[10px] font-bold leading-none text-white">FS</span>
-                  <span className="relative h-2 flex-1 overflow-hidden rounded-full bg-black/30">
-                    <span className={`block h-full rounded-full transition-all ${hud.p1.fsMeter >= 100 ? "bg-amber-300" : "bg-sky-400"}`} style={{ width: `${Math.min(100, Math.round(hud.p1.fsMeter))}%` }} />
+                  <span className="relative h-2 flex-1 overflow-hidden rounded-full bg-black/30" style={{ boxShadow: hud.p1.fsMeter >= 100 ? "0 0 10px rgba(59,130,246,0.85), 0 0 18px rgba(96,165,250,0.5)" : undefined }}>
+                    <span className={`block h-full rounded-full transition-all ${hud.p1.fsMeter >= 100 ? "bg-sky-300" : "bg-sky-400"}`} style={{ width: `${Math.min(100, Math.round(hud.p1.fsMeter))}%` }} />
                     {/* V-2201-NEW2: 満タン＝待機中は電気でビリビリする (本家 SmashWiki「Damage meter」)。 */}
                     {hud.p1.fsMeter >= 100 && (
                       <span className="pointer-events-none absolute inset-0 flex items-center justify-around">
                         {[0, 1, 2].map((k) => (
-                          <svg key={k} className="fg-fs-crackle h-3 w-2" style={{ animationDelay: `${k * 0.06}s` }} viewBox="0 0 24 24" fill="#fef08a" aria-hidden="true"><path d="M13 2 5 14h5l-1 8 9-13h-5l1-7z" /></svg>
+                          <svg key={k} className="fg-fs-crackle h-3 w-2" style={{ animationDelay: `${k * 0.06}s` }} viewBox="0 0 24 24" fill="#dbeafe" aria-hidden="true"><path d="M13 2 5 14h5l-1 8 9-13h-5l1-7z" /></svg>
                         ))}
                       </span>
                     )}
@@ -16677,17 +17140,18 @@ export default function FighterOnline() {
                   </span>
                 ) : null}
               </div>
-              {/* N-QP-FSITEM: FSメーター (本家: 必殺ワザゲージ。たまると最後の切りふだ)。 */}
+              {/* N-QP-FSITEM: FSメーター (本家: 必殺ワザゲージ。たまると最後の切りふだ)。
+                      N-0906-I: 満タン時は本家の青い発光＋電撃の放射 (青白いバー＋青い稲妻＋青いグロー)。 */}
               {hud?.fsMeterOn && (
                 <div className="mt-1 flex items-center gap-1">
                   <span className="shrink-0 rounded bg-black/30 px-1 py-0.5 text-[10px] font-bold leading-none text-white">FS</span>
-                  <span className="relative h-2 flex-1 overflow-hidden rounded-full bg-black/30">
-                    <span className={`block h-full rounded-full transition-all ${hud.p2.fsMeter >= 100 ? "bg-amber-300" : "bg-sky-400"}`} style={{ width: `${Math.min(100, Math.round(hud.p2.fsMeter))}%` }} />
+                  <span className="relative h-2 flex-1 overflow-hidden rounded-full bg-black/30" style={{ boxShadow: hud.p2.fsMeter >= 100 ? "0 0 10px rgba(59,130,246,0.85), 0 0 18px rgba(96,165,250,0.5)" : undefined }}>
+                    <span className={`block h-full rounded-full transition-all ${hud.p2.fsMeter >= 100 ? "bg-sky-300" : "bg-sky-400"}`} style={{ width: `${Math.min(100, Math.round(hud.p2.fsMeter))}%` }} />
                     {/* V-2201-NEW2: 満タン＝待機中は電気でビリビリする (本家 SmashWiki「Damage meter」)。 */}
                     {hud.p2.fsMeter >= 100 && (
                       <span className="pointer-events-none absolute inset-0 flex items-center justify-around">
                         {[0, 1, 2].map((k) => (
-                          <svg key={k} className="fg-fs-crackle h-3 w-2" style={{ animationDelay: `${k * 0.06}s` }} viewBox="0 0 24 24" fill="#fef08a" aria-hidden="true"><path d="M13 2 5 14h5l-1 8 9-13h-5l1-7z" /></svg>
+                          <svg key={k} className="fg-fs-crackle h-3 w-2" style={{ animationDelay: `${k * 0.06}s` }} viewBox="0 0 24 24" fill="#dbeafe" aria-hidden="true"><path d="M13 2 5 14h5l-1 8 9-13h-5l1-7z" /></svg>
                         ))}
                       </span>
                     )}
@@ -16747,13 +17211,13 @@ export default function FighterOnline() {
                     {hud.fsMeterOn && (
                       <div className="mt-1 flex items-center gap-1">
                         <span className="shrink-0 rounded bg-black/30 px-1 py-0.5 text-[10px] font-bold leading-none text-white">FS</span>
-                        <span className="relative h-2 flex-1 overflow-hidden rounded-full bg-black/30">
-                          <span className={`block h-full rounded-full transition-all ${pp.fsMeter >= 100 ? "bg-amber-300" : "bg-sky-400"}`} style={{ width: `${Math.min(100, Math.round(pp.fsMeter))}%` }} />
+                        <span className="relative h-2 flex-1 overflow-hidden rounded-full bg-black/30" style={{ boxShadow: pp.fsMeter >= 100 ? "0 0 10px rgba(59,130,246,0.85), 0 0 18px rgba(96,165,250,0.5)" : undefined }}>
+                          <span className={`block h-full rounded-full transition-all ${pp.fsMeter >= 100 ? "bg-sky-300" : "bg-sky-400"}`} style={{ width: `${Math.min(100, Math.round(pp.fsMeter))}%` }} />
                           {/* V-2201-NEW2: 満タン＝待機中は電気でビリビリする (本家 SmashWiki「Damage meter」)。 */}
                           {pp.fsMeter >= 100 && (
                             <span className="pointer-events-none absolute inset-0 flex items-center justify-around">
                               {[0, 1, 2].map((k) => (
-                                <svg key={k} className="fg-fs-crackle h-3 w-2" style={{ animationDelay: `${k * 0.06}s` }} viewBox="0 0 24 24" fill="#fef08a" aria-hidden="true"><path d="M13 2 5 14h5l-1 8 9-13h-5l1-7z" /></svg>
+                                <svg key={k} className="fg-fs-crackle h-3 w-2" style={{ animationDelay: `${k * 0.06}s` }} viewBox="0 0 24 24" fill="#dbeafe" aria-hidden="true"><path d="M13 2 5 14h5l-1 8 9-13h-5l1-7z" /></svg>
                               ))}
                             </span>
                           )}
@@ -16845,18 +17309,26 @@ export default function FighterOnline() {
                           小窓に出る)。 */}
                       <div className="flex flex-col items-center gap-1 rounded-2xl border border-white/20 bg-slate-900/70 px-3 py-2">
                         <span className="rounded-full bg-white/15 px-2 py-0.5 text-[10px] font-black text-white/80">{resultOthers[0] ? `${resultRanked.findIndex((r) => r.slot === resultOthers[0].slot) + 1}位` : "2位"}</span>
+                        {/* V-1706-13: 敗者の拍手 (本家: 敗者ウィンドウでキャラ固有の拍手アニメ。
+                            専用アートはないため、既存ポートレートに拍手の上下動を付ける近似)。 */}
+                        <span className="fg-loser-clap">
                         <FighterRenderThumb charId={resultOthers[0]?.p.charId ?? "mario"} size={64} />
+                        </span>
                         <span className="fg-font text-xs font-black text-white">{resultOthers[0]?.p.name ?? ""}</span>
                       </div>
                       <div className="flex flex-col items-center gap-2">
                         <RankLaurel rank={1} />
-                        {/* V-T3d: 勝利ポーズ (VICTORY_POSES は説明文のみで専用アートがないため、3 枠は構図違いで表示する。上=全身・右=顔アップ・左=全身大)。 */}
+                        {/* V-T3d: 勝利ポーズ (VICTORY_POSES は説明文のみで専用アートがないため、3 枠は構図違いで表示する。上=全身・右=顔アップ・左=全身大)。
+                            V-1706-13: 枠ごとに違う動きを付ける (0=ズームイン、1=スウェイ、2=バウンス)。
+                            専用の勝利アニメ本体はアートが必要なため未対応。 */}
+                        <span key={victoryPoseIdx} className={victoryPoseIdx === 0 ? "fg-victory-zoom" : victoryPoseIdx === 1 ? "fg-victory-sway" : "fg-victory-bounce"}>
                         <FighterRenderThumb
                           key={victoryPoseIdx}
                           charId={resultWinner?.charId ?? "mario"}
                           size={victoryPoseIdx === 2 ? 150 : 120}
                           face={victoryPoseIdx === 1}
                         />
+                        </span>
                         <span className="fg-font text-base font-black text-white">{resultWinner?.name ?? ""}</span>
                         <span className="text-sm text-white/85">{resultWinner ? VICTORY_POSES[resultWinner.charId] : ""}</span>
                         {/* V-0106-NEW8: 本家の結果画面に勝者のセリフ表示はないため、アピール定型文は出さない。 */}

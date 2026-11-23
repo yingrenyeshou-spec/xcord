@@ -1361,6 +1361,9 @@ export type FighterState = {
   hammerCharge: number;
   /** カービィ: ハンマーフリップのため中 (K-33) */
   hammerCharging: boolean;
+  /** カービィ: フルチャージ到達からの経過ティック (C-0506-NEW2。26F = 52ティック
+      ごとに 1.2% の反動ダメージ。ため解除・被弾・KO で 0 に戻る) */
+  hammerRecoilT: number;
   skullCharge: number; // ロケットずつきのため量 0-1 (P-13)
   skullCharging: boolean; // ロケットずつきのため中 (P-13)
   /** DK: ジャイアントパンチのため前ラグの残り (秒。本家: ため開始まで 7F。P1) */
@@ -2593,6 +2596,7 @@ export function createFighter(id: number, name: string, spawn: Vec2, facing: 1 |
     punchCharging: false,
     hammerCharge: 0,
     hammerCharging: false,
+    hammerRecoilT: 0,
     skullCharge: 0,
     skullCharging: false,
     punchPreChargeT: 0,
@@ -6346,6 +6350,7 @@ function triggerShieldBreak(state: MatchState, victim: FighterState) {
   victim.punchCharging = false;
   victim.hammerCharging = false;
   victim.hammerCharge = 0;
+  victim.hammerRecoilT = 0;
   // シールドブレイクでためが消える (本家: 被弾でためは完全消失)。
   victim.punchCharge = 0;
   victim.skullCharging = false;
@@ -7287,6 +7292,7 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
     victim.punchCharging = false;
     victim.hammerCharging = false;
     victim.hammerCharge = 0;
+    victim.hammerRecoilT = 0;
     // 埋められてもためは消える (本家: 被弾でためは完全消失)。
     victim.punchCharge = 0;
     victim.skullCharging = false;
@@ -7325,6 +7331,7 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
       victim.punchCharging = false;
       victim.hammerCharging = false;
       victim.hammerCharge = 0;
+      victim.hammerRecoilT = 0;
       victim.punchCharge = 0;
       victim.skullCharging = false;
       victim.skullCharge = 0;
@@ -7764,6 +7771,7 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
     victim.punchCharging = false;
     victim.hammerCharging = false;
     victim.hammerCharge = 0;
+    victim.hammerRecoilT = 0;
     // ためパンチのためは被弾で完全消失 (本家。旧: ため量が残り再開できた)。
     victim.punchCharge = 0;
     // コマンドつかみ (本家 §14-4): 掴み手が吹っ飛ばされたら相手を解放する。
@@ -8969,9 +8977,11 @@ function updateProjectiles(state: MatchState) {
         // カズヤのデビルブラスター (同じ blaster 弾・11%) には減衰しない。
         // ブーメランは段別ダメージ (C-L1)。
         // でんきショックの二段階減衰 (P-18。本家 SmashWiki: 6% (最初)・5% (中間)・4% (後半)、空中発射は 4.8%)。
-        // しきい値 250px は既存の P-5 しきい値を維持、500px は暫定・要実測。
+        // しきい値 275/550px (C-0506-NEW3。UFD の窓 F19-52/53-85/86-114 から換算:
+        // 発生 F19 から 33F/66F 後、弾速 500px/s で 275/550px。旧 250/500px は
+        // 3F/6F 早かった。旧コメントの「500px は暫定・要実測」はこの換算で更新する。)
         const joltDist = Math.abs(p.x - (p.spawnX ?? p.x));
-        const joltDmg = p.airFired === true ? p.damage * 0.8 : p.damage * (joltDist < 250 ? 1 : joltDist < 500 ? 5 / 6 : 4 / 6);
+        const joltDmg = p.airFired === true ? p.damage * 0.8 : p.damage * (joltDist < 275 ? 1 : joltDist < 550 ? 5 / 6 : 4 / 6);
         const foxBlasterDist = Math.abs(p.x - (p.spawnX ?? p.x));
         const foxBlasterDmg = foxBlasterDist < 40 ? p.damage : foxBlasterDist < 330 ? 2.0 : 1.4;
         // ジョーカー ガンの距離減衰 (本家: 近/中/遠でダメージが変わる)。
@@ -8982,7 +8992,7 @@ function updateProjectiles(state: MatchState) {
         // 150px 以内は近 (damage)、それ以上は遠 (dmgFar)。150px は仮置き。
         const flareDist = Math.abs(p.x - (p.spawnX ?? p.x));
         const shadowFlareDmg = p.kind === "shadowFlare" ? (flareDist < 150 ? p.damage : (p.dmgFar ?? p.damage)) : p.damage;
-        const fbDmg = p.kind === "fireball" ? p.damage * (Math.abs(p.x - (p.spawnX ?? p.x)) >= 250 ? 0.8 : 1) : p.kind === "thunderJolt" ? joltDmg : p.kind === "blaster" && owner.charId === "fox" ? foxBlasterDmg : p.kind === "boomerang" ? boomerangDamage(p) : p.kind === "bullet" ? bulletDmg : p.kind === "shadowFlare" ? shadowFlareDmg : p.damage; // P-5: サンダージョルト遠 4.8% (6% x 0.8)。距離しきい値はファイアボールと同値の近似。
+        const fbDmg = p.kind === "fireball" ? p.damage * (Math.abs(p.x - (p.spawnX ?? p.x)) >= 250 ? 0.8 : 1) : p.kind === "thunderJolt" ? joltDmg : p.kind === "blaster" && owner.charId === "fox" ? foxBlasterDmg : p.kind === "boomerang" ? boomerangDamage(p) : p.kind === "bullet" ? bulletDmg : p.kind === "shadowFlare" ? shadowFlareDmg : p.damage; // P-5: サンダージョルト遠 4.8% (6% x 0.8)。距離しきい値は 275/550px (C-0506-NEW3)。ファイアボールの 250px とは別値。
         // C-NEW-11: かみなりの自己ヒットは本家 0% (ダメージなし)。applyHit を呼ばず、
         // 総F短縮 (86F→74F) と F34 衝撃波・無敵の予約だけ行い、弾は当たったものとして消す。
         // 自己ヒット込みの総F (本家) のため、空中版 (既に総 74F) でも無条件設定で無害。
@@ -9832,9 +9842,11 @@ const THROW_DEFS: Partial<Record<CharacterId, Partial<Record<ThrowDir, ThrowDef>
     d: { damage: 5, vx: 85, vy: -695, stun: 0.65, bkb: 60, kbg: 100, angleDeg: 83 },
   },
   kirby: {
-    // 前投げ: 本家は 2.0% + 投げ 5.0% (F45) = 7.0%・75°。
-    // 2.0% ヒットの F は資料にないため F40 で置く (推測)。
-    f: { damage: 5, vx: 198, vy: -739, stun: 0.55, hits: [{ frame: 40, damage: 2.0 }], bkb: 40, kbg: 125, angleDeg: 75 },
+    // 前投げ: 本家は投げ 5.0% のみ (F45)・75° (C-0506-NEW6。
+    // SmashWiki「Kirby (SSBU)/Forward throw」技術ページ: Throw 5.0% のみで
+    // 投げ前の追加ヒットはない。旧の「2.0% + 投げ 5.0% = 7.0%」は誤りのため
+    // 2.0% 段を削除)。解放 F45、行動可能 F59。
+    f: { damage: 5, vx: 198, vy: -739, stun: 0.55, bkb: 40, kbg: 125, angleDeg: 75 },
     // 後ろ投げ 130° (468, -558)。
     b: { damage: 8, vx: 468, vy: -558, stun: 0.55, bkb: 30, kbg: 120, angleDeg: 130 },
     // 上投げ 78° (171, -806)。周囲への 7.0% (F45-53) は collateral で実装
@@ -10404,6 +10416,7 @@ function startSuddenDeathFromSimultaneousKO(state: MatchState, second: FighterSt
     f.punchCharging = false;
     f.hammerCharging = false;
     f.hammerCharge = 0;
+    f.hammerRecoilT = 0;
     f.punchCharge = 0;
     f.helpless = false;
     f.ledge = null;
@@ -12906,23 +12919,39 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
     // フルチャージ 135F (UFD「Reaches full charge on frame 135」)。ため中は移動・
     // ジャンプ可 (本家。DK のためパンチと違い canActBase・moveScale を止めない)。
     // ため量は保持できない (離すと発射)。フルチャージでハンマーが発火し、振りは
-    // 上向きになる。反動ダメージ・無敵/アーマーは未実装 (K-7 Tier 2)。)
+    // 上向きになる。反動ダメージは C-0506-NEW2 で実装 (フルチャージ保持で 26F
+    // ごとに 1.2% 自傷)。無敵 F2-10・SA F11-17 は実装済み。)
     if (f.charId === "kirby" && f.hammerCharging) {
       if (f.attack != null || f.shielding || f.dodge != null || f.grabStartup > 0) {
         // 他の行動が始まったらためを解く (ため量は消える)。
         f.hammerCharging = false;
         f.hammerCharge = 0;
+        f.hammerRecoilT = 0;
       } else if (!input.special) {
         // 離すと発射する。ため量を charge として攻撃に渡す (attackDefOf で解決)。
         f.hammerCharging = false;
         f.attack = { kind: "sideB", t: 0, hits: false, behavior: "hammer", charge: f.hammerCharge, grounded: f.grounded };
         f.hammerCharge = 0;
+        f.hammerRecoilT = 0;
         f.fastFall = false;
       } else {
         f.hammerCharge = Math.min(1, f.hammerCharge + STEP / (135 / 60));
         // 浮動小数点の累積誤差で 1.0 ちょうどにならないと `>= 1` が永遠に
         // 真にならないので、誤差範囲で 1 に丸める (DK のためパンチと同じ)。
         if (f.hammerCharge > 1 - 1e-9) f.hammerCharge = 1;
+        // フルチャージ保持中の反動ダメージ (C-0506-NEW2。本家: フルチャージ
+        // 到達後に保持し続けると 26F ごとに 1.2% の自傷。100% まで。100% 以上
+        // では受けない。ふっとび・ヒットストゥンはない。フレアブレードの自傷
+        // と同型でダメージだけ加算する)。
+        if (f.hammerCharge >= 1) {
+          f.hammerRecoilT += 1;
+          if (f.hammerRecoilT >= 52) { // 26F = 52ティック (STEP = 1/120)
+            f.hammerRecoilT = 0;
+            if (f.damage < 100) f.damage = Math.min(999, f.damage + 1.2);
+          }
+        } else {
+          f.hammerRecoilT = 0;
+        }
       }
     }
 
@@ -14010,6 +14039,7 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
           if (!f.hammerCharging) {
             f.hammerCharging = true;
             f.hammerCharge = 0;
+            f.hammerRecoilT = 0;
           }
         } else if (kind === "sideB" && f.charId === "krool" && f.crown !== "head") {
           // 王冠がない間はクラウナーランは出せない (本家と同じ)。入力は無視する。
@@ -16118,10 +16148,12 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
               vy: spec.projectile === "bomb" ? -260 : spec.projectile === "boomerang" ? (input.up ? -240 : input.down ? 240 : 0) : 0,
               radius: spec.radius,
               // ファイアボールの寿命は 71F (C-MA2。本家: 技開始から 88F、発生 F17 から約 71F 後)。
+              // でんきショックの寿命は 95F (C-0506-NEW3。本家 UFD の判定窓は F86-114 まで。
+              // 発生 F19 + 95F で約 F114 まで。旧 100F は約 F119 までで 5F 長かった)。
               // ブーメラン (C-L1。本家): 総飛行はチルト 124F・スマッシュ投げ 165F
               // (発生 F27 から戻り終了 F151/F192 まで)。
               // リモートボム (C-L2。本家): 30秒残る。
-              life: spec.projectile === "fireball" ? 71 / 60 : spec.projectile === "thunderJolt" ? 100 / 60 : spec.projectile === "boomerang" ? (atk.smashThrow ? 165 / 60 : 124 / 60) : spec.projectile === "crown" ? 2.2 : spec.projectile === "bomb" ? 30 : spec.projectile === "cannonball" ? 2.0 : 2.5,
+              life: spec.projectile === "fireball" ? 71 / 60 : spec.projectile === "thunderJolt" ? 95 / 60 : spec.projectile === "boomerang" ? (atk.smashThrow ? 165 / 60 : 124 / 60) : spec.projectile === "crown" ? 2.2 : spec.projectile === "bomb" ? 30 : spec.projectile === "cannonball" ? 2.0 : 2.5,
               gravity: spec.projGravity ?? 0,
               // リモートボム (C-L2。本家): 自動爆発は 30秒後。爆風半径 約82px。
               // 持ち主にも当たる (hitsOwner)。
@@ -16925,7 +16957,13 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
             state.specialZoom = { x: victim.x + victim.w / 2, y: victim.y + victim.h / 2, t: 0.35 };
             state.slowmoT = Math.max(state.slowmoT, 0.35);
           } else if (!noZoom && beh === "hammer" && f.charId === "ganondorf") {
-            // 魔王拳 (ワーロックパンチ)。カービィのハンマー (同じ behavior) では出ない (本家通り)。
+            // 魔王拳 (ワーロックパンチ)。
+            state.specialZoom = { x: victim.x + victim.w / 2, y: victim.y + victim.h / 2, t: 0.35 };
+          } else if (!noZoom && beh === "hammer" && f.charId === "kirby" && (atk.charge ?? 0) >= 0.99) {
+            // フルチャージのハンマーフリップ (C-0506-NEW1。本家 Special Zoom 対象。
+            // SmashWiki「Special Zoom」: Kirby | Hammer Flip | Fully charged)。
+            // 無ため・途中ためでは出ない。旧コメントの「カービィのハンマーでは出ない
+            // (本家通り)」は誤りのため訂正する。
             state.specialZoom = { x: victim.x + victim.w / 2, y: victim.y + victim.h / 2, t: 0.35 };
           } else if (!noZoom && beh === "chargePunch" && (atk.charge ?? 0) >= 0.99) {
             // フルチャージのジャイアントパンチ (本家 Special Zoom 対象)。
@@ -18140,6 +18178,7 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
           f.punchCharging = false;
           f.hammerCharging = false;
           f.hammerCharge = 0;
+          f.hammerRecoilT = 0;
           f.jumpSquat = 0;
           f.pendingAerial = null;
         }
@@ -18363,6 +18402,7 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
         f.punchCharging = false;
         f.hammerCharging = false;
         f.hammerCharge = 0;
+        f.hammerRecoilT = 0;
         f.punchCharge = 0;
         f.skullCharging = false;
         f.skullCharge = 0;
