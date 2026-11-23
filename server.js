@@ -4300,6 +4300,8 @@ app.prepare().then(() => {
           shake: 0,
           countdown: 3.2,
           goTimer: 0,
+          // R-1706-NEW2: 観客の反応の帳簿 (fighterDrainEvents が使う)。
+          crowd: { goCheered: false, lastCrowdAt: -1e9, ledgePrev: [], launched: [], prevDamage: [], highDmgAt: [], behind: [], behindAt: [] },
           fightTime: 0,
           timeLimit: Math.max(0, Math.min(720, opts.timeLimit ?? 0)), // P1-10: 0〜720秒 (12分)
           staminaHp,
@@ -21051,7 +21053,138 @@ app.prepare().then(() => {
       state.koEvents.length = 0;
       state.shieldBreaks.length = 0;
       state.techEvents.length = 0;
-      return { hits, kos, breaks, techs };
+      // ---- R-1706-NEW2: 観客の反応 (本家 SmashWiki「Crowd」) ----
+      // サドンデス中は観客は無音 (V-0906-NEW2)。試合中 (カウントダウン終了後・
+      // 決着前) かつサドンデス中でないときにだけ出す。KO 時の歓声は UI 側の
+      // 既存処理のまま (ここでは出さない)。反応同士は全体で 6 秒のクールダウン
+      // (本家は節目にだけ反応する。連発しない)。
+      const crowd = [];
+      if (!state.crowd) {
+          state.crowd = { goCheered: false, lastCrowdAt: -1e9, ledgePrev: [], launched: [], prevDamage: [], highDmgAt: [], behind: [], behindAt: [] };
+      }
+      const cb = state.crowd;
+      const t = state.fightTime;
+      const live = !state.over && state.countdown <= 0 && !state.suddenDeath;
+      const crowdCdOk = () => t - cb.lastCrowdAt >= 6;
+      // GO! 直後の歓声 (試合開始時。サドンデス再開には goTimer が立たないため出ない)。
+      if (live && !cb.goCheered && state.goTimer > 0) {
+          cb.goCheered = true;
+          crowd.push({ kind: "cheer", reason: "go" });
+          cb.lastCrowdAt = t;
+      }
+      // 崖際への生還のどよめき: 吹っ飛ばされて場外に出た後、崖をつかんだ瞬間。
+      // 場外フラグは「メイン足場の横端より外 or 足場より下にいて、ふっとび中
+      // (launchSpeed > 0 or ヒットストゥン中)」のときに立てる。着地・復活・
+      // 崖つかみで消える。歩いて崖から出ただけでは立たない。
+      const plats = state.platforms;
+      const main = plats != null && plats.length > 0 ? fighterMainPlatform(state) : null;
+      for (let i = 0; i < state.fighters.length; i++) {
+          const f = state.fighters[i];
+          if (main != null) {
+              const cx = f.x + f.w / 2;
+              const offstage = cx < main.x - 10 || cx > main.x + main.w + 10 || f.y > main.y + 120;
+              if (!f.grounded && offstage && (f.launchSpeed > 0 || f.hitstun > 0))
+                  cb.launched[i] = true;
+              if (f.grounded || f.respawn > 0)
+                  cb.launched[i] = false;
+          }
+          const ledgeNow = f.ledge != null;
+          if (ledgeNow && !cb.ledgePrev[i]) {
+              if (cb.launched[i] === true && !f.isCpu && live && crowdCdOk()) {
+                  crowd.push({ kind: "gasp", reason: "ledge" });
+                  cb.lastCrowdAt = t;
+              }
+              cb.launched[i] = false;
+          }
+          cb.ledgePrev[i] = ledgeNow;
+          // 高ダメージ到達の立ち上がり検出用 (毎ステップ更新)。
+          const prevDmg = cb.prevDamage[i] ?? 0;
+          if (live && !f.isCpu && f.stocks > 0 && f.respawn <= 0 && prevDmg < 100 && f.damage >= 100 && t - (cb.highDmgAt[i] ?? -1e9) >= 20 && crowdCdOk()) {
+              crowd.push({ kind: "cheer", reason: "high-damage" });
+              cb.lastCrowdAt = t;
+              cb.highDmgAt[i] = t;
+          }
+          cb.prevDamage[i] = f.damage;
+      }
+      // 複数人への強力な攻撃の大歓声: 1ステップ内で同じ攻撃者が2人以上に当てた
+      // (合計 15% 以上)、または同じ攻撃者が同時に2人以上をKOした (KOはヒットと
+      // 別ステップで起きることもあるため kos だけでも判定する)。
+      if (live) {
+          let big = false;
+          const multi = [];
+          for (const h of hits) {
+              // 自分へのヒット (自傷) は複数人への攻撃ではないため除外する。
+              if (h.damage <= 0 || h.attacker === h.victim)
+                  continue;
+              let g;
+              for (const m of multi)
+                  if (m.attacker === h.attacker) {
+                      g = m;
+                      break;
+                  }
+              if (!g) {
+                  g = { attacker: h.attacker, victims: [], dmg: 0 };
+                  multi.push(g);
+              }
+              if (g.victims.indexOf(h.victim) === -1)
+                  g.victims.push(h.victim);
+              g.dmg += h.damage;
+          }
+          const koByAttacker = [];
+          // 自滅 (by が自分) は他者を倒した KO ではないため数えない。
+          for (const k of kos)
+              if (k.by != null && k.by !== k.fighter)
+                  koByAttacker[k.by] = (koByAttacker[k.by] ?? 0) + 1;
+          for (const g of multi) {
+              const attacker = state.fighters[g.attacker - 1];
+              if (!attacker || attacker.isCpu)
+                  continue;
+              if ((g.victims.length >= 2 && g.dmg >= 15) || (koByAttacker[g.attacker] ?? 0) >= 2) {
+                  big = true;
+                  break;
+              }
+          }
+          if (!big) {
+              for (let atk = 1; atk < koByAttacker.length; atk++) {
+                  if ((koByAttacker[atk] ?? 0) < 2)
+                      continue;
+                  const attacker = state.fighters[atk - 1];
+                  if (!attacker || attacker.isCpu)
+                      continue;
+                  big = true;
+                  break;
+              }
+          }
+          if (big && crowdCdOk()) {
+              crowd.push({ kind: "big", reason: "multi" });
+              cb.lastCrowdAt = t;
+          }
+      }
+      // 大きく遅れている時の歓声: 人間プレイヤーが首位よりストック2以上、
+      // またはKO数3以上遅れた瞬間。1人あたり 30 秒のクールダウン。
+      if (live) {
+          let maxStocks = 0;
+          let maxKos = 0;
+          for (const f of state.fighters) {
+              if (f.stocks <= 0)
+                  continue;
+              if (f.stocks > maxStocks)
+                  maxStocks = f.stocks;
+              if (f.kos > maxKos)
+                  maxKos = f.kos;
+          }
+          for (let i = 0; i < state.fighters.length; i++) {
+              const f = state.fighters[i];
+              const isBehind = f.stocks > 0 && (maxStocks - f.stocks >= 2 || maxKos - f.kos >= 3);
+              if (isBehind && !cb.behind[i] && !f.isCpu && t - (cb.behindAt[i] ?? -1e9) >= 30 && crowdCdOk()) {
+                  crowd.push({ kind: "cheer", reason: "behind" });
+                  cb.lastCrowdAt = t;
+                  cb.behindAt[i] = t;
+              }
+              cb.behind[i] = isBehind;
+          }
+      }
+      return { hits, kos, breaks, techs, crowd };
   }
   const FIGHTER_CPU_PROFILE = {
       easy: { react: 0.28, aggro: 0.35, jumpChance: 0.2, shieldChance: 0.05 },

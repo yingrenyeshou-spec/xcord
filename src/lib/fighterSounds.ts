@@ -24,7 +24,7 @@ export type FighterSfxKind =
   | "grab" | "grab-hit" | "throw" | "pummel"
   | "tech" | "footstool" | "air-dodge" | "roll" | "spot-dodge" | "ledge-grab"
   | "countdown" | "go" | "game" | "game-set"
-  | "crowd" | "crowd-cheer" | "select" | "cursor" | "confirm" | "back";
+  | "crowd" | "crowd-cheer" | "crowd-gasp" | "crowd-big" | "select" | "cursor" | "confirm" | "back";
 
 // ファイター内に既存のミュート設定はなかったため (FighterGame /
 // FighterOnline に localStorage のミュートキーは存在しない)、新規キーを使う。
@@ -441,6 +441,20 @@ function playSfx(ctx: AudioContext, kind: FighterSfxKind): void {
       noise(ctx, 1.2, { vol: 0.05, cutoff: 1500, flat: true });
       noise(ctx, 0.5, { vol: 0.04, cutoff: 2500, delay: 0.1 });
       noise(ctx, 0.5, { vol: 0.04, cutoff: 2500, delay: 0.5 });
+      break;
+    case "crowd-gasp":
+      // R-1706-NEW2: どよめき (吹っ飛ばされて崖際へ生還した瞬間の「おおっ」)。
+      // 短く鋭い盛り上がり: 帯域が上がるノイズのひと息 (0.45 秒)。
+      noise(ctx, 0.45, { vol: 0.045, cutoff: 500, sweepTo: 2600, flat: true });
+      noise(ctx, 0.3, { vol: 0.025, cutoff: 1800, delay: 0.05 });
+      break;
+    case "crowd-big":
+      // R-1706-NEW2: 大歓声 (1 撃で複数人に大ダメージ・複数人同時 KO)。
+      // crowd-cheer より長く (2.2 秒) 大きく、層を重ねる。
+      noise(ctx, 2.2, { vol: 0.07, cutoff: 1500, flat: true });
+      noise(ctx, 0.8, { vol: 0.05, cutoff: 2600, delay: 0.08 });
+      noise(ctx, 0.8, { vol: 0.05, cutoff: 2600, delay: 0.6 });
+      noise(ctx, 0.8, { vol: 0.045, cutoff: 2600, delay: 1.2 });
       break;
 
     // ---- UI ----
