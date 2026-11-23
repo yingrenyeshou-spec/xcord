@@ -286,15 +286,26 @@ export default function SettingsPage() {
   };
 
   const saveAiProfile = async () => {
-    const res = await fetch("/api/me", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ aiPersonaNotes }),
-    });
-    if (res.ok) {
-      setMsg("AI向けデータを保存しました");
-      mutate();
-    } else {
+    // 2026-11-23 設定班 2341 #1: saveProfile と同じく me ガードを付ける。
+    // 従来は /api/me 読込前でも保存でき、aiPersonaNotes が "" 初期化の
+    // まま空で上書きされ、書いたメモが一発で消えていた。
+    if (!me) {
+      setMsg("プロフィール情報を読み込めていません。少し待ってからもう一度お試しください");
+      return;
+    }
+    try {
+      const res = await fetch("/api/me", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ aiPersonaNotes }),
+      });
+      if (res.ok) {
+        setMsg("AI向けデータを保存しました");
+        mutate();
+      } else {
+        setMsg("AI向けデータの保存に失敗しました");
+      }
+    } catch {
       setMsg("AI向けデータの保存に失敗しました");
     }
   };
@@ -933,7 +944,7 @@ export default function SettingsPage() {
             </label>
             <div className="text-xs text-muted">{aiPersonaNotes.length}/12000文字</div>
           </div>
-          <button className="btn" onClick={saveAiProfile}>AIデータを保存</button>
+          <button className="btn" onClick={saveAiProfile} disabled={!me}>AIデータを保存</button>
         </div>
       )}
 
@@ -1036,7 +1047,8 @@ export default function SettingsPage() {
                       className="flex items-center gap-3 min-w-0 flex-1 text-left"
                     >
                       <div className="w-11 h-11 rounded-full accent-bg overflow-hidden flex items-center justify-center text-white font-bold shrink-0">
-                        {account.avatarUrl ? <img loading="lazy" src={account.avatarUrl} alt="" className="w-full h-full object-cover" /> : account.displayName?.[0] || account.username[0]?.toUpperCase()}
+                        {/* B1以前の任意ホストアバターは描画せずイニシャルに落とす。 */}
+                        {account.avatarUrl && isAllowedPostImageUrl(account.avatarUrl) ? <img loading="lazy" src={account.avatarUrl} alt="" className="w-full h-full object-cover" /> : account.displayName?.[0] || account.username[0]?.toUpperCase()}
                       </div>
                       <div className="min-w-0">
                         <div className="font-medium truncate">{account.displayName || account.username}</div>
@@ -1280,15 +1292,23 @@ function FollowRequestsSection() {
   const [busyId, setBusyId] = useState<string | null>(null);
 
   const decide = async (id: string, action: "approve" | "reject") => {
+    // 2026-11-23 設定班 0741 #15 / 2341 #2 (同一原因のため1件として修正):
+    // try/finally 化し、通信失敗でも busyId が戻るようにする。従来は
+    // fetch が reject すると該当行の承認/拒否ボタンが再読込まで押せなかった。
     setBusyId(id);
-    const res = await fetch(`/api/follow-requests/${id}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action }),
-    });
-    setBusyId(null);
-    if (res.ok) mutate();
-    else alert((await res.json().catch(() => ({}))).error || "処理に失敗しました");
+    try {
+      const res = await fetch(`/api/follow-requests/${id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action }),
+      });
+      if (res.ok) mutate();
+      else alert((await res.json().catch(() => ({}))).error || "処理に失敗しました");
+    } catch {
+      alert("通信に失敗しました。もう一度お試しください");
+    } finally {
+      setBusyId(null);
+    }
   };
 
   return (
@@ -1371,11 +1391,25 @@ function DevicesTab() {
   // 従来の fetcher は !r.ok 時に undefined を返し、無言の空白になっていた。
   const { data: sessions, error: sessionsError, mutate } = useSWR("/api/me/sessions", strictFetcher);
 
+  const [loggingOutId, setLoggingOutId] = useState<string | null>(null);
+
   const logout = async (id: string) => {
+    // 2026-11-23 設定班 0741 #18: 送信中の端末 id で二重送信を防ぐ。
+    // 従来は連打ガードが無く、2本の DELETE が並走して2本目が404になり
+    // 「端末のログアウトに失敗しました」と誤表示されていた (実際は成功済み)。
+    // 404 も成功扱いにする (既にログアウト済みの端末)。
+    if (loggingOutId) return;
     if (!confirm("この端末をログアウトさせますか?")) return;
-    const res = await fetch(`/api/me/sessions/${id}`, { method: "DELETE" });
-    if (res.ok) mutate();
-    else alert((await res.json().catch(() => ({}))).error || "端末のログアウトに失敗しました");
+    setLoggingOutId(id);
+    try {
+      const res = await fetch(`/api/me/sessions/${id}`, { method: "DELETE" });
+      if (res.ok || res.status === 404) mutate();
+      else alert((await res.json().catch(() => ({}))).error || "端末のログアウトに失敗しました");
+    } catch {
+      alert("端末のログアウトに失敗しました");
+    } finally {
+      setLoggingOutId(null);
+    }
   };
 
   const describe = (ua: string | null) => {
@@ -1403,7 +1437,7 @@ function DevicesTab() {
             <div className="text-xs text-muted">ログイン日時: {new Date(s.createdAt).toLocaleString("ja-JP")}</div>
           </div>
           {!s.isCurrent && (
-            <button onClick={() => logout(s.id)} className="text-muted hover:text-red-400 shrink-0" title="ログアウト">
+            <button onClick={() => logout(s.id)} disabled={loggingOutId === s.id} className="text-muted hover:text-red-400 shrink-0 disabled:opacity-50" title="ログアウト">
               <LogOut size={16} />
             </button>
           )}

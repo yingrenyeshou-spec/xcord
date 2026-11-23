@@ -6,6 +6,7 @@ import { Hash } from "lucide-react";
 import { CHAT_COMMANDS, type ChatCommandMeta } from "@/lib/chatCommands";
 import { ALL_EMOJIS } from "./EmojiPicker";
 import { topColorRole } from "@/lib/permissions";
+import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
 import UserBadge from "./UserBadge";
 
 /** 親コンポーザーから呼ぶ imperative API（D1: カーソル位置への絵文字挿入用）。 */
@@ -106,7 +107,7 @@ const SPECIAL_SUGGESTIONS: Suggestion[] = [
 
 function detectMention(text: string, cursor: number) {
   const before = text.slice(0, cursor);
-  const match = before.match(/(?:^|\s)@([a-zA-Z0-9_]{0,20})$/);
+  const match = before.match(/(?:^|[\s、。，．・（）「」『』【】〈〉《》［］｛｝])@([a-zA-Z0-9_]{0,24})$/);
   if (!match) return null;
 
   return {
@@ -145,7 +146,7 @@ function detectCommandTrigger(text: string, cursor: number) {
 // "#" チャンネル補完のトリガー検出。@ と同じく行頭／空白後のみ。
 function detectChannelTrigger(text: string, cursor: number) {
   const before = text.slice(0, cursor);
-  const match = before.match(/(?:^|\s)#([\p{L}\p{N}_-]{0,30})$/u);
+  const match = before.match(/(?:^|[\s、。，．・（）「」『』【】〈〉《》［］｛｝])#([\p{L}\p{N}_-]{0,40})$/u);
   if (!match) return null;
 
   return {
@@ -856,7 +857,12 @@ const MentionInput = forwardRef<MentionInputHandle, MentionInputProps>(function 
                 index === highlight ? "bg-tertiary" : "hover:bg-tertiary/60"
               }`}
             >
-              <img loading="lazy" src={emoji.imageUrl} className="w-6 h-6 object-contain shrink-0" alt={emoji.name} />
+              {/* B1以前の任意ホスト絵文字は画像を描かず :name: だけ出す。 */}
+              {isAllowedPostImageUrl(emoji.imageUrl) ? (
+                <img loading="lazy" src={emoji.imageUrl} className="w-6 h-6 object-contain shrink-0" alt={emoji.name} />
+              ) : (
+                <span className="w-6 h-6 shrink-0 flex items-center justify-center text-xs font-bold bg-tertiary rounded">:</span>
+              )}
               <div className="min-w-0 flex-1">
                 <div className="suggest-primary font-medium">:{emoji.name}:</div>
                 {emoji.server?.name && (

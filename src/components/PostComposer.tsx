@@ -21,6 +21,7 @@ import ReplyPolicyPicker, { ReplyPolicy } from "./ReplyPolicyPicker";
 import PollComposer, { DEFAULT_POLL, PollComposerValue } from "./PollComposer";
 import DraftsMenu, { DraftRecord } from "./DraftsMenu";
 import { getAttachmentKind, getAttachmentFileName } from "@/lib/attachments";
+import { uploadAttachments } from "@/lib/upload";
 import { type AttachmentMeta } from "@/lib/videoLimits";
 
 const fetcher = (u: string) => fetch(u).then(r => r.json());
@@ -99,6 +100,13 @@ export default function PostComposer({
   const [focused, setFocused] = useState(false);
   const autoDraftIdRef = useRef<string | null>(null);
   const lastSavedRef = useRef<string>("");
+  // 2026-11-23 1141 #7: 自動下書きのタイマー／世代管理。投稿成功時に
+  // タイマーを破棄し世代を進めることで、投稿済み内容が下書きとして復活しないようにする。
+  const autoDraftTimerRef = useRef<number | null>(null);
+  const draftGenRef = useRef(0);
+  // 2026-11-23 日次 #9: スレッド追加の途中失敗後、再試行で連鎖が切れないよう
+  // 最後に成功した投稿 ID を保持する (次の送信で残りの追加分はここへの返信になる)。
+  const [resumeThreadId, setResumeThreadId] = useState<string | null>(null);
   const submittingRef = useRef(false);
   // 2026-11-20 11:41 連続スイープ #15: 予約送信の二重送信ガード用 ref。
   // loading は state のため再描画前の連打を防げないので、submit と同じく ref でロックする。
@@ -111,6 +119,12 @@ export default function PostComposer({
     setQuoteDraft(quote ?? null);
   }, [quote?.id]);
 
+  // 2026-11-23 日次 #11: 引用を付けるとセンシティブ切替は隠れるが設定値が
+  // 残ったまま送られていたため、引用が付いた時点で false にリセットする。
+  useEffect(() => {
+    if (activeQuote) setIsSensitive(false);
+  }, [activeQuote?.id]);
+
   const quotedImages = useMemo(() => {
     if (!activeQuote) return [] as string[];
     return activeQuote.images?.length ? activeQuote.images : (activeQuote.imageUrl ? [activeQuote.imageUrl] : []);
@@ -122,17 +136,63 @@ export default function PostComposer({
   // useMemo で内容ごとに固定し、送信時にも改めて確認する (submit 参照)。
   const expandedContent = useMemo(() => runChatCommand(content) ?? content, [content]);
 
+  // 2026-11-23 日次 #10: 投票の有効な選択肢が 2 つ未満のときは投稿ボタンを
+  // 無効にする (従来は有効で、押して初めて alert だった)。
+  const pollValidOptions = poll ? poll.options.map((o) => o.trim()).filter(Boolean).length : 0;
+  const pollValid = !poll || pollValidOptions >= 2;
   const canSubmit =
     !loading &&
     expandedContent.length <= 500 &&
-    (content.trim().length > 0 || images.length > 0 || !!activeQuote || !!poll);
+    pollValid &&
+    (content.trim().length > 0 || images.length > 0 || !!activeQuote || !!poll ||
+      // 2026-11-23 日次 #9: スレッド追加の再試行 (本文なし・追加分のみ) も送れるようにする。
+      (extras.some((ex) => ex.content.trim() || ex.images.length > 0) && !!resumeThreadId));
 
   // GIF ピッカーで選んだ GIF を画像添付として追加する（最大4件）。
   const addGif = (gif: { url: string; title: string }) => {
     // 日次 11-16 #4: 投票と画像は同時に付けられない。GIF 追加時は投票を外す。
     if (poll) setPoll(null);
+    // 2026-11-23 1141 #11: 同じ GIF を 2 回選んでも重複して添付しない。
+    // 2026-11-23 0341 #19: 4 件の状態で選んでも無言で消えないよう知らせる。
+    if (images.includes(gif.url)) {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "このGIFは既に追加されています", kind: "discord" } }));
+      setShowGif(false);
+      return;
+    }
+    if (images.length >= 4) {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "画像は4枚までです", kind: "discord" } }));
+      setShowGif(false);
+      return;
+    }
     setImages((prev) => (prev.length >= 4 ? prev : [...prev, gif.url]));
     setShowGif(false);
+  };
+
+  // 2026-11-23 日次 #8: 画像ペースト／ドラッグ＆ドロップで添付する
+  // (MentionInput の onFiles から呼ばれる。ImageUploadButton と同じ経路)。
+  const handlePastedFiles = async (files: File[], target?: { index: number } | null) => {
+    if (poll) {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "投票付きの投稿に画像は付けられません", kind: "discord" } }));
+      return;
+    }
+    const currentImages = target ? extras[target.index]?.images ?? [] : images;
+    const { urls, errors, meta, warnings } = await uploadAttachments(files, "posts", Math.max(0, 4 - currentImages.length));
+    if (warnings.length > 0) setVideoWarning(warnings[0]);
+    if (errors.length > 0) {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: errors[0], kind: "discord" } }));
+    }
+    if (urls.length > 0) {
+      if (target) {
+        const i = target.index;
+        updateExtra(i, {
+          images: [...(extras[i]?.images ?? []), ...urls].slice(0, 4),
+          attachmentMeta: [...(extras[i]?.attachmentMeta ?? []), ...meta],
+        });
+      } else {
+        setImages((prev) => [...prev, ...urls].slice(0, 4));
+        setAttachmentMeta((prev) => [...prev, ...meta]);
+      }
+    }
   };
 
   // --------- 自動下書き ---------
@@ -147,6 +207,10 @@ export default function PostComposer({
     const snapshot = JSON.stringify({ content, images, visibility: effectiveVisibility, poll, quoteMode, quoteId: activeQuote?.id ?? null, parentId: parentId ?? null, attachmentMeta, altByUrl, replyPolicy, isSensitive, extras });
     if (snapshot === lastSavedRef.current) return;
     if (!content.trim() && images.length === 0 && !poll && !activeQuote && !hasExtras) return;
+    // 2026-11-23 1141 #7: 投稿直後に自動下書きの送信が走ると、投稿済みの
+    // 内容が下書きとして復活していた。タイマー ID と世代を記録し、投稿成功時
+    // (世代が進んだとき) は応答を破棄し、作られた下書き行があれば削除する。
+    const genAtSchedule = draftGenRef.current;
     const t = window.setTimeout(async () => {
       try {
         const res = await fetch("/api/drafts", {
@@ -156,6 +220,11 @@ export default function PostComposer({
         });
         if (res.ok) {
           const data = await res.json();
+          if (genAtSchedule !== draftGenRef.current) {
+            // 送信が走っている間に投稿が成功していた: この下書き行は不要なので消す。
+            if (data?.id) fetch(`/api/drafts/${data.id}`, { method: "DELETE" }).catch(() => {});
+            return;
+          }
           autoDraftIdRef.current = data?.id ?? autoDraftIdRef.current;
           lastSavedRef.current = snapshot;
           setSavedIndicator("auto");
@@ -163,7 +232,11 @@ export default function PostComposer({
         }
       } catch { /* 無視 */ }
     }, 8000);
-    return () => window.clearTimeout(t);
+    autoDraftTimerRef.current = t;
+    return () => {
+      window.clearTimeout(t);
+      if (autoDraftTimerRef.current === t) autoDraftTimerRef.current = null;
+    };
   }, [content, images, effectiveVisibility, poll, quoteMode, activeQuote?.id, parentId, attachmentMeta, altByUrl, replyPolicy, isSensitive, extras]);
 
   const saveManualDraft = async () => {
@@ -284,6 +357,13 @@ export default function PostComposer({
     if (!canSubmit || submittingRef.current) return;
     submittingRef.current = true;
     setLoading(true);
+    // 2026-11-23 1141 #7: 投稿成功時に進行中の自動保存タイマーを破棄し、
+    // 世代を進める (タイマー発火後の応答も破棄される)。
+    if (autoDraftTimerRef.current !== null) {
+      window.clearTimeout(autoDraftTimerRef.current);
+      autoDraftTimerRef.current = null;
+    }
+    draftGenRef.current += 1;
     try {
       const finalContent = runChatCommand(content) ?? content;
       // 2026-11-20 11:41 連続スイープ #21: 展開後の文字数で 500 字制限を判定する
@@ -303,15 +383,23 @@ export default function PostComposer({
         }
         pollPayload = { ...poll, options: cleaned };
       }
-      const res = await fetch("/api/posts", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ content: finalContent, images, visibility: effectiveVisibility, replyPolicy, isSensitive, parentId: parentId || null, quotePostId: activeQuote?.id || null, quoteMode: activeQuote ? quoteMode : "none", poll: pollPayload, consumeDraftId: consumeDraftId || autoDraftIdRef.current, attachmentMeta: attachmentMeta.filter((m) => images.includes(m.url)).map((m) => (altByUrl[m.url] ? { ...m, alt: altByUrl[m.url] } : m)) }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        alert(data.error || "投稿に失敗しました。時間をおいて再度お試しください");
-        return;
+      // 2026-11-23 日次 #9: スレッド追加の再試行 (本文なし・追加分のみ) は
+      // 新規トップ投稿を作らず、前回成功した投稿への返信として送る。
+      const isThreadResume = !finalContent.trim() && images.length === 0 && !activeQuote && !pollPayload && !!resumeThreadId;
+      let data: any = {};
+      if (isThreadResume) {
+        data = { id: resumeThreadId };
+      } else {
+        const res = await fetch("/api/posts", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ content: finalContent, images, visibility: effectiveVisibility, replyPolicy, isSensitive, parentId: parentId || null, quotePostId: activeQuote?.id || null, quoteMode: activeQuote ? quoteMode : "none", poll: pollPayload, consumeDraftId: consumeDraftId || autoDraftIdRef.current, attachmentMeta: attachmentMeta.filter((m) => images.includes(m.url)).map((m) => (altByUrl[m.url] ? { ...m, alt: altByUrl[m.url] } : m)) }),
+        });
+        data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          alert(data.error || "投稿に失敗しました。時間をおいて再度お試しください");
+          return;
+        }
       }
       // 投稿APIは consumeDraftId 1件だけを削除する。復元した下書きを投稿した
       // 場合、別行の自動下書きが残るため、異なるIDがあればここで一緒に消す。
@@ -322,6 +410,9 @@ export default function PostComposer({
       if (leftoverDraftId) {
         fetch(`/api/drafts?ids=${encodeURIComponent(leftoverDraftId)}`, { method: "DELETE" }).catch(() => {});
       }
+      // 2026-11-23 0341 #20: 通常投稿の成功後に予約パネルを閉じて日時を消す
+      // (従来は開いたまま古い日時が残り、次を誤って予約しかねなかった)。
+      setShowSchedule(false); setScheduledAt("");
       const { _notif, ...post } = data;
       // スレッド追加：2件目以降を前の投稿への返信として順に投稿する。
       // 途中で失敗した場合はそこで止め（それまでの投稿は残る）、投稿できな
@@ -361,8 +452,11 @@ export default function PostComposer({
         }
       }
       setExtras(failedIndex === -1 ? [] : extras.slice(failedIndex));
+      // 2026-11-23 日次 #9: 途中で失敗したら最後の成功投稿 ID を保持し、
+      // 再試行時に残りをその返信として送れるようにする。全て成功したら消す。
+      setResumeThreadId(failedIndex === -1 ? null : threadParentId);
       playUiSound("send");
-      onPosted({ ...post, liked: false, reposted: false, bookmarked: false });
+      if (!isThreadResume) onPosted({ ...post, liked: false, reposted: false, bookmarked: false });
     } catch (error) {
       console.error("[PostComposer] submit failed", error);
       alert("通信に失敗しました。入力内容は残しているので、接続を確認して再度お試しください。");
@@ -373,6 +467,13 @@ export default function PostComposer({
   };
 
   const schedulePost = async () => {
+    // 2026-11-23 1141 #7: 予約成功時も自動下書きのタイマー／世代を進める
+    // (submit と同じく投稿済み内容の下書き復活を防ぐ)。
+    if (autoDraftTimerRef.current !== null) {
+      window.clearTimeout(autoDraftTimerRef.current);
+      autoDraftTimerRef.current = null;
+    }
+    draftGenRef.current += 1;
     // 2026-11-20 11:41 連続スイープ #15: submit と同じく ref ロックで二重送信を防ぐ
     // (loading は state のため再描画前の連打を防げない)。成功・失敗いずれも finally で解除する。
     if (!scheduledAt || loading || scheduleRef.current) return;
@@ -474,6 +575,8 @@ export default function PostComposer({
           autoFocus={autoFocus}
           onSubmit={submit}
           onFocus={() => setFocused(true)}
+          // 2026-11-23 日次 #8: 画像ペースト／ドラッグ＆ドロップで添付する。
+          onFiles={(files) => void handlePastedFiles(files)}
         />
 
         {/* 画像プレビュー */}
@@ -559,6 +662,9 @@ export default function PostComposer({
         {poll && (
           <div className="mt-2">
             <PollComposer value={poll} onChange={setPoll} onClose={() => setPoll(null)} />
+            {!pollValid && (
+              <p className="text-xs text-amber-300 mt-1">投票には選択肢を2つ以上入力してください</p>
+            )}
           </div>
         )}
 
@@ -579,6 +685,8 @@ export default function PostComposer({
               value={ex.content}
               onChange={(v) => updateExtra(i, { content: v })}
               maxLength={500}
+              // 2026-11-23 日次 #8: 追加分も画像ペースト／ドロップで添付する。
+              onFiles={(files) => void handlePastedFiles(files, { index: i })}
             />
             <div className="mt-2">
               <ImageUploadButton
@@ -636,6 +744,9 @@ export default function PostComposer({
                 setImages(next);
               }}
               className="x-tool-btn"
+              // 2026-11-23 日次 #7: 本体の大きなプレビューと 2 重になるため、
+              // ツールバー側の 80px サムネイル列は出さない。
+              showPreview={false}
               disabled={!!poll}
               title={poll ? "投票付きの投稿に画像は付けられません" : undefined}
               onMeta={(meta) => setAttachmentMeta((prev) => [...prev, ...meta])}
@@ -648,9 +759,9 @@ export default function PostComposer({
               <button
                 type="button"
                 onClick={() => setShowGif((v) => !v)}
-                disabled={!!poll}
+                disabled={!!poll || images.length >= 4}
                 className="x-tool-btn"
-                title={poll ? "投票付きの投稿にGIFは付けられません" : "GIFを追加"}
+                title={poll ? "投票付きの投稿にGIFは付けられません" : images.length >= 4 ? "画像は4枚までです" : "GIFを追加"}
                 aria-label="GIFを追加"
               >
                 <span className="text-[11px] font-extrabold leading-none">GIF</span>
@@ -706,7 +817,7 @@ export default function PostComposer({
                 <button
                   type="button"
                   onClick={() => setShowSchedule((v) => !v)}
-                  disabled={(!content.trim() && images.length === 0) || !!poll || extras.length > 0}
+                  disabled={(!content.trim() && images.length === 0 && !activeQuote) || !!poll || extras.length > 0}
                   className="x-tool-btn"
                   title={poll ? "投票付きの投稿は予約できません" : extras.length > 0 ? "スレッド追加中は予約できません" : "予約投稿"}
                 >

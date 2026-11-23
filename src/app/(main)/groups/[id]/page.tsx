@@ -7,6 +7,8 @@ import Link from "next/link";
 import { Send, Users, Pencil, Trash2, LogOut, UserPlus, CornerUpLeft, Bell, BellOff, Check, Crown, Shield, ShieldCheck, Timer, MoreVertical, UserMinus, Settings, Lock, Phone, Video } from "lucide-react";
 import { getSocket } from "@/lib/socket";
 import { usePresenceStatus } from "@/hooks/usePresenceStatus";
+import { useActivity } from "@/hooks/useActivity";
+import { activityText } from "@/lib/activity";
 import { formatClockTime } from "@/lib/utils";
 import MentionText from "@/components/MentionText";
 import MentionInput from "@/components/MentionInput";
@@ -23,7 +25,27 @@ import { useVoiceCall } from "@/contexts/VoiceCallContext";
 import { runChatCommand } from "@/lib/chatCommands";
 import { playUiSound } from "@/lib/uiSounds";
 
-const fetcher = (url: string) => fetch(url).then((r) => r.json());
+// 2026-11-23 1341 #11: DM 会話画面と同じく !r.ok 時に throw し、SWR の
+// error で失敗を表示する。従来は通信障害時に messages が undefined のまま
+// 「最初のメッセージを送信しよう」の空表示になり、再試行も無かった。
+const fetcher = async (url: string) => {
+  const r = await fetch(url);
+  if (!r.ok) {
+    const err: any = new Error(`読み込みに失敗しました (${r.status})`);
+    err.status = r.status;
+    throw err;
+  }
+  return r.json();
+};
+
+// 2026-11-23 RT-P1-5: タイピング表示のラベル (チャンネル画面の formatTypingLabel と同じ書式)。
+function formatGroupTypingLabel(names: string[]): string {
+  const safe = names.filter(Boolean).slice(0, 3);
+  if (safe.length === 0) return "";
+  if (safe.length === 1) return `${safe[0]}が入力中...`;
+  if (safe.length === 2) return `${safe[0]}、${safe[1]}が入力中...`;
+  return `${safe[0]}、${safe[1]}、他${Math.max(1, names.length - 2)}人が入力中...`;
+}
 
 export default function GroupChatPage() {
   const params = useParams();
@@ -34,7 +56,7 @@ export default function GroupChatPage() {
   const meName = session?.user?.name || "";
 
   const { data: group, mutate: mutateGroup } = useSWR(groupId ? `/api/groups/${groupId}` : null, fetcher);
-  const { data: messages, mutate } = useSWR(groupId ? `/api/groups/${groupId}/messages` : null, fetcher, { refreshInterval: 30000 });
+  const { data: messages, error: messagesLoadError, mutate } = useSWR(groupId ? `/api/groups/${groupId}/messages` : null, fetcher, { refreshInterval: 30000 });
   // 2026-11-22 05:41 #1 (DM と同じ問題がグループにもあるため同様に修正):
   // 消えるメッセージは開いたままの画面でも期限で消す。サーバーは取得時にしか
   // 期限切れを除外しないため、描画側で expiresAt を見て除外し、1秒刻みで掃引する。
@@ -86,6 +108,45 @@ export default function GroupChatPage() {
   const reactingRef = useRef<Set<string>>(new Set());
   // 送信中ガード: Enter 連打で同じメッセージを 2 通送らない (投稿コンポーザーと同じ方式)。
   const sendingRef = useRef(false);
+
+  // 2026-11-23 RT-P1-5: グループDMのタイピング表示 (DM・チャンネルと同じ仕組み)。
+  // サーバー側の group:typing ハンドラは未実装のため、サーバーパッチ適用までは
+  // emit しても中継されない (レポート参照)。クライアント側は先に実装しておく。
+  const [typingUsers, setTypingUsers] = useState<{ userId: string; name: string }[]>([]);
+  const typingTimers = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+  const typingStopTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const typingHeartbeatTimer = useRef<ReturnType<typeof setInterval> | null>(null);
+  const typingActiveRef = useRef(false);
+  const lastTypingEmitRef = useRef(0);
+  const stopGroupTyping = () => {
+    typingActiveRef.current = false;
+    if (typingStopTimer.current) { clearTimeout(typingStopTimer.current); typingStopTimer.current = null; }
+    if (typingHeartbeatTimer.current) { clearInterval(typingHeartbeatTimer.current); typingHeartbeatTimer.current = null; }
+    const sock = getSocket();
+    if (sock.connected) sock.emit("group:typing", { groupId, active: false });
+  };
+  const startGroupTyping = () => {
+    const sock = getSocket();
+    if (!sock.connected || !meId) return;
+    if (!typingActiveRef.current) {
+      typingActiveRef.current = true;
+      sock.emit("group:typing", { groupId, active: true });
+    }
+    if (typingStopTimer.current) clearTimeout(typingStopTimer.current);
+    typingStopTimer.current = setTimeout(stopGroupTyping, 3500);
+    if (!typingHeartbeatTimer.current) {
+      typingHeartbeatTimer.current = setInterval(() => {
+        if (!typingActiveRef.current || !text.trim()) return;
+        const socket = getSocket();
+        if (socket.connected) socket.emit("group:typing", { groupId, active: true });
+      }, 2500);
+    }
+  };
+  const handleGroupTextChange = (v: string) => {
+    setText(v);
+    if (!v.trim()) stopGroupTyping();
+    else startGroupTyping();
+  };
 
   const notifyLevel: "all" | "mentions" | "none" = notifData?.level || "all";
   const setNotifyLevel = async (level: "all" | "mentions" | "none") => {
@@ -169,6 +230,9 @@ export default function GroupChatPage() {
 
   const memberIds = useMemo(() => (group?.members || []).map((m: any) => m.user.id), [group?.members]);
   const presence = usePresenceStatus(memberIds);
+  // 2026-11-23 RT-P1-1 (一部): グループ画面のメンバー一覧にもアクティビティを表示する。
+  // useActivity.ts 自体は編集しない (B班が編集中のため、フックは読むだけ)。
+  const memberActivities = useActivity(memberIds);
   const onlineCount = memberIds.filter((id: string) => presence[id]?.online).length;
 
   const isOwner = !!group && group.creatorId === meId;
@@ -330,7 +394,30 @@ export default function GroupChatPage() {
         window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "グループに追加されました", kind: "discord" } }));
       }
     };
+    // 2026-11-23 RT-P1-5: 他メンバーの入力中表示。active:false は即消去する。
+    // サーバーが送るのは { groupId, userId, name, active } (パッチ案はレポート参照)。
+    const onTyping = (data: { groupId?: string; conversationId?: string; userId?: string; from?: string; name?: string; active?: boolean }) => {
+      const gid = data.groupId || data.conversationId;
+      if (gid !== groupId) return;
+      const fromId = data.userId || data.from;
+      if (!fromId || fromId === meId) return;
+      const timers = typingTimers.current;
+      if (data.active === false) {
+        if (timers.has(fromId)) clearTimeout(timers.get(fromId)!);
+        timers.delete(fromId);
+        setTypingUsers((prev) => prev.filter((u) => u.userId !== fromId));
+        return;
+      }
+      const name = data.name || group?.members?.find((m: any) => m.user.id === fromId)?.user?.displayName || "メンバー";
+      setTypingUsers((prev) => (prev.some((u) => u.userId === fromId) ? prev.map((u) => (u.userId === fromId ? { userId: fromId, name } : u)) : [...prev, { userId: fromId, name }]));
+      if (timers.has(fromId)) clearTimeout(timers.get(fromId)!);
+      timers.set(fromId, setTimeout(() => {
+        setTypingUsers((prev) => prev.filter((u) => u.userId !== fromId));
+        timers.delete(fromId);
+      }, 4000));
+    };
     s.on("group:new", onNew);
+    s.on("group:typing", onTyping);
     s.on("group:reaction", onReaction);
     s.on("group:edited", onEdited);
     s.on("group:deleted", onDeleted);
@@ -338,7 +425,13 @@ export default function GroupChatPage() {
     s.on("group:call-state", onCallState);
     s.on("group:updated", onGroupUpdated);
     s.on("group:member-added", onMemberAdded);
-    return () => { s.emit("leave:group", groupId); s.off("group:new", onNew); s.off("group:reaction", onReaction); s.off("group:edited", onEdited); s.off("group:deleted", onDeleted); s.off("group:member-removed", onMemberRemoved); s.off("group:call-state", onCallState); s.off("group:updated", onGroupUpdated); s.off("group:member-added", onMemberAdded); };
+    return () => {
+      // グループを離れる時は入力中表示を即消す (DM・チャンネルと同じ)。
+      if (typingActiveRef.current && s.connected) s.emit("group:typing", { groupId, active: false });
+      typingActiveRef.current = false;
+      typingTimers.current.forEach((t) => clearTimeout(t));
+      typingTimers.current.clear();
+      s.emit("leave:group", groupId); s.off("group:new", onNew); s.off("group:typing", onTyping); s.off("group:reaction", onReaction); s.off("group:edited", onEdited); s.off("group:deleted", onDeleted); s.off("group:member-removed", onMemberRemoved); s.off("group:call-state", onCallState); s.off("group:updated", onGroupUpdated); s.off("group:member-added", onMemberAdded); };
   }, [groupId, mutate, mutateGroup, markRead, meId, router]);
 
   // グループDMのリアクション（1:1 DM と同じトグルAPI）。
@@ -391,6 +484,7 @@ export default function GroupChatPage() {
       const msg = await res.json().catch(() => ({}));
       if (res.ok) {
         setText(""); setImages([]); setReplyTo(null);
+        stopGroupTyping();
         playUiSound("send");
         // サーバーは pushGroupMessage を呼んでからレスポンスを返すため、
         // ソケットの group:new が先に届くのが通常。onNew と同じく
@@ -626,12 +720,21 @@ export default function GroupChatPage() {
           {messagesError && (
             <div className="px-4 py-6 text-center text-sm text-muted">{messagesError}</div>
           )}
-          {!messagesError && safeMessages.length > 0 && hasMoreHistory && (
+          {/* 2026-11-23 1341 #11: 通信障害時は空表示にせず、エラー表示＋
+              再試行ボタンを出す (SWR の error。{error} JSON の messagesError
+              とは別経路。DM 会話画面と同じ方式)。 */}
+          {messagesLoadError && !messagesError && (
+            <div className="px-4 py-6 text-center">
+              <div className="text-sm text-muted">メッセージの読み込みに失敗しました</div>
+              <button type="button" className="btn text-sm mt-3" onClick={() => mutate()}>再試行する</button>
+            </div>
+          )}
+          {!messagesError && !messagesLoadError && safeMessages.length > 0 && hasMoreHistory && (
             <button type="button" className="load-more-history" onClick={loadMoreHistory} disabled={loadingMore}>
               {loadingMore ? "読み込み中…" : "さらに古いメッセージを読み込む"}
             </button>
           )}
-          {displayMessages.length === 0 && !messagesError && <div className="text-muted text-center">最初のメッセージを送信しよう</div>}
+          {displayMessages.length === 0 && !messagesError && !messagesLoadError && <div className="text-muted text-center">最初のメッセージを送信しよう</div>}
           {displayMessages.map((m: any, idx: number) => {
             const isMine = m.senderId === meId;
             const isEditing = editingId === m.id;
@@ -675,7 +778,10 @@ export default function GroupChatPage() {
                     {!isEditing && (
                       <div className="hidden group-hover:flex items-center gap-1">
                         <button onClick={() => beginReply(m)} className="text-muted hover:text-primary p-1" title="返信"><CornerUpLeft size={12} /></button>
-                        {isMine && <button onClick={() => startEdit(m)} className="text-muted hover:text-primary p-1"><Pencil size={12} /></button>}
+                        {/* 2026-11-23 1341 #9: テキストの無い (画像のみの) メッセージでは
+                            編集ボタンを出さない。startEdit は content を空で開き、保存すると
+                            PATCH が空 content を 400 で弾いて必ず失敗した (DM #8 と同じ)。 */}
+                        {isMine && !!m.content && <button onClick={() => startEdit(m)} className="text-muted hover:text-primary p-1"><Pencil size={12} /></button>}
                         {isMine && <button onClick={(e) => deleteMessage(m.id, e.shiftKey)} className="text-muted hover:text-red-400 p-1" title="削除(Shift+クリックで確認なしで削除)"><Trash2 size={12} /></button>}
                       </div>
                     )}
@@ -704,12 +810,24 @@ export default function GroupChatPage() {
             </div>
           )}
         </div>
+        <div className="typing-strip min-h-[24px] px-4 flex items-center" aria-live="polite" aria-atomic="true">
+          {typingUsers.length > 0 && (
+            <span className="typing-strip-pill">
+              <span className="typing-strip-dots">
+                <span />
+                <span />
+                <span />
+              </span>
+              <span>{formatGroupTypingLabel(typingUsers.map((u) => u.name))}</span>
+            </span>
+          )}
+        </div>
         <div className="border-t border-app p-3 space-y-2 relative mobile-composer-shell">
           {replyTo && <ReplyComposerBanner message={replyTo} onClear={() => setReplyTo(null)} />}
           <ImageUploadButton images={images} setImages={setImages} />
           {showGif && <GifPicker onSelect={addGif} onClose={() => setShowGif(false)} />}
           <div className="flex gap-2">
-            <MentionInput className="input flex-1" placeholder="メッセージを入力... (@でメンション)" value={text} onChange={setText} onSubmit={send} />
+            <MentionInput className="input flex-1" placeholder="メッセージを入力... (@でメンション)" value={text} onChange={handleGroupTextChange} onSubmit={send} />
             <button type="button" onClick={() => setShowGif((v) => !v)} className="btn" title="GIF" aria-label="GIF">
               <span className="text-[11px] font-extrabold leading-none">GIF</span>
             </button>
@@ -729,6 +847,7 @@ export default function GroupChatPage() {
               groupId={groupId}
               isSelf={m.user.id === meId}
               presence={presence[m.user.id]}
+              activity={memberActivities[m.user.id]?.[0]}
               isTargetOwner={m.user.id === group.creatorId}
               viewerIsOwner={isOwner}
               viewerIsAdmin={isGroupAdmin}
@@ -774,9 +893,9 @@ export default function GroupChatPage() {
 }
 
 function GroupMemberRow({
-  member, groupId, isSelf, presence, isTargetOwner, viewerIsOwner, viewerIsAdmin, onChanged,
+  member, groupId, isSelf, presence, activity, isTargetOwner, viewerIsOwner, viewerIsAdmin, onChanged,
 }: {
-  member: any; groupId: string; isSelf: boolean; presence?: { online: boolean; status: string }; isTargetOwner: boolean;
+  member: any; groupId: string; isSelf: boolean; presence?: { online: boolean; status: string }; activity?: any; isTargetOwner: boolean;
   viewerIsOwner: boolean; viewerIsAdmin: boolean; onChanged: () => void;
 }) {
   const [menuOpen, setMenuOpen] = useState(false);
@@ -829,11 +948,16 @@ function GroupMemberRow({
         <Avatar src={member.user.avatarUrl} name={member.user.displayName} size={28} />
         <span className={`presence-dot ${presence?.online ? presence.status || "online" : ""}`} />
       </div>
-      <span className={`truncate flex-1 flex items-center gap-1 ${presence?.online ? "" : "text-muted"}`}>
-        <span className="truncate">{member.user.displayName}</span>
-        {isTargetOwner && <Crown size={12} className="text-amber-400 shrink-0" aria-label="オーナー" />}
-        {!isTargetOwner && member.isAdmin && <ShieldCheck size={12} className="accent shrink-0" aria-label="管理人" />}
-      </span>
+      <div className="flex-1 min-w-0">
+        <div className={`truncate flex items-center gap-1 text-sm ${presence?.online ? "" : "text-muted"}`}>
+          <span className="truncate">{member.user.displayName}</span>
+          {isTargetOwner && <Crown size={12} className="text-amber-400 shrink-0" aria-label="オーナー" />}
+          {!isTargetOwner && member.isAdmin && <ShieldCheck size={12} className="accent shrink-0" aria-label="管理人" />}
+        </div>
+        {/* 2026-11-23 RT-P1-1 (一部): チャンネル画面のメンバー一覧と同じく
+            アクティビティを名前の下に表示する (先頭1件)。無い時は在席状態を出す。 */}
+        <div className="text-xs text-muted truncate">{activity ? activityText(activity) : presence?.online ? (presence.status === "idle" ? "退席中" : presence.status === "dnd" ? "取り込み中" : "オンライン") : "オフライン"}</div>
+      </div>
       {canManage && (
         <>
           <button

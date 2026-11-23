@@ -9,6 +9,7 @@ import {
   Link2, AlertTriangle, Upload, PartyPopper, Hash, Sparkles, ScrollText, Webhook as WebhookIcon, Bot,
 } from "lucide-react";
 import { compressImage } from "@/lib/upload";
+import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
 import { SERVER_PERMISSIONS, hasServerPermission, topRolePosition } from "@/lib/permissions";
 import { getRoleBadgeStyle, getRoleTextStyle, getRoleSwatchStyle, isGradientRole } from "@/lib/roleStyles";
 import { VERIFICATION_LEVELS } from "@/lib/serverSafety";
@@ -586,7 +587,12 @@ function EmojiTab({ serverId, canManage }: { serverId: string; canManage: boolea
         {emojis?.map((e: any) => (
           <div key={e.id} className="relative group">
             <div className="w-full aspect-square rounded-lg bg-tertiary flex items-center justify-center overflow-hidden relative" title={`:${e.name}:`}>
-              <img loading="lazy" src={e.imageUrl} className="w-8 h-8 object-contain" alt={e.name} />
+              {/* B1以前の任意ホスト絵文字は描画せず、削除できるよう :name: だけ出す。 */}
+              {isAllowedPostImageUrl(e.imageUrl) ? (
+                <img loading="lazy" src={e.imageUrl} className="w-8 h-8 object-contain" alt={e.name} />
+              ) : (
+                <span className="text-[10px] font-bold text-muted px-1 text-center break-all">:{e.name}:</span>
+              )}
               {(e.animated || /\.gif(\?|$)/i.test(e.imageUrl)) && (
                 <span className="absolute top-0.5 left-0.5 text-[9px] font-bold bg-black/60 text-white rounded px-1 py-px">アニメ</span>
               )}

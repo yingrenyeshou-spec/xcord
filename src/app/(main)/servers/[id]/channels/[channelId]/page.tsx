@@ -2012,7 +2012,8 @@ function ServerProfileCard({
           <div className="flex flex-wrap gap-1.5">
             {mutualServers.slice(0, 3).map((sv: any) => (
               <span key={sv.id} className="flex items-center gap-1.5 text-xs bg-tertiary rounded-full pl-0.5 pr-2 py-0.5" title={sv.name}>
-                {sv.iconUrl ? <img loading="lazy" src={sv.iconUrl} alt="" className="w-5 h-5 rounded-full object-cover" /> : <span className="w-5 h-5 rounded-full bg-secondary flex items-center justify-center text-[10px] font-bold">{sv.name?.slice(0, 1)}</span>}
+                {/* B1以前の任意ホストアイコンは描画せずイニシャルに落とす。 */}
+                {sv.iconUrl && isAllowedPostImageUrl(sv.iconUrl) ? <img loading="lazy" src={sv.iconUrl} alt="" className="w-5 h-5 rounded-full object-cover" /> : <span className="w-5 h-5 rounded-full bg-secondary flex items-center justify-center text-[10px] font-bold">{sv.name?.slice(0, 1)}</span>}
                 <span className="max-w-[100px] truncate">{sv.name}</span>
               </span>
             ))}
@@ -2116,6 +2117,24 @@ function formatTypingLabel(names: string[]): string {
   if (safe.length === 1) return `${safe[0]}が入力中...`;
   if (safe.length === 2) return `${safe[0]}、${safe[1]}が入力中...`;
   return `${safe[0]}、${safe[1]}、他${Math.max(1, names.length - 2)}人が入力中...`;
+}
+
+// 2026-11-23 RT-P1-10: リアクションの差分更新。ペイロードは pushChannelReaction と
+// 同じ { messageId, emoji, reacted, userId }。該当メッセージの reactions だけを
+// 書き換える (全件再取得しない)。楽観更新とソケット受信の二重適用でも同じ結果になる (冪等)。
+function applyChannelReaction(list: any[], data: any): any[] {
+  if (!Array.isArray(list) || !data?.messageId || !data?.emoji || !data?.userId) return list;
+  return list.map((m) => {
+    if (m.id !== data.messageId) return m;
+    const reactions = Array.isArray(m.reactions) ? [...m.reactions] : [];
+    const idx = reactions.findIndex((r: any) => r.userId === data.userId && r.emoji === data.emoji);
+    if (data.reacted) {
+      if (idx === -1) reactions.push({ userId: data.userId, emoji: data.emoji });
+    } else if (idx !== -1) {
+      reactions.splice(idx, 1);
+    }
+    return { ...m, reactions };
+  });
 }
 
 function TextChannelPanel({
@@ -2410,7 +2429,24 @@ function TextChannelPanel({
         setNewMessageCount((count) => count + 1);
       }
     };
-    const onReaction = () => mutate();
+    // 2026-11-23 RT-P1-10: リアクションは全件再取得せず差分更新する。
+    const onReaction = (data: any) => {
+      mutate((prev: any[] = []) => applyChannelReaction(prev, data), { revalidate: false });
+      setOlderMessages((prev: any[]) => applyChannelReaction(prev, data));
+    };
+    // 2026-11-23 RT-P0-1: 他クライアントの編集・削除を局所更新する。
+    // PATCH は user / reactions を含まない生行のため既存メッセージへマージする
+    // (DM の dm:edited と同じ方式)。ピン留めの切替も同じ channel:edit で届く。
+    const onEdited = (msg: any) => {
+      if (!msg?.id || msg.channelId !== channelId) return;
+      mutate((prev: any[] = []) => (Array.isArray(prev) ? prev.map((m) => (m.id === msg.id ? { ...m, ...msg } : m)) : prev), { revalidate: false });
+      setOlderMessages((prev: any[]) => prev.map((m) => (m.id === msg.id ? { ...m, ...msg } : m)));
+    };
+    const onDeleted = ({ id }: any) => {
+      if (!id) return;
+      mutate((prev: any[] = []) => (Array.isArray(prev) ? prev.filter((m) => m.id !== id) : prev), { revalidate: false });
+      setOlderMessages((prev: any[]) => prev.filter((m) => m.id !== id));
+    };
     const onTyping = (data: { channelId: string; userId?: string; name: string; active?: boolean }) => {
       if (data.channelId !== channelId || data.userId === meId) return;
       const timers = typingTimers.current;
@@ -2429,6 +2465,8 @@ function TextChannelPanel({
     };
     s.on("channel:new", onNew);
     s.on("channel:reaction", onReaction);
+    s.on("channel:edit", onEdited);
+    s.on("channel:delete", onDeleted);
     s.on("channel:typing", onTyping);
     return () => {
       if (s.connected) s.emit("leave:channel", channelId);
@@ -2445,6 +2483,8 @@ function TextChannelPanel({
       s.off("server:deleted", onServerGone);
       s.off("channel:new", onNew);
       s.off("channel:reaction", onReaction);
+      s.off("channel:edit", onEdited);
+      s.off("channel:delete", onDeleted);
       s.off("channel:typing", onTyping);
       typingTimers.current.forEach((t) => clearTimeout(t));
       typingTimers.current.clear();
@@ -2734,7 +2774,13 @@ function TextChannelPanel({
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ emoji }),
     });
     const data = await res.json().catch(() => ({}));
-    if (res.ok) { mutate(); }
+    if (res.ok) {
+      // 2026-11-23 RT-P1-10: 全件再取得せず、自分のリアクションも差分で即時反映する。
+      // サーバーからの channel:reaction エコーも同じ差分更新で、重複しても同じ結果になる。
+      const payload = { messageId, emoji, reacted: typeof (data as any)?.reacted === "boolean" ? (data as any).reacted : true, userId: meId };
+      mutate((prev: any[] = []) => applyChannelReaction(prev, payload), { revalidate: false });
+      setOlderMessages((prev: any[]) => applyChannelReaction(prev, payload));
+    }
     else {
       window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: (data as any)?.error || "リアクションに失敗しました。", kind: "discord" } }));
     }
@@ -2761,9 +2807,18 @@ function TextChannelPanel({
       const res = await fetch(`/api/channels/${channelId}/messages/${editingId}`, {
         method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ content: editText }),
       });
-      if (res.ok) { setEditingId(null); mutate(); }
+      const data = await res.json().catch(() => ({}));
+      // 2026-11-23 RT-P0-1: 全件再取得せず、編集結果を局所更新する。
+      // サーバーからの channel:edit エコーも同じ置換で、重複しても同じ結果になる。
+      if (res.ok) {
+        setEditingId(null);
+        const updated = data as any;
+        if (updated?.id) {
+          mutate((prev: any[] = []) => (Array.isArray(prev) ? prev.map((m) => (m.id === updated.id ? { ...m, ...updated } : m)) : prev), { revalidate: false });
+          setOlderMessages((prev: any[]) => prev.map((m) => (m.id === updated.id ? { ...m, ...updated } : m)));
+        } else { mutate(); }
+      }
       else {
-        const data = await res.json().catch(() => ({}));
         window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: (data as any)?.error || "メッセージの編集に失敗しました。", kind: "discord" } }));
       }
     } catch {
@@ -2832,7 +2887,15 @@ function TextChannelPanel({
       const res = await fetch(`/api/channels/${channelId}/messages/${m.id}`, {
         method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pinned: !m.pinned }),
       });
-      if (res.ok) mutate();
+      if (res.ok) {
+        // 2026-11-23 RT-P0-1: 全件再取得せず、ピン留め結果を局所更新する
+        // (channel:edit エコーも同じ置換)。
+        const updated = await res.json().catch(() => null);
+        if ((updated as any)?.id) {
+          mutate((prev: any[] = []) => (Array.isArray(prev) ? prev.map((m) => (m.id === (updated as any).id ? { ...m, ...updated } : m)) : prev), { revalidate: false });
+          setOlderMessages((prev: any[]) => prev.map((m) => (m.id === (updated as any).id ? { ...m, ...updated } : m)));
+        } else { mutate(); }
+      }
       else {
         const data = await res.json().catch(() => ({}));
         window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: (data as any)?.error || "ピン留めの変更に失敗しました。", kind: "discord" } }));
@@ -3541,7 +3604,7 @@ function VoiceChannelPanel({
     videoEnabled, audioEnabled, screenSharing, deafened, callElapsedSec,
     join, leave, toggleVideo, toggleAudio, toggleScreenShare, toggleDeafen,
     noiseSuppression, toggleNoiseSuppression, pttEnabled, setPttEnabled, pttActive,
-    joining,
+    joining, stageAudience,
   } = useVoiceCall();
   const localVideoRef = useRef<HTMLVideoElement>(null);
   const isThisChannel = joined && activeChannelId === channelId;
@@ -3726,12 +3789,20 @@ function VoiceChannelPanel({
               <button onClick={toggleDeafen} className={`w-11 h-11 rounded-full flex items-center justify-center ${deafened ? "bg-red-500 text-white" : "bg-secondary"}`} title={deafened ? "スピーカーミュートを解除" : "スピーカーをミュート"}>
                 <Headphones size={18} className={deafened ? "opacity-70" : ""} />
               </button>
-              <button onClick={toggleVideo} className={`w-11 h-11 rounded-full flex items-center justify-center ${videoEnabled ? "bg-secondary" : "bg-tertiary text-muted"}`}>
-                {videoEnabled ? <Video size={18} /> : <VideoOff size={18} />}
-              </button>
-              <button onClick={toggleScreenShare} className={`w-11 h-11 rounded-full flex items-center justify-center ${screenSharing ? "accent-bg text-white" : "bg-secondary"}`} title="画面共有">
-                {screenSharing ? <ScreenShareOff size={18} /> : <ScreenShare size={18} />}
-              </button>
+              {/* 2026-11-23 0541 #1: ステージの聴衆にはカメラ・画面共有ボタン
+                  を出さない (Discord と同じく聴衆は映像を出せない。ボタンを隠す
+                  だけでなく useVoiceChannel・サーバー側でもガードしている)。
+                  発言者 (stageAudience=false) には従来通り出す。 */}
+              {!(channel?.type === "stage" && stageAudience) && (
+                <button onClick={toggleVideo} className={`w-11 h-11 rounded-full flex items-center justify-center ${videoEnabled ? "bg-secondary" : "bg-tertiary text-muted"}`}>
+                  {videoEnabled ? <Video size={18} /> : <VideoOff size={18} />}
+                </button>
+              )}
+              {!(channel?.type === "stage" && stageAudience) && (
+                <button onClick={toggleScreenShare} className={`w-11 h-11 rounded-full flex items-center justify-center ${screenSharing ? "accent-bg text-white" : "bg-secondary"}`} title="画面共有">
+                  {screenSharing ? <ScreenShareOff size={18} /> : <ScreenShare size={18} />}
+                </button>
+              )}
               <button onClick={leave} className="w-11 h-11 rounded-full bg-red-500 text-white flex items-center justify-center hover:bg-red-600">
                 <PhoneOff size={18} />
               </button>
@@ -3987,7 +4058,24 @@ function VoiceChatSidebar({
         setNewMessageCount((count) => count + 1);
       }
     };
-    const onReaction = () => mutate();
+    // 2026-11-23 RT-P1-10: リアクションは全件再取得せず差分更新する。
+    const onReaction = (data: any) => {
+      mutate((prev: any[] = []) => applyChannelReaction(prev, data), { revalidate: false });
+      setOlderMessages((prev: any[]) => applyChannelReaction(prev, data));
+    };
+    // 2026-11-23 RT-P0-1: 他クライアントの編集・削除を局所更新する。
+    // PATCH は user / reactions を含まない生行のため既存メッセージへマージする
+    // (DM の dm:edited と同じ方式)。ピン留めの切替も同じ channel:edit で届く。
+    const onEdited = (msg: any) => {
+      if (!msg?.id || msg.channelId !== channelId) return;
+      mutate((prev: any[] = []) => (Array.isArray(prev) ? prev.map((m) => (m.id === msg.id ? { ...m, ...msg } : m)) : prev), { revalidate: false });
+      setOlderMessages((prev: any[]) => prev.map((m) => (m.id === msg.id ? { ...m, ...msg } : m)));
+    };
+    const onDeleted = ({ id }: any) => {
+      if (!id) return;
+      mutate((prev: any[] = []) => (Array.isArray(prev) ? prev.filter((m) => m.id !== id) : prev), { revalidate: false });
+      setOlderMessages((prev: any[]) => prev.filter((m) => m.id !== id));
+    };
     const onTyping = (data: { channelId: string; userId?: string; name: string; active?: boolean }) => {
       if (data.channelId !== channelId || data.userId === meId) return;
       const timers = typingTimers.current;
@@ -4006,12 +4094,16 @@ function VoiceChatSidebar({
     };
     s.on("channel:new", onNew);
     s.on("channel:reaction", onReaction);
+    s.on("channel:edit", onEdited);
+    s.on("channel:delete", onDeleted);
     s.on("channel:typing", onTyping);
     return () => {
       if (s.connected) s.emit("leave:channel", channelId);
       s.off("connect", joinChannel);
       s.off("channel:new", onNew);
       s.off("channel:reaction", onReaction);
+      s.off("channel:edit", onEdited);
+      s.off("channel:delete", onDeleted);
       s.off("channel:typing", onTyping);
       typingTimers.current.forEach((t) => clearTimeout(t));
       typingTimers.current.clear();
@@ -4294,7 +4386,13 @@ function VoiceChatSidebar({
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ emoji }),
     });
     const data = await res.json().catch(() => ({}));
-    if (res.ok) { mutate(); }
+    if (res.ok) {
+      // 2026-11-23 RT-P1-10: 全件再取得せず、自分のリアクションも差分で即時反映する。
+      // サーバーからの channel:reaction エコーも同じ差分更新で、重複しても同じ結果になる。
+      const payload = { messageId, emoji, reacted: typeof (data as any)?.reacted === "boolean" ? (data as any).reacted : true, userId: meId };
+      mutate((prev: any[] = []) => applyChannelReaction(prev, payload), { revalidate: false });
+      setOlderMessages((prev: any[]) => applyChannelReaction(prev, payload));
+    }
     else {
       window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: (data as any)?.error || "リアクションに失敗しました。", kind: "discord" } }));
     }
@@ -4326,9 +4424,18 @@ function VoiceChatSidebar({
       const res = await fetch(`/api/channels/${channelId}/messages/${editingId}`, {
         method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ content: editText }),
       });
-      if (res.ok) { setEditingId(null); mutate(); }
+      const data = await res.json().catch(() => ({}));
+      // 2026-11-23 RT-P0-1: 全件再取得せず、編集結果を局所更新する。
+      // サーバーからの channel:edit エコーも同じ置換で、重複しても同じ結果になる。
+      if (res.ok) {
+        setEditingId(null);
+        const updated = data as any;
+        if (updated?.id) {
+          mutate((prev: any[] = []) => (Array.isArray(prev) ? prev.map((m) => (m.id === updated.id ? { ...m, ...updated } : m)) : prev), { revalidate: false });
+          setOlderMessages((prev: any[]) => prev.map((m) => (m.id === updated.id ? { ...m, ...updated } : m)));
+        } else { mutate(); }
+      }
       else {
-        const data = await res.json().catch(() => ({}));
         window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: (data as any)?.error || "メッセージの編集に失敗しました。", kind: "discord" } }));
       }
     } catch {
@@ -4397,7 +4504,15 @@ function VoiceChatSidebar({
       const res = await fetch(`/api/channels/${channelId}/messages/${m.id}`, {
         method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pinned: !m.pinned }),
       });
-      if (res.ok) mutate();
+      if (res.ok) {
+        // 2026-11-23 RT-P0-1: 全件再取得せず、ピン留め結果を局所更新する
+        // (channel:edit エコーも同じ置換)。
+        const updated = await res.json().catch(() => null);
+        if ((updated as any)?.id) {
+          mutate((prev: any[] = []) => (Array.isArray(prev) ? prev.map((m) => (m.id === (updated as any).id ? { ...m, ...updated } : m)) : prev), { revalidate: false });
+          setOlderMessages((prev: any[]) => prev.map((m) => (m.id === (updated as any).id ? { ...m, ...updated } : m)));
+        } else { mutate(); }
+      }
       else {
         const data = await res.json().catch(() => ({}));
         window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: (data as any)?.error || "ピン留めの変更に失敗しました。", kind: "discord" } }));

@@ -24,7 +24,14 @@ export default function HomePage() {
   // 「フォロー中」 (時系列) の2タブだけ。既定はおすすめ。
   // 固定したリストは list:<id> としてタブに追加される (C-11)。
   const [scope, setScope] = useState<string>("recommended");
-  const { data: pinnedLists } = useSWR<any[]>("/api/me/lists/pinned", fetcher);
+  const { data: pinnedListsData } = useSWR<any[]>("/api/me/lists/pinned", fetcher);
+  // 2026-11-23 日次 #6: ピン留めリストの取得失敗時 (401/通信失敗) に
+  // タブが無言で消えないよう、前回取得できた値を残す。
+  const [pinnedListsKept, setPinnedListsKept] = useState<any[] | undefined>(undefined);
+  useEffect(() => {
+    if (Array.isArray(pinnedListsData)) setPinnedListsKept(pinnedListsData);
+  }, [pinnedListsData]);
+  const pinnedLists = pinnedListsData ?? pinnedListsKept;
   const [posts, setPosts] = useState<any[] | null>(null);
   const [feedError, setFeedError] = useState(false);
   // ミュートワード：含む投稿をタイムラインから隠す（引用元も対象）。
@@ -35,7 +42,7 @@ export default function HomePage() {
   // 「興味なし」にした投稿・作者、/api/me はセンシティブ表示設定を返す。
   // SWR のキーは他画面・PostCard と共有されるため取得は増えない。
   const { data: blocksData } = useSWR("/api/me/blocks", fetcher);
-  const { data: feedHideData } = useSWR("/api/feed/hide", fetcher);
+  const { data: feedHideData, mutate: mutateFeedHide } = useSWR("/api/feed/hide", fetcher);
   const { data: meData } = useSWR("/api/me", fetcher);
   const sensitiveVisibility = ["show", "blur", "hide"].includes(meData?.sensitiveVisibility) ? meData.sensitiveVisibility : "blur";
   const visiblePosts = useMemo(() => {
@@ -101,7 +108,9 @@ export default function HomePage() {
   }, [scope]);
   // フォロー中タブの作者チェック結果キャッシュ (authorId → フォロー中か)。
   // /api/users/:username の isFollowing と同じ経路 (onRepostRemoved と同じ)。
-  const followCheckCacheRef = useRef(new Map<string, boolean>());
+  // 2026-11-23 日次 #3: TTL 60 秒付きにする。従来は無期限で、一度 false が
+  // 入った作者をその後フォローしても false のまま新着ピルが出なかった。
+  const followCheckCacheRef = useRef(new Map<string, { value: boolean; at: number }>());
   useEffect(() => {
     newPostFilterRef.current = {
       mutedAuthorIds: new Set((blocksData?.muted || []).map((u: any) => u.id)),
@@ -200,7 +209,6 @@ export default function HomePage() {
   const refresh = useCallback(async () => {
     if (refreshing) return;
     setRefreshing(true);
-    setNewCount(0);
     try {
       const requestId = ++requestIdRef.current;
       const list = await fetchFirstPage();
@@ -211,8 +219,12 @@ export default function HomePage() {
       loadedScopeRef.current = scope;
       setFeedError(false);
       applyFirstPageMeta(list);
+      // 2026-11-23 日次 #5: 新着ピルは fetch 成功後にだけ消す。従来は成功前に
+      // 0 にしていたため、通信失敗時にピルが消えたまま新着が反映されなかった。
+      setNewCount(0);
     } catch {
       // 初回読み込み中に手動更新した場合も、スケルトンだけが残らないようにする。
+      // 失敗時はピルを残し、後からタップで再試行できるようにする。
       setPosts((current) => current ?? []);
       setFeedError(true);
     } finally {
@@ -257,12 +269,26 @@ export default function HomePage() {
     } catch {
       // 送信に失敗しても表示からは外す (次回読み込みで復活する可能性あり)。
     }
+    // 2026-11-23 日次 #4: SWR の /api/feed/hide を即座に更新し、
+    // 新着判定用の ref にも作者・投稿を追加する。従来は一覧から外すだけで、
+    // 再検証までの間にその作者の post:new が先頭に挿入されていた。
+    newPostFilterRef.current.hiddenPostIds.add(post.id);
+    if (kind === "author" && post.author?.id) newPostFilterRef.current.hiddenAuthorIds.add(post.author.id);
+    if (kind === "post") newPostFilterRef.current.hiddenPostIds.add(post.id);
+    mutateFeedHide(
+      (current: any) => {
+        const list = Array.isArray(current) ? current : [];
+        const entry = kind === "post" ? { postId: post.id, authorId: null } : { postId: null, authorId: post.author?.id };
+        return [...list, entry];
+      },
+      { revalidate: true }
+    );
     setPosts((prev) =>
       (prev || []).filter((p: any) =>
         kind === "post" ? p.id !== post.id : p.author?.id !== post.author?.id
       )
     );
-  }, []);
+  }, [mutateFeedHide]);
 
   // 投稿の削除：その投稿だけを一覧から外す。loadFirstPage() だと
   // 先頭ページを読み直してスケルトン表示になり、スクロール位置も
@@ -370,7 +396,10 @@ export default function HomePage() {
       // 自分の投稿は PostComposer の onPosted → prependPost が即時反映
       // するので数えず、返信と表示済みのものも数えない。
       if (!post?.id || post.parentId) return;
-      if (post.author?.id === session?.user?.id) return;
+      // 2026-11-23 日次 #1: 自分の投稿は prependPost 経由で反映されるため
+      // 数えないが、他人が自分の投稿をリポストしたもの (repostedBy 付き) は
+      // その経路が無いため弾かず、タイムラインへライブ反映する。
+      if (!post.repostedBy && post.author?.id === session?.user?.id) return;
       const key = post.repostId ? `rp-${post.repostId}` : post.id;
       if (postIdsRef.current.has(key)) return;
       // 2026-11-20 19:41 #11: 表示済みの素の投稿のリポストは新規として数えない。
@@ -410,11 +439,12 @@ export default function HomePage() {
           return;
         }
         const cached = followCheckCacheRef.current.get(authorId);
-        if (cached === true) {
+        const cachedFresh = cached && Date.now() - cached.at < 60_000 ? cached.value : undefined;
+        if (cachedFresh === true) {
           deliver();
           return;
         }
-        if (cached === false) return;
+        if (cachedFresh === false) return;
         const username = post.author?.username as string | undefined;
         if (!username) {
           setNewCount((c) => c + 1);
@@ -423,7 +453,7 @@ export default function HomePage() {
         fetcher(`/api/users/${encodeURIComponent(username)}`)
           .then((u: any) => {
             const following = u?.isFollowing === true;
-            followCheckCacheRef.current.set(authorId, following);
+            followCheckCacheRef.current.set(authorId, { value: following, at: Date.now() });
             // タブが切り替わっていたら何もしない (別スコープの判定になるため)。
             if (scopeRef.current !== scopeNow) return;
             if (following) deliver();
@@ -445,11 +475,18 @@ export default function HomePage() {
     const onReply = (payload: any) => {
       const reply = payload?.post;
       if (!reply?.id || !reply?.parentId) return;
+      // 2026-11-23 1141 #4: ミュート／ブロック／feedHide した作者の返信では
+      // 親投稿の件数を増やさない (詳細を開いても見えない返信で件数だけ増えていた)。
+      if (isHiddenPost(reply)) return;
       const parentId = reply.parentId as string;
       const rootId = payload?.rootPostId as string | undefined;
       setPosts((prev) =>
         (prev || []).map((p: any) => {
-          if (p.id !== parentId && p.id !== rootId) return p;
+          // 2026-11-23 1141 #3: ネスト返信 (parentId !== rootId) ではルート投稿の
+          // 件数を増やさない。Prisma の _count.replies は直下の子だけを数えるため、
+          // ルートを増やすと表示だけがリロードまで膨らんでいた。
+          if (p.id !== parentId) return p;
+          if (rootId && parentId !== rootId) return p;
           const replies = (p._count?.replies ?? 0) + 1;
           return { ...p, _count: { ...(p._count || {}), replies } };
         })
@@ -517,15 +554,27 @@ export default function HomePage() {
     };
     // 2026-11-17 11:41 #1: 公開→限定へ狭めた編集。限定化した投稿は
     // 他人の一覧から外す (投稿者本人は自分の限定投稿を今も見られるので外さない)。
-    const onVisibilityNarrowed = (payload: any) => {
+    const onVisibilityNarrowed = async (payload: any) => {
       const narrowedId = payload?.postId;
       if (!narrowedId) return;
       if (payload?.authorId && payload.authorId === session?.user?.id) return;
+      // 2026-11-23 日次 #2: 公開→限定への編集でも、まだ見られる範囲
+      // (公開→フォロワー限定でフォロワー等) なら行を残す。無条件で外していた
+      // ため、見られるはずのフォロワー一覧からも消えていた。
+      // scope=ids は可視性で弾かれる投稿を返さないため、返ってくれば残し、
+      // 返ってこなければ外す (フォロー／親しい友達の判定をクライアントで
+      // 持つ必要がない)。
+      const refetched = await fetcher(`/api/posts?scope=ids&ids=${encodeURIComponent(narrowedId)}`).catch(() => undefined);
+      const stillVisible = Array.isArray(refetched) && refetched.length > 0;
+      const freshPost = stillVisible ? refetched[0] : null;
       setPosts((prev) =>
         (prev || []).flatMap((p: any) => {
-          if (p.id === narrowedId) return [];
+          if (p.id === narrowedId) return stillVisible ? [freshPost] : [];
           // 03:41 #3: 引用先の限定化は、見られなくなった引用ブロックだけ隠す。
-          if (p.quotePost?.id === narrowedId) return [{ ...p, quotePost: null }];
+          // 見られる場合は引用ブロックを最新化する。
+          if (p.quotePost?.id === narrowedId) {
+            return stillVisible ? [{ ...p, quotePost: freshPost }] : [{ ...p, quotePost: null }];
+          }
           return [p];
         })
       );
@@ -580,7 +629,7 @@ export default function HomePage() {
 
   // ピルをタップしたときだけ新着を先頭へ反映し、最上部へスクロールする。
   const showNewPosts = useCallback(async () => {
-    setNewCount(0);
+    // 2026-11-23 日次 #5: ピルは refresh の成功時に消える (失敗時は残す)。
     await refresh();
     scrollRef.current?.scrollTo({ top: 0, behavior: "smooth" });
   }, [refresh]);
@@ -665,7 +714,9 @@ export default function HomePage() {
           </div>
         )}
         {!posts && <TimelineSkeleton />}
-        {visiblePosts?.length === 0 && !feedError && (
+        {/* 2026-11-23 1141 #6: 投稿はあるが全件ミュートワード等で弾かれた
+            ときは、下の注記だけを出し「まだ投稿がありません」は出さない。 */}
+        {visiblePosts?.length === 0 && !feedError && (!posts || posts.length === 0) && (
           <div className="px-6 py-12 text-center animate-fade-in">
             <p className="text-base font-semibold text-primary">まだ投稿がありません</p>
             <p className="text-sm text-muted mt-2">気になる話題やユーザーを見つけて、タイムラインを育てましょう。</p>
@@ -679,12 +730,17 @@ export default function HomePage() {
         {visiblePosts && visiblePosts.length > 0 && renderedPosts?.length === 0 && (
           <div className="p-8 text-center text-muted animate-fade-in">表示設定により非表示にしています</div>
         )}
+        {/* 2026-11-23 1141 #6: ミュートワードで全件弾かれた場合も同じ注記を出す
+            (従来は「まだ投稿がありません」の誤表示になっていた)。 */}
+        {posts && posts.length > 0 && visiblePosts?.length === 0 && (
+          <div className="p-8 text-center text-muted animate-fade-in">表示設定により非表示にしています</div>
+        )}
         {renderedPosts?.map((p: any, i: number) => (
           <div key={p.repostId ? `rp-${p.repostId}` : p.id} className={livePostId === p.id ? "post-live-in" : ""}>
             {livePostId === p.id && p.author?.id === session?.user?.id && (
               <div className="px-4 pt-2"><span className="live-post-badge">新しい投稿</span></div>
             )}
-            <PostCard post={p} onDelete={() => handleDeletePost(p)} index={i} onNotInterested={handleNotInterested} />
+            <PostCard post={p} onDelete={() => handleDeletePost(p)} index={i} onNotInterested={handleNotInterested} onPosted={prependPost} />
           </div>
         ))}
 

@@ -154,8 +154,14 @@ export default function DMChatPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ fromUserId: otherId, action }),
       });
-      if (res.ok) mutateDmRequest();
-      else notifyFailed();
+      if (res.ok) {
+        mutateDmRequest();
+        // 2026-11-23 1341 #6: 承認時にメッセージ一覧も再取得する。従来は
+        // mutateDmRequest() だけで、承認前は履歴 GET が 403 で messages が
+        // 未定義のままだったため、承認直後に最大30秒 (SWR の再取得間隔)
+        // 「会話を始めよう」の空表示になった (一覧側は mutate() も呼んでいた)。
+        mutate();
+      } else notifyFailed();
     } catch {
       notifyFailed();
     }
@@ -207,6 +213,9 @@ export default function DMChatPage() {
   // 送信側のスロットル用 (チャンネルと同じ方式)。
   const typingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastTypingEmitRef = useRef(0);
+  // 2026-11-23 RT-P1-4: active:false を送り済みかどうかの記録。
+  // 空文字・送信・unmount で false を送るのは「入力中だった時」だけにする。
+  const dmTypingActiveRef = useRef(false);
 
   // この会話の未読(メッセージ・不在着信)を既読にする。画面を開いた時、開いたまま新着を受けた時、
   // タブに戻った時に呼ぶ。サーバーが自分の全端末へ unread:changed を送り、赤バッジが消える。
@@ -325,8 +334,15 @@ export default function DMChatPage() {
       mutate((prev: any[] = []) => (Array.isArray(prev) ? prev.filter((m) => m.id !== id) : prev), { revalidate: false });
       setOlderMessages((prev) => prev.filter((m) => m.id !== id));
     };
-    const onTyping = ({ from }: any) => {
+    const onTyping = ({ from, active }: any) => {
       if (from === otherId) {
+        // 2026-11-23 RT-P1-4: active:false は即消去する (2秒タイマー任せをやめる)。
+        if (active === false) {
+          if (typingTimerRef.current) clearTimeout(typingTimerRef.current);
+          typingTimerRef.current = null;
+          setTyping(false);
+          return;
+        }
         setTyping(true);
         // 古いタイマーを消してから 2 秒後に消す。消さないと、相手がまだ
         // 入力中なのに古いタイマーで表示が消えてしまう。
@@ -340,6 +356,12 @@ export default function DMChatPage() {
     s.on("dm:deleted", onDeleted);
     s.on("dm:typing", onTyping);
     return () => {
+      // 2026-11-23 RT-P1-4: 会話を離れる (unmount / 相手切替) 時は入力中表示を即消す。
+      // 切断中は emit がバッファされて古い相手へ誤送されるため、接続中かつ入力中だった時のみ送る。
+      if (dmTypingActiveRef.current && s.connected) {
+        s.emit("dm:typing", { from: meId, to: otherId, active: false });
+      }
+      dmTypingActiveRef.current = false;
       s.off("dm:new", onNew);
       s.off("dm:reaction", onReaction);
       s.off("dm:edited", onEdited);
@@ -419,6 +441,12 @@ export default function DMChatPage() {
         setText("");
         setImages([]);
         setReplyTo(null);
+        // 2026-11-23 RT-P1-4: 送信したら入力中表示を即消す。
+        if (dmTypingActiveRef.current) {
+          dmTypingActiveRef.current = false;
+          lastTypingEmitRef.current = 0;
+          getSocket().emit("dm:typing", { from: meId, to: otherId, active: false });
+        }
         playUiSound("send");
         // 2026-11-19 13:41 #6: サーバーは pushDmMessage を await してから
         // レスポンスを返すため、ソケットの dm:new が先に届くのが通常。
@@ -1052,11 +1080,21 @@ export default function DMChatPage() {
             value={text}
             onChange={(value) => {
               setText(value);
+              // 2026-11-23 RT-P1-4: 入力が空になったら active:false を即送る。
+              if (!value.trim()) {
+                if (dmTypingActiveRef.current) {
+                  dmTypingActiveRef.current = false;
+                  lastTypingEmitRef.current = 0;
+                  getSocket().emit("dm:typing", { from: meId, to: otherId, active: false });
+                }
+                return;
+              }
               // キーストロークごとの送信はやめ、2 秒に 1 回までにする。
               const now = Date.now();
               if (now - lastTypingEmitRef.current > 2000) {
                 lastTypingEmitRef.current = now;
-                getSocket().emit("dm:typing", { from: meId, to: otherId });
+                dmTypingActiveRef.current = true;
+                getSocket().emit("dm:typing", { from: meId, to: otherId, active: true });
               }
             }}
             onSubmit={send}

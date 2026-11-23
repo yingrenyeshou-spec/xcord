@@ -57,6 +57,9 @@ export default function PostCard({
   // 11:41 #13: ブックマークの付け外しを親へ通知する (任意)。
   // ブックマークページでは解除時に一覧から外すために使う。
   onBookmarkChange,
+  // 2026-11-23 0341 #10: 引用リポストの作成を親へ通知する (任意)。
+  // ホームでは prependPost に渡し、引用直後にタイムラインへ出す。
+  onPosted,
 }: {
   post: any;
   onDelete?: () => void;
@@ -69,6 +72,7 @@ export default function PostCard({
   size?: "default" | "large";
   onNotInterested?: (kind: "post" | "author", post: any) => void;
   onBookmarkChange?: (bookmarked: boolean, post: any) => void;
+  onPosted?: (post: any) => void;
 }) {
   const { data: session } = useSession();
   const router = useRouter();
@@ -83,6 +87,10 @@ export default function PostCard({
   const [justLiked, setJustLiked] = useState(false);
   // 19:41 #3: いいねの連打で並行 POST が P2002 → 500 になるのを防ぐ送信中ガード。
   const likeBusyRef = useRef(false);
+  // 2026-11-23 1141 #14: リポスト／ブックマークにも同じ ref ロックを付ける
+  // (従来は無く、高速ダブルクリックで並行 POST が 2 本飛んでいた)。
+  const repostBusyRef = useRef(false);
+  const bookmarkBusyRef = useRef(false);
   const [showRepostMenu, setShowRepostMenu] = useState(false);
   const [showShareMenu, setShowShareMenu] = useState(false);
   const [showSendModal, setShowSendModal] = useState(false);
@@ -140,7 +148,26 @@ export default function PostCard({
   // P1-9: 編集後の表示はローカルで上書きする (一覧の SWR 再取得を待たずに反映する。
   // 投稿が変わったら上書きを捨てる)。
   const [editOverride, setEditOverride] = useState<null | { content: string; images: string[]; visibility: string; replyPolicy: string; isSensitive: boolean; editedAt: string | null; attachmentMeta: AttachmentMeta[] | null }>(null);
-  useEffect(() => { setEditOverride(null); setMenuRelation(null); setSensitiveRevealed(false); setQuoteSensitiveRevealed(false); }, [post.id]);
+  // 2026-11-23 0341 #1: post.id 変化時は編集 state も全て消す。従来は
+  // editOverride 等だけを消し、editing/editContent/editImages 等が残ったまま
+  // 別投稿へ遷移し、保存すると新投稿が旧内容で上書きされかねなかった。
+  useEffect(() => {
+    setEditOverride(null); setMenuRelation(null); setSensitiveRevealed(false); setQuoteSensitiveRevealed(false);
+    setEditing(false); setEditContent(""); setEditImages([]); setEditMeta([]);
+    setEditVisibility("public"); setEditReplyPolicy("everyone"); setEditIsSensitive(false); setEditError(null);
+    setQuoteOpen(false); setQuoteText(""); setQuoteVisibility("public");
+  }, [post.id]);
+  // 2026-11-23 0341 #13: 自分の編集のローカル上書き (editOverride) は、
+  // サーバー側の editedAt が上書きより新しい＝他端末・他タブで再度編集された
+  // ときは捨てる (開きっぱなしの画面で新しい編集が見えない問題)。
+  useEffect(() => {
+    setEditOverride((prev) => {
+      if (!prev) return prev;
+      if (!post.editedAt || !prev.editedAt) return prev;
+      if (new Date(post.editedAt).getTime() > new Date(prev.editedAt).getTime() && post.content !== prev.content) return null;
+      return prev;
+    });
+  }, [post.editedAt, post.content]);
   const displayContent = editOverride?.content ?? post.content;
   const displayImages = editOverride?.images ?? images;
   const displayVisibility = editOverride?.visibility ?? post.visibility;
@@ -225,10 +252,14 @@ export default function PostCard({
   const vMeta = VISIBILITY_META[displayVisibility] || null;
 
   useEffect(() => {
+    // 2026-11-23 日次 #19: いいね送信中は親の再描画でサーバー値を
+    // 上書きしない (押したはずのいいね表示が一瞬消える問題)。
+    if (likeBusyRef.current) return;
     setReactions(toReactionItems(post.reactions, meId));
   }, [post.id, post.reactions, meId]);
 
   useEffect(() => {
+    if (repostBusyRef.current) return;
     setReposted(!!post.reposted);
     setRpCount(post._count?.reposts || 0);
   }, [post.id, post.reposted, post._count?.reposts]);
@@ -270,6 +301,7 @@ export default function PostCard({
   }, [post.id]);
 
   useEffect(() => {
+    if (bookmarkBusyRef.current) return;
     setBookmarked(!!post.bookmarked);
   }, [post.id, post.bookmarked]);
 
@@ -282,6 +314,9 @@ export default function PostCard({
   const postUrl = typeof window !== "undefined" ? `${window.location.origin}/post/${post.id}` : `/post/${post.id}`;
 
   const repost = async () => {
+    // 2026-11-23 1141 #14: 送信中は再入不可にする (toggleLike と同じ方式)。
+    if (repostBusyRef.current) return;
+    repostBusyRef.current = true;
     const prev = reposted;
     setShowRepostMenu(false);
     setReposted(!prev);
@@ -301,6 +336,8 @@ export default function PostCard({
       setRpCount((c: number) => c + (prev ? 1 : -1));
       alert("リポストに失敗しました");
       return;
+    } finally {
+      repostBusyRef.current = false;
     }
     // 通知は /api/posts/[id]/repost 側(サーバー)で保存 + プッシュ済み。
     // 以前はここでも emit しており、二重に通知が届くことがあった。
@@ -328,6 +365,9 @@ export default function PostCard({
       setQuoteText("");
       setQuoteVisibility("public");
       // 投稿の配信と通知は /api/posts 側で保存完了後に実施する。
+      // 2026-11-23 0341 #10: 親へ通知し、自分のタイムラインへ即時反映する
+      // (従来は通知が無く、手動更新まで引用が見えなかった)。
+      onPosted?.({ ...data, liked: false, reposted: false, bookmarked: false });
     } finally {
       quoteLoadingRef.current = false;
       setQuoteLoading(false);
@@ -359,13 +399,17 @@ export default function PostCard({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ emoji: "❤️" }),
       });
-      if (!res.ok) throw new Error("failed");
-      const data = await res.json();
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data.error || "いいねに失敗しました");
+      }
       playUiSound("react");
       // 通知は /api/posts/[id]/reaction 側(サーバー)で保存 + プッシュ済み
-    } catch {
+    } catch (e: any) {
       // 2026-11-22 日次 #9: 失敗時に無言で戻さない。
-      alert("いいねに失敗しました");
+      // 2026-11-23 日次 #16: toggleSuperLike と同じくサーバーの理由を出す
+      // (レート制限・タイムアウト・403 の理由が従来は固定文言で隠れていた)。
+      alert(e?.message || "いいねに失敗しました");
       setReactions((prev) => {
         const idx = prev.findIndex((r) => r.emoji === "❤️");
         if (idx < 0) return prev;
@@ -421,6 +465,9 @@ export default function PostCard({
   const lpLike = useLongPress(() => { toggleSuperLike(); });
 
   const toggleBookmark = async () => {
+    // 2026-11-23 1141 #14: 送信中は再入不可にする (toggleLike と同じ方式)。
+    if (bookmarkBusyRef.current) return;
+    bookmarkBusyRef.current = true;
     const wasBookmarked = bookmarked;
     setBookmarked(!wasBookmarked);
     if (!wasBookmarked) {
@@ -440,6 +487,8 @@ export default function PostCard({
       setBookmarked(wasBookmarked);
       alert("ブックマークに失敗しました");
       return;
+    } finally {
+      bookmarkBusyRef.current = false;
     }
     // 11:41 #13: 成功したときだけ親へ通知する (失敗時はローカルを戻すだけ)。
     onBookmarkChange?.(!wasBookmarked, post);
@@ -800,6 +849,14 @@ export default function PostCard({
                 </>
               )}
             </div>
+            {/* 2026-11-23 日次 #17: 引用先が見られない・削除済みのときは
+                引用コメントだけが文脈なしで残らないよう専用文言を出す。
+                (quoteHidden は API の shape が立てるフラグ)。 */}
+            {!post.quotePost && (post as any).quoteHidden && !isImageOnlyQuote && (
+              <div className="mt-3 rounded-2xl border border-app p-3 text-sm text-muted">
+                引用先の投稿は表示できません
+              </div>
+            )}
             {post.quotePost && !isImageOnlyQuote && (
               <div
                 className="mt-3 quote-post-frame"
@@ -827,6 +884,9 @@ export default function PostCard({
                         <MentionText content={post.quotePost.content} />
                       </div>
                       {quotedImages.length > 0 && <PostImages images={quotedImages} rounded="rounded-xl" />}
+                      {/* 2026-11-23 1141 #13: 引用先の投票は結果表示のみで出す
+                          (引用枠からは投票できない)。 */}
+                      {post.quotePost.poll && <PollDisplay poll={post.quotePost.poll} readOnly />}
                     </div>
                     {quoteSensitiveBlurred && (
                       <button
