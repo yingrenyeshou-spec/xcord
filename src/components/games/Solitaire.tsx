@@ -13,8 +13,8 @@ import {
 // ソリティア (クロンダイク・ソロ)。ローカルのみ。
 // - 52 枚・場 7 列 (1〜7 枚・一番上だけ表向き)・組札 4 つ (同じマークで A→K)
 // - 場は赤黒交互に降順、空の列には K (K から始まる並び) だけ置ける
-// - 山札は 1 枚引き / 3 枚引きを切替可 (切り替えると新しいゲーム)。
-//   1 枚引きは配り直し無制限、3 枚引きは配り直し 2 回まで (3 パス分)
+// - 山札はイージー (1 枚引き) / ハード (3 枚引き) を切替可 (切り替えると新しいゲーム)。
+//   イージーは配り直し無制限、ハードは配り直し 2 回まで (3 パス分)
 // - 操作: タップで選んでタップで置く (タップ移動が基本・スマホ対応)、
 //   デスクトップはドラッグ＆ドロップ可、ダブルタップで組札へ自動送り
 // - スコア (Microsoft Solitaire 準拠): 山札→場 +5 / 山札→組札 +10 / 場→組札 +10 /
@@ -34,6 +34,21 @@ const SUIT_SYMBOL: Record<Suit, string> = { spade: "♠", heart: "♥", diamond:
 const SUIT_LABEL: Record<Suit, string> = { spade: "スペード", heart: "ハート", diamond: "ダイヤ", club: "クラブ" };
 const SUIT_RED: Record<Suit, boolean> = { spade: false, heart: true, diamond: true, club: false };
 const RANK_LABEL = ["", "A", "2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K"];
+
+// 数字カード (2〜10) の中央ピップ配置 (本物のトランプと同じ並び)。
+// [x%, y%] (カード全体に対する割合。角のランク表示と重ならないよう y は 26〜74%)。
+// Google ソリティアのカードも数字の数だけスートが並ぶため、1 個だけの表示から変更。
+const PIPS: Record<number, [number, number][]> = {
+  2: [[50, 26], [50, 74]],
+  3: [[50, 26], [50, 50], [50, 74]],
+  4: [[30, 26], [70, 26], [30, 74], [70, 74]],
+  5: [[30, 26], [70, 26], [50, 50], [30, 74], [70, 74]],
+  6: [[30, 26], [70, 26], [30, 50], [70, 50], [30, 74], [70, 74]],
+  7: [[30, 26], [70, 26], [50, 38], [30, 50], [70, 50], [30, 74], [70, 74]],
+  8: [[30, 26], [70, 26], [50, 38], [30, 50], [70, 50], [50, 62], [30, 74], [70, 74]],
+  9: [[30, 26], [70, 26], [30, 38], [70, 38], [50, 50], [30, 62], [70, 62], [30, 74], [70, 74]],
+  10: [[30, 26], [70, 26], [50, 32], [30, 38], [70, 38], [30, 62], [70, 62], [50, 68], [30, 74], [70, 74]],
+};
 
 type CardT = { id: number; suit: Suit; rank: number; faceUp: boolean };
 type GameState = { tableau: CardT[][]; foundations: CardT[][]; stock: CardT[]; waste: CardT[] };
@@ -215,8 +230,20 @@ function CardView(props: {
             </span>
             <span className="text-base sm:text-2xl leading-none">{SUIT_SYMBOL[card.suit]}</span>
           </div>
-        ) : (
+        ) : card.rank === 1 ? (
           <span className="text-2xl sm:text-4xl">{SUIT_SYMBOL[card.suit]}</span>
+        ) : (
+          <div className="absolute inset-0" aria-hidden>
+            {PIPS[card.rank].map(([x, y], i) => (
+              <span
+                key={i}
+                className="absolute text-[11px] leading-none sm:text-base"
+                style={{ left: `${x}%`, top: `${y}%`, transform: "translate(-50%,-50%)" }}
+              >
+                {SUIT_SYMBOL[card.suit]}
+              </span>
+            ))}
+          </div>
         )}
       </div>
       <div className="absolute bottom-0.5 right-1 sm:bottom-1 sm:right-1.5 flex flex-col items-center leading-none rotate-180">
@@ -266,6 +293,8 @@ export default function Solitaire() {
   const [isNewRecord, setIsNewRecord] = useState(false);
   // ヒントで指し示している 1 手 (選択と一致しているときだけ目的地を強調する)。
   const [hint, setHint] = useState<{ from: Selection; dest: Dest } | null>(null);
+  // ヒントで「山札をめくるしかない」ときに山札を光らせる (Google ソリティアのヒントと同じ)。
+  const [hintStock, setHintStock] = useState(false);
   const reportedRef = useRef(false);
   const dragSelRef = useRef<Selection | null>(null);
   // タイマーの開始時刻 (実経過で計測するため Date.now() を保持する)。
@@ -390,6 +419,7 @@ export default function Solitaire() {
     setHistory([]);
     setSel(null);
     setHint(null);
+    setHintStock(false);
     setLastMove(null);
     setFlipped(null);
     setDrew(null);
@@ -413,6 +443,7 @@ export default function Solitaire() {
     setRedealsLeft(snap.redealsLeft);
     setSel(null);
     setHint(null);
+    setHintStock(false);
     setLastMove(null);
     setFlipped(null);
     setDrew(null);
@@ -496,6 +527,7 @@ export default function Solitaire() {
     setMoves((m) => m + 1);
     setSel(null);
     setHint(null);
+    setHintStock(false);
     ensureStarted();
     if (next.foundations.every((f) => f.length === 13)) {
       onWin();
@@ -509,6 +541,7 @@ export default function Solitaire() {
     if (phase === "won") return;
     setSel(null);
     setHint(null);
+    setHintStock(false);
     if (game.stock.length === 0) {
       if (game.waste.length === 0) {
         setNotice("山札も捨て札もありません");
@@ -665,9 +698,21 @@ export default function Solitaire() {
     if (phase === "won") return;
     const mv = findHintMove();
     if (!mv) {
-      setNotice("動かせるカードがありません。山札をめくってみてください");
+      // 動かせるカードがないとき、山札をめくれるなら山札を光らせる
+      // (Google ソリティアのヒントと同じ)。めくれもしないなら詰み。
+      const canDrawMore =
+        game.stock.length > 0 ||
+        (game.waste.length > 0 && (drawCount === 1 || (redealsLeft ?? 0) > 0));
+      if (canDrawMore) {
+        setHintStock(true);
+        setNotice("動かせるカードがありません。山札をめくってみてください");
+      } else {
+        setHintStock(false);
+        setNotice("動かせるカードがもうありません。新しいゲームを始めてください");
+      }
       return;
     }
+    setHintStock(false);
     setHint(mv);
     setSel(mv.from);
     const card = selectedCards(mv.from)?.[0];
@@ -736,6 +781,7 @@ export default function Solitaire() {
     setMoves((m) => m + moved);
     setSel(null);
     setHint(null);
+    setHintStock(false);
     ensureStarted();
     setNotice(
       `${moved} 枚を組札へ送りました${flips > 0 ? ` (カードを ${flips} 枚めくりました)` : ""}`,
@@ -876,6 +922,7 @@ export default function Solitaire() {
       const cards = selectedCards(info.sel) ?? [];
       setSel(info.sel);
       setHint(null);
+      setHintStock(false);
       setDrag({ sel: info.sel, cards, x: e.clientX, y: e.clientY, over: null });
       return;
     }
@@ -1084,7 +1131,8 @@ export default function Solitaire() {
               drawCount === 1 ? "bg-white text-emerald-900" : "bg-white/10 hover:bg-white/20"
             }`}
           >
-            1 枚引き
+            イージー
+            <span className="ml-1 text-[10px] font-normal opacity-70">1枚引き</span>
           </button>
           <button
             type="button"
@@ -1093,14 +1141,15 @@ export default function Solitaire() {
               drawCount === 3 ? "bg-white text-emerald-900" : "bg-white/10 hover:bg-white/20"
             }`}
           >
-            3 枚引き
+            ハード
+            <span className="ml-1 text-[10px] font-normal opacity-70">3枚引き</span>
           </button>
         </span>
       </div>
       <p className="mt-1 text-[11px] leading-relaxed text-white/60">
         スコア: 山札→場 +5 / 山札→組札 +10 / 場→組札 +10 / めくる +5 / 組札→場
-        −15 / 配り直し −100 (1 枚引き)・−20 (3 枚引き)。3 枚引きは配り直し 2 回まで
-        (1 枚引きは無制限)。引き方を切り替えると新しいゲームになります。
+        −15 / 配り直し −100 (イージー)・−20 (ハード)。ハードは配り直し 2 回まで
+        (イージーは無制限)。引き方を切り替えると新しいゲームになります。
         途中でやめると 1 敗として戦績に数えます。
       </p>
       <p className="mt-1 min-h-[16px] text-xs text-amber-200">{notice}</p>
@@ -1113,7 +1162,9 @@ export default function Solitaire() {
               type="button"
               onClick={draw}
               aria-label="山札をめくる"
-              className="relative block w-full aspect-[5/7] rounded-md sm:rounded-lg border border-red-300/60 bg-gradient-to-br from-red-700 via-red-800 to-red-900 shadow-md hover:brightness-110"
+              className={`relative block w-full aspect-[5/7] rounded-md sm:rounded-lg border border-red-300/60 bg-gradient-to-br from-red-700 via-red-800 to-red-900 shadow-md hover:brightness-110${
+                hintStock ? " ring-2 ring-amber-300 sol-dest" : ""
+              }`}
             >
               <span className="text-white/25 text-lg sm:text-2xl font-black">♠</span>
               <span className="absolute bottom-1 right-1 rounded bg-black/50 px-1 text-[10px] font-bold">
@@ -1125,7 +1176,9 @@ export default function Solitaire() {
               type="button"
               onClick={draw}
               disabled={game.waste.length === 0 || (drawCount === 3 && (redealsLeft ?? 0) <= 0)}
-              className="flex w-full aspect-[5/7] flex-col items-center justify-center rounded-md sm:rounded-lg border-2 border-dashed border-white/40 text-white/70 hover:bg-white/5 disabled:opacity-40"
+              className={`flex w-full aspect-[5/7] flex-col items-center justify-center rounded-md sm:rounded-lg border-2 border-dashed border-white/40 text-white/70 hover:bg-white/5 disabled:opacity-40${
+                hintStock ? " ring-2 ring-amber-300 sol-dest" : ""
+              }`}
             >
               <span className="text-lg leading-none">↻</span>
               <span className="mt-1 px-0.5 text-center text-[10px] leading-tight">
@@ -1334,7 +1387,7 @@ export default function Solitaire() {
         スマホではカードを指でドラッグして動かせます。PC はドラッグ＆ドロップもできます。
         場は赤黒交互に降順、組札は同じマークで A→K、空の列には K から置けます。
         「ヒント」で次の一手を探せます。「組札へまとめる」で安全なカードを一気に送れます。
-        3 枚引きでは捨て札の直近 3 枚が扇形に並びます。
+        ハードでは捨て札の直近 3 枚が扇形に並びます。
       </p>
 
       {/* タッチドラッグ中のゴースト (transform で追従し、少し傾けて持ち上げ表示) */}

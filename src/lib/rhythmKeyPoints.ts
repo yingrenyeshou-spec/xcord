@@ -7,7 +7,8 @@
 // 譜面への適用は applyKeyPoints (RhythmGame.tsx の charts メモで呼ぶ)。
 // キーポイントは各曲の象徴的なフレーズだけに絞る (指には限界があるため、
 // 譜面全体を難しくしない)。
-import type { RhythmChart, RhythmNote, RhythmSong } from "./rhythmCharts";
+import type { RhythmChart, RhythmDifficulty, RhythmNote, RhythmSong } from "./rhythmCharts";
+import { difficultyShiftMs, parityShiftMs, sectionShiftMs } from "./rhythmCharts";
 
 export interface RhythmKeyPoint {
   /** 譜面時刻 (ms)。 */
@@ -1013,10 +1014,15 @@ export const RHYTHM_KEY_POINTS: Record<string, RhythmKeyPoint[]> = {
 };
 
 /** キーポイントの時刻リスト (譜面時刻 ms、昇順)。無い曲は空配列。 */
-export function keyPointTimes(songId: string): number[] {
-  const pts = RHYTHM_KEY_POINTS[songId];
+export function keyPointTimes(song: RhythmSong, difficulty?: RhythmDifficulty): number[] {
+  const pts = RHYTHM_KEY_POINTS[song.id];
   if (!pts) return [];
-  return pts.map((p) => p.timeMs);
+  // 区間オフセット / パリティシフトがある曲は、譜面上のキーポイント時刻は
+  // シフト後 (パリティはキーポイント時刻の属する16分ステップで決まる)。
+  // 難易度を指定すれば難易度別オフセットも加える (譜面のノーツ時刻と一致
+  // させるため)。省略時は従来通り (区間 + パリティのみ)。
+  return pts.map((p) => p.timeMs + sectionShiftMs(song, p.timeMs) + parityShiftMs(song, p.timeMs) +
+    (difficulty === undefined ? 0 : difficultyShiftMs(song, difficulty)));
 }
 
 /**
@@ -1075,16 +1081,20 @@ export function applyKeyPoints(
   const keyIndices = new Set<number>();
   let injected = 0;
   for (const p of points) {
-    const at = keyNoteIndicesAt(notes, p.timeMs);
+    // 区間オフセット / パリティシフト / 難易度別オフセットがある曲は、対象
+    // ノーツが p.timeMs + シフトの位置にある (難易度は譜面のものを使う)。
+    const shiftedTimeMs = p.timeMs + sectionShiftMs(song, p.timeMs) + parityShiftMs(song, p.timeMs) +
+      difficultyShiftMs(song, chart.difficulty);
+    const at = keyNoteIndicesAt(notes, shiftedTimeMs);
     if (at.length > 0) {
       for (const i of at) keyIndices.add(i);
       continue;
     }
     // ノーツが無いのでタップを追加する。置けるレーンが無ければ諦める。
-    const lane = freeLaneFor(notes, p.timeMs, beatMs * 0.5);
+    const lane = freeLaneFor(notes, shiftedTimeMs, beatMs * 0.5);
     if (lane < 0) continue;
-    const note: RhythmNote = { time: p.timeMs, lane, type: "tap" };
-    let pos = notes.findIndex((n) => n.time > p.timeMs);
+    const note: RhythmNote = { time: shiftedTimeMs, lane, type: "tap" };
+    let pos = notes.findIndex((n) => n.time > shiftedTimeMs);
     if (pos < 0) pos = notes.length;
     notes.splice(pos, 0, note);
     // 挿入位置より後の番号が 1 つずれるので補正する。
@@ -1111,7 +1121,9 @@ export function findKeyNoteIndices(chart: RhythmChart, song: RhythmSong): Set<nu
   if (!points || points.length === 0) return new Set();
   const out = new Set<number>();
   for (const p of points) {
-    for (const i of keyNoteIndicesAt(chart.notes, p.timeMs)) out.add(i);
+    const shiftedTimeMs = p.timeMs + sectionShiftMs(song, p.timeMs) + parityShiftMs(song, p.timeMs) +
+      difficultyShiftMs(song, chart.difficulty);
+    for (const i of keyNoteIndicesAt(chart.notes, shiftedTimeMs)) out.add(i);
   }
   return out;
 }

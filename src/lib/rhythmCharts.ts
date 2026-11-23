@@ -280,6 +280,23 @@ export interface RhythmSong {
   audioParts?: number;
   /** 曲頭の無音・カウント分 (ms)。既定 0。 */
   offsetMs?: number;
+  /** 区間別オフセット。譜面時刻 (grid time, 秒) の区切り untilSec と、その
+   * 区間に適用する絶対オフセット offsetMs の配列。untilSec 昇順、最後の区間は
+   * 曲末まで。指定がない区間は offsetMs が適用される。区間ずれ (単一オフセッ
+   * トでは直らない曲) 用。 */
+  offsetSections?: Array<{ untilSec: number; offsetMs: number }>;
+  /** パリティシフト (ms)。奇数16分ステップ (16分裏拍) のノーツだけに加える
+   * 追加シフト。偶数層 (8分グリッド) と奇数層で残差が系統的にずれる曲用。
+   * + なら奇数ノーツがその分だけ遅く鳴る (音源イベントに寄る)。区間別
+   * オフセットと併用可 (両シフトの和が適用される)。 */
+  parityShiftMs?: number;
+  /** 難易度別オフセット (ms)。難易度ごとの実効オフセットへの加算分。
+   * 例: { expert: -35 } は expert だけ実効オフセットが 35ms 小さくなる
+   * (ノーツが 35ms 早く鳴る)。値が無い難易度は 0。曲共通の offsetMs
+   * では直らない難易度固有のずれ (弱ノーツ比率の違いによる測定器との
+   * 相互作用など) 用。区間別オフセット・パリティシフトと併用可
+   * (全シフトの和が適用される)。 */
+  difficultyOffsets?: { easy?: number; normal?: number; hard?: number; expert?: number };
 }
 
 /** aespa の曲。原曲音源が public/aespa-audio/ に入ったらここに追加する。
@@ -671,13 +688,13 @@ export const RHYTHM_SONGS: RhythmSong[] = [
  * この表の値は新音源での実測値。音源ファイル自体は触らない。
  * 2026-11-19 のアルバム版化ラウンドでさらに 44 曲（ILLIT 14＋新規 2、aespa 13、
  * H2H 6、IVE 5、NewJeans 4）を公式アルバム音源に差し替え、この表の値は新音源での実測値。 */
-const RHYTHM_DATA_FIXES: Record<string, { durationSec?: number; offsetMs?: number; bpm?: number }> = {
+const RHYTHM_DATA_FIXES: Record<string, { durationSec?: number; offsetMs?: number; bpm?: number; offsetSections?: Array<{ untilSec: number; offsetMs: number }>; parityShiftMs?: number; difficultyOffsets?: { easy?: number; normal?: number; hard?: number; expert?: number } }> = {
   "vaundy-odori-ko": { durationSec: 229, offsetMs: 210 },
-  "vaundy-fukakouryoku": { durationSec: 196, offsetMs: 590 },
+  "vaundy-fukakouryoku": { durationSec: 196, offsetMs: 660, parityShiftMs: 30},
   "vaundy-napori": { durationSec: 194, offsetMs: 325 },
-  "vaundy-hanauranai": { durationSec: 203, offsetMs: 260 },
+  "vaundy-hanauranai": { durationSec: 203, offsetMs: 285 },
   "vaundy-tokyo-flash": { durationSec: 255, offsetMs: 270 },
-  "vaundy-time-paradox": { durationSec: 220, offsetMs: 705 },
+  "vaundy-time-paradox": { durationSec: 250, offsetMs: 683, bpm: 82, offsetSections: [{ untilSec: 217.8, offsetMs: 705 }] },
   "vaundy-sonna-bitter-na-hanashi": { durationSec: 279, offsetMs: 240 },
   "vaundy-koikaze-ni-nosete": { durationSec: 267, offsetMs: 470 },
   "vaundy-chainsaw-blood": { durationSec: 203, offsetMs: 220 },
@@ -686,8 +703,8 @@ const RHYTHM_DATA_FIXES: Record<string, { durationSec?: number; offsetMs?: numbe
   "kingnu-hakujitsu": { durationSec: 268, offsetMs: 1500 },
   "kingnu-ichizu": { durationSec: 184, offsetMs: 300 },
   "kingnu-sakayume": { durationSec: 302, offsetMs: 4600 },
-  "kingnu-chameleon": { durationSec: 192, offsetMs: 2700 },
-  "kingnu-hikoutei": { durationSec: 257, offsetMs: 1600 },
+  "kingnu-chameleon": { durationSec: 192, offsetMs: 2671 },
+  "kingnu-hikoutei": { durationSec: 257, offsetMs: 1562 },
   "kingnu-teenager-forever": { durationSec: 186, offsetMs: 600 },
   "kingnu-prayer-x": { durationSec: 193, offsetMs: 1200 },
   "kingnu-kasa": { durationSec: 198, offsetMs: 400 },
@@ -695,10 +712,10 @@ const RHYTHM_DATA_FIXES: Record<string, { durationSec?: number; offsetMs?: numbe
   "higedan-pretender": { durationSec: 315, offsetMs: 190 },
   "higedan-subtitle": { durationSec: 295, offsetMs: 315 },
   "higedan-i-love": { durationSec: 267, offsetMs: 195 },
-  "higedan-115man-kiro-no-film": { durationSec: 306, offsetMs: 575 },
+  "higedan-115man-kiro-no-film": { durationSec: 306, offsetMs: 520 },
   "higedan-mixed-nuts": { durationSec: 218, offsetMs: 395 },
   "higedan-shukumei": { durationSec: 275, offsetMs: 0 },
-  "higedan-cry-baby": { durationSec: 235, offsetMs: 10 },
+  "higedan-cry-baby": { durationSec: 235, offsetMs: 60 },
   "higedan-yesterday": { durationSec: 294, offsetMs: 115 },
   "higedan-no-doubt": { durationSec: 198, offsetMs: 10 },
   "higedan-tattoo": { durationSec: 277, offsetMs: 310 },
@@ -706,7 +723,7 @@ const RHYTHM_DATA_FIXES: Record<string, { durationSec?: number; offsetMs?: numbe
   "higedan-universe": { durationSec: 311, offsetMs: 425 },
   "higedan-hello": { durationSec: 276, offsetMs: 5 },
   "higedan-soul-soup": { durationSec: 309, offsetMs: 135 },
-  "higedan-chessboard": { durationSec: 313, offsetMs: 365 },
+  "higedan-chessboard": { durationSec: 313, offsetMs: 410 },
   "higedan-anarchy": { durationSec: 254, offsetMs: 30 },
   "a2o-neon": { durationSec: 203, offsetMs: 185 },
   "a2o-superstar": { durationSec: 243, offsetMs: 295 },
@@ -724,9 +741,9 @@ const RHYTHM_DATA_FIXES: Record<string, { durationSec?: number; offsetMs?: numbe
   "lessera-eve-psyche": { durationSec: 183, offsetMs: 260 },
   "lessera-sour-grapes": { durationSec: 193, offsetMs: 200 },
   "lessera-iconic-by-mistake": { durationSec: 176, offsetMs: 145 },
-  "lessera-impurities": { durationSec: 191, offsetMs: 680 },
+  "lessera-impurities": { durationSec: 191, offsetMs: 680, difficultyOffsets: { expert: -35 } },
   "lessera-1-800-hot-n-fun": { durationSec: 170, offsetMs: 410 },
-  "lessera-blue-flame": { durationSec: 199, offsetMs: 245 },
+  "lessera-blue-flame": { durationSec: 199, offsetMs: 215 },
   "lessera-good-parts": { durationSec: 154, offsetMs: 365 },
   "lessera-boompala": { durationSec: 174, offsetMs: 355 },
   "lessera-celebration": { durationSec: 150, offsetMs: 30 },
@@ -753,9 +770,9 @@ const RHYTHM_DATA_FIXES: Record<string, { durationSec?: number; offsetMs?: numbe
   "yena-catch-catch": { durationSec: 177, offsetMs: 360 },
   "yena-dna": { durationSec: 190, offsetMs: 160 },
   "mrs-green-apple-dance-hall": { durationSec: 194, offsetMs: 857 },
-  "vaundy-kaiju-no-hanauta": { durationSec: 221, offsetMs: 600 },
+  "vaundy-kaiju-no-hanauta": { durationSec: 221, offsetMs: 730 },
   "befirst-boom-boom-back": { durationSec: 183, offsetMs: 0 },
-  "tws-overdrive": { durationSec: 159, offsetMs: 300 },
+  "tws-overdrive": { durationSec: 159, offsetMs: 262 },
   "hana-rose": { durationSec: 163, offsetMs: 500 },
   "xg-shooting-star": { durationSec: 200, offsetMs: 500 },
   "milk-iijan": { durationSec: 195, offsetMs: 800 },
@@ -763,7 +780,7 @@ const RHYTHM_DATA_FIXES: Record<string, { durationSec?: number; offsetMs?: numbe
   "yoasobi-idol": { durationSec: 211, offsetMs: 300 },
   "riize-love-119": { durationSec: 169, offsetMs: 900 },
   "ive-blackhole": { durationSec: 188, offsetMs: 200 },
-  "ive-fireworks": { durationSec: 175, offsetMs: 600 },
+  "ive-fireworks": { durationSec: 175, offsetMs: 660 },
   "h2h-baby-steps": { durationSec: 167, offsetMs: 2300 },
   "h2h-next-chapter": { durationSec: 169, offsetMs: 1600 },
   "aespa-lemonade": { durationSec: 185, offsetMs: 100 },
@@ -778,9 +795,9 @@ const RHYTHM_DATA_FIXES: Record<string, { durationSec?: number; offsetMs?: numbe
   "lessera-fearless": { durationSec: 167, offsetMs: 286 },
   "lessera-antifragile": { durationSec: 184, offsetMs: 174 },
   "lessera-perfect-night": { durationSec: 156, offsetMs: 267 },
-  "lessera-easy": { durationSec: 164, offsetMs: 230 },
-  "lessera-crazy": { durationSec: 163, offsetMs: 250 },
-  "lessera-hot": { durationSec: 143, offsetMs: 260 },
+  "lessera-easy": { durationSec: 164, offsetMs: 244 },
+  "lessera-crazy": { durationSec: 163, offsetMs: 195 },
+  "lessera-hot": { durationSec: 143, offsetMs: 190 },
   "ateez-bad": { durationSec: 153, offsetMs: 154 },
   "ateez-bouncy": { durationSec: 184, offsetMs: 2000 },
   "a2o-boss": { durationSec: 173, offsetMs: 482 },
@@ -804,7 +821,7 @@ const RHYTHM_DATA_FIXES: Record<string, { durationSec?: number; offsetMs?: numbe
   "twice-set-me-free": { durationSec: 178, offsetMs: 900 },
   "twice-moonlight-sunrise": { durationSec: 178, offsetMs: 300 },
   "ae-group-emotion": { durationSec: 186, offsetMs: 1200 },
-  "aespa-armageddon": { durationSec: 194, offsetMs: 600 },
+  "aespa-armageddon": { durationSec: 194, offsetMs: 572 },
   "aespa-better-things": { durationSec: 200, offsetMs: 400 },
   "aespa-black-mamba": { durationSec: 172, offsetMs: 2686 },
   "aespa-dirty-work": { durationSec: 178 },
@@ -813,7 +830,7 @@ const RHYTHM_DATA_FIXES: Record<string, { durationSec?: number; offsetMs?: numbe
   "aespa-hold-on-tight": { durationSec: 148, offsetMs: 3000 },
   "aespa-hot-mess": { durationSec: 191, offsetMs: 200 },
   "aespa-illusion": { durationSec: 193, offsetMs: 700 },
-  "aespa-next-level": { durationSec: 218, offsetMs: 600 },
+  "aespa-next-level": { durationSec: 218, offsetMs: 590 },
   "aespa-rich-man": { durationSec: 195 },
   "aespa-savage": { durationSec: 235, offsetMs: 730 },
   "aespa-spicy": { durationSec: 195, offsetMs: 200 },
@@ -830,39 +847,39 @@ const RHYTHM_DATA_FIXES: Record<string, { durationSec?: number; offsetMs?: numbe
   "do-the-dance": { durationSec: 187, offsetMs: 4310 },
   "genin-lovelyson": { durationSec: 216, offsetMs: 542 },
   "grwm": { durationSec: 166, offsetMs: 600 },
-  "h2h-apple-pie": { durationSec: 183 },
+  "h2h-apple-pie": { durationSec: 183, offsetMs: 60},
   "h2h-blue-moon": { durationSec: 174, offsetMs: 2581 },
-  "h2h-butterflies": { durationSec: 174, bpm: 88 },
-  "h2h-candy-box-lover": { durationSec: 175, offsetMs: 200 },
+  "h2h-butterflies": { durationSec: 174, bpm: 88, offsetMs: -61 },
+  "h2h-candy-box-lover": { durationSec: 175, offsetMs: 240 },
   "h2h-flutter": { durationSec: 182, offsetMs: 1500 },
-  "h2h-focus": { durationSec: 174, bpm: 130 },
+  "h2h-focus": { durationSec: 174, bpm: 130, offsetMs: 90},
   "h2h-iconic-heart": { offsetMs: 6500 },
   "h2h-iconic-heart-jp": { durationSec: 188, offsetMs: 400 },
-  "h2h-lemon-tang": { durationSec: 161, offsetMs: 1420 },
-  "h2h-lemon-tang-jp": { durationSec: 161, offsetMs: 1200 },
+  "h2h-lemon-tang": { durationSec: 161, offsetMs: 1450 },
+  "h2h-lemon-tang-jp": { durationSec: 161, offsetMs: 1137 },
   "h2h-moonride": { durationSec: 174, offsetMs: 420 },
   "h2h-pretty-please": { durationSec: 200, offsetMs: 370 },
-  "h2h-rude": { durationSec: 199, offsetMs: 1000 },
-  "h2h-rude-jp": { durationSec: 196, offsetMs: 1200 },
+  "h2h-rude": { durationSec: 199, offsetMs: 1016 },
+  "h2h-rude-jp": { durationSec: 196, offsetMs: 1270 },
   "h2h-style": { durationSec: 206, offsetMs: 300 },
   "h2h-the-chase": { durationSec: 176, offsetMs: 300 },
   "hana-slidin": { durationSec: 157, offsetMs: 0 },
   "i-got-your-back": { durationSec: 140, offsetMs: 200 },
-  "ichijo-yuu-tamagawa": { durationSec: 270, offsetMs: 200 },
+  "ichijo-yuu-tamagawa": { durationSec: 270, offsetMs: 380 },
   "iconic-by-mistake": { durationSec: 177, offsetMs: 200 },
   "ill-like-you": { durationSec: 126, offsetMs: 300 },
-  "issue-new-look": { durationSec: 186, offsetMs: 5700 },
+  "issue-new-look": { durationSec: 186, offsetMs: 5716 },
   "its-me": { durationSec: 136, offsetMs: 140 },
   "ive-accendio": { durationSec: 188, offsetMs: 700 },
   "ive-after-like": { durationSec: 174, offsetMs: -50 },
-  "ive-attitude": { durationSec: 192 },
+  "ive-attitude": { durationSec: 192, offsetMs: -42 },
   "ive-baddie": { durationSec: 152, offsetMs: 500 },
   "ive-bang-bang": { durationSec: 174, offsetMs: 29 },
-  "ive-crumbs": { durationSec: 185, offsetMs: 400 },
+  "ive-crumbs": { durationSec: 185, offsetMs: 423 },
   "ive-either-way": { durationSec: 165, offsetMs: 500 },
-  "ive-eleven": { durationSec: 176, offsetMs: 2400 },
-  "ive-girls-girls-girls": { durationSec: 159, offsetMs: 750 },
-  "ive-glow-motion": { durationSec: 175, offsetMs: 2900 },
+  "ive-eleven": { durationSec: 176, offsetMs: 2384, offsetSections: [{ untilSec: 40.5, offsetMs: 2444 }, { untilSec: 88.5, offsetMs: 2362 }]},
+  "ive-girls-girls-girls": { durationSec: 159, offsetMs: 702 },
+  "ive-glow-motion": { durationSec: 175, offsetMs: 2850 },
   "ive-heya": { durationSec: 188, offsetMs: 2000 },
   "ive-i-am": { durationSec: 179, offsetMs: 1400 },
   "ive-kitsch": { durationSec: 193, offsetMs: 300 },
@@ -870,8 +887,8 @@ const RHYTHM_DATA_FIXES: Record<string, { durationSec?: number; offsetMs?: numbe
   "ive-love-dive": { durationSec: 173, offsetMs: 300 },
   "ive-mirror-mirror": { durationSec: 196, offsetMs: 11400 },
   "ive-rebel-heart": { durationSec: 185, offsetMs: 300 },
-  "ive-snakeskin": { durationSec: 197, offsetMs: 300 },
-  "ive-tko": { durationSec: 185, offsetMs: 340 },
+  "ive-snakeskin": { durationSec: 197, offsetMs: 333 },
+  "ive-tko": { durationSec: 185, offsetMs: 430 },
   "ive-xoxz": { durationSec: 152, offsetMs: -60 },
   "iykyk": { durationSec: 142, offsetMs: 300 },
   "jellyous": { durationSec: 161, offsetMs: 184 },
@@ -881,9 +898,9 @@ const RHYTHM_DATA_FIXES: Record<string, { durationSec?: number; offsetMs?: numbe
   "magnetic": { durationSec: 158, offsetMs: 176 },
   "mamihlapinatapai": { durationSec: 173, offsetMs: 200 },
   "midnight-fiction": { durationSec: 163, offsetMs: 640 },
-  "milk-zattsu-choujou": { durationSec: 203, offsetMs: 1400 },
+  "milk-zattsu-choujou": { durationSec: 203, offsetMs: 1470 },
   "more": { durationSec: 171, offsetMs: 200 },
-  "mrs-green-apple-cinderella": { durationSec: 269, offsetMs: 900 },
+  "mrs-green-apple-cinderella": { durationSec: 269, offsetMs: 876, offsetSections: [{ untilSec: 166.6, offsetMs: 853 }] },
   "mrs-green-apple-wanted-wanted": { durationSec: 213, offsetMs: 300 },
   "my-world": { durationSec: 102, offsetMs: 300 },
   "newjeans-asap": { durationSec: 133, offsetMs: 3475 },
@@ -891,7 +908,7 @@ const RHYTHM_DATA_FIXES: Record<string, { durationSec?: number; offsetMs?: numbe
   "newjeans-bubble-gum": { durationSec: 195, offsetMs: 280 },
   "newjeans-cookie": { durationSec: 233, offsetMs: 274 },
   "newjeans-cool-with-you": { durationSec: 142, offsetMs: 300 },
-  "newjeans-ditto": { durationSec: 185, offsetMs: 2010 },
+  "newjeans-ditto": { durationSec: 185, offsetMs: 2070 },
   "newjeans-eta": { durationSec: 150, offsetMs: 300 },
   "newjeans-get-up": { durationSec: 36, offsetMs: 1800 },
   "newjeans-gods": { durationSec: 222, offsetMs: 75 },
@@ -900,11 +917,11 @@ const RHYTHM_DATA_FIXES: Record<string, { durationSec?: number; offsetMs?: numbe
   "newjeans-hype-boy": { durationSec: 173, offsetMs: 200 },
   "newjeans-omg": { offsetMs: 1340 },
   "newjeans-right-now": { durationSec: 157, offsetMs: 300 },
-  "newjeans-super-shy": { durationSec: 154, offsetMs: 600 },
+  "newjeans-super-shy": { durationSec: 154, offsetMs: 573 },
   "newjeans-supernatural": { durationSec: 185, offsetMs: 300 },
-  "newjeans-zero": { durationSec: 155, offsetMs: 2700 },
+  "newjeans-zero": { durationSec: 155, offsetMs: 2640 },
   "not-cute-anymore": { durationSec: 130, offsetMs: 200 },
-  "not-me": { durationSec: 152, offsetMs: 290 },
+  "not-me": { durationSec: 152, offsetMs: 340 },
   "oops": { durationSec: 160, offsetMs: 200 },
   "paw-paw": { durationSec: 146, offsetMs: 200 },
   "pimple": { durationSec: 155, offsetMs: 800 },
@@ -919,49 +936,49 @@ const RHYTHM_DATA_FIXES: Record<string, { durationSec?: number; offsetMs?: numbe
   "topping": { durationSec: 164, offsetMs: 550 },
   "tws-call-my-name": { durationSec: 158, offsetMs: 1460 },
   "vaundy-shiawase": { durationSec: 254, offsetMs: 300},
-  "xg-depends": { durationSec: 195 },
+  "xg-depends": { durationSec: 195, offsetMs: 80},
   "youre-under-arrest": { durationSec: 179, offsetMs: 200 },
-  "my-world-sped-up": { durationSec: 77, offsetMs: 200 },
+  "my-world-sped-up": { durationSec: 77, offsetMs: 148 },
   "magnetic-sped-up": { durationSec: 122, offsetMs: 300 },
   "midnight-fiction-sped-up": { durationSec: 127, offsetMs: 500 },
-  "lucky-girl-syndrome-sped-up": { durationSec: 102, offsetMs: 0 },
+  "lucky-girl-syndrome-sped-up": { durationSec: 102, offsetMs: -65 },
   "magnetic-rb-remix": { durationSec: 169, offsetMs: 200 },
-  "magnetic-starlight-remix": { durationSec: 165, offsetMs: 200 },
-  "magnetic-city-night-remix": { durationSec: 171, offsetMs: 100 },
-  "cherish-deep-dive-remix": { durationSec: 146, offsetMs: 300 },
-  "cherish-moonlight-remix": { durationSec: 199, offsetMs: 900 },
-  "cherish-fever-remix": { durationSec: 165, offsetMs: 600 },
+  "magnetic-starlight-remix": { durationSec: 165, offsetMs: 189 },
+  "magnetic-city-night-remix": { durationSec: 171, offsetMs: 75 },
+  "cherish-deep-dive-remix": { durationSec: 146, offsetMs: 345 },
+  "cherish-moonlight-remix": { durationSec: 199, offsetMs: 955 },
+  "cherish-fever-remix": { durationSec: 165, offsetMs: 640 },
   "cherish-sped-up": { durationSec: 134, offsetMs: 1000 },
   "cherish-slowed-reverb": { durationSec: 217, offsetMs: 1600 },
-  "cherish-inst": { durationSec: 173, offsetMs: 1300 },
-  "almond-chocolate-korean-ver": { durationSec: 199, offsetMs: 700 },
-  "do-the-dance-snails-house-remix": { durationSec: 184, offsetMs: 900 },
-  "do-the-dance-sunlight-remix": { durationSec: 193, offsetMs: 200 },
-  "do-the-dance-fig-tape-remix": { durationSec: 172, offsetMs: 100 },
+  "cherish-inst": { durationSec: 173, offsetMs: 1250 },
+  "almond-chocolate-korean-ver": { durationSec: 199, offsetMs: 650 },
+  "do-the-dance-snails-house-remix": { durationSec: 184, offsetMs: 845 },
+  "do-the-dance-sunlight-remix": { durationSec: 193, offsetMs: 175 },
+  "do-the-dance-fig-tape-remix": { durationSec: 172, offsetMs: 170 },
   "do-the-dance-breakbot-irfane-remix": { durationSec: 180, offsetMs: 0 },
-  "do-the-dance-slowed-reverb": { durationSec: 232, offsetMs: 5500 },
-  "do-the-dance-inst": { durationSec: 186, offsetMs: 4400 },
+  "do-the-dance-slowed-reverb": { durationSec: 232, offsetMs: 5441 },
+  "do-the-dance-inst": { durationSec: 186, offsetMs: 4343 },
   "jellyous-feat-sophie-powers": { durationSec: 160, offsetMs: 200 },
-  "do-the-dance-japanese-ver": { durationSec: 186, offsetMs: 5100 },
-  "secret-quest-inst": { durationSec: 208, offsetMs: 2000 },
-  "all-for-you-inst": { durationSec: 166, offsetMs: 200 },
+  "do-the-dance-japanese-ver": { durationSec: 186, offsetMs: 5130 },
+  "secret-quest-inst": { durationSec: 208, offsetMs: 2065 },
+  "all-for-you-inst": { durationSec: 166, offsetMs: 140 },
   "not-cute-anymore-holiday-party-ver": { durationSec: 150, offsetMs: 4200 },
-  "not-cute-anymore-holiday-night-ver": { durationSec: 129, offsetMs: 1200 },
-  "not-cute-anymore-sped-up-ver": { durationSec: 100, offsetMs: 200 },
-  "not-cute-anymore-holiday-party-sped-up-ver": { durationSec: 111, offsetMs: 900 },
+  "not-cute-anymore-holiday-night-ver": { durationSec: 129, offsetMs: 1225 },
+  "not-cute-anymore-sped-up-ver": { durationSec: 100, offsetMs: 150 },
+  "not-cute-anymore-holiday-party-sped-up-ver": { durationSec: 111, offsetMs: 865 },
   "not-cute-anymore-holiday-night-sped-up-ver": { durationSec: 86, offsetMs: 800 },
-  "not-cute-anymore-inst": { durationSec: 129, offsetMs: 200 },
-  "bubee-korean-ver": { durationSec: 181, offsetMs: 200 },
-  "i-got-your-back-korean-ver": { durationSec: 140, offsetMs: 200 },
-  "swingin-magic-korean-ver": { durationSec: 173, offsetMs: 200 },
+  "not-cute-anymore-inst": { durationSec: 129, offsetMs: 235 },
+  "bubee-korean-ver": { durationSec: 181, offsetMs: 196 },
+  "i-got-your-back-korean-ver": { durationSec: 140, offsetMs: 150 },
+  "swingin-magic-korean-ver": { durationSec: 173, offsetMs: 215 },
   "youre-under-arrest-kids-remix": { durationSec: 139, offsetMs: 500 },
   "youre-under-arrest-whistle-remix": { durationSec: 149, offsetMs: 900 },
-  "youre-under-arrest-club-remix": { durationSec: 229, offsetMs: 200 },
-  "youre-under-arrest-hyper-remix": { durationSec: 187, offsetMs: 0 },
-  "youre-under-arrest-sped-up": { durationSec: 136, offsetMs: 100 },
+  "youre-under-arrest-club-remix": { durationSec: 229, offsetMs: 170 },
+  "youre-under-arrest-hyper-remix": { durationSec: 187, offsetMs: -45 },
+  "youre-under-arrest-sped-up": { durationSec: 136, offsetMs: 130 },
   "youre-under-arrest-slowed-reverb": { durationSec: 233, offsetMs: 2100 },
   "iconic-by-mistake-clean-edit": { durationSec: 190, offsetMs: 500 },
-  "iconic-by-mistake-inst": { durationSec: 176, offsetMs: 200 },
+  "iconic-by-mistake-inst": { durationSec: 176, offsetMs: 170 },
   "its-me-sped-up": { durationSec: 107, offsetMs: 100 },
   "jellyous-sped-up": { durationSec: 123, offsetMs: 200 },
   "bubee-tv-size": { durationSec: 89, offsetMs: 500 },
@@ -1311,6 +1328,50 @@ function applySpecialNotes(notes: RhythmNote[], song: RhythmSong, endMs: number)
  * - 難易度は閾値の入れ子 (ノーツ集合 easy ⊂ normal ⊂ hard ⊂ expert)。
  * - 密度キャップは従来通り (弱いオンセットから間引く)。
  * - 決定的: 同じ曲・難易度なら毎回同じ譜面。 */
+/** 区間オフセットの差分 (ms)。譜面時刻 chartTimeMs が属する区間の offsetMs
+ * から base offsetMs を引いたもの。区間が無ければ 0。 */
+export function sectionShiftMs(song: RhythmSong, chartTimeMs: number): number {
+  const secs = song.offsetSections;
+  if (!secs || secs.length === 0) return 0;
+  const base = song.offsetMs ?? 0;
+  for (const s of secs) {
+    if (chartTimeMs < s.untilSec * 1000) return s.offsetMs - base;
+  }
+  return 0;
+}
+
+/** 全区間の最小オフセット (譜面末尾の計算用。最も小さいオフセットの区間が
+ * 最も長い grid を持つ)。 */
+export function minOffsetMs(song: RhythmSong): number {
+  const secs = song.offsetSections;
+  if (!secs || secs.length === 0) return song.offsetMs ?? 0;
+  let m = song.offsetMs ?? 0;
+  for (const s of secs) m = Math.min(m, s.offsetMs);
+  return m;
+}
+
+/** パリティシフト (ms)。譜面時刻 chartTimeMs が奇数16分ステップなら
+ * song.parityShiftMs、偶数ステップなら 0。ステップは generateChartOnset と
+ * 同じ startMs + step×16分グリッドで数える (区間シフト適用前の grid 時刻
+ * で判定する)。 */
+export function parityShiftMs(song: RhythmSong, chartTimeMs: number): number {
+  const d = song.parityShiftMs ?? 0;
+  if (d === 0) return 0;
+  const beatMs = 60000 / song.bpm;
+  const sixteenthMs = beatMs / 4;
+  const startMs = 8 * beatMs;
+  const step = Math.round((chartTimeMs - startMs) / sixteenthMs);
+  return step % 2 === 1 ? d : 0;
+}
+
+/** 難易度別オフセット (ms)。指定難易度の実効オフセットへの加算分。
+ * generateChartOnset の末尾でノーツ時刻に加える (区間・パリティシフト
+ * と同じ場所)。+ ならその難易度のノーツがその分だけ遅く鳴る。値が無
+ * ければ 0。 */
+export function difficultyShiftMs(song: RhythmSong, difficulty: RhythmDifficulty): number {
+  return song.difficultyOffsets?.[difficulty] ?? 0;
+}
+
 function generateChartOnset(
   song: RhythmSong,
   difficulty: RhythmDifficulty,
@@ -1321,7 +1382,7 @@ function generateChartOnset(
   const beatMs = 60000 / song.bpm;
   const sixteenthMs = beatMs / 4;
   const startMs = 8 * beatMs; // 2 小節の導入 (プレイヤーが構える時間)
-  const endMs = song.durationSec * 1000 - (song.offsetMs ?? 0) - 1500;
+  const endMs = song.durationSec * 1000 - minOffsetMs(song) - 1500;
   const minLevel = ONSET_MIN_LEVEL[difficulty];
   const totalSteps = Math.max(0, Math.floor((endMs - startMs) / sixteenthMs));
   const playMin = (endMs - startMs) / 60000;
@@ -1469,6 +1530,25 @@ function generateChartOnset(
   }
   // 特別ノーツ (ウィンク音の真ん中レーンなど) を最後に置く。
   notes = applySpecialNotes(notes, song, endMs);
+  // 区間別オフセット + パリティシフト + 難易度別オフセット: 譜面時刻 (grid)
+  // ごとにシフトを適用する。判定・表示は grid 時刻基準 (RhythmGame の
+  // nowMs は音源時刻 - base offset) なので、シフト済みノーツ時刻がそのまま
+  // 音源イベント時刻と一致する。ホールドの終端も head と同じシフトを受ける。
+  // 区間・パリティシフトは適用前の grid 時刻で決まる (パリティは元の16分
+  // ステップで判定)。難易度シフトは難易度ごとに一定。
+  if ((song.offsetSections && song.offsetSections.length > 0) ||
+      (song.parityShiftMs ?? 0) !== 0 ||
+      difficultyShiftMs(song, difficulty) !== 0) {
+    for (const n of notes) {
+      const d = sectionShiftMs(song, n.time) + parityShiftMs(song, n.time) +
+        difficultyShiftMs(song, difficulty);
+      if (d !== 0) {
+        n.time += d;
+        if (n.endTime !== undefined) n.endTime += d;
+      }
+    }
+    notes.sort((a, b) => a.time - b.time || a.lane - b.lane);
+  }
   const taps = notes.filter((n) => n.type === "tap").length;
   const holds = notes.length - taps;
   const totalJudgments = taps + holds * 2;
@@ -1487,7 +1567,7 @@ export function generateChart(song: RhythmSong, difficulty: RhythmDifficulty): R
     const beatMs = 60000 / song.bpm;
     const sixteenthMs = beatMs / 4;
     const startMs = 8 * beatMs;
-    const endMs = song.durationSec * 1000 - (song.offsetMs ?? 0) - 1500;
+    const endMs = song.durationSec * 1000 - minOffsetMs(song) - 1500;
     const totalSteps = Math.max(0, Math.floor((endMs - startMs) / sixteenthMs));
     if (levels.length >= totalSteps + 1) {
       return generateChartOnset(song, difficulty, levels);

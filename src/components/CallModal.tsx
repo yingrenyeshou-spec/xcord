@@ -32,12 +32,27 @@ function formatDuration(sec: number) {
 // 1:1 通話モーダル。通話時間の表示 / 切断時の DB ログ保存 / 「不在着信」「何分電話したか」の記録を行う
 export default function CallModal({ callId, myUserId, partnerName, video, isIncoming, onAccept, onDecline, onEnd, autoStart, partnerUserId, floating }: CallModalProps) {
   const { localStream, remotePeers, connected, videoEnabled, audioEnabled, screenSharing, localScreenStream, remoteScreenSharing, startCall, endCall, toggleVideo, toggleAudio, toggleScreenShare } = useWebRTCCall();
-  const localVideoRef = useRef<HTMLVideoElement>(null);
-  const remoteVideoRef = useRef<HTMLVideoElement>(null);
+  // 2026-11-23 ビデオ通話修正: <video> への srcObject 割当てはコールバック ref
+  // で行う。useEffect + 依存配列では直せない理由が 2 つある。
+  // (1) CallModal は floating (ゲーム中) と全画面で描画ルートが別れており、
+  // /games を出入りするたび・画面共有の切替のたび・カメラの ON/OFF のたびに
+  // <video> 要素が作り直される。effect はストリームが変わらないと再実行されない。
+  // (2) FloatingCallWindow は初期位置 pos が決まるまで子要素を描画しない
+  // (if (!pos) return null)。floating への切替直後は ref がまだ null で、
+  // effect が走っても割当てがスキップされ、子要素が後からマウントされても
+  // effect は再実行されない。コールバック ref は要素のマウント時に必ず呼ばれ、
+  // ストリームが変われば React が付け直すため、どちらの経路でも映る。
+  // 音声チャンネル側 (GameVideoCall の LocalVideoTile) と同じ方式。
+  // (#11 の muted と同じ系統の不具合。)
+  const localVideoRef = useCallback((el: HTMLVideoElement | null) => {
+    if (el && localStream) el.srcObject = localStream;
+  }, [localStream]);
+  const remoteVideoRef = useCallback((el: HTMLVideoElement | null) => {
+    if (el && remotePeers[0]?.stream) el.srcObject = remotePeers[0].stream;
+  }, [remotePeers]);
   // D5: 自分の共有画面の表示用。
-  const localScreenVideoRef = useRef<HTMLVideoElement>(null);
-  useEffect(() => {
-    if (localScreenVideoRef.current) localScreenVideoRef.current.srcObject = localScreenStream;
+  const localScreenVideoRef = useCallback((el: HTMLVideoElement | null) => {
+    if (el) el.srcObject = localScreenStream;
   }, [localScreenStream]);
   // D5: 1:1通話のスピーカーミュート（デフン）。DM通話はボイスチャンネルの
   // サーバー部屋を使わないためローカルのみ：相手の音声（remote video 要素）を
@@ -101,13 +116,6 @@ export default function CallModal({ callId, myUserId, partnerName, video, isInco
     callListenersCleanupRef.current?.();
     callListenersCleanupRef.current = null;
   }, []);
-
-  useEffect(() => {
-    if (localVideoRef.current && localStream) localVideoRef.current.srcObject = localStream;
-  }, [localStream]);
-  useEffect(() => {
-    if (remoteVideoRef.current && remotePeers[0]?.stream) remoteVideoRef.current.srcObject = remotePeers[0].stream;
-  }, [remotePeers]);
 
   // WebRTC 接続が完了した時に "answeredAt" を記録
   useEffect(() => {
