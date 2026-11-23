@@ -46,8 +46,8 @@ export default function StagePanel({
   meId: string;
 }) {
   const url = `/api/servers/${serverId}/channels/${channelId}/stage`;
-  const { data: state, mutate } = useSWR<StageState>(url, fetcher, { refreshInterval: 15000 });
-  const { joined, channelId: activeChannelId, audioEnabled, toggleAudio, setStageAudience } = useVoiceCall();
+  const { data: state, mutate } = useSWR<StageState>(url, fetcher, { refreshInterval: 30000 });
+  const { joined, channelId: activeChannelId, audioEnabled, setStageAudience, forceMuteAudio, pttActive } = useVoiceCall();
   const [busy, setBusy] = useState(false);
 
   const isThisChannel = joined && activeChannelId === channelId;
@@ -71,10 +71,14 @@ export default function StagePanel({
 
   // 聴衆はマイクを使えない。参加中にミュートを外しても直ちにミュートへ戻す。
   // サーバー側の voice:join はチャンネル種別を見ないため、クライアント側のゲート。
+  // 2026-11-23 1341 #4: toggleAudio() だと PTT 中は早期 return して Vキー
+  // 押下中の降格で音が漏れるため、forceMuteAudio() (トラック直接 off＋
+  // voice:toggle-audio audio:false) を使う。pttActive も見る (PTT 中は
+  // audioEnabled=false でも Vキーでトラックが開いているため)。
   useEffect(() => {
     if (!state) return;
-    if (isThisChannel && !isSpeaker && audioEnabled) toggleAudio();
-  }, [state, isThisChannel, isSpeaker, audioEnabled, toggleAudio]);
+    if (isThisChannel && !isSpeaker && (audioEnabled || pttActive)) forceMuteAudio();
+  }, [state, isThisChannel, isSpeaker, audioEnabled, pttActive, forceMuteAudio]);
 
   // 聴衆かどうかをボイスフックへ伝える。PTT のキー操作はこのフラグを見て
   // 聴衆の発言を止める（toggleAudio は PTT 中 return するため、この同期がないと

@@ -12,6 +12,7 @@ import { Plus, Compass, Settings, Sparkles } from "lucide-react";
 import { getUiModeSpec } from "@/lib/uiModeSpec";
 import CreateServerModal from "@/components/CreateServerModal";
 import { useReadStatesCached } from "@/hooks/useSharedData";
+import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
 
 const fetcher = async (url: string) => {
   const r = await fetch(url);
@@ -63,9 +64,10 @@ export default function MobileServerStrip({ uiMode = "hybrid" }: { uiMode?: stri
             <Link key={s.id} href={`/servers/${s.id}`} className="mobile-server-item" title={s.name}>
               <span
                 className={`mobile-server-avatar ${hasUnread ? "is-unread" : ""}`}
-                style={{ background: s.iconUrl ? undefined : "var(--bg-tertiary)" }}
+                style={{ background: s.iconUrl && isAllowedPostImageUrl(s.iconUrl) ? undefined : "var(--bg-tertiary)" }}
               >
-                {s.iconUrl ? (
+                {/* B1以前の任意ホストアイコンは描画せずイニシャルに落とす。 */}
+                {s.iconUrl && isAllowedPostImageUrl(s.iconUrl) ? (
                   <img loading="lazy" src={s.iconUrl} className="w-full h-full rounded-[inherit] object-cover" alt="" />
                 ) : (
                   s.name.slice(0, 2).toUpperCase()

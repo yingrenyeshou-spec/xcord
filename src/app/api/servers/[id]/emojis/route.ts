@@ -41,7 +41,8 @@ export async function GET(_: Request, context: { params: Promise<{ id: string }>
     return NextResponse.json({ error: "このサーバーのメンバーではありません" }, { status: 403 });
   }
   const emojis = await prisma.serverEmoji.findMany({ where: { serverId: params.id }, orderBy: { createdAt: "asc" } });
-  return NextResponse.json(emojis);
+  // B1以前の任意ホスト絵文字はレスポンスから落とす (描画側でも弾く)。
+  return NextResponse.json(emojis.filter((e) => isAllowedPostImageUrl(e.imageUrl)));
 }
 
 // 絵文字の追加(オーナー、またはMANAGE_EMOJIS権限を持つメンバー。1サーバー最大50個)

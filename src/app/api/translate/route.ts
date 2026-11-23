@@ -28,6 +28,30 @@ const FETCH_TIMEOUT_MS = 6000;
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const CACHE_MAX = 500;
 
+// MyMemory 匿名枠は 1日 5000 文字 (サーバー egress IP 共有)。ユーザー毎の
+// 回数制限だけでは 1ユーザー 3リクエストで枯渇するため、サーバー側で日次
+// 文字数バジェットを持つ。予算切れのチャンクは MyMemory を飛ばして Google
+// へ直接フォールバックする (サービス停止ではなく品質の低下に留める)。
+// 既存の翻訳キャッシュと同じくプロセス内メモリ管理 (単一インスタンス運用)。
+const MYMEMORY_DAILY_BUDGET_CHARS = 5000;
+let myMemoryBudgetDay = "";
+let myMemoryBudgetUsed = 0;
+
+function myMemoryBudgetRemaining(): number {
+  const today = new Date().toISOString().slice(0, 10);
+  if (today !== myMemoryBudgetDay) {
+    myMemoryBudgetDay = today;
+    myMemoryBudgetUsed = 0;
+  }
+  return Math.max(0, MYMEMORY_DAILY_BUDGET_CHARS - myMemoryBudgetUsed);
+}
+
+function consumeMyMemoryBudget(chars: number): boolean {
+  if (myMemoryBudgetRemaining() < chars) return false;
+  myMemoryBudgetUsed += chars;
+  return true;
+}
+
 const cache = new Map<string, { at: number; text: string }>();
 
 // 日本語を含む、またはラテン文字を含まないテキストは翻訳対象外
@@ -106,7 +130,11 @@ async function translateText(text: string): Promise<string | null> {
   const chunks = splitIntoChunks(text);
   const out: string[] = [];
   for (const chunk of chunks) {
-    const translated = (await translateMyMemoryChunk(chunk)) ?? (await translateGoogleChunk(chunk));
+    // 日次バジェット内でのみ MyMemory を試す (試行時に文字数を消費する)。
+    // 予算切れなら Google へ直接フォールバックする。
+    const translated = consumeMyMemoryBudget(chunk.length)
+      ? (await translateMyMemoryChunk(chunk)) ?? (await translateGoogleChunk(chunk))
+      : await translateGoogleChunk(chunk);
     if (!translated) return null;
     out.push(translated);
   }

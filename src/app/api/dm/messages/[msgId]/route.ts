@@ -67,7 +67,10 @@ export async function DELETE(_: Request, context: { params: Promise<{ msgId: str
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
 
-  const msg = await prisma.directMessage.findUnique({ where: { id: params.msgId } });
+  // 2026-11-23 1341 #7: DELETE にも PATCH と同じ期限フィルタを付ける。
+  // 従来は素の findUnique だったため、API 直叩きで期限切れ (画面上は既に
+  // 消えている) メッセージを削除でき、dm:deleted が相手画面へ配信された。
+  const msg = await prisma.directMessage.findFirst({ where: { id: params.msgId, ...notExpiredWhere() } });
   if (!msg) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
   if (msg.senderId !== session.user.id) return NextResponse.json({ error: "権限がありません" }, { status: 403 });
   // 2026-11-22 05:41 #4: DELETE にも PATCH と同じ双方向ブロック確認を入れる。

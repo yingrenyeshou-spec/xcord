@@ -5,7 +5,17 @@ import { useRef, useState } from "react";
 import Link from "next/link";
 import { CalendarClock, Pencil, Trash2, X } from "lucide-react";
 
-const fetcher = (url: string) => fetch(url).then((r) => r.json());
+// 2026-11-23 0341 #16: !r.ok 時に throw し、SWR の error でエラー表示を出す
+// (従来は { error } が data になり「予約中の投稿はありません」と誤表示された)。
+const fetcher = async (url: string) => {
+  const r = await fetch(url);
+  if (!r.ok) {
+    const err: any = new Error(`読み込みに失敗しました (${r.status})`);
+    err.status = r.status;
+    throw err;
+  }
+  return r.json();
+};
 
 const VISIBILITY_LABELS: Record<string, string> = {
   public: "公開",
@@ -24,7 +34,7 @@ function toLocalInputValue(iso: string): string {
 }
 
 export default function ScheduledPage() {
-  const { data, mutate } = useSWR("/api/scheduled-posts", fetcher);
+  const { data, error: scheduledError, mutate } = useSWR("/api/scheduled-posts", fetcher);
   const [cancelling, setCancelling] = useState<string | null>(null);
   const posts: any[] = data?.posts || [];
 
@@ -115,7 +125,13 @@ export default function ScheduledPage() {
       </div>
       <div className="p-4 space-y-3 max-w-2xl">
         <p className="text-sm text-muted">指定した時刻になると自動で投稿されます。予約は30日先まで、{posts.length}件予約中です。「編集」から本文・日時・公開範囲を変更できます。</p>
-        {posts.length === 0 ? (
+        {scheduledError && (
+          <div className="p-8 text-center text-muted animate-fade-in">
+            <p>予約投稿を読み込めませんでした</p>
+            <button onClick={() => mutate()} className="btn mt-4">再試行</button>
+          </div>
+        )}
+        {!scheduledError && posts.length === 0 ? (
           <div className="text-center text-muted py-12">
             予約中の投稿はありません。<br />
             ホームの投稿欄にある時計アイコンから予約できます。

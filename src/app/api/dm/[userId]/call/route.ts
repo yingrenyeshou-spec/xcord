@@ -57,6 +57,27 @@ export async function POST(req: Request, context: { params: Promise<{ userId: st
   if (existingRinging) {
     return NextResponse.json({ ok: true, video: existingRinging.video, callId: existingRinging.id, alreadyRinging: true });
   }
+  // 2026-11-23 1341 #1 [Med]: 通話中の二重発信ガード (サーバー側)。
+  // クライアント側のガードはタブ単位のため、別タブなら2通話に同時参加できた。
+  // 発信者が別相手との通話中 (ringing 90秒以内／未終了の completed) なら 409。
+  // 同じ相手との通話は上の重複チェックが先に通すため、ここでは別相手だけ見る。
+  // completed＋endedAt 未設定がクラッシュ等で残ると永久に弾いてしまうため、
+  // 応答から 24時間以内のものだけ見る。
+  const activeCutoff = new Date(Date.now() - 24 * 60 * 60 * 1000);
+  const otherActiveCall = await prisma.dMCallLog.findFirst({
+    where: {
+      OR: [
+        { fromId: session.user.id, toId: { not: target.id }, status: "ringing", startedAt: { gt: ringingCutoff } },
+        { fromId: { not: target.id }, toId: session.user.id, status: "ringing", startedAt: { gt: ringingCutoff } },
+        { fromId: session.user.id, toId: { not: target.id }, status: "completed", endedAt: null, answeredAt: { gt: activeCutoff } },
+        { fromId: { not: target.id }, toId: session.user.id, status: "completed", endedAt: null, answeredAt: { gt: activeCutoff } },
+      ],
+    },
+    select: { id: true },
+  });
+  if (otherActiveCall) {
+    return NextResponse.json({ error: "通話中です。現在の通話を終了してから発信してください" }, { status: 409 });
+  }
   // 通話開始の連打で相手の着信モーダルを埋めたり DMCallLog を増やしたり
   // できないよう、発信者ごとに 5 回/分に制限する。
   if (await isRateLimited(`dm-call:${session.user.id}`, 5, 60_000)) {
@@ -143,11 +164,21 @@ export async function PATCH(req: Request, context: { params: Promise<{ userId: s
     // 応答できるのは着信側 (record.toId) のみ。発信者が自分の未応答の
     // 発信に answer を PATCH して不在着信を「応答済み」にできないようにする。
     if (meId !== record.toId) return NextResponse.json({ error: "応答できるのは着信側のみです" }, { status: 403 });
+    // 2026-11-23 0541 #2: 呼び出し中 (ringing) の通話だけ応答できる。
+    // 終了済み・missed／declined／failed／cancelled を後から「応答済み」
+    // (completed) に書き換えられないようにする。
+    if (record.status !== "ringing") return NextResponse.json({ error: "この通話はもう応答できません" }, { status: 409 });
     await prisma.dMCallLog.update({
       where: { id: record.id },
       data: { answeredAt: new Date(), status: "completed" },
     });
   } else if (action === "end") {
+    // 2026-11-23 0541 #2: 終了済み (endedAt あり) や missed／declined／
+    // failed／cancelled を後から書き換えられないようにする。end を受け付
+    // けるのは ringing か、未終了の completed (通話中) のみ。両者がほぼ
+    // 同時に end を送った場合、2通目は 409 になる (1通目で endedAt が立つ)。
+    const endable = record.status === "ringing" || (record.status === "completed" && !record.endedAt);
+    if (!endable) return NextResponse.json({ error: "この通話は既に終了しています" }, { status: 409 });
     // 2026-11-22 1341 #4: 着信側が一度も応答していないまま通話が終わった場合は
     // 「不在着信」として残す。従来は発信者 (from) が PATCH したときだけ変換し、
     // 着信側が call:peer-left で handleEnd("completed") した場合は completed の

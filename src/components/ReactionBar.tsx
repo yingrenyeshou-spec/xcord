@@ -11,6 +11,7 @@ import { normalizeHandle } from "@/lib/displayName";
 import { useLongPress } from "@/hooks/useLongPress";
 import { isSuperEmoji, baseEmoji, isSuperEligible, toggleSuperEmoji } from "@/lib/superReaction";
 import { playUiSound } from "@/lib/uiSounds";
+import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
 
 export interface ReactionItem { emoji: string; count: number; reacted: boolean; }
 
@@ -121,7 +122,9 @@ export default function ReactionBar({
       {reactions.filter(r => r.count > 0).map((r) => {
         const displayEmoji = baseEmoji(r.emoji);
         const customMatch = displayEmoji.match(CUSTOM_EMOJI_RE);
+        // B1以前の任意ホスト絵文字は描画せず :name: テキストに落とす。
         const customUrl = customMatch ? emojiMap.get(customMatch[1]) : undefined;
+        const safeCustomUrl = customUrl && isAllowedPostImageUrl(customUrl) ? customUrl : undefined;
         const isSuper = isSuperEmoji(r.emoji);
         const superCapable = isSuperEligible(r.emoji) || isSuper;
         const pressingThis = lp.pressing && pressTargetRef.current === r.emoji;
@@ -141,8 +144,8 @@ export default function ReactionBar({
                     : r.reacted ? "border-[var(--accent)] bg-[var(--accent)]/15 animate-scale-in" : "border-app hover:bg-tertiary"}
                   ${pressingThis ? "scale-125" : ""}`}>
                 {isSuper && <span className="leading-none" aria-hidden>⚡</span>}
-                {customUrl ? (
-                  <img loading="lazy" src={customUrl} alt={displayEmoji} title={displayEmoji} className="emoji-btn-img" />
+                {safeCustomUrl ? (
+                  <img loading="lazy" src={safeCustomUrl} alt={displayEmoji} title={displayEmoji} className="emoji-btn-img" />
                 ) : (
                   <span className={`${isSuper ? "text-xl" : "text-base"} leading-none`}>{displayEmoji}</span>
                 )}

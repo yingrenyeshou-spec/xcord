@@ -6,7 +6,7 @@ import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
 import { dmCreateSchema } from "@/lib/validation";
 import { prismaErrorResponse } from "@/lib/apiErrors";
-import { pushDmMessage, pushUnreadChanged } from "@/lib/realtimeNotify";
+import { pushDmMessage } from "@/lib/realtimeNotify";
 import { hasActiveTimeout } from "@/lib/timeout";
 import { ensureDMRequest } from "@/lib/dmRequests";
 import { encrypt } from "@/lib/dmCrypto";
@@ -74,8 +74,12 @@ export async function GET(req: Request, context: { params: Promise<{ userId: str
   // 返信ジャンプで、最新 50 件に無い古いメッセージへ飛ぶため (チャンネルと同じ仕組み)。
   const aroundParam = searchParams.get("around");
   if (aroundParam) {
-    const target = await prisma.directMessage.findUnique({
-      where: { id: aroundParam },
+    // 2026-11-21 21:41 #8: 対象取得にも期限切れフィルタを付ける。
+    // findUnique は where に一意キーしか取れないため findFirst に変え、
+    // notExpiredWhere() を AND する。期限切れなら target が null になり
+    // 下の [] 返却に流れる (前後 12/13 件のクエリと同じ条件)。
+    const target = await prisma.directMessage.findFirst({
+      where: { id: aroundParam, AND: [notExpiredWhere()] },
       select: { id: true, senderId: true, receiverId: true, createdAt: true },
     });
     if (
@@ -156,16 +160,13 @@ export async function GET(req: Request, context: { params: Promise<{ userId: str
     },
   });
 
-  // 初回表示（before なし）のときだけ既読化する。過去分を辿る取得では
-  // すでに開いた会話の既読状態を変えない。期限切れのものは既読化しない。
-  if (!beforeDate) {
-    const marked = await prisma.directMessage.updateMany({
-      where: { senderId: other, receiverId: me, read: false, AND: [notExpiredWhere()] },
-      data: { read: true },
-    });
-    // 既読にした分、自分の全端末のバッジを更新させる
-    if (marked.count > 0) pushUnreadChanged([me], { kind: "dm", partnerId: other });
-  }
+  // 2026-11-23 1341 #5: 履歴 GET での自動既読化をやめた。従来は初回表示
+  // (before なし) のたびに既読化していたため、バックグラウンドタブで開いた
+  // だけ (中クリック・セッション復元・30秒ごとの SWR 再取得) でも、見てい
+  // ないのに送信者側へ「既読」が付いた。既読化は可視性チェック付きの
+  // POST /api/dm/[userId]/read (DM画面の markRead) だけに集約する。
+  // (markRead は画面を開いた時・タブに戻った時・新着受信時に走るため、
+  // 実際に見た場合の既読は従来通り付く。)
 
   return NextResponse.json(decryptMessages(messages.reverse()));
 }

@@ -23,7 +23,17 @@ import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
 import { findAttachmentMeta } from "@/lib/videoLimits";
 import { formatCount } from "@/lib/utils";
 
-const fetcher = (url: string) => fetch(url).then((r) => r.json());
+// 2026-11-23 0341 #9: !r.ok 時に throw する (従来は { error } を空配列化し、
+// 429 でも「まだ動画がありません」と誤表示されていた)。
+const fetcher = async (url: string) => {
+  const r = await fetch(url);
+  if (!r.ok) {
+    const err: any = new Error(`読み込みに失敗しました (${r.status})`);
+    err.status = r.status;
+    throw err;
+  }
+  return r.json();
+};
 const PAGE_SIZE = 50;
 
 // ショート動画フィード (TikTok / Reels / Shorts 風)。
@@ -85,6 +95,7 @@ export default function VideosPage() {
   const { data: session } = useSession();
   const meId = session?.user?.id;
   const [posts, setPosts] = useState<any[] | null>(null);
+  const [loadError, setLoadError] = useState(false);
   const [cursor, setCursor] = useState<string | null>(null);
   const [cursorId, setCursorId] = useState<string | null>(null);
   const [hasMore, setHasMore] = useState(true);
@@ -119,34 +130,59 @@ export default function VideosPage() {
       const data = await fetcher(
         `/api/posts?scope=video&cursor=${encodeURIComponent(cursor)}${cursorId ? `&cursorId=${encodeURIComponent(cursorId)}` : ""}`
       );
-      const list = Array.isArray(data) ? data : [];
+      // 2026-11-23 0341 #4: video スコープは { posts, hasMore, nextCursor,
+      // nextCursorId } を返す (サーバー駆動の hasMore)。旧形式の配列も両対応する。
+      const list = Array.isArray(data) ? data : (data?.posts ?? []);
       setPosts((prev) => {
         const existing = new Set((prev || []).map((p: any) => p.id));
         return [...(prev || []), ...list.filter((p: any) => !existing.has(p.id))];
       });
-      setCursor(list.length > 0 ? list[list.length - 1].createdAt : cursor);
-      setCursorId(list.length > 0 ? list[list.length - 1].id : cursorId);
-      setHasMore(list.length >= PAGE_SIZE);
+      if (!Array.isArray(data) && data?.nextCursor) {
+        setCursor(data.nextCursor);
+        setCursorId(data.nextCursorId ?? null);
+      } else {
+        setCursor(list.length > 0 ? list[list.length - 1].createdAt : cursor);
+        setCursorId(list.length > 0 ? list[list.length - 1].id : cursorId);
+      }
+      setHasMore(!Array.isArray(data) && typeof data?.hasMore === "boolean" ? data.hasMore : list.length >= PAGE_SIZE);
+    } catch {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "続きの動画を読み込めませんでした", kind: "discord" } }));
     } finally {
       setLoadingMore(false);
     }
   }, [cursor, cursorId, hasMore, loadingMore]);
 
+  // 2026-11-23 0341 #9: 初回取得に try/catch を付け、失敗時はエラー表示＋
+  // 再試行ボタンを出す (従来は通信失敗で「読み込み中...」のまま固まった)。
+  const loadFirstPage = useCallback(async () => {
+    setLoadError(false);
+    try {
+      const data = await fetcher("/api/posts?scope=video");
+      const list = Array.isArray(data) ? data : (data?.posts ?? []);
+      setPosts(list);
+      if (!Array.isArray(data) && data?.nextCursor) {
+        setCursor(data.nextCursor);
+        setCursorId(data.nextCursorId ?? null);
+      } else {
+        setCursor(list.length > 0 ? list[list.length - 1].createdAt : null);
+        setCursorId(list.length > 0 ? list[list.length - 1].id : null);
+      }
+      setHasMore(!Array.isArray(data) && typeof data?.hasMore === "boolean" ? data.hasMore : list.length >= PAGE_SIZE);
+    } catch {
+      setLoadError(true);
+      setPosts([]);
+    }
+  }, []);
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      const data = await fetcher("/api/posts?scope=video");
       if (cancelled) return;
-      const list = Array.isArray(data) ? data : [];
-      setPosts(list);
-      setCursor(list.length > 0 ? list[list.length - 1].createdAt : null);
-      setCursorId(list.length > 0 ? list[list.length - 1].id : null);
-      setHasMore(list.length >= PAGE_SIZE);
+      await loadFirstPage();
     })();
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [loadFirstPage]);
 
   // ユーザー投稿の末尾に近づいたら次のページを足す (公式動画の区間では足さない)。
   useEffect(() => {
@@ -227,6 +263,14 @@ export default function VideosPage() {
       {posts === null ? (
         <div className="flex min-h-0 flex-1 items-center justify-center">
           <div className="text-sm text-white/60">読み込み中...</div>
+        </div>
+      ) : loadError ? (
+        <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-6 text-center">
+          <div className="text-base font-bold text-white">動画を読み込めませんでした</div>
+          <div className="text-sm text-white/60">通信状態を確認して、もう一度お試しください</div>
+          <button onClick={() => void loadFirstPage()} className="mt-2 rounded-full bg-white px-5 py-2 text-sm font-bold text-black press-scale">
+            再試行
+          </button>
         </div>
       ) : feedItems.length === 0 ? (
         <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-6 text-center">
@@ -475,6 +519,10 @@ function VideoItem({
   const [copied, setCopied] = useState(false);
   const [burst, setBurst] = useState(0);
   const clickTimer = useRef<number | null>(null);
+  // 2026-11-23 1141 #15: PostCard と同じく連打ガードを付ける。
+  const likeBusyRef = useRef(false);
+  const repostBusyRef = useRef(false);
+  const bookmarkBusyRef = useRef(false);
 
   const likeReaction = reactions.find((r) => r.emoji === "❤️");
   const isLiked = !!likeReaction?.reacted;
@@ -544,7 +592,11 @@ function VideoItem({
   }, []);
 
   // PostCard と同じ API でいいねする (楽観的更新＋失敗時は戻す)。
+  // 2026-11-23 1141 #15: 失敗時は PostCard と同じく alert を出す
+  // (従来は無言でロールバックだけだった)。
   const toggleLike = useCallback(async () => {
+    if (likeBusyRef.current) return;
+    likeBusyRef.current = true;
     const wasLiked = isLiked;
     setReactions((prev) => {
       const idx = prev.findIndex((r) => r.emoji === "❤️");
@@ -561,8 +613,12 @@ function VideoItem({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ emoji: "❤️" }),
       });
-      if (!res.ok) throw new Error("failed");
-    } catch {
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data.error || "いいねに失敗しました");
+      }
+    } catch (e: any) {
+      alert(e?.message || "いいねに失敗しました");
       setReactions((prev) => {
         const idx = prev.findIndex((r) => r.emoji === "❤️");
         if (idx < 0) return prev;
@@ -570,25 +626,52 @@ function VideoItem({
         updated[idx] = { ...updated[idx], count: Math.max(0, updated[idx].count + (wasLiked ? 1 : -1)), reacted: wasLiked };
         return updated;
       });
+    } finally {
+      likeBusyRef.current = false;
     }
   }, [isLiked, post.id]);
 
   const toggleRepost = useCallback(async () => {
+    if (repostBusyRef.current) return;
+    repostBusyRef.current = true;
     const prev = reposted;
     setReposted(!prev);
     setRpCount((c: number) => c + (prev ? -1 : 1));
-    const res = await fetch(`/api/posts/${post.id}/repost`, { method: "POST" });
-    if (!res.ok) {
+    try {
+      const res = await fetch(`/api/posts/${post.id}/repost`, { method: "POST" });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        setReposted(prev);
+        setRpCount((c: number) => c + (prev ? 1 : -1));
+        alert(data.error || "リポストに失敗しました");
+      }
+    } catch {
       setReposted(prev);
       setRpCount((c: number) => c + (prev ? 1 : -1));
+      alert("リポストに失敗しました");
+    } finally {
+      repostBusyRef.current = false;
     }
   }, [reposted, post.id]);
 
   const toggleBookmark = useCallback(async () => {
+    if (bookmarkBusyRef.current) return;
+    bookmarkBusyRef.current = true;
     const wasBookmarked = bookmarked;
     setBookmarked(!wasBookmarked);
-    const res = await fetch(`/api/posts/${post.id}/bookmark`, { method: "POST" });
-    if (!res.ok) setBookmarked(wasBookmarked);
+    try {
+      const res = await fetch(`/api/posts/${post.id}/bookmark`, { method: "POST" });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        setBookmarked(wasBookmarked);
+        alert(data.error || "ブックマークに失敗しました");
+      }
+    } catch {
+      setBookmarked(wasBookmarked);
+      alert("ブックマークに失敗しました");
+    } finally {
+      bookmarkBusyRef.current = false;
+    }
   }, [bookmarked, post.id]);
 
   const share = useCallback(async () => {

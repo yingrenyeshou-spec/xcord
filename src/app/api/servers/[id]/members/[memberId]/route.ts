@@ -58,6 +58,13 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
   await prisma.notification.deleteMany({
     where: { type: "mention", recipientId: target.userId, serverId: params.id },
   }).catch(() => null);
+  // 2026-11-23 設定班 2341 #8: 同じく game_hosted 行も消す。従来は
+  // mention 行だけ掃除され、ゲーム開催通知が一覧・バッジに残って
+  // 開けないサーバーへ誘導していた (一覧・カウントの幽霊フィルタは
+  // ゲームの存在・ステータスしか見ず、メンバーシップは確認しないため)。
+  await prisma.notification.deleteMany({
+    where: { type: "game_hosted", recipientId: target.userId, serverId: params.id },
+  }).catch(() => null);
   if (!isSelf) await logAudit({ serverId: params.id, actorId: session.user.id, action: "member.kick", targetType: "user", targetId: target.userId, targetName: targetUser ? `@${targetUser.username}` : null });
   pushServerEvent(params.id, "server:member-update", { action: isSelf ? "left" : "removed", memberId: params.memberId, userId: target.userId });
   // 本人のサーバー一覧(サーバーレール)を更新し、そのサーバーを開いていれば画面から退出させる

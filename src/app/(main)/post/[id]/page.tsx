@@ -227,8 +227,20 @@ export default function PostThreadPage() {
   );
   const loadMoreChildReplies = async (parentId: string) => {
     if (loadingChildId) return;
-    const cursor = childCursors[parentId];
+    let cursor = childCursors[parentId];
     if (cursor === null) return; // 読み切り
+    // 2026-11-23 0341 #11: 初回クリック (カーソル未設定) のとき、カーソル無しで
+    // 取ると先頭 50 件が返り、既に 50〜100 件読み込み済みだと何も増えない。
+    // 既読の子返信のうち最も古いもの (createdAt|id) からカーソルを作る。
+    if (cursor === undefined) {
+      const knownChildren = allReplies.filter((r: any) => r.parentId === parentId);
+      if (knownChildren.length > 0) {
+        const oldest = knownChildren.reduce((a: any, b: any) =>
+          new Date(a.createdAt).getTime() <= new Date(b.createdAt).getTime() ? a : b
+        );
+        cursor = `${new Date(oldest.createdAt).toISOString()}|${oldest.id}`;
+      }
+    }
     setLoadingChildId(parentId);
     try {
       const [iso, id] = cursor ? String(cursor).split("|") : ["", ""];
@@ -258,7 +270,11 @@ export default function PostThreadPage() {
 
   // 2026-11-22 日次 #5: 通信障害などで取得に失敗したときはスケルトンの
   // ままにせず、エラー表示＋再試行ボタンを出す。
+  // 2026-11-23 日次 #13: fetcher が付ける err.status で 404/403 を分ける
+  // (従来はどちらも同じ文言で、post.error 分岐は fetcher が throw するため到達不能だった)。
   if (postError && !post) {
+    const status = (postError as any)?.status as number | undefined;
+    const message = status === 404 ? "投稿が見つかりません" : status === 403 ? "この投稿は表示できません" : "投稿の読み込みに失敗しました";
     return (
       <div className="flex-1 overflow-y-auto">
         <header className="sticky top-0 bg-primary/90 backdrop-blur border-b border-app z-10 px-4 py-3 flex items-center gap-3">
@@ -268,7 +284,7 @@ export default function PostThreadPage() {
           <span className="font-bold text-lg">投稿</span>
         </header>
         <div className="p-8 text-center text-muted animate-fade-in">
-          <p>投稿の読み込みに失敗しました</p>
+          <p>{message}</p>
           <button onClick={() => mutate()} className="btn mt-4">再試行</button>
         </div>
       </div>
@@ -294,10 +310,6 @@ export default function PostThreadPage() {
       </div>
     );
   }
-  // 11:41 #14: 403 (API は { error: "この投稿は表示できません" } を返す)
-  // のときは「表示できません」と出す。404 は従来通り「投稿が見つかりません」。
-  if (post.error) return <div className="p-8 text-muted animate-fade-in">{post.error === "この投稿は表示できません" ? "この投稿は表示できません" : "投稿が見つかりません"}</div>;
-
   // 返信の公開範囲は親投稿以下に限定する（親が followers/close/self のとき
   // 返信が全体公開にならないようにする）。親の visibility が取れない場合は public。
   const parentVisibility: "public" | "followers" | "close" | "self" =
@@ -322,7 +334,7 @@ export default function PostThreadPage() {
         </section>
       )}
 
-      <PostCard post={post} onDelete={() => router.push("/home")} linkToThread={false} size="large" />
+      <PostCard key={post.id} post={post} onDelete={() => router.push("/home")} linkToThread={false} size="large" />
 
       {canReply ? (
       <div className="border-b border-app p-4">
@@ -345,7 +357,11 @@ export default function PostThreadPage() {
       )}
 
       <section className="reply-scroll-section" aria-label="返信スレッド">
-        {post.replies?.length > 0 && (
+        {/* 2026-11-23 日次 #15/#18: タブと空表示の条件を sortedReplies
+            (ライブ追加分を含む) ベースにする。従来は先頭ページの
+            post.replies で判定していたため、0 件スレッドへのライブ返信で
+            空表示とカードが同時に出たり、全件センシティブ非表示で空白になったりした。 */}
+        {sortedReplies.length > 0 && (
           <div className="flex items-center gap-1 px-4 pt-3 pb-1" role="tablist" aria-label="返信の並び替え">
             {(["oldest", "latest", "top"] as const).map((v) => (
               <button
@@ -360,7 +376,11 @@ export default function PostThreadPage() {
             ))}
           </div>
         )}
-        {post.replies?.length === 0 && <div className="p-8 text-center text-muted animate-fade-in">まだ返信がありません</div>}
+        {sortedReplies.length === 0 && (
+          <div className="p-8 text-center text-muted animate-fade-in">
+            {(post.replies?.length || 0) > 0 ? "表示できる返信がありません" : "まだ返信がありません"}
+          </div>
+        )}
         {sortedReplies.length > 0 && (
           <div className="reply-scroll-list">
             {sortedReplies.map((r: any, i: number) => (

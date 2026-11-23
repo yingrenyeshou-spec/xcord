@@ -1,3 +1,5 @@
+import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
+
 export type SavedAccount = {
   username: string;
   displayName?: string | null;
@@ -43,8 +45,11 @@ export function readSavedAccounts(): SavedAccount[] {
         username: String(item.username),
         displayName: typeof item.displayName === "string" ? item.displayName : "",
         bio: typeof item.bio === "string" ? item.bio : "",
-        avatarUrl: typeof item.avatarUrl === "string" ? item.avatarUrl : "",
-        bannerUrl: typeof item.bannerUrl === "string" ? item.bannerUrl : "",
+        // B1以前に保存された任意ホストのアバター／バナーは描画側で弾く
+        // (ログイン画面は認証前・自分の端末のみだが、念のため)。
+        // 許可外は空文字にしてイニシャル表示に落とす。
+        avatarUrl: typeof item.avatarUrl === "string" && isAllowedPostImageUrl(item.avatarUrl) ? item.avatarUrl : "",
+        bannerUrl: typeof item.bannerUrl === "string" && isAllowedPostImageUrl(item.bannerUrl) ? item.bannerUrl : "",
         xHandle: typeof item.xHandle === "string" ? item.xHandle : "",
         instagramHandle: typeof item.instagramHandle === "string" ? item.instagramHandle : "",
         theme: typeof item.theme === "string" ? item.theme : "",

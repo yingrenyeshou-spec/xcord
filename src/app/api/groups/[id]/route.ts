@@ -93,6 +93,12 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
     }
     data.onlyAdminsInvite = body.onlyAdminsInvite;
   }
+  // 2026-11-23 1341 #10: 認識できるフィールドが無いと data={} のまま
+  // update され、Prisma のクライアント検証で弾かれて 500 になる。兄弟
+  // ルートと同じく、空なら 400 を返す。
+  if (Object.keys(data).length === 0) {
+    return NextResponse.json({ error: "変更する項目がありません" }, { status: 400 });
+  }
   const group = await prisma.groupConversation.update({ where: { id: params.id }, data });
   // 2026-11-19 13:41 #12: 名前・アイコン・onlyAdminsInvite の変更を
   // 他のメンバーが見ている画面へ即時反映する (group:updated → mutateGroup())。

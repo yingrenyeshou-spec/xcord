@@ -5,7 +5,17 @@ import { Bookmark, FolderPlus, Search } from "lucide-react";
 import PostCard from "@/components/PostCard";
 import { useScrollMemory } from "@/hooks/useScrollMemory";
 
-const fetcher = (url: string) => fetch(url).then((r) => r.json());
+// 2026-11-23 0341 #2: !r.ok 時に throw し、SWR の error でエラー表示を出す
+// (従来は { error } が posts になり、配列スプレッドで白画面クラッシュした)。
+const fetcher = async (url: string) => {
+  const r = await fetch(url);
+  if (!r.ok) {
+    const err: any = new Error(`読み込みに失敗しました (${r.status})`);
+    err.status = r.status;
+    throw err;
+  }
+  return r.json();
+};
 
 // P1-13: ブックマークの検索 + フォルダ/コレクション (最小構成)。
 // - 検索: 本文の部分一致 (q)。入力は 400ms デバウンスしてから再取得する。
@@ -28,7 +38,11 @@ export default function BookmarksPage() {
   }, [q]);
 
   const key = `/api/posts?scope=bookmarks&folder=${encodeURIComponent(folder)}${debouncedQ ? `&q=${encodeURIComponent(debouncedQ)}` : ""}`;
-  const { data: posts, mutate } = useSWR(key, fetcher);
+  const { data: bookmarksData, error: bookmarksError, mutate } = useSWR(key, fetcher);
+  // 2026-11-23 0341 #6: ブックマーク一覧は { posts, hasMore, nextCursor,
+  // nextCursorId } を返す (サーバー駆動の hasMore)。旧形式の配列も両対応する。
+  const posts: any[] | undefined = Array.isArray(bookmarksData) ? bookmarksData : bookmarksData?.posts;
+  const serverHasMore: boolean | undefined = Array.isArray(bookmarksData) ? undefined : bookmarksData?.hasMore;
   const { data: folders, mutate: mutateFolders } = useSWR("/api/bookmarks/folders", fetcher);
   useScrollMemory(scrollRef, "bookmarks", !!posts);
 
@@ -42,8 +56,8 @@ export default function BookmarksPage() {
     setHasMore(true);
   }, [folder, debouncedQ]);
   useEffect(() => {
-    if (posts) setHasMore(posts.length >= 50);
-  }, [posts]);
+    if (posts) setHasMore(serverHasMore ?? posts.length >= 50);
+  }, [posts, serverHasMore]);
 
   const loadMore = async () => {
     if (loadingMore || !hasMore) return;
@@ -56,12 +70,14 @@ export default function BookmarksPage() {
     setLoadingMore(true);
     try {
       const data = await fetcher(`${key}&cursor=${encodeURIComponent(cursor)}${cursorId ? `&cursorId=${encodeURIComponent(cursorId)}` : ""}`);
-      const list = Array.isArray(data) ? data : [];
+      const list = Array.isArray(data) ? data : (data?.posts ?? []);
       setExtraPosts((prev) => {
         const existing = new Set([...(posts || []), ...prev].map((p: any) => p.id));
         return [...prev, ...list.filter((p: any) => !existing.has(p.id))];
       });
-      setHasMore(list.length >= 50);
+      setHasMore(!Array.isArray(data) && typeof data?.hasMore === "boolean" ? data.hasMore : list.length >= 50);
+    } catch {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "続きのブックマークを読み込めませんでした", kind: "discord" } }));
     } finally {
       setLoadingMore(false);
     }
@@ -74,14 +90,25 @@ export default function BookmarksPage() {
   const folderLabel = (f: string) => (f === "default" ? "未分類" : f);
 
   const moveToFolder = async (postId: string, target: string) => {
-    const res = await fetch(`/api/posts/${postId}/bookmark`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ folder: target }),
-    });
-    if (res.ok) {
+    // 2026-11-23 1141 #16: 失敗時に無言だったため alert を出し、mutate() で
+    // 表示を戻す (セレクトは SWR データ制御のため、失敗しても表示が戻らなかった)。
+    let res: Response | null = null;
+    try {
+      res = await fetch(`/api/posts/${postId}/bookmark`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ folder: target }),
+      });
+    } catch {
+      res = null;
+    }
+    if (res?.ok) {
       await mutate();
       await mutateFolders();
+    } else {
+      const data = await res?.json().catch(() => ({}));
+      alert(data?.error || "フォルダの移動に失敗しました");
+      await mutate();
     }
   };
 
@@ -151,7 +178,14 @@ export default function BookmarksPage() {
           </div>
         </header>
 
-        {!posts && (
+        {bookmarksError && (
+          <div className="p-8 text-center text-muted animate-fade-in">
+            <p>ブックマークを読み込めませんでした</p>
+            <button onClick={() => mutate()} className="btn mt-4">再試行</button>
+          </div>
+        )}
+
+        {!posts && !bookmarksError && (
           <div>
             {[0, 1, 2].map((i) => (
               <div key={i} className="border-b border-app px-4 py-3 flex gap-3 animate-fade-in" style={{ animationDelay: `${i * 60}ms` }}>
@@ -203,7 +237,7 @@ export default function BookmarksPage() {
             </div>
           </div>
         ))}
-        {posts && posts.length >= 50 && hasMore && (
+        {posts && hasMore && (
           <button onClick={loadMore} disabled={loadingMore} className="w-full py-3 text-sm text-muted hover:text-primary disabled:opacity-50">
             {loadingMore ? "読み込み中…" : "もっと見る"}
           </button>

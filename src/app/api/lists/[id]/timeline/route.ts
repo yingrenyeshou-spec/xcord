@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { isRateLimited } from "@/lib/rateLimit";
 import {
   buildVisibilityWhere,
   canViewPost,
@@ -22,6 +23,12 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   const meId = session.user.id;
+  // 2026-11-23 設定班 2341 #13: フィード・検索と同じ 30回/分に制限する。
+  // 従来は制限が無く、最大5バッチ×投稿＋リポストの2クエリという重い
+  // 取得を無制限に叩けた。
+  if (isRateLimited(`list-timeline:${meId}`, 30, 60_000)) {
+    return NextResponse.json({ error: "取得回数が多すぎます。少し待ってください" }, { status: 429 });
+  }
   // 2026-11-20 07:41 #15: JWT の isAdmin は陳腐化するため、DB で再確認する
   // (posts route と同じ requireAdminSession)。
   const isAdmin = session.user.isAdmin ? !!(await requireAdminSession()) : false;
@@ -112,18 +119,47 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
           },
     ],
   };
+  // 2026-11-23 設定班 2341 #14: 投稿 id とリポスト id は別名前空間のため、
+  // 1つの id を両クエリに当てると、境界アイテムと同一ミリ秒の投稿/
+  // リポストが次ページで再出現しうる。カーソルに投稿 id とリポスト id を
+  // 別々に持ち、各クエリは自分の種別の id だけを tie-break に使う。
+  // 境界時刻と等しいアイテムのうち、その種別が1件も表示されていない
+  // 場合 (id が空) は時刻を lte で含める (その種別の同ミリ秒アイテムは
+  // まだ1件も表示されていないため、欠落させてはいけない)。
+  // 送受信は nextCursorId に "p:<投稿id>|r:<リポストid>" と符号化する
+  // (クライアントは不透明な文字列として往復させるだけ。旧形式の素の
+  //  id が来た場合は両方の id として扱い、従来動作になる)。
+  type TlCursor = { createdAt: Date; postId: string; repostId: string };
+  const parseCursorIds = (s: string): { postId: string; repostId: string } => {
+    const m = s.match(/^p:([^|]*)\|r:(.*)$/);
+    if (m) return { postId: m[1], repostId: m[2] };
+    return { postId: s, repostId: s };
+  };
+  const encodeCursorId = (c: TlCursor): string => `p:${c.postId}|r:${c.repostId}`;
+  // 境界時刻と等しいアイテムのうち、最後に表示された投稿・リポストの id を求める。
+  const cursorIdsAt = (items: any[], at: Date): { postId: string; repostId: string } => {
+    const atMs = new Date(at).getTime();
+    const atItems = items.filter((x) => new Date(x._sortAt || x.createdAt).getTime() === atMs);
+    const postsAt = atItems.filter((x) => !x.repostId);
+    const repostsAt = atItems.filter((x) => x.repostId);
+    return {
+      postId: postsAt.length > 0 ? postsAt[postsAt.length - 1].id : "",
+      repostId: repostsAt.length > 0 ? repostsAt[repostsAt.length - 1].repostId : "",
+    };
+  };
   // 補充ループ用の複合カーソル条件 (createdAt, id) — posts route と同じ方式。
-  const cursorWhereFor = (cursor: { createdAt: Date; id: string } | null) => {
+  const cursorWhereFor = (cursor: TlCursor | null, kind: "post" | "repost") => {
     if (!cursor) return {};
-    if (cursor.id) {
+    const id = kind === "post" ? cursor.postId : cursor.repostId;
+    if (id) {
       return {
         OR: [
           { createdAt: { lt: cursor.createdAt } },
-          { createdAt: cursor.createdAt, id: { lt: cursor.id } },
+          { createdAt: cursor.createdAt, id: { lt: id } },
         ],
       };
     }
-    return { createdAt: { lt: cursor.createdAt } };
+    return { createdAt: { lte: cursor.createdAt } };
   };
 
   const include = {
@@ -176,8 +212,8 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
   const PAGE_SIZE = 50;
   const BATCH_SIZE = takeN(PAGE_SIZE);
   const MAX_BATCHES = 5;
-  let cursor: { createdAt: Date; id: string } | null = cursorDate
-    ? { createdAt: cursorDate, id: cursorIdParam }
+  let cursor: TlCursor | null = cursorDate
+    ? { createdAt: cursorDate, ...parseCursorIds(cursorIdParam) }
     : null;
   const collected: any[] = [];
   // 2026-11-21 B2 (daily #16): バッチが枯渇したかどうかで hasMore を決める。
@@ -187,7 +223,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
   for (let b = 0; b < MAX_BATCHES && collected.length < PAGE_SIZE; b++) {
     const [batch, repostsBatch] = await Promise.all([
       prisma.post.findMany({
-        where: { ...baseWhere, ...cursorWhereFor(cursor) },
+        where: { ...baseWhere, ...cursorWhereFor(cursor, "post") },
         orderBy: [{ createdAt: "desc" }, { id: "desc" }],
         take: BATCH_SIZE,
         include,
@@ -195,7 +231,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
       prisma.repost.findMany({
         where: {
           userId: { in: feedVisibleMemberIds },
-          ...cursorWhereFor(cursor),
+          ...cursorWhereFor(cursor, "repost"),
           post: { is: { AND: repostPostAnd } },
         },
         orderBy: [{ createdAt: "desc" }, { id: "desc" }],
@@ -220,7 +256,8 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
       (a, b) => new Date(b._sortAt).getTime() - new Date(a._sortAt).getTime()
     );
     const lastRaw = batchMerged[batchMerged.length - 1];
-    cursor = { createdAt: lastRaw._sortAt || lastRaw.createdAt, id: lastRaw.repostId || lastRaw.id };
+    const batchBoundaryAt = lastRaw._sortAt || lastRaw.createdAt;
+    cursor = { createdAt: batchBoundaryAt, ...cursorIdsAt(batchMerged, batchBoundaryAt) };
     collected.push(...batchMerged.filter((p) => !isMutedPost(p)));
     if (batch.length < BATCH_SIZE && repostsBatch.length < BATCH_SIZE) {
       exhausted = true;
@@ -280,13 +317,14 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
   // (_sortAt + repostId/post id) にする。
   const hasMore = collected.length > PAGE_SIZE || !exhausted;
   const boundary = collected.length > PAGE_SIZE ? posts[PAGE_SIZE - 1] : null;
-  const pageCursor = boundary
-    ? { createdAt: boundary._sortAt || boundary.createdAt, id: boundary.repostId || boundary.id }
+  const boundaryAt = boundary ? boundary._sortAt || boundary.createdAt : null;
+  const pageCursor: TlCursor | null = boundary
+    ? { createdAt: boundaryAt, ...cursorIdsAt(posts, boundaryAt) }
     : cursor;
   return NextResponse.json({
     items: shaped,
     hasMore,
     nextCursor: hasMore && pageCursor ? pageCursor.createdAt.toISOString() : null,
-    nextCursorId: hasMore && pageCursor ? pageCursor.id : null,
+    nextCursorId: hasMore && pageCursor ? encodeCursorId(pageCursor) : null,
   });
 }

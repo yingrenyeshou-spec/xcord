@@ -12,7 +12,7 @@ import { getAttachmentKind, getAttachmentFileName } from "@/lib/attachments";
 // 動画の事前チェック結果 (メタデータ/警告) は onMeta / onVideoWarning で呼び出し側へ返す。
 import { type AttachmentMeta } from "@/lib/videoLimits";
 
-export default function ImageUploadButton({ images, setImages, max = 4, className = "", folder = "posts", videoLimits, onMeta, onVideoWarning, deferUpload, onFilesSelected, disabled = false, title }: { images: string[]; setImages: Dispatch<SetStateAction<string[]>>; max?: number; className?: string; folder?: "posts" | "avatars" | "dm" | "channels" | "emojis" | "stories" | "servers"; videoLimits?: { maxSeconds: number; maxBytes: number }; onMeta?: (meta: AttachmentMeta[]) => void; onVideoWarning?: (warning: string) => void; /** D1: true のとき選んだ瞬間にアップロードせず、ファイルを呼び出し側へ渡すだけ（送信時にまとめて上げる）。 */ deferUpload?: boolean; onFilesSelected?: (files: File[]) => void; /** 2026-11-22 日次 #8: 投票作成中など、呼び出し側の都合で添付を禁じる。 */ disabled?: boolean; title?: string }) {
+export default function ImageUploadButton({ images, setImages, max = 4, className = "", folder = "posts", videoLimits, onMeta, onVideoWarning, deferUpload, onFilesSelected, disabled = false, title, showPreview = true }: { images: string[]; setImages: Dispatch<SetStateAction<string[]>>; max?: number; className?: string; folder?: "posts" | "avatars" | "dm" | "channels" | "emojis" | "stories" | "servers"; videoLimits?: { maxSeconds: number; maxBytes: number }; onMeta?: (meta: AttachmentMeta[]) => void; onVideoWarning?: (warning: string) => void; /** D1: true のとき選んだ瞬間にアップロードせず、ファイルを呼び出し側へ渡すだけ（送信時にまとめて上げる）。 */ deferUpload?: boolean; onFilesSelected?: (files: File[]) => void; /** 2026-11-22 日次 #8: 投票作成中など、呼び出し側の都合で添付を禁じる。 */ disabled?: boolean; title?: string; /** 2026-11-23 日次 #7: false のときサムネイル列を描かない (PostComposer 本体が大きなプレビューを持つため 2 重表示になる)。 */ showPreview?: boolean }) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -67,7 +67,7 @@ export default function ImageUploadButton({ images, setImages, max = 4, classNam
         className={`text-muted hover:accent transition-colors disabled:opacity-40 ${className}`} title={title || "ファイルを添付(画像・動画・音声・PDF・ZIPなど)"}>
         <Paperclip size={18} />
       </button>
-      {images.length > 0 && (
+      {showPreview && images.length > 0 && (
         <div className="flex gap-2 mt-2 flex-wrap">
           {images.map((url, i) => {
             const kind = getAttachmentKind(url);

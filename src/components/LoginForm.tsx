@@ -4,6 +4,7 @@ import { signIn } from "next-auth/react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { removeSavedAccount, SavedAccount, readSavedAccounts, cacheCurrentSessionToken, activateSavedAccount, ensureDeviceId } from "@/lib/savedAccounts";
+import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
 import { LogoMark } from "@/components/Logo";
 
 export default function LoginForm({ isAddMode = false }: { isAddMode?: boolean }) {
@@ -125,7 +126,8 @@ export default function LoginForm({ isAddMode = false }: { isAddMode?: boolean }
                       className="flex min-w-0 flex-1 items-center gap-3 text-left"
                     >
                       <div className="w-10 h-10 rounded-full accent-bg overflow-hidden flex items-center justify-center text-white font-bold shrink-0">
-                        {account.avatarUrl ? <img src={account.avatarUrl} alt="" className="w-full h-full object-cover" /> : account.displayName?.[0] || account.username[0]?.toUpperCase()}
+                        {/* B1以前の任意ホストアバターは描画せずイニシャルに落とす。 */}
+                        {account.avatarUrl && isAllowedPostImageUrl(account.avatarUrl) ? <img src={account.avatarUrl} alt="" className="w-full h-full object-cover" /> : account.displayName?.[0] || account.username[0]?.toUpperCase()}
                       </div>
                       <div className="min-w-0">
                         <div className="font-medium truncate">{account.displayName || account.username}</div>

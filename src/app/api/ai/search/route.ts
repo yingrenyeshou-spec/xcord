@@ -25,7 +25,11 @@ function extractKeywords(query: string): string[] {
       query
         .split(/[\s　,、。]+/)
         .map((w) => w.trim())
-        .filter((w) => w.length >= 2)
+        // 2026-11-23 設定班 2341 #10: 1文字の単語もキーワードとして残す。
+        // 従来は length >= 2 で捨てていたため、「猫 犬」は keywords が []
+        // になりフレーズ一致検索に落ち、複数語クエリが 0 件になっていた
+        // (日本語の1文字単語は猫・犬・雨・花・月など普通にある)。
+        .filter((w) => w.length >= 1)
         .slice(0, 6)
     )
   );
@@ -80,10 +84,24 @@ export async function POST(req: Request) {
   const mutedWords = mutedWordRows.map((w) => w.word.toLowerCase()).filter(Boolean);
   const hiddenAuthorIds = new Set(hides.map((h) => h.authorId).filter((x): x is string => !!x));
   const hiddenPostIds = new Set(hides.map((h) => h.postId).filter((x): x is string => !!x));
-  const isMutedPost = (p: { id: string; content: string | null; authorId: string }): boolean => {
+  // 2026-11-23 設定班 0741 #7 / 2341 #9 (同一原因のため1件として修正):
+  // ミュートワード判定を本文だけでなく引用文・投票文にも広げる。
+  // 従来は content だけを見て quotePost・poll を select すらしておらず、
+  // ミュートした単語が引用先や投票文にだけある投稿が AI の回答文と
+  // 「参照した投稿」に出ていた (通常検索は3箇所判定済み)。
+  const isMutedPost = (p: {
+    id: string;
+    content: string | null;
+    authorId: string;
+    quotePost?: { content: string | null } | null;
+    poll?: { question: string | null; options: { label: string }[] } | null;
+  }): boolean => {
     if (hiddenPostIds.has(p.id) || hiddenAuthorIds.has(p.authorId)) return true;
     if (mutedWords.length === 0) return false;
-    const text = (p.content || "").toLowerCase();
+    const pollText = p.poll
+      ? `${p.poll.question || ""} ${(p.poll.options || []).map((o: any) => o.label || "").join(" ")}`
+      : "";
+    const text = `${p.content || ""} ${p.quotePost?.content || ""} ${pollText}`.toLowerCase();
     return mutedWords.some((w) => w && text.includes(w));
   };
   const isVisibleCandidate = (p: {
@@ -135,6 +153,10 @@ export async function POST(req: Request) {
         visibility: true,
         createdAt: true,
         author: { select: { username: true, displayName: true, isPrivate: true } },
+        // 2026-11-23 設定班 0741 #7 / 2341 #9: ミュート判定のため引用文・
+        // 投票文も取得する (検索条件自体は既に引用・投票も対象)。
+        quotePost: { select: { content: true } },
+        poll: { select: { question: true, options: { select: { label: true } } } },
         _count: { select: { replies: true, reposts: true } },
       },
     });

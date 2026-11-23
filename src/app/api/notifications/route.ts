@@ -61,7 +61,10 @@ async function countUnreadNotifications(me: string): Promise<number> {
   const postById = new Map(existingPosts.map((p) => [p.id, p]));
   // 2026-11-22 0741 #16: 鍵アカ化＋フォロー解除で見られなくなった投稿への
   // メンション行は数えない。投稿者の isPrivate と自分のフォロー状態を見る。
-  const mentionPosts = postLinked.filter((n) => n.type === "mention");
+  // 2026-11-23 設定班 0741 #1: 同じ行が post 型 (購読通知) にも残るため
+  // 対象を post 型にも広げる。post 行の entityId は購読対象者の新投稿で、
+  // 投稿者＝actor のため同じ判定が使える。
+  const mentionPosts = postLinked.filter((n) => (n.type === "mention" || n.type === "post") && !n.serverId);
   const privateMentionAuthorIds = Array.from(
     new Set(
       mentionPosts
@@ -150,8 +153,9 @@ async function countUnreadNotifications(me: string): Promise<number> {
       if (!post) continue;
       // 2026-11-22 0741 #16: 鍵アカ化＋フォロー解除で見られなくなった
       // 投稿へのメンション行は数えない。
+      // 2026-11-23 設定班 0741 #1: post 型 (購読通知) にも同じチェックを広げる。
       if (
-        n.type === "mention" &&
+        (n.type === "mention" || n.type === "post") &&
         !n.serverId &&
         (post as any).author?.isPrivate &&
         post.authorId !== me &&
@@ -173,8 +177,14 @@ async function countUnreadNotifications(me: string): Promise<number> {
     }
     count += 1;
   }
+  // 2026-11-23 設定班 2341 #7: 返信グループは一覧に先頭 50 件しか出ない
+  // (「もっと見る」でも返信グループは返さない) のに、バッジは全件数えて
+  // いたため、51 件目以降は見られないのに数だけ増える不整合があった。
+  // 一覧と同じ先頭 50 グループ (lastSeenAt 降順) だけを合算する。
   const replyStates = await prisma.postReplyNotifState.findMany({
     where: { userId: me, read: false },
+    orderBy: { lastSeenAt: "desc" },
+    take: 50,
     select: { count: true },
   });
   count += replyStates.reduce((a, r) => a + (r.count || 0), 0);
@@ -299,7 +309,8 @@ export async function GET(req: Request) {
 
   // 2026-11-22 0741 #16: 鍵アカ化＋フォロー解除で見られなくなった投稿への
   // メンション行は一覧で陳腐化として消す。
-  const mentionPostNotifs = postLinked.filter((n) => n.type === "mention" && !n.serverId);
+  // 2026-11-23 設定班 0741 #1: post 型 (購読通知) にも同じチェックを広げる。
+  const mentionPostNotifs = postLinked.filter((n) => (n.type === "mention" || n.type === "post") && !n.serverId);
   const privateMentionAuthorIds = Array.from(
     new Set(
       mentionPostNotifs
@@ -410,8 +421,9 @@ export async function GET(req: Request) {
     }
     // 2026-11-22 0741 #16: 投稿者が鍵アカ化し、受信者がフォロー解除した
     // 投稿へのメンション行は開けないため陳腐化として消す。
+    // 2026-11-23 設定班 0741 #1: post 型 (購読通知) も同じく消す。
     if (
-      n.type === "mention" &&
+      (n.type === "mention" || n.type === "post") &&
       !n.serverId &&
       post.author?.isPrivate &&
       post.authorId !== me &&

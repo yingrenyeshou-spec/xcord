@@ -75,18 +75,33 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     return NextResponse.json({ ok: true, alreadyMember: true });
   }
 
-  // 2026-11-22 05:41 #9: メンバー数上限（100人）。招待前に数え、
-  // 上限に達していたら拒否する（無制限に大きくなるのを防ぐ）。
-  const memberCount = await prisma.groupMember.count({ where: { conversationId: params.id } });
-  if (memberCount >= 100) {
+  // 2026-11-23 1341 #12: 人数確認＋upsert をトランザクションに包む。
+  // 別々だった頃は、99人の状態で2件の同時招待が両方とも上限チェックを通過
+  // して 101人になりえた。Read Committed だけだと両方が count=99 を読んで
+  // しまうため Serializable＋P2034 リトライ (最大3回) で直列化する。
+  // (同じユーザーの同時招待は upsert が冪等なため、そもそも増えない。)
+  let joined = false;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      joined = await prisma.$transaction(async (tx) => {
+        const memberCount = await tx.groupMember.count({ where: { conversationId: params.id } });
+        if (memberCount >= 100) return false;
+        await tx.groupMember.upsert({
+          where: { conversationId_userId: { conversationId: params.id, userId } },
+          update: {},
+          create: { conversationId: params.id, userId },
+        });
+        return true;
+      }, { isolationLevel: "Serializable" });
+      break;
+    } catch (e: any) {
+      if (e?.code === "P2034" && attempt < 2) continue;
+      throw e;
+    }
+  }
+  if (!joined) {
     return NextResponse.json({ error: "このグループはメンバー上限（100人）に達しています" }, { status: 400 });
   }
-
-  await prisma.groupMember.upsert({
-    where: { conversationId_userId: { conversationId: params.id, userId } },
-    update: {},
-    create: { conversationId: params.id, userId },
-  });
   // 2026-11-22 0741 #7: 招待者をミュートした相手・グループ通知を OFF に
   // した相手には招待の DB行＋プッシュを送らない（招待自体は成立する）。
   // ブロックは上の招待行為レベルで既に 403。

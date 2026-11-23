@@ -23,8 +23,13 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
       owner: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
       members: {
         orderBy: { addedAt: "desc" },
+        // 2026-11-23 設定班 0741 #11: DB から取るときに membersLimit で
+        // 切る。従来は最大 500 人を全件取得してから JS で slice していた。
+        take: membersLimit,
         include: { user: { select: { id: true, username: true, displayName: true, avatarUrl: true } } },
       },
+      // 総件数は _count で取る (members は take で切られているため length は使えない)。
+      _count: { select: { members: true } },
     },
   });
   // 公開リストは誰でも見られる（所有者とブロック関係にある場合は隠す）。
@@ -50,7 +55,10 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
     const excludedIds = await getExcludedAuthorIds(session.user.id);
     members = list.members.filter((m) => !excludedIds.has(m.userId));
   }
-  const memberCount = members.length;
+  // 2026-11-23 設定班 0741 #11: 総件数は _count から取る (members は
+  // take で切られているため length では総数が分からない)。
+  // 非所有者の場合、ブロック/ミュートで弾いた分も総数に含まれる点に注意。
+  const memberCount = list._count.members;
   return NextResponse.json({ ...list, members: members.slice(0, membersLimit), memberCount, isMine: list.ownerId === session.user.id });
 }
 

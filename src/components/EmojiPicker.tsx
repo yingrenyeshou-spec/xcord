@@ -4,6 +4,7 @@ import { SmilePlus, Clock, Search, X } from "lucide-react";
 import useSWR from "swr";
 import { recordEmojiUse } from "@/lib/recentEmojis";
 import { useRecentEmojis } from "@/hooks/useRecentEmojis";
+import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
 
@@ -674,6 +675,8 @@ export default function EmojiPicker({
                       const name = token.slice(1, -1);
                       const found = (serverEmojis || []).find((e: any) => e.name === name);
                       if (!found) return null;
+                      // B1以前の任意ホスト絵文字は描画しない。
+                      if (!isAllowedPostImageUrl(found.imageUrl)) return null;
                       return <img loading="lazy" src={found.imageUrl} className="w-7 h-7 object-contain" alt={name} />;
                     }}
                   />
@@ -782,7 +785,8 @@ function CustomEmojiGrid({
 }) {
   return (
     <div className="grid grid-cols-6 gap-1.5">
-      {list.map((e: any) => (
+      {/* B1以前の任意ホスト絵文字は描画しない (API側でも落とすが二重に防ぐ)。 */}
+      {list.filter((e: any) => isAllowedPostImageUrl(e.imageUrl)).map((e: any) => (
         <button
           key={e.id}
           type="button"

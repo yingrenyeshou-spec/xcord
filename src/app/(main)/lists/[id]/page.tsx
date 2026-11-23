@@ -215,7 +215,10 @@ export default function ListTimelinePage() {
           <div className="min-w-0 flex-1">
             <div className="font-bold truncate">{list?.name ?? "リスト"}</div>
             <div className="text-xs text-muted truncate">
-              {list?.description || `メンバー ${list?.members?.length ?? 0}人`}
+              {/* 2026-11-23 設定班 0741 #12: メンバー数は API の総数 (memberCount)
+                  を使う。従来は表示中の members.length を使っていたため、
+                  51人以上のリストで「メンバー 50人」と出ていた。 */}
+              {list?.description || `メンバー ${list?.memberCount ?? list?.members?.length ?? 0}人`}
               {list && (list.isPublic ? " · 公開リスト" : " · 非公開リスト")}
               {list?.owner && !list.isMine && ` · 作成者 @${list.owner.username}`}
             </div>

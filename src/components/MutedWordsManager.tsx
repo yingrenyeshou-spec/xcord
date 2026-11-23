@@ -4,10 +4,17 @@ import { useState } from "react";
 import useSWR from "swr";
 import { X } from "lucide-react";
 
-const fetcher = (url: string) => fetch(url).then((r) => r.json());
+// 2026-11-23 設定班 0741 #16: !r.ok 時に throw する strict fetcher。
+// 従来は 401/500 時に {error} を返して words が空配列扱いになり、
+// エラー表示なしにミュートワード0件と誤表示されていた。
+const fetcher = async (url: string) => {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(`読み込みに失敗しました (${r.status})`);
+  return r.json();
+};
 
 export default function MutedWordsManager() {
-  const { data, mutate } = useSWR("/api/me/muted-words", fetcher);
+  const { data, error: loadError, mutate } = useSWR("/api/me/muted-words", fetcher);
   const [word, setWord] = useState("");
   const [error, setError] = useState("");
   const words: any[] = data?.words || [];
@@ -61,7 +68,8 @@ export default function MutedWordsManager() {
         <button className="btn" onClick={add}>追加</button>
       </div>
       {error && <div className="text-xs text-red-500 mt-2">{error}</div>}
-      {words.length > 0 && (
+      {loadError && <div className="text-xs text-red-500 mt-2">ミュートワードの読み込みに失敗しました<button className="underline ml-2" onClick={() => mutate()}>再読み込み</button></div>}
+      {!loadError && words.length > 0 && (
         <div className="flex flex-wrap gap-2 mt-3">
           {words.map((w) => (
             <span key={w.id} className="inline-flex items-center gap-1 px-2 py-1 rounded-full bg-tertiary text-sm">

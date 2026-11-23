@@ -365,6 +365,12 @@ async function fetchPinnedRaw(
     if (current.protocol !== "http:" && current.protocol !== "https:") {
       throw new Error("http/https のURLのみ取得できます");
     }
+    // fetchTrustedImage と同じく既定ポート (http:80 / https:443) 以外は
+    // 拒否する。任意ポートを許すと公開ホストのポート probe や非 HTTP
+    // サービスへの固定 GET に使える。
+    if (current.port && current.port !== (current.protocol === "https:" ? "443" : "80")) {
+      throw new Error("既定ポート以外のURLは利用できません");
+    }
     const resolved = await resolvePublicAddressForHost(current.hostname);
     const response = await requestPinned(current, resolved, maxBytes, timeoutMs);
     if ([301, 302, 303, 307, 308].includes(response.status)) {

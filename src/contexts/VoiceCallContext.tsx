@@ -35,6 +35,10 @@ interface VoiceCallContextValue {
   setPttEnabled: (next: boolean) => void;
   pttActive: boolean;
   setStageAudience: (next: boolean) => void;
+  /** ステージの聴衆かどうか (チャンネル画面・常駐バーが映像ボタンを隠すために読む)。 */
+  stageAudience: boolean;
+  /** 降格時の強制ミュート (PTT 中でもトラックを直接 off にする)。 */
+  forceMuteAudio: () => void;
   channelId: string | null;
   channelName: string | null;
   serverId: string | null;
@@ -174,8 +178,10 @@ export function VoiceCallProvider({ children }: { children: React.ReactNode }) {
   // サーバー側の voiceCanSpeak キャッシュは次の toggle-audio まで更新されない
   // ため、クライアント側で次のように補う：
   //  (1) 降格時：聴衆フラグを立て、マイクが生きていれば即ミュートする。
-  //      toggleAudio は voice:toggle-audio も送るため、サーバー側の
-  //      キャッシュもここで更新され、他参加者に声が届かなくなる。
+  //      2026-11-23 1341 #4: toggleAudio() 経由だと PTT 中は早期 return し、
+  //      Vキーを押している最中の1回分だけ音が漏れた。forceMuteAudio() は
+  //      トラックを直接 off にして voice:toggle-audio (audio:false) を送るため、
+  //      PTT 中の降格でも漏れない。
   //  (2) 昇格時：聴衆フラグを外す。PTTでなければ現在のマイク状態で
   //      toggle-audio を再送し、サーバーのキャッシュを更新する
   //      （PTTの場合は次のVキー押下で toggle-audio が送られる）。
@@ -194,9 +200,7 @@ export function VoiceCallProvider({ children }: { children: React.ReactNode }) {
       prevSpeakerRef.current = amSpeaker;
       if (!amSpeaker) {
         v.setStageAudience(true);
-        if (v.audioEnabled && !v.pttEnabled) v.toggleAudio();
-        // PTT 中は toggleAudio が return するため、Vキーを押している最中の
-        // 1回分だけ音が漏れうる（キー解放で止まる）。残存の既知の穴。
+        v.forceMuteAudio();
       } else {
         v.setStageAudience(false);
         if (!v.pttEnabled) {
@@ -342,6 +346,8 @@ export function VoiceCallProvider({ children }: { children: React.ReactNode }) {
         setPttEnabled: voice.setPttEnabled,
         pttActive: voice.pttActive,
         setStageAudience: voice.setStageAudience,
+        stageAudience: voice.stageAudience,
+        forceMuteAudio: voice.forceMuteAudio,
       }}
     >
       {children}

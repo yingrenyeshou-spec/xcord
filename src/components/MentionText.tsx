@@ -2,6 +2,8 @@
 import Link from "next/link";
 import useSWR from "swr";
 import { tokenizeContent, parseInviteCode, parsePostId, isSpecialMention, analyzeEmojiOnlyContent, looksLikeHtmlSnippet } from "@/lib/mentions";
+import { safeHref } from "@/lib/safeHref";
+import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
 import ServerInviteEmbed from "./ServerInviteEmbed";
 import PostEmbed from "./PostEmbed";
 import OgpCard from "./OgpCard";
@@ -108,8 +110,18 @@ export default function MentionText({
                 </Link>
               );
             }
+            // userinfo 付き URL (https://user:pass@host/...) は表示詐称に
+            // 使えるため safeHref で弾き、弾かれたらプレーンテキストで出す。
+            const href = safeHref(t.value);
+            if (!href) {
+              return (
+                <span key={i} className="break-all">
+                  {t.value}
+                </span>
+              );
+            }
             return (
-              <a key={i} href={t.value} target="_blank" rel="noopener noreferrer"
+              <a key={i} href={href} target="_blank" rel="noopener noreferrer"
                 onClick={(e) => e.stopPropagation()} className="accent hover:underline break-all">
                 {t.value}
               </a>
@@ -117,7 +129,8 @@ export default function MentionText({
           }
           if (t.type === "emoji") {
             const emojiData = emojiMap.get(t.value);
-            if (emojiData) {
+            // B1以前の任意ホスト絵文字は描画側で弾き、:name: のまま出す。
+            if (emojiData && isAllowedPostImageUrl(emojiData.url)) {
               return (
                 <img loading="lazy" key={i} src={emojiData.url} alt={`:${t.value}:`} 
                   title={`:${t.value}:${emojiData.serverName ? ` (${emojiData.serverName})` : ""}`}

@@ -13,6 +13,7 @@ import { isRateLimited } from "@/lib/rateLimit";
 import { pushPost, pushPostDeleted, pushPostUpdated, pushPostVisibilityNarrowed } from "@/lib/realtimeNotify";
 import { requireAdminSession } from "@/lib/requireAdmin";
 import { extractMentions } from "@/lib/mentions";
+import { runChatCommand } from "@/lib/chatCommands";
 
 // P1-13: 閲覧数の重複排除 (同一閲覧者・同一投稿・同一日は 1 回まで)。
 // 閲覧者の特定情報は保存しない。「誰が見たか」ではなく件数だけを数える。
@@ -122,6 +123,14 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
         // 2026-11-21: ゴミ箱の引用先を shape で null にするため。
         deletedAt: true,
         author: { select: authorSelect },
+        // 2026-11-23 1141 #13: 引用枠に投票を出すため引用先の投票も取る
+        // (結果表示のみのため votes は取らない)。
+        poll: {
+          include: {
+            options: { include: { _count: { select: { votes: true } } } },
+            votes: false,
+          },
+        },
       },
     },
     // 2026-11-17 19:41 連続スイープ #1: 詳細 GET にも投票を含める (フィードと同じ形)。
@@ -157,6 +166,14 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
           // 2026-11-21: ゴミ箱の引用先を shape で null にするため。
           deletedAt: true,
           author: { select: authorSelect },
+          // 2026-11-23 1141 #13: 引用枠に投票を出すため引用先の投票も取る
+          // (結果表示のみのため votes は取らない)。
+          poll: {
+            include: {
+              options: { include: { _count: { select: { votes: true } } } },
+              votes: false,
+            },
+          },
         },
       },
       // 2026-11-17 19:41 連続スイープ #1: メイン投稿にも投票を含める。
@@ -324,7 +341,12 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
     reposted: (p.reposts && p.reposts.length > 0) || false,
     bookmarked: bookmarkedIds.has(p.id),
     // 2026-11-21: ゴミ箱の引用先は表示しない (引用元の本文が漏れるため)。
-    quotePost: p.quotePost && canView(p.quotePost) && !p.quotePost.deletedAt ? p.quotePost : null,
+    // 2026-11-23 1141 #13: 引用先の投票も PollShape に整形する。
+    // 2026-11-23 日次 #17: 見られない引用先は quoteHidden を立てる。
+    quotePost: p.quotePost && canView(p.quotePost) && !p.quotePost.deletedAt
+      ? { ...p.quotePost, poll: p.quotePost.poll ? shapePoll(p.quotePost.poll, meId) : null }
+      : null,
+    quoteHidden: !!p.quotePostId && !(p.quotePost && canView(p.quotePost) && !p.quotePost.deletedAt),
     // 2026-11-17 19:41 連続スイープ #1: 投票も整形して返す (フィードの shape と同じ)。
     poll: (p as any).poll ? shapePoll((p as any).poll, meId) : null,
   });
@@ -424,7 +446,14 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   if (!parsed.success) return NextResponse.json({ error: "入力内容が不正です" }, { status: 400 });
   const body = parsed.data;
 
-  const content = body.content !== undefined ? body.content : post.content;
+  // 2026-11-23 0341 #18: 編集経路でもチャットコマンドを展開する
+  // (作成経路では展開されるのに編集では生テキストのままだった)。
+  // 展開後の 500 字チェックも行う (postEditSchema は展開前の文字数しか見ない)。
+  let content = body.content !== undefined ? body.content : post.content;
+  if (body.content !== undefined) {
+    content = runChatCommand(content) ?? content;
+    if (content.length > 500) return NextResponse.json({ error: "本文は500字までです" }, { status: 400 });
+  }
   const images = body.images !== undefined ? body.images : post.images;
   let visibility: PostVisibility = body.visibility !== undefined ? normalizeVisibility(body.visibility) : normalizeVisibility(post.visibility);
   // 2026-11-20 19:41 #1: 返信の公開範囲は親投稿以下にクランプする
@@ -495,6 +524,30 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
           votes: { where: { userId: session.user.id }, select: { optionId: true, userId: true } },
         },
       },
+      // 2026-11-23 1141 #2: 限定→公開の編集で pushPost する投稿にも
+      // 作成時と同じ quotePost (投票付き) を含める。従来は include が無く、
+      // 他人のタイムラインに引用ブロックなしで届いていた。
+      quotePost: {
+        select: {
+          id: true,
+          content: true,
+          images: true,
+          imageUrl: true,
+          createdAt: true,
+          authorId: true,
+          isAnnouncement: true,
+          visibility: true,
+          isSensitive: true,
+          deletedAt: true,
+          author: { select: authorSelect },
+          poll: {
+            include: {
+              options: { include: { _count: { select: { votes: true } } } },
+              votes: { where: { userId: session.user.id }, select: { optionId: true, userId: true } },
+            },
+          },
+        },
+      },
     },
   });
 
@@ -524,6 +577,10 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   // (reactions / quotePost / bookmarked は含まない。再取得側の shape で補う)。
   const responsePost = {
     ...updated,
+    // 2026-11-23 1141 #2/#13: 引用先の投票も PollShape に整形する。
+    quotePost: (updated as any).quotePost
+      ? { ...(updated as any).quotePost, poll: (updated as any).quotePost.poll ? shapePoll((updated as any).quotePost.poll, session.user.id) : null }
+      : null,
     poll: updated.poll ? shapePoll(updated.poll, session.user.id) : null,
   };
   // 19:41 #1: 編集を他のユーザーのタイムラインへ即時反映する。
@@ -534,7 +591,7 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   // 限定→公開: 新規投稿として配信する (持っていない人の一覧にピルで出す)
   //   + 既に持っている人向けに更新も送る (一覧の内容を最新化する)。
   if (post.visibility === "public" && visibility !== "public") {
-    await pushPostVisibilityNarrowed(params.id, session.user.id);
+    await pushPostVisibilityNarrowed(params.id, session.user.id, visibility);
   } else if (post.visibility !== "public" && visibility === "public") {
     pushPost(responsePost);
     await pushPostUpdated(responsePost);

@@ -6,17 +6,28 @@ import PostCard from "@/components/PostCard";
 import Avatar from "@/components/Avatar";
 import UserBadge from "@/components/UserBadge";
 import { useScrollMemory } from "@/hooks/useScrollMemory";
+import { useSession } from "next-auth/react";
 import { Hash, TrendingUp, Sparkles, Loader2, BookmarkPlus, X } from "lucide-react";
 
 // 2026-11-20 07:41 #4: !r.ok 時に throw する (429 等の {error} を
 // 配列として扱ってクラッシュするのを防ぐ。SWR の error で表示する)。
+// 2026-11-23 設定班 0741 #8: API の error 文面を拾って throw する。
+// 従来は本文を捨てて一律の文面にしていたため、400 の具体的な理由
+// (未対応の has: 演算子など) がユーザーに届かなかった。
 const fetcher = async (url: string) => {
   const r = await fetch(url);
-  if (!r.ok) throw new Error(`読み込みに失敗しました (${r.status})`);
+  if (!r.ok) {
+    const data = await r.json().catch(() => ({}));
+    throw new Error(data?.error || `読み込みに失敗しました (${r.status})`);
+  }
   return r.json();
 };
 
 export default function ExplorePage() {
+  // 2026-11-23 設定班 0741 #13: 未ログイン時は「保存」ボタンを出さない。
+  // 従来は未ログインでも出て、押すと 401 で「未認証」アラートになっていた。
+  const { status: sessionStatus } = useSession();
+  const isLoggedIn = sessionStatus === "authenticated";
   const [q, setQ] = useState("");
   // 2026-11-20 07:41 #13: 検索入力は 300ms デバウンスする (1 キー入力で
   // 2 エンドポイントを叩いて 30回/分制限に自ら到達するのを防ぐ)。
@@ -222,7 +233,7 @@ export default function ExplorePage() {
           >
             <Sparkles size={14} /> AI検索
           </button>
-          {q.trim() && !aiMode && !isSaved && (
+          {q.trim() && !aiMode && !isSaved && isLoggedIn && (
             <button
               type="button"
               onClick={saveSearch}
@@ -272,7 +283,7 @@ export default function ExplorePage() {
         <div className="card modal-panel">
           <div className="font-bold mb-2">ユーザー</div>
           <div className="text-sm text-red-400">
-            検索に失敗しました <button onClick={() => mutateUsers()} className="underline">再試行</button>
+            {usersError.message || "検索に失敗しました"} <button onClick={() => mutateUsers()} className="underline">再試行</button>
           </div>
         </div>
       )}
@@ -303,7 +314,10 @@ export default function ExplorePage() {
           <div className="font-bold mb-2">ツイート</div>
           {searchPostsError && (
             <div className="text-sm text-red-400 p-2">
-              検索に失敗しました <button onClick={() => mutateSearchPosts()} className="underline">再試行</button>
+              {/* 2026-11-23 設定班 0741 #8: API の 400 文面 (未対応演算子の
+                  案内など) をそのまま出す。一律「検索に失敗しました」では
+                  何が悪いのか分からず、再試行も同じ 400 を再発するだけだった。 */}
+              {searchPostsError.message || "検索に失敗しました"} <button onClick={() => mutateSearchPosts()} className="underline">再試行</button>
             </div>
           )}
           {!searchPosts && !searchPostsError && (
@@ -320,7 +334,9 @@ export default function ExplorePage() {
             </div>
           )}
           {searchPosts && searchItems.length === 0 && <div className="text-muted text-sm p-2">一致する投稿は見つかりませんでした</div>}
-          {[...searchItems, ...extraSearchPosts].map((p: any, i: number) => <PostCard key={p.id} post={p} onDelete={() => mutateSearchPosts()} index={i} />)}
+          {/* 2026-11-23 0341 #12: 削除後の再取得による二重表示を防ぐため、
+              描画時に id で dedup する (最新の投稿と同じ方式)。 */}
+          {[...searchItems, ...extraSearchPosts.filter((p: any) => !searchItems.some((q: any) => q.id === p.id))].map((p: any, i: number) => <PostCard key={p.id} post={p} onDelete={() => mutateSearchPosts()} index={i} />)}
           {searchPosts && hasMoreSearch && (
             <button onClick={loadMoreSearch} disabled={loadingMoreSearch} className="w-full py-3 text-sm text-muted hover:text-primary disabled:opacity-50">
               {loadingMoreSearch ? "読み込み中…" : "もっと見る"}

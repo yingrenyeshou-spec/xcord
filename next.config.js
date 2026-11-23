@@ -192,7 +192,10 @@ const nextConfig = {
             value: "camera=(self), microphone=(self), display-capture=(self), geolocation=(), payment=(), usb=()",
           },
           // Renderは常時HTTPS配信のため、今後もHTTPへ格下げされないようブラウザに強制する
-          { key: "Strict-Transport-Security", value: "max-age=31536000" },
+          // includeSubDomains: サブドメインもHTTPS必須に (Render の *.onrender.com は常時HTTPS)。
+          // preload: hstspreload.org への登録申請の前提条件。ヘッダー追加だけでは
+          // ブラウザのプリロードリストには載らないため、登録は別途申請が必要。
+          { key: "Strict-Transport-Security", value: "max-age=31536000; includeSubDomains; preload" },
         ],
       },
     ];

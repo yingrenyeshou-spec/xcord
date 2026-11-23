@@ -6,15 +6,26 @@ import { useEffect, useState } from "react";
 import ListsSection from "@/components/ListsSection";
 import Avatar from "@/components/Avatar";
 
-const fetcher = (url: string) => fetch(url).then((r) => r.json());
+// 2026-11-23 設定班 2341 #11: !r.ok 時に throw する strict fetcher。
+// 従来は 401/500 時に {error} を返して公開リストが空配列扱いになり、
+// 「公開リストはまだありません」と誤表示されていた。
+const fetcher = async (url: string) => {
+  const r = await fetch(url);
+  if (!r.ok) {
+    const data = await r.json().catch(() => ({}));
+    throw new Error(data?.error || `読み込みに失敗しました (${r.status})`);
+  }
+  return r.json();
+};
 
 // リストのトップ: 自分のリスト（作成・管理）と公開リストの発見。
 export default function ListsPage() {
-  const { data: publicLists } = useSWR("/api/lists/public", fetcher);
+  const { data: publicLists, error: publicListsError, mutate: mutatePublicLists } = useSWR("/api/lists/public", fetcher);
   // 2026-11-20 07:41 #20: 公開リストのページング。20 件ずつ「もっと見る」で
   // 追加する (複合カーソル)。
   const [extraLists, setExtraLists] = useState<any[]>([]);
   const [loadingMoreLists, setLoadingMoreLists] = useState(false);
+  const [loadMoreListsError, setLoadMoreListsError] = useState(false);
   const [hasMoreLists, setHasMoreLists] = useState(true);
   // 2026-11-22 1541 #18: /api/lists/public は { items, hasMore } を返す
   // (サーバー駆動の hasMore)。旧形式の配列のまま返る場合も両対応する。
@@ -28,6 +39,7 @@ export default function ListsPage() {
     const last = allPublicLists[allPublicLists.length - 1];
     if (!last?.updatedAt) return;
     setLoadingMoreLists(true);
+    setLoadMoreListsError(false);
     try {
       const data = await fetcher(`/api/lists/public?cursor=${encodeURIComponent(last.updatedAt)}&cursorId=${encodeURIComponent(last.id)}`);
       const list = Array.isArray(data) ? data : (data?.items ?? []);
@@ -37,6 +49,9 @@ export default function ListsPage() {
       });
       // 2026-11-22 1541 #18: サーバー返却の hasMore を使う。
       setHasMoreLists(data && !Array.isArray(data) ? !!data.hasMore : list.length >= 20);
+    } catch {
+      // 2026-11-23 設定班 2341 #11: 「もっと見る」の失敗も無言で終わらせない。
+      setLoadMoreListsError(true);
     } finally {
       setLoadingMoreLists(false);
     }
@@ -111,8 +126,10 @@ export default function ListsPage() {
 
         <section className="px-4 py-4">
           <h2 className="font-bold flex items-center gap-1.5 mb-3"><Globe size={16} /> 公開リスト</h2>
-          {!publicLists && <div className="text-sm text-muted">読み込み中...</div>}
-          {publicListItems.length === 0 && <div className="text-sm text-muted">公開リストはまだありません。</div>}
+          {!publicLists && !publicListsError && <div className="text-sm text-muted">読み込み中...</div>}
+          {publicListsError && <div className="text-sm text-red-400">公開リストの読み込みに失敗しました<button className="underline ml-2" onClick={() => mutatePublicLists()}>再読み込み</button></div>}
+          {!publicListsError && publicListItems.length === 0 && publicLists && <div className="text-sm text-muted">公開リストはまだありません。</div>}
+          {loadMoreListsError && <div className="text-sm text-red-400">追加の読み込みに失敗しました<button className="underline ml-2" onClick={() => loadMoreLists()}>再試行</button></div>}
           <div className="space-y-1">
             {allPublicLists?.map((l: any) => (
               <Link key={l.id} href={`/lists/${l.id}`} className="flex items-center gap-3 px-3 py-2 rounded-2xl hover:bg-tertiary">

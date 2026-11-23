@@ -42,7 +42,10 @@ export default function HashtagPage() {
   useEffect(() => {
     if (posts) setHasMore(postsHasMore);
   }, [posts]);
-  const allPosts = [...postItems, ...extraPosts];
+  // 2026-11-23 0341 #12: 削除後の再取得で先頭ページが詰まると、旧追加分の
+  // 先頭が両方に残って二重表示になるため、描画時に id で dedup する
+  // (探索「最新の投稿」と同じ方式)。
+  const allPosts = [...postItems, ...extraPosts.filter((p: any) => !postItems.some((q: any) => q.id === p.id))];
 
   const loadMore = async () => {
     if (loadingMore || !hasMore) return;

@@ -200,12 +200,18 @@ export default function ProfilePage() {
       const deletedId = typeof payload === "string" ? payload : payload?.postId;
       if (!deletedId) return;
       setExtraPosts((prev) => prev.filter((p: any) => p.id !== deletedId && p.repostId !== deletedId));
+      // 2026-11-23 1141 #17: メディアタブの追加分も絞り、再取得する
+      // (従来は投稿タブだけで、メディアタブに削除済み投稿が残り続けた)。
+      setExtraMedia((prev) => prev.filter((p: any) => p.id !== deletedId));
       mutatePosts();
       mutatePinned();
+      mutateMedia();
     };
     const onUpdated = () => {
       mutatePosts();
       mutatePinned();
+      // 2026-11-23 1141 #17: メディアタブも再取得する。
+      mutateMedia();
     };
     s.on("post:deleted", onDeleted);
     s.on("post:updated", onUpdated);
@@ -263,31 +269,45 @@ export default function ProfilePage() {
   };
 
   const sendFriendRequest = async () => {
+    // 2026-11-23 設定班 0741 #14 / 2341 #2 (同一原因のため1件として修正):
+    // try/finally 化し、通信失敗でも friendBusy が戻るようにする。
     if (friendBusy) return;
     setFriendBusy(true);
-    const res = await fetch(`/api/friends/request/${username}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ message: "" }),
-    });
-    setFriendBusy(false);
-    if (res.ok) mutateFriend();
-    else alert((await res.json()).error || "送信に失敗しました");
+    try {
+      const res = await fetch(`/api/friends/request/${username}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message: "" }),
+      });
+      if (res.ok) mutateFriend();
+      else alert((await res.json().catch(() => ({}))).error || "送信に失敗しました");
+    } catch {
+      alert("通信に失敗しました。もう一度お試しください");
+    } finally {
+      setFriendBusy(false);
+    }
   };
 
   const removeFriend = async () => {
+    // 2026-11-23 設定班 0741 #14 / 2341 #2 (同一原因のため1件として修正):
+    // try/finally 化し、通信失敗でも friendBusy が戻るようにする。
     if (friendBusy) return;
     if (!confirm("フレンドを解除しますか?")) return;
     setFriendBusy(true);
-    const res = await fetch("/api/friends", {
-      method: "DELETE",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ otherId: user.id }),
-    });
-    setFriendBusy(false);
-    const data = await res.json();
-    if (!res.ok) alert(data.error || "解除に失敗しました");
-    else mutateFriend();
+    try {
+      const res = await fetch("/api/friends", {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ otherId: user.id }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) alert(data.error || "解除に失敗しました");
+      else mutateFriend();
+    } catch {
+      alert("通信に失敗しました。もう一度お試しください");
+    } finally {
+      setFriendBusy(false);
+    }
   };
 
   const toggleBlock = async () => {
@@ -523,6 +543,14 @@ export default function ProfilePage() {
             )}
             {!mediaError && mediaItems.length === 0 && (
               <div className="p-8 text-center text-muted">画像付きの投稿がまだありません</div>
+            )}
+            {/* 2026-11-23 1141 #18: 取得したメディアが全件外部ホスト弾きで
+                グリッドが無言の空白になるとき、表示できるものが無いと出す。 */}
+            {!mediaError && mediaItems.length > 0 && [...mediaItems, ...extraMedia].every((p: any) => {
+              const src = p.images?.[0] || p.imageUrl;
+              return !src || !isAllowedPostImageUrl(src);
+            }) && (
+              <div className="p-8 text-center text-muted">表示できるメディアがありません</div>
             )}
             {mediaItems.length > 0 && (
               <div className="grid grid-cols-3 gap-1.5">

@@ -101,8 +101,21 @@ export async function PATCH(req: Request) {
   if (typeof body.birthday === "string" || body.birthday === null) {
     if (body.birthday === null) data.birthday = null;
     else {
+      // 2026-11-23 設定班 2341 #5: 存在しない日付・未来日を 400 で拒否する。
+      // 従来は NaN チェックだけで、2026-02-30 は 3月2日に繰り上がって保存
+      // され、未来日 (2099年など) もそのまま保存されていた。
       const d = new Date(body.birthday);
-      if (!Number.isNaN(d.getTime())) data.birthday = d;
+      if (Number.isNaN(d.getTime())) return NextResponse.json({ error: "誕生日が正しくありません" }, { status: 400 });
+      const dateOnly = body.birthday.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+      if (dateOnly) {
+        const [, y, m, day] = dateOnly;
+        const check = new Date(Date.UTC(Number(y), Number(m) - 1, Number(day)));
+        if (check.getUTCFullYear() !== Number(y) || check.getUTCMonth() !== Number(m) - 1 || check.getUTCDate() !== Number(day)) {
+          return NextResponse.json({ error: "誕生日が正しくありません" }, { status: 400 });
+        }
+      }
+      if (d.getTime() > Date.now()) return NextResponse.json({ error: "誕生日に未来の日付は指定できません" }, { status: 400 });
+      data.birthday = d;
     }
   }
   // 2026-11-20 07:41 #1: avatarUrl / bannerUrl は ImageKit (+Giphy) ホスト限定。

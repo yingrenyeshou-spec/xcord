@@ -164,6 +164,12 @@ export const postCreateSchema = z
   .refine((v) => !(v.poll && ((v.images && v.images.length > 0) || v.imageUrl)), {
     message: "投票と画像は同時に指定できません",
     path: ["poll"],
+  })
+  // 2026-11-23 0341 #15: 返信に投票は付けられない (UI は返信で投票ボタンを
+  // 隠しているが、API 経由では作れてしまっていた。投票＋画像と同じ形の漏れ)。
+  .refine((v) => !(v.poll && v.parentId), {
+    message: "返信に投票は付けられません",
+    path: ["poll"],
   });
 
 export const storyCreateSchema = z.object({

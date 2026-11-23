@@ -36,20 +36,38 @@ export async function GET(req: Request) {
   // 2026-11-21 B2: ブロック/ミュート除外を take の前に DB 条件へ入れる。
   // 取得後に弾くと、上位 50 件が除外対象ばかりのときに一致が欠落する。
   const excludedIds = await getExcludedAuthorIds(meId);
+  // 2026-11-23 設定班 2341 #12: 完全一致 (前方一致) を先に別クエリで取る。
+  // 従来は orderBy なしの take: 50 だけだったため、一致ユーザーが
+  // 先頭 50 件に入らないと完全一致でも検索結果に一切出なかった。
+  const exactWhere = {
+    OR: [
+      { username: { startsWith: normalizedQuery } },
+      { displayName: { startsWith: q, mode: "insensitive" as const } },
+    ],
+    ...(excludedIds.size > 0 ? { id: { notIn: Array.from(excludedIds) } } : {}),
+  };
+  const exactUsers = await prisma.user.findMany({
+    where: exactWhere,
+    select: USER_SELECT,
+    take: 20,
+  });
+  const exactIds = new Set(exactUsers.map((u) => u.id));
   const users = await prisma.user.findMany({
     where: {
       OR: [
         { username: { contains: normalizedQuery } },
         { displayName: { contains: q, mode: "insensitive" } },
       ],
-      ...(excludedIds.size > 0 ? { id: { notIn: Array.from(excludedIds) } } : {}),
+      id: { notIn: [...Array.from(excludedIds), ...Array.from(exactIds)] },
     },
     select: USER_SELECT,
     take: 50,
   });
+  // 前方一致を先頭に置いたうえで、従来通り compareByTextMatch で並べ替える。
+  const allUsers = [...exactUsers, ...users];
 
   // 除外は上の where で済んでいるため、ここではそのまま使う。
-  const visibleUsers = users;
+  const visibleUsers = allUsers;
 
   if (!meId) {
     return NextResponse.json(

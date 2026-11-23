@@ -43,13 +43,25 @@ export default function DraftsMenu({
 
   useEffect(() => {
     load();
-    const t = setInterval(load, 15_000); // 別タブでの更新を軽く同期
+    const t = setInterval(load, 60_000); // 別タブでの更新を軽く同期 (15秒→60秒)
     return () => clearInterval(t);
   }, []);
 
   const remove = async (id: string) => {
+    // 2026-11-23 日次 #12: 1クリックで即削除だったため、確認を挟む
+    // (削除した下書きの復元手段はない)。
+    if (!window.confirm("この下書きを削除しますか？")) return;
+    // 2026-11-23 0341 #22: 楽観削除の失敗時は行を戻して知らせる
+    // (従来はレスポンスを見ず、失敗しても消えたままに見えた)。
+    const target = drafts.find((d) => d.id === id);
     setDrafts((prev) => prev.filter((d) => d.id !== id));
-    await fetch(`/api/drafts/${id}`, { method: "DELETE" });
+    try {
+      const res = await fetch(`/api/drafts/${id}`, { method: "DELETE" });
+      if (!res.ok) throw new Error("delete failed");
+    } catch {
+      if (target) setDrafts((prev) => [target, ...prev]);
+      alert("下書きの削除に失敗しました。通信状態を確認してください");
+    }
   };
 
   const manualCount = drafts.filter((d) => !d.isAuto).length;

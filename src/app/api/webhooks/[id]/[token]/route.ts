@@ -8,6 +8,7 @@ import { secretsEqual } from "@/lib/internalAuth";
 import { dmCreateSchema, safeText } from "@/lib/validation";
 import { findBlockedWord } from "@/lib/serverSafety";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
+import { notifyChannelMentions } from "@/lib/channelMentions";
 
 // Webhook 実行エンドポイント（B-12、公開）。
 // POST /api/webhooks/:id/:token  { content, username?, avatar_url? }
@@ -78,5 +79,9 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   }
   const { channel, ...msgOut } = msg;
   pushChannelMessage({ ...msgOut, reactions: [] as any[] }, webhook.channelId);
+  // 2026-11-23 設定班 0741 #5: Webhook メッセージの @メンションも通常送信と
+  // 同じく通知する (従来はメンション抽出・通知が一切無かった)。
+  // actor は Webhook の作成者 (webhook.creatorId)。
+  await notifyChannelMentions({ channelId: webhook.channelId, serverId: webhook.channel.serverId, actorId: webhook.creatorId, content }).catch(() => null);
   return NextResponse.json({ id: msg.id, channel_id: webhook.channelId, created_at: msg.createdAt });
 }

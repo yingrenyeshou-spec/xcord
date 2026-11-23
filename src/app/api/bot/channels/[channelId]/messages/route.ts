@@ -6,6 +6,7 @@ import { pushChannelMessage, pushUnreadChanged } from "@/lib/realtimeNotify";
 import { getChannelAudience } from "@/lib/channelAudience";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 import { dmCreateSchema } from "@/lib/validation";
+import { notifyChannelMentions } from "@/lib/channelMentions";
 
 // Bot 実行エンドポイント（B-53、公開）。
 // POST /api/bot/channels/:channelId/messages
@@ -77,5 +78,9 @@ export async function POST(req: Request, context: { params: Promise<{ channelId:
   }
   const { channel: _ch, ...msgOut } = msg;
   pushChannelMessage({ ...msgOut, reactions: [] as any[] }, channel.id);
+  // 2026-11-23 設定班 0741 #5: Bot メッセージの @メンションも通常送信と
+  // 同じく通知する (従来はメンション抽出・通知が一切無かった)。
+  // actor は Bot ユーザー (bot.botUserId)。
+  await notifyChannelMentions({ channelId: channel.id, serverId: channel.serverId, actorId: bot.botUserId, content }).catch(() => null);
   return NextResponse.json({ id: msg.id, channel_id: channel.id, created_at: msg.createdAt });
 }

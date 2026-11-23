@@ -332,8 +332,19 @@ export async function startOutgoingCall(toUserId: string, toName: string, video:
         body: JSON.stringify({ video }),
       });
       const data = await res.json().catch(() => ({}));
+      // 2026-11-23 1341 #1: 409 (通話中の二重発信ガード) のときだけは
+      // フォールバック発信しない。クライアント生成 callId で invite すると
+      // サーバー側の call:invite ガードに捨てられ、発信側だけ呼び出し中
+      // モーダルが残る。throw し、呼び出し元 (GameVideoCall の catch) が
+      // 通話開始失敗として扱う (DM画面は既存 callId を渡すためここは通らない)。
+      if (res.status === 409) {
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: (data as any)?.error || "通話中です。現在の通話を終了してから発信してください", kind: "discord" } }));
+        throw new Error("already-in-call");
+      }
       if (data?.callId) callId = data.callId;
-    } catch {}
+    } catch (e) {
+      if (e instanceof Error && e.message === "already-in-call") throw e;
+    }
   }
   if (!callId) callId = [myUserId, toUserId].sort().join("-") + "-" + Date.now();
   getSocket().emit("call:invite", { to: toUserId, callId, video });

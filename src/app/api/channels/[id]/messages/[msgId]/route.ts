@@ -4,6 +4,8 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { canManageMessagesInChannel } from "@/lib/permissions";
 import { dmSchema } from "@/lib/validation";
+import { pushChannelMessageEdited, pushChannelMessageDeleted } from "@/lib/realtimeNotify";
+import { notifyChannelMentions, removeChannelMessageMentions, resolveChannelMentionRecipientIds } from "@/lib/channelMentions";
 
 async function getContext(msgId: string) {
   const msg = await prisma.channelMessage.findUnique({
@@ -68,6 +70,8 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
       }
     }
     const updated = await prisma.channelMessage.update({ where: { id: params.msgId }, data: { pinned: body.pinned } });
+    // 2026-11-23 RT-P0-1: ピン留め切替を他クライアントへライブ配信する。
+    pushChannelMessageEdited(updated, params.id);
     return NextResponse.json(updated);
   }
 
@@ -86,6 +90,33 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
     where: { id: params.msgId },
     data: { content, editedAt: new Date() },
   });
+  // 2026-11-23 設定班 0741 #3: 編集でメンションが増減したら通知に反映する。
+  // 減った分は掃除し、増えた分だけ新規通知する (変わらない分は二重通知しない)。
+  // 返信先は編集前後で同じため、両方の集合に入り差分から消える。
+  try {
+    const replyToUserId = msg.replyToId
+      ? (await prisma.channelMessage.findUnique({ where: { id: msg.replyToId }, select: { userId: true } }))?.userId ?? null
+      : null;
+    const base = { channelId: params.id, serverId: msg.channel.serverId, actorId: msg.userId, replyToUserId };
+    const [oldIds, newIds] = await Promise.all([
+      resolveChannelMentionRecipientIds({ ...base, content: msg.content }),
+      resolveChannelMentionRecipientIds({ ...base, content }),
+    ]);
+    const oldSet = new Set(oldIds);
+    const newSet = new Set(newIds);
+    const removed = oldIds.filter((id) => !newSet.has(id));
+    const added = newIds.filter((id) => !oldSet.has(id));
+    if (removed.length > 0) {
+      await removeChannelMessageMentions({ ...base, content: msg.content, recipientIds: removed }).catch(() => null);
+    }
+    if (added.length > 0) {
+      await notifyChannelMentions({ ...base, content, recipientIds: added }).catch(() => null);
+    }
+  } catch {
+    // メンション差分の失敗で編集自体を失敗させない。
+  }
+  // 2026-11-23 RT-P0-1: 内容編集を他クライアントへライブ配信する。
+  pushChannelMessageEdited(updated, params.id);
   return NextResponse.json(updated);
 }
 
@@ -101,6 +132,24 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
   const allowed = msg.userId === session.user.id || (await canManageMessages(msg, session.user.id));
   if (!allowed) return NextResponse.json({ error: "権限がありません" }, { status: 403 });
 
+  // 2026-11-23 設定班 0741 #3: 削除前にメンション宛先を求め、削除後に
+  // そのメンション通知を掃除する (preview null 化 + MentionReadState 減算)。
+  // 削除してからでは本文から宛先が求められないため、削除前に解決しておく。
+  let deleteMentionCtx: { channelId: string; serverId: string; actorId: string; content: string; replyToUserId: string | null } | null = null;
+  try {
+    const replyToUserId = msg.replyToId
+      ? (await prisma.channelMessage.findUnique({ where: { id: msg.replyToId }, select: { userId: true } }))?.userId ?? null
+      : null;
+    deleteMentionCtx = { channelId: params.id, serverId: msg.channel.serverId, actorId: msg.userId, content: msg.content, replyToUserId };
+  } catch {
+    deleteMentionCtx = null;
+  }
+
   await prisma.channelMessage.delete({ where: { id: params.msgId } });
+  if (deleteMentionCtx) {
+    await removeChannelMessageMentions(deleteMentionCtx).catch(() => null);
+  }
+  // 2026-11-23 RT-P0-1: 削除を他クライアントへライブ配信する。
+  pushChannelMessageDeleted(params.id, params.msgId);
   return NextResponse.json({ ok: true });
 }

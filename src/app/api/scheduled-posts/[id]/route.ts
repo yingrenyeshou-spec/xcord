@@ -5,6 +5,8 @@ import { prisma } from "@/lib/prisma";
 import { contentSchema } from "@/lib/validation";
 import { POST_VISIBILITIES } from "@/lib/visibility";
 import { isRateLimited } from "@/lib/rateLimit";
+import { hasActiveTimeout } from "@/lib/timeout";
+import { runChatCommand } from "@/lib/chatCommands";
 
 const MAX_SCHEDULE_DAYS = 30;
 
@@ -35,6 +37,12 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   if (!existing) return NextResponse.json({ error: "予約投稿が見つかりません" }, { status: 404 });
   if (existing.authorId !== me) return NextResponse.json({ error: "この予約を編集する権限がありません" }, { status: 403 });
 
+  // 2026-11-23 0341 #21: 予約 PATCH にもタイムアウトチェックを入れる
+  // (予約 POST・投稿 PATCH にはあるのにここだけ無かった)。
+  if (await hasActiveTimeout(me)) {
+    return NextResponse.json({ error: "タイムアウト中は予約を編集できません" }, { status: 403 });
+  }
+
   // 2026-11-21 B8 #12: 予約編集の連打で DB へ負荷をかけられないよう、
   // 軽い制限を付ける（予約作成の 20件/時より緩い 30回/分）。
   if (isRateLimited(`schedule-edit:${me}`, 30, 60_000)) {
@@ -47,12 +55,19 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   if (body.content !== undefined) {
     // 2026-11-20 19:41 #13: 500 字超は無言で切り詰めず 400 にする
     // (通常投稿と同じ。作成時も同様に 400 を返す)。
-    const content = typeof body.content === "string" ? body.content.trim() : "";
+    const rawContent = typeof body.content === "string" ? body.content.trim() : "";
+    // 2026-11-23 0341 #18: 編集経路でもチャットコマンドを展開する
+    // (作成経路では展開されるのに編集では生テキストのままだった)。
+    // 展開後の 500 字チェックも作成時と同じく行う。
+    const content = runChatCommand(rawContent) ?? rawContent;
     if (content.length > 500) return NextResponse.json({ error: "本文は500字までです" }, { status: 400 });
     if (content && !contentSchema.safeParse(content).success) {
       return NextResponse.json({ error: "制御文字は使用できません" }, { status: 400 });
     }
-    if (!content && existing.images.length === 0) {
+    // 2026-11-23 1141 #9: 引用付き予約の本文を空にできる (引用のみ可)。
+    // 同じ PATCH で引用を外す場合は引用なしとして判定する。
+    const effectiveQuotePostId = body.quotePostId === null ? null : existing.quotePostId;
+    if (!content && existing.images.length === 0 && !effectiveQuotePostId) {
       return NextResponse.json({ error: "投稿内容を入力してください" }, { status: 400 });
     }
     data.content = content;

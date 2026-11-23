@@ -151,6 +151,12 @@ export async function GET(req: Request) {
   if (current.protocol !== "http:" && current.protocol !== "https:") {
     return NextResponse.json({ error: "http(s) の URL のみ対応しています" }, { status: 400 });
   }
+  // 既定ポート (http:80 / https:443) 以外は拒否する。任意ポートを許すと
+  // 公開ホストのポート probe や非 HTTP サービスへの固定 GET に使える。
+  // リダイレクト先もホップ毎に同じ検査をする (下のループ内)。
+  if (current.port && current.port !== (current.protocol === "https:" ? "443" : "80")) {
+    return NextResponse.json({ error: "既定ポート以外の URL には対応していません" }, { status: 400 });
+  }
 
   const cached = cache.get(current.href);
   if (cached && Date.now() - cached.at < CACHE_TTL_MS) {
@@ -181,6 +187,9 @@ export async function GET(req: Request) {
       }
       if (current.protocol !== "http:" && current.protocol !== "https:") {
         return NextResponse.json({ error: "http(s) の URL のみ対応しています" }, { status: 400 });
+      }
+      if (current.port && current.port !== (current.protocol === "https:" ? "443" : "80")) {
+        return NextResponse.json({ error: "既定ポート以外の URL には対応していません" }, { status: 400 });
       }
       res = null;
       continue;

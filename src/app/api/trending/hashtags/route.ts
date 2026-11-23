@@ -49,17 +49,30 @@ let cache: { at: number; trending: TrendingInternal[] } | null = null;
 let inflight: Promise<TrendingInternal[]> | null = null;
 
 async function computeTrending(now: number): Promise<TrendingInternal[]> {
-  const since = new Date(now - 72 * 60 * 60 * 1000);
-  const posts = await prisma.post.findMany({
-    where: {
-      createdAt: { gte: since },
-      visibility: "public",
-      author: { isPrivate: false },
-    },
-    select: { content: true, authorId: true, createdAt: true },
-    orderBy: { createdAt: "desc" },
-    take: 1000,
+  // 2026-11-23 設定班 0741 #10: 従来は 72 時間窓を直近 1000 件で打ち切って
+  // いたため、投稿数が増えると古いバケット (24〜72時間・重み0.25) が
+  // ほぼ空になり、時間重み付けが崩れていた。バケットごとに 1000 件まで
+  // 取得し (最大 4000 件)、窓全体を走査する。
+  const bucketRanges = BUCKETS.map((b, i) => {
+    const end = i === 0 ? new Date(now) : new Date(now - BUCKETS[i - 1].hours * 60 * 60 * 1000);
+    const start = new Date(now - b.hours * 60 * 60 * 1000);
+    return { start, end };
   });
+  const batches = await Promise.all(
+    bucketRanges.map((r) =>
+      prisma.post.findMany({
+        where: {
+          createdAt: { gte: r.start, lt: r.end },
+          visibility: "public",
+          author: { isPrivate: false },
+        },
+        select: { content: true, authorId: true, createdAt: true },
+        orderBy: { createdAt: "desc" },
+        take: 1000,
+      })
+    )
+  );
+  const posts = batches.flat();
 
   // タグごとに投稿者別の (時間帯別件数, 最終使用時刻) を集計する
   const counts = new Map<string, Map<string, TrendingAuthorStats>>();

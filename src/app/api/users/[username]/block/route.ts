@@ -2,11 +2,17 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { isRateLimited } from "@/lib/rateLimit";
 
 export async function POST(_: Request, context: { params: Promise<{ username: string }> }) {
   const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  // 2026-11-23 設定班 0741 #19: ブロック／解除の連打にレート制限を付ける
+  // (フォローと同じ 20回/10分。トグル式のため解除側も同じ枠で数える)。
+  if (isRateLimited(`block:${session.user.id}`, 20, 10 * 60_000)) {
+    return NextResponse.json({ error: "ブロックの回数が多すぎます。少し待ってください" }, { status: 429 });
+  }
   const target = await prisma.user.findUnique({ where: { username: params.username.toLowerCase() } });
   if (!target) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
   if (target.id === session.user.id) return NextResponse.json({ error: "自分は不可" }, { status: 400 });
@@ -91,11 +97,14 @@ export async function POST(_: Request, context: { params: Promise<{ username: st
   // リポスト・メンション・フォロー・ゲーム開催通知も消す。従来は
   // follow_request / announcement / post だけ掃除され、残りが一覧と
   // バッジに残り続けた (announcement・post と同じ方式)。
+  // 2026-11-23 設定班 0741 #4 / 2341 #6 (同一原因のため1件として修正):
+  // グループ招待・管理人任命／解任の3種も同じく消す。招待者・オーナーが
+  // ブロック相手の行が一覧・バッジに残っていた。
   await prisma.notification.deleteMany({
     where: {
       recipientId: session.user.id,
       actorId: target.id,
-      type: { in: ["like", "reaction", "repost", "mention", "follow", "game_hosted"] },
+      type: { in: ["like", "reaction", "repost", "mention", "follow", "game_hosted", "group_invite", "group_admin_promoted", "group_admin_demoted"] },
     },
   });
   return NextResponse.json({ blocked: true });

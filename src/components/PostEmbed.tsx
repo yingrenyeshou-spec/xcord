@@ -6,6 +6,7 @@ import Avatar from "./Avatar";
 import UserBadge from "./UserBadge";
 import { timeAgo, formatCount } from "@/lib/utils";
 import { normalizeHandle } from "@/lib/displayName";
+import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
 
@@ -21,7 +22,12 @@ export default function PostEmbed({ postId }: { postId: string }) {
     return <div className="mt-1.5 max-w-sm rounded-lg border border-app bg-secondary/40 p-3 text-sm text-muted">この投稿は表示できません</div>;
   }
 
-  const image = data.images?.[0] || data.imageUrl;
+  // B1以前の任意ホスト画像付き投稿は、プレビューAPIがDB値を素で返すため
+  // 描画側で allowlist を通す (タイムラインの PostImages と同じ方針)。
+  // 許可外は画像なしでカードだけ出す。
+  const image =
+    (data.images || []).find(isAllowedPostImageUrl) ||
+    (typeof data.imageUrl === "string" && isAllowedPostImageUrl(data.imageUrl) ? data.imageUrl : undefined);
 
   return (
     <Link

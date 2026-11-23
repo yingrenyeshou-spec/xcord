@@ -7,7 +7,7 @@ import { formatCallDuration } from "@/lib/voiceFormat";
 
 // Discordのように、別のページに移動してもボイスチャット接続中であることが分かるフローティングバー
 export default function VoiceStatusBar() {
-  const { joined, channelId, channelName, serverId, audioEnabled, videoEnabled, deafened, callElapsedSec, toggleAudio, toggleVideo, toggleDeafen, leave, pttEnabled, pttActive } = useVoiceCall();
+  const { joined, channelId, channelName, serverId, audioEnabled, videoEnabled, deafened, callElapsedSec, toggleAudio, toggleVideo, toggleDeafen, leave, pttEnabled, pttActive, stageAudience } = useVoiceCall();
   const pathname = usePathname();
 
   if (!joined || !channelId) return null;
@@ -32,9 +32,13 @@ export default function VoiceStatusBar() {
         <button onClick={toggleDeafen} className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 ${deafened ? "bg-red-500 text-white" : "bg-tertiary"}`} title={deafened ? "スピーカーミュートを解除" : "スピーカーをミュート"}>
           <Headphones size={14} className={deafened ? "opacity-70" : ""} />
         </button>
-        <button onClick={toggleVideo} className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 ${videoEnabled ? "accent-bg text-white" : "bg-tertiary text-muted"}`} title={videoEnabled ? "カメラをオフ" : "カメラをオン"}>
-          {videoEnabled ? <Video size={14} /> : <VideoOff size={14} />}
-        </button>
+        {/* 2026-11-23 0541 #1: ステージの聴衆にはカメラボタンを出さない
+            (チャンネル画面と同じ)。画面共有ボタンはこのバーに無い。 */}
+        {!stageAudience && (
+          <button onClick={toggleVideo} className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 ${videoEnabled ? "accent-bg text-white" : "bg-tertiary text-muted"}`} title={videoEnabled ? "カメラをオフ" : "カメラをオン"}>
+            {videoEnabled ? <Video size={14} /> : <VideoOff size={14} />}
+          </button>
+        )}
         <Link href={channelHref} className="btn-ghost border border-app text-xs px-2 py-1.5 shrink-0 whitespace-nowrap">戻る</Link>
         <button onClick={leave} className="w-8 h-8 rounded-full bg-red-500 text-white flex items-center justify-center shrink-0" title="切断">
           <PhoneOff size={14} />

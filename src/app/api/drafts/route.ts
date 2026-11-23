@@ -12,6 +12,9 @@ import { prisma } from "@/lib/prisma";
 import { imageUrlSchema } from "@/lib/validation";
 import { normalizeVisibility } from "@/lib/visibility";
 import { isRateLimited } from "@/lib/rateLimit";
+// 2026-11-23 0341 #14: 正規化は src/lib/draftSanitize.ts の共有ヘルパを使う
+// (PATCH 側と同一の検証にするため、ローカル定義を移した)。
+import { sanitizeExtrasDraft, sanitizePollDraft } from "@/lib/draftSanitize";
 
 const DRAFT_MAX_PER_USER = 30;
 
@@ -39,63 +42,6 @@ function isSameDraft(
     // (追加分だけ違う下書きが「同じ内容」と見なされないように)。
     JSON.stringify(a.extrasDraft ?? null) === JSON.stringify(b.extrasDraft ?? null)
   );
-}
-
-// 2026-11-19 03:41 連続スイープ D4: スレッド追加分 (extras) の下書きを正規化する。
-// 各要素は { content, images, attachmentMeta, altByUrl }。壊れた要素は落とし、
-// 添付メタ・alt は対応する画像にだけ絞る (メイン投稿の attachmentMeta と同じ扱い)。
-function sanitizeExtrasDraft(input: any): any[] | null {
-  if (!Array.isArray(input)) return null;
-  const cleaned = input
-    .slice(0, 5)
-    .filter((ex: any) => ex && typeof ex === "object" && !Array.isArray(ex))
-    .map((ex: any) => {
-      const images: string[] = Array.isArray(ex.images)
-        ? ex.images.filter((u: any) => typeof u === "string").slice(0, 4)
-        : [];
-      const attachmentMeta = Array.isArray(ex.attachmentMeta)
-        ? ex.attachmentMeta.filter((m: any) => m && typeof m.url === "string" && images.includes(m.url)).slice(0, 4)
-        : [];
-      const altByUrl =
-        ex.altByUrl && typeof ex.altByUrl === "object" && !Array.isArray(ex.altByUrl)
-          ? Object.fromEntries(
-              Object.entries(ex.altByUrl)
-                .filter(([k, v]) => typeof k === "string" && typeof v === "string" && images.includes(k))
-                .map(([k, v]) => [k, (v as string).slice(0, 200)])
-            )
-          : {};
-      return {
-        content: typeof ex.content === "string" ? ex.content.slice(0, 500) : "",
-        images,
-        attachmentMeta,
-        altByUrl,
-      };
-    })
-    .filter((ex: any) => ex.content.trim() || ex.images.length > 0);
-  return cleaned.length > 0 ? cleaned : null;
-}
-
-// 2026-11-21 B8 #13: 下書きの pollDraft を投票と同じ形で検証・正規化する。
-// postCreateSchema の poll と同じ bounds（question ≤140字、options ≤4件×≤60字、
-// durationHours 1〜168）。編集中の空文字の選択肢は残す（PollComposer の
-// DEFAULT_POLL は ["", ""] のため、落とすと編集中の投票が消える）。
-// 質問も選択肢も無いものは null にする。
-function sanitizePollDraft(input: any): any | null {
-  if (!input || typeof input !== "object" || Array.isArray(input)) return null;
-  const question = typeof input.question === "string" ? input.question.trim().slice(0, 140) : "";
-  const options = Array.isArray(input.options)
-    ? input.options
-        .filter((o: any) => typeof o === "string")
-        .map((o: string) => o.trim().slice(0, 60))
-        .slice(0, 4)
-    : [];
-  const durationHours =
-    typeof input.durationHours === "number" && Number.isFinite(input.durationHours)
-      ? Math.min(168, Math.max(1, Math.floor(input.durationHours)))
-      : 24;
-  const multiSelect = !!input.multiSelect;
-  if (!question && options.length === 0) return null;
-  return { question, options, durationHours, multiSelect };
 }
 
 export async function GET() {

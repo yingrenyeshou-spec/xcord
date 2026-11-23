@@ -8,16 +8,24 @@ import { Vote, Users } from "lucide-react";
 import { PollShape, formatPollRemaining } from "@/lib/pollTypes";
 import { formatCount } from "@/lib/utils";
 
-export default function PollDisplay({ poll: initial }: { poll: PollShape }) {
+export default function PollDisplay({ poll: initial, readOnly = false }: { poll: PollShape; readOnly?: boolean }) {
   const [poll, setPoll] = useState<PollShape>(initial);
   const [pending, setPending] = useState<string[]>([]); // 複数選択時の一時選択
   const [busy, setBusy] = useState(false);
+  // 2026-11-23 1141 #10: 締切を過ぎても開きっぱなしの画面では投票ボタンが
+  // 残り続けたため、30 秒間隔で再描画して締切を反映する。
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    const t = window.setInterval(() => setTick((x) => x + 1), 30_000);
+    return () => window.clearInterval(t);
+  }, []);
 
   useEffect(() => setPoll(initial), [initial.id, initial.closesAt, initial.totalVotes]);
 
   const closed = poll.closed || new Date(poll.closesAt).getTime() <= Date.now();
   const alreadyVoted = poll.myVotes.length > 0;
-  const showResults = closed || alreadyVoted;
+  // 2026-11-23 1141 #13: 引用枠の投票は結果表示のみ (投票できない)。
+  const showResults = readOnly || closed || alreadyVoted;
 
   const total = poll.totalVotes || 0;
   const leader = useMemo(() => {
@@ -28,7 +36,7 @@ export default function PollDisplay({ poll: initial }: { poll: PollShape }) {
   }, [poll.options, total]);
 
   const submit = async (optionIds: string[]) => {
-    if (busy || closed || optionIds.length === 0) return;
+    if (busy || closed || readOnly || optionIds.length === 0) return;
     setBusy(true);
     try {
       const res = await fetch(`/api/polls/${poll.id}/vote`, {
@@ -36,17 +44,30 @@ export default function PollDisplay({ poll: initial }: { poll: PollShape }) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ optionIds }),
       });
-      const data = await res.json();
-      if (res.ok) setPoll(data);
-      else alert(data.error || "投票に失敗しました");
+      // 2026-11-23 日次 #14: 通信失敗 (fetch の throw や非 JSON の 500) が
+      // 無言で、finally の setPending([]) で複数選択の一時選択まで消えていた。
+      // 失敗時は alert を出し、選択は残す。成功時のみ選択を消す。
+      let data: any = {};
+      try {
+        data = await res.json();
+      } catch {
+        data = {};
+      }
+      if (res.ok) {
+        setPoll(data);
+        setPending([]);
+      } else {
+        alert(data.error || "投票に失敗しました");
+      }
+    } catch {
+      alert("投票に失敗しました。通信状態を確認してください");
     } finally {
       setBusy(false);
-      setPending([]);
     }
   };
 
   const toggleOption = (id: string) => {
-    if (closed) return;
+    if (closed || readOnly) return;
     if (poll.multiSelect) {
       setPending((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
     } else {

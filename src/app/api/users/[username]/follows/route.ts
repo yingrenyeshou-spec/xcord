@@ -2,6 +2,8 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
+import { isRateLimited } from "@/lib/rateLimit";
+import { getClientIp } from "@/lib/clientIp";
 
 type FollowListType = "followers" | "following";
 
@@ -52,6 +54,13 @@ export async function GET(request: Request, context: { params: Promise<{ usernam
 
   const session = await getServerSession(authOptions);
   const viewerId = session?.user?.id || null;
+
+  // 2026-11-23 設定班 2341 #4: 投稿検索・ユーザー検索と同じ 30回/分に制限する。
+  // 従来は制限が無く、未ログインでも 50 件ずつカーソルで無制限に辿って
+  // フォロー関係を全件スクレイピングできた。未ログイン時は IP 別バケット。
+  if (isRateLimited(`user-follows:${viewerId ?? `ip:${getClientIp(request.headers)}`}`, 30, 60_000)) {
+    return NextResponse.json({ error: "取得回数が多すぎます。少し待ってください" }, { status: 429 });
+  }
 
   // 鍵アカウントのフォロワー/フォロー中一覧は、本人・フォロワー・管理者以外には見せない
   // (投稿と同じ canViewPrivateAccount 判定。フォロー申請中はフォロワーとして数えない)。

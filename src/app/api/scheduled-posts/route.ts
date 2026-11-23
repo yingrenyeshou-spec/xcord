@@ -7,6 +7,7 @@ import { normalizeVisibility, canViewPost, getCloseFriendOwnerIds, getFollowingI
 import { attachmentMetaSchema, contentSchema, imageUrlSchema } from "@/lib/validation";
 import { hasActiveTimeout } from "@/lib/timeout";
 import { requireAdminSession } from "@/lib/requireAdmin";
+import { runChatCommand } from "@/lib/chatCommands";
 
 const MAX_SCHEDULE_DAYS = 30;
 const MAX_ACTIVE = 100;
@@ -58,7 +59,10 @@ export async function POST(req: Request) {
   // 2026-11-20 19:41 #13: 500 字超は無言で切り詰めず 400 にする
   // (通常投稿の postCreateSchema と同じ)。切り詰めると末尾が欠けた
   // 本文で予約・公開されてしまい投稿者が気づかないため。
-  const content = typeof body.content === "string" ? body.content.trim() : "";
+  // 2026-11-23 0341 #18: 予約作成の API 直叩きでもチャットコマンドを展開する
+  // (コンポーザーは展開済みで送るため、展開済み文言は runChatCommand が null を
+  // 返してそのまま通る。二重展開は起きない)。
+  const content = runChatCommand(typeof body.content === "string" ? body.content.trim() : "") ?? (typeof body.content === "string" ? body.content.trim() : "");
   if (content.length > 500) return NextResponse.json({ error: "本文は500字までです" }, { status: 400 });
   // 19:41 #4: 予約投稿も投稿作成と同じ制御文字チェックを受ける。
   // contentSchema は safeText(500) (制御文字を含むと 400)。
@@ -74,7 +78,10 @@ export async function POST(req: Request) {
   // postCreateSchema を通さず直接 prisma.post.create するため、外部 URL が
   // そのまま公開投稿になっていた。400 にはせず不許可 URL だけ除去する。
   const images = Array.isArray(body.images) ? body.images.filter((u: any) => typeof u === "string" && imageUrlSchema.safeParse(u).success).slice(0, 4) : [];
-  if (!content && images.length === 0) return NextResponse.json({ error: "投稿内容を入力してください" }, { status: 400 });
+  // 2026-11-23 0341 #17: 引用のみの投稿も予約できる (通常投稿は引用のみ可なのに
+  // 予約だけ quotePostId を見ていなかった)。quotePostId の存在検証は下で行う。
+  const quotePostIdEarly = typeof body.quotePostId === "string" && body.quotePostId ? body.quotePostId : null;
+  if (!content && images.length === 0 && !quotePostIdEarly) return NextResponse.json({ error: "投稿内容を入力してください" }, { status: 400 });
 
   const scheduledAt = new Date(body.scheduledAt);
   if (Number.isNaN(scheduledAt.getTime())) return NextResponse.json({ error: "予約日時が不正です" }, { status: 400 });

@@ -175,6 +175,36 @@ export function pushChannelMessage(message: any, channelId: string) {
   }
 }
 
+/**
+ * チャンネルメッセージの編集・ピン留め切替のリアルタイム配信 (2026-11-23 RT-P0-1)。
+ * pushChannelMessage と同じ `channel:<id>` ルームへ、更新済みメッセージ全文を
+ * `channel:edit` で送る。PATCH は user / reactions を含まない生行を返すため、
+ * 受信側は既存メッセージへマージする (DM の dm:edited と同じ方式)。
+ */
+export function pushChannelMessageEdited(message: any, channelId: string) {
+  try {
+    const io = (global as any)._io;
+    if (!io) return;
+    io.to(`channel:${channelId}`).emit("channel:edit", message);
+  } catch (err) {
+    console.error("[pushChannelMessageEdited] failed", err);
+  }
+}
+
+/**
+ * チャンネルメッセージの削除のリアルタイム配信 (2026-11-23 RT-P0-1)。
+ * ペイロードは { id } のみ (DM の dm:deleted と同じ)。
+ */
+export function pushChannelMessageDeleted(channelId: string, msgId: string) {
+  try {
+    const io = (global as any)._io;
+    if (!io) return;
+    io.to(`channel:${channelId}`).emit("channel:delete", { id: msgId });
+  } catch (err) {
+    console.error("[pushChannelMessageDeleted] failed", err);
+  }
+}
+
 // AIが生成した投稿・チャンネルメッセージも通常投稿と同じ配信経路へ統一する。
 // 19:41 #1: AI 返信は元投稿の visibility を引き継ぐため、限定投稿への
 // 返信が timeline ルーム全体へ漏れる。作成時と同じ条件
@@ -256,6 +286,11 @@ export function pushUserEvent(userId: string, event: string, payload: any = {}) 
  *   送信者の別端末にも即時反映させるため)。
  * - 受信者の通知設定が "none" のときは `notification:new` のみ送らない
  *   (会話を開いていれば `dm:new` で即時反映される)。
+ * - 2026-11-23 設定班 0741 #2: 受信者が送信者をミュートしている場合も
+ *   `notification:new` を送らない。/api/unread・/api/dm はミュート相手の
+ *   未読を 0 化済みのため、従来はバッジは出ないのにバナーと OS通知だけ
+ *   鳴る不整合になっていた。`dm:new` 自体は送る (会話を開いているときの
+ *   即時反映のため。ミュートは受信側の通知抑制で、送信の遮断ではない)。
  * - 承認状況・設定の判定に失敗した場合は fail-closed (受信者へ配信しない)。
  */
 export async function pushDmMessage(message: any) {
@@ -273,11 +308,18 @@ export async function pushDmMessage(message: any) {
   try {
     needsRequest = await dmRequestNeeded(message.senderId, message.receiverId);
     if (!needsRequest) {
-      const setting = await prisma.dMNotifySetting.findUnique({
-        where: { userId_partnerId: { userId: message.receiverId, partnerId: message.senderId } },
-        select: { level: true },
-      });
-      muted = setting?.level === "none";
+      const [setting, mutedByReceiver] = await Promise.all([
+        prisma.dMNotifySetting.findUnique({
+          where: { userId_partnerId: { userId: message.receiverId, partnerId: message.senderId } },
+          select: { level: true },
+        }),
+        // 2026-11-23 設定班 0741 #2: 受信者による送信者のミュートも見る。
+        prisma.mute.findFirst({
+          where: { muterId: message.receiverId, mutedId: message.senderId },
+          select: { id: true },
+        }),
+      ]);
+      muted = setting?.level === "none" || !!mutedByReceiver;
     }
   } catch (err) {
     console.error("[pushDmMessage] request/mute check failed", err);
@@ -606,11 +648,13 @@ export async function pushPostUpdated(post: any): Promise<void> {
  * authorId を含めるのは、投稿者本人の一覧からは外さないため
  * (本人は自分の限定投稿を今も見られる)。
  */
-export async function pushPostVisibilityNarrowed(postId: string, authorId: string): Promise<void> {
+export async function pushPostVisibilityNarrowed(postId: string, authorId: string, visibility?: string): Promise<void> {
   try {
     const io = (global as any)._io;
     if (!io) return;
-    io.to("timeline").emit("post:visibility-narrowed", { postId, authorId });
+    // 2026-11-23 日次 #2: 新しい公開範囲も送る。受信側は「まだ見られる範囲」
+    // (公開→フォロワー限定でフォロワーの一覧等) なら行を残せる。
+    io.to("timeline").emit("post:visibility-narrowed", { postId, authorId, visibility });
   } catch (err) {
     console.error("[pushPostVisibilityNarrowed] failed", err);
   }
@@ -671,5 +715,24 @@ export async function pushStoryUpdate(authorId: string, story: any | null) {
     console.error("[pushStoryUpdate] failed", err);
     // 配信先の決定に失敗したら本人にだけ送る (fail-closed)。
     try { io.to(`user:${authorId}`).emit("story:new", { authorId, story }); } catch {}
+  }
+}
+
+/**
+ * アクティビティ（音楽・ゲーム・通話中）のソケット配信 (2026-11-23 RT-P1-1)。
+ * POST /api/presence/activity がメモリ保持した直後に呼ぶ。送信は変化時のみ＋
+ * 45秒ハートビートのため頻度は低い。購読対象を絞る仕組みがないため
+ * io.emit 全体へ送り、受信側 (useActivity) が表示中のIDだけを拾う。
+ * ペイロードは { userId, activities }。activities が空配列のときは表示を消す合図。
+ * 追加位置: ファイル末尾・pushStoryUpdate の直後 (B班。A班も同ファイルへ
+ * 関数を追加するため、マージ時はこの位置を基準にすること)。
+ */
+export function pushActivityUpdate(userId: string, activities: import("./activity").ActivityItem[]) {
+  try {
+    const io = (global as any)._io;
+    if (!io || !userId) return;
+    io.emit("activity:update", { userId, activities: activities ?? [] });
+  } catch (err) {
+    console.error("[pushActivityUpdate] failed", err);
   }
 }

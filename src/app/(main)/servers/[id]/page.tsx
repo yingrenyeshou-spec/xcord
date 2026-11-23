@@ -7,7 +7,7 @@ import Link from "next/link";
 import { Users, MessageSquare } from "lucide-react";
 import { usePresence } from "@/hooks/usePresence";
 import { hasServerPermission } from "@/lib/permissions";
-import { optimizedImageUrl } from "@/lib/imagekitUrl";
+import { optimizedImageUrl, isAllowedPostImageUrl } from "@/lib/imagekitUrl";
 import Avatar from "@/components/Avatar";
 import LoadingScreen from "@/components/LoadingScreen";
 
@@ -100,7 +100,8 @@ export default function ServerHome() {
       <div className="card mb-4">
         <div className="flex items-start gap-4">
           <div className="w-16 h-16 rounded-2xl accent-bg flex items-center justify-center font-bold text-white text-2xl shrink-0 overflow-hidden">
-            {server.iconUrl ? <img loading="lazy" src={optimizedImageUrl(server.iconUrl, 128)} className="w-full h-full object-cover" alt="" /> : (server.name || "?").slice(0, 2).toUpperCase()}
+            {/* B1以前の任意ホストアイコンは描画せずイニシャルに落とす。 */}
+            {server.iconUrl && isAllowedPostImageUrl(server.iconUrl) ? <img loading="lazy" src={optimizedImageUrl(server.iconUrl, 128)} className="w-full h-full object-cover" alt="" /> : (server.name || "?").slice(0, 2).toUpperCase()}
           </div>
           <div className="flex-1 min-w-0">
             <h1 className="text-2xl font-bold truncate">{server.name}</h1>

@@ -5,14 +5,21 @@ import { Plus, Trash2, Play } from "lucide-react";
 import StoryViewerModal from "@/components/StoryViewerModal";
 import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
 
-const fetcher = (url: string) => fetch(url).then((r) => r.json());
+// 2026-11-23 設定班 2341 #3: !r.ok 時に throw する strict fetcher。
+// 従来は 401/500 時に {error} を返して highlights が undefined のまま
+// 「読み込み中...」で固まっていた。
+const fetcher = async (url: string) => {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(`読み込みに失敗しました (${r.status})`);
+  return r.json();
+};
 
 // P2-3: プロフィールのハイライト行。
 // 丸いカバー + タイトルを並べ、タップで StoryViewerModal を開く。
 // 閲覧者に見られるストーリーだけが API から返ってくる (見られるものが無い
 // ハイライト自体も返ってこない)。自分のプロフィールでは作成・削除もできる。
 export default function HighlightsSection({ user, isMe }: { user: any; isMe: boolean }) {
-  const { data: highlights, mutate } = useSWR(
+  const { data: highlights, error: highlightsError, mutate } = useSWR(
     user?.id ? `/api/highlights?userId=${user.id}` : null,
     fetcher
   );
@@ -22,7 +29,7 @@ export default function HighlightsSection({ user, isMe }: { user: any; isMe: boo
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const { data: mine } = useSWR(showForm && isMe ? "/api/stories/mine" : null, fetcher);
+  const { data: mine, error: mineError, mutate: mutateMine } = useSWR(showForm && isMe ? "/api/stories/mine" : null, fetcher);
 
   const toggleSelect = (id: string) => {
     setSelected((prev) => {
@@ -38,21 +45,28 @@ export default function HighlightsSection({ user, isMe }: { user: any; isMe: boo
     if (!t || selected.size === 0 || busy) return;
     setBusy(true);
     setError(null);
-    const res = await fetch("/api/highlights", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ title: t, storyIds: Array.from(selected) }),
-    });
-    const data = await res.json().catch(() => ({}));
-    setBusy(false);
-    if (!res.ok) {
-      setError(data.error || "作成に失敗しました");
-      return;
+    // 2026-11-23 設定班 2341 #3: try/finally 化し、通信失敗でも
+    // 作成ボタンが押せる状態に戻るようにする。
+    try {
+      const res = await fetch("/api/highlights", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ title: t, storyIds: Array.from(selected) }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(data.error || "作成に失敗しました");
+        return;
+      }
+      setTitle("");
+      setSelected(new Set());
+      setShowForm(false);
+      await mutate();
+    } catch {
+      setError("通信に失敗しました。もう一度お試しください");
+    } finally {
+      setBusy(false);
     }
-    setTitle("");
-    setSelected(new Set());
-    setShowForm(false);
-    await mutate();
   };
 
   const deleteHighlight = async (id: string, hTitle: string) => {
@@ -96,7 +110,8 @@ export default function HighlightsSection({ user, isMe }: { user: any; isMe: boo
             maxLength={30}
             onChange={(e) => setTitle(e.target.value)}
           />
-          {!mine && <div className="text-sm text-muted">ストーリーを読み込んでいます...</div>}
+          {!mine && !mineError && <div className="text-sm text-muted">ストーリーを読み込んでいます...</div>}
+          {mineError && <div className="text-sm text-red-400">ストーリーの読み込みに失敗しました<button className="underline ml-2" onClick={() => mutateMine()}>再読み込み</button></div>}
           {mine?.length === 0 && <div className="text-sm text-muted">ストーリーがまだありません。先にストーリーを投稿してください。</div>}
           <div className="flex gap-2 overflow-x-auto pb-1">
             {mine?.map((s: any) => {
@@ -129,7 +144,8 @@ export default function HighlightsSection({ user, isMe }: { user: any; isMe: boo
         </div>
       )}
 
-      {!highlights && <div className="text-sm text-muted px-1">読み込み中...</div>}
+      {!highlights && !highlightsError && <div className="text-sm text-muted px-1">読み込み中...</div>}
+      {highlightsError && <div className="text-sm text-red-400 px-1">ハイライトの読み込みに失敗しました<button className="underline ml-2" onClick={() => mutate()}>再読み込み</button></div>}
       {highlights?.length === 0 && <div className="text-sm text-muted px-1">まだハイライトがありません。</div>}
       <div className="flex gap-4 overflow-x-auto pb-1 px-1">
         {highlights?.map((h: any) => {

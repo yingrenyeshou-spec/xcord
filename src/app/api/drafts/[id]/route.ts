@@ -4,6 +4,9 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { normalizeVisibility } from "@/lib/visibility";
+import { imageUrlSchema } from "@/lib/validation";
+import { isRateLimited } from "@/lib/rateLimit";
+import { sanitizeExtrasDraft, sanitizePollDraft } from "@/lib/draftSanitize";
 
 export async function GET(_req: Request, context: { params: Promise<{ id: string }> }) {
   const params = await context.params;
@@ -24,17 +27,42 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   if (!draft || draft.userId !== session.user.id) {
     return NextResponse.json({ error: "見つかりません" }, { status: 404 });
   }
+  // 2026-11-23 0341 #14: PATCH も POST と同じ制限を通す (従来はレート制限なし・
+  // pollDraft 素通り・画像ホストチェックなしで、POST で塞いだ穴が PATCH 経由で開いていた)。
+  if (isRateLimited(`draft-save:${session.user.id}`, 60, 60_000)) {
+    return NextResponse.json({ error: "下書きの保存が多すぎます。少し待ってください" }, { status: 429 });
+  }
   const body = await req.json().catch(() => ({}));
   const data: any = {};
   if (typeof body.content === "string") data.content = body.content.slice(0, 500);
-  if (Array.isArray(body.images)) data.images = body.images.slice(0, 4);
+  if (Array.isArray(body.images)) {
+    data.images = body.images.filter((u: any) => typeof u === "string" && imageUrlSchema.safeParse(u).success).slice(0, 4);
+  }
   if (typeof body.visibility === "string") data.visibility = normalizeVisibility(body.visibility);
   if (typeof body.quotePostId === "string" || body.quotePostId === null) data.quotePostId = body.quotePostId;
   if (["normal", "image-only", "none"].includes(body.quoteMode)) data.quoteMode = body.quoteMode;
   if (typeof body.replyToId === "string" || body.replyToId === null) data.replyToId = body.replyToId;
   if (body.pollDraft === null || (body.pollDraft && typeof body.pollDraft === "object")) {
-    data.pollDraft = body.pollDraft as any;
+    data.pollDraft = sanitizePollDraft(body.pollDraft) as any;
   }
+  // POST と同じく添付メタ・alt・返信ポリシー・センシティブ・スレッド追加分も正規化して通す。
+  if (Array.isArray(body.attachmentMeta)) {
+    const imgs: string[] = data.images ?? draft.images ?? [];
+    data.attachmentMeta = body.attachmentMeta.filter((m: any) => m && typeof m.url === "string" && imgs.includes(m.url)).slice(0, 4) as any;
+  }
+  if (body.altByUrl && typeof body.altByUrl === "object" && !Array.isArray(body.altByUrl)) {
+    const imgs: string[] = data.images ?? draft.images ?? [];
+    data.altByUrl = Object.fromEntries(
+      Object.entries(body.altByUrl)
+        .filter(([k, v]) => typeof k === "string" && typeof v === "string" && imgs.includes(k))
+        .map(([k, v]) => [k, (v as string).slice(0, 200)])
+    ) as any;
+  }
+  if (typeof body.replyPolicy === "string" && ["everyone", "following", "mentioned"].includes(body.replyPolicy)) {
+    data.replyPolicy = body.replyPolicy;
+  }
+  if (typeof body.isSensitive === "boolean") data.isSensitive = body.isSensitive;
+  if (body.extrasDraft !== undefined) data.extrasDraft = sanitizeExtrasDraft(body.extrasDraft) as any;
   const updated = await prisma.postDraft.update({ where: { id: params.id }, data });
   return NextResponse.json(updated);
 }

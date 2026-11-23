@@ -157,8 +157,11 @@ function FollowUserRow({ item, viewerId }: { item: any; viewerId?: string | null
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || "変更できませんでした");
       setFollowing(Boolean(data.following));
-    } catch {
+    } catch (e) {
+      // 2026-11-23 設定班 0741 #17: 失敗時は楽観更新を戻すだけでなく、
+      // 理由を alert で出す。従来は無言で元に戻るだけだった。
       setFollowing(previous);
+      alert(e instanceof Error ? e.message : "フォローの変更に失敗しました");
     } finally {
       setBusy(false);
     }
