@@ -59,7 +59,88 @@ export type FighterArenaRules = {
   maxSpectators: number;
   arenaPassword?: string;
   stageId?: string;
+  /** N-2306-NEW1: ローテーション (試合後の入れ替えルール)。 */
+  rotation?: FighterArenaRotation;
+  /** N-2306-NEW5: アリーナのタイプ (open / beginners / elite)。 */
+  arenaType?: FighterArenaType;
 };
+
+/** N-2306-NEW1: アリーナのローテーション (本家「Battle Arena」の6択)。
+ * top-two-leave = 上位2人が抜ける / top-one-leaves = 上位1人が抜ける /
+ * bottom-two-leave = 下位2人が抜ける / bottom-one-leaves = 下位1人が抜ける
+ * (既定。勝者が残る) / winner-leaves・loser-leaves = チーム戦のみ
+ * (勝ちチーム・負けチームが抜ける)。 */
+export type FighterArenaRotation =
+  | "top-two-leave"
+  | "top-one-leaves"
+  | "bottom-two-leave"
+  | "bottom-one-leaves"
+  | "winner-leaves"
+  | "loser-leaves";
+
+/** N-2306-NEW1: ローテーションの表示名 (作成フォーム・ロビー用)。 */
+export const ARENA_ROTATION_LABELS: Record<FighterArenaRotation, string> = {
+  "bottom-one-leaves": "下位1人が抜ける (勝者が残る)",
+  "bottom-two-leave": "下位2人が抜ける",
+  "top-one-leaves": "上位1人が抜ける",
+  "top-two-leave": "上位2人が抜ける",
+  "winner-leaves": "勝ちチームが抜ける (チーム戦のみ)",
+  "loser-leaves": "負けチームが抜ける (チーム戦のみ)",
+};
+
+/** N-2306-NEW1: ローテーションの選択肢 (フォームの並び順)。 */
+export const ARENA_ROTATION_OPTIONS: FighterArenaRotation[] = [
+  "bottom-one-leaves",
+  "bottom-two-leave",
+  "top-one-leaves",
+  "top-two-leave",
+  "winner-leaves",
+  "loser-leaves",
+];
+
+/** N-2306-NEW5: アリーナのタイプ (本家「Battle Arena」の
+ * Beginners Only / Elite Only)。open = 誰でも参加可 (既定)。 */
+export type FighterArenaType = "open" | "beginners" | "elite";
+
+/** N-2306-NEW5: アリーナのタイプの表示名。 */
+export const ARENA_TYPE_LABELS: Record<FighterArenaType, string> = {
+  open: "だれでもOK",
+  beginners: "初心者限定 (エリートなし)",
+  elite: "エリート限定",
+};
+
+/** N-2306-NEW3: アリーナログの1行。kind = message (定型文) / rules
+ * (ルール変更) / battle (試合結果) / rotation (ローテーション) /
+ * join・leave (入退室)。at はサーバー時刻 (ms)。 */
+export type FighterArenaLogEntry = {
+  at: number;
+  kind: "message" | "rules" | "battle" | "rotation" | "join" | "leave";
+  text: string;
+  name?: string;
+};
+
+/** N-2306-NEW1: 待機列の1人分。position は 1 始まりの順番。 */
+export type FighterArenaQueueEntry = {
+  userId: string;
+  name: string;
+  position: number;
+};
+
+/** N-2306-NEW3: アリーナの定型文。id はサーバーと共通。
+ * 注意: 定型文の本家文言一覧は SmashWiki に載っていないため、
+ * 実機で確認できる一般的な文言の日本語訳で実装している
+ * (本家と文言が違う可能性がある。レポート参照)。 */
+export type FighterArenaCannedMessage = { id: string; text: string };
+export const ARENA_CANNED_MESSAGES: FighterArenaCannedMessage[] = [
+  { id: "hello", text: "よろしくお願いします！" },
+  { id: "gg", text: "おつかれさまでした！" },
+  { id: "one-more", text: "もう1試合いきます！" },
+  { id: "break", text: "休憩します" },
+  { id: "thanks", text: "ありがとうございました！" },
+  { id: "wait", text: "ちょっと待ってください" },
+  { id: "nice", text: "ナイスファイト！" },
+  { id: "goodbye", text: "抜けます、ありがとうございました" },
+];
 
 /** N-ARENA: fighter:spec-state のファイター1人分 (軽量スナップショット)。
  * x/y はエンジンと同じ座標 (左上原点)。pct = 蓄積%・state は
@@ -103,6 +184,14 @@ export type FighterArenaInfo = {
   spectatorCount?: number;
   maxSpectators?: number;
   hostName?: string;
+  /** N-2306-NEW1/3/5: ローテーション・タイプ・待機列・ログ・
+   * 試合数・連勝数 (サーバーが送る場合のみ)。 */
+  rotation?: FighterArenaRotation;
+  arenaType?: FighterArenaType;
+  waitingQueue?: FighterArenaQueueEntry[];
+  arenaLog?: FighterArenaLogEntry[];
+  arenaBattles?: number;
+  arenaStreaks?: { userId: string; name: string; streak: number }[];
 };
 
 /** N-ARENA: fighter:arena-update (観戦者の出入り時に送られる)。
@@ -115,6 +204,63 @@ export type FighterArenaUpdate = {
   spectators: (string | { userId?: string; name?: string })[];
   spectatorCount: number;
   status: string;
+  /** N-2306-NEW1/3/5: 待機列・ログ・ローテーション・タイプ
+   * (サーバーが送る場合のみ。送られない場合は前の値を保持する)。 */
+  waitingQueue?: FighterArenaQueueEntry[];
+  arenaLog?: FighterArenaLogEntry[];
+  rotation?: FighterArenaRotation;
+  arenaType?: FighterArenaType;
+};
+
+/** N-2306-NEW3: アリーナの定型文メッセージ (fighter:arena-message)。 */
+export type FighterArenaMessageInfo = {
+  matchId: string;
+  userId: string;
+  name: string;
+  presetId: string;
+  text: string;
+  at: number;
+};
+
+/** N-2306-NEW1: ローテーションの結果 (fighter:arena-rotation)。
+ * leavers = リングを抜けた人の名前 / joiners = リングに入った人の名前 /
+ * queue = 残りの待機列。 */
+export type FighterArenaRotationInfo = {
+  matchId: string;
+  leavers: string[];
+  joiners: string[];
+  queue: FighterArenaQueueEntry[];
+  rotation: FighterArenaRotation;
+};
+
+/** N-2306-NEW2: アリーナのルール変更 (fighter:arena-rules-changed)。 */
+export type FighterArenaRulesChangedInfo = {
+  matchId: string;
+  rules: FighterArenaRules;
+  byName: string;
+  text: string;
+};
+
+/** N-2306-NEW8: 切断者の CPU 交代 (fighter:cpu-takeover) /
+ * 復帰 (fighter:cpu-return)。 */
+export type FighterCpuTakeoverInfo = {
+  matchId: string;
+  slot: number;
+  name: string;
+};
+
+/** N-2306-NEW1/4: ローテーションでリングに入った本人への直接通知
+ * (fighter:arena-joined-ring)。slot は新しいリングでの自分のスロット。 */
+export type FighterArenaJoinedRingInfo = {
+  matchId: string;
+  slot: number;
+};
+
+/** N-2306-NEW1: ローテーションで待機列に移動した本人への直接通知
+ * (fighter:arena-left-ring)。position は待機列での順番 (1 始まり)。 */
+export type FighterArenaLeftRingInfo = {
+  matchId: string;
+  position?: number;
 };
 
 /** N-ARENA-MISMATCH: 観戦者一覧を名前文字列の配列へ正規化する。
@@ -144,6 +290,9 @@ export type FighterSpectateResult = {
   rules?: FighterArenaRules;
   players?: { slot: number; name: string; charId?: string; userId?: string }[];
   spectatorCount?: number;
+  /** N-2306-NEW7: 試合中の入室で次試合まで待たされている場合は true
+   * (spec-state はまだ届かない。次の試合開始時に観戦が始まる)。 */
+  pendingSpectate?: boolean;
 };
 
 /** N-ARENA: fighter:debug-stats の ack (計測用)。 */
@@ -510,6 +659,19 @@ const ERROR_TEXT: Record<string, string> = {
   "wrong-password": "パスワードが違います。確認してもう一度お試しください。",
   "arena-full": "部屋は満員です。",
   "spectators-full": "観戦者は満員です。",
+  // N-2306-NEW5: アリーナのタイプによる入場ブロック。
+  "not-elite": "エリート限定の部屋です。エリートスマッシュのファイターが必要です。",
+  "is-elite": "初心者限定の部屋です。エリートスマッシュのファイターがある方は入れません。",
+  // N-2306-NEW1/4: 待機列・ローテーションのエラー。
+  "already-queued": "すでに待機列に入っています。",
+  "not-in-queue": "待機列に入っていません。",
+  "queue-full": "待機列が満員です。",
+  "rotated-out": "ローテーションで待機列に移動しました。次の試合をお待ちください。",
+  // N-2306-NEW2/3: アリーナのルール変更・定型文のエラー。
+  "not-arena": "この部屋はアリーナではありません。",
+  "cannot-change-players": "最大人数は変更できません。変えたい場合は部屋を作り直してください。",
+  "not-in-arena": "アリーナの参加者・観戦者・待機列の人だけが使えます。",
+  "invalid-message": "その定型文は使えません。",
   "not-host": "ホストだけが使えます。",
   "not-enough-players": "開始には2人以上の参加者が必要です。",
   // O-ELITE-UI: エリートの出入りでリマッチ不可 (サーバーが elite-no-rematch を返す)。
@@ -590,6 +752,16 @@ let spectatorCount = 0;
 let specStateCb: ((snap: FighterSpectatorSnapshot) => void) | null = null;
 let arenaUpdateCb: ((info: FighterArenaUpdate) => void) | null = null;
 let kickedCb: ((info: FighterKickedInfo) => void) | null = null;
+// N-2306-NEW1/2/3/8: ローテーション・ルール変更・定型文・CPU交代の
+// 通知を受け取るコールバック。
+let arenaMessageCb: ((info: FighterArenaMessageInfo) => void) | null = null;
+let arenaRotationCb: ((info: FighterArenaRotationInfo) => void) | null = null;
+let arenaRulesChangedCb: ((info: FighterArenaRulesChangedInfo) => void) | null = null;
+let cpuTakeoverCb: ((info: FighterCpuTakeoverInfo) => void) | null = null;
+let cpuReturnCb: ((info: FighterCpuTakeoverInfo) => void) | null = null;
+// N-2306-NEW1/4: ローテーションでリングに入った・抜けた本人への直接通知。
+let arenaJoinedRingCb: ((info: FighterArenaJoinedRingInfo) => void) | null = null;
+let arenaLeftRingCb: ((info: FighterArenaLeftRingInfo) => void) | null = null;
 let listenersBound = false;
 
 // N-BGM2: クイックプレイ待機中の維持 ping (30秒ごと)。サーバー側の
@@ -1139,6 +1311,42 @@ function bindListeners() {
   socket.on("fighter:kicked", (info: FighterKickedInfo) => {
     if (!info || (info.matchId !== matchId && info.matchId !== spectateMatchId)) return;
     if (kickedCb) kickedCb(info);
+  });
+  // N-2306-NEW3: アリーナの定型文メッセージ (参加者全員に届く)。
+  socket.on("fighter:arena-message", (info: FighterArenaMessageInfo) => {
+    if (!info || (info.matchId !== matchId && info.matchId !== spectateMatchId)) return;
+    if (arenaMessageCb) arenaMessageCb(info);
+  });
+  // N-2306-NEW1: ローテーションの結果 (参加者・観戦者・待機列に届く)。
+  socket.on("fighter:arena-rotation", (info: FighterArenaRotationInfo) => {
+    if (!info || (info.matchId !== matchId && info.matchId !== spectateMatchId)) return;
+    if (arenaRotationCb) arenaRotationCb(info);
+  });
+  // N-2306-NEW2: アリーナのルール変更 (参加者・観戦者・待機列に届く)。
+  socket.on("fighter:arena-rules-changed", (info: FighterArenaRulesChangedInfo) => {
+    if (!info || (info.matchId !== matchId && info.matchId !== spectateMatchId)) return;
+    if (arenaRulesChangedCb) arenaRulesChangedCb(info);
+  });
+  // N-2306-NEW8: 切断者の CPU 交代 / 復帰 (対戦者・観戦者に届く)。
+  socket.on("fighter:cpu-takeover", (info: FighterCpuTakeoverInfo) => {
+    if (!info || (info.matchId !== matchId && info.matchId !== spectateMatchId)) return;
+    if (cpuTakeoverCb) cpuTakeoverCb(info);
+  });
+  socket.on("fighter:cpu-return", (info: FighterCpuTakeoverInfo) => {
+    if (!info || (info.matchId !== matchId && info.matchId !== spectateMatchId)) return;
+    if (cpuReturnCb) cpuReturnCb(info);
+  });
+  // N-2306-NEW1/4: ローテーションでリングに入った本人への直接通知。
+  // サーバーがその人のソケットへだけ送るため、matchId の照合は要らない。
+  socket.on("fighter:arena-joined-ring", (info: FighterArenaJoinedRingInfo) => {
+    if (!info || typeof info.slot !== "number") return;
+    if (arenaJoinedRingCb) arenaJoinedRingCb(info);
+  });
+  // N-2306-NEW1: ローテーションで待機列に移動した本人への直接通知
+  // (サーバーがその人のソケットへだけ送るため、照合は要らない)。
+  socket.on("fighter:arena-left-ring", (info: FighterArenaLeftRingInfo) => {
+    if (!info) return;
+    if (arenaLeftRingCb) arenaLeftRingCb(info);
   });
   // 切断から復帰したら同じ対戦に自動で戻る (サーバー側が同一ユーザーとして復帰させる)。
   socket.on("connect", () => {
@@ -1740,6 +1948,55 @@ export async function startArenaMatch(): Promise<FighterAck> {
   return emitWithAck("fighter:arena-start", { matchId });
 }
 
+/** N-2306-NEW2: アリーナのルールを変更する (ホストのみ。作成後でも可)。
+ * 変更できるのはストック・制限時間・ステージ形式・観戦者上限・
+ * ローテーション・タイプ。最大人数は変更できない (サーバーが弾く)。 */
+export async function updateArenaRules(
+  patch: Partial<Pick<FighterArenaRules, "stocks" | "timeLimit" | "stageMode" | "maxSpectators" | "rotation" | "arenaType">>,
+): Promise<FighterAck> {
+  bindListeners();
+  if (!matchId) return { ok: false, error: "failed" };
+  return emitWithAck("fighter:arena-rules", { matchId, ...patch });
+}
+
+/** N-2306-NEW3: アリーナの定型文メッセージを送る (参加者・観戦者・
+ * 待機列の誰でも送れる)。presetId は ARENA_CANNED_MESSAGES の id。 */
+export async function sendArenaMessage(presetId: string): Promise<FighterAck> {
+  bindListeners();
+  if (!matchId && !spectateMatchId) return { ok: false, error: "failed" };
+  return emitWithAck("fighter:arena-message", { matchId: matchId ?? spectateMatchId, presetId });
+}
+
+/** N-2306-NEW4: 観戦から対戦に参加する。待機中 (status waiting) で
+ * 空きスロットがあればリングに直接入れる (action "join-ring" を返し、
+ * 画面側が joinArenaByCode を呼ぶ)。試合中・試合直後は待機列に入る
+ * (action "queued" + position)。すでに待機列に入っている場合は
+ * action "already-queued"。 */
+export async function joinArenaQueue(charId?: CharacterId): Promise<FighterAck & { action?: "join-ring" | "queued" | "already-queued"; position?: number }> {
+  bindListeners();
+  if (!spectateMatchId) return { ok: false, error: "failed" };
+  return emitWithAck("fighter:arena-join-queue", { matchId: spectateMatchId, ...(charId ? { charId } : {}) });
+}
+
+/** N-2306-NEW4: 待機列から抜ける。 */
+export async function leaveArenaQueue(): Promise<FighterAck> {
+  bindListeners();
+  if (!spectateMatchId && !matchId) return { ok: false, error: "failed" };
+  return emitWithAck("fighter:arena-leave-queue", { matchId: spectateMatchId ?? matchId });
+}
+
+/** N-2306-NEW1/4: ローテーションでリングに入ったとき、対戦者用の
+ * matchId / mySlot を引き継ぐ (fighter:join を呼ばずに済ませる。
+ * サーバー側では既にリングに入っている)。観戦状態も外す
+ * (以降の spec-state は無視され、再接続時は fighter:join で復帰する)。
+ * 次の fighter:start でも module の matchId / mySlot は同じ値で上書きされる。 */
+export function adoptArenaMatch(matchIdArg: string, slot: number) {
+  matchId = matchIdArg;
+  mySlot = slot;
+  spectating = false;
+  spectateMatchId = null;
+}
+
 /** N-ARENA: 計測値 (tick 時間・spec-state 送信時間など) を取る。 */
 export async function getArenaDebugStats(matchIdArg?: string): Promise<FighterDebugStats> {
   bindListeners();
@@ -1764,3 +2021,17 @@ export function onSpecState(cb: (snap: FighterSpectatorSnapshot) => void) { spec
 export function onArenaUpdate(cb: (info: FighterArenaUpdate) => void) { arenaUpdateCb = cb; }
 /** N-ARENA: ホストからのキック通知 (fighter:kicked) を受け取る。 */
 export function onKicked(cb: (info: FighterKickedInfo) => void) { kickedCb = cb; }
+/** N-2306-NEW3: アリーナの定型文メッセージを受け取る。 */
+export function onArenaMessage(cb: (info: FighterArenaMessageInfo) => void) { arenaMessageCb = cb; }
+/** N-2306-NEW1: ローテーションの結果を受け取る。 */
+export function onArenaRotation(cb: (info: FighterArenaRotationInfo) => void) { arenaRotationCb = cb; }
+/** N-2306-NEW2: アリーナのルール変更を受け取る。 */
+export function onArenaRulesChanged(cb: (info: FighterArenaRulesChangedInfo) => void) { arenaRulesChangedCb = cb; }
+/** N-2306-NEW8: 切断者の CPU 交代を受け取る。 */
+export function onCpuTakeover(cb: (info: FighterCpuTakeoverInfo) => void) { cpuTakeoverCb = cb; }
+/** N-2306-NEW8: 切断者の復帰 (CPU 交代の解除) を受け取る。 */
+export function onCpuReturn(cb: (info: FighterCpuTakeoverInfo) => void) { cpuReturnCb = cb; }
+/** N-2306-NEW1/4: ローテーションでリングに入った本人への通知を受け取る。 */
+export function onArenaJoinedRing(cb: (info: FighterArenaJoinedRingInfo) => void) { arenaJoinedRingCb = cb; }
+/** N-2306-NEW1: ローテーションで待機列に移動した本人への通知を受け取る。 */
+export function onArenaLeftRing(cb: (info: FighterArenaLeftRingInfo) => void) { arenaLeftRingCb = cb; }

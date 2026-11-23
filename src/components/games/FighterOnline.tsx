@@ -16,17 +16,17 @@ import { ALL_BGM_SONGS, getIllitPlayerState, notifyIllitBgmChanged, setIllitBgmS
 import { interpAttackPose, interpStatePose, interpThrowPose, THROW_RELEASE_F } from "@/lib/fighterKeyframes";
 import { FighterRenderer3D, poseHeightFactor, drawZoomBurst, type Fighter3DInput } from "@/lib/fighterRenderer3d";
 import {
-  buildStageWishes, cancelQuickplay, createArena, createMatch, fetchMyRatings, fighterSpectatorNames, getArenaInfo, getMatchId, getMySlot, getSpectatorCount, isSocketConnected, joinArenaByCode, joinMatch, joinQuickplay, kickFromArena,
-  leaveMatch, leaveSpectate, onArenaUpdate, onDelay, onDesync, onEnd, onError, onKicked, onLobby, onNetStats, onOpponentDisconnected, onOpponentLeft, onOpponentReconnected, onRoomClosed, onSpecState, onSyncStall,
+  ARENA_CANNED_MESSAGES, ARENA_ROTATION_LABELS, ARENA_ROTATION_OPTIONS, ARENA_TYPE_LABELS, adoptArenaMatch, buildStageWishes, cancelQuickplay, createArena, createMatch, fetchMyRatings, fighterSpectatorNames, getArenaInfo, getMatchId, getMySlot, getSpectatorCount, isSocketConnected, joinArenaByCode, joinArenaQueue, joinMatch, joinQuickplay, kickFromArena,
+  leaveArenaQueue, leaveMatch, leaveSpectate, onArenaJoinedRing, onArenaLeftRing, onArenaMessage, onArenaRotation, onArenaRulesChanged, onArenaUpdate, onCpuReturn, onCpuTakeover, onDelay, onDesync, onEnd, onError, onKicked, onLobby, onNetStats, onOpponentDisconnected, onOpponentLeft, onOpponentReconnected, onRoomClosed, onSpecState, onSyncStall,
   onQuickplayRemoved, onQuickplayStatus, onRematchDeclined, onRematchRequest, onResync, onStart, onState, recoverMatch, requestRematch,
-  requestShareStock, respondRematch, sendFighterReady, sendInput, setCoopActive, setCoopInput, fetchMatchReplayInputs, queryPenaltyGate, setFighterScreenActive, spectateMatch, startArenaMatch,
+  requestShareStock, respondRematch, sendArenaMessage, sendFighterReady, sendInput, setCoopActive, setCoopInput, fetchMatchReplayInputs, queryPenaltyGate, setFighterScreenActive, spectateMatch, startArenaMatch, updateArenaRules,
   onFighterReadyWait, onFighterReadyDone, uploadFighterReplay, fetchSharedReplayList, fetchSharedReplayById, deleteSharedReplay,
   currentOnlineTourneyKind, ONLINE_TOURNEY_RULES, ONLINE_TOURNEY_EVENT_RULES,
-  type FighterAck, type FighterArenaInfo, type FighterArenaRules, type FighterArenaUpdate, type FighterDelayInfo, type FighterEndInfo, type FighterLobbyInfo, type FighterNetStats,
+  type FighterAck, type FighterArenaInfo, type FighterArenaJoinedRingInfo, type FighterArenaLeftRingInfo, type FighterArenaLogEntry, type FighterArenaMessageInfo, type FighterArenaQueueEntry, type FighterArenaRotation, type FighterArenaRotationInfo, type FighterArenaRules, type FighterArenaRulesChangedInfo, type FighterArenaType, type FighterArenaUpdate, type FighterCpuTakeoverInfo, type FighterDelayInfo, type FighterEndInfo, type FighterLobbyInfo, type FighterNetStats,
   type FighterQuickplayStatus, type FighterRatingEntry, type FighterRematchOptions, type FighterRoomClosedInfo, type FighterSpectatorFighter, type FighterSpectatorSnapshot, type FighterStageForm, type FighterStageMode, type FighterStartInfo, type FighterSyncStallInfo,
   type FighterReadyWaitInfo, type FighterReplayConfig, type FighterSharedReplayEntry,
 } from "@/lib/fighterNet";
-import { advanceInputReplay, createInputReplayPlayer, isValidInputReplayData, normalizeInputReplayData, seekInputReplay, type InputReplayData, type InputReplayFrame, type InputReplayPlayer } from "@/lib/fighterInputReplay";
+import { advanceInputReplay, createInputReplayPlayer, createReplayCamera, isValidInputReplayData, normalizeInputReplayData, panReplayCamera, resetReplayCamera, seekInputReplay, zoomReplayCamera, REPLAY_CAMERA_PAN_STEP, REPLAY_CAMERA_ZOOM_STEP, type InputReplayData, type InputReplayFrame, type InputReplayPlayer, type ReplayCamera } from "@/lib/fighterInputReplay";
 import { loadFighterKeyConfig } from "@/lib/fighterKeyConfig";
 import { dismissBanner } from "@/lib/bannerBus";
 import TopBannerCenter from "@/components/TopBannerCenter";
@@ -11523,6 +11523,18 @@ export default function FighterOnline() {
   const [arenaMaxPlayers, setArenaMaxPlayers] = useState(2);
   const [arenaMaxSpectators, setArenaMaxSpectators] = useState(8);
   const [arenaPassword, setArenaPassword] = useState("");
+  // N-2306-NEW1: ローテーション・タイプ (作成フォーム用。既定は下位1人・誰でもOK)。
+  const [arenaRotation, setArenaRotation] = useState<FighterArenaRotation>("bottom-one-leaves");
+  const [arenaType, setArenaType] = useState<FighterArenaType>("open");
+  // N-2306-NEW1/3: 待機列・ログ・試合数・連勝数 (arena-info / arena-update で更新)。
+  const [arenaQueue, setArenaQueue] = useState<FighterArenaQueueEntry[]>([]);
+  const [arenaLog, setArenaLog] = useState<FighterArenaLogEntry[]>([]);
+  const [arenaBattles, setArenaBattles] = useState(0);
+  const [arenaStreaks, setArenaStreaks] = useState<{ userId: string; name: string; streak: number }[]>([]);
+  // N-2306-NEW7: 試合中の入室で次試合まで待たされている観戦 (spec-state が来たら消える)。
+  const [specPending, setSpecPending] = useState(false);
+  // N-2306-NEW4: 自分が待機列に入っているときの順番 (入っていなければ null)。
+  const [myQueuePosition, setMyQueuePosition] = useState<number | null>(null);
   // N-ARENA: コード参加・観戦のフォーム (コード＋パスワード)。
   const [arenaJoinCode, setArenaJoinCode] = useState("");
   const [arenaJoinPassword, setArenaJoinPassword] = useState("");
@@ -11849,6 +11861,9 @@ export default function FighterOnline() {
   const inputReplayReturnRef = useRef<Phase>("lobby");
   const inputReplayFileRef = useRef<HTMLInputElement | null>(null);
   const [inputReplayUi, setInputReplayUi] = useState<{ tick: number; totalTicks: number; playing: boolean; speed: number; error: string | null; title: string } | null>(null);
+  // N-2306-NEW6: リプレイ再生中のカメラ (ズーム・パン)。描画側は ref を読む。
+  const [replayCam, setReplayCam] = useState<ReplayCamera>(() => createReplayCamera());
+  const replayCamRef = useRef<ReplayCamera>(createReplayCamera());
   // N-REPLAY-ONL2-2: 共有リプレイの一覧・アップロード状態。
   const [sharedReplays, setSharedReplays] = useState<FighterSharedReplayEntry[] | null>(null);
   const [sharedReplayOpenId, setSharedReplayOpenId] = useState("");
@@ -12540,6 +12555,8 @@ export default function FighterOnline() {
     // N-ARENA: 観戦スナップショット (約12.5Hz)。観戦中の試合だけ描く。
     onSpecState((snap) => {
       if (!spectatingRef.current) return;
+      // N-2306-NEW7: 観戦が始まった (待機が解けた)。
+      setSpecPending(false);
       applySpecSnapshot(snap);
     });
     // N-ARENA: 観戦者の出入り (ロビーの観戦者一覧・観戦者数バッジの更新用)。
@@ -12550,12 +12567,83 @@ export default function FighterOnline() {
       const spectatorNames = fighterSpectatorNames(info.spectators);
       setArenaUpdate({ ...info, spectators: spectatorNames });
       setSpecCount(info.spectatorCount);
-      setLobbyPlayers((prev) => (prev ? { ...prev, spectatorCount: info.spectatorCount, spectators: spectatorNames } : prev));
+      // N-2306-NEW1: ロビーの参加者一覧も arena-update で更新する
+      // (ローテーションでリングが変わってもロビーが古いままにならないように)。
+      setLobbyPlayers((prev) => (prev ? { ...prev, players: info.players, spectatorCount: info.spectatorCount, spectators: spectatorNames } : prev));
+      // N-2306-NEW1/3/5: 待機列・ログ・ローテーション・タイプも更新する。
+      if (info.waitingQueue) setArenaQueue(info.waitingQueue);
+      if (info.arenaLog) setArenaLog(info.arenaLog);
+      if (info.rotation) {
+        setArenaRotation(info.rotation);
+        setArenaRules((prev) => (prev ? { ...prev, rotation: info.rotation } : prev));
+      }
+      if (info.arenaType) {
+        setArenaType(info.arenaType);
+        setArenaRules((prev) => (prev ? { ...prev, arenaType: info.arenaType } : prev));
+      }
     });
     // N-ARENA: ホストに退出させられたらロビーへ戻す。
     onKicked(() => {
       resetToLobby();
       setError("ホストに退出させられました。");
+    });
+    // N-2306-NEW3: アリーナの定型文メッセージ (トースト + ログへ追加)。
+    onArenaMessage((info: FighterArenaMessageInfo) => {
+      showOnlineToast(`${info.name}: ${info.text}`);
+      setArenaLog((prev) => [...prev.slice(-29), { at: info.at, kind: "message", text: info.text, name: info.name }]);
+    });
+    // N-2306-NEW1: ローテーションの結果 (待機列を更新。入った・抜けた本人へは
+    // 直接の joined-ring / left-ring イベントが別途届くため、ここではトーストしない)。
+    onArenaRotation((info: FighterArenaRotationInfo) => {
+      setArenaQueue(info.queue);
+    });
+    // N-2306-NEW2: アリーナのルール変更 (ルール表示を更新)。
+    onArenaRulesChanged((info: FighterArenaRulesChangedInfo) => {
+      setArenaRules(info.rules);
+      if (info.rules.rotation) setArenaRotation(info.rules.rotation);
+      if (info.rules.arenaType) setArenaType(info.rules.arenaType);
+      showOnlineToast(`${info.byName} がルールを変更しました`);
+    });
+    // N-2306-NEW8: 切断者の CPU 交代 / 復帰。
+    onCpuTakeover((info: FighterCpuTakeoverInfo) => {
+      showOnlineToast(`${info.name} が切断したため、CPU が代わりに操作します`);
+    });
+    onCpuReturn((info: FighterCpuTakeoverInfo) => {
+      showOnlineToast(`${info.name} が戻りました`);
+    });
+    // N-2306-NEW1/4: ローテーションでリングに入った (観戦→対戦へ)。
+    // 対戦者用の matchId / mySlot を引き継ぎ、自動でリマッチを申し込む
+    // (次の試合が始まるようにする)。handleRematch は state を読むため、
+    // ここでは requestRematch を直接呼ぶ (mount 時 effect のコールバックは
+    // 初回レンダーの state を掴むため、ref と fighterNet 関数だけを使う)。
+    onArenaJoinedRing((info: FighterArenaJoinedRingInfo) => {
+      spectatingRef.current = false;
+      setSpectating(false);
+      setSpecPending(false);
+      setMyQueuePosition(null);
+      setMySlot(info.slot);
+      adoptArenaMatch(info.matchId, info.slot);
+      showOnlineToast("ローテーションでリングに入りました！");
+      if (rematchStateRef.current === "idle") {
+        setRematchState("waiting");
+        requestRematch({}).then((res) => {
+          if (res.ok) {
+            rematchDeadlineRef.current = Date.now() + 180 * 1000;
+            setRematchExpired(false);
+            setRematchRemainSec(180);
+          } else {
+            setRematchState("idle");
+          }
+        }).catch(() => { setRematchState("idle"); });
+      }
+    });
+    // N-2306-NEW1: ローテーションで待機列に移動した (リングから外れた)。
+    // 結果画面に残るとリマッチボタンが押せてしまうため、ロビーへ戻す。
+    onArenaLeftRing((info: FighterArenaLeftRingInfo) => {
+      setMySlot(null);
+      setMyQueuePosition(typeof info.position === "number" ? info.position : null);
+      showOnlineToast("ローテーションで待機列に移動しました。次の試合をお待ちください。");
+      setPhase("waiting");
     });
     // RT-P1-8: スナップショット途絶 (同期切れ) の開始・復帰。
     // 表示条件は描画側で絞る (phase === "fight" かつ相手の再接続待ちでないとき)。
@@ -13190,6 +13278,14 @@ export default function FighterOnline() {
       // 合成したものだけにする。総ズーム上限 2.8 は残す。
       cx += (zx - cx) * zoomW;
       cy += (zy - cy) * zoomW;
+      // N-2306-NEW6: リプレイ再生中のカメラ (ズーム・パン)。自動カメラの
+      // 上から重ねる (phase が input-replay のときだけ。総ズームは 0.5〜2.5 倍)。
+      if (phaseRef.current === "input-replay") {
+        const rc = replayCamRef.current;
+        scale = Math.min(2.5, Math.max(0.5, scale * rc.zoom));
+        cx += rc.panX;
+        cy += rc.panY;
+      }
       // 画面シェイク (C12 / C8): カメラを動かす方式 (桜井式)。ステージ + ファイター全体が揺れる。
       // §37: 30Hz スナップショットの m.time を使うとシェイクの位相がフレームごとに
       // 約 6.4rad 飛んでノイズ状になるため、rAF のローカル時刻 (now) を使う。
@@ -13986,6 +14082,12 @@ export default function FighterOnline() {
       }
     }, 16);
   };
+  // N-2306-NEW6: リプレイカメラを更新する (state と描画側の ref を両方更新)。
+  const updateReplayCam = (next: ReplayCamera) => {
+    replayCamRef.current = next;
+    setReplayCam(next);
+  };
+
   // N-REPLAY-ONL2-2: 入力リプレイの再生を開始する (phase "input-replay")。
   // 記録と同じ設定の試合を作り直し、入力を 1F 単位で流し込む。既存の
   // キャンバス描画で再生する (stateRef に流し込む)。
@@ -14003,6 +14105,8 @@ export default function FighterOnline() {
     setCountdownNum(null);
     setGoFlash(false);
     setInputReplayUi({ tick: 0, totalTicks: player.totalTicks, playing: true, speed: 1, error: data.version === "online-input-v1" ? "設定が無い古い形式のため、再現が近似になる場合があります。" : null, title });
+    // N-2306-NEW6: リプレイ開始時はカメラを初期状態に戻す。
+    updateReplayCam(resetReplayCamera());
     setPhase("input-replay");
     startInputReplayTimer(1);
   };
@@ -14031,6 +14135,8 @@ export default function FighterOnline() {
     stopInputReplayTimer();
     inputReplayRef.current = null;
     setInputReplayUi(null);
+    // N-2306-NEW6: リプレイを閉じるときもカメラを初期状態に戻す。
+    updateReplayCam(resetReplayCamera());
     prevSnapRef.current = null;
     currSnapRef.current = null;
     displayRef.current = null;
@@ -14216,6 +14322,7 @@ export default function FighterOnline() {
     const rules: FighterArenaRules = {
       stocks: arenaStocks, timeLimit: arenaTimeLimit, stageMode: arenaStageMode,
       maxPlayers: arenaMaxPlayers, maxSpectators: arenaMaxSpectators,
+      rotation: arenaRotation, arenaType,
       ...(arenaPassword ? { arenaPassword } : {}), stageId,
     };
     const res = await createArena(rules, { charId, stageId, color: myColor });
@@ -14232,6 +14339,18 @@ export default function FighterOnline() {
     }
   };
 
+  // N-2306-NEW1/3: アリーナの待機列・ログ・試合数・連勝数を arena-info から更新する。
+  const refreshArenaMeta = async (code: string) => {
+    const info = await getArenaInfo(code);
+    if (!info.ok || !info.exists) return;
+    if (info.waitingQueue) setArenaQueue(info.waitingQueue);
+    if (info.arenaLog) setArenaLog(info.arenaLog);
+    if (typeof info.arenaBattles === "number") setArenaBattles(info.arenaBattles);
+    if (info.arenaStreaks) setArenaStreaks(info.arenaStreaks);
+    if (info.rotation) setArenaRotation(info.rotation);
+    if (info.arenaType) setArenaType(info.arenaType);
+  };
+
   // N-ARENA: 参加前に部屋を確認する (ホスト・人数・ルール・観戦者数を表示)。
   const handleArenaInfoCheck = async () => {
     const code = arenaJoinCode.trim().toUpperCase();
@@ -14246,6 +14365,12 @@ export default function FighterOnline() {
       return;
     }
     setArenaInfo(info);
+    if (info.waitingQueue) setArenaQueue(info.waitingQueue);
+    if (info.arenaLog) setArenaLog(info.arenaLog);
+    if (typeof info.arenaBattles === "number") setArenaBattles(info.arenaBattles);
+    if (info.arenaStreaks) setArenaStreaks(info.arenaStreaks);
+    if (info.rotation) setArenaRotation(info.rotation);
+    if (info.arenaType) setArenaType(info.arenaType);
   };
 
   // N-ARENA: コードで専用部屋に対戦者として参加する。
@@ -14262,6 +14387,8 @@ export default function FighterOnline() {
       if (res.rules) setArenaRules(res.rules);
       setIsArenaHost(false);
       applyJoinResult(res);
+      // N-2306-NEW1/3: 待機列・ログも更新する (参加時は arena-update が来ないため)。
+      void refreshArenaMeta(code);
     }
   };
 
@@ -14287,8 +14414,12 @@ export default function FighterOnline() {
     if (res.rules) setArenaRules(res.rules);
     setSpecCount(res.spectatorCount ?? getSpectatorCount());
     setIsArenaHost(false);
+    // N-2306-NEW7: 試合中の入室は次試合まで待たされる (spec-state はまだ届かない)。
+    setSpecPending(res.pendingSpectate === true);
     setSpectating(true);
     setMatchCode(res.matchId ?? code);
+    // N-2306-NEW1/3: 待機列・ログも更新する。
+    void refreshArenaMeta(code);
     setMySlot(null);
     setOpponentName("");
     setEndInfo(null);
@@ -14316,6 +14447,78 @@ export default function FighterOnline() {
     setError(null);
     const res = await startArenaMatch();
     if (!res.ok) setError(res.error === "not-enough-players" ? "開始には2人以上の参加者が必要です。" : "試合を開始できませんでした。");
+  };
+
+  // N-2306-NEW2: アリーナのルールを変更する (ホストのみ。作成後でも可)。
+  const handleArenaRulesChange = async () => {
+    setError(null);
+    setBusy(true);
+    const res = await updateArenaRules({
+      stocks: arenaStocks, timeLimit: arenaTimeLimit, stageMode: arenaStageMode,
+      maxSpectators: arenaMaxSpectators, rotation: arenaRotation, arenaType,
+    });
+    setBusy(false);
+    applyPenaltyAck(res);
+    if (!res.ok) {
+      setError(
+        res.error === "not-elite" ? "エリート限定にするには、エリートスマッシュのファイターが必要です。"
+        : res.error === "is-elite" ? "初心者限定にするには、エリートスマッシュのファイターが無いことが必要です。"
+        : res.error === "cannot-change-players" ? "最大人数は変更できません。"
+        : "ルールを変更できませんでした。",
+      );
+      return;
+    }
+    if (res.rules) setArenaRules(res.rules);
+    showOnlineToast("ルールを変更しました");
+  };
+
+  // N-2306-NEW3: アリーナの定型文メッセージを送る。
+  const handleSendArenaMessage = async (presetId: string) => {
+    const res = await sendArenaMessage(presetId);
+    if (!res.ok) setError("メッセージを送れませんでした。");
+  };
+
+  // N-2306-NEW4: 観戦から対戦に参加する (待機列経由)。
+  const handleJoinRingFromSpectate = async () => {
+    if (!connected) { setError("接続が必要です。ログアウト→ログインし直すと直ることがあります。"); return; }
+    setError(null);
+    setBusy(true);
+    const res = await joinArenaQueue(charId);
+    setBusy(false);
+    applyPenaltyAck(res);
+    if (!res.ok) {
+      setError(
+        res.error === "not-elite" ? "エリート限定の部屋です。エリートスマッシュのファイターが必要です。"
+        : res.error === "is-elite" ? "初心者限定の部屋です。エリートスマッシュのファイターがある方は入れません。"
+        : res.error === "queue-full" ? "待機列が満員です。"
+        : "参加できませんでした。",
+      );
+      return;
+    }
+    if (res.action === "join-ring") {
+      // 待機中で空きスロットがあるため、リングに直接入る。
+      setMyQueuePosition(null);
+      await handleJoinArena();
+      return;
+    }
+    if (res.action === "already-queued") {
+      setMyQueuePosition(typeof res.position === "number" ? res.position : null);
+      showOnlineToast(`すでに待機列に入っています (${res.position ?? "?"}番目)`);
+      return;
+    }
+    setMyQueuePosition(typeof res.position === "number" ? res.position : null);
+    showOnlineToast(`待機列の${res.position ?? "?"}番目に入りました`);
+  };
+
+  // N-2306-NEW4: 待機列から抜ける。
+  const handleLeaveArenaQueue = async () => {
+    const res = await leaveArenaQueue();
+    if (res.ok) {
+      setMyQueuePosition(null);
+      showOnlineToast("待機列から抜けました");
+    } else {
+      setError("待機列から抜けられませんでした。");
+    }
   };
 
   // P0-3: 本物のリマッチ (同じ部屋・同じキャラで即再戦。本家はキャラ変更不可)。
@@ -15574,6 +15777,20 @@ export default function FighterOnline() {
                   {[0, 1, 2, 3, 4, 5, 6, 7, 8].map((n) => (<option key={n} value={n} className="text-slate-900">{n}人</option>))}
                 </select>
               </label>
+              {/* N-2306-NEW1: ローテーション (試合後の入れ替えルール)。 */}
+              <label className="block text-xs font-bold text-white/70">
+                ローテーション
+                <select value={arenaRotation} onChange={(e) => setArenaRotation(e.target.value as FighterArenaRotation)} className="mt-1 w-full rounded-xl border border-white/20 bg-white/10 px-3 py-2 text-sm text-white">
+                  {ARENA_ROTATION_OPTIONS.map((v) => (<option key={v} value={v} className="text-slate-900">{ARENA_ROTATION_LABELS[v]}</option>))}
+                </select>
+              </label>
+              {/* N-2306-NEW5: アリーナのタイプ (初心者限定 / エリート限定)。 */}
+              <label className="block text-xs font-bold text-white/70">
+                参加タイプ
+                <select value={arenaType} onChange={(e) => setArenaType(e.target.value as FighterArenaType)} className="mt-1 w-full rounded-xl border border-white/20 bg-white/10 px-3 py-2 text-sm text-white">
+                  {(["open", "beginners", "elite"] as FighterArenaType[]).map((v) => (<option key={v} value={v} className="text-slate-900">{ARENA_TYPE_LABELS[v]}</option>))}
+                </select>
+              </label>
               <label className="block text-xs font-bold text-white/70">
                 パスワード（任意・数字のみ）
                 <input
@@ -15643,9 +15860,18 @@ export default function FighterOnline() {
                   {arenaInfo.rules && (
                     <div>
                       ルール：{arenaInfo.rules.stocks}ストック・{arenaInfo.rules.timeLimit === 0 ? "時間なし" : `${arenaInfo.rules.timeLimit / 60}分`}・ステージ：{STAGE_MODE_LABEL[arenaInfo.rules.stageMode] ?? "ランダム"}・{arenaInfo.rules.maxPlayers}人
+                      {arenaInfo.rules.rotation ? `・ローテーション：${ARENA_ROTATION_LABELS[arenaInfo.rules.rotation]}` : ""}
+                      {arenaInfo.rules.arenaType ? `・タイプ：${ARENA_TYPE_LABELS[arenaInfo.rules.arenaType]}` : ""}
                     </div>
                   )}
                   <div>観戦者：{arenaInfo.spectatorCount ?? 0}/{arenaInfo.maxSpectators ?? arenaInfo.rules?.maxSpectators ?? 8}人</div>
+                  {/* N-2306-NEW1/3: 待機列・試合数。 */}
+                  {(arenaInfo.waitingQueue?.length ?? 0) > 0 && (
+                    <div>待機列：{arenaInfo.waitingQueue!.map((q) => `${q.position}番 ${q.name}`).join("、")}</div>
+                  )}
+                  {(arenaInfo.arenaBattles ?? 0) > 0 && (
+                    <div>試合数：{arenaInfo.arenaBattles}試合</div>
+                  )}
                 </div>
               )}
             </div>
@@ -15741,10 +15967,101 @@ export default function FighterOnline() {
                 {arenaRules && (
                   <div className="mt-2 text-xs text-white/70">
                     ルール：{arenaRules.stocks}ストック・{arenaRules.timeLimit === 0 ? "時間なし" : `${arenaRules.timeLimit / 60}分`}・ステージ：{STAGE_MODE_LABEL[arenaRules.stageMode] ?? "ランダム"}・{arenaRules.maxPlayers}人・観戦上限{arenaRules.maxSpectators}人
+                    ・ローテーション：{ARENA_ROTATION_LABELS[arenaRules.rotation ?? "bottom-one-leaves"]}・タイプ：{ARENA_TYPE_LABELS[arenaRules.arenaType ?? "open"]}
+                    {arenaBattles > 0 ? `・${arenaBattles}試合目` : ""}
+                  </div>
+                )}
+                {/* N-2306-NEW1: 待機列。 */}
+                {arenaQueue.length > 0 && (
+                  <div className="mt-2 text-xs text-white/80">
+                    <div className="font-bold text-white/80">待機列 {arenaQueue.length}人</div>
+                    <div className="mt-0.5 text-white/60">{arenaQueue.map((q) => `${q.position}番 ${q.name}`).join("、")}</div>
+                  </div>
+                )}
+                {/* N-2306-NEW3: 連勝数 (1連勝以上だけ表示)。 */}
+                {arenaStreaks.filter((s) => s.streak > 0).length > 0 && (
+                  <div className="mt-2 text-xs text-white/80">
+                    <div className="font-bold text-white/80">連勝</div>
+                    <div className="mt-0.5 text-white/60">{arenaStreaks.filter((s) => s.streak > 0).slice(0, 3).map((s) => `${s.name} ${s.streak}連勝`).join("、")}</div>
+                  </div>
+                )}
+                {/* N-2306-NEW3: アリーナログ (直近5件)。 */}
+                {arenaLog.length > 0 && (
+                  <div className="mt-2 space-y-0.5 text-xs text-white/60">
+                    {arenaLog.slice(-5).map((e, i) => (<div key={`${e.at}-${i}`}>{e.name ? `${e.name}: ` : ""}{e.text}</div>))}
                   </div>
                 )}
               </div>
             )}
+            {/* N-2306-NEW2: ホストだけがルールを変更できる (作成後でも可)。 */}
+            {isArenaHost && (
+              <div className="mt-3 rounded-xl bg-white/5 p-3 text-left">
+                <div className="text-xs font-bold text-white/80">ルール変更（ホストのみ）</div>
+                <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-3">
+                  <label className="block text-xs font-bold text-white/70">
+                    ストック
+                    <select value={arenaStocks} onChange={(e) => setArenaStocks(Number(e.target.value))} className="mt-1 w-full rounded-xl border border-white/20 bg-white/10 px-3 py-2 text-sm text-white">
+                      {[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => (<option key={n} value={n} className="text-slate-900">{n}本</option>))}
+                    </select>
+                  </label>
+                  <label className="block text-xs font-bold text-white/70">
+                    制限時間
+                    <select value={arenaTimeLimit} onChange={(e) => setArenaTimeLimit(Number(e.target.value))} className="mt-1 w-full rounded-xl border border-white/20 bg-white/10 px-3 py-2 text-sm text-white">
+                      {[0, 60, 120, 180, 240, 300, 420, 600, 720].map((n) => (<option key={n} value={n} className="text-slate-900">{n === 0 ? "時間なし" : `${n / 60}分`}</option>))}
+                    </select>
+                  </label>
+                  <label className="block text-xs font-bold text-white/70">
+                    ステージ
+                    <select value={arenaStageMode} onChange={(e) => setArenaStageMode(e.target.value as FighterStageMode)} className="mt-1 w-full rounded-xl border border-white/20 bg-white/10 px-3 py-2 text-sm text-white">
+                      {(Object.keys(STAGE_MODE_LABEL) as FighterStageMode[]).map((v) => (<option key={v} value={v} className="text-slate-900">{STAGE_MODE_LABEL[v]}</option>))}
+                    </select>
+                  </label>
+                  <label className="block text-xs font-bold text-white/70">
+                    観戦上限
+                    <select value={arenaMaxSpectators} onChange={(e) => setArenaMaxSpectators(Number(e.target.value))} className="mt-1 w-full rounded-xl border border-white/20 bg-white/10 px-3 py-2 text-sm text-white">
+                      {[0, 1, 2, 3, 4, 5, 6, 7, 8].map((n) => (<option key={n} value={n} className="text-slate-900">{n}人</option>))}
+                    </select>
+                  </label>
+                  <label className="block text-xs font-bold text-white/70">
+                    ローテーション
+                    <select value={arenaRotation} onChange={(e) => setArenaRotation(e.target.value as FighterArenaRotation)} className="mt-1 w-full rounded-xl border border-white/20 bg-white/10 px-3 py-2 text-sm text-white">
+                      {ARENA_ROTATION_OPTIONS.map((v) => (<option key={v} value={v} className="text-slate-900">{ARENA_ROTATION_LABELS[v]}</option>))}
+                    </select>
+                  </label>
+                  <label className="block text-xs font-bold text-white/70">
+                    参加タイプ
+                    <select value={arenaType} onChange={(e) => setArenaType(e.target.value as FighterArenaType)} className="mt-1 w-full rounded-xl border border-white/20 bg-white/10 px-3 py-2 text-sm text-white">
+                      {(["open", "beginners", "elite"] as FighterArenaType[]).map((v) => (<option key={v} value={v} className="text-slate-900">{ARENA_TYPE_LABELS[v]}</option>))}
+                    </select>
+                  </label>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => { void handleArenaRulesChange(); }}
+                  disabled={busy || !connected}
+                  className="mt-2 rounded-xl border border-white/20 px-4 py-2 text-sm font-bold text-white/80 hover:bg-white/10 disabled:opacity-50"
+                >
+                  ルールを変更する
+                </button>
+                <p className="mt-1 text-[11px] text-white/50">最大人数は変更できません。変えたい場合は部屋を作り直してください。</p>
+              </div>
+            )}
+            {/* N-2306-NEW3: アリーナの定型文メッセージ。 */}
+            <div className="mt-3 rounded-xl bg-white/5 p-3 text-left">
+              <div className="text-xs font-bold text-white/80">定型文メッセージ</div>
+              <div className="mt-2 flex flex-wrap gap-1.5">
+                {ARENA_CANNED_MESSAGES.map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => { void handleSendArenaMessage(m.id); }}
+                    className="rounded-full bg-white/10 px-3 py-1 text-xs font-bold text-white hover:bg-white/20 active:scale-95"
+                  >
+                    {m.text}
+                  </button>
+                ))}
+              </div>
+            </div>
             {/* N-ARENA: ホストだけが試合を開始できる (2人以上で開始、15秒レディアップ)。 */}
             {isArenaHost && (
               <button
@@ -15800,9 +16117,28 @@ export default function FighterOnline() {
               入力を送らない (入力ループと sendInput の両方でガード済み)。 */}
           {phase === "fight" && spectating && (
             <div className="flex flex-wrap items-center gap-2 rounded-xl border border-amber-400/40 bg-amber-500/15 px-4 py-2 text-sm font-bold text-amber-200">
-              <span>観戦中</span>
+              {/* N-2306-NEW7: 試合中の入室は次の試合まで待たされる。 */}
+              <span>{specPending ? "次の試合から観戦できます" : "観戦中"}</span>
               <span className="rounded-full bg-black/30 px-2 py-0.5 text-xs">観戦者 {specCount}人</span>
-              <span className="text-xs font-normal text-amber-200/70">操作はできません（見るだけです）</span>
+              <span className="text-xs font-normal text-amber-200/70">{specPending ? "試合中のため、次の試合開始までお待ちください" : "操作はできません（見るだけです）"}</span>
+              {/* N-2306-NEW4: 観戦から対戦に参加する (待機列経由)。 */}
+              <button
+                type="button"
+                onClick={() => { playOnlineSfx("confirm"); void handleJoinRingFromSpectate(); }}
+                disabled={busy || !connected}
+                className="rounded-full bg-amber-400 px-3 py-1 text-xs font-bold text-slate-900 disabled:opacity-50"
+              >
+                対戦に参加する
+              </button>
+              {myQueuePosition !== null && (
+                <button
+                  type="button"
+                  onClick={() => { void handleLeaveArenaQueue(); }}
+                  className="rounded-full bg-white/10 px-3 py-1 text-xs font-bold text-white hover:bg-white/20"
+                >
+                  待機列から抜ける ({myQueuePosition}番目)
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => { playOnlineSfx("back"); handleLeaveSpectate(); }}
@@ -15819,6 +16155,24 @@ export default function FighterOnline() {
               <span>観戦中</span>
               <span className="rounded-full bg-black/30 px-2 py-0.5 text-xs">観戦者 {specCount}人</span>
               <span className="text-xs font-normal text-amber-200/70">リマッチ後の試合もこのまま観戦できます</span>
+              {/* N-2306-NEW4: 観戦から対戦に参加する (待機列経由)。 */}
+              <button
+                type="button"
+                onClick={() => { playOnlineSfx("confirm"); void handleJoinRingFromSpectate(); }}
+                disabled={busy || !connected}
+                className="rounded-full bg-amber-400 px-3 py-1 text-xs font-bold text-slate-900 disabled:opacity-50"
+              >
+                対戦に参加する
+              </button>
+              {myQueuePosition !== null && (
+                <button
+                  type="button"
+                  onClick={() => { void handleLeaveArenaQueue(); }}
+                  className="rounded-full bg-white/10 px-3 py-1 text-xs font-bold text-white hover:bg-white/20"
+                >
+                  待機列から抜ける ({myQueuePosition}番目)
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => { playOnlineSfx("back"); handleLeaveSpectate(); }}
@@ -15952,6 +16306,18 @@ export default function FighterOnline() {
                 className="mt-2 w-full"
                 aria-label="入力リプレイの再生位置"
               />
+              {/* N-2306-NEW6: リプレイ再生中のカメラ (ズーム・パン)。 */}
+              <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                <span className="text-xs font-bold text-white/70">カメラ</span>
+                <button type="button" onClick={() => updateReplayCam(zoomReplayCamera(replayCamRef.current, 1 / (1 + REPLAY_CAMERA_ZOOM_STEP)))} aria-label="カメラを引く" className="rounded-full bg-white/10 px-3 py-1 text-xs font-bold text-white hover:bg-white/20 active:scale-95">−</button>
+                <span className="text-xs tabular-nums text-white/70">×{replayCam.zoom.toFixed(2)}</span>
+                <button type="button" onClick={() => updateReplayCam(zoomReplayCamera(replayCamRef.current, 1 + REPLAY_CAMERA_ZOOM_STEP))} aria-label="カメラを寄せる" className="rounded-full bg-white/10 px-3 py-1 text-xs font-bold text-white hover:bg-white/20 active:scale-95">＋</button>
+                <button type="button" onClick={() => updateReplayCam(panReplayCamera(replayCamRef.current, -REPLAY_CAMERA_PAN_STEP, 0))} aria-label="カメラを左へ" className="rounded-full bg-white/10 px-3 py-1 text-xs font-bold text-white hover:bg-white/20 active:scale-95">←</button>
+                <button type="button" onClick={() => updateReplayCam(panReplayCamera(replayCamRef.current, REPLAY_CAMERA_PAN_STEP, 0))} aria-label="カメラを右へ" className="rounded-full bg-white/10 px-3 py-1 text-xs font-bold text-white hover:bg-white/20 active:scale-95">→</button>
+                <button type="button" onClick={() => updateReplayCam(panReplayCamera(replayCamRef.current, 0, -REPLAY_CAMERA_PAN_STEP))} aria-label="カメラを上へ" className="rounded-full bg-white/10 px-3 py-1 text-xs font-bold text-white hover:bg-white/20 active:scale-95">↑</button>
+                <button type="button" onClick={() => updateReplayCam(panReplayCamera(replayCamRef.current, 0, REPLAY_CAMERA_PAN_STEP))} aria-label="カメラを下へ" className="rounded-full bg-white/10 px-3 py-1 text-xs font-bold text-white hover:bg-white/20 active:scale-95">↓</button>
+                <button type="button" onClick={() => updateReplayCam(resetReplayCamera())} className="rounded-full bg-white/10 px-3 py-1 text-xs font-bold text-white hover:bg-white/20 active:scale-95">リセット</button>
+              </div>
               <p className="mt-1 text-[11px] text-white/50">入力を1F単位で再現します。CPU戦・乱闘も再生できます (たまにずれることがあります)。</p>
               {inputReplayUi.error && <p className="mt-1 text-[11px] text-amber-300">{inputReplayUi.error}</p>}
             </div>

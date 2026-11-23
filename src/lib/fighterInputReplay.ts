@@ -295,3 +295,63 @@ export function seekInputReplay(player: InputReplayPlayer, targetTick: number): 
   player.checkpoints = player.checkpoints.filter((c) => c.tick <= cp.tick);
   advanceInputReplay(player, target - player.tick);
 }
+
+// ---------------------------------------------------------------------------
+// N-2306-NEW6: リプレイ再生中のカメラ (ズーム・パン)。本家はリプレイ再生
+// 中にカメラを動かせる (ズーム・パン)。対戦中の自動カメラの上から
+// 重ねる倍率・平行移動で、描画側 (FighterOnline.tsx の render) が
+// phase === "input-replay" のときだけ適用する。純粋ロジックのため
+// プローブから直接呼べる (React 非依存)。
+// ---------------------------------------------------------------------------
+
+/** N-2306-NEW6: リプレイカメラの状態。zoom = 自動カメラへの倍率
+ * (1 = そのまま)。panX/panY = ステージ座標での平行移動 (px)。 */
+export type ReplayCamera = {
+  zoom: number;
+  panX: number;
+  panY: number;
+};
+
+/** N-2306-NEW6: リプレイカメラの倍率の範囲 (0.5〜2.5 倍)。
+ * 本家のリプレイカメラは広く引くことも寄ることもできるため、
+ * 自動カメラの上限 (2.4) を超えない範囲で広めに取る。 */
+export const REPLAY_CAMERA_ZOOM_MIN = 0.5;
+export const REPLAY_CAMERA_ZOOM_MAX = 2.5;
+/** N-2306-NEW6: リプレイカメラのパンの範囲 (±600px。終点の横幅 860px
+ * の約 70% で、ステージ全体を見渡せる)。 */
+export const REPLAY_CAMERA_PAN_MAX = 600;
+/** N-2306-NEW6: リプレイカメラの1回あたりの操作量 (ボタン用)。 */
+export const REPLAY_CAMERA_ZOOM_STEP = 0.25;
+export const REPLAY_CAMERA_PAN_STEP = 60;
+
+/** N-2306-NEW6: リプレイカメラの初期状態 (ズーム 1 倍・パンなし)。 */
+export function createReplayCamera(): ReplayCamera {
+  return { zoom: 1, panX: 0, panY: 0 };
+}
+
+/** N-2306-NEW6: リプレイカメラを範囲内に収める (ズーム 0.5〜2.5・
+ * パン ±600px)。範囲外の値は端に寄せる。 */
+export function clampReplayCamera(cam: ReplayCamera): ReplayCamera {
+  return {
+    zoom: Math.min(REPLAY_CAMERA_ZOOM_MAX, Math.max(REPLAY_CAMERA_ZOOM_MIN, cam.zoom || 1)),
+    panX: Math.min(REPLAY_CAMERA_PAN_MAX, Math.max(-REPLAY_CAMERA_PAN_MAX, cam.panX || 0)),
+    panY: Math.min(REPLAY_CAMERA_PAN_MAX, Math.max(-REPLAY_CAMERA_PAN_MAX, cam.panY || 0)),
+  };
+}
+
+/** N-2306-NEW6: リプレイカメラのズームを変える (factor > 1 で寄る)。
+ * 変化後の値は clampReplayCamera で範囲内に収める。 */
+export function zoomReplayCamera(cam: ReplayCamera, factor: number): ReplayCamera {
+  return clampReplayCamera({ ...cam, zoom: cam.zoom * factor });
+}
+
+/** N-2306-NEW6: リプレイカメラをパンする (dx/dy はステージ座標の px)。
+ * 変化後の値は clampReplayCamera で範囲内に収める。 */
+export function panReplayCamera(cam: ReplayCamera, dx: number, dy: number): ReplayCamera {
+  return clampReplayCamera({ ...cam, panX: cam.panX + dx, panY: cam.panY + dy });
+}
+
+/** N-2306-NEW6: リプレイカメラを初期状態に戻す。 */
+export function resetReplayCamera(): ReplayCamera {
+  return createReplayCamera();
+}
