@@ -948,7 +948,7 @@ const RHYTHM_DATA_FIXES: Record<string, { durationSec?: number; offsetMs?: numbe
   "cherish-deep-dive-remix": { durationSec: 146, offsetMs: 345 },
   "cherish-moonlight-remix": { durationSec: 199, offsetMs: 955 },
   "cherish-fever-remix": { durationSec: 165, offsetMs: 640 },
-  "cherish-sped-up": { durationSec: 134, offsetMs: 1000 },
+  "cherish-sped-up": { durationSec: 134, offsetMs: 950, bpm: 185.89 },
   "cherish-slowed-reverb": { durationSec: 217, offsetMs: 1600 },
   "cherish-inst": { durationSec: 173, offsetMs: 1250 },
   "almond-chocolate-korean-ver": { durationSec: 199, offsetMs: 650 },

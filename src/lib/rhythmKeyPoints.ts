@@ -1011,6 +1011,510 @@ export const RHYTHM_KEY_POINTS: Record<string, RhythmKeyPoint[]> = {
     { timeMs: 138231, label: "midnight fiction 5" },
     { timeMs: 145846, label: "midnight fiction 6" },
   ],
+  // BAD (124 BPM): 「She's so bad」の連呼 (サビの看板フレーズ)。
+  // ステップ 282, 314, 683, 712。
+  "ateez-bad": [
+    { timeMs: 37984, label: "She's so bad, bad, bad, bad, 1" },
+    { timeMs: 41855, label: "She's so bad (Chk-chk-chk-ch 1" },
+    { timeMs: 86492, label: "She's so bad, bad, bad, bad, 2" },
+    { timeMs: 90000, label: "She's so bad (Chk-chk-chk-ch 2" },
+  ],
+  // Lemon Drop (104 BPM): 「Lemon Drop, Lemon Drop, closer」と「너만 보여 여기에」。タイトルフレーズ。
+  // ステップ 56, 482, 546, 634, 930, 992, 1080, 1146。
+  "ateez-lemon-drop": [
+    { timeMs: 12692, label: "너만 보여 여기에 1" },
+    { timeMs: 74135, label: "Lemon Drop, Lemon Drop, clos 1" },
+    { timeMs: 83365, label: "Lemon Drop, Lemon Drop, clos 2" },
+    { timeMs: 96058, label: "너만 보여 여기에 2" },
+    { timeMs: 138750, label: "Lemon Drop, Lemon Drop, clos 3" },
+    { timeMs: 147692, label: "Lemon Drop, Lemon Drop, clos 4" },
+    { timeMs: 160385, label: "너만 보여 여기에 3" },
+    { timeMs: 169904, label: "너만 보여 여기에 4" },
+  ],
+  // シンデレラ (135 BPM): 「いいの いいの」と「ねぇ そうだよね？」。サビの繰り返しフレーズ。
+  // ステップ 438, 570, 698, 1078, 1338, 1920。
+  "mrs-green-apple-cinderella": [
+    { timeMs: 52222, label: "ねぇ そうだよね？ 1" },
+    { timeMs: 66889, label: "いいの いいの 1" },
+    { timeMs: 81111, label: "いいの いいの 2" },
+    { timeMs: 123333, label: "ねぇ そうだよね？ 2" },
+    { timeMs: 152222, label: "いいの いいの 3" },
+    { timeMs: 216889, label: "いいの いいの 4" },
+  ],
+  // ダンスホール (110 BPM): 「この世界はダンスホール」と「いつだって大丈夫」。タイトル＋サビの決め手。冒頭2点は譜面開始前のため除外。
+  // ステップ 418, 431, 847, 1104, 1119。
+  "mrs-green-apple-dance-hall": [
+    { timeMs: 61364, label: "いつだって大丈夫 2" },
+    { timeMs: 63136, label: "この世界はダンスホール 2" },
+    { timeMs: 119864, label: "この世界はダンスホール 3" },
+    { timeMs: 154909, label: "いつだって大丈夫 3" },
+    { timeMs: 156955, label: "この世界はダンスホール 4" },
+  ],
+  // ROSE (83 BPM): 「Saita hana」と「Dorodarake demo」。サビの繰り返しフレーズ。
+  // ステップ 222, 233, 477, 488, 647, 658, 734, 745。
+  "hana-rose": [
+    { timeMs: 45904, label: "Saita hana 1" },
+    { timeMs: 47892, label: "Dorodarake demo 1" },
+    { timeMs: 91988, label: "Saita hana 2" },
+    { timeMs: 93976, label: "Dorodarake demo 2" },
+    { timeMs: 122711, label: "Saita hana 3" },
+    { timeMs: 124699, label: "Dorodarake demo 3" },
+    { timeMs: 138434, label: "Saita hana 4" },
+    { timeMs: 140422, label: "Dorodarake demo 4" },
+  ],
+  // DEPENDS (111 BPM): タイトルをスペルする「D-E-P-E-N-D-S」と「I might call you might call my ex」「Oh damn I got you in distress」。
+  // ステップ 272, 288, 302, 656, 670, 686, 1057, 1070。
+  "xg-depends": [
+    { timeMs: 41081, label: "D-E-P-E-N-D-S 1" },
+    { timeMs: 43243, label: "I might call you might call my ex 1" },
+    { timeMs: 45135, label: "Oh damn I got you in distress 1" },
+    { timeMs: 92973, label: "D-E-P-E-N-D-S 2" },
+    { timeMs: 94865, label: "I might call you might call my ex 2" },
+    { timeMs: 97027, label: "Oh damn I got you in distress 2" },
+    { timeMs: 147162, label: "D-E-P-E-N-D-S 3" },
+    { timeMs: 148919, label: "I might call you might call my ex 3" },
+  ],
+  // weeeek (109.975 BPM): 曜日チャント「明日っからまた日 月 火…」と「夢の日々を 大事にいきましょう」。曲の看板。
+  // ステップ 26, 65, 93, 475, 511, 541, 959, 1279。
+  "news-weeeek": [
+    { timeMs: 7911, label: "明日っからまた日 月 火 ほら水 木回って金 土 日曜 1" },
+    { timeMs: 13230, label: "夢の日々を 大事にいきましょう もういっちょ! 1" },
+    { timeMs: 17049, label: "明日っからまた日 月 火 ほら水 木回って金 土 日曜 2" },
+    { timeMs: 69152, label: "明日っからまた日 月 火 ほら水 木回って金 土 日曜 3" },
+    { timeMs: 74062, label: "夢の日々を 大事にいきましょう もういっちょ! 2" },
+    { timeMs: 78154, label: "明日っからまた日 月 火 ほら水 木回って金 土 日曜 4" },
+    { timeMs: 135167, label: "夢の日々を 大事にいきましょう もういっちょ! 3" },
+    { timeMs: 178813, label: "夢の日々を 大事にいきましょう もういっちょ! 4" },
+  ],
+  // INMU KING (133 BPM): 「田所浩二！」と「お前やりますねスギ」。曲の決め手のミームフレーズ。
+  // ステップ 102, 474, 492, 1000, 1020, 1656, 1676, 1931。
+  "inmu-king": [
+    { timeMs: 15113, label: "田所浩二！田所浩二！ 1" },
+    { timeMs: 57068, label: "お前やりますねスギ 1" },
+    { timeMs: 59098, label: "田所浩二！田所浩二！ 2" },
+    { timeMs: 116391, label: "お前やりますねスギ 2" },
+    { timeMs: 118647, label: "田所浩二！田所浩二！ 3" },
+    { timeMs: 190376, label: "お前やりますねスギ 3" },
+    { timeMs: 192632, label: "田所浩二！田所浩二！ 4" },
+    { timeMs: 221391, label: "お前やりますねスギ 4" },
+  ],
+  // しわあわせ (80 BPM): サビの「変わらない」「変われないよ 僕ら」。
+  // ステップ 221, 236, 607, 623, 871, 887。
+  "vaundy-shiawase": [
+    { timeMs: 47438, label: "変わらない 1" },
+    { timeMs: 50250, label: "変われないよ 僕ら 1" },
+    { timeMs: 119812, label: "変わらない 2" },
+    { timeMs: 122812, label: "変われないよ 僕ら 2" },
+    { timeMs: 169312, label: "変わらない 3" },
+    { timeMs: 172312, label: "変われないよ 僕ら 3" },
+  ],
+  // 踊り子 (157 BPM): 象徴的な「とぅるるる」スキャットと「止まりどっかで またやり直せたら」。
+  // ステップ 416, 604, 1181, 1372, 1727, 2172。
+  "vaundy-odori-ko": [
+    { timeMs: 42803, label: "止まりどっかで またやり直せたら 1" },
+    { timeMs: 60764, label: "とぅるるる とぅるるる とぅるる 1" },
+    { timeMs: 115892, label: "止まりどっかで またやり直せたら 2" },
+    { timeMs: 134140, label: "とぅるるる とぅるるる とぅるる 2" },
+    { timeMs: 168057, label: "止まりどっかで またやり直せたら 3" },
+    { timeMs: 210573, label: "とぅるるる とぅるるる とぅるる 3" },
+  ],
+  // 不可幸力 (94 BPM): 「Welcome to the dirty night」と「みんな心の中までイカレちまっている」。サビの連呼。
+  // ステップ 306, 316, 578, 588, 1072, 1084。
+  "vaundy-fukakouryoku": [
+    { timeMs: 53936, label: "Welcome to the dirty night 1" },
+    { timeMs: 55532, label: "みんな心の中までイカレちまっている 1" },
+    { timeMs: 97340, label: "Welcome to the dirty night 2" },
+    { timeMs: 98936, label: "みんな心の中までイカレちまっている 2" },
+    { timeMs: 176170, label: "Welcome to the dirty night 3" },
+    { timeMs: 178085, label: "みんな心の中までイカレちまっている 3" },
+  ],
+  // napori (130 BPM): タイトル「Napori ずっといたいよ」と「絡めあっていく」。
+  // ステップ 413, 523, 921, 1033, 1320, 1433, 1561。
+  "vaundy-napori": [
+    { timeMs: 51346, label: "Napori ずっといたいよ 1" },
+    { timeMs: 64038, label: "絡めあっていく 1" },
+    { timeMs: 109962, label: "Napori ずっといたいよ 2" },
+    { timeMs: 122885, label: "絡めあっていく 2" },
+    { timeMs: 156000, label: "Napori ずっといたいよ 3" },
+    { timeMs: 169038, label: "絡めあっていく 3" },
+    { timeMs: 183808, label: "絡めあっていく 4" },
+  ],
+  // 花占い (135 BPM): 「僕達の千年の恋は」「僕達は千年後もまだ」。サビの決め手。
+  // ステップ 628, 692, 1202, 1268, 1524, 1588。
+  "vaundy-hanauranai": [
+    { timeMs: 73333, label: "僕達の千年の恋は 1" },
+    { timeMs: 80444, label: "僕達は千年後もまだ 1" },
+    { timeMs: 137111, label: "僕達の千年の恋は 2" },
+    { timeMs: 144444, label: "僕達は千年後もまだ 2" },
+    { timeMs: 172889, label: "僕達の千年の恋は 3" },
+    { timeMs: 180000, label: "僕達は千年後もまだ 3" },
+  ],
+  // 東京フラッシュ (110.3 BPM): タイトル「東京フラッシュ」と「何処へ行こう 何処へ行こうかわらないよ」。
+  // ステップ 427, 470, 541, 1017, 1069, 1141, 1400, 1546。
+  "vaundy-tokyo-flash": [
+    { timeMs: 62421, label: "東京フラッシュ君の目が覚めたら 1" },
+    { timeMs: 68268, label: "何処へ行こう 何処へ行こうかわらないよ 1" },
+    { timeMs: 77924, label: "何処へ行こう 何処へ行こうかわらないよ 2" },
+    { timeMs: 142656, label: "東京フラッシュ君の目が覚めたら 2" },
+    { timeMs: 149728, label: "何処へ行こう 何処へ行こうかわらないよ 3" },
+    { timeMs: 159519, label: "何処へ行こう 何処へ行こうかわらないよ 4" },
+    { timeMs: 194742, label: "東京フラッシュ君の目が覚めたら 3" },
+    { timeMs: 214597, label: "東京フラッシュ君の目が覚めたら 4" },
+  ],
+  // タイムパラドックス (82 BPM): 繰り返し行「きっと笑ってくれるから」「これは いつか…」＋サビ頭「いつも笑ってるんだよ」。
+  // ステップ 327, 349, 583, 605, 869。
+  "vaundy-time-paradox": [
+    { timeMs: 65671, label: "きっと笑ってくれるから 1" },
+    { timeMs: 69695, label: "これは いつか この先出会うあなたの 1" },
+    { timeMs: 112500, label: "きっと笑ってくれるから 2" },
+    { timeMs: 116524, label: "これは いつか この先出会うあなたの 2" },
+    { timeMs: 164817, label: "いつも笑ってるんだよ (サビ頭)" },
+  ],
+  // そんなbitterな話 (178 BPM): 「消えることも 見えることも」と「忘れることもできぬように」。サビの決め手。
+  // ステップ 757, 820, 1012, 1076, 1909, 2676, 2740。
+  "vaundy-sonna-bitter-na-hanashi": [
+    { timeMs: 66489, label: "消えることも 見えることも 1" },
+    { timeMs: 71798, label: "忘れることもできぬように 1" },
+    { timeMs: 87978, label: "消えることも 見えることも 2" },
+    { timeMs: 93371, label: "忘れることもできぬように 2" },
+    { timeMs: 163567, label: "消えることも 見えることも 3" },
+    { timeMs: 228202, label: "消えることも 見えることも 4" },
+    { timeMs: 233596, label: "忘れることもできぬように 3" },
+  ],
+  // 恋風邪にのせて (118 BPM): 「くだらない愛で 僕たちはいつも笑っている」「思い出す日々が 僕たちを悲しませるの」。
+  // ステップ 313, 376, 953, 1020, 1480, 1546。
+  "vaundy-koikaze-ni-nosete": [
+    { timeMs: 43856, label: "くだらない愛で 僕たちはいつも笑っている 1" },
+    { timeMs: 51864, label: "思い出す日々が 僕たちを悲しませるの 1" },
+    { timeMs: 125212, label: "くだらない愛で 僕たちはいつも笑っている 2" },
+    { timeMs: 133729, label: "思い出す日々が 僕たちを悲しませるの 2" },
+    { timeMs: 192203, label: "くだらない愛で 僕たちはいつも笑っている 3" },
+    { timeMs: 200593, label: "思い出す日々が 僕たちを悲しませるの 3" },
+  ],
+  // CHAINSAW BLOOD (147 BPM): タイトルシャウト「CHAINSAW BLOOD」と「血がたぎってもう煮立ってもう」。
+  // ステップ 352, 368, 484, 498, 1118, 1136, 1254, 1264。
+  "vaundy-chainsaw-blood": [
+    { timeMs: 39184, label: "CHAINSAW BLOOD 1" },
+    { timeMs: 40816, label: "血がたぎってもう煮立ってもう 1" },
+    { timeMs: 52653, label: "CHAINSAW BLOOD 2" },
+    { timeMs: 54082, label: "血がたぎってもう煮立ってもう 2" },
+    { timeMs: 117347, label: "CHAINSAW BLOOD 3" },
+    { timeMs: 119184, label: "血がたぎってもう煮立ってもう 3" },
+    { timeMs: 131224, label: "CHAINSAW BLOOD 4" },
+    { timeMs: 132245, label: "血がたぎってもう煮立ってもう 4" },
+  ],
+  // 泣き地蔵 (120 BPM): 「何回目の最後の警告？」と「じゃあここらで」。サビの掛け合い。
+  // ステップ 288, 302, 624, 638, 962, 974。
+  "vaundy-nakijizo": [
+    { timeMs: 40000, label: "何回目の最後の警告？ 1" },
+    { timeMs: 41750, label: "じゃあここらで 1" },
+    { timeMs: 82000, label: "何回目の最後の警告？ 2" },
+    { timeMs: 83750, label: "じゃあここらで 2" },
+    { timeMs: 124250, label: "何回目の最後の警告？ 3" },
+    { timeMs: 125750, label: "じゃあここらで 3" },
+  ],
+  // B.B.B (Bigger Badder Better) (feat. A2O LTG) (108 BPM): 「I'm cooler than you」と「Than the cool kids, than the cool kids」。タイトル B.B.B の決め手。
+  // ステップ 17, 364, 428, 468, 530, 594, 874, 936。
+  "a2o-bbb": [
+    { timeMs: 6806, label: "I'm cooler than you 1" },
+    { timeMs: 55000, label: "Than the cool kids, than the 1" },
+    { timeMs: 63889, label: "Than the cool kids, than the 2" },
+    { timeMs: 69444, label: "I'm cooler than you 2" },
+    { timeMs: 78056, label: "I'm cooler than you 3" },
+    { timeMs: 86944, label: "I'm cooler than you 4" },
+    { timeMs: 125833, label: "Than the cool kids, than the 3" },
+    { timeMs: 134444, label: "Than the cool kids, than the 4" },
+  ],
+  // Love Got Me Ooh (196 BPM): タイトル「Your love got me ooh」と「And I li-li-li-like that」。
+  // ステップ 468, 492, 684, 1108, 1128, 1324, 1760。
+  "a2o-love-got-me-ooh": [
+    { timeMs: 38265, label: "Your love got me ooh (Woo) 1" },
+    { timeMs: 40102, label: "And I li-li-li-like that (Li 1" },
+    { timeMs: 54796, label: "And I li-li-li-like that (Li 2" },
+    { timeMs: 87245, label: "Your love got me ooh (Woo) 2" },
+    { timeMs: 88776, label: "And I li-li-li-like that (Li 3" },
+    { timeMs: 103776, label: "And I li-li-li-like that (Li 4" },
+    { timeMs: 137143, label: "Your love got me ooh (Woo) 3" },
+  ],
+  // BAD HABITS TONITE (118 BPM): タイトル「Bad habits tonite」の連呼と「Ruo chengfa shi ai」。
+  // ステップ 300, 320, 365, 428, 500, 732, 1148。
+  "a2o-bad-habits-tonite": [
+    { timeMs: 42203, label: "Bad habits tonite 1" },
+    { timeMs: 44746, label: "Ruo chengfa shi ai 1" },
+    { timeMs: 50466, label: "Bad habits tonite 2" },
+    { timeMs: 58475, label: "Bad habits tonite 3" },
+    { timeMs: 67627, label: "Bad habits tonite 4" },
+    { timeMs: 97119, label: "Ruo chengfa shi ai 2" },
+    { timeMs: 150000, label: "Ruo chengfa shi ai 3" },
+  ],
+  // Dancing in the Dark (63.5 BPM): タイトル「We're dancing, dancing in the dark」。サビの繰り返し。
+  // ステップ 206, 214, 528, 534, 593, 606。
+  "a2o-dancing-in-the-dark": [
+    { timeMs: 56220, label: "We're dancing, dancing in th 1" },
+    { timeMs: 58110, label: "We're dancing, dancing in th 1" },
+    { timeMs: 132283, label: "We're dancing, dancing in th 2" },
+    { timeMs: 133701, label: "We're dancing, dancing in th 2" },
+    { timeMs: 147638, label: "We're dancing, dancing in th 3" },
+    { timeMs: 150709, label: "We're dancing, dancing in th 3" },
+  ],
+  // PAPARAZZI ARRIVE (76 BPM): タイトル「I'm not gonna run, paparazzi, arrive」とチャント「hey, yeah, yeah, yeah」。
+  // ステップ 113, 208, 304, 400, 418, 705。
+  "a2o-paparazzi-arrive": [
+    { timeMs: 28618, label: "I'm not gonna run, paparazzi 1" },
+    { timeMs: 47368, label: "I'm not gonna run, paparazzi 2" },
+    { timeMs: 66316, label: "I'm not gonna run, paparazzi 3" },
+    { timeMs: 85263, label: "I'm not gonna run, paparazzi 4" },
+    { timeMs: 88816, label: "hey, yeah, yeah, yeah 1" },
+    { timeMs: 145461, label: "hey, yeah, yeah, yeah 2" },
+  ],
+  // I Follow (129.5 BPM): 「Where you go I follow」と「I'll follow」。タイトルフレーズ。
+  // ステップ 455, 557, 569, 1016, 1117, 1229, 1295。
+  "a2o-i-follow": [
+    { timeMs: 56409, label: "Where you go I follow 1" },
+    { timeMs: 68224, label: "I'll follow 1" },
+    { timeMs: 69614, label: "Where you go I follow 2" },
+    { timeMs: 121390, label: "Where you go I follow 3" },
+    { timeMs: 133089, label: "I'll follow 2" },
+    { timeMs: 146062, label: "I'll follow 3" },
+    { timeMs: 153707, label: "Where you go I follow 4" },
+  ],
+  // Rain On My Parade (135 BPM): 「Let the rain fall down and water me」と「Go ahead and hail on my parade」。タイトルフレーズ。
+  // ステップ 620, 680, 1324, 1385, 1900, 1961。
+  "a2o-rain-on-my-parade": [
+    { timeMs: 72444, label: "Let the rain fall down and w 1" },
+    { timeMs: 79111, label: "Go ahead and hail on my para 1" },
+    { timeMs: 150667, label: "Let the rain fall down and w 2" },
+    { timeMs: 157444, label: "Go ahead and hail on my para 2" },
+    { timeMs: 214667, label: "Let the rain fall down and w 3" },
+    { timeMs: 221444, label: "Go ahead and hail on my para 3" },
+  ],
+  // Pretender (92 BPM): サビの「グッバイ」と「君の運命のヒトは僕じゃない」。曲の看板フレーズ。
+  // ステップ 534, 542, 664, 1114, 1367, 1374。
+  "higedan-pretender": [
+    { timeMs: 92283, label: "グッバイ 1" },
+    { timeMs: 93587, label: "君の運命のヒトは僕じゃない 1" },
+    { timeMs: 113478, label: "グッバイ 2" },
+    { timeMs: 186848, label: "グッバイ 3" },
+    { timeMs: 228098, label: "グッバイ 4" },
+    { timeMs: 229239, label: "君の運命のヒトは僕じゃない 2" },
+  ],
+  // Subtitle (130 BPM): サビの「愛してるよりも愛が届くまで」「もう少しだけ待ってて」＋サビ頭。
+  // ステップ 816, 871, 2199, 2252, 2336。
+  "higedan-subtitle": [
+    { timeMs: 97846, label: "愛してるよりも愛が届くまで 1" },
+    { timeMs: 104192, label: "もう少しだけ待ってて 1" },
+    { timeMs: 257423, label: "愛してるよりも愛が届くまで 2" },
+    { timeMs: 263538, label: "もう少しだけ待ってて 2" },
+    { timeMs: 273231, label: "言葉など何も欲しくないほど (サビ頭)" },
+  ],
+  // I LOVE... (129 BPM): 「イレギュラー」と「I LOVE その続きを贈らせて」＋サビ頭。
+  // ステップ 650, 830, 1604, 1910, 2090。
+  "higedan-i-love": [
+    { timeMs: 79302, label: "イレギュラー 1" },
+    { timeMs: 100233, label: "I LOVE その続きを贈らせて 1" },
+    { timeMs: 190233, label: "喜びも 悲しみも 句読点の無い思いも (サビ頭)" },
+    { timeMs: 225814, label: "イレギュラー 2" },
+    { timeMs: 246744, label: "I LOVE その続きを贈らせて 2" },
+  ],
+  // 115万キロのフィルム (97 BPM): 「ほら、ここで君が笑うシーンが見どころなんだからさ」「写真にも映せやしない…」＋サビ頭。
+  // ステップ 427, 491, 1299, 1489, 1549。
+  "higedan-115man-kiro-no-film": [
+    { timeMs: 70979, label: "ほら、ここで君が笑うシーンが見どころなんだからさ Ah 1" },
+    { timeMs: 80876, label: "写真にも映せやしないとても些細なその仕草に 1" },
+    { timeMs: 205825, label: "クランクアップがいつなのか僕らには決められない (サビ頭)" },
+    { timeMs: 235206, label: "ほら、ここで君が笑うシーンが見どころなんだからさ Ah 2" },
+    { timeMs: 244485, label: "写真にも映せやしないとても些細なその仕草に 2" },
+  ],
+  // ミックスナッツ (150 BPM): 「隠し事だらけ 継ぎ接ぎだらけの home, you know?」と「仮初めまみれの日常だけど」。
+  // ステップ 534, 733, 1620, 1819。
+  "higedan-mixed-nuts": [
+    { timeMs: 56600, label: "隠し事だらけ 継ぎ接ぎだらけの home, you kn 1" },
+    { timeMs: 76500, label: "仮初めまみれの日常だけど 1" },
+    { timeMs: 165200, label: "隠し事だらけ 継ぎ接ぎだらけの home, you kn 2" },
+    { timeMs: 185100, label: "仮初めまみれの日常だけど 2" },
+  ],
+  // 宿命 (109.3 BPM): サビの「奇跡じゃなくていい 美しくなくていい」「生きがいってやつが光輝くから」。offset 0 だが実測でグリッドに一致。
+  // ステップ 398, 420, 1550, 1590。
+  "higedan-shukumei": [
+    { timeMs: 59012, label: "奇跡じゃなくていい 美しくなくていい 1" },
+    { timeMs: 62031, label: "生きがいってやつが光輝くから 1" },
+    { timeMs: 217109, label: "奇跡じゃなくていい 美しくなくていい 2" },
+    { timeMs: 222598, label: "生きがいってやつが光輝くから 2" },
+  ],
+  // Cry Baby (100 BPM): 「何度も 青アザだらけで涙を」「流して 流して」＋サビ頭。
+  // ステップ 292, 328, 1104, 1138, 1232。
+  "higedan-cry-baby": [
+    { timeMs: 48600, label: "何度も 青アザだらけで涙を 1" },
+    { timeMs: 54000, label: "流して 流して 1" },
+    { timeMs: 170400, label: "何度も 青アザだらけで涙を 2" },
+    { timeMs: 175500, label: "流して 流して 2" },
+    { timeMs: 189600, label: "なぜだろう 喜びよりも心地よい 痛み (サビ頭)" },
+  ],
+  // イエスタデイ (130 BPM): 「世界が後ろから指さしても」＋サビ頭「不器用ながら繋いだ この手はもう」。
+  // ステップ 1176, 1974, 2359。
+  "higedan-yesterday": [
+    { timeMs: 139385, label: "世界が後ろから指さしても 1" },
+    { timeMs: 231462, label: "世界が後ろから指さしても 2" },
+    { timeMs: 275885, label: "不器用ながら繋いだ この手はもう (サビ頭)" },
+  ],
+  // ノーダウト (150 BPM): 「Let me show 神様も」「ハマるほどの大嘘を oh」。サビの決め手。
+  // ステップ 404, 430, 1041, 1068, 1551, 1581。
+  "higedan-no-doubt": [
+    { timeMs: 43600, label: "Let me show 神様も 1" },
+    { timeMs: 46200, label: "ハマるほどの大嘘を oh 1" },
+    { timeMs: 107300, label: "Let me show 神様も 2" },
+    { timeMs: 110000, label: "ハマるほどの大嘘を oh 2" },
+    { timeMs: 158300, label: "Let me show 神様も 3" },
+    { timeMs: 161300, label: "ハマるほどの大嘘を oh 3" },
+  ],
+  // TATTOO (97 BPM): 「多分世界が次のフェーズへ行こうと…」「なんてさ 本気で…TATTOO」＋サビ頭。
+  // ステップ 502, 632, 1446, 1540, 1572。
+  "higedan-tattoo": [
+    { timeMs: 82577, label: "多分世界が次のフェーズへ行こうと見つけてみせるよ 1" },
+    { timeMs: 102680, label: "なんてさ 本気で思っちゃう心の恥ずかしさが僕らだけにある 1" },
+    { timeMs: 228557, label: "多分世界が次のフェーズへ行こうと見つけてみせるよ 2" },
+    { timeMs: 243093, label: "きっとありふれてないくらいが大切なんじゃない？ (サビ頭)" },
+    { timeMs: 248041, label: "なんてさ 本気で思っちゃう心の恥ずかしさが僕らだけにある 2" },
+  ],
+  // Laughter (120 BPM): 「翼は動きますか？本当に飛べますか？」「YesもNoも言わずに…」＋サビ頭。
+  // ステップ 695, 744, 2081, 2387, 2441。
+  "higedan-laughter": [
+    { timeMs: 90875, label: "翼は動きますか？本当に飛べますか？ 1" },
+    { timeMs: 97000, label: "YesもNoも言わずに真っ直ぐに空を見てた 1" },
+    { timeMs: 264125, label: "海鳴りよりも強く 稲妻よりも速く 羽ばたいて前途を目指し (サビ頭)" },
+    { timeMs: 302375, label: "翼は動きますか？本当に飛べますか？ 2" },
+    { timeMs: 309125, label: "YesもNoも言わずに真っ直ぐに空を見てた 2" },
+  ],
+  // Universe (93 BPM): 「嬉しい悲しいどっち？」「正しい間違いどっち？」。サビの問いかけ。
+  // ステップ 216, 233, 730, 744。
+  "higedan-universe": [
+    { timeMs: 40000, label: "嬉しい悲しいどっち？ 1" },
+    { timeMs: 42742, label: "正しい間違いどっち？ 1" },
+    { timeMs: 122903, label: "嬉しい悲しいどっち？ 2" },
+    { timeMs: 125161, label: "正しい間違いどっち？ 2" },
+  ],
+  // HELLO (127 BPM): タイトル「Hello!」と「Hello 360度 僕らを包むこの世のBeautiful」＋サビ頭。
+  // ステップ 31, 560, 1320, 1776, 2032。
+  "higedan-hello": [
+    { timeMs: 7441, label: "Hello! 1" },
+    { timeMs: 69921, label: "Hello 360度 僕らを包むこの世のBeautifu 1" },
+    { timeMs: 159685, label: "揶揄されたとしても (サビ頭)" },
+    { timeMs: 213543, label: "Hello 360度 僕らを包むこの世のBeautifu 2" },
+    { timeMs: 243780, label: "Hello! 2" },
+  ],
+  // SOULSOUP (144 BPM): 「震える指 汗ばむ襟…」「流し込む度 増してく渇き…」＋サビ頭。
+  // ステップ 1008, 1132, 1900, 2093, 2220。
+  "higedan-soul-soup": [
+    { timeMs: 108333, label: "震える指 汗ばむ襟 痛みと疲れと失敗を 1" },
+    { timeMs: 121250, label: "流し込む度 増してく渇き 泡立つ不気味な祝杯を 1" },
+    { timeMs: 201250, label: "ご馳走様と共に僕は もう一度宿したいんだ (サビ頭)" },
+    { timeMs: 221354, label: "震える指 汗ばむ襟 痛みと疲れと失敗を 2" },
+    { timeMs: 234583, label: "流し込む度 増してく渇き 泡立つ不気味な祝杯を 2" },
+  ],
+  // Anarchy (134 BPM): 「どうかしてる どうかしてる」と「浮き足立った心が煙を上げる」。
+  // ステップ 544, 568, 1712, 1736。
+  "higedan-anarchy": [
+    { timeMs: 64478, label: "どうかしてる どうかしてる 1" },
+    { timeMs: 67164, label: "浮き足立った心が煙を上げる 1" },
+    { timeMs: 195224, label: "どうかしてる どうかしてる 2" },
+    { timeMs: 197910, label: "浮き足立った心が煙を上げる 2" },
+  ],
+  // SMILEY (feat. BIBI) (104 BPM): 「Just smile away, just smile away」と「안녕이라 말할래 with my smiley face」。アウトロの3点目はオンセット範囲外＋ピークが窓端のため除外し6点。
+  // ステップ 268, 353, 374, 672, 756, 776。
+  "yena-smiley": [
+    { timeMs: 43269, label: "Just smile away, just smile  1" },
+    { timeMs: 55529, label: "Just smile away, just smile  2" },
+    { timeMs: 58558, label: "안녕이라 말할래 with my smiley face 1" },
+    { timeMs: 101538, label: "Just smile away, just smile  3" },
+    { timeMs: 113654, label: "Just smile away, just smile  4" },
+    { timeMs: 116538, label: "안녕이라 말할래 with my smiley face 2" },
+  ],
+  // SMARTPHONE (88 BPM): 「Push! Swipe! 아무렇게」と「여기, 여기 붙어라, smartphone」。タイトルフレーズ。
+  // ステップ 192, 239, 302, 544, 590, 656, 864。
+  "yena-smartphone": [
+    { timeMs: 38182, label: "Push! Swipe! 아무렇게 1" },
+    { timeMs: 46193, label: "여기, 여기 붙어라, smartphone 1" },
+    { timeMs: 56932, label: "여기, 여기 붙어라, smartphone 2" },
+    { timeMs: 98182, label: "Push! Swipe! 아무렇게 2" },
+    { timeMs: 106023, label: "여기, 여기 붙어라, smartphone 3" },
+    { timeMs: 117273, label: "여기, 여기 붙어라, smartphone 4" },
+    { timeMs: 152727, label: "Push! Swipe! 아무렇게 3" },
+  ],
+  // Hate Rodrigo (feat. YUQI) (113.3 BPM): 「Hate you, call 9-1-1」と「I'm not jealousy, Rodrigo」。タイトルフレーズ。
+  // ステップ 356, 426, 793, 855, 1050, 1111, 1197。
+  "yena-hate-rodrigo": [
+    { timeMs: 51368, label: "Hate you, call 9-1-1 1" },
+    { timeMs: 60635, label: "I'm not jealousy, Rodrigo 1" },
+    { timeMs: 109223, label: "Hate you, call 9-1-1 2" },
+    { timeMs: 117432, label: "I'm not jealousy, Rodrigo 2" },
+    { timeMs: 143248, label: "Hate you, call 9-1-1 3" },
+    { timeMs: 151324, label: "I'm not jealousy, Rodrigo 3" },
+    { timeMs: 162710, label: "I'm not jealousy, Rodrigo 4" },
+  ],
+  // NEMONEMO (138 BPM): タイトル「네모네모 네모네모 sign」と「삐뚤빼뚤해 like」。冒頭1点は譜面開始前のため除外。
+  // ステップ 23, 469, 498, 944, 970, 1328, 1354。
+  "yena-nemonemo": [
+    { timeMs: 5978, label: "삐뚤빼뚤해 like 1" },
+    { timeMs: 54457, label: "삐뚤빼뚤해 like 2" },
+    { timeMs: 57609, label: "네모네모 네모네모 sign 2" },
+    { timeMs: 106087, label: "삐뚤빼뚤해 like 3" },
+    { timeMs: 108913, label: "네모네모 네모네모 sign 3" },
+    { timeMs: 147826, label: "삐뚤빼뚤해 like 4" },
+    { timeMs: 150652, label: "네모네모 네모네모 sign 4" },
+  ],
+  // Love War (feat. BE'O) (150 BPM): 「Oh, my lover, it's a love war, it's so over」と「I'm so over, yeah, so over」。タイトルフレーズ。
+  // ステップ 660, 733, 757, 829, 1621, 1693, 1717, 1789。
+  "yena-love-war": [
+    { timeMs: 69200, label: "Oh, my lover, it's a love wa 1" },
+    { timeMs: 76500, label: "I'm so over, yeah, so over 1" },
+    { timeMs: 78900, label: "Oh, my lover, it's a love wa 2" },
+    { timeMs: 86100, label: "I'm so over, yeah, so over 2" },
+    { timeMs: 165300, label: "Oh, my lover, it's a love wa 3" },
+    { timeMs: 172500, label: "I'm so over, yeah, so over 3" },
+    { timeMs: 174900, label: "Oh, my lover, it's a love wa 4" },
+    { timeMs: 182100, label: "I'm so over, yeah, so over 4" },
+  ],
+  // Good Morning (182 BPM): 「(Sun's up) sun's up, what's up?」と「Baby, what a good morning」。冒頭1点は譜面開始前のため除外。
+  // ステップ 428, 622, 656, 1100, 1294, 1328, 2000。
+  "yena-good-morning": [
+    { timeMs: 37912, label: "(Sun's up) sun's up (what's  1" },
+    { timeMs: 53901, label: "(Sun's up) sun's up (what's  2" },
+    { timeMs: 56703, label: "Baby, what a good morning 2" },
+    { timeMs: 93297, label: "(Sun's up) sun's up (what's  3" },
+    { timeMs: 109286, label: "(Sun's up) sun's up (what's  4" },
+    { timeMs: 112088, label: "Baby, what a good morning 3" },
+    { timeMs: 167473, label: "Baby, what a good morning 4" },
+  ],
+  // DNA (175 BPM): タイトル「It's DNA」と「この声に潜む DNA」。
+  // ステップ 2, 85, 638, 858, 1406, 1622, 1806, 2026。
+  "yena-dna": [
+    { timeMs: 2914, label: "この声に潜む DNA 1" },
+    { timeMs: 10029, label: "It's DNA 1" },
+    { timeMs: 57429, label: "この声に潜む DNA 2" },
+    { timeMs: 76286, label: "It's DNA 2" },
+    { timeMs: 123257, label: "この声に潜む DNA 3" },
+    { timeMs: 141771, label: "It's DNA 3" },
+    { timeMs: 157543, label: "この声に潜む DNA 4" },
+    { timeMs: 176400, label: "It's DNA 4" },
+  ],
+  // Catch Catch (138 BPM): タイトル「Catch, catch」とスキャット「Da, da-ra-da-da」。曲の看板。
+  // ステップ 40, 542, 552, 1118, 1127, 1454, 1463。
+  "yena-catch-catch": [
+    { timeMs: 7826, label: "Da, da-ra-da-da 1" },
+    { timeMs: 62391, label: "Catch, catch 1" },
+    { timeMs: 63478, label: "Da, da-ra-da-da 2" },
+    { timeMs: 125000, label: "Catch, catch 2" },
+    { timeMs: 125978, label: "Da, da-ra-da-da 3" },
+    { timeMs: 161522, label: "Catch, catch 3" },
+    { timeMs: 162500, label: "Da, da-ra-da-da 4" },
+  ],
+  // Chessboard (82 BPM): 最終サビ (chorus@222.5s) のクライマックス「繰り返しも迷いも後悔も旅立ちも全て」「美しい緑色」×2。LRCに繰り返し行がないためサビ頭＋繰り返しフレーズで特定。
+  // ステップ 1206, 1256, 1384。
+  "higedan-chessboard": [
+    { timeMs: 226463, label: "繰り返しも迷いも後悔も旅立ちも全て (サビ頭)" },
+    { timeMs: 235610, label: "美しい緑色 こちらには見えているよ" },
+    { timeMs: 259024, label: "美しい緑色 役に立たない思い出も" },
+  ],
 };
 
 /** キーポイントの時刻リスト (譜面時刻 ms、昇順)。無い曲は空配列。 */
