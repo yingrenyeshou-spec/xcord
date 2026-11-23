@@ -64,7 +64,6 @@ import {
   genLevelBonus,
   genLevelCost,
   genLevelTier,
-  prestigeGain,
   prestigeShopCost,
   questProgress,
   tierMult,
@@ -112,8 +111,33 @@ const COMBO_TIERS: { at: number; bonus: number; label: string }[] = [
 /** コンボ 100 以上でクリック威力 1.5 倍、300 以上で 2 倍 */
 const COMBO_SURGE_100 = 1.5;
 const COMBO_SURGE_300 = 2;
-/** 転生 1 回あたりの永続ボーナス */
-const PRESTIGE_BONUS_PER_COUNT = 0.2;
+/** 転生ボーナスの逓減制 (2026-11-23: 転生ポイントのバランス修正)。
+ * 1〜5回目は +20%/回、6〜15回目は +10%/回、16回目以降は +5%/回。
+ * 序盤の手応えはそのままに、転生の連打だけで簡単になりすぎるのを抑える。 */
+function prestigeMultForCount(prestiges: number): number {
+  const n = Math.max(0, Math.floor(prestiges));
+  return 1 + 0.2 * Math.min(n, 5) + 0.1 * Math.min(Math.max(n - 5, 0), 10) + 0.05 * Math.max(n - 15, 0);
+}
+/** 転生ボーナスの合計%表示用。 */
+function prestigeBonusPercent(prestiges: number): number {
+  return Math.round((prestigeMultForCount(prestiges) - 1) * 100);
+}
+/** 転生に必要な「今回の転生での累計獲得」 (2026-11-23: 転生回数でスケール)。
+ * 1回目は 100万のまま。回数を重ねるほど要求量が 1.35 倍ずつ増え、
+ * 永続倍率が上がっても転生の所要時間が秒単位まで崩壊しないようにする。
+ * 覚醒で転生回数がリセットされると要求量も最初からになる。 */
+function prestigeMinTotalForCount(prestiges: number): number {
+  return PRESTIGE_MIN_TOTAL * Math.pow(1.35, Math.max(0, Math.floor(prestiges)));
+}
+/** 転生ポイントの獲得量 (要求量スケール込み)。
+ * 式は clickerContent.ts の prestigeGain と同じ 4乗根
+ * (floor((今回の累計獲得 / 要求量)^0.25) + 1) で、要求量だけが転生回数で変わる。
+ * 最低ラインでの転生は常に 2pt。 */
+function effectivePrestigeGain(totalEarnedRun: number, prestiges: number): number {
+  const min = prestigeMinTotalForCount(prestiges);
+  if (totalEarnedRun < min) return 0;
+  return Math.floor(Math.pow(totalEarnedRun / min, 0.25)) + 1;
+}
 /** オフライン収入の上限の初期値 (時間) */
 const OFFLINE_BASE_HOURS = 8;
 /** 金のボーナスの表示時間 */
@@ -652,7 +676,7 @@ function computeMults(
     for (const it of ASCENSION_SHOP) if (it.kind === kind) v += it.valuePerLevel * aShop(it.id);
     return v;
   };
-  const prestigeMult = 1 + s.prestiges * PRESTIGE_BONUS_PER_COUNT;
+  const prestigeMult = prestigeMultForCount(s.prestiges);
   const ascensionMult = 1 + s.ascensions * ASCENSION_BONUS_PER_COUNT;
   // 超越ティア: ティアごとにクリック・全生産が永続で 2 倍 (ティア1 = ×2)。
   const tMult = tierMult(s.tier ?? 0);
@@ -753,8 +777,9 @@ function nextGoals(s: Save): { label: string; remaining: number; total: number; 
   if (bestGen) candidates.push(bestGen);
   const ms = MILESTONES.find((m) => !s.milestones.includes(m.id));
   if (ms) candidates.push({ label: `目標「${ms.title}」`, remaining: ms.target - s.totalEarned, total: ms.target, tab: "milestone" });
-  if (prestigeGain(s.totalEarnedRun) <= 0) {
-    candidates.push({ label: "転生", remaining: PRESTIGE_MIN_TOTAL - s.totalEarnedRun, total: PRESTIGE_MIN_TOTAL, tab: "prestige" });
+  if (effectivePrestigeGain(s.totalEarnedRun, s.prestiges) <= 0) {
+    const pMin = prestigeMinTotalForCount(s.prestiges);
+    candidates.push({ label: "転生", remaining: pMin - s.totalEarnedRun, total: pMin, tab: "prestige" });
   }
   if (candidates.length === 0) return [];
   candidates.sort((a, b) => a.remaining - b.remaining);
@@ -2192,7 +2217,7 @@ export default function ClickerGame() {
     if (bought) setToast({ id: Date.now(), text: "🛒 買える施設をまとめて買ったよ" });
   }, []);
 
-  const gain = prestigeGain(state.totalEarnedRun);
+  const gain = effectivePrestigeGain(state.totalEarnedRun, state.prestiges);
   const aGain = ascensionGain(state.totalEarnedRun);
   const canAscend = state.prestiges >= ASCENSION_MIN_PRESTIGES && aGain > 0;
   /** 全コンプリートの進み具合 (超越の解放判定用)。 */
@@ -2203,7 +2228,7 @@ export default function ClickerGame() {
     if (gain <= 0) return;
     if (
       !window.confirm(
-        `転生しますか？\n【失うもの】コイン・施設・施設レベル・クリック強化・施設専用強化・相乗強化・庭園の作物\n【残るもの】全体強化・研究・転生ショップ・転生ポイント・型・称号・目標・挑戦・クエスト・庭園の永続ボーナス・総クリック・累計獲得・コインスキン・デイリー連続\n代わりに転生ポイント +${gain} を獲得し、転生ボーナス（生産・クリック +${(state.prestiges + 1) * 20}%）が永続します。転生直後は3分間 生産×2 の再出発ブースト付き。`,
+        `転生しますか？\n【失うもの】コイン・施設・施設レベル・クリック強化・施設専用強化・相乗強化・庭園の作物\n【残るもの】全体強化・研究・転生ショップ・転生ポイント・型・称号・目標・挑戦・クエスト・庭園の永続ボーナス・総クリック・累計獲得・コインスキン・デイリー連続\n代わりに転生ポイント +${gain} を獲得し、転生ボーナス（生産・クリック +${prestigeBonusPercent(state.prestiges + 1)}%）が永続します。転生直後は3分間 生産×2 の再出発ブースト付き。`,
       )
     )
       return;
@@ -2759,7 +2784,7 @@ export default function ClickerGame() {
         <div className="min-h-[16px] text-xs text-white/60 tabular-nums">
           {(state.prestiges > 0 || state.ascensions > 0 || mults.clickSyncRate > 0) && (
             <>
-              {state.prestiges > 0 && <span className="text-violet-300">転生ボーナス +{state.prestiges * 20}%</span>}
+              {state.prestiges > 0 && <span className="text-violet-300">転生ボーナス +{prestigeBonusPercent(state.prestiges)}%</span>}
               {state.ascensions > 0 && <span className="text-amber-300"> ・ 覚醒ボーナス +{state.ascensions * 100}%</span>}
               {mults.clickSyncRate > 0 && <span className="text-cyan-300"> ・ 生産連動 +{formatNumber(perSecond * mults.clickSyncRate)}</span>}
             </>
@@ -3466,15 +3491,15 @@ export default function ClickerGame() {
             </div>
             <div className="text-xs text-white/70">
               転生ポイント <span className="font-black text-amber-300 tabular-nums">{formatNumber(state.prestigePoints)} pt</span>
-              {state.prestiges > 0 && <span> ・ 永続ボーナス 生産・クリック +{state.prestiges * 20}%</span>}
+              {state.prestiges > 0 && <span> ・ 永続ボーナス 生産・クリック +{prestigeBonusPercent(state.prestiges)}%</span>}
             </div>
             <div className="text-xs text-white/60">
-              今回の転生での累計獲得 {formatNumber(state.totalEarnedRun)} / {formatNumber(PRESTIGE_MIN_TOTAL)} コイン
+              今回の転生での累計獲得 {formatNumber(state.totalEarnedRun)} / {formatNumber(prestigeMinTotalForCount(state.prestiges))} コイン
             </div>
             <div className="h-2 rounded-full bg-white/10 overflow-hidden">
               <div
                 className="h-full rounded-full bg-gradient-to-r from-violet-400 to-fuchsia-400"
-                style={{ width: `${Math.min(100, (state.totalEarnedRun / PRESTIGE_MIN_TOTAL) * 100)}%` }}
+                style={{ width: `${Math.min(100, (state.totalEarnedRun / prestigeMinTotalForCount(state.prestiges)) * 100)}%` }}
               />
             </div>
             <button
@@ -3485,10 +3510,10 @@ export default function ClickerGame() {
                 gain > 0 ? "game-btn-primary press-scale active:scale-[0.99]" : "bg-white/10 text-white/40 cursor-not-allowed"
               }`}
             >
-              {gain > 0 ? `🔄 転生する（+${gain} pt）` : `転生するにはあと ${formatNumber(PRESTIGE_MIN_TOTAL - state.totalEarnedRun)} コイン`}
+              {gain > 0 ? `🔄 転生する（+${gain} pt）` : `転生するにはあと ${formatNumber(prestigeMinTotalForCount(state.prestiges) - state.totalEarnedRun)} コイン`}
             </button>
             <p className="text-[11px] text-white/45 leading-relaxed">
-              転生するとコイン・施設・強化・庭園の作物がリセットされます。代わりに転生ポイントを獲得し、転生するたびに生産とクリックが永続で +20% されます。全体強化・研究・総クリック・累計獲得・目標・挑戦・ショップ・クエスト・庭園の永続ボーナスは引き継がれます。転生直後は3分間 生産×2 の「再出発ブースト」がつくよ。
+              転生するとコイン・施設・強化・庭園の作物がリセットされます。代わりに転生ポイントを獲得し、転生するたびに生産とクリックに永続ボーナスがつきます（1〜5回目は +20%/回、6〜15回目は +10%/回、16回目以降は +5%/回）。転生に必要なコインも回数を重ねるほど増えます。全体強化・研究・総クリック・累計獲得・目標・挑戦・ショップ・クエスト・庭園の永続ボーナスは引き継がれます。転生直後は3分間 生産×2 の「再出発ブースト」がつくよ。
             </p>
           </div>
 
