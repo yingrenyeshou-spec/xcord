@@ -10,6 +10,7 @@
 
 const { createServer } = require("http");
 const { parse } = require("url");
+const crypto = require("crypto");
 const next = require("next");
 
 // HTTPSリダイレクト: Render.comはリバースプロキシ経由でHTTPS終端するため
@@ -22541,6 +22542,113 @@ app.prepare().then(() => {
     return fighterMatches.get(id) || null;
   }
 
+  // N-ARENA: バトルアリーナ (観戦) 用ヘルパー。観戦者は試合のプレイヤー
+  // としては扱わず、socket.data.fighterSpectateId で別管理する。
+  // パスワードは平文で持たず、試合ごとの salt 付き SHA-256 ハッシュで比較する。
+  function fighterArenaPasswordHash(password, salt) {
+    if (!salt) return null;
+    return crypto.createHash("sha256").update(salt + ":" + String(password ?? "")).digest("hex");
+  }
+  function fighterSpectateOf(socket) {
+    const id = socket.data ? socket.data.fighterSpectateId : null;
+    if (!id) return null;
+    return fighterMatches.get(id) || null;
+  }
+  function fighterSpectatorList(match) {
+    if (!match) return [];
+    if (!Array.isArray(match.spectators)) match.spectators = [];
+    return match.spectators;
+  }
+  // N-ARENA: 観戦スナップショット (軽量)。state 全体は送らず、描画に必要な
+  // フィールドだけ抜き出す。1回の組み立てで全観戦者へ同じものを送る。
+  function fighterBuildSpecSnapshot(match) {
+    const st = match.state || {};
+    const fighters = (st.fighters || []).map((f, i) => {
+      const p = (match.players || [])[i];
+      // N-ARENA: 観戦画面の姿勢表示用ラベル (コスト小の派生値。攻撃中は技名付き)。
+      let label = "idle";
+      if (f.eliminated || (f.stocks || 0) <= 0) label = "eliminated";
+      else if (f.respawn > 0) label = "respawn";
+      else if (f.ledge) label = "ledge";
+      else if (f.attack && f.attack.kind) label = "attack:" + f.attack.kind;
+      else if (f.hitstun > 0) label = "hitstun";
+      else if (f.tumble) label = "tumble";
+      else if (f.dodge) label = "dodge";
+      else if (f.shielding) label = "shield";
+      else if (f.downed) label = "downed";
+      else if (f.crouchT > 0) label = "crouch";
+      else if (!f.grounded) label = "air";
+      else if (Math.abs(f.vx || 0) > 50) label = "run";
+      return {
+        slot: i + 1, name: (p && p.name) || f.name || "", charId: f.charId || "",
+        pct: typeof f.damage === "number" ? Math.round(f.damage * 10) / 10 : 0,
+        stocks: f.stocks || 0,
+        x: typeof f.x === "number" ? Math.round(f.x) : 0,
+        y: typeof f.y === "number" ? Math.round(f.y) : 0,
+        facing: f.facing || 1, state: label,
+      };
+    });
+    const timeLeft = st.timeLimit > 0
+      ? Math.max(0, Math.round((st.timeLimit - (st.fightTime || 0)) * 10) / 10) : null;
+    return {
+      matchId: match.id, status: match.status, stageId: match.stageId,
+      tick: match.simTick || 0, at: Date.now(),
+      timeLeft, fighters, over: !!st.over, winner: st.winner || 0,
+    };
+  }
+  function fighterEmitArenaUpdate(match) {
+    if (!match) return;
+    const payload = {
+      matchId: match.id,
+      players: match.players.map((p) => (p ? { slot: p.slot, name: p.name, userId: p.userId } : null)),
+      spectators: fighterSpectatorList(match).map((s) => ({ userId: s.userId, name: s.name })),
+      spectatorCount: fighterSpectatorList(match).length, status: match.status,
+    };
+    try { io.to("fighter:" + match.id).emit("fighter:arena-update", payload); } catch { /* noop */ }
+    try { io.to("fighter-spec:" + match.id).emit("fighter:arena-update", payload); } catch { /* noop */ }
+  }
+  // N-ARENA: 観戦者を外すだけの処理。fighterAfterFighterGone / fighterEndMatch /
+  // レディアップ / リマッチには一切触れない (試合への影響なし)。
+  function fighterRemoveSpectator(match, socket, reason) {
+    if (!match || !socket) return false;
+    const list = fighterSpectatorList(match);
+    const idx = list.findIndex((s) => s.socketId === socket.id);
+    if (idx < 0) {
+      if (socket.data && socket.data.fighterSpectateId === match.id) socket.data.fighterSpectateId = null;
+      return false;
+    }
+    list.splice(idx, 1);
+    if (socket.data && socket.data.fighterSpectateId === match.id) socket.data.fighterSpectateId = null;
+    try { socket.leave("fighter-spec:" + match.id); } catch { /* noop */ }
+    match.lastActive = Date.now();
+    fighterEmitArenaUpdate(match);
+    return true;
+  }
+  function fighterArenaInfoPayload(match) {
+    const host = match.players && match.players[0];
+    const players = match.players.map((p) => (p ? { slot: p.slot, name: p.name, userId: p.userId } : null));
+    return {
+      matchId: match.id, status: match.status, arena: !!match.arena,
+      // N-ARENA-MISMATCH: 部屋が存在する場合は exists: true を必ず載せる
+      // (クライアントの getArenaInfo / handleArenaInfoCheck が !exists で
+      // 常にエラー側へ行くのを防ぐ)。
+      exists: true,
+      stageId: match.stageId,
+      hasPassword: !!match.arenaPasswordHash,
+      rules: {
+        stocks: match.stocks, timeLimit: match.timeLimit, stageId: match.stageId,
+        stageMode: fighterSanitizeStageMode(match.stageMode), maxPlayers: match.players.length,
+      },
+      players,
+      // N-ARENA-MISMATCH: players と同じ配列を arenaPlayers でも送る
+      // (クライアントが res.arenaPlayers を読む箇所があるため)。
+      arenaPlayers: players,
+      spectatorCount: fighterSpectatorList(match).length,
+      maxSpectators: typeof match.maxSpectators === "number" ? match.maxSpectators : 8,
+      hostName: host ? host.name : null,
+    };
+  }
+
   function fighterCleanup(match) {
     if (!match) return;
     if (match.interval) clearInterval(match.interval);
@@ -22548,6 +22656,21 @@ app.prepare().then(() => {
     fighterStopNetLoop(match);
     if (match.disconnectTimers) match.disconnectTimers.forEach((t) => { if (t) clearTimeout(t); });
     match.disconnectTimers = [null, null];
+    // N-ARENA: 観戦者の紐付けも片付ける (残ったソケットの fighterSpectateId
+    // が死んだ試合を指し続けないようにする。専用タイマーは作っていないため
+    // clear 対象は無い)。
+    if (Array.isArray(match.spectators)) {
+      for (const sp of match.spectators) {
+        const s = sp.socketId ? io.sockets.sockets.get(sp.socketId) : null;
+        if (s) {
+          try {
+            if (s.data && s.data.fighterSpectateId === match.id) s.data.fighterSpectateId = null;
+            s.leave("fighter-spec:" + match.id);
+          } catch { /* noop */ }
+        }
+      }
+      match.spectators = [];
+    }
     fighterMatches.delete(match.id);
     // P-D2: 試合が消えたら永続化スナップショットも消す。
     fighterDeletePersistedMatch(match.id);
@@ -24132,7 +24255,10 @@ app.prepare().then(() => {
     fighterPersistMatch(match);
     setTimeout(() => fighterDeletePersistedMatch(match.id),
       Math.max(0, (match.endInfo ? match.endInfo.rematchExpiresAt : Date.now()) - Date.now())).unref?.();
-    io.to("fighter:" + match.id).emit("fighter:end", { matchId: match.id, winner, winningTeam, reason: reason || "ko", ratings: ratingDeltas, quickplay: !!match.quickplay, elite: !!match.elite, rematchAllowed: match.rematchAllowed, draw: winner === 0, rematchExpiresAt: match.endInfo.rematchExpiresAt });
+    const endPayload = { matchId: match.id, winner, winningTeam, reason: reason || "ko", ratings: ratingDeltas, quickplay: !!match.quickplay, elite: !!match.elite, rematchAllowed: match.rematchAllowed, draw: winner === 0, rematchExpiresAt: match.endInfo.rematchExpiresAt };
+    io.to("fighter:" + match.id).emit("fighter:end", endPayload);
+    // N-ARENA: 観戦者にも結果を送る (観戦画面の結果表示用。試合への影響なし)。
+    try { io.to("fighter-spec:" + match.id).emit("fighter:end", endPayload); } catch { /* noop */ }
     // P0-2: オンライン結果を DB に記録する (サーバー側が正本。クライアント側の
     // reportGameResult は二重記録になるため FighterOnline からは呼ばない)。
     // P0-H: 終了理由も一緒に記録する (切断ペナルティの集計に使う)。
@@ -24432,6 +24558,8 @@ app.prepare().then(() => {
           return;
         }
       }
+      // N-ARENA: シミュレーション＋配信の計測開始 (fighter:debug-stats 用 EMA)。
+      const tickStart = performance.now();
       // P0-0: 8ms間隔で呼び、アキュムレータで120Hzのステップに変換する。
       // (従来は fighterStepMatch に dtMs を渡すだけで、8ms < 8.333ms のため
       // 余りが捨てられ、実質シミュレーション速度がタイマージッタ依存だった)。
@@ -24477,11 +24605,29 @@ app.prepare().then(() => {
       match.tickCount = (match.tickCount || 0) + 1;
       // スナップショットは 30Hz (120Hz の 4 ティックごと)。
       if (match.tickCount % 4 === 0) fighterBroadcast(match);
+      // N-ARENA: 観戦スナップショットは 80ms ゲート (約12.5Hz)。観戦者がいて
+      // 対戦中のときだけ、1回組み立てて観戦専用ルームへ送る (対戦者向け
+      // fighter:state 30Hz とは別経路。シミュレーションは回さない)。
+      if (match.spectators && match.spectators.length > 0 && match.status === "fighting") {
+        const nowMs = Date.now();
+        if (nowMs - (match.specLastSentAt || 0) >= 80) {
+          const specStart = performance.now();
+          const snap = fighterBuildSpecSnapshot(match);
+          match.specLastSentAt = nowMs;
+          match.specEmits = (match.specEmits || 0) + 1;
+          try { io.to("fighter-spec:" + match.id).emit("fighter:spec-state", snap); } catch { /* noop */ }
+          const specMs = performance.now() - specStart;
+          match.specEmitMs = match.specEmitMs ? match.specEmitMs * 0.9 + specMs * 0.1 : specMs;
+        }
+      }
       if (match.state.over) {
         fighterBroadcast(match);
         // 時間切れの勝敗は reason "timeout" で送る (エンジンの timeoutWin フラグで判定)。
         fighterEndMatch(match, match.state.winner, match.state.timeoutWin ? "timeout" : "ko");
       }
+      // N-ARENA: 1インターバル分の処理時間 EMA (fighter:debug-stats 用)。
+      const tickMs = performance.now() - tickStart;
+      match.tickTimeMs = match.tickTimeMs ? match.tickTimeMs * 0.9 + tickMs * 0.1 : tickMs;
     }, 8);
     if (match.interval.unref) match.interval.unref();
   }
@@ -24552,8 +24698,104 @@ app.prepare().then(() => {
   function fighterEmitLobby(match) {
     if (!match) return;
     try {
-      io.to("fighter:" + match.id).emit("fighter:lobby", { matchId: match.id, players: match.players.map((p) => (p ? { slot: p.slot, name: p.name, userId: p.userId } : null)), maxPlayers: match.players.length, stageMode: fighterSanitizeStageMode(match.stageMode), teamMode: !!match.teamMode, launchRate: match.launchRate ?? match.state?.launchRate ?? 1, hazardsOn: match.hazardsOn ?? match.state?.hazardsOn ?? true });
+      io.to("fighter:" + match.id).emit("fighter:lobby", { matchId: match.id, players: match.players.map((p) => (p ? { slot: p.slot, name: p.name, userId: p.userId } : null)), maxPlayers: match.players.length, stageMode: fighterSanitizeStageMode(match.stageMode), teamMode: !!match.teamMode, launchRate: match.launchRate ?? match.state?.launchRate ?? 1, hazardsOn: match.hazardsOn ?? match.state?.hazardsOn ?? true, spectatorCount: fighterSpectatorList(match).length, spectators: fighterSpectatorList(match).map((s) => s.name) });
     } catch { /* noop */ }
+  }
+
+  // N-ARENA: 試合開始の共通処理 (fighter:join の満員時と fighter:arena-start
+  // で共用。ステージ決定・fighter:start 送信・15秒レディアップ・ループ開始)。
+  function fighterBeginMatch(match) {
+        match.status = "fighting";
+        match.lastActive = Date.now();
+        // P0-H: 試合開始時刻を残す (N-GRACE10-EXEMPT: 10秒免除は撤廃したため
+        // ペナルティ判定には使わない。放置・緊急ルールの基準時刻として残す)。
+        match.fightStartedAt = Date.now();
+        // P-D2: 開始直後の状態を保存する (開始直後の再起動にも備える)。
+        fighterPersistMatch(match);
+        match.tickHistory = [];
+        // N-HOSTSTAGE: 本家アリーナ通り、ホストのステージ決め打ちはしない。
+        // 開始時に種別で決める: choice = 各参加者の希望 (stagePicks) から
+        // ランダム / random = 全ステージからランダム / random-bf = 戦場化で
+        // ランダム / random-omega = 終点化でランダム / random-bf-omega =
+        // 戦場化・終点化のどちらかでランダム。決まったステージ・形式は
+        // fighter:start で全員に送る。
+        const stageMode = fighterSanitizeStageMode(match.stageMode);
+        let startStageId = match.stageId;
+        let stageForm = "random";
+        if (stageMode === "choice") {
+          const picks = (match.stagePicks || []).filter((s) => fighterGetStage(s).id === s);
+          if (picks.length > 0) startStageId = picks[Math.floor(Math.random() * picks.length)];
+        } else {
+          startStageId = FIGHTER_STAGES[Math.floor(Math.random() * FIGHTER_STAGES.length)].id;
+          if (stageMode === "random-bf") stageForm = "battlefield";
+          else if (stageMode === "random-omega") stageForm = "omega";
+          else if (stageMode === "random-bf-omega") stageForm = Math.random() < 0.5 ? "battlefield" : "omega";
+        }
+        stageForm = fighterSanitizeStageForm(stageForm);
+        if (startStageId !== match.stageId) {
+          // ステージが変わる場合は試合状態を作り直す (スポーン位置・
+          // ブラストゾーン・Steve の地形などがステージ依存のため。クイック
+          // プレイの resolvedStage と同じ作り直し)。名前・キャラ・チームは
+          // 引き継ぐ (試合開始前でダメージはまだ無い)。
+          const stocks0 = match.state.fighters[0] ? match.state.fighters[0].stocks : 3;
+          const timeLimit0 = match.state.timeLimit ?? 0;
+          const staminaHp0 = match.staminaHp ?? match.state.staminaHp ?? 0;
+          const tapJump0 = match.tapJump ?? match.state.tapJump ?? true;
+          const stickSensitivity0 = match.stickSensitivity ?? match.state.stickSensitivity ?? 1;
+          match.stageId = startStageId;
+          if (match.players.length === 2) {
+            match.state = fighterCreateMatchState({
+              stageId: startStageId, stocks: stocks0, timeLimit: timeLimit0, staminaHp: staminaHp0, tapJump: tapJump0, stickSensitivity: stickSensitivity0, fsMeterOn: !!match.fsMeterOn, itemsOn: !!match.itemsOn, teamMode: !!match.teamMode,
+              launchRate: match.launchRate ?? match.state?.launchRate ?? 1, hazardsOn: match.hazardsOn ?? match.state?.hazardsOn ?? true,
+              p1Name: match.players[0] ? match.players[0].name : "プレイヤー1", p2Name: match.players[1] ? match.players[1].name : "プレイヤー2",
+              p1Char: match.state.fighters[0] ? match.state.fighters[0].charId : "mario", p2Char: match.state.fighters[1] ? match.state.fighters[1].charId : "link",
+            });
+          } else {
+            const ffaPlayers = match.state.fighters.map((f, i) => ({
+              name: match.players[i] ? match.players[i].name : "対戦相手",
+              charId: f ? f.charId : "link",
+              team: Array.isArray(match.teams) ? (match.teams[i] ?? -1) : (f ? (f.team ?? -1) : -1),
+            }));
+            match.state = fighterCreateMatchState({
+              stageId: startStageId, stocks: stocks0, timeLimit: timeLimit0, staminaHp: staminaHp0, tapJump: tapJump0, stickSensitivity: stickSensitivity0, fsMeterOn: !!match.fsMeterOn, itemsOn: !!match.itemsOn, teamMode: !!match.teamMode,
+              launchRate: match.launchRate ?? match.state?.launchRate ?? 1, hazardsOn: match.hazardsOn ?? match.state?.hazardsOn ?? true,
+              players: ffaPlayers,
+            });
+          }
+        }
+        match.stageForm = stageForm;
+        // N-STAGEFORM: 開始時に決まった形式をエンジンに適用する (戦場化・
+        // 終点化の足場反映。クイックプレイと同じ fighterApplyStageForm)。
+        fighterApplyStageForm(match.state, startStageId, stageForm);
+        // P-D2: 決まったステージ・形式を保存し直す (開始直前の保存は決まる前の
+        // ステージだったため)。
+        fighterPersistMatch(match);
+        // N-FFA-ONLINE: 全員へ fighter:start を送る (1v1 では従来通り 2 通)。
+        // O-COOP-2: 協力試合ではソケットごとに 1 回だけ送る (2スロット分を
+        // 2 回送ると後の方が mySlot を上書きしてしまう)。coopSlot は相方の
+        // スロット (クイックプレイの協力と同じ形。you=1 なら coopSlot=2)。
+        const emittedSockets = new Set();
+        for (let s = 0; s < match.players.length; s++) {
+          const pp = match.players[s];
+          if (!pp || !pp.socketId) continue;
+          if (match.coop && emittedSockets.has(pp.socketId)) continue;
+          emittedSockets.add(pp.socketId);
+          const coopSlot = match.coop ? match.players.findIndex((q, qi) => qi !== s && q && q.socketId === pp.socketId) + 1 : 0;
+          const opponents = match.players.filter((q, qi) => q && qi !== s).map((q) => ({ name: q.name, userId: q.userId, slot: q.slot }));
+          io.to(pp.socketId).emit("fighter:start", { matchId: match.id, stageId: startStageId, stageForm, you: s + 1, opponentName: opponents[0] ? opponents[0].name : "対戦相手", opponentId: opponents[0] ? opponents[0].userId : null, opponents, playerCount: match.players.length, colors: match.colors ?? [0, 0], fsMeterOn: !!match.fsMeterOn, itemsOn: !!match.itemsOn, teamMode: !!match.teamMode, launchRate: match.launchRate ?? match.state?.launchRate ?? 1, hazardsOn: match.hazardsOn ?? match.state?.hazardsOn ?? true, teams: Array.isArray(match.teams) ? [...match.teams] : null, stageMode, ...(match.coop && coopSlot > 0 ? { coop: true, coopSlot } : {}) });
+        }
+        // N-BGM2-2: アリーナ式レディアップ (本家 SmashWiki「Battle Arena」:
+        // 開始時に全員へ 15 秒の準備時間)。クイックプレイは本家通り即開始
+        // (fighter:start と同時に始まる) ため、ここ (コード対戦) だけに付ける。
+        // fighter:start は送り済みで、クライアントは fighter:ready を返す。
+        // 全員そろうか 15 秒経てば fighterStartLoop のゲート (P6) が開く。
+        match.readyDeadline = Date.now() + 15000;
+        if (!match.readyAt) match.readyAt = Array.from({ length: match.players.length }, () => 0);
+        io.to("fighter:" + match.id).emit("fighter:ready-wait", { matchId: match.id, deadline: match.readyDeadline, ready: match.players.map((p, i) => !p || !!(match.readyAt && match.readyAt[i])) });
+        fighterStartLoop(match);
+        fighterStartNetLoop(match);
+        fighterBroadcast(match);
+    return { startStageId, stageForm };
   }
 
   function fighterLeaveMatch(socket, match, reason) {
@@ -25491,6 +25733,9 @@ app.prepare().then(() => {
         // 既存の対戦に参加中なら先に抜ける (途中なら不戦敗)。
         const prev = fighterMatchOf(socket);
         if (prev) fighterLeaveMatch(socket, prev, "leave");
+        // N-ARENA: 観戦中だったら先に観戦を外す。
+        const prevSpec = fighterSpectateOf(socket);
+        if (prevSpec) fighterRemoveSpectator(prevSpec, socket, "leave");
         // P1-1: クイックプレイのキューに入っていたら抜ける (自作ルーム優先)。
         fighterQuickplayRemove(userId);
         const stageId = typeof payload?.stageId === "string" && fighterGetStage(payload.stageId).id === payload.stageId
@@ -25539,6 +25784,21 @@ app.prepare().then(() => {
         const launchRate = typeof payload?.launchRate === "number"
           ? Math.round(Math.max(0.5, Math.min(2.0, payload.launchRate)) * 10) / 10 : 1;
         const hazardsOn = payload?.hazardsOn === false ? false : true;
+        // N-ARENA: バトルアリーナ化 (arena: true のときだけ)。パスワードは
+        // 数字のみ最大8桁。arena でない従来のコード対戦は一切変わらない。
+        const isArena = payload?.arena === true;
+        const maxSpectators = typeof payload?.maxSpectators === "number"
+          ? Math.max(0, Math.min(8, Math.floor(payload.maxSpectators))) : 8;
+        const arenaPwRaw = payload?.arenaPassword;
+        const arenaPwStr = typeof arenaPwRaw === "string" ? arenaPwRaw
+          : (typeof arenaPwRaw === "number" ? String(arenaPwRaw) : "");
+        let arenaPasswordHash = null;
+        let arenaPasswordSalt = null;
+        if (isArena && arenaPwStr.length > 0) {
+          if (!/^\d{1,8}$/.test(arenaPwStr)) return reply({ ok: false, error: "invalid-password" });
+          arenaPasswordSalt = crypto.randomBytes(8).toString("hex");
+          arenaPasswordHash = fighterArenaPasswordHash(arenaPwStr, arenaPasswordSalt);
+        }
         // N-QP-TEAM: スロットごとのチーム (-1 = チームなし)。作成者は赤 (0) が
         // 既定で、UI で青 (1) も選べる。参加者は fighter:join で選ぶ。
         const teams = Array.from({ length: maxPlayers }, () => -1);
@@ -25552,6 +25812,10 @@ app.prepare().then(() => {
           stocks, timeLimit, staminaHp, tapJump, stickSensitivity,
           // N-FFA-ONLINE: 乱闘の人数 (2 = 従来の 1v1)。
           maxPlayers, stageMode, stagePicks, fsMeterOn, itemsOn, teamMode, launchRate, hazardsOn, teams, coop: !!coopCharId,
+          // N-ARENA: アリーナ情報 (非アリーナでも値は入るが、挙動は変わらない)。
+          arena: isArena, hostUserId: userId, maxSpectators, spectators: [],
+          arenaPasswordHash, arenaPasswordSalt,
+          tickTimeMs: 0, specEmitMs: 0, specEmits: 0, specLastSentAt: 0,
           state: maxPlayers === 2
             ? fighterCreateMatchState({ stageId, p1Name: name, p2Name: "対戦相手", p1Char, stocks, timeLimit, staminaHp, tapJump, stickSensitivity, fsMeterOn, itemsOn, teamMode, launchRate, hazardsOn })
             : fighterCreateMatchState({ stageId, players: Array.from({ length: maxPlayers }, (_, i) => ({ name: i === 0 ? name : (coopCharId && i === 1 ? name : "対戦相手"), charId: i === 0 ? p1Char : (coopCharId && i === 1 ? coopCharId : "link"), team: teams[i] })), stocks, timeLimit, staminaHp, tapJump, stickSensitivity, fsMeterOn, itemsOn, teamMode, launchRate, hazardsOn }),
@@ -25661,6 +25925,17 @@ app.prepare().then(() => {
           }
           return reply({ ok: true, matchId: match.id, you: existingSlot + 1, started: match.status !== "waiting", stageId: match.stageId, ...(match.status === "over" && match.endInfo ? { over: true, endInfo: match.endInfo } : {}) });
         }
+        // N-ARENA: パスワード付きアリーナへの新規参加は照合が必要
+        // (復帰分岐は上の existingSlot で返っているため、ここは新規参加のみ)。
+        if (match.arena && match.arenaPasswordHash) {
+          const joinPwRaw = payload?.password ?? payload?.arenaPassword;
+          const joinPwStr = typeof joinPwRaw === "string" ? joinPwRaw
+            : (typeof joinPwRaw === "number" ? String(joinPwRaw) : "");
+          if (fighterArenaPasswordHash(joinPwStr, match.arenaPasswordSalt) !== match.arenaPasswordHash) return reply({ ok: false, error: "wrong-password" });
+        }
+        // N-ARENA: 観戦中だった場合は観戦を外してからプレイヤーとして入る。
+        const curSpec = fighterSpectateOf(socket);
+        if (curSpec) fighterRemoveSpectator(curSpec, socket, "leave");
         if (match.status !== "waiting") return reply({ ok: false, error: "already-started" });
         // N-FFA-ONLINE: 最初の空きスロットに入る (1v1 では従来通りスロット 2)。
         const emptySlot = match.players.findIndex((p) => !p);
@@ -25798,96 +26073,7 @@ app.prepare().then(() => {
           fighterEmitLobby(match);
           return reply({ ok: true, matchId: match.id, you: emptySlot + 1, started: false, stageId: match.stageId, ...fighterGateWarningPart(gate) });
         }
-        match.status = "fighting";
-        match.lastActive = Date.now();
-        // P0-H: 試合開始時刻を残す (N-GRACE10-EXEMPT: 10秒免除は撤廃したため
-        // ペナルティ判定には使わない。放置・緊急ルールの基準時刻として残す)。
-        match.fightStartedAt = Date.now();
-        // P-D2: 開始直後の状態を保存する (開始直後の再起動にも備える)。
-        fighterPersistMatch(match);
-        match.tickHistory = [];
-        // N-HOSTSTAGE: 本家アリーナ通り、ホストのステージ決め打ちはしない。
-        // 開始時に種別で決める: choice = 各参加者の希望 (stagePicks) から
-        // ランダム / random = 全ステージからランダム / random-bf = 戦場化で
-        // ランダム / random-omega = 終点化でランダム / random-bf-omega =
-        // 戦場化・終点化のどちらかでランダム。決まったステージ・形式は
-        // fighter:start で全員に送る。
-        const stageMode = fighterSanitizeStageMode(match.stageMode);
-        let startStageId = match.stageId;
-        let stageForm = "random";
-        if (stageMode === "choice") {
-          const picks = (match.stagePicks || []).filter((s) => fighterGetStage(s).id === s);
-          if (picks.length > 0) startStageId = picks[Math.floor(Math.random() * picks.length)];
-        } else {
-          startStageId = FIGHTER_STAGES[Math.floor(Math.random() * FIGHTER_STAGES.length)].id;
-          if (stageMode === "random-bf") stageForm = "battlefield";
-          else if (stageMode === "random-omega") stageForm = "omega";
-          else if (stageMode === "random-bf-omega") stageForm = Math.random() < 0.5 ? "battlefield" : "omega";
-        }
-        stageForm = fighterSanitizeStageForm(stageForm);
-        if (startStageId !== match.stageId) {
-          // ステージが変わる場合は試合状態を作り直す (スポーン位置・
-          // ブラストゾーン・Steve の地形などがステージ依存のため。クイック
-          // プレイの resolvedStage と同じ作り直し)。名前・キャラ・チームは
-          // 引き継ぐ (試合開始前でダメージはまだ無い)。
-          const stocks0 = match.state.fighters[0] ? match.state.fighters[0].stocks : 3;
-          const timeLimit0 = match.state.timeLimit ?? 0;
-          const staminaHp0 = match.staminaHp ?? match.state.staminaHp ?? 0;
-          const tapJump0 = match.tapJump ?? match.state.tapJump ?? true;
-          const stickSensitivity0 = match.stickSensitivity ?? match.state.stickSensitivity ?? 1;
-          match.stageId = startStageId;
-          if (match.players.length === 2) {
-            match.state = fighterCreateMatchState({
-              stageId: startStageId, stocks: stocks0, timeLimit: timeLimit0, staminaHp: staminaHp0, tapJump: tapJump0, stickSensitivity: stickSensitivity0, fsMeterOn: !!match.fsMeterOn, itemsOn: !!match.itemsOn, teamMode: !!match.teamMode,
-              launchRate: match.launchRate ?? match.state?.launchRate ?? 1, hazardsOn: match.hazardsOn ?? match.state?.hazardsOn ?? true,
-              p1Name: match.players[0] ? match.players[0].name : "プレイヤー1", p2Name: match.players[1] ? match.players[1].name : "プレイヤー2",
-              p1Char: match.state.fighters[0] ? match.state.fighters[0].charId : "mario", p2Char: match.state.fighters[1] ? match.state.fighters[1].charId : "link",
-            });
-          } else {
-            const ffaPlayers = match.state.fighters.map((f, i) => ({
-              name: match.players[i] ? match.players[i].name : "対戦相手",
-              charId: f ? f.charId : "link",
-              team: Array.isArray(match.teams) ? (match.teams[i] ?? -1) : (f ? (f.team ?? -1) : -1),
-            }));
-            match.state = fighterCreateMatchState({
-              stageId: startStageId, stocks: stocks0, timeLimit: timeLimit0, staminaHp: staminaHp0, tapJump: tapJump0, stickSensitivity: stickSensitivity0, fsMeterOn: !!match.fsMeterOn, itemsOn: !!match.itemsOn, teamMode: !!match.teamMode,
-              launchRate: match.launchRate ?? match.state?.launchRate ?? 1, hazardsOn: match.hazardsOn ?? match.state?.hazardsOn ?? true,
-              players: ffaPlayers,
-            });
-          }
-        }
-        match.stageForm = stageForm;
-        // N-STAGEFORM: 開始時に決まった形式をエンジンに適用する (戦場化・
-        // 終点化の足場反映。クイックプレイと同じ fighterApplyStageForm)。
-        fighterApplyStageForm(match.state, startStageId, stageForm);
-        // P-D2: 決まったステージ・形式を保存し直す (開始直前の保存は決まる前の
-        // ステージだったため)。
-        fighterPersistMatch(match);
-        // N-FFA-ONLINE: 全員へ fighter:start を送る (1v1 では従来通り 2 通)。
-        // O-COOP-2: 協力試合ではソケットごとに 1 回だけ送る (2スロット分を
-        // 2 回送ると後の方が mySlot を上書きしてしまう)。coopSlot は相方の
-        // スロット (クイックプレイの協力と同じ形。you=1 なら coopSlot=2)。
-        const emittedSockets = new Set();
-        for (let s = 0; s < match.players.length; s++) {
-          const pp = match.players[s];
-          if (!pp || !pp.socketId) continue;
-          if (match.coop && emittedSockets.has(pp.socketId)) continue;
-          emittedSockets.add(pp.socketId);
-          const coopSlot = match.coop ? match.players.findIndex((q, qi) => qi !== s && q && q.socketId === pp.socketId) + 1 : 0;
-          const opponents = match.players.filter((q, qi) => q && qi !== s).map((q) => ({ name: q.name, userId: q.userId, slot: q.slot }));
-          io.to(pp.socketId).emit("fighter:start", { matchId: match.id, stageId: startStageId, stageForm, you: s + 1, opponentName: opponents[0] ? opponents[0].name : "対戦相手", opponentId: opponents[0] ? opponents[0].userId : null, opponents, playerCount: match.players.length, colors: match.colors ?? [0, 0], fsMeterOn: !!match.fsMeterOn, itemsOn: !!match.itemsOn, teamMode: !!match.teamMode, launchRate: match.launchRate ?? match.state?.launchRate ?? 1, hazardsOn: match.hazardsOn ?? match.state?.hazardsOn ?? true, teams: Array.isArray(match.teams) ? [...match.teams] : null, stageMode, ...(match.coop && coopSlot > 0 ? { coop: true, coopSlot } : {}) });
-        }
-        // N-BGM2-2: アリーナ式レディアップ (本家 SmashWiki「Battle Arena」:
-        // 開始時に全員へ 15 秒の準備時間)。クイックプレイは本家通り即開始
-        // (fighter:start と同時に始まる) ため、ここ (コード対戦) だけに付ける。
-        // fighter:start は送り済みで、クライアントは fighter:ready を返す。
-        // 全員そろうか 15 秒経てば fighterStartLoop のゲート (P6) が開く。
-        match.readyDeadline = Date.now() + 15000;
-        if (!match.readyAt) match.readyAt = Array.from({ length: match.players.length }, () => 0);
-        io.to("fighter:" + match.id).emit("fighter:ready-wait", { matchId: match.id, deadline: match.readyDeadline, ready: match.players.map((p, i) => !p || !!(match.readyAt && match.readyAt[i])) });
-        fighterStartLoop(match);
-        fighterStartNetLoop(match);
-        fighterBroadcast(match);
+        const { startStageId, stageForm } = fighterBeginMatch(match);
         reply({ ok: true, matchId: match.id, you: emptySlot + 1, started: true, stageId: startStageId, stageForm, ...fighterGateWarningPart(gate) });
       } catch (e) {
         process.stderr.write("[error] fighter:join failed: " + (e instanceof Error ? e.message : String(e)) + "\n");
@@ -26065,6 +26251,8 @@ app.prepare().then(() => {
         // N-PROTO-INPUT: 入力にもプロトコルバージョン検査を入れる (入場系 4ハンドラと同一)。
         // バージョン未送信の旧クライアントは通す (移行期間の互換性)。
         if (payload && typeof payload.protocolVersion === "number" && payload.protocolVersion !== FIGHTER_PROTOCOL_VERSION) return;
+        // N-ARENA: 観戦者は入力を送れない (防御。スロット検索でも弾かれるが明示する)。
+        if (socket.data && socket.data.fighterSpectateId) return;
         const match = fighterMatchOf(socket);
         if (!match || match.status !== "fighting") return;
         const slot = match.players.findIndex((p) => p && p.userId === socket.data.userId);
@@ -26495,6 +26683,10 @@ app.prepare().then(() => {
     socket.on("fighter:leave", (payload, acknowledge) => {
       const reply = typeof acknowledge === "function" ? acknowledge : () => {};
       try {
+        // N-ARENA: 観戦者だった場合は観戦解除として扱う (プレイヤー側の
+        // leave 処理は呼ばない。試合への影響なし)。
+        const specMatch = fighterSpectateOf(socket);
+        if (specMatch) fighterRemoveSpectator(specMatch, socket, "leave");
         const match = fighterMatchOf(socket);
         if (match) fighterLeaveMatch(socket, match, "leave");
         // P1-1: キュー待機中なら抜ける (ロビーに戻るボタン用)。
@@ -26503,6 +26695,202 @@ app.prepare().then(() => {
       } catch {
         reply({ ok: false, error: "failed" });
       }
+    });
+
+    // N-ARENA: 観戦参加 (バトルアリーナの観客席)。プレイヤーでないこと・
+    // 観戦枠の空き・パスワードを照合し、観戦専用ルームへ入れる。
+    socket.on("fighter:spectate", async (payload, acknowledge) => {
+      const reply = typeof acknowledge === "function" ? acknowledge : () => {};
+      try {
+        if (!isSocketTokenValid(socket)) return reply({ ok: false, error: "unauthorized" });
+        if (payload && typeof payload.protocolVersion === "number" && payload.protocolVersion !== FIGHTER_PROTOCOL_VERSION) return reply({ ok: false, error: "version-outdated" });
+        const userId = socket.data.userId;
+        if (gameRateLimited("fighter:spectate:" + userId, 10, 60 * 1000)) return reply({ ok: false, error: "rate-limited" });
+        const code = (typeof payload?.code === "string" ? payload.code : (typeof payload?.matchId === "string" ? payload.matchId : "")).trim().toUpperCase();
+        if (!code) return reply({ ok: false, error: "not-found" });
+        let match = fighterMatches.get(code);
+        if (!match) match = await fighterRestoreOneMatch(code);
+        if (!match) return reply({ ok: false, error: "not-found" });
+        if (match.players.some((p) => p && p.userId === userId)) return reply({ ok: false, error: "is-player" });
+        const list = fighterSpectatorList(match);
+        const existing = list.find((s) => s.userId === userId);
+        if (existing) {
+          // 再接続時の再参加: ソケットを差し替えて観戦を継続する。
+          existing.socketId = socket.id;
+          socket.data.fighterSpectateId = match.id;
+          socket.join("fighter-spec:" + match.id);
+          io.to(socket.id).emit("fighter:spec-state", fighterBuildSpecSnapshot(match));
+          return reply({ ok: true, ...fighterArenaInfoPayload(match) });
+        }
+        const maxSpec = typeof match.maxSpectators === "number" ? match.maxSpectators : 8;
+        if (list.length >= maxSpec) return reply({ ok: false, error: "spectators-full" });
+        if (match.arenaPasswordHash) {
+          const pwRaw = payload?.password ?? payload?.arenaPassword;
+          const pwStr = typeof pwRaw === "string" ? pwRaw : (typeof pwRaw === "number" ? String(pwRaw) : "");
+          if (fighterArenaPasswordHash(pwStr, match.arenaPasswordSalt) !== match.arenaPasswordHash) return reply({ ok: false, error: "wrong-password" });
+        }
+        const prevSpec = fighterSpectateOf(socket);
+        if (prevSpec && prevSpec !== match) fighterRemoveSpectator(prevSpec, socket, "leave");
+        const name = socket.data.displayName || "観戦者";
+        list.push({ socketId: socket.id, userId, name, joinedAt: Date.now() });
+        socket.data.fighterSpectateId = match.id;
+        socket.join("fighter-spec:" + match.id);
+        match.lastActive = Date.now();
+        fighterEmitArenaUpdate(match);
+        // 途中参加でも即画面が出るよう、現在の状態を1回送る。
+        io.to(socket.id).emit("fighter:spec-state", fighterBuildSpecSnapshot(match));
+        return reply({ ok: true, ...fighterArenaInfoPayload(match) });
+      } catch (e) {
+        process.stderr.write("[error] fighter:spectate failed: " + (e instanceof Error ? e.message : String(e)) + "\n");
+        reply({ ok: false, error: "failed" });
+      }
+    });
+
+    // N-ARENA: 観戦を外す (試合への影響なし)。
+    socket.on("fighter:unspectate", (payload, acknowledge) => {
+      const reply = typeof acknowledge === "function" ? acknowledge : () => {};
+      try {
+        if (!isSocketTokenValid(socket)) return reply({ ok: false, error: "unauthorized" });
+        const id = typeof payload?.matchId === "string" ? payload.matchId.trim().toUpperCase() : "";
+        const match = (id ? fighterMatches.get(id) : null) || fighterSpectateOf(socket);
+        if (!match) return reply({ ok: true, removed: false });
+        const removed = fighterRemoveSpectator(match, socket, "leave");
+        return reply({ ok: true, removed });
+      } catch { return reply({ ok: false, error: "failed" }); }
+    });
+
+    // N-ARENA: 参加せずに部屋情報を返す (コード入力UIの参加前確認用)。
+    socket.on("fighter:arena-info", async (payload, acknowledge) => {
+      const reply = typeof acknowledge === "function" ? acknowledge : () => {};
+      try {
+        if (!isSocketTokenValid(socket)) return reply({ ok: false, error: "unauthorized" });
+        if (gameRateLimited("fighter:arena-info:" + socket.data.userId, 10, 60 * 1000)) return reply({ ok: false, error: "rate-limited" });
+        const code = (typeof payload?.code === "string" ? payload.code : (typeof payload?.matchId === "string" ? payload.matchId : "")).trim().toUpperCase();
+        if (!code) return reply({ ok: false, error: "not-found" });
+        let match = fighterMatches.get(code);
+        if (!match) match = await fighterRestoreOneMatch(code);
+        if (!match) return reply({ ok: false, error: "not-found" });
+        return reply({ ok: true, ...fighterArenaInfoPayload(match) });
+      } catch { return reply({ ok: false, error: "failed" }); }
+    });
+
+    // N-ARENA: ホストによるキック。観戦者は観戦解除＋ fighter:kicked 通知、
+    // プレイヤーは既存の leave 経路 (不戦敗扱いは従来通り)。
+    socket.on("fighter:arena-kick", (payload, acknowledge) => {
+      const reply = typeof acknowledge === "function" ? acknowledge : () => {};
+      try {
+        if (!isSocketTokenValid(socket)) return reply({ ok: false, error: "unauthorized" });
+        const code = (typeof payload?.matchId === "string" ? payload.matchId : "").trim().toUpperCase();
+        const match = fighterMatches.get(code);
+        if (!match) return reply({ ok: false, error: "not-found" });
+        const hostId = match.hostUserId || (match.players[0] ? match.players[0].userId : null);
+        if (!hostId || hostId !== socket.data.userId) return reply({ ok: false, error: "not-host" });
+        const targetUserId = typeof payload?.targetUserId === "string" ? payload.targetUserId : "";
+        if (!targetUserId || targetUserId === socket.data.userId) return reply({ ok: false, error: "invalid-target" });
+        const specList = fighterSpectatorList(match);
+        const specIdx = specList.findIndex((s) => s.userId === targetUserId);
+        if (specIdx >= 0) {
+          const sp = specList[specIdx];
+          const targetSocket = sp.socketId ? io.sockets.sockets.get(sp.socketId) : null;
+          if (targetSocket) {
+            try { io.to(sp.socketId).emit("fighter:kicked", { matchId: match.id, reason: "kicked" }); } catch { /* noop */ }
+            fighterRemoveSpectator(match, targetSocket, "kicked");
+          } else {
+            specList.splice(specIdx, 1);
+            fighterEmitArenaUpdate(match);
+          }
+          return reply({ ok: true, kicked: "spectator" });
+        }
+        const slot = match.players.findIndex((p) => p && p.userId === targetUserId);
+        if (slot < 0) return reply({ ok: false, error: "not-found" });
+        const targetSocket = match.players[slot].socketId ? io.sockets.sockets.get(match.players[slot].socketId) : null;
+        if (!targetSocket) return reply({ ok: false, error: "opponent-gone" });
+        fighterLeaveMatch(targetSocket, match, "leave");
+        if (fighterMatches.has(match.id)) fighterEmitArenaUpdate(match);
+        return reply({ ok: true, kicked: "player" });
+      } catch { return reply({ ok: false, error: "failed" }); }
+    });
+
+    // N-ARENA: ホストによる早期開始 (2人以上そろっていれば開始できる)。
+    // 空きスロットがあれば人数分に詰めてから、既存の開始＋15秒レディアップ
+    // の仕組み (fighterBeginMatch) を再利用する。観戦者は人数に数えない。
+    socket.on("fighter:arena-start", (payload, acknowledge) => {
+      const reply = typeof acknowledge === "function" ? acknowledge : () => {};
+      try {
+        if (!isSocketTokenValid(socket)) return reply({ ok: false, error: "unauthorized" });
+        if (payload && typeof payload.protocolVersion === "number" && payload.protocolVersion !== FIGHTER_PROTOCOL_VERSION) return reply({ ok: false, error: "version-outdated" });
+        const code = (typeof payload?.matchId === "string" ? payload.matchId : "").trim().toUpperCase();
+        const match = fighterMatches.get(code);
+        if (!match) return reply({ ok: false, error: "not-found" });
+        const hostId = match.hostUserId || (match.players[0] ? match.players[0].userId : null);
+        if (!hostId || hostId !== socket.data.userId) return reply({ ok: false, error: "not-host" });
+        if (match.status !== "waiting") return reply({ ok: false, error: "already-started" });
+        const filledCount = match.players.filter((p) => p).length;
+        if (filledCount < 2) return reply({ ok: false, error: "not-enough-players" });
+        if (filledCount < match.players.length) {
+          // 空きスロットを詰める (未参加スロットの「対戦相手」ダミーを
+          // 含んだまま始めないよう、人数分の試合に作り直す)。
+          const keep = match.players.map((p, i) => (p ? i : -1)).filter((i) => i >= 0);
+          const oldFighters = match.state.fighters || [];
+          const newPlayers = keep.map((oldIdx, ni) => ({ ...match.players[oldIdx], slot: ni + 1 }));
+          const mkPlayers = keep.map((oldIdx) => ({
+            name: match.players[oldIdx] ? match.players[oldIdx].name : (oldFighters[oldIdx] ? oldFighters[oldIdx].name : "対戦相手"),
+            charId: oldFighters[oldIdx] ? oldFighters[oldIdx].charId : "link",
+            team: Array.isArray(match.teams) ? (match.teams[oldIdx] ?? -1) : -1,
+          }));
+          match.players = newPlayers;
+          if (Array.isArray(match.teams)) match.teams = keep.map((oldIdx) => match.teams[oldIdx]);
+          if (Array.isArray(match.colors)) match.colors = keep.map((oldIdx) => match.colors[oldIdx] ?? 0);
+          const n = newPlayers.length;
+          const stOpts = {
+            stageId: match.stageId, stocks: match.stocks, timeLimit: match.timeLimit,
+            staminaHp: match.staminaHp ?? match.state.staminaHp ?? 0,
+            tapJump: match.tapJump ?? match.state.tapJump ?? true,
+            stickSensitivity: match.stickSensitivity ?? match.state.stickSensitivity ?? 1,
+            fsMeterOn: !!match.fsMeterOn, itemsOn: !!match.itemsOn, teamMode: !!match.teamMode,
+            launchRate: match.launchRate ?? match.state?.launchRate ?? 1,
+            hazardsOn: match.hazardsOn ?? match.state?.hazardsOn ?? true,
+          };
+          match.state = n === 2
+            ? fighterCreateMatchState({ ...stOpts, p1Name: mkPlayers[0].name, p2Name: mkPlayers[1].name, p1Char: mkPlayers[0].charId, p2Char: mkPlayers[1].charId })
+            : fighterCreateMatchState({ ...stOpts, players: mkPlayers });
+          match.inputs = Array.from({ length: n }, () => ({ ...FIGHTER_EMPTY_INPUT }));
+          match.seqs = Array.from({ length: n }, () => 0);
+          match.inputQueue = Array.from({ length: n }, () => []);
+          match.lastApplied = Array.from({ length: n }, () => ({ ...FIGHTER_EMPTY_INPUT }));
+          match.dropCount = Array.from({ length: n }, () => 0);
+          match.dropAt = Array.from({ length: n }, () => []);
+          match.hasTickedInput = Array.from({ length: n }, () => false);
+          match.disconnectTimers = Array.from({ length: n }, () => null);
+          match.disconnectStartedAt = Array.from({ length: n }, () => 0);
+        }
+        const { startStageId, stageForm } = fighterBeginMatch(match);
+        return reply({ ok: true, matchId: match.id, started: true, stageId: startStageId, stageForm });
+      } catch (e) {
+        process.stderr.write("[error] fighter:arena-start failed: " + (e instanceof Error ? e.message : String(e)) + "\n");
+        reply({ ok: false, error: "failed" });
+      }
+    });
+
+    // N-ARENA: 計測値のデバッグ取得 (その試合のプレイヤーまたは観戦者のみ)。
+    socket.on("fighter:debug-stats", (payload, acknowledge) => {
+      const reply = typeof acknowledge === "function" ? acknowledge : () => {};
+      try {
+        if (!isSocketTokenValid(socket)) return reply({ ok: false, error: "unauthorized" });
+        const code = (typeof payload?.matchId === "string" ? payload.matchId : "").trim().toUpperCase();
+        const match = fighterMatches.get(code);
+        if (!match) return reply({ ok: false, error: "not-found" });
+        const isPlayer = match.players.some((p) => p && p.userId === socket.data.userId);
+        const isSpec = fighterSpectatorList(match).some((s) => s.userId === socket.data.userId);
+        if (!isPlayer && !isSpec) return reply({ ok: false, error: "forbidden" });
+        return reply({
+          ok: true,
+          tickTimeMs: Math.round((match.tickTimeMs || 0) * 1000) / 1000,
+          specEmitMs: Math.round((match.specEmitMs || 0) * 1000) / 1000,
+          specEmits: match.specEmits || 0, tickCount: match.tickCount || 0,
+          simTick: match.simTick || 0, spectatorCount: fighterSpectatorList(match).length,
+        });
+      } catch { return reply({ ok: false, error: "failed" }); }
     });
 
     // P0-3: リマッチ (本家と同じ部屋・同じキャラ・同じステージで再戦)。
@@ -26519,6 +26907,8 @@ app.prepare().then(() => {
         // プレイヤーがリマッチで再戦できないようにする)。
         const gate = await fighterCheckPlayGate(socket.data.userId);
         if (gate.blocked) return reply(fighterSuspendedReply(gate));
+        // N-ARENA: 観戦者のリマッチ申し込みは却下する。
+        if (socket.data && socket.data.fighterSpectateId) return reply({ ok: false, error: "not-in-match" });
         const match = fighterMatchOf(socket);
         if (!match) return reply({ ok: false, error: "not-in-match" });
         const slot = match.players.findIndex((p) => p && p.userId === socket.data.userId);
@@ -27807,6 +28197,11 @@ app.prepare().then(() => {
 
     socket.on("disconnect", () => {
       // スマッシュ対戦: 切断時は 10 秒の猶予付きで不戦敗扱いにする。
+      // N-ARENA: 観戦者の切断は試合に一切影響させない (観戦リストからのみ外す)。
+      try {
+        const specMatch = fighterSpectateOf(socket);
+        if (specMatch) fighterRemoveSpectator(specMatch, socket, "disconnect");
+      } catch { /* noop */ }
       try {
         const fMatch = fighterMatchOf(socket);
         if (fMatch) fighterLeaveMatch(socket, fMatch, "disconnect");

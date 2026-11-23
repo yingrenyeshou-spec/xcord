@@ -40,6 +40,122 @@ export type FighterLobbyInfo = {
   teamMode?: boolean;
   /** N-TEAM-ATK: 味方攻撃が ON か (サーバーが fighter:lobby に載せる)。 */
   teamAttack?: boolean;
+  /** N-ARENA: 観戦者数 (サーバーが fighter:lobby に任意で載せる)。 */
+  spectatorCount?: number;
+  /** N-ARENA: 観戦者の名前一覧 (サーバーが fighter:lobby に任意で載せる)。 */
+  spectators?: string[];
+};
+
+/** N-ARENA: 専用部屋 (バトルアリーナ) のルール。fighter:create の拡張
+ * (arena: true) と fighter:spectate / fighter:arena-info の ack で使う。
+ * stocks 1〜9・timeLimit 0〜720秒 (0 = 時間なし)・stageMode・
+ * maxPlayers 2/4・maxSpectators 0〜8・arenaPassword 数字のみ最大8桁。
+ * stageId はサーバーが決めたステージ (Choice の解決後など。無ければ未定)。 */
+export type FighterArenaRules = {
+  stocks: number;
+  timeLimit: number;
+  stageMode: FighterStageMode;
+  maxPlayers: number;
+  maxSpectators: number;
+  arenaPassword?: string;
+  stageId?: string;
+};
+
+/** N-ARENA: fighter:spec-state のファイター1人分 (軽量スナップショット)。
+ * x/y はエンジンと同じ座標 (左上原点)。pct = 蓄積%・state は
+ * サーバーが送る状態文字列 (例: "idle" / "attack" など。描画は位置・
+ * %・ストックだけを使い、姿勢は再現しない)。 */
+export type FighterSpectatorFighter = {
+  slot: number;
+  name: string;
+  charId: CharacterId;
+  pct: number;
+  stocks: number;
+  x: number;
+  y: number;
+  facing: 1 | -1;
+  state: string;
+};
+
+/** N-ARENA: fighter:spec-state のペイロード (約12.5Hz)。state 全体では
+ * なく軽量スナップショット。over/winner で試合終了が分かる。 */
+export type FighterSpectatorSnapshot = {
+  matchId: string;
+  tick: number;
+  at: number;
+  timeLeft: number;
+  fighters: FighterSpectatorFighter[];
+  over: boolean;
+  winner: number;
+};
+
+/** N-ARENA: fighter:arena-info の ack (参加せずに部屋を確認する)。 */
+export type FighterArenaInfo = {
+  ok: boolean;
+  error?: string;
+  exists?: boolean;
+  status?: string;
+  rules?: FighterArenaRules;
+  players?: { slot: number; name: string; charId?: string; userId?: string }[];
+  /** N-ARENA-MISMATCH: サーバーは players と同じ配列を arenaPlayers
+   * でも送る (旧クライアントが res.arenaPlayers を読むため)。 */
+  arenaPlayers?: { slot: number; name: string; charId?: string; userId?: string }[];
+  spectatorCount?: number;
+  maxSpectators?: number;
+  hostName?: string;
+};
+
+/** N-ARENA: fighter:arena-update (観戦者の出入り時に送られる)。
+ * spectators はサーバーが {userId, name} のオブジェクト配列で送る
+ * (fighter:lobby 経由は名前の文字列配列)。両方を受け取れる型にし、
+ * 表示前には fighterSpectatorNames で名前文字列へ正規化すること。 */
+export type FighterArenaUpdate = {
+  matchId: string;
+  players: ({ slot: number; name: string; userId?: string } | null)[];
+  spectators: (string | { userId?: string; name?: string })[];
+  spectatorCount: number;
+  status: string;
+};
+
+/** N-ARENA-MISMATCH: 観戦者一覧を名前文字列の配列へ正規化する。
+ * 文字列はそのまま、オブジェクトは name ?? userId の順で読む。
+ * fighter:arena-update (オブジェクト配列) と fighter:lobby
+ * (文字列配列) の両方に対応する。 */
+export function fighterSpectatorNames(
+  spectators: (string | { userId?: string; name?: string })[] | null | undefined,
+): string[] {
+  if (!Array.isArray(spectators)) return [];
+  return spectators
+    .map((s) => (typeof s === "string" ? s : (s?.name ?? s?.userId ?? "")))
+    .filter((name) => name.length > 0);
+}
+
+/** N-ARENA: fighter:kicked (ホストに退出させられたとき)。 */
+export type FighterKickedInfo = {
+  matchId: string;
+  reason: string;
+};
+
+/** N-ARENA: fighter:spectate の ack。 */
+export type FighterSpectateResult = {
+  ok: boolean;
+  error?: string;
+  matchId?: string;
+  rules?: FighterArenaRules;
+  players?: { slot: number; name: string; charId?: string; userId?: string }[];
+  spectatorCount?: number;
+};
+
+/** N-ARENA: fighter:debug-stats の ack (計測用)。 */
+export type FighterDebugStats = {
+  ok: boolean;
+  error?: string;
+  tickTimeMs?: number;
+  specEmitMs?: number;
+  specEmits?: number;
+  tickCount?: number;
+  simTick?: number;
+  spectatorCount?: number;
 };
 
 export type FighterStartInfo = {
@@ -317,6 +433,29 @@ export type FighterAck = {
   over?: boolean;
   /** R-P1-2: 終了済みの試合の結果情報 (over のときに付く)。 */
   endInfo?: FighterEndInfo;
+  /** N-ARENA: アリーナのルール (fighter:spectate / fighter:arena-info の応答)。 */
+  rules?: FighterArenaRules;
+  /** N-ARENA: アリーナの参加者一覧 (fighter:spectate / fighter:arena-info の応答)。 */
+  arenaPlayers?: { slot: number; name: string; charId?: string; userId?: string }[];
+  /** N-ARENA-MISMATCH: サーバーは players と arenaPlayers の両方を送る
+   * (fighter:spectate / fighter:arena-info の応答)。players を優先して読む。 */
+  players?: { slot: number; name: string; charId?: string; userId?: string }[];
+  /** N-ARENA: 観戦者数 (fighter:spectate / fighter:arena-info / fighter:debug-stats の応答)。 */
+  spectatorCount?: number;
+  /** N-ARENA: 観戦上限 (fighter:arena-info の応答)。 */
+  maxSpectators?: number;
+  /** N-ARENA: ホスト名 (fighter:arena-info の応答)。 */
+  hostName?: string;
+  /** N-ARENA: 部屋の状態 (fighter:arena-info の応答。例: "waiting" / "fighting")。 */
+  status?: string;
+  /** N-ARENA: 部屋が存在するか (fighter:arena-info の応答)。 */
+  exists?: boolean;
+  /** N-ARENA: 計測値 (fighter:debug-stats の応答)。 */
+  tickTimeMs?: number;
+  specEmitMs?: number;
+  specEmits?: number;
+  tickCount?: number;
+  simTick?: number;
 };
 
 /** P0-C: サーバーからのスナップショット。tick = サーバーの simTick。
@@ -367,6 +506,12 @@ const ERROR_TEXT: Record<string, string> = {
   "suspended-grief": "放置や自滅が多いため、オンライン対戦が一時的にできません。しばらく待ってください。",
   // P1-1: クイックプレイの入場ブロック (RTT 300ms超・計測不能)。
   unstable: "接続が不安定です。回線を確認してからもう一度お試しください。",
+  // N-ARENA: 専用部屋・観戦のエラー。
+  "wrong-password": "パスワードが違います。確認してもう一度お試しください。",
+  "arena-full": "部屋は満員です。",
+  "spectators-full": "観戦者は満員です。",
+  "not-host": "ホストだけが使えます。",
+  "not-enough-players": "開始には2人以上の参加者が必要です。",
   // O-ELITE-UI: エリートの出入りでリマッチ不可 (サーバーが elite-no-rematch を返す)。
   "elite-no-rematch": "エリートの出入りがあったため、この試合ではリマッチできません。ロビーに戻ってください。",
   // ONL-NEW-18: サーバーが古いクライアントを弾いたとき (サーバー側の対応が必要)。
@@ -434,6 +579,17 @@ let quickplayRemovedCb: ((info: FighterQuickplayRemovedInfo) => void) | null = n
 // N-BGM2-2: アリーナ式レディアップの開始 / 終了を受け取るコールバック。
 let readyWaitCb: ((info: FighterReadyWaitInfo) => void) | null = null;
 let readyDoneCb: ((info: FighterReadyDoneInfo) => void) | null = null;
+// N-ARENA: 観戦モードの状態。観戦中は module の matchId (対戦者用) は
+// 使わず、spectateMatchId で照合する。入力は送らない (sendInput と
+// startInputLoop の両方でガードする)。
+let spectating = false;
+let spectateMatchId: string | null = null;
+let spectateCode: string | null = null;
+let spectatePassword: string | null = null;
+let spectatorCount = 0;
+let specStateCb: ((snap: FighterSpectatorSnapshot) => void) | null = null;
+let arenaUpdateCb: ((info: FighterArenaUpdate) => void) | null = null;
+let kickedCb: ((info: FighterKickedInfo) => void) | null = null;
 let listenersBound = false;
 
 // N-BGM2: クイックプレイ待機中の維持 ping (30秒ごと)。サーバー側の
@@ -732,6 +888,8 @@ let lastAckTick = -1;
 let lastAckHash = 0;
 
 function startInputLoop() {
+  // N-ARENA: 観戦中は入力ループを回さない (観戦者は入力を送らない)。
+  if (spectating) return;
   stopInputLoop();
   seq = 0;
   // RT-P1-8 (C班追補): ループ開始時刻を覚える (最初のスナップショット途絶の判定用)。
@@ -961,8 +1119,40 @@ function bindListeners() {
     if (!info || info.matchId !== matchId) return;
     if (readyDoneCb) readyDoneCb(info);
   });
+  // N-ARENA: 観戦スナップショット (約12.5Hz)。観戦中の試合のものだけ
+  // 受け取る (対戦者用の matchId とは別に spectateMatchId で照合する)。
+  socket.on("fighter:spec-state", (snap: FighterSpectatorSnapshot) => {
+    if (!snap || !spectating || snap.matchId !== spectateMatchId) return;
+    if (specStateCb) specStateCb(snap);
+  });
+  // N-ARENA: 観戦者の出入り (ロビー表示・観戦者数バッジの更新用)。
+  // 対戦者・観戦者のどちらの部屋でも届くため、両方の matchId で照合する。
+  // N-ARENA-MISMATCH: サーバーは spectators を {userId, name} の
+  // オブジェクト配列で送るため、コールバックへ渡す前に名前文字列へ
+  // 正規化する (表示側の .join("、") が "[object Object]" にならない)。
+  socket.on("fighter:arena-update", (info: FighterArenaUpdate) => {
+    if (!info || (info.matchId !== matchId && info.matchId !== spectateMatchId)) return;
+    if (typeof info.spectatorCount === "number") spectatorCount = info.spectatorCount;
+    if (arenaUpdateCb) arenaUpdateCb({ ...info, spectators: fighterSpectatorNames(info.spectators) });
+  });
+  // N-ARENA: ホストからのキック。画面側がロビーへ戻す。
+  socket.on("fighter:kicked", (info: FighterKickedInfo) => {
+    if (!info || (info.matchId !== matchId && info.matchId !== spectateMatchId)) return;
+    if (kickedCb) kickedCb(info);
+  });
   // 切断から復帰したら同じ対戦に自動で戻る (サーバー側が同一ユーザーとして復帰させる)。
   socket.on("connect", () => {
+    // N-ARENA: 観戦中の切断復帰は観戦を送り直す (サーバーが観戦ルームへ
+    // 戻し、spec-state が再開する。対戦者用の fighter:join は送らない)。
+    if (spectating && spectateCode) {
+      socket.emit("fighter:spectate", { code: spectateCode, ...(spectatePassword ? { password: spectatePassword } : {}) }, (res: FighterAck) => {
+        if (res && res.ok && res.matchId) {
+          spectateMatchId = res.matchId;
+          if (typeof res.spectatorCount === "number") spectatorCount = res.spectatorCount;
+        }
+      });
+      return;
+    }
     if (!matchId) {
       // P1-1: キュー待機中に切れた場合は同じ条件で入り直す
       // (サーバー側が古い socketId の項目を掃除するため)。
@@ -1200,6 +1390,9 @@ export function leaveMatch() {
     const socket = getSocket();
     if (socket.connected) socket.emit("fighter:leave", { matchId });
   }
+  // N-ARENA: 観戦中だった場合も観戦状態を捨てる (観戦解除の送信は
+  // leaveSpectate が行う。ここはモジュール状態の掃除だけ)。
+  clearSpectating();
   stopInputLoop();
   matchId = null;
   mySlot = null;
@@ -1294,6 +1487,9 @@ export function currentOnlineTourneyKind(date: Date = new Date()): OnlineTourney
  *  常に 10 項目そろった入力を送る (6 項目だけのオブジェクトが来ても
  *  残りは false で補う)。 */
 export function sendInput(input: FighterInput) {
+  // N-ARENA: 観戦中は入力を一切送らない (サーバー側でも拒否されるが、
+  // クライアント側でも二重に防ぐ。currentInput も更新しない)。
+  if (spectating) return;
   const full: FighterInput = {
     left: !!input.left, right: !!input.right, jump: !!input.jump,
     attack: !!input.attack, down: !!input.down, shield: !!input.shield,
@@ -1367,3 +1563,204 @@ export function onQuickplayRemoved(cb: (info: FighterQuickplayRemovedInfo) => vo
 export function onFighterReadyWait(cb: (info: FighterReadyWaitInfo) => void) { readyWaitCb = cb; }
 /** N-BGM2-2: アリーナ式レディアップの終了通知を受け取る。 */
 export function onFighterReadyDone(cb: (info: FighterReadyDoneInfo) => void) { readyDoneCb = cb; }
+
+/* ================= N-ARENA: 専用部屋 (バトルアリーナ) + 観戦 =================
+ * サーバー班と合意した通信仕様 (サーバー側が実装中。未対応の場合は
+ * emitWithAck が 8 秒でタイムアウトし { ok: false, error: "timeout" } になる)。
+ * - fighter:create の拡張: arena: true・maxSpectators・arenaPassword。
+ * - fighter:spectate → ack 後、観戦専用ルームで fighter:spec-state (約12.5Hz)。
+ * - fighter:arena-info / fighter:arena-kick / fighter:arena-start /
+ *   fighter:arena-update / fighter:kicked / fighter:debug-stats。
+ * 観戦中は module の matchId を使わない (spectateMatchId で照合)。
+ * リマッチは同じ matchId のため、観戦ルームに残ったまま次の試合の
+ * spec-state を受け取る (再 spectate は不要)。 */
+
+/** N-ARENA: 観戦状態だけを捨てる (送信なし。leaveMatch / leaveSpectate から呼ぶ)。 */
+function clearSpectating() {
+  spectating = false;
+  spectateMatchId = null;
+  spectateCode = null;
+  spectatePassword = null;
+  spectatorCount = 0;
+}
+
+/** N-ARENA: 観戦中かどうか。 */
+export function isSpectating(): boolean {
+  return spectating;
+}
+
+/** N-ARENA: 今の観戦者数 (fighter:spectate の ack / fighter:arena-update で更新)。 */
+export function getSpectatorCount(): number {
+  return spectatorCount;
+}
+
+/** N-ARENA: 今観戦している試合の matchId (観戦中でなければ null)。 */
+export function getSpectateMatchId(): string | null {
+  return spectateMatchId;
+}
+
+/** N-ARENA: 専用部屋を作る (ホストとして参加する)。rules の範囲外の値は
+ * サーバー側で寄せられるが、クライアント側でも寄せて送る。
+ * opts でホストのキャラ・ステージ・カラーも送る (サーバー未対応なら無視される)。
+ * 成功時は { matchId, url } が返り、ホストはスロット1になる。 */
+export async function createArena(
+  rules: FighterArenaRules,
+  opts?: { charId?: CharacterId; stageId?: string; color?: number },
+): Promise<FighterAck> {
+  bindListeners();
+  const payload: Record<string, unknown> = {
+    arena: true,
+    stocks: Math.max(1, Math.min(9, Math.floor(rules.stocks || 3))),
+    timeLimit: Math.max(0, Math.min(720, Math.floor(rules.timeLimit ?? 420))),
+    stageMode: rules.stageMode ?? "random",
+    maxPlayers: rules.maxPlayers === 4 ? 4 : 2,
+    maxSpectators: Math.max(0, Math.min(8, Math.floor(rules.maxSpectators ?? 8))),
+    protocolVersion: FIGHTER_PROTOCOL_VERSION,
+  };
+  if (rules.arenaPassword && /^\d{1,8}$/.test(rules.arenaPassword)) payload.arenaPassword = rules.arenaPassword;
+  if (opts?.charId) payload.charId = opts.charId;
+  if (opts?.stageId) payload.stageId = opts.stageId;
+  if (typeof opts?.color === "number") payload.color = Math.max(0, Math.min(7, Math.floor(opts.color)));
+  const res = await emitWithAck("fighter:create", payload);
+  if (res.ok && res.matchId) {
+    matchId = res.matchId;
+    mySlot = 1;
+    matchQuickplay = false;
+    latestState = null;
+    resetTickEstimate();
+  } else {
+    reportAckError(res);
+  }
+  return res;
+}
+
+/** N-ARENA: コードで専用部屋に対戦者として参加する (パスワード付き部屋は
+ * password が要る)。既存の joinMatch は変えず、こちらはアリーナ参加専用。
+ * opts で自分のキャラ・カラーも送れる。 */
+export async function joinArenaByCode(
+  code: string,
+  password?: string,
+  opts?: { charId?: CharacterId; color?: number },
+): Promise<FighterAck> {
+  bindListeners();
+  const payload: Record<string, unknown> = {
+    matchId: code.trim().toUpperCase(),
+    protocolVersion: FIGHTER_PROTOCOL_VERSION,
+  };
+  if (password) payload.password = password;
+  if (opts?.charId) payload.charId = opts.charId;
+  if (typeof opts?.color === "number") payload.color = Math.max(0, Math.min(7, Math.floor(opts.color)));
+  const res = await emitWithAck("fighter:join", payload);
+  if (res.ok && res.matchId) {
+    matchId = res.matchId;
+    mySlot = typeof res.you === "number" ? res.you : null;
+    matchQuickplay = false;
+    latestState = null;
+    resetTickEstimate();
+    if (res.started && !res.over) startInputLoop();
+  } else {
+    reportAckError(res);
+  }
+  return res;
+}
+
+/** N-ARENA: 試合を観戦する。成功したら観戦専用ルームに入り、以降
+ * fighter:spec-state (約12.5Hz) が届く。途中参加直後にも1回送られる。
+ * code は部屋コード (matchId でも可)。観戦中は入力を送らない。 */
+export async function spectateMatch(code: string, password?: string): Promise<FighterSpectateResult> {
+  bindListeners();
+  const trimmed = code.trim().toUpperCase();
+  const payload: Record<string, unknown> = { code: trimmed };
+  if (password) payload.password = password;
+  const res = await emitWithAck("fighter:spectate", payload);
+  if (!res.ok) {
+    reportAckError(res);
+    return { ok: false, error: res.error };
+  }
+  spectating = true;
+  spectateMatchId = res.matchId ?? trimmed;
+  spectateCode = trimmed;
+  spectatePassword = password ?? null;
+  if (typeof res.spectatorCount === "number") spectatorCount = res.spectatorCount;
+  return {
+    ok: true,
+    matchId: spectateMatchId,
+    rules: res.rules,
+    players: res.players ?? res.arenaPlayers,
+    spectatorCount: res.spectatorCount,
+  };
+}
+
+/** N-ARENA: 観戦をやめる (fighter:unspectate)。fighter:leave も観戦解除に
+ * 使えるが、こちらは観戦専用の明示的な解除。 */
+export function leaveSpectate() {
+  if (!spectating) return;
+  if (spectateMatchId) {
+    const socket = getSocket();
+    if (socket.connected) socket.emit("fighter:unspectate", { matchId: spectateMatchId });
+  }
+  clearSpectating();
+}
+
+/** N-ARENA: 参加せずに部屋を確認する (ホスト・人数・ルール・観戦者数)。 */
+export async function getArenaInfo(code: string): Promise<FighterArenaInfo> {
+  bindListeners();
+  const res = await emitWithAck("fighter:arena-info", { code: code.trim().toUpperCase() });
+  if (!res.ok) return { ok: false, error: res.error };
+  return {
+    ok: true,
+    // N-ARENA-MISMATCH: exists が無い古い応答でも ok が真なら存在とみなす。
+    exists: typeof res.exists === "boolean" ? res.exists : res.ok,
+    status: res.status,
+    rules: res.rules,
+    // N-ARENA-MISMATCH: サーバーは players と arenaPlayers の両方を送る。
+    // players を優先し、無ければ arenaPlayers を使う。
+    players: res.players ?? res.arenaPlayers,
+    arenaPlayers: res.arenaPlayers ?? res.players,
+    spectatorCount: res.spectatorCount,
+    maxSpectators: res.maxSpectators,
+    hostName: res.hostName,
+  };
+}
+
+/** N-ARENA: 参加者をキックする (ホストのみ。対戦者・観戦者の両方に使える)。
+ * キックされた側には fighter:kicked が届く。 */
+export async function kickFromArena(targetUserId: string): Promise<FighterAck> {
+  bindListeners();
+  if (!matchId) return { ok: false, error: "failed" };
+  if (!targetUserId) return { ok: false, error: "failed" };
+  return emitWithAck("fighter:arena-kick", { matchId, targetUserId });
+}
+
+/** N-ARENA: アリーナの試合を開始する (ホストのみ。2人以上で開始、15秒レディアップ)。
+ * 開始は既存の fighter:start + fighter:ready-wait で届く。 */
+export async function startArenaMatch(): Promise<FighterAck> {
+  bindListeners();
+  if (!matchId) return { ok: false, error: "failed" };
+  return emitWithAck("fighter:arena-start", { matchId });
+}
+
+/** N-ARENA: 計測値 (tick 時間・spec-state 送信時間など) を取る。 */
+export async function getArenaDebugStats(matchIdArg?: string): Promise<FighterDebugStats> {
+  bindListeners();
+  const id = matchIdArg ?? matchId ?? spectateMatchId;
+  if (!id) return { ok: false, error: "failed" };
+  const res = await emitWithAck("fighter:debug-stats", { matchId: id });
+  if (!res.ok) return { ok: false, error: res.error };
+  return {
+    ok: true,
+    tickTimeMs: res.tickTimeMs,
+    specEmitMs: res.specEmitMs,
+    specEmits: res.specEmits,
+    tickCount: res.tickCount,
+    simTick: res.simTick,
+    spectatorCount: res.spectatorCount,
+  };
+}
+
+/** N-ARENA: 観戦スナップショット (fighter:spec-state) を受け取る。 */
+export function onSpecState(cb: (snap: FighterSpectatorSnapshot) => void) { specStateCb = cb; }
+/** N-ARENA: 観戦者の出入り通知 (fighter:arena-update) を受け取る。 */
+export function onArenaUpdate(cb: (info: FighterArenaUpdate) => void) { arenaUpdateCb = cb; }
+/** N-ARENA: ホストからのキック通知 (fighter:kicked) を受け取る。 */
+export function onKicked(cb: (info: FighterKickedInfo) => void) { kickedCb = cb; }
