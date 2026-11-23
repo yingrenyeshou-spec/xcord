@@ -1500,10 +1500,11 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
     shieldR: 75.3,
     // 重着地 4F (UFD: hard landing 4F。soft landing 2F)。
     heavyLandingF: 4,
-    // つかみリーチ (SmashWiki Grab ページの最遠端 = grabbox Z max + 半径):
-    // 立ち 12.0u → 112px、ダッシュ 15.0u → 140px、ピボット 18.3u → 171px
-    // (CHAR_SIZES_GRABS §3-1: マリオ 112px = 12.0u 基準で ×9.33)。
-    grabReach: { stand: 70, dash: 70, pivot: 70 },
+    // つかみリーチ (SmashWiki「Sephiroth (SSBU)/Grab」の最遠端 = grabbox Z max + 半径):
+    // 立ち 12.0u・ダッシュ 15.0u・ピボット 18.3u。×5.83 (2026-11-22 の
+    // 0.625 倍リスケール後の換算。旧 ×9.33 は陳腐化) → 70 / 87 / 107px。
+    // (C-2106-NEW3。旧 70/70/70 は立ち以外が本家値の約 6 割だった)。
+    grabReach: { stand: 70, dash: 87, pivot: 107 },
     // 床起き上がり攻撃 (Dragdown / SmashWiki Floor attack):
     // 仰向け 7% F19-20・総 45F、うつ伏せ 7% F24-25・総 45F。
     // 角度 48°・BKB 80/KBG 48 → 比率法 474/1.63 (エンジン側で使用。GetupAttackDef には KB 欄なし)。
@@ -1548,12 +1549,12 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
       // 横強: 柄 7.5% / 刀身 12% / 先端 9%、F14-16・総 37F・361°。
       // 柄 BKB 41/KBG 102 → 317/3.66、刀身 BKB 41/KBG 98 → 313/5.19、
       // 先端 BKB 41/KBG 102 → 317/4.24。
-      // ※ 斬撃の甘い部分は刀身 (中間) のため tip = 刀身 12% とし、
-      // tipFrom/tipTo で刀身区間を指定。区間外 (先端 9%) は根元 7.5% に落ちる
-      // (先端 9% は単発モデルのため未再現。tipTo の実測値は未確認)。
+      // ※ 斬撃の甘い部分は刀身 (中間) のため tip = 刀身 12%。3ゾーン (C-2106-NEW11):
+      // 根元 7.5% (rootDamage) / 刀身 12% (tip) / 先端 9% (damage)。
+      // tipTo の実測値は未確認。
       // ※ 上下に角度可 (エンジン未対応。角度別ダメージは未確認のため未設定)。
-      ftilt: { effect: "slash", damage: 7.5, tip: 12, tipBaseKb: 313, tipGrowthKb: 5.19, tipFrom: 50, tipTo: 76, startup: fr(14), active: fr(3), recovery: fr(20), baseKb: 317, growthKb: 3.66, angleDeg: 361, lift: 120, reach: 58, radius: 32},
-      // 上強: すくい 1% F10 + クリーン F13-15 + 後半 F16-25。総 37F。
+      ftilt: { effect: "slash", damage: 9, tip: 12, tipBaseKb: 313, tipGrowthKb: 5.19, tipFrom: 50, tipTo: 76, rootDamage: 7.5, rootBaseKb: 317, rootGrowthKb: 3.66, startup: fr(14), active: fr(3), recovery: fr(20), baseKb: 317, growthKb: 4.24, angleDeg: 361, lift: 120, reach: 58, radius: 32},
+      // 上強: すくい 1% F10 + クリーン F13-15 + 後半 F16-25。総 45F (C-2106-NEW2)。
       // すくい: 368° (オートリンク)・BKB 0/KBG 100 → 96/1.13。地上の相手のみ。
       // 超越属性。エンジンに 368° が無いため 90° で近似。
       // クリーン: 柄 11% / 刀身 12.5% / 先端 14%。角度 91° (先端 90°)。
@@ -1561,16 +1562,18 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
       // 後半: 柄 7% / 刀身 8.5% / 先端 10%。角度 96°。
       // 柄 BKB 60/KBG 73 → 391/2.48、刀身 → 391/2.90、先端 → 391/3.31。
       // ※ 突き技のため先端が甘い部分 (tip = 先端 14%)。刀身 12.5% は未再現。
-      // ※ KH の FAF 45 は UFD/Dragdown の総 37F と不一致のため不採用 (要再確認)。
-      // ※ 上半身の無敵 F13-15 はエンジン未対応 (TODO)。
-      utilt: { effect: "slash", damage: 11, tip: 14, tipBaseKb: 473, tipGrowthKb: 4.84, tipFrom: 55, startup: fr(10), active: fr(16), recovery: fr(11), baseKb: 441, growthKb: 3.69, angleDeg: 91, lift: 200, reach: 42, radius: 38, hits: [
+      // ※ 総Fは SmashWiki「Interruptible 45」+ KH FAF 45 を採用 (UFD の 37 は誤り。C-2106-NEW2)。
+      // ※ 上半身の無敵 F13-15 は stateHeightFactor 0.45 で近似 (C-2106-NEW12)。
+      utilt: { effect: "slash", damage: 11, tip: 14, tipBaseKb: 473, tipGrowthKb: 4.84, tipFrom: 55, startup: fr(10), active: fr(16), recovery: fr(19), baseKb: 441, growthKb: 3.69, angleDeg: 91, lift: 200, reach: 42, radius: 38, hits: [
           { damage: 1, startupF: 10, activeF: 1, baseKb: 96, growthKb: 1.13, angleDeg: 90},
           { damage: 11, startupF: 13, activeF: 3, tip: 14, baseKb: 441, growthKb: 3.69, angleDeg: 91},
           { damage: 7, startupF: 16, activeF: 10, tip: 10, baseKb: 391, growthKb: 2.48, angleDeg: 96},
         ]},
       // 下強: 前半 8% F9-15 (85°・BKB 84/KBG 60 → 507/2.27) +
       // 後半 6% F16-22 (75°・BKB 79/KBG 60 → 480/1.81)。総 42F。
-      // ※ 前方へスライドし、被弾判定が低くなる (エンジン未対応。TODO)。
+      // ※ 前方へスライドし、被弾判定が低くなる (エンジンで実装、C-2106-NEW16。
+      // 発生中 F9-22 に前方 300px/s でスライド。速度は較正値。被弾判定は
+      // stateHeightFactor 0.7 で既に対応済み)。
       dtilt: { effect: "slash", damage: 8, startup: fr(9), active: fr(14), recovery: fr(19), baseKb: 507, growthKb: 2.27, angleDeg: 85, lift: 80, reach: 60, radius: 30, hits: [
           { damage: 8, startupF: 9, activeF: 7, baseKb: 507, growthKb: 2.27, angleDeg: 85},
           { damage: 6, startupF: 16, activeF: 7, baseKb: 480, growthKb: 1.81, angleDeg: 75},
@@ -1584,10 +1587,11 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
       // 横スマッシュ: 柄 13.5% / 刀身 20% / 先端 15%、F24-25・総 67F・361°。
       // 柄 BKB 54/KBG 81 → 367/4.75、刀身 BKB 57/KBG 78 → 380/6.49、
       // 先端 BKB 57/KBG 85 → 386/5.46。
-      // ※ 斬撃の甘い部分は刀身のため tip = 刀身 20%。先端 15% は未再現。
+      // ※ 斬撃の甘い部分は刀身のため tip = 刀身 20%。3ゾーン (C-2106-NEW11):
+      // 根元 13.5% (rootDamage) / 刀身 20% (tip) / 先端 15% (damage)。
       // ※ 溜め保持 F8 (UFD。Winged Form ページは 9 と記載があり不一致。UFD を採用)。
       // ※ 片翼時 F10-23 に 20% 鎧 (エンジン TODO)。
-      fsmash: { effect: "slash", damage: 13.5, tip: 20, tipBaseKb: 380, tipGrowthKb: 6.49, startup: fr(24), active: fr(2), recovery: fr(41), baseKb: 367, growthKb: 4.75, lift: 200, reach: 115, radius: 44},
+      fsmash: { effect: "slash", damage: 15, tip: 20, tipBaseKb: 380, tipGrowthKb: 6.49, rootDamage: 13.5, rootBaseKb: 367, rootGrowthKb: 4.75, startup: fr(24), active: fr(2), recovery: fr(41), baseKb: 386, growthKb: 5.46, lift: 200, reach: 115, radius: 44},
       // 上スマッシュ: 早い段 F23・クリーン F24-26・遅い段 F25-28。総 63F。
       // 早い段: 柄 10.5% / 刀身 15.5% / 先端 11.5%、92°、BKB 62/KBG 79
       // → 柄 407/3.73、刀身 407/5.23、先端 407/4.03。
@@ -1597,58 +1601,67 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
       // 遅い段: 柄 12% / 刀身 17% / 先端 13%、83°、KB はクリーンと同じ。
       // ※ 単発モデルのためクリーン値で近似。早い段・遅い段の角度差 (92°/83°) は未再現。
       // ※ 斬撃の甘い部分は刀身のため tip = 刀身 17%。
+      // ※ 後ろにも当たる (UFD: シールドストゥン後ろ -23/-25/-24。C-2106-NEW5。
+      // backFrames は zoneFrame [22,27] = 実F23-28、後ろ 12% / 先端 17% / 97°)。
       // ※ 溜め保持 F12 (UFD。Winged Form ページは 13 と記載があり不一致。UFD を採用)。
       // ※ 片翼時 F14-22 に 20% 鎧 (エンジン TODO)。
-      usmash: { effect: "slash", damage: 12, tip: 17, tipBaseKb: 434, tipGrowthKb: 5.67, tipFrom: 40, tipTo: 60, startup: fr(23), active: fr(6), recovery: fr(34), baseKb: 407, growthKb: 4.18, angleDeg: 97, lift: 280, reach: 44, radius: 40},
+      usmash: { effect: "slash", damage: 12, tip: 17, tipBaseKb: 434, tipGrowthKb: 5.67, tipFrom: 40, tipTo: 60, startup: fr(23), active: fr(6), recovery: fr(34), baseKb: 407, growthKb: 4.18, angleDeg: 97, lift: 280, reach: 44, radius: 40, backFrames: [22, 27], backDamage: 12, backTip: 17, backBaseKb: 434, backGrowthKb: 5.67, backAngleDeg: 97},
       // 下スマッシュ (地面ヒット時): 剣 柄 10.5% / 刀身 11.5% / 先端 13% +
       // 爆発 甘い 16.5% / 酸っぱい 13.5%。F21-23・総 53F。
       // 剣: 48°、BKB 80/KBG 68 → 柄 493/3.21、刀身 493/3.47、先端 493/3.86。
       // 爆発: 63°、BKB 85/KBG 68 → 甘い 520/4.75、酸っぱい 520/3.98。
       // シールド削り: 爆発の甘い +15・酸っぱい +10 (shieldBonus は甘い側の 15 を採用)。
-      // ※ 地面爆発はエンジン TODO (地面判定・爆発ヒット・シールド大削り)。
+      // ※ 地面爆発はエンジンで実装済み (C-2106-NEW7。爆発円 半径 50・甘い 16.5% /
+      // 酸っぱい 13.5%・シールド +15/+10。def の shieldBonus は爆発側へ移したため剣は 0)。
       // ※ 非地面版 (F21-22): 柄 10.5% / 刀身 11.5% / 先端 13%、48°、
       // BKB 75/KBG 63 → 柄 462/2.98、刀身 462/3.21、先端 462/3.57。爆発なし。
       // 地上/空中の分岐もエンジン TODO。
-      // ※ 突き技のため先端が甘い部分 (tip = 先端 13%)。刀身 11.5% は未再現。
+      // ※ 突き技のため先端が甘い部分 (tip = 先端 13%)。3ゾーン (C-2106-NEW11):
+      // 根元 10.5% (rootDamage) / 刀身 11.5% (tip) / 先端 13% (damage)。tipTo 76 は較正値 (未確認)。
       // ※ 溜め保持 F8。片翼時 F10-20 に 20% 鎧 (エンジン TODO)。
-      dsmash: { effect: "slash", damage: 10.5, tip: 13, tipBaseKb: 493, tipGrowthKb: 3.86, tipFrom: 55, startup: fr(21), active: fr(3), recovery: fr(29), baseKb: 493, growthKb: 3.21, angleDeg: 48, lift: 180, reach: 56, radius: 36, shieldBonus: 15},
+      dsmash: { effect: "slash", damage: 13, tip: 11.5, tipBaseKb: 493, tipGrowthKb: 3.47, tipFrom: 55, tipTo: 76, rootDamage: 10.5, rootBaseKb: 493, rootGrowthKb: 3.21, startup: fr(21), active: fr(3), recovery: fr(29), baseKb: 493, growthKb: 3.86, angleDeg: 48, lift: 180, reach: 56, radius: 36},
       // 空N: 8.5% F9-10・総 33F・着地隙 9F・AC 1F・30F〜・60°。
       // BKB 64/KBG 72 → 411/2.86。
-      // ※ 短ジャンプ時はダメージ 0.85 倍 (7.225%)。エンジン未対応 (TODO)。
+      // ※ 短ジャンプ時はダメージ 0.85 倍 (7.225%)。エンジンの shortHopAir で実装
+      // (C-2106-NEW13。遅押し・バッファ両対応。フルホップは 1.0 倍)。
       nair: { effect: "slash", damage: 8.5, startup: fr(9), active: fr(2), recovery: fr(22), landingLagF: 9, autocancel: [[1, 1], [30, Infinity]], baseKb: 411, growthKb: 2.86, angleDeg: 60, lift: 120, reach: 40, radius: 36},
       // 空前: クリーン F13-14・後半 F15-18。総 41F・着地隙 14F・AC 1-2F・39F〜・361°。
       // クリーン: 柄 8% / 刀身 10% / 先端 11%。BKB 39/KBG 86
       // → 柄 291/3.25、刀身 291/3.90、先端 291/4.23。
       // 後半: 柄 5.5% / 刀身 7% / 先端 8%。BKB 39/KBG 86
       // → 柄 291/2.44、刀身 291/2.93、先端 291/3.25。
-      // ※ 先端が最強 (11%) のため tip = 先端 11%。tipFrames [12,14] (zoneFrame) で
-      // チップをクリーン窓に限定。後半の先端 8% は未再現 (後半は根元 5.5% に落ちる)。
-      // ※ 壁張り付き (エンジン TODO): 壁を貫通し張り付く。張り付き総 17F・
+      // ※ 先端が最強 (11%) のため tip = 先端 11%。tipFalloff で後半の先端 8% を再現
+      // (C-2106-NEW10。旧 tipFrames [12,14] は実F15 の先端が 11% になる誤り。
+      // 後半の刀身 7% は未再現)。
+      // ※ 壁張り付きはエンジンで実装済み (C-2106-NEW8)。張り付き総 17F・
       // F18 から行動可・F120 で自動行動・落下アニメ 19F・張り付きからの
       // ジャンプは総 22F (F26 から崖つかみ可)・着地までに最大 3 回。
       // 失敗アニメ総 22F (F21 から崖つかみ可)。壁ヒット版は F12 発生・総 29F。
-      fair: { effect: "slash", damage: 8, tip: 11, tipBaseKb: 291, tipGrowthKb: 4.23, tipFrom: 150, tipFrames: [12, 14], damageFalloff: [{ damage: 5.5, fromF: 14}], startup: fr(13), active: fr(6), recovery: fr(22), landingLagF: 14, autocancel: [[1, 2], [39, Infinity]], baseKb: 291, growthKb: 3.25, angleDeg: 361, lift: 120, reach: 130, radius: 45},
+      fair: { effect: "slash", damage: 8, tip: 11, tipBaseKb: 291, tipGrowthKb: 4.23, tipFrom: 150, tipFrames: [12, 17], damageFalloff: [{ damage: 5.5, fromF: 14}], tipFalloff: [{ damage: 8, fromF: 14, baseKb: 291, growthKb: 3.25 }], startup: fr(13), active: fr(6), recovery: fr(22), landingLagF: 14, autocancel: [[1, 2], [39, Infinity]], baseKb: 291, growthKb: 3.25, angleDeg: 361, lift: 120, reach: 130, radius: 45},
       // 空後: 柄 9.5% / 刀身 14.5% / 先端 11.5%、F15-16・総 46F・着地隙 16F・
       // AC 1-4F・46F〜・42°。
       // 柄 BKB 35/KBG 106 → 289/4.61、刀身 BKB 47/KBG 91 → 339/5.68、
       // 先端 BKB 39/KBG 104 → 309/5.31。
-      // ※ 斬撃の甘い部分は刀身のため tip = 刀身 14.5%。先端 11.5% は未再現。
-      bair: { effect: "slash", damage: 9.5, tip: 14.5, tipBaseKb: 339, tipGrowthKb: 5.68, tipFrom: 50, tipTo: 76, startup: fr(15), active: fr(2), recovery: fr(29), landingLagF: 16, autocancel: [[1, 4], [46, Infinity]], baseKb: 289, growthKb: 4.61, angleDeg: 42, lift: 120, reach: 60, radius: 32},
+      // ※ 斬撃の甘い部分は刀身のため tip = 刀身 14.5%。3ゾーン (C-2106-NEW11):
+      // 根元 9.5% (rootDamage) / 刀身 14.5% (tip) / 先端 11.5% (damage)。
+      bair: { effect: "slash", damage: 11.5, tip: 14.5, tipBaseKb: 339, tipGrowthKb: 5.68, tipFrom: 50, tipTo: 76, rootDamage: 9.5, rootBaseKb: 289, rootGrowthKb: 4.61, startup: fr(15), active: fr(2), recovery: fr(29), landingLagF: 16, autocancel: [[1, 4], [46, Infinity]], baseKb: 309, growthKb: 5.31, angleDeg: 42, lift: 120, reach: 60, radius: 32},
       // 空上: 柄 7% / 刀身 11% / 先端 8.5%、F16-21・総 53F・着地隙 21F・AC 1-4F・52F〜。
       // BKB 55/KBG 96 → 柄 386/3.27、刀身 386/4.72、先端 386/3.81。
       // 角度: 早い段 106°・遅い段 74° (単発モデルのため 106° で近似)。
-      // ※ 斬撃の甘い部分は刀身のため tip = 刀身 11%。先端 8.5% は未再現。
-      uair: { effect: "slash", damage: 7, tip: 11, tipBaseKb: 386, tipGrowthKb: 4.72, tipFrom: 40, tipTo: 60, startup: fr(16), active: fr(6), recovery: fr(31), landingLagF: 21, autocancel: [[1, 4], [52, Infinity]], baseKb: 386, growthKb: 3.27, angleDeg: 106, lift: 240, reach: 40, radius: 40},
+      // ※ 斬撃の甘い部分は刀身のため tip = 刀身 11%。3ゾーン (C-2106-NEW11):
+      // 根元 7% (rootDamage) / 刀身 11% (tip) / 先端 8.5% (damage)。
+      uair: { effect: "slash", damage: 8.5, tip: 11, tipBaseKb: 386, tipGrowthKb: 4.72, tipFrom: 40, tipTo: 60, rootDamage: 7, rootBaseKb: 386, rootGrowthKb: 3.27, startup: fr(16), active: fr(6), recovery: fr(31), landingLagF: 21, autocancel: [[1, 4], [52, Infinity]], baseKb: 386, growthKb: 3.81, angleDeg: 106, lift: 240, reach: 40, radius: 40},
       // 空下 (ヘルズゲート): クリーン F19-23・後半 F24-39。総 61F・着地隙 26F・AC 1-5F・55F〜。
       // クリーン: 刀身 15% メテオ 270° (空中の相手。BKB 20/KBG 90 → 194/5.78)、
       // 柄 10% 58° (地上の相手。BKB 75/KBG 65 → 463/2.95)。
       // 後半: 10%・48°・BKB 58/KBG 73 → 380/3.31 (単発モデルのため KB・角度は未再現)。
       // 着地ヒット: 衝撃波 5% F1-2 (361°・BKB 70/KBG 70 → 442/1.85) +
-      // 剣 7% F1 (53°・BKB 58/KBG 73 → 380/2.48、未再現) + 後半 5% F2。
+      // 剣 7% F1 (53°・BKB 58/KBG 73 → 380/2.48。landingHit.second で実装、
+      // C-2106-NEW14) + 後半 5% F2 (未再現)。
       // ※ 落下中は急降下 (stall-then-fall)。刀身は地面・台を貫通する。
       // ※ meteorFrames は zoneFrame [18,22] (実F 19-23)。tipFrames も同窓に限定し、
       // 後半の先端は 10% に落ちるようにしている。(C-NEW-26。旧 [18, 23] は実F24 もクリーン 15% になっていた)
-      dair: { effect: "slash", damage: 10, tip: 15, tipBaseKb: 194, tipGrowthKb: 5.78, tipFrames: [18, 22], spike: true, meteorFrames: [18, 22], meteorDamage: 15, meteorBaseKb: 194, meteorGrowthKb: 5.78, startup: fr(19), active: fr(21), recovery: fr(21), landingLagF: 26, autocancel: [[1, 5], [55, Infinity]], baseKb: 463, growthKb: 2.95, angleDeg: 58, lift: 60, reach: 42, radius: 40, landingHit: { damage: 5, baseKb: 442, growthKb: 1.85, angleDeg: 361}},
+      dair: { effect: "slash", damage: 10, tip: 15, tipBaseKb: 194, tipGrowthKb: 5.78, tipFrames: [18, 22], spike: true, meteorFrames: [18, 22], meteorDamage: 15, meteorBaseKb: 194, meteorGrowthKb: 5.78, startup: fr(19), active: fr(21), recovery: fr(21), landingLagF: 26, autocancel: [[1, 5], [55, Infinity]], baseKb: 463, growthKb: 2.95, angleDeg: 58, lift: 60, reach: 42, radius: 40, landingHit: { damage: 5, baseKb: 442, growthKb: 1.85, angleDeg: 361, second: { damage: 7, baseKb: 380, growthKb: 2.48, angleDeg: 53 } }},
     },
     specials: {
       // 通常必殺: フレア (behavior "flare" は新規。エンジン TODO)。
