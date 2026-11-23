@@ -12,7 +12,7 @@ import {
   type AttackKind, type FighterInput, type MatchState, type StageDef, type StagePlatform,
 } from "@/lib/fighterEngine";
 import { CHARACTER_LIST, CHAR_SERIES, getCharacter, VICTORY_POSES, type CharacterId, type CharPalette, type HitEffect } from "@/lib/fighterCharacters";
-import { ALL_BGM_SONGS, getIllitPlayerState } from "@/lib/illitBgm";
+import { ALL_BGM_SONGS, getIllitPlayerState, notifyIllitBgmChanged, setIllitBgmSong } from "@/lib/illitBgm";
 import { interpAttackPose, interpStatePose, interpThrowPose, THROW_RELEASE_F } from "@/lib/fighterKeyframes";
 import { FighterRenderer3D, poseHeightFactor, drawZoomBurst, type Fighter3DInput } from "@/lib/fighterRenderer3d";
 import {
@@ -3999,6 +3999,22 @@ function drawMiniFighter(ctx: CanvasRenderingContext2D, charId: string, cx: numb
 // 画面外ルーペ (CAMERA §33 / C3・C4): 画面外のファイターを画面端の円に表示する。
 // 本家式: ダメージによらず画面外なら表示 (旧 150% ゲートは撤廃)、ブラストに近いほど小さく、
 // 非常に近いと縁が黄色く点滅する。虫眼鏡ダメージはエンジン側で入る (1.2%/秒、150% で停止)。
+// N-0906-J: ルーペの横矢印の色 (本家 SmashWiki「Offscreen damage」→
+// 「Magnifying-Glass Damage」: P2・P4 の横矢印は暗い色、P7 は紫、P8 は
+// スレート (ピンク・紫ではない)。シェブロンも同じポート色にする。
+function shadeHex(hex: string, f: number): string {
+  const r = Math.max(0, Math.min(255, Math.round(parseInt(hex.slice(1, 3), 16) * f)));
+  const g = Math.max(0, Math.min(255, Math.round(parseInt(hex.slice(3, 5), 16) * f)));
+  const b = Math.max(0, Math.min(255, Math.round(parseInt(hex.slice(5, 7), 16) * f)));
+  return `#${r.toString(16).padStart(2, "0")}${g.toString(16).padStart(2, "0")}${b.toString(16).padStart(2, "0")}`;
+}
+function loupeArrowColor(color: string, playerId: number): string {
+  if (playerId === 7) return "#a020f0"; // 紫 (本家 P7。xcord の P7 はピンク)
+  if (playerId === 8) return "#64748b"; // スレート (本家 P8。xcord の P8 は紫)
+  if (playerId === 2 || playerId === 4) return shadeHex(color, 0.6); // 暗い色
+  return color;
+}
+
 function drawOffscreenLoupe(ctx: CanvasRenderingContext2D, f: MatchState["fighters"][number], color: string, t: number, scale: number, camX: number, camY: number, blast: { left: number; right: number; top: number; bottom: number }, blastScale: number, staminaHp?: number) {
   if (f.stocks <= 0 || f.respawn > 0) return;
   const cx = f.x + f.w / 2;
@@ -4043,7 +4059,9 @@ function drawOffscreenLoupe(ctx: CanvasRenderingContext2D, f: MatchState["fighte
   const ang = Math.atan2(sy - ly, sx - lx);
   const tx = lx + Math.cos(ang) * (R + 10);
   const ty = ly + Math.sin(ang) * (R + 10);
-  ctx.fillStyle = color;
+  // N-0906-J: 横矢印の色はポート色を本家式に調整したもの (P2・P4 は暗く、P7 は紫、P8 はスレート)。
+  const arrowColor = loupeArrowColor(color, f.id);
+  ctx.fillStyle = arrowColor;
   ctx.beginPath();
   ctx.moveTo(tx + Math.cos(ang) * 12, ty + Math.sin(ang) * 12);
   ctx.lineTo(tx + Math.cos(ang + 2.5) * 9, ty + Math.sin(ang + 2.5) * 9);
@@ -4054,7 +4072,8 @@ function drawOffscreenLoupe(ctx: CanvasRenderingContext2D, f: MatchState["fighte
   // 「戻れ」を示す矢印。小さい三角が画面外を指すのに対し、こちらは画面内
   // (ルーペ中心からステージ側) を指す)。ルーペの縁から内側へ3つ並べる。
   ctx.save();
-  ctx.strokeStyle = "#ff2a2a";
+  // N-0906-J: シェブロンも横矢印と同じポート色 (旧は赤固定)。
+  ctx.strokeStyle = arrowColor;
   ctx.lineWidth = 5;
   ctx.lineCap = "round";
   ctx.lineJoin = "round";
@@ -4234,7 +4253,9 @@ function drawKoKindOverlay(ctx: CanvasRenderingContext2D, m: MatchState, scale: 
         ctx.rotate(Math.sin(p * Math.PI * 3) * 0.45);
         ctx.scale(koScale * Math.max(0.3, Math.abs(koFlip)) * (koFlip < 0 ? -1 : 1), koScale);
       }
+      drawFighterConditionBack(ctx, f, 0, 0, m.time);
       drawCharacter(ctx, f.charId, 0, 0, f.h, f.facing, m.time, "idle", computeFighterAnim(f, m.time));
+      drawFighterConditionFront(ctx, f, 0, 0, m.time, f.facing, false);
       ctx.restore();
       ctx.save();
       ctx.globalAlpha = Math.max(0, 1 - p);
@@ -4471,27 +4492,16 @@ function drawOffscreenItemMarker(ctx: CanvasRenderingContext2D, x: number, y: nu
 // 急降下中の星の軌跡 (青紫の4点星が体の後ろに流れる)。
 function drawFastFallStars(ctx: CanvasRenderingContext2D, f: MatchState["fighters"][number], t: number) {
   if (!f.fastFall || f.grounded || f.stocks <= 0) return;
-  const cx = f.x + f.w / 2;
-  const colors = ["#a78bfa", "#818cf8", "#c4b5fd", "#e0e7ff"];
-  for (let i = 0; i < 5; i++) {
-    const seed = bgHash(i, 7);
-    const trail = (t * 260 + i * 37) % 110;
-    const x = cx + (seed - 0.5) * 64 + Math.sin(t * 6 + i * 1.7) * 6;
-    const y = f.y - 14 - trail;
-    const r = 5 + seed * 4;
-    const a = Math.max(0, 0.9 - trail / 130);
-    ctx.save();
-    ctx.globalAlpha = a;
-    ctx.fillStyle = colors[i % colors.length];
-    ctx.beginPath();
-    ctx.moveTo(x, y - r);
-    ctx.quadraticCurveTo(x, y, x + r, y);
-    ctx.quadraticCurveTo(x, y, x, y + r);
-    ctx.quadraticCurveTo(x, y, x - r, y);
-    ctx.quadraticCurveTo(x, y, x, y - r);
-    ctx.fill();
-    ctx.restore();
-  }
+  // N-0906-L: 本家は星1つがキャラの横に一瞬 (SmashWiki「Fast fall」:
+  // 小さく点滅する青紫色の星)。旧は 5 個の星が上に軌跡状に並んでいた。
+  const cx = f.x + f.w / 2 + f.facing * (f.w / 2 + 16);
+  const cy = f.y + f.h * 0.35;
+  const blink = 0.5 + 0.5 * Math.sin(t * 25);
+  ctx.save();
+  ctx.globalAlpha = 0.25 + 0.75 * blink;
+  drawStarShape(ctx, cx, cy, 9, "#a78bfa");
+  drawStarShape(ctx, cx, cy, 4, "#ffffff");
+  ctx.restore();
 }
 
 // サドンデス: ブラストゾーンの縮み (1 - blastScale) に比例して画面端が暗く迫る + 赤枠 + 告知。
@@ -4709,7 +4719,7 @@ function drawDust(ctx: CanvasRenderingContext2D, dust: DustPuff[]) {
 //  タンブルは着地フレームでは既に 0 になるため、前フレームの値を保持して判定する)。
 function updateLandingDust(
   dust: DustPuff[],
-  prev: { grounded: boolean; vy: number; vx: number; facing: number; attackKind: string | null; tumble: number; hitstun: number }[],
+  prev: { grounded: boolean; vy: number; vx: number; facing: number; attackKind: string | null; tumble: number; hitstun: number; runDustT: number }[],
   meteor: (number | null)[],
   fighters: MatchState["fighters"],
   time: number,
@@ -4717,7 +4727,13 @@ function updateLandingDust(
   finishZoomVictimId?: number | null,
 ) {
   fighters.forEach((f, i) => {
-    const p = prev[i];
+    // V-0906-NEW5: prev が人数分ない場合 (ローカルの 3〜4人乱闘は初期値が 2 人分)
+    // はここで作る。無いまま読むと 3 人目以降で落ちる。
+    let p = prev[i];
+    if (!p) {
+      p = { grounded: f.grounded, vy: f.vy, vx: f.vx, facing: f.facing, attackKind: null, tumble: 0, hitstun: 0, runDustT: 0 };
+      prev[i] = p;
+    }
     const landed = !p.grounded && f.grounded;
     const meteorBounce = meteor[i] != null && f.grounded && time - (meteor[i] as number) < 0.5;
     const hardTumble = landed && p.vy > 650 && (Math.abs(p.tumble) > 0.05 || p.hitstun > 0);
@@ -4757,6 +4773,13 @@ function updateLandingDust(
       if (atkKind === "dash" && p.attackKind !== "dash") spawnDustBurst(dust, f.x + f.w / 2, f.y + f.h, 4);
       else if (spd >= 350 && Math.abs(p.vx) < 200) spawnDustBurst(dust, f.x + f.w / 2, f.y + f.h, 3);
       else if (p.facing !== f.facing && spd > 300) spawnDustBurst(dust, f.x + f.w / 2, f.y + f.h, 4);
+      // V-0906-NEW5: 急停止 (走行速度 350 以上から 200 未満へ急に落ちた瞬間) でも土煙を出す。
+      else if (spd < 200 && Math.abs(p.vx) >= 350) spawnDustBurst(dust, f.x + f.w / 2, f.y + f.h, 5);
+      // V-0906-NEW5: 走行中の連続土煙 (0.4 秒ごとに小さいパフ。本家は走行中も土煙が続く)。
+      if (spd >= 350 && time - p.runDustT >= 0.4) {
+        spawnDustBurst(dust, f.x + f.w / 2, f.y + f.h, 2);
+        p.runDustT = time;
+      }
     }
     if (f.grounded) meteor[i] = null;
     else if (meteor[i] != null && time - (meteor[i] as number) >= 0.5) meteor[i] = null;
@@ -6330,6 +6353,8 @@ type FighterHudPlayer = {
   fsMeter: number;
   /** N-FS-TRIGGER: 切りふだ発動直後の演出残り時間 (秒。>0 の間は発動中)。 */
   fsTriggerT: number;
+  /** V-0906-NEW3: 切りふだの発動回数 (結果画面の Final Smashes 用。エンジンの fsUsed)。 */
+  fsUsed: number;
   /** N-QP-TEAM: チーム (0=赤 / 1=青 / -1=なし)。 */
   team: number;
   /** N-RESULT-MISSING: 回復量 (結果画面用。エンジン側に回復経路がないため現状 0)。 */
@@ -8464,7 +8489,7 @@ function drawStar(ctx: Ctx, x: number, y: number, rOuter: number, rInner: number
 // 崖つかみ・飛び道具)。エンジン計測なしで数えられるものだけ。試合開始時に
 // resetDetailStats() で初期化する。描画だけの話で、判定や勝敗には一切影響しない。
 // N-FFA-UI: 3〜4人乱闘では人数分の配列にする (FighterGame.tsx と同じ形)。
-const DETAIL_STATS = { grabs: [0, 0, 0, 0], throws: [0, 0, 0, 0], edgeGrabs: [0, 0, 0, 0], projectiles: [0, 0, 0, 0] };
+const DETAIL_STATS = { grabs: [0, 0, 0, 0], throws: [0, 0, 0, 0], edgeGrabs: [0, 0, 0, 0], projectiles: [0, 0, 0, 0], groundAttacks: [0, 0, 0, 0], airAttacks: [0, 0, 0, 0], smashAttacks: [0, 0, 0, 0], maxLaunchSpeed: [0, 0, 0, 0], maxLauncherSpeed: [0, 0, 0, 0] };
 // V-0906-8: シールド被弾フラッシュの前フレーム値＋残り時間 (fighter id →)。
 const shieldPrevById = new Map<number, { shield: number; flashUntil: number }>();
 // V-2106-6: SDI の表示用フラッシュ (fighter id → {方向, 開始時刻})。
@@ -8475,6 +8500,11 @@ function resetDetailStats(n = 2): void {
   DETAIL_STATS.throws = Array.from({ length: n }, () => 0);
   DETAIL_STATS.edgeGrabs = Array.from({ length: n }, () => 0);
   DETAIL_STATS.projectiles = Array.from({ length: n }, () => 0);
+  DETAIL_STATS.groundAttacks = Array.from({ length: n }, () => 0);
+  DETAIL_STATS.airAttacks = Array.from({ length: n }, () => 0);
+  DETAIL_STATS.smashAttacks = Array.from({ length: n }, () => 0);
+  DETAIL_STATS.maxLaunchSpeed = Array.from({ length: n }, () => 0);
+  DETAIL_STATS.maxLauncherSpeed = Array.from({ length: n }, () => 0);
 }
 
 // ONL-NEW-13: スマッシュタグ (最近対戦した相手の記録)。本家のスマッシュタグは
@@ -8731,6 +8761,32 @@ function detectThrowFlash(m: MatchState) {
       }
     }
     prevGrabById.set(f.id, f.grabbing);
+  });
+}
+// V-0906-NEW3: 地上攻撃・空中攻撃・スマッシュ攻撃の回数と最大ふっとび速度を数える
+// (結果画面の本家 26 項目用。エンジン側の集計がないため DETAIL_STATS と同じ
+// UI 側の前フレーム比較で数える。描画だけの話で、判定や勝敗には一切影響しない)。
+// 分類: スマッシュ種別→スマッシュ攻撃、空中技種別→空中攻撃、それ以外は地上にいれば
+// 地上攻撃・空中にいれば空中攻撃。ふっとび速度は px/s を 50 (LAUNCH_PX_PER_METER)
+// で割って m/s にする (エンジンの maxLaunchDist と同じ換算)。
+// 最大ふっとばし速度は与えた側に付ける (ヒット処理側で入れるためここでは付けない)。
+const prevAttackKindById = new Map<number, string | null>();
+function detectAttackStats(m: MatchState) {
+  m.fighters.forEach((f, idx) => {
+    const kind = f.attack?.kind ?? null;
+    const prev = prevAttackKindById.get(f.id);
+    if (prev == null && kind != null) {
+      if (kind === "fsmash" || kind === "usmash" || kind === "dsmash") DETAIL_STATS.smashAttacks[idx] += 1;
+      else if (kind === "nair" || kind === "fair" || kind === "bair" || kind === "uair" || kind === "dair") DETAIL_STATS.airAttacks[idx] += 1;
+      else if (f.grounded) DETAIL_STATS.groundAttacks[idx] += 1;
+      else DETAIL_STATS.airAttacks[idx] += 1;
+    }
+    prevAttackKindById.set(f.id, kind);
+    // ふっとび中の最大速度 (ヒットストゥン中またはタンブル中)。
+    if ((f.hitstun > 0 || !!f.tumble) && f.stocks > 0) {
+      const spd = Math.hypot(f.vx, f.vy) / 50;
+      if (spd > DETAIL_STATS.maxLaunchSpeed[idx]) DETAIL_STATS.maxLaunchSpeed[idx] = spd;
+    }
   });
 }
 
@@ -9116,20 +9172,24 @@ function drawFighterOverlays(ctx: Ctx, f: MatchState["fighters"][number], t: num
   // (u - 0.45) × 5.6 px。残量で小さくなる (0.15 + 0.85 × 残量)。旧: 楕円で
   // 横 +30%・縦 +51% 大きかった。V-B5: プレイヤー色。CPU は呼び出し側でグレー)。
   if (f.shielding) {
-    const shieldR = (getCharacter(f.charId).shieldR ?? f.w * 0.96) * (0.15 + 0.85 * (f.shield / 100));
     // V-0906-8: ヨッシーはシールドが卵になる (本家 Ultimate)。
     const isEgg = f.charId === "yoshi";
+    // N-0906-M: 卵は縮まない (本家 SmashWiki「Shield」: 卵は縮まず、残量低下で
+    // 徐々に黒くなる)。通常のバブルだけ残量で小さくなる。
+    const shieldR = isEgg ? (getCharacter(f.charId).shieldR ?? f.w * 0.96) : (getCharacter(f.charId).shieldR ?? f.w * 0.96) * (0.15 + 0.85 * (f.shield / 100));
     ctx.save();
     ctx.globalAlpha = 0.25 + (f.shield / 100) * 0.25;
     if (isEgg) {
-      // 卵は縦長の白い楕円＋緑の斑点。残量が減ると白→灰へ暗くなる。
-      const eggShade = 0.55 + (f.shield / 100) * 0.45;
-      ctx.globalAlpha = 0.55 + (f.shield / 100) * 0.3;
+      // 卵は縦長の白い楕円＋緑の斑点。残量が減ると白→黒へ暗くなり、0 で真っ黒
+      // (N-0906-M。本家 SmashWiki「Shield」。旧は 0.55 の灰色止まりだった)。
+      // 残量が減るほど不透明になり、緑の斑点も一緒に消えていく。
+      const eggShade = f.shield / 100;
+      ctx.globalAlpha = 0.85 + (1 - f.shield / 100) * 0.15;
       ctx.fillStyle = `rgb(${Math.round(255 * eggShade)},${Math.round(255 * eggShade)},${Math.round(250 * eggShade)})`;
       ctx.beginPath();
       ctx.ellipse(cx, cy, shieldR * 0.82, shieldR * 1.08, 0, 0, Math.PI * 2);
       ctx.fill();
-      ctx.fillStyle = `rgba(46,160,67,${0.5 + (f.shield / 100) * 0.3})`;
+      ctx.fillStyle = `rgba(46,160,67,${(f.shield / 100) * 0.8})`;
       const spots: Array<[number, number, number]> = [[-0.35, -0.45, 0.16], [0.3, -0.2, 0.13], [-0.1, 0.25, 0.18], [0.38, 0.4, 0.12]];
       for (const [ox, oy, or] of spots) {
         ctx.beginPath();
@@ -9299,6 +9359,175 @@ function drawFighterOverlays(ctx: Ctx, f: MatchState["fighters"][number], t: num
   }
 }
 
+// V-0906-NEW1: 星型KO中も片翼・アルセーヌ・レイジが見える (本家 SmashWiki「Star KO」:
+// KO中もキャラの状態が見える)。drawFighter と星型KOの描画で共用する。
+// 体の後ろに描くもの (片翼・アルセーヌ)。drawCharacter の前に呼ぶ。
+function drawFighterConditionBack(ctx: Ctx, f: MatchState["fighters"][number], cx: number, cy: number, t: number): void {
+  // V-0906-1: セフィロスの片翼・ジョーカーのアルセーヌを体の後ろに描く
+  // (本家は試合中も常に見える。旧: HUD の文字だけ)。ベクターの近似描画で、
+  // トレース画ではない。影の直後・体の前に描く。
+  if (f.winged) {
+    // 片翼 (背中側＝向いている方向と反対に出る。ゆっくり羽ばたく)。
+    const flap = Math.sin(t * 2) * 0.12;
+    const bx = cx - f.facing * f.w * 0.15;
+    const by = cy - f.h * 0.15;
+    const wl = f.w * 1.15;
+    const wh = f.h * 0.95;
+    ctx.save();
+    ctx.translate(bx, by);
+    ctx.rotate(-f.facing * (0.25 + flap));
+    ctx.fillStyle = "rgba(24,10,40,0.95)";
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.bezierCurveTo(-f.facing * wl * 0.35, -wh * 0.55, -f.facing * wl * 0.8, -wh * 0.9, -f.facing * wl, -wh * 0.75);
+    ctx.bezierCurveTo(-f.facing * wl * 0.72, -wh * 0.5, -f.facing * wl * 0.55, -wh * 0.28, -f.facing * wl * 0.3, -wh * 0.05);
+    ctx.bezierCurveTo(-f.facing * wl * 0.18, wh * 0.12, -f.facing * wl * 0.08, wh * 0.08, 0, 0);
+    ctx.closePath();
+    ctx.fill();
+    // 羽の筋 (濃い紫の線)。
+    ctx.strokeStyle = "rgba(88,28,135,0.8)";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(-f.facing * wl * 0.1, -wh * 0.08);
+    ctx.quadraticCurveTo(-f.facing * wl * 0.5, -wh * 0.45, -f.facing * wl * 0.85, -wh * 0.68);
+    ctx.stroke();
+    ctx.restore();
+  }
+  if (f.arsene) {
+    // アルセーヌ (ジョーカーの背後に大きく立つ黒赤の影。ゆっくり上下する)。
+    const bob = Math.sin(t * 1.5) * 4;
+    const aw = f.w * 1.6;
+    const ah = f.h * 1.5;
+    ctx.save();
+    ctx.globalAlpha = 0.85;
+    ctx.translate(cx, cy - ah * 0.1 + bob);
+    // 両翼。
+    ctx.fillStyle = "rgba(20,6,10,0.95)";
+    for (const s of [-1, 1]) {
+      ctx.beginPath();
+      ctx.moveTo(0, -ah * 0.1);
+      ctx.bezierCurveTo(s * aw * 0.5, -ah * 0.7, s * aw * 0.95, -ah * 0.95, s * aw, -ah * 0.8);
+      ctx.bezierCurveTo(s * aw * 0.7, -ah * 0.45, s * aw * 0.45, -ah * 0.15, s * aw * 0.2, ah * 0.05);
+      ctx.closePath();
+      ctx.fill();
+    }
+    // 体 (黒赤の影)。
+    const ag = ctx.createLinearGradient(0, -ah * 0.6, 0, ah * 0.5);
+    ag.addColorStop(0, "rgba(127,29,29,0.95)");
+    ag.addColorStop(1, "rgba(10,4,6,0.95)");
+    ctx.fillStyle = ag;
+    ctx.beginPath();
+    ctx.ellipse(0, -ah * 0.05, f.w * 0.42, ah * 0.5, 0, 0, Math.PI * 2);
+    ctx.fill();
+    // 目 (赤く光る 2 点)。
+    ctx.fillStyle = "rgba(239,68,68,0.95)";
+    ctx.beginPath();
+    ctx.arc(-f.w * 0.13, -ah * 0.28, 3, 0, Math.PI * 2);
+    ctx.arc(f.w * 0.13, -ah * 0.28, 3, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+}
+
+// 体の前に描くもの (カズヤのレイジ・クランプル電撃・全キャラ共通のレイジ湯気)。
+// drawCharacter の後に呼ぶ。facing は描画向き (振り向き途中の向き)、crouching はしゃがみ中か。
+function drawFighterConditionFront(ctx: Ctx, f: MatchState["fighters"][number], cx: number, cy: number, t: number, facing: 1 | -1, crouching: boolean): void {
+  // カズヤの怒り (レイジ): 100% 以上で赤いオーラ (本家も赤いオーラ) + 白いきらめき。
+  // 金色・火花は出さない。レイジドライブ中は既存の必殺ポーズを使う。
+  if (f.charId === "kazuya" && isRaging(f)) {
+    ctx.save();
+    ctx.globalAlpha = 0.16 + 0.06 * Math.sin(t * 6);
+    ctx.fillStyle = "#ff2a2a";
+    ctx.beginPath();
+    ctx.ellipse(cx, cy, f.w * 1.05, f.h * 0.9, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+    ctx.save();
+    ctx.globalAlpha = 0.3 + 0.15 * Math.sin(t * 12);
+    ctx.strokeStyle = "#ffffff";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(cx, cy, f.h * 0.72 + Math.sin(t * 12) * 3, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+    // レイジの目 (本家: レイジ中は目が赤く光る)。ベクター・フレーム絵のどちらでも
+    // 見えるよう、drawCharacter の後でオーバーレイとして描く。目の位置は
+    // drawCharacter と同じ局所座標 (頭 (0,-24)、目 (-4,-26)/(5,-26)) を
+    // 画面座標に換算したもの (u = f.h/66)。しゃがみ中は頭が下がるため少し下げる。
+    const eu = f.h / 66;
+    const eyeY = cy - 26 * eu + (crouching ? f.h * 0.12 : 0);
+    for (const ex of [cx + facing * -4 * eu, cx + facing * 5 * eu]) {
+      ctx.save();
+      ctx.globalAlpha = 0.45 + 0.2 * Math.sin(t * 10);
+      ctx.fillStyle = "#ff3030";
+      ctx.beginPath();
+      ctx.arc(ex, eyeY, 5.5 * eu, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+      ctx.save();
+      ctx.fillStyle = "#ff2020";
+      ctx.beginPath();
+      ctx.arc(ex, eyeY, 3 * eu, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  // クランプル中の電撃 (魔神拳の Fist-Down 効果): 体を包む稲妻。3 本のギザギザ稲妻が点滅する。
+  if (f.crumple > 0 && f.stocks > 0 && f.respawn <= 0) {
+    const cu = f.h / 66;
+    for (let i = 0; i < 3; i++) {
+      if (Math.sin(t * 22 + i * 2.1) <= 0) continue;
+      const bx = cx + (i - 1) * f.w * 0.32;
+      const by = cy - f.h * 0.2 + (i % 2) * f.h * 0.22;
+      ctx.save();
+      ctx.globalAlpha = 0.85;
+      ctx.strokeStyle = "#7fd4ff";
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.moveTo(bx, by - 14 * cu);
+      ctx.lineTo(bx + 5 * cu, by - 5 * cu);
+      ctx.lineTo(bx - 4 * cu, by + 2 * cu);
+      ctx.lineTo(bx + 5 * cu, by + 9 * cu);
+      ctx.lineTo(bx, by + 15 * cu);
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  // レイジの視覚表現 [V-R1]: 100% から体が赤く点滅し湯気を出す。150% で最大。
+  // カズヤのレイジドライブ (上のブロック) とは別で、全キャラ共通。
+  if (f.damage >= 100 && f.stocks > 0 && f.respawn <= 0) {
+    const rageP = Math.min(1, (f.damage - 100) / 50); // 100%→0、150%→1
+    const pulse = 0.5 + 0.5 * Math.sin(t * (8 + rageP * 6));
+    ctx.save();
+    ctx.globalAlpha = 0.10 + rageP * 0.12 + pulse * 0.06;
+    const rg = ctx.createRadialGradient(cx, cy, 0, cx, cy, f.h * 0.95);
+    rg.addColorStop(0, "rgba(255,40,40,0.9)");
+    rg.addColorStop(1, "rgba(255,40,40,0)");
+    ctx.fillStyle = rg;
+    ctx.beginPath();
+    ctx.arc(cx, cy, f.h * 0.95, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+    // 湯気: 頭上から立ちのぼる白い煙 (3 つが循環)。
+    for (let i = 0; i < 3; i++) {
+      const sp = (t * 0.55 + i / 3) % 1;
+      const sx = cx + Math.sin(i * 2.4 + t * 2) * 10;
+      const sy = cy - f.h * 0.55 - sp * 34;
+      ctx.save();
+      ctx.globalAlpha = (0.35 + rageP * 0.25) * (1 - sp);
+      ctx.fillStyle = "#e8e8e8";
+      ctx.beginPath();
+      ctx.arc(sx, sy, 4 + sp * 7, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
+}
+
 function drawFighter(
   ctx: CanvasRenderingContext2D,
   f: MatchState["fighters"][number],
@@ -9376,71 +9605,7 @@ function drawFighter(
   const buryWiggle = buried ? Math.sin(t * 25) * 2.5 : 0;
   drawFighterShadow(ctx, f, platforms);
 
-  // V-0906-1: セフィロスの片翼・ジョーカーのアルセーヌを体の後ろに描く
-  // (本家は試合中も常に見える。旧: HUD の文字だけ)。ベクターの近似描画で、
-  // トレース画ではない。影の直後・体の前に描く。
-  if (f.winged) {
-    // 片翼 (背中側＝向いている方向と反対に出る。ゆっくり羽ばたく)。
-    const flap = Math.sin(t * 2) * 0.12;
-    const bx = cx - f.facing * f.w * 0.15;
-    const by = cy - f.h * 0.15;
-    const wl = f.w * 1.15;
-    const wh = f.h * 0.95;
-    ctx.save();
-    ctx.translate(bx, by);
-    ctx.rotate(-f.facing * (0.25 + flap));
-    ctx.fillStyle = "rgba(24,10,40,0.95)";
-    ctx.beginPath();
-    ctx.moveTo(0, 0);
-    ctx.bezierCurveTo(-f.facing * wl * 0.35, -wh * 0.55, -f.facing * wl * 0.8, -wh * 0.9, -f.facing * wl, -wh * 0.75);
-    ctx.bezierCurveTo(-f.facing * wl * 0.72, -wh * 0.5, -f.facing * wl * 0.55, -wh * 0.28, -f.facing * wl * 0.3, -wh * 0.05);
-    ctx.bezierCurveTo(-f.facing * wl * 0.18, wh * 0.12, -f.facing * wl * 0.08, wh * 0.08, 0, 0);
-    ctx.closePath();
-    ctx.fill();
-    // 羽の筋 (濃い紫の線)。
-    ctx.strokeStyle = "rgba(88,28,135,0.8)";
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.moveTo(-f.facing * wl * 0.1, -wh * 0.08);
-    ctx.quadraticCurveTo(-f.facing * wl * 0.5, -wh * 0.45, -f.facing * wl * 0.85, -wh * 0.68);
-    ctx.stroke();
-    ctx.restore();
-  }
-  if (f.arsene) {
-    // アルセーヌ (ジョーカーの背後に大きく立つ黒赤の影。ゆっくり上下する)。
-    const bob = Math.sin(t * 1.5) * 4;
-    const aw = f.w * 1.6;
-    const ah = f.h * 1.5;
-    ctx.save();
-    ctx.globalAlpha = 0.85;
-    ctx.translate(cx, cy - ah * 0.1 + bob);
-    // 両翼。
-    ctx.fillStyle = "rgba(20,6,10,0.95)";
-    for (const s of [-1, 1]) {
-      ctx.beginPath();
-      ctx.moveTo(0, -ah * 0.1);
-      ctx.bezierCurveTo(s * aw * 0.5, -ah * 0.7, s * aw * 0.95, -ah * 0.95, s * aw, -ah * 0.8);
-      ctx.bezierCurveTo(s * aw * 0.7, -ah * 0.45, s * aw * 0.45, -ah * 0.15, s * aw * 0.2, ah * 0.05);
-      ctx.closePath();
-      ctx.fill();
-    }
-    // 体 (黒赤の影)。
-    const ag = ctx.createLinearGradient(0, -ah * 0.6, 0, ah * 0.5);
-    ag.addColorStop(0, "rgba(127,29,29,0.95)");
-    ag.addColorStop(1, "rgba(10,4,6,0.95)");
-    ctx.fillStyle = ag;
-    ctx.beginPath();
-    ctx.ellipse(0, -ah * 0.05, f.w * 0.42, ah * 0.5, 0, 0, Math.PI * 2);
-    ctx.fill();
-    // 目 (赤く光る 2 点)。
-    ctx.fillStyle = "rgba(239,68,68,0.95)";
-    ctx.beginPath();
-    ctx.arc(-f.w * 0.13, -ah * 0.28, 3, 0, Math.PI * 2);
-    ctx.arc(f.w * 0.13, -ah * 0.28, 3, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
-  }
-
+  drawFighterConditionBack(ctx, f, cx, cy, t);
   // 受け身のフラッシュ (がけ・壁・天井受け身が決まった瞬間の 0.4 秒)。
   // 本家式: 白い閃光だけ。金色の火花は本家にないので出さない。
   // §38 T-5: 体の後ろ (drawCharacter の前) に描く。体の上に重ねると
@@ -10654,99 +10819,9 @@ function drawFighter(
     }
   }
 
-  // カズヤの怒り (レイジ): 100% 以上で赤いオーラ (本家も赤いオーラ) + 白いきらめき。
-  // 金色・火花は出さない。レイジドライブ中は既存の必殺ポーズを使う。
-  if (f.charId === "kazuya" && isRaging(f)) {
-    ctx.save();
-    ctx.globalAlpha = 0.16 + 0.06 * Math.sin(t * 6);
-    ctx.fillStyle = "#ff2a2a";
-    ctx.beginPath();
-    ctx.ellipse(cx, cy, f.w * 1.05, f.h * 0.9, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
-    ctx.save();
-    ctx.globalAlpha = 0.3 + 0.15 * Math.sin(t * 12);
-    ctx.strokeStyle = "#ffffff";
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.arc(cx, cy, f.h * 0.72 + Math.sin(t * 12) * 3, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.restore();
-    // レイジの目 (本家: レイジ中は目が赤く光る)。ベクター・フレーム絵のどちらでも
-    // 見えるよう、drawCharacter の後でオーバーレイとして描く。目の位置は
-    // drawCharacter と同じ局所座標 (頭 (0,-24)、目 (-4,-26)/(5,-26)) を
-    // 画面座標に換算したもの (u = f.h/66)。しゃがみ中は頭が下がるため少し下げる。
-    const eu = f.h / 66;
-    const eyeY = cy - 26 * eu + (crouching ? f.h * 0.12 : 0);
-    for (const ex of [cx + drawFacing * -4 * eu, cx + drawFacing * 5 * eu]) {
-      ctx.save();
-      ctx.globalAlpha = 0.45 + 0.2 * Math.sin(t * 10);
-      ctx.fillStyle = "#ff3030";
-      ctx.beginPath();
-      ctx.arc(ex, eyeY, 5.5 * eu, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
-      ctx.save();
-      ctx.fillStyle = "#ff2020";
-      ctx.beginPath();
-      ctx.arc(ex, eyeY, 3 * eu, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
-    }
-  }
-
-  // クランプル中の電撃 (魔神拳の Fist-Down 効果): 体を包む稲妻。3 本のギザギザ稲妻が点滅する。
-  if (f.crumple > 0 && f.stocks > 0 && f.respawn <= 0) {
-    const cu = f.h / 66;
-    for (let i = 0; i < 3; i++) {
-      if (Math.sin(t * 22 + i * 2.1) <= 0) continue;
-      const bx = cx + (i - 1) * f.w * 0.32;
-      const by = cy - f.h * 0.2 + (i % 2) * f.h * 0.22;
-      ctx.save();
-      ctx.globalAlpha = 0.85;
-      ctx.strokeStyle = "#7fd4ff";
-      ctx.lineWidth = 2.5;
-      ctx.beginPath();
-      ctx.moveTo(bx, by - 14 * cu);
-      ctx.lineTo(bx + 5 * cu, by - 5 * cu);
-      ctx.lineTo(bx - 4 * cu, by + 2 * cu);
-      ctx.lineTo(bx + 5 * cu, by + 9 * cu);
-      ctx.lineTo(bx, by + 15 * cu);
-      ctx.stroke();
-      ctx.restore();
-    }
-  }
-
-  // レイジの視覚表現 (V-R1): 100% から体が赤く点滅し湯気を出す。150% で最大。
-  // カズヤのレイジドライブ (上のブロック) とは別で、全キャラ共通。
-  if (f.damage >= 100 && f.stocks > 0 && f.respawn <= 0) {
-    const rageP = Math.min(1, (f.damage - 100) / 50); // 100%→0、150%→1
-    const pulse = 0.5 + 0.5 * Math.sin(t * (8 + rageP * 6));
-    ctx.save();
-    ctx.globalAlpha = 0.10 + rageP * 0.12 + pulse * 0.06;
-    const rg = ctx.createRadialGradient(cx, cy, 0, cx, cy, f.h * 0.95);
-    rg.addColorStop(0, "rgba(255,40,40,0.9)");
-    rg.addColorStop(1, "rgba(255,40,40,0)");
-    ctx.fillStyle = rg;
-    ctx.beginPath();
-    ctx.arc(cx, cy, f.h * 0.95, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
-    // 湯気: 頭上から立ちのぼる白い煙 (3 つが循環)。
-    for (let i = 0; i < 3; i++) {
-      const sp = (t * 0.55 + i / 3) % 1;
-      const sx = cx + Math.sin(i * 2.4 + t * 2) * 10;
-      const sy = cy - f.h * 0.55 - sp * 34;
-      ctx.save();
-      ctx.globalAlpha = (0.35 + rageP * 0.25) * (1 - sp);
-      ctx.fillStyle = "#e8e8e8";
-      ctx.beginPath();
-      ctx.arc(sx, sy, 4 + sp * 7, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
-    }
-  }
-
+  // カズヤの怒り (レイジ)
+  // レイジの視覚表現 (V-R1)
+  drawFighterConditionFront(ctx, f, cx, cy, t, drawFacing, crouching);
   // V-1706-23: かみなりの自己ヒット時の衝撃波 (本家: F34-36 に 15% の衝撃波。
   // エンジンは F34 で thunderShockFired を立てて判定・無敵を出すが、見た目が
   // なかった。桃色がかった白い電気の球＋黄色いアーク＋小さな黄色い火花)。
@@ -10880,6 +10955,39 @@ const STAGE_MODE_LABEL: Record<FighterStageMode, string> = {
 /** ステージ選択の並び順 (P1-8。本家準拠: 戦場→終点→小戦場→すま村→ポケモンスタジアム→オリジナル)。
     エンジンの STAGES 配列自体は変えない。表示順だけここで決める。 */
 const STAGE_SELECT_ORDER: string[] = ["battlefield", "final", "smallbattle", "village", "stadium", "harbor", "skyline", "forge", "steps"];
+
+// V-0906-NEW7: ステージ曲の選択 (本家: ステージ選択で曲を選べる)。
+// ステージごとの曲を localStorage に保存し、試合開始時にサイト共通プレイヤーへ反映する。
+// 「おまかせ」(未選択) のステージは今流れている曲のままにする。
+const STAGE_MUSIC_KEY = "xcord-fighter-stage-music";
+function getStageMusicMap(): Record<string, string> {
+  try {
+    const raw = localStorage.getItem(STAGE_MUSIC_KEY);
+    const parsed = raw ? (JSON.parse(raw) as Record<string, string>) : {};
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+function getStageMusic(stageId: string): string | null {
+  const map = getStageMusicMap();
+  const id = map[stageId];
+  return typeof id === "string" && ALL_BGM_SONGS.some((s) => s.id === id) ? id : null;
+}
+function setStageMusic(stageId: string, songId: string | null): void {
+  try {
+    const map = getStageMusicMap();
+    if (songId) map[stageId] = songId;
+    else delete map[stageId];
+    localStorage.setItem(STAGE_MUSIC_KEY, JSON.stringify(map));
+  } catch { /* 保存失敗は無視 */ }
+}
+function applyStageMusic(stageId: string): void {
+  const id = getStageMusic(stageId);
+  if (!id) return;
+  setIllitBgmSong(id);
+  notifyIllitBgmChanged();
+}
 
 function StageSelectGrid({ stageId, onSelect, form }: { stageId: string; onSelect: (id: string) => void; form?: StageForm }) {
   return (
@@ -11452,7 +11560,7 @@ export default function FighterOnline() {
   const [endInfo, setEndInfo] = useState<FighterEndInfo | null>(null);
   // V-T3b: 詳細スタッツ (画面側で集計した回数系。試合終了時に DETAIL_STATS から凍結)。
   // N-FFA-UI: 詳細スタッツは人数分の配列 (2〜4 人)。
-  const [detailStats, setDetailStats] = useState<{ grabs: number[]; throws: number[]; edgeGrabs: number[]; projectiles: number[] } | null>(null);
+  const [detailStats, setDetailStats] = useState<{ grabs: number[]; throws: number[]; edgeGrabs: number[]; projectiles: number[]; groundAttacks: number[]; airAttacks: number[]; smashAttacks: number[]; maxLaunchSpeed: number[]; maxLauncherSpeed: number[] } | null>(null);
   // ONL-NEW-13: スマッシュタグ (最近対戦した相手の記録。端末内の localStorage に保存)。
   const [smashTags, setSmashTags] = useState<SmashTagEntry[]>(() => loadSmashTags());
   // P2-6: 試合終了後に相手が抜けたかどうか (再招待ボタンの表示用)。
@@ -11627,10 +11735,10 @@ export default function FighterOnline() {
   // 着地の土ぼこり・メテオ着地・KO 演出用の状態 (描画のみ。エンジンには触らない)。
   const dustRef = useRef<DustPuff[]>([]);
   const landPrevRef = useRef([
-    { grounded: true, vy: 0, vx: 0, facing: 1, attackKind: null as string | null, tumble: 0, hitstun: 0 },
-    { grounded: true, vy: 0, vx: 0, facing: 1, attackKind: null as string | null, tumble: 0, hitstun: 0 },
-    { grounded: true, vy: 0, vx: 0, facing: 1, attackKind: null as string | null, tumble: 0, hitstun: 0 },
-    { grounded: true, vy: 0, vx: 0, facing: 1, attackKind: null as string | null, tumble: 0, hitstun: 0 },
+    { grounded: true, vy: 0, vx: 0, facing: 1, attackKind: null as string | null, tumble: 0, hitstun: 0, runDustT: 0 },
+    { grounded: true, vy: 0, vx: 0, facing: 1, attackKind: null as string | null, tumble: 0, hitstun: 0, runDustT: 0 },
+    { grounded: true, vy: 0, vx: 0, facing: 1, attackKind: null as string | null, tumble: 0, hitstun: 0, runDustT: 0 },
+    { grounded: true, vy: 0, vx: 0, facing: 1, attackKind: null as string | null, tumble: 0, hitstun: 0, runDustT: 0 },
   ]);
   const meteorRef = useRef<(number | null)[]>([null, null, null, null]);
   // 崖つかみパーティクル用の前フレームの ledge 状態 (V-B2)。
@@ -11990,7 +12098,7 @@ export default function FighterOnline() {
       const mkHudPlayer = (i: number): FighterHudPlayer => {
         const f = state.fighters[i];
         const side = i % 2 === 0 ? "left" : "right";
-        return { name: f.name, damage: f.damage, hp: f.hp ?? 0, stocks: f.stocks, steve: steveHudData(f), wing: wingHudData(f), rob: robHudData(f), mac: macHudData(f), joker: jokerHudData(f), charId: f.charId, kos: f.kos, koCount: f.koCount, dealt: f.dealt, taken: f.taken, sd: ex.sds[i] ?? 0, attacksThrown: f.attacksThrown, attacksHit: f.attacksHit, maxHitDealt: f.maxHitDealt, groundTime: f.groundTime, airTime: f.airTime, rage: isRaging(f), eyeGlow: eyeGlowFor(f), nearHud: state.fighters.some((g) => fighterBehindMeter(g, camRef.current, side)), fsMeter: f.fsMeter ?? 0, fsTriggerT: f.fsTriggerT ?? 0, team: f.team ?? -1, totalHeal: f.totalHeal ?? 0, peakDamage: f.peakDamage ?? 0, maxLaunchDist: f.maxLaunchDist ?? 0, longestNoAttack: f.longestNoAttack ?? 0, lastAttackAt: f.lastAttackAt ?? 0, everDamaged: f.everDamaged ?? false };
+        return { name: f.name, damage: f.damage, hp: f.hp ?? 0, stocks: f.stocks, steve: steveHudData(f), wing: wingHudData(f), rob: robHudData(f), mac: macHudData(f), joker: jokerHudData(f), charId: f.charId, kos: f.kos, koCount: f.koCount, dealt: f.dealt, taken: f.taken, sd: ex.sds[i] ?? 0, attacksThrown: f.attacksThrown, attacksHit: f.attacksHit, maxHitDealt: f.maxHitDealt, groundTime: f.groundTime, airTime: f.airTime, rage: isRaging(f), eyeGlow: eyeGlowFor(f), nearHud: state.fighters.some((g) => fighterBehindMeter(g, camRef.current, side)), fsMeter: f.fsMeter ?? 0, fsTriggerT: f.fsTriggerT ?? 0, fsUsed: f.fsUsed ?? 0, team: f.team ?? -1, totalHeal: f.totalHeal ?? 0, peakDamage: f.peakDamage ?? 0, maxLaunchDist: f.maxLaunchDist ?? 0, longestNoAttack: f.longestNoAttack ?? 0, lastAttackAt: f.lastAttackAt ?? 0, everDamaged: f.everDamaged ?? false };
       };
       const players = state.fighters.map((_, i) => mkHudPlayer(i));
       setHud((prev) => {
@@ -12120,6 +12228,8 @@ export default function FighterOnline() {
       setQpStatus(null);
       tauntMsgIdxRef.current += 1; // V-2106-11: 試合ごとにアピール定型文を回転。
       setPhase("fight");
+      // V-0906-NEW7: ステージ曲を試合開始時に反映する (決まったステージに選んだ曲があれば流す)。
+      applyStageMusic(info.stageId ?? "");
       // N-BGM2-2: 対戦画面に着いたことをサーバーへ知らせる (到着時刻を記録し、
       // 開始時不在の時間を放置判定から除く)。クイックプレイもコード対戦も同じ。
       sendFighterReady();
@@ -12175,7 +12285,7 @@ export default function FighterOnline() {
       setResultRedisplay(false);
       // R-P1-6: リマッチの受付期限をセットする。
       setRematchDeadline(info.rematchExpiresAt);
-      setDetailStats({ grabs: [...DETAIL_STATS.grabs], throws: [...DETAIL_STATS.throws], edgeGrabs: [...DETAIL_STATS.edgeGrabs], projectiles: [...DETAIL_STATS.projectiles] });
+      setDetailStats({ grabs: [...DETAIL_STATS.grabs], throws: [...DETAIL_STATS.throws], edgeGrabs: [...DETAIL_STATS.edgeGrabs], projectiles: [...DETAIL_STATS.projectiles], groundAttacks: [...DETAIL_STATS.groundAttacks], airAttacks: [...DETAIL_STATS.airAttacks], smashAttacks: [...DETAIL_STATS.smashAttacks], maxLaunchSpeed: [...DETAIL_STATS.maxLaunchSpeed], maxLauncherSpeed: [...DETAIL_STATS.maxLauncherSpeed] });
       setPhase("result");
       setSyncStalled(false); // RT-P1-8: 試合終了で同期切れ表示を消す (スナップショットが止まるため。結果画面では出さない)。
       // ONL-NEW-13: スマッシュタグ (対戦相手の記録) を保存する。FFA では
@@ -12227,7 +12337,8 @@ export default function FighterOnline() {
       }
       // O-SFX: 試合終了の音 (勝敗ビープの代わりに game-set。勝利時は観客の歓声も)。
       playOnlineSfx("game-set");
-      if (my && info.winner === my) playOnlineSfx("crowd-cheer");
+      // V-0906-NEW2: サドンデスで決着した試合は決着の瞬間もサドンデス中のため歓声は鳴らさない。
+      if (my && info.winner === my && displayRef.current?.suddenDeath !== true) playOnlineSfx("crowd-cheer");
     });
     onRematchRequest((info) => {
       // 結果画面でのみ受け付ける。自分が既に申し込み済みなら、相手も
@@ -12812,6 +12923,7 @@ export default function FighterOnline() {
       drawSteveWorld(ctx, m);
       drawSteveMinePops(ctx, m);
       detectThrowFlash(m);
+      detectAttackStats(m);
       // 3D 表示が成功したフレームはファイターも 3D で描き済みのため 2D は飛ばす。
       // 2D 描画: 復帰台の降下中はキャラも台と同じだけ上から降りる (V-RP1)。
       // V-2201-NEW1/NEW4: 首位の輝き・フィニッシュズームの驚き顔の対象を決める。
@@ -12866,6 +12978,12 @@ export default function FighterOnline() {
           sparkRef.current.push({ x: px, y: f.y + f.h / 2, life: 26, max: 26, big: delta >= 10, effect: f.lastHitEffect ?? undefined, deadly: freshHit ? f.lastHitDeadly : undefined, angleRad: freshHit ? (f.lastHitAngleRad ?? undefined) : undefined });
           // 被弾フラッシュの大きさ用に直近のヒットを記録 (drawFighter が読む)。
           hitFlashById.set(f.id, { at: m.time, damage: delta });
+          // V-0906-NEW3: 最大ふっとばし速度 (与えた側 = lastHitBy に、受けた側のふっとび速度を付ける)。
+          const atkIdx = (f.lastHitBy ?? 0) - 1;
+          if (atkIdx >= 0) {
+            const lSpd = Math.hypot(f.vx, f.vy) / 50;
+            if (lSpd > DETAIL_STATS.maxLauncherSpeed[atkIdx]) DETAIL_STATS.maxLauncherSpeed[atkIdx] = lSpd;
+          }
           // O-SFX: ヒット音 (1 ヒット 1 回。描画タイミングで鳴らす)。
           // 投げ (つかまれていた相手の解放 + ダメージ)・つかみ攻撃は別種で鳴らす。
           const prevTrack = prevSoundTrackRef.current[i];
@@ -13003,7 +13121,7 @@ export default function FighterOnline() {
         ctx.lineWidth = sp.big ? 8 : 4;
         // 電気は稲妻 (本家: 電気属性のヒットはギザギザの稲妻。魔神拳の電撃も同じ)。
         // 4 方向にジグザグの稲妻を出す。斬撃は三日月形 (V-E32)、
-        // それ以外は 8 本の放射線。レイジは赤いバーストで一回り大きい。
+        // それ以外は星型バースト (V-0906-NEW6)。レイジは赤いバーストで一回り大きい。
         if (eff === "electric") {
           for (let i = 0; i < 4; i++) {
             const a = Math.PI / 4 + (i / 4) * Math.PI * 2;
@@ -13037,15 +13155,12 @@ export default function FighterOnline() {
             ctx.lineWidth = 2;
             ctx.stroke();
           } else {
-            for (let i = 0; i < 8; i++) {
-              const a = (i / 8) * Math.PI * 2;
-              const r0 = 8 + prog * 14;
-              const r1 = (sp.big ? 56 : 36) + prog * 20 + (eff === "rage" ? 20 : 0);
-              ctx.beginPath();
-              ctx.moveTo(sp.x + Math.cos(a) * r0, sp.y + Math.sin(a) * r0);
-              ctx.lineTo(sp.x + Math.cos(a) * r1, sp.y + Math.sin(a) * r1);
-              ctx.stroke();
-            }
+            // V-0906-NEW6: 通常ヒットは星型バースト (本家: 中心が太く先が尖る星型の閃光。
+            // 旧は 8 本の均等な放射線でアスタリスクに見えた)。8 尖の星を属性色で塗る。
+            // 中心の白い円は後段で描く (斬撃は三日月だけで円は描かない。V-E32)。
+            const rOuter = (sp.big ? 56 : 36) + prog * 20 + (eff === "rage" ? 20 : 0);
+            ctx.fillStyle = ctx.strokeStyle;
+            drawStar(ctx, sp.x, sp.y, rOuter, Math.max(4, rOuter * 0.28), 8);
           }
         }
         // N-0906-A: 致命エフェクト (本家 SmashWiki「Knockback」Deadly Blow:
@@ -14175,6 +14290,27 @@ export default function FighterOnline() {
                 <div className="text-[11px] text-white/70">{stageDesc(getStage(stageId))}</div>
               </div>
             </div>
+            {/* V-0906-NEW7: ステージ曲の選択 (本家: ステージ選択で曲を選べる)。
+                選んだ曲はこのステージに保存され、試合開始時に流れる。 */}
+            <div className="mt-2 flex items-center gap-2">
+              <span className="text-xs font-bold text-white/70">曲</span>
+              <select
+                value={getStageMusic(stageId) ?? ""}
+                onChange={(e) => {
+                  const v = e.target.value || null;
+                  setStageMusic(stageId, v);
+                  if (v) applyStageMusic(stageId);
+                  playOnlineSfx("cursor");
+                }}
+                className="min-w-0 flex-1 rounded-full bg-white/10 px-3 py-1.5 text-xs font-bold text-white/85"
+                aria-label="ステージ曲"
+              >
+                <option value="">おまかせ（今の曲のまま）</option>
+                {ALL_BGM_SONGS.map((s) => (
+                  <option key={s.id} value={s.id}>{s.title}</option>
+                ))}
+              </select>
+            </div>
             <StageSelectGrid stageId={stageId} onSelect={pickStage} />
             {/* P1-3 ステージ希望 (第2・第3希望)。第1希望は上で選んだステージ。
                 両者の希望が重なればその中から、重ならなければ希望の中からランダム。
@@ -15285,6 +15421,19 @@ export default function FighterOnline() {
                   ))}
                 </div>
                 <span className="text-[11px] text-white/50">全員そろわなくても15秒で始まります</span>
+                {/* N-READY-LEAVE-1: レディアップ待機中の辞退ボタン。本家 Battle Arena は
+                    辞退を敗北・切断・ペナルティなしで列の最後尾へ回す。クライアントは
+                    既存の退出パス (resetToLobby: fighter:leave 送信＋ロビー復帰) を
+                    そのまま呼ぶだけ。サーバー側はオンライン班が別途、readyDeadline
+                    残存中の退出を「辞退」として扱うよう修正中。親 div は
+                    pointer-events-none のためボタンだけ pointer-events-auto にする。 */}
+                <button
+                  type="button"
+                  onClick={() => { playOnlineSfx("back"); resetToLobby(); }}
+                  className="pointer-events-auto mt-1 rounded-xl border border-white/20 px-4 py-2 text-sm font-bold text-white/80 hover:bg-white/10"
+                >
+                  辞退する
+                </button>
               </div>
             )}
             {/* ?netdbg=1: デバッグオーバーレイ (D/K/RTT/drops)。 */}
@@ -15816,13 +15965,14 @@ export default function FighterOnline() {
                         <div className="mt-1 text-xs leading-relaxed text-white/80">
                           <div>KOs {p.kos} ／ Falls {p.koCount} ／ SDs {p.sd ?? 0}</div>
                           <div>与ダメージ {Math.round(p.dealt)}% ／ 被ダメージ {Math.round(p.taken)}%</div>
-                          <div>つかみ {detailStats?.grabs[slot - 1] ?? 0} ／ 投げ {detailStats?.throws[slot - 1] ?? 0} ／ 崖つかみ {detailStats?.edgeGrabs[slot - 1] ?? 0} ／ 飛び道具 {detailStats?.projectiles[slot - 1] ?? 0}</div>
-                          <div>命中率 {p.attacksThrown > 0 ? `${Math.round((p.attacksHit / p.attacksThrown) * 100)}%` : "—"} ／ 最大与ダメ {Math.round(p.maxHitDealt)}%</div>
-                          <div>地上 {fmtStatTime(p.groundTime)} ／ 空中 {fmtStatTime(p.airTime)}</div>
-                          {/* N-RESULT-MISSING: 回復量・最高蓄積・ふっとばし距離・最長無攻撃時間。
-                              最長無攻撃時間は試合終了時点までの余りも加える。 */}
                           <div>回復量 {Math.round(p.totalHeal)}% ／ 最高蓄積 {Math.round(p.peakDamage)}%</div>
-                          <div>ふっとばし距離 {p.maxLaunchDist.toFixed(1)}m ／ 最長無攻撃 {fmtStatTime(Math.max(p.longestNoAttack, hud.fightTime - p.lastAttackAt))}</div>
+                          <div>ふっとばし距離 {p.maxLaunchDist.toFixed(1)}m ／ 最大ふっとび速度 {(detailStats?.maxLaunchSpeed[slot - 1] ?? 0).toFixed(1)}m/s</div>
+                          <div>地上 {fmtStatTime(p.groundTime)} ／ 空中 {fmtStatTime(p.airTime)} ／ 泳ぎ —</div>
+                          <div>命中率 {p.attacksThrown > 0 ? `${Math.round((p.attacksHit / p.attacksThrown) * 100)}%` : "—"} ／ 最大ふっとばし速度 {(detailStats?.maxLauncherSpeed[slot - 1] ?? 0).toFixed(1)}m/s</div>
+                          <div>地上攻撃 {detailStats?.groundAttacks[slot - 1] ?? 0} ／ 空中攻撃 {detailStats?.airAttacks[slot - 1] ?? 0} ／ スマッシュ攻撃 {detailStats?.smashAttacks[slot - 1] ?? 0}</div>
+                          <div>つかみ {detailStats?.grabs[slot - 1] ?? 0} ／ 投げ {detailStats?.throws[slot - 1] ?? 0} ／ 崖つかみ {detailStats?.edgeGrabs[slot - 1] ?? 0} ／ 飛び道具 {detailStats?.projectiles[slot - 1] ?? 0}</div>
+                          <div>アイテム取得 — ／ 切りふだ {p.fsUsed ?? 0}回</div>
+                          <div>最長無攻撃 {fmtStatTime(Math.max(p.longestNoAttack, hud.fightTime - p.lastAttackAt))} ／ 変身時間 — ／ チーム攻撃 —</div>
                           {d && (
                             <div className="font-bold text-amber-200">戦闘力 {d.after.toLocaleString()}</div>
                           )}

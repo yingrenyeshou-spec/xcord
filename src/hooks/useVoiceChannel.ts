@@ -114,6 +114,9 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
   }, []);
   // ステージの聴衆かどうか（StagePanel が設定）。聴衆の間は PTT でもマイクを有効化しない。
   const stageAudienceRef = useRef(false);
+  // 2026-11-23 0541 #1: 上記フラグの state 版。チャンネル画面・常駐バーが
+  // カメラ／画面共有ボタンを隠すために読む (ref だけだと再描画されない)。
+  const [stageAudience, setStageAudienceState] = useState(false);
   // 参加処理の実行中フラグ（二重参加ガード用）。
   const joiningRef = useRef(false);
   // 2026-11-22 1341 #2: getUserMedia 待機中の参加を取り消すための世代番号。
@@ -555,6 +558,12 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
     const stream = localStreamRef.current;
     if (!stream) return;
     const newState = !videoEnabled;
+    // 2026-11-23 0541 #1: ステージの聴衆はカメラを出せない。OFF にする分
+    // (newState=false) は通す (降格時に残った映像を消せるように)。
+    if (stageAudienceRef.current && newState) {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "ステージの聴衆はカメラを使えません", kind: "discord" } }));
+      return;
+    }
     let track = stream.getVideoTracks()[0];
 
     // 音声のみで参加した場合、映像トラックがまだ無いのでカメラを新たに取得して追加する
@@ -645,6 +654,12 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
   const toggleScreenShare = useCallback(async () => {
     const channelId = channelIdRef.current;
     if (!channelId) return;
+    // 2026-11-23 0541 #1: ステージの聴衆は画面共有を出せない。共有中
+    // (screenTrackRef あり) の停止は通す。
+    if (stageAudienceRef.current && !screenTrackRef.current) {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "ステージの聴衆は画面共有できません", kind: "discord" } }));
+      return;
+    }
 
     if (screenTrackRef.current) {
       await stopScreenShare();
@@ -833,7 +848,37 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
   // ステージの聴衆かどうかを StagePanel から設定する。聴衆の間は PTT でも
   // マイクを有効化しない（サーバー側の拒否は別途。ここはクライアント側ゲート）。
   const setStageAudience = useCallback((next: boolean) => {
+    const wasAudience = stageAudienceRef.current;
     stageAudienceRef.current = next;
+    setStageAudienceState(next);
+    // 2026-11-23 0541 #1: 聴衆になった瞬間に、出しっぱなしの映像を止める。
+    // toggle のガードだけだと、発言者だった間に付けたカメラ／画面共有が降格後も
+    // 流れ続ける (サーバーは toggle イベントでしか止められないため)。参加前に
+    // フラグが立つことは無い (StagePanel は参加中の場合のみ設定する) ため、
+    // ここで止めるのは参加中の降格・参加直後の聴衆判明のどちらも正しい。
+    // 昇格時 (false) は何もしない (カメラは本人が付け直す)。
+    if (next && !wasAudience && channelIdRef.current) {
+      if (screenTrackRef.current) void stopScreenShare();
+      const videoTrack = localStreamRef.current?.getVideoTracks()[0];
+      if (videoTrack && videoTrack.enabled) {
+        videoTrack.enabled = false;
+        setVideoEnabled(false);
+        getSocket().emit("voice:toggle-video", { channelId: channelIdRef.current, video: false });
+      }
+    }
+  }, [stopScreenShare]);
+
+  // 2026-11-23 1341 #4: 降格時の強制ミュート。toggleAudio 経由だと PTT 中は
+  // 早期 return して voice:toggle-audio が送られず、Vキー解放まで音が漏れる。
+  // トラックを直接 off にし、audio:false を送る。audioEnabled も false にする
+  // (toggleAudio でミュートしたときと同じ見た目・復元挙動にする。PTT を切った
+  // 時の復元も audioEnabled=false のままになるため、降格中の誤復元が無い)。
+  const forceMuteAudio = useCallback(() => {
+    const track = localStreamRef.current?.getAudioTracks()[0];
+    if (track) track.enabled = false;
+    setAudioEnabled(false);
+    setPttActive(false);
+    if (channelIdRef.current) getSocket().emit("voice:toggle-audio", { channelId: channelIdRef.current, audio: false });
   }, []);
 
   // プッシュトゥトークの切替。オンにするとキーが押されるまで無音になる。
@@ -910,5 +955,5 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
     };
   }, [joined, pttEnabled]);
 
-  return { joined, joining, localStream, localScreenStream, peers, callEvents, videoEnabled, audioEnabled, screenSharing, join, leave, toggleVideo, toggleAudio, toggleScreenShare, noiseSuppression, toggleNoiseSuppression, pttEnabled, setPttEnabled, pttActive, setStageAudience };
+  return { joined, joining, localStream, localScreenStream, peers, callEvents, videoEnabled, audioEnabled, screenSharing, join, leave, toggleVideo, toggleAudio, toggleScreenShare, noiseSuppression, toggleNoiseSuppression, pttEnabled, setPttEnabled, pttActive, setStageAudience, stageAudience, forceMuteAudio };
 }

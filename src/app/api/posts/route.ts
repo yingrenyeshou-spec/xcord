@@ -93,7 +93,14 @@ function shapePost(
     reposted: (p.reposts && p.reposts.length > 0) || false,
     bookmarked: bookmarkedIds.has(p.id),
     // 2026-11-21: ゴミ箱の引用先は表示しない (引用元の本文が漏れるため)。
-    quotePost: canViewQuoted && !p.quotePost.deletedAt ? p.quotePost : null,
+    // 2026-11-23 1141 #13: 引用先の投票も整形して返す (PollDisplay は
+    // PollShape を期待するため、生の Prisma 投票を渡すと件数が NaN になる)。
+    // 2026-11-23 日次 #17: 見られない・削除済みの引用先は quotePost を
+    // null にする代わり quoteHidden を立て、クライアントが専用文言を出せるようにする。
+    quotePost: canViewQuoted && !p.quotePost.deletedAt
+      ? { ...p.quotePost, poll: p.quotePost.poll ? shapePoll(p.quotePost.poll, meId) : null }
+      : null,
+    quoteHidden: !!p.quotePostId && !(canViewQuoted && p.quotePost && !p.quotePost.deletedAt),
     poll: p.poll ? shapePoll(p.poll, meId) : null,
   };
 }
@@ -130,6 +137,15 @@ const postInclude = {
       // 2026-11-21: ゴミ箱の引用先を shapePost で null にするため。
       deletedAt: true,
       author: { select: authorSelect },
+      // 2026-11-23 1141 #13: 引用枠に投票を出すため引用先の投票も取る。
+      poll: {
+        include: {
+          // 引用枠の投票は結果表示のみ (readOnly) のため、件数 (_count) だけ取り
+          // 自分の投票行は取らない (postInclude はモジュールレベルのため meId が無い)。
+          options: { include: { _count: { select: { votes: true } } } },
+          votes: false,
+        },
+      },
     },
   },
 } as const;
@@ -404,7 +420,16 @@ export async function GET(req: Request) {
     };
     for (const t of tokens) {
       const fm = t.match(/^from:(.+)$/i);
-      if (fm) { from = fm[1]; continue; }
+      // 2026-11-23 設定班 0741 #9: from: が複数あると従来は単一変数の
+      // 上書きで最後の1つだけ有効になっていた (無言で1つ目が捨てられる)。
+      // 2つ目が出たら 400 で知らせる。
+      if (fm) {
+        if (from !== null) {
+          return NextResponse.json({ error: `from: は1つまで指定できます: ${t}` }, { status: 400 });
+        }
+        from = fm[1];
+        continue;
+      }
       const hm = t.match(/^has:(image|video|link|poll|media)$/i);
       if (hm) { hasSet.add(hm[1].toLowerCase()); continue; }
       const hum = t.match(/^has:(.+)$/i);
@@ -415,6 +440,19 @@ export async function GET(req: Request) {
       if (sm) { const d = parseJstDate(sm[1], false); if (!d) return NextResponse.json({ error: `日付が正しくありません: ${sm[1]}` }, { status: 400 }); since = d; continue; }
       const um = t.match(/^until:(\d{4}-\d{2}-\d{2})$/);
       if (um) { const d = parseJstDate(um[1], true); if (!d) return NextResponse.json({ error: `日付が正しくありません: ${um[1]}` }, { status: 400 }); until = d; continue; }
+      // 2026-11-23 設定班 0741 #9: 0埋めなしの日付 (since:2026-1-5 等) は
+      // 従来は正規表現に合わずリテラル検索に落ちていた。日付形式が
+      // 崩れている since:/until: は 400 で知らせる。
+      if (/^since:/i.test(t) || /^until:/i.test(t)) {
+        return NextResponse.json({ error: `日付は YYYY-MM-DD 形式で入力してください: ${t}（例: since:2026-01-05）` }, { status: 400 });
+      }
+      // 2026-11-23 設定班 0741 #9: X風の未対応演算子 (min_faves: / filter: /
+      // lang: / to: 等) は従来は黙ってリテラル検索になり、ほぼ0件で困惑
+      // させていた。has: と同じく 400 で知らせる。URL (https://...) と
+      // 時刻 (12:30 等) は演算子ではないため対象外。
+      if (/^[a-zA-Z][a-zA-Z0-9_]*:/.test(t) && !t.includes("://")) {
+        return NextResponse.json({ error: `対応していない検索演算子です: ${t}（使えるのは from: / has:image / has:video / has:media / has:link / has:poll / since:YYYY-MM-DD / until:YYYY-MM-DD / #タグ）` }, { status: 400 });
+      }
       // 2026-11-22 0741 #27: 全角 ＃ (U+FF03) もハッシュタグとして扱う。
       if ((t.startsWith("#") || t.startsWith("＃")) && t.length > 1) { tags.push(t.slice(1)); continue; }
       text.push(t);
@@ -563,13 +601,24 @@ export async function GET(req: Request) {
     // 文字・数字・_ 以外（量指定子や括弧など）は [] を返す。
     if (!/^[\p{L}\p{N}_]+$/u.test(tag)) return NextResponse.json({ items: [], hasMore: false, nextCursor: null, nextCursorId: null });
     const excludeIds = Array.from(await getExcludeIds());
+    // 2026-11-23 0341 #7: ハッシュタグにも feedHide (興味なし) を適用する
+    // (他スコープと同じく作者単位・投稿単位の両方)。
+    let hashtagHiddenAuthorIds: string[] = [];
+    let hashtagHiddenPostIds: string[] = [];
+    if (meId) {
+      const hides = await prisma.feedHide.findMany({ where: { userId: meId }, select: { postId: true, authorId: true } }).catch(() => [] as { postId: string | null; authorId: string | null }[]);
+      hashtagHiddenAuthorIds = hides.map((h) => h.authorId).filter(Boolean) as string[];
+      hashtagHiddenPostIds = hides.map((h) => h.postId).filter(Boolean) as string[];
+    }
+    const hashtagNotAuthors = [...excludeIds, ...hashtagHiddenAuthorIds];
     const where: any = {
       OR: [
         { content: { contains: `#${tag}`, mode: "insensitive" } },
         { content: { contains: `＃${tag}`, mode: "insensitive" } },
       ],
       ...visibleRootFilter,
-      ...(excludeIds.length > 0 ? { authorId: { notIn: excludeIds } } : {}),
+      ...(hashtagNotAuthors.length > 0 ? { authorId: { notIn: hashtagNotAuthors } } : {}),
+      ...(hashtagHiddenPostIds.length > 0 ? { id: { notIn: hashtagHiddenPostIds } } : {}),
     };
     const tagRe = new RegExp(`[#＃]${tag}(?![\\p{L}\\p{N}_])`, "iu");
     // 複合カーソル (createdAt, id) + 正規表現フィルタで弾かれる分を補うため、
@@ -674,12 +723,17 @@ export async function GET(req: Request) {
     if (!canView) return NextResponse.json([]);
     // B4: ミュート/ブロックした相手の返信一覧は返さない
     if ((await getExcludeIds()).has(userId)) return NextResponse.json([]);
+    // 2026-11-23 0341 #8: 返信タブにも投稿単位の feedHide を適用する
+    // (user スコープと同じ hiddenPostIds フィルタ)。
+    const replyHiddenPostIds = meId
+      ? (await prisma.feedHide.findMany({ where: { userId: meId }, select: { postId: true } }).catch(() => [] as { postId: string | null }[])).map((h) => h.postId).filter(Boolean) as string[]
+      : [];
     // 複合カーソル (createdAt, id)。visibilityWhere は { OR } を返すため、
     // カーソル条件は AND で包んで合成する (where.OR を上書きしない)。
     // 19:41 #2: ミュートワードで弾かれる分を補うため、50 件集まるまで
     // 最大 5 バッチ繰り返し取得する (検索・ハッシュタグと同じ方式)。
     const buildWhere = (cursor: { createdAt: Date; id: string } | null) => {
-      const w: any = { authorId: userId, parentId: { not: null }, ...visibilityWhere };
+      const w: any = { authorId: userId, parentId: { not: null }, ...visibilityWhere, ...(replyHiddenPostIds.length > 0 ? { id: { notIn: replyHiddenPostIds } } : {}) };
       if (cursor) {
         if (cursor.id) {
           w.AND = [{ OR: [{ createdAt: { lt: cursor.createdAt } }, { createdAt: cursor.createdAt, id: { lt: cursor.id } }] }];
@@ -734,6 +788,10 @@ export async function GET(req: Request) {
     let cursor: { createdAt: Date; id: string } | null =
       cursorDate ? { createdAt: cursorDate, id: cursorIdParam || "" } : null;
     const kept: { bookmark: any; post: any }[] = [];
+    // 2026-11-23 0341 #6: ブックマークもサーバー駆動の hasMore を返す
+    // (従来は返さず、クライアントが件数で判定していたため、ブロック等で
+    // 弾かれた分だけ 50 件に届かず奥が読めなかった)。
+    let bookmarkExhausted = false;
     // 2026-11-20 19:41 #4: ブックマーク一覧にもブロック/ミュート除外を適用する。
     // 従来は canViewPrivateAccount / canViewPost / ミュートワードだけ見ており、
     // ブックマーク後に作者をブロック/ミュートしても全文が表示され続けた。
@@ -755,7 +813,10 @@ export async function GET(req: Request) {
         take: BATCH_SIZE,
         include: { post: { include: includeWithMe } },
       });
-      if (batch.length === 0) break;
+      if (batch.length === 0) {
+        bookmarkExhausted = true;
+        break;
+      }
       cursor = { createdAt: batch[batch.length - 1].createdAt, id: batch[batch.length - 1].id };
       for (const bm of batch) {
         if (!bm.post) continue;
@@ -766,9 +827,13 @@ export async function GET(req: Request) {
         // 11:41 #2: ミュートワードに当たる投稿をブックマーク一覧からも除く。
         if (isMutedPost(p)) continue;
         kept.push({ bookmark: bm, post: p });
-        if (kept.length >= PAGE_SIZE) break;
+        // 余りは次ページのカーソルに使うため、バッチ内では 50 件で止めない
+        // (途中で止めると生カーソルが未精査の行を飛ばしてしまう)。
       }
-      if (batch.length < BATCH_SIZE) break;
+      if (batch.length < BATCH_SIZE) {
+        bookmarkExhausted = true;
+        break;
+      }
     }
     const pairs = kept.slice(0, PAGE_SIZE);
     const posts = pairs.map((x) => x.post);
@@ -777,32 +842,50 @@ export async function GET(req: Request) {
     bookmarkedIds = new Set(posts.map((p: any) => p.id));
     // P1-13: フォルダ移動 UI 用に、各投稿のフォルダも返す
     const metaByPost = new Map(pairs.map((x) => [x.post.id, x.bookmark]));
-    return NextResponse.json(
-      posts.map((p) => ({
+    const bookmarkHasMore = kept.length > PAGE_SIZE || !bookmarkExhausted;
+    // 余りがあるときの次カーソルはページ末尾のブックマーク (生カーソルだと余り分が消える)。
+    const bookmarkPageCursor =
+      kept.length > PAGE_SIZE
+        ? kept[PAGE_SIZE - 1].bookmark
+        : cursor;
+    return NextResponse.json({
+      posts: posts.map((p) => ({
         ...shape(p),
         bookmarkFolder: (metaByPost.get(p.id) as any)?.folder ?? "default",
         // カーソル用: ブックマーク自体の日時・id (投稿の日時ではない)。
         bookmarkCreatedAt: (metaByPost.get(p.id) as any)?.createdAt ?? null,
         bookmarkId: (metaByPost.get(p.id) as any)?.id ?? null,
-      }))
-    );
+      })),
+      hasMore: bookmarkHasMore,
+      nextCursor: bookmarkHasMore && bookmarkPageCursor ? new Date(bookmarkPageCursor.createdAt).toISOString() : null,
+      nextCursorId: bookmarkHasMore && bookmarkPageCursor ? bookmarkPageCursor.id : null,
+    });
   }
 
   if (scope === "likes") {
     if (!userId) return NextResponse.json([]);
+    // 2026-11-23 0341 #3: likes だけ無かった対象アカウントの鍵チェックを
+    // 他3スコープ (replies/media/user) と同じく先頭に入れる。
+    const likeTarget = await prisma.user.findUnique({ where: { id: userId }, select: { isPrivate: true } });
+    if (!likeTarget) return NextResponse.json({ posts: [], hasMore: false });
+    if (!canViewPrivateAccount({ meId, isAdmin, authorId: userId, authorPrivate: likeTarget.isPrivate, allowedAuthorIds })) {
+      return NextResponse.json({ posts: [], hasMore: false });
+    }
     // 複合カーソル (createdAt, id)。並びは「いいねした日時」順のため、
     // カーソルはリアクションの createdAt / id を使う (投稿の日時ではない)。
-    const where: any = { userId, emoji: "❤️" };
-    if (cursorDate) {
-      if (cursorIdParam) {
-        where.OR = [
-          { createdAt: { lt: cursorDate } },
-          { createdAt: cursorDate, id: { lt: cursorIdParam } },
-        ];
-      } else {
-        where.createdAt = { lt: cursorDate };
+    const likeBaseWhere: any = { userId, emoji: "❤️" };
+    const likeCursorWhere = (cursor: { createdAt: Date; id: string } | null): any => {
+      if (!cursor) return {};
+      if (cursor.id) {
+        return {
+          OR: [
+            { createdAt: { lt: cursor.createdAt } },
+            { createdAt: cursor.createdAt, id: { lt: cursor.id } },
+          ],
+        };
       }
-    }
+      return { createdAt: { lt: cursor.createdAt } };
+    };
     // B4 (修正): ミュート/ブロック・鍵アカ・可視性の除外を Prisma 側で行う。
     // 従来は 50 件取ってから JS で除外していたため、除外が多いと 50 件未満しか
     // 返らず「もっと見る」が出ない行き止まりになっていた。PostReaction.post は
@@ -822,19 +905,44 @@ export async function GET(req: Request) {
       if (likeHiddenAuthorIds.length > 0) postAnd.push({ authorId: { notIn: likeHiddenAuthorIds } });
       if (likeHiddenPostIds.length > 0) postAnd.push({ id: { notIn: likeHiddenPostIds } });
     }
-    if (postAnd.length > 0) where.post = { is: { AND: postAnd } };
-    // サーバー駆動の hasMore: 51 件取って 50 件返し、51 件目があれば次ページあり。
-    const likeReactions = await prisma.postReaction.findMany({
-      where,
-      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-      take: takeN(51),
-      include: { post: { include: includeWithMe } },
-    });
-    // 11:41 #2: ミュートワードに当たる投稿を除く。多め取得で補うため、
-    // hasMore の判定はフィルタ後に行う。
-    const visibleReactions = likeReactions.filter((r) => r.post && !isMutedPost(r.post));
-    const hasMore = visibleReactions.length > 50;
-    const page = visibleReactions.slice(0, 50);
+    if (postAnd.length > 0) likeBaseWhere.post = { is: { AND: postAnd } };
+    // 2026-11-23 0341 #5: ミュートワードで弾かれる分を補うため、他スコープと
+    // 同じ 5 バッチの補充ループにする (従来は 1 回の取得だけで、ミュートが多いと
+    // 50 件に届かず hasMore=false で奥のいいねが読めなくなっていた)。
+    // サーバー駆動の hasMore: 51 件目 (可視) があれば次ページあり。バッチが
+    // 枯渇したときは false。余りがあるときのカーソルはページ末尾のリアクション。
+    const LIKE_PAGE_SIZE = 50;
+    const LIKE_MAX_BATCHES = 5;
+    let likeCursor: { createdAt: Date; id: string } | null =
+      cursorDate ? { createdAt: cursorDate, id: cursorIdParam || "" } : null;
+    const visibleReactions: any[] = [];
+    let likeExhausted = false;
+    for (let b = 0; b < LIKE_MAX_BATCHES && visibleReactions.length <= LIKE_PAGE_SIZE; b++) {
+      const batch = await prisma.postReaction.findMany({
+        where: { ...likeBaseWhere, ...likeCursorWhere(likeCursor) },
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+        take: takeN(51),
+        include: { post: { include: includeWithMe } },
+      });
+      if (batch.length === 0) {
+        likeExhausted = true;
+        break;
+      }
+      likeCursor = { createdAt: batch[batch.length - 1].createdAt, id: batch[batch.length - 1].id };
+      visibleReactions.push(...batch.filter((r) => r.post && !isMutedPost(r.post)));
+      if (batch.length < takeN(51)) {
+        likeExhausted = true;
+        break;
+      }
+    }
+    const hasMore = visibleReactions.length > LIKE_PAGE_SIZE || !likeExhausted;
+    const page = visibleReactions.slice(0, LIKE_PAGE_SIZE);
+    // 余りがあるときの次ページカーソルはページ末尾のリアクション (生カーソルだと
+    // 余り分がスキップされる)。余りが無ければ生カーソル (hasMore=false なら未使用)。
+    const likePageCursor =
+      visibleReactions.length > LIKE_PAGE_SIZE
+        ? { createdAt: page[LIKE_PAGE_SIZE - 1].createdAt, id: page[LIKE_PAGE_SIZE - 1].id }
+        : likeCursor;
     const posts = page.map((r) => r.post);
     await applyReactionSummaries(posts, meId);
     await loadBookmarksFor(posts);
@@ -848,6 +956,8 @@ export async function GET(req: Request) {
         likeReactionId: reactionByPostId.get(p.id)?.id ?? null,
       })),
       hasMore,
+      nextCursor: hasMore && likePageCursor ? likePageCursor.createdAt.toISOString() : null,
+      nextCursorId: hasMore && likePageCursor ? likePageCursor.id : null,
     });
   }
 
@@ -860,12 +970,17 @@ export async function GET(req: Request) {
     if (!canView) return NextResponse.json([]);
     // B4: ミュート/ブロックした相手のメディア一覧は返さない
     if (userId !== meId && (await getExcludeIds()).has(userId)) return NextResponse.json([]);
+    // 2026-11-23 0341 #8: メディアタブにも投稿単位の feedHide を適用する。
+    const mediaHiddenPostIds = meId
+      ? (await prisma.feedHide.findMany({ where: { userId: meId }, select: { postId: true } }).catch(() => [] as { postId: string | null }[])).map((h) => h.postId).filter(Boolean) as string[]
+      : [];
     // 複合カーソル (createdAt, id)。
     // 19:41 #2: ミュートワードで弾かれる分を補うため、50 件集まるまで
     // 最大 5 バッチ繰り返し取得する (検索・ハッシュタグと同じ方式)。
     const buildWhere = (cursor: { createdAt: Date; id: string } | null) => {
       const w: any = {
         authorId: userId,
+        ...(mediaHiddenPostIds.length > 0 ? { id: { notIn: mediaHiddenPostIds } } : {}),
         // 注意: buildVisibilityWhere は { OR: [...] } を返すため、画像条件の OR と
         // 直接マージすると可視性条件が上書きされて限定投稿が漏れる。AND で包む。
         AND: [
@@ -930,6 +1045,10 @@ export async function GET(req: Request) {
     let cursor: { createdAt: Date; id: string } | null =
       cursorDate ? { createdAt: cursorDate, id: cursorIdParam || "" } : null;
     const collected: any[] = [];
+    // 2026-11-23 0341 #4: 走査上限での打ち切りをサーバー駆動の hasMore で返す
+    // (従来は配列のみで、クライアントが件数で判定していたため、動画密度が低いと
+    // 50 件未満で止まり奥の動画に到達できなかった)。
+    let videoExhausted = false;
     for (let b = 0; b < MAX_BATCHES && collected.length < PAGE_SIZE; b++) {
       // 2026-11-21 B8 #8: 返信は動画フィードに入れない（他スコープと同じく
       // parentId: null を付ける）。
@@ -948,7 +1067,10 @@ export async function GET(req: Request) {
         take: BATCH_SIZE,
         include: includeWithMe,
       });
-      if (found.length === 0) break;
+      if (found.length === 0) {
+        videoExhausted = true;
+        break;
+      }
       cursor = { createdAt: found[found.length - 1].createdAt, id: found[found.length - 1].id };
       collected.push(
         ...found.filter((p) => {
@@ -958,12 +1080,26 @@ export async function GET(req: Request) {
           return urls.some((u) => getAttachmentKind(u) === "video");
         })
       );
-      if (found.length < BATCH_SIZE) break;
+      if (found.length < BATCH_SIZE) {
+        videoExhausted = true;
+        break;
+      }
     }
     const page = collected.slice(0, PAGE_SIZE);
     await applyReactionSummaries(page, meId);
     await loadBookmarksFor(page);
-    return NextResponse.json(page.map(shape));
+    const videoHasMore = collected.length > PAGE_SIZE || !videoExhausted;
+    // 余りがあるときの次カーソルはページ末尾の収集済みアイテム。
+    const videoPageCursor =
+      collected.length > PAGE_SIZE
+        ? { createdAt: page[PAGE_SIZE - 1].createdAt, id: page[PAGE_SIZE - 1].id }
+        : cursor;
+    return NextResponse.json({
+      posts: page.map(shape),
+      hasMore: videoHasMore,
+      nextCursor: videoHasMore && videoPageCursor ? new Date(videoPageCursor.createdAt).toISOString() : null,
+      nextCursorId: videoHasMore && videoPageCursor ? videoPageCursor.id : null,
+    });
   }
 
   // P2-1: おすすめフィード (機械学習なしの重み付きランキング)。
@@ -1068,6 +1204,33 @@ export async function GET(req: Request) {
         : { notIn: excludeIds };
     }
   }
+  // 2026-11-23 1141 #1: 汎用テール (following/close/all) にも feedHide
+  // (興味なし) を適用する。従来は recommended 分岐とリポスト側にしか無く、
+  // タブ切替・リロードで隠した作者の投稿がフォロー中タブに復活していた。
+  // 作者単位は where.authorId と合成し (in リストなら絞り、無ければ notIn)、
+  // 投稿単位は where.id の notIn に入れる。リポスト側にも同じ除外を渡す。
+  let genericHiddenAuthorIds: string[] = [];
+  let genericHiddenPostIds: string[] = [];
+  if (meId) {
+    const hides = await prisma.feedHide.findMany({ where: { userId: meId }, select: { postId: true, authorId: true } }).catch(() => [] as { postId: string | null; authorId: string | null }[]);
+    genericHiddenAuthorIds = hides.map((h) => h.authorId).filter(Boolean) as string[];
+    genericHiddenPostIds = hides.map((h) => h.postId).filter(Boolean) as string[];
+  }
+  if (genericHiddenAuthorIds.length > 0) {
+    if (where.authorId?.in) {
+      where.authorId = { in: (where.authorId.in as string[]).filter((id: string) => !genericHiddenAuthorIds.includes(id)) };
+    } else if (where.authorId?.notIn) {
+      where.authorId = { notIn: [...(where.authorId.notIn as string[]), ...genericHiddenAuthorIds] };
+    } else {
+      where.authorId = { notIn: genericHiddenAuthorIds };
+    }
+  }
+  if (genericHiddenPostIds.length > 0) {
+    where.id = { notIn: genericHiddenPostIds };
+  }
+  const genericRepostExtraPostAnd: any[] = [];
+  if (genericHiddenAuthorIds.length > 0) genericRepostExtraPostAnd.push({ authorId: { notIn: genericHiddenAuthorIds } });
+  if (genericHiddenPostIds.length > 0) genericRepostExtraPostAnd.push({ id: { notIn: genericHiddenPostIds } });
 
   if (scope === "user" && userId) {
     // B4: ミュート/ブロックした相手のプロフィール投稿は返さない
@@ -1156,6 +1319,17 @@ export async function GET(req: Request) {
   // 19:41 #2: ミュートワードで弾かれる分を補うため、50 件集まるまで
   // 最大 5 バッチ繰り返し取得する (検索・ハッシュタグと同じ方式)。
   let posts: any[];
+  // 2026-11-23 1141 #5: 先頭ブースト済みアナウンスの ID は 2 ページ目以降の
+  // リポスト取得からも除外するため、分岐の前に 1 回だけ取る (初回ページの
+  // ブースト表示と 2 ページ目以降で同じ集合を使う)。
+  const announcementBoostCutoff = new Date(Date.now() - 60 * 60 * 1000);
+  const boostedAnnouncements = await prisma.post.findMany({
+    where: { ...where, isAnnouncement: true, createdAt: { gte: announcementBoostCutoff } },
+    orderBy: { createdAt: "desc" },
+    take: 5,
+    select: { id: true },
+  });
+  const boostedAnnouncementIds = boostedAnnouncements.map((a) => a.id);
   if (cursorDate) {
     // P0-9: 2ページ目以降は純粋な時系列（createdAt < cursor）で取る。
     // 従来の「120件取ってJSで管理者アナウンスを先頭に並べ替えて50件に切る」は、
@@ -1173,7 +1347,16 @@ export async function GET(req: Request) {
           take: BATCH_SIZE,
           include: includeWithMe,
         }),
-        withReposts ? fetchFeedReposts(cursor, BATCH_SIZE) : Promise.resolve([]),
+        withReposts
+          ? fetchFeedReposts(
+              cursor,
+              BATCH_SIZE,
+              [
+                ...(boostedAnnouncementIds.length > 0 ? [{ id: { notIn: boostedAnnouncementIds } }] : []),
+                ...genericRepostExtraPostAnd,
+              ]
+            )
+          : Promise.resolve([]),
       ]);
       if (found.length === 0 && foundReposts.length === 0) break;
       const batchMerged = foundReposts.length > 0 ? mergeFeedPosts(found, foundReposts) : found;
@@ -1187,7 +1370,6 @@ export async function GET(req: Request) {
     // Prisma の orderBy では「1時間以内のアナウンスだけ先頭に」という
     // 計算フィールドでの並べ替えができないため、2クエリで再現する。
     // 2ページ目以降はアナウンスも時系列に混ざる（cursor と矛盾しない）。
-    const announcementBoostCutoff = new Date(Date.now() - 60 * 60 * 1000);
     const announcements = await prisma.post.findMany({
       where: { ...where, isAnnouncement: true, createdAt: { gte: announcementBoostCutoff } },
       orderBy: { createdAt: "desc" },
@@ -1225,7 +1407,7 @@ export async function GET(req: Request) {
           take: BATCH_SIZE,
           include: includeWithMe,
         }),
-        withReposts ? fetchFeedReposts(cursor, BATCH_SIZE, repostExtraPostAnd) : Promise.resolve([]),
+        withReposts ? fetchFeedReposts(cursor, BATCH_SIZE, [...repostExtraPostAnd, ...genericRepostExtraPostAnd]) : Promise.resolve([]),
       ]);
       if (fill.length === 0 && foundReposts.length === 0) break;
       const batchMerged = foundReposts.length > 0 ? mergeFeedPosts(fill, foundReposts) : fill;
@@ -1456,6 +1638,13 @@ export async function POST(req: Request) {
           // 2026-11-19 03:41 連続スイープ D3: 引用先のセンシティブ判定に使う。
           isSensitive: true,
           author: { select: authorSelect },
+          // 2026-11-23 1141 #13: 引用枠に投票を出すため引用先の投票も取る。
+          poll: {
+            include: {
+              options: { include: { _count: { select: { votes: true } } } },
+              votes: { where: { userId: session.user.id }, select: { optionId: true, userId: true } },
+            },
+          },
         },
       },
     },
@@ -1469,8 +1658,19 @@ export async function POST(req: Request) {
 
   // 03:41 #1: 返信・引用の通知 preview は、受信者が新投稿を見られる場合だけ付ける。
   // フォロワー限定・親しい友達限定の投稿が、見られない相手への通知で漏れないようにする。
-  // public なら誰でも見られるため追加クエリなし。
+  // 2026-11-23 設定班 0741 #1: visibility が public でも、投稿者が鍵アカなら
+  // 非フォロワーには見られない (詳細ページ・フィードと同じ canViewPrivateAccount
+  // 判定)。従来は public なら即 true で、鍵アカの公開投稿の本文プレビュー
+  // (最大140字) が非フォロワーへのメンション/引用/返信/購読通知に漏れていた。
+  const authorIsPrivate = (await prisma.user.findUnique({ where: { id: session.user.id }, select: { isPrivate: true } }))?.isPrivate ?? false;
   const recipientCanViewNewPost = async (recipientId: string) => {
+    if (authorIsPrivate && recipientId !== session.user.id) {
+      const [recipient, followingIds] = await Promise.all([
+        prisma.user.findUnique({ where: { id: recipientId }, select: { isAdmin: true } }),
+        getFollowingIds(recipientId),
+      ]);
+      if (!recipient?.isAdmin && !followingIds.has(session.user.id)) return false;
+    }
     if (visibility === "public") return true;
     const [recipient, followingIds, closeFriendOwnerIds] = await Promise.all([
       prisma.user.findUnique({ where: { id: recipientId }, select: { isAdmin: true } }),
@@ -1565,7 +1765,7 @@ export async function POST(req: Request) {
     if (subs.length > 0) {
       // 2026-11-20 07:41 #2: 配信時もメンションと同じ可視性＋ブロック/ミュート
       // 除外を通す。購読後にブロックされても通知が届かないようにする
-      // (可視性は public 限定のため recipientCanViewNewPost は常に true)。
+      // (鍵アカの場合は recipientCanViewNewPost が非フォロワーを弾く)。
       let subIds = subs.map((s) => s.subscriberId);
       const viewable: string[] = [];
       for (const id of subIds) {
@@ -1702,6 +1902,11 @@ export async function POST(req: Request) {
 
   const result = {
     ...post,
+    // 2026-11-23 1141 #13: 引用先の投票も PollShape に整形する (生のまま
+    // 返すと PollDisplay の件数が NaN になる)。
+    quotePost: (post as any).quotePost
+      ? { ...(post as any).quotePost, poll: (post as any).quotePost.poll ? shapePoll((post as any).quotePost.poll, session.user.id) : null }
+      : null,
     poll: (post as any).poll ? shapePoll((post as any).poll, session.user.id) : null,
     reactions: [],
     liked: false,
