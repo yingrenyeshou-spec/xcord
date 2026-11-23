@@ -423,6 +423,28 @@ app.prepare().then(() => {
     io.to(`voice-list:${channelId}`).emit("voice:state", { channelId, participants });
   }
 
+  // 2026-11-24 0541 #14: 200msスロットルで弾かれた toggle の trailing 送信。
+  // channelId ごとにタイマーを1つだけ持つ (連打しても trailing は1回)。
+  // 即時ブロードキャストが走った時点で最新状態は送り済みのため、保留中の
+  // trailing は取り消してよい (cancelTrailingBroadcastVoiceState)。
+  const voiceTrailingBroadcastTimers = new Map(); // channelId -> タイマー
+  function scheduleTrailingBroadcastVoiceState(channelId) {
+    if (voiceTrailingBroadcastTimers.has(channelId)) return;
+    const t = setTimeout(() => {
+      voiceTrailingBroadcastTimers.delete(channelId);
+      broadcastVoiceState(channelId);
+    }, 200);
+    if (t.unref) t.unref();
+    voiceTrailingBroadcastTimers.set(channelId, t);
+  }
+  function cancelTrailingBroadcastVoiceState(channelId) {
+    const t = voiceTrailingBroadcastTimers.get(channelId);
+    if (t) {
+      clearTimeout(t);
+      voiceTrailingBroadcastTimers.delete(channelId);
+    }
+  }
+
   // グループ通話の参加状態をグループの部屋へ知らせる（通話中バナー用）。
   function broadcastGroupCallState(channelId) {
     if (!channelId.startsWith("group:")) return;
@@ -747,14 +769,56 @@ app.prepare().then(() => {
     const [userAId, userBId] = a < b ? [a, b] : [b, a];
     const friendship = await prisma.friendship.findUnique({
       where: { userAId_userBId: { userAId, userBId } },
-      select: { id: true },
+      select: { id: true, source: true },
     }).catch(() => null);
-    if (friendship) return true;
+    if (friendship) {
+      // 2026-11-24 0541 #1 (バックストップ): 自動成立の Friendship 行は
+      // 相互フォローが前提。フォロー解除時に行を消すのが本筋だが、この修正
+      // より前に陳腐化した行が DB にあると、ここだけで true になって通話が
+      // 通ってしまう。相互フォローが切れていたら行を消して false を返す。
+      // 手動のフレンド申請で成立した行はフォローと独立のためそのまま通す。
+      // (REST 側の areFriends にも同じ判定がある)
+      if (friendship.source === "auto-mutual-follow") {
+        const [fwd, rev] = await Promise.all([
+          prisma.follow.findUnique({ where: { followerId_followingId: { followerId: a, followingId: b } }, select: { followerId: true } }).catch(() => null),
+          prisma.follow.findUnique({ where: { followerId_followingId: { followerId: b, followingId: a } }, select: { followerId: true } }).catch(() => null),
+        ]);
+        if (!fwd || !rev) {
+          await prisma.friendship.delete({ where: { id: friendship.id } }).catch(() => null);
+          return false;
+        }
+      }
+      return true;
+    }
     const [fwd, rev] = await Promise.all([
       prisma.follow.findUnique({ where: { followerId_followingId: { followerId: a, followingId: b } }, select: { followerId: true } }).catch(() => null),
       prisma.follow.findUnique({ where: { followerId_followingId: { followerId: b, followingId: a } }, select: { followerId: true } }).catch(() => null),
     ]);
     return !!(fwd && rev);
+  }
+
+  // 2026-11-24 0541 #12: ユーザーの未終了DM通話を探す (ringing 90秒以内／
+  // 未終了の completed)。call:invite の二重発信ガード (1341 #1) と
+  // voice:join の DM通話中ガードで共用する。completed＋endedAt 未設定が
+  // クラッシュ等で残ると永久に弾いてしまうため、応答から 24時間以内の
+  // ものだけ見る。excludeUserId を渡すとその相手との通話は除外する
+  // (同じ相手への再送は通すため)。
+  async function findActiveDmCall(userId, excludeUserId) {
+    const ringingCutoff = new Date(Date.now() - 90 * 1000);
+    const activeCutoff = new Date(Date.now() - 24 * 60 * 60 * 1000);
+    const otherTo = excludeUserId ? { not: excludeUserId } : null;
+    const otherFrom = excludeUserId ? { not: excludeUserId } : null;
+    return prisma.dMCallLog.findFirst({
+      where: {
+        OR: [
+          { fromId: userId, ...(otherTo ? { toId: otherTo } : {}), status: "ringing", startedAt: { gt: ringingCutoff } },
+          { ...(otherFrom ? { fromId: otherFrom } : {}), toId: userId, status: "ringing", startedAt: { gt: ringingCutoff } },
+          { fromId: userId, ...(otherTo ? { toId: otherTo } : {}), status: "completed", endedAt: null, answeredAt: { gt: activeCutoff } },
+          { ...(otherFrom ? { fromId: otherFrom } : {}), toId: userId, status: "completed", endedAt: null, answeredAt: { gt: activeCutoff } },
+        ],
+      },
+      select: { id: true },
+    }).catch(() => null);
   }
 
   // DM の入力中表示 (dm:typing) のゲート (2026-11-21-2141-server #9)。
@@ -799,14 +863,18 @@ app.prepare().then(() => {
     return (pair.a === me && pair.b === other) || (pair.b === me && pair.a === other);
   }
 
-  // ---- 伝言ゲーム (Gartic Phone 風・Normal モードのみ) ----
+  // ---- 伝言ゲーム (Gartic Phone 風・4モード: normal / secret / knockoff / score) ----
   // 進行ルールは src/lib/gameState.ts と同一。規則を変更する場合は両方を同時に
   // 変更すること。サーバー (このマネージャ) が唯一の時計を持つ。クライアントの
   // タイマーは表示だけ。課題 (誰がどのチェーンの何を描く/書くか) は各プレイヤー
   // の user:<id> 部屋へ個別に送り、game:<id> ルーム全体には送らない。
   // (発表前にお題・絵が他のプレイヤーに漏れないようにするため)。
   // ステップの種類: step 0=お題(文)、奇数=絵、偶数(2以上)=推測文。全 N ステップで一周。
+  // Knock-Off だけ例外で step 0=絵、step 1=別チェーンの絵の模写、step 2 以降は通常進行。
   // ステップ s で order[p] はチェーン (p - s + N) % N を担当する。
+  // カスタムお題がある Normal / Secret / Score は開始時に step 0 を埋めて step 1 から始める。
+  // Secret は発表中 (reveal) の作者名を隠し、終了 (finished) 後に開示する。
+  // Score は発表ペイロードにチェーンごとのスコアと順位を付ける (DB には保存しない)。
   const GAME_TEXT_RE = /^[^\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]*$/u;
   const GAME_ACTIVE = new Set(["prompt", "drawing", "guessing"]);
   const gameTimers = new Map(); // gameId -> タイマー (ステップ締め切り)
@@ -883,18 +951,191 @@ app.prepare().then(() => {
     if (gameRateLimited("signal:" + kind + ":" + socketId + ":" + targetSocketId, limit, 1000)) return false;
     return true;
   }
-  function gameStepKind(stepIndex) {
+  // ---- Gartic モード (2026-11-24 A班: G-01/G-02/G-04/G-06/G-07/G-09) ----
+  // src/lib/gameState.ts と同じ規則の JS 再実装。規則を変更する場合は両方を同時に変更すること。
+  // [gartic-modes-begin]
+  const fs = require("fs");
+  const path = require("path");
+  // 固定お題リストは src/lib/garticPrompts.ts から起動時に読み取る (単一の真実の源)。
+  // 読めなければ内蔵の小リストにフォールバックする (お題が無ければ進行が止まるため)。
+  function loadGarticFixedPrompts() {
+    try {
+      const src = fs.readFileSync(path.join(__dirname, "src", "lib", "garticPrompts.ts"), "utf8");
+      const list = [...src.matchAll(/^\s*"((?:[^"\\]|\\.)*)",?\s*$/gm)].map((m) => m[1]).filter((s) => s.length > 0 && s.length <= 140);
+      if (list.length >= 20) return list;
+    } catch { /* フォールバックへ */ }
+    return ["宇宙でラーメンを食べる猫", "サーフィンするペンギン", "バレエを踊るゾウ", "サングラスをかけた犬", "空を飛ぶカメ", "ギターを弾くゴリラ", "雪だるまと友達になったシロクマ", "マラソン中のナマケモノ", "忍者になったハムスター", "王冠をかぶったカエル"];
+  }
+  const GARTIC_FIXED_PROMPTS = loadGarticFixedPrompts();
+  function normalizeGarticMode(mode) {
+    return mode === "secret" || mode === "knockoff" || mode === "score" ? mode : "normal";
+  }
+  function parseCustomPrompts(raw) {
+    const lines = Array.isArray(raw) ? raw.flatMap((s) => String(s ?? "").split("\n")) : String(raw ?? "").split("\n");
+    const seen = new Set();
+    const out = [];
+    for (const line of lines) {
+      const t = line.trim();
+      if (!t || seen.has(t)) continue;
+      seen.add(t);
+      out.push(t.slice(0, 140));
+      if (out.length >= 200) break;
+    }
+    return out;
+  }
+  function pickGamePrompts(customRaw, count, rng) {
+    const random = rng || Math.random;
+    const out = [];
+    const seen = new Set();
+    const push = (p) => { if (seen.has(p)) return false; seen.add(p); out.push(p); return true; };
+    for (const p of parseCustomPrompts(customRaw)) {
+      if (out.length >= count) return out;
+      push(p);
+    }
+    if (out.length >= count) return out;
+    const fixed = [...GARTIC_FIXED_PROMPTS];
+    for (let i = fixed.length - 1; i > 0; i--) {
+      const j = Math.floor(random() * (i + 1));
+      const tmp = fixed[i]; fixed[i] = fixed[j]; fixed[j] = tmp;
+    }
+    for (const p of fixed) {
+      if (out.length >= count) break;
+      push(p);
+    }
+    return out;
+  }
+  function djb2Hash(key) {
+    let h = 5381;
+    for (let i = 0; i < key.length; i++) h = ((h << 5) + h + key.charCodeAt(i)) >>> 0;
+    return h;
+  }
+  function knockoffSubjectForChain(gameId, chainPosition, totalChains, customRaw) {
+    const custom = parseCustomPrompts(customRaw);
+    const pool = custom.length > 0 ? custom : GARTIC_FIXED_PROMPTS;
+    const used = new Set();
+    let picked = pool[0];
+    for (let c = 0; c <= chainPosition; c++) {
+      let idx = djb2Hash(`${gameId}:${c}`) % pool.length;
+      if (used.size < pool.length) {
+        while (used.has(idx)) idx = (idx + 1) % pool.length;
+      }
+      used.add(idx);
+      if (c === chainPosition) picked = pool[idx];
+    }
+    return picked;
+  }
+  // ステップ s の秒数。絵なら drawSeconds、文 (お題・推測) なら guessSeconds。未指定なら roundLength。
+  function gameStepSecondsFor(game, stepIndex, mode) {
+    const kind = gameStepKind(stepIndex, mode);
+    const raw = kind === "drawing" ? (game.drawSeconds ?? game.roundLength) : (game.guessSeconds ?? game.roundLength);
+    const n = Number(raw);
+    if (!Number.isFinite(n)) return game.roundLength;
+    return Math.min(300, Math.max(10, Math.floor(n)));
+  }
+  function sanitizeGameCreateOptions(body) {
+    const sec = (v) => (typeof v === "number" && Number.isFinite(v) ? Math.min(300, Math.max(10, Math.floor(v))) : null);
+    return {
+      mode: normalizeGarticMode(body?.mode),
+      customPrompts: parseCustomPrompts(typeof body?.customPrompts === "string" ? body.customPrompts : "").join("\n"),
+      drawSeconds: sec(body?.drawSeconds),
+      guessSeconds: sec(body?.guessSeconds),
+    };
+  }
+  function buildGameStartPlan(game, playerCount, now) {
+    const mode = normalizeGarticMode(game.mode);
+    const custom = parseCustomPrompts(game.customPrompts);
+    const at = now || Date.now();
+    if (mode !== "knockoff" && custom.length > 0 && playerCount >= 2) {
+      const step = 1;
+      return { status: gameStepKind(step, mode), currentStep: step, stepEndsAt: new Date(at + gameStepSecondsFor(game, step, mode) * 1000), prefillPrompts: pickGamePrompts(custom, playerCount) };
+    }
+    const step = 0;
+    return { status: gameStepKind(step, mode), currentStep: step, stepEndsAt: new Date(at + gameStepSecondsFor(game, step, mode) * 1000), prefillPrompts: null };
+  }
+  // 空白を除いた正規化レーベンシュタイン類似度 (GameRevealModal の textSimilarity と同一)。
+  function garticTextSimilarity(a, b) {
+    const s = String(a).replace(/\s+/g, "");
+    const t = String(b).replace(/\s+/g, "");
+    if (s === t) return 1;
+    if (s.length === 0 || t.length === 0) return 0;
+    const dp = Array.from({ length: t.length + 1 }, (_, j) => j);
+    for (let i = 1; i <= s.length; i++) {
+      let prev = dp[0];
+      dp[0] = i;
+      for (let j = 1; j <= t.length; j++) {
+        const cur = dp[j];
+        dp[j] = Math.min(dp[j] + 1, dp[j - 1] + 1, prev + (s[i - 1] === t[j - 1] ? 0 : 1));
+        prev = cur;
+      }
+    }
+    return 1 - dp[t.length] / Math.max(s.length, t.length);
+  }
+  // 各チェーンのスコアと順位 (結果表示用。DB には保存しない)。
+  function computeGarticScores(chains) {
+    const rows = chains.map((chain) => {
+      const first = (chain.steps.find((s) => s.stepIndex === 0) || {}).text ?? null;
+      const textSteps = chain.steps.filter((s) => s.kind === "prompt" && s.stepIndex >= 2 && s.text);
+      const last = textSteps.length > 0 ? textSteps[textSteps.length - 1].text : null;
+      const score = first && last ? Math.round(garticTextSimilarity(first, last) * 100) : null;
+      return { chainId: chain.chainId, position: chain.position, score, rank: null, firstPrompt: first, lastGuess: last };
+    });
+    const scored = rows.filter((r) => r.score !== null).sort((a, b) => b.score - a.score);
+    let prevScore = null;
+    let prevRank = 0;
+    scored.forEach((r, i) => {
+      if (prevScore !== null && r.score === prevScore) r.rank = prevRank;
+      else { r.rank = i + 1; prevRank = i + 1; prevScore = r.score; }
+    });
+    return rows.sort((a, b) => a.position - b.position);
+  }
+  function hashStringSeed(str) {
+    let h = 2166136261;
+    for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619); }
+    return h >>> 0;
+  }
+  // 決定的シャッフル (mulberry32)。同じ seed 文字列ならいつも同じ並びになる (再送でも変わらない)。
+  function shuffleWithSeed(arr, seedStr) {
+    const out = [...arr];
+    let seed = hashStringSeed(seedStr);
+    const rnd = () => {
+      seed = (seed + 0x6d2b79f5) >>> 0;
+      let t = seed;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+    for (let i = out.length - 1; i > 0; i--) {
+      const j = Math.floor(rnd() * (i + 1));
+      const tmp = out[i]; out[i] = out[j]; out[j] = tmp;
+    }
+    return out;
+  }
+  // [gartic-modes-end]
+  function gameStepKind(stepIndex, mode) {
+    if (normalizeGarticMode(mode) === "knockoff") {
+      // G-07: s=0 は絵 (自由に描く)、s=1 は絵 (模写)。s>=2 は通常の交互進行。
+      if (stepIndex === 0 || stepIndex === 1) return "drawing";
+    }
     if (stepIndex === 0) return "prompt";
     return stepIndex % 2 === 1 ? "drawing" : "guessing";
   }
-  function gameStepDbKind(stepIndex) {
-    return gameStepKind(stepIndex) === "drawing" ? "drawing" : "prompt";
+  function gameStepDbKind(stepIndex, mode) {
+    return gameStepKind(stepIndex, mode) === "drawing" ? "drawing" : "prompt";
   }
-  function gameChainIndexForPlayer(playerIndex, stepIndex, total) {
+  // 回転の規則は全モード共通 (Knock-Off で変わるのは種類と元ネタのチェーンだけ)。
+  // mode 引数は gameState.ts との対応付けのためのもので、値は使わない。
+  function gameChainIndexForPlayer(playerIndex, stepIndex, total, _mode) {
     return (((playerIndex - stepIndex) % total) + total) % total;
   }
-  function gameAssigneeIndexForChain(chainIndex, stepIndex, total) {
+  function gameAssigneeIndexForChain(chainIndex, stepIndex, total, _mode) {
     return (chainIndex + stepIndex) % total;
+  }
+  // ステップ s の課題の元ネタがあるチェーン。Knock-Off の s=1 だけ 1 つ前のチェーンの s=0 の絵を模写する。
+  function gameSourceChainIndex(chainPosition, stepIndex, total, mode) {
+    if (normalizeGarticMode(mode) === "knockoff" && stepIndex === 1) {
+      return (((chainPosition - 1) % total) + total) % total;
+    }
+    return chainPosition;
   }
   function clearGameTimer(gameId) {
     const t = gameTimers.get(gameId);
@@ -918,7 +1159,12 @@ app.prepare().then(() => {
   function serializeGamePublic(game) {
     return {
       id: game.id, serverId: game.serverId, channelId: game.channelId, hostId: game.hostId,
-      status: game.status, roundLength: game.roundLength, maxPlayers: game.maxPlayers,
+      status: game.status,
+      // G-01/G-09: モードとフェーズ別秒数も公開する (customPrompts の生リストは出さない。
+      // お題の内容がロビーで漏れると、開始時のお題がバレてしまうため)。
+      mode: normalizeGarticMode(game.mode),
+      roundLength: game.roundLength, drawSeconds: game.drawSeconds ?? null, guessSeconds: game.guessSeconds ?? null,
+      maxPlayers: game.maxPlayers,
       currentStep: game.currentStep, totalSteps: gameTotalStepsOf(game),
       stepEndsAt: game.stepEndsAt ? new Date(game.stepEndsAt).toISOString() : null,
       players: gameOrderOf(game).map((p) => ({
@@ -937,28 +1183,40 @@ app.prepare().then(() => {
     if (myIndex < 0 || order[myIndex].leftAt) return null;
     const n = order.length;
     if (n === 0) return null;
+    const mode = normalizeGarticMode(game.mode);
     const stepIndex = game.currentStep;
-    const chainPosition = gameChainIndexForPlayer(myIndex, stepIndex, n);
+    const chainPosition = gameChainIndexForPlayer(myIndex, stepIndex, n, mode);
     const chain = (game.chains || []).find((c) => c.position === chainPosition);
     if (!chain) return null;
+    const kind = gameStepKind(stepIndex, mode);
+    const isCopyStep = mode === "knockoff" && stepIndex === 1;
+    const sourceChainPosition = gameSourceChainIndex(chainPosition, stepIndex, n, mode);
+    const sourceChain = sourceChainPosition === chainPosition
+      ? chain
+      : (game.chains || []).find((c) => c.position === sourceChainPosition);
     let sourceText = null;
     let sourceImageUrl = null;
-    if (stepIndex > 0) {
-      const prev = (chain.steps || []).find((s) => s.stepIndex === stepIndex - 1);
-      if (gameStepKind(stepIndex) === "drawing") sourceText = prev?.text ?? null;
+    if (stepIndex === 0 && mode === "knockoff") {
+      // G-07: 最初の絵の描くお題 (決定的に決まる。カスタム優先、なければ固定リスト)。
+      sourceText = knockoffSubjectForChain(game.id, chainPosition, n, game.customPrompts);
+    } else if (stepIndex > 0) {
+      const prev = (sourceChain?.steps || []).find((s) => s.stepIndex === stepIndex - 1);
+      if (isCopyStep) sourceImageUrl = prev?.imageUrl ?? null;
+      else if (kind === "drawing") sourceText = prev?.text ?? null;
       else sourceImageUrl = prev?.imageUrl ?? null;
     }
     const submitted = (chain.steps || []).some((s) => s.stepIndex === stepIndex && s.authorId === userId);
-    return { chainId: chain.id, chainPosition, stepIndex, kind: gameStepKind(stepIndex), sourceText, sourceImageUrl, submitted };
+    return { chainId: chain.id, chainPosition, stepIndex, kind, sourceText, sourceImageUrl, sourceChainPosition, isCopyStep, submitted };
   }
   function submittedUserIdsOf(game) {
     if (!GAME_ACTIVE.has(game.status)) return [];
     const order = gameOrderOf(game);
+    const mode = normalizeGarticMode(game.mode);
     const ids = [];
     for (let i = 0; i < order.length; i++) {
       const p = order[i];
       if (p.leftAt) continue;
-      const chainPosition = gameChainIndexForPlayer(i, game.currentStep, order.length);
+      const chainPosition = gameChainIndexForPlayer(i, game.currentStep, order.length, mode);
       const chain = (game.chains || []).find((c) => c.position === chainPosition);
       if (chain?.steps?.some((s) => s.stepIndex === game.currentStep && s.authorId === p.userId)) ids.push(p.userId);
     }
@@ -968,19 +1226,25 @@ app.prepare().then(() => {
     const order = gameOrderOf(game);
     const names = new Map(order.map((p) => [p.userId, p.user?.displayName || p.user?.username || "ユーザー"]));
     const total = gameTotalStepsOf(game);
-    return [...(game.chains || [])].sort((a, b) => a.position - b.position).map((chain) => {
+    const mode = normalizeGarticMode(game.mode);
+    // G-06: Secret の発表中は作者を隠す。終了 (finished) 後は開示する
+    // (この関数は reveal ペイロード用で、finished の結果は REST が返す)。
+    const hideAuthors = mode === "secret" && game.status === "reveal";
+    const chains = [...(game.chains || [])].sort((a, b) => a.position - b.position).map((chain) => {
       const steps = [];
       for (let s = 0; s < total; s++) {
         const step = (chain.steps || []).find((x) => x.stepIndex === s);
         if (step) {
-          steps.push({ stepIndex: s, kind: step.kind === "drawing" ? "drawing" : "prompt", authorId: step.authorId, authorName: names.get(step.authorId) || null, text: step.text ?? null, imageUrl: step.imageUrl ?? null, missing: false, missingReason: null });
+          steps.push({ stepIndex: s, kind: step.kind === "drawing" ? "drawing" : "prompt", authorId: hideAuthors ? null : step.authorId, authorName: hideAuthors ? null : (names.get(step.authorId) || null), text: step.text ?? null, imageUrl: step.imageUrl ?? null, missing: false, missingReason: null });
         } else {
-          const assignee = order[gameAssigneeIndexForChain(chain.position, s, order.length)];
-          steps.push({ stepIndex: s, kind: gameStepDbKind(s), authorId: assignee?.userId || null, authorName: assignee ? (names.get(assignee.userId) || null) : null, text: null, imageUrl: null, missing: true, missingReason: assignee?.leftAt ? "離脱" : "未提出" });
+          const assignee = order[gameAssigneeIndexForChain(chain.position, s, order.length, mode)];
+          steps.push({ stepIndex: s, kind: gameStepDbKind(s, mode), authorId: hideAuthors ? null : (assignee?.userId || null), authorName: hideAuthors ? null : (assignee ? (names.get(assignee.userId) || null) : null), text: null, imageUrl: null, missing: true, missingReason: assignee?.leftAt ? "離脱" : "未提出" });
         }
       }
-      return { chainId: chain.id, position: chain.position, originUserId: chain.originUserId, originName: names.get(chain.originUserId) || null, steps };
+      return { chainId: chain.id, position: chain.position, originUserId: hideAuthors ? "" : chain.originUserId, originName: hideAuthors ? null : (names.get(chain.originUserId) || null), steps };
     });
+    // G-06: Secret の発表中はチェーンの並び順も決定的にシャッフルする (再送でも同じ並び)。
+    return hideAuthors ? shuffleWithSeed(chains, `secret:${game.id}`) : chains;
   }
   function emitGameState(game) {
     // 公開 state はゲームルームだけでなく、チャンネルルームにも送る。
@@ -1002,7 +1266,11 @@ app.prepare().then(() => {
   function buildGameRevealPayload(game, index) {
     const chains = buildRevealChains(game);
     const chain = chains[index] || null;
-    return { gameId: game.id, index, total: chains.length, chain, chains };
+    const mode = normalizeGarticMode(game.mode);
+    // G-06: Secret の発表中は作者隠し。G-04: Score はチェーンごとのスコアと順位を付ける。
+    const authorsHidden = mode === "secret" && game.status === "reveal";
+    const scores = mode === "score" ? computeGarticScores(chains) : null;
+    return { gameId: game.id, index, total: chains.length, chain, chains, mode, authorsHidden, scores };
   }
   function emitGameReveal(game, index) {
     io.to(`game:${game.id}`).emit("game:reveal", buildGameRevealPayload(game, index));
@@ -1119,10 +1387,11 @@ app.prepare().then(() => {
       return "ok";
     }
     const nextStep = game.currentStep + 1;
-    const stepEndsAt = new Date(Date.now() + game.roundLength * 1000);
+    const mode = normalizeGarticMode(game.mode);
+    const stepEndsAt = new Date(Date.now() + gameStepSecondsFor(game, nextStep, mode) * 1000);
     const updated = await prisma.game.updateMany({
       where: { id: gameId, currentStep: game.currentStep, status: game.status },
-      data: { currentStep: nextStep, status: gameStepKind(nextStep), stepEndsAt },
+      data: { currentStep: nextStep, status: gameStepKind(nextStep, mode), stepEndsAt },
     });
     if (updated.count === 0) return "ok";
     const fresh = await loadGameFull(gameId);
@@ -1434,14 +1703,14 @@ app.prepare().then(() => {
               // ダッシュ攻撃: 本家は前半 11% / 後半 6% (発生 6F / 総 35F)。代表値 (前半) 11%。
               dash: { shieldBonus: 1, damage: 11, angleDeg: 60, baseKb: 458, growthKb: 4.32, shieldstunMult: 1.75, startup: fighterFr(6), active: fighterFr(7), recovery: fighterFr(22), electric: true, hits: [{ damage: 11, startupF: 6, activeF: 3, angleDeg: 60, baseKb: 458, growthKb: 4.32, shieldstunMult: 1.75 }, { damage: 6, startupF: 9, activeF: 4, angleDeg: 70, baseKb: 582, growthKb: 1.51, shieldstunMult: 1.75 }] }, // 前半 11% F6-8 / 後半 6% F9-12 (S-M7。本家)。196Z3 5-3: 角度 60°/70°・BKB70/KBG88・BKB100/KBG50 → 比率法 458/4.32・582/1.51。シールドストゥン倍率 1.75 (Dragdown)
               fsmash: { damage: 18, baseKb: 252, growthKb: 5.67, angleDeg: 45, startup: fighterFr(15), active: fighterFr(15), recovery: fighterFr(23), electric: true, hits: [{ damage: 15, startupF: 15, activeF: 2, baseKb: 283, growthKb: 4.69, angleDeg: 45 }, { damage: 18, startupF: 17, activeF: 3, baseKb: 252, growthKb: 5.67, angleDeg: 45 }, { damage: 12, startupF: 20, activeF: 10, baseKb: 262, growthKb: 5.39, angleDeg: 45 }] }, // 前半 15% F15-16 / クリーン 18% F17-19 / 後半 12% F20-29 (UFD。hits で実装済み)
-              usmash: { damage: 14, baseKb: 330, growthKb: 5.38, lift: 280, startup: fighterFr(10), active: fighterFr(8), recovery: fighterFr(26), electric: true, hits: [{ damage: 14, startupF: 10, activeF: 3, baseKb: 330, growthKb: 5.38, angleDeg: 87 }, { damage: 11, startupF: 13, activeF: 2, baseKb: 210, growthKb: 4.42, angleDeg: 85 }, { damage: 7, startupF: 15, activeF: 3, baseKb: 348, growthKb: 1.63, angleDeg: 80 }] }, // クリーン 14%・胴体。尻尾 13% / 中間 11% / 後半 7% は窓違いで未再現。138: 代表値を 11%→14% に訂正 (MOVE_ASSIGN P0-7)
+              usmash: { damage: 14, baseKb: 330, growthKb: 5.38, lift: 280, startup: fighterFr(10), active: fighterFr(8), recovery: fighterFr(26), electric: true, hitDir: "up", tipFrom: 60, hits: [{ damage: 14, tip: 13, startupF: 10, activeF: 3, baseKb: 330, growthKb: 5.38, angleDeg: 87 }, { damage: 11, startupF: 13, activeF: 2, baseKb: 210, growthKb: 4.42, angleDeg: 85 }, { damage: 7, startupF: 15, activeF: 3, baseKb: 348, growthKb: 1.63, angleDeg: 80 }] }, // F10-12 は胴体 14% / 尻尾 13% (C-0506-NEW4: 1段目に tip: 13)。2段目 11% F13-14 / 3段目 7% F15-17 は時間窓で実装済み。hitDir "up" + tipFrom 60 はガノンドロフ上スマと同型 (地上隣接は近、頭上は遠)。138: 代表値を 11%→14% に訂正 (MOVE_ASSIGN P0-7)
               dsmash: { damage: 13, baseKb: 472, growthKb: 3.63, startup: fighterFr(8), active: fighterFr(16), recovery: fighterFr(41), electric: true, hits: [{ damage: 2.0, startupF: 8, activeF: 2, baseKb: 397, growthKb: 0.45, angleDeg: 178 }, { damage: 2.0, startupF: 8, activeF: 2, baseKb: 397, growthKb: 0.45, angleDeg: 178, hitDir: "back" }, { damage: 2.0, startupF: 11, activeF: 2, baseKb: 397, growthKb: 0.45, angleDeg: 178 }, { damage: 2.0, startupF: 11, activeF: 2, baseKb: 397, growthKb: 0.45, angleDeg: 178, hitDir: "back" }, { damage: 2.0, startupF: 14, activeF: 2, baseKb: 397, growthKb: 0.45, angleDeg: 178 }, { damage: 2.0, startupF: 14, activeF: 2, baseKb: 397, growthKb: 0.45, angleDeg: 178, hitDir: "back" }, { damage: 2.0, startupF: 17, activeF: 2, baseKb: 397, growthKb: 0.45, angleDeg: 178 }, { damage: 2.0, startupF: 17, activeF: 2, baseKb: 397, growthKb: 0.45, angleDeg: 178, hitDir: "back" }, { damage: 2.0, startupF: 20, activeF: 2, baseKb: 397, growthKb: 0.45, angleDeg: 178 }, { damage: 2.0, startupF: 20, activeF: 2, baseKb: 397, growthKb: 0.45, angleDeg: 178, hitDir: "back" }, { damage: 3.0, startupF: 23, activeF: 1, baseKb: 472, growthKb: 3.63, angleDeg: 37 }, { damage: 3.0, startupF: 23, activeF: 1, baseKb: 472, growthKb: 3.63, angleDeg: 143, hitDir: "back" }] }, // 多段 2.0%x5 + フィニッシャー 3.0% (C-NEW-38: 回転多段のため各段に後ろ段を追加。後ろ段は同窓・hitDir back。フィニッシャー後ろ段は 143° で前方へ吹っ飛ばす (本家: 下スマは常にピカチュウの向いている方向へ吹っ飛ばす・SmashWiki))
               // 空中攻撃 (本家フレームデータ準拠): 下空中は 13% メテオ。
               // ピカチュウの空中攻撃は電気属性 (ヒットラグ 1.5 倍)。
-              nair: { damage: 8.9, baseKb: 414, growthKb: 2.91, angleDeg: 60, startup: fighterFr(3), active: fighterFr(12), recovery: fighterFr(23), landingLagF: 9, autocancel: [[37, Infinity]], electric: true, hits: [{ damage: 1.8, startupF: 3, activeF: 4, fixedKb: 45, angleDeg: 367 }, { damage: 1.8, startupF: 9, activeF: 4, fixedKb: 45, angleDeg: 367 }, { damage: 1.8, startupF: 15, activeF: 4, fixedKb: 45, angleDeg: 367 }, { damage: 3.5, startupF: 21, activeF: 2, baseKb: 414, growthKb: 2.91, angleDeg: 60 }] }, // 196A: 多段窓 F3-6/9-12/15-18/21-22 (UFD。旧 3F間隔 F3/6/9 はスマブラ4時代の値で F15-18 段が欠落)。多段 1.8%x3 + 〆 3.5% (合計 8.9%。SmashWiki・Dragdown。UFD の 1.7% は不採用)
+              nair: { damage: 8.9, baseKb: 414, growthKb: 2.91, angleDeg: 60, startup: fighterFr(3), active: fighterFr(12), recovery: fighterFr(23), landingLagF: 9, autocancel: [[37, Infinity]], electric: true, hits: [{ damage: 1.8, startupF: 3, activeF: 4, fixedKb: 45, carry: true, angleDeg: 367 }, { damage: 1.8, startupF: 9, activeF: 4, fixedKb: 45, carry: true, angleDeg: 367 }, { damage: 1.8, startupF: 15, activeF: 4, fixedKb: 45, carry: true, angleDeg: 367 }, { damage: 3.5, startupF: 21, activeF: 2, baseKb: 414, growthKb: 2.91, angleDeg: 60 }] }, // 196A: 多段窓 F3-6/9-12/15-18/21-22 (UFD。旧 3F間隔 F3/6/9 はスマブラ4時代の値で F15-18 段が欠落)。多段 1.8%x3 + 〆 3.5% (合計 8.9%。SmashWiki・Dragdown。UFD の 1.7% は不採用) S-0306-NEW1: 367°段に carry: true (オートリンク運び)。
               fair: { damage: 11.8, baseKb: 363, growthKb: 3.96, angleDeg: 48, startup: fighterFr(11), active: fighterFr(17), recovery: fighterFr(13), landingLagF: 12, autocancel: [[1, 4], [32, Infinity]], electric: true, hits: [{ damage: 1.4, startupF: 11, activeF: 3, fixedKb: 50, angleDeg: 35 }, { damage: 1.4, startupF: 14, activeF: 3, fixedKb: 45, angleDeg: 290 }, { damage: 1.4, startupF: 17, activeF: 3, fixedKb: 35, angleDeg: 60 }, { damage: 1.4, startupF: 20, activeF: 3, fixedKb: 35, angleDeg: 280 }, { damage: 1.4, startupF: 23, activeF: 3, fixedKb: 35, angleDeg: 280 }, { damage: 4.8, startupF: 27, activeF: 1, baseKb: 363, growthKb: 3.96, angleDeg: 48 }] }, // 多段 1.4%x5 + フィニッシャー 4.8%。本家は初段 F11・総 41F (UFD。旧 F10・総 40F は誤り)。多段は SmashWiki・Dragdown の 1.4% (UFD の 1.3% は不採用)
-              bair: { damage: 8.6, baseKb: 376, growthKb: 3.38, angleDeg: 45, startup: fighterFr(4), active: fighterFr(22), recovery: fighterFr(17), landingLagF: 18, autocancel: [[1, 3], [38, Infinity]], electric: true, hits: [{ damage: 1.0, startupF: 4, activeF: 2, fixedKb: 40, angleDeg: 367 }, { damage: 1.0, startupF: 8, activeF: 2, fixedKb: 40, angleDeg: 367 }, { damage: 1.0, startupF: 12, activeF: 2, fixedKb: 40, angleDeg: 367 }, { damage: 1.0, startupF: 16, activeF: 2, fixedKb: 40, angleDeg: 367 }, { damage: 1.0, startupF: 20, activeF: 2, fixedKb: 40, angleDeg: 367 }, { damage: 3.6, startupF: 24, activeF: 2, baseKb: 376, growthKb: 3.38, angleDeg: 45 }], landingHit: { damage: 4.0, radius: 60, baseKb: 356, growthKb: 1.81, angleDeg: 361 } }, // 多段 1.0%x5 + フィニッシャー 3.6% + 着地 4.0%。〆は SmashWiki・Dragdown の 3.6% (UFD の 3.5% は不採用)
-              uair: { damage: 6, lift: 230, baseKb: 376, growthKb: 3.41, angleDeg: 68, startup: fighterFr(4), active: fighterFr(5), recovery: fighterFr(17), landingLagF: 14, autocancel: [[1, 3], [18, Infinity]], electric: true, hits: [{ damage: 6, startupF: 4, activeF: 3, baseKb: 376, growthKb: 3.41, angleDeg: 68 }, { damage: 4, startupF: 7, activeF: 2, baseKb: 300, growthKb: 1.81, angleDeg: 55 }] }, // 前半 6% / 中間 5% / 後半 4% は窓違いで未再現 (前半代表値)
+              bair: { damage: 8.6, baseKb: 376, growthKb: 3.38, angleDeg: 45, startup: fighterFr(4), active: fighterFr(22), recovery: fighterFr(17), landingLagF: 18, autocancel: [[1, 3], [38, Infinity]], electric: true, hits: [{ damage: 1.0, startupF: 4, activeF: 2, fixedKb: 40, carry: true, angleDeg: 367 }, { damage: 1.0, startupF: 8, activeF: 2, fixedKb: 40, carry: true, angleDeg: 367 }, { damage: 1.0, startupF: 12, activeF: 2, fixedKb: 40, carry: true, angleDeg: 367 }, { damage: 1.0, startupF: 16, activeF: 2, fixedKb: 40, carry: true, angleDeg: 367 }, { damage: 1.0, startupF: 20, activeF: 2, fixedKb: 40, carry: true, angleDeg: 367 }, { damage: 3.6, startupF: 24, activeF: 2, baseKb: 376, growthKb: 3.38, angleDeg: 45 }], landingHit: { damage: 4.0, radius: 60, baseKb: 356, growthKb: 1.81, angleDeg: 361 } }, // 多段 1.0%x5 + フィニッシャー 3.6% + 着地 4.0%。〆は SmashWiki・Dragdown の 3.6% (UFD の 3.5% は不採用) S-0306-NEW1: 367°段に carry: true (オートリンク運び)。
+              uair: { damage: 6, lift: 230, baseKb: 376, growthKb: 3.41, angleDeg: 68, startup: fighterFr(4), active: fighterFr(5), recovery: fighterFr(17), landingLagF: 14, autocancel: [[1, 3], [18, Infinity]], electric: true, hits: [{ damage: 6, tip: 5, startupF: 4, activeF: 3, baseKb: 376, growthKb: 3.41, angleDeg: 68 }, { damage: 4, startupF: 7, activeF: 2, baseKb: 300, growthKb: 1.81, angleDeg: 55 }] }, // F4-6 は尻尾 6% / 先端 5% (C-0506-NEW4: 1段目に tip: 5)。2段目 4% F7-8 は不変。tipFrom は既定 (reach 28 + radius 38/2 = 47px)
               dair: { damage: 13, baseKb: 142, growthKb: 4.44, angleDeg: 361, startup: fighterFr(14), active: fighterFr(13), recovery: fighterFr(20), landingLagF: 22, autocancel: [[38, Infinity]], spike: true, meteorFrames: [13, 14], meteorBaseKb: 111, meteorGrowthKb: 4.87, electric: true, landingHit: { damage: 4.0, radius: 60, baseKb: 375, growthKb: 2.27 }, damageFalloff: [{ fromF: 15, damage: 12 }] }, // §4: メテオは最初の 2F (F14-15) のみ (本家)。後半 12% (F16〜) は通常判定。着地 4.0%。C-NEW-10: meteorFrames は zoneFrame 表記 (実F-1) のため [13,14] = 実F14-15。旧 [13,15] は実F16 までメテオになっていた。
           },
           specials: {
@@ -1478,18 +1747,18 @@ app.prepare().then(() => {
           moves: {
               jab: { damage: 1.8, baseKb: 138, growthKb: 0.36, startup: fighterFr(2), active: fighterFr(1), recovery: fighterFr(11) }, // 3連ジャブ (弱1 1.8% F2・総 14F、弱2 1.6% F3・総 15F、フィニッシャー 3.0% F3-4・総 39F)。連段は jabChain で実装 (S-M8)。
               // 強攻撃: 発生は速いがリーチは短い。
-              ftilt: { damage: 8, startup: fighterFr(5), active: fighterFr(4), recovery: fighterFr(14), baseKb: 310, growthKb: 3.78, angleDeg: 361, lift: 120, reach: 36, radius: 30 }, // 本家: 8%（先端 7%）・361°・BKB 40・KBG 100 → 比率法 310/3.78。先端 7% は距離違いで未再現
-              utilt: { damage: 5, startup: fighterFr(4), active: fighterFr(7), recovery: fighterFr(9), baseKb: 210, growthKb: 2.5, lift: 220, reach: 28, radius: 34 }, // 後半 4%。脚無敵 4-10F はエンジンに表現なし
+              ftilt: { damage: 8, tip: 7, tipFrom: 60, startup: fighterFr(5), active: fighterFr(4), recovery: fighterFr(14), baseKb: 310, growthKb: 3.78, angleDeg: 361, lift: 120, reach: 36, radius: 30 }, // 本家: 根元 8% / 先端 7% (C-0506-NEW5: tip: 7)。tipFrom 60 (既定 51px だと隣接でも先端になるため。ファルコン横強と同値)。角度付き横強でも先端 7% が出る (angleDamage が無い場合 fighterResolveZoneHit は汎用 tip 経路にフォールスルー)
+              utilt: { damage: 5, startup: fighterFr(4), active: fighterFr(7), recovery: fighterFr(9), baseKb: 210, growthKb: 2.5, lift: 220, reach: 28, radius: 34, damageFalloff: [{ damage: 4, fromF: 5 }] }, // 前半 5% F4-5 / 後半 4% F6-10 (C-0506-NEW5: damageFalloff。fromF は zoneFrame 表記 (実F-1) のため F6 → 5)。脚無敵 4-10F はエンジンに表現なし
               dtilt: { damage: 6, startup: fighterFr(4), active: fighterFr(3), recovery: fighterFr(13), baseKb: 190, growthKb: 2.3, lift: 80, reach: 34, radius: 28 },
               // ダッシュ攻撃: 本家は前半 12% / 中間 9% / 後半 6% (発生 9F / 総 51F)。代表値 (前半) 12%。
               dash: { shieldBonus: 1, damage: 12, angleDeg: 46, baseKb: 506, growthKb: 3.75, startup: fighterFr(9), active: fighterFr(26), recovery: fighterFr(16), hits: [{ damage: 12, startupF: 9, activeF: 9, angleDeg: 46, baseKb: 506, growthKb: 3.75 }, { damage: 9, startupF: 18, activeF: 9, angleDeg: 76, baseKb: 475, growthKb: 2.08 }, { damage: 6, startupF: 27, activeF: 8, angleDeg: 76, baseKb: 475, growthKb: 1.51 }] }, // 12% F9-17 / 9% F18-26 / 6% F27-34 (S-M7。本家)。196Z3 5-3: 角度 46°/76°/76°・BKB82/KBG71・BKB80/KBG50・BKB80/KBG50 → 比率法 506/3.75・475/2.08・475/1.51
               fsmash: { damage: 15, baseKb: 370, growthKb: 4.3, reach: 52, radius: 38, startup: fighterFr(13), active: fighterFr(7), recovery: fighterFr(27), damageFalloff: [{ damage: 11, fromF: 15 }] }, // 前半 15% F13-15 / 後半 11% F16-19 (UFD。C-NEW-30。damageFalloff で追加。KB は前半値 370/4.3 のまま)
-              usmash: { damage: 15, baseKb: 350, growthKb: 6.68, lift: 280, startup: fighterFr(12), active: fighterFr(6), recovery: fighterFr(27), hits: [{ damage: 15, startupF: 12, activeF: 3, baseKb: 350, growthKb: 6.68 }, { damage: 14, startupF: 15, activeF: 2, baseKb: 126, growthKb: 5.92 }, { damage: 13, startupF: 17, activeF: 1, baseKb: 69, growthKb: 2.95 }] }, // K-10: 15% F12-14 / 14% F15-16 / 13% F17 (UFD)。総 45F 維持 (12+6+27)。
+              usmash: { damage: 15, baseKb: 350, growthKb: 6.68, lift: 280, startup: fighterFr(12), active: fighterFr(6), recovery: fighterFr(27), hitDir: "up", tipFrom: 60, hits: [{ damage: 15, tip: 14, startupF: 12, activeF: 3, baseKb: 350, growthKb: 6.68 }, { damage: 14, tip: 13, startupF: 15, activeF: 2, baseKb: 126, growthKb: 5.92 }, { damage: 13, tip: 12, startupF: 17, activeF: 1, baseKb: 69, growthKb: 2.95 }] }, // K-10: 15% F12-14 / 14% F15-16 / 13% F17 (UFD)。各段の先端は 14% / 13% / 12% (C-0506-NEW5)。hitDir "up" + tipFrom 60 はガノンドロフ上スマと同型。総 45F 維持 (12+6+27)。
               dsmash: { damage: 14, baseKb: 340, growthKb: 5.68, startup: fighterFr(7), active: fighterFr(13), recovery: fighterFr(30), hits: [{ damage: 14, startupF: 7, activeF: 5, baseKb: 340, growthKb: 5.68 }, { damage: 14, startupF: 7, activeF: 5, baseKb: 340, growthKb: 5.68, hitDir: "back" }, { damage: 10, startupF: 12, activeF: 8, baseKb: 340, growthKb: 4.26 }, { damage: 10, startupF: 12, activeF: 8, baseKb: 340, growthKb: 4.26, hitDir: "back" }] }, // K-11: 14% F7-11 / 10% F12-19 (UFD)。総 50F 維持。脚無敵 2-11F はエンジンに表現なし (C-NEW-38: スプリットキックで前後両方に当たる・SmashWiki。各段に後ろ段を追加)
               // 空中攻撃 (本家フレームデータ準拠): 空Nは 8F 発生・10%、空後は 6F 発生・13%、
               // 空下は多段ドリル (メテオではない)。5 回ジャンプは回を追うごとに低くなる (本家通り)。
               nair: { damage: 10, baseKb: 261, growthKb: 5.30, angleDeg: 46, startup: fighterFr(8), active: fighterFr(25), recovery: fighterFr(19), landingLagF: 6, autocancel: [[1, 3], [49, Infinity]], hits: [{ damage: 10, startupF: 8, activeF: 2, baseKb: 261, growthKb: 5.30, angleDeg: 46 }, { damage: 8, startupF: 10, activeF: 4, baseKb: 232, growthKb: 3.40 }, { damage: 6, startupF: 14, activeF: 5, baseKb: 244, growthKb: 2.72 }, { damage: 4, startupF: 19, activeF: 14, baseKb: 252, growthKb: 2.04 }] }, // 196A: 10% F8-9 / 8% F10-13 / 6% F14-18 / 4% F19-32 (UFD。旧は 10% 一律)
-              fair: { damage: 14, baseKb: 258, growthKb: 4.47, startup: fighterFr(10), active: fighterFr(18), recovery: fighterFr(19), landingLagF: 8, autocancel: [[1, 9], [41, Infinity]], hits: [{ damage: 4.0, startupF: 10, activeF: 2, baseKb: 279, growthKb: 0.88, angleDeg: 53 }, { damage: 4.0, startupF: 17, activeF: 2, baseKb: 186, growthKb: 0.68, angleDeg: 367 }, { damage: 6.0, startupF: 25, activeF: 3, baseKb: 258, growthKb: 4.47 }] }, // 196A: ヒット1・2 は F10-11/F17-18 (各2F。UFD。旧 3F は 1F 長い)。ヒット3 F25-27 は 3F のまま
+              fair: { damage: 14, baseKb: 258, growthKb: 4.47, startup: fighterFr(10), active: fighterFr(18), recovery: fighterFr(19), landingLagF: 8, autocancel: [[1, 9], [41, Infinity]], hits: [{ damage: 4.0, startupF: 10, activeF: 2, baseKb: 279, growthKb: 0.88, angleDeg: 53 }, { damage: 4.0, startupF: 17, activeF: 2, baseKb: 186, growthKb: 0.68, carry: true, angleDeg: 367 }, { damage: 6.0, startupF: 25, activeF: 3, baseKb: 258, growthKb: 4.47 }] }, // 196A: ヒット1・2 は F10-11/F17-18 (各2F。UFD。旧 3F は 1F 長い)。ヒット3 F25-27 は 3F のまま S-0306-NEW1: 2段目 367° に carry: true (オートリンク運び)。
               bair: { damage: 13, baseKb: 110, growthKb: 5.89, startup: fighterFr(6), active: fighterFr(7), recovery: fighterFr(27), landingLagF: 10, autocancel: [[1, 2], [32, Infinity]], hits: [{ damage: 13, startupF: 6, activeF: 3, baseKb: 110, growthKb: 5.89 }, { damage: 8, startupF: 9, activeF: 4, baseKb: 78, growthKb: 4.23 }] }, // 196A: 13% F6-8 / 8% F9-12 (UFD)。持続 4F→7F・後隙 30F→27F (総 40F 維持。旧は判定 F6-9 のみで F10-12 が欠落)
               uair: { damage: 10, lift: 220, baseKb: 175, growthKb: 5.21, angleDeg: 70, startup: fighterFr(8), active: fighterFr(6), recovery: fighterFr(21), landingLagF: 7, autocancel: [[1, 7], [20, Infinity]] },
               dair: { damage: 8.0, baseKb: 221, growthKb: 1.66, startup: fighterFr(18), active: fighterFr(18), recovery: fighterFr(18), landingLagF: 16, autocancel: [[1, 17], [48, Infinity]], hits: [{ damage: 1.2, startupF: 18, activeF: 2, baseKb: 213, growthKb: 1.25 }, { damage: 1.2, startupF: 21, activeF: 2, baseKb: 213, growthKb: 1.25 }, { damage: 1.2, startupF: 24, activeF: 2, baseKb: 213, growthKb: 1.25 }, { damage: 1.2, startupF: 27, activeF: 2, baseKb: 213, growthKb: 1.25 }, { damage: 1.2, startupF: 30, activeF: 2, baseKb: 213, growthKb: 1.25 }, { damage: 2.0, startupF: 34, activeF: 1, spike: true, baseKb: 221, growthKb: 1.66 }], landingHit: { damage: 2.0, radius: 60, fixedKb: 40, angleDeg: 60 } }, // §4: 多段ドリル 1.2%x5 + 2.0% + 着地 2.0% (UFD 準拠。C-NEW-37: 1.3%→1.2% に修正。合計 8.5%→8.0%)。最終段 (F34, 2.0%) だけがメテオ (本家)。196A: 最終段は F34 のみ 1F (旧 2F は 1F 長い)。C-NEW-12: 着地ヒット角度 60° (本家。fox fair と同型)。
@@ -1684,7 +1953,7 @@ app.prepare().then(() => {
               utilt: { damage: 4.0, fixedKb: 150, angleDeg: 110, startup: fighterFr(8), active: fighterFr(16), recovery: fighterFr(16), baseKb: 447, growthKb: 3.06, lift: 200, reach: 30, radius: 38,
                   hits: [
                       { damage: 4.0, startupF: 8, activeF: 2, fixedKb: 150, angleDeg: 110 },
-                      { damage: 1.0, startupF: 10, activeF: 10, fixedKb: 20, angleDeg: 367 },
+                      { damage: 1.0, startupF: 10, activeF: 10, fixedKb: 20, carry: true, angleDeg: 367 }, // S-0306-NEW1: 367°段に carry: true (オートリンク運び)
                       { damage: 1.0, startupF: 20, activeF: 4, baseKb: 447, growthKb: 3.06, angleDeg: 90 },
                   ] },
               // 下強: 6.0% F8-14。早 F8-9 (75°)、中 F10-11 (82°)、遅 F12-14 (85°)。
@@ -1723,7 +1992,7 @@ app.prepare().then(() => {
               // 着地隙 12F・AC F1-3・F42〜。
               fair: { damage: 2.0, baseKb: 398, growthKb: 0.38, angleDeg: 367, startup: fighterFr(7), active: fighterFr(8), recovery: fighterFr(32), landingLagF: 12, autocancel: [[1, 3], [42, Infinity]],
                   hits: [
-                      { damage: 2.0, startupF: 7, activeF: 2, baseKb: 398, growthKb: 0.38, angleDeg: 367 },
+                      { damage: 2.0, startupF: 7, activeF: 2, baseKb: 398, growthKb: 0.38, carry: true, angleDeg: 367 }, // S-0306-NEW1: 367°段に carry: true (オートリンク運び)
                       { damage: 5.0, startupF: 12, activeF: 3, baseKb: 366, growthKb: 3.31, angleDeg: 361 },
                   ] },
               // 空後: 9.0% F7-8・43°・BKB 54/KBG 90 → 375/3.74。総 31F・着地隙 9F・(検証 E1)
@@ -1911,7 +2180,7 @@ app.prepare().then(() => {
               // ないため全判定に spike (近似)。
               fair: { damage: 10.5, baseKb: 348, growthKb: 2.97, meteorFrames: [9, 10], meteorDamage: 12, meteorBaseKb: 170, meteorGrowthKb: 2.74, startup: fighterFr(8), active: fighterFr(5), recovery: fighterFr(18), landingLagF: 12, autocancel: [[1, 2], [20, Infinity]], reach: 48, spike: true }, // AC 1-2/20+ (S-M12。本家)。判定 F8-9 (弱・非メテオ) / F10-11 (強メテオ 12%。196Z3 3-1 D4: meteorFrames で窓を限定。旧は全窓がメテオだった。F9 の弱メテオ (10.5%) は 1F のため F8-9 に丸めた近似。F12 は遅ヒットで非メテオ (UFD: スパイクは F9・F10-11 のみ。C-NEW-31。旧 [9,12] は F12 までメテオにしていた)。meteorFrames は zoneFrame (0-based。F10=9) のため [9,10]。他技の meteorFrames/tipFrames は実Fをそのまま書いたものが多く 1F 遅れている疑いあり (別途調査)。なお STEVE_TOOL_DAMAGE が木 12.0% で上書きするため実ダメージは全窓 12.0% (def の 10.5 は死に値)。メテオ窓の違いはふっとび (170/2.74・270°) のみ。ダイヤ等では meteorDamage 12 がツール値 (16.2) を下回るため要再考)。総 31F / 着地隙 12F (UFD。196C: 旧 active 4F/recovery 19F)
               bair: { damage: 11.5, baseKb: 351, growthKb: 4.33, angleDeg: 50, startup: fighterFr(12), active: fighterFr(5), recovery: fighterFr(30), landingLagF: 12, autocancel: [[1, 4], [22, Infinity]], reach: 52 }, // CHAR_SIZES_GRABS §4-2: 後空ツルハシ 9.8u は前空 9.0u より長い。判定 F12-13 (早) / F14-16 (遅)。AC 1-4/22+。総 47F / 着地隙 12F (UFD。196C: 旧 active 4F/recovery 31F)
-              uair: { damage: 6.5, baseKb: 332, growthKb: 2.44, angleDeg: 71, startup: fighterFr(4), active: fighterFr(5), recovery: fighterFr(4), landingLagF: 10, lift: 220 }, // 木 6.5% (旧 7.15 は石の値)
+              uair: { damage: 6.5, baseKb: 332, growthKb: 2.44, angleDeg: 71, startup: fighterFr(4), active: fighterFr(5), recovery: fighterFr(4), landingLagF: 10, autocancel: [[1, 1], [14, Infinity]], lift: 220 }, // 木 6.5% (旧 7.15 は石の値)。AC 1/14+ (S-0306-NEW2。UFD)
               // 空下: 本家 18.0% / 20F / 59F / 18F。金床 (鉄 1 を消費。鉄がないと 19F の失敗モーション)。
               // 着地した瞬間 (F1) に着地判定が出る (本家 §5)。着地判定は金床の胴体 10.0% とする。近似値（未確認）。
               // F25 から金床を飛び降りられる (ジャンプで技を中断する。エンジン側で実装)。
@@ -3137,7 +3406,7 @@ app.prepare().then(() => {
               // 多段 1.5%・367°・固定KB 40 (再ヒット間隔 5F、F13/18/23/28/33) + 〆 F44 3%・45°・BKB 40/KBG 210。
               // 最小総 85F (FAF 86)。連打で延長し最大総 107F、反射窓も F13-60 まで延長。
               // 反射窓 F13-35 (最小時)。多段ヒットにヒットラグなし・シールドラグあり (本家)。
-              side: { name: "アームローター", desc: "腕を回転させて多段ヒット。飛び道具を反射する", behavior: "armRotor", damage: 3, baseKb: 416, growthKb: 3.97, angleDeg: 45, lift: 120, startup: fighterFr(13), active: fighterFr(32), recovery: fighterFr(40), reach: 40, radius: 40, reflectWindow: [13 / 60, 35 / 60], hits: [{ damage: 1.5, startupF: 13, activeF: 1, fixedKb: 40, angleDeg: 367 }, { damage: 1.5, startupF: 18, activeF: 1, fixedKb: 40, angleDeg: 367 }, { damage: 1.5, startupF: 23, activeF: 1, fixedKb: 40, angleDeg: 367 }, { damage: 1.5, startupF: 28, activeF: 1, fixedKb: 40, angleDeg: 367 }, { damage: 1.5, startupF: 33, activeF: 1, fixedKb: 40, angleDeg: 367 }, { damage: 3, startupF: 44, activeF: 1, baseKb: 416, growthKb: 3.97, angleDeg: 45 }] },
+              side: { name: "アームローター", desc: "腕を回転させて多段ヒット。飛び道具を反射する", behavior: "armRotor", damage: 3, baseKb: 416, growthKb: 3.97, angleDeg: 45, lift: 120, startup: fighterFr(13), active: fighterFr(32), recovery: fighterFr(40), reach: 40, radius: 40, reflectWindow: [13 / 60, 35 / 60], hits: [{ damage: 1.5, startupF: 13, activeF: 1, fixedKb: 40, carry: true, angleDeg: 367 }, { damage: 1.5, startupF: 18, activeF: 1, fixedKb: 40, carry: true, angleDeg: 367 }, { damage: 1.5, startupF: 23, activeF: 1, fixedKb: 40, carry: true, angleDeg: 367 }, { damage: 1.5, startupF: 28, activeF: 1, fixedKb: 40, carry: true, angleDeg: 367 }, { damage: 1.5, startupF: 33, activeF: 1, fixedKb: 40, carry: true, angleDeg: 367 }, { damage: 3, startupF: 44, activeF: 1, baseKb: 416, growthKb: 3.97, angleDeg: 45 }] }, // S-0306-NEW1: 367°段に carry: true (オートリンク運び)。
               // 上必殺: ロボバーナー。エンジン: 新 behavior "roboBurner"。
               // ダメージなし。燃料最大 143F、地上で約 90F (1.5秒) で全回復。使用後に無力化せず、
               // 空中攻撃・空中回避・再使用 (残燃料あり) が可能。地上発動時 F2-4 無敵、F1-24 つかみ無効、F25 から行動可。
@@ -3955,6 +4224,7 @@ app.prepare().then(() => {
           punchCharging: false,
           hammerCharge: 0,
           hammerCharging: false,
+          hammerRecoilT: 0,
           skullCharge: 0,
           skullCharging: false,
           punchPreChargeT: 0,
@@ -8085,6 +8355,7 @@ app.prepare().then(() => {
       victim.punchCharging = false;
       victim.hammerCharging = false;
       victim.hammerCharge = 0;
+      victim.hammerRecoilT = 0;
       // シールドブレイクでためが消える (本家: 被弾でためは完全消失)。
       victim.punchCharge = 0;
       victim.skullCharging = false;
@@ -8996,6 +9267,7 @@ app.prepare().then(() => {
           victim.punchCharging = false;
           victim.hammerCharging = false;
           victim.hammerCharge = 0;
+          victim.hammerRecoilT = 0;
           // 埋められてもためは消える (本家: 被弾でためは完全消失)。
           victim.punchCharge = 0;
           victim.skullCharging = false;
@@ -9036,6 +9308,7 @@ app.prepare().then(() => {
               victim.punchCharging = false;
               victim.hammerCharging = false;
               victim.hammerCharge = 0;
+              victim.hammerRecoilT = 0;
               victim.punchCharge = 0;
               victim.skullCharging = false;
               victim.skullCharge = 0;
@@ -9530,6 +9803,7 @@ app.prepare().then(() => {
           victim.punchCharging = false;
           victim.hammerCharging = false;
           victim.hammerCharge = 0;
+          victim.hammerRecoilT = 0;
           // ためパンチのためは被弾で完全消失 (本家。旧: ため量が残り再開できた)。
           victim.punchCharge = 0;
           // コマンドつかみ (本家 §14-4): 掴み手が吹っ飛ばされたら相手を解放する。
@@ -10843,9 +11117,11 @@ app.prepare().then(() => {
                   // カズヤのデビルブラスター (同じ blaster 弾・11%) には減衰しない。
                   // ブーメランは段別ダメージ (C-L1)。
                   // でんきショックの二段階減衰 (P-18。本家 SmashWiki: 6% (最初)・5% (中間)・4% (後半)、空中発射は 4.8%)。
-                  // しきい値 250px は既存の P-5 しきい値を維持、500px は暫定・要実測。
+                  // しきい値 275/550px (C-0506-NEW3。UFD の窓 F19-52/53-85/86-114 から換算:
+                  // 発生 F19 から 33F/66F 後、弾速 500px/s で 275/550px。旧 250/500px は
+                  // 3F/6F 早かった。旧コメントの「500px は暫定・要実測」はこの換算で更新する。)
                   const joltDist = Math.abs(p.x - (p.spawnX ?? p.x));
-                  const joltDmg = p.airFired === true ? p.damage * 0.8 : p.damage * (joltDist < 250 ? 1 : joltDist < 500 ? 5 / 6 : 4 / 6);
+                  const joltDmg = p.airFired === true ? p.damage * 0.8 : p.damage * (joltDist < 275 ? 1 : joltDist < 550 ? 5 / 6 : 4 / 6);
                   const foxBlasterDist = Math.abs(p.x - (p.spawnX ?? p.x));
                   const foxBlasterDmg = foxBlasterDist < 40 ? p.damage : foxBlasterDist < 330 ? 2.0 : 1.4;
                   // ジョーカー ガンの距離減衰 (本家: 近/中/遠でダメージが変わる)。
@@ -10856,7 +11132,7 @@ app.prepare().then(() => {
                   // 150px 以内は近 (damage)、それ以上は遠 (dmgFar)。150px は仮置き。
                   const flareDist = Math.abs(p.x - (p.spawnX ?? p.x));
                   const shadowFlareDmg = p.kind === "shadowFlare" ? (flareDist < 150 ? p.damage : (p.dmgFar ?? p.damage)) : p.damage;
-                  const fbDmg = p.kind === "fireball" ? p.damage * (Math.abs(p.x - (p.spawnX ?? p.x)) >= 250 ? 0.8 : 1) : p.kind === "thunderJolt" ? joltDmg : p.kind === "blaster" && owner.charId === "fox" ? foxBlasterDmg : p.kind === "boomerang" ? fighterBoomerangDamage(p) : p.kind === "bullet" ? bulletDmg : p.kind === "shadowFlare" ? shadowFlareDmg : p.damage; // P-5: サンダージョルト遠 4.8% (6% x 0.8)。距離しきい値はファイアボールと同値の近似。
+                  const fbDmg = p.kind === "fireball" ? p.damage * (Math.abs(p.x - (p.spawnX ?? p.x)) >= 250 ? 0.8 : 1) : p.kind === "thunderJolt" ? joltDmg : p.kind === "blaster" && owner.charId === "fox" ? foxBlasterDmg : p.kind === "boomerang" ? fighterBoomerangDamage(p) : p.kind === "bullet" ? bulletDmg : p.kind === "shadowFlare" ? shadowFlareDmg : p.damage; // P-5: サンダージョルト遠 4.8% (6% x 0.8)。距離しきい値は 275/550px (C-0506-NEW3)。ファイアボールの 250px とは別値。
                   // C-NEW-11: かみなりの自己ヒットは本家 0% (ダメージなし)。fighterApplyHit を呼ばず、
                   // 総F短縮 (86F→74F) と F34 衝撃波・無敵の予約だけ行い、弾は当たったものとして消す。
                   // 自己ヒット込みの総F (本家) のため、空中版 (既に総 74F) でも無条件設定で無害。
@@ -11728,9 +12004,11 @@ app.prepare().then(() => {
           d: { damage: 5, vx: 85, vy: -695, stun: 0.65, bkb: 60, kbg: 100, angleDeg: 83 },
       },
       kirby: {
-          // 前投げ: 本家は 2.0% + 投げ 5.0% (F45) = 7.0%・75°。
-          // 2.0% ヒットの F は資料にないため F40 で置く (推測)。
-          f: { damage: 5, vx: 198, vy: -739, stun: 0.55, hits: [{ frame: 40, damage: 2.0 }], bkb: 40, kbg: 125, angleDeg: 75 },
+          // 前投げ: 本家は投げ 5.0% のみ (F45)・75° (C-0506-NEW6。
+          // SmashWiki「Kirby (SSBU)/Forward throw」技術ページ: Throw 5.0% のみで
+          // 投げ前の追加ヒットはない。旧の「2.0% + 投げ 5.0% = 7.0%」は誤りのため
+          // 2.0% 段を削除)。解放 F45、行動可能 F59。
+          f: { damage: 5, vx: 198, vy: -739, stun: 0.55, bkb: 40, kbg: 125, angleDeg: 75 },
           // 後ろ投げ 130° (468, -558)。
           b: { damage: 8, vx: 468, vy: -558, stun: 0.55, bkb: 30, kbg: 120, angleDeg: 130 },
           // 上投げ 78° (171, -806)。周囲への 7.0% (F45-53) は collateral で実装
@@ -12324,6 +12602,7 @@ app.prepare().then(() => {
           f.punchCharging = false;
           f.hammerCharging = false;
           f.hammerCharge = 0;
+          f.hammerRecoilT = 0;
           f.punchCharge = 0;
           f.helpless = false;
           f.ledge = null;
@@ -15045,18 +15324,21 @@ app.prepare().then(() => {
           // フルチャージ 135F (UFD「Reaches full charge on frame 135」)。ため中は移動・
           // ジャンプ可 (本家。DK のためパンチと違い canActBase・moveScale を止めない)。
           // ため量は保持できない (離すと発射)。フルチャージでハンマーが発火し、振りは
-          // 上向きになる。反動ダメージ・無敵/アーマーは未実装 (K-7 Tier 2)。)
+          // 上向きになる。反動ダメージは C-0506-NEW2 で実装 (フルチャージ保持で 26F
+          // ごとに 1.2% 自傷)。無敵 F2-10・SA F11-17 は実装済み。)
           if (f.charId === "kirby" && f.hammerCharging) {
               if (f.attack != null || f.shielding || f.dodge != null || f.grabStartup > 0) {
                   // 他の行動が始まったらためを解く (ため量は消える)。
                   f.hammerCharging = false;
                   f.hammerCharge = 0;
+                  f.hammerRecoilT = 0;
               }
               else if (!input.special) {
                   // 離すと発射する。ため量を charge として攻撃に渡す (fighterAttackDefOf で解決)。
                   f.hammerCharging = false;
                   f.attack = { kind: "sideB", t: 0, hits: false, behavior: "hammer", charge: f.hammerCharge, grounded: f.grounded };
                   f.hammerCharge = 0;
+                  f.hammerRecoilT = 0;
                   f.fastFall = false;
               }
               else {
@@ -15065,6 +15347,21 @@ app.prepare().then(() => {
                   // 真にならないので、誤差範囲で 1 に丸める (DK のためパンチと同じ)。
                   if (f.hammerCharge > 1 - 1e-9)
                       f.hammerCharge = 1;
+                  // フルチャージ保持中の反動ダメージ (C-0506-NEW2。本家: フルチャージ
+                  // 到達後に保持し続けると 26F ごとに 1.2% の自傷。100% まで。100% 以上
+                  // では受けない。ふっとび・ヒットストゥンはない。フレアブレードの自傷
+                  // と同型でダメージだけ加算する)。
+                  if (f.hammerCharge >= 1) {
+                      f.hammerRecoilT += 1;
+                      if (f.hammerRecoilT >= 52) { // 26F = 52ティック (FIGHTER_STEP = 1/120)
+                          f.hammerRecoilT = 0;
+                          if (f.damage < 100)
+                              f.damage = Math.min(999, f.damage + 1.2);
+                      }
+                  }
+                  else {
+                      f.hammerRecoilT = 0;
+                  }
               }
           }
           // ---- ピカチュウのロケットずつきのため (P-13) ----
@@ -16215,6 +16512,7 @@ app.prepare().then(() => {
                       if (!f.hammerCharging) {
                           f.hammerCharging = true;
                           f.hammerCharge = 0;
+                          f.hammerRecoilT = 0;
                       }
                   }
                   else if (kind === "sideB" && f.charId === "krool" && f.crown !== "head") {
@@ -18491,10 +18789,12 @@ app.prepare().then(() => {
                                   vy: spec.projectile === "bomb" ? -260 : spec.projectile === "boomerang" ? (input.up ? -240 : input.down ? 240 : 0) : 0,
                                   radius: spec.radius,
                                   // ファイアボールの寿命は 71F (C-MA2。本家: 技開始から 88F、発生 F17 から約 71F 後)。
+                                  // でんきショックの寿命は 95F (C-0506-NEW3。本家 UFD の判定窓は F86-114 まで。
+                                  // 発生 F19 + 95F で約 F114 まで。旧 100F は約 F119 までで 5F 長かった)。
                                   // ブーメラン (C-L1。本家): 総飛行はチルト 124F・スマッシュ投げ 165F
                                   // (発生 F27 から戻り終了 F151/F192 まで)。
                                   // リモートボム (C-L2。本家): 30秒残る。
-                                  life: spec.projectile === "fireball" ? 71 / 60 : spec.projectile === "thunderJolt" ? 100 / 60 : spec.projectile === "boomerang" ? (atk.smashThrow ? 165 / 60 : 124 / 60) : spec.projectile === "crown" ? 2.2 : spec.projectile === "bomb" ? 30 : spec.projectile === "cannonball" ? 2.0 : 2.5,
+                                  life: spec.projectile === "fireball" ? 71 / 60 : spec.projectile === "thunderJolt" ? 95 / 60 : spec.projectile === "boomerang" ? (atk.smashThrow ? 165 / 60 : 124 / 60) : spec.projectile === "crown" ? 2.2 : spec.projectile === "bomb" ? 30 : spec.projectile === "cannonball" ? 2.0 : 2.5,
                                   gravity: spec.projGravity ?? 0,
                                   // リモートボム (C-L2。本家): 自動爆発は 30秒後。爆風半径 約82px。
                                   // 持ち主にも当たる (hitsOwner)。
@@ -19355,7 +19655,14 @@ app.prepare().then(() => {
                           state.slowmoT = Math.max(state.slowmoT, 0.35);
                       }
                       else if (!noZoom && beh === "hammer" && f.charId === "ganondorf") {
-                          // 魔王拳 (ワーロックパンチ)。カービィのハンマー (同じ behavior) では出ない (本家通り)。
+                          // 魔王拳 (ワーロックパンチ)。
+                          state.specialZoom = { x: victim.x + victim.w / 2, y: victim.y + victim.h / 2, t: 0.35 };
+                      }
+                      else if (!noZoom && beh === "hammer" && f.charId === "kirby" && (atk.charge ?? 0) >= 0.99) {
+                          // フルチャージのハンマーフリップ (C-0506-NEW1。本家 Special Zoom 対象。
+                          // SmashWiki「Special Zoom」: Kirby | Hammer Flip | Fully charged)。
+                          // 無ため・途中ためでは出ない。旧コメントの「カービィのハンマーでは出ない
+                          // (本家通り)」は誤りのため訂正する。
                           state.specialZoom = { x: victim.x + victim.w / 2, y: victim.y + victim.h / 2, t: 0.35 };
                       }
                       else if (!noZoom && beh === "chargePunch" && (atk.charge ?? 0) >= 0.99) {
@@ -20650,6 +20957,7 @@ app.prepare().then(() => {
                       f.punchCharging = false;
                       f.hammerCharging = false;
                       f.hammerCharge = 0;
+                      f.hammerRecoilT = 0;
                       f.jumpSquat = 0;
                       f.pendingAerial = null;
                   }
@@ -20894,6 +21202,7 @@ app.prepare().then(() => {
                   f.punchCharging = false;
                   f.hammerCharging = false;
                   f.hammerCharge = 0;
+                  f.hammerRecoilT = 0;
                   f.punchCharge = 0;
                   f.skullCharging = false;
                   f.skullCharge = 0;
@@ -22644,6 +22953,15 @@ app.prepare().then(() => {
   // 考える時間 + リマッチの往復分)。fighterEndMatch の rematchExpiresAt
   // と掃除スイープで同じ値を使う。
   const FIGHTER_REMATCH_TTL_MS = 180 * 1000;
+  // N-0706-NEW5: アリーナのタイプ (本家「Battle Arena」の8種のうち amiibo
+  // バトルを除く7種。xcord に amiibo がないため対象外)。
+  const FIGHTER_ARENA_TYPES = ["open", "veteran", "glory", "casual", "playground", "beginners", "elite"];
+  // N-0706-NEW8: ランダムリプレイ観戦の予想・プレディクションポイント
+  // (サーバー内メモリのみ。DB 永続化はしない。再起動で消える)。
+  // 予想: `${userId}\n${replayId}` -> { winner, at }。
+  // ポイント: userId -> { points, streak }。
+  const fighterSpecPredictions = new Map();
+  const fighterSpecPoints = new Map();
 
   // P-D2: スマブラオンライン試合の DB 永続化 (デプロイ・スリープでの
   // サーバー再起動で対戦中の試合が途中で終わらないようにする)。
@@ -22957,6 +23275,9 @@ app.prepare().then(() => {
       arenaLog: Array.isArray(match.arenaLog) ? match.arenaLog.slice(-30) : [],
       rotation: fighterSanitizeArenaRotation(match.rotation, match.teamMode),
       arenaType: fighterSanitizeArenaType(match.arenaType),
+      // N-0706-NEW6/NEW7: 部屋BGM (ロビー曲)・ボイスチャットの可否も載せる。
+      bgm: fighterSanitizeArenaBgm(match.bgm),
+      voiceEnabled: !!match.voiceEnabled,
     };
     fighterEmitToArenaMembers(match, "fighter:arena-update", payload);
   }
@@ -23007,6 +23328,9 @@ app.prepare().then(() => {
         // N-2306-NEW1/5: ローテーション・タイプもルールに載せる。
         rotation: fighterSanitizeArenaRotation(match.rotation, match.teamMode),
         arenaType: fighterSanitizeArenaType(match.arenaType),
+        // N-0706-NEW6/NEW7: 部屋BGM (ロビー曲)・ボイスチャットの可否。
+        bgm: fighterSanitizeArenaBgm(match.bgm),
+        voiceEnabled: !!match.voiceEnabled,
       },
       // N-2306-NEW1/3/5: 待機列・ログ・試合数・連勝数。
       waitingQueue: fighterArenaQueueList(match),
@@ -23020,6 +23344,9 @@ app.prepare().then(() => {
       spectatorCount: fighterSpectatorList(match).length,
       maxSpectators: typeof match.maxSpectators === "number" ? match.maxSpectators : 8,
       hostName: host ? host.name : null,
+      // N-0706-NEW6/NEW7: 部屋BGM (ロビー曲)・ボイスチャットの可否 (トップレベルにも載せる)。
+      bgm: fighterSanitizeArenaBgm(match.bgm),
+      voiceEnabled: !!match.voiceEnabled,
     };
   }
 
@@ -23035,9 +23362,19 @@ app.prepare().then(() => {
     }
     return r;
   }
-  // N-2306-NEW5: アリーナのタイプを正規化する (不正値は open へ)。
+  // N-2306-NEW5 / N-0706-NEW5: アリーナのタイプを正規化する (不正値は open へ)。
+  // 本家「Battle Arena」の8種のうち amiibo バトルを除く7種を受け付ける。
+  // ゲート (入場制限) が必要なのは beginners / elite のみで、他はラベルとして通す。
   function fighterSanitizeArenaType(v) {
-    return v === "beginners" || v === "elite" ? v : "open";
+    return typeof v === "string" && FIGHTER_ARENA_TYPES.includes(v) ? v : "open";
+  }
+  // N-0706-NEW6: アリーナの部屋BGM (ロビー曲) を正規化する。曲リスト自体は
+  // ハードコードせず、クライアントが既存のステージBGMから決める識別子を
+  // 短い文字列 [a-z0-9-]・最大64文字として受け付ける。それ以外は "default" に寄せる。
+  function fighterSanitizeArenaBgm(v) {
+    if (typeof v !== "string") return "default";
+    const s = v.trim().toLowerCase();
+    return /^[a-z0-9-]{1,64}$/.test(s) ? s : "default";
   }
   // N-2306-NEW3: アリーナログに1行追加する (上限 50 件で古いものから捨てる)。
   function fighterArenaLogPush(match, kind, text, name) {
@@ -23084,14 +23421,69 @@ app.prepare().then(() => {
   }
   // N-2306-NEW5: アリーナのタイプによる入場チェック。通れば null、
   // 弾く場合はエラー文字列 ("not-elite" / "is-elite") を返す。
+  // N-0706-NEW5: ゲートが必要なのは beginners / elite のみ。他のタイプは
+  // ラベルのためゲート無しで通す (DB への問い合わせもしない)。
   async function fighterArenaCheckTypeGate(match, userId) {
     if (!match || !match.arena) return null;
     const t = fighterSanitizeArenaType(match.arenaType);
-    if (t === "open") return null;
+    if (t !== "elite" && t !== "beginners") return null;
     const hasElite = await fighterUserHasAnyElite(userId);
     if (t === "elite" && !hasElite) return "not-elite";
     if (t === "beginners" && hasElite) return "is-elite";
     return null;
+  }
+  // N-0706-NEW7: アリーナ内ボイスチャット (シグナリングの中継のみ。新規の
+  // 通話基盤は作らず、音声自体はクライアント同士の WebRTC で行う)。
+  // 通話ルームはアリーナごとのインメモリ Map で管理する (永続化しない。
+  // 再起動で切れるのが前提)。キーはアリーナID、値は
+  // socketId -> { socketId, userId, name, muted }。
+  const fighterArenaVoiceRooms = new Map();
+  function fighterArenaVoiceRoom(arenaId) {
+    if (!fighterArenaVoiceRooms.has(arenaId)) fighterArenaVoiceRooms.set(arenaId, new Map());
+    return fighterArenaVoiceRooms.get(arenaId);
+  }
+  function fighterArenaVoicePeersList(arenaId) {
+    const room = fighterArenaVoiceRooms.get(arenaId);
+    if (!room) return [];
+    return [...room.values()].map((p) => ({ socketId: p.socketId, userId: p.userId, name: p.name, muted: !!p.muted }));
+  }
+  function fighterEmitArenaVoicePeers(match) {
+    if (!match) return;
+    try { io.to("fighter-voice:" + match.id).emit("fighter:arena-voice-peers", { arenaId: match.id, peers: fighterArenaVoicePeersList(match.id) }); } catch { /* noop */ }
+  }
+  // N-0706-NEW7: アリーナの通話ルームを解散する (部屋の削除時・ボイス OFF 時)。
+  function fighterArenaVoiceClear(arenaId) {
+    const room = fighterArenaVoiceRooms.get(arenaId);
+    if (!room) return;
+    for (const sid of [...room.keys()]) {
+      const s = io.sockets.sockets.get(sid);
+      if (s) { try { s.leave("fighter-voice:" + arenaId); } catch { /* noop */ } }
+    }
+    fighterArenaVoiceRooms.delete(arenaId);
+    try { io.to("fighter-voice:" + arenaId).emit("fighter:arena-voice-peers", { arenaId, peers: [] }); } catch { /* noop */ }
+  }
+  // N-0706-NEW7: ソケット切断時に通話ルームから外す (残りへ peers を再配信)。
+  function fighterArenaVoiceDisconnectCleanup(socket) {
+    if (!socket) return;
+    for (const [arenaId, room] of [...fighterArenaVoiceRooms.entries()]) {
+      if (!room.has(socket.id)) continue;
+      room.delete(socket.id);
+      try { socket.leave("fighter-voice:" + arenaId); } catch { /* noop */ }
+      if (room.size === 0) { fighterArenaVoiceRooms.delete(arenaId); continue; }
+      const match = fighterMatches.get(arenaId);
+      if (match) fighterEmitArenaVoicePeers(match);
+    }
+  }
+  // N-0706-NEW7: そのソケットがアリーナの参加者か (対戦者・観戦者・待機列・
+  // 観戦待ちのいずれか)。通話への参加条件に使う。
+  function fighterArenaIsMember(match, socket) {
+    if (!match || !socket || !socket.data || !socket.data.userId) return false;
+    const uid = socket.data.userId;
+    if (match.players && match.players.some((p) => p && p.userId === uid)) return true;
+    if (fighterSpectatorList(match).some((s) => s.userId === uid)) return true;
+    if (Array.isArray(match.waitingQueue) && match.waitingQueue.some((q) => q.userId === uid)) return true;
+    if (Array.isArray(match.pendingSpectators) && match.pendingSpectators.some((q) => q.userId === uid)) return true;
+    return false;
   }
   // N-2306-NEW1: ローテーションで抜けるスロットを決める (純粋計算)。
   // 順位はストック多→少、蓄積%少→多。チーム戦はチーム単位の合計で順位を付ける。
@@ -23388,6 +23780,8 @@ app.prepare().then(() => {
       }
       match.spectators = [];
     }
+    // N-0706-NEW7: アリーナ通話ルームも解散する (試合が消えたら通話も切る)。
+    fighterArenaVoiceClear(match.id);
     fighterMatches.delete(match.id);
     // P-D2: 試合が消えたら永続化スナップショットも消す。
     fighterDeletePersistedMatch(match.id);
@@ -23418,6 +23812,11 @@ app.prepare().then(() => {
       stageId: match.stageId,
       stageForm: fighterSanitizeStageForm(match.stageForm),
       stageWishes: Array.isArray(match.stageWishes) ? [...match.stageWishes] : [],
+      // N-0706-NEW2/NEW6/NEW7: リマッチの再抽選・部屋BGM・ボイス設定も保存する。
+      qpStageWishes: Array.isArray(match.qpStageWishes) ? match.qpStageWishes.map((w) => [...(w || [])]) : [],
+      qpStageForms: Array.isArray(match.qpStageForms) ? [...match.qpStageForms] : [],
+      bgm: fighterSanitizeArenaBgm(match.bgm),
+      voiceEnabled: !!match.voiceEnabled,
       // N-HOSTSTAGE / N-QP-FSITEM / N-QP-TEAM: ステージ種別・希望・FS・
       // アイテム・チーム戦も保存する (復元後の再戦・開始時に使う)。
       stageMode: fighterSanitizeStageMode(match.stageMode),
@@ -23530,6 +23929,11 @@ app.prepare().then(() => {
         stageId: data.stageId,
         stageForm: fighterSanitizeStageForm(data.stageForm),
         stageWishes: Array.isArray(data.stageWishes) ? data.stageWishes : [],
+        // N-0706-NEW2/NEW6/NEW7: リマッチの再抽選・部屋BGM・ボイス設定も戻す。
+        qpStageWishes: Array.isArray(data.qpStageWishes) ? data.qpStageWishes : [],
+        qpStageForms: Array.isArray(data.qpStageForms) ? data.qpStageForms : [],
+        bgm: fighterSanitizeArenaBgm(data.bgm),
+        voiceEnabled: !!data.voiceEnabled,
         // N-HOSTSTAGE / N-QP-FSITEM / N-QP-TEAM: 復元時に新フィールドも戻す
         // (旧スナップショットは未定義のため既定値に寄せる。state 本体は
         // data.state に fsMeterOn・fighters[].team ごと入っている)。
@@ -24402,6 +24806,9 @@ app.prepare().then(() => {
     const match = {
       id, status: "fighting", stageId, stageForm, quickplay: true, elite,
       rematchAllowed: !elite,
+      // N-0706-NEW2: リマッチ時のステージ再抽選用に両者の優先ルールを残す。
+      qpStageWishes: [entryA.stageWishes, entryB.stageWishes],
+      qpStageForms: [entryA.stageForm, entryB.stageForm],
       // R-P1-1: 最初に選んだルール (リマッチはこの値で再戦する。
       // state.fighters[].stocks は試合中に減る「残りストック」のため使わない)。
       stocks, timeLimit, staminaHp, fsMeterOn, itemsOn, launchRate, hazardsOn,
@@ -24599,6 +25006,9 @@ app.prepare().then(() => {
       id, status: "fighting", stageId, stageForm, quickplay: true, elite,
       maxPlayers: entries.length,
       rematchAllowed: !elite,
+      // N-0706-NEW2: リマッチ時のステージ再抽選用に全員の優先ルールを残す。
+      qpStageWishes: entries.map((e) => e.stageWishes),
+      qpStageForms: entries.map((e) => e.stageForm),
       stocks, timeLimit, staminaHp, fsMeterOn, itemsOn, teamMode, launchRate, hazardsOn, teams,
       state: fighterCreateMatchState({ stageId, players: entries.map((e, i) => ({ name: names[i], charId: e.charId, team: teams[i] })), stocks, timeLimit, staminaHp, fsMeterOn, itemsOn, teamMode, launchRate, hazardsOn }),
       colors: entries.map((e) => (typeof e.color === "number" ? e.color : 0)),
@@ -24976,8 +25386,77 @@ app.prepare().then(() => {
     }
   }
 
+  // N-0706-NEW1: サドンデス中の同時KOの勝者補正 (2207 の決定「早期脱落者を
+  // 含めない」)。エンジン内の S-SD4 分岐 (与ダメージ最多・同点は frame ハッシュ)
+  // は fighter-port の組み立て対象のため server.js では触らず、試合終了の
+  // 単一の choke point である fighterEndMatch で補正する (同じ決定則)。
+  // サドンデス中に勝者に選ばれたファイターが試合から脱落済み
+  // (eliminated またはストック 0 = サドンデス前に脱落) の場合だけ、脱落して
+  // いないファイターの中で与ダメージ最多 (同点はエンジンと同じ frame ハッシュ)
+  // を勝者にし直す。サドンデス参加者 (同時KOした側) はストック 1・脱落なしの
+  // ため対象外。候補がいなければ元の勝者をそのまま返す。
+  // なお dealt のサドンデス開始時リセットは選ばない: dealt は結果記録
+  // (recordFighterResults の score) にも使うため、リセットすると試合全体の
+  // 与ダメージが壊れる。脱落者の除外だけで十分なため片方だけ実施する。
+  function fighterCorrectSuddenDeathWinner(match, winner) {
+    if (!match || !match.state || !match.state.suddenDeath) return winner;
+    if (typeof winner !== "number" || winner <= 0) return winner;
+    const fighters = Array.isArray(match.state.fighters) ? match.state.fighters : [];
+    const wf = fighters[winner - 1];
+    if (!wf || (!wf.eliminated && (wf.stocks || 0) > 0)) return winner;
+    const alive = fighters.filter((o) => o && !o.eliminated && (o.stocks || 0) > 0);
+    if (alive.length === 0) return winner;
+    const topDealt = Math.max(...alive.map((o) => o.dealt || 0));
+    const tied = alive.filter((o) => (o.dealt || 0) === topDealt);
+    const pick = tied[(match.state.frame * 2654435761 >>> 0) % tied.length];
+    return pick ? pick.id : winner;
+  }
+
+  // N-0706-NEW4: 試合中のプレイヤーキックは「全員をアリーナへ戻す」扱いにする
+  // (本家 SmashWiki「Battle Arena」)。試合自体を無かったことにし、勝敗・
+  // レート・切断ペナルティの記録は一切付けない (fighterEndMatch /
+  // recordFighterResults を呼ばない)。キックされた側のスロットを空け、残り
+  // 全員を待機状態へ戻して試合状態を作り直す。キックされた側はアリーナから
+  // 除名する (呼び出し側で fighter:kicked を送る)。待機列に人がいれば空き
+  // スロットへ入れ、観戦者はそのまま残る。終了済みスナップショットも消す
+  // (無効化した試合が fighter:recover で復元されないようにする)。
+  function fighterArenaKickReturnToLobby(match, kickedSlot) {
+    if (!match) return;
+    if (match.interval) { clearInterval(match.interval); match.interval = null; }
+    fighterStopNetLoop(match);
+    if (Array.isArray(match.disconnectTimers)) match.disconnectTimers.forEach((t) => { if (t) clearTimeout(t); });
+    match.disconnectTimers = Array.from({ length: match.players.length }, () => null);
+    if (Array.isArray(match.cpuTakeoverTimers)) match.cpuTakeoverTimers.forEach((t) => { if (t) clearTimeout(t); });
+    match.cpuTakeoverTimers = Array.from({ length: match.players.length }, () => null);
+    // ペナルティ判定の材料を残さない (この試合では記録を作らないため)。
+    match.disconnectStartedAt = Array.from({ length: match.players.length }, () => 0);
+    match.readyDeadline = 0;
+    match.readyAt = Array.from({ length: match.players.length }, () => 0);
+    match.rematchRequests = Array.from({ length: match.players.length }, () => null);
+    match.endInfo = null;
+    if (match.players[kickedSlot]) {
+      const s = match.players[kickedSlot].socketId ? io.sockets.sockets.get(match.players[kickedSlot].socketId) : null;
+      if (s) {
+        if (s.data && s.data.fighterMatchId === match.id) s.data.fighterMatchId = null;
+        try { s.leave("fighter:" + match.id); } catch { /* noop */ }
+      }
+      match.players[kickedSlot] = null;
+      if (match.colors) match.colors[kickedSlot] = 0;
+    }
+    match.status = "waiting";
+    match.lastActive = Date.now();
+    // 待機列の先頭を空きスロットへ入れる (キックで空いた分も含む)。
+    fighterArenaPromoteQueueToSlot(match, kickedSlot);
+    // 試合状態を現在のメンバーで作り直す (ストック・% は振り出しに戻る)。
+    fighterArenaRebuildState(match);
+    fighterDeletePersistedMatch(match.id);
+  }
+
   async function fighterEndMatch(match, winner, reason) {
     if (!match || match.status === "over") return;
+    // N-0706-NEW1: サドンデス同時KOで脱落者が勝者に選ばれていたら補正する。
+    winner = fighterCorrectSuddenDeathWinner(match, winner);
+    if (match.state) match.state.winner = winner;
     match.status = "over";
     if (match.interval) { clearInterval(match.interval); match.interval = null; }
     fighterStopNetLoop(match);
@@ -25199,6 +25678,21 @@ app.prepare().then(() => {
     for (let i = 1; i < nonEmpty.length; i++) overlap = overlap.filter((s) => nonEmpty[i].includes(s));
     const pool = overlap.length > 0 ? overlap : [...new Set(nonEmpty.flat())];
     return pool[Math.floor(Math.random() * pool.length)];
+  }
+  // N-0706-NEW2: クイックプレイのリマッチ用ステージ再抽選 (本家は優先ルールに
+  // 従って選び直す)。保存しておいた各プレイヤーのステージ希望・形式希望から
+  // 初戦と同じ解決ルールで決め直す。希望が無ければ全ステージからランダム。
+  // 形式が小戦場ならステージ自体を小戦場にする (初戦と同じ)。
+  // 再抽選の結果として前試合と同じステージになることもある (偶然)。
+  function fighterPickQuickplayRematchStage(match) {
+    const wishes = Array.isArray(match.qpStageWishes) ? match.qpStageWishes : [];
+    const resolved = fighterResolveStageWishesN(wishes);
+    let stageId = resolved || FIGHTER_STAGES[Math.floor(Math.random() * FIGHTER_STAGES.length)].id;
+    let stageForm = "random";
+    const forms = Array.isArray(match.qpStageForms) ? match.qpStageForms : [];
+    for (const f of forms) stageForm = fighterResolveStageForm(stageForm, f);
+    if (stageForm === "smallbattle") stageId = "smallbattle";
+    return { stageId, stageForm: fighterSanitizeStageForm(stageForm) };
   }
 
   // N-STAGEFORM: クイックプレイのステージ形式 (本家 Quickplay §Preferred rules)。
@@ -25896,7 +26390,14 @@ app.prepare().then(() => {
       const p = match.players[s];
       if (!p || !p.socketId || !io.sockets.sockets.get(p.socketId)) return reply({ ok: false, error: "opponent-gone" });
     }
-    // 再構築: 同じ部屋・同じステージ・同じルールで作り直す。
+    // 再構築: 同じ部屋・同じルールで作り直す。
+    // N-0706-NEW2: クイックプレイ乱闘のリマッチは優先ルールでステージを選び直す
+    // (コード対戦は従来通り同じステージ)。
+    if (match.quickplay) {
+      const rs = fighterPickQuickplayRematchStage(match);
+      match.stageId = rs.stageId;
+      match.stageForm = rs.stageForm;
+    }
     const savedReq = match.rematchRequests;
     const stocks = typeof match.stocks === "number" ? match.stocks : 3;
     const timeLimit = typeof match.timeLimit === "number" ? match.timeLimit : (match.state.timeLimit ?? 0);
@@ -26165,6 +26666,8 @@ app.prepare().then(() => {
         const channelId = typeof payload?.channelId === "string" ? payload.channelId : "";
         const roundLength = [30, 60, 90].includes(payload?.roundLength) ? payload.roundLength : 60;
         const maxPlayers = Number.isInteger(payload?.maxPlayers) ? Math.min(30, Math.max(2, payload.maxPlayers)) : 10;
+        // G-01/G-02/G-09: モード・カスタムお題・フェーズ別秒数。未知値は normal・空・null に寄せる。
+        const modeOpts = sanitizeGameCreateOptions(payload);
         if (!channelId || !(await canJoinChannel(userId, channelId))) return reply({ ok: false, error: "denied" });
         const channel = await prisma.channel.findUnique({ where: { id: channelId }, select: { serverId: true } });
         if (!channel) return reply({ ok: false, error: "not-found" });
@@ -26182,6 +26685,8 @@ app.prepare().then(() => {
             data: {
               serverId: channel.serverId, channelId, hostId: userId, status: "lobby",
               roundLength, maxPlayers,
+              mode: modeOpts.mode, customPrompts: modeOpts.customPrompts,
+              drawSeconds: modeOpts.drawSeconds, guessSeconds: modeOpts.guessSeconds,
               players: { create: { userId, isHost: true } },
             },
           });
@@ -26334,17 +26839,27 @@ app.prepare().then(() => {
         // status 更新を条件付き (updateMany + status: "lobby") にする。
         // ソケット開始と REST 開始が同時にロビー判定を通過しても、片方だけが
         // 通り、もう片方は already-started になる (advanceGameStep と同じパターン)。
-        const stepEndsAt = new Date(Date.now() + game.roundLength * 1000);
+        // G-01/G-02/G-09: 開始プラン (モード別の初回 status・currentStep・締め切りと、
+        // カスタムお題の step 0 事前配布) は buildGameStartPlan が決める。
+        // REST 開始 (src/app/api/games/[id]/start/route.ts) と同一。
+        const plan = buildGameStartPlan(game, order.length);
         const started = await prisma.$transaction(async (tx) => {
           const updated = await tx.game.updateMany({
             where: { id: gameId, status: "lobby" },
-            data: { status: "prompt", currentStep: 0, stepEndsAt },
+            data: { status: plan.status, currentStep: plan.currentStep, stepEndsAt: plan.stepEndsAt },
           });
           if (updated.count === 0) return false;
           await tx.gameChain.createMany({
             data: order.map((p, i) => ({ gameId, originUserId: p.userId, position: i })),
             skipDuplicates: true,
           });
+          if (plan.prefillPrompts) {
+            const chains = await tx.gameChain.findMany({ where: { gameId }, orderBy: { position: "asc" } });
+            await tx.gameStep.createMany({
+              data: chains.map((c, i) => ({ chainId: c.id, stepIndex: 0, kind: "prompt", authorId: c.originUserId, text: plan.prefillPrompts[i] })),
+              skipDuplicates: true,
+            });
+          }
           return true;
         });
         if (!started) return reply({ ok: false, error: "already-started" });
@@ -26387,10 +26902,11 @@ app.prepare().then(() => {
         if (existing) return reply({ ok: false, error: "already-submitted" });
         // 並行する2つの提出で片方の create が unique 違反 (P2002) になり
         // 「失敗しました」と誤表示されるのを防ぐため upsert にする。
+        const submitMode = normalizeGarticMode(game.mode);
         await prisma.gameStep.upsert({
           where: { chainId_stepIndex: { chainId: assignment.chainId, stepIndex: assignment.stepIndex } },
           update: { text },
-          create: { chainId: assignment.chainId, stepIndex: assignment.stepIndex, kind: gameStepDbKind(assignment.stepIndex), authorId: userId, text },
+          create: { chainId: assignment.chainId, stepIndex: assignment.stepIndex, kind: gameStepDbKind(assignment.stepIndex, submitMode), authorId: userId, text },
         });
         const fresh = await loadGameFull(gameId);
         if (fresh) emitGameState(fresh);
@@ -26441,10 +26957,14 @@ app.prepare().then(() => {
         if (existing) return reply({ ok: false, error: "already-submitted" });
         // 並行する2つの提出で片方の create が unique 違反 (P2002) になり
         // 「失敗しました」と誤表示されるのを防ぐため upsert にする。
+        // G-07: Knock-Off の step 0 は描くお題 (文) も一緒に残す。発表で「何を描いたか」、
+        // Score の「最初のお題」として使う。s>=1 の絵には文は付けない。
+        const drawMode = normalizeGarticMode(game.mode);
+        const subjectText = drawMode === "knockoff" && assignment.stepIndex === 0 ? (assignment.sourceText ?? null) : null;
         await prisma.gameStep.upsert({
           where: { chainId_stepIndex: { chainId: assignment.chainId, stepIndex: assignment.stepIndex } },
           update: { imageUrl },
-          create: { chainId: assignment.chainId, stepIndex: assignment.stepIndex, kind: "drawing", authorId: userId, imageUrl },
+          create: { chainId: assignment.chainId, stepIndex: assignment.stepIndex, kind: "drawing", authorId: userId, imageUrl, text: subjectText },
         });
         const fresh = await loadGameFull(gameId);
         if (fresh) emitGameState(fresh);
@@ -26651,11 +27171,13 @@ app.prepare().then(() => {
         // N-2306-NEW1: ローテーション (本家「Battle Arena」の6択。チーム戦は
         // Winner / Loser Leaves のみ、それ以外は既定の下位1人へ寄せる)。
         const rotation = fighterSanitizeArenaRotation(payload?.rotation, teamMode);
-        // N-2306-NEW5: アリーナのタイプ (open / beginners / elite)。
+        // N-2306-NEW5 / N-0706-NEW5: アリーナのタイプ (本家「Battle Arena」の
+        // 8種のうち amiibo バトルを除く7種。ゲートが必要なのは elite / beginners
+        // のみで、他のタイプはラベルとして通す)。
         // elite は作成者がエリートのファイターを1つでも持つことが条件、
         // beginners は持たないことが条件 (本家「Battle Arena」)。
         const arenaType = fighterSanitizeArenaType(payload?.arenaType);
-        if (isArena && arenaType !== "open") {
+        if (isArena && (arenaType === "elite" || arenaType === "beginners")) {
           const hasElite = await fighterUserHasAnyElite(userId);
           if (arenaType === "elite" && !hasElite) return reply({ ok: false, error: "not-elite" });
           if (arenaType === "beginners" && hasElite) return reply({ ok: false, error: "is-elite" });
@@ -26679,6 +27201,9 @@ app.prepare().then(() => {
           // 試合数・連勝数・観戦待ち・CPU 代打 (アリーナ以外でも値は入るが
           // 挙動はアリーナのときだけ変わる)。
           rotation, arenaType, waitingQueue: [], pendingSpectators: [],
+          // N-0706-NEW6/NEW7: 部屋BGM (ロビー曲)・ボイスチャットの可否。
+          bgm: fighterSanitizeArenaBgm(payload?.bgm),
+          voiceEnabled: payload?.voiceEnabled === true,
           arenaLog: [], arenaBattles: 0, arenaStreaks: {},
           cpuSlots: Array.from({ length: maxPlayers }, () => false),
           cpuTakeoverTimers: Array.from({ length: maxPlayers }, () => null),
@@ -27529,6 +28054,72 @@ app.prepare().then(() => {
       } catch { return reply({ ok: false, error: "failed" }); }
     });
 
+    // N-0706-NEW8: ランダムリプレイ観戦モード (本家「Spectator Mode」)。
+    // 保存済み共有リプレイ (FighterReplay。fighter:replay-upload の保存場所と
+    // 同じ) からランダムに1件を返す。無ければエラー "no-replay"。
+    // アリーナ観戦への予想追加はしない (本家通り。ここは別モード)。
+    socket.on("fighter:spec-random", async (payload, acknowledge) => {
+      const reply = typeof acknowledge === "function" ? acknowledge : () => {};
+      try {
+        if (!isSocketTokenValid(socket)) return reply({ ok: false, error: "unauthorized" });
+        if (gameRateLimited("fighter:spec-random:" + socket.data.userId, 20, 60 * 1000)) return reply({ ok: false, error: "rate-limited" });
+        const count = await prisma.fighterReplay.count();
+        if (!count) return reply({ ok: false, error: "no-replay" });
+        const skip = Math.floor(Math.random() * count);
+        const rows = await prisma.fighterReplay.findMany({ orderBy: { createdAt: "desc" }, skip, take: 1 });
+        const row = rows[0];
+        if (!row) return reply({ ok: false, error: "no-replay" });
+        return reply({ ok: true, id: row.id, title: row.title, stageId: row.stageId, playerCount: row.playerCount, createdAt: row.createdAt.getTime(), data: row.data });
+      } catch { return reply({ ok: false, error: "failed" }); }
+    });
+    // N-0706-NEW8: 勝者予想の記録 (1ユーザー1リプレイにつき1件。観戦終了まで
+    // 上書き可)。winner はリプレイのプレイヤースロット番号 (1始まり) または
+    // userId のどちらでもよいが、spec-finish では同じ表記で送ること。
+    socket.on("fighter:spec-predict", (payload, acknowledge) => {
+      const reply = typeof acknowledge === "function" ? acknowledge : () => {};
+      try {
+        if (!isSocketTokenValid(socket)) return reply({ ok: false, error: "unauthorized" });
+        if (gameRateLimited("fighter:spec-predict:" + socket.data.userId, 30, 60 * 1000)) return reply({ ok: false, error: "rate-limited" });
+        const replayId = typeof payload?.replayId === "string" ? payload.replayId : "";
+        const winner = payload?.winner;
+        if (!replayId) return reply({ ok: false, error: "failed" });
+        if (typeof winner !== "number" && typeof winner !== "string") return reply({ ok: false, error: "failed" });
+        fighterSpecPredictions.set(socket.data.userId + "\n" + replayId, { winner: String(winner), at: Date.now() });
+        return reply({ ok: true, replayId, winner: String(winner) });
+      } catch { return reply({ ok: false, error: "failed" }); }
+    });
+    // N-0706-NEW8: 観戦終了時の予想照合・ポイント付与 (本家 SmashWiki
+    // 「Spectator Mode」: 正解 200pt + 連勝ごとに +300pt。不正解は
+    // ペナルティなし・連勝リセット。予想が無ければ "no-prediction")。
+    // ポイントと連勝数はサーバー内メモリの Map (userId キー) に保持する
+    // (DB 永続化はしない)。予想は照合後に消す (同じリプレイでの二重取り防止)。
+    socket.on("fighter:spec-finish", (payload, acknowledge) => {
+      const reply = typeof acknowledge === "function" ? acknowledge : () => {};
+      try {
+        if (!isSocketTokenValid(socket)) return reply({ ok: false, error: "unauthorized" });
+        const replayId = typeof payload?.replayId === "string" ? payload.replayId : "";
+        const winner = payload?.winner;
+        if (!replayId) return reply({ ok: false, error: "failed" });
+        if (typeof winner !== "number" && typeof winner !== "string") return reply({ ok: false, error: "failed" });
+        const key = socket.data.userId + "\n" + replayId;
+        const pred = fighterSpecPredictions.get(key);
+        if (!pred) return reply({ ok: false, error: "no-prediction" });
+        fighterSpecPredictions.delete(key);
+        const cur = fighterSpecPoints.get(socket.data.userId) || { points: 0, streak: 0 };
+        const correct = pred.winner === String(winner);
+        let gained = 0;
+        if (correct) {
+          gained = 200 + 300 * cur.streak;
+          cur.points += gained;
+          cur.streak += 1;
+        } else {
+          cur.streak = 0;
+        }
+        fighterSpecPoints.set(socket.data.userId, cur);
+        return reply({ ok: true, replayId, correct, gained, points: cur.points, streak: cur.streak });
+      } catch { return reply({ ok: false, error: "failed" }); }
+    });
+
     // N-WARN-TIMING: 切断警告・利用停止のゲート照会 (ロビー表示・モード選択時用)。
     // 判定は既存の fighterCheckPlayGate を流用。1ソケットあたり 6秒に1回まで。
     socket.on("fighter:penalty-gate", async (payload, acknowledge) => {
@@ -27745,6 +28336,21 @@ app.prepare().then(() => {
         if (slot < 0) return reply({ ok: false, error: "not-found" });
         const targetSocket = match.players[slot].socketId ? io.sockets.sockets.get(match.players[slot].socketId) : null;
         if (!targetSocket) return reply({ ok: false, error: "opponent-gone" });
+        // N-0706-NEW4: アリーナで試合中のプレイヤーキックは「全員をアリーナへ
+        // 戻す」扱いにする (本家 SmashWiki「Battle Arena」)。試合は無かったことに
+        // なり、キックされた側の敗北・切断ペナルティ記録は付けない (fighterEndMatch /
+        // recordFighterResults を呼ばない)。待機中・試合終了後のキックと
+        // 非アリーナのキックは従来通り leave 経路 (不戦敗扱い)。
+        if (match.arena && (match.status === "fighting" || match.status === "paused")) {
+          const kickedName = match.players[slot] ? match.players[slot].name : "";
+          try { io.to(match.players[slot].socketId).emit("fighter:kicked", { matchId: match.id, reason: "kicked" }); } catch { /* noop */ }
+          fighterArenaKickReturnToLobby(match, slot);
+          fighterArenaLogPush(match, "kick", `${kickedName} をキックしたため試合を中断しアリーナに戻りました`, socket.data.displayName || "ホスト");
+          fighterEmitToArenaMembers(match, "fighter:arena-match-voided", { matchId: match.id, kickedUserId: targetUserId, kickedName });
+          fighterEmitLobby(match);
+          if (fighterMatches.has(match.id)) fighterEmitArenaUpdate(match);
+          return reply({ ok: true, kicked: "player", matchVoided: true });
+        }
         fighterLeaveMatch(targetSocket, match, "leave");
         if (fighterMatches.has(match.id)) fighterEmitArenaUpdate(match);
         return reply({ ok: true, kicked: "player" });
@@ -27858,11 +28464,28 @@ app.prepare().then(() => {
         if (typeof payload?.arenaType === "string") {
           const v = fighterSanitizeArenaType(payload.arenaType);
           if (v !== match.arenaType) {
-            const hasElite = await fighterUserHasAnyElite(userId);
-            if (v === "elite" && !hasElite) return reply({ ok: false, error: "not-elite" });
-            if (v === "beginners" && hasElite) return reply({ ok: false, error: "is-elite" });
+            // N-0706-NEW5: ゲートの確認は elite / beginners のときだけ。
+            if (v === "elite" || v === "beginners") {
+              const hasElite = await fighterUserHasAnyElite(userId);
+              if (v === "elite" && !hasElite) return reply({ ok: false, error: "not-elite" });
+              if (v === "beginners" && hasElite) return reply({ ok: false, error: "is-elite" });
+            }
             changes.push(`タイプ ${match.arenaType}→${v}`);
             match.arenaType = v;
+          }
+        }
+        // N-0706-NEW6: 部屋BGM (ロビー曲) の変更。曲リストはハードコードせず、
+        // クライアントが既存のステージBGMから決める識別子を受け付ける。
+        if (typeof payload?.bgm === "string") {
+          const v = fighterSanitizeArenaBgm(payload.bgm);
+          if (v !== fighterSanitizeArenaBgm(match.bgm)) { changes.push(`部屋BGM ${fighterSanitizeArenaBgm(match.bgm)}→${v}`); match.bgm = v; }
+        }
+        // N-0706-NEW7: ボイスチャットの可否の変更。OFF にしたら通話ルームを解散する。
+        if (typeof payload?.voiceEnabled === "boolean") {
+          if (payload.voiceEnabled !== !!match.voiceEnabled) {
+            changes.push(`ボイスチャット ${match.voiceEnabled ? "ON" : "OFF"}→${payload.voiceEnabled ? "ON" : "OFF"}`);
+            match.voiceEnabled = payload.voiceEnabled;
+            if (!payload.voiceEnabled) fighterArenaVoiceClear(match.id);
           }
         }
         if (changes.length === 0) return reply({ ok: true, changed: false, ...fighterArenaInfoPayload(match) });
@@ -27871,7 +28494,7 @@ app.prepare().then(() => {
         const text = `ルール変更: ${changes.join("、")}`;
         fighterArenaLogPush(match, "rules", text, socket.data.displayName || "ホスト");
         match.lastActive = Date.now();
-        fighterEmitToArenaMembers(match, "fighter:arena-rules-changed", { matchId: match.id, rules: { stocks: match.stocks, timeLimit: match.timeLimit, stageMode: fighterSanitizeStageMode(match.stageMode), maxPlayers: match.players.length, maxSpectators: match.maxSpectators, rotation: match.rotation, arenaType: match.arenaType }, byName: socket.data.displayName || "ホスト", text });
+        fighterEmitToArenaMembers(match, "fighter:arena-rules-changed", { matchId: match.id, rules: { stocks: match.stocks, timeLimit: match.timeLimit, stageMode: fighterSanitizeStageMode(match.stageMode), maxPlayers: match.players.length, maxSpectators: match.maxSpectators, rotation: match.rotation, arenaType: match.arenaType, bgm: fighterSanitizeArenaBgm(match.bgm), voiceEnabled: !!match.voiceEnabled }, byName: socket.data.displayName || "ホスト", text });
         fighterEmitArenaUpdate(match);
         fighterEmitLobby(match);
         return reply({ ok: true, changed: true, ...fighterArenaInfoPayload(match) });
@@ -27967,6 +28590,84 @@ app.prepare().then(() => {
         match.lastActive = Date.now();
         fighterEmitArenaUpdate(match);
         return reply({ ok: true });
+      } catch { return reply({ ok: false, error: "failed" }); }
+    });
+
+    // N-0706-NEW7: アリーナ内ボイスチャット (シグナリングの中継のみ。音声自体は
+    // クライアント同士の WebRTC。サーバーは通話基盤を持たない)。
+    // 通話ルームは `fighter-voice:<arenaId>`。参加はアリーナの参加者
+    // (対戦者・観戦者・待機列・観戦待ち) のみで、voiceEnabled が OFF の
+    // アリーナでは参加できない。アリーナに参加していないソケットからの
+    // 要求は拒否する。
+    socket.on("fighter:arena-voice-join", (payload, acknowledge) => {
+      const reply = typeof acknowledge === "function" ? acknowledge : () => {};
+      try {
+        if (!isSocketTokenValid(socket)) return reply({ ok: false, error: "unauthorized" });
+        const code = (typeof payload?.arenaId === "string" ? payload.arenaId : (typeof payload?.matchId === "string" ? payload.matchId : (typeof payload?.code === "string" ? payload.code : (typeof payload === "string" ? payload : "")))).trim().toUpperCase();
+        const match = fighterMatches.get(code);
+        if (!match) return reply({ ok: false, error: "not-found" });
+        if (!match.arena) return reply({ ok: false, error: "not-arena" });
+        if (!fighterArenaIsMember(match, socket)) return reply({ ok: false, error: "not-in-arena" });
+        if (!match.voiceEnabled) return reply({ ok: false, error: "voice-disabled" });
+        const room = fighterArenaVoiceRoom(match.id);
+        room.set(socket.id, { socketId: socket.id, userId: socket.data.userId, name: socket.data.displayName || "参加者", muted: false });
+        try { socket.join("fighter-voice:" + match.id); } catch { /* noop */ }
+        fighterEmitArenaVoicePeers(match);
+        return reply({ ok: true, arenaId: match.id, peers: fighterArenaVoicePeersList(match.id) });
+      } catch { return reply({ ok: false, error: "failed" }); }
+    });
+    socket.on("fighter:arena-voice-leave", (payload, acknowledge) => {
+      const reply = typeof acknowledge === "function" ? acknowledge : () => {};
+      try {
+        if (!isSocketTokenValid(socket)) return reply({ ok: false, error: "unauthorized" });
+        const code = (typeof payload?.arenaId === "string" ? payload.arenaId : (typeof payload?.matchId === "string" ? payload.matchId : (typeof payload?.code === "string" ? payload.code : (typeof payload === "string" ? payload : "")))).trim().toUpperCase();
+        const match = fighterMatches.get(code);
+        if (!match) return reply({ ok: false, error: "not-found" });
+        const room = fighterArenaVoiceRooms.get(match.id);
+        if (room && room.has(socket.id)) {
+          room.delete(socket.id);
+          if (room.size === 0) fighterArenaVoiceRooms.delete(match.id);
+        }
+        try { socket.leave("fighter-voice:" + match.id); } catch { /* noop */ }
+        if (room && room.size > 0) fighterEmitArenaVoicePeers(match);
+        return reply({ ok: true, arenaId: match.id, peers: fighterArenaVoicePeersList(match.id) });
+      } catch { return reply({ ok: false, error: "failed" }); }
+    });
+    // N-0706-NEW7: 音声シグナリングの中継。送信者・宛先とも同じアリーナの
+    // 通話ルームにいること。シグナルの形状・サイズ・レートは既存の
+    // voice:signal と同じ検査 (isSignalRelayAllowed)。
+    socket.on("fighter:arena-voice-signal", (payload, acknowledge) => {
+      const reply = typeof acknowledge === "function" ? acknowledge : () => {};
+      try {
+        if (!isSocketTokenValid(socket)) return reply({ ok: false, error: "unauthorized" });
+        const code = (typeof payload?.arenaId === "string" ? payload.arenaId : (typeof payload?.matchId === "string" ? payload.matchId : (typeof payload?.code === "string" ? payload.code : (typeof payload === "string" ? payload : "")))).trim().toUpperCase();
+        const match = fighterMatches.get(code);
+        if (!match) return reply({ ok: false, error: "not-found" });
+        const room = fighterArenaVoiceRooms.get(match.id);
+        const to = typeof payload?.to === "string" ? payload.to : "";
+        if (!room || !room.has(socket.id) || !to || !room.has(to)) return reply({ ok: false, error: "not-in-voice" });
+        if (!payload || !payload.data) return reply({ ok: false, error: "failed" });
+        if (!isSignalRelayAllowed(payload.data, "voice", socket.id, to)) return reply({ ok: false, error: "invalid-signal" });
+        io.to(to).emit("fighter:arena-voice-signal", { arenaId: match.id, from: socket.id, fromUserId: socket.data.userId, data: payload.data });
+        return reply({ ok: true });
+      } catch { return reply({ ok: false, error: "failed" }); }
+    });
+    // N-0706-NEW7: ミュート状態の変更。通話ルームの参加者の muted を更新し、
+    // ルーム全員へ `fighter:arena-voice-state` を配信する。
+    socket.on("fighter:arena-voice-state", (payload, acknowledge) => {
+      const reply = typeof acknowledge === "function" ? acknowledge : () => {};
+      try {
+        if (!isSocketTokenValid(socket)) return reply({ ok: false, error: "unauthorized" });
+        const code = (typeof payload?.arenaId === "string" ? payload.arenaId : (typeof payload?.matchId === "string" ? payload.matchId : (typeof payload?.code === "string" ? payload.code : (typeof payload === "string" ? payload : "")))).trim().toUpperCase();
+        const match = fighterMatches.get(code);
+        if (!match) return reply({ ok: false, error: "not-found" });
+        const room = fighterArenaVoiceRooms.get(match.id);
+        if (!room || !room.has(socket.id)) return reply({ ok: false, error: "not-in-voice" });
+        if (typeof payload?.muted !== "boolean") return reply({ ok: false, error: "failed" });
+        const peer = room.get(socket.id);
+        peer.muted = payload.muted;
+        try { io.to("fighter-voice:" + match.id).emit("fighter:arena-voice-state", { arenaId: match.id, socketId: socket.id, userId: socket.data.userId, name: peer.name, muted: peer.muted }); } catch { /* noop */ }
+        return reply({ ok: true, arenaId: match.id, muted: peer.muted });
       } catch { return reply({ ok: false, error: "failed" }); }
     });
 
@@ -28083,6 +28784,14 @@ app.prepare().then(() => {
             return match.state.fighters[s] ? match.state.fighters[s].charId : "mario";
           });
           if (pickedStage) match.stageId = pickedStage;
+          // N-0706-NEW2: クイックプレイのリマッチは優先ルールでステージを選び直す
+          // (敗者のカウンターピックは本家通りクイックプレイでは無し。コード対戦は
+          // 従来通り指名があればそのステージ、なければ同じステージ)。
+          if (match.quickplay) {
+            const rs = fighterPickQuickplayRematchStage(match);
+            match.stageId = rs.stageId;
+            match.stageForm = rs.stageForm;
+          }
           // 承諾: 同じ部屋・同じステージ・同じキャラ (ストック数も同じ) で再戦する。
           // P1-3: 指名があればそのステージ、changeChar なら新しいキャラで作り直す。
           const p1Char = newChars[0];
@@ -28790,18 +29499,9 @@ app.prepare().then(() => {
       // との通話中 (ringing 90秒以内／未終了の completed) なら無言で捨てる。
       // 同じ相手への再送は通す (別相手のログだけ見るため)。completed＋
       // endedAt 未設定がクラッシュ等で残ると永久に弾いてしまうため、応答
-      // から 24時間以内のものだけ見る。
-      const otherActiveCall = await prisma.dMCallLog.findFirst({
-        where: {
-          OR: [
-            { fromId: caller, toId: { not: to }, status: "ringing", startedAt: { gt: new Date(Date.now() - 90 * 1000) } },
-            { fromId: { not: to }, toId: caller, status: "ringing", startedAt: { gt: new Date(Date.now() - 90 * 1000) } },
-            { fromId: caller, toId: { not: to }, status: "completed", endedAt: null, answeredAt: { gt: new Date(Date.now() - 24 * 60 * 60 * 1000) } },
-            { fromId: { not: to }, toId: caller, status: "completed", endedAt: null, answeredAt: { gt: new Date(Date.now() - 24 * 60 * 60 * 1000) } },
-          ],
-        },
-        select: { id: true },
-      }).catch(() => null);
+      // から 24時間以内のものだけ見る。判定は findActiveDmCall に集約
+      // (voice:join の DM通話中ガードと共用)。
+      const otherActiveCall = await findActiveDmCall(caller, to);
       if (otherActiveCall) return;
       // DB ログが無いフォールバック通話 (POST 失敗時のクライアント生成
       // callId) でも二重発信を防ぐため、通話部屋の在籍も見る。発信者が
@@ -28814,6 +29514,15 @@ app.prepare().then(() => {
           else if (uid !== to) otherPeer = true;
         }
         if (inRoom && otherPeer) return;
+      }
+      // 2026-11-24 0541 #12 (逆方向): ボイスチャンネル参加中に別タブから
+      // DM通話を発信できてマイクが二重に生きるのを防ぐ。voiceRooms の
+      // 在籍を確認し、どこかのボイスにいれば捨てる。クライアント側の
+      // ガードは同一タブにしか届かないためサーバー側で見る。
+      for (const voiceRoom of voiceRooms.values()) {
+        for (const p of voiceRoom.values()) {
+          if (p.userId === caller) return;
+        }
       }
       // 2026-11-19: 新規 callId の初回だけ 5回/分で制限し、同じ callId の
       // 再送は制限しない (上記の seenCallInviteIds を参照)。
@@ -28955,6 +29664,17 @@ app.prepare().then(() => {
       if (!room?.has(socket.id)) return;
       socket.to(`call:${callId}`).emit("call:screen-share", { fromSocketId: socket.id, screenSharing, userId: socket.data.userId });
     });
+    // 2026-11-24 0541 #13 (サーバー側のみ): DM通話のカメラON/OFF状態通知。
+    // call:screen-share と同じ方式で通話部屋の在籍者へだけ中継する。
+    // クライアント側 (toggleVideo の送信・受信時のアバター表示切替) は
+    // C班が実装する。ペイロードは { callId, video: boolean } に
+    // 識別用の fromSocketId / userId を付けた形。
+    socket.on("call:video", ({ callId, video } = {}) => {
+      if (!isSocketTokenValid(socket) || !callId || typeof video !== "boolean") return;
+      const room = callRooms.get(callId);
+      if (!room?.has(socket.id)) return;
+      socket.to(`call:${callId}`).emit("call:video", { callId, video, fromSocketId: socket.id, userId: socket.data.userId });
+    });
     socket.on("call:leave", ({ callId } = {}) => {
       socket.leave(`call:${callId}`);
       const room = callRooms.get(callId);
@@ -29021,6 +29741,24 @@ app.prepare().then(() => {
         return;
       }
       const userId = socket.data.userId;
+      // 2026-11-24 0541 #12: DM通話中に別タブからボイスチャンネルへ参加
+      // できてマイクが二重に生きるのを防ぐ。同一タブ内のガード
+      // (VoiceCallContext の dmCallActive) は別タブに届かないため、
+      // サーバー側で発信者の未終了DM通話 (ringing／endedAt無しの
+      // completed) を確認して拒否する。DB ログが無いフォールバック通話
+      // は callRooms の在籍でも見る (call:invite と同じ)。
+      if (await findActiveDmCall(userId, null)) {
+        socket.emit("voice:join-denied", { channelId, reason: "dm-call-active" });
+        return;
+      }
+      for (const callRoom of callRooms.values()) {
+        for (const uid of callRoom.values()) {
+          if (uid === userId) {
+            socket.emit("voice:join-denied", { channelId, reason: "dm-call-active" });
+            return;
+          }
+        }
+      }
       // F3: タイムアウト中はそのサーバーのボイスに参加できない。
       // (テキスト投稿は既にチャンネル側で制限されていたが、ボイスは無制限だった)
       const voiceChannel = await prisma.channel.findUnique({
@@ -29197,9 +29935,16 @@ app.prepare().then(() => {
         // B1 (2026-11-21 01:41 #13): 連打で全状態ブロードキャストが洪水に
         // なるため 200ms 窓で間引く。最新値は participant に書き戻し済みの
         // ため、次の broadcastVoiceState で流れる (audio-level と同じ考え方)。
+        // 2026-11-24 0541 #14: 弾いた分は捨てっぱなしにしない。200ms 後の
+        // trailing broadcastVoiceState を1回だけ送る (チャンネルごとに
+        // タイマーは1つ。無音の部屋では次の送信が無いため古い表示が残る)。
         const now = Date.now();
-        if (now - (participant._lastToggleVideoAt || 0) < 200) return;
+        if (now - (participant._lastToggleVideoAt || 0) < 200) {
+          scheduleTrailingBroadcastVoiceState(channelId);
+          return;
+        }
         participant._lastToggleVideoAt = now;
+        cancelTrailingBroadcastVoiceState(channelId);
         broadcastVoiceState(channelId);
       }
     });
@@ -29285,9 +30030,14 @@ app.prepare().then(() => {
         const participant = room.get(socket.id);
         participant.screenSharing = !!screenSharing && canSpeak;
         // B1 (2026-11-21 01:41 #13): toggle-video と同じく 200ms 窓で間引く。
+        // 2026-11-24 0541 #14: 弾いた分は 200ms 後の trailing 送信を1回だけ送る。
         const now = Date.now();
-        if (now - (participant._lastToggleScreenshareAt || 0) < 200) return;
+        if (now - (participant._lastToggleScreenshareAt || 0) < 200) {
+          scheduleTrailingBroadcastVoiceState(channelId);
+          return;
+        }
         participant._lastToggleScreenshareAt = now;
+        cancelTrailingBroadcastVoiceState(channelId);
         broadcastVoiceState(channelId);
       }
     });
@@ -29299,9 +30049,16 @@ app.prepare().then(() => {
       if (room?.has(socket.id)) {
         const participant = room.get(socket.id);
         participant.deafened = !!deafened;
+        // 2026-11-24 0541 #14: 弾いた分は 200ms 後の trailing 送信を1回だけ送る。
+        // (voice:deafen-changed 自体は trailing では再送しないが、state に
+        // deafened が載るため表示は揃う)
         const now = Date.now();
-        if (now - (participant._lastToggleDeafenAt || 0) < 200) return;
+        if (now - (participant._lastToggleDeafenAt || 0) < 200) {
+          scheduleTrailingBroadcastVoiceState(channelId);
+          return;
+        }
         participant._lastToggleDeafenAt = now;
+        cancelTrailingBroadcastVoiceState(channelId);
         io.to(`voice:${channelId}`).emit("voice:deafen-changed", {
           socketId: socket.id,
           userId: participant.userId,
@@ -29341,6 +30098,8 @@ app.prepare().then(() => {
       } catch { /* noop */ }
       // N-2306-NEW1/7: 待機列・観戦待ちからも外す (観戦していなくても)。
       try { fighterArenaDisconnectCleanup(socket); } catch { /* noop */ }
+      // N-0706-NEW7: アリーナ通話ルームからも外す (残りへ peers を再配信)。
+      try { fighterArenaVoiceDisconnectCleanup(socket); } catch { /* noop */ }
       try {
         const fMatch = fighterMatchOf(socket);
         if (fMatch) fighterLeaveMatch(socket, fMatch, "disconnect");
