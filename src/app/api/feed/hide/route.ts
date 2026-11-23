@@ -76,10 +76,12 @@ export async function DELETE(req: Request) {
 export async function GET() {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  // 2026-11-23 19:41 #4: ライブ判定用に全件返す。200 件上限があると
+  // 古い「興味なし」がホーム・詳細のライブ判定だけ素通りしていた
+  // (サーバー側のフィード分岐は上限なしで全件見ている)。
   const hides = await prisma.feedHide.findMany({
     where: { userId: session.user.id },
     orderBy: { createdAt: "desc" },
-    take: 200,
     select: { id: true, postId: true, authorId: true, createdAt: true },
   });
   return NextResponse.json(hides);

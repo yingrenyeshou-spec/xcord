@@ -22,6 +22,7 @@ import { getAttachmentKind } from "@/lib/attachments";
 import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
 import { findAttachmentMeta } from "@/lib/videoLimits";
 import { formatCount } from "@/lib/utils";
+import { getSocket } from "@/lib/socket";
 
 // 2026-11-23 0341 #9: !r.ok 時に throw する (従来は { error } を空配列化し、
 // 429 でも「まだ動画がありません」と誤表示されていた)。
@@ -184,6 +185,21 @@ export default function VideosPage() {
     };
   }, [loadFirstPage]);
 
+  // 2026-11-23 19:41 #6: 他所での削除をライブ反映する (従来はソケット
+  // 購読が無く、削除された動画がフィードに残り続けた)。
+  useEffect(() => {
+    const s = getSocket();
+    const onDeleted = (payload: any) => {
+      const deletedId = typeof payload === "string" ? payload : payload?.postId;
+      if (!deletedId) return;
+      setPosts((prev) => (prev || []).filter((p: any) => p.id !== deletedId));
+    };
+    s.on("post:deleted", onDeleted);
+    return () => {
+      s.off("post:deleted", onDeleted);
+    };
+  }, []);
+
   // ユーザー投稿の末尾に近づいたら次のページを足す (公式動画の区間では足さない)。
   useEffect(() => {
     if (userCount > 0 && activeIndex >= userCount - 3 && activeIndex < userCount) loadMore();
@@ -271,14 +287,6 @@ export default function VideosPage() {
           <button onClick={() => void loadFirstPage()} className="mt-2 rounded-full bg-white px-5 py-2 text-sm font-bold text-black press-scale">
             再試行
           </button>
-        </div>
-      ) : feedItems.length === 0 ? (
-        <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-6 text-center">
-          <div className="text-base font-bold text-white">まだ動画の投稿がありません</div>
-          <div className="text-sm text-white/60">動画付きの投稿があると、ここに縦スワイプで流れてきます</div>
-          <Link href="/home" className="mt-2 rounded-full bg-white px-5 py-2 text-sm font-bold text-black press-scale">
-            ホームに戻る
-          </Link>
         </div>
       ) : (
         <div ref={scrollRef} className="no-scrollbar min-h-0 flex-1 snap-y snap-mandatory overflow-y-auto">
@@ -533,6 +541,33 @@ function VideoItem({
   useEffect(() => {
     setReactions(toReactionItems(post.reactions, meId));
   }, [post.id, post.reactions, meId]);
+  // 2026-11-23 19:41 #6: いいね/リポスト件数のライブ更新。PostCard と
+  // 同じ `post:counts` を購読する (従来は初回取得時の件数のまま固まった)。
+  useEffect(() => {
+    const s = getSocket();
+    const onCounts = (payload: any) => {
+      if (!payload || payload.postId !== post.id) return;
+      if (typeof payload.reposts === "number") setRpCount(payload.reposts);
+      if (typeof payload.likes === "number") {
+        const likes = payload.likes;
+        setReactions((prev) => {
+          const idx = prev.findIndex((r) => r.emoji === "❤️");
+          if (idx >= 0) {
+            if (prev[idx].count === likes) return prev;
+            const updated = [...prev];
+            updated[idx] = { ...updated[idx], count: likes };
+            return updated;
+          }
+          if (likes <= 0) return prev;
+          return [...prev, { emoji: "❤️", count: likes, reacted: false }];
+        });
+      }
+    };
+    s.on("post:counts", onCounts);
+    return () => {
+      s.off("post:counts", onCounts);
+    };
+  }, [post.id]);
   useEffect(() => {
     setReposted(!!post.reposted);
     setRpCount(post._count?.reposts || 0);
@@ -674,11 +709,14 @@ function VideoItem({
     }
   }, [bookmarked, post.id]);
 
+  // 2026-11-23 19:41 #9: コピー成功時にだけ「コピー済み」にする
+  // (従来は失敗を握りつぶして無条件で表示していた)。
   const share = useCallback(async () => {
     try {
       await navigator.clipboard.writeText(postUrl);
     } catch {
-      // クリップボードが使えない環境では何もしない (リンクは投稿詳細にもある)。
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "リンクのコピーに失敗しました", kind: "discord" } }));
+      return;
     }
     setCopied(true);
     window.setTimeout(() => setCopied(false), 1500);

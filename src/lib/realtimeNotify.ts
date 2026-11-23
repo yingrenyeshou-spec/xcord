@@ -112,6 +112,25 @@ export async function pushPost(post: any): Promise<void> {
   }
 }
 
+// 2026-11-23 19:41 #3: 親しい友達 (visibility=close) 投稿の配信。
+// timeline ルームは全員が参加するため close 投稿は流せず、対象者
+// (投稿者が親しい友達に指定した人) の `user:<id>` ルームへ個別に送る。
+// guardTimelinePost は鍵アカ・非公開引用の除去だけ行い、close 自体は
+// 弾かない (送信先が閲覧可の対象者に限られるため)。
+export async function pushPostToUsers(post: any, userIds: string[]): Promise<void> {
+  try {
+    const io = (global as any)._io;
+    if (!io || !userIds || userIds.length === 0) return;
+    const safe = await guardTimelinePost(post);
+    if (!safe) return;
+    for (const id of new Set(userIds)) {
+      io.to(`user:${id}`).emit("post:new", safe);
+    }
+  } catch (err) {
+    console.error("[pushPostToUsers] failed", err);
+  }
+}
+
 /**
  * 返信のリアルタイム配信 (2026-11-20 11:41 #2)。
  * 詳細ページは post:deleted / post:updated しか購読しておらず、

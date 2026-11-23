@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { canInteractWithPost } from "@/lib/postAccess";
+import { requireAdminSession } from "@/lib/requireAdmin";
 
 // DM・サーバーのチャンネルに貼られた投稿リンクを埋め込みカードとして表示するための軽量エンドポイント。
 // /api/posts/[id] (スレッド全体+返信) より大幅に軽く、埋め込みカードに必要な情報だけを返す。
@@ -20,7 +21,10 @@ export async function GET(_: Request, context: { params: Promise<{ id: string }>
   const params = await context.params;
   const session = await getServerSession(authOptions);
   const meId = session?.user?.id;
-  const isAdmin = !!session?.user?.isAdmin;
+  // 2026-11-23 19:41 #5: JWT の isAdmin クレームは降格後も最大 30 日残る
+  // ため、他ルートと同じく DB で再確認する (従来は生のクレームを信用し、
+  // 降格済み元管理者に限定投稿の全文・aiAnswer が見られていた)。
+  const isAdmin = session?.user?.isAdmin ? !!(await requireAdminSession()) : false;
 
   const post = await prisma.post.findUnique({
     where: { id: params.id },

@@ -432,8 +432,16 @@ export default function HomePage() {
       //   フォロー状態は /api/users/:username の isFollowing で確認する
       //   (onRepostRemoved と同じ経路)。確認できない場合は数える側に倒す。
       if (scopeNow.startsWith("list:")) return;
+      // 2026-11-23 19:41 #3: 親しい友達投稿は close タブ (と、API が
+      // 可視性で返す すべて・おすすめ・フォロー中タブ) にだけ出す。
+      // close 以外のタブに close 投稿が入らず、close タブに公開投稿が
+      // 入らないようにする (従来はタブに関係なく挿入されていた)。
+      if (scopeNow === "close" && post.visibility !== "close") return;
+      if (post.visibility === "close" && scopeNow !== "close" && scopeNow !== "all" && scopeNow !== "recommended" && scopeNow !== "following") return;
       if (scopeNow === "following") {
-        const authorId = post.author?.id as string | undefined;
+        // 2026-11-23 19:41 #2: リポスト行は元作者ではなくリポスターで
+        // フォロー確認する (サーバーはリポスターがフォロー中なら行を返す)。
+        const authorId = (post.repostedBy?.id ?? post.author?.id) as string | undefined;
         if (!authorId) {
           setNewCount((c) => c + 1);
           return;
@@ -445,7 +453,7 @@ export default function HomePage() {
           return;
         }
         if (cachedFresh === false) return;
-        const username = post.author?.username as string | undefined;
+        const username = (post.repostedBy?.username ?? post.author?.username) as string | undefined;
         if (!username) {
           setNewCount((c) => c + 1);
           return;

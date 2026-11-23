@@ -239,7 +239,9 @@ export default function ProfilePage() {
     setFollowBusy(true);
     try {
       const res = await fetch(`/api/users/${username}/follow`, { method: "POST" });
-      const data = await res.json();
+      // 2026-11-23 19:41 #12: 非 JSON の 500 でも alert を出さず未処理の
+      // reject になっていた (togglePin と同じ .catch 付きにする)。
+      const data = await res.json().catch(() => ({}));
       if (res.ok) {
         setFollowing(data.following);
         // B5: 鍵アカウントは申請制。申請中は「申請中」表示にし、再度叩くと取消。
@@ -248,6 +250,8 @@ export default function ProfilePage() {
         mutate();
         mutateFriend();
       } else alert(data.error);
+    } catch {
+      alert("フォローに失敗しました。通信を確認してもう一度お試しください");
     } finally {
       setFollowBusy(false);
     }
@@ -260,9 +264,13 @@ export default function ProfilePage() {
     setNotifyBusy(true);
     try {
       const res = await fetch(`/api/users/${username}/notify-posts`, { method: "POST" });
-      const data = await res.json();
+      // 2026-11-23 19:41 #12: 非 JSON の 500 でも alert を出さず未処理の
+      // reject になっていた (togglePin と同じ .catch 付きにする)。
+      const data = await res.json().catch(() => ({}));
       if (res.ok) setPostNotifySubscribed(data.subscribed);
       else alert(data.error);
+    } catch {
+      alert("通知設定の変更に失敗しました。通信を確認してもう一度お試しください");
     } finally {
       setNotifyBusy(false);
     }

@@ -52,6 +52,14 @@ export default function PollComposer({
     setLocalAndEmit({ options });
   };
 
+  // 2026-11-23 19:41 #17: 重複した選択肢があればインラインで警告する
+  // (投稿ボタン側でも重複を 1 つと数えて無効化する)。
+  const trimmedOptions = local.options.map((o) => o.trim()).filter(Boolean);
+  const hasDuplicateOptions = new Set(trimmedOptions).size !== trimmedOptions.length;
+  // 2026-11-23 19:41 #19: 下書き復元でプリセット外の期間 (例: 48時間)
+  // だとセレクトが空白になるため、現在の値を option として追加する。
+  const durationIsPreset = DURATION_PRESETS.some((d) => d.hours === local.durationHours);
+
   const addOption = () => {
     if (local.options.length >= 4) return;
     setLocalAndEmit({ options: [...local.options, ""] });
@@ -118,6 +126,9 @@ export default function PollComposer({
           <Plus size={13} /> 選択肢を追加
         </button>
       )}
+      {hasDuplicateOptions && (
+        <div className="mt-2 text-xs text-red-400">選択肢が重複しています</div>
+      )}
       <div className="mt-3 flex items-center gap-3 flex-wrap">
         <label className="text-xs text-muted inline-flex items-center gap-1">
           期間
@@ -129,6 +140,9 @@ export default function PollComposer({
             {DURATION_PRESETS.map((d) => (
               <option key={d.hours} value={d.hours}>{d.label}</option>
             ))}
+            {!durationIsPreset && (
+              <option key={local.durationHours} value={local.durationHours}>{local.durationHours}時間</option>
+            )}
           </select>
         </label>
         <label className="text-xs text-muted inline-flex items-center gap-1.5 cursor-pointer select-none">

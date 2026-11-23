@@ -4,6 +4,7 @@ import useSWR from "swr";
 import { Bookmark, FolderPlus, Search } from "lucide-react";
 import PostCard from "@/components/PostCard";
 import { useScrollMemory } from "@/hooks/useScrollMemory";
+import { getSocket } from "@/lib/socket";
 
 // 2026-11-23 0341 #2: !r.ok 時に throw し、SWR の error でエラー表示を出す
 // (従来は { error } が posts になり、配列スプレッドで白画面クラッシュした)。
@@ -45,6 +46,28 @@ export default function BookmarksPage() {
   const serverHasMore: boolean | undefined = Array.isArray(bookmarksData) ? undefined : bookmarksData?.hasMore;
   const { data: folders, mutate: mutateFolders } = useSWR("/api/bookmarks/folders", fetcher);
   useScrollMemory(scrollRef, "bookmarks", !!posts);
+
+  // 2026-11-23 19:41 #7: 他所での削除・編集をライブ反映する (プロフィールと
+  // 同じ購読。従来はソケット購読が無く、別タブで削除された投稿が残り続けた)。
+  useEffect(() => {
+    const s = getSocket();
+    const onDeleted = (payload: any) => {
+      const deletedId = typeof payload === "string" ? payload : payload?.postId;
+      if (!deletedId) return;
+      setExtraPosts((prev) => prev.filter((p: any) => p.id !== deletedId));
+      mutate();
+    };
+    const onUpdated = () => {
+      mutate();
+    };
+    s.on("post:deleted", onDeleted);
+    s.on("post:updated", onUpdated);
+    return () => {
+      s.off("post:deleted", onDeleted);
+      s.off("post:updated", onUpdated);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // ブックマークのページング: 50 件ずつ「もっと見る」で追加する
   // (カーソルはブックマーク自体の bookmarkCreatedAt / bookmarkId)。
@@ -202,8 +225,14 @@ export default function BookmarksPage() {
         {posts?.length === 0 && (
           <div className="p-10 text-center text-muted animate-fade-in">
             <Bookmark size={40} className="mx-auto mb-3 opacity-40" />
-            <div className="font-bold text-primary mb-1">まだブックマークがありません</div>
-            <div className="text-sm">投稿の「共有」の隣にあるブックマークアイコンをタップして、後で読みたい投稿を保存しましょう。</div>
+            <div className="font-bold text-primary mb-1">
+              {folder === "all" && !debouncedQ ? "まだブックマークがありません" : "この条件に一致するブックマークがありません"}
+            </div>
+            <div className="text-sm">
+              {folder === "all" && !debouncedQ
+                ? "投稿の「共有」の隣にあるブックマークアイコンをタップして、後で読みたい投稿を保存しましょう。"
+                : "フォルダや検索条件を変えてお試しください。"}
+            </div>
           </div>
         )}
 

@@ -63,6 +63,11 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   }
   if (typeof body.isSensitive === "boolean") data.isSensitive = body.isSensitive;
   if (body.extrasDraft !== undefined) data.extrasDraft = sanitizeExtrasDraft(body.extrasDraft) as any;
+  // 2026-11-23 19:41 #18: 認識できる項目が無いと Prisma の update に
+  // 空の data が渡る。scheduled-posts PATCH と同じく空ボディは 400 にする。
+  if (Object.keys(data).length === 0) {
+    return NextResponse.json({ error: "変更する項目がありません" }, { status: 400 });
+  }
   const updated = await prisma.postDraft.update({ where: { id: params.id }, data });
   return NextResponse.json(updated);
 }

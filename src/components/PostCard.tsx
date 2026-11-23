@@ -91,6 +91,10 @@ export default function PostCard({
   // (従来は無く、高速ダブルクリックで並行 POST が 2 本飛んでいた)。
   const repostBusyRef = useRef(false);
   const bookmarkBusyRef = useRef(false);
+  // 2026-11-23 19:41 #11: 「…」メニューのミュート／ブロックにも同じ
+  // ref ロックを付ける (従来は無く、往復時間内のダブルクリックでトグル
+  // POST が 2 本飛び、ミュート→解除と反転して終わっていた)。
+  const menuBusyRef = useRef(false);
   const [showRepostMenu, setShowRepostMenu] = useState(false);
   const [showShareMenu, setShowShareMenu] = useState(false);
   const [showSendModal, setShowSendModal] = useState(false);
@@ -506,6 +510,8 @@ export default function PostCard({
   };
 
   const toggleMuteAuthor = async () => {
+    if (menuBusyRef.current) return;
+    menuBusyRef.current = true;
     try {
       const res = await fetch(`/api/users/${post.author.username}/mute`, { method: "POST" });
       const data = await res.json().catch(() => ({}));
@@ -515,12 +521,16 @@ export default function PostCard({
       } else alert(data.error || "ミュートの変更に失敗しました");
     } catch {
       alert("ミュートの変更に失敗しました");
+    } finally {
+      menuBusyRef.current = false;
     }
   };
 
   const toggleBlockAuthor = async () => {
     // ブロックは誤タップの影響が大きいので、ブロックするときだけ確認する。
     if (!menuRelation?.isBlocked && !confirm(`@${post.author.username} をブロックしますか？`)) return;
+    if (menuBusyRef.current) return;
+    menuBusyRef.current = true;
     try {
       const res = await fetch(`/api/users/${post.author.username}/block`, { method: "POST" });
       const data = await res.json().catch(() => ({}));
@@ -530,6 +540,8 @@ export default function PostCard({
       } else alert(data.error || "ブロックの変更に失敗しました");
     } catch {
       alert("ブロックの変更に失敗しました");
+    } finally {
+      menuBusyRef.current = false;
     }
   };
 

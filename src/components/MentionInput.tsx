@@ -117,10 +117,11 @@ function detectMention(text: string, cursor: number) {
 }
 
 // :name のように入力し始めた時点(0文字でも)でカスタム絵文字の候補を出すためのトリガー検出。
-// 既存の @メンション と同じ「直前が空白か行頭」というルールに合わせている。
+// 2026-11-23 19:41 #16: 直前文字を @／# と同じ日本語句読点・括弧入りにする
+// (従来は行頭か空白のみで、句読点の直後で開かなかった)。
 function detectEmojiTrigger(text: string, cursor: number) {
   const before = text.slice(0, cursor);
-  const match = before.match(/(?:^|\s):([a-zA-Z0-9_]{0,20})$/);
+  const match = before.match(/(?:^|[\s、。，．・（）「」『』【】〈〉《》［］｛｝]):([a-zA-Z0-9_]{0,20})$/);
   if (!match) return null;
 
   return {

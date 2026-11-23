@@ -138,7 +138,11 @@ export default function PostComposer({
 
   // 2026-11-23 日次 #10: 投票の有効な選択肢が 2 つ未満のときは投稿ボタンを
   // 無効にする (従来は有効で、押して初めて alert だった)。
-  const pollValidOptions = poll ? poll.options.map((o) => o.trim()).filter(Boolean).length : 0;
+  // 2026-11-23 19:41 #17: 重複した選択肢は 1 つと数える (従来は重複でも
+  // 通り、サーバー 400 のアラートになっていた)。
+  const pollValidOptions = poll
+    ? new Set(poll.options.map((o) => o.trim()).filter(Boolean)).size
+    : 0;
   const pollValid = !poll || pollValidOptions >= 2;
   const canSubmit =
     !loading &&
@@ -171,12 +175,23 @@ export default function PostComposer({
   // 2026-11-23 日次 #8: 画像ペースト／ドラッグ＆ドロップで添付する
   // (MentionInput の onFiles から呼ばれる。ImageUploadButton と同じ経路)。
   const handlePastedFiles = async (files: File[], target?: { index: number } | null) => {
-    if (poll) {
+    // 2026-11-23 19:41 #14: 投票チェックはメインへの添付だけに限定する。
+    // 追加分は投票のない別投稿 (返信) として送られるため、ボタン経由では
+    // 添付できていたのにペーストだけ弾かれていた。
+    if (poll && !target) {
       window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "投票付きの投稿に画像は付けられません", kind: "discord" } }));
       return;
     }
     const currentImages = target ? extras[target.index]?.images ?? [] : images;
-    const { urls, errors, meta, warnings } = await uploadAttachments(files, "posts", Math.max(0, 4 - currentImages.length));
+    const slots = Math.max(0, 4 - currentImages.length);
+    // 2026-11-23 19:41 #13: 追加枠が 0 のときは無言で終わらず知らせる
+    // (GIF 経路・画像ボタンは 4 枚時にトースト／disabled があるのに、
+    // ペースト／ドロップだけ無言だった)。
+    if (slots === 0) {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "画像は4枚までです", kind: "discord" } }));
+      return;
+    }
+    const { urls, errors, meta, warnings } = await uploadAttachments(files, "posts", slots);
     if (warnings.length > 0) setVideoWarning(warnings[0]);
     if (errors.length > 0) {
       window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: errors[0], kind: "discord" } }));

@@ -6,7 +6,7 @@ import { prisma } from "@/lib/prisma";
 import { extractMentions } from "@/lib/mentions";
 import { isPostRateLimited, isRateLimited, POST_RATE_LIMITS } from "@/lib/rateLimit";
 import { filterNotifiable, shouldNotify } from "@/lib/notifyPrefs";
-import { pushNotification, pushPost, pushPostReply } from "@/lib/realtimeNotify";
+import { pushNotification, pushPost, pushPostReply, pushPostToUsers } from "@/lib/realtimeNotify";
 import {
   buildVisibilityWhere,
   canViewPost,
@@ -1216,7 +1216,11 @@ export async function GET(req: Request) {
     genericHiddenAuthorIds = hides.map((h) => h.authorId).filter(Boolean) as string[];
     genericHiddenPostIds = hides.map((h) => h.postId).filter(Boolean) as string[];
   }
-  if (genericHiddenAuthorIds.length > 0) {
+  // 2026-11-23 19:41 #1: user スコープ (プロフィールの投稿タブ) では
+  // where.authorId が裸の文字列 (対象ユーザー) のため、汎用合成の else
+  // が notIn で上書きして他人の投稿を返してしまう。作者合成は user 以外
+  // のスコープだけ行う (投稿単位の合成は user 分岐側で別途行う)。
+  if (genericHiddenAuthorIds.length > 0 && scope !== "user") {
     if (where.authorId?.in) {
       where.authorId = { in: (where.authorId.in as string[]).filter((id: string) => !genericHiddenAuthorIds.includes(id)) };
     } else if (where.authorId?.notIn) {
@@ -1916,6 +1920,18 @@ export async function POST(req: Request) {
   // タイムラインに載る新規投稿は、保存完了時点で全端末へ配信する。
   // 返信はスレッド専用なので、ホームの再読み込みを不要に発生させない。
   if (!body.parentId && visibility === "public") pushPost(result);
+  // 2026-11-23 19:41 #3: 親しい友達投稿は timeline ルームへ流せない
+  // (全員に本文が届く) ため、投稿者が親しい友達に指定した人だけの
+  // `user:<id>` ルームへ送る。自分の端末は PostComposer の onPosted
+  // 経由で即時反映されるため送り先に含めない。
+  if (!body.parentId && visibility === "close") {
+    void (async () => {
+      const targets = await prisma.closeFriend
+        .findMany({ where: { ownerId: session.user.id }, select: { targetId: true } })
+        .catch(() => [] as { targetId: string }[]);
+      await pushPostToUsers(result, targets.map((t) => t.targetId));
+    })();
+  }
   // 2026-11-20 11:41 #2: 返信作成時も post:reply を配信する
   // (詳細ページが購読し、parentId === postId のものだけ一覧へ追加する)。
   // pushPostReply 側で公開返信のみに絞る (限定返信の本文を timeline

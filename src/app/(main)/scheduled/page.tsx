@@ -70,12 +70,16 @@ export default function ScheduledPage() {
     setSaving(true);
     setEditError("");
     try {
+      // 2026-11-23 19:41 #15: 日時を変更していない場合は scheduledAt を
+      // 送らない (従来は既存値を必ず送り、期限切れの予約は日時を未来へ
+      // 動かさない限り本文だけの編集も 400 で弾かれていた)。
+      const scheduledAtChanged = editScheduledAt !== toLocalInputValue(editing.scheduledAt);
       const res = await fetch(`/api/scheduled-posts/${editing.id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           content: editContent,
-          scheduledAt: editScheduledAt ? new Date(editScheduledAt).toISOString() : undefined,
+          ...(scheduledAtChanged ? { scheduledAt: editScheduledAt ? new Date(editScheduledAt).toISOString() : undefined } : {}),
           visibility: editVisibility,
           replyPolicy: editReplyPolicy,
           isSensitive: editSensitive,
