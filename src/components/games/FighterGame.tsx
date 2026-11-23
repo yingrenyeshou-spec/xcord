@@ -12,7 +12,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   EMPTY_INPUT, STAGES, attackDefOf, cpuInputByLevel, createMatch, damageColor, drainEvents,
   getMoveDef, getStage, stepMatch, trainingCpuInput,
-  type AttackKind, type FighterInput, type HitEvent, type KoEvent, type MatchState,
+  type AttackKind, type CrowdEvent, type FighterInput, type HitEvent, type KoEvent, type MatchState,
   type ShieldBreakEvent, type StageDef, type StagePlatform, type TechEvent, type TrainingCpuBehavior,
 } from "@/lib/fighterEngine";
 import { loadFighterKeyConfig, saveFighterKeyConfig, allFighterKeyCodes, keyCodeLabel, FIGHTER_ACTIONS, CSTICK_MODES, DEFAULT_KEY_CONFIG, type FighterKeyConfig, type CStickConfig } from "@/lib/fighterKeyConfig";
@@ -3940,7 +3940,7 @@ function freshSfxPrev(m: MatchState): SfxPrev {
 // prev は前フレームの状態。呼び出し後に今の状態へ更新する。
 function handleMatchSfx(
   m: MatchState,
-  ev: { hits: HitEvent[]; kos: KoEvent[]; breaks: ShieldBreakEvent[]; techs: TechEvent[] },
+  ev: { hits: HitEvent[]; kos: KoEvent[]; breaks: ShieldBreakEvent[]; techs: TechEvent[]; crowd: CrowdEvent[] },
   prev: SfxPrev,
 ): void {
   // 初回 (prev が空) は今の状態で初期化し、エッジ検出は次フレームから行う。
@@ -3972,6 +3972,14 @@ function handleMatchSfx(
   // V-0906-NEW2: サドンデス中は観客は無音 (本家 SmashWiki「Sudden Death」)。
   // KO 時の歓声はサドンデス中は鳴らさない。
   if (ev.kos.length > 0 && !m.suddenDeath) playSfx("crowd-cheer");
+  // R-1706-NEW2: 観客の反応 (drainEvents が出したもの。GO!直後・崖際への生還・
+  // 複数人への強力な攻撃・高ダメージ・大きく遅れている時)。KO 時の歓声は
+  // 上の既存処理のまま (ここでは変えない)。
+  for (const c of ev.crowd) {
+    if (c.kind === "gasp") playSfx("crowd-gasp");
+    else if (c.kind === "big") playSfx("crowd-big");
+    else playSfx("crowd-cheer");
+  }
   // シールドブレイク / 受け身 (ev.techs は従来 drain されるだけで未使用だった)。
   for (const b of ev.breaks) playSfx("shield-break");
   for (const t of ev.techs) playSfx("tech");

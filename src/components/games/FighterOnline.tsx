@@ -11752,6 +11752,19 @@ export default function FighterOnline() {
   // カウントダウン / GO の音用の前回表示 (onState で見る)。
   const prevCountdownRef = useRef<string | null>(null);
   const prevGoRef = useRef(false);
+  // R-1706-NEW2: 観客の反応の帳簿 (onState のスナップショット差分で見る。
+  // エンジンの drainEvents と同じ条件。サドンデス中は無音)。
+  const crowdOnlineRef = useRef({
+    init: false,
+    lastCrowdAt: -1e9,
+    ledgePrev: [false, false, false, false],
+    launched: [false, false, false, false],
+    prevDamage: [0, 0, 0, 0],
+    highDmgAt: [-1e9, -1e9, -1e9, -1e9],
+    behind: [false, false, false, false],
+    behindAt: [-1e9, -1e9, -1e9, -1e9],
+    prevStocks: [3, 3, 3, 3],
+  });
   // セレクト画面のカーソル音用の前回ホバー (onMouseEnter で見る)。
   const lastHoverCharRef = useRef<CharacterId | null>(null);
   const maxStocksRef = useRef(3);
@@ -12082,8 +12095,131 @@ export default function FighterOnline() {
         prevCountdownRef.current = n;
         if (n !== null) playOnlineSfx("countdown");
       }
-      if (go && !prevGoRef.current) playOnlineSfx("go");
+      if (go && !prevGoRef.current) {
+        playOnlineSfx("go");
+        // R-1706-NEW2: GO! 直後の歓声 (サドンデス再開には go が立たないが、念のためガード)。
+        if (!state.suddenDeath) playOnlineSfx("crowd-cheer");
+      }
       prevGoRef.current = go;
+      // R-1706-NEW2: 観客の反応 (スナップショット差分で見る。エンジンの
+      // drainEvents と同じ条件。サドンデス中は無音。KO 時の歓声は試合終了時の
+      // 既存処理のまま)。
+      {
+        const cb = crowdOnlineRef.current;
+        // 初回スナップショットは前回値を初期化するだけ (ストック数・% の
+        // 初期値が試合設定と違う場合の誤検出を防ぐ)。
+        if (!cb.init) {
+          cb.init = true;
+          for (let i = 0; i < state.fighters.length; i++) {
+            cb.prevDamage[i] = Math.round(state.fighters[i].damage);
+            cb.prevStocks[i] = state.fighters[i].stocks;
+            cb.ledgePrev[i] = state.fighters[i].ledge != null;
+          }
+        }
+        const t = state.fightTime;
+        const live = !state.over && state.countdown <= 0 && !state.suddenDeath;
+        const cdOk = (): boolean => t - cb.lastCrowdAt >= 6;
+        const plats = state.platforms;
+        const main = plats != null && plats.length > 0 ? (plats.find((p) => !p.oneWay) ?? plats[0]) : null;
+        // このスナップショット間のダメージ増分・ストック減 (多人数ヒット判定用)。
+        const dmgDelta: number[] = [];
+        const stockLost: boolean[] = [];
+        for (let i = 0; i < state.fighters.length; i++) {
+          const f = state.fighters[i];
+          dmgDelta[i] = Math.round(f.damage) - (cb.prevDamage[i] ?? 0);
+          stockLost[i] = f.stocks < (cb.prevStocks[i] ?? f.stocks);
+        }
+        for (let i = 0; i < state.fighters.length; i++) {
+          const f = state.fighters[i];
+          // 崖際への生還のどよめき: 吹っ飛ばされて場外に出た後、崖をつかんだ瞬間。
+          if (main != null) {
+            const cx = f.x + f.w / 2;
+            const offstage = cx < main.x - 10 || cx > main.x + main.w + 10 || f.y > main.y + 120;
+            if (!f.grounded && offstage && (f.launchSpeed > 0 || f.hitstun > 0)) cb.launched[i] = true;
+            if (f.grounded || f.respawn > 0) cb.launched[i] = false;
+          }
+          const ledgeNow = f.ledge != null;
+          if (ledgeNow && !cb.ledgePrev[i]) {
+            if (cb.launched[i] === true && !f.isCpu && live && cdOk()) {
+              playOnlineSfx("crowd-gasp");
+              cb.lastCrowdAt = t;
+            }
+            cb.launched[i] = false;
+          }
+          cb.ledgePrev[i] = ledgeNow;
+          // 高ダメージ到達の歓声: 蓄積%が 100% を上回った瞬間 (1人あたり 20 秒)。
+          const prevDmg = cb.prevDamage[i] ?? 0;
+          const dmgNow = Math.round(f.damage);
+          if (live && !f.isCpu && f.stocks > 0 && f.respawn <= 0 && prevDmg < 100 && dmgNow >= 100 && t - (cb.highDmgAt[i] ?? -1e9) >= 20 && cdOk()) {
+            playOnlineSfx("crowd-cheer");
+            cb.lastCrowdAt = t;
+            cb.highDmgAt[i] = t;
+          }
+          cb.prevDamage[i] = dmgNow;
+          cb.prevStocks[i] = f.stocks;
+        }
+        // 複数人への強力な攻撃の大歓声: このスナップショット間に同じ攻撃者から
+        // 2人以上がダメージを受けた (合計 15% 以上)、または同じ攻撃者によって
+        // 2人以上のストックが減った (自滅は除く)。
+        if (live) {
+          let big = false;
+          const multi: { attacker: number; victims: number[]; dmg: number }[] = [];
+          for (let i = 0; i < state.fighters.length; i++) {
+            const f = state.fighters[i];
+            const atk = f.lastHitBy;
+            if (dmgDelta[i] <= 0 || atk == null || atk === f.id) continue;
+            let g: { attacker: number; victims: number[]; dmg: number } | undefined;
+            for (const m of multi) if (m.attacker === atk) { g = m; break; }
+            if (!g) { g = { attacker: atk, victims: [], dmg: 0 }; multi.push(g); }
+            if (g.victims.indexOf(i) === -1) g.victims.push(i);
+            g.dmg += dmgDelta[i];
+          }
+          const koByAttacker: number[] = [];
+          for (let i = 0; i < state.fighters.length; i++) {
+            const f = state.fighters[i];
+            const atk = f.lastHitBy;
+            if (stockLost[i] && atk != null && atk !== f.id) koByAttacker[atk] = (koByAttacker[atk] ?? 0) + 1;
+          }
+          for (const g of multi) {
+            const attacker = state.fighters[g.attacker - 1];
+            if (!attacker || attacker.isCpu) continue;
+            if ((g.victims.length >= 2 && g.dmg >= 15) || (koByAttacker[g.attacker] ?? 0) >= 2) { big = true; break; }
+          }
+          if (!big) {
+            for (let atk = 1; atk < koByAttacker.length; atk++) {
+              if ((koByAttacker[atk] ?? 0) < 2) continue;
+              const attacker = state.fighters[atk - 1];
+              if (!attacker || attacker.isCpu) continue;
+              big = true;
+              break;
+            }
+          }
+          if (big && cdOk()) {
+            playOnlineSfx("crowd-big");
+            cb.lastCrowdAt = t;
+          }
+        }
+        // 大きく遅れている時の歓声: 首位よりストック2以上、またはKO数3以上遅れた瞬間。
+        if (live) {
+          let maxStocks = 0;
+          let maxKos = 0;
+          for (const f of state.fighters) {
+            if (f.stocks <= 0) continue;
+            if (f.stocks > maxStocks) maxStocks = f.stocks;
+            if (f.kos > maxKos) maxKos = f.kos;
+          }
+          for (let i = 0; i < state.fighters.length; i++) {
+            const f = state.fighters[i];
+            const isBehind = f.stocks > 0 && (maxStocks - f.stocks >= 2 || maxKos - f.kos >= 3);
+            if (isBehind && !cb.behind[i] && !f.isCpu && t - (cb.behindAt[i] ?? -1e9) >= 30 && cdOk()) {
+              playOnlineSfx("crowd-cheer");
+              cb.lastCrowdAt = t;
+              cb.behindAt[i] = t;
+            }
+            cb.behind[i] = isBehind;
+          }
+        }
+      }
       // フレーム絵の manifest 先読み (138: 選んだキャラのよく使う技だけ。2回目以降はキャッシュ)。
       // N-FFA-UI: 3〜4人乱闘でも全員のフレーム絵を先読みする。
       for (const f of state.fighters) preloadFighterFrames(f.charId);
@@ -12221,6 +12357,7 @@ export default function FighterOnline() {
       prevSoundTrackRef.current = [null, null, null, null];
       prevCountdownRef.current = null;
       prevGoRef.current = false;
+      crowdOnlineRef.current = { init: false, lastCrowdAt: -1e9, ledgePrev: [false, false, false, false], launched: [false, false, false, false], prevDamage: [0, 0, 0, 0], highDmgAt: [-1e9, -1e9, -1e9, -1e9], behind: [false, false, false, false], behindAt: [-1e9, -1e9, -1e9, -1e9], prevStocks: [3, 3, 3, 3] };
       maxStocksRef.current = 3;
       stocksInitRef.current = false;
       setGoFlash(false);
