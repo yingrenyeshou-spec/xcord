@@ -862,6 +862,14 @@ model Game {
   status      String   @default("lobby") // lobby | prompt | drawing | guessing | reveal | finished | cancelled
   roundLength Int      @default(60) // 1ステップの秒数 (30 / 60 / 90)
   maxPlayers  Int      @default(10)
+  // G-01/G-02/G-09 (2026-11-24 A班): 伝言ゲームのモードとホスト指定のお題・フェーズ別秒数。
+  // mode: normal | secret | knockoff | score (未知値は normal 扱い)。
+  // customPrompts: 改行区切りのカスタムお題リスト (空なら固定リスト)。
+  // drawSeconds / guessSeconds: フェーズ別秒数 (null なら roundLength を使う)。
+  mode          String @default("normal")
+  customPrompts String @default("")
+  drawSeconds   Int?
+  guessSeconds  Int?
   currentStep Int      @default(0)
   stepEndsAt  DateTime?
   createdAt   DateTime @default(now())
@@ -1107,6 +1115,10 @@ model GroupConversation {
   iconUrl          String?
   creatorId        String
   onlyAdminsInvite Boolean        @default(false)
+  // 2026-11-24 0541 #8: メンバー集合 (ソート済み ID) の SHA-256 ハッシュ。
+  // 同時 POST での重複作成を防ぐ一意制約。既存行は NULL のまま
+  // (NULL 同士は一意制約に当たらず、逐次向けの集合比較が引き続き拾う)。
+  memberHash       String?        @unique
   creator          User           @relation(fields: [creatorId], references: [id], onDelete: Cascade)
   members          GroupMember[]
   messages         GroupMessage[]

@@ -1515,6 +1515,1235 @@ export const RHYTHM_KEY_POINTS: Record<string, RhythmKeyPoint[]> = {
     { timeMs: 235610, label: "美しい緑色 こちらには見えているよ" },
     { timeMs: 259024, label: "美しい緑色 役に立たない思い出も" },
   ],
+  // MELODY (128 BPM): LRCなし。サビ頭 (chorus@211.0s) の4拍を実測で特定。
+  // ステップ 1766, 1768, 1773, 1777。
+  "a2o-melody": [
+    { timeMs: 210703, label: "chorus head 1" },
+    { timeMs: 210938, label: "chorus head 2" },
+    { timeMs: 211523, label: "chorus head 3" },
+    { timeMs: 211992, label: "chorus head 4" },
+  ],
+  // Moonlight Shadow (96 BPM): 「Oh, I lost in moonlight 」(繰り返しx3)＋「Neomu geuriwo geuttaeui 」(繰り返しx3) [粗いLRC]
+  // ステップ 308, 790, 1078。
+  "a2o-moonlight-shadow": [
+    { timeMs: 53125, label: "Oh, I lost in moonlight shad 1" },
+    { timeMs: 128438, label: "Neomu geuriwo geuttaeui neo 2" },
+    { timeMs: 173438, label: "Oh, I lost in moonlight shad 3" },
+  ],
+  // NEON (130 BPM): 「Neon and beyond that's w」(繰り返しx4)＋「Flashing neon yeah」(繰り返しx4) [粗いLRC]
+  // ステップ 1130, 1588, 1652。
+  "a2o-neon": [
+    { timeMs: 134077, label: "Neon and beyond that's what  4" },
+    { timeMs: 186923, label: "Flashing neon yeah 3" },
+    { timeMs: 194308, label: "Flashing neon yeah 4" },
+  ],
+  // SUPERSTAR (110 BPM): 「Hey hey hey hey hey hey」(繰り返しx6)＋「Listen to your heart」(繰り返しx6) [粗いLRC]
+  // ステップ 564, 1140, 1412, 1470, 1604。
+  "a2o-superstar": [
+    { timeMs: 81273, label: "Listen to your heart 1" },
+    { timeMs: 159818, label: "Listen to your heart 3" },
+    { timeMs: 196909, label: "Hey hey hey hey hey hey 3" },
+    { timeMs: 204818, label: "Hey hey hey hey hey hey 4" },
+    { timeMs: 223091, label: "Listen to your heart 4" },
+  ],
+  // Very First Love (117 BPM): 「You are my very first lo」(繰り返しx9)＋「Yeah, you are my very fi」(繰り返しx4) [粗いLRC]
+  // ステップ 78, 396, 713, 812, 1128, 1356。
+  "a2o-very-first-love": [
+    { timeMs: 14103, label: "You are my very first love 1" },
+    { timeMs: 54872, label: "Yeah, you are my very first  1" },
+    { timeMs: 95513, label: "You are my very first love 3" },
+    { timeMs: 108205, label: "You are my very first love 4" },
+    { timeMs: 148718, label: "Yeah, you are my very first  2" },
+    { timeMs: 177949, label: "You are my very first love 6" },
+  ],
+  // While We're Young (113 BPM): 「So while we’re young hag」(繰り返しx3)＋「Seonggonggwa silpae modu」(繰り返しx3) [粗いLRC]
+  // ステップ 420, 924, 1276, 1308。
+  "a2o-while-were-young": [
+    { timeMs: 60000, label: "Seonggonggwa silpae modu uri 1" },
+    { timeMs: 126903, label: "Seonggonggwa silpae modu uri 2" },
+    { timeMs: 173628, label: "So while we’re young hago si 3" },
+    { timeMs: 177876, label: "Seonggonggwa silpae modu uri 3" },
+  ],
+  // 《A》BEGINNING (125 BPM): 「(Wow oh oh...)」(繰り返しx5)＋「Z to da A」(繰り返しx3)
+  // ステップ 114, 178, 384, 690, 899, 1714, 1780。
+  "ae-group-beginning": [
+    { timeMs: 17520, label: "(Wow oh oh...) 1" },
+    { timeMs: 25200, label: "(Wow oh oh...) 2" },
+    { timeMs: 49920, label: "Z to da A 2" },
+    { timeMs: 86640, label: "(Wow oh oh...) 3" },
+    { timeMs: 111720, label: "Z to da A 3" },
+    { timeMs: 209520, label: "(Wow oh oh...) 4" },
+    { timeMs: 217440, label: "(Wow oh oh...) 5" },
+  ],
+  // Emotion (190 BPM): LRCなし。サビ頭 (chorus@158.5s) の4拍を実測で特定。
+  // ステップ 1962, 1966, 1970, 1972。
+  "ae-group-emotion": [
+    { timeMs: 157421, label: "chorus head 1" },
+    { timeMs: 157737, label: "chorus head 2" },
+    { timeMs: 158053, label: "chorus head 3" },
+    { timeMs: 158211, label: "chorus head 4" },
+  ],
+  // Better Things (104 BPM): 「Better things to do with」(繰り返しx10)＋「Got better things to do 」(繰り返しx8)
+  // ステップ 346, 406, 765, 824, 1028, 1084。
+  "aespa-better-things": [
+    { timeMs: 54519, label: "Better things to do with my  1" },
+    { timeMs: 63173, label: "Better things to do with my  2" },
+    { timeMs: 114952, label: "Got better things to do with 3" },
+    { timeMs: 123462, label: "Got better things to do with 4" },
+    { timeMs: 152885, label: "Better things to do with my  3" },
+    { timeMs: 160962, label: "Better things to do with my  4" },
+  ],
+  // Dirty Work (124 BPM): 「Real bad business, that’」(繰り返しx9)＋「Drop it low」(繰り返しx4)
+  // ステップ 227, 632, 936, 1017, 1107, 1201, 1381。
+  "aespa-dirty-work": [
+    { timeMs: 31331, label: "Real bad business, that’s Di 1" },
+    { timeMs: 80323, label: "Real bad business, that’s Di 3" },
+    { timeMs: 117097, label: "Drop it low 1" },
+    { timeMs: 126895, label: "Drop it low 2" },
+    { timeMs: 137782, label: "Real bad business, that’s Di 4" },
+    { timeMs: 149153, label: "Real bad business, that’s Di 5" },
+    { timeMs: 170927, label: "Real bad business, that’s Di 6" },
+  ],
+  // Drift (200 BPM): 「Let's go」(繰り返しx17)＋「Drift」(繰り返しx12)
+  // ステップ 628, 752, 1395, 1520, 1858, 2110, 2238。
+  "aespa-drift": [
+    { timeMs: 49500, label: "Let's go 2" },
+    { timeMs: 58800, label: "Drift 1" },
+    { timeMs: 107025, label: "Let's go 3" },
+    { timeMs: 116400, label: "Drift 2" },
+    { timeMs: 141750, label: "Let's go 4" },
+    { timeMs: 160650, label: "Let's go 5" },
+    { timeMs: 170250, label: "Drift 3" },
+  ],
+  // Hold On Tight (100 BPM): 「Baby, you and me are a t」(繰り返しx4)＋「Bodies running on a drea」(繰り返しx3)
+  // ステップ 229, 251, 562, 586, 668, 692。
+  "aespa-hold-on-tight": [
+    { timeMs: 39150, label: "Baby, you and me are a twist 2" },
+    { timeMs: 42450, label: "Bodies running on a dream, u 1" },
+    { timeMs: 89100, label: "Baby, you and me are a twist 3" },
+    { timeMs: 92700, label: "Bodies running on a dream, u 2" },
+    { timeMs: 105000, label: "Baby, you and me are a twist 4" },
+    { timeMs: 108600, label: "Bodies running on a dream, u 3" },
+  ],
+  // Hot Mess (128 BPM): 「I'm a hot mess, hot mess」(繰り返しx6)＋「I am the one (Hot), I am」(繰り返しx3)
+  // ステップ 373, 426, 480, 936, 1267, 1322, 1375, 1426。
+  "aespa-hot-mess": [
+    { timeMs: 47461, label: "I'm a hot mess, hot mess 1" },
+    { timeMs: 53672, label: "I'm a hot mess, hot mess 2" },
+    { timeMs: 60000, label: "I am the one (Hot), I am the 1" },
+    { timeMs: 113438, label: "I'm a hot mess, hot mess 3" },
+    { timeMs: 152227, label: "I'm a hot mess, hot mess 4" },
+    { timeMs: 158672, label: "I'm a hot mess, hot mess 5" },
+    { timeMs: 164883, label: "I am the one (Hot), I am the 2" },
+    { timeMs: 170859, label: "I am the one (Hot), I am the 3" },
+  ],
+  // LEMONADE (128 BPM): 「I'll make it lemonade」(繰り返しx14)＋「No way, no way」(繰り返しx6)
+  // ステップ 76, 540, 604, 876, 1006, 1327, 1405, 1516。
+  "aespa-lemonade": [
+    { timeMs: 12656, label: "I'll make it lemonade 1" },
+    { timeMs: 67031, label: "I'll make it lemonade 2" },
+    { timeMs: 74531, label: "I'll make it lemonade 3" },
+    { timeMs: 106406, label: "I'll make it lemonade 4" },
+    { timeMs: 121641, label: "I'll make it lemonade 5" },
+    { timeMs: 159258, label: "I'll make it lemonade 6" },
+    { timeMs: 168398, label: "No way, no way 1" },
+    { timeMs: 181406, label: "I'll make it lemonade 7" },
+  ],
+  // Rich Man (122 BPM): 「I am a rich man」(繰り返しx15)＋「I am a rich man (I'ma ca」(繰り返しx14)
+  // ステップ 36, 177, 426, 532, 975, 1064, 1296, 1399。
+  "aespa-rich-man": [
+    { timeMs: 8361, label: "I am a rich man (I'ma carry  1" },
+    { timeMs: 25697, label: "I am a rich man 1" },
+    { timeMs: 56311, label: "I am a rich man 2" },
+    { timeMs: 69344, label: "I am a rich man 3" },
+    { timeMs: 123811, label: "I am a rich man (I'ma carry  2" },
+    { timeMs: 134754, label: "I am a rich man 4" },
+    { timeMs: 163279, label: "I am a rich man 5" },
+    { timeMs: 175943, label: "I am a rich man 6" },
+  ],
+  // All for You (116 BPM): LRCなし。サビ頭 (chorus@131.5s) の4拍を実測で特定。
+  // ステップ 984, 986, 991, 995。
+  "all-for-you": [
+    { timeMs: 131379, label: "chorus head 1" },
+    { timeMs: 131638, label: "chorus head 2" },
+    { timeMs: 132284, label: "chorus head 3" },
+    { timeMs: 132802, label: "chorus head 4" },
+  ],
+  // Drip (158 BPM): 「They drown in the Drip」(繰り返しx10)＋「Stars in my whip hae jje」(繰り返しx5) [粗いLRC]
+  // ステップ 621, 1155, 1271。
+  "ateez-drip": [
+    { timeMs: 61994, label: "They drown in the Drip 2" },
+    { timeMs: 112690, label: "They drown in the Drip 3" },
+    { timeMs: 123703, label: "They drown in the Drip 4" },
+  ],
+  // Baby It's Both (Tick-Tack English Ver.) (130 BPM): 「Tick-tack, ti-tack, tick」(繰り返しx22)＋「Tell me that you need me」(繰り返しx3)
+  // ステップ 5, 251, 314, 846, 908, 955, 1518, 1581。
+  "baby-its-both": [
+    { timeMs: 4269, label: "Tell me that you need me, ne 1" },
+    { timeMs: 32654, label: "Tick-tack, ti-tack, tick-tac 1" },
+    { timeMs: 39923, label: "Tick-tack, ti-tack, tick-tac 2" },
+    { timeMs: 101308, label: "Tick-tack, ti-tack, tick-tac 3" },
+    { timeMs: 108462, label: "Tick-tack, ti-tack, tick-tac 4" },
+    { timeMs: 113885, label: "Tick-tack, ti-tack, tick-tac 5" },
+    { timeMs: 178846, label: "Tick-tack, ti-tack, tick-tac 6" },
+    { timeMs: 186115, label: "Tick-tack, ti-tack, tick-tac 7" },
+  ],
+  // Bamsopoong (밤소풍) (176 BPM): 「우리만의 night, night, night」(繰り返しx2)＋「별빛들이 fall, fall, fall, f」(繰り返しx2)
+  // ステップ 380, 412, 1020, 1052。
+  "bamsopoong": [
+    { timeMs: 35114, label: "우리만의 night, night, night pic 1" },
+    { timeMs: 37841, label: "별빛들이 fall, fall, fall, falli 1" },
+    { timeMs: 89659, label: "우리만의 night, night, night pic 2" },
+    { timeMs: 92386, label: "별빛들이 fall, fall, fall, falli 2" },
+  ],
+  // NOW U KNOW (100 BPM): LRCなし。サビ頭 (chorus@98.5s) の4拍を実測で特定。
+  // ステップ 624, 628, 631, 635。
+  "befirst-now-u-know": [
+    { timeMs: 98400, label: "chorus head 1" },
+    { timeMs: 99000, label: "chorus head 2" },
+    { timeMs: 99450, label: "chorus head 3" },
+    { timeMs: 100050, label: "chorus head 4" },
+  ],
+  // Bubee (126 BPM): 「My bubee, bubee, bubee l」(繰り返しx6)＋「Bae, bae, bae, bae-bae-b」(繰り返しx4)
+  // ステップ 446, 520, 934, 1010, 1278, 1396。
+  "bubee": [
+    { timeMs: 56905, label: "My bubee, bubee, bubee love 1" },
+    { timeMs: 65714, label: "My bubee, bubee, bubee love 2" },
+    { timeMs: 115000, label: "My bubee, bubee, bubee love 3" },
+    { timeMs: 124048, label: "My bubee, bubee, bubee love 4" },
+    { timeMs: 155952, label: "My bubee, bubee, bubee love 5" },
+    { timeMs: 170000, label: "Bae, bae, bae, bae-bae-bae,  3" },
+  ],
+  // Do the Dance (빌려온 고양이) (130 BPM): 「Do-do-do, do-do-do the d」(繰り返しx4)＋「Da-da-da, da-da-da-dance」(繰り返しx4)
+  // ステップ 590, 606, 656, 670, 1228, 1242, 1301, 1310。
+  "do-the-dance": [
+    { timeMs: 71769, label: "Do-do-do, do-do-do the da-da 1" },
+    { timeMs: 73615, label: "Da-da-da, da-da-da-dance 1" },
+    { timeMs: 79385, label: "Do-do-do, do-do-do the da-da 2" },
+    { timeMs: 81000, label: "Da-da-da, da-da-da-dance 2" },
+    { timeMs: 145385, label: "Do-do-do, do-do-do the da-da 3" },
+    { timeMs: 147000, label: "Da-da-da, da-da-da-dance 3" },
+    { timeMs: 153808, label: "Do-do-do, do-do-do the da-da 4" },
+    { timeMs: 154846, label: "Da-da-da, da-da-da-dance 4" },
+  ],
+  // ラブリーズン (83 BPM): LRCなし。サビ頭 (chorus@52.5s) の4拍を実測で特定。
+  // ステップ 255, 259, 263, 267。
+  "genin-lovelyson": [
+    { timeMs: 51867, label: "chorus head 1" },
+    { timeMs: 52590, label: "chorus head 2" },
+    { timeMs: 53313, label: "chorus head 3" },
+    { timeMs: 54036, label: "chorus head 4" },
+  ],
+  // GRWM (Get Ready With Me) (162 BPM): 「Whatchu say? Whatchu say」(繰り返しx11)＋「Whatchu say? Whatchu say」(繰り返しx5)
+  // ステップ 212, 274, 573, 761, 1094, 1282, 1344, 1715。
+  "grwm": [
+    { timeMs: 22593, label: "Whatchu say? Whatchu say? Wh 1" },
+    { timeMs: 28333, label: "Whatchu say? Whatchu say? Wh 2" },
+    { timeMs: 56019, label: "Whatchu say? Whatchu say? Wh 3" },
+    { timeMs: 73426, label: "Whatchu say? Whatchu say? Wh 4" },
+    { timeMs: 104259, label: "Whatchu say? Whatchu say? Wh 5" },
+    { timeMs: 121667, label: "Whatchu say? Whatchu say? Wh 6" },
+    { timeMs: 127407, label: "Whatchu say? Whatchu say? 1" },
+    { timeMs: 161759, label: "Whatchu say? Whatchu say? 2" },
+  ],
+  // Apple Pie (110 BPM): 「오랜 내 비밀을 가진 건 오직 너뿐이야」(繰り返しx5)＋「작은 소란과 apple pie (hey)」(繰り返しx5)
+  // ステップ 96, 446, 574, 866, 894, 1120, 1248, 1278。
+  "h2h-apple-pie": [
+    { timeMs: 17455, label: "오랜 내 비밀을 가진 건 오직 너뿐이야 1" },
+    { timeMs: 65182, label: "작은 소란과 apple pie (hey) 1" },
+    { timeMs: 82636, label: "작은 소란과 apple pie (hey) 2" },
+    { timeMs: 122455, label: "오랜 내 비밀을 가진 건 오직 너뿐이야 2" },
+    { timeMs: 126273, label: "작은 소란과 apple pie (hey) 3" },
+    { timeMs: 157091, label: "오랜 내 비밀을 가진 건 오직 너뿐이야 3" },
+    { timeMs: 174545, label: "오랜 내 비밀을 가진 건 오직 너뿐이야 4" },
+    { timeMs: 178636, label: "작은 소란과 apple pie (hey) 4" },
+  ],
+  // Baby Steps (142 BPM): 「처음투성이야 매일이」(繰り返しx3)＋「어제보다 투명해진 이 두근거림」(繰り返しx3)
+  // ステップ 350, 378, 814, 840, 1236, 1264。
+  "h2h-baby-steps": [
+    { timeMs: 40352, label: "처음투성이야 매일이 1" },
+    { timeMs: 43310, label: "어제보다 투명해진 이 두근거림 1" },
+    { timeMs: 89366, label: "처음투성이야 매일이 2" },
+    { timeMs: 92113, label: "어제보다 투명해진 이 두근거림 2" },
+    { timeMs: 133944, label: "처음투성이야 매일이 3" },
+    { timeMs: 136901, label: "어제보다 투명해진 이 두근거림 3" },
+  ],
+  // Candy Box Lover (128 BPM): 「Pop pop poppin' poppin' 」(繰り返しx4)＋「I'm your candy box lover」(繰り返しx3) [粗いLRC]
+  // ステップ 406, 540, 918, 1324, 1348。
+  "h2h-candy-box-lover": [
+    { timeMs: 51328, label: "I'm your candy box lover, ba 1" },
+    { timeMs: 67031, label: "Pop pop poppin' poppin' popp 1" },
+    { timeMs: 111328, label: "I'm your candy box lover, ba 2" },
+    { timeMs: 158906, label: "Pop pop poppin' poppin' popp 3" },
+    { timeMs: 161719, label: "Pop pop poppin' poppin' popp 4" },
+  ],
+  // Lemon Tang (Japanese Ver.) (125 BPM): 「But like 混ぜてみて (can't de」(繰り返しx4)＋「無敵 summer heart」(繰り返しx4)
+  // ステップ 344, 366, 726, 750, 1062, 1086, 1190, 1214。
+  "h2h-lemon-tang-jp": [
+    { timeMs: 45120, label: "But like 混ぜてみて (can't deny u 1" },
+    { timeMs: 47760, label: "無敵 summer heart 1" },
+    { timeMs: 90960, label: "But like 混ぜてみて (can't deny u 2" },
+    { timeMs: 93840, label: "無敵 summer heart 2" },
+    { timeMs: 131280, label: "But like 混ぜてみて (can't deny u 3" },
+    { timeMs: 134160, label: "無敵 summer heart 3" },
+    { timeMs: 146640, label: "But like 混ぜてみて (can't deny u 4" },
+    { timeMs: 149520, label: "無敵 summer heart 4" },
+  ],
+  // Next Chapter (133 BPM): 「Here and now」(繰り返しx6)＋「Take my hand」(繰り返しx6)
+  // ステップ 500, 561, 576, 1024, 1073, 1327, 1344, 1411。
+  "h2h-next-chapter": [
+    { timeMs: 60000, label: "Here and now 1" },
+    { timeMs: 66880, label: "Here and now 2" },
+    { timeMs: 68571, label: "Take my hand 1" },
+    { timeMs: 119098, label: "Take my hand 2" },
+    { timeMs: 124624, label: "Here and now 3" },
+    { timeMs: 153271, label: "Here and now 4" },
+    { timeMs: 155188, label: "Take my hand 3" },
+    { timeMs: 162744, label: "Take my hand 4" },
+  ],
+  // Pretty Please (204 BPM): LRCなし。サビ頭 (chorus@167.0s) の4拍を実測で特定。
+  // ステップ 2232, 2236, 2240, 2245。
+  "h2h-pretty-please": [
+    { timeMs: 166471, label: "chorus head 1" },
+    { timeMs: 166765, label: "chorus head 2" },
+    { timeMs: 167059, label: "chorus head 3" },
+    { timeMs: 167426, label: "chorus head 4" },
+  ],
+  // RUDE! (Japanese Ver.) (128 BPM): 「RUDE!」(繰り返しx6)＋「You can’t make me act ri」(繰り返しx6)
+  // ステップ 480, 540, 584, 903, 924, 1364, 1418, 1479。
+  "h2h-rude-jp": [
+    { timeMs: 60000, label: "RUDE! 1" },
+    { timeMs: 67031, label: "RUDE! 2" },
+    { timeMs: 72188, label: "You can’t make me act right 1" },
+    { timeMs: 109570, label: "You can’t make me act right 2" },
+    { timeMs: 112031, label: "RUDE! 3" },
+    { timeMs: 163594, label: "RUDE! 4" },
+    { timeMs: 169922, label: "You can’t make me act right 3" },
+    { timeMs: 177070, label: "You can’t make me act right 4" },
+  ],
+  // I Got Your Back (118 BPM): 「I, I, I got your back」(繰り返しx9)＋「いつだって side by side, side」(繰り返しx2)
+  // ステップ 24, 44, 269, 462, 503, 796, 1012, 1034。
+  "i-got-your-back": [
+    { timeMs: 7119, label: "I, I, I got your back 1" },
+    { timeMs: 9661, label: "I, I, I got your back 2" },
+    { timeMs: 38263, label: "いつだって side by side, side by  1" },
+    { timeMs: 62797, label: "I, I, I got your back 3" },
+    { timeMs: 68008, label: "I, I, I got your back 4" },
+    { timeMs: 105254, label: "いつだって side by side, side by  2" },
+    { timeMs: 132712, label: "I, I, I got your back 5" },
+    { timeMs: 135508, label: "I, I, I got your back 6" },
+  ],
+  // 多摩川で、恋…したい♡ (122 BPM): LRCなし。サビ頭 (chorus@174.0s) の4拍を実測で特定。
+  // ステップ 1380, 1384, 1388, 1392。
+  "ichijo-yuu-tamagawa": [
+    { timeMs: 173607, label: "chorus head 1" },
+    { timeMs: 174098, label: "chorus head 2" },
+    { timeMs: 174590, label: "chorus head 3" },
+    { timeMs: 175082, label: "chorus head 4" },
+  ],
+  // Iconic by Mistake (128 BPM): LRCなし。サビ頭 (chorus@90.0s) の4拍を実測で特定。
+  // ステップ 733, 739, 743, 746。
+  "iconic-by-mistake": [
+    { timeMs: 89648, label: "chorus head 1" },
+    { timeMs: 90352, label: "chorus head 2" },
+    { timeMs: 90820, label: "chorus head 3" },
+    { timeMs: 91172, label: "chorus head 4" },
+  ],
+  // ICONIC BY MISTAKE (Clean Edit) (150 BPM): 「I-I-I-I-I-I-I am iconic 」(繰り返しx7)＋「Hatin' me is like all yo」(繰り返しx4)
+  // ステップ 25, 125, 435, 853, 951, 1433, 1531。
+  "iconic-by-mistake-clean-edit": [
+    { timeMs: 5700, label: "Hatin' me is like all you do 1" },
+    { timeMs: 15700, label: "I-I-I-I-I-I-I am iconic by m 1" },
+    { timeMs: 46700, label: "Hatin' me is like all you do 2" },
+    { timeMs: 88500, label: "Hatin' me is like all you do 3" },
+    { timeMs: 98300, label: "I-I-I-I-I-I-I am iconic by m 3" },
+    { timeMs: 146500, label: "Hatin' me is like all you do 4" },
+    { timeMs: 156300, label: "I-I-I-I-I-I-I am iconic by m 4" },
+  ],
+  // I'll Like You (120 BPM): 「I'll like you」(繰り返しx18)＋「I'll like you I'll like 」(繰り返しx3)
+  // ステップ 257, 305, 616, 672, 704, 807, 879, 933。
+  "ill-like-you": [
+    { timeMs: 36125, label: "I'll like you 1" },
+    { timeMs: 42125, label: "I'll like you 2" },
+    { timeMs: 81000, label: "I'll like you 3" },
+    { timeMs: 88000, label: "I'll like you 4" },
+    { timeMs: 92000, label: "I'll like you 5" },
+    { timeMs: 104875, label: "I'll like you I'll like you 1" },
+    { timeMs: 113875, label: "I'll like you 6" },
+    { timeMs: 120625, label: "I'll like you 7" },
+  ],
+  // It's Me (SpedUp) (184 BPM): LRCなし。サビ頭 (chorus@54.8s) の4拍を実測で特定。
+  // ステップ 637, 641, 645, 649。
+  "its-me-sped-up": [
+    { timeMs: 54538, label: "chorus head 1" },
+    { timeMs: 54864, label: "chorus head 2" },
+    { timeMs: 55190, label: "chorus head 3" },
+    { timeMs: 55516, label: "chorus head 4" },
+  ],
+  // ATTITUDE (118 BPM): 「Da-da, da-ra, da, da-da-」(繰り返しx6)＋「I'm that, I'm that girl,」(繰り返しx3)
+  // ステップ 305, 429, 461, 847, 1005, 1037, 1069, 1217。
+  "ive-attitude": [
+    { timeMs: 42839, label: "I'm that, I'm that girl, I'm 1" },
+    { timeMs: 58602, label: "Da-da, da-ra, da, da-da-ra,  1" },
+    { timeMs: 62669, label: "Da-da, da-ra, da, da-da-ra,  2" },
+    { timeMs: 111737, label: "I'm that, I'm that girl, I'm 2" },
+    { timeMs: 131822, label: "Da-da, da-ra, da, da-da-ra,  3" },
+    { timeMs: 135890, label: "Da-da, da-ra, da, da-da-ra,  4" },
+    { timeMs: 139958, label: "Da-da, da-ra, da, da-da-ra,  5" },
+    { timeMs: 158771, label: "I'm that, I'm that girl, I'm 3" },
+  ],
+  // BANG BANG (152 BPM): 「Bang, bang」(繰り返しx9)＋「I be going out with a ba」(繰り返しx5)
+  // ステップ 399, 544, 608, 1038, 1104, 1216, 1280, 1694。
+  "ive-bang-bang": [
+    { timeMs: 42533, label: "I be going out with a bang 1" },
+    { timeMs: 56842, label: "Bang, bang 1" },
+    { timeMs: 63158, label: "Bang, bang 2" },
+    { timeMs: 105592, label: "I be going out with a bang 2" },
+    { timeMs: 112105, label: "I be going out with a bang 3" },
+    { timeMs: 123158, label: "Bang, bang 3" },
+    { timeMs: 129474, label: "Bang, bang 4" },
+    { timeMs: 170329, label: "Bang, bang 5" },
+  ],
+  // BLACKHOLE (126 BPM): 「La, la, la-la, love flam」(繰り返しx4)＋「Oh, oh」(繰り返しx4)
+  // ステップ 415, 476, 964, 1028, 1294, 1356, 1428, 1492。
+  "ive-blackhole": [
+    { timeMs: 53214, label: "La, la, la-la, love flame, w 1" },
+    { timeMs: 60476, label: "La, la, la-la, love flame, w 2" },
+    { timeMs: 118571, label: "Oh, oh 1" },
+    { timeMs: 126190, label: "Oh, oh 2" },
+    { timeMs: 157857, label: "La, la, la-la, love flame, w 3" },
+    { timeMs: 165238, label: "La, la, la-la, love flame, w 4" },
+    { timeMs: 173810, label: "Oh, oh 3" },
+    { timeMs: 181429, label: "Oh, oh 4" },
+  ],
+  // CRUMBS (130 BPM): 「Taste the music on your 」(繰り返しx8)＋「Girl, eat the beat, don'」(繰り返しx7)
+  // ステップ 60, 126, 444, 508, 956, 1020, 1340, 1404。
+  "ive-crumbs": [
+    { timeMs: 10615, label: "Taste the music on your tong 1" },
+    { timeMs: 18231, label: "Taste the music on your tong 2" },
+    { timeMs: 54923, label: "Taste the music on your tong 3" },
+    { timeMs: 62308, label: "Taste the music on your tong 4" },
+    { timeMs: 114000, label: "Taste the music on your tong 5" },
+    { timeMs: 121385, label: "Taste the music on your tong 6" },
+    { timeMs: 158308, label: "Taste the music on your tong 7" },
+    { timeMs: 165692, label: "Taste the music on your tong 8" },
+  ],
+  // Fireworks (132 BPM): 「Forever and ever and eve」(繰り返しx5)＋「Fireworks ohhh」(繰り返しx3)
+  // ステップ 399, 456, 527, 911, 968, 1039, 1356, 1416。
+  "ive-fireworks": [
+    { timeMs: 48977, label: "Forever and ever and ever 1" },
+    { timeMs: 55455, label: "Fireworks ohhh 1" },
+    { timeMs: 63523, label: "Forever and ever and ever 2" },
+    { timeMs: 107159, label: "Forever and ever and ever 3" },
+    { timeMs: 113636, label: "Fireworks ohhh 2" },
+    { timeMs: 121705, label: "Forever and ever and ever 4" },
+    { timeMs: 157727, label: "Forever and ever and ever 5" },
+    { timeMs: 164545, label: "Fireworks ohhh 3" },
+  ],
+  // Girls Girls Girls (100 BPM): 「Girls, girls girls girls」(繰り返しx4)＋「We only want dance on th」(繰り返しx3) [粗いLRC]
+  // ステップ 178, 337, 500, 657。
+  "ive-girls-girls-girls": [
+    { timeMs: 31500, label: "We only want dance on the be 1" },
+    { timeMs: 55350, label: "Girls, girls girls girls 1" },
+    { timeMs: 79800, label: "We only want dance on the be 2" },
+    { timeMs: 103350, label: "Girls, girls girls girls 2" },
+  ],
+  // Glow Motion (140 BPM): 「My heart like ocean」(繰り返しx8)＋「We can go slow motion (S」(繰り返しx4) [粗いLRC]
+  // ステップ 422, 998, 1380, 1446, 1510。
+  "ive-glow-motion": [
+    { timeMs: 48643, label: "My heart like ocean 2" },
+    { timeMs: 110357, label: "My heart like ocean 4" },
+    { timeMs: 151286, label: "My heart like ocean 6" },
+    { timeMs: 158357, label: "My heart like ocean 7" },
+    { timeMs: 165214, label: "My heart like ocean 8" },
+  ],
+  // Mirror Mirror (97 BPM): 「(Ooh)」(繰り返しx10)＋「Oh I know I know I know」(繰り返しx10) [粗いLRC]
+  // ステップ 342, 633, 996, 1028, 1080。
+  "ive-mirror-mirror": [
+    { timeMs: 57835, label: "Oh I know I know I know 1" },
+    { timeMs: 102835, label: "Oh I know I know I know 2" },
+    { timeMs: 158969, label: "(Ooh) 3" },
+    { timeMs: 163918, label: "(Ooh) 4" },
+    { timeMs: 171959, label: "Oh I know I know I know 4" },
+  ],
+  // SNAKESKIN (160 BPM): 「Take it off like a snake」(繰り返しx6)＋「I know I can, I can, eh,」(繰り返しx4) [粗いLRC]
+  // ステップ 672, 1448, 1686, 1804, 1992。
+  "ive-snakeskin": [
+    { timeMs: 66000, label: "Take it off like a snakeskin 2" },
+    { timeMs: 138750, label: "Take it off like a snakeskin 3" },
+    { timeMs: 161062, label: "I know I can, I can, eh, eh, 3" },
+    { timeMs: 172125, label: "Take it off like a snakeskin 4" },
+    { timeMs: 189750, label: "Take it off like a snakeskin 5" },
+  ],
+  // Jellyous (162 BPM): 「Hey, hey, hey, boy, you 」(繰り返しx5)＋「너로 가득 찬 맘 super jellyous」(繰り返しx4)
+  // ステップ 36, 129, 419, 547, 1056, 1184, 1278, 1664。
+  "jellyous": [
+    { timeMs: 6296, label: "Hey, hey, hey, boy, you make 1" },
+    { timeMs: 14907, label: "너로 가득 찬 맘 super jellyous 1" },
+    { timeMs: 41759, label: "Hey, hey, hey, boy, you make 2" },
+    { timeMs: 53611, label: "Hey, hey, hey, boy, you make 3" },
+    { timeMs: 100741, label: "Hey, hey, hey, boy, you make 4" },
+    { timeMs: 112593, label: "Hey, hey, hey, boy, you make 5" },
+    { timeMs: 121296, label: "너로 가득 찬 맘 super jellyous 2" },
+    { timeMs: 157037, label: "너로 가득 찬 맘 super jellyous 3" },
+  ],
+  // jellyous (Spedup) (208 BPM): LRCなし。サビ頭 (chorus@31.8s) の4拍を実測で特定。
+  // ステップ 406, 410, 414, 418。
+  "jellyous-sped-up": [
+    { timeMs: 31587, label: "chorus head 1" },
+    { timeMs: 31875, label: "chorus head 2" },
+    { timeMs: 32163, label: "chorus head 3" },
+    { timeMs: 32452, label: "chorus head 4" },
+  ],
+  // カメレオン (80 BPM): 「君の正体は 迷宮入りの 難解なミステリー」(繰り返しx2)＋「心変わり色変わり」(繰り返しx2)
+  // ステップ 32, 852, 896。
+  "kingnu-chameleon": [
+    { timeMs: 12000, label: "心変わり色変わり 1" },
+    { timeMs: 165750, label: "君の正体は 迷宮入りの 難解なミステリー 2" },
+    { timeMs: 174000, label: "心変わり色変わり 2" },
+  ],
+  // どろん (120 BPM): 「いつだって期限付きなんだ」(繰り返しx3)＋「何処までも蚊帳の外なんだ」(繰り返しx3)
+  // ステップ 353, 370, 1001。
+  "kingnu-doron": [
+    { timeMs: 48125, label: "いつだって期限付きなんだ 2" },
+    { timeMs: 50250, label: "何処までも蚊帳の外なんだ 2" },
+    { timeMs: 129125, label: "いつだって期限付きなんだ 3" },
+  ],
+  // 白日 (94 BPM): 「真っ新に生まれ変わって」(繰り返しx3)＋「人生一から始めようが」(繰り返しx3)
+  // ステップ 391, 405, 875, 889, 1442, 1454。
+  "kingnu-hakujitsu": [
+    { timeMs: 67500, label: "真っ新に生まれ変わって 1" },
+    { timeMs: 69734, label: "人生一から始めようが 1" },
+    { timeMs: 144734, label: "真っ新に生まれ変わって 2" },
+    { timeMs: 146968, label: "人生一から始めようが 2" },
+    { timeMs: 235213, label: "真っ新に生まれ変わって 3" },
+    { timeMs: 237128, label: "人生一から始めようが 3" },
+  ],
+  // 飛行艇 (80 BPM): 「命揺らせ 命揺らせ」(繰り返しx11)＋「大空を飛び回って」(繰り返しx4)
+  // ステップ 263, 327, 663, 917, 1039, 1102, 1245。
+  "kingnu-hikoutei": [
+    { timeMs: 55312, label: "大空を飛び回って 1" },
+    { timeMs: 67312, label: "大空を飛び回って 2" },
+    { timeMs: 130312, label: "命揺らせ 命揺らせ 1" },
+    { timeMs: 177938, label: "命揺らせ 命揺らせ 3" },
+    { timeMs: 200812, label: "大空を飛び回って 3" },
+    { timeMs: 212625, label: "大空を飛び回って 4" },
+    { timeMs: 239438, label: "命揺らせ 命揺らせ 4" },
+  ],
+  // 一途 (160 BPM): 「その後はもう 何も要らないよ」(繰り返しx3)＋「最期にもう一度 強く抱きしめて」(繰り返しx2)
+  // ステップ 223, 256, 1663, 1696, 1822。
+  "kingnu-ichizu": [
+    { timeMs: 23906, label: "最期にもう一度 強く抱きしめて 1" },
+    { timeMs: 27000, label: "その後はもう 何も要らないよ 1" },
+    { timeMs: 158906, label: "最期にもう一度 強く抱きしめて 2" },
+    { timeMs: 162000, label: "その後はもう 何も要らないよ 2" },
+    { timeMs: 173812, label: "その後はもう 何も要らないよ 3" },
+  ],
+  // 傘 (105 BPM): 「さよなら ハイになったふりしたって」(繰り返しx4)＋「心模様は 土砂降りだよ」(繰り返しx4)
+  // ステップ 34, 52, 434, 452, 834, 853, 1152, 1172。
+  "kingnu-kasa": [
+    { timeMs: 9429, label: "さよなら ハイになったふりしたって 1" },
+    { timeMs: 12000, label: "心模様は 土砂降りだよ 1" },
+    { timeMs: 66571, label: "さよなら ハイになったふりしたって 2" },
+    { timeMs: 69143, label: "心模様は 土砂降りだよ 2" },
+    { timeMs: 123714, label: "さよなら ハイになったふりしたって 3" },
+    { timeMs: 126429, label: "心模様は 土砂降りだよ 3" },
+    { timeMs: 169143, label: "さよなら ハイになったふりしたって 4" },
+    { timeMs: 172000, label: "心模様は 土砂降りだよ 4" },
+  ],
+  // Prayer X (174 BPM): 「一体全体」(繰り返しx4)＋「何を信じればいい?」(繰り返しx4)
+  // ステップ 211, 253, 919, 951, 1624, 1654, 1879, 1911。
+  "kingnu-prayer-x": [
+    { timeMs: 20948, label: "一体全体 1" },
+    { timeMs: 24569, label: "何を信じればいい? 1" },
+    { timeMs: 81983, label: "一体全体 2" },
+    { timeMs: 84741, label: "何を信じればいい? 2" },
+    { timeMs: 142759, label: "一体全体 3" },
+    { timeMs: 145345, label: "何を信じればいい? 3" },
+    { timeMs: 164741, label: "一体全体 4" },
+    { timeMs: 167500, label: "何を信じればいい? 4" },
+  ],
+  // 逆夢 (89 BPM): 「あなたが望むなら」(繰り返しx4)＋「この胸を射通して」(繰り返しx3)
+  // ステップ 552, 934, 952, 1456, 1474。
+  "kingnu-sakayume": [
+    { timeMs: 98427, label: "あなたが望むなら 2" },
+    { timeMs: 162809, label: "あなたが望むなら 3" },
+    { timeMs: 165843, label: "この胸を射通して 2" },
+    { timeMs: 250787, label: "あなたが望むなら 4" },
+    { timeMs: 253820, label: "この胸を射通して 3" },
+  ],
+  // SPECIALZ (117 BPM): 「You are my special」(繰り返しx10)＋「We are special」(繰り返しx5)
+  // ステップ 94, 481, 626, 1328, 1585, 1632, 1698。
+  "kingnu-specialz": [
+    { timeMs: 16154, label: "You are my special 2" },
+    { timeMs: 65769, label: "You are my special 3" },
+    { timeMs: 84359, label: "We are special 1" },
+    { timeMs: 174359, label: "You are my special 4" },
+    { timeMs: 207308, label: "You are my special 5" },
+    { timeMs: 213333, label: "We are special 2" },
+    { timeMs: 221795, label: "We are special 3" },
+  ],
+  // Teenager Forever (115 BPM): 「T-t-t-t-teenager forever」(繰り返しx12)＋「そんなのわかってるんだ」(繰り返しx3)
+  // ステップ 0, 126, 192, 554, 614, 1034, 1094。
+  "kingnu-teenager-forever": [
+    { timeMs: 4174, label: "そんなのわかってるんだ 1" },
+    { timeMs: 20609, label: "T-t-t-t-teenager forever 1" },
+    { timeMs: 29217, label: "T-t-t-t-teenager forever 2" },
+    { timeMs: 76435, label: "T-t-t-t-teenager forever 3" },
+    { timeMs: 84261, label: "T-t-t-t-teenager forever 4" },
+    { timeMs: 139043, label: "T-t-t-t-teenager forever 5" },
+    { timeMs: 146870, label: "T-t-t-t-teenager forever 6" },
+  ],
+  // 1-800-hot-n-fun (119 BPM): 「I like to kiss everybody」(繰り返しx6)＋「Where the heck is Saki?」(繰り返しx6)
+  // ステップ 116, 228, 244, 580, 676, 1011, 1028, 1140。
+  "lessera-1-800-hot-n-fun": [
+    { timeMs: 18655, label: "I like to kiss everybody 1" },
+    { timeMs: 32773, label: "I like to kiss everybody 2" },
+    { timeMs: 34790, label: "Where the heck is Saki? 1" },
+    { timeMs: 77143, label: "Where the heck is Saki? 2" },
+    { timeMs: 89244, label: "I like to kiss everybody 3" },
+    { timeMs: 131471, label: "I like to kiss everybody 4" },
+    { timeMs: 133613, label: "Where the heck is Saki? 3" },
+    { timeMs: 147731, label: "Where the heck is Saki? 4" },
+  ],
+  // Ash (112 BPM): 「Like oh, oh, oh」(繰り返しx5)＋「아플수록, alive, 재 속에서 새롭게 태」(繰り返しx3)
+  // ステップ 380, 410, 828, 856, 956, 1244, 1272, 1372。
+  "lessera-ash": [
+    { timeMs: 55179, label: "Like oh, oh, oh 1" },
+    { timeMs: 59196, label: "아플수록, alive, 재 속에서 새롭게 태어나 1" },
+    { timeMs: 115179, label: "Like oh, oh, oh 2" },
+    { timeMs: 118929, label: "아플수록, alive, 재 속에서 새롭게 태어나 2" },
+    { timeMs: 132321, label: "Like oh, oh, oh 3" },
+    { timeMs: 170893, label: "Like oh, oh, oh 4" },
+    { timeMs: 174643, label: "아플수록, alive, 재 속에서 새롭게 태어나 3" },
+    { timeMs: 188036, label: "Like oh, oh, oh 5" },
+  ],
+  // Blue Flame (112 BPM): 「Will-o'-the-wisp, babe」(繰り返しx12)＋「Oh, baby, it's blue flam」(繰り返しx6)
+  // ステップ 423, 456, 520, 954, 1016, 1317, 1383, 1414。
+  "lessera-blue-flame": [
+    { timeMs: 60937, label: "Will-o'-the-wisp, babe 1" },
+    { timeMs: 65357, label: "Will-o'-the-wisp, babe 2" },
+    { timeMs: 73929, label: "Will-o'-the-wisp, babe 3" },
+    { timeMs: 132054, label: "Oh, baby, it's blue flame 1" },
+    { timeMs: 140357, label: "Oh, baby, it's blue flame 2" },
+    { timeMs: 180670, label: "Will-o'-the-wisp, babe 4" },
+    { timeMs: 189509, label: "Will-o'-the-wisp, babe 5" },
+    { timeMs: 193661, label: "Will-o'-the-wisp, babe 6" },
+  ],
+  // BOOMPALA (106 BPM): 「Boompala boompala boompa」(繰り返しx21)＋「On my chest on my heart 」(繰り返しx4)
+  // ステップ 301, 381, 495, 749, 816, 989, 1053。
+  "lessera-boompala": [
+    { timeMs: 47123, label: "Boompala boompala boompala y 2" },
+    { timeMs: 58443, label: "Boompala boompala boompala y 3" },
+    { timeMs: 74575, label: "On my chest on my heart I'm  1" },
+    { timeMs: 110519, label: "Boompala boompala boompala y 4" },
+    { timeMs: 120000, label: "On my chest on my heart I'm  2" },
+    { timeMs: 144481, label: "Boompala boompala boompala y 5" },
+    { timeMs: 153538, label: "Boompala boompala boompala y 6" },
+  ],
+  // CELEBRATION (150 BPM): 「Turn up to cele-, turn u」(繰り返しx5)＋「Time to cele-, time to c」(繰り返しx5)
+  // ステップ 144, 209, 882, 912, 1267, 1296。
+  "lessera-celebration": [
+    { timeMs: 17600, label: "Turn up to cele-, turn up to 2" },
+    { timeMs: 24100, label: "Time to cele-, time to celeb 1" },
+    { timeMs: 91400, label: "Turn up to cele-, turn up to 3" },
+    { timeMs: 94400, label: "Time to cele-, time to celeb 2" },
+    { timeMs: 129900, label: "Time to cele-, time to celeb 3" },
+    { timeMs: 132800, label: "Time to cele-, time to celeb 4" },
+  ],
+  // Come Over (104 BPM): 「So, come over, come over」(繰り返しx6)＋「Come over, come over and」(繰り返しx5)
+  // ステップ 231, 254, 530, 552, 595, 700, 743, 766。
+  "lessera-come-over": [
+    { timeMs: 37933, label: "So, come over, come over, co 1" },
+    { timeMs: 41250, label: "Come over, come over and dan 1" },
+    { timeMs: 81058, label: "So, come over, come over, co 2" },
+    { timeMs: 84231, label: "Come over, come over and dan 2" },
+    { timeMs: 90433, label: "Come over, come over and dan 3" },
+    { timeMs: 105577, label: "So, come over, come over, co 3" },
+    { timeMs: 111779, label: "So, come over, come over, co 4" },
+    { timeMs: 115096, label: "Come over, come over and dan 4" },
+  ],
+  // DIFFERENT (111 BPM): 「I go bad but I'm good en」(繰り返しx2)＋「ありのままで listen」(繰り返しx2)
+  // ステップ 216, 316, 669, 763。
+  "lessera-different": [
+    { timeMs: 33514, label: "I go bad but I'm good enough 1" },
+    { timeMs: 47027, label: "ありのままで listen 1" },
+    { timeMs: 94730, label: "I go bad but I'm good enough 2" },
+    { timeMs: 107432, label: "ありのままで listen 2" },
+  ],
+  // Eve, Psyche & The Bluebeard's wife (143 BPM): 「Boom, boom, boom, 내 심장이 」(繰り返しx6)＋「I'm a mess, mess, mess, 」(繰り返しx4)
+  // ステップ 20, 48, 470, 659, 688, 1046, 1446, 1508。
+  "lessera-eve-psyche": [
+    { timeMs: 5455, label: "I'm a mess, mess, mess, mess 1" },
+    { timeMs: 8392, label: "I'm a mess, mess, mess, mess 2" },
+    { timeMs: 52657, label: "Boom, boom, boom, 내 심장이 뛰네 1" },
+    { timeMs: 72483, label: "I'm a mess, mess, mess, mess 3" },
+    { timeMs: 75524, label: "I'm a mess, mess, mess, mess 4" },
+    { timeMs: 113077, label: "Boom, boom, boom, 내 심장이 뛰네 2" },
+    { timeMs: 155035, label: "Boom, boom, boom, 내 심장이 뛰네 3" },
+    { timeMs: 161538, label: "Boom, boom, boom, 내 심장이 뛰네 4" },
+  ],
+  // Good Parts (when the quality is bad but I am) (151 BPM): 「Oh, ooh-ooh (good, good)」(繰り返しx9)＋「화려했던 기대와는 달리 왠지」(繰り返しx4)
+  // ステップ 42, 471, 489, 569, 1180, 1288, 1350, 1447。
+  "lessera-good-parts": [
+    { timeMs: 7351, label: "화려했던 기대와는 달리 왠지 1" },
+    { timeMs: 49967, label: "Oh, ooh-ooh (good, good) 1" },
+    { timeMs: 51755, label: "Oh, ooh-ooh (good, good) 2" },
+    { timeMs: 59702, label: "Oh, ooh-ooh (good, good) 3" },
+    { timeMs: 120397, label: "화려했던 기대와는 달리 왠지 2" },
+    { timeMs: 131126, label: "Oh, ooh-ooh (good, good) 4" },
+    { timeMs: 137285, label: "Oh, ooh-ooh (good, good) 5" },
+    { timeMs: 146921, label: "Oh, ooh-ooh (good, good) 6" },
+  ],
+  // ICONIC BY MISTAKE (150 BPM): 「I-I-I-I-I-I-I am iconic 」(繰り返しx7)＋「Hatin' me is like all yo」(繰り返しx4)
+  // ステップ 28, 128, 544, 856, 957, 1436, 1536。
+  "lessera-iconic-by-mistake": [
+    { timeMs: 6000, label: "Hatin' me is like all you do 1" },
+    { timeMs: 16000, label: "I-I-I-I-I-I-I am iconic by m 1" },
+    { timeMs: 57600, label: "I-I-I-I-I-I-I am iconic by m 2" },
+    { timeMs: 88800, label: "Hatin' me is like all you do 3" },
+    { timeMs: 98900, label: "I-I-I-I-I-I-I am iconic by m 3" },
+    { timeMs: 146800, label: "Hatin' me is like all you do 4" },
+    { timeMs: 156800, label: "I-I-I-I-I-I-I am iconic by m 4" },
+  ],
+  // Impurities (90 BPM): 「Impurities, show you my 」(繰り返しx8)＋「떨어진 한 방울 drip」(繰り返しx4)
+  // ステップ 37, 149, 372, 485, 708, 821, 983, 1093。
+  "lessera-impurities": [
+    { timeMs: 11500, label: "떨어진 한 방울 drip 1" },
+    { timeMs: 30167, label: "Impurities, show you my impu 1" },
+    { timeMs: 67333, label: "떨어진 한 방울 drip 2" },
+    { timeMs: 86167, label: "Impurities, show you my impu 2" },
+    { timeMs: 123333, label: "떨어진 한 방울 drip 3" },
+    { timeMs: 142167, label: "Impurities, show you my impu 3" },
+    { timeMs: 169167, label: "떨어진 한 방울 drip 4" },
+    { timeMs: 187500, label: "Impurities, show you my impu 4" },
+  ],
+  // Made My Night (124 BPM): 「No, you and I can't deny」(繰り返しx3)＋「We're forever now, you j」(繰り返しx3)
+  // ステップ 304, 322, 688, 706, 814, 832。
+  "lessera-made-my-night": [
+    { timeMs: 40645, label: "No, you and I can't deny it 1" },
+    { timeMs: 42823, label: "We're forever now, you just  1" },
+    { timeMs: 87097, label: "No, you and I can't deny it 2" },
+    { timeMs: 89274, label: "We're forever now, you just  2" },
+    { timeMs: 102339, label: "No, you and I can't deny it 3" },
+    { timeMs: 104516, label: "We're forever now, you just  3" },
+  ],
+  // Smart (120 BPM): 「Wanna be a winner」(繰り返しx8)＋「Smarter baby, smarter」(繰り返しx4)
+  // ステップ 45, 113, 451, 521, 859, 927, 1135, 1199。
+  "lessera-smart": [
+    { timeMs: 9625, label: "Smarter baby, smarter 1" },
+    { timeMs: 18125, label: "Wanna be a winner 1" },
+    { timeMs: 60375, label: "Smarter baby, smarter 2" },
+    { timeMs: 69125, label: "Wanna be a winner 2" },
+    { timeMs: 111375, label: "Smarter baby, smarter 3" },
+    { timeMs: 119875, label: "Wanna be a winner 3" },
+    { timeMs: 145875, label: "Smarter baby, smarter 4" },
+    { timeMs: 153875, label: "Wanna be a winner 4" },
+  ],
+  // Sour Grapes (140 BPM): 「(Sour) Nunmul nage sikeu」(繰り返しx3)＋「(Sour) Geureon ge manyak」(繰り返しx3)
+  // ステップ 606, 638, 1246, 1276, 1630, 1662。
+  "lessera-sour-grapes": [
+    { timeMs: 68357, label: "(Sour) Nunmul nage sikeumhan 1" },
+    { timeMs: 71786, label: "(Sour) Geureon ge manyak sar 1" },
+    { timeMs: 136929, label: "(Sour) Nunmul nage sikeumhan 2" },
+    { timeMs: 140143, label: "(Sour) Geureon ge manyak sar 2" },
+    { timeMs: 178071, label: "(Sour) Nunmul nage sikeumhan 3" },
+    { timeMs: 181500, label: "(Sour) Geureon ge manyak sar 3" },
+  ],
+  // SPAGHETTI (feat. j-hope of BTS) (111.5 BPM): 「그냥 포기해 어차피, eat it up, e」(繰り返しx4)＋「Eat it up, eat it, eat i」(繰り返しx4)
+  // ステップ 292, 356, 384, 996, 1058, 1088, 1120, 1152。
+  "lessera-spaghetti": [
+    { timeMs: 43587, label: "그냥 포기해 어차피, eat it up, eat i 1" },
+    { timeMs: 52197, label: "그냥 포기해 어차피, eat it up, eat i 2" },
+    { timeMs: 55964, label: "Eat it up, eat it, eat it (w 1" },
+    { timeMs: 138296, label: "그냥 포기해 어차피, eat it up, eat i 3" },
+    { timeMs: 146637, label: "그냥 포기해 어차피, eat it up, eat i 4" },
+    { timeMs: 150673, label: "Eat it up, eat it, eat it (w 2" },
+    { timeMs: 154978, label: "Eat it up, eat it, eat it (w 3" },
+    { timeMs: 159283, label: "Eat it up, eat it, eat it (w 4" },
+  ],
+  // UNFORGIVEN (feat. Nile Rodgers) (130 BPM): 「Unforgiven, I'm a villai」(繰り返しx8)＋「Unforgiven, 난 그 길을 걸어」(繰り返しx5)
+  // ステップ 22, 424, 1184, 1204, 1244。
+  "lessera-unforgiven": [
+    { timeMs: 6231, label: "Unforgiven, I'm a villain, I 2" },
+    { timeMs: 52615, label: "Unforgiven, I'm a villain, I 4" },
+    { timeMs: 140308, label: "Unforgiven, I'm a villain, I 5" },
+    { timeMs: 142615, label: "Unforgiven, 난 그 길을 걸어 2" },
+    { timeMs: 147231, label: "Unforgiven, 난 그 길을 걸어 3" },
+  ],
+  // Love, Older You (128 BPM): 「어두운 긴 밤 혼자인 방 안 웅크려 잠들던」(繰り返しx2)＋「너의 머리맡 젖은 베개 위 놓아두는 lett」(繰り返しx2)
+  // ステップ 218, 282, 635, 699。
+  "love-older-you": [
+    { timeMs: 29297, label: "어두운 긴 밤 혼자인 방 안 웅크려 잠들던 1" },
+    { timeMs: 36797, label: "너의 머리맡 젖은 베개 위 놓아두는 letter 1" },
+    { timeMs: 78164, label: "어두운 긴 밤 혼자인 방 안 웅크려 잠들던 2" },
+    { timeMs: 85664, label: "너의 머리맡 젖은 베개 위 놓아두는 letter 2" },
+  ],
+  // Mamihlapinatapai (123 BPM): 「Uh, don't want it」(繰り返しx8)＋「(I don't care)」(繰り返しx7)
+  // ステップ 352, 418, 739, 801, 1123, 1187, 1249, 1315。
+  "mamihlapinatapai": [
+    { timeMs: 46829, label: "Uh, don't want it 1" },
+    { timeMs: 54878, label: "Uh, don't want it 2" },
+    { timeMs: 94024, label: "Uh, don't want it 3" },
+    { timeMs: 101585, label: "Uh, don't want it 4" },
+    { timeMs: 140854, label: "(I don't care) 1" },
+    { timeMs: 148659, label: "(I don't care) 2" },
+    { timeMs: 156220, label: "(I don't care) 3" },
+    { timeMs: 164268, label: "(I don't care) 4" },
+  ],
+  // イイじゃん (135 BPM): LRCなし。サビ頭 (chorus@120.5s) の4拍を実測で特定。
+  // ステップ 1046, 1048, 1052, 1056。
+  "milk-iijan": [
+    { timeMs: 119778, label: "chorus head 1" },
+    { timeMs: 120000, label: "chorus head 2" },
+    { timeMs: 120444, label: "chorus head 3" },
+    { timeMs: 120889, label: "chorus head 4" },
+  ],
+  // ザッツ!超常 (152 BPM): LRCなし。サビ頭 (chorus@167.0s) の4拍を実測で特定。
+  // ステップ 1646, 1648, 1652, 1658。
+  "milk-zattsu-choujou": [
+    { timeMs: 165592, label: "chorus head 1" },
+    { timeMs: 165789, label: "chorus head 2" },
+    { timeMs: 166184, label: "chorus head 3" },
+    { timeMs: 166776, label: "chorus head 4" },
+  ],
+  // More (139 BPM): 「More More More More」(繰り返しx13)＋「Hwana hwana hwana hwana」(繰り返しx8) [粗いLRC]
+  // ステップ 282, 471, 552, 870, 1315, 1396。
+  "more": [
+    { timeMs: 33885, label: "More More More More 1" },
+    { timeMs: 54281, label: "More More More More 2" },
+    { timeMs: 63022, label: "Hwana hwana hwana hwana 1" },
+    { timeMs: 97338, label: "Hwana hwana hwana hwana 2" },
+    { timeMs: 145360, label: "Hwana hwana hwana hwana 4" },
+    { timeMs: 154101, label: "More More More More 4" },
+  ],
+  // My World (128 BPM): 「This is my world」(繰り返しx7)＋「This is my world, ah」(繰り返しx6)
+  // ステップ 271, 313, 536, 614, 690, 729, 802。
+  "my-world": [
+    { timeMs: 35508, label: "This is my world, ah 1" },
+    { timeMs: 40430, label: "This is my world 2" },
+    { timeMs: 66562, label: "This is my world 3" },
+    { timeMs: 75703, label: "This is my world 4" },
+    { timeMs: 84609, label: "This is my world 5" },
+    { timeMs: 89180, label: "This is my world, ah 2" },
+    { timeMs: 97734, label: "This is my world, ah 3" },
+  ],
+  // ASAP (130 BPM): 「(Tick-tock, tick-tock, t」(繰り返しx17)＋「Hurry up, don't say, "Ma」(繰り返しx4)
+  // ステップ 129, 338, 468, 578, 628, 674, 996, 1060。
+  "newjeans-asap": [
+    { timeMs: 18577, label: "Hurry up, don't say, \"Maybe\" 1" },
+    { timeMs: 42692, label: "(Tick-tock, tick-tock, tick- 1" },
+    { timeMs: 57692, label: "Hurry up, don't say, \"Maybe\" 2" },
+    { timeMs: 70385, label: "(Tick-tock, tick-tock, tick- 2" },
+    { timeMs: 76154, label: "(Tick-tock, tick-tock, tick- 3" },
+    { timeMs: 81462, label: "(Tick-tock, tick-tock, tick- 4" },
+    { timeMs: 118615, label: "(Tick-tock, tick-tock, tick- 5" },
+    { timeMs: 126000, label: "(Tick-tock, tick-tock, tick- 6" },
+  ],
+  // Cookie (157 BPM): 「음료는 없어 목말라도」(繰り返しx6)＋「내가 만든 cookie」(繰り返しx5)
+  // ステップ 83, 210, 632, 724, 1272, 1656, 2130。
+  "newjeans-cookie": [
+    { timeMs: 10987, label: "내가 만든 cookie 1" },
+    { timeMs: 23121, label: "내가 만든 cookie 2" },
+    { timeMs: 63439, label: "음료는 없어 목말라도 1" },
+    { timeMs: 72229, label: "내가 만든 cookie 3" },
+    { timeMs: 124586, label: "음료는 없어 목말라도 2" },
+    { timeMs: 161274, label: "음료는 없어 목말라도 3" },
+    { timeMs: 206561, label: "내가 만든 cookie 4" },
+  ],
+  // Get Up (85 BPM): 「I don't wanna fight your」(繰り返しx2)＋「Meet me back in five if 」(繰り返しx2)
+  // ステップ 71, 94。
+  "newjeans-get-up": [
+    { timeMs: 18176, label: "I don't wanna fight your sha 2" },
+    { timeMs: 22235, label: "Meet me back in five if I ma 2" },
+  ],
+  // Hurt (180 BPM): 「I'm not gonna be the one」(繰り返しx4)＋「Hurt, nah-nah」(繰り返しx3)
+  // ステップ 640, 679, 704, 1516, 1860, 1985。
+  "newjeans-hurt": [
+    { timeMs: 56000, label: "I'm not gonna be the one to  1" },
+    { timeMs: 59250, label: "Hurt, nah-nah 2" },
+    { timeMs: 61333, label: "I'm not gonna be the one to  2" },
+    { timeMs: 129000, label: "Hurt, nah-nah 3" },
+    { timeMs: 157667, label: "I'm not gonna be the one to  3" },
+    { timeMs: 168083, label: "I'm not gonna be the one to  4" },
+  ],
+  // Right Now (172 BPM): 「Right now, right now, ba」(繰り返しx6)＋「In no mood to find anoth」(繰り返しx3)
+  // ステップ 96, 188, 320, 608, 956, 1244, 1598。
+  "newjeans-right-now": [
+    { timeMs: 11163, label: "In no mood to find another 1" },
+    { timeMs: 19186, label: "Right now, right now, baby,  1" },
+    { timeMs: 30698, label: "Right now, right now, baby,  2" },
+    { timeMs: 55814, label: "In no mood to find another 2" },
+    { timeMs: 86163, label: "Right now, right now, baby,  3" },
+    { timeMs: 111279, label: "In no mood to find another 3" },
+    { timeMs: 142151, label: "Right now, right now, baby,  5" },
+  ],
+  // Zero (172 BPM): 「See you looking, catch i」(繰り返しx8)＋「코카콜라 맛있다, 코카콜라 맛있다」(繰り返しx4)
+  // ステップ 671, 703, 798, 1378, 1468。
+  "newjeans-zero": [
+    { timeMs: 61308, label: "See you looking, catch it, h 1" },
+    { timeMs: 64099, label: "코카콜라 맛있다, 코카콜라 맛있다 2" },
+    { timeMs: 72384, label: "See you looking, catch it, h 2" },
+    { timeMs: 122965, label: "코카콜라 맛있다, 코카콜라 맛있다 3" },
+    { timeMs: 130814, label: "See you looking, catch it, h 3" },
+  ],
+  // Not Cute Anymore (99 BPM): 「I'm not cute anymore (uh」(繰り返しx4)＋「♫」(繰り返しx2)
+  // ステップ 202, 236, 538, 574, 692。
+  "not-cute-anymore": [
+    { timeMs: 35455, label: "I'm not cute anymore (uh-uh) 1" },
+    { timeMs: 40606, label: "I'm not cute anymore (uh-uh) 2" },
+    { timeMs: 86364, label: "I'm not cute anymore (uh-uh) 3" },
+    { timeMs: 91818, label: "I'm not cute anymore (uh-uh) 4" },
+    { timeMs: 109697, label: "♫ 2" },
+  ],
+  // NOT CUTE ANYMORE (Holiday Party ver.) (126 BPM): 「I'm not cute anymore」(繰り返しx6)＋「(More, more) I'm not cut」(繰り返しx4)
+  // ステップ 220, 494, 716, 896, 992, 1098, 1130。
+  "not-cute-anymore-holiday-party-ver": [
+    { timeMs: 30000, label: "I'm not cute anymore 2" },
+    { timeMs: 62619, label: "(More, more) I'm not cute an 1" },
+    { timeMs: 89048, label: "I'm not cute anymore 3" },
+    { timeMs: 110476, label: "(More, more) I'm not cute an 2" },
+    { timeMs: 121905, label: "(More, more) I'm not cute an 3" },
+    { timeMs: 134524, label: "I'm not cute anymore 4" },
+    { timeMs: 138333, label: "I'm not cute anymore 5" },
+  ],
+  // Not Me (160 BPM): 「That's not my, not my, n」(繰り返しx14)＋「That's not my, not my, n」(繰り返しx2)
+  // ステップ 30, 702, 767, 1340, 1404, 1468, 1534。
+  "not-me": [
+    { timeMs: 5812, label: "That's not my, not my, not m 1" },
+    { timeMs: 68812, label: "That's not my, not my, not m 2" },
+    { timeMs: 74906, label: "That's not my, not my, not m 3" },
+    { timeMs: 128625, label: "That's not my, not my, not m 4" },
+    { timeMs: 134625, label: "That's not my, not my, not m 5" },
+    { timeMs: 140625, label: "That's not my, not my, not m 6" },
+    { timeMs: 146812, label: "That's not my, not my, not m 7" },
+  ],
+  // Oops! (120 BPM): 「We got that oops」(繰り返しx8)＋「Come on come out we got 」(繰り返しx6)
+  // ステップ 249, 646, 711, 763, 922, 1029, 1094。
+  "oops": [
+    { timeMs: 35125, label: "Come on come out we got that 1" },
+    { timeMs: 84750, label: "Come on come out we got that 3" },
+    { timeMs: 92875, label: "Come on come out we got that 4" },
+    { timeMs: 99375, label: "We got that oops 1" },
+    { timeMs: 119250, label: "We got that oops 2" },
+    { timeMs: 132625, label: "We got that oops 3" },
+    { timeMs: 140750, label: "We got that oops 4" },
+  ],
+  // Paw, Paw! (143 BPM): 「Tastes like jelly 너의 코, 」(繰り返しx13)＋「Tastes like jelly 너의 발, 」(繰り返しx7)
+  // ステップ 99, 592, 723, 1099, 1198, 1326。
+  "paw-paw": [
+    { timeMs: 13741, label: "Tastes like jelly 너의 코, ever 2" },
+    { timeMs: 65455, label: "Tastes like jelly 너의 발, 내 이마 2" },
+    { timeMs: 79196, label: "Tastes like jelly 너의 발, 내 이마 3" },
+    { timeMs: 118636, label: "Tastes like jelly 너의 코, ever 3" },
+    { timeMs: 129021, label: "Tastes like jelly 너의 발, 내 이마 4" },
+    { timeMs: 142448, label: "Tastes like jelly 너의 발, 내 이마 5" },
+  ],
+  // Pimple (105 BPM): 「조그만 pimple, yeah, 어느 날 갑」(繰り返しx2)＋「돋아난 pimple, yeah, 따가워, i」(繰り返しx2)
+  // ステップ 990, 1022。
+  "pimple": [
+    { timeMs: 146000, label: "조그만 pimple, yeah, 어느 날 갑자기 2" },
+    { timeMs: 150571, label: "돋아난 pimple, yeah, 따가워, it's  2" },
+  ],
+  // Pop (127 BPM): 「Pop, pop」(繰り返しx4)＋「You make it "ooh", you m」(繰り返しx2)
+  // ステップ 22, 51, 82, 352, 867。
+  "pop": [
+    { timeMs: 6378, label: "Pop, pop 2" },
+    { timeMs: 9803, label: "Pop, pop 3" },
+    { timeMs: 13465, label: "Pop, pop 4" },
+    { timeMs: 45354, label: "You make it \"ooh\", you make  1" },
+    { timeMs: 106181, label: "You make it \"ooh\", you make  2" },
+  ],
+  // Secret Quest (秘密찾기) (132 BPM): 「그 누구도 아닌 너만이 열 수 있어」(繰り返しx3)＋「알 수 없다 해도, 지쳐 쓰러져도」(繰り返しx2)
+  // ステップ 719, 1167, 1523, 1601。
+  "secret-quest": [
+    { timeMs: 85341, label: "그 누구도 아닌 너만이 열 수 있어 1" },
+    { timeMs: 136250, label: "그 누구도 아닌 너만이 열 수 있어 2" },
+    { timeMs: 176705, label: "그 누구도 아닌 너만이 열 수 있어 3" },
+    { timeMs: 185568, label: "알 수 없다 해도, 지쳐 쓰러져도 2" },
+  ],
+  // See U Tonight (feat. YUNAH & MINJU) (120 BPM): 「I'll put your number in 」(繰り返しx4)＋「Then you might be in luc」(繰り返しx4)
+  // ステップ 89, 170, 455, 533, 759, 840, 878, 962。
+  "see-u-tonight": [
+    { timeMs: 15125, label: "I'll put your number in my p 1" },
+    { timeMs: 25250, label: "Then you might be in luck, b 1" },
+    { timeMs: 60875, label: "I'll put your number in my p 2" },
+    { timeMs: 70625, label: "Then you might be in luck, b 2" },
+    { timeMs: 98875, label: "I'll put your number in my p 3" },
+    { timeMs: 109000, label: "Then you might be in luck, b 3" },
+    { timeMs: 113750, label: "I'll put your number in my p 4" },
+    { timeMs: 124250, label: "Then you might be in luck, b 4" },
+  ],
+  // Sunday Morning (157 BPM): 「Sunday morning, kimi no 」(繰り返しx2)＋「Kanashimi mo (kanashimi 」(繰り返しx2)
+  // ステップ 428。
+  "sunday-morning": [
+    { timeMs: 43949, label: "Kanashimi mo (kanashimi mo)  1" },
+  ],
+  // Super in Love (120 BPM): 「Naman super in love」(繰り返しx5)＋「I don't wanna know right」(繰り返しx4) [粗いLRC]
+  // ステップ 235, 448, 575, 1218, 1337。
+  "super-in-love": [
+    { timeMs: 33375, label: "I don't wanna know right now 2" },
+    { timeMs: 60000, label: "Naman super in love 1" },
+    { timeMs: 75875, label: "Naman super in love 2" },
+    { timeMs: 156250, label: "Naman super in love 4" },
+    { timeMs: 171125, label: "Naman super in love 5" },
+  ],
+  // Swingin' Magic (124 BPM): 「Swingin' magic (ah, ah, 」(繰り返しx6)＋「Swingin' magic」(繰り返しx6)
+  // ステップ 298, 426, 504, 901, 1134, 1218, 1379。
+  "swingin-magic": [
+    { timeMs: 39919, label: "Swingin' magic (ah, ah, ah) 1" },
+    { timeMs: 55403, label: "Swingin' magic 1" },
+    { timeMs: 64839, label: "Swingin' magic 2" },
+    { timeMs: 112863, label: "Swingin' magic 3" },
+    { timeMs: 141048, label: "Swingin' magic (ah, ah, ah) 3" },
+    { timeMs: 151210, label: "Swingin' magic 4" },
+    { timeMs: 170685, label: "Swingin' magic 5" },
+  ],
+  // The Look In Your Eyes (112 BPM): LRCなし。サビ頭 (chorus@186.0s) の4拍を実測で特定。
+  // ステップ 1354, 1357, 1361, 1365。
+  "the-look-in-your-eyes": [
+    { timeMs: 185625, label: "chorus head 1" },
+    { timeMs: 186027, label: "chorus head 2" },
+    { timeMs: 186562, label: "chorus head 3" },
+    { timeMs: 187098, label: "chorus head 4" },
+  ],
+  // Toki Yo Tomare (時よ止まれ) (120 BPM): 「Muteki no kawaisa, atten」(繰り返しx3)＋「Fushigi na mahou de, Hen」(繰り返しx3)
+  // ステップ 354, 380, 802, 828, 1184, 1214。
+  "toki-yo-tomare": [
+    { timeMs: 48250, label: "Muteki no kawaisa, attention 1" },
+    { timeMs: 51500, label: "Fushigi na mahou de, Henshin 1" },
+    { timeMs: 104250, label: "Muteki no kawaisa, attention 2" },
+    { timeMs: 107500, label: "Fushigi na mahou de, Henshin 2" },
+    { timeMs: 152000, label: "Muteki no kawaisa, attention 3" },
+    { timeMs: 155750, label: "Fushigi na mahou de, Henshin 3" },
+  ],
+  // Topping (119 BPM): 「Top, top, topping my fee」(繰り返しx9)＋「We can go out anywhere」(繰り返しx3)
+  // ステップ 300, 313, 620, 664, 732, 906, 1001。
+  "topping": [
+    { timeMs: 41849, label: "Top, top, topping my feeling 1" },
+    { timeMs: 43487, label: "Top, top, topping my feeling 2" },
+    { timeMs: 82185, label: "We can go out anywhere 2" },
+    { timeMs: 87731, label: "Top, top, topping my feeling 3" },
+    { timeMs: 96303, label: "Top, top, topping my feeling 4" },
+    { timeMs: 118235, label: "Top, top, topping my feeling 5" },
+    { timeMs: 130210, label: "Top, top, topping my feeling 6" },
+  ],
+  // Alcohol-Free (97 BPM): 「I'm drunk in you (I'm dr」(繰り返しx4)＋「나는 alcohol-free 근데 취해 (취」(繰り返しx3)
+  // ステップ 277, 477, 508, 789, 1046, 1245, 1277。
+  "twice-alcohol-free": [
+    { timeMs: 47784, label: "나는 alcohol-free 근데 취해 (취해, 취 1" },
+    { timeMs: 78711, label: "I'm drunk in you (I'm drunk  1" },
+    { timeMs: 83505, label: "I'm drunk in you (I'm drunk  2" },
+    { timeMs: 126959, label: "나는 alcohol-free 근데 취해 (취해, 취 2" },
+    { timeMs: 166701, label: "나는 alcohol-free 근데 취해 (취해, 취 3" },
+    { timeMs: 197474, label: "I'm drunk in you (I'm drunk  3" },
+    { timeMs: 202423, label: "I'm drunk in you (I'm drunk  4" },
+  ],
+  // BDZ (138 BPM): 「(Let's go, Let's go)」(繰り返しx6)＋「Like a bulldozer, Like t」(繰り返しx4)
+  // ステップ 111, 155, 540, 664, 1019, 1068, 1419, 1467。
+  "twice-bdz": [
+    { timeMs: 15543, label: "Like a bulldozer, Like tank, 1" },
+    { timeMs: 20326, label: "(Let's go, Let's go) 1" },
+    { timeMs: 62174, label: "(Let's go, Let's go) 2" },
+    { timeMs: 75652, label: "(Let's go, Let's go) 3" },
+    { timeMs: 114239, label: "Like a bulldozer, Like tank, 2" },
+    { timeMs: 119565, label: "(Let's go, Let's go) 4" },
+    { timeMs: 157717, label: "Like a bulldozer, Like tank, 3" },
+    { timeMs: 162935, label: "(Let's go, Let's go) 5" },
+  ],
+  // CRY FOR ME (145 BPM): 「I want you to cry, cry f」(繰り返しx4)＋「Make your rain fall, cry」(繰り返しx3)
+  // ステップ 484, 548, 1156, 1222, 1668, 1736。
+  "twice-cry-for-me": [
+    { timeMs: 53379, label: "I want you to cry, cry for m 1" },
+    { timeMs: 60000, label: "Make your rain fall, cry for 1" },
+    { timeMs: 122897, label: "I want you to cry, cry for m 2" },
+    { timeMs: 129724, label: "Make your rain fall, cry for 2" },
+    { timeMs: 175862, label: "I want you to cry, cry for m 4" },
+    { timeMs: 182897, label: "Make your rain fall, cry for 3" },
+  ],
+  // Dance The Night Away (120 BPM): 「Let's dance the night aw」(繰り返しx10)＋「Yeah, one, two, three, l」(繰り返しx3)
+  // ステップ 476, 539, 997, 1186, 1259, 1390。
+  "twice-dance-the-night-away": [
+    { timeMs: 63500, label: "Yeah, one, two, three, let's 1" },
+    { timeMs: 71375, label: "Let's dance the night away 2" },
+    { timeMs: 128625, label: "Let's dance the night away 4" },
+    { timeMs: 152250, label: "Yeah, one, two, three, let's 2" },
+    { timeMs: 161375, label: "Let's dance the night away 5" },
+    { timeMs: 177750, label: "Let's dance the night away 6" },
+  ],
+  // Heart Shaker (164 BPM): 「You're my heart shaker, 」(繰り返しx6)＋「Yeah Yeah Yeah Yeah」(繰り返しx5)
+  // ステップ 42, 298, 548, 862, 1106, 1654, 1686。
+  "twice-heart-shaker": [
+    { timeMs: 6768, label: "Yeah Yeah Yeah Yeah 2" },
+    { timeMs: 30183, label: "Yeah Yeah Yeah Yeah 3" },
+    { timeMs: 53049, label: "You're my heart shaker, shak 1" },
+    { timeMs: 81768, label: "Yeah Yeah Yeah Yeah 4" },
+    { timeMs: 104085, label: "You're my heart shaker, shak 2" },
+    { timeMs: 154207, label: "You're my heart shaker, shak 3" },
+    { timeMs: 157134, label: "You're my heart shaker, shak 4" },
+  ],
+  // KNOCK KNOCK (130 BPM): 「Knock on my door」(繰り返しx17)＋「KNOCK, KNOCK, KNOCK, KNO」(繰り返しx8)
+  // ステップ 116, 140, 268, 586, 828, 1114, 1604。
+  "twice-knock-knock": [
+    { timeMs: 17077, label: "KNOCK, KNOCK, KNOCK, KNOCK 1" },
+    { timeMs: 19846, label: "Knock on my door 1" },
+    { timeMs: 34615, label: "Knock on my door 2" },
+    { timeMs: 71308, label: "Knock on my door 3" },
+    { timeMs: 99231, label: "Knock on my door 4" },
+    { timeMs: 132231, label: "Knock on my door 5" },
+    { timeMs: 188769, label: "KNOCK, KNOCK, KNOCK, KNOCK 2" },
+  ],
+  // Like OOH-AHH (94.7 BPM): 「OOH AHH하게」(繰り返しx7)＋「날 Ooh Ahh Ooh Ahh」(繰り返しx6)
+  // ステップ 328, 414, 472, 910, 1177, 1203。
+  "twice-like-ooh-ahh": [
+    { timeMs: 57022, label: "날 Ooh Ahh Ooh Ahh 1" },
+    { timeMs: 70644, label: "날 Ooh Ahh Ooh Ahh 2" },
+    { timeMs: 79831, label: "OOH AHH하게 1" },
+    { timeMs: 149208, label: "OOH AHH하게 3" },
+    { timeMs: 191499, label: "OOH AHH하게 4" },
+    { timeMs: 195618, label: "날 Ooh Ahh Ooh Ahh 3" },
+  ],
+  // MOONLIGHT SUNRISE (100 BPM): 「Moonlight sunrise」(繰り返しx13)＋「I guarantee I got ya」(繰り返しx5)
+  // ステップ 374, 444, 810, 880, 1040。
+  "twice-moonlight-sunrise": [
+    { timeMs: 60900, label: "Moonlight sunrise 1" },
+    { timeMs: 71400, label: "I guarantee I got ya 2" },
+    { timeMs: 126300, label: "Moonlight sunrise 2" },
+    { timeMs: 136800, label: "I guarantee I got ya 3" },
+    { timeMs: 160800, label: "Moonlight sunrise 3" },
+  ],
+  // More & More (107 BPM): 「그러니 한 번 더」(繰り返しx4)＋「멈추지를 못해 (more and more)」(繰り返しx3)
+  // ステップ 376, 408, 474, 888, 922, 986, 1272。
+  "twice-more-and-more": [
+    { timeMs: 57196, label: "멈추지를 못해 (more and more) 1" },
+    { timeMs: 61682, label: "그러니 한 번 더 1" },
+    { timeMs: 70935, label: "그러니 한 번 더 2" },
+    { timeMs: 128972, label: "멈추지를 못해 (more and more) 2" },
+    { timeMs: 133738, label: "그러니 한 번 더 3" },
+    { timeMs: 142710, label: "그러니 한 번 더 4" },
+    { timeMs: 182804, label: "멈추지를 못해 (more and more) 3" },
+  ],
+  // One More Time (130 BPM): 「One more time (ギミギミ) one」(繰り返しx4)＋「Gimme gimme more 君のそばにいる」(繰り返しx2)
+  // ステップ 316, 780, 1050, 1084, 1340。
+  "twice-one-more-time": [
+    { timeMs: 40154, label: "One more time (ギミギミ) one mor 1" },
+    { timeMs: 93692, label: "One more time (ギミギミ) one mor 2" },
+    { timeMs: 124846, label: "Gimme gimme more 君のそばにいるよ 2" },
+    { timeMs: 128769, label: "One more time (ギミギミ) one mor 3" },
+    { timeMs: 158308, label: "One more time (ギミギミ) one mor 4" },
+  ],
+  // ONE SPARK (104 BPM): 「Cuz my heart is burning 」(繰り返しx4)＋「So good that it's hurtin」(繰り返しx3)
+  // ステップ 301, 339, 742, 1020, 1057, 1178。
+  "twice-one-spark": [
+    { timeMs: 48029, label: "Cuz my heart is burning burn 1" },
+    { timeMs: 53510, label: "So good that it's hurting hu 1" },
+    { timeMs: 111635, label: "So good that it's hurting hu 2" },
+    { timeMs: 151731, label: "Cuz my heart is burning burn 3" },
+    { timeMs: 157067, label: "So good that it's hurting hu 3" },
+    { timeMs: 174519, label: "Cuz my heart is burning burn 4" },
+  ],
+  // SCIENTIST (113 BPM): 「Love ain't a science, do」(繰り返しx3)＋「머리 싸매고 고민할수록 minus」(繰り返しx3)
+  // ステップ 258, 284, 642, 668, 1156, 1184。
+  "twice-scientist": [
+    { timeMs: 38496, label: "Love ain't a science, don't  1" },
+    { timeMs: 41947, label: "머리 싸매고 고민할수록 minus 1" },
+    { timeMs: 89469, label: "Love ain't a science, don't  2" },
+    { timeMs: 92920, label: "머리 싸매고 고민할수록 minus 2" },
+    { timeMs: 157699, label: "Love ain't a science, don't  3" },
+    { timeMs: 161416, label: "머리 싸매고 고민할수록 minus 3" },
+  ],
+  // SET ME FREE (132 BPM): 「내 모든 걸 걸어, risk it all, 」(繰り返しx3)＋「Gonna set me, set me, se」(繰り返しx3)
+  // ステップ 348, 384, 870, 912, 1475, 1511。
+  "twice-set-me-free": [
+    { timeMs: 43182, label: "내 모든 걸 걸어, risk it all, 이 사랑 1" },
+    { timeMs: 47273, label: "Gonna set me, set me, set me 1" },
+    { timeMs: 102500, label: "내 모든 걸 걸어, risk it all, 이 사랑 2" },
+    { timeMs: 107273, label: "Gonna set me, set me, set me 2" },
+    { timeMs: 171250, label: "내 모든 걸 걸어, risk it all, 이 사랑 3" },
+    { timeMs: 175341, label: "Gonna set me, set me, set me 3" },
+  ],
+  // SIGNAL (104 BPM): 「Sign을 보내, signal 보내」(繰り返しx9)＋「찌릿 찌릿 찌릿 찌릿」(繰り返しx6)
+  // ステップ 31, 64, 206, 560, 654, 1008, 1136, 1294。
+  "twice-signal": [
+    { timeMs: 9087, label: "Sign을 보내, signal 보내 1" },
+    { timeMs: 13846, label: "Sign을 보내, signal 보내 2" },
+    { timeMs: 34327, label: "Sign을 보내, signal 보내 3" },
+    { timeMs: 85385, label: "찌릿 찌릿 찌릿 찌릿 1" },
+    { timeMs: 98942, label: "Sign을 보내, signal 보내 4" },
+    { timeMs: 150000, label: "찌릿 찌릿 찌릿 찌릿 2" },
+    { timeMs: 168462, label: "찌릿 찌릿 찌릿 찌릿 3" },
+    { timeMs: 191250, label: "Sign을 보내, signal 보내 5" },
+  ],
+  // TAKEDOWN (140 BPM): 「I'ma gear up and take yo」(繰り返しx3)＋「Whoa-oh, da-da-da, down 」(繰り返しx3)
+  // ステップ 416, 440, 500, 880, 904, 1444。
+  "twice-takedown": [
+    { timeMs: 48000, label: "I'ma gear up and take you do 1" },
+    { timeMs: 50571, label: "Whoa-oh, da-da-da, down (it' 1" },
+    { timeMs: 57000, label: "Whoa-oh, da-da-da, down (it' 2" },
+    { timeMs: 97714, label: "I'ma gear up and take you do 2" },
+    { timeMs: 100286, label: "Whoa-oh, da-da-da, down (it' 3" },
+    { timeMs: 158143, label: "I'ma gear up and take you do 3" },
+  ],
+  // Talk that Talk (200 BPM): 「Tell me what you want, t」(繰り返しx4)＋「시작해볼까 right now」(繰り返しx2)
+  // ステップ 667, 697, 1304, 1341, 1798, 2008。
+  "twice-talk-that-talk": [
+    { timeMs: 52425, label: "시작해볼까 right now 1" },
+    { timeMs: 54675, label: "Tell me what you want, tell  1" },
+    { timeMs: 100200, label: "시작해볼까 right now 2" },
+    { timeMs: 102975, label: "Tell me what you want, tell  2" },
+    { timeMs: 137250, label: "Tell me what you want, tell  3" },
+    { timeMs: 153000, label: "Tell me what you want, tell  4" },
+  ],
+  // THIS IS FOR (224 BPM): 「If you've been done wron」(繰り返しx2)＋「(Beep, beep, beep) I'm o」(繰り返しx2)
+  // ステップ 49, 345, 614, 1017。
+  "twice-this-is-for": [
+    { timeMs: 5424, label: "If you've been done wrong, t 1" },
+    { timeMs: 25246, label: "(Beep, beep, beep) I'm outsi 1" },
+    { timeMs: 43259, label: "If you've been done wrong, t 2" },
+    { timeMs: 70246, label: "(Beep, beep, beep) I'm outsi 2" },
+  ],
+  // Call My Name (166 BPM): 「Geugeomyeon dwae i’m div」(繰り返しx3)＋「Just for you」(繰り返しx3) [粗いLRC]
+  // ステップ 588, 618, 1228, 1258, 1644。
+  "tws-call-my-name": [
+    { timeMs: 56024, label: "Geugeomyeon dwae i’m diving  1" },
+    { timeMs: 58735, label: "Just for you 1" },
+    { timeMs: 113855, label: "Geugeomyeon dwae i’m diving  2" },
+    { timeMs: 116566, label: "Just for you 2" },
+    { timeMs: 151446, label: "Just for you 3" },
+  ],
+  // You're Under Arrest (체포하겠어) (146 BPM): 「Saekki songarak geon yak」(繰り返しx4)＋「Jwotjana crime signs」(繰り返しx4) [粗いLRC]
+  // ステップ 84, 136, 504, 552, 1144, 1400。
+  "youre-under-arrest": [
+    { timeMs: 11918, label: "Saekki songarak geon yaksoge 1" },
+    { timeMs: 17260, label: "Jwotjana crime signs 1" },
+    { timeMs: 55068, label: "Saekki songarak geon yaksoge 2" },
+    { timeMs: 60000, label: "Jwotjana crime signs 2" },
+    { timeMs: 120822, label: "Jwotjana crime signs 3" },
+    { timeMs: 147123, label: "Jwotjana crime signs 4" },
+  ],
+  // You're Under Arrest (Alarm Remix) (146 BPM): LRCなし。サビ頭 (chorus@6.0s) の4拍を実測で特定。
+  // ステップ 26, 30, 33, 36。
+  "youre-under-arrest-alarm-remix": [
+    { timeMs: 5959, label: "chorus head 1" },
+    { timeMs: 6370, label: "chorus head 2" },
+    { timeMs: 6678, label: "chorus head 3" },
+    { timeMs: 6986, label: "chorus head 4" },
+  ],
+  // You're Under Arrest (Alarm Remix English ver.) (146 BPM): LRCなし。サビ頭 (chorus@6.0s) の4拍を実測で特定。
+  // ステップ 26, 30, 33, 37。
+  "youre-under-arrest-alarm-remix-english-ver": [
+    { timeMs: 5959, label: "chorus head 1" },
+    { timeMs: 6370, label: "chorus head 2" },
+    { timeMs: 6678, label: "chorus head 3" },
+    { timeMs: 7089, label: "chorus head 4" },
+  ],
+  // You're Under Arrest (Alarm Remix Japanese ver.) (146 BPM): LRCなし。サビ頭 (chorus@6.2s) の4拍を実測で特定。
+  // ステップ 32, 36, 39。
+  "youre-under-arrest-alarm-remix-japanese-ver": [
+    { timeMs: 6575, label: "chorus head 2" },
+    { timeMs: 6986, label: "chorus head 3" },
+    { timeMs: 7295, label: "chorus head 4" },
+  ],
 };
 
 /** キーポイントの時刻リスト (譜面時刻 ms、昇順)。無い曲は空配列。 */

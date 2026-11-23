@@ -7,6 +7,7 @@
 //   判定は常にサーバー側なので両者のズレは生じない)
 "use client";
 import { getSocket } from "@/lib/socket";
+import { getIceServers } from "@/lib/iceServers";
 import type { FighterInput, MatchState } from "@/lib/fighterEngine";
 import type { CharacterId } from "@/lib/fighterCharacters";
 
@@ -49,7 +50,10 @@ export type FighterLobbyInfo = {
 /** N-ARENA: 専用部屋 (バトルアリーナ) のルール。fighter:create の拡張
  * (arena: true) と fighter:spectate / fighter:arena-info の ack で使う。
  * stocks 1〜9・timeLimit 0〜720秒 (0 = 時間なし)・stageMode・
- * maxPlayers 2/4・maxSpectators 0〜8・arenaPassword 数字のみ最大8桁。
+ * maxPlayers 2/3/4 (N-0706-NEW3: 3人リングを追加)・maxSpectators 0〜8・
+ * arenaPassword 数字のみ最大8桁。bgm は部屋BGM (N-0706-NEW6:
+ * ARENA_BGM_OPTIONS の id・"default" = 既定曲)・voiceEnabled は
+ * ボイスチャット可否 (N-0706-NEW7)。
  * stageId はサーバーが決めたステージ (Choice の解決後など。無ければ未定)。 */
 export type FighterArenaRules = {
   stocks: number;
@@ -61,8 +65,15 @@ export type FighterArenaRules = {
   stageId?: string;
   /** N-2306-NEW1: ローテーション (試合後の入れ替えルール)。 */
   rotation?: FighterArenaRotation;
-  /** N-2306-NEW5: アリーナのタイプ (open / beginners / elite)。 */
+  /** N-2306-NEW5: アリーナのタイプ (open / veteran / glory / casual /
+   * playground / beginners / elite。N-0706-NEW5 で 7種に拡張)。 */
   arenaType?: FighterArenaType;
+  /** N-0706-NEW6: 部屋BGM (ロビー曲)。ARENA_BGM_OPTIONS の id。
+   * "default" または未設定 = 既定曲。サーバーは bgm フィールド
+   * (短い文字列・最大64文字・[a-z0-9-]) で保存・配信する (A班契約)。 */
+  bgm?: string;
+  /** N-0706-NEW7: アリーナ内のボイスチャットが有効か (既定 false)。 */
+  voiceEnabled?: boolean;
 };
 
 /** N-2306-NEW1: アリーナのローテーション (本家「Battle Arena」の6択)。
@@ -98,16 +109,70 @@ export const ARENA_ROTATION_OPTIONS: FighterArenaRotation[] = [
   "loser-leaves",
 ];
 
-/** N-2306-NEW5: アリーナのタイプ (本家「Battle Arena」の
- * Beginners Only / Elite Only)。open = 誰でも参加可 (既定)。 */
-export type FighterArenaType = "open" | "beginners" | "elite";
+/** N-2306-NEW5: アリーナのタイプ (本家「Battle Arena」の8種のうち
+ * amiiboバトルを除く7種。N-0706-NEW5)。open = 全スキル (既定) /
+ * veteran = ベテラン / glory = 栄光のスマブラー / casual = 何でもあり /
+ * playground = 遊び場 / beginners = 初心者のみ / elite = エリートのみ。
+ * 入場ゲートがあるのは beginners / elite のみで、他の5種はラベル
+ * (サーバーへ送るだけ。サーバーもそれ以外をゲートに使わない)。 */
+export type FighterArenaType = "open" | "veteran" | "glory" | "casual" | "playground" | "beginners" | "elite";
 
-/** N-2306-NEW5: アリーナのタイプの表示名。 */
+/** N-2306-NEW5: アリーナのタイプの表示名 (N-0706-NEW5 で 7種に拡張)。 */
 export const ARENA_TYPE_LABELS: Record<FighterArenaType, string> = {
-  open: "だれでもOK",
-  beginners: "初心者限定 (エリートなし)",
-  elite: "エリート限定",
+  open: "全スキル (だれでもOK)",
+  veteran: "ベテラン",
+  glory: "栄光のスマブラー",
+  casual: "何でもあり",
+  playground: "遊び場",
+  beginners: "初心者のみ (エリートなし)",
+  elite: "エリートのみ",
 };
+
+/** N-0706-NEW5: アリーナのタイプの選択肢 (フォームの並び順。本家の8種
+ * から amiiboバトルを除いた7種)。 */
+export const ARENA_TYPE_OPTIONS: FighterArenaType[] = [
+  "open", "veteran", "glory", "casual", "playground", "beginners", "elite",
+];
+
+/** N-0706-NEW5: そのタイプに入場ゲート (制限) があるかどうか。
+ * 本家通り beginners / elite だけが制限ありで、他の5種はラベル。 */
+export function arenaTypeHasGate(type: FighterArenaType | undefined | null): boolean {
+  return type === "beginners" || type === "elite";
+}
+
+/** N-0706-NEW6: 部屋BGM (ロビー曲) の選択肢。id はサイト共通 BGM
+ * (src/lib/illitBgm.ts の ALL_BGM_SONGS) に実在する曲IDだけを使う
+ * (存在しない曲IDは作らない)。"default" = 既定曲 (サーバー未設定時も同じ)。
+ * サーバーへ送る bgm はこの id をそのまま送る (最大64文字・[a-z0-9-] を満たす)。 */
+export type FighterArenaBgmOption = { id: string; title: string; artist: string };
+export const ARENA_BGM_OPTIONS: FighterArenaBgmOption[] = [
+  { id: "default", title: "おまかせ (既定のロビー曲)", artist: "" },
+  { id: "magnetic", title: "Magnetic", artist: "ILLIT" },
+  { id: "lucky-girl-syndrome", title: "Lucky Girl Syndrome", artist: "ILLIT" },
+  { id: "cherish", title: "Cherish (My Love)", artist: "ILLIT" },
+  { id: "tick-tack", title: "Tick-Tack", artist: "ILLIT" },
+  { id: "midnight-fiction", title: "Midnight Fiction", artist: "ILLIT" },
+  { id: "my-world", title: "My World", artist: "ILLIT" },
+  { id: "iykyk", title: "IYKYK (If You Know You Know)", artist: "ILLIT" },
+  { id: "ill-like-you", title: "I'll Like You", artist: "ILLIT" },
+];
+
+/** N-0706-NEW6: 部屋BGM の値を正規化する。選択肢に無い・形式が違う
+ * ものは "default" に寄せる (サーバーからの bgm が "default" や
+ * 未設定の場合も同じく既定曲で再生する)。 */
+export function sanitizeArenaBgm(bgm: unknown): string {
+  if (typeof bgm !== "string") return "default";
+  if (bgm === "default") return "default";
+  if (!/^[a-z0-9-]{1,64}$/.test(bgm)) return "default";
+  return ARENA_BGM_OPTIONS.some((o) => o.id === bgm) ? bgm : "default";
+}
+
+/** N-0706-NEW6: 部屋BGM の表示名 (ロビー表示用)。 */
+export function arenaBgmLabel(bgm: unknown): string {
+  const id = sanitizeArenaBgm(bgm);
+  const opt = ARENA_BGM_OPTIONS.find((o) => o.id === id);
+  return opt ? (opt.artist ? `${opt.title} (${opt.artist})` : opt.title) : "おまかせ";
+}
 
 /** N-2306-NEW3: アリーナログの1行。kind = message (定型文) / rules
  * (ルール変更) / battle (試合結果) / rotation (ローテーション) /
@@ -188,6 +253,10 @@ export type FighterArenaInfo = {
    * 試合数・連勝数 (サーバーが送る場合のみ)。 */
   rotation?: FighterArenaRotation;
   arenaType?: FighterArenaType;
+  /** N-0706-NEW6/NEW7: 部屋BGM・ボイス可否 (rules の外に直接送ら
+   * れる場合用。rules.bgm / rules.voiceEnabled と同じ値)。 */
+  bgm?: string;
+  voiceEnabled?: boolean;
   waitingQueue?: FighterArenaQueueEntry[];
   arenaLog?: FighterArenaLogEntry[];
   arenaBattles?: number;
@@ -210,6 +279,9 @@ export type FighterArenaUpdate = {
   arenaLog?: FighterArenaLogEntry[];
   rotation?: FighterArenaRotation;
   arenaType?: FighterArenaType;
+  /** N-0706-NEW6/NEW7: 部屋BGM・ボイス可否 (サーバーが送る場合のみ)。 */
+  bgm?: string;
+  voiceEnabled?: boolean;
 };
 
 /** N-2306-NEW3: アリーナの定型文メッセージ (fighter:arena-message)。 */
@@ -280,6 +352,13 @@ export function fighterSpectatorNames(
 export type FighterKickedInfo = {
   matchId: string;
   reason: string;
+};
+
+/** N-0706-NEW4: fighter:arena-match-voided (試合中のキックで試合が無効化されたとき)。 */
+export type FighterArenaMatchVoidedInfo = {
+  matchId: string;
+  kickedUserId: string;
+  kickedName: string;
 };
 
 /** N-ARENA: fighter:spectate の ack。 */
@@ -752,6 +831,7 @@ let spectatorCount = 0;
 let specStateCb: ((snap: FighterSpectatorSnapshot) => void) | null = null;
 let arenaUpdateCb: ((info: FighterArenaUpdate) => void) | null = null;
 let kickedCb: ((info: FighterKickedInfo) => void) | null = null;
+let arenaMatchVoidedCb: ((info: FighterArenaMatchVoidedInfo) => void) | null = null;
 // N-2306-NEW1/2/3/8: ローテーション・ルール変更・定型文・CPU交代の
 // 通知を受け取るコールバック。
 let arenaMessageCb: ((info: FighterArenaMessageInfo) => void) | null = null;
@@ -1312,6 +1392,11 @@ function bindListeners() {
     if (!info || (info.matchId !== matchId && info.matchId !== spectateMatchId)) return;
     if (kickedCb) kickedCb(info);
   });
+  // N-0706-NEW4: 試合中のキックで試合が無効化された。画面側がアリーナ待機へ戻す。
+  socket.on("fighter:arena-match-voided", (info: FighterArenaMatchVoidedInfo) => {
+    if (!info || (info.matchId !== matchId && info.matchId !== spectateMatchId)) return;
+    if (arenaMatchVoidedCb) arenaMatchVoidedCb(info);
+  });
   // N-2306-NEW3: アリーナの定型文メッセージ (参加者全員に届く)。
   socket.on("fighter:arena-message", (info: FighterArenaMessageInfo) => {
     if (!info || (info.matchId !== matchId && info.matchId !== spectateMatchId)) return;
@@ -1347,6 +1432,30 @@ function bindListeners() {
   socket.on("fighter:arena-left-ring", (info: FighterArenaLeftRingInfo) => {
     if (!info) return;
     if (arenaLeftRingCb) arenaLeftRingCb(info);
+  });
+  // N-0706-NEW7: アリーナのボイスチャット (A班契約)。
+  // fighter:arena-voice-peers {peers:[{socketId,userId,name,muted}]} は
+  // 参加時・出入り時にサーバーが送る。fighter:arena-voice-signal は
+  // SDP/ICE の中継 (送信は {arenaId, to, data}、受信は {from, data})。
+  // fighter:arena-voice-state はミュート状態の配信 (送信は {arenaId, muted}、
+  // 受信は {socketId, muted} / {from, muted} のどちらも受ける)。
+  socket.on("fighter:arena-voice-peers", (info: { arenaId?: string; peers?: FighterArenaVoicePeer[] }) => {
+    if (!info || !Array.isArray(info.peers)) return;
+    if (typeof info.arenaId === "string" && voiceArenaId && info.arenaId !== voiceArenaId) return;
+    void handleArenaVoicePeers(info.peers);
+  });
+  socket.on("fighter:arena-voice-signal", (info: { from?: string; fromSocketId?: string; data?: FighterArenaVoiceSignalData }) => {
+    if (!info || !info.data) return;
+    const from = info.from ?? info.fromSocketId;
+    if (!from) return;
+    void handleArenaVoiceSignal(from, info.data);
+  });
+  socket.on("fighter:arena-voice-state", (info: { socketId?: string; from?: string; fromSocketId?: string; muted?: boolean }) => {
+    if (!info || typeof info.muted !== "boolean") return;
+    const from = info.socketId ?? info.from ?? info.fromSocketId;
+    if (!from) return;
+    voicePeers = voicePeers.map((p) => (p.socketId === from ? { ...p, muted: info.muted as boolean } : p));
+    if (voicePeersCb) voicePeersCb([...voicePeers]);
   });
   // 切断から復帰したら同じ対戦に自動で戻る (サーバー側が同一ユーザーとして復帰させる)。
   socket.on("connect", () => {
@@ -1594,6 +1703,8 @@ export async function fetchMyRatings(): Promise<{ ratings: FighterRatingEntry[];
 
 /** 対戦から抜ける (途中なら不戦敗になる)。 */
 export function leaveMatch() {
+  // N-0706-NEW7: アリーナのボイスに入っていたら必ず抜ける (ピア切断・マイク停止)。
+  leaveArenaVoice();
   if (matchId) {
     const socket = getSocket();
     if (socket.connected) socket.emit("fighter:leave", { matchId });
@@ -1821,8 +1932,18 @@ export async function createArena(
     stocks: Math.max(1, Math.min(9, Math.floor(rules.stocks || 3))),
     timeLimit: Math.max(0, Math.min(720, Math.floor(rules.timeLimit ?? 420))),
     stageMode: rules.stageMode ?? "random",
-    maxPlayers: rules.maxPlayers === 4 ? 4 : 2,
+    // N-0706-NEW3: 対戦人数は 2/3/4 人 (3人リングを追加。範囲外は 2 に寄せる)。
+    maxPlayers: [2, 3, 4].includes(Math.floor(rules.maxPlayers)) ? Math.floor(rules.maxPlayers) : 2,
     maxSpectators: Math.max(0, Math.min(8, Math.floor(rules.maxSpectators ?? 8))),
+    // N-2306-NEW1/NEW5: ローテーション・タイプも送る (従来は送られてい
+    // なかったためサーバー既定になっていた)。
+    rotation: rules.rotation ?? "bottom-one-leaves",
+    arenaType: rules.arenaType ?? "open",
+    // N-0706-NEW6: 部屋BGM (ロビー曲)。正規化した id を送る
+    // ("default" のときも明示して送る。サーバーは "default" を既定曲扱いする)。
+    bgm: sanitizeArenaBgm(rules.bgm),
+    // N-0706-NEW7: ボイスチャット可否 (true のときだけ送る。未対応サーバーは無視する)。
+    ...(rules.voiceEnabled === true ? { voiceEnabled: true } : {}),
     protocolVersion: FIGHTER_PROTOCOL_VERSION,
   };
   if (rules.arenaPassword && /^\d{1,8}$/.test(rules.arenaPassword)) payload.arenaPassword = rules.arenaPassword;
@@ -1903,6 +2024,8 @@ export async function spectateMatch(code: string, password?: string): Promise<Fi
  * 使えるが、こちらは観戦専用の明示的な解除。 */
 export function leaveSpectate() {
   if (!spectating) return;
+  // N-0706-NEW7: アリーナのボイスに入っていたら必ず抜ける (ピア切断・マイク停止)。
+  leaveArenaVoice();
   if (spectateMatchId) {
     const socket = getSocket();
     if (socket.connected) socket.emit("fighter:unspectate", { matchId: spectateMatchId });
@@ -1950,13 +2073,17 @@ export async function startArenaMatch(): Promise<FighterAck> {
 
 /** N-2306-NEW2: アリーナのルールを変更する (ホストのみ。作成後でも可)。
  * 変更できるのはストック・制限時間・ステージ形式・観戦者上限・
- * ローテーション・タイプ。最大人数は変更できない (サーバーが弾く)。 */
+ * ローテーション・タイプ・部屋BGM (N-0706-NEW6)・ボイス可否
+ * (N-0706-NEW7)。最大人数は変更できない (サーバーが弾く)。 */
 export async function updateArenaRules(
-  patch: Partial<Pick<FighterArenaRules, "stocks" | "timeLimit" | "stageMode" | "maxSpectators" | "rotation" | "arenaType">>,
+  patch: Partial<Pick<FighterArenaRules, "stocks" | "timeLimit" | "stageMode" | "maxSpectators" | "rotation" | "arenaType" | "bgm" | "voiceEnabled">>,
 ): Promise<FighterAck> {
   bindListeners();
   if (!matchId) return { ok: false, error: "failed" };
-  return emitWithAck("fighter:arena-rules", { matchId, ...patch });
+  const clean: Record<string, unknown> = { ...patch };
+  // N-0706-NEW6: bgm は正規化して送る (選択肢に無い値は "default" になる)。
+  if (typeof clean.bgm !== "undefined") clean.bgm = sanitizeArenaBgm(clean.bgm);
+  return emitWithAck("fighter:arena-rules", { matchId, ...clean });
 }
 
 /** N-2306-NEW3: アリーナの定型文メッセージを送る (参加者・観戦者・
@@ -2021,6 +2148,8 @@ export function onSpecState(cb: (snap: FighterSpectatorSnapshot) => void) { spec
 export function onArenaUpdate(cb: (info: FighterArenaUpdate) => void) { arenaUpdateCb = cb; }
 /** N-ARENA: ホストからのキック通知 (fighter:kicked) を受け取る。 */
 export function onKicked(cb: (info: FighterKickedInfo) => void) { kickedCb = cb; }
+/** N-0706-NEW4: 試合中のキックによる試合無効化 (fighter:arena-match-voided) を受け取る。 */
+export function onArenaMatchVoided(cb: (info: FighterArenaMatchVoidedInfo) => void) { arenaMatchVoidedCb = cb; }
 /** N-2306-NEW3: アリーナの定型文メッセージを受け取る。 */
 export function onArenaMessage(cb: (info: FighterArenaMessageInfo) => void) { arenaMessageCb = cb; }
 /** N-2306-NEW1: ローテーションの結果を受け取る。 */
@@ -2035,3 +2164,294 @@ export function onCpuReturn(cb: (info: FighterCpuTakeoverInfo) => void) { cpuRet
 export function onArenaJoinedRing(cb: (info: FighterArenaJoinedRingInfo) => void) { arenaJoinedRingCb = cb; }
 /** N-2306-NEW1: ローテーションで待機列に移動した本人への通知を受け取る。 */
 export function onArenaLeftRing(cb: (info: FighterArenaLeftRingInfo) => void) { arenaLeftRingCb = cb; }
+
+/* ================= N-0706-NEW7: アリーナ内のボイスチャット =================
+ * A班との契約 (サーバー側が実装する中継):
+ * - fighter:arena-voice-join {arenaId} → fighter:arena-voice-peers
+ *   {peers:[{socketId,userId,name,muted}]} が返る。
+ * - fighter:arena-voice-leave (引数なし or {arenaId})。
+ * - fighter:arena-voice-signal {arenaId, to, data} で SDP/ICE を相手へ中継
+ *   (受信は {from, data})。data = {type:"offer"|"answer"|"candidate",
+ *   sdp?, candidate?}。
+ * - fighter:arena-voice-state {muted} でミュート状態を配信
+ *   (受信は {socketId, muted})。
+ * 音声の送受信は RTCPeerConnection のメッシュ。DM通話
+ * (src/hooks/useWebRTCCall.ts) と同じパターン: ICE サーバーは
+ * getIceServers() を共有し、glare 回避は socketId の大小で決める
+ * (小さい側が offer を作る)。新規の通話基盤は作らない。
+ * voiceEnabled=false のアリーナでは画面側が UI を出さず、ここも呼ばない。
+ * アリーナを離れたら leaveMatch / leaveSpectate から必ず
+ * leaveArenaVoice() を呼んで leave を送り、ピア接続を切る。 */
+
+/** N-0706-NEW7: アリーナボイスの参加者1人分 (サーバーが送る形と同じ)。 */
+export type FighterArenaVoicePeer = {
+  socketId: string;
+  userId?: string;
+  name: string;
+  muted: boolean;
+};
+
+/** N-0706-NEW7: アリーナボイスのシグナル1件 (SDP/ICE)。 */
+export type FighterArenaVoiceSignalData =
+  | { type: "offer"; sdp: RTCSessionDescriptionInit }
+  | { type: "answer"; sdp: RTCSessionDescriptionInit }
+  | { type: "candidate"; candidate: RTCIceCandidateInit };
+
+/** N-0706-NEW7: アリーナボイス参加の結果。 */
+export type FighterArenaVoiceJoinResult = { ok: boolean; error?: string };
+
+let voiceArenaId: string | null = null;
+let voiceLocalStream: MediaStream | null = null;
+let voiceMuted = false;
+let voicePcs = new Map<string, RTCPeerConnection>();
+let voicePendingCandidates = new Map<string, RTCIceCandidateInit[]>();
+let voicePeers: FighterArenaVoicePeer[] = [];
+let voicePeersCb: ((peers: FighterArenaVoicePeer[]) => void) | null = null;
+let voiceStreamCb: ((info: { socketId: string; stream: MediaStream | null }) => void) | null = null;
+
+function voiceMySocketId(): string {
+  try {
+    return getSocket().id || "";
+  } catch {
+    return "";
+  }
+}
+
+function voiceEmitSignal(to: string, data: FighterArenaVoiceSignalData) {
+  const socket = getSocket();
+  if (!socket.connected || !voiceArenaId) return;
+  socket.emit("fighter:arena-voice-signal", { arenaId: voiceArenaId, to, data });
+}
+
+function voiceCreatePeerConnection(peerSocketId: string): RTCPeerConnection | null {
+  const existing = voicePcs.get(peerSocketId);
+  if (existing) return existing;
+  if (!voiceLocalStream) return null;
+  const pc = new RTCPeerConnection({ iceServers: getIceServers() });
+  voiceLocalStream.getTracks().forEach((track) => pc.addTrack(track, voiceLocalStream as MediaStream));
+  pc.onicecandidate = (e) => {
+    if (e.candidate) voiceEmitSignal(peerSocketId, { type: "candidate", candidate: e.candidate.toJSON() });
+  };
+  pc.ontrack = (e) => {
+    const stream = e.streams[0];
+    if (stream && voiceStreamCb) voiceStreamCb({ socketId: peerSocketId, stream });
+  };
+  pc.onconnectionstatechange = () => {
+    if (pc.connectionState === "failed" || pc.connectionState === "closed") {
+      voiceDropPeer(peerSocketId);
+    }
+  };
+  voicePcs.set(peerSocketId, pc);
+  return pc;
+}
+
+function voiceDropPeer(peerSocketId: string) {
+  voicePcs.get(peerSocketId)?.close();
+  voicePcs.delete(peerSocketId);
+  voicePendingCandidates.delete(peerSocketId);
+  if (voiceStreamCb) voiceStreamCb({ socketId: peerSocketId, stream: null });
+}
+
+async function handleArenaVoicePeers(peers: FighterArenaVoicePeer[]) {
+  const myId = voiceMySocketId();
+  voicePeers = peers.filter((p) => p && typeof p.socketId === "string" && p.socketId !== myId);
+  if (voicePeersCb) voicePeersCb([...voicePeers]);
+  if (!voiceLocalStream) return;
+  for (const peer of voicePeers) {
+    const pc = voiceCreatePeerConnection(peer.socketId);
+    if (!pc) continue;
+    // glare 回避 (useWebRTCCall と同じ): socketId が小さい側だけが
+    // offer を作る。大きい側は相手の offer を待つ。
+    if (myId && myId < peer.socketId) {
+      try {
+        const offer = await pc.createOffer();
+        await pc.setLocalDescription(offer);
+        voiceEmitSignal(peer.socketId, { type: "offer", sdp: offer });
+      } catch {
+        voiceDropPeer(peer.socketId);
+      }
+    }
+  }
+}
+
+async function handleArenaVoiceSignal(from: string, data: FighterArenaVoiceSignalData) {
+  if (!voiceLocalStream) return;
+  const myId = voiceMySocketId();
+  if (from === myId) return;
+  let pc = voicePcs.get(from);
+  if (!pc) {
+    pc = voiceCreatePeerConnection(from);
+    if (!pc) return;
+  }
+  try {
+    if (data.type === "offer") {
+      await pc.setRemoteDescription(new RTCSessionDescription(data.sdp));
+      const queued = voicePendingCandidates.get(from) ?? [];
+      voicePendingCandidates.delete(from);
+      for (const c of queued) {
+        try { await pc.addIceCandidate(new RTCIceCandidate(c)); } catch { /* 無視 */ }
+      }
+      const answer = await pc.createAnswer();
+      await pc.setLocalDescription(answer);
+      voiceEmitSignal(from, { type: "answer", sdp: answer });
+    } else if (data.type === "answer") {
+      await pc.setRemoteDescription(new RTCSessionDescription(data.sdp));
+      const queued = voicePendingCandidates.get(from) ?? [];
+      voicePendingCandidates.delete(from);
+      for (const c of queued) {
+        try { await pc.addIceCandidate(new RTCIceCandidate(c)); } catch { /* 無視 */ }
+      }
+    } else if (data.type === "candidate") {
+      if (pc.remoteDescription) {
+        await pc.addIceCandidate(new RTCIceCandidate(data.candidate));
+      } else {
+        const queued = voicePendingCandidates.get(from) ?? [];
+        queued.push(data.candidate);
+        voicePendingCandidates.set(from, queued);
+      }
+    }
+  } catch {
+    // シグナルの競合・遅着は落として次の offer を待つ (glare 時など)。
+  }
+}
+
+/** N-0706-NEW7: アリーナのボイスチャットに参加する。マイクを取得し、
+ * fighter:arena-voice-join {arenaId} を送る。参加者一覧は
+ * fighter:arena-voice-peers で届く (ack に peers が載る場合も受ける)。
+ * マイクが拒否されたら { ok: false, error: "mic-denied" }。 */
+export async function joinArenaVoice(arenaId: string): Promise<FighterArenaVoiceJoinResult> {
+  bindListeners();
+  if (!arenaId) return { ok: false, error: "failed" };
+  if (voiceArenaId === arenaId && voiceLocalStream) return { ok: true };
+  if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) {
+    return { ok: false, error: "mic-unavailable" };
+  }
+  try {
+    voiceLocalStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+  } catch {
+    return { ok: false, error: "mic-denied" };
+  }
+  voiceArenaId = arenaId;
+  voiceMuted = false;
+  voiceLocalStream.getAudioTracks().forEach((t) => { t.enabled = true; });
+  const socket = getSocket();
+  // ack に peers が載るサーバーにも、peers イベントだけのサーバーにも
+  // 対応する (ack が返らなくてもコールバックは発火しないだけ)。
+  socket.emit("fighter:arena-voice-join", { arenaId }, (res?: { peers?: FighterArenaVoicePeer[] }) => {
+    if (res && Array.isArray(res.peers)) void handleArenaVoicePeers(res.peers);
+  });
+  return { ok: true };
+}
+
+/** N-0706-NEW7: アリーナのボイスチャットから抜ける。leave を送り、
+ * 全ピア接続を切ってマイクを止める。参加していなければ何もしない。 */
+export function leaveArenaVoice() {
+  if (!voiceArenaId && !voiceLocalStream && voicePcs.size === 0) return;
+  const socket = getSocket();
+  try {
+    if (socket.connected && voiceArenaId) socket.emit("fighter:arena-voice-leave", { arenaId: voiceArenaId });
+  } catch { /* 送信失敗は無視 */ }
+  voicePcs.forEach((pc) => { try { pc.close(); } catch { /* 無視 */ } });
+  voicePcs.clear();
+  voicePendingCandidates.clear();
+  voiceLocalStream?.getTracks().forEach((t) => { try { t.stop(); } catch { /* 無視 */ } });
+  voiceLocalStream = null;
+  voiceArenaId = null;
+  voiceMuted = false;
+  voicePeers = [];
+  if (voicePeersCb) voicePeersCb([]);
+}
+
+/** N-0706-NEW7: アリーナのボイスに参加中かどうか。 */
+export function isArenaVoiceJoined(): boolean {
+  return voiceArenaId !== null && voiceLocalStream !== null;
+}
+
+/** N-0706-NEW7: 今のボイス参加者一覧 (名前＋ミュート状態)。 */
+export function getArenaVoicePeers(): FighterArenaVoicePeer[] {
+  return [...voicePeers];
+}
+
+/** N-0706-NEW7: 自分のマイクのミュートを切り替える。トラックの
+ * enabled を切り、fighter:arena-voice-state {muted} を送る。 */
+export function setArenaVoiceMuted(muted: boolean) {
+  voiceMuted = muted;
+  voiceLocalStream?.getAudioTracks().forEach((t) => { t.enabled = !muted; });
+  const socket = getSocket();
+  if (socket.connected && voiceArenaId) socket.emit("fighter:arena-voice-state", { arenaId: voiceArenaId, muted });
+}
+
+/** N-0706-NEW7: 自分のマイクがミュートかどうか。 */
+export function isArenaVoiceMuted(): boolean {
+  return voiceMuted;
+}
+
+/** N-0706-NEW7: ボイス参加者一覧 (名前＋ミュート状態) の更新を受け取る。 */
+export function onArenaVoicePeers(cb: (peers: FighterArenaVoicePeer[]) => void) { voicePeersCb = cb; }
+/** N-0706-NEW7: 他の参加者の音声ストリームを受け取る (stream が null なら切断)。 */
+export function onArenaVoiceStream(cb: (info: { socketId: string; stream: MediaStream | null }) => void) { voiceStreamCb = cb; }
+
+/* ================= N-0706-NEW8: ランダムリプレイ観戦＋勝者予想 =================
+ * A班との契約 (サーバー側が実装するイベント):
+ * - fighter:spec-random {} → ack {ok, replayId?, data?, players?, error?}
+ *   (data は共有リプレイと同じ入力リプレイ JSON。1件も無ければ
+ *   {ok:false, error:"no-replay"}。画面側はそのとき「観戦できる
+ *   リプレイがありません」と表示する)。
+ * - fighter:spec-predict {replayId, winner} → ack {ok}。winner は
+ *   予想した対戦者のスロット番号 (1 始まり。fighter:end の winner と同じ)。
+ *   再生前・再生中に送れる。
+ * - fighter:spec-finish {replayId, winner} → ack
+ *   {ok, points?, streak?, correct?}。ポイント計算はサーバー側
+ *   (正解 200pt＋連勝ごとに +300pt、不正解はペナルティなし)。
+ *   winner は予想したスロット番号。予想していない場合は 0 を送る
+ *   (正解扱いにならない)。アリーナ観戦に予想は付けない (本家通り)。 */
+
+/** N-0706-NEW8: ランダム観戦で返ってきた共有リプレイ。 */
+export type FighterSpecRandomResult = {
+  ok: boolean;
+  error?: string;
+  replayId?: string;
+  /** 入力リプレイ JSON (共有リプレイ fighter:replay-get の data と同じ形)。 */
+  data?: unknown;
+  /** 対戦者一覧 (サーバーが載せる場合のみ。無ければ data から読む)。 */
+  players?: { name: string; charId: CharacterId }[];
+};
+
+/** N-0706-NEW8: ランダムな共有リプレイを1件もらう (ランダム観戦)。 */
+export async function requestRandomSpecReplay(): Promise<FighterSpecRandomResult> {
+  bindListeners();
+  const res = await emitWithAck("fighter:spec-random", {}, 15000);
+  if (!res.ok) return { ok: false, error: res.error };
+  const raw = res as unknown as { replayId?: string; id?: string; data?: unknown; replay?: unknown; players?: { name: string; charId: CharacterId }[] };
+  const data = raw.data ?? raw.replay;
+  const replayId = typeof raw.replayId === "string" ? raw.replayId : typeof raw.id === "string" ? raw.id : undefined;
+  if (!data || typeof data !== "object" || !replayId) return { ok: false, error: "failed" };
+  return { ok: true, replayId, data, players: raw.players };
+}
+
+/** N-0706-NEW8: ランダム観戦の勝者予想を送る (再生前・再生中)。
+ * winner は予想した対戦者のスロット番号 (1 始まり)。 */
+export async function sendSpecPredict(replayId: string, winner: number): Promise<FighterAck> {
+  bindListeners();
+  if (!replayId || typeof winner !== "number") return { ok: false, error: "failed" };
+  return emitWithAck("fighter:spec-predict", { replayId, winner });
+}
+
+/** N-0706-NEW8: ランダム観戦のリプレイ終了を送り、ポイント結果をもらう。
+ * winner は予想したスロット番号 (予想なしは 0)。 */
+export async function finishSpecReplay(
+  replayId: string,
+  winner: number,
+): Promise<{ ok: boolean; error?: string; points?: number; streak?: number; correct?: boolean }> {
+  bindListeners();
+  if (!replayId) return { ok: false, error: "failed" };
+  const res = await emitWithAck("fighter:spec-finish", { replayId, winner }, 15000);
+  if (!res.ok) return { ok: false, error: res.error };
+  const raw = res as unknown as { points?: number; streak?: number; correct?: boolean };
+  return {
+    ok: true,
+    points: typeof raw.points === "number" ? raw.points : undefined,
+    streak: typeof raw.streak === "number" ? raw.streak : undefined,
+    correct: typeof raw.correct === "boolean" ? raw.correct : undefined,
+  };
+}

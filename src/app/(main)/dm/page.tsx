@@ -41,6 +41,9 @@ export default function DMListPage() {
   // で即時更新されるため、ポーリングは取りこぼし対策の保険のみ (10秒→30秒→60秒)。
   const { data, error: dmError, mutate } = useSWR("/api/dm", fetcher, { refreshInterval: 60000 });
   const { data: groups, error: groupsError, mutate: mutateGroups } = useSWR("/api/groups", fetcher, { refreshInterval: 60000 });
+  // 2026-11-24 0541 #7: グループ退出時のオーナー判定に自分の ID が要る。
+  const { data: meData } = useSWR("/api/me", fetcher, { refreshInterval: 60000 });
+  const meId = meData?.id;
   const { data: requestsData, mutate: mutateRequests } = useSWR("/api/dm/requests", fetcher, { refreshInterval: 60000 });
   const requests: any[] = requestsData?.requests || [];
   const respondRequest = async (fromUserId: string, action: "accept" | "decline") => {
@@ -273,7 +276,13 @@ export default function DMListPage() {
   };
 
   const leaveGroup = async (item: any) => {
-    if (!window.confirm("このグループを退出しますか?")) return;
+    // 2026-11-24 0541 #7: オーナー退出時はグループ画面と同じ譲渡警告を出す。
+    // 従来は確認文言が1種類だけで、オーナーが譲渡に気づかないまま権限を失った。
+    // /api/groups は会話行をそのまま返すため item.data.creatorId が使える。
+    const isOwner = item.data.creatorId === meId;
+    if (!window.confirm(isOwner
+      ? "あなたはこのグループのオーナーです。退出すると、オーナー権限は最古参のメンバーに自動で譲渡されます。退出しますか?"
+      : "このグループを退出しますか?")) return;
     // 2026-11-17 13:41 #3: 失敗時に無言にしない (05:41 #4 と同じトースト方式)。
     const notifyFailed = () => {
       window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "グループの退出に失敗しました", kind: "discord" } }));

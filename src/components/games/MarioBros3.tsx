@@ -68,6 +68,34 @@ const BIG_H = 50;
 const PLAYER_W = 22;
 const START_LIVES = 5; // 開始残機 (本家は 3 だが、ユーザーの「3 機は難しすぎる」を受けて 5 に)
 const COINS_PER_1UP = 100;
+/** 敵の速度・攻撃性の倍率 (2026-11-24 システム班: ユーザーの「簡単すぎる」を受け、
+ *  歩行型 60→72px/s・キラー 150→180px/s など約 +20%。即死は作らない範囲)。
+ *  歩行型の基準速度は createWorld の baseVx、卵の着地速度・テレサの追尾などは
+ *  各所でこの倍率を掛ける。 */
+const ENEMY_SPEED_MULT = 1.2;
+/** Pメーター (SMB3 の核。2026-11-24 システム班)。
+ *  タヌキマリオが最高速 (RUN_MAX の 97% 以上) で地上を走り続けると溜まり、
+ *  P_METER_FILL_TIME 秒で満タン。満タンでジャンプすると飛行に入る。
+ *  飛行中はジャンプ長押しで上昇し、Pメーターは P_METER_DRAIN_FLY /秒で減る。
+ *  地上で最高速を出していない間は P_METER_DECAY /秒で減る。 */
+const P_METER_FILL_TIME = 2.5; // 満タンまでの最高速走行時間 (秒)。300px/s × 2.5s = 750px ≒ 23タイル
+const P_METER_DRAIN_FLY = 0.22; // 飛行中の減少 (/秒)。満タンから約 4.5 秒飛べる
+const P_METER_DECAY = 0.35; // 地上で最高速でないときの減少 (/秒)
+const FLY_RISE_ACCEL = 4500; // 飛行中の上昇加速 (px/s²)。落下重力 gFall (4050) を上回る必要がある。
+// 900 では重力に負けて vy が 0 を割り、jumpHeld が切れて gFall になり急降下した
+// (プローブで検出。2026-11-24)。4500 ならジャンプ長押し中は -160px/s で安定上昇する。
+const FLY_RISE_MAX = 160; // 飛行中の上昇最高速 (px/s)
+const FLY_FALL_MAX = 140; // 飛行中の下降最高速 (ジャンプを離したときのゆっくり落下)
+/** アイテム庫 (SMB3。2026-11-24 システム班): パワーアップを 1 つだけストックし、
+ *  Cキー (タッチボタン 📦) で任意のタイミングで使う。スター・1UP は即時効果のため庫に入らない。 */
+type StockKind = "mushroom" | "fire" | "leaf";
+/** ?・M ブロックのパワーアップ出現率 (2026-11-24 システム班: 「アイテム多すぎる」を受け、
+ *  パワーアップ状態で M ブロックを叩いたとき、半分はコインになる。旧: 常にファイアフラワー)。 */
+const POWERUP_COIN_CHANCE = 0.5;
+/** 3 枚揃いの花火 (2026-11-24 システム班: 6+6 発 → 10+10 発に増量し、1 発 +1000 点)。 */
+const FIREWORK_PER_WAVE = 10;
+const FIREWORK_INTERVAL = 0.35;
+const FIREWORK_PTS = 1000;
 /** 踏みつけ・甲羅キルのコンボ得点 (本家通り。10 連鎖で 1UP)。 */
 const COMBO_PTS = [100, 200, 400, 500, 800, 1000, 2000, 4000, 5000, 8000];
 /** ゴールカード (SMB3)。ゴールボックスのルーレットで出るカード。
@@ -113,6 +141,9 @@ interface Player {
   raccoon: boolean; // タヌキマリオ (スーパーこのは。しっぽ攻撃 + ゆっくり落下)
   tailSpinT: number; // しっぽ回転の残り時間 (秒)。0 より大きい間は攻撃判定あり
   tailSpinCd: number; // しっぽ回転のクールダウン (秒)
+  pMeter: number; // Pメーター (0〜1。タヌキのみ溜まる。1 で飛行可)
+  flying: boolean; // Pメーター満タンで飛行中 (ジャンプ長押しで上昇)
+  pFullShown: boolean; // Pメーター満タンの表示を出したか (1 回だけ出す用)
   prevRun: boolean; // 前フレームにダッシュボタンが押されていたか (しっぽ回転のエッジ検出用)
   star: number; // スター無敵の残り時間 (秒)
   onGround: boolean;
@@ -331,6 +362,8 @@ interface World {
   stompChain: number;
   input: { left: boolean; right: boolean; jump: boolean; run: boolean; down: boolean };
   jumpQueued: boolean;
+  stockQueued: boolean; // アイテム庫の使用ボタン (Cキー / 📦ボタン) が押された
+  stock: StockKind | null; // アイテム庫 (1 つだけストック。M-05 の一部)
   muted: boolean;
 }
 
@@ -1288,6 +1321,9 @@ function makePlayer(spawnX: number, spawnY: number): Player {
     raccoon: false,
     tailSpinT: 0,
     tailSpinCd: 0,
+    pMeter: 0,
+    flying: false,
+    pFullShown: false,
     star: 0,
     onGround: false,
     coyote: 0,
@@ -1333,6 +1369,7 @@ type MarioSave = {
   big: boolean;
   fire: boolean;
   raccoon: boolean;
+  stock?: StockKind | null; // アイテム庫 (旧セーブには無いので任意。無い場合は null 扱い)
   cards: GoalCard[];
   checkpoint: { x: number; y: number } | null;
   timeLeft: number;
@@ -1358,6 +1395,9 @@ function loadMarioSave(): MarioSave | null {
     const big = o.big;
     const fire = o.fire;
     const raccoon = o.raccoon === true;
+    const stockRaw = o.stock;
+    const stock: StockKind | null =
+      stockRaw === "mushroom" || stockRaw === "fire" || stockRaw === "leaf" ? stockRaw : null;
     const cardsRaw = Array.isArray(o.cards) ? o.cards : [];
     const cards: GoalCard[] = cardsRaw.filter(
       (c): c is GoalCard => c === "mushroom" || c === "flower" || c === "star",
@@ -1387,6 +1427,7 @@ function loadMarioSave(): MarioSave | null {
       big,
       fire,
       raccoon,
+      stock,
       cards,
       checkpoint,
       timeLeft,
@@ -1417,6 +1458,7 @@ function saveMarioProgress(w: World, opts?: { timeLeft?: number }): void {
     big: w.player.big,
     fire: w.player.fire,
     raccoon: w.player.raccoon,
+    stock: w.stock,
     cards: w.cards,
     checkpoint: w.checkpointHit ? { x: w.respawnX, y: w.respawnY } : null,
     timeLeft: opts?.timeLeft ?? w.timeLeft,
@@ -1433,7 +1475,7 @@ function clearMarioSave(): void {
 }
 // ---- /Mario autosave ----
 
-/** ステージ開始時の持ち越し (スコア・コイン・残機 + パワーアップ状態・残り時間)。 */
+/** ステージ開始時の持ち越し (スコア・コイン・残機 + パワーアップ状態・残り時間・アイテム庫)。 */
 interface Carry {
   score: number;
   coins: number;
@@ -1441,6 +1483,7 @@ interface Carry {
   big?: boolean;
   fire?: boolean;
   raccoon?: boolean;
+  stock?: StockKind | null;
   cards?: GoalCard[];
   timeLeft?: number;
 }
@@ -1458,6 +1501,7 @@ function createWorld(
     .map((e) => {
       const size = ENEMY_SIZE3[e.kind];
       // 本家通り、歩行型の敵は全て 0.5 px/f = 60 px/s (SMBDIS NormalXSpdData $f8)。
+      // 2026-11-24 難易度アップ: ENEMY_SPEED_MULT (1.2 倍) で 72 px/s にしている。
       // パックン・ジュゲム・ハンマー・ゲッソーはその場に留まるので 0。
       // キラーは砲台から左へ 150 px/s で飛ぶ (hard2)。
       // ドッスン・テレサ・ドカンもその場に留まる (ドッスンは落下、テレサは追尾)。
@@ -1466,8 +1510,8 @@ function createWorld(
         e.kind === "thwomp" || e.kind === "boo"
           ? 0
           : e.kind === "bullet"
-            ? -150
-            : -60;
+            ? -150 * ENEMY_SPEED_MULT // キラー 150→180px/s
+            : -60 * ENEMY_SPEED_MULT; // 歩行型 60→72px/s (約 +20%)
       // 水中の敵 (地上の敵) はゆっくり。プクプク・ゲッソー・空飛ぶプクプクは水中の生き物なのでそのまま。
       const vx =
         e.kind === "cheep" || e.kind === "blooper" || e.kind === "flycheep"
@@ -1508,7 +1552,7 @@ function createWorld(
       };
     })
     // 復活時はマリオの周囲 320px (10タイル) 以内に敵を再出現させない (リスキル防止)。
-    // 160px だと亀 (55px/s) が無敵 2 秒の切れる 0.9 秒後に到達してしまい、まだリスキルされた。
+    // 160px だと亀 (72px/s) が無敵 2 秒の切れる 0.9 秒後に到達してしまい、まだリスキルされた。
     .filter((en) => !respawn || Math.abs(en.x - respawn.x) >= 320);
   const coins: CoinEnt[] = level.coins.map((c, i) => ({ x: c.x, y: c.y, taken: false, phase: i * 0.35 }));
   const player = makePlayer(respawn ? respawn.x : level.spawnX, respawn ? respawn.y : level.spawnY);
@@ -1608,6 +1652,8 @@ function createWorld(
     multiHits: new Map(),
     cannonT: (spec.cannons ?? []).map(() => 1 + Math.random() * 1.5),
     fireQueued: false,
+    stockQueued: false,
+    stock: carry.stock ?? null, // アイテム庫はステージをまたいで引き継ぐ
     runT: 0,
     timeUp: false,
     fireworks: [],
@@ -1998,6 +2044,62 @@ function spawnPowerUp(w: World, tx: number, ty: number, kind: "mushroom" | "fire
   playSfx(w.muted, "sprout");
 }
 
+/** アイテム庫の使用 (Cキー / 📦ボタン。SMB3 のアイテム庫。2026-11-24 システム班)。
+ *  キノコ: 小さいときだけ大きくなる (大きいときは使えない・消費しない)。
+ *  ファイアフラワー: 小さくても大きく+ファイアになる。タヌキ→ファイアに変わる。
+ *  このは: 小さくても大きく+タヌキになる。ファイア→タヌキに変わる。 */
+function useStockItem(w: World): void {
+  const p = w.player;
+  const kind = w.stock;
+  if (!kind || p.dead || w.clearing || w.bossClear) return;
+  if (kind === "mushroom") {
+    if (p.big) {
+      w.texts.push({ x: p.x + p.w / 2, y: p.y - 20, text: "今は使えない！", life: 1.0, color: "#ffffff" });
+      return; // 消費しない
+    }
+    p.big = true;
+    if (p.crouching) {
+      p.y -= CROUCH_H - SMALL_H;
+      p.h = CROUCH_H;
+    } else {
+      p.y -= BIG_H - SMALL_H;
+      p.h = BIG_H;
+    }
+    w.texts.push({ x: p.x + p.w / 2, y: p.y - 20, text: "キノコを使った！", life: 1.2, color: "#ff8fb0" });
+  } else if (kind === "fire") {
+    if (!p.big) {
+      p.big = true;
+      if (p.crouching) {
+        p.y -= CROUCH_H - SMALL_H;
+        p.h = CROUCH_H;
+      } else {
+        p.y -= BIG_H - SMALL_H;
+        p.h = BIG_H;
+      }
+    }
+    p.fire = true;
+    p.raccoon = false;
+    w.texts.push({ x: p.x + p.w / 2, y: p.y - 20, text: "ファイアマリオ！", life: 1.2, color: "#ff7b1c" });
+  } else {
+    // leaf
+    if (!p.big) {
+      p.big = true;
+      if (p.crouching) {
+        p.y -= CROUCH_H - SMALL_H;
+        p.h = CROUCH_H;
+      } else {
+        p.y -= BIG_H - SMALL_H;
+        p.h = BIG_H;
+      }
+    }
+    p.raccoon = true;
+    p.fire = false;
+    w.texts.push({ x: p.x + p.w / 2, y: p.y - 20, text: "タヌキマリオ！", life: 1.2, color: "#f59e0b" });
+  }
+  w.stock = null;
+  playSfx(w.muted, "power");
+}
+
 /** 頭突きしたブロックの効果。 */
 function activateBlock(w: World, tx: number, ty: number) {
   const ch = tileAt(w, tx, ty);
@@ -2010,9 +2112,17 @@ function activateBlock(w: World, tx: number, ty: number) {
   } else if (ch === "M") {
     // 本家通り、キノコブロックの中身はマリオの状態で決まる。
     // 小さいときはキノコ、大きいときはファイアフラワー。
+    // 2026-11-24: 「アイテム多すぎる」を受け、パワーアップ状態のときは
+    // 半分 (POWERUP_COIN_CHANCE) はコインになる (ファイアフラワーの乱獲を抑える)。
+    // 小さいときは変わらずキノコ (序盤の救済は残す)。
     setTile(w, tx, ty, "U");
     w.bumps.push({ tx, ty, t: 0 });
-    spawnPowerUp(w, tx, ty, p.big ? "fire" : "mushroom");
+    if (p.big && Math.random() < POWERUP_COIN_CHANCE) {
+      w.pops.push({ x: tx * TILE + TILE / 2, y: ty * TILE - 8, vy: -420, t: 0 });
+      collectCoin(w, tx * TILE + TILE / 2, ty * TILE - 10);
+    } else {
+      spawnPowerUp(w, tx, ty, p.big ? "fire" : "mushroom");
+    }
   } else if (ch === "F") {
     setTile(w, tx, ty, "U");
     w.bumps.push({ tx, ty, t: 0 });
@@ -2271,6 +2381,10 @@ function hurtPlayer(w: World) {
   const p = w.player;
   if (p.invuln > 0 || p.dead) return;
   if (p.star > 0) return; // スター無敵中はダメージなし
+  // ダメージを受けたら飛行終了・Pメーター消滅 (本家通り、飛行はダメージで解ける)
+  p.flying = false;
+  p.pMeter = 0;
+  p.pFullShown = false;
   if (p.fire) {
     // ファイアマリオ → 大きいマリオに格下げ (小さくならない)
     p.fire = false;
@@ -2345,6 +2459,10 @@ function pitRescue(w: World, p: Player): void {
     playSfx(w.muted, "pop");
   }
   p.invuln = 2;
+  // 穴に落ちたら飛行終了・Pメーター消滅 (救済後も飛び続けられない)
+  p.flying = false;
+  p.pMeter = 0;
+  p.pFullShown = false;
   // 安全な地面へ戻す (足が地面に着くよう高さを調整)
   p.x = sx;
   p.y = feetY - p.h;
@@ -2413,8 +2531,9 @@ function startClear(w: World) {
     w.lives = Math.min(99, w.lives + bonus);
     w.cards = w.cards.slice(0, -3);
     if (allSame) {
-      // 3 枚同じなら花火 (本家通り、カードの形の花火が上がる)
-      w.fireworkLeft = 6;
+      // 3 枚同じなら花火 (本家通り、カードの形の花火が上がる)。
+      // 2026-11-24: 祝い感アップで 6 発 → FIREWORK_PER_WAVE (10) 発に増量 (第2波も 10 発)。
+      w.fireworkLeft = FIREWORK_PER_WAVE;
       w.fireworkT = 0.6;
       // C ラウンド: 3 枚揃いのフラッシュ + 花火の第2波
       w.goalFlashT = 0.6;
@@ -2495,8 +2614,8 @@ function updateBoss(w: World, dt: number) {
     if (b.y > LEVEL_ROWS * TILE + 80) b.alive = false;
     return;
   }
-  // 部屋を左右に歩く (難易度 2 は速い)
-  const speed = spec.difficulty >= 2 ? 85 : 65;
+  // 部屋を左右に歩く (難易度 2 は速い)。2026-11-24 難易度アップ: 65→78 / 85→102 (約 +20%)
+  const speed = spec.difficulty >= 2 ? 102 : 78;
   if (b.vx === 0) b.vx = -speed;
   if (b.x < spec.roomStart * TILE + 4) b.vx = speed;
   if (b.x + b.w > spec.roomEnd * TILE - 4) b.vx = -speed;
@@ -2626,18 +2745,32 @@ function update(
     if (w.fireworkLeft > 0) {
       w.fireworkT -= dt;
       if (w.fireworkT <= 0) {
-        w.fireworkT = 0.45;
+        w.fireworkT = FIREWORK_INTERVAL;
         w.fireworkLeft -= 1;
         const fx = w.goalBoxPx + (Math.random() - 0.5) * 260;
         const fy = 60 + Math.random() * 120;
         w.fireworks.push({ x: fx, y: fy, t: 0 });
-        addScore(w, 500, fx, fy, "+500");
+        addScore(w, FIREWORK_PTS, fx, fy, `+${FIREWORK_PTS}`);
         playSfx(w.muted, "pop");
+        // 花火の破裂に合わせてキラキラを散らす (祝い感アップ)
+        for (let i = 0; i < 10; i++) {
+          w.particles.push({
+            x: fx,
+            y: fy,
+            vx: (Math.random() - 0.5) * 260,
+            vy: (Math.random() - 0.5) * 260,
+            life: 0.6,
+            maxLife: 0.6,
+            size: 3,
+            color: ["#ffd94a", "#ff8fb0", "#69f0ae", "#40c4ff", "#ffffff"][i % 5],
+            grav: 120,
+          });
+        }
       }
     } else if (w.goalThreeSame && w.fireworkWave === 0) {
-      // C ラウンド: 3 枚揃いの花火は第2波 (第1波の 6 発が終わったらもう 6 発)
+      // C ラウンド: 3 枚揃いの花火は第2波 (第1波の 10 発が終わったらもう 10 発)
       w.fireworkWave = 1;
-      w.fireworkLeft = 6;
+      w.fireworkLeft = FIREWORK_PER_WAVE;
       w.fireworkT = 0.3;
     }
     if (w.goalFlashT > 0) w.goalFlashT -= dt; // 3 枚揃いのフラッシュ
@@ -2712,7 +2845,7 @@ function update(
   if ((themeNow === "castle" || themeNow === "dark") && !p.dead && !w.clearing && !w.bossClear) {
     w.podobooT -= dt;
     if (w.podobooT <= 0) {
-      w.podobooT = 2.0 + Math.random() * 1.5;
+      w.podobooT = 1.7 + Math.random() * 1.2; // 難易度アップ (旧 2.0+1.5。約 15% 頻繁に)
       spawnPodoboo(w);
     }
   }
@@ -2726,7 +2859,7 @@ function update(
       if (cx < w.cameraX - 64 || cx > w.cameraX + VIEW_W + 64) continue;
       w.cannonT[ci] -= dt;
       if (w.cannonT[ci] <= 0) {
-        w.cannonT[ci] = 2.2 + Math.random() * 0.8;
+        w.cannonT[ci] = 1.9 + Math.random() * 0.7; // 難易度アップ (旧 2.2+0.8)
         const actives = w.enemies.filter((e) => e.alive && e.kind === "bullet").length;
         if (actives < 6) {
           w.enemies.push({
@@ -2821,6 +2954,30 @@ function update(
   else if (inputDir !== 0 && inputDir === movingDir) p.runningSpeed = false;
   const fast = p.runningSpeed;
   const maxSpeed = swim ? WALK_MAX : dashing ? RUN_MAX : WALK_MAX; // 水中は歩き速度まで
+  // Pメーター (SMB3。タヌキのみ)。最高速で地上を走ると溜まり、満タンで飛行できる。
+  // 空中では減らない (走ってからジャンプして飛ぶため)。タヌキ以外は溜まらない。
+  if (p.raccoon && !swim) {
+    if (p.onGround && dashing && Math.abs(p.vx) >= RUN_MAX * 0.97) {
+      p.pMeter = Math.min(1, p.pMeter + dt / P_METER_FILL_TIME);
+      if (p.pMeter >= 1 && !p.pFullShown) {
+        p.pFullShown = true;
+        w.texts.push({
+          x: p.x + p.w / 2,
+          y: p.y - 24,
+          text: "PメーターMAX！ジャンプで飛行！",
+          life: 1.6,
+          color: "#ffd94a",
+        });
+        playSfx(w.muted, "power");
+      }
+    } else if (p.onGround) {
+      p.pMeter = Math.max(0, p.pMeter - P_METER_DECAY * dt);
+      if (p.pMeter < 1) p.pFullShown = false;
+    }
+  } else if (p.pMeter > 0) {
+    p.pMeter = Math.max(0, p.pMeter - P_METER_DECAY * dt);
+    if (p.pMeter < 1) p.pFullShown = false;
+  }
   // 氷の滑り (ワールド6「氷」。本家 SMB3 の氷面は摩擦が小さく滑る。
   // 出典: MarioWiki「Ice Land」— 凍った地面で足場が悪く滑りやすい)。
   // 加速を 55%、スキッド (反転ブレーキ) を 50%、無入力時の摩擦を 35% にして
@@ -2968,6 +3125,8 @@ function update(
     p.standLift = null; // リフトから跳んだ (196Z4)
     p.coyote = 0;
     p.jumpBuffer = 0;
+    // Pメーター満タンのタヌキがジャンプしたら飛行開始 (SMB3)
+    if (p.raccoon && p.pMeter >= 1) p.flying = true;
     playSfx(w.muted, p.big ? "jumpBig" : "jump");
   } else if (swim && p.jumpBuffer > 0 && w.swimT <= 0) {
     // 水中: 地面がなくてもジャンプボタンで一かき泳ぐ
@@ -2975,6 +3134,12 @@ function update(
     p.jumpBuffer = 0;
     w.swimT = SWIM_STROKE_CD;
     playSfx(w.muted, "swim");
+  }
+
+  // アイテム庫の使用 (Cキー / 📦ボタン)
+  if (w.stockQueued) {
+    w.stockQueued = false;
+    useStockItem(w);
   }
 
   // ファイアボール発射 (ファイアマリオ時、Xキー / 🔥ボタン)
@@ -3043,6 +3208,21 @@ function update(
   if (p.raccoon && !p.onGround && !swim && p.vy > 0 && inp.jump) {
     p.vy = Math.min(p.vy, 130);
   }
+  // 飛行中 (Pメーター満タンのタヌキ): ジャンプ長押しで上昇、離すとゆっくり落下。
+  // Pメーターが尽きると飛行終了。重力は上で既に適用済みのため、ここでは
+  // 羽ばたきの加速・下降の上限だけを上書きする (上昇は -160px/s で安定)。
+  if (p.flying && !swim && !p.climbing) {
+    if (inp.jump) {
+      p.vy = Math.max(p.vy - FLY_RISE_ACCEL * dt, -FLY_RISE_MAX);
+    } else {
+      p.vy = Math.min(p.vy + 300 * dt, FLY_FALL_MAX);
+    }
+    p.pMeter = Math.max(0, p.pMeter - P_METER_DRAIN_FLY * dt);
+    if (p.pMeter <= 0) {
+      p.flying = false;
+      p.pFullShown = false;
+    }
+  }
   if (p.vy >= 0) p.jumpHeld = false;
   p.prevJump = inp.jump;
   if (res.landed) {
@@ -3050,6 +3230,8 @@ function update(
     p.standLift = res.lift; // 196Z4: リフト着地なら乗る。地面着地なら null。
     p.coyote = COYOTE;
     p.jumpHeld = false;
+    // 着地で飛行終了 (本家通り、Pメーターは走り直すとまた溜まる)
+    if (p.flying) p.flying = false;
     // ツタを登り切って地面・足場に着地したら登り終了。
     if (p.climbing) p.climbing = false;
     w.stompChain = 0;
@@ -3154,7 +3336,8 @@ function update(
       e.y = e.baseY - e.h / 2 + Math.sin(e.t * 1.8) * 8;
       if (e.t2 <= 0) {
         // 本家通り、ジュゲムは約 2.1 秒ごとに卵を投げる (FrenzyEnemyTimer $80 = 128F)。
-        e.t2 = 2.1 + Math.random() * 0.3;
+        // 難易度アップ (2026-11-24): 1.8 秒ごとに (約 15% 頻繁に)。
+        e.t2 = 1.8 + Math.random() * 0.3;
         // トゲゾーの卵を落とす (画面に 3 個まで)
         const eggs = w.enemies.filter((o) => o.alive && o.kind === "spiny" && o.state === 1).length;
         if (eggs < 3 && e.x > w.cameraX - 40 && e.x < w.cameraX + VIEW_W + 40) {
@@ -3192,9 +3375,9 @@ function update(
       // 本家通り、プレイヤーが土管の近く (中心から 56px ≒ 1.75 タイル以内) にいると
       // 出てこない。従来は「土管の上に立っている間」だけ隠れていたため、土管を
       // 飛び越えようとした瞬間に出てきて当たることがあった。
-      const cycle = e.t % 4.5;
+      const cycle = e.t % 4.0; // 難易度アップ (旧 4.5 秒周期。出ている 2.0 秒 / 隠れている 2.0 秒)
       const nearPipe = Math.abs(p.x + p.w / 2 - (e.x + e.w / 2)) < 56;
-      const out = cycle < 2.2 && !nearPipe;
+      const out = cycle < 2.0 && !nearPipe;
       const targetY = e.baseY - e.h + (out ? 0 : 34);
       e.y += (targetY - e.y) * Math.min(1, dt * 10);
       continue;
@@ -3229,7 +3412,7 @@ function update(
         (p.facing === -1 && e.x + e.w / 2 <= p.x + p.w / 2);
       if (!facingBoo && !p.dead) {
         const dir = p.x + p.w / 2 < e.x + e.w / 2 ? -1 : 1;
-        e.x += dir * 36 * dt;
+        e.x += dir * 36 * ENEMY_SPEED_MULT * dt; // 難易度アップ: 36→43px/s
         const dy = p.y + p.h / 2 - (e.y + e.h / 2);
         e.y += Math.max(-30, Math.min(30, dy)) * dt;
       }
@@ -3327,9 +3510,9 @@ function update(
       // ゲッソー: プレイヤーに寄ってきて、0.5 秒ごとに勢いよく泳ぐ
       const dir = p.x + p.w / 2 < e.x + e.w / 2 ? -1 : 1;
       e.vx += dir * 24 * dt;
-      e.vx = Math.max(-46, Math.min(46, e.vx));
+      e.vx = Math.max(-46 * ENEMY_SPEED_MULT, Math.min(46 * ENEMY_SPEED_MULT, e.vx)); // 難易度アップ: 46→55px/s
       const phase = e.t % 1.4;
-      e.vy = phase < 0.35 ? -110 : 55;
+      e.vy = phase < 0.35 ? -130 : 66; // 難易度アップ (旧 -110 / 55)
       e.x += e.vx * dt;
       e.y += e.vy * dt;
       // y は正味下向きに漂うため、画面下に沈んだら消す (歩行型と同じ境界)
@@ -3347,12 +3530,12 @@ function update(
         e.onGround = false;
       }
       if (e.t2 <= 0) {
-        e.t2 = 1.6 + Math.random() * 0.8;
+        e.t2 = 1.35 + Math.random() * 0.65; // 難易度アップ (旧 1.6+0.8。約 15% 頻繁に投げる)
         const dir = p.x + p.w / 2 < e.x + e.w / 2 ? -1 : 1;
         w.bossShots.push({
           x: e.x + e.w / 2,
           y: e.y + 4,
-          vx: dir * (140 + Math.random() * 60),
+          vx: dir * (165 + Math.random() * 70), // 難易度アップ (旧 140+60)
           vy: -360,
           kind: "hammer",
           active: true,
@@ -3379,7 +3562,7 @@ function update(
       const r = moveY(w, e, dt);
       if (r.landed) {
         e.state = 0;
-        e.vx = p.x + p.w / 2 < e.x + e.w / 2 ? 60 : -60;
+        e.vx = p.x + p.w / 2 < e.x + e.w / 2 ? 60 * ENEMY_SPEED_MULT : -60 * ENEMY_SPEED_MULT;
       }
       killInLava(w, e);
       if (e.y > LEVEL_ROWS * TILE + 80) e.alive = false;
@@ -3568,52 +3751,84 @@ function update(
           color: "#ffd94a",
         });
       } else if (m.kind === "fire") {
-        playSfx(w.muted, "power");
-        if (!p.big) {
-          p.big = true;
-          // しゃがみ中はしゃがみ高さ (32) のまま大きくなる
-          if (p.crouching) {
-            p.y -= CROUCH_H - SMALL_H;
-            p.h = CROUCH_H;
-          } else {
-            p.y -= BIG_H - SMALL_H;
-            p.h = BIG_H;
+        // ファイアフラワー: ファイアマリオのときはアイテム庫へ (空きがあれば)。
+        // 庫がいっぱいならそのまま消える (得点 +1000 は上の addScore 済み)。
+        if (p.fire && !w.stock) {
+          w.stock = "fire";
+          playSfx(w.muted, "power");
+          w.texts.push({
+            x: p.x + p.w / 2,
+            y: p.y - 20,
+            text: "ファイアフラワーをアイテム庫にしまった！(Cキー)",
+            life: 1.2,
+            color: "#ff7b1c",
+          });
+        } else if (p.fire) {
+          w.texts.push({ x: p.x + p.w / 2, y: p.y - 20, text: "アイテム庫がいっぱい！", life: 1.2, color: "#ffffff" });
+        } else {
+          playSfx(w.muted, "power");
+          if (!p.big) {
+            p.big = true;
+            // しゃがみ中はしゃがみ高さ (32) のまま大きくなる
+            if (p.crouching) {
+              p.y -= CROUCH_H - SMALL_H;
+              p.h = CROUCH_H;
+            } else {
+              p.y -= BIG_H - SMALL_H;
+              p.h = BIG_H;
+            }
           }
+          p.fire = true;
+          p.raccoon = false;
+          w.texts.push({
+            x: p.x + p.w / 2,
+            y: p.y - 20,
+            text: "ファイアマリオ！",
+            life: 1.2,
+            color: "#ff7b1c",
+          });
         }
-        p.fire = true;
-        p.raccoon = false;
-        w.texts.push({
-          x: p.x + p.w / 2,
-          y: p.y - 20,
-          text: "ファイアマリオ！",
-          life: 1.2,
-          color: "#ff7b1c",
-        });
       } else if (m.kind === "leaf") {
         // スーパーこのは (SMB3): タヌキマリオになる。しっぽ攻撃 + ゆっくり落下。
-        playSfx(w.muted, "power");
-        if (!p.big) {
-          p.big = true;
-          if (p.crouching) {
-            p.y -= CROUCH_H - SMALL_H;
-            p.h = CROUCH_H;
-          } else {
-            p.y -= BIG_H - SMALL_H;
-            p.h = BIG_H;
+        // タヌキのときはアイテム庫へ (空きがあれば)。
+        if (p.raccoon && !w.stock) {
+          w.stock = "leaf";
+          playSfx(w.muted, "power");
+          w.texts.push({
+            x: p.x + p.w / 2,
+            y: p.y - 20,
+            text: "スーパーこのはをアイテム庫にしまった！(Cキー)",
+            life: 1.2,
+            color: "#f59e0b",
+          });
+        } else if (p.raccoon) {
+          w.texts.push({ x: p.x + p.w / 2, y: p.y - 20, text: "アイテム庫がいっぱい！", life: 1.2, color: "#ffffff" });
+        } else {
+          playSfx(w.muted, "power");
+          if (!p.big) {
+            p.big = true;
+            if (p.crouching) {
+              p.y -= CROUCH_H - SMALL_H;
+              p.h = CROUCH_H;
+            } else {
+              p.y -= BIG_H - SMALL_H;
+              p.h = BIG_H;
+            }
           }
+          p.raccoon = true;
+          p.fire = false;
+          w.texts.push({
+            x: p.x + p.w / 2,
+            y: p.y - 20,
+            text: "タヌキマリオ！",
+            life: 1.2,
+            color: "#f59e0b",
+          });
         }
-        p.raccoon = true;
-        p.fire = false;
-        w.texts.push({
-          x: p.x + p.w / 2,
-          y: p.y - 20,
-          text: "タヌキマリオ！",
-          life: 1.2,
-          color: "#f59e0b",
-        });
       } else {
-        playSfx(w.muted, "power");
+        // キノコ: 小さいときは大きくなる。大きいときはアイテム庫へ (空きがあれば)。
         if (!p.big) {
+          playSfx(w.muted, "power");
           p.big = true;
           // しゃがみ中はしゃがみ高さ (32) のまま大きくなる
           if (p.crouching) {
@@ -3623,6 +3838,18 @@ function update(
             p.y -= BIG_H - SMALL_H;
             p.h = BIG_H;
           }
+        } else if (!w.stock) {
+          w.stock = "mushroom";
+          playSfx(w.muted, "power");
+          w.texts.push({
+            x: p.x + p.w / 2,
+            y: p.y - 20,
+            text: "キノコをアイテム庫にしまった！(Cキー)",
+            life: 1.2,
+            color: "#ff8fb0",
+          });
+        } else {
+          w.texts.push({ x: p.x + p.w / 2, y: p.y - 20, text: "アイテム庫がいっぱい！", life: 1.2, color: "#ffffff" });
         }
       }
       for (let i = 0; i < 10; i++) {
@@ -6355,6 +6582,9 @@ export default function MarioBros3() {
     theme: THEME_LABELS[MARIO3_LEVELS[0].theme ?? "day"],
     cards: [] as GoalCard[],
     combo: 0, // 196Z4: 現在のコンボ数 (踏み・甲羅の連続キル)。2以上で HUD に表示。
+    pMeter: 0, // Pメーター (0〜1。0.05 刻みに丸めて HUD 更新の頻度を抑える)
+    flying: false, // 飛行中か
+    stock: null as StockKind | null, // アイテム庫の中身
   });
   const hudRef = useRef(hud);
   const [muted, setMutedState] = useState(() => {
@@ -6478,6 +6708,7 @@ export default function MarioBros3() {
         big: false,
         fire: false,
         raccoon: false,
+        stock: null,
         cards: [],
         checkpoint: null,
         timeLeft: MARIO3_LEVELS[stageIdx].timeLimit,
@@ -6499,7 +6730,7 @@ export default function MarioBros3() {
       const w = createWorld(
         MARIO3_LEVELS[s.stageIdx],
         s.stageIdx,
-        { score: s.score, coins: s.coins, lives: s.lives, big: s.big, fire: s.fire, raccoon: s.raccoon, cards: s.cards, timeLeft: s.timeLeft },
+        { score: s.score, coins: s.coins, lives: s.lives, big: s.big, fire: s.fire, raccoon: s.raccoon, stock: s.stock ?? null, cards: s.cards, timeLeft: s.timeLeft },
         mutedRef.current,
         s.checkpoint ? { x: s.checkpoint.x, y: s.checkpoint.y } : undefined,
       );
@@ -6542,6 +6773,7 @@ export default function MarioBros3() {
       big: false,
       fire: false,
       raccoon: false,
+      stock: null,
       cards: [],
       checkpoint: null,
       timeLeft: MARIO3_LEVELS[firstIdx].timeLimit,
@@ -6571,7 +6803,7 @@ export default function MarioBros3() {
     worldRef.current = createWorld(
       MARIO3_LEVELS[next],
       next,
-      { score: w.score, coins: w.coinCount, lives: w.lives, big: w.player.big, fire: w.player.fire, raccoon: w.player.raccoon, cards: w.cards },
+      { score: w.score, coins: w.coinCount, lives: w.lives, big: w.player.big, fire: w.player.fire, raccoon: w.player.raccoon, stock: w.stock, cards: w.cards },
       w.muted,
     );
     setClearInfo(null);
@@ -6602,11 +6834,15 @@ export default function MarioBros3() {
     changePhase("title");
   }, [changePhase]);
 
-  const setTouch = useCallback((key: "left" | "right" | "jump" | "run" | "down" | "fire", v: boolean) => {
+  const setTouch = useCallback((key: "left" | "right" | "jump" | "run" | "down" | "fire" | "stock", v: boolean) => {
     const w = worldRef.current;
     if (!w) return;
     if (key === "fire") {
       if (v) w.fireQueued = true;
+      return;
+    }
+    if (key === "stock") {
+      if (v) w.stockQueued = true;
       return;
     }
     if (key === "down") {
@@ -6700,7 +6936,7 @@ export default function MarioBros3() {
                 clearMarioSave();
                 setSave(null);
               } else {
-                // 次ステージの開始状態を保存する (スコア・残機・パワーアップを引き継ぎ)。
+                // 次ステージの開始状態を保存する (スコア・残機・パワーアップ・アイテム庫を引き継ぎ)。
                 const next = cur.stageIdx + 1;
                 writeMarioSave({
                   stageIdx: next,
@@ -6710,6 +6946,7 @@ export default function MarioBros3() {
                   big: cur.player.big,
                   fire: cur.player.fire,
                   raccoon: cur.player.raccoon,
+                  stock: cur.stock,
                   cards: cur.cards,
                   checkpoint: null,
                   timeLeft: MARIO3_LEVELS[next].timeLimit,
@@ -6783,29 +7020,42 @@ export default function MarioBros3() {
         acc = 0; // 止まっている間は溜めない
       }
       if (w) {
-        // BGM (テーマ・スター・ハリーアップを毎フレーム同期)
-        const theme: BgmTheme =
-          w.boss && w.boss.active && w.boss.alive
-            ? "boss" // とりで: ボス部屋に入ったらボス曲 (本家 Set 2B $50 Boss)
-            : ATHLETIC_STAGE_IDS.has(w.level.spec.id)
-              ? "athletic" // 空中の足場ステージ (1-3 / 2-3)
-              : w.level.spec.theme === "underground"
-                ? "underworld"
-                : w.level.spec.theme === "castle"
-                  ? "castle"
-                  : w.level.spec.theme === "water"
-                    ? "water"
-                    : "ground";
-        syncBgm(
-          mutedRef.current,
-          theme,
-          // 死亡・クリア・ボス撃破の演出中は BGM を止め、ジングル/ファンファーレだけ鳴らす (本家通り)
-          phaseRef.current === "playing" && !w.player.dead && !w.clearing && !w.bossClear,
-          w.player.star > 0,
-          w.timeLeft,
-          // 196Z4: ポーズ中は BGM の位置を保持する (再開後に続きから鳴る)。
-          phaseRef.current === "paused",
-        );
+        if (phaseRef.current === "title") {
+          // マップBGM (M-19。2026-11-24 システム班): タイトル画面はコース選択画面なので
+          // マップ曲を流す。syncBgm は !playing で毎フレーム止めてしまうためここでは呼ばない。
+          // 試聴中 (titleBgmActive) はそちらを優先し、ミュート中は止める。
+          // AudioContext が running でない (初回表示・操作前) は鳴らさない
+          // (ブラウザの自動再生制限。1 回操作したあとタイトルに戻れば鳴る)。
+          if (!titleBgmActive && !mutedRef.current && audioCtx && audioCtx.state === "running") {
+            startBgm("map", false);
+          } else if (mutedRef.current) {
+            suspendBgm();
+          }
+        } else {
+          // BGM (テーマ・スター・ハリーアップを毎フレーム同期)
+          const theme: BgmTheme =
+            w.boss && w.boss.active && w.boss.alive
+              ? "boss" // とりで: ボス部屋に入ったらボス曲 (本家 Set 2B $50 Boss)
+              : ATHLETIC_STAGE_IDS.has(w.level.spec.id)
+                ? "athletic" // 空中の足場ステージ (1-3 / 2-3)
+                : w.level.spec.theme === "underground"
+                  ? "underworld"
+                  : w.level.spec.theme === "castle"
+                    ? "castle"
+                    : w.level.spec.theme === "water"
+                      ? "water"
+                      : "ground";
+          syncBgm(
+            mutedRef.current,
+            theme,
+            // 死亡・クリア・ボス撃破の演出中は BGM を止め、ジングル/ファンファーレだけ鳴らす (本家通り)
+            phaseRef.current === "playing" && !w.player.dead && !w.clearing && !w.bossClear,
+            w.player.star > 0,
+            w.timeLeft,
+            // 196Z4: ポーズ中は BGM の位置を保持する (再開後に続きから鳴る)。
+            phaseRef.current === "paused",
+          );
+        }
       }
       if (w) draw(ctx, w, now / 1000, phaseRef.current);
       if (w) {
@@ -6818,6 +7068,9 @@ export default function MarioBros3() {
           theme: THEME_LABELS[w.level.spec.theme ?? "day"],
           cards: [...w.cards],
           combo: Math.max(w.stompChain, w.shellChain),
+          pMeter: Math.round(w.player.pMeter * 20) / 20,
+          flying: w.player.flying,
+          stock: w.stock,
         };
         const prev = hudRef.current;
         if (
@@ -6828,7 +7081,10 @@ export default function MarioBros3() {
           prev.stage !== next.stage ||
           prev.theme !== next.theme ||
           prev.cards.join(",") !== next.cards.join(",") ||
-          prev.combo !== next.combo
+          prev.combo !== next.combo ||
+          prev.pMeter !== next.pMeter ||
+          prev.flying !== next.flying ||
+          prev.stock !== next.stock
         ) {
           hudRef.current = next;
           setHud(next);
@@ -6849,6 +7105,7 @@ export default function MarioBros3() {
       "KeyW",
       "KeyS",
       "KeyX",
+      "KeyC", // アイテム庫の使用 (Cボタン。2026-11-24 システム班)
     ]);
     const onKeyDown = (e: KeyboardEvent) => {
       if (GAME_CODES.has(e.code)) e.preventDefault();
@@ -6890,6 +7147,11 @@ export default function MarioBros3() {
           // Shift のみで X は火の玉だけだったため、ダッシュジャンプができなかった。
           w.input.run = true;
           if (!e.repeat) w.fireQueued = true;
+          break;
+        case "KeyC":
+          // C はアイテム庫の使用ボタン (SMB3 のアイテム庫。2026-11-24 システム班)。
+          // X / Shift (ダッシュ・火の玉) や Space (ジャンプ) とは被らない。
+          if (!e.repeat) w.stockQueued = true;
           break;
         case "ShiftLeft":
         case "ShiftRight":
@@ -6945,6 +7207,7 @@ export default function MarioBros3() {
       w.input.run = false;
       w.input.down = false;
       w.jumpQueued = false;
+      w.stockQueued = false;
     };
     window.addEventListener("blur", onBlur);
     // N13c: タブ切り替えでは window blur が発火しないことがある (モバイルなど)。
@@ -6960,6 +7223,7 @@ export default function MarioBros3() {
           w.input.run = false;
           w.input.down = false;
           w.jumpQueued = false;
+          w.stockQueued = false;
         }
         if (audioCtx && audioCtx.state === "running") void audioCtx.suspend();
       } else {
@@ -7016,6 +7280,16 @@ export default function MarioBros3() {
                 ))}
               </span>
             )}
+            {/* アイテム庫 (Cキー / 📦ボタンで使う)。中身があるときだけ表示。 */}
+            {hud.stock && (
+              <span
+                className="inline-flex items-center gap-1 whitespace-nowrap rounded-md bg-sky-400/90 px-1.5 py-0.5 text-xs font-bold text-slate-900"
+                title="アイテム庫 (Cキーで使う)"
+              >
+                📦{hud.stock === "mushroom" ? "🍄" : hud.stock === "fire" ? "🌸" : "🍂"}
+                <span className="text-[10px]">Cキー</span>
+              </span>
+            )}
           </div>
           <div className="flex items-center gap-3">
             <span className="inline-flex items-center gap-1 whitespace-nowrap">
@@ -7059,6 +7333,21 @@ export default function MarioBros3() {
           </div>
         </div>
 
+        {/* Pメーター (タヌキマリオで最高速ダッシュすると溜まる。満タンでジャンプすると飛行)。 */}
+        {(hud.pMeter > 0 || hud.flying) && (
+          <div className="mb-2 flex items-center gap-1.5 text-xs font-bold">
+            <span className="whitespace-nowrap text-amber-300">P</span>
+            <div className="h-2.5 w-32 overflow-hidden rounded-full bg-white/15">
+              <div
+                className={`h-full rounded-full ${hud.pMeter >= 1 ? "bg-yellow-300" : "bg-amber-500"}`}
+                style={{ width: `${Math.round(hud.pMeter * 100)}%` }}
+              />
+            </div>
+            {hud.pMeter >= 1 && !hud.flying && <span className="whitespace-nowrap text-yellow-300">MAX！ジャンプで飛行</span>}
+            {hud.flying && <span className="whitespace-nowrap text-sky-300">飛行中！(ジャンプ長押しで上昇)</span>}
+          </div>
+        )}
+
         {/* キャンバス + オーバーレイ */}
         <div className="relative overflow-hidden rounded-xl">
           <canvas
@@ -7074,7 +7363,7 @@ export default function MarioBros3() {
                   スーパーマリオブラザーズ3風
                 </h2>
                 <p className="text-sm text-white/85">
-                  2ワールド・全{MARIO3_LEVELS.length}ステージを駆け抜けよう！敵を踏んで、コインを集めて、ゴールボックスを目指せ。とりでではブンブンを倒そう！
+                  6ワールド・全{MARIO3_LEVELS.length}ステージを駆け抜けよう！敵を踏んで、コインを集めて、ゴールボックスを目指せ。とりでではブンブンを倒そう！
                 </p>
                 {/* スタートボタン (スクロールなしで見えるよう、タイトルの直下に置く) */}
                 <div className="flex flex-wrap items-center justify-center gap-2">
@@ -7197,11 +7486,11 @@ export default function MarioBros3() {
                 <p className="text-xs leading-relaxed text-white/70">
                   ←→ / A D: 移動　Space / W / ↑: ジャンプ（長押しで高くジャンプ）
                   <br />
-                  X / Shift: ダッシュ（Bボタン）　X: ファイアボール（ファイアマリオ時）　↓: 土管に入る
+                  X / Shift: ダッシュ（Bボタン）　X: ファイアボール（ファイアマリオ時）　C: アイテム庫を使う　↓: 土管に入る
                   <br />
                   P: 一時停止　？ブロックは下から叩くとコイン！Fブロックでファイア、★ブロックでスター！
                   <br />
-                  キノコを取ると大きくなって1回だけ耐えられるよ。ワープ土管に入ると別のワールドへ行けるよ。
+                  キノコを取ると大きくなって1回だけ耐えられるよ。タヌキで最高速ダッシュするとPメーターがたまって飛行できるよ。ワープ土管に入ると別のワールドへ行けるよ。
                 </p>
                 <p className="text-[11px] text-white/45">※ファンメイドのオリジナル描画ゲームです</p>
                   </div>
@@ -7351,15 +7640,16 @@ export default function MarioBros3() {
           </div>
           <div className="flex gap-3">
             <TouchBtn label="ダッシュ" onChange={(v) => setTouch("run", v)} className="h-14 w-14 text-sm" />
+            <TouchBtn label="📦" onChange={(v) => setTouch("stock", v)} className="h-14 w-14 text-sm" />
             <TouchBtn label="🔥" onChange={(v) => setTouch("fire", v)} className="h-14 w-14 text-sm" />
             <TouchBtn label="ジャンプ" onChange={(v) => setTouch("jump", v)} className="h-20 w-20 text-base" />
           </div>
         </div>
 
         <p className="mt-2 text-center text-xs leading-relaxed text-white/60">
-          ←→ / A D: 移動　Space / W / ↑: ジャンプ（長押しで高く）　X / Shift: ダッシュ（Bボタン）　X: 火の玉　↓: 土管
+          ←→ / A D: 移動　Space / W / ↑: ジャンプ（長押しで高く）　X / Shift: ダッシュ（Bボタン）　X: 火の玉　C: アイテム庫を使う　↓: 土管
           <br />
-          ゴールボックスに触れるとカード（🍄🌸⭐）がもらえるよ。3枚そろえると残機ボーナス！タヌキマリオはダッシュボタンでしっぽ攻撃、落下中にジャンプでゆっくり落ちるよ。とりでではブンブンを3回踏もう。
+          ゴールボックスに触れるとカード（🍄🌸⭐）がもらえるよ。3枚そろえると残機ボーナス！タヌキマリオはダッシュボタンでしっぽ攻撃、落下中にジャンプでゆっくり落ちるよ。タヌキで最高速ダッシュするとPメーターがたまり、満タンでジャンプすると飛行できるよ。パワーアップを取るとアイテム庫（Cキー）にしまえるよ。とりでではブンブンを3回踏もう。
         </p>
       </div>
     </div>

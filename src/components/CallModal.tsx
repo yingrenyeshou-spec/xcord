@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Phone, PhoneOff, Video, VideoOff, Mic, MicOff, ScreenShare, ScreenShareOff, Headphones } from "lucide-react";
 import { useWebRTCCall } from "@/hooks/useWebRTCCall";
+import { shouldShowRemoteVideo } from "@/lib/remoteVideo";
 import { getSocket } from "@/lib/socket";
 import FloatingCallWindow from "@/components/FloatingCallWindow";
 
@@ -31,7 +32,17 @@ function formatDuration(sec: number) {
 
 // 1:1 通話モーダル。通話時間の表示 / 切断時の DB ログ保存 / 「不在着信」「何分電話したか」の記録を行う
 export default function CallModal({ callId, myUserId, partnerName, video, isIncoming, onAccept, onDecline, onEnd, autoStart, partnerUserId, floating }: CallModalProps) {
-  const { localStream, remotePeers, connected, videoEnabled, audioEnabled, screenSharing, localScreenStream, remoteScreenSharing, startCall, endCall, toggleVideo, toggleAudio, toggleScreenShare } = useWebRTCCall();
+  const { localStream, remotePeers, connected, videoEnabled, audioEnabled, screenSharing, localScreenStream, remoteScreenSharing, remoteVideoEnabled, startCall, endCall, toggleVideo, toggleAudio, toggleScreenShare } = useWebRTCCall();
+  // 2026-11-24 0541 #13: 相手映像の表示条件。ストリームの有無だけでは
+  // 足りない（音声のみ通話では映像トラックが無く、カメラOFFではトラックが
+  // muted、画面共有終了では ended になる。いずれも黒画面・最終フレームに
+  // なるためアバター表示にする）。画面共有中は映像トラックが画面内容なので
+  // カメラOFFでも表示する。
+  const showRemoteVideo = shouldShowRemoteVideo({
+    stream: remotePeers[0]?.stream,
+    remoteVideoEnabled,
+    remoteScreenSharing,
+  });
   // 2026-11-23 ビデオ通話修正: <video> への srcObject 割当てはコールバック ref
   // で行う。useEffect + 依存配列では直せない理由が 2 つある。
   // (1) CallModal は floating (ゲーム中) と全画面で描画ルートが別れており、
@@ -311,7 +322,7 @@ export default function CallModal({ callId, myUserId, partnerName, video, isInco
                 （共有画面そのもの）がそのままメインに出る。 */}
             {screenSharing && localScreenStream ? (
               <video ref={localScreenVideoRef} autoPlay playsInline muted className="w-full h-full object-cover" />
-            ) : remotePeers[0]?.stream ? (
+            ) : showRemoteVideo ? (
               <video ref={remoteVideoRef} autoPlay playsInline muted={deafened} className="w-full h-full object-cover" />
             ) : (
               <div className="w-full h-full flex flex-col items-center justify-center text-white">
@@ -324,7 +335,7 @@ export default function CallModal({ callId, myUserId, partnerName, video, isInco
             {screenSharing && (
               <div className="absolute top-2 left-2 z-10 bg-black/50 backdrop-blur px-2 py-0.5 rounded-full text-white text-[11px] flex items-center gap-1"><ScreenShare size={11} /> あなたの画面を共有中</div>
             )}
-            {!screenSharing && remoteScreenSharing && remotePeers[0]?.stream && (
+            {!screenSharing && remoteScreenSharing && showRemoteVideo && (
               <div className="absolute top-2 left-2 z-10 bg-black/50 backdrop-blur px-2 py-0.5 rounded-full text-white text-[11px] flex items-center gap-1"><ScreenShare size={11} /> 相手が画面を共有中</div>
             )}
             {videoEnabled && localStream && (
@@ -372,7 +383,7 @@ export default function CallModal({ callId, myUserId, partnerName, video, isInco
             <ScreenShare size={12} /> あなたの画面を共有中
           </div>
         )}
-        {!screenSharing && remoteScreenSharing && remotePeers[0]?.stream && (
+        {!screenSharing && remoteScreenSharing && showRemoteVideo && (
           <div className="absolute top-3 left-3 z-10 bg-black/50 backdrop-blur px-2.5 py-1 rounded-full text-white text-xs flex items-center gap-2" style={{ top: connected ? 52 : 12 }}>
             <ScreenShare size={12} /> 相手が画面を共有中
           </div>
@@ -380,7 +391,7 @@ export default function CallModal({ callId, myUserId, partnerName, video, isInco
         {/* D5: 自分が共有中は自分の画面をメインに表示する。 */}
         {screenSharing && localScreenStream ? (
           <video ref={localScreenVideoRef} autoPlay playsInline muted className="w-full h-full object-cover" />
-        ) : remotePeers[0]?.stream ? (
+        ) : showRemoteVideo ? (
           <video ref={remoteVideoRef} autoPlay playsInline muted={deafened} className="w-full h-full object-cover" />
         ) : (
           <div className="w-full h-full flex flex-col items-center justify-center text-white">

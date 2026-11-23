@@ -34,6 +34,14 @@ export type { CoopLevelSpec } from "./marioCoopLevels";
 export const COOP_SNAPSHOT_HZ = 30;
 /** ゲストが入力を送る頻度 (Hz)。 */
 export const COOP_INPUT_HZ = 30;
+/** P2 (ゲスト側キャラ) のコヨーテタイム (秒)。ホスト権威・30Hz + 往復遅延では
+ *  ゲストのジャンプ入力がホストに届く頃には P2 が崖端を過ぎていることがある
+ *  (到着時にコヨーテ 0.1s が既に切れてジャンプが消える。2026-11-24 夜班の
+ *  プローブで確認: 縁 20px/10px 手前のジャンプがホストで 0/1 回しか離陸しない)。
+ *  ネット遅延の吸収用に P2 だけ 0.2s に延ばす。P1 は本家通り 0.1s のまま。
+ *  updatePlayer は P1/P2 共通のため、スロットで窓を切り替える
+ *  (ホスト側 sim とゲスト側ローカル sim の両方で同じ値になり、一致が保たれる)。 */
+export const COOP_P2_COYOTE_SECONDS = 0.2;
 /** スイッチでゲートが開いている時間 (秒)。 */
 export const COOP_GATE_OPEN_SECONDS = 6;
 /** 旗で先に着いたプレイヤーが相方を待つ時間 (秒)。 */

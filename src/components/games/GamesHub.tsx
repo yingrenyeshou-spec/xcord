@@ -6,7 +6,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import {
-  ArrowLeft, Bomb, Brain, CalendarCheck, CircleDot, Crown, Flame, Flag, Gamepad2, Hash, LayoutGrid, Loader2, MousePointerClick,
+  ArrowLeft, Bomb, Brain, CalendarCheck, CircleDot, Crosshair, Crown, Flame, Flag, Gamepad2, Hash, LayoutGrid, Loader2, MousePointerClick,
   Music, Newspaper, Play, RefreshCw, Spade, Swords, Trophy, User, Users, Wifi, Worm, type LucideIcon,
 } from "lucide-react";
 import {
@@ -50,6 +50,8 @@ const MarioCoopLobby = dynamic(() => import("./MarioCoopLobby"), { ssr: false, l
 const RhythmGame = dynamic(() => import("./RhythmGame"), { ssr: false, loading: GameLoading });
 // 新規: リズム対戦 (曲を出し合って 2 人で叩く・10 コンボで妨害)
 const RhythmVersus = dynamic(() => import("./RhythmVersus"), { ssr: false, loading: GameLoading });
+// 新規: フォートナイト風 3D バトルロイヤル
+const FortniteGame = dynamic(() => import("./FortniteGame"), { ssr: false, loading: GameLoading });
 
 type GameInfo = { id: GameKey; title: string; desc: string; players: string; solo: boolean; icon: LucideIcon; light?: boolean; tile: string };
 
@@ -68,6 +70,10 @@ const GAMES: GameInfo[] = [
   { id: "mario3", title: "スーパーマリオブラザーズ3風", desc: "ゴールは四角い箱！ルーレットでカードを当てて、3枚そろえてボーナス。タヌキマリオはしっぽ攻撃", players: "ひとり用・9ステージ", solo: true, icon: Flag, tile: "bg-amber-500/20 text-amber-400" },
   { id: "rhythm", title: "リズムゲーム", desc: "ILLIT・aespa・H2H・IVE・NewJeansの原曲で叩く5レーンノーツゲーム", players: "ひとり用・4難易度", solo: true, icon: Music, tile: "bg-fuchsia-500/20 text-fuchsia-400" },
   { id: "rhythm-versus", title: "リズム対戦", desc: "曲を出し合って2人で叩く対戦。10コンボで相手の盤面をすこし妨害できる", players: "2人対戦・4難易度", solo: false, icon: Swords, tile: "bg-fuchsia-500/20 text-fuchsia-300" },
+  // フォートナイト: "fortnite" は gameStats.ts の GameKey にまだ無いためキャストで通す。
+  // GameKey / GAME_KEYS / GAME_LABELS への追加は gameStats 担当班 (または親の調整) が行うこと。
+  // 追加されるまでは戦績・デイリー・#fortnite ハッシュ直リンクは未対応 (タイルからの起動は動く)。
+  { id: "fortnite" as GameKey, title: "フォートナイト", desc: "バスから降下して武器と建築で戦う、100人のバトルロイヤル。最後の1人を目指せ", players: "ひとり用・100人バトルロイヤル", solo: true, icon: Crosshair, tile: "bg-indigo-500/20 text-indigo-400" },
 ];
 
 type Tab = "play" | "ranking" | "leaderboard" | "matome";
@@ -299,6 +305,7 @@ export default function GamesHub() {
           {activeId === "mario3" && <MarioBros3 />}
           {activeId === "rhythm" && <RhythmGame initialSongId={rhythmSongId ?? undefined} />}
           {activeId === "rhythm-versus" && <RhythmVersus />}
+          {activeId === ("fortnite" as GameKey) && <FortniteGame />}
         </div>
         <div className="flex justify-center pt-1">
           <button type="button" onClick={closeGame} className="rounded-full border border-app bg-white/5 px-4 py-2 text-sm font-bold inline-flex items-center gap-1.5 hover:border-accent hover:bg-accent/10 hover:-translate-x-0.5 active:scale-[0.97] transition-all shadow-sm">

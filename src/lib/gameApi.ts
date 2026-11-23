@@ -9,13 +9,22 @@ import {
   GAME_ACTIVE_STATUSES,
   GAME_TEXT_MAX,
   buildGameChainViews,
+  buildGameStartPlan,
+  computeGarticScores,
   gameChainIndexForPlayer,
   gameInviteMarker,
+  gameSourceChainIndex,
   gameStepDbKind,
   gameStepKind,
+  knockoffSubjectForChain,
+  normalizeGarticMode,
+  shuffleWithSeed,
   type GameAssignment,
   type GameChainView,
   type GamePlayerInfo,
+  type GameStartPlan,
+  type GarticChainScore,
+  type GarticMode,
 } from "@/lib/gameState";
 
 export const gameInclude = {
@@ -83,6 +92,14 @@ export function serializePlayers(game: LoadedGame): GamePlayerInfo[] {
 
 /** 進行中のステップで、そのプレイヤーへの課題。ロビー/発表/終了時・非プレイヤーは null。 */
 export function myAssignment(game: LoadedGame, userId: string): GameAssignment | null {
+  return assignmentForPlayer(game, userId);
+}
+
+/**
+ * 課題の本体 (myAssignment と getGameAssignment で共通。server.js の assignmentOf と同じ規則)。
+ * モードで分岐する: Knock-Off の s=0 は描くお題 (文) 付きの絵、s=1 は別チェーンの絵の模写。
+ */
+function assignmentForPlayer(game: LoadedGame, userId: string): GameAssignment | null {
   if (!(GAME_ACTIVE_STATUSES as readonly string[]).includes(game.status)) return null;
   const order = gameOrder(game);
   const myIndex = order.findIndex((p: any) => p.userId === userId);
@@ -91,19 +108,30 @@ export function myAssignment(game: LoadedGame, userId: string): GameAssignment |
   if (me.leftAt) return null; // 離脱者の課題は無い (スキップ扱い)
   const n = order.length;
   if (n === 0) return null;
+  const mode: GarticMode = normalizeGarticMode(game.mode);
   const stepIndex = game.currentStep;
-  const chainPosition = gameChainIndexForPlayer(myIndex, stepIndex, n);
+  const chainPosition = gameChainIndexForPlayer(myIndex, stepIndex, n, mode);
   const chain = game.chains?.find((c: any) => c.position === chainPosition);
   if (!chain) return null;
+  const kind = gameStepKind(stepIndex, mode);
+  const isCopyStep = mode === "knockoff" && stepIndex === 1;
+  const sourceChainPosition = gameSourceChainIndex(chainPosition, stepIndex, n, mode);
+  const sourceChain = sourceChainPosition === chainPosition
+    ? chain
+    : game.chains?.find((c: any) => c.position === sourceChainPosition);
   let sourceText: string | null = null;
   let sourceImageUrl: string | null = null;
-  if (stepIndex > 0) {
-    const prev = chain.steps?.find((s: any) => s.stepIndex === stepIndex - 1);
-    if (gameStepKind(stepIndex) === "drawing") sourceText = prev?.text ?? null;
+  if (stepIndex === 0 && mode === "knockoff") {
+    // G-07: 最初の絵の描くお題 (決定的に決まる。カスタム優先、なければ固定リスト)。
+    sourceText = knockoffSubjectForChain(game.id, chainPosition, n, game.customPrompts);
+  } else if (stepIndex > 0) {
+    const prev = sourceChain?.steps?.find((s: any) => s.stepIndex === stepIndex - 1);
+    if (isCopyStep) sourceImageUrl = prev?.imageUrl ?? null;
+    else if (kind === "drawing") sourceText = prev?.text ?? null;
     else sourceImageUrl = prev?.imageUrl ?? null;
   }
   const submitted = !!chain.steps?.some((s: any) => s.stepIndex === stepIndex && s.authorId === userId);
-  return { chainId: chain.id, chainPosition, stepIndex, kind: gameStepKind(stepIndex), sourceText, sourceImageUrl, submitted };
+  return { chainId: chain.id, chainPosition, stepIndex, kind, sourceText, sourceImageUrl, sourceChainPosition, isCopyStep, submitted };
 }
 
 /** 進行中のステップで提出済みのプレイヤー (在籍中のみ)。 */
@@ -111,10 +139,11 @@ export function submittedUserIds(game: LoadedGame): string[] {
   if (!(GAME_ACTIVE_STATUSES as readonly string[]).includes(game.status)) return [];
   const order = gameOrder(game);
   const stepIndex = game.currentStep;
+  const mode: GarticMode = normalizeGarticMode(game.mode);
   const ids: string[] = [];
   for (const p of order) {
     if (p.leftAt) continue;
-    const chainPosition = gameChainIndexForPlayer(order.findIndex((x: any) => x.userId === p.userId), stepIndex, order.length);
+    const chainPosition = gameChainIndexForPlayer(order.findIndex((x: any) => x.userId === p.userId), stepIndex, order.length, mode);
     const chain = game.chains?.find((c: any) => c.position === chainPosition);
     if (chain?.steps?.some((s: any) => s.stepIndex === stepIndex && s.authorId === p.userId)) ids.push(p.userId);
   }
@@ -129,7 +158,12 @@ export function serializeGamePublic(game: LoadedGame) {
     channelId: game.channelId,
     hostId: game.hostId,
     status: game.status,
+    // G-01/G-09: モードとフェーズ別秒数も公開する (customPrompts の生リストは出さない。
+    // お題の内容がロビーで漏れると、開始時のお題がバレてしまうため)。
+    mode: normalizeGarticMode(game.mode),
     roundLength: game.roundLength,
+    drawSeconds: game.drawSeconds ?? null,
+    guessSeconds: game.guessSeconds ?? null,
     maxPlayers: game.maxPlayers,
     currentStep: game.currentStep,
     totalSteps: gameTotalSteps(game),
@@ -187,25 +221,38 @@ const GAME_TEXT_RE = /^[^\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]*$/u;
 /** そのプレイヤーが今このステップで担当するチェーン。server.js の
  * assignmentOf と同じ規則 (gameState.ts が正)。担当外なら null。 */
 export function getGameAssignment(game: LoadedGame, userId: string): GameAssignment | null {
-  if (!GAME_ACTIVE_STATUSES.includes(game.status)) return null;
-  const order = gameOrder(game);
-  const myIndex = order.findIndex((p: any) => p.userId === userId);
-  if (myIndex < 0 || order[myIndex].leftAt) return null;
-  const n = order.length;
-  if (n === 0) return null;
-  const stepIndex = game.currentStep;
-  const chainPosition = gameChainIndexForPlayer(myIndex, stepIndex, n);
-  const chain = (game.chains || []).find((c: any) => c.position === chainPosition);
-  if (!chain) return null;
-  let sourceText: string | null = null;
-  let sourceImageUrl: string | null = null;
-  if (stepIndex > 0) {
-    const prev = (chain.steps || []).find((s: any) => s.stepIndex === stepIndex - 1);
-    if (gameStepKind(stepIndex) === "drawing") sourceText = prev?.text ?? null;
-    else sourceImageUrl = prev?.imageUrl ?? null;
+  return assignmentForPlayer(game, userId);
+}
+
+/**
+ * 開始トランザクションの本体 (REST 開始用。ソケット開始は server.js に同じ処理がある)。
+ * チェーン作成 + カスタムお題の step 0 事前配布を、status 更新と 1 トランザクションにする。
+ * buildGameStartPlan で作った plan を渡すこと。開始の二重実行は updateMany の count で防ぐ。
+ */
+export async function applyGameStart(tx: any, gameId: string, order: any[], plan: GameStartPlan): Promise<boolean> {
+  const updated = await tx.game.updateMany({
+    where: { id: gameId, status: "lobby" },
+    data: { status: plan.status, currentStep: plan.currentStep, stepEndsAt: plan.stepEndsAt },
+  });
+  if (updated.count === 0) return false;
+  await tx.gameChain.createMany({
+    data: order.map((p: any, i: number) => ({ gameId, originUserId: p.userId, position: i })),
+    skipDuplicates: true,
+  });
+  if (plan.prefillPrompts) {
+    const chains = await tx.gameChain.findMany({ where: { gameId }, orderBy: { position: "asc" } });
+    await tx.gameStep.createMany({
+      data: chains.map((c: any, i: number) => ({
+        chainId: c.id,
+        stepIndex: 0,
+        kind: "prompt",
+        authorId: c.originUserId,
+        text: plan.prefillPrompts![i],
+      })),
+      skipDuplicates: true,
+    });
   }
-  const submitted = (chain.steps || []).some((s: any) => s.stepIndex === stepIndex && s.authorId === userId);
-  return { chainId: chain.id, chainPosition, stepIndex, kind: gameStepKind(stepIndex), sourceText, sourceImageUrl, submitted };
+  return true;
 }
 
 /** REST 経由の提出 (お題・推測文・絵)。server.js の submitGameText /
@@ -245,6 +292,7 @@ export async function submitGameStep(opts: {
   }
   const game = await loadGame(gameId);
   if (!game) return { ok: false, error: "not-found" };
+  const mode: GarticMode = normalizeGarticMode(game.mode);
   const assignment = getGameAssignment(game, userId);
   if (!assignment) return { ok: false, error: "not-player" };
   if (assignment.kind !== kind) return { ok: false, error: "wrong-step" };
@@ -255,16 +303,20 @@ export async function submitGameStep(opts: {
   if (existing) return { ok: false, error: "already-submitted" };
   const where = { chainId_stepIndex: { chainId: assignment.chainId, stepIndex: assignment.stepIndex } };
   if (kind === "drawing") {
+    // G-07: Knock-Off の step 0 は描くお題 (文) も一緒に残す。発表で「何を描いたか」、
+    // Score の「最初のお題」として使う。s>=1 の絵には文は付けない。
+    const subjectText =
+      mode === "knockoff" && assignment.stepIndex === 0 ? (assignment.sourceText ?? null) : null;
     await prisma.gameStep.upsert({
       where,
       update: { imageUrl },
-      create: { chainId: assignment.chainId, stepIndex: assignment.stepIndex, kind: "drawing", authorId: userId, imageUrl },
+      create: { chainId: assignment.chainId, stepIndex: assignment.stepIndex, kind: "drawing", authorId: userId, imageUrl, text: subjectText },
     });
   } else {
     await prisma.gameStep.upsert({
       where,
       update: { text },
-      create: { chainId: assignment.chainId, stepIndex: assignment.stepIndex, kind: gameStepDbKind(assignment.stepIndex), authorId: userId, text },
+      create: { chainId: assignment.chainId, stepIndex: assignment.stepIndex, kind: gameStepDbKind(assignment.stepIndex, mode), authorId: userId, text },
     });
   }
   const fresh = await loadGame(gameId);
@@ -319,12 +371,18 @@ export function serializeGameForViewer(game: LoadedGame, viewerId: string) {
   const authorNames = new Map<string, string>(
     order.map((p: any) => [p.userId, p.user?.displayName ?? p.user?.username ?? "ユーザー"]),
   );
+  const mode: GarticMode = normalizeGarticMode(game.mode);
+  const total = gameTotalSteps(game);
   let chains: GameChainView[] | null = null;
+  // G-06: Secret の発表中は作者を隠し、チェーンの並び順も決定的にシャッフルする。
+  // 終了 (finished) 後は作者を開示する (reveal 時の開示は finished の結果取得で行う)。
+  const authorsHidden = mode === "secret" && game.status === "reveal";
   // 発表は参加者 + 観戦者、終了後の結果はチャンネルメンバー (viewer は ensureChannelMember 済み) も見られる。
   if (game.status === "reveal" && (wasPlayer || isSpectator)) {
-    chains = buildGameChainViews(game.chains ?? [], order, authorNames, gameTotalSteps(game));
+    chains = buildGameChainViews(game.chains ?? [], order, authorNames, total, { hideAuthors: authorsHidden, mode });
+    if (authorsHidden) chains = shuffleWithSeed(chains, `secret:${game.id}`);
   } else if (game.status === "finished") {
-    chains = buildGameChainViews(game.chains ?? [], order, authorNames, gameTotalSteps(game));
+    chains = buildGameChainViews(game.chains ?? [], order, authorNames, total, { mode });
   } else if (game.status === "cancelled") {
     // 196V (P2-18): サーバー再起動で中止されたゲームも、途中まで提出された
     // ステップがあればアルバムとして見られるようにする。起動時に進行中の
@@ -333,7 +391,13 @@ export function serializeGameForViewer(game: LoadedGame, viewerId: string) {
     // チェーンをチャンネルメンバー全員に見せることで、再起動で発表が見られ
     // なくなる問題を解消する (finished と同じ扱い)。
     const hasSteps = (game.chains ?? []).some((c: any) => (c.steps ?? []).length > 0);
-    if (hasSteps) chains = buildGameChainViews(game.chains ?? [], order, authorNames, gameTotalSteps(game));
+    if (hasSteps) chains = buildGameChainViews(game.chains ?? [], order, authorNames, total, { mode });
+  }
+  // G-04: Score モードのときだけ、チェーンごとのスコアと順位を付ける。
+  // Secret の発表中は作者を隠したチェーンから計算する (スコア自体に作者名は含まれない)。
+  let scores: GarticChainScore[] | null = null;
+  if (mode === "score" && chains) {
+    scores = computeGarticScores(chains);
   }
   return {
     ...serializeGamePublic(game),
@@ -342,6 +406,8 @@ export function serializeGameForViewer(game: LoadedGame, viewerId: string) {
     isSpectator,
     myAssignment: isPlayer ? myAssignment(game, viewerId) : null,
     chains,
+    scores,
+    authorsHidden,
   };
 }
 

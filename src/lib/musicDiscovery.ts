@@ -8,9 +8,11 @@ import {
   getMusicSong,
   getMusicSongsByArtist,
   isMusicSongPlayable,
+  playableMusicSongs,
   type MusicArtistId,
   type MusicSong,
 } from "./musicLibrary";
+import { loadSkipCounts, type SkipCount } from "./musicPlayLog";
 
 const FAVORITES_KEY = "xcord:music-favorites";
 const HISTORY_KEY = "xcord:music-history";
@@ -89,6 +91,259 @@ export function recordMusicPlay(songId: string): void {
   const trimmed: PlayHistory = {};
   for (const [id, e] of entries.slice(0, HISTORY_MAX_SONGS)) trimmed[id] = e;
   writeJson(HISTORY_KEY, trimmed);
+}
+
+// ---- 減衰付き再生回数・スキップ・スコア (おすすめ v2・ミックス用) ----
+
+/** 減衰の半減期 (14 日)。再生回数は指数減衰で、古い再生ほど軽く見る。 */
+export const DECAY_HALF_LIFE_MS = 14 * 24 * 60 * 60 * 1000;
+/** スキップの有効期間 (30 日)。この期間内のスキップだけ減点・除外に使う。 */
+export const SKIP_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
+/** 直近 30 日でこの回数以上スキップされた曲はおすすめ・ミックスから外す。 */
+export const SKIP_EXCLUDE_COUNT = 2;
+
+/** 減衰付き再生回数: count * 0.5^((now - lastPlayedAt) / 14日)。
+ * PlayHistory の形は変えない (マイグレーション不要)。 */
+export function decayedPlayCount(entry: PlayHistoryEntry, now = Date.now()): number {
+  if (!entry || entry.count <= 0) return 0;
+  // 時計のずれで未来の時刻が入っていても 0 日前として扱う。
+  const ageMs = Math.max(0, now - entry.lastPlayedAt);
+  return entry.count * Math.pow(0.5, ageMs / DECAY_HALF_LIFE_MS);
+}
+
+/** 直近 30 日のスキップ回数 (期間外のスキップは 0 扱い)。 */
+export function getRecentSkipCount(
+  skips: Record<string, SkipCount>,
+  songId: string,
+  now = Date.now(),
+): number {
+  const s = skips[songId];
+  if (!s || s.count <= 0) return 0;
+  if (now - s.lastSkippedAt > SKIP_WINDOW_MS) return 0;
+  return s.count;
+}
+
+/** 直近 30 日で 2 回以上スキップされた曲はおすすめ・ミックスから外す。 */
+export function isSongSkipExcluded(
+  skips: Record<string, SkipCount>,
+  songId: string,
+  now = Date.now(),
+): boolean {
+  return getRecentSkipCount(skips, songId, now) >= SKIP_EXCLUDE_COUNT;
+}
+
+/** 明るくキャッチーな曲 (ユーザーの好み：IVE「Looks Can Kill」・
+ * H2H「ICONIC HEART」系統を優先)。人気の明るい曲は id で指定し、
+ * それ以外は明るい系統のアーティスト + BPM 110 以上で判定する。 */
+const BRIGHT_CATCHY_SONG_IDS = new Set([
+  "ive-looks-can-kill",
+  "h2h-iconic-heart",
+  "magnetic",
+  "aespa-supernova",
+  "aespa-whiplash",
+  "newjeans-how-sweet",
+  "newjeans-super-shy",
+  "twice-what-is-love",
+  "twice-fancy",
+  "ive-bang-bang",
+  "lucky-girl-syndrome",
+  "h2h-focus",
+]);
+const BRIGHT_CATCHY_ARTISTS: MusicArtistId[] = [
+  "illit",
+  "aespa",
+  "h2h",
+  "ive",
+  "newjeans",
+  "twice",
+  "lessera",
+  "yena",
+  "tws",
+  "a2o",
+  "xg",
+  "hana",
+];
+export function isBrightCatchy(song: MusicSong): boolean {
+  if (BRIGHT_CATCHY_SONG_IDS.has(song.id)) return true;
+  return BRIGHT_CATCHY_ARTISTS.includes(song.artist) && song.bpm >= 110;
+}
+
+/** BPM・キーの類似度 (0〜0.5)。BPM 差 10 以内なら +0.3、キーが同じなら +0.2。 */
+export function similarTempoKeyScore(seed: MusicSong | undefined, song: MusicSong): number {
+  if (!seed || seed.id === song.id) return 0;
+  let score = 0;
+  if (Math.abs(seed.bpm - song.bpm) <= 10) score += 0.3;
+  if (seed.key && song.key && seed.key === song.key) score += 0.2;
+  return score;
+}
+
+/** スコア計算の共通コンテキスト。 */
+export interface SongScoreContext {
+  history: PlayHistory;
+  favoriteArtists: Set<MusicArtistId>;
+  /** 類似度の基準曲 (最後に再生した曲)。 */
+  seedSong: MusicSong | undefined;
+  skips: Record<string, SkipCount>;
+  now: number;
+}
+
+function loadScoreContext(now = Date.now()): SongScoreContext {
+  const history = loadPlayHistory();
+  const favorites = loadFavorites();
+  const favoriteArtists = new Set<MusicArtistId>();
+  for (const id of favorites) {
+    const s = getMusicSong(id);
+    if (s) favoriteArtists.add(s.artist);
+  }
+  // シード曲 = 最後に再生した曲。
+  let seedSong: MusicSong | undefined;
+  let latest = 0;
+  for (const [id, e] of Object.entries(history)) {
+    if (e.lastPlayedAt > latest) {
+      const s = getMusicSong(id);
+      if (s) {
+        latest = e.lastPlayedAt;
+        seedSong = s;
+      }
+    }
+  }
+  return { history, favoriteArtists, seedSong, skips: loadSkipCounts(), now };
+}
+
+/** 再設計書 §4.2 のスコア式。
+ * score = 2.0*decayedPlayCount + 1.5*favArtist + 1.0*sameArtist(seed)
+ *   + 0.8*sameAlbum(seed) + 0.5*similarTempoKey + 0.5*isNew
+ *   + 0.8*brightCatchy - 1.0*skipped(直近30日・最大2回分) */
+export function scoreSong(song: MusicSong, ctx: SongScoreContext): number {
+  const entry = ctx.history[song.id];
+  const decayed = entry ? decayedPlayCount(entry, ctx.now) : 0;
+  const isNew = entry ? 0 : 0.5;
+  const favArtist = ctx.favoriteArtists.has(song.artist) ? 1.5 : 0;
+  const sameArtist =
+    ctx.seedSong && ctx.seedSong.artist === song.artist ? 1.0 : 0;
+  const sameAlbum =
+    ctx.seedSong &&
+    ctx.seedSong.artist === song.artist &&
+    ctx.seedSong.album === song.album
+      ? 0.8
+      : 0;
+  const tempoKey = similarTempoKeyScore(ctx.seedSong, song);
+  const bright = isBrightCatchy(song) ? 0.8 : 0;
+  const skipped = Math.min(getRecentSkipCount(ctx.skips, song.id, ctx.now), 2);
+  return (
+    2.0 * decayed +
+    favArtist +
+    sameArtist +
+    sameAlbum +
+    tempoKey +
+    isNew +
+    bright -
+    1.0 * skipped
+  );
+}
+
+/** 「今週の発見」用の発見スコア。§4.2 の好み・類似度はそのままに、
+ * 再生回数の項を反転させる (未再生・低再生ほど高く、聴き込み済みは下げる)。 */
+function discoveryScore(song: MusicSong, ctx: SongScoreContext): number {
+  const entry = ctx.history[song.id];
+  const decayed = entry ? decayedPlayCount(entry, ctx.now) : 0;
+  const isNew = entry ? 0 : 0.5;
+  const favArtist = ctx.favoriteArtists.has(song.artist) ? 1.5 : 0;
+  const sameArtist =
+    ctx.seedSong && ctx.seedSong.artist === song.artist ? 1.0 : 0;
+  const sameAlbum =
+    ctx.seedSong &&
+    ctx.seedSong.artist === song.artist &&
+    ctx.seedSong.album === song.album
+      ? 0.8
+      : 0;
+  const tempoKey = similarTempoKeyScore(ctx.seedSong, song);
+  const bright = isBrightCatchy(song) ? 0.8 : 0;
+  const skipped = Math.min(getRecentSkipCount(ctx.skips, song.id, ctx.now), 2);
+  return (
+    favArtist +
+    sameArtist +
+    sameAlbum +
+    tempoKey +
+    isNew +
+    bright -
+    2.0 * decayed -
+    1.0 * skipped
+  );
+}
+
+/** ミックス名 (保存キーと UI で共通)。 */
+export const WEEKLY_DISCOVERY_MIX_NAME = "今週の発見";
+export const FAVORITES_MIX_NAME = "お気に入りミックス";
+
+/** 「今週の発見」: 未再生・再生回数の少ない曲を中心に 30 曲。
+ * 発見スコア順 + 1 アーティスト最大 2 件の多様性キャップ。
+ * キャップで足りなければキャップ無しで補完する (必ず 30 件を狙う)。 */
+export function buildWeeklyDiscoveryMix(count = 30): string[] {
+  const ctx = loadScoreContext();
+  const scored = playableMusicSongs()
+    .filter((s) => !isSongSkipExcluded(ctx.skips, s.id, ctx.now))
+    .map((s) => ({ song: s, score: discoveryScore(s, ctx) }))
+    .sort((a, b) => b.score - a.score || a.song.id.localeCompare(b.song.id));
+  const out: string[] = [];
+  const used = new Set<string>();
+  const artistCounts = new Map<MusicArtistId, number>();
+  const take = (withCap: boolean) => {
+    for (const { song } of scored) {
+      if (out.length >= count) break;
+      if (used.has(song.id)) continue;
+      if (withCap && (artistCounts.get(song.artist) ?? 0) >= 2) continue;
+      used.add(song.id);
+      artistCounts.set(song.artist, (artistCounts.get(song.artist) ?? 0) + 1);
+      out.push(song.id);
+    }
+  };
+  take(true);
+  if (out.length < count) take(false);
+  return out.slice(0, count);
+}
+
+/** 「お気に入りミックス」: お気に入りと同アーティスト・よく聴く系統の曲 20 曲。
+ * (1) お気に入りそのもの (保存順) → (2) §4.2 スコア順で補完
+ * (多様性キャップ 2 件/アーティスト) → (3) 人気曲で補完。 */
+export function buildFavoritesMix(count = 20): string[] {
+  const ctx = loadScoreContext();
+  const out: string[] = [];
+  const used = new Set<string>();
+  const artistCounts = new Map<MusicArtistId, number>();
+  const pushId = (id: string) => {
+    const s = getMusicSong(id);
+    if (!s || used.has(s.id) || !isMusicSongPlayable(s)) return;
+    if (isSongSkipExcluded(ctx.skips, s.id, ctx.now)) return;
+    used.add(s.id);
+    artistCounts.set(s.artist, (artistCounts.get(s.artist) ?? 0) + 1);
+    out.push(s.id);
+  };
+  // (1) お気に入りそのもの (保存順。キャップは適用しない)。
+  for (const id of loadFavorites()) {
+    if (out.length >= count) break;
+    pushId(id);
+  }
+  if (out.length < count) {
+    // (2) §4.2 スコア順で補完 (お気に入り分も含めて 1 アーティスト最大 2 件)。
+    const scored = playableMusicSongs()
+      .filter((s) => !used.has(s.id) && !isSongSkipExcluded(ctx.skips, s.id, ctx.now))
+      .map((s) => ({ song: s, score: scoreSong(s, ctx) }))
+      .sort((a, b) => b.score - a.score || a.song.id.localeCompare(b.song.id));
+    for (const { song } of scored) {
+      if (out.length >= count) break;
+      if ((artistCounts.get(song.artist) ?? 0) >= 2) continue;
+      pushId(song.id);
+    }
+  }
+  if (out.length < count) {
+    // (3) 足りなければ人気曲で補完。
+    for (const id of POPULAR_SONG_IDS) {
+      if (out.length >= count) break;
+      pushId(id);
+    }
+  }
+  return out.slice(0, count);
 }
 
 // ---- リズムゲームで遊んだ曲 (ベストスコアの存在で判定) ----
@@ -394,6 +649,9 @@ export function buildRecommendations(seed = 0): RecommendedSong[] {
   const history = loadPlayHistory();
   const favorites = loadFavorites();
   const rhythmPlayed = getRhythmPlayedSongIds();
+  // スキップ減点用 (ログ班の musicPlayLog.ts。まだスタブでも import は解決する)。
+  const skips = loadSkipCounts();
+  const now = Date.now();
   const hasSignal =
     Object.keys(history).length > 0 || favorites.length > 0 || rhythmPlayed.size > 0;
 
@@ -402,6 +660,8 @@ export function buildRecommendations(seed = 0): RecommendedSong[] {
   const artistCounts = new Map<MusicArtistId, number>();
   const push = (song: MusicSong | undefined, reason: string) => {
     if (!song || used.has(song.id) || !isMusicSongPlayable(song)) return;
+    // 直近 30 日で 2 回以上スキップされた曲は外す。
+    if (isSongSkipExcluded(skips, song.id, now)) return;
     // 多様性キャップ: 1 アーティスト最大 2 件まで。
     if ((artistCounts.get(song.artist) ?? 0) >= 2) return;
     used.add(song.id);
@@ -410,23 +670,33 @@ export function buildRecommendations(seed = 0): RecommendedSong[] {
   };
 
   if (hasSignal) {
-    // (1) よく聴く曲 (再生回数順)。
+    // シード曲 = 最後に再生した曲 (類似度の基準)。
+    const seedSong = getRecentPlayedSongs(1)[0];
+    // (1) よく聴く曲 (減衰付き再生回数順。古い再生ほど軽く見る)。
     const topPlayed = Object.entries(history)
-      .sort((a, b) => b[1].count - a[1].count || b[1].lastPlayedAt - a[1].lastPlayedAt)
+      .sort(
+        (a, b) =>
+          decayedPlayCount(b[1], now) - decayedPlayCount(a[1], now) ||
+          b[1].lastPlayedAt - a[1].lastPlayedAt,
+      )
       .slice(0, 3)
       .map(([id]) => getMusicSong(id));
     for (const s of topPlayed) push(s, "よく聴いています");
 
-    // (2) よく聴くアーティストの他の曲。
-    const artistCounts = new Map<MusicArtistId, number>();
+    // (2) よく聴くアーティストの他の曲 (減衰付き合計順)。
+    // 同じアーティスト内ではシード曲と BPM・キーが近い曲を先にする。
+    const artistDecayed = new Map<MusicArtistId, number>();
     for (const [id, h] of Object.entries(history)) {
       const s = getMusicSong(id);
       if (!s) continue;
-      artistCounts.set(s.artist, (artistCounts.get(s.artist) ?? 0) + h.count);
+      artistDecayed.set(s.artist, (artistDecayed.get(s.artist) ?? 0) + decayedPlayCount(h, now));
     }
-    const topArtist = [...artistCounts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
+    const topArtist = [...artistDecayed.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
     if (topArtist) {
-      for (const s of getMusicSongsByArtist(topArtist)) {
+      const siblings = [...getMusicSongsByArtist(topArtist)].sort(
+        (a, b) => similarTempoKeyScore(seedSong, b) - similarTempoKeyScore(seedSong, a),
+      );
+      for (const s of siblings) {
         if (out.length >= 8) break;
         push(s, `${getMusicArtist(topArtist).name}をよく聴いています`);
       }

@@ -10,7 +10,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Brush, Eraser, PaintBucket, RotateCcw, RotateCw, Trash2,
-  Minus, Square, Circle, Pipette,
+  Minus, Square, Circle, Pipette, ZoomIn, ZoomOut,
 } from "lucide-react";
 
 // 本家のパレット 18 色 (black, white, pine, green, gold, yellow,
@@ -24,6 +24,10 @@ const COLORS = [
 ];
 const WIDTHS = [2, 4, 7, 12, 18, 26];
 const WIDTH_LABELS = ["極細", "細", "中", "太", "極太", "超極太"];
+// G-10: ズーム倍率 (CSS の幅で拡大・縮小するだけなので再ラスタ不要・軽量)。
+const ZOOMS = [0.5, 0.75, 1, 1.25, 1.5, 2];
+const ZOOM_DEFAULT_INDEX = 2;
+const GRID_STEP = 45;
 const CANVAS_W = 720;
 const CANVAS_H = 450;
 
@@ -34,6 +38,10 @@ type Stroke = {
   width: number;
   eraser: boolean;
   shape?: ShapeKind;
+  /** G-10: 描いたときの不透明度 (0.1〜1)。 */
+  opacity: number;
+  /** G-10: 図形を塗りつぶすか (false = 中空・枠だけ)。直線・ペンでは無視。 */
+  filled?: boolean;
   points: Point[];
 };
 type Tool = "pen" | "fill" | "eraser" | "pipette" | ShapeKind;
@@ -64,6 +72,12 @@ export default function DrawingCanvas({
   const [customColor, setCustomColor] = useState("#ff5c8a");
   const [width, setWidth] = useState(WIDTHS[2]);
   const [tool, setTool] = useState<Tool>("pen");
+  // G-10: 不透明度 (0.1〜1、既定 1)・ズーム・グリッド・中空/塗りつぶし図形。
+  const [opacity, setOpacity] = useState(1);
+  const [zoomIndex, setZoomIndex] = useState(ZOOM_DEFAULT_INDEX);
+  const zoom = ZOOMS[zoomIndex];
+  const [showGrid, setShowGrid] = useState(false);
+  const [shapeFilled, setShapeFilled] = useState(false);
   const [strokeCount, setStrokeCount] = useState(0);
   const [canUndo, setCanUndo] = useState(false);
   const [canRedo, setCanRedo] = useState(false);
@@ -81,7 +95,10 @@ export default function DrawingCanvas({
   const drawStrokePath = (ctx: CanvasRenderingContext2D, stroke: Stroke) => {
     ctx.save();
     ctx.globalCompositeOperation = stroke.eraser ? "destination-out" : "source-over";
+    // G-10: 不透明度 (消しゴムは destination-out なので薄く消える)。
+    ctx.globalAlpha = stroke.opacity ?? 1;
     ctx.strokeStyle = stroke.color;
+    ctx.fillStyle = stroke.color;
     ctx.lineWidth = stroke.width;
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
@@ -104,7 +121,9 @@ export default function DrawingCanvas({
       ctx.moveTo(stroke.points[0].x, stroke.points[0].y);
       for (const p of stroke.points.slice(1)) ctx.lineTo(p.x, p.y);
     }
-    ctx.stroke();
+    // G-10: 図形は既定で中空 (枠だけ)。塗りつぶしONの四角・楕円だけ fill する。
+    if (stroke.filled && (stroke.shape === "rect" || stroke.shape === "ellipse")) ctx.fill();
+    else ctx.stroke();
     ctx.restore();
   };
 
@@ -127,11 +146,22 @@ export default function DrawingCanvas({
     // 塗りつぶしレイヤーは線の下に描く (仕上がりの PNG にも含まれる)。
     const fillLayer = fillLayerRef.current;
     if (fillLayer) ctx.drawImage(fillLayer, 0, 0);
+    // G-10: グリッド表示 (表示のみ。提出 PNG には入らない)。
+    if (showGrid) {
+      ctx.save();
+      ctx.strokeStyle = "rgba(0, 0, 0, 0.08)";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      for (let x = GRID_STEP; x < CANVAS_W; x += GRID_STEP) { ctx.moveTo(x, 0); ctx.lineTo(x, CANVAS_H); }
+      for (let y = GRID_STEP; y < CANVAS_H; y += GRID_STEP) { ctx.moveTo(0, y); ctx.lineTo(CANVAS_W, y); }
+      ctx.stroke();
+      ctx.restore();
+    }
     for (const stroke of strokesRef.current) {
       if (stroke.points.length === 0) continue;
       drawStrokePath(ctx, stroke);
     }
-  }, []);
+  }, [showGrid]);
 
   useEffect(() => { redraw(); }, [redraw]);
 
@@ -201,14 +231,30 @@ export default function DrawingCanvas({
   // 196V: キーボードショートカット。Ctrl/Cmd+Z で元に戻す、Ctrl/Cmd+Shift+Z /
   // Ctrl+Y でやり直す。描画ステップ中だけマウントされるため、他の画面の
   // 入力欄には影響しない。
+  // G-10: B=ブラシ、E=消しゴム、[ ]=太さを一段階 細く/太く (入力欄に
+  // フォーカスがあるときは発火しない)。
   useEffect(() => {
     if (disabled || submitting) return;
     const onKey = (e: KeyboardEvent) => {
       const mod = e.ctrlKey || e.metaKey;
-      if (!mod) return;
+      if (mod) {
+        const key = e.key.toLowerCase();
+        if (key === "z" && !e.shiftKey) { e.preventDefault(); undo(); }
+        else if ((key === "z" && e.shiftKey) || key === "y") { e.preventDefault(); redo(); }
+        return;
+      }
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT" || target.isContentEditable)) return;
       const key = e.key.toLowerCase();
-      if (key === "z" && !e.shiftKey) { e.preventDefault(); undo(); }
-      else if ((key === "z" && e.shiftKey) || key === "y") { e.preventDefault(); redo(); }
+      if (key === "b") { e.preventDefault(); setTool("pen"); }
+      else if (key === "e") { e.preventDefault(); setTool("eraser"); }
+      else if (e.key === "[") {
+        e.preventDefault();
+        setWidth((w) => WIDTHS[Math.max(0, WIDTHS.indexOf(w) - 1)]);
+      } else if (e.key === "]") {
+        e.preventDefault();
+        setWidth((w) => WIDTHS[Math.min(WIDTHS.length - 1, WIDTHS.indexOf(w) + 1)]);
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -255,13 +301,15 @@ export default function DrawingCanvas({
       stack.push({ x: x + 1, y }, { x: x - 1, y }, { x, y: y + 1 }, { x, y: y - 1 });
     }
     const mask = ctx.createImageData(CANVAS_W, CANVAS_H);
+    // G-10: 塗りつぶしにも不透明度を反映する。
+    const fillAlpha = Math.round(255 * opacity);
     for (let i = 0; i < filled.length; i++) {
       if (!filled[i]) continue;
       const o = i * 4;
       mask.data[o] = fr;
       mask.data[o + 1] = fg;
       mask.data[o + 2] = fb;
-      mask.data[o + 3] = 255;
+      mask.data[o + 3] = fillAlpha;
     }
     const maskCanvas = document.createElement("canvas");
     maskCanvas.width = CANVAS_W;
@@ -270,15 +318,15 @@ export default function DrawingCanvas({
     const fillLayer = getFillLayer();
     fillLayer.getContext("2d")?.drawImage(maskCanvas, 0, 0);
     redraw();
-  }, [redraw]);
+  }, [redraw, opacity]);
 
   const drawShapePreview = useCallback((kind: ShapeKind, from: Point, to: Point) => {
     const canvas = canvasRef.current;
     const ctx = canvas?.getContext("2d");
     if (!canvas || !ctx) return;
     redraw();
-    drawStrokePath(ctx, { color, width, eraser: false, shape: kind, points: [from, to] });
-  }, [color, width, redraw]);
+    drawStrokePath(ctx, { color, width, eraser: false, opacity, filled: shapeFilled, shape: kind, points: [from, to] });
+  }, [color, width, opacity, shapeFilled, redraw]);
 
   const isShapeTool = (t: Tool): t is ShapeKind => t === "line" || t === "rect" || t === "ellipse";
 
@@ -310,10 +358,10 @@ export default function DrawingCanvas({
     activePointerIdRef.current = e.pointerId;
     if (isShapeTool(tool)) {
       shapeStartRef.current = p;
-      currentRef.current = { color, width, eraser: false, shape: tool, points: [p, p] };
+      currentRef.current = { color, width, eraser: false, opacity, filled: shapeFilled, shape: tool, points: [p, p] };
       return;
     }
-    currentRef.current = { color, width, eraser: tool === "eraser", points: [p] };
+    currentRef.current = { color, width, eraser: tool === "eraser", opacity, points: [p] };
   };
   const onPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
     // 2026-11-20 日次スイープ #13: 描画中のポインター以外からの
@@ -406,21 +454,66 @@ export default function DrawingCanvas({
 
   return (
     <div>
-      <canvas
-        ref={canvasRef}
-        width={CANVAS_W}
-        height={CANVAS_H}
-        className="w-full rounded-2xl border-4 border-white shadow-lg cursor-crosshair bg-white"
-        style={{ touchAction: "none" }}
-        onPointerDown={onPointerDown}
-        onPointerMove={onPointerMove}
-        onPointerUp={onPointerUp}
-        onPointerLeave={onPointerUp}
-        onPointerCancel={onPointerUp}
-        // 2026-11-20 日次スイープ #13: キャンバス上での右クリックメニューを
-        // 抑止する (右クリックドラッグでの描画と一緒にメニューが出ていた)。
-        onContextMenu={(e) => e.preventDefault()}
-      />
+      {/* G-10: ズームは CSS の幅だけ (再ラスタなし・軽量)。posFromEvent は
+          getBoundingClientRect 基準なので座標換算はズーム後も正しい。
+          200% では横スクロールが出る。 */}
+      <div className="overflow-auto rounded-2xl border-4 border-white shadow-lg bg-white">
+        <div style={{ width: `${zoom * 100}%`, minWidth: `${zoom * 100}%` }}>
+          <canvas
+            ref={canvasRef}
+            width={CANVAS_W}
+            height={CANVAS_H}
+            className="block w-full cursor-crosshair bg-white"
+            style={{ touchAction: "none" }}
+            onPointerDown={onPointerDown}
+            onPointerMove={onPointerMove}
+            onPointerUp={onPointerUp}
+            onPointerLeave={onPointerUp}
+            onPointerCancel={onPointerUp}
+            // 2026-11-20 日次スイープ #13: キャンバス上での右クリックメニューを
+            // 抑止する (右クリックドラッグでの描画と一緒にメニューが出ていた)。
+            onContextMenu={(e) => e.preventDefault()}
+          />
+        </div>
+      </div>
+
+      {/* ズーム・グリッド行 (G-10) */}
+      <div className="mt-2 flex flex-wrap items-center gap-2">
+        <span className="flex items-center gap-1 rounded-2xl bg-white px-2 py-1.5 shadow">
+          <button type="button" onClick={() => setZoomIndex((i) => Math.max(0, i - 1))} disabled={disabled || zoomIndex <= 0} className="p-1.5 rounded-lg hover:bg-black/5 text-gray-600 disabled:opacity-40" title="縮小" aria-label="縮小">
+            <ZoomOut size={16} />
+          </button>
+          <span className="w-12 text-center text-xs font-black tabular-nums text-gray-700">{Math.round(zoom * 100)}%</span>
+          <button type="button" onClick={() => setZoomIndex((i) => Math.min(ZOOMS.length - 1, i + 1))} disabled={disabled || zoomIndex >= ZOOMS.length - 1} className="p-1.5 rounded-lg hover:bg-black/5 text-gray-600 disabled:opacity-40" title="拡大" aria-label="拡大">
+            <ZoomIn size={16} />
+          </button>
+          {zoomIndex !== ZOOM_DEFAULT_INDEX && (
+            <button type="button" onClick={() => setZoomIndex(ZOOM_DEFAULT_INDEX)} disabled={disabled} className="px-2 py-1 rounded-lg text-[11px] font-black text-[#7c5cff] hover:bg-[#7c5cff]/10">
+              100%に戻す
+            </button>
+          )}
+        </span>
+        <button
+          type="button"
+          onClick={() => setShowGrid((v) => !v)}
+          disabled={disabled}
+          className={`px-3 py-2 rounded-2xl text-xs font-black shadow transition-colors ${showGrid ? "bg-[#7c5cff] text-white" : "bg-white text-gray-600 hover:bg-gray-50"}`}
+          title="グリッドの表示・非表示 (提出する絵には入りません)"
+          aria-pressed={showGrid}
+        >
+          グリッド {showGrid ? "ON" : "OFF"}
+        </button>
+        <button
+          type="button"
+          onClick={() => setShapeFilled((v) => !v)}
+          disabled={disabled}
+          className={`px-3 py-2 rounded-2xl text-xs font-black shadow transition-colors ${shapeFilled ? "bg-[#7c5cff] text-white" : "bg-white text-gray-600 hover:bg-gray-50"}`}
+          title="四角・楕円を枠だけ (中空) にするか、塗りつぶすか"
+          aria-pressed={shapeFilled}
+        >
+          図形: {shapeFilled ? "塗りつぶし" : "中空"}
+        </button>
+      </div>
 
       {/* ツールバー (本家風: 下部にツール・色・太さを並べる) */}
       <div className="mt-3 rounded-2xl bg-white p-2.5 shadow-lg flex flex-wrap items-center gap-x-3 gap-y-2">
@@ -504,6 +597,25 @@ export default function DrawingCanvas({
           ))}
         </span>
 
+        <span className="w-px self-stretch bg-black/10 hidden sm:block" />
+
+        {/* G-10: 不透明度スライダー (10〜100%) */}
+        <span className="flex items-center gap-2" title="不透明度">
+          <span className="text-[11px] font-black text-gray-500 whitespace-nowrap">不透明度</span>
+          <input
+            type="range"
+            min={10}
+            max={100}
+            step={5}
+            value={Math.round(opacity * 100)}
+            disabled={disabled}
+            onChange={(e) => setOpacity(Number(e.target.value) / 100)}
+            className="w-24 accent-[#7c5cff]"
+            aria-label="不透明度"
+          />
+          <span className="w-10 text-xs font-black tabular-nums text-gray-700">{Math.round(opacity * 100)}%</span>
+        </span>
+
         <span className="ml-auto flex items-center gap-1">
           <button type="button" onClick={undo} disabled={disabled || !canUndo} className="p-2 rounded-xl hover:bg-black/5 text-gray-600 disabled:opacity-40" title="元に戻す" aria-label="元に戻す">
             <RotateCcw size={18} />
@@ -519,6 +631,7 @@ export default function DrawingCanvas({
 
       <p className="text-xs text-white/70 mt-2">
         塗りつぶしは囲んだところに色がつきます。白紙のままでも提出できます。描いた絵は発表まで他のプレイヤーには見えません。
+        ショートカット: Ctrl+Z 元に戻す / Ctrl+Y やり直す / B ブラシ / E 消しゴム / [ ] 太さ
       </p>
       <button
         type="button"

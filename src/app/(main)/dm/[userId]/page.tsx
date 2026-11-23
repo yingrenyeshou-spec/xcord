@@ -570,11 +570,23 @@ export default function DMChatPage() {
     if (scrollToTarget()) return;
     if (jumpFetchingRef.current) return;
     jumpFetchingRef.current = true;
+    // 2026-11-24 0541 #4: 対象が無い・読み込めないときに無言で return
+    // すると「何も起きない」ように見える。期限切れ・削除済みの返信元は
+    // around が [] を返すため、理由をトーストで出す (グループ版 2141 #13 と同じ)。
+    const notifyJumpFailed = (text: string) => {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text, kind: "discord" } }));
+    };
     try {
       const res = await fetch(`/api/dm/${otherId}?around=${encodeURIComponent(replyId)}`);
-      if (!res.ok) return;
+      if (!res.ok) {
+        notifyJumpFailed("返信元のメッセージを読み込めませんでした");
+        return;
+      }
       const around = await res.json().catch(() => []);
-      if (!Array.isArray(around) || around.length === 0 || !around.some((m: any) => m.id === replyId)) return;
+      if (!Array.isArray(around) || around.length === 0 || !around.some((m: any) => m.id === replyId)) {
+        notifyJumpFailed("返信元のメッセージが見つかりませんでした");
+        return;
+      }
       setOlderMessages((prev: any[]) => {
         const seen = new Set<string>();
         const all = [...prev, ...around].filter((m: any) => (seen.has(m.id) ? false : (seen.add(m.id), true)));
@@ -587,7 +599,7 @@ export default function DMChatPage() {
       // 描画を待ってからスクロールする。
       requestAnimationFrame(() => requestAnimationFrame(() => { scrollToTarget(); }));
     } catch {
-      /* 失敗時は無言 (チャンネル画面の ?message= ジャンプと同じ) */
+      notifyJumpFailed("返信元のメッセージを読み込めませんでした");
     } finally {
       jumpFetchingRef.current = false;
     }
@@ -671,9 +683,12 @@ export default function DMChatPage() {
   // メッセージと通話ログ(不在着信含む)を1つの時系列に統合して表示する
   const timeline = useMemo(() => {
     const msgItems = allMessages.map((m: any) => ({ type: "message" as const, id: m.id, time: m.createdAt, data: m }));
-    const callItems = (Array.isArray(callLogs) ? callLogs : []).map((c: any) => ({ type: "call" as const, id: `call-${c.id}`, time: c.startedAt, data: c }));
+    // 2026-11-24 0541 #2: 承認前の会話では本文と同じく通話ログも描画しない
+    // (allMessages が [] を返す二重の防壁と対になる。call GET 側に申請ゲートは
+    // 無いためクライアント側で抑制する)。
+    const callItems = isIncomingPending ? [] : (Array.isArray(callLogs) ? callLogs : []).map((c: any) => ({ type: "call" as const, id: `call-${c.id}`, time: c.startedAt, data: c }));
     return [...msgItems, ...callItems].sort((a, b) => new Date(a.time).getTime() - new Date(b.time).getTime());
-  }, [allMessages, callLogs]);
+  }, [allMessages, callLogs, isIncomingPending]);
 
   let lastReadMineId: string | null = null;
   allMessages.forEach((m: any) => {

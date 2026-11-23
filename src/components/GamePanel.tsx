@@ -18,11 +18,64 @@ import { uploadDrawingPng } from "@/lib/upload";
 import { randomGarticPrompt } from "@/lib/garticPrompts";
 import Avatar from "@/components/Avatar";
 import DrawingCanvas from "@/components/DrawingCanvas";
-import GameRevealModal, { type RevealChain } from "@/components/GameRevealModal";
+import GameRevealModal, { type RevealChain, type RevealScore } from "@/components/GameRevealModal";
 import GameVideoCall from "@/components/GameVideoCall";
 
 const ROUND_LENGTHS = [30, 60, 90];
 const GAME_TEXT_MAX = 140;
+
+// G-01/G-02/G-09 (2026-11-24 B班): 遊べる4モード + 作成ペイロード。
+// サーバー班が mode / customPrompts / drawSeconds / guessSeconds に
+// 未対応の間も、サーバーは未知フィールドを無視するため UI は壊れない
+// (フォールバックは normal・固定お題・roundLength=描画時間)。
+export type GarticMode = "normal" | "secret" | "knockoff" | "score";
+export const GARTIC_MODES: { value: GarticMode; label: string; desc: string }[] = [
+  { value: "normal", label: "NORMAL", desc: "いつもの伝言ゲーム。お題→絵→推測をぐるっと一周" },
+  { value: "secret", label: "SECRET", desc: "誰の絵・回答か分からないまま進む。作者名は伏せられます" },
+  { value: "knockoff", label: "KNOCK-OFF", desc: "他の人の絵を見本に、そっくり描く模写モード" },
+  { value: "score", label: "SCORE", desc: "伝わった度合いで得点！順位を競うモード" },
+];
+// 引き続き「近日公開」のモード (G-01)。
+export const GARTIC_COMING_SOON_MODES: { label: string; desc: string }[] = [
+  { label: "SANDWICH", desc: "絵と回答を何層も重ねる" },
+  { label: "ANIMATION", desc: "コマ撮りアニメ" },
+  { label: "SPEEDRUN", desc: "短時間で駆け抜ける" },
+  { label: "CROWD", desc: "大人数でわいわい" },
+  { label: "SOLO", desc: "ひとりで伝言" },
+];
+export function garticModeLabel(mode: string | null | undefined): string {
+  return GARTIC_MODES.find((m) => m.value === mode)?.label ?? "NORMAL";
+}
+
+/** 作成フォームの状態から game:create の payload を作る (プローブ用に export)。
+ * customPrompts は空行を除き最大 50 件まで。空なら送らない (固定リストを使う)。 */
+export function buildGameCreatePayload(opts: {
+  channelId: string;
+  mode: GarticMode;
+  customPromptsText: string;
+  drawSeconds: number;
+  guessSeconds: number;
+  maxPlayers: number;
+}): Record<string, unknown> {
+  const customPrompts = opts.customPromptsText
+    .split("\n")
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .slice(0, 50)
+    .join("\n");
+  const payload: Record<string, unknown> = {
+    channelId: opts.channelId,
+    // 旧サーバーは roundLength を全ステップに使うため、描画時間を入れて
+    // 従来と同じ挙動を保つ (drawSeconds 未対応時のフォールバック)。
+    roundLength: opts.drawSeconds,
+    maxPlayers: opts.maxPlayers,
+    mode: opts.mode,
+    drawSeconds: opts.drawSeconds,
+    guessSeconds: opts.guessSeconds,
+  };
+  if (customPrompts) payload.customPrompts = customPrompts;
+  return payload;
+}
 // 無料プランの寝起きなどでサーバー応答が遅いとき、画面を固まらせないための
 // タイムアウト付き fetch。失敗時は例外を投げる (呼び出し側で握りつぶす)。
 async function fetchWithTimeout(url: string, options: RequestInit = {}, ms = 15000): Promise<Response> {
@@ -76,8 +129,14 @@ export default function GamePanel({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [roundLength, setRoundLength] = useState(60);
   const [maxPlayers, setMaxPlayers] = useState(10);
+  // G-01/G-02/G-09: モード・カスタムお題・フェーズ別タイマー。
+  const [mode, setMode] = useState<GarticMode>("normal");
+  const [customPrompts, setCustomPrompts] = useState("");
+  const [drawSeconds, setDrawSeconds] = useState(60);
+  const [guessSeconds, setGuessSeconds] = useState(60);
+  // サーバーが mode を返すまでのフォールバック: 作成時に選んだモードを覚える。
+  const [createdMode, setCreatedMode] = useState<GarticMode | null>(null);
   const [text, setText] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [uploadingDrawing, setUploadingDrawing] = useState(false);
@@ -93,7 +152,7 @@ export default function GamePanel({
     try { return getSocket().connected; } catch { return false; }
   });
   const [now, setNow] = useState(() => Date.now());
-  const [reveal, setReveal] = useState<{ index: number; total: number; chain: RevealChain | null; chains: RevealChain[] } | null>(null);
+  const [reveal, setReveal] = useState<{ index: number; total: number; chain: RevealChain | null; chains: RevealChain[]; scores?: RevealScore[] | null } | null>(null);
   const [revealOpen, setRevealOpen] = useState(false);
   const [localReveal, setLocalReveal] = useState(false);
   // P2-7: 観戦中かどうか。観戦者は公開 state と発表だけを受け取り、課題は届かず提出もできない。
@@ -129,6 +188,7 @@ export default function GamePanel({
     setLocalReveal(false);
     setSpectating(false);
     setKicked(false);
+    setCreatedMode(null);
     setExistingGameId(null);
     setError(null);
     setNotice(null);
@@ -167,7 +227,7 @@ export default function GamePanel({
       setGame(data.game);
       setAssignment(data.game?.myAssignment ?? null);
       if (data.game?.status === "finished" && data.game?.chains) {
-        setReveal({ index: 0, total: data.game.chains.length, chain: data.game.chains[0] ?? null, chains: data.game.chains });
+        setReveal({ index: 0, total: data.game.chains.length, chain: data.game.chains[0] ?? null, chains: data.game.chains, scores: data.game?.scores ?? null });
       }
       return data.game;
     } catch (e) {
@@ -227,7 +287,8 @@ export default function GamePanel({
     };
     const onReveal = (payload: any) => {
       if (payload?.gameId !== gameId) return;
-      setReveal({ index: payload.index ?? 0, total: payload.total ?? 0, chain: payload.chain ?? null, chains: payload.chains ?? [] });
+      // G-04: game:reveal には Score モードの scores・mode も入る (サーバー班実装済み)。
+      setReveal({ index: payload.index ?? 0, total: payload.total ?? 0, chain: payload.chain ?? null, chains: payload.chains ?? [], scores: payload.scores ?? null });
       setLocalReveal(false);
       setRevealOpen(true);
     };
@@ -315,7 +376,16 @@ export default function GamePanel({
       const res = await fetch("/api/games", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ channelId, roundLength, maxPlayers }),
+        // G-01/G-02/G-09: mode・customPrompts・drawSeconds・guessSeconds を送る。
+        // サーバー未対応でも未知フィールドは無視されるため壊れない。
+        body: JSON.stringify(buildGameCreatePayload({
+          channelId,
+          mode,
+          customPromptsText: customPrompts,
+          drawSeconds,
+          guessSeconds,
+          maxPlayers,
+        })),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
@@ -324,6 +394,8 @@ export default function GamePanel({
         throw new Error(data.error || "ゲームの作成に失敗しました");
       }
       setGameId(data.game.id);
+      // G-01: サーバーが mode を返すまでのフォールバック用に覚える。
+      setCreatedMode(mode);
       getSocket().emit("game:sync", { gameId: data.game.id });
     } catch (e) {
       setError(e instanceof Error ? e.message : "ゲームの作成に失敗しました");
@@ -583,7 +655,7 @@ export default function GamePanel({
         if (typeof restData.index === "number" && reveal?.chains?.length) {
           const chains = reveal.chains;
           if (chains[restData.index]) {
-            setReveal({ index: restData.index, total: chains.length, chain: chains[restData.index], chains });
+            setReveal({ index: restData.index, total: chains.length, chain: chains[restData.index], chains, scores: reveal?.scores ?? null });
           }
         }
         return;
@@ -603,7 +675,7 @@ export default function GamePanel({
     const fresh = gameId ? await fetchState(gameId, true) : null;
     const chains = fresh?.chains ?? gameRef.current?.chains;
     if (chains?.length) {
-      setReveal({ index: 0, total: chains.length, chain: chains[0] ?? null, chains });
+      setReveal({ index: 0, total: chains.length, chain: chains[0] ?? null, chains, scores: (fresh as any)?.scores ?? (gameRef.current as any)?.scores ?? null });
       setRevealOpen(true);
     } else {
       setError("発表を読み込めませんでした。もう一度お試しください");
@@ -613,7 +685,7 @@ export default function GamePanel({
   const openResults = () => {
     // 終了済みゲームの結果は REST の chains からローカルでめくる。
     if (game?.chains?.length) {
-      setReveal({ index: 0, total: game.chains.length, chain: game.chains[0], chains: game.chains });
+      setReveal({ index: 0, total: game.chains.length, chain: game.chains[0], chains: game.chains, scores: (game as any)?.scores ?? null });
       setLocalReveal(true);
       setRevealOpen(true);
     }
@@ -629,6 +701,7 @@ export default function GamePanel({
     setLocalReveal(false);
     setSpectating(false);
     setKicked(false);
+    setCreatedMode(null);
     setExistingGameId(null);
     setError(null);
     setNotice(null);
@@ -644,8 +717,17 @@ export default function GamePanel({
   const emptySeats = game ? Math.max(0, game.maxPlayers - activePlayers.length) : 0;
   const submittedIds: string[] = game?.submittedUserIds ?? [];
   const isPlaying = game && ["prompt", "drawing", "guessing"].includes(game.status);
-  const timerPct = isPlaying && remainingSec !== null && game.roundLength
-    ? Math.max(0, Math.min(100, (remainingSec / game.roundLength) * 100))
+  // G-01: サーバーが返す mode が正。未対応の間は作成時に選んだモードで代用。
+  const gameMode: GarticMode = (game?.mode as GarticMode | undefined) ?? createdMode ?? "normal";
+  const isSecretMode = gameMode === "secret";
+  // G-09: フェーズ別の制限時間 (サーバー未対応時は roundLength)。
+  const stepSeconds = assignment?.kind === "drawing"
+    ? (game?.drawSeconds ?? game?.roundLength)
+    : assignment?.kind === "guessing"
+      ? (game?.guessSeconds ?? game?.roundLength)
+      : game?.roundLength;
+  const timerPct = isPlaying && remainingSec !== null && stepSeconds
+    ? Math.max(0, Math.min(100, (remainingSec / stepSeconds) * 100))
     : 100;
   const timerLow = remainingSec !== null && remainingSec <= 10;
 
@@ -768,29 +850,43 @@ export default function GamePanel({
                 ))}
               </div>
 
-              {/* モード (本家のプリセット名。遊べるのは今のところノーマルのみ) */}
+              {/* モード (G-01: 4モードが遊べる。残りは近日公開) */}
               <div>
                 <div className="font-black text-sm mb-2">モード</div>
-                <div className="grid grid-cols-3 gap-2">
-                  <button type="button" className="rounded-2xl p-3 text-left ring-2 ring-emerald-500 bg-emerald-50">
-                    <div className="font-black text-sm">NORMAL</div>
-                    <div className="text-[11px] text-gray-500 mt-0.5">いつもの伝言ゲーム</div>
-                  </button>
-                  {[
-                    ["KNOCK-OFF", "マネっこ伝言"],
-                    ["SECRET", "誰が書いたか秘密"],
-                    ["ANIMATION", "コマ撮りアニメ"],
-                    ["ICEBREAKER", "初めましての一言"],
-                    ["COMPLEMENT", "ほめ言葉リレー"],
-                    ["MASTERPIECE", "名画を描こう"],
-                    ["STORY", "みんなで物語"],
-                    ["MISSING PIECE", "欠けたピース"],
-                  ].map(([name, desc]) => (
-                    <div key={name} className="rounded-2xl p-3 bg-gray-100 opacity-60">
-                      <div className="font-black text-sm">{name}</div>
-                      <div className="text-[11px] text-gray-500 mt-0.5">{desc} · 近日公開</div>
+                <div className="grid grid-cols-2 gap-2">
+                  {GARTIC_MODES.map((m) => (
+                    <button
+                      key={m.value}
+                      type="button"
+                      onClick={() => setMode(m.value)}
+                      aria-pressed={mode === m.value}
+                      className={`rounded-2xl p-3 text-left transition-all ${mode === m.value ? "ring-2 ring-emerald-500 bg-emerald-50" : "bg-gray-100 hover:bg-gray-200"}`}
+                    >
+                      <div className="font-black text-sm">{m.label}{mode === m.value ? " ✓" : ""}</div>
+                      <div className="text-[11px] text-gray-500 mt-0.5 leading-snug">{m.desc}</div>
+                    </button>
+                  ))}
+                  {GARTIC_COMING_SOON_MODES.map((m) => (
+                    <div key={m.label} className="rounded-2xl p-3 bg-gray-100 opacity-60">
+                      <div className="font-black text-sm">{m.label}</div>
+                      <div className="text-[11px] text-gray-500 mt-0.5 leading-snug">{m.desc} · 近日公開</div>
                     </div>
                   ))}
+                </div>
+              </div>
+
+              {/* カスタムお題 (G-02: ホストがお題を決められる。1行1お題) */}
+              <div>
+                <div className="font-black text-sm mb-2 flex items-center gap-1.5"><PenLine size={15} /> カスタムお題 <span className="text-xs font-bold text-gray-400">(任意)</span></div>
+                <textarea
+                  value={customPrompts}
+                  onChange={(e) => setCustomPrompts(e.target.value)}
+                  rows={3}
+                  className="w-full rounded-2xl border-2 border-gray-200 focus:border-[#7c5cff] focus:outline-none p-3 text-sm font-bold"
+                  placeholder={"例:\n宇宙でラーメンを食べる猫\n先生のヒミツの趣味"}
+                />
+                <div className="text-[11px] text-gray-400 mt-1">
+                  1行に1つずつ書いてください (最大50件)。空のままなら約150件の固定お題リストから出題します。
                 </div>
               </div>
 
@@ -809,16 +905,27 @@ export default function GamePanel({
                   </div>
                   <div className="text-[11px] text-gray-400 mt-1">2〜30人。開始するには 2 人以上が必要です。</div>
                 </div>
+                {/* G-09: フェーズ別タイマー (描画・推測を別々に。既定は従来通り 60 秒) */}
                 <div>
-                  <div className="font-black text-sm mb-2 flex items-center gap-1.5"><Timer size={15} /> 1ステップの時間</div>
-                  <div className="flex gap-2">
-                    {ROUND_LENGTHS.map((s) => (
-                      <button key={s} type="button" onClick={() => setRoundLength(s)} className={`flex-1 py-2.5 rounded-2xl text-sm font-black transition-all ${roundLength === s ? "text-white shadow" : "bg-gray-100 text-gray-600 hover:bg-gray-200"}`} style={roundLength === s ? { background: "linear-gradient(135deg,#7c5cff,#ff5c8a)" } : undefined}>
-                        {s} 秒
-                      </button>
+                  <div className="font-black text-sm mb-2 flex items-center gap-1.5"><Timer size={15} /> 時間設定</div>
+                  <div className="space-y-2">
+                    {([
+                      { label: "描く時間", value: drawSeconds, set: setDrawSeconds },
+                      { label: "推測する時間", value: guessSeconds, set: setGuessSeconds },
+                    ] as const).map((row) => (
+                      <div key={row.label} className="flex items-center gap-2">
+                        <span className="text-xs font-bold text-gray-500 w-24 shrink-0">{row.label}</span>
+                        <div className="flex gap-2 flex-1">
+                          {ROUND_LENGTHS.map((s) => (
+                            <button key={s} type="button" onClick={() => row.set(s)} className={`flex-1 py-2 rounded-2xl text-sm font-black transition-all ${row.value === s ? "text-white shadow" : "bg-gray-100 text-gray-600 hover:bg-gray-200"}`} style={row.value === s ? { background: "linear-gradient(135deg,#7c5cff,#ff5c8a)" } : undefined}>
+                              {s} 秒
+                            </button>
+                          ))}
+                        </div>
+                      </div>
                     ))}
                   </div>
-                  <div className="text-[11px] text-gray-400 mt-1">時間切れで次のステップへ進みます。</div>
+                  <div className="text-[11px] text-gray-400 mt-1">時間切れで次のステップへ進みます。お題を書く時間は描く時間と同じです。</div>
                 </div>
               </div>
 
@@ -849,7 +956,7 @@ export default function GamePanel({
             <div className="game-card p-5 sm:p-7 space-y-5 game-pop">
               <div className="text-center">
                 <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#fff3c4] text-amber-700 text-xs font-black">
-                  <Sparkles size={13} /> ロビー · 1ステップ {game.roundLength} 秒 · 最大 {game.maxPlayers} 人
+                  <Sparkles size={13} /> ロビー · {garticModeLabel(gameMode)} · 描く {game.drawSeconds ?? game.roundLength} 秒 / 推測 {game.guessSeconds ?? game.roundLength} 秒 · 最大 {game.maxPlayers} 人
                 </div>
                 <h2 className="text-2xl font-black mt-3">みんな集まったらスタート！</h2>
                 <p className="text-gray-500 text-sm mt-1">開始後は途中参加できません。開始するには 2 人以上必要です。</p>
@@ -999,7 +1106,14 @@ export default function GamePanel({
 
                   {assignment.kind === "drawing" && (
                     <div>
-                      {assignment.sourceText ? (
+                      {/* G-07 Knock-Off: 参照元の絵があれば「見本」として表示する。
+                          無ければ通常の描画画面 (お題文 or 自由に描く)。 */}
+                      {gameMode === "knockoff" && (assignment.referenceImageUrl || assignment.sourceImageUrl) ? (
+                        <div className="game-card p-4 mb-3 text-center">
+                          <div className="text-[11px] font-black tracking-widest text-[#7c5cff]">見本 · この絵をそっくり描こう</div>
+                          <img src={assignment.referenceImageUrl || assignment.sourceImageUrl} alt="模写する見本の絵" className="w-full rounded-2xl border-4 border-white shadow-lg bg-white mt-2" />
+                        </div>
+                      ) : assignment.sourceText ? (
                         <div className="game-card p-4 mb-3 text-center">
                           <div className="text-[11px] font-black tracking-widest text-[#7c5cff]">描くお題</div>
                           <div className="font-black text-xl break-words mt-0.5">「{assignment.sourceText}」</div>
@@ -1051,11 +1165,12 @@ export default function GamePanel({
                   <p className="text-sm text-gray-500 mt-1">
                     他のプレイヤーを待っています… ({submittedIds.length}/{activePlayers.length}人)
                   </p>
-                  {/* 196V: あと1人だけになると、その人の名前を出して待つ楽しみにする。 */}
+                  {/* 196V: あと1人だけになると、その人の名前を出して待つ楽しみにする。
+                      G-06 Secret モードでは作者名を出さない (名前を伏せる)。 */}
                   {(() => {
                     const waiting = activePlayers.filter((p: any) => !submittedIds.includes(p.userId));
                     return waiting.length === 1 ? (
-                      <p className="text-sm font-black text-[#7c5cff] mt-2">あと {waiting[0].displayName} さんだけ！</p>
+                      <p className="text-sm font-black text-[#7c5cff] mt-2">{isSecretMode ? "あと1人だけ！" : `あと ${waiting[0].displayName} さんだけ！`}</p>
                     ) : null;
                   })()}
                   <WaitingDots />
@@ -1074,18 +1189,27 @@ export default function GamePanel({
                 <div className="flex flex-wrap gap-2">
                   {activePlayers.map((p: any) => {
                     const done = submittedIds.includes(p.userId);
+                    // G-06 Secret モード: 進行中の参加者チップでは名前・アバターを伏せる。
                     return (
                       <span key={p.userId} className={`inline-flex items-center gap-1.5 pl-1 pr-2.5 py-1 rounded-full text-xs font-bold ${done ? "bg-emerald-400/90 text-white" : "bg-white/15 text-white"}`}>
-                        <Avatar src={p.avatarUrl} name={p.displayName} size={20} />
-                        {p.displayName}
+                        {isSecretMode ? (
+                          <span className="w-5 h-5 rounded-full bg-white/30 text-white flex items-center justify-center text-[11px] font-black">？</span>
+                        ) : (
+                          <Avatar src={p.avatarUrl} name={p.displayName} size={20} />
+                        )}
+                        {isSecretMode ? "？？？" : p.displayName}
                         {done && <Check size={12} />}
                       </span>
                     );
                   })}
                   {(game.players ?? []).filter((p: any) => p.leftAt).map((p: any) => (
                     <span key={p.userId} className="inline-flex items-center gap-1.5 pl-1 pr-2.5 py-1 rounded-full text-xs font-bold bg-white/5 text-white/50">
-                      <Avatar src={p.avatarUrl} name={p.displayName} size={20} />
-                      {p.displayName} (離脱)
+                      {isSecretMode ? (
+                        <span className="w-5 h-5 rounded-full bg-white/20 text-white/70 flex items-center justify-center text-[11px] font-black">？</span>
+                      ) : (
+                        <Avatar src={p.avatarUrl} name={p.displayName} size={20} />
+                      )}
+                      {isSecretMode ? "？？？ (離脱)" : `${p.displayName} (離脱)`}
                     </span>
                   ))}
                 </div>
@@ -1157,6 +1281,11 @@ export default function GamePanel({
           startIndex={localReveal ? 0 : reveal.index}
           isHost={isHost}
           isLocal={localReveal}
+          // G-03/G-04: Score モードのスコア (サーバーが reveal ペイロードに
+          // 入れる前提。無ければ表示しない)。G-06: Secret では名前を伏せる。
+          mode={gameMode}
+          scores={(reveal as any)?.scores ?? (game as any)?.scores ?? undefined}
+          isSecret={isSecretMode}
           onNext={nextReveal}
           onFinish={nextReveal}
           onClose={() => setRevealOpen(false)}

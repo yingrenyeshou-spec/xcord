@@ -286,8 +286,11 @@ function cloudDeck(x: number, y: number, w: number): { blocks: BlockSpec3[]; coi
 // 音符ブロックや雲の足場など回復手段を置く)、h=4 の土管には y=11 の
 // 踏み台を付ける、ゴールボックス前は 6 マス以上の平地、雲の足場は y=9/6/3 の 3 段。
 // テーマ割当 (本家 SMB3 の 8 ワールドに対応): 1-1 草原(day)、1-2 土管のどうくつ(pipe)、
-// 1-3 空(sky)、1-4 水(water)、1-F 砦(castle)、2-1 砂漠(desert)、2-2 闇(dark)、
-// 2-3 巨大(giant)、2-F 砦(castle)、3-1 氷(ice)。
+// 1-3 空(sky)、1-4 草原(day)、1-F 砦(castle)、2-1 砂漠(desert)、2-2 闇(dark)、
+// 2-3 砂漠(desert)、2-F 砦(castle)、3-1 水(water)、4-1 巨大(giant)、5-1 空(sky)、7-1 土管(pipe)。
+// 注意: theme は見た目だけでなく物理も決める (water=泳ぎ・ice=滑り。MarioBros3.tsx 参照)。
+// 2026-11-24 の M-18 修正で 1-4 は泳ぎを失い、3-1 は泳ぎになり氷の滑りを失った。
+// 物理を保ったまま直す別案はコース内容の移し替え (1-4 の水中内容→3-1、3-1 の氷内容→6-1)。
 // 出典: MarioWiki「Desert Land」「Super Mario Bros. 3」/ SMB3 取扱説明書 (world-of-nintendo.com)。
 
 export const MARIO3_LEVELS: LevelSpec3[] = [
@@ -365,18 +368,18 @@ export const MARIO3_LEVELS: LevelSpec3[] = [
       { kind: "piranha", x: 45, y: 13 }, // 2026-11-21: h=3 の土管からパックン。土管ホッピングに待ちが要る
       { kind: "paragoomba", x: 47, y: 13 },
       { kind: "goomba", x: 52, y: 13 },
-      { kind: "buzzy", x: 55, y: 13 }, // 2026-11-21: メット。火の玉無効で踏むしかない (穴 56-58 の手前で足止め)
+      { kind: "goomba", x: 55, y: 13 }, // 2026-11-24: メット→クリボー (M-10。1-1 はクリボー・ノコノコ中心に)
       { kind: "goomba", x: 59, y: 13 }, // 2026-11-21: 58→59。58 は穴 (56-58) の上で湧いて即消えていた (監査で発覚)。穴明けの最初の地面に置き、左へ歩いて穴に落ちる本家通りの動きにする
-      { kind: "spiny", x: 62, y: 13 }, // 2026-11-21: トゲゾー。踏めないので跳び越えるか火の玉で
+      { kind: "goomba", x: 62, y: 13 }, // 2026-11-24: トゲゾー→クリボー (M-10)
       { kind: "turtle", x: 65, y: 13 },
       { kind: "goomba", x: 72, y: 13 },
       { kind: "paragoomba", x: 78, y: 13 },
-      { kind: "buzzy", x: 82, y: 13 }, // 2026-11-21: メット 2 体目。音符ブロック (x=85) の手前
+      { kind: "goomba", x: 82, y: 13 }, // 2026-11-24: メット→クリボー (M-10)。音符ブロック (x=85) の手前
       { kind: "turtle", x: 95, y: 13 },
       { kind: "paragoomba", x: 110, y: 13 },
-      { kind: "hammer", x: 112, y: 13 }, // 2026-11-21: ハンマーブロス。チェックポイント直後にハンマーの雨
+      { kind: "turtle", x: 112, y: 13 }, // 2026-11-24: ハンマーブロス→ノコノコ (M-10)。チェックポイント直後
       { kind: "turtle", x: 120, y: 13 },
-      { kind: "spiny", x: 128, y: 13 }, // 2026-11-21: トゲゾー 2 体目。砲台 (x=135) の手前
+      { kind: "goomba", x: 128, y: 13 }, // 2026-11-24: トゲゾー→クリボー (M-10)。砲台 (x=135) の手前
       { kind: "piranha", x: 130, y: 13 }, // 2026-11-21: h=3 の土管からパックン 2 体目
       { kind: "paragoomba", x: 140, y: 13 },
       { kind: "flyer", x: 145, y: 7 },
@@ -542,6 +545,7 @@ export const MARIO3_LEVELS: LevelSpec3[] = [
       { kind: "paragoomba", x: 25, y: 13 },
       { kind: "goomba", x: 30, y: 13 },
       { kind: "paragoomba", x: 35, y: 13 }, // 2026-11-21: パタクリボー追加。序盤から羽付きで来る
+      { kind: "paragoomba", x: 45, y: 13 }, // 2026-11-24: 密度上げ。最初の穴 (39-41) の出口
       { kind: "flyer", x: 40, y: 6 }, // 2026-11-21: 空飛ぶノコノコ。最初の穴 (39-41) の上で待ち構える
       { kind: "paragoomba", x: 50, y: 13 },
       { kind: "flyer", x: 65, y: 7 },
@@ -557,6 +561,7 @@ export const MARIO3_LEVELS: LevelSpec3[] = [
       { kind: "buzzy", x: 135, y: 13 }, // 2026-11-21: メット。スター (x=130) を取った直後の壁
       { kind: "lakitu", x: 145, y: 3 },
       { kind: "paragoomba", x: 145, y: 13 }, // 2026-11-21: ジュゲムの下にもパタクリボー。上下の挟み撃ち
+      { kind: "flycheep", x: 138, y: 7 }, // 2026-11-24: 密度上げ。ジュゲム (x=145) の手前の上空
       { kind: "flycheep", x: 150, y: 7 },
       { kind: "goomba", x: 155, y: 13 },
       { kind: "paragoomba", x: 160, y: 13 },
@@ -577,8 +582,8 @@ export const MARIO3_LEVELS: LevelSpec3[] = [
   },
   {
     id: "1-4",
-    name: "ワールド 1-4 すいちゅうのどうくつ",
-    theme: "water",
+    name: "ワールド 1-4 プクプクのどうくつ",
+    theme: "day",
     timeLimit: 400,
     width: 240,
     ground: [[0, 239]],
@@ -588,7 +593,7 @@ export const MARIO3_LEVELS: LevelSpec3[] = [
       { x: 50, y: 9, kind: "question" },
       { x: 80, y: 9, kind: "question" },
       { x: 85, y: 11, kind: "note" },
-      { x: 100, y: 9, kind: "fire" },
+      { x: 100, y: 9, kind: "question" }, // 2026-11-24: ファイア→? (アイテムを減らす)。キノコ (x=30) だけ残す
       { x: 120, y: 9, kind: "question" },
       { x: 150, y: 9, kind: "hidden1up" },
       { x: 160, y: 9, kind: "question" },
@@ -610,33 +615,37 @@ export const MARIO3_LEVELS: LevelSpec3[] = [
       ...coinRow(45, 10, 4),
       ...coinRow(70, 8, 5),
       ...coinRow(105, 10, 4),
+      ...coinRow(110, 8, 4), // 2026-11-24: コインを増やす
       ...coinRow(130, 8, 4),
       ...coinRow(165, 10, 4),
       ...coinRow(195, 8, 4),
     ],
     enemies: [
       { kind: "goomba", x: 10, y: 13 },
-      { kind: "cheep", x: 30, y: 9 },
+      { kind: "goomba", x: 15, y: 13 }, // 2026-11-24: 密度上げ (M-18 で草原化したので陸の敵を追加)
+      { kind: "flycheep", x: 30, y: 9 }, // 2026-11-24: プクプク→空飛ぶプクプク (M-18。陸の面では飛ぶ魚)
       { kind: "piranha", x: 40, y: 13 },
       { kind: "blooper", x: 50, y: 7 },
-      { kind: "cheep", x: 60, y: 8 },
+      { kind: "flycheep", x: 60, y: 8 },
       { kind: "flycheep", x: 70, y: 8 },
-      { kind: "cheep", x: 90, y: 10 },
+      { kind: "flycheep", x: 90, y: 10 },
       { kind: "blooper", x: 100, y: 7 },
-      { kind: "cheep", x: 120, y: 8 },
+      { kind: "turtle", x: 110, y: 13 }, // 2026-11-24: 密度上げ。ノコノコを追加
+      { kind: "flycheep", x: 120, y: 8 },
       { kind: "flycheep", x: 130, y: 7 },
       { kind: "piranha", x: 140, y: 13 },
-      { kind: "cheep", x: 150, y: 9 },
+      { kind: "flycheep", x: 150, y: 9 },
       { kind: "blooper", x: 160, y: 7 },
+      { kind: "paragoomba", x: 185, y: 13 }, // 2026-11-24: 密度上げ。土管 (x=180) の先
       { kind: "flycheep", x: 190, y: 8 },
       { kind: "blooper", x: 200, y: 7 },
       { kind: "piranha", x: 210, y: 13 },
       { kind: "goomba", x: 225, y: 13 },
       { kind: "goomba", x: 232, y: 13 },
     ],
-    checkpointX: 120,
+    // 2026-11-24: 中間チェックポイントを外す (M-17。本家 SMB3 には中間ポイントがない)。1-1〜1-3 のみ残す。
     lifts: [
-      // 水中を横に漂う足場 (2 個)。泳ぎの休憩所になる。
+      // どうくつを横に漂う足場 (2 個)。休憩所になる。
       { x: 65, y: 11, w: 3, axis: "x", range: 4, speed: 35 },
       { x: 165, y: 10, w: 2, axis: "x", range: 4, speed: 40 },
     ],
@@ -656,7 +665,7 @@ export const MARIO3_LEVELS: LevelSpec3[] = [
       { x: 40, y: 9, kind: "question" },
       { x: 65, y: 9, kind: "hard" },
       { x: 70, y: 9, kind: "question" },
-      { x: 80, y: 9, kind: "fire" },
+      { x: 80, y: 9, kind: "question" }, // 2026-11-24: ファイア→? (アイテムを減らす)。キノコ (x=25) だけ残す
       { x: 95, y: 9, kind: "hard" },
       { x: 100, y: 9, kind: "question" },
       { x: 125, y: 9, kind: "hard" },
@@ -671,22 +680,28 @@ export const MARIO3_LEVELS: LevelSpec3[] = [
       ...coinArc(101, 8, 3),
       ...coinArc(146, 8, 3),
       ...coinRow(45, 8, 4),
+      ...coinRow(20, 8, 4), // 2026-11-24: コインを増やす
       ...coinRow(115, 8, 4),
     ],
     enemies: [
       { kind: "goomba", x: 10, y: 13 },
+      { kind: "goomba", x: 15, y: 13 }, // 2026-11-24: 密度上げ
       { kind: "drybones", x: 20, y: 13 },
+      { kind: "drybones", x: 30, y: 13 }, // 2026-11-24: 密度上げ。ドッスン (x=35) の手前
       { kind: "thwomp", x: 35, y: 7 },
       { kind: "boo", x: 45, y: 13 },
       { kind: "drybones", x: 50, y: 13 },
       { kind: "buzzy", x: 60, y: 13 },
+      { kind: "boo", x: 70, y: 13 }, // 2026-11-24: 密度上げ。ドッスン (x=75) の手前
       { kind: "thwomp", x: 75, y: 7 },
       { kind: "drybones", x: 85, y: 13 },
       { kind: "boo", x: 90, y: 13 },
+      { kind: "drybones", x: 105, y: 13 }, // 2026-11-24: 密度上げ。ドッスン (x=115) の手前
       { kind: "buzzy", x: 110, y: 13 },
       { kind: "thwomp", x: 115, y: 7 },
       { kind: "goomba", x: 120, y: 13 },
       { kind: "drybones", x: 125, y: 13 },
+      { kind: "goomba", x: 130, y: 13 }, // 2026-11-24: 密度上げ
     ],
     firebars: [
       { x: 30, y: 9, len: 3, speed: 1.84, dir: 1 },
@@ -694,13 +709,13 @@ export const MARIO3_LEVELS: LevelSpec3[] = [
       { x: 95, y: 9, len: 3, speed: 1.84, dir: 1 },
       { x: 125, y: 9, len: 4, speed: 2.58, dir: -1 },
     ],
-    checkpointX: 100,
+    // 2026-11-24: 中間チェックポイントを外す (M-17)。
     goalBoxX: null,
     boss: { roomStart: 150, roomEnd: 178, difficulty: 1 },
   },
 ];
 
-// ワールド 2 (砂漠の国)・ワールド 3 (氷の国) を MARIO3_LEVELS に追加する。
+// ワールド 2 (砂漠の国)・ワールド 3 (海の国) を MARIO3_LEVELS に追加する。
 MARIO3_LEVELS.push(
   {
     id: "2-1",
@@ -717,7 +732,7 @@ MARIO3_LEVELS.push(
       { x: 59, y: 11, kind: "note" },
       { x: 60, y: 9, kind: "multicoin" },
       { x: 70, y: 9, kind: "question" },
-      { x: 70, y: 5, kind: "leaf" },
+      { x: 70, y: 5, kind: "question" }, // 2026-11-24: このは→? (アイテムを減らす)。キノコ (x=15) だけ残す
       { x: 90, y: 11, kind: "note" },
       { x: 120, y: 9, kind: "question" },
       { x: 140, y: 9, kind: "hidden1up" },
@@ -748,32 +763,39 @@ MARIO3_LEVELS.push(
       ...coinArc(176, 8, 3),
       ...coinRow(20, 8, 4),
       ...coinRow(95, 5, 4),
+      ...coinRow(135, 5, 4), // 2026-11-24: コインを増やす
       ...coinRow(150, 8, 5),
       ...coinRow(200, 8, 4),
     ],
     enemies: [
       { kind: "goomba", x: 12, y: 13 },
+      { kind: "goomba", x: 18, y: 13 }, // 2026-11-24: 密度上げ
       { kind: "bobomb", x: 25, y: 13 },
       { kind: "spiny", x: 40, y: 13 },
       { kind: "turtle", x: 42, y: 13 },
+      { kind: "spiny", x: 48, y: 13 }, // 2026-11-24: 密度上げ。土管 (x=45) の先
       { kind: "goomba", x: 55, y: 13 },
       { kind: "bobomb", x: 70, y: 13 },
       { kind: "spiny", x: 80, y: 13 },
       { kind: "turtle", x: 90, y: 13 },
       { kind: "hammer", x: 95, y: 13 },
+      { kind: "goomba", x: 108, y: 13 }, // 2026-11-24: 密度上げ。ピラミッド (x=100-107) の出口
       { kind: "goomba", x: 112, y: 13 },
       { kind: "bobomb", x: 115, y: 13 },
+      { kind: "bobomb", x: 125, y: 13 }, // 2026-11-24: 密度上げ。幅 3 の穴 (121-123) の出口
       { kind: "spiny", x: 130, y: 13 },
       { kind: "goomba", x: 135, y: 13 },
       { kind: "hammer", x: 145, y: 13 },
       { kind: "bobomb", x: 150, y: 13 },
+      { kind: "paragoomba", x: 155, y: 13 }, // 2026-11-24: 密度上げ。砲台 (x=160) の手前
       { kind: "turtle", x: 165, y: 13 },
       { kind: "bobomb", x: 190, y: 13 },
       { kind: "hammer", x: 200, y: 13 },
       { kind: "spiny", x: 205, y: 13 },
+      { kind: "goomba", x: 215, y: 13 }, // 2026-11-24: 密度上げ。ゴール前の最後の壁
       { kind: "goomba", x: 220, y: 13 },
     ],
-    checkpointX: 115,
+    // 2026-11-24: 中間チェックポイントを外す (M-17)。
     goalBoxX: 220,
   },
   {
@@ -793,7 +815,7 @@ MARIO3_LEVELS.push(
       { x: 80, y: 9, kind: "question" },
       { x: 85, y: 9, kind: "hard" },
       { x: 90, y: 9, kind: "question" },
-      { x: 90, y: 5, kind: "leaf" },
+      { x: 90, y: 5, kind: "question" }, // 2026-11-24: このは→? (アイテムを減らす)。キノコ (x=20) だけ残す
       { x: 110, y: 9, kind: "question" },
       { x: 130, y: 9, kind: "question" },
       { x: 145, y: 9, kind: "hard" },
@@ -815,28 +837,34 @@ MARIO3_LEVELS.push(
       ...coinArc(151, 8, 3),
       ...coinArc(201, 8, 3),
       ...coinRow(25, 8, 4),
+      ...coinRow(100, 5, 4), // 2026-11-24: コインを増やす
       ...coinRow(115, 5, 4),
       ...coinRow(185, 8, 5),
     ],
     enemies: [
+      { kind: "drybones", x: 15, y: 13 }, // 2026-11-24: 密度上げ
       { kind: "boo", x: 20, y: 13 },
       { kind: "drybones", x: 30, y: 13 },
       { kind: "buzzy", x: 40, y: 13 },
       { kind: "thwomp", x: 45, y: 7 },
       { kind: "boo", x: 60, y: 13 },
       { kind: "spiny", x: 70, y: 13 },
+      { kind: "drybones", x: 75, y: 13 }, // 2026-11-24: 密度上げ
       { kind: "drybones", x: 80, y: 13 },
       { kind: "boo", x: 90, y: 13 },
       { kind: "buzzy", x: 100, y: 13 },
       { kind: "thwomp", x: 110, y: 7 },
       { kind: "boo", x: 120, y: 13 },
+      { kind: "boo", x: 125, y: 13 }, // 2026-11-24: 密度上げ
       { kind: "drybones", x: 135, y: 13 },
       { kind: "spiny", x: 140, y: 13 },
       { kind: "buzzy", x: 160, y: 13 },
       { kind: "thwomp", x: 165, y: 7 },
       { kind: "boo", x: 170, y: 13 },
+      { kind: "thwomp", x: 185, y: 7 }, // 2026-11-24: 密度上げ。土管 (x=175) の先
       { kind: "spiny", x: 190, y: 13 },
       { kind: "thwomp", x: 195, y: 7 },
+      { kind: "drybones", x: 210, y: 13 }, // 2026-11-24: 密度上げ。ゴール前の最後の壁
       { kind: "drybones", x: 220, y: 13 },
     ],
     firebars: [
@@ -844,7 +872,7 @@ MARIO3_LEVELS.push(
       { x: 85, y: 9, len: 3, speed: 2.58, dir: 1 },
       { x: 145, y: 9, len: 3, speed: 1.84, dir: -1 },
     ],
-    checkpointX: 120,
+    // 2026-11-24: 中間チェックポイントを外す (M-17)。
     lifts: [
       // 穴 [51-56] を渡る水平リフト。ドッスンの真下でタイミングが要る。
       { x: 52, y: 11, w: 3, axis: "x", range: 3, speed: 40 },
@@ -853,8 +881,8 @@ MARIO3_LEVELS.push(
   },
   {
     id: "2-3",
-    name: "ワールド 2-3 巨大な丘",
-    theme: "giant",
+    name: "ワールド 2-3 さばくの大きな丘",
+    theme: "desert",
     timeLimit: 300,
     width: 230,
     ground: [[0, 55], [59, 110], [117, 165], [170, 229]],
@@ -867,7 +895,7 @@ MARIO3_LEVELS.push(
       { x: 47, y: 11, kind: "hard" },
       { x: 55, y: 9, kind: "question" },
       { x: 70, y: 9, kind: "question" },
-      { x: 75, y: 5, kind: "leaf" },
+      { x: 75, y: 5, kind: "question" }, // 2026-11-24: このは→? (アイテムを減らす)。キノコ (x=15) だけ残す
       { x: 90, y: 9, kind: "question" },
       { x: 100, y: 9, kind: "multicoin" },
       { x: 109, y: 11, kind: "note" },
@@ -896,14 +924,17 @@ MARIO3_LEVELS.push(
       ...cloudDeck(111, 9, 6).coins,
       ...coinRow(20, 8, 4),
       ...coinRow(85, 5, 4),
+      ...coinRow(95, 5, 4), // 2026-11-24: コインを増やす
       ...coinRow(190, 8, 5),
     ],
     enemies: [
       { kind: "goomba", x: 15, y: 13, giant: true },
+      { kind: "goomba", x: 20, y: 13, giant: true }, // 2026-11-24: 密度上げ
       { kind: "paragoomba", x: 25, y: 13, giant: true },
       { kind: "goomba", x: 30, y: 13, giant: true },
       { kind: "thwomp", x: 35, y: 7 },
       { kind: "turtle", x: 40, y: 13, giant: true },
+      { kind: "turtle", x: 48, y: 13, giant: true }, // 2026-11-24: 密度上げ。土管 (x=45) の先
       { kind: "bobomb", x: 50, y: 13, giant: true },
       { kind: "paragoomba", x: 60, y: 13, giant: true },
       { kind: "goomba", x: 70, y: 13, giant: true },
@@ -911,15 +942,18 @@ MARIO3_LEVELS.push(
       { kind: "thwomp", x: 90, y: 7 },
       { kind: "goomba", x: 95, y: 13, giant: true },
       { kind: "paragoomba", x: 100, y: 13, giant: true },
+      { kind: "goomba", x: 108, y: 13, giant: true }, // 2026-11-24: 密度上げ。土管 (x=105) の先
       { kind: "bobomb", x: 120, y: 13, giant: true },
       { kind: "turtle", x: 130, y: 13, giant: true },
       { kind: "goomba", x: 140, y: 13, giant: true },
       { kind: "thwomp", x: 145, y: 7 },
       { kind: "paragoomba", x: 150, y: 13, giant: true },
       { kind: "bobomb", x: 160, y: 13, giant: true },
+      { kind: "bobomb", x: 178, y: 13, giant: true }, // 2026-11-24: 密度上げ。階段 (x=175-177) の出口
       { kind: "turtle", x: 185, y: 13, giant: true },
+      { kind: "goomba", x: 210, y: 13, giant: true }, // 2026-11-24: 密度上げ。ゴール前の最後の壁
     ],
-    checkpointX: 118,
+    // 2026-11-24: 中間チェックポイントを外す (M-17)。
     lifts: [
       // 巨大な丘を登る垂直リフト。頂上から右の地面へ飛ぶ。
       { x: 185, y: 12, w: 2, axis: "y", range: 4, speed: 35 },
@@ -941,7 +975,7 @@ MARIO3_LEVELS.push(
       { x: 55, y: 9, kind: "hard" },
       { x: 70, y: 9, kind: "question" },
       { x: 80, y: 9, kind: "hard" },
-      { x: 85, y: 9, kind: "fire" },
+      { x: 85, y: 9, kind: "question" }, // 2026-11-24: ファイア→? (アイテムを減らす)。キノコ (x=25) だけ残す
       { x: 100, y: 9, kind: "question" },
       { x: 110, y: 9, kind: "hard" },
       { x: 115, y: 9, kind: "question" },
@@ -964,24 +998,29 @@ MARIO3_LEVELS.push(
       ...coinArc(141, 8, 3),
       ...coinArc(161, 8, 3),
       ...coinRow(60, 8, 4),
+      ...coinRow(95, 5, 4), // 2026-11-24: コインを増やす
       ...coinRow(120, 8, 4),
     ],
     enemies: [
+      { kind: "drybones", x: 15, y: 13 }, // 2026-11-24: 密度上げ
       { kind: "drybones", x: 20, y: 13 },
       { kind: "boo", x: 25, y: 13 },
       { kind: "thwomp", x: 35, y: 7 },
       { kind: "bobomb", x: 40, y: 13 },
       { kind: "buzzy", x: 52, y: 13 },
+      { kind: "drybones", x: 57, y: 13 }, // 2026-11-24: 密度上げ。階段 (x=60-62) の手前
       { kind: "drybones", x: 65, y: 13 },
       { kind: "thwomp", x: 70, y: 7 },
       { kind: "boo", x: 85, y: 13 },
       { kind: "drybones", x: 90, y: 13 },
+      { kind: "thwomp", x: 95, y: 7 }, // 2026-11-24: 密度上げ。幅 3 の穴 (96-98) の手前
       { kind: "bobomb", x: 100, y: 13 },
       { kind: "thwomp", x: 105, y: 7 },
       { kind: "buzzy", x: 115, y: 13 },
       { kind: "boo", x: 120, y: 13 },
       { kind: "drybones", x: 125, y: 13 },
       { kind: "thwomp", x: 135, y: 7 },
+      { kind: "goomba", x: 158, y: 13 }, // 2026-11-24: 密度上げ。ボス部屋 (x=165) の手前
     ],
     firebars: [
       // 1-F の 4 本から 6 本に増量。速度・向きを交互にする。
@@ -992,14 +1031,14 @@ MARIO3_LEVELS.push(
       { x: 130, y: 9, len: 3, speed: 2.58, dir: 1 },
       { x: 155, y: 9, len: 4, speed: 1.84, dir: -1 },
     ],
-    checkpointX: 100,
+    // 2026-11-24: 中間チェックポイントを外す (M-17)。
     goalBoxX: null,
     boss: { roomStart: 165, roomEnd: 196, difficulty: 2 },
   },
   {
     id: "3-1",
-    name: "ワールド 3-1 こおりの丘",
-    theme: "ice",
+    name: "ワールド 3-1 うみべの丘",
+    theme: "water",
     timeLimit: 300,
     width: 230,
     ground: [[0, 45], [50, 95], [102, 150], [154, 200], [206, 229]],
@@ -1009,7 +1048,7 @@ MARIO3_LEVELS.push(
       { x: 25, y: 9, kind: "question" },
       { x: 35, y: 9, kind: "question" },
       { x: 75, y: 9, kind: "question" },
-      { x: 75, y: 5, kind: "leaf" },
+      { x: 75, y: 5, kind: "question" }, // 2026-11-24: このは→? (アイテムを減らす)。キノコ (x=15) とスター (x=148) を残す
       { x: 94, y: 11, kind: "note" },
       ...cloudDeck(60, 9, 4).blocks,
       ...cloudDeck(96, 9, 6).blocks,
@@ -1043,36 +1082,364 @@ MARIO3_LEVELS.push(
       ...cloudDeck(96, 9, 6).coins,
       ...cloudDeck(130, 6, 5).coins,
       ...coinRow(20, 8, 4),
+      ...coinRow(100, 5, 4), // 2026-11-24: コインを増やす
       ...coinRow(185, 8, 5),
     ],
     enemies: [
       { kind: "goomba", x: 12, y: 13 },
+      { kind: "turtle", x: 18, y: 13 }, // 2026-11-24: 密度上げ
       { kind: "turtle", x: 25, y: 13 },
       { kind: "goomba", x: 35, y: 13 },
       { kind: "paragoomba", x: 45, y: 13 },
+      { kind: "cheep", x: 48, y: 8 }, // 2026-11-24: 海らしくプクプクを追加 (M-18 で水テーマ化)。幅 4 の穴 (46-49) の上
       { kind: "spiny", x: 55, y: 13 },
       { kind: "buzzy", x: 65, y: 13 },
       { kind: "goomba", x: 70, y: 13 },
       { kind: "turtle", x: 85, y: 13 },
       { kind: "flyer", x: 90, y: 7 },
+      { kind: "cheep", x: 103, y: 8 }, // 2026-11-24: 海らしくプクプクを追加。幅 6 の穴 (96-101) の出口
       { kind: "paragoomba", x: 105, y: 13 },
+      { kind: "spiny", x: 112, y: 13 }, // 2026-11-24: 密度上げ。階段 (x=110-111) の出口
       { kind: "spiny", x: 115, y: 13 },
       { kind: "goomba", x: 120, y: 13 },
       { kind: "turtle", x: 145, y: 13 },
+      { kind: "cheep", x: 152, y: 8 }, // 2026-11-24: 海らしくプクプクを追加。幅 3 の穴 (151-153) の上
       { kind: "buzzy", x: 155, y: 13 },
       { kind: "paragoomba", x: 160, y: 13 },
       { kind: "flyer", x: 165, y: 7 },
       { kind: "spiny", x: 175, y: 13 },
+      { kind: "blooper", x: 180, y: 7 }, // 2026-11-24: 海らしくゲッソーを追加。土管 (x=180) の上空
       { kind: "turtle", x: 185, y: 13 },
       { kind: "buzzy", x: 198, y: 13 },
       { kind: "goomba", x: 215, y: 13 },
     ],
-    checkpointX: 115,
+    // 2026-11-24: 中間チェックポイントを外す (M-17)。
     lifts: [
-      // 穴 [201-205] を渡る水平リフト (氷の滑りと合わせてタイミングが要る)。
+      // 穴 [201-205] を渡る水平リフト (泳ぎながらタイミングが要る)。
       { x: 202, y: 11, w: 3, axis: "x", range: 2, speed: 40 },
       // 高い雲の足場 (y=6) へ上がる垂直リフト。
       { x: 130, y: 12, w: 2, axis: "y", range: 4, speed: 35 },
+    ],
+    goalBoxX: 220,
+  },
+);
+
+// ワールド 4 (巨大の国)・ワールド 5 (空の国)・ワールド 7 (土管の国) を追加する (2026-11-24)。
+// 本家 SMB3 は全 8 ワールド・約 88〜90 面だが、ここでは各ワールドの 1 面目から増やす。
+// 既存の慣習に従う: 穴は最大 6 マス、h=4 の土管には y=11 の踏み台、ゴール前は 6 マス以上の平地、
+// 雲の足場は y=9/6/3 の 3 段。本家 SMB3 に中間チェックポイントはないので付けない (M-17)。
+// パワーアップは各面キノコ 1 個だけに絞り、残りは ? ブロック (コイン) とコイン列にする。
+MARIO3_LEVELS.push(
+  {
+    id: "4-1",
+    name: "ワールド 4-1 きょだいな丘",
+    theme: "giant",
+    timeLimit: 300,
+    width: 230,
+    ground: [[0, 55], [61, 115], [121, 170], [176, 229]],
+    blocks: [
+      { x: 10, y: 9, kind: "question" },
+      { x: 15, y: 5, kind: "mushroom" },
+      { x: 20, y: 9, kind: "brick" },
+      { x: 21, y: 9, kind: "question" },
+      { x: 22, y: 9, kind: "brick" },
+      { x: 30, y: 9, kind: "question" },
+      { x: 35, y: 9, kind: "brick" },
+      { x: 36, y: 9, kind: "brick" },
+      { x: 37, y: 9, kind: "question" },
+      { x: 50, y: 9, kind: "question" },
+      { x: 54, y: 11, kind: "note" },
+      { x: 65, y: 9, kind: "question" },
+      { x: 70, y: 9, kind: "brick" },
+      { x: 71, y: 9, kind: "multicoin" },
+      { x: 72, y: 9, kind: "brick" },
+      { x: 80, y: 9, kind: "question" },
+      { x: 85, y: 11, kind: "hard" },
+      { x: 85, y: 9, kind: "hard" }, // ファイアバーの支点 (下の y=11 と合わせて 2 段の柱)
+      { x: 95, y: 9, kind: "question" },
+      { x: 100, y: 9, kind: "hidden1up" },
+      { x: 104, y: 11, kind: "hard" }, // h=4 の土管 (x=105) の踏み台
+      { x: 107, y: 11, kind: "hard" }, // 同上 (右側)
+      { x: 110, y: 11, kind: "note" },
+      { x: 125, y: 9, kind: "question" },
+      { x: 130, y: 9, kind: "brick" },
+      { x: 131, y: 9, kind: "brick" },
+      { x: 132, y: 9, kind: "question" },
+      { x: 145, y: 9, kind: "question" },
+      { x: 148, y: 11, kind: "note" },
+      { x: 160, y: 9, kind: "question" },
+      { x: 165, y: 9, kind: "brick" },
+      { x: 166, y: 9, kind: "question" },
+      { x: 167, y: 9, kind: "brick" },
+      { x: 180, y: 9, kind: "question" },
+      { x: 190, y: 9, kind: "question" },
+      { x: 200, y: 9, kind: "question" },
+      { x: 210, y: 9, kind: "question" },
+      // 巨大な丘 (本家 4-1 の大きな地形): 高さ 5 のピラミッドと高さ 3・4 の丘。
+      ...stairBlocks(40, true, 5),
+      ...stairBlocks(45, false, 5),
+      ...stairBlocks(135, true, 3),
+      ...stairBlocks(195, true, 4),
+      ...stairBlocks(199, false, 4),
+    ],
+    pipes: [
+      { x: 25, h: 2 },
+      { x: 75, h: 3 },
+      { x: 105, h: 4 },
+      { x: 140, h: 3 },
+      { x: 185, h: 2 },
+      { x: 205, h: 3 }, // 2026-11-24: x=215 はゴール (x=220) の前 6 マスにかかるため x=205 に移動
+    ],
+    cannons: [{ x: 150, h: 2 }],
+    coins: [
+      ...coinArc(56, 8, 3),
+      ...coinArc(116, 8, 3),
+      ...coinArc(171, 8, 3),
+      ...coinRow(15, 8, 4),
+      ...coinRow(90, 5, 4),
+      ...coinRow(155, 8, 5),
+      ...coinRow(205, 8, 4),
+    ],
+    enemies: [
+      { kind: "goomba", x: 12, y: 13, giant: true },
+      { kind: "paragoomba", x: 18, y: 13, giant: true },
+      { kind: "turtle", x: 28, y: 13, giant: true },
+      { kind: "goomba", x: 33, y: 13, giant: true },
+      { kind: "thwomp", x: 38, y: 7 },
+      { kind: "bobomb", x: 62, y: 13, giant: true },
+      { kind: "paragoomba", x: 68, y: 13, giant: true },
+      { kind: "turtle", x: 70, y: 13, giant: true },
+      { kind: "spiny", x: 78, y: 13 },
+      { kind: "goomba", x: 82, y: 13, giant: true },
+      { kind: "paragoomba", x: 90, y: 13, giant: true },
+      { kind: "turtle", x: 98, y: 13, giant: true },
+      { kind: "bobomb", x: 108, y: 13, giant: true },
+      { kind: "goomba", x: 112, y: 13, giant: true },
+      { kind: "thwomp", x: 118, y: 7 },
+      { kind: "paragoomba", x: 125, y: 13, giant: true },
+      { kind: "turtle", x: 132, y: 13, giant: true },
+      { kind: "goomba", x: 142, y: 13, giant: true },
+      { kind: "bobomb", x: 152, y: 13, giant: true },
+      { kind: "paragoomba", x: 158, y: 13, giant: true },
+      { kind: "turtle", x: 165, y: 13, giant: true },
+      { kind: "goomba", x: 180, y: 13, giant: true },
+      { kind: "paragoomba", x: 190, y: 13, giant: true },
+      { kind: "turtle", x: 204, y: 13, giant: true },
+      { kind: "bobomb", x: 208, y: 13, giant: true },
+      { kind: "goomba", x: 212, y: 13, giant: true },
+    ],
+    firebars: [
+      // 巨大な丘のファイアバー。支点の hard ブロックも blocks に置く。
+      { x: 85, y: 9, len: 3, speed: 2.58, dir: 1 },
+    ],
+    lifts: [
+      // 幅 5 の穴 (56-60) を渡る水平リフト。
+      { x: 56, y: 11, w: 2, axis: "x", range: 3, speed: 40 },
+      // 幅 5 の穴 (116-120) を渡る水平リフト。
+      { x: 116, y: 11, w: 3, axis: "x", range: 3, speed: 35 },
+      // 幅 5 の穴 (171-175) で上下する垂直リフト。
+      { x: 171, y: 12, w: 2, axis: "y", range: 4, speed: 35 },
+    ],
+    goalBoxX: 220,
+  },
+  {
+    id: "5-1",
+    name: "ワールド 5-1 くものうえのさんぽみち",
+    theme: "sky",
+    timeLimit: 300,
+    width: 230,
+    ground: [[0, 35], [40, 80], [86, 130], [136, 180], [186, 229]],
+    blocks: [
+      { x: 10, y: 9, kind: "question" },
+      { x: 15, y: 5, kind: "mushroom" },
+      { x: 20, y: 11, kind: "note" },
+      { x: 30, y: 9, kind: "question" },
+      ...cloudDeck(36, 9, 4).blocks,
+      { x: 50, y: 9, kind: "question" },
+      { x: 60, y: 11, kind: "note" },
+      ...cloudDeck(60, 6, 4).blocks,
+      { x: 70, y: 9, kind: "question" },
+      ...cloudDeck(82, 9, 4).blocks,
+      { x: 90, y: 9, kind: "question" },
+      { x: 100, y: 11, kind: "note" },
+      ...cloudDeck(100, 6, 5).blocks,
+      { x: 110, y: 9, kind: "question" },
+      ...cloudDeck(132, 9, 4).blocks,
+      { x: 140, y: 9, kind: "question" },
+      { x: 148, y: 11, kind: "note" },
+      { x: 148, y: 5, kind: "hidden1up" }, // 音符ブロック (y=11) で跳ねて見つける隠し 1UP
+      { x: 160, y: 9, kind: "question" },
+      { x: 170, y: 11, kind: "note" },
+      ...cloudDeck(170, 3, 5).blocks,
+      { x: 180, y: 9, kind: "question" },
+      ...cloudDeck(186, 6, 4).blocks,
+      { x: 190, y: 9, kind: "question" },
+      { x: 200, y: 9, kind: "multicoin" },
+      ...cloudDeck(205, 9, 4).blocks,
+      { x: 210, y: 9, kind: "question" },
+    ],
+    pipes: [{ x: 55, h: 2 }],
+    cannons: [{ x: 195, h: 2 }],
+    coins: [
+      ...cloudDeck(36, 9, 4).coins,
+      ...cloudDeck(60, 6, 4).coins,
+      ...cloudDeck(82, 9, 4).coins,
+      ...cloudDeck(100, 6, 5).coins,
+      ...cloudDeck(132, 9, 4).coins,
+      ...cloudDeck(170, 3, 5).coins,
+      ...cloudDeck(186, 6, 4).coins,
+      ...cloudDeck(205, 9, 4).coins,
+      ...coinRow(25, 8, 4),
+      ...coinRow(120, 8, 4),
+      ...coinRow(175, 8, 5),
+    ],
+    enemies: [
+      { kind: "paragoomba", x: 12, y: 13 },
+      { kind: "flyer", x: 20, y: 6 },
+      { kind: "paragoomba", x: 25, y: 13 },
+      { kind: "flycheep", x: 38, y: 7 },
+      { kind: "paragoomba", x: 45, y: 13 },
+      { kind: "flyer", x: 55, y: 6 },
+      { kind: "paragoomba", x: 60, y: 13 },
+      { kind: "lakitu", x: 70, y: 3 },
+      { kind: "flycheep", x: 75, y: 7 },
+      { kind: "flyer", x: 83, y: 6 },
+      { kind: "goomba", x: 90, y: 13 },
+      { kind: "flyer", x: 105, y: 6 },
+      { kind: "paragoomba", x: 110, y: 13 },
+      { kind: "lakitu", x: 120, y: 3 },
+      { kind: "flycheep", x: 125, y: 7 },
+      { kind: "paragoomba", x: 130, y: 13 },
+      { kind: "goomba", x: 140, y: 13 },
+      { kind: "flyer", x: 150, y: 6 },
+      { kind: "paragoomba", x: 155, y: 13 },
+      { kind: "flycheep", x: 160, y: 7 },
+      { kind: "paragoomba", x: 165, y: 13 },
+      { kind: "lakitu", x: 175, y: 3 },
+      { kind: "flyer", x: 185, y: 6 },
+      { kind: "paragoomba", x: 190, y: 13 },
+      { kind: "flycheep", x: 205, y: 7 },
+    ],
+    lifts: [
+      // 幅 5 の穴 (81-85) を渡る水平リフト。雲の足場 (y=9) の下を横切る。
+      { x: 81, y: 11, w: 3, axis: "x", range: 3, speed: 35 },
+      // 幅 5 の穴 (131-135) を渡る水平リフト。雲の足場 (y=9) の下を横切る。
+      { x: 131, y: 11, w: 3, axis: "x", range: 3, speed: 40 },
+      // 幅 5 の穴 (181-185) を渡る水平リフト。
+      { x: 181, y: 11, w: 2, axis: "x", range: 3, speed: 35 },
+    ],
+    goalBoxX: 220,
+  },
+  {
+    id: "7-1",
+    name: "ワールド 7-1 ドカンだらけの丘",
+    theme: "pipe",
+    timeLimit: 300,
+    width: 230,
+    ground: [[0, 60], [66, 120], [126, 180], [186, 229]],
+    blocks: [
+      { x: 10, y: 9, kind: "question" },
+      { x: 15, y: 5, kind: "mushroom" },
+      { x: 20, y: 9, kind: "brick" },
+      { x: 21, y: 9, kind: "question" },
+      { x: 22, y: 9, kind: "brick" },
+      { x: 30, y: 9, kind: "question" },
+      { x: 40, y: 9, kind: "question" },
+      { x: 44, y: 11, kind: "hard" }, // h=4 の土管 (x=45) の踏み台
+      { x: 47, y: 11, kind: "hard" }, // 同上 (右側)
+      { x: 50, y: 9, kind: "question" },
+      { x: 55, y: 11, kind: "note" },
+      { x: 75, y: 9, kind: "hidden1up" },
+      { x: 78, y: 11, kind: "hard" }, // h=4 の土管 (x=80) の踏み台
+      { x: 82, y: 11, kind: "hard" }, // 同上 (右側)
+      { x: 85, y: 11, kind: "hard" },
+      { x: 85, y: 9, kind: "hard" }, // ファイアバーの支点 (下の y=11 と合わせて 2 段の柱)
+      { x: 90, y: 9, kind: "question" },
+      { x: 100, y: 9, kind: "question" },
+      { x: 115, y: 11, kind: "note" },
+      { x: 130, y: 9, kind: "question" }, // h=2 の土管 (x=130) の上
+      { x: 140, y: 9, kind: "brick" },
+      { x: 141, y: 9, kind: "multicoin" },
+      { x: 142, y: 9, kind: "brick" },
+      { x: 148, y: 11, kind: "hard" }, // h=4 の土管 (x=150) の踏み台
+      { x: 152, y: 11, kind: "hard" }, // 同上 (右側)
+      { x: 160, y: 9, kind: "question" },
+      { x: 168, y: 11, kind: "note" },
+      { x: 170, y: 11, kind: "hard" },
+      { x: 170, y: 9, kind: "hard" }, // ファイアバーの支点 (下の y=11 と合わせて 2 段の柱)
+      { x: 190, y: 9, kind: "question" }, // h=2 の土管 (x=190) の上
+      { x: 200, y: 9, kind: "question" },
+      { x: 210, y: 9, kind: "question" },
+      ...stairBlocks(38, true, 2),
+      ...stairBlocks(145, false, 2),
+    ],
+    pipes: [
+      { x: 12, h: 2 },
+      { x: 25, h: 3 },
+      { x: 35, h: 2 },
+      { x: 45, h: 4 },
+      { x: 58, h: 2 },
+      { x: 70, h: 3 },
+      { x: 80, h: 4 },
+      { x: 95, h: 2 },
+      { x: 110, h: 3 },
+      { x: 130, h: 2 },
+      { x: 150, h: 4 },
+      { x: 165, h: 3 },
+      { x: 190, h: 2 },
+      { x: 205, h: 3 },
+    ],
+    cannons: [{ x: 100, h: 2 }],
+    coins: [
+      ...coinArc(61, 8, 3),
+      ...coinArc(121, 8, 3),
+      ...coinArc(181, 8, 3),
+      ...coinRow(15, 8, 4),
+      ...coinRow(90, 5, 4),
+      ...coinRow(155, 8, 5),
+      ...coinRow(195, 8, 4),
+    ],
+    enemies: [
+      { kind: "goomba", x: 10, y: 13 }, // 2026-11-24: x=12 は土管 (x=12) と重なるため x=10 に移動
+      { kind: "turtle", x: 18, y: 13 },
+      { kind: "piranha", x: 25, y: 13 },
+      { kind: "goomba", x: 28, y: 13 },
+      { kind: "buzzy", x: 33, y: 13 },
+      { kind: "goomba", x: 37, y: 13 },
+      { kind: "piranha", x: 45, y: 13 },
+      { kind: "paragoomba", x: 48, y: 13 },
+      { kind: "spiny", x: 52, y: 13 },
+      { kind: "flyer", x: 63, y: 6 },
+      { kind: "piranha", x: 70, y: 13 },
+      { kind: "goomba", x: 75, y: 13 },
+      { kind: "piranha", x: 80, y: 13 },
+      { kind: "buzzy", x: 88, y: 13 },
+      { kind: "thwomp", x: 108, y: 7 },
+      { kind: "piranha", x: 110, y: 13 },
+      { kind: "bobomb", x: 118, y: 13 },
+      { kind: "goomba", x: 128, y: 13 },
+      { kind: "turtle", x: 135, y: 13 },
+      { kind: "piranha", x: 150, y: 13 },
+      { kind: "spiny", x: 155, y: 13 },
+      { kind: "goomba", x: 160, y: 13 },
+      { kind: "boo", x: 170, y: 13 },
+      { kind: "paragoomba", x: 175, y: 13 },
+      { kind: "turtle", x: 188, y: 13 },
+      { kind: "goomba", x: 195, y: 13 },
+      { kind: "bobomb", x: 208, y: 13 },
+    ],
+    firebars: [
+      // 土管の谷のファイアバー 2 本。支点の hard ブロックも blocks に置く。
+      { x: 85, y: 9, len: 3, speed: 2.58, dir: 1 },
+      { x: 170, y: 9, len: 3, speed: 1.84, dir: -1 },
+    ],
+    lifts: [
+      // 幅 5 の穴 (61-65) を渡る水平リフト。パックン土管 (x=58) の先。
+      { x: 61, y: 11, w: 3, axis: "x", range: 3, speed: 40 },
+      // 幅 5 の穴 (121-125) を渡る水平リフト。
+      { x: 121, y: 11, w: 2, axis: "x", range: 3, speed: 35 },
+      // 幅 5 の穴 (181-185) で上下する垂直リフト。
+      { x: 181, y: 12, w: 2, axis: "y", range: 4, speed: 35 },
     ],
     goalBoxX: 220,
   },

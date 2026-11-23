@@ -68,6 +68,11 @@ import {
 } from "@/lib/illitBgm";
 import { recordMusicPlay } from "@/lib/musicDiscovery";
 import {
+  recordCompleteEvent,
+  recordPlayEvent,
+  recordSkipEvent,
+} from "@/lib/musicPlayLog";
+import {
   useMusicMediaSession,
   type MusicMediaSessionTrack,
 } from "@/lib/useMusicMediaSession";
@@ -78,6 +83,15 @@ const USER_VOLUME_KEY = "xcord:global-music:user-volume";
 const DUCK_KEY = "xcord:global-music:duck-in-games";
 /** ゲーム中に音楽を小さくする倍率 (ユーザー音量 × この値)。 */
 const DUCK_FACTOR = 0.35;
+/** 再生ログ (M-4): スキップ判定。再生開始からこの ms 以内に
+ * 「次へ/前へ」を押したらスキップとして記録する。 */
+const PLAY_LOG_SKIP_MS = 15_000;
+/** 再生ログ (M-4): 自然終了とみなす終端マージン。直前の観測位置が
+ * 曲の終わりからこの秒数以内で曲が変わったら、最後まで聴いたとみなす。 */
+const PLAY_LOG_END_MARGIN_SEC = 2;
+/** 再生ログ (M-4): ユーザーの「次へ/前へ」操作とみなす有効期間。
+ * エンジンは操作直後に ILLIT_PLAYER_EVENT を出すため、3 秒で十分。 */
+const PLAY_LOG_USER_SKIP_WINDOW_MS = 3_000;
 
 interface MiniGeom {
   x: number;
@@ -207,6 +221,14 @@ export default function GlobalMusicMiniPlayer() {
   // 履歴に記録済みの曲 (同じ曲の繰り返しで重複記録しないため)。
   // /music 側も記録するため、recordMusicPlay 側の 30 秒ガードと二重で防ぐ。
   const lastRecordedRef = useRef<string | null>(null);
+  // 再生ログ (M-4) 用の直前観測状態。曲の遷移から自然終了・スキップを判定する。
+  const playLogPrevRef = useRef<{
+    songId: string | null;
+    positionSec: number;
+    durationSec: number;
+  }>({ songId: null, positionSec: 0, durationSec: 0 });
+  // ユーザーが「次へ/前へ」を押した時刻 (自然終了との区別用)。
+  const playLogUserSkipAtRef = useRef<number | null>(null);
   // 停止後に再開するための最後のキュー (/music ページと同じ方式)。
   const lastQueueRef = useRef<{ ids: string[]; index: number; songId: string | null }>({
     ids: [],
@@ -230,6 +252,56 @@ export default function GlobalMusicMiniPlayer() {
     geomRef.current = geom;
   }, [geom]);
 
+  /** 再生ログ (M-4): 曲の遷移を観測して skip / complete を記録する。
+   * エンジン (illitBgm) は自然終了時にだけキューを自動で進めるため、
+   * ユーザーの「次へ/前へ」操作が無ければ曲の切り替わり = 自然終了とみなす
+   * (ただし直前の観測位置が終端近くの場合に限る。停止や他画面からの
+   * 操作による切り替わりを complete と誤認しないため)。
+   * ユーザー操作による切り替わりは、再生開始から 15 秒以内なら skip。
+   * 「前へ」で同曲を頭出しした場合は曲が変わらないため何も記録しない。 */
+  const observePlayLogTransition = useCallback(
+    (songId: string | null, positionSec: number, durationSec: number) => {
+      const prev = playLogPrevRef.current;
+      const userSkipAt = playLogUserSkipAtRef.current;
+      const userSkipped =
+        userSkipAt !== null && Date.now() - userSkipAt < PLAY_LOG_USER_SKIP_WINDOW_MS;
+      // 古いフラグは捨てる (次曲へ進まなかった操作の残り)。
+      if (userSkipAt !== null && !userSkipped) playLogUserSkipAtRef.current = null;
+      const nearEnd =
+        prev.songId !== null &&
+        prev.durationSec > 0 &&
+        prev.positionSec >= prev.durationSec - PLAY_LOG_END_MARGIN_SEC;
+      if (prev.songId && prev.songId !== songId) {
+        // 曲が変わった (次曲へ / キュー終了で停止)。
+        if (userSkipped) {
+          if (prev.positionSec * 1000 < PLAY_LOG_SKIP_MS) {
+            recordSkipEvent(prev.songId, Math.round(prev.positionSec * 1000));
+          }
+          playLogUserSkipAtRef.current = null;
+        } else if (nearEnd) {
+          recordCompleteEvent(prev.songId, Math.round(prev.positionSec * 1000));
+        }
+      } else if (prev.songId && prev.songId === songId) {
+        // 同じ曲で位置が終端近くから頭に戻った = リピートで最後まで再生。
+        if (nearEnd && positionSec < PLAY_LOG_END_MARGIN_SEC) {
+          if (!userSkipped) {
+            recordCompleteEvent(prev.songId, Math.round(prev.positionSec * 1000));
+          }
+          playLogUserSkipAtRef.current = null;
+        }
+      }
+      playLogPrevRef.current = { songId, positionSec, durationSec };
+    },
+    [],
+  );
+
+  /** ユーザーの「次へ/前へ」操作の印を付ける (再生ログの skip 判定用)。
+   * 記録そのものは曲の切り替わりを観測したときに行う
+   * (「前へ」は同曲の頭出しになる場合があり、そのときは skip ではないため)。 */
+  const markPlayLogUserSkip = useCallback(() => {
+    playLogUserSkipAtRef.current = Date.now();
+  }, []);
+
   // マウント後に localStorage を読む (SSR とのハイドレーション不一致を防ぐ)。
   useEffect(() => {
     setGeom(loadMiniGeom());
@@ -239,7 +311,8 @@ export default function GlobalMusicMiniPlayer() {
     setMounted(true);
     const refresh = () => {
       setProgress(getIllitPlayerProgress());
-      setTimes(getIllitPlayerTimes());
+      const timesNow = getIllitPlayerTimes();
+      setTimes(timesNow);
       const st = getIllitPlayerState();
       setPlayer(st);
       if (st.songId) {
@@ -250,7 +323,11 @@ export default function GlobalMusicMiniPlayer() {
       if (st.playing && st.songId && lastRecordedRef.current !== st.songId) {
         lastRecordedRef.current = st.songId;
         recordMusicPlay(st.songId);
+        // 再生ログ (M-4): 曲が変わって再生が始まった。
+        recordPlayEvent(st.songId);
       }
+      // 再生ログ (M-4): 曲の遷移から skip / complete を判定する。
+      observePlayLogTransition(st.songId ?? null, timesNow.positionSec, timesNow.durationSec);
       setAutoplayActive(isIllitAutoplayActive());
     };
     const onPlayer = () => refresh();
@@ -377,8 +454,14 @@ export default function GlobalMusicMiniPlayer() {
     pause: () => {
       if (getIllitPlayerState().playing) pauseIllitBgm();
     },
-    next: nextIllitSong,
-    prev: prevIllitSong,
+    next: () => {
+      markPlayLogUserSkip();
+      nextIllitSong();
+    },
+    prev: () => {
+      markPlayLogUserSkip();
+      prevIllitSong();
+    },
     seekTo: (sec: number) => {
       const t = getIllitPlayerTimes();
       if (t.durationSec > 0) seekIllitBgmToRatio(sec / t.durationSec);
@@ -546,6 +629,7 @@ export default function GlobalMusicMiniPlayer() {
       <div className="flex items-center gap-1 px-2.5 py-2">
         <button
           onClick={(e) => {
+            markPlayLogUserSkip();
             prevIllitSong();
             blurAfter(e);
           }}
@@ -557,6 +641,7 @@ export default function GlobalMusicMiniPlayer() {
         </button>
         <button
           onClick={(e) => {
+            markPlayLogUserSkip();
             nextIllitSong();
             blurAfter(e);
           }}

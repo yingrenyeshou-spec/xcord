@@ -22,6 +22,7 @@ import {
   COOP_FLAG_WAIT_SECONDS,
   COOP_GATE_OPEN_SECONDS,
   COOP_INPUT_HZ,
+  COOP_P2_COYOTE_SECONDS,
   COOP_SNAPSHOT_HZ,
   COOP_TEAM_LIT_SECONDS,
   applyCoopSnapshot,
@@ -3236,7 +3237,7 @@ function resolvePlayerCollision(w: World): void {
     b.y = a.y - b.h;
     b.vy = 0;
     b.onGround = true;
-    b.coyote = COYOTE;
+    b.coyote = COOP_P2_COYOTE_SECONDS; // b は P2 (ゲスト側)。コヨーテ窓は P2 用。
     b.standLift = null;
     b.x += a.x - a.prevX;
     return;
@@ -3292,6 +3293,10 @@ function playCoopEventSfx(muted: boolean, ev: CoopEvent): void {
  *  P1 が World の共有フィールド、P2 が *2 フィールド。 */
 function updatePlayer(w: World, p: Player, inp: PlayerInput, slot: 1 | 2, dt: number): void {
   if (p.dead || p.bubbleT > 0) return;
+  // P2 (ゲスト側キャラ) のコヨーテ窓だけ 0.2s に延ばす (COOP_P2_COYOTE_SECONDS)。
+  // ホストへの到着遅延 (~100ms) で崖端を過ぎてからジャンプが届くため、
+  // 本家通り 0.1s だと到着時にコヨーテが切れてジャンプが消える (2026-11-24 夜班)。
+  const coyoteWin = slot === 2 ? COOP_P2_COYOTE_SECONDS : COYOTE;
   const getJq = () => (slot === 1 ? w.jumpQueued : w.jumpQueued2);
   const setJq = (v: boolean) => {
     if (slot === 1) w.jumpQueued = v;
@@ -3581,7 +3586,7 @@ function updatePlayer(w: World, p: Player, inp: PlayerInput, slot: 1 | 2, dt: nu
   if (res.landed) {
     p.onGround = true;
     p.standLift = res.lift; // 196Z4: リフト着地なら乗る。地面着地なら null。
-    p.coyote = COYOTE;
+    p.coyote = coyoteWin;
     p.jumpHeld = false;
     // ツタを登り切って地面・足場に着地したら登り終了。
     if (p.climbing) p.climbing = false;
@@ -3622,7 +3627,7 @@ function updatePlayer(w: World, p: Player, inp: PlayerInput, slot: 1 | 2, dt: nu
   // 196Z4: リフトと一緒に動いたフレームは着地扱い (下がるリフトに吸着する)。
   if (carried && !res.landed && p.standLift) {
     p.onGround = true;
-    p.coyote = COYOTE;
+    p.coyote = coyoteWin;
     p.vy = 0;
   }
   if (res.bump) activateBlock(w, res.bump.tx, res.bump.ty, p, slot);
@@ -6792,6 +6797,11 @@ export default function MarioBros({
    *  keydown/タッチで立て、送信時にだけ落とす。World の作り直しでも消えない。 */
   const coopJumpSendRef = useRef(false);
   const coopFireSendRef = useRef(false);
+  /** 協力ゲストの jumpQueued 再送カウンタ (FIX_B)。jumpQueued は1パケットだけに
+   *  載るため、その1パケットがサーバーのレート制限などで捨てられるとジャンプが
+   *  丸ごと消える。次のパケットにも載せて2重化する (ホスト側は jumpQueued2=true
+   *  の冪等なセットなので、2回来ても2段ジャンプにはならない。プローブで確認済み)。 */
+  const coopJumpRepeatRef = useRef(0);
 
   /** 協力設定付きで World を作る (ソロは従来通り coop なし)。
    *  スロットは現在の役割から決める (ホスト昇格後は 1)。 */
@@ -7121,7 +7131,10 @@ export default function MarioBros({
     if (key === "jump") {
       if (v && !inp.jump) {
         myJumpQueued(w, role, true);
-        if (role === "guest") coopJumpSendRef.current = true;
+        if (role === "guest") {
+          coopJumpSendRef.current = true;
+          coopJumpRepeatRef.current = 1; // FIX_B: 次のパケットにも載せる
+        }
       }
       inp.jump = v;
       // 本家通り、ジャンプの高さは重力の切り替えで決まる (速度を切らない)
@@ -7457,13 +7470,22 @@ export default function MarioBros({
               // jumpQueued/fireQueued は送信側ラッチから読む。World のフラグは
               // update() が既に消費しているため、ここで読むと常に false になる
               // (ジャンプ・ファイアがホストに届かない原因だった)。
-              sendInput(encodeMarioCoopInput({ ...cw.input2, jumpQueued: coopJumpSendRef.current }));
+              // FIX_B: jumpQueued はこのパケット + 次の1パケットに載せる (再送)。
+              const jumpBit = coopJumpSendRef.current || coopJumpRepeatRef.current > 0;
+              sendInput(encodeMarioCoopInput({ ...cw.input2, jumpQueued: jumpBit }));
               // ファイアボタンの一撃はビットに載らないのでイベントで送る。
               if (coopFireSendRef.current) sendEvent({ type: "fire" });
-              coopJumpSendRef.current = false;
+              if (coopJumpSendRef.current) {
+                coopJumpSendRef.current = false;
+              } else if (coopJumpRepeatRef.current > 0) {
+                coopJumpRepeatRef.current -= 1;
+              }
               coopFireSendRef.current = false;
-              cw.jumpQueued2 = false;
-              cw.fireQueued2 = false;
+              // FIX_A: ここで cw.jumpQueued2 / cw.fireQueued2 を消してはいけない。
+              // update() がまだ消費していないフラグ (開始バナー 1.6s 中・シャボン玉中
+              // に押したジャンプ) を消してしまい、ゲスト現地のジャンプだけが消える
+              // (ホスト側は届いたビットで跳ぶため、両者の見え方が食い違う)。
+              // World のフラグは update() の消費 (setJq(false)) に任せる。
             }
           }
         }
@@ -7584,7 +7606,10 @@ export default function MarioBros({
           if (!e.repeat) {
             inp.jump = true;
             myJumpQueued(w, role, true);
-            if (role === "guest") coopJumpSendRef.current = true;
+            if (role === "guest") {
+              coopJumpSendRef.current = true;
+              coopJumpRepeatRef.current = 1; // FIX_B: 次のパケットにも載せる
+            }
           }
           break;
         case "ArrowDown":
@@ -7657,6 +7682,10 @@ export default function MarioBros({
       inp.run = false;
       inp.down = false;
       myJumpQueued(w, role, false);
+      // 送信側ラッチも落とす (フォーカス復帰時に古いジャンプが送られないように)。
+      coopJumpSendRef.current = false;
+      coopJumpRepeatRef.current = 0;
+      coopFireSendRef.current = false;
     };
     window.addEventListener("blur", onBlur);
     // N13c: タブ切り替えでは window blur が発火しないことがある (モバイルなど)。
@@ -7675,6 +7704,10 @@ export default function MarioBros({
           inp.down = false;
           myJumpQueued(w, role, false);
         }
+        // 送信側ラッチも落とす (復帰時に古いジャンプが送られないように)。
+        coopJumpSendRef.current = false;
+        coopJumpRepeatRef.current = 0;
+        coopFireSendRef.current = false;
         if (audioCtx && audioCtx.state === "running") void audioCtx.suspend();
       } else {
         ensureAudio();

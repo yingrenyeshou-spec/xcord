@@ -27,6 +27,14 @@ export function useWebRTCCall() {
   // 映像トラックが差し替わると ontrack が再発火するため、最初の映像
   // トラックをカメラとみなし、それと違うトラックが来たら共有中とみなす）。
   const [remoteScreenSharing, setRemoteScreenSharing] = useState(false);
+  // 2026-11-24 0541 #13: 相手のカメラON/OFF。相手からの call:video で更新する。
+  // 初期値は true（未対応の古いクライアント相手はシグナルが来ないため、
+  // 映像トラックの有無・有効無効で表示を決める。音声のみ通話では映像
+  // トラック自体が無いのでアバター表示になる）。
+  const [remoteVideoEnabled, setRemoteVideoEnabled] = useState(true);
+  // 2026-11-24 0541 #13: 自分のカメラ状態の最新値（onConnect / onPeerJoined
+  // のクロージャから読むため state ではなく ref で持つ）。
+  const videoEnabledRef = useRef(true);
   const screenTrackRef = useRef<MediaStreamTrack | null>(null);
   // #12 (2026-11-21): 画面共有のシステム音声トラック。マイクとは別トラックで送る。
   const screenAudioTrackRef = useRef<MediaStreamTrack | null>(null);
@@ -75,6 +83,9 @@ export function useWebRTCCall() {
       remoteCameraTrackIdRef.current = null;
       remoteScreenSharingSignaledRef.current = false;
       setRemoteScreenSharing(false);
+      // 2026-11-24 0541 #13: 相手のカメラ状態もリセットする（次の相手に
+      // 前の相手の OFF が残らないように）。
+      setRemoteVideoEnabled(true);
     }
   }, []);
   // startCall で登録した call:* リスナーの解除関数。外さないと通話を繰り返す
@@ -114,6 +125,9 @@ export function useWebRTCCall() {
     remoteScreenSharingSignaledRef.current = false;
     remoteCameraTrackIdRef.current = null;
     setRemoteScreenSharing(false);
+    // 2026-11-24 0541 #13: 相手のカメラ状態も初期値に戻す。
+    setRemoteVideoEnabled(true);
+    videoEnabledRef.current = true;
   }, []);
 
   // A2 (2026-11-19): ICE 失敗時の再接続。restartIce() があれば呼び、
@@ -275,9 +289,14 @@ export function useWebRTCCall() {
     localStreamRef.current = stream;
     setLocalStream(stream);
     setVideoEnabled(video);
+    videoEnabledRef.current = video;
 
     const s = getSocket();
     s.emit("call:join", { callId, userId: myUserId });
+    // 2026-11-24 0541 #13: 自分のカメラ状態を相手へ明示する（音声のみ開始の
+    // video=false も送る。送らないと相手は接続直後に黒い画面になる）。
+    // call:screen-share と同じ方式（サーバーが通話部屋の在籍者へだけ中継）。
+    s.emit("call:video", { callId, video });
 
     // #2: ソケットの一瞬の切断で通話が即終了しないよう、再接続時に
     // call:join を再送してルームへ復帰させる。サーバー側は disconnect 時に
@@ -297,6 +316,8 @@ export function useWebRTCCall() {
       if (screenTrackRef.current && screenTrackRef.current.readyState === "live") {
         s.emit("call:screen-share", { callId: cid, screenSharing: true });
       }
+      // 2026-11-24 0541 #13: 再接続時も自分のカメラ状態を送り直す。
+      s.emit("call:video", { callId: cid, video: videoEnabledRef.current });
     };
     s.on("connect", onConnect);
 
@@ -314,6 +335,8 @@ export function useWebRTCCall() {
       // 明示する (共有中に参加したピアは ontrack だけでは共有中か分からず、
       // 最初の映像トラックをカメラと誤認するため)。
       s.emit("call:screen-share", { callId, screenSharing: !!screenTrackRef.current });
+      // 2026-11-24 0541 #13: 新しく参加したピアへ現在のカメラ状態も明示する。
+      s.emit("call:video", { callId, video: videoEnabledRef.current });
       // #15: offer 作成・送信の失敗を握りつぶさない。失敗時はピアを外して
       // トーストを出す (無言で接続が止まるのを防ぐ)。
       try {
@@ -387,10 +410,19 @@ export function useWebRTCCall() {
       setRemoteScreenSharing(!!screenSharing);
     };
 
+    // 2026-11-24 0541 #13: 相手からのカメラON/OFFの明示シグナル。
+    // call:screen-share と同じ方式。video=false のとき CallModal は
+    // アバター表示にする。サーバー側の中継（A班）は call:screen-share と
+    // 同じく通話部屋の在籍者へだけ送る。
+    const onVideo = ({ video }: { video?: boolean }) => {
+      setRemoteVideoEnabled(!!video);
+    };
+
     s.on("call:peer-joined", onPeerJoined);
     s.on("call:signal", onSignal);
     s.on("call:peer-left", onPeerLeft);
     s.on("call:screen-share", onScreenShare);
+    s.on("call:video", onVideo);
 
     // 前の通話のリスナーが残っていたら先に外す (startCall の二重呼び出し対策)。
     listenersCleanupRef.current?.();
@@ -399,6 +431,7 @@ export function useWebRTCCall() {
       s.off("call:signal", onSignal);
       s.off("call:peer-left", onPeerLeft);
       s.off("call:screen-share", onScreenShare);
+      s.off("call:video", onVideo);
       s.off("connect", onConnect);
     };
     listenersCleanupRef.current = off;
@@ -460,7 +493,12 @@ export function useWebRTCCall() {
     }
 
     setVideoEnabled(newState);
+    videoEnabledRef.current = newState;
     if (track) track.enabled = newState;
+    // 2026-11-24 0541 #13: カメラのON/OFFを相手へ送る。送らないと相手側は
+    // 黒い映像のままアバターに戻らない。カメラ取得の失敗時は上の catch で
+    // 早期 return するため、ここには成功時しか到達しない。
+    if (callIdRef.current) getSocket().emit("call:video", { callId: callIdRef.current, video: newState });
   }, [videoEnabled]);
 
   const toggleAudio = useCallback(() => {
@@ -492,8 +530,12 @@ export function useWebRTCCall() {
       await sender?.replaceTrack(camTrack || null);
     }
     setScreenSharing(false);
-    // 2026-11-22 05:41 #16: 画面共有の終了を相手へ明示シグナルで送る
+    // 2026-11-24 0541 #13: 画面共有の終了を相手へ明示シグナルで送る
     // (共有トラックの onended 経由の停止もここを通る)。
+    // 受信側はこのシグナルで再レンダーし、CallModal の表示条件
+    // (shouldShowRemoteVideo) が終了した映像トラック (ended／replaceTrack(null))
+    // を見てアバター表示に戻す。音声のみ参加時 (camTrack=null) は映像が
+    // 残らない。カメラ状態自体は変わらないため call:video の再送はしない。
     if (callIdRef.current) getSocket().emit("call:screen-share", { callId: callIdRef.current, screenSharing: false });
   }, []);
 
@@ -569,5 +611,5 @@ export function useWebRTCCall() {
 
   useEffect(() => () => cleanup(), []); // eslint-disable-line
 
-  return { localStream, remotePeers, connected, videoEnabled, audioEnabled, screenSharing, localScreenStream, remoteScreenSharing, startCall, endCall, toggleVideo, toggleAudio, toggleScreenShare };
+  return { localStream, remotePeers, connected, videoEnabled, audioEnabled, screenSharing, localScreenStream, remoteScreenSharing, remoteVideoEnabled, startCall, endCall, toggleVideo, toggleAudio, toggleScreenShare };
 }

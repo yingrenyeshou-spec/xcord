@@ -371,7 +371,15 @@ export default function GroupChatPage() {
     const onNew = ({ conversationId, message }: any) => {
       if (conversationId !== groupId) return;
       mutate((prev: any[] = []) => (prev.some((m) => m.id === message.id) ? prev : [...prev, message]), { revalidate: false });
-      if (message?.senderId !== meId) markRead();
+      // 2026-11-24 0541 #6: 過去ログを読んでいる最中の新着に既読を付けない。
+      // 既読化はビューポートが末尾付近のときだけ行う (自動スクロールと同じ
+      // nearBottom < 160 判定を流用)。末尾付近でないときに届いた新着は未読の
+      // まま残り、末尾までスクロールして戻れば次の新着で既読化される。
+      if (message?.senderId !== meId) {
+        const el = bottomRef.current?.parentElement;
+        const nearBottom = !el || el.scrollHeight - el.scrollTop - el.clientHeight < 160;
+        if (nearBottom) markRead();
+      }
     };
     const onReaction = () => mutate();
     // 他のメンバーがメッセージを編集・削除したら、自分の画面にも即時反映する。
@@ -552,15 +560,25 @@ export default function GroupChatPage() {
   const startEdit = (m: any) => { setEditingId(m.id); setEditText(m.content); };
   const saveEdit = async () => {
     if (!editingId) return;
-    const notifyEditFailed = () => {
-      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "メッセージの編集に失敗しました", kind: "discord" } }));
+    // 2026-11-24 0541 #11: 空のまま保存すると API が 400「内容が空です」で
+    // 弾くのに、従来は汎用トーストだけで何が悪いか分からなかった。
+    // 空なら送らずに理由を出し、400 の文言もそのまま表示する (DM版 2141 #8 と同じ)。
+    if (!editText.trim()) {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "メッセージが空です", kind: "discord" } }));
+      return;
+    }
+    const notifyEditFailed = (message?: string) => {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: message || "メッセージの編集に失敗しました", kind: "discord" } }));
     };
     try {
       const res = await fetch(`/api/groups/${groupId}/messages/${editingId}`, {
         method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ content: editText }),
       });
       if (res.ok) { setEditingId(null); mutate(); }
-      else notifyEditFailed();
+      else {
+        const data = await res.json().catch(() => ({}));
+        notifyEditFailed((data as any)?.error);
+      }
     } catch {
       notifyEditFailed();
     }
@@ -855,6 +873,8 @@ export default function GroupChatPage() {
                         <div className="flex items-center gap-1">
                           <input className="input" value={editText} onChange={(e) => setEditText(e.target.value)}
                             onKeyDown={(e) => { if (e.key === "Enter") saveEdit(); if (e.key === "Escape") setEditingId(null); }} autoFocus />
+                          {/* 2026-11-24 0541 #11: 空のまま保存できないよう、空のとき保存ボタンを無効化する (DM版と同じ)。 */}
+                          <button onClick={saveEdit} disabled={!editText.trim()} title={editText.trim() ? "保存" : "メッセージが空です"} className="text-white disabled:opacity-40"><Check size={16} /></button>
                         </div>
                       ) : (
                         <>

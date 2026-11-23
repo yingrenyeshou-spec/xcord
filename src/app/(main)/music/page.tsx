@@ -90,6 +90,18 @@ import {
 import { getMusicAlbum, getPopularMusicAlbums, type MusicAlbum } from "@/lib/albumLibrary";
 import AlbumGrid from "@/components/AlbumGrid";
 import MusicQueuePanel from "@/components/MusicQueuePanel";
+import {
+  buildArtistRadioQueue,
+  buildRadioQueue,
+  loadRadioStation,
+  radioQueueToSongs,
+  startArtistRadio,
+  startSongRadio,
+  stopRadio,
+  type RadioStation,
+} from "@/lib/musicRadio";
+import { MusicRadioStation, RadioArtistButton, RadioSongButton, RadioSongButtonWide } from "@/components/MusicRadio";
+import MusicMixes from "@/components/MusicMixes";
 import type { NowPlayingMode } from "@/components/MusicNowPlaying";
 const MusicNowPlaying = dynamic(() => import("@/components/MusicNowPlaying"), {
   ssr: false,
@@ -129,6 +141,8 @@ export default function MusicPage() {
   // 自動再生 (既定オン。localStorage xcord:music:autoplay)。
   const [autoplayEnabled, setAutoplayEnabled] = useState(true);
   const [autoplayActive, setAutoplayActive] = useState(false);
+  // 現在のラジオステーション (localStorage xcord:music:radio)。
+  const [radioStation, setRadioStation] = useState<RadioStation | null>(null);
   // ヘッダー説明文の詳細 (折りたたみ)。
   const [headerDetailsOpen, setHeaderDetailsOpen] = useState(false);
   const [newName, setNewName] = useState("");
@@ -176,6 +190,7 @@ export default function MusicPage() {
     setVolume(getIllitBgmVolume());
     setLyricsFloatOpen(loadLyricsFloatOpen());
     setAutoplayEnabled(loadMusicAutoplayEnabled());
+    setRadioStation(loadRadioStation());
     const onPlayer = () => setPlayer(getIllitPlayerState());
     window.addEventListener(ILLIT_PLAYER_EVENT, onPlayer);
     const timer = setInterval(() => {
@@ -401,6 +416,30 @@ export default function MusicPage() {
     const index = startId ? Math.max(0, ids.indexOf(startId)) : 0;
     lastQueueRef.current = { ids, index };
     playIllitQueue(ids, index, { shuffle, fromStart: true });
+  };
+
+  /** この曲からラジオを開始する (シード曲を先頭にした 50 曲キューで再生)。 */
+  const startRadioFromSong = (songId: string) => {
+    const song = getMusicSong(songId);
+    if (!song) return;
+    const queue = buildRadioQueue(song.id);
+    if (queue.length === 0) return;
+    playSongs(radioQueueToSongs(queue), song.id);
+    setRadioStation(startSongRadio(song.id));
+  };
+
+  /** このアーティストでラジオを開始する。 */
+  const startRadioFromArtist = (artistId: MusicArtistId) => {
+    const queue = buildArtistRadioQueue(artistId);
+    if (queue.length === 0) return;
+    playSongs(radioQueueToSongs(queue));
+    setRadioStation(startArtistRadio(artistId));
+  };
+
+  /** ラジオを停止する (ステーション表示を消すだけ。再生中のキューは止めない)。 */
+  const stopRadioStation = () => {
+    stopRadio();
+    setRadioStation(null);
   };
 
   /** 進捗バーのクリック位置からシークする (0..1)。 */
@@ -668,6 +707,7 @@ export default function MusicPage() {
                         >
                           <Heart size={14} className={favorites.includes(song.id) ? "fill-pink-500 text-pink-500" : ""} />
                         </button>
+                        <RadioSongButton songId={song.id} onStart={startRadioFromSong} />
                         <button
                           onClick={() => persistPlaylists(moveSongInIllitPlaylist(playlists, selectedPlaylist.id, idx, idx - 1))}
                           disabled={idx === 0}
@@ -761,12 +801,15 @@ export default function MusicPage() {
                   ))}
                 </div>
                 {artist !== "all" && (
-                  <p className="text-xs text-muted -mt-1 mb-3">
-                    {getMusicArtist(artist).blurb}{" "}
-                    <Link href={`/music/artist/${artist}`} className="font-bold text-[var(--accent)]">
-                      アーティストページを開く →
-                    </Link>
-                  </p>
+                  <div className="flex flex-wrap items-center gap-2 -mt-1 mb-3">
+                    <p className="text-xs text-muted flex-1 min-w-0">
+                      {getMusicArtist(artist).blurb}{" "}
+                      <Link href={`/music/artist/${artist}`} className="font-bold text-[var(--accent)]">
+                        アーティストページを開く →
+                      </Link>
+                    </p>
+                    <RadioArtistButton artistId={artist} artistName={getMusicArtist(artist).name} onStart={startRadioFromArtist} />
+                  </div>
                 )}
                     {/* 最近再生した曲 (lastPlayedAt 順 10 件。データは既にある履歴から) */}
                     {recentPlayed.length > 0 && (
@@ -810,6 +853,10 @@ export default function MusicPage() {
                           })}
                         </div>
                       </div>
+                    )}
+                    {/* 現在のラジオステーション (おすすめシェルフの近く) */}
+                    {radioStation && (
+                      <MusicRadioStation station={radioStation} onStop={stopRadioStation} />
                     )}
                     {/* おすすめ (プレイ傾向・お気に入り・リズムゲームから。理由つき) */}
                     {recommendations.length > 0 && (
@@ -861,6 +908,12 @@ export default function MusicPage() {
                       </div>
                     )}
                   </>
+                )}
+                {/* ミックス (今週の発見・お気に入りミックス)。お気に入り・プレイリスト・検索中は出さない。 */}
+                {!favView && !selectedPlaylist && !query.trim() && (
+                  <div className="card p-3 mb-4">
+                    <MusicMixes />
+                  </div>
                 )}
                 {/* 人気の曲 (P1-5)。お気に入り・プレイリスト・検索中は出さない。 */}
                 {!favView && !selectedPlaylist && !query.trim() && popularSongs.length > 0 && (
@@ -1060,6 +1113,7 @@ export default function MusicPage() {
                                 >
                                   <Music2 size={14} />
                                 </button>
+                                <RadioSongButton songId={song.id} disabled={!playable} onStart={startRadioFromSong} />
                                 <button
                                   onClick={() => toggleFav(song.id)}
                                   className="shrink-0"
@@ -1145,6 +1199,7 @@ export default function MusicPage() {
                             <option key={pl.id} value={pl.id}>{pl.name}</option>
                           ))}
                         </select>
+                        <RadioSongButtonWide songId={song.id} disabled={!playable} onStart={startRadioFromSong} />
                       </div>
                     );
                   })}
