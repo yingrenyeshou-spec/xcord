@@ -397,3 +397,86 @@ function refreshMusicArtistBlurbs(): void {
   }
 }
 refreshMusicArtistBlurbs();
+
+// ---- パーソナライズドミックスの保存 (おすすめ班。localStorage のみ。
+// Q5 アカウント同期とは別で、サーバーには送らない) ----
+
+/** ミックスの保存キー。 */
+export const MUSIC_MIXES_KEY = "xcord:music:mixes";
+/** 保存するミックスの最大数。 */
+const MUSIC_MIXES_MAX = 20;
+
+export interface SavedMusicMix {
+  /** ミックス名 (「今週の発見」「お気に入りミックス」等)。 */
+  name: string;
+  /** 曲 id 列 (再生順)。 */
+  songIds: string[];
+  /** 最終更新時刻 (ms)。 */
+  updatedAt: number;
+}
+
+function readSavedMusicMixes(): SavedMusicMix[] {
+  try {
+    if (typeof window === "undefined" || typeof localStorage === "undefined") return [];
+    const raw = localStorage.getItem(MUSIC_MIXES_KEY);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const out: SavedMusicMix[] = [];
+    for (const item of parsed) {
+      if (!item || typeof item !== "object") continue;
+      const rec = item as Record<string, unknown>;
+      if (typeof rec.name !== "string" || !rec.name.trim()) continue;
+      if (!Array.isArray(rec.songIds)) continue;
+      const songIds = [...new Set(rec.songIds)].filter(
+        (id): id is string => typeof id === "string" && !!getMusicSong(id),
+      );
+      out.push({
+        name: rec.name.trim(),
+        songIds,
+        updatedAt: typeof rec.updatedAt === "number" ? rec.updatedAt : 0,
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+function writeSavedMusicMixes(mixes: SavedMusicMix[]): void {
+  try {
+    if (typeof window === "undefined" || typeof localStorage === "undefined") return;
+    localStorage.setItem(MUSIC_MIXES_KEY, JSON.stringify(mixes));
+  } catch {
+    /* 保存できなくても表示は続ける */
+  }
+}
+
+/** 保存済みミックスの一覧 (新しいものが先頭)。 */
+export function loadMusicMixes(): SavedMusicMix[] {
+  return readSavedMusicMixes();
+}
+
+/** ミックスを保存する (同名があれば上書き)。保存後の一覧を返す。 */
+export function saveMusicMix(name: string, songIds: string[]): SavedMusicMix[] {
+  const cleanName = name.trim();
+  if (!cleanName) return readSavedMusicMixes();
+  const ids = [...new Set(songIds)].filter(
+    (id) => typeof id === "string" && !!getMusicSong(id),
+  );
+  const mixes = readSavedMusicMixes();
+  const entry: SavedMusicMix = { name: cleanName, songIds: ids, updatedAt: Date.now() };
+  const idx = mixes.findIndex((m) => m.name === cleanName);
+  if (idx >= 0) mixes[idx] = entry;
+  else mixes.unshift(entry);
+  const trimmed = mixes.slice(0, MUSIC_MIXES_MAX);
+  writeSavedMusicMixes(trimmed);
+  return trimmed;
+}
+
+/** ミックスを削除する。削除後の一覧を返す。 */
+export function deleteMusicMix(name: string): SavedMusicMix[] {
+  const rest = readSavedMusicMixes().filter((m) => m.name !== name);
+  writeSavedMusicMixes(rest);
+  return rest;
+}

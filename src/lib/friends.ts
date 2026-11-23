@@ -11,9 +11,27 @@ export async function areFriends(a: string, b: string): Promise<boolean> {
   const [userAId, userBId] = pairIds(a, b);
   const f = await prisma.friendship.findUnique({
     where: { userAId_userBId: { userAId, userBId } },
-    select: { id: true },
+    select: { id: true, source: true },
   });
-  if (f) return true;
+  if (f) {
+    // 2026-11-24 0541 #1 (バックストップ): 自動成立の Friendship 行は
+    // 相互フォローが前提。フォロー解除時に行を消すのが本筋だが、この修正
+    // より前に陳腐化した行 (フォロー解除済みなのに残っている) が DB に
+    // あると、ここだけで true になって通話が通ってしまう。相互フォローが
+    // 切れていたら行を消して false を返す。手動のフレンド申請で成立した
+    // 行 (source=manual) はフォローと独立のためそのまま true。
+    if (f.source === "auto-mutual-follow") {
+      const [fwd, rev] = await Promise.all([
+        prisma.follow.findUnique({ where: { followerId_followingId: { followerId: a, followingId: b } }, select: { followerId: true } }),
+        prisma.follow.findUnique({ where: { followerId_followingId: { followerId: b, followingId: a } }, select: { followerId: true } }),
+      ]);
+      if (!fwd || !rev) {
+        await prisma.friendship.delete({ where: { id: f.id } }).catch(() => {});
+        return false;
+      }
+    }
+    return true;
+  }
   const auto = await ensureMutualFollowFriendship(a, b);
   return !!auto;
 }

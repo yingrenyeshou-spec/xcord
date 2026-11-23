@@ -7,6 +7,7 @@ import { pushGroupMemberRemoved, pushGroupUpdated, pushNotification } from "@/li
 import { getNotifyExcludedRecipientIds, shouldNotify } from "@/lib/notifyPrefs";
 import { groupNameSchema } from "@/lib/validation";
 import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
+import { removePinnedGroupId, removePinnedGroupIdForAll } from "@/lib/groupPins";
 
 const userSelect = { id: true, username: true, displayName: true, avatarUrl: true } as const;
 
@@ -162,6 +163,14 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
   });
   if (result.notMember) {
     return NextResponse.json({ error: "このグループのメンバーではありません" }, { status: 403 });
+  }
+  // 2026-11-24 0541 #5: 退出した本人の pinnedGroupIds から当該 ID を除去する。
+  // グループ自体が削除された (最後の1人の退出) 場合は全員のピンから除去する。
+  // 残すと死んだ ID がピン上限 20 件のカウントに含まれ続ける。
+  if (result.deletedGroup) {
+    await removePinnedGroupIdForAll(params.id);
+  } else {
+    await removePinnedGroupId(session.user.id, params.id);
   }
   // 2026-11-22 0741 #9: 退出した本人の、このグループへの招待／任命／解任
   // 行はもう開けないため消す。グループ自体が削除された場合は全員分の

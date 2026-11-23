@@ -27,6 +27,18 @@ export type RevealChain = {
   steps: StepView[];
 };
 
+/** G-04 Score モードの順位表。サーバーが reveal ペイロードに入れる
+ * チェーンごとのスコア (computeGarticScores: firstPrompt→lastGuess の
+ * 類似度。rank は同点同順位)。ユーザー単位のスコアではない。 */
+export type RevealScore = {
+  chainId: string;
+  position: number;
+  score: number | null;
+  rank: number | null;
+  firstPrompt?: string | null;
+  lastGuess?: string | null;
+};
+
 function stepLabel(step: StepView): string {
   if (step.stepIndex === 0) return "お題";
   return step.kind === "drawing" ? "絵" : "推測";
@@ -68,6 +80,9 @@ export default function GameRevealModal({
   startIndex,
   isHost,
   isLocal,
+  mode,
+  scores,
+  isSecret,
   onNext,
   onFinish,
   onClose,
@@ -77,6 +92,12 @@ export default function GameRevealModal({
   isHost: boolean;
   /** true: 終了済みゲームの閲覧。ローカルでチェーンをめくる。 */
   isLocal: boolean;
+  /** G-04: モード ("score" のときだけスコア表を出す)。 */
+  mode?: string;
+  /** G-04: Score モードの順位表。無ければ表示しない。 */
+  scores?: RevealScore[];
+  /** G-06: Secret モードのとき作者名を伏せる。 */
+  isSecret?: boolean;
   /** サーバー駆動モードでホストが「次へ」を押したとき。 */
   onNext: () => void;
   /** 最後のチェーンでホストが「終了する」を押したとき。 */
@@ -94,6 +115,13 @@ export default function GameRevealModal({
   const isLast = index >= chains.length - 1;
   // 196V: 今のチェーンの伝言度 (最初のお題と最後の推測文の一致度)。
   const telephone = chain ? telephoneScoreOf(chain) : null;
+  // G-04: Score モード + サーバーからスコアが来たときだけ順位表を出す。
+  // スコア付きのチェーンだけを rank 順 (同点は同順位のまま) に並べる。
+  const scoredRows = mode === "score" && Array.isArray(scores)
+    ? scores.filter((s) => s.score !== null && s.rank !== null)
+    : [];
+  const showScores = scoredRows.length > 0;
+  const sortedScores = showScores ? [...scoredRows].sort((a, b) => (a.rank as number) - (b.rank as number)) : [];
 
   const goNext = () => {
     if (isLocal) {
@@ -139,7 +167,7 @@ export default function GameRevealModal({
             {/* アルバムの表紙 */}
             <div className="game-pop text-center mb-4">
               <div className="inline-flex items-center gap-2 px-4 py-2 rounded-full text-sm font-black text-white shadow-lg" style={{ background: "linear-gradient(135deg,#7c5cff,#ff5c8a)" }}>
-                📖 {chain.originName ? `${chain.originName}さんの伝言` : "伝言チェーン"}
+                📖 {isSecret ? "ひみつの伝言" : chain.originName ? `${chain.originName}さんの伝言` : "伝言チェーン"}
               </div>
               <p className="text-white/60 text-xs mt-2">お題がどう変わっていったか見てみよう</p>
               {telephone && (
@@ -150,6 +178,30 @@ export default function GameRevealModal({
                 </div>
               )}
             </div>
+
+            {/* G-04: Score モードの順位表 (サーバーからスコアが来たときだけ)。
+                チェーンごとの伝言度スコア (最初のお題→最後の推測の一致度)。 */}
+            {showScores && (
+              <div className="game-pop rounded-3xl bg-white p-4 mb-4">
+                <div className="font-black text-sm text-gray-800 mb-2 text-center">🏆 スコア順位 (伝言度)</div>
+                <ol className="space-y-1">
+                  {sortedScores.map((s) => (
+                    <li key={s.chainId} className="flex items-center gap-2 text-sm font-bold text-gray-700">
+                      <span className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-black shrink-0 ${s.rank === 1 ? "bg-amber-400 text-white" : s.rank === 2 ? "bg-gray-300 text-gray-700" : s.rank === 3 ? "bg-amber-600/70 text-white" : "bg-gray-100 text-gray-500"}`}>
+                        {s.rank}
+                      </span>
+                      <span className="flex-1 truncate">
+                        チェーン {s.position + 1}
+                        {s.firstPrompt && s.lastGuess && (
+                          <span className="font-normal text-gray-400"> 「{s.firstPrompt}」→「{s.lastGuess}」</span>
+                        )}
+                      </span>
+                      <span className="tabular-nums shrink-0">{s.score}点</span>
+                    </li>
+                  ))}
+                </ol>
+              </div>
+            )}
 
             {/* ページ */}
             <div className="space-y-0">
@@ -166,10 +218,16 @@ export default function GameRevealModal({
                       <span className={`text-[11px] font-black px-2 py-0.5 rounded-full ${step.kind === "drawing" ? "bg-[#7c5cff] text-white" : "bg-black/10 text-gray-700"}`}>
                         {step.stepIndex === 0 ? "はじまりのお題" : stepLabel(step)}
                       </span>
-                      {step.authorName && (
+                      {/* G-06 Secret モードでは作者名を伏せる。 */}
+                      {!isSecret && step.authorName && (
                         <span className="inline-flex items-center gap-1.5 text-xs font-bold text-gray-600 min-w-0">
                           <Avatar src={null} name={step.authorName} size={18} />
                           <span className="truncate">{step.authorName}</span>
+                        </span>
+                      )}
+                      {isSecret && (
+                        <span className="inline-flex items-center gap-1.5 text-xs font-bold text-gray-400 min-w-0">
+                          <span className="truncate">？？？</span>
                         </span>
                       )}
                     </div>
@@ -178,7 +236,21 @@ export default function GameRevealModal({
                         {step.missingReason === "離脱" ? "(離脱したため、この番はスキップされました)" : "(時間切れで未提出でした)"}
                       </div>
                     ) : step.kind === "drawing" && step.imageUrl ? (
-                      <img src={step.imageUrl} alt="描かれた絵" className="w-full rounded-2xl border border-black/10 bg-white" />
+                      <>
+                        <img src={step.imageUrl} alt="描かれた絵" className="w-full rounded-2xl border border-black/10 bg-white" />
+                        {/* G-03: 絵を PNG として保存する (imageUrl からのダウンロード)。 */}
+                        <div className="text-right mt-2">
+                          <a
+                            href={step.imageUrl}
+                            download={`gartic-${chain.chainId}-step${step.stepIndex}.png`}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-block px-3 py-1.5 rounded-full bg-gray-100 hover:bg-gray-200 text-gray-700 text-xs font-black"
+                          >
+                            画像として保存 (PNG)
+                          </a>
+                        </div>
+                      </>
                     ) : (
                       <div className="text-xl font-black break-words text-gray-900 leading-snug">{step.text}</div>
                     )}

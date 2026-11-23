@@ -148,7 +148,7 @@ export default function VoiceMessageRecorder({
         secondsRef.current += 1;
         setSeconds(secondsRef.current);
         if (secondsRef.current >= VOICE_MESSAGE_MAX_SECONDS) {
-          // 上限 120 秒で自動停止 (送信する)。
+          // 上限 120 秒で自動停止する (送信はしない。送信ボタンで送る)。
           if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
             mediaRecorderRef.current.stop();
           }
@@ -160,7 +160,10 @@ export default function VoiceMessageRecorder({
     }
   };
 
-  const stopAndSend = () => {
+  // 2026-11-24 0541 #3: 停止ボタンは送信しないのに、従来の文言は
+  // 送信すると読めた。自動送信への変更は挙動が大きいため、今回は
+  // 文言だけ「録音を止める」に改める (title / aria-label も統一)。
+  const stopRecording = () => {
     if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
       mediaRecorderRef.current.stop();
     }
@@ -195,7 +198,7 @@ export default function VoiceMessageRecorder({
             <button type="button" onClick={cancelRecording} className="p-1.5 rounded-full hover:bg-white/20" title="破棄する" aria-label="録音を破棄">
               <Trash2 size={16} />
             </button>
-            <button type="button" onClick={stopAndSend} className="p-1.5 rounded-full bg-white text-red-500 hover:bg-white/90" title="録音を止めて送信" aria-label="録音を止めて送信">
+            <button type="button" onClick={stopRecording} className="p-1.5 rounded-full bg-white text-red-500 hover:bg-white/90" title="録音を止める" aria-label="録音を止める">
               <Send size={16} />
             </button>
           </div>

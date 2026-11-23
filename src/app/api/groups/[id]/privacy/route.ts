@@ -52,6 +52,12 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     where: { conversationId_userId: { conversationId: params.id, userId: session.user.id } },
   });
   if (!member) return NextResponse.json({ error: "このグループのメンバーではありません" }, { status: 403 });
+  // 2026-11-24 0541 #10: 認識できるフィールドが無いと data={} のまま
+  // update され、Prisma のクライアント検証で弾かれて 500 になる。
+  // グループ設定 PATCH (1341 #10) と同じガードで空なら 400 を返す。
+  if (Object.keys(data).length === 0) {
+    return NextResponse.json({ error: "変更する項目がありません" }, { status: 400 });
+  }
   const updated = await prisma.groupMember.update({
     where: { conversationId_userId: { conversationId: params.id, userId: session.user.id } },
     data,

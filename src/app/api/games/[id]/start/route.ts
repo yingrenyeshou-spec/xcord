@@ -3,7 +3,8 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
-import { gameOrder, loadGame, pushGameStarting, pushGameState, serializeGameForViewer } from "@/lib/gameApi";
+import { gameOrder, loadGame, pushGameStarting, pushGameState, serializeGameForViewer, applyGameStart } from "@/lib/gameApi";
+import { buildGameStartPlan } from "@/lib/gameState";
 
 // ゲームの開始 (REST 版)。開始はソケット (game:start) 専用だったが、
 // ソケットが切れている・遅いときに開始が永久にできなくなるため、
@@ -27,23 +28,12 @@ export async function POST(_req: Request, context: { params: Promise<{ id: strin
   // ロビーのメンバーに「開始中…」を見せる (ホストの開始ボタンと同じタイミング)。
   pushGameStarting(game);
   try {
-    const stepEndsAt = new Date(Date.now() + game.roundLength * 1000);
-    // 196V (P2-15): 開始の二重実行で stepEndsAt が書き直されないよう、
-    // status 更新を条件付き (updateMany + status: "lobby") にする。
-    // ソケット開始と同時にロビー判定を通過しても、片方だけが通り、
-    // もう片方は already-started になる (ソケット側と同じパターン)。
-    const started = await prisma.$transaction(async (tx) => {
-      const updated = await tx.game.updateMany({
-        where: { id: game.id, status: "lobby" },
-        data: { status: "prompt", currentStep: 0, stepEndsAt },
-      });
-      if (updated.count === 0) return false;
-      await tx.gameChain.createMany({
-        data: order.map((p: any, i: number) => ({ gameId: game.id, originUserId: p.userId, position: i })),
-        skipDuplicates: true,
-      });
-      return true;
-    });
+    // G-01/G-02/G-09: 開始プラン (モード別の初回 status・currentStep・締め切りと、
+    // カスタムお題の step 0 事前配布) は gameState.ts の buildGameStartPlan が決める。
+    // ソケット開始 (server.js) と同一。開始の二重実行は applyGameStart 内の
+    // updateMany (status: "lobby") の count で防ぐ。
+    const plan = buildGameStartPlan(game, order.length);
+    const started = await prisma.$transaction(async (tx) => applyGameStart(tx, game.id, order, plan));
     if (!started) return NextResponse.json({ error: "already-started" }, { status: 409 });
   } catch (e) {
     console.error("[error] game start (REST) failed", e);

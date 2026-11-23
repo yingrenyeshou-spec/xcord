@@ -29,6 +29,7 @@ import {
 } from "lucide-react";
 import { CoverImage, jacketStyle } from "@/components/SongCover";
 import LyricsView from "@/components/LyricsView";
+import MusicMixes from "@/components/MusicMixes";
 import MusicQueuePanel from "@/components/MusicQueuePanel";
 import { getMusicArtist, getMusicSong, type MusicSong } from "@/lib/musicLibrary";
 import {
@@ -377,6 +378,11 @@ export default function MusicNowPlaying({
                 ミュージックページへ →
               </Link>
             </p>
+            {/* ミックス (セクションとして追加。既存の 3 モードは変えない)。
+                再生すると 500ms のポーリングで表示中の曲が追従する。 */}
+            <div className="mt-4 border-t border-app pt-3">
+              <MusicMixes compact />
+            </div>
           </div>
         )}
       </div>

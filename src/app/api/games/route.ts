@@ -4,6 +4,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
 import { gameCreateSchema } from "@/lib/validation";
+import { sanitizeGameCreateOptions } from "@/lib/gameState";
 import { pushChannelMessage } from "@/lib/realtimeNotify";
 import {
   cancelEmptyLobby,
@@ -66,6 +67,9 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "入力が不正です (チャンネル・1ステップの秒数 30/60/90・人数 2〜30 を確認してください)" }, { status: 400 });
   }
   const { channelId, roundLength, maxPlayers } = parsed.data;
+  // G-01/G-02/G-09: モード・カスタムお題・フェーズ別秒数 (gameCreateSchema には無いので
+  // 生 body から消毒して読む。未知値は normal・空・null に寄せる)。
+  const modeOpts = sanitizeGameCreateOptions(body);
   const access = await ensureChannelMember(channelId, userId);
   if (!access.ok) return NextResponse.json({ error: "このチャンネルへのアクセス権がありません" }, { status: 403 });
   // 進行中のゲームが既にあるチャンネルでは新規作成しない (ロビーの分散を防ぐ)。
@@ -98,6 +102,10 @@ export async function POST(req: Request) {
         status: "lobby",
         roundLength,
         maxPlayers,
+        mode: modeOpts.mode,
+        customPrompts: modeOpts.customPrompts,
+        drawSeconds: modeOpts.drawSeconds,
+        guessSeconds: modeOpts.guessSeconds,
         players: { create: { userId: userId, isHost: true } },
       },
       include: {

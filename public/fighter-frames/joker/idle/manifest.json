@@ -1,0 +1,61 @@
+{
+ "source": "idle2.webm t=507.0s rembg-u2net | +2 frames t+0.5/t+1.0s (idle cycle, loader 600ms/frame)",
+ "fps": 0,
+ "threshold": "still",
+ "target_h": 192,
+ "frames": [
+  {
+   "f": 1,
+   "file": "f0001.webp.b64",
+   "webp_bytes": 7026,
+   "b64_bytes": 9368,
+   "bbox": [
+    560,
+    132,
+    767,
+    654
+   ],
+   "size": [
+    76,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 2,
+   "file": "f0002.webp.b64",
+   "webp_bytes": 8214,
+   "b64_bytes": 10952,
+   "bbox": [
+    532,
+    123,
+    747,
+    656
+   ],
+   "size": [
+    78,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 3,
+   "file": "f0003.webp.b64",
+   "webp_bytes": 5790,
+   "b64_bytes": 7720,
+   "bbox": [
+    543,
+    122,
+    733,
+    657
+   ],
+   "size": [
+    68,
+    192
+   ],
+   "feet_offset_y": 96
+  }
+ ],
+ "total_b64_bytes": 28040,
+ "n_frames": 3
+}

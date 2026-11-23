@@ -5,6 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { pushGroupMemberRemoved, pushGroupUpdated, pushNotification } from "@/lib/realtimeNotify";
 import { getNotifyExcludedRecipientIds, shouldNotify } from "@/lib/notifyPrefs";
 import { isRateLimited } from "@/lib/rateLimit";
+import { removePinnedGroupId } from "@/lib/groupPins";
 
 // グループの管理人まわりの権限:
 // - オーナー(GroupConversation.creatorId) は常に全権限を持つ。isAdmin フラグとは別枠で扱い、
@@ -132,6 +133,9 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
   await prisma.groupMember.delete({
     where: { conversationId_userId: { conversationId: params.id, userId: params.userId } },
   });
+  // 2026-11-24 0541 #5: キックされた本人の pinnedGroupIds から当該 ID を
+  // 除去する。残すと死んだ ID がピン上限 20 件のカウントに含まれ続ける。
+  await removePinnedGroupId(params.userId, params.id);
   // 2026-11-22 0741 #9: キックされた人の、このグループへの招待／任命／解任
   // 行はもう開けないため一緒に消す（削除済みグループへのデッドリンク防止）。
   await prisma.notification.deleteMany({

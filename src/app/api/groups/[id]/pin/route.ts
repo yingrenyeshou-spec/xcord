@@ -22,13 +22,23 @@ export async function POST(_: Request, context: { params: Promise<{ id: string }
   if (!me) return NextResponse.json({ error: "ユーザーが見つかりません" }, { status: 404 });
 
   const isPinned = me.pinnedGroupIds.includes(params.id);
+  // 2026-11-24 0541 #5: 上限判定は「実在し、自分が今もメンバーのグループ」
+  // だけを数える。退出・キック・グループ削除で掃除されずに残った死んだ ID
+  // (当該 ID は退出／キック時にも除去する) が上限に含まれ、実際はピンが
+  // 少なくても新規ピン留めが 400 になるのを防ぐ。ついでに死んだ ID は
+  // この書き戻しで一緒に落とす。
+  const livePins = await prisma.groupMember.findMany({
+    where: { userId: session.user.id, conversationId: { in: me.pinnedGroupIds } },
+    select: { conversationId: true },
+  });
+  const livePinnedIds = livePins.map((m) => m.conversationId);
   // 解除はいつでもできる。上限を超える追加だけ 400 にする。
-  if (!isPinned && me.pinnedGroupIds.length >= MAX_PINNED_GROUPS) {
+  if (!isPinned && livePinnedIds.length >= MAX_PINNED_GROUPS) {
     return NextResponse.json({ error: `ピン留めは${MAX_PINNED_GROUPS}件までです` }, { status: 400 });
   }
   const pinnedGroupIds = isPinned
-    ? me.pinnedGroupIds.filter((id) => id !== params.id)
-    : [...me.pinnedGroupIds, params.id];
+    ? livePinnedIds.filter((id) => id !== params.id)
+    : [...livePinnedIds, params.id];
 
   await prisma.user.update({ where: { id: session.user.id }, data: { pinnedGroupIds } });
 

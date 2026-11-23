@@ -7,6 +7,7 @@ import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 import { groupNameSchema } from "@/lib/validation";
 import { isRateLimited } from "@/lib/rateLimit";
 import { countGroupUnread } from "@/lib/unreadCounts";
+import { computeGroupMemberHash } from "@/lib/groupMemberHash";
 
 const userSelect = { id: true, username: true, displayName: true, avatarUrl: true } as const;
 
@@ -89,23 +90,27 @@ export async function POST(req: Request) {
   const memberIds: string[] = Array.isArray(body.memberIds)
     ? Array.from(new Set(body.memberIds as string[])).filter((id): id is string => typeof id === "string" && id.length > 0)
     : [];
-  if (memberIds.length < 2) {
+  // 2026-11-24 0541 #9: 自分の ID を除外してから人数を判定する。
+  // 除外しないと [自分, A] (実質1:1) が length 2 で通り、グループDMとして
+  // 作れてしまった。UI は自分を除外して送るため、API 直叩きでのみ到達する。
+  const otherMemberIds = memberIds.filter((id) => id !== session.user.id);
+  if (otherMemberIds.length < 2) {
     return NextResponse.json({ error: "グループDMには自分以外に2人以上必要です" }, { status: 400 });
   }
   // 2026-11-22 05:41 #9: 作成時のメンバー数上限（自分含め100人まで）。
   // 招待側 (members/route.ts) の上限と同じ値。
-  if (memberIds.length > 99) {
+  if (otherMemberIds.length > 99) {
     return NextResponse.json({ error: "グループは100人までです" }, { status: 400 });
   }
 
-  const allIds = Array.from(new Set([session.user.id, ...memberIds]));
+  const allIds = Array.from(new Set([session.user.id, ...otherMemberIds]));
   // 2026-11-22 1341 #12: 作成時も招待と同じ双方向ブロック確認を入れる。
   // 無いと招待経路では 403 になるブロック相手を、作成時に直接メンバーに入れられた。
   const blocks = await prisma.block.findMany({
     where: {
       OR: [
-        { blockerId: session.user.id, blockedId: { in: memberIds } },
-        { blockerId: { in: memberIds }, blockedId: session.user.id },
+        { blockerId: session.user.id, blockedId: { in: otherMemberIds } },
+        { blockerId: { in: otherMemberIds }, blockedId: session.user.id },
       ],
     },
     select: { id: true },
@@ -115,19 +120,20 @@ export async function POST(req: Request) {
   }
   // 2026-11-22 1341 #13: 存在しない memberId は nested create が FK 違反
   // (P2003) で 500 になるため、事前に存在確認して 404 を返す（招待側と同じ方式）。
-  const existingUsers = await prisma.user.findMany({ where: { id: { in: memberIds } }, select: { id: true } });
-  if (existingUsers.length !== memberIds.length) {
+  const existingUsers = await prisma.user.findMany({ where: { id: { in: otherMemberIds } }, select: { id: true } });
+  if (existingUsers.length !== otherMemberIds.length) {
     return NextResponse.json({ error: "存在しないユーザーが含まれています" }, { status: 404 });
   }
   // 2026-11-23 2141 #9: メンバー集合が完全一致するグループが既にあれば、
   // 新規作成せず既存のものを返す。無いと同じ人たちで区別の付かない同一
   // グループが 2 つ並ぶ (Discord は既存のグループ DM を再利用する)。
   // 名前は一致条件に入れない (名前違いの再作成も既存グループを開く)。
-  const myMemberships = await prisma.groupMember.findMany({
-    where: { userId: session.user.id },
-    select: { conversationId: true },
-  });
-  if (myMemberships.length > 0) {
+  async function findExistingGroup() {
+    const myMemberships = await prisma.groupMember.findMany({
+      where: { userId: session.user.id },
+      select: { conversationId: true },
+    });
+    if (myMemberships.length === 0) return null;
     const memberRows = await prisma.groupMember.findMany({
       where: { conversationId: { in: myMemberships.map((m) => m.conversationId) } },
       select: { conversationId: true, userId: true },
@@ -142,21 +148,39 @@ export async function POST(req: Request) {
     const existingId = Array.from(membersByConv.entries()).find(
       ([, set]) => set.size === targetSet.size && Array.from(targetSet).every((id) => set.has(id))
     )?.[0];
-    if (existingId) {
-      const existingGroup = await prisma.groupConversation.findUnique({
-        where: { id: existingId },
-        include: { members: { include: { user: { select: userSelect } } } },
-      });
-      if (existingGroup) return NextResponse.json({ ...existingGroup, existing: true });
-    }
+    if (!existingId) return null;
+    return prisma.groupConversation.findUnique({
+      where: { id: existingId },
+      include: { members: { include: { user: { select: userSelect } } } },
+    });
   }
-  const group = await prisma.groupConversation.create({
-    data: {
-      name,
-      creatorId: session.user.id,
-      members: { create: allIds.map((userId) => ({ userId, isAdmin: userId === session.user.id })) },
-    },
-    include: { members: { include: { user: { select: userSelect } } } },
-  });
+  const existingGroup = await findExistingGroup();
+  if (existingGroup) return NextResponse.json({ ...existingGroup, existing: true });
+  // 2026-11-24 0541 #8: 同時 POST のレース対策。上の検索と create の間が
+  // 空いているため、同時リクエストは両方とも「既存なし」を読んで両方作成
+  // できた。memberHash (メンバー集合の SHA-256) に一意制約を付け、
+  // 2件目の INSERT を P2002 で弾いて既存返却に読み替える (逐次向けの
+  // 集合比較はそのまま維持)。トランザクションだけではデフォルトの
+  // 分離レベルでこのレースは防げないため、一意制約が最後の砦になる。
+  const memberHash = computeGroupMemberHash(allIds);
+  let group;
+  try {
+    group = await prisma.groupConversation.create({
+      data: {
+        name,
+        creatorId: session.user.id,
+        memberHash,
+        members: { create: allIds.map((userId) => ({ userId, isAdmin: userId === session.user.id })) },
+      },
+      include: { members: { include: { user: { select: userSelect } } } },
+    });
+  } catch (e: any) {
+    if (e?.code === "P2002") {
+      const raced = await findExistingGroup();
+      if (raced) return NextResponse.json({ ...raced, existing: true });
+      return NextResponse.json({ error: "同じメンバーのグループが既に作成されています" }, { status: 409 });
+    }
+    throw e;
+  }
   return NextResponse.json(group);
 }

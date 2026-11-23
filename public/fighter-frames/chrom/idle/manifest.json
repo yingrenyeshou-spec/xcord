@@ -1,0 +1,44 @@
+{
+ "source": "idle2.webm t=206.0s rembg-u2net | dropped: f2/f3 were Mr. Game & Watch (window ended ~206.2s) | +2 frames t=[205.0, 205.5] (idle cycle)",
+ "fps": 0,
+ "threshold": "still",
+ "target_h": 192,
+ "frames": [
+  {
+   "f": 1,
+   "file": "f0001.webp.b64",
+   "webp_bytes": 10892,
+   "b64_bytes": 14524,
+   "bbox": [
+    392,
+    35,
+    787,
+    668
+   ],
+   "size": [
+    120,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 2,
+   "file": "f0002.webp.b64",
+   "webp_bytes": 11580,
+   "b64_bytes": 15440,
+   "bbox": [
+    395,
+    37,
+    819,
+    667
+   ],
+   "size": [
+    129,
+    192
+   ],
+   "feet_offset_y": 96
+  }
+ ],
+ "total_b64_bytes": 29964,
+ "n_frames": 2
+}

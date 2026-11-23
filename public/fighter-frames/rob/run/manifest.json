@@ -1,0 +1,300 @@
+{
+ "source": "run_all.mkv 153.0-154.5s rembg-u2net (360p cut, 1-cycle trim) | f0007 dropped (head clipped at frame edge)",
+ "fps": 30,
+ "threshold": "rembg-u2net",
+ "target_h": 192,
+ "frames": [
+  {
+   "f": 1,
+   "file": "f0001.webp.b64",
+   "webp_bytes": 11902,
+   "b64_bytes": 15872,
+   "bbox": [
+    668,
+    294,
+    948,
+    498
+   ],
+   "size": [
+    264,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 2,
+   "file": "f0002.webp.b64",
+   "webp_bytes": 13552,
+   "b64_bytes": 18072,
+   "bbox": [
+    670,
+    294,
+    948,
+    496
+   ],
+   "size": [
+    264,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 3,
+   "file": "f0003.webp.b64",
+   "webp_bytes": 11952,
+   "b64_bytes": 15936,
+   "bbox": [
+    666,
+    294,
+    948,
+    494
+   ],
+   "size": [
+    271,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 4,
+   "file": "f0004.webp.b64",
+   "webp_bytes": 13430,
+   "b64_bytes": 17908,
+   "bbox": [
+    666,
+    294,
+    948,
+    498
+   ],
+   "size": [
+    265,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 5,
+   "file": "f0005.webp.b64",
+   "webp_bytes": 14466,
+   "b64_bytes": 19288,
+   "bbox": [
+    668,
+    294,
+    948,
+    496
+   ],
+   "size": [
+    266,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 6,
+   "file": "f0006.webp.b64",
+   "webp_bytes": 11848,
+   "b64_bytes": 15800,
+   "bbox": [
+    672,
+    292,
+    948,
+    494
+   ],
+   "size": [
+    262,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 7,
+   "file": "f0007.webp.b64",
+   "webp_bytes": 14570,
+   "b64_bytes": 19428,
+   "bbox": [
+    666,
+    290,
+    948,
+    498
+   ],
+   "size": [
+    260,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 8,
+   "file": "f0008.webp.b64",
+   "webp_bytes": 13122,
+   "b64_bytes": 17496,
+   "bbox": [
+    666,
+    294,
+    948,
+    496
+   ],
+   "size": [
+    268,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 9,
+   "file": "f0009.webp.b64",
+   "webp_bytes": 12692,
+   "b64_bytes": 16924,
+   "bbox": [
+    674,
+    290,
+    948,
+    498
+   ],
+   "size": [
+    253,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 10,
+   "file": "f0010.webp.b64",
+   "webp_bytes": 12682,
+   "b64_bytes": 16912,
+   "bbox": [
+    668,
+    294,
+    948,
+    496
+   ],
+   "size": [
+    266,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 11,
+   "file": "f0011.webp.b64",
+   "webp_bytes": 11960,
+   "b64_bytes": 15948,
+   "bbox": [
+    668,
+    294,
+    948,
+    496
+   ],
+   "size": [
+    266,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 12,
+   "file": "f0012.webp.b64",
+   "webp_bytes": 12228,
+   "b64_bytes": 16304,
+   "bbox": [
+    666,
+    292,
+    946,
+    498
+   ],
+   "size": [
+    261,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 13,
+   "file": "f0013.webp.b64",
+   "webp_bytes": 12570,
+   "b64_bytes": 16760,
+   "bbox": [
+    668,
+    294,
+    948,
+    496
+   ],
+   "size": [
+    266,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 14,
+   "file": "f0014.webp.b64",
+   "webp_bytes": 12092,
+   "b64_bytes": 16124,
+   "bbox": [
+    666,
+    292,
+    948,
+    496
+   ],
+   "size": [
+    265,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 15,
+   "file": "f0015.webp.b64",
+   "webp_bytes": 14278,
+   "b64_bytes": 19040,
+   "bbox": [
+    668,
+    294,
+    948,
+    498
+   ],
+   "size": [
+    264,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 16,
+   "file": "f0016.webp.b64",
+   "webp_bytes": 12432,
+   "b64_bytes": 16576,
+   "bbox": [
+    670,
+    292,
+    948,
+    496
+   ],
+   "size": [
+    262,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 17,
+   "file": "f0017.webp.b64",
+   "webp_bytes": 11424,
+   "b64_bytes": 15232,
+   "bbox": [
+    682,
+    294,
+    948,
+    496
+   ],
+   "size": [
+    253,
+    192
+   ],
+   "feet_offset_y": 96
+  }
+ ],
+ "total_b64_bytes": 289620,
+ "n_frames": 17,
+ "cycle": 17
+}

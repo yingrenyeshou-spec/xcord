@@ -47,8 +47,23 @@ export async function POST(_: Request, context: { params: Promise<{ username: st
     await prisma.notification.deleteMany({
       where: { type: "follow", recipientId: target.id, actorId: session.user.id },
     });
-    // フォロー解除時: 既にフレンド成立していた場合は、相互フォローが継続しているなら自動フレンドを残す
-    // (相互フォロー継続中はフレンド解除制限が UI 側でかかるため普通は残る)
+    // 2026-11-24 0541 #1: フォロー解除時、自動成立の Friendship 行も削除する。
+    // フォロー行を消した時点で相互フォローは切れているため、残すと
+    // canCallBetween / areFriends が Friendship だけで true になり、
+    // フォローを外した相手から今まで通り通話をかけられる。
+    // 手動のフレンド申請で成立した Friendship (source=manual) は
+    // フォローと独立の関係のため残す (removeFriendshipIfAllowed と同じ区分)。
+    // 相互フォロー継続中はこの分岐に来ない (フォロー行を消した時点で
+    // 相互ではなくなる) ため、再生成される心配もない。
+    await prisma.friendship.deleteMany({
+      where: {
+        OR: [
+          { userAId: session.user.id, userBId: target.id },
+          { userAId: target.id, userBId: session.user.id },
+        ],
+        source: "auto-mutual-follow",
+      },
+    });
     return NextResponse.json({ following: false });
   }
 
