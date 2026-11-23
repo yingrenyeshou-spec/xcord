@@ -93,6 +93,15 @@ export default function HomePage() {
     mutedWordsLower: [] as string[],
     sensitiveHide: false,
   });
+  // 2026-11-23 リアルタイム投稿: onNew は非同期のフォロー確認を挟むため、
+  // イベント到着時のスコープを ref 経由で読む (タブ切替後の誤挿入防止)。
+  const scopeRef = useRef(scope);
+  useEffect(() => {
+    scopeRef.current = scope;
+  }, [scope]);
+  // フォロー中タブの作者チェック結果キャッシュ (authorId → フォロー中か)。
+  // /api/users/:username の isFollowing と同じ経路 (onRepostRemoved と同じ)。
+  const followCheckCacheRef = useRef(new Map<string, boolean>());
   useEffect(() => {
     newPostFilterRef.current = {
       mutedAuthorIds: new Set((blocksData?.muted || []).map((u: any) => u.id)),
@@ -354,8 +363,10 @@ export default function HomePage() {
       return false;
     };
     const onNew = (post: any) => {
-      // 新着が来ても一覧は読み直さない。件数だけ数えてピルを出し、
-      // タップしたときだけ先頭へ反映する（スクロール位置は飛ばさない）。
+      // 2026-11-23 リアルタイム投稿 (X 風):
+      // 先頭にいるときはその場で先頭へ挿入し、スクロール中は件数だけ
+      // 数えてピルを出す (タップで先頭へ)。従来は先頭にいても件数を
+      // 数えるだけで、投稿が一覧に出てこなかった。
       // 自分の投稿は PostComposer の onPosted → prependPost が即時反映
       // するので数えず、返信と表示済みのものも数えない。
       if (!post?.id || post.parentId) return;
@@ -370,7 +381,61 @@ export default function HomePage() {
       // ピルをタップした refresh はフィルタ済みフィードを返すため、これらは
       // 一覧に出てこない。取れない情報は弾かない (ref が未取得なら空集合)。
       if (isHiddenPost(post)) return;
-      setNewCount((c) => c + 1);
+      // 挿入または件数カウント。初回読込中 (posts 未取得) は挿入できない
+      // ため件数だけ数える (先頭ページに含まれるか、ピルで拾う)。
+      const deliver = () => {
+        if (!postsRef.current) {
+          setNewCount((c) => c + 1);
+          return;
+        }
+        if ((scrollRef.current?.scrollTop ?? 0) < 40) {
+          prependPost(post);
+        } else {
+          setNewCount((c) => c + 1);
+        }
+      };
+      const scopeNow = scopeRef.current;
+      // スコープ外の投稿は数えない・挿入しない。
+      // - 固定リスト: 投稿がリストに入っているか判定できないため数えない
+      //   (prependPost もリストでは挿入しない)。タブ切替時の読み直しで反映される。
+      // - フォロー中: フォローしていない作者の投稿は refresh しても出て
+      //   こないため、ピルを出さない (出してもタップ後に何も増えない)。
+      //   フォロー状態は /api/users/:username の isFollowing で確認する
+      //   (onRepostRemoved と同じ経路)。確認できない場合は数える側に倒す。
+      if (scopeNow.startsWith("list:")) return;
+      if (scopeNow === "following") {
+        const authorId = post.author?.id as string | undefined;
+        if (!authorId) {
+          setNewCount((c) => c + 1);
+          return;
+        }
+        const cached = followCheckCacheRef.current.get(authorId);
+        if (cached === true) {
+          deliver();
+          return;
+        }
+        if (cached === false) return;
+        const username = post.author?.username as string | undefined;
+        if (!username) {
+          setNewCount((c) => c + 1);
+          return;
+        }
+        fetcher(`/api/users/${encodeURIComponent(username)}`)
+          .then((u: any) => {
+            const following = u?.isFollowing === true;
+            followCheckCacheRef.current.set(authorId, following);
+            // タブが切り替わっていたら何もしない (別スコープの判定になるため)。
+            if (scopeRef.current !== scopeNow) return;
+            if (following) deliver();
+          })
+          .catch(() => {
+            // 確認に失敗したら数える側に倒す (従来の挙動)。
+            if (scopeRef.current !== scopeNow) return;
+            setNewCount((c) => c + 1);
+          });
+        return;
+      }
+      deliver();
     };
     s.on("post:new", onNew);
     // 2026-11-22 日次 #6: 返信が付いたら親投稿の返信件数を +1 する。
@@ -509,7 +574,9 @@ export default function HomePage() {
       s.off("post:repost-removed", onRepostRemoved);
       s.off("post:visibility-narrowed", onVisibilityNarrowed);
     };
-  }, [session?.user?.id]);
+    // prependPost は scope を閉じ込めるため deps に入れる (タブ切替で
+    // ハンドラを登録し直し、古いスコープへの誤挿入を防ぐ)。
+  }, [session?.user?.id, prependPost]);
 
   // ピルをタップしたときだけ新着を先頭へ反映し、最上部へスクロールする。
   const showNewPosts = useCallback(async () => {
@@ -525,8 +592,12 @@ export default function HomePage() {
         className="timeline-shell flex-1 overflow-y-auto min-w-0"
         aria-busy={!posts}
         onScroll={() => {
-          // 自分で最上部まで戻ったらピルは消す（タップと同じ扱い）。
-          if ((scrollRef.current?.scrollTop ?? 0) < 40) setNewCount(0);
+          // 2026-11-23 リアルタイム投稿: 自分で最上部まで戻ったら、
+          // 溜まっていた新着を読み込んで反映する (ピルのタップと同じ)。
+          // 従来はピルを消すだけで投稿が一覧に出てこなかった。
+          // refresh() が newCount を 0 にする。読込中は refresh が
+          // 何もしないためピルは残り、後からタップで拾える。
+          if ((scrollRef.current?.scrollTop ?? 0) < 40 && newCount > 0) refresh();
         }}
       >
         <header className="sticky top-0 bg-primary/90 backdrop-blur-xl border-b border-app z-10">

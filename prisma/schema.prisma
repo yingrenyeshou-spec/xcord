@@ -959,6 +959,24 @@ model FighterMatchSnapshot {
   @@index([updatedAt])
 }
 
+// N-REPLAY-ONL2-2: 共有リプレイ (入力リプレイ JSON のサーバー保存)。
+// クライアントが結果画面からアップロードし、ID で共有する。data は
+// online-input-v2 JSON 全体 (config + frames)。1件 2MB まで・
+// 1ユーザー 20件まで (サーバー側で制限)。GameProgress には入れない
+// (サイズが大きく、アカウント同期の対象外のため)。
+model FighterReplay {
+  id        String   @id @default(cuid())
+  userId    String
+  title     String?
+  stageId   String?
+  playerCount Int    @default(2)
+  data      Json
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+  @@index([createdAt])
+}
+
 model GamePlayer {
   id       String   @id @default(cuid())
   gameId   String

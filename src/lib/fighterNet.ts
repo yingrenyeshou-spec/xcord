@@ -55,7 +55,7 @@ export type FighterStartInfo = {
   /** N-FFA-ONLINE: 自分以外の参加者一覧 (3〜4人乱闘。1v1 では 1 人)。 */
   opponents?: { name: string; userId?: string; slot: number; charId?: string }[];
   /** N-FFA-ONLINE: 参加人数 (2〜8)。サーバーが fighter:start に載せる。
-   * N-FFA-58: 5〜8人はサーバー対応後に有効 (現状は 2〜4 のみ)。 */
+   * N-FFA-58-2: 5〜8人もサーバー対応済み (実機での 5〜8人プレイは未確認)。 */
   playerCount?: number;
   /** P1-1: クイックプレイで組んだ試合かどうか。 */
   quickplay?: boolean;
@@ -219,6 +219,16 @@ export type FighterOpponentConnInfo = {
   matchId: string;
 };
 
+/** RT-P1-2: 待機中の部屋が閉じられた通知 (サーバーが emit する前提)。
+ * reason: "creator-left" (作成者の離脱) | "idle-timeout" (5分掃除で消滅)。
+ * "creator-disconnected" は予約値: 待機中の切断は即スロット空け＋
+ * fighter:lobby で扱う (C班パッチ) ため現行サーバーは送らない。
+ * 将来、待機中切断に猶予を付ける場合はここを使う。 */
+export type FighterRoomClosedInfo = {
+  matchId: string;
+  reason: string;
+};
+
 /** N-DESYNC: サーバーからのデシンク通知 (検出時に fighter:end より先に届く)。 */
 export type FighterDesyncInfo = {
   matchId: string;
@@ -323,6 +333,20 @@ export type FighterNetStats = {
   drops: number[];
 };
 
+/** RT-P1-8: スナップショット途絶 (同期切れ) の検出条件。
+ * estimateTick と同じ 1000ms をしきい値にする (スナップショットは
+ * 30Hz で届くため、正常時は最大でも約33ms + ネットの揺れしか空かない。
+ * 1秒の空白はサーバー停止・回線断・ソケットは生存だが状態が来ない異常)。
+ * 1000ms を超えたら「同期が切れている」とみなす。 */
+export const FIGHTER_SYNC_STALL_MS = 1000;
+
+/** RT-P1-8: 同期切れの通知。stalled=true が途絶の開始、false が復帰。
+ * stallMs は途絶していた時間 (復帰時は 0)。 */
+export type FighterSyncStallInfo = {
+  stalled: boolean;
+  stallMs: number;
+};
+
 /** P0-E/P0-F: 遅延フレーム D と表示遅延 K の変更通知。 */
 export type FighterDelayInfo = { delayFrames: number; displayMs: number };
 
@@ -372,6 +396,14 @@ let stateCb: ((snap: FighterSnapshot) => void) | null = null;
 // P0-D: 直近スナップショットのサーバーティック + 受信時刻 (estTick の基準)。
 let snapTick = -1;
 let snapAtLocal = 0;
+// RT-P1-8: スナップショット途絶 (同期切れ) しているかどうか。
+// estimateTick が 60Hz の入力ループから呼ばれるたびに判定する
+// (専用タイマーは持たない。入力ループが止まれば判定も止まる)。
+let syncStalled = false;
+// RT-P1-8 (C班追補): 入力ループ開始時刻。最初のスナップショットが
+// 1 秒以上来ない場合も同期切れとみなす (開始直後にサーバーが死んだ場合)。
+// resetTickEstimate で 0 に戻す (ロビー待機中はループが回らないため誤検出しない)。
+let inputLoopStartedAt = 0;
 // P0-D: 送信済みティックの単調増加の下限 (後戻り防止)。
 let lastSentTick = 0;
 let netStatsCb: ((stats: FighterNetStats) => void) | null = null;
@@ -392,9 +424,16 @@ let resyncCb: ((info: FighterResyncInfo) => void) | null = null;
 let opponentReconnectedCb: ((info: FighterOpponentConnInfo) => void) | null = null;
 // O-REM1: 試合終了後に相手が抜けた (リマッチ待ちの解除用)。
 let opponentLeftCb: ((info: FighterOpponentConnInfo) => void) | null = null;
+// RT-P1-2: 部屋が閉じられた通知 (作成者の離脱・切断・5分掃除で部屋が消えたとき)。
+let roomClosedCb: ((info: FighterRoomClosedInfo) => void) | null = null;
+// RT-P1-8: スナップショット途絶 (同期切れ) の通知を受け取るコールバック。
+let syncStallCb: ((info: FighterSyncStallInfo) => void) | null = null;
 // P1-1: クイックプレイの待機中通知・キュー外れ通知。
 let quickplayStatusCb: ((info: FighterQuickplayStatus) => void) | null = null;
 let quickplayRemovedCb: ((info: FighterQuickplayRemovedInfo) => void) | null = null;
+// N-BGM2-2: アリーナ式レディアップの開始 / 終了を受け取るコールバック。
+let readyWaitCb: ((info: FighterReadyWaitInfo) => void) | null = null;
+let readyDoneCb: ((info: FighterReadyDoneInfo) => void) | null = null;
 let listenersBound = false;
 
 // N-BGM2: クイックプレイ待機中の維持 ping (30秒ごと)。サーバー側の
@@ -500,15 +539,56 @@ export async function queryPenaltyGate(): Promise<FighterPenaltyGateResult> {
   };
 }
 
+/** N-BGM2-2: アリーナ式レディアップ (本家 Battle Arena: 開始時に全員へ
+ * 15秒の準備時間)。サーバーが fighter:ready-wait で送る。ready は
+ * スロットごとの準備完了 (自分の到着も含む)。 */
+export type FighterReadyWaitInfo = {
+  matchId: string;
+  deadline: number;
+  ready: boolean[];
+};
+/** N-BGM2-2: レディアップの終了 (全員準備完了 or 15秒経過)。 */
+export type FighterReadyDoneInfo = { matchId: string };
+
+/** N-REPLAY-ONL2-2: 入力リプレイ (v2) の再生に必要な試合設定。サーバーが
+ * fighter:replay の応答に載せる (対応前は無いので、その場合は保存済み
+ * メタ + 既定値で補う。matchSeed は設定から決定的に導出されるため、
+ * 設定が同じなら無くても同じ値になる)。 */
+export type FighterReplayConfig = {
+  stageId: string;
+  stageForm?: string;
+  players: { name: string; charId: CharacterId; team?: number; isCpu?: boolean; cpuLevel?: number }[];
+  stocks: number;
+  timeLimit: number;
+  staminaHp: number;
+  fsMeterOn: boolean;
+  itemsOn: boolean;
+  teamMode: boolean;
+  teamAttack: boolean;
+  launchRate: number;
+  hazardsOn: boolean;
+  tapJump: boolean;
+  stickSensitivity: number;
+  matchSeed: number;
+  colors?: number[];
+};
+/** N-REPLAY-ONL2-2: 1 フレーム分の入力記録。2人対戦は {a, b, n}
+ * (後方互換)、3人以上は {inputs, n}。 */
+export type FighterReplayFrame =
+  | { a: FighterInput; b: FighterInput; n: number }
+  | { inputs: FighterInput[]; n: number };
+
 /** N-REPLAY-ONL2: サーバー記録の入力ペア (リプレイ用) の取得結果。 */
 export type FighterReplayFetchResult = {
   ok: boolean;
   error?: string;
-  frames?: Array<{ a: FighterInput; b: FighterInput; n: number }>;
+  frames?: FighterReplayFrame[];
   total?: number;
   truncated?: boolean;
+  /** N-REPLAY-ONL2-2: 再生用の試合設定 (サーバー対応後に載る)。 */
+  config?: FighterReplayConfig;
 };
-/** N-REPLAY-ONL2: 今の対戦の入力ペアをサーバーから取る (2人対戦のみ記録)。
+/** N-REPLAY-ONL2: 今の対戦の入力ペアをサーバーから取る (2〜8人対戦を記録)。
  * 試合終了直後 (結果画面) に呼ぶこと。match.state が破棄された後は
  * no-replay になる。5000件超は末尾だけ返る (truncated)。 */
 export async function fetchMatchReplayInputs(): Promise<FighterReplayFetchResult> {
@@ -516,9 +596,58 @@ export async function fetchMatchReplayInputs(): Promise<FighterReplayFetchResult
   if (!matchId) return { ok: false, error: "no-match" };
   const res = await emitWithAck("fighter:replay", {}, 15000);
   if (!res.ok) return { ok: false, error: res.error };
-  const raw = res as unknown as { frames?: unknown; total?: number; truncated?: boolean };
+  const raw = res as unknown as { frames?: unknown; total?: number; truncated?: boolean; config?: FighterReplayConfig };
   if (!Array.isArray(raw.frames)) return { ok: false, error: "failed" };
-  return { ok: true, frames: raw.frames as Array<{ a: FighterInput; b: FighterInput; n: number }>, total: raw.total, truncated: raw.truncated === true };
+  return { ok: true, frames: raw.frames as FighterReplayFrame[], total: raw.total, truncated: raw.truncated === true, config: raw.config };
+}
+
+/** N-REPLAY-ONL2-2: 共有リプレイの1件 (一覧用。data は含まない)。 */
+export type FighterSharedReplayEntry = {
+  id: string;
+  title?: string | null;
+  stageId?: string | null;
+  playerCount?: number;
+  createdAt: number;
+  owner?: boolean;
+};
+/** N-REPLAY-ONL2-2: 入力リプレイ JSON をサーバーへアップロードして共有する
+ * (共有リプレイとして保存。自分のアップロードは一覧から再生・削除できる)。
+ * data は download 済みの v2 JSON (version/config/frames を含むもの)。
+ * サイズはサーバー側で 2MB まで。 */
+export async function uploadFighterReplay(data: unknown): Promise<{ ok: boolean; id?: string; error?: string }> {
+  bindListeners();
+  const res = await emitWithAck("fighter:replay-upload", { data }, 20000);
+  if (!res.ok) return { ok: false, error: res.error };
+  const raw = res as unknown as { id?: string };
+  if (typeof raw.id !== "string" || !raw.id) return { ok: false, error: "failed" };
+  return { ok: true, id: raw.id };
+}
+/** N-REPLAY-ONL2-2: 共有リプレイの一覧を取る (自分が上げたもの + 最近のもの)。 */
+export async function fetchSharedReplayList(): Promise<{ ok: boolean; entries?: FighterSharedReplayEntry[]; error?: string }> {
+  bindListeners();
+  const res = await emitWithAck("fighter:replay-list", {}, 10000);
+  if (!res.ok) return { ok: false, error: res.error };
+  const raw = res as unknown as { entries?: unknown };
+  if (!Array.isArray(raw.entries)) return { ok: false, error: "failed" };
+  return { ok: true, entries: raw.entries as FighterSharedReplayEntry[] };
+}
+/** N-REPLAY-ONL2-2: 共有リプレイを ID で取る (再生用の JSON 全体が返る)。 */
+export async function fetchSharedReplayById(id: string): Promise<{ ok: boolean; data?: unknown; error?: string }> {
+  bindListeners();
+  if (!id) return { ok: false, error: "failed" };
+  const res = await emitWithAck("fighter:replay-get", { id }, 15000);
+  if (!res.ok) return { ok: false, error: res.error };
+  const raw = res as unknown as { data?: unknown };
+  if (!raw.data || typeof raw.data !== "object") return { ok: false, error: "failed" };
+  return { ok: true, data: raw.data };
+}
+/** N-REPLAY-ONL2-2: 自分が上げた共有リプレイを削除する。 */
+export async function deleteSharedReplay(id: string): Promise<{ ok: boolean; error?: string }> {
+  bindListeners();
+  if (!id) return { ok: false, error: "failed" };
+  const res = await emitWithAck("fighter:replay-delete", { id });
+  if (!res.ok) return { ok: false, error: res.error };
+  return { ok: true };
 }
 
 function emitWithAck(event: string, payload: unknown, timeoutMs = 8000): Promise<FighterAck> {
@@ -605,6 +734,8 @@ let lastAckHash = 0;
 function startInputLoop() {
   stopInputLoop();
   seq = 0;
+  // RT-P1-8 (C班追補): ループ開始時刻を覚える (最初のスナップショット途絶の判定用)。
+  inputLoopStartedAt = performance.now();
   inputTimer = setInterval(() => {
     if (!matchId) { stopInputLoop(); return; }
     const socket = getSocket();
@@ -619,15 +750,44 @@ function startInputLoop() {
   }, 1000 / 60);
 }
 
+/** RT-P1-8: 同期切れ状態の遷移を通知する (遷移時のみ1回だけ送る)。
+ * コールバック (onSyncStall) と window カスタムイベント
+ * `fighter:sync-stall` (detail: FighterSyncStallInfo) の両方へ送る。
+ * window が無い環境 (SSR・単体テスト) ではコールバックだけになる。 */
+function setSyncStall(stalled: boolean, stallMs: number) {
+  if (syncStalled === stalled) return;
+  syncStalled = stalled;
+  const info: FighterSyncStallInfo = { stalled, stallMs: stalled ? Math.floor(stallMs) : 0 };
+  if (syncStallCb) syncStallCb(info);
+  try {
+    if (typeof window !== "undefined" && typeof window.dispatchEvent === "function") {
+      window.dispatchEvent(new CustomEvent("fighter:sync-stall", { detail: info }));
+    }
+  } catch { /* noop */ }
+}
+
 /** P0-D: 直近スナップショットから現在のサーバーティックを推定する (§3.2.2)。
  * estTick = T0 + floor((now - w0) / 8.333)。単調増加を保証する。
  * スナップショットが1秒以上途絶えたら刻みを進めない (復帰時の暴走防止)。
  * スナップショット未受信の間は 0 を送る (サーバーは tick なし扱いと同等に
  * 最新入力として扱う前提。tick=0 は古すぎて捨てられるため実害はない)。 */
 function estimateTick(): number {
-  if (snapTick < 0) return lastSentTick;
+  if (snapTick < 0) {
+    // RT-P1-8 (C班追補): スナップショットが 1 枚も来ていないまま 1 秒以上
+    // 経ったら同期切れとみなす (開始直後にサーバーが死んだ場合)。
+    // 入力ループが回っていない (ロビー待機中など) ときは判定しない。
+    if (inputLoopStartedAt > 0 && performance.now() - inputLoopStartedAt > FIGHTER_SYNC_STALL_MS) {
+      setSyncStall(true, performance.now() - inputLoopStartedAt);
+    }
+    return lastSentTick;
+  }
   const ageMs = performance.now() - snapAtLocal;
-  if (ageMs > 1000) return lastSentTick;
+  if (ageMs > FIGHTER_SYNC_STALL_MS) {
+    // RT-P1-8: スナップショットが1秒以上途絶えたら同期切れを通知する
+    // (刻みを進めない従来の挙動はそのまま。復帰は次のスナップショット受信時)。
+    setSyncStall(true, ageMs);
+    return lastSentTick;
+  }
   const est = snapTick + Math.floor(ageMs / 8.333);
   const tick = Math.max(lastSentTick, est);
   lastSentTick = tick;
@@ -643,6 +803,12 @@ function resetTickEstimate() {
   lastSentTick = 0;
   lastAckTick = -1;
   lastAckHash = 0;
+  // RT-P1-8: 新しい試合・退出時は同期切れ状態も捨てる。
+  // (C班追補: 前任者は無言で false に戻していたが、画面側が onSyncStall
+  // 購読中に遷移を見逃して「同期中…」が残り続けるため、setSyncStall 経由で
+  // 通知する。途絶中でなければ setSyncStall は無言の no-op。)
+  inputLoopStartedAt = 0;
+  setSyncStall(false, 0);
 }
 
 function stopInputLoop() {
@@ -665,6 +831,10 @@ function bindListeners() {
       // (次の fighter:input に載せてサーバーへ返す)。
       lastAckTick = payload.tick;
       lastAckHash = fighterStateChecksum(payload.state, payload.tick);
+      // RT-P1-8: tick 付きスナップショットが届いたので同期切れは解消する。
+      // (C班追補: tick 無しの旧サーバーではここに入らない。無条件に解消すると
+      // estimateTick の初回途絶判定と往復して true/false が乱発するため)。
+      if (syncStalled) setSyncStall(false, 0);
     }
     if (stateCb) stateCb({ state: payload.state, tick: snapTick, at: performance.now() });
   });
@@ -749,6 +919,10 @@ function bindListeners() {
       lastAckTick = info.tick;
       lastAckHash = fighterStateChecksum(info.state, info.tick);
       if (stateCb) stateCb({ state: info.state, tick: info.tick, at: performance.now() });
+      // RT-P1-8: 再同期のスナップショットも届いた扱いにし、同期切れを解消する。
+      // (C班追補: fighter:state と同じく tick 付きのときだけ。tick 無しで
+      // 解消すると estimateTick の初回途絶判定と往復して乱発するため)。
+      if (syncStalled) setSyncStall(false, 0);
     }
     if (resyncCb) resyncCb(info);
   });
@@ -756,6 +930,12 @@ function bindListeners() {
   socket.on("fighter:opponent-left", (info: FighterOpponentConnInfo) => {
     if (!info || info.matchId !== matchId) return;
     if (opponentLeftCb) opponentLeftCb(info);
+  });
+  // RT-P1-2: 部屋が閉じられた (待機中に作成者が抜けた・切断した、または
+  // 5分掃除で部屋が消えた)。残りメンバーへ部屋が消えたことを知らせる。
+  socket.on("fighter:room-closed", (info: FighterRoomClosedInfo) => {
+    if (!info || info.matchId !== matchId) return;
+    if (roomClosedCb) roomClosedCb(info);
   });
   // P1-1: クイックプレイの待機中通知 (5秒ごと。matchId が無いロビーで届く
   // ため、ここでは matchId の照合をしない)。
@@ -769,6 +949,17 @@ function bindListeners() {
     qpQueued = false;
     stopQuickplayPingLoop();
     if (quickplayRemovedCb) quickplayRemovedCb(info);
+  });
+  // N-BGM2-2: アリーナ式レディアップの開始 / 終了 (コード対戦のみ)。
+  // ready-wait は fighter:start の直後に届く。サーバーが未対応の場合は
+  // 届かず、そのまま即開始 (旧動作)。
+  socket.on("fighter:ready-wait", (info: FighterReadyWaitInfo) => {
+    if (!info || info.matchId !== matchId) return;
+    if (readyWaitCb) readyWaitCb(info);
+  });
+  socket.on("fighter:ready-done", (info: FighterReadyDoneInfo) => {
+    if (!info || info.matchId !== matchId) return;
+    if (readyDoneCb) readyDoneCb(info);
   });
   // 切断から復帰したら同じ対戦に自動で戻る (サーバー側が同一ユーザーとして復帰させる)。
   socket.on("connect", () => {
@@ -810,9 +1001,9 @@ function bindListeners() {
  * アイテム・チーム戦・作成者のチームも送る (チーム戦は 4 人部屋のときだけ有効)。
  * S-2211-02/03-B: opts でふっとび率 (launchRate 0.5〜2.0・既定 1.0) とハザード
  * (hazardsOn 既定 true) も送る。サーバーが未対応なら無視される。 */
-export async function createMatch(stageId?: string, charId?: CharacterId, stocks?: number, timeLimit?: number, stageWishes?: string[], color?: number, staminaHp?: number, ctl?: { tapJump?: boolean; stickSensitivity?: number }, maxPlayers?: number, opts?: { stageMode?: FighterStageMode; fsMeterOn?: boolean; itemsOn?: boolean; teamMode?: boolean; team?: number; teamAttack?: boolean; launchRate?: number; hazardsOn?: boolean }): Promise<FighterAck> {
+export async function createMatch(stageId?: string, charId?: CharacterId, stocks?: number, timeLimit?: number, stageWishes?: string[], color?: number, staminaHp?: number, ctl?: { tapJump?: boolean; stickSensitivity?: number }, maxPlayers?: number, opts?: { stageMode?: FighterStageMode; fsMeterOn?: boolean; itemsOn?: boolean; teamMode?: boolean; team?: number; teamAttack?: boolean; launchRate?: number; hazardsOn?: boolean; coopCharId?: CharacterId }): Promise<FighterAck> {
   bindListeners();
-  const payload: { stageId?: string; charId?: CharacterId; stocks?: number; timeLimit?: number; stageWishes?: string[]; color?: number; staminaHp?: number; tapJump?: boolean; stickSensitivity?: number; maxPlayers?: number; stageMode?: FighterStageMode; fsMeterOn?: boolean; itemsOn?: boolean; teamMode?: boolean; team?: number; teamAttack?: boolean; launchRate?: number; hazardsOn?: boolean; protocolVersion?: number } = {};
+  const payload: { stageId?: string; charId?: CharacterId; stocks?: number; timeLimit?: number; stageWishes?: string[]; color?: number; staminaHp?: number; tapJump?: boolean; stickSensitivity?: number; maxPlayers?: number; stageMode?: FighterStageMode; fsMeterOn?: boolean; itemsOn?: boolean; teamMode?: boolean; team?: number; teamAttack?: boolean; launchRate?: number; hazardsOn?: boolean; coopCharId?: CharacterId; protocolVersion?: number } = {};
   if (stageId) payload.stageId = stageId;
   if (charId) payload.charId = charId;
   if (typeof color === "number") payload.color = Math.max(0, Math.min(7, Math.floor(color)));
@@ -829,7 +1020,7 @@ export async function createMatch(stageId?: string, charId?: CharacterId, stocks
   if (Array.isArray(stageWishes) && stageWishes.length > 0) payload.stageWishes = stageWishes.slice(0, 3);
   // N-FFA-ONLINE: 乱闘の人数 (2/3/4。2 = 1v1・既定)。範囲外は送らない
   // (サーバーが 2 に寄せる)。
-  // N-FFA-58: 5〜8人も送れるようにする (サーバー対応前は 2 に寄せられる)。
+  // N-FFA-58-2: 5〜8人も送れる (サーバー対応済み)。
   if (typeof maxPlayers === "number" && [2, 3, 4, 5, 6, 7, 8].includes(Math.floor(maxPlayers))) payload.maxPlayers = Math.floor(maxPlayers);
   // N-HOSTSTAGE / N-QP-FSITEM / N-QP-TEAM: ステージ種別・FSメーター・
   // アイテム・チーム戦・作成者のチーム。サーバーが未対応なら無視される。
@@ -840,6 +1031,9 @@ export async function createMatch(stageId?: string, charId?: CharacterId, stocks
   if (opts?.team === 0 || opts?.team === 1) payload.team = opts.team;
   // N-TEAM-ATK: 味方攻撃 (既定オフ。オンのときだけ送る。サーバーが未対応なら無視される)。
   if (opts?.teamAttack === true) payload.teamAttack = true;
+  // O-COOP-2: 協力プレイ (同じ端末の2人目) のキャラ。クイックプレイと同じく
+  // チーム戦 (4人) のときだけ送る。サーバーが未対応なら無視される。
+  if (opts?.coopCharId && opts?.teamMode === true) payload.coopCharId = opts.coopCharId;
   // S-2211-02/03-B: ふっとび率・ハザード。既定値 (1.0倍・オン) のときは送らない
   // (サーバー既定と同じ)。範囲外は 0.5〜2.0・0.1 刻みに寄せる。
   if (typeof opts?.launchRate === "number" && Number.isFinite(opts.launchRate)) {
@@ -869,14 +1063,17 @@ export async function createMatch(stageId?: string, charId?: CharacterId, stocks
  * N-HOSTSTAGE: stageId は「Choice」のときの自分のステージ希望として送る
  * (サーバーが開始時に希望の中からランダムで決める)。team はチーム戦の
  * ときの自分のチーム (0=赤 / 1=青)。 */
-export async function joinMatch(code: string, charId?: CharacterId, stageWishes?: string[], color?: number, stageId?: string, team?: number): Promise<FighterAck> {
+export async function joinMatch(code: string, charId?: CharacterId, stageWishes?: string[], color?: number, stageId?: string, team?: number, coopCharId?: CharacterId): Promise<FighterAck> {
   bindListeners();
-  const payload: { matchId: string; charId?: CharacterId; stageWishes?: string[]; color?: number; stageId?: string; team?: number; protocolVersion?: number } = { matchId: code.trim().toUpperCase(), protocolVersion: FIGHTER_PROTOCOL_VERSION };
+  const payload: { matchId: string; charId?: CharacterId; stageWishes?: string[]; color?: number; stageId?: string; team?: number; coopCharId?: CharacterId; protocolVersion?: number } = { matchId: code.trim().toUpperCase(), protocolVersion: FIGHTER_PROTOCOL_VERSION };
   if (charId) payload.charId = charId;
   if (typeof color === "number") payload.color = Math.max(0, Math.min(7, Math.floor(color)));
   if (Array.isArray(stageWishes) && stageWishes.length > 0) payload.stageWishes = stageWishes.slice(0, 3);
   if (typeof stageId === "string" && stageId) payload.stageId = stageId;
   if (team === 0 || team === 1) payload.team = team;
+  // O-COOP-2: 協力プレイ (同じ端末の2人目) のキャラ。4人チーム戦のときだけ送る。
+  // サーバーが未対応なら無視される。
+  if (coopCharId) payload.coopCharId = coopCharId;
   const res = await emitWithAck("fighter:join", payload);
   if (res.ok && res.matchId) {
     matchId = res.matchId;
@@ -952,7 +1149,7 @@ export async function joinQuickplay(charId?: CharacterId, stocks?: number, timeL
   // N-STAGEFORM: ステージ形式の希望 (ランダムは送らない = 希望なし)。
   if (stageForm === "nogimmick" || stageForm === "omega" || stageForm === "battlefield" || stageForm === "smallbattle") payload.stageForm = stageForm;
   // N-FFA-ONLINE: 乱闘の希望人数 (3/4。2・未指定 = 1v1)。範囲外は送らない。
-  // N-FFA-58: 5〜8人も送れるようにする (サーバー対応前は 2 に寄せられる)。
+  // N-FFA-58-2: 5〜8人も送れる (サーバー対応済み)。
   if (typeof playerCount === "number" && [3, 4, 5, 6, 7, 8].includes(Math.floor(playerCount))) payload.playerCount = Math.floor(playerCount);
   // O-REG: ブラウザのタイムゾーンを送る (サーバーが地域を推定し、
   // 同じ地域の相手を優先する。取れなければ地域不明扱い)。
@@ -1126,6 +1323,18 @@ export function getMySlot() { return mySlot; }
 export function getLatestState() { return latestState; }
 export function isSocketConnected() { return getSocket().connected; }
 
+/** N-BGM2-2: 対戦画面に着いたことをサーバーへ知らせる (到着時刻を記録し、
+ * 開始時不在の時間を放置判定から除く)。fighter:start 時・再参加時・
+ * タブ復帰時に呼ぶ。未接続・試合中でなければ何もしない。サーバーが
+ * 未対応なら無視される (旧動作)。 */
+export function sendFighterReady() {
+  bindListeners();
+  if (!matchId) return;
+  const socket = getSocket();
+  if (!socket.connected) return;
+  socket.emit("fighter:ready", { matchId });
+}
+
 export function onState(cb: (snap: FighterSnapshot) => void) { stateCb = cb; }
 /** P0-B: サーバーからの回線統計 (2秒ごと) を受け取る。 */
 export function onNetStats(cb: (stats: FighterNetStats) => void) { netStatsCb = cb; }
@@ -1144,7 +1353,17 @@ export function onDesync(cb: (info: FighterDesyncInfo) => void) { desyncCb = cb;
 /** N-DESYNC-RESYNC: サーバーからの再同期通知を受け取る (試合は続く)。 */
 export function onResync(cb: (info: FighterResyncInfo) => void) { resyncCb = cb; }
 export function onOpponentLeft(cb: (info: FighterOpponentConnInfo) => void) { opponentLeftCb = cb; }
+/** RT-P1-2: 部屋が閉じられた通知を受け取る (待機中の作成者離脱・切断・掃除)。 */
+export function onRoomClosed(cb: (info: FighterRoomClosedInfo) => void) { roomClosedCb = cb; }
+/** RT-P1-8: スナップショット途絶 (同期切れ) の開始・復帰を受け取る。 */
+export function onSyncStall(cb: (info: FighterSyncStallInfo) => void) { syncStallCb = cb; }
+/** RT-P1-8: 今スナップショット途絶 (同期切れ) しているかどうか。 */
+export function isSyncStalled(): boolean { return syncStalled; }
 /** P1-1: クイックプレイの待機中通知 (待機 N秒・推定レート差 ±M) を受け取る。 */
 export function onQuickplayStatus(cb: (info: FighterQuickplayStatus) => void) { quickplayStatusCb = cb; }
 /** P1-1: キューから外された通知を受け取る。 */
 export function onQuickplayRemoved(cb: (info: FighterQuickplayRemovedInfo) => void) { quickplayRemovedCb = cb; }
+/** N-BGM2-2: アリーナ式レディアップの開始通知を受け取る。 */
+export function onFighterReadyWait(cb: (info: FighterReadyWaitInfo) => void) { readyWaitCb = cb; }
+/** N-BGM2-2: アリーナ式レディアップの終了通知を受け取る。 */
+export function onFighterReadyDone(cb: (info: FighterReadyDoneInfo) => void) { readyDoneCb = cb; }

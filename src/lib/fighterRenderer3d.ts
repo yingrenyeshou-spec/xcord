@@ -1087,3 +1087,96 @@ export class FighterRenderer3D {
     this._ready = false;
   }
 }
+
+// ---- フィニッシュズーム / スペシャルズームの背景バースト ----
+// 本家 (SmashWiki "Special Zoom" + 実機スクリーンショット FinishZoomDuckHunt.jpg):
+// 撃墜が予測される瞬間、画面全体が着弾点を中心とした放射状のバーストに変わる。
+// フィニッシュズームは赤背景 (中心は黄白の稲妻状の streak、縁は深い赤)、
+// スペシャルズームは同じ構図の青背景。音は「ピン＋剣の斬撃」 (赤) /
+// KOアッパーカット音 (青)。単なる色ベタ塗り (旧実装: #ff2222 alpha 0.15) ではない。
+// weight は 0..1 (フィニッシュズームは fz.t/0.5、スペシャルズームは kz.t/kz.t0)。
+// cx, cy は着弾点のスクリーン座標、screenW/H は画面サイズ (STAGE_W/STAGE_H)。
+export type ZoomBurstKind = "red" | "blue";
+
+const ZOOM_BURST_PALETTE: Record<ZoomBurstKind, {
+  core: string; mid: string; hot: string; edge: string;
+  streakGlow: string; streakCore: string;
+}> = {
+  red: {
+    core: "#fff3b0", mid: "#ffb020", hot: "#e10600", edge: "#6e0000",
+    streakGlow: "#ff3b1f", streakCore: "#fff7cc",
+  },
+  blue: {
+    core: "#d6ecff", mid: "#66aaff", hot: "#1155cc", edge: "#001a4d",
+    streakGlow: "#2f7bff", streakCore: "#cfe8ff",
+  },
+};
+
+function zoomBurstFrac(n: number): number {
+  const h = Math.sin(n * 127.1 + 311.7) * 43758.5453;
+  return h - Math.floor(h);
+}
+
+export function drawZoomBurst(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  screenW: number,
+  screenH: number,
+  weight: number,
+  kind: ZoomBurstKind,
+): void {
+  const w = Math.max(0, Math.min(1, weight));
+  if (w <= 0) return;
+  const p = ZOOM_BURST_PALETTE[kind];
+  // 着弾点から最も遠い隅まで届く半径 (画面外まで)。
+  const r = Math.hypot(Math.max(cx, screenW - cx), Math.max(cy, screenH - cy)) + 80;
+  ctx.save();
+  ctx.globalAlpha = w;
+  // (1) 放射グラデーション: 明るい中心 → 橙/青 → 濃い縁 (画面全体が赤/青に染まる)。
+  const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, r);
+  g.addColorStop(0, p.core);
+  g.addColorStop(0.22, p.mid);
+  g.addColorStop(0.55, p.hot);
+  g.addColorStop(1, p.edge);
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, screenW, screenH);
+  // (2) 画面端の赤/青い光 (ビネット): 縁ほど強く光る。
+  const v = ctx.createRadialGradient(cx, cy, r * 0.45, cx, cy, r);
+  v.addColorStop(0, "rgba(0,0,0,0)");
+  v.addColorStop(0.7, "rgba(0,0,0,0)");
+  v.addColorStop(1, kind === "red" ? "rgba(255,32,16,0.55)" : "rgba(40,110,255,0.55)");
+  ctx.fillStyle = v;
+  ctx.fillRect(0, 0, screenW, screenH);
+  // (3) 中心の白い閃光。
+  const f = ctx.createRadialGradient(cx, cy, 0, cx, cy, r * 0.2);
+  f.addColorStop(0, "rgba(255,255,255,0.55)");
+  f.addColorStop(1, "rgba(255,255,255,0)");
+  ctx.fillStyle = f;
+  ctx.fillRect(cx - r * 0.2, cy - r * 0.2, r * 0.4, r * 0.4);
+  // (4) 稲妻状の放射 streak 12 本 (決定論的ジッターで毎回同じ構図)。
+  // 本家スクリーンショット: 中心から放射状に伸びる黄白の稲妻。
+  ctx.lineJoin = "round";
+  ctx.lineCap = "round";
+  for (let pass = 0; pass < 2; pass++) {
+    ctx.strokeStyle = pass === 0 ? p.streakGlow : p.streakCore;
+    ctx.globalAlpha = w * (pass === 0 ? 0.4 : 0.9);
+    ctx.lineWidth = pass === 0 ? 10 : 2.5;
+    for (let i = 0; i < 12; i++) {
+      const base = (i / 12) * Math.PI * 2 + (zoomBurstFrac(i * 3 + 1) - 0.5) * 0.4;
+      const fr = [0.06, 0.34, 0.62, 1.0];
+      ctx.beginPath();
+      for (let s = 0; s < fr.length; s++) {
+        const rr = r * fr[s];
+        const jig = s === 0 || s === fr.length - 1 ? 0 : (zoomBurstFrac(i * 7 + s * 13) - 0.5) * 0.22;
+        const a = base + jig;
+        const x = cx + Math.cos(a) * rr;
+        const y = cy + Math.sin(a) * rr;
+        if (s === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+    }
+  }
+  ctx.restore();
+}

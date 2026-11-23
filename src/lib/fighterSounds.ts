@@ -19,6 +19,7 @@ export type FighterSfxKind =
   | "hit-electric" | "hit-fire" | "hit-sweet" | "hit-sour"
   | "shield-hit" | "shield-break" | "parry"
   | "ko-blast" | "ko-star" | "respawn"
+  | "zoom-finish" | "zoom-special"
   | "jump" | "double-jump" | "land" | "land-hard"
   | "grab" | "grab-hit" | "throw" | "pummel"
   | "tech" | "footstool" | "air-dodge" | "roll" | "spot-dodge" | "ledge-grab"
@@ -333,6 +334,22 @@ function playSfx(ctx: AudioContext, kind: FighterSfxKind): void {
       // 復活: 復活台が現れるポン＋柔らかい着地。
       tone(ctx, 300, 0.12, { type: "triangle", vol: 0.05, slideTo: 600 });
       noise(ctx, 0.06, { vol: 0.03, cutoff: 900, delay: 0.1 });
+      break;
+    case "zoom-finish":
+      // フィニッシュズーム (赤): 本家は「ピン＋剣の斬撃の音」
+      // (SmashWiki "Special Zoom": "akin to a ping hit combined with
+      // the sound of slashing swords")。高めのピン＋帯域が下がる斬撃ノイズ。
+      tone(ctx, 2500, 0.12, { type: "sine", vol: 0.06, slideTo: 3200 });
+      tone(ctx, 3600, 0.06, { type: "triangle", vol: 0.025, delay: 0.01 });
+      noise(ctx, 0.18, { vol: 0.06, cutoff: 4000, sweepTo: 800 });
+      break;
+    case "zoom-special":
+      // スペシャルズーム (青): 本家は KO アッパーカットの音
+      // (Smash 4 ではリトル・マックの KO アッパーカット専用だった音)。
+      // 低いドン＋金属的なキン。
+      tone(ctx, 200, 0.2, { type: "sine", vol: 0.07, slideTo: 60 });
+      tone(ctx, 1800, 0.1, { type: "triangle", vol: 0.04, slideTo: 2400 });
+      noise(ctx, 0.12, { vol: 0.05, cutoff: 5000 });
       break;
 
     // ---- 移動・着地 ----
