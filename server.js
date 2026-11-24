@@ -3308,8 +3308,10 @@ app.prepare().then(() => {
                   ],
               },
               // 空N: 発生 2F (全キャラ最速の空中攻撃)。総 15F・着地隙 10F・AC 16F〜。2%。
-              // TODO: 前判定 FKB 8・角度 367 / 後判定 FKB 5・角度 80° の使い分けは未確認のため前判定の値を使用。
-              nair: { damage: 2, fixedKb: 8, angleDeg: 367, startup: fighterFr(2), active: fighterFr(1), recovery: fighterFr(12), landingLagF: 10, autocancel: [[16, Infinity]], reach: 26, radius: 36 },
+              // 前判定 367° (FKV 9) / 後判定 80° (BK 5) は SmashWiki で確認済み (S-1124-NEW1)。
+              // ただしエンジンの backAngleDeg は下スマ・上スマ専用 (backHitF) のため空Nには
+              // 適用できず、前判定の値 + carry を使用する。
+              nair: { damage: 2, fixedKb: 8, angleDeg: 367, carry: true, startup: fighterFr(2), active: fighterFr(1), recovery: fighterFr(12), landingLagF: 10, autocancel: [[16, Infinity]], reach: 26, radius: 36 }, // S-1124-NEW1: 367° に carry: true (オートリンク運び)。
               // 空前: F10-12・総 36F・着地隙 13F・AC 35F〜。5% (部位別 5/4/4)。セミスパイク。
               fair: { damage: 5, baseKb: 229, growthKb: 2.64, angleDeg: 30, startup: fighterFr(10), active: fighterFr(3), recovery: fighterFr(23), landingLagF: 13, autocancel: [[35, Infinity]], reach: 40, radius: 32 },
               // 空後: F11-12・総 37F・着地隙 16F・AC 36F〜。6% (部位別 6/4/4)。セミスパイク。
@@ -6363,7 +6365,8 @@ app.prepare().then(() => {
               if (m > 0) {
                   const hits = [];
                   for (let k = 0; k < 5 + m; k++) {
-                      hits.push({ damage: 1.5, startupF: 13 + 5 * k, activeF: 1, fixedKb: 40, angleDeg: 367 });
+                      // S-1124-NEW3: 連打拡張の 367° 段にも carry: true（基本定義と同じ）。
+                      hits.push({ damage: 1.5, startupF: 13 + 5 * k, activeF: 1, fixedKb: 40, carry: true, angleDeg: 367 });
                   }
                   const finF = m === 5 ? 66 : 44 + 5 * m;
                   hits.push({ damage: 3, startupF: finF, activeF: 1, baseKb: 416, growthKb: 3.97, angleDeg: 45 });
@@ -10790,6 +10793,7 @@ app.prepare().then(() => {
                                   fixedKb: stage.fixedKb, lift: 120, dir: dx >= 0 ? 1 : -1,
                                   x: ex, y: ey, heavy: stage.damage >= 9, fromProjectile: true,
                                   angleDeg: stage.angleDeg ?? 361, effect: "magic",
+                                  carry: stage.carry,
                               });
                               // tempo P0-3: フレアの爆発段ヒットも命中率に数える (接触ヒットと合わせて 1 発 1 回まで)。
                               if (!p.hitCounted && !p.reflected) {
@@ -18707,9 +18711,9 @@ app.prepare().then(() => {
                               angleDeg: spec.angleDeg,
                               blastRadius: arseneEiha ? 110 : 90,
                               explodeStages: arseneEiha ? [
-                                  { delayF: 1, damage: 0.5, baseKb: 123, growthKb: 0.94, angleDeg: 367 },
-                                  { delayF: 6, damage: 0.5, baseKb: 123, growthKb: 0.94, angleDeg: 367 },
-                                  { delayF: 11, damage: 0.5, baseKb: 123, growthKb: 0.94, angleDeg: 367 },
+                                  { delayF: 1, damage: 0.5, baseKb: 123, growthKb: 0.94, angleDeg: 367, carry: true },
+                                  { delayF: 6, damage: 0.5, baseKb: 123, growthKb: 0.94, angleDeg: 367, carry: true },
+                                  { delayF: 11, damage: 0.5, baseKb: 123, growthKb: 0.94, angleDeg: 367, carry: true },
                                   { delayF: 16, damage: 2.5, baseKb: 662, growthKb: 1.79, angleDeg: 73 },
                               ] : [
                                   { delayF: 1, damage: 2.0, baseKb: 309, growthKb: 3.17, angleDeg: 75 },
@@ -19683,6 +19687,9 @@ app.prepare().then(() => {
                           // 固定ふっとび (S-RF1): ケープ攻撃 80 など。下スマ後ろは backFixedKb
                           // (未指定時は固定ふっとびなし。前の fixedKb を後ろに流用しない)。
                           fixedKb: hitBack ? d.backFixedKb : d.fixedKb,
+                          // 運び (S-1124-NEW1: 単発 367° 段のオートリンク運び。リトル・マック空N)。
+                          // 未指定の技は undefined のまま渡すため挙動は変わらない。
+                          carry: d.carry,
                           // 技別ヒットストゥン補正 (S-HM1)。
                           hitstunMod: d.hitstunMod,
                           // つまずき率 (C-N6)。マルス下強 35%・サムス下強 40% (本家 Hitbox 表)。
