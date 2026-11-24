@@ -682,6 +682,10 @@ export type AttackDef = {
   /** 固定ふっとび (S-RF1。本家 KB 単位。レイジ・陳腐化・しゃがみ軽減・蓄積%は
       乗らず、体重係数だけが掛かる。未指定時は通常ふっとび計算) */
   fixedKb?: number;
+  /** 運び (S-1124-NEW1: 単発 367° 段のオートリンク運び。リトル・マック空N)。
+      true なら単発 (zone) 経路で applyHit に carry を渡し、相手を攻撃者に
+      吸着させて運ぶ。未指定時は運ばない (他技の挙動は変わらない) */
+  carry?: boolean;
   /** 反射判定の窓 [開始秒, 終了秒] (C-MA3)。未指定時は技の判定窓
       (startup〜startup+active)。ケープ F9-20 など */
   reflectWindow?: [number, number];
@@ -2141,7 +2145,7 @@ export type Projectile = {
   /** ブーメラン: 回避曲がりの方向 (L-NEW-3。1 = 右、-1 = 左)。 */
   dodgeDir?: number;
   /** フレアの爆発段 (本家)。火の玉の接触後に段階的に爆発する。 */
-  explodeStages?: { delayF: number; damage: number; baseKb?: number; growthKb?: number; fixedKb?: number; angleDeg?: number }[];
+  explodeStages?: { delayF: number; damage: number; baseKb?: number; growthKb?: number; fixedKb?: number; angleDeg?: number; carry?: boolean }[];
   /** フレアの爆発の接触時刻 (fightTime。段の遅延はここからの相対)。 */
   explodeT0?: number;
   /** フレアの爆発の次に発火する段の時刻 (fightTime)。 */
@@ -4573,7 +4577,8 @@ export function attackDefOf(f: FighterState, kind: AttackKind): AttackDef {
       if (m > 0) {
         const hits: MultiHit[] = [];
         for (let k = 0; k < 5 + m; k++) {
-          hits.push({ damage: 1.5, startupF: 13 + 5 * k, activeF: 1, fixedKb: 40, angleDeg: 367 });
+          // S-1124-NEW3: 連打拡張の 367° 段にも carry: true（基本定義と同じ）。
+          hits.push({ damage: 1.5, startupF: 13 + 5 * k, activeF: 1, fixedKb: 40, carry: true, angleDeg: 367 });
         }
         const finF = m === 5 ? 66 : 44 + 5 * m;
         hits.push({ damage: 3, startupF: finF, activeF: 1, baseKb: 416, growthKb: 3.97, angleDeg: 45 });
@@ -8049,7 +8054,7 @@ function spawnProjectile(
   state: MatchState,
   owner: FighterState,
   kind: ProjectileKind,
-  spec: { damage: number; baseKb: number; growthKb: number; lift: number; vx: number; vy?: number; radius: number; life?: number; gravity?: number; fuse?: number; blastRadius?: number; smashThrow?: boolean; hitsOwner?: boolean; electric?: boolean; effect?: HitEffect; staleKind?: AttackKind; crownOwner?: number; shieldBonus?: number; homeT?: number; direct?: boolean; flinchless?: boolean; hitlagMult?: number; angleDeg?: number; shieldstunMult?: number; reshoot?: boolean; pierce?: boolean; pierceDecay?: number[]; bombOwnerId?: number; airFired?: boolean; reflectable?: boolean; explodeStages?: { delayF: number; damage: number; baseKb?: number; growthKb?: number; fixedKb?: number; angleDeg?: number }[]; sphereCount?: number; gyroCharge?: number; gyroThrown?: boolean; dmgMid?: number; dmgFar?: number },
+  spec: { damage: number; baseKb: number; growthKb: number; lift: number; vx: number; vy?: number; radius: number; life?: number; gravity?: number; fuse?: number; blastRadius?: number; smashThrow?: boolean; hitsOwner?: boolean; electric?: boolean; effect?: HitEffect; staleKind?: AttackKind; crownOwner?: number; shieldBonus?: number; homeT?: number; direct?: boolean; flinchless?: boolean; hitlagMult?: number; angleDeg?: number; shieldstunMult?: number; reshoot?: boolean; pierce?: boolean; pierceDecay?: number[]; bombOwnerId?: number; airFired?: boolean; reflectable?: boolean; explodeStages?: { delayF: number; damage: number; baseKb?: number; growthKb?: number; fixedKb?: number; angleDeg?: number; carry?: boolean }[]; sphereCount?: number; gyroCharge?: number; gyroThrown?: boolean; dmgMid?: number; dmgFar?: number },
 ) {
   const cap = PROJECTILE_CAPS[kind];
   if (cap != null) {
@@ -8628,6 +8633,7 @@ function updateProjectiles(state: MatchState) {
                 fixedKb: stage.fixedKb, lift: 120, dir: dx >= 0 ? 1 : -1,
                 x: ex, y: ey, heavy: stage.damage >= 9, fromProjectile: true,
                 angleDeg: stage.angleDeg ?? 361, effect: "magic",
+                carry: stage.carry,
               });
               // tempo P0-3: フレアの爆発段ヒットも命中率に数える (接触ヒットと合わせて 1 発 1 回まで)。
               if (!p.hitCounted && !p.reflected) { p.hitCounted = true; owner.attacksHit += 1; }
@@ -16000,9 +16006,9 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
               angleDeg: spec.angleDeg,
               blastRadius: arseneEiha ? 110 : 90,
               explodeStages: arseneEiha ? [
-                { delayF: 1, damage: 0.5, baseKb: 123, growthKb: 0.94, angleDeg: 367 },
-                { delayF: 6, damage: 0.5, baseKb: 123, growthKb: 0.94, angleDeg: 367 },
-                { delayF: 11, damage: 0.5, baseKb: 123, growthKb: 0.94, angleDeg: 367 },
+                { delayF: 1, damage: 0.5, baseKb: 123, growthKb: 0.94, angleDeg: 367, carry: true },
+                { delayF: 6, damage: 0.5, baseKb: 123, growthKb: 0.94, angleDeg: 367, carry: true },
+                { delayF: 11, damage: 0.5, baseKb: 123, growthKb: 0.94, angleDeg: 367, carry: true },
                 { delayF: 16, damage: 2.5, baseKb: 662, growthKb: 1.79, angleDeg: 73 },
               ] : [
                 { delayF: 1, damage: 2.0, baseKb: 309, growthKb: 3.17, angleDeg: 75 },
@@ -16910,6 +16916,9 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
             // 固定ふっとび (S-RF1): ケープ攻撃 80 など。下スマ後ろは backFixedKb
             // (未指定時は固定ふっとびなし。前の fixedKb を後ろに流用しない)。
             fixedKb: hitBack ? d.backFixedKb : d.fixedKb,
+            // 運び (S-1124-NEW1: 単発 367° 段のオートリンク運び。リトル・マック空N)。
+            // 未指定の技は undefined のまま渡すため挙動は変わらない。
+            carry: d.carry,
             // 技別ヒットストゥン補正 (S-HM1)。
             hitstunMod: d.hitstunMod,
             // つまずき率 (C-N6)。マルス下強 35%・サムス下強 40% (本家 Hitbox 表)。

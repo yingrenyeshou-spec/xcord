@@ -1559,7 +1559,10 @@ function computeFighterAnim(f: MatchState["fighters"][number], t: number): Fight
   // エンジンは登りの瞬間に座標を地上へ移すため、登り動作はここでしか見せられない。
   // climbP = 0 でぶら下がり姿勢、1 で通常の立ち姿勢 (現在の a の値) に一致し、
   // 終了時に段差なく立ち姿勢へ戻る。y 位置の持ち上げは drawFighter 側で行う。
-  const climbP = ledgeClimbProgress(f);
+  // §42C: 抽出ハーネスでは ledgeClimbProgress が未定義のため typeof ガード付き
+  // で参照し、未定義時は -1（登り中でない）に落とす。抜き出される関数は
+  // 自己完結でなければならない（jumpTrack と同じ罠）。
+  const climbP = typeof ledgeClimbProgress !== "undefined" ? ledgeClimbProgress(f) : -1;
   if (climbP >= 0) {
     const spClimb = interpStatePose(f.charId, "ledge");
     const mix = (from: number, to: number) => from + (to - from) * climbP;

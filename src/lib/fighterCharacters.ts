@@ -2004,8 +2004,10 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
         ],
       },
       // 空N: 発生 2F (全キャラ最速の空中攻撃)。総 15F・着地隙 10F・AC 16F〜。2%。
-      // TODO: 前判定 FKB 8・角度 367 / 後判定 FKB 5・角度 80° の使い分けは未確認のため前判定の値を使用。
-      nair: { damage: 2, fixedKb: 8, angleDeg: 367, startup: fr(2), active: fr(1), recovery: fr(12), landingLagF: 10, autocancel: [[16, Infinity]], reach: 26, radius: 36 },
+      // 前判定 367° (FKV 9) / 後判定 80° (BK 5) は SmashWiki で確認済み (S-1124-NEW1)。
+      // ただしエンジンの backAngleDeg は下スマ・上スマ専用 (backHitF) のため空Nには
+      // 適用できず、前判定の値 + carry を使用する。
+      nair: { damage: 2, fixedKb: 8, angleDeg: 367, carry: true, startup: fr(2), active: fr(1), recovery: fr(12), landingLagF: 10, autocancel: [[16, Infinity]], reach: 26, radius: 36 }, // S-1124-NEW1: 367° に carry: true (オートリンク運び)。
       // 空前: F10-12・総 36F・着地隙 13F・AC 35F〜。5% (部位別 5/4/4)。セミスパイク。
       fair: { damage: 5, baseKb: 229, growthKb: 2.64, angleDeg: 30, startup: fr(10), active: fr(3), recovery: fr(23), landingLagF: 13, autocancel: [[35, Infinity]], reach: 40, radius: 32 },
       // 空後: F11-12・総 37F・着地隙 16F・AC 36F〜。6% (部位別 6/4/4)。セミスパイク。
