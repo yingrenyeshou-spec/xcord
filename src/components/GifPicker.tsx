@@ -106,7 +106,12 @@ export default function GifPicker({
       if (e.key === "Escape") onClose();
     };
     const onClick = (e: MouseEvent) => {
-      if (panelRef.current && !panelRef.current.contains(e.target as Node)) onClose();
+      const t = e.target as Node;
+      // クリックで消えるボタン（「もっと見る」は押すと読み込み中に切り替わり
+      // 消える）の場合、e.target は既に DOM から外れており contains が false
+      // になるため、外側クリックと誤判定して閉じてしまう。外れたものは無視する。
+      if (!t.isConnected) return;
+      if (panelRef.current && !panelRef.current.contains(t)) onClose();
     };
     document.addEventListener("keydown", onKey);
     const timer = window.setTimeout(() => document.addEventListener("click", onClick), 0);
