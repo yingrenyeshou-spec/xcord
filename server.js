@@ -456,6 +456,65 @@ app.prepare().then(() => {
     io.to(`group:${groupId}`).emit("group:call-state", { groupId, participants });
   }
 
+  // 日次 2026-11-24 #2 (a): タイムアウト付与時に通話中の対象者を追い出す。
+  // タイムアウト API ルート (src/app/api/servers/[id]/members/[memberId]/
+  // timeout/route.ts) から global._evictTimedOutVoiceUser 経由で呼ぶ。
+  // Next.js API Route と server.js は同一プロセスのため global 共有で届く
+  // (realtimeNotify.ts の pushServerEvent と同じ仕組み)。
+  // next dev 単体など server.js が動いていない環境では global に無く、
+  // ルート側は ?. で何もしない (その場合も join 時チェックと (b) の
+  // toggle-audio / audio-level 側の判定が残る)。
+  // 戻り値: 追い出したソケット数。クライアントの onJoinDenied が
+  // reason=timeout を処理し、マイク／カメラを止めて通話から抜ける
+  // (既存の join 拒否・replaced 追い出しと同じ分岐を再利用)。
+  async function evictTimedOutVoiceUser(userId, serverId, timeoutUntil) {
+    try {
+      if (!userId || !serverId) return 0;
+      const channels = await prisma.channel.findMany({
+        where: { serverId, type: { in: ["voice", "stage"] } },
+        select: { id: true },
+      }).catch(() => []);
+      let evicted = 0;
+      for (const { id: channelId } of channels) {
+        const room = voiceRooms.get(channelId);
+        if (!room) continue;
+        let evictedHere = false;
+        for (const [sid, p] of Array.from(room.entries())) {
+          if (p.userId !== userId) continue;
+          room.delete(sid);
+          if (room.size === 0) voiceRooms.delete(channelId);
+          const targetSocket = io.sockets.sockets.get(sid);
+          if (targetSocket) {
+            targetSocket.leave(`voice:${channelId}`);
+            if (targetSocket.data) {
+              // disconnect 掃除が二重に peer-left を送らないようにする
+              // (replaced 追い出しと同じ)。
+              targetSocket.data.voiceChannelId = null;
+              targetSocket.data.voiceCanSpeak = false;
+            }
+            targetSocket.emit("voice:join-denied", {
+              channelId,
+              reason: "timeout",
+              timeoutUntil: timeoutUntil ? new Date(timeoutUntil).toISOString() : undefined,
+            });
+          }
+          io.to(`voice:${channelId}`).emit("voice:peer-left", { socketId: sid });
+          evicted++;
+          evictedHere = true;
+        }
+        if (evictedHere) {
+          broadcastVoiceState(channelId);
+          broadcastGroupCallState(channelId);
+        }
+      }
+      return evicted;
+    } catch (err) {
+      process.stderr.write(`[error] evictTimedOutVoiceUser failed: ${err instanceof Error ? err.message : String(err)}\n`);
+      return 0;
+    }
+  }
+  global._evictTimedOutVoiceUser = evictTimedOutVoiceUser;
+
   // ---- 在席情報 ----
   // 「非表示」「ステータス」はユーザー単位の設定(タブ単位ではない)。DB(User.hideOnlineStatus / status)を正とし、
   // 最初のソケット接続時にDBから読み込む。以前はタブごとに持っていたため、古いタブのSSR時の値で
@@ -725,6 +784,19 @@ app.prepare().then(() => {
     return allowedMemberIds.has(member.id);
   }
 
+  // 日次 2026-11-24 #2: サーバーのタイムアウト中かどうか。
+  // voice:join 時のチェック (server.js:29781 付近) と同じ判定を
+  // toggle-audio / audio-level / toggle-video / toggle-screenshare
+  // でも使うため共通化する (参加後にタイムアウトされた場合に備える)。
+  async function isTimedOutInServer(userId, serverId) {
+    if (!userId || !serverId) return false;
+    const member = await prisma.serverMember.findUnique({
+      where: { userId_serverId: { userId, serverId } },
+      select: { timeoutUntil: true },
+    }).catch(() => null);
+    return !!(member?.timeoutUntil && new Date(member.timeoutUntil) > new Date());
+  }
+
   // ステージの発言可否 (日次 2026-11-18 #1)。ステージ型チャンネルでは
   // スピーカー (StageSpeaker 行／オーナー／MANAGE_CHANNELS 持ち) だけが
   // 発言できる (src/lib/stage.ts と同じ定義)。ステージ以外は制限なし。
@@ -735,6 +807,11 @@ app.prepare().then(() => {
       where: { id: channelId },
       select: { serverId: true, type: true, server: { select: { ownerId: true } } },
     }).catch(() => null);
+    // 日次 2026-11-24 #2 (b): タイムアウト中はステージ／ボイスを問わず
+    // 発言できない。toggle-audio がこれを見るため、通話中にタイムアウト
+    // されたユーザーはミュート解除できなくなる (解除済みの音声は
+    // audio-level 側の再確認と (a) の追い出しで止める)。
+    if (channel?.serverId && (await isTimedOutInServer(userId, channel.serverId))) return false;
     if (!channel || channel.type !== "stage") return true;
     if (channel.server.ownerId === userId) return true;
     const speaker = await prisma.stageSpeaker.findUnique({
@@ -29986,7 +30063,7 @@ app.prepare().then(() => {
     // レベルだけ speakingLevel に書き戻す (次の voice:state で流れるため、
     // 発言中リングの見た目は 5fps でもほぼ変わらない)。沈黙 (level 0) は
     // スロットルを待たずに即転送し、喋り終わりが遅れて見えるのを防ぐ。
-    socket.on("voice:audio-level", ({ channelId, level } = {}) => {
+    socket.on("voice:audio-level", async ({ channelId, level } = {}) => {
       const clamped = Math.min(1, Math.max(0, Number(level) || 0));
       const room = voiceRooms.get(channelId);
       if (!room?.has(socket.id)) return;
@@ -29995,6 +30072,32 @@ app.prepare().then(() => {
       // 日次 2026-11-18 #1: ステージの聴衆のレベルは送らない。join 時に記録した
       // 発言可否を見る (DB 問い合わせなし。昇格・降格時は次の toggle-audio で更新)。
       if (socket.data.voiceCanSpeak === false) return;
+      // 日次 2026-11-24 #2 (b): タイムアウトは参加後に付くことがあるため、
+      // join 時のキャッシュだけでは通話中のタイムアウトを止められない。
+      // 5 秒に 1 回だけ DB で確認し、タイムアウト中ならレベルを流さず
+      // ミュートへ落とす (追い出し本体は (a) の evict が担い、ここは
+      // 追い出しが何らかの理由で届かなかった場合のバックストップ)。
+      // グループ通話 (group:...) にはチャンネル行が無く対象外。
+      {
+        const checkNow = Date.now();
+        if (!socket.data._lastVoiceTimeoutCheckAt || checkNow - socket.data._lastVoiceTimeoutCheckAt > 5000) {
+          socket.data._lastVoiceTimeoutCheckAt = checkNow;
+          const timedOutChannel = await prisma.channel.findUnique({
+            where: { id: channelId },
+            select: { serverId: true },
+          }).catch(() => null);
+          if (timedOutChannel?.serverId && (await isTimedOutInServer(socket.data.userId, timedOutChannel.serverId))) {
+            socket.data.voiceCanSpeak = false;
+            participant.audio = false;
+            participant.speakingLevel = 0;
+            io.to(`voice:${channelId}`).emit("voice:audio-level", { socketId: socket.id, userId: participant.userId, level: 0 });
+            io.to(`voice-list:${channelId}`).emit("voice:audio-level", { socketId: socket.id, userId: participant.userId, level: 0 });
+            io.to(`voice:${channelId}`).emit("voice:audio-changed", { socketId: socket.id, userId: participant.userId, audio: false });
+            broadcastVoiceState(channelId);
+            return;
+          }
+        }
+      }
       // room の参加者情報にも書き戻しておき、次の voice:state ブロードキャストでもこの値が流れるようにする。
       // そうしないと「ボイスチャンネルには参加していないがメンバー一覧を見ている人」のリストで、
       // speakingLevel が常に0になり、枠が緑に光らない。
