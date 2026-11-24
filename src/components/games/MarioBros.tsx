@@ -1896,15 +1896,15 @@ function createWorld(
   const enemies: Enemy[] = level.enemies
     .map((e) => {
       const size = ENEMY_SIZE[e.kind];
-      // 本家通り、歩行型の敵は全て 0.5 px/f = 60 px/s (SMBDIS NormalXSpdData $f8)。
+      // 歩行型の敵は本家 0.5 px/f = 60 px/s に ×1.2 を掛けて 72 px/s (2026-11-25: 難易度上げ。SMBDIS NormalXSpdData $f8)。
       // パックン・ジュゲム・ハンマー・ゲッソー・穴から飛び出すプクプクはその場に留まるので 0。
-      // キラーは砲台から左へ 150 px/s で飛ぶ (hard2)。
+      // キラーは砲台から左へ 180 px/s で飛ぶ (本家 150 ×1.2)。
       const baseVx =
         e.kind === "piranha" || e.kind === "lakitu" || e.kind === "hammer" || e.kind === "blooper" || e.kind === "jumpcheep"
           ? 0
           : e.kind === "bullet"
-            ? -150
-            : -60;
+            ? -180
+            : -72;
       // 水中の敵 (地上の敵) はゆっくり。プクプク・ゲッソー・空飛ぶプクプクは水中の生き物なのでそのまま。
       const vx =
         e.kind === "cheep" || e.kind === "blooper" || e.kind === "flycheep"
@@ -1932,7 +1932,7 @@ function createWorld(
       };
     })
     // 復活時はマリオの周囲 320px (10タイル) 以内に敵を再出現させない (リスキル防止)。
-    // 160px だと亀 (55px/s) が無敵 2 秒の切れる 0.9 秒後に到達してしまい、まだリスキルされた。
+    // 160px だと亀 (72px/s) が無敵 2 秒の切れる 0.2 秒後に到達してしまい、まだリスキルされた。
     .filter((en) => !respawn || Math.abs(en.x - respawn.x) >= 320);
   const coins: CoinEnt[] = level.coins.map((c, i) => ({ x: c.x, y: c.y, taken: false, phase: i * 0.35 }));
   const player = makePlayer(respawn ? respawn.x : level.spawnX, respawn ? respawn.y : level.spawnY);
@@ -3293,7 +3293,7 @@ function playCoopEventSfx(muted: boolean, ev: CoopEvent): void {
  *  P1 が World の共有フィールド、P2 が *2 フィールド。 */
 function updatePlayer(w: World, p: Player, inp: PlayerInput, slot: 1 | 2, dt: number): void {
   if (p.dead || p.bubbleT > 0) return;
-  // P2 (ゲスト側キャラ) のコヨーテ窓だけ 0.2s に延ばす (COOP_P2_COYOTE_SECONDS)。
+  // P2 (ゲスト側キャラ) のコヨーテ窓だけ 0.25s に延ばす (COOP_P2_COYOTE_SECONDS)。
   // ホストへの到着遅延 (~100ms) で崖端を過ぎてからジャンプが届くため、
   // 本家通り 0.1s だと到着時にコヨーテが切れてジャンプが消える (2026-11-24 夜班)。
   const coyoteWin = slot === 2 ? COOP_P2_COYOTE_SECONDS : COYOTE;
@@ -7133,7 +7133,7 @@ export default function MarioBros({
         myJumpQueued(w, role, true);
         if (role === "guest") {
           coopJumpSendRef.current = true;
-          coopJumpRepeatRef.current = 1; // FIX_B: 次のパケットにも載せる
+          coopJumpRepeatRef.current = 2; // FIX_B: 次の2パケットにも載せる (3重化。2026-11-25)
         }
       }
       inp.jump = v;
@@ -7608,7 +7608,7 @@ export default function MarioBros({
             myJumpQueued(w, role, true);
             if (role === "guest") {
               coopJumpSendRef.current = true;
-              coopJumpRepeatRef.current = 1; // FIX_B: 次のパケットにも載せる
+              coopJumpRepeatRef.current = 2; // FIX_B: 次の2パケットにも載せる (3重化。2026-11-25)
             }
           }
           break;

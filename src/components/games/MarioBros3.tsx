@@ -57,7 +57,7 @@ const SWIM_STROKE_CD = 0.16;
 const FIREBALL_SPEED = 380;
 const FIREBALL_MAX = 2; // 同時に出せる火の玉 (本家通り2発)
 const FIRE_COOLDOWN = 0.25;
-const STAR_TIME = 10; // スターの無敵時間 (秒)
+const STAR_TIME = 6; // スターの無敵時間 (秒) (2026-11-25: 10→6。スターを短くして難易度上げ)
 /** タイマーの進み方 (本家通り。1 タイマー秒 = 0.4 実秒。400 秒 = 160 実秒)。
  *  出典: MarioWiki「400 seconds on the timer is equal to 160 seconds in real time」、
  *  TASVideos (24F ごとにタイマーが 1 減る)。 */
@@ -67,18 +67,18 @@ const SMALL_H = 28;
 const BIG_H = 50;
 const PLAYER_W = 22;
 const START_LIVES = 5; // 開始残機 (本家は 3 だが、ユーザーの「3 機は難しすぎる」を受けて 5 に)
-const COINS_PER_1UP = 100;
+const COINS_PER_1UP = 150; // 2026-11-25: 100→150。1UP を遠くする (アイテムを減らす)
 /** 敵の速度・攻撃性の倍率 (2026-11-24 システム班: ユーザーの「簡単すぎる」を受け、
  *  歩行型 60→72px/s・キラー 150→180px/s など約 +20%。即死は作らない範囲)。
  *  歩行型の基準速度は createWorld の baseVx、卵の着地速度・テレサの追尾などは
  *  各所でこの倍率を掛ける。 */
-const ENEMY_SPEED_MULT = 1.2;
+const ENEMY_SPEED_MULT = 1.35; // 2026-11-25: 1.2→1.35。敵の速度 +35% (難易度上げ)
 /** Pメーター (SMB3 の核。2026-11-24 システム班)。
  *  タヌキマリオが最高速 (RUN_MAX の 97% 以上) で地上を走り続けると溜まり、
  *  P_METER_FILL_TIME 秒で満タン。満タンでジャンプすると飛行に入る。
  *  飛行中はジャンプ長押しで上昇し、Pメーターは P_METER_DRAIN_FLY /秒で減る。
  *  地上で最高速を出していない間は P_METER_DECAY /秒で減る。 */
-const P_METER_FILL_TIME = 2.5; // 満タンまでの最高速走行時間 (秒)。300px/s × 2.5s = 750px ≒ 23タイル
+const P_METER_FILL_TIME = 3.5; // 満タンまでの最高速走行時間 (秒)。300px/s × 3.5s = 1050px ≒ 33タイル (2026-11-25: 2.5→3.5。タヌキ飛行まで長くして難易度上げ)
 const P_METER_DRAIN_FLY = 0.22; // 飛行中の減少 (/秒)。満タンから約 4.5 秒飛べる
 const P_METER_DECAY = 0.35; // 地上で最高速でないときの減少 (/秒)
 const FLY_RISE_ACCEL = 4500; // 飛行中の上昇加速 (px/s²)。落下重力 gFall (4050) を上回る必要がある。
@@ -91,7 +91,7 @@ const FLY_FALL_MAX = 140; // 飛行中の下降最高速 (ジャンプを離し�
 type StockKind = "mushroom" | "fire" | "leaf";
 /** ?・M ブロックのパワーアップ出現率 (2026-11-24 システム班: 「アイテム多すぎる」を受け、
  *  パワーアップ状態で M ブロックを叩いたとき、半分はコインになる。旧: 常にファイアフラワー)。 */
-const POWERUP_COIN_CHANCE = 0.5;
+const POWERUP_COIN_CHANCE = 0.75; // 2026-11-25: 0.5→0.75。? ブロックを減らした分、コイン経由のパワーアップ出現率を上げる
 /** 3 枚揃いの花火 (2026-11-24 システム班: 6+6 発 → 10+10 発に増量し、1 発 +1000 点)。 */
 const FIREWORK_PER_WAVE = 10;
 const FIREWORK_INTERVAL = 0.35;
@@ -4815,21 +4815,21 @@ function drawTile(
     }
     case "?":
     case "M": {
-      // はてなブロック (キノコ入りも見た目は同じ)
+      // はてなブロック (キノコ入りも見た目は同じ)。2026-11-25: SMB3風オレンジに (SMB1の黄色 #f8b800 から変更)。「?」は白字に。
       const pulse = Math.sin(nowSec * 3 + tx * 0.7) > 0.3;
-      ctx.fillStyle = pulse ? "#ffd23d" : "#f8b800";
+      ctx.fillStyle = pulse ? "#ffb020" : "#ff9f1c";
       ctx.fillRect(px, py, TILE, TILE);
-      ctx.strokeStyle = "#8a5a00";
+      ctx.strokeStyle = "#7a3d00";
       ctx.lineWidth = 2;
       ctx.strokeRect(px + 1, py + 1, TILE - 2, TILE - 2);
-      ctx.fillStyle = "#8a5a00";
+      ctx.fillStyle = "#7a3d00";
       ctx.beginPath();
       ctx.arc(px + 5, py + 5, 1.8, 0, Math.PI * 2);
       ctx.arc(px + TILE - 5, py + 5, 1.8, 0, Math.PI * 2);
       ctx.arc(px + 5, py + TILE - 5, 1.8, 0, Math.PI * 2);
       ctx.arc(px + TILE - 5, py + TILE - 5, 1.8, 0, Math.PI * 2);
       ctx.fill();
-      ctx.fillStyle = "#7a4d00";
+      ctx.fillStyle = "#fff";
       ctx.font = "bold 20px sans-serif";
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";

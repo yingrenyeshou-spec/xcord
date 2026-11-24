@@ -38,18 +38,18 @@ export const COOP_INPUT_HZ = 30;
  *  ゲストのジャンプ入力がホストに届く頃には P2 が崖端を過ぎていることがある
  *  (到着時にコヨーテ 0.1s が既に切れてジャンプが消える。2026-11-24 夜班の
  *  プローブで確認: 縁 20px/10px 手前のジャンプがホストで 0/1 回しか離陸しない)。
- *  ネット遅延の吸収用に P2 だけ 0.2s に延ばす。P1 は本家通り 0.1s のまま。
+ *  ネット遅延の吸収用に P2 だけ 0.25s に延ばす。P1 は本家通り 0.1s のまま。
  *  updatePlayer は P1/P2 共通のため、スロットで窓を切り替える
  *  (ホスト側 sim とゲスト側ローカル sim の両方で同じ値になり、一致が保たれる)。 */
-export const COOP_P2_COYOTE_SECONDS = 0.2;
+export const COOP_P2_COYOTE_SECONDS = 0.25; // 2026-11-25: 0.2→0.25 (ゲストのジャンプをさらに拾いやすくする)
 /** スイッチでゲートが開いている時間 (秒)。 */
-export const COOP_GATE_OPEN_SECONDS = 6;
+export const COOP_GATE_OPEN_SECONDS = 8; // 2026-11-25: 6→8 (スイッチで開くゲートの開放時間を延ばし、ゲストの通過余裕を増やす)
 /** 旗で先に着いたプレイヤーが相方を待つ時間 (秒)。 */
 export const COOP_FLAG_WAIT_SECONDS = 10;
 /** シャボン玉で復活するまでの時間 (秒)。 */
 export const COOP_BUBBLE_SECONDS = 3;
 /** チームブロックが光っている時間 (秒)。2人目の突きの猶予。 */
-export const COOP_TEAM_LIT_SECONDS = 1;
+export const COOP_TEAM_LIT_SECONDS = 1.5; // 2026-11-25: 1→1.5 (同時押しの猶予を増やす)
 
 /** ゲスト→ホストの入力。jumpQueued は押した瞬間の1フレームだけ立つ。
  *  ビット割当ては marioCoopNet.ts との契約 (6ビット。sendInput が 0x3f で
@@ -733,12 +733,12 @@ export interface CoopSnapFrame {
  *  maxGap + jitter + 10 で決まるため、ジッタの大きい回線では自動で延びる。 */
 export const COOP_INTERP_DELAY_MS = 67;
 /** 描画補間で保持するスナップショット数。 */
-export const COOP_SNAP_BUFFER_SIZE = 6;
+export const COOP_SNAP_BUFFER_SIZE = 9; // 2026-11-25: 6→9 (ジッター耐性を上げる)
 /** 描画補間の遅延の上限 (ms)。パケットが遅れてもこれ以上は遅らせない。 */
 export const COOP_INTERP_DELAY_MAX_MS = 250;
 /** 描画補間の遅延・時計オフセットの1フレームあたりの追従量 (ms)。
  *  急に変えると描画時刻が跳んで位置が前後に跳ぶため、ゆっくり寄せる。 */
-const COOP_INTERP_SLEW_PER_FRAME_MS = 2;
+const COOP_INTERP_SLEW_PER_FRAME_MS = 4; // 2026-11-25: 2→4 (遅延の追従を速くする)
 
 /** スナップショット枠列から時計オフセット (ゲスト時計 - ホスト時計) の
  *  推定値を返す。min(arrivedAt - at) は最小片道遅延＋オフセットにほぼ等しく、

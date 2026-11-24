@@ -239,11 +239,15 @@ export function sendSnapshot(snap: unknown) {
 }
 
 /** ゲーム内イベントを相手へ送る (両方向。stage-start / pause / goal / death 等)。
- * 未参加なら何もしない。 */
+ * 未参加なら何もしない。1パケットの欠損でファイア等が消えないよう2回送る。
+ * 受け取り側は冪等 (fire はフラグ立て、pause は状態セット、stage-start は
+ * ガード付き) なので重複しても2回実行にはならない。サーバーが mario:event
+ * に ack を返すか未確認のため emitWithAck は使わない (2026-11-25)。 */
 export function sendEvent(evt: MarioCoopEvent) {
   if (!roomId || !evt || typeof evt.type !== "string") return;
   const socket = getSocket();
   if (!socket.connected) return;
+  socket.emit("mario:event", { roomId, evt });
   socket.emit("mario:event", { roomId, evt });
 }
 
