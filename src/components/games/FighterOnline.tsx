@@ -1083,6 +1083,31 @@ const TAUNT_POSES: Record<string, PoseVals> = {
   ganondorf: { armUp: 0.5, armReach: 0.3, lean: -0.08 },
 };
 
+// V-2409-NEW1: 崖上がり (通常上がり) の総F (fighterEngine.ts の LEDGE_DATA.normalTotal
+// と同じ値。UFD「Ledge Stats」表。2026-11-18 調査)。エンジンの LEDGE_DATA は
+// export されていないため、描画側で同じ表を持つ (値が変わったら両方を直すこと)。
+// 未確認キャラ (R.O.B. ほか) はエンジンと同じく既定値 34F を使う。
+const LEDGE_CLIMB_TOTAL_F: Record<string, number> = {
+  mario: 34, link: 34, pikachu: 32, kirby: 33, donkeyKong: 34, fox: 34,
+  krool: 34, steve: 34, kazuya: 34, bowser: 34, ganondorf: 33, samus: 32,
+  falcon: 34, yoshi: 33, marth: 34, sephiroth: 34, rob: 34, chrom: 34,
+  littlemac: 34, joker: 34,
+};
+
+// V-2409-NEW1: 通常の崖上がり中の進行度 (0 = 登り始め、1 = 上がりきり)。
+// 登り中でなければ -1 を返す。エンジンは climbFromLedge で座標を地上へ移した
+// 直後に ledgeClimbLockT = normalTotal/60 を入れる (fighterEngine.ts:11559-11564)。
+// ジャンプ上がりも同じフィールドを使うが地上にいないため対象外 (grounded 必須)。
+// 崖ロール・崖攻撃は ledgeClimbLockT を使わないため対象外 (別途対応)。
+function ledgeClimbProgress(f: MatchState["fighters"][number]): number {
+  const lockT = f.ledgeClimbLockT ?? 0;
+  if (lockT <= 0 || !f.grounded || f.ledge) return -1;
+  const totalF = LEDGE_CLIMB_TOTAL_F[f.charId] ?? 34;
+  const raw = 1 - lockT / (totalF / 60);
+  const p = Math.min(1, Math.max(0, raw));
+  return p * p * (3 - 2 * p); // スムーズステップ (登り始め・終わりをなめらかに)
+}
+
 function computeFighterAnim(f: MatchState["fighters"][number], t: number): FighterAnim {
   const a: FighterAnim = { ...IDLE_ANIM };
   const dizzy = f.shieldBreak > 0;
@@ -1528,6 +1553,25 @@ function computeFighterAnim(f: MatchState["fighters"][number], t: number): Fight
     a.lean = spLedge.lean ?? -0.18;
     a.scaleY = spLedge.scaleY ?? 0.96;
     a.bobY = Math.sin(t * 3) * 1.2; // ぶら下がってゆらゆら
+  }
+
+  // --- V-2409-NEW1: 崖上がり (通常上がり): ぶら下がりから立ち姿勢へ補間 ---
+  // エンジンは登りの瞬間に座標を地上へ移すため、登り動作はここでしか見せられない。
+  // climbP = 0 でぶら下がり姿勢、1 で通常の立ち姿勢 (現在の a の値) に一致し、
+  // 終了時に段差なく立ち姿勢へ戻る。y 位置の持ち上げは drawFighter 側で行う。
+  const climbP = ledgeClimbProgress(f);
+  if (climbP >= 0) {
+    const spClimb = interpStatePose(f.charId, "ledge");
+    const mix = (from: number, to: number) => from + (to - from) * climbP;
+    a.armUp = mix(spClimb.armUp ?? 1, a.armUp);
+    a.armReach = mix(spClimb.armReach ?? 0.25, a.armReach);
+    a.armBackReach = mix(spClimb.armBackReach ?? 0.25, a.armBackReach);
+    a.legFwdLift = mix(spClimb.legFwdLift ?? 8, a.legFwdLift);
+    a.legBackLift = mix(spClimb.legBackLift ?? 8, a.legBackLift);
+    a.lean = mix(spClimb.lean ?? -0.18, a.lean);
+    a.scaleY = mix(spClimb.scaleY ?? 0.96, a.scaleY);
+    a.crouch = mix(0.45, a.crouch); // 崖の縁に体を引き寄せるため前かがみにしゃがむ
+    a.bobY = mix(0, a.bobY); // 登り中は待機の呼吸の上下揺れを止める
   }
 
   // --- アピール: 片手を上げる ---
@@ -6846,6 +6890,10 @@ function fighterFrameFor(f: MatchState["fighters"][number]): FighterFrameImage |
   // 崖つかまり・シールド・ジャンプスクワット・しゃがみ (1枚絵)。
   // 崖フォルダがない 14 キャラはしゃがみ (ぶら下がりのコンパクトな姿勢) で代用。
   // 旧は待機 (立った姿勢) で、崖にぶら下がっているのに立って見えた (V-A6)。
+  // V-2409-NEW1: 崖上がり中は前半だけぶら下がり絵を残す (縁に手を掛けた姿勢)。
+  // 後半は立ち絵へ。崖絵がないキャラは従来通りしゃがみ絵で代用する。
+  const climbPForFrame = ledgeClimbProgress(f);
+  if (climbPForFrame >= 0 && climbPForFrame < 0.5) return getFighterFrameByFolder(f.charId, "ledge", 1) ?? getFighterFrameByFolder(f.charId, "crouch", 1) ?? idleFrame(f.charId);
   if (f.ledge) return getFighterFrameByFolder(f.charId, "ledge", 1) ?? getFighterFrameByFolder(f.charId, "crouch", 1) ?? idleFrame(f.charId);
   if (f.shielding) return getFighterFrameByFolder(f.charId, "shield", 1) ?? idleFrame(f.charId);
   if (f.jumpSquat > 0) return getFighterFrameByFolder(f.charId, "jumpsquat", 1) ?? idleFrame(f.charId);
@@ -6964,6 +7012,8 @@ function fighterFramePoseFor(f: MatchState["fighters"][number]): string | null {
   if (f.grabbing != null) return "grab";
   if (f.grabStartup > 0 || f.grabActive > 0) return "grab";
   if (f.ledge) return "ledge";
+  // V-2409-NEW1: 崖上がり中は前半だけ "ledge" (ぶら下がり絵の高さ係数) を返す。
+  if (ledgeClimbProgress(f) >= 0 && ledgeClimbProgress(f) < 0.5) return "ledge";
   if (f.shielding) return "shield";
   if (f.jumpSquat > 0) return "jumpsquat";
   const tr = jumpTrack(f);
@@ -9634,7 +9684,13 @@ function drawFighter(
   if (f.invuln > 0 && f.grabbing == null && !f.throwAnim && Math.floor(t * 10) % 2 === 1) return;
   ctx.save();
   const cx = f.x + f.w / 2;
-  const cy = f.y + f.h / 2;
+  // V-2409-NEW1: 崖上がり中は体を崖下から足場上面へ徐々に持ち上げる。
+  // つかみ時は f.y = 足場上面 - 2、上がり後は f.y = 足場上面 - f.h のため、
+  // 中心の差は f.h - 2 px。登り始め (climbP = 0) は崖下の位置、終わりは地上の位置。
+  // 影 (drawFighterShadow) は f のまま足場上に残す。
+  let cy = f.y + f.h / 2;
+  const climbPForY = ledgeClimbProgress(f);
+  if (climbPForY >= 0) cy += (1 - climbPForY) * (f.h - 2);
   // ヒットストップの揺れ (桜井動画 B-2: 受ける側を大きく・与える側を小さく揺らす。
   // エンジンが f.hitShake に入れる (被弾側 ~1.0、攻撃側 ~0.35)。影や地面の土には付けず、体だけ揺らす)。
   const hitShx = f.hitShake > 0 ? Math.sin(t * 90) * f.hitShake * 6 : 0;
@@ -15410,6 +15466,8 @@ export default function FighterOnline() {
               <button
                 key="random"
                 type="button"
+                title="ランダム（おまかせで選ぶ）"
+                aria-label="ランダムで選ぶ"
                 onClick={() => selectOnlineChar(randomCharId(charId))}
                 disabled={!!qpStatus}
                 className="relative rounded-xl border border-white/15 bg-white/5 px-3 py-2 text-left transition active:scale-95 hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-40"
