@@ -4,7 +4,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { hasServerPermission, canViewChannel, canSendInChannel } from "@/lib/permissions";
 import { isRateLimited } from "@/lib/rateLimit";
-import { parseJsonBody } from "@/lib/safeJson";
+import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 import { safeText } from "@/lib/validation";
 import { checkVerificationLevel, findBlockedWord } from "@/lib/serverSafety";
 
@@ -94,7 +94,13 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   }
   // 安全設定: ブロックワード (B-14)。オーナーとメッセージ管理権限者は免除。
   const bypassBlockedWords = parent.isOwner || hasServerPermission("MANAGE_MESSAGES", { isOwner: false, roles: parent.myRoles });
-  const parsedBody = await parseJsonBody(req);
+  let parsedBody;
+  try {
+    parsedBody = await parseJsonBody(req);
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    throw e;
+  }
   if (!parsedBody || typeof parsedBody !== "object" || Array.isArray(parsedBody)) {
     return NextResponse.json({ error: "入力内容が不正です" }, { status: 400 });
   }
@@ -119,6 +125,16 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
         position: 0,
         threadOfId: params.channelId,
         createdById: session.user.id,
+        // 2026-11-24 日次 #1: 親チャンネルの非公開設定を継承する。
+        // 指定しないと既定の公開行になり、非公開チャンネル内の投稿が
+        // 全サーバーメンバーに丸見えになる。
+        isPrivate: parent.channel.isPrivate,
+        allowedRoles: parent.channel.allowedRoles.length
+          ? { create: parent.channel.allowedRoles.map((r) => ({ roleId: r.roleId, allow: r.allow, deny: r.deny })) }
+          : undefined,
+        allowedMembers: parent.channel.allowedMembers.length
+          ? { create: parent.channel.allowedMembers.map((m) => ({ serverMemberId: m.serverMemberId, allow: m.allow, deny: m.deny })) }
+          : undefined,
       },
     });
     const firstMessage = await prisma.channelMessage.create({
@@ -191,6 +207,14 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
       threadOfId: params.channelId,
       rootMessageId: message.id,
       createdById: session.user.id,
+      // 2026-11-24 日次 #1: 親チャンネルの非公開設定を継承する（フォーラム投稿と同じ）。
+      isPrivate: parent.channel.isPrivate,
+      allowedRoles: parent.channel.allowedRoles.length
+        ? { create: parent.channel.allowedRoles.map((r) => ({ roleId: r.roleId, allow: r.allow, deny: r.deny })) }
+        : undefined,
+      allowedMembers: parent.channel.allowedMembers.length
+        ? { create: parent.channel.allowedMembers.map((m) => ({ serverMemberId: m.serverMemberId, allow: m.allow, deny: m.deny })) }
+        : undefined,
     },
   });
   // スレッド内と親チャンネルに作成の記録を残す（Discord と同じ）。

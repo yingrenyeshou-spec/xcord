@@ -166,7 +166,33 @@ export async function POST(req: Request) {
       ops.push(prisma.mentionReadState.updateMany({ where: { userId: me, channelId: { in: ids }, read: false }, data: { read: true } }));
     }
   }
-  if (body.serverId) {
+  // 2026-11-24 日次 #8: channelId 経路でもチャンネル取得＋メンバー／閲覧確認を行う。
+  // 従来は無条件で既読行を作れた（存在しない・抜けたサーバー・見られない非公開
+  // チャンネルでも）。serverId のみの分岐（上記）と同じく非メンバーは 403。
+  let readChannel: { serverId: string } | null = null;
+  if (body.channelId) {
+    const ch = await prisma.channel.findUnique({
+      where: { id: String(body.channelId) },
+      select: {
+        serverId: true,
+        isPrivate: true,
+        allowedRoles: { select: { roleId: true } },
+        allowedMembers: { select: { serverMemberId: true } },
+        server: { select: { ownerId: true } },
+      },
+    });
+    if (!ch) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
+    const member = await prisma.serverMember.findUnique({
+      where: { userId_serverId: { userId: me, serverId: ch.serverId } },
+      include: { roles: { include: { role: true } } },
+    });
+    if (!member) return NextResponse.json({ error: "このサーバーのメンバーではありません" }, { status: 403 });
+    if (!canViewChannel(ch, { isOwner: ch.server.ownerId === me, roles: member.roles.map((r) => r.role), serverMemberId: member.id })) {
+      return NextResponse.json({ error: "権限がありません" }, { status: 403 });
+    }
+    readChannel = ch;
+  }
+  if (body.serverId && (!readChannel || body.serverId === readChannel.serverId)) {
     ops.push(prisma.serverReadState.upsert({
       where: { userId_serverId: { userId: me, serverId: body.serverId } },
       update: { lastReadAt: now },
@@ -187,8 +213,8 @@ export async function POST(req: Request) {
         where: { userId: me, channelId: body.channelId, read: false },
         data: { read: true },
       }));
-      // サーバー既読も一緒に進める
-      const ch = await prisma.channel.findUnique({ where: { id: body.channelId }, select: { serverId: true } });
+      // サーバー既読も一緒に進める（上記で検証済みのチャンネルのサーバー）。
+      const ch = readChannel;
       if (ch) {
         ops.push(prisma.serverReadState.upsert({
           where: { userId_serverId: { userId: me, serverId: ch.serverId } },

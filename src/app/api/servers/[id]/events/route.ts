@@ -2,8 +2,11 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { hasServerPermission } from "@/lib/permissions";
+import { hasServerPermission, canViewChannel } from "@/lib/permissions";
+import { isRateLimited } from "@/lib/rateLimit";
 import { safeText } from "@/lib/validation";
+
+const MAX_EVENTS_PER_SERVER = 50;
 
 async function getMembership(serverId: string, userId: string) {
   const server = await prisma.server.findUnique({ where: { id: serverId } });
@@ -15,7 +18,7 @@ async function getMembership(serverId: string, userId: string) {
   if (!member) return null;
   const isOwner = server.ownerId === userId;
   const roles = member.roles.map((r) => r.role);
-  return { server, isOwner, roles, canManage: isOwner || hasServerPermission("MANAGE_CHANNELS", { isOwner: false, roles }) };
+  return { server, isOwner, roles, memberId: member.id, canManage: isOwner || hasServerPermission("MANAGE_CHANNELS", { isOwner: false, roles }) };
 }
 
 // GET /api/servers/[id]/events → 開催中・今後のイベント一覧
@@ -33,7 +36,7 @@ export async function GET(_req: Request, context: { params: Promise<{ id: string
     orderBy: { startsAt: "asc" },
     include: {
       createdBy: { select: { id: true, username: true, displayName: true } },
-      channel: { select: { id: true, name: true } },
+      channel: { select: { id: true, name: true, isPrivate: true, allowedRoles: { select: { roleId: true } }, allowedMembers: { select: { serverMemberId: true } } } },
       rsvps: { select: { userId: true, status: true } },
     },
   });
@@ -46,7 +49,9 @@ export async function GET(_req: Request, context: { params: Promise<{ id: string
       startsAt: ev.startsAt,
       endsAt: ev.endsAt,
       channelId: ev.channelId,
-      channelName: ev.channel?.name || null,
+      // 非公開ボイスチャンネルは閲覧権限のないメンバーには名前を返さない
+      // （存在自体が分かるのを防ぐ。サーバー詳細の一覧と同じ canViewChannel 判定）。
+      channelName: ev.channel && canViewChannel(ev.channel, { isOwner: membership.isOwner, roles: membership.roles, serverMemberId: membership.memberId }) ? ev.channel.name : null,
       createdBy: ev.createdBy,
       createdAt: ev.createdAt,
       counts: {
@@ -92,6 +97,16 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
       return NextResponse.json({ error: "指定されたボイスチャンネルがありません" }, { status: 400 });
     }
     channelId = channel.id;
+  }
+
+  // イベントは1サーバー50件まで（絵文字50件・カテゴリ50件と同水準）。
+  // 作成の連打もユーザー単位1分に10回まで（ロール作成と同じ isRateLimited）。
+  if (isRateLimited(`event:create:${session.user.id}`, 10, 60_000)) {
+    return NextResponse.json({ error: "イベントの作成回数が多すぎます。少し待ってください" }, { status: 429 });
+  }
+  const eventCount = await prisma.scheduledEvent.count({ where: { serverId: params.id } });
+  if (eventCount >= MAX_EVENTS_PER_SERVER) {
+    return NextResponse.json({ error: `イベントは1サーバーにつき最大${MAX_EVENTS_PER_SERVER}件までです` }, { status: 400 });
   }
 
   const event = await prisma.scheduledEvent.create({

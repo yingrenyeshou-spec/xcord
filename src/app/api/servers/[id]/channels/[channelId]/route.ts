@@ -147,6 +147,37 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
         await tx.channelMemberAccess.createMany({ data: createData, skipDuplicates: true });
       }
     }
+    // 2026-11-24 日次 #1: 非公開設定・許可リストの変更は配下スレッドへ伝播させる。
+    // スレッド作成時に親の設定を複写しても、後から親を非公開化しただけでは
+    // 既存スレッドが公開のまま残る。親の最終状態（isPrivate・許可行）を
+    // そのまま全スレッドへ揃えることで、既存の公開スレッドもここで直る。
+    if (typeof body.isPrivate === "boolean" || hasRoleList || hasMemberList || hasRoleOverrides || hasMemberOverrides) {
+      const parentState = await tx.channel.findUnique({
+        where: { id: params.channelId },
+        select: { isPrivate: true, allowedRoles: true, allowedMembers: true },
+      });
+      if (parentState) {
+        const threadIds = (await tx.channel.findMany({
+          where: { serverId: params.id, threadOfId: params.channelId },
+          select: { id: true },
+        })).map((t) => t.id);
+        for (const threadId of threadIds) {
+          await tx.channel.update({ where: { id: threadId }, data: { isPrivate: parentState.isPrivate } });
+          await tx.channelRoleAccess.deleteMany({ where: { channelId: threadId } });
+          if (parentState.allowedRoles.length) {
+            await tx.channelRoleAccess.createMany({
+              data: parentState.allowedRoles.map((r) => ({ channelId: threadId, roleId: r.roleId, allow: r.allow, deny: r.deny })),
+            });
+          }
+          await tx.channelMemberAccess.deleteMany({ where: { channelId: threadId } });
+          if (parentState.allowedMembers.length) {
+            await tx.channelMemberAccess.createMany({
+              data: parentState.allowedMembers.map((m) => ({ channelId: threadId, serverMemberId: m.serverMemberId, allow: m.allow, deny: m.deny })),
+            });
+          }
+        }
+      }
+    }
     return tx.channel.findUnique({ where: { id: params.channelId }, include: { allowedRoles: true, allowedMembers: true } });
   });
 
@@ -174,6 +205,15 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
   // 2026-11-21 B2 (daily #5): 削除したチャンネルへのメンション通知は残さない。
   await prisma.notification.deleteMany({
     where: { type: "mention", entityId: params.channelId },
+  }).catch(() => null);
+  // 2026-11-24 日次 #16: 削除したチャンネル分の既読状態行も残さない
+  // （mentionReadState はチャンネルへのリレーションが無くカスケードしないため
+  // 明示的に消す。channelReadState はカスケード対象だが同じ形で明示する）。
+  await prisma.mentionReadState.deleteMany({
+    where: { channelId: params.channelId },
+  }).catch(() => null);
+  await prisma.channelReadState.deleteMany({
+    where: { channelId: params.channelId },
   }).catch(() => null);
   await logAudit({ serverId: params.id, actorId: session.user.id, action: "channel.delete", targetType: "channel", targetId: params.channelId, targetName: deletedChannel?.name || null });
   pushServerEvent(params.id, "server:channel-update", { action: "deleted", channelId: params.channelId });

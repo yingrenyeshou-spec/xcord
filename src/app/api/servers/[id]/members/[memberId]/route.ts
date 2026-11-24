@@ -65,6 +65,14 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
   await prisma.notification.deleteMany({
     where: { type: "game_hosted", recipientId: target.userId, serverId: params.id },
   }).catch(() => null);
+  // 2026-11-24 日次 #16: 退出/キックしたメンバーの、そのサーバー分の
+  // 既読状態行も残さない（サーバー削除は mentionReadState まで掃除済み）。
+  await prisma.mentionReadState.deleteMany({
+    where: { userId: target.userId, serverId: params.id },
+  }).catch(() => null);
+  await prisma.channelReadState.deleteMany({
+    where: { userId: target.userId, channel: { serverId: params.id } },
+  }).catch(() => null);
   if (!isSelf) await logAudit({ serverId: params.id, actorId: session.user.id, action: "member.kick", targetType: "user", targetId: target.userId, targetName: targetUser ? `@${targetUser.username}` : null });
   pushServerEvent(params.id, "server:member-update", { action: isSelf ? "left" : "removed", memberId: params.memberId, userId: target.userId });
   // 本人のサーバー一覧(サーバーレール)を更新し、そのサーバーを開いていれば画面から退出させる

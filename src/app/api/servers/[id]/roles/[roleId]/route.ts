@@ -5,8 +5,9 @@ import { prisma } from "@/lib/prisma";
 import { logAudit } from "@/lib/auditLog";
 import { SERVER_PERMISSIONS, hasServerPermission, effectivePermissions, topRolePosition } from "@/lib/permissions";
 import { pushServerEvent } from "@/lib/realtimeNotify";
-import { parseJsonBody } from "@/lib/safeJson";
+import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 import { safeText } from "@/lib/validation";
+import { isRateLimited } from "@/lib/rateLimit";
 
 const ALLOWED_PERMS = new Set(SERVER_PERMISSIONS.map((p) => p.id));
 // ロールアイコン: 通常のUnicode絵文字、または ":絵文字名:" 形式のサーバーカスタム絵文字
@@ -47,7 +48,13 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   const check = await ensureCanManageRole(params.id, params.roleId, session.user.id);
   if (!check.ok) return NextResponse.json({ error: check.error }, { status: check.status });
 
-  const body: any = await parseJsonBody(req);
+  let body: any;
+  try {
+    body = await parseJsonBody(req);
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    throw e;
+  }
   if (!body) return NextResponse.json({ error: "リクエストの形式が不正です" }, { status: 400 });
   const data: any = {};
   if (typeof body.name === "string") {
@@ -97,6 +104,10 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
     data.permissions = permissions;
   }
 
+  // ロール編集の連打も作成と同じくユーザー単位1分に10回まで。
+  if (isRateLimited(`role:edit:${session.user.id}`, 10, 60_000)) {
+    return NextResponse.json({ error: "ロールの編集回数が多すぎます。少し待ってください" }, { status: 429 });
+  }
   const role = await prisma.role.update({ where: { id: params.roleId }, data });
   pushServerEvent(params.id, "server:role-update", { action: "updated", role });
   await logAudit({ serverId: params.id, actorId: session.user.id, action: "role.update", targetType: "role", targetId: role.id, targetName: role.name });
@@ -113,6 +124,10 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
   const deletedRole = await prisma.role.findUnique({ where: { id: params.roleId }, select: { name: true, isEveryone: true } });
   if (deletedRole?.isEveryone) {
     return NextResponse.json({ error: "@everyone は削除できません" }, { status: 400 });
+  }
+  // ロール削除の連打も作成と同じくユーザー単位1分に10回まで。
+  if (isRateLimited(`role:delete:${session.user.id}`, 10, 60_000)) {
+    return NextResponse.json({ error: "ロールの削除回数が多すぎます。少し待ってください" }, { status: 429 });
   }
   await prisma.role.delete({ where: { id: params.roleId } });
   await logAudit({ serverId: params.id, actorId: session.user.id, action: "role.delete", targetType: "role", targetId: params.roleId, targetName: deletedRole?.name || null });

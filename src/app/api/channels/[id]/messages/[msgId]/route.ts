@@ -61,6 +61,11 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   if (typeof body.pinned === "boolean") {
     const allowed = msg.userId === session.user.id || (await canManageMessages(msg, session.user.id));
     if (!allowed) return NextResponse.json({ error: "権限がありません" }, { status: 403 });
+    // 2026-11-24 日次 #5: アーカイブ済みスレッドは読み取り専用。編集と同じく
+    // ピン留めの付け外しもできない（従来はこの分岐が早期 return し素通りしていた）。
+    if (msg.channel.archivedAt) {
+      return NextResponse.json({ error: "このスレッドはアーカイブされています" }, { status: 403 });
+    }
     // 日次 11-17 #16: ピン留めは 1 チャンネルにつき 50 件まで (Discord と同じ)。
     // 既にピン留め済みのメッセージの再設定は件数に含めない。
     if (body.pinned && !msg.pinned) {
@@ -131,6 +136,11 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
 
   const allowed = msg.userId === session.user.id || (await canManageMessages(msg, session.user.id));
   if (!allowed) return NextResponse.json({ error: "権限がありません" }, { status: 403 });
+
+  // 2026-11-24 日次 #5: アーカイブ済みスレッドのメッセージは削除できない（編集と同じ禁止）。
+  if (msg.channel.archivedAt) {
+    return NextResponse.json({ error: "このスレッドはアーカイブされています" }, { status: 403 });
+  }
 
   // 2026-11-23 設定班 0741 #3: 削除前にメンション宛先を求め、削除後に
   // そのメンション通知を掃除する (preview null 化 + MentionReadState 減算)。

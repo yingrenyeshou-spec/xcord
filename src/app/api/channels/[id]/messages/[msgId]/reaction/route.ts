@@ -25,9 +25,14 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   const messageId = params.msgId;
   const message = await prisma.channelMessage.findUnique({
     where: { id: messageId },
-    select: { channelId: true, channel: { select: { serverId: true, isPrivate: true, allowedRoles: true, allowedMembers: true, server: { select: { ownerId: true } } } } },
+    select: { channelId: true, channel: { select: { serverId: true, isPrivate: true, archivedAt: true, allowedRoles: true, allowedMembers: true, server: { select: { ownerId: true } } } } },
   });
   if (!message || message.channelId !== params.id) return NextResponse.json({ error: "メッセージが見つかりません" }, { status: 404 });
+  // 2026-11-24 日次 #5: アーカイブ済みスレッドは読み取り専用。リアクションの
+  // 付け外しもできない（編集・ピン留め・削除と同じ禁止）。
+  if (message.channel.archivedAt) {
+    return NextResponse.json({ error: "このスレッドはアーカイブされています" }, { status: 403 });
+  }
   const member = await prisma.serverMember.findUnique({ where: { userId_serverId: { userId, serverId: message.channel.serverId } }, include: { roles: { include: { role: true } } } });
   if (!member) return NextResponse.json({ error: "アクセス権がありません" }, { status: 403 });
   const roles = member.roles.map((r) => r.role);

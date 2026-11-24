@@ -22,16 +22,26 @@ export default function ServerHome() {
   const params = useParams();
   const router = useRouter();
   const serverId = params?.id as string;
-  const { data: server } = useSWR(serverId ? `/api/servers/${serverId}` : null, fetcher);
+  // 2026-11-24 日次 #4: サーバー詳細はメンバー50件ずつページングで取る。
+  const [membersLimit, setMembersLimit] = useState(50);
+  const { data: server } = useSWR(serverId ? `/api/servers/${serverId}?membersLimit=${membersLimit}` : null, fetcher);
   const { data: session } = useSession();
+  // ページングで切れた分は、自分の権限判定など全件を前提にする箇所のため
+  // 別途全件で取る。50人以下のサーバーではページング結果がそのまま全件。
+  const membersTotal = (server as any)?.membersTotal ?? server?.members?.length ?? 0;
+  const { data: fullServer } = useSWR(
+    server && membersTotal > (server.members?.length ?? 0) ? `/api/servers/${serverId}` : null,
+    fetcher
+  );
+  const allMembers = (fullServer as any)?.members ?? server?.members ?? [];
 
-  const memberIds = (server?.members || []).map((m: any) => m.user?.id).filter(Boolean);
+  const memberIds = allMembers.map((m: any) => m.user?.id).filter(Boolean);
   const onlineMap = usePresence(memberIds);
-  const onlineCount = (server?.members || []).filter((m: any) => onlineMap[m.user?.id]).length;
+  const onlineCount = allMembers.filter((m: any) => onlineMap[m.user?.id]).length;
 
   const channels = server?.channels || [];
   const meId = (session?.user as any)?.id;
-  const me = (server?.members || []).find((m: any) => m.userId === meId);
+  const me = allMembers.find((m: any) => m.userId === meId);
   const isOwner = server?.ownerId === meId;
   const canManageChannels = !!server && (isOwner || hasServerPermission("MANAGE_CHANNELS", { isOwner: false, roles: me?.roles || [] }));
   // 閲覧できるチャンネルが 0 件でも、チャンネル自体は存在する場合がある（非公開など）。
@@ -111,7 +121,7 @@ export default function ServerHome() {
               <p className="text-sm text-muted mt-1">説明はありません</p>
             )}
             <div className="flex items-center gap-4 text-xs text-muted mt-2">
-              <span className="flex items-center gap-1"><Users size={13} /> {server.members?.length ?? 0}人</span>
+              <span className="flex items-center gap-1"><Users size={13} /> {membersTotal}人</span>
               <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-green-500 inline-block" /> {onlineCount}人オンライン</span>
               <span className="flex items-center gap-1"><MessageSquare size={13} /> {channels.length}チャンネル</span>
             </div>
@@ -140,7 +150,7 @@ export default function ServerHome() {
 
       {/* メンバー一覧 (オンライン順) */}
       <div className="card">
-        <h2 className="font-bold mb-2">メンバー ({server.members?.length ?? 0})</h2>
+        <h2 className="font-bold mb-2">メンバー ({membersTotal})</h2>
         <div className="space-y-1.5">
           {membersSorted.map((m: any) => (
             <div key={m.id} className="flex items-center gap-2 text-sm">
@@ -153,6 +163,12 @@ export default function ServerHome() {
             </div>
           ))}
         </div>
+        {/* 2026-11-24 日次 #4: メンバーは50件ずつ読み込む。 */}
+        {membersTotal > (server.members?.length ?? 0) && (
+          <button type="button" className="btn-ghost w-full text-sm mt-3" onClick={() => setMembersLimit((v) => v + 50)}>
+            もっと見る（残り{membersTotal - (server.members?.length ?? 0)}人）
+          </button>
+        )}
       </div>
     </div>
   );

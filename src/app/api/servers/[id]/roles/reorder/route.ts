@@ -3,7 +3,8 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { pushServerEvent } from "@/lib/realtimeNotify";
-import { parseJsonBody } from "@/lib/safeJson";
+import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
+import { isRateLimited } from "@/lib/rateLimit";
 
 // ロールの並び替え(サーバーを作成した本人のみ)。
 // roleIds は上位から下位への順で渡し、position を降順(先頭が最大)で振り直す。
@@ -18,7 +19,13 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     return NextResponse.json({ error: "並び替えができるのはサーバーを作成した本人のみです" }, { status: 403 });
   }
 
-  const body: any = await parseJsonBody(req);
+  let body: any;
+  try {
+    body = await parseJsonBody(req);
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    throw e;
+  }
   if (!body) return NextResponse.json({ error: "リクエストの形式が不正です" }, { status: 400 });
   const roleIds: string[] = Array.isArray(body.roleIds) ? [...new Set((body.roleIds as unknown[]).map((v) => String(v)))] : [];
   if (roleIds.length === 0) return NextResponse.json({ error: "roleIdsが必要です" }, { status: 400 });
@@ -37,6 +44,10 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   const rest = allRoles.filter((r) => !r.isEveryone && !givenSet.has(r.id)).map((r) => r.id);
   const ordered = [...given, ...rest];
   const total = ordered.length;
+  // ロール並び替えの連打も作成と同じくユーザー単位1分に10回まで。
+  if (isRateLimited(`role:reorder:${session.user.id}`, 10, 60_000)) {
+    return NextResponse.json({ error: "ロールの並び替え回数が多すぎます。少し待ってください" }, { status: 429 });
+  }
   await prisma.$transaction([
     ...(everyone ? [prisma.role.update({ where: { id: everyone.id }, data: { position: 0 } })] : []),
     ...ordered.map((id, idx) => prisma.role.update({ where: { id }, data: { position: total - idx } })),

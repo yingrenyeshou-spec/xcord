@@ -128,5 +128,8 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
     return true;
   });
   const results = filtered.slice(0, limit);
-  return NextResponse.json({ results, hasMore: filtered.length > limit });
+  // 2026-11-24 日次 #13: hasMore はフィルタ後の件数だけでは決めない。
+  // 200 件ウィンドウが満杯（＝DB 側に続きがありうる）なら、フィルタ後の
+  // 件数が limit 以下でも hasMore: true にする。ウィンドウ外の一致を見落とさないため。
+  return NextResponse.json({ results, hasMore: filtered.length > limit || window_.length >= 200 });
 }

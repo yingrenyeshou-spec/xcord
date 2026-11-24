@@ -64,10 +64,13 @@ const SECTION_LABEL: Record<Section, string> = {
 // Discord風のフルページ・サーバー設定画面。
 // 左に固定サイドバー(カテゴリ別ナビゲーション)、右に選択中セクションのコンテンツ、
 // 右上に丸型の閉じるボタン(ESC対応)を配置する。
-export default function ServerSettingsModal({ server, onClose, onSaved }: { server: any; onClose: () => void; onSaved?: () => void }) {
+export default function ServerSettingsModal({ server, allMembers, onClose, onSaved }: { server: any; allMembers?: any[]; onClose: () => void; onSaved?: () => void }) {
   const { data: session } = useSession();
   const isOwner = server.ownerId === session?.user?.id;
-  const me = (server.members || []).find((m: any) => m.userId === session?.user?.id);
+  // 2026-11-24 日次 #4: server.members は50件ずつのページング結果のため、
+  // 自分の権限判定など全件を前提にする箇所は allMembers（全件）で見る。
+  const membersForLookup = allMembers ?? server.members ?? [];
+  const me = membersForLookup.find((m: any) => m.userId === session?.user?.id);
   const myRoles = me?.roles || [];
   const myTopPosition = isOwner ? Infinity : topRolePosition(myRoles);
   const canManageServer = isOwner || hasServerPermission("MANAGE_SERVER", { isOwner: false, roles: myRoles });
@@ -118,13 +121,13 @@ export default function ServerSettingsModal({ server, onClose, onSaved }: { serv
       <div className="flex-1 overflow-y-auto">
         <div className="server-settings-content max-w-[720px] mx-auto px-4 sm:px-6 md:px-8 py-6 md:py-8">
           <h2 className="text-2xl md:text-xl font-bold mb-5">{SECTION_LABEL[section]}</h2>
-          {section === "overview" && <GeneralTab server={server} onSaved={onSaved} isOwner={isOwner} canEdit={canManageServer} />}
+          {section === "overview" && <GeneralTab server={server} allMembers={allMembers} onSaved={onSaved} isOwner={isOwner} canEdit={canManageServer} />}
           {section === "roles" && <RolesTab server={server} onSaved={onSaved} isOwner={isOwner} canManage={canManageRoles} myTopPosition={myTopPosition} myRoles={myRoles} />}
           {section === "emoji" && <EmojiTab serverId={server.id} canManage={canManageEmojis} />}
           {section === "ai" && <AiTab server={server} onSaved={onSaved} canEdit={canManageServer} />}
-          {section === "members" && <MembersTab server={server} onSaved={onSaved} />}
+          {section === "members" && <MembersTab server={server} allMembers={allMembers} onSaved={onSaved} />}
           {section === "invites" && <ServerSettingsInvitesTab serverId={server.id} isOwner={isOwner} />}
-          {section === "bans" && <BansTab server={server} />}
+          {section === "bans" && <BansTab server={server} allMembers={allMembers} />}
           {section === "audit" && <AuditLogTab serverId={server.id} />}
           {section === "webhooks" && <WebhookTab server={server} />}
           {section === "bots" && <BotTab server={server} />}
@@ -142,7 +145,7 @@ export default function ServerSettingsModal({ server, onClose, onSaved }: { serv
   );
 }
 
-function GeneralTab({ server, onSaved, isOwner, canEdit }: { server: any; onSaved?: () => void; isOwner: boolean; canEdit: boolean }) {
+function GeneralTab({ server, allMembers, onSaved, isOwner, canEdit }: { server: any; allMembers?: any[]; onSaved?: () => void; isOwner: boolean; canEdit: boolean }) {
   const [name, setName] = useState(server.name || "");
   const [description, setDescription] = useState(server.description || "");
   const [iconUrl, setIconUrl] = useState(server.iconUrl || "");
@@ -161,7 +164,8 @@ function GeneralTab({ server, onSaved, isOwner, canEdit }: { server: any; onSave
   const [confirmTransfer, setConfirmTransfer] = useState(false);
   const [transferring, setTransferring] = useState(false);
   const [transferMsg, setTransferMsg] = useState("");
-  const transferCandidates = (server.members || []).filter((m: any) => m.userId !== server.ownerId);
+  // オーナー譲渡の候補は全件から選ぶ（ページングの先頭50件だけでは漏れるため）。
+  const transferCandidates = (allMembers ?? server.members ?? []).filter((m: any) => m.userId !== server.ownerId);
 
   const transfer = async () => {
     if (!transferUserId) return;
@@ -911,12 +915,20 @@ function RoleEditor({ serverId, role, isOwner, myRoles, onCancel, onSaved }: { s
   );
 }
 
-function MembersTab({ server, onSaved }: { server: any; onSaved?: () => void }) {
+function MembersTab({ server, allMembers, onSaved }: { server: any; allMembers?: any[]; onSaved?: () => void }) {
   // P1-8: キック/BAN ボタンは権限のある人にだけ出す (従来は全員に表示し、API が 403 を返すだけだった)。
   // 階層も見る: 自分と同等以上のロールのメンバーはキック/BAN できない (キック/BAN API と同じ基準)。
   const { data: session } = useSession();
   const isOwner = server.ownerId === session?.user?.id;
-  const me = (server.members || []).find((m: any) => m.userId === session?.user?.id);
+  // 2026-11-24 日次 #4: メンバーは50件ずつ段階取得する。親から渡される
+  // server.members は先頭50件のため、このタブは自分の SWR で増やしていく。
+  // 親と同じキー（membersLimit=50 のとき）になるため SWR のキャッシュは共有される。
+  const [membersLimit, setMembersLimit] = useState(50);
+  const { data: pagedServer, mutate: mutatePaged } = useSWR(`/api/servers/${server.id}?membersLimit=${membersLimit}`, fetcher);
+  const tabMembers = pagedServer?.members ?? server.members ?? [];
+  const membersTotal = pagedServer?.membersTotal ?? (server as any)?.membersTotal ?? server.members?.length ?? 0;
+  // 自分の権限判定は全件で見る（ページングの先頭50件に自分がいない場合があるため）。
+  const me = (allMembers ?? server.members ?? []).find((m: any) => m.userId === session?.user?.id);
   const myRoles = me?.roles || [];
   const myTopPosition = isOwner ? Infinity : topRolePosition(myRoles);
   const canKick = isOwner || hasServerPermission("KICK_MEMBERS", { isOwner: false, roles: myRoles });
@@ -927,7 +939,7 @@ function MembersTab({ server, onSaved }: { server: any; onSaved?: () => void }) 
   const kick = async (memberId: string) => {
     setKickTarget(null);
     const res = await fetch(`/api/servers/${server.id}/members/${memberId}`, { method: "DELETE" });
-    if (res.ok) onSaved?.();
+    if (res.ok) { mutatePaged(); onSaved?.(); }
     else {
       const data = await res.json().catch(() => ({}));
       window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: (data as any)?.error || "キックに失敗しました。", kind: "discord" } }));
@@ -936,8 +948,9 @@ function MembersTab({ server, onSaved }: { server: any; onSaved?: () => void }) 
 
   return (
     <div className="space-y-3">
+      <div className="text-xs text-muted">メンバー {tabMembers.length} / {membersTotal}人</div>
       <div className="space-y-1.5">
-        {server.members?.map((m: any) => {
+        {tabMembers?.map((m: any) => {
           const targetTop = topRolePosition(m.roles || []);
           const canActOnTarget = m.userId !== server.ownerId && targetTop < myTopPosition;
           return (
@@ -960,6 +973,12 @@ function MembersTab({ server, onSaved }: { server: any; onSaved?: () => void }) 
           );
         })}
       </div>
+      {/* 2026-11-24 日次 #4: メンバーは50件ずつ追加表示する。 */}
+      {membersTotal > tabMembers.length && (
+        <button type="button" className="btn-ghost w-full text-sm" onClick={() => setMembersLimit((v) => v + 50)}>
+          もっと見る（残り{membersTotal - tabMembers.length}人）
+        </button>
+      )}
 
       {/* P1-8: キックの確認も confirm() ではなく確認モーダルで行う */}
       {kickTarget && (
@@ -996,11 +1015,12 @@ function MembersTab({ server, onSaved }: { server: any; onSaved?: () => void }) 
   );
 }
 
-function BansTab({ server }: { server: any }) {
+function BansTab({ server, allMembers }: { server: any; allMembers?: any[] }) {
   // P1-8: BAN 解除ボタンは BAN 権限のある人にだけ出す (従来は全員に表示されていた)。
   const { data: session } = useSession();
   const isOwner = server.ownerId === session?.user?.id;
-  const me = (server.members || []).find((m: any) => m.userId === session?.user?.id);
+  // 2026-11-24 日次 #4: 自分の権限判定は全件で見る。
+  const me = (allMembers ?? server.members ?? []).find((m: any) => m.userId === session?.user?.id);
   const canBan = isOwner || hasServerPermission("BAN_MEMBERS", { isOwner: false, roles: me?.roles || [] });
   const { data: bans, mutate } = useSWR(`/api/servers/${server.id}/bans`, fetcher);
 
@@ -1061,6 +1081,12 @@ function BanConfirmModal({ member, onCancel, onConfirm }: { member: any; onCance
 }
 
 function MemberRoleAssign({ server, roles, canManage, myTopPosition, onChanged }: { server: any; roles: any[]; canManage: boolean; myTopPosition: number; onChanged: () => void }) {
+  // 2026-11-24 日次 #4: ロール割り当てのメンバー一覧も50件ずつ段階取得する
+  // （MembersTab と同じキーなので SWR のキャッシュは共有される）。
+  const [membersLimit, setMembersLimit] = useState(50);
+  const { data: pagedServer } = useSWR(`/api/servers/${server.id}?membersLimit=${membersLimit}`, fetcher);
+  const assignMembers = pagedServer?.members ?? server.members ?? [];
+  const membersTotal = pagedServer?.membersTotal ?? (server as any)?.membersTotal ?? server.members?.length ?? 0;
   const toggle = async (memberId: string, roleId: string, has: boolean) => {
     const res = has
       ? await fetch(`/api/servers/${server.id}/members/${memberId}/roles?roleId=${roleId}`, { method: "DELETE" })
@@ -1077,7 +1103,7 @@ function MemberRoleAssign({ server, roles, canManage, myTopPosition, onChanged }
 
   return (
     <div className="space-y-2 max-h-56 overflow-y-auto">
-      {server.members?.map((m: any) => {
+      {assignMembers?.map((m: any) => {
         const memberRoleIds = new Set((m.roles || []).map((r: any) => r.id));
         return (
           <div key={m.id} className="flex items-center justify-between gap-2 text-sm">
@@ -1098,6 +1124,12 @@ function MemberRoleAssign({ server, roles, canManage, myTopPosition, onChanged }
           </div>
         );
       })}
+      {/* 2026-11-24 日次 #4: メンバーは50件ずつ追加表示する。 */}
+      {membersTotal > assignMembers.length && (
+        <button type="button" className="btn-ghost w-full text-xs" onClick={() => setMembersLimit((v) => v + 50)}>
+          もっと見る（残り{membersTotal - assignMembers.length}人）
+        </button>
+      )}
     </div>
   );
 }

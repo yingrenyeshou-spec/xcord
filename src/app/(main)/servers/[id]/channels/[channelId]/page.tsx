@@ -170,7 +170,19 @@ export default function ChannelPage() {
   const meId = (session?.user as any)?.id;
   const meName = session?.user?.name || "";
 
-  const { data: server, mutate: mutateServer } = useSWR(`/api/servers/${serverId}`, fetcher);
+  // 2026-11-24 日次 #4: サーバー詳細はメンバー50件ずつページングで取る。
+  // 未指定だと全件返るため、大規模サーバーで初回ペイロードが肥大化していた。
+  const [membersLimit, setMembersLimit] = useState(50);
+  const { data: server, mutate: mutateServer } = useSWR(`/api/servers/${serverId}?membersLimit=${membersLimit}`, fetcher);
+  // ページングで切れた分は、メンション候補・自分の権限判定・非公開設定の
+  // メンバー選択など全件を前提にする箇所のため別途全件で取る。
+  // 50人以下のサーバーではページング結果がそのまま全件なので取らない。
+  const membersTotal = (server as any)?.membersTotal ?? server?.members?.length ?? 0;
+  const { data: fullServer } = useSWR(
+    server && membersTotal > (server.members?.length ?? 0) ? `/api/servers/${serverId}` : null,
+    fetcher
+  );
+  const allMembers = (fullServer as any)?.members ?? server?.members ?? [];
   // B-49: スレッドは server.threads に入っている。現在のチャンネル検索は両方見る。
   const currentChannel = server?.channels?.find((c: any) => c.id === channelId) || server?.threads?.find((c: any) => c.id === channelId);
   const isVoice = currentChannel?.type === "voice" || currentChannel?.type === "stage";
@@ -427,11 +439,14 @@ export default function ChannelPage() {
   };
 
   const isOwner = server?.ownerId === meId;
-  const me = server?.members?.find((m: any) => m.userId === meId);
-  const memberPresence = usePresenceStatus((server?.members || []).map((m: any) => m.userId));
+  const me = allMembers.find((m: any) => m.userId === meId);
+  // プレゼンス／アクティビティは全員分見る（表示はページング分だけ）。
+  const memberPresence = usePresenceStatus(allMembers.map((m: any) => m.userId));
   // Discord風アクティビティ表示: メンバー一覧・プロフィールカード用。
   // ソケットの presence には activity が載っていないため、API 経由で取る。
-  const memberActivities = useActivity((server?.members || []).map((m: any) => m.userId));
+  const memberActivities = useActivity(allMembers.map((m: any) => m.userId));
+  // ヘッダー用のオンライン人数（メンバー一覧の表示はページング分のため別途数える）。
+  const onlineCountAll = allMembers.filter((m: any) => !!memberPresence[m.userId]?.online).length;
   // P1-8: 退出・キック・BAN の確認はネイティブ confirm() ではなく
   // 確認モーダル (ConfirmModal) で行う。confirmState に確認内容と実行する
   // 処理を入れ、モーダルの「実行」で呼ぶ。
@@ -746,7 +761,9 @@ export default function ChannelPage() {
   const serverUnread = unreadByServer.get(serverId) || 0;
   const serverMentions = mentionsByServer.get(serverId) || 0;
   // P2-4: メンバー一覧の検索 (表示名・ユーザー名の部分一致。大文字小文字不問)。
-  // 既存の server.members 取得を再利用し、追加のフェッチはしない。
+  // 検索時は全件から探す（ページングの先頭50件だけでは後から参加した人が
+  // 見つからないため）。表示は50件までに絞り、DOMの肥大化を防ぐ。
+  // 検索していない時の表示はページングで取った分だけ。
   const matchesMemberQuery = (m: any) => {
     const q = memberQuery.trim().toLowerCase();
     if (!q) return true;
@@ -755,8 +772,13 @@ export default function ChannelPage() {
       (m.user?.username || "").toLowerCase().includes(q)
     );
   };
-  const onlineMembers = server.members.filter((m: any) => !!memberPresence[m.userId]?.online && matchesMemberQuery(m));
-  const offlineMembers = server.members.filter((m: any) => !memberPresence[m.userId]?.online && matchesMemberQuery(m));
+  const memberQueryTrimmed = memberQuery.trim();
+  const memberSearchMatchCount = memberQueryTrimmed ? allMembers.filter(matchesMemberQuery).length : 0;
+  const memberListBase = memberQueryTrimmed
+    ? allMembers.filter(matchesMemberQuery).slice(0, 50)
+    : (server.members || []);
+  const onlineMembers = memberListBase.filter((m: any) => !!memberPresence[m.userId]?.online && matchesMemberQuery(m));
+  const offlineMembers = memberListBase.filter((m: any) => !memberPresence[m.userId]?.online && matchesMemberQuery(m));
 
   return (
     <div className="flex-1 flex overflow-hidden" onTouchStart={edgeSwipe.onTouchStart} onTouchMove={edgeSwipe.onTouchMove} onTouchEnd={edgeSwipe.onTouchEnd}>
@@ -774,8 +796,8 @@ export default function ChannelPage() {
           <div className="min-w-0 flex-1" onClick={() => { if (canManageServer) setShowSettings(true); }} title={canManageServer ? "サーバー設定" : undefined} style={canManageServer ? undefined : { cursor: "default" }}>
             <div className="truncate">{server.name}</div>
             <div className="channel-sidebar-header-sub truncate">
-              {server.members.length}人
-              {onlineMembers.length > 0 && <> · <span className="text-emerald-400">{onlineMembers.length}人がオンライン</span></>}
+              {membersTotal}人
+              {onlineCountAll > 0 && <> · <span className="text-emerald-400">{onlineCountAll}人がオンライン</span></>}
             </div>
           </div>
           <div className="flex items-center gap-1 shrink-0">
@@ -843,7 +865,7 @@ export default function ChannelPage() {
             canManage={canManageChannels} categories={categories} onMutate={mutateServer} unreadByChannel={unreadByChannel}
             mentionsByChannel={mentionsByChannel}
             onMoveChannel={moveChannelTo} voiceParticipantsByChannel={voiceParticipantsByChannelWithSelf}
-            serverRoles={server.roles} serverMembers={server.members}
+            serverRoles={server.roles} serverMembers={allMembers}
             notifyLevelByChannel={notifyLevelByChannel} onMarkChannelRead={markChannelReadById} onSetChannelNotify={setChannelNotifyLevelFor} />
           {categories.map((cat: any, i: number) => (
             <CategoryGroup key={cat.id} category={cat} channels={server.channels.filter((c: any) => c.categoryId === cat.id)}
@@ -853,7 +875,7 @@ export default function ChannelPage() {
               mentionsByChannel={mentionsByChannel}
               onMoveChannel={moveChannelTo} onReorderCategory={reorderCategories} voiceParticipantsByChannel={voiceParticipantsByChannelWithSelf}
               collapsed={collapsedCategories.has(cat.id)} onToggleCollapsed={() => toggleCategoryCollapsed(cat.id)}
-              serverRoles={server.roles} serverMembers={server.members}
+              serverRoles={server.roles} serverMembers={allMembers}
               notifyLevelByChannel={notifyLevelByChannel} onMarkChannelRead={markChannelReadById} onSetChannelNotify={setChannelNotifyLevelFor} />
           ))}
           {/* P1-8: カテゴリ追加のインライン入力 (右クリックメニューから開く) */}
@@ -902,14 +924,14 @@ export default function ChannelPage() {
         <ForumPanel serverId={serverId} channelId={channelId} channelName={currentChannel?.name || ""} channel={currentChannel} />
       ) : isVoice ? (
         <VoiceChannelPanel channelId={channelId} channelName={currentChannel.name} channel={currentChannel} channelNotifyLevel={channelNotifyLevel} onChannelNotify={setChannelNotifyLevel} serverId={serverId} meId={meId} meName={meName} setShowChannels={setShowChannels} meDisplayName={meData?.displayName || meName} meAvatarUrl={meData?.avatarUrl || (session?.user as any)?.image || null} mutateReadStates={mutateReadStates} memberPresence={memberPresence} memberActivities={memberActivities} voiceParticipants={voiceParticipantsByChannelWithSelf[channelId] || []}
-          members={server.members} channels={server.channels} canManageMessages={channelCanManageMessages} canSendMessages={channelCanSend}
+          members={allMembers} channels={server.channels} canManageMessages={channelCanManageMessages} canSendMessages={channelCanSend}
           serverRoles={server.roles} ownerId={server.ownerId} friendIds={friendIds} blockedUserIds={blockedUserIds}
           canKick={canKick} canBan={canBan} canTimeout={canTimeout} canManageRoles={canManageRoles} myTopRolePosition={myTopRolePosition}
           kickMember={kickMember} banMember={banMember} timeoutMember={timeoutMember} clearTimeout={clearTimeout_}
           assignRole={assignRole} unassignRole={unassignRole} />
       ) : (
         <TextChannelPanel initialReadAt={readStates?.channels?.find((c: any) => c.channelId === channelId)?.lastReadAt || null} channelId={channelId} channelName={currentChannel?.name} channel={currentChannel} channelNotifyLevel={channelNotifyLevel} onChannelNotify={setChannelNotifyLevel} showMembers={showMembers} setShowMembers={setShowMembers} setShowChannels={setShowChannels} canManageChannels={canManageChannels}
-          serverId={serverId} members={server.members} channels={server.channels} canManageMessages={channelCanManageMessages} canSendMessages={channelCanSend}
+          serverId={serverId} members={allMembers} channels={server.channels} canManageMessages={channelCanManageMessages} canSendMessages={channelCanSend}
           onOpenGame={(gameId: string | null) => setGamePanel({ open: true, gameId })}
           onSeen={() => mutateReadStates()}
           mutateReadStates={mutateReadStates}
@@ -933,7 +955,7 @@ export default function ChannelPage() {
           className="hidden md:block w-1.5 shrink-0 cursor-col-resize hover:bg-[color-mix(in_srgb,var(--accent)_45%,transparent)] active:bg-[color-mix(in_srgb,var(--accent)_60%,transparent)]"
         />
         <aside style={{ "--col-w": `${memberListW.width}px` } as React.CSSProperties} className={`${showMembers ? "translate-x-0 md:block" : "translate-x-full md:hidden"} member-panel fixed inset-y-0 right-0 z-40 w-[88vw] max-w-[320px] bg-secondary border-l border-app overflow-y-auto transition-transform duration-200 md:static md:w-[var(--col-w,240px)]`}>
-          <div className="member-section-title">メンバー — {server.members.length}</div>
+          <div className="member-section-title">メンバー — {membersTotal}</div>
           {/* P2-4: メンバー検索 (表示名・ユーザー名)。 */}
           <div className="px-2 pb-2">
             <input
@@ -943,9 +965,12 @@ export default function ChannelPage() {
               onChange={(e) => setMemberQuery(e.target.value)}
               aria-label="メンバーを検索"
             />
+            {memberQueryTrimmed && memberSearchMatchCount > 50 && (
+              <div className="text-xs text-muted mt-1">検索結果は最初の50件まで表示しています（{memberSearchMatchCount}件一致）</div>
+            )}
           </div>
           <MemberSection
-            title={`オンライン — ${onlineMembers.length}`}
+            title={`オンライン — ${memberQueryTrimmed ? onlineMembers.length : onlineCountAll}`}
             members={onlineMembers}
             memberPresence={memberPresence}
             memberActivities={memberActivities}
@@ -966,7 +991,7 @@ export default function ChannelPage() {
             meId={meId}
           />
           <MemberSection
-            title={`オフライン — ${offlineMembers.length}`}
+            title={`オフライン — ${memberQueryTrimmed ? offlineMembers.length : Math.max(0, membersTotal - onlineCountAll)}`}
             members={offlineMembers}
             memberPresence={memberPresence}
             memberActivities={memberActivities}
@@ -987,6 +1012,14 @@ export default function ChannelPage() {
             meId={meId}
             dimOffline
           />
+          {/* 2026-11-24 日次 #4: メンバーは50件ずつ読み込む。 */}
+          {!memberQueryTrimmed && membersTotal > (server.members?.length ?? 0) && (
+            <div className="px-2 py-3">
+              <button type="button" className="btn-ghost w-full text-sm" onClick={() => setMembersLimit((v) => v + 50)}>
+                もっと見る（残り{membersTotal - (server.members?.length ?? 0)}人）
+              </button>
+            </div>
+          )}
         </aside>
         </>
       )}
@@ -1020,7 +1053,7 @@ export default function ChannelPage() {
         />
       )}
       {showSettings && (
-        <ServerSettingsModal server={server} onClose={() => setShowSettings(false)} onSaved={() => mutateServer()} />
+        <ServerSettingsModal server={server} allMembers={allMembers} onClose={() => setShowSettings(false)} onSaved={() => mutateServer()} />
       )}
 
       {/* P1-8: 退出・キック・BAN の確認モーダル (confirm() の置き換え) */}
@@ -2178,13 +2211,29 @@ function TextChannelPanel({
       createThreadRef.current = false;
     }
   };
+  // 2026-11-24 日次 #12: 失敗時はトーストを出し、成功時のみ再読込する。
+  // 従来は例外も res.ok も見ず無条件で mutateServer() していた。
+  const unarchivingRef = useRef(false);
   const unarchiveThread = async () => {
-    await fetch(`/api/servers/${serverId}/channels/${channel.threadOfId}/threads/${channelId}/archive`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ archived: false }),
-    }).catch(() => {});
-    void mutateServer();
+    if (unarchivingRef.current) return;
+    unarchivingRef.current = true;
+    try {
+      const res = await fetch(`/api/servers/${serverId}/channels/${channel.threadOfId}/threads/${channelId}/archive`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ archived: false }),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: (data as any)?.error || "アーカイブの解除に失敗しました。", kind: "discord" } }));
+        return;
+      }
+      void mutateServer();
+    } catch {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "アーカイブの解除に失敗しました。", kind: "discord" } }));
+    } finally {
+      unarchivingRef.current = false;
+    }
   };
   // D4: messages が未取得の間はスケルトンを出す。通信失敗時は
   // SWR の error を見てスケルトンを出しっぱなしにしない。
@@ -2268,6 +2317,10 @@ function TextChannelPanel({
   const jumpFailedRef = useRef(false);
   // 返信ジャンプの around 取得で見つからなかった id (再取得しない)。
   const replyJumpFailedRef = useRef<Set<string>>(new Set());
+  // 2026-11-24 日次 #9: ジャンプ失敗は無言にしない（削除済み返信元が典型）。
+  const toastJumpFailed = () => {
+    window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "メッセージが見つかりませんでした", kind: "discord" } }));
+  };
   const [channelReadCommitted, setChannelReadCommitted] = useState(false);
   const scrollSaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const meName = (session?.user as any)?.name || "";
@@ -2925,10 +2978,11 @@ function TextChannelPanel({
     void (async () => {
       try {
         const res = await fetch(`/api/channels/${channelId}/messages?around=${encodeURIComponent(replyId)}`);
-        if (!res.ok) { replyJumpFailedRef.current.add(replyId); return; }
+        if (!res.ok) { replyJumpFailedRef.current.add(replyId); toastJumpFailed(); return; }
         const around = await res.json().catch(() => []);
         if (!Array.isArray(around) || around.length === 0 || !around.some((m: any) => m.id === replyId)) {
           replyJumpFailedRef.current.add(replyId);
+          toastJumpFailed();
           return;
         }
         setOlderMessages((prev: any[]) => {
@@ -2943,6 +2997,7 @@ function TextChannelPanel({
         requestAnimationFrame(() => { requestAnimationFrame(scrollToReply); });
       } catch {
         replyJumpFailedRef.current.add(replyId);
+        toastJumpFailed();
       } finally {
         jumpFetchingRef.current = false;
       }
@@ -2969,10 +3024,11 @@ function TextChannelPanel({
     void (async () => {
       try {
         const res = await fetch(`/api/channels/${channelId}/messages?around=${encodeURIComponent(targetId)}`);
-        if (!res.ok) { jumpFailedRef.current = true; return; }
+        if (!res.ok) { jumpFailedRef.current = true; toastJumpFailed(); return; }
         const around = await res.json().catch(() => []);
         if (!Array.isArray(around) || around.length === 0 || !around.some((m: any) => m.id === targetId)) {
           jumpFailedRef.current = true;
+          toastJumpFailed();
           return;
         }
         setOlderMessages((prev: any[]) => {
@@ -2986,6 +3042,7 @@ function TextChannelPanel({
         });
       } catch {
         jumpFailedRef.current = true;
+        toastJumpFailed();
       } finally {
         jumpFetchingRef.current = false;
       }
@@ -3013,6 +3070,8 @@ function TextChannelPanel({
   })();
   const searchError = !Array.isArray(searchResults) && (searchResults as any)?.error ? String((searchResults as any).error) : null;
   const list = showSearch && debouncedSearchQuery.trim() ? (Array.isArray(searchResults) ? searchResults : []) : mergedMessages;
+  // 2026-11-24 日次 #10: 検索表示中かどうか（行クリックの挙動を切り替える）。
+  const isSearchMode = showSearch && !!debouncedSearchQuery.trim();
   // ↑キーで直前の自分のメッセージを編集する（Discordと同じ）。入力中は発火しない。
   const editLastOwnMessage = () => {
     if (text.trim() || images.length > 0 || pendingFiles.length > 0) return;
@@ -3171,9 +3230,20 @@ function TextChannelPanel({
             {firstUnread && <div className="discord-new-divider"><span>新着メッセージ</span></div>}
             <div
               data-message-id={m.id}
-              className={`message-row flex gap-3 group ${grouped ? "grouped mt-0" : "mt-1"} ${m.id === freshMessageId ? "msg-pop-in" : ""} ${replyHighlightId === m.id ? "is-reply-highlight" : ""} ${activeActionsId === m.id ? "actions-tapped" : ""}`}
+              className={`message-row flex gap-3 group ${grouped ? "grouped mt-0" : "mt-1"} ${m.id === freshMessageId ? "msg-pop-in" : ""} ${replyHighlightId === m.id ? "is-reply-highlight" : ""} ${activeActionsId === m.id ? "actions-tapped" : ""} ${isSearchMode ? "cursor-pointer" : ""}`}
               onAnimationEnd={() => { if (m.id === freshMessageId) setFreshMessageId(null); }}
-              onClick={() => {
+              onClick={(e) => {
+                // 2026-11-24 日次 #10: 検索表示中の行クリックは検索を閉じて
+                // 文脈へジャンプする（既存の jumpToReply を流用）。
+                // ボタン類（返信参照・プロフィール・操作バー）は stopPropagation
+                // 済みか button 要素のため、ここには届かない。
+                if (isSearchMode) {
+                  if ((e.target as HTMLElement).closest("button, a, input, textarea, select")) return;
+                  setShowSearch(false);
+                  setSearchQuery("");
+                  window.setTimeout(() => jumpToReply(m.id), 50);
+                  return;
+                }
                 if (typeof window !== "undefined" && window.matchMedia("(hover: none)").matches) {
                   setActiveActionsId((prev) => (prev === m.id ? null : m.id));
                 }
@@ -3731,6 +3801,13 @@ function VoiceChannelPanel({
               <ScreenShareView stream={activeShare.stream} name={activeShare.name} isLocal={activeShare.isLocal} />
             </div>
           )}
+          {/* 2026-11-24 日次 #20: 参加前でも誰が通話中か分かるよう、
+              参加者一覧をタイルで出す（参加ボタンへの誘導つき）。 */}
+          {!isThisChannel && (voiceParticipants?.length || 0) > 0 && (
+            <div className="mb-3 text-sm text-muted">
+              現在 {voiceParticipants.length}人が参加中です。下のボタンから参加できます。
+            </div>
+          )}
           <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
             {isThisChannel && (
               <div className="relative aspect-video bg-tertiary rounded-lg overflow-hidden flex items-center justify-center">
@@ -3752,6 +3829,29 @@ function VoiceChannelPanel({
             )}
             {isThisChannel && peers.map((p) => (
               <PeerTile key={p.socketId} peer={p} deafened={deafened} />
+            ))}
+            {/* 2026-11-24 日次 #20: 未参加時も voice:state の参加者を
+                ピアタイルと同じ見た目（アバター＋名前）で出す。
+                映像ストリームは無いためアバター表示のみ。 */}
+            {!isThisChannel && (voiceParticipants || []).map((p: any) => (
+              <div key={p.socketId || p.userId || p.displayName || p.name} className="relative aspect-video bg-tertiary rounded-lg overflow-hidden flex items-center justify-center">
+                <div className="w-16 h-16 rounded-full accent-bg flex items-center justify-center text-white text-xl font-bold overflow-hidden">
+                  {p.avatarUrl ? (
+                    <img src={p.avatarUrl} className="w-full h-full object-cover rounded-full" alt="" />
+                  ) : (
+                    (p.displayName?.[0] || p.name?.[0] || "?").toUpperCase()
+                  )}
+                </div>
+                <span className="absolute bottom-2 left-2 text-xs bg-black/60 text-white px-2 py-0.5 rounded flex items-center gap-1">
+                  {p.screenSharing && <ScreenShare size={11} />} {p.displayName || p.name || "参加者"}
+                  {p.screenSharing && <span className="text-emerald-300">画面共有中</span>}
+                </span>
+                {p.deafened ? (
+                  <Headphones size={14} className="absolute top-2 right-2 text-red-400" />
+                ) : (
+                  p.audio === false && <MicOff size={14} className="absolute top-2 right-2 text-red-400" />
+                )}
+              </div>
             ))}
           </div>
           {!isThisChannel && (voiceParticipants?.length || 0) === 0 && (
@@ -3931,6 +4031,10 @@ function VoiceChatSidebar({
   const jumpFailedRef = useRef(false);
   // 返信ジャンプの around 取得で見つからなかった id (再取得しない)。
   const replyJumpFailedRef = useRef<Set<string>>(new Set());
+  // 2026-11-24 日次 #9: ジャンプ失敗は無言にしない（削除済み返信元が典型）。
+  const toastJumpFailed = () => {
+    window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "メッセージが見つかりませんでした", kind: "discord" } }));
+  };
   const typingTimers = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
   const lastTypingEmitRef = useRef(0);
 
@@ -4237,10 +4341,11 @@ function VoiceChatSidebar({
     void (async () => {
       try {
         const res = await fetch(`/api/channels/${channelId}/messages?around=${encodeURIComponent(replyId)}`);
-        if (!res.ok) { replyJumpFailedRef.current.add(replyId); return; }
+        if (!res.ok) { replyJumpFailedRef.current.add(replyId); toastJumpFailed(); return; }
         const around = await res.json().catch(() => []);
         if (!Array.isArray(around) || around.length === 0 || !around.some((m: any) => m.id === replyId)) {
           replyJumpFailedRef.current.add(replyId);
+          toastJumpFailed();
           return;
         }
         setOlderMessages((prev: any[]) => {
@@ -4255,6 +4360,7 @@ function VoiceChatSidebar({
         requestAnimationFrame(() => { requestAnimationFrame(scrollToReply); });
       } catch {
         replyJumpFailedRef.current.add(replyId);
+        toastJumpFailed();
       } finally {
         jumpFetchingRef.current = false;
       }
@@ -4280,10 +4386,11 @@ function VoiceChatSidebar({
     void (async () => {
       try {
         const res = await fetch(`/api/channels/${channelId}/messages?around=${encodeURIComponent(targetId)}`);
-        if (!res.ok) { jumpFailedRef.current = true; return; }
+        if (!res.ok) { jumpFailedRef.current = true; toastJumpFailed(); return; }
         const around = await res.json().catch(() => []);
         if (!Array.isArray(around) || around.length === 0 || !around.some((m: any) => m.id === targetId)) {
           jumpFailedRef.current = true;
+          toastJumpFailed();
           return;
         }
         setOlderMessages((prev: any[]) => {
@@ -4297,6 +4404,7 @@ function VoiceChatSidebar({
         });
       } catch {
         jumpFailedRef.current = true;
+        toastJumpFailed();
       } finally {
         jumpFetchingRef.current = false;
       }
@@ -4546,6 +4654,8 @@ function VoiceChatSidebar({
   })();
   const searchError = !Array.isArray(searchResults) && (searchResults as any)?.error ? String((searchResults as any).error) : null;
   const list = showSearch && debouncedSearchQuery.trim() ? (Array.isArray(searchResults) ? searchResults : []) : mergedMessages;
+  // 2026-11-24 日次 #10: 検索表示中かどうか（行クリックの挙動を切り替える）。
+  const isSearchMode = showSearch && !!debouncedSearchQuery.trim();
 
   return (
     <aside className="w-[320px] max-w-[80vw] shrink-0 border-l border-app bg-secondary flex flex-col">
@@ -4619,9 +4729,20 @@ function VoiceChatSidebar({
             <div
               key={m.id}
               data-message-id={m.id}
-              className={`message-row flex gap-2 px-2 group ${grouped ? "grouped mt-0" : "mt-1"} ${m.id === freshMessageId ? "msg-pop-in" : ""} ${activeActionsId === m.id ? "actions-tapped" : ""}`}
+              className={`message-row flex gap-2 px-2 group ${grouped ? "grouped mt-0" : "mt-1"} ${m.id === freshMessageId ? "msg-pop-in" : ""} ${activeActionsId === m.id ? "actions-tapped" : ""} ${isSearchMode ? "cursor-pointer" : ""}`}
               onAnimationEnd={() => { if (m.id === freshMessageId) setFreshMessageId(null); }}
-              onClick={() => {
+              onClick={(e) => {
+                // 2026-11-24 日次 #10: 検索表示中の行クリックは検索を閉じて
+                // 文脈へジャンプする（既存の jumpToReply を流用）。
+                // ボタン類（返信参照・プロフィール・操作バー）は stopPropagation
+                // 済みか button 要素のため、ここには届かない。
+                if (isSearchMode) {
+                  if ((e.target as HTMLElement).closest("button, a, input, textarea, select")) return;
+                  setShowSearch(false);
+                  setSearchQuery("");
+                  window.setTimeout(() => jumpToReply(m.id), 50);
+                  return;
+                }
                 if (typeof window !== "undefined" && window.matchMedia("(hover: none)").matches) {
                   setActiveActionsId((prev) => (prev === m.id ? null : m.id));
                 }

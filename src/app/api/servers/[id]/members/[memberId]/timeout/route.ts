@@ -6,7 +6,7 @@ import { logAudit } from "@/lib/auditLog";
 import { hasServerPermission, topRolePosition } from "@/lib/permissions";
 import { isRateLimited } from "@/lib/rateLimit";
 import { pushServerEvent } from "@/lib/realtimeNotify";
-import { parseJsonBody } from "@/lib/safeJson";
+import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 
 async function ensureCanModerate(serverId: string, userId: string) {
   const server = await prisma.server.findUnique({ where: { id: serverId } });
@@ -41,7 +41,13 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
     return NextResponse.json({ error: "サーバーを作成した本人はタイムアウトできません" }, { status: 400 });
   }
 
-  const body: any = await parseJsonBody(req);
+  let body: any;
+  try {
+    body = await parseJsonBody(req);
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    throw e;
+  }
   if (!body) return NextResponse.json({ error: "リクエストの形式が不正です" }, { status: 400 });
   const minutes = Number(body.minutes);
   if (!Number.isFinite(minutes) || minutes <= 0 || minutes > 60 * 24 * 28) {
@@ -77,6 +83,13 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   const member = await prisma.serverMember.update({ where: { id: params.memberId }, data: { timeoutUntil } });
   await logAudit({ serverId: params.id, actorId: session.user.id, action: "member.timeout", targetType: "user", targetId: target.userId, targetName: timeoutTargetUser ? `@${timeoutTargetUser.username}` : null, details: { minutes } });
   pushServerEvent(params.id, "server:member-update", { action: "timeout", memberId: member.id, userId: member.userId });
+  // 日次 2026-11-24 #2 (a): 通話中の対象者をその場で追い出す。
+  // server.js が公開する global._evictTimedOutVoiceUser 経由 (同一プロセス)。
+  // server.js が動いていない環境 (next dev 単体) では無く、?. で何もしない。
+  // 追い出しの失敗はタイムアウト自体を失敗させない (握りつぶす)。
+  try {
+    await (global as any)._evictTimedOutVoiceUser?.(member.userId, params.id, timeoutUntil);
+  } catch { /* noop */ }
   return NextResponse.json(member);
 }
 

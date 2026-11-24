@@ -51,10 +51,16 @@ export default function StagePanel({
   const [busy, setBusy] = useState(false);
 
   const isThisChannel = joined && activeChannelId === channelId;
-  const isSpeaker = state?.isSpeaker ?? false;
-  const isModerator = state?.isModerator ?? false;
-  const speakers = state?.speakers ?? [];
-  const raisedHands = state?.raisedHands ?? [];
+  // 取得失敗時（403/500）は state が {error} になる。isSpeaker 等を
+  // 既定値のまま使うと聴衆扱いで強制ミュートされてしまうため、error
+  // がある場合は以下の effect 群・表示で失敗扱いにする。
+  const stageError = (state as unknown as { error?: unknown } | undefined)?.error
+    ? String((state as unknown as { error: unknown }).error)
+    : null;
+  const isSpeaker = !stageError && (state?.isSpeaker ?? false);
+  const isModerator = !stageError && (state?.isModerator ?? false);
+  const speakers = stageError ? [] : (state?.speakers ?? []);
+  const raisedHands = stageError ? [] : (state?.raisedHands ?? []);
   const mySpeakerRow = speakers.find((s) => s.id === meId);
 
   // スピーカー変更をソケットで受け取って即更新する。
@@ -76,18 +82,20 @@ export default function StagePanel({
   // voice:toggle-audio audio:false) を使う。pttActive も見る (PTT 中は
   // audioEnabled=false でも Vキーでトラックが開いているため)。
   useEffect(() => {
-    if (!state) return;
+    if (!state || stageError) return;
     if (isThisChannel && !isSpeaker && (audioEnabled || pttActive)) forceMuteAudio();
-  }, [state, isThisChannel, isSpeaker, audioEnabled, pttActive, forceMuteAudio]);
+  }, [state, stageError, isThisChannel, isSpeaker, audioEnabled, pttActive, forceMuteAudio]);
 
   // 聴衆かどうかをボイスフックへ伝える。PTT のキー操作はこのフラグを見て
   // 聴衆の発言を止める（toggleAudio は PTT 中 return するため、この同期がないと
   // V キーで抜けられてしまう）。state 未読込時は聴衆扱い（安全側に倒す）。
+  // ただし取得失敗時は聴衆扱いにしない（失敗しただけで強制ミュートされる
+  // のを防ぐ）。再実行時のクリーンアップがフラグを false に戻す。
   useEffect(() => {
-    if (!isThisChannel) return;
+    if (!isThisChannel || stageError) return;
     setStageAudience(!isSpeaker);
     return () => setStageAudience(false);
-  }, [isThisChannel, isSpeaker, setStageAudience]);
+  }, [isThisChannel, isSpeaker, stageError, setStageAudience]);
 
   const call = async (path: string, body: Record<string, unknown>) => {
     setBusy(true);
@@ -124,7 +132,14 @@ export default function StagePanel({
 
       <div className="mt-3">
         <div className="text-xs text-muted uppercase mb-1">スピーカー — {speakers.length}人</div>
-        {speakers.length === 0 && <div className="text-sm text-muted">まだスピーカーがいません</div>}
+        {stageError ? (
+          <div className="text-sm text-red-400">
+            ステージ情報の読み込みに失敗しました
+            <button className="underline ml-2" onClick={() => void mutate()}>再読み込み</button>
+          </div>
+        ) : (
+          speakers.length === 0 && <div className="text-sm text-muted">まだスピーカーがいません</div>
+        )}
         <ul className="space-y-1.5">
           {speakers.map((s) => (
             <li key={s.id} className="flex items-center gap-2 text-sm">
@@ -197,7 +212,8 @@ export default function StagePanel({
             {state?.handRaised ? (
               <button
                 onClick={() => void call("raise", { action: "lower" })}
-                disabled={busy}
+                disabled={busy || !isThisChannel}
+                title={!isThisChannel ? "ステージに参加してから挙手できます" : undefined}
                 className="btn-ghost flex items-center gap-1.5 text-sm disabled:opacity-50"
               >
                 <Hand size={15} /> 手を下げる
@@ -205,7 +221,8 @@ export default function StagePanel({
             ) : (
               <button
                 onClick={() => void call("raise", {})}
-                disabled={busy}
+                disabled={busy || !isThisChannel}
+                title={!isThisChannel ? "ステージに参加してから挙手できます" : undefined}
                 className="btn flex items-center gap-1.5 text-sm disabled:opacity-50"
               >
                 <Hand size={15} /> 挙手する

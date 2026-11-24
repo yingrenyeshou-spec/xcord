@@ -17,6 +17,10 @@ type Props = {
 export default function ForwardMessageModal({ serverId, message, onClose }: Props) {
   const { data: server } = useSWR(`/api/servers/${serverId}`, fetcher);
   const channels: any[] = (server?.channels || []).filter((c: any) => c.type === "text" || c.type === "voice");
+  // スレッドはサーバー詳細 API が別キー threads で返す。転送 API は同一
+  // サーバー内の任意チャンネル（スレッド含む）を認めるため選択肢に入れる。
+  // アーカイブ済みスレッドは転送先にできないので除く。
+  const threads: any[] = (server?.threads || []).filter((t: any) => !t.archivedAt);
   const [targetId, setTargetId] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -66,6 +70,13 @@ export default function ForwardMessageModal({ serverId, message, onClose }: Prop
               {channels.map((c: any) => (
                 <option key={c.id} value={c.id}>{c.type === "voice" ? "🔊 " : "# "}{c.name}</option>
               ))}
+              {threads.length > 0 && (
+                <optgroup label="スレッド">
+                  {threads.map((t: any) => (
+                    <option key={t.id} value={t.id}>🧵 {t.name}</option>
+                  ))}
+                </optgroup>
+              )}
             </select>
           </div>
           {error && <div className="text-sm text-red-400">{error}</div>}

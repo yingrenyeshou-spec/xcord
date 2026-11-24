@@ -19,6 +19,7 @@ export default function ServerSearchModal({ serverId, initialQuery = "", onClose
   const [hasMore, setHasMore] = useState(false);
   const [loading, setLoading] = useState(false);
   const [searched, setSearched] = useState(false);
+  const [error, setError] = useState("");
 
   useEffect(() => {
     const t = window.setTimeout(() => setDebounced(query), 300);
@@ -27,15 +28,23 @@ export default function ServerSearchModal({ serverId, initialQuery = "", onClose
 
   const load = async (before?: string | null, beforeId?: string | null) => {
     const q = debounced.trim();
-    if (!q) { setResults([]); setHasMore(false); setSearched(false); return; }
+    if (!q) { setResults([]); setHasMore(false); setSearched(false); setError(""); return; }
     setLoading(true);
-    const url = `/api/servers/${serverId}/messages/search?q=${encodeURIComponent(q)}${before ? `&before=${encodeURIComponent(before)}&beforeId=${encodeURIComponent(beforeId || "")}` : ""}`;
-    const res = await fetch(url);
-    const data = await res.json().catch(() => ({}));
-    setResults((prev) => (before ? [...prev, ...(data.results || [])] : data.results || []));
-    setHasMore(!!data.hasMore);
-    setSearched(true);
-    setLoading(false);
+    setError("");
+    try {
+      const url = `/api/servers/${serverId}/messages/search?q=${encodeURIComponent(q)}${before ? `&before=${encodeURIComponent(before)}&beforeId=${encodeURIComponent(beforeId || "")}` : ""}`;
+      const res = await fetch(url);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(String((data as any)?.error || "検索に失敗しました"));
+      if ((data as any)?.error) throw new Error(String((data as any).error));
+      setResults((prev) => (before ? [...prev, ...(data.results || [])] : data.results || []));
+      setHasMore(!!data.hasMore);
+      setSearched(true);
+    } catch {
+      setError("検索に失敗しました。通信環境を確認してもう一度お試しください。");
+    } finally {
+      setLoading(false);
+    }
   };
 
   useEffect(() => {
@@ -69,7 +78,13 @@ export default function ServerSearchModal({ serverId, initialQuery = "", onClose
         </div>
         <div className="max-h-[55vh] overflow-y-auto p-2">
           {loading && results.length === 0 && <div className="text-sm text-muted text-center py-6">検索中…</div>}
-          {!loading && searched && results.length === 0 && (
+          {!loading && error && results.length === 0 && (
+            <div className="text-sm text-red-400 text-center py-6">
+              {error}
+              <button className="underline ml-2" onClick={() => load(null)}>再試行</button>
+            </div>
+          )}
+          {!loading && !error && searched && results.length === 0 && (
             <div className="text-sm text-muted text-center py-6">「{debounced}」に一致するメッセージは見つかりませんでした</div>
           )}
           {results.map((r: any) => (
