@@ -591,17 +591,16 @@ export default function FortniteGame() {
       const keys = keysRef.current;
       const p = state.player;
       if (scr === "playing" || scr === "bus") {
-        const sin = Math.sin(yawRef.current);
-        const cos = Math.cos(yawRef.current);
         let fwd = 0;
         let strafe = 0;
         if (keys.has("KeyW")) fwd += 1;
         if (keys.has("KeyS")) fwd -= 1;
         if (keys.has("KeyD")) strafe += 1;
         if (keys.has("KeyA")) strafe -= 1;
-        // 前 = カメラの向いている方向（yaw 基準）
-        const moveX = strafe * cos - fwd * sin;
-        const moveZ = -fwd * cos - strafe * sin;
+        // エンジンが yaw で回転させるので、ここではローカル成分（右・前）をそのまま渡す。
+        // ここで yaw 回転をかけると二重回転になり、W がワールド軸固定の移動になる。
+        const moveX = strafe;
+        const moveZ = fwd;
         const pulses = pulsesRef.current;
         p.input = {
           moveX: Math.max(-1, Math.min(1, moveX)),
@@ -673,7 +672,8 @@ export default function FortniteGame() {
         ctx.charSpeed.set(f.id, speed);
         ctx.charPrev.set(f.id, { ...f.pos });
         entry.group.position.set(f.pos.x, f.pos.y, f.pos.z);
-        entry.group.rotation.y = f.yaw;
+        // モデルの正面は +Z（武器側）。+Math.PI なしだとカメラ側を向いて後ろ歩きに見える。
+        entry.group.rotation.y = f.yaw + Math.PI;
         entry.group.visible = true;
         // 歩行アニメ（腕・脚を振る）
         const swing = speed > 0.5 ? Math.sin(now / 90) * 0.55 : 0;
@@ -871,7 +871,9 @@ export default function FortniteGame() {
     const onMouseMove = (e: MouseEvent) => {
       if (document.pointerLockElement !== mountRef.current) return;
       yawRef.current -= e.movementX * 0.0025;
-      pitchRef.current = Math.max(-1.2, Math.min(1.2, pitchRef.current + e.movementY * 0.0025));
+      // マウスを下に動かしたら下を向く（フォートナイトと同じ向き）。
+      // 逆符号だとマウスを下げると上を向いてしまう。
+      pitchRef.current = Math.max(-1.2, Math.min(1.2, pitchRef.current - e.movementY * 0.0025));
     };
     const onMouseDown = (e: MouseEvent) => {
       if (e.button !== 0) return;
