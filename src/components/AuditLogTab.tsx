@@ -2,7 +2,7 @@
 // サーバーの監査ログタブ（サーバー設定の「監査ログ」）。
 import { useEffect, useState } from "react";
 import Avatar from "@/components/Avatar";
-import { AUDIT_ACTION_LABELS } from "@/lib/auditLog";
+import { AUDIT_ACTION_LABELS } from "@/lib/auditActionLabels";
 
 export default function AuditLogTab({ serverId }: { serverId: string }) {
   const [entries, setEntries] = useState<any[]>([]);
