@@ -1,0 +1,112 @@
+{
+ "source": "generated (media.generate_image King K. Rool render, white-bg rembg cutout 2026-11-24) + rotation sequence 0/60/120/180/240/300 (poses alternate spread/tucked)",
+ "fps": 60,
+ "threshold": "rembg",
+ "target_h": 192,
+ "frames": [
+  {
+   "f": 1,
+   "file": "f0001.webp.b64",
+   "webp_bytes": 18960,
+   "b64_bytes": 25280,
+   "bbox": [
+    0,
+    69,
+    1551,
+    1506
+   ],
+   "size": [
+    207,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 12,
+   "file": "f0002.webp.b64",
+   "webp_bytes": 15516,
+   "b64_bytes": 20688,
+   "bbox": [
+    60,
+    144,
+    1481,
+    1391
+   ],
+   "size": [
+    193,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 24,
+   "file": "f0003.webp.b64",
+   "webp_bytes": 16348,
+   "b64_bytes": 21800,
+   "bbox": [
+    0,
+    69,
+    1551,
+    1506
+   ],
+   "size": [
+    206,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 36,
+   "file": "f0004.webp.b64",
+   "webp_bytes": 19754,
+   "b64_bytes": 26340,
+   "bbox": [
+    60,
+    144,
+    1481,
+    1391
+   ],
+   "size": [
+    219,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 48,
+   "file": "f0005.webp.b64",
+   "webp_bytes": 14618,
+   "b64_bytes": 19492,
+   "bbox": [
+    0,
+    69,
+    1551,
+    1506
+   ],
+   "size": [
+    169,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 60,
+   "file": "f0006.webp.b64",
+   "webp_bytes": 15300,
+   "b64_bytes": 20400,
+   "bbox": [
+    60,
+    144,
+    1481,
+    1391
+   ],
+   "size": [
+    188,
+    192
+   ],
+   "feet_offset_y": 96
+  }
+ ],
+ "total_b64_bytes": 134000,
+ "n_frames": 6
+}

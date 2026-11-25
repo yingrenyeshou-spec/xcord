@@ -1,7 +1,7 @@
 {
- "source": "generated (media.generate_image Ganondorf render, white-bg chroma-key 2026-11-20) + generated windup (media.generate_image, white-bg chroma-key 2026-11-20) + generated windup (media.generate_image, white-bg chroma-key 2026-11-20)",
+ "source": "generated (media.generate_image Ganondorf render, white-bg chroma-key 2026-11-20) + generated windup (media.generate_image, white-bg chroma-key 2026-11-20) + generated windup (media.generate_image, white-bg chroma-key 2026-11-20) + generated rotation top-up (media.generate_image Ganondorf render, white-bg rembg cutout 2026-11-24, angles 60/180/300; existing frames rotated 120/240)",
  "fps": 60,
- "threshold": "chroma-key",
+ "threshold": "rembg+chroma-key",
  "target_h": 192,
  "frames": [
   {
@@ -22,10 +22,27 @@
    "feet_offset_y": 96
   },
   {
-   "f": 10,
+   "f": 12,
+   "file": "f0002.webp.b64",
+   "webp_bytes": 17998,
+   "b64_bytes": 24000,
+   "bbox": [
+    0,
+    0,
+    1120,
+    1708
+   ],
+   "size": [
+    225,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 24,
    "file": "f0010.webp.b64",
-   "webp_bytes": 12166,
-   "b64_bytes": 16224,
+   "webp_bytes": 19064,
+   "b64_bytes": 25420,
    "bbox": [
     177,
     52,
@@ -33,16 +50,33 @@
     1672
    ],
    "size": [
-    144,
+    230,
     192
    ],
    "feet_offset_y": 96
   },
   {
-   "f": 19,
+   "f": 36,
+   "file": "f0003.webp.b64",
+   "webp_bytes": 11908,
+   "b64_bytes": 15880,
+   "bbox": [
+    0,
+    0,
+    1120,
+    2172
+   ],
+   "size": [
+    99,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 48,
    "file": "f0019.webp.b64",
-   "webp_bytes": 14468,
-   "b64_bytes": 19292,
+   "webp_bytes": 14718,
+   "b64_bytes": 19624,
    "bbox": [
     6,
     85,
@@ -54,8 +88,25 @@
     192
    ],
    "feet_offset_y": 96
+  },
+  {
+   "f": 60,
+   "file": "f0004.webp.b64",
+   "webp_bytes": 18050,
+   "b64_bytes": 24068,
+   "bbox": [
+    0,
+    0,
+    1120,
+    2172
+   ],
+   "size": [
+    220,
+    192
+   ],
+   "feet_offset_y": 96
   }
  ],
- "total_b64_bytes": 53608,
- "n_frames": 3
+ "total_b64_bytes": 127084,
+ "n_frames": 6
 }

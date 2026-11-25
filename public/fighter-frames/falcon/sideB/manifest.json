@@ -5,6 +5,23 @@
  "target_h": 192,
  "frames": [
   {
+   "f": 10,
+   "file": "f0010.webp.b64",
+   "webp_bytes": 22566,
+   "b64_bytes": 30088,
+   "bbox": [
+    841,
+    71,
+    1752,
+    553
+   ],
+   "size": [
+    363,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
    "f": 12,
    "file": "f0012.webp.b64",
    "webp_bytes": 13666,
@@ -39,6 +56,6 @@
    "feet_offset_y": 96
   }
  ],
- "total_b64_bytes": 56624,
- "n_frames": 2
+ "total_b64_bytes": 86712,
+ "n_frames": 3
 }

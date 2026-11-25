@@ -20,8 +20,25 @@
     192
    ],
    "feet_offset_y": 96
+  },
+  {
+   "f": 21,
+   "file": "f0021.webp.b64",
+   "webp_bytes": 8874,
+   "b64_bytes": 11832,
+   "bbox": [
+    1000,
+    0,
+    1588,
+    767
+   ],
+   "size": [
+    147,
+    192
+   ],
+   "feet_offset_y": 96
   }
  ],
- "total_b64_bytes": 18580,
- "n_frames": 1
+ "total_b64_bytes": 30412,
+ "n_frames": 2
 }

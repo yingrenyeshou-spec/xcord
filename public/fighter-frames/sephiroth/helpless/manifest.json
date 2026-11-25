@@ -1,0 +1,112 @@
+{
+ "source": "generated (media.generate_image Sephiroth render, white-bg rembg cutout 2026-11-24) + rotation sequence 0/60/120/180/240/300 (poses alternate spread/tucked)",
+ "fps": 60,
+ "threshold": "rembg",
+ "target_h": 192,
+ "frames": [
+  {
+   "f": 1,
+   "file": "f0001.webp.b64",
+   "webp_bytes": 16690,
+   "b64_bytes": 22256,
+   "bbox": [
+    0,
+    693,
+    1120,
+    1745
+   ],
+   "size": [
+    204,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 12,
+   "file": "f0002.webp.b64",
+   "webp_bytes": 23272,
+   "b64_bytes": 31032,
+   "bbox": [
+    0,
+    0,
+    1120,
+    2045
+   ],
+   "size": [
+    298,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 24,
+   "file": "f0003.webp.b64",
+   "webp_bytes": 11148,
+   "b64_bytes": 14864,
+   "bbox": [
+    0,
+    693,
+    1120,
+    1745
+   ],
+   "size": [
+    186,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 36,
+   "file": "f0004.webp.b64",
+   "webp_bytes": 11930,
+   "b64_bytes": 15908,
+   "bbox": [
+    0,
+    0,
+    1120,
+    2045
+   ],
+   "size": [
+    105,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 48,
+   "file": "f0005.webp.b64",
+   "webp_bytes": 11144,
+   "b64_bytes": 14860,
+   "bbox": [
+    0,
+    693,
+    1120,
+    1745
+   ],
+   "size": [
+    190,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 60,
+   "file": "f0006.webp.b64",
+   "webp_bytes": 14708,
+   "b64_bytes": 19612,
+   "bbox": [
+    0,
+    0,
+    1120,
+    2045
+   ],
+   "size": [
+    174,
+    192
+   ],
+   "feet_offset_y": 96
+  }
+ ],
+ "total_b64_bytes": 118532,
+ "n_frames": 6
+}

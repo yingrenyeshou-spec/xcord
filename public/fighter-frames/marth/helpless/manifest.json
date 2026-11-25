@@ -1,0 +1,112 @@
+{
+ "source": "generated (media.generate_image marth render, white-bg rembg u2net_human_seg + white-halo defringe 2026-11-24)",
+ "fps": 60,
+ "threshold": "rembg-u2net_human_seg",
+ "target_h": 192,
+ "frames": [
+  {
+   "f": 1,
+   "file": "f0001.webp.b64",
+   "webp_bytes": 15632,
+   "b64_bytes": 20844,
+   "bbox": [
+    5,
+    544,
+    1115,
+    1667
+   ],
+   "size": [
+    190,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 12,
+   "file": "f0002.webp.b64",
+   "webp_bytes": 11278,
+   "b64_bytes": 15040,
+   "bbox": [
+    9,
+    193,
+    1110,
+    2050
+   ],
+   "size": [
+    114,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 24,
+   "file": "f0003.webp.b64",
+   "webp_bytes": 12814,
+   "b64_bytes": 17088,
+   "bbox": [
+    12,
+    380,
+    1102,
+    1778
+   ],
+   "size": [
+    150,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 36,
+   "file": "f0004.webp.b64",
+   "webp_bytes": 11610,
+   "b64_bytes": 15480,
+   "bbox": [
+    1,
+    385,
+    1119,
+    1842
+   ],
+   "size": [
+    147,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 48,
+   "file": "f0005.webp.b64",
+   "webp_bytes": 9884,
+   "b64_bytes": 13180,
+   "bbox": [
+    13,
+    14,
+    1110,
+    1771
+   ],
+   "size": [
+    120,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 60,
+   "file": "f0006.webp.b64",
+   "webp_bytes": 13550,
+   "b64_bytes": 18068,
+   "bbox": [
+    28,
+    557,
+    1092,
+    1708
+   ],
+   "size": [
+    178,
+    192
+   ],
+   "feet_offset_y": 96
+  }
+ ],
+ "total_b64_bytes": 99700,
+ "n_frames": 6
+}
