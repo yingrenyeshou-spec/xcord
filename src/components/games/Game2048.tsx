@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { reportGameResult, updateScoreRecord } from "@/lib/gameStats";
+import { clearResume, loadResume } from "@/lib/gameResume";
+import { useGameResume } from "@/lib/useGameResume";
 
 // 2048 (ソロ)。サーバー通信なし・ローカルのみ。
 // ベストスコアは localStorage (xcord.2048.best) に保存する。
@@ -175,15 +177,74 @@ const KEY_TO_DIR: Record<string, Direction> = {
   D: "right",
 };
 
-export default function Game2048() {
-  const idRef = useRef(1);
+/** 途中再開用の保存内容。アンドゥ履歴も一緒に残す。 */
+type Game2048Save = {
+  tiles: Tile[];
+  score: number;
+  won: boolean;
+  keepPlaying: boolean;
+  undosUsed: number;
+  undoStack: { tiles: Tile[]; score: number }[];
+};
+
+/** 保存された盤面を検証する。壊れていたら null (新規開始になる)。 */
+function loadSaved2048(): Game2048Save | null {
+  const session = loadResume<Game2048Save>("game2048");
+  if (!session) return null;
+  const s = session.state;
+  if (typeof s !== "object" || s === null) return null;
+  const tiles = (s as Game2048Save).tiles;
+  if (!Array.isArray(tiles) || tiles.length === 0 || tiles.length > SIZE * SIZE) return null;
+  const seen = new Set<number>();
+  for (const t of tiles) {
+    if (
+      typeof t !== "object" ||
+      t === null ||
+      !Number.isInteger(t.id) ||
+      !Number.isInteger(t.value) ||
+      t.value <= 0 ||
+      !Number.isInteger(t.row) ||
+      t.row < 0 ||
+      t.row >= SIZE ||
+      !Number.isInteger(t.col) ||
+      t.col < 0 ||
+      t.col >= SIZE
+    )
+      return null;
+    const cell = t.row * SIZE + t.col;
+    if (seen.has(cell)) return null;
+    seen.add(cell);
+  }
+  if (!Number.isFinite((s as Game2048Save).score) || (s as Game2048Save).score < 0) return null;
+  const undoStack = Array.isArray((s as Game2048Save).undoStack) ? (s as Game2048Save).undoStack : [];
+  if (undoStack.length > 3) return null;
+  for (const u of undoStack) {
+    if (typeof u !== "object" || u === null || !Array.isArray(u.tiles) || !Number.isFinite(u.score)) return null;
+  }
+  return {
+    tiles: tiles.map((t) => ({ ...t, isNew: false, isMerged: false })),
+    score: (s as Game2048Save).score,
+    won: (s as Game2048Save).won === true,
+    keepPlaying: (s as Game2048Save).keepPlaying === true,
+    undosUsed: Number.isInteger((s as Game2048Save).undosUsed) ? (s as Game2048Save).undosUsed : 0,
+    undoStack: undoStack.map((u) => ({
+      tiles: u.tiles.map((t) => ({ ...t, isNew: false, isMerged: false })),
+      score: u.score,
+    })),
+  };
+}
+
+export default function Game2048({ resumeFromSave = false }: { resumeFromSave?: boolean } = {}) {
+  // 途中再開: 初回マウント時に一度だけ保存を読む (resumeFromSave のときだけ)。
+  const [saved] = useState<Game2048Save | null>(() => (resumeFromSave ? loadSaved2048() : null));
+  const idRef = useRef(saved ? Math.max(...saved.tiles.map((t) => t.id)) + 1 : 1);
   const newId = useCallback(() => idRef.current++, []);
-  const [tiles, setTiles] = useState<Tile[]>(() => startTiles(() => idRef.current++));
-  const [score, setScore] = useState(0);
+  const [tiles, setTiles] = useState<Tile[]>(() => (saved ? saved.tiles : startTiles(() => idRef.current++)));
+  const [score, setScore] = useState(saved?.score ?? 0);
   const [best, setBest] = useState(0);
   const [newBest, setNewBest] = useState(false);
-  const [won, setWon] = useState(false);
-  const [keepPlaying, setKeepPlaying] = useState(false);
+  const [won, setWon] = useState(saved?.won ?? false);
+  const [keepPlaying, setKeepPlaying] = useState(saved?.keepPlaying ?? false);
   const [over, setOver] = useState(false);
   const [popups, setPopups] = useState<Popup[]>([]);
   // 動けない方向への入力フィードバック (ボードを揺らす + ヒント)
@@ -191,20 +252,43 @@ export default function Game2048() {
   const [invalidHint, setInvalidHint] = useState(false);
   const invalidTimer = useRef<number | null>(null);
   // アンドゥ: 1 手前の盤面とスコアを最大 3 手分だけ残す (1 ゲーム 3 回まで)
-  const [undoStack, setUndoStack] = useState<{ tiles: Tile[]; score: number }[]>([]);
-  const [undosUsed, setUndosUsed] = useState(0);
+  const [undoStack, setUndoStack] = useState<{ tiles: Tile[]; score: number }[]>(saved?.undoStack ?? []);
+  const [undosUsed, setUndosUsed] = useState(saved?.undosUsed ?? 0);
   // 「新しいゲーム」の誤タップ防止: 進行中のゲームでは 1 回目で確認状態にする
   const [confirmNew, setConfirmNew] = useState(false);
   const confirmTimer = useRef<number | null>(null);
   const touchStart = useRef<{ x: number; y: number } | null>(null);
   // 連打でも最新の盤面で判定できるよう、盤面を ref でも持つ
   const tilesRef = useRef<Tile[]>(tiles);
-  const scoreRef = useRef(0);
+  const scoreRef = useRef(saved?.score ?? 0);
   const winReported = useRef(false); // 2048 達成の勝利は 1 ゲームに 1 回だけ記録する
   const overReported = useRef(false);
+  // 途中再開: 復元したゲームで 2048 達成 / ゲームオーバー済みなら報告しない。
+  if (saved) {
+    winReported.current = saved.won;
+    overReported.current = false;
+  }
   useEffect(() => {
     tilesRef.current = tiles;
   }, [tiles]);
+
+  // 途中再開の自動保存: まだ1手も動かしていない初期盤面・ゲームオーバー後は保存しない
+  // (null を返すとフックが保存を消す)。それ以外は盤面・スコア・アンドゥ履歴を残す。
+  const snapRef = useRef({ tiles, score, won, keepPlaying, over, undoStack, undosUsed });
+  snapRef.current = { tiles, score, won, keepPlaying, over, undoStack, undosUsed };
+  useGameResume<Game2048Save>("game2048", () => {
+    const s = snapRef.current;
+    if (s.over) return null;
+    if (s.score === 0 && s.tiles.length <= 2 && !s.won) return null;
+    return {
+      tiles: s.tiles,
+      score: s.score,
+      won: s.won,
+      keepPlaying: s.keepPlaying,
+      undosUsed: s.undosUsed,
+      undoStack: s.undoStack,
+    };
+  });
 
   // ベストスコアを読み込む
   useEffect(() => {
@@ -317,6 +401,8 @@ export default function Game2048() {
   const newGame = useCallback(() => {
     // 途中でやめた場合も、これまでのスコアは最高記録に反映しておく
     if (scoreRef.current > 0) updateScoreRecord("game2048:score", scoreRef.current);
+    // 新しいゲームを始めたら途中保存は破棄する (古い盤面に戻らないように)。
+    clearResume("game2048");
     scoreRef.current = 0;
     winReported.current = false;
     overReported.current = false;

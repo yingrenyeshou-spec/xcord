@@ -54,10 +54,8 @@ export const NEWJEANS_SONGS: IllitSong[] = [
   s("newjeans-super-shy", "Super Shy", "Get Up", 2023, "F minor", 150, 155, "/newjeans-audio/super-shy.opus.b64", "/newjeans-audio/super-shy.jpg"),
   s("newjeans-hype-boy", "Hype Boy", "New Jeans", 2022, "E minor", 100, 179, "/newjeans-audio/hype-boy.opus.b64", "/newjeans-audio/hype-boy.jpg"),
   s("newjeans-attention", "Attention", "New Jeans", 2022, "B♭ minor", 105, 180, "/newjeans-audio/attention.opus.b64", "/newjeans-audio/attention.jpg"),
-  // New Jeans: 音源なし (MV にセリフ・寸劇区間が混ざり、公式の純粋な音源が
-  // 見つからなかったため未配線。カバーのみ)。曲自体は人気 6 位のため
-  // リストには入れる。
-  s("newjeans-new-jeans", "New Jeans", "Get Up", 2023, "E minor", 134, 109, undefined, "/newjeans-audio/new-jeans.jpg"),
+  // New Jeans: 2026-11-25 に MEGA FLAC (44.1kHz/16bit) から Opus 128k を配線。
+  s("newjeans-new-jeans", "New Jeans", "Get Up", 2023, "E minor", 134, 109, "/newjeans-audio/new-jeans.opus.b64", "/newjeans-audio/new-jeans.jpg"),
   s("newjeans-eta", "ETA", "Get Up", 2023, "D minor (推定)", 130, 151, "/newjeans-audio/eta.opus.b64", "/newjeans-audio/eta.jpg"),
   s("newjeans-cookie", "Cookie", "New Jeans", 2022, "C major", 157, 236, "/newjeans-audio/cookie.opus.b64", "/newjeans-audio/cookie.jpg", 2),
   s("newjeans-how-sweet", "How Sweet", "How Sweet", 2024, "B♭ minor", 120, 219, "/newjeans-audio/how-sweet.opus.b64", "/newjeans-audio/how-sweet.jpg", 2),
@@ -80,6 +78,5 @@ export const NEWJEANS_SONGS: IllitSong[] = [
 // super-shy.opus.b64, eta.opus.b64, cool-with-you.opus.b64,
 // how-sweet.opus.b64, bubble-gum.opus.b64, supernatural.opus.b64,
 // right-now.opus.b64, cookie.opus.b64, hurt.opus.b64, gods.opus.b64,
-// asap.opus.b64, get-up.opus.b64, zero.opus.b64
-// (new-jeans.opus.b64 は無し: MV にセリフ・寸劇区間が混ざり、公式の
-// 純粋な音源が見つからなかったため未配線)
+// asap.opus.b64, get-up.opus.b64, zero.opus.b64, new-jeans.opus.b64
+// (2026-11-25 に MEGA FLAC から配線済み)

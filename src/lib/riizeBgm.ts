@@ -40,4 +40,12 @@ function s(
 
 export const RIIZE_SONGS: IllitSong[] = [
   s("riize-love-119", "Love 119", "RIIZING", 2024, "Ab major", 99, 174, "/riize-audio/love-119.opus.b64", "/riize-audio/love-119.jpg"),
+  // 2026-11-25 追加 (support-ticket cmwvjrdik B班): Get A Guitar は韓国語版
+  // (公式 RIIZE チャンネルは English Version しか出さないため、[AUDIO] 投稿から
+  // 取得し Whisper (ko 0.97) で韓国語版であることを確認)。BPM・キー 110・A♭ major
+  // は tunebat / Wikipedia の公開データ。Boom Boom Bass: F minor・117 BPM
+  // (codexery)。Siren: C♯ major・105 BPM (Wikipedia)。
+  s("riize-get-a-guitar", "Get A Guitar", "Get A Guitar", 2023, "A♭ major", 110, 160, "/riize-audio/get-a-guitar.opus.b64", "/riize-audio/get-a-guitar.jpg"),
+  s("riize-boom-boom-bass", "Boom Boom Bass", "RIIZING", 2024, "F minor", 117, 153, "/riize-audio/boom-boom-bass.opus.b64", "/riize-audio/boom-boom-bass.jpg"),
+  s("riize-siren", "Siren", "Siren", 2024, "C♯ major", 105, 148, "/riize-audio/siren.opus.b64", "/riize-audio/siren.jpg"),
 ];

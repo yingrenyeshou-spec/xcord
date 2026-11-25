@@ -5,6 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
 import { getCloseFriendOwnerIds, getFollowingIds } from "@/lib/visibility";
 import { noteCreateSchema } from "@/lib/validation";
+import { getMusicSong } from "@/lib/musicLibrary";
 import { prismaErrorResponse } from "@/lib/apiErrors";
 import { pushNoteUpdate } from "@/lib/realtimeNotify";
 
@@ -65,16 +66,24 @@ export async function POST(req: Request) {
 
   const parsed = noteCreateSchema.safeParse(body);
   if (!parsed.success) {
-    return NextResponse.json({ error: "1〜60文字で入力してください" }, { status: 400 });
+    const msg = parsed.error.issues[0]?.message;
+    return NextResponse.json({ error: msg || "1〜60文字で入力してください" }, { status: 400 });
   }
   const { text, visibility } = parsed.data;
+  // null / 未指定は「付けない/外す」。空文字はバリデーション側で null 化済み。
+  const gifUrl = parsed.data.gifUrl ?? null;
+  const songId = parsed.data.songId ?? null;
+  // 曲 id はライブラリに存在するものだけ受け付ける。
+  if (songId && !getMusicSong(songId)) {
+    return NextResponse.json({ error: "指定された曲が見つかりません" }, { status: 400 });
+  }
   const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
 
   try {
     const note = await prisma.note.upsert({
       where: { authorId: session.user.id },
-      create: { authorId: session.user.id, text, visibility, expiresAt },
-      update: { text, visibility, expiresAt, createdAt: new Date() },
+      create: { authorId: session.user.id, text, gifUrl, songId, visibility, expiresAt },
+      update: { text, gifUrl, songId, visibility, expiresAt, createdAt: new Date() },
       include: { author: { select: authorSelect } },
     });
     pushNoteUpdate(session.user.id, note);

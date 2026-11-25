@@ -70,4 +70,7 @@ export const LESSERA_SONGS: IllitSong[] = [
   s("lessera-different", "DIFFERENT", "DIFFERENT", 2025, "B♭ minor (推定)", 111, 142, "/lessera-audio/different.opus.b64", "/lessera-audio/different.jpg"),
   s("lessera-made-my-night", "Made My Night", "Made My Night", 2026, "A minor (推定)", 124, 126, "/lessera-audio/made-my-night.opus.b64", "/lessera-audio/made-my-night.jpg"),
   s("lessera-ash", "Ash", "SPAGHETTI", 2026, "G minor (推定)", 112, 198, "/lessera-audio/ash.opus.b64", "/lessera-audio/ash.jpg"),
+  // 2026-11-25 追加 (support-ticket cmwvjrdik B班): Star Signs は JAPAN 3rd
+  // SINGLE 'CRAZY' (2024) 収録。A major・117 BPM は tunebat の公開データ。
+  s("lessera-star-signs", "Star Signs", "CRAZY", 2024, "A major", 117, 161, "/lessera-audio/star-signs.opus.b64", "/lessera-audio/star-signs.jpg"),
 ];

@@ -60,6 +60,14 @@ export const AESPA_SONGS: IllitSong[] = [
   s("aespa-rich-man", "Rich Man", "Rich Man", 2025, "A minor (推定)", 122, 198, "/aespa-audio/rich-man.opus.b64", "/aespa-audio/rich-man.jpg"),
   s("aespa-lemonade", "LEMONADE", "LEMONADE", 2026, "E major (推定)", 128, 187, "/aespa-audio/lemonade.opus.b64", "/aespa-audio/lemonade.jpg"),
   s("aespa-drift", "Drift", "Rich Man", 2025, "A minor (推定)", 200, 177, "/aespa-audio/drift.opus.b64", "/aespa-audio/drift.jpg"),
+  // 2026-11-25 追加 (support-ticket cmwvjrdik B班): Welcome To My World は
+  // BPM 152 (jog.fm; 実測は半分の 76 を拾うため 2 倍を採用)、キー C major は
+  // クロマ推定。Live My Life は BPM 137 を実測 (jog.fm も 137)、キー B♭ major
+  // はクロマ推定。Thirsty は BPM 78 (jog.fm; 実測 77.4)、キー A♭ major は
+  // クロマ推定。長さはすべて実音声の ffprobe で確認。
+  s("aespa-welcome-to-my-world", "Welcome To My World", "MY WORLD", 2023, "C major (推定)", 152, 207, "/aespa-audio/welcome-to-my-world.opus.b64", "/aespa-audio/welcome-to-my-world.jpg"),
+  s("aespa-live-my-life", "Live My Life", "Armageddon", 2024, "B♭ major (推定)", 137, 159, "/aespa-audio/live-my-life.opus.b64", "/aespa-audio/live-my-life.jpg"),
+  s("aespa-thirsty", "Thirsty", "MY WORLD", 2023, "A♭ major (推定)", 78, 194, "/aespa-audio/thirsty.opus.b64", "/aespa-audio/thirsty.jpg"),
 ];
 
 // 推定メモ (出典が見つからず、表示用の推定値を使っている曲):

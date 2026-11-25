@@ -65,6 +65,11 @@ export const IVE_SONGS: IllitSong[] = [
   s("ive-xoxz", "XOXZ", "IVE SECRET", 2025, "A♭ major", 98, 154, "/ive-audio/xoxz.opus.b64", "/ive-audio/xoxz.jpg"),
   s("ive-blackhole", "BLACKHOLE", "REVIVE+", 2026, "A minor (推定)", 126, 194, "/ive-audio/blackhole.opus.b64", "/ive-audio/blackhole.jpg"),
   s("ive-fireworks", "Fireworks", "REVIVE+", 2026, "D major (推定)", 132, 180, "/ive-audio/fireworks.opus.b64", "/ive-audio/fireworks.jpg"),
+  // 2026-11-25 追加 (support-ticket cmwvjrdik B班): Off The Record は
+  // B♭ major・108 BPM (tunebat)。Mine は BPM 129 を実音声のオンセット
+  // 自己相関で実測、キー E major はクロマ推定 (いずれも推定)。
+  s("ive-off-the-record", "Off The Record", "I'VE MINE", 2023, "B♭ major", 108, 189, "/ive-audio/off-the-record.opus.b64", "/ive-audio/off-the-record.jpg"),
+  s("ive-mine", "Mine", "I've IVE", 2023, "E major (推定)", 129, 190, "/ive-audio/mine.opus.b64", "/ive-audio/mine.jpg"),
 ];
 
 // 推定メモ (出典が見つからず、表示用の推定値を使っている曲):

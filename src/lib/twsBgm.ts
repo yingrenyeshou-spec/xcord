@@ -42,4 +42,10 @@ function s(
 export const TWS_SONGS: IllitSong[] = [
   s("tws-call-my-name", "Call My Name", "TO US", 2026, "E major (推定)", 166, 158, "/tws-audio/call-my-name.opus.b64", "/tws-audio/call-my-name.jpg"),
   s("tws-overdrive", "OVERDRIVE", "play hard", 2025, "Eb major (推定)", 104, 160, "/tws-audio/overdrive.opus.b64", "/tws-audio/overdrive.jpg"),
+  // 2026-11-25 追加 (support-ticket cmwvjrdik B班): plot twist はデビュー曲
+  // (Sparkling Blue, 2024)。BPM 112・キー F major は songbpm の公開データで確認。
+  // If I'm S, Can You Be My N? は SUMMER BEAT! (2024)。BPM 118 は実音声の
+  // オンセット自己相関で実測。キーは推定。
+  s("tws-plot-twist", "plot twist", "Sparkling Blue", 2024, "F major", 112, 152, "/tws-audio/plot-twist.opus.b64", "/tws-audio/plot-twist.jpg"),
+  s("tws-if-im-s", "If I'm S, Can You Be My N?", "SUMMER BEAT!", 2024, "C major (推定)", 118, 168, "/tws-audio/if-im-s.opus.b64", "/tws-audio/if-im-s.jpg"),
 ];

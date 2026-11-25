@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { loadStats, reportGameResult } from "@/lib/gameStats";
+import { clearResume, loadResume } from "@/lib/gameResume";
+import { useGameResume } from "@/lib/useGameResume";
 
 // 神経衰弱 (ソロ)。ローカルのみ。
 // 難易度ごとに「最短タイム」と「最少手数」のベストを保存する。
@@ -57,14 +59,65 @@ function loadCardBack(): CardBack {
   return "violet";
 }
 
-export default function Memory() {
-  const [difficulty, setDifficulty] = useState<Difficulty>("easy");
+/** 途中再開用の保存内容。めくりかけの2枚は残さない (判定中の復元を避ける)。 */
+type MemorySave = {
+  difficulty: Difficulty;
+  deck: Card[];
+  moves: number;
+  seconds: number;
+};
+
+/** 保存された山札を検証する。壊れていたら null (新規開始になる)。 */
+function loadSavedMemory(): MemorySave | null {
+  const session = loadResume<MemorySave>("memory");
+  if (!session) return null;
+  const s = session.state;
+  if (typeof s !== "object" || s === null) return null;
+  const difficulty = (s as MemorySave).difficulty;
+  if (difficulty !== "easy" && difficulty !== "normal" && difficulty !== "hard") return null;
+  const pairs = LEVELS[difficulty].pairs;
+  const deck = (s as MemorySave).deck;
+  if (!Array.isArray(deck) || deck.length !== pairs * 2) return null;
+  const counts = new Map<string, number>();
+  const ids = new Set<number>();
+  for (const c of deck) {
+    if (
+      typeof c !== "object" ||
+      c === null ||
+      !Number.isInteger(c.id) ||
+      typeof c.symbol !== "string" ||
+      typeof c.matched !== "boolean"
+    )
+      return null;
+    if (ids.has(c.id)) return null;
+    ids.add(c.id);
+    counts.set(c.symbol, (counts.get(c.symbol) ?? 0) + 1);
+  }
+  // 各絵柄がちょうど2枚ずつなければ壊れている。
+  if (counts.size !== pairs) return null;
+  for (const n of counts.values()) if (n !== 2) return null;
+  const moves = (s as MemorySave).moves;
+  const seconds = (s as MemorySave).seconds;
+  if (!Number.isInteger(moves) || moves < 0) return null;
+  if (!Number.isFinite(seconds) || seconds < 0 || seconds > 3600) return null;
+  return {
+    difficulty,
+    deck: deck.map((c) => ({ ...c })),
+    moves,
+    seconds,
+  };
+}
+
+export default function Memory({ resumeFromSave = false }: { resumeFromSave?: boolean } = {}) {
+  // 途中再開: 初回マウント時に一度だけ保存を読む (resumeFromSave のときだけ)。
+  const [saved] = useState<MemorySave | null>(() => (resumeFromSave ? loadSavedMemory() : null));
+  const [difficulty, setDifficulty] = useState<Difficulty>(saved?.difficulty ?? "easy");
   const level = LEVELS[difficulty];
-  const [deck, setDeck] = useState<Card[]>(() => buildDeck(LEVELS.easy.pairs));
+  const [deck, setDeck] = useState<Card[]>(() => (saved ? saved.deck : buildDeck(LEVELS.easy.pairs)));
   const [flipped, setFlipped] = useState<number[]>([]);
-  const [moves, setMoves] = useState(0);
-  const [seconds, setSeconds] = useState(0);
-  const [started, setStarted] = useState(false);
+  const [moves, setMoves] = useState(saved?.moves ?? 0);
+  const [seconds, setSeconds] = useState(saved?.seconds ?? 0);
+  const [started, setStarted] = useState(saved !== null);
   const [done, setDone] = useState(false);
   const [bestTime, setBestTime] = useState<number | null>(null);
   const [bestMoves, setBestMoves] = useState<number | null>(null);
@@ -101,12 +154,30 @@ export default function Memory() {
     return () => clearInterval(t);
   }, [started, done]);
 
+  // 途中再開: タイマーの起点を保存された経過秒数から復元する。
+  useEffect(() => {
+    if (saved) startedAt.current = Date.now() - saved.seconds * 1000;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // 途中再開の自動保存: 始まっていて未クリアのときだけ山札・手数・経過秒数を残す。
+  const snapRef = useRef({ difficulty, deck, moves, seconds, started, done });
+  snapRef.current = { difficulty, deck, moves, seconds, started, done };
+  useGameResume<MemorySave>("memory", () => {
+    const s = snapRef.current;
+    if (!s.started || s.done) return null;
+    const elapsed = startedAt.current ? Math.floor((Date.now() - startedAt.current) / 1000) : s.seconds;
+    return { difficulty: s.difficulty, deck: s.deck, moves: s.moves, seconds: elapsed };
+  });
+
   // クリアしたら結果オーバーレイを出す
   useEffect(() => {
     if (done) setOverlayHidden(false);
   }, [done]);
 
   const reset = useCallback((d: Difficulty) => {
+    // 新しい山札を始めたら途中保存は破棄する (古い山札に戻らないように)。
+    clearResume("memory");
     clearTimeouts();
     lock.current = false;
     setDeck(buildDeck(LEVELS[d].pairs));

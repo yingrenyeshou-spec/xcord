@@ -6,24 +6,36 @@
 // 降下中の旋回は input.yaw と f.yaw の両方に書く。
 
 import type { FighterState, GameState, Input, LootItem } from "./fortniteTypes";
+import { isTeammate } from "./fortniteTypes";
 
+/**
+ * ボット名（2026-11-25・1702 Team B #15）。
+ * 本家（Fortnite Wiki「Bots」）の命名規則「二つの単語＋1〜2桁の数字」
+ * （例：BellyFlop40・KittyCat80・GhostChicken12）に寄せた 110 名。
+ * createBots は重複なしで割り当てるため 99 体分より多めに入れてある。
+ */
 export const BOT_NAMES: string[] = [
-  "たける", "ゆうた", "しょうた", "かいと", "りょう", "はると", "そら", "だいき",
-  "けんた", "ゆうき", "たくみ", "しんや", "かずき", "ひろと", "まさと", "りく",
-  "あおい", "ゆい", "さくら", "はな", "みお", "あかり", "ゆな", "れな",
-  "ShadowX", "NoScope", "xX_Slayer_Xx", "DarkKnight", "ProGamer99", "LootGoblin",
-  "BuildMaster", "SnipeGod", "TurboKid", "PixelWarrior", "NovaStrike", "GhostRider",
-  "IronFist", "QuickShot", "StormChaser", "LuckySeven", "NightOwl", "BlazeFire",
-  "FrostBite", "ThunderBolt", "SilentStorm", "MegaMan", "CyberNinja", "DragonSlayer",
-  "WolfPack", "EagleEye", "RocketMan", "StarDust", "MoonLight", "SunBurst",
-  "クラフト職人", "建築王", "芋男", "初狩り職人", "ストーム博士", "宝箱ハンター",
-  "グレネード王子", "スナイパーの弟子", "走り屋", "隠密部隊", "チキンディナー", "ビクロイ請負人",
-  "ぴよぴよ", "もちもち", "ぐでたま", "ねこまる", "いぬまる", "ぺんぎん",
-  "Zer0", "Vortex", "Reaper", "Phoenix", "Titan", "Hunter", "Ranger", "Viper",
-  "Falcon", "Cobra", "Panther", "Tiger", "Lion", "Bear", "Shark", "Eagle",
-  "Ace", "King", "Queen", "Jack", "Joker", "Rogue", "Mage", "Archer",
-  "Knight", "Samurai", "Ronin", "Shogun", "Ninja", "Pirate", "Viking", "Wizard",
-  "たぬき", "きつね", "うさぎ", "くま", "しか", "とら", "へび", "かえる",
+  "GhostChicken12", "BellyFlop40", "KittyCat80", "TurboNinja07", "LuckyStriker23",
+  "SilentHunter55", "IronBear34", "ShadowWolf19", "PixelPirate42", "NovaKnight88",
+  "StormRider31", "BlazeTiger27", "FrostFalcon64", "ThunderBolt09", "MegaMage73",
+  "CyberSamurai15", "DragonKing99", "WolfPack21", "EagleEye47", "RocketMan58",
+  "StarDancer66", "MoonKnight03", "SunnyBaker77", "NightOwl29", "CrimsonShark52",
+  "GoldenTiger11", "SilverFox36", "HappyClown84", "CrazyBuilder45", "SneakyRogue62",
+  "BraveLion18", "ChillyPenguin25", "MuddyFarmer91", "FunkyDancer13", "SaltySailor48",
+  "SweatyGamer05", "DustyDriver39", "RustyKnight72", "PeppyPilot26", "JollyFisher54",
+  "ZippyRunner08", "QuietSniper61", "WildPanther33", "CalmWizard17", "BoldArcher79",
+  "SwiftJumper44", "CleverFox22", "MightyTitan69", "GentleGiant04", "RapidRacer95",
+  "CosmicStar71", "ElectricEel28", "FrozenYeti16", "HiddenNinja93", "JumpyFrog51",
+  "KindBaker82", "LazyLion37", "MagicMage14", "NobleKnight60", "OceanRider85",
+  "ProudEagle10", "QuickFox76", "RoyalKing02", "SleepyBear63", "TinyTitan41",
+  "UltraWolf30", "VividViper57", "WittyWizard24", "YoungHero68", "ZestyZebra90",
+  "ArcticFox01", "BananaBandit32", "CandyClown49", "DaringDiver75", "EchoHunter20",
+  "FancyFisher43", "GrumpyBear06", "HastyHawk59", "IcyImpala81", "JazzyJumper35",
+  "KeenKangaroo97", "LunarWolf50", "MellowMage87", "NiftyNinja38", "OnyxOwl70",
+  "PluckyPilot46", "QuirkyQueen53", "RowdyRanger94", "SassyShark67", "TidyTiger78",
+  "UrbanUmpire89", "VelvetViper12", "WindyWizard65", "XenialYeti33", "YummyBaker21",
+  "ZippyZebra56", "AmberArcher74", "BriskBuilder92", "CloudyClown19", "DizzyDancer83",
+  "EmeraldEagle27", "FrostyFox40", "GiddyGamer96", "HazyHunter58", "IvoryImpala69",
 ];
 
 function neutralInput(): Input {
@@ -63,25 +75,76 @@ function hasAnyHeal(bot: FighterState): boolean {
   return Object.values(bot.heals).some((n) => (n ?? 0) > 0);
 }
 
-function nearestEnemy(state: GameState, bot: FighterState, maxDist: number): FighterState | null {
-  let best: FighterState | null = null;
-  let bestD = maxDist;
+/**
+ * (x, z) から一番近い敵を探す。味方（excludeTeam が true のとき bot と
+ * isTeammate な者）は標的から外す。gliding 中の者は狙わない。
+ * プレイヤー死亡時は味方ボットも通常の敵ボットと同じ扱いにするため、
+ * 呼び出し側が excludeTeam=false を渡す（その場合は味方も標的になりうる）。
+ */
+function nearestEnemyTo(
+  state: GameState,
+  bot: FighterState,
+  x: number,
+  z: number,
+  maxDist: number,
+  excludeTeam: boolean,
+  /** true のとき視線（#7）が通る敵だけを対象にする。距離順に調べ、最初に
+   *  視線が通った敵を返す（丘の向こうの最寄り敵を飛ばして遠くの見える敵を拾う）。 */
+  requireLos = false,
+): FighterState | null {
   const all: FighterState[] = [state.player, ...state.bots];
+  if (!requireLos) {
+    let best: FighterState | null = null;
+    let bestD = maxDist;
+    for (const f of all) {
+      if (f === bot || !f.alive || f.gliding) continue;
+      if (excludeTeam && isTeammate(bot, f)) continue;
+      const d = dist2(x, z, f.pos.x, f.pos.z);
+      if (d < bestD) {
+        bestD = d;
+        best = f;
+      }
+    }
+    return best;
+  }
+  const cands: { f: FighterState; d: number }[] = [];
   for (const f of all) {
     if (f === bot || !f.alive || f.gliding) continue;
-    const d = dist2(bot.pos.x, bot.pos.z, f.pos.x, f.pos.z);
-    if (d < bestD) {
-      bestD = d;
-      best = f;
-    }
+    if (excludeTeam && isTeammate(bot, f)) continue;
+    const d = dist2(x, z, f.pos.x, f.pos.z);
+    if (d < maxDist) cands.push({ f, d });
   }
-  return best;
+  cands.sort((a, b) => a.d - b.d);
+  for (const c of cands) {
+    if (hasLineOfSight(state, bot, c.f)) return c.f;
+  }
+  return null;
 }
 
-function nearestLoot(state: GameState, bot: FighterState, maxDist: number): LootItem | null {
+function nearestEnemy(
+  state: GameState,
+  bot: FighterState,
+  maxDist: number,
+  excludeTeam = true,
+  requireLos = false,
+): FighterState | null {
+  return nearestEnemyTo(state, bot, bot.pos.x, bot.pos.z, maxDist, excludeTeam, requireLos);
+}
+
+/**
+ * 最寄りのルート。anchor が指定されればその点から anchor.max 以内の物だけ
+ * を対象にする（味方ボットがプレイヤーから 60m 以上離れるルートを狙わない用）。
+ */
+function nearestLoot(
+  state: GameState,
+  bot: FighterState,
+  maxDist: number,
+  anchor?: { x: number; z: number; max: number },
+): LootItem | null {
   let best: LootItem | null = null;
   let bestD = maxDist;
   for (const l of state.loot) {
+    if (anchor && dist2(anchor.x, anchor.z, l.pos.x, l.pos.z) > anchor.max) continue;
     const d = dist2(bot.pos.x, bot.pos.z, l.pos.x, l.pos.z);
     if (d < bestD) {
       bestD = d;
@@ -89,6 +152,335 @@ function nearestLoot(state: GameState, bot: FighterState, maxDist: number): Loot
     }
   }
   return best;
+}
+
+/**
+ * 視線判定・反応遅延・エモート用のボットごとの記憶（2026-11-25・1702 Team B）。
+ * GameState をシリアライズ可能に保つため FighterState には置かず WeakMap に置く。
+ * spottedAt/ spottedId = 最後に敵を「見た」時刻とその敵 id（#9 反応遅延用）。
+ * lastKills = 前ティックのキル数（#14 キル時エモートの検出用）。
+ * emoteUntil / nextCrouchAt / crouchUntil = エモート・しゃがみのタイマー。
+ */
+interface BotMemory {
+  spottedAt: number;
+  spottedId: string | null;
+  lastKills: number;
+  emoteUntil: number;
+  nextCrouchAt: number;
+  crouchUntil: number;
+}
+const botMemory = new WeakMap<FighterState, BotMemory>();
+function memoryOf(bot: FighterState): BotMemory {
+  let m = botMemory.get(bot);
+  if (!m) {
+    m = {
+      spottedAt: -1000,
+      spottedId: null,
+      lastKills: 0,
+      emoteUntil: 0,
+      nextCrouchAt: 0,
+      crouchUntil: 0,
+    };
+    botMemory.set(bot, m);
+  }
+  return m;
+}
+
+/** 発見距離（#8）：skill 0.2→47m、0.5→80m、1.0→135m。旧式は最大60m。 */
+export const BOT_SPOT_DIST_BASE = 25;
+export const BOT_SPOT_DIST_PER_SKILL = 110;
+/** 標的探索の上限距離（#8）：旧式 70m → 150m。 */
+export const BOT_ENEMY_SEARCH_DIST = 150;
+/** 反応遅延（#9）：1.0 - skill*0.7 秒（skill 1.0→0.3秒、0.2→0.86秒）。 */
+export function botReactionDelay(skill: number): number {
+  return 1.0 - skill * 0.7;
+}
+
+/** 武器 defId（"ar-common" 等）の先頭が武器種。combat への import なしで判別する。 */
+function weaponKindOf(defId: string): string {
+  return defId.split("-")[0] ?? "";
+}
+
+/**
+ * 距離に応じた最適スロット（#1）。
+ * 12m未満→ショットガン、12〜40m→AR/SMG、40m超→AR/スナイパー。
+ * 該当種が無ければ AR → 任意の武器 → 現在スロットの順でフォールバック。
+ * 戻り値はスロット index（0..4）。武器が無ければ -1。
+ */
+function bestSlotForRange(bot: FighterState, dist: number): number {
+  const kinds =
+    dist < 12 ? ["shotgun"] : dist <= 40 ? ["ar", "smg"] : ["ar", "sniper"];
+  for (const kind of kinds) {
+    for (let i = 0; i < bot.slots.length; i++) {
+      const s = bot.slots[i];
+      if (s && weaponKindOf(s.defId) === kind) return i;
+    }
+  }
+  for (let i = 0; i < bot.slots.length; i++) {
+    const s = bot.slots[i];
+    if (s && weaponKindOf(s.defId) === "ar") return i;
+  }
+  for (let i = 0; i < bot.slots.length; i++) {
+    if (bot.slots[i]) return i;
+  }
+  return -1;
+}
+
+/**
+ * 建築に使える素材を選ぶ（#12）。木材が BUILD_COST（10）未満なら
+ * レンガ→鉄の順で代替する。どれも足りなければ null。
+ */
+function chooseBuildMaterial(bot: FighterState): "wood" | "brick" | "metal" | null {
+  if ((bot.materials.wood ?? 0) >= 10) return "wood";
+  if ((bot.materials.brick ?? 0) >= 10) return "brick";
+  if ((bot.materials.metal ?? 0) >= 10) return "metal";
+  return null;
+}
+
+/**
+ * 2点間の視線が通っているか（#7・発見用）。
+ * 眼（from.y+1.5）から相手の胸（to.y+1.0）へ線分を引き、
+ * 地形・建物・プロップ・建築ピースのいずれかに遮られれば false。
+ * 地形は 4m 刻みで heightAt と比較する（丘の稜線越しを防ぐ）。
+ * 建物は回転を考慮した AABB 近似、プロップは円柱近似（木・岩・車のみ。
+ * 低木は視線を遮らない）、ピースは球近似（中心±2.8m）で判定する。
+ * 始点が建物・プロップの内側にある場合はその障害物を無視する
+ * （建物の壁はすり抜け可能なため、屋内にいるボットの視線を殺さない）。
+ */
+export function hasLineOfSight(
+  state: GameState,
+  from: FighterState,
+  to: FighterState,
+): boolean {
+  const ax = from.pos.x;
+  const ay = from.pos.y + 1.5;
+  const az = from.pos.z;
+  const bx = to.pos.x;
+  const by = to.pos.y + 1.0;
+  const bz = to.pos.z;
+  const dx = bx - ax;
+  const dy = by - ay;
+  const dz = bz - az;
+  const len = Math.hypot(dx, dy, dz);
+  if (len < 0.001) return true;
+  // ---- 地形 ----
+  const steps = Math.max(1, Math.ceil(len / 4));
+  for (let i = 1; i < steps; i++) {
+    const t = i / steps;
+    const x = ax + dx * t;
+    const z = az + dz * t;
+    const y = ay + dy * t;
+    if (state.world.heightAt(x, z) > y + 0.1) return false;
+  }
+  const minX = Math.min(ax, bx) - 3;
+  const maxX = Math.max(ax, bx) + 3;
+  const minZ = Math.min(az, bz) - 3;
+  const maxZ = Math.max(az, bz) + 3;
+  // ---- 建物（AABB 近似） ----
+  for (const b of state.world.buildings) {
+    if (b.x < minX || b.x > maxX || b.z < minZ || b.z > maxZ) continue;
+    const baseY = state.world.heightAt(b.x, b.z);
+    const topY = baseY + b.floors * 3.2;
+    if (Math.max(ay, by) < baseY || Math.min(ay, by) > topY) continue;
+    const c = Math.abs(Math.cos(b.rotY));
+    const s = Math.abs(Math.sin(b.rotY));
+    const hx = (b.w * c + b.d * s) / 2;
+    const hz = (b.w * s + b.d * c) / 2;
+    // 2D 線分と AABB のスラブ法。始点が内側なら無視する。
+    let t0 = 0;
+    let t1 = 1;
+    let ok = true;
+    for (const [o, d, lo, hi] of [
+      [ax, dx, b.x - hx, b.x + hx],
+      [az, dz, b.z - hz, b.z + hz],
+    ] as const) {
+      if (Math.abs(d) < 1e-9) {
+        if (o < lo || o > hi) {
+          ok = false;
+          break;
+        }
+      } else {
+        let ta = (lo - o) / d;
+        let tb = (hi - o) / d;
+        if (ta > tb) {
+          const tmp = ta;
+          ta = tb;
+          tb = tmp;
+        }
+        if (ta > t0) t0 = ta;
+        if (tb < t1) t1 = tb;
+        if (t0 > t1) {
+          ok = false;
+          break;
+        }
+      }
+    }
+    if (!ok || t0 <= 0) continue;
+    const tm = (t0 + t1) / 2;
+    const yMid = ay + dy * tm;
+    if (yMid > baseY - 1 && yMid < topY) return false;
+  }
+  // ---- プロップ（円柱近似） ----
+  for (const p of state.world.props) {
+    if (p.kind === "bush") continue;
+    if (p.x < minX || p.x > maxX || p.z < minZ || p.z > maxZ) continue;
+    const radius = p.kind === "tree" ? 0.9 * p.scale : p.kind === "rock" ? 1.6 * p.scale : 2.0 * p.scale;
+    const topY = p.y + (p.kind === "tree" ? 6 * p.scale : p.kind === "rock" ? 2 * p.scale : 1.6 * p.scale);
+    if (Math.max(ay, by) < p.y || Math.min(ay, by) > topY) continue;
+    // 線分への最接近点（2D）。
+    const segLen2 = dx * dx + dz * dz;
+    if (segLen2 < 1e-9) continue;
+    let t = ((p.x - ax) * dx + (p.z - az) * dz) / segLen2;
+    t = Math.max(0, Math.min(1, t));
+    if (t <= 0.05) continue; // 始点直近のプロップは無視する。
+    const cx = ax + dx * t;
+    const cz = az + dz * t;
+    if (Math.hypot(p.x - cx, p.z - cz) >= radius) continue;
+    const yAt = ay + dy * t;
+    if (yAt < topY) return false;
+  }
+  // ---- 建築ピース（球近似。エディットの穴は無視＝保守的に遮るとみなす） ----
+  for (const piece of state.pieces) {
+    const px = piece.gx * 4;
+    const pz = piece.gz * 4;
+    if (px < minX || px > maxX || pz < minZ || pz > maxZ) continue;
+    const py = state.world.heightAt(px, pz) + piece.level * 4 + 2;
+    const segLen2 = dx * dx + dy * dy + dz * dz;
+    let t = ((px - ax) * dx + (py - ay) * dy + (pz - az) * dz) / segLen2;
+    t = Math.max(0, Math.min(1, t));
+    if (t <= 0.02) continue;
+    const cx = ax + dx * t;
+    const cy = ay + dy * t;
+    const cz = az + dz * t;
+    if (Math.hypot(px - cx, py - cy, pz - cz) < 2.8) return false;
+  }
+  return true;
+}
+
+/** 最寄りの未開封の宝箱（#2）。 */
+function nearestUnopenedChestFor(
+  state: GameState,
+  bot: FighterState,
+  maxDist: number,
+  anchor?: { x: number; z: number; max: number },
+): { x: number; z: number } | null {
+  let best: { x: number; z: number } | null = null;
+  let bestD = maxDist;
+  for (const c of state.chests) {
+    if (c.opened) continue;
+    if (anchor && dist2(anchor.x, anchor.z, c.pos.x, c.pos.z) > anchor.max) continue;
+    const d = dist2(bot.pos.x, bot.pos.z, c.pos.x, c.pos.z);
+    if (d < bestD) {
+      bestD = d;
+      best = c.pos;
+    }
+  }
+  return best;
+}
+
+/**
+ * グライダー中の POI 指向（#16）。
+ * 最寄りの POI を選び、その中心から 200m 以内のルートのうち
+ * POI 中心に一番近いものを目的地にする。ルートが無ければ POI 中心自体へ。
+ * POI が無ければ null（従来の最寄りルートへフォールバックする）。
+ */
+function nearestPoiLootTarget(
+  state: GameState,
+  bot: FighterState,
+): { x: number; z: number } | null {
+  if (state.world.pois.length === 0) return null;
+  let poi: { x: number; z: number } | null = null;
+  let bestPoiD = Infinity;
+  for (const p of state.world.pois) {
+    const d = dist2(bot.pos.x, bot.pos.z, p.x, p.z);
+    if (d < bestPoiD) {
+      bestPoiD = d;
+      poi = p;
+    }
+  }
+  if (!poi) return null;
+  let best: { x: number; z: number } | null = null;
+  let bestD = Infinity;
+  for (const l of state.loot) {
+    const dPoi = dist2(poi.x, poi.z, l.pos.x, l.pos.z);
+    if (dPoi > 200) continue;
+    if (dPoi < bestD) {
+      bestD = dPoi;
+      best = l.pos;
+    }
+  }
+  return best ?? poi;
+}
+
+/**
+ * 進行方向の段差でジャンプすべきか（#4）。
+ * 地形は滑らかで 1.5m 先の上りは実測で最大 0.09m しかないため、
+ * 地形の段差（0.5m 以上）だけではまず発火しない。実質の段差は
+ * POI 建物のポーチ（高さ 0.6m／1.0m）で、前方 1.5m にその上面が
+ * あればジャンプする（マントル上限 1.2m の範囲でよじ登る）。
+ */
+function shouldJump(state: GameState, bot: FighterState, yaw: number): boolean {
+  if (!bot.grounded) return false;
+  const fx = -Math.sin(yaw);
+  const fz = -Math.cos(yaw);
+  const aheadX = bot.pos.x + fx * 1.5;
+  const aheadZ = bot.pos.z + fz * 1.5;
+  const rise =
+    state.world.heightAt(aheadX, aheadZ) - state.world.heightAt(bot.pos.x, bot.pos.z);
+  if (rise > 0.5) return true;
+  // 建物のポーチ（低い段差）：前方 1.5m の点が段の上面の範囲内で、
+  // 段の上面が足元より 0.4〜1.2m 高ければジャンプする。
+  for (const b of state.world.buildings) {
+    if (Math.abs(b.x - aheadX) > 20 || Math.abs(b.z - aheadZ) > 20) continue;
+    const baseY = state.world.heightAt(b.x, b.z);
+    for (const st of b.steps ?? []) {
+      const cos = Math.cos(b.rotY);
+      const sin = Math.sin(b.rotY);
+      const cx = b.x + st.dx * cos - st.dz * sin;
+      const cz = b.z + st.dx * sin + st.dz * cos;
+      const lx = (aheadX - cx) * cos + (aheadZ - cz) * sin;
+      const lz = -(aheadX - cx) * sin + (aheadZ - cz) * cos;
+      if (Math.abs(lx) > st.w / 2 + 0.3 || Math.abs(lz) > st.d / 2 + 0.3) continue;
+      const stepRise = baseY + st.h - bot.pos.y;
+      if (stepRise > 0.4 && stepRise <= 1.2) return true;
+    }
+  }
+  return false;
+}
+
+/** ボットのエモートの長さ（#14）。ループしないもの 2.0秒、ループするもの 3.0秒。 */
+export const BOT_EMOTE_ONE_SHOT_SECONDS = 2.0;
+export const BOT_EMOTE_LOOP_SECONDS = 3.0;
+const BOT_EMOTE_LOOP_IDS = new Set(["dance", "floss", "robot", "spin"]);
+/** キル時・待機時に出すエモートの候補（fortniteEmotes.ts の EMOTES の id）。 */
+const BOT_KILL_EMOTES = ["cheer", "taunt", "dance", "laugh"];
+const BOT_IDLE_EMOTES = ["wave", "dance", "bow"];
+
+/** ボットにエモートを開始させる（#14）。二重書きする：
+ * - bot.emoteId / bot.emoteStartedAt：Team B 自前の状態（ゲーム内時刻 state.time・秒。
+ *   updateBots の期限切れ判定が読む）。
+ * - bot.emote：Team C のフィールド（シンクロ参加・ミミック・ボットのダンス描画が読む）。
+ *   startedAt は performance.now()（ms・壁時計）でなければならない。
+ *   state.time（ゲーム内秒）を入れると描画側の (now - startedAt)/1000 が
+ *   数千秒になり、nearestDancingBot の 0〜30秒フィルタで弾かれて
+ *   シンクロ参加・ミミックが動かないままになる（Team C の型コメント通り）。
+ */
+function startBotEmote(state: GameState, bot: FighterState, emoteId: string): void {
+  bot.emoteId = emoteId;
+  bot.emoteStartedAt = state.time;
+  bot.emote = {
+    id: emoteId,
+    startedAt: typeof performance !== "undefined" ? performance.now() : Date.now(),
+  };
+  memoryOf(bot).emoteUntil =
+    state.time + (BOT_EMOTE_LOOP_IDS.has(emoteId) ? BOT_EMOTE_LOOP_SECONDS : BOT_EMOTE_ONE_SHOT_SECONDS);
+}
+
+/** ボットのエモート状態を両フィールドともクリアする（#14・Team C すり合わせ）。 */
+function clearBotEmote(bot: FighterState): void {
+  bot.emoteId = null;
+  bot.emoteStartedAt = undefined;
+  bot.emote = null;
 }
 
 export function createBots(count: number, rng: () => number): FighterState[] {
@@ -137,32 +529,146 @@ export function createBots(count: number, rng: () => number): FighterState[] {
   return bots;
 }
 
+/**
+ * ストームの移動先（#6・#10）。次の円の中心 targetCenter を使う。
+ * Team A が試合開始時に targetCenter を決める前提だが、無い場合の
+ * フォールバックとして targetCenter が現在の円の内側になければ
+ * 現在の中心を使う（初期値 (0,0) は中心と同一なので同じ結果になる）。
+ */
+function stormTarget(state: GameState): { x: number; z: number } {
+  const s = state.storm;
+  const d = Math.hypot(s.targetCenter.x - s.center.x, s.targetCenter.z - s.center.z);
+  if (d <= s.radius) return { x: s.targetCenter.x, z: s.targetCenter.z };
+  return { x: s.center.x, z: s.center.z };
+}
+
 export function updateBots(state: GameState, dt: number): void {
   for (const bot of state.bots) {
     if (!bot.alive) continue;
     const input = neutralInput();
     input.yaw = bot.yaw;
+    const mem = memoryOf(bot);
 
-    // ---- 降下中：最寄りのルートへ向けて滑空する ----
+    // ---- エモートの期限切れ（#14） ----
+    if (bot.emoteId && state.time >= mem.emoteUntil) {
+      clearBotEmote(bot);
+    }
+    // キル検出（#14）：前ティックより kills が増えていればキル直後。
+    const justKilled = bot.kills > mem.lastKills;
+    mem.lastKills = bot.kills;
+
+    // 味方ボット（プレイヤーと teamId を共有し、プレイヤーが生存中）の
+    // 専用行動フラグ。プレイヤー死亡時は false になり、通常の敵ボットと
+    // 同じ行動（最寄りの敵・ルート・ストーム回避）になる。
+    // 敵ボット（teamId=0）は isTeammate が常に false なので常に false。
+    const allyActive = isTeammate(bot, state.player) && state.player.alive;
+
+    // ---- 降下中（#16：POI 指向） ----
     if (bot.gliding) {
-      const target = nearestLoot(state, bot, 500);
-      if (target) {
-        const y = yawTo(bot.pos.x, bot.pos.z, target.pos.x, target.pos.z);
+      // 味方ボット：プレイヤーが降下中ならプレイヤーの位置へ、着地済みなら
+      // その着地点へ向けて滑空する。プレイヤーがバス搭乗中（gliding でも
+      // grounded でもない）なら従来通り最寄りのルートへ。
+      if (allyActive && (state.player.gliding || state.player.grounded)) {
+        const y = yawTo(bot.pos.x, bot.pos.z, state.player.pos.x, state.player.pos.z);
         bot.yaw = y;
         input.yaw = y;
+      } else {
+        // 最寄りの POI 中心付近のルートへ寄せる（無ければ POI 中心へ。
+        // POI が無ければ従来通り最寄りのルート 500m へ）。
+        const poiTarget = nearestPoiLootTarget(state, bot);
+        const lootTarget = poiTarget ? null : nearestLoot(state, bot, 500);
+        const target = poiTarget ?? (lootTarget ? { x: lootTarget.pos.x, z: lootTarget.pos.z } : null);
+        if (target) {
+          const y = yawTo(bot.pos.x, bot.pos.z, target.x, target.z);
+          bot.yaw = y;
+          input.yaw = y;
+        }
       }
       bot.input = input;
       continue;
     }
 
     const skill = bot.skill;
-    const enemy = nearestEnemy(state, bot, 70);
+    // プレイヤー死亡時は味方ボットも通常の敵ボットと同じ標的選定
+    // （excludeTeam=false：元味方も標的になりうる）。
+    // 標的探索の上限は 150m（#8。旧式 70m）。発見そのものは視線付き。
+    const enemy = nearestEnemy(state, bot, BOT_ENEMY_SEARCH_DIST, allyActive);
     const enemyDist = enemy ? dist2(bot.pos.x, bot.pos.z, enemy.pos.x, enemy.pos.z) : Infinity;
-    // 発見距離：skill が高いほど遠くから見つける（skill 0.2→24m、1.0→60m）。
-    const spotDist = 15 + skill * 45;
-    const seesEnemy = enemy !== null && enemyDist <= spotDist;
+    // 味方ボット：プレイヤーから 70m 以内にいる敵を優先的に狙う
+    // （プレイヤーと同じ敵への集中攻撃）。いなければ自分から一番近い敵。
+    let combatEnemy = nearestEnemy(state, bot, BOT_ENEMY_SEARCH_DIST, allyActive, true);
+    let combatDist = combatEnemy
+      ? dist2(bot.pos.x, bot.pos.z, combatEnemy.pos.x, combatEnemy.pos.z)
+      : Infinity;
+    if (allyActive) {
+      const focus = nearestEnemyTo(
+        state,
+        bot,
+        state.player.pos.x,
+        state.player.pos.z,
+        BOT_ENEMY_SEARCH_DIST,
+        true,
+        true,
+      );
+      if (focus) {
+        combatEnemy = focus;
+        combatDist = dist2(bot.pos.x, bot.pos.z, focus.pos.x, focus.pos.z);
+      }
+    }
+    // 発見距離（#8）：skill が高いほど遠くから見つける（skill 0.2→47m、1.0→135m）。
+    const spotDist = BOT_SPOT_DIST_BASE + skill * BOT_SPOT_DIST_PER_SKILL;
+    const seesEnemy = combatEnemy !== null && combatDist <= spotDist;
+    // 反応遅延（#9）：敵を初めて見た時刻を記録し、skill に応じた
+    // 0.3〜1.0秒の間は狙うだけで撃たない。標的が変わる・見失うと計測し直す。
+    if (combatEnemy) {
+      if (mem.spottedId !== combatEnemy.id) {
+        mem.spottedId = combatEnemy.id;
+        mem.spottedAt = state.time;
+      }
+    } else {
+      mem.spottedId = null;
+    }
+    const reacted =
+      combatEnemy !== null &&
+      state.time - mem.spottedAt >= botReactionDelay(skill);
     const stormDist = dist2(bot.pos.x, bot.pos.z, state.storm.center.x, state.storm.center.z);
     const outsideStorm = stormDist > state.storm.radius * 0.95;
+
+    // エモート中はストーム外なら即中断する（円内へ逃げるのを優先）。
+    if (bot.emoteId && outsideStorm) {
+      clearBotEmote(bot);
+    }
+    // エモート中はその場で立ち止まる（移動・発射しない）。
+    if (bot.emoteId && state.time < mem.emoteUntil) {
+      bot.input = input;
+      continue;
+    }
+
+    // ---- ストーム外：戦闘・回復より円内への移動を最優先（#6・#10） ----
+    // 敵ボットも含め全員が次の円の中心（targetCenter）へ向かう。
+    // 移動と照準は同じ yaw を使うため、逃走中に撃つと円へ向かわなくなる。
+    // そのため円外では撃たずに逃げる（移動の優先を徹底する）。
+    if (outsideStorm) {
+      const t = stormTarget(state);
+      const y = yawTo(bot.pos.x, bot.pos.z, t.x, t.z);
+      input.yaw = y;
+      input.moveZ = 1;
+      input.sprint = true;
+      if (shouldJump(state, bot, y)) input.jump = true;
+      bot.input = input;
+      continue;
+    }
+
+    // ---- キル時エモート（#14）：敵が見えず安全なら 35% でエモート ----
+    if (justKilled && !seesEnemy && Math.random() < 0.35) {
+      startBotEmote(
+        state,
+        bot,
+        BOT_KILL_EMOTES[Math.floor(Math.random() * BOT_KILL_EMOTES.length)],
+      );
+      bot.input = input;
+      continue;
+    }
 
     // ---- 回復：体力が低く、敵が近くにいなければ回復する ----
     if (bot.hp < 40 && hasAnyHeal(bot) && bot.healingLeft <= 0 && enemyDist > 30) {
@@ -185,48 +691,99 @@ export function updateBots(state: GameState, dt: number): void {
       continue;
     }
 
-    // ---- 戦闘 ----
-    if (seesEnemy && enemy && hasWeapon(bot)) {
+    // ---- 戦闘（味方ボットはプレイヤー近くの敵への集中攻撃対象を使う） ----
+    if (seesEnemy && combatEnemy && hasWeapon(bot)) {
+      // 武器切替（#1）：距離に応じたスロットへ持ち替える。
+      const best = bestSlotForRange(bot, combatDist);
+      if (best >= 0 && best !== bot.currentSlot) input.slot = best + 1;
       const aimYaw =
-        yawTo(bot.pos.x, bot.pos.z, enemy.pos.x, enemy.pos.z) +
+        yawTo(bot.pos.x, bot.pos.z, combatEnemy.pos.x, combatEnemy.pos.z) +
         (Math.random() * 2 - 1) * (1 - skill) * 0.18;
       input.yaw = aimYaw;
-      input.pitch = 0;
-      // skill が低いほど発射が間欠になる（反応の遅さを再現）。
-      if (Math.random() < 0.35 + skill * 0.65) input.firing = true;
+      // 照準（#3）：敵との高低差からピッチを計算する（旧式は pitch = 0 固定）。
+      // 狙うのは敵の胸（pos.y+1.0）、撃ち出しは自分の目（pos.y+1.5）。
+      const dy = combatEnemy.pos.y + 1.0 - (bot.pos.y + 1.5);
+      input.pitch = Math.max(
+        -1.0,
+        Math.min(
+          1.0,
+          Math.atan2(dy, Math.max(combatDist, 0.1)) +
+            (Math.random() * 2 - 1) * (1 - skill) * 0.05,
+        ),
+      );
+      // 反応遅延（#9）：見つけた直後は撃たない。skill が低いほど発射が間欠になる。
+      if (reacted && Math.random() < 0.35 + skill * 0.65) input.firing = true;
       // 距離を保つ：近すぎれば後退、遠ければ接近。左右にジグザグする。
-      if (enemyDist < 12) input.moveZ = -0.6;
-      else if (enemyDist > 40) input.moveZ = 1;
+      if (combatDist < 12) input.moveZ = -0.6;
+      else if (combatDist > 40) input.moveZ = 1;
       else input.moveZ = 0.3;
       input.moveX = Math.sin(state.time * 2 + bot.skill * 10) > 0 ? 0.7 : -0.7;
-      input.sprint = enemyDist > 30;
-      // skill 0.7 以上は戦闘中にたまに壁を建てる。
-      if (skill >= 0.7 && enemyDist < 25 && Math.random() < dt * 0.4) {
-        if (!bot.buildMode) input.toggleBuild = true;
-        input.buildPiece = "wall";
-        input.placeBuild = true;
+      input.sprint = combatDist > 30;
+      // しゃがみ（#4）：戦闘中にたまにしゃがむ。ダッシュ中（30m超）は
+      // しゃがみトグルがスライドになるため、接近・中距離のときだけ。
+      // しゃがみ中は 1.5〜3.5秒で立ち上がり、2〜6秒後にまたしゃがむ。
+      if (bot.crouching && state.time >= mem.crouchUntil) {
+        input.crouchToggle = true;
+        mem.nextCrouchAt = state.time + 2 + Math.random() * 4;
+      } else if (
+        !bot.crouching &&
+        combatDist <= 30 &&
+        combatDist > 12 &&
+        state.time >= mem.nextCrouchAt &&
+        Math.random() < dt * 0.25
+      ) {
+        input.crouchToggle = true;
+        mem.crouchUntil = state.time + 1.5 + Math.random() * 2;
+      }
+      // 建築（#5・#12）：skill 0.7 以上は戦闘中にたまに建てる。
+      // 敵が 3m 以上上にいれば階段で高所を取る。近距離は壁で防御、
+      // 中距離は 40% で階段（高所取り）、25% で床（頭上の cover）、残り壁。
+      if (skill >= 0.7 && combatDist < 25 && Math.random() < dt * 0.4) {
+        const mat = chooseBuildMaterial(bot);
+        if (mat) {
+          if (!bot.buildMode) input.toggleBuild = true;
+          input.buildMaterial = mat;
+          if (combatEnemy.pos.y > bot.pos.y + 3) input.buildPiece = "stair";
+          else if (combatDist < 15) input.buildPiece = "wall";
+          else {
+            const r = Math.random();
+            input.buildPiece = r < 0.4 ? "stair" : r < 0.65 ? "floor" : "wall";
+          }
+          input.placeBuild = true;
+        }
       }
       bot.input = input;
       continue;
     }
 
-    // ---- ストーム外：中心へ向かう（戦闘中以外は最優先） ----
-    if (outsideStorm) {
-      const y = yawTo(bot.pos.x, bot.pos.z, state.storm.center.x, state.storm.center.z);
-      input.yaw = y;
-      input.moveZ = 1;
-      input.sprint = true;
-      bot.input = input;
-      continue;
+    // ---- 追従：敵が見えず、プレイヤーから 25m より遠ければプレイヤーへ向かう ----
+    if (allyActive && !seesEnemy) {
+      const dPlayer = dist2(bot.pos.x, bot.pos.z, state.player.pos.x, state.player.pos.z);
+      if (dPlayer > 25) {
+        const y = yawTo(bot.pos.x, bot.pos.z, state.player.pos.x, state.player.pos.z);
+        input.yaw = y;
+        input.moveZ = 1;
+        input.sprint = true;
+        if (shouldJump(state, bot, y)) input.jump = true;
+        bot.input = input;
+        continue;
+      }
     }
+
+    // 味方ボットはプレイヤーから 60m 以上離れるルート／プロップを狙わない。
+    const allyAnchor = allyActive
+      ? { x: state.player.pos.x, z: state.player.pos.z, max: 60 }
+      : undefined;
 
     // ---- 武器がない：最寄りのルートへ向かう ----
     if (!hasWeapon(bot)) {
-      const loot = nearestLoot(state, bot, 120);
+      const loot = nearestLoot(state, bot, 120, allyAnchor);
       if (loot) {
-        input.yaw = yawTo(bot.pos.x, bot.pos.z, loot.pos.x, loot.pos.z);
+        const y = yawTo(bot.pos.x, bot.pos.z, loot.pos.x, loot.pos.z);
+        input.yaw = y;
         input.moveZ = 1;
         input.sprint = true;
+        if (shouldJump(state, bot, y)) input.jump = true;
         bot.input = input;
         continue;
       }
@@ -239,6 +796,7 @@ export function updateBots(state: GameState, dt: number): void {
       let bestD = 60;
       for (const p of state.world.props) {
         if (!p.harvestMaterial) continue;
+        if (allyAnchor && dist2(allyAnchor.x, allyAnchor.z, p.x, p.z) > allyAnchor.max) continue;
         const d = dist2(bot.pos.x, bot.pos.z, p.x, p.z);
         if (d < bestD) {
           bestD = d;
@@ -246,9 +804,11 @@ export function updateBots(state: GameState, dt: number): void {
         }
       }
       if (best) {
-        input.yaw = yawTo(bot.pos.x, bot.pos.z, best.x, best.z);
+        const y = yawTo(bot.pos.x, bot.pos.z, best.x, best.z);
+        input.yaw = y;
         if (bestD > 3) {
           input.moveZ = 1;
+          if (shouldJump(state, bot, y)) input.jump = true;
         } else {
           input.harvest = true;
         }
@@ -257,17 +817,50 @@ export function updateBots(state: GameState, dt: number): void {
       }
     }
 
-    // ---- 待機：武器あり・ストーム内・敵なし → 最寄りのルートへゆっくり移動 ----
-    const loot = nearestLoot(state, bot, 80);
-    if (loot) {
-      input.yaw = yawTo(bot.pos.x, bot.pos.z, loot.pos.x, loot.pos.z);
+    // ---- 宝箱へ向かう（#2）：未開封の宝箱を目的地候補に加える ----
+    // 武器あり・ストーム内・敵なしのときに 150m 以内の宝箱へ向かう。
+    // そばを通りかかれば即開封する仕組み（stepBotChests）は従来通り。
+    const chest = nearestUnopenedChestFor(state, bot, 150, allyAnchor);
+    if (chest) {
+      const y = yawTo(bot.pos.x, bot.pos.z, chest.x, chest.z);
+      input.yaw = y;
       input.moveZ = 1;
+      input.sprint = true;
+      if (shouldJump(state, bot, y)) input.jump = true;
+      bot.input = input;
+      continue;
+    }
+
+    // ---- 待機：武器あり・ストーム内・敵なし → 最寄りのルートへゆっくり移動 ----
+    // 現在スロットが空なら最初の武器スロットへ持ち替える（#1 の整備）。
+    if (hasWeapon(bot) && !bot.slots[bot.currentSlot]) {
+      const first = bot.slots.findIndex((s) => s !== null);
+      if (first >= 0) input.slot = first + 1;
+    }
+    const loot = nearestLoot(state, bot, 80, allyAnchor);
+    if (loot) {
+      const y = yawTo(bot.pos.x, bot.pos.z, loot.pos.x, loot.pos.z);
+      input.yaw = y;
+      input.moveZ = 1;
+      if (shouldJump(state, bot, y)) input.jump = true;
       // 建築モードに入っていたら抜ける。
       if (bot.buildMode) input.toggleBuild = true;
     } else {
-      // 何もなければストーム中心寄りに少し移動して待つ。
-      input.yaw = yawTo(bot.pos.x, bot.pos.z, state.storm.center.x, state.storm.center.z);
+      // 何もなければ次の円の中心寄りに少し移動して待つ（#6）。
+      const t = stormTarget(state);
+      const y = yawTo(bot.pos.x, bot.pos.z, t.x, t.z);
+      input.yaw = y;
       input.moveZ = 0.3;
+      if (shouldJump(state, bot, y)) input.jump = true;
+      // 待機時エモート（#14）：何もないとき低確率（約2%/秒）でエモートする。
+      if (!bot.emoteId && Math.random() < dt * 0.02) {
+        startBotEmote(
+          state,
+          bot,
+          BOT_IDLE_EMOTES[Math.floor(Math.random() * BOT_IDLE_EMOTES.length)],
+        );
+        input.moveZ = 0;
+      }
     }
     bot.input = input;
   }

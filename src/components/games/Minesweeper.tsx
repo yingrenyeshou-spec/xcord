@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { loadStats, reportGameResult } from "@/lib/gameStats";
+import { clearResume, loadResume } from "@/lib/gameResume";
+import { useGameResume } from "@/lib/useGameResume";
 
 // マインスイーパー (ソロ)。ローカルのみ。
 // - 最初のクリックと周囲 8 マスは必ず安全 (最初のクリックで地雷を配置)
@@ -81,13 +83,63 @@ function fmtTime(s: number): string {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 }
 
-export default function Minesweeper() {
-  const [difficulty, setDifficulty] = useState<Difficulty>("easy");
+/** 途中再開用の保存内容。地雷の配置ごと残す (再抽選しない)。 */
+type MinesweeperSave = {
+  difficulty: Difficulty;
+  board: Cell[];
+  seconds: number;
+  flagMode: boolean;
+};
+
+/** 保存された盤面を検証する。壊れていたら null (新規開始になる)。 */
+function loadSavedMinesweeper(): MinesweeperSave | null {
+  const session = loadResume<MinesweeperSave>("minesweeper");
+  if (!session) return null;
+  const s = session.state;
+  if (typeof s !== "object" || s === null) return null;
+  const difficulty = (s as MinesweeperSave).difficulty;
+  if (difficulty !== "easy" && difficulty !== "normal" && difficulty !== "hard") return null;
   const level = LEVELS[difficulty];
-  const [board, setBoard] = useState<Cell[]>(() => emptyBoard(level.rows, level.cols));
-  const [phase, setPhase] = useState<Phase>("ready");
-  const [flagMode, setFlagMode] = useState(false);
-  const [seconds, setSeconds] = useState(0);
+  const board = (s as MinesweeperSave).board;
+  if (!Array.isArray(board) || board.length !== level.rows * level.cols) return null;
+  let mines = 0;
+  let opened = 0;
+  for (const c of board) {
+    if (
+      typeof c !== "object" ||
+      c === null ||
+      typeof c.mine !== "boolean" ||
+      !Number.isInteger(c.adj) ||
+      c.adj < 0 ||
+      c.adj > 8 ||
+      typeof c.open !== "boolean" ||
+      typeof c.flag !== "boolean"
+    )
+      return null;
+    if (c.mine) mines++;
+    if (c.open) opened++;
+  }
+  // 地雷数が合わない・1マスも開いていない (まだ始まっていない) 保存は使わない。
+  if (mines !== level.mines || opened === 0) return null;
+  const seconds = (s as MinesweeperSave).seconds;
+  if (!Number.isFinite(seconds) || seconds < 0 || seconds > 999) return null;
+  return {
+    difficulty,
+    board: board.map((c) => ({ ...c })),
+    seconds,
+    flagMode: (s as MinesweeperSave).flagMode === true,
+  };
+}
+
+export default function Minesweeper({ resumeFromSave = false }: { resumeFromSave?: boolean } = {}) {
+  // 途中再開: 初回マウント時に一度だけ保存を読む (resumeFromSave のときだけ)。
+  const [saved] = useState<MinesweeperSave | null>(() => (resumeFromSave ? loadSavedMinesweeper() : null));
+  const [difficulty, setDifficulty] = useState<Difficulty>(saved?.difficulty ?? "easy");
+  const level = LEVELS[difficulty];
+  const [board, setBoard] = useState<Cell[]>(() => (saved ? saved.board : emptyBoard(level.rows, level.cols)));
+  const [phase, setPhase] = useState<Phase>(saved ? "playing" : "ready");
+  const [flagMode, setFlagMode] = useState(saved?.flagMode ?? false);
+  const [seconds, setSeconds] = useState(saved?.seconds ?? 0);
   const [best, setBest] = useState<number | null>(null);
   // 演出用ステート
   const [blownMine, setBlownMine] = useState<number | null>(null);
@@ -119,7 +171,29 @@ export default function Minesweeper() {
     boardRef.current = board;
   }, [board]);
 
+  // 途中再開: タイマーの起点を保存された経過秒数から復元する。
+  // (タイマー effect より先に宣言してあるため、最初の tick より前に設定される。)
+  useEffect(() => {
+    if (saved) startedAt.current = Date.now() - saved.seconds * 1000;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // 途中再開の自動保存: プレイ中だけ盤面・経過秒数・旗モードを残す。
+  // まだ始まっていない・勝敗が決まった盤面は保存しない (null で保存を消す)。
+  const snapRef = useRef({ difficulty, board, phase, seconds, flagMode });
+  snapRef.current = { difficulty, board, phase, seconds, flagMode };
+  useGameResume<MinesweeperSave>("minesweeper", () => {
+    const s = snapRef.current;
+    if (s.phase !== "playing") return null;
+    const elapsed = startedAt.current
+      ? Math.min(999, Math.floor((Date.now() - startedAt.current) / 1000))
+      : s.seconds;
+    return { difficulty: s.difficulty, board: s.board, seconds: elapsed, flagMode: s.flagMode };
+  });
+
   const reset = useCallback((d: Difficulty) => {
+    // 新しい盤面を始めたら途中保存は破棄する (古い盤面に戻らないように)。
+    clearResume("minesweeper");
     const l = LEVELS[d];
     setBoard(emptyBoard(l.rows, l.cols));
     setPhase("ready");

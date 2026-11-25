@@ -53,6 +53,9 @@ interface VoiceCallContextValue {
   toggleVideo: () => void;
   toggleAudio: () => void;
   toggleScreenShare: () => void;
+  /** 2026-11-25 班C：ゲーム画面共有（同じタブのゲーム canvas を直接共有。
+   * ゲームが無い場合は toggleScreenShare＝ピッカーにフォールバック）。 */
+  shareGameScreen: () => void;
   toggleDeafen: () => void;
 }
 
@@ -339,6 +342,7 @@ export function VoiceCallProvider({ children }: { children: React.ReactNode }) {
         toggleVideo: voice.toggleVideo,
         toggleAudio: voice.toggleAudio,
         toggleScreenShare: voice.toggleScreenShare,
+        shareGameScreen: voice.shareGameScreen,
         toggleDeafen,
         noiseSuppression: voice.noiseSuppression,
         toggleNoiseSuppression: voice.toggleNoiseSuppression,

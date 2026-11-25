@@ -13,6 +13,7 @@ import {
   FileArchive,
   Copy,
   Plus,
+  RotateCcw,
   History,
   X,
   Eye,
@@ -26,6 +27,7 @@ import {
   Paperclip,
   FileText,
   AlertCircle,
+  Pencil,
 } from "lucide-react";
 import {
   type StudioSession,
@@ -42,6 +44,7 @@ import {
 } from "@/lib/aiStudioSessions";
 import VisibilityPicker, { type Visibility } from "./VisibilityPicker";
 import { LogoMark } from "./Logo";
+import { renderAiMarkdown, stripAiMarkdown } from "@/lib/aiMarkdown";
 
 // サーバー側(src/lib/ai.ts の CHAT_MODEL_OPTIONS)と id を揃えること。
 // 無料枠で実際に動作するモデルのみ(gpt-oss-20b / gemma-4-31b)+ Gemini。
@@ -89,7 +92,7 @@ function ToolSteps({ steps }: { steps: NonNullable<StudioMessage["steps"]> }) {
                     <span className="text-muted truncate">「{argSummary}」</span>
                   )}
                 </div>
-                <div className="text-muted whitespace-pre-wrap break-words line-clamp-4">{s.result}</div>
+                <div className="text-muted whitespace-pre-wrap break-words line-clamp-4">{stripAiMarkdown(s.result)}</div>
               </div>
             );
           })}
@@ -174,6 +177,9 @@ const TEMPLATE_SUGGESTIONS: Record<Template, string[]> = {
   banner: ["夕焼けの都市の空撮", "パステルカラーの抽象グラデーション", "星空と山のシルエット"],
   background: ["幾何学模様のグラデーション背景", "淡い雲と光のグラデーション", "和柄をモダンにした模様"],
 };
+
+// 回答の直後に表示するフォローアップ提案チップ。タップするとそのまま次の質問として送る。
+const FOLLOW_UP_CHIPS = ["もっと詳しく", "具体例を挙げて", "簡単にまとめて", "表にまとめて"];
 
 // ---- ファイル添付(テキスト/画像) ----
 // サーバー側(src/app/api/ai/chat/route.ts)の上限と揃えること。
@@ -413,8 +419,8 @@ function MessageContent({ content }: { content: string }) {
     <div>
       {parts.map((p, i) =>
         p.type === "text" ? (
-          <div key={i} className="whitespace-pre-wrap break-words">
-            {p.text.trim()}
+          <div key={i} className="break-words">
+            {renderAiMarkdown(p.text)}
           </div>
         ) : (
           <CodeBlock key={i} file={p.file} />
@@ -521,8 +527,8 @@ function PostToXcordModal({ answer, token, onClose }: { answer: string; token?: 
                 <span className="inline-flex items-center gap-1"><Sparkles size={12} /> 回答全文のプレビュー</span>
                 <span>{answerForPost.length}/{AI_ANSWER_MAX}</span>
               </div>
-              <div className="mt-2 max-h-44 overflow-y-auto whitespace-pre-wrap break-words text-sm leading-6 text-primary/90">
-                {answerForPost}
+              <div className="mt-2 max-h-44 overflow-y-auto break-words text-sm leading-6 text-primary/90">
+                {renderAiMarkdown(answerForPost)}
               </div>
             </div>
             <div className="flex items-center justify-between">
@@ -644,6 +650,10 @@ export default function AiStudioChat() {
   const [attachError, setAttachError] = useState<string | null>(null);
   const [attaching, setAttaching] = useState(false);
   const [copiedMessageId, setCopiedMessageId] = useState<string | null>(null);
+  const [historyQuery, setHistoryQuery] = useState("");
+  // 会話タイトルのインライン変更中セッション(編集中はサイドバー行が入力欄になる)。
+  const [editingSessionId, setEditingSessionId] = useState<string | null>(null);
+  const [editingTitle, setEditingTitle] = useState("");
   const scrollRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -741,6 +751,7 @@ export default function AiStudioChat() {
   };
 
   const selectSession = (id: string) => {
+    setEditingSessionId(null);
     const s = sessions.find((x) => x.id === id);
     if (!s) return;
     setCurrent(s);
@@ -755,6 +766,25 @@ export default function AiStudioChat() {
     setSessions((prev) => prev.filter((s) => s.id !== id));
     void deleteSessionRemote(id);
     if (current.id === id) startNewChat();
+  };
+
+  // 会話タイトルを変更する。空文字・変更なしは無視。titleGenerated: true にして
+  // AIの自動タイトル付けが上書きしないようにする。保存は既存の persist 経路
+  // (localStorage + POST /api/ai/sessions) に載せる。
+  const commitRename = (id: string) => {
+    const title = editingTitle.trim().slice(0, 120);
+    setEditingSessionId(null);
+    if (!title) return;
+    const target = sessions.find((s) => s.id === id) ?? (current.id === id ? current : null);
+    if (!target || target.title === title) return;
+    const renamed: StudioSession = {
+      ...target,
+      title,
+      titleGenerated: true,
+      updatedAt: new Date().toISOString(),
+    };
+    if (current.id === id) setCurrent(renamed);
+    persist(renamed);
   };
 
   const send = async (overrideText?: string) => {
@@ -874,13 +904,24 @@ export default function AiStudioChat() {
       return;
     }
 
+    await runChatTurn(withUser, userMsg, attachmentsForSend);
+  };
+
+  // テキスト会話の1ターンを実行する。send()の通常送信と、再生成の両方から使う。
+  // baseSession には「ユーザーメッセージまで含んだ」会話を渡す。
+  const runChatTurn = async (
+    baseSession: StudioSession,
+    userMsg: StudioMessage,
+    attachmentsForSend: PendingAttachment[]
+  ) => {
+    setLoading(true);
     try {
       const res = await fetch("/api/ai/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          model: current.model,
-          messages: withUser.messages
+          model: baseSession.model,
+          messages: baseSession.messages
             .filter((m) => m.kind === "text")
             .map((m) => ({ role: m.role, content: m.content })),
           attachments: attachmentsForSend.map((a) =>
@@ -908,9 +949,9 @@ export default function AiStudioChat() {
           .join("");
 
       const withReply: StudioSession = {
-        ...withUser,
+        ...baseSession,
         messages: [
-          ...withUser.messages.map((m) => (m.id === userMsg.id ? { ...m, content: augmentedContent } : m)),
+          ...baseSession.messages.map((m) => (m.id === userMsg.id ? { ...m, content: augmentedContent } : m)),
           {
             id: uid(),
             role: "assistant",
@@ -930,9 +971,9 @@ export default function AiStudioChat() {
       persist(withReply);
     } catch (err) {
       const withReply: StudioSession = {
-        ...withUser,
+        ...baseSession,
         messages: [
-          ...withUser.messages,
+          ...baseSession.messages,
           {
             id: uid(),
             role: "assistant",
@@ -948,6 +989,32 @@ export default function AiStudioChat() {
     } finally {
       setLoading(false);
     }
+  };
+
+  // 直前の回答を生成し直す。その回答以降のメッセージを切り捨て、直前の
+  // ユーザーメッセージでもう一度チャットを呼ぶ(ユーザーメッセージは増やさない)。
+  const regenerateAssistant = (msgId: string) => {
+    if (loading) return;
+    const idx = current.messages.findIndex((m) => m.id === msgId);
+    if (idx < 0) return;
+    const before = current.messages.slice(0, idx);
+    let lastUserIdx = -1;
+    for (let i = before.length - 1; i >= 0; i--) {
+      if (before[i].role === "user" && before[i].kind === "text") {
+        lastUserIdx = i;
+        break;
+      }
+    }
+    if (lastUserIdx < 0) return;
+    const truncated: StudioSession = {
+      ...current,
+      messages: before.slice(0, lastUserIdx + 1),
+      updatedAt: new Date().toISOString(),
+    };
+    setCurrent(truncated);
+    persist(truncated);
+    setLoadingPrompt("回答を生成し直しています");
+    void runChatTurn(truncated, before[lastUserIdx], []);
   };
 
   // ask_clarifying_questionsで提示された選択肢がタップされたときの処理。
@@ -1056,6 +1123,22 @@ export default function AiStudioChat() {
 
   const isAgentModel = current.model !== "gemini";
   const messages = current.messages;
+  const lastMessage = messages[messages.length - 1];
+  const showFollowUps =
+    !loading &&
+    !!lastMessage &&
+    lastMessage.role === "assistant" &&
+    lastMessage.kind === "text" &&
+    !lastMessage.error;
+  const filteredSessions = (() => {
+    const q = historyQuery.trim().toLowerCase();
+    if (!q) return sessions;
+    return sessions.filter(
+      (s) =>
+        s.title.toLowerCase().includes(q) ||
+        s.messages.some((m) => m.kind === "text" && m.content.toLowerCase().includes(q))
+    );
+  })();
 
   const copyAnswer = async (messageId: string, content: string) => {
     try {
@@ -1065,6 +1148,20 @@ export default function AiStudioChat() {
     } catch {
       setCopiedMessageId(null);
     }
+  };
+
+  // 現在の会話をMarkdownファイルとして保存する。
+  const exportConversation = () => {
+    const lines: string[] = [`# ${current.title}`, ""];
+    for (const m of current.messages) {
+      if (m.kind === "image") {
+        lines.push("## Xcord AI", "", `![生成画像](${m.content})`, "");
+        continue;
+      }
+      lines.push(m.role === "user" ? "## あなた" : "## Xcord AI", "", m.content, "");
+    }
+    const safeName = current.title.replace(/[\\/:*?"<>|]/g, "_").slice(0, 40) || "ai-chat";
+    downloadBlob(`${safeName}.md`, lines.join("\n"), "text/markdown");
   };
 
   const useQuickStart = (kind: string) => {
@@ -1101,6 +1198,26 @@ export default function AiStudioChat() {
           <X size={16} />
         </button>
       </div>
+      <div className="p-2 border-b border-app">
+        <div className="flex items-center gap-1.5 bg-tertiary/60 border border-app rounded-lg px-2.5 py-1.5">
+          <Search size={13} className="text-muted shrink-0" />
+          <input
+            value={historyQuery}
+            onChange={(e) => setHistoryQuery(e.target.value)}
+            placeholder="会話を検索"
+            className="bg-transparent outline-none text-xs flex-1 min-w-0 placeholder:text-muted"
+          />
+          {historyQuery && (
+            <button
+              onClick={() => setHistoryQuery("")}
+              className="text-muted hover:text-primary shrink-0"
+              title="検索をクリア"
+            >
+              <X size={12} />
+            </button>
+          )}
+        </div>
+      </div>
       <div className="flex-1 overflow-y-auto p-1.5 space-y-1.5">
         {hydrated && sessions.length === 0 && (
           <div className="text-xs text-muted text-center py-8 px-3">
@@ -1109,7 +1226,12 @@ export default function AiStudioChat() {
             メッセージを送ると、AIが自動でタイトルをつけてここに保存されます。
           </div>
         )}
-        {sessions.map((s) => (
+        {hydrated && sessions.length > 0 && filteredSessions.length === 0 && (
+          <div className="text-xs text-muted text-center py-8 px-3">
+            「{historyQuery.trim()}」に一致する会話がありません。
+          </div>
+        )}
+        {filteredSessions.map((s) => (
           <div
             key={s.id}
             onClick={() => selectSession(s.id)}
@@ -1120,7 +1242,37 @@ export default function AiStudioChat() {
             }`}
           >
             <MessageSquare size={13} className="shrink-0 opacity-60" />
-            <span className="flex-1 truncate">{s.title}</span>
+            {editingSessionId === s.id ? (
+              <input
+                autoFocus
+                value={editingTitle}
+                maxLength={120}
+                onChange={(e) => setEditingTitle(e.target.value)}
+                onClick={(e) => e.stopPropagation()}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") commitRename(s.id);
+                  if (e.key === "Escape") setEditingSessionId(null);
+                }}
+                onBlur={() => commitRename(s.id)}
+                aria-label="会話タイトルを変更"
+                className="flex-1 min-w-0 bg-primary/70 border border-accent/50 rounded px-1.5 py-0.5 text-sm outline-none"
+              />
+            ) : (
+              <>
+                <span className="flex-1 truncate">{s.title}</span>
+                <button
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setEditingSessionId(s.id);
+                    setEditingTitle(s.title);
+                  }}
+                  title="タイトルを変更"
+                  className="opacity-0 group-hover:opacity-100 p-1 rounded hover:text-primary shrink-0"
+                >
+                  <Pencil size={12} />
+                </button>
+              </>
+            )}
             <button
               onClick={(e) => {
                 e.stopPropagation();
@@ -1200,6 +1352,14 @@ export default function AiStudioChat() {
                 <Bot size={14} /> 自動
               </span>
             )}
+            <button
+              onClick={exportConversation}
+              disabled={messages.length === 0}
+              className="btn-ghost border border-app text-xs inline-flex items-center gap-1 px-2.5 py-1.5 disabled:opacity-40"
+              title="会話をMarkdownファイルで保存"
+            >
+              <Download size={13} /> 保存
+            </button>
             <button
               onClick={() => {
                 const cleared = { ...current, messages: [], updatedAt: new Date().toISOString() };
@@ -1341,6 +1501,9 @@ export default function AiStudioChat() {
                         <button onClick={() => copyAnswer(m.id, m.content)} className="xc-ai-action" title="回答をコピー">
                           <Copy size={13} /> {copiedMessageId === m.id ? "コピーしました" : "コピー"}
                         </button>
+                        <button onClick={() => regenerateAssistant(m.id)} className="xc-ai-action" title="回答を生成し直す">
+                          <RotateCcw size={13} /> 再生成
+                        </button>
                         <button onClick={() => setInput(m.content.slice(0, 6000))} className="xc-ai-action" title="回答を入力欄へコピー">
                           <MessageSquare size={13} /> 編集して使う
                         </button>
@@ -1379,6 +1542,19 @@ export default function AiStudioChat() {
               </div>
             </div>
           ))}
+          {showFollowUps && (
+            <div className="flex flex-wrap gap-1.5">
+              {FOLLOW_UP_CHIPS.map((chip) => (
+                <button
+                  key={chip}
+                  onClick={() => send(chip)}
+                  className="text-xs px-3 py-1.5 rounded-full bg-tertiary/70 hover:bg-tertiary text-primary border border-app/60 transition-colors"
+                >
+                  {chip}
+                </button>
+              ))}
+            </div>
+          )}
           {loading && (
             <div className="flex justify-start">
               <div className="bg-tertiary/85 rounded-[20px] px-3.5 py-3 max-w-[85%] text-sm text-muted space-y-1.5 border border-app/60 shadow-[0_18px_44px_rgba(0,0,0,.16)] backdrop-blur-sm">

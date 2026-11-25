@@ -5,24 +5,68 @@
 import { useEffect, useRef, useState } from "react";
 import useSWR from "swr";
 import { useSession } from "next-auth/react";
-import { Plus, Send, Trash2, UsersRound, X, PenLine } from "lucide-react";
+import { Plus, Send, Trash2, UsersRound, X, PenLine, Image as ImageIcon, Music, Play } from "lucide-react";
 import Avatar from "@/components/Avatar";
+import GifPicker from "@/components/GifPicker";
 import { getSocket } from "@/lib/socket";
 import { useMeCached } from "@/hooks/useSharedData";
+import { ALL_MUSIC_SONGS, getMusicArtist, getMusicSong } from "@/lib/musicLibrary";
+import { playIllitQueue } from "@/lib/illitBgm";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
 const MAX_LEN = 60;
 
+// ノートに付けた GIF / 曲の表示。曲はグローバルプレイヤーで再生する。
+// バブル自体がリンク (<a href=/dm/...>) の場合があるため、再生ボタンは
+// 遷移を止める。
+function NoteMedia({ note }: { note: { gifUrl?: string | null; songId?: string | null } }) {
+  const song = note.songId ? getMusicSong(note.songId) : undefined;
+  if (!note.gifUrl && !song) return null;
+  return (
+    <>
+      {note.gifUrl && (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img
+          src={note.gifUrl}
+          alt="ノートのGIF"
+          className="w-16 h-16 object-cover rounded-lg border border-app"
+          loading="lazy"
+        />
+      )}
+      {song && (
+        <button
+          type="button"
+          className="max-w-[68px] inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded-full bg-[var(--accent)]/10 text-[var(--accent)] border border-[var(--accent)]/30 hover:bg-[var(--accent)]/20"
+          title={`${song.title} - ${getMusicArtist(song.artist).name}`}
+          onClick={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            playIllitQueue([song.id], 0, { fromStart: true });
+          }}
+        >
+          <Play size={9} className="shrink-0" />
+          <span className="truncate">{song.title}</span>
+        </button>
+      )}
+    </>
+  );
+}
+
 export default function NotesBar() {
   const { data: session } = useSession();
   const meId = session?.user?.id;
-  // /api/me は SidebarNav が 30 秒でポーリングしているため、ここは
+  // /api/me は SidebarNav が 120 秒でポーリングしているため、ここは
   // キャッシュ読み取りのみ (重複ポーリング防止)。
   const { data: meProfile } = useMeCached();
-  const { data, mutate } = useSWR("/api/notes", fetcher, { refreshInterval: 30000 });
+  const { data, mutate } = useSWR("/api/notes", fetcher, { refreshInterval: 60000 });
   const [modalOpen, setModalOpen] = useState(false);
   const [text, setText] = useState("");
   const [visibility, setVisibility] = useState<"followers" | "close">("followers");
+  const [gifUrl, setGifUrl] = useState<string | null>(null);
+  const [songId, setSongId] = useState<string | null>(null);
+  const [showGif, setShowGif] = useState(false);
+  const [showMusic, setShowMusic] = useState(false);
+  const [musicQuery, setMusicQuery] = useState("");
   const [busy, setBusy] = useState(false);
 
   const notes: any[] = Array.isArray(data) ? data : [];
@@ -30,7 +74,12 @@ export default function NotesBar() {
   const otherNotes = notes.filter((n) => n.authorId !== meId);
 
   useEffect(() => {
-    if (myNote) { setText(myNote.text); setVisibility(myNote.visibility); }
+    if (myNote) {
+      setText(myNote.text);
+      setVisibility(myNote.visibility);
+      setGifUrl(myNote.gifUrl ?? null);
+      setSongId(myNote.songId ?? null);
+    }
   }, [myNote?.id]);
 
   useEffect(() => {
@@ -49,13 +98,25 @@ export default function NotesBar() {
 
   if (!meId) return null;
 
+  // モーダルを開くときは既存ノートの内容で初期化する (新規なら空)。
+  const openModal = () => {
+    setText(myNote?.text ?? "");
+    setVisibility(myNote?.visibility ?? "followers");
+    setGifUrl(myNote?.gifUrl ?? null);
+    setSongId(myNote?.songId ?? null);
+    setShowGif(false);
+    setShowMusic(false);
+    setMusicQuery("");
+    setModalOpen(true);
+  };
+
   const post = async () => {
     if (!text.trim() || busy) return;
     setBusy(true);
     try {
       const res = await fetch("/api/notes", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: text.trim(), visibility }),
+        body: JSON.stringify({ text: text.trim(), gifUrl, songId, visibility }),
       });
       if (res.ok) { setModalOpen(false); mutate(); }
     } finally { setBusy(false); }
@@ -65,9 +126,23 @@ export default function NotesBar() {
     setBusy(true);
     try {
       await fetch("/api/notes", { method: "DELETE" });
-      setText(""); setModalOpen(false); mutate();
+      setText(""); setGifUrl(null); setSongId(null); setModalOpen(false); mutate();
     } finally { setBusy(false); }
   };
+
+  // 曲ピッカーの検索結果 (タイトル/アーティスト名で部分一致、上限 8 件)。
+  const musicResults = (() => {
+    const q = musicQuery.trim().toLowerCase();
+    const list = q
+      ? ALL_MUSIC_SONGS.filter((s) => {
+          const artistName = getMusicArtist(s.artist).name.toLowerCase();
+          return s.title.toLowerCase().includes(q) || artistName.includes(q);
+        })
+      : ALL_MUSIC_SONGS.slice(0, 8);
+    return list.slice(0, 8);
+  })();
+
+  const selectedSong = songId ? getMusicSong(songId) : undefined;
 
   return (
     <>
@@ -77,7 +152,7 @@ export default function NotesBar() {
         <button
           type="button"
           className="notes-item notes-item-self"
-          onClick={() => setModalOpen(true)}
+          onClick={openModal}
           aria-label={myNote ? "ノートを編集" : "ノートを作成"}
         >
           <div className="notes-avatar-wrap">
@@ -91,7 +166,10 @@ export default function NotesBar() {
             </span>
           </div>
           {myNote ? (
-            <span className="notes-bubble">{myNote.text}</span>
+            <>
+              <span className="notes-bubble">{myNote.text}</span>
+              <NoteMedia note={myNote} />
+            </>
           ) : (
             <span className="notes-label">ノートを作成</span>
           )}
@@ -106,6 +184,7 @@ export default function NotesBar() {
               <span className="notes-ring" aria-hidden />
             </div>
             <span className="notes-bubble notes-bubble-other">{n.text}</span>
+            <NoteMedia note={n} />
           </a>
         ))}
       </div>
@@ -169,6 +248,99 @@ export default function NotesBar() {
                       ))}
                     </div>
                   </div>
+
+                  {/* GIF / 曲を追加 */}
+                  <div className="flex items-center gap-1.5 mt-3">
+                    <div className="relative">
+                      <button
+                        type="button"
+                        onClick={() => { setShowGif(!showGif); setShowMusic(false); }}
+                        className={`inline-flex items-center gap-1 text-[11px] px-2.5 py-1 rounded-full border transition-colors
+                          ${gifUrl ? "border-[var(--accent)] text-[var(--accent)] bg-[var(--accent)]/10" : "border-app text-muted hover:text-primary"}`}
+                      >
+                        <ImageIcon size={12} /> GIF{gifUrl ? " ✓" : ""}
+                      </button>
+                      {showGif && (
+                        <GifPicker
+                          onSelect={(g) => { setGifUrl(g.url); setShowGif(false); }}
+                          onClose={() => setShowGif(false)}
+                        />
+                      )}
+                    </div>
+                    <div className="relative">
+                      <button
+                        type="button"
+                        onClick={() => { setShowMusic(!showMusic); setShowGif(false); }}
+                        className={`inline-flex items-center gap-1 text-[11px] px-2.5 py-1 rounded-full border transition-colors
+                          ${songId ? "border-[var(--accent)] text-[var(--accent)] bg-[var(--accent)]/10" : "border-app text-muted hover:text-primary"}`}
+                      >
+                        <Music size={12} /> 曲{songId ? " ✓" : ""}
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* 選んだ GIF のプレビュー */}
+                  {gifUrl && (
+                    <div className="relative mt-2 inline-block">
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img src={gifUrl} alt="選択したGIF" className="w-24 h-24 object-cover rounded-lg border border-app" />
+                      <button
+                        type="button"
+                        onClick={() => setGifUrl(null)}
+                        className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-black/70 text-white flex items-center justify-center"
+                        aria-label="GIFを外す"
+                      >
+                        <X size={12} />
+                      </button>
+                    </div>
+                  )}
+
+                  {/* 選んだ曲 */}
+                  {songId && selectedSong && (
+                    <div className="mt-2 inline-flex items-center gap-1.5 text-xs px-2.5 py-1 rounded-full bg-[var(--accent)]/10 text-[var(--accent)] border border-[var(--accent)]/30">
+                      <Music size={12} />
+                      <span className="font-bold">{selectedSong.title}</span>
+                      <span className="text-muted">- {getMusicArtist(selectedSong.artist).name}</span>
+                      <button
+                        type="button"
+                        onClick={() => setSongId(null)}
+                        className="hover:text-primary"
+                        aria-label="曲を外す"
+                      >
+                        <X size={12} />
+                      </button>
+                    </div>
+                  )}
+
+                  {/* 曲ピッカー */}
+                  {showMusic && (
+                    <div className="mt-2 border border-app rounded-xl overflow-hidden">
+                      <input
+                        value={musicQuery}
+                        onChange={(e) => setMusicQuery(e.target.value)}
+                        placeholder="曲名・アーティスト名で検索"
+                        className="w-full bg-transparent outline-none text-sm text-primary placeholder:text-muted px-3 py-2 border-b border-app"
+                      />
+                      <div className="max-h-44 overflow-y-auto">
+                        {musicResults.length === 0 ? (
+                          <p className="text-sm text-muted text-center py-4">見つかりませんでした</p>
+                        ) : (
+                          musicResults.map((s) => (
+                            <button
+                              key={s.id}
+                              type="button"
+                              onClick={() => { setSongId(s.id); setShowMusic(false); }}
+                              className="w-full text-left px-3 py-2 hover:bg-tertiary flex items-center gap-2"
+                            >
+                              <Music size={13} className="text-muted shrink-0" />
+                              <span className="text-sm text-primary truncate">{s.title}</span>
+                              <span className="text-xs text-muted truncate ml-auto">{getMusicArtist(s.artist).name}</span>
+                            </button>
+                          ))
+                        )}
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
             </div>

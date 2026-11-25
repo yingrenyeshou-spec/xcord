@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { reportGameResult, updateScoreRecord } from "@/lib/gameStats";
+import { clearResume, loadResume } from "@/lib/gameResume";
+import { useGameResume } from "@/lib/useGameResume";
 
 // 蛇ゲーム (ソロ)。クラシックな壁あり・自己衝突ありのルール。
 // 通常エサ +10、ボーナスエサ (約5秒限定) +50。ベストは localStorage に保存。
@@ -76,19 +78,76 @@ function lerpColor(a: [number, number, number], b: [number, number, number], t: 
   return `rgb(${c[0]},${c[1]},${c[2]})`;
 }
 
-export default function Snake() {
+/** 途中再開用の保存内容。ボーナスエサは残さない (期限切れのため)。 */
+type SnakeSave = {
+  snake: Vec[];
+  dir: Vec;
+  food: Vec;
+  score: number;
+  speed: Speed;
+  wrap: boolean;
+};
+
+function isVec(v: unknown): v is Vec {
+  return (
+    typeof v === "object" &&
+    v !== null &&
+    Number.isInteger((v as Vec).x) &&
+    Number.isInteger((v as Vec).y)
+  );
+}
+
+/** 保存されたヘビの状態を検証する。壊れていたら null (新規開始になる)。 */
+function loadSavedSnake(): SnakeSave | null {
+  const session = loadResume<SnakeSave>("snake");
+  if (!session) return null;
+  const s = session.state;
+  if (typeof s !== "object" || s === null) return null;
+  const snake = (s as SnakeSave).snake;
+  if (!Array.isArray(snake) || snake.length < 3 || snake.length > COLS * ROWS) return null;
+  const seen = new Set<string>();
+  for (const c of snake) {
+    if (!isVec(c) || c.x < 0 || c.x >= COLS || c.y < 0 || c.y >= ROWS) return null;
+    const k = `${c.x},${c.y}`;
+    if (seen.has(k)) return null;
+    seen.add(k);
+  }
+  const dir = (s as SnakeSave).dir;
+  if (!isVec(dir) || Math.abs(dir.x) + Math.abs(dir.y) !== 1) return null;
+  const food = (s as SnakeSave).food;
+  if (!isVec(food) || food.x < 0 || food.x >= COLS || food.y < 0 || food.y >= ROWS) return null;
+  if (seen.has(`${food.x},${food.y}`)) return null;
+  const score = (s as SnakeSave).score;
+  if (!Number.isFinite(score) || score < 0) return null;
+  const speed = (s as SnakeSave).speed;
+  if (speed !== "slow" && speed !== "normal" && speed !== "fast") return null;
+  return {
+    snake: snake.map((c) => ({ ...c })),
+    dir: { ...dir },
+    food: { ...food },
+    score,
+    speed,
+    wrap: (s as SnakeSave).wrap === true,
+  };
+}
+
+export default function Snake({ resumeFromSave = false }: { resumeFromSave?: boolean } = {}) {
+  // 途中再開: 初回マウント時に一度だけ保存を読む (resumeFromSave のときだけ)。
+  // 復元したゲームは「一時停止」状態で始める (いきなり動き出さないように)。
+  const [saved] = useState<SnakeSave | null>(() => (resumeFromSave ? loadSavedSnake() : null));
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const [phase, setPhase] = useState<Phase>("idle");
+  const [phase, setPhase] = useState<Phase>(saved ? "paused" : "idle");
   const [count, setCount] = useState(3); // カウントダウンの残り
-  const [score, setScore] = useState(0);
+  const [score, setScore] = useState(saved?.score ?? 0);
   const [best, setBest] = useState(0);
-  const [speed, setSpeed] = useState<Speed>("normal");
+  const [speed, setSpeed] = useState<Speed>(saved?.speed ?? "normal");
   const [newBest, setNewBest] = useState(false);
-  const [dailyWin, setDailyWin] = useState(false); // 勝利ライン到達 (デイリー達成)
+  const [dailyWin, setDailyWin] = useState(saved ? saved.score >= WIN_SCORE : false); // 勝利ライン到達 (デイリー達成)
   const [cleared, setCleared] = useState(false); // 盤面を埋め尽くしてクリア
   const [bonusLeft, setBonusLeft] = useState(0); // ボーナスエサの残り秒 (表示用)
   const [finalLength, setFinalLength] = useState(3); // ゲームオーバー時の長さ
   const [wrap, setWrap] = useState<boolean>(() => {
+    if (saved) return saved.wrap;
     try {
       return localStorage.getItem(WRAP_KEY) === "1";
     } catch {
@@ -96,15 +155,16 @@ export default function Snake() {
     }
   });
 
-  const phaseRef = useRef<Phase>("idle");
-  const snakeRef = useRef<Vec[]>(initialSnake());
-  const dirRef = useRef<Vec>(DIRS.right);
+  const phaseRef = useRef<Phase>(saved ? "paused" : "idle");
+  const snakeRef = useRef<Vec[]>(saved?.snake ?? initialSnake());
+  const dirRef = useRef<Vec>(saved?.dir ?? DIRS.right);
   const queueRef = useRef<Vec[]>([]);
-  const foodRef = useRef<Vec>({ x: 14, y: Math.floor(ROWS / 2) });
+  const foodRef = useRef<Vec>(saved?.food ?? { x: 14, y: Math.floor(ROWS / 2) });
   const bonusRef = useRef<{ pos: Vec; expiresAt: number } | null>(null);
-  const scoreRef = useRef(0);
+  const scoreRef = useRef(saved?.score ?? 0);
   const bestRef = useRef(0);
-  const reportedRef = useRef(false);
+  // 復元したゲームで勝利ライン到達済みなら、再開時の到達報告を重複させない。
+  const reportedRef = useRef(saved ? saved.score >= WIN_SCORE : false);
   const bonusPausedAtRef = useRef<number | null>(null); // ポーズ開始時刻 (ボーナス期限の凍結用)
   const touchStartRef = useRef<{ x: number; y: number } | null>(null);
 
@@ -112,6 +172,25 @@ export default function Snake() {
 
   const wrapRef = useRef(wrap);
   wrapRef.current = wrap;
+
+  // 途中再開の自動保存: プレイ中・一時停止中のときだけヘビ・向き・エサ・スコアを残す。
+  // まだ始めていない・ゲームオーバー後は保存しない (null で保存を消す)。
+  const snapRef = useRef({ speed, wrap });
+  snapRef.current = { speed, wrap };
+  useGameResume<SnakeSave>("snake", () => {
+    const p = phaseRef.current;
+    if (p !== "playing" && p !== "paused") return null;
+    const snake = snakeRef.current;
+    if (scoreRef.current === 0 && snake.length <= 3) return null;
+    return {
+      snake,
+      dir: dirRef.current,
+      food: foodRef.current,
+      score: scoreRef.current,
+      speed: snapRef.current.speed,
+      wrap: snapRef.current.wrap,
+    };
+  });
 
   useEffect(() => {
     try {
@@ -145,6 +224,8 @@ export default function Snake() {
   }, [phase, count]);
 
   const reset = useCallback(() => {
+    // 最初からやり直したら途中保存は破棄する (古いヘビに戻らないように)。
+    clearResume("snake");
     snakeRef.current = initialSnake();
     dirRef.current = DIRS.right;
     queueRef.current = [];

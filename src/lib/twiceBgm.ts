@@ -80,6 +80,10 @@ export const TWICE_SONGS: IllitSong[] = [
   s("twice-cry-for-me", "CRY FOR ME", "CRY FOR ME", 2020, "F major (推定)", 145, 204, "/twice-audio/cry-for-me.opus.b64", "/twice-audio/cry-for-me.jpg"),
   s("twice-one-more-time", "One More Time", "One More Time", 2017, "G major (推定)", 130, 183, "/twice-audio/one-more-time.opus.b64", "/twice-audio/one-more-time.jpg"),
   s("twice-bdz", "BDZ", "BDZ", 2018, "A♭ major (推定)", 138, 198, "/twice-audio/bdz.opus.b64", "/twice-audio/bdz.jpg"),
+  // 2026-11-25 追加 (support-ticket cmwvjrdik B班): Celebrate は TWICE JAPAN
+  // 4th ALBUM『Celebrate』(2022) の表題曲。BPM 112 は実音声のオンセット
+  // 自己相関で実測 (conf 17.1)、キー D major はクロマ推定。
+  s("twice-celebrate", "Celebrate", "Celebrate", 2022, "D major (推定)", 112, 188, "/twice-audio/celebrate.opus.b64", "/twice-audio/celebrate.jpg"),
 ];
 
 // 推定メモ (クロマ推定で、出典が見つからず表示用の推定値を使っている曲):
