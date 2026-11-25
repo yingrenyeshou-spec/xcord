@@ -51,7 +51,10 @@ export async function GET() {
   const drafts = await prisma.postDraft.findMany({
     where: { userId: session.user.id },
     orderBy: { updatedAt: "desc" },
-    take: DRAFT_MAX_PER_USER,
+    // 2026-11-24 19:41 #15: 手動上限 30 件 + 自動 1 件で最大 31 行あるため
+    // take は 31 にする。DRAFT_MAX_PER_USER 自体は変えない
+    // (POST 側の手動上限チェック :169 まで 31 件に緩んでしまうため)。
+    take: DRAFT_MAX_PER_USER + 1,
   });
   return NextResponse.json(drafts);
 }

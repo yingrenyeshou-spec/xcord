@@ -1,7 +1,7 @@
 "use client";
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
-import { X, ChevronLeft, ChevronRight, FileText, Download, Loader2 } from "lucide-react";
+import { X, ChevronLeft, ChevronRight, FileText, Download, Loader2, Mic } from "lucide-react";
 import { getAttachmentKind, getAttachmentFileName } from "@/lib/attachments";
 import { optimizedImageUrl } from "@/lib/imagekitUrl";
 import { safeHref } from "@/lib/safeHref";
@@ -123,6 +123,19 @@ export default function Lightbox({
           onClick={(e) => e.stopPropagation()}
           className="max-w-[92vw] max-h-[92vh] select-none"
         />
+      )}
+      {kind === "audio" && (
+        <div className="flex flex-col items-center gap-4 px-4" onClick={(e) => e.stopPropagation()}>
+          <Mic size={32} className="text-white/80" />
+          <audio
+            src={url}
+            controls
+            autoPlay
+            preload="metadata"
+            className="w-[min(480px,92vw)]"
+          />
+          <span className="text-white/70 text-sm truncate max-w-[92vw]">{getAttachmentFileName(url)}</span>
+        </div>
       )}
       {kind === "file" && safeHref(url) && (
         <a

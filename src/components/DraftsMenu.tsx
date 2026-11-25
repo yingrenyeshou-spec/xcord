@@ -29,13 +29,24 @@ export default function DraftsMenu({
   const [open, setOpen] = useState(false);
   const [drafts, setDrafts] = useState<DraftRecord[]>([]);
   const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState(false);
 
+  // 2026-11-24 19:41 #16: 通信失敗時に未処理の reject になっていた
+  // (try/finally のみで catch が無く、useEffect／onClick から漏れていた)。
+  // 401等の非配列レスポンスでも drafts を壊さず、エラー表示を出す。
   const load = async () => {
     setLoading(true);
     try {
       const res = await fetch("/api/drafts");
       const data = await res.json();
-      if (Array.isArray(data)) setDrafts(data);
+      if (Array.isArray(data)) {
+        setDrafts(data);
+        setLoadError(false);
+      } else {
+        setLoadError(true);
+      }
+    } catch {
+      setLoadError(true);
     } finally {
       setLoading(false);
     }
@@ -94,7 +105,10 @@ export default function DraftsMenu({
           </div>
           <div className="max-h-80 overflow-y-auto scroll-thin">
             {loading && <div className="px-3 py-4 text-xs text-muted">読み込み中...</div>}
-            {!loading && drafts.length === 0 && (
+            {!loading && loadError && (
+              <div className="px-3 py-4 text-xs text-muted">下書きを読み込めませんでした。通信を確認してもう一度お試しください。</div>
+            )}
+            {!loading && !loadError && drafts.length === 0 && (
               <div className="px-3 py-4 text-xs text-muted">保存された下書きはまだありません。</div>
             )}
             {autoDraft && (

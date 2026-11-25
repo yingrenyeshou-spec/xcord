@@ -141,8 +141,13 @@ export async function POST(_: Request, context: { params: Promise<{ id: string }
   }
 
   // 03:41 #1: リポストもタイムラインへ即時配信する (repostedBy 付き)。
-  // post:new は全体公開のトップレベル投稿だけに送る (投稿作成時と同じ条件)。
-  if (!post.parentId && post.visibility === "public") {
+  // 2026-11-24 19:41 #2: 返信のリポストも送る。フィード側 fetchFeedReposts
+  // は返信のリポスト行も取得対象のため、トップレベル投稿のリポストと同じく
+  // post:new で送る (公開のみ。非公開のリポストは従来通りリロード時の
+  // REST 取得に任せる)。素の返信は post:new の対象外のまま。
+  // ホームの onNew / prependPost は repostedBy 付きなら parentId 付きでも
+  // 受け入れるため、このままの形で届く。
+  if (post.visibility === "public") {
     const reposter = await prisma.user.findUnique({ where: { id: userId }, select: authorSelect });
     pushPost({
       ...post,

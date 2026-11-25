@@ -562,21 +562,30 @@ export default function PostCard({
     }
   };
 
+  // 2026-11-24 19:41 #8: 失敗時に無言でメニューを閉じない (/videos の share() と同じ形)。
+  // 失敗時はトーストを出してメニューを開いたままにし、成功時だけ「コピー済み」＋閉じる。
   const copyLink = async () => {
     try {
       await navigator.clipboard.writeText(postUrl);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    } catch {}
+    } catch {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "リンクのコピーに失敗しました", kind: "discord" } }));
+      return false;
+    }
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1500);
     setShowShareMenu(false);
+    return true;
   };
 
   const nativeShare = async () => {
     try {
-      if (navigator.share) await navigator.share({ title: `${post.author.displayName}さんの投稿`, url: postUrl, text: post.content?.slice(0, 120) || "投稿を共有" });
-      else await copyLink();
-    } catch {}
-    setShowShareMenu(false);
+      if (navigator.share) {
+        await navigator.share({ title: `${post.author.displayName}さんの投稿`, url: postUrl, text: post.content?.slice(0, 120) || "投稿を共有" });
+        setShowShareMenu(false);
+      } else await copyLink();
+    } catch {
+      setShowShareMenu(false);
+    }
   };
 
   const enterDelay = Math.min(index, 8) * 35;

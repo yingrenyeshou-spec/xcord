@@ -7,7 +7,7 @@ import { useSession } from "next-auth/react";
 import PostCard from "@/components/PostCard";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
-import { MoreHorizontal, MessageCircle, UserPlus, UserCheck, Clock, Lock, Bell, BellRing, MapPin, Link2, Cake, CalendarDays, Flag } from "lucide-react";
+import { MoreHorizontal, MessageCircle, UserPlus, UserCheck, Clock, Lock, Bell, BellRing, MapPin, Link2, Cake, CalendarDays, Flag, Mic } from "lucide-react";
 import UserBadge from "@/components/UserBadge";
 import ReportModal from "@/components/ReportModal";
 import ProfileBadgeShelf from "@/components/ProfileBadgeShelf";
@@ -20,6 +20,7 @@ import ProfileSocialLinks from "@/components/ProfileSocialLinks";
 import ListsSection from "@/components/ListsSection";
 import HighlightsSection from "@/components/HighlightsSection";
 import { optimizedImageUrl, isAllowedPostImageUrl } from "@/lib/imagekitUrl";
+import { getAttachmentKind } from "@/lib/attachments";
 import { getSocket } from "@/lib/socket";
 
 const fetcher = async (url: string) => {
@@ -249,7 +250,7 @@ export default function ProfilePage() {
         // 通知は /api/users/[username]/follow 側(サーバー)で保存 + プッシュ済み
         mutate();
         mutateFriend();
-      } else alert(data.error);
+      } else alert(data.error || "フォローに失敗しました");
     } catch {
       alert("フォローに失敗しました。通信を確認してもう一度お試しください");
     } finally {
@@ -268,7 +269,7 @@ export default function ProfilePage() {
       // reject になっていた (togglePin と同じ .catch 付きにする)。
       const data = await res.json().catch(() => ({}));
       if (res.ok) setPostNotifySubscribed(data.subscribed);
-      else alert(data.error);
+      else alert(data.error || "通知設定に失敗しました");
     } catch {
       alert("通知設定の変更に失敗しました。通信を確認してもう一度お試しください");
     } finally {
@@ -549,7 +550,7 @@ export default function ProfilePage() {
                 メディアの読み込みに失敗しました<button className="underline ml-2" onClick={() => mutateMedia()}>再読み込み</button>
               </div>
             )}
-            {!mediaError && mediaItems.length === 0 && (
+            {!mediaError && mediaPosts !== undefined && mediaItems.length === 0 && (
               <div className="p-8 text-center text-muted">画像付きの投稿がまだありません</div>
             )}
             {/* 2026-11-23 1141 #18: 取得したメディアが全件外部ホスト弾きで
@@ -567,16 +568,29 @@ export default function ProfilePage() {
                   // C1 (2026-11-19): 修正前に保存された外部ホストの画像・動画は表示しない
                   // (生 URL を <img>/<video> に入れると閲覧者の IP・UA が漏れる)。
                   if (!src || !isAllowedPostImageUrl(src)) return null;
-                  const isVideo = /\.(mp4|webm|mov|m4v|ogv)(\?|#|$)/i.test(src);
+                  // 2026-11-25 0341 #4: 拡張子だけの動画判定だと #voice の .webm
+                  // (ボイスメッセージ) が「動画」タイルになる。getAttachmentKind
+                  // で #voice を音声として扱い、音声タイルにする。
+                  const kind = getAttachmentKind(src);
+                  const isVideo = kind === "video";
+                  const isAudio = kind === "audio";
                   return (
                     <Link key={p.id} href={`/post/${p.id}`} className="relative aspect-square rounded-lg overflow-hidden bg-tertiary/30 block group">
                       {isVideo ? (
                         <video src={src} preload="metadata" className="w-full h-full object-cover" />
+                      ) : isAudio ? (
+                        <span className="w-full h-full flex flex-col items-center justify-center gap-1 text-muted">
+                          <Mic size={22} />
+                          <span className="text-[10px]">音声</span>
+                        </span>
                       ) : (
                         <img src={optimizedImageUrl(src, 600)} loading="lazy" className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform" alt="" />
                       )}
                       {isVideo && (
                         <span className="absolute bottom-1.5 right-1.5 bg-black/70 text-white text-[10px] px-1.5 py-0.5 rounded">動画</span>
+                      )}
+                      {isAudio && (
+                        <span className="absolute bottom-1.5 right-1.5 bg-black/70 text-white text-[10px] px-1.5 py-0.5 rounded">音声</span>
                       )}
                     </Link>
                   );
@@ -624,7 +638,7 @@ export default function ProfilePage() {
                 ))}
               </div>
             )}
-            {!postsError && postsList?.length === 0 && (
+            {!postsError && posts !== undefined && postsList?.length === 0 && (
               <div className="p-8 text-center text-muted">
                 {tab === "likes" ? "まだいいねした投稿がありません" : tab === "replies" ? "まだ返信がありません" : "まだ投稿がありません"}
               </div>

@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { canInteractWithPost } from "@/lib/postAccess";
+import { isRateLimited } from "@/lib/rateLimit";
 import { safeText } from "@/lib/validation";
 import { hasActiveTimeout } from "@/lib/timeout";
 import { requireAdminSession } from "@/lib/requireAdmin";
@@ -17,6 +18,12 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
 
   const userId = session.user.id;
   const postId = params.id;
+  // 2026-11-24 19:41 #9: ブックマーク連打のレート制限 (リアクション／
+  // リポストと同じ 50回/30秒)。認証直後・処理前に置く (解除・フォルダ移動も
+  // 含めて数えるのは reaction／repost と同じ)。
+  if (isRateLimited(`post-bookmark:${userId}`, 50, 30_000)) {
+    return NextResponse.json({ error: "ブックマークが多すぎます。少し待ってください" }, { status: 429 });
+  }
   const body = await req.json().catch(() => null);
   const folderRaw = typeof body?.folder === "string" ? body.folder.trim().slice(0, 30) : "";
   // 17:41 11-16 #4: フォルダ名にも制御文字チェックを通す（空なら default）。

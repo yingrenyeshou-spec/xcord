@@ -2,7 +2,7 @@
 import { useRef, useState } from "react";
 import type { Dispatch, SetStateAction } from "react";
 import { Paperclip, FileText, Mic, X } from "lucide-react";
-import { uploadAttachments } from "@/lib/upload";
+import { uploadAttachments, fileSignature } from "@/lib/upload";
 import { getAttachmentKind, getAttachmentFileName } from "@/lib/attachments";
 
 // 画像・動画・音声・ドキュメントを扱うアップロードボタン。
@@ -12,18 +12,48 @@ import { getAttachmentKind, getAttachmentFileName } from "@/lib/attachments";
 // 動画の事前チェック結果 (メタデータ/警告) は onMeta / onVideoWarning で呼び出し側へ返す。
 import { type AttachmentMeta } from "@/lib/videoLimits";
 
-export default function ImageUploadButton({ images, setImages, max = 4, className = "", folder = "posts", videoLimits, onMeta, onVideoWarning, deferUpload, onFilesSelected, disabled = false, title, showPreview = true }: { images: string[]; setImages: Dispatch<SetStateAction<string[]>>; max?: number; className?: string; folder?: "posts" | "avatars" | "dm" | "channels" | "emojis" | "stories" | "servers"; videoLimits?: { maxSeconds: number; maxBytes: number }; onMeta?: (meta: AttachmentMeta[]) => void; onVideoWarning?: (warning: string) => void; /** D1: true のとき選んだ瞬間にアップロードせず、ファイルを呼び出し側へ渡すだけ（送信時にまとめて上げる）。 */ deferUpload?: boolean; onFilesSelected?: (files: File[]) => void; /** 2026-11-22 日次 #8: 投票作成中など、呼び出し側の都合で添付を禁じる。 */ disabled?: boolean; title?: string; /** 2026-11-23 日次 #7: false のときサムネイル列を描かない (PostComposer 本体が大きなプレビューを持つため 2 重表示になる)。 */ showPreview?: boolean }) {
+export default function ImageUploadButton({ images, setImages, max = 4, className = "", folder = "posts", videoLimits, onMeta, onVideoWarning, deferUpload, onFilesSelected, disabled = false, title, showPreview = true, signatureMap: sharedSignatureMap }: { images: string[]; setImages: Dispatch<SetStateAction<string[]>>; max?: number; className?: string; folder?: "posts" | "avatars" | "dm" | "channels" | "emojis" | "stories" | "servers"; videoLimits?: { maxSeconds: number; maxBytes: number }; onMeta?: (meta: AttachmentMeta[]) => void; onVideoWarning?: (warning: string) => void; /** D1: true のとき選んだ瞬間にアップロードせず、ファイルを呼び出し側へ渡すだけ（送信時にまとめて上げる）。 */ deferUpload?: boolean; onFilesSelected?: (files: File[]) => void; /** 2026-11-22 日次 #8: 投票作成中など、呼び出し側の都合で添付を禁じる。 */ disabled?: boolean; title?: string; /** 2026-11-23 日次 #7: false のときサムネイル列を描かない (PostComposer 本体が大きなプレビューを持つため 2 重表示になる)。 */ showPreview?: boolean; /** 2026-11-24 1941 #14: 呼び出し側と共有する署名→URL の対応表。渡されなければ内部のものを使う。同じファイルを2回選ぶ重複添付を弾く。 */ signatureMap?: Map<string, string> | null }) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const uploadingRef = useRef(false);
+  // 2026-11-24 1941 #14: このボタン経由で添付済みのファイル署名→URL。
+  // 共有 Map が渡された場合はそちらを使い (ペースト経路と突き合わせる)、
+  // なければボタン単体で重複を弾く。
+  const internalSignatureMapRef = useRef<Map<string, string>>(new Map());
+  const signatureMap = sharedSignatureMap ?? internalSignatureMapRef.current;
+  // 添付を外した URL の署名を対応表から消す (外してから選び直せるように)。
+  const forgetUrls = (urls: string[]) => {
+    for (const [sig, url] of Array.from(signatureMap.entries())) {
+      if (urls.includes(url)) signatureMap.delete(sig);
+    }
+  };
 
   const handleFiles = async (files: FileList | null) => {
     if (!files || files.length === 0 || uploadingRef.current) return;
+    // 2026-11-24 1941 #14: 同じファイルを2回選ぶ重複を弾く。署名は
+    // name+size+lastModified (URL は毎回変わるため比較に使えない)。
+    // 同じ選択の中の重複もここで落とす。
+    const picked: File[] = [];
+    const seenInBatch = new Set<string>();
+    let dupCount = 0;
+    for (const f of Array.from(files)) {
+      const sig = fileSignature(f);
+      if (signatureMap.has(sig) || seenInBatch.has(sig)) { dupCount++; continue; }
+      seenInBatch.add(sig);
+      picked.push(f);
+    }
+    if (picked.length === 0) {
+      setError("このファイルは既に追加されています");
+      if (inputRef.current) inputRef.current.value = "";
+      return;
+    }
     // D1: 遅延モードではここではアップロードしない。呼び出し側が
     // プレビュー表示し、送信時に uploadAttachments でまとめて上げる。
     if (deferUpload && onFilesSelected) {
-      onFilesSelected(Array.from(files).slice(0, Math.max(0, max - images.length)));
+      // 遅延モードでは署名を登録しない (呼び出し側がステージングを管理し、
+      // ここで登録すると外した後の選び直しを誤って弾くため)。
+      onFilesSelected(picked.slice(0, Math.max(0, max - images.length)));
       if (inputRef.current) inputRef.current.value = "";
       return;
     }
@@ -31,18 +61,26 @@ export default function ImageUploadButton({ images, setImages, max = 4, classNam
     setLoading(true);
     setError(null);
     try {
-      const { urls: uploaded, errors, meta, warnings } = await uploadAttachments(files, folder, max - images.length, videoLimits || {});
+      const { urls: uploaded, errors, meta, warnings, succeededFiles } = await uploadAttachments(picked, folder, max - images.length, videoLimits || {});
       if (warnings.length > 0) onVideoWarning?.(warnings[0]);
       if (meta.length > 0) onMeta?.(meta);
       if (errors.length > 0) {
         // 実際のサーバー側エラー理由(ファイル形式不一致・サイズ超過・アップロード設定不備など)を
         // そのまま表示する。以前は理由を握りつぶして汎用メッセージのみ出していた。
         setError(errors[0]);
-      } else if (uploaded.length === 0 && files.length > 0) {
+      } else if (uploaded.length === 0 && picked.length > 0) {
         setError("アップロードできませんでした(サイズやファイル形式を確認してください)");
       }
       if (uploaded.length > 0) {
+        // 成功したファイルだけ署名を登録する (失敗したものは選び直せる)。
+        succeededFiles.forEach((f, i) => {
+          const url = uploaded[i];
+          if (url) signatureMap.set(fileSignature(f), url);
+        });
         setImages((current) => [...current, ...uploaded].slice(0, max));
+      }
+      if (dupCount > 0 && uploaded.length > 0) {
+        setError("重複するファイルは追加しませんでした");
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : "アップロードに失敗しました");
@@ -87,7 +125,7 @@ export default function ImageUploadButton({ images, setImages, max = 4, classNam
                     <span className="text-[9px] text-muted truncate w-full text-center">{getAttachmentFileName(url)}</span>
                   </div>
                 )}
-                <button type="button" onClick={() => setImages((current) => current.filter((_, idx) => idx !== i))}
+                <button type="button" onClick={() => { forgetUrls([images[i]]); setImages((current) => current.filter((_, idx) => idx !== i)); }}
                   className="absolute -top-1.5 -right-1.5 bg-red-500 rounded-full p-0.5 text-white">
                   <X size={12} />
                 </button>

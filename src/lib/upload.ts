@@ -8,6 +8,15 @@
 // ある程度の大きさに抑える。見た目ではほぼ気づかないレベルの設定。
 function resizeToBlob(file: File, maxSize = 2048, quality = 0.92, forceExact = false): Promise<Blob> {
   return new Promise((resolve, reject) => {
+    // 2026-11-25 0341 #5: HEIC/TIFF は new Image() でデコードできず
+    // 汎用エラーになるだけなので、MIME・拡張子で事前に判定して理由を明示する。
+    if (
+      file.type === "image/heic" || file.type === "image/heif" || file.type === "image/tiff" ||
+      /\.(heic|heif|tif|tiff)$/i.test(file.name || "")
+    ) {
+      reject(new Error("HEIC/TIFF形式の画像には対応していません。JPEGまたはPNGに変換してから添付してください"));
+      return;
+    }
     const reader = new FileReader();
     reader.onload = () => {
       const img = new Image();
@@ -25,6 +34,10 @@ function resizeToBlob(file: File, maxSize = 2048, quality = 0.92, forceExact = f
         if (!ctx) return reject(new Error("canvas unsupported"));
         ctx.imageSmoothingEnabled = true;
         ctx.imageSmoothingQuality = "high";
+        // 2026-11-25 0341 #5: JPEG には透明度が無いため、透明 PNG を
+        // そのまま描くと透明部分が黒になる。白で塗ってから描く。
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(0, 0, width, height);
         ctx.drawImage(img, 0, 0, width, height);
         canvas.toBlob(
           (blob) => (blob ? resolve(blob) : reject(new Error("画像の変換に失敗しました"))),
@@ -148,17 +161,28 @@ async function uploadRawFileWithPoster(
 // 呼び出し側が投稿作成時にサーバーへ送る (Post.attachmentMeta に保存)。
 // 既定の上限は投稿用 140 秒 / 40MB (サーバー側と同一)。ストーリー等は
 // opts で上書きする (ストーリー動画は 60 秒 / 40MB)。
+// 2026-11-24 1941 #14: 同じファイルを2回選ぶ／貼る重複添付の防止用。
+// サーバーは毎回別URLを発行するためURL比較では検出できない。アップロード前に
+// ファイルの署名 (name+size+lastModified) で突き合わせる。nameだけ・sizeだけ
+// では別ファイルが誤って弾かれるため3要素の組み合わせにする。
+export function fileSignature(file: File): string {
+  return `${file.name}\0${file.size}\0${file.lastModified}`;
+}
+
 export async function uploadAttachments(
   files: FileList | File[],
   folder: "posts" | "avatars" | "dm" | "channels" | "emojis" | "stories" | "servers" = "posts",
   max = 4,
   opts: { maxSeconds?: number; maxBytes?: number } = {}
-): Promise<{ urls: string[]; errors: string[]; meta: AttachmentMeta[]; warnings: string[] }> {
+): Promise<{ urls: string[]; errors: string[]; meta: AttachmentMeta[]; warnings: string[]; succeededFiles: File[] }> {
   const arr = Array.from(files).slice(0, max);
   const urls: string[] = [];
   const errors: string[] = [];
   const meta: AttachmentMeta[] = [];
   const warnings: string[] = [];
+  // 2026-11-24 1941 #14: アップロードに成功したファイル (urls/meta と同順)。
+  // 呼び出し側が署名→URLの対応を登録するために返す。
+  const succeededFiles: File[] = [];
   // P1-2: キー名は checkVideoFile と統一 (maxSeconds / maxBytes)。従来は
   // uploadAttachments だけ maxVideoSeconds/maxVideoBytes で、StoryComposerModal
   // からの上書きが型エラー (tsc) かつ実行時に無視されていた。
@@ -166,9 +190,16 @@ export async function uploadAttachments(
   const maxVideoBytes = opts.maxBytes ?? POST_VIDEO_MAX_BYTES;
   for (const f of arr) {
     try {
+      // 2026-11-25 0341 #5: MIME が空などで image/ 判定を素通りした
+      // HEIC/TIFF もここで弾き、理由を明示する (サーバーの汎用 400 にしない)。
+      if (/\.(heic|heif|tif|tiff)$/i.test(f.name || "")) {
+        errors.push("HEIC/TIFF形式の画像には対応していません。JPEGまたはPNGに変換してから添付してください");
+        continue;
+      }
       if (f.type.startsWith("image/")) {
         const url = await compressImage(f, 2048, 0.92, folder);
         urls.push(url);
+        succeededFiles.push(f);
         meta.push({ url, kind: "image", mime: f.type || null, sizeBytes: f.size ?? null, durationSec: null, width: null, height: null, posterUrl: null });
       } else if (f.type.startsWith("video/")) {
         // P1-2: アップロード前に長さ・サイズをチェックする (超過はここで弾く)。
@@ -181,15 +212,17 @@ export async function uploadAttachments(
         // P2-2: アップロード時にポスター URL も受け取り、メタに保存する。
         const uploaded = await uploadRawFileWithPoster(f, folder);
         urls.push(uploaded.url);
+        succeededFiles.push(f);
         meta.push(toAttachmentMeta(uploaded.url, f, "video", check.probe, uploaded.posterUrl));
       } else {
         const url = await uploadRawFile(f, folder);
         urls.push(url);
+        succeededFiles.push(f);
         meta.push({ url, kind: "file", mime: f.type || null, sizeBytes: f.size ?? null, durationSec: null, width: null, height: null, posterUrl: null });
       }
     } catch (e) {
       errors.push(e instanceof Error ? e.message : "アップロードに失敗しました");
     }
   }
-  return { urls, errors, meta, warnings };
+  return { urls, errors, meta, warnings, succeededFiles };
 }

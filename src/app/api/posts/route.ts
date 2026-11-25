@@ -299,8 +299,15 @@ export async function GET(req: Request) {
   // ミュートで弾かれる分を補うため、ミュートワードがあるときは多めに取得する。
   const takeN = (base: number) => (mutedWords.length > 0 ? base * 2 : base);
   // 19:41 #2: 補充ループ用の複合カーソル条件 (createdAt, id)。
-  const cursorWhereFor = (cursor: { createdAt: Date; id: string } | null) => {
+  // 2026-11-24 19:41 #5: inclusive=true のときは createdAt <= T だけにする
+  // (ページ境界の初期カーソル用。クライアントは1組の (cursor, cursorId)
+  // しか送らず、最終行がリポスト行か素の投稿かで cursorId の意味
+  // (repostId / 投稿 id) が変わるため、排他的に当てると境界ミリ秒の行が
+  // どちらかのテーブルで漏れる。境界行の再取得分はクライアントがキー
+  // (repostId || id) で重複除去する)。
+  const cursorWhereFor = (cursor: { createdAt: Date; id: string } | null, inclusive = false) => {
     if (!cursor) return {};
+    if (inclusive) return { createdAt: { lte: cursor.createdAt } };
     if (cursor.id) {
       return {
         OR: [
@@ -314,10 +321,24 @@ export async function GET(req: Request) {
   // 19:41 #2: 補充ループ用のカーソル進行。生の取得物のうち最も古い
   // _sortAt から次のカーソルを作る (クライアントがページをまたぐときと
   // 同じ _sortAt / repostId 方式。_sortAt が無い素の投稿は createdAt を使う)。
+  // 投稿のみの分岐 (検索・返信・メディア等) で使う。リポストを混ぜる分岐では
+  // 下の advanceSplitCursors を使うこと (19:41 #5)。
   const advanceRawCursor = (batchMerged: any[]) => {
     const lastRaw = batchMerged[batchMerged.length - 1];
     return { createdAt: lastRaw._sortAt || lastRaw.createdAt, id: lastRaw.repostId || lastRaw.id };
   };
+  // 2026-11-24 19:41 #5: 投稿用・リポスト用のカーソルを分ける。
+  // 従来はマージ済み最終行の repostId || id を両クエリに当てていたため、
+  // 最終行がリポスト行で createdAt が同一ミリ秒に一致すると、その repostId
+  // より大きい id の未取得投稿が投稿クエリの id < cursor.id から漏れた
+  // (リポスト id と投稿 id は別テーブルの値で比較できない)。
+  // 投稿カーソルは生の投稿の最終行、リポストカーソルは生のリポスト行の
+  // 最終行から作る (各テーブルの (createdAt, id) タプルで辿る)。
+  // どちらかの配列が空のときはその側のカーソルは進めない (null のまま)。
+  const advanceSplitCursors = (posts: any[], reposts: any[]) => ({
+    post: posts.length > 0 ? { createdAt: posts[posts.length - 1].createdAt, id: posts[posts.length - 1].id } : null,
+    repost: reposts.length > 0 ? { createdAt: reposts[reposts.length - 1].createdAt, id: reposts[reposts.length - 1].id } : null,
+  });
 
   // 03:41 #1: フォロー中のユーザーのリポストをホームに混ぜる。
   // プロフィール投稿タブと同じ方式: リポスト行 (リポスト日時) と投稿
@@ -326,7 +347,10 @@ export async function GET(req: Request) {
   const fetchFeedReposts = async (
     cursor: { createdAt: Date; id: string } | null,
     take: number,
-    extraPostAnd: any[] = []
+    extraPostAnd: any[] = [],
+    // 2026-11-24 19:41 #5: ページ境界の初回バッチだけ inclusive
+    // (createdAt <= T) で当てる。cursorWhereFor の注記を参照。
+    inclusive = false
   ) => {
     const repostPostAnd: any[] = [...extraPostAnd];
     // 2026-11-21: ゴミ箱の投稿のリポストはフィードに出さない。
@@ -337,12 +361,7 @@ export async function GET(req: Request) {
     }
     const excludeIds = await getExcludeIds();
     if (excludeIds.size > 0) repostPostAnd.push({ authorId: { notIn: Array.from(excludeIds) } });
-    const cursorWhere: any = {};
-    if (cursor) {
-      cursorWhere.OR = cursor.id
-        ? [{ createdAt: { lt: cursor.createdAt } }, { createdAt: cursor.createdAt, id: { lt: cursor.id } }]
-        : { createdAt: { lt: cursor.createdAt } };
-    }
+    const cursorWhere: any = cursorWhereFor(cursor, inclusive);
     // 2026-11-20 11:41 #4: リポスター側にも投稿側と同じ除外を当てる。
     // 従来は投稿の作者にしか除外が当たらず、ミュート/ブロック/
     // 「興味なし」したユーザーのリポスト行が残っていた。自分自身は
@@ -1135,7 +1154,16 @@ export async function GET(req: Request) {
       ...(hiddenPostIds.size > 0 ? { id: { notIn: Array.from(hiddenPostIds) } } : {}),
     };
     // カーソル条件は補充ループの中でバッチごとに付ける (下の batchWhere を参照)。
+    // 2026-11-24 19:41 #5: 投稿用・リポスト用のカーソルを分ける。
+    // 初期カーソルはクライアントの1組 (cursor, cursorId) から作るが、
+    // 最終行がリポスト行か素の投稿かで cursorId の意味 (repostId / 投稿 id)
+    // が変わるため、初回バッチだけ両テーブルに inclusive (createdAt <= T)
+    // で当てる (境界行の再取得分はクライアントが重複除去する)。
+    // 2バッチ目以降は各テーブルの生の最終行から進めた排他的カーソルを使う。
     const feedCursor = cursorDate ? { createdAt: cursorDate, id: cursorIdParam || "" } : null;
+    let postCursor: { createdAt: Date; id: string } | null = feedCursor;
+    let repostCursor: { createdAt: Date; id: string } | null = feedCursor;
+    let firstBatch = true;
     // リポスト元の除外 (Feed 非表示・ミュート/ブロック) もリポスト側に当てる。
     const repostExtraPostAnd: any[] = [];
     if (hiddenAuthorIds.size > 0) repostExtraPostAnd.push({ authorId: { notIn: Array.from(hiddenAuthorIds) } });
@@ -1145,10 +1173,9 @@ export async function GET(req: Request) {
     const PAGE_SIZE = 50;
     const BATCH_SIZE = takeN(PAGE_SIZE);
     const MAX_BATCHES = 5;
-    let cursor: { createdAt: Date; id: string } | null = feedCursor;
     const collected: any[] = [];
     for (let b = 0; b < MAX_BATCHES && collected.length < PAGE_SIZE; b++) {
-      const batchWhere: any = { ...where, ...cursorWhereFor(cursor) };
+      const batchWhere: any = { ...where, ...cursorWhereFor(postCursor, firstBatch) };
       const [posts, reposts] = await Promise.all([
         prisma.post.findMany({
           where: batchWhere,
@@ -1157,11 +1184,14 @@ export async function GET(req: Request) {
           include: includeWithMe,
         }),
         // 03:41 #1: フォロー中 + 自分のリポスト行も混ぜる。
-        fetchFeedReposts(cursor, BATCH_SIZE, repostExtraPostAnd),
+        fetchFeedReposts(repostCursor, BATCH_SIZE, repostExtraPostAnd, firstBatch),
       ]);
+      firstBatch = false;
       if (posts.length === 0 && reposts.length === 0) break;
       const batchMerged = mergeFeedPosts(posts, reposts);
-      cursor = advanceRawCursor(batchMerged);
+      const split = advanceSplitCursors(posts, reposts);
+      if (split.post) postCursor = split.post;
+      if (split.repost) repostCursor = split.repost;
       collected.push(...notMuted(batchMerged));
       if (posts.length < BATCH_SIZE && reposts.length < BATCH_SIZE) break;
     }
@@ -1267,18 +1297,22 @@ export async function GET(req: Request) {
     }
     // 19:41 #2: ミュートワードで弾かれる分を補うため、50 件集まるまで
     // 最大 5 バッチ繰り返し取得する (検索・ハッシュタグと同じ方式)。
-    // カーソルは生の取得物のうち最も古い _sortAt から作る
-    // (クライアントがページをまたぐときと同じ _sortAt / repostId 方式)。
+    // 2026-11-24 19:41 #5: 投稿用・リポスト用のカーソルを分ける
+    // (advanceSplitCursors)。初期カーソルは初回バッチだけ両テーブルに
+    // inclusive (createdAt <= T) で当てる (recommended 分岐の注記を参照)。
     const PAGE_SIZE = 50;
     const BATCH_SIZE = takeN(PAGE_SIZE);
     const MAX_BATCHES = 5;
-    let cursor: { createdAt: Date; id: string } | null =
+    let postCursor: { createdAt: Date; id: string } | null =
       cursorDate ? { createdAt: cursorDate, id: cursorIdParam || "" } : null;
+    let repostCursor: { createdAt: Date; id: string } | null = postCursor;
+    let firstBatch = true;
     const collected: any[] = [];
     const reposter = await prisma.user.findUnique({ where: { id: userId }, select: authorSelect });
     for (let b = 0; b < MAX_BATCHES && collected.length < PAGE_SIZE; b++) {
-      const cursorWhere: any = cursorWhereFor(cursor);
-      const repostWhere: any = { userId, ...cursorWhere };
+      const cursorWhere: any = cursorWhereFor(postCursor, firstBatch);
+      const repostCursorWhere: any = cursorWhereFor(repostCursor, firstBatch);
+      const repostWhere: any = { userId, ...repostCursorWhere };
       if (repostPostAnd.length > 0) repostWhere.post = { is: { AND: repostPostAnd } };
       const [authored, reposts] = await Promise.all([
         prisma.post.findMany({ where: { ...where, ...cursorWhere }, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: BATCH_SIZE, include: includeWithMe }),
@@ -1289,6 +1323,7 @@ export async function GET(req: Request) {
           include: { post: { include: includeWithMe } },
         }),
       ]);
+      firstBatch = false;
       if (authored.length === 0 && reposts.length === 0) break;
       // _sortAt は残す: リポストはリポスト日時で並ぶため、クライアントが
       // 次ページのカーソルを作るのに投稿の createdAt では足りない。
@@ -1298,7 +1333,9 @@ export async function GET(req: Request) {
           .filter((r) => r.post)
           .map((r) => ({ ...r.post, repostedBy: reposter, repostId: r.id, _sortAt: r.createdAt })),
       ].sort((a, b) => new Date(b._sortAt).getTime() - new Date(a._sortAt).getTime());
-      cursor = advanceRawCursor(batchMerged);
+      const split = advanceSplitCursors(authored, reposts);
+      if (split.post) postCursor = split.post;
+      if (split.repost) repostCursor = split.repost;
       collected.push(...notMuted(batchMerged));
       if (authored.length < BATCH_SIZE && reposts.length < BATCH_SIZE) break;
     }
@@ -1341,30 +1378,41 @@ export async function GET(req: Request) {
     // 複合カーソル (createdAt, id): 同一ミリ秒に複数投稿があると
     // createdAt < cursor だけでは境界の投稿が欠落する。id を第2キーにして
     // (createdAt, id) のタプルで辿る。orderBy も同じ2キーに揃える。
-    let cursor: { createdAt: Date; id: string } | null = { createdAt: cursorDate, id: cursorIdParam || "" };
+    // 2026-11-24 19:41 #5: 投稿用・リポスト用のカーソルを分ける
+    // (advanceSplitCursors)。リポストを混ぜる following のときだけ初回
+    // バッチを両テーブルに inclusive (createdAt <= T) で当てる
+    // (recommended 分岐の注記を参照)。close / all はリポストを混ぜず
+    // cursorId が常に投稿 id のため、従来通り排他的カーソルを使う。
+    let postCursor: { createdAt: Date; id: string } | null = { createdAt: cursorDate, id: cursorIdParam || "" };
+    let repostCursor: { createdAt: Date; id: string } | null = postCursor;
+    let firstBatch = withReposts;
     const collected: any[] = [];
     for (let b = 0; b < MAX_BATCHES && collected.length < COLLECT_TARGET; b++) {
       const [found, foundReposts] = await Promise.all([
         prisma.post.findMany({
-          where: { ...where, ...cursorWhereFor(cursor) },
+          where: { ...where, ...cursorWhereFor(postCursor, firstBatch) },
           orderBy: [{ createdAt: "desc" }, { id: "desc" }],
           take: BATCH_SIZE,
           include: includeWithMe,
         }),
         withReposts
           ? fetchFeedReposts(
-              cursor,
+              repostCursor,
               BATCH_SIZE,
               [
                 ...(boostedAnnouncementIds.length > 0 ? [{ id: { notIn: boostedAnnouncementIds } }] : []),
                 ...genericRepostExtraPostAnd,
-              ]
+              ],
+              firstBatch
             )
           : Promise.resolve([]),
       ]);
+      firstBatch = false;
       if (found.length === 0 && foundReposts.length === 0) break;
       const batchMerged = foundReposts.length > 0 ? mergeFeedPosts(found, foundReposts) : found;
-      cursor = advanceRawCursor(batchMerged);
+      const split = advanceSplitCursors(found, foundReposts);
+      if (split.post) postCursor = split.post;
+      if (split.repost) repostCursor = split.repost;
       collected.push(...notMuted(batchMerged));
       if (found.length < BATCH_SIZE && foundReposts.length < BATCH_SIZE) break;
     }
@@ -1390,7 +1438,10 @@ export async function GET(req: Request) {
     const repostExtraPostAnd: any[] = [];
     if (announcements.length > 0) repostExtraPostAnd.push({ id: { notIn: announcements.map((a) => a.id) } });
     const need = COLLECT_TARGET - visibleAnnouncements.length;
-    let cursor: { createdAt: Date; id: string } | null = null;
+    // 2026-11-24 19:41 #5: 投稿用・リポスト用のカーソルを分ける
+    // (advanceSplitCursors)。初回ページはカーソル無しのため inclusive は不要。
+    let postCursor: { createdAt: Date; id: string } | null = null;
+    let repostCursor: { createdAt: Date; id: string } | null = null;
     const collected: any[] = [];
     for (let b = 0; b < MAX_BATCHES && collected.length < need; b++) {
       const [fill, foundReposts] = await Promise.all([
@@ -1405,17 +1456,19 @@ export async function GET(req: Request) {
           where: {
             ...where,
             ...(announcements.length > 0 ? { id: { notIn: announcements.map((a) => a.id) } } : {}),
-            ...cursorWhereFor(cursor),
+            ...cursorWhereFor(postCursor),
           },
           orderBy: [{ createdAt: "desc" }, { id: "desc" }],
           take: BATCH_SIZE,
           include: includeWithMe,
         }),
-        withReposts ? fetchFeedReposts(cursor, BATCH_SIZE, [...repostExtraPostAnd, ...genericRepostExtraPostAnd]) : Promise.resolve([]),
+        withReposts ? fetchFeedReposts(repostCursor, BATCH_SIZE, [...repostExtraPostAnd, ...genericRepostExtraPostAnd]) : Promise.resolve([]),
       ]);
       if (fill.length === 0 && foundReposts.length === 0) break;
       const batchMerged = foundReposts.length > 0 ? mergeFeedPosts(fill, foundReposts) : fill;
-      cursor = advanceRawCursor(batchMerged);
+      const split = advanceSplitCursors(fill, foundReposts);
+      if (split.post) postCursor = split.post;
+      if (split.repost) repostCursor = split.repost;
       collected.push(...notMuted(batchMerged));
       if (fill.length < BATCH_SIZE && foundReposts.length < BATCH_SIZE) break;
     }

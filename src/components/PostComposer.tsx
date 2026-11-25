@@ -21,7 +21,7 @@ import ReplyPolicyPicker, { ReplyPolicy } from "./ReplyPolicyPicker";
 import PollComposer, { DEFAULT_POLL, PollComposerValue } from "./PollComposer";
 import DraftsMenu, { DraftRecord } from "./DraftsMenu";
 import { getAttachmentKind, getAttachmentFileName } from "@/lib/attachments";
-import { uploadAttachments } from "@/lib/upload";
+import { uploadAttachments, fileSignature } from "@/lib/upload";
 import { type AttachmentMeta } from "@/lib/videoLimits";
 
 const fetcher = (u: string) => fetch(u).then(r => r.json());
@@ -32,6 +32,14 @@ const clampVisibility = (v: Visibility, max?: Visibility): Visibility => {
   if (!max) return v;
   const i = Math.max(VISIBILITY_ORDER.indexOf(v), VISIBILITY_ORDER.indexOf(max));
   return VISIBILITY_ORDER[i < 0 ? 0 : i];
+};
+
+// 2026-11-24 1941 #11: 予約パネルの datetime-local 用ローカル時刻変換。
+// toISOString() はUTCのため JST では約9時間ずれる。scheduled/page.tsx の
+// toLocalInputValue と同じくローカル getters で組み立てる。
+const toLocalInputValue = (d: Date): string => {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 };
 
 type QuoteTarget = {
@@ -104,6 +112,35 @@ export default function PostComposer({
   // タイマーを破棄し世代を進めることで、投稿済み内容が下書きとして復活しないようにする。
   const autoDraftTimerRef = useRef<number | null>(null);
   const draftGenRef = useRef(0);
+  // 2026-11-24 1941 #14: 添付済みファイルの署名 (name+size+lastModified)
+  // →URL の対応表。同じファイルを2回選ぶ／貼る重複添付を弾く。
+  // ImageUploadButton と handlePastedFiles で共有する (URL は毎回変わるため
+  // 比較に使えない)。添付を外したら対応する署名も消す (選び直せるように)。
+  const mainSignatureMapRef = useRef<Map<string, string>>(new Map());
+  const extraSignatureMapsRef = useRef<Map<number, Map<string, string>>>(new Map());
+  const getExtraSignatureMap = (i: number): Map<string, string> => {
+    let m = extraSignatureMapsRef.current.get(i);
+    if (!m) { m = new Map(); extraSignatureMapsRef.current.set(i, m); }
+    return m;
+  };
+  const forgetUrlsFromMap = (map: Map<string, string>, urls: string[]) => {
+    for (const [sig, url] of Array.from(map.entries())) {
+      if (urls.includes(url)) map.delete(sig);
+    }
+  };
+  // 追加分を1件消す・送信後に残りを詰めるとき、添付署名表の index も追従させる。
+  const reindexExtraSignatureMaps = (removedIndex: number) => {
+    const next = new Map<number, Map<string, string>>();
+    for (const [k, v] of extraSignatureMapsRef.current.entries()) {
+      if (k < removedIndex) next.set(k, v);
+      else if (k > removedIndex) next.set(k - 1, v);
+    }
+    extraSignatureMapsRef.current = next;
+  };
+  const clearSignatureMaps = () => {
+    mainSignatureMapRef.current.clear();
+    extraSignatureMapsRef.current.clear();
+  };
   // 2026-11-23 日次 #9: スレッド追加の途中失敗後、再試行で連鎖が切れないよう
   // 最後に成功した投稿 ID を保持する (次の送信で残りの追加分はここへの返信になる)。
   const [resumeThreadId, setResumeThreadId] = useState<string | null>(null);
@@ -154,8 +191,15 @@ export default function PostComposer({
 
   // GIF ピッカーで選んだ GIF を画像添付として追加する（最大4件）。
   const addGif = (gif: { url: string; title: string }) => {
-    // 日次 11-16 #4: 投票と画像は同時に付けられない。GIF 追加時は投票を外す。
-    if (poll) setPoll(null);
+    // 日次 11-16 #4: 投票と画像は同時に付けられない。
+    // 2026-11-24 1941 #12: 投票がある状態で GIF を選んでも投票を無言で
+    // 消さない (トーストで断る)。投票ボタン側でピッカーを閉じるのが主対策で、
+    // こちらはどの経路から来ても作りかけの投票が消えないためのガード。
+    if (poll) {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "投票付きの投稿にGIFは付けられません", kind: "discord" } }));
+      setShowGif(false);
+      return;
+    }
     // 2026-11-23 1141 #11: 同じ GIF を 2 回選んでも重複して添付しない。
     // 2026-11-23 0341 #19: 4 件の状態で選んでも無言で消えないよう知らせる。
     if (images.includes(gif.url)) {
@@ -191,12 +235,38 @@ export default function PostComposer({
       window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "画像は4枚までです", kind: "discord" } }));
       return;
     }
-    const { urls, errors, meta, warnings } = await uploadAttachments(files, "posts", slots);
+    // 2026-11-24 1941 #14: 同じファイルを2回貼る／選ぶ重複を弾く。署名は
+    // name+size+lastModified (URL は毎回変わるため比較に使えない)。
+    // ボタン経路と署名表を共有するため、ボタンで付けたファイルもここで弾ける。
+    const sigMap = target ? getExtraSignatureMap(target.index) : mainSignatureMapRef.current;
+    const newFiles: File[] = [];
+    const seenInBatch = new Set<string>();
+    let dupCount = 0;
+    for (const f of files) {
+      const sig = fileSignature(f);
+      if (sigMap.has(sig) || seenInBatch.has(sig)) { dupCount++; continue; }
+      seenInBatch.add(sig);
+      newFiles.push(f);
+    }
+    if (newFiles.length === 0) {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "このファイルは既に追加されています", kind: "discord" } }));
+      return;
+    }
+    if (dupCount > 0) {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "重複するファイルは追加しませんでした", kind: "discord" } }));
+    }
+    const { urls, errors, meta, warnings, succeededFiles } = await uploadAttachments(newFiles, "posts", slots);
     if (warnings.length > 0) setVideoWarning(warnings[0]);
     if (errors.length > 0) {
       window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: errors[0], kind: "discord" } }));
     }
     if (urls.length > 0) {
+      // 2026-11-24 1941 #14: 成功したファイルだけ署名を登録する
+      // (失敗したものは選び直せる)。urls と succeededFiles は同順。
+      succeededFiles.forEach((f, i) => {
+        const url = urls[i];
+        if (url) sigMap.set(fileSignature(f), url);
+      });
       if (target) {
         const i = target.index;
         updateExtra(i, {
@@ -298,6 +368,10 @@ export default function PostComposer({
     }
     setContent(d.content || "");
     setImages(d.images || []);
+    // 2026-11-24 1941 #14: 復元した画像は URL のみで元ファイルの署名が分から
+    // ないため署名表を空にする (復元画像と同一ファイルの再添付は検出できない
+    // が、誤って弾くよりまし。復元後の新規添付同士の重複は引き続き防ぐ)。
+    clearSignatureMaps();
     // 日次 11-16 #1: 動画メタデータと alt テキストも復元する。
     // DraftRecord の型にはまだ無いため any で読む。
     const draftMeta = (d as any).attachmentMeta;
@@ -372,13 +446,6 @@ export default function PostComposer({
     if (!canSubmit || submittingRef.current) return;
     submittingRef.current = true;
     setLoading(true);
-    // 2026-11-23 1141 #7: 投稿成功時に進行中の自動保存タイマーを破棄し、
-    // 世代を進める (タイマー発火後の応答も破棄される)。
-    if (autoDraftTimerRef.current !== null) {
-      window.clearTimeout(autoDraftTimerRef.current);
-      autoDraftTimerRef.current = null;
-    }
-    draftGenRef.current += 1;
     try {
       const finalContent = runChatCommand(content) ?? content;
       // 2026-11-20 11:41 連続スイープ #21: 展開後の文字数で 500 字制限を判定する
@@ -416,11 +483,23 @@ export default function PostComposer({
           return;
         }
       }
+      // 2026-11-24 1941 #13: 投稿成功が確定したここで初めて自動保存タイマーを
+      // 破棄し世代を進める (1141 #7 の意図はそのまま)。失敗時の return では
+      // タイマーが残るため、自動下書きは次回入力を待たず 8 秒後に再保存される。
+      // スレッド追加分の失敗はメイン投稿の成功に含めない (残り分は入力欄に残る)。
+      if (autoDraftTimerRef.current !== null) {
+        window.clearTimeout(autoDraftTimerRef.current);
+        autoDraftTimerRef.current = null;
+      }
+      draftGenRef.current += 1;
       // 投稿APIは consumeDraftId 1件だけを削除する。復元した下書きを投稿した
       // 場合、別行の自動下書きが残るため、異なるIDがあればここで一緒に消す。
       const leftoverDraftId = consumeDraftId && autoDraftIdRef.current && consumeDraftId !== autoDraftIdRef.current ? autoDraftIdRef.current : null;
-      setContent(""); setImages([]); setAttachmentMeta([]); setVideoWarning(null); setPoll(null); setIsSensitive(false); setQuoteMode("normal");
+      // 2026-11-25 0341 #1: 引用も消す (schedulePost と同じ)。無いと次投稿に同じ引用が黙って付く。
+      setContent(""); setImages([]); setAttachmentMeta([]); setVideoWarning(null); setPoll(null); setIsSensitive(false); setQuoteMode("normal"); setQuoteDraft(null); setAltByUrl({});
       setVisibility(defaultVisibility); setReplyPolicy("everyone"); setConsumeDraftId(null);
+      // 2026-11-24 1941 #14: メインの添付が消えたので署名も消す (次回また選べる)。
+      mainSignatureMapRef.current.clear();
       autoDraftIdRef.current = null; lastSavedRef.current = "";
       if (leftoverDraftId) {
         fetch(`/api/drafts?ids=${encodeURIComponent(leftoverDraftId)}`, { method: "DELETE" }).catch(() => {});
@@ -467,6 +546,16 @@ export default function PostComposer({
         }
       }
       setExtras(failedIndex === -1 ? [] : extras.slice(failedIndex));
+      // 2026-11-24 1941 #14: 投稿済みの追加分の署名を消し、残った分の index を詰める。
+      if (failedIndex === -1) {
+        extraSignatureMapsRef.current.clear();
+      } else {
+        const nextExtraMaps = new Map<number, Map<string, string>>();
+        for (const [k, v] of extraSignatureMapsRef.current.entries()) {
+          if (k >= failedIndex) nextExtraMaps.set(k - failedIndex, v);
+        }
+        extraSignatureMapsRef.current = nextExtraMaps;
+      }
       // 2026-11-23 日次 #9: 途中で失敗したら最後の成功投稿 ID を保持し、
       // 再試行時に残りをその返信として送れるようにする。全て成功したら消す。
       setResumeThreadId(failedIndex === -1 ? null : threadParentId);
@@ -482,13 +571,6 @@ export default function PostComposer({
   };
 
   const schedulePost = async () => {
-    // 2026-11-23 1141 #7: 予約成功時も自動下書きのタイマー／世代を進める
-    // (submit と同じく投稿済み内容の下書き復活を防ぐ)。
-    if (autoDraftTimerRef.current !== null) {
-      window.clearTimeout(autoDraftTimerRef.current);
-      autoDraftTimerRef.current = null;
-    }
-    draftGenRef.current += 1;
     // 2026-11-20 11:41 連続スイープ #15: submit と同じく ref ロックで二重送信を防ぐ
     // (loading は state のため再描画前の連打を防げない)。成功・失敗いずれも finally で解除する。
     if (!scheduledAt || loading || scheduleRef.current) return;
@@ -519,10 +601,20 @@ export default function PostComposer({
         window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: data.error || "予約に失敗しました。", kind: "discord" } }));
         return;
       }
+      // 2026-11-24 1941 #13: 予約成功が確定したここで初めて自動保存タイマーを
+      // 破棄し世代を進める (1141 #7 の意図はそのまま)。失敗時の return では
+      // タイマーが残るため、自動下書きは次回入力を待たず 8 秒後に再保存される。
+      if (autoDraftTimerRef.current !== null) {
+        window.clearTimeout(autoDraftTimerRef.current);
+        autoDraftTimerRef.current = null;
+      }
+      draftGenRef.current += 1;
       // 予約は consumeDraftId を送らないため、復元分・自動分とも残る。両方消す。
       const draftIdsToDelete = [consumeDraftId, autoDraftIdRef.current].filter(Boolean) as string[];
       setContent(""); setImages([]); setAttachmentMeta([]); setVideoWarning(null); setPoll(null); setIsSensitive(false); setQuoteMode("normal");
       setQuoteDraft(null); setAltByUrl({});
+      // 2026-11-24 1941 #14: 予約で添付が消えたので署名も消す。
+      mainSignatureMapRef.current.clear();
       setVisibility(defaultVisibility); setReplyPolicy("everyone"); setConsumeDraftId(null);
       autoDraftIdRef.current = null; lastSavedRef.current = "";
       if (draftIdsToDelete.length > 0) {
@@ -616,6 +708,8 @@ export default function PostComposer({
                     type="button"
                     onClick={() => {
                       const removed = images[i];
+                      // 2026-11-24 1941 #14: 外した添付の署名も消す (選び直せるように)。
+                      forgetUrlsFromMap(mainSignatureMapRef.current, [removed]);
                       setImages(prev => prev.filter((_, j) => j !== i));
                       setAttachmentMeta(prev => prev.filter((m) => m.url !== removed));
                       setAltByUrl((prev) => { const next = { ...prev }; delete next[removed]; return next; });
@@ -688,7 +782,7 @@ export default function PostComposer({
           <div key={i} className="mt-2 rounded-2xl border border-app p-3">
             <div className="flex items-center justify-between mb-1">
               <span className="text-xs text-muted">{i + 2}件目</span>
-              <button type="button" onClick={() => setExtras((prev) => prev.filter((_, j) => j !== i))} className="text-muted hover:text-primary" title="この投稿を削除">
+              <button type="button" onClick={() => { setExtras((prev) => prev.filter((_, j) => j !== i)); reindexExtraSignatureMaps(i); }} className="text-muted hover:text-primary" title="この投稿を削除">
                 <X size={14} />
               </button>
             </div>
@@ -709,12 +803,15 @@ export default function PostComposer({
                 setImages={(action: any) => {
                   const next: string[] = typeof action === "function" ? action(ex.images) : action;
                   // 画像を外した分はメタ・alt も一緒に消す (メインの削除ボタンと同じ)。
+                  // 2026-11-24 1941 #14: 外された添付の署名も消す。
+                  forgetUrlsFromMap(getExtraSignatureMap(i), ex.images.filter((u) => !next.includes(u)));
                   updateExtra(i, {
                     images: next,
                     attachmentMeta: (ex.attachmentMeta || []).filter((m) => next.includes(m.url)),
                     altByUrl: Object.fromEntries(Object.entries(ex.altByUrl || {}).filter(([url]) => next.includes(url))),
                   });
                 }}
+                signatureMap={getExtraSignatureMap(i)}
                 onMeta={(meta) => updateExtra(i, { attachmentMeta: [...(ex.attachmentMeta || []), ...meta] })}
                 onVideoWarning={(w) => setVideoWarning(w)}
               />
@@ -756,9 +853,12 @@ export default function PostComposer({
                 // 日次 11-16 #4: 投票と画像は同時に付けられない。画像追加時は投票を外す。
                 const next: string[] = typeof action === "function" ? action(images) : action;
                 if (next.length > 0) setPoll(null);
+                // 2026-11-24 1941 #14: 外された添付の署名も消す (選び直せるように)。
+                forgetUrlsFromMap(mainSignatureMapRef.current, images.filter((u) => !next.includes(u)));
                 setImages(next);
               }}
               className="x-tool-btn"
+              signatureMap={mainSignatureMapRef.current}
               // 2026-11-23 日次 #7: 本体の大きなプレビューと 2 重になるため、
               // ツールバー側の 80px サムネイル列は出さない。
               showPreview={false}
@@ -788,7 +888,11 @@ export default function PostComposer({
             {!parentId && (
               <button
                 type="button"
-                onClick={() => setPoll(poll ? null : { ...DEFAULT_POLL })}
+                // 2026-11-24 1941 #12: 投票を追加するとき開いている GIF ピッカーを
+                // 閉じる (開いたまま投票→GIF選択で作りかけの投票が消えるのを防ぐ)。
+                // GIF ボタンは投票があると disabled なので、閉じておけば addGif に
+                // 投票付きで到達する経路は残らない。addGif 側のトースト拒否はガード。
+                onClick={() => { setShowGif(false); setPoll(poll ? null : { ...DEFAULT_POLL }); }}
                 disabled={images.length > 0}
                 className={`x-tool-btn x-tool-poll ${poll ? "active" : ""}`}
                 title={images.length > 0 ? "画像付きの投稿に投票は付けられません" : poll ? "投票を削除" : "投票を追加"}
@@ -845,8 +949,8 @@ export default function PostComposer({
                       type="datetime-local"
                       className="input w-full"
                       value={scheduledAt}
-                      min={new Date(Date.now() + 60_000).toISOString().slice(0, 16)}
-                      max={new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().slice(0, 16)}
+                      min={toLocalInputValue(new Date(Date.now() + 60_000))}
+                      max={toLocalInputValue(new Date(Date.now() + 30 * 24 * 60 * 60 * 1000))}
                       onChange={(e) => setScheduledAt(e.target.value)}
                     />
                     <div className="text-xs text-muted">30日先まで予約できます。指定時刻になると自動で投稿されます。</div>

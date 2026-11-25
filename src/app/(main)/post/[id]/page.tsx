@@ -196,9 +196,12 @@ export default function PostThreadPage() {
   // (ライブ追加分が再取得で先頭ページに入った場合)。
   // 2026-11-21 B8 #1: ライブ追加分はブロック／ミュート／ミュートワードでも
   // 絞る（設定を変えた後に届いた分が残らないように）。
+  // 2026-11-24 19:41 #7: 先頭ページ (post?.replies) にも同じ
+  // isHiddenReply を掛ける。従来は extraReplies にしか掛かっておらず、
+  // ミュートワード／「興味なし」対象の返信が先頭 100 件には素通りしていた。
   const allReplies = useMemo(() => {
     const seen = new Set<string>();
-    return [...(post?.replies || []), ...extraReplies.filter((r: any) => !isHiddenReply(r, replyFilter))].filter((r: any) => {
+    return [...(post?.replies || []).filter((r: any) => !isHiddenReply(r, replyFilter)), ...extraReplies.filter((r: any) => !isHiddenReply(r, replyFilter))].filter((r: any) => {
       if (seen.has(r.id)) return false;
       seen.add(r.id);
       return true;

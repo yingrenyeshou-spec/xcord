@@ -103,6 +103,11 @@ export function useScrollMemory(
 
     let frame = 0;
     const onScroll = () => {
+      // 2026-11-25 0341 #3: 読込中 (ready===false・スケルトン表示中) は
+      // 一覧が約300pxに縮んで scrollTop が 0 にクランプされるため、
+      // そのスクロールを保存すると移動先タブの保存位置が 0 で上書きされる。
+      // 復元してよいタイミング (ready===true) のスクロールだけ保存する。
+      if (!ready) return;
       if (frame) return;
       frame = requestAnimationFrame(() => {
         frame = 0;

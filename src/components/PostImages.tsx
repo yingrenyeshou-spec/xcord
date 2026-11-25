@@ -1,6 +1,6 @@
 "use client";
 import { useState } from "react";
-import { FileText, Maximize2 } from "lucide-react";
+import { FileText, Maximize2, Mic } from "lucide-react";
 import { getAttachmentKind, getAttachmentFileName } from "@/lib/attachments";
 import { isAllowedPostImageUrl, optimizedImageUrl } from "@/lib/imagekitUrl";
 import { findAttachmentMeta, type AttachmentMeta } from "@/lib/videoLimits";
@@ -124,6 +124,13 @@ export default function PostImages({ images, rounded = "rounded-lg", meta }: { i
               onExpand={() => setOpenIndex(0)}
             />
           )}
+          {kind === "audio" && (
+            <div className="w-full px-4 py-5 flex flex-col items-center gap-2">
+              <Mic size={22} className="text-muted" />
+              <audio controls src={safeImages[0]} preload="metadata" className="w-full max-w-md" onClick={(e) => e.stopPropagation()} />
+              <span className="text-xs text-muted truncate max-w-full">{getAttachmentFileName(safeImages[0])}</span>
+            </div>
+          )}
           {kind === "file" && (
             <div className="flex items-center gap-2 text-muted py-8">
               <FileText size={20} />
@@ -165,6 +172,13 @@ export default function PostImages({ images, rounded = "rounded-lg", meta }: { i
                 className="w-full h-full object-cover bg-black"
                 onExpand={() => setOpenIndex(i)}
               />
+            )}
+            {getAttachmentKind(img) === "audio" && (
+              <div className="w-full h-full flex flex-col items-center justify-center gap-1 text-muted px-2">
+                <Mic size={20} />
+                <audio controls src={img} preload="metadata" className="w-full max-w-[180px]" onClick={(e) => e.stopPropagation()} />
+                <span className="text-[10px] truncate w-full text-center">{getAttachmentFileName(img)}</span>
+              </div>
             )}
             {getAttachmentKind(img) === "file" && (
               <div className="w-full h-full flex flex-col items-center justify-center gap-1 text-muted px-2">
