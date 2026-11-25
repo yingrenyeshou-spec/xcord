@@ -621,7 +621,7 @@ html.rose {
 }
 
 .press-scale { transition: transform .12s cubic-bezier(.34,1.56,.64,1); }
-.press-scale:active { transform: scale(.94); }
+.press-scale:active { transform: scale(.96); } /* N-16 (B班 2026-11-24): .94→.96 に統一（.btn と同じ値） */
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
@@ -831,6 +831,7 @@ html[data-ui-mode="x"] textarea.input {
   scroll-snap-type: x proximity;
 }
 .mobile-server-item {
+  position: relative;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -843,7 +844,8 @@ html[data-ui-mode="x"] textarea.input {
   position: relative;
   width: 44px;
   height: 44px;
-  border-radius: 16px;
+  /* B班 2026-11-24: 本家と同じく通常は丸、ホバー/選択中は角丸16pxのスクイークルに変形する。 */
+  border-radius: 50%;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -854,11 +856,29 @@ html[data-ui-mode="x"] textarea.input {
   overflow: hidden;
   transition: border-radius .15s ease;
 }
+.mobile-server-item:hover .mobile-server-avatar,
+.mobile-server-item.is-active .mobile-server-avatar {
+  border-radius: 16px;
+}
 .mobile-server-item:active .mobile-server-avatar {
   border-radius: 22px;
 }
-.mobile-server-avatar.is-unread {
-  box-shadow: 0 0 0 2px var(--accent);
+/* B班 2026-11-24: 未読・選択中の白ピル（アバター下端に重ねる。本家のレールピルと同じ形）。
+   従来のアクセント色リングは本家に無い表現のため廃止。 */
+.mobile-server-pill {
+  position: absolute;
+  left: 50%;
+  bottom: 13px;
+  transform: translateX(-50%);
+  width: 8px;
+  height: 4px;
+  border-radius: 2px;
+  background: #fff;
+  z-index: 1;
+  pointer-events: none;
+}
+.mobile-server-pill.is-active {
+  width: 16px;
 }
 .mobile-server-avatar-action {
   color: var(--text-muted);
@@ -1141,6 +1161,9 @@ html[data-ui-mode="hybrid"] .server-rail {
 .server-rail-item:hover .server-rail-pill { height: 20px; opacity: 1; }
 .server-rail-item.is-unread .server-rail-pill { height: 8px; opacity: 1; }
 .server-rail-item.is-active .server-rail-pill { height: 40px; opacity: 1; }
+/* N-16 (B班 2026-11-24): レールアイコンの押下も scale(.96) に統一（.btn と同じ値）。 */
+.server-rail-item > a:active,
+.server-rail-item > button:active { transform: scale(.96); }
 
 /* メンションバッジ: Discord式に右下へ。レール背景色の縁取りで切り抜き感を出す。 */
 .rail-mention-badge {
@@ -1152,7 +1175,7 @@ html[data-ui-mode="hybrid"] .server-rail {
   padding: 0 4px;
   border-radius: 999px;
   border: 2px solid var(--bg-tertiary);
-  background: #ef4444;
+  background: #f23f42; /* B班 2026-11-24: 本家の赤 (#f23f42) に統一（旧 #ef4444） */
   color: #fff;
   font-size: 10px;
   font-weight: 700;
@@ -1193,8 +1216,8 @@ html[data-ui-mode="hybrid"] .rail-mention-badge {
   border-bottom: 1px solid rgba(0,0,0,0.22);
   box-shadow: 0 1px 0 rgba(0,0,0,0.06);
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
-  font-weight: 700;
-  font-size: 15px;
+  font-weight: 600; /* N-03 (B班 2026-11-24 後半): 本家は 16px/600（旧 700） */
+  font-size: 16px; /* N-03 (B班 2026-11-24): サーバー名 15px→16px（本家 16px/600） */
   letter-spacing: -0.01em;
   background-size: cover;
   background-position: center;
@@ -1226,12 +1249,10 @@ html[data-ui-mode="hybrid"] .rail-mention-badge {
 .channel-category-heading {
   display: flex; align-items: center; justify-content: space-between;
   padding: 16px 6px 2px 6px;
-  font-size: 11px;
+  font-size: 12px; /* N-03/N-21 (B班 2026-11-24): カテゴリ見出し 11px→12px（本家 12px/700） */
   font-weight: 700;
   text-transform: uppercase;
-  letter-spacing: 0.06em;
-  letter-spacing: .04em;
-  text-transform: uppercase;
+  letter-spacing: .02em; /* N-21: .06em/.04em の重複指定を本家の .02em に整理 */
   color: var(--text-muted);
   user-select: none;
 }
@@ -1239,6 +1260,8 @@ html[data-ui-mode="hybrid"] .rail-mention-badge {
   transition: transform .15s ease;
 }
 .channel-category-heading.collapsed .chev { transform: rotate(-90deg); }
+/* B班 2026-11-24: カテゴリ見出しのホバーで名前を明るくする（本家と同じ）。 */
+.channel-category-heading:hover { color: var(--text-primary); }
 
 .channel-row-wrap {
   position: relative;
@@ -1248,7 +1271,7 @@ html[data-ui-mode="hybrid"] .rail-mention-badge {
   display: flex; align-items: center; gap: 6px;
   padding: 6px 8px;
   border-radius: 4px;
-  font-size: 14px;
+  font-size: 16px; /* N-03 (B班 2026-11-24): チャンネル名 14px→16px（本家 16px/500） */
   line-height: 20px;
   color: var(--text-muted);
   font-weight: 500;
@@ -1267,19 +1290,35 @@ html[data-ui-mode="hybrid"] .rail-mention-badge {
   color: var(--text-primary);
   font-weight: 600;
 }
+/* B班 2026-11-24: 未読は丸ドットではなく本家と同じ白ピル（左端、幅4px・高さ8px）。
+   丸ドットは xcored 独自表現だったため、レールの server-rail-pill と同じ形に統一。 */
 .channel-unread-dot {
   position: absolute;
-  left: -4px;
+  left: -8px;
   top: 50%;
-  width: 8px;
+  width: 4px;
   height: 8px;
-  border-radius: 9999px;
-  background: var(--text-primary);
+  border-radius: 0 4px 4px 0;
+  background: #fff;
   transform: translateY(-50%) scale(0);
   transition: transform .18s cubic-bezier(.34,1.56,.64,1);
   pointer-events: none;
 }
 .channel-row-wrap.is-unread .channel-unread-dot { transform: translateY(-50%) scale(1); }
+/* B班 2026-11-24: ドラッグ中の挿入ライン（本家と同じく行の上/下に2pxのアクセント線）。
+   従来の ring ハイライトだけでは「どこに入るか」が分からなかった。 */
+.channel-insert-line {
+  position: absolute;
+  left: 4px;
+  right: 4px;
+  height: 2px;
+  background: var(--accent);
+  border-radius: 2px;
+  z-index: 2;
+  pointer-events: none;
+}
+.channel-insert-line.is-before { top: -1px; }
+.channel-insert-line.is-after { bottom: -1px; }
 .channel-row .row-badge {
   margin-left: auto;
   min-width: 16px;
@@ -1819,6 +1858,11 @@ html[data-ui-mode="x"] .chat-composer:has(.chat-composer-reply) { border-radius:
 .chat-composer-send:hover { filter: brightness(1.08); }
 .chat-composer-send:active { transform: scale(.92); }
 .chat-composer-send:disabled { opacity: .5; cursor: not-allowed; }
+
+/* N-05: デスクトップ幅では送信ボタンを隠す（本家Discordと同じ。Enterで送信）。狭い画面では残す。 */
+@media (min-width: 768px) {
+  .channel-composer .chat-composer-send { display: none; }
+}
 .chat-composer-attachments,
 .chat-composer-reply {
   padding: 8px 12px;
@@ -2875,7 +2919,7 @@ html[data-ui-mode="hybrid"] .discord-chat-shell {
   .channel-row {
     min-height: 36px;
     padding: 8px 8px;
-    font-size: 15px;
+    font-size: 16px; /* N-03 (B班 2026-11-24): モバイルも 15px→16px に統一 */
   }
   .channel-category-heading {
     padding: 14px 4px 4px 6px;
@@ -3022,7 +3066,7 @@ html[data-ui-mode="x"] .reply-scroll-item:last-child::after {
 }
 .channel-header-safe > button:active,
 .channel-header-safe > div button:active {
-  transform: scale(.94);
+  transform: scale(.96); /* N-16 (B班 2026-11-24): .94→.96 に統一 */
 }
 
 .mobile-nav {
@@ -3061,7 +3105,13 @@ button, a, input, textarea, select {
 
 .post-shell:hover { background: color-mix(in srgb, var(--bg-secondary) 65%, transparent); }
 
-.post-shell:active, .channel-row:active, .member-row:active { transform: translateY(0.5px); }
+/* N-16 (B班 2026-11-24): チャンネル行の押下は translateY ではなく scale(.96) に統一
+   （.btn・.press-scale と同じ値。投稿カードとメンバー行は C班担当のため従来のまま残す）。 */
+.channel-row:active { transform: scale(.96); }
+/* N-16 (B班 2026-11-24 後半): サイドバーのナビ項目の押下も scale(.96) に統一
+   （.btn・.press-scale・.channel-row と同じ値）。 */
+.nav-item:active { transform: scale(.96); }
+.post-shell:active, .member-row:active { transform: translateY(0.5px); }
 
 .message-row.msg-pop-in, .post-shell.post-live-in {
   animation: xcordLiveIn 420ms var(--motion-spring) both;
@@ -3508,7 +3558,7 @@ html[data-ui-mode="hybrid"] .sidebar-compose-btn {
 /* nav-item: アクティブ時の左ライン + ホバー改善 */
 .nav-item {
   position: relative;
-  font-size: 15px;
+  font-size: 16px; /* N-03 (B班 2026-11-24 後半): サイドバー項目 15px→16px（本家 16px） */
   font-weight: 500;
   letter-spacing: -0.01em;
 }
@@ -3719,6 +3769,43 @@ html[data-ui-mode="hybrid"] .server-rail {
   width: 2px;
   background: var(--panel-border);
   border-radius: 1px;
+}
+
+/* ------- N-06: gg sans（ユーザー提供の実ファイル。Discordモード限定で使用） ------- */
+@font-face {
+  font-family: "gg sans";
+  src: url("/fonts/ggsans-normal-400.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "gg sans";
+  src: url("/fonts/ggsans-normal-500.woff2") format("woff2");
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "gg sans";
+  src: url("/fonts/ggsans-normal-600.woff2") format("woff2");
+  font-weight: 600;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "gg sans";
+  src: url("/fonts/ggsans-normal-700.woff2") format("woff2");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "gg sans";
+  src: url("/fonts/ggsans-normal-800.woff2") format("woff2");
+  font-weight: 800;
+  font-style: normal;
+  font-display: swap;
 }
 
 /* ------- ベースラインフォントチューニング ------- */
@@ -4148,6 +4235,46 @@ html[data-ui-mode="discord"], html[data-ui-mode="hybrid"] {
   --discord-bg-2: #2b2d31;
   --discord-bg-3: #313338;
   --discord-hover: rgba(255,255,255,.055);
+}
+
+/* N-01 (B班 2026-11-24): Discord モードだけ本家の3層グレーに配線する。
+   --discord-bg-1/2/3 は定義のみで使用箇所が0件だったため、ここで --bg-* /
+   --text-* に割り当てる（bg-primary=チャット面 #313338、bg-secondary=
+   サイドバー・メンバー一覧 #2b2d31、bg-tertiary=レール #1e1f22）。
+   既定・X・ハイブリッドは :root の青黒のまま変えない。--accent は
+   UiModeApplier がユーザーの設定色でインライン上書きするため、ここでは
+   触らない（既定色 #7c89ff は Blurple 近似）。 */
+html[data-ui-mode="discord"] {
+  --bg-primary: var(--discord-bg-3);
+  --bg-secondary: var(--discord-bg-2);
+  --bg-tertiary: var(--discord-bg-1);
+  --bg-floating: #111214;
+  --surface-glass: rgba(43, 45, 49, 0.86);
+  --panel-border: rgba(255, 255, 255, 0.09);
+  --panel-strong: rgba(255, 255, 255, 0.16);
+  --text-primary: #f2f3f5;
+  --text-muted: #b5bac1;
+}
+
+/* N-01 続き (B班 2026-11-24 後半): hybrid モードは既定モード（フォールバックも
+   hybrid）のため、discord モードだけの配線では既定ユーザーの目に届かない。
+   ただし hybrid 全体を上書きすると X 側（ホームタイムライン等）まで色が変わる
+   ため、サーバー画面のルート要素に付ける .discord-surface の内側だけに限定して
+   同じ3層グレーを当てる。X モードでは付けない（X モードのサーバー画面も対象外）。
+   --discord-bg-1/2/3 は html[data-ui-mode="hybrid"] 側で定義済みのため var() が使える。
+   --accent は UiModeApplier がユーザー設定色でインライン上書きするため触らない。 */
+html[data-ui-mode="hybrid"] .discord-surface,
+html[data-ui-mode="discord"] .discord-surface {
+  font-family: "gg sans", "Noto Sans", "Helvetica Neue", Helvetica, Arial, sans-serif;
+  --bg-primary: var(--discord-bg-3);
+  --bg-secondary: var(--discord-bg-2);
+  --bg-tertiary: var(--discord-bg-1);
+  --bg-floating: #111214;
+  --surface-glass: rgba(43, 45, 49, 0.86);
+  --panel-border: rgba(255, 255, 255, 0.09);
+  --panel-strong: rgba(255, 255, 255, 0.16);
+  --text-primary: #f2f3f5;
+  --text-muted: #b5bac1;
 }
 
 /* プロフィール: バナーは全幅、本文だけ読みやすい最大幅にする */
@@ -4917,7 +5044,7 @@ html[data-ui-mode="discord"] .channel-row {
   border-radius: 4px;
   padding: 0 8px;
   color: #949ba4;
-  font-size: 15px;
+  font-size: 16px; /* N-03 (B班 2026-11-24): Discord モードも 15px→16px に統一 */
   font-weight: 500;
 }
 html[data-ui-mode="discord"] .channel-row:hover {
@@ -5434,12 +5561,13 @@ html[data-ui-mode="hybrid"] .chat-composer:focus-within {
   100% { opacity: 1; transform: translateY(0) scale(1); }
 }
 
-/* --------- 未読チャンネルドット --------- */
+/* --------- 未読チャンネルドット（B班 2026-11-24: 上の定義と同じ白ピルに統一） --------- */
 .channel-unread-dot {
-  left: -4px;
-  width: 8px;
+  left: -8px;
+  width: 4px;
   height: 8px;
-  background: #dbdee1;
+  border-radius: 0 4px 4px 0;
+  background: #fff;
 }
 .channel-row-wrap.is-unread .channel-row {
   color: #fff;

@@ -24,6 +24,12 @@ export function formatFullTime(d: Date): string {
   return `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()} ${hm}`;
 }
 
+/** N-12 (C班 2026-11-24): グループ化行のホバー時刻用。「14:32」のように HH:MM だけを出す。
+    本家は日付を付けず時刻だけを表示する。ツールチップ用の formatFullTime は残す。 */
+export function formatShortTime(d: Date): string {
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
 /** 「─── 2026年7月22日 ───」形式の日付区切りバー */
 export function DiscordDateDivider({ date }: { date: Date | string | number }) {
   const d = new Date(date);

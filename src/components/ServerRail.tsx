@@ -2,7 +2,7 @@
 import Link from "next/link";
 import useSWR from "swr";
 import { usePathname } from "next/navigation";
-import { Home, Plus, Mail, Bell, Settings, Compass, ArrowUp, ArrowDown, FolderPlus, ListOrdered, Trash2, X, MessagesSquare, CheckCheck, BellOff, UserPlus, LogOut, Check } from "lucide-react";
+import { Home, Plus, Mail, Bell, Compass, ArrowUp, ArrowDown, FolderPlus, ListOrdered, Trash2, X, MessagesSquare, CheckCheck, BellOff, UserPlus, LogOut, Check } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { getUiModeSpec } from "@/lib/uiModeSpec";
@@ -40,6 +40,10 @@ export default function ServerRail({ uiMode = "hybrid" }: { uiMode?: string }) {
   const pathname = usePathname();
   const router = useRouter();
   const [showCreate, setShowCreate] = useState(false);
+  // B班 2026-11-24: 切り替えの体感遅延を減らす楽観表示。クリック直後に
+  // 選択状態を付けておき、pathname が変わったら本物の選択状態に譲る。
+  const [pendingServerId, setPendingServerId] = useState<string | null>(null);
+  useEffect(() => { setPendingServerId(null); }, [pathname]);
   const { data: session } = useSession();
   const meId = (session?.user as any)?.id;
   // サーバーアイコンの右クリックメニュー（Discord式）と招待モーダル。
@@ -261,14 +265,30 @@ export default function ServerRail({ uiMode = "hybrid" }: { uiMode?: string }) {
     // Discord式: 新着は左側インジケーター、メンションは赤い数字バッジで表示
     const hasUnread = unread.count > 0;
     const mentionCount = unread.mentions;
-    const isActive = !!pathname?.startsWith(`/servers/${s.id}`);
+    // B班 2026-11-24: 選択は pathname が基本だが、遷移中の1フレームは
+    // クリックした側を先に光らせる（pendingServerId は pathname 変化で消える）。
+    const isActive = !!pathname?.startsWith(`/servers/${s.id}`) || pendingServerId === s.id;
+    // B班 2026-11-24: サーバーを開くときは前回開いていたテキストチャンネルへ
+    // 直行する（/servers/[id] の LoadingScreen → リダイレクトの2段ホップを
+    // 省いてちらつきを減らす）。保存が無い/消えたチャンネルの場合は
+    // チャンネル画面側が /servers/[id] へ戻して先頭チャンネルへ振り分ける。
+    let href = `/servers/${s.id}`;
+    try {
+      const last = typeof window !== "undefined" ? localStorage.getItem(`lastChannel:${s.id}`) : null;
+      if (last) href = `/servers/${s.id}/channels/${last}`;
+    } catch {}
     return (
       <div key={s.id} className={`server-rail-item relative group ${isActive ? "is-active" : ""} ${hasUnread && !isActive ? "is-unread" : ""}`}
         onContextMenu={(e) => { e.preventDefault(); setServerMenu({ x: e.clientX, y: e.clientY, server: s }); }}>
         <span className="server-rail-pill" />
         <Tooltip label={s.name} side="right">
           <Link
-            href={`/servers/${s.id}`}
+            href={href}
+            prefetch
+            onMouseEnter={() => { try { router.prefetch(href); } catch {} }}
+            onFocus={() => { try { router.prefetch(href); } catch {} }}
+            onClick={() => setPendingServerId(s.id)}
+            aria-current={isActive ? "page" : undefined}
             data-unread={hasUnread ? "true" : "false"}
             className={`relative w-11 h-11 md:w-12 md:h-12 rounded-full flex items-center justify-center font-bold cursor-pointer transition-all text-[11px] md:text-base ${isActive
               ? "accent-bg text-white rounded-2xl"
@@ -355,23 +375,25 @@ export default function ServerRail({ uiMode = "hybrid" }: { uiMode?: string }) {
       })}
       <Tooltip label="サーバーを作成" side="right">
         <button onClick={() => setShowCreate(true)}
-          className="w-11 h-11 md:w-12 md:h-12 rounded-full bg-secondary hover:bg-green-600 hover:rounded-2xl transition-all flex items-center justify-center text-green-500 hover:text-white"
+          className="press-scale w-11 h-11 md:w-12 md:h-12 rounded-full bg-secondary hover:bg-green-600 hover:rounded-2xl transition-all flex items-center justify-center text-green-500 hover:text-white"
           aria-label="サーバーを作成">
           <Plus className="w-5 h-5 md:w-[22px] md:h-[22px]" />
         </button>
       </Tooltip>
       <RailButton active={pathname === "/servers/discover"} href="/servers/discover" icon={<Compass size={22} />} title="サーバーを探す" />
       <div className="mt-auto flex flex-col items-center w-full">
+        {/* N-19 (B班 2026-11-24 後半): レール下部の設定ボタンは廃止。本家に無く、
+            設定への導線はユーザーパネル内の歯車と重複していたため。並べ替え・
+            フォルダボタンは残す（フォルダへの割り当て入口はここだけのため削らない）。 */}
         <Tooltip label="サーバーの並べ替え・フォルダ" side="right">
           <button
             onClick={() => setShowOrder((v) => !v)}
-            className={`w-11 h-11 md:w-12 md:h-12 rounded-full flex items-center justify-center transition-all ${showOrder ? "accent-bg text-white rounded-2xl" : "bg-secondary text-muted hover:accent-bg hover:text-white hover:rounded-2xl"}`}
+            className={`press-scale w-11 h-11 md:w-12 md:h-12 rounded-full flex items-center justify-center transition-all ${showOrder ? "accent-bg text-white rounded-2xl" : "bg-secondary text-muted hover:accent-bg hover:text-white hover:rounded-2xl"}`}
             aria-label="サーバーの並べ替え・フォルダ"
           >
             <ListOrdered size={22} />
           </button>
         </Tooltip>
-        <RailButton active={pathname?.startsWith("/settings")} href="/settings" icon={<Settings size={22} />} title="設定" />
       </div>
 
       {/* P2-4: 並び替え・フォルダ編集パネル。レールが狭いためボタン方式の編集画面を
@@ -496,7 +518,9 @@ export default function ServerRail({ uiMode = "hybrid" }: { uiMode?: string }) {
 
 function RailButton({ href, icon, title, active, badge = 0 }: any) {
   return (
-    <div className={`server-rail-item relative ${active ? "is-active" : ""}`}>
+    // B班 2026-11-24: DM/通知の未読はバッジだけでなく白ピルも出す（本家と同じ）。
+    // 従来はバッジだけで、レールの他アイコンと未読表現がバラバラだった。
+    <div className={`server-rail-item relative ${active ? "is-active" : ""} ${badge > 0 && !active ? "is-unread" : ""}`}>
       <span className="server-rail-pill" />
       <Tooltip label={badge > 0 ? `${title}(未読 ${badge}件)` : title} side="right">
         <Link href={href} aria-label={badge > 0 ? `${title} 未読${badge}件` : title}

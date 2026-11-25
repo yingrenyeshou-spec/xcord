@@ -6,7 +6,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import useSWR from "swr";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Plus, Compass, Settings, Sparkles } from "lucide-react";
 import { getUiModeSpec } from "@/lib/uiModeSpec";
@@ -32,6 +32,12 @@ export default function MobileServerStrip({ uiMode = "hybrid" }: { uiMode?: stri
   // キャッシュ読み取りのみ (重複ポーリング防止)。
   const { data: rs } = useReadStatesCached();
   const [showCreate, setShowCreate] = useState(false);
+  // B班 2026-11-24: 今開いているサーバーをストリップ内にスクロールして見せる。
+  // サーバーが多いと選択中が画面外に隠れたままになるため。
+  const activeItemRef = useRef<HTMLAnchorElement | null>(null);
+  useEffect(() => {
+    activeItemRef.current?.scrollIntoView({ behavior: "smooth", inline: "nearest", block: "nearest" });
+  }, [pathname]);
 
   // Xモードでは意図的にDiscord要素(サーバー)を隠す設計を尊重し、ここでは出さない
   if (!spec.showMobileServerStrip) return null;
@@ -60,10 +66,29 @@ export default function MobileServerStrip({ uiMode = "hybrid" }: { uiMode?: stri
           const unread = serverUnread.get(s.id) || { count: 0, mentions: 0 };
           const hasUnread = unread.count > 0;
           const mentionCount = unread.mentions;
+          // B班 2026-11-24: 選択中のサーバーがどれか分かるようにする。
+          // 従来は選択表示が無く、ストリップから今いるサーバーが分からなかった。
+          const isActive = !!pathname?.startsWith(`/servers/${s.id}`);
+          // B班 2026-11-24 後半: レールと同じく前回開いていたテキストチャンネルへ
+          // 直行する（/servers/[id] の概要→リダイレクトの2段ホップを省く）。
+          // 保存が無い/消えた場合はチャンネル画面側が先頭チャンネルへ振り分ける。
+          let href = `/servers/${s.id}`;
+          try {
+            const last = typeof window !== "undefined" ? localStorage.getItem(`lastChannel:${s.id}`) : null;
+            if (last) href = `/servers/${s.id}/channels/${last}`;
+          } catch {}
           return (
-            <Link key={s.id} href={`/servers/${s.id}`} className="mobile-server-item" title={s.name}>
+            <Link
+              key={s.id}
+              ref={isActive ? activeItemRef : undefined}
+              href={href}
+              prefetch
+              aria-current={isActive ? "page" : undefined}
+              className={`mobile-server-item ${isActive ? "is-active" : ""}`}
+              title={s.name}
+            >
               <span
-                className={`mobile-server-avatar ${hasUnread ? "is-unread" : ""}`}
+                className="mobile-server-avatar"
                 style={{ background: s.iconUrl && isAllowedPostImageUrl(s.iconUrl) ? undefined : "var(--bg-tertiary)" }}
               >
                 {/* B1以前の任意ホストアイコンは描画せずイニシャルに落とす。 */}
@@ -75,6 +100,10 @@ export default function MobileServerStrip({ uiMode = "hybrid" }: { uiMode?: stri
                 {mentionCount > 0 && <span className="mobile-server-badge">{mentionCount > 99 ? "99+" : mentionCount}</span>}
                 {mentionCount === 0 && hasUnread && <span className="mobile-server-dot" />}
               </span>
+              {/* B班 2026-11-24: 未読/選択中の白ピル（本家のレールと同じ表現）。 */}
+              {(isActive || hasUnread) && (
+                <span className={`mobile-server-pill ${isActive ? "is-active" : ""}`} aria-hidden="true" />
+              )}
               <span className="mobile-server-label">{s.name}</span>
             </Link>
           );

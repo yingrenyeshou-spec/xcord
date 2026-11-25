@@ -47,7 +47,7 @@ import ServerSearchModal from "@/components/ServerSearchModal";
 import { recordEmojiUse } from "@/lib/recentEmojis";
 import { playUiSound } from "@/lib/uiSounds";
 import { ReplyComposerBanner, ReplyReference } from "@/components/ChatReply";
-import { DiscordDateDivider, formatFullTime, isSameDay } from "@/components/DiscordMessageRow";
+import { DiscordDateDivider, formatFullTime, formatShortTime, isSameDay } from "@/components/DiscordMessageRow";
 import { registerEsc } from "@/lib/escStack";
 import { useVoiceCall } from "@/contexts/VoiceCallContext";
 import { useColumnWidth } from "@/hooks/useColumnWidth";
@@ -289,14 +289,26 @@ export default function ChannelPage() {
   const memberListW = useColumnWidth("xcord:member-list-w", 240);
   const [showInvite, setShowInvite] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
-  const [showServerNotifMenu, setShowServerNotifMenu] = useState(false);
+  // N-02 (B班 2026-11-24): ヘッダーのボタン5個をシェブロン付きドロップダウン1つに
+  // 集約する（本家と同じ構成）。各ボタンの機能はメニュー内に残す。
+  const [showServerMenu, setShowServerMenu] = useState(false);
+  const [showServerMenuNotif, setShowServerMenuNotif] = useState(false);
   const [showEvents, setShowEvents] = useState(false);
+  useEffect(() => {
+    if (!showServerMenu) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") { setShowServerMenu(false); setShowServerMenuNotif(false); }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [showServerMenu]);
 
   // サーバー/チャンネルの通知レベル（/api/read-states の mutes から読む）。
   const serverMuteEntry = (readStates as any)?.mutes?.servers?.find((s: any) => s.serverId === serverId);
   const serverNotifyLevel = serverMuteEntry?.notifyLevel || "all";
   const setServerNotifyLevel = async (level: "all" | "mentions" | "none") => {
-    setShowServerNotifMenu(false);
+    setShowServerMenu(false);
+    setShowServerMenuNotif(false);
     mutateReadStates((prev: any) => {
       if (!prev) return prev;
       const servers = [...(prev.mutes?.servers || [])];
@@ -781,7 +793,7 @@ export default function ChannelPage() {
   const offlineMembers = memberListBase.filter((m: any) => !memberPresence[m.userId]?.online && matchesMemberQuery(m));
 
   return (
-    <div className="flex-1 flex overflow-hidden" onTouchStart={edgeSwipe.onTouchStart} onTouchMove={edgeSwipe.onTouchMove} onTouchEnd={edgeSwipe.onTouchEnd}>
+    <div className="discord-surface flex-1 flex overflow-hidden" onTouchStart={edgeSwipe.onTouchStart} onTouchMove={edgeSwipe.onTouchMove} onTouchEnd={edgeSwipe.onTouchEnd}>
       {/* チャンネルリスト */}
       <aside
         onTouchStart={closeSwipe.onTouchStart}
@@ -790,71 +802,83 @@ export default function ChannelPage() {
         style={{ "--col-w": `${channelListW.width}px` } as React.CSSProperties}
         className={`fixed inset-y-0 left-0 z-40 w-[86vw] max-w-[320px] bg-secondary flex flex-col border-r border-app transform transition-transform duration-200 md:static md:left-0 md:translate-x-0 md:w-[var(--col-w,240px)] ${showChannels ? "translate-x-0 mobile-channel-drawer-with-rail" : "-translate-x-full md:translate-x-0"}`}>
         <div
-          className={`channel-sidebar-header ${server.bannerUrl ? "has-banner" : ""}`}
+          className={`channel-sidebar-header relative ${server.bannerUrl ? "has-banner" : ""}`}
           style={server.bannerUrl ? { backgroundImage: `linear-gradient(180deg, rgba(0,0,0,.1), rgba(0,0,0,.65)), url(${server.bannerUrl})` } : undefined}
         >
-          <div className="min-w-0 flex-1" onClick={() => { if (canManageServer) setShowSettings(true); }} title={canManageServer ? "サーバー設定" : undefined} style={canManageServer ? undefined : { cursor: "default" }}>
-            <div className="truncate">{server.name}</div>
-            <div className="channel-sidebar-header-sub truncate">
-              {membersTotal}人
-              {onlineCountAll > 0 && <> · <span className="text-emerald-400">{onlineCountAll}人がオンライン</span></>}
-            </div>
-          </div>
+          {/* N-02 (B班 2026-11-24): 本家と同じく名前＋シェブロンのドロップダウン1つ。
+              従来のボタン5個（招待・イベント・通知・退出・設定）はメニュー内に集約。
+              人数サブ行は情報として残す（本家に無いが、削ると人数が見えなくなるため）。 */}
+          <button
+            type="button"
+            className="min-w-0 flex-1 flex items-center gap-1 text-left"
+            onClick={() => { setShowServerMenu((v) => !v); setShowServerMenuNotif(false); }}
+            aria-expanded={showServerMenu}
+            aria-label="サーバーメニュー"
+            title="サーバーメニュー"
+          >
+            <span className="min-w-0 flex-1">
+              <span className="truncate block">{server.name}</span>
+              <span className="channel-sidebar-header-sub truncate block">
+                {membersTotal}人
+                {onlineCountAll > 0 && <> · <span className="text-emerald-400">{onlineCountAll}人がオンライン</span></>}
+              </span>
+            </span>
+            <ChevronDown size={16} className={`text-muted shrink-0 transition-transform ${showServerMenu ? "rotate-180" : ""}`} />
+          </button>
           <div className="flex items-center gap-1 shrink-0">
             {serverMentions > 0 && (
               <span title={`あなた宛のメンション: ${serverMentions}`} className="bg-red-500 text-white text-[10px] px-1.5 py-0.5 rounded-full animate-scale-in">
                 {serverMentions > 99 ? "99+" : serverMentions}
               </span>
             )}
-            <button onClick={() => setShowInvite(true)} className="text-muted hover:text-primary p-2 rounded hover:bg-white/5" title="友達を招待" aria-label="友達を招待">
-              <UserPlus size={16} />
-            </button>
-            <div className="relative">
-              <button onClick={() => setShowEvents((v) => !v)} className="text-muted hover:text-primary p-2 rounded hover:bg-white/5" title="イベント" aria-label="イベント">
-                <Calendar size={16} />
-              </button>
-              {showEvents && (
-                <>
-                  <div className="fixed inset-0 z-40" onClick={() => setShowEvents(false)} />
-                  <div className="absolute right-0 top-full mt-1 z-50 w-72 max-h-[70vh] overflow-y-auto bg-secondary border border-app rounded-lg shadow-xl p-3 text-sm">
-                    <ServerEventsPanel serverId={server.id} voiceChannels={server.channels.filter((c: any) => c.type === "voice")} canCreate={canManageChannels} />
-                  </div>
-                </>
-              )}
-            </div>
-            <div className="relative">
-              <button onClick={() => setShowServerNotifMenu((v) => !v)} className="text-muted hover:text-primary p-2 rounded hover:bg-white/5" title="通知設定">
-                {serverNotifyLevel === "none" ? <BellOff size={16} /> : <Bell size={16} />}
-              </button>
-              {showServerNotifMenu && (
-                <>
-                  <div className="fixed inset-0 z-40" onClick={() => setShowServerNotifMenu(false)} />
-                  <div className="absolute right-0 top-full mt-1 z-50 w-48 bg-secondary border border-app rounded-lg shadow-xl py-1 text-sm">
-                    <div className="px-3 py-1.5 text-xs text-muted uppercase">このサーバーの通知</div>
+          </div>
+          {showServerMenu && (
+            <>
+              <button type="button" className="fixed inset-0 z-40 cursor-default" aria-label="サーバーメニューを閉じる" onClick={() => { setShowServerMenu(false); setShowServerMenuNotif(false); }} />
+              <div className="absolute right-2 top-full mt-1 z-50 w-60 bg-secondary border border-app rounded-lg shadow-xl py-1 text-sm" role="menu" onClick={(e) => e.stopPropagation()}>
+                <div className="px-3 py-1.5 text-xs text-muted truncate">{server.name}</div>
+                <button onClick={() => { setShowServerMenu(false); setShowInvite(true); }} className="w-full text-left px-3 py-1.5 hover:bg-tertiary flex items-center gap-2"><UserPlus size={14} /> 友達を招待</button>
+                <button onClick={() => { setShowServerMenu(false); setShowEvents((v) => !v); }} className="w-full text-left px-3 py-1.5 hover:bg-tertiary flex items-center gap-2"><Calendar size={14} /> イベント</button>
+                <button onClick={() => setShowServerMenuNotif((v) => !v)} className="w-full text-left px-3 py-1.5 hover:bg-tertiary flex items-center gap-2 justify-between" aria-expanded={showServerMenuNotif}>
+                  <span className="flex items-center gap-2">{serverNotifyLevel === "none" ? <BellOff size={14} /> : <Bell size={14} />} 通知設定</span>
+                  <ChevronDown size={13} className={showServerMenuNotif ? "rotate-180" : ""} />
+                </button>
+                {showServerMenuNotif && (
+                  <div className="py-1 bg-tertiary/40">
+                    <div className="px-3 py-1 text-xs text-muted uppercase">このサーバーの通知</div>
                     {NOTIFY_OPTIONS.map((opt) => (
-                      <button key={opt.value} onClick={() => setServerNotifyLevel(opt.value)} className={`w-full text-left px-3 py-1.5 hover:bg-tertiary flex items-center justify-between ${serverNotifyLevel === opt.value ? "text-primary font-medium" : "text-muted"}`}>
+                      <button key={opt.value} onClick={() => setServerNotifyLevel(opt.value)} className={`w-full text-left pl-9 pr-3 py-1.5 hover:bg-tertiary flex items-center justify-between ${serverNotifyLevel === opt.value ? "text-primary font-medium" : "text-muted"}`}>
                         {opt.label}
                         {serverNotifyLevel === opt.value && <Check size={14} />}
                       </button>
                     ))}
                   </div>
-                </>
-              )}
-            </div>
-            {!isOwner && me?.id && (
-              <button onClick={leaveServer} className="text-muted hover:text-red-400 p-2 rounded hover:bg-white/5" title="サーバーから退出" aria-label="サーバーから退出">
-                <LogOut size={16} />
-              </button>
-            )}
-            {canManageServer && (
-              <button onClick={() => setShowSettings(true)} className="text-muted hover:text-primary p-2 rounded hover:bg-white/5" title="サーバー設定" aria-label="サーバー設定">
-                <Settings size={16} />
-              </button>
-            )}
-          </div>
+                )}
+                <div className="my-1 border-t border-app" />
+                {canManageServer && (
+                  <button onClick={() => { setShowServerMenu(false); setShowSettings(true); }} className="w-full text-left px-3 py-1.5 hover:bg-tertiary flex items-center gap-2"><Settings size={14} /> サーバー設定</button>
+                )}
+                {!isOwner && me?.id && (
+                  <button onClick={() => { setShowServerMenu(false); leaveServer(); }} className="w-full text-left px-3 py-1.5 hover:bg-red-500/10 text-red-400 flex items-center gap-2"><LogOut size={14} /> サーバーから退出</button>
+                )}
+              </div>
+            </>
+          )}
+          {showEvents && (
+            <>
+              <div className="fixed inset-0 z-40" onClick={() => setShowEvents(false)} />
+              <div className="absolute right-2 top-full mt-1 z-50 w-72 max-h-[70vh] overflow-y-auto bg-secondary border border-app rounded-lg shadow-xl p-3 text-sm">
+                <ServerEventsPanel serverId={server.id} voiceChannels={server.channels.filter((c: any) => c.type === "voice")} canCreate={canManageChannels} />
+              </div>
+            </>
+          )}
         </div>
+        {/* B班 2026-11-24: サーバー切替時に一覧がフェードインする（key で
+            サーバーごとに描画し直し、スクロール位置も先頭に戻る。本家と同じ見え方）。
+            チャンネル切替では key が変わらないため再描画されない。 */}
         <div
-          className="channel-sidebar flex-1 min-h-0 overflow-y-auto"
+          key={serverId}
+          className="channel-sidebar flex-1 min-h-0 overflow-y-auto animate-fade-in"
           onContextMenu={(e) => {
             if (!canManageChannels) return;
             e.preventDefault();
@@ -1236,6 +1260,9 @@ function CategoryGroup({ category, channels, serverId, channelId, canManage, onA
   // このカテゴリに未読/自分宛メンションのあるチャンネルが1つでもあれば、
   // 折りたたんでいても見落とさないよう見出しに小さくバッジを出す
   const categoryUnread = channels.some((c: any) => (unreadByChannel.get(c.id) || 0) > 0);
+  // B班 2026-11-24: 折りたたみ時のメンション合計（本家は折りたたんだカテゴリにも
+  // 赤いメンションバッジを出す）。未読だけなら名前を白く＋白ピルで示す。
+  const categoryMentions = channels.reduce((n: number, c: any) => n + (mentionsByChannel?.get(c.id) || 0), 0);
 
   return (
     <div className={`rounded transition-colors ${dragOver ? "bg-tertiary/40" : ""}`}
@@ -1265,11 +1292,19 @@ function CategoryGroup({ category, channels, serverId, channelId, canManage, onA
               className="input min-w-0 flex-1 py-0.5 px-1.5 text-xs"
             />
           ) : (
-            <span className="truncate">{category.name}</span>
+            // B班 2026-11-24: 折りたたみ中に未読があれば名前を白太字にする（本家と同じ）。
+            <span className={`truncate ${collapsed && categoryUnread ? "text-primary font-semibold" : ""}`}>{category.name}</span>
           )}
-          {collapsed && categoryUnread && <span className="w-1.5 h-1.5 rounded-full bg-white shrink-0" />}
+          {/* B班 2026-11-24: 折りたたみ中の未読は白ピル（丸ドットから本家のピル形に変更）。 */}
+          {collapsed && categoryUnread && <span className="w-1 h-2 rounded-full bg-white shrink-0" aria-label="未読あり" />}
         </span>
         <div className="flex items-center gap-1.5 shrink-0">
+          {/* B班 2026-11-24: 折りたたみ中にメンションがあれば赤バッジで件数を出す。 */}
+          {collapsed && categoryMentions > 0 && (
+            <span className="row-badge animate-scale-in leading-4 h-4 inline-flex items-center" title={`あなた宛のメンション ${categoryMentions}件`}>
+              @{categoryMentions > 99 ? "99+" : categoryMentions}
+            </span>
+          )}
           {canManage && (
             <>
               <button onClick={(e) => { e.stopPropagation(); onAdd(); }} className="hover:text-primary" title="チャンネル追加" aria-label="チャンネル追加"><Plus size={14} /></button>
@@ -1296,9 +1331,16 @@ function CategoryGroup({ category, channels, serverId, channelId, canManage, onA
 
 function ChannelRow({ channel, serverId, channelId, canManage, categories, onMutate, index, siblings, unread, mentions = 0, onMoveChannel, voiceParticipants = [], serverRoles, serverMembers, notifyLevel = "all", onMarkChannelRead, onSetChannelNotify }: any) {
   const [menuOpen, setMenuOpen] = useState(false);
-  const [dragOver, setDragOver] = useState(false);
   const [showPermModal, setShowPermModal] = useState(false);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
+  // B班 2026-11-24: ホバー時の招待ボタンが開く招待モーダル。
+  const [showInvite, setShowInvite] = useState(false);
+  // B班 2026-11-24: クリック直後に行を選択表示にする（遷移完了を待たない）。
+  // channelId が変わったら本物の選択状態に譲る。
+  const [pending, setPending] = useState(false);
+  useEffect(() => { setPending(false); }, [channelId]);
+  // B班 2026-11-24: ドラッグ中の挿入位置（行の上半分/下半分で判定）。
+  const [dropPos, setDropPos] = useState<null | "before" | "after">(null);
   const voice = channel.type === "voice" || channel.type === "stage";
   // P1-8: チャンネル名の変更は prompt() ではなくインライン入力で行う。
   const [renaming, setRenaming] = useState(false);
@@ -1400,8 +1442,10 @@ function ChannelRow({ channel, serverId, channelId, canManage, categories, onMut
     }
   };
 
-  // Discord風: 背景を塗るのではなく「白いドット + 太字」で未読を表現し、選択中は strong 背景
-  const isActive = channel.id === channelId;
+  // Discord風: 背景を塗るのではなく「白いピル + 太字」で未読を表現し、選択中は strong 背景
+  // B班 2026-11-24: 選択は pathname 由来の channelId が基本だが、クリック直後は
+  // pending で先に光らせる（サーバー切替と同じ楽観表示）。
+  const isActive = channel.id === channelId || pending;
   const isUnread = unread > 0 && !isActive;
 
   // P1-8: 名前変更中はインライン入力行を出す (Lightbox を開くリンクとは別表示)。
@@ -1426,22 +1470,38 @@ function ChannelRow({ channel, serverId, channelId, canManage, categories, onMut
 
   return (
     <div
-      className={`channel-row-wrap group ${isUnread ? "is-unread" : ""} ${dragOver ? "ring-1 ring-accent/60" : ""}`}
+      className={`channel-row-wrap group ${isUnread ? "is-unread" : ""}`}
       draggable={canManage}
       onDragStart={(e) => {
         e.dataTransfer.setData("application/json", JSON.stringify({ kind: "channel", id: channel.id, categoryId: channel.categoryId ?? null, position: channel.position ?? index }));
         e.dataTransfer.effectAllowed = "move";
       }}
-      onDragOver={(e) => { if (!canManage) return; e.preventDefault(); setDragOver(true); }}
-      onDragLeave={() => setDragOver(false)}
+      // B班 2026-11-24: ドラッグ中は行の上/下どちらに入るか挿入ラインで示す
+      // （本家と同じ）。従来の ring ハイライトは「どこに入るか」が分からないため廃止。
+      onDragOver={(e) => {
+        if (!canManage) return;
+        e.preventDefault();
+        const r = e.currentTarget.getBoundingClientRect();
+        setDropPos(e.clientY < r.top + r.height / 2 ? "before" : "after");
+      }}
+      onDragLeave={() => { setDropPos(null); }}
       onDrop={(e) => {
         if (!canManage) return;
         e.preventDefault();
         e.stopPropagation();
-        setDragOver(false);
+        const pos = dropPos; // setDropPos(null) の前に読む
+        setDropPos(null);
         const data = parseDragData(e);
         if (!data || data.kind !== "channel" || data.id === channel.id) return;
-        onMoveChannel(data.id, channel.categoryId ?? null, channel.position ?? index);
+        // B班 2026-11-24 後半: 挿入ラインの before/after を位置に反映する。
+        // API は「移動対象を除いた一覧の何番目に差し込むか」で受け取るため、
+        // 移動元が対象より上にある場合は対象の index を 1 つ引いて換算する。
+        // 従来は before/after どちらも同じ position を送っていたため、
+        // ラインの示す位置と実際の並びが一致しなかった。
+        const draggedIdx = (siblings || []).findIndex((s: any) => s.id === data.id);
+        const idxWithout = draggedIdx >= 0 && draggedIdx < index ? index - 1 : index;
+        const insertAt = pos === "after" ? idxWithout + 1 : idxWithout;
+        onMoveChannel(data.id, channel.categoryId ?? null, insertAt);
       }}
       // D2: 右クリックメニュー（一般ユーザー向け）。サイドバー全体の管理者向け
       // メニューよりこちらを優先するため stopPropagation する。
@@ -1453,21 +1513,33 @@ function ChannelRow({ channel, serverId, channelId, canManage, categories, onMut
       }}
     >
       <span className="channel-unread-dot" />
+      {dropPos && <span className={`channel-insert-line ${dropPos === "before" ? "is-before" : "is-after"}`} aria-hidden="true" />}
       <Link href={`/servers/${serverId}/channels/${channel.id}`}
+        prefetch
+        onClick={() => setPending(true)}
         className={`channel-row truncate ${isActive ? "is-active" : ""}`}>
         {voice ? <Volume2 size={18} className="shrink-0 opacity-70" /> : channel.type === "forum" ? <MessagesSquare size={18} className="shrink-0 opacity-70" /> : <Hash size={18} className="shrink-0 opacity-70" />}
         <span className="truncate">{channel.name}</span>
         {channel.isPrivate && <Lock size={12} className="shrink-0 opacity-60" aria-label="非公開チャンネル" />}
-        {unread > 0 && !isActive && (
-          <span className="row-badge animate-scale-in">
-            {unread > 99 ? "99+" : unread}
-          </span>
-        )}
-        {/* P1-8: チャンネルごとの未読メンション件数 (サーバー単位の赤丸だけでなく各行に出す) */}
+        {/* B班 2026-11-24: 未読件数の赤バッジは廃止（本家に無い表現。未読は白ピル＋太字だけ）。
+            自分宛メンションの赤バッジ（@n）だけを残す。D2レポート§3の残り項目。 */}
         {mentions > 0 && !isActive && (
-          <span className="row-badge animate-scale-in" style={{ background: "#ef4444" }} title={`あなた宛のメンション ${mentions}件`}>
+          <span className="row-badge animate-scale-in" title={`あなた宛のメンション ${mentions}件`}>
             @{mentions > 99 ? "99+" : mentions}
           </span>
+        )}
+        {/* B班 2026-11-24: ホバー時のクイック操作（本家と同じ招待＋歯車）。
+            招待は全員、歯車は管理権限のある人のみ。row-menu-btn と同じく
+            ホバー時のみ表示（タッチ端末では常時表示＝既存の @media ルール）。 */}
+        <button onClick={(e) => { e.preventDefault(); e.stopPropagation(); setShowInvite(true); }}
+          className="row-menu-btn shrink-0" title="招待を作成" aria-label="招待を作成">
+          <UserPlus size={14} />
+        </button>
+        {canManage && (
+          <button onClick={(e) => { e.preventDefault(); e.stopPropagation(); setShowSettingsModal(true); }}
+            className="row-menu-btn shrink-0" title="チャンネル設定" aria-label="チャンネル設定">
+            <Settings size={14} />
+          </button>
         )}
         {canManage && (
           <button ref={menuBtnRef} onClick={(e) => { e.preventDefault(); setMenuOpen((v) => !v); }}
@@ -1575,6 +1647,9 @@ function ChannelRow({ channel, serverId, channelId, canManage, categories, onMut
           onConfirm={remove}
           onCancel={() => setConfirmDelete(false)}
         />
+      )}
+      {showInvite && (
+        <ServerInviteModal serverId={serverId} onClose={() => setShowInvite(false)} />
       )}
       {showPermModal && (
         <ChannelPrivacyModal
@@ -2142,14 +2217,24 @@ function ServerProfileCard({
   );
 }
 
-// 「Aさんが入力中」「Aさんと Bさんが入力中」「Aさん、Bさん、他2名が入力中」のように
-// 同時に入力中の人数に応じて表示を切り替える
-function formatTypingLabel(names: string[]): string {
-  const safe = names.filter(Boolean).slice(0, 3);
+// N-09 (C班 2026-11-24): 本家と同じく 3 人までは名前を列挙し、4 人以上は
+// 「複数人が入力中...」にする。名前は太字（.typing-strip-name）で出す。
+// ピル背景は D4 時点で既に transparent（背景なし）のため除去の必要なし。
+function formatTypingLabel(names: string[]): React.ReactNode {
+  const safe = names.filter(Boolean);
   if (safe.length === 0) return "";
-  if (safe.length === 1) return `${safe[0]}が入力中...`;
-  if (safe.length === 2) return `${safe[0]}、${safe[1]}が入力中...`;
-  return `${safe[0]}、${safe[1]}、他${Math.max(1, names.length - 2)}人が入力中...`;
+  if (safe.length >= 4) return <>複数人が入力中...</>;
+  return (
+    <>
+      {safe.slice(0, 3).map((n, i) => (
+        <span key={`${n}-${i}`}>
+          {i > 0 && "、"}
+          <strong className="typing-strip-name">{n}</strong>
+        </span>
+      ))}
+      が入力中...
+    </>
+  );
 }
 
 // 2026-11-23 RT-P1-10: リアクションの差分更新。ペイロードは pushChannelReaction と
@@ -3090,9 +3175,9 @@ function TextChannelPanel({
         <button onClick={() => setShowChannels(true)} className="text-muted hover:text-primary md:hidden -ml-1" title="サーバー・チャンネル一覧に戻る" aria-label="サーバー・チャンネル一覧に戻る">
           <ChevronLeft size={22} />
         </button>
-        <Hash size={18} className="text-muted shrink-0" />
+        <Hash size={24} className="text-muted shrink-0" />
         <div className="min-w-0 flex-1 flex items-center gap-2">
-          <div className="font-bold truncate text-[15px]">{channelName}</div>
+          <div className="font-semibold truncate text-base">{channelName}</div>
           {/* チャンネルトピック：未設定のときだけ従来のプレースホルダーを出す。 */}
           {channel?.isNsfw && <span className="shrink-0 rounded bg-red-500/20 text-red-400 text-[10px] font-bold px-1.5 py-0.5">NSFW</span>}
           {channel?.isAnnouncement && <span className="shrink-0 rounded bg-tertiary text-muted text-[10px] font-bold px-1.5 py-0.5">お知らせ</span>}
@@ -3102,22 +3187,24 @@ function TextChannelPanel({
             <span className="hidden lg:inline text-xs text-muted truncate">ここで自由に会話しましょう</span>
           )}
         </div>
+        {/* N-10 (C班 2026-11-24): トピックとツールの区切り（本家と同じ）。 */}
+        <span className="hidden lg:block w-px self-stretch my-2.5 border-l border-app" aria-hidden="true" />
         <div className="ml-auto flex items-center gap-1.5 shrink-0">
           {/* 伝言ゲーム: 進行中があればそれを開き、無ければ新規作成フォームを開く。 */}
           <ChannelGameButton channelId={channelId} onOpenGame={onOpenGame} />
           <div className="relative">
             <Tooltip label="通知設定" side="bottom">
               <button onClick={() => setShowNotifMenu((v) => !v)} className={`header-icon-btn ${showNotifMenu ? "is-active" : ""}`} aria-label="通知設定">
-                {channelNotifyLevel === "none" ? <BellOff size={18} /> : <Bell size={18} />}
+                {channelNotifyLevel === "none" ? <BellOff size={24} /> : <Bell size={24} />}
               </button>
             </Tooltip>
             {showNotifMenu && (
               <>
                 <div className="fixed inset-0 z-40" onClick={() => setShowNotifMenu(false)} />
-                <div className="absolute right-0 top-full mt-1 z-50 w-48 bg-secondary border border-app rounded-lg shadow-xl py-1 text-sm">
+                <div className="absolute right-0 top-full mt-1 z-50 w-48 bg-[#111214] border border-[#3f4147] rounded shadow-xl py-1 text-sm text-[#b5bac1]">
                   <div className="px-3 py-1.5 text-xs text-muted uppercase">このチャンネルの通知</div>
                   {NOTIFY_OPTIONS.map((opt) => (
-                    <button key={opt.value} onClick={() => { setShowNotifMenu(false); onChannelNotify(opt.value); }} className={`w-full text-left px-3 py-1.5 hover:bg-tertiary flex items-center justify-between ${channelNotifyLevel === opt.value ? "text-primary font-medium" : "text-muted"}`}>
+                    <button key={opt.value} onClick={() => { setShowNotifMenu(false); onChannelNotify(opt.value); }} className={`w-full text-left px-3 py-1.5 hover:bg-[#5865f2] hover:text-white flex items-center justify-between ${channelNotifyLevel === opt.value ? "text-primary font-medium" : "text-muted"}`}>
                       {opt.label}
                       {channelNotifyLevel === opt.value && <Check size={14} />}
                     </button>
@@ -3128,23 +3215,23 @@ function TextChannelPanel({
           </div>
           <Tooltip label="ピン留めされたメッセージ" side="bottom">
             <button onClick={() => setShowPinned(true)} className={`header-icon-btn ${showPinned ? "is-active" : ""}`} aria-label="ピン留めされたメッセージ">
-              <Pin size={18} />
+              <Pin size={24} />
             </button>
           </Tooltip>
           <Tooltip label="検索" side="bottom">
             <button onClick={() => setShowSearch((v) => !v)} className={`header-icon-btn ${showSearch ? "is-active" : ""}`} aria-label="検索">
-              <Search size={18} />
+              <Search size={24} />
             </button>
           </Tooltip>
           <Tooltip label="メンバー" side="bottom">
             <button onClick={() => setShowMembers(!showMembers)} className={`header-icon-btn ${showMembers ? "is-active" : ""}`} aria-label="メンバー">
-              <Users size={18} />
+              <Users size={24} />
             </button>
           </Tooltip>
           {!channel?.threadOfId && (
             <Tooltip label="スレッド" side="bottom">
               <button onClick={() => setShowThreads(true)} className={`header-icon-btn ${showThreads ? "is-active" : ""}`} aria-label="スレッド一覧">
-                <MessagesSquare size={18} />
+                <MessagesSquare size={24} />
               </button>
             </Tooltip>
           )}
@@ -3167,8 +3254,8 @@ function TextChannelPanel({
           </button>
         )}
         {!showSearch && !channelReadCommitted && initialReadAtRef.current && mergedMessages?.some((m: any) => new Date(m.createdAt).getTime() > new Date(initialReadAtRef.current as string).getTime()) && !isNearBottom && (
-          <button type="button" className="new-message-jump" onClick={jumpToFirstUnread}>
-            <span className="new-message-jump-dot" />
+          <button type="button" className="new-message-jump" onClick={jumpToFirstUnread} style={{ background: "#2b2d31", borderColor: "#3f4147" }}>
+            <span className="new-message-jump-dot" style={{ background: "#fff", boxShadow: "0 0 0 4px rgba(255,255,255,.13)" }} />
             {mergedMessages?.filter((m: any) => new Date(m.createdAt).getTime() > new Date(initialReadAtRef.current as string).getTime()).length || 0}件の新着メッセージ
             <ChevronDown size={16} />
           </button>
@@ -3230,7 +3317,7 @@ function TextChannelPanel({
             {firstUnread && <div className="discord-new-divider"><span>新着メッセージ</span></div>}
             <div
               data-message-id={m.id}
-              className={`message-row flex gap-3 group ${grouped ? "grouped mt-0" : "mt-1"} ${m.id === freshMessageId ? "msg-pop-in" : ""} ${replyHighlightId === m.id ? "is-reply-highlight" : ""} ${activeActionsId === m.id ? "actions-tapped" : ""} ${isSearchMode ? "cursor-pointer" : ""}`}
+              className={`message-row flex gap-4 group ${grouped ? "grouped mt-0" : "mt-2.5"} ${m.id === freshMessageId ? "msg-pop-in" : ""} ${replyHighlightId === m.id ? "is-reply-highlight" : ""} ${activeActionsId === m.id ? "actions-tapped" : ""} ${isSearchMode ? "cursor-pointer" : ""}`}
               onAnimationEnd={() => { if (m.id === freshMessageId) setFreshMessageId(null); }}
               onClick={(e) => {
                 // 2026-11-24 日次 #10: 検索表示中の行クリックは検索を閉じて
@@ -3253,16 +3340,16 @@ function TextChannelPanel({
                 setMessageContextMenu({ x: e.clientX, y: e.clientY, message: m });
               }}
             >
-              {grouped && !m.isSystem && <span className="message-timestamp-hover absolute -left-1 top-0 -translate-x-full pointer-events-none" title={new Date(m.createdAt).toLocaleString("ja-JP")}>{formatFullTime(new Date(m.createdAt))}</span>}
+              {grouped && !m.isSystem && <span className="message-timestamp-hover absolute left-4 top-0 pointer-events-none" title={new Date(m.createdAt).toLocaleString("ja-JP")}>{formatShortTime(new Date(m.createdAt))}</span>}
               {m.isSystem ? (
-                <div className="w-9 shrink-0 flex items-start justify-center"><span className="system-message-mark" aria-hidden>✦</span></div>
+                <div className="w-10 shrink-0 flex items-start justify-center"><span className="system-message-mark" aria-hidden>✦</span></div>
               ) : grouped ? (
-                <div className="w-9 shrink-0" aria-hidden />
+                <div className="w-10 shrink-0" aria-hidden />
               ) : isWebhook ? (
-                <Avatar src={authorAvatarUrl} name={authorName} size={36} decoration={m.user.avatarDecoration} />
+                <Avatar src={authorAvatarUrl} name={authorName} size={40} decoration={m.user.avatarDecoration} />
               ) : (
                 <MessageAuthorPopover user={m.user} member={members?.find((mm: any) => mm.userId === m.user.id)} colorRole={roleByUserId.get(m.user.id)} {...authorPopoverProps}>
-                  <Avatar src={authorAvatarUrl} name={authorName} size={36} decoration={m.user.avatarDecoration} />
+                  <Avatar src={authorAvatarUrl} name={authorName} size={40} decoration={m.user.avatarDecoration} />
                 </MessageAuthorPopover>
               )}
               <div className="flex-1 min-w-0">
@@ -3319,7 +3406,7 @@ function TextChannelPanel({
                     <button className="btn-ghost text-sm" onClick={() => setEditingId(null)}>キャンセル</button>
                   </div>
                 ) : (
-                  <div className={`message-content break-words pr-12 ${m.isSystem ? "system-message-content" : ""}`}>
+                  <div className={`message-content break-words pr-12 ${m.isSystem ? "system-message-content" : ""}`} style={{ fontSize: 16, lineHeight: "22px" }}>
                     <MentionText content={gameIdFromMsg ? stripGameMarker(m.content) : m.content} allowSpecialMentions edited={!!m.editedAt} />
                     {gameIdFromMsg && (
                       <GameInviteCard gameId={gameIdFromMsg} onOpen={(id) => onOpenGame?.(id)} />
@@ -3330,6 +3417,11 @@ function TextChannelPanel({
                 <ReactionBar reactions={reactions} onToggle={(emoji) => react(m.id, emoji)} showAddButton={false} />
                 {!isEditing && !m.isSystem && (
                   <div className="message-actions-bar" role="toolbar" aria-label="メッセージの操作" onClick={(e) => e.stopPropagation()}>
+                    {/* N-11 (C班 2026-11-24): ツールバー直置きのクイックリアクション行（本家と同じく1タップで反応）。 */}
+                    {(["👍", "❤️", "😂"] as const).map((emoji) => (
+                      <Tooltip key={emoji} label={`${emoji}でリアクション`} side="top"><button onClick={() => react(m.id, emoji)} className="message-action-btn text-base leading-none" aria-label={`${emoji}でリアクション`}>{emoji}</button></Tooltip>
+                    ))}
+                    <span className="message-actions-divider" aria-hidden />
                     <span className="message-action-emoji-picker" onClick={(e) => e.stopPropagation()}>
                       <EmojiPicker align="right" onSelect={(emoji) => react(m.id, emoji)} />
                     </span>
@@ -3345,8 +3437,8 @@ function TextChannelPanel({
         })}
         <div ref={bottomRef} />
         {newMessageCount > 0 && !isNearBottom && (
-          <button type="button" className="new-message-jump new-message-jump-latest" onClick={jumpToLatest}>
-            <span className="new-message-jump-dot" />
+          <button type="button" className="new-message-jump new-message-jump-latest" onClick={jumpToLatest} style={{ background: "#2b2d31", borderColor: "#3f4147" }}>
+            <span className="new-message-jump-dot" style={{ background: "#fff", boxShadow: "0 0 0 4px rgba(255,255,255,.13)" }} />
             {newMessageCount}件の新着メッセージ
             <ChevronDown size={16} />
           </button>
@@ -3356,7 +3448,7 @@ function TextChannelPanel({
         <>
           <button type="button" className="fixed inset-0 z-40 cursor-default" aria-label="メッセージメニューを閉じる" />
           <div
-            className="fixed z-50 min-w-[240px] overflow-hidden rounded-md border border-app bg-secondary shadow-2xl py-1"
+            className="fixed z-50 min-w-[240px] overflow-hidden rounded border border-[#3f4147] bg-[#111214] text-[#b5bac1] shadow-2xl py-1"
             style={{
               left: Math.max(12, Math.min(messageContextMenu.x, typeof window !== "undefined" ? window.innerWidth - 252 : messageContextMenu.x)),
               top: Math.max(12, Math.min(messageContextMenu.y, typeof window !== "undefined" ? window.innerHeight - 400 : messageContextMenu.y)),
@@ -3370,25 +3462,25 @@ function TextChannelPanel({
                   key={emoji}
                   type="button"
                   onClick={() => { react(messageContextMenu.message.id, emoji); setMessageContextMenu(null); }}
-                  className="flex-1 rounded-md py-1 text-base leading-none hover:bg-tertiary"
+                  className="flex-1 rounded-md py-1 text-base leading-none hover:bg-[#5865f2]"
                   title={`${emoji}でリアクション`}
                 >
                   {emoji}
                 </button>
               ))}
             </div>
-            <div className="mx-3 my-1 border-t border-app" />
+            <div className="mx-3 my-1 border-t border-[#3f4147]" />
             <button
               type="button"
               onClick={() => { beginReply(messageContextMenu.message); setMessageContextMenu(null); }}
-              className="w-full flex items-center gap-2 px-3 py-2 text-sm text-left hover:bg-tertiary"
+              className="w-full flex items-center gap-2 px-3 py-2 text-sm text-left hover:bg-[#5865f2] hover:text-white"
             >
               <CornerUpLeft size={14} /> 返信する
             </button>
             <button
               type="button"
               onClick={() => { setForwardMessage(messageContextMenu.message); setMessageContextMenu(null); }}
-              className="w-full flex items-center gap-2 px-3 py-2 text-sm text-left hover:bg-tertiary"
+              className="w-full flex items-center gap-2 px-3 py-2 text-sm text-left hover:bg-[#5865f2] hover:text-white"
             >
               <Forward size={14} /> 転送する
             </button>
@@ -3396,7 +3488,7 @@ function TextChannelPanel({
               <button
                 type="button"
                 onClick={() => { const msg = messageContextMenu.message; setMessageContextMenu(null); void createThread(msg); }}
-                className="w-full flex items-center gap-2 px-3 py-2 text-sm text-left hover:bg-tertiary"
+                className="w-full flex items-center gap-2 px-3 py-2 text-sm text-left hover:bg-[#5865f2] hover:text-white"
               >
                 <MessagesSquare size={14} /> スレッドを作成
               </button>
@@ -3405,7 +3497,7 @@ function TextChannelPanel({
               <button
                 type="button"
                 onClick={() => { startEdit(messageContextMenu.message); setMessageContextMenu(null); }}
-                className="w-full flex items-center gap-2 px-3 py-2 text-sm text-left hover:bg-tertiary"
+                className="w-full flex items-center gap-2 px-3 py-2 text-sm text-left hover:bg-[#5865f2] hover:text-white"
               >
                 <Pencil size={14} /> メッセージを編集
               </button>
@@ -3413,29 +3505,29 @@ function TextChannelPanel({
             <button
               type="button"
               onClick={() => { togglePin(messageContextMenu.message); setMessageContextMenu(null); }}
-              className="w-full flex items-center gap-2 px-3 py-2 text-sm text-left hover:bg-tertiary"
+              className="w-full flex items-center gap-2 px-3 py-2 text-sm text-left hover:bg-[#5865f2] hover:text-white"
             >
               <Pin size={14} /> {messageContextMenu.message.pinned ? "ピン留めを外す" : "ピン留めする"}
             </button>
             <button
               type="button"
               onClick={() => { markUnread(messageContextMenu.message); setMessageContextMenu(null); }}
-              className="w-full flex items-center gap-2 px-3 py-2 text-sm text-left hover:bg-tertiary"
+              className="w-full flex items-center gap-2 px-3 py-2 text-sm text-left hover:bg-[#5865f2] hover:text-white"
             >
               <Mail size={14} /> 未読にする
             </button>
-            <div className="mx-3 my-1 border-t border-app" />
+            <div className="mx-3 my-1 border-t border-[#3f4147]" />
             <button
               type="button"
               onClick={() => copyMessageLink(messageContextMenu.message)}
-              className="w-full flex items-center gap-2 px-3 py-2 text-sm text-left hover:bg-tertiary"
+              className="w-full flex items-center gap-2 px-3 py-2 text-sm text-left hover:bg-[#5865f2] hover:text-white"
             >
               <Link2 size={14} /> メッセージリンクをコピー
             </button>
             <button
               type="button"
               onClick={() => copyMessageId(messageContextMenu.message)}
-              className="w-full flex items-center gap-2 px-3 py-2 text-sm text-left hover:bg-tertiary"
+              className="w-full flex items-center gap-2 px-3 py-2 text-sm text-left hover:bg-[#5865f2] hover:text-white"
             >
               <Hash size={14} /> メッセージIDをコピー
             </button>
@@ -3443,7 +3535,7 @@ function TextChannelPanel({
               <button
                 type="button"
                 onClick={() => copyMessageText(messageContextMenu.message)}
-                className="w-full flex items-center gap-2 px-3 py-2 text-sm text-left hover:bg-tertiary"
+                className="w-full flex items-center gap-2 px-3 py-2 text-sm text-left hover:bg-[#5865f2] hover:text-white"
               >
                 <Copy size={14} /> メッセージをコピー
               </button>
@@ -3453,18 +3545,18 @@ function TextChannelPanel({
                 key={`${url}-${index}`}
                 type="button"
                 onClick={() => copyAttachmentUrl(url)}
-                className="w-full flex items-center gap-2 px-3 py-2 text-sm text-left hover:bg-tertiary"
+                className="w-full flex items-center gap-2 px-3 py-2 text-sm text-left hover:bg-[#5865f2] hover:text-white"
               >
                 <ExternalLink size={14} /> 添付リンクをコピー{(messageContextMenu.message.images || []).length > 1 ? ` ${index + 1}` : ""}
               </button>
             ))}
             {(messageContextMenu.message.user?.id === meId || canManageMessages) && (
               <>
-                <div className="mx-3 my-1 border-t border-app" />
+                <div className="mx-3 my-1 border-t border-[#3f4147]" />
                 <button
                   type="button"
                   onClick={() => { setMessageContextMenu(null); deleteMessage(messageContextMenu.message.id); }}
-                  className="w-full flex items-center gap-2 px-3 py-2 text-sm text-left text-red-400 hover:bg-tertiary"
+                  className="w-full flex items-center gap-2 px-3 py-2 text-sm text-left text-[#f23f43] hover:bg-[#f23f43] hover:text-white"
                 >
                   <Trash2 size={14} /> メッセージを削除
                 </button>
@@ -3473,7 +3565,7 @@ function TextChannelPanel({
             <button
               type="button"
               onClick={() => { setReportMessage(messageContextMenu.message); setMessageContextMenu(null); }}
-              className="w-full flex items-center gap-2 px-3 py-2 text-sm text-left hover:bg-tertiary"
+              className="w-full flex items-center gap-2 px-3 py-2 text-sm text-left hover:bg-[#5865f2] hover:text-white"
             >
               <Flag size={14} /> 通報する
             </button>
@@ -3503,7 +3595,7 @@ function TextChannelPanel({
       ) : canSendMessages === false ? (
         <div className="border-t border-app p-4 text-center text-sm text-muted">このチャンネルではメッセージを送信できません</div>
       ) : (
-      <div className="chat-composer relative mobile-composer-shell">
+      <div className="chat-composer relative mobile-composer-shell channel-composer">
         {showEmoji && <EmojiPicker open={showEmoji} onClose={() => setShowEmoji(false)} onSelect={insertEmoji} />}
         {showGif && <GifPicker onSelect={addGif} onClose={() => setShowGif(false)} />}
         {replyTo && (
@@ -3730,8 +3822,8 @@ function VoiceChannelPanel({
           <button onClick={() => setShowChannels(true)} className="text-muted hover:text-primary md:hidden -ml-1" title="サーバー・チャンネル一覧に戻る" aria-label="サーバー・チャンネル一覧に戻る">
             <ChevronLeft size={22} />
           </button>
-          <Volume2 size={20} className="text-muted shrink-0" />
-          <div className="font-bold truncate min-w-0">{channelName}</div>
+          <Volume2 size={24} className="text-muted shrink-0" />
+          <div className="font-semibold truncate min-w-0">{channelName}</div>
           {channel?.isNsfw && <span className="shrink-0 rounded bg-red-500/20 text-red-400 text-[10px] font-bold px-1.5 py-0.5">NSFW</span>}
           {channel?.isAnnouncement && <span className="shrink-0 rounded bg-tertiary text-muted text-[10px] font-bold px-1.5 py-0.5">お知らせ</span>}
           {channel?.topic && <span className="hidden lg:inline text-xs text-muted truncate" title={channel.topic}>{channel.topic}</span>}
@@ -3739,16 +3831,16 @@ function VoiceChannelPanel({
           <div className="relative ml-auto">
             <Tooltip label="通知設定" side="bottom">
               <button onClick={() => setShowNotifMenu((v) => !v)} className={`header-icon-btn ${showNotifMenu ? "is-active" : ""}`} aria-label="通知設定">
-                {channelNotifyLevel === "none" ? <BellOff size={20} /> : <Bell size={20} />}
+                {channelNotifyLevel === "none" ? <BellOff size={24} /> : <Bell size={24} />}
               </button>
             </Tooltip>
             {showNotifMenu && (
               <>
                 <div className="fixed inset-0 z-40" onClick={() => setShowNotifMenu(false)} />
-                <div className="absolute right-0 top-full mt-1 z-50 w-48 bg-secondary border border-app rounded-lg shadow-xl py-1 text-sm">
+                <div className="absolute right-0 top-full mt-1 z-50 w-48 bg-[#111214] border border-[#3f4147] rounded shadow-xl py-1 text-sm text-[#b5bac1]">
                   <div className="px-3 py-1.5 text-xs text-muted uppercase">このチャンネルの通知</div>
                   {NOTIFY_OPTIONS.map((opt) => (
-                    <button key={opt.value} onClick={() => { setShowNotifMenu(false); onChannelNotify(opt.value); }} className={`w-full text-left px-3 py-1.5 hover:bg-tertiary flex items-center justify-between ${channelNotifyLevel === opt.value ? "text-primary font-medium" : "text-muted"}`}>
+                    <button key={opt.value} onClick={() => { setShowNotifMenu(false); onChannelNotify(opt.value); }} className={`w-full text-left px-3 py-1.5 hover:bg-[#5865f2] hover:text-white flex items-center justify-between ${channelNotifyLevel === opt.value ? "text-primary font-medium" : "text-muted"}`}>
                       {opt.label}
                       {channelNotifyLevel === opt.value && <Check size={14} />}
                     </button>
@@ -3763,7 +3855,7 @@ function VoiceChannelPanel({
               className={`header-icon-btn ${showChat ? "is-active" : ""}`}
               aria-label={showChat ? "テキストチャットを閉じる" : "テキストチャットを開く"}
             >
-              <MessageCircle size={20} />
+              <MessageCircle size={24} />
             </button>
           </Tooltip>
         </header>
@@ -4752,7 +4844,7 @@ function VoiceChatSidebar({
                 setMessageContextMenu({ x: e.clientX, y: e.clientY, message: m });
               }}
             >
-              {grouped && !m.isSystem && <span className="message-timestamp-hover absolute -left-1 top-0 -translate-x-full pointer-events-none" title={new Date(m.createdAt).toLocaleString("ja-JP")}>{formatFullTime(new Date(m.createdAt))}</span>}
+              {grouped && !m.isSystem && <span className="message-timestamp-hover absolute left-2 top-0 pointer-events-none" title={new Date(m.createdAt).toLocaleString("ja-JP")}>{formatShortTime(new Date(m.createdAt))}</span>}
               {m.isSystem ? (
                 <div className="w-7 shrink-0 flex items-start justify-center"><span className="system-message-mark" aria-hidden>✦</span></div>
               ) : grouped ? (
@@ -4818,6 +4910,11 @@ function VoiceChatSidebar({
                 <ReactionBar reactions={reactions} onToggle={(emoji) => react(m.id, emoji)} showAddButton={false} />
                 {!isEditing && !m.isSystem && (
                   <div className="message-actions-bar" role="toolbar" aria-label="メッセージの操作" onClick={(e) => e.stopPropagation()}>
+                    {/* N-11 (C班 2026-11-24): ツールバー直置きのクイックリアクション行（本家と同じく1タップで反応）。 */}
+                    {(["👍", "❤️", "😂"] as const).map((emoji) => (
+                      <Tooltip key={emoji} label={`${emoji}でリアクション`} side="top"><button onClick={() => react(m.id, emoji)} className="message-action-btn text-base leading-none" aria-label={`${emoji}でリアクション`}>{emoji}</button></Tooltip>
+                    ))}
+                    <span className="message-actions-divider" aria-hidden />
                     <span className="message-action-emoji-picker" onClick={(e) => e.stopPropagation()}>
                       <EmojiPicker align="right" onSelect={(emoji) => react(m.id, emoji)} />
                     </span>
@@ -4832,8 +4929,8 @@ function VoiceChatSidebar({
         })}
         <div ref={bottomRef} />
         {newMessageCount > 0 && !isNearBottom && (
-          <button type="button" className="new-message-jump new-message-jump-latest" onClick={jumpToLatest}>
-            <span className="new-message-jump-dot" />
+          <button type="button" className="new-message-jump new-message-jump-latest" onClick={jumpToLatest} style={{ background: "#2b2d31", borderColor: "#3f4147" }}>
+            <span className="new-message-jump-dot" style={{ background: "#fff", boxShadow: "0 0 0 4px rgba(255,255,255,.13)" }} />
             {newMessageCount}件の新着メッセージ
             <ChevronDown size={16} />
           </button>
@@ -4843,7 +4940,7 @@ function VoiceChatSidebar({
         <>
           <button type="button" className="fixed inset-0 z-40 cursor-default" aria-label="メッセージメニューを閉じる" />
           <div
-            className="fixed z-50 min-w-[220px] overflow-hidden rounded-md border border-app bg-secondary shadow-2xl py-1"
+            className="fixed z-50 min-w-[220px] overflow-hidden rounded border border-[#3f4147] bg-[#111214] text-[#b5bac1] shadow-2xl py-1"
             style={{
               left: Math.max(12, Math.min(messageContextMenu.x, typeof window !== "undefined" ? window.innerWidth - 232 : messageContextMenu.x)),
               top: Math.max(12, Math.min(messageContextMenu.y, typeof window !== "undefined" ? window.innerHeight - 400 : messageContextMenu.y)),
@@ -4857,25 +4954,25 @@ function VoiceChatSidebar({
                   key={emoji}
                   type="button"
                   onClick={() => { react(messageContextMenu.message.id, emoji); setMessageContextMenu(null); }}
-                  className="flex-1 rounded-md py-1 text-base leading-none hover:bg-tertiary"
+                  className="flex-1 rounded-md py-1 text-base leading-none hover:bg-[#5865f2]"
                   title={`${emoji}でリアクション`}
                 >
                   {emoji}
                 </button>
               ))}
             </div>
-            <div className="mx-3 my-1 border-t border-app" />
+            <div className="mx-3 my-1 border-t border-[#3f4147]" />
             <button
               type="button"
               onClick={() => { beginReply(messageContextMenu.message); setMessageContextMenu(null); }}
-              className="w-full flex items-center gap-2 px-3 py-2 text-sm text-left hover:bg-tertiary"
+              className="w-full flex items-center gap-2 px-3 py-2 text-sm text-left hover:bg-[#5865f2] hover:text-white"
             >
               <CornerUpLeft size={14} /> 返信する
             </button>
             <button
               type="button"
               onClick={() => { setForwardMessage(messageContextMenu.message); setMessageContextMenu(null); }}
-              className="w-full flex items-center gap-2 px-3 py-2 text-sm text-left hover:bg-tertiary"
+              className="w-full flex items-center gap-2 px-3 py-2 text-sm text-left hover:bg-[#5865f2] hover:text-white"
             >
               <Forward size={14} /> 転送する
             </button>
@@ -4883,7 +4980,7 @@ function VoiceChatSidebar({
               <button
                 type="button"
                 onClick={() => { const msg = messageContextMenu.message; setMessageContextMenu(null); void createThread(msg); }}
-                className="w-full flex items-center gap-2 px-3 py-2 text-sm text-left hover:bg-tertiary"
+                className="w-full flex items-center gap-2 px-3 py-2 text-sm text-left hover:bg-[#5865f2] hover:text-white"
               >
                 <MessagesSquare size={14} /> スレッドを作成
               </button>
@@ -4892,7 +4989,7 @@ function VoiceChatSidebar({
               <button
                 type="button"
                 onClick={() => { startEdit(messageContextMenu.message); setMessageContextMenu(null); }}
-                className="w-full flex items-center gap-2 px-3 py-2 text-sm text-left hover:bg-tertiary"
+                className="w-full flex items-center gap-2 px-3 py-2 text-sm text-left hover:bg-[#5865f2] hover:text-white"
               >
                 <Pencil size={14} /> メッセージを編集
               </button>
@@ -4900,29 +4997,29 @@ function VoiceChatSidebar({
             <button
               type="button"
               onClick={() => { togglePin(messageContextMenu.message); setMessageContextMenu(null); }}
-              className="w-full flex items-center gap-2 px-3 py-2 text-sm text-left hover:bg-tertiary"
+              className="w-full flex items-center gap-2 px-3 py-2 text-sm text-left hover:bg-[#5865f2] hover:text-white"
             >
               <Pin size={14} /> {messageContextMenu.message.pinned ? "ピン留めを外す" : "ピン留めする"}
             </button>
             <button
               type="button"
               onClick={() => { markUnread(messageContextMenu.message); setMessageContextMenu(null); }}
-              className="w-full flex items-center gap-2 px-3 py-2 text-sm text-left hover:bg-tertiary"
+              className="w-full flex items-center gap-2 px-3 py-2 text-sm text-left hover:bg-[#5865f2] hover:text-white"
             >
               <Mail size={14} /> 未読にする
             </button>
-            <div className="mx-3 my-1 border-t border-app" />
+            <div className="mx-3 my-1 border-t border-[#3f4147]" />
             <button
               type="button"
               onClick={() => copyMessageLink(messageContextMenu.message)}
-              className="w-full flex items-center gap-2 px-3 py-2 text-sm text-left hover:bg-tertiary"
+              className="w-full flex items-center gap-2 px-3 py-2 text-sm text-left hover:bg-[#5865f2] hover:text-white"
             >
               <Link2 size={14} /> メッセージリンクをコピー
             </button>
             <button
               type="button"
               onClick={() => copyMessageId(messageContextMenu.message)}
-              className="w-full flex items-center gap-2 px-3 py-2 text-sm text-left hover:bg-tertiary"
+              className="w-full flex items-center gap-2 px-3 py-2 text-sm text-left hover:bg-[#5865f2] hover:text-white"
             >
               <Hash size={14} /> メッセージIDをコピー
             </button>
@@ -4930,7 +5027,7 @@ function VoiceChatSidebar({
               <button
                 type="button"
                 onClick={() => copyMessageText(messageContextMenu.message)}
-                className="w-full flex items-center gap-2 px-3 py-2 text-sm text-left hover:bg-tertiary"
+                className="w-full flex items-center gap-2 px-3 py-2 text-sm text-left hover:bg-[#5865f2] hover:text-white"
               >
                 <Copy size={14} /> メッセージをコピー
               </button>
@@ -4940,18 +5037,18 @@ function VoiceChatSidebar({
                 key={`${url}-${index}`}
                 type="button"
                 onClick={() => copyAttachmentUrl(url)}
-                className="w-full flex items-center gap-2 px-3 py-2 text-sm text-left hover:bg-tertiary"
+                className="w-full flex items-center gap-2 px-3 py-2 text-sm text-left hover:bg-[#5865f2] hover:text-white"
               >
                 <ExternalLink size={14} /> 添付リンクをコピー{(messageContextMenu.message.images || []).length > 1 ? ` ${index + 1}` : ""}
               </button>
             ))}
             {(messageContextMenu.message.user?.id === meId || canManageMessages) && (
               <>
-                <div className="mx-3 my-1 border-t border-app" />
+                <div className="mx-3 my-1 border-t border-[#3f4147]" />
                 <button
                   type="button"
                   onClick={() => { setMessageContextMenu(null); deleteMessage(messageContextMenu.message.id); }}
-                  className="w-full flex items-center gap-2 px-3 py-2 text-sm text-left text-red-400 hover:bg-tertiary"
+                  className="w-full flex items-center gap-2 px-3 py-2 text-sm text-left text-[#f23f43] hover:bg-[#f23f43] hover:text-white"
                 >
                   <Trash2 size={14} /> メッセージを削除
                 </button>
@@ -4960,7 +5057,7 @@ function VoiceChatSidebar({
             <button
               type="button"
               onClick={() => { setReportMessage(messageContextMenu.message); setMessageContextMenu(null); }}
-              className="w-full flex items-center gap-2 px-3 py-2 text-sm text-left hover:bg-tertiary"
+              className="w-full flex items-center gap-2 px-3 py-2 text-sm text-left hover:bg-[#5865f2] hover:text-white"
             >
               <Flag size={14} /> 通報する
             </button>
@@ -4982,7 +5079,7 @@ function VoiceChatSidebar({
       {canSendMessages === false ? (
         <div className="border-t border-app p-4 text-center text-sm text-muted">このチャンネルではメッセージを送信できません</div>
       ) : (
-      <div className="chat-composer relative mobile-composer-shell">
+      <div className="chat-composer relative mobile-composer-shell channel-composer">
         {showEmoji && <EmojiPicker open={showEmoji} onClose={() => setShowEmoji(false)} onSelect={insertEmoji} />}
         {showGif && <GifPicker onSelect={addGif} onClose={() => setShowGif(false)} />}
         {replyTo && (

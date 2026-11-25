@@ -1,0 +1,826 @@
+"use client";
+// フォートナイト風ロビー画面（A班）。
+// 本家フォートナイトのロビーを模した画面：装備スキンのキャラプレビュー、
+// モード選択（ソロのみ）、画質選択、通算戦績、Vコイン残高、
+// プレイ／ロッカー／ショップ／バトルパス／クエストのタブ。
+// 試合エンジンより軽くする：Three.js はキャラ1体＋地面だけ、影なし・
+// pixelRatio 1、ロビー表示中のみ動作し、アンマウント時に破棄する。
+// three は動的 import（await import("three")）のみで読む。
+// 試合開始そのものは親（FortniteGame.tsx 側）が行うため、このファイルは
+// onPlay コールバックを呼ぶだけ。FortniteGame.tsx への統合は親が行う。
+import { useEffect, useRef, useState } from "react";
+import { getEquippedSkin, type FortniteSkin } from "@/lib/fortniteCosmetics";
+import {
+  emotePose,
+  getEquippedEmote,
+  type EmoteDef,
+  type EmoteMotion,
+} from "@/lib/fortniteEmotes";
+import { getVCoinBalance } from "@/lib/fortniteCurrency";
+import {
+  LOBBY_BGM_TRACKS,
+  getLobbyBgmEnabled,
+  getLobbyBgmTrackId,
+  playSound,
+  setLobbyBgmEnabled,
+  setLobbyBgmTrackId,
+  startEmoteMusic,
+  startLobbyBgm,
+  stopEmoteMusic,
+  stopLobbyBgm,
+} from "@/lib/fortniteAudio";
+import { RARITY_COLORS, RARITY_LABELS, type DuelBotLevel, type DuelFirstTo, type DuelOptions, type GameMode, type TeamSize } from "@/lib/fortniteTypes";
+import FortniteLocker from "./FortniteLocker";
+import FortniteShop from "./FortniteShop";
+import FortniteBattlePass from "./FortniteBattlePass";
+import FortniteQuests from "./FortniteQuests";
+import FortniteCompete from "./FortniteCompete";
+import FortniteSkinFigure from "./FortniteSkinFigure";
+
+export interface FortniteLobbyProps {
+  /** プレイするモード（ゼロビルド班で "solo" からモード文字列に拡張）。
+   * 1v1 のときは第2引数にデュエルの設定（先取・ライバルLv・サイフォン）を渡す。
+   * br / zeroBuild のときは第3引数にチーム人数（1=ソロ／2=デュオ／4=スクワッド）
+   * を渡す。デュオ／スクワッドの味方はボット（Plan A）。省略時はソロ。 */
+  onPlay: (mode: GameMode, duelOpts?: DuelOptions, teamSize?: TeamSize) => void;
+  quality: "low" | "medium" | "high";
+  onQualityChange: (q: "low" | "medium" | "high") => void;
+  savedStats: { wins: number; matches: number; kills: number; bestPlacement: number };
+}
+
+type LobbyTab = "play" | "locker" | "shop" | "battlepass" | "quests" | "compete";
+
+/** 最後に選んだモードの保存先（2302 #10：本家は直前のモードを表示する）。 */
+export const LAST_MODE_KEY = "xcord:fortnite:lastMode";
+
+/** 保存された最後のモード（無効な値・未保存なら "br"）。 */
+export function loadLastMode(): GameMode {
+  try {
+    if (typeof localStorage === "undefined") return "br";
+    const raw = localStorage.getItem(LAST_MODE_KEY);
+    if (
+      raw === "br" ||
+      raw === "zeroBuild" ||
+      raw === "creative" ||
+      raw === "duel"
+    ) {
+      return raw;
+    }
+    return "br";
+  } catch {
+    return "br";
+  }
+}
+
+/** 最後に選んだモードを保存する（失敗しても遊べる）。 */
+export function saveLastMode(mode: GameMode): void {
+  try {
+    if (typeof localStorage === "undefined") return;
+    localStorage.setItem(LAST_MODE_KEY, mode);
+  } catch {
+    // 保存失敗時は無視（ゲームは続行できる）。
+  }
+}
+
+/** モードグリッド（ゼロビルド班・2026-11-25。クリエ班でクリエを、1v1班で1v1を有効化）。 */
+const MODE_CARDS: {
+  id: GameMode;
+  label: string;
+  desc: string;
+  available: boolean;
+  testId: string;
+}[] = [
+  { id: "br", label: "バトルロイヤル", desc: "建築ありの100人バトルロイヤル", available: true, testId: "fortnite-mode-br" },
+  { id: "zeroBuild", label: "ゼロビルド", desc: "建築なし・オーバーシールド50で戦う", available: true, testId: "fortnite-mode-zerobuild" },
+  { id: "creative", label: "クリエ", desc: "自由に建築できる自分の島", available: true, testId: "fortnite-mode-creative" },
+  { id: "duel", label: "1v1", desc: "ボット相手の1対1デュエル", available: true, testId: "fortnite-mode-duel" },
+];
+
+const MODE_PLAY_LABELS: Record<GameMode, string> = {
+  br: "バトルロイヤルでプレイ",
+  zeroBuild: "ゼロビルドでプレイ",
+  creative: "クリエでプレイ",
+  duel: "1v1でプレイ",
+};
+
+const TABS: { id: LobbyTab; label: string }[] = [
+  { id: "play", label: "プレイ" },
+  { id: "locker", label: "ロッカー" },
+  { id: "shop", label: "ショップ" },
+  { id: "battlepass", label: "バトルパス" },
+  { id: "quests", label: "クエスト" },
+  { id: "compete", label: "Compete" },
+];
+
+const QUALITY_LABELS: Record<FortniteLobbyProps["quality"], string> = {
+  low: "低",
+  medium: "中",
+  high: "高",
+};
+
+/** 装備スキンの読み込みに失敗したときのフォールバック色。 */
+const FALLBACK_SKIN: FortniteSkin = {
+  id: "default",
+  name: "ブルー・ルーキー",
+  rarity: "common",
+  shirtColor: "#2f6fd0",
+  pantsColor: "#1e3a5f",
+  skinColor: "#f2c89b",
+  accentColor: "#7fb3ff",
+  price: 0,
+};
+
+function loadEquippedSkin(): FortniteSkin {
+  try {
+    return getEquippedSkin();
+  } catch {
+    return FALLBACK_SKIN;
+  }
+}
+
+function loadVCoinBalance(): number {
+  try {
+    return getVCoinBalance();
+  } catch {
+    return 0;
+  }
+}
+
+/** 色付き div で組んだ簡易キャラ（three 読み込み失敗時のフォールバック）。
+ * 共有コンポーネント FortniteSkinFigure と同じ形（scale=1）。 */
+function CssSkinPreview({ skin }: { skin: FortniteSkin }): React.JSX.Element {
+  return <FortniteSkinFigure skin={skin} scale={1} />;
+}
+
+/**
+ * 装備スキンの Three.js プレビュー。箱で組んだキャラ1体＋地面のみ。
+ * three はここで動的 import し、読み込み・WebGL 初期化に失敗したら
+ * CSS プレビューへフォールバックする。アンマウント時は RAF 停止・
+ * ジオメトリ／マテリアル破棄・renderer 破棄・canvas 除去を行う。
+ * playingEmote が渡されるとそのモーションをループ再生する
+ * （腕は肩を支点にしたグループで回し、体も跳ねる）。
+ * キャンセル（playingEmote が null になる）まで踊り続ける。
+ */
+function SkinPreview3D({
+  skin,
+  playingEmote,
+  playKey,
+}: {
+  skin: FortniteSkin;
+  playingEmote: EmoteDef | null;
+  playKey: number;
+}): React.JSX.Element {
+  const mountRef = useRef<HTMLDivElement>(null);
+  const [failed, setFailed] = useState(false);
+  // 再生中のエモート（モーション＋開始時刻）。シーンを作り直さずに読む。
+  const emoteRef = useRef<{ motion: EmoteMotion; startedAt: number } | null>(null);
+
+  useEffect(() => {
+    emoteRef.current = playingEmote
+      ? { motion: playingEmote.motion, startedAt: performance.now() }
+      : null;
+  }, [playingEmote, playKey]);
+
+  useEffect(() => {
+    let cancelled = false;
+    let rafId = 0;
+    let cleanup: (() => void) | undefined;
+
+    (async () => {
+      try {
+        const THREE = await import("three");
+        if (cancelled) return;
+        const mount = mountRef.current;
+        if (!mount) return;
+
+        const renderer = new THREE.WebGLRenderer({
+          antialias: false,
+          alpha: true,
+          powerPreference: "low-power",
+        });
+        renderer.setPixelRatio(1);
+        renderer.setSize(280, 340);
+        renderer.domElement.style.display = "block";
+        mount.appendChild(renderer.domElement);
+
+        const scene = new THREE.Scene();
+        const camera = new THREE.PerspectiveCamera(42, 280 / 340, 0.1, 100);
+        camera.position.set(0, 1.5, 4.6);
+        camera.lookAt(0, 1.0, 0);
+
+        scene.add(new THREE.AmbientLight(0xffffff, 0.85));
+        const dir = new THREE.DirectionalLight(0xffffff, 1.1);
+        dir.position.set(3, 5, 4);
+        scene.add(dir);
+
+        const shirt = new THREE.Color(skin.shirtColor);
+        const pants = new THREE.Color(skin.pantsColor);
+        const skinC = new THREE.Color(skin.skinColor);
+        const accent = new THREE.Color(skin.accentColor);
+
+        const character = new THREE.Group();
+        const shirtMat = new THREE.MeshLambertMaterial({ color: shirt });
+        const pantsMat = new THREE.MeshLambertMaterial({ color: pants });
+        const skinMat = new THREE.MeshLambertMaterial({ color: skinC });
+        const accentMat = new THREE.MeshLambertMaterial({ color: accent });
+        type LobbyMaterial = typeof shirtMat;
+        const box = (
+          w: number,
+          h: number,
+          d: number,
+          material: LobbyMaterial,
+          x: number,
+          y: number,
+          z = 0,
+        ) => {
+          const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), material);
+          mesh.position.set(x, y, z);
+          return mesh;
+        };
+        // 脚・靴
+        character.add(box(0.24, 0.62, 0.24, pantsMat, -0.14, 0.31));
+        character.add(box(0.24, 0.62, 0.24, pantsMat, 0.14, 0.31));
+        character.add(box(0.26, 0.12, 0.34, accentMat, -0.14, 0.06, 0.04));
+        character.add(box(0.26, 0.12, 0.34, accentMat, 0.14, 0.06, 0.04));
+        // 胴体・アクセントライン
+        character.add(box(0.62, 0.66, 0.34, shirtMat, 0, 0.95));
+        character.add(box(0.64, 0.1, 0.36, accentMat, 0, 1.1));
+        // 腕・手（肩を支点にしたグループ。エモートで回すためメッシュを
+        // 肩から -0.29 / 手を -0.62 にずらして入れる）
+        const makeArm = (side: -1 | 1) => {
+          const arm = new THREE.Group();
+          arm.position.set(0.4 * side, 1.28, 0);
+          const armMesh = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.58, 0.16), shirtMat);
+          armMesh.position.y = -0.29;
+          arm.add(armMesh);
+          const hand = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.12, 0.16), skinMat);
+          hand.position.y = -0.62;
+          arm.add(hand);
+          character.add(arm);
+          return arm;
+        };
+        const leftArm = makeArm(-1);
+        const rightArm = makeArm(1);
+        // 頭・アクセントのバンド
+        character.add(box(0.42, 0.42, 0.42, skinMat, 0, 1.52));
+        character.add(box(0.44, 0.1, 0.44, accentMat, 0, 1.74));
+        scene.add(character);
+
+        // 地面（円盤＋アクセントのリング）
+        const ground = new THREE.Mesh(
+          new THREE.CircleGeometry(1.15, 32),
+          new THREE.MeshLambertMaterial({ color: 0x274b73 }),
+        );
+        ground.rotation.x = -Math.PI / 2;
+        scene.add(ground);
+        const ring = new THREE.Mesh(
+          new THREE.RingGeometry(1.15, 1.3, 32),
+          new THREE.MeshBasicMaterial({ color: accent }),
+        );
+        ring.rotation.x = -Math.PI / 2;
+        ring.position.y = 0.01;
+        scene.add(ring);
+
+        const tick = () => {
+          if (cancelled) return;
+          character.rotation.y += 0.008;
+          // エモート再生中は emotePose() の腕・体のポーズを付ける。
+          // ループする（2026-11-25 音班 #5：3.1秒の強制停止をやめた）。
+          // キャンセル（もう一度ボタンを押す）まで踊り続ける。
+          // spin は回転の蓄積で表現する（絶対値だと毎フレームの回転と干渉するため）。
+          const em = emoteRef.current;
+          const t = em ? (performance.now() - em.startedAt) / 1000 : 0;
+          if (em) {
+            const pose = emotePose(em.motion, t);
+            leftArm.rotation.x = pose.armLx;
+            leftArm.rotation.z = pose.armLz;
+            rightArm.rotation.x = pose.armRx;
+            rightArm.rotation.z = pose.armRz;
+            character.position.y = pose.bodyY;
+            character.rotation.z = pose.bodyRotZ;
+            if (em.motion === "spin") character.rotation.y += 0.05;
+          } else {
+            // 通常ポーズに戻す
+            leftArm.rotation.set(0, 0, 0);
+            rightArm.rotation.set(0, 0, 0);
+            character.position.y = 0;
+            character.rotation.z = 0;
+          }
+          renderer.render(scene, camera);
+          rafId = requestAnimationFrame(tick);
+        };
+        tick();
+
+        cleanup = () => {
+          cancelAnimationFrame(rafId);
+          scene.traverse((obj) => {
+            const mesh = obj as {
+              geometry?: { dispose: () => void };
+              material?: { dispose: () => void } | { dispose: () => void }[];
+            };
+            mesh.geometry?.dispose();
+            if (Array.isArray(mesh.material)) {
+              mesh.material.forEach((m) => m.dispose());
+            } else {
+              mesh.material?.dispose();
+            }
+          });
+          renderer.dispose();
+          renderer.domElement.remove();
+        };
+      } catch {
+        if (!cancelled) setFailed(true);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(rafId);
+      cleanup?.();
+    };
+  }, [skin]);
+
+  if (failed) return <CssSkinPreview skin={skin} />;
+  return (
+    <div
+      ref={mountRef}
+      aria-label={`${skin.name}のプレビュー`}
+      style={{ width: 280, height: 340 }}
+    />
+  );
+}
+
+function loadEquippedEmote(): EmoteDef | null {
+  try {
+    return getEquippedEmote();
+  } catch {
+    return null;
+  }
+}
+
+export default function FortniteLobby({
+  onPlay,
+  quality,
+  onQualityChange,
+  savedStats,
+}: FortniteLobbyProps): React.JSX.Element {
+  const [tab, setTab] = useState<LobbyTab>("play");
+  const [skin, setSkin] = useState<FortniteSkin>(() => loadEquippedSkin());
+  const [vcoins, setVcoins] = useState<number>(() => loadVCoinBalance());
+  const [equippedEmote, setEquippedEmote] = useState<EmoteDef | null>(() => loadEquippedEmote());
+  const [playingEmote, setPlayingEmote] = useState<EmoteDef | null>(null);
+  const [playKey, setPlayKey] = useState(0);
+  const [bgmOn, setBgmOn] = useState<boolean>(() => {
+    try {
+      return getLobbyBgmEnabled();
+    } catch {
+      return false;
+    }
+  });
+  /** 装備中のロビーBGMトラック（#16：ロビーで曲を選べる）。 */
+  const [bgmTrackId, setBgmTrackId] = useState<string>(() => {
+    try {
+      return getLobbyBgmTrackId();
+    } catch {
+      return "default";
+    }
+  });
+  /** 選択中のモード（既定は前回選んだモード。未保存ならバトルロイヤル。2302 #10）。 */
+  const [selectedMode, setSelectedMode] = useState<GameMode>(() => loadLastMode());
+  /** チーム人数（Plan A・味方ボット。1=ソロ／2=デュオ／4=スクワッド。既定はソロ）。 */
+  const [teamSize, setTeamSize] = useState<TeamSize>(1);
+  /** 1v1 の設定（先取・ライバルのレベル・サイフォン。既定は先取5・Lv7・オン）。 */
+  const [duelFirstTo, setDuelFirstTo] = useState<DuelFirstTo>(5);
+  const [duelBotLevel, setDuelBotLevel] = useState<DuelBotLevel>(7);
+  const [duelSiphon, setDuelSiphon] = useState(true);
+  // ロビー表示中のみ BGM を再生する。ロビーを離れる（試合開始・画面離脱＝
+  // アンマウント）ときに停止する。BGM がオフのまま戻ってきた場合
+  // （勝利画面の BGM が残っている）はここで止める。
+  // エモート音楽もロビーを離れるときに止める。
+  useEffect(() => {
+    if (bgmOn) startLobbyBgm();
+    else stopLobbyBgm();
+    return () => {
+      stopLobbyBgm();
+      stopEmoteMusic();
+    };
+    // 初回マウント時のみ（トグル操作は handleBgmToggle が行う）。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // タブを切り替えたら装備スキンと Vコイン残高を読み直す
+  // （ロッカー／ショップでの変更をロビーに反映するため）。
+  useEffect(() => {
+    setSkin(loadEquippedSkin());
+    setVcoins(loadVCoinBalance());
+    setEquippedEmote(loadEquippedEmote());
+  }, [tab]);
+
+  const handlePlayEmote = () => {
+    if (!equippedEmote) return;
+    // 再生中にもう一度押すと停止する（キャンセル。#5 のループ化と対になる）。
+    if (playingEmote) {
+      try {
+        stopEmoteMusic();
+      } catch {
+        // 音班の実装待ちでも続行
+      }
+      setPlayingEmote(null);
+      return;
+    }
+    setPlayingEmote(equippedEmote);
+    setPlayKey((k) => k + 1);
+    // エモートの音・音楽（#4）：ダンス系は音楽ループ、それ以外は1回だけ鳴らす。
+    try {
+      if (equippedEmote.music) {
+        if (equippedEmote.loop) startEmoteMusic(equippedEmote.music);
+        else playSound(equippedEmote.music);
+      }
+    } catch {
+      // 音班の実装待ちでも続行
+    }
+  };
+
+  const handleBgmToggle = () => {
+    const next = !bgmOn;
+    setBgmOn(next);
+    setLobbyBgmEnabled(next);
+    if (next) {
+      startLobbyBgm();
+    } else {
+      stopLobbyBgm();
+    }
+  };
+
+  /** ロビーBGMの曲を変える（#16）。再生中なら次の小節から新しい曲になる
+   * （scheduleBgmBar が小節ごとにトラックを読み直すため）。 */
+  const handleBgmTrackChange = (id: string) => {
+    if (!setLobbyBgmTrackId(id)) return;
+    setBgmTrackId(id);
+  };
+
+  const handlePlay = () => {
+    // 試合開始時にロビー BGM・プレビュー中のエモート音楽を止める
+    // （アンマウント時にも止まる）。
+    stopLobbyBgm();
+    stopEmoteMusic();
+    // 選んだモードを保存する（次回ロビーで同じモードを表示する。2302 #10）。
+    saveLastMode(selectedMode);
+    onPlay(
+      selectedMode,
+      selectedMode === "duel"
+        ? { firstTo: duelFirstTo, botLevel: duelBotLevel, siphon: duelSiphon }
+        : undefined,
+      // チーム人数は br / zeroBuild のときだけ渡す（duel / creative は渡さない）。
+      selectedMode === "br" || selectedMode === "zeroBuild" ? teamSize : undefined,
+    );
+  };
+
+  return (
+    <div
+      data-testid="fortnite-lobby"
+      style={{
+        width: "100%",
+        minHeight: 420,
+        background: "linear-gradient(160deg, #1b3a6b 0%, #0b1622 60%, #3b1d5e 100%)",
+        borderRadius: 12,
+        overflow: "hidden",
+        color: "#fff",
+        userSelect: "none",
+        display: "flex",
+        flexDirection: "column",
+      }}
+    >
+      {/* ===== ヘッダー：タイトル＋Vコイン残高 ===== */}
+      <div
+        style={{
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: 12,
+          padding: "14px 18px 0",
+          flexWrap: "wrap",
+        }}
+      >
+        <div style={{ fontSize: 28, fontWeight: 900, letterSpacing: 2, textShadow: "0 4px 0 rgba(0,0,0,0.4)" }}>
+          FORTNITE <span style={{ color: "#ffd54f" }}>in xcord</span>
+        </div>
+        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+          <button
+            type="button"
+            data-testid="fortnite-lobby-bgm-toggle"
+            onClick={handleBgmToggle}
+            aria-pressed={bgmOn}
+            title="ロビーBGMのオン／オフ（ミュート時は無音になります）"
+            style={{
+              fontSize: 14,
+              fontWeight: 700,
+              background: bgmOn ? "rgba(255,213,79,0.25)" : "rgba(255,255,255,0.12)",
+              border: bgmOn ? "2px solid #ffd54f" : "1px solid rgba(255,255,255,0.4)",
+              borderRadius: 999,
+              padding: "6px 14px",
+              color: "#fff",
+              cursor: "pointer",
+            }}
+          >
+            ♪ BGM：{bgmOn ? "オン" : "オフ"}
+          </button>
+          <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 14, fontWeight: 700 }}>
+            曲：
+            <select
+              data-testid="fortnite-lobby-bgm-track"
+              value={bgmTrackId}
+              onChange={(e) => handleBgmTrackChange(e.target.value)}
+              title="ロビーBGMの曲（ロッカーでも選べます。勝利時の音楽にも使われます）"
+              style={{
+                fontSize: 14,
+                fontWeight: 700,
+                background: "rgba(255,255,255,0.12)",
+                border: "1px solid rgba(255,255,255,0.4)",
+                borderRadius: 999,
+                padding: "6px 10px",
+                color: "#fff",
+                cursor: "pointer",
+              }}
+            >
+              {LOBBY_BGM_TRACKS.map((t) => (
+                <option key={t.id} value={t.id} style={{ color: "#000" }}>
+                  {t.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <div
+            data-testid="fortnite-vcoins-balance"
+            style={{
+              fontSize: 15,
+              fontWeight: 800,
+              background: "rgba(255,255,255,0.12)",
+              borderRadius: 999,
+              padding: "6px 14px",
+            }}
+          >
+            <span style={{ color: "#7ee2ff" }}>V</span>コイン： {vcoins.toLocaleString("ja-JP")}
+          </div>
+        </div>
+      </div>
+
+      {/* ===== タブ ===== */}
+      <div style={{ display: "flex", gap: 6, padding: "12px 18px 0", flexWrap: "wrap" }}>
+        {TABS.map((t) => (
+          <button
+            key={t.id}
+            data-testid={`fortnite-lobby-tab-${t.id}`}
+            onClick={() => setTab(t.id)}
+            aria-selected={tab === t.id}
+            style={{
+              padding: "8px 18px",
+              borderRadius: 999,
+              border: tab === t.id ? "2px solid #ffd54f" : "1px solid rgba(255,255,255,0.4)",
+              background: tab === t.id ? "rgba(255,213,79,0.25)" : "transparent",
+              color: "#fff",
+              fontSize: 15,
+              fontWeight: tab === t.id ? 800 : 400,
+              cursor: "pointer",
+            }}
+          >
+            {t.label}
+          </button>
+        ))}
+      </div>
+
+      {/* ===== タブ内容 ===== */}
+      <div style={{ flex: 1, padding: 18 }}>
+        {tab === "play" && (
+          <div
+            style={{
+              display: "flex",
+              gap: 24,
+              alignItems: "flex-start",
+              justifyContent: "center",
+              flexWrap: "wrap",
+            }}
+          >
+            {/* 左〜中央：装備スキンのプレビュー */}
+            <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 8 }}>
+              <SkinPreview3D skin={skin} playingEmote={playingEmote} playKey={playKey} />
+              <div style={{ fontSize: 16, fontWeight: 800 }}>
+                <span style={{ color: RARITY_COLORS[skin.rarity] }}>{skin.name}</span>
+                <span style={{ opacity: 0.75, fontWeight: 400, marginLeft: 8 }}>
+                  {RARITY_LABELS[skin.rarity]}
+                </span>
+              </div>
+              {equippedEmote ? (
+                <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 14 }}>
+                  <span style={{ opacity: 0.8 }}>エモート：{equippedEmote.name}</span>
+                  <button
+                    type="button"
+                    data-testid="fortnite-lobby-emote-play"
+                    onClick={handlePlayEmote}
+                    style={{
+                      padding: "6px 16px",
+                      borderRadius: 999,
+                      border: "1px solid rgba(255,255,255,0.5)",
+                      background: playingEmote !== null ? "rgba(255,255,255,0.15)" : "rgba(255,213,79,0.25)",
+                      color: "#fff",
+                      fontSize: 14,
+                      fontWeight: 700,
+                      cursor: "pointer",
+                    }}
+                  >
+                    {playingEmote !== null ? "停止する" : "エモートを再生"}
+                  </button>
+                </div>
+              ) : null}
+            </div>
+
+            {/* 右側：モード選択・プレイ・画質・戦績 */}
+            <div
+              style={{
+                display: "flex",
+                flexDirection: "column",
+                gap: 14,
+                minWidth: 260,
+                maxWidth: 340,
+                flex: 1,
+              }}
+            >
+              <div>
+                <div style={{ fontSize: 14, fontWeight: 700, marginBottom: 8 }}>モード選択</div>
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+                  {MODE_CARDS.map((m) => {
+                    const selected = selectedMode === m.id;
+                    return (
+                      <button
+                        key={m.id}
+                        data-testid={m.testId}
+                        disabled={!m.available}
+                        title={m.available ? undefined : "近日公開"}
+                        aria-pressed={selected}
+                        onClick={() => {
+                          setSelectedMode(m.id);
+                          saveLastMode(m.id);
+                        }}
+                        style={{
+                          padding: "10px 8px",
+                          borderRadius: 10,
+                          border: selected
+                            ? "2px solid #ffd54f"
+                            : "1px solid rgba(255,255,255,0.25)",
+                          background: selected
+                            ? "rgba(255,213,79,0.25)"
+                            : "transparent",
+                          color: m.available ? "#fff" : "rgba(255,255,255,0.45)",
+                          fontSize: 15,
+                          fontWeight: selected ? 800 : 400,
+                          cursor: m.available ? "pointer" : "not-allowed",
+                          textAlign: "left",
+                        }}
+                      >
+                        {m.label}
+                        <span style={{ display: "block", fontSize: 11, fontWeight: 400, marginTop: 2 }}>
+                          {m.available ? m.desc : "近日公開"}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+                {/* チーム人数（Plan A・味方ボット。br / zeroBuild 選択時のみ表示）。 */}
+                {(selectedMode === "br" || selectedMode === "zeroBuild") && (
+                  <div data-testid="fortnite-team-size" style={{ marginTop: 8, display: "flex", flexDirection: "column", gap: 8, background: "rgba(255,255,255,0.08)", borderRadius: 10, padding: "10px 12px" }}>
+                    <div style={{ fontSize: 13, fontWeight: 700 }}>チーム人数</div>
+                    <div style={{ display: "flex", gap: 6, alignItems: "center", fontSize: 13 }}>
+                      {([
+                        { size: 1 as TeamSize, label: "ソロ" },
+                        { size: 2 as TeamSize, label: "デュオ" },
+                        { size: 4 as TeamSize, label: "スクワッド" },
+                      ]).map((t) => (
+                        <button
+                          key={t.size}
+                          data-testid={`fortnite-team-size-${t.size}`}
+                          aria-pressed={teamSize === t.size}
+                          onClick={() => setTeamSize(t.size)}
+                          style={{ padding: "4px 14px", borderRadius: 999, border: teamSize === t.size ? "2px solid #ffd54f" : "1px solid rgba(255,255,255,0.4)", background: teamSize === t.size ? "rgba(255,213,79,0.25)" : "transparent", color: "#fff", cursor: "pointer", fontSize: 13 }}
+                        >
+                          {t.label}
+                        </button>
+                      ))}
+                    </div>
+                    <div style={{ fontSize: 11, opacity: 0.7 }}>デュオ／スクワッドは味方ボットとチームを組みます。友達とのプレイは今後の対応です</div>
+                  </div>
+                )}
+                {/* 1v1 の設定（1v1選択時のみ表示。先取・ライバルLv・サイフォン）。 */}
+                {selectedMode === "duel" && (
+                  <div data-testid="fortnite-duel-options" style={{ marginTop: 8, display: "flex", flexDirection: "column", gap: 8, background: "rgba(255,255,255,0.08)", borderRadius: 10, padding: "10px 12px" }}>
+                    <div style={{ fontSize: 13, fontWeight: 700 }}>1v1の設定</div>
+                    <div style={{ display: "flex", gap: 6, alignItems: "center", fontSize: 13 }}>
+                      先取：
+                      {([5, 7, 10] as DuelFirstTo[]).map((n) => (
+                        <button
+                          key={n}
+                          data-testid={`fortnite-duel-firstto-${n}`}
+                          aria-pressed={duelFirstTo === n}
+                          onClick={() => setDuelFirstTo(n)}
+                          style={{ padding: "4px 12px", borderRadius: 999, border: duelFirstTo === n ? "2px solid #ffd54f" : "1px solid rgba(255,255,255,0.4)", background: duelFirstTo === n ? "rgba(255,213,79,0.25)" : "transparent", color: "#fff", cursor: "pointer", fontSize: 13 }}
+                        >
+                          {n}
+                        </button>
+                      ))}
+                    </div>
+                    <div style={{ display: "flex", gap: 6, alignItems: "center", fontSize: 13 }}>
+                      ライバル：
+                      {([5, 7, 9] as DuelBotLevel[]).map((lv) => (
+                        <button
+                          key={lv}
+                          data-testid={`fortnite-duel-botlevel-${lv}`}
+                          aria-pressed={duelBotLevel === lv}
+                          onClick={() => setDuelBotLevel(lv)}
+                          style={{ padding: "4px 12px", borderRadius: 999, border: duelBotLevel === lv ? "2px solid #ffd54f" : "1px solid rgba(255,255,255,0.4)", background: duelBotLevel === lv ? "rgba(255,213,79,0.25)" : "transparent", color: "#fff", cursor: "pointer", fontSize: 13 }}
+                        >
+                          Lv{lv}
+                        </button>
+                      ))}
+                    </div>
+                    <div style={{ display: "flex", gap: 6, alignItems: "center", fontSize: 13 }}>
+                      サイフォン（撃破で体力＋50・シールド＋50）：
+                      <button
+                        data-testid="fortnite-duel-siphon"
+                        aria-pressed={duelSiphon}
+                        onClick={() => setDuelSiphon(!duelSiphon)}
+                        style={{ padding: "4px 12px", borderRadius: 999, border: duelSiphon ? "2px solid #ffd54f" : "1px solid rgba(255,255,255,0.4)", background: duelSiphon ? "rgba(255,213,79,0.25)" : "transparent", color: "#fff", cursor: "pointer", fontSize: 13 }}
+                      >
+                        {duelSiphon ? "オン" : "オフ"}
+                      </button>
+                    </div>
+                    <div style={{ fontSize: 11, opacity: 0.7 }}>フレンドとの対戦は今後の対応です</div>
+                  </div>
+                )}
+                <div style={{ fontSize: 11, opacity: 0.6, marginTop: 6 }}>
+                  デュオ／スクワッドは味方ボットとチームを組みます。友達とのプレイは今後の対応です
+                </div>
+              </div>
+
+              <button
+                data-testid="fortnite-play-button"
+                onClick={handlePlay}
+                style={{
+                  fontSize: 20,
+                  fontWeight: 800,
+                  padding: "12px 36px",
+                  borderRadius: 999,
+                  border: "none",
+                  background: "#ffd54f",
+                  color: "#222",
+                  cursor: "pointer",
+                }}
+              >
+                {MODE_PLAY_LABELS[selectedMode]}
+              </button>
+
+              <div style={{ display: "flex", gap: 8, alignItems: "center", fontSize: 14 }}>
+                画質：
+                {(["low", "medium", "high"] as const).map((q) => (
+                  <button
+                    key={q}
+                    data-testid={`fortnite-quality-${q}`}
+                    onClick={() => onQualityChange(q)}
+                    style={{
+                      padding: "6px 14px",
+                      borderRadius: 999,
+                      border: quality === q ? "2px solid #ffd54f" : "1px solid rgba(255,255,255,0.4)",
+                      background: quality === q ? "rgba(255,213,79,0.25)" : "transparent",
+                      color: "#fff",
+                      cursor: "pointer",
+                    }}
+                  >
+                    {QUALITY_LABELS[q]}
+                  </button>
+                ))}
+              </div>
+              <div style={{ fontSize: 12, opacity: 0.6 }}>低=描画250m・影なし / 中=350m・影なし / 高=500m・影あり</div>
+
+              <div
+                data-testid="fortnite-saved-stats"
+                style={{
+                  fontSize: 14,
+                  background: "rgba(255,255,255,0.12)",
+                  borderRadius: 10,
+                  padding: "10px 18px",
+                  lineHeight: 1.8,
+                }}
+              >
+                通算戦績： {savedStats.matches}戦 {savedStats.wins}勝 ・ キル {savedStats.kills} ・ 最高順位{" "}
+                {savedStats.bestPlacement > 0 ? `#${savedStats.bestPlacement}` : "—"}
+              </div>
+            </div>
+          </div>
+        )}
+        {tab === "locker" && <FortniteLocker />}
+        {tab === "shop" && <FortniteShop />}
+        {tab === "battlepass" && <FortniteBattlePass />}
+        {tab === "quests" && <FortniteQuests />}
+        {tab === "compete" && <FortniteCompete />}
+      </div>
+    </div>
+  );
+}

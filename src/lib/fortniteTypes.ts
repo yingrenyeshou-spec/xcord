@@ -58,6 +58,28 @@ export interface WeaponDef {
   pellets: number;
   /** 弾速の目安（m/s、トレーサー演出用）。 */
   bulletSpeed: number;
+  /**
+   * 距離減衰テーブル（[距離m, 倍率] の折れ線。未設定なら従来式
+   * range〜range*2 で 1→0.5）。最終点を超えたら最終倍率で固定。
+   * 例：AR [[50,1],[75,0.8],[95,0.66]]、ポンプ [[7,1],[10,0.78],[15,0.49],[31,0]]。
+   */
+  falloff?: { points: [number, number][] };
+  /**
+   * 1発ずつリロードする武器の、1発あたりのリロード時間（秒）。
+   * 未設定なら reloadTime で全弾まとめてリロード（従来通り）。
+   * ポンプ：コモン 1.016秒/発（5発で合計約5.08秒）。
+   */
+  reloadPerShell?: number;
+  /**
+   * 建築物への1ペレットあたりのダメージ（未設定なら対人と同じ
+   * damageAtDistance）。ポンプは対建築 43（4.3×10ペレット）。
+   */
+  structureDamage?: number;
+  /**
+   * プロジェクタイル化した武器の重力スケール（実重力 9.8m/s^2 に対する倍率）。
+   * スナイパー 0.12（弾速 450m/s・遠距離で弾が落ちる）。
+   */
+  gravityScale?: number;
 }
 
 export interface WeaponInst {
@@ -106,6 +128,42 @@ export interface BuildPiece {
   hp: number;
   maxHp: number;
   ownerId: string;
+  /**
+   * エディット状態（P1・2026-11-25）。true = 1タイル分の穴が開いている。
+   * false / 未設定 = 穴なし（通常のピース）。
+   */
+  edited?: boolean;
+}
+
+/**
+ * インタラクトの種類（P6・2026-11-25）。
+ * chest = 宝箱の開封（次フェーズで使う）。generic = 汎用の長押し操作。
+ */
+export type InteractKind = "chest" | "generic";
+
+/** Eキー長押し中のインタラクト状態（P6）。FighterState.interact に持つ。 */
+export interface InteractState {
+  kind: InteractKind;
+  /** 完了までに必要な長押し時間（秒）。 */
+  duration: number;
+  /** 進捗 0..1。 */
+  progress: number;
+  /** 対象のID（宝箱の loot id 等。無ければ null）。 */
+  targetId: number | null;
+  /** 対象の位置（範囲チェック用）。 */
+  targetPos: Vec3;
+}
+
+/**
+ * よじ登れる上面（P4・2026-11-25）。建物の屋根・建築ピースの上面など。
+ * topY = 上面の高さ（絶対Y）。minX/maxX/minZ/maxZ = 上面の足場範囲。
+ */
+export interface MantleSurface {
+  topY: number;
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
 }
 
 export interface LootItem {
@@ -132,6 +190,14 @@ export interface Prop {
   /** つるはしで収穫できる素材（bush はなし）。 */
   harvestMaterial?: BuildMaterial;
   harvestAmount?: number;
+  /**
+   * プロップのHP（1502項目10）。収穫ヒットごとに 50 減り、0 になると
+   * 壊れて消える（描画も消える）。未設定のプロップは種類ごとの既定値
+   * （木150・岩150・車200）で扱う。bush・house は収穫対象外。
+   */
+  hp?: number;
+  /** プロップの最大HP（生成時に hp と同じ値で入る）。 */
+  maxHp?: number;
 }
 
 export interface Building {
@@ -143,6 +209,63 @@ export interface Building {
   rotY: number;
   /** 階数分の箱として描くための高さリスト。 */
   floors: number;
+  /** 所属するPOIの名前（未設定 = 野外の無名建物）。 */
+  poi?: string;
+  /** 建物テンプレートの種類（2026-11-25・POI班）。 */
+  kind?: BuildingKind;
+  /** 部屋数（house 2〜4 / shop 1〜2 / tower 3〜5 / warehouse 1）。 */
+  rooms?: number;
+  /** POIの色アクセント（屋根・看板の色。CSSカラー文字列）。 */
+  accent?: string;
+  /** 低い段差（ポーチ・1mの段など）。マントル（P4）で登れる場所を作る。 */
+  steps?: BuildingStep[];
+}
+
+/** 建物テンプレートの種類（2026-11-25・POI班）。 */
+export type BuildingKind = "house" | "shop" | "tower" | "warehouse";
+export const BUILDING_KIND_LABELS: Record<BuildingKind, string> = {
+  house: "家",
+  shop: "店",
+  tower: "塔",
+  warehouse: "倉庫",
+};
+
+/**
+ * 建物の前の低い段差（ポーチ・1mの段など）。
+ * dx/dz = 建物中心からのローカルオフセット（m。rotY で回転させて使う）。
+ * h = 段の高さ（m。地面からの高さ。1.2m 以下でマントル可能）。
+ */
+export interface BuildingStep {
+  dx: number;
+  dz: number;
+  w: number;
+  d: number;
+  h: number;
+}
+
+/** POI（名前付きの場所。2026-11-25・POI班。設計書項目1）。 */
+export interface PoiDef {
+  name: string;
+  x: number;
+  z: number;
+  /** POIの色アクセント（屋根・看板の色）。 */
+  accent: string;
+  /** テーマ（道場／港町／森の集落／商店街／住宅／大橋）。 */
+  theme: string;
+}
+
+/**
+ * 宝箱（2026-11-25・宝箱班。設計書項目2）。
+ * スポットごとに出現率50%で出現し、10%がレア宝箱（青）に置き換わる。
+ * 中身は開封時に生成する（開封前は loot には出さない）。
+ */
+export interface Chest {
+  id: number;
+  pos: Vec3;
+  /** レア宝箱（青）。武器はエピックかレジェンドのみ。 */
+  rare: boolean;
+  /** 開封済みか。 */
+  opened: boolean;
 }
 
 export interface World {
@@ -152,6 +275,8 @@ export interface World {
   heightAt: (x: number, z: number) => number;
   props: Prop[];
   buildings: Building[];
+  /** POI（名前付きの場所。6か所。2026-11-25・POI班）。 */
+  pois: PoiDef[];
   /** 地面ルートの出現位置（宝箱も含む）。 */
   lootSpots: Vec3[];
   /** 宝箱の出現位置（lootSpots とは別）。 */
@@ -170,7 +295,17 @@ export interface Input {
   jump: boolean;
   sprint: boolean;
   reload: boolean;
-  /** 1..5 の武器スロット。0 = 変更なし。 */
+  /** 照準中か（右クリック ADS。コンポーネント班が送る。無ければ非照準）。 */
+  aiming?: boolean;
+  /** しゃがみトグル（エッジ。Ctrl 押下時に true を1フレーム送る）。 */
+  crouchToggle?: boolean;
+  /**
+   * しゃがみホールド（レベル。2102 #2）。true の間だけしゃがむ。
+   * トグル方式のときは送らない（undefined）。ボットは送らないため
+   * 従来通り crouchToggle で動く。両方来たら crouchHeld を優先する。
+   */
+  crouchHeld?: boolean;
+  /** 1..6 の武器スロット。0 = 変更なし。6 = つるはし専用スロット（1102 #10）。 */
   slot: number;
   /** 建築モード切替（Q）。 */
   toggleBuild: boolean;
@@ -181,12 +316,33 @@ export interface Input {
   harvest: boolean;
   /** 回復アイテム使用（H）。 */
   useHeal: boolean;
+  /** Eキー長押し中か（P6・インタラクト。held の間だけ進捗が進む）。 */
+  interactHeld?: boolean;
+  /** 建築エディットの切替パルス（P1・Gキー。押したフレームだけ true）。 */
+  toggleEdit?: boolean;
+  /** 飛行の切替パルス（クリエ・Space二回押し。押したフレームだけ true）。 */
+  flyToggle?: boolean;
+  /** 飛行中の下降（クリエ・Cキー長押し。Space が上昇）。 */
+  flyDown?: boolean;
+  /** 狙ったピースの削除パルス（クリエ・Deleteキー。押したフレームだけ true）。 */
+  deletePiece?: boolean;
+  /** 武器拾得パルス（Eキータップ。押したフレームだけ true。1502項目7）。 */
+  pickupWeapon?: boolean;
+  /** 武器ドロップパルス（ドロップキー。押したフレームだけ true。1502項目8）。 */
+  dropWeapon?: boolean;
 }
 
 export interface FighterState {
   id: string;
   name: string;
   isBot: boolean;
+  /**
+   * チーム番号（Plan A・味方ボット。2026-11-25）。
+   * 0 / 未設定 = チームなし（ソロ・FFA・全員が敵同士）。
+   * デュオ／スクワッドではプレイヤー＋味方ボットが teamId = 1 を共有し、
+   * 敵ボットは 0 のまま。isTeammate() で判定すること。
+   */
+  teamId?: number;
   /** 0..1（ボットのみ。1=最強）。 */
   skill: number;
   pos: Vec3;
@@ -195,6 +351,13 @@ export interface FighterState {
   hp: number;
   /** シールド 0..100。 */
   shield: number;
+  /**
+   * オーバーシールド 0..50（ゼロビルド専用・2026-11-25）。
+   * BRでは使わず常に0。ダメージはオーバーシールド→シールド→体力の順に受ける。
+   * createBots のリテラルには無いため optional とし、エンジンが
+   * ensureFighterState で 0 に正規化する（stamina 等と同じ扱い）。
+   */
+  overshield?: number;
   alive: boolean;
   kills: number;
   /** 地面にいるか（ジャンプ・落下中は false）。 */
@@ -213,12 +376,81 @@ export interface FighterState {
   /** 回復使用中の残り時間（秒）。0 = 使用していない。 */
   healingLeft: number;
   healingKind: HealKind | null;
+  /**
+   * 装備時間の終了時刻（ゲーム内秒。1102 #3）。
+   * 武器を切り替えた直後はこの時刻まで発射できない（ダブルポンプ封じ）。
+   * 0 / 未設定 = 制限なし。エンジンが切替時に設定する。
+   */
+  equipUntil?: number;
+  /**
+   * つるはしの振りモーションの残り時間（秒。1102 #10）。
+   * 0 / 未設定 = 振っていない。エンジンが振ったときに設定し、
+   * updateGame が減らす。描画班が読んで振り角を決める。
+   */
+  pickaxeSwingLeft?: number;
+  /**
+   * 再生中のエモート（2026-11-25 Team C・1902 #2。ボット用。プレイヤーは
+   * FortniteGame.tsx の activeEmoteRef が持つためここには書かない）。
+   * startedAt は performance.now()（ms。プレイヤー側と同じ時計）で、
+   * シンクロ参加時に同じ startedAt を使うとポーズが同期する。
+   * null / 未設定 = エモートしていない。Team B（ボット班）が設定する。
+   */
+  emote?: { id: string; startedAt: number } | null;
   /** ボット用：AI が毎フレーム書き込む入力。プレイヤーは描画班が埋める。 */
   input: Input;
+  /**
+   * ボットのエモート状態（2026-11-25・1702 Team B #14・Team C すり合わせ）。
+   * emoteId = fortniteEmotes.ts の EMOTES の id（"dance" / "cheer" 等）。
+   * emoteStartedAt = 開始したゲーム内時刻（state.time・秒）。
+   * Team B 自前のフィールドで、updateBots の期限切れ判定が読む。
+   * Team C（シンクロ参加・ミミック・描画）が読むのは FighterState.emote
+   * （上記。startedAt は performance.now() の壁時計）。startBotEmote /
+   * clearBotEmote が両方を同時に書き・消す（二重書き）。
+   * プレイヤーは FortniteGame.tsx 側の ref で管理するため未使用。
+   * 持続時間：ループしないエモート 2.0秒（EMOTE_ONE_SHOT_SECONDS）、
+   * ループするエモートはボット側で 3.0秒で打ち切る（BOT_EMOTE_LOOP_SECONDS）。
+   * null / 未設定 = エモートしていない。
+   */
+  emoteId?: string | null;
+  emoteStartedAt?: number;
   /** 降下中か。 */
   gliding: boolean;
   /** 最後にダメージを受けた時刻（ゲーム内秒）。 */
   lastDamagedAt: number;
+  /**
+   * この試合で与えた合計ダメージ（ストームサージの判定用。1702 Team A #7）。
+   * 武器・つるはし・ショットガンの最低ペレット保証分を加算する。
+   * optional：createBots のリテラルに無いためエンジンが 0 に正規化する。
+   */
+  damageDealt?: number;
+  /**
+   * ストーム円外にいた累計時間（秒。ストームシックネスの判定用。
+   * 1702 Team A #6）。円内に戻ってもリセットされない（累計）。
+   * 60秒以上でストームダメージ3倍。
+   */
+  stormOutsideTime?: number;
+  /** 照準中か（エンジンが input.aiming から反映。HUD・描画班が読む）。 */
+  aiming?: boolean;
+  /** しゃがみ中か（input.crouchToggle でトグル）。 */
+  crouching?: boolean;
+  /** スライド中か（ダッシュ中のしゃがみトグルで入る）。 */
+  sliding?: boolean;
+  /** スタミナ 0..100（初期100。HUD は state.player.stamina を読む）。 */
+  stamina?: number;
+  /**
+   * インタラクト中か（P6・Eキー長押し）。null / 未設定 = していない。
+   * 進捗は interact.progress（0..1）。完了コールバックはエンジン側の
+   * WeakMap に保持する（GameState をシリアライズ可能に保つため）。
+   */
+  interact?: InteractState | null;
+  /** 建築エディット中か（P1・Gキーで入る。エディット中は撃てない）。 */
+  editing?: boolean;
+  /** エディット中のピース id（editing のときのみ有効）。 */
+  editingPieceId?: number | null;
+  // 注意：上記4フィールドは optional。createBots（編集対象外ファイル）の
+  // FighterState リテラルを壊さないためで、エンジンが初回 updateGame で
+  // デフォルト値（false/false/false/100）に正規化する。プレイヤーは
+  // makePlayer で最初から設定される。
 }
 
 export interface KillFeedEntry {
@@ -235,16 +467,93 @@ export interface StormPhase {
   waitTime: number;
   /** 縮小にかかる時間（秒）。 */
   shrinkTime: number;
-  /** 円外ダメージ/秒。 */
-  damage: number;
-  /** 縮小後の半径（開始時 1000 に対する倍率）。 */
+  /**
+   * 円外ダメージ/秒（最大HPに対する割合%。最大HP=100のため数値＝dps）。
+   * 本家通りフェーズ0は0%、1〜5は1%、6は2%、7は5%、8は8%、9〜12は10%。
+   * シールドでは防げない（HPに直接入る。1702 Team A #2・#3）。
+   */
+  damagePct: number;
+  /** 縮小後の半径（開始時 1500 に対する倍率）。 */
   radiusFactor: number;
+  /**
+   * 縮小時の中心の最大移動距離（m。本家はフェーズ1〜6が0m、7から
+   * 150/120/120/48/66m。xcordはマップに合わせて約半分に縮小。
+   * 1702 Team A #4）。
+   */
+  moveDistance: number;
 }
 
 export type GamePhase = "lobby" | "bus" | "playing" | "ended";
 
+/** チームの人数（Plan A・味方ボット。2026-11-25）。1=ソロ／2=デュオ／4=スクワッド。 */
+export type TeamSize = 1 | 2 | 4;
+
+/**
+ * ゲームモード（P8・2026-11-25 前提条件）。
+ * br = バトルロイヤル（建築あり・100人）、zeroBuild = ゼロビルド、
+ * creative = クリエ（自由建築）、duel = 1v1。
+ * createGame(seed, { mode }) で指定する。既存の createGame(seed) は
+ * デフォルト mode "br"・botCount 99・storm true で従来通り動く。
+ */
+export type GameMode = "br" | "zeroBuild" | "creative" | "duel";
+
+export interface CreateGameOptions {
+  mode?: GameMode;
+  /** チームの人数（Plan A。br / zeroBuild のときだけ有効。既定 1=ソロ）。 */
+  teamSize?: TeamSize;
+  /** ボット数（0..99。デフォルト 99。duel の既定は 1）。 */
+  botCount?: number;
+  /** ストーム有無（デフォルト true。false = ストームなし・縮小しない。duel では false 固定）。 */
+  storm?: boolean;
+  /** 1v1 の設定（先取・ライバルのレベル・サイフォン。duel のときだけ使う）。 */
+  duel?: DuelOptions;
+}
+
+/** 1v1 の先取数（5／7／10 から選択可。既定 5）。 */
+export type DuelFirstTo = 5 | 7 | 10;
+/** ライバル（ボット）のレベル（Lv5=中・Lv7=中高・Lv9=高。既定 Lv7）。 */
+export type DuelBotLevel = 5 | 7 | 9;
+/** 1v1 の設定（ロビーで選ぶ。createGame の opts.duel で渡す）。 */
+export interface DuelOptions {
+  firstTo?: DuelFirstTo;
+  botLevel?: DuelBotLevel;
+  /** サイフォン（撃破で体力＋50・シールド＋50）。既定 true。 */
+  siphon?: boolean;
+}
+
+/** 1v1 の進行フェーズ（countdown=バリア＋3秒／fighting／respawn=即リスポーン待ち／ended）。 */
+export type DuelPhase = "countdown" | "fighting" | "respawn" | "ended";
+
+/** 1v1 の対戦状態（GameState.duel。詳細は fortniteDuel.ts）。 */
+export interface DuelState {
+  firstTo: DuelFirstTo;
+  botLevel: DuelBotLevel;
+  siphon: boolean;
+  phase: DuelPhase;
+  /** カウントダウンの残り（秒。countdown のときだけ有効）。 */
+  countdownLeft: number;
+  /** リスポーンまでの残り（秒。respawn のときだけ有効）。 */
+  respawnLeft: number;
+  /** 現在のラウンド数（1 から始まり撃破ごとに +1）。 */
+  round: number;
+  playerScore: number;
+  rivalScore: number;
+  /** 勝者のファイター id（決着時のみ。未決着は null）。 */
+  winnerId: string | null;
+  /** 試合開始時刻（state.time。所要時間の計算用）。 */
+  startTime: number;
+  /** 試合終了時刻（state.time。未終了は null）。 */
+  endTime: number | null;
+}
+
 export interface GameState {
   seed: number;
+  /** ゲームモード（P8。createGame の opts.mode。デフォルト "br"）。 */
+  mode: GameMode;
+  /** チームの人数（Plan A。1=ソロ／2=デュオ／4=スクワッド。既定 1）。 */
+  teamSize: TeamSize;
+  /** 1v1 の対戦状態（mode "duel" のときだけある。詳細は fortniteDuel.ts）。 */
+  duel?: DuelState | null;
   time: number;
   phase: GamePhase;
   world: World;
@@ -252,7 +561,17 @@ export interface GameState {
   bots: FighterState[];
   pieces: BuildPiece[];
   loot: LootItem[];
+  /** 宝箱（スポットごとに50%で出現。開封前は loot には出さない）。 */
+  chests: Chest[];
+  /**
+   * ランチパッド（ジャンプパッド。1102 #13）。
+   * 乗ると高く跳ぶ。createGame が POI の近くに配置する。
+   * 車・バイク等の乗り物本体は未実装（報告書に理由と次の手順を記載）。
+   */
+  launchPads: Vec3[];
   storm: {
+    /** false = ストームなし（P8。createGame の opts.storm=false）。 */
+    enabled: boolean;
     center: Vec3;
     radius: number;
     targetCenter: Vec3;
@@ -260,8 +579,15 @@ export interface GameState {
     phaseIndex: number;
     timer: number;
     state: StormState;
+    /**
+     * ストームサージの前回発動からの経過時間（秒。1702 Team A #7）。
+     * 5秒ごとにサージ判定を行う。
+     */
+    surgeTimer: number;
   };
   killFeed: KillFeedEntry[];
+  /** エンジンが排出した未再生の音イベント（2026-11-25 音班。UIが毎フレーム取り出す）。 */
+  soundEvents: SoundEvent[];
   winnerId: string | null;
   /** バスの現在位置（bus フェーズで使う）。 */
   busPos: Vec3;
@@ -273,7 +599,64 @@ export interface GameState {
     placement: number;
     survivalTime: number;
     damageDealt: number;
+    /** プレイヤーの移動距離（m）。playing 中のみ加算（D班・クエスト用）。 */
+    distanceTraveled: number;
+    /** プレイヤーが開封した宝箱の数（報酬計算用。XP +10・Vコイン +5/個）。 */
+    chestsOpened: number;
   };
+}
+
+/**
+ * チーム判定ヘルパー（Plan A・味方ボット。2026-11-25）。
+ * teamId が 0 / 未設定の者はチームなし（全員が敵同士）。同じ 0 でない
+ * teamId を持つ者同士だけが味方。ソロ（全員 teamId 0）では
+ * isTeammate は常に false になり、従来の FFA 挙動と同一になる。
+ */
+export function isTeammate(a: FighterState, b: FighterState): boolean {
+  const ta = a.teamId ?? 0;
+  const tb = b.teamId ?? 0;
+  return ta !== 0 && ta === tb;
+}
+
+/** プレイヤーの味方ボット（生死を問わず。HUD 表示用）。 */
+export function getAllies(state: GameState): FighterState[] {
+  const teamId = state.player.teamId ?? 0;
+  if (teamId === 0) return [];
+  return state.bots.filter((b) => (b.teamId ?? 0) === teamId);
+}
+
+/** 生存中のプレイヤーの味方ボット。 */
+export function aliveAllies(state: GameState): FighterState[] {
+  return getAllies(state).filter((b) => b.alive);
+}
+
+/** プレイヤーのチームに生存者がいるか（プレイヤー本人を含む）。 */
+export function playerTeamAlive(state: GameState): boolean {
+  if (state.player.alive) return true;
+  return aliveAllies(state).length > 0;
+}
+
+/**
+ * 生存中のチーム数。プレイヤーのチームが生存していれば 1、
+ * さらに生存中の敵ボット 1人ごとに +1（敵ボットは各々が1チーム）。
+ * ソロでは生存者数と等しい。
+ */
+export function aliveTeamCount(state: GameState): number {
+  let n = playerTeamAlive(state) ? 1 : 0;
+  for (const b of state.bots) {
+    if (b.alive && !isTeammate(b, state.player)) n++;
+  }
+  return n;
+}
+
+/**
+ * プレイヤーのチームの現在の順位（チーム単位）。
+ * チーム生存中は aliveTeamCount、チーム全滅時は aliveTeamCount + 1。
+ * ソロでは従来の aliveCount(state) と等しい。
+ */
+export function teamPlacement(state: GameState): number {
+  const n = aliveTeamCount(state);
+  return playerTeamAlive(state) ? n : n + 1;
 }
 
 export interface SavedStats {
@@ -295,19 +678,52 @@ export type SoundName =
   | "harvest"
   | "pickup"
   | "chest"
+  | "chest-hum"
   | "shield"
   | "heal"
   | "storm"
+  | "storm-warning"
   | "victory"
   | "bus"
   | "click"
   | "reload"
-  | "damage";
+  | "damage"
+  | "footstep"
+  | "footstep-wood"
+  | "footstep-stone"
+  | "footstep-metal"
+  | "footstep-dirt"
+  | "jump"
+  | "land"
+  | "glider-deploy"
+  | "glider-wind"
+  | "emote-dance"
+  | "emote-floss"
+  | "emote-robot"
+  | "emote-cheer"
+  | "emote-taunt"
+  | "emote-wave";
+
+/**
+ * エンジンからUIへ渡す音イベント（2026-11-25 エモート・音班）。
+ * エンジン（fortniteEngine.ts）は行動が起きた箇所で emitSound() を呼び、
+ * UI（FortniteGame.tsx）は毎フレーム drainSoundEvents() で取り出して
+ * playSound() する。pos があれば距離減衰・ステレオパンを付ける。
+ * volume は 0..1 の追加倍率（距離減衰と掛け合わせる）。
+ */
+export interface SoundEvent {
+  name: SoundName;
+  pos?: Vec3;
+  volume?: number;
+}
 
 // ---- モジュール間API（各班はこのシグネチャで export すること） ----
 // fortniteTerrain.ts:
 //   export function createWorld(seed: number): World
 //   export function randomPointInCircle(world: World, rng: () => number, maxR: number): Vec3
+//   World.pois は6か所のPOI（設計書項目1）。建物はPOIごとに3〜6棟で、
+//   Building.poi/kind/rooms/accent/steps を持つ。宝箱スポットはPOIごとに
+//   4〜8個＋野外15個（約50か所）。
 // fortniteCombat.ts:
 //   export const WEAPONS: WeaponDef[]
 //   export function getWeapon(id: string): WeaponDef
@@ -324,16 +740,121 @@ export type SoundName =
 //   export function canPlacePiece(state: GameState, owner: FighterState, type: BuildPieceType): boolean
 //   export function placePiece(state: GameState, owner: FighterState, type: BuildPieceType): BuildPiece | null
 //   export function damagePiece(state: GameState, pieceId: number, dmg: number): boolean // true=破壊
+//   export const EDIT_RANGE: number // = 5（P1。エディット対象を探す距離）
+//   export function findEditTarget(state: GameState, owner: FighterState): BuildPiece | null
+//   export function togglePieceEdit(piece: BuildPiece): boolean // 穴の開閉を反転し、新しい edited を返す
+// fortniteCreative.ts（クリエ・2026-11-25）:
+//   export const CREATIVE_VERSION: number // = 1（保存JSONのバージョン）
+//   export const CREATIVE_PIECE_LIMIT: number // = 500（島あたりのピース上限）
+//   export const CREATIVE_ISLAND_HALF: number // = 200（島の半辺・m）
+//   export const CREATIVE_MATERIALS: number // = 9999（素材・各）
+//   export const CREATIVE_FLY_SPEED: number // = 12（フライ速度 m/s。Shiftで2倍）
+//   export const CREATIVE_FLY_DOUBLE_PRESS_MS: number // = 350
+//   export const CREATIVE_DELETE_RANGE: number // = 5（削除の到達距離・m）
+//   export function createCreativeWorld(seed: number): World
+//   export type CreativeGravity = "normal" | "low" | "high"
+//   export type CreativeTimeLimit = 0 | 300 | 600
+//   export function getCreativeSettings(): CreativeSettings
+//   export function setCreativeSettings(next: Partial<CreativeSettings>): CreativeSettings
+//   export function loadCreativeSettings(): CreativeSettings
+//   export function creativeTimeUp(state: GameState, settings: CreativeSettings): boolean
+//   export function wallHoleSegments(): { dx, dy, dz, w, h, d }[]
+//     // エディットで穴が開いた壁の分割ボックス（1v1班と共有。穴の部分だけ描かない）
+//   export const CREATIVE_SLOT_COUNT: number // = 3
+//   export function listCreativeSlots(): (CreativeSlot | null)[]
+//   export function saveCreativeIsland(slotIndex: number, name: string, pieces: BuildPiece[]): CreativeSlot | null
+//   export function loadCreativeIsland(slotIndex: number): LoadCreativeResult
+//   export function clearCreativeSlot(slotIndex: number): void
+//   export function exportCreativeIsland(slotIndex: number): string | null
+//   export function importCreativeIsland(slotIndex: number, json: string): LoadCreativeResult
+//   export function applyIslandPieces(state: GameState, data: SavedIslandData): number
+//   export function islandSignature(pieces: BuildPiece[]): string
+//   export function creativeDeleteTarget(state: GameState, f: { pos: Vec3; yaw: number; id: string }): BuildPiece | null
 // fortniteBots.ts:
 //   export const BOT_NAMES: string[]
 //   export function createBots(count: number, rng: () => number): FighterState[]
 //   export function updateBots(state: GameState, dt: number): void
+// fortniteDuel.ts（1v1・2026-11-25）：
+//   export const DUEL_ARENA_HALF: number // = 20（アリーナは 40×40m）
+//   export const DUEL_COUNTDOWN: number // = 3（ラウンド開始のバリア＋カウントダウン・秒）
+//   export const DUEL_RESPAWN_DELAY: number // = 3（即リスポーンまでの待ち時間・秒）
+//   export const DUEL_SIPHON_HP: number // = 50（撃破回復・体力）
+//   export const DUEL_SIPHON_SHIELD: number // = 50（撃破回復・シールド）
+//   export const DUEL_WIN_XP: number // = 20（勝利報酬 XP）
+//   export const DUEL_WIN_VCOINS: number // = 10（勝利報酬 Vコイン）
+//   export const DUEL_RIVAL_NAME: string // = "ライバル"
+//   export function createDuelState(opts?: DuelOptions): DuelState
+//   export function duelBotSkill(level: DuelBotLevel): number // Lv5=0.5・Lv7=0.7・Lv9=0.9
+//   export function giveDuelLoadout(f: FighterState): void // ポンプ＋AR＋ミニ2＋木500・弾薬各30
+//   export function createDuelArenaPieces(state: GameState): void // 遮蔽物（箱2個＝壁ピース2枚）
+//   export function resetDuelRound(state: GameState): void // 建築リセット＋両者リスポーン＋カウントダウン
+//   export function startDuel(state: GameState): void // バスなしでアリーナ直行・phase "playing"
+//   export function applyDuelSiphon(duel: DuelState, killer: FighterState): void
+//   export function recordDuelKill(duel: DuelState, killer: FighterState | null, player: FighterState): boolean // true=決着
 // fortniteEngine.ts:
-//   export function createGame(seed?: number): GameState
+//   export function createGame(seed?: number, opts?: CreateGameOptions): GameState
+//   // チーム（Plan A・味方ボット。2026-11-25）：
+//   // createGame(seed, { teamSize: 2 | 4 }) は br / zeroBuild のときだけ有効
+//   // （duel / creative は強制 teamSize=1）。allyCount = teamSize-1 人の
+//   // 先頭ボットに teamId=1・skill 0.6〜0.9 を付け、プレイヤーにも teamId=1
+//   // を付ける。ボット総数は 99 のまま（味方は 99 の内数）。ソロ既定の
+//   // createGame(seed) は全員 teamId=0・teamSize=1 で従来通り。
+//   // firePellet / tryPickaxeAttack は味方（isTeammate）と味方所有の
+//   // 建築ピースを標的から外す（味方の建築は弾を遮らない・壊されない）。
+//   // 勝敗はチーム単位：プレイヤー死亡時は味方生存中なら ended にせず観戦へ
+//   // 移り、チーム全滅で敗北（placement = teamPlacement）、敵全滅でチーム勝利
+//   // （winnerId = player.id・placement=1）。キル報酬は自分のキルのみ
+//   // （stats.kills はプレイヤーのキルのみ。味方のキルは味方本人の kills）。
+//   export const INTERACT_RANGE: number // = 2.5（P6。Eキー・インタラクトの到達距離）
+//   export const CHEST_SPAWN_RATE: number // = 0.5（宝箱班。スポットごとの出現率）
+//   export const CHEST_RARE_RATE: number // = 0.1（宝箱班。レア宝箱への置き換わり率）
+//   export const CHEST_OPEN_TIME: number // = 1.0（宝箱班。Eキー長押しの開封時間・秒）
+//   export const CHEST_HUM_RANGE: number // = 15（宝箱班。環境音が聞こえる距離・m）
+//   export const CHEST_XP: number // = 10（宝箱班。開封1個あたりのバトルパスXP）
+//   export const CHEST_VCOINS: number // = 5（宝箱班。開封1個あたりのVコイン）
+//   export function nearestUnopenedChest(state: GameState, f: FighterState, maxDist: number): Chest | null
+//   export function makeChestContents(state: GameState, chest: Chest): LootItem[] // 5アイテム構成のうちルート4件を生成（Vコインは報酬計算で扱う）
+//   export function openChest(state: GameState, chest: Chest, opener: FighterState): LootItem[]
+//   export function startInteract(state: GameState, f: FighterState, kind: InteractKind, duration: number, targetPos: Vec3, onComplete: () => void, targetId?: number | null): boolean
+//   export function cancelInteract(state: GameState, f: FighterState): void
+//   export const EDIT_RANGE: number // = 5（P1。エディット対象を探す距離）
+//   export function findEditTarget(state: GameState, owner: FighterState): BuildPiece | null
+//   export function togglePieceEdit(piece: BuildPiece): boolean // 穴の開閉を反転し、新しい edited を返す
+//   export const MANTLE_MAX_HEIGHT: number // = 1.2（P4。よじ登れる最大の高さ）
+//   export function findMantleLedge(state: GameState, f: FighterState): MantleSurface | null
+//   export const OVERSHIELD_MAX: number // = 50（ゼロビルド専用）
+//   export const OVERSHIELD_REGEN_DELAY: number // = 5（被弾から回復開始までの秒数）
+//   export const OVERSHIELD_REGEN_PER_SEC: number // = 7（回復速度 HP/秒）
+//   export function getLootWeights(mode: GameMode): { weapon: number; ammo: number; heal: number; material: number; sniper: number }
+//   // ゼロビルド：createGame(seed, { mode: "zeroBuild" }) で開始時装備
+//   // （コモンピストル＋ミニシールド1個）・オーバーシールド・建築無効・
+//   // グライダー再展開・落下致命傷→HP1生存が有効になる。
+//   // クリエ：createGame(seed, { mode: "creative" }) で平らな空き島
+//   // （400×400m・高低差なし・プロップなし）に1人で出現する。
+//   // ボットなし・ストームなし・ルートなし・武器なし（つるはしのみ）。
+//   // 素材は各9999で固定。Space二回押しでフライ（isFlying / toggleFly）。
+//   // Deleteキーで狙ったピースを削除（deleteAimedPiece）。
+//   // ピース上限 500／島。落下ダメージは島設定に従い、死なない（HP1で止まる）。
+//   export function setAutoPickupWeapons(v: boolean): void // 武器の自動拾得 on/off（既定 off。1502項目7）
+//   export function nearestWeaponLoot(state: GameState, f: FighterState, maxDist: number): LootItem | null
+//   export function dropCurrentWeapon(state: GameState, f: FighterState): boolean // 現在の武器を地面に落とす（1502項目8）
+//   export function moveWeaponSlot(f: FighterState, from: number, to: number): boolean // スロット並べ替え（1502項目8）
+//   export function isFlying(f: FighterState): boolean
+//   export function toggleFly(state: GameState, f: FighterState): boolean
+//   export function deleteAimedPiece(state: GameState, f: FighterState): BuildPiece | null
+//   export const LAUNCHPAD_RADIUS: number // = 1.6（Team C・1102 #13。パッドの発動半径）
+//   export const LAUNCHPAD_VY: number // = 22（Team C・1102 #13。跳躍初速 m/s。約 9.7m）
+//   export function resetEdit(state: GameState, f: FighterState): boolean
+//     // Team C・1102 #14。エディット中のリセット（穴を閉じてエディット解除）
 //   export function startBus(state: GameState): void
 //   export function dropPlayer(state: GameState): void // グライダー降下開始
 //   export function updateGame(state: GameState, dt: number): void
 //   export function getStormPhases(): StormPhase[]
+//   音イベント（2026-11-25 エモート・音班）：
+//   export const SOUND_EVENT_QUEUE_MAX: number // = 64
+//   export function emitSound(state: GameState, name: SoundName, pos?: Vec3, volume?: number): void
+//   export function drainSoundEvents(state: GameState): SoundEvent[]
+//   export function shotSoundForKind(kind: WeaponDef["kind"]): SoundName
 //   export function aliveCount(state: GameState): number
 //   export function loadSavedStats(): SavedStats
 //   export function saveMatchResult(won: boolean, kills: number, placement: number): SavedStats

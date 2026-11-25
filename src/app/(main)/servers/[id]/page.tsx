@@ -81,7 +81,14 @@ export default function ServerHome() {
       if (savedId) target = list.find((c: any) => c.id === savedId && c.type !== "voice") || null;
     } catch {}
     if (!target) target = list.find((c: any) => c.type !== "voice") || list[0];
-    if (target) router.replace(`/servers/${server.id}/channels/${target.id}`);
+    if (target) {
+      // B班 2026-11-24: 遷移先を先にプリフェッチしてから置き換える。
+      // レール側は前回チャンネルへ直行するリンクになっているため、ここに来るのは
+      // 初回・保存なし・保存先が消えた場合のみ。プリフェッチで1往復分早く見える。
+      const dest = `/servers/${server.id}/channels/${target.id}`;
+      try { router.prefetch(dest); } catch {}
+      router.replace(dest);
+    }
   }, [server, router]);
 
   if (!server) return <LoadingScreen />;
@@ -90,7 +97,7 @@ export default function ServerHome() {
   // fetcher はエラーボディもそのまま返すため、ここで検出してエラー表示にする。
   if ((server as any).error) {
     return (
-      <div className="flex-1 overflow-y-auto p-6 max-w-3xl mx-auto w-full">
+      <div className="discord-surface flex-1 overflow-y-auto p-6 max-w-3xl mx-auto w-full">
         <div className="card">
           <h1 className="text-lg font-bold">サーバーを開けませんでした</h1>
           <p className="text-sm text-muted mt-2">{(server as any).error || "このサーバーは見つからないか、アクセスできません。"}</p>
@@ -105,7 +112,7 @@ export default function ServerHome() {
   );
 
   return (
-    <div className="flex-1 overflow-y-auto p-6 max-w-3xl mx-auto w-full">
+    <div className="discord-surface flex-1 overflow-y-auto p-6 max-w-3xl mx-auto w-full">
       {/* 概要 */}
       <div className="card mb-4">
         <div className="flex items-start gap-4">
