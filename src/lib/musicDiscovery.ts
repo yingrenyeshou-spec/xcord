@@ -12,7 +12,7 @@ import {
   type MusicArtistId,
   type MusicSong,
 } from "./musicLibrary";
-import { loadSkipCounts, type SkipCount } from "./musicPlayLog";
+import { getPlayLogStats, loadSkipCounts, type SkipCount } from "./musicPlayLog";
 
 const FAVORITES_KEY = "xcord:music-favorites";
 const HISTORY_KEY = "xcord:music-history";
@@ -752,4 +752,78 @@ export function getArtistPlayCounts(): Record<string, number> {
     counts[s.artist] = (counts[s.artist] ?? 0) + h.count;
   }
   return counts;
+}
+
+// ---- 最近 30 日でよく聴いた曲 (musicPlayLog.ts の集計を使う) ----
+
+/** 直近 30 日の再生回数上位の曲 (再生できる曲だけ。履歴が空なら [])。 */
+export function getTopPlayedSongs30d(limit = 10): { song: MusicSong; count: number }[] {
+  const stats = getPlayLogStats();
+  const out: { song: MusicSong; count: number }[] = [];
+  for (const { songId, count } of stats.topSongs30d) {
+    const song = getMusicSong(songId);
+    if (!song || !isMusicSongPlayable(song)) continue;
+    out.push({ song, count });
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+
+// ---- 最近の検索 (localStorage xcord:music:recent-searches) ----
+
+/** 最近の検索語の保存キー・最大件数。 */
+export const RECENT_SEARCHES_KEY = "xcord:music:recent-searches";
+export const RECENT_SEARCHES_MAX = 8;
+
+/** 純粋関数: 検索語を先頭に追加し、重複を除いて最大件数に切る。 */
+export function addRecentSearch(list: readonly string[], term: string, max = RECENT_SEARCHES_MAX): string[] {
+  const t = term.trim();
+  if (!t) return [...list];
+  const rest = list.filter((s) => s !== t);
+  return [t, ...rest].slice(0, max);
+}
+
+/** 純粋関数: 検索語を 1 件だけ除く。 */
+export function removeRecentSearchItem(list: readonly string[], term: string): string[] {
+  return list.filter((s) => s !== term);
+}
+
+/** 最近の検索語一覧 (壊れた JSON は空扱い)。 */
+export function loadRecentSearches(): string[] {
+  const list = readJson<string[]>(RECENT_SEARCHES_KEY, []);
+  if (!Array.isArray(list)) return [];
+  return list.filter((s) => typeof s === "string" && s.trim().length > 0).slice(0, RECENT_SEARCHES_MAX);
+}
+
+/** 検索実行時に 1 語保存する。新しい一覧を返す。 */
+export function saveRecentSearch(term: string): string[] {
+  const next = addRecentSearch(loadRecentSearches(), term);
+  writeJson(RECENT_SEARCHES_KEY, next);
+  return next;
+}
+
+/** 最近の検索語を 1 件削除する。新しい一覧を返す。 */
+export function removeRecentSearch(term: string): string[] {
+  const next = removeRecentSearchItem(loadRecentSearches(), term);
+  writeJson(RECENT_SEARCHES_KEY, next);
+  return next;
+}
+
+// ---- EASY の曲 (ノーツ数が少ない順) ----
+
+/** EASY 譜面のノーツ数つきの曲。 */
+export interface EasySongEntry {
+  song: MusicSong;
+  /** EASY 譜面のノーツ数 (generateChart の notes の件数)。少ないほど易しい。 */
+  noteCount: number;
+}
+
+/** 純粋関数: ノーツ数が少ない順 (同数は id 順) に並べ、上位 n 曲まで。 */
+export function sortEasySongsByNoteCount(
+  entries: readonly EasySongEntry[],
+  limit = 20,
+): EasySongEntry[] {
+  return [...entries]
+    .sort((a, b) => a.noteCount - b.noteCount || a.song.id.localeCompare(b.song.id))
+    .slice(0, limit);
 }

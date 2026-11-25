@@ -22,46 +22,85 @@ export const WEAPONS: WeaponDef[] = [
     kind: "ar",
     rarity: "common",
     damage: 30,
-    headshotMult: 2.0,
+    headshotMult: 1.5,
     fireRate: 5.5,
     magSize: 30,
-    reloadTime: 2.2,
-    range: 60,
+    reloadTime: 2.75,
+    range: 50,
     spread: 0.02,
+    falloff: { points: [[50, 1], [75, 0.8], [95, 0.66]] },
     auto: true,
     ammoType: "medium",
     pellets: 1,
     bulletSpeed: 900,
   },
   {
+    id: "ar-uncommon",
+    name: "アサルトライフル",
+    kind: "ar",
+    rarity: "uncommon",
+    damage: 31,
+    headshotMult: 1.5,
+    fireRate: 5.5,
+    magSize: 30,
+    reloadTime: 2.63,
+    range: 50,
+    spread: 0.019,
+    falloff: { points: [[50, 1], [75, 0.8], [95, 0.66]] },
+    auto: true,
+    ammoType: "medium",
+    pellets: 1,
+    bulletSpeed: 920,
+  },
+  {
     id: "ar-rare",
     name: "アサルトライフル",
     kind: "ar",
     rarity: "rare",
-    damage: 32,
-    headshotMult: 2.0,
+    damage: 33,
+    headshotMult: 1.5,
     fireRate: 5.5,
     magSize: 30,
-    reloadTime: 2.1,
-    range: 65,
+    reloadTime: 2.5,
+    range: 50,
     spread: 0.018,
+    falloff: { points: [[50, 1], [75, 0.8], [95, 0.66]] },
     auto: true,
     ammoType: "medium",
     pellets: 1,
     bulletSpeed: 950,
   },
   {
+    id: "ar-epic",
+    name: "アサルトライフル",
+    kind: "ar",
+    rarity: "epic",
+    damage: 35,
+    headshotMult: 1.5,
+    fireRate: 5.5,
+    magSize: 30,
+    reloadTime: 2.38,
+    range: 50,
+    spread: 0.016,
+    falloff: { points: [[50, 1], [75, 0.8], [95, 0.66]] },
+    auto: true,
+    ammoType: "medium",
+    pellets: 1,
+    bulletSpeed: 980,
+  },
+  {
     id: "ar-legendary",
     name: "アサルトライフル",
     kind: "ar",
     rarity: "legendary",
-    damage: 33,
-    headshotMult: 2.0,
+    damage: 36,
+    headshotMult: 1.5,
     fireRate: 5.5,
     magSize: 30,
-    reloadTime: 2.0,
-    range: 70,
+    reloadTime: 2.25,
+    range: 50,
     spread: 0.015,
+    falloff: { points: [[50, 1], [75, 0.8], [95, 0.66]] },
     auto: true,
     ammoType: "medium",
     pellets: 1,
@@ -73,13 +112,16 @@ export const WEAPONS: WeaponDef[] = [
     name: "ポンプショットガン",
     kind: "shotgun",
     rarity: "common",
-    damage: 11.25, // 合計 90（11.25 × 8ペレット）
+    damage: 9, // 合計 90（9 × 10ペレット）。最低3ペレット分（27）はエンジン側で保証
     headshotMult: 1.5,
-    fireRate: 1 / 0.9,
+    fireRate: 0.7,
     magSize: 5,
-    reloadTime: 2.5,
-    range: 15,
+    reloadTime: 5.08, // 全弾リロード時の合計（表示用）。実際は1発ずつ reloadPerShell
+    reloadPerShell: 1.016, // 1発あたり約1.016秒 ×5発 = 約5.08秒（本家コモン）
+    range: 7,
     spread: 0.09,
+    falloff: { points: [[7, 1], [10, 0.78], [15, 0.49], [31, 0]] },
+    structureDamage: 4.3, // 対建築 43（4.3 × 10ペレット）
     auto: false,
     ammoType: "shells",
     pellets: 8,
@@ -90,13 +132,16 @@ export const WEAPONS: WeaponDef[] = [
     name: "ポンプショットガン",
     kind: "shotgun",
     rarity: "rare",
-    damage: 12.5, // 合計 100（12.5 × 8ペレット）
+    damage: 10, // 合計 100（10 × 10ペレット）
     headshotMult: 1.5,
-    fireRate: 1 / 0.9,
+    fireRate: 0.7,
     magSize: 5,
-    reloadTime: 2.3,
-    range: 15,
+    reloadTime: 4.8, // 全弾リロード時の合計（表示用）。実際は1発ずつ reloadPerShell
+    reloadPerShell: 0.96, // 1発あたり0.96秒 ×5発 = 4.8秒
+    range: 7,
     spread: 0.085,
+    falloff: { points: [[7, 1], [10, 0.78], [15, 0.49], [31, 0]] },
+    structureDamage: 4.3,
     auto: false,
     ammoType: "shells",
     pellets: 8,
@@ -145,7 +190,7 @@ export const WEAPONS: WeaponDef[] = [
     rarity: "rare",
     damage: 105,
     headshotMult: 2.5,
-    fireRate: 1 / 1.5,
+    fireRate: 0.33,
     magSize: 1,
     reloadTime: 3.0,
     range: 200,
@@ -153,7 +198,8 @@ export const WEAPONS: WeaponDef[] = [
     auto: false,
     ammoType: "heavy",
     pellets: 1,
-    bulletSpeed: 2000,
+    bulletSpeed: 450, // プロジェクタイル化：弾速450m/s（Fortnite Wiki「Bolt-Action Sniper Rifle」）
+    gravityScale: 0.12, // 重力スケール0.12（同出典）。遠距離では弾が落ちる
   },
   {
     id: "sniper-legendary",
@@ -162,7 +208,7 @@ export const WEAPONS: WeaponDef[] = [
     rarity: "legendary",
     damage: 116,
     headshotMult: 2.5,
-    fireRate: 1 / 1.5,
+    fireRate: 0.33,
     magSize: 1,
     reloadTime: 2.8,
     range: 250,
@@ -170,7 +216,8 @@ export const WEAPONS: WeaponDef[] = [
     auto: false,
     ammoType: "heavy",
     pellets: 1,
-    bulletSpeed: 2200,
+    bulletSpeed: 450,
+    gravityScale: 0.12,
   },
   // ---- ピストル（light弾） ----
   {
@@ -214,10 +261,70 @@ export const DAMAGE_FALLOFF_END_MULT = 2;
 /** 減衰の下限（最大で 50% まで落ちる）。 */
 export const DAMAGE_FALLOFF_MIN = 0.5;
 
+/** ブルーム：移動中の拡散倍率（本家「移動すると拡散が広がる」。設計値）。 */
+export const BLOOM_MOVE_MULT = 1.35;
+/** ブルーム：空中（ジャンプ・落下中）の拡散倍率（設計値）。 */
+export const BLOOM_AIR_MULT = 1.5;
+/** ブルーム：連射による拡散の最大増加分（bloom 1.0 で ×(1+1.5)=×2.5）。 */
+export const BLOOM_MAX_EXTRA = 1.5;
+/** ブルーム：1発ごとの蓄積（約7発で最大）。 */
+export const BLOOM_PER_SHOT = 0.15;
+/** ブルーム：撃たないときの減衰（/秒。約1.25秒で全快）。 */
+export const BLOOM_DECAY_PER_SEC = 0.8;
+/** ファーストショット精度：ARは最終発射からこの秒数経過後の初弾が拡散ゼロ。 */
+export const FIRST_SHOT_ACCURACY_DELAY = 0.8;
+
+/**
+ * 姿勢・移動・連射による実効拡散（ラジアン）。
+ * 照準中 ×0.6、しゃがみ／スライド中 ×0.85（両方なら掛け合わせ）。
+ * 移動中 ×1.35、空中 ×1.5、連射ブルーム ×(1 + bloom×1.5)。
+ * ARのファーストショット精度：最終発射から0.8秒以上経過後の初弾は拡散ゼロ。
+ * エンジンの発射経路（tryFire → firePellet）が使う。
+ */
+export function effectiveSpread(
+  def: WeaponDef,
+  opts: {
+    aiming?: boolean;
+    crouching?: boolean;
+    moving?: boolean;
+    airborne?: boolean;
+    /** 連射ブルーム 0..1（エンジンが発射ごとに蓄積・非発射時に減衰）。 */
+    bloom?: number;
+    /** ファーストショット精度の対象弾か（ARのみ有効）。 */
+    firstShotAccurate?: boolean;
+  },
+): number {
+  if (opts.firstShotAccurate && def.kind === "ar") return 0;
+  let s = def.spread;
+  if (opts.aiming) s *= 0.6;
+  if (opts.crouching) s *= 0.85;
+  if (opts.moving) s *= BLOOM_MOVE_MULT;
+  if (opts.airborne) s *= BLOOM_AIR_MULT;
+  const bloom = Math.max(0, Math.min(1, opts.bloom ?? 0));
+  s *= 1 + bloom * BLOOM_MAX_EXTRA;
+  return s;
+}
+
 export function damageAtDistance(def: WeaponDef, dist: number): number {
   const d = Math.max(0, dist);
   // スナイパーは減衰なし。
-  if (def.kind === "sniper" || d <= def.range) return def.damage;
+  if (def.kind === "sniper") return def.damage;
+  // 減衰テーブル指定の武器（AR・ポンプ）は折れ線で補間する。
+  // 最終点を超えたら最終倍率で固定（ポンプは31mで0）。
+  if (def.falloff) {
+    const pts = def.falloff.points;
+    if (d <= pts[0][0]) return def.damage;
+    for (let i = 1; i < pts.length; i++) {
+      if (d <= pts[i][0]) {
+        const [d0, m0] = pts[i - 1];
+        const [d1, m1] = pts[i];
+        const t = (d - d0) / (d1 - d0);
+        return def.damage * (m0 + (m1 - m0) * t);
+      }
+    }
+    return def.damage * pts[pts.length - 1][1];
+  }
+  if (d <= def.range) return def.damage;
   const falloffEnd = def.range * DAMAGE_FALLOFF_END_MULT;
   if (d >= falloffEnd) return def.damage * DAMAGE_FALLOFF_MIN;
   const t = (d - def.range) / (falloffEnd - def.range); // 0..1
@@ -253,7 +360,7 @@ export const HEALS: HealDef[] = [
     id: "bandage",
     name: "包帯",
     amount: 15,
-    useTime: 4,
+    useTime: 3.5, // 1102項目6：4→3.5秒（出典により3.5秒／4秒が混在するが親指示で3.5秒に）
     target: "hp",
     maxStack: 15,
   },
@@ -261,7 +368,7 @@ export const HEALS: HealDef[] = [
     id: "medkit",
     name: "メディキット",
     amount: 100, // 体力全快（上限 100 でクランプされる）
-    useTime: 10,
+    useTime: 9, // 1102項目6：10→9秒（現行「1秒遅延＋9秒」との記述に合わせる）
     target: "hp",
     maxStack: 3,
   },
@@ -283,7 +390,7 @@ export const HEALS: HealDef[] = [
   },
 ];
 
-function getHealDef(kind: HealKind): HealDef {
+export function getHealDef(kind: HealKind): HealDef {
   const def = HEALS.find((h) => h.id === kind);
   if (!def) throw new Error(`Unknown heal: ${kind}`);
   return def;
@@ -291,6 +398,9 @@ function getHealDef(kind: HealKind): HealDef {
 
 export function startHeal(f: FighterState, kind: HealKind): boolean {
   if (!f.alive) return false;
+  // 回復は接地必須（1102 #4・本家仕様：ジャンプ中・落下中・
+  // グライダー降下中は開始不可。grounded=false がその全てを表す）。
+  if (!f.grounded) return false;
   // 使用中は別の回復を始められない。
   if (f.healingLeft > 0 || f.healingKind !== null) return false;
   const def = getHealDef(kind);
@@ -299,9 +409,10 @@ export function startHeal(f: FighterState, kind: HealKind): boolean {
   // 体力／シールドの上限チェック。
   if (def.target === "hp" && f.hp >= MAX_HP) return false;
   if (def.target === "shield" && f.shield >= MAX_SHIELD) return false;
-  // ミニシールドは本家仕様でシールド 50 未満でのみ使用可
-  // （体力 75 未満の制限はフェーズ2へ回す）。
+  // ミニシールドは本家仕様でシールド 50 未満でのみ使用可。
   if (kind === "minis" && f.shield >= 50) return false;
+  // 包帯は本家仕様で体力 75 までしか回復できない（75以上では使えない）。
+  if (kind === "bandage" && f.hp >= 75) return false;
   f.heals[kind] = count - 1;
   f.healingKind = kind;
   f.healingLeft = def.useTime;
@@ -320,7 +431,9 @@ export function updateHeal(f: FighterState, dt: number): void {
   if (f.healingLeft > 0) return;
   const def = getHealDef(f.healingKind);
   if (def.target === "hp") {
-    f.hp = Math.min(MAX_HP, f.hp + def.amount);
+    // 包帯は体力 75 が上限（75を超えて回復しない）。
+    const cap = f.healingKind === "bandage" ? 75 : MAX_HP;
+    f.hp = Math.min(cap, f.hp + def.amount);
   } else {
     f.shield = Math.min(MAX_SHIELD, f.shield + def.amount);
   }

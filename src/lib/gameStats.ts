@@ -3,7 +3,7 @@
 // localStorage が使えない環境 (プライベートモード等) でもゲーム自体は遊べるよう、
 // すべての読み書きを try/catch で包み、失敗時はメモリ上の値で動く。
 
-export type GameKey = "tictactoe" | "connectfour" | "reversi" | "game2048" | "minesweeper" | "memory" | "fighter" | "clicker" | "solitaire" | "snake" | "mario" | "mario3" | "rhythm" | "rhythm-versus";
+export type GameKey = "tictactoe" | "connectfour" | "reversi" | "game2048" | "minesweeper" | "memory" | "fighter" | "clicker" | "solitaire" | "snake" | "mario" | "mario3" | "rhythm" | "rhythm-versus" | "fortnite";
 export type GameResult = "win" | "lose" | "draw";
 
 export type GameRecord = {
@@ -25,7 +25,7 @@ export type GameStats = {
   daily: { date: string; done: boolean; streak: number; lastDoneDate: string | null };
 };
 
-export const GAME_KEYS: GameKey[] = ["tictactoe", "connectfour", "reversi", "game2048", "minesweeper", "memory", "fighter", "clicker", "solitaire", "snake", "mario", "mario3", "rhythm", "rhythm-versus"];
+export const GAME_KEYS: GameKey[] = ["tictactoe", "connectfour", "reversi", "game2048", "minesweeper", "memory", "fighter", "clicker", "solitaire", "snake", "mario", "mario3", "rhythm", "rhythm-versus", "fortnite"];
 
 export const GAME_LABELS: Record<GameKey, string> = {
   tictactoe: "三目並べ",
@@ -42,6 +42,7 @@ export const GAME_LABELS: Record<GameKey, string> = {
   mario3: "スーパーマリオブラザーズ3風",
   rhythm: "リズムゲーム",
   "rhythm-versus": "リズム対戦",
+  fortnite: "フォートナイト",
 };
 
 const STORAGE_KEY = "xcord.gamestats.v1";
@@ -204,6 +205,7 @@ export const ACHIEVEMENTS: Achievement[] = [
   { id: "streak_7", title: "7 連勝", desc: "どれかのゲームで 7 連勝", icon: "🌟", check: (s) => GAME_KEYS.some((k) => s.games[k].bestStreak >= 7) },
   { id: "all_games", title: "コンプリート", desc: "すべてのゲームを遊ぶ", icon: "🎯", check: (s) => GAME_KEYS.every((k) => s.games[k].played >= 1) },
   { id: "fighter_first", title: "はじめてのKO", desc: "スマッシュ対戦で 1 勝する", icon: "🥊", check: (s) => s.games.fighter.wins >= 1 },
+  { id: "fortnite_first", title: "ビクトリーロイヤル", desc: "フォートナイトで 1 勝する", icon: "👑", check: (s) => s.games.fortnite.wins >= 1 },
   { id: "fighter_hard", title: "最強の挑戦者", desc: "スマッシュ対戦の「つよい」CPU に勝つ", icon: "🔥", check: (s) => (s.records["cpu_hard_wins"] ?? 0) >= 1 },
   { id: "clicker_1k", title: "小金持ち", desc: "クリッカーで累計 10,000 コイン稼ぐ", icon: "💰", check: (s) => (s.records["clicker:total"] ?? 0) >= 10_000 },
   { id: "clicker_1m", title: "成金", desc: "クリッカーで累計 1,000,000 コイン稼ぐ", icon: "🤑", check: (s) => (s.records["clicker:total"] ?? 0) >= 1_000_000 },

@@ -4,7 +4,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
 import { gameOrder, loadGame, pushGameStarting, pushGameState, serializeGameForViewer, applyGameStart } from "@/lib/gameApi";
-import { buildGameStartPlan } from "@/lib/gameState";
+import { buildGameStartPlan, normalizeGarticMode } from "@/lib/gameState";
 
 // ゲームの開始 (REST 版)。開始はソケット (game:start) 専用だったが、
 // ソケットが切れている・遅いときに開始が永久にできなくなるため、
@@ -24,7 +24,11 @@ export async function POST(_req: Request, context: { params: Promise<{ id: strin
   if (isRateLimited(`game:start:${userId}`, 10, 60_000)) return NextResponse.json({ error: "開始回数が多すぎます" }, { status: 429 });
   if (game.status !== "lobby") return NextResponse.json({ error: "already-started" }, { status: 409 });
   const order = gameOrder(game).filter((p: any) => !p.leftAt);
-  if (order.length < 2) return NextResponse.json({ error: "need-players" }, { status: 409 });
+  // G-12 / Solo: 開始人数はモード別。solo → 1 人以上で可、crowd → 9 人以上が必要。
+  // それ以外 (normal / secret / knockoff / score / sandwich / animation / speedrun) は従来通り 2 人以上。
+  const startMode = normalizeGarticMode(game.mode);
+  const minPlayers = startMode === "solo" ? 1 : startMode === "crowd" ? 9 : 2;
+  if (order.length < minPlayers) return NextResponse.json({ error: "need-players" }, { status: 409 });
   // ロビーのメンバーに「開始中…」を見せる (ホストの開始ボタンと同じタイミング)。
   pushGameStarting(game);
   try {

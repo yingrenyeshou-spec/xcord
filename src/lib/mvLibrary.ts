@@ -21,13 +21,19 @@ export interface MvEntry {
 /**
  * 再生方法。
  * "preview": Google の正式な方法であるプレビュー iframe。
- * "direct" (現在): 直リンク (uc?export=download) をネイティブ <video> で流す。
- * 2026-11-20 未認証で実測: 10曲すべて直リンクで 206 Partial Content / video/mp4 が返った。
+ * "direct" (現在): 直リンクをネイティブ <video> で流す。
+ * 直リンク先は drive.usercontent.google.com/download?id=... を直接使う。
+ * drive.google.com/uc?id=... は Origin ヘッダ付きのリクエストを 403 で
+ * 弾くため使えない (2026-11-25 実測: MV 62曲全て 403。Origin 無しの
+ * curl だと 303 で usercontent へ飛ぶので、サーバー側の 200/206 確認
+ * では問題が見えなかった。ブラウザの <video crossOrigin="anonymous">
+ * は必ず Origin を付けるため、uc では全曲再生不能だった)。
+ * usercontent 直なら Origin 付きでも 206 + video/mp4 +
+ * Access-Control-Allow-Origin: * が返る (同日 62曲全てで実測)。
  * プレビュー iframe はサードパーティ Cookie が要るため学校 PC で止まる恐れがあり、直リンクを採用。
  * 直リンクは混雑時に「ダウンロード上限を超えた」で止まることがある。その場合は "preview" に戻すこと。
- * 注意 (2026-11-21)：直リンク先 (drive.usercontent.google.com) は
- * Cross-Origin-Resource-Policy: same-site を返すため、crossorigin 無しの
- * <video> (no-cors) ではクロスサイト読み込みがブロックされ即エラーになる。
+ * 注意：usercontent は Cross-Origin-Resource-Policy: same-site を返すため、
+ * crossorigin 無しの <video> (no-cors) ではクロスサイト読み込みがブロックされ即エラーになる。
  * 使う側 (MvPlayer.tsx / RhythmBgMv.tsx) は必ず crossOrigin="anonymous"
  * を付けること (CORS 取得になり Access-Control-Allow-Origin: * で通る)。
  */
@@ -107,10 +113,11 @@ export const MV_ENTRIES: MvEntry[] = [
 export function getMvUrl(entry: MvEntry): string | null {
   if (!entry.driveFileId) return null;
   if (MV_PLAYBACK === "direct") {
+    // usercontent 直リンク (drive.google.com/uc は Origin 付きだと 403)。
     // export=download を付けると Drive が Content-Disposition: attachment を返し、
-    // <video> が即 error 4 (MEDIA_ERR_SRC_NOT_SUPPORTED) になる。パラメータ無しなら
-    // drive.usercontent.google.com/download?id=... が inline で返り再生できる (2026-11-20 確認)。
-    return `https://drive.google.com/uc?id=${entry.driveFileId}`;
+    // <video> が即 error 4 (MEDIA_ERR_SRC_NOT_SUPPORTED) になるため付けない。
+    // (2026-11-25 実測: Origin 付き Range 取得で 62曲全て 206 video/mp4)。
+    return `https://drive.usercontent.google.com/download?id=${entry.driveFileId}`;
   }
   return `https://drive.google.com/file/d/${entry.driveFileId}/preview`;
 }

@@ -6,18 +6,22 @@ import { isRateLimited } from "@/lib/rateLimit";
 import { filterNotifiable, getNotifyExcludedRecipientIds } from "@/lib/notifyPrefs";
 import { pushNotification } from "@/lib/realtimeNotify";
 import {
+  ANIMATION_FRAMES,
   GAME_ACTIVE_STATUSES,
   GAME_TEXT_MAX,
   buildGameChainViews,
   buildGameStartPlan,
   computeGarticScores,
+  encodeAnimationFrames,
   gameChainIndexForPlayer,
+  gameChainViewIsEmpty,
   gameInviteMarker,
   gameSourceChainIndex,
   gameStepDbKind,
   gameStepKind,
   knockoffSubjectForChain,
   normalizeGarticMode,
+  parseAnimationFrames,
   shuffleWithSeed,
   type GameAssignment,
   type GameChainView,
@@ -121,6 +125,7 @@ function assignmentForPlayer(game: LoadedGame, userId: string): GameAssignment |
     : game.chains?.find((c: any) => c.position === sourceChainPosition);
   let sourceText: string | null = null;
   let sourceImageUrl: string | null = null;
+  let frames: string[] | null = null;
   if (stepIndex === 0 && mode === "knockoff") {
     // G-07: 最初の絵の描くお題 (決定的に決まる。カスタム優先、なければ固定リスト)。
     sourceText = knockoffSubjectForChain(game.id, chainPosition, n, game.customPrompts);
@@ -128,10 +133,16 @@ function assignmentForPlayer(game: LoadedGame, userId: string): GameAssignment |
     const prev = sourceChain?.steps?.find((s: any) => s.stepIndex === stepIndex - 1);
     if (isCopyStep) sourceImageUrl = prev?.imageUrl ?? null;
     else if (kind === "drawing") sourceText = prev?.text ?? null;
-    else sourceImageUrl = prev?.imageUrl ?? null;
+    else {
+      sourceImageUrl = prev?.imageUrl ?? null;
+      // G-05: Animation の推測文ステップでは、元ネタの絵の全フレームを
+      // GameStep.text の JSON から復元して渡す (クライアントは REST 経由で取得する。
+      // ソケット側の assignment には frames は付かない)。
+      if (mode === "animation" && kind === "guessing") frames = parseAnimationFrames(prev?.text ?? null);
+    }
   }
   const submitted = !!chain.steps?.some((s: any) => s.stepIndex === stepIndex && s.authorId === userId);
-  return { chainId: chain.id, chainPosition, stepIndex, kind, sourceText, sourceImageUrl, sourceChainPosition, isCopyStep, submitted };
+  return { chainId: chain.id, chainPosition, stepIndex, kind, sourceText, sourceImageUrl, sourceChainPosition, isCopyStep, frames, submitted };
 }
 
 /** 進行中のステップで提出済みのプレイヤー (在籍中のみ)。 */
@@ -218,6 +229,22 @@ export async function cancelEmptyLobby(game: LoadedGame): Promise<LoadedGame> {
 // 提出テキストの制御文字チェック (server.js の GAME_TEXT_RE と同じ)。
 const GAME_TEXT_RE = /^[^\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]*$/u;
 
+/**
+ * 描画 PNG の URL 検証 (imageUrl と Animation の各フレームで共通)。
+ * https・ImageKit ホスト限定・2048文字以下。IMAGEKIT_URL_ENDPOINT
+ * 未設定時はホストを検証できないため fail-closed にする。
+ */
+function isValidGameImageUrl(url: string): boolean {
+  let ok = /^https:\/\//i.test(url) && url.length <= 2048;
+  if (!process.env.IMAGEKIT_URL_ENDPOINT) return false;
+  if (!ok) return false;
+  try {
+    const expected = new URL(String(process.env.IMAGEKIT_URL_ENDPOINT).replace(/\/$/, ""));
+    ok = new URL(url).hostname === expected.hostname;
+  } catch { ok = false; }
+  return ok;
+}
+
 /** そのプレイヤーが今このステップで担当するチェーン。server.js の
  * assignmentOf と同じ規則 (gameState.ts が正)。担当外なら null。 */
 export function getGameAssignment(game: LoadedGame, userId: string): GameAssignment | null {
@@ -230,67 +257,89 @@ export function getGameAssignment(game: LoadedGame, userId: string): GameAssignm
  * buildGameStartPlan で作った plan を渡すこと。開始の二重実行は updateMany の count で防ぐ。
  */
 export async function applyGameStart(tx: any, gameId: string, order: any[], plan: GameStartPlan): Promise<boolean> {
+  if (order.length === 0) return false;
   const updated = await tx.game.updateMany({
     where: { id: gameId, status: "lobby" },
     data: { status: plan.status, currentStep: plan.currentStep, stepEndsAt: plan.stepEndsAt },
   });
   if (updated.count === 0) return false;
+  // G-08 / Solo: plan.chainCount 本のチェーンを作る (sandwich → 2N、solo → 6)。
+  // position i の origin は order[i % order.length] で巡回する。
+  // 余ったチェーン (sandwich の position N〜2N-1、solo の position 1〜5) は
+  // 空のまま残る「空チェーン」で、表示時に除外する。
+  const chainCount = plan.chainCount ?? order.length;
   await tx.gameChain.createMany({
-    data: order.map((p: any, i: number) => ({ gameId, originUserId: p.userId, position: i })),
+    data: Array.from({ length: chainCount }, (_: unknown, i: number) => ({ gameId, originUserId: order[i % order.length].userId, position: i })),
     skipDuplicates: true,
   });
   if (plan.prefillPrompts) {
     const chains = await tx.gameChain.findMany({ where: { gameId }, orderBy: { position: "asc" } });
-    await tx.gameStep.createMany({
-      data: chains.map((c: any, i: number) => ({
-        chainId: c.id,
-        stepIndex: 0,
-        kind: "prompt",
-        authorId: c.originUserId,
-        text: plan.prefillPrompts![i],
-      })),
-      skipDuplicates: true,
-    });
+    // prefill は先頭 N (= order.length) チェーンにだけ step 0 行を作る。
+    // 余分なチェーンには作らない。text: undefined は渡さないこと。
+    const prefillRows = chains
+      .slice(0, order.length)
+      .map((c: any, i: number) => {
+        const text = plan.prefillPrompts![i];
+        if (typeof text !== "string") return null;
+        return { chainId: c.id, stepIndex: 0, kind: "prompt", authorId: c.originUserId, text };
+      })
+      .filter((r: any): r is { chainId: string; stepIndex: number; kind: string; authorId: string; text: string } => r !== null);
+    if (prefillRows.length > 0) {
+      await tx.gameStep.createMany({ data: prefillRows, skipDuplicates: true });
+    }
   }
   return true;
 }
 
 /** REST 経由の提出 (お題・推測文・絵)。server.js の submitGameText /
  * submit-drawing と同じ検証・upsert をする。ソケットが死んでいても
- * 提出できるようにするための REST 版。エラー文字列はソケットと同じ語彙。 */
+ * 提出できるようにするための REST 版。エラー文字列はソケットと同じ語彙。
+ * Animation の描画提出は opts.frames (3 件) を受け取り、GameStep.text に
+ * フレーム JSON を保存する (imageUrl には frames[0] を入れる)。 */
 export async function submitGameStep(opts: {
   gameId: string;
   userId: string;
   kind: "prompt" | "guessing" | "drawing";
   text?: string;
   imageUrl?: string;
+  /** Animation の描画フレーム (ANIMATION_FRAMES 件の画像 URL)。 */
+  frames?: string[];
 }): Promise<{ ok: boolean; error?: string }> {
   const { gameId, userId, kind } = opts;
   if (isRateLimited(`game:submit:${userId}`, 20, 60 * 1000)) return { ok: false, error: "rate-limited" };
   let text = "";
   let imageUrl = "";
+  // G-05: Animation の描画提出で GameStep.text に保存するフレーム JSON。
+  let animationFramesText: string | null = null;
+  // 描画の URL 検証はモード (animation かどうか) を知る必要があるため、
+  // drawing のときだけゲームを先に読む。
+  let game: LoadedGame | null = null;
   if (kind === "drawing") {
-    // 描画は /api/upload ("games") 経由の PNG のみ。ImageKit の URL が
-    // 設定済みならそのホストに限定し、外部 URL の差し替えを防ぐ。
-    // 2026-11-22 05:41 #3 (09:41 #3 集約): エンドポイント未設定時は
-    // ホストを検証できないため fail-closed にする (未設定のまま https
-    // なら何でも通る fail-open だった)。
-    imageUrl = typeof opts.imageUrl === "string" ? opts.imageUrl : "";
-    let urlOk = /^https:\/\//i.test(imageUrl) && imageUrl.length <= 2048;
-    if (!process.env.IMAGEKIT_URL_ENDPOINT) {
-      urlOk = false;
-    } else if (urlOk) {
-      try {
-        const expected = new URL(String(process.env.IMAGEKIT_URL_ENDPOINT).replace(/\/$/, ""));
-        urlOk = new URL(imageUrl).hostname === expected.hostname;
-      } catch { urlOk = false; }
+    game = await loadGame(gameId);
+    if (!game) return { ok: false, error: "not-found" };
+    const submitMode: GarticMode = normalizeGarticMode(game.mode);
+    if (submitMode === "animation") {
+      // frames は ANIMATION_FRAMES (3 件) ちょうど。各 URL は imageUrl と同じ規則。
+      const frames = Array.isArray(opts.frames) ? opts.frames : [];
+      if (frames.length !== ANIMATION_FRAMES || !frames.every((u) => typeof u === "string" && isValidGameImageUrl(u))) {
+        return { ok: false, error: "invalid-image" };
+      }
+      imageUrl = frames[0];
+      animationFramesText = encodeAnimationFrames(frames);
+    } else {
+      // 描画は /api/upload ("games") 経由の PNG のみ。ImageKit の URL が
+      // 設定済みならそのホストに限定し、外部 URL の差し替えを防ぐ。
+      // 2026-11-22 05:41 #3 (09:41 #3 集約): エンドポイント未設定時は
+      // ホストを検証できないため fail-closed にする (未設定のまま https
+      // なら何でも通る fail-open だった)。
+      imageUrl = typeof opts.imageUrl === "string" ? opts.imageUrl : "";
+      if (!isValidGameImageUrl(imageUrl)) return { ok: false, error: "invalid-image" };
     }
-    if (!urlOk) return { ok: false, error: "invalid-image" };
   } else {
     text = typeof opts.text === "string" ? opts.text.trim() : "";
     if (!text || text.length > GAME_TEXT_MAX || !GAME_TEXT_RE.test(text)) return { ok: false, error: "invalid-text" };
   }
-  const game = await loadGame(gameId);
+  if (!game) game = await loadGame(gameId);
   if (!game) return { ok: false, error: "not-found" };
   const mode: GarticMode = normalizeGarticMode(game.mode);
   const assignment = getGameAssignment(game, userId);
@@ -305,8 +354,9 @@ export async function submitGameStep(opts: {
   if (kind === "drawing") {
     // G-07: Knock-Off の step 0 は描くお題 (文) も一緒に残す。発表で「何を描いたか」、
     // Score の「最初のお題」として使う。s>=1 の絵には文は付けない。
+    // G-05: Animation はフレーム JSON を text に残す (imageUrl には frames[0])。
     const subjectText =
-      mode === "knockoff" && assignment.stepIndex === 0 ? (assignment.sourceText ?? null) : null;
+      animationFramesText ?? (mode === "knockoff" && assignment.stepIndex === 0 ? (assignment.sourceText ?? null) : null);
     await prisma.gameStep.upsert({
       where,
       update: { imageUrl },
@@ -392,6 +442,12 @@ export function serializeGameForViewer(game: LoadedGame, viewerId: string) {
     // なくなる問題を解消する (finished と同じ扱い)。
     const hasSteps = (game.chains ?? []).some((c: any) => (c.steps ?? []).length > 0);
     if (hasSteps) chains = buildGameChainViews(game.chains ?? [], order, authorNames, total, { mode });
+  }
+  // G-08 / Solo: 空チェーン (全ステップ missing) は表示から除外する。
+  // Sandwich の position N〜2N-1、Solo の position 1〜5 が該当する。
+  // reveal / finished / cancelled の全てで除外する。
+  if ((mode === "sandwich" || mode === "solo") && chains) {
+    chains = chains.filter((c) => !gameChainViewIsEmpty(c));
   }
   // G-04: Score モードのときだけ、チェーンごとのスコアと順位を付ける。
   // Secret の発表中は作者を隠したチェーンから計算する (スコア自体に作者名は含まれない)。

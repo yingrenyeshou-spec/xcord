@@ -2744,6 +2744,405 @@ export const RHYTHM_KEY_POINTS: Record<string, RhythmKeyPoint[]> = {
     { timeMs: 6986, label: "chorus head 3" },
     { timeMs: 7295, label: "chorus head 4" },
   ],
+  // All for You (Inst.) (105 BPM): LRCなし。サビ頭 (chorus@131.2s) の4拍を実測で特定。
+  // ステップ 886, 890, 894, 898。
+  "all-for-you-inst": [
+    { timeMs: 131143, label: "chorus head 1" },
+    { timeMs: 131714, label: "chorus head 2" },
+    { timeMs: 132286, label: "chorus head 3" },
+    { timeMs: 132857, label: "chorus head 4" },
+  ],
+  // Almond Chocolate (Korean ver.) (109 BPM): 「넌 꼭 그것 같아 almond chocola」(繰り返しx2)＋「달콤 쌉싸름한 빠져버린 그 맛」(繰り返しx2)
+  // ステップ 341, 373, 901。
+  "almond-chocolate-korean-ver": [
+    { timeMs: 51330, label: "넌 꼭 그것 같아 almond chocolate 1" },
+    { timeMs: 55734, label: "달콤 쌉싸름한 빠져버린 그 맛 1" },
+    { timeMs: 128394, label: "달콤 쌉싸름한 빠져버린 그 맛 2" },
+  ],
+  // Bubee (Korean ver.) (181 BPM): 「My Bobby Bobby Bobby lov」(繰り返しx6)＋「Ba ba ba ba ba ba ba ba 」(繰り返しx4)
+  // ステップ 24, 28, 656, 764, 1358, 1468, 1852, 1992。
+  "bubee-korean-ver": [
+    { timeMs: 4641, label: "Ba ba ba ba ba ba ba ba ba 1" },
+    { timeMs: 4972, label: "Ba ba ba ba ba ba ba ba ba 2" },
+    { timeMs: 57017, label: "My Bobby Bobby Bobby love 1" },
+    { timeMs: 65967, label: "My Bobby Bobby Bobby love 2" },
+    { timeMs: 115193, label: "My Bobby Bobby Bobby love 3" },
+    { timeMs: 124309, label: "My Bobby Bobby Bobby love 4" },
+    { timeMs: 156133, label: "My Bobby Bobby Bobby love 5" },
+    { timeMs: 167735, label: "Ba ba ba ba ba ba ba ba ba 3" },
+  ],
+  // Bubee (TV size) (181 BPM): LRCなし。サビ頭 (chorus@54.5s) の4拍を実測で特定。
+  // ステップ 620, 622, 626, 630。
+  "bubee-tv-size": [
+    { timeMs: 54033, label: "chorus head 1" },
+    { timeMs: 54199, label: "chorus head 2" },
+    { timeMs: 54530, label: "chorus head 3" },
+    { timeMs: 54862, label: "chorus head 4" },
+  ],
+  // Cherish (My Love) (Deep Dive Remix) (152 BPM): 「Boy, I ch-ch-ch-ch-cheri」(繰り返しx3)＋「Ch-ch-ch-ch-cherish my l」(繰り返しx3)
+  // ステップ 282, 322, 792, 832, 1046, 1090。
+  "cherish-deep-dive-remix": [
+    { timeMs: 30987, label: "Boy, I ch-ch-ch-ch-cherish m 1" },
+    { timeMs: 34934, label: "Ch-ch-ch-ch-cherish my love 1" },
+    { timeMs: 81316, label: "Boy, I ch-ch-ch-ch-cherish m 2" },
+    { timeMs: 85263, label: "Ch-ch-ch-ch-cherish my love 2" },
+    { timeMs: 106382, label: "Boy, I ch-ch-ch-ch-cherish m 3" },
+    { timeMs: 110724, label: "Ch-ch-ch-ch-cherish my love 3" },
+  ],
+  // Cherish (My Love) (Fever Remix) (153 BPM): LRCなし。サビ頭 (chorus@135.2s) の4拍を実測で特定。
+  // ステップ 1341, 1344, 1347, 1353。
+  "cherish-fever-remix": [
+    { timeMs: 134608, label: "chorus head 1" },
+    { timeMs: 134902, label: "chorus head 2" },
+    { timeMs: 135196, label: "chorus head 3" },
+    { timeMs: 135784, label: "chorus head 4" },
+  ],
+  // Cherish (My Love) (Inst.) (143 BPM): LRCなし。サビ頭 (chorus@105.2s) の4拍を実測で特定。
+  // ステップ 960, 964, 966, 972。
+  "cherish-inst": [
+    { timeMs: 104056, label: "chorus head 1" },
+    { timeMs: 104476, label: "chorus head 2" },
+    { timeMs: 104685, label: "chorus head 3" },
+    { timeMs: 105315, label: "chorus head 4" },
+  ],
+  // Cherish (My Love) (Moonlight Remix) (135 BPM): 「Boy—, boy—, cherish my l」(繰り返しx3)＋「Boy—, boy—, boy-boy-boy,」(繰り返しx3)
+  // ステップ 607, 639, 1374, 1407, 1501, 1531。
+  "cherish-moonlight-remix": [
+    { timeMs: 71000, label: "Boy—, boy—, cherish my lo—,  1" },
+    { timeMs: 74556, label: "Boy—, boy—, boy-boy-boy, che 1" },
+    { timeMs: 156222, label: "Boy—, boy—, cherish my lo—,  2" },
+    { timeMs: 159889, label: "Boy—, boy—, boy-boy-boy, che 2" },
+    { timeMs: 170333, label: "Boy—, boy—, cherish my lo—,  3" },
+    { timeMs: 173667, label: "Boy—, boy—, boy-boy-boy, che 3" },
+  ],
+  // Cherish (My Love) (Slowed + Reverb) (114 BPM): 「Boy, I ch-ch-ch-ch-cheri」(繰り返しx3)＋「Ch-ch-ch-ch-cherish my l」(繰り返しx3)
+  // ステップ 341, 382, 851, 892, 1232, 1273。
+  "cherish-slowed-reverb": [
+    { timeMs: 49079, label: "Boy, I ch-ch-ch-ch-cherish m 1" },
+    { timeMs: 54474, label: "Ch-ch-ch-ch-cherish my love 1" },
+    { timeMs: 116184, label: "Boy, I ch-ch-ch-ch-cherish m 2" },
+    { timeMs: 121579, label: "Ch-ch-ch-ch-cherish my love 2" },
+    { timeMs: 166316, label: "Boy, I ch-ch-ch-ch-cherish m 3" },
+    { timeMs: 171711, label: "Ch-ch-ch-ch-cherish my love 3" },
+  ],
+  // Cherish (My Love) (Sped Up) (185.89 BPM): 「Boy, I ch-ch-ch-ch-cheri」(繰り返しx3)＋「Ch-ch-ch-ch-cherish my l」(繰り返しx3)
+  // ステップ 342, 384, 852, 892, 1238, 1280。
+  "cherish-sped-up": [
+    { timeMs: 30179, label: "Boy, I ch-ch-ch-ch-cherish m 1" },
+    { timeMs: 33568, label: "Ch-ch-ch-ch-cherish my love 1" },
+    { timeMs: 71333, label: "Boy, I ch-ch-ch-ch-cherish m 2" },
+    { timeMs: 74560, label: "Ch-ch-ch-ch-cherish my love 2" },
+    { timeMs: 102480, label: "Boy, I ch-ch-ch-ch-cherish m 3" },
+    { timeMs: 105869, label: "Ch-ch-ch-ch-cherish my love 3" },
+  ],
+  // Do the Dance (Breakbot & Irfane Remix) (130 BPM): 「So curious, so fabulous」(繰り返しx7)＋「Ride」(繰り返しx5)
+  // ステップ 62, 226, 320, 448, 896, 968, 996, 1156。
+  "do-the-dance-breakbot-irfane-remix": [
+    { timeMs: 10846, label: "So curious, so fabulous 1" },
+    { timeMs: 29769, label: "Ride 1" },
+    { timeMs: 40615, label: "So curious, so fabulous 2" },
+    { timeMs: 55385, label: "So curious, so fabulous 3" },
+    { timeMs: 107077, label: "Ride 2" },
+    { timeMs: 115385, label: "Ride 3" },
+    { timeMs: 118615, label: "So curious, so fabulous 4" },
+    { timeMs: 137077, label: "So curious, so fabulous 5" },
+  ],
+  // Do the Dance (Fig Tape Remix) (64 BPM): LRCなし。サビ頭 (chorus@104.5s) の4拍を実測で特定。
+  // ステップ 413, 417, 421, 425。
+  "do-the-dance-fig-tape-remix": [
+    { timeMs: 104297, label: "chorus head 1" },
+    { timeMs: 105234, label: "chorus head 2" },
+    { timeMs: 106172, label: "chorus head 3" },
+    { timeMs: 107109, label: "chorus head 4" },
+  ],
+  // Do the Dance (Inst.) (130 BPM): LRCなし。サビ頭 (chorus@90.5s) の4拍を実測で特定。
+  // ステップ 713, 718, 722, 726。
+  "do-the-dance-inst": [
+    { timeMs: 85962, label: "chorus head 1" },
+    { timeMs: 86538, label: "chorus head 2" },
+    { timeMs: 87000, label: "chorus head 3" },
+    { timeMs: 87462, label: "chorus head 4" },
+  ],
+  // Do the Dance (Japanese ver.) (130 BPM): 「Do-do-do, do-do-do the d」(繰り返しx4)＋「Da-da-da, da-da-da-dance」(繰り返しx4)
+  // ステップ 581, 597, 645, 661, 1221, 1237, 1285, 1301。
+  "do-the-dance-japanese-ver": [
+    { timeMs: 70731, label: "Do-do-do, do-do-do the da-da 1" },
+    { timeMs: 72577, label: "Da-da-da, da-da-da-dance 1" },
+    { timeMs: 78115, label: "Do-do-do, do-do-do the da-da 2" },
+    { timeMs: 79962, label: "Da-da-da, da-da-da-dance 2" },
+    { timeMs: 144577, label: "Do-do-do, do-do-do the da-da 3" },
+    { timeMs: 146423, label: "Da-da-da, da-da-da-dance 3" },
+    { timeMs: 151962, label: "Do-do-do, do-do-do the da-da 4" },
+    { timeMs: 153808, label: "Da-da-da, da-da-da-dance 4" },
+  ],
+  // Do the Dance (Slowed + Reverb) (104 BPM): 「Do-do-do, do-do-do the d」(繰り返しx4)＋「Da-da-da, da-da-da-dance」(繰り返しx4)
+  // ステップ 588, 602, 652, 668, 1228, 1244, 1292, 1308。
+  "do-the-dance-slowed-reverb": [
+    { timeMs: 89423, label: "Do-do-do, do-do-do the da-da 1" },
+    { timeMs: 91442, label: "Da-da-da, da-da-da-dance 1" },
+    { timeMs: 98654, label: "Do-do-do, do-do-do the da-da 2" },
+    { timeMs: 100962, label: "Da-da-da, da-da-da-dance 2" },
+    { timeMs: 181731, label: "Do-do-do, do-do-do the da-da 3" },
+    { timeMs: 184038, label: "Da-da-da, da-da-da-dance 3" },
+    { timeMs: 190962, label: "Do-do-do, do-do-do the da-da 4" },
+    { timeMs: 193269, label: "Da-da-da, da-da-da-dance 4" },
+  ],
+  // Do the Dance (Snail's House Remix) (133 BPM): 「Do do do do do do the da」(繰り返しx6)＋「Da da da da da da da dan」(繰り返しx6)
+  // ステップ 484, 548, 564, 1140, 1192, 1512。
+  "do-the-dance-snails-house-remix": [
+    { timeMs: 58195, label: "Do do do do do do the da da 1" },
+    { timeMs: 65414, label: "Do do do do do do the da da 2" },
+    { timeMs: 67218, label: "Da da da da da da da dance 1" },
+    { timeMs: 132180, label: "Da da da da da da da dance 2" },
+    { timeMs: 138045, label: "Do do do do do do the da da 3" },
+    { timeMs: 174135, label: "Do do do do do do the da da 4" },
+  ],
+  // Do the Dance (Sunlight Remix) (130 BPM): LRCなし。サビ頭 (chorus@74.2s) の4拍を実測で特定。
+  // ステップ 610, 612, 618, 622。
+  "do-the-dance-sunlight-remix": [
+    { timeMs: 74077, label: "chorus head 1" },
+    { timeMs: 74308, label: "chorus head 2" },
+    { timeMs: 75000, label: "chorus head 3" },
+    { timeMs: 75462, label: "chorus head 4" },
+  ],
+  // I Got Your Back (Korean ver.) (172 BPM): 「I, I, I got your back」(繰り返しx9)＋「いつだって side by side, side」(繰り返しx2)
+  // ステップ 50, 82, 408, 688, 748, 1176, 1490, 1522。
+  "i-got-your-back-korean-ver": [
+    { timeMs: 7151, label: "I, I, I got your back 1" },
+    { timeMs: 9942, label: "I, I, I got your back 2" },
+    { timeMs: 38372, label: "いつだって side by side, side by  1" },
+    { timeMs: 62791, label: "I, I, I got your back 3" },
+    { timeMs: 68023, label: "I, I, I got your back 4" },
+    { timeMs: 105349, label: "いつだって side by side, side by  2" },
+    { timeMs: 132733, label: "I, I, I got your back 5" },
+    { timeMs: 135523, label: "I, I, I got your back 6" },
+  ],
+  // ICONIC BY MISTAKE (Inst.) (150 BPM): LRCなし。サビ頭 (chorus@87.2s) の4拍を実測で特定。
+  // ステップ 837, 845。
+  "iconic-by-mistake-inst": [
+    { timeMs: 86900, label: "chorus head 1" },
+    { timeMs: 87700, label: "chorus head 3" },
+  ],
+  // jellyous (feat. Sophie Powers) (162 BPM): 「너로 가득 찬 맘 super jellyous」(繰り返しx4)＋「Hey, hey, hey, boy, you 」(繰り返しx3)
+  // ステップ 129, 547, 640, 768, 1060, 1188, 1280。
+  "jellyous-feat-sophie-powers": [
+    { timeMs: 14907, label: "너로 가득 찬 맘 super jellyous 1" },
+    { timeMs: 53611, label: "Hey, hey, hey, boy, you make 1" },
+    { timeMs: 62222, label: "너로 가득 찬 맘 super jellyous 2" },
+    { timeMs: 74074, label: "너로 가득 찬 맘 super jellyous 3" },
+    { timeMs: 101111, label: "Hey, hey, hey, boy, you make 2" },
+    { timeMs: 112963, label: "Hey, hey, hey, boy, you make 3" },
+    { timeMs: 121481, label: "너로 가득 찬 맘 super jellyous 4" },
+  ],
+  // Lucky Girl Syndrome (Sped Up) (160 BPM): 「Yeah, luck, yeah, I'm a 」(繰り返しx2)＋「Yeah, you're a lucky gir」(繰り返しx2)
+  // ステップ 252, 276, 636, 660。
+  "lucky-girl-syndrome-sped-up": [
+    { timeMs: 26625, label: "Yeah, luck, yeah, I'm a luck 1" },
+    { timeMs: 28875, label: "Yeah, you're a lucky girl, y 1" },
+    { timeMs: 62625, label: "Yeah, luck, yeah, I'm a luck 2" },
+    { timeMs: 64875, label: "Yeah, you're a lucky girl, y 2" },
+  ],
+  // Magnetic (City Night Remix) (121 BPM): 「You, you, you, you, you,」(繰り返しx6)＋「You, you, you, you, like」(繰り返しx5)
+  // ステップ 287, 320, 384, 802, 862, 896, 1152, 1182。
+  "magnetic-city-night-remix": [
+    { timeMs: 39545, label: "You, you, you, you, like it' 1" },
+    { timeMs: 43636, label: "You, you, you, you, you, you 1" },
+    { timeMs: 51570, label: "You, you, you, you, you, you 2" },
+    { timeMs: 103388, label: "You, you, you, you, like it' 2" },
+    { timeMs: 110826, label: "You, you, you, you, like it' 3" },
+    { timeMs: 115041, label: "You, you, you, you, you, you 3" },
+    { timeMs: 146777, label: "You, you, you, you, like it' 4" },
+    { timeMs: 150496, label: "You, you, you, you, you, you 4" },
+  ],
+  // Magnetic (R&B Remix) (121 BPM): 「You, you, you, you, like」(繰り返しx6)＋「You, you, you, you, you,」(繰り返しx6)
+  // ステップ 290, 354, 384, 830, 866, 1072, 1102, 1168。
+  "magnetic-rb-remix": [
+    { timeMs: 39917, label: "You, you, you, you, like it' 1" },
+    { timeMs: 47851, label: "You, you, you, you, like it' 2" },
+    { timeMs: 51570, label: "You, you, you, you, you, you 1" },
+    { timeMs: 106860, label: "You, you, you, you, you, you 2" },
+    { timeMs: 111322, label: "You, you, you, you, like it' 3" },
+    { timeMs: 136860, label: "You, you, you, you, like it' 4" },
+    { timeMs: 140579, label: "You, you, you, you, you, you 3" },
+    { timeMs: 148760, label: "You, you, you, you, you, you 4" },
+  ],
+  // Magnetic (Sped Up) (168 BPM): 「You, you, you, you, like」(繰り返しx6)＋「You, you, you, you, you,」(繰り返しx6)
+  // ステップ 285, 342, 377, 822, 852, 1075, 1103, 1168。
+  "magnetic-sped-up": [
+    { timeMs: 28304, label: "You, you, you, you, like it' 1" },
+    { timeMs: 33393, label: "You, you, you, you, like it' 2" },
+    { timeMs: 36518, label: "You, you, you, you, you, you 1" },
+    { timeMs: 76250, label: "You, you, you, you, you, you 2" },
+    { timeMs: 78929, label: "You, you, you, you, like it' 3" },
+    { timeMs: 98839, label: "You, you, you, you, like it' 4" },
+    { timeMs: 101339, label: "You, you, you, you, you, you 3" },
+    { timeMs: 107143, label: "You, you, you, you, you, you 4" },
+  ],
+  // Magnetic (Starlight Remix) (131 BPM): 「You, you, you, you, like」(繰り返しx6)＋「You, you, you, you, you,」(繰り返しx6)
+  // ステップ 352, 414, 444, 892, 928, 1152, 1184, 1246。
+  "magnetic-starlight-remix": [
+    { timeMs: 43969, label: "You, you, you, you, like it' 1" },
+    { timeMs: 51069, label: "You, you, you, you, like it' 2" },
+    { timeMs: 54504, label: "You, you, you, you, you, you 1" },
+    { timeMs: 105802, label: "You, you, you, you, you, you 2" },
+    { timeMs: 109924, label: "You, you, you, you, like it' 3" },
+    { timeMs: 135573, label: "You, you, you, you, like it' 4" },
+    { timeMs: 139237, label: "You, you, you, you, you, you 3" },
+    { timeMs: 146336, label: "You, you, you, you, you, you 4" },
+  ],
+  // Midnight Fiction (Sped Up) (167 BPM): 「Like a fantasy (fantasy)」(繰り返しx6)＋「Ah-ah-ah-ah, ah-ah-ah」(繰り返しx5)
+  // ステップ 348, 380, 444, 864, 928, 956, 1276, 1340。
+  "midnight-fiction-sped-up": [
+    { timeMs: 34132, label: "Ah-ah-ah-ah, ah-ah-ah 1" },
+    { timeMs: 37006, label: "Like a fantasy (fantasy) 1" },
+    { timeMs: 42754, label: "Like a fantasy (fantasy) 2" },
+    { timeMs: 80479, label: "Ah-ah-ah-ah, ah-ah-ah 2" },
+    { timeMs: 86228, label: "Ah-ah-ah-ah, ah-ah-ah 3" },
+    { timeMs: 88743, label: "Like a fantasy (fantasy) 3" },
+    { timeMs: 117485, label: "Like a fantasy (fantasy) 4" },
+    { timeMs: 123234, label: "Like a fantasy (fantasy) 5" },
+  ],
+  // My World (Sped Up) (144 BPM): 「This is my world (ah-ah)」(繰り返しx6)＋「This is my world, 조금 이상하」(繰り返しx2)
+  // ステップ 194, 226, 292, 548, 580, 611, 676。
+  "my-world-sped-up": [
+    { timeMs: 23542, label: "This is my world, 조금 이상하니? 1" },
+    { timeMs: 26875, label: "This is my world (ah-ah) 1" },
+    { timeMs: 33750, label: "This is my world (ah-ah) 2" },
+    { timeMs: 60417, label: "This is my world (ah-ah) 4" },
+    { timeMs: 63750, label: "This is my world, 조금 이상하니? 2" },
+    { timeMs: 66979, label: "This is my world (ah-ah) 5" },
+    { timeMs: 73750, label: "This is my world (ah-ah) 6" },
+  ],
+  // NOT CUTE ANYMORE (Holiday Night Sped Up ver.) (144 BPM): 「I got Suede on my vinyl,」(繰り返しx2)＋「I'm not cute anymore (uh」(繰り返しx2)
+  // ステップ 160, 208, 544, 592。
+  "not-cute-anymore-holiday-night-sped-up-ver": [
+    { timeMs: 20000, label: "I got Suede on my vinyl, 나의  1" },
+    { timeMs: 25000, label: "I'm not cute anymore (uh-uh) 1" },
+    { timeMs: 60000, label: "I got Suede on my vinyl, 나의  2" },
+    { timeMs: 65000, label: "I'm not cute anymore (uh-uh) 2" },
+  ],
+  // NOT CUTE ANYMORE (Holiday Night ver.) (96 BPM): 「I got Suede on my vinyl,」(繰り返しx2)＋「I'm not cute anymore (uh」(繰り返しx2)
+  // ステップ 158, 208, 544, 592。
+  "not-cute-anymore-holiday-night-ver": [
+    { timeMs: 29688, label: "I got Suede on my vinyl, 나의  1" },
+    { timeMs: 37500, label: "I'm not cute anymore (uh-uh) 1" },
+    { timeMs: 90000, label: "I got Suede on my vinyl, 나의  2" },
+    { timeMs: 97500, label: "I'm not cute anymore (uh-uh) 2" },
+  ],
+  // NOT CUTE ANYMORE (Holiday Party Sped Up ver.) (164 BPM): 「I'm not cute anymore」(繰り返しx3)＋「'Cause I'm not cute anym」(繰り返しx3)
+  // ステップ 16, 48, 240, 398, 736, 896。
+  "not-cute-anymore-holiday-party-sped-up-ver": [
+    { timeMs: 4390, label: "I'm not cute anymore 1" },
+    { timeMs: 7317, label: "'Cause I'm not cute anymore 1" },
+    { timeMs: 24878, label: "I'm not cute anymore 2" },
+    { timeMs: 39329, label: "'Cause I'm not cute anymore 2" },
+    { timeMs: 70244, label: "I'm not cute anymore 3" },
+    { timeMs: 84878, label: "'Cause I'm not cute anymore 3" },
+  ],
+  // NOT CUTE ANYMORE (Inst.) (99 BPM): LRCなし。サビ頭 (chorus@38.0s) の4拍を実測で特定。
+  // ステップ 222, 226, 230。
+  "not-cute-anymore-inst": [
+    { timeMs: 38485, label: "chorus head 2" },
+    { timeMs: 39091, label: "chorus head 3" },
+    { timeMs: 39697, label: "chorus head 4" },
+  ],
+  // NOT CUTE ANYMORE (Sped Up ver.) (128 BPM): 「I got Suede on my vinyl,」(繰り返しx2)＋「I'm not cute anymore (uh」(繰り返しx2)
+  // ステップ 160, 208, 496, 544。
+  "not-cute-anymore-sped-up-ver": [
+    { timeMs: 22500, label: "I got Suede on my vinyl, 나의  1" },
+    { timeMs: 28125, label: "I'm not cute anymore (uh-uh) 1" },
+    { timeMs: 61875, label: "I got Suede on my vinyl, 나의  2" },
+    { timeMs: 67500, label: "I'm not cute anymore (uh-uh) 2" },
+  ],
+  // Secret Quest (Inst.) (142 BPM): LRCなし。サビ頭 (chorus@105.5s) の4拍を実測で特定。
+  // ステップ 948, 950, 954, 958。
+  "secret-quest-inst": [
+    { timeMs: 103521, label: "chorus head 1" },
+    { timeMs: 103732, label: "chorus head 2" },
+    { timeMs: 104155, label: "chorus head 3" },
+    { timeMs: 104577, label: "chorus head 4" },
+  ],
+  // Swingin' Magic (Korean ver.) (125 BPM): 「Swingin' magic (ah, ah, 」(繰り返しx6)＋「Swingin' magic」(繰り返しx6)
+  // ステップ 301, 428, 508, 821, 908, 1143, 1228, 1388。
+  "swingin-magic-korean-ver": [
+    { timeMs: 39960, label: "Swingin' magic (ah, ah, ah) 1" },
+    { timeMs: 55200, label: "Swingin' magic 1" },
+    { timeMs: 64800, label: "Swingin' magic 2" },
+    { timeMs: 102360, label: "Swingin' magic (ah, ah, ah) 2" },
+    { timeMs: 112800, label: "Swingin' magic 3" },
+    { timeMs: 141000, label: "Swingin' magic (ah, ah, ah) 3" },
+    { timeMs: 151200, label: "Swingin' magic 4" },
+    { timeMs: 170400, label: "Swingin' magic 5" },
+  ],
+  // You're Under Arrest (Club Remix) (140 BPM): 「Chepohagesseo crime sign」(繰り返しx7)＋「Chepohagesseo」(繰り返しx6)
+  // ステップ 352, 416, 448, 1056, 1120, 1840, 1872, 2079。
+  "youre-under-arrest-club-remix": [
+    { timeMs: 41143, label: "Chepohagesseo 1" },
+    { timeMs: 48000, label: "Chepohagesseo 2" },
+    { timeMs: 51429, label: "Chepohagesseo crime signs 1" },
+    { timeMs: 116571, label: "Chepohagesseo crime signs 2" },
+    { timeMs: 123429, label: "Chepohagesseo crime signs 3" },
+    { timeMs: 200571, label: "Chepohagesseo crime signs 4" },
+    { timeMs: 204000, label: "Chepohagesseo 3" },
+    { timeMs: 226179, label: "Chepohagesseo crime signs 5" },
+  ],
+  // You're Under Arrest (Hyper Remix) (156 BPM): 「Saekki songarak geon yak」(繰り返しx4)＋「Jwotjana crime signs」(繰り返しx4)
+  // ステップ 159, 204, 704, 746, 1279, 1322, 1536, 1580。
+  "youre-under-arrest-hyper-remix": [
+    { timeMs: 18365, label: "Saekki songarak geon yaksoge 1" },
+    { timeMs: 22692, label: "Jwotjana crime signs 1" },
+    { timeMs: 70769, label: "Saekki songarak geon yaksoge 2" },
+    { timeMs: 74808, label: "Jwotjana crime signs 2" },
+    { timeMs: 126058, label: "Saekki songarak geon yaksoge 3" },
+    { timeMs: 130192, label: "Jwotjana crime signs 3" },
+    { timeMs: 150769, label: "Saekki songarak geon yaksoge 4" },
+    { timeMs: 155000, label: "Jwotjana crime signs 4" },
+  ],
+  // You're Under Arrest (Kids Remix) (133 BPM): 「Chepohagesseo」(繰り返しx6)＋「Chepohagesseo crime sign」(繰り返しx6)
+  // ステップ 177, 239, 271, 591, 623, 1073, 1103, 1167。
+  "youre-under-arrest-kids-remix": [
+    { timeMs: 23571, label: "Chepohagesseo 1" },
+    { timeMs: 30564, label: "Chepohagesseo 2" },
+    { timeMs: 34173, label: "Chepohagesseo crime signs 1" },
+    { timeMs: 70263, label: "Chepohagesseo crime signs 2" },
+    { timeMs: 73872, label: "Chepohagesseo 3" },
+    { timeMs: 124624, label: "Chepohagesseo 4" },
+    { timeMs: 128008, label: "Chepohagesseo crime signs 3" },
+    { timeMs: 135226, label: "Chepohagesseo crime signs 4" },
+  ],
+  // You're Under Arrest (Slowed + Reverb) (112 BPM): 「Saekki songarak geon yak」(繰り返しx4)＋「Jwotjana crime signs」(繰り返しx4)
+  // ステップ 95, 140, 512, 556, 1104, 1148, 1359, 1404。
+  "youre-under-arrest-slowed-reverb": [
+    { timeMs: 17009, label: "Saekki songarak geon yaksoge 1" },
+    { timeMs: 23036, label: "Jwotjana crime signs 1" },
+    { timeMs: 72857, label: "Saekki songarak geon yaksoge 2" },
+    { timeMs: 78750, label: "Jwotjana crime signs 2" },
+    { timeMs: 152143, label: "Saekki songarak geon yaksoge 3" },
+    { timeMs: 158036, label: "Jwotjana crime signs 3" },
+    { timeMs: 186295, label: "Saekki songarak geon yaksoge 4" },
+    { timeMs: 192321, label: "Jwotjana crime signs 4" },
+  ],
+  // You're Under Arrest (Sped Up) (190 BPM): 「Saekki songarak geon yak」(繰り返しx4)＋「Jwotjana crime signs」(繰り返しx4)
+  // ステップ 96, 140, 512, 556, 1105, 1148, 1360, 1404。
+  "youre-under-arrest-sped-up": [
+    { timeMs: 10105, label: "Saekki songarak geon yaksoge 1" },
+    { timeMs: 13579, label: "Jwotjana crime signs 1" },
+    { timeMs: 42947, label: "Saekki songarak geon yaksoge 2" },
+    { timeMs: 46421, label: "Jwotjana crime signs 2" },
+    { timeMs: 89763, label: "Saekki songarak geon yaksoge 3" },
+    { timeMs: 93158, label: "Jwotjana crime signs 3" },
+    { timeMs: 109895, label: "Saekki songarak geon yaksoge 4" },
+    { timeMs: 113368, label: "Jwotjana crime signs 4" },
+  ],
+  // You're Under Arrest (Whistle Remix) (138 BPM): 「Crime signs」(繰り返しx8)＋「Don't say a-no-ther word」(繰り返しx4)
+  // ステップ 621, 777, 793, 857, 1102。
+  "youre-under-arrest-whistle-remix": [
+    { timeMs: 70978, label: "Crime signs 3" },
+    { timeMs: 87935, label: "Don't say a-no-ther word 1" },
+    { timeMs: 89674, label: "Don't say a-no-ther word 2" },
+    { timeMs: 96630, label: "Don't say a-no-ther word 3" },
+    { timeMs: 123261, label: "Crime signs 4" },
+  ],
 };
 
 /** キーポイントの時刻リスト (譜面時刻 ms、昇順)。無い曲は空配列。 */

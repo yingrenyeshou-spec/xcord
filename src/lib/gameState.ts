@@ -33,7 +33,15 @@
 // (GameRevealModal の textSimilarity と同一) を 0〜100 点にし、順位を付ける。
 // スコアは結果表示用で DB には保存しない。
 // - フェーズ別タイマー (G-09): drawSeconds (絵)・guessSeconds (文) があれば
-// その秒数を使い、なければ roundLength を使う。
+// その秒数を使い、なければ roundLength を使う。Speedrun は sanitize で
+// 両方 15 秒に強制する (roundLength は 60 のまま)。
+// - Sandwich (G-08): 総ステップ数 2N。開始時に 2N 本のチェーンを作り、
+// position N〜2N-1 は空チェーンとして残る (表示時に除外する)。
+// - Solo: 総ステップ数 6。開始時に 6 本のチェーンを作り、position 1〜5 は
+// 空チェーンとして残る (表示時に除外する)。1 人が全ステップを担当する。
+// - Crowd (G-12): Normal と同じ進行。開始には 9 人以上が必要。
+// - Animation (G-05): 描画ステップで 3 フレーム描き、GameStep.text に
+// JSON {"v":1,"frames":[...]} で保存する。発表でアニメーション再生する。
 import { GARTIC_PROMPTS } from "./garticPrompts";
 
 export const GAME_DEFAULT_ROUND_LENGTH = 60;
@@ -47,12 +55,35 @@ export const GAME_TEXT_MAX = 140;
 export type GameStepKind = "prompt" | "drawing" | "guessing";
 
 // ---- モード (G-01) ----
-export type GarticMode = "normal" | "secret" | "knockoff" | "score";
-export const GARTIC_MODES: readonly GarticMode[] = ["normal", "secret", "knockoff", "score"] as const;
+export type GarticMode = "normal" | "secret" | "knockoff" | "score" | "sandwich" | "animation" | "speedrun" | "crowd" | "solo";
+export const GARTIC_MODES: readonly GarticMode[] = ["normal", "secret", "knockoff", "score", "sandwich", "animation", "speedrun", "crowd", "solo"] as const;
+
+/** Animation の描画ステップで描くフレーム数 (G-05)。 */
+export const ANIMATION_FRAMES = 3;
+/** Speedrun の固定秒数 (G-09)。描画・推測とも 15 秒。 */
+export const SPEEDRUN_DRAW_SECONDS = 15;
+export const SPEEDRUN_GUESS_SECONDS = 15;
+/** Crowd の開始に必要な最少人数 (G-12)。 */
+export const CROWD_MIN_PLAYERS = 9;
+/** Solo の総ステップ数。 */
+export const SOLO_STEPS = 6;
 
 /** 未知・欠損値は "normal" に寄せる (旧クライアント・旧データの互換用)。 */
 export function normalizeGarticMode(mode: unknown): GarticMode {
-  return mode === "secret" || mode === "knockoff" || mode === "score" ? mode : "normal";
+  return mode === "secret" || mode === "knockoff" || mode === "score" || mode === "sandwich" || mode === "animation" || mode === "speedrun" || mode === "crowd" || mode === "solo" ? mode : "normal";
+}
+
+/**
+ * モードと人数から総ステップ数を決める。総ステップ数 = chains.length
+ * (server.js の gameTotalStepsOf・gameApi.ts の gameTotalSteps はどちらも
+ * chains.length を見る) のため、Sandwich / Solo は開始時に余分なチェーンを
+ * 作ることで server.js の進行ループをそのまま動かす。
+ */
+export function gameTotalStepsFor(mode: GarticMode | string, playerCount: number): number {
+  const m = normalizeGarticMode(mode);
+  if (m === "sandwich") return 2 * playerCount;
+  if (m === "solo") return SOLO_STEPS;
+  return playerCount;
 }
 
 /** ステップ s の種類。status 文字列 ("prompt" | "drawing" | "guessing") と一致する。 */
@@ -202,7 +233,8 @@ export function gameStepSeconds(game: GamePhaseSeconds, stepIndex: number, mode:
   return Math.min(300, Math.max(10, Math.floor(n)));
 }
 
-/** 作成 payload (REST / ソケット共通) のモード系フィールドを消毒する。 */
+/** 作成 payload (REST / ソケット共通) のモード系フィールドを消毒する。
+ * Speedrun は描画・推測とも 15 秒に強制する (ホスト指定値は無視)。 */
 export function sanitizeGameCreateOptions(body: any): {
   mode: GarticMode;
   customPrompts: string;
@@ -213,8 +245,17 @@ export function sanitizeGameCreateOptions(body: any): {
     if (typeof v !== "number" || !Number.isFinite(v)) return null;
     return Math.min(300, Math.max(10, Math.floor(v)));
   };
+  const mode = normalizeGarticMode(body?.mode);
+  if (mode === "speedrun") {
+    return {
+      mode,
+      customPrompts: parseCustomPrompts(typeof body?.customPrompts === "string" ? body.customPrompts : "").join("\n"),
+      drawSeconds: SPEEDRUN_DRAW_SECONDS,
+      guessSeconds: SPEEDRUN_GUESS_SECONDS,
+    };
+  }
   return {
-    mode: normalizeGarticMode(body?.mode),
+    mode,
     customPrompts: parseCustomPrompts(typeof body?.customPrompts === "string" ? body.customPrompts : "").join("\n"),
     drawSeconds: sec(body?.drawSeconds),
     guessSeconds: sec(body?.guessSeconds),
@@ -227,6 +268,8 @@ export type GameStartPlan = {
   status: string;
   currentStep: number;
   stepEndsAt: Date;
+  /** 開始時に作るチェーン数。sandwich → 2*playerCount、solo → 6、それ以外 → playerCount。 */
+  chainCount: number;
   /** Normal / Secret / Score + カスタムお題のときだけ: 各チェーンの step 0 に入れるお題 (position 順)。 */
   prefillPrompts: string[] | null;
 };
@@ -235,6 +278,7 @@ export type GameStartPlan = {
  * 開始時の status・currentStep・締め切りと、カスタムお題の事前配布を決める。
  * カスタムお題がある Normal / Secret / Score は step 0 を埋めて currentStep=1 (絵) から始める。
  * Knock-Off は step 0 (絵) から始める (描くお題は knockoffSubjectForChain で決まる)。
+ * prefillPrompts の件数は playerCount のまま (Sandwich でも N 件。Solo は 1 件)。
  */
 export function buildGameStartPlan(
   game: { mode?: string | null; customPrompts?: string | null; roundLength: number; drawSeconds?: number | null; guessSeconds?: number | null },
@@ -243,12 +287,15 @@ export function buildGameStartPlan(
 ): GameStartPlan {
   const mode = normalizeGarticMode(game.mode);
   const custom = parseCustomPrompts(game.customPrompts);
-  if (mode !== "knockoff" && custom.length > 0 && playerCount >= 2) {
+  const chainCount = gameTotalStepsFor(mode, playerCount);
+  // Solo は 1 人でもカスタムお題の事前配布をする (prefill 1 件)。
+  if (mode !== "knockoff" && custom.length > 0 && (playerCount >= 2 || mode === "solo")) {
     const step = 1;
     return {
       status: gameStepKind(step, mode),
       currentStep: step,
       stepEndsAt: new Date(now + gameStepSeconds(game, step, mode) * 1000),
+      chainCount,
       prefillPrompts: pickGamePrompts(custom, playerCount),
     };
   }
@@ -257,8 +304,37 @@ export function buildGameStartPlan(
     status: gameStepKind(step, mode),
     currentStep: step,
     stepEndsAt: new Date(now + gameStepSeconds(game, step, mode) * 1000),
+    chainCount,
     prefillPrompts: null,
   };
+}
+
+// ---- アニメーション (G-05) ----
+
+/**
+ * Animation の描画フレーム (画像 URL の配列) を GameStep.text 用の JSON にする。
+ * 描画ステップの text は通常 null (Knock-Off s=0 だけ描くお題が入る) なので衝突しない。
+ */
+export function encodeAnimationFrames(urls: string[]): string {
+  return JSON.stringify({ v: 1, frames: urls });
+}
+
+/**
+ * GameStep.text から Animation のフレーム URL 配列を取り出す。
+ * JSON でない・形式が違う場合は null (通常の描画ステップの text は null なので null になる)。
+ */
+export function parseAnimationFrames(text: string | null): string[] | null {
+  if (typeof text !== "string" || !text) return null;
+  try {
+    const parsed = JSON.parse(text) as unknown;
+    if (typeof parsed !== "object" || parsed === null) return null;
+    const obj = parsed as { v?: unknown; frames?: unknown };
+    if (obj.v !== 1 || !Array.isArray(obj.frames)) return null;
+    if (!obj.frames.every((f) => typeof f === "string")) return null;
+    return [...(obj.frames as string[])];
+  } catch {
+    return null;
+  }
 }
 
 // ---- スコア (G-04) ----
@@ -378,6 +454,8 @@ sourceImageUrl: string | null;
 sourceChainPosition: number | null;
 /** Knock-Off の s=1 の模写ステップかどうか。 */
 isCopyStep: boolean;
+/** Animation の推測文ステップで、元ネタの絵の全フレーム (GameStep.text の JSON から復元)。それ以外では null。 */
+frames?: string[] | null;
 submitted: boolean;
 };
 
@@ -423,6 +501,15 @@ position: number;
 originUserId: string;
 originName: string | null;
 steps: GameStepView[];
+};
+
+/**
+ * Sandwich / Solo の「空チェーン」かどうか。全ステップが missing
+ * (未提出・離脱で GameStep が無い) なら true。表示時に除外するための判定。
+ * 1 つでも提出済みステップがあれば false。
+ */
+export function gameChainViewIsEmpty(view: GameChainView): boolean {
+  return view.steps.length > 0 && view.steps.every((s) => s.missing);
 };
 
 /**

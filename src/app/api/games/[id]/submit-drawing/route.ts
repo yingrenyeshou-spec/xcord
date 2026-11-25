@@ -7,13 +7,14 @@ import { submitGameStep } from "@/lib/gameApi";
 // 遅いときでも提出できるようにする。検証・upsert は gameApi.ts の
 // submitGameStep (ソケット側と同一)。imageUrl は /api/upload 経由の
 // PNG の URL (ImageKit 設定時はそのホストに限定)。
+// Animation の描画提出は body.frames (3 件) を渡す (B班が振り分ける)。
 export async function POST(req: Request, context: { params: Promise<{ id: string }> }) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "unauthorized" }, { status: 401 });
   const { id } = await context.params;
   let body: any = {};
   try { body = await req.json(); } catch { body = {}; }
-  const res = await submitGameStep({ gameId: id, userId: session.user.id, kind: "drawing", imageUrl: body.imageUrl });
+  const res = await submitGameStep({ gameId: id, userId: session.user.id, kind: "drawing", imageUrl: body.imageUrl, frames: body.frames });
   if (res.ok) return NextResponse.json({ ok: true, gameId: id, submitted: true });
   const status = res.error === "not-found" ? 404
     : res.error === "rate-limited" ? 429

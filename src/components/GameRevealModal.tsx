@@ -4,7 +4,7 @@
 // 全員の表示が一緒に進む。あとから結果を見るモード (isLocal=true):
 // 終了済みゲームの全チェーンをローカルでめくる。
 "use client";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { X, ChevronLeft, ChevronRight, BookOpen, ArrowDown } from "lucide-react";
 import Avatar from "@/components/Avatar";
 
@@ -38,6 +38,69 @@ export type RevealScore = {
   firstPrompt?: string | null;
   lastGuess?: string | null;
 };
+
+// G-05 Animation: GameStep.text のフレーム JSON {"v":1,"frames":[...]} を
+// 取り出す。gameState.ts の parseAnimationFrames と同じ規則
+// (v===1・frames は文字列配列。JSON でなければ null)。クライアント側の
+// パーサー (GamePanel の推測ステップ表示でも使う)。
+export function parseAnimationFrames(text: string | null | undefined): string[] | null {
+  if (typeof text !== "string" || !text) return null;
+  try {
+    const parsed = JSON.parse(text) as unknown;
+    if (typeof parsed !== "object" || parsed === null) return null;
+    const obj = parsed as { v?: unknown; frames?: unknown };
+    if (obj.v !== 1 || !Array.isArray(obj.frames)) return null;
+    if (!obj.frames.every((f) => typeof f === "string")) return null;
+    return [...(obj.frames as string[])];
+  } catch {
+    return null;
+  }
+}
+
+/** G-08: 空チェーン (全ステップが missing)。Sandwich の position N〜2N-1、
+// Solo の position 1〜5 が該当する。gameState.ts の gameChainViewIsEmpty
+// と同じ規則 (steps が 0 件のチェーンは空とみなさない)。 */
+export function isEmptyRevealChain(chain: RevealChain): boolean {
+  return chain.steps.length > 0 && chain.steps.every((s) => s.missing);
+}
+
+// G-05: Animation モードの描画ステップ。3フレームを約500ms間隔でループ
+// 再生する。frames が取れなければ imageUrl (1フレーム目) を静止画で出す。
+function AnimationStepImage({ step }: { step: StepView }) {
+  const frames = useMemo(() => parseAnimationFrames(step.text), [step.text]);
+  const [frameIdx, setFrameIdx] = useState(0);
+  const [playing, setPlaying] = useState(true);
+  useEffect(() => { setFrameIdx(0); }, [step.imageUrl, step.text]);
+  useEffect(() => {
+    if (!frames || frames.length < 2 || !playing) return;
+    const t = setInterval(() => setFrameIdx((i) => (i + 1) % frames.length), 500);
+    return () => clearInterval(t);
+  }, [frames, playing]);
+  const src = frames && frames.length > 0 ? frames[frameIdx] : step.imageUrl;
+  if (!src) return <div className="text-gray-400 italic text-sm py-2">(絵がありません)</div>;
+  return (
+    <div>
+      <img
+        src={src}
+        alt={frames && frames.length > 1 ? `アニメーション ${frameIdx + 1}/${frames.length}コマ目` : "描かれた絵"}
+        className="w-full rounded-2xl border border-black/10 bg-white"
+      />
+      {frames && frames.length > 1 && (
+        <div className="flex items-center justify-center gap-2 mt-2">
+          <button
+            type="button"
+            onClick={() => setPlaying((v) => !v)}
+            className="px-3 py-1.5 rounded-full bg-gray-100 hover:bg-gray-200 text-gray-700 text-xs font-black"
+            aria-pressed={playing}
+          >
+            {playing ? "⏸ 停止" : "▶ 再生"}
+          </button>
+          <span className="text-xs font-bold text-gray-500 tabular-nums">コマ {frameIdx + 1} / {frames.length}</span>
+        </div>
+      )}
+    </div>
+  );
+}
 
 function stepLabel(step: StepView): string {
   if (step.stepIndex === 0) return "お題";
@@ -104,15 +167,37 @@ export default function GameRevealModal({
   onFinish: () => void;
   onClose: () => void;
 }) {
-  const [index, setIndex] = useState(startIndex);
+  // G-08: sandwich/solo では空チェーン (全ステップ missing) を表示から
+  // 除外する。サーバー側の game:reveal は未フィルタのため、クライアントでも
+  // 除外する。REST 経路 (serializeGameForViewer) はサーバー側で既に除外
+  // 済みで、ここでのフィルタは冪等 (二重に除外しても変わらない)。
+  const isSandwichOrSolo = mode === "sandwich" || mode === "solo";
+  const displayChains = useMemo(
+    () => (isSandwichOrSolo ? chains.filter((c) => !isEmptyRevealChain(c)) : chains),
+    [chains, isSandwichOrSolo],
+  );
+  // サーバー側の index は未フィルタの chains に対する位置。表示用に
+  // フィルタ後の位置へ写像する (現在のチェーンが空なら次の非空チェーンの位置)。
+  const displayStartIndex = useMemo(() => {
+    if (!isSandwichOrSolo) return startIndex;
+    const cur = chains[startIndex];
+    if (cur && !isEmptyRevealChain(cur)) {
+      const pos = displayChains.findIndex((c) => c.chainId === cur.chainId);
+      return pos >= 0 ? pos : 0;
+    }
+    let n = 0;
+    for (let i = 0; i < startIndex && i < chains.length; i++) if (!isEmptyRevealChain(chains[i])) n++;
+    return Math.min(n, Math.max(0, displayChains.length - 1));
+  }, [chains, displayChains, startIndex, isSandwichOrSolo]);
+  const [index, setIndex] = useState(displayStartIndex);
   // 2026-11-20 日次スイープ #12: サーバー駆動モードでのローカル見返し位置。
   // null = 共有の index に追従する。ホスト以外でも「前へ」で前のアルバムを
   // 見返せる (共有 index は変えない)。ホストが進めると追従に戻る。
   const [viewIndex, setViewIndex] = useState<number | null>(null);
-  useEffect(() => { setIndex(startIndex); setViewIndex(null); }, [startIndex]);
+  useEffect(() => { setIndex(displayStartIndex); setViewIndex(null); }, [displayStartIndex]);
   const shown = viewIndex ?? index;
-  const chain = chains[shown] ?? null;
-  const isLast = index >= chains.length - 1;
+  const chain = displayChains[shown] ?? null;
+  const isLast = index >= displayChains.length - 1;
   // 196V: 今のチェーンの伝言度 (最初のお題と最後の推測文の一致度)。
   const telephone = chain ? telephoneScoreOf(chain) : null;
   // G-04: Score モード + サーバーからスコアが来たときだけ順位表を出す。
@@ -141,13 +226,13 @@ export default function GameRevealModal({
         <div className="flex-1 min-w-0">
           <div className="font-black leading-tight">伝言アルバム</div>
           <div className="text-white/60 text-xs">
-            {chains.length > 0 ? `アルバム ${shown + 1} / ${chains.length}${viewIndex !== null ? " · 見返し中" : ""}` : "まだ発表できるチェーンがありません"}
+            {displayChains.length > 0 ? `アルバム ${shown + 1} / ${displayChains.length}${viewIndex !== null ? " · 見返し中" : ""}` : "まだ発表できるチェーンがありません"}
           </div>
         </div>
         {/* チェーンのドット */}
-        {chains.length > 1 && (
+        {displayChains.length > 1 && (
           <div className="hidden sm:flex items-center gap-1.5">
-            {chains.map((c, i) => (
+            {displayChains.map((c, i) => (
               <span key={c.chainId} className={`h-2 rounded-full transition-all ${i === shown ? "w-6 bg-[#ffd60a]" : "w-2 bg-white/30"}`} />
             ))}
           </div>
@@ -170,6 +255,14 @@ export default function GameRevealModal({
                 📖 {isSecret ? "ひみつの伝言" : chain.originName ? `${chain.originName}さんの伝言` : "伝言チェーン"}
               </div>
               <p className="text-white/60 text-xs mt-2">お題がどう変わっていったか見てみよう</p>
+              {/* G-08: Sandwich は全2Nステップの進行が分かるよう総ステップ数を出す。
+                  Solo は1本のチェーンだけのアルバム (全6ステップ)。 */}
+              {mode === "sandwich" && chain && (
+                <p className="text-white/60 text-xs mt-1">サンドイッチ · 全{chain.steps.length}ステップの伝言 (絵と推測を何層も重ねたよ)</p>
+              )}
+              {mode === "solo" && (
+                <p className="text-white/60 text-xs mt-1">ソロ · ひとりでつないだ全6ステップの伝言</p>
+              )}
               {telephone && (
                 <div className="mt-2">
                   <span className="inline-block px-3 py-1.5 rounded-full bg-white/15 text-white text-xs font-black">
@@ -218,6 +311,12 @@ export default function GameRevealModal({
                       <span className={`text-[11px] font-black px-2 py-0.5 rounded-full ${step.kind === "drawing" ? "bg-[#7c5cff] text-white" : "bg-black/10 text-gray-700"}`}>
                         {step.stepIndex === 0 ? "はじまりのお題" : stepLabel(step)}
                       </span>
+                      {/* G-08 Sandwich: 全2Nステップのうち何番目かが分かるように出す。 */}
+                      {mode === "sandwich" && (
+                        <span className="text-[11px] font-black px-2 py-0.5 rounded-full bg-black/10 text-gray-700 tabular-nums">
+                          ステップ {i + 1} / {chain.steps.length}
+                        </span>
+                      )}
                       {/* G-06 Secret モードでは作者名を伏せる。 */}
                       {!isSecret && step.authorName && (
                         <span className="inline-flex items-center gap-1.5 text-xs font-bold text-gray-600 min-w-0">
@@ -237,7 +336,13 @@ export default function GameRevealModal({
                       </div>
                     ) : step.kind === "drawing" && step.imageUrl ? (
                       <>
-                        <img src={step.imageUrl} alt="描かれた絵" className="w-full rounded-2xl border border-black/10 bg-white" />
+                        {/* G-05 Animation: 描画ステップは3フレームを自動再生 (ループ) で表示する。
+                            frames が無ければ imageUrl (1フレーム目) の静止画になる。 */}
+                        {mode === "animation" ? (
+                          <AnimationStepImage step={step} />
+                        ) : (
+                          <img src={step.imageUrl} alt="描かれた絵" className="w-full rounded-2xl border border-black/10 bg-white" />
+                        )}
                         {/* G-03: 絵を PNG として保存する (imageUrl からのダウンロード)。 */}
                         <div className="text-right mt-2">
                           <a

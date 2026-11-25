@@ -11,6 +11,7 @@ import {
   loadLyrics,
   loadLyricsKanaEnabled,
   saveLyricsKanaEnabled,
+  type LyricLine,
   type LyricsData,
 } from "@/lib/lyrics";
 import { hangulToKatakana, hasHangul } from "@/lib/koreanKana";
@@ -26,9 +27,15 @@ interface LyricsViewProps {
   /** フローティング表示用：カード枠・外側パディングなしで中身だけ描く
    * (外側のパネルが枠になる)。自動スクロールも内側の枠の中だけで行う。 */
   bare?: boolean;
+  /** 同期歌詞の行タップでその行の時刻 (ms) にシークする (渡したときだけ行がタップ可)。
+   * 時刻を持たない通常歌詞の行はタップ不可のまま。 */
+  onSeekLine?: (timeMs: number) => void;
+  /** true のとき現在行を text-2xl 級に大きくする (フルスクリーン再生画面用)。
+   * 既定は従来どおり text-lg。 */
+  largeCurrent?: boolean;
 }
 
-export default function LyricsView({ songId, positionSec, compact, className, bare }: LyricsViewProps) {
+export default function LyricsView({ songId, positionSec, compact, className, bare, onSeekLine, largeCurrent }: LyricsViewProps) {
   const [lyrics, setLyrics] = useState<LyricsData | null | undefined>(undefined);
   const [kanaEnabled, setKanaEnabled] = useState(() => loadLyricsKanaEnabled());
   const lineRefs = useRef<(HTMLDivElement | null)[]>([]);
@@ -106,6 +113,50 @@ export default function LyricsView({ songId, positionSec, compact, className, ba
     return map;
   }, [lyrics, kanaEnabled]);
 
+  // 同期歌詞の 1 行。bare / 通常の両方で共用する (表示の差が出ないように)。
+  // onSeekLine があるときだけ行がタップ可 (hover で強調)。現在行は
+  // largeCurrent のとき text-2xl 級・太字・明るい色、他行は text-sm・muted。
+  const renderSyncedLine = (line: LyricLine, i: number) => {
+    const isCurrent = i === currentIndex;
+    const kana = kanaFor ? kanaFor.get(line.text) : undefined;
+    const canSeek = !!onSeekLine && Number.isFinite(line.timeMs) && line.timeMs >= 0;
+    return (
+      <div
+        key={`${line.timeMs}-${i}`}
+        ref={(el) => {
+          lineRefs.current[i] = el;
+        }}
+        onClick={canSeek ? () => onSeekLine(line.timeMs) : undefined}
+        onKeyDown={
+          canSeek
+            ? (e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  onSeekLine(line.timeMs);
+                }
+              }
+            : undefined
+        }
+        role={canSeek ? "button" : undefined}
+        tabIndex={canSeek ? 0 : undefined}
+        title={canSeek ? "タップしてこの行から再生" : undefined}
+        aria-label={canSeek ? `この行から再生: ${line.text || "♪"}` : undefined}
+        className={`px-2 py-1.5 rounded-lg transition-colors ${
+          isCurrent
+            ? largeCurrent
+              ? "bg-[var(--accent)]/15 font-bold text-2xl leading-snug"
+              : "bg-[var(--accent)]/15 font-bold text-lg leading-snug"
+            : "text-sm text-muted"
+        } ${canSeek ? "cursor-pointer hover:bg-[var(--accent)]/10 hover:text-inherit" : ""}`}
+      >
+        <div>{line.text || "♪"}</div>
+        {kana && (
+          <div className={`text-xs ${isCurrent ? "text-muted" : "text-muted/70"}`}>{kana}</div>
+        )}
+      </div>
+    );
+  };
+
   if (!songId || lyrics === null) return null;
   if (lyrics === undefined) {
     if (compact) return null;
@@ -165,26 +216,7 @@ export default function LyricsView({ songId, positionSec, compact, className, ba
             onScroll={onScroll}
             className="relative flex-1 overflow-y-auto pr-1 space-y-1"
           >
-            {lyrics.lines.map((line, i) => {
-              const isCurrent = i === currentIndex;
-              const kana = kanaFor ? kanaFor.get(line.text) : undefined;
-              return (
-                <div
-                  key={`${line.timeMs}-${i}`}
-                  ref={(el) => {
-                    lineRefs.current[i] = el;
-                  }}
-                  className={`px-2 py-1.5 rounded-lg transition-colors ${
-                    isCurrent ? "bg-[var(--accent)]/15 font-bold text-lg leading-snug" : "text-sm text-muted"
-                  }`}
-                >
-                  <div>{line.text || "♪"}</div>
-                  {kana && (
-                    <div className={`text-xs ${isCurrent ? "text-muted" : "text-muted/70"}`}>{kana}</div>
-                  )}
-                </div>
-              );
-            })}
+            {lyrics.lines.map((line, i) => renderSyncedLine(line, i))}
           </div>
         ) : (
           <div
@@ -212,28 +244,9 @@ export default function LyricsView({ songId, positionSec, compact, className, ba
         <div
           ref={containerRef}
           onScroll={onScroll}
-          className="relative max-h-80 overflow-y-auto pr-1 space-y-1"
+          className={`relative overflow-y-auto pr-1 space-y-1 ${largeCurrent ? "max-h-[55vh]" : "max-h-80"}`}
         >
-          {lyrics.lines.map((line, i) => {
-            const isCurrent = i === currentIndex;
-            const kana = kanaFor ? kanaFor.get(line.text) : undefined;
-            return (
-              <div
-                key={`${line.timeMs}-${i}`}
-                ref={(el) => {
-                  lineRefs.current[i] = el;
-                }}
-                className={`px-2 py-1.5 rounded-lg transition-colors ${
-                  isCurrent ? "bg-[var(--accent)]/15 font-bold text-lg leading-snug" : "text-sm text-muted"
-                }`}
-              >
-                <div>{line.text || "♪"}</div>
-                {kana && (
-                  <div className={`text-xs ${isCurrent ? "text-muted" : "text-muted/70"}`}>{kana}</div>
-                )}
-              </div>
-            );
-          })}
+          {lyrics.lines.map((line, i) => renderSyncedLine(line, i))}
         </div>
       ) : (
         <div className="max-h-80 overflow-y-auto pr-1 space-y-1">

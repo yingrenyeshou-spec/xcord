@@ -2,7 +2,8 @@
 // ミニプレイヤー・/music の再生バーの曲名タップから開く。
 // プレイヤー / 歌詞 / キューの 3 モード。
 // 歌詞はボタンで開いたときだけ表示する (自動表示しない。ユーザー決定)。
-// 歌詞モードは LyricsView の流用 (P2 の LyricsNowPlaying は別ラウンド)。
+// 歌詞モードは LyricsView の流用 (P2-2 LyricsNowPlaying: 現在行 text-2xl・
+// 行タップでシーク・歌詞モード時だけ 250ms ポーリング)。
 // MV はここでは開かず、親 (onOpenMv) に渡して MvPlayer を開く
 // (MvPlayer は BGM を止めるため、重ねて開かない)。
 "use client";
@@ -100,18 +101,20 @@ export default function MusicNowPlaying({
     if (!open) return;
     const onPlayer = () => setPlayer(getIllitPlayerState());
     window.addEventListener(ILLIT_PLAYER_EVENT, onPlayer);
+    // 歌詞モードのときだけ 250ms ポーリングにして現在行の追従をなめらかにする。
+    // それ以外は 500ms のまま (負荷を上げない)。
     const timer = setInterval(() => {
       setProgress(getIllitPlayerProgress());
       setTimes(getIllitPlayerTimes());
       setPlayer(getIllitPlayerState());
       setNextSongId(getIllitNextSongId());
       setAutoplayActive(isIllitAutoplayActive());
-    }, 500);
+    }, mode === "lyrics" ? 250 : 500);
     return () => {
       window.removeEventListener(ILLIT_PLAYER_EVENT, onPlayer);
       clearInterval(timer);
     };
-  }, [open ]);
+  }, [open, mode]);
 
   // Esc で閉じる。
   useEffect(() => {
@@ -145,6 +148,17 @@ export default function MusicNowPlaying({
     const rect = e.currentTarget.getBoundingClientRect();
     if (rect.width <= 0) return;
     seekIllitBgmToRatio((e.clientX - rect.left) / rect.width);
+    setProgress(getIllitPlayerProgress());
+    setTimes(getIllitPlayerTimes());
+  };
+
+  // 歌詞の行タップでその行の時刻にシークする。曲の長さはプレイヤーの
+  // state (times.durationSec、なければ曲の durationSec) から取る。
+  // seekIllitBgmToRatio が 0〜1 にクランプする。長さが取れなければ何もしない。
+  const seekToLyricLine = (timeMs: number) => {
+    const durationSec = times.durationSec > 0 ? times.durationSec : currentSong?.durationSec ?? 0;
+    if (durationSec <= 0) return;
+    seekIllitBgmToRatio(timeMs / 1000 / durationSec);
     setProgress(getIllitPlayerProgress());
     setTimes(getIllitPlayerTimes());
   };
@@ -196,7 +210,12 @@ export default function MusicNowPlaying({
           <div className="px-4 pb-4 flex-1 min-h-[50vh] flex flex-col">
             {currentSong && lyricsAvailable ? (
               <div className="rounded-xl bg-primary flex-1">
-                <LyricsView songId={currentSong.id} positionSec={times.positionSec} />
+                <LyricsView
+                  songId={currentSong.id}
+                  positionSec={times.positionSec}
+                  largeCurrent
+                  onSeekLine={seekToLyricLine}
+                />
               </div>
             ) : (
               <p className="text-sm text-muted py-8 text-center">この曲の歌詞はありません。</p>

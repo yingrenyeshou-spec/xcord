@@ -224,6 +224,9 @@ model Post {
   createdAt DateTime @default(now())
   // P1-9: 編集済みフラグ用 (null = 未編集)。
   editedAt DateTime?
+  // I-5 (2026-11-24 フォトP1): スレッド内での返信ピン留め (親投稿の作者が最大3件まで)。
+  // null = ピン留めなし。スレッド表示では pinnedReplyAt 付きを先頭に並べる。
+  pinnedReplyAt DateTime?
   // ゴミ箱 (2026-11-21): 削除はソフトデリート。deletedAt が付いた投稿は
   // ゴミ箱行きで、通常の取得からは見えない (src/lib/prisma.ts の拡張が
   // deletedAt を明示しない全ての Post 取得に deletedAt: null を付ける)。
@@ -1616,6 +1619,8 @@ model Note {
   authorId   String   @unique
   author     User     @relation(fields: [authorId], references: [id], onDelete: Cascade)
   text       String
+  gifUrl     String?  // GIPHY の GIF (media.giphy.com)。任意の外部ホストは許可しない。
+  songId     String?  // 音楽ライブラリの曲 id (例: "aespa-supernova")。存在は API 側で検証。
   visibility String   @default("followers") // "followers" | "close"
   createdAt  DateTime @default(now())
   expiresAt  DateTime

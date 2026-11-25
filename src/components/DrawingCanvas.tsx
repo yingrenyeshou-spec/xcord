@@ -30,6 +30,8 @@ const ZOOM_DEFAULT_INDEX = 2;
 const GRID_STEP = 45;
 const CANVAS_W = 720;
 const CANVAS_H = 450;
+// G-05 Animation: 1描画ステップあたりのコマ数。
+const ANIMATION_FRAMES = 3;
 
 type Point = { x: number; y: number };
 type ShapeKind = "line" | "rect" | "ellipse";
@@ -50,10 +52,16 @@ type HistoryEntry = { strokes: Stroke[]; fillSnapshot: string | null };
 
 export default function DrawingCanvas({
   onSubmit,
+  onSubmitFrames,
+  animationMode,
   submitting,
   disabled,
 }: {
   onSubmit: (blob: Blob) => void;
+  /** G-05 Animation: 3コマ分の提出 (animationMode 時のみ使う)。 */
+  onSubmitFrames?: (blobs: Blob[]) => void;
+  /** G-05 Animation: true なら3コマ描画モード (タブ＋オニオンスキン)。 */
+  animationMode?: boolean;
   submitting: boolean;
   disabled?: boolean;
 }) {
@@ -81,6 +89,15 @@ export default function DrawingCanvas({
   const [strokeCount, setStrokeCount] = useState(0);
   const [canUndo, setCanUndo] = useState(false);
   const [canRedo, setCanRedo] = useState(false);
+  // G-05 Animation: コマごとのストローク＋塗りスナップショット (3コマ)。
+  // 表示中のコマだけ strokesRef / fillLayerRef に載せ、切替時に保存・復元する。
+  const framesRef = useRef<Array<{ strokes: Stroke[]; fillSnapshot: string | null }>>([
+    { strokes: [], fillSnapshot: null },
+    { strokes: [], fillSnapshot: null },
+    { strokes: [], fillSnapshot: null },
+  ]);
+  const [activeFrame, setActiveFrame] = useState(0);
+  const [showOnionSkin, setShowOnionSkin] = useState(true);
 
   const getFillLayer = (): HTMLCanvasElement => {
     if (!fillLayerRef.current) {
@@ -92,11 +109,12 @@ export default function DrawingCanvas({
     return fillLayerRef.current;
   };
 
-  const drawStrokePath = (ctx: CanvasRenderingContext2D, stroke: Stroke) => {
+  const drawStrokePath = (ctx: CanvasRenderingContext2D, stroke: Stroke, alphaMul = 1) => {
     ctx.save();
     ctx.globalCompositeOperation = stroke.eraser ? "destination-out" : "source-over";
     // G-10: 不透明度 (消しゴムは destination-out なので薄く消える)。
-    ctx.globalAlpha = stroke.opacity ?? 1;
+    // G-05: オニオンスキン表示では alphaMul (0.35) を掛ける。
+    ctx.globalAlpha = (stroke.opacity ?? 1) * alphaMul;
     ctx.strokeStyle = stroke.color;
     ctx.fillStyle = stroke.color;
     ctx.lineWidth = stroke.width;
@@ -157,11 +175,22 @@ export default function DrawingCanvas({
       ctx.stroke();
       ctx.restore();
     }
+    // G-05 Animation: オニオンスキン (1つ前のコマの線を薄く重ねて表示。
+    // 塗りレイヤーは対象外。現在のストロークの下に描く)。
+    if (animationMode && showOnionSkin && activeFrame > 0) {
+      const prev = framesRef.current[activeFrame - 1];
+      if (prev) {
+        for (const stroke of prev.strokes) {
+          if (stroke.points.length === 0) continue;
+          drawStrokePath(ctx, stroke, 0.35);
+        }
+      }
+    }
     for (const stroke of strokesRef.current) {
       if (stroke.points.length === 0) continue;
       drawStrokePath(ctx, stroke);
     }
-  }, [showGrid]);
+  }, [showGrid, animationMode, showOnionSkin, activeFrame]);
 
   useEffect(() => { redraw(); }, [redraw]);
 
@@ -228,6 +257,38 @@ export default function DrawingCanvas({
     redraw();
   }, [pushHistory, redraw]);
 
+  // G-05 Animation: コマ切替。現在のコマのストローク＋塗りスナップショットを
+  // 保存し、切り替え先のコマを復元する。Undo/Redo の履歴はコマごとに持たない
+  // ため、切替時にクリアする (コマをまたいで元に戻すことはできない)。
+  const switchFrame = useCallback((next: number) => {
+    if (!animationMode || next === activeFrame || next < 0 || next >= ANIMATION_FRAMES) return;
+    const cur = framesRef.current[activeFrame];
+    if (cur) {
+      cur.strokes = [...strokesRef.current];
+      cur.fillSnapshot = fillLayerRef.current ? fillLayerRef.current.toDataURL("image/png") : null;
+    }
+    const entry = framesRef.current[next];
+    strokesRef.current = entry ? [...entry.strokes] : [];
+    setStrokeCount(strokesRef.current.length);
+    const fillLayer = getFillLayer();
+    const fctx = fillLayer.getContext("2d");
+    fctx?.clearRect(0, 0, CANVAS_W, CANVAS_H);
+    if (entry?.fillSnapshot) {
+      const img = new Image();
+      img.onload = () => {
+        fctx?.drawImage(img, 0, 0);
+        redraw();
+      };
+      img.src = entry.fillSnapshot;
+    }
+    historyRef.current = [];
+    redoRef.current = [];
+    setCanUndo(false);
+    setCanRedo(false);
+    setActiveFrame(next);
+    redraw();
+  }, [animationMode, activeFrame, redraw]);
+
   // 196V: キーボードショートカット。Ctrl/Cmd+Z で元に戻す、Ctrl/Cmd+Shift+Z /
   // Ctrl+Y でやり直す。描画ステップ中だけマウントされるため、他の画面の
   // 入力欄には影響しない。
@@ -248,6 +309,10 @@ export default function DrawingCanvas({
       const key = e.key.toLowerCase();
       if (key === "b") { e.preventDefault(); setTool("pen"); }
       else if (key === "e") { e.preventDefault(); setTool("eraser"); }
+      else if (key === "1" || key === "2" || key === "3") {
+        // G-05 Animation: コマ切替 (1/2/3 キー)。
+        if (animationMode) { e.preventDefault(); switchFrame(Number(key) - 1); }
+      }
       else if (e.key === "[") {
         e.preventDefault();
         setWidth((w) => WIDTHS[Math.max(0, WIDTHS.indexOf(w) - 1)]);
@@ -258,7 +323,7 @@ export default function DrawingCanvas({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [disabled, submitting, undo, redo]);
+  }, [disabled, submitting, undo, redo, animationMode, switchFrame]);
 
   const posFromEvent = (e: React.PointerEvent<HTMLCanvasElement>): Point | null => {
     const canvas = canvasRef.current;
@@ -428,6 +493,33 @@ export default function DrawingCanvas({
     return out;
   }, []);
 
+  // G-05 Animation: 指定コマの合成画像 (白背景 + 塗りレイヤー + ストローク)。
+  // 塗りスナップショットは Image へのデコードが必要なため非同期。
+  const compositeFrame = useCallback(async (frameIndex: number): Promise<HTMLCanvasElement | null> => {
+    const entry = framesRef.current[frameIndex];
+    if (!entry) return null;
+    const out = document.createElement("canvas");
+    out.width = CANVAS_W;
+    out.height = CANVAS_H;
+    const octx = out.getContext("2d");
+    if (!octx) return null;
+    octx.fillStyle = "#ffffff";
+    octx.fillRect(0, 0, CANVAS_W, CANVAS_H);
+    if (entry.fillSnapshot) {
+      await new Promise<void>((resolve) => {
+        const img = new Image();
+        img.onload = () => { octx.drawImage(img, 0, 0); resolve(); };
+        img.onerror = () => resolve();
+        img.src = entry.fillSnapshot as string;
+      });
+    }
+    for (const stroke of entry.strokes) {
+      if (stroke.points.length === 0) continue;
+      drawStrokePath(octx, stroke);
+    }
+    return out;
+  }, []);
+
   // スポイト: 指定位置の色を拾ってカレント色にする。
   const pickColorAt = useCallback((p: Point): string | null => {
     const out = compositeImage();
@@ -447,6 +539,25 @@ export default function DrawingCanvas({
     out.toBlob((blob) => {
       if (blob) onSubmit(blob);
     }, "image/png");
+  };
+
+  // G-05 Animation: 3コマをそれぞれ PNG 化して提出する。提出前に現在のコマを保存する。
+  const submitFrames = async () => {
+    if (!onSubmitFrames) { submit(); return; }
+    const cur = framesRef.current[activeFrame];
+    if (cur) {
+      cur.strokes = [...strokesRef.current];
+      cur.fillSnapshot = fillLayerRef.current ? fillLayerRef.current.toDataURL("image/png") : null;
+    }
+    const blobs: Blob[] = [];
+    for (let i = 0; i < ANIMATION_FRAMES; i++) {
+      const out = await compositeFrame(i);
+      if (!out) return;
+      const blob = await new Promise<Blob | null>((resolve) => out.toBlob(resolve, "image/png"));
+      if (!blob) return;
+      blobs.push(blob);
+    }
+    onSubmitFrames(blobs);
   };
 
   const toolBtn = (active: boolean) =>
@@ -476,6 +587,37 @@ export default function DrawingCanvas({
           />
         </div>
       </div>
+
+      {/* G-05 Animation: コマ切替タブ＋オニオンスキン */}
+      {animationMode && (
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          <span className="flex items-center gap-1 rounded-2xl bg-white px-1.5 py-1.5 shadow">
+            {[0, 1, 2].map((i) => (
+              <button
+                key={i}
+                type="button"
+                onClick={() => switchFrame(i)}
+                disabled={disabled || submitting}
+                className={`px-3 py-1.5 rounded-xl text-xs font-black transition-colors ${activeFrame === i ? "bg-[#7c5cff] text-white shadow" : "text-gray-600 hover:bg-black/5"}`}
+                aria-pressed={activeFrame === i}
+              >
+                {i + 1}コマ目
+              </button>
+            ))}
+          </span>
+          <button
+            type="button"
+            onClick={() => setShowOnionSkin((v) => !v)}
+            disabled={disabled}
+            className={`px-3 py-2 rounded-2xl text-xs font-black shadow transition-colors ${showOnionSkin ? "bg-[#7c5cff] text-white" : "bg-white text-gray-600 hover:bg-gray-50"}`}
+            title="1つ前のコマを薄く重ねて表示する (線のみ)"
+            aria-pressed={showOnionSkin}
+          >
+            オニオンスキン {showOnionSkin ? "ON" : "OFF"}
+          </button>
+          <span className="text-[11px] font-bold text-gray-500">3コマ描くとコマ撮りアニメになります</span>
+        </div>
+      )}
 
       {/* ズーム・グリッド行 (G-10) */}
       <div className="mt-2 flex flex-wrap items-center gap-2">
@@ -632,15 +774,16 @@ export default function DrawingCanvas({
       <p className="text-xs text-white/70 mt-2">
         塗りつぶしは囲んだところに色がつきます。白紙のままでも提出できます。描いた絵は発表まで他のプレイヤーには見えません。
         ショートカット: Ctrl+Z 元に戻す / Ctrl+Y やり直す / B ブラシ / E 消しゴム / [ ] 太さ
+        {animationMode ? " / 1・2・3 コマ切替" : ""}
       </p>
       <button
         type="button"
-        onClick={submit}
+        onClick={animationMode ? submitFrames : submit}
         disabled={disabled || submitting}
         className="mt-3 w-full py-3.5 rounded-2xl font-black text-lg text-white shadow-lg transition-transform hover:scale-[1.01] active:scale-95 disabled:opacity-50"
         style={{ background: "linear-gradient(135deg,#7c5cff,#ff5c8a)" }}
       >
-        {submitting ? "アップロード中…" : "絵を提出する ✓ DONE!"}
+        {submitting ? "アップロード中…" : animationMode ? "3コマを提出する ✓ DONE!" : "絵を提出する ✓ DONE!"}
       </button>
     </div>
   );
