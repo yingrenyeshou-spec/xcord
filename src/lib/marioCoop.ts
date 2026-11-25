@@ -683,11 +683,11 @@ export function applyCoopSnapshot(
 /** ゲスト側の補間 (デッドレコニング)。スナップショットは 30Hz しか来ないため、
  *  そのままではホスト側のマリオ (P1) や敵が 33ms ごとにテレポートして見える。
  *  最後のスナップショットの位置＋速度から、経過時間だけ進めた位置を World へ
- *  書き込む。次のスナップショットまでの間 (1/15秒) でクランプし、外挿の
+ *  書き込む。COOP_EXTRAPOLATE_MAX_SEC (100ms = 3区間) でクランプし、外挿の
  *  行き過ぎを防ぐ。P2 (ゲスト自身) はローカル入力で滑らかに動くため触らない。
  *  呼び出し側は毎フレーム update() の後・draw の前に呼ぶこと。 */
 export function extrapolateCoopSnapshot(w: CoopWorldLike, snap: CoopSnapshot, elapsedSec: number): void {
-  const t = Math.max(0, Math.min(elapsedSec, 1 / COOP_SNAPSHOT_HZ));
+  const t = Math.max(0, Math.min(elapsedSec, COOP_EXTRAPOLATE_MAX_SEC));
   if (t === 0) return;
   const p1 = snap.players[0];
   if (p1) {
@@ -724,21 +724,42 @@ export interface CoopSnapFrame {
   arrivedAt: number;
 }
 
-/** 描画補間の基準遅延 (ms)。スナップショット間隔 33ms (30Hz) の約2区間分。
+/** 描画補間の基準遅延 (ms)。スナップショット間隔 33ms (30Hz) の約3区間分。
  *  描画時刻をこの分だけ過去に置くことで、挟む2点が揃う確率を上げる。
  *  遅延が長いほど滑らかだが、ホストの動きに対する見た目の遅れが増える
  *  (リモートのキャラなので、一定の遅れ自体は気にならない)。
  *  LAT-COOP30 (2026-11-20): 30Hz 化に合わせて 100ms (15Hz 時の約1.5区間)
  *  から 67ms (約2区間) へ。適応目標 (coopInterpDelayTargetMs) が
- *  maxGap + jitter + 10 で決まるため、ジッタの大きい回線では自動で延びる。 */
-export const COOP_INTERP_DELAY_MS = 67;
+ *  maxGap + jitter + 10 で決まるため、ジッタの大きい回線では自動で延びる。
+ *  チケット2 (2026-11-25): 67→100ms。サーバーの到着間隔が 100ms 級に
+ *  広がったとき、67ms では描画時刻が最新スナップを追い越して外挿・
+ *  フリーズを繰り返す (シミュレーション G: 切替直後 1秒で外挿 3.3%→
+ *  100ms 化で 0%)。代償は見た目の遅れ +33ms。 */
+export const COOP_INTERP_DELAY_MS = 100;
 /** 描画補間で保持するスナップショット数。 */
 export const COOP_SNAP_BUFFER_SIZE = 9; // 2026-11-25: 6→9 (ジッター耐性を上げる)
 /** 描画補間の遅延の上限 (ms)。パケットが遅れてもこれ以上は遅らせない。 */
 export const COOP_INTERP_DELAY_MAX_MS = 250;
 /** 描画補間の遅延・時計オフセットの1フレームあたりの追従量 (ms)。
- *  急に変えると描画時刻が跳んで位置が前後に跳ぶため、ゆっくり寄せる。 */
-const COOP_INTERP_SLEW_PER_FRAME_MS = 4; // 2026-11-25: 2→4 (遅延の追従を速くする)
+ *  急に変えると描画時刻が跳んで位置が前後に跳ぶため、ゆっくり寄せる。
+ *  ただし遅延は「増やすのは速く・減らすのは遅く」が鉄則 (ジッタが来た
+ *  ときに遅延が追いつかないと外挿・フリーズになるが、ジッタが収まった
+ *  あと遅延が急に縮むと描画時刻が前に跳んで位置が前に跳ぶため)。
+ *  チケット2 (2026-11-25): 2→4 (2026-11-25 バッチ1) から、増やす側
+ *  だけ 8ms/frame へ。60fps で 480ms/秒の追従 (67→223ms の適応が
+ *  約 0.3秒)。減らす側は 4ms/frame のまま。1フレーム 8ms の遅延変化は
+ *  走行 200px/s で 1.6px/frame の描画シフトにしかならない。 */
+const COOP_INTERP_SLEW_UP_PER_FRAME_MS = 8;
+const COOP_INTERP_SLEW_DOWN_PER_FRAME_MS = 4;
+/** 外挿の上限 (秒)。パケット待ちで最新スナップから速度で進めるが、
+ *  これ以上は進めない (行き過ぎると方向転換・着地で大きく外れる)。
+ *  チケット2 (2026-11-25): 1区間 (33ms) → 3区間 (100ms)。33ms では
+ *  300ms の途絶で 13/60 フレームがフリーズし、復帰時に最大 46.5px の
+ *  瞬間移動になっていた (シミュレーション F)。100ms 化でフリーズ 7/60・
+ *  最大 25.7px まで改善。300ms 途絶を完全には吸収できない (残りは
+ *  到着データが無いので原理的に不可) が、途絶の前半 100ms は速度で
+ *  滑らかに進む。 */
+const COOP_EXTRAPOLATE_MAX_SEC = 3 / COOP_SNAPSHOT_HZ;
 
 /** スナップショット枠列から時計オフセット (ゲスト時計 - ホスト時計) の
  *  推定値を返す。min(arrivedAt - at) は最小片道遅延＋オフセットにほぼ等しく、
@@ -834,7 +855,7 @@ function writeInterpPos(w: CoopWorldLike, a: CoopSnapshot, b: CoopSnapshot, alph
  *  その時刻を挟む2スナップショット間を線形補間し、位置系 (P1・敵・
  *  キノコ・火の玉・ボス・リフト・cameraX) を World へ書く。P2 は触らない。
  *  挟む2点が無い場合: 描画時刻が最新より後なら最新からの外挿
- *  (extrapolateCoopSnapshot、1区間でクランプ)、最古より前なら最古でホールド。
+ *  (extrapolateCoopSnapshot、100ms = 3区間でクランプ)、最古より前なら最古でホールド。
  *  戻り値は使った経路。 */
 export function interpolateCoopSnapshot(
   w: CoopWorldLike,
@@ -848,7 +869,7 @@ export function interpolateCoopSnapshot(
   const latest = buf[buf.length - 1];
   if (renderHost > latest.snap.at) {
     // パケット待ち: 最新スナップから外挿 (ホールドすると止まって見える)。
-    const t = Math.min((renderHost - latest.snap.at) / 1000, 1 / COOP_SNAPSHOT_HZ);
+    const t = Math.min((renderHost - latest.snap.at) / 1000, COOP_EXTRAPOLATE_MAX_SEC);
     extrapolateCoopSnapshot(w, latest.snap, t);
     return "extrapolate";
   }
@@ -913,16 +934,16 @@ export function createCoopGuestInterp(): CoopGuestInterp {
     },
     render(w, nowMs) {
       // 目標へゆっくり寄せる (急変は描画時刻の跳び＝位置の前後跳びになる)。
+      // 増やすのは速く (8ms/frame)、減らすのは遅く (4ms/frame)。
+      const slewToward = (cur: number, target: number) => {
+        const d = target - cur;
+        const step = d > 0 ? COOP_INTERP_SLEW_UP_PER_FRAME_MS : COOP_INTERP_SLEW_DOWN_PER_FRAME_MS;
+        return cur + Math.max(-step, Math.min(step, d));
+      };
       const offT = coopInterpOffsetTargetMs(this.buf);
-      this.offsetMs += Math.max(
-        -COOP_INTERP_SLEW_PER_FRAME_MS,
-        Math.min(COOP_INTERP_SLEW_PER_FRAME_MS, offT - this.offsetMs),
-      );
+      this.offsetMs = slewToward(this.offsetMs, offT);
       const delT = coopInterpDelayTargetMs(this.buf);
-      this.delayMs += Math.max(
-        -COOP_INTERP_SLEW_PER_FRAME_MS,
-        Math.min(COOP_INTERP_SLEW_PER_FRAME_MS, delT - this.delayMs),
-      );
+      this.delayMs = slewToward(this.delayMs, delT);
       return interpolateCoopSnapshot(w, this.buf, nowMs, this.delayMs, this.offsetMs);
     },
   };

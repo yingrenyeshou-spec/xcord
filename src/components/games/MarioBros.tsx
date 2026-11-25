@@ -7459,13 +7459,13 @@ export default function MarioBros({
           if (coopRoleRef.current === "host") {
             snapAcc += frameDt;
             if (snapAcc >= 1 / COOP_SNAPSHOT_HZ) {
-              snapAcc = 0;
+              snapAcc -= 1 / COOP_SNAPSHOT_HZ;
               sendSnapshot(serializeCoopSnapshot(cw));
             }
           } else {
             inputAcc += frameDt;
             if (inputAcc >= 1 / COOP_INPUT_HZ) {
-              inputAcc = 0;
+              inputAcc -= 1 / COOP_INPUT_HZ;
               // ゲストは自分のキャラ (P2 = input2) の入力を送る。
               // jumpQueued/fireQueued は送信側ラッチから読む。World のフラグは
               // update() が既に消費しているため、ここで読むと常に false になる

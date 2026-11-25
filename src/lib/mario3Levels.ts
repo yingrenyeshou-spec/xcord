@@ -623,23 +623,29 @@ export const MARIO3_LEVELS: LevelSpec3[] = [
     enemies: [
       { kind: "goomba", x: 10, y: 13 },
       { kind: "goomba", x: 15, y: 13 }, // 2026-11-24: 密度上げ (M-18 で草原化したので陸の敵を追加)
+      { kind: "goomba", x: 25, y: 13 }, // 2026-11-25 チケット1: 敵 21→27。スカスカの中盤に陸の敵を追加
       { kind: "flycheep", x: 30, y: 9 }, // 2026-11-24: プクプク→空飛ぶプクプク (M-18。陸の面では飛ぶ魚)
       { kind: "piranha", x: 40, y: 13 },
       { kind: "blooper", x: 50, y: 7 },
+      { kind: "turtle", x: 55, y: 13 }, // 2026-11-25 チケット1
       { kind: "flycheep", x: 60, y: 8 },
       { kind: "flycheep", x: 70, y: 8 },
+      { kind: "goomba", x: 75, y: 13 }, // 2026-11-25 チケット1
       { kind: "flycheep", x: 90, y: 10 },
       { kind: "blooper", x: 100, y: 7 },
       { kind: "turtle", x: 110, y: 13 }, // 2026-11-24: 密度上げ。ノコノコを追加
       { kind: "flycheep", x: 120, y: 8 },
       { kind: "flycheep", x: 130, y: 7 },
+      { kind: "turtle", x: 135, y: 13 }, // 2026-11-25 チケット1
       { kind: "piranha", x: 140, y: 13 },
       { kind: "flycheep", x: 150, y: 9 },
       { kind: "blooper", x: 160, y: 7 },
+      { kind: "goomba", x: 170, y: 13 }, // 2026-11-25 チケット1
       { kind: "paragoomba", x: 185, y: 13 }, // 2026-11-24: 密度上げ。土管 (x=180) の先
       { kind: "flycheep", x: 190, y: 8 },
       { kind: "blooper", x: 200, y: 7 },
       { kind: "piranha", x: 210, y: 13 },
+      { kind: "flycheep", x: 215, y: 8 }, // 2026-11-25 チケット1
       { kind: "goomba", x: 225, y: 13 },
       { kind: "goomba", x: 232, y: 13 },
     ],
@@ -691,14 +697,17 @@ export const MARIO3_LEVELS: LevelSpec3[] = [
       { kind: "thwomp", x: 35, y: 7 },
       { kind: "boo", x: 45, y: 13 },
       { kind: "drybones", x: 50, y: 13 },
+      { kind: "drybones", x: 55, y: 13 }, // 2026-11-25 チケット1: 敵 18→21
       { kind: "buzzy", x: 60, y: 13 },
       { kind: "boo", x: 70, y: 13 }, // 2026-11-24: 密度上げ。ドッスン (x=75) の手前
       { kind: "thwomp", x: 75, y: 7 },
       { kind: "drybones", x: 85, y: 13 },
       { kind: "boo", x: 90, y: 13 },
+      { kind: "boo", x: 98, y: 13 }, // 2026-11-25 チケット1
       { kind: "drybones", x: 105, y: 13 }, // 2026-11-24: 密度上げ。ドッスン (x=115) の手前
       { kind: "buzzy", x: 110, y: 13 },
       { kind: "thwomp", x: 115, y: 7 },
+      { kind: "thwomp", x: 140, y: 7 }, // 2026-11-25 チケット1
       { kind: "goomba", x: 120, y: 13 },
       { kind: "drybones", x: 125, y: 13 },
       { kind: "goomba", x: 130, y: 13 }, // 2026-11-24: 密度上げ
@@ -853,16 +862,19 @@ MARIO3_LEVELS.push(
       { kind: "boo", x: 90, y: 13 },
       { kind: "buzzy", x: 100, y: 13 },
       { kind: "thwomp", x: 110, y: 7 },
+      { kind: "boo", x: 115, y: 13 }, // 2026-11-25 チケット1: 敵 24→27
       { kind: "boo", x: 120, y: 13 },
       { kind: "boo", x: 125, y: 13 }, // 2026-11-24: 密度上げ
       { kind: "drybones", x: 135, y: 13 },
       { kind: "spiny", x: 140, y: 13 },
+      { kind: "drybones", x: 148, y: 13 }, // 2026-11-25 チケット1
       { kind: "buzzy", x: 160, y: 13 },
       { kind: "thwomp", x: 165, y: 7 },
       { kind: "boo", x: 170, y: 13 },
       { kind: "thwomp", x: 185, y: 7 }, // 2026-11-24: 密度上げ。土管 (x=175) の先
       { kind: "spiny", x: 190, y: 13 },
       { kind: "thwomp", x: 195, y: 7 },
+      { kind: "thwomp", x: 205, y: 7 }, // 2026-11-25 チケット1
       { kind: "drybones", x: 210, y: 13 }, // 2026-11-24: 密度上げ。ゴール前の最後の壁
       { kind: "drybones", x: 220, y: 13 },
     ],
@@ -936,6 +948,7 @@ MARIO3_LEVELS.push(
       { kind: "bobomb", x: 50, y: 13, giant: true },
       { kind: "paragoomba", x: 60, y: 13, giant: true },
       { kind: "goomba", x: 70, y: 13, giant: true },
+      { kind: "paragoomba", x: 80, y: 13, giant: true }, // 2026-11-25 チケット1: 敵 24→27
       { kind: "turtle", x: 85, y: 13, giant: true },
       { kind: "thwomp", x: 90, y: 7 },
       { kind: "goomba", x: 95, y: 13, giant: true },
@@ -949,7 +962,9 @@ MARIO3_LEVELS.push(
       { kind: "bobomb", x: 160, y: 13, giant: true },
       { kind: "bobomb", x: 178, y: 13, giant: true }, // 2026-11-24: 密度上げ。階段 (x=175-177) の出口
       { kind: "turtle", x: 185, y: 13, giant: true },
+      { kind: "goomba", x: 195, y: 13, giant: true }, // 2026-11-25 チケット1
       { kind: "goomba", x: 210, y: 13, giant: true }, // 2026-11-24: 密度上げ。ゴール前の最後の壁
+      { kind: "thwomp", x: 220, y: 7 }, // 2026-11-25 チケット1
     ],
     // 2026-11-24: 中間チェックポイントを外す (M-17)。
     lifts: [
@@ -1017,8 +1032,11 @@ MARIO3_LEVELS.push(
       { kind: "buzzy", x: 115, y: 13 },
       { kind: "boo", x: 120, y: 13 },
       { kind: "drybones", x: 125, y: 13 },
+      { kind: "boo", x: 148, y: 13 }, // 2026-11-25 チケット1: 敵 19→22
       { kind: "thwomp", x: 135, y: 7 },
-      { kind: "goomba", x: 158, y: 13 }, // 2026-11-24: 密度上げ。ボス部屋 (x=165) の手前
+      { kind: "goomba", x: 158, y: 13 },
+      { kind: "drybones", x: 170, y: 13 }, // 2026-11-25 チケット1
+      { kind: "thwomp", x: 185, y: 7 }, // 2026-11-25 チケット1 // 2026-11-24: 密度上げ。ボス部屋 (x=165) の手前
     ],
     firebars: [
       // 1-F の 4 本から 6 本に増量。速度・向きを交互にする。
@@ -1279,6 +1297,7 @@ MARIO3_LEVELS.push(
       { x: 110, y: 9, kind: "question" },
       ...cloudDeck(132, 9, 4).blocks,
       { x: 140, y: 9, kind: "question" },
+      { x: 150, y: 9, kind: "leaf" }, // 2026-11-25 チケット1: このは 0→1。空のコースにタヌキ (1-2 以外で初)
       { x: 148, y: 11, kind: "note" },
       { x: 160, y: 9, kind: "question" },
       { x: 170, y: 11, kind: "note" },
@@ -1389,6 +1408,7 @@ MARIO3_LEVELS.push(
       { x: 190, y: 9, kind: "question" }, // h=2 の土管 (x=190) の上
       { x: 200, y: 9, kind: "question" },
       { x: 210, y: 9, kind: "question" },
+      { x: 215, y: 9, kind: "star" }, // 2026-11-25 チケット1: スター 0→1。ゴール前のごほうび
       ...stairBlocks(38, true, 2),
       ...stairBlocks(145, false, 2),
     ],

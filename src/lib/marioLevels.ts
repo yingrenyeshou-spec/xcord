@@ -1295,6 +1295,9 @@ export const HANDMADE_LEVELS: LevelSpec[] = [
       { x: 158, y: 6 },
       { x: 159, y: 6 },
       { x: 160, y: 6 },
+      // 2026-11-25 チケット1: コイン 3→13。後半の平地に列を2本。
+      ...coinRow(238, 9, 5),
+      ...coinRow(305, 9, 5),
     ],
     enemies: [
       { kind: "goomba", x: 8, y: 12 },
@@ -1342,6 +1345,10 @@ export const HANDMADE_LEVELS: LevelSpec[] = [
       { kind: "goomba", x: 317, y: 12 },
       { kind: "turtle", x: 319, y: 12 },
       { kind: "buzzy", x: 321, y: 12 },
+    ],
+    lifts: [
+      // 2026-11-25 チケット1: 穴 [104-106] を渡る水平リフト。リフトは -3 面だけだったので夜の 3-1 にも。
+      { x: 104, y: 11, w: 3, axis: "x", range: 4, speed: 40 },
     ],
     flagX: 339,
     checkpointX: 193,
@@ -2153,6 +2160,10 @@ export const HANDMADE_LEVELS: LevelSpec[] = [
       { x: 276, h: 2 },
     ],
     coins: [
+      // 2026-11-25 チケット1: コイン 0→18。1-2 と同じく地下でコイン0だったので穴の上にアーク。
+      ...coinArc(78, 9, 6),
+      ...coinArc(88, 9, 6),
+      ...coinArc(98, 9, 6),
     ],
     enemies: [
       { kind: "goomba", x: 8, y: 12 },
@@ -2860,6 +2871,10 @@ export const HANDMADE_LEVELS: LevelSpec[] = [
       { x: 313, y: 9 },
       { x: 314, y: 8 },
       { x: 315, y: 9 },
+      // 2026-11-25 チケット1: コイン 3→21。前半の穴3つにアークを追加。
+      ...coinArc(85, 9, 6),
+      ...coinArc(94, 9, 6),
+      ...coinArc(103, 9, 6),
     ],
     enemies: [
       { kind: "goomba", x: 8, y: 12 },
@@ -2913,6 +2928,10 @@ export const HANDMADE_LEVELS: LevelSpec[] = [
       { kind: "goomba", x: 287, y: 12 },
       { kind: "buzzy", x: 305, y: 12 },
       { kind: "goomba", x: 309, y: 12 },
+    ],
+    lifts: [
+      // 2026-11-25 チケット1: 穴 [95-98] を渡る水平リフト。地下の 5-2 にも安全ルートを。
+      { x: 95, y: 11, w: 3, axis: "x", range: 4, speed: 40 },
     ],
     flagX: 318,
     checkpointX: 177,
@@ -4005,11 +4024,6 @@ export const HANDMADE_LEVELS: LevelSpec[] = [
       { kind: "turtle", x: 190, y: 12 },
       { kind: "buzzy", x: 194, y: 12 },
       { kind: "spiny", x: 196, y: 12 },
-      { kind: "goomba", x: 206, y: 12 },
-      { kind: "turtle", x: 212, y: 12 },
-      { kind: "buzzy", x: 214, y: 12 },
-      { kind: "spiny", x: 216, y: 12 },
-      { kind: "hammer", x: 218, y: 12 },
       { kind: "goomba", x: 226, y: 12 },
       { kind: "turtle", x: 228, y: 12 },
       { kind: "buzzy", x: 238, y: 12 },
@@ -4817,19 +4831,7 @@ export const HANDMADE_LEVELS: LevelSpec[] = [
       { kind: "turtle", x: 190, y: 12 },
       { kind: "buzzy", x: 194, y: 12 },
       { kind: "spiny", x: 196, y: 12 },
-      { kind: "hammer", x: 128, y: 12 },
-      { kind: "goomba", x: 130, y: 12 },
-      { kind: "turtle", x: 136, y: 12 },
-      { kind: "buzzy", x: 138, y: 12 },
-      { kind: "spiny", x: 161, y: 12 },
-      { kind: "hammer", x: 163, y: 12 },
-      { kind: "goomba", x: 169, y: 12 },
-      { kind: "turtle", x: 171, y: 12 },
-      { kind: "goomba", x: 206, y: 12 },
-      { kind: "turtle", x: 212, y: 12 },
-      { kind: "buzzy", x: 214, y: 12 },
-      { kind: "spiny", x: 216, y: 12 },
-      { kind: "hammer", x: 218, y: 12 },
+      // 2026-11-25 チケット1: ここにあった8体 (128-171) は他グループと重なる余分クラスタだったので削る。敵 81→68。
       { kind: "goomba", x: 226, y: 12 },
       { kind: "turtle", x: 228, y: 12 },
       { kind: "buzzy", x: 238, y: 12 },
@@ -5087,6 +5089,10 @@ export const HANDMADE_LEVELS: LevelSpec[] = [
       { kind: "goomba", x: 365, y: 12 },
       { kind: "turtle", x: 367, y: 12 },
       { kind: "buzzy", x: 369, y: 12 },
+    ],
+    lifts: [
+      // 2026-11-25 チケット1: 穴 [103-106] を渡る水平リフト。最終ワールドの夜にも安全ルートを。
+      { x: 103, y: 11, w: 3, axis: "x", range: 4, speed: 40 },
     ],
     flagX: 387,
     checkpointX: 219,
@@ -5588,6 +5594,10 @@ export const HANDMADE_LEVELS: LevelSpec[] = [
       { x: 316, y: 9 },
       { x: 317, y: 9 },
       { x: 318, y: 9 },
+      // 2026-11-25 チケット1: コイン 8→20。最終城なのにコインが一番少なかったので平地に列を3本。
+      ...coinRow(207, 9, 4),
+      ...coinRow(252, 9, 4),
+      ...coinRow(337, 9, 4),
     ],
     enemies: [
       { kind: "goomba", x: 6, y: 12 },
@@ -5650,6 +5660,10 @@ export const HANDMADE_LEVELS: LevelSpec[] = [
       { kind: "hammer", x: 209, y: 12 },
       { kind: "spiny", x: 227, y: 12 },
       { kind: "hammer", x: 228, y: 12 },
+      // 2026-11-25 チケット1: 敵 60→63。x=229〜389 に敵が1体もいない空き区間だったので、穴に落ちない空飛ぶプクプクを3体。
+      { kind: "flycheep", x: 260, y: 7 },
+      { kind: "flycheep", x: 300, y: 6 },
+      { kind: "flycheep", x: 340, y: 7 },
     ],
     flagX: 412,
     checkpointX: 229,
@@ -5967,6 +5981,11 @@ export const MARIO_LEVELS: LevelSpec[] = [
       { x: 273, h: 2 },
     ],
     coins: [
+      // 2026-11-25 チケット1: コイン 0→21。地下なのにコイン0は寂しいので穴の上にアーク+平地に列。
+      ...coinArc(78, 9, 5),
+      ...coinArc(87, 9, 5),
+      ...coinArc(96, 9, 5),
+      ...coinRow(40, 9, 6),
     ],
     enemies: [
       { kind: "goomba", x: 8, y: 12 },
@@ -6456,6 +6475,10 @@ export const MARIO_LEVELS: LevelSpec[] = [
       { kind: "turtle", x: 275, y: 12 },
       { kind: "goomba", x: 277, y: 12 },
     ],
+    lifts: [
+      // 2026-11-25 チケット1: 穴 [58-61] を渡る水平リフト。夜の 1-5 にも安全ルートを。
+      { x: 58, y: 11, w: 3, axis: "x", range: 4, speed: 40 },
+    ],
     flagX: 305,
     checkpointX: 174,
   },
@@ -6467,7 +6490,9 @@ export const MARIO_LEVELS: LevelSpec[] = [
     width: 298,
     ground: [[0, 7], [11, 19], [23, 31], [35, 49], [53, 61], [65, 73], [77, 97], [101, 109], [113, 121], [125, 139], [143, 151], [155, 163], [167, 217], [221, 229], [233, 241], [245, 253], [257, 297]],
     blocks: [
-      { x: 4, y: 9, kind: "hiddencoin" }, // 城の通路の隠しコイン
+      { x: 4, y: 9, kind: "hiddencoin" },
+      // 2026-11-25 チケット1: ファイア 0→1。他の城と同じくキノコ (188,5) と対になる位置に。
+      { x: 16, y: 9, kind: "fire" }, // 城の通路の隠しコイン
       { x: 45, y: 10, kind: "hard" }, // ファイアバーの支点
       { x: 135, y: 10, kind: "hard" }, // ファイアバーの支点
       { x: 186, y: 9, kind: "question" },
