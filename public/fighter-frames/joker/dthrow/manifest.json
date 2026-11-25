@@ -1,0 +1,113 @@
+{
+ "source": "moh_joker.mp4",
+ "fps": 60,
+ "src_fps": 30,
+ "threshold": "rembg-u2net_human_seg",
+ "target_h": 192,
+ "frames": [
+  {
+   "f": 17,
+   "file": "f0017.webp.b64",
+   "webp_bytes": 5484,
+   "b64_bytes": 7312,
+   "bbox": [
+    306,
+    139,
+    377,
+    286
+   ],
+   "size": [
+    93,
+    192
+   ],
+   "feet_offset_y": 95
+  },
+  {
+   "f": 25,
+   "file": "f0025.webp.b64",
+   "webp_bytes": 8220,
+   "b64_bytes": 10960,
+   "bbox": [
+    240,
+    168,
+    338,
+    288
+   ],
+   "size": [
+    157,
+    192
+   ],
+   "feet_offset_y": 95
+  },
+  {
+   "f": 27,
+   "file": "f0027.webp.b64",
+   "webp_bytes": 8110,
+   "b64_bytes": 10816,
+   "bbox": [
+    238,
+    169,
+    322,
+    290
+   ],
+   "size": [
+    134,
+    192
+   ],
+   "feet_offset_y": 95
+  },
+  {
+   "f": 33,
+   "file": "f0033.webp.b64",
+   "webp_bytes": 7370,
+   "b64_bytes": 9828,
+   "bbox": [
+    244,
+    166,
+    328,
+    288
+   ],
+   "size": [
+    133,
+    192
+   ],
+   "feet_offset_y": 95
+  },
+  {
+   "f": 35,
+   "file": "f0035.webp.b64",
+   "webp_bytes": 7838,
+   "b64_bytes": 10452,
+   "bbox": [
+    244,
+    164,
+    329,
+    288
+   ],
+   "size": [
+    132,
+    192
+   ],
+   "feet_offset_y": 95
+  },
+  {
+   "f": 39,
+   "file": "f0039.webp.b64",
+   "webp_bytes": 6084,
+   "b64_bytes": 8112,
+   "bbox": [
+    301,
+    156,
+    385,
+    287
+   ],
+   "size": [
+    124,
+    192
+   ],
+   "feet_offset_y": 95
+  }
+ ],
+ "total_b64_bytes": 57480,
+ "n_frames": 6
+}

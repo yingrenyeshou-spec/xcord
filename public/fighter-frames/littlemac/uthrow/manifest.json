@@ -1,0 +1,73 @@
+{
+ "source": "choctopus_littlemac.mp4",
+ "fps": 60,
+ "threshold": "rembg-u2net_human_seg",
+ "target_h": 192,
+ "frames": [
+  {
+   "f": 12,
+   "file": "f0012.webp.b64",
+   "webp_bytes": 9446,
+   "b64_bytes": 12596,
+   "bbox": [
+    0,
+    654,
+    322,
+    1059
+   ],
+   "size": [
+    153,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 59,
+   "file": "f0059.webp.b64",
+   "webp_bytes": 8694,
+   "b64_bytes": 11592,
+   "bbox": [
+    257,
+    86,
+    451,
+    245
+   ],
+   "size": [
+    234,
+    192
+   ],
+   "feet_offset_y": 95
+  },
+  {
+   "f": 73,
+   "file": "f0073.webp.b64",
+   "webp_bytes": 3886,
+   "b64_bytes": 5184,
+   "bbox": [
+    308,
+    43,
+    375,
+    256
+   ],
+   "size": [
+    61,
+    192
+   ],
+   "feet_offset_y": 95
+  }
+ ],
+ "n_frames": 3,
+ "total_b64_bytes": 29372,
+ "t_start": 881.537,
+ "seek_used": 881.536,
+ "pick": "leftmost",
+ "warm": null,
+ "big_frac": 0.15,
+ "min_w": 40,
+ "min_h": 50,
+ "bottom_trim": 10,
+ "hud_frac": 0.15,
+ "previous_sources": [
+  "dragdown"
+ ]
+}

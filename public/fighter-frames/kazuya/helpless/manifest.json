@@ -1,0 +1,146 @@
+{
+ "source": "generated (media.generate_image Kazuya Mishima render, white-bg chroma-key 2026-11-24)",
+ "fps": 60,
+ "threshold": "chroma-key",
+ "target_h": 192,
+ "frames": [
+  {
+   "f": 1,
+   "file": "f0001.webp.b64",
+   "webp_bytes": 18346,
+   "b64_bytes": 24464,
+   "bbox": [
+    21,
+    5,
+    1910,
+    1260
+   ],
+   "size": [
+    289,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 9,
+   "file": "f0002.webp.b64",
+   "webp_bytes": 11568,
+   "b64_bytes": 15424,
+   "bbox": [
+    8,
+    358,
+    1111,
+    1613
+   ],
+   "size": [
+    169,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 17,
+   "file": "f0003.webp.b64",
+   "webp_bytes": 17036,
+   "b64_bytes": 22716,
+   "bbox": [
+    13,
+    23,
+    1886,
+    1242
+   ],
+   "size": [
+    295,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 25,
+   "file": "f0004.webp.b64",
+   "webp_bytes": 10888,
+   "b64_bytes": 14520,
+   "bbox": [
+    13,
+    375,
+    1115,
+    1924
+   ],
+   "size": [
+    137,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 33,
+   "file": "f0005.webp.b64",
+   "webp_bytes": 10624,
+   "b64_bytes": 14168,
+   "bbox": [
+    117,
+    488,
+    946,
+    1648
+   ],
+   "size": [
+    137,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 41,
+   "file": "f0006.webp.b64",
+   "webp_bytes": 13824,
+   "b64_bytes": 18432,
+   "bbox": [
+    30,
+    130,
+    1572,
+    1531
+   ],
+   "size": [
+    211,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 49,
+   "file": "f0007.webp.b64",
+   "webp_bytes": 9124,
+   "b64_bytes": 12168,
+   "bbox": [
+    68,
+    191,
+    995,
+    1807
+   ],
+   "size": [
+    110,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 57,
+   "file": "f0008.webp.b64",
+   "webp_bytes": 10500,
+   "b64_bytes": 14000,
+   "bbox": [
+    0,
+    390,
+    1120,
+    1898
+   ],
+   "size": [
+    143,
+    192
+   ],
+   "feet_offset_y": 96
+  }
+ ],
+ "total_b64_bytes": 135892,
+ "n_frames": 8
+}

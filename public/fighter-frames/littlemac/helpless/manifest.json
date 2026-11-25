@@ -1,0 +1,112 @@
+{
+ "source": "generated (media.generate_image Little Mac render, white-bg rembg cutout 2026-11-24) + rotation sequence 0/60/120/180/240/300 (poses alternate spread/tucked)",
+ "fps": 60,
+ "threshold": "rembg",
+ "target_h": 192,
+ "frames": [
+  {
+   "f": 1,
+   "file": "f0001.webp.b64",
+   "webp_bytes": 15634,
+   "b64_bytes": 20848,
+   "bbox": [
+    39,
+    209,
+    1556,
+    1456
+   ],
+   "size": [
+    234,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 12,
+   "file": "f0002.webp.b64",
+   "webp_bytes": 21576,
+   "b64_bytes": 28768,
+   "bbox": [
+    45,
+    153,
+    1093,
+    1983
+   ],
+   "size": [
+    332,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 24,
+   "file": "f0003.webp.b64",
+   "webp_bytes": 10914,
+   "b64_bytes": 14552,
+   "bbox": [
+    39,
+    209,
+    1556,
+    1456
+   ],
+   "size": [
+    189,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 36,
+   "file": "f0004.webp.b64",
+   "webp_bytes": 10508,
+   "b64_bytes": 14012,
+   "bbox": [
+    45,
+    153,
+    1093,
+    1983
+   ],
+   "size": [
+    110,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 48,
+   "file": "f0005.webp.b64",
+   "webp_bytes": 10356,
+   "b64_bytes": 13808,
+   "bbox": [
+    39,
+    209,
+    1556,
+    1456
+   ],
+   "size": [
+    170,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 60,
+   "file": "f0006.webp.b64",
+   "webp_bytes": 14352,
+   "b64_bytes": 19136,
+   "bbox": [
+    45,
+    153,
+    1093,
+    1983
+   ],
+   "size": [
+    191,
+    192
+   ],
+   "feet_offset_y": 96
+  }
+ ],
+ "total_b64_bytes": 111124,
+ "n_frames": 6
+}
