@@ -1,5 +1,5 @@
 "use client";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import useSWR from "swr";
 import Link from "next/link";
 import { Sparkles, RefreshCw, Pin, TrendingUp, Hash, Clapperboard } from "lucide-react";
@@ -21,8 +21,8 @@ const PAGE_SIZE = 50;
 
 export default function HomePage() {
   // ホーム (時系列・全投稿) タブは廃止。「おすすめ」(重み付きランキング) /
-  // 「フォロー中」 (時系列) の2タブだけ。既定はおすすめ。
-  // 固定したリストは list:<id> としてタブに追加される (C-11)。
+  // 「フォロー中」 (時系列) / 「親しい友達」 (close 限定) の3タブ。
+  // 既定はおすすめ。固定したリストは list:<id> としてタブに追加される (C-11)。
   const [scope, setScope] = useState<string>("recommended");
   const { data: pinnedListsData } = useSWR<any[]>("/api/me/lists/pinned", fetcher);
   // 2026-11-23 日次 #6: ピン留めリストの取得失敗時 (401/通信失敗) に
@@ -36,7 +36,10 @@ export default function HomePage() {
   const [feedError, setFeedError] = useState(false);
   // ミュートワード：含む投稿をタイムラインから隠す（引用元も対象）。
   const { data: mutedWordsData } = useSWR("/api/me/muted-words", fetcher);
-  const mutedWords: string[] = (mutedWordsData?.words || []).map((w: any) => w.word);
+  const mutedWords: string[] = useMemo(
+    () => (mutedWordsData?.words || []).map((w: any) => w.word),
+    [mutedWordsData]
+  );
   // 03:41 #6/#7: 新着ピルの除外とセンシティブ非表示の判定に使う。
   // /api/me/blocks はミュート・ブロックした相手、/api/feed/hide は
   // 「興味なし」にした投稿・作者、/api/me はセンシティブ表示設定を返す。
@@ -75,6 +78,11 @@ export default function HomePage() {
   const requestIdRef = useRef(0);
   // 表示済み判定用の id 集合（返信・自分の投稿・重複は数えない）。
   const postIdsRef = useRef<Set<string>>(new Set());
+  // 2026-11-24 19:41 #6: 初回読込中に post:new で数えた投稿のキー集合。
+  // postIdsRef は posts の useEffect で同期されるため、読込完了時点では
+  // まだ空 (古いタブの値) で照合に使えない。数えた時点でキーをここに
+  // 残し、先頭ページの読込完了時に重複分だけ newCount から引く。
+  const pendingNewIdsRef = useRef<Set<string>>(new Set());
   // 03:41 #1/#2: ソケットハンドラや失敗時の復旧から最新の一覧を読む用。
   const postsRef = useRef<any[] | null>(null);
   // 前のタブの投稿を、切り替え先の読み込み失敗時に誤表示しないための識別子。
@@ -181,6 +189,9 @@ export default function HomePage() {
     setFeedError(false);
     setHasMore(true);
     setNewCount(0);
+    // 2026-11-24 19:41 #6: この読込中に数える分だけを照合するため、
+    // 前の読込で残ったキーを捨てる (タブ切替でもここで捨てられる)。
+    pendingNewIdsRef.current.clear();
     const requestId = ++requestIdRef.current;
     try {
       const list = await fetchFirstPage();
@@ -190,6 +201,17 @@ export default function HomePage() {
       setPosts(list);
       loadedScopeRef.current = scope;
       setFeedError(false);
+      // 2026-11-24 19:41 #6: 読込中に届いて数えた投稿のうち、先頭ページに
+      // 既に含まれている分だけ newCount から引く (表示済みなのにピルが
+      // 出る二重カウントを防ぐ)。0 未満にはしない。含まれていない分は
+      // ピルに残し、タップ／最上部スクロールで拾う。
+      const firstPageKeys = new Set(list.map((p: any) => (p.repostId ? `rp-${p.repostId}` : p.id)));
+      let overlap = 0;
+      pendingNewIdsRef.current.forEach((k) => {
+        if (firstPageKeys.has(k)) overlap++;
+      });
+      pendingNewIdsRef.current.clear();
+      if (overlap > 0) setNewCount((c) => Math.max(0, c - overlap));
       applyFirstPageMeta(list);
     } catch {
       if (requestId !== requestIdRef.current) return;
@@ -240,7 +262,10 @@ export default function HomePage() {
 
   
   const prependPost = useCallback((post: any) => {
-    if (!post?.id || post.parentId) return;
+    if (!post?.id) return;
+    // 2026-11-24 19:41 #2: 素の返信は先頭に出さないが、返信のリポスト行
+    // (repostedBy 付き) はフィードの取得対象のため受け入れる。
+    if (post.parentId && !post.repostedBy) return;
     // 日次 11-16 #3: 固定リストのタブでは、リストに入っていない自分の投稿を
     // 先頭に出さない (リストの内容と一致しないため)。
     if (scope.startsWith("list:")) return;
@@ -284,9 +309,17 @@ export default function HomePage() {
       { revalidate: true }
     );
     setPosts((prev) =>
-      (prev || []).filter((p: any) =>
-        kind === "post" ? p.id !== post.id : p.author?.id !== post.author?.id
-      )
+      (prev || []).filter((p: any) => {
+        if (kind === "post") return p.id !== post.id;
+        // 2026-11-24 19:41 #4: 作者単位の「興味なし」では、作者本人の投稿
+        // だけでなくその作者のリポスト行も外す (サーバー側の
+        // getReposterExcludeIds と同じ。リポスターが隠した作者なら行を外す)。
+        // 新規到着は isHiddenPost が repostedBy を見るため既に弾かれる。
+        const hiddenAuthorId = post.author?.id;
+        if (p.author?.id === hiddenAuthorId) return false;
+        if (hiddenAuthorId && p.repostedBy?.id === hiddenAuthorId) return false;
+        return true;
+      })
     );
   }, [mutateFeedHide]);
 
@@ -395,7 +428,10 @@ export default function HomePage() {
       // 数えるだけで、投稿が一覧に出てこなかった。
       // 自分の投稿は PostComposer の onPosted → prependPost が即時反映
       // するので数えず、返信と表示済みのものも数えない。
-      if (!post?.id || post.parentId) return;
+      // 2026-11-24 19:41 #2: 素の返信は数えないが、返信のリポスト行
+      // (repostedBy 付き) はフィードの取得対象のため受け入れる。
+      if (!post?.id) return;
+      if (post.parentId && !post.repostedBy) return;
       // 2026-11-23 日次 #1: 自分の投稿は prependPost 経由で反映されるため
       // 数えないが、他人が自分の投稿をリポストしたもの (repostedBy 付き) は
       // その経路が無いため弾かず、タイムラインへライブ反映する。
@@ -414,6 +450,11 @@ export default function HomePage() {
       // ため件数だけ数える (先頭ページに含まれるか、ピルで拾う)。
       const deliver = () => {
         if (!postsRef.current) {
+          // 2026-11-24 19:41 #6: 数えたキーを残す。先頭ページの読込完了時に
+          // 含まれている分だけ newCount から引く。同じ投稿の二重配信は
+          // ここで弾く (postIdsRef は読込中はまだ空のため)。
+          if (pendingNewIdsRef.current.has(key)) return;
+          pendingNewIdsRef.current.add(key);
           setNewCount((c) => c + 1);
           return;
         }
@@ -441,6 +482,13 @@ export default function HomePage() {
       if (scopeNow === "following") {
         // 2026-11-23 19:41 #2: リポスト行は元作者ではなくリポスターで
         // フォロー確認する (サーバーはリポスターがフォロー中なら行を返す)。
+        // 2026-11-25 0341 #2: 自分のリポストはフォロー確認をしない。
+        // /api/users/:username の isFollowing は自分自身だと常に false
+        // のため、確認すると自分のリポストがフォロー中タブに永遠に出ない。
+        if (post.repostedBy?.id && post.repostedBy.id === session?.user?.id) {
+          deliver();
+          return;
+        }
         const authorId = (post.repostedBy?.id ?? post.author?.id) as string | undefined;
         if (!authorId) {
           setNewCount((c) => c + 1);
@@ -510,7 +558,10 @@ export default function HomePage() {
         (prev || []).flatMap((p: any) => {
           if (p.id === deletedId) return [];
           // 03:41 #3: 引用先の削除は、引用ブロックだけ消す (引用した行は残す)。
-          if (p.quotePost?.id === deletedId) return [{ ...p, quotePost: null }];
+          // 2026-11-24 19:41 #3: quotePost: null と同時に quoteHidden: true
+          // を立てる (立てないと PostCard の専用文言が出ず、引用枠が無言で消える。
+          // リロード時の shapePost と同じ表示にする)。
+          if (p.quotePost?.id === deletedId) return [{ ...p, quotePost: null, quoteHidden: true }];
           return [p];
         })
       );
@@ -580,8 +631,10 @@ export default function HomePage() {
           if (p.id === narrowedId) return stillVisible ? [freshPost] : [];
           // 03:41 #3: 引用先の限定化は、見られなくなった引用ブロックだけ隠す。
           // 見られる場合は引用ブロックを最新化する。
+          // 2026-11-24 19:41 #3: 見られなくなった場合は quoteHidden: true
+          // も立てる (onDeleted と同じく PostCard の専用文言を出すため)。
           if (p.quotePost?.id === narrowedId) {
-            return stillVisible ? [{ ...p, quotePost: freshPost }] : [{ ...p, quotePost: null }];
+            return stillVisible ? [{ ...p, quotePost: freshPost }] : [{ ...p, quotePost: null, quoteHidden: true }];
           }
           return [p];
         })
@@ -661,6 +714,10 @@ export default function HomePage() {
           <div className="flex relative overflow-x-auto">
             <TabBtn active={scope === "recommended"} onClick={() => setScope("recommended")}>おすすめ</TabBtn>
             <TabBtn active={scope === "following"} onClick={() => setScope("following")}>フォロー中</TabBtn>
+            {/* 2026-11-24 19:41 #1: 親しい友達タブ。API の scope=close
+                (route.ts) と onNew の close 分岐は実装済みだったが、
+                setScope("close") を呼ぶ入口が src 全体に無かった。 */}
+            <TabBtn active={scope === "close"} onClick={() => setScope("close")}>親しい友達</TabBtn>
             {/* ショート動画フィードは専用ページ (/videos) の縦スワイプ表示のため、
                 タブはリンクにする。既存タブの scope 切替は変えない。 */}
             <Link
@@ -799,7 +856,7 @@ function TabBtn({ active, children, onClick }: any) {
   );
 }
 
-function RightSidebar() {
+const RightSidebar = memo(function RightSidebar() {
   const [q, setQ] = useState("");
   // 入力のたびに /api/users/search を叩かないよう、300ms デバウンスした
   // クエリを SWR のキーにする。
@@ -875,4 +932,4 @@ function RightSidebar() {
       )}
     </aside>
   );
-}
+});

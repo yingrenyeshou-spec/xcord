@@ -54,6 +54,9 @@ async function countUnreadByKey({
               -- 消えるメッセージ: 期限切れ (expiresAt <= now) は未読に数えない。
               -- GroupMessage にのみ expiresAt がある (ChannelMessage には無い)。
               AND (m."expiresAt" IS NULL OR m."expiresAt" > NOW())
+              -- 2026-11-24 1341 #6: 自分がブロックした送信者のメッセージは
+              -- 未読に数えない (検索・一覧と同じ片方向除外)。
+              AND m."senderId" NOT IN (SELECT "blockedId" FROM "Block" WHERE "blockerId" = ${me})
             GROUP BY m."conversationId"
           `);
     for (const row of rows as Array<{ channelId?: string; conversationId?: string; count: number }>) {
@@ -65,6 +68,12 @@ async function countUnreadByKey({
     console.error(`[unreadCounts] aggregate ${table} count failed, falling back to per-key counts`, err);
   }
   // フォールバック: 従来通りの逐次 count（遅いが正しい）
+  // 2026-11-24 1341 #6: 集計 SQL 分岐と同じく、ブロックした送信者の
+  // メッセージは未読に数えない (グループのみ)。
+  const blockedIds =
+    table === "GroupMessage"
+      ? (await prisma.block.findMany({ where: { blockerId: me }, select: { blockedId: true } })).map((b) => b.blockedId)
+      : [];
   const counts = await Promise.all(
     thresholds.map((t) =>
       table === "ChannelMessage"
@@ -73,7 +82,12 @@ async function countUnreadByKey({
           })
         : prisma.groupMessage.count({
             // 消えるメッセージ: 期限切れは未読に数えない (集計 SQL 分岐と同じ条件)。
-            where: { conversationId: t.key, createdAt: { gt: t.since }, senderId: { not: me }, ...notExpiredWhere() },
+            where: {
+              conversationId: t.key,
+              createdAt: { gt: t.since },
+              senderId: { not: me, ...(blockedIds.length > 0 ? { notIn: blockedIds } : {}) },
+              ...notExpiredWhere(),
+            },
           })
     )
   );

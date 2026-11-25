@@ -18,37 +18,50 @@ import { uploadDrawingPng } from "@/lib/upload";
 import { randomGarticPrompt } from "@/lib/garticPrompts";
 import Avatar from "@/components/Avatar";
 import DrawingCanvas from "@/components/DrawingCanvas";
-import GameRevealModal, { type RevealChain, type RevealScore } from "@/components/GameRevealModal";
-import GameVideoCall from "@/components/GameVideoCall";
+import GameRevealModal, { type RevealChain, type RevealScore, parseAnimationFrames, isEmptyRevealChain } from "@/components/GameRevealModal";
 
 const ROUND_LENGTHS = [30, 60, 90];
 const GAME_TEXT_MAX = 140;
 
-// G-01/G-02/G-09 (2026-11-24 B班): 遊べる4モード + 作成ペイロード。
+// G-01 (2026-11-24 B班 + 2026-11-25 B班): 9モード全てが遊べる。
 // サーバー班が mode / customPrompts / drawSeconds / guessSeconds に
 // 未対応の間も、サーバーは未知フィールドを無視するため UI は壊れない
 // (フォールバックは normal・固定お題・roundLength=描画時間)。
-export type GarticMode = "normal" | "secret" | "knockoff" | "score";
+export type GarticMode = "normal" | "secret" | "knockoff" | "score" | "sandwich" | "animation" | "speedrun" | "crowd" | "solo";
 export const GARTIC_MODES: { value: GarticMode; label: string; desc: string }[] = [
   { value: "normal", label: "NORMAL", desc: "いつもの伝言ゲーム。お題→絵→推測をぐるっと一周" },
   { value: "secret", label: "SECRET", desc: "誰の絵・回答か分からないまま進む。作者名は伏せられます" },
   { value: "knockoff", label: "KNOCK-OFF", desc: "他の人の絵を見本に、そっくり描く模写モード" },
   { value: "score", label: "SCORE", desc: "伝わった度合いで得点！順位を競うモード" },
+  { value: "sandwich", label: "SANDWICH", desc: "絵と回答を何層も重ねる。全2Nステップの長い伝言" },
+  { value: "animation", label: "ANIMATION", desc: "3コマ描いてコマ撮りアニメに！推測も発表も動いて見える" },
+  { value: "speedrun", label: "SPEEDRUN", desc: "描く15秒／推測15秒で駆け抜ける。短時間決戦" },
+  { value: "crowd", label: "CROWD", desc: "9人以上・最大30人の大人数でわいわい" },
+  { value: "solo", label: "SOLO", desc: "ひとりで伝言。全6ステップをひとりでつなぐ" },
 ];
-// 引き続き「近日公開」のモード (G-01)。
-export const GARTIC_COMING_SOON_MODES: { label: string; desc: string }[] = [
-  { label: "SANDWICH", desc: "絵と回答を何層も重ねる" },
-  { label: "ANIMATION", desc: "コマ撮りアニメ" },
-  { label: "SPEEDRUN", desc: "短時間で駆け抜ける" },
-  { label: "CROWD", desc: "大人数でわいわい" },
-  { label: "SOLO", desc: "ひとりで伝言" },
-];
+// 2026-11-25: 残り5本 (Sandwich / Animation / Speedrun / Crowd / Solo) が
+// すべて本実装になったため、近日公開のモードは現在ありません。空のまま残す
+// (夜間班のプローブが定数名を参照するため、削除ではなく空配列にする)。
+export const GARTIC_COMING_SOON_MODES: { label: string; desc: string }[] = [];
 export function garticModeLabel(mode: string | null | undefined): string {
   return GARTIC_MODES.find((m) => m.value === mode)?.label ?? "NORMAL";
 }
 
+/** モード別の開始に必要な最少人数。solo → 1人、crowd → 9人、それ以外 → 2人。
+ * REST の開始ルート (src/app/api/games/[id]/start/route.ts) と同じ規則。 */
+export function garticMinPlayers(mode: GarticMode | string | null | undefined): number {
+  if (mode === "solo") return 1;
+  if (mode === "crowd") return 9;
+  return 2;
+}
+
 /** 作成フォームの状態から game:create の payload を作る (プローブ用に export)。
- * customPrompts は空行を除き最大 50 件まで。空なら送らない (固定リストを使う)。 */
+ * customPrompts は空行を除き最大 50 件まで。空なら送らない (固定リストを使う)。
+ * モード別の上書き (2026-11-25):
+ * - speedrun: zod が roundLength に 30/60/90 しか許可しないため roundLength=60
+ *   にし、描画・推測とも 15 秒固定 (drawSeconds=15・guessSeconds=15)。
+ * - crowd: maxPlayers は 30 を送る (開始に 9 人以上が必要な大人数モード)。
+ * - solo: スキーマの下限が 2 のため maxPlayers=2 を送る (実質1人で遊ぶ)。 */
 export function buildGameCreatePayload(opts: {
   channelId: string;
   mode: GarticMode;
@@ -63,15 +76,26 @@ export function buildGameCreatePayload(opts: {
     .filter(Boolean)
     .slice(0, 50)
     .join("\n");
+  let drawSeconds = opts.drawSeconds;
+  let guessSeconds = opts.guessSeconds;
+  // 旧サーバーは roundLength を全ステップに使うため、描画時間を入れて
+  // 従来と同じ挙動を保つ (drawSeconds 未対応時のフォールバック)。
+  let roundLength = opts.drawSeconds;
+  let maxPlayers = opts.maxPlayers;
+  if (opts.mode === "speedrun") {
+    drawSeconds = 15;
+    guessSeconds = 15;
+    roundLength = 60;
+  }
+  if (opts.mode === "crowd") maxPlayers = 30;
+  if (opts.mode === "solo") maxPlayers = 2;
   const payload: Record<string, unknown> = {
     channelId: opts.channelId,
-    // 旧サーバーは roundLength を全ステップに使うため、描画時間を入れて
-    // 従来と同じ挙動を保つ (drawSeconds 未対応時のフォールバック)。
-    roundLength: opts.drawSeconds,
-    maxPlayers: opts.maxPlayers,
+    roundLength,
+    maxPlayers,
     mode: opts.mode,
-    drawSeconds: opts.drawSeconds,
-    guessSeconds: opts.guessSeconds,
+    drawSeconds,
+    guessSeconds,
   };
   if (customPrompts) payload.customPrompts = customPrompts;
   return payload;
@@ -86,6 +110,102 @@ async function fetchWithTimeout(url: string, options: RequestInit = {}, ms = 150
   } finally {
     clearTimeout(timer);
   }
+}
+
+// G-05 Animation: 推測ステップの元ネタをアニメーション再生で見せる。
+// フレームは assignment.frames (REST 経由の課題にだけ付く) があればそれを
+// 使い、なければ REST でゲームを取得して myAssignment.frames、無ければ
+// 元ネタの描画ステップの text (フレーム JSON) から読む。どれも取れなければ
+// sourceImageUrl (1フレーム目) を静止画で出すフォールバック。
+function AnimationPlayer({
+  frames: propFrames,
+  sourceImageUrl,
+  gameId,
+  assignment,
+}: {
+  frames?: string[] | null;
+  sourceImageUrl: string | null;
+  gameId: string;
+  assignment: any;
+}) {
+  const [frames, setFrames] = useState<string[] | null>(propFrames && propFrames.length > 0 ? propFrames : null);
+  const [frameIdx, setFrameIdx] = useState(0);
+  const [playing, setPlaying] = useState(true);
+  const assignmentKey = assignment ? `${assignment.stepIndex}:${assignment.kind}:${assignment.chainId ?? ""}` : "";
+  useEffect(() => {
+    setFrames(propFrames && propFrames.length > 0 ? propFrames : null);
+    setFrameIdx(0);
+  }, [propFrames, assignmentKey]);
+  // ソケット経由の課題には frames が付かないため、無いときだけ REST で取り直す。
+  useEffect(() => {
+    if ((propFrames && propFrames.length > 0) || !gameId) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetchWithTimeout(`/api/games/${gameId}`, {}, 15000);
+        const data = await res.json().catch(() => ({}));
+        const g = data.game;
+        if (!g || cancelled) return;
+        const restFrames = g?.myAssignment?.frames;
+        if (Array.isArray(restFrames) && restFrames.length > 0) { setFrames(restFrames); return; }
+        // 元ネタの描画ステップ (同じチェーンの 1 つ前のステップ) の text から読む。
+        const chains = Array.isArray(g?.chains) ? g.chains : [];
+        const chain = assignment?.chainId
+          ? chains.find((c: any) => c.chainId === assignment.chainId)
+          : null;
+        const prevStep = chain?.steps?.find((s: any) => s.stepIndex === (assignment?.stepIndex ?? 1) - 1);
+        const parsed = parseAnimationFrames(prevStep?.text ?? null);
+        if (parsed && parsed.length > 0) { setFrames(parsed); return; }
+        // 念のため全チェーンから描画ステップのフレーム JSON を探す。
+        for (const c of chains) {
+          for (const s of c.steps ?? []) {
+            if (s.kind !== "drawing") continue;
+            const p = parseAnimationFrames(s.text ?? null);
+            if (p && p.length > 0) { setFrames(p); return; }
+          }
+        }
+      } catch {
+        // 取れなければ静止画フォールバック (下の描画で sourceImageUrl を出す)。
+      }
+    })();
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [gameId, propFrames, assignmentKey]);
+  useEffect(() => {
+    if (!frames || frames.length < 2 || !playing) return;
+    const t = setInterval(() => setFrameIdx((i) => (i + 1) % frames.length), 500);
+    return () => clearInterval(t);
+  }, [frames, playing]);
+  if (!frames || frames.length === 0) {
+    if (!sourceImageUrl) {
+      return (
+        <div className="rounded-2xl bg-gray-100 p-4 mb-4 text-sm text-gray-500 text-center">
+          前の人の絵がありませんでした。何が描かれていたと思うか、自由に書いてください。
+        </div>
+      );
+    }
+    return <img src={sourceImageUrl} alt="前の人が描いた絵" className="w-full rounded-2xl border-4 border-white shadow-lg bg-white mb-4" />;
+  }
+  return (
+    <div className="mb-4">
+      <img
+        src={frames[frameIdx]}
+        alt={`前の人が描いたアニメーション ${frameIdx + 1}/${frames.length}コマ目`}
+        className="w-full rounded-2xl border-4 border-white shadow-lg bg-white"
+      />
+      <div className="flex items-center justify-center gap-2 mt-2">
+        <button
+          type="button"
+          onClick={() => setPlaying((v) => !v)}
+          className="px-3 py-1.5 rounded-full bg-gray-100 hover:bg-gray-200 text-gray-700 text-xs font-black"
+          aria-pressed={playing}
+        >
+          {playing ? "⏸ 停止" : "▶ 再生"}
+        </button>
+        <span className="text-xs font-bold text-gray-500 tabular-nums">コマ {frameIdx + 1} / {frames.length}</span>
+      </div>
+    </div>
+  );
 }
 
 function statusLabel(status: string): string {
@@ -172,6 +292,16 @@ export default function GamePanel({
   useEffect(() => { spectatingRef.current = spectating; }, [spectating]);
   const gameRef = useRef<any | null>(null);
   gameRef.current = game;
+  // G-01 (2026-11-25): REST で取得したゲームの mode。server.js の game:state は
+  // 新モードを "normal" に寄せてしまうことがあるため、ソケットの state で
+  // 上書きせず REST の値を優先する (ロビーのモード表示用)。
+  const restModeRef = useRef<string | null>(null);
+  // meId の最新値 (ソケット購読 effect のクロージャから読むため ref で持つ)。
+  const meIdRef = useRef<string | undefined>(meId);
+  useEffect(() => { meIdRef.current = meId; }, [meId]);
+  // G-08: 発表の空チェーン自動スキップの状態。busy = 自動送付中 (手動の
+  // 「次へ」と競合しないためのフラグ)、count = 連続自動スキップ回数 (最大30)。
+  const autoSkipRef = useRef({ busy: false, count: 0 });
 
   // 親から渡される gameId が変わったら（開いている最中に別の招待カードを
   // 開いた等）、そのゲームに切り替える。パネル内で作成したゲームの ID は
@@ -193,6 +323,8 @@ export default function GamePanel({
     setError(null);
     setNotice(null);
     setRemoteStarting(false);
+    restModeRef.current = null;
+    autoSkipRef.current = { busy: false, count: 0 };
   }, [initialGameId]);
 
   // ロビー待機 (最小化) からの復帰: パネルが開いたら、そのゲームの待機を
@@ -225,6 +357,8 @@ export default function GamePanel({
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || "ゲームの取得に失敗しました");
       setGame(data.game);
+      // G-01: REST の mode を覚えておく (ソケットの game:state より優先する)。
+      if (typeof data.game?.mode === "string") restModeRef.current = data.game.mode;
       setAssignment(data.game?.myAssignment ?? null);
       if (data.game?.status === "finished" && data.game?.chains) {
         setReveal({ index: 0, total: data.game.chains.length, chain: data.game.chains[0] ?? null, chains: data.game.chains, scores: data.game?.scores ?? null });
@@ -273,7 +407,9 @@ export default function GamePanel({
       if (!state || state.id !== gameId) return;
       setRemoteStarting(false);
       const prev = gameRef.current;
-      setGame((cur: any) => (cur ? { ...cur, ...state, chains: cur.chains, myAssignment: cur.myAssignment } : state));
+      // G-01: mode は REST の値を優先する (ソケットの game:state が新モードを
+      // "normal" に寄せてしまうため。REST の値が未取得の間だけソケットの値を使う)。
+      setGame((cur: any) => (cur ? { ...cur, ...state, mode: restModeRef.current ?? state.mode ?? cur.mode, chains: cur.chains, myAssignment: cur.myAssignment } : state));
       if (!prev || prev.status !== state.status || prev.currentStep !== state.currentStep) {
         fetchState(gameId);
       }
@@ -291,6 +427,41 @@ export default function GamePanel({
       setReveal({ index: payload.index ?? 0, total: payload.total ?? 0, chain: payload.chain ?? null, chains: payload.chains ?? [], scores: payload.scores ?? null });
       setLocalReveal(false);
       setRevealOpen(true);
+      // G-08: sandwich/solo で現在のチェーンが空チェーン (全ステップ missing)
+      // だった場合、ホストのクライアントだけが game:next を1回自動で送る。
+      // 受信時 (このハンドラ) にだけ発火し、クリック時には発火しない。
+      // server.js の advanceGameReveal はホスト限定・reveal 中限定で、
+      // next >= total なら finishGame するため、空チェーンの連続も最後は終了する。
+      const revealMode = typeof payload.mode === "string" ? payload.mode : null;
+      if ((revealMode === "sandwich" || revealMode === "solo") && payload.chain && isEmptyRevealChain(payload.chain)) {
+        const st = autoSkipRef.current;
+        const amHost = !!meIdRef.current && gameRef.current?.hostId === meIdRef.current;
+        if (amHost && !st.busy && st.count < 30) {
+          st.busy = true;
+          st.count += 1;
+          const done = () => { st.busy = false; };
+          // ack が返らないときの安全弁 (10 秒で送付中フラグを戻す)。
+          setTimeout(done, 10000);
+          const socket = getSocket();
+          if (socket.connected) {
+            socket.emit("game:next", { gameId }, (res: any) => {
+              done();
+              if (res?.finished) fetchState(gameId).catch(() => {});
+            });
+          } else {
+            fetchWithTimeout(`/api/games/${gameId}/next`, { method: "POST" }, 30000)
+              .then(async (r) => {
+                const d = await r.json().catch(() => ({}));
+                if (d.finished) fetchState(gameId).catch(() => {});
+              })
+              .catch(() => {})
+              .finally(done);
+          }
+        }
+      } else {
+        // 空でないチェーンが来たら連続カウントをリセットする。
+        autoSkipRef.current.count = 0;
+      }
     };
     const onEnded = (payload: any) => {
       if (payload?.gameId !== gameId) return;
@@ -368,6 +539,16 @@ export default function GamePanel({
       });
     });
 
+  // モード選択。モード別に作成フォームの既定値を合わせる (speedrun は 15 秒固定、
+  // crowd は最大 30 人、solo は定員 2)。payload 側 (buildGameCreatePayload)
+  // でも強制するため、フォームの表示と実際の送信がずれても開始条件は保たれる。
+  const selectMode = (m: GarticMode) => {
+    setMode(m);
+    if (m === "speedrun") { setDrawSeconds(15); setGuessSeconds(15); }
+    if (m === "crowd") setMaxPlayers(30);
+    if (m === "solo") setMaxPlayers(2);
+  };
+
   const createGame = async () => {
     setError(null);
     setExistingGameId(null);
@@ -406,6 +587,12 @@ export default function GamePanel({
 
   const joinGame = async () => {
     if (!gameId || joining || kicked) return;
+    // G-08 Solo: ソロモードは1人用。ホスト以外が参加しようとしたら止める
+    // (クライアント側のブロック。サーバー側の完全なガードは残課題)。
+    if (gameMode === "solo" && game?.hostId !== meId) {
+      setError("ソロモードは1人用です");
+      return;
+    }
     setError(null);
     setJoining(true);
     try {
@@ -476,12 +663,41 @@ export default function GamePanel({
     // 裏で始まっている場合は already-started が返るので成功扱いにする。
     // 失敗時はエラーコードを画面に出す（原因の切り分け用）。
     const showKnownError = (code: string | undefined): boolean => {
-      if (code === "need-players") { setError("開始するには 2 人以上が必要です"); return true; }
+      if (code === "need-players") {
+        setError(gameMode === "solo" ? "開始するには 1 人以上が必要です" : gameMode === "crowd" ? "開始するには 9 人以上が必要です" : "開始するには 2 人以上が必要です");
+        return true;
+      }
       if (code === "not-host") { setError("ホストだけが開始できます"); return true; }
       if (code === "already-started") { setError(null); fetchState(gameId).catch(() => {}); return true; }
       return false;
     };
+    // REST 開始 (POST /api/games/[id]/start)。done=true は開始できた
+    // (または既に開始済みで showKnownError が処理した) ことを表す。
+    const startViaRest = async (): Promise<{ done: boolean; code?: string }> => {
+      try {
+        const restRes = await fetchWithTimeout(`/api/games/${gameId}/start`, { method: "POST" }, 30000);
+        const restData = await restRes.json().catch(() => ({}));
+        if (restRes.ok) { setError(null); fetchState(gameId).catch(() => {}); return { done: true }; }
+        if (showKnownError(restData.error)) return { done: true };
+        return { done: false, code: restData.error || "failed" };
+      } catch {
+        return { done: false, code: "timeout" };
+      }
+    };
     try {
+      // G-08: sandwich/solo は REST 開始を直接呼ぶ (ソケット開始は使わない。
+      // server.js の game:start は参加者 N 人分のチェーンしか作らないため、
+      // sandwich の 2N 本・solo の 6 本にならない。さらにソケット開始は
+      // 2 人未満を need-players で弾くため、1 人の solo も始められない)。
+      if (gameMode === "sandwich" || gameMode === "solo") {
+        const rest = await startViaRest();
+        if (rest.done) return;
+        // REST も届かない: 裏で始まっていないか最終確認する。
+        const fresh = await fetchState(gameId, true);
+        if (fresh && fresh.status !== "lobby") { setError(null); return; }
+        setError(`開始できませんでした（${rest.code || "timeout"}）`);
+        return;
+      }
       let sockCode: string | undefined;
       const socket = getSocket();
       if (socket.connected) {
@@ -490,20 +706,13 @@ export default function GamePanel({
         if (showKnownError(res?.error)) return;
         sockCode = res?.error as string | undefined;
       }
-      try {
-        const restRes = await fetchWithTimeout(`/api/games/${gameId}/start`, { method: "POST" }, 30000);
-        const restData = await restRes.json().catch(() => ({}));
-        if (restRes.ok) { setError(null); fetchState(gameId).catch(() => {}); return; }
-        if (showKnownError(restData.error)) return;
-        setError(`開始できませんでした（${restData.error || "failed"}）`);
-        return;
-      } catch {
-        // REST も届かない: 裏で始まっていないか最終確認する。
-        const fresh = await fetchState(gameId, true);
-        if (fresh && fresh.status !== "lobby") { setError(null); return; }
-        setError(`開始できませんでした（${sockCode || "timeout"}）`);
-        return;
-      }
+      const rest = await startViaRest();
+      if (rest.done) return;
+      // REST も届かない: 裏で始まっていないか最終確認する。
+      const fresh = await fetchState(gameId, true);
+      if (fresh && fresh.status !== "lobby") { setError(null); return; }
+      setError(`開始できませんでした（${rest.code || sockCode || "timeout"}）`);
+      return;
     } finally {
       setStarting(false);
     }
@@ -576,51 +785,82 @@ export default function GamePanel({
     }
   };
 
-  const submitDrawing = async (blob: Blob) => {
-    if (!gameId) return;
-    // 196V (P2-16): PNG をアップロードする前にステップの妥当性を確認する。
-    // 締め切り後や提出済みの提出では、アップロードだけが残って孤児ファイルに
-    // なっていた (サーバーは提出を拒否するがアップロードは取り消せないため)。
+  // 描画提出の共通ガード (単発・Animation 共通)。提出できない理由の文言を返す。
+  // 196V (P2-16): PNG をアップロードする前にステップの妥当性を確認する。
+  // 締め切り後や提出済みの提出では、アップロードだけが残って孤児ファイルに
+  // なっていた (サーバーは提出を拒否するがアップロードは取り消せないため)。
+  const drawingSubmitBlockedReason = (): string | null => {
     const g = gameRef.current;
     const a = assignment;
     // 2026-11-20 日次スイープ #11: 端末時計のズレを補正した時刻で判定する
     // (補正なしだと時計のずれた端末で「時間切れです」と誤って弾かれる)。
     const stepOver = !!(g?.stepEndsAt && new Date(g.stepEndsAt).getTime() <= Date.now() + serverClockOffsetRef.current);
     if (!g || g.status !== "drawing" || !a || a.kind !== "drawing" || a.submitted || stepOver || (meId && submittedIds.includes(meId))) {
-      setError(stepOver ? "時間切れです" : a?.submitted ? "すでに提出ずみです" : "今は絵の提出はできません");
-      return;
+      return stepOver ? "時間切れです" : a?.submitted ? "すでに提出ずみです" : "今は絵の提出はできません";
     }
+    return null;
+  };
+  const showDrawingSubmitError = (code: string | undefined) => {
+    setError(code === "invalid-image" ? "絵のアップロードURLが不正です" : code === "wrong-step" ? "今は絵の提出はできません" : code === "already-submitted" ? "すでに提出ずみです" : "提出に失敗しました");
+  };
+  const markDrawingSubmitted = async () => {
+    setAssignment((a: any) => (a ? { ...a, submitted: true } : a));
+    if (gameId) await fetchState(gameId);
+  };
+
+  const submitDrawing = async (blob: Blob) => {
+    if (!gameId) return;
+    const blocked = drawingSubmitBlockedReason();
+    if (blocked) { setError(blocked); return; }
     setUploadingDrawing(true);
     setError(null);
     try {
       const url = await uploadDrawingPng(blob);
       // ソケットが生きていればソケットで提出し、ダメなら REST へ。
       // 切断中はソケットを待たず REST へ直行する。
-      const showDrawError = (code: string | undefined) => {
-        setError(code === "invalid-image" ? "絵のアップロードURLが不正です" : code === "wrong-step" ? "今は絵の提出はできません" : code === "already-submitted" ? "すでに提出ずみです" : "提出に失敗しました");
-      };
-      const markSubmitted = async () => {
-        setAssignment((a: any) => (a ? { ...a, submitted: true } : a));
-        await fetchState(gameId);
-      };
       const socket = getSocket();
       if (socket.connected) {
         const res = await emitWithAck("game:submit-drawing", { gameId, imageUrl: url });
-        if (res?.ok) { await markSubmitted(); return; }
+        if (res?.ok) { await markDrawingSubmitted(); return; }
         // 196V (P2-16): 二重送信で already-submitted が返った場合は提出済み
         // として成功扱いにする。
-        if (res?.error === "already-submitted") { await markSubmitted(); return; }
-        if (res?.error && res.error !== "timeout" && res.error !== "failed" && res.error !== "no-ack") { showDrawError(res.error); return; }
+        if (res?.error === "already-submitted") { await markDrawingSubmitted(); return; }
+        if (res?.error && res.error !== "timeout" && res.error !== "failed" && res.error !== "no-ack") { showDrawingSubmitError(res.error); return; }
       }
       try {
         const restRes = await fetchWithTimeout(`/api/games/${gameId}/submit-drawing`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ imageUrl: url }) }, 30000);
         const restData = await restRes.json().catch(() => ({}));
-        if (restRes.ok) { await markSubmitted(); return; }
-        if (restData.error === "already-submitted") { await markSubmitted(); return; }
-        showDrawError(restData.error);
+        if (restRes.ok) { await markDrawingSubmitted(); return; }
+        if (restData.error === "already-submitted") { await markDrawingSubmitted(); return; }
+        showDrawingSubmitError(restData.error);
       } catch {
-        showDrawError(undefined);
+        showDrawingSubmitError(undefined);
       }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "絵のアップロードに失敗しました。もう一度お試しください");
+    } finally {
+      setUploadingDrawing(false);
+    }
+  };
+
+  // G-05 Animation: 3フレームの描画提出。3件の PNG をアップロードし、
+  // REST (POST /api/games/[id]/submit-drawing、body {imageUrl: frames[0], frames})
+  // を直接呼ぶ。ソケット提出は使わない (ソケットは frames を保存しないため)。
+  const submitDrawingFrames = async (blobs: Blob[]) => {
+    if (!gameId) return;
+    const blocked = drawingSubmitBlockedReason();
+    if (blocked) { setError(blocked); return; }
+    if (!blobs || blobs.length === 0) { setError("提出に失敗しました"); return; }
+    setUploadingDrawing(true);
+    setError(null);
+    try {
+      const urls: string[] = [];
+      for (const blob of blobs) urls.push(await uploadDrawingPng(blob));
+      const restRes = await fetchWithTimeout(`/api/games/${gameId}/submit-drawing`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ imageUrl: urls[0], frames: urls }) }, 30000);
+      const restData = await restRes.json().catch(() => ({}));
+      if (restRes.ok) { await markDrawingSubmitted(); return; }
+      if (restData.error === "already-submitted") { await markDrawingSubmitted(); return; }
+      showDrawingSubmitError(restData.error);
     } catch (e) {
       setError(e instanceof Error ? e.message : "絵のアップロードに失敗しました。もう一度お試しください");
     } finally {
@@ -630,6 +870,9 @@ export default function GamePanel({
 
   const nextReveal = async () => {
     if (!gameId) return;
+    // G-08: 空チェーンの自動スキップ送付中は、手動の「次へ」と競合して
+    // 2つ進んでしまうため送らない (自動送付の ack か 10 秒の安全弁で戻る)。
+    if (autoSkipRef.current.busy) return;
     // ソケットが生きていればソケットで進め、ダメなら REST へ。
     // 切断中はソケットを待たず REST へ直行する。検証エラー
     // (not-host / not-reveal) は REST でも同じ結果なので、そこで止める。
@@ -706,6 +949,7 @@ export default function GamePanel({
     setError(null);
     setNotice(null);
     setRemoteStarting(false);
+    autoSkipRef.current = { busy: false, count: 0 };
   };
 
   // 2026-11-20 日次スイープ #11: サーバー時刻との差で補正した残り時間。
@@ -720,6 +964,8 @@ export default function GamePanel({
   // G-01: サーバーが返す mode が正。未対応の間は作成時に選んだモードで代用。
   const gameMode: GarticMode = (game?.mode as GarticMode | undefined) ?? createdMode ?? "normal";
   const isSecretMode = gameMode === "secret";
+  // G-01 (2026-11-25): モード別の開始に必要な最少人数。solo → 1人、crowd → 9人。
+  const minPlayersToStart = garticMinPlayers(gameMode);
   // G-09: フェーズ別の制限時間 (サーバー未対応時は roundLength)。
   const stepSeconds = assignment?.kind === "drawing"
     ? (game?.drawSeconds ?? game?.roundLength)
@@ -1123,7 +1369,7 @@ export default function GamePanel({
                           前の人の提出がありませんでした。自由に描いてください。
                         </div>
                       )}
-                      <DrawingCanvas onSubmit={submitDrawing} submitting={uploadingDrawing} />
+                      <DrawingCanvas onSubmit={submitDrawing} onSubmitFrames={submitDrawingFrames} animationMode={gameMode === "animation"} submitting={uploadingDrawing} />
                     </div>
                   )}
 
@@ -1134,7 +1380,9 @@ export default function GamePanel({
                           <HelpCircle size={13} /> この絵、なんだと思う？
                         </span>
                       </div>
-                      {assignment.sourceImageUrl ? (
+                      {gameMode === "animation" ? (
+                        <AnimationPlayer frames={assignment.frames ?? null} sourceImageUrl={assignment.sourceImageUrl ?? null} gameId={gameId ?? ""} assignment={assignment} />
+                      ) : assignment.sourceImageUrl ? (
                         <img src={assignment.sourceImageUrl} alt="前の人が描いた絵" className="w-full rounded-2xl border-4 border-white shadow-lg bg-white mb-4" />
                       ) : (
                         <div className="rounded-2xl bg-gray-100 p-4 mb-4 text-sm text-gray-500 text-center">
@@ -1291,8 +1539,6 @@ export default function GamePanel({
           onClose={() => setRevealOpen(false)}
         />
       )}
-      {/* ゲーム中のビデオ通話（フローティング）。伝言ゲーム中も通話できる。 */}
-      <GameVideoCall />
     </div>
   );
 }

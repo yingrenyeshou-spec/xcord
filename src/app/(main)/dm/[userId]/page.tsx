@@ -35,6 +35,27 @@ const fetcher = async (url: string) => {
 };
 const GROUP_WINDOW_MS = 5 * 60 * 1000;
 
+// 2026-11-24 軽量化: リアクション受信の差分更新。ペイロードは
+// pushDmReaction と同じ { messageId, emoji, reacted, userId }。
+// チャンネル画面の applyChannelReaction と同じ方式で、該当メッセージの
+// reactions だけを書き換える (全件再取得しない)。DM の reactions は
+// API が生の { userId, emoji }[] で返すためこの形で扱える。
+// 楽観更新とソケット受信の二重適用でも同じ結果になる (冪等)。
+function applyDmReaction(list: any[], data: any): any[] {
+  if (!Array.isArray(list) || !data?.messageId || !data?.emoji || !data?.userId) return list;
+  return list.map((m) => {
+    if (m.id !== data.messageId) return m;
+    const reactions = Array.isArray(m.reactions) ? [...m.reactions] : [];
+    const idx = reactions.findIndex((r: any) => r.userId === data.userId && r.emoji === data.emoji);
+    if (data.reacted) {
+      if (idx === -1) reactions.push({ userId: data.userId, emoji: data.emoji });
+    } else if (idx !== -1) {
+      reactions.splice(idx, 1);
+    }
+    return { ...m, reactions };
+  });
+}
+
 export default function DMChatPage() {
   const params = useParams();
   const otherId = params?.userId as string;
@@ -172,6 +193,17 @@ export default function DMChatPage() {
   // クラッシュする。セッション切れ後の再取得で全画面エラーにならないようガードする。
   const partner = (Array.isArray(conversations) ? conversations : []).find((c: any) => c.partner.id === otherId)?.partner;
   const partnerUser = partner || targetUser;
+  // 2026-11-24 1341 #2: 通話はフレンド同士のみ (API が非フレンドに 403)。
+  // フレンド確認済みの非フレンドには通話ボタンを無効化し、死にボタンにしない。
+  // 確認前・失敗時は従来どおり表示し、API の 403 が最終ゲートになる。
+  // DM承認済みペアを通話可にする案は、通話ポリシーの変更 (call route の
+  // サーバー側ゲート変更) が要るため採らない。今回は許可ファイル2件のみの
+  // 範囲で、表示側の無効化で対応する。
+  const { data: friendCheck } = useSWR(
+    partnerUser?.username ? `/api/friends/check/${encodeURIComponent(partnerUser.username)}` : null,
+    fetcher
+  );
+  const callDisabled = friendCheck?.friend === false;
   const partnerPresence = usePresenceStatus(otherId ? [otherId] : []);
 
   const [text, setText] = useState("");
@@ -193,6 +225,10 @@ export default function DMChatPage() {
   const reactingRef = useRef<Set<string>>(new Set());
   // 送信中ガード: Enter 連打で同じメッセージを 2 通送らない (投稿コンポーザーと同じ方式)。
   const sendingRef = useRef(false);
+  // 2026-11-24 1341 #5: 送信世代カウンタ。送信成功で進め、録音開始時の世代と
+  // 違えばその録音のアップロード完了 (onRecorded) を破棄する。送信後に完了した
+  // アップロードが次のメッセージの添付として残るのを防ぐ。
+  const sendGenerationRef = useRef(0);
   // 通話開始中ガード: 通話ボタンの連打で DMCallLog が 2 件できないようにする。
   const callingRef = useRef(false);
   const didRestoreScrollRef = useRef(false);
@@ -293,16 +329,29 @@ export default function DMChatPage() {
     window.dispatchEvent(new CustomEvent("app:toast-dismiss", { detail: { tag: `missed-${otherId}` } }));
   }, [otherId]);
 
+  // 2026-11-24 1341 #1: 過去ログを読んでいる最中の新着に既読を付けない。
+  // 既読化はビューポートが末尾付近のときだけ行う (グループ版 0541 #6 と同じ
+  // nearBottom < 160px 判定)。末尾付近でないときは jumpToLatest() 時に遅延させる。
+  const isNearBottomNow = useCallback(() => {
+    const el = messagesViewportRef.current;
+    if (!el) return true;
+    return el.scrollHeight - el.scrollTop - el.clientHeight < 160;
+  }, []);
+
+  // 2026-11-24 1341 #1: 初回表示の既読化はスクロール位置の復元後に行う
+  // (下の復元 effect 内で末尾付近のときだけ markRead する)。
+  // 従来はマウント時に無条件で markRead() していたため、保存された位置から
+  // 過去ログの途中を再開した場合も全既読になっていた。
   useEffect(() => {
-    markRead();
-    const onVisible = () => { if (document.visibilityState === "visible") markRead(); };
+    const onVisible = () => { if (document.visibilityState === "visible" && isNearBottomNow()) markRead(); };
+    const onFocus = () => { if (isNearBottomNow()) markRead(); };
     document.addEventListener("visibilitychange", onVisible);
-    window.addEventListener("focus", markRead);
+    window.addEventListener("focus", onFocus);
     return () => {
       document.removeEventListener("visibilitychange", onVisible);
-      window.removeEventListener("focus", markRead);
+      window.removeEventListener("focus", onFocus);
     };
-  }, [markRead]);
+  }, [markRead, isNearBottomNow]);
 
   useEffect(() => {
     if (!meId || !otherId) return;
@@ -312,14 +361,24 @@ export default function DMChatPage() {
       if ((msg.senderId === meId && msg.receiverId === otherId) || (msg.senderId === otherId && msg.receiverId === meId)) {
         mutate((prev: any[] = []) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]), { revalidate: false });
         if (msg.senderId === otherId) {
-          markRead();
+          // 2026-11-24 1341 #1: 最下部付近のときだけ即既読にする。離れている
+          // ときはピルにため、jumpToLatest() 時の markRead() に遅延させる。
+          if (isNearBottomNow()) markRead();
           // 最下部から離れて過去ログを読んでいる最中の新着はピルにためる
           // (チャンネル画面と同じ仕組み。最下部付近なら自動スクロールが追う)。
-          if (!wasNearBottomRef.current) setNewMessageCount((count) => count + 1);
+          // 2026-11-24 1341 #1: 既読ゲートと同じ isNearBottomNow() (<160px) で
+          // 判定する。従来の wasNearBottomRef (<120px) では 120〜160px の帯で
+          // 既読化とピル加算が両方起きていた。
+          if (!isNearBottomNow()) setNewMessageCount((count) => count + 1);
         }
       }
     };
-    const onReaction = () => mutate();
+    // 2026-11-24 軽量化: リアクション受信は全件再取得 (mutate()) せず、
+    // チャンネル画面と同じ差分更新にする (該当メッセージの reactions だけ)。
+    const onReaction = (data: any) => {
+      mutate((prev: any[] = []) => applyDmReaction(prev, data), { revalidate: false });
+      setOlderMessages((prev) => applyDmReaction(prev, data));
+    };
     // 相手がメッセージを編集・削除したら、自分の画面にも即時反映する。
     // (最新 50 件だけでなく、読み込んだ過去分 olderMessages 側も差し替える)
     const onEdited = (msg: any) => {
@@ -369,7 +428,7 @@ export default function DMChatPage() {
       s.off("dm:typing", onTyping);
       if (typingTimerRef.current) clearTimeout(typingTimerRef.current);
     };
-  }, [meId, otherId, mutate, markRead]);
+  }, [meId, otherId, mutate, markRead, isNearBottomNow]);
 
   useEffect(() => {
     if (lastOtherIdRef.current !== otherId) {
@@ -381,7 +440,10 @@ export default function DMChatPage() {
     const key = `scrollpos:dm:${otherId}`;
     const onScroll = () => {
       const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
-      const near = distance < 120;
+      // 2026-11-24 1341 #1: 「最下部付近」の判定を既読ゲートと同じ <160px に
+      // 統一する。従来の <120px では 120〜160px の帯で既読化とピル加算が
+      // 両方起きる矛盾があった。
+      const near = distance < 160;
       wasNearBottomRef.current = near;
       setIsNearBottom(near);
       // 最下部まで戻ったら新着ピルを消す。
@@ -395,10 +457,13 @@ export default function DMChatPage() {
         if (saved > 0) el.scrollTop = saved;
         else el.scrollTop = el.scrollHeight;
         didRestoreScrollRef.current = true;
+        // 2026-11-24 1341 #1: 復元位置が末尾付近のときだけ既読化する。
+        // 過去ログの途中から再開した場合は jumpToLatest() 時に遅延させる。
+        if (isNearBottomNow()) markRead();
       });
     }
     return () => el.removeEventListener("scroll", onScroll);
-  }, [messages, otherId]);
+  }, [messages, otherId, markRead, isNearBottomNow]);
 
   useEffect(() => {
     if (!didRestoreScrollRef.current) return;
@@ -415,12 +480,27 @@ export default function DMChatPage() {
       const { fromId, toId } = e.detail || {};
       if (fromId === otherId || toId === otherId) {
         mutateCallLogs();
-        if (fromId === otherId) markRead(); // 開いたまま不在着信を受けた場合も既読にする
+        // 2026-11-24 1341 #1: 不在着信の既読化も末尾付近のときだけにする。
+        if (fromId === otherId && isNearBottomNow()) markRead(); // 開いたまま不在着信を受けた場合も既読にする
       }
     };
     window.addEventListener("app:dm-call-log", onCallLog);
     return () => window.removeEventListener("app:dm-call-log", onCallLog);
-  }, [otherId, mutateCallLogs, markRead]);
+  }, [otherId, mutateCallLogs, markRead, isNearBottomNow]);
+
+  // 2026-11-24 1341 #3: DM承認の即時反映。相手が承認するとサーバーが
+  // pushNotification (type: "dm_request_accepted") を送信者の user 部屋へ送り、
+  // RealtimeConnector が app:notification として転送する。受けたら dmRequest
+  // 用 SWR を再取得し、「承認待ちです」バナーを即時消す。フォーカス再検証を待たない。
+  // 同ファイルに app:notification リスナーは無かったため新規追加する。
+  useEffect(() => {
+    const onNotification = (e: Event) => {
+      const detail = (e as CustomEvent<any>).detail;
+      if (detail?.type === "dm_request_accepted") mutateDmRequest();
+    };
+    window.addEventListener("app:notification", onNotification);
+    return () => window.removeEventListener("app:notification", onNotification);
+  }, [mutateDmRequest]);
 
   const send = async () => {
     if (!text.trim() && images.length === 0) return;
@@ -440,6 +520,10 @@ export default function DMChatPage() {
       if (res.ok) {
         setText("");
         setImages([]);
+        // 2026-11-24 1341 #5: 送信世代を進める。送信前に録音を開始し、送信後に
+        // アップロードが完了したボイスは、古い世代として onRecorded を破棄する
+        // (VoiceMessageRecorder 側で世代を比較する)。
+        sendGenerationRef.current += 1;
         setReplyTo(null);
         // 2026-11-23 RT-P1-4: 送信したら入力中表示を即消す。
         if (dmTypingActiveRef.current) {
@@ -789,8 +873,8 @@ export default function DMChatPage() {
           </div>
         )}
         <div className="flex items-center gap-1">
-          <button onClick={() => call(false)} className="discord-chat-header-btn" title="音声通話"><Phone size={18} /></button>
-          <button onClick={() => call(true)} className="discord-chat-header-btn" title="ビデオ通話"><Video size={18} /></button>
+          <button onClick={() => call(false)} disabled={callDisabled} className="discord-chat-header-btn disabled:opacity-40 disabled:cursor-not-allowed" title={callDisabled ? "フレンド同士のみ通話できます" : "音声通話"}><Phone size={18} /></button>
+          <button onClick={() => call(true)} disabled={callDisabled} className="discord-chat-header-btn disabled:opacity-40 disabled:cursor-not-allowed" title={callDisabled ? "フレンド同士のみ通話できます" : "ビデオ通話"}><Video size={18} /></button>
           <div className="relative">
             <button onClick={() => setShowNotifMenu((v) => !v)} className={`discord-chat-header-btn ${showNotifMenu ? "is-active" : ""}`} title="通知設定">
               {notifyLevel === "none" ? <BellOff size={18} /> : <Bell size={18} />}
@@ -1127,7 +1211,7 @@ export default function DMChatPage() {
           <button onClick={() => setShowGif((v) => !v)} className="chat-composer-icon-btn" title="GIF" aria-label="GIF">
             <span className="text-[11px] font-extrabold leading-none">GIF</span>
           </button>
-          <VoiceMessageRecorder folder="dm" disabled={images.length >= 4} onRecorded={(url) => setImages((current) => [...current, url].slice(0, 4))} />
+          <VoiceMessageRecorder folder="dm" disabled={images.length >= 4} generationRef={sendGenerationRef} onRecorded={(url) => setImages((current) => [...current, url].slice(0, 4))} />
           <button className="chat-composer-send shrink-0" onClick={send} disabled={!text.trim() && images.length === 0} aria-label="送信"><Send size={16} /></button>
         </div>
           </>

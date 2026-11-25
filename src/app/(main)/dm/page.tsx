@@ -128,14 +128,16 @@ export default function DMListPage() {
 
   // 2026-11-23 2141 #6: 検索欄のキーワードで既存の会話も絞り込む。
   // 従来はユーザー検索の結果だけを表示し、過去の会話は探せなかった。
-  // DM は相手の表示名・ユーザー名、グループは名前・メンバー名で絞る。
+  // DM は相手の表示名・ユーザー名・最終メッセージの本文、グループは名前・メンバー名で絞る。
+  // 2026-11-24 1341 #4: DM の絞り込みに lastMessage.content の部分一致を
+  // 追加した (一覧 API の lastMessage は復号済みの平文。グループ側は変更なし)。
   const filteredItems = useMemo(() => {
     const needle = q.trim().toLowerCase();
     if (!needle) return items;
     return items.filter((item) => {
       if (item.kind === "dm") {
         const p = item.data.partner;
-        return (p.displayName || "").toLowerCase().includes(needle) || (p.username || "").toLowerCase().includes(needle);
+        return (p.displayName || "").toLowerCase().includes(needle) || (p.username || "").toLowerCase().includes(needle) || (item.data.lastMessage?.content || "").toLowerCase().includes(needle);
       }
       const g = item.data;
       const groupName = g.name || g.members?.map((m: any) => m.user.displayName).join(", ") || "";

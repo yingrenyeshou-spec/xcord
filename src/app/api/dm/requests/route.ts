@@ -4,6 +4,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { decrypt } from "@/lib/dmCrypto";
 import { notExpiredWhere } from "@/lib/dmPrivacy";
+import { pushNotification } from "@/lib/realtimeNotify";
 
 // GET /api/dm/requests → 自分宛てのメッセージ申請一覧（pending のみ）
 export async function GET() {
@@ -16,8 +17,25 @@ export async function GET() {
     orderBy: { createdAt: "desc" },
     include: { fromUser: { select: { id: true, username: true, displayName: true, avatarUrl: true } } },
   });
+  // 2026-11-21 21:41 #10: ブロック関係のある送信者の申請行は一覧から除外する
+  // (申請一覧だけがブロックを無視して全文プレビューを返していた)。
+  const blockedFromIds = new Set<string>();
+  if (reqs.length > 0) {
+    const fromIds = reqs.map((r) => r.fromUserId);
+    const blocks = await prisma.block.findMany({
+      where: {
+        OR: [
+          { blockerId: me, blockedId: { in: fromIds } },
+          { blockerId: { in: fromIds }, blockedId: me },
+        ],
+      },
+      select: { blockerId: true, blockedId: true },
+    });
+    for (const b of blocks) blockedFromIds.add(b.blockerId === me ? b.blockedId : b.blockerId);
+  }
+  const visibleReqs = reqs.filter((r) => !blockedFromIds.has(r.fromUserId));
   const previews = await Promise.all(
-    reqs.map((r) =>
+    visibleReqs.map((r) =>
       prisma.directMessage.findFirst({
         where: { senderId: r.fromUserId, receiverId: me, AND: [notExpiredWhere()] },
         orderBy: { createdAt: "asc" },
@@ -26,7 +44,9 @@ export async function GET() {
     )
   );
   return NextResponse.json({
-    requests: reqs.map((r, i) => ({ fromUser: r.fromUser, preview: decrypt(previews[i]?.content || ""), createdAt: r.createdAt })),
+    // 2026-11-21 21:41 #10: プレビューは最初の1通の全文ではなく100文字に切り捨てる
+    // (承認前の本文を一覧APIから全文漏らさない。CSSのtruncateは見た目だけのため)。
+    requests: visibleReqs.map((r, i) => ({ fromUser: r.fromUser, preview: decrypt(previews[i]?.content || "").slice(0, 100), createdAt: r.createdAt })),
   });
 }
 
@@ -45,10 +65,38 @@ export async function POST(req: Request) {
   if (!request) return NextResponse.json({ error: "申請が見つかりません" }, { status: 404 });
   if (request.status !== "pending") return NextResponse.json({ ok: true, status: request.status });
 
+  // 2026-11-21 21:41 #7: 承認前に双方向ブロック確認を入れる
+  // (グループ招待経路 src/app/api/groups/[id]/members/route.ts と同じ確認)。
+  // ブロック中に承認できると accepted 行が残り、解除後に申請なしでDMが送れる。
+  // 却下はブロック中でも無害なため承認のみ 403 にする。
+  if (action === "accept") {
+    const block = await prisma.block.findFirst({
+      where: {
+        OR: [
+          { blockerId: me, blockedId: fromUserId },
+          { blockerId: fromUserId, blockedId: me },
+        ],
+      },
+      select: { id: true },
+    });
+    if (block) return NextResponse.json({ error: "ブロック関係のため承認できません" }, { status: 403 });
+  }
+
   const updated = await prisma.dMRequest.update({
     where: { id: request.id },
     data: { status: action === "accept" ? "accepted" : "declined" },
     select: { status: true },
   });
+  // 2026-11-24 1341 #3: 承認を送信者へソケットで即時通知する。送信者側の
+  // DM画面は dmRequest 用 SWR に refreshInterval が無く、通知が無いと
+  // フォーカス再検証まで「承認待ちです」バナーが残る。pushNotification は
+  // notification:new を送信者の user:<id> 部屋へ送り、RealtimeConnector が
+  // app:notification として転送するため、DM画面側は type が
+  // "dm_request_accepted" の通知を受けて dmRequest を再取得できる。
+  // 却下は送信者側のバナー表示に影響しないため送らない。
+  // 通知の失敗は pushNotification 内で握りつぶされ、承認自体は成功する。
+  if (action === "accept") {
+    await pushNotification({ recipientId: fromUserId, type: "dm_request_accepted", actorId: me, entityId: me });
+  }
   return NextResponse.json({ ok: true, status: updated.status });
 }

@@ -47,6 +47,27 @@ function formatGroupTypingLabel(names: string[]): string {
   return `${safe[0]}、${safe[1]}、他${Math.max(1, names.length - 2)}人が入力中...`;
 }
 
+// 2026-11-24 軽量化: リアクション受信の差分更新。ペイロードは
+// pushGroupReaction と同じ { messageId, emoji, reacted, userId }。
+// チャンネル画面の applyChannelReaction と同じ方式で、該当メッセージの
+// reactions だけを書き換える (全件再取得しない)。グループの reactions は
+// API が生の { userId, emoji }[] で返すためこの形で扱える。
+// 楽観更新とソケット受信の二重適用でも同じ結果になる (冪等)。
+function applyGroupReaction(list: any[], data: any): any[] {
+  if (!Array.isArray(list) || !data?.messageId || !data?.emoji || !data?.userId) return list;
+  return list.map((m) => {
+    if (m.id !== data.messageId) return m;
+    const reactions = Array.isArray(m.reactions) ? [...m.reactions] : [];
+    const idx = reactions.findIndex((r: any) => r.userId === data.userId && r.emoji === data.emoji);
+    if (data.reacted) {
+      if (idx === -1) reactions.push({ userId: data.userId, emoji: data.emoji });
+    } else if (idx !== -1) {
+      reactions.splice(idx, 1);
+    }
+    return { ...m, reactions };
+  });
+}
+
 export default function GroupChatPage() {
   const params = useParams();
   const router = useRouter();
@@ -291,16 +312,26 @@ export default function GroupChatPage() {
     window.dispatchEvent(new CustomEvent("app:toast-dismiss", { detail: { tag: `grp-${groupId}` } }));
   }, [groupId]);
 
+  // 2026-11-24 1341 #7: フォーカス／タブ復帰時の既読化も、0541 #6 の
+  // onNew 経路と同じ nearBottom (<160px) 判定でゲートする。過去ログを
+  // 読んでいる最中に別タブへ行き戻っても、末尾付近でなければ既読にしない。
+  // (onNew 経路と自動スクロール判定と同じ式を使う)
+  const isNearBottom = useCallback(() => {
+    const el = bottomRef.current?.parentElement;
+    return !el || el.scrollHeight - el.scrollTop - el.clientHeight < 160;
+  }, []);
+
   useEffect(() => {
     markRead();
-    const onVisible = () => { if (document.visibilityState === "visible") markRead(); };
+    const onVisible = () => { if (document.visibilityState === "visible" && isNearBottom()) markRead(); };
+    const onFocus = () => { if (isNearBottom()) markRead(); };
     document.addEventListener("visibilitychange", onVisible);
-    window.addEventListener("focus", markRead);
+    window.addEventListener("focus", onFocus);
     return () => {
       document.removeEventListener("visibilitychange", onVisible);
-      window.removeEventListener("focus", markRead);
+      window.removeEventListener("focus", onFocus);
     };
-  }, [markRead]);
+  }, [markRead, isNearBottom]);
 
   // グループ切替時は読み込んだ過去分を捨てる。
   useEffect(() => {
@@ -381,7 +412,12 @@ export default function GroupChatPage() {
         if (nearBottom) markRead();
       }
     };
-    const onReaction = () => mutate();
+    // 2026-11-24 軽量化: リアクション受信は全件再取得 (mutate()) せず、
+    // チャンネル画面と同じ差分更新にする (該当メッセージの reactions だけ)。
+    const onReaction = (data: any) => {
+      mutate((prev: any[] = []) => applyGroupReaction(prev, data), { revalidate: false });
+      setOlderMessages((prev) => applyGroupReaction(prev, data));
+    };
     // 他のメンバーがメッセージを編集・削除したら、自分の画面にも即時反映する。
     // (最新 50 件だけでなく、読み込んだ過去分 olderMessages 側も差し替える)
     const onEdited = ({ conversationId, message }: any) => {
@@ -563,7 +599,12 @@ export default function GroupChatPage() {
     // 2026-11-24 0541 #11: 空のまま保存すると API が 400「内容が空です」で
     // 弾くのに、従来は汎用トーストだけで何が悪いか分からなかった。
     // 空なら送らずに理由を出し、400 の文言もそのまま表示する (DM版 2141 #8 と同じ)。
-    if (!editText.trim()) {
+    // 2026-11-24 1341 #9 (C班 API 対応分): 画像が残るメッセージは本文だけ
+    // 消せるようになったため、images がある場合は空保存を許可する。
+    // 画像も本文も無い状態になる編集は引き続き止める。
+    const editingMessage = displayMessages.find((m: any) => m.id === editingId);
+    const editingHasImages = (editingMessage?.images?.length ?? 0) > 0;
+    if (!editText.trim() && !editingHasImages) {
       window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "メッセージが空です", kind: "discord" } }));
       return;
     }
@@ -873,8 +914,8 @@ export default function GroupChatPage() {
                         <div className="flex items-center gap-1">
                           <input className="input" value={editText} onChange={(e) => setEditText(e.target.value)}
                             onKeyDown={(e) => { if (e.key === "Enter") saveEdit(); if (e.key === "Escape") setEditingId(null); }} autoFocus />
-                          {/* 2026-11-24 0541 #11: 空のまま保存できないよう、空のとき保存ボタンを無効化する (DM版と同じ)。 */}
-                          <button onClick={saveEdit} disabled={!editText.trim()} title={editText.trim() ? "保存" : "メッセージが空です"} className="text-white disabled:opacity-40"><Check size={16} /></button>
+                          {/* 2026-11-24 0541 #11: 空のまま保存できないよう、空のとき保存ボタンを無効化する (DM版と同じ)。1341 #9: 画像が残るメッセージは本文だけ消せるため、images がある場合は有効のままにする。 */}
+                          <button onClick={saveEdit} disabled={!editText.trim() && (m.images?.length ?? 0) === 0} title={editText.trim() || (m.images?.length ?? 0) > 0 ? "保存" : "メッセージが空です"} className="text-white disabled:opacity-40"><Check size={16} /></button>
                         </div>
                       ) : (
                         <>

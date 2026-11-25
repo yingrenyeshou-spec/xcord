@@ -5,7 +5,7 @@
 // - ソロゲーム: ベストスコア順 (タイム系は最速が 1 位)
 // 期間は「今週 / すべて」を切り替えられる。
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import useSWR from "swr";
 import Link from "next/link";
 import { Crown, Medal, Trophy } from "lucide-react";
@@ -69,10 +69,11 @@ function formatBestScore(game: GameKey, score: number | null): string {
 }
 
 function rankBadge(rank: number) {
-  if (rank === 1) return <span className="w-7 h-7 rounded-full bg-amber-400 text-black text-sm font-bold flex items-center justify-center shrink-0">1</span>;
-  if (rank === 2) return <span className="w-7 h-7 rounded-full bg-slate-300 text-black text-sm font-bold flex items-center justify-center shrink-0">2</span>;
-  if (rank === 3) return <span className="w-7 h-7 rounded-full bg-amber-700 text-white text-sm font-bold flex items-center justify-center shrink-0">3</span>;
-  return <span className="w-7 h-7 rounded-full bg-black/20 text-sm font-bold flex items-center justify-center shrink-0 tabular-nums">{rank}</span>;
+  // 1〜3位は大きく・太くして一目で分かるようにする (4位以下も 28px→32px に拡大)。
+  if (rank === 1) return <span className="w-8 h-8 rounded-full bg-amber-400 text-black text-base font-black flex items-center justify-center shrink-0 ring-2 ring-amber-200/70">1</span>;
+  if (rank === 2) return <span className="w-8 h-8 rounded-full bg-slate-300 text-black text-base font-black flex items-center justify-center shrink-0">2</span>;
+  if (rank === 3) return <span className="w-8 h-8 rounded-full bg-amber-700 text-white text-base font-black flex items-center justify-center shrink-0">3</span>;
+  return <span className="w-8 h-8 rounded-full bg-black/20 text-base font-bold flex items-center justify-center shrink-0 tabular-nums">{rank}</span>;
 }
 
 function Avatar({ entry }: { entry: Entry }) {
@@ -89,9 +90,23 @@ function Avatar({ entry }: { entry: Entry }) {
 export default function Leaderboard() {
   const [game, setGame] = useState<GameKey>("tictactoe");
   const [period, setPeriod] = useState<"week" | "all">("all");
+  // 上位 10 件だけを一覧表示し、11〜20 位はボタンで開く (20 行すべてを
+  // 並べると上位 10 件が 1 画面に入らず、自分の順位まで埋もれるため)。
+  const [showAll, setShowAll] = useState(false);
+  const activeGameBtnRef = useRef<HTMLButtonElement | null>(null);
   const { data, error, isLoading } = useSWR<LeaderboardData>(`/api/games/leaderboard?game=${game}&period=${period}`, fetcher);
   const versus = VERSUS_GAMES.includes(game);
-  const meInTop = data?.me && data.entries.some((e) => e.userId === data.me!.userId);
+  const visibleEntries = showAll ? (data?.entries ?? []) : (data?.entries ?? []).slice(0, 10);
+
+  // ゲーム・期間を切り替えたら上位 10 件表示に戻す。
+  useEffect(() => {
+    setShowAll(false);
+  }, [game, period]);
+
+  // 選択中のゲームボタン (リズムは 13 番目で初期表示では画面外) を中央へ寄せる。
+  useEffect(() => {
+    activeGameBtnRef.current?.scrollIntoView({ behavior: "smooth", inline: "center", block: "nearest" });
+  }, [game]);
 
   // 順位が抜かれたら 1 秒だけバナー通知（前回保存した順位との比較。悪化時のみ）。
   // SWR の再取得でも保存済み順位との比較になるため、同じ抜かれで二重に出ない。
@@ -107,6 +122,7 @@ export default function Leaderboard() {
           <button
             key={k}
             type="button"
+            ref={game === k ? activeGameBtnRef : undefined}
             onClick={() => setGame(k)}
             className={`px-3 py-1.5 rounded-full text-sm font-bold whitespace-nowrap border border-app transition-colors ${
               game === k ? "bg-accent/15 border-accent" : "hover:border-accent"
@@ -137,9 +153,41 @@ export default function Leaderboard() {
           ))}
         </div>
         <span className="text-xs text-muted">
-          {versus ? "勝利数順 ・ 3戦以上が対象" : "ベストスコア順"}
+          {versus ? "勝利数順 ・ 3戦以上が対象" : game === "rhythm" ? "最高精度順" : "ベストスコア順"}
         </span>
       </div>
+
+      {/* 自分の順位カード: リストの一番下 (旧位置) では 20 行分スクロール
+          しないと見えなかったため、リストの上に固定表示する。スクロール中も
+          画面上部に残る (sticky) ので、どの位置でも自分の順位がすぐ分かる。 */}
+      {data?.me && (
+        <div className="card sticky top-2 z-10" style={{ borderColor: "var(--accent)" }}>
+          <div className="flex items-center gap-3">
+            <span className="shrink-0 text-center">
+              <span className="block text-2xl font-black leading-none tabular-nums text-accent">{data.me.rank}位</span>
+              <span className="mt-1 block text-[10px] font-bold text-muted">あなたの順位</span>
+            </span>
+            <Avatar entry={data.me} />
+            <span className="min-w-0 flex-1">
+              <span className="block truncate text-[15px] font-bold leading-snug">
+                {data.me.displayName}
+                <span className="ml-1.5 text-[11px] font-bold px-1.5 py-0.5 rounded-full bg-accent/20 text-accent">あなた</span>
+              </span>
+              <span className="block truncate text-xs text-muted">
+                @{data.me.username} ・ {data.me.wins + data.me.losses + data.me.draws}戦
+              </span>
+            </span>
+            <span className="text-right shrink-0">
+              <span className="block text-base font-black tabular-nums">
+                {versus ? `${data.me.wins}勝` : formatBestScore(game, data.me.bestScore)}
+              </span>
+              <span className="block text-xs text-muted tabular-nums">
+                {versus ? `勝率 ${Math.round(data.me.winRate * 100)}%` : game === "rhythm" ? "最高精度" : "ベストスコア"}
+              </span>
+            </span>
+          </div>
+        </div>
+      )}
 
       {isLoading && <div className="py-16 text-center text-sm text-muted animate-pulse">読み込み中…</div>}
       {error && <div className="card text-sm text-red-400">ランキングを読み込めませんでした。しばらくしてからもう一度お試しください。</div>}
@@ -152,20 +200,41 @@ export default function Leaderboard() {
         </div>
       )}
 
+      {data && !data.me && data.entries.length > 0 && (
+        <p className="text-xs text-muted">あなたの記録はまだありません。このゲームで遊ぶと、ここにあなたの順位が表示されます。</p>
+      )}
+
       {data && data.entries.length > 0 && (
         <div className="card divide-y divide-[var(--border-color)]">
-          {data.entries.map((e) => {
+          {/* 列見出し: 何の順に並んでいるか (順位 / プレイヤー / スコア) を明示する */}
+          <div className="flex items-center gap-3 pb-2 text-xs font-bold text-muted">
+            <span className="w-8 text-center shrink-0">順位</span>
+            <span className="w-8 shrink-0" aria-hidden />
+            <span className="min-w-0 flex-1">プレイヤー</span>
+            <span className="text-right shrink-0">{versus ? "勝利数" : game === "rhythm" ? "最高精度" : "ベストスコア"}</span>
+          </div>
+          {visibleEntries.map((e) => {
             const isMe = data.me?.userId === e.userId;
+            // 1〜3位は行全体にメダル色を付け、自分の行は枠線 + 濃い背景で強調する。
+            const rowTint = isMe
+              ? "bg-accent/15 -mx-2 px-2 rounded-xl ring-1 ring-accent/60"
+              : e.rank === 1
+                ? "bg-amber-400/10 -mx-2 px-2 rounded-xl"
+                : e.rank === 2
+                  ? "bg-slate-300/10 -mx-2 px-2 rounded-xl"
+                  : e.rank === 3
+                    ? "bg-amber-700/15 -mx-2 px-2 rounded-xl"
+                    : "";
             return (
               <Link
                 key={e.userId}
                 href={`/profile/${encodeURIComponent(e.username)}`}
-                className={`flex items-center gap-3 py-2.5 ${isMe ? "bg-accent/10 -mx-2 px-2 rounded-xl" : ""}`}
+                className={`flex items-center gap-3 py-2.5 ${rowTint}`}
               >
                 {rankBadge(e.rank)}
                 <Avatar entry={e} />
                 <span className="min-w-0 flex-1">
-                  <span className="block text-sm font-bold truncate">
+                  <span className="block text-[15px] font-bold truncate leading-snug">
                     {e.displayName}
                     {isMe && <span className="ml-1.5 text-[11px] font-bold px-1.5 py-0.5 rounded-full bg-accent/20 text-accent">あなた</span>}
                     {e.rank === 1 && <Crown size={14} className="inline ml-1.5 text-amber-400" />}
@@ -174,14 +243,14 @@ export default function Leaderboard() {
                 </span>
                 {versus ? (
                   <span className="text-right shrink-0">
-                    <span className="block text-sm font-bold tabular-nums">{e.wins}勝</span>
+                    <span className="block text-base font-black tabular-nums">{e.wins}勝</span>
                     <span className="block text-xs text-muted tabular-nums">
                       {e.wins + e.losses + e.draws}戦 ・ 勝率 {Math.round(e.winRate * 100)}%
                     </span>
                   </span>
                 ) : (
                   <span className="text-right shrink-0">
-                    <span className="block text-sm font-bold tabular-nums">{formatBestScore(game, e.bestScore)}</span>
+                    <span className="block text-base font-black tabular-nums">{formatBestScore(game, e.bestScore)}</span>
                     <span className="block text-xs text-muted tabular-nums">{e.wins + e.losses + e.draws}戦</span>
                   </span>
                 )}
@@ -191,31 +260,16 @@ export default function Leaderboard() {
         </div>
       )}
 
-      {/* 自分が 20 位圏外のときは自分の順位を別枠で表示 */}
-      {data?.me && !meInTop && (
-        <div className="card">
-          <div className="flex items-center gap-3">
-            {rankBadge(data.me.rank)}
-            <Avatar entry={data.me} />
-            <span className="min-w-0 flex-1">
-              <span className="block text-sm font-bold truncate">
-                {data.me.displayName}
-                <span className="ml-1.5 text-[11px] font-bold px-1.5 py-0.5 rounded-full bg-accent/20 text-accent">あなた</span>
-              </span>
-              <span className="block text-xs text-muted">あなたの順位: {data.me.rank}位</span>
-            </span>
-            {versus ? (
-              <span className="text-right shrink-0">
-                <span className="block text-sm font-bold tabular-nums">{data.me.wins}勝</span>
-                <span className="block text-xs text-muted tabular-nums">勝率 {Math.round(data.me.winRate * 100)}%</span>
-              </span>
-            ) : (
-              <span className="text-right shrink-0">
-                <span className="block text-sm font-bold tabular-nums">{formatBestScore(game, data.me.bestScore)}</span>
-              </span>
-            )}
-          </div>
-        </div>
+      {/* 11〜20位は折りたたみ: 上位10件が一覧で読める長さに収める */}
+      {data && data.entries.length > 10 && (
+        <button
+          type="button"
+          onClick={() => setShowAll((v) => !v)}
+          aria-expanded={showAll}
+          className="w-full rounded-xl border border-app py-2.5 text-sm font-bold hover:border-accent active:scale-[0.98] transition-all"
+        >
+          {showAll ? "上位10件だけ表示する" : `11〜${data.entries.length}位を表示する（あと${data.entries.length - 10}件）`}
+        </button>
       )}
 
       <p className="text-xs text-muted inline-flex items-center gap-1.5">

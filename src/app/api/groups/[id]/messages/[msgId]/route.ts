@@ -66,11 +66,16 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   const parsed = dmCreateSchema.safeParse(raw);
   if (!parsed.success) return NextResponse.json({ error: "入力内容が不正です" }, { status: 400 });
   const content = parsed.data.content;
-  if (!content.trim()) return NextResponse.json({ error: "内容が空です" }, { status: 400 });
+  // 2026-11-24 1341 #9: 本文だけ空にする編集は、元メッセージに画像が残る
+  // 場合に許可する (POST は content 空＋images 可なのに PATCH は不可だった)。
+  // 画像も本文も無い状態になる編集は引き続き 400。
+  const hasImages = (msg.images?.length ?? 0) > 0;
+  if (!content.trim() && !hasImages) return NextResponse.json({ error: "内容が空です" }, { status: 400 });
+  const newContent = content.trim() ? content : "";
 
   const updated = await prisma.groupMessage.update({
     where: { id: params.msgId },
-    data: { content: encrypt(content), editedAt: new Date() },
+    data: { content: newContent ? encrypt(newContent) : newContent, editedAt: new Date() },
   });
   const view = { ...updated, content: decrypt(updated.content) };
   // メンバー全員の開いている画面にも編集を即時反映する。

@@ -27,6 +27,14 @@ const nextConfig = {
   reactStrictMode: true,
   // X-Powered-By: Next.js を出さない (使用フレームワークを教えて既知の脆弱性を狙われやすくなるため)。
   poweredByHeader: false,
+  experimental: {
+    // LIGHT-2 (2026-11-24 初期ロード削減): lucide-react をバレル import
+    // からアイコン単位の import に変換し、未使用アイコンの混入を防ぐ。
+    // 128 ファイルが lucide-react を名前付き import している。
+    // ツリーシェイクだけでも大半は落ちるが、ここで確実にアイコン単位にする。
+    // 効果は親のビルドで First Load JS の前後比較で確認すること。
+    optimizePackageImports: ["lucide-react"],
+  },
   // C2: クリックジャッキング対策のため、iframe 埋め込みは自サイトのみ許可する。
   // 従来の `frame-ancestors *` は、見えない iframe に重ねて「フレンド追加」
   // 「アカウント削除」等のボタンを気づかず踏まされる攻撃を理論上可能にしていた。

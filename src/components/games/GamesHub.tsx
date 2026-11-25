@@ -15,7 +15,7 @@ import {
 } from "@/lib/gameStats";
 import { getMusicSong } from "@/lib/musicLibrary";
 import { setActivitySource } from "@/lib/activity";
-import GameVideoCall from "@/components/GameVideoCall";
+import { formatResumeAge, listResumes, type ResumeSummary } from "@/lib/gameResume";
 
 const GameLoading = () => (
   <div className="py-16 flex flex-col items-center gap-3 text-sm text-muted">
@@ -37,6 +37,8 @@ const FighterGame = dynamic(() => import("./FighterGame"), { ssr: false, loading
 const ClickerGame = dynamic(() => import("./ClickerGame"), { ssr: false, loading: GameLoading });
 // オンライン対戦 (別エージェントが作成する FighterOnline.tsx) / 全体ランキング
 const FighterOnline = dynamic(() => import("./FighterOnline"), { ssr: false, loading: GameLoading });
+// ファイターのタイトル画面 (モード選択: ローカル / オンライン / トレーニング)
+const FighterTitleScreen = dynamic(() => import("./FighterTitleScreen"), { ssr: false, loading: GameLoading });
 const Leaderboard = dynamic(() => import("./Leaderboard"), { ssr: false, loading: GameLoading });
 // 新規 3 本: ソリティア / 蛇ゲーム / マリオブラザーズ
 const Solitaire = dynamic(() => import("./Solitaire"), { ssr: false, loading: GameLoading });
@@ -70,26 +72,28 @@ const GAMES: GameInfo[] = [
   { id: "mario3", title: "スーパーマリオブラザーズ3風", desc: "ゴールは四角い箱！ルーレットでカードを当てて、3枚そろえてボーナス。タヌキマリオはしっぽ攻撃", players: "ひとり用・9ステージ", solo: true, icon: Flag, tile: "bg-amber-500/20 text-amber-400" },
   { id: "rhythm", title: "リズムゲーム", desc: "ILLIT・aespa・H2H・IVE・NewJeansの原曲で叩く5レーンノーツゲーム", players: "ひとり用・4難易度", solo: true, icon: Music, tile: "bg-fuchsia-500/20 text-fuchsia-400" },
   { id: "rhythm-versus", title: "リズム対戦", desc: "曲を出し合って2人で叩く対戦。10コンボで相手の盤面をすこし妨害できる", players: "2人対戦・4難易度", solo: false, icon: Swords, tile: "bg-fuchsia-500/20 text-fuchsia-300" },
-  // フォートナイト: "fortnite" は gameStats.ts の GameKey にまだ無いためキャストで通す。
-  // GameKey / GAME_KEYS / GAME_LABELS への追加は gameStats 担当班 (または親の調整) が行うこと。
-  // 追加されるまでは戦績・デイリー・#fortnite ハッシュ直リンクは未対応 (タイルからの起動は動く)。
-  { id: "fortnite" as GameKey, title: "フォートナイト", desc: "バスから降下して武器と建築で戦う、100人のバトルロイヤル。最後の1人を目指せ", players: "ひとり用・100人バトルロイヤル", solo: true, icon: Crosshair, tile: "bg-indigo-500/20 text-indigo-400" },
+  { id: "fortnite", title: "フォートナイト", desc: "バスから降下して武器と建築で戦う、100人のバトルロイヤル。最後の1人を目指せ", players: "ひとり用・100人バトルロイヤル", solo: true, icon: Crosshair, tile: "bg-indigo-500/20 text-indigo-400" },
 ];
 
 type Tab = "play" | "ranking" | "leaderboard" | "matome";
 
-function parseHash(): { tab: Tab; game: GameKey | null; online: boolean; rhythmSongId: string | null } {
-  if (typeof window === "undefined") return { tab: "play", game: null, online: false, rhythmSongId: null };
+// 途中再開に対応しているゲーム (チケット cmwvfuu1e)。
+// 2048・マインスイーパー・神経衰弱・蛇ゲーム: 状態が JSON 化しやすいため。
+const RESUMABLE_GAME_IDS: GameKey[] = ["game2048", "minesweeper", "memory", "snake"];
+
+function parseHash(): { tab: Tab; game: GameKey | null; online: boolean; rhythmSongId: string | null; fighterTitle: boolean } {
+  if (typeof window === "undefined") return { tab: "play", game: null, online: false, rhythmSongId: null, fighterTitle: false };
   const h = window.location.hash.replace(/^#/, "");
-  if (h === "ranking" || h === "matome" || h === "leaderboard") return { tab: h, game: null, online: false, rhythmSongId: null };
-  if (h === "fighter-online") return { tab: "play", game: "fighter", online: true, rhythmSongId: null };
+  if (h === "ranking" || h === "matome" || h === "leaderboard") return { tab: h, game: null, online: false, rhythmSongId: null, fighterTitle: false };
+  // #fighter / #fighter-online はどちらもタイトル画面を開く (モード選択はタイトル画面に任せる)。
+  if (h === "fighter-online") return { tab: "play", game: "fighter", online: true, rhythmSongId: null, fighterTitle: true };
   // アーティストページからの深リンク: #rhythm/<曲ID> でその曲を選んだ状態で開く。
   if (h.startsWith("rhythm/")) {
     const songId = h.slice("rhythm/".length);
-    return { tab: "play", game: "rhythm", online: false, rhythmSongId: songId || null };
+    return { tab: "play", game: "rhythm", online: false, rhythmSongId: songId || null, fighterTitle: false };
   }
-  if ((GAME_KEYS as string[]).includes(h)) return { tab: "play", game: h as GameKey, online: false, rhythmSongId: null };
-  return { tab: "play", game: null, online: false, rhythmSongId: null };
+  if ((GAME_KEYS as string[]).includes(h)) return { tab: "play", game: h as GameKey, online: false, rhythmSongId: null, fighterTitle: h === "fighter" };
+  return { tab: "play", game: null, online: false, rhythmSongId: null, fighterTitle: false };
 }
 
 function setHash(value: string) {
@@ -115,6 +119,11 @@ export default function GamesHub() {
   const [tab, setTab] = useState<Tab>("play");
   const [activeId, setActiveId] = useState<GameKey | null>(null);
   const [fighterOnline, setFighterOnline] = useState(false);
+  // ファイターのタイトル画面 (モード選択) を表示中かどうか。
+  const [fighterTitle, setFighterTitle] = useState(false);
+  // タイトル画面で選んだローカルの初期モード (training のときだけ "training")。
+  // FighterGame の initialMode (E班が追加する optional prop) に渡す。
+  const [fighterInitialMode, setFighterInitialMode] = useState<"cpu" | "two" | "ffa" | "training" | null>(null);
   const [marioCoop, setMarioCoop] = useState(false);
   // ハッシュ (#rhythm/<曲ID>) から来たときに最初に選ぶリズムの曲。
   const [rhythmSongId, setRhythmSongId] = useState<string | null>(null);
@@ -122,13 +131,18 @@ export default function GamesHub() {
   const [toasts, setToasts] = useState<Toast[]>([]);
   const toastId = useRef(0);
   const toastTimers = useRef<ReturnType<typeof setTimeout>[]>([]);
+  // 途中保存があるゲームの一覧 (ハブの「つづきから」表示用)。
+  const [resumes, setResumes] = useState<ResumeSummary[]>([]);
+  // 「つづきから再開」で開いたゲーム (key の付け替えで復元マウントにする)。
+  const [resumeRequest, setResumeRequest] = useState<{ id: GameKey; tick: number } | null>(null);
 
   // 初回: ハッシュから状態を復元、戦績を読み込む (SSR との不一致を避けるためマウント後に実行)
   useEffect(() => {
-    const { tab: t, game, online, rhythmSongId: rs } = parseHash();
+    const { tab: t, game, online, rhythmSongId: rs, fighterTitle: ft } = parseHash();
     setTab(t);
     setActiveId(game);
     setFighterOnline(online);
+    setFighterTitle(ft);
     setRhythmSongId(rs);
     // ?marioCoop=CODE の共有リンクから来たらマリオ協力ロビーを開く
     // (ロビー側がコードで自動参加する)。
@@ -144,6 +158,7 @@ export default function GamesHub() {
       setTab(p.tab);
       setActiveId(p.game);
       setFighterOnline(p.online);
+      setFighterTitle(p.fighterTitle);
       setRhythmSongId(p.rhythmSongId);
     };
     window.addEventListener("hashchange", onHash);
@@ -151,6 +166,11 @@ export default function GamesHub() {
   }, []);
 
   useEffect(() => subscribeGameStats(() => setStats(loadStats())), []);
+
+  // 一覧に戻るたびに途中保存の一覧を読み直す (7日以上前のものは表示しない)。
+  useEffect(() => {
+    if (!activeId) setResumes(listResumes());
+  }, [activeId]);
 
   // Discord風アクティビティ表示: 開いているゲームを「🎮 ○○をプレイ中」として公開する。
   // FighterOnline.tsx / FighterGame.tsx 自体は触らず、ハブ側の開閉状態だけを見る。
@@ -207,25 +227,76 @@ export default function GamesHub() {
     setActiveId(id);
     setFighterOnline(id === "fighter" && online);
     setMarioCoop(false);
+    // 通常の「遊ぶ」では途中保存を使わない (最初から始める)。
+    setResumeRequest(null);
     // タイルから開くときは曲指定を消す (ハッシュの #rhythm/<曲ID> は使わない)。
     setRhythmSongId(null);
-    setHash(online ? "fighter-online" : id);
+    if (id === "fighter") {
+      // スマッシュ対戦はタイル / オンライン対戦ボタンのどちらからでも、
+      // まずタイトル画面 (モード選択) を開く。ハッシュは #fighter。
+      setFighterTitle(true);
+      setFighterInitialMode(null);
+      setHash("fighter");
+    } else {
+      setFighterTitle(false);
+      setFighterInitialMode(null);
+      setHash(online ? "fighter-online" : id);
+    }
     if (typeof window !== "undefined") window.scrollTo(0, 0);
   };
   const closeGame = () => {
     setActiveId(null);
     setFighterOnline(false);
+    setFighterTitle(false);
+    setFighterInitialMode(null);
     setMarioCoop(false);
     setRhythmSongId(null);
+    setResumeRequest(null);
     setHash("");
+  };
+  // 途中保存があるゲームを保存された状態で開く。
+  // key を付け替えて作り直す (同じマウントを使い回すと useState の初期値が再適用されないため)。
+  const resumeGame = (id: GameKey) => {
+    openGame(id);
+    setResumeRequest({ id, tick: Date.now() });
   };
   const switchTab = (t: Tab) => {
     setTab(t);
     setActiveId(null);
     setFighterOnline(false);
+    setFighterTitle(false);
+    setFighterInitialMode(null);
     setMarioCoop(false);
     setRhythmSongId(null);
+    setResumeRequest(null);
     setHash(t === "play" ? "" : t);
+  };
+
+  // タイトル画面でのモード選択。
+  const selectFighterMode = (mode: "local" | "online" | "training") => {
+    if (mode === "online") {
+      setFighterOnline(true);
+      setFighterInitialMode(null);
+      setFighterTitle(false);
+      setHash("fighter-online");
+    } else if (mode === "training") {
+      setFighterOnline(false);
+      setFighterInitialMode("training");
+      setFighterTitle(false);
+      setHash("fighter");
+    } else {
+      setFighterOnline(false);
+      setFighterInitialMode(null);
+      setFighterTitle(false);
+      setHash("fighter");
+    }
+    if (typeof window !== "undefined") window.scrollTo(0, 0);
+  };
+  // タイトルへ戻る (FighterGame / FighterOnline の onBackToTitle から呼ぶ)。
+  // fighterInitialMode は null に戻す (次にローカルを開いたとき既定の cpu から始めるため)。
+  const backToFighterTitle = () => {
+    setFighterTitle(true);
+    setFighterInitialMode(null);
   };
 
   const active = GAMES.find((g) => g.id === activeId);
@@ -264,12 +335,14 @@ export default function GamesHub() {
           {daily === active.id && stats && !stats.daily.done && (
             <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-400">今日のお題 +50XP</span>
           )}
-          {activeId === "fighter" && (
+          {/* タイトル表示中はローカル/オンライン切替タブを隠す (タイトル画面がその選択を担うため)。 */}
+          {activeId === "fighter" && !fighterTitle && (
             <span className="inline-flex rounded-xl border border-app overflow-hidden">
               <button
                 type="button"
                 onClick={() => {
                   setFighterOnline(false);
+                  setFighterInitialMode(null);
                   setHash("fighter");
                 }}
                 className={`px-2.5 py-1 text-xs font-bold ${!fighterOnline ? "bg-accent/15" : "text-muted"}`}
@@ -280,6 +353,7 @@ export default function GamesHub() {
                 type="button"
                 onClick={() => {
                   setFighterOnline(true);
+                  setFighterInitialMode(null);
                   setHash("fighter-online");
                 }}
                 className={`px-2.5 py-1 text-xs font-bold inline-flex items-center gap-1 ${fighterOnline ? "bg-accent/15" : "text-muted"}`}
@@ -294,18 +368,53 @@ export default function GamesHub() {
           {activeId === "tictactoe" && <TicTacToe />}
           {activeId === "connectfour" && <ConnectFour />}
           {activeId === "reversi" && <Reversi />}
-          {activeId === "game2048" && <Game2048 />}
-          {activeId === "minesweeper" && <Minesweeper />}
-          {activeId === "memory" && <Memory />}
-          {activeId === "fighter" && (fighterOnline ? <FighterOnline /> : <FighterGame />)}
+          {activeId === "game2048" && (
+            <Game2048
+              key={resumeRequest?.id === "game2048" ? `resume-${resumeRequest.tick}` : "fresh"}
+              resumeFromSave={resumeRequest?.id === "game2048"}
+            />
+          )}
+          {activeId === "minesweeper" && (
+            <Minesweeper
+              key={resumeRequest?.id === "minesweeper" ? `resume-${resumeRequest.tick}` : "fresh"}
+              resumeFromSave={resumeRequest?.id === "minesweeper"}
+            />
+          )}
+          {activeId === "memory" && (
+            <Memory
+              key={resumeRequest?.id === "memory" ? `resume-${resumeRequest.tick}` : "fresh"}
+              resumeFromSave={resumeRequest?.id === "memory"}
+            />
+          )}
+          {activeId === "fighter" &&
+            (fighterTitle ? (
+              <FighterTitleScreen onSelect={selectFighterMode} onBack={closeGame} />
+            ) : fighterOnline ? (
+              // onBackToTitle は F班が追加する optional prop。
+              <FighterOnline onBackToTitle={backToFighterTitle} />
+            ) : (
+              // initialMode / onBackToTitle は E班が追加する optional prop。
+              // key を付けないと initialMode が変わっても同じマウントを使い回し、
+              // useState の初期値が再適用されないため、mode ごとに作り直す。
+              <FighterGame
+                key={fighterInitialMode ?? "default"}
+                initialMode={fighterInitialMode ?? undefined}
+                onBackToTitle={backToFighterTitle}
+              />
+            ))}
           {activeId === "clicker" && <ClickerGame />}
           {activeId === "solitaire" && <Solitaire />}
-          {activeId === "snake" && <Snake />}
+          {activeId === "snake" && (
+            <Snake
+              key={resumeRequest?.id === "snake" ? `resume-${resumeRequest.tick}` : "fresh"}
+              resumeFromSave={resumeRequest?.id === "snake"}
+            />
+          )}
           {activeId === "mario" && (marioCoop ? <MarioCoopLobby onExit={() => setMarioCoop(false)} /> : <MarioBros onOpenCoopLobby={() => setMarioCoop(true)} />)}
           {activeId === "mario3" && <MarioBros3 />}
           {activeId === "rhythm" && <RhythmGame initialSongId={rhythmSongId ?? undefined} />}
           {activeId === "rhythm-versus" && <RhythmVersus />}
-          {activeId === ("fortnite" as GameKey) && <FortniteGame />}
+          {activeId === "fortnite" && <FortniteGame />}
         </div>
         <div className="flex justify-center pt-1">
           <button type="button" onClick={closeGame} className="rounded-full border border-app bg-white/5 px-4 py-2 text-sm font-bold inline-flex items-center gap-1.5 hover:border-accent hover:bg-accent/10 hover:-translate-x-0.5 active:scale-[0.97] transition-all shadow-sm">
@@ -313,11 +422,11 @@ export default function GamesHub() {
           </button>
         </div>
         {toastLayer}
-        {/* ゲーム中のビデオ通話（フローティング）。ハブ・各ゲーム共通の入口。 */}
-        <GameVideoCall />
       </div>
     );
   }
+
+  // 2026-11-24 calls-persist B: ビデオ通話は (main)/layout.tsx の1マウントに集約した。
 
   const tabs: { id: Tab; label: string; icon: LucideIcon }[] = [
     { id: "play", label: "遊ぶ", icon: Gamepad2 },
@@ -419,6 +528,24 @@ export default function GamesHub() {
                   </span>
                 </button>
               );
+              // 途中保存があるゲームには「つづきから再開」を出す (チケット cmwvfuu1e)。
+              // 「遊ぶ」は最初から、「つづきから再開」は保存された盤面から始める。
+              const resume = RESUMABLE_GAME_IDS.includes(g.id) ? resumes.find((r) => r.gameId === g.id) : undefined;
+              if (resume)
+                return (
+                  <div key={g.id} className="game-pop" style={{ animationDelay: `${i * 45}ms` }}>
+                    <div className="space-y-2">
+                      {card}
+                      <button
+                        type="button"
+                        onClick={() => resumeGame(g.id)}
+                        className="w-full py-2.5 rounded-xl font-bold text-sm inline-flex items-center justify-center gap-1.5 border border-accent bg-accent/10 hover:bg-accent/20 hover:-translate-y-0.5 active:scale-[0.98] transition-all"
+                      >
+                        <Play size={16} /> つづきから再開（{formatResumeAge(resume.savedAt)}）
+                      </button>
+                    </div>
+                  </div>
+                );
               // スマッシュ対戦だけオンライン対戦の入口を別ボタンで出す
               if (g.id !== "fighter" && g.id !== "mario")
                 return (
@@ -625,8 +752,6 @@ export default function GamesHub() {
       )}
 
       {toastLayer}
-      {/* ゲーム中のビデオ通話（フローティング）。ハブ・各ゲーム共通の入口。 */}
-      <GameVideoCall />
     </div>
   );
 }

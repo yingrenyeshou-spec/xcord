@@ -8,6 +8,8 @@ import UserBadge from "./UserBadge";
 import {
   SavedAccount,
   activateSavedAccount,
+  ensureSwitchToken,
+  getSwitchTokenStatus,
   readSavedAccounts,
   removeSavedAccount,
 } from "@/lib/savedAccounts";
@@ -30,12 +32,25 @@ export default function AccountSwitcher({
   const [accounts, setAccounts] = useState<SavedAccount[]>([]);
   const [switching, setSwitching] = useState("");
   const [error, setError] = useState("");
+  // 切り替え失敗の種類（401=期限切れ / 403=別端末）と対象ユーザー名。
+  // 期限切れ・別端末のときはパスワードでのログインへ誘導するリンクを出す。
+  const [errorKind, setErrorKind] = useState<"" | "expired" | "other-device" | "generic">("");
+  const [errorUsername, setErrorUsername] = useState("");
   const panelRef = useRef<HTMLDivElement>(null);
 
   const currentUsername = me?.username || session?.user?.name || "";
 
   useEffect(() => {
-    if (open) setAccounts(readSavedAccounts());
+    if (open) {
+      setAccounts(readSavedAccounts());
+      // 現在のアカウントの切替トークンが未発行なら、表示時に再発行を試みる。
+      // （ensureSwitchToken はトークンがある場合は何もしない。）
+      if (currentUsername) {
+        ensureSwitchToken({ username: currentUsername, displayName: me?.displayName, avatarUrl: me?.avatarUrl })
+          .then(() => setAccounts(readSavedAccounts()))
+          .catch(() => {});
+      }
+    }
   }, [open ]);
 
   useEffect(() => {
@@ -58,11 +73,26 @@ export default function AccountSwitcher({
 
   const switchTo = async (username: string) => {
     setError("");
+    setErrorKind("");
+    setErrorUsername("");
     setSwitching(username);
     const result = await activateSavedAccount(username);
     setSwitching("");
     if (!result.ok) {
-      setError(result.error || "切り替えに失敗しました");
+      // 401（期限切れ）と 403（別端末）でメッセージを出し分ける。
+      // 403 はトークンを破棄していないため、パスワードでログインし直せば
+      // この端末に再紐付けできる。
+      if (result.status === 401 || result.kind === "expired") {
+        setError("切り替えトークンの期限が切れました。パスワードでログインしてください");
+        setErrorKind("expired");
+      } else if (result.status === 403 || result.kind === "other-device") {
+        setError("別端末のため切り替えできません。パスワードでログインするとこの端末に紐付けられます");
+        setErrorKind("other-device");
+      } else {
+        setError(result.error || "切り替えに失敗しました");
+        setErrorKind("generic");
+      }
+      setErrorUsername(username);
       setAccounts(readSavedAccounts());
       return;
     }
@@ -74,11 +104,15 @@ export default function AccountSwitcher({
     setAccounts(readSavedAccounts());
   };
 
-  // ログアウト: 先にサーバー側の LoginSession 行を消してから Cookie を消す。
+  // ログアウト: 先に保存済みアカウントを削除してからサーバー側の
+  // LoginSession 行を消し、Cookie を消す。改良後の removeSavedAccount は
+  // サーバー側の切替トークンも revoke する。revoke は認証必須のため、
+  // ログアウト API より先に呼ぶ（revoke が 404 の場合はローカル削除のみ）。
   // JWT だけだと盗まれたトークンが 30 日使えてしまうため、行の削除が本体。
   // API が失敗してもログアウトは続ける。
   const logout = async () => {
     setOpen(false);
+    if (currentUsername) await removeSavedAccount(currentUsername).catch(() => {});
     await fetch("/api/auth/logout", { method: "POST" }).catch(() => {});
     signOut({ callbackUrl: "/login" });
   };
@@ -123,11 +157,13 @@ export default function AccountSwitcher({
           </div>
 
           {/* 保存済みの別アカウント */}
-          {others.map((a) => (
+          {others.map((a) => {
+            const tokenStatus = getSwitchTokenStatus(a);
+            return (
             <div key={a.username} className="flex items-center gap-2 px-1 py-1">
               <button
                 type="button"
-                onClick={() => (a.switchToken ? switchTo(a.username) : (window.location.href = `/login?add=1&username=${encodeURIComponent(a.username)}`))}
+                onClick={() => (tokenStatus === "valid" ? switchTo(a.username) : (window.location.href = `/login?add=1&username=${encodeURIComponent(a.username)}`))}
                 disabled={switching !== "" && switching !== a.username}
                 className="flex flex-1 min-w-0 items-center gap-3 px-2 py-2 rounded-xl hover:bg-tertiary transition-colors text-left disabled:opacity-50"
               >
@@ -136,7 +172,11 @@ export default function AccountSwitcher({
                   <span className="block font-bold text-primary truncate">{a.displayName || a.username}</span>
                   <span className="block text-muted text-xs truncate">
                     @{a.username}
-                    {a.switchToken ? (switching === a.username ? " ・切り替え中…" : " ・タップで切り替え") : " ・タップしてパスワードでログイン"}
+                    {tokenStatus === "valid"
+                      ? (switching === a.username ? " ・切り替え中…" : " ・タップで切り替え")
+                      : tokenStatus === "expired"
+                        ? " ・期限切れ・タップしてパスワードでログイン"
+                        : " ・未発行・タップしてパスワードでログイン"}
                   </span>
                 </span>
               </button>
@@ -149,9 +189,19 @@ export default function AccountSwitcher({
                 削除
               </button>
             </div>
-          ))}
+            );
+          })}
 
-          {error && <div className="mx-2 my-1 text-xs p-2 rounded-lg bg-red-500/15 text-red-400">{error}</div>}
+          {error && (
+            <div className="mx-2 my-1 text-xs p-2 rounded-lg bg-red-500/15 text-red-400">
+              <div>{error}</div>
+              {(errorKind === "expired" || errorKind === "other-device") && errorUsername && (
+                <Link href={`/login?add=1&username=${encodeURIComponent(errorUsername)}`} className="inline-block mt-1 font-bold underline">
+                  パスワードでログインする
+                </Link>
+              )}
+            </div>
+          )}
 
           <div className="border-t border-app mt-1 pt-1">
             <Link

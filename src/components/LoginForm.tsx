@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { signIn } from "next-auth/react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
-import { removeSavedAccount, SavedAccount, readSavedAccounts, cacheCurrentSessionToken, activateSavedAccount, ensureDeviceId } from "@/lib/savedAccounts";
+import { removeSavedAccount, SavedAccount, readSavedAccounts, cacheCurrentSessionToken, activateSavedAccount, ensureDeviceId, getSwitchTokenStatus } from "@/lib/savedAccounts";
 import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
 import { LogoMark } from "@/components/Logo";
 
@@ -66,7 +66,16 @@ export default function LoginForm({ isAddMode = false }: { isAddMode?: boolean }
     const result = await activateSavedAccount(accountUsername);
     setSwitchingUsername("");
     if (!result.ok) {
-      setError(result.error || "切り替えに失敗しました。パスワードを入力してください");
+      // 401（期限切れ）と 403（別端末）でメッセージを出し分ける。
+      // 403 はトークンを破棄していないため、パスワードでログインし直せば
+      // この端末に再紐付けできる（その後はワンタップ切り替えに戻る）。
+      if (result.status === 403 || result.kind === "other-device") {
+        setError("別端末のため切り替えできません。パスワードでログインするとこの端末に紐付けられます");
+      } else if (result.status === 401 || result.kind === "expired") {
+        setError("切り替えトークンの期限が切れました。パスワードを入力してください");
+      } else {
+        setError(result.error || "切り替えに失敗しました。パスワードを入力してください");
+      }
       setUsername(accountUsername);
       setSavedAccounts(readSavedAccounts());
       return;
@@ -117,11 +126,12 @@ export default function LoginForm({ isAddMode = false }: { isAddMode?: boolean }
             <div className="space-y-2">
               {savedAccounts.map((account) => {
                 const isSwitching = switchingUsername === account.username;
+                const tokenStatus = getSwitchTokenStatus(account);
                 return (
                   <div key={account.username} className="flex items-center gap-3 rounded-2xl bg-tertiary/40 p-3 border border-app shadow-[0_14px_36px_rgba(0,0,0,.18)]">
                     <button
                       type="button"
-                      onClick={() => (account.switchToken ? quickSwitch(account.username) : setUsername(account.username))}
+                      onClick={() => (tokenStatus === "valid" ? quickSwitch(account.username) : setUsername(account.username))}
                       disabled={isSwitching}
                       className="flex min-w-0 flex-1 items-center gap-3 text-left"
                     >
@@ -133,8 +143,10 @@ export default function LoginForm({ isAddMode = false }: { isAddMode?: boolean }
                         <div className="font-medium truncate">{account.displayName || account.username}</div>
                         <div className="text-xs text-muted truncate">
                           @{account.username}
-                          {account.switchToken ? (
+                          {tokenStatus === "valid" ? (
                             <span className="ml-1.5 accent">・{isSwitching ? "切り替え中…" : "タップでログイン"}</span>
+                          ) : tokenStatus === "expired" ? (
+                            <span className="ml-1.5">・期限切れ：パスワードが必要</span>
                           ) : (
                             <span className="ml-1.5">・パスワードが必要</span>
                           )}

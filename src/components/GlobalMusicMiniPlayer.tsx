@@ -16,6 +16,7 @@ import { usePathname } from "next/navigation";
 import {
   ChevronDown,
   Clapperboard,
+  Clock,
   ListMusic,
   Music2,
   Pause,
@@ -76,6 +77,15 @@ import {
   useMusicMediaSession,
   type MusicMediaSessionTrack,
 } from "@/lib/useMusicMediaSession";
+import {
+  SLEEP_TIMER_OPTIONS_MINUTES,
+  clearSleepTimerEnd,
+  computeSleepTimerEndMs,
+  formatSleepRemaining,
+  loadSleepTimerEnd,
+  remainingSleepMs,
+  saveSleepTimerEnd,
+} from "@/lib/musicSleepTimer";
 import { setActivitySource } from "@/lib/activity";
 
 const MINI_KEY = "xcord:global-music:mini";
@@ -202,6 +212,10 @@ export default function GlobalMusicMiniPlayer() {
   const pathname = usePathname();
   const [mounted, setMounted] = useState(false);
   const [player, setPlayer] = useState<IllitPlayerState>(() => getIllitPlayerState());
+  // 初回の refresh() が済んだかどうか。済むまでは丸いボタンの表示判定を
+  // 従来通り (常に表示) にしておき、リロード復帰の完了前にボタンが
+  // 一瞬消えるちらつきを防ぐ (下の showRoundButton 参照)。
+  const [playerSynced, setPlayerSynced] = useState(false);
   const [progress, setProgress] = useState(0);
   const [times, setTimes] = useState({ positionSec: 0, durationSec: 0 });
   const [geom, setGeom] = useState<MiniGeom>(() => defaultGeom());
@@ -212,6 +226,12 @@ export default function GlobalMusicMiniPlayer() {
   const [mvSong, setMvSong] = useState<MusicSong | null>(null);
   // キュー一覧ポップアップ (P1-2) とフルスクリーン再生 (P1-3)。
   const [queueOpen, setQueueOpen] = useState(false);
+  // スリープタイマー (M-6+): 終了時刻 (epoch ms)。設定中のみ非 null。
+  const [sleepEndMs, setSleepEndMs] = useState<number | null>(null);
+  // スリープタイマーのメニュー開閉・終了表示・1 秒ごとの現在時刻。
+  const [sleepMenuOpen, setSleepMenuOpen] = useState(false);
+  const [sleepEndedFlash, setSleepEndedFlash] = useState(false);
+  const [sleepNowMs, setSleepNowMs] = useState(() => Date.now());
   const [nowPlayingOpen, setNowPlayingOpen] = useState(false);
   const [nowPlayingMode, setNowPlayingMode] = useState<NowPlayingMode>("player");
   // MV 連続再生プレイリスト (全 MV 曲)。
@@ -308,6 +328,9 @@ export default function GlobalMusicMiniPlayer() {
     setUserVolume(loadUserVolume());
     setDuckInGames(loadDuck());
     setLyricsOpen(loadLyricsFloatOpen());
+    // スリープタイマー (M-6+): リロード後も継続する。期限切れ・不正値は
+    // loadSleepTimerEnd が破棄して null を返す。
+    setSleepEndMs(loadSleepTimerEnd(localStorage, Date.now()));
     setMounted(true);
     const refresh = () => {
       setProgress(getIllitPlayerProgress());
@@ -329,6 +352,9 @@ export default function GlobalMusicMiniPlayer() {
       // 再生ログ (M-4): 曲の遷移から skip / complete を判定する。
       observePlayLogTransition(st.songId ?? null, timesNow.positionSec, timesNow.durationSec);
       setAutoplayActive(isIllitAutoplayActive());
+      // 初回のエンジン状態の読み込みが済んだ (これ以降は player.songId が
+      // 確定しているので、丸いボタンの表示判定に使ってよい)。
+      setPlayerSynced(true);
     };
     const onPlayer = () => refresh();
     window.addEventListener(ILLIT_PLAYER_EVENT, onPlayer);
@@ -343,6 +369,27 @@ export default function GlobalMusicMiniPlayer() {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // スリープタイマー (M-6+): 1 秒ごとに残り時間を更新し、時間切れで
+  // 明示停止する (stopIllitBgm(true) = ユーザー明示停止と同じ流儀。
+  // 自動再開も抑止される)。停止したらタイマーは自動でオフになる。
+  useEffect(() => {
+    if (sleepEndMs === null) return;
+    const id = window.setInterval(() => {
+      const now = Date.now();
+      setSleepNowMs(now);
+      if (now >= sleepEndMs) {
+        window.clearInterval(id);
+        stopIllitBgm(true);
+        clearSleepTimerEnd(localStorage);
+        setSleepEndMs(null);
+        setSleepMenuOpen(false);
+        setSleepEndedFlash(true);
+        window.setTimeout(() => setSleepEndedFlash(false), 4000);
+      }
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [sleepEndMs]);
 
   // ページ移動時に歌詞フロートの開閉を localStorage から同期する
   // (/music ページのフロートと開閉状態を共有するため)。
@@ -533,6 +580,22 @@ export default function GlobalMusicMiniPlayer() {
     saveDuck(next);
   };
 
+  /** スリープタイマーを設定する (再生中のみ呼ぶ)。 */
+  const setSleepTimer = (minutes: number) => {
+    const end = computeSleepTimerEndMs(minutes, Date.now());
+    saveSleepTimerEnd(end, localStorage);
+    setSleepEndMs(end);
+    setSleepNowMs(Date.now());
+    setSleepMenuOpen(false);
+  };
+
+  /** スリープタイマーをオフにする。 */
+  const cancelSleepTimer = () => {
+    clearSleepTimerEnd(localStorage);
+    setSleepEndMs(null);
+    setSleepMenuOpen(false);
+  };
+
   const openLyrics = () => {
     setLyricsOpen(true);
     saveLyricsFloatOpen(true);
@@ -545,8 +608,27 @@ export default function GlobalMusicMiniPlayer() {
 
   if (!mounted || typeof document === "undefined") return null;
 
+  // 折りたたみ時の丸いボタンの表示条件 (2026-11-24: 曲なし・停止後も
+  // ずっと表示されて邪魔、というユーザー報告の修正)。
+  // `player.songId !== null` = 再生中 + 一時停止中 (一時停止は曲・キュー・
+  // 再生位置を保持したセッション継続中で、ここの再開が唯一の再開手段
+  // なので残す。`playing` のみにすると一時停止のたびに消えてしまう)。
+  // 明示停止ではエンジンが songId を null にするので表示も消える。
+  // playerSynced が false (初回 refresh 前) の間は従来通り表示し、
+  // リロード復帰の完了前にボタンが一瞬消えるちらつきを防ぐ。
+  // 展開パネルはユーザーが明示的に開いているものなので条件を付けない。
+  const showRoundButton = !playerSynced || player.songId !== null;
+
+  // スリープタイマー (M-6+): 残り時間と設定可否。停止中は設定できない
+  // (設定済みのときだけオフにできるよう、ボタンは有効のままにする)。
+  const sleepRemainingMs = sleepEndMs === null ? 0 : remainingSleepMs(sleepEndMs, sleepNowMs);
+  const sleepCanSet = player.playing || sleepEndMs !== null;
+
   const body = geom.collapsed ? (
-    // 折りたたみ時は丸いボタンだけ (邪魔にならない)。
+    // 折りたたみ時は丸いボタンだけ (邪魔にならない)。曲がないときは
+    // ボタン自体を出さず、ミニプレイヤー全体が消える
+    // (/music から曲を選べばまた出る)。
+    showRoundButton ? (
     <button
       onClick={(e) => {
         toggleCollapsed();
@@ -562,6 +644,7 @@ export default function GlobalMusicMiniPlayer() {
         <span className="absolute -top-0.5 -right-0.5 w-3 h-3 rounded-full bg-green-500 border-2 border-[var(--bg-primary)]" />
       )}
     </button>
+    ) : null
   ) : (
     <div className="w-[320px] max-w-[calc(100vw-32px)] rounded-xl border border-app bg-primary shadow-xl overflow-hidden">
       {/* 1行目: 曲情報 + 再生/停止 + 折りたたみ */}
@@ -687,6 +770,79 @@ export default function GlobalMusicMiniPlayer() {
         >
           <ListMusic size={15} />
         </button>
+        {/* スリープタイマー (M-6+)。再生中のみ設定可 (停止中は無効)。 */}
+        <div className="relative shrink-0" data-nodrag>
+          <button
+            onClick={(e) => {
+              setSleepMenuOpen((v) => !v);
+              blurAfter(e);
+            }}
+            disabled={!sleepCanSet}
+            className={`btn !px-1.5 !py-1 shrink-0 ${sleepEndMs !== null ? "bg-[var(--accent)]/15 font-bold" : ""}`}
+            title={
+              sleepEndMs !== null
+                ? `スリープタイマー: あと ${formatSleepRemaining(sleepRemainingMs)} で停止`
+                : player.playing
+                  ? "スリープタイマー"
+                  : "再生中に設定できます"
+            }
+            aria-label="スリープタイマー"
+            aria-pressed={sleepMenuOpen}
+          >
+            <Clock size={15} />
+          </button>
+          {sleepMenuOpen && (
+            <>
+              <button
+                aria-hidden
+                tabIndex={-1}
+                className="fixed inset-0 z-10 cursor-default bg-transparent border-0 p-0"
+                onClick={() => setSleepMenuOpen(false)}
+              />
+              <div className="absolute bottom-full right-0 mb-1 z-20 w-40 rounded-lg border border-app bg-primary shadow-xl p-1.5">
+                <div className="px-1.5 pb-1 text-[11px] font-bold">スリープタイマー</div>
+                {sleepEndMs !== null && (
+                  <div className="px-1.5 pb-1 text-[11px] text-muted">
+                    あと {formatSleepRemaining(sleepRemainingMs)} で停止
+                  </div>
+                )}
+                {SLEEP_TIMER_OPTIONS_MINUTES.map((m) => (
+                  <button
+                    key={m}
+                    onClick={(e) => {
+                      setSleepTimer(m);
+                      blurAfter(e);
+                    }}
+                    className="btn !justify-start w-full !px-2 !py-1 text-[12px]"
+                  >
+                    {m}分後に停止
+                  </button>
+                ))}
+                {sleepEndMs !== null && (
+                  <button
+                    onClick={(e) => {
+                      cancelSleepTimer();
+                      blurAfter(e);
+                    }}
+                    className="btn !justify-start w-full !px-2 !py-1 text-[12px]"
+                  >
+                    オフにする
+                  </button>
+                )}
+              </div>
+            </>
+          )}
+        </div>
+        {/* 残り時間表示 (設定中のみ、1 秒ごとに更新)。 */}
+        {sleepEndMs !== null && (
+          <span className="text-[11px] font-bold shrink-0" title="スリープタイマー残り時間">
+            {formatSleepRemaining(sleepRemainingMs)}
+          </span>
+        )}
+        {/* タイマー終了の表示 (4 秒で消える)。 */}
+        {sleepEndedFlash && (
+          <span className="text-[11px] font-bold text-[var(--accent)] shrink-0">タイマー終了</span>
+        )}
         <div
           className="flex-1 h-4 flex items-center cursor-pointer min-w-0"
           data-nodrag

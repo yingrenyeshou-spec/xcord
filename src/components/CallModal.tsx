@@ -1,6 +1,6 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Phone, PhoneOff, Video, VideoOff, Mic, MicOff, ScreenShare, ScreenShareOff, Headphones } from "lucide-react";
+import { PhoneOff, Video, VideoOff, Mic, MicOff, ScreenShare, ScreenShareOff, Headphones } from "lucide-react";
 import { useWebRTCCall } from "@/hooks/useWebRTCCall";
 import { shouldShowRemoteVideo } from "@/lib/remoteVideo";
 import { getSocket } from "@/lib/socket";
@@ -11,12 +11,14 @@ interface CallModalProps {
   myUserId: string;
   partnerName: string;
   video: boolean;
-  isIncoming?: boolean;
-  onAccept?: () => void;
-  onDecline?: () => void;
   onEnd: () => void;
   autoStart?: boolean;
   partnerUserId?: string;
+  /** 2026-11-25 サポート対応A: この通話の発信側かどうか。call:invite の
+      5秒おき再送は発信側だけが行う。着信側（応答して入った側）も
+      autoStart=true でマウントされるため、区別しないと着信側まで再招待を
+      送り、発信者が切った直後に着信側が応答すると着信バナーが復活する。 */
+  isCaller?: boolean;
   /** ゲーム中など：全画面モーダルではなくドラッグできるフローティング窓で表示する。
       最小化してもマウントは維持されるため通話は止まらない。閉じるボタンは出さず、
       終了は赤い受話器ボタンだけ（閉じる＝切断の挙動を変えないため）。 */
@@ -31,7 +33,7 @@ function formatDuration(sec: number) {
 }
 
 // 1:1 通話モーダル。通話時間の表示 / 切断時の DB ログ保存 / 「不在着信」「何分電話したか」の記録を行う
-export default function CallModal({ callId, myUserId, partnerName, video, isIncoming, onAccept, onDecline, onEnd, autoStart, partnerUserId, floating }: CallModalProps) {
+export default function CallModal({ callId, myUserId, partnerName, video, onEnd, autoStart, partnerUserId, isCaller, floating }: CallModalProps) {
   const { localStream, remotePeers, connected, videoEnabled, audioEnabled, screenSharing, localScreenStream, remoteScreenSharing, remoteVideoEnabled, startCall, endCall, toggleVideo, toggleAudio, toggleScreenShare } = useWebRTCCall();
   // 2026-11-24 0541 #13: 相手映像の表示条件。ストリームの有無だけでは
   // 足りない（音声のみ通話では映像トラックが無く、カメラOFFではトラックが
@@ -87,6 +89,10 @@ export default function CallModal({ callId, myUserId, partnerName, video, isInco
   };
   const started = useRef(false);
   const answeredRef = useRef<boolean>(false);
+  // 2026-11-24 calls-persist C-2: 一度でも WebRTC 接続が確立した通話か。
+  // 確立後に connected が false に戻った場合、呼び出しタイムアウト effect
+  // が再発火して再招待ループに入るのを防ぐ（再招待ではなく終了する）。
+  const everConnectedRef = useRef(false);
   const [elapsed, setElapsed] = useState(0);
   const [callError, setCallError] = useState("");
   // #14 (2026-11-21): startCall が失敗したかどうか。再招待インターバルは
@@ -130,6 +136,7 @@ export default function CallModal({ callId, myUserId, partnerName, video, isInco
 
   // WebRTC 接続が完了した時に "answeredAt" を記録
   useEffect(() => {
+    if (connected) everConnectedRef.current = true;
     if (connected && !answeredRef.current && partnerUserId) {
       answeredRef.current = true;
       fetch(`/api/dm/${partnerUserId}/call`, {
@@ -235,12 +242,71 @@ export default function CallModal({ callId, myUserId, partnerName, video, isInco
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // 2026-11-24 calls-persist C-2: ソケット切断の検知。従来は socket.on
+  // ("disconnect") の購読が無く、回線瞬断・サーバー再起動・JWT期限切れ
+  // (auth:expired での s.disconnect()) でもモーダルが「通話中」のまま残った。
+  // 15秒の復帰猶予を置き、その間に再接続すればタイマーを解除する（サーバー側
+  // の call:peer-left 8秒猶予＋useWebRTCCall の再 join と整合させる）。
+  useEffect(() => {
+    const s = getSocket();
+    let timer: number | undefined;
+    const onDisconnect = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        void handleEndRef.current("failed");
+      }, 15_000);
+    };
+    const onConnect = () => {
+      window.clearTimeout(timer);
+    };
+    s.on("disconnect", onDisconnect);
+    s.on("connect", onConnect);
+    return () => {
+      window.clearTimeout(timer);
+      s.off("disconnect", onDisconnect);
+      s.off("connect", onConnect);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // 2026-11-24 calls-persist C-2: 一度繋がった通話が ICE 切断等で
+  // connected=false に戻った場合も、15秒の復帰猶予の後に終了する。
+  // useWebRTCCall は回復失敗時に connected を false にするだけでモーダルを
+  // 閉じないため、ここで拾う。復帰すればタイマーを解除する。
+  useEffect(() => {
+    if (!everConnectedRef.current || connected) return;
+    const t = window.setTimeout(() => {
+      void handleEndRef.current("failed");
+    }, 15_000);
+    return () => window.clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [connected]);
+
+  // 2026-11-24 calls-persist A: フルスクリーン内バーからのマイク切替要求。
+  useEffect(() => {
+    const onMuteReq = () => {
+      if (endingRef.current) return;
+      toggleAudio();
+    };
+    window.addEventListener("app:call-toggle-mute-request", onMuteReq);
+    return () => window.removeEventListener("app:call-toggle-mute-request", onMuteReq);
+  }, [toggleAudio]);
+
   // 発信側の呼び出し中: 招待を繰り返し送り、60秒応答がなければ自動で切る。
   // call:incoming は一度きりの socket イベントで、相手の接続が一瞬切れていたり
   // 画面の読み込み中だったりすると着信画面が一生出ないため、5秒おきに再送する。
   // 以前は呼び出しに上限がなく、相手に届かないまま発信側が無限に呼び出し続けていた。
+  // 2026-11-25 サポート対応A: 再招待は発信側（isCaller）だけが行う。
+  // 着信側も autoStart=true でマウントされるが、こちらが call:invite を
+  // 送ると発信者が切った直後に着信側が応答した際、相手の着信バナーが復活する。
   useEffect(() => {
-    if (!autoStart || connected || !partnerUserId || startFailed) return;
+    if (!autoStart || !isCaller || connected || !partnerUserId || startFailed) return;
+    // 2026-11-24 calls-persist C-2: 一度でも繋がった通話では再招待しない。
+    // ICE 切断で connected が false に戻るとこの effect が再発火し、
+    // startedAt をリセットして新たに60秒間 5秒おきの再招待を始めてしまう
+    // （相手が既に切っているのに発信側だけ「呼び出し中…」が延長される）。
+    // 確立後の切断は上の猶予付き終了 effect が扱う。
+    if (everConnectedRef.current) return;
     const RING_TIMEOUT_MS = 60_000;
     const startedAt = Date.now();
     const sendInvite = () => getSocket().emit("call:invite", { to: partnerUserId, callId, video });
@@ -254,55 +320,13 @@ export default function CallModal({ callId, myUserId, partnerName, video, isInco
       sendInvite();
     }, 5000);
     return () => window.clearInterval(t);
-  }, [autoStart, connected, partnerUserId, callId, video, startFailed]);
+  }, [autoStart, isCaller, connected, partnerUserId, callId, video, startFailed]);
 
-  const handleDecline = async () => {
-    if (!isIncoming) { onDecline?.(); return; }
-    if (partnerUserId) {
-      try { await fetch(`/api/dm/${partnerUserId}/call`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ callId, action: "end", status: "declined" }) }); } catch {}
-    }
-    onDecline?.();
-  };
-
-  const handleAccept = async () => {
-    // 応答ボタンの連打で startCall が二重実行されるのを防ぐ。
-    // 発信側の autoStart 経路と同じガード。フラグは await の前に
-    // 同期的に立てる (PATCH の完了待ちの間に2回目のクリックが来ても弾ける)。
-    if (started.current) return;
-    started.current = true;
-    answeredRef.current = true;
-    if (partnerUserId) {
-      try { await fetch(`/api/dm/${partnerUserId}/call`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ callId, action: "answer" }) }); } catch {}
-    }
-    startCall(callId, myUserId, video)
-      .then((off) => { callListenersCleanupRef.current = off; })
-      .catch(() => { handleStartCallError(); });
-    onAccept?.();
-  };
-
-  if (isIncoming && !started.current) {
-    return (
-      <div className="modal-overlay fixed inset-0 bg-black/70 flex items-center justify-center z-[100]">
-        <div className="modal-panel card w-80 text-center space-y-4">
-          <div className="w-20 h-20 rounded-full accent-bg flex items-center justify-center text-white text-3xl font-bold mx-auto animate-pulse">
-            {partnerName?.[0]?.toUpperCase()}
-          </div>
-          <div>
-            <div className="font-bold text-lg">{partnerName}</div>
-            <div className="text-muted text-sm">{video ? "ビデオ通話" : "音声通話"}の着信...</div>
-          </div>
-          <div className="flex gap-3 justify-center">
-            <button onClick={handleDecline} className="w-12 h-12 rounded-full bg-red-500 text-white flex items-center justify-center hover:bg-red-600" title="拒否">
-              <PhoneOff size={20} />
-            </button>
-            <button onClick={handleAccept} className="w-12 h-12 rounded-full bg-green-500 text-white flex items-center justify-center hover:bg-green-600" title="応答">
-              <Phone size={20} />
-            </button>
-          </div>
-        </div>
-      </div>
-    );
-  }
+  // 2026-11-24 calls-persist D-16: 以前ここにあった isIncoming && !started
+  // の着信モーダル分岐（応答／拒否ボタン付き）は到達不能なデッドコードだった
+  // ため削除した。描画元は GlobalCallManager のみで isIncoming を渡さず、
+  // 着信は TopBannerCenter のバナー経由で表示される。handleAccept /
+  // handleDecline も同分岐専用だったため一緒に削除した。
 
   // ゲーム中（floating）：全画面ではなくドラッグできる小さい窓で表示する。
   // 中身は同じ（相手映像・自分の PiP・ミュート／カメラ／終了）。最小化しても

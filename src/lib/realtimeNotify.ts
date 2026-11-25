@@ -419,14 +419,21 @@ export async function pushDmReaction(senderId: string, receiverId: string, data:
 /**
  * グループへの招待を、グループ部屋の全員へ即時反映する
  * (2026-11-19 13:41 #4)。ペイロードはページ班との取り決め通り
- * { groupId, userId }。招待された本人のソケットはまだ部屋に
- * 入っていない場合があるため、通知は別途 pushNotification で送る。
+ * { groupId, userId }。
+ * 2026-11-24 1341 #11: 招待された本人はまだ group:<id> 部屋に入って
+ * いないため、部屋への emit だけでは届かない。本人の user:<id> 部屋
+ * (全ソケットが接続時に参加) へも同じイベントを送り、画面側の
+ * onMemberAdded 内の自分向け「グループに追加されました」トーストが
+ * 発火するようにする。招待の通知 (pushNotification) とは別経路。
+ * 既存メンバーへの再招待は API 側で alreadyMember として弾かれるため、
+ * 二重トーストにはならない。
  */
 export function pushGroupMemberAdded(conversationId: string, userId: string) {
   try {
     const io = (global as any)._io;
     if (!io || !conversationId || !userId) return;
     io.to(`group:${conversationId}`).emit("group:member-added", { groupId: conversationId, userId });
+    io.to(`user:${userId}`).emit("group:member-added", { groupId: conversationId, userId });
   } catch (err) {
     console.error("[pushGroupMemberAdded] failed", err);
   }
@@ -448,7 +455,15 @@ export function pushGroupUpdated(conversationId: string) {
   }
 }
 
-export function pushGroupMessage(conversationId: string, message: any) {
+/**
+ * グループメッセージのソケット配信。
+ * 2026-11-24 1341 #6: ブロック関係のあるメンバーへは届けない。部屋全体への
+ * emit だと除外できないため、audienceUserIds が渡された場合は各人の
+ * user:<id> 部屋へ個別に送る (通知の pushNotification と同じ方式。
+ * 画面側はイベント名 "group:new" で受けるため、部屋が変わっても同じ
+ * ハンドラで処理される)。省略時は従来通り group:<id> 部屋全体へ送る。
+ */
+export function pushGroupMessage(conversationId: string, message: any, audienceUserIds?: string[]) {
   // 本文は保存時に暗号化されているため、ソケット配信では復号したものを送る
   // (decrypt は平文をそのまま返すので、呼び出し側で復号済みでも安全)。
   const view = message
@@ -458,7 +473,19 @@ export function pushGroupMessage(conversationId: string, message: any) {
         replyTo: message.replyTo ? { ...message.replyTo, content: decrypt(message.replyTo.content ?? "") } : message.replyTo,
       }
     : message;
-  (global as any)._io?.to(`group:${conversationId}`).emit("group:new", { conversationId, message: view });
+  try {
+    const io = (global as any)._io;
+    if (!io) return;
+    if (audienceUserIds && audienceUserIds.length > 0) {
+      for (const userId of audienceUserIds) {
+        io.to(`user:${userId}`).emit("group:new", { conversationId, message: view });
+      }
+    } else {
+      io.to(`group:${conversationId}`).emit("group:new", { conversationId, message: view });
+    }
+  } catch (err) {
+    console.error("[pushGroupMessage] failed", err);
+  }
 }
 
 /**

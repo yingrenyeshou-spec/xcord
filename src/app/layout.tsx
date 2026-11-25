@@ -6,7 +6,10 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import Providers from "@/components/Providers";
 import IllitBgmPlayer from "@/components/IllitBgmPlayer";
-import GlobalMusicMiniPlayer from "@/components/GlobalMusicMiniPlayer";
+// LIGHT-2 (2026-11-24): ミニプレイヤーは遅延読み込み (GlobalMusicMiniPlayerLazy
+// 経由の next/dynamic)。本体ファイルは音楽ボタン班が編集中のため触らない。
+// BGM プレイヤー (IllitBgmPlayer) は自動再生の開始が遅れるため静的のまま。
+import GlobalMusicMiniPlayerLazy from "@/components/GlobalMusicMiniPlayerLazy";
 
 // X寄りの英数字と、Discordで崩れにくい日本語本文の両方を安っぽく見せない構成にする。
 const appFont = Inter({
@@ -66,8 +69,9 @@ export default async function RootLayout({ children }: { children: React.ReactNo
         <Providers>
           {children}
           {session?.user ? <IllitBgmPlayer /> : null}
-          {/* どこでも音楽を操作できるミニプレイヤー (/music・ゲーム中も常駐)。 */}
-          {session?.user ? <GlobalMusicMiniPlayer /> : null}
+          {/* どこでも音楽を操作できるミニプレイヤー (/music・ゲーム中も常駐)。
+              LIGHT-2: 遅延読み込み (初回はハイドレーション直後にチャンクを読む)。 */}
+          {session?.user ? <GlobalMusicMiniPlayerLazy /> : null}
         </Providers>
       </body>
     </html>

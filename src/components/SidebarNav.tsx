@@ -7,7 +7,7 @@ import { Home, Users, Bell, Mail, Settings, Compass, User, Hash, Bookmark, Plus,
 import useSWR from "swr";
 import AccountSwitcher from "./AccountSwitcher";
 import { LogoMark } from "./Logo";
-import { cacheCurrentSessionToken } from "@/lib/savedAccounts";
+import { ensureSwitchToken } from "@/lib/savedAccounts";
 import { getUiModeSpec } from "@/lib/uiModeSpec";
 import { useUnread, useNotificationCount } from "@/hooks/useUnread";
 import { useMe } from "@/hooks/useSharedData";
@@ -33,7 +33,11 @@ export default function SidebarNav({ uiMode = "hybrid" }: { uiMode?: string }) {
 
   useEffect(() => {
     if (!me?.username) return;
-    cacheCurrentSessionToken({ username: me.username, displayName: me.displayName, avatarUrl: me.avatarUrl });
+    // 2026-11-24 アカウント切り替え修正：cacheCurrentSessionToken は呼ぶたびに
+    // トークンを再発行し、他端末の未使用トークンを潰すため、未発行のときだけ
+    // 再発行する ensureSwitchToken にする（表示名・アバターの反映は遅れるが、
+    // パスワードなし切り替えが壊れるよりまし。ログイン・切り替え時に更新される）。
+    ensureSwitchToken({ username: me.username, displayName: me.displayName, avatarUrl: me.avatarUrl });
   }, [me?.username, me?.displayName, me?.avatarUrl]);
 
   const inServer = pathname?.startsWith("/servers/");
@@ -48,7 +52,7 @@ export default function SidebarNav({ uiMode = "hybrid" }: { uiMode?: string }) {
 
   return (
     <>
-      <aside className={`hidden md:flex flex-col ${isX ? "w-[72px] xl:w-[280px]" : "w-64"} sidebar-shell`}>
+      <aside className={`hidden md:flex flex-col ${isX ? "w-[72px] xl:w-[280px]" : "w-60"} sidebar-shell`}>
         {/* ブランドロゴ */}
         <div className={`sidebar-brand flex items-center ${isX ? "justify-center xl:justify-start px-4 py-3 xl:px-5" : "px-5 py-4"} gap-3`}>
           <LogoMark size={isX ? 36 : 34} rounded="rounded-full" className="shrink-0" />
@@ -152,7 +156,7 @@ function NavItem({ href, icon, label, active, badge = 0, compact = false }: NavI
       aria-current={active ? "page" : undefined}
       aria-label={compact ? accessibleLabel : undefined}
       title={compact ? label : undefined}
-      className={`nav-item relative flex items-center gap-3 px-3 py-2.5 rounded-2xl text-[15px] transition-all
+      className={`nav-item relative flex items-center gap-3 px-3 py-2.5 rounded-2xl text-base transition-all
         ${compact ? "justify-center xl:justify-start" : ""}
         ${active
           ? "bg-accent/10 text-primary font-bold"

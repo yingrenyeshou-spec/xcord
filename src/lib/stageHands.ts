@@ -19,12 +19,18 @@ function prune(channelId: string) {
 }
 
 export function raiseHand(channelId: string, userId: string): number {
+  // 2026-11-24 1341 #15 プローブで発覚した既存バグの修正:
+  // 従来は空の Map を作って handsByChannel に登録した直後に prune() を
+  // 呼んでおり、prune 末尾の「空ならチャンネルごと削除」が作ったばかりの
+  // Map を切り離していた。その後の set は誰からも見えない孤立 Map に入り、
+  // getRaisedHands は常に [] を返していた (挙手が一切表示されない)。
+  // prune を get-or-create の前に移し、期限切れ掃除だけを行わせる。
+  prune(channelId);
   let hands = handsByChannel.get(channelId);
   if (!hands) {
     hands = new Map();
     handsByChannel.set(channelId, hands);
   }
-  prune(channelId);
   const existing = hands.get(userId);
   if (existing) return existing.raisedAt;
   const raisedAt = Date.now();

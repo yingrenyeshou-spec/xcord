@@ -9,6 +9,7 @@ import RealtimeConnector from "@/components/RealtimeConnector";
 import TabTitleNotifier from "@/components/TabTitleNotifier";
 import RankWatchdog from "@/components/RankWatchdog";
 import GlobalCallManager from "@/components/GlobalCallManager";
+import GameVideoCall from "@/components/GameVideoCall";
 import GameWaitFloat from "@/components/GameWaitFloat";
 import TopBannerCenter from "@/components/TopBannerCenter";
 import UiModeApplier from "@/components/UiModeApplier";
@@ -59,6 +60,14 @@ export default async function MainLayout({ children }: { children: React.ReactNo
           {children}
         </main>
         <GlobalCallManager />
+        {/* 2026-11-24 calls-persist B: ゲーム内ビデオ通話をここに1つだけ置く。
+            従来は GamesHub の2ブランチ＋GamePanel に分散マウントされ、ハブ⇔
+            ゲーム切替で再マウントされて開いていた通話ウィンドウが閉じていた。
+            通話の実体は context 層のため移動は表示層だけの問題。open state
+            はレイアウト層で維持される。注意：フローティング入口ボタンは
+            (main) 内の全ページで表示されるようになる（従来は /games と
+            伝言ゲームのチャンネル画面のみ）。 */}
+        <GameVideoCall />
         {/* 伝言ゲームのロビー待機中フローティング表示。画面遷移しても残る。 */}
         <GameWaitFloat />
         {/* ILLIT BGM のグローバルプレイヤーはルートレイアウト (src/app/layout.tsx)

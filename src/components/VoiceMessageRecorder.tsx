@@ -41,11 +41,16 @@ export default function VoiceMessageRecorder({
   onRecorded,
   disabled = false,
   className = "chat-composer-icon-btn",
+  generationRef,
 }: {
   folder?: UploadFolder;
   onRecorded: (url: string) => void;
   disabled?: boolean;
   className?: string;
+  // 2026-11-24 1341 #5: 送信世代カウンタ (呼び出し側の sendGenerationRef)。
+  // 録音開始時の世代を覚え、送信後にアップロードが完了した録音の
+  // onRecorded を破棄する。未指定なら従来どおり常に onRecorded を呼ぶ。
+  generationRef?: { current: number };
 }) {
   const [recording, setRecording] = useState(false);
   const [seconds, setSeconds] = useState(0);
@@ -58,6 +63,9 @@ export default function VoiceMessageRecorder({
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const errorTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const cancelRef = useRef(false);
+  // 2026-11-24 1341 #5: 録音開始時に見た送信世代。finishUpload 完了時に
+  // 世代が進んでいたら、その録音は送信済みメッセージの前のものとして破棄する。
+  const recordingGenerationRef = useRef(0);
 
   const stopStream = () => {
     streamRef.current?.getTracks().forEach((t) => t.stop());
@@ -108,6 +116,10 @@ export default function VoiceMessageRecorder({
     try {
       const { urls, errors } = await uploadAttachments([file], folder, 1);
       if (urls.length > 0) {
+        // 2026-11-24 1341 #5: 録音開始後に送信が行われていたら (世代が進んで
+        // いたら)、この音声 URL は次のメッセージの添付にしない。アップロード
+        // 自体は完了しているが、URL を渡さなければ添付として残らない。
+        if (generationRef && generationRef.current !== recordingGenerationRef.current) return;
         onRecorded(`${urls[0]}#voice`);
       } else {
         showError(errors[0] || "アップロードできませんでした");
@@ -131,6 +143,8 @@ export default function VoiceMessageRecorder({
       streamRef.current = stream;
       chunksRef.current = [];
       cancelRef.current = false;
+      // 2026-11-24 1341 #5: 録音開始時の送信世代を覚える。
+      recordingGenerationRef.current = generationRef?.current ?? 0;
       const mimeType = pickMimeType();
       const rec = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
       mediaRecorderRef.current = rec;

@@ -3,7 +3,6 @@ import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import useSWR from "swr";
 import Link from "next/link";
-import { signIn } from "next-auth/react";
 import { MessageSquare, Rss, LayoutGrid, Monitor, Smartphone, LogOut, Lock, LockKeyhole, ImageIcon, EyeOff, Upload, AtSign, BellRing, UserPlus, Trash2, Activity } from "lucide-react";
 import { compressImage } from "@/lib/upload";
 import UserBadge from "@/components/UserBadge";
@@ -17,7 +16,7 @@ import { getIllitBgmEnabled, setIllitBgmEnabled, getIllitBgmSong, setIllitBgmSon
 import { MUSIC_ARTISTS, getMusicSongsByArtist, isMusicSongPlayable, playableMusicSongs, type MusicArtistId } from "@/lib/musicLibrary";
 import { jacketStyle, CoverImage } from "@/components/SongCover";
 import { AVATAR_DECORATION_IDS, AVATAR_DECORATION_LABELS, BADGE_META, EQUIPPABLE_BADGE_IDS, MAX_EQUIPPED_BADGES } from "@/lib/badges";
-import { SavedAccount, readSavedAccounts, removeSavedAccount, saveAccount, cacheCurrentSessionToken, activateSavedAccount } from "@/lib/savedAccounts";
+import { SavedAccount, readSavedAccounts, removeSavedAccount, saveAccount, activateSavedAccount, ensureSwitchToken, switchAccountWithPassword, getSwitchTokenStatus } from "@/lib/savedAccounts";
 import { isValidAccentColor } from "@/lib/validation";
 import { isActivityHidden, setActivityHidden } from "@/lib/activity";
 import { getUiSoundPrefs, setUiSoundPrefs, playUiSound, type UiSoundPrefs } from "@/lib/uiSounds";
@@ -96,6 +95,7 @@ export default function SettingsPage() {
   const [switchPassword, setSwitchPassword] = useState("");
   const [switchLoading, setSwitchLoading] = useState(false);
   const [quickSwitchUsername, setQuickSwitchUsername] = useState("");
+  const [reissuingUsername, setReissuingUsername] = useState("");
 
   const [displayName, setDisplayName] = useState("");
   const [bio, setBio] = useState("");
@@ -223,7 +223,9 @@ export default function SettingsPage() {
       // 既存の不正な accentColor は --accent に入れない (無効な CSS 変数になるため)。
       document.documentElement.style.setProperty("--accent", isValidAccentColor(me.accentColor) ? me.accentColor : "#5865F2");
       saveAccount({ username: me.username, displayName: me.displayName, avatarUrl: me.avatarUrl });
-      cacheCurrentSessionToken({ username: me.username, displayName: me.displayName, avatarUrl: me.avatarUrl });
+      // 切替トークンが未発行の場合だけ再発行を試みる（トークンがある場合は
+      // 再発行しない。他端末の未使用トークンを潰さないため）。
+      ensureSwitchToken({ username: me.username, displayName: me.displayName, avatarUrl: me.avatarUrl });
       setSavedAccounts(readSavedAccounts());
     }
   }, [me]);
@@ -486,25 +488,21 @@ export default function SettingsPage() {
     if (switchUsername === username) setSwitchUsername("");
   };
 
+  // パスワード付き切り替えは savedAccounts.ts の共通関数に寄せる
+  // （signIn＋切替トークン発行）。403（別端末）でワンタップ切り替えが
+  // できなかった場合の再紐付け導線でもある。
   const switchAccount = async () => {
     if (!switchUsername.trim() || !switchPassword) {
       setMsg("切り替えるアカウント名とパスワードを入力してください");
       return;
     }
     setSwitchLoading(true);
-    const res = await signIn("credentials", {
-      username: switchUsername.trim(),
-      password: switchPassword,
-      redirect: false,
-    });
-    if (res?.error) {
-      setSwitchLoading(false);
-      setMsg("アカウント切り替えに失敗しました");
+    const result = await switchAccountWithPassword(switchUsername.trim(), switchPassword);
+    setSwitchLoading(false);
+    if (!result.ok) {
+      setMsg(result.error || "アカウント切り替えに失敗しました");
       return;
     }
-    // 次回からパスワード無しで戻れるよう、切り替え先のセッションもこの端末にキャッシュしておく
-    await cacheCurrentSessionToken({ username: switchUsername.trim() });
-    setSwitchLoading(false);
     setMsg("アカウントを切り替えました");
     setSwitchPassword("");
     location.href = "/home";
@@ -515,12 +513,32 @@ export default function SettingsPage() {
     const result = await activateSavedAccount(accountUsername);
     if (!result.ok) {
       setQuickSwitchUsername("");
-      setMsg(result.error || "切り替えに失敗しました。パスワードを入力してください");
+      // 401（期限切れ）と 403（別端末）でメッセージを出し分ける。
+      // 403 はトークンを破棄していないため、パスワードでログインし直せば
+      // この端末に再紐付けできる。
+      if (result.status === 403 || result.kind === "other-device") {
+        setMsg("別端末のため切り替えできません。パスワードでログインするとこの端末に紐付けられます");
+      } else if (result.status === 401 || result.kind === "expired") {
+        setMsg("切り替えトークンの期限が切れました。パスワードを入力してください");
+      } else {
+        setMsg(result.error || "切り替えに失敗しました。パスワードを入力してください");
+      }
       setSwitchUsername(accountUsername);
       setSavedAccounts(readSavedAccounts());
       return;
     }
     location.href = "/home";
+  };
+
+  // 現在のアカウントの切替トークンが未発行の場合の再発行ボタン用。
+  // 他アカウントのトークンはそのアカウントのセッションが無いと発行できないため、
+  // 再発行ボタンは現在のアカウントの行にだけ出す。
+  const reissueToken = async (accountUsername: string) => {
+    setReissuingUsername(accountUsername);
+    const ok = await ensureSwitchToken({ username: accountUsername, displayName: me?.displayName, avatarUrl: me?.avatarUrl });
+    setReissuingUsername("");
+    setSavedAccounts(readSavedAccounts());
+    setMsg(ok ? "切り替えトークンを再発行しました" : "トークンの再発行に失敗しました。パスワードでログインし直してください");
   };
 
   return (
@@ -1038,11 +1056,13 @@ export default function SettingsPage() {
             <div className="space-y-2">
               {savedAccounts.map((account) => {
                 const isSwitching = quickSwitchUsername === account.username;
+                const tokenStatus = getSwitchTokenStatus(account);
+                const isCurrent = account.username === me?.username;
                 return (
                   <div key={account.username} className="flex items-center gap-3 rounded-2xl bg-tertiary/40 p-3">
                     <button
                       type="button"
-                      onClick={() => (account.switchToken ? quickSwitchAccount(account.username) : setSwitchUsername(account.username))}
+                      onClick={() => (tokenStatus === "valid" ? quickSwitchAccount(account.username) : setSwitchUsername(account.username))}
                       disabled={isSwitching}
                       className="flex items-center gap-3 min-w-0 flex-1 text-left"
                     >
@@ -1054,14 +1074,26 @@ export default function SettingsPage() {
                         <div className="font-medium truncate">{account.displayName || account.username}</div>
                         <div className="text-xs text-muted truncate">
                           @{account.username}
-                          {account.switchToken ? (
+                          {tokenStatus === "valid" ? (
                             <span className="ml-1.5 accent">・{isSwitching ? "切り替え中…" : "タップで切り替え"}</span>
+                          ) : tokenStatus === "expired" ? (
+                            <span className="ml-1.5">・期限切れ：パスワードが必要</span>
                           ) : (
-                            <span className="ml-1.5">・パスワードが必要</span>
+                            <span className="ml-1.5">・未発行：パスワードが必要</span>
                           )}
                         </div>
                       </div>
                     </button>
+                    {isCurrent && tokenStatus !== "valid" && (
+                      <button
+                        type="button"
+                        onClick={() => reissueToken(account.username)}
+                        disabled={reissuingUsername === account.username}
+                        className="text-xs accent hover:underline shrink-0"
+                      >
+                        {reissuingUsername === account.username ? "再発行中…" : "トークンを再発行"}
+                      </button>
+                    )}
                     <button type="button" onClick={() => forgetSavedAccount(account.username)} className="text-xs text-muted hover:text-red-400 shrink-0">端末から削除</button>
                   </div>
                 );

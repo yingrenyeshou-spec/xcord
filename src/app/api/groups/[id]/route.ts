@@ -4,6 +4,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 import { pushGroupMemberRemoved, pushGroupUpdated, pushNotification } from "@/lib/realtimeNotify";
+import { isRateLimited } from "@/lib/rateLimit";
 import { getNotifyExcludedRecipientIds, shouldNotify } from "@/lib/notifyPrefs";
 import { groupNameSchema } from "@/lib/validation";
 import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
@@ -36,6 +37,12 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  // 2026-11-24 1341 #10: 設定変更の連打で pushGroupUpdated が全員に撒かれ、
+  // 全員の画面が mutateGroup で再取得するのを防ぐ。招待 20回/分・任命／
+  // キック 10回/分と同じ書き方で、ユーザー単位 10回/分まで。
+  if (isRateLimited(`group-settings:${session.user.id}`, 10, 60_000)) {
+    return NextResponse.json({ error: "グループ設定の変更が多すぎます。しばらくしてからお試しください" }, { status: 429 });
+  }
   if (!(await ensureMember(params.id, session.user.id))) {
     return NextResponse.json({ error: "このグループのメンバーではありません" }, { status: 403 });
   }

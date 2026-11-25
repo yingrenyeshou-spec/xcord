@@ -7,6 +7,7 @@ import IncomingCallBanner from "./IncomingCallBanner";
 import {
   BANNER_EVENTS,
   coalescePush,
+  dismissBanner,
   pruneExpired,
   requestAcceptCall,
   requestDeclineCall,
@@ -123,12 +124,18 @@ export default function TopBannerCenter({ placement }: { placement: "app" | "ful
     return () => window.clearInterval(t);
   }, [call, callStartedAt, items.length]);
 
+  // 2026-11-24 calls-persist N-1: ×・タップの消去はローカルの setItems
+  // だけでは別インスタンス（app / fullscreen）に伝わらず、sticky バナー
+  // がフルスクリーン出入りで復活した。dismissBanner(tag) 経由に一本化し、
+  // 両インスタンスへ app:banner-dismiss を送る（自分のローカル除去も
+  // イベントで届くが、即時性を保つためローカルでも消す）。
   const removeItem = useCallback((id: number) => {
     setItems((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
   const openItem = useCallback(
     (item: BannerItem) => {
+      dismissBanner(item.tag);
       removeItem(item.id);
       if (item.href) router.push(item.href);
     },
@@ -202,7 +209,10 @@ export default function TopBannerCenter({ placement }: { placement: "app" | "ful
               </button>
               <button
                 type="button"
-                onClick={() => removeItem(item.id)}
+                onClick={() => {
+                  dismissBanner(item.tag);
+                  removeItem(item.id);
+                }}
                 className="shrink-0 text-white/60 hover:text-white p-1 rounded"
                 aria-label="この通知を消す"
                 title="この通知を消す"

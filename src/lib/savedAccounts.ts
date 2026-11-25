@@ -1,3 +1,4 @@
+import { signIn } from "next-auth/react";
 import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
 
 export type SavedAccount = {
@@ -14,7 +15,30 @@ export type SavedAccount = {
   lastUsedAt: string;
   // アカウント切替専用の短命なopaque token。NextAuth本体のsession tokenは保存しない。
   switchToken?: string;
+  // 切替トークンの状態。期限情報はサーバーしか持たないため、クライアントは
+  // 「トークン有り＝有効」「401で破棄済み＝期限切れ」「発行に失敗したまま＝未発行」
+  // をこのフラグで区別する。401でトークンを消した後も expired が残るので、
+  // UIは「期限切れ」と「未発行」を出し分けられる。
+  switchTokenStatus?: SwitchTokenStatus;
 };
+
+// 切替トークンの状態（設計書 §2.4 savedAccounts.ts (3)(4)）。
+// valid: switchToken あり（期限はサーバー判定のため「有効とみなす」扱い）。
+// expired: activate が 401 を返し、トークンを破棄済み（パスワード入力が必要）。
+// missing: トークンが一度も発行されていない／発行に失敗したまま（再発行を試みる）。
+export type SwitchTokenStatus = "valid" | "expired" | "missing";
+
+export function getSwitchTokenStatus(account: SavedAccount): SwitchTokenStatus {
+  // 401で破棄済み（トークン文字列は空）と、ローテーション保存に失敗して
+  // 旧トークンが死んだままの場合は expired を優先する。
+  if (account.switchTokenStatus === "expired") return "expired";
+  if (account.switchToken) return "valid";
+  return "missing";
+}
+
+export function switchTokenStatusLabel(status: SwitchTokenStatus): string {
+  return status === "valid" ? "有効" : status === "expired" ? "期限切れ" : "未発行";
+}
 
 const STORAGE_KEY = "xcord:saved-accounts";
 
@@ -57,6 +81,10 @@ export function readSavedAccounts(): SavedAccount[] {
         uiMode: typeof item.uiMode === "string" ? item.uiMode : "",
         lastUsedAt: typeof item.lastUsedAt === "string" ? item.lastUsedAt : new Date(0).toISOString(),
         switchToken: typeof item.switchToken === "string" ? item.switchToken : "",
+        switchTokenStatus:
+          item.switchTokenStatus === "valid" || item.switchTokenStatus === "expired" || item.switchTokenStatus === "missing"
+            ? item.switchTokenStatus
+            : undefined,
       }))
       .sort((a, b) => +new Date(b.lastUsedAt) - +new Date(a.lastUsedAt));
   } catch {
@@ -73,6 +101,7 @@ export function saveAccount(account: Omit<SavedAccount, "lastUsedAt"> & { lastUs
   const trimmedUsername = account.username.trim();
   if (!trimmedUsername) return;
   const existing = readSavedAccounts().find((item) => item.username === trimmedUsername);
+  const nextToken = account.switchToken ?? existing?.switchToken ?? "";
   const nextAccount: SavedAccount = {
     username: trimmedUsername,
     displayName: account.displayName ?? existing?.displayName ?? "",
@@ -84,18 +113,44 @@ export function saveAccount(account: Omit<SavedAccount, "lastUsedAt"> & { lastUs
     theme: account.theme ?? existing?.theme ?? "",
     accentColor: account.accentColor ?? existing?.accentColor ?? "",
     uiMode: account.uiMode ?? existing?.uiMode ?? "",
-    switchToken: account.switchToken ?? existing?.switchToken ?? "",
+    switchToken: nextToken,
+    switchTokenStatus:
+      account.switchTokenStatus ?? existing?.switchTokenStatus ?? (nextToken ? "valid" : "missing"),
     lastUsedAt: account.lastUsedAt || new Date().toISOString(),
   };
   const rest = readSavedAccounts().filter((item) => item.username !== trimmedUsername);
   writeSavedAccounts([nextAccount, ...rest]);
 }
 
-export function removeSavedAccount(username: string) {
-  writeSavedAccounts(readSavedAccounts().filter((item) => item.username !== username));
+// 「端末から削除」: localStorage の削除に加え、サーバー側の切替トークンも
+// POST /api/account-switch/revoke で無効化する（設計書 §2.4）。
+// revoke は認証必須のため、ログイン中の呼び出し（ログアウト直前・設定画面の
+// 削除）でのみサーバー側も消える。ログアウト状態での削除や、サーバー班の
+// revoke がまだ未実装で 404 を返す場合はローカル削除のみで完了扱いにする。
+// いずれの場合もローカル削除は revoke の成否に関わらず行う。
+export async function removeSavedAccount(username: string): Promise<void> {
+  const trimmed = username.trim();
+  if (!trimmed) return;
+  writeSavedAccounts(readSavedAccounts().filter((item) => item.username !== trimmed));
+  try {
+    await fetch("/api/account-switch/revoke", {
+      method: "POST",
+      cache: "no-store",
+      headers: {
+        "Content-Type": "application/json",
+        "x-xcord-device-id": ensureDeviceId(),
+      },
+      body: JSON.stringify({ username: trimmed }),
+    }).catch(() => null);
+  } catch {
+    // サーバー側の無効化に失敗してもローカル削除は維持する。
+  }
 }
 
-export async function cacheCurrentSessionToken(account: { username: string; displayName?: string | null; avatarUrl?: string | null }) {
+export async function cacheCurrentSessionToken(account: { username: string; displayName?: string | null; avatarUrl?: string | null }): Promise<{ issued: boolean }> {
+  const trimmed = account.username.trim();
+  const existing = readSavedAccounts().find((a) => a.username === trimmed);
+  const hadToken = Boolean(existing?.switchToken);
   try {
     const [tokenRes, meRes] = await Promise.all([
       fetch("/api/account-switch/token", { method: "POST", cache: "no-store", headers: { "x-xcord-device-id": ensureDeviceId() } }),
@@ -103,10 +158,13 @@ export async function cacheCurrentSessionToken(account: { username: string; disp
     ]);
     const tokenData = tokenRes.ok ? await tokenRes.json() : null;
     const me = meRes.ok ? await meRes.json() : null;
+    const issued = typeof tokenData?.switchToken === "string" && Boolean(tokenData.switchToken);
     // トークン発行に失敗しても、保存済みの有効なトークンを消してはいけない。
     // 空文字で上書きすると (?? は空文字を上書きとみなすため) ワンタップ切り替えが
     // 永久に壊れる。新しいトークンが取れたときだけ差し替え、取れなかったら
     // 既存のトークンを残す (次回の読み込みで取り直す)。
+    // 発行に失敗し、既存トークンも無い場合は状態を missing として明示的に
+    // 保持し、次回以降 ensureSwitchToken() が再発行を試みられるようにする。
     saveAccount({
       ...account,
       displayName: me?.displayName ?? account.displayName,
@@ -118,19 +176,70 @@ export async function cacheCurrentSessionToken(account: { username: string; disp
       theme: me?.theme ?? null,
       accentColor: me?.accentColor ?? null,
       uiMode: me?.uiMode ?? null,
-      ...(typeof tokenData?.switchToken === "string" && tokenData.switchToken
-        ? { switchToken: tokenData.switchToken }
-        : {}),
+      ...(issued
+        ? { switchToken: tokenData.switchToken, switchTokenStatus: "valid" as const }
+        : { switchTokenStatus: hadToken ? ("valid" as const) : ("missing" as const) }),
     });
+    return { issued };
   } catch {
-    saveAccount(account);
+    // 通信エラーでも既存トークンは残し、未発行なら missing を明示する。
+    saveAccount({ ...account, switchTokenStatus: hadToken ? "valid" : "missing" });
+    return { issued: false };
   }
 }
 
-export async function activateSavedAccount(username: string): Promise<{ ok: boolean; error?: string }> {
+// ログイン中のアカウントについて、切替トークンが未発行（missing）の場合に
+// 再発行を試みるフック。トークンがある場合は何もしない（再発行による
+// 他端末トークンの無効化を避けるため、毎回の再発行はしない）。
+// 呼び出し箇所: 設定画面の表示時（me 取得時）、AccountSwitcher を開いた時。
+// SidebarNav は本タスクの対象外ファイルのため未配線（親班で1行差し替え可）。
+// token ルートはユーザー単位 10回/分のため、同一ユーザーへの再試行は
+// 30秒のクールダウン＋並行呼び出しの共有で抑える。
+const ensureInFlight = new Map<string, Promise<boolean>>();
+const ensureLastAttemptAt = new Map<string, number>();
+const ENSURE_COOLDOWN_MS = 30_000;
+
+export async function ensureSwitchToken(account: { username: string; displayName?: string | null; avatarUrl?: string | null }): Promise<boolean> {
+  const username = account.username.trim();
+  if (!username || typeof window === "undefined") return false;
+  const saved = readSavedAccounts().find((a) => a.username === username);
+  if (saved?.switchToken && getSwitchTokenStatus(saved) === "valid") return true;
+  const inFlight = ensureInFlight.get(username);
+  if (inFlight) return inFlight;
+  const last = ensureLastAttemptAt.get(username) ?? 0;
+  if (Date.now() - last < ENSURE_COOLDOWN_MS) return false;
+  const p = (async () => {
+    ensureLastAttemptAt.set(username, Date.now());
+    try {
+      const res = await cacheCurrentSessionToken(account);
+      return res.issued;
+    } catch {
+      return false;
+    } finally {
+      ensureInFlight.delete(username);
+    }
+  })();
+  ensureInFlight.set(username, p);
+  return p;
+}
+
+export type ActivateResult = {
+  ok: boolean;
+  error?: string;
+  // activate の HTTP ステータス（401=期限切れ、403=別端末）。UI の出し分け用。
+  status?: number;
+  // 失敗の種類。expired=期限切れ、other-device=別端末、failed=その他。
+  kind?: "expired" | "other-device" | "failed";
+  // activate 成功時、ローテーション済みトークンを localStorage に保存できたか。
+  // false でも切り替え自体は成功。次回表示時に ensureSwitchToken が
+  // 現在のアカウントのトークンを再発行する。
+  tokenSaved?: boolean;
+};
+
+export async function activateSavedAccount(username: string): Promise<ActivateResult> {
   const account = readSavedAccounts().find((a) => a.username === username);
   if (!account?.switchToken) {
-    return { ok: false, error: "この端末に保存されたログインがありません。パスワードを入力してください" };
+    return { ok: false, error: "この端末に保存されたログインがありません。パスワードを入力してください", kind: "failed" };
   }
   try {
     const res = await fetch("/api/account-switch/activate", {
@@ -140,10 +249,8 @@ export async function activateSavedAccount(username: string): Promise<{ ok: bool
     });
     if (!res.ok) {
       const data = await res.json().catch(() => ({}));
-      // 期限切れ (401)・別端末 (403) のときだけ保存トークンを破棄する。
-      // 500 や一時的な通信エラーで消してしまうと、ワンタップ切り替えが
-      // 永久に壊れてパスワード必須になる (一度消えたトークンは戻らない)。
-      if (res.status === 401 || res.status === 403) {
+      if (res.status === 401) {
+        // 期限切れ (401) のときだけ保存トークンを破棄し、状態を expired にする。
         saveAccount({
           username: account.username,
           displayName: account.displayName,
@@ -156,18 +263,74 @@ export async function activateSavedAccount(username: string): Promise<{ ok: bool
           accentColor: account.accentColor,
           uiMode: account.uiMode,
           switchToken: "",
+          switchTokenStatus: "expired",
         });
+        return { ok: false, status: 401, kind: "expired", error: data.error || "切り替えトークンの期限が切れました。パスワードを入力してください" };
       }
-      return { ok: false, error: data.error || "切り替えに失敗しました。もう一度お試しください" };
+      if (res.status === 403) {
+        // 別端末 (403) はトークンを破棄しない。再紐付け導線を残すため、
+        // 保存トークンはそのままにし、パスワードログインで再発行できるようにする。
+        // （旧実装は 403 でも破棄していたため、一度別端末で開くと恒久的に
+        // ワンタップ切り替えが壊れていた。設計書 §1.5-5 / §2.3 の修正。）
+        return { ok: false, status: 403, kind: "other-device", error: data.error || "別端末のため切り替えできません。パスワードでログインするとこの端末に紐付けられます" };
+      }
+      // 500 や一時的な通信エラー、429 では消さない（ワンタップ切り替えが
+      // 永久に壊れてパスワード必須になるのを防ぐ）。
+      return { ok: false, status: res.status, kind: "failed", error: data.error || "切り替えに失敗しました。もう一度お試しください" };
     }
     const data = await res.json().catch(() => ({}));
-    saveAccount({ ...account, switchToken: typeof data.switchToken === "string" ? data.switchToken : account.switchToken, lastUsedAt: new Date().toISOString() });
-    return { ok: true };
+    const nextToken = typeof data.switchToken === "string" && data.switchToken ? data.switchToken : account.switchToken;
+    // ローテーション済みトークンの保存は activate の成功と分離して扱う。
+    // 保存に失敗しても切り替え自体は成功として扱い、最大 3 回リトライする。
+    const tokenSaved = await saveRotatedSwitchToken(account, nextToken);
+    if (!tokenSaved) {
+      // 旧トークンはサーバー側で既に無効化されているため、状態を expired に
+      // して次回はパスワード入力へ誘導する（古いトークンでの再試行を防ぐ）。
+      // 現在のアカウントのトークンは次回表示時の ensureSwitchToken が再発行する。
+      try {
+        saveAccount({ ...account, switchTokenStatus: "expired" });
+      } catch {}
+    }
+    return { ok: true, tokenSaved };
   } catch {
-    return { ok: false, error: "通信に失敗しました" };
+    return { ok: false, kind: "failed", error: "通信に失敗しました" };
   }
 }
 
+// ローテーション済みトークンの保存（最大 3 回リトライ）。保存後に読み返して
+// 書き込まれたことを確認する。localStorage が使えない環境（容量超過・
+// プライベートモード等）でも activate の成功とは分離して扱う。
+async function saveRotatedSwitchToken(account: SavedAccount, nextToken: string): Promise<boolean> {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      saveAccount({ ...account, switchToken: nextToken, switchTokenStatus: "valid", lastUsedAt: new Date().toISOString() });
+      const stored = readSavedAccounts().find((a) => a.username === account.username);
+      if (stored?.switchToken === nextToken) return true;
+    } catch {
+      // 保存失敗時は次回リトライする。
+    }
+    if (attempt < 2) await new Promise((r) => setTimeout(r, 100 * (attempt + 1)));
+  }
+  return false;
+}
+
+// パスワード付き切り替え（設定画面・ログイン画面の共通経路）。
+// signIn 成功後に cacheCurrentSessionToken で切替トークンを発行する。
+// 403（別端末）でワンタップ切り替えができなかった場合の再紐付け導線でもある:
+// パスワードでログインし直すことで、この端末に紐付いた新しいトークンが発行される。
+// トークン発行に失敗しても切り替え自体は成功（次回表示時に ensureSwitchToken が再試行する）。
+export async function switchAccountWithPassword(username: string, password: string): Promise<{ ok: boolean; error?: string }> {
+  const name = username.trim();
+  if (!name || !password) {
+    return { ok: false, error: "切り替えるアカウント名とパスワードを入力してください" };
+  }
+  const res = await signIn("credentials", { username: name, password, redirect: false });
+  if (res?.error) {
+    return { ok: false, error: "アカウント切り替えに失敗しました" };
+  }
+  await cacheCurrentSessionToken({ username: name });
+  return { ok: true };
+}
 
 export function ensureDeviceId(): string {
   if (typeof document === "undefined") return "";

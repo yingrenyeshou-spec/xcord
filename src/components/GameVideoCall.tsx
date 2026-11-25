@@ -10,10 +10,11 @@
 // ゲームの操作を邪魔しない：ウィンドウ自体だけが pointer-events を持ち、
 // キーボードハンドラは持たない。ボタンは FloatingCallWindow 側でクリック後に
 // フォーカスを外す。
-import { useEffect, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
+import { usePathname } from "next/navigation";
 import { useSession } from "next-auth/react";
 import useSWR from "swr";
-import { Loader2, Mic, MicOff, Phone, PhoneOff, ScreenShare, ScreenShareOff, Users, Video, VideoOff, Headphones } from "lucide-react";
+import { Loader2, Mic, MicOff, Phone, PhoneOff, ScreenShare, ScreenShareOff, Users, Video, VideoOff, Headphones, Gamepad2 } from "lucide-react";
 import { useVoiceCall } from "@/contexts/VoiceCallContext";
 import { startOutgoingCall } from "@/components/GlobalCallManager";
 import Avatar from "@/components/Avatar";
@@ -22,7 +23,6 @@ import ScreenShareView from "@/components/ScreenShareView";
 import { useMicLevel, speakingRingStyle } from "@/hooks/useVoiceActivity";
 import { formatCallDuration } from "@/lib/voiceFormat";
 import VoiceCallEvents from "@/components/VoiceCallEvents";
-import type { VoicePeer } from "@/hooks/useVoiceChannel";
 
 const fetcher = async (url: string) => {
   const res = await fetch(url);
@@ -30,59 +30,111 @@ const fetcher = async (url: string) => {
   return res.json();
 };
 
-function PeerVideoTile({ peer, focused, onFocus }: { peer: VoicePeer; focused?: boolean; onFocus?: () => void }) {
+// 2026-11-25 サポート対応A: memo 化＋プリミティブ props。
+// useVoiceChannel は speakingLevel 更新のたびに該当ピアのオブジェクトを
+// 作り直す（{ ...p, speakingLevel }）ため、peer オブジェクトをそのまま
+// prop にすると memo が毎ティック無効化される。表示に必要な値を
+// プリミティブで渡し、変わったタイルだけ再レンダーさせる。
+// myDeafened は自分のデフン状態。デフン中は相手 video を muted にする
+// （GroupCallPanel の PeerTile と同じ方式。自分のデフンが効かない不具合の修正）。
+const PeerVideoTile = memo(function PeerVideoTile({
+  socketId,
+  stream,
+  video,
+  audio,
+  screenSharing,
+  deafened,
+  speakingLevel,
+  avatarUrl,
+  displayName,
+  name,
+  myDeafened,
+  focused,
+  onFocus,
+}: {
+  socketId: string;
+  stream?: MediaStream;
+  video: boolean;
+  audio?: boolean;
+  screenSharing?: boolean;
+  deafened?: boolean;
+  speakingLevel?: number;
+  avatarUrl?: string | null;
+  displayName?: string | null;
+  name: string;
+  myDeafened: boolean;
+  focused?: boolean;
+  onFocus: (id: string) => void;
+}) {
+  // 2026-11-25 サポート対応A: srcObject は ScreenShareView と同じ流儀で
+  // useRef＋useEffect（stream 依存）で設定する。従来のインライン ref は
+  // 毎レンダーで付け直され、speakingLevel 更新のたびに全タイルの
+  // srcObject が再代入されてチカチカ＋重さの主因になっていた。
+  // stream の同一性は useVoiceChannel 側で維持されるため、この effect は
+  // ストリームが本当に変わったときだけ走る。発言リングの再レンダーでは
+  // srcObject に触れない（video 要素も作り直されない）。
+  const videoRef = useRef<HTMLVideoElement>(null);
+  useEffect(() => {
+    if (videoRef.current) videoRef.current.srcObject = stream ?? null;
+  }, [stream]);
   // 画面共有中の相手の映像は共有画面そのものなので、タイルには映さない
   // （共有画面は ScreenShareView に出す）。video 要素は残して音声を保つ。
-  const showVideo = peer.video && !peer.screenSharing && peer.stream;
+  const showVideo = video && !screenSharing && stream;
   // D5: 発言リング（チャンネル画面と同じく声量に比例）。カメラON時はタイル枠を光らせる。
-  const level = Math.min(1, Math.max(0, peer.speakingLevel || 0));
+  const level = Math.min(1, Math.max(0, speakingLevel || 0));
   return (
     <div
-      onClick={onFocus}
+      onClick={() => onFocus(socketId)}
       title={focused ? "クリックでフォーカス解除" : "クリックで大きく表示"}
       className={`relative aspect-video bg-tertiary rounded-lg overflow-hidden flex items-center justify-center animate-fade-up cursor-pointer ${focused ? "col-span-2 ring-2 ring-emerald-500" : ""}`}
       style={level > 0 ? speakingRingStyle(level) : undefined}
     >
       <video
-        ref={(el) => {
-          if (el) el.srcObject = peer.stream || null;
-        }}
+        ref={videoRef}
         autoPlay
         playsInline
+        muted={!!myDeafened}
         className="w-full h-full object-cover"
         style={{ display: showVideo ? "block" : "none" }}
       />
-      {!showVideo && <Avatar src={peer.avatarUrl} name={peer.displayName || peer.name} size={44} />}
+      {!showVideo && <Avatar src={avatarUrl} name={displayName || name} size={44} />}
       <span className="absolute bottom-1 left-1 text-[10px] bg-black/60 text-white px-1.5 py-0.5 rounded truncate max-w-[calc(100%-8px)]">
-        {peer.displayName || peer.name}
-        {peer.screenSharing ? "（共有中）" : ""}
+        {displayName || name}
+        {screenSharing ? "（共有中）" : ""}
         {focused ? "（フォーカス中）" : ""}
         {level > 0 && <span className="ml-1 inline-block w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" aria-label="発言中" />}
       </span>
       {/* D5: デフン中は赤ヘッドホン（ミュートの赤マイクより優先） */}
-      {peer.deafened ? (
+      {deafened ? (
         <Headphones size={12} className="absolute top-1 right-1 text-red-400" />
       ) : (
-        peer.audio === false && <MicOff size={12} className="absolute top-1 right-1 text-red-400" />
+        audio === false && <MicOff size={12} className="absolute top-1 right-1 text-red-400" />
       )}
     </div>
   );
-}
+});
 
-function LocalVideoTile({ stream, video, audio, name, deafened, focused, onFocus }: { stream: MediaStream | null; video: boolean; audio: boolean; name: string; deafened?: boolean; focused?: boolean; onFocus?: () => void }) {
+// 2026-11-25 サポート対応A: memo 化＋srcObject は useRef＋useEffect
+// （stream 依存）。従来のインライン ref は親の speakingLevel 更新による
+// 再レンダーで毎回付け直されていた。自分のマイクレベルはこのタイル内部の
+// useMicLevel が測るため、親の再レンダーでは memo が再描画を抑える。
+// muted は既存のまま（自分の音声のハウリング防止）。
+const LocalVideoTile = memo(function LocalVideoTile({ stream, video, audio, name, deafened, focused, onFocus }: { stream: MediaStream | null; video: boolean; audio: boolean; name: string; deafened?: boolean; focused?: boolean; onFocus: (id: string) => void }) {
+  const videoRef = useRef<HTMLVideoElement>(null);
+  useEffect(() => {
+    if (videoRef.current) videoRef.current.srcObject = stream;
+  }, [stream]);
   const showVideo = video && stream;
   const myLevel = useMicLevel(stream, audio && !deafened);
   return (
     <div
-      onClick={onFocus}
+      onClick={() => onFocus("local")}
       title={focused ? "クリックでフォーカス解除" : "クリックで大きく表示"}
       className={`relative aspect-video bg-tertiary rounded-lg overflow-hidden flex items-center justify-center animate-fade-up cursor-pointer ${focused ? "col-span-2 ring-2 ring-emerald-500" : ""}`}
       style={myLevel > 0 ? speakingRingStyle(myLevel) : undefined}
     >
       <video
-        ref={(el) => {
-          if (el) el.srcObject = stream;
-        }}
+        ref={videoRef}
         autoPlay
         playsInline
         muted
@@ -98,7 +150,7 @@ function LocalVideoTile({ stream, video, audio, name, deafened, focused, onFocus
       )}
     </div>
   );
-}
+});
 
 export default function GameVideoCall() {
   const { data: session } = useSession();
@@ -232,15 +284,25 @@ export default function GameVideoCall() {
   const activeShare = shares.find((s) => s.id === activeShareId) ?? shares[0] ?? null;
   // D5: タイルのフォーカス切替（クリックで大きく表示。もう一度クリックで解除）。
   const [focusedId, setFocusedId] = useState<string | null>(null);
-  const toggleFocus = (id: string) => setFocusedId((prev) => (prev === id ? null : id));
+  // 2026-11-25 サポート対応A: useCallback で安定化し、memo 化したタイルの
+  // onFocus prop が親の再レンダーで変わらないようにする（変わると memo が無効化される）。
+  const toggleFocus = useCallback((id: string) => setFocusedId((prev) => (prev === id ? null : id)), []);
 
   const inCall = voice.joined;
   const memberCount = inCall ? voice.peers.length + 1 : 0;
+  // 入口ボタンはゲーム画面でのみ出す（レイアウト集約で (main) 全体に
+  // マウントされるようになったため。開いたウィンドウ自体はページを
+  // 移動しても残す＝通話は切れない）。対象：/games 配下とサーバーの
+  // チャンネル画面（伝言ゲーム等をチャンネル内で開くため）。
+  const pathname = usePathname();
+  const showEntryButton =
+    (pathname ?? "").startsWith("/games") ||
+    /^\/servers\/[^/]+\/channels\/[^/]+/.test(pathname ?? "");
 
   return (
     <>
       {/* フローティング入口ボタン。通話中は緑の点＋「通話中」を出す。 */}
-      {!open && (
+      {!open && showEntryButton && (
         <button
           type="button"
           onClick={() => setOpen(true)}
@@ -287,9 +349,24 @@ export default function GameVideoCall() {
               )}
               {/* D5: 参加者3人の上限を撤廃し全員表示する（多い場合はスクロール）。 */}
               <div className="grid grid-cols-2 gap-2 max-h-[300px] overflow-y-auto pr-0.5">
-                <LocalVideoTile stream={voice.localStream} video={voice.videoEnabled} audio={voice.audioEnabled} name={meDisplayName} deafened={voice.deafened} focused={focusedId === "local"} onFocus={() => toggleFocus("local")} />
+                <LocalVideoTile stream={voice.localStream} video={voice.videoEnabled} audio={voice.audioEnabled} name={meDisplayName} deafened={voice.deafened} focused={focusedId === "local"} onFocus={toggleFocus} />
                 {voice.peers.map((p) => (
-                  <PeerVideoTile key={p.socketId} peer={p} focused={focusedId === p.socketId} onFocus={() => toggleFocus(p.socketId)} />
+                  <PeerVideoTile
+                    key={p.socketId}
+                    socketId={p.socketId}
+                    stream={p.stream}
+                    video={p.video}
+                    audio={p.audio}
+                    screenSharing={p.screenSharing}
+                    deafened={p.deafened}
+                    speakingLevel={p.speakingLevel}
+                    avatarUrl={p.avatarUrl}
+                    displayName={p.displayName}
+                    name={p.name}
+                    myDeafened={voice.deafened}
+                    focused={focusedId === p.socketId}
+                    onFocus={toggleFocus}
+                  />
                 ))}
               </div>
               {voice.peers.length === 0 && (
@@ -322,6 +399,15 @@ export default function GameVideoCall() {
                   aria-label="画面共有"
                 >
                   {voice.screenSharing ? <ScreenShareOff size={17} /> : <ScreenShare size={17} />}
+                </button>
+                <button
+                  type="button"
+                  onClick={voice.shareGameScreen}
+                  className={`w-10 h-10 rounded-full flex items-center justify-center ${voice.screenSharing ? "accent-bg text-white" : "bg-secondary"}`}
+                  title={voice.screenSharing ? "ゲーム画面の共有を停止" : "ゲーム画面を共有"}
+                  aria-label={voice.screenSharing ? "ゲーム画面の共有を停止" : "ゲーム画面を共有"}
+                >
+                  <Gamepad2 size={17} />
                 </button>
                 <button
                   type="button"

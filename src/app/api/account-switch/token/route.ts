@@ -4,6 +4,7 @@ import { randomBytes, createHash } from "crypto";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
+import { isSameOriginRequest } from "@/lib/sameOrigin";
 
 // 1741 #3: トークン発行は状態変更 (未使用トークンの全削除 + 新規発行) を伴う
 // ため GET では行わない。SameSite=Lax のセッション Cookie はトップレベル
@@ -14,26 +15,8 @@ import { isRateLimited } from "@/lib/rateLimit";
 // なおミドルウェアは /api/account-switch を CSRF チェックより前に素通り
 // させる (activate が未ログイン時にも呼ばれるため) ので、ここで自オリジン
 // 確認も行う。ブラウザからの fetch POST には必ず Origin が付く。
-function isSameOriginRequest(req: Request): boolean {
-  const host = req.headers.get("host") || "";
-  const origin = req.headers.get("origin");
-  if (origin) {
-    try {
-      return new URL(origin).host === host;
-    } catch {
-      return false;
-    }
-  }
-  const referer = req.headers.get("referer");
-  if (referer) {
-    try {
-      return new URL(referer).host === host;
-    } catch {
-      return false;
-    }
-  }
-  return true;
-}
+// 自オリジン確認は src/lib/sameOrigin.ts の共通関数を使う
+// (activate / revoke ルートと同一)。
 
 export async function POST(req: Request) {
   if (!isSameOriginRequest(req)) {
@@ -50,7 +33,18 @@ export async function POST(req: Request) {
   }
   const raw = randomBytes(32).toString("base64url");
   const tokenHash = createHash("sha256").update(raw).digest("hex");
-  const deviceId = req.headers.get("x-xcord-device-id")?.slice(0, 120) || null;
+  // deviceId 無しの発行は拒否する。deviceId が null のトークンは activate 時に
+  // 任意の端末を受け入れてしまい (初回紐付けの救済を除く)、端末紐付けの意味が
+  // なくなるため。サーバー側で deviceId を生成して xcord.device Cookie に
+  // httpOnly でセットする案は見送り: ensureDeviceId() が document.cookie から
+  // 読む現行クライアント契約と衝突し (httpOnly 化すると JS から読めない)、
+  // クライアント班と並行中の契約変更になるため。現行クライアントは
+  // ensureDeviceId() で必ず x-xcord-device-id ヘッダーを送るので、正規フロー
+  // には影響しない。既発行の null トークンは activate 側の初回紐付けで救済する。
+  const deviceId = req.headers.get("x-xcord-device-id")?.trim().slice(0, 120) || null;
+  if (!deviceId) {
+    return NextResponse.json({ error: "端末情報が必要です" }, { status: 400 });
+  }
   // 既存の未使用トークンは無効化してから新しいものを発行する (有効なトークンは常に 1 本)。
   // アカウント復旧コードと同じパターン。ローテーション済み (lastUsedAt 付き) のものは残す。
   await prisma.accountSwitchToken.deleteMany({ where: { userId, lastUsedAt: null } }).catch(() => {});

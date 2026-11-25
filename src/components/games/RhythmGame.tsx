@@ -4,7 +4,7 @@
 // 曲は原曲音源 (.b64) で鳴らす。譜面は src/lib/rhythmCharts.ts で
 // BPM と曲長から自動生成する。
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowLeft, Bluetooth, ChevronRight, Clock, Music, Pause, Play, RotateCcw, Square, Trophy } from "lucide-react";
+import { ArrowLeft, Bluetooth, Check, ChevronRight, Clock, Music, Pause, Play, RotateCcw, Search, Square, Trophy } from "lucide-react";
 import {
   APPROACH_MS,
   CHORUS_PREVIEW_SEC,
@@ -206,6 +206,50 @@ export interface RhythmVersusHooks {
   sabotage?: RhythmVersusSabotage | null;
 }
 
+/** 結果画面に自分の全体順位を出す（B班案1）。API は Leaderboard と同じもの。 */
+function MyRhythmRank() {
+  const [rank, setRank] = useState<number | null>(null);
+  const [loaded, setLoaded] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    fetch("/api/games/leaderboard?game=rhythm&period=all")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (alive && d && d.me) setRank(typeof d.me.rank === "number" ? d.me.rank : null);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (alive) setLoaded(true);
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
+  if (!loaded) return null;
+  return (
+    <div className="mb-4 flex flex-wrap items-center justify-center gap-2 rounded-xl border border-app bg-white/5 px-4 py-2 text-sm">
+      <Trophy size={16} className="text-amber-300" />
+      {rank ? (
+        <span>
+          あなたの順位：<span className="font-black text-amber-300">{rank}位</span>
+          <span className="text-muted">（最高精度順）</span>
+        </span>
+      ) : (
+        <span className="text-muted">まだランキングに記録がありません</span>
+      )}
+      <button
+        type="button"
+        onClick={() => {
+          window.location.hash = "leaderboard";
+        }}
+        className="font-black text-fuchsia-300 underline"
+      >
+        ランキングを見る
+      </button>
+    </div>
+  );
+}
+
 export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmVersusHooks; /** アーティストページからの深リンク (#rhythm/<曲ID>) で最初に選ぶ曲。無ければ無視。 */ initialSongId?: string } = {}) {
   const [phase, setPhase] = useState<Phase>("select");
   // 深リンクの曲が実在すれば、その曲のグループ・曲から始める。
@@ -265,6 +309,12 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
   }>({ ctx: null, clicks: [], deltas: [], timer: null, nextIndex: 0, mode: "auto" });
   /** 曲検索 (タイトル絞り込み)。 */
   const [query, setQuery] = useState("");
+  /** アーティスト検索 (アーティスト名で絞り込み)。 */
+  const [artistQuery, setArtistQuery] = useState("");
+  /** 曲の並べ替え。standard = 登録順、title = 五十音順。 */
+  const [sortMode, setSortMode] = useState<"standard" | "title" | "bpm" | "duration">("standard");
+  /** 曲リストのスクロール容器 (アーティスト切替時に先頭へ戻す)。 */
+  const songListRef = useRef<HTMLDivElement | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [showStart, setShowStart] = useState(false);
   const [hud, setHud] = useState({ score: 0, combo: 0, counts: emptyJudgeCounts() });
@@ -281,6 +331,11 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
    * 3=デコード失敗、4=形式が開けない。学校の PC でドライブが開けない
    * ときの切り分け用に表示する)。 */
   const [bgMvErrorCode, setBgMvErrorCode] = useState<number | null>(null);
+  /** 背景 MV の <video> の再マウント用キー (読み込み失敗時の 1 回だけの
+   * 再試行で使う。MvPlayer.tsx と同じ方針)。 */
+  const [bgMvVideoKey, setBgMvVideoKey] = useState(0);
+  /** 背景 MV の再試行を 1 回だけにしたか (曲ごと・開始ごとにリセット)。 */
+  const bgMvRetriedRef = useRef(false);
   /** 背景 MV が重くて自動停止した (フレーム時間が閾値を超過)。 */
   const [bgMvHeavy, setBgMvHeavy] = useState(false);
   /** 背景 MV の <video> (RhythmBgMv.tsx が描く)。同期は rAF ループで行う。 */
@@ -370,9 +425,34 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
   const songs = useMemo(() => rhythmSongsByGroup(group), [group]);
   const visibleSongs = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return songs;
-    return songs.filter((s) => s.title.toLowerCase().includes(q));
-  }, [songs, query]);
+    const list = !q
+      ? [...songs]
+      : songs.filter((s) => s.title.toLowerCase().includes(q));
+    // 並べ替え (standard = 登録順。ILLIT 等の曲順は人気順相当のため既定)。
+    if (sortMode === "title") list.sort((a, b) => a.title.localeCompare(b.title, "ja"));
+    else if (sortMode === "bpm") list.sort((a, b) => a.bpm - b.bpm);
+    else if (sortMode === "duration") list.sort((a, b) => a.durationSec - b.durationSec);
+    return list;
+  }, [songs, query, sortMode]);
+  /** アーティスト一覧 (検索で絞り込み。選択中のアーティストは検索に
+   * 合わなくても先頭に残し、今どこにいるか分かるようにする)。 */
+  const visibleGroups = useMemo(() => {
+    const all = (Object.keys(RHYTHM_GROUPS) as RhythmGroup[]).map((g) => ({
+      g,
+      meta: RHYTHM_GROUPS[g],
+      count: rhythmSongsByGroup(g).length,
+    }));
+    const q = artistQuery.trim().toLowerCase();
+    if (!q) return all;
+    const hit = all.filter(
+      ({ meta }) => meta.label.toLowerCase().includes(q) || meta.artist.toLowerCase().includes(q),
+    );
+    if (!hit.some(({ g }) => g === group)) {
+      const cur = all.find(({ g }) => g === group);
+      if (cur) return [cur, ...hit];
+    }
+    return hit;
+  }, [artistQuery, group]);
   const song = rhythmSongById(songId) ?? RHYTHM_SONGS[0];
   /** mvLibrary の曲 ID (リズムの曲 ID は ILLIT だけ素の ID なので変換する)。 */
   const mvSongId = rhythmMvSongId(song.id, song.group);
@@ -844,6 +924,9 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
     finishedRef.current = false;
     lastJudgeRef.current = null;
     // 背景 MV の重さ監視をリセットする (前回の自動停止を引き継がない)。
+    // 失敗フラグもリセットする (同じ曲の「はじめから」でも読み込み直す。
+    // 曲を変えたときだけのリセットだと、一時的な失敗のあと同曲の
+    // 再スタートで MV が出ないままになる)。
     bgMvHeavyRef.current = false;
     bgMvHeavyWindowsRef.current = 0;
     bgMvFrameSumRef.current = 0;
@@ -851,6 +934,10 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
     bgMvLastFrameRef.current = 0;
     bgMvFrameIndexRef.current = 0;
     setBgMvHeavy(false);
+    setBgMvFailed(false);
+    setBgMvErrorCode(null);
+    bgMvRetriedRef.current = false;
+    setBgMvVideoKey(0);
     setHud({ score: 0, combo: 0, counts: emptyJudgeCounts() });
     // 対戦モード: 全員が同じ時刻に始まるよう、startAt まで待つ。
     // 音源の読み込みはこの待ち時間の間に終わっているため、開始が遅れない。
@@ -1024,8 +1111,16 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
 
   /** 背景 MV の読み込み失敗 (video.error.code を残して切り分けに使う)。
    * code: 2=ネットワーク (ドライブが開けない・上限ロック)、
-   * 3=デコード失敗、4=形式が開けない。 */
+   * 3=デコード失敗、4=形式が開けない。
+   * 1 回目はすぐ読み込み直す (一時的な失敗の救済。MvPlayer.tsx と同じ
+   * 方針。リズム側はプレビュー iframe への切替が背景として使えないため
+   * 再読込のみ)。2 回目も失敗したら通常背景に切り替える。 */
   const handleBgMvError = useCallback(() => {
+    if (!bgMvRetriedRef.current) {
+      bgMvRetriedRef.current = true;
+      setBgMvVideoKey((k) => k + 1);
+      return;
+    }
     const code = bgMvVideoRef.current?.error?.code ?? null;
     setBgMvErrorCode(code);
     setBgMvFailed(true);
@@ -1124,10 +1219,15 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
       const approach = APPROACH_MS[chart.difficulty] / (sabActive ? sab.speedMult : 1);
       const sabShake = !!sab && now < sab.shakeUntilMs;
       const bgMv = bgMvActiveRef.current;
-      // 背景 MV が有効なときはキャンバスの背景を塗らない (映像が透ける)。
-      // レーンは半透明にして映像を見せつつ、ノーツの視認性を保つ。
-      // MV が無い・OFF・失敗・重さ停止のときは従来通り不透明に塗る。
-      if (!bgMv) {
+      // 背景 MV が有効なときは毎フレーム消してから描く (映像が透ける)。
+      // 消さないと半透明のレーン塗り (rgba 0.5) がフレームごとに積み重なり、
+      // 7 フレームほどでほぼ不透明 (1 - 0.5^7 ≒ 0.99) になって映像が
+      // 見えなくなる。ノーツの残像 (軌跡) と判定ポップアップの残像も
+      // 同じ原因で残り続ける。MV が無い・OFF・失敗・重さ停止のときは
+      // 従来通り不透明に塗る (塗ること自体が消去になる)。
+      if (bgMv) {
+        ctx.clearRect(0, 0, FIELD_W, FIELD_H);
+      } else {
         ctx.fillStyle = "#0b0b18";
         ctx.fillRect(0, 0, FIELD_W, FIELD_H);
       }
@@ -1505,6 +1605,8 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
     setBgMvHeavy(false);
     bgMvHeavyRef.current = false;
     bgMvHeavyWindowsRef.current = 0;
+    bgMvRetriedRef.current = false;
+    setBgMvVideoKey(0);
   }, [songId]);
 
   // 歌詞の先読み (同期歌詞がある曲だけ。rAF ループから行番号を読む)。
@@ -1589,17 +1691,38 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
           </a>
         </div>
 
-        {/* グループタブ */}
-        <div className="mb-3 flex gap-2">
-          {(Object.keys(RHYTHM_GROUPS) as RhythmGroup[]).map((g) => {
-            const meta = RHYTHM_GROUPS[g];
-            const count = rhythmSongsByGroup(g).length;
+        {/* アーティスト選択 (28組をグリッド表示。横1列のタブでは
+            折り返さず画面外にはみ出し、未選択がグレーに見えたため作り直し。
+            0曲のアーティストだけ「近日追加」で選べない表示にする) */}
+        <div className="mb-2 flex items-center gap-2">
+          <label htmlFor="rhythm-artist-search" className="shrink-0 text-xs font-bold text-muted">
+            アーティスト
+          </label>
+          <div className="relative min-w-0 flex-1">
+            <Search size={14} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted" />
+            <input
+              id="rhythm-artist-search"
+              type="search"
+              value={artistQuery}
+              onChange={(e) => setArtistQuery(e.target.value)}
+              placeholder="アーティスト名で検索…"
+              aria-label="アーティスト名で検索"
+              className="w-full rounded-xl border border-app bg-white/5 py-2 pl-8 pr-3 text-sm font-bold outline-none placeholder:text-muted focus:border-fuchsia-400/60"
+            />
+          </div>
+          <span className="shrink-0 text-[11px] text-muted">{visibleGroups.length}組</span>
+        </div>
+        <div className="mb-3 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4" role="group" aria-label="アーティスト選択">
+          {visibleGroups.map(({ g, meta, count }) => {
             const active = group === g;
+            const empty = count === 0;
             return (
               <button
                 key={g}
                 type="button"
-                disabled={count === 0}
+                disabled={empty}
+                aria-pressed={active}
+                title={empty ? "まだ曲がありません" : `${meta.label}（${count}曲）`}
                 onClick={() => {
                   stopPreview();
                   setGroup(g);
@@ -1607,21 +1730,37 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
                   setQuery("");
                   const first = rhythmSongsByGroup(g)[0];
                   if (first) setSongId(first.id);
+                  songListRef.current?.scrollTo({ top: 0 });
                 }}
-                className={`rounded-full px-4 py-2 text-sm font-bold transition-all ${
+                className={`flex items-center gap-2 rounded-xl border px-3 py-2.5 text-left transition-all ${
                   active
-                    ? "text-white shadow"
-                    : "border border-app bg-white/5 hover:bg-white/10"
-                } ${count === 0 ? "opacity-50" : ""}`}
-                style={active ? { background: meta.gradient } : undefined}
+                    ? "border-fuchsia-400/70 bg-fuchsia-500/15 ring-2 ring-fuchsia-400/70"
+                    : empty
+                      ? "cursor-not-allowed border-app bg-white/5 opacity-50"
+                      : "border-app bg-white/10 hover:bg-white/15"
+                }`}
               >
-                {meta.label}
-                {count === 0 && <span className="ml-1 text-[10px]">近日追加</span>}
-                {count > 0 && <span className="ml-1 text-[10px] opacity-80">{count}曲</span>}
+                <span className="h-8 w-1.5 shrink-0 rounded-full" style={{ background: meta.gradient }} aria-hidden />
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-sm font-black">{meta.label}</span>
+                  <span className="block text-[11px] text-muted">
+                    {empty ? "近日追加" : `${count}曲`}
+                  </span>
+                </span>
+                {active && (
+                  <span className="flex shrink-0 items-center gap-0.5 text-[11px] font-black text-fuchsia-300">
+                    <Check size={14} /> 選択中
+                  </span>
+                )}
               </button>
             );
           })}
         </div>
+        {visibleGroups.length === 0 && (
+          <div className="mb-3 rounded-2xl border border-app bg-white/5 p-4 text-center text-sm text-muted">
+            「{artistQuery}」に合うアーティストがありません。
+          </div>
+        )}
 
         {loadError && (
           <div className="mb-3 rounded-xl border border-red-400/40 bg-red-500/10 px-4 py-2 text-sm font-bold text-red-300">
@@ -1635,17 +1774,34 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
           </div>
         ) : (
           <>
-            {/* 曲検索 */}
-            <div className="mb-2">
+            {/* 曲検索 + 並べ替え (アーティスト内検索・五十音順など。曲が多い
+                アーティストでも目的の曲へすぐたどり着けるようにする) */}
+            <div className="mb-2 flex gap-2">
               <input
                 type="search"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder="曲名で検索…"
                 aria-label="曲名で検索"
-                className="w-full rounded-xl border border-app bg-white/5 px-4 py-2.5 text-sm font-bold outline-none placeholder:text-muted focus:border-fuchsia-400/60"
+                className="min-w-0 flex-1 rounded-xl border border-app bg-white/5 px-4 py-2.5 text-sm font-bold outline-none placeholder:text-muted focus:border-fuchsia-400/60"
               />
+              <select
+                value={sortMode}
+                onChange={(e) => setSortMode(e.target.value as typeof sortMode)}
+                aria-label="曲の並べ替え"
+                className="shrink-0 rounded-xl border border-app bg-white/5 px-3 py-2.5 text-sm font-bold outline-none focus:border-fuchsia-400/60"
+              >
+                <option value="standard">登録順</option>
+                <option value="title">五十音順</option>
+                <option value="bpm">BPM順</option>
+                <option value="duration">短い順</option>
+              </select>
             </div>
+            <p className="mb-2 text-[11px] text-muted">
+              {songs.length}曲中 {visibleSongs.length}曲を表示
+              {query ? `（「{query}」で検索中）` : ""}
+              {sortMode !== "standard" ? "・並べ替え中" : ""}
+            </p>
 
             {/* 曲リスト */}
             {visibleSongs.length === 0 ? (
@@ -1658,7 +1814,7 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
             <p className="mb-2 text-[11px] text-muted">
               各曲の ▶ ボタンでサビを15秒試聴できます（試聴中は ■ で停止）。
             </p>
-            <div className="mb-4 space-y-2">
+            <div ref={songListRef} className="mb-4 max-h-[480px] space-y-2 overflow-y-auto rounded-2xl pr-1">
               {visibleSongs.map((s) => {
                 const meta = RHYTHM_GROUPS[s.group];
                 const active = s.id === songId;
@@ -1673,6 +1829,8 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
                       stopPreview();
                       setSongId(s.id);
                     }}
+                    onDoubleClick={() => void startGame()}
+                    title="ダブルクリックでスタート"
                     className={`flex min-w-0 flex-1 items-center gap-3 rounded-2xl border p-3 text-left transition-all ${
                       active
                         ? "border-fuchsia-400/60 bg-fuchsia-500/10"
@@ -1716,6 +1874,17 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
                   >
                     {previewing ? <Square size={16} /> : <Play size={16} />}
                   </button>
+                  {active && (
+                    <button
+                      type="button"
+                      onClick={() => void startGame()}
+                      disabled={phase === "loading"}
+                      aria-label={`${s.title}でスタート`}
+                      className="flex h-11 shrink-0 items-center gap-1 rounded-full bg-fuchsia-500 px-3 text-xs font-black text-white shadow hover:bg-fuchsia-400 active:scale-[0.98] disabled:opacity-60"
+                    >
+                      <Play size={14} /> スタート
+                    </button>
+                  )}
                   </div>
                 );
               })}
@@ -1819,6 +1988,13 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
               </div>
             )}
 
+            {/* 判定調整・Bluetooth・キー設定 (ふだん使わない設定は折りたたみ、
+                スタートボタンまでのスクロールを短くする。音量・歌詞・MVは外に残す) */}
+            <details className="mb-4 rounded-2xl border border-app bg-white/5 px-4 py-3">
+              <summary className="cursor-pointer text-xs font-bold">
+                判定調整・Bluetooth・キー設定
+              </summary>
+              <div className="pt-3">
             {/* 判定タイミング調整 */}
             <div
               className="mb-4 rounded-2xl border border-app bg-white/5 px-4 py-3"
@@ -2032,6 +2208,9 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
               {keybindMsg && <p className="mt-1 text-[11px] font-bold text-amber-300">{keybindMsg}</p>}
             </div>
 
+              </div>
+            </details>
+
             <button
               type="button"
               onClick={() => void startGame()}
@@ -2045,6 +2224,46 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
               キーボード <b className="text-white">{laneKeys.map(formatLaneKey).join(" ")}</b> で叩く・レーンをタップ/クリックでもOK
               ・Escでポーズ
             </p>
+            {/* 常時表示のスタートバー (曲が多いアーティストでも一番下まで
+                スクロールせずに始められる。難易度もここで切り替えられる) */}
+            {song && charts && (
+              <div className="sticky bottom-0 z-20 mt-4">
+                <div className="card flex flex-wrap items-center gap-2 p-3 shadow-lg">
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-sm font-black">{song.title}</div>
+                    <div className="text-[11px] text-muted">
+                      {RHYTHM_GROUPS[song.group].label}・
+                      {RHYTHM_DIFFICULTIES.find((d) => d.id === difficulty)?.label} Lv.
+                      {charts[difficulty].level}
+                    </div>
+                  </div>
+                  <div className="flex gap-1" role="group" aria-label="難易度（クイック切替）">
+                    {RHYTHM_DIFFICULTIES.map((d) => (
+                      <button
+                        key={d.id}
+                        type="button"
+                        onClick={() => setDifficulty(d.id)}
+                        aria-pressed={difficulty === d.id}
+                        className={`rounded-full px-2.5 py-1.5 text-xs font-black ${
+                          difficulty === d.id ? "text-white" : "border border-app bg-white/5"
+                        }`}
+                        style={difficulty === d.id ? { background: d.color } : undefined}
+                      >
+                        {d.label}
+                      </button>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void startGame()}
+                    disabled={phase === "loading" || !song}
+                    className="flex items-center gap-1.5 rounded-full bg-fuchsia-500 px-5 py-2.5 text-sm font-black text-white shadow-lg shadow-fuchsia-500/30 transition-all hover:bg-fuchsia-400 active:scale-[0.98] disabled:opacity-60"
+                  >
+                    <Play size={16} /> スタート
+                  </button>
+                </div>
+              </div>
+            )}
           </>
         )}
       </div>
@@ -2141,6 +2360,7 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
             </div>
           ))}
         </div>
+        <MyRhythmRank />
         <div className="flex gap-2">
           <button
             type="button"
@@ -2213,6 +2433,7 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
         {/* 背景 MV (MV がある曲・設定 ON のときだけ。映像のみ・音声なし)。
             canvas の背面に敷き、暗いオーバーレイでノーツを見やすくする。 */}
         <RhythmBgMv
+          key={bgMvVideoKey}
           videoRef={bgMvVideoRef}
           src={bgMvUrl}
           active={bgMvActive}

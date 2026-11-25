@@ -1,6 +1,7 @@
 import { prisma } from "@/lib/prisma";
 import { hasServerPermission, canViewChannel } from "@/lib/permissions";
-import { getRaisedHands } from "@/lib/stageHands";
+import { getRaisedHands, lowerHand } from "@/lib/stageHands";
+import { isUserInVoiceChannel } from "@/lib/voiceRooms";
 
 export type StageUser = {
   id: string;
@@ -110,12 +111,26 @@ export async function buildStageState(
   const speakers = await getStageSpeakers(serverId, channelId, ownerId);
   const speakerIds = new Set(speakers.map((s) => s.id));
   const hands = getRaisedHands(channelId);
-  const handUserIds = hands.map((h) => h.userId);
+  // 2026-11-24 1341 #15: 退出・切断・キック後に挙手だけ最大 10 分残る
+  // 幽霊を出さない。挙手はボイス参加者のみ可能 (raise ルートで在籍を
+  // 403 チェック) ため、在籍者以外は表示から外すと同時に Map からも
+  // 下げておく (次回以降の取得にも残らない)。leave／切断／グループ
+  // キックはいずれも voiceRooms から外す経路のため、在籍フィルタ1か所で
+  // 3経路をまとめて覆える。isUserInVoiceChannel は global._voiceRooms が
+  // 無い環境では true を返す (fail-open) ため、その場合は何も落とさない。
+  // なお server.js (素の node 起動・ts-node 無し) から TS の lowerHand を
+  // require できないため、server.js 側への呼び出し追加は行わない。
+  const presentHands: typeof hands = [];
+  for (const h of hands) {
+    if (isUserInVoiceChannel(channelId, h.userId)) presentHands.push(h);
+    else lowerHand(channelId, h.userId);
+  }
+  const handUserIds = presentHands.map((h) => h.userId);
   const handUsers = handUserIds.length
     ? await prisma.user.findMany({ where: { id: { in: handUserIds } }, select: userSelect })
     : [];
   const handById = new Map(handUsers.map((u) => [u.id, u]));
-  const raisedHands = hands
+  const raisedHands = presentHands
     .filter((h) => handById.has(h.userId) && !speakerIds.has(h.userId))
     .map((h) => {
       const u = handById.get(h.userId)!;
@@ -134,7 +149,7 @@ export async function buildStageState(
     isSpeaker: speakerIds.has(me),
     isModerator: opts.isModerator,
     isOwner: opts.isOwner,
-    handRaised: hands.some((h) => h.userId === me),
+    handRaised: presentHands.some((h) => h.userId === me),
   };
 }
 
@@ -149,6 +164,39 @@ export async function broadcastStageSpeakers(serverId: string, channelId: string
       channelId,
       speakers: speakers.map((s) => s.id),
     });
+    // E4 (196S P1 C-P1-4) 根本修正：昇格・降格時にサーバー側の発言可否キャッシュ
+    // (socket.data.voiceCanSpeak) も同期する。join 時と toggle-audio 時にしか
+    // 更新されないため、降格した聴衆が voice:audio-level を送り続けられた。
+    // getStageSpeakers の返す集合 (オーナー＋MANAGE_CHANNELS＋StageSpeaker 行) は
+    // server.js の canSpeakInVoiceChannel と同じ定義のため、そのまま使える。
+    // 降格した人の voiceRooms 側 audio も false にし、voice:audio-changed を
+    // 送って全クライアントの表示も揃える。昇格した人はキャッシュだけ更新し、
+    // マイクのオン／オフは本人の操作に任せる (勝手にオンにしない)。
+    const speakerIds = new Set(speakers.map((s) => s.id));
+    const room = io.sockets?.adapter?.rooms?.get(`voice:${channelId}`) as Set<string> | undefined;
+    if (room) {
+      const voiceRooms = (global as any)._voiceRooms as
+        | Map<string, Map<string, { userId: string; audio: boolean }>>
+        | undefined;
+      const voiceRoom = voiceRooms?.get(channelId);
+      for (const socketId of room) {
+        const sock = io.sockets?.sockets?.get(socketId);
+        if (!sock || typeof sock.data?.userId !== "string") continue;
+        const canSpeak = speakerIds.has(sock.data.userId);
+        sock.data.voiceCanSpeak = canSpeak;
+        if (!canSpeak) {
+          const participant = voiceRoom?.get(socketId);
+          if (participant && participant.audio) {
+            participant.audio = false;
+            io.to(`voice:${channelId}`).emit("voice:audio-changed", {
+              socketId,
+              userId: participant.userId,
+              audio: false,
+            });
+          }
+        }
+      }
+    }
   } catch (err) {
     console.error("[broadcastStageSpeakers] failed", err);
   }

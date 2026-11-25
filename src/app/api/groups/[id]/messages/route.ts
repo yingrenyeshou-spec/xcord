@@ -41,6 +41,11 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
   if (!(await ensureMember(params.id, session.user.id))) {
     return NextResponse.json({ error: "このグループのメンバーではありません" }, { status: 403 });
   }
+  // 2026-11-24 1341 #6: 自分がブロックした送信者のメッセージは一覧に出さない
+  // (検索ルートと同じ片方向除外。around の対象・前後も同じ条件)。
+  const blocks = await prisma.block.findMany({ where: { blockerId: session.user.id }, select: { blockedId: true } });
+  const blockedIds = blocks.map((b) => b.blockedId);
+  const notBlockedSender = blockedIds.length > 0 ? { senderId: { notIn: blockedIds } } : {};
   // P0-7: カーソルページング（チャンネルと同じ契約）。
   // `before=<ISO時刻>` でそれより前の 50 件を新しい順に取り、時系列に反転して返す。
   // 従来の `asc + take: 200` は最古の 200 件しか返さなかった。
@@ -59,7 +64,7 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
     // notExpiredWhere() を AND する。期限切れなら target が null になり
     // 下の [] 返却に流れる (前後 12/13 件のクエリと同じ条件)。
     const target = await prisma.groupMessage.findFirst({
-      where: { id: aroundParam, AND: [notExpiredWhere()] },
+      where: { id: aroundParam, ...notBlockedSender, AND: [notExpiredWhere()] },
       select: { id: true, conversationId: true, createdAt: true },
     });
     if (!target || target.conversationId !== params.id) return NextResponse.json([]);
@@ -71,6 +76,7 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
     const older = await prisma.groupMessage.findMany({
       where: {
         conversationId: params.id,
+        ...notBlockedSender,
         OR: [{ createdAt: { lt: target.createdAt } }, { createdAt: target.createdAt, id: { lte: target.id } }],
         AND: [notExpiredWhere()],
       },
@@ -81,6 +87,7 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
     const newer = await prisma.groupMessage.findMany({
       where: {
         conversationId: params.id,
+        ...notBlockedSender,
         OR: [{ createdAt: { gt: target.createdAt } }, { createdAt: target.createdAt, id: { gt: target.id } }],
         AND: [notExpiredWhere()],
       },
@@ -94,6 +101,7 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
   const messages = await prisma.groupMessage.findMany({
     where: {
       conversationId: params.id,
+      ...notBlockedSender,
       // 複合カーソル (createdAt, id)。同一ミリ秒のメッセージが複数あると
       // createdAt だけでは境界が欠落するため、beforeId があれば第2キーにする。
       ...(beforeDate
@@ -177,10 +185,16 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   const mentionedUsernames = new Set(extractMentions(content, { specialMentionsEnabled: true }));
   const recipients = (conversation?.members || []).filter((m) => m.userId !== session.user.id);
   // ブロック関係のあるメンバーには通知を送らない（送信者をブロックしている／送信者にブロックされている）。
-  // メンション通知も同じ除外。未読バッジの更新も送らない。
-  // 2026-11-22 0741 #22: 送信者をミュートしたメンバーにもプッシュが届いて
-  // いたため、ミュートも同じ除外に入れる。
+  // メンション通知も同じ除外。
+  // 2026-11-22 0741 #22: 送信者をミュートしたメンバーにもプッシュ通知が届いて
+  // いたため、ミュートは通知 (pushNotification) の除外に入れる。
+  // 2026-11-24 1341 #8: ただしミュートは通知の抑制だけで、未読バッジの
+  // ライブ更新 (pushUnreadChanged) とソケット配信 (pushGroupMessage) からは
+  // 外さない。「通知のON/OFFと未読数は別物」のため、未読・配信の対象は
+  // ブロック除外だけにする。ミュートも blockedUserIds に混ぜていた従来の
+  // 書き方はやめ、2つの集合に分ける。
   const blockedUserIds = new Set<string>();
+  const mutedUserIds = new Set<string>();
   if (recipients.length > 0) {
     const recipientIds = recipients.map((m) => m.userId);
     const blocks = await prisma.block.findMany({
@@ -199,9 +213,12 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
       where: { muterId: { in: recipientIds }, mutedId: session.user.id },
       select: { muterId: true },
     });
-    for (const m of mutes) blockedUserIds.add(m.muterId);
+    for (const m of mutes) mutedUserIds.add(m.muterId);
   }
-  const notifyTargets = recipients.filter((m) => !blockedUserIds.has(m.userId));
+  // 通知 push の対象: ブロック＋ミュートを除外。
+  const notifyTargets = recipients.filter((m) => !blockedUserIds.has(m.userId) && !mutedUserIds.has(m.userId));
+  // 未読バッジ更新・ソケット配信の対象: ブロックだけ除外 (ミュートは含める)。
+  const unreadTargets = recipients.filter((m) => !blockedUserIds.has(m.userId));
   await Promise.all(
     notifyTargets
       .filter((m) => {
@@ -223,9 +240,13 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
 
   // レスポンスとソケット配信は復号したものを使う (暗号文をクライアントに返さない)。
   const view = decryptMessages([msg])[0];
-  pushGroupMessage(params.id, view);
+  // 2026-11-24 1341 #6: ソケット配信はブロック関係のあるメンバーへ届けない。
+  // 部屋全体への emit だと除外できないため、送信者＋ブロック関係の無い
+  // メンバー各人の user:<id> 部屋へ送る (全ソケットが接続時に参加済み。
+  // 画面側の onNew は id で重複除去するため、送信者本人の他タブも安全)。
+  pushGroupMessage(params.id, view, [session.user.id, ...unreadTargets.map((m) => m.userId)]);
   // 通知設定に関わらず、メンバー全員の未読バッジを更新させる(通知のON/OFFと未読数は別物)。
-  // ただしブロック関係のあるメンバーには送らない。
-  pushUnreadChanged(notifyTargets.map((m) => m.userId), { kind: "group", conversationId: params.id });
+  // ただしブロック関係のあるメンバーには送らない (ミュートは送る。#8 参照)。
+  pushUnreadChanged(unreadTargets.map((m) => m.userId), { kind: "group", conversationId: params.id });
   return NextResponse.json(view);
 }

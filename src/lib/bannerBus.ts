@@ -37,10 +37,14 @@ export type BannerItem = BannerItemInput & {
   id: number;
   count: number;
   expiresAt: number;
+  /** 追加された時刻 (ms)。sticky の上限（BANNER_STICKY_MAX_MS）の判定に使う */
+  createdAt: number;
 };
 
 export const BANNER_AUTO_DISMISS_MS = 7000;
 export const BANNER_MAX_VISIBLE = 3;
+/** sticky バナーもこの時間を超えたら消す（「ずっと残る」防止。5分）。 */
+export const BANNER_STICKY_MAX_MS = 5 * 60 * 1000;
 /** 短命バナーの表示時間の下限 (ms)。TopBannerCenter の期限チェックは 500ms 間隔。 */
 export const BANNER_MIN_DISMISS_MS = 500;
 /** dismissMs の上限 (ms)。長すぎる指定は通常バナーと同じ扱いにはしない。 */
@@ -104,13 +108,13 @@ export function coalescePush(items: BannerItem[], input: BannerItemInput, now: n
   if (existing) {
     return items.map((t) =>
       t.id === existing.id
-        ? { ...t, ...input, count: t.count + 1, expiresAt }
+        ? { ...t, ...input, count: t.count + 1, expiresAt, createdAt: now }
         : t
     );
   }
   const next: BannerItem[] = [
     ...items,
-    { ...input, id: nextId, count: 1, expiresAt },
+    { ...input, id: nextId, count: 1, expiresAt, createdAt: now },
   ];
   if (next.length <= BANNER_MAX_VISIBLE) return next;
   // 上限超え: 古い非 sticky を1枚落とす。全部 sticky なら古いものから落とす（バナーが画面を埋めないため）
@@ -119,7 +123,9 @@ export function coalescePush(items: BannerItem[], input: BannerItemInput, now: n
   return next;
 }
 
-/** 期限切れ（非 sticky のみ）を落とす */
+/** 期限切れを落とす。非 sticky は expiresAt、sticky は作成から5分で消える */
 export function pruneExpired(items: BannerItem[], now: number): BannerItem[] {
-  return items.filter((t) => t.sticky || t.expiresAt > now);
+  return items.filter((t) =>
+    t.sticky ? now - t.createdAt < BANNER_STICKY_MAX_MS : t.expiresAt > now
+  );
 }

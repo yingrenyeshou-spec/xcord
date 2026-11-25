@@ -2,7 +2,8 @@
 import { useEffect } from "react";
 import { getSocket, reconnectSocket } from "@/lib/socket";
 import { refreshUnreadSoon } from "@/lib/unreadSync";
-import { pushBanner } from "@/lib/bannerBus";
+import { pushBanner, BANNER_EVENTS } from "@/lib/bannerBus";
+import { closeOsNotification, showOsNotification } from "@/lib/osNotify";
 import { setDnd } from "@/lib/dndState";
 import { playUiSound } from "@/lib/uiSounds";
 import { isFighterScreenActive } from "@/lib/fighterNet";
@@ -139,19 +140,15 @@ export default function RealtimeConnector({
     // 「取り込み中」の間は、バナーとデスクトップ通知を出さない(赤バッジと未読は通常どおり更新する)
     const muted = () => currentStatus === "dnd";
 
-    const showOsNotification = (title: string, body: string, tag?: string, href?: string) => {
-      if (typeof window === "undefined" || !("Notification" in window) || Notification.permission !== "granted") return;
-      // 画面を見ている時はバナーで十分。バックグラウンドの時だけOS通知を出す
-      if (document.visibilityState === "visible" && document.hasFocus()) return;
-      try {
-        const n = new Notification(title, { body, tag });
-        n.onclick = () => {
-          window.focus();
-          if (href) window.location.assign(href);
-          n.close();
-        };
-      } catch {}
+    // 2026-11-24 calls-persist N-3: OS 通知は osNotify 経由で参照を保持する。
+    // バナー消去（×・タップ・DMページの markRead）時に同じタグの OS 通知も
+    // close() する。着信 OS 通知は GlobalCallManager の clearIncoming が閉じる。
+    const onBannerDismiss = (e: Event) => {
+      const tag = (e as CustomEvent<{ tag?: string }>).detail?.tag;
+      if (tag) closeOsNotification(tag);
     };
+    window.addEventListener(BANNER_EVENTS.dismiss, onBannerDismiss);
+    window.addEventListener("app:toast-dismiss", onBannerDismiss);
 
     const handler = (n: any) => {
       // 通知が届いたら、赤バッジ(メッセージ・通知・サーバー)を即時に再取得する
@@ -350,6 +347,8 @@ export default function RealtimeConnector({
       s.off("fighter:start", onFighterStart);
       window.removeEventListener("presence:visibility-changed", onVisibilityChanged as EventListener);
       window.removeEventListener("presence:status-changed", onStatusChanged as EventListener);
+      window.removeEventListener(BANNER_EVENTS.dismiss, onBannerDismiss);
+      window.removeEventListener("app:toast-dismiss", onBannerDismiss);
       document.removeEventListener("visibilitychange", onVisible);
       window.removeEventListener("focus", onFocus);
       window.removeEventListener("pointerdown", askPermissionOnce);

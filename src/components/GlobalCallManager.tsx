@@ -11,6 +11,7 @@ import {
   type IncomingCallInfo,
 } from "@/lib/bannerBus";
 import { startRingtone, stopRingtone } from "@/lib/ringtone";
+import { closeOsNotification, showOsNotification } from "@/lib/osNotify";
 
 // アプリ全体で発着信を検知するグローバルマネージャ。layout に1つだけ配置する。
 // 着信表示は全画面共通の上部バナー（TopBannerCenter）にした。
@@ -24,10 +25,20 @@ import { startRingtone, stopRingtone } from "@/lib/ringtone";
 // (DMページの call() は DMCallLog の POST を先に行うため、そちらも
 // isCallActive() で事前に弾く。POST だけ先行すると呼び出しログだけ残る。)
 let activeCallIdForGuard: string | null = null;
+// 2026-11-24 calls-persist A: フルスクリーン内の FullscreenCallBar が
+// DM通話中であること・相手名を読むためのモジュール変数（id と対で同期）。
+let activeCallNameForGuard: string | null = null;
 
 /** 現在 DM通話中かどうか (発信ガード用)。 */
 export function isCallActive(): boolean {
   return !!activeCallIdForGuard;
+}
+
+/** 現在の DM通話の情報（フルスクリーン内バー用）。state を持たないため
+ * マウント時に取りこぼした着信・通話も読める。 */
+export function getDmCallInfo(): { active: boolean; partnerName?: string; callId?: string } {
+  if (!activeCallIdForGuard) return { active: false };
+  return { active: true, partnerName: activeCallNameForGuard ?? undefined, callId: activeCallIdForGuard };
 }
 
 export default function GlobalCallManager() {
@@ -38,7 +49,7 @@ export default function GlobalCallManager() {
   const pathname = usePathname();
   const inGames = pathname?.startsWith("/games") ?? false;
   const [incoming, setIncoming] = useState<IncomingCallInfo | null>(null);
-  const [activeCall, setActiveCall] = useState<{ callId: string; partnerUserId: string; partnerName: string; video: boolean; autoStart: boolean } | null>(null);
+  const [activeCall, setActiveCall] = useState<{ callId: string; partnerUserId: string; partnerName: string; video: boolean; autoStart: boolean; isCaller: boolean } | null>(null);
   // onIncoming は meId 依存の effect 内で登録されるため、state を直接見ると
   // マウント時の古い値を掴む。最新の通話状態は ref 経由で見る。
   const incomingRef = useRef(incoming);
@@ -68,6 +79,9 @@ export default function GlobalCallManager() {
     // キャンセルが新しい着信のバナー・着信音を消さないようにする）
     const current = incomingRef.current;
     if (callId && current?.callId && current.callId !== callId) return;
+    // 2026-11-24 calls-persist N-3: 着信バナーと一緒に OS ネイティブ通知も閉じる。
+    if (current?.callId) closeOsNotification(`call-${current.callId}`);
+    if (callId) closeOsNotification(`call-${callId}`);
     setIncoming(null);
     clearIncomingCall(callId);
     stopRingtone();
@@ -105,11 +119,14 @@ export default function GlobalCallManager() {
       emitIncomingCall(info);
       startRingtone(info.callId);
       if (typeof window !== "undefined") {
+        // 2026-11-24 calls-persist N-3: OS 通知は osNotify 経由で参照を保持し、
+        // clearIncoming で close() できるようにする。
         if ("Notification" in window && document.hidden && Notification.permission === "granted") {
-          new Notification(`${data?.fromName || "だれか"} から着信`, {
-            body: data?.video ? "ビデオ通話の着信です" : "音声通話の着信です",
-            tag: `call-${data?.callId || "incoming"}`,
-          });
+          showOsNotification(
+            `${data?.fromName || "だれか"} から着信`,
+            data?.video ? "ビデオ通話の着信です" : "音声通話の着信です",
+            `call-${data?.callId || "incoming"}`,
+          );
         }
         navigator.vibrate?.([180, 120, 180, 120, 260]);
       }
@@ -140,10 +157,42 @@ export default function GlobalCallManager() {
     s.on("call:incoming", onIncoming);
     s.on("call:cancelled", onCancelled);
     s.on("call:declined", onDeclined);
+    // 2026-11-24 calls-persist C-1: サーバーが call:cancel / call:decline
+    // を検証で捨てた時のフィードバック。捨てられた場合、相手の着信バナーは
+    // 70秒バックストップまで残る。PATCH end で DMCallLog を終わらせると
+    // サーバーが両者へ dm:call-log (phase=end) を送り、相手側の
+    // GlobalCallManager が着信バナーを消す（ログが無い場合は PATCH が
+    // 404 になり、その時はトーストで発信者へ知らせる）。
+    const onCancelFailed = ({ callId, to }: any = {}) => {
+      if (!callId || !to) return;
+      fetch(`/api/dm/${to}/call`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ callId, action: "end", status: "cancelled" }),
+      }).then((r) => {
+        if (!r.ok) {
+          window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "通話の終了を相手に伝えられませんでした（相手側はまもなく自動で消えます）", kind: "discord" } }));
+        }
+      }).catch(() => {
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "通話の終了を相手に伝えられませんでした（相手側はまもなく自動で消えます）", kind: "discord" } }));
+      });
+    };
+    const onDeclineFailed = ({ callId, to }: any = {}) => {
+      if (!callId || !to) return;
+      fetch(`/api/dm/${to}/call`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ callId, action: "end", status: "declined" }),
+      }).catch(() => {});
+    };
+    s.on("call:cancel-failed", onCancelFailed);
+    s.on("call:decline-failed", onDeclineFailed);
     return () => {
       s.off("call:incoming", onIncoming);
       s.off("call:cancelled", onCancelled);
       s.off("call:declined", onDeclined);
+      s.off("call:cancel-failed", onCancelFailed);
+      s.off("call:decline-failed", onDeclineFailed);
     };
   }, [meId]);
 
@@ -191,9 +240,11 @@ export default function GlobalCallManager() {
   // へ知らせる。サイドバーのミュート／スピーカーミュートはボイスチャンネル用
   // のため、DM通話中は無効化して DM通話のマイクが止まらないようにする。
   useEffect(() => {
-    window.dispatchEvent(new CustomEvent("app:dm-call-state", { detail: { active: !!activeCall } }));
+    // 2026-11-24 calls-persist A: フルスクリーン内バーへ相手名・callId も送る。
+    window.dispatchEvent(new CustomEvent("app:dm-call-state", { detail: { active: !!activeCall, partnerName: activeCall?.partnerName, callId: activeCall?.callId } }));
     // 2026-11-22 05:41 #12: 二重発信ガード用のモジュール変数も同期する。
     activeCallIdForGuard = activeCall?.callId ?? null;
+    activeCallNameForGuard = activeCall?.partnerName ?? null;
   }, [activeCall]);
 
   // 発信側から呼ばれるグローバルイベント(DMページから起動)
@@ -209,10 +260,19 @@ export default function GlobalCallManager() {
         window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "通話中です。現在の通話を終了してから発信してください", kind: "discord" } }));
         return;
       }
-      setActiveCall({ ...next, autoStart: true });
+      setActiveCall({ ...next, autoStart: true, isCaller: true });
     };
     window.addEventListener("app:start-call", handler);
     return () => window.removeEventListener("app:start-call", handler);
+  }, []);
+
+  // 2026-11-24 calls-persist A: フルスクリーン内バーからの終了要求。
+  // activeCall を null にすると CallModal がアンマウントされ、その
+  // クリーンアップが endCall()（call:leave 送信＋メディア停止）を呼ぶ。
+  useEffect(() => {
+    const onEndReq = () => setActiveCall(null);
+    window.addEventListener("app:call-end-request", onEndReq);
+    return () => window.removeEventListener("app:call-end-request", onEndReq);
   }, []);
 
   // バナー（フルスクリーン内のホスト含む）からの応答・拒否要求
@@ -268,7 +328,7 @@ export default function GlobalCallManager() {
         body: JSON.stringify({ callId: target.callId, action: "answer" }),
       });
     } catch {}
-    setActiveCall({ callId: target.callId, partnerUserId: target.from, partnerName: target.fromName, video: target.video, autoStart: true });
+    setActiveCall({ callId: target.callId, partnerUserId: target.from, partnerName: target.fromName, video: target.video, autoStart: true, isCaller: false });
     clearIncoming(target.callId);
   };
   const declineCall = async () => {
@@ -296,6 +356,7 @@ export default function GlobalCallManager() {
           partnerName={activeCall.partnerName}
           video={activeCall.video}
           autoStart={activeCall.autoStart}
+          isCaller={activeCall.isCaller}
           floating={inGames}
           onEnd={() => setActiveCall(null)}
         />
@@ -341,9 +402,24 @@ export async function startOutgoingCall(toUserId: string, toName: string, video:
         window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: (data as any)?.error || "通話中です。現在の通話を終了してから発信してください", kind: "discord" } }));
         throw new Error("already-in-call");
       }
+      // 2026-11-24 calls-persist D-14: 409 以外の !res.ok（403 非フレンド／
+      // ブロック、429、500）でもフォールバック発信しない。サーバーは
+      // 通話できない相手への invite を捨てるため、フォールバックすると
+      // 相手に届かないのに発信側だけ「呼び出し中…」が60秒続く空呼び出しに
+      // なる。throw し、呼び出し元が通話開始失敗として扱う。
+      if (!res.ok) {
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: (data as any)?.error || "通話を開始できませんでした", kind: "discord" } }));
+        throw new Error("call-start-failed");
+      }
       if (data?.callId) callId = data.callId;
     } catch (e) {
-      if (e instanceof Error && e.message === "already-in-call") throw e;
+      if (e instanceof Error && (e.message === "already-in-call" || e.message === "call-start-failed")) throw e;
+      // 2026-11-24 calls-persist D-14: ネットワークエラー等で POST の成否が
+      // 不明な場合もフォールバック発信しない（POST がサーバー側で成功して
+      // いた場合、ログだけ残り相手は70秒バックストップで消える。空呼び出し
+      // よりはましなため throw する）。
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "通話を開始できませんでした", kind: "discord" } }));
+      throw new Error("call-start-failed");
     }
   }
   if (!callId) callId = [myUserId, toUserId].sort().join("-") + "-" + Date.now();

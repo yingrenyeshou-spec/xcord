@@ -23,6 +23,7 @@
 // 既存の実績「小金持ち」「成金」を解除できるようにしている。
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import TopBannerCenter from "@/components/TopBannerCenter";
+import FullscreenCallBar from "@/components/FullscreenCallBar";
 import { updateScoreRecord, resetClickerRecord } from "@/lib/gameStats";
 import {
   ASCENSION_BONUS_PER_COUNT,
@@ -2614,6 +2615,8 @@ export default function ClickerGame() {
     <div ref={rootRef} className={`space-y-3 select-none ${isFullscreen ? "h-full overflow-y-auto bg-slate-950 p-4" : ""}`}>
       {/* フルスクリーン中の着信・DM・通知バナー用ホスト（通常時は描画しない） */}
       <TopBannerCenter placement="fullscreen" />
+      {/* 2026-11-24 calls-persist A: フルスクリーン中の通話ミニバー（ボイス／DM通話の操作用。通話中のみ描画） */}
+      <FullscreenCallBar />
       {/* ヘッダー: 演出トグル + 全画面ボタン */}
       <div className="flex items-center justify-between gap-2">
         <span className="text-sm font-black text-white inline-flex items-center gap-1.5">🪙 クリッカー</span>

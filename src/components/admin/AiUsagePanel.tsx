@@ -26,7 +26,9 @@ function providerLabel(p: string) {
 // 目安上限に対する使用率、レート制限発生数を表示し、既定プロバイダ・手動切替・
 // 使用量に応じた自動フェイルオーバーの設定を行うパネル。
 export default function AiUsagePanel() {
-  const { data, mutate, isLoading } = useSWR("/api/admin/ai", fetcher, { refreshInterval: 20000 });
+  // LIGHT-2 (2026-11-24): 使用量の表示は 60 秒ごとに更新で十分
+  // (ソケットではなく管理画面の数値表示。20 秒では定常リクエストが多い)。
+  const { data, mutate, isLoading } = useSWR("/api/admin/ai", fetcher, { refreshInterval: 60000 });
   const [form, setForm] = useState<any>(null);
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState("");

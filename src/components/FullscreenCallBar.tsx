@@ -1,0 +1,140 @@
+"use client";
+import { useEffect, useRef, useState } from "react";
+import { Headphones, Mic, MicOff, Phone, PhoneOff, Video, VideoOff } from "lucide-react";
+import { useVoiceCall } from "@/contexts/VoiceCallContext";
+import { getDmCallInfo } from "@/components/GlobalCallManager";
+import { formatCallDuration } from "@/lib/voiceFormat";
+
+// フルスクリーン中の通話ミニバー。TopBannerCenter placement="fullscreen"
+// と同じ方式で、フルスクリーン要素内（FighterGame / FighterOnline /
+// ClickerGame の wrap 要素直下）に置くホスト。フルスクリーン中で、かつ
+// ホストがフルスクリーン要素の中にある時だけ描画する。
+// - サーバーボイス参加中: VoiceCallContext から状態を読み、ミュート／
+//   デフン／カメラ／切断をこの場で操作できる（VoiceStatusBar の
+//   フルスクリーン版。レイアウト層の VoiceStatusBar はフルスクリーン
+//   要素の外にあるため表示されない）。
+// - DM 1:1 通話中: GlobalCallManager が送る app:dm-call-state で相手名を
+//   受け取り、ミュート切替・終了は CallModal / GlobalCallManager へ
+//   イベント経由で依頼する（WebRTC の実体はあちらにあるため）。
+//   「通話画面」ボタンはフルスクリーンを抜けてフローティングの CallModal
+//   を見えるようにする。通話の接続自体はレイアウト層で維持されるため、
+//   このバーは表示層だけのもので、通話を切る・繋ぐことはしない
+//   （終了ボタンだけが app:call-end-request で終了を依頼する）。
+export default function FullscreenCallBar() {
+  const voice = useVoiceCall();
+  const hostRef = useRef<HTMLDivElement>(null);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [dmCall, setDmCall] = useState<{ active: boolean; partnerName?: string; callId?: string }>(() => getDmCallInfo());
+
+  useEffect(() => {
+    const updateFs = () => setIsFullscreen(!!document.fullscreenElement);
+    updateFs();
+    document.addEventListener("fullscreenchange", updateFs);
+    const onDmState = (e: Event) => {
+      const d = (e as CustomEvent<{ active?: boolean; partnerName?: string; callId?: string }>).detail;
+      setDmCall({ active: !!d?.active, partnerName: d?.partnerName, callId: d?.callId });
+    };
+    window.addEventListener("app:dm-call-state", onDmState);
+    return () => {
+      document.removeEventListener("fullscreenchange", updateFs);
+      window.removeEventListener("app:dm-call-state", onDmState);
+    };
+  }, []);
+
+  const shouldRender =
+    isFullscreen && !!hostRef.current && !!document.fullscreenElement?.contains(hostRef.current);
+  const showVoice = voice.joined && !!voice.channelId;
+  const showDm = dmCall.active;
+
+  return (
+    <div ref={hostRef} className="contents">
+      {shouldRender && (showVoice || showDm) && (
+        <div
+          className="fixed bottom-3 right-3 z-[310] flex flex-col items-end gap-2 pointer-events-auto"
+          role="region"
+          aria-label="フルスクリーン中の通話"
+        >
+          {showVoice && (
+            <div className="flex items-center gap-2 rounded-2xl bg-neutral-900/95 text-white shadow-2xl ring-1 ring-white/10 px-3 py-2 max-w-[calc(100vw-1.5rem)]">
+              <div className="min-w-0 pr-1">
+                <div className="text-[10px] text-white/60 leading-none">ボイス接続中・{formatCallDuration(voice.callElapsedSec)}</div>
+                <div className="text-sm font-medium truncate max-w-[120px]">{voice.channelName}</div>
+              </div>
+              <button
+                type="button"
+                onClick={voice.toggleAudio}
+                disabled={voice.pttEnabled}
+                className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 disabled:opacity-60 ${voice.audioEnabled ? "bg-white/10" : "bg-red-500 text-white"}`}
+                title={voice.audioEnabled ? "ミュート" : "ミュート解除"}
+              >
+                {voice.audioEnabled ? <Mic size={14} /> : <MicOff size={14} />}
+              </button>
+              <button
+                type="button"
+                onClick={voice.toggleDeafen}
+                className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 ${voice.deafened ? "bg-red-500 text-white" : "bg-white/10"}`}
+                title={voice.deafened ? "スピーカーミュートを解除" : "スピーカーをミュート"}
+              >
+                <Headphones size={14} className={voice.deafened ? "opacity-70" : ""} />
+              </button>
+              {!voice.stageAudience && (
+                <button
+                  type="button"
+                  onClick={voice.toggleVideo}
+                  className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 ${voice.videoEnabled ? "bg-emerald-500 text-white" : "bg-white/10 text-white/60"}`}
+                  title={voice.videoEnabled ? "カメラをオフ" : "カメラをオン"}
+                >
+                  {voice.videoEnabled ? <Video size={14} /> : <VideoOff size={14} />}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={voice.leave}
+                className="w-8 h-8 rounded-full bg-red-500 text-white flex items-center justify-center shrink-0"
+                title="切断"
+              >
+                <PhoneOff size={14} />
+              </button>
+            </div>
+          )}
+          {showDm && (
+            <div className="flex items-center gap-2 rounded-2xl bg-neutral-900/95 text-white shadow-2xl ring-1 ring-white/10 px-3 py-2 max-w-[calc(100vw-1.5rem)]">
+              <div className="min-w-0 pr-1">
+                <div className="text-[10px] text-white/60 leading-none">DM通話中</div>
+                <div className="text-sm font-medium truncate max-w-[120px]">{dmCall.partnerName || "通話相手"}</div>
+              </div>
+              <button
+                type="button"
+                onClick={() => window.dispatchEvent(new CustomEvent("app:call-toggle-mute-request"))}
+                className="w-8 h-8 rounded-full bg-white/10 flex items-center justify-center shrink-0"
+                title="マイクのミュート切替"
+              >
+                <Mic size={14} />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  try {
+                    if (document.fullscreenElement) void document.exitFullscreen();
+                  } catch {}
+                }}
+                className="h-8 px-2.5 rounded-full bg-white/10 text-xs font-bold flex items-center gap-1 shrink-0"
+                title="フルスクリーンを抜けて通話画面を表示"
+              >
+                <Phone size={13} /> 通話画面
+              </button>
+              <button
+                type="button"
+                onClick={() => window.dispatchEvent(new CustomEvent("app:call-end-request"))}
+                className="w-8 h-8 rounded-full bg-red-500 text-white flex items-center justify-center shrink-0"
+                title="通話終了 (相手にも伝わります)"
+              >
+                <PhoneOff size={14} />
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
