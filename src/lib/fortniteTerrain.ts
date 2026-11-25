@@ -4,7 +4,14 @@
 // heightAt はハイトマップ（値ノイズ＋スムージング済みグリッド）の
 // バイリニア補間で滑らかに返す。マップ端は低くして海／崖扱い。
 import { mulberry32 } from "./fortniteTypes";
-import type { Building, Prop, Vec3, World } from "./fortniteTypes";
+import type {
+  Building,
+  BuildingKind,
+  PoiDef,
+  Prop,
+  Vec3,
+  World,
+} from "./fortniteTypes";
 
 const SIZE = 2000;
 const HALF = 1000;
@@ -138,6 +145,73 @@ function makeHeightAt(grid: number[][]): (x: number, z: number) => number {
   };
 }
 
+/**
+ * POI定義（2026-11-25・POI班。設計書項目1）。
+ * 6か所に絞る（設計値。本家の18か所はマップ2000×2000・宝箱密度の都合で多すぎる）。
+ * kinds はそのPOIで使う建物テンプレートの候補（配置時にここから選ぶ）。
+ */
+const POI_DEFS: {
+  name: string;
+  theme: string;
+  accent: string;
+  kinds: BuildingKind[];
+}[] = [
+  { name: "デーモン・ドウジョウ", theme: "道場・高台", accent: "#c0392b", kinds: ["tower", "house", "house"] },
+  { name: "シー・ポートシティ", theme: "港町", accent: "#2f6fd0", kinds: ["warehouse", "house", "house", "shop"] },
+  { name: "マジック・モッセス", theme: "森の集落", accent: "#2e7d32", kinds: ["house", "house", "shop"] },
+  { name: "キャニオン・クロッシング", theme: "渓谷の商店街", accent: "#e67e22", kinds: ["shop", "shop", "house"] },
+  { name: "ホープフル・ハイツ", theme: "丘の住宅", accent: "#f1c40f", kinds: ["house", "house", "house"] },
+  { name: "シャイニング・スパン", theme: "大橋と詰所", accent: "#8e44ad", kinds: ["tower", "house", "shop"] },
+];
+
+/** POI同士の最小距離（m。設計書の配置ルール：300m以上離す）。 */
+const POI_MIN_DIST = 300;
+/** POI中心から建物を置く半径（m。設計書の配置ルール：60〜120m）。 */
+const POI_BUILDING_RADIUS_MIN = 60;
+const POI_BUILDING_RADIUS_MAX = 120;
+/** POIあたりの建物数（設計書の配置ルール：3〜6棟）。 */
+const POI_BUILDING_MIN = 3;
+const POI_BUILDING_MAX = 6;
+/** 建物同士の最小の隙間（m。旧配置と同じ 15m）。 */
+const BUILDING_GAP = 15;
+
+/** 建物テンプレートごとの寸法・階数・部屋数（設計書項目1）。 */
+function buildingSpecForKind(
+  kind: BuildingKind,
+  rng: () => number,
+): { w: number; d: number; floors: number; rooms: number } {
+  switch (kind) {
+    case "house": // 1〜2階・部屋2〜4・ドア開口部2
+      return {
+        w: 8 + rng() * 6,
+        d: 8 + rng() * 6,
+        floors: rng() < 0.5 ? 1 : 2,
+        rooms: 2 + Math.floor(rng() * 3),
+      };
+    case "shop": // 1階・開放的な店内・カウンター
+      return {
+        w: 10 + rng() * 6,
+        d: 8 + rng() * 4,
+        floors: 1,
+        rooms: 1 + Math.floor(rng() * 2),
+      };
+    case "tower": // 3階・屋上アクセス可
+      return {
+        w: 8 + rng() * 2,
+        d: 8 + rng() * 2,
+        floors: 3,
+        rooms: 3 + Math.floor(rng() * 3),
+      };
+    case "warehouse": // 大空間1室・荷物
+      return {
+        w: 14 + rng() * 4,
+        d: 10 + rng() * 4,
+        floors: 1,
+        rooms: 1,
+      };
+  }
+}
+
 /** 建物の外接円半径（重なり判定用）。 */
 function buildingRadius(b: Building): number {
   return Math.hypot(b.w, b.d) / 2;
@@ -148,28 +222,87 @@ export function createWorld(seed: number): World {
   const grid = buildHeightGrid(seed);
   const heightAt = makeHeightAt(grid);
 
-  // ---- 建物: 8〜10軒、箱型、重ならないように散らばせる ----
-  const buildingCount = 8 + Math.floor(rng() * 3); // 8..10
-  const buildings: Building[] = [];
-  for (let attempt = 0; attempt < 400 && buildings.length < buildingCount; attempt++) {
-    const w = 8 + rng() * 8; // 8〜16m
-    const d = 8 + rng() * 8; // 8〜16m
-    const floors = rng() < 0.5 ? 1 : 2;
-    const h = floors === 1 ? 6 + rng() * 2 : 8 + rng() * 2; // 1階 6〜8m、2階 8〜10m
-    const x = (rng() * 2 - 1) * 850;
-    const z = (rng() * 2 - 1) * 850;
-    const r = Math.hypot(w, d) / 2;
-    let ok = true;
-    for (const b of buildings) {
-      const dx = x - b.x;
-      const dz = z - b.z;
-      if (Math.hypot(dx, dz) < r + buildingRadius(b) + 15) {
-        ok = false;
-        break;
+  // ---- POI（6か所。中心同士は300m以上離す） ----
+  const pois: PoiDef[] = [];
+  for (const def of POI_DEFS) {
+    let x = 0;
+    let z = 0;
+    let placed = false;
+    for (let attempt = 0; attempt < 200 && !placed; attempt++) {
+      x = (rng() * 2 - 1) * 700;
+      z = (rng() * 2 - 1) * 700;
+      let ok = true;
+      for (const p of pois) {
+        if (Math.hypot(x - p.x, z - p.z) < POI_MIN_DIST) {
+          ok = false;
+          break;
+        }
       }
+      if (ok) placed = true;
     }
-    if (!ok) continue;
-    buildings.push({ x, z, w, d, h, rotY: rng() * Math.PI * 2, floors });
+    // 200回で置けなければ最後の候補をそのまま使う（6か所・1400×1400ではまず起きない）。
+    pois.push({ name: def.name, x, z, accent: def.accent, theme: def.theme });
+  }
+
+  // ---- 建物：POIごとに3〜6棟、POI中心から半径60〜120mに置く ----
+  // フェーズA＝見た目＋ルート配置のみ（当たり判定なし。壁はすり抜けられる）。
+  // 1棟あたりの箱数は少なくする（階数分の箱＋屋根＋看板＋段差1個。学校PCの描画負荷に注意）。
+  const buildings: Building[] = [];
+  for (let pi = 0; pi < POI_DEFS.length; pi++) {
+    const def = POI_DEFS[pi];
+    const poi = pois[pi];
+    const count =
+      POI_BUILDING_MIN +
+      Math.floor(rng() * (POI_BUILDING_MAX - POI_BUILDING_MIN + 1)); // 3..6
+    for (let attempt = 0; attempt < 200 && buildings.filter((b) => b.poi === poi.name).length < count; attempt++) {
+      const kind = def.kinds[Math.floor(rng() * def.kinds.length)];
+      const spec = buildingSpecForKind(kind, rng);
+      const h =
+        spec.floors === 1 ? 6 + rng() * 2 : spec.floors === 2 ? 8 + rng() * 2 : 10 + rng() * 2;
+      const ang = rng() * Math.PI * 2;
+      const rad =
+        POI_BUILDING_RADIUS_MIN +
+        rng() * (POI_BUILDING_RADIUS_MAX - POI_BUILDING_RADIUS_MIN);
+      const x = clamp(poi.x + Math.cos(ang) * rad, -950, 950);
+      const z = clamp(poi.z + Math.sin(ang) * rad, -950, 950);
+      const r = Math.hypot(spec.w, spec.d) / 2;
+      let ok = true;
+      for (const b of buildings) {
+        const dx = x - b.x;
+        const dz = z - b.z;
+        if (Math.hypot(dx, dz) < r + buildingRadius(b) + BUILDING_GAP) {
+          ok = false;
+          break;
+        }
+      }
+      if (!ok) continue;
+      // 低い段差（ポーチ）：建物の正面に1mの段を1個置く。マントル（最大1.2m）で
+      // 登れるため、POIの建物にマントルの出番を作る（前提班からの申し送り）。
+      // 段の高さは 1.0m（7割）か 0.6m（3割）。
+      const stepH = rng() < 0.7 ? 1.0 : 0.6;
+      buildings.push({
+        x,
+        z,
+        w: spec.w,
+        d: spec.d,
+        h,
+        rotY: rng() * Math.PI * 2,
+        floors: spec.floors,
+        poi: poi.name,
+        kind,
+        rooms: spec.rooms,
+        accent: poi.accent,
+        steps: [
+          {
+            dx: 0,
+            dz: spec.d / 2 + 1.5,
+            w: Math.min(4, spec.w * 0.5),
+            d: 3,
+            h: stepH,
+          },
+        ],
+      });
+    }
   }
 
   // ---- プロップ ----
@@ -200,6 +333,9 @@ export function createWorld(seed: number): World {
       const z = (rng() * 2 - 1) * 940;
       if (insideBuilding(x, z, 3)) continue;
       if (tooCloseToProp(x, z, minDist)) continue;
+      // プロップHP（1502項目10）：収穫対象（木・岩・車）だけHPを持つ。
+      const propHp =
+        kind === "tree" ? 150 : kind === "rock" ? 150 : kind === "car" ? 200 : undefined;
       props.push({
         kind,
         x,
@@ -208,11 +344,15 @@ export function createWorld(seed: number): World {
         scale: scaleLo + rng() * (scaleHi - scaleLo),
         rotY: rng() * Math.PI * 2,
         ...(harvestMaterial ? { harvestMaterial, harvestAmount } : {}),
+        ...(propHp !== undefined ? { hp: propHp, maxHp: propHp } : {}),
       });
       placed++;
     }
   };
   // 合計 222 個（上限 250 個以下）。木 120 / 岩 40 / 車 12 / 低木 50。
+  // プロップHP（1502項目10）：木150・岩150・車200。収穫1ヒットで50減り、
+  // 0になると壊れて消える（木=3ヒットで30素材・岩=3ヒットで30素材・
+  // 車=4ヒットで60素材）。低木は収穫対象外のためHPなし。
   placeProps("tree", 120, 0.8, 1.4, "wood", 10, 4);
   placeProps("rock", 40, 0.7, 1.6, "brick", 10, 4);
   placeProps("car", 12, 0.9, 1.1, "metal", 15, 6);
@@ -241,10 +381,11 @@ export function createWorld(seed: number): World {
     lootSpots.push({ x, y: heightAt(x, z) + 0.5, z });
   }
 
-  // ---- 宝箱スポット: 15点。各建物に1個ずつ＋残りを野外に ----
+  // ---- 宝箱スポット：POIごとに4〜8個＋野外15個＝約50か所 ----
+  // （設計書項目2。旧15か所から増やす。スポットごとの出現率50%は
+  // エンジン側の createGame で適用する。ここでは候補スポットの位置だけ決める。）
   const chestSpots: Vec3[] = [];
-  for (const b of buildings) {
-    if (chestSpots.length >= 15) break;
+  const placeChestInBuilding = (b: Building): void => {
     // 建物内部（回転を考慮したローカル座標）
     const lx = (rng() * 2 - 1) * (b.w / 2 - 1.5);
     const lz = (rng() * 2 - 1) * (b.d / 2 - 1.5);
@@ -253,8 +394,25 @@ export function createWorld(seed: number): World {
     const x = clamp(b.x + lx * cos - lz * sin, -950, 950);
     const z = clamp(b.z + lx * sin + lz * cos, -950, 950);
     chestSpots.push({ x, y: heightAt(x, z) + 0.5, z });
+  };
+  for (const poi of pois) {
+    const poiBuildings = buildings.filter((b) => b.poi === poi.name);
+    if (poiBuildings.length === 0) continue;
+    const count = 4 + Math.floor(rng() * 5); // 4..8
+    for (let i = 0; i < count; i++) {
+      placeChestInBuilding(
+        poiBuildings[Math.floor(rng() * poiBuildings.length)],
+      );
+    }
   }
   while (chestSpots.length < 15) {
+    // POIが1つも建物を持てなかった場合の保険（まず起きない）。
+    const x = (rng() * 2 - 1) * 900;
+    const z = (rng() * 2 - 1) * 900;
+    chestSpots.push({ x, y: heightAt(x, z) + 0.5, z });
+  }
+  // 野外15個。
+  for (let i = 0; i < 15; i++) {
     const x = (rng() * 2 - 1) * 900;
     const z = (rng() * 2 - 1) * 900;
     chestSpots.push({ x, y: heightAt(x, z) + 0.5, z });
@@ -274,6 +432,7 @@ export function createWorld(seed: number): World {
     heightAt,
     props,
     buildings,
+    pois,
     lootSpots,
     chestSpots,
     busFrom,

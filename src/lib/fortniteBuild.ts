@@ -117,6 +117,10 @@ export function canPlacePiece(
   if (!owner.buildMode) {
     return false;
   }
+  // エディット中は置けない（本家仕様。エディット中は撃てないのと同じ扱い）。
+  if (owner.editing) {
+    return false;
+  }
   // 生きていないと置けない。
   if (!owner.alive) {
     return false;
@@ -169,6 +173,71 @@ export function placePiece(
   };
   state.pieces.push(piece);
   return piece;
+}
+
+/**
+ * カメラの壁すり抜け防止用：建築ピースの当たり判定（2102 #3）。
+ * 描画・射線（rayHitPiece）と同じ位置にピースがあるものとして判定する。
+ * 中心 (gx*4, baseY + level*4 + 2, gz*4)、壁・階段は 4×4×4 の箱、
+ * 床・屋根は 4×0.3×4 の薄い板。壁・階段は上下に 0.3m の余裕を取り、
+ * 床・屋根は薄いため上下 ±0.5m の帯で判定する（カメラレイのサンプリング
+ * 間隔 0.5m で見逃さないため）。水平方向は 0.5m の余裕を取る
+ * （建物判定と同じ）。baseY はピースのあるセルの地形高。
+ * エディットで穴が開いた壁も箱のまま遮る（穴抜けは射線のみの扱い。
+ * カメラが穴を通り抜けて外へ出るより、引き寄せられる方が安全なため）。
+ */
+export function pieceBlocksPoint(
+  piece: BuildPiece,
+  baseY: number,
+  x: number,
+  y: number,
+  z: number,
+): boolean {
+  const cx = piece.gx * 4;
+  const cz = piece.gz * 4;
+  const cy = baseY + piece.level * 4 + 2;
+  if (Math.abs(x - cx) > 2.5 || Math.abs(z - cz) > 2.5) return false;
+  if (piece.type === "floor" || piece.type === "roof") {
+    return y >= cy - 0.5 && y <= cy + 0.5;
+  }
+  return y >= cy - 2.3 && y <= cy + 2.3;
+}
+export const EDIT_RANGE = 5;
+
+/**
+ * エディット対象：自分の壁ピースで最も近いもの（前方にあるもの）。
+ * 他人のピースは編集できない（ソロでは自分のものだけ）。
+ * 壁以外（床・階段・屋根）は第1弾の対象外。
+ */
+export function findEditTarget(
+  state: GameState,
+  owner: FighterState,
+): BuildPiece | null {
+  const fx = -Math.sin(owner.yaw);
+  const fz = -Math.cos(owner.yaw);
+  let best: BuildPiece | null = null;
+  let bestD = Infinity;
+  for (const p of state.pieces) {
+    if (p.type !== "wall" || p.ownerId !== owner.id) continue;
+    const dx = p.gx * 4 - owner.pos.x;
+    const dz = p.gz * 4 - owner.pos.z;
+    const d = Math.hypot(dx, dz);
+    if (d > EDIT_RANGE || d >= bestD) continue;
+    // 前方にあるものだけ（真横・真後ろは対象外。至近距離 1m 未満は例外）。
+    if (d >= 1 && (dx * fx + dz * fz) / d < 0.3) continue;
+    best = p;
+    bestD = d;
+  }
+  return best;
+}
+
+/**
+ * ピースの穴の開閉を反転し、新しい edited を返す。
+ * true = 1タイル分の穴が開いている（窓・出入口として使える）。
+ */
+export function togglePieceEdit(piece: BuildPiece): boolean {
+  piece.edited = !piece.edited;
+  return piece.edited;
 }
 
 /**
