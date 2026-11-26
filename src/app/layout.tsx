@@ -10,6 +10,7 @@ import IllitBgmPlayer from "@/components/IllitBgmPlayer";
 // 経由の next/dynamic)。本体ファイルは音楽ボタン班が編集中のため触らない。
 // BGM プレイヤー (IllitBgmPlayer) は自動再生の開始が遅れるため静的のまま。
 import GlobalMusicMiniPlayerLazy from "@/components/GlobalMusicMiniPlayerLazy";
+import GgSansFontLoader from "@/components/GgSansFontLoader";
 
 // X寄りの英数字と、Discordで崩れにくい日本語本文の両方を安っぽく見せない構成にする。
 const appFont = Inter({
@@ -67,6 +68,9 @@ export default async function RootLayout({ children }: { children: React.ReactNo
     <html lang="ja" className="dark">
       <body className={`${appFont.variable} ${jpFont.variable}`}>
         <Providers>
+          {/* N-06: gg sans を base64 経由で FontFace API に登録（.woff2 は
+              push-files で送れないため。詳細は src/lib/ggSansFontLoader.ts）。 */}
+          <GgSansFontLoader />
           {children}
           {session?.user ? <IllitBgmPlayer /> : null}
           {/* どこでも音楽を操作できるミニプレイヤー (/music・ゲーム中も常駐)。

@@ -3771,42 +3771,12 @@ html[data-ui-mode="hybrid"] .server-rail {
   border-radius: 1px;
 }
 
-/* ------- N-06: gg sans（ユーザー提供の実ファイル。Discordモード限定で使用） ------- */
-@font-face {
-  font-family: "gg sans";
-  src: url("/fonts/ggsans-normal-400.woff2") format("woff2");
-  font-weight: 400;
-  font-style: normal;
-  font-display: swap;
-}
-@font-face {
-  font-family: "gg sans";
-  src: url("/fonts/ggsans-normal-500.woff2") format("woff2");
-  font-weight: 500;
-  font-style: normal;
-  font-display: swap;
-}
-@font-face {
-  font-family: "gg sans";
-  src: url("/fonts/ggsans-normal-600.woff2") format("woff2");
-  font-weight: 600;
-  font-style: normal;
-  font-display: swap;
-}
-@font-face {
-  font-family: "gg sans";
-  src: url("/fonts/ggsans-normal-700.woff2") format("woff2");
-  font-weight: 700;
-  font-style: normal;
-  font-display: swap;
-}
-@font-face {
-  font-family: "gg sans";
-  src: url("/fonts/ggsans-normal-800.woff2") format("woff2");
-  font-weight: 800;
-  font-style: normal;
-  font-display: swap;
-}
+/* ------- N-06: gg sans（ユーザー提供の実ファイル。Discordモード限定で使用） -------
+   @font-face は使わない。push-files は UTF-8 テキストしか送れず .woff2
+   バイナリは main へ送れないため、public/fonts/*.woff2.b64（base64）を
+   src/lib/ggSansFontLoader.ts が fetch→デコード→FontFace API で登録する。
+   /fonts/*.woff2 への参照をここに残すと本番で 404 になるので置かないこと。
+   適用範囲は従来通り html[data-ui-mode="discord"] と .discord-surface。 */
 
 /* ------- ベースラインフォントチューニング ------- */
 html[data-ui-mode="discord"] {
