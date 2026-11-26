@@ -12,6 +12,7 @@ import {
   findTableauDest,
   isSafeToCollect,
 } from "@/lib/solitaireAuto";
+import type { SolAutoMove } from "@/lib/solitaireAuto";
 
 // ソリティア (クロンダイク・ソロ)。ローカルのみ。
 // - 52 枚・場 7 列 (1〜7 枚・一番上だけ表向き)・組札 4 つ (同じマークで A→K)
@@ -19,15 +20,20 @@ import {
 // - 山札はイージー (1 枚引き) / ハード (3 枚引き) を切替可 (切り替えると新しいゲーム)。
 //   イージーは配り直し無制限、ハードは配り直し 2 回まで (3 パス分)
 // - 操作: タップで選んでタップで置く (タップ移動が基本・スマホ対応)、
-//   デスクトップはドラッグ＆ドロップ可、ダブルタップで組札へ自動送り
+//   デスクトップはドラッグ＆ドロップ可。イージーはカードのシングルクリックで
+//   自動配置 (組札優先・曖昧なときは置かない)、ハードはドラッグのみで自動配置なし。
+//   山札をめくった直後の自動配置もイージーのみ。
+// - 効果音は WebAudio 合成 (MarioBros3.tsx と同じ方式。音声ファイルは使わない)。
+//   サウンドボタンで ON/OFF (localStorage に保存)。
 // - スコア (Microsoft Solitaire 準拠): 山札→場 +5 / 山札→組札 +10 / 場→組札 +10 /
 //   カードをめくる +5 / 組札→場 -15 / 配り直し -100 (1 枚引き)・-20 (3 枚引き)
 //   (0 未満にはならない)
-// - 戦績はハブ共通の gameStats に集計する (勝ち・放棄=負けとも reportGameResult
-//   で送る)。画面内の勝率はハブの戦績タブと同一の数字になる。
+// - 戦績はハブ共通の gameStats に集計する (勝ちだけ reportGameResult で送る。
+//   途中でやめても敗戦には数えない)。画面内の勝率はハブの戦績タブと同一の数字になる。
 // - クリアで reportGameResult("solitaire", "win", { record: { key: "solitaire:time", value: 秒数, lowerIsBetter: true } })
 //   タイマーは開始時刻 (Date.now()) からの実経過で計測する (1 秒刻みの加算ではない)。
-// - ダブルクリック／ダブルタップの組札自動送りは 600ms 以内の重複実行を 1 回にまとめる
+// - ダブルクリック／ダブルタップの自動送りはイージーのみ (ハードは無効)。
+//   600ms 以内の重複実行を 1 回にまとめる
 //   (click×2 + dblclick の両方が発火してもスコア・手数が 2 重に数えられない)。
 
 const SUITS = ["spade", "heart", "diamond", "club"] as const;
@@ -52,6 +58,85 @@ const PIPS: Record<number, [number, number][]> = {
   9: [[30, 26], [70, 26], [30, 38], [70, 38], [50, 50], [30, 62], [70, 62], [30, 74], [70, 74]],
   10: [[30, 26], [70, 26], [50, 32], [30, 38], [70, 38], [30, 62], [70, 62], [50, 68], [30, 74], [70, 74]],
 };
+
+// ---- 効果音 (WebAudio の短い合成音。MarioBros3.tsx の方式にならう。音声ファイルは使わない) ----
+let solAudioCtx: AudioContext | null = null;
+
+function ensureSolAudio(): AudioContext | null {
+  try {
+    if (typeof window === "undefined") return null;
+    if (!solAudioCtx) {
+      const AC =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!AC) return null;
+      solAudioCtx = new AC();
+    }
+    if (solAudioCtx.state === "suspended") void solAudioCtx.resume();
+    return solAudioCtx;
+  } catch {
+    return null;
+  }
+}
+
+function solTone(
+  ctx: AudioContext,
+  freq: number,
+  dur: number,
+  type: OscillatorType,
+  vol: number,
+  slideTo?: number,
+  delay = 0,
+) {
+  try {
+    const t0 = ctx.currentTime + delay;
+    const o = ctx.createOscillator();
+    const g = ctx.createGain();
+    o.type = type;
+    o.frequency.setValueAtTime(freq, t0);
+    if (slideTo !== undefined) o.frequency.exponentialRampToValueAtTime(Math.max(1, slideTo), t0 + dur);
+    g.gain.setValueAtTime(vol, t0);
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+    o.connect(g);
+    g.connect(ctx.destination);
+    o.start(t0);
+    o.stop(t0 + dur + 0.02);
+  } catch {
+    /* 音が出なくても遊べる */
+  }
+}
+
+type SolSfx = "place" | "foundation" | "flip" | "draw" | "win" | "error" | "undo";
+
+/** 効果音 1 つ分を鳴らす (ctx は ensureSolAudio() 済みのもの)。 */
+function playSolSfx(ctx: AudioContext, name: SolSfx) {
+  switch (name) {
+    case "place":
+      solTone(ctx, 520, 0.07, "triangle", 0.15, 380);
+      break;
+    case "foundation":
+      solTone(ctx, 660, 0.06, "triangle", 0.15);
+      solTone(ctx, 880, 0.09, "triangle", 0.15, undefined, 0.06);
+      break;
+    case "flip":
+      solTone(ctx, 300, 0.09, "sine", 0.12, 720);
+      break;
+    case "draw":
+      solTone(ctx, 420, 0.06, "sine", 0.12, 940);
+      break;
+    case "undo":
+      solTone(ctx, 500, 0.08, "sine", 0.12, 300);
+      break;
+    case "win":
+      [523, 659, 784, 1047].forEach((f, i) =>
+        solTone(ctx, f, 0.14, "triangle", 0.16, undefined, i * 0.09),
+      );
+      break;
+    case "error":
+      solTone(ctx, 140, 0.12, "square", 0.07, 110);
+      break;
+  }
+}
 
 type CardT = { id: number; suit: Suit; rank: number; faceUp: boolean };
 type GameState = { tableau: CardT[][]; foundations: CardT[][]; stock: CardT[]; waste: CardT[] };
@@ -223,15 +308,37 @@ function CardView(props: {
       </div>
       <div className="absolute inset-0 flex items-center justify-center">
         {isFace ? (
+          // 絵札 (J・Q・K) は肖像画風の額縁デザインにする (バッジ風はやめる)。
+          // 二重の額縁の中に大きなランク文字とスートを重ね、本物のトランプの
+          // コートカードらしい見た目にする。
           <div
-            className={`flex flex-col items-center rounded-md border px-1.5 py-0.5 sm:px-2 sm:py-1 ${
-              red ? "border-red-200 bg-red-50" : "border-slate-200 bg-slate-50"
+            className={`absolute inset-x-[15%] top-[22%] bottom-[22%] flex flex-col items-center justify-center rounded-[3px] border-2 ${
+              red
+                ? "border-red-400/80 bg-gradient-to-b from-red-50 via-white to-red-100/80"
+                : "border-slate-400/80 bg-gradient-to-b from-slate-50 via-white to-slate-100/80"
             }`}
           >
-            <span className="text-xl sm:text-3xl font-black leading-none">
+            <span
+              className={`absolute inset-[3px] rounded-[2px] border ${
+                red ? "border-red-300/70" : "border-slate-300/70"
+              }`}
+              aria-hidden
+            />
+            <span className="absolute left-1 top-0.5 text-[9px] leading-none sm:text-xs" aria-hidden>
+              {SUIT_SYMBOL[card.suit]}
+            </span>
+            <span className="absolute right-1 bottom-0.5 text-[9px] leading-none sm:text-xs" aria-hidden>
+              {SUIT_SYMBOL[card.suit]}
+            </span>
+            <span
+              className="text-2xl sm:text-4xl font-black leading-none"
+              style={{ fontFamily: "Georgia, 'Times New Roman', serif" }}
+            >
               {RANK_LABEL[card.rank]}
             </span>
-            <span className="text-base sm:text-2xl leading-none">{SUIT_SYMBOL[card.suit]}</span>
+            <span className="mt-0.5 text-xl sm:text-3xl leading-none">
+              {SUIT_SYMBOL[card.suit]}
+            </span>
           </div>
         ) : card.rank === 1 ? (
           <span className="text-2xl sm:text-4xl">{SUIT_SYMBOL[card.suit]}</span>
@@ -268,6 +375,28 @@ export default function Solitaire() {
   const [started, setStarted] = useState(false);
   const [sel, setSel] = useState<Selection | null>(null);
   const [notice, setNotice] = useState("");
+  // 効果音 ON/OFF (localStorage に保存。既定 ON)。
+  const [soundOn, setSoundOn] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem("xcord.solitaire.sound") !== "0";
+    } catch {
+      return true;
+    }
+  });
+  const soundOnRef = useRef(soundOn);
+  useEffect(() => {
+    soundOnRef.current = soundOn;
+  }, [soundOn]);
+  // フルスクリーン表示中か (fullscreenchange で追う)。
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  useEffect(() => {
+    const onFs = () =>
+      setIsFullscreen(typeof document !== "undefined" && !!document.fullscreenElement);
+    if (typeof document !== "undefined") document.addEventListener("fullscreenchange", onFs);
+    return () => {
+      if (typeof document !== "undefined") document.removeEventListener("fullscreenchange", onFs);
+    };
+  }, []);
   const [history, setHistory] = useState<Snapshot[]>([]);
   const [bestSec, setBestSec] = useState<number | null>(() => {
     const v = loadStats().records["solitaire:time"];
@@ -406,14 +535,48 @@ export default function Solitaire() {
     }
   };
 
+  /** 効果音を鳴らす (OFF なら何もしない。AudioContext がなければ何もしない)。 */
+  const playSfx = (name: SolSfx) => {
+    if (!soundOnRef.current) return;
+    const ctx = ensureSolAudio();
+    if (ctx) playSolSfx(ctx, name);
+  };
+
+  /** サウンド ON/OFF を切り替える (ON にした直後は確認の音を鳴らす)。 */
+  const toggleSound = () => {
+    const nv = !soundOnRef.current;
+    soundOnRef.current = nv;
+    setSoundOn(nv);
+    try {
+      localStorage.setItem("xcord.solitaire.sound", nv ? "1" : "0");
+    } catch {
+      /* 保存できなくても遊べる */
+    }
+    if (nv) playSfx("place");
+  };
+
+  /** フルスクリーンの入・切 (失敗したらお知らせする)。 */
+  const toggleFullscreen = () => {
+    try {
+      if (typeof document === "undefined") return;
+      if (document.fullscreenElement) {
+        void document.exitFullscreen();
+      } else {
+        void document.documentElement.requestFullscreen();
+      }
+    } catch {
+      setNotice("フルスクリーンにできませんでした");
+    }
+  };
+
   const pushHistory = () => {
-    setHistory((h) => [...h.slice(-199), { game: cloneGame(game), score, moves, redealsLeft }]);
+    // Undo の上限は撤廃 (実質無制限。1 手ぶんは 52 枚の小さいオブジェクトだけなので
+    // 数百手でもメモリは問題にならない)。
+    setHistory((h) => [...h, { game: cloneGame(game), score, moves, redealsLeft }]);
   };
 
   const newGame = (draw: DrawCount) => {
-    // 進行中のゲームをやめる場合は敗戦としてハブにも送る (未着手・クリア済みは数えない)。
-    // これで画面内の勝率とハブの戦績タブが一致する。
-    if (started && phase === "playing") reportGameResult("solitaire", "lose");
+    // 進行中のゲームをやめても戦績には数えない (本家と同じ。勝ちだけ数える)。
     setDrawCount(draw);
     setGame(dealGame());
     setScore(0);
@@ -451,6 +614,7 @@ export default function Solitaire() {
     setFlipped(null);
     setDrew(null);
     setNotice("1 手戻しました");
+    playSfx("undo");
   };
 
   /** 選択中のカード (場の並びは先頭から末尾まで全部)。 */
@@ -467,6 +631,7 @@ export default function Solitaire() {
   /** クリア時の共通処理 (戦績記録・ベスト更新は 1 回だけ)。 */
   const onWin = () => {
     setPhase("won");
+    playSfx("win");
     if (!reportedRef.current) {
       reportedRef.current = true;
       const finalSec = elapsedSeconds();
@@ -532,6 +697,8 @@ export default function Solitaire() {
     setHint(null);
     setHintStock(false);
     ensureStarted();
+    playSfx(dest.type === "foundation" ? "foundation" : "place");
+    if (flippedId != null) playSfx("flip");
     if (next.foundations.every((f) => f.length === 13)) {
       onWin();
     }
@@ -572,6 +739,7 @@ export default function Solitaire() {
           : "山札を配り直しました (スコア -100)",
       );
       ensureStarted();
+      playSfx("draw");
       return;
     }
     pushHistory();
@@ -581,13 +749,18 @@ export default function Solitaire() {
       const c = next.stock.pop()!;
       next.waste.push({ ...c, faceUp: true });
     }
-    // めくったカードは置ける場所があれば自動で置く (組札優先・安全なものだけ、
+    // めくったカードはイージーのみ自動で置く (組札優先・安全なものだけ、
     // 次に置ける場の列が 1 つだけのとき。置けなければ捨て札に残る)。
+    // ハードはドラッグのみで自動配置なし (本家と同じ)。
     // カスケードする (置いたことで次の捨て札が置けるようになればそれも置く)。
-    const placed = autoPlaceWaste(next);
+    const placed =
+      drawCount === 1
+        ? autoPlaceWaste(next)
+        : { game: next, moved: [] as SolAutoMove[], scoreDelta: 0 };
     const finalGame = placed.game;
     setGame(finalGame);
     setDrew({ ids: next.waste.slice(-n).map((c) => c.id), at: Date.now() });
+    playSfx("draw");
     if (placed.moved.length > 0) {
       setLastMove({ ids: placed.moved.map((m) => m.card.id), at: Date.now() });
       setScore((s) => Math.max(0, s + placed.scoreDelta));
@@ -605,28 +778,38 @@ export default function Solitaire() {
   };
 
   /** 選択中 (または指定) のカード 1 枚を置ける場所へ自動で送る
-   * (ダブルクリック／ダブルタップ用)。組札に入れば組札へ、ダメなら
-   * 置ける場の列が 1 つだけ (または裏向きカードがめくれる列が 1 つだけ)
-   * のときはそこへ。どこにも置けなければ何もしない。
+   * (イージーのシングルクリック／ダブルクリック／ダブルタップ用)。
+   * ハードはドラッグのみで自動配置なし (本家と同じ) ため false を返す。
+   * 組札に入れば組札へ、ダメなら置ける場の列が 1 つだけ (または裏向きカードが
+   * めくれる列が 1 つだけ) のときはそこへ。どこにも置けなければ false。
    * click×2 と dblclick の両方が発火する (ブラウザ仕様) ため、同じカードへの
-   * 600ms 以内の 2 回目の呼び出しは無視する。無視しないとスコア・手数が 2 重に数えられる。 */
-  const autoPlace = (from: Selection) => {
+   * 600ms 以内の 2 回目の呼び出しは無視する。無視しないとスコア・手数が 2 重に数えられる。
+   * 成功したら true、置けなければ (重複抑止を含む) false を返す。 */
+  const autoPlace = (from: Selection): boolean => {
+    // ハード (3 枚引き) では自動配置は無効 (ドラッグのみ)。
+    if (drawCount === 3) {
+      setNotice("ハードでは自動配置はありません。ドラッグで動かしてください");
+      playSfx("error");
+      return false;
+    }
     const cards = selectedCards(from);
-    if (!cards || cards.length !== 1) return;
+    if (!cards || cards.length !== 1) return false;
     const card = cards[0];
     const key = `${from.from}:${card.id}`;
     const now = Date.now();
     if (autoSentRef.current && autoSentRef.current.key === key && now - autoSentRef.current.at < 600) {
-      return;
+      return false;
     }
     autoSentRef.current = { key, at: now };
     // 組札へ (ダブルクリックの従来の挙動。合法なら送る)。
-    if (doMove(from, { type: "foundation", suit: card.suit })) return;
+    if (doMove(from, { type: "foundation", suit: card.suit })) return true;
     // 組札にダメなら場へ (曖昧なときは置かない)。
     const excludeCol = from.from === "tableau" ? from.col : -1;
     const dest = findTableauDest(card, game, excludeCol);
-    if (dest && doMove(from, dest)) return;
+    if (dest && doMove(from, dest)) return true;
     setNotice("今は置ける場所がありません");
+    playSfx("error");
+    return false;
   };
 
   /** 2 つの選択が同じカードを指しているか。 */
@@ -786,6 +969,7 @@ export default function Solitaire() {
     setHint(null);
     setHintStock(false);
     ensureStarted();
+    playSfx("foundation");
     setNotice(
       `${moved} 枚を組札へ送りました${flips > 0 ? ` (カードを ${flips} 枚めくりました)` : ""}`,
     );
@@ -797,8 +981,12 @@ export default function Solitaire() {
     if (consumeSuppressClick()) return;
     const card = game.tableau[col][idx];
     if (!card.faceUp) return;
-    // 一番上のカードをダブルタップ → 組札へ自動送り (スマホ用。PC は dblclick)。
     const isTop = idx === game.tableau[col].length - 1;
+    // イージーは一番上のカードのシングルクリックで自動配置 (本家と同じ)。
+    // 置けなければ (曖昧・置き場所なし) そのまま選択に進む。
+    // ハードは自動配置なし (autoPlace 内で断る)。
+    if (isTop && drawCount === 1 && autoPlace({ from: "tableau", col, idx })) return;
+    // 一番上のカードをダブルタップ → 組札へ自動送り (スマホ用。PC は dblclick)。
     if (isTop && isDoubleTap(`t:${card.id}`)) {
       autoPlace({ from: "tableau", col, idx });
       return;
@@ -817,6 +1005,9 @@ export default function Solitaire() {
     if (consumeSuppressClick()) return;
     if (game.waste.length === 0) return;
     const top = game.waste[game.waste.length - 1];
+    // イージーは捨て札の一番上のシングルクリックで自動配置 (本家と同じ)。
+    // 置けなければそのまま選択に進む。
+    if (drawCount === 1 && autoPlace({ from: "waste" })) return;
     if (isDoubleTap(`w:${top.id}`)) {
       autoPlace({ from: "waste" });
       return;
@@ -836,7 +1027,10 @@ export default function Solitaire() {
       return;
     }
     if (sel) {
-      if (!doMove(sel, { type: "foundation", suit })) setNotice("組札には置けません");
+      if (!doMove(sel, { type: "foundation", suit })) {
+        setNotice("組札には置けません");
+        playSfx("error");
+      }
       return;
     }
     if (pile.length > 0) setSel({ from: "foundation", suit });
@@ -845,7 +1039,10 @@ export default function Solitaire() {
   const onEmptyColumnClick = (col: number) => {
     if (consumeSuppressClick()) return;
     if (!sel) return;
-    if (!doMove(sel, { type: "tableau", col })) setNotice("空の列には K からしか置けません");
+    if (!doMove(sel, { type: "tableau", col })) {
+      setNotice("空の列には K からしか置けません");
+      playSfx("error");
+    }
   };
 
   // ---- ドラッグ＆ドロップ (デスクトップ) ----
@@ -941,7 +1138,10 @@ export default function Solitaire() {
     const over = dropTargetAt(e.clientX, e.clientY);
     setDrag(null);
     if (over) {
-      if (!doMove(info.sel, over)) setNotice("そこには置けません");
+      if (!doMove(info.sel, over)) {
+        setNotice("そこには置けません");
+        playSfx("error");
+      }
     }
     setSel(null);
     // ドラッグ終了直後の互換 click を抑止する。解除はドラッグ開始から
@@ -1070,6 +1270,24 @@ export default function Solitaire() {
         <div className="ml-auto flex gap-2">
           <button
             type="button"
+            onClick={toggleSound}
+            aria-label={soundOn ? "サウンドをオフにする" : "サウンドをオンにする"}
+            title={soundOn ? "サウンド OFF" : "サウンド ON"}
+            className="rounded-lg bg-white/10 px-3 py-1.5 text-xs sm:text-sm font-bold hover:bg-white/20"
+          >
+            {soundOn ? "🔊 サウンド" : "🔇 サウンド"}
+          </button>
+          <button
+            type="button"
+            onClick={toggleFullscreen}
+            aria-label={isFullscreen ? "フルスクリーンを終了する" : "フルスクリーンにする"}
+            title={isFullscreen ? "フルスクリーン終了" : "フルスクリーン"}
+            className="rounded-lg bg-white/10 px-3 py-1.5 text-xs sm:text-sm font-bold hover:bg-white/20"
+          >
+            {isFullscreen ? "⛶ 全画面終了" : "⛶ 全画面"}
+          </button>
+          <button
+            type="button"
             onClick={showHint}
             disabled={phase === "won"}
             className="rounded-lg bg-white/10 px-3 py-1.5 text-xs sm:text-sm font-bold hover:bg-white/20 disabled:opacity-40"
@@ -1153,7 +1371,7 @@ export default function Solitaire() {
         スコア: 山札→場 +5 / 山札→組札 +10 / 場→組札 +10 / めくる +5 / 組札→場
         −15 / 配り直し −100 (イージー)・−20 (ハード)。ハードは配り直し 2 回まで
         (イージーは無制限)。引き方を切り替えると新しいゲームになります。
-        途中でやめると 1 敗として戦績に数えます。
+        途中でやめても戦績には数えません。
       </p>
       <p className="mt-1 min-h-[16px] text-xs text-amber-200">{notice}</p>
 
@@ -1193,9 +1411,10 @@ export default function Solitaire() {
 
         <div className="relative">
           {wasteTop ? (
-            // 捨て札は直近 3 枚まで扇形に並べる (一番上だけ操作できる)。
+            // 捨て札は扇形に並べる (一番上だけ操作できる)。
+            // イージー (1 枚引き) は 1 枚表示、ハード (3 枚引き) は直近 3 枚表示 (本家と同じ)。
             <div className="relative w-full aspect-[5/7]">
-              {game.waste.slice(-3).map((card, i, arr) => {
+              {game.waste.slice(-(drawCount === 1 ? 1 : 3)).map((card, i, arr) => {
                 const isTop = i === arr.length - 1;
                 return (
                   <div
@@ -1221,9 +1440,9 @@ export default function Solitaire() {
                   </div>
                 );
               })}
-              {game.waste.length > 3 && (
+              {game.waste.length > (drawCount === 1 ? 1 : 3) && (
                 <span className="absolute -bottom-1 -right-1 z-10 rounded-full bg-black/60 px-1.5 text-[10px] font-bold">
-                  ×{game.waste.length - 3}
+                  ×{game.waste.length - (drawCount === 1 ? 1 : 3)}
                 </span>
               )}
             </div>
@@ -1384,13 +1603,14 @@ export default function Solitaire() {
       </div>
 
       <p className="mt-3 text-[11px] leading-relaxed text-white/60">
-        遊び方: 山札をめくると、置けるカードは自動で置かれます (組札優先)。
-        カードをダブルクリック／ダブルタップすると置ける場所へ自動で移動します。
+        遊び方: イージーではカードをシングルクリックすると自動で置かれます
+        (組札優先・曖昧なときは置かない)。ハードはドラッグのみで自動配置はありません。
+        山札をめくった直後の自動配置もイージーのみです。
         カードをタップして選び、置きたい場所をタップすることもできます。選ぶと置ける場所が金色に光ります。
         スマホではカードを指でドラッグして動かせます。PC はドラッグ＆ドロップもできます。
         場は赤黒交互に降順、組札は同じマークで A→K、空の列には K から置けます。
         「ヒント」で次の一手を探せます。「組札へまとめる」で安全なカードを一気に送れます。
-        ハードでは捨て札の直近 3 枚が扇形に並びます。
+        捨て札はイージー 1 枚・ハード直近 3 枚が扇形に並びます。
       </p>
 
       {/* タッチドラッグ中のゴースト (transform で追従し、少し傾けて持ち上げ表示) */}

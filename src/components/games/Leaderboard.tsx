@@ -8,7 +8,7 @@
 import { useEffect, useRef, useState } from "react";
 import useSWR from "swr";
 import Link from "next/link";
-import { Crown, Gem, Medal, Star, Trophy, Users } from "lucide-react";
+import { Crown, Gem, Link2, Medal, Send, Star, Trophy, Users } from "lucide-react";
 import { GAME_KEYS, GAME_LABELS, LEADERBOARD_JUMP_STORAGE_KEY, MINESWEEPER_DIFFICULTIES, MINESWEEPER_DIFFICULTY_LABELS, isMinesweeperDifficulty, type GameKey, type MinesweeperDifficulty } from "@/lib/gameStats";
 import { detectRankUp, loadPrevRanks, rankStorageKey, watchLeaderboardRank } from "@/lib/rankWatch";
 import { formatCountdown, prevWeekDelta, scoreGapText, seasonInfo, tierForGame, TIER_ICONS, type TierInfo } from "@/lib/rankTiers";
@@ -160,6 +160,9 @@ export default function Leaderboard() {
   const [now, setNow] = useState(() => new Date());
   // 順位アップのお祝い演出 (前回より順位が上がっていたら 1 回だけ)。
   const [rankUp, setRankUp] = useState(false);
+  // H-09: ランキングの共有 (投稿・リンクコピー) の状態。
+  const [sharingRank, setSharingRank] = useState(false);
+  const [rankShareMsg, setRankShareMsg] = useState("");
   const activeGameBtnRef = useRef<HTMLButtonElement | null>(null);
   const { data, error, isLoading } = useSWR<LeaderboardData>(
     `/api/games/leaderboard?game=${game}&period=${period}${game === "minesweeper" ? `&difficulty=${difficulty}` : ""}${friendsOnly ? "&friends=1" : ""}`,
@@ -210,6 +213,49 @@ export default function Leaderboard() {
     setRankUp(detectRankUp(prev, data.me.rank) !== null);
     watchLeaderboardRank(game, period, data.me.rank);
   }, [data, game, period, difficulty]);
+
+  // H-09: ランキングの共有。投稿は既存の投稿 API (/api/posts) を使う。
+  const flashRankMsg = (msg: string) => {
+    setRankShareMsg(msg);
+    setTimeout(() => setRankShareMsg(""), 3000);
+  };
+  const postRankShare = async (text: string) => {
+    if (sharingRank) return;
+    setSharingRank(true);
+    try {
+      const res = await fetch("/api/posts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ content: text }),
+      });
+      flashRankMsg(res.ok ? "投稿しました！" : "投稿に失敗しました");
+    } catch {
+      flashRankMsg("投稿に失敗しました");
+    } finally {
+      setSharingRank(false);
+    }
+  };
+  const copyRankLink = async () => {
+    try {
+      await navigator.clipboard.writeText(`${window.location.origin}${window.location.pathname}#leaderboard`);
+      flashRankMsg("リンクをコピーしました");
+    } catch {
+      flashRankMsg("コピーできませんでした");
+    }
+  };
+  const shareMyRank = () => {
+    if (!data?.me) return;
+    const score = versus
+      ? `${data.me.wins}勝（${data.me.wins + data.me.losses + data.me.draws}戦）`
+      : formatBestScore(game, data.me.bestScore);
+    void postRankShare(`🎮 xcord ${GAME_LABELS[game]}ランキングで${data.me.rank}位！\n${versus ? "勝利数" : "ベストスコア"}: ${score}\n#ゲーム`);
+  };
+  const shareTop3 = () => {
+    const top = (data?.entries ?? []).slice(0, 3);
+    if (top.length === 0) return;
+    const lines = top.map((e) => `${e.rank}位 ${e.displayName}（${versus ? `${e.wins}勝` : formatBestScore(game, e.bestScore)}）`).join("\n");
+    void postRankShare(`🎮 xcord ${GAME_LABELS[game]}ランキング TOP3\n${lines}\n#ゲーム`);
+  };
 
   return (
     <div className="space-y-4">
@@ -265,6 +311,26 @@ export default function Leaderboard() {
         <span className="text-xs text-muted">
           {versus ? "勝利数順 ・ 3戦以上が対象" : game === "rhythm" ? "最高精度順" : "ベストスコア順"}
         </span>
+      </div>
+
+      {/* H-09: ランキングの共有 (TOP3 の投稿・リンクをコピー) */}
+      <div className="flex items-center gap-2 flex-wrap">
+        <button
+          type="button"
+          onClick={shareTop3}
+          disabled={sharingRank || !data || data.entries.length === 0}
+          className="game-btn-primary px-3 py-1.5 rounded-xl text-xs font-bold inline-flex items-center gap-1 disabled:opacity-50"
+        >
+          <Send size={13} /> このランキングを投稿する
+        </button>
+        <button
+          type="button"
+          onClick={() => void copyRankLink()}
+          className="px-3 py-1.5 rounded-xl text-xs font-bold inline-flex items-center gap-1 border border-app hover:border-accent"
+        >
+          <Link2 size={13} /> リンクをコピー
+        </button>
+        {rankShareMsg && <span className="text-xs font-bold text-emerald-400">{rankShareMsg}</span>}
       </div>
 
       {/* シーズンヘッダー: 今週のシーズン名 + 終了までのカウントダウン。
@@ -363,6 +429,24 @@ export default function Leaderboard() {
                 {versus ? `勝率 ${Math.round(data.me.winRate * 100)}%` : game === "rhythm" ? "最高精度" : "ベストスコア"}
               </span>
             </span>
+          </div>
+          {/* H-09: 自分の順位の共有 (投稿・リンクをコピー) */}
+          <div className="flex gap-2 pt-2 flex-wrap">
+            <button
+              type="button"
+              onClick={shareMyRank}
+              disabled={sharingRank}
+              className="game-btn-primary px-3 py-1.5 rounded-xl text-xs font-bold inline-flex items-center gap-1 disabled:opacity-50"
+            >
+              <Send size={13} /> 順位を投稿する
+            </button>
+            <button
+              type="button"
+              onClick={() => void copyRankLink()}
+              className="px-3 py-1.5 rounded-xl text-xs font-bold inline-flex items-center gap-1 border border-app hover:border-accent"
+            >
+              <Link2 size={13} /> リンクをコピー
+            </button>
           </div>
         </div>
       )}
