@@ -676,27 +676,45 @@ export function updateBots(state: GameState, dt: number): void {
     // 敵ボット（teamId=0）は isTeammate が常に false なので常に false。
     const allyActive = isTeammate(bot, state.player) && state.player.alive;
 
-    // ---- 降下中（#16：POI 指向） ----
+    // ---- 降下中（#16：POI 指向。1302 Team B #5：距離に応じたピッチ） ----
     if (bot.gliding) {
-      // 味方ボット：プレイヤーが降下中ならプレイヤーの位置へ、着地済みなら
-      // その着地点へ向けて滑空する。プレイヤーがバス搭乗中（gliding でも
-      // grounded でもない）なら従来通り最寄りのルートへ。
+      // 目的地（味方ボットはプレイヤー位置、敵ボットは最寄りPOI／ルート）。
+      let target: { x: number; z: number } | null = null;
       if (allyActive && (state.player.gliding || state.player.grounded)) {
-        const y = yawTo(bot.pos.x, bot.pos.z, state.player.pos.x, state.player.pos.z);
-        bot.yaw = y;
-        input.yaw = y;
+        // 味方ボット：プレイヤーが降下中ならプレイヤーの位置へ、着地済みなら
+        // その着地点へ向けて滑空する。プレイヤーがバス搭乗中（gliding でも
+        // grounded でもない）なら従来通り最寄りのルートへ。
+        target = { x: state.player.pos.x, z: state.player.pos.z };
       } else {
         // 最寄りの POI 中心付近のルートへ寄せる（無ければ POI 中心へ。
         // POI が無ければ従来通り最寄りのルート 500m へ）。
         const poiTarget = nearestPoiLootTarget(state, bot);
         const lootTarget = poiTarget ? null : nearestLoot(state, bot, 500);
-        const target = poiTarget ?? (lootTarget ? { x: lootTarget.pos.x, z: lootTarget.pos.z } : null);
-        if (target) {
-          const y = yawTo(bot.pos.x, bot.pos.z, target.x, target.z);
-          bot.yaw = y;
-          input.yaw = y;
-        }
+        target =
+          poiTarget ??
+          (lootTarget ? { x: lootTarget.pos.x, z: lootTarget.pos.z } : null);
       }
+      if (target) {
+        const y = yawTo(bot.pos.x, bot.pos.z, target.x, target.z);
+        bot.yaw = y;
+        input.yaw = y;
+      }
+      // ピッチ（ダイブ／滑空）：本家はボットもダイブする（vintageisthenewold
+      // 「How can you tell the difference between a real player and a bot in
+      // Fortnite?」— "Bots also dive and glide straight"）。目的地までの
+      // 水平距離に応じて pitch を変える。遠ければ下向きにダイブして早く
+      // 降り、近ければ上向きの低速滑空で目的地へ寄せる。目的地が無いときは
+      // 緩いダイブ（-0.6）。エンジンの stepGliding は pitch ±1.2 で降下
+      // 6〜18m/s・前進 4〜12m/sのため、この範囲はプレイヤーと同じ速度域に
+      // 収まる（pitch +0.8 → 降下8m/s・前進5.3m/s、pitch -1.0 → 降下17m/s・
+      // 前進11.3m/s）。
+      const targetDist = target
+        ? Math.hypot(target.x - bot.pos.x, target.z - bot.pos.z)
+        : Infinity;
+      input.pitch =
+        targetDist === Infinity
+          ? -0.6
+          : Math.min(0.8, Math.max(-1.0, 0.8 - (targetDist / 400) * 1.8));
       bot.input = input;
       continue;
     }

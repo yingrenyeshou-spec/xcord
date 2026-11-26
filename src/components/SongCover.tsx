@@ -66,6 +66,16 @@ const [url, setUrl] = useState<string | null>(() => coverUrlCache.get(src)?? nul
 const [failed, setFailed] = useState(false);
 const holderRef = useRef<HTMLSpanElement | null>(null);
 
+// 曲が変わって src が変わったら、前の曲の表示状態を捨てて最初から
+// 読み直す。以前は url / failed が前の曲のまま残り、読み込み用の
+// useEffect が `if (url || failed) return;` で即 return していたため、
+// 曲を変えても前の曲のカバーが表示され続けた
+// (ミニプレイヤー・再生バー・フルスクリーン画面すべてで同じ不具合)。
+useEffect(() => {
+setUrl(coverUrlCache.get(src) ?? null);
+setFailed(false);
+}, [src]);
+
 useEffect(() => {
 if (url || failed) return;
 let cancelled = false;

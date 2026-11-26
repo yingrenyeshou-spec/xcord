@@ -10,6 +10,7 @@ import type {
   FighterState,
   HealDef,
   HealKind,
+  SoundName,
   WeaponDef,
   WeaponInst,
 } from "./fortniteTypes";
@@ -141,7 +142,7 @@ export const WEAPONS: WeaponDef[] = [
     range: 7,
     spread: 0.088,
     falloff: { points: [[7, 1], [10, 0.78], [15, 0.49], [31, 0]] },
-    structureDamage: 4.3,
+    structureDamage: 4.5, // 対建築 45（4.5 × 10ペレット。1102 #2：本家OG アンコモン45）
     auto: false,
     ammoType: "shells",
     pellets: 10,
@@ -161,7 +162,7 @@ export const WEAPONS: WeaponDef[] = [
     range: 7,
     spread: 0.085,
     falloff: { points: [[7, 1], [10, 0.78], [15, 0.49], [31, 0]] },
-    structureDamage: 4.3,
+    structureDamage: 4.8, // 対建築 48（4.8 × 10ペレット。1102 #2：本家OG レア48）
     auto: false,
     ammoType: "shells",
     pellets: 10,
@@ -181,7 +182,7 @@ export const WEAPONS: WeaponDef[] = [
     range: 7,
     spread: 0.082,
     falloff: { points: [[7, 1], [10, 0.78], [15, 0.49], [31, 0]] },
-    structureDamage: 4.3,
+    structureDamage: 5.0, // 対建築 50（5.0 × 10ペレット。1102 #2：本家OG エピック50）
     auto: false,
     ammoType: "shells",
     pellets: 10,
@@ -201,28 +202,33 @@ export const WEAPONS: WeaponDef[] = [
     range: 7,
     spread: 0.08,
     falloff: { points: [[7, 1], [10, 0.78], [15, 0.49], [31, 0]] },
-    structureDamage: 4.3,
+    structureDamage: 5.3, // 対建築 53（5.3 × 10ペレット。1102 #2：本家OG レジェンド53）
     auto: false,
     ammoType: "shells",
     pellets: 10,
     bulletSpeed: 550,
   },
-  // ---- SMG（medium弾） ----
+  // ---- SMG（light弾。1102 #1：本家は Light Bullets。
+  // 数値は Chapter 1 タクティカルSMG（Fortnite Wiki「Tactical Submachine Gun」）：
+  // ダメージ18/19/20/21・装弾数25・連射9.0・リロード2.21/2.1/2.0/1.89。
+  // 旧値は通常SMG寄り（19/20/21/22・30/32・10/10.5）だったため全て修正。
+  // headshotMult は据え置き（2.0）：Wiki Ch1表は1.75x、OG現行表は2xで
+  // 時代により異なり、調査ファイルの付記も言及していないため別途判断とする。 ----
   {
     id: "smg-uncommon",
     name: "タクティカルSMG",
     kind: "smg",
     rarity: "uncommon",
-    damage: 19,
+    damage: 18,
     headshotMult: 2.0,
-    fireRate: 10,
-    magSize: 30,
-    reloadTime: 2.0,
+    fireRate: 9,
+    magSize: 25,
+    reloadTime: 2.21,
     range: 35,
     spread: 0.035,
     falloff: { points: [[20, 1], [40, 0.45]] },
     auto: true,
-    ammoType: "medium",
+    ammoType: "light",
     pellets: 1,
     bulletSpeed: 800,
   },
@@ -231,16 +237,16 @@ export const WEAPONS: WeaponDef[] = [
     name: "タクティカルSMG",
     kind: "smg",
     rarity: "rare",
-    damage: 20,
+    damage: 19,
     headshotMult: 2.0,
-    fireRate: 10,
-    magSize: 30,
-    reloadTime: 1.95,
+    fireRate: 9,
+    magSize: 25,
+    reloadTime: 2.1,
     range: 35,
     spread: 0.032,
     falloff: { points: [[20, 1], [40, 0.45]] },
     auto: true,
-    ammoType: "medium",
+    ammoType: "light",
     pellets: 1,
     bulletSpeed: 825,
   },
@@ -249,16 +255,16 @@ export const WEAPONS: WeaponDef[] = [
     name: "タクティカルSMG",
     kind: "smg",
     rarity: "epic",
-    damage: 21,
+    damage: 20,
     headshotMult: 2.0,
-    fireRate: 10.5,
-    magSize: 32,
-    reloadTime: 1.9,
+    fireRate: 9,
+    magSize: 25,
+    reloadTime: 2.0,
     range: 40,
     spread: 0.03,
     falloff: { points: [[20, 1], [40, 0.45]] },
     auto: true,
-    ammoType: "medium",
+    ammoType: "light",
     pellets: 1,
     bulletSpeed: 850,
   },
@@ -267,16 +273,16 @@ export const WEAPONS: WeaponDef[] = [
     name: "タクティカルSMG",
     kind: "smg",
     rarity: "legendary",
-    damage: 22,
+    damage: 21,
     headshotMult: 2.0,
-    fireRate: 10.5,
-    magSize: 32,
-    reloadTime: 1.85,
+    fireRate: 9,
+    magSize: 25,
+    reloadTime: 1.89,
     range: 40,
     spread: 0.028,
     falloff: { points: [[20, 1], [40, 0.45]] },
     auto: true,
-    ammoType: "medium",
+    ammoType: "light",
     pellets: 1,
     bulletSpeed: 875,
   },
@@ -647,6 +653,23 @@ export function getHealDef(kind: HealKind): HealDef {
   const def = HEALS.find((h) => h.id === kind);
   if (!def) throw new Error(`Unknown heal: ${kind}`);
   return def;
+}
+
+/**
+ * 回復アイテムの使用音（1502 #6・本家 V.1.10「New sounds for Medkit,
+ * Shield Potion, and Slurp Juice consumables」）。
+ * 包帯・メドキットは巻く音、シールドポーション・ミニシールドは飲む音。
+ * 純粋関数（stepHeal の開始音・繰り返し音の両方で使う）。
+ */
+export function healUseSoundForKind(kind: HealKind): SoundName {
+  switch (kind) {
+    case "bandage":
+    case "medkit":
+      return "heal-bandage";
+    case "shield":
+    case "minis":
+      return "heal-drink";
+  }
 }
 
 export function startHeal(f: FighterState, kind: HealKind): boolean {

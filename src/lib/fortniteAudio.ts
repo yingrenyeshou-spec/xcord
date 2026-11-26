@@ -106,6 +106,19 @@ export function footstepSurfaceForMaterial(
 }
 
 /**
+ * 味方ボットの足音の音量倍率（1502 #3・公式V.1.10
+ * 「Teammate footsteps now sound quieter than enemies」）。
+ * 味方は敵の半分（0.5倍）。ソロでは isTeammate が常に false のため
+ * 倍率は常に 1 で挙動は変わらない。上下階の倍率・距離減衰とは別に掛ける。
+ */
+export const TEAMMATE_FOOTSTEP_VOLUME_MULT = 0.5;
+
+/** 足音の音量倍率：味方ボットなら 0.5倍、敵（・プレイヤー）なら 1倍。 */
+export function footstepVolumeMult(isTeammate: boolean): number {
+  return isTeammate ? TEAMMATE_FOOTSTEP_VOLUME_MULT : 1;
+}
+
+/**
  * ファイターの足元の床素材（1902 #5。純粋関数・テスト可能）。
  * 優先順位：(1) 同じ4mセルにある床・屋根ピースの素材（足元±2.5m以内）
  * (2) 建物の敷地内なら石 (3) それ以外は土・草。
@@ -340,11 +353,24 @@ const BGM_TRACK_KEY = "xcord:fortnite-bgm-track";
 /** 1小節の長さ（秒）。4小節で 1ループ（16秒）。 */
 export const LOBBY_BGM_BAR_SECONDS = 4;
 
-/** ロビーBGMのトラック定義（コード進行＋メロディ）。全トラック無料・初期解放（本家と同じ）。 */
+/** ロビーBGMの入手経路（1902 #2）。本家は Default だけが初期解放で、
+ * 他の曲はバトルパス／ショップ／クエストなどから入手する。
+ * 旧コメントの「全トラック無料・初期解放（本家と同じ）」は誤りのため修正。 */
+export type LobbyBgmSource =
+  | { kind: "default" }
+  | { kind: "battlepass"; rewardId: string }
+  | { kind: "shop"; price: number }
+  | { kind: "quest"; questId: string; questLabel: string };
+
+/** ロビーBGMのトラック定義（コード進行＋メロディ＋入手経路）。
+ * Default だけ初期解放。他はバトルパス報酬・ショップ（Vコイン）・
+ * クエスト達成で入手する。曲自体は自作シンセループのバリエーション。 */
 export interface LobbyBgmTrack {
   id: string;
   name: string;
   description: string;
+  /** 入手経路。ロッカー・ロビーで「どうやって手に入るか」を表示する。 */
+  source: LobbyBgmSource;
   /** 4小節分のコード（各小節のパッド音＝3音の周波数 Hz）。 */
   chords: readonly (readonly number[])[];
   /** 4小節分のメロディ（各小節 8分音符×8）。 */
@@ -356,6 +382,7 @@ export const LOBBY_BGM_TRACKS: readonly LobbyBgmTrack[] = [
     id: "default",
     name: "デフォルト",
     description: "Am–F–C–G の明るいループ。ロビーの定番曲。",
+    source: { kind: "default" },
     chords: [
       [110.0, 130.81, 164.81], // Am
       [87.31, 110.0, 130.81], // F
@@ -373,6 +400,7 @@ export const LOBBY_BGM_TRACKS: readonly LobbyBgmTrack[] = [
     id: "sunset",
     name: "サンセット",
     description: "C–G–Am–F のゆったりした夕方のループ。",
+    source: { kind: "shop", price: 300 },
     chords: [
       [130.81, 164.81, 196.0], // C
       [98.0, 123.47, 146.83], // G
@@ -390,6 +418,7 @@ export const LOBBY_BGM_TRACKS: readonly LobbyBgmTrack[] = [
     id: "night-drive",
     name: "ナイトドライブ",
     description: "Dm–Bb–F–C の少し切ない夜のループ。",
+    source: { kind: "shop", price: 500 },
     chords: [
       [146.83, 174.61, 220.0], // Dm
       [116.54, 146.83, 174.61], // Bb
@@ -401,6 +430,123 @@ export const LOBBY_BGM_TRACKS: readonly LobbyBgmTrack[] = [
       [466.16, 587.33, 698.46, 587.33, 466.16, 440.0, 392.0, 440.0],
       [349.23, 440.0, 523.25, 659.25, 523.25, 440.0, 392.0, 349.23],
       [392.0, 523.25, 659.25, 587.33, 523.25, 440.0, 392.0, 329.63],
+    ],
+  },
+  // ---- 1902 #2 で追加（自作ループのバリエーション。実曲の取得はしない） ----
+  {
+    id: "morning-glow",
+    name: "モーニンググロー",
+    description: "C–Am–F–G の朝の光のような爽やかなループ。",
+    source: { kind: "shop", price: 500 },
+    chords: [
+      [130.81, 164.81, 196.0], // C
+      [110.0, 130.81, 164.81], // Am
+      [87.31, 110.0, 130.81], // F
+      [98.0, 123.47, 146.83], // G
+    ],
+    melody: [
+      [659.25, 783.99, 880.0, 783.99, 659.25, 587.33, 523.25, 587.33],
+      [523.25, 659.25, 783.99, 659.25, 523.25, 440.0, 392.0, 440.0],
+      [440.0, 523.25, 659.25, 783.99, 659.25, 523.25, 440.0, 392.0],
+      [392.0, 440.0, 523.25, 587.33, 659.25, 587.33, 523.25, 440.0],
+    ],
+  },
+  {
+    id: "neon-city",
+    name: "ネオンシティ",
+    description: "Am–G–F–E の都会の夜を駆ける速めのループ。",
+    source: { kind: "shop", price: 800 },
+    chords: [
+      [110.0, 130.81, 164.81], // Am
+      [98.0, 123.47, 146.83], // G
+      [87.31, 110.0, 130.81], // F
+      [82.41, 103.83, 123.47], // E
+    ],
+    melody: [
+      [440.0, 440.0, 523.25, 587.33, 659.25, 587.33, 523.25, 440.0],
+      [392.0, 392.0, 440.0, 523.25, 587.33, 523.25, 440.0, 392.0],
+      [349.23, 349.23, 392.0, 440.0, 523.25, 440.0, 392.0, 349.23],
+      [329.63, 329.63, 392.0, 440.0, 523.25, 587.33, 659.25, 880.0],
+    ],
+  },
+  {
+    id: "victory-march",
+    name: "ビクトリーマーチ",
+    description: "C–G–Am–F の行進曲風の堂々としたループ。",
+    source: { kind: "battlepass", rewardId: "bonus-9" },
+    chords: [
+      [130.81, 164.81, 196.0], // C
+      [98.0, 123.47, 146.83], // G
+      [110.0, 130.81, 164.81], // Am
+      [87.31, 110.0, 130.81], // F
+    ],
+    melody: [
+      [523.25, 523.25, 659.25, 659.25, 783.99, 659.25, 523.25, 523.25],
+      [392.0, 392.0, 523.25, 523.25, 587.33, 523.25, 440.0, 392.0],
+      [440.0, 440.0, 523.25, 523.25, 659.25, 659.25, 783.99, 783.99],
+      [659.25, 587.33, 523.25, 440.0, 392.0, 392.0, 440.0, 440.0],
+    ],
+  },
+  {
+    id: "starlight-waltz",
+    name: "スターライトワルツ",
+    description: "F–C–Dm–Bb の星空を思わせるゆったりしたループ。",
+    source: { kind: "battlepass", rewardId: "bonus-10" },
+    chords: [
+      [87.31, 110.0, 130.81], // F
+      [130.81, 164.81, 196.0], // C
+      [146.83, 174.61, 220.0], // Dm
+      [116.54, 146.83, 174.61], // Bb
+    ],
+    melody: [
+      [698.46, 880.0, 698.46, 587.33, 523.25, 587.33, 698.46, 880.0],
+      [783.99, 659.25, 523.25, 587.33, 659.25, 783.99, 880.0, 783.99],
+      [698.46, 587.33, 523.25, 440.0, 523.25, 587.33, 698.46, 587.33],
+      [466.16, 587.33, 698.46, 587.33, 523.25, 440.0, 392.0, 349.23],
+    ],
+  },
+  {
+    id: "hunter-groove",
+    name: "ハンターグルーヴ",
+    description: "Dm–F–C–G の狩りを思わせる軽快なループ。",
+    source: {
+      kind: "quest",
+      questId: "daily-chain-hunter-3",
+      questLabel: "デイリー連鎖「ハンターの試練」最終段階",
+    },
+    chords: [
+      [146.83, 174.61, 220.0], // Dm
+      [87.31, 110.0, 130.81], // F
+      [130.81, 164.81, 196.0], // C
+      [98.0, 123.47, 146.83], // G
+    ],
+    melody: [
+      [587.33, 587.33, 698.46, 587.33, 523.25, 440.0, 523.25, 587.33],
+      [440.0, 440.0, 523.25, 440.0, 392.0, 349.23, 392.0, 440.0],
+      [523.25, 523.25, 659.25, 523.25, 440.0, 392.0, 440.0, 523.25],
+      [392.0, 392.0, 440.0, 392.0, 349.23, 329.63, 349.23, 392.0],
+    ],
+  },
+  {
+    id: "legend-anthem",
+    name: "レジェンドアンセム",
+    description: "Em–C–G–D の伝説を思わせる荘厳なループ。",
+    source: {
+      kind: "quest",
+      questId: "weekly-chain-legend-3",
+      questLabel: "ウィークリー連鎖「レジェンドへの道」最終段階",
+    },
+    chords: [
+      [82.41, 98.0, 123.47], // Em
+      [130.81, 164.81, 196.0], // C
+      [98.0, 123.47, 146.83], // G
+      [73.42, 110.0, 146.83], // D
+    ],
+    melody: [
+      [659.25, 783.99, 659.25, 523.25, 587.33, 659.25, 783.99, 880.0],
+      [783.99, 659.25, 587.33, 523.25, 440.0, 523.25, 587.33, 659.25],
+      [587.33, 659.25, 783.99, 659.25, 587.33, 523.25, 440.0, 392.0],
+      [392.0, 523.25, 587.33, 659.25, 587.33, 523.25, 440.0, 329.63],
     ],
   },
 ];
@@ -431,8 +577,158 @@ export function getLobbyBgmTrack(): LobbyBgmTrack {
   );
 }
 
+// ---- ロビーBGMのアンロック（1902 #2） ----
+// 本家は Default だけが初期解放で、他のロビー音楽はバトルパス／
+// ショップ／クエストなどから入手する。xcord も同じにする。
+// 保存先：localStorage `xcord:fortnite:bgm-owned`（所持トラック id の配列）。
+// クエスト報酬の2曲は、クエスト側（fortniteQuests.ts・Team A担当）の
+// 保存データ `xcord:fortnite:quests` の claimed 一覧から派生して解放する
+// （こちら側からクエストファイルを触らずに済むよう、保存キーだけ読む）。
+// 派生で解放されたら自分の所持リストにも書き込む（ラッチ）ため、
+// デイリークエストの受取記録が翌日リセットされても曲は残る。
+
+const BGM_OWNED_KEY = "xcord:fortnite:bgm-owned";
+const QUESTS_SAVE_KEY = "xcord:fortnite:quests";
+
+function loadOwnedBgmIds(): string[] {
+  if (typeof window === "undefined") return ["default"];
+  try {
+    const raw = window.localStorage.getItem(BGM_OWNED_KEY);
+    if (!raw) return ["default"];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return ["default"];
+    const ids = parsed.filter(
+      (id): id is string =>
+        typeof id === "string" && LOBBY_BGM_TRACKS.some((t) => t.id === id),
+    );
+    if (!ids.includes("default")) ids.unshift("default");
+    return ids;
+  } catch {
+    return ["default"];
+  }
+}
+
+function saveOwnedBgmIds(ids: string[]): void {
+  try {
+    if (typeof window !== "undefined") {
+      window.localStorage.setItem(BGM_OWNED_KEY, JSON.stringify(ids));
+    }
+  } catch {
+    // 保存できなくても所持状態自体はこの起動中は有効。
+  }
+}
+
+/** クエストの受取済み id 一覧（クエスト保存データから読むだけ）。 */
+export function getClaimedQuestIdsForBgm(): string[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = window.localStorage.getItem(QUESTS_SAVE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (typeof parsed !== "object" || parsed === null) return [];
+    const claimed = (parsed as { claimed?: unknown }).claimed;
+    if (!Array.isArray(claimed)) return [];
+    return claimed.filter((id): id is string => typeof id === "string");
+  } catch {
+    return [];
+  }
+}
+
+/** 所持中のロビーBGMトラック id 一覧（トラック定義順）。 */
+export function getOwnedLobbyBgmTrackIds(): string[] {
+  const owned = new Set(loadOwnedBgmIds());
+  owned.add("default");
+  // 移行：アンロック制の導入前に装備していた曲は引き続き所持扱いにする
+  // （旧仕様では全曲が初期解放だったため、装備中だった曲を取り上げない）。
+  try {
+    if (typeof window !== "undefined") {
+      const equipped = window.localStorage.getItem(BGM_TRACK_KEY);
+      if (equipped && LOBBY_BGM_TRACKS.some((t) => t.id === equipped)) {
+        owned.add(equipped);
+      }
+    }
+  } catch {
+    // 読めなければ無視する。
+  }
+  // クエスト報酬の曲：受取済みなら解放して所持リストに書き込む（ラッチ）。
+  const claimedQuests = getClaimedQuestIdsForBgm();
+  let latched = false;
+  for (const track of LOBBY_BGM_TRACKS) {
+    if (
+      track.source.kind === "quest" &&
+      claimedQuests.includes(track.source.questId) &&
+      !owned.has(track.id)
+    ) {
+      owned.add(track.id);
+      latched = true;
+    }
+  }
+  if (latched) saveOwnedBgmIds([...owned]);
+  return LOBBY_BGM_TRACKS.filter((t) => owned.has(t.id)).map((t) => t.id);
+}
+
+/** ロビーBGMトラックを所持しているか。 */
+export function isLobbyBgmTrackOwned(id: string): boolean {
+  return getOwnedLobbyBgmTrackIds().includes(id);
+}
+
+/** ロビーBGMトラックを解放する（バトルパス・ショップ・クエストの付与側が呼ぶ）。
+ * 存在しない id は false。既に所持している場合も true（付与の二重実行を防ぐ
+ * ため、受け取り処理は「解放できた＝受け取れた」と扱う）。 */
+export function unlockLobbyBgmTrack(id: string): boolean {
+  if (!LOBBY_BGM_TRACKS.some((t) => t.id === id)) return false;
+  const owned = new Set(getOwnedLobbyBgmTrackIds());
+  if (owned.has(id)) return true;
+  owned.add(id);
+  saveOwnedBgmIds([...owned]);
+  return true;
+}
+
+/** ロビーBGMトラックを所持から外す（取り消し・返品用）。Default は外せない。
+ * 装備中だった場合は Default に戻す。存在しない id・未所持は false。 */
+export function removeLobbyBgmTrack(id: string): boolean {
+  if (id === "default" || !LOBBY_BGM_TRACKS.some((t) => t.id === id)) return false;
+  const owned = getOwnedLobbyBgmTrackIds();
+  if (!owned.includes(id)) return false;
+  const next = owned.filter((x) => x !== id);
+  saveOwnedBgmIds(next);
+  try {
+    if (typeof window !== "undefined" && getLobbyBgmTrackId() === id) {
+      window.localStorage.setItem(BGM_TRACK_KEY, "default");
+    }
+  } catch {
+    // 保存できなくても所持からの除外自体は有効。
+  }
+  return true;
+}
+
+/** トラックの入手経路の表示文（ロッカー・ロビーで「どうやって手に入るか」）。 */
+export function getLobbyBgmUnlockLabel(track: LobbyBgmTrack): string {
+  switch (track.source.kind) {
+    case "default":
+      return "初期解放（最初から使えます）";
+    case "battlepass":
+      return "バトルパス ボーナス報酬で入手";
+    case "shop":
+      return `ショップで ${track.source.price.toLocaleString("ja-JP")} Vコインで購入`;
+    case "quest":
+      return `クエスト「${track.source.questLabel}」の達成で入手`;
+    default:
+      return "";
+  }
+}
+
+/** ショップで売るトラックの価格（ショップ経路以外は null）。 */
+export function getLobbyBgmShopPrice(id: string): number | null {
+  const track = LOBBY_BGM_TRACKS.find((t) => t.id === id);
+  if (!track || track.source.kind !== "shop") return null;
+  return track.source.price;
+}
+
 export function setLobbyBgmTrackId(id: string): boolean {
   if (!LOBBY_BGM_TRACKS.some((t) => t.id === id)) return false;
+  // 未所持の曲は装備できない（アンロック制）。
+  if (!isLobbyBgmTrackOwned(id)) return false;
   try {
     if (typeof window !== "undefined") {
       window.localStorage.setItem(BGM_TRACK_KEY, id);
@@ -854,6 +1150,12 @@ export function playSound(
         noise(0.07, 0.4, "lowpass", 2000);
         tone(220, 0.06, "square", 0.25, 0, 110);
         break;
+      case "whiz":
+        // 弾のかすめ音（1502 #5）：近くを通過する弾のヒュッという音。
+        // 高音のサイン波を急降下させ、空気を切るノイズを重ねる（0.18秒）。
+        tone(2400, 0.18, "sine", 0.3, 0, 900);
+        noise(0.15, 0.18, "bandpass", 3000, 0, 2);
+        break;
       case "hit":
         // 短い 800Hz のビープ（命中マーカー）
         tone(800, 0.07, "sine", 0.35);
@@ -1087,6 +1389,43 @@ export function playSound(
         tone(240, 0.18, "sine", 0.35, 0.25, 140);
         tone(240, 0.18, "sine", 0.35, 0.5, 140);
         noise(0.15, 0.08, "lowpass", 800, 0.05);
+        break;
+      case "heal-bandage":
+        // 包帯・メドキットの巻く音（1502 #6）：布・テープを巻くような
+        // 短いノイズのこすれを3回（約0.6秒）。飲む音（heal-use／heal-drink）
+        // とは明確に違う音色にする。
+        noise(0.12, 0.3, "bandpass", 1200, 0, 2);
+        noise(0.12, 0.3, "bandpass", 1400, 0.2, 2);
+        noise(0.12, 0.3, "bandpass", 1100, 0.4, 2);
+        noise(0.08, 0.15, "highpass", 3000, 0.5);
+        break;
+      case "heal-drink":
+        // シールドポーション・ミニシールドの飲む音（1502 #6）：heal-use の
+        // ゴクッ音より高め・速めの4回の飲む音（約0.7秒）。包帯の巻く音
+        // （heal-bandage）とも聞き分けられるようにする。
+        tone(320, 0.14, "sine", 0.32, 0, 200);
+        tone(320, 0.14, "sine", 0.32, 0.17, 200);
+        tone(320, 0.14, "sine", 0.32, 0.34, 200);
+        tone(300, 0.2, "sine", 0.32, 0.51, 180);
+        noise(0.12, 0.06, "lowpass", 900, 0.05);
+        break;
+      case "quest-complete":
+        // クエスト達成音（1502 #7）：短いチャイム（約0.6秒）。上昇する
+        // 2音＋きらめきで、試合中の達成をその場で知らせる。
+        tone(880, 0.18, "sine", 0.3, 0, 880);
+        tone(1318, 0.35, "sine", 0.3, 0.12, 1318);
+        tone(1760, 0.2, "sine", 0.12, 0.3);
+        break;
+      case "level-up-fanfare":
+        // レベルアップ／ティアアップのファンファーレ（1502 #7）：少し長めの
+        // 上昇フレーズ（約1.6秒）。C→E→G→C のアルペジオ＋最後の和音。
+        tone(523, 0.2, "triangle", 0.3, 0, 523);
+        tone(659, 0.2, "triangle", 0.3, 0.18, 659);
+        tone(784, 0.2, "triangle", 0.3, 0.36, 784);
+        tone(1047, 0.5, "triangle", 0.32, 0.54, 1047);
+        tone(784, 0.5, "triangle", 0.18, 1.05, 784);
+        tone(1047, 0.5, "triangle", 0.18, 1.05, 1047);
+        tone(1319, 0.5, "triangle", 0.18, 1.05, 1319);
         break;
       case "revive":
         // 蘇生の開始音（0502 #10）：やさしく上昇する2音のチャイム（約0.8秒）。

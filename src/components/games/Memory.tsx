@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { loadStats, reportGameResult } from "@/lib/gameStats";
 import { clearResume, loadResume } from "@/lib/gameResume";
 import { useGameResume } from "@/lib/useGameResume";
+import { Confetti, CountUp, NewBestBadge } from "./CraftBits";
 
 // 神経衰弱 (ソロ)。ローカルのみ。
 // 難易度ごとに「最短タイム」と「最少手数」のベストを保存する。
@@ -383,15 +384,16 @@ export default function Memory({ resumeFromSave = false }: { resumeFromSave?: bo
         </div>
 
         {done && !overlayHidden && (
-          <div className="absolute inset-0 z-10 flex animate-fade-in flex-col items-center justify-center gap-2 rounded-2xl bg-black/60 p-4 text-center backdrop-blur-[2px]">
+          <div className="absolute inset-0 z-10 flex animate-fade-in flex-col items-center justify-center gap-2 rounded-2xl bg-black/60 p-4 text-center backdrop-blur-[2px] overflow-hidden">
+            <Confetti />
             <div className="text-4xl">🎉</div>
             <p className="text-xl font-black text-amber-300">クリア！</p>
             <p className="text-sm font-bold text-white/90 tabular-nums">
-              {LEVELS[difficulty].label} ・ {moves} 手 / {fmtTime(seconds)}
+              {LEVELS[difficulty].label} ・ <CountUp value={moves} /> 手 / <CountUp value={seconds} format={(v) => fmtTime(v)} />
             </p>
             <div className="flex flex-wrap justify-center gap-2">
-              {newRecord?.time && <span className="rounded-full bg-amber-400 px-3 py-1 text-xs font-black text-black">🏆 タイム新記録！</span>}
-              {newRecord?.moves && <span className="rounded-full bg-amber-400 px-3 py-1 text-xs font-black text-black">🏆 手数新記録！</span>}
+              {newRecord?.time && <NewBestBadge>🏆 タイム新記録！</NewBestBadge>}
+              {newRecord?.moves && <NewBestBadge>🏆 手数新記録！</NewBestBadge>}
             </div>
             <div className="mt-1 flex gap-2">
               <button type="button" onClick={() => reset(difficulty)} className="game-btn-primary rounded-2xl px-4 py-2.5 text-sm font-black">

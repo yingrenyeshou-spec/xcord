@@ -14,6 +14,14 @@ const LOADING_MESSAGES = [
   "ボイスチャンネルを温めています…",
   "タイムラインを最適化しています…",
   "Xcord AIを起動中…",
+  "音符を並べ直しています…♪",
+  "スピーカーを温めています…",
+  "次の曲をこっそり選んでいます…",
+  "リズムを合わせています… 1、2、3、4!",
+  "サビの盛り上がりを探しています…",
+  "誰かの「いいね」を届けています…",
+  "タイムラインの裏側を磨いています…",
+  "今日の 1 曲目を決めています…",
 ];
 
 export default function LoadingScreen({ className = "", fullPage = false }: { className?: string; fullPage?: boolean }) {
@@ -34,6 +42,13 @@ export default function LoadingScreen({ className = "", fullPage = false }: { cl
           />
         </div>
         <span className="text-sm text-muted">{message}</span>
+        {/* CSS だけのイコライザー風バー (読み込み中は動く)。 */}
+        <span className="music-eq" aria-hidden="true">
+          <span className="music-eq-bar" style={{ animationDelay: "0s" }} />
+          <span className="music-eq-bar" style={{ animationDelay: ".18s" }} />
+          <span className="music-eq-bar" style={{ animationDelay: ".09s" }} />
+          <span className="music-eq-bar" style={{ animationDelay: ".27s" }} />
+        </span>
       </div>
     );
   }

@@ -18,7 +18,15 @@ export const runtime = "nodejs";
 const MAX_IMAGE_BYTES = 25 * 1024 * 1024;
 const MAX_OTHER_BYTES = 40 * 1024 * 1024; // 40MB (動画・その他ファイル)
 const MAX_REQUEST_BYTES = MAX_OTHER_BYTES + 512 * 1024;
-const MAX_CONCURRENT_UPLOADS = 2;
+// 2026-11-26 11:41 #9: グローバル枠 2 → 8。2人分の動画アップロード
+// (最大 40MB、ImageKit への転送待ちでスロットを長時間占有) だけで
+// アバター・DM・ストーリーを含む全ユーザーのアップロードが 429 に
+// なっていた。アップロードは I/O 待ち中心で CPU はほぼ使わないため、
+// シングルプロセスでも 8 並行は余裕がある。ユーザー単位上限 1 は
+// そのままなので、1人が枠を独占できない。8 × 40MB = 最大 320MB の
+// メモリ使用が上限の目安で、無料プランのメモリにも収まる範囲。
+// これ以上大きくするとメモリ逼迫・ImageKit 側の制限に近づくため 8 に留める。
+const MAX_CONCURRENT_UPLOADS = 8;
 const MAX_CONCURRENT_PER_USER = 1;
 const activeUploadsByUser = new Map<string, number>();
 let activeUploads = 0;
@@ -181,7 +189,10 @@ export async function POST(req: Request) {
       // クライアントは posterUrl があっても無くても表示を壊さない)。
       const posterUrl =
         !isImage && mimeType.startsWith("video/") ? videoPosterUrl(result.url) : null;
-      return NextResponse.json({ url: result.url, posterUrl });
+      // 2026-11-26 1341 #1 (Team C): fileId も返す。DB には URL しか保存
+      // されない現状では削除時に URL から逆引きするが、将来 fileId 列が
+      // 追加されれば (要マイグレーション) こちらを保存して直接削除できる。
+      return NextResponse.json({ url: result.url, posterUrl, fileId: result.fileId });
     } catch (err) {
       logger.error("ImageKit upload error", { message: err instanceof Error ? err.message : String(err) });
       return NextResponse.json({ error: "アップロードに失敗しました" }, { status: 400 });

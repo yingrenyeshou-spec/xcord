@@ -1,9 +1,10 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { loadStats, reportGameResult } from "@/lib/gameStats";
+import { loadStats, LEADERBOARD_JUMP_STORAGE_KEY, reportGameResult } from "@/lib/gameStats";
 import { clearResume, loadResume } from "@/lib/gameResume";
 import { useGameResume } from "@/lib/useGameResume";
+import { Confetti, CountUp, NewBestBadge } from "./CraftBits";
 
 // マインスイーパー (ソロ)。ローカルのみ。
 // - 最初のクリックと周囲 8 マスは必ず安全 (最初のクリックで地雷を配置)
@@ -259,9 +260,12 @@ export default function Minesweeper({ resumeFromSave = false }: { resumeFromSave
       if (result === "win") {
         reportGameResult("minesweeper", "win", {
           record: { key: `minesweeper:${difficulty}`, value: Math.max(1, finalSeconds), lowerIsBetter: true },
+          // 難易度別ランキング用 (GameResult.reason 列に保存される)。
+          difficulty,
         });
       } else {
-        reportGameResult("minesweeper", "lose");
+        // 負けも難易度付きで送る (難易度別タブの「○戦」が正しく数えられるように)。
+        reportGameResult("minesweeper", "lose", { difficulty });
       }
     },
     [difficulty],
@@ -522,15 +526,16 @@ export default function Minesweeper({ resumeFromSave = false }: { resumeFromSave
         </div>
 
         {(phase === "won" || phase === "lost") && !overlayHidden && (
-          <div className="absolute inset-0 z-10 flex animate-fade-in flex-col items-center justify-center gap-2 rounded-2xl bg-black/60 p-4 text-center backdrop-blur-[2px]">
+          <div className="absolute inset-0 z-10 flex animate-fade-in flex-col items-center justify-center gap-2 rounded-2xl bg-black/60 p-4 text-center backdrop-blur-[2px] overflow-hidden">
             {phase === "won" ? (
               <>
+                <Confetti />
                 <div className="text-4xl">🎉</div>
                 <p className="text-xl font-black text-amber-300">クリア！</p>
                 <p className="text-sm font-bold text-white/90 tabular-nums">
-                  {LEVELS[difficulty].label} ・ {fmtTime(seconds)}
+                  {LEVELS[difficulty].label} ・ <CountUp value={seconds} format={(v) => fmtTime(v)} />
                 </p>
-                {newBest && <span className="rounded-full bg-amber-400 px-3 py-1 text-xs font-black text-black">🏆 新記録！</span>}
+                {newBest && <NewBestBadge />}
               </>
             ) : (
               <>
@@ -569,6 +574,25 @@ export default function Minesweeper({ resumeFromSave = false }: { resumeFromSave
           もう一度
         </button>
       </div>
+
+      {/* 難易度別ランキングへ (今の難易度タブで開く)。 */}
+      <button
+        type="button"
+        onClick={() => {
+          try {
+            window.sessionStorage.setItem(
+              LEADERBOARD_JUMP_STORAGE_KEY,
+              JSON.stringify({ game: "minesweeper", difficulty }),
+            );
+          } catch {
+            /* 保存できなくてもランキングタブは開く (難易度タブは既定の全体になる) */
+          }
+          window.location.hash = "leaderboard";
+        }}
+        className="mt-2 w-full rounded-2xl bg-white/10 px-3 py-2.5 text-sm font-black text-white/80 hover:bg-white/20"
+      >
+        🏆 ランキングを見る（{LEVELS[difficulty].label}）
+      </button>
     </div>
   );
 }

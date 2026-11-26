@@ -163,6 +163,23 @@ export interface FortniteSettings {
    * ボットは詰まり防止のため設定に関わらず自動で開ける。
    */
   openDoorsAutomatically: boolean;
+  /**
+   * ゆっくり歩き（1702 #9。本家の「Force Jog」）。
+   * 既定オフ（本家と同じくオプトイン。Wiki「Movement」の Jogging 節：
+   * 「Jogging is enabled with the "Force Jog" setting」）。
+   * オンにするとプレイヤーの移動がジョグ（2m/s）になり、ダッシュしなく
+   * なる。足音を立てずにゆっくり動きたいとき用。ボットには適用しない。
+   */
+  forceJog: boolean;
+  /**
+   * 斜め移動の角度（1702 #9。本家の「Custom Diagonal Movement」）。
+   * 既定 45°（Fortnite Wiki「Movement」：
+   * 「For Keyboard players the diagonal movement is limited to 45 degrees
+   * by default, but can be changed in the game settings」）。
+   * 1〜89°。W+D などの斜め入力の向きを前方向からこの角度にする。
+   * 前・後・左・右だけの入力は変わらない。ボットには適用しない。
+   */
+  diagonalAngleDeg: number;
 }
 
 export interface FortniteActionDef {
@@ -243,6 +260,9 @@ export const FORTNITE_ACTIONS: FortniteActionDef[] = [
  * 素材切替は B から N キーへ移した（B との競合整理。N は未使用だった）。
  * E（使う／インタラクト）は 2026-11-25 第2弾の前提条件P6で追加。
  * G（建築編集）は 2026-11-25 第2弾の前提条件P1で追加。
+ * ミュートは 2026-11-26 1702 #1 で KeyN から KeyO へ移した
+ * （KeyN は素材切替と二重割り当てだった。M はマップで使用中、
+ * I はインベントリ、H は回復のため、空きキーの O を選んだ）。
  * なお M（マップ）は、対応する機能（マップUI）が存在しないため今回は
  * キー一覧に入れていない。次回班への申し送り。
  */
@@ -266,6 +286,8 @@ export const DEFAULT_FORTNITE_SETTINGS: FortniteSettings = {
   autoConfirmEdits: false,
   confirmEditOnRelease: false,
   openDoorsAutomatically: true,
+  forceJog: false,
+  diagonalAngleDeg: 45,
   volume: { master: 1, music: 0.8, sfx: 1 },
   keys: {
     moveForward: "KeyW",
@@ -292,7 +314,7 @@ export const DEFAULT_FORTNITE_SETTINGS: FortniteSettings = {
     joinDance: "KeyT",
     spray: "KeyY",
     pause: "Escape",
-    mute: "KeyM",
+    mute: "KeyO",
   },
 };
 
@@ -312,6 +334,15 @@ export const ADS_SENS_MAX = 2;
 /** スコープ感度倍率の範囲（ADS 感度と同じ 0.1〜2倍。0702 #6）。 */
 export const SCOPE_SENS_MIN = ADS_SENS_MIN;
 export const SCOPE_SENS_MAX = ADS_SENS_MAX;
+
+/**
+ * 斜め移動の角度の範囲（1702 #9。本家の「Custom Diagonal Movement」）。
+ * 既定 45°。0°・90°は前進・横移動そのものになるため、幾何学的に
+ * 意味のある 1〜89°に制限する（本家の設定範囲の出典は未確認のため、
+ * 範囲は幾何学上の制限であり本家の値ではない）。
+ */
+export const DIAGONAL_ANGLE_MIN = 1;
+export const DIAGONAL_ANGLE_MAX = 89;
 
 /**
  * マウス感度の基準値（rad/px）。FortniteGame.tsx の BASE_SENS をこちらへ移した
@@ -433,6 +464,38 @@ export function resolveSprintInput(
 export const VOL_MIN = 0;
 export const VOL_MAX = 1;
 
+/**
+ * 斜め移動の向きを変える純粋関数（1702 #9。本家の「Custom Diagonal Movement」。
+ * fortniteEngine.ts の移動正規化の直前で使う。プローブからも直接呼べる）。
+ *
+ * - 前後・左右どちらか一方だけの入力（moveX == 0 または moveZ == 0）は
+ *   変えない。両方ある斜め入力だけ向きを変える。
+ * - 角度は前方向から測る（45°が既定で無変換。W+D なら右前 45°）。
+ *   横成分を tan(angle) 倍してから、長さが 1 を超えたら正規化する。
+ *   45°なら tan = 1 で入力がそのまま返る（浮動小数点誤差を避けるため
+ *   45°は早期 return する）。
+ * - 角度は DIAGONAL_ANGLE_MIN〜MAX にクランプする。
+ * - 戻り値の長さは最大 1（フルティルトの斜め入力は角度を変えても長さ 1）。
+ */
+export function applyDiagonalAngle(
+  moveX: number,
+  moveZ: number,
+  angleDeg: number,
+): { x: number; z: number } {
+  if (moveX === 0 || moveZ === 0) return { x: moveX, z: moveZ };
+  const angle = clamp(angleDeg, DIAGONAL_ANGLE_MIN, DIAGONAL_ANGLE_MAX);
+  if (angle === 45) return { x: moveX, z: moveZ };
+  const tan = Math.tan((angle * Math.PI) / 180);
+  let x = moveX * tan;
+  let z = moveZ;
+  const len = Math.hypot(x, z);
+  if (len > 1) {
+    x /= len;
+    z /= len;
+  }
+  return { x, z };
+}
+
 function clamp(n: number, min: number, max: number): number {
   if (!Number.isFinite(n)) return min;
   return Math.max(min, Math.min(max, n));
@@ -459,6 +522,8 @@ export function loadFortniteSettings(): FortniteSettings {
     autoConfirmEdits: false,
     confirmEditOnRelease: false,
     openDoorsAutomatically: true,
+    forceJog: false,
+    diagonalAngleDeg: 45,
   };
   try {
     if (typeof localStorage === "undefined") return fallback;
@@ -473,6 +538,19 @@ export function loadFortniteSettings(): FortniteSettings {
         const v = (p.keys as Partial<FortniteKeyBindings>)[def.id];
         if (isValidCode(v)) keys[def.id] = v;
       }
+    }
+    // 2026-11-26 1702 #1：ミュートの既定を KeyN → KeyO に移した
+    // （KeyN は素材切替と二重割り当てだったため。KeyM はマップで使用中）。
+    // 保存済み設定の移行（どちらも「既定のまま」だった場合だけ移す）：
+    // ・ミュートが旧既定 KeyM のまま → KeyO へ（旧移行処理が KeyN へ
+    //   移していたのが衝突の原因。M はマップのため KeyN にはしない）。
+    // ・ミュートが KeyN で素材切替も KeyN（＝1702 修正前の既定のまま
+    //   衝突している）→ ミュートを KeyO へ移す（素材切替の N を優先）。
+    // ・ユーザーが意図的にミュートを KeyN にし、素材切替を別キーに
+    //   している場合はそのまま残す。
+    if (keys.mute === "KeyM") keys.mute = "KeyO";
+    else if (keys.mute === "KeyN" && keys.cycleMaterial === "KeyN") {
+      keys.mute = "KeyO";
     }
     const vol = p.volume as Partial<FortniteVolumeSettings> | undefined;
     const volume: FortniteVolumeSettings = {
@@ -511,6 +589,14 @@ export function loadFortniteSettings(): FortniteSettings {
       autoConfirmEdits: p.autoConfirmEdits === true,
       confirmEditOnRelease: p.confirmEditOnRelease === true,
       openDoorsAutomatically: p.openDoorsAutomatically !== false,
+      forceJog: p.forceJog === true,
+      diagonalAngleDeg: clamp(
+        typeof p.diagonalAngleDeg === "number"
+          ? p.diagonalAngleDeg
+          : DEFAULT_FORTNITE_SETTINGS.diagonalAngleDeg,
+        DIAGONAL_ANGLE_MIN,
+        DIAGONAL_ANGLE_MAX,
+      ),
     };
   } catch {
     return fallback;
@@ -544,6 +630,8 @@ export function resetFortniteSettings(): FortniteSettings {
     autoConfirmEdits: false,
     confirmEditOnRelease: false,
     openDoorsAutomatically: true,
+    forceJog: false,
+    diagonalAngleDeg: 45,
   };
   saveFortniteSettings(d);
   return d;

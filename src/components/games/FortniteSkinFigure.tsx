@@ -46,14 +46,128 @@ export default function FortniteSkinFigure({
           borderRadius: `${s(7)}px ${s(7)}px 0 0`,
         }}
       />
+      {/* 頭：肌色の箱に顔（目・眉・口・ほっぺ）を付ける。Team B 2026-11-26。
+          顔なしだとカオナシに見えるため、白目＋真っ黒な瞳・眉・笑い口を追加。
+          3D 側の顔ビルダー（@/lib/fortniteFace）と色の方針を揃えている
+          （瞳 #1a1a1a、眉 #3a2a1a、口 #7a2e2e、ほっぺ #f2a0a0）。 */}
       <div
         style={{
           width: s(84),
           height: s(70),
           background: skin.skinColor,
           borderRadius: s(6),
+          position: "relative",
         }}
-      />
+      >
+        {/* 眉 */}
+        <div
+          style={{
+            position: "absolute",
+            top: s(13),
+            left: s(14),
+            width: s(17),
+            height: s(4),
+            background: "#3a2a1a",
+            borderRadius: s(2),
+          }}
+        />
+        <div
+          style={{
+            position: "absolute",
+            top: s(13),
+            right: s(14),
+            width: s(17),
+            height: s(4),
+            background: "#3a2a1a",
+            borderRadius: s(2),
+          }}
+        />
+        {/* 目：白目＋真っ黒な瞳 */}
+        <div
+          style={{
+            position: "absolute",
+            top: s(22),
+            left: s(15),
+            width: s(15),
+            height: s(19),
+            background: "#ffffff",
+            borderRadius: "50%",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+          }}
+        >
+          <div
+            style={{
+              width: s(7),
+              height: s(9),
+              background: "#1a1a1a",
+              borderRadius: "50%",
+            }}
+          />
+        </div>
+        <div
+          style={{
+            position: "absolute",
+            top: s(22),
+            right: s(15),
+            width: s(15),
+            height: s(19),
+            background: "#ffffff",
+            borderRadius: "50%",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+          }}
+        >
+          <div
+            style={{
+              width: s(7),
+              height: s(9),
+              background: "#1a1a1a",
+              borderRadius: "50%",
+            }}
+          />
+        </div>
+        {/* ほっぺ */}
+        <div
+          style={{
+            position: "absolute",
+            top: s(42),
+            left: s(7),
+            width: s(11),
+            height: s(8),
+            background: "#f2a0a0",
+            borderRadius: "50%",
+            opacity: 0.8,
+          }}
+        />
+        <div
+          style={{
+            position: "absolute",
+            top: s(42),
+            right: s(7),
+            width: s(11),
+            height: s(8),
+            background: "#f2a0a0",
+            borderRadius: "50%",
+            opacity: 0.8,
+          }}
+        />
+        {/* 口：笑い口（下辺だけの弧） */}
+        <div
+          style={{
+            position: "absolute",
+            bottom: s(10),
+            left: "50%",
+            transform: "translateX(-50%)",
+            width: s(28),
+            height: s(12),
+            borderBottom: `${s(4)}px solid #7a2e2e`,
+            borderRadius: "0 0 50% 50% / 0 0 100% 100%",
+          }}
+        />
+      </div>
       {/* 胴体＋アクセントのライン */}
       <div
         style={{

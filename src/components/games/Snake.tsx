@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { reportGameResult, updateScoreRecord } from "@/lib/gameStats";
 import { clearResume, loadResume } from "@/lib/gameResume";
 import { useGameResume } from "@/lib/useGameResume";
+import { Confetti, CountUp, NewBestBadge } from "./CraftBits";
 
 // 蛇ゲーム (ソロ)。クラシックな壁あり・自己衝突ありのルール。
 // 通常エサ +10、ボーナスエサ (約5秒限定) +50。ベストは localStorage に保存。
@@ -708,15 +709,16 @@ export default function Snake({ resumeFromSave = false }: { resumeFromSave?: boo
           </div>
         )}
         {phase === "over" && (
-          <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 rounded-xl bg-black/70">
+          <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 rounded-xl bg-black/70 overflow-hidden">
+            {cleared && <Confetti />}
             <p className="text-lg font-black">{cleared ? "🎉 クリア！" : "ゲームオーバー"}</p>
             {cleared && <p className="text-sm font-bold text-emerald-300">盤面を埋め尽くしたよ！</p>}
             {dailyWin && (
               <p className="rounded-full bg-emerald-400 px-3 py-1 text-xs font-black text-emerald-950">🎉 デイリー達成！</p>
             )}
             <p className="text-sm text-white/80">
-              スコア <span className="text-xl font-black text-white">{score}</span>
-              {newBest && <span className="ml-2 rounded-full bg-amber-400 px-2 py-0.5 text-xs font-black text-amber-950">NEW BEST!</span>}
+              スコア <span className="text-xl font-black text-white"><CountUp value={score} /></span>
+              {newBest && <span className="ml-2"><NewBestBadge>NEW BEST!</NewBestBadge></span>}
             </p>
             <p className="text-xs text-white/55">ベスト: {best}</p>
             <p className="text-xs text-white/55">

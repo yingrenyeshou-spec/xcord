@@ -8,6 +8,7 @@ import PostCard from "@/components/PostCard";
 import StoriesBar from "@/components/StoriesBar";
 import { getSocket } from "@/lib/socket";
 import Avatar from "@/components/Avatar";
+import { EmptyState, pickLoadingQuip } from "@/components/SiteCraft";
 import UserBadge from "@/components/UserBadge";
 import { useScrollMemory } from "@/hooks/useScrollMemory";
 import { useSession } from "next-auth/react";
@@ -129,6 +130,26 @@ export default function HomePage() {
       sensitiveHide: sensitiveVisibility === "hide",
     };
   }, [blocksData, feedHideData, mutedWords, sensitiveVisibility]);
+  // 2026-11-26 11:41 #5: ミュート／ブロックしたら表示中のその作者の投稿も
+  // 即座に一覧から外す。PostCard 側の mutate("/api/me/blocks") だけでは
+  // newPostFilterRef（新規到着分の判定用）が更新されるだけで、表示済みの
+  // posts は残るため。handleNotInterested と同じく setPosts で除去する
+  // （サーバー側も取得時に除外するため、再読込後の状態と一致する）。
+  // ミュート／ブロック解除時は除去対象が無いので何もしない。
+  useEffect(() => {
+    const muted = new Set((blocksData?.muted || []).map((u: any) => u.id));
+    const blocked = new Set((blocksData?.blocked || []).map((u: any) => u.id));
+    if (muted.size === 0 && blocked.size === 0) return;
+    setPosts((prev) => {
+      if (!prev || prev.length === 0) return prev;
+      const next = prev.filter((p: any) => {
+        if (muted.has(p.author?.id) || blocked.has(p.author?.id)) return false;
+        if (p.repostedBy?.id && (muted.has(p.repostedBy.id) || blocked.has(p.repostedBy.id))) return false;
+        return true;
+      });
+      return next.length === prev.length ? prev : next;
+    });
+  }, [blocksData]);
   // 03:41 #7: センシティブ「表示しない」設定で PostCard が null を返す投稿を
   // 除いた、実際に描かれる投稿。visiblePosts があっても描画が 0 件なら
   // 空表示ではなく設定による非表示の注記を出す。
@@ -755,7 +776,7 @@ export default function HomePage() {
           <div className="sticky top-14 z-20 h-0 flex justify-center pointer-events-none">
             <button
               onClick={showNewPosts}
-              className="pointer-events-auto mt-2 px-4 py-2 rounded-full accent-bg text-white text-sm font-bold shadow-lg press-scale animate-fade-in"
+              className="pointer-events-auto mt-2 px-4 py-2 rounded-full accent-bg text-white text-sm font-bold shadow-lg press-scale animate-fade-in craft-new-posts"
             >
               ↑ {newCount}件の新しいポストを表示
             </button>
@@ -782,13 +803,16 @@ export default function HomePage() {
         {/* 2026-11-23 1141 #6: 投稿はあるが全件ミュートワード等で弾かれた
             ときは、下の注記だけを出し「まだ投稿がありません」は出さない。 */}
         {visiblePosts?.length === 0 && !feedError && (!posts || posts.length === 0) && (
-          <div className="px-6 py-12 text-center animate-fade-in">
-            <p className="text-base font-semibold text-primary">まだ投稿がありません</p>
-            <p className="text-sm text-muted mt-2">気になる話題やユーザーを見つけて、タイムラインを育てましょう。</p>
-            <Link href="/explore" className="inline-flex items-center justify-center mt-4 rounded-full px-4 py-2 text-sm font-semibold accent-bg text-white hover:brightness-110 transition">
-              話題を探す
-            </Link>
-          </div>
+          <EmptyState
+            art="🐳"
+            title="まだ投稿がありません"
+            sub="タイムラインはまだまっさら。気になる話題やユーザーを見つけて、育てましょう。"
+            action={
+              <Link href="/explore" className="inline-flex items-center justify-center rounded-full px-4 py-2 text-sm font-semibold accent-bg text-white hover:brightness-110 transition">
+                話題を探す
+              </Link>
+            }
+          />
         )}
         {/* 03:41 #7: 投稿はあるが全てセンシティブ非表示等で描かれていない場合、
             空表示もカードも出ない空白ページになるため注記を出す。 */}
@@ -811,8 +835,8 @@ export default function HomePage() {
 
         {posts && posts.length > 0 && (
           <div ref={sentinelRef} className="py-6 flex items-center justify-center">
-            {loadingMore && <div role="status" aria-live="polite" className="text-sm text-muted animate-fade-in">読み込み中...</div>}
-            {!hasMore && <div className="text-sm text-muted">これ以上の投稿はありません</div>}
+            {loadingMore && <div role="status" aria-live="polite" className="text-sm text-muted animate-fade-in">{pickLoadingQuip()}</div>}
+            {!hasMore && <div className="text-sm text-muted">🎉 タイムラインの底に到達しました！ここまで読んだあなたはえらい</div>}
           </div>
         )}
       </div>
@@ -823,8 +847,11 @@ export default function HomePage() {
 }
 
 function TimelineSkeleton() {
+  // サイトの工夫 2026-11-26 Team A: 読み込み中に日替わりの一言を出す。
+  const quip = pickLoadingQuip();
   return (
     <div aria-hidden="true">
+      <p className="px-4 pt-4 pb-1 text-center text-sm text-muted animate-fade-in">{quip}</p>
       {[0, 1, 2, 3].map((i) => (
         <div key={i} className="border-b border-app px-4 py-3 flex gap-3 animate-fade-in" style={{ animationDelay: `${i * 60}ms` }}>
           <div className="w-10 h-10 rounded-full skeleton shrink-0" />
@@ -881,7 +908,12 @@ const RightSidebar = memo(function RightSidebar() {
         </div>
         <input className="input" aria-label="ユーザーを検索" placeholder="ユーザーを検索…" value={q} onChange={(e) => setQ(e.target.value)} />
         {data && data.length === 0 && q.trim() && (
-          <div className="mt-3 p-3 rounded-2xl bg-tertiary text-sm text-muted text-center">ユーザーが見つかりません</div>
+          <EmptyState
+            size="sm"
+            art="🔍"
+            title="ユーザーが見つかりません"
+            sub="別の名前や @ユーザー名で試してみてください。"
+          />
         )}
         {data && data.length > 0 && (
           <div className="mt-3 space-y-1">
@@ -915,9 +947,15 @@ const RightSidebar = memo(function RightSidebar() {
               <Link
                 key={t.tag}
                 href={`/explore/tag/${encodeURIComponent(t.tag)}`}
-                className="flex items-center gap-3 p-2 rounded hover:bg-tertiary transition-colors"
+                className="craft-trend-row flex items-center gap-3 p-2 rounded hover:bg-tertiary transition-colors"
               >
-                <div className="text-muted text-sm w-4 shrink-0 text-right">{i + 1}</div>
+                {/* サイトの工夫 2026-11-26 Team A: 上位3件はメダル表示にする */}
+                <div className="text-muted text-sm w-4 shrink-0 text-right">
+                  {i === 0 ? <span className="craft-trend-medal" aria-label="1位">🥇</span>
+                    : i === 1 ? <span className="craft-trend-medal" aria-label="2位">🥈</span>
+                    : i === 2 ? <span className="craft-trend-medal" aria-label="3位">🥉</span>
+                    : i + 1}
+                </div>
                 <div className="min-w-0 flex-1">
                   <div className="font-medium truncate flex items-center gap-0.5">
                     <Hash size={13} className="text-accent shrink-0" />

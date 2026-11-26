@@ -5,15 +5,54 @@ import { useRouter } from "next/navigation";
 import useSWR, { useSWRConfig } from "swr";
 import { ArrowRight, Hash, Link2, Users } from "lucide-react";
 import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
+import type { InvitePreview } from "@/lib/invitePreview";
 
 const fetcher = (url: string) => fetch(url).then((response) => response.json());
 
+// サーバー側で解決済みのプレビューを、GET /api/invites/[code] の応答形に直す。
+// 未ログイン時 (API は認証必須のため叩けない) はこれが唯一の表示データになる。
+// ログイン時は SWR の取得結果が上書きし、alreadyMember など最新状態が反映される。
+function previewToApiData(preview: InvitePreview): Record<string, unknown> | null {
+  if (preview.status === "unknown") return null;
+  if (preview.status === "invalid") {
+    return { error: "招待リンクが無効か、有効期限が切れています" };
+  }
+  return {
+    id: preview.serverId,
+    name: preview.serverName,
+    description: preview.description,
+    iconUrl: preview.iconUrl,
+    owner: { username: preview.ownerUsername, displayName: preview.ownerDisplayName },
+    _count: { members: preview.memberCount, channels: preview.channelCount },
+    alreadyMember: false,
+    inviteExpiresAt: preview.expiresAt,
+    inviteUsesLeft: preview.usesLeft,
+  };
+}
+
 // 招待リンクの着地ページ本体。/invite/[code] と、discord.gg 風の短縮リンク /[code]
 // の両方から呼び出される共通コンポーネント。
-export default function InviteLanding({ code }: { code: string }) {
+// initialPreview: サーバー側で解決済みの招待内容 (OGP と同じ解決結果)。
+//   未ログイン時は API が認証必須のため、これが表示の唯一のデータ源になる。
+//   解決できなかった場合 (DB ダウン等) は null で、従来通り SWR 取得に任せる。
+// isLoggedIn: 未ログイン時は参加ボタンの代わりにログインボタンを出す
+//   (POST /api/invites/[code] は認証必須のため、叩いても 401 になるだけ)。
+export default function InviteLanding({
+  code,
+  initialPreview = null,
+  isLoggedIn = true,
+}: {
+  code: string;
+  initialPreview?: InvitePreview | null;
+  isLoggedIn?: boolean;
+}) {
   const router = useRouter();
   const { mutate } = useSWRConfig();
-  const { data } = useSWR(code ? `/api/invites/${encodeURIComponent(code)}` : null, fetcher);
+  const { data: swrData } = useSWR(
+    isLoggedIn && code ? `/api/invites/${encodeURIComponent(code)}` : null,
+    fetcher,
+  );
+  const data = swrData ?? (initialPreview ? previewToApiData(initialPreview) : undefined);
   const [joining, setJoining] = useState(false);
   const [error, setError] = useState("");
 
@@ -83,10 +122,17 @@ export default function InviteLanding({ code }: { code: string }) {
         </div>
 
         {error && <div className="text-sm text-red-400 mb-3 text-center">{error}</div>}
-        <button className="btn w-full flex items-center justify-center gap-2" onClick={join} disabled={joining}>
-          {joining ? "参加中..." : data.alreadyMember ? "サーバーを開く" : "招待を受けて参加する"}
-          {!joining && <ArrowRight size={16} />}
-        </button>
+        {isLoggedIn ? (
+          <button className="btn w-full flex items-center justify-center gap-2" onClick={join} disabled={joining}>
+            {joining ? "参加中..." : data.alreadyMember ? "サーバーを開く" : "招待を受けて参加する"}
+            {!joining && <ArrowRight size={16} />}
+          </button>
+        ) : (
+          <button className="btn w-full flex items-center justify-center gap-2" onClick={() => router.push("/login")}>
+            ログインして参加する
+            <ArrowRight size={16} />
+          </button>
+        )}
       </div>
     </div>
   );

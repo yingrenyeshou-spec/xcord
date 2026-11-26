@@ -269,7 +269,7 @@ export default function PostThreadPage() {
   const myUsername = (session?.user as any)?.username || "";
   const myId = session?.user?.id;
   const replyPolicy = post?.replyPolicy || "everyone";
-  const canReply = !post || post.authorId === myId || replyPolicy === "everyone" || (replyPolicy === "mentioned" && myUsername !== "" && mentionsUser(post.content || "", myUsername));
+  const canReply = !post || post.authorId === myId || replyPolicy === "everyone" || replyPolicy === "following" || (replyPolicy === "mentioned" && myUsername !== "" && mentionsUser(post.content || "", myUsername));
 
   // 2026-11-22 日次 #5: 通信障害などで取得に失敗したときはスケルトンの
   // ままにせず、エラー表示＋再試行ボタンを出す。

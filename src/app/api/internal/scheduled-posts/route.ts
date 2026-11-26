@@ -4,7 +4,7 @@ import { secretsEqual } from "@/lib/internalAuth";
 import { logger } from "@/lib/logger";
 import { extractMentions } from "@/lib/mentions";
 import { filterNotifiable, shouldNotify } from "@/lib/notifyPrefs";
-import { pushNotification, pushPost } from "@/lib/realtimeNotify";
+import { pushNotification, pushPost, pushPostToUsers } from "@/lib/realtimeNotify";
 import { canViewPost, getCloseFriendOwnerIds, getFollowingIds, normalizeVisibility } from "@/lib/visibility";
 import { hasActiveTimeout } from "@/lib/timeout";
 
@@ -318,6 +318,20 @@ export async function POST(req: Request) {
               );
             }
           }
+        } else if (sp.visibility === "close") {
+          // 2026-11-26 11:41 #2: 親しい友達限定の予約投稿も、通常投稿
+          // (posts/route.ts:1980-1989) と同じく closeFriend 対象の
+          // `user:<id>` ルームへ pushPostToUsers でライブ配信する。
+          // 予約投稿は常にトップレベルなので parentId の判定は不要。
+          // 購読者への投稿通知は通常投稿同様 public のみが対象のため、
+          // ここでは送らない (followers/self も通常投稿と同じく配信なし)。
+          const targets = await prisma.closeFriend
+            .findMany({ where: { ownerId: sp.authorId }, select: { targetId: true } })
+            .catch(() => [] as { targetId: string }[]);
+          await pushPostToUsers(
+            { ...result, poll: null, reactions: [], liked: false, reposted: false, bookmarked: false },
+            targets.map((t) => t.targetId)
+          );
         }
         publishedIds.push(result.id);
       } catch (err) {

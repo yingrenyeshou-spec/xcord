@@ -3,8 +3,64 @@
 // localStorage が使えない環境 (プライベートモード等) でもゲーム自体は遊べるよう、
 // すべての読み書きを try/catch で包み、失敗時はメモリ上の値で動く。
 
-export type GameKey = "tictactoe" | "connectfour" | "reversi" | "game2048" | "minesweeper" | "memory" | "fighter" | "clicker" | "solitaire" | "snake" | "mario" | "mario3" | "rhythm" | "rhythm-versus" | "fortnite";
+export type GameKey = "tictactoe" | "connectfour" | "reversi" | "game2048" | "minesweeper" | "memory" | "fighter" | "clicker" | "solitaire" | "snake" | "mario" | "mario3" | "rhythm" | "rhythm-versus" | "fortnite" | "tabletennis";
 export type GameResult = "win" | "lose" | "draw";
+
+/** マインスイーパー画面からランキング画面へ「今の難易度タブで開く」ための
+ * sessionStorage キー (Leaderboard.tsx / Minesweeper.tsx で共有)。 */
+export const LEADERBOARD_JUMP_STORAGE_KEY = "xcord.leaderboard.jump.v1";
+
+/** マインスイーパーの難易度 (Minesweeper.tsx の LEVELS と同じ 3 値)。 */
+export type MinesweeperDifficulty = "easy" | "normal" | "hard";
+export const MINESWEEPER_DIFFICULTIES: MinesweeperDifficulty[] = ["easy", "normal", "hard"];
+export const MINESWEEPER_DIFFICULTY_LABELS: Record<MinesweeperDifficulty, string> = {
+  easy: "かんたん",
+  normal: "ふつう",
+  hard: "むずかしい",
+};
+
+export function isMinesweeperDifficulty(v: unknown): v is MinesweeperDifficulty {
+  return v === "easy" || v === "normal" || v === "hard";
+}
+
+/**
+ * 難易度を GameResult.reason 列に保存するための値。
+ * スキーマ変更なしで難易度別ランキングを実現する (2026-11-26)。
+ * reason 列は現状 fighter の切断・放置ペナルティ ("disconnect" / "idle" 等)
+ * でのみ使われており、minesweeper の行は常に null だったため、
+ * "difficulty:<値>" 形式なら衝突しない。fighter 側の集計は
+ * where: { game: "fighter" } で絞るため minesweeper の行は見ない。
+ */
+export function difficultyReason(d: MinesweeperDifficulty): string {
+  return `difficulty:${d}`;
+}
+
+/** reason 列の値からマインスイーパーの難易度を取り出す。該当しなければ null。 */
+export function parseDifficultyReason(reason: string | null | undefined): MinesweeperDifficulty | null {
+  if (typeof reason !== "string") return null;
+  const m = /^difficulty:(easy|normal|hard)$/.exec(reason);
+  return m ? (m[1] as MinesweeperDifficulty) : null;
+}
+
+/** 卓球の難易度別 record キー (例: "tabletennis:easy")。
+ * 本体チーム (TableTennis.tsx) は結果送信時に record キーとして
+ * `tabletennis:<難易度>` を送る想定。難易度型そのものの正本は
+ * 本体チームの `@/lib/tableTennis` の TableTennisDifficulty。
+ * 注意: 難易度の区別はこの record キー (ローカル戦績) でのみ行い、
+ * /api/games/results への `difficulty` フィールドは送らないこと
+ * (results 側はマインスイーパー以外での difficulty 指定を 400 で弾く)。
+ */
+export type TableTennisRecordDifficulty = "easy" | "normal" | "hard";
+export function tableTennisRecordKey(d: TableTennisRecordDifficulty): string {
+  return `tabletennis:${d}`;
+}
+
+/** record キーから卓球の難易度を取り出す。該当しなければ null。 */
+export function parseTableTennisRecordKey(key: string | null | undefined): TableTennisRecordDifficulty | null {
+  if (typeof key !== "string") return null;
+  const m = /^tabletennis:(easy|normal|hard)$/.exec(key);
+  return m ? (m[1] as TableTennisRecordDifficulty) : null;
+}
 
 export type GameRecord = {
   played: number;
@@ -13,8 +69,6 @@ export type GameRecord = {
   draws: number;
   streak: number; // 現在の連勝
   bestStreak: number;
-  /** 最終プレイ日時 (epoch ms)。H-06「最近遊んだ」用。未プレイは null。 */
-  lastPlayedAt: number | null;
 };
 
 export type GameStats = {
@@ -27,7 +81,7 @@ export type GameStats = {
   daily: { date: string; done: boolean; streak: number; lastDoneDate: string | null };
 };
 
-export const GAME_KEYS: GameKey[] = ["tictactoe", "connectfour", "reversi", "game2048", "minesweeper", "memory", "fighter", "clicker", "solitaire", "snake", "mario", "mario3", "rhythm", "rhythm-versus", "fortnite"];
+export const GAME_KEYS: GameKey[] = ["tictactoe", "connectfour", "reversi", "game2048", "minesweeper", "memory", "fighter", "clicker", "solitaire", "snake", "mario", "mario3", "rhythm", "rhythm-versus", "fortnite", "tabletennis"];
 
 export const GAME_LABELS: Record<GameKey, string> = {
   tictactoe: "三目並べ",
@@ -45,13 +99,14 @@ export const GAME_LABELS: Record<GameKey, string> = {
   rhythm: "リズムゲーム",
   "rhythm-versus": "リズム対戦",
   fortnite: "フォートナイト",
+  tabletennis: "卓球",
 };
 
 const STORAGE_KEY = "xcord.gamestats.v1";
 const EVENT_NAME = "xcord:gamestats";
 
 function emptyRecord(): GameRecord {
-  return { played: 0, wins: 0, losses: 0, draws: 0, streak: 0, bestStreak: 0, lastPlayedAt: null };
+  return { played: 0, wins: 0, losses: 0, draws: 0, streak: 0, bestStreak: 0 };
 }
 
 /** 端末のローカル日付 (YYYY-MM-DD)。 */
@@ -103,7 +158,6 @@ function normalize(raw: unknown): GameStats {
           draws: sanitizeNumber(g.draws),
           streak: sanitizeNumber(g.streak),
           bestStreak: sanitizeNumber(g.bestStreak),
-          lastPlayedAt: typeof g.lastPlayedAt === "number" && Number.isFinite(g.lastPlayedAt) && g.lastPlayedAt > 0 ? g.lastPlayedAt : null,
         };
       }
     }
@@ -254,6 +308,12 @@ export type RecordOptions = {
   extraRecords?: { key: string; value: number; lowerIsBetter?: boolean }[];
   /** CPU の「つよい」に勝った場合 true (実績用)。 */
   cpuHard?: boolean;
+  /**
+   * マインスイーパーの難易度。指定すると /api/games/results へ送られ、
+   * GameResult.reason 列に "difficulty:<値>" として保存される
+   * (スキーマ変更なしの難易度別ランキング用)。minesweeper 以外では送らないこと。
+   */
+  difficulty?: MinesweeperDifficulty;
   /** P0-2: 対戦相手のユーザーID (分かる場合のみ。サーバーは /api/games/results で
    * 検証し、GameResult.opponentId に保存する。未指定でも記録される)。 */
   opponentId?: string;
@@ -265,8 +325,6 @@ export function recordGameResult(game: GameKey, result: GameResult, options: Rec
   const beforeLevel = levelFromXp(stats.xp).level;
   const g = stats.games[game];
   g.played += 1;
-  // H-06: 最終プレイ日時を更新する (「最近遊んだ」順の元データ)。
-  g.lastPlayedAt = Date.now();
   if (result === "win") {
     g.wins += 1;
     g.streak += 1;
@@ -376,10 +434,6 @@ export function updateScoreRecord(key: string, value: number) {
   const stats = loadStats();
   if (value > (stats.records[key] ?? 0)) {
     stats.records[key] = value;
-    // H-06: スコア記録の更新もプレイとみなす (2048 等は reportGameResult を
-    // 通らない場合があるため)。
-    const syncGame = SCORE_SYNC_GAMES[key];
-    if (syncGame) stats.games[syncGame].lastPlayedAt = Date.now();
     for (const a of ACHIEVEMENTS) {
       if (!stats.achievements[a.id] && a.check(stats)) stats.achievements[a.id] = Date.now();
     }
@@ -390,9 +444,9 @@ export function updateScoreRecord(key: string, value: number) {
     // /api/games/results のレート制限 (30 回/分) には当たらない。
     // DB の score は BigInt のため、1e300 で丸める (2026-11-19: 旧 INT_MAX 丸めを撤廃。
     // クリッカーの累計は 2.1B をすぐに超え、ランキングが上限に張り付いていた)。
-    const syncGameForServer = syncGame;
-    if (syncGameForServer) {
-      syncResultToServer(syncGameForServer, "draw", {
+    const syncGame = SCORE_SYNC_GAMES[key];
+    if (syncGame) {
+      syncResultToServer(syncGame, "draw", {
         record: { key, value: Math.min(value, 1e300) },
       });
     }
@@ -450,6 +504,8 @@ function syncResultToServer(game: GameKey, result: GameResult, options: RecordOp
           game,
           result: resultForServer,
           ...(score !== undefined ? { score } : {}),
+          // 難易度は minesweeper のときだけ送る (他ゲームの行に reason を付けない)。
+          ...(game === "minesweeper" && options.difficulty ? { difficulty: options.difficulty } : {}),
           ...(options.opponentId ? { opponentId: options.opponentId } : {}),
         }),
       }).catch(() => {});

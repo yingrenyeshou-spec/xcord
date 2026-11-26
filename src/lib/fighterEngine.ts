@@ -487,7 +487,12 @@ export type AttackKind =
   | "wgf" | "ewgf" | "dragonUppercut" | "demonGodFist" | "gatesOfHell" | "rageDrive"
   // K-NEW-2 スピニングデーモン→レフトフック (623B。しゃがみダッシュ中 B)。
   // K-NEW-3 ダブルダッシュアタック (66A。ダッシュ入力から 2 回目のダッシュ攻撃)。
-  | "spinningDemon" | "doubleDashAttack";
+  | "spinningDemon" | "doubleDashAttack"
+  // TeamB2 切りふだ (FS-TEAMB2 2026-11-26)。
+  | "finalSmashKirby" | "finalSmashFox" | "finalSmashPikachu" | "finalSmashFalcon" | "finalSmashBowser"
+  // FS-TEAMC (Team C): 切りふだ共通の攻撃種別。ATTACKS には active 0F の
+  // ダミー定義を置き、判定・ダメージは updateFinalSmashTeamC が直接行う。
+  | "finalSmash";
 
 /** 多段ヒットの 1 段 (本家 §14-2)。startupF / activeF は攻撃開始からの絶対フレーム。
     baseKb / growthKb / lift / spike / electric / carry は未指定なら技の既定値を使う。 */
@@ -503,6 +508,11 @@ export type MultiHit = {
   indirect?: boolean;
   /** チップ判定 (NEW_CHARS N1): この段の先端ダメージ。未指定なら技の既定値 */
   tip?: number;
+  /** 先端ヒットの KB (C-2606-NEW2): この段の先端ヒット時の baseKb/growthKb。
+      未指定時はマルスのチップ倍率 (tipperKbMult)、それも無ければ段の baseKb/growthKb。
+      resolveZoneHit の tipBaseKb/tipGrowthKb と同義 (多段ヒット経路用)。 */
+  tipBaseKb?: number;
+  tipGrowthKb?: number;
   /** セミスパイク (NEW_CHARS N1): 15° の低い角度で飛ぶ。未指定なら技の既定値 */
   semiSpike?: boolean;
   /** この段の判定方向 (138): "back" なら後方に出す (スティーブ下スマの後ろ多段用)。
@@ -599,6 +609,10 @@ export type AttackDef = {
       未指定時は 0。多段ヒットの段別 hitstunMod があればそちらが優先する。
       弱の連段は JabStageDef.hitstunMod を attackDefOf でここに写す) */
   hitstunMod?: number;
+  /** オートシフト効果 (S-2506-NEW2。本家: カズヤの10連コンボ専用。
+      この技の被弾で ASDI が電気と同じく 2 回分適用される。
+      弱の連段は JabStageDef.autoshift を attackDefOf でここに写す) */
+  autoshift?: boolean;
   damage: number; baseKb: number; growthKb: number; lift: number;
   /** 判定の広さ (攻撃者の中心からの前方オフセット, 半径) */
   reach: number; radius: number;
@@ -803,6 +817,10 @@ export const ATTACKS: Record<AttackKind, AttackDef> = {
   special: mkDef("special", 16, 4, 30, { damage: 17, baseKb: 350, growthKb: 3.8, lift: 210, reach: 52, radius: 52, moveScale: 0.35 }),
   // スマッシュ攻撃: 発生 14/11/9f、後隙 30/28/26f。空振りは確実に反撃される
   fsmash: mkDef("fsmash", 14, 4, 30, { damage: 15, baseKb: 350, growthKb: 4.3, lift: 200, reach: 48, radius: 36, moveScale: 0 }),
+  // FS-TEAMC: 切りふだ共通ダミー定義。判定・ダメージは updateFinalSmashTeamC が
+  // applyHit で直接行うため、汎用の近接判定が出ないよう active 0F・
+  // damage/KB 0・moveScale 0。総時間は開始時に totalOverride で決める。
+  finalSmash: mkDef("finalSmash", 0, 0, 0, { damage: 0, baseKb: 0, growthKb: 0, lift: 0, reach: 0, radius: 0, moveScale: 0 }),
   // 上スマッシュは縦吹っ飛び 2.5 倍 (上ブラストを引き上げても中央から 150〜170% で撃墜するため)。
   // 判定半径 46 は頭上中心のワイドな当たり判定で、背の低い相手 (カービィ) にも隣接で当たる。
   usmash: mkDef("usmash", 11, 5, 28, { damage: 14, baseKb: 340, growthKb: 4.3, lift: 280, reach: 30, radius: 46, moveScale: 0 }), // F9: vyMult 撤廃 (角度で表現する)。各キャラの上スマ撃墜%は要プローブ検証
@@ -890,6 +908,14 @@ export const ATTACKS: Record<AttackKind, AttackDef> = {
   // (attackDefOf で切り替える。K-RD-NEW-1: 旧 14.3/12.6% は UFD の外れ値)。
   // 通常投げ 13% BKB 67/KBG 95/角度 60°→比率法 449/5.38 (Dragdown 2026-11-18。196Z3 追加1。旧 360/4.0 は 0% で 80% 弱かった。コマンド投げ 16% は BKB 55/KBG 95→385/6.46)。
   rageDrive: mkDef("rageDrive", 14, 4, 39, { damage: 13, baseKb: 449, growthKb: 5.38, lift: 260, reach: 44, radius: 42, moveScale: 0.3, angleDeg: 60 }),
+  // TeamB2 切りふだ (FS-TEAMB2 2026-11-26)。総Fは演出の長さ。
+  // ウルトラソード 120F / チームスターフォックス 120F / ボルテッカー 150F /
+  // ブルーファルコン 160F / ギガクッパパンチ 180F。
+  finalSmashKirby: mkDef("finalSmashKirby", 1, 119, 0, { damage: 0, baseKb: 0, growthKb: 0, lift: 0, reach: 0, radius: 0, moveScale: 0.3 }),
+  finalSmashFox: mkDef("finalSmashFox", 1, 119, 0, { damage: 0, baseKb: 0, growthKb: 0, lift: 0, reach: 0, radius: 0, moveScale: 0.3 }),
+  finalSmashPikachu: mkDef("finalSmashPikachu", 1, 149, 0, { damage: 0, baseKb: 0, growthKb: 0, lift: 0, reach: 0, radius: 0, moveScale: 0.3 }),
+  finalSmashFalcon: mkDef("finalSmashFalcon", 1, 159, 0, { damage: 0, baseKb: 0, growthKb: 0, lift: 0, reach: 0, radius: 0, moveScale: 0.3 }),
+  finalSmashBowser: mkDef("finalSmashBowser", 1, 179, 0, { damage: 0, baseKb: 0, growthKb: 0, lift: 0, reach: 0, radius: 0, moveScale: 0.3 }),
 };
 
 /** 進行中の攻撃 (1 フレーム単位で進む)。 */
@@ -950,9 +976,27 @@ export type ActiveAttack = {
   hitIdx?: number;
   /** リンク前スマ 2段目 (C-L9): 再押しで 2段目へ移行したか */
   stage2Pressed?: boolean;
-  /** 多段チルトの再押し回数 (カズヤ斜め上強・上強 2段目・リンク前スマ 2段目):
+  /** 多段ヒットの再押し回数 (カズヤ斜め上強・上強 2段目・リンク前スマ 2段目):
       攻撃中に攻撃ボタンを再押しした回数。multiHits の pressStage と比較する */
   multiPress?: number;
+  /** FS-TEAMC: 切りふだの進行フェーズ (0=導入, 1=本体, 2=〆/後隙など。キャラ別)。 */
+  fsPhase?: number;
+  /** FS-TEAMC: フェーズ開始時の攻撃フレーム (phaseF = 現在F - この値)。 */
+  fsPhaseFrame?: number;
+  /** FS-TEAMC: 切りふだの主ヒットを出したか (マルス/クロム/リトルマックの突進系)。 */
+  fsHitDone?: boolean;
+  /** FS-TEAMC: この切りふだ使用の陳腐化倍率 (初撃で固定。1 回の使用で 1 スロット)。 */
+  fsStaleMult?: number;
+  /** FS-TEAMC: ガノンドロフの双剣の一振りを出したか。 */
+  fsSlashDone?: boolean;
+  /** FS-TEAMC: R.O.B. の前回ループヒット/誘導発射のフレーム、または
+      リトル・マックの連打ヒット数 (用途はキャラ別)。 */
+  fsLastLoopT?: number;
+  /** FS-TEAMC: 発動地点 (ガノンドロフの突進後の復帰用)。 */
+  fsStartX?: number;
+  fsStartY?: number;
+  /** FS-TEAMC: 描画用の演出フェーズ名 (UI が読む。intro/dash/beam/giga 等)。 */
+  fsPhaseName?: string;
   /** ソードビーム (C-L6): 前スマ 1段目でビームを出したか */
   beamSpawned?: boolean;
   /** F.L.U.D.D. の水流の次押し出しまでの残り (秒。0.12 秒ごとに押し直す。C-MA1) */
@@ -1012,6 +1056,21 @@ export type ActiveAttack = {
   /** 吸引で飲み込んだ時刻 (秒。吐き出しは飲み込み +21F) */
   vacuumSwallowT?: number;
   totalOverride?: number;
+  /** Team B 切りふだ: 捕まえた相手の id 一覧 (クック/ボルテッカー/ブルーファルコン)。 */
+  fsVictims?: number[];
+  /** Team B 切りふだ: 次の定例ヒットを出すフレーム (切りふだ内のスケジュール用)。 */
+  fsNextF?: number;
+  /** Team B 切りふだ: 1 回限りの〆を出したか。 */
+  fsFinisherDone?: boolean;
+  /** Team B 切りふだ: ループ回数・レーザー回数のカウンタ (ピカチュウ/フォックス)。 */
+  fsShots?: number;
+  /** Team B 切りふだ: 相手ごとの最終ヒットフレーム (接触の再ヒット間隔・4人目以降の1回限り用)。 */
+  fsRamLastF?: Record<number, number>;
+  /** Team B 切りふだ: 相手ごとの接触ヒット回数 (ボルテッカー発動中の 0.3% x6 用)。 */
+  fsHitCount?: Record<number, number>;
+  /** TeamB2 切りふだ: ギガクッパパンチの照準位置 (px)。狙い窓の間、最も近い敵へ追尾する。 */
+  fsRetX?: number;
+  fsRetY?: number;
   /** フレアブレードの自傷を済ませたか (フルチャージ時のみ、離して 10F 目に 1 回)。 */
   flareRecoilDone?: boolean;
   // かみなりの自己ヒット済み (P-12)。F34 衝撃波・無敵の予約フラグ。
@@ -1705,6 +1764,10 @@ export type FighterState = {
       毎フレーム 1 ずつ減り、被弾 1% につき人数別のフレーム数だけ減る
       (1v1 は 16F)。0 になると解除され、ゲージも 0 に戻る。 */
   arseneT: number;
+  /** TeamB2 切りふだ: ギガクッパパンチの画面KOフラグ。パンチで 60% 以上の相手を
+      上ブラストの外へ送るときに立て、場外 KO の種別を「screen」に固定する (E7)。
+      KO 判定のティックで消費される。 */
+  fsScreenKo: boolean;
   /** ジョーカー エイハ/エイガオンの呪い: 残り時間 (秒。tickOnce の STEP で減る)。 */
   eihaT: number;
   /** ジョーカー エイハ/エイガオンの呪い: 次の削りまでの残り時間 (秒)。 */
@@ -1776,6 +1839,11 @@ export type FighterState = {
       キーボードの離散入力 (上を離してから B) の救済。 */
   specialFlickDir: "side" | "up" | "down" | null;
   specialFlickUntil: number;
+  /** S-2506-NEW1: ターンアラウンドB用の記録。向きと逆方向への横方向の押下
+      エッジの時刻 (fightTime)。必殺開始時に 4F 以内なら向きを反転する
+      (ターンアラウンドB)。Bリバースと組み合わせるとウェーブバウンスになる。
+      -1 は無効。 */
+  turnaroundBAt: number;
   /** S-NEW17: 走行記憶がフルラン (初速ダッシュ終了後の走り) だったか。
       ランキャンセル (フルランからの地上技) の判定用。 */
   runMemoryFull: boolean;
@@ -1910,16 +1978,66 @@ export type FighterState = {
       (本家 SmashWiki「Final Smash Meter」v4.0.0〜)。 */
   fsFullT: number;
   /** N-FS-TRIGGER: FSメーター満タンで待機中 (切りふだを使える状態)。
-      切りふだ技そのものは未実装のため、FS-NEW2 暫定として待機中の必殺は
-      通常の必殺に通し、メーターは消費しない (枠組みは待機管理のみ)。 */
+      待機中の必殺は finalSmashStart へつなげる (FS-A 2026-11-26)。
+      未実装キャラの場合は finalSmashStart が false を返し、通常の必殺に通す。 */
   fsStandby: boolean;
-  /** N-FS-TRIGGER: 切りふだの発動回数 (枠組みのみの集計。技は未実装のため
-      結果画面には「（発動は未実装）」付きで表示する。FS-NEW10)。 */
+  /** N-FS-TRIGGER: 切りふだの発動回数 (FS-A 2026-11-26: マリオ・DK・
+      リンク・サムス・ヨッシーの 5 キャラ分を実装済み。FS-A2 2026-11-26 で
+      リンクを古代の弓矢、ヨッシーをスタンピード！に置き換え (SP 本家)。
+      他キャラは未実装のため結果画面の「（発動は未実装）」表示の除去は
+      UI 側のフォローアップ。FS-NEW10)。 */
   fsUsed: number;
   /** N-FS-TRIGGER: 発動直後のウィンドウ (秒。>0 の間は発動中として
-      オンラインのポーズ制御が参照する)。正式な切りふだ実装時に発動処理が
-      立てる。現状は設定元がないため常に 0 (FS-NEW2 暫定)。 */
+      オンラインのポーズ制御が参照する)。finalSmashStart が発動時に fsDur を
+      入れ、tickOnce の既存の減算で減る (FS-A 2026-11-26)。 */
   fsTriggerT: number;
+  /** FS-TEAM-D: 切りふだ進行中の ID (null = 非発動)。
+      "blastOMatic" | "supernova" | "allOutAttack" | "houseOfBoom" | "finalBlaster"。 */
+  fsActive: string | null;
+  /** FS-TEAM-D: 切りふだの進行ステージ (キャラごとに 0=捕獲直後〜。99=空振り)。 */
+  fsStage: number;
+  /** FS-TEAM-D: カットシーンに捕らえた被害者の id 一覧。 */
+  fsVictims: number[];
+  /** FS-TEAM-D: 捕獲時の被害者の位置 (フリーズ中に毎ティック復元する)。 */
+  fsVictimPos: { id: number; x: number; y: number }[];
+  /** FS-TEAM-D: 予定ヒットの消化インデックス (カズヤの多段ループ用)。 */
+  fsHitIdx: number;
+  /** FS-TEAM-D: ジョーカー用 — 発動前にアルセーヌが出ていたか (終了時に復元)。 */
+  fsSavedArsene: boolean;
+  /** FS-TEAM-D: ジョーカー用 — 発動前のアルセーヌ残り時間 (秒。終了時に復元)。 */
+  fsArseneT: number;
+  /** FS-TEAM-D: セフィロス用 — 花の残り時間 (秒。>0 の間 0.75 秒ごとに 1% 与える)。 */
+  fsFlowerT: number;
+  /** FS-TEAM-D: セフィロス用 — 花の次回ダメージまでの蓄積 (秒)。 */
+  fsFlowerAcc: number;
+  /** FS-TEAM-D: セフィロス用 — スローの残り時間 (秒。>0 の間は移動が鈍る)。 */
+  fsSlowT: number;
+  /** FS-A 2026-11-26: 発動中の切りふだ種別 (null = 発動中でない)。
+      契約は FS-CONTRACT-2026-11-26.md §2。 */
+  fsKind: FinalSmashKind | null;
+  /** FS-A: 発動からの経過時間 (秒)。 */
+  fsT: number;
+  /** FS-A: 全持続時間 (秒)。fsT >= fsDur で finalSmashEnd。 */
+  fsDur: number;
+  /** FS-A: 技内フェーズ (0=開始/ため、1=主攻撃、2=フィニッシュ、9=空振り後隙)。 */
+  fsPhase: number;
+  /** FS-A: 捕縛系の主対象の fighter id (DK・リンク等)。 */
+  fsTargetId: number | null;
+  /** FS-A: 次の多段ヒットの予定時刻 (fsT 基準の秒)。 */
+  fsHitT: number;
+  /** FS-A: 命中した多段ヒット数。 */
+  fsHits: number;
+  /** FS-A: 最後に攻撃/必殺ボタンを押してからの時間 (秒。ヨッシーのブレス用)。 */
+  fsIdleT: number;
+  /** FS-A: 火の玉等の再発射クールダウン残り (秒。ヨッシー用)。 */
+  fsFireT: number;
+  /** FS-A2: 技の基準X (リンク古代の弓矢の矢先 X。未使用のキャラは 0)。 */
+  fsX: number;
+  /** FS-A2: 技の基準Y (リンク古代の弓矢の矢先 Y。同上)。 */
+  fsY: number;
+  /** FS-A: このファイターが最後にFS接触ダメージを受けた fightTime
+      (ヨッシー体当たりの再ヒット間隔用)。 */
+  fsLastTouchT: number;
   /** N-QP-TEAM: 所属チーム (-1 = チームなし、0 = 赤チーム、1 = 青チーム)。
       チーム戦の味方/敵の区別・チーム勝敗の土台。 */
   team: number;
@@ -2821,6 +2939,7 @@ export function createFighter(id: number, name: string, spawn: Vec2, facing: 1 |
     rebelGauge: 0,
     arsene: false,
     arseneT: 0,
+    fsScreenKo: false,
     eihaT: 0,
     eihaTickT: 0,
     eihaDmgPerTick: 0,
@@ -2849,6 +2968,7 @@ export function createFighter(id: number, name: string, spawn: Vec2, facing: 1 |
     flickReadyUntil: -1,
     specialFlickDir: null,
     specialFlickUntil: -1,
+    turnaroundBAt: -1,
     flickWasRunning: false,
     runMemoryFull: false,
     pivotUntil: -1,
@@ -2912,6 +3032,28 @@ export function createFighter(id: number, name: string, spawn: Vec2, facing: 1 |
     fsStandby: false,
     fsUsed: 0,
     fsTriggerT: 0,
+    fsActive: null,
+    fsStage: 0,
+    fsVictims: [],
+    fsVictimPos: [],
+    fsHitIdx: 0,
+    fsSavedArsene: false,
+    fsArseneT: 0,
+    fsFlowerT: 0,
+    fsFlowerAcc: 0,
+    fsSlowT: 0,
+    fsKind: null,
+    fsT: 0,
+    fsDur: 0,
+    fsPhase: 0,
+    fsTargetId: null,
+    fsHitT: 0,
+    fsHits: 0,
+    fsIdleT: 0,
+    fsFireT: 0,
+    fsX: 0,
+    fsY: 0,
+    fsLastTouchT: -999,
     team,
     attacksThrown: 0,
     attacksHit: 0,
@@ -5278,6 +5420,9 @@ export function attackDefOf(f: FighterState, kind: AttackKind): AttackDef {
       if (st.hitstunMod != null) d.hitstunMod = st.hitstunMod;
       // 段別ガード不能 (K-NEW-6: カズヤ弱10段目。未指定の段はガード可のまま)。
       if (st.unblockable != null) d.unblockable = st.unblockable;
+      // 段別オートシフト効果 (S-2506-NEW2: カズヤの10連コンボ専用。
+      // 未指定の段は対象外のまま)。
+      if (st.autoshift != null) d.autoshift = st.autoshift;
       // 連段の各段は単発ヒット。元の弱定義に hits[] があるキャラ (DK・クルールは
       // 旧「全段を1技の多段ヒットで表現」の名残) はここで消さないと二重ヒットになる。
       d.hits = undefined;
@@ -5630,7 +5775,10 @@ function applySdi(f: FighterState, input: FighterInput, state: MatchState): void
   const mag = (shield ? 8 : 12) * sdiMagMult(f);
   let dx = sx * mag;
   let dy = -sy * mag;
-  if (f.grounded && dy < 0) dy = 0;
+  // S-2506-NEW4: 20 回以上連続で被弾した後は、地上にいても上方向の SDI が
+  // 通る (本家 SmashWiki「Smash directional influence」: 20 回被弾で地上から
+  // 上 SDI が可能になり空中へ出られる。sdiHitCount は applyHit で数える)。
+  if (f.grounded && dy < 0 && f.sdiHitCount < 20) dy = 0;
   const len = Math.hypot(dx, dy);
   if (len > mag) { dx = (dx / len) * mag; dy = (dy / len) * mag; }
   f.x += dx;
@@ -5786,7 +5934,11 @@ const AIR_DODGE_DIR_INTANGIBLE: Record<CharacterId, [number, number]> = {
         const total = Math.floor((base[0] * (100 + 6 * n)) / 100) + 1;
         const fullTotal = Math.round((spotFull * (100 + 6 * n)) / 100);
         const invDelayF = Math.floor((3 * n) / 5);
-        return { total, fullTotal, invStart: invStartBase + invDelayF, invEnd: invEndBase - 1, stale: true };
+        // S-2511-NEW11: n=5 の無敵終了だけ -1 しない（ルカリオ表 x5 は 6-17。
+        // x1〜x4 は 3-16・4-16・4-16・5-16 で -1 が一致するが、x5 だけ終了が
+        // 新鮮時の 17 に戻る。出典はルカリオ表のみで、他キャラへの一般化は未確認。
+        // 前ロールは x5 も 8-14 で -1 のまま一致するため直さない）。
+        return { total, fullTotal, invStart: invStartBase + invDelayF, invEnd: invEndBase - (n === 5 ? 0 : 1), stale: true };
       }
       // ロール (back=true が後ろロール)。前ロールは floor+1、後ろロールは FAF 基準の ceil (S-2606-NEW1)。
       const rollP = back ? 10 * n : 6 * n;
@@ -6634,6 +6786,9 @@ type HitOpts = {
   forceShield?: boolean;
   /** SDI 禁止 (EWGF 用。本家 §14-9): このヒットストップでは SDI できない。 */
   noSdi?: boolean;
+  /** オートシフト効果 (S-2506-NEW2。本家: カズヤの10連コンボ専用。
+      このヒットで ASDI が電気と同じく 2 回分適用される) */
+  autoshift?: boolean;
   /** セミスパイク (NEW_CHARS N1): 15° の低い角度で飛ぶ */
   semiSpike?: boolean;
   /** Set Weight (NEW17): true なら体重係数を無視してふっとぶ (クロム空N 1段目) */
@@ -6885,6 +7040,717 @@ function addFsMeterGain(state: MatchState, attacker: FighterState, victim: Fight
   const fsRate = state.fighters.length <= 2 ? 1 : state.fighters.length === 3 ? 0.94 : state.fighters.length === 4 ? 0.9 : state.fighters.length === 5 ? 0.8 : state.fighters.length === 6 ? 0.74 : state.fighters.length === 7 ? 0.66 : 0.6;
   attacker.fsMeter = Math.min(100, (attacker.fsMeter ?? 0) + dealtDmg * 0.15 * fsRate);
   victim.fsMeter = Math.min(100, (victim.fsMeter ?? 0) + dealtDmg * 0.45 * fsRate);
+}
+
+/** FS-TEAM-D: 切りふだ共通 — 捕獲対象の敵一覧 (復活中・脱落・味方
+    (チーム戦・味方攻撃オフ) を除く)。本家のカットシーン系切りふだは
+    味方を巻き込まない。 */
+function fsEnemies(state: MatchState, f: FighterState): FighterState[] {
+  return state.fighters.filter((v) => v.id !== f.id && !v.eliminated && v.stocks > 0 && v.respawn <= 0 &&
+    !(state.teamMode && !state.teamAttack && f.team >= 0 && f.team === v.team));
+}
+
+/** FS-TEAM-D: 切りふだ共通 — 1ヒット分の適用。applyHit 経由 (ダメージ・KB・
+    ヒットイベント・FSメーター蓄積は通常ヒットと同じ)。ガード不能・
+    アーマー無視 (カットシーン移行後のヒットは本家でもガードできない扱い)。
+    flinchless=true ならダメージのみで吹っ飛ばない (カットシーン中の多段)。 */
+function fsHit(state: MatchState, attacker: FighterState, victim: FighterState, damage: number, baseKb: number, growthKb: number, angleDeg: number, flinchless = false): void {
+  const cx = victim.x + victim.w / 2;
+  const cy = victim.y + victim.h / 2;
+  applyHit(state, attacker, victim, {
+    damage, baseKb, growthKb, lift: 0, dir: attacker.facing, x: cx, y: cy,
+    heavy: damage >= 15, unblockable: true, ignoreArmor: true, flinchless,
+    noCounter: true, angleDeg,
+  });
+}
+
+/** FS-TEAM-D: 切りふだ共通 — 発動の前処理 (メーター消費・状態初期化・
+    既存攻撃のキャンセル)。Team A のディスパッチから呼ばれる。 */
+function fsBegin(state: MatchState, f: FighterState, id: string): void {
+  f.attack = null;
+  f.smashCharge = null;
+  f.specialBuffer = 0;
+  f.fsMeter = 0;
+  f.fsStandby = false;
+  f.fsFullT = 0;
+  f.fsUsed = (f.fsUsed ?? 0) + 1;
+  f.fsTriggerT = 2;
+  f.fsActive = id;
+  f.fsT = 0;
+  f.fsStage = 0;
+  f.fsVictims = [];
+  f.fsVictimPos = [];
+  f.fsX = f.x;
+  f.fsY = f.y;
+  f.fsHitIdx = 0;
+  f.invuln = Math.max(f.invuln, 2.5);
+  state.specialZoom = { x: f.x + f.w / 2, y: f.y + f.h / 2, t: 0.35 };
+  state.shake = Math.max(state.shake, 0.4);
+}
+
+/** FS-TEAM-D: 切りふだ共通 — 被害者を捕獲する (位置を記録し、フリーズ対象に
+    加える)。既に捕獲済みなら何もしない。 */
+function fsTrap(state: MatchState, f: FighterState, victim: FighterState): void {
+  if (f.fsVictims.includes(victim.id)) return;
+  f.fsVictims.push(victim.id);
+  f.fsVictimPos.push({ id: victim.id, x: victim.x, y: victim.y });
+  victim.vx = 0;
+  victim.vy = 0;
+}
+
+/** FS-TEAM-D: キングクルール「ブラスト-O-マチック」(本家 SmashWiki
+    「King K. Rool (SSBU)」: 3% (足踏み)・10% (タックル)・25% (レーザー) =
+    計 38%。足踏みで近くの相手を怯ませ、突進で捕らえ、捕らえた相手がいれば
+    カットシーンでクロコダイル島の玉座から巨大レーザーを放つ。捕らえた相手が
+    いなければカットシーンは無く終了する。 */
+function fsStartKrool(state: MatchState, f: FighterState): void {
+  fsBegin(state, f, "blastOMatic");
+  const cx = f.x + f.w / 2;
+  const cy = f.y + f.h / 2;
+  // 足踏み 3%: 半径 140px 以内の敵を怯ませる (ふっとび小)。
+  for (const v of fsEnemies(state, f)) {
+    if (circleHitsBox(cx, cy, 140, v)) fsHit(state, f, v, 3, 60, 0.5, 80);
+  }
+  // タックル 10%: 前方 280px までの帯にいる敵を捕らえる。
+  const tx = cx + f.facing * 170;
+  let caught = false;
+  for (const v of fsEnemies(state, f)) {
+    if (circleHitsBox(tx, cy, 100, v) || circleHitsBox(cx + f.facing * 280, cy, 100, v)) {
+      fsHit(state, f, v, 10, 150, 1.5, 45);
+      fsTrap(state, f, v);
+      caught = true;
+    }
+  }
+  // 誰も捕らえられなければ空振り (0.6 秒で終了。メーターは消費済み)。
+  if (!caught) f.fsStage = 99;
+}
+
+/** FS-TEAM-D: セフィロス「スーパーノヴァ」(本家 SmashWiki「Supernova」:
+    7% (斬撃)・10% (スーパーノヴァ)・15% (〆) = 計 32%。「星に帰れ」の斬撃で
+    最大 3 人を捕らえ、セーファ・セフィロスに変身して隕石を呼び、超新星で
+    地球を滅ぼす。捕らえた相手には状態異常が 1 つずつ付く (睡眠・花・
+    キノコ(操作反転)・シールドブレイク・スロー・ふっとび強化のいずれか。
+    本家は重複なし・確率付きの抽選だが、xcord ではオンライン/リプレイの
+    決定性のため被害者 id から決定的に割り振る。操作反転はエンジンに
+    仕組みが無いため「ふっとび強化 (launch)」で近似する)。
+    4 人目以降は斬撃 7% + 中程度のふっとびのみ。 */
+function fsStartSephiroth(state: MatchState, f: FighterState): void {
+  fsBegin(state, f, "supernova");
+  const cx = f.x + f.w / 2;
+  const cy = f.y + f.h / 2;
+  const inRange = fsEnemies(state, f).filter((v) => circleHitsBox(cx + f.facing * 150, cy, 170, v));
+  const trapped = inRange.slice(0, 3);
+  for (const v of trapped) {
+    fsHit(state, f, v, 7, 120, 1.0, 45);
+    fsTrap(state, f, v);
+  }
+  // 4 人目以降は斬撃だけ (捕獲しない)。
+  for (const v of inRange.slice(3)) fsHit(state, f, v, 7, 300, 3.0, 45);
+  if (trapped.length === 0) f.fsStage = 99;
+}
+
+/** FS-TEAM-D: ジョーカー「総攻撃」(本家 SmashWiki「All-Out Attack」:
+    3% (突進の捕獲ヒット)・33.6% (カットシーン)・13% (〆) = 計 49.6%。
+    突進で最大 4 人を捕らえ、怪盗団 3 人と共に総攻撃する。〆の時点で蓄積
+    100% 以上の相手は即撃墜 (Instant KO)。誰も捕らえられなければ失敗。
+    切りふだ中はアルセーヌ常駐とする (終了時に発動前の状態へ復元)。 */
+function fsStartJoker(state: MatchState, f: FighterState): void {
+  f.fsSavedArsene = f.arsene;
+  f.fsArseneT = f.arseneT;
+  fsBegin(state, f, "allOutAttack");
+  f.arsene = true;
+  f.arseneT = Math.max(f.arseneT, 3);
+  const cx = f.x + f.w / 2;
+  const cy = f.y + f.h / 2;
+  let caught = 0;
+  for (const v of fsEnemies(state, f)) {
+    if (caught >= 4) break;
+    if (circleHitsBox(cx + f.facing * 160, cy, 110, v) || circleHitsBox(cx + f.facing * 300, cy, 110, v)) {
+      fsHit(state, f, v, 3, 100, 1.0, 45);
+      fsTrap(state, f, v);
+      caught++;
+    }
+  }
+  if (caught === 0) f.fsStage = 99;
+}
+
+/** FS-TEAM-D: スティーブ「ハウス・オブ・ブーム」(本家 SmashWiki
+    「Steve (SSBU)」: 15% (ピストンの捕獲ヒット)・45% (カットシーン) =
+    計 60%。巨大なピストンを突き出して相手を捕らえ、TNT で満たされた
+    闇の建物 (ジャングルの寺院風) でクリーパーとゾンビに襲わせて爆破する。
+    最初に当たった 1 人だけがカットシーンに登場するが、ピストン自体の
+    ふっとびは周囲の相手も撃墜しうる。耐久値は消費しない。) */
+function fsStartSteve(state: MatchState, f: FighterState): void {
+  fsBegin(state, f, "houseOfBoom");
+  const cx = f.x + f.w / 2;
+  const cy = f.y + f.h / 2;
+  let first: FighterState | null = null;
+  for (const v of fsEnemies(state, f)) {
+    if (circleHitsBox(cx + f.facing * 180, cy, 110, v) || circleHitsBox(cx + f.facing * 320, cy, 110, v)) {
+      fsHit(state, f, v, 15, 380, 3.5, 45);
+      if (!first) { first = v; fsTrap(state, f, v); }
+      // first 以外はピストンのふっとびだけ (捕獲せず、そのまま吹っ飛ぶ)。
+    }
+  }
+  if (!first) f.fsStage = 99;
+}
+
+/** FS-TEAM-D: カズヤ「ファイナルブラスター」(本家 SmashWiki
+    「Kazuya (SSBU)」: 8% (初撃のデビルブラスター)・2% (中央初段)・
+    0.8% (扇状ループ)・1.2%/1%/0.8%/0.6% (中央ループ・近→遠)・
+    10%/8.5%/7%/5.5% (中央〆・近→遠)。デビルブラスターが当たれば
+    音楽が止まり、「ここが貴様の墓場だ!」のカットシーンで胸と翼から
+    複数のレーザーを放つ。ループ段数は UFD に記載がないため、合計が
+    約 29% (近距離) になるよう扇状 0.8% x6・中央 1% x4 で近似する。
+    〆のダメージは本家の近→遠の段階を 2 段階 (近距離 10% / 遠距離 7%)
+    に束ねる。 */
+function fsStartKazuya(state: MatchState, f: FighterState): void {
+  fsBegin(state, f, "finalBlaster");
+  const cx = f.x + f.w / 2;
+  const cy = f.y + f.h / 2;
+  let caught = false;
+  for (const v of fsEnemies(state, f)) {
+    // ビームは前方 700px・上下 90px の帯 (デビルブラスターの射程を流用)。
+    const box = hurtboxRect(v);
+    const inX = f.facing > 0 ? box.right >= cx && box.left <= cx + 700 : box.left <= cx && box.right >= cx - 700;
+    if (inX && box.bottom >= cy - 90 && box.top <= cy + 90) {
+      fsHit(state, f, v, 8, 200, 2.0, 0);
+      fsTrap(state, f, v);
+      caught = true;
+    }
+  }
+  if (!caught) f.fsStage = 99;
+}
+
+/** FS-TEAM-D: 切りふだ共通 — 終了処理 (メーター 0・待機解除・拘束解除・
+    ジョーカーのアルセーヌ復元)。 */
+function fsFinish(f: FighterState): void {
+  if (f.charId === "joker") {
+    if (f.fsSavedArsene) {
+      f.arsene = true;
+      f.arseneT = f.fsArseneT;
+    } else {
+      f.arsene = false;
+      f.arseneT = 0;
+    }
+  }
+  f.fsActive = null;
+  f.fsT = 0;
+  f.fsStage = 0;
+  f.fsVictims = [];
+  f.fsVictimPos = [];
+  f.fsHitIdx = 0;
+  f.fsMeter = 0;
+  f.fsStandby = false;
+  f.fsFullT = 0;
+  f.hitstun = 0;
+  f.fsTriggerT = Math.max(f.fsTriggerT, 0.5);
+}
+
+/** FS-TEAM-D: 切りふだの進行 (毎ティック。tickOnce のファイター処理から
+    呼ばれる)。発動者と捕らえた被害者をフリーズさせ、予定したヒットを
+    時刻通りに当て、終われば fsFinish する。セフィロスの花・スローの
+    持続効果もここで処理する (切りふだ終了後も残る)。 */
+function fsTick(state: MatchState, f: FighterState): void {
+  // 花の持続ダメージ (セフィロス「スーパーノヴァ」の状態異常): 0.75 秒ごとに 1%。
+  if (f.fsFlowerT > 0) {
+    f.fsFlowerT = Math.max(0, f.fsFlowerT - STEP);
+    f.fsFlowerAcc += STEP;
+    if (f.fsFlowerAcc >= 0.75 && f.stocks > 0 && f.respawn <= 0) {
+      f.fsFlowerAcc = 0;
+      f.damage = Math.min(999, f.damage + 1);
+      f.taken += 1;
+    }
+    if (f.fsFlowerT <= 0) f.fsFlowerAcc = 0;
+  }
+  // スローの持続効果: 移動を鈍らせる (速度を毎ティック 0.6 倍に減衰)。
+  if (f.fsSlowT > 0) {
+    f.fsSlowT = Math.max(0, f.fsSlowT - STEP);
+    f.vx *= 0.6;
+  }
+  if (!f.fsActive) return;
+  f.fsT += STEP;
+  // 発動者と被害者をフリーズ (ヒットストゥン保持で行動不能にし、無敵を維持し、
+  // 位置・速度を捕獲時のまま固定する。カットシーンの近似)。
+  f.hitstun = Math.max(f.hitstun, 0.05);
+  f.invuln = Math.max(f.invuln, 0.1);
+  f.vx = 0;
+  f.vy = 0;
+  f.x = f.fsX;
+  f.y = f.fsY;
+  const victims: FighterState[] = [];
+  // 〆の一撃が入った後は被害者のフリーズを解く (解かないと吹っ飛び速度が
+  // 毎ティック 0 に戻され、誰も撃墜されない。発動者のフリーズは終了まで続く)。
+  const finaleDone =
+    (f.fsActive === "blastOMatic" && f.fsStage >= 1) ||
+    (f.fsActive === "houseOfBoom" && f.fsStage >= 1) ||
+    (f.fsActive === "supernova" && f.fsStage >= 2) ||
+    (f.fsActive === "allOutAttack" && f.fsStage >= 2) ||
+    (f.fsActive === "finalBlaster" && f.fsStage >= 2);
+  for (const id of f.fsVictims) {
+    const v = state.fighters.find((o) => o.id === id);
+    if (!v || v.eliminated || v.stocks <= 0) continue;
+    victims.push(v);
+    if (finaleDone) continue;
+    const pos = f.fsVictimPos.find((p) => p.id === id);
+    if (pos) { v.x = pos.x; v.y = pos.y; }
+    v.vx = 0;
+    v.vy = 0;
+    v.hitstun = Math.max(v.hitstun, 0.05);
+  }
+  const t = f.fsT;
+  // 空振り (誰も捕らえられなかった): 0.6 秒で終了。
+  if (f.fsStage === 99) {
+    if (t >= 0.6) fsFinish(f);
+    return;
+  }
+  if (f.fsActive === "blastOMatic") {
+    // レーザー 25% (1.2 秒時点)。捕らえた相手全員に大ふっとび。
+    if (f.fsStage === 0 && t >= 1.2) {
+      f.fsStage = 1;
+      for (const v of victims) fsHit(state, f, v, 25, 550, 5.0, 45);
+    }
+    if (t >= 1.6) fsFinish(f);
+  } else if (f.fsActive === "supernova") {
+    // スーパーノヴァ 10% (1.5 秒時点。ふっとびなし)。
+    if (f.fsStage === 0 && t >= 1.5) {
+      f.fsStage = 1;
+      for (const v of victims) fsHit(state, f, v, 10, 0, 0, 45, true);
+    }
+    // 〆 15% (1.8 秒時点) + 状態異常の付与 (先頭の被害者 id を起点に
+    // 重複なく割り振る)。
+    if (f.fsStage === 1 && t >= 1.8) {
+      f.fsStage = 2;
+      const effects = ["launch", "sleep", "flower", "slow", "shieldbreak"];
+      const base = victims.length > 0 ? victims[0].id : 0;
+      victims.forEach((v, i) => {
+        const effect = effects[(base + i) % effects.length];
+        const kb = effect === "launch" ? 650 : 480;
+        const kg = effect === "launch" ? 5.0 : 4.2;
+        fsHit(state, f, v, 15, kb, kg, 45);
+        if (effect === "sleep") v.hitstun = Math.max(v.hitstun, 4);
+        else if (effect === "flower") { v.fsFlowerT = 6; v.fsFlowerAcc = 0; }
+        else if (effect === "slow") v.fsSlowT = 6;
+        else if (effect === "shieldbreak") { v.shield = 0; v.shieldBreak = 3; }
+      });
+    }
+    if (t >= 2.1) fsFinish(f);
+  } else if (f.fsActive === "allOutAttack") {
+    // カットシーン 33.6% (1.5 秒時点。ふっとびなし)。
+    if (f.fsStage === 0 && t >= 1.5) {
+      f.fsStage = 1;
+      for (const v of victims) fsHit(state, f, v, 33.6, 0, 0, 45, true);
+    }
+    // 〆 (1.8 秒時点): 蓄積 100% 以上は即撃墜、それ以外は 13% + 中程度の
+    // ふっとび (本家: 〆自体は中程度のふっとびで、撃墜は即撃墜ルールによる)。
+    if (f.fsStage === 1 && t >= 1.8) {
+      f.fsStage = 2;
+      for (const v of victims) {
+        if (v.damage >= 100) fsHit(state, f, v, 13, 1200, 8.0, 45);
+        else fsHit(state, f, v, 13, 150, 1.5, 45);
+      }
+    }
+    if (t >= 2.1) fsFinish(f);
+  } else if (f.fsActive === "houseOfBoom") {
+    // 大爆発 45% (1.5 秒時点)。
+    if (f.fsStage === 0 && t >= 1.5) {
+      f.fsStage = 1;
+      for (const v of victims) fsHit(state, f, v, 45, 550, 5.0, 45);
+    }
+    if (t >= 1.9) fsFinish(f);
+  } else if (f.fsActive === "finalBlaster") {
+    // 中央初段 2% (1.2 秒時点。ふっとびなし)。
+    if (f.fsStage === 0 && t >= 1.2) {
+      f.fsStage = 1;
+      for (const v of victims) fsHit(state, f, v, 2, 0, 0, 0, true);
+    }
+    // 扇状ループ 0.8% x6 + 中央ループ 1% x4 (1.35〜2.1 秒)。
+    const sched: { at: number; dmg: number }[] = [
+      { at: 1.35, dmg: 0.8 }, { at: 1.45, dmg: 1 }, { at: 1.5, dmg: 0.8 },
+      { at: 1.65, dmg: 0.8 }, { at: 1.65, dmg: 1 }, { at: 1.8, dmg: 0.8 },
+      { at: 1.85, dmg: 1 }, { at: 1.95, dmg: 0.8 }, { at: 2.05, dmg: 1 },
+      { at: 2.1, dmg: 0.8 },
+    ];
+    while (f.fsHitIdx < sched.length && t >= sched[f.fsHitIdx].at) {
+      const s = sched[f.fsHitIdx];
+      for (const v of victims) fsHit(state, f, v, s.dmg, 0, 0, 0, true);
+      f.fsHitIdx++;
+    }
+    // 〆 (2.3 秒時点): 近距離 10%、遠距離 7% (本家の近→遠 4 段階を 2 段階に束ねる)。
+    if (f.fsStage === 1 && t >= 2.3) {
+      f.fsStage = 2;
+      for (const v of victims) {
+        const dist = Math.abs(v.x + v.w / 2 - (f.x + f.w / 2));
+        if (dist < 300) fsHit(state, f, v, 10, 520, 4.8, 45);
+        else fsHit(state, f, v, 7, 420, 4.2, 45);
+      }
+    }
+    if (t >= 2.6) fsFinish(f);
+  }
+}
+
+
+// ---- TeamB2 切りふだ (FS-TEAMB2 2026-11-26。Team B パッチの差し替え版) ----
+// カービィ: ウルトラソード / フォックス: チームスターフォックス / ピカチュウ: ボルテッカー
+// (Ultimate 準拠の捕縛型) / ファルコン: ブルーファルコン / クッパ: ギガクッパパンチ。
+// 契約ファイル FS-CONTRACT-2026-11-26.md がまだ無いため、Team A の共有
+// ディスパッチャと同じ名前・同じシグネチャで finalSmashStart を定義する。
+// 統合時は switch の case を1つにまとめ、Team B の5キャラは
+// finalSmashStartTeamB へ委譲すること。
+
+/** 切りふだの対象になる敵 (自分以外・生存中。チーム戦は味方を除く)。 */
+function fsEnemiesTeamB(state: MatchState, f: FighterState): FighterState[] {
+  return state.fighters.filter((o) => o !== f && !o.eliminated && o.stocks > 0 && o.respawn <= 0 && !(state.teamMode && !state.teamAttack && f.team >= 0 && f.team === o.team));
+}
+
+/** 切りふだ用の1ヒット (applyHit の薄いラッパー。中心座標・向きを決める)。 */
+function fsHitTeamB(state: MatchState, attacker: FighterState, victim: FighterState, damage: number, baseKb: number, growthKb: number, angleDeg: number, extra?: { lift?: number; fixedKb?: number; noInterrupt?: boolean; electric?: boolean; fromProjectile?: boolean }): void {
+  const cx = victim.x + victim.w / 2;
+  const cy = victim.y + victim.h / 2;
+  applyHit(state, attacker, victim, {
+    damage, baseKb, growthKb, lift: extra?.lift ?? 120,
+    dir: (cx >= attacker.x + attacker.w / 2 ? 1 : -1) as 1 | -1,
+    x: cx, y: cy, heavy: false, angleDeg,
+    fixedKb: extra?.fixedKb, noInterrupt: extra?.noInterrupt, electric: extra?.electric,
+    fromProjectile: extra?.fromProjectile,
+  });
+}
+
+/** 捕縛中の相手をその場に固定する (位置・速度を止め、ヒットストゥンを維持)。
+    足場めり込みの是正: ピン位置が固体足場の上面をまたぐと、ふっとび中の
+    壁・天井バウンド判定が発動して壁スプラットが立ち、スプラット終了時に
+    〆のふっとび速度が古いバウンス値で上書きされる (ピカチュウ〆の不具合
+    2026-11-26: 速度 (1311,-1671) が (0,205) に潰れ、ヒットストゥンも
+    x0.8 になった)。上面をまたぐ場合だけ足を上面に合わせて持ち上げる。
+    すでに立っているスプラットも消す (捕縛中はバウンドしない)。 */
+function fsPinVictim(state: MatchState, victim: FighterState, x: number, y: number): void {
+  victim.x = x - victim.w / 2;
+  victim.y = y - victim.h / 2;
+  for (const p of state.platforms) {
+    if (p.oneWay) continue;
+    if (victim.x + victim.w > p.x && victim.x < p.x + p.w && victim.y < p.y && victim.y + victim.h > p.y) {
+      victim.y = p.y - victim.h;
+    }
+  }
+  victim.vx = 0;
+  victim.vy = 0;
+  victim.wallSplatT = 0;
+  victim.bounceVx = 0;
+  victim.bounceVy = 0;
+  victim.hitstun = Math.max(victim.hitstun, 0.4);
+  victim.tumble = false;
+}
+
+/** Team B 5キャラ分の切りふだ開始 (共有ディスパッチャから委譲される本体)。 */
+function finalSmashStartTeamB(state: MatchState, f: FighterState): boolean {
+  if (!f.fsStandby || (f.fsMeter ?? 0) < 100) return false;
+  const kind: AttackKind | null =
+    f.charId === "kirby" ? "finalSmashKirby" :
+    f.charId === "fox" ? "finalSmashFox" :
+    f.charId === "pikachu" ? "finalSmashPikachu" :
+    f.charId === "falcon" ? "finalSmashFalcon" :
+    f.charId === "bowser" ? "finalSmashBowser" : null;
+  if (kind == null) return false;
+  f.fsMeter = 0;
+  f.fsFullT = 0;
+  f.fsStandby = false;
+  f.fsUsed = (f.fsUsed ?? 0) + 1;
+  // fsTriggerT (秒): ポーズ制御が発動中とみなす窓。全キャラ 3 秒。
+  f.fsTriggerT = 3;
+  state.specialZoom = { x: f.x + f.w / 2, y: f.y + f.h / 2, t: 0.35 };
+  state.shake = Math.max(state.shake, 0.4);
+  f.attack = { kind, t: 0, hits: false, fsVictims: [], fsNextF: 0, fsFinisherDone: false, fsShots: 0, fsRamLastF: {}, fsHitCount: {} };
+  f.vx = 0;
+  f.vy = 0;
+  f.invuln = Math.max(f.invuln, 0.5);
+  return true;
+}
+
+/** 切りふだ攻撃の進行 (攻撃の進行ブロックから毎ティック呼ばれる)。
+    汎用の近接判定は hasMelee から外してあるため、ダメージ・移動・捕縛は
+    すべてここが行う。fr は SYS-1 規約の連続フレーム ((atk.t+1e-9)*60)。 */
+export function updateFinalSmashTeamB(state: MatchState, f: FighterState): void {
+  const atk = f.attack;
+  if (!atk) return;
+  const kind = atk.kind;
+  if (kind !== "finalSmashKirby" && kind !== "finalSmashFox" && kind !== "finalSmashPikachu" && kind !== "finalSmashFalcon" && kind !== "finalSmashBowser") return;
+  const fr = (atk.t + 1e-9) * 60;
+  const cx = f.x + f.w / 2;
+  const cy = f.y + f.h / 2;
+  const victims = (atk.fsVictims ?? []).map((id) => state.fighters.find((o) => o.id === id)).filter((o): o is FighterState => o != null && !o.eliminated && o.stocks > 0 && o.respawn <= 0);
+  if (kind === "finalSmashKirby") {
+    // ウルトラソード (Ultimate: 3% (スタン) + 5% (1段目) + 2.5% x8 (2-9段目)
+    // + 16% (〆)。SmashWiki「Kirby (SSBU)」技表・「Ultra Sword」)。
+    // 合計は 3+5+20+16 = 44%。「Ultra Sword」記事本文の「合計 40%」は SSB4 の
+    // 数値 (2% x8: 3+5+16+16 = 40) がそのまま残ったもので、SP の技表
+    // (2.5% x8) とは一致しない。本パッチは SP の技表の各段をそのまま実装する。
+    // 緑の帽子をかぶり巨大な剣で初段を振る。初段が当たれば捕縛して連続斬りし、
+    // 最後に剣をさらに大きくして打ち下ろす。初段が外れれば何も起きない (本家通り)。
+    // 初段 F10・ループ 8F 間隔・〆 F82・総 120F は出典に数値がないため xcord の近似。
+    // スタン範囲 110px・斬撃範囲 (前方 260px・上下 130px) も出典に数値がないため近似。
+    f.invuln = Math.max(f.invuln, 0.2);
+    f.vx = 0; f.vy = 0;
+    const kirbyTrapped = victims.length > 0;
+    if (!kirbyTrapped && !atk.fsFinisherDone) {
+      if (fr >= 10 && (atk.fsNextF ?? 0) <= 0) {
+        atk.fsNextF = 10;
+        // 3% スタン: カービィに近すぎる相手 (Smashpedia「Ultra Sword」)。
+        for (const o of fsEnemiesTeamB(state, f)) {
+          const ocx = o.x + o.w / 2; const ocy = o.y + o.h / 2;
+          if (Math.hypot(ocx - cx, ocy - cy) < 110) {
+            fsHitTeamB(state, f, o, 3, 0, 0, 45, { fixedKb: 8, noInterrupt: true, lift: 0 });
+          }
+        }
+        // 5% 初段 + 捕縛: 前方の斬撃範囲に入った相手を捕まえる。
+        // 捕まった相手は 3% スタンも受けている (SSB4 の合計 40% = 3+5+16+16 と同じ並び)。
+        for (const o of fsEnemiesTeamB(state, f)) {
+          const ocx = o.x + o.w / 2; const ocy = o.y + o.h / 2;
+          const ahead = (ocx - cx) * f.facing;
+          if (ahead > -40 && ahead < 260 && Math.abs(ocy - cy) < 130) {
+            if (!(atk.fsVictims ?? []).includes(o.id)) {
+              (atk.fsVictims ?? (atk.fsVictims = [])).push(o.id);
+              fsHitTeamB(state, f, o, 5, 0, 0, 45, { fixedKb: 10, noInterrupt: true, lift: 0 });
+            }
+          }
+        }
+        if ((atk.fsVictims ?? []).length === 0) { atk.totalOverride = 20 / 60; }
+        else { atk.fsNextF = 18; atk.fsShots = 0; }
+      }
+    }
+    if (kirbyTrapped) {
+      for (const v of victims) fsPinVictim(state, v, cx + f.facing * 60, cy);
+      if (!atk.fsFinisherDone && fr >= (atk.fsNextF ?? 0)) {
+        const n = atk.fsShots ?? 0;
+        if (n < 8) {
+          for (const v of victims) fsHitTeamB(state, f, v, 2.5, 0, 0, 45, { fixedKb: 12, noInterrupt: true, lift: 0 });
+          atk.fsShots = n + 1;
+          atk.fsNextF = fr + 8;
+        } else {
+          // 〆 16%: 剣をさらに大きくしての打ち下ろし。斜め上に強くふっとばす
+          // (出典: 「high diagonal knockback」。FD 端付近で中量級を約15%から撃墜)。
+          for (const v of victims) fsHitTeamB(state, f, v, 16, 520, 4.5, 45, { lift: 260 });
+          atk.fsVictims = [];
+          atk.fsFinisherDone = true;
+        }
+      }
+    }
+  } else if (kind === "finalSmashFox") {
+    // チームスターフォックス (Ultimate: 捕縛 3% / レーザー 30% / 〆 10% = 43%。
+    // SmashWiki「Fox (SSBU)」技表)。発動で前方に大きな緑のレティクルが出て、
+    // 3機のアーウィングが密集編隊で突入する。捕まればカットシーンでレーザー
+    // 一斉射撃の後に水平にふっとばす。最大3人までカットシーン、4人目以降は
+    // 縦ふっとび (SmashWiki「Team Star Fox」)。総 120F。
+    // 本家はカットシーンだが、xcord にカットシーンの仕組みがないため
+    // フリーズ + 画面振動 (state.shake) で近似する (ブルーファルコンと同型)。
+    // 外した場合は不発 (本家通り)。レティクル範囲 (前方 420px・上下 110px)・
+    // レーザー 6回 x5% (8F間隔)・ロックオン窓 30F (F40 で終了) は出典に
+    // 数値がないため xcord の近似 (30% の合計だけが出典通り)。〆の角度 35° は
+    // 「水平にふっとばす」の近似 (エンジンの 0° は KB 120 以上で 32° になるため同等)。
+    f.invuln = Math.max(f.invuln, 0.2);
+    const foxTrapped = victims.length > 0;
+    if (!foxTrapped && !atk.fsFinisherDone) {
+      f.vx = 0; f.vy = 0;
+      if (fr >= 30) { atk.totalOverride = 40 / 60; }
+      if (fr < 40) {
+        for (const o of fsEnemiesTeamB(state, f)) {
+          const ocx = o.x + o.w / 2; const ocy = o.y + o.h / 2;
+          const ahead = (ocx - cx) * f.facing;
+          if (ahead > 0 && ahead < 420 && Math.abs(ocy - cy) < 110) {
+            if ((atk.fsVictims ?? []).length < 3) {
+              if (!(atk.fsVictims ?? []).includes(o.id)) {
+                (atk.fsVictims ?? (atk.fsVictims = [])).push(o.id);
+                fsHitTeamB(state, f, o, 3, 0, 0, 45, { fixedKb: 10, noInterrupt: true, lift: 0 });
+                atk.totalOverride = undefined;
+                atk.fsNextF = fr + 10;
+                atk.fsShots = 0;
+              }
+            } else {
+              // 4人目以降はカットシーンに入らず縦ふっとび (本家通り)。
+              // ダメージ・角度は〆と同じ値の流用 (近似。出典に数値なし)。
+              const launched = (atk.fsRamLastF ?? {})[o.id] ?? -999;
+              if (launched < 0) {
+                fsHitTeamB(state, f, o, 10, 520, 4.5, 80, { lift: 300 });
+                if (!atk.fsRamLastF) atk.fsRamLastF = {};
+                atk.fsRamLastF[o.id] = fr;
+              }
+            }
+          }
+        }
+      }
+    }
+    if (foxTrapped) {
+      f.vx = 0; f.vy = 0;
+      state.shake = Math.max(state.shake, 0.6);
+      for (const v of victims) fsPinVictim(state, v, cx + f.facing * 50, cy);
+      if (!atk.fsFinisherDone && fr >= (atk.fsNextF ?? 0)) {
+        const n = atk.fsShots ?? 0;
+        if (n < 6) {
+          for (const v of victims) fsHitTeamB(state, f, v, 5, 0, 0, 45, { fixedKb: 12, noInterrupt: true, lift: 0 });
+          atk.fsShots = n + 1;
+          atk.fsNextF = fr + 8;
+        } else {
+          for (const v of victims) fsHitTeamB(state, f, v, 10, 520, 4.5, 35, { lift: 200 });
+          atk.fsVictims = [];
+          atk.fsFinisherDone = true;
+        }
+      }
+    }
+  } else if (kind === "finalSmashPikachu") {
+    // ボルテッカー (Ultimate: 発動中の接触 0.3% x6 / 初撃 1% / ループ 1.5% /
+    // 〆 20%。SmashWiki「Pikachu (SSBU)」)。総 150F。
+    // ループ 7 回 (8F 間隔)・突進速度 1250px/s・突進上限 40F は出典に数値が
+    // ないため xcord の近似 (ループ回数は合計が 1 + 1.5x7 + 20 = 31.5% + 接触分
+    // になるよう選んだ)。
+    f.invuln = Math.max(f.invuln, 0.2);
+    const trapped = victims.length > 0;
+    if (!trapped && !atk.fsFinisherDone) {
+      f.vy = 0;
+      f.vx = f.facing * 1250;
+      if (fr >= 40) { atk.totalOverride = 50 / 60; f.vx = 0; }
+      for (const o of fsEnemiesTeamB(state, f)) {
+        if (Math.hypot(o.x + o.w / 2 - cx, o.y + o.h / 2 - cy) < 85) {
+          const cnt = (atk.fsHitCount ?? {})[o.id] ?? 0;
+          const last = (atk.fsRamLastF ?? {})[o.id] ?? -999;
+          if (cnt < 6 && fr - last >= 4) {
+            fsHitTeamB(state, f, o, 0.3, 0, 0, 45, { fixedKb: 6, noInterrupt: true, electric: true, lift: 0 });
+            if (!atk.fsHitCount) atk.fsHitCount = {};
+            atk.fsHitCount[o.id] = cnt + 1;
+            if (!atk.fsRamLastF) atk.fsRamLastF = {};
+            atk.fsRamLastF[o.id] = fr;
+          }
+          if (!(atk.fsVictims ?? []).includes(o.id)) {
+            (atk.fsVictims ?? (atk.fsVictims = [])).push(o.id);
+            fsHitTeamB(state, f, o, 1, 0, 0, 45, { fixedKb: 10, noInterrupt: true, electric: true, lift: 0 });
+            atk.totalOverride = undefined;
+            atk.fsNextF = fr + 8;
+            atk.fsShots = 0;
+          }
+        }
+      }
+    }
+    if (trapped) {
+      f.vx = 0; f.vy = 0;
+      for (const v of victims) fsPinVictim(state, v, cx, cy);
+      if (!atk.fsFinisherDone && fr >= (atk.fsNextF ?? 0)) {
+        const n = atk.fsShots ?? 0;
+        if (n < 7) {
+          for (const v of victims) fsHitTeamB(state, f, v, 1.5, 0, 0, 45, { fixedKb: 12, noInterrupt: true, electric: true, lift: 0 });
+          atk.fsShots = n + 1;
+          atk.fsNextF = fr + 8;
+        } else {
+          for (const v of victims) fsHitTeamB(state, f, v, 20, 480, 4.2, 45, { electric: true, lift: 260 });
+          atk.fsVictims = [];
+          atk.fsFinisherDone = true;
+        }
+      }
+    }
+  } else if (kind === "finalSmashFalcon") {
+    // ブルーファルコン (Ultimate: 10% + 20% + 10% = 40%。
+    // SmashWiki「Captain Falcon (SSBU)」)。総 160F。
+    // 本家はカットシーンだが、xcord にカットシーンの仕組みがないため
+    // フリーズ + 画面振動 (state.shake) で近似する。外した場合は不発
+    // (本家通り)。突進速度 950px/s・捕縛上限 50F・各段の間隔は近似。
+    f.invuln = Math.max(f.invuln, 0.2);
+    const falconTrapped = victims.length > 0;
+    if (!falconTrapped && !atk.fsFinisherDone) {
+      f.vy = 0;
+      f.vx = f.facing * 950;
+      if (fr >= 50) { atk.totalOverride = 60 / 60; f.vx = 0; }
+      for (const o of fsEnemiesTeamB(state, f)) {
+        if (Math.abs(o.x + o.w / 2 - cx) < 100 && Math.abs(o.y + o.h / 2 - cy) < 90) {
+          if (!(atk.fsVictims ?? []).includes(o.id)) {
+            (atk.fsVictims ?? (atk.fsVictims = [])).push(o.id);
+            atk.totalOverride = undefined;
+            atk.fsNextF = 100;
+          }
+        }
+      }
+    }
+    if (falconTrapped) {
+      f.vx = 0; f.vy = 0;
+      state.shake = Math.max(state.shake, 0.6);
+      for (const v of victims) fsPinVictim(state, v, cx + f.facing * 60, cy);
+      if (!atk.fsFinisherDone) {
+        if (fr >= 100 && (atk.fsNextF ?? 0) <= 100) {
+          for (const v of victims) fsHitTeamB(state, f, v, 10, 200, 1.0, 80, { noInterrupt: true, lift: 100 });
+          atk.fsNextF = 115;
+        } else if (fr >= 115 && (atk.fsNextF ?? 0) <= 115) {
+          for (const v of victims) fsHitTeamB(state, f, v, 20, 300, 2.0, 80, { noInterrupt: true, lift: 150 });
+          atk.fsNextF = 130;
+        } else if (fr >= 130) {
+          for (const v of victims) fsHitTeamB(state, f, v, 10, 520, 4.5, 80, { lift: 300 });
+          atk.fsVictims = [];
+          atk.fsFinisherDone = true;
+        }
+      }
+    }
+  } else if (kind === "finalSmashBowser") {
+    // ギガクッパパンチ (Ultimate: 単発 40%。SmashWiki「Giga Bowser Punch」・
+    // 「Bowser (SSBU)」技表)。ギガクッパに変身して背景に移動し、赤い照準で狙って
+    // 単発のパンチ。パンチ前に 60% 以上なら即画面KO (FSメーター版は 80%。
+    // 本パッチは親ブリーフ指定の 60% を採用する。80% 説は報告書 §1 参照)。
+    // ヒットボックス (SmashWiki「Bowser (SSBU)/Final Smash」): 40%、斜め361°
+    // (サクライ角度)、BK 80、KS 40、ガード不可。BK/KS は本家の内部単位で
+    // xcord の baseKb/growthKb とは別尺度のため、〆級の 480/4.2 に換算してある (近似)。
+    // 総 180F: 変身 F0-9、狙い窓 F10-129、パンチ F130。
+    // 照準は本家ではスティックで動かすが、xcord の切りふだ進行には照準入力の
+    // 経路がないため、照準は最も近い敵へ 100px/s で自動追尾する (近似)。
+    // 照準半径 140px・狙い窓 120F・追尾速度は出典に数値がないため xcord の近似。
+    // 背景への移動・紫の渦・照準の描画はエンジンだけでは出せないため未実装
+    // (報告書の UI 班への申送りを参照)。発動中は無敵 (本家: 背景では攻撃を受けない)。
+    f.invuln = Math.max(f.invuln, 0.2);
+    f.vx = 0; f.vy = 0;
+    if (fr < 10) { state.shake = Math.max(state.shake, 0.6); }
+    if (fr >= 10 && fr < 130 && !atk.fsFinisherDone) {
+      // 照準の初期位置: 発動時の前方 150px。狙い窓の間、最も近い敵へ追尾する。
+      if ((atk.fsRetX ?? -99999) === -99999) {
+        atk.fsRetX = cx + f.facing * 150;
+        atk.fsRetY = cy;
+      }
+      const targets = fsEnemiesTeamB(state, f);
+      if (targets.length > 0) {
+        let best = targets[0];
+        let bestD = Infinity;
+        for (const o of targets) {
+          const d = Math.hypot(o.x + o.w / 2 - (atk.fsRetX ?? cx), o.y + o.h / 2 - (atk.fsRetY ?? cy));
+          if (d < bestD) { bestD = d; best = o; }
+        }
+        const tx = best.x + best.w / 2;
+        const ty = best.y + best.h / 2;
+        const dx = tx - (atk.fsRetX ?? cx);
+        const dy = ty - (atk.fsRetY ?? cy);
+        const dist = Math.hypot(dx, dy);
+        const stepLen = Math.min(dist, 100 / 120);
+        if (dist > 0) {
+          atk.fsRetX = (atk.fsRetX ?? cx) + (dx / dist) * stepLen;
+          atk.fsRetY = (atk.fsRetY ?? cy) + (dy / dist) * stepLen;
+        }
+      }
+    }
+    if (fr >= 130 && !atk.fsFinisherDone) {
+      atk.fsFinisherDone = true;
+      const rx = atk.fsRetX ?? cx + f.facing * 150;
+      const ry = atk.fsRetY ?? cy;
+      state.shake = 1;
+      let screenKos = 0;
+      for (const o of fsEnemiesTeamB(state, f)) {
+        const ocx = o.x + o.w / 2; const ocy = o.y + o.h / 2;
+        if (Math.hypot(ocx - rx, ocy - ry) > 140) continue;
+        const preDmg = o.damage;
+        fsHitTeamB(state, f, o, 40, 480, 4.2, 361, { lift: 260 });
+        if (preDmg >= 60) {
+          // 即画面KO (本家: 最大3人まで。4人目以降は上ブラスト KO)。
+          // 上ブラストの外へ送り、fsScreenKo で KO 種別を "screen" に固定する
+          // (E7 のフック。KO 判定そのものは既存の場外処理が行う)。
+          o.tumble = true;
+          o.hitstun = Math.max(o.hitstun, 2);
+          o.vx = 0; o.vy = 0;
+          o.y = -10000;
+          if (screenKos < 3) { o.fsScreenKo = true; screenKos++; }
+        }
+      }
+    }
+  }
 }
 
 /** N-TEAM-SHARE: シェアストック (本家 SmashWiki「Team Battle」)。
@@ -8150,11 +9016,12 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
   victim.sdiReadyAt = 0;
   // EWGF (本家 §14-9): このヒットストップでは SDI できない。
   victim.sdiBlocked = !!o.noSdi;
-  // ASDI の予約 (S-ASDI): 電気属性の技 (effect が electric の場合も含む) で
-  // ヒットラグがあるとき、ヒットラグ明けに自動シフトが待つ。麻痺・クランプル・
-  // オートシフト効果のフラグは xcord には無いため、現状は電気のみが対象。
-  // EWGF は電気だが sdiBlocked (noSdi) なので applyAsdi 側で弾かれる。
-  victim.asdiPending = hitlag > 0 && (!!o.electric || o.effect === "electric");
+  // ASDI の予約 (S-ASDI): 電気属性の技 (effect が electric の場合も含む) と
+  // オートシフト効果の技 (S-2506-NEW2: カズヤの10連コンボ専用) でヒットラグが
+  // あるとき、ヒットラグ明けに自動シフトが待つ。麻痺・クランプルのフラグは
+  // xcord には無いため対象外。EWGF は電気だが sdiBlocked (noSdi) なので
+  // applyAsdi 側で弾かれる。
+  victim.asdiPending = hitlag > 0 && (!!o.electric || o.effect === "electric" || !!o.autoshift);
   // SDI 逓増 (S-SDI2): ヒットラグのある被弾で連続ヒット数を 1 増やす。
   if (hitlag > 0) victim.sdiHitCount++;
   // 天井 SDI (S-SDI3): 新しい被弾で 1 回分を回復する (1 回の衝突につき 1 回)。
@@ -10571,7 +11438,7 @@ const THROW_FRAMES: Partial<Record<CharacterId, Partial<Record<ThrowDir, { relea
   mario: { f: { releaseF: 13, actF: 28, totalF: 28 }, b: { releaseF: 44, actF: 60, totalF: 60 }, u: { releaseF: 18, actF: 40, totalF: 40 }, d: { releaseF: 18, actF: 40, totalF: 40 } },
   link: { f: { releaseF: 13, actF: 38, totalF: 38 }, b: { releaseF: 14, actF: 39, totalF: 39 }, u: { releaseF: 28, actF: 50, totalF: 50 }, d: { releaseF: 24, actF: 49, totalF: 49 } },
   pikachu: { f: { releaseF: 30, actF: 44, totalF: 44 }, b: { releaseF: 26, actF: 50, totalF: 50 }, u: { releaseF: 16, actF: 36, totalF: 36 }, d: { releaseF: 29, actF: 52, totalF: 52 } }, // 下投げ解放F 21→29 (C-2606-NEW1。UFD 下投げ Hitbox Active 29・総 51・5.0%。旧 21 は DrakRoar 投げ表のスマブラ4値 (21*—44。Ultimate は FAF 52) の流用で陳腐化。21F は第1ヒット (置く叩きつけ) で Ultimate では 0%・発生同Fで消滅 (SmashWiki「Pikachu (SSBU)」)。ふっとばしは 29F のため releaseF=29。actF/totalF 52 は変更なし (UFD 総 51 の FAF 規約))
-  kirby: { f: { releaseF: 45, actF: 59, totalF: 59 }, b: { releaseF: 41, actF: 50, totalF: 50 }, u: { releaseF: 51, actF: 87, totalF: 87 }, d: { releaseF: 58, actF: 88, totalF: 88 } }, // 上投げ解放F 58→51 (スクリプト＋DrakRoar。UFD 58 と食い違うため要確認)
+  kirby: { f: { releaseF: 45, actF: 59, totalF: 59 }, b: { releaseF: 41, actF: 50, totalF: 50 }, u: { releaseF: 58, actF: 87, totalF: 87 }, d: { releaseF: 58, actF: 88, totalF: 88 } }, // 上投げ解放F 51→58 (S-2606-NEW。UFD 上投げ 解放 58・総 86。旧 51 は DrakRoar 値の流用。actF/totalF 87 は UFD 総 86 の FAF 規約 (総+1) のため変更なし)
   fox: { f: { releaseF: 11, actF: 34, totalF: 34 }, b: { releaseF: 10, actF: 50, totalF: 50 }, u: { releaseF: 7, actF: 50, totalF: 50 }, d: { releaseF: 34, actF: 55, totalF: 55 } },
   krool: { f: { releaseF: 28, actF: 40, totalF: 40 }, b: { releaseF: 32, actF: 63, totalF: 63 }, u: { releaseF: 67, actF: 104, totalF: 104 }, d: { releaseF: 40, actF: 74, totalF: 74 } },
   steve: { f: { releaseF: 14, actF: 50, totalF: 50 }, b: { releaseF: 24, actF: 35, totalF: 35 }, u: { releaseF: 19, actF: 48, totalF: 48 }, d: { releaseF: 20, actF: 30, totalF: 30 } },
@@ -10581,7 +11448,7 @@ const THROW_FRAMES: Partial<Record<CharacterId, Partial<Record<ThrowDir, { relea
   samus: { f: { releaseF: 16, actF: 42, totalF: 42 }, b: { releaseF: 12, actF: 50, totalF: 50 }, u: { releaseF: 16, actF: 42, totalF: 42 }, d: { releaseF: 21, actF: 38, totalF: 38 } },
   falcon: { f: { releaseF: 13, actF: 33, totalF: 33 }, b: { releaseF: 13, actF: 46, totalF: 46 }, u: { releaseF: 14, actF: 38, totalF: 38 }, d: { releaseF: 21, actF: 40, totalF: 40 } },
   yoshi: { f: { releaseF: 15, actF: 40, totalF: 40 }, b: { releaseF: 20, actF: 44, totalF: 44 }, u: { releaseF: 13, actF: 44, totalF: 44 }, d: { releaseF: 25, actF: 43, totalF: 43 } }, // 下投げ解放F 18→25・actF/totalF 44→43 (UFD Yoshi Down Throw 25/43。2026-11-25 0506 NEW5)
-  marth: { f: { releaseF: 15, actF: 32, totalF: 32 }, b: { releaseF: 16, actF: 45, totalF: 45 }, u: { releaseF: 13, actF: 45, totalF: 45 }, d: { releaseF: 16, actF: 43, totalF: 43 } }, // 解放F 前 18→15・後 19→16・下 20→16 (スクリプト＋DrakRoar。UFD と食い違うため要確認)。行動可能F 前 35→32・下 47→43 (DrakRoar FAF 32/43。UFD 総F 前 34・下 46 と食い違う)
+  marth: { f: { releaseF: 18, actF: 35, totalF: 35 }, b: { releaseF: 16, actF: 45, totalF: 45 }, u: { releaseF: 13, actF: 45, totalF: 45 }, d: { releaseF: 20, actF: 47, totalF: 47 } }, // 前投げ解放F 15→18・actF/totalF 32→35、下投げ解放F 16→20・actF/totalF 43→47 (S-2606-NEW。UFD 前投げ 解放 18・総 34、下投げ 解放 20・総 46。actF = UFD 総F + 1 の FAF 規約。旧値は DrakRoar 流用で UFD と食い違っていた。後ろ・上投げは UFD と一致のため変更なし)
   sephiroth: { f: { releaseF: 15, actF: 34, totalF: 34 }, b: { releaseF: 19, actF: 31, totalF: 31 }, u: { releaseF: 14, actF: 32, totalF: 32 }, d: { releaseF: 40, actF: 47, totalF: 47 } }, // 解放F 前 F15・後 F19・上 F14・下 F40 (UFD)。総F 前 34・後 31・上 32・下 47 (UFD)。
   rob: { f: { releaseF: 11, actF: 24, totalF: 24 }, b: { releaseF: 12, actF: 27, totalF: 27 }, u: { releaseF: 58, actF: 82, totalF: 82 }, d: { releaseF: 50, actF: 76, totalF: 76 } }, // 解放F 前 F11・後 F12・上 F58・下 F50。actF = UFD 総F + 1 (前 23・後 26・上 81・下 75)。
   chrom: { f: { releaseF: 15, actF: 32, totalF: 32 }, b: { releaseF: 8, actF: 45, totalF: 45 }, u: { releaseF: 13, actF: 45, totalF: 45 }, d: { releaseF: 16, actF: 42, totalF: 42 } }, // 解放F 前 F15・後 F8・上 F13・下 F16 (UFD)。actF = UFD 総F + 1 (前 31・後 44・上 44・下 41)。ドラフトの「UFDと一致」は FAF との 1F 差 (値は FAF)。
@@ -11098,6 +11965,1098 @@ function wingActivationPct(stockDiff: number, pctDiff: number): number {
 // ---- 片翼の天使の発動ポイント (本家。ストック差で決まる。0 で終了)。
 const WING_POINTS_BY_STOCK_DIFF = [110, 100, 90, 65, 50];
 
+// ---- 切りふだ (Final Smash) Team A 2026-11-26 / Team A2 修正 2026-11-26 ----
+// 契約: ~/workspace/xcord-impl/fighter-port/FS-CONTRACT-2026-11-26.md
+// Team A2: リンク・ヨッシーをスマブラSP (Ultimate) の本家に置き換え。
+//   リンク = 古代の弓矢 (SmashWiki「Ancient Bow and Arrow」/
+//     「Link (SSBU)/Final Smash」)、ヨッシー = スタンピード！
+//     (SmashWiki「Stampede!」)。マリオ・DK・サムスと共有トリガー／
+//     ディスパッチは Team A のまま。数値の出典・暫定値は各関数に明記。
+// ソース側の関数名は素の名前 (assemble.py が fighter 接頭辞を付けて server.js へ
+// 移植する。例: ソース finalSmashStart -> 移植版 fighterFinalSmashStart)。
+// 新しい AttackKind は作らない。全ヒットは applyHit の直接呼び出し。
+// KB はエンジン換算値で渡す (baseKb = 本家 BKB x 5.4、growthKb = 本家 KBG x 0.034)。
+// 切りふだのヒットに staleKind は付けない (本家：切りふだは陳腐化しない)。
+
+export type FinalSmashKind =
+  | "marioFinale" | "dkJungleRush" | "linkAncientArrow"
+  | "samusZeroLaser" | "yoshiStampede";
+  // FS-A2 2026-11-26: リンクは "linkAncientArrow" (古代の弓矢)、
+  // ヨッシーは "yoshiStampede" (スタンピード！) に置き換え。
+  // 旧 "linkTriforceSlash" / "yoshiSuperDragon" は廃止 (SSB4 までの技)。
+  // FS-ADD-CHAR: 他チームはここに `| "xxx"` を追加する。
+  //   B: kirby / fox / pikachu / falcon / bowser
+  //   C: marth / ganondorf / chrom / rob / littlemac
+  //   D: joker / krool / steve / sephiroth / kazuya
+
+function finalSmashStartMario(state: MatchState, f: FighterState): void {
+  // マリオファイナル (SmashWiki「Mario Finale」8.0.0 時点)。
+  // 開始 F42 で火の玉を出し、220F 持続。全持続 262F。フィニッシュなし。
+  f.fsKind = "marioFinale";
+  f.fsT = 0;
+  f.fsDur = 262 / 60;
+  f.fsPhase = 0;
+  f.fsTargetId = null;
+  f.fsHitT = 42 / 60;
+  f.fsHits = 0;
+  f.fsIdleT = 0;
+  f.fsFireT = 0;
+  // 発動開始時のスロー (本家 3.0.0: 近くの相手を 75F スロー。xcord にスロー状態が
+  // ないためヒットストゥン 0.5 秒で近似)。320px 以内の相手が対象。
+  const cx = f.x + f.w / 2;
+  const cy = f.y + f.h / 2;
+  for (const o of state.fighters) {
+    if (o === f || o.eliminated || o.stocks <= 0 || o.respawn > 0 || o.invuln > 0) continue;
+    const ocx = o.x + o.w / 2;
+    const ocy = o.y + o.h / 2;
+    if (Math.abs(ocx - cx) <= 320 && Math.abs(ocy - cy) <= 200) {
+      o.hitstun = Math.max(o.hitstun, 0.5);
+      o.vx = 0;
+    }
+  }
+  // 空中で使うと少し跳ね上がる (本家)。
+  if (!f.grounded) f.vy = -120;
+}
+
+function finalSmashStartDonkeyKong(state: MatchState, f: FighterState): void {
+  // ジャングルラッシュ (SmashWiki「Donkey Kong (SSBU)」)。
+  // 初撃 F12 (暫定値・要UFD確認)。命中で連打 31 発＋フィニッシュ。
+  f.fsKind = "dkJungleRush";
+  f.fsT = 0;
+  f.fsDur = 160 / 60;
+  f.fsPhase = 0;
+  f.fsTargetId = null;
+  f.fsHitT = 16 / 60;
+  f.fsHits = 0;
+  f.fsIdleT = 0;
+  f.fsFireT = 0;
+}
+
+function finalSmashStartLink(state: MatchState, f: FighterState): void {
+  // 古代の弓矢 (SmashWiki「Ancient Bow and Arrow」/「Link (SSBU)/Final Smash」)。
+  // 古代の矢を正面へ一直線に放ち、最初に当たった相手の位置で爆発する単発技。
+  // 爆発 (対ファイター): 35%・角度 60°・BKB 102・KBG 46・半径 25.0u。
+  // 壁・床に当たった爆発: 20%・角度 50°・BKB 122・KBG 35・半径 25.0u。
+  // 爆発は被害者の近くの相手にも当たる。矢そのものは 0% (飛翔中の判定は
+  // ダメージなし。UFD 表：Flying 0.0%・桜井角度・BKB 10・KBG 66)。
+  // 矢の発射 F30・矢速 2600px/s・最大飛距離 2600px・空振り後隙 20F は
+  // 出典に記載がなく xcord の暫定値 (UFD に切りふだの発生記載なし)。
+  // fsX/fsY は矢先の現在位置 (契約 §2 の予約フィールドを流用)。
+  void state;
+  f.fsKind = "linkAncientArrow";
+  f.fsT = 0;
+  f.fsDur = 150 / 60;
+  f.fsPhase = 0;
+  f.fsTargetId = null;
+  f.fsHitT = 30 / 60; // 矢の発射 (暫定 F30)
+  f.fsHits = 0;
+  f.fsIdleT = 0;
+  f.fsFireT = 0;
+  f.fsX = 0;
+  f.fsY = 0;
+}
+
+function finalSmashStartSamus(state: MatchState, f: FighterState): void {
+  // ゼロレーザー (SmashWiki「Zero Laser (Samus)」/「Samus (SSBU)」)。
+  // ため 30F → ビーム 180F → ブラスト。全持続 240F (約4秒)。
+  f.fsKind = "samusZeroLaser";
+  f.fsT = 0;
+  f.fsDur = 240 / 60;
+  f.fsPhase = 0;
+  f.fsTargetId = null;
+  f.fsHitT = 38 / 60; // ビーム開始 (30F) 直後の最初のループヒット
+  f.fsHits = 0;
+  f.fsIdleT = 0;
+  f.fsFireT = 0;
+}
+
+function finalSmashStartYoshi(state: MatchState, f: FighterState): void {
+  // スタンピード！ (SmashWiki「Stampede!」/ MarioWiki「Stampede!」)。
+  // 前方へ突進し、当たった相手を頭突きでカットシーンへ送る。
+  // 突進 1%・頭突き 4%・カットシーン 0.428571%/F×71F=30.428571%・
+  // フィニッシュ 13%。合計 48.428571% (1v1 倍率なし時)。
+  // カットシーンはダメージ補正 (陳腐化・1v1 倍率) を受けない (SmashWiki)。
+  // 突進は足場の端で止まり、端を越えて走り続けない (MarioWiki)。
+  // 外すとその場で滑って止まり、カットシーンは出ない。
+  // 突進速度 1400px/s・最大 40F・頭突き範囲は出典に記載がなく xcord の暫定値。
+  // フィニッシュの吹っ飛び (BKB 90・KBG 96・角度 70°) は出典が見つからず、
+  // 同じ単発フィニッシュの DK ジャングルラッシュ (SmashWiki 記載値) と同値で
+  // 代用した暫定値。プローブで実測の撃墜%を確認すること。
+  void state;
+  f.fsKind = "yoshiStampede";
+  f.fsT = 0;
+  f.fsDur = 200 / 60;
+  f.fsPhase = 0;
+  f.fsTargetId = null;
+  f.fsHitT = 0;
+  f.fsHits = 0;
+  f.fsIdleT = 0;
+  f.fsFireT = 0;
+  f.fsX = 0;
+  f.fsY = 0;
+}
+
+function finalSmashEnd(state: MatchState, f: FighterState): void {
+  void state;
+  f.fsKind = null;
+  f.fsT = 0;
+  f.fsDur = 0;
+  f.fsPhase = 0;
+  f.fsTargetId = null;
+  f.fsHitT = 0;
+  f.fsHits = 0;
+  f.fsIdleT = 0;
+  f.fsFireT = 0;
+  f.fsTriggerT = 0;
+  // hitstun は触らない (被弾由来のヒットストゥンを消さないため)。
+  f.attackCooldown = Math.max(f.attackCooldown, 0.25);
+}
+
+function finalSmashPinVictim(state: MatchState, f: FighterState, victim: FighterState): void {
+  void state;
+  // 捕縛中の被害者を攻撃者の正面に固定する (DK・リンク共通)。
+  const ax = f.x + f.w / 2;
+  const ay = f.y + f.h / 2;
+  victim.x = ax + f.facing * 30 - victim.w / 2;
+  victim.y = ay - victim.h / 2;
+  victim.vx = 0;
+  victim.vy = 0;
+  victim.hitstun = Math.max(victim.hitstun, 0.3);
+  victim.attack = null;
+  victim.tumble = false;
+}
+
+function finalSmashStart(state: MatchState, f: FighterState): boolean {
+  // 共有ディスパッチ (FS-CONTRACT §3.2)。メーター消費はここだけ。
+  switch (f.charId) {
+      // FS-TEAM-D: キングクルール / セフィロス / ジョーカー / スティーブ / カズヤ
+      case "krool": fsStartKrool(state, f); return true;
+      case "sephiroth": fsStartSephiroth(state, f); return true;
+      case "joker": fsStartJoker(state, f); return true;
+      case "steve": fsStartSteve(state, f); return true;
+      case "kazuya": fsStartKazuya(state, f); return true;
+      // FS-TEAMC: マルス / ガノンドロフ / クロム / R.O.B. / リトルマック
+      case "marth": case "ganondorf": case "chrom": case "rob": case "littlemac": return finalSmashStartTeamC(state, f);
+      case "kirby": case "fox": case "pikachu": case "falcon": case "bowser": return finalSmashStartTeamB(state, f);
+    case "mario": finalSmashStartMario(state, f); break;
+    case "donkeyKong": finalSmashStartDonkeyKong(state, f); break;
+    case "link": finalSmashStartLink(state, f); break;
+    case "samus": finalSmashStartSamus(state, f); break;
+    case "yoshi": finalSmashStartYoshi(state, f); break;
+    // FS-ADD-CHAR: 他チームはここに自分のキャラの case を追加する。
+    //   B: "kirby" / "fox" / "pikachu" / "falcon" / "bowser"
+    //   C: "marth" / "ganondorf" / "chrom" / "rob" / "littlemac"
+    //   D: "joker" / "krool" / "steve" / "sephiroth" / "kazuya"
+    default: return false; // 未実装キャラ: メーターを消費せず通常必殺へ戻す
+  }
+  f.attack = null;
+  f.vx = 0;
+  f.specialBuffer = 0;
+  f.holdUsedSpecial = true;
+  // メーター消費はここだけ (契約 §3.2)。キャラ別開始関数は消費しない。
+  f.fsMeter = 0;
+  f.fsStandby = false;
+  f.fsFullT = 0;
+  f.fsUsed += 1;
+  f.fsTriggerT = f.fsDur;
+  state.specialZoom = { x: f.x + f.w / 2, y: f.y + f.h / 2, t: 0.35 };
+  state.shake = Math.max(state.shake, 0.4);
+  return true;
+}
+
+function updateFinalSmash(state: MatchState, f: FighterState, input: FighterInput): void {
+  if (f.fsKind == null) return;
+  // 撃墜・脱落したら終了する。
+  if (f.respawn > 0 || f.eliminated || f.stocks <= 0) { finalSmashEnd(state, f); return; }
+  f.fsT += STEP;
+  // 入力抑制＋行動ロック (契約 §3.4)。hitstun の床 (0.05 秒) が移動ブロックの
+  // canAct を落とし、発動中の移動・攻撃・回避・ジャンプを止める。ヨッシーの飛行は
+  // 下の分岐が vx / vy を直接入れるため、このロックの影響を受けない。
+  f.attackBuffer = 0;
+  f.specialBuffer = 0;
+  f.shieldBuffer = 0;
+  f.jumpBuffer = 0;
+  f.grabBuffer = 0;
+  f.attackCooldown = Math.max(f.attackCooldown, 0.1);
+  f.attack = null;
+  f.hitstun = Math.max(f.hitstun, 0.05);
+  const frame = f.fsT * 60;
+  const cx = f.x + f.w / 2;
+  const cy = f.y + f.h / 2;
+  // 生きている敵だけを対象にする (applyHit 側でも弾くが、判定前に絞る)。
+  const foes = state.fighters.filter((o) => o !== f && !o.eliminated && o.stocks > 0 && o.respawn <= 0);
+  switch (f.fsKind) {
+    case "marioFinale": {
+      f.vx = 0;
+      if (frame < 42) break; // 開始モーション (F42 で火の玉発生)
+      // 火の玉：前方へ進む (速度 780px/s)。ゾーンは前後 120px・上下 130px。
+      const fireT = frame - 42;
+      const front = cx + f.facing * (80 + 780 * (f.fsT - 42 / 60));
+      // 運び：ヒットラグで被害者が凍結している間も火の玉が置いていかないよう、
+      // 毎ティック、火の玉の帯にいる被害者を火の玉の少し後ろへ寄せる
+      // （帯はヒットゾーンより広い ±200px）。縦は寄せない
+      // （本家でも低%では火の玉からこぼれ落ちる）。
+      for (const o of foes) {
+        if (o.invuln > 0) continue;
+        const ocx = o.x + o.w / 2;
+        const ocy = o.y + o.h / 2;
+        if (Math.abs(ocx - front) <= 200 && Math.abs(ocy - cy) <= 130) {
+          o.x += (front - f.facing * 40 - ocx) * 0.25;
+          o.vx = f.facing * 780;
+        }
+      }
+      if (f.fsT >= f.fsHitT) {
+        f.fsHitT = f.fsT + 7 / 60;
+        // 2.5% (前半 F42-114) → 3.0% (中盤 F115-188) → 3.5% (後半 F189-)。8.0.0 値。
+        const late = fireT >= 147;
+        const mid = !late && fireT >= 73;
+        const dmg = late ? 3.5 : mid ? 3.0 : 2.5;
+        const baseKb = late ? 54 : mid ? 108 : 135;
+        const growthKb = late ? 4.08 : mid ? 3.06 : 1.36;
+        const angleDeg = late || mid ? 23 : 50;
+        for (const o of foes) {
+          if (o.invuln > 0) continue;
+          const ocx = o.x + o.w / 2;
+          const ocy = o.y + o.h / 2;
+          if (Math.abs(ocx - front) <= 120 && Math.abs(ocy - cy) <= 130) {
+            applyHit(state, f, o, {
+              damage: dmg, baseKb, growthKb, lift: 40,
+              dir: f.facing, x: front, y: cy, heavy: false,
+              angleDeg, effect: "flame",
+            });
+            // 火の玉に運ばれる (本家：火の玉が相手を押し流す)。
+            // 位置の寄せは上の毎ティックの運びで行う。ここでは速度だけ入れる。
+            o.vx = f.facing * 780;
+          }
+        }
+      }
+      break;
+    }
+    case "dkJungleRush": {
+      f.vx = 0;
+      if (f.fsPhase === 0) {
+        if (frame >= 12) {
+          // 初撃：前方 130px・上下 90px。最も近い相手を捕縛する。
+          let target: FighterState | null = null;
+          let best = Infinity;
+          for (const o of foes) {
+            if (o.invuln > 0) continue;
+            const ocx = o.x + o.w / 2;
+            const ocy = o.y + o.h / 2;
+            const dx = (ocx - cx) * f.facing;
+            if (dx >= -10 && dx <= 130 && Math.abs(ocy - cy) <= 90 && dx < best) { target = o; best = dx; }
+          }
+          if (target) {
+            applyHit(state, f, target, {
+              damage: 12, baseKb: 300, growthKb: 3.0, lift: 120,
+              dir: f.facing, x: cx + f.facing * 60, y: cy, heavy: true, angleDeg: 45,
+            });
+            f.fsTargetId = target.id;
+            f.fsPhase = 1;
+            f.fsHitT = 16 / 60;
+            f.fsHits = 0;
+            state.shake = Math.max(state.shake, 0.5);
+          } else {
+            // 空振り：28F の後隙で終了 (メーターは戻らない。本家通り)。
+            f.fsPhase = 9;
+            f.fsDur = f.fsT + 28 / 60;
+          }
+        }
+        break;
+      }
+      if (f.fsPhase === 9) break;
+      if (f.fsPhase !== 1) break; // フィニッシュ後 (phase 2) は捕縛しない（吹っ飛びを殺さないため）
+      const target = state.fighters.find((o) => o.id === f.fsTargetId);
+      if (!target || target.eliminated || target.stocks <= 0 || target.respawn > 0) {
+        finalSmashEnd(state, f);
+        return;
+      }
+      finalSmashPinVictim(state, f, target);
+      if (f.fsT >= f.fsHitT) {
+        if (f.fsHits >= 31) {
+          // フィニッシュ：14%・BKB 90・KBG 96・角度 70° (SmashWiki)。
+          applyHit(state, f, target, {
+            damage: 14, baseKb: 486, growthKb: 3.26, lift: 200,
+            dir: f.facing, x: cx + f.facing * 60, y: cy, heavy: true, angleDeg: 70,
+          });
+          state.finishZoom = { x: target.x + target.w / 2, y: target.y + target.h / 2, t: 0.5 };
+          state.finishZoomVictimId = target.id;
+          state.shake = Math.max(state.shake, 0.8);
+          f.fsPhase = 2;
+          f.fsDur = f.fsT + 24 / 60;
+        } else {
+          // 連打 1〜18 発目 1.2%、19〜31 発目 1.1% (最大 61.9%)。
+          f.fsHits += 1;
+          const dmg = f.fsHits <= 18 ? 1.2 : 1.1;
+          applyHit(state, f, target, {
+            damage: dmg, baseKb: 30, growthKb: 0.2, lift: 0,
+            dir: f.facing, x: cx + f.facing * 60, y: cy, heavy: false, angleDeg: 45,
+          });
+          f.fsHitT = f.fsT + 4 / 60;
+        }
+      }
+      break;
+    }
+    case "linkAncientArrow": {
+      // 古代の弓矢：古代の矢を正面へ一直線に放つ単発技。矢そのものは 0%
+      // (UFD「Flying」)。最初の相手に当たった位置で爆発する。
+      f.vx = 0;
+      if (!f.grounded) f.vy = 0; // 空中ではホバーして矢の高さを保つ
+      if (f.fsPhase === 0) {
+        if (frame >= 30) {
+          // 矢の発射 (暫定 F30)。矢先は fsX/fsY で追う。
+          f.fsX = cx + f.facing * 40;
+          f.fsY = cy;
+          f.fsPhase = 1;
+        }
+        break;
+      }
+      if (f.fsPhase === 9) break;
+      if (f.fsPhase !== 1) break; // 爆発後 (phase 2) は矢がない
+      // 矢を進める (暫定 2600px/s)。
+      f.fsX += f.facing * 2600 * STEP;
+      const tipX = f.fsX;
+      const tipY = f.fsY;
+      // 爆発半径 25.0u。xcord の縮尺 (主足場 160u → 860px、1u = 5.375px) で 134px。
+      const boomR = 134;
+      // (a) 壁・床への命中：矢先が足場の矩形の中に入ったら壁爆発 20%
+      // (角度 50°・BKB 122・KBG 35)。地上で撃つと矢は足場上面より
+      // 約46px 上を通るため誤爆しない。
+      let wallHit = false;
+      for (const p of state.platforms) {
+        if (tipX >= p.x && tipX <= p.x + p.w && tipY >= p.y && tipY <= p.y + p.h) { wallHit = true; break; }
+      }
+      if (wallHit) {
+        for (const o of foes) {
+          if (o.invuln > 0) continue;
+          const ocx = o.x + o.w / 2;
+          const ocy = o.y + o.h / 2;
+          if (Math.hypot(ocx - tipX, ocy - tipY) <= boomR) {
+            applyHit(state, f, o, {
+              damage: 20, baseKb: 659, growthKb: 1.19, lift: 100,
+              dir: f.facing, x: tipX, y: tipY, heavy: true, angleDeg: 50,
+              unblockable: true,
+            });
+          }
+        }
+        state.finishZoom = { x: tipX, y: tipY, t: 0.5 };
+        state.shake = Math.max(state.shake, 0.8);
+        f.fsPhase = 2;
+        f.fsDur = f.fsT + 24 / 60;
+        break;
+      }
+      // (b) 最初の相手への命中：矢の直線上 (上下は相手の半身＋12px) で
+      // 最も手前の相手を主対象にする。
+      let target: FighterState | null = null;
+      let best = Infinity;
+      for (const o of foes) {
+        if (o.invuln > 0) continue;
+        const ocx = o.x + o.w / 2;
+        const ocy = o.y + o.h / 2;
+        const dx = (ocx - cx) * f.facing;
+        if (dx < 0) continue;
+        if (Math.abs(ocx - tipX) <= o.w / 2 + 12 && Math.abs(ocy - tipY) <= o.h / 2 + 12 && dx < best) {
+          target = o; best = dx;
+        }
+      }
+      if (target) {
+        // 爆発 (対ファイター)：35%・角度 60°・BKB 102・KBG 46。
+        // 爆発点 134px 以内の他の相手にも同じ爆発が当たる (本家)。
+        // UFD 表では Blockable=Unblockable のため unblockable を付ける。
+        const bx = target.x + target.w / 2;
+        const by = target.y + target.h / 2;
+        for (const o of foes) {
+          if (o.invuln > 0) continue;
+          const ocx = o.x + o.w / 2;
+          const ocy = o.y + o.h / 2;
+          if (Math.hypot(ocx - bx, ocy - by) <= boomR) {
+            applyHit(state, f, o, {
+              damage: 35, baseKb: 551, growthKb: 1.56, lift: 150,
+              dir: f.facing, x: bx, y: by, heavy: true, angleDeg: 60,
+              unblockable: true,
+            });
+          }
+        }
+        f.fsTargetId = target.id;
+        state.finishZoom = { x: bx, y: by, t: 0.5 };
+        state.finishZoomVictimId = target.id;
+        state.shake = Math.max(state.shake, 0.8);
+        f.fsPhase = 2;
+        f.fsDur = f.fsT + 24 / 60;
+        break;
+      }
+      // (c) 空振り：矢が 2600px 飛んだら消え、20F の後隙で終了。
+      if (Math.abs(tipX - cx) >= 2600) {
+        f.fsPhase = 9;
+        f.fsDur = f.fsT + 20 / 60;
+      }
+      break;
+    }
+    case "samusZeroLaser": {
+      f.vx = 0;
+      if (!f.grounded) f.vy = 0; // 空中ホバー
+      const beamY = cy; // ビーム中心高さ (サムスの中心)
+      const beamX0 = cx + f.facing * 40; // ビーム始点
+      if (frame < 30) {
+        // ため (30F)。15F で前方 140px にチャージループ 1% を1回当てる
+        // (再ヒット間隔は出典に記載なしのため近似)。
+        if (frame >= 15 && f.fsHits === 0) {
+          f.fsHits = 1;
+          for (const o of foes) {
+            if (o.invuln > 0) continue;
+            const ocx = o.x + o.w / 2;
+            const ocy = o.y + o.h / 2;
+            const dx = (ocx - cx) * f.facing;
+            if (dx >= 0 && dx <= 140 && Math.abs(ocy - cy) <= 80) {
+              applyHit(state, f, o, {
+                damage: 1, baseKb: 30, growthKb: 0.2, lift: 0,
+                dir: f.facing, x: ocx, y: ocy, heavy: false, angleDeg: 0, effect: "electric",
+              });
+            }
+          }
+        }
+        break;
+      }
+      if (frame < 210) {
+        // ビーム (30F〜210F)。再ヒット 8F。中心帯 2%、外縁帯 0.5%。
+        if (f.fsPhase === 0) { f.fsPhase = 1; state.shake = Math.max(state.shake, 0.4); }
+        // 吸引：ビーム帯の被害者を中心へ寄せる (本家：ビームに吸い込まれる)。
+        for (const o of foes) {
+          const ocx = o.x + o.w / 2;
+          const ocy = o.y + o.h / 2;
+          const dx = (ocx - beamX0) * f.facing;
+          if (dx >= -260 && dx <= 1400 && Math.abs(ocy - beamY) <= 160) {
+            o.y += (beamY - ocy) * 0.06;
+            if (dx < 0) o.vx += f.facing * 400 * STEP;
+          }
+        }
+        if (f.fsT >= f.fsHitT) {
+          f.fsHitT = f.fsT + 8 / 60;
+          for (const o of foes) {
+            if (o.invuln > 0) continue;
+            const ocx = o.x + o.w / 2;
+            const ocy = o.y + o.h / 2;
+            const dx = (ocx - beamX0) * f.facing;
+            const dy = Math.abs(ocy - beamY);
+            if (dx >= 0 && dx <= 1400 && dy <= 55) {
+              applyHit(state, f, o, {
+                damage: 2, baseKb: 40, growthKb: 0.3, lift: 0,
+                dir: f.facing, x: ocx, y: beamY, heavy: false, angleDeg: 0, effect: "electric",
+              });
+            } else if (dx >= 0 && dx <= 1400 && dy <= 110) {
+              applyHit(state, f, o, {
+                damage: 0.5, baseKb: 20, growthKb: 0.2, lift: 0,
+                dir: f.facing, x: ocx, y: beamY, heavy: false, angleDeg: 0, effect: "electric",
+              });
+            }
+          }
+        }
+        break;
+      }
+      // 最終ブラスト (210F)：中心 10.5% / 外縁 8%。1回だけ。
+      if (f.fsPhase === 1) {
+        f.fsPhase = 2;
+        let bx = beamX0;
+        let by = beamY;
+        for (const o of foes) {
+          if (o.invuln > 0) continue;
+          const ocx = o.x + o.w / 2;
+          const ocy = o.y + o.h / 2;
+          const dx = (ocx - beamX0) * f.facing;
+          const dy = Math.abs(ocy - beamY);
+          if (dx >= 0 && dx <= 1400 && dy <= 55) {
+            applyHit(state, f, o, {
+              damage: 10.5, baseKb: 380, growthKb: 4.0, lift: 100,
+              dir: f.facing, x: ocx, y: beamY, heavy: true, angleDeg: 0, effect: "electric",
+            });
+            bx = ocx; by = ocy;
+          } else if (dx >= 0 && dx <= 1400 && dy <= 110) {
+            applyHit(state, f, o, {
+              damage: 8, baseKb: 300, growthKb: 3.5, lift: 80,
+              dir: f.facing, x: ocx, y: beamY, heavy: true, angleDeg: 0, effect: "electric",
+            });
+            bx = ocx; by = ocy;
+          }
+        }
+        state.finishZoom = { x: bx, y: by, t: 0.5 };
+        state.shake = Math.max(state.shake, 1.0);
+      }
+      break;
+    }
+    case "yoshiStampede": {
+      // スタンピード！：突進 (phase 0) → 頭突き＋カットシーン (phase 1)
+      // → フィニッシュ (phase 2)。突進 1%・頭突き 4%・カットシーン
+      // 0.428571%/F×71F・フィニッシュ 13%。合計 48.428571%。
+      if (f.fsPhase === 0) {
+        // 突進：前方へ水平に走る (暫定 1400px/s・最大 40F)。
+        // 足場の端では止まり、端を越えて走り続けない (MarioWiki)。
+        const mp = state.platforms.find((p) => !p.oneWay);
+        f.vy = 0;
+        if (f.grounded && mp) {
+          const minX = mp.x;
+          const maxX = mp.x + mp.w - f.w;
+          const nextX = f.x + f.facing * 1400 * STEP;
+          if (nextX > maxX || nextX < minX) {
+            // 端に到達：その場で突進の残りをこなす (MarioWiki)。端で止まる。
+            f.x = f.facing === 1 ? maxX : minX;
+            f.vx = 0;
+          } else {
+            f.vx = f.facing * 1400;
+          }
+        } else {
+          f.vx = f.facing * 1400;
+        }
+        // 接触判定：体が重なった相手に突進 1% を当て、即座に頭突きへ。
+        let contact: FighterState | null = null;
+        for (const o of foes) {
+          if (o.invuln > 0) continue;
+          const ocx = o.x + o.w / 2;
+          const ocy = o.y + o.h / 2;
+          if (Math.abs(ocx - cx) < (f.w + o.w) / 2 + 10 && Math.abs(ocy - cy) < (f.h + o.h) / 2 + 10) {
+            contact = o;
+            break;
+          }
+        }
+        if (contact) {
+          applyHit(state, f, contact, {
+            damage: 1, baseKb: 30, growthKb: 0.2, lift: 0,
+            dir: f.facing, x: cx + f.facing * 40, y: cy, heavy: false, angleDeg: 0,
+          });
+          // 頭突き：前方 120px・上下 100px の相手全員に 4%。
+          // 主対象は最も近い相手。本家は最大 3 人まで捕縛できるが、
+          // xcord では主対象 1 人だけをカットシーンに捕縛する。
+          // 他の相手は頭突きの 4%＋吹っ飛びだけ (報告書に明記)。
+          let target: FighterState | null = null;
+          let best = Infinity;
+          for (const o of foes) {
+            if (o.invuln > 0) continue;
+            const ocx = o.x + o.w / 2;
+            const ocy = o.y + o.h / 2;
+            const dx = (ocx - cx) * f.facing;
+            if (dx >= -10 && dx <= 120 && Math.abs(ocy - cy) <= 100) {
+              applyHit(state, f, o, {
+                damage: 4, baseKb: 30, growthKb: 0.2, lift: 0,
+                dir: f.facing, x: ocx, y: ocy, heavy: false, angleDeg: 80,
+              });
+              if (dx < best) { target = o; best = dx; }
+            }
+          }
+          if (target) {
+            f.fsTargetId = target.id;
+            f.fsPhase = 1;
+            f.fsHits = 0;
+            f.fsHitT = f.fsT + 1 / 60;
+            f.fsDur = f.fsT + (71 + 30) / 60;
+            state.specialZoom = { x: target.x + target.w / 2, y: target.y + target.h / 2, t: 0.35 };
+            state.shake = Math.max(state.shake, 0.5);
+          } else {
+            // 頭突きが誰にも当たらなければ空振り扱いで終了へ。
+            f.fsPhase = 9;
+            f.fsDur = f.fsT + 20 / 60;
+          }
+        } else if (frame >= 40) {
+          // 突進が 40F 空振り：その場で滑って止まる (MarioWiki)。
+          f.fsPhase = 9;
+          f.fsDur = f.fsT + 20 / 60;
+        }
+        break;
+      }
+      if (f.fsPhase === 9) break;
+      if (f.fsPhase !== 1) break; // フィニッシュ後 (phase 2) は捕縛しない
+      const target = state.fighters.find((o) => o.id === f.fsTargetId);
+      if (!target || target.eliminated || target.stocks <= 0 || target.respawn > 0) {
+        finalSmashEnd(state, f);
+        return;
+      }
+      // カットシーン中はヨッシーも被害者も静止 (フリーズ＋ズームで近似)。
+      f.vx = 0;
+      f.vy = 0;
+      finalSmashPinVictim(state, f, target);
+      if (f.fsT >= f.fsHitT) {
+        if (f.fsHits >= 71) {
+          // フィニッシュ：13%。吹っ飛びは出典が見つからず DK フィニッシュ
+          // (BKB 90・KBG 96・角度 70°) と同値の暫定値。
+          applyHit(state, f, target, {
+            damage: 13, baseKb: 486, growthKb: 3.26, lift: 200,
+            dir: f.facing, x: cx + f.facing * 60, y: cy, heavy: true, angleDeg: 70,
+          });
+          state.finishZoom = { x: target.x + target.w / 2, y: target.y + target.h / 2, t: 0.5 };
+          state.finishZoomVictimId = target.id;
+          state.shake = Math.max(state.shake, 0.8);
+          f.fsPhase = 2;
+          f.fsDur = f.fsT + 24 / 60;
+        } else {
+          // カットシーン：1F ごとに 0.428571% (71F で 30.428571%)。
+          // 本家はダメージ補正を受けないが、xcord の applyHit は 1v1 倍率を
+          // 掛けるため v1Mult:on では合計が本家 1v1 値 (53.1%) を上回る。
+          // プローブは v1Mult:false で行い、報告書に明記する。
+          f.fsHits += 1;
+          applyHit(state, f, target, {
+            damage: 30 / 70, baseKb: 10, growthKb: 0, lift: 0,
+            dir: f.facing, x: cx + f.facing * 60, y: cy, heavy: false, angleDeg: 0,
+          });
+          f.fsHitT = f.fsT + 1 / 60;
+        }
+      }
+      break;
+    }
+    default: break;
+  }
+  if (f.fsKind != null && f.fsT >= f.fsDur) {
+    // ヨッシーはカットシーン後に空中なら少し跳ね上がる (本家・MarioWiki)。
+    if (f.fsKind === "yoshiStampede" && !f.grounded) f.vy = -150;
+    finalSmashEnd(state, f);
+  }
+}
+
+/** FS-TEAMC (Team C): 切りふだ名 (担当 5 キャラ分。UI・リザルト表示用)。
+ * 名称は 2026-11-26 に SmashWiki 各記事の "Names in other languages" で検証済み
+ * (日本語版の表示名)。親ブリーフの誤り 3 件を訂正: クロム「覚醒蒼炎」→覚醒天空 /
+ * R.O.B.「ロボブラスター」→誘導ロボビーム / ガノンドロフ「魔獣ガノン」(for の旧名) →魔王ガノン。
+ * マルスは英名 Critical Hit のカタカナではなく日本語版表示名の必殺の一撃。
+ * リトルマックは for の「ギガマック」ではなく SP のギガ・マックラッシュ。 */
+export const FS_NAMES: Partial<Record<CharacterId, string>> = {
+  marth: "必殺の一撃", // 英名 Critical Hit。日本語版の表示名は必殺の一撃 (SmashWiki「Critical Hit」)。
+  ganondorf: "魔王ガノン",
+  chrom: "覚醒天空",
+  rob: "誘導ロボビーム",
+  littlemac: "ギガ・マックラッシュ", // 英名 Giga Mac Rush。正式表記は中黒あり (SmashWiki「Giga Mac Rush」)。
+};
+
+/** FS-TEAMC (Team C): 切りふだの開始 (ディスパッチ)。
+    FS 待機中 (fsStandby, メーター 100) の必殺から呼ぶ。担当 5 キャラ以外は
+    false を返し、呼び出し側は通常の必殺へ進む (メーターは消費しない)。
+    成功時はメーターを消費し、f.attack に kind "finalSmash" を立て、
+    進行は updateFinalSmashTeamC (攻撃の進行ブロックから毎ティック呼ばれる) が行う。
+    出典は各キャラの SmashWiki (SSBU) 記事。ダメージは 1v1 倍率なしの素の値
+    (applyHit が 1v1 では ×1.2 を掛ける。他の技と同じ扱い)。
+    開始後の総時間 (totalOverride) はキャラごとの概算 (FS のフレームデータは
+    UFD に載っていないため xcord の近似値。報告書に明記)。 */
+export function finalSmashStartTeamC(state: MatchState, f: FighterState): boolean {
+  if (state.over || f.eliminated || f.stocks <= 0 || f.respawn > 0 || f.attack) return false;
+  if ((f.fsMeter ?? 0) < 100 || !f.fsStandby) return false;
+  // 総時間 (秒) = 導入 + 本体 + 後隙の概算。途中ヒット時は updateFinalSmashTeamC が
+  // totalOverride を短縮する (マルス・クロム・リトルマック)。
+  const totals: Partial<Record<CharacterId, number>> = {
+    marth: 114 / 60,
+    chrom: 150 / 60,
+    ganondorf: 118 / 60,
+    rob: 270 / 60,
+    littlemac: 165 / 60,
+  };
+  const total = totals[f.charId];
+  if (total == null) return false;
+  f.fsMeter = 0;
+  f.fsFullT = 0;
+  f.fsStandby = false;
+  f.fsUsed = (f.fsUsed ?? 0) + 1;
+  f.fsTriggerT = total;
+  f.attack = {
+    kind: "finalSmash", t: 0, hits: false, totalOverride: total,
+    fsPhase: 0, fsPhaseFrame: 0, fsVictims: [], fsHitDone: false,
+    fsSlashDone: false, fsLastLoopT: 0, fsStartX: f.x, fsStartY: f.y,
+    fsPhaseName: "intro",
+  };
+  f.vx = 0;
+  f.invuln = Math.max(f.invuln, 0.1);
+  state.specialZoom = { x: f.x + f.w / 2, y: f.y + f.h / 2, t: 0.35 };
+  state.shake = Math.max(state.shake, 0.6);
+  state.shakeKind = "medium";
+  return true;
+}
+
+/** FS-TEAMC (Team C): 切りふだの毎ティック進行。
+    攻撃の進行ブロック (atk.t += STEP の直後) から呼ぶ。frame は攻撃開始からの
+    実フレーム。フェーズは atk.fsPhase / atk.fsPhaseFrame で管理する。
+    判定・ダメージは applyHit で直接行う (ATTACKS["finalSmash"] は active 0F の
+    ダミー定義で、汎用の近接判定は出ない)。 */
+function updateFinalSmashTeamC(state: MatchState, f: FighterState, input: FighterInput): void {
+  const atk = f.attack;
+  if (!atk || atk.kind !== "finalSmash") return;
+  const frame = (atk.t + 1e-9) * 60;
+  // 1 回の切りふだ使用では陳腐化スロットは 1 つ (本家 SmashWiki
+  // 「Stale-move negation」: 1 回の使用で陳腐化は 1 回分。エンジンは tick ごとに
+  // 記録するため、連打・ループの後段がどんどん陳腐化してしまうのを防ぐため、
+  // 初撃で倍率を固定し、キューへの記録も初撃の 1 回だけにする。KB の陳腐化
+  // (staleKb) は 1.0 のままになる (新鮮時の 1.015 倍は付かない。誤差 1.5%)。
+  const fsApplyHit = (v: FighterState, o: HitOpts): void => {
+    if (atk.fsStaleMult == null) {
+      atk.fsStaleMult = staleDamageMult(f, "finalSmash");
+      pushStale(f, "finalSmash");
+    }
+    applyHit(state, f, v, { ...o, damage: o.damage * (atk.fsStaleMult ?? 1) });
+  };
+  // 突進の行き止まり判定用: 主足場の端 (地上突進はここで止まる。本家通り) と
+  // ブラストライン (ガノンの突進はここを越えない。本家: 自滅しない)。
+  const st = getStage(state.stageId);
+  const bs = state.blastLineScale;
+  const bcx = st.width / 2;
+  const blastL = bcx + (st.blast.left - bcx) * bs;
+  const blastR = bcx + (st.blast.right - bcx) * bs;
+  const plat = mainPlatform(state);
+  // 地上突進の行き止まり: 足場の端に達した、または空中で 1400px 進んだ
+  // (本家の空中突進は一定距離で終わる)。ガノンの突進はブラスト手前でも止める。
+  const dashBlocked = (blastGuard: boolean): boolean => {
+    if (f.grounded) {
+      if (f.facing > 0 && f.x + f.w >= plat.x + plat.w - 8) return true;
+      if (f.facing < 0 && f.x <= plat.x + 8) return true;
+    }
+    if (Math.abs(f.x - (atk.fsStartX ?? f.x)) >= 1400) return true;
+    if (blastGuard) {
+      if (f.facing > 0 && f.x + f.w >= blastR - 60) return true;
+      if (f.facing < 0 && f.x <= blastL + 60) return true;
+    }
+    return false;
+  };
+  // 発動中は無敵を維持する (本家: 切りふだ中の使用者は攻撃を受けない)。
+  f.invuln = Math.max(f.invuln, 0.05);
+  const cx = f.x + f.w / 2;
+  const cy = f.y + f.h / 2;
+  const liveFoes = (): FighterState[] => state.fighters.filter((o) => o !== f && !o.eliminated && o.respawn <= 0 && o.invuln <= 0 && o.stocks > 0 && !(state.teamMode && !state.teamAttack && f.team >= 0 && f.team === o.team));
+  // 前方の矩形 (長さ len・中心からの半高 halfH) にいる相手を返す。
+  const frontHits = (len: number, halfH: number): FighterState[] => {
+    const x0 = f.facing > 0 ? f.x + f.w - 20 : f.x - len;
+    const x1 = f.facing > 0 ? f.x + f.w + len : f.x + 20;
+    return liveFoes().filter((o) => {
+      const ocx = o.x + o.w / 2;
+      const ocy = o.y + o.h / 2;
+      return ocx >= x0 && ocx <= x1 && Math.abs(ocy - cy) <= halfH;
+    });
+  };
+  // 捕まえた相手を攻撃者の前方に固定する (クロム・リトルマックの拘束用)。
+  const pinFoe = (v: FighterState, dx: number): void => {
+    v.vx = 0;
+    v.vy = 0;
+    v.x = cx + f.facing * dx - v.w / 2;
+    v.y = f.y + f.h - v.h;
+    v.hitstun = Math.max(v.hitstun, 0.5);
+    v.tumble = false;
+  };
+  const setPhase = (p: number, name: string): void => {
+    atk.fsPhase = p;
+    atk.fsPhaseFrame = frame;
+    atk.fsPhaseName = name;
+  };
+  const phase = atk.fsPhase ?? 0;
+  const phaseF = frame - (atk.fsPhaseFrame ?? 0);
+  const trapped = (): FighterState[] => (atk.fsVictims ?? []).map((id) => state.fighters.find((o) => o.id === id)).filter((o): o is FighterState => !!o && !o.eliminated && o.respawn <= 0 && o.stocks > 0);
+
+  // ---- マルス: 必殺の一撃 / Critical Hit (SmashWiki「Marth (SSBU)」: 60%。
+  // 剣を天に掲げて突進し、最初に当たった相手を斬る。屋根のないステージでは
+  // 0% でも一撃撃墜できるふっとび。再押しで途中で止まれる (本家) が、
+  // xcord では未対応 (報告書の「本家との差」を参照)。KB 値 (800/10) は
+  // 本家未公開のため、0% 中央撃墜を満たすよう xcord で調整した値。)
+  if (f.charId === "marth") {
+    if (phase === 0) {
+      f.vx = 0; f.vy = 0; atk.fsPhaseName = "intro";
+      state.shake = Math.max(state.shake, 0.4);
+      if (frame >= 24) setPhase(1, "dash");
+      return;
+    }
+    if (phase === 1) {
+      f.vx = f.facing * 2600; f.vy = 0; atk.fsPhaseName = "dash";
+      if (!atk.fsHitDone) {
+        const victims = frontHits(280, f.h / 2 + 30);
+        if (victims.length > 0) {
+          for (const v of victims) {
+            fsApplyHit(v, { damage: 60, baseKb: 800, growthKb: 10, lift: 200, angleDeg: 361, dir: f.facing, x: v.x + v.w / 2, y: v.y + v.h / 2, heavy: true });
+          }
+          atk.fsHitDone = true;
+          atk.totalOverride = (frame + 20) / 60;
+          f.vx = 0;
+          state.shake = 1; state.shakeKind = "large";
+          setPhase(2, "end");
+          return;
+        }
+      }
+      if (dashBlocked(false)) { f.vx = 0; setPhase(2, "end"); return; }
+      if (frame >= 84) { f.vx = 0; setPhase(2, "end"); }
+      return;
+    }
+    if (f.grounded) f.vx = 0;
+    atk.fsPhaseName = "end";
+    return;
+  }
+
+  // ---- クロム: 覚醒天空 (SmashWiki「Chrom (SSBU)」: 突進 1%・1段目 10%・
+  // 2段目 36% の計 47%。突進で当たった相手を捕まえ、FE 風のカット演出の後に
+  // 強力な一撃で吹っ飛ばす。ロイのクリティカルヒットより撃墜力が高い。
+  // カット演出 (カメラ切替・FE 風画面) は本家の仕組みがないため、フリーズ+
+  // ズーム相当 (shake) + 拘束で近似する。〆の KB (600/10) は本家未公開のため
+  // xcord で調整した値。)
+  if (f.charId === "chrom") {
+    if (phase === 0) {
+      f.vx = 0; f.vy = 0; atk.fsPhaseName = "intro";
+      state.shake = Math.max(state.shake, 0.4);
+      if (frame >= 20) setPhase(1, "dash");
+      return;
+    }
+    if (phase === 1) {
+      f.vx = f.facing * 2000; f.vy = 0; atk.fsPhaseName = "dash";
+      if (!atk.fsHitDone) {
+        const victims = frontHits(240, f.h / 2 + 30);
+        if (victims.length > 0) {
+          atk.fsVictims = victims.map((v) => v.id);
+          for (const v of victims) {
+            fsApplyHit(v, { damage: 1, baseKb: 0, growthKb: 0, lift: 0, dir: f.facing, x: v.x + v.w / 2, y: v.y + v.h / 2, heavy: false, flinchless: true });
+            fsApplyHit(v, { damage: 10, baseKb: 0, growthKb: 0, fixedKb: 30, lift: 0, angleDeg: 80, dir: f.facing, x: v.x + v.w / 2, y: v.y + v.h / 2, heavy: false });
+            pinFoe(v, 70);
+          }
+          atk.fsHitDone = true;
+          setPhase(2, "cinematic");
+          return;
+        }
+      }
+      if (dashBlocked(false)) { f.vx = 0; atk.totalOverride = (frame + 30) / 60; setPhase(3, "end"); return; }
+      if (frame >= 65) { f.vx = 0; atk.totalOverride = (frame + 30) / 60; setPhase(3, "end"); }
+      return;
+    }
+    if (phase === 2) {
+      f.vx = 0; f.vy = 0; atk.fsPhaseName = "cinematic";
+      state.shake = Math.max(state.shake, 0.3);
+      const foes = trapped();
+      for (const v of foes) pinFoe(v, 70);
+      if (phaseF >= 55) {
+        for (const v of foes) {
+          fsApplyHit(v, { damage: 36, baseKb: 600, growthKb: 10, lift: 150, angleDeg: 45, dir: f.facing, x: v.x + v.w / 2, y: v.y + v.h / 2, heavy: true });
+        }
+        atk.fsVictims = [];
+        atk.totalOverride = (frame + 30) / 60;
+        state.shake = 1; state.shakeKind = "large";
+        setPhase(3, "end");
+      }
+      return;
+    }
+    if (f.grounded) f.vx = 0;
+    atk.fsPhaseName = "end";
+    return;
+  }
+
+  // ---- ガノンドロフ: 魔王ガノン (SmashWiki「Ganon, The Demon King」:
+  // Ultimate では時オカ版ガノンに変身し、双剣を振り下ろして相手をメテオで
+  // 突進へ叩きつけ、突進は甘 45% / 辛 35%、ふっとび BKB 122 / KBG 25・
+  // 角度 42°、発動時のスローは 6倍・2秒。変身時の判定は Ultimate では削除。
+  // 突進後は発動地点へ戻る。KB は比率法の近似 (122→712、25→1.6)。
+  // 双剣の一振りの単体ダメージは SmashWiki・UFD に表記がないため、xcord では
+  // ダメージを付けずメテオ拘束だけ行い、ダメージは突進に集約する。)
+  if (f.charId === "ganondorf") {
+    if (phase === 0) {
+      f.vx = 0; f.vy = 0; atk.fsPhaseName = "transform";
+      state.shake = Math.max(state.shake, 0.8);
+      if (frame >= 30) {
+        // 発動時のスロー (本家: 6倍・2秒) の近似: 前方 600px の相手を 0.5 秒硬直させる。
+        // エンジンに全体スローの仕組みがないため、報告書の「本家との差」を参照。
+        for (const v of frontHits(600, 300)) { v.hitstun = Math.max(v.hitstun, 0.5); v.vx = 0; }
+        setPhase(1, "slash");
+      }
+      return;
+    }
+    if (phase === 1) {
+      f.vx = 0; f.vy = 0; atk.fsPhaseName = "slash";
+      if (!atk.fsSlashDone) {
+        atk.fsSlashDone = true;
+        for (const v of frontHits(320, 170)) {
+          if (v.grounded) {
+            // 地上の相手はメテオのバウンド (本家 §2: 地上では真下へ行かず跳ね返る)。
+            v.vx = f.facing * 100; v.vy = -260; v.grounded = false; v.groundMeteor = true;
+          } else {
+            v.vx = f.facing * 120; v.vy = 900; v.meteorSlam = true;
+          }
+          v.hitstun = Math.max(v.hitstun, 0.7);
+          v.tumble = true;
+          v.flashing = Math.max(v.flashing, 0.1);
+        }
+      }
+      if (phaseF >= 8) setPhase(2, "charge");
+      return;
+    }
+    if (phase === 2) {
+      f.vx = f.facing * 3200; f.vy = 0; atk.fsPhaseName = "charge";
+      const hitIds = atk.fsVictims ?? [];
+      for (const v of frontHits(300, 130)) {
+        if (hitIds.includes(v.id)) continue;
+        const sweet = Math.abs(v.x + v.w / 2 - cx) < 170;
+        fsApplyHit(v, { damage: sweet ? 45 : 35, baseKb: 712, growthKb: 1.6, lift: 100, angleDeg: 42, dir: f.facing, x: v.x + v.w / 2, y: v.y + v.h / 2, heavy: true });
+        hitIds.push(v.id);
+      }
+      atk.fsVictims = hitIds;
+      if (dashBlocked(true)) {
+        f.x = atk.fsStartX ?? f.x;
+        f.y = atk.fsStartY ?? f.y;
+        f.vx = 0; f.vy = 0;
+        atk.totalOverride = (frame + 20) / 60;
+        setPhase(3, "end");
+        return;
+      }
+      if (phaseF >= 60) {
+        f.x = atk.fsStartX ?? f.x;
+        f.y = atk.fsStartY ?? f.y;
+        f.vx = 0; f.vy = 0;
+        atk.totalOverride = (frame + 20) / 60;
+        setPhase(3, "end");
+      }
+      return;
+    }
+    if (f.grounded) f.vx = 0;
+    atk.fsPhaseName = "end";
+    return;
+  }
+
+  // ---- R.O.B.: 誘導ロボビーム (SmashWiki「R.O.B. (SSBU)」:
+  // 誘導レーザー 1.2%・レーザーのループ 1%・巨大化レーザーのループ 3%。
+  // 砲台に変形し、小さな赤い誘導レーザーで相手を前方へ引き寄せてから
+  // 緑の巨大レーザーを放つ。レーザーは上下に角度を付けられる (本家) が、
+  // xcord では水平固定 (報告書の「本家との差」を参照)。サムスのゼロレーザーとは
+  // 別技。ループの合計ダメージは相手の滞在時間で変わるため固定値はない。)
+  if (f.charId === "rob") {
+    if (phase === 0) {
+      f.vx = 0; f.vy = 0; atk.fsPhaseName = "intro";
+      state.shake = Math.max(state.shake, 0.5);
+      // 初弾は F30 にすぐ撃つため、最終発射時刻を 10F 戻しておく
+      // (戻さないと初弾が F40 になり 6 発撃つ前に F90 の遷移が来る)。
+      if (frame >= 30) { atk.fsLastLoopT = frame - 10; setPhase(1, "homing"); }
+      return;
+    }
+    if (phase === 1) {
+      f.vx = 0; atk.fsPhaseName = "homing";
+      const shots = atk.fsVictims?.length ?? 0;
+      if (shots < 6 && frame - (atk.fsLastLoopT ?? 0) >= 10) {
+        atk.fsLastLoopT = frame;
+        const target = liveFoes().filter((o) => {
+          const dx = (o.x + o.w / 2 - cx) * f.facing;
+          return dx > 0 && dx < 900 && Math.abs(o.y + o.h / 2 - cy) < 300;
+        }).sort((a, b) => Math.abs(a.x + a.w / 2 - cx) - Math.abs(b.x + b.w / 2 - cx))[0];
+        if (target) {
+          const dirTo = (cx >= target.x + target.w / 2 ? 1 : -1) as 1 | -1;
+          fsApplyHit(target, { damage: 1.2, baseKb: 0, growthKb: 0, fixedKb: 25, lift: 0, angleDeg: 0, dir: dirTo, x: target.x + target.w / 2, y: target.y + target.h / 2, heavy: false });
+          atk.fsVictims = [...(atk.fsVictims ?? []), target.id];
+        }
+      }
+      if (frame >= 90) { atk.fsLastLoopT = frame; setPhase(2, "beam"); }
+      return;
+    }
+    if (phase === 2 || phase === 3) {
+      f.vx = 0;
+      const enlarged = phase === 3;
+      atk.fsPhaseName = enlarged ? "beamBig" : "beam";
+      const halfH = enlarged ? 120 : 55;
+      const beamLen = 1100;
+      if (frame - (atk.fsLastLoopT ?? 0) >= 6) {
+        atk.fsLastLoopT = frame;
+        const x0 = f.facing > 0 ? f.x + f.w - 20 : f.x - beamLen;
+        const x1 = f.facing > 0 ? f.x + f.w + beamLen : f.x + 20;
+        const beamY = f.y + f.h * 0.45;
+        for (const v of liveFoes()) {
+          const vcx = v.x + v.w / 2;
+          const vcy = v.y + v.h / 2;
+          if (vcx < x0 || vcx > x1 || Math.abs(vcy - beamY) > halfH) continue;
+          if (enlarged && frame >= 238 && !atk.fsHitDone) {
+            fsApplyHit(v, { damage: 3, baseKb: 550, growthKb: 12, lift: 200, angleDeg: 361, dir: f.facing, x: vcx, y: vcy, heavy: true });
+          } else if (enlarged) {
+            // 巨大化ループは通常ループと同じ弱い拘束ヒット (3%・固定KB 15・角度 0)。
+            // 吹っ飛ばすのは F238 以降の最終段だけ。baseKb 300 にすると 1 発で
+            // 被害者がビームから逃げ、ループが 2 発しか当たらなくなる (プローブで確認)。
+            fsApplyHit(v, { damage: 3, baseKb: 0, growthKb: 0, fixedKb: 15, lift: 0, angleDeg: 0, dir: f.facing, x: vcx, y: vcy, heavy: false });
+          } else {
+            fsApplyHit(v, { damage: 1, baseKb: 0, growthKb: 0, fixedKb: 15, lift: 0, angleDeg: 0, dir: f.facing, x: vcx, y: vcy, heavy: false });
+          }
+        }
+        if (enlarged && frame >= 238) atk.fsHitDone = true;
+      }
+      if (phase === 2 && frame >= 210) { atk.fsLastLoopT = frame; setPhase(3, "beamBig"); }
+      else if (phase === 3 && frame >= 240) {
+        // 最終段: ループ刻み (6F) と F240 の終了がずれると最終段のティックが
+        // 来ない (ヒットラグで攻撃フレームが半端値になり、最終刻みが F241.5 に
+        // ずれると終了が先に来る。プローブで確認)。終了時に直接放つことで必中にする
+        // (被害者がビーム内にいれば)。ループ側の F238 発火はフォールバックとして残す。
+        if (!atk.fsHitDone) {
+          const fx0 = f.facing > 0 ? f.x + f.w - 20 : f.x - beamLen;
+          const fx1 = f.facing > 0 ? f.x + f.w + beamLen : f.x + 20;
+          const fBeamY = f.y + f.h * 0.45;
+          for (const v of liveFoes()) {
+            const vcx = v.x + v.w / 2;
+            const vcy = v.y + v.h / 2;
+            if (vcx < fx0 || vcx > fx1 || Math.abs(vcy - fBeamY) > 120) continue;
+            fsApplyHit(v, { damage: 3, baseKb: 550, growthKb: 12, lift: 200, angleDeg: 361, dir: f.facing, x: vcx, y: vcy, heavy: true });
+          }
+          atk.fsHitDone = true;
+        }
+        atk.totalOverride = (frame + 30) / 60; setPhase(4, "end");
+      }
+      return;
+    }
+    if (f.grounded) f.vx = 0;
+    atk.fsPhaseName = "end";
+    return;
+  }
+
+  // ---- リトル・マック: ギガ・マックラッシュ / Giga Mac Rush (SmashWiki「Little Mac (SSBU)」:
+  // 開始 3% (遅い接触は 2%)・全体 59%。ギガマックに変身して突進し、当たった
+  // 相手をアッパーで捕まえて連打のラッシュの後にアッパーで締める。
+  // for Wii U/3DS の操作可能なギガマック変身 (11秒) とは別技で、Ultimate では
+  // ラッシュ型に変更された。内訳は「3% + 連打 44% (4%×11) + 〆 12% = 59%」と
+  // して合計を 59% に合わせた (出典の「59% (entirety)」は全体の合計と読む)。
+  // 〆の KB (600/10) は本家未公開のため xcord で調整した値。)
+  if (f.charId === "littlemac") {
+    if (phase === 0) {
+      f.vx = 0; f.vy = 0; atk.fsPhaseName = "giga";
+      state.shake = Math.max(state.shake, 0.8);
+      if (frame >= 20) setPhase(1, "rush");
+      return;
+    }
+    if (phase === 1) {
+      f.vx = f.facing * 2200; f.vy = 0; atk.fsPhaseName = "rush";
+      if (!atk.fsHitDone) {
+        const victims = frontHits(240, f.h / 2 + 30);
+        if (victims.length > 0) {
+          atk.fsVictims = victims.map((v) => v.id);
+          const dmg = frame < 40 ? 3 : 2;
+          for (const v of victims) {
+            fsApplyHit(v, { damage: dmg, baseKb: 150, growthKb: 2, lift: 50, angleDeg: 80, dir: f.facing, x: v.x + v.w / 2, y: v.y + v.h / 2, heavy: false });
+            pinFoe(v, 60);
+          }
+          atk.fsHitDone = true;
+          atk.fsLastLoopT = 0;
+          setPhase(2, "rushHits");
+          return;
+        }
+      }
+      if (dashBlocked(false)) { f.vx = 0; atk.totalOverride = (frame + 30) / 60; setPhase(3, "end"); return; }
+      if (frame >= 70) { f.vx = 0; atk.totalOverride = (frame + 30) / 60; setPhase(3, "end"); }
+      return;
+    }
+    if (phase === 2) {
+      f.vx = 0; f.vy = 0; atk.fsPhaseName = "rushHits";
+      const foes = trapped();
+      for (const v of foes) pinFoe(v, 60);
+      if (foes.length === 0) { atk.totalOverride = (frame + 30) / 60; setPhase(3, "end"); return; }
+      const hitsDone = atk.fsLastLoopT ?? 0;
+      if (hitsDone < 11 && phaseF >= 5 * (hitsDone + 1)) {
+        atk.fsLastLoopT = hitsDone + 1;
+        for (const v of foes) {
+          fsApplyHit(v, { damage: 4, baseKb: 0, growthKb: 0, fixedKb: 10, lift: 0, angleDeg: 80, carry: true, dir: f.facing, x: v.x + v.w / 2, y: v.y + v.h / 2, heavy: false });
+        }
+      } else if (hitsDone >= 11) {
+        for (const v of foes) {
+          fsApplyHit(v, { damage: 12, baseKb: 600, growthKb: 10, lift: 300, angleDeg: 80, dir: f.facing, x: v.x + v.w / 2, y: v.y + v.h / 2, heavy: true });
+        }
+        atk.fsVictims = [];
+        atk.totalOverride = (frame + 30) / 60;
+        state.shake = 1; state.shakeKind = "large";
+        setPhase(3, "end");
+      }
+      return;
+    }
+    if (f.grounded) f.vx = 0;
+    atk.fsPhaseName = "end";
+    return;
+  }
+  // 担当外キャラはここに来ない (finalSmashStartTeamC が false を返す) が、
+  // 念のため攻撃を即終了させる。
+  atk.totalOverride = Math.min(atk.totalOverride ?? 1, (frame + 1) / 60);
+  void input;
+}
+
 function tickOnce(state: MatchState, inputs: FighterInput[]) {
   const stage = getStage(state.stageId);
   state.frame += 1;
@@ -11224,6 +13183,8 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
     // S-NEW22: 空中・ヒットストップ中はターンアラウンドをやめる。
     if (!f.grounded || f.hitstun > 0) { f.turnaroundT = -1; f.turnaroundDir = 0; }
     const input = inputs[f.id - 1] ?? EMPTY_INPUT;
+    // FS-A: 切りふだ発動中は毎ティック進める (入力抑制・移動ロック・多段ヒット)。
+    if (f.fsKind != null) updateFinalSmash(state, f, input);
     // ONL-NEW-8: 攻撃を出した回数 (結果画面の命中率用)。このティックの開始時に
     // 攻撃オブジェクトが無かったのに終了時に有れば、新規の攻撃開始として数える
     // (参照比較のため、同じ攻撃が続くティックでは数えない)。
@@ -11233,6 +13194,9 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
     f.attackCooldown = Math.max(0, f.attackCooldown - STEP);
     // N-FS-TRIGGER: 発動後の再発動ロックを減らす。
     f.fsTriggerT = Math.max(0, (f.fsTriggerT ?? 0) - STEP);
+    // FS-TEAM-D: 切りふだ進行 (Team D 5キャラ。開始は Team A の
+    // fighterFinalSmashStart のディスパッチ経由)。
+    fsTick(state, f);
     // やられポーズの保持 (本家 B-2 の 6 つ目): ヒットストップ中は
     // ヒットストゥンを減らさない (止まっている間は姿勢が変わらない)。
     if (f.hitlag <= 0) f.hitstun = Math.max(0, f.hitstun - STEP);
@@ -14308,6 +16272,14 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
         f.flickPressDir = flickDirNow;
         f.flickWasRunning = state.fightTime <= f.runMemoryUntil;
       }
+      // S-2506-NEW1: ターンアラウンドB用の記録。向きと逆方向への横方向の
+      // 押下エッジの時刻を残す (空中では向きが変わらないため、地上の移動に
+      // よる振り向きと区別できる。地上で方向を押すと同ティックの移動で向きが
+      // 変わるため、地上のターンアラウンドはここでは記録されない。地上の
+      // ウェーブバウンスは走行中の振り向き＋Bリバースで成立する)。
+      if ((input.left && !f.prevLeft && f.facing === 1) || (input.right && !f.prevRight && f.facing === -1)) {
+        f.turnaroundBAt = state.fightTime;
+      }
     }
     // S-SP1: その場回避の攻撃用FAF からは攻撃が出せる (busyAttack)。
     if ((canAct || tumbleAerialCancel) && !busyAttack && f.attackBuffer > 0 && f.attackCooldown <= 0 && !attacking && !shielding && !f.smashCharge && !(f.charId === "kirby" && f.swallowing != null)) {
@@ -14564,12 +16536,15 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
 
     // ---- 必殺ワザの開始 (必殺バッファ P1: 攻撃・シールド・つかみと同じ 9F) ----
     // S-SP1: 必殺ワザも攻撃のため、その場回避の攻撃用FAFから出せる (SMASH_SPEC §5)。
-    // N-FS-TRIGGER (FS-NEW2 暫定): 切りふだ技そのものは全20キャラ分未実装のため、
-    // 待機中の必殺は発動せず通常の必殺に通す (旧: ここでメーターだけ消費し、通常の
-    // 必殺も出なかった)。将来の正式な切りふだ実装時に、待機中 (f.fsStandby) ＋必殺
-    // バッファの分岐をここに復活させ、各キャラの切りふだ開始へつなげること。
+    // N-FS-TRIGGER (FS-A 2026-11-26 正式実装): 待機中 (f.fsStandby) の必殺は
+    // 下の分岐で finalSmashStart へつなげる。finalSmashStart が false
+    // (未実装キャラ) を返したときだけ通常の必殺に進む。
+    // FS-A (N-FS-TRIGGER 正式実装): 待機中 (f.fsStandby) の必殺は切りふだへ。
+    // finalSmashStart が false (未実装キャラ) のときだけ通常必殺に進む。
     if (canAct && !busyAttack && f.specialBuffer > 0 && !attacking && !shielding && !f.smashCharge && !(f.charId === "kirby" && f.swallowing != null)) {
-      if (!(f.upBUsed && !f.grounded)) {
+      if (f.fsStandby && finalSmashStart(state, f)) {
+        // 切りふだ発動済み (メーター消費・fsUsed++ は finalSmashStart 内)。
+      } else if (!(f.upBUsed && !f.grounded)) {
         // バッファを消費する (発火した入力はボタンを離すまで立て直さない)。
         f.specialBuffer = 0;
         f.holdUsedSpecial = true;
@@ -14843,6 +16818,22 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
             f.eggHops += 1;
           }
         }
+        // S-2506-NEW1: ターンアラウンドB (SmashWiki「B-reversing」Turnaround-B 節)。
+        // 必殺の直前 (4F 以内) に向きと逆方向へのはじきがあった場合、必殺開始時に
+        // 向きを反転する。Bリバース (発動後 4F 以内の逆方向はじき) と組み合わせると
+        // ウェーブバウンスになる (向きは 2 回反転して不変、横運動量だけ反転)。
+        // ターンアラウンド入力の窓は本家で公表されていないため、Bリバースの 4F 窓と
+        // 対称に 4F とする (実装上の選択)。Bリバース不可の技 (ファルコンパンチ／
+        // ワーロックパンチ／F.L.U.D.D.) と、自前で反転を持つジョルトブローは除外する。
+        // ワーロックパンチは behavior "hammer" + ガノンドロフで識別する
+        // ("warlockPunch" という behavior 値は存在しない。ガノンドロフの必殺で
+        // hammer を使うのは魔王拳だけ。汎用 B リバース側の除外 (17200 行付近) と同型)。
+        // ため開始系 (chargePunch 等) はここで f.attack が立たないため対象外
+        // (ため解除時の発動ではターンアラウンドしない。Bリバースは進行側で効く)。
+        if (f.attack && f.attack.t === 0 && state.fightTime - f.turnaroundBAt <= 4 / 60 &&
+            spec.behavior !== "falconPunch" && !(spec.behavior === "hammer" && f.charId === "ganondorf") && spec.behavior !== "fludd" && spec.behavior !== "joltHaymaker") {
+          f.facing = (f.facing * -1) as 1 | -1;
+        }
       }
     }
 
@@ -14878,6 +16869,9 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
           ? specialDefOf(f, atk.kind)
           : null;
       atk.t += STEP;
+      // FS-TEAMC: 切りふだの進行 (攻撃タイマーと連動。f.attack.kind が
+      // "finalSmash" のティックだけ走る)。
+      if (atk.kind === "finalSmash") updateFinalSmashTeamC(state, f, input);
       // 段移行ヒット抑止 (NEW3): 前ティックの連段遷移で立てたフラグを消す。
       // 遷移ティックの判定は下の canChain / 自動〆で改めて立てる。
       atk.skipHitThisTick = false;
@@ -14944,7 +16938,7 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
       // マルスのカウンター (構えのみ)・タマゴ産み (つかみ判定)・タマゴ転がし・
       // ヨッシーボム (専用の跳び・落下ヒット)・ラプターブースト (接触後 6F 遅れの
       // ヒット) も汎用の近接ヒットは使わない (NEW_CHARS)。
-      const hasMelee = !isMulti && !multiHits && beh !== "inhale" && beh !== "handSlap" && beh !== "stone" && beh !== "elytra" && beh !== "roboBurner" && beh !== "darkDive" && beh !== "flyingSlam" && beh !== "flameChoke" && beh !== "heavensDoor" && beh !== "falconDive" && beh !== "counter" && beh !== "raptorBoost" && beh !== "eggLay" && beh !== "eggRoll" && beh !== "yoshiBomb" && beh !== "minecart" && beh !== "mine" && beh !== "tnt" && beh !== "summonBench" && beh !== "fludd" && beh !== "gun" && beh !== "grapplingHook" && beh !== "rebelsGuard" && beh !== "tetrakarn" && !isProjectileOnly && atk.kind !== "dragonUppercut" && atk.kind !== "gatesOfHell" && atk.kind !== "rageDrive";
+      const hasMelee = !isMulti && !multiHits && beh !== "inhale" && beh !== "handSlap" && beh !== "stone" && beh !== "elytra" && beh !== "roboBurner" && beh !== "darkDive" && beh !== "flyingSlam" && beh !== "flameChoke" && beh !== "heavensDoor" && beh !== "falconDive" && beh !== "counter" && beh !== "raptorBoost" && beh !== "eggLay" && beh !== "eggRoll" && beh !== "yoshiBomb" && beh !== "minecart" && beh !== "mine" && beh !== "tnt" && beh !== "summonBench" && beh !== "fludd" && beh !== "gun" && beh !== "grapplingHook" && beh !== "rebelsGuard" && beh !== "tetrakarn" && !isProjectileOnly && atk.kind !== "dragonUppercut" && atk.kind !== "gatesOfHell" && atk.kind !== "rageDrive" && atk.kind !== "finalSmashKirby" && atk.kind !== "finalSmashFox" && atk.kind !== "finalSmashPikachu" && atk.kind !== "finalSmashFalcon" && atk.kind !== "finalSmashBowser";
       // スーパーアーマー (本家 §14-3): 窓の間だけ f.armor を立て、窓を過ぎたら null に
       // 戻す (UI は f.armor の有無で白い輪郭を描く)。攻撃が終わったら上の backstop で消える。
       f.armor = armorAt(f, (atk.t + 1e-9) * 60);
@@ -14953,6 +16947,8 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
       // カズヤのコマンド入力ワザの無敵 (本家 §14-9): 部分無敵 (上半身・腕) は
       // エンジンに部分無敵がないため、該当フレームを全無敵で近似する。
       const frame = (atk.t + 1e-9) * 60;
+      // FS-TEAMB: 切りふだ攻撃の進行 (Team B 5キャラ)。
+      updateFinalSmashTeamB(state, f);
       if (atk.kind === "wgf" && frame >= 0 && frame < 7) f.invuln = Math.max(f.invuln, 0.05);
       if (atk.kind === "ewgf" && frame >= 0 && frame < 8) f.invuln = Math.max(f.invuln, 0.05);
       // スピニングデーモン (K-NEW-2。UFD: 無敵 F4-9)。レフトフックまで含む。
@@ -16037,7 +18033,7 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
       // 角度 45°・BKB 65/KBG 65 の体当たりで、衝撃波は無い。旧は体当たりが無く、
       // 地上で即衝撃波 (8%) を出すだけだった)。空間分離のため tip 機構で
       // ゾーンを分ける (マリオ下強と同じ構造。tipFrom 60 は膝サークル到達 32px +
-      // 平均半幅 28px)。判定は def の active 窓 (F16-39) で 1 回だけ (atk.hits)。
+      // 平均半幅 28px)。判定は def の active 窓 (F16-35) で 1 回だけ (atk.hits)。
       if (beh === "stone" && f.charId === "ganondorf" && inActive && f.grounded && !atk.hits) {
         const victim = state.fighters.find((o) => o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0);
         if (victim) {
@@ -16357,23 +18353,36 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
       if (beh === "flameChoke" && inActive && !f.commandGrab) {
         f.vx = f.facing * 780;
         const air = !f.grounded;
-        const v = tryCommandGrabConnect(f, state, d.radius, air ? 0.5 : 0.3, air ? 0.8 : 999);
+        // C-2606-NEW4: 地上版は掴み+32Fで投げる (UFD「Damage dealt 32 frames
+        // after a grab」。carryT 0.3秒=18F は 14F 早かった)。空中版は着地1F目に
+        // 投げるため carryT は着地待ちの猶予 (10秒) とし、時間切れでは投げない
+        // (着地処理・攻撃終了時のフォールバックが投げる。3秒経っても着地しな
+        // ければ攻撃終了時に投げる)。
+        const v = tryCommandGrabConnect(f, state, d.radius, air ? 10 : 32 / 60, air ? 0.8 : 999);
         if (v) {
           atk.cgAir = air;
-          if (!air) f.vx = f.facing * 120;
+          if (!air) {
+            f.vx = f.facing * 120;
+            // 地上版成功: 成功時の総Fは UFD「Flame Choke, Success」57F。
+            // Success の 57F は掴み成立からの時間軸のため、掴み+57F で
+            // totalOverride を立てる (絶対 57F ではない。掴みが遅いと投げが
+            // 総Fを越えて発火しなくなるため)。
+            atk.totalOverride = atk.t + 57 / 60;
+          }
         }
       }
       if (beh === "flameChoke" && f.commandGrab) {
         if (atk.cgAir) {
           // 空中版: 相手を下へ引きずりながら落下する。もがきで抜けられる。
+          // 投げは着地1F目 (着地処理で実行)。carryT の時間切れでは投げない。
           f.vy = Math.max(f.vy, 500);
           f.vx = f.facing * 120;
         } else {
           // 地上版: その場で相手を地面に叩きつける。
           f.vx = 0;
-        }
-        if (f.commandGrab.carryT <= 0) {
-          executeCommandGrabThrow(state, f);
+          if (f.commandGrab.carryT <= 0) {
+            executeCommandGrabThrow(state, f);
+          }
         }
       }
       // カズヤのヘヴンズドア (本家 §14-4): 判定中は上昇しながら前方の相手を掴む。
@@ -17390,6 +19399,11 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
               const mhTip = mhIsTip ? h.tip * mhChargeScale * (atk.dmgScale ?? 1) : h.damage * mhChargeScale * (atk.dmgScale ?? 1);
               // チップ (C-M1): 多段のチップ段も baseKb/growthKb が上がる。
               const mhMult = mhIsTip ? tipperKbMult(f, atk.kind) : null;
+              // 段別先端 KB (C-2606-NEW2): h.tipBaseKb/tipGrowthKb があればそれを
+              // 優先する (resolveZoneHit の tipBaseKb/tipGrowthKb と同義)。
+              // 無ければ従来通りマルスのチップ倍率、それも無ければ段の KB。
+              const mhTipBaseKb = mhIsTip && h.tipBaseKb != null ? h.tipBaseKb : (mhMult ? (h.baseKb ?? d.baseKb) * mhMult.base : (h.baseKb ?? d.baseKb));
+              const mhTipGrowthKb = mhIsTip && h.tipGrowthKb != null ? h.tipGrowthKb : (mhMult ? (h.growthKb ?? d.growthKb) * mhMult.growth : (h.growthKb ?? d.growthKb));
               // F-NEW-11: フォックス空前の H2-H4 (idx 1-3) はキャラデータに
               // fixedKb・angleDeg がないため、エンジン側フォールバックで
               // fixedKb 50・角度 367° (オートリンク) を適用する。キャラデータ側に
@@ -17403,8 +19417,8 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
               const spikeNow = segSpike && !(victim.grounded && segGroundAng != null);
               applyHit(state, f, victim, {
                 damage: mhTip,
-                baseKb: mhMult ? (h.baseKb ?? d.baseKb) * mhMult.base : (h.baseKb ?? d.baseKb),
-                growthKb: mhMult ? (h.growthKb ?? d.growthKb) * mhMult.growth : (h.growthKb ?? d.growthKb),
+                baseKb: mhTipBaseKb,
+                growthKb: mhTipGrowthKb,
                 lift: h.lift ?? d.lift,
                 dir: (segDir === "back" ? -f.facing : f.facing) as 1 | -1,
                 x: center.x, y: center.y, heavy: last,
@@ -17609,6 +19623,9 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
             setWeight: d.setWeight,
             electric: zone.electric,
             effect: zone.effect,
+            // オートシフト効果 (S-2506-NEW2: カズヤの10連コンボ専用。
+            // AttackDef から写した値)。
+            autoshift: d.autoshift,
             semiSpike: zone.semiSpike,
             shieldBonus: zone.shieldBonus,
             // EWGF (本家 §14-9): シールド中の相手を弾き出し (ダメージなし)、
@@ -18543,7 +20560,7 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
       // 突進系 (C-F3 フォックスイリュージョン + リトル・マック ジョルトブロー。本家):
       // 空中で出して着地しても技は続く (地上を滑走する)。着地でキャンセルされない
       // (着地隙もない。ジョルトブローは残り総F分のラグが技の継続で表現される)。
-      const isDashHit = f.attack ? (behaviorOf(f, f.attack.kind) === "dashHit" || behaviorOf(f, f.attack.kind) === "joltHaymaker") : false;
+      const isDashHit = f.attack ? (behaviorOf(f, f.attack.kind) === "dashHit" || behaviorOf(f, f.attack.kind) === "joltHaymaker" || f.attack.kind === "finalSmash") : false; // FS-TEAMC: 着地で切りふだを消さない
       if (!teched && f.attack && !isDashHit) {
         // 空中攻撃は着地隙、上必殺ワザは 15f、地上ワザは小さな隙。
         // オートキャンセル窓で着地すると通常着地 (4F) になる (本家と同じ)。
@@ -19002,10 +21019,15 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
       const crossedTop = f.y + f.h < bt;
       const noStarScreen = state.suddenDeath || (state.timeLimit > 0 && state.timeLimit - state.fightTime < 5);
       const tooFast = Math.hypot(f.vx, f.vy) > FAST_KO_SPEED;
+      // TeamB2 切りふだ: ギガクッパパンチの画面KO (fsScreenKo が立っている被害者は
+      // 上ブラスト越えの種別を強制的に "screen" にする。本来は frame ハッシュで
+      // star/screen がランダムに決まるが、画面KOは本家で確定の演出のため)。
+      // フラグはここで消す (立てたティックの次の場外判定で必ず消費される)。
       const koKind: "star" | "screen" | "blast" = crossedTop && !noStarScreen && !tooFast
-        ? ((state.frame * 2654435761) >>> 0) % 2 === 0 ? "star" : "screen"
+        ? (f.fsScreenKo ? "screen" : ((state.frame * 2654435761) >>> 0) % 2 === 0 ? "star" : "screen")
         : "blast";
       f.koKind = koKind;
+      f.fsScreenKo = false;
       f.koX = f.x + f.w / 2;
       f.koY = f.y + f.h / 2;
       // N-RESULT-MISSING: 撃墜でふっとばしが終わる。撃墜位置で距離を確定する

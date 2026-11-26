@@ -35,6 +35,18 @@ export function rankStorageKey(game: GameKey, period: RankPeriod, now: Date = ne
   return period === "week" ? `${game}:week:${mondayKeyJST(now)}` : `${game}:all`;
 }
 
+/** 純粋判定：前回より順位が上がった（数字が減った）ときだけ { prev, cur } を返す。
+ * ランキング工夫ラウンド (2026-11-26 Team A) の順位アップお祝い用。
+ * 初見 (prev null)・圏外・変わらない・悪化時は null。 */
+export type RankUp = { prev: number; cur: number };
+export function detectRankUp(prev: number | null, cur: number | null): RankUp | null {
+  if (prev === null || prev === undefined || cur === null || cur === undefined) return null;
+  if (!Number.isFinite(prev) || !Number.isFinite(cur)) return null;
+  if (prev <= 0 || cur <= 0) return null; // 順位は 1 始まり。0 以下は不正値
+  if (cur >= prev) return null;
+  return { prev, cur };
+}
+
 /** 純粋判定：前回より順位が悪化（数字が増えた）したときだけ RankDrop を返す。 */
 export function detectRankDrop(prev: number | null, cur: number | null): RankDrop | null {
   if (prev === null || prev === undefined || cur === null || cur === undefined) return null;

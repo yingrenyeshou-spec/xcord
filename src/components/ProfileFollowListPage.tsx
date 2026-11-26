@@ -3,11 +3,12 @@
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import useSWR from "swr";
-import { ArrowLeft, Search, Users, UserPlus, UserCheck, Loader2 } from "lucide-react";
+import { ArrowLeft, Search, UserPlus, UserCheck, Loader2 } from "lucide-react";
 import { useEffect, useMemo, useState, type MouseEvent } from "react";
 import Avatar from "@/components/Avatar";
 import UserBadge from "@/components/UserBadge";
 import LoadingScreen from "@/components/LoadingScreen";
+import { EmptyState } from "@/components/SiteCraft";
 import { normalizeHandle } from "@/lib/displayName";
 
 type FollowListType = "followers" | "following";
@@ -130,10 +131,11 @@ export default function ProfileFollowListPage({ type }: { type: FollowListType }
         </div>
 
         {items.length === 0 ? (
-          <div className="xc-follow-empty">
-            <Users size={22} className="mx-auto mb-2 opacity-70" />
-            <div>{query ? "条件に一致するユーザーがいません" : `まだ${title}ユーザーはいません`}</div>
-          </div>
+          <EmptyState
+            art={query ? "🔍" : type === "followers" ? "🫂" : "🌱"}
+            title={query ? "条件に一致するユーザーがいません" : type === "followers" ? "まだフォロワーはいません" : "まだフォロー中のユーザーはいません"}
+            sub={query ? "別のキーワードで探してみてください。" : type === "followers" ? "フォローされると、ここに並びます。" : "気になるユーザーを見つけたら、フォローしてみましょう。"}
+          />
         ) : (
           <div className="xc-follow-list">
             {items.map((item: any) => <FollowUserRow key={item.id} item={item} viewerId={data.viewerId || null} />)}
@@ -154,6 +156,8 @@ export default function ProfileFollowListPage({ type }: { type: FollowListType }
 function FollowUserRow({ item, viewerId }: { item: any; viewerId?: string | null }) {
   const [following, setFollowing] = useState(Boolean(item.isFollowing));
   const [busy, setBusy] = useState(false);
+  // サイトの工夫 2026-11-26 Team A（再開）: 一覧内のフォロー成立時だけポップさせる。
+  const [followPop, setFollowPop] = useState(false);
 
   const toggle = async (event: MouseEvent) => {
     event.preventDefault();
@@ -167,6 +171,10 @@ function FollowUserRow({ item, viewerId }: { item: any; viewerId?: string | null
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || "変更できませんでした");
       setFollowing(Boolean(data.following));
+      if (data.following) {
+        setFollowPop(true);
+        window.setTimeout(() => setFollowPop(false), 400);
+      }
     } catch (e) {
       // 2026-11-23 設定班 0741 #17: 失敗時は楽観更新を戻すだけでなく、
       // 理由を alert で出す。従来は無言で元に戻るだけだった。
@@ -197,7 +205,7 @@ function FollowUserRow({ item, viewerId }: { item: any; viewerId?: string | null
         <button
           type="button"
           onClick={toggle}
-          className={`xc-follow-row-action ${following ? "is-following" : ""}`}
+          className={`xc-follow-row-action ${following ? "is-following" : ""} ${followPop ? "craft-follow-pop" : ""}`}
           disabled={busy}
           title={following ? "フォローを外す" : "フォローする"}
           aria-label={following ? `${item.displayName}のフォローを外す` : `${item.displayName}をフォローする`}

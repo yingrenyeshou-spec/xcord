@@ -50,6 +50,14 @@ type QuoteTarget = {
   author: { username: string; displayName: string; avatarUrl?: string | null };
 };
 
+// スレッド追加分（2件目以降）の1件。
+type ExtraPost = {
+  content: string;
+  images: string[];
+  attachmentMeta: AttachmentMeta[];
+  altByUrl: Record<string, string>;
+};
+
 export default function PostComposer({
   onPosted,
   parentId,
@@ -80,6 +88,20 @@ export default function PostComposer({
   // 画像ごとのaltテキスト（url → alt）。投稿時に attachmentMeta へ混ぜる。
   const [altByUrl, setAltByUrl] = useState<Record<string, string>>({});
   const [videoWarning, setVideoWarning] = useState<string | null>(null);
+  // 2026-11-26 1141 #8: 警告は .mov 動画があるときだけ出す
+  // (uploadAttachments の warnings は videoLimits.videoWarning 由来で
+  // .mov 限定)。添付を外した後は .mov 動画が残っているかで消すかを決める。
+  // メタの kind が video でも mp4 等なら警告の対象外なので、mime か
+  // 拡張子で .mov かを見る。メタが無い URL は拡張子だけで判定する。
+  const MOV_WARNING_TEXT = ".mov (HEVC) 形式の動画は一部のブラウザで再生できない場合があります。mp4 への変換をおすすめします。";
+  const isMovAttachment = (url: string, metas: AttachmentMeta[]) => {
+    const m = metas.find((x) => x.url === url);
+    if (m) return m.kind === "video" && (m.mime === "video/quicktime" || /\.mov$/i.test(url));
+    return /\.mov$/i.test(url) && getAttachmentKind(url) === "video";
+  };
+  const hasMovVideo = (imgs: string[], metas: AttachmentMeta[], exs: ExtraPost[]) =>
+    imgs.some((u) => isMovAttachment(u, metas)) ||
+    exs.some((ex) => ex.images.some((u) => isMovAttachment(u, ex.attachmentMeta || [])));
   const [visibility, setVisibility] = useState<Visibility>(defaultVisibility);
   // 返信モードでは親投稿より広い公開範囲にしない（親が followers/close/self
   // なら返信もそれ以下にクランプする）。送信・下書き保存はこの値を使う。
@@ -94,9 +116,16 @@ export default function PostComposer({
   // 2026-11-19 03:41 連続スイープ D4: 追加分も下書きに含める (extrasDraft)。
   // 2026-11-17 19:41 連続スイープ #3: 追加分にも動画メタと alt を持たせる
   // (メイン投稿と同じ形で送信するため)。
-  const [extras, setExtras] = useState<{ content: string; images: string[]; attachmentMeta: AttachmentMeta[]; altByUrl: Record<string, string> }[]>([]);
-  const updateExtra = (i: number, patch: Partial<{ content: string; images: string[]; attachmentMeta: AttachmentMeta[]; altByUrl: Record<string, string> }>) => {
+  const [extras, setExtras] = useState<ExtraPost[]>([]);
+  const updateExtra = (i: number, patch: Partial<ExtraPost>) => {
     setExtras((prev) => prev.map((ex, j) => (j === i ? { ...ex, ...patch } : ex)));
+  };
+  // 2026-11-26 1141 #3: 追加分のパッチを最新の prev から組み立てるための
+  // ヘルパー。updateExtra(i, patch) は patch 自体を呼び出し時のクロージャ
+  // から作るため、アップロード中に2回ペーストすると後勝ちで先の画像・
+  // メタが消える。こちらは prev を受け取って次の追加分を返す。
+  const updateExtraWith = (i: number, fn: (ex: ExtraPost) => ExtraPost) => {
+    setExtras((prev) => prev.map((ex, j) => (j === i ? fn(ex) : ex)));
   };
   const [poll, setPoll] = useState<PollComposerValue | null>(null);
   const [quoteMode, setQuoteMode] = useState<"normal" | "image-only">("normal");
@@ -269,10 +298,14 @@ export default function PostComposer({
       });
       if (target) {
         const i = target.index;
-        updateExtra(i, {
-          images: [...(extras[i]?.images ?? []), ...urls].slice(0, 4),
-          attachmentMeta: [...(extras[i]?.attachmentMeta ?? []), ...meta],
-        });
+        // 2026-11-26 1141 #3: 呼び出し時のクロージャの extras[i] から
+        // パッチを作ると、アップロード中に2回ペーストしたときに後勝ちで
+        // 先の画像・メタが消える。最新の prev から合成する。
+        updateExtraWith(i, (ex) => ({
+          ...ex,
+          images: [...ex.images, ...urls].slice(0, 4),
+          attachmentMeta: [...(ex.attachmentMeta ?? []), ...meta],
+        }));
       } else {
         setImages((prev) => [...prev, ...urls].slice(0, 4));
         setAttachmentMeta((prev) => [...prev, ...meta]);
@@ -375,7 +408,9 @@ export default function PostComposer({
     // 日次 11-16 #1: 動画メタデータと alt テキストも復元する。
     // DraftRecord の型にはまだ無いため any で読む。
     const draftMeta = (d as any).attachmentMeta;
-    setAttachmentMeta(Array.isArray(draftMeta) ? draftMeta.filter((m: any) => (d.images || []).includes(m.url)) : []);
+    // 2026-11-26 1141 #8: 復元後の警告判定にも使うため、絞ったメタを変数に残す。
+    const restoredMainMeta: AttachmentMeta[] = Array.isArray(draftMeta) ? draftMeta.filter((m: any) => m && typeof m.url === "string" && (d.images || []).includes(m.url)) : [];
+    setAttachmentMeta(restoredMainMeta);
     const draftAlt = (d as any).altByUrl;
     setAltByUrl(draftAlt && typeof draftAlt === "object" ? draftAlt : {});
     // 19:41 #4: 返信ポリシーとセンシティブ設定も復元する。
@@ -388,8 +423,10 @@ export default function PostComposer({
     // 壊れた要素 (content・images の型が違うもの) は落とし、添付メタ・alt は
     // 対応する画像にだけ絞る (サーバー側 sanitizeExtrasDraft と同じ形)。
     const draftExtras = (d as any).extrasDraft;
+    // 2026-11-26 1141 #8: 復元後の警告判定にも使うため、絞った追加分を変数に残す。
+    let restoredExtras: ExtraPost[] = [];
     if (Array.isArray(draftExtras)) {
-      setExtras(
+      restoredExtras =
         draftExtras
           .slice(0, 5)
           .filter((ex: any) => ex && typeof ex === "object" && !Array.isArray(ex))
@@ -402,11 +439,13 @@ export default function PostComposer({
                 : {};
             return { content: typeof ex.content === "string" ? ex.content.slice(0, 500) : "", images: exImages, attachmentMeta: exMeta, altByUrl: exAlt };
           })
-          .filter((ex: { content: string; images: string[] }) => ex.content.trim() || ex.images.length > 0)
-      );
-    } else {
-      setExtras([]);
+          .filter((ex: { content: string; images: string[] }) => ex.content.trim() || ex.images.length > 0);
     }
+    setExtras(restoredExtras);
+    // 2026-11-26 1141 #8: 復元した下書きに .mov 動画が無ければ古い警告を
+    // 消し、あれば出し直す (復元前の警告が残る／消えるのを防ぐ)。
+    // 動画があっても mp4 等なら警告は出さない (出す条件と整合させる)。
+    setVideoWarning(hasMovVideo(d.images || [], restoredMainMeta, restoredExtras) ? MOV_WARNING_TEXT : null);
     setVisibility((d.visibility as Visibility) || "public");
     setQuoteMode(d.quoteMode === "image-only" ? "image-only" : "normal");
     setPoll(d.pollDraft && d.pollDraft.options ? d.pollDraft as PollComposerValue : null);
@@ -613,6 +652,10 @@ export default function PostComposer({
       const draftIdsToDelete = [consumeDraftId, autoDraftIdRef.current].filter(Boolean) as string[];
       setContent(""); setImages([]); setAttachmentMeta([]); setVideoWarning(null); setPoll(null); setIsSensitive(false); setQuoteMode("normal");
       setQuoteDraft(null); setAltByUrl({});
+      // 2026-11-26 1141 #4: 予約成功で入力が空になるので、古いスレッドへの
+      // 再試行 ID も消す (残っていると次の新規スレッドが古いスレッドへの
+      // 返信になる。予約は extras があると弾かれるため追加分は空)。
+      setResumeThreadId(null);
       // 2026-11-24 1941 #14: 予約で添付が消えたので署名も消す。
       mainSignatureMapRef.current.clear();
       setVisibility(defaultVisibility); setReplyPolicy("everyone"); setConsumeDraftId(null);
@@ -713,6 +756,11 @@ export default function PostComposer({
                       setImages(prev => prev.filter((_, j) => j !== i));
                       setAttachmentMeta(prev => prev.filter((m) => m.url !== removed));
                       setAltByUrl((prev) => { const next = { ...prev }; delete next[removed]; return next; });
+                      // 2026-11-26 1141 #8: 残りに .mov 動画が無くなったら警告を消す。
+                      // mp4 等の動画だけ残っても警告は消える (出す条件と整合させる)。
+                      const remainingImages = images.filter((_, j) => j !== i);
+                      const remainingMeta = attachmentMeta.filter((m) => m.url !== removed);
+                      if (!hasMovVideo(remainingImages, remainingMeta, extras)) setVideoWarning(null);
                     }}
                     className="absolute top-2 right-2 w-7 h-7 rounded-full bg-black/70 text-white flex items-center justify-center opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity"
                     aria-label="添付ファイルを削除"
@@ -782,7 +830,20 @@ export default function PostComposer({
           <div key={i} className="mt-2 rounded-2xl border border-app p-3">
             <div className="flex items-center justify-between mb-1">
               <span className="text-xs text-muted">{i + 2}件目</span>
-              <button type="button" onClick={() => { setExtras((prev) => prev.filter((_, j) => j !== i)); reindexExtraSignatureMaps(i); }} className="text-muted hover:text-primary" title="この投稿を削除">
+              <button type="button" onClick={() => {
+                // 2026-11-26 1141 #4: 追加分が空になったら resumeThreadId を
+                // 消す (残っていると次が古いスレッドへの返信になる)。
+                // 2026-11-26 1141 #8: .mov 動画が無くなったら警告も消す。
+                // prev ベースで判定する (直前のペースト完了と競合しないよう)。
+                // 中の setState は同じ値の冪等な呼び出しのため、二重実行でも安全。
+                setExtras((prev) => {
+                  const next = prev.filter((_, j) => j !== i);
+                  if (!next.some((ex) => ex.content.trim() || ex.images.length > 0)) setResumeThreadId(null);
+                  if (!hasMovVideo(images, attachmentMeta, next)) setVideoWarning(null);
+                  return next;
+                });
+                reindexExtraSignatureMaps(i);
+              }} className="text-muted hover:text-primary" title="この投稿を削除">
                 <X size={14} />
               </button>
             </div>
@@ -801,18 +862,35 @@ export default function PostComposer({
               <ImageUploadButton
                 images={ex.images}
                 setImages={(action: any) => {
-                  const next: string[] = typeof action === "function" ? action(ex.images) : action;
-                  // 画像を外した分はメタ・alt も一緒に消す (メインの削除ボタンと同じ)。
-                  // 2026-11-24 1941 #14: 外された添付の署名も消す。
-                  forgetUrlsFromMap(getExtraSignatureMap(i), ex.images.filter((u) => !next.includes(u)));
-                  updateExtra(i, {
-                    images: next,
-                    attachmentMeta: (ex.attachmentMeta || []).filter((m) => next.includes(m.url)),
-                    altByUrl: Object.fromEntries(Object.entries(ex.altByUrl || {}).filter(([url]) => next.includes(url))),
-                  });
+                  // 2026-11-26 1141 #3: クロージャの ex.images ではなく最新の
+                  // prev から次の画像一覧を組み立てる (ボタン経由の追加・削除が
+                  // ペースト完了と競合して先の画像を消すのを防ぐ)。
+                  // 2026-11-26 1141 #8: .mov 動画が無くなったら警告も消す。
+                  // 中の setState は同じ値の冪等な呼び出しのため、二重実行でも安全。
+                  setExtras((prev) =>
+                    prev.map((cur, j) => {
+                      if (j !== i) return cur;
+                      const next: string[] = typeof action === "function" ? action(cur.images) : action;
+                      // 画像を外した分はメタ・alt も一緒に消す (メインの削除ボタンと同じ)。
+                      // 2026-11-24 1941 #14: 外された添付の署名も消す。
+                      forgetUrlsFromMap(getExtraSignatureMap(i), cur.images.filter((u) => !next.includes(u)));
+                      const nextMeta = (cur.attachmentMeta || []).filter((m) => next.includes(m.url));
+                      const movLeft =
+                        images.some((u) => isMovAttachment(u, attachmentMeta)) ||
+                        prev.some((o, k) => k !== i && o.images.some((u) => isMovAttachment(u, o.attachmentMeta || []))) ||
+                        next.some((u) => isMovAttachment(u, nextMeta));
+                      if (!movLeft) setVideoWarning(null);
+                      return {
+                        ...cur,
+                        images: next,
+                        attachmentMeta: nextMeta,
+                        altByUrl: Object.fromEntries(Object.entries(cur.altByUrl || {}).filter(([url]) => next.includes(url))),
+                      };
+                    })
+                  );
                 }}
                 signatureMap={getExtraSignatureMap(i)}
-                onMeta={(meta) => updateExtra(i, { attachmentMeta: [...(ex.attachmentMeta || []), ...meta] })}
+                onMeta={(meta) => updateExtraWith(i, (ex) => ({ ...ex, attachmentMeta: [...(ex.attachmentMeta || []), ...meta] }))}
                 onVideoWarning={(w) => setVideoWarning(w)}
               />
             </div>
@@ -850,12 +928,18 @@ export default function PostComposer({
             <ImageUploadButton
               images={images}
               setImages={(action: any) => {
-                // 日次 11-16 #4: 投票と画像は同時に付けられない。画像追加時は投票を外す。
-                const next: string[] = typeof action === "function" ? action(images) : action;
-                if (next.length > 0) setPoll(null);
-                // 2026-11-24 1941 #14: 外された添付の署名も消す (選び直せるように)。
-                forgetUrlsFromMap(mainSignatureMapRef.current, images.filter((u) => !next.includes(u)));
-                setImages(next);
+                // 2026-11-26 1141 #3 (同型): クロージャの images ではなく
+                // 最新の prev から次の画像一覧を組み立てる (ペースト完了との
+                // 競合で先の画像を消すのを防ぐ)。中の setState は冪等なため
+                // 二重実行でも安全。
+                setImages((prev) => {
+                  const next: string[] = typeof action === "function" ? action(prev) : action;
+                  // 日次 11-16 #4: 投票と画像は同時に付けられない。画像追加時は投票を外す。
+                  if (next.length > 0) setPoll(null);
+                  // 2026-11-24 1941 #14: 外された添付の署名も消す (選び直せるように)。
+                  forgetUrlsFromMap(mainSignatureMapRef.current, prev.filter((u) => !next.includes(u)));
+                  return next;
+                });
               }}
               className="x-tool-btn"
               signatureMap={mainSignatureMapRef.current}

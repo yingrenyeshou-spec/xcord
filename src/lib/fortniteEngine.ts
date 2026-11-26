@@ -37,6 +37,7 @@ import {
   effectiveSpread,
   getWeapon,
   getHealDef,
+  healUseSoundForKind,
   startHeal,
   updateHeal,
 } from "./fortniteCombat";
@@ -56,6 +57,18 @@ import {
   togglePieceEdit,
 } from "./fortniteBuild";
 import { createBots, updateBots } from "./fortniteBots";
+/**
+ * 移動系の設定（1702 #9 Force Jog・Custom Diagonal Movement）。
+ * エンジンは設定値をモジュール状態で持つ（setAutoPickupWeapons と同じ
+ * 方式）。FortniteGame.tsx は編集禁止のため、保存済み設定は初回に
+ * loadFortniteSettings() から遅延読込し、設定画面での変更は
+ * FortniteSettings.tsx が setFortniteMovementSettings() で即反映する。
+ * fortniteSettings.ts はエンジンを import しないため循環 import は無い。
+ */
+import {
+  applyDiagonalAngle,
+  loadFortniteSettings,
+} from "./fortniteSettings";
 import {
   DUEL_ARENA_HALF,
   DUEL_ARENA_MARGIN,
@@ -145,20 +158,63 @@ const WALK_SPEED = 6;
 const SPRINT_SPEED = 8;
 /** 照準中の移動速度倍率（×0.55）。 */
 const AIM_MOVE_MULT = 0.55;
-/** しゃがみ中の移動速度倍率（×0.5 → 3m/s）。 */
-const CROUCH_MOVE_MULT = 0.5;
+/**
+ * しゃがみ中の移動速度倍率（×0.76 → 歩行 6m/s のとき 4.56m/s。
+ * Fortnite Wiki「Movement」状態表：Running 5.48m/s に対し
+ * Crouch Running 4.18m/s、比 4.18/5.48 = 0.763。1702 #3 で 0.5 → 0.76）。
+ * エンジンの歩行は 6m/s（Wiki の 5.48 ではない）ため、絶対値は
+ * 4.56m/s で Wiki の 4.18m/s とは一致しない。比だけ本家に合わせた。
+ */
+const CROUCH_MOVE_MULT = 0.76;
+/**
+ * ジョグ速度（m/s。1702 #9 Force Jog）。
+ * Fortnite Wiki「Movement」状態表：Jogging (Slow) 2 m/s、
+ * Crouch Jogging (Slow) 2 m/s。Force Jog オン時の移動速度の上限。
+ */
+const JOG_SPEED = 2;
 /** ダウン（DBNO）中の這い移動の速度倍率（×0.4 → 2.4m/s。2026-11-26 A班）。 */
 const DOWNED_CRAWL_MULT = 0.4;
 /** スタミナ上限。 */
 const STAMINA_MAX = 100;
-/** ダッシュ中のスタミナ消費（/秒）。100 → 約5秒で枯渇。 */
-const STAMINA_DRAIN_PER_SEC = 20;
+/** ダッシュ中のスタミナ消費（/秒）。100 → 約6.7秒で枯渇
+ * （1702 #6。Wiki「Movement」Stamina 脚注の約6.67秒に合わせ 20→15）。 */
+const STAMINA_DRAIN_PER_SEC = 15;
+/** ジャンプ1回あたりのスタミナ消費（1702 #6。出典なし・仮置き：
+ * ダッシュ約0.33秒分＝5。本家の数値出典がないため控えめな小さい値）。 */
+const JUMP_STAMINA_COST = 5;
 /** 非ダッシュ時のスタミナ回復（/秒）。0 → 約6.7秒で全快。 */
 const STAMINA_REGEN_PER_SEC = 15;
 /** スライド中の減速（m/s^2）。8m/s → 3m/s まで約2秒・約11m滑る。 */
 const SLIDE_DECAY_PER_SEC = 2.5;
 /** スライド終了速度（= しゃがみ速度）。ここまで落ちたらしゃがみへ移行。 */
 const SLIDE_END_SPEED = WALK_SPEED * CROUCH_MOVE_MULT;
+/** スライドの体当たり（キック）の接触範囲（m。1702 #4。出典なし・仮置き）。 */
+const SLIDE_KICK_RANGE = 1.2;
+/** スライドのキックのノックバック初速（m/s。1702 #4。出典なし・仮置き）。 */
+const SLIDE_KICK_SPEED = 6;
+/** ノックバック速度の減衰の時定数（秒。1702 #4。出典なし・仮置き。
+ * 初速6m/s・時定数0.25秒で押し出し距離は約1.5m）。 */
+const KNOCKBACK_DECAY_TAU = 0.25;
+/** 同じ標的へのスライド・キックの再発動までの間隔（秒。1702 #4。出典なし・仮置き）。 */
+const SLIDE_KICK_COOLDOWN = 0.8;
+/** スライドの体当たりで物（プロップ）に与えるダメージ（1702 #4。
+ * 本家は「a small amount of damage」。出典なし・仮置き：収穫1ヒット50の1/5）。 */
+const SLIDE_PROP_DAMAGE = 10;
+/** 同じプロップへのスライド体当たりの再発動までの間隔（秒。1702 #4。出典なし・仮置き）。 */
+const SLIDE_PROP_HIT_COOLDOWN = 0.5;
+/** ダッシュのドア体当たりの届く範囲（m。1702 #5。出典なし・仮置き。
+ * ドアの遮断スラブ（0.4m）の外側からでも体当たりできるよう 1.0m）。 */
+const DASH_DOOR_BASH_RANGE = 1.0;
+/** スライドのドア体当たりの届く範囲（m。1702 #4。出典なし・仮置き）。 */
+const SLIDE_DOOR_BASH_RANGE = 1.2;
+/** 連続ジャンプの連鎖とみなす着地〜次ジャンプの間隔（秒。1702 #7。出典なし・仮置き）。 */
+const BUNNY_CHAIN_WINDOW = 0.5;
+/** 連続ジャンプの連鎖が途切れたとみなす地上での無ジャンプ時間（秒。1702 #7。出典なし・仮置き）。 */
+const BUNNY_RESET_AFTER = 0.8;
+/** 連続ジャンプ1回ごとの前進速度の減衰（1702 #7。出典なし・仮置き。1回目は減衰なし）。 */
+const BUNNY_DECAY_PER_JUMP = 0.12;
+/** 連続ジャンプによる前進速度の下限倍率（1702 #7。出典なし・仮置き）。 */
+const BUNNY_MIN_MULT = 0.4;
 /** 落下ダメージ開始距離（m）。約15m（3〜4階）から。 */
 const FALL_DAMAGE_START_DIST = 15;
 /** 落下ダメージの最小値（15mちょうどで 10HP）。 */
@@ -182,6 +238,62 @@ const CROUCH_HIT_RADIUS = 0.55;
 const JUMP_SPEED = 9;
 /** 重力（m/s^2）。 */
 const GRAVITY = -25;
+
+/**
+ * Chapter 6 移動アクション（1702 #8・2026-11-26 Team C）。
+ * 出典：Fortnite Wiki「Movement」（状態一覧に Wall Kick・Wall Scramble・
+ * Ledge Jump・Roll Landing あり）＋ Update v33.00（4アクションの導入と
+ * 発動条件の説明）＋ Dot Esports「How to roll in Fortnite」
+ * （ロールでスタミナ約1/6回復・スクランブルの高さ約1m）。
+ * 4つとも本家 v33.00（Chapter 6 Season 1）で追加された移動アクション。
+ * 数値に出典がないものはすべて仮置き（各定数に明記。報告書にも明記）。
+ * 実装は fortniteEngine.ts 側のみ（FortniteGame.tsx は編集禁止のため、
+ * jump のレベル入力はエンジン側でエッジ検出して吸収する）。
+ * ボットへの適用は不要（プレイヤーのみ）。
+ */
+/** ウォールキック：空中1連あたりの上限（本家は最大3回。Wiki「Movement」）。 */
+export const WALL_KICK_MAX_COUNT = 3;
+/** ウォールキック：壁と判定する最大距離（m。仮置き）。 */
+const WALL_KICK_REACH = 0.8;
+/** ウォールキック：壁への接近角の下限（40°。調査ファイルの記述による）。
+ * 進行方向と壁面のなす角がこれ未満だと蹴れない。sin(40°) ≒ 0.643 で判定する。 */
+const WALL_KICK_MIN_APPROACH = 0.643;
+/** ウォールキック：壁から離れる初速（m/s。仮置き）。回数で減衰する。 */
+const WALL_KICK_PUSH_SPEED = 6.5;
+/** ウォールキック：押し出しの持続（秒。仮置き）。 */
+const WALL_KICK_PUSH_DURATION = 0.45;
+/** ウォールキック：2回目以降の初速倍率の減衰（1回目 1.0・2回目 0.85・
+ * 3回目 0.70。「回数を重ねるほど弱くなる」。減衰幅は仮置き）。 */
+const WALL_KICK_DECAY_PER_KICK = 0.15;
+/** ウォールスクランブル：駆け上がり速度（m/s。仮置き）。 */
+const WALL_SCRAMBLE_CLIMB_SPEED = 3.5;
+/** ウォールスクランブル：駆け上がれる高さの上限（約1m。Dot Esports による）。 */
+const WALL_SCRAMBLE_MAX_RISE = 1.0;
+/** ウォールスクランブル：最長持続（秒。仮置き）。 */
+const WALL_SCRAMBLE_MAX_TIME = 0.6;
+/** ウォールスクランブル：壁と判定する最大距離（m。仮置き）。 */
+const WALL_SCRAMBLE_REACH = 0.8;
+/** ウォールスクランブル：正面の壁とみなす角度（向いている方向と壁面法線の
+ * なす角が45°以内。cos(45°) ≒ 0.707。仮置き）。 */
+const WALL_SCRAMBLE_MIN_FACE_ON = 0.707;
+/** レッジジャンプ：通常ジャンプ初速への倍率（仮置き。1.35倍で約2.9m跳ぶ）。 */
+export const LEDGE_JUMP_VY_MULT = 1.35;
+/** レッジジャンプ：前方への押し出し初速（m/s。仮置き）。 */
+const LEDGE_JUMP_PUSH_SPEED = 4;
+/** レッジジャンプ：押し出しの持続（秒。仮置き）。 */
+const LEDGE_JUMP_PUSH_DURATION = 0.5;
+/** レッジジャンプ：段差と判定する前方距離（m。仮置き）。 */
+const LEDGE_JUMP_LOOKAHEAD = 1.2;
+/** レッジジャンプ：段差と判定する落差（m。仮置き）。 */
+const LEDGE_JUMP_MIN_DROP = 0.8;
+/** ロールランディング：発動に必要な落下距離（m。仮置き。「高い所から」の下限）。 */
+const ROLL_LANDING_MIN_FALL = 3;
+/** ロールランディング：着地直前のジャンプキー受付窓（秒。仮置き）。 */
+const ROLL_LANDING_JUMP_WINDOW = 0.25;
+/** ロールランディング：回復するスタミナ（上限の約1/6。Dot Esports による）。 */
+export const ROLL_LANDING_STAMINA_RESTORE = STAMINA_MAX / 6;
+/** ロールランディング：前転中のジャンプ抑止・状態表示の持続（秒。仮置き）。 */
+const ROLL_LANDING_DURATION = 0.6;
 /** マップの移動可能範囲（|x|,|z| <= 990）。 */
 const MAP_BOUND = 990;
 /** ルート拾得半径（m）。 */
@@ -247,6 +359,48 @@ export function setConfirmEditOnRelease(v: boolean): void {
 let openDoorsAutomatically = true;
 export function setOpenDoorsAutomatically(v: boolean): void {
   openDoorsAutomatically = v;
+}
+
+/**
+ * 移動系の設定（1702 #9。本家の「Force Jog」「Custom Diagonal Movement」）。
+ * 既定は保存済み設定が無ければ forceJog=false・diagonalAngleDeg=45。
+ * - 初回は loadFortniteSettings() から遅延読込する（FortniteGame.tsx は
+ *   編集禁止のため、起動時の反映をエンジン側で行う。localStorage が無い
+ *   環境（Node プローブ等）では既定値が返る）。
+ * - 設定画面での変更は FortniteSettings.tsx が
+ *   setFortniteMovementSettings() で即反映する（保存だけではキャッシュが
+ *   古いままになるため）。
+ * - どちらもプレイヤー（state.player）だけに適用し、ボットには適用しない。
+ *   ボットの移動は AI が決めるため、プレイヤーの設定で歪めない。
+ */
+interface FortniteMovementSettings {
+  forceJog: boolean;
+  diagonalAngleDeg: number;
+}
+let movementSettingsCache: FortniteMovementSettings | null = null;
+function movementSettings(): FortniteMovementSettings {
+  if (movementSettingsCache == null) {
+    try {
+      const s = loadFortniteSettings();
+      movementSettingsCache = {
+        forceJog: s.forceJog,
+        diagonalAngleDeg: s.diagonalAngleDeg,
+      };
+    } catch {
+      movementSettingsCache = { forceJog: false, diagonalAngleDeg: 45 };
+    }
+  }
+  return movementSettingsCache;
+}
+export function setFortniteMovementSettings(
+  forceJog: boolean,
+  diagonalAngleDeg: number,
+): void {
+  movementSettingsCache = { forceJog, diagonalAngleDeg };
+}
+/** プローブ用：遅延読込キャッシュを捨て、次回に保存済み設定を読み直す。 */
+export function resetFortniteMovementSettingsCache(): void {
+  movementSettingsCache = null;
 }
 
 /**
@@ -477,6 +631,18 @@ export function shotSoundForKind(kind: WeaponDef["kind"]): SoundName {
   }
 }
 
+/**
+ * 武器種別 → 発射音の到達距離（m）。既定 120m（spatialParams の既定値）。
+ * スナイパーだけ 250m（1502 #4・公式V.1.10「Increased the audio range
+ * for the sniper gunshot from 180m to 250m」）。
+ */
+export const SNIPER_SHOT_MAX_DIST_M = 250;
+export const DEFAULT_SHOT_MAX_DIST_M = 120;
+
+export function shotMaxDistForKind(kind: WeaponDef["kind"]): number {
+  return kind === "sniper" ? SNIPER_SHOT_MAX_DIST_M : DEFAULT_SHOT_MAX_DIST_M;
+}
+
 function clamp(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v;
 }
@@ -558,6 +724,20 @@ function noteDamageDealt(
 
 /** スライド中の残り速度（m/s）。スライド開始時に SPRINT_SPEED で入る。 */
 const slideSpeed = new WeakMap<FighterState, number>();
+/** スライドのキックによるノックバック速度（m/s。x/z。1702 #4）。 */
+const knockbackVel = new WeakMap<FighterState, { x: number; z: number }>();
+/** スライドのキックを最後に当てた時刻（スライダー→標的→時刻。1702 #4）。 */
+const slideKickAt = new WeakMap<FighterState, Map<FighterState, number>>();
+/** スライドの体当たりで物を最後に傷つけた時刻（プロップ→時刻。1702 #4）。 */
+const slidePropHitAt = new WeakMap<Prop, number>();
+/** 連続ジャンプの回数（1702 #7）。 */
+const bunnyJumpCount = new WeakMap<FighterState, number>();
+/** 最後に着地した時刻（ゲーム内秒。1702 #7）。 */
+const bunnyLastLandAt = new WeakMap<FighterState, number>();
+/** 地上でジャンプせずにいる開始時刻（ゲーム内秒。1702 #7）。 */
+const bunnyIdleSince = new WeakMap<FighterState, number>();
+/** 連続ジャンプによる前進速度の倍率（1702 #7。1 = 減衰なし）。 */
+const bunnyJumpMult = new WeakMap<FighterState, number>();
 /** ターボ建築の最終設置時刻（state.time。2102 #1）。設置成功時に更新する。 */
 const lastBuildAt = new WeakMap<FighterState, number>();
 /** しゃがみホールドの前ティックの押下状態（2102 #2）。エッジ検出用。 */
@@ -571,6 +751,59 @@ const crouchHeldPrev = new WeakMap<FighterState, boolean>();
 const firingPrev = new WeakMap<FighterState, boolean>();
 /** 空中での到達最高高度（m）。落下ダメージの距離計算用。 */
 const fallPeakY = new WeakMap<FighterState, number>();
+/** ジャンプの前ティックの押下状態（Chapter 6 用のエッジ検出。
+ * FortniteGame.tsx は jump をレベル入力で送るため、エンジン側で
+ * 立ち上がりを検出する。FortniteGame.tsx の変更は不要）。 */
+const jumpPrev = new WeakMap<FighterState, boolean>();
+/** ジャンプ押下エッジの最終時刻（state.time。ロールランディングの受付窓用）。 */
+const jumpPressedAt = new WeakMap<FighterState, number>();
+/** 空中でのウォールキック回数（着地で 0 に戻る。最大 WALL_KICK_MAX_COUNT）。 */
+const wallKickCount = new WeakMap<FighterState, number>();
+/** ウォールスクランブル中の状態（開始高度・終了時刻・壁法線）。 */
+const wallScramble = new WeakMap<FighterState, {
+  startY: number;
+  until: number;
+  nx: number;
+  nz: number;
+}>();
+/** ロールランディングの前転終了時刻（state.time）。この間はジャンプを抑止する。 */
+const rollUntil = new WeakMap<FighterState, number>();
+/** 水平方向の押し出し（ウォールキック・レッジジャンプ用。速度ベクトル＋終了時刻）。 */
+const ch6Impulse = new WeakMap<FighterState, {
+  x: number;
+  z: number;
+  until: number;
+}>();
+/** 直近の Chapter 6 アクション（プローブ・デバッグ用）。 */
+const ch6LastAction = new WeakMap<FighterState, {
+  action: string;
+  at: number;
+}>();
+
+/**
+ * Chapter 6 移動アクションの現在の状態（プローブ・デバッグ用）。
+ * rolling は前転の残り時間がある間 true。lastAction は直近に発動した
+ * アクション（"wallKick" | "wallScramble" | "ledgeJump" | "roll"）。
+ */
+export function getCh6MoveState(
+  state: GameState,
+  f: FighterState,
+): {
+  wallKickCount: number;
+  scrambling: boolean;
+  rolling: boolean;
+  lastAction: string | null;
+  lastActionAt: number;
+} {
+  const last = ch6LastAction.get(f);
+  return {
+    wallKickCount: wallKickCount.get(f) ?? 0,
+    scrambling: wallScramble.has(f),
+    rolling: (rollUntil.get(f) ?? -1) > state.time,
+    lastAction: last ? last.action : null,
+    lastActionAt: last ? last.at : -1,
+  };
+}
 /** 飛行中か（クリエ専用。Space二回押しで切替。エンジン内でのみ保持し、
 // FighterState には持たせない。HUD は isFlying で読む）。 */
 const flyingSet = new WeakMap<FighterState, boolean>();
@@ -1299,34 +1532,121 @@ export function getStormPhases(): StormPhase[] {
 }
 
 /**
- * ストームサージの発動に必要な残り人数（フェーズごと。1702 Team A #7）。
- * 本家はフェーズ2で90人以上・フェーズ5で64人以上・フェーズ9以降で30人以上。
- * xcordも100人ロビーのため本家の人数感に寄せつつ、ボット戦の進行
- * （残り人数が減りやすい）に合わせて少し下げた。
+ * ストームサージの発動に必要な残り人数（フェーズごと。1702 Team A #7、
+ * 1302 Team A #2 で Wiki 値に合わせた）。
+ * 本家（Fortnite Wiki「The Storm」Storm Surge節の人数上限）：フェーズ2：90人、
+ * 3：90人、4：78人、5：64人、6：54人、7：44人、8：40人、9〜12：30人。
+ * フェーズ1の値は Wiki 表にない（表はフェーズ2から）。フェーズ1は試合開始
+ * 直後で残り人数が最も多い区間のため、フェーズ2と同じ 90 を採用する。
+ * 旧値はフェーズ1〜2：70人、3〜4：50人、5〜8：30人、9〜：15人と本家の
+ * 半分以下だった（フェーズ5で64→30）。xcordも100人ロビーのため
+ * 本家と同じ100人スタートで引き下げる根拠はなく、Wiki 通りとする。
  * phaseIndex 0（フェーズ0）はサージなし。
  */
 export function getStormSurgeAliveThreshold(phaseIndex: number): number {
   if (phaseIndex <= 0) return Infinity;
-  if (phaseIndex <= 2) return 70;
-  if (phaseIndex <= 4) return 50;
-  if (phaseIndex <= 8) return 30;
-  return 15;
+  if (phaseIndex <= 3) return 90;
+  if (phaseIndex === 4) return 78;
+  if (phaseIndex === 5) return 64;
+  if (phaseIndex === 6) return 54;
+  if (phaseIndex === 7) return 44;
+  if (phaseIndex === 8) return 40;
+  return 30;
 }
 
 /**
- * ストームサージが今まさに発動中か（HUD表示用。0302 Team B #2）。
- * 本家（Fortnite Wiki「The Storm」Storm Surge節）は「縮小中に閾値未満の
- * プレイヤーへ警告」としているため、待機中・フェーズ0・残り人数が
- * 閾値未満のときは false。ストームなしモードでも false。
- * 注意：エンジンの stepStormSurge 自体は stepStorm の末尾から待機中にも
- * 呼ばれるため、HUD の表示条件（縮小中のみ）とエンジンのダメージ条件
- * には現状ずれがある（報告書参照。ダメージ側の絞り込みは本項目の範囲外）。
+ * ファイターの所属チームの与ダメージ合計（1302 Team A #3）。
+ * 本家はチームモードでチーム合計の damageDealt でサージ判定する
+ * （Wiki「The Storm」Storm Surge節「if a player or team is below the
+ * Storm Surge damage threshold」）。isTeammate で味方を集計する。
+ * ソロ（teamId 0）は isTeammate が常に false のため本人分だけになり、
+ * 従来通りの個人判定と同一になる。死亡した味方・ダウン中の味方の分も
+ * 合算する（稼いだダメージはチームの実績として残る）。
+ */
+export function getTeamDamageDealt(
+  state: GameState,
+  f: FighterState,
+): number {
+  const teamId = f.teamId ?? 0;
+  if (teamId === 0) return f.damageDealt ?? 0;
+  let total = 0;
+  for (const other of allFighters(state)) {
+    if (other === f || isTeammate(f, other)) {
+      total += other.damageDealt ?? 0;
+    }
+  }
+  return total;
+}
+
+/** チーム共有のリブートカード1枚（所持者＋持ち主）。 */
+export interface TeamRebootCard {
+  holder: FighterState;
+  ownerId: string;
+  ownerName: string;
+}
+
+/**
+ * チーム共有のリブートカード（1302 Team B #4）。
+ * 本家は拾ったカードがチーム共有で、拾った人でなくてもチームの誰でも
+ * バンを使える（inverse「Season 10 Team Spirit Reboot Van Locations」
+ * — "any living teammate can activate it at any Reboot Van"／Engadget
+ * — "Any team member can deposit a reboot card in a van, regardless of
+ * who picked it up"）。そのため f がバンで使えるカードは、f 本人の
+ * 所持分だけでなく、生存中の味方（isTeammate）が持つ分も含む。
+ * 持ち主が既に復活済みのカードは使えないため除く。ソロ（teamId 0）は
+ * isTeammate が常に false のため本人分だけになり、従来通り。
+ * ボットがカードを拾っても（stepRebootCards は味方なら誰でも拾う）、
+ * この共有プールに入るため詰まない。ボット自身がバンへ行く処理は
+ * updateBots には無く、ボットはバンを使わない（Wiki「Bots」の
+ * will not リスト "Use Reboot Vans"）。
+ */
+export function teamRebootCards(
+  state: GameState,
+  f: FighterState,
+): TeamRebootCard[] {
+  const out: TeamRebootCard[] = [];
+  for (const mate of allFighters(state)) {
+    if (!mate.alive) continue;
+    if (mate !== f && !isTeammate(f, mate)) continue;
+    for (const c of mate.rebootCards ?? []) {
+      const owner = allFighters(state).find((o) => o.id === c.ownerId);
+      // 持ち主が既に生きている（別経路で復活済み）カードは使えない。
+      if (!owner || owner.alive) continue;
+      out.push({ holder: mate, ownerId: c.ownerId, ownerName: c.ownerName });
+    }
+  }
+  return out;
+}
+
+/**
+ * ストームサージが今まさに発動中（ダメージが入る状態）か（1302 Team A #1）。
+ * 本家（Fortnite Wiki「The Storm」Storm Surge節）は「縮小中は警告のみ、
+ * 縮小が終わって待機に入ってから5秒ごとに25ダメージ」のため、ダメージが
+ * 入る待機中（フェーズ1以降・残り人数が閾値以上）のときだけ true。
+ * 縮小中・フェーズ0・残り人数が閾値未満のときは false。ストームなし
+ * モードでも false。旧実装は「縮小中のみ true」で、表示とダメージの
+ * タイミングが逆転していた（0302報告書の既知のずれ）。
  */
 export function isStormSurgeActive(state: GameState): boolean {
   const s = state.storm;
   if (!s.enabled) return false;
   if (s.phaseIndex <= 0) return false;
-  if (s.state !== "shrinking") return false;
+  if (s.state !== "waiting") return false;
+  return aliveCount(state) >= getStormSurgeAliveThreshold(s.phaseIndex);
+}
+
+/**
+ * ストームサージの警告を表示すべきか（1302 Team A #1。HUD表示用）。
+ * 本家は縮小中に閾値未満のプレイヤーへ警告し、待機中はダメージが入る
+ * ため警告・進捗バーも出す。つまり警告の表示区間は「縮小中＋待機中」
+ * （フェーズ1以降・残り人数が閾値以上）。isStormSurgeActive（ダメージ
+ * 発動中＝待機中のみ）とは別に、HUDはこちらの値を surgeActive として使う。
+ */
+export function isStormSurgeWarning(state: GameState): boolean {
+  const s = state.storm;
+  if (!s.enabled) return false;
+  if (s.phaseIndex <= 0) return false;
+  if (s.state !== "waiting" && s.state !== "shrinking") return false;
   return aliveCount(state) >= getStormSurgeAliveThreshold(s.phaseIndex);
 }
 
@@ -1927,6 +2247,10 @@ function stepGliding(state: GameState, f: FighterState, dt: number): void {
     f.grounded = true;
     f.vy = 0;
     fallPeakY.delete(f);
+    // グライダー着地で連続ジャンプの連鎖を解消する（1702 #7）。
+    bunnyJumpCount.set(f, 0);
+    bunnyJumpMult.set(f, 1);
+    bunnyLastLandAt.set(f, state.time);
     // グライダーからの着地音（1902 #4：柔らかい音・音量0.5）。
     emitSound(state, "land", { ...f.pos }, 0.5);
     if (f === state.player && state.phase === "bus") {
@@ -2167,6 +2491,238 @@ function landingSurface(
 }
 
 /**
+ * 壁の当たり判定（Chapter 6 用）。建物の側面と建築した壁ピースを壁とみなす。
+ * dir 方向へ maxDist まで進み、最初に当たった壁の面を返す。法線は壁から
+ * プレイヤー側へ向く単位ベクトル（AABB の面から決める近似）。
+ * 壁の上面が足元 + 0.5m より低いもの（低い段差・ポーチ等）は壁とみなさない。
+ * 注：エンジンには壁の衝突判定が元々ないため、面の向きは AABB 近似。
+ * 回転した建物では法線が最大で回転分ずれる（報告書に明記）。
+ */
+function findWallInDir(
+  state: GameState,
+  f: FighterState,
+  dirX: number,
+  dirZ: number,
+  maxDist: number,
+): { nx: number; nz: number; dist: number; topY: number } | null {
+  const len = Math.hypot(dirX, dirZ);
+  if (len < 1e-9) return null;
+  const dx = dirX / len;
+  const dz = dirZ / len;
+  const feetY = f.pos.y;
+  const faceNormal = (
+    px: number,
+    pz: number,
+    minX: number,
+    maxX: number,
+    minZ: number,
+    maxZ: number,
+  ): { nx: number; nz: number } => {
+    const cx = (minX + maxX) / 2;
+    const cz = (minZ + maxZ) / 2;
+    const hx = Math.max(0.01, (maxX - minX) / 2);
+    const hz = Math.max(0.01, (maxZ - minZ) / 2);
+    const rx = (px - cx) / hx;
+    const rz = (pz - cz) / hz;
+    return Math.abs(rx) >= Math.abs(rz)
+      ? { nx: rx >= 0 ? 1 : -1, nz: 0 }
+      : { nx: 0, nz: rz >= 0 ? 1 : -1 };
+  };
+  for (let t = 0.15; t <= maxDist + 1e-9; t += 0.15) {
+    const px = f.pos.x + dx * t;
+    const pz = f.pos.z + dz * t;
+    for (const b of state.world.buildings) {
+      const surf = buildingSurface(state, b);
+      if (surf.topY <= feetY + 0.5) continue;
+      if (
+        px < surf.minX - 0.02 ||
+        px > surf.maxX + 0.02 ||
+        pz < surf.minZ - 0.02 ||
+        pz > surf.maxZ + 0.02
+      ) {
+        continue;
+      }
+      const n = faceNormal(px, pz, surf.minX, surf.maxX, surf.minZ, surf.maxZ);
+      return { nx: n.nx, nz: n.nz, dist: t, topY: surf.topY };
+    }
+    for (const p of state.pieces) {
+      if (p.type !== "wall") continue;
+      if (Math.abs(p.gx * 4 - px) > 3 || Math.abs(p.gz * 4 - pz) > 3) continue;
+      const surf = pieceSurface(state, p);
+      if (surf.topY <= feetY + 0.5) continue;
+      if (
+        px < surf.minX - 0.02 ||
+        px > surf.maxX + 0.02 ||
+        pz < surf.minZ - 0.02 ||
+        pz > surf.maxZ + 0.02
+      ) {
+        continue;
+      }
+      const n = faceNormal(px, pz, surf.minX, surf.maxX, surf.minZ, surf.maxZ);
+      return { nx: n.nx, nz: n.nz, dist: t, topY: surf.topY };
+    }
+  }
+  return null;
+}
+
+/**
+ * レッジジャンプの段差判定（Chapter 6 用）。前方 LEDGE_JUMP_LOOKAHEAD m
+ * 先に段差があれば true。足場（屋根・ピース上面）の上に立っているときは
+ * その端、地面の上では地形の落差で判定する。
+ */
+function findLedgeAhead(state: GameState, f: FighterState): boolean {
+  const fw = forwardOf(f.yaw);
+  const ax = f.pos.x + fw.x * LEDGE_JUMP_LOOKAHEAD;
+  const az = f.pos.z + fw.z * LEDGE_JUMP_LOOKAHEAD;
+  const surf = standSurface.get(f);
+  if (surf) {
+    const m = STAND_EDGE_MARGIN;
+    return (
+      ax < surf.minX - m ||
+      ax > surf.maxX + m ||
+      az < surf.minZ - m ||
+      az > surf.maxZ + m
+    );
+  }
+  const aheadY = state.world.heightAt(ax, az);
+  return f.pos.y - aheadY >= LEDGE_JUMP_MIN_DROP;
+}
+
+/** 水平方向の押し出しを設定する（ウォールキック・レッジジャンプ用）。 */
+function addCh6Impulse(
+  state: GameState,
+  f: FighterState,
+  x: number,
+  z: number,
+  durationSec: number,
+): void {
+  ch6Impulse.set(f, { x, z, until: state.time + durationSec });
+}
+
+/** 水平方向の押し出しを適用する（期限切れなら消す）。 */
+function applyCh6Impulse(
+  state: GameState,
+  f: FighterState,
+  dt: number,
+  bound: number,
+): void {
+  const imp = ch6Impulse.get(f);
+  if (!imp) return;
+  if (state.time >= imp.until) {
+    ch6Impulse.delete(f);
+    return;
+  }
+  f.pos.x = clamp(f.pos.x + imp.x * dt, -bound, bound);
+  f.pos.z = clamp(f.pos.z + imp.z * dt, -bound, bound);
+}
+
+/**
+ * ウォールキック（Chapter 6 用）。空中でジャンプを押したとき、進行方向の
+ * 壁に40°以上で近づいていれば壁を蹴って跳ぶ。最大 WALL_KICK_MAX_COUNT 回
+ * までで、回数を重ねるほど初速・押し出しが弱くなる。
+ * 呼出側で jumpPressed・空中・プレイヤーであることを確認済み。
+ */
+function tryWallKick(state: GameState, f: FighterState): boolean {
+  const count = wallKickCount.get(f) ?? 0;
+  if (count >= WALL_KICK_MAX_COUNT) return false;
+  // 進行方向（入力がなければ向いている方向）。
+  const fw = forwardOf(f.yaw);
+  const rt = rightOf(f.yaw);
+  const mx = clamp(f.input.moveX, -1, 1);
+  const mz = clamp(f.input.moveZ, -1, 1);
+  let ax = rt.x * mx + fw.x * mz;
+  let az = rt.z * mx + fw.z * mz;
+  const alen = Math.hypot(ax, az);
+  if (alen < 0.1) {
+    ax = fw.x;
+    az = fw.z;
+  } else {
+    ax /= alen;
+    az /= alen;
+  }
+  const wall = findWallInDir(state, f, ax, az, WALL_KICK_REACH);
+  if (!wall) return false;
+  // 壁への接近角：進行方向と壁面のなす角が40°以上
+  // （= 法線方向への成分が sin(40°) 以上）。壁に沿って走っているだけ
+  // （平行に近い）場合は蹴れない。
+  const intoWall = -(ax * wall.nx + az * wall.nz);
+  if (intoWall < WALL_KICK_MIN_APPROACH) return false;
+  const next = count + 1;
+  const mult = 1 - WALL_KICK_DECAY_PER_KICK * (next - 1);
+  wallKickCount.set(f, next);
+  wallScramble.delete(f);
+  f.vy = JUMP_SPEED * mult;
+  addCh6Impulse(
+    state,
+    f,
+    wall.nx * WALL_KICK_PUSH_SPEED * mult,
+    wall.nz * WALL_KICK_PUSH_SPEED * mult,
+    WALL_KICK_PUSH_DURATION,
+  );
+  // 蹴った高さを新たな落下起点にする（古いピークで落下ダメージを測らない）。
+  fallPeakY.set(f, f.pos.y);
+  ch6LastAction.set(f, { action: "wallKick", at: state.time });
+  emitSound(state, "jump", { ...f.pos });
+  return true;
+}
+
+/**
+ * ウォールスクランブル開始（Chapter 6 用）。空中でジャンプを押したとき、
+ * 正面の壁に前進しながら近づいていれば壁を短時間駆け上がる。
+ * 呼出側で jumpPressed・空中・プレイヤーであることを確認済み。
+ */
+function tryWallScramble(state: GameState, f: FighterState): boolean {
+  if ((f.input.moveZ ?? 0) <= 0.05) return false;
+  const fw = forwardOf(f.yaw);
+  const wall = findWallInDir(state, f, fw.x, fw.z, WALL_SCRAMBLE_REACH);
+  if (!wall) return false;
+  // 正面の壁：向いている方向と壁面法線の向きが45°以内（= ほぼ正面）。
+  const faceOn = -(fw.x * wall.nx + fw.z * wall.nz);
+  if (faceOn < WALL_SCRAMBLE_MIN_FACE_ON) return false;
+  wallScramble.set(f, {
+    startY: f.pos.y,
+    until: state.time + WALL_SCRAMBLE_MAX_TIME,
+    nx: wall.nx,
+    nz: wall.nz,
+  });
+  f.vy = WALL_SCRAMBLE_CLIMB_SPEED;
+  ch6LastAction.set(f, { action: "wallScramble", at: state.time });
+  emitSound(state, "jump", { ...f.pos });
+  return true;
+}
+
+/**
+ * ロールランディング（Chapter 6 用）。高い所からの落下で、着地直前に
+ * ジャンプキーを押した（受付窓内）か押しっぱなしにしていれば前転し、
+ * スタミナを上限の約1/6回復する。落下ダメージはそのまま受ける（本家通り）。
+ * 描画は既存のスライド姿勢を流用する（新規アセットなし）。
+ */
+function tryRollLanding(
+  state: GameState,
+  f: FighterState,
+  fallDist: number,
+): boolean {
+  if (f.downed || f.gliding) return false;
+  if (fallDist < ROLL_LANDING_MIN_FALL) return false;
+  const pressedAt = jumpPressedAt.get(f);
+  const pressedRecently =
+    pressedAt !== undefined &&
+    state.time - pressedAt <= ROLL_LANDING_JUMP_WINDOW;
+  const held = !!f.input.jump;
+  if (!pressedRecently && !held) return false;
+  f.stamina = Math.min(
+    STAMINA_MAX,
+    (f.stamina ?? STAMINA_MAX) + ROLL_LANDING_STAMINA_RESTORE,
+  );
+  rollUntil.set(f, state.time + ROLL_LANDING_DURATION);
+  ch6LastAction.set(f, { action: "roll", at: state.time });
+  f.sliding = true;
+  f.crouching = false;
+  slideSpeed.set(f, Math.max(slideSpeed.get(f) ?? 0, SPRINT_SPEED));
+  return true;
+}
+
+/**
  * 地上移動：input に基づく歩行・ダッシュ・ジャンプ・重力。地形に沿う。
  * 照準中は ×0.55、しゃがみ中は ×0.5。ダッシュは 8m/s（歩行 6m/s の 1.33倍）。
  * ダッシュ中はスタミナを毎秒20消費し、非ダッシュ時は毎秒15回復する。
@@ -2177,6 +2733,17 @@ function stepMovement(state: GameState, f: FighterState, dt: number): void {
   if (!f.grounded && f.pos.y >= BUS_ALTITUDE - 100) return;
   const input = f.input;
   f.yaw = input.yaw;
+  // Chapter 6 用のジャンプエッジ検出（jump はレベル入力のため、エンジン側で
+  // 立ち上がりを取る。FortniteGame.tsx の変更は不要）。
+  const prevJump = jumpPrev.get(f) ?? false;
+  const jumpPressed = !!input.jump && !prevJump;
+  jumpPrev.set(f, !!input.jump);
+  if (jumpPressed) jumpPressedAt.set(f, state.time);
+  // Chapter 6 はプレイヤーのみ（ボットへの適用は不要）。
+  const isCh6Player = f === state.player && !f.isBot && !f.downed;
+  // このティック開始時の水平位置（スクランブル中の水平固定用）。
+  const entryX = f.pos.x;
+  const entryZ = f.pos.z;
   // 武器切替（1..6。6 = つるはし専用スロット。1102 #10）。
   // 切替時に装備時間を設定する（1102 #3・ダブルポンプ封じ）：
   // 切り替え先の武器の装備時間だけ発射できない。つるはしへの切替は即時。
@@ -2243,7 +2810,12 @@ function stepMovement(state: GameState, f: FighterState, dt: number): void {
 
   // ダッシュ判定（しゃがみトグル前の姿勢で見る。トグルでスライドに入る場合も
   // そのティックの速度はスライド側が決める）。ダウン中はダッシュ不可。
-  const sprinting = isSprinting(state, f) && !f.downed;
+  // 移動系の設定（1702 #9 Force Jog）：オンのときプレイヤーはダッシュせず、
+  // 歩行がジョグ（2m/s）になる（下の速度選択で上限を掛ける）。
+  // ボットには適用しない。
+  const moveOpts = movementSettings();
+  const forceJogActive = f === state.player && moveOpts.forceJog;
+  const sprinting = isSprinting(state, f) && !f.downed && !forceJogActive;
 
   // しゃがみ（2102 #2）。ホールド方式（既定）は crouchHeld のレベル入力で
   // 押している間だけしゃがむ。トグル方式は従来通り crouchToggle のエッジ入力。
@@ -2317,12 +2889,19 @@ function stepMovement(state: GameState, f: FighterState, dt: number): void {
 
   let mx = clamp(input.moveX, -1, 1);
   let mz = clamp(input.moveZ, -1, 1);
+  // 1702 #9 Custom Diagonal Movement：プレイヤーだけ斜め入力の向きを変える
+  // （既定 45°は無変換。ボットの入力は AI のものなので変えない）。
+  if (f === state.player) {
+    const d = applyDiagonalAngle(mx, mz, moveOpts.diagonalAngleDeg);
+    mx = d.x;
+    mz = d.z;
+  }
   const len = Math.hypot(mx, mz);
   if (len > 1) {
     mx /= len;
     mz /= len;
   }
-  // 速度：スライド > ダッシュ > 歩行（照準×0.55・しゃがみ×0.5）。
+  // 速度：スライド > ダッシュ > 歩行（照準×0.55・しゃがみ×0.76）。
   // 発射中は isSprinting が false なので、撃ったそのティックから歩行速度になる。
   // 回復中はさらに ×0.6（1102 #5。スライド中は勢いを殺さない）。
   let speed: number;
@@ -2338,6 +2917,15 @@ function stepMovement(state: GameState, f: FighterState, dt: number): void {
     if (f.aiming) speed *= AIM_MOVE_MULT;
     if (f.crouching) speed *= CROUCH_MOVE_MULT;
     if (f.healingLeft > 0) speed *= HEAL_MOVE_MULT;
+    // 1702 #9 Force Jog：移動速度をジョグ（2m/s）で頭打ちにする。
+    // しゃがみジョグも Wiki では 2m/s のため、しゃがみ倍率を掛けた後で
+    // min を取る形にし、しゃがみ・照準・回復のどの組合せでも 2m/s を超えない。
+    if (forceJogActive) speed = Math.min(speed, JOG_SPEED);
+  }
+  // 連続ジャンプの減衰（1702 #7。出典なし・仮置き）：連鎖中は前進速度を
+  // 落とす（空中も含む。スライド中・ダウン中は対象外）。
+  if (!f.sliding && !f.downed) {
+    speed *= bunnyJumpMult.get(f) ?? 1;
   }
   const fw = forwardOf(f.yaw);
   const rt = rightOf(f.yaw);
@@ -2361,6 +2949,19 @@ function stepMovement(state: GameState, f: FighterState, dt: number): void {
     f.pos.x = prevX;
     f.pos.z = prevZ;
   }
+  // ノックバック（1702 #4・スライドのキック）：押し出された向きへ
+  // 移動し、指数関数的に減速する（0.3m/s 未満で終了）。
+  const kb = knockbackVel.get(f);
+  if (kb) {
+    f.pos.x = clamp(f.pos.x + kb.x * dt, -bound, bound);
+    f.pos.z = clamp(f.pos.z + kb.z * dt, -bound, bound);
+    const decay = Math.exp(-dt / KNOCKBACK_DECAY_TAU);
+    kb.x *= decay;
+    kb.z *= decay;
+    if (Math.hypot(kb.x, kb.z) < 0.3) knockbackVel.delete(f);
+  }
+  // Chapter 6 の水平押し出し（ウォールキック・レッジジャンプ）。
+  applyCh6Impulse(state, f, dt, bound);
   const groundY = state.world.heightAt(f.pos.x, f.pos.z);
   if (f.grounded) {
     // 足場（マントルで登った屋根・ピース上面）の維持。端から出たら落下開始。
@@ -2386,8 +2987,32 @@ function stepMovement(state: GameState, f: FighterState, dt: number): void {
     if (f.grounded) {
       f.pos.y = supportY;
       // ダウン中はジャンプ不可（DBNO・2026-11-26 A班）。
-      if (input.jump && !f.downed) {
-        f.vy = JUMP_SPEED;
+      // ロールランディングの前転中もジャンプ不可（前転を優先する）。
+      // しゃがみ中もジャンプ不可（1702 #2。Fortnite Wiki「Movement」状態表：
+      // Crouching・Crouch Jogging・Crouch Running の Jump 欄はすべて ✖）。
+      // スライド中は f.crouching が false のためジャンプできる
+      // （同表 Sliding の Jump は ✓）。
+      const rolling = (rollUntil.get(f) ?? -1) > state.time;
+      if (input.jump && !f.downed && !rolling && !f.crouching) {
+        // レッジジャンプ（Chapter 6）：ダッシュ中に段差際でジャンプを押すと
+        // 通常より遠く・高く跳ぶ。立ち上がりエッジでのみ発動する。
+        const ledge =
+          isCh6Player && jumpPressed && sprinting && (input.moveZ ?? 0) > 0.05
+            ? findLedgeAhead(state, f)
+            : false;
+        if (ledge) {
+          f.vy = JUMP_SPEED * LEDGE_JUMP_VY_MULT;
+          addCh6Impulse(
+            state,
+            f,
+            fw.x * LEDGE_JUMP_PUSH_SPEED,
+            fw.z * LEDGE_JUMP_PUSH_SPEED,
+            LEDGE_JUMP_PUSH_DURATION,
+          );
+          ch6LastAction.set(f, { action: "ledgeJump", at: state.time });
+        } else {
+          f.vy = JUMP_SPEED;
+        }
         f.grounded = false;
         // ジャンプの気配音（1902 #4：全ファイター・位置付き。UI側で距離減衰）。
         emitSound(state, "jump", { ...f.pos });
@@ -2396,6 +3021,39 @@ function stepMovement(state: GameState, f: FighterState, dt: number): void {
         slideSpeed.delete(f);
         // 足場から跳ぶ（上面に留まらない）。
         standSurface.delete(f);
+        // ジャンプのスタミナ消費（1702 #6。出典なし・仮置き：1回 5）。
+        // ゼロビルド＋つるはし所持中は無限スタミナのため消費しない。
+        if (!infiniteStamina) {
+          f.stamina = Math.max(
+            0,
+            (f.stamina ?? STAMINA_MAX) - JUMP_STAMINA_COST,
+          );
+        }
+        // 連続ジャンプの連鎖（1702 #7。出典なし・仮置き）：着地から
+        // 0.5秒以内のジャンプは連鎖を1増やし、前進速度の倍率を落とす。
+        const lastLand = bunnyLastLandAt.get(f) ?? -Infinity;
+        const chain =
+          state.time - lastLand < BUNNY_CHAIN_WINDOW
+            ? (bunnyJumpCount.get(f) ?? 0) + 1
+            : 1;
+        bunnyJumpCount.set(f, chain);
+        bunnyJumpMult.set(
+          f,
+          Math.max(BUNNY_MIN_MULT, 1 - BUNNY_DECAY_PER_JUMP * (chain - 1)),
+        );
+      }
+      // 連続ジャンプの連鎖リセット（1702 #7）：地上でジャンプせずに
+      // 0.8秒いたら連鎖を解消し、前進速度を元に戻す。
+      if (input.jump && !f.downed) {
+        bunnyIdleSince.delete(f);
+      } else {
+        const idleSince = bunnyIdleSince.get(f);
+        if (idleSince === undefined) {
+          bunnyIdleSince.set(f, state.time);
+        } else if (state.time - idleSince > BUNNY_RESET_AFTER) {
+          bunnyJumpCount.set(f, 0);
+          bunnyJumpMult.set(f, 1);
+        }
       }
       // ハードル（0702 #2・Chapter 4式の自動ハードル）：
       // 地上でダッシュ中に前方の低い上面（0.3〜1.2m）があれば、
@@ -2418,10 +3076,61 @@ function stepMovement(state: GameState, f: FighterState, dt: number): void {
       }
     }
   } else {
+    // Chapter 6 移動アクション（プレイヤーのみ。空中でのジャンプ押下で発動）。
+    let ch6SkipGravity = false;
+    let ch6Acted = false;
+    if (isCh6Player) {
+      const scr = wallScramble.get(f);
+      if (scr) {
+        if (jumpPressed) {
+          // スクランブル中のジャンプ → ウォールキック（本家通り）。
+          ch6Acted = tryWallKick(state, f);
+          if (!ch6Acted) wallScramble.delete(f);
+        } else if (
+          state.time >= scr.until ||
+          f.pos.y - scr.startY >= WALL_SCRAMBLE_MAX_RISE
+        ) {
+          // 駆け上がりの上限（約1m・最長0.6秒）に達したら抜ける。
+          // 水平位置は壁際のままにする（壁を通り抜けない）。
+          wallScramble.delete(f);
+          f.vy = 0;
+          f.pos.x = entryX;
+          f.pos.z = entryZ;
+        } else {
+          const fwS = forwardOf(f.yaw);
+          const wallStill = findWallInDir(
+            state,
+            f,
+            fwS.x,
+            fwS.z,
+            WALL_SCRAMBLE_REACH + 0.3,
+          );
+          if (!wallStill) {
+            wallScramble.delete(f);
+          } else {
+            // 駆け上がり中：上昇を維持し、水平移動を止める（壁に張り付く）。
+            f.vy = WALL_SCRAMBLE_CLIMB_SPEED;
+            f.pos.x = entryX;
+            f.pos.z = entryZ;
+            ch6SkipGravity = true;
+          }
+        }
+      } else if (jumpPressed && !f.gliding) {
+        // 正面の壁ならスクランブル、側面の壁ならウォールキック。
+        if (tryWallScramble(state, f)) {
+          ch6Acted = true;
+          ch6SkipGravity = true;
+          f.pos.x = entryX;
+          f.pos.z = entryZ;
+        } else {
+          ch6Acted = tryWallKick(state, f);
+        }
+      }
+    }
     // ゼロビルド：落下中に Space（ジャンプ入力）でグライダーを再展開する。
     // バス降下時のグライダー処理（stepGliding）を流用する。
     // 再展開中は降下12m/s・前進8m/s（現行値・ピッチ0の基準値）。
-    if (state.mode === "zeroBuild" && input.jump && f.vy < 0) {
+    if (state.mode === "zeroBuild" && input.jump && f.vy < 0 && !ch6Acted) {
       f.gliding = true;
       f.vy = 0;
       fallPeakY.delete(f);
@@ -2438,7 +3147,8 @@ function stepMovement(state: GameState, f: FighterState, dt: number): void {
       state.mode === "creative"
         ? GRAVITY * CREATIVE_GRAVITY_MULT[getCreativeSettings().gravity]
         : GRAVITY;
-    f.vy += gravity * dt;
+    // スクランブル中は重力をかけない（駆け上がり速度を維持する）。
+    if (!ch6SkipGravity) f.vy += gravity * dt;
     f.pos.y += f.vy * dt;
     // マントル（P4）：前進＋ジャンプ中に、足元より最大1.2m高い上面が
     // 前方にあればよじ登る。急降下中は掴めない。
@@ -2448,9 +3158,12 @@ function stepMovement(state: GameState, f: FighterState, dt: number): void {
       if (ledge) {
         f.pos.y = ledge.topY;
         f.grounded = true;
+        bunnyLastLandAt.set(f, state.time);
         f.vy = 0;
         fallPeakY.delete(f);
         standSurface.set(f, ledge);
+        // 着地でウォールキック回数をリセットする。
+        wallKickCount.set(f, 0);
         return;
       }
     }
@@ -2462,8 +3175,15 @@ function stepMovement(state: GameState, f: FighterState, dt: number): void {
         fallPeakY.delete(f);
         f.pos.y = surf.topY;
         f.grounded = true;
+        bunnyLastLandAt.set(f, state.time);
         f.vy = 0;
         standSurface.set(f, surf);
+        // 着地でウォールキック回数をリセットする。
+        wallKickCount.set(f, 0);
+        // ロールランディング（Chapter 6）：着地直前のジャンプで前転する。
+        if (peak !== undefined && isCh6Player) {
+          tryRollLanding(state, f, peak - surf.topY);
+        }
         // 着地音（1902 #4：落下1m以上のみ。落下が大きいほど大きい音量）。
         if (peak !== undefined && peak - surf.topY >= 1) {
           emitSound(
@@ -2484,7 +3204,14 @@ function stepMovement(state: GameState, f: FighterState, dt: number): void {
       fallPeakY.delete(f);
       f.pos.y = groundY;
       f.grounded = true;
+      bunnyLastLandAt.set(f, state.time);
       f.vy = 0;
+      // 着地でウォールキック回数をリセットする。
+      wallKickCount.set(f, 0);
+      // ロールランディング（Chapter 6）：着地直前のジャンプで前転する。
+      if (peak !== undefined && isCh6Player) {
+        tryRollLanding(state, f, peak - groundY);
+      }
       // 着地音（1902 #4：落下1m以上のみ。落下が大きいほど大きい音量）。
       if (peak !== undefined && peak - groundY >= 1) {
         emitSound(
@@ -2856,6 +3583,89 @@ function emitBuildBreakSound(
   );
 }
 
+// ---- 弾のかすめ音（whiz-by・1502 #5） ----
+// 他人の弾がプレイヤーの近くを通過したときに鳴る短いヒュッ音。
+// 公式V.2.2.0「Fixed an issue which caused players to hear bullet
+// "whiz-by" sounds from their own shots」＝自分の弾では鳴らない。
+/** 弾道がプレイヤーのこの距離（m）以内を通過したらかすめ音を鳴らす。 */
+export const WHIZ_BY_THRESHOLD_M = 3;
+/** かすめ音の判定に使うプレイヤーの胴体中心の高さ（足元からの m）。 */
+export const WHIZ_BY_PLAYER_CENTER_Y = 1.0;
+
+/**
+ * 点と線分の最接近距離（純粋関数・テスト可能）。
+ * 戻り値は最接近距離と、その最接近点。線分が点（長さ0）の場合は端点を使う。
+ */
+export function closestDistancePointToSegment(
+  p: Vec3,
+  a: Vec3,
+  b: Vec3,
+): { dist: number; point: Vec3 } {
+  const ab = { x: b.x - a.x, y: b.y - a.y, z: b.z - a.z };
+  const lenSq = ab.x * ab.x + ab.y * ab.y + ab.z * ab.z;
+  let t = 0;
+  if (lenSq > 0) {
+    t =
+      ((p.x - a.x) * ab.x + (p.y - a.y) * ab.y + (p.z - a.z) * ab.z) /
+      lenSq;
+    t = Math.max(0, Math.min(1, t));
+  }
+  const point: Vec3 = {
+    x: a.x + ab.x * t,
+    y: a.y + ab.y * t,
+    z: a.z + ab.z * t,
+  };
+  const dist = Math.hypot(p.x - point.x, p.y - point.y, p.z - point.z);
+  return { dist, point };
+}
+
+/**
+ * かすめ音を鳴らした最終時刻（発射者ごと）。散弾のペレットは同じ
+ * ティック（同じ state.time）に全て撃たれるため、同一ティックでは
+ * 2回目以降を弾くことで「1発＝1回の発射で最大1回」にする。
+ */
+const whizLastEmittedAt = new WeakMap<FighterState, number>();
+
+/**
+ * かすめ音の判定・排出（firePellet から呼ぶ。プローブ用に export）。
+ * endT は弾道の終端（最初に当たるものまでの距離。何もなければ最大射程）。
+ * 自分の弾・プレイヤーに命中した弾・プレイヤー死亡時は鳴らさない。
+ * 命中した弾は被弾音・ダメージ表示があるため除外する。
+ */
+export function maybeEmitWhizBy(
+  state: GameState,
+  shooter: FighterState,
+  origin: Vec3,
+  dir: Vec3,
+  endT: number,
+  hitPlayer: boolean,
+): void {
+  if (shooter === state.player) return;
+  if (!state.player.alive) return;
+  if (hitPlayer) return;
+  const last = whizLastEmittedAt.get(shooter);
+  if (last !== undefined && last >= state.time) return;
+  const end: Vec3 = {
+    x: origin.x + dir.x * endT,
+    y: origin.y + dir.y * endT,
+    z: origin.z + dir.z * endT,
+  };
+  const playerCenter: Vec3 = {
+    x: state.player.pos.x,
+    y: state.player.pos.y + WHIZ_BY_PLAYER_CENTER_Y,
+    z: state.player.pos.z,
+  };
+  const { dist, point } = closestDistancePointToSegment(
+    playerCenter,
+    origin,
+    end,
+  );
+  if (dist > WHIZ_BY_THRESHOLD_M) return;
+  whizLastEmittedAt.set(shooter, state.time);
+  // 最接近点で鳴らす（位置付き＝距離減衰あり。3m以内なのでほぼ原音）。
+  emitSound(state, "whiz", point);
+}
+
 /** 1 ペレット分の発射：最も近い敵かピースに当てる。spread は実効拡散
  *  （照準 ×0.6・しゃがみ ×0.85 を effectiveSpread で反映済みの値）。
  *  Plan A：味方（isTeammate）と味方所有の建築ピースは標的から外す。
@@ -2917,12 +3727,31 @@ function firePellet(
   }
   // 地形・建物・プロップが敵・ピースより手前にあれば弾を遮る（#7）。
   // 標的（敵・ピース）がいない場合は計算しない（遮蔽物の有無に関わらず命中しないため）。
+  let worldT: number | null = null;
   if (bestTarget || bestPieceId !== -1) {
     const limit = bestPieceId !== -1 ? Math.min(bestT, bestPieceT) : bestT;
-    const worldT = rayWorldBlockT(state, origin, dir, limit);
-    if (worldT !== null) {
-      return { dealt: 0, target: null, dist: worldT };
-    }
+    worldT = rayWorldBlockT(state, origin, dir, limit);
+  }
+  // 弾道の終端：最初に当たるものまでの距離。何もなければ最大射程
+  // （MAX_SHOT_DIST・rayHitFighter と同じ上限）。
+  const endT =
+    worldT ??
+    (bestPieceId !== -1 && bestPieceT < bestT
+      ? bestPieceT
+      : bestTarget
+        ? bestT
+        : MAX_SHOT_DIST);
+  // かすめ音（1502 #5）：壁・ピースで遮られる前までの弾道で判定する。
+  maybeEmitWhizBy(
+    state,
+    shooter,
+    origin,
+    dir,
+    endT,
+    bestTarget === state.player,
+  );
+  if (worldT !== null) {
+    return { dealt: 0, target: null, dist: worldT };
   }
   if (bestPieceId !== -1 && bestPieceT < bestT) {
     // 対建築ダメージ：structureDamage 指定の武器（ポンプ 4.3/ペレット）は
@@ -3133,6 +3962,45 @@ function stepProjectiles(state: GameState, dt: number): void {
           bestPieceT = hit.t;
         }
       }
+      // スナイパー弾のかすめ音（1502 #5 統合補完）：プロジェクタイルも
+      // ヒットスキャン弾と同じく、プレイヤーの近くを通過したら whiz を鳴らす。
+      // 終端は最初に当たるものまで（標的・ピース・なければサブステップ末端）。
+      // 直撃する弾では鳴らさない：このサブステップではまだ当たらなくても、
+      // 数m先でプレイヤーに当たる弾は、他ファイター・ピースに遮られなければ
+      // whiz を出さない（かすめと直撃の判定をヒットスキャン側と一致させる）。
+      let playerHitAhead = false;
+      if (state.player.alive && bestTarget !== state.player) {
+        const ahead = rayHitFighter(prev, dir, state.player, 0);
+        if (ahead && ahead.t <= stepLen + WHIZ_BY_THRESHOLD_M) {
+          let blocked = false;
+          for (const other of allFighters(state)) {
+            if (other === pr.shooter || other === state.player || !other.alive) continue;
+            if (isTeammate(pr.shooter, other)) continue;
+            const oh = rayHitFighter(prev, dir, other, 0);
+            if (oh && oh.t < ahead.t) { blocked = true; break; }
+          }
+          if (!blocked) {
+            for (const piece of state.pieces) {
+              if (isAllyOwnedPiece(state, pr.shooter, piece)) continue;
+              const ph = rayHitPiece(
+                prev, dir, piece.gx, piece.gz, piece.level, 0,
+                state.world.heightAt(piece.gx * 4, piece.gz * 4),
+                piece.edited, piece.facing, pieceEditTiles(piece),
+              );
+              if (ph && ph.t < ahead.t) { blocked = true; break; }
+            }
+          }
+          playerHitAhead = !blocked;
+        }
+      }
+      maybeEmitWhizBy(
+        state,
+        pr.shooter,
+        prev,
+        dir,
+        Math.min(stepLen, bestT, bestPieceT),
+        bestTarget === state.player || playerHitAhead,
+      );
       if (bestPieceId !== -1 && bestPieceT < bestT) {
         const structDmg = pr.def.structureDamage ?? pr.def.damage;
         const piece = state.pieces.find((p) => p.id === bestPieceId);
@@ -3255,7 +4123,14 @@ function tryFire(state: GameState, f: FighterState): void {
   const firstShot = sinceLastShot >= FIRST_SHOT_ACCURACY_DELAY;
   inst.lastShotAt = state.time;
   // 発射音（引き金を引いた回数だけ。ペレットごとではない）。
-  emitSound(state, shotSoundForKind(def.kind), { ...f.pos });
+  // スナイパーだけ到達距離 250m（1502 #4）。他は既定 120m。
+  emitSound(
+    state,
+    shotSoundForKind(def.kind),
+    { ...f.pos },
+    undefined,
+    shotMaxDistForKind(def.kind),
+  );
   // ブルーム（1502項目2）：1発ごとに蓄積（最大1.0）。撃っていない
   // ティックは updateGame の発射ループで減衰させる。
   const bloom = Math.min(1, (bloomLevel.get(f) ?? 0) + BLOOM_PER_SHOT);
@@ -3377,7 +4252,8 @@ function harvestNearestProp(state: GameState, f: FighterState): boolean {
     (f.materials[got.material] ?? 0) + got.amount;
   // プロップのHP（1502項目10）：1ヒットで 50 減り、0 になると壊れて消える
   // （hp=0 のプロップは描画も消え、収穫対象から外れる）。これで1本の木から
-  // 無限に掘り続けることはできなくなる（木150=3ヒットで30素材）。
+  // 無限に掘り続けることはできなくなる（木150=3ヒットで27（小）/48（大）・
+  // 岩150=3ヒットで30・車200=4ヒットで28。1102 #6）。
   const curHp = best.hp ?? PROP_DEFAULT_HP[best.kind] ?? 0;
   best.hp = Math.max(0, curHp - PROP_HARVEST_DAMAGE);
   // 収穫音（1902 #7：ボットも距離減衰付きで排出。UI側で距離減衰・パンを付ける）。
@@ -3426,23 +4302,29 @@ function stepHeal(state: GameState, f: FighterState, dt: number): void {
     // （fortniteCombat.ts は型のみ import・循環 import を避ける）、
     // 唯一の呼出元であるここで開始時に排出する。位置付き・全ファイター。
     if (kind && startHeal(f, kind)) {
-      emitSound(state, "heal-use", { ...f.pos });
+      // 1502 #6：種類別の使用音（包帯・メドキット＝巻く音、シールド・
+      // ミニ＝飲む音）。startHeal は state を受け取らないため、ここで排出。
+      emitSound(state, healUseSoundForKind(kind), { ...f.pos });
       healUseSoundAt.set(f, state.time);
     }
   }
   const healingKind = f.healingKind;
   updateHeal(f, dt);
   // チャンネル中の繰り返し音（0502 #9）：開始音だけだと長い回復
-  // （medkit 9秒）の途中で無音になるため、2秒ごとに heal-use を鳴らす。
+  // （medkit 9秒）の途中で無音になるため、2秒ごとに種類別の音を鳴らす
+  // （1502 #6：healingKind から音を選ぶ。開始音と同じ音）。
   if (f.healingKind !== null && f.healingLeft > 0 && f.alive) {
     const last = healUseSoundAt.get(f) ?? -HEAL_USE_SOUND_INTERVAL;
     if (state.time - last >= HEAL_USE_SOUND_INTERVAL) {
-      emitSound(state, "heal-use", { ...f.pos });
+      emitSound(state, healUseSoundForKind(f.healingKind), { ...f.pos });
       healUseSoundAt.set(f, state.time);
     }
   }
   // 回復完了音（0502 #9：プレイヤー限定を外し、全ファイターで位置付き排出。
   // 1702 #7 と同じ距離減衰で、ボットの回復も隣で聞こえる）。
+  // 1502 #6：完了音は現状維持。getHealDef().target で hp／シールドを
+  // 既に分けており（"heal"／"shield"）、種類別の情報は開始音・繰り返し音で
+  // 十分に伝わるため、完了音の音色を増やさない（音の種類の爆発を避ける）。
   if (
     healingKind !== null &&
     f.healingKind === null &&
@@ -3582,11 +4464,13 @@ function stepReviveInteract(state: GameState): void {
 }
 
 /**
- * リブートバンのチャンネル開始（DBNO・2026-11-26 A班）。
- * カード所持者が使える状態のバン 2.5m 以内で Eキー（interactHeld）を
- * 押している間だけ、kind "reboot"・duration 10秒で startInteract を呼ぶ。
- * 完了時に直近のカード1枚（配列の末尾）を消費し、持ち主をバン位置に
- * 復活させる。バンは使用後 60秒クールダウンする。
+ * リブートバンのチャンネル開始（DBNO・2026-11-26 A班。1302 Team B #4 で
+ * チーム共有化）。カードはチーム共有（teamRebootCards）のため、カード
+ * 所持者本人でなくても、チームの誰かが持つカードでバンを使える。
+ * 使える状態のバン 2.5m 以内で Eキー（interactHeld）を押している間だけ、
+ * kind "reboot"・duration 10秒で startInteract を呼ぶ。完了時に使える
+ * カード1枚（チャンネル者本人の分を優先）を所持者から消費し、持ち主を
+ * バン位置に復活させる。バンは使用後 60秒クールダウンする。
  * 持ち主が既に復活済み（別カードで復活等）の場合はカードを消費しない。
  */
 function stepRebootInteract(state: GameState): void {
@@ -3595,17 +4479,23 @@ function stepRebootInteract(state: GameState): void {
     if (!f.alive || f.downed || f.gliding || !f.grounded) continue;
     if (f.interact) continue;
     if (!f.input.interactHeld) continue;
-    if ((f.rebootCards ?? []).length === 0) continue;
+    if (teamRebootCards(state, f).length === 0) continue;
     const van = nearestReadyRebootVan(state, f, INTERACT_RANGE);
     if (!van) continue;
     const ok = startInteract(state, f, "reboot", REBOOT_CHANNEL_TIME, van.pos, () => {
-      const cards = f.rebootCards ?? [];
-      if (cards.length === 0) return;
-      const card = cards[cards.length - 1];
-      const owner = allFighters(state).find((o) => o.id === card.ownerId);
+      // 完了時点であらためて使えるカードを探す（チャンネル中に持ち主が
+      // 復活済み・所持者が死亡してカードを失った場合に備える）。
+      const usable = teamRebootCards(state, f);
+      if (usable.length === 0) return;
+      // チャンネル者本人のカードを優先（従来の挙動を維持）。
+      const pick = usable.find((u) => u.holder === f) ?? usable[0];
+      const holderCards = pick.holder.rebootCards ?? [];
+      const idx = holderCards.findIndex((c) => c.ownerId === pick.ownerId);
+      if (idx < 0) return;
+      const owner = allFighters(state).find((o) => o.id === pick.ownerId);
       // 持ち主が既に生きている（別経路で復活済み）なら消費しない。
       if (!owner || owner.alive) return;
-      cards.pop();
+      holderCards.splice(idx, 1);
       rebootFighter(state, owner, van.pos);
       van.cooldownUntil = state.time + REBOOT_VAN_COOLDOWN;
     });
@@ -3638,7 +4528,7 @@ function stepValidateDbnoInteract(state: GameState): void {
       if (
         !van ||
         van.cooldownUntil > state.time ||
-        (f.rebootCards ?? []).length === 0
+        teamRebootCards(state, f).length === 0
       ) {
         cancelInteract(state, f);
       }
@@ -3651,6 +4541,11 @@ function stepValidateDbnoInteract(state: GameState): void {
  * expiresAt を過ぎたカードは消える。カードの持ち主の味方が 2.5m 以内を
  * 通ると自動で拾う（武器拾得の近接判定と同じ半径）。敵は拾えない。
  * 拾ったカードは FighterState.rebootCards に入る（HUD に表示する）。
+ * 1302 Team B #4：味方ボットが拾っても詰まない。カードはチーム共有
+ * （teamRebootCards）のため、ボット所持のカードでもチームの誰でもバンで
+ * 使える。ボットがカードを拾わない方式ではなく共有方式を採った（本家通り
+ * カードはチーム共有で、ボットはバンを使わない＝updateBots にバンへ行く
+ * 処理は無い）。所持者が死亡すると所持カードは失われる（既存の簡略化）。
  */
 function stepRebootCards(state: GameState): void {
   if (state.rebootCards.length === 0) return;
@@ -3938,6 +4833,135 @@ function stepDoors(state: GameState): void {
 }
 
 /**
+ * ドアの体当たりの届く範囲にある閉じたドア（1702 #4・#5）。
+ * ドアの面からの距離（side）・横位置（lateral）・高さで見る
+ * （doorBlocksMove と同じ幾何。建物の壁自体に当たり判定はないため
+ * ドアの面だけを見る）。
+ */
+function doorInBashRange(
+  state: GameState,
+  f: FighterState,
+  range: number,
+): DoorState | null {
+  for (const d of state.doors) {
+    if (d.open) continue;
+    const nx = -Math.sin(d.rotY);
+    const nz = Math.cos(d.rotY);
+    const tx = Math.cos(d.rotY);
+    const tz = Math.sin(d.rotY);
+    const side = (f.pos.x - d.x) * nx + (f.pos.z - d.z) * nz;
+    if (Math.abs(side) >= range) continue;
+    const lateral = (f.pos.x - d.x) * tx + (f.pos.z - d.z) * tz;
+    if (Math.abs(lateral) > d.width / 2 + 0.35) continue;
+    if (f.pos.y > d.y + d.height || f.pos.y + 1.8 < d.y) continue;
+    return d;
+  }
+  return null;
+}
+
+/** ドアを開く（既に開いていれば何もしない）。開閉音（door）を出す。 */
+function openDoor(state: GameState, door: DoorState): boolean {
+  if (door.open) return false;
+  door.open = true;
+  emitSound(state, "door", { x: door.x, y: door.y + 1.2, z: door.z });
+  return true;
+}
+
+/**
+ * スライドの体当たり（キック）とドアの体当たり（1702 #4・#5）。
+ * 移動の直後に呼ぶ（updateGame の移動ループの後）。
+ * - #4 スライド中：敵へのキック（ノックバックのみ・HPダメージなし。
+ *   本家の引用に敵へのダメージの記述がないため）、物（プロップ）への
+ *   小ダメージ、閉じたドアの開放。
+ * - #5 ダッシュ中（自動開放オフ時のみ）：閉じたドアへ体当たりで開く。
+ *   自動開放オン時は stepDoors が既に開けるため何もしない。
+ * 味方（isTeammate）・ダウン中・グライダー中はキックの対象外。
+ */
+function stepSlideKickAndDoorBash(state: GameState): void {
+  if (state.phase !== "playing") return;
+  for (const f of allFighters(state)) {
+    if (!f.alive || f.downed || f.gliding || !f.grounded) continue;
+    // #5 ダッシュのドア体当たり（自動開放オフ時のみ）。
+    if (!openDoorsAutomatically && isSprinting(state, f)) {
+      const door = doorInBashRange(state, f, DASH_DOOR_BASH_RANGE);
+      if (door) openDoor(state, door);
+    }
+    if (!f.sliding) continue;
+    // #4 スライドでドアを体当たりで開ける。
+    const door = doorInBashRange(state, f, SLIDE_DOOR_BASH_RANGE);
+    if (door) openDoor(state, door);
+    // #4 スライドで物（プロップ）に小ダメージ（木・岩・車のみ。
+    // bush・house は収穫対象外のため体当たりの対象外）。
+    let bestProp: Prop | null = null;
+    let bestPropD = SLIDE_KICK_RANGE;
+    for (const p of state.world.props) {
+      if (p.hp !== undefined && p.hp <= 0) continue;
+      if (PROP_DEFAULT_HP[p.kind] === undefined) continue;
+      const d = Math.hypot(p.x - f.pos.x, p.z - f.pos.z);
+      if (d > SLIDE_KICK_RANGE || d >= bestPropD) continue;
+      if (Math.abs(p.y - f.pos.y) > 2) continue;
+      bestProp = p;
+      bestPropD = d;
+    }
+    if (bestProp) {
+      const lastHit = slidePropHitAt.get(bestProp) ?? -Infinity;
+      if (state.time - lastHit >= SLIDE_PROP_HIT_COOLDOWN) {
+        slidePropHitAt.set(bestProp, state.time);
+        const curHp = bestProp.hp ?? PROP_DEFAULT_HP[bestProp.kind] ?? 0;
+        bestProp.hp = Math.max(0, curHp - SLIDE_PROP_DAMAGE);
+        if (f === state.player) {
+          emitSound(state, "hit", {
+            x: bestProp.x,
+            y: bestProp.y + 1,
+            z: bestProp.z,
+          });
+        }
+      }
+    }
+    // #4 スライドで敵をキック：ノックバックのみ（HPダメージなし）。
+    for (const target of allFighters(state)) {
+      if (target === f || !target.alive || target.downed || target.gliding) {
+        continue;
+      }
+      if (isTeammate(f, target)) continue;
+      const dx = target.pos.x - f.pos.x;
+      const dz = target.pos.z - f.pos.z;
+      const dist = Math.hypot(dx, dz);
+      if (dist > SLIDE_KICK_RANGE) continue;
+      if (Math.abs(target.pos.y - f.pos.y) > 2) continue;
+      let byTarget = slideKickAt.get(f);
+      if (!byTarget) {
+        byTarget = new Map();
+        slideKickAt.set(f, byTarget);
+      }
+      const lastAt = byTarget.get(target) ?? -Infinity;
+      if (state.time - lastAt < SLIDE_KICK_COOLDOWN) continue;
+      byTarget.set(target, state.time);
+      // 重なっているときはスライダーの向きへ押す。
+      let nx = dx;
+      let nz = dz;
+      if (dist < 1e-6) {
+        const fw = forwardOf(f.yaw);
+        nx = fw.x;
+        nz = fw.z;
+      } else {
+        nx /= dist;
+        nz /= dist;
+      }
+      knockbackVel.set(target, {
+        x: nx * SLIDE_KICK_SPEED,
+        z: nz * SLIDE_KICK_SPEED,
+      });
+      // キック音：当事者のどちらかがプレイヤーのときだけ鳴らす
+      // （ボット同士のキックでヒットマーカー音が鳴らないようにする）。
+      if (f === state.player || target === state.player) {
+        emitSound(state, "hit", { ...target.pos });
+      }
+    }
+  }
+}
+
+/**
  * エディット中にクロスヘアで狙っているタイル（0702 #4）。
  * 目（pos.y + 1.5）から視線（aimDir）で壁面と交わるタイルを返す。
  * 壁の外・壁面と平行なら null。
@@ -4113,7 +5137,8 @@ function stepWeaponPickup(state: GameState): void {
   if (p.interact) return;
   const item = nearestWeaponLoot(state, p, PICKUP_RADIUS);
   if (!item) return;
-  if (pickUp(state, p, item)) {
+  // 手動拾得（1102 #4）：満杯時は装備中の武器と無条件に交換する。
+  if (pickUp(state, p, item, true)) {
     emitSound(state, "pickup", { ...p.pos });
     state.loot = state.loot.filter((l) => l.id !== item.id);
   }
@@ -4140,7 +5165,9 @@ function stepPickups(state: GameState): void {
       const dx = item.pos.x - f.pos.x;
       const dz = item.pos.z - f.pos.z;
       if (dx * dx + dz * dz > PICKUP_RADIUS * PICKUP_RADIUS) continue;
-      if (pickUp(state, f, item)) {
+      // 自動拾得（1102 #4）：手動ルールは使わない。pickUp の manual=false
+      // により満杯時の交換は同種・高レアのみのまま。
+      if (pickUp(state, f, item, false)) {
         taken.add(item.id);
         // 拾得音はプレイヤーの拾得だけ鳴らす（ボット99人分はノイズになる）。
         if (f === state.player) emitSound(state, "pickup", { ...f.pos });
@@ -4195,6 +5222,8 @@ export function dropCurrentWeapon(state: GameState, f: FighterState): boolean {
     rarity,
     pos: { x: f.pos.x, y: f.pos.y + 0.5, z: f.pos.z },
     fromChest: false,
+    // 落としたときの残弾を保存する（1102 #3）。拾い直すとこの残弾で復元される。
+    ammoInMag: inst.ammoInMag,
   });
   f.slots[f.currentSlot] = null;
   return true;
@@ -4274,22 +5303,50 @@ export function moveWeaponSlot(
   return true;
 }
 
-function pickUp(state: GameState, f: FighterState, item: LootItem): boolean {
+/**
+ * ルート拾得の本体。manual=true は Eキー手動拾得、false は自動拾得。
+ * （1102 #4：両者の満杯時交換ルールはここで分離する。）
+ */
+function pickUp(
+  state: GameState,
+  f: FighterState,
+  item: LootItem,
+  manual = false,
+): boolean {
   switch (item.kind) {
     case "weapon": {
       if (!item.weaponDefId) return false;
+      const hadWeapon = f.slots.some((s) => s !== null);
       const inst = createWeaponInstance(item.weaponDefId);
+      // 残弾の復元（1102 #3）：ammoInMag が付いているルート（プレイヤーが
+      // 落とした武器）だけその残弾で拾う。未設定のルート（宝箱・床ルート・
+      // 古いセーブ由来）は createWeaponInstance の満タンのままにする。
+      // 範囲外の値は 0..magSize にクランプする。
+      if (typeof item.ammoInMag === "number" && Number.isFinite(item.ammoInMag)) {
+        const def = getWeapon(item.weaponDefId);
+        inst.ammoInMag = Math.max(
+          0,
+          Math.min(def.magSize, Math.floor(item.ammoInMag)),
+        );
+      }
       const empty = f.slots.findIndex((s) => s === null);
       if (empty !== -1) {
         f.slots[empty] = inst;
+        // 最初の武器は自動装備する（1102 #5・v6.20）。武器所持数が 0 の
+        // ときだけ currentSlot を移す。2本目以降は装備を変えない。
+        // スポーン直後（currentSlot: 0・空スロット）も同じ分岐で
+        // currentSlot 0 のまま変わらない。つるはし持ち（currentSlot: 5）
+        // で最初の武器を拾うと、そのスロットへ移る。
+        if (!hadWeapon) f.currentSlot = empty;
         return true;
       }
-      // 満杯なら現在の武器と交換する。ただし本家の自動アップグレードと
-      // 同じく「同じ武器種のより高いレア度」のときだけ（1502項目7）。
-      // 灰色ピストルを踏んで装備中の武器と無条件に交換する事故を防ぐ。
-      // それ以外は拾えない（ドロップキーで空きを作ってから拾う）。
+      // 満杯時の交換。自動拾得は本家の自動アップグレードと同じく
+      // 「同じ武器種のより高いレア度」のときだけ（1502項目7）。
+      // 手動拾得（Eキー）は種類・レア度の制限なしで装備中の武器と
+      // 無条件に交換する（1102 #4・Hold to Swap）。
       const cur = f.slots[f.currentSlot];
-      if (cur) {
+      if (!manual) {
+        if (!cur) return false;
         let canSwap = false;
         try {
           const curDef = getWeapon(cur.defId);
@@ -4302,24 +5359,31 @@ function pickUp(state: GameState, f: FighterState, item: LootItem): boolean {
         }
         if (!canSwap) return false;
       }
-      if (cur) {
-        let rarity: Rarity = "common";
-        try {
-          rarity = getWeapon(cur.defId).rarity;
-        } catch {
-          rarity = "common";
-        }
-        state.loot.push({
-          id: state.nextId++,
-          kind: "weapon",
-          weaponDefId: cur.defId,
-          amount: 1,
-          rarity,
-          pos: { x: f.pos.x, y: f.pos.y + 0.5, z: f.pos.z },
-          fromChest: false,
-        });
+      // 交換で落とす古い武器は残弾付きで地面に残す（1102 #3 と連動）。
+      // つるはし持ち（currentSlot: 5・cur なし）で満杯のときは
+      // スロット0の武器と交換する（つるはし自体は落とせないため）。
+      // 満杯ならスロット0は必ず埋まっている。
+      const swapIndex = cur ? f.currentSlot : 0;
+      const old = f.slots[swapIndex];
+      if (!old) return false;
+      let rarity: Rarity = "common";
+      try {
+        rarity = getWeapon(old.defId).rarity;
+      } catch {
+        rarity = "common";
       }
-      f.slots[f.currentSlot] = inst;
+      state.loot.push({
+        id: state.nextId++,
+        kind: "weapon",
+        weaponDefId: old.defId,
+        amount: 1,
+        rarity,
+        pos: { x: f.pos.x, y: f.pos.y + 0.5, z: f.pos.z },
+        fromChest: false,
+        ammoInMag: old.ammoInMag,
+      });
+      f.slots[swapIndex] = inst;
+      f.currentSlot = swapIndex;
       return true;
     }
     case "ammo": {
@@ -4348,6 +5412,13 @@ function pickUp(state: GameState, f: FighterState, item: LootItem): boolean {
 /**
  * ストームサージ（1702 Team A #7。本家は残り人数が多い間、与ダメージが
  * 基準未満のプレイヤーに5秒ごとに25ダメージ）。
+ * 1302 Team A #1：本家は「縮小中は警告のみ、縮小が終わって待機に入って
+ * から発動」のため、待機フェーズ（s.state === "waiting"、フェーズ1以降）
+ * のときにだけ発動する。縮小中・終了後（done）はダメージなし（タイマーを
+ * リセットし、待機に入り直したときに5秒を数え直す）。旧実装は待機・縮小・
+ * done の区別なく毎ティック呼ばれていた。
+ * 1302 Team A #3：判定はチーム単位の与ダメージ合算（getTeamDamageDealt）。
+ * ソロは teamId 0 のため本人分だけ＝従来通りの個人判定。
  * xcordは全員BOTのソロ戦のため条件を適応：フェーズごとの残り人数の閾値は
  * getStormSurgeAliveThreshold、対象は与ダメージ50未満の全ファイター
  * （プレイヤー・ボットとも）。ダメージはHPに直接入る（シールド貫通）。
@@ -4358,7 +5429,8 @@ function pickUp(state: GameState, f: FighterState, item: LootItem): boolean {
  */
 function stepStormSurge(state: GameState, dt: number): void {
   const s = state.storm;
-  if (s.phaseIndex <= 0) {
+  // 待機フェーズ以外（縮小中・done・フェーズ0）では発動しない。
+  if (s.phaseIndex <= 0 || s.state !== "waiting") {
     s.surgeTimer = 0;
     return;
   }
@@ -4369,12 +5441,23 @@ function stepStormSurge(state: GameState, dt: number): void {
   s.surgeTimer += dt;
   if (s.surgeTimer < STORM_SURGE_INTERVAL_SEC) return;
   s.surgeTimer -= STORM_SURGE_INTERVAL_SEC;
+  // チーム単位の与ダメージ合算をチームごとに1回だけ計算する
+  // （teamId 0＝ソロは各ファイター本人分だけ）。
+  const teamDamage = new Map<number, number>();
+  for (const f of allFighters(state)) {
+    const teamId = f.teamId ?? 0;
+    if (teamId === 0) continue;
+    teamDamage.set(teamId, (teamDamage.get(teamId) ?? 0) + (f.damageDealt ?? 0));
+  }
   for (const f of allFighters(state)) {
     if (!f.alive) continue;
     // ダウン直後の無敵（0302 #5）：数秒間はサージのダメージも受けない。
     // 累計ストームダメージにも数えない（無敵中は被弾そのものが無い扱い）。
     if (f.downed === true && (f.downedInvulnUntil ?? 0) > state.time) continue;
-    if ((f.damageDealt ?? 0) >= STORM_SURGE_DAMAGE_THRESHOLD) continue;
+    const teamId = f.teamId ?? 0;
+    const dealt =
+      teamId === 0 ? (f.damageDealt ?? 0) : (teamDamage.get(teamId) ?? 0);
+    if (dealt >= STORM_SURGE_DAMAGE_THRESHOLD) continue;
     f.stormTotalDamage = (f.stormTotalDamage ?? 0) + STORM_SURGE_DAMAGE;
     f.lastDamagedAt = state.time;
     noteDamageZB(state, f);
@@ -4416,7 +5499,9 @@ function stepStorm(state: GameState, dt: number): void {
   if (s.state === "done" || s.phaseIndex >= phases.length) {
     s.state = "done";
     applyStormDamage(state, phases[phases.length - 1].damagePct, dt);
-    stepStormSurge(state, dt);
+    // 終了後（done）はサージを呼ばない（1302 Team A #1）。最終円が
+    // 閉じた後のサージの追い打ちは本家にない。ストームダメージ自体は
+    // 最終フェーズの damagePct（10%/秒）で継続する。
     return;
   }
   const ph = phases[s.phaseIndex];
@@ -4562,6 +5647,9 @@ export function updateGame(state: GameState, dt: number): void {
   for (const f of allFighters(state)) {
     if (f.alive && !f.gliding) stepMovement(state, f, step);
   }
+
+  // スライドの体当たり（キック）・ダッシュのドア体当たり（1702 #4・#5）。
+  stepSlideKickAndDoorBash(state);
 
   // ランチパッド（1102 #13。乗ると高く跳ぶ）。
   stepLaunchPads(state);

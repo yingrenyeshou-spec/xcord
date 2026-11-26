@@ -13,7 +13,7 @@ import { isRateLimited } from "@/lib/rateLimit";
 // 順位はメモリで出す (#19 2026-11-20。旧版はゲーム×期間で最大 26 回の
 // groupBy を走らせていた)。
 
-const VERSUS_GAMES: GameKey[] = ["tictactoe", "connectfour", "reversi", "fighter"];
+const VERSUS_GAMES: GameKey[] = ["tictactoe", "connectfour", "reversi", "fighter", "tabletennis"];
 const MIN_GAMES_FOR_VERSUS = 3;
 
 /** 今週の月曜日 0:00 (JST・UTC+9)。leaderboard ルートと同じ定義。 */

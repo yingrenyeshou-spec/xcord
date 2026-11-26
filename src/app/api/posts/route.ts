@@ -1390,7 +1390,17 @@ export async function GET(req: Request) {
     for (let b = 0; b < MAX_BATCHES && collected.length < COLLECT_TARGET; b++) {
       const [found, foundReposts] = await Promise.all([
         prisma.post.findMany({
-          where: { ...where, ...cursorWhereFor(postCursor, firstBatch) },
+          // 2026-11-26 11:41 #7: 先頭ブースト済みアナウンスを 2 ページ目以降の
+          // 素の投稿からも除外する (リポスト側 :1403・先頭ページ補充 :1458 と同じ)。
+          // where.id には feedHide の notIn が入っていることがあるため、
+          // 単純な上書きではなく notIn 同士を合成する。
+          where: {
+            ...where,
+            ...(boostedAnnouncementIds.length > 0 || (where as any).id?.notIn
+              ? { id: { notIn: [...((where as any).id?.notIn ?? []), ...boostedAnnouncementIds] } }
+              : {}),
+            ...cursorWhereFor(postCursor, firstBatch),
+          },
           orderBy: [{ createdAt: "desc" }, { id: "desc" }],
           take: BATCH_SIZE,
           include: includeWithMe,

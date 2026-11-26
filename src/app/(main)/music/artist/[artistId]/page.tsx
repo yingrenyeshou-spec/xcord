@@ -54,6 +54,7 @@ import {
   type IllitPlayerState,
 } from "@/lib/illitBgm";
 import { jacketStyle, CoverImage } from "@/components/SongCover";
+import PlayerBarSongInfo, { useLastPlayedSongId } from "@/components/PlayerBarSongInfo";
 import AlbumGrid from "@/components/AlbumGrid";
 import MusicQueuePanel from "@/components/MusicQueuePanel";
 import type { NowPlayingMode } from "@/components/MusicNowPlaying";
@@ -292,6 +293,13 @@ export default function ArtistPage() {
   }
 
   const currentSong = player.songId ? getMusicSong(player.songId) ?? null : null;
+  // 再生バーに表示する曲。停止中 (songId が null) は最後に再生していた曲を
+  // 出す (まだ何も選んでいないときだけプレースホルダー)。
+  const lastSongId = useLastPlayedSongId(player.songId);
+  const displaySong = currentSong ?? (lastSongId ? getMusicSong(lastSongId) ?? null : null);
+  const displaySubtitle = displaySong
+    ? `${getMusicArtist(displaySong.artist).name}・${displaySong.album}${!player.songId ? "・停止中" : !player.playing ? "・一時停止中" : ""}`
+    : "";
 
   const playSongs = (list: MusicSong[], startId?: string, shuffle = false) => {
     const ids = list.filter(isMusicSongPlayable).map((s) => s.id);
@@ -655,29 +663,9 @@ export default function ArtistPage() {
         <div className="sticky bottom-0 z-20 mt-6">
           <div className="card p-3 flex flex-wrap items-center gap-3 shadow-lg">
             <div className="flex items-center gap-2 min-w-40 flex-1">
-              {currentSong ? (
-                <>
-                  <div
-                    className="w-10 h-10 rounded-lg shrink-0 relative overflow-hidden flex items-center justify-center text-white font-bold"
-                    style={jacketStyle(currentSong.id)}
-                  >
-                    {currentSong.cover && (
-                      <CoverImage src={currentSong.cover} alt={currentSong.title} className="absolute inset-0 w-full h-full object-cover" />
-                    )}
-                    {currentSong.title[0]}
-                  </div>
-                  <div className="min-w-0">
-                    <button onClick={() => openNowPlaying("player")} className="text-sm font-bold truncate block hover:text-[var(--accent)]" title="フルスクリーンで開く">
-                      {currentSong.title}
-                    </button>
-                    <div className="text-xs text-muted truncate">
-                      {getMusicArtist(currentSong.artist).name}・{currentSong.album}
-                    </div>
-                  </div>
-                </>
-              ) : (
-                <div className="text-sm text-muted">停止中です。曲を選んで再生してください。</div>
-              )}
+              <PlayerBarSongInfo song={displaySong} onTitleClick={() => openNowPlaying("player")}>
+                <div className="text-xs text-muted truncate">{displaySubtitle}</div>
+              </PlayerBarSongInfo>
             </div>
             <div className="flex items-center gap-1 shrink-0">
               <button onClick={prevIllitSong} className="btn !px-2 !py-1" title="前の曲">
@@ -712,7 +700,7 @@ export default function ArtistPage() {
               <div
                 className="hidden sm:block w-32 h-1.5 bg-tertiary rounded-full overflow-hidden cursor-pointer"
                 onClick={seekFromBarClick}
-                title="クリックでシーク (←/→ キーでも 5 秒シーク)"
+                title="クリックでシーク"
                 role="slider"
                 aria-label="再生位置"
                 aria-valuenow={Math.round(progress * 100)}
@@ -760,9 +748,6 @@ export default function ArtistPage() {
             {bgmSetAt > 0 && (
               <p className="w-full text-[11px] font-bold text-[var(--accent)]">BGMに設定しました。設定の BGM がオンのときにサイト全体で流れます。</p>
             )}
-            <p className="w-full text-[11px] text-muted">
-              キーボード: ←/→ で 5 秒シーク (Shift を押しながらで 10 秒)。入力欄にカーソルがあるときは無効です。
-            </p>
           </div>
         </div>
 

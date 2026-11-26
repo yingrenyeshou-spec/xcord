@@ -17,6 +17,7 @@ import { useActivity } from "@/hooks/useActivity";
 import { activityText } from "@/lib/activity";
 import LoadingScreen from "@/components/LoadingScreen";
 import ProfileSocialLinks from "@/components/ProfileSocialLinks";
+import { EmptyState, StreakBadge, pickLoadingQuip } from "@/components/SiteCraft";
 import ListsSection from "@/components/ListsSection";
 import HighlightsSection from "@/components/HighlightsSection";
 import { optimizedImageUrl, isAllowedPostImageUrl } from "@/lib/imagekitUrl";
@@ -58,6 +59,8 @@ export default function ProfilePage() {
   // 反転して終わる。toggleFollow の followBusy と同じ方式でガードする。
   const [blockBusy, setBlockBusy] = useState(false);
   const [muteBusy, setMuteBusy] = useState(false);
+  // サイトの工夫 2026-11-26 Team A: フォロー成立の瞬間だけボタンをポップさせる。
+  const [followPop, setFollowPop] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
 
   const canViewPosts = !!user?.canViewPosts;
@@ -249,6 +252,11 @@ export default function ProfilePage() {
       const data = await res.json().catch(() => ({}));
       if (res.ok) {
         setFollowing(data.following);
+        // サイトの工夫 2026-11-26 Team A: フォローした瞬間だけポップする。
+        if (data.following) {
+          setFollowPop(true);
+          window.setTimeout(() => setFollowPop(false), 400);
+        }
         // B5: 鍵アカウントは申請制。申請中は「申請中」表示にし、再度叩くと取消。
         setFollowRequested(!!data.requested);
         // 通知は /api/users/[username]/follow 側(サーバー)で保存 + プッシュ済み
@@ -432,7 +440,7 @@ export default function ProfilePage() {
                   {isPostNotifySubscribed ? <BellRing size={16} /> : <Bell size={16} />}
                 </button>
                 <div className="flex items-center gap-1.5">
-                  <button onClick={toggleFollow} disabled={followBusy || isBlockedRelation} title={isBlockedRelation ? "ブロック関係のためフォローできません" : undefined} className={`${isFollowing ? "btn-ghost border border-app" : "btn"} ${isBlockedRelation ? "opacity-50 cursor-not-allowed" : ""}`}>
+                  <button onClick={toggleFollow} disabled={followBusy || isBlockedRelation} title={isBlockedRelation ? "ブロック関係のためフォローできません" : undefined} className={`${isFollowing ? "btn-ghost border border-app" : "btn"} ${isBlockedRelation ? "opacity-50 cursor-not-allowed" : ""} ${followPop ? "craft-follow-pop" : ""}`}>
                     {isFollowing ? "フォロー中" : isFollowRequested ? "申請中 (タップで取消)" : user.isPrivate ? "フォローして閲覧" : "フォロー"}
                   </button>
                   {friendStatus?.theyFollowYou && (
@@ -528,6 +536,13 @@ export default function ProfilePage() {
             )}
             <span><strong>{user._count.posts}</strong> <span className="text-muted">投稿</span></span>
           </div>
+          {/* サイトの工夫 2026-11-26 Team A: 連続投稿日数バッジ。
+              投稿タブの取得済み投稿から計算する（いいね・返信タブでは出さない）。 */}
+          {tab === "posts" && (
+            <div className="mt-3">
+              <StreakBadge posts={[...(postsList || []), ...extraPosts]} />
+            </div>
+          )}
         </div>
       </div>
       {/* P2-3: ハイライトは誰のプロフィールでも表示する (中身は閲覧者の可視性で
@@ -554,15 +569,23 @@ export default function ProfilePage() {
           </button>
         </div>
         {!canViewPosts ? (
-          <div className="p-10 text-center text-muted">このアカウントの投稿は非公開です。</div>
+          <EmptyState
+            art="🔒"
+            title="このアカウントの投稿は非公開です"
+            sub="フォローが承認されると、ここに投稿が並びます。"
+          />
         ) : tab === "media" ? (
           <div key="media" className="animate-fade-in p-1.5">
             {!mediaPosts && !mediaError && (
-              <div className="p-4 grid grid-cols-3 gap-1.5">
-                {[0, 1, 2, 3, 4, 5].map((i) => (
-                  <div key={i} className="aspect-square rounded-lg skeleton" />
-                ))}
-              </div>
+              <>
+                {/* サイトの工夫 2026-11-26 Team A（再開）: メディア読み込み中にも日替わりの一言を出す。 */}
+                <p className="text-center text-sm text-muted animate-fade-in pt-2">{pickLoadingQuip()}</p>
+                <div className="p-4 grid grid-cols-3 gap-1.5">
+                  {[0, 1, 2, 3, 4, 5].map((i) => (
+                    <div key={i} className="aspect-square rounded-lg skeleton" />
+                  ))}
+                </div>
+              </>
             )}
             {mediaError && (
               <div className="p-8 text-center text-muted">
@@ -570,7 +593,11 @@ export default function ProfilePage() {
               </div>
             )}
             {!mediaError && mediaPosts !== undefined && mediaItems.length === 0 && (
-              <div className="p-8 text-center text-muted">画像付きの投稿がまだありません</div>
+              <EmptyState
+                art="🖼️"
+                title="画像付きの投稿がまだありません"
+                sub="写真やイラスト付きの投稿をすると、ここにギャラリーができます。"
+              />
             )}
             {/* 2026-11-23 1141 #18: 取得したメディアが全件外部ホスト弾きで
                 グリッドが無言の空白になるとき、表示できるものが無いと出す。 */}
@@ -626,6 +653,8 @@ export default function ProfilePage() {
           <div key={tab} className="animate-fade-in">
             {!posts && !postsError && (
               <div className="p-4 space-y-3">
+                {/* サイトの工夫 2026-11-26 Team A: 読み込み中に日替わりの一言を出す。 */}
+                <p className="text-center text-sm text-muted animate-fade-in">{pickLoadingQuip()}</p>
                 {[0, 1, 2].map((i) => (
                   <div key={i} className="flex gap-3">
                     <div className="w-10 h-10 rounded-full skeleton shrink-0" />
@@ -658,9 +687,11 @@ export default function ProfilePage() {
               </div>
             )}
             {!postsError && posts !== undefined && postsList?.length === 0 && (
-              <div className="p-8 text-center text-muted">
-                {tab === "likes" ? "まだいいねした投稿がありません" : tab === "replies" ? "まだ返信がありません" : "まだ投稿がありません"}
-              </div>
+              <EmptyState
+                art={tab === "likes" ? "💔" : tab === "replies" ? "💬" : "🌱"}
+                title={tab === "likes" ? "まだいいねした投稿がありません" : tab === "replies" ? "まだ返信がありません" : "まだ投稿がありません"}
+                sub={tab === "likes" ? "気に入った投稿にハートを付けると、ここにコレクションができます。" : tab === "replies" ? "誰かの投稿に返信すると、ここに会話が並びます。" : "最初の投稿は、なにを書いても大歓迎。ここから始まります。"}
+              />
             )}
             {[...(postsList || []), ...extraPosts]
               .filter((p: any) => tab !== "posts" || !pinnedIds.includes(p.id))

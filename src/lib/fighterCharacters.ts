@@ -192,7 +192,7 @@ export type GetupAttackDef = { damage: number; startF: number; endF: number; tot
 
 /** 弱の連段の 1 段 (C-MA11)。chainFromF はこの段から次の段への移行受付の開始
     フレーム (未指定は 5F)。最終段は chainFromF を持たない。 */
-export type JabStageDef = { damage: number; startupF: number; activeF: number; recoveryF: number; chainFromF?: number; tip?: number; loop?: boolean; /** 段別ふっとび (本家 BKB/KBG 換算。未指定時は弱定義の baseKb/growthKb) */ baseKb?: number; growthKb?: number; /** 段別吹っ飛び角度 (度。未指定時は技定義の angleDeg)。リンク弱3段目 30° (C-L15) */ angleDeg?: number; /** 段別ヒットストゥン補正 (S-HM1。本家 Hitstun 表の値。フレーム単位。未指定時は 0) */ hitstunMod?: number; /** ガード不能 (K-NEW-6。本家: カズヤ弱10段目はシールド不能。未指定時はガード可) */ unblockable?: boolean };
+export type JabStageDef = { damage: number; startupF: number; activeF: number; recoveryF: number; chainFromF?: number; tip?: number; loop?: boolean; /** 段別ふっとび (本家 BKB/KBG 換算。未指定時は弱定義の baseKb/growthKb) */ baseKb?: number; growthKb?: number; /** 段別吹っ飛び角度 (度。未指定時は技定義の angleDeg)。リンク弱3段目 30° (C-L15) */ angleDeg?: number; /** 段別ヒットストゥン補正 (S-HM1。本家 Hitstun 表の値。フレーム単位。未指定時は 0) */ hitstunMod?: number; /** ガード不能 (K-NEW-6。本家: カズヤ弱10段目はシールド不能。未指定時はガード可) */ unblockable?: boolean; /** オートシフト効果 (S-2506-NEW2。本家 SmashWiki「Smash directional influence」: カズヤの10連コンボ専用。ASDI が電気と同じく 2 回分適用される。未指定時は対象外) */ autoshift?: boolean };
 
 /** 回避のフレームデータ [総フレーム, 無敵開始フレーム, 無敵終了フレーム] (本家準拠)。
     その場回避の総Fは UFD の2数表記 (例: マリオ「20/25」) のうち後者を総Fとして
@@ -1001,7 +1001,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
     // ジャンプスクワット 7F (UFD。カズヤだけ全キャラ中最遅) / ヒットラグ 0.4 倍 (本家 §1)。
     jumpSquatF: 7, hitlagMult: 0.4,
     canWallJump: false,
-    dodges: { spot: [20, 3, 17], rollFwd: [29, 4, 15], rollBack: [34, 5, 16], air: [47, 3, 30] },
+    dodges: { spot: [20, 3, 17], rollFwd: [30, 4, 15], rollBack: [35, 5, 16], air: [47, 3, 30] }, // 前/後ロール総F 29/34→30/35 (S-2606-NEW。SmashWiki「Roll」: カズヤ 前 30・後 35。UFD は 29/34 と書くが wiki 値を採用。陳腐化最大は共有式の都合で前 40・後 53 になり wiki の 39/52 より +1F。式の見直しは別途)
     airDodgeDirTotals: { down: 64, diagDown: 72, side: 78, diagUp: 90, up: 100 },
     dodgeStale: { spot: 26, rollFwd: 35, rollBack: 41, air: 52 },
     w: 67, h: 86,
@@ -1019,17 +1019,17 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
     jabChain: { stages: [
       // 弱のヒットストゥン補正 (S-HM1。本家 Hitstun 表。地上版の値。1段 8F・2段 11F・
       // 5段 9F・6段 4F・7段 9F・8段 6F。3-4段・9-10段は表に値なし)。
-      { damage: 3.0, startupF: 6, activeF: 2, recoveryF: 14, chainFromF: 9, hitstunMod: 8 },
-      { damage: 3.0, startupF: 7, activeF: 2, recoveryF: 17, chainFromF: 9, hitstunMod: 11 },
-      { damage: 2.0, startupF: 7, activeF: 1, recoveryF: 22, chainFromF: 8 },
-      { damage: 3.0, startupF: 11, activeF: 2, recoveryF: 26, chainFromF: 12 },
-      { damage: 3.0, startupF: 12, activeF: 1, recoveryF: 26, chainFromF: 14, hitstunMod: 9 },
-      { damage: 4.0, startupF: 24, activeF: 2, recoveryF: 26, chainFromF: 24, hitstunMod: 4 },
-      { damage: 1.5, startupF: 14, activeF: 1, recoveryF: 27, chainFromF: 16, hitstunMod: 9 },
-      { damage: 1.5, startupF: 18, activeF: 1, recoveryF: 27, chainFromF: 18, hitstunMod: 6 },
-      { damage: 5.0, startupF: 16, activeF: 1, recoveryF: 31, chainFromF: 17 },
-      { damage: 12.0, startupF: 29, activeF: 1, recoveryF: 40, unblockable: true, baseKb: 383, growthKb: 3.44, angleDeg: 53 },
-      { damage: 9.0, startupF: 7, activeF: 2, recoveryF: 27, angleDeg: 43, baseKb: 474, growthKb: 2.91 },
+      { damage: 3.0, startupF: 6, activeF: 2, recoveryF: 14, chainFromF: 9, hitstunMod: 8, autoshift: true },
+      { damage: 3.0, startupF: 7, activeF: 2, recoveryF: 17, chainFromF: 9, hitstunMod: 11, autoshift: true },
+      { damage: 2.0, startupF: 7, activeF: 1, recoveryF: 22, chainFromF: 8, autoshift: true },
+      { damage: 3.0, startupF: 11, activeF: 2, recoveryF: 26, chainFromF: 12, autoshift: true },
+      { damage: 3.0, startupF: 12, activeF: 1, recoveryF: 26, chainFromF: 14, hitstunMod: 9, autoshift: true },
+      { damage: 4.0, startupF: 24, activeF: 2, recoveryF: 26, chainFromF: 24, hitstunMod: 4, autoshift: true },
+      { damage: 1.5, startupF: 14, activeF: 1, recoveryF: 27, chainFromF: 16, hitstunMod: 9, autoshift: true },
+      { damage: 1.5, startupF: 18, activeF: 1, recoveryF: 27, chainFromF: 18, hitstunMod: 6, autoshift: true },
+      { damage: 5.0, startupF: 16, activeF: 1, recoveryF: 31, chainFromF: 17, autoshift: true },
+      { damage: 12.0, startupF: 29, activeF: 1, recoveryF: 40, unblockable: true, baseKb: 383, growthKb: 3.44, angleDeg: 53, autoshift: true },
+      { damage: 9.0, startupF: 7, activeF: 2, recoveryF: 27, angleDeg: 43, baseKb: 474, growthKb: 2.91, autoshift: true },
     ] },
     colors: { main: "#5c2d91", dark: "#3a1c5c", light: "#9b7ed9", accent: "#e52521", skin: "#e8c39e" },
     // カラー8色 (196F)。
@@ -1199,7 +1199,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
       nair: { damage: 19, startup: fr(7), active: fr(20), recovery: fr(13), landingLagF: 10, autocancel: [[1, 4], [37, Infinity]], baseKb: 178, growthKb: 5.61, hits: [{ damage: 7.0, startupF: 7, activeF: 6, baseKb: 136, growthKb: 1.02, angleDeg: 55, lift: 0 }, { damage: 12.0, startupF: 17, activeF: 10, baseKb: 178, growthKb: 5.61 }] }, // 1段目 7.0% (BKB 20/KBG 30 → 136/1.02) + 2段目 12.0% (BKB 25/KBG 106 → 178/5.61)。1段目は繋ぎヒットのため lift 0 (汎用 nair の lift 90 だと被害者が浮き上がって 2段目が届かず 8.4% 止まりだった。G-2026-11-19)。遅い判定 5.25% (139/0.82) / 9.0% (208/4.41) は未再現 (hits[] の段内代替には group 機構が必要。レポート参照)。AC 1-3/37+。総 40F (UFD。196C: 旧 1段目 activeF 3・2段目 activeF 3・active 13F/recovery 20F)
       fair: { damage: 17, tip: 18, tipBaseKb: 75, tipGrowthKb: 7.03, startup: fr(14), active: fr(6), recovery: fr(24), landingLagF: 13, reach: 54, autocancel: [[1, 7], [45, Infinity]], baseKb: 88, growthKb: 6.67 }, // 近 17.0%・361°・BKB 20/KBG 93 → 88/6.67。遠 18.0% (BKB 20/KBG 93 → 75/7.03) は先端で再現 (tipFrom 既定 = reach+radius/2 = 71。G-2026-11-19)。判定 F14-19・総 44F。AC 1-6/45+ (UFD。196C: 旧 active 4F/recovery 26F)
       bair: { damage: 17, tip: 18.5, tipBaseKb: 184, tipGrowthKb: 6.66, startup: fr(10), active: fr(3), recovery: fr(22), landingLagF: 11, reach: 52, autocancel: [[1, 7], [22, Infinity]], baseKb: 203, growthKb: 6.17 }, // 根元 17.0%・361°・BKB 40/KBG 86 → 203/6.17。先端 18.5% (BKB 40/KBG 86 → 184/6.66) は tip で再現 (tipFrom 既定 = 52+17 = 69。G-2026-11-19)。判定 F10-12・総 35F。AC 1-6/22+ (UFD。196C: 旧 active 4F/recovery 21F)
-      uair: { damage: 13, startup: fr(8), active: fr(9), recovery: fr(16), landingLagF: 11, lift: 230, autocancel: [[25, Infinity]], baseKb: 222, growthKb: 5.67, hits: [{ damage: 13, startupF: 8, activeF: 3, baseKb: 222, growthKb: 5.67 }, { damage: 12, startupF: 11, activeF: 3, baseKb: 198, growthKb: 4.23, angleDeg: 30 }, { damage: 8, startupF: 14, activeF: 3, baseKb: 162, growthKb: 2.64, semiSpike: true }] }, // 強 13.0% F8-10 (BKB 35/KBG 100 → 222/5.67) / 中 12.0% F11-13・30° (BKB 30/KBG 80 → 198/4.23) / 遅 8.0% F14-16 セミスパイク (BKB 20/KBG 70 → 162/2.64。旧 12% は誤り。G-2026-11-19)。判定 F8-10/11-13/14-16・総 33F。AC 25+ (UFD。196C: 旧 active 5F/recovery 20F)
+      uair: { damage: 13, startup: fr(8), active: fr(9), recovery: fr(16), landingLagF: 11, lift: 230, autocancel: [[25, Infinity]], baseKb: 222, growthKb: 5.67, hits: [{ damage: 13, tip: 12, tipBaseKb: 233, tipGrowthKb: 5.29, startupF: 8, activeF: 3, baseKb: 222, growthKb: 5.67 }, { damage: 12, tip: 10, tipBaseKb: 213, tipGrowthKb: 3.63, startupF: 11, activeF: 3, baseKb: 198, growthKb: 4.23, angleDeg: 30 }, { damage: 8, tip: 6, tipBaseKb: 171, tipGrowthKb: 2.12, startupF: 14, activeF: 3, baseKb: 162, growthKb: 2.64, semiSpike: true }] }, // 強 13.0% F8-10 (BKB 35/KBG 100 → 222/5.67) / 中 12.0% F11-13・30° (BKB 30/KBG 80 → 198/4.23) / 遅 8.0% F14-16 セミスパイク (BKB 20/KBG 70 → 162/2.64。旧 12% は誤り。G-2026-11-19)。各窓の遠いほう (弱) は tip で再現: F8-10 12% (BKB 35/KBG 100 → 233/5.29) / F11-13 10% (BKB 30/KBG 80 → 213/3.63) / F14-16 6% (BKB 20/KBG 70 → 171/2.12)。弱判定の BKB/KBG は近判定と同一と仮定し比率法で導出 (C-2606-NEW2。UFD の BKB/KBG 欄は別項目のため読めず)。tipFrom は既定 (reach 28 + radius 38/2 = 47px・垂直距離)。判定 F8-10/11-13/14-16・総 33F。AC 25+ (UFD。196C: 旧 active 5F/recovery 20F)
       dair: { damage: 17, tip: 19, tipBaseKb: 56, tipGrowthKb: 7.93, tipFrom: 10, startup: fr(16), active: fr(3), recovery: fr(25), landingLagF: 16, spike: true, autocancel: [[1, 4], [32, Infinity]], baseKb: 87, growthKb: 7.18 }, // 腰 17.0%・361°・BKB 20/KBG 100 → 87/7.18。脚 19.0%・270°メテオ (BKB 20/KBG 100 → 56/7.93) は tip で再現。tipFrom 10: 既定 47 では落下中の空下が接地の相手に当たる時の中心間距離 (~19-24px) が閾値を超えず脚が出なかった (G-2026-11-19 プローブ確認)。判定 F16-18・総 44F。AC 1-3/32+ (UFD。196C: 旧 active 4F/recovery 24F)
     },
     specials: {
@@ -1214,7 +1214,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
       // 下必殺: ウィザードフット (stone 挙動: 空中では急降下の踏みつけ + 着地衝撃波、
       // 地上では即衝撃波。空中版の早いヒットはメテオ 290° (engine で体当たり判定を実装済み)。
       // 地上版総Fは UFD 60F を採用 (Dragdown 41F は未検証)。着地衝撃波 8.0%。
-      down: { effect: "darkness", name: "ウィザードフット", desc: "急降下の踏みつけと衝撃波", behavior: "stone", damage: 14, baseKb: 376, growthKb: 3.93, lift: 160, startup: fr(16), active: fr(24), recovery: fr(20), landingLagF: 25, reach: 30, radius: 56, tip: 16, tipFrom: 60, tipBaseKb: 359, tipGrowthKb: 4.42, shockwave: 8, shockwaveBaseKb: 476, shockwaveGrowthKb: 1.32, shockwaveAngleDeg: 80 }, // 地上版は体当たり 14% (膝) / 16% (足)・45°・BKB 65/KBG 65 → 比率法 376/3.93・359/4.42 (G-9b)。地上版に衝撃波は無い (本家。衝撃波は空中版の着地時のみ)。空中版は attackDefOf で分離 (S-M9。総 57F / 着地隙 44F / 早 15% F16-18 / 遅 14% F19-29)。着地衝撃波 8%・80°・BKB 80/KBG 35 → 476/1.32。
+      down: { effect: "darkness", name: "ウィザードフット", desc: "急降下の踏みつけと衝撃波", behavior: "stone", damage: 14, baseKb: 376, growthKb: 3.93, lift: 160, startup: fr(16), active: fr(20), recovery: fr(24), landingLagF: 25, reach: 30, radius: 56, tip: 16, tipFrom: 60, tipBaseKb: 359, tipGrowthKb: 4.42, shockwave: 8, shockwaveBaseKb: 476, shockwaveGrowthKb: 1.32, shockwaveAngleDeg: 80 }, // 地上版は体当たり 14% (膝) / 16% (足)・45°・BKB 65/KBG 65 → 比率法 376/3.93・359/4.42 (G-9b)。地上版に衝撃波は無い (本家。衝撃波は空中版の着地時のみ)。地上版の判定は F16-35 (20F)・総 60F (C-2606-NEW3。UFD 16—35。旧 active 24F/recovery 20F は F16-39 で 4F 長かった)。空中版は attackDefOf で分離 (S-M9。総 57F / 着地隙 44F / 早 15% F16-18 / 遅 14% F19-29)。着地衝撃波 8%・80°・BKB 80/KBG 35 → 476/1.32。
     },
   },
   // ---- 2026-11-15 新キャラ (NEW_CHARS_2026-11-15.md) ----

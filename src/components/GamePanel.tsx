@@ -12,6 +12,8 @@ import {
   Brush, PenLine, HelpCircle, Users, Timer, Sparkles, Check, Minus, Plus, Dices,
 } from "lucide-react";
 import { getSocket } from "@/lib/socket";
+import { useFullscreen } from "@/lib/useFullscreen";
+import FullscreenButton from "@/components/FullscreenButton";
 import { stopGameWaitIf } from "@/lib/gameWait";
 import { setActivitySource } from "@/lib/activity";
 import { uploadDrawingPng } from "@/lib/upload";
@@ -249,6 +251,10 @@ export default function GamePanel({
 }) {
   const { data: session } = useSession();
   const meId = (session?.user as any)?.id as string | undefined;
+  // フルスクリーン (B班 2026-11-26): モーダル全体を対象にする。
+  // Fキーは付けない (お題・推測のテキスト入力があるためボタンだけ)。
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  const { isFullscreen, isSupported, toggle: toggleFullscreen } = useFullscreen(panelRef, { enableFKey: false });
   const [gameId, setGameId] = useState<string | null>(initialGameId);
   const [game, setGame] = useState<any | null>(null);
   const [assignment, setAssignment] = useState<any | null>(null);
@@ -1014,7 +1020,7 @@ export default function GamePanel({
   }, [gameId, game?.status, amActivePlayer, connected]);
 
   return (
-    <div className="fixed inset-0 z-50 game-shell overflow-y-auto" role="dialog" aria-label="伝言ゲーム">
+    <div ref={panelRef} className="fixed inset-0 z-50 game-shell overflow-y-auto" role="dialog" aria-label="伝言ゲーム">
       <div className="min-h-full flex flex-col items-center px-3 py-4 sm:py-6">
         <div className="w-full max-w-3xl">
           {/* ヘッダー */}
@@ -1048,6 +1054,8 @@ export default function GamePanel({
                 </button>
               </>
             )}
+            {/* フルスクリーン (B班 2026-11-26): ヘッダー右端、閉じるボタンの隣。描画キャンバスと被らない。 */}
+            <FullscreenButton isFullscreen={isFullscreen} isSupported={isSupported} onToggle={toggleFullscreen} />
             <button onClick={onClose} className="p-2 rounded-full bg-white/10 hover:bg-white/20 text-white transition-colors" title="閉じる" aria-label="閉じる">
               <X size={20} />
             </button>

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { reportGameResult, updateScoreRecord } from "@/lib/gameStats";
 import { clearResume, loadResume } from "@/lib/gameResume";
 import { useGameResume } from "@/lib/useGameResume";
+import { Confetti, CountUp, NewBestBadge } from "./CraftBits";
 
 // 2048 (ソロ)。サーバー通信なし・ローカルのみ。
 // ベストスコアは localStorage (xcord.2048.best) に保存する。
@@ -601,9 +602,10 @@ export default function Game2048({ resumeFromSave = false }: { resumeFromSave?: 
 
           {/* 勝利・ゲームオーバーのオーバーレイ */}
           {(won || over) && (
-            <div className="absolute inset-0 z-30 rounded-2xl bg-black/60 backdrop-blur-[2px] flex flex-col items-center justify-center gap-3 p-4 text-center">
+            <div className="absolute inset-0 z-30 rounded-2xl bg-black/60 backdrop-blur-[2px] flex flex-col items-center justify-center gap-3 p-4 text-center overflow-hidden">
               {won && !over && (
                 <>
+                  <Confetti />
                   <div className="relative">
                     <span className="absolute -left-9 top-0 text-2xl" style={{ animation: "sparkle-2048 1.2s ease-in-out infinite" }}>
                       ✨
@@ -629,7 +631,7 @@ export default function Game2048({ resumeFromSave = false }: { resumeFromSave?: 
                   </div>
                   <p className="text-sm text-white/85">おめでとう！2048 を作れたよ</p>
                   <p className="text-sm text-white/85">
-                    スコア <span className="font-black tabular-nums text-white">{score}</span>
+                    スコア <span className="font-black tabular-nums text-white"><CountUp value={score} /></span>
                     {newBest && " ・ 新記録！"}
                   </p>
                   <div className="flex gap-2 mt-1">
@@ -654,13 +656,11 @@ export default function Game2048({ resumeFromSave = false }: { resumeFromSave?: 
               {over && (
                 <>
                   <div className="text-3xl font-black text-white">ゲームオーバー</div>
-                  {newBest && (
-                    <div className="rounded-full bg-amber-400 px-3 py-1 text-xs font-black text-amber-900 shadow">🎉 新記録達成！</div>
-                  )}
+                  {newBest && <NewBestBadge>🎉 新記録達成！</NewBestBadge>}
                   <div className="flex gap-2">
                     <div className="rounded-xl bg-white/10 px-4 py-2 text-center min-w-[84px]">
                       <div className="text-[10px] font-bold tracking-wider text-white/60">スコア</div>
-                      <div className="text-xl font-black tabular-nums text-white">{score}</div>
+                      <div className="text-xl font-black tabular-nums text-white"><CountUp value={score} /></div>
                     </div>
                     <div className="rounded-xl bg-white/10 px-4 py-2 text-center min-w-[84px]">
                       <div className="text-[10px] font-bold tracking-wider text-white/60">ベスト</div>

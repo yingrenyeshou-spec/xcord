@@ -77,7 +77,8 @@ export function autoSwitchMaterialIfNeeded(owner: FighterState): boolean {
 /**
  * つるはしの1ヒットで得る素材。
  * prop.harvestMaterial / harvestAmount をそのまま返す（なければ null）。
- * 基準量（terrain 班と共有）：木 10・岩 10・車 15。
+ * 基準量（terrain 班と共有）：木 9（小さい木）/16（大きい木）・岩 10・車 7
+ * （1102 #6。1ヒットあたりの量。合計は木27/48・岩30・車28）。
  * terrain 班が prop に設定した値が正であり、ここでは上書きしない。
  */
 export function harvestFrom(

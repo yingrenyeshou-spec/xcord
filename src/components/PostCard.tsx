@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { MessageCircle, Repeat2, Heart, Trash2, Check, Pin, Share2, Quote, Megaphone, Lock, MoreHorizontal, Bookmark, Star, Globe, Users, EyeOff, Image as ImageIcon, Send, Sparkles, ChevronRight, Eye, Pencil, VolumeX, Ban, Flag, BarChart3 } from "lucide-react";
 import { useSession } from "next-auth/react";
-import useSWR from "swr";
+import useSWR, { useSWRConfig } from "swr";
 import { formatClockTime, formatCount } from "@/lib/utils";
 import LiveTimeAgo from "@/components/LiveTimeAgo";
 import ReportModal from "@/components/ReportModal";
@@ -85,6 +85,8 @@ export default function PostCard({
   const [reactions, setReactions] = useState<ReactionItem[]>(() => toReactionItems(post.reactions, meId));
   const [copied, setCopied] = useState(false);
   const [justLiked, setJustLiked] = useState(false);
+  // サイトの工夫 2026-11-26 Team A: リポスト成立の瞬間だけポップさせる。
+  const [justReposted, setJustReposted] = useState(false);
   // 19:41 #3: いいねの連打で並行 POST が P2002 → 500 になるのを防ぐ送信中ガード。
   const likeBusyRef = useRef(false);
   // 2026-11-23 1141 #14: リポスト／ブックマークにも同じ ref ロックを付ける
@@ -116,6 +118,9 @@ export default function PostCard({
   // 「…」メニュー用のミュート/ブロック状態。投稿には含まれていないため、
   // メニューを開いたときにだけ /api/users/[username] から取得する。
   const [menuRelation, setMenuRelation] = useState<{ isMuted: boolean; isBlocked: boolean } | null>(null);
+  // 2026-11-26 1141 #5: ミュート／ブロック成功時に /api/me/blocks を
+  // 再検証する (ホームと SWR キーを共有しているため取得は増えない)。
+  const { mutate } = useSWRConfig();
 
   // 画面の端(下半分/右半分など)でドロップダウンが画面外にはみ出さないよう、
   // ボタンの画面上の位置から開く方向(上下/左右)を判定する
@@ -325,6 +330,10 @@ export default function PostCard({
     setShowRepostMenu(false);
     setReposted(!prev);
     setRpCount((c: number) => c + (prev ? -1 : 1));
+    if (!prev) {
+      setJustReposted(true);
+      window.setTimeout(() => setJustReposted(false), 500);
+    }
     // 2026-11-22 日次 #9: 失敗時に無言で戻さない（del() と同じく alert を出す）。
     try {
       const res = await fetch(`/api/posts/${post.id}/repost`, { method: "POST" });
@@ -518,6 +527,8 @@ export default function PostCard({
       if (res.ok) {
         setMenuRelation((prev) => ({ isMuted: !(prev?.isMuted ?? false), isBlocked: prev?.isBlocked ?? false }));
         setShowMoreMenu(false);
+        // 2026-11-26 1141 #5: 成功時だけ再検証する (失敗時は呼ばない)。
+        mutate("/api/me/blocks");
       } else alert(data.error || "ミュートの変更に失敗しました");
     } catch {
       alert("ミュートの変更に失敗しました");
@@ -537,6 +548,8 @@ export default function PostCard({
       if (res.ok) {
         setMenuRelation((prev) => ({ isMuted: prev?.isMuted ?? false, isBlocked: !(prev?.isBlocked ?? false) }));
         setShowMoreMenu(false);
+        // 2026-11-26 1141 #5: 成功時だけ再検証する (失敗時は呼ばない)。
+        mutate("/api/me/blocks");
       } else alert(data.error || "ブロックの変更に失敗しました");
     } catch {
       alert("ブロックの変更に失敗しました");
@@ -672,7 +685,7 @@ export default function PostCard({
   return (
     <>
       <article
-        className={`post-enter post-shell relative border-b border-app ${size === "large" ? "py-4 post-shell-featured" : "py-3"} transition-colors hover:bg-[rgba(255,255,255,0.025)] ${announcementTone} ${closeTone} ${selfTone} ${actionMenuOpen ? "z-40 relative" : "z-0"} ${linkToThread ? "cursor-pointer" : ""}`}
+        className={`post-enter post-shell craft-lift relative border-b border-app ${size === "large" ? "py-4 post-shell-featured" : "py-3"} transition-colors hover:bg-[rgba(255,255,255,0.025)] ${announcementTone} ${closeTone} ${selfTone} ${actionMenuOpen ? "z-40 relative" : "z-0"} ${linkToThread ? "cursor-pointer" : ""}`}
         style={{ "--enter-delay": `${enterDelay}ms` } as React.CSSProperties}
         onClick={handleArticleClick}
         onKeyDown={handleArticleKeyDown}
@@ -1057,8 +1070,9 @@ export default function PostCard({
                 </span>
               )}
               <div className={`relative ${showRepostMenu ? "z-30" : ""}`}>
-                <button type="button" onClick={(e) => { e.stopPropagation(); const next = !showRepostMenu; if (next) setRepostMenuPlacement(computeMenuPlacement(e.currentTarget)); setShowRepostMenu(next); setShowShareMenu(false); setShowMoreMenu(false); }} className={`icon-action hover:text-[var(--action-repost)] ${reposted ? "text-[var(--action-repost)]" : ""}`} style={{ "--hover-bg": "var(--action-repost-bg)" } as React.CSSProperties}>
-                  <Repeat2 size={18} />
+                <button type="button" onClick={(e) => { e.stopPropagation(); const next = !showRepostMenu; if (next) setRepostMenuPlacement(computeMenuPlacement(e.currentTarget)); setShowRepostMenu(next); setShowShareMenu(false); setShowMoreMenu(false); }} className={`repost-btn icon-action hover:text-[var(--action-repost)] ${reposted ? "text-[var(--action-repost)]" : ""} ${justReposted ? "just-reposted" : ""}`} style={{ "--hover-bg": "var(--action-repost-bg)" } as React.CSSProperties}>
+                  <span className="repost-icon"><Repeat2 size={18} /></span>
+                  <span className="burst-ring" />
                   <PostEngagementDetails postId={post.id} initialTab="reposts" count={rpCount} />
                 </button>
                 {showRepostMenu && (

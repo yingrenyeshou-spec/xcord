@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { getToken } from "next-auth/jwt";
 import type { NextRequest } from "next/server";
+import { isPublicInvitePath } from "@/lib/reserved-paths";
 
 // ログイン(=アカウント登録済み)していないユーザーは、サイトのどこを開いても
 // 必ずログイン/新規登録画面に誘導する。ログアウト時も同様。
@@ -74,6 +75,15 @@ export async function middleware(req: NextRequest) {
   const isPublicPage = PUBLIC_PATHS.some((p) => pathname === p || pathname.startsWith(p + "/"));
   const isPublicApi = PUBLIC_API_PREFIXES.some((p) => pathname.startsWith(p));
   if (isPublicPage || isPublicApi) return NextResponse.next();
+
+  // 招待リンクの OGP: X / Discord / LINE のクローラは Cookie を持たないため、
+  // ここで素通りさせないと /login へリダイレクトされてプレビューが出ない。
+  // 対象は GET/HEAD の /invite/[code] と短縮リンク /[code] (予約語以外) のみ。
+  // 着地ページは (main) の外にあり認証シェルを通らない。参加処理
+  // (POST /api/invites/[code]) は従来通りこの下の認証チェックが守る。
+  if ((req.method === "GET" || req.method === "HEAD") && isPublicInvitePath(pathname)) {
+    return NextResponse.next();
+  }
 
   // CSRF チェック: 非 GET の /api/* で Origin/Referer が自サイトと違うものは 403。
   if (

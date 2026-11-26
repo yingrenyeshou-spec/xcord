@@ -16,6 +16,14 @@
 // 過去週分も一覧に出す。シーズン（12週間）が終わったら新しいシーズンとして
 // ウィークリーをリセットする。xcord にはシーズンの区切りがないため、
 // シーズン開始日（月曜）を保存し、12週間を1シーズンとして扱う。
+// パーティアシスト（1902 #3）：クエスト画面でクエストを1件だけ指定でき、
+// 指定したクエストにはデュオ／スクワッドの味方ボットのキル・ダメージも
+// 進捗として数える。指定は保存データの partyAssistQuestId に保持する
+// （ローカル保存・再訪時に維持）。注意：本家はフィル（マッチメイキングで
+// 補充された味方）を対象外としているが、xcord の味方は全員ボット＝
+// フィル相当のため、これは本家より緩い簡易版になる（フレンドとの
+// パーティ機能がない現状の暫定対応）。本家通りにするならまずフレンドとの
+// パーティが必要。
 // SSR 安全。
 
 import { mulberry32 } from "./fortniteTypes";
@@ -390,6 +398,45 @@ export function getSeasonInfo(date: Date = new Date()): {
   return { seasonIndex: save.seasonIndex, seasonStart, seasonEnd, weeksLeft };
 }
 
+/**
+ * パーティアシストに指定中のクエストの id（1902 #3）。未指定は null。
+ * 指定したクエストは1件だけで、デュオ／スクワッドの味方ボットの
+ * キル・ダメージも進捗に数える（applyMatchToQuests・previewQuestProgress）。
+ * 保存された id が現在有効なクエストでなくなっていたら（日替わり・
+ * シーズン切替などで一覧から消えた場合）未指定扱いにする。
+ * 注意：本家はフィル（マッチメイキングで補充された味方）を対象外として
+ * いるが、xcord の味方は全員ボット＝フィル相当のため、これは本家より
+ * 緩い簡易版になる（フレンドとのパーティ機能がない現状の暫定対応）。
+ */
+export function getPartyAssistQuestId(date: Date = new Date()): string | null {
+  const save = loadSave(date);
+  const id = save.partyAssistQuestId;
+  if (!id) return null;
+  const active = getActiveQuests(date);
+  return active.some((q) => q.def.id === id) ? id : null;
+}
+
+/**
+ * パーティアシストの指定・解除・切替（1902 #3）。
+ * id を渡すとそのクエストをアシスト対象にする（既に別のクエストを指定
+ * していても置き換える。指定できるのは1件だけ）。null を渡すと解除する。
+ * 有効なクエスト（現在の一覧にあるもの）以外は指定できず false を返す。
+ * 指定はローカルに保存し、再訪時に維持される。
+ */
+export function setPartyAssistQuestId(
+  id: string | null,
+  date: Date = new Date(),
+): boolean {
+  if (id !== null) {
+    const active = getActiveQuests(date);
+    if (!active.some((q) => q.def.id === id)) return false;
+  }
+  const save = loadSave(date);
+  save.partyAssistQuestId = id;
+  saveSave(save);
+  return true;
+}
+
 interface QuestSave {
   date: string;
   /** シーズン開始日（月曜）の YYYY-MM-DD。 */
@@ -400,6 +447,11 @@ interface QuestSave {
   claimed: string[];
   /** 週ごとのウィークリークエストのスナップショット（週キー → def 配列）。 */
   weeklyHistory: Record<string, QuestDef[]>;
+  /**
+   * パーティアシストに指定したクエストの id（1902 #3）。1件だけ。
+   * 未指定は null。指定はローカルに保存し、再訪時に維持される。
+   */
+  partyAssistQuestId: string | null;
 }
 
 function saveSave(save: QuestSave): void {
@@ -429,6 +481,7 @@ function loadSave(today: Date): QuestSave {
     progress: {},
     claimed: [],
     weeklyHistory: {},
+    partyAssistQuestId: null,
   };
   if (typeof localStorage === "undefined") return fallback;
   try {
@@ -480,6 +533,10 @@ function loadSave(today: Date): QuestSave {
       progress,
       claimed,
       weeklyHistory,
+      partyAssistQuestId:
+        typeof parsed.partyAssistQuestId === "string"
+          ? parsed.partyAssistQuestId
+          : null,
     };
     // 旧形式の移行：週スコープなしのウィークリー id（`weekly-<種別>-<目標>`）
     // は保存日の週のものとして週スコープ付き id に付け替える。連鎖の id
@@ -579,6 +636,18 @@ export interface QuestMatchStats {
   placement: number;
   survivalTime: number;
   distanceTraveled: number;
+  /**
+   * パーティアシスト（1902 #3）：デュオ／スクワッドの味方ボットの
+   * キル数・与ダメージの合計。指定したクエスト（アシスト対象）にだけ
+   * 自分の数値に加算して進捗を数える。未指定は 0 扱い。
+   * 注意：本家はフィル（マッチメイキングで補充された味方）を対象外と
+   * しているが、xcord の味方は全員ボット＝フィル相当のため、これは
+   * 本家より緩い簡易版になる（フレンドとのパーティ機能がない現状の
+   * 暫定対応）。
+   */
+  teammateKills?: number;
+  /** パーティアシスト用の味方ボットの与ダメージ合計（上記と同じ扱い）。 */
+  teammateDamageDealt?: number;
 }
 
 /** クエスト種別ごとの 1試合分の進捗量。placement はトップ10入賞回数。 */
@@ -613,12 +682,36 @@ function grantQuestReward(def: QuestDef, save: QuestSave): void {
 }
 
 /**
+ * パーティアシスト対象のクエスト用の実効戦績（1902 #3）。
+ * アシスト対象のクエストだけ、自分のキル・ダメージに味方ボットの
+ * キル・ダメージを加算する。順位・生存時間・移動距離・試合数は
+ * 味方の分を数えない（本家もキル・ダメージ系が対象の中心で、
+ * 順位などは自分の戦績で決まるため）。
+ */
+function effectiveStatsFor(
+  questId: string,
+  assistId: string | null,
+  stats: QuestMatchStats,
+): QuestMatchStats {
+  if (questId !== assistId) return stats;
+  return {
+    ...stats,
+    kills:
+      stats.kills + Math.max(0, Math.floor(stats.teammateKills ?? 0)),
+    damageDealt:
+      stats.damageDealt + Math.max(0, stats.teammateDamageDealt ?? 0),
+  };
+}
+
+/**
  * 1試合分の戦績をクエスト進捗に加算する。
  * 新たに達成したクエストの def を返す。
  * 達成したクエストの報酬はその場で自動付与する（2302 #4：本家は
  * 達成と同時に付与され、受け取り忘れで消えることはない）。
  * 段階連鎖のクエストは現在の段階だけが進み、達成すると次の段階が
  * 次の getActiveQuests から現れる（2302 #2）。
+ * パーティアシスト（1902 #3）：指定したクエストには味方ボットの
+ * キル・ダメージも加算する。
  */
 export function applyMatchToQuests(
   stats: QuestMatchStats,
@@ -626,11 +719,15 @@ export function applyMatchToQuests(
 ): QuestDef[] {
   const active = getActiveQuests(date);
   const save = loadSave(date);
+  const assistId = getPartyAssistQuestId(date);
   const newlyDone: QuestDef[] = [];
   let changed = false;
   for (const q of active) {
     if (q.claimed || q.done) continue;
-    const delta = deltaFor(q.def.kind, stats);
+    const delta = deltaFor(
+      q.def.kind,
+      effectiveStatsFor(q.def.id, assistId, stats),
+    );
     if (delta <= 0) continue;
     const next = Math.min(q.progress + delta, q.def.target);
     if (next !== q.progress) {
@@ -646,6 +743,62 @@ export function applyMatchToQuests(
   }
   if (changed) saveSave(save);
   return newlyDone;
+}
+
+/**
+ * 試合中のクエスト進捗プレビュー（1502 #7・方式(a)）。
+ * 現在の戦績 stats から各クエストの「この試合の進捗を加えた場合の進捗・
+ * 達成可否」を計算するだけの純粋関数。保存・XP付与は一切しない
+ * （付与は従来通り試合終了時の applyMatchToQuests が1回だけ行う）。
+ * そのため試合中にこの関数を毎フレーム呼んでも二重付与は起きない。
+ * 注意：
+ * - "matches" は試合が終わるまで加算されない（試合開始直後に達成扱いに
+ *   なるのを防ぐため、プレビューでは delta 0 とする）。
+ * - "placement" は呼び出し側が渡す stats.placement に依存する。試合中は
+ *   生存者数（＝現在の順位の上限）を渡すと、トップ10確定の瞬間に達成扱い
+ *   になる（生存者10人なら最悪でも10位のため正しい）。
+ * - 既に達成済み（done）・受取済み（claimed）のクエストは newlyDone に
+ *   ならない。呼び出し側は newlyDone の id を通知済み集合で管理し、
+ *   達成の瞬間に1回だけトースト＋達成音を出すこと。
+ */
+export function previewQuestProgress(
+  stats: QuestMatchStats,
+  date: Date = new Date(),
+): {
+  def: QuestDef;
+  progress: number;
+  previewProgress: number;
+  done: boolean;
+  previewDone: boolean;
+  newlyDone: boolean;
+}[] {
+  const active = getActiveQuests(date);
+  // パーティアシスト（1902 #3）：プレビューでも指定クエストには味方ボット
+  // のキル・ダメージを加算する（試合終了時の applyMatchToQuests と同じ扱い）。
+  const assistId = getPartyAssistQuestId(date);
+  return active.map((q) => {
+    // matches は試合終了時にしか確定しないためプレビューでは進めない。
+    const delta =
+      q.def.kind === "matches"
+        ? 0
+        : deltaFor(
+            q.def.kind,
+            effectiveStatsFor(q.def.id, assistId, stats),
+          );
+    const previewProgress = Math.min(
+      q.progress + Math.max(0, delta),
+      q.def.target,
+    );
+    const previewDone = previewProgress >= q.def.target;
+    return {
+      def: q.def,
+      progress: q.progress,
+      previewProgress,
+      done: q.done,
+      previewDone,
+      newlyDone: !q.done && !q.claimed && previewDone,
+    };
+  });
 }
 
 /**

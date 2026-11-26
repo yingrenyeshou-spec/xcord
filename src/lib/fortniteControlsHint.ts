@@ -1,0 +1,62 @@
+// 操作方法ヒント（FortniteControlsHint）の表示ロジック（純粋関数）。
+// Team A 2026-11-26。タイマー等の副作用は持たない。FortniteGame.tsx
+// への統合パッチと共通の仕様で、プローブはこのファイルだけを対象にする。
+// 仕様：
+// - ロビーでは常時表示する。
+// - 試合（バス／プレイ中）では表示開始から CONTROLS_HINT_AUTO_HIDE_MS
+//   （約6秒）で自動で消える。Hキー／「？」ボタンでの再表示は
+//   表示開始時刻をリセットする（＝再表示からも約6秒で消える）。
+// - ポーズ／勝敗画面では表示しない。
+// - Hキー（KeyH）は既定のキー配置では回復（heal: "KeyH"、
+//   src/lib/fortniteSettings.ts）に割り当て済みで、H を押すと
+//   回復が発動する（FortniteGame.tsx の pressCode）。そのため H は、
+//   ユーザーが回復を別キーへ移して H が空いた場合にのみ
+//   ヒント再表示キーとして使える。既定配置では「？」ボタンが再表示手段。
+// - Hキーは「再表示のみ」で「表示／非表示のトグル」ではない。
+//   FortniteGame.tsx の onKeyDown は [] 依存の useEffect で一度だけ
+//   登録されるため、その中で表示 state を読むと古い値になる。
+//   そのため Hキー側は state を読まず、再表示（表示＋タイマー組直し）
+//   だけを行う。消すのは自動タイマーに任せる。
+
+/** 操作方法ヒントが自動で消えるまでの時間（ミリ秒）。約6秒。 */
+export const CONTROLS_HINT_AUTO_HIDE_MS = 6000;
+
+/** ヒント再表示キー（Hキー）。 */
+export const CONTROLS_HINT_TOGGLE_CODE = "KeyH";
+
+export type ControlsHintScreen =
+  | "lobby"
+  | "bus"
+  | "playing"
+  | "paused"
+  | "victory"
+  | "defeat";
+
+export interface ControlsHintState {
+  screen: ControlsHintScreen;
+  /** ヒントが表示され始めてからの経過ミリ秒（試合開始 or Hキー／「？」ボタンでの再表示起点）。 */
+  elapsedMsSinceShown: number;
+}
+
+/** 操作方法ヒントを表示すべきかを返す。 */
+export function resolveControlsHintVisible(state: ControlsHintState): boolean {
+  if (state.screen === "lobby") return true;
+  if (state.screen !== "bus" && state.screen !== "playing") return false;
+  return state.elapsedMsSinceShown < CONTROLS_HINT_AUTO_HIDE_MS;
+}
+
+/**
+ * code がヒント再表示キーとして使えるかを返す。
+ * Hキー（KeyH）が何らかのアクションに割り当てられている間は
+ * false（そのアクションを優先する）。boundCodes には
+ * settings.keys の値一覧（Object.values(settings.keys)）を渡す。
+ */
+export function isControlsHintToggleKey(
+  code: string,
+  boundCodes: readonly string[],
+): boolean {
+  return (
+    code === CONTROLS_HINT_TOGGLE_CODE &&
+    !boundCodes.includes(CONTROLS_HINT_TOGGLE_CODE)
+  );
+}

@@ -370,6 +370,8 @@ export const IVE_RHYTHM_SONGS: RhythmSong[] = [
   { id: "ive-bang-bang", group: "ive", title: "BANG BANG", bpm: 152, durationSec: 178, audioFile: "/ive-audio/bang-bang.opus.b64" },
   { id: "ive-blackhole", group: "ive", title: "BLACKHOLE", bpm: 126, durationSec: 194, audioFile: "/ive-audio/blackhole.opus.b64" },
   { id: "ive-fireworks", group: "ive", title: "Fireworks", bpm: 132, durationSec: 180, audioFile: "/ive-audio/fireworks.opus.b64" },
+  { id: "ive-mine", group: "ive", title: "Mine", bpm: 129, durationSec: 190, audioFile: "/ive-audio/mine.opus.b64" },
+  { id: "ive-off-the-record", group: "ive", title: "Off The Record", bpm: 108, durationSec: 189, audioFile: "/ive-audio/off-the-record.opus.b64" },
 ];
 
 /** NewJeans の曲。原曲音源が public/newjeans-audio/ に入ったらここに追加する。
@@ -588,6 +590,7 @@ export const LESSERA_RHYTHM_SONGS: RhythmSong[] = [
   { id: "lessera-different", group: "lessera", title: "DIFFERENT", bpm: 111, durationSec: 142, audioFile: "/lessera-audio/different.opus.b64" },
   { id: "lessera-made-my-night", group: "lessera", title: "Made My Night", bpm: 124, durationSec: 126, audioFile: "/lessera-audio/made-my-night.opus.b64" },
   { id: "lessera-ash", group: "lessera", title: "Ash", bpm: 112, durationSec: 198, audioFile: "/lessera-audio/ash.opus.b64" },
+  { id: "lessera-star-signs", group: "lessera", title: "Star Signs", bpm: 117, durationSec: 161, audioFile: "/lessera-audio/star-signs.opus.b64" },
 ];
 
 /** INMU KING / YAJU-MC の曲。原曲音源は public/inmuking-audio/ にある。 */
@@ -810,6 +813,8 @@ const RHYTHM_DATA_FIXES: Record<string, { durationSec?: number; offsetMs?: numbe
   "riize-insomnia": { durationSec: 187, offsetMs: 1261 },
   "ive-blackhole": { durationSec: 188, offsetMs: 200 },
   "ive-fireworks": { durationSec: 175, offsetMs: 660 },
+  "ive-mine": { durationSec: 189, offsetMs: 400 },
+  "ive-off-the-record": { durationSec: 185, offsetMs: 400 },
   "h2h-baby-steps": { durationSec: 167, offsetMs: 2300 },
   "h2h-next-chapter": { durationSec: 169, offsetMs: 1600 },
   "aespa-lemonade": { durationSec: 185, offsetMs: 100 },
@@ -827,6 +832,7 @@ const RHYTHM_DATA_FIXES: Record<string, { durationSec?: number; offsetMs?: numbe
   "lessera-easy": { durationSec: 164, offsetMs: 244 },
   "lessera-crazy": { durationSec: 163, offsetMs: 195 },
   "lessera-hot": { durationSec: 143, offsetMs: 190 },
+  "lessera-star-signs": { durationSec: 156, offsetMs: 200 },
   "ateez-bad": { durationSec: 153, offsetMs: 154 },
   "ateez-bouncy": { durationSec: 184, offsetMs: 2000 },
   "ateez-crazy-form": { durationSec: 200, offsetMs: 5716 },
@@ -1969,7 +1975,9 @@ export const CHORUS_START_SEC: Record<string, number> = {
   "ive-kitsch": 173.5,
   "ive-looks-can-kill": 119.0,
   "ive-love-dive": 151.0,
+  "ive-mine": 155.5,
   "ive-mirror-mirror": 111.0,
+  "ive-off-the-record": 152.5,
   "ive-rebel-heart": 101.0,
   "ive-snakeskin": 175.0,
   "ive-tko": 67.0,
@@ -2007,6 +2015,7 @@ export const CHORUS_START_SEC: Record<string, number> = {
   "lessera-smart": 146.5,
   "lessera-sour-grapes": 122.5,
   "lessera-spaghetti": 150.5,
+  "lessera-star-signs": 122.5,
   "lessera-unforgiven": 162.0,
   "little-monster": 83.0,
   "love-older-you": 102.5,

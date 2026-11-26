@@ -344,14 +344,31 @@ export function createWorld(seed: number): World {
       // プロップHP（1502項目10）：収穫対象（木・岩・車）だけHPを持つ。
       const propHp =
         kind === "tree" ? 150 : kind === "rock" ? 150 : kind === "car" ? 200 : undefined;
+      const scale = scaleLo + rng() * (scaleHi - scaleLo);
+      // 収穫量（1102 #6）：1ヒット50ダメージで木150=3ヒット・岩150=3ヒット・
+      // 車200=4ヒット。木は大きさで分ける（小さい木 9/ヒット=27≒28／
+      // 大きい木 16/ヒット=48。SypherPK実測：小さい木28・大きい木48）。
+      // 車は 7/ヒット=28≒29（同実測：車29。旧15/ヒット=60は約2倍）。
+      // 境界 scale 1.1 は木の生成範囲 0.8〜1.4 の中央値。岩は出典なしのため
+      // 10/ヒット=30のまま変更しない。
+      const effHarvestAmount =
+        kind === "tree"
+          ? scale < 1.1
+            ? 9
+            : 16
+          : kind === "car"
+            ? 7
+            : harvestAmount;
       props.push({
         kind,
         x,
         z,
         y: heightAt(x, z),
-        scale: scaleLo + rng() * (scaleHi - scaleLo),
+        scale,
         rotY: rng() * Math.PI * 2,
-        ...(harvestMaterial ? { harvestMaterial, harvestAmount } : {}),
+        ...(harvestMaterial
+          ? { harvestMaterial, harvestAmount: effHarvestAmount }
+          : {}),
         ...(propHp !== undefined ? { hp: propHp, maxHp: propHp } : {}),
       });
       placed++;
@@ -359,8 +376,8 @@ export function createWorld(seed: number): World {
   };
   // 合計 222 個（上限 250 個以下）。木 120 / 岩 40 / 車 12 / 低木 50。
   // プロップHP（1502項目10）：木150・岩150・車200。収穫1ヒットで50減り、
-  // 0になると壊れて消える（木=3ヒットで30素材・岩=3ヒットで30素材・
-  // 車=4ヒットで60素材）。低木は収穫対象外のためHPなし。
+  // 0になると壊れて消える（木=3ヒットで27（小）/48（大）・岩=3ヒットで30素材・
+  // 車=4ヒットで28素材。1102 #6）。低木は収穫対象外のためHPなし。
   placeProps("tree", 120, 0.8, 1.4, "wood", 10, 4);
   placeProps("rock", 40, 0.7, 1.6, "brick", 10, 4);
   placeProps("car", 12, 0.9, 1.1, "metal", 15, 6);

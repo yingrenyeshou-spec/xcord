@@ -3,6 +3,8 @@
 import { useEffect, useState } from "react";
 import { pickTicTacToeMove, type CpuLevel } from "@/lib/gameAi";
 import { reportGameResult } from "@/lib/gameStats";
+// サイトの工夫ラウンド B班 (2026-11-26 再開): 人間のプレイヤーが勝ったときだけ紙吹雪。
+import { Confetti } from "./CraftBits";
 import CpuLevelPicker from "./CpuLevelPicker";
 
 type Mark = "○" | "×";
@@ -336,7 +338,9 @@ export default function TicTacToe() {
 
       {/* 結果セレブレーション */}
       {over && (
-        <div className="ttt-card-in mt-3 rounded-3xl border border-amber-300/30 bg-gradient-to-br from-violet-500/25 to-pink-500/25 p-4 text-center">
+        <div className="ttt-card-in relative mt-3 overflow-hidden rounded-3xl border border-amber-300/30 bg-gradient-to-br from-violet-500/25 to-pink-500/25 p-4 text-center">
+          {/* B班: 人間のプレイヤーが勝ったときだけ紙吹雪 (CPUの勝ち・引き分けでは出ない)。 */}
+          {resultEmoji === "🏆" && <Confetti count={16} />}
           <div className="text-4xl leading-none">{resultEmoji}</div>
           <div className="mt-2 text-xl font-black">{resultText}</div>
           <p className="mt-1 text-xs text-white/60">{resultSub}</p>

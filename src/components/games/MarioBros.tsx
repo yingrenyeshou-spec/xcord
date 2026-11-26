@@ -2,6 +2,10 @@
 
 import { useCallback, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { reportGameResult } from "@/lib/gameStats";
+// サイトの工夫ラウンド B班 (2026-11-26 再開): タイトル文字ポップ・クリア時の紙吹雪・スコアのカウントアップ。
+import { Confetti, CountUp } from "./CraftBits";
+import { useFullscreen } from "@/lib/useFullscreen";
+import FullscreenButton from "@/components/FullscreenButton";
 import type { MarioCoopSession } from "@/lib/marioCoopNet";
 import {
   TILE,
@@ -6759,6 +6763,11 @@ export default function MarioBros({
   onOpenCoopLobby?: () => void;
 }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  // フルスクリーン (B班 2026-11-26): ゲーム画面全体を対象にする。
+  // Fキー切り替えはフック内蔵 (enableFKey 既定 true)。KeyF はマリオの
+  // 操作キー (矢印・WASD・Space・X・Shift・KeyP ポーズ) と衝突しない。
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+  const { isFullscreen, isSupported, toggle: toggleFullscreen } = useFullscreen(wrapRef);
   const worldRef = useRef<World | null>(null);
   const phaseRef = useRef<Phase>("title");
   const [phase, setPhaseState] = useState<Phase>("title");
@@ -7815,7 +7824,7 @@ export default function MarioBros({
   };
 
   return (
-    <div className="mx-auto w-full max-w-3xl">
+    <div ref={wrapRef} className="mx-auto w-full max-w-3xl">
       <div className="rounded-2xl border border-white/10 bg-slate-900/80 p-3 text-white shadow-lg">
         {/* HUD (数値は幅を固定して、増減してもレイアウトが動かない) */}
         <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-sm">
@@ -7875,6 +7884,8 @@ export default function MarioBros({
             >
               タイトル
             </button>
+            {/* フルスクリーン (B班 2026-11-26): HUD 右端。Fキーでも切り替え可。 */}
+            <FullscreenButton isFullscreen={isFullscreen} isSupported={isSupported} onToggle={toggleFullscreen} />
           </div>
         </div>
 
@@ -7906,8 +7917,13 @@ export default function MarioBros({
           {phase === "title" && (
             <div className="absolute inset-0 overflow-y-auto bg-black/55">
               <div className="m-auto flex min-h-full w-full flex-col items-center justify-center gap-2 p-3 text-center">
-                <h2 className="text-3xl font-black tracking-wide text-yellow-300 drop-shadow">
-                  マリオブラザーズ
+                {/* B班: タイトル文字が1文字ずつ弾んで現れる (craft-title-letter。色は従来の黄色のまま)。 */}
+                <h2 className="text-3xl font-black tracking-wide text-yellow-300 drop-shadow" aria-label="マリオブラザーズ">
+                  {"マリオブラザーズ".split("").map((ch, i) => (
+                    <span key={i} className="craft-title-letter" style={{ animationDelay: `${i * 60}ms` }} aria-hidden="true">
+                      {ch}
+                    </span>
+                  ))}
                 </h2>
                 <p className="text-sm text-white/85">
                   8ワールド・全{MARIO_LEVELS.length}ステージを駆け抜けよう！敵を踏んで、コインを集めて、旗を目指せ。城ではクッパを倒そう！全クリすると9ワールドが開くよ！
@@ -8223,6 +8239,8 @@ export default function MarioBros({
 
           {phase === "clear" && clearInfo && (
             <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-black/55 text-center">
+              {/* B班: クリア時は紙吹雪 (1回だけ落下)。 */}
+              <Confetti />
               <h2 className="text-3xl font-black text-yellow-300">
                 {clearInfo.trueClear
                   ? "🌟 真の全クリ！ピーチ姫を救った！"
@@ -8242,7 +8260,9 @@ export default function MarioBros({
               <div className="text-sm leading-relaxed">
                 <p>旗の高さボーナス: +{clearInfo.heightBonus}</p>
                 <p>タイムボーナス: +{clearInfo.timeBonus}</p>
-                <p className="mt-1 text-lg font-bold">スコア: {clearInfo.total}</p>
+                <p className="mt-1 text-lg font-bold">
+                  スコア: <CountUp value={clearInfo.total} />
+                </p>
               </div>
               {coop && coopRole === "guest" ? (
                 <p className="rounded-xl bg-white/10 px-6 py-2 font-black text-white/80">
@@ -8266,7 +8286,9 @@ export default function MarioBros({
           {phase === "gameover" && (
             <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-black/60 text-center">
               <h2 className="text-3xl font-black text-red-400">ゲームオーバー</h2>
-              <p className="text-sm">スコア: {gameOverScore}</p>
+              <p className="text-sm">
+                スコア: <CountUp value={gameOverScore} />
+              </p>
               <div className="flex gap-2">
                 {coop && coopRole === "guest" ? (
                   <p className="text-sm font-bold text-white/80">ホストが進めます…</p>

@@ -334,6 +334,10 @@ function OfficialVideoItem({
   const [src, setSrc] = useState<string | null>(() => OFFICIAL_BLOB_URLS.get(video.file) ?? null);
   const [failed, setFailed] = useState(false);
   const [loading, setLoading] = useState(false);
+  // 2026-11-26 1141 #6: 再試行用のカウンタ。effect の依存配列に入れ、
+  // 増やすことで再取得を走らせる (FAILED から消しただけでは effect が
+  // 再走しないため)。
+  const [retryCount, setRetryCount] = useState(0);
   const [paused, setPaused] = useState(false);
   const [progress, setProgress] = useState(0);
   const [duration, setDuration] = useState<number | null>(null);
@@ -374,7 +378,17 @@ function OfficialVideoItem({
     return () => {
       cancelled = true;
     };
-  }, [active, video.file, src]);
+  }, [active, video.file, src, retryCount]);
+
+  // 2026-11-26 1141 #6: 失敗表示の「再試行」ボタン用。FAILED から消し、
+  // failed を戻して effect を再走させる (再試行中は loading 表示が出る)。
+  // キャッシュ済み Blob URL がある場合は effect が再 fetch せずに使う
+  // (既存の挙動はそのまま)。
+  const retryLoad = () => {
+    OFFICIAL_BLOB_FAILED.delete(video.file);
+    setFailed(false);
+    setRetryCount((c) => c + 1);
+  };
 
   // 画面に入っている間だけ再生し、外れたら止める。
   useEffect(() => {
@@ -455,7 +469,16 @@ function OfficialVideoItem({
       ) : (
         <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black px-6 text-center">
           {failed ? (
-            <span className="text-sm text-white/60">動画を読み込めませんでした</span>
+            <span className="flex flex-col items-center gap-3">
+              <span className="text-sm text-white/60">動画を読み込めませんでした</span>
+              <button
+                type="button"
+                onClick={retryLoad}
+                className="rounded-full border border-white/40 px-4 py-1.5 text-xs text-white hover:bg-white/10"
+              >
+                再試行
+              </button>
+            </span>
           ) : (
             <>
               <span className="rounded bg-red-600 px-1.5 py-0.5 text-[11px] font-bold text-white">公式</span>

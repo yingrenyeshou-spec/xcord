@@ -202,6 +202,11 @@ export interface LootItem {
   pos: Vec3;
   /** 宝箱・補給物資から出たものか。 */
   fromChest: boolean;
+  /**
+   * 武器ルートの残弾（1102 #3）。プレイヤーが落とした武器だけが持つ。
+   * 未設定 = 満タン扱い（宝箱・床ルート・古いセーブ由来の互換フォールバック）。
+   */
+  ammoInMag?: number;
 }
 
 export type PropKind = "tree" | "rock" | "car" | "house" | "bush";
@@ -980,6 +985,7 @@ export type SoundName =
   | "shot-smg"
   | "shot-sniper"
   | "shot-pistol"
+  | "whiz"
   | "hit"
   | "headshot"
   | "kill"
@@ -996,6 +1002,8 @@ export type SoundName =
   | "storm-warning"
   | "storm-tick"
   | "victory"
+  | "quest-complete"
+  | "level-up-fanfare"
   | "bus"
   | "click"
   | "reload"
@@ -1017,6 +1025,8 @@ export type SoundName =
   | "emote-wave"
   | "weapon-equip"
   | "heal-use"
+  | "heal-bandage"
+  | "heal-drink"
   | "revive"
   | "reboot-horn"
   | "launchpad"
