@@ -50,6 +50,8 @@ export const ATEEZ_SONGS: IllitSong[] = [
   s("ateez-bouncy", "BOUNCY (K-HOT CHILLI PEPPERS)", "THE WORLD EP.2 : OUTLAW", 2023, "G minor (推定)", 100, 187, "/ateez-audio/bouncy.opus.b64", "/ateez-audio/bouncy.jpg"),
   s("ateez-drip", "Drip", "GOLDEN HOUR : Part.6", 2026, "G minor (推定)", 158, 182, "/ateez-audio/drip.opus.b64", "/ateez-audio/drip.jpg"),
   s("ateez-lemon-drop", "Lemon Drop", "GOLDEN HOUR: Part.3", 2025, "A minor (推定)", 104, 179, "/ateez-audio/lemon-drop.opus.b64", "/ateez-audio/lemon-drop.jpg"),
+  s("ateez-crazy-form", "Crazy Form", "THE WORLD EP.FIN : WILL", 2023, "F major (推定)", 79, 209, "/ateez-audio/crazy-form.opus.b64", "/ateez-audio/crazy-form.jpg", 1),
+  s("ateez-work", "WORK", "GOLDEN HOUR : Part.1", 2024, "F major (推定)", 100, 181, "/ateez-audio/work.opus.b64", "/ateez-audio/work.jpg", 1),
 ];
 
 // 推定メモ (クロマ推定で、出典が見つからず表示用の推定値を使っている曲):

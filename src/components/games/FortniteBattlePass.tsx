@@ -7,37 +7,60 @@ import { RARITY_COLORS } from "@/lib/fortniteTypes";
 import { getSkinById } from "@/lib/fortniteCosmetics";
 import { getVCoinBalance } from "@/lib/fortniteCurrency";
 import {
-  BP_PAGES,
   BP_SEASON_NAME,
   BP_TIERS,
+  MAIN_REWARD_STAR_COST,
   XP_PER_TIER,
+  claimBonusReward,
   claimTierReward,
+  equipBattlePassReward,
   getBattlePassPages,
   getBattlePassProgress,
   getBattlePassRewards,
+  getBonusClaimBlockReason,
+  getBonusRewards,
   getPageUnlockLabel,
   getTierClaimBlockReason,
+  isBonusPageUnlocked,
+  isBonusRewardClaimable,
   isTierClaimable,
+  type BattlePassBonusReward,
   type BattlePassPageStatus,
   type BattlePassReward,
 } from "@/lib/fortniteBattlePass";
 import FortniteSkinFigure from "./FortniteSkinFigure";
 
+/** 受け取り直後の報酬（「装備する」ボタン用）。 */
+type LastClaimed =
+  | { kind: "tier"; reward: BattlePassReward }
+  | { kind: "bonus"; reward: BattlePassBonusReward };
+
 export default function FortniteBattlePass(): React.JSX.Element {
   const [xp, setXp] = useState(0);
   const [tier, setTier] = useState(1);
+  const [level, setLevel] = useState(1);
+  const [battleStars, setBattleStars] = useState(0);
   const [claimedTiers, setClaimedTiers] = useState<number[]>([]);
+  const [claimedBonus, setClaimedBonus] = useState<string[]>([]);
   const [rewards, setRewards] = useState<BattlePassReward[]>([]);
+  const [bonusRewards, setBonusRewards] = useState<BattlePassBonusReward[]>([]);
+  const [bonusUnlocked, setBonusUnlocked] = useState(false);
   const [pages, setPages] = useState<BattlePassPageStatus[]>([]);
   const [balance, setBalance] = useState(0);
   const [message, setMessage] = useState("");
+  const [lastClaimed, setLastClaimed] = useState<LastClaimed | null>(null);
 
   const refresh = useCallback(() => {
     const p = getBattlePassProgress();
     setXp(p.xp);
     setTier(p.tier);
+    setLevel(p.level);
+    setBattleStars(p.battleStars);
     setClaimedTiers(p.claimedTiers);
+    setClaimedBonus(p.claimedBonus);
     setRewards(getBattlePassRewards());
+    setBonusRewards(getBonusRewards());
+    setBonusUnlocked(isBonusPageUnlocked(p));
     setPages(getBattlePassPages());
     setBalance(getVCoinBalance());
   }, []);
@@ -48,15 +71,44 @@ export default function FortniteBattlePass(): React.JSX.Element {
 
   const handleClaim = (t: number) => {
     if (claimTierReward(t)) {
+      const reward = getBattlePassRewards().find((r) => r.tier === t);
       setMessage(`ティア ${t} の報酬を受け取りました！`);
+      setLastClaimed(reward ? { kind: "tier", reward } : null);
     } else {
       setMessage(getTierClaimBlockReason(t) ?? "受け取れませんでした");
+      setLastClaimed(null);
     }
     refresh();
   };
 
-  const xpInTier = tier >= BP_TIERS ? XP_PER_TIER : xp - (tier - 1) * XP_PER_TIER;
-  const xpPct = Math.min(100, Math.max(0, (xpInTier / XP_PER_TIER) * 100));
+  const handleBonusClaim = (id: string) => {
+    if (claimBonusReward(id)) {
+      const reward = getBonusRewards().find((r) => r.id === id);
+      setMessage(`ボーナス報酬「${reward?.label ?? id}」を受け取りました！`);
+      setLastClaimed(reward ? { kind: "bonus", reward } : null);
+    } else {
+      setMessage(getBonusClaimBlockReason(id) ?? "受け取れませんでした");
+      setLastClaimed(null);
+    }
+    refresh();
+  };
+
+  // 0902 #10（バトルパス側）：受け取り直後にその場で装備する。
+  const handleEquip = () => {
+    if (!lastClaimed) return;
+    if (equipBattlePassReward(lastClaimed.reward)) {
+      setMessage(`「${lastClaimed.reward.label}」を装備しました！`);
+    } else {
+      setMessage("装備できませんでした（Vコインなど装備対象のない報酬です）");
+    }
+    setLastClaimed(null);
+  };
+
+  const xpInLevel = xp - (level - 1) * XP_PER_TIER;
+  const xpPct = Math.min(100, Math.max(0, (xpInLevel / XP_PER_TIER) * 100));
+  const progressArg = { tier, claimedTiers, battleStars };
+  const bonusProgressArg = { claimedTiers, claimedBonus, battleStars };
+  const mainClaimedCount = claimedTiers.length;
 
   return (
     <div
@@ -74,10 +126,13 @@ export default function FortniteBattlePass(): React.JSX.Element {
         バトルパス（{BP_SEASON_NAME}）
       </h2>
       <p style={{ margin: "0 0 12px", color: "#b9c0d0", fontSize: 13 }}>
-        試合・クエストで XP を稼いでティアを上げ、報酬を受け取ろう。
+        試合・クエストで XP を稼いでレベルを上げ、バトルスターを集めて
+        報酬を受け取ろう。1レベル＝1スター、メイン報酬1個＝1スター。
         報酬はページごとに並ぶ。次のページは報酬を受け取るかティアを
-        上げると解放される。各ページのスキンは特別報酬で、そのページの
-        他の報酬をすべて受け取ると解放される。
+        上げると解放される。解放済みページ内の報酬は好きな順番で受け取れる。
+        メイン報酬をすべて受け取るとボーナス報酬ページが開く
+        （ボーナス報酬1個＝2スター）。ティア20到達後もレベルは上がり
+        続け、スターを稼いでボーナス報酬を受け取れる。
       </p>
 
       <div
@@ -97,6 +152,15 @@ export default function FortniteBattlePass(): React.JSX.Element {
             {" "}
             / {BP_TIERS}
           </span>
+          {level > BP_TIERS ? (
+            <span style={{ color: "#b9c0d0", fontSize: 13 }}>
+              {" "}
+              （レベル {level}）
+            </span>
+          ) : null}
+        </span>
+        <span style={{ fontSize: 14, color: "#ffd54f" }}>
+          ⭐ {battleStars.toLocaleString()} バトルスター
         </span>
         <span style={{ fontSize: 14, color: "#ffd54f" }}>
           🪙 {balance.toLocaleString()} Vコイン
@@ -123,8 +187,8 @@ export default function FortniteBattlePass(): React.JSX.Element {
       </div>
       <div style={{ fontSize: 13, color: "#b9c0d0", marginBottom: 12 }}>
         {tier >= BP_TIERS
-          ? `XP ${xp.toLocaleString()}（全ティア到達）`
-          : `次のティアまで ${xpInTier} / ${XP_PER_TIER} XP`}
+          ? `XP ${xp.toLocaleString()}（全ティア到達・レベル ${level}・次のレベルまで ${xpInLevel.toLocaleString()} / ${XP_PER_TIER.toLocaleString()} XP）`
+          : `次のティアまで ${xpInLevel.toLocaleString()} / ${XP_PER_TIER.toLocaleString()} XP`}
       </div>
 
       {message ? (
@@ -139,6 +203,25 @@ export default function FortniteBattlePass(): React.JSX.Element {
           }}
         >
           {message}
+          {lastClaimed && lastClaimed.reward.type !== "vcoins" ? (
+            <button
+              type="button"
+              data-testid="fortnite-bp-equip"
+              onClick={handleEquip}
+              style={{
+                marginLeft: 12,
+                padding: "6px 14px",
+                borderRadius: 8,
+                border: "none",
+                background: "#4caf50",
+                color: "#fff",
+                fontWeight: "bold",
+                cursor: "pointer",
+              }}
+            >
+              装備する
+            </button>
+          ) : null}
         </p>
       ) : null}
 
@@ -184,10 +267,10 @@ export default function FortniteBattlePass(): React.JSX.Element {
               {pageRewards.map((r) => {
                 const reached = tier >= r.tier;
                 const claimed = claimedTiers.includes(r.tier);
-                const claimable = isTierClaimable(r.tier, { tier, claimedTiers });
+                const claimable = isTierClaimable(r.tier, progressArg);
                 const blockReason = claimed
                   ? null
-                  : getTierClaimBlockReason(r.tier, { tier, claimedTiers });
+                  : getTierClaimBlockReason(r.tier, progressArg);
                 const skin = r.type === "skin" && r.skinId ? getSkinById(r.skinId) : undefined;
                 const rarityColor = skin ? RARITY_COLORS[skin.rarity] : "#ffd54f";
                 return (
@@ -230,6 +313,7 @@ export default function FortniteBattlePass(): React.JSX.Element {
                             : r.type === "glider"
                               ? "グライダー"
                               : "ツルハシ"}
+                      {" "}⭐{MAIN_REWARD_STAR_COST}
                     </div>
                     {claimed ? (
                       <div style={{ color: "#4caf50", fontWeight: "bold" }}>受取済み</div>
@@ -249,7 +333,7 @@ export default function FortniteBattlePass(): React.JSX.Element {
                           cursor: "pointer",
                         }}
                       >
-                        受け取る
+                        ⭐{MAIN_REWARD_STAR_COST}で受け取る
                       </button>
                     ) : (
                       <div style={{ color: "#b9c0d0", fontSize: 13 }}>
@@ -263,6 +347,121 @@ export default function FortniteBattlePass(): React.JSX.Element {
           </div>
         );
       })}
+      {/* ボーナス報酬ページ（0902 #7：メイン20個をすべて受け取ると開く）。 */}
+      <div style={{ marginBottom: 20 }}>
+        <div
+          data-testid="fortnite-bp-bonus-page"
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: 10,
+            marginBottom: 8,
+            flexWrap: "wrap",
+          }}
+        >
+          <span style={{ fontSize: 17, fontWeight: 800 }}>
+            ボーナス報酬
+          </span>
+          <span style={{ fontSize: 13, color: "#b9c0d0" }}>
+            受取済み {claimedBonus.length} / {bonusRewards.length}
+          </span>
+          {bonusUnlocked ? (
+            <span style={{ fontSize: 13, color: "#4caf50", fontWeight: 700 }}>
+              解放済み
+            </span>
+          ) : (
+            <span style={{ fontSize: 13, color: "#ffb74d" }}>
+              🔒 メイン報酬をすべて受け取ると解放（あと {BP_TIERS - mainClaimedCount} 個）
+            </span>
+          )}
+        </div>
+        {bonusUnlocked ? (
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "repeat(auto-fill, minmax(150px, 1fr))",
+              gap: 12,
+            }}
+          >
+            {bonusRewards.map((r) => {
+              const claimed = claimedBonus.includes(r.id);
+              const claimable = isBonusRewardClaimable(r.id, bonusProgressArg);
+              const blockReason = claimed
+                ? null
+                : getBonusClaimBlockReason(r.id, bonusProgressArg);
+              const skin = r.type === "skin" && r.skinId ? getSkinById(r.skinId) : undefined;
+              const rarityColor = skin ? RARITY_COLORS[skin.rarity] : "#ffd54f";
+              return (
+                <div
+                  key={r.id}
+                  data-testid={`fortnite-bp-bonus-${r.id}`}
+                  style={{
+                    border: `2px solid ${claimed ? "#4caf50" : rarityColor}`,
+                    borderRadius: 10,
+                    padding: 12,
+                    background: "#232839",
+                  }}
+                >
+                  <div style={{ fontSize: 13, color: "#b9c0d0" }}>
+                    ボーナス報酬
+                  </div>
+                  {skin ? (
+                    <div
+                      style={{
+                        display: "flex",
+                        justifyContent: "center",
+                        margin: "8px 0",
+                      }}
+                    >
+                      <FortniteSkinFigure skin={skin} scale={0.45} />
+                    </div>
+                  ) : null}
+                  <div style={{ fontWeight: "bold", fontSize: 15 }}>{r.label}</div>
+                  <div style={{ color: rarityColor, fontSize: 13, margin: "2px 0 8px" }}>
+                    {r.type === "skin"
+                      ? "スキン"
+                      : r.type === "emote"
+                        ? "エモート"
+                        : r.type === "glider"
+                          ? "グライダー"
+                          : r.type === "pickaxe"
+                            ? "ツルハシ"
+                            : r.type === "contrail"
+                              ? "コントレイル"
+                              : "スプレー"}
+                    {" "}⭐{r.starCost}
+                  </div>
+                  {claimed ? (
+                    <div style={{ color: "#4caf50", fontWeight: "bold" }}>受取済み</div>
+                  ) : claimable ? (
+                    <button
+                      type="button"
+                      data-testid={`fortnite-bp-bonus-claim-${r.id}`}
+                      onClick={() => handleBonusClaim(r.id)}
+                      style={{
+                        width: "100%",
+                        padding: "8px 0",
+                        borderRadius: 8,
+                        border: "none",
+                        background: "#ffd54f",
+                        color: "#222",
+                        fontWeight: "bold",
+                        cursor: "pointer",
+                      }}
+                    >
+                      ⭐{r.starCost}で受け取る
+                    </button>
+                  ) : (
+                    <div style={{ color: "#b9c0d0", fontSize: 13 }}>
+                      {blockReason ?? "受け取れません"}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        ) : null}
+      </div>
     </div>
   );
 }

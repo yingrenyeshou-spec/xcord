@@ -7,6 +7,9 @@ import { useEffect, useState } from "react";
 import {
   ADS_SENS_MAX,
   ADS_SENS_MIN,
+  DEFAULT_FORTNITE_SETTINGS,
+  SCOPE_SENS_MAX,
+  SCOPE_SENS_MIN,
   FORTNITE_ACTIONS,
   SENS_MAX,
   SENS_MIN,
@@ -16,6 +19,7 @@ import {
   isReservedSlotKey,
   keyLabel,
   mouseButtonCode,
+  pxPerFullTurn,
   resetFortniteSettings,
   type FortniteActionId,
   type FortniteSettings,
@@ -107,7 +111,7 @@ export default function FortniteSettingsPanel({
 
   if (!open) return null;
 
-  const setSens = (field: "sensX" | "sensY" | "adsSensMult", v: number) => {
+  const setSens = (field: "sensX" | "sensY" | "adsSensMult" | "scopeSensMult", v: number) => {
     onChange({ ...settings, [field]: v });
   };
 
@@ -157,18 +161,43 @@ export default function FortniteSettingsPanel({
         </div>
 
         {/* ---- マウス感度 ---- */}
-        <div style={{ fontSize: 15, fontWeight: 800, marginTop: 16 }}>マウス感度</div>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: 16 }}>
+          <div style={{ fontSize: 15, fontWeight: 800 }}>マウス感度</div>
+          {/* 感度だけリセット（2026-11-26 マウスC）。キー配置・音量は変えない。
+              スコープ感度は 0702 修正ラウンドの担当のため、ここでは触らない
+              （下の「デフォルトに戻す」は全体リセットで従来通り対象）。 */}
+          <button
+            type="button"
+            data-testid="fortnite-reset-sens"
+            onClick={() =>
+              onChange({
+                ...settings,
+                sensX: DEFAULT_FORTNITE_SETTINGS.sensX,
+                sensY: DEFAULT_FORTNITE_SETTINGS.sensY,
+                adsSensMult: DEFAULT_FORTNITE_SETTINGS.adsSensMult,
+                invertX: DEFAULT_FORTNITE_SETTINGS.invertX,
+                invertY: DEFAULT_FORTNITE_SETTINGS.invertY,
+                rawInput: DEFAULT_FORTNITE_SETTINGS.rawInput,
+              })
+            }
+            style={{ fontSize: 12, padding: "4px 12px", borderRadius: 999, border: "1px solid rgba(255,255,255,0.5)", background: "transparent", color: "#fff", cursor: "pointer" }}
+          >
+            感度だけリセット
+          </button>
+        </div>
         {(
           [
-            { field: "sensX", label: "感度 X（左右）", min: SENS_MIN, max: SENS_MAX, step: 0.05, value: settings.sensX },
-            { field: "sensY", label: "感度 Y（上下）", min: SENS_MIN, max: SENS_MAX, step: 0.05, value: settings.sensY },
+            { field: "sensX", label: "感度 X（左右）", min: SENS_MIN, max: SENS_MAX, step: 0.1, value: settings.sensX },
+            { field: "sensY", label: "感度 Y（上下）", min: SENS_MIN, max: SENS_MAX, step: 0.1, value: settings.sensY },
             { field: "adsSensMult", label: "ADS感度倍率（右クリック照準中）", min: ADS_SENS_MIN, max: ADS_SENS_MAX, step: 0.05, value: settings.adsSensMult },
+            { field: "scopeSensMult", label: "スコープ感度倍率（スナイパーのスコープ照準中）", min: SCOPE_SENS_MIN, max: SCOPE_SENS_MAX, step: 0.05, value: settings.scopeSensMult }, // 0702 #6
           ] as const
         ).map((row) => (
           <label key={row.field} style={{ display: "flex", alignItems: "center", gap: 10, marginTop: 8, fontSize: 14 }}>
             <span style={{ width: 210, flexShrink: 0 }}>{row.label}</span>
             <input
               type="range"
+              data-testid={`fortnite-sens-${row.field}`}
               min={row.min}
               max={row.max}
               step={row.step}
@@ -176,9 +205,26 @@ export default function FortniteSettingsPanel({
               onChange={(e) => setSens(row.field, Number(e.target.value))}
               style={{ flex: 1, accentColor: "#ffd54f" }}
             />
-            <span style={{ width: 48, textAlign: "right" }}>{row.value.toFixed(2)}倍</span>
+            <span style={{ width: 56, textAlign: "right" }}>{row.value.toFixed(2)}倍</span>
           </label>
         ))}
+        <div style={{ fontSize: 12, color: "rgba(255,255,255,0.7)", marginTop: 4, lineHeight: 1.6 }}>
+          感度 X {settings.sensX.toFixed(2)}倍：360°回転に約{Math.round(pxPerFullTurn(settings.sensX))}px
+          （800DPIのマウスで約{(pxPerFullTurn(settings.sensX) / 800 * 2.54).toFixed(1)}cm）。
+          本家プロ相当は感度 0.2〜0.3倍・ADS 0.4〜0.5倍くらいが目安。
+        </div>
+        {/* 実効感度（2026-11-26 マウスC）：照準中の実際の速さを腰だめ感度×倍率で表示。
+            スコープ行は表示の整合性確認のみ（スライダー自体は 0702 修正ラウンドの担当）。 */}
+        <div style={{ fontSize: 12, color: "rgba(255,255,255,0.7)", marginTop: 4, lineHeight: 1.6 }}>
+          実効感度：ADS中は X {(settings.sensX * settings.adsSensMult).toFixed(2)}倍・Y{" "}
+          {(settings.sensY * settings.adsSensMult).toFixed(2)}倍、スコープ中は X{" "}
+          {(settings.sensX * settings.scopeSensMult).toFixed(2)}倍・Y{" "}
+          {(settings.sensY * settings.scopeSensMult).toFixed(2)}倍。
+          既定は腰だめ 1.00倍・ADS 0.50倍・スコープ 0.25倍。
+        </div>
+        <div style={{ fontSize: 12, color: "rgba(255,255,255,0.7)", marginTop: 4, lineHeight: 1.6 }}>
+          スコープ感度はボルトアクションスナイパー等のスコープ付き武器で右クリック照準したときだけ使われます（本家の「Scope Sensitivity」。既定 0.25倍）。
+        </div>
         <div style={{ display: "flex", gap: 18, marginTop: 10, fontSize: 14 }}>
           <label style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
             <input
@@ -196,6 +242,19 @@ export default function FortniteSettingsPanel({
             />
             Y軸を反転
           </label>
+        </div>
+        {/* 生入力（Team B 2026-11-26。本家の「Raw Input」）。オンだと OS の
+            マウス加速を切った生の動きで視点が回る。オフだと OS 加速込みになる。 */}
+        <label style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer", marginTop: 10, fontSize: 14 }}>
+          <input
+            type="checkbox"
+            checked={settings.rawInput}
+            onChange={(e) => onChange({ ...settings, rawInput: e.target.checked })}
+          />
+          生入力（マウス加速を切る）
+        </label>
+        <div style={{ fontSize: 12, color: "rgba(255,255,255,0.7)", marginTop: 4, lineHeight: 1.6 }}>
+          オン（既定）だとマウスを速く動かしても感度が変わらない生の動きになります。オフにすると Windows／macOS のポインター加速が効いた動きになります。対応ブラウザは Chrome／Edge です。
         </div>
 
         {/* ---- 音量（#18） ---- */}
@@ -261,6 +320,30 @@ export default function FortniteSettingsPanel({
         <label style={{ display: "flex", alignItems: "center", gap: 6, marginTop: 8, fontSize: 14, cursor: "pointer" }}>
           <input
             type="checkbox"
+            data-testid="fortnite-sprint-by-default"
+            checked={settings.sprintByDefault}
+            onChange={(e) => onChange({ ...settings, sprintByDefault: e.target.checked })}
+          />
+          常時ダッシュ（本家の「Sprint By Default」。オフ＝Shift長押しでダッシュが既定）{/* 0702 #3 */}
+        </label>
+        <div style={{ fontSize: 12, color: "rgba(255,255,255,0.7)", marginTop: 4, lineHeight: 1.6 }}>
+          オンにすると何も押さなくてもダッシュで移動し、ダッシュキー（Shift）を押している間だけ歩行になります。長時間の移動でShiftを押し続ける必要がなくなります。
+        </div>
+        <label style={{ display: "flex", alignItems: "center", gap: 6, marginTop: 8, fontSize: 14, cursor: "pointer" }}>
+          <input
+            type="checkbox"
+            data-testid="fortnite-toggle-sprint"
+            checked={settings.toggleSprint}
+            onChange={(e) => onChange({ ...settings, toggleSprint: e.target.checked })}
+          />
+          ダッシュトグル（本家の「Toggle Sprint」。オフ＝長押しが既定）{/* 0702 #3 */}
+        </label>
+        <div style={{ fontSize: 12, color: "rgba(255,255,255,0.7)", marginTop: 4, lineHeight: 1.6 }}>
+          オンにするとダッシュキー（Shift）を1回押すごとにダッシュのオン／オフが切り替わります。常時ダッシュと組み合わせると、押すごとにダッシュ／歩行が切り替わります。
+        </div>
+        <label style={{ display: "flex", alignItems: "center", gap: 6, marginTop: 8, fontSize: 14, cursor: "pointer" }}>
+          <input
+            type="checkbox"
             data-testid="fortnite-turbo-building"
             checked={settings.turboBuilding}
             onChange={(e) => onChange({ ...settings, turboBuilding: e.target.checked })}
@@ -269,6 +352,54 @@ export default function FortniteSettingsPanel({
         </label>
         <div style={{ fontSize: 12, color: "rgba(255,255,255,0.7)", marginTop: 4, lineHeight: 1.6 }}>
           オンにすると建築モードで左クリックを押し続けるだけで連続設置できます（最大20個/秒）。オフにすると1クリック1ピースになります。
+        </div>
+        <label style={{ display: "flex", alignItems: "center", gap: 6, marginTop: 8, fontSize: 14, cursor: "pointer" }}>
+          <input
+            type="checkbox"
+            data-testid="fortnite-auto-material-change"
+            checked={settings.autoMaterialChange}
+            onChange={(e) => onChange({ ...settings, autoMaterialChange: e.target.checked })}
+          />
+          素材切れで自動で次の素材に切り替える（本家の「Auto Material Change」。既定オン）{/* 0702 #7 */}
+        </label>
+        <div style={{ fontSize: 12, color: "rgba(255,255,255,0.7)", marginTop: 4, lineHeight: 1.6 }}>
+          オンにすると使っている素材が切れたときに在庫のある次の素材へ自動で切り替わります（木→レンガ→金属の順）。オフにすると素材切れで建築が止まります。
+        </div>
+        <label style={{ display: "flex", alignItems: "center", gap: 6, marginTop: 8, fontSize: 14, cursor: "pointer" }}>
+          <input
+            type="checkbox"
+            data-testid="fortnite-auto-confirm-edits"
+            checked={settings.autoConfirmEdits}
+            onChange={(e) => onChange({ ...settings, autoConfirmEdits: e.target.checked })}
+          />
+          自動でエディットを確定する（本家の「Auto Confirm Edits」。既定オフ）{/* 0702 #4b */}
+        </label>
+        <div style={{ fontSize: 12, color: "rgba(255,255,255,0.7)", marginTop: 4, lineHeight: 1.6 }}>
+          オンにするとエディットで狙ったタイルが決まった瞬間に確定します（クリック不要）。オフのときは左クリック・Gキーで確定します。
+        </div>
+        <label style={{ display: "flex", alignItems: "center", gap: 6, marginTop: 8, fontSize: 14, cursor: "pointer" }}>
+          <input
+            type="checkbox"
+            data-testid="fortnite-confirm-edit-on-release"
+            checked={settings.confirmEditOnRelease}
+            onChange={(e) => onChange({ ...settings, confirmEditOnRelease: e.target.checked })}
+          />
+          離したときにエディットを確定する（本家の「Confirm Edit on Release」。既定オフ）{/* 0702 #4b */}
+        </label>
+        <div style={{ fontSize: 12, color: "rgba(255,255,255,0.7)", marginTop: 4, lineHeight: 1.6 }}>
+          オンにすると左クリックを離したときに確定します（プロは全員オン）。オフのときは左クリックを押したときに確定します。自動確定がオンのときはこちらが優先されません。
+        </div>
+        <label style={{ display: "flex", alignItems: "center", gap: 6, marginTop: 8, fontSize: 14, cursor: "pointer" }}>
+          <input
+            type="checkbox"
+            data-testid="fortnite-open-doors-automatically"
+            checked={settings.openDoorsAutomatically}
+            onChange={(e) => onChange({ ...settings, openDoorsAutomatically: e.target.checked })}
+          />
+          ドアに近づくと自動で開く（本家の「Open doors automatically」。既定オン）{/* 0702 #8 */}
+        </label>
+        <div style={{ fontSize: 12, color: "rgba(255,255,255,0.7)", marginTop: 4, lineHeight: 1.6 }}>
+          オンにするとドアに近づくだけで開きます。オフのときはEキーで開閉します。ボットは設定に関わらず自動で開けます。
         </div>
         <label style={{ display: "flex", alignItems: "center", gap: 6, marginTop: 8, fontSize: 14, cursor: "pointer" }}>
           <input

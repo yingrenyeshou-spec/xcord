@@ -11,12 +11,33 @@ import {
   COIN_ROOM_SPEC,
   ENEMY_SIZE,
   buildLevel,
-  stageIndexById,
   type BuiltLevel,
   type EnemyKind,
   type LevelSpec,
   type LevelTheme,
 } from "@/lib/marioLevels";
+import {
+  ALL_MARIO_LEVELS,
+  BASE_LAST_INDEX,
+  BASE_LEVEL_COUNT,
+  BASE_LEVEL_IDS,
+  NEXT_WORLD_LEVELS,
+  NEXT_WORLD_LOCK_HINT,
+  SECRET_STAGE_INDEX,
+  TRUE_CLEAR_INDEX,
+  allStageIndexById,
+  countBaseCleared,
+  filterNextWorldCleared,
+  isNextWorldUnlocked,
+  nextWorldRemainingCount,
+} from "@/lib/marioNextWorld";
+import {
+  SECRET_HINTS,
+  SECRET_STAGE_ID,
+  feedKonamiCode,
+  isSecretStageUnlocked,
+  unlockSecretStage,
+} from "@/lib/marioSecrets";
 import {
   COOP_BUBBLE_SECONDS,
   COOP_FLAG_WAIT_SECONDS,
@@ -379,6 +400,7 @@ interface World {
   jumpQueued: boolean;
   input2: PlayerInput; // P2 (ゲスト) の入力。ホストがネット経由で入れる
   jumpQueued2: boolean;
+  jumpHoldUntil2: number; // ホスト側 P2 ジャンプ保持ホールドオーバー (performance.now() の ms)。jumpQueued 受信時に +200ms をセットし、その間は inp.jump が離れていても軽い重力で上昇する (B班診断 2026-11-26)。
   fireQueued2: boolean; // P2 のファイアボタン (X)
   runT2: number; // P2 のダッシュ猶予 (P1 の runT と同じ意味)
   fireCooldown2: number; // P2 の火の玉クールダウン
@@ -1774,7 +1796,7 @@ function loadMarioSave(): MarioSave | null {
     const big = o.big;
     const fire = o.fire;
     const timeLeft = o.timeLeft;
-    if (typeof stageIdx !== "number" || !Number.isInteger(stageIdx) || stageIdx < 0 || stageIdx >= MARIO_LEVELS.length) return null;
+    if (typeof stageIdx !== "number" || !Number.isInteger(stageIdx) || stageIdx < 0 || stageIdx >= ALL_MARIO_LEVELS.length) return null;
     if (!isFiniteNum(score) || score < 0) return null;
     if (!isFiniteNum(coins) || coins < 0 || !Number.isInteger(coins)) return null;
     if (typeof lives !== "number" || !Number.isInteger(lives) || lives < 1 || lives > 99) return null;
@@ -1870,14 +1892,14 @@ function myFireQueued(w: World, role: "host" | "guest", v: boolean) {
 function resolveStageSpec(id: string): { spec: LevelSpec; idx: number; coop: boolean } {
   const ci = COOP_LEVELS.findIndex((lv) => lv.id === id);
   if (ci >= 0) return { spec: COOP_LEVELS[ci], idx: ci, coop: true };
-  const si = stageIndexById(id);
-  if (si >= 0) return { spec: MARIO_LEVELS[si], idx: si, coop: false };
-  return { spec: MARIO_LEVELS[0], idx: 0, coop: false };
+  const si = allStageIndexById(id);
+  if (si >= 0) return { spec: ALL_MARIO_LEVELS[si], idx: si, coop: false };
+  return { spec: ALL_MARIO_LEVELS[0], idx: 0, coop: false };
 }
 
 /** ワールドの属するリストの spec（HUD・復活・次ステージ用）。 */
 function stageSpecOf(w: World): LevelSpec {
-  return w.coop ? COOP_LEVELS[w.stageIdx] ?? MARIO_LEVELS[0] : MARIO_LEVELS[w.stageIdx] ?? MARIO_LEVELS[0];
+  return w.coop ? COOP_LEVELS[w.stageIdx] ?? ALL_MARIO_LEVELS[0] : ALL_MARIO_LEVELS[w.stageIdx] ?? ALL_MARIO_LEVELS[0];
 }
 
 function createWorld(
@@ -2075,6 +2097,7 @@ function createWorld(
     jumpQueued: false,
     input2: { left: false, right: false, jump: false, run: false, down: false },
     jumpQueued2: false,
+    jumpHoldUntil2: 0,
     fireQueued2: false,
     runT2: 0,
     fireCooldown2: 0,
@@ -3569,10 +3592,16 @@ function updatePlayer(w: World, p: Player, inp: PlayerInput, slot: 1 | 2, dt: nu
   // ジャンプが本家の高さになる)。ジャンプ中はボタン押下中だけ軽い重力で、
   // 離した瞬間に重い重力へ切り替わり、そのジャンプでは二度と軽くならない。
   // 下降中は常に重い重力。水中はゆっくり沈むだけ。
+  // 協力プレイの P2 (ゲスト) は、ホスト側の inp.jump が 30Hz パケット＋遅延で
+  // しか更新されないため、短いタップでは離陸直後に重い重力になってしまう
+  // (B班診断 2026-11-26)。jumpQueued 受信時に 200ms のホールドオーバーを
+  // 設け、その間はボタンが押されているものとみなす。プロトコル変更なし。
+  const jumpHeldInput =
+    slot === 2 ? inp.jump || performance.now() < w.jumpHoldUntil2 : inp.jump;
   let grav: number;
   if (swim) {
     grav = p.vy < 0 ? SWIM_GRAV_RISE : SWIM_GRAV_FALL;
-  } else if (p.vy < 0 && p.jumpHeld && inp.jump && p.prevJump) {
+  } else if (p.vy < 0 && p.jumpHeld && jumpHeldInput && p.prevJump) {
     grav = JUMP_ROWS[p.jumpRow].gRise;
   } else {
     if (p.vy < 0) p.jumpHeld = false;
@@ -3582,7 +3611,7 @@ function updatePlayer(w: World, p: Player, inp: PlayerInput, slot: 1 | 2, dt: nu
   if (p.climbing) grav = 0;
   p.vy = Math.min(p.vy + grav * dt, swim ? SWIM_MAX_FALL : MAX_FALL);
   if (p.vy >= 0) p.jumpHeld = false;
-  p.prevJump = inp.jump;
+  p.prevJump = jumpHeldInput;
   if (res.landed) {
     p.onGround = true;
     p.standLift = res.lift; // 196Z4: リフト着地なら乗る。地面着地なら null。
@@ -3673,7 +3702,9 @@ function updatePlayer(w: World, p: Player, inp: PlayerInput, slot: 1 | 2, dt: nu
 /** プレイヤー1人分の敵接触 (踏み・甲羅蹴り・ダメージ)。協力時は P1・P2 両方に呼ぶ。 */
 function handlePlayerEnemyContact(w: World, pp: Player, slot: 1 | 2): void {
   if (pp.dead || pp.bubbleT > 0) return;
-  const jumpHeld = slot === 1 ? w.input.jump : w.input2.jump;
+  // P2 はジャンプ保持ホールドオーバーも見る (重力判定と同一の扱い)。
+  const jumpHeld =
+    slot === 1 ? w.input.jump : w.input2.jump || performance.now() < w.jumpHoldUntil2;
   let stompedThisFrame = false;
   for (const e of w.enemies) {
     if (!e.alive) continue;
@@ -3955,7 +3986,9 @@ function update(
     if (w.warping.t > 1.0) {
       const to = w.warping.toWorld;
       w.warping = null;
-      onWarp(stageIndexById(`${to}-1`));
+      // 0-1 へは stageIndexById (既存34面のみ) では引けないため、統合リストで引く。
+      // 既存面 (1-1〜8-4) の index は両方で同じ。
+      onWarp(allStageIndexById(`${to}-1`));
     }
     return;
   }
@@ -6754,6 +6787,8 @@ export default function MarioBros({
     timeBonus: number;
     total: number;
     last: boolean;
+    /** 9-4 クリア（真の全クリ）のとき true。8-4 の全クリとは別の表示にする。 */
+    trueClear: boolean;
   } | null>(null);
   const [gameOverScore, setGameOverScore] = useState(0);
   const [gameOverStage, setGameOverStage] = useState(0);
@@ -6769,6 +6804,12 @@ export default function MarioBros({
       return [];
     }
   });
+  /** 隠しステージ 0-1 の解放状態 (Team B: コナミコマンド or 1-2 の秘密ワープで解放)。 */
+  const [secretUnlocked, setSecretUnlocked] = useState<boolean>(() => isSecretStageUnlocked());
+  /** 隠しコマンド成功時にタイトルへ出す短いお知らせ。 */
+  const [secretMsg, setSecretMsg] = useState<string | null>(null);
+  /** コナミコマンドの入力位置 (タイトル画面のみで進める)。 */
+  const konamiRef = useRef(0);
   /** オートセーブ (タイトル画面の「つづきから」用。タイトルを開くたびに読み直す)。 */
   const [save, setSave] = useState<MarioSave | null>(() => loadMarioSave());
   /** 最後にチェックポイントセーブした場所 (重複保存の防止用)。 */
@@ -6901,7 +6942,7 @@ export default function MarioBros({
       // 協力時: ロビーで決めたステージで遊ぶ (タイトル画面の選択は無視)。
       const coopCfg = coopRef.current;
       let idx = stageIdx;
-      let spec: LevelSpec = MARIO_LEVELS[idx] ?? MARIO_LEVELS[0];
+      let spec: LevelSpec = ALL_MARIO_LEVELS[idx] ?? ALL_MARIO_LEVELS[0];
       if (coopCfg) {
         // 協力時: ロビーで決めたステージ (nextStage で進んだ現在値) で遊ぶ。
         const found = resolveStageSpec(coopStageIdRef.current);
@@ -6950,7 +6991,7 @@ export default function MarioBros({
       titleBgmActive = false;
       setTitleBgm(null);
       const w = createMarioWorld(
-        MARIO_LEVELS[s.stageIdx],
+        ALL_MARIO_LEVELS[s.stageIdx],
         s.stageIdx,
         { score: s.score, coins: s.coins, lives: s.lives, big: s.big, fire: s.fire, timeLeft: s.timeLeft },
         mutedRef.current,
@@ -6993,12 +7034,14 @@ export default function MarioBros({
       return;
     }
     const stageIdx = w ? w.stageIdx : gameOverStage;
-    const worldNum = parseInt(MARIO_LEVELS[stageIdx].id.split("-")[0], 10) || 1;
-    const firstIdx = stageIndexById(`${worldNum}-1`);
+    // 0-1 (ワールド 0) は 0 が falsy なので || 1 では 1 になってしまう。NaN だけ 1 にする。
+    const worldNumRaw = parseInt(ALL_MARIO_LEVELS[stageIdx].id.split("-")[0], 10);
+    const worldNum = Number.isNaN(worldNumRaw) ? 1 : worldNumRaw;
+    const firstIdx = allStageIndexById(`${worldNum}-1`);
     const score = w ? w.score : gameOverScore;
     const coins = w ? w.coinCount : 0;
     worldRef.current = createMarioWorld(
-      MARIO_LEVELS[firstIdx],
+      ALL_MARIO_LEVELS[firstIdx],
       firstIdx,
       { score, coins, lives: START_LIVES },
       mutedRef.current,
@@ -7014,7 +7057,7 @@ export default function MarioBros({
         big: false,
         fire: false,
         checkpoint: null,
-        timeLeft: MARIO_LEVELS[firstIdx].timeLimit,
+        timeLeft: ALL_MARIO_LEVELS[firstIdx].timeLimit,
       });
       setSave(loadMarioSave());
     }
@@ -7046,7 +7089,9 @@ export default function MarioBros({
       return;
     }
     const next = w.stageIdx + 1;
-    if (next >= MARIO_LEVELS.length) {
+    // 8-4 クリア後はタイトルへ戻る（9ワールドはタイトル画面から選ぶ）。
+    // 9-4 クリア時も next が統合リストの末尾を越えるので同じくタイトルへ。
+    if (w.stageIdx === BASE_LAST_INDEX || next >= ALL_MARIO_LEVELS.length) {
       worldRef.current = createMarioWorld(
         MARIO_LEVELS[0],
         0,
@@ -7058,7 +7103,7 @@ export default function MarioBros({
       return;
     }
     worldRef.current = createMarioWorld(
-      MARIO_LEVELS[next],
+      ALL_MARIO_LEVELS[next],
       next,
       { score: w.score, coins: w.coinCount, lives: w.lives, big: w.player.big, fire: w.player.fire },
       w.muted,
@@ -7133,7 +7178,7 @@ export default function MarioBros({
         myJumpQueued(w, role, true);
         if (role === "guest") {
           coopJumpSendRef.current = true;
-          coopJumpRepeatRef.current = 2; // FIX_B: 次の2パケットにも載せる (3重化。2026-11-25)
+          coopJumpRepeatRef.current = 4; // FIX_B: 次の4パケットにも載せる (5重化。2026-11-26)
         }
       }
       inp.jump = v;
@@ -7151,9 +7196,9 @@ export default function MarioBros({
       const s = loadMarioSave();
       setSave(s);
       if (s) {
-        const w = parseInt(MARIO_LEVELS[s.stageIdx].id.split("-")[0], 10) || 1;
+        const w = parseInt(ALL_MARIO_LEVELS[s.stageIdx].id.split("-")[0], 10) || 1;
         setSelWorld(w);
-        const firstIdx = MARIO_LEVELS.findIndex((lv) => lv.id.startsWith(`${w}-`));
+        const firstIdx = ALL_MARIO_LEVELS.findIndex((lv) => lv.id.startsWith(`${w}-`));
         if (firstIdx >= 0) {
           setStartStage(firstIdx);
           startStageRef.current = firstIdx;
@@ -7184,7 +7229,13 @@ export default function MarioBros({
       if (!w || !w.coop || coopRoleRef.current !== "host") return;
       const inp = decodeMarioCoopInput(bits);
       w.input2 = { left: inp.left, right: inp.right, jump: inp.jump, run: inp.run, down: inp.down };
-      if (inp.jumpQueued) w.jumpQueued2 = true;
+      if (inp.jumpQueued) {
+        w.jumpQueued2 = true;
+        // ジャンプ保持ホールドオーバー (B班診断 2026-11-26)：ゲストの短いタップでも
+        // ホスト側で軽い重力が続くよう、jumpQueued 受信時から 200ms はボタンが
+        // 押されているものとみなす。繰り返しパケットが届くたびに再セットされる。
+        w.jumpHoldUntil2 = performance.now() + 200;
+      }
     });
     // ゲスト: ホストのスナップショットを適用し、イベント分の SFX だけ鳴らす。
     onSnapshot((snap: unknown) => {
@@ -7318,13 +7369,20 @@ export default function MarioBros({
             (info) => {
               // ステージクリア (協力ではソロのセーブ・記録に触らない)。
               const total = cur.score;
+              // 最終面は 8-4（既存の全クリ）と 9-4（真の全クリ）の2つ。
+              // 8-4 の次は 9-1 だが、9ワールドはタイトル画面から選ぶので
+              // ここでは次ステージへのセーブは書かず、タイトルへ戻す。
               const lastStage = cur.coop
                 ? cur.stageIdx >= COOP_LEVELS.length - 1
-                : cur.stageIdx >= MARIO_LEVELS.length - 1;
+                : cur.stageIdx === BASE_LAST_INDEX || cur.stageIdx === TRUE_CLEAR_INDEX;
+              const trueClear = !cur.coop && cur.stageIdx === TRUE_CLEAR_INDEX;
+              // 隠し 0-1 はボーナス面: クリア記録は残すが、次ステージのセーブは書かない
+              // (次は 39 番目 = 存在しないため)。8-4/9-4 と同じくタイトルへ戻す。
+              const isSecretStage = !cur.coop && cur.stageIdx === SECRET_STAGE_INDEX;
               if (!cur.coop) {
-                markCleared(MARIO_LEVELS[cur.stageIdx].id);
-                if (lastStage) {
-                  // 全クリ: セーブを消す。
+                markCleared(ALL_MARIO_LEVELS[cur.stageIdx].id);
+                if (lastStage || isSecretStage) {
+                  // 全クリ／真の全クリ: セーブを消す。
                   clearMarioSave();
                   setSave(null);
                 } else {
@@ -7338,12 +7396,12 @@ export default function MarioBros({
                     big: cur.player.big,
                     fire: cur.player.fire,
                     checkpoint: null,
-                    timeLeft: MARIO_LEVELS[next].timeLimit,
+                    timeLeft: ALL_MARIO_LEVELS[next].timeLimit,
                   });
                   setSave(loadMarioSave());
                 }
               }
-              setClearInfo({ ...info, total, last: lastStage });
+              setClearInfo({ ...info, total, last: lastStage, trueClear });
               if (!cur.coop && total > 0) {
                 reportGameResult("mario", "win", {
                   record: { key: "mario:score", value: total, lowerIsBetter: false },
@@ -7374,7 +7432,7 @@ export default function MarioBros({
                 // 死亡時セーブ: 復活前の最新状態 (減った残機・スコア・チェックポイント) を残す。
                 // 残り時間はその面の初期時間に戻す (196T N3。本家では死んだら時間がリセットされる)。
                 // 協力では書かない (共有残機の復活はチェックポイントから。P2 も一緒に復活)。
-                if (!cur.coop) saveMarioProgress(cur, { timeLeft: MARIO_LEVELS[cur.stageIdx].timeLimit });
+                if (!cur.coop) saveMarioProgress(cur, { timeLeft: ALL_MARIO_LEVELS[cur.stageIdx].timeLimit });
                 // チェックポイントを通過していればそこから復活する
                 worldRef.current = createMarioWorld(
                   stageSpecOf(cur),
@@ -7391,7 +7449,7 @@ export default function MarioBros({
             (toIdx) => {
               // ワープ土管: 指定ワールドの 1 面へ (スコア・コイン・残機は引き継ぐ)
               const nw = createMarioWorld(
-                MARIO_LEVELS[toIdx],
+                ALL_MARIO_LEVELS[toIdx],
                 toIdx,
                 { score: cur.score, coins: cur.coinCount, lives: cur.lives, big: cur.player.big, fire: cur.player.fire },
                 cur.muted,
@@ -7419,7 +7477,7 @@ export default function MarioBros({
               const ret = cur.bonusReturn;
               if (!ret) return;
               worldRef.current = createMarioWorld(
-                cur.coop ? COOP_LEVELS[ret.stageIdx] ?? MARIO_LEVELS[0] : MARIO_LEVELS[ret.stageIdx],
+                cur.coop ? COOP_LEVELS[ret.stageIdx] ?? ALL_MARIO_LEVELS[0] : ALL_MARIO_LEVELS[ret.stageIdx],
                 ret.stageIdx,
                 { score: cur.score, coins: cur.coinCount, lives: cur.lives, big: cur.player.big, fire: cur.player.fire, timeLeft: ret.timeLeft },
                 cur.muted,
@@ -7464,13 +7522,17 @@ export default function MarioBros({
             }
           } else {
             inputAcc += frameDt;
+            // カクつき明けのバースト抑制 (B班診断 2026-11-26)：frameDt が溜まって
+            // 2区間分を超えたら1区間分にクランプし、復帰直後の連射でサーバーの
+            // 40/s レート制限に当たってジャンプのエッジが捨てられないようにする。
+            if (inputAcc > 2 / COOP_INPUT_HZ) inputAcc = 1 / COOP_INPUT_HZ;
             if (inputAcc >= 1 / COOP_INPUT_HZ) {
               inputAcc -= 1 / COOP_INPUT_HZ;
               // ゲストは自分のキャラ (P2 = input2) の入力を送る。
               // jumpQueued/fireQueued は送信側ラッチから読む。World のフラグは
               // update() が既に消費しているため、ここで読むと常に false になる
               // (ジャンプ・ファイアがホストに届かない原因だった)。
-              // FIX_B: jumpQueued はこのパケット + 次の1パケットに載せる (再送)。
+              // FIX_B: jumpQueued はこのパケット + 次の4パケットに載せる (5重化・再送)。
               const jumpBit = coopJumpSendRef.current || coopJumpRepeatRef.current > 0;
               sendInput(encodeMarioCoopInput({ ...cw.input2, jumpQueued: jumpBit }));
               // ファイアボタンの一撃はビットに載らないのでイベントで送る。
@@ -7567,6 +7629,26 @@ export default function MarioBros({
     ]);
     const onKeyDown = (e: KeyboardEvent) => {
       if (GAME_CODES.has(e.code)) e.preventDefault();
+      // 隠しコマンド (Team B: タイトル画面で ↑↑↓↓←→←→BA を入れると 0-1 が解放)。
+      // 途中まで合っている間はキーを消費し、タイトル開始 (↑/Space/W) へ落とさない。
+      // 外れたキーは通常処理へ (↑ だけならそのままスタートする)。
+      if (phaseRef.current === "title" && !e.repeat && !coopRef.current) {
+        const next = feedKonamiCode(konamiRef.current, e.code);
+        if (next === -1) {
+          konamiRef.current = 0;
+          if (unlockSecretStage()) {
+            setSecretUnlocked(true);
+            setSecretMsg("✨ ひみつの あいことばが きいた！ 0-1「ひみつの もり」が あらわれた！");
+            window.setTimeout(() => setSecretMsg(null), 6000);
+          }
+          return;
+        }
+        if (next > 0) {
+          konamiRef.current = next;
+          return;
+        }
+        konamiRef.current = 0;
+      }
       if (e.code === "KeyP") {
         togglePause();
         return;
@@ -7608,7 +7690,7 @@ export default function MarioBros({
             myJumpQueued(w, role, true);
             if (role === "guest") {
               coopJumpSendRef.current = true;
-              coopJumpRepeatRef.current = 2; // FIX_B: 次の2パケットにも載せる (3重化。2026-11-25)
+              coopJumpRepeatRef.current = 4; // FIX_B: 次の4パケットにも載せる (5重化。2026-11-26)
             }
           }
           break;
@@ -7828,7 +7910,7 @@ export default function MarioBros({
                   マリオブラザーズ
                 </h2>
                 <p className="text-sm text-white/85">
-                  8ワールド・全{MARIO_LEVELS.length}ステージを駆け抜けよう！敵を踏んで、コインを集めて、旗を目指せ。城ではクッパを倒そう！
+                  8ワールド・全{MARIO_LEVELS.length}ステージを駆け抜けよう！敵を踏んで、コインを集めて、旗を目指せ。城ではクッパを倒そう！全クリすると9ワールドが開くよ！
                 </p>
                 {/* スタートボタン (スクロールなしで見えるよう、タイトルの直下に置く) */}
                 <div className="flex flex-wrap items-center justify-center gap-2">
@@ -7863,7 +7945,7 @@ export default function MarioBros({
                 </div>
                 {save && !coop && (
                   <p className="text-xs text-white/70">
-                    {MARIO_LEVELS[save.stageIdx].id}
+                    {ALL_MARIO_LEVELS[save.stageIdx].id}
                     {save.checkpoint ? "（チェックポイント）" : "（ステージ最初）"}・スコア {save.score}・残機 {save.lives}
                     {save.fire ? "・ファイア" : save.big ? "・大きい" : ""}
                   </p>
@@ -7900,10 +7982,112 @@ export default function MarioBros({
                   )}
                 </div>
                 <p className="text-xs text-white/60">
-                  {cleared.length > 0
-                    ? `クリア済み: ${cleared.join("・")} (${cleared.length}/${MARIO_LEVELS.length})`
+                  {cleared.filter((id) => BASE_LEVEL_IDS.includes(id)).length > 0
+                    ? `クリア済み: ${cleared.filter((id) => BASE_LEVEL_IDS.includes(id)).join("・")} (${countBaseCleared(cleared)}/${BASE_LEVEL_COUNT})`
                     : "まだクリアしたステージはありません"}
                 </p>
+                {/* 9ワールド（全クリ後の次のレベル）。未解放のときは鍵付きで表示する。 */}
+                {!coop && (
+                  <div className="w-full max-w-md rounded-lg bg-white/10 px-3 py-2">
+                    {isNextWorldUnlocked(cleared) ? (
+                      <>
+                        <p className="text-xs font-black text-yellow-300">
+                          🌟 9ワールド解放！全クリおめでとう！
+                        </p>
+                        <div className="mt-1.5 flex flex-wrap items-center justify-center gap-1.5">
+                          {NEXT_WORLD_LEVELS.map((lv, i) => {
+                            const idx = BASE_LEVEL_COUNT + i;
+                            return (
+                              <button
+                                key={lv.id}
+                                type="button"
+                                onClick={(e) => {
+                                  setStartStage(idx);
+                                  startStageRef.current = idx;
+                                  blurButton(e);
+                                }}
+                                className={`relative rounded-lg px-2.5 py-1 text-xs font-bold ${
+                                  startStage === idx
+                                    ? "bg-yellow-400 text-black"
+                                    : "bg-white/15 hover:bg-white/25"
+                                }`}
+                              >
+                                {lv.id}
+                                {lv.id.endsWith("-4") && " 🏰"}
+                                {cleared.includes(lv.id) && (
+                                  <span
+                                    className="absolute -right-1.5 -top-1.5 flex h-4 w-4 items-center justify-center rounded-full bg-green-500 text-[10px] font-black text-white"
+                                    title="クリア済み"
+                                  >
+                                    ✓
+                                  </span>
+                                )}
+                              </button>
+                            );
+                          })}
+                        </div>
+                        <p className="mt-1 text-[11px] text-white/60">
+                          {filterNextWorldCleared(cleared).length > 0
+                            ? `9ワールド クリア済み: ${filterNextWorldCleared(cleared).join("・")} (${filterNextWorldCleared(cleared).length}/4)`
+                            : "9ワールドは激ムズ！キノコは各面1個だけだよ"}
+                        </p>
+                      </>
+                    ) : (
+                      <>
+                        <p className="text-xs font-black text-white/70">🔒 9ワールド</p>
+                        <p className="mt-0.5 text-[11px] text-white/60">
+                          {NEXT_WORLD_LOCK_HINT}（あと{nextWorldRemainingCount(cleared)}面・
+                          {countBaseCleared(cleared)}/{BASE_LEVEL_COUNT}）
+                        </p>
+                      </>
+                    )}
+                  </div>
+                )}
+                {/* 隠しステージ 0-1 (Team B)。解放済みのときだけボタンが出る。
+                    未解放のときは答えを書かないヒントだけ出す。 */}
+                {!coop && (
+                  <div className="w-full max-w-md rounded-lg bg-white/10 px-3 py-2">
+                    {secretUnlocked || cleared.includes(SECRET_STAGE_ID) ? (
+                      <>
+                        <p className="text-xs font-black text-yellow-300">✨ ひみつのステージ 0-1</p>
+                        <div className="mt-1.5 flex flex-wrap items-center justify-center gap-1.5">
+                          <button
+                            key={SECRET_STAGE_ID}
+                            type="button"
+                            onClick={(e) => {
+                              setStartStage(SECRET_STAGE_INDEX);
+                              startStageRef.current = SECRET_STAGE_INDEX;
+                              blurButton(e);
+                            }}
+                            className={`relative rounded-lg px-2.5 py-1 text-xs font-bold ${
+                              startStage === SECRET_STAGE_INDEX
+                                ? "bg-yellow-400 text-black"
+                                : "bg-white/15 hover:bg-white/25"
+                            }`}
+                          >
+                            0-1
+                            {cleared.includes(SECRET_STAGE_ID) && (
+                              <span
+                                className="absolute -right-1.5 -top-1.5 flex h-4 w-4 items-center justify-center rounded-full bg-green-500 text-[10px] font-black text-white"
+                                title="クリア済み"
+                              >
+                                ✓
+                              </span>
+                            )}
+                          </button>
+                        </div>
+                        <p className="mt-1 text-[11px] text-white/60">0-1「ひみつの もり」・夜の森の激ムズ面</p>
+                      </>
+                    ) : (
+                      <p className="text-[11px] text-white/60">{SECRET_HINTS[0]}</p>
+                    )}
+                  </div>
+                )}
+                {secretMsg && (
+                  <p className="w-full max-w-md rounded-lg bg-yellow-400/20 px-3 py-2 text-xs font-black text-yellow-300">
+                    {secretMsg}
+                  </p>
+                )}
                 {/* 協力プレイ中は相手とステージを表示する (エンジン班の配線まで表示だけ)。 */}
                 {coop && (
                   <p className="rounded-full bg-green-500/25 px-3 py-1 text-xs font-black text-green-300">
@@ -8040,13 +8224,19 @@ export default function MarioBros({
           {phase === "clear" && clearInfo && (
             <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-black/55 text-center">
               <h2 className="text-3xl font-black text-yellow-300">
-                {clearInfo.last ? "👑 ピーチ姫を救った！" : "ステージクリア！"}
+                {clearInfo.trueClear
+                  ? "🌟 真の全クリ！ピーチ姫を救った！"
+                  : clearInfo.last
+                    ? "👑 ピーチ姫を救った！"
+                    : "ステージクリア！"}
               </h2>
               {clearInfo.last && (
                 <p className="text-sm text-white/85">
                   {coop
                     ? "協力ステージ全6面制覇！ありがとうマリオ！"
-                    : `8ワールド・全${MARIO_LEVELS.length}ステージ制覇！ありがとうマリオ！`}
+                    : clearInfo.trueClear
+                      ? `9ワールド制覇！全${BASE_LEVEL_COUNT + NEXT_WORLD_LEVELS.length}ステージ完全制覇！ありがとうマリオ！★実績「真のマリオマスター」を獲得！`
+                      : `8ワールド・全${MARIO_LEVELS.length}ステージ制覇！ありがとうマリオ！`}
                 </p>
               )}
               <div className="text-sm leading-relaxed">
@@ -8118,7 +8308,7 @@ export default function MarioBros({
               <p className="text-xs text-white/60">
                 {coop
                   ? "コンティニュー: このステージから再開 (スコア引き継ぎ)"
-                  : `コンティニュー: ワールド ${parseInt(MARIO_LEVELS[gameOverStage].id.split("-")[0], 10) || 1}-1 から再開 (スコア引き継ぎ)`}
+                  : `コンティニュー: ワールド ${parseInt(ALL_MARIO_LEVELS[gameOverStage].id.split("-")[0], 10) || 1}-1 から再開 (スコア引き継ぎ)`}
               </p>
             </div>
           )}

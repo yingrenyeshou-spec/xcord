@@ -1,12 +1,16 @@
 // フォートナイト：ボットAI（99体）。
 // 契約（fortniteTypes.ts）通り、BOT_NAMES / createBots / updateBots を export する。
-// 他モジュール（combat / build / terrain）は import せず、GameState の構造だけに依存する。
+// 他モジュール（build / terrain）は import せず、GameState の構造だけに依存する。
+// 例外：fortniteCombat の getWeapon だけ import する（0702 #1・セミオート武器の
+// トリガー引き直しに現武器の auto / fireRate が要る。combat は型のみ import
+// するため循環参照は無い）。
 // updateBots は updateGame の末尾で呼ばれ、次フレーム用の input を書き込む。
 // グライダー降下中はエンジンの stepGliding が f.yaw を直接読むため、
 // 降下中の旋回は input.yaw と f.yaw の両方に書く。
 
 import type { FighterState, GameState, Input, LootItem } from "./fortniteTypes";
-import { isTeammate } from "./fortniteTypes";
+import { isTeammate, nearestDownedTeammate } from "./fortniteTypes";
+import { getWeapon } from "./fortniteCombat";
 
 /**
  * ボット名（2026-11-25・1702 Team B #15）。
@@ -168,7 +172,19 @@ interface BotMemory {
   emoteUntil: number;
   nextCrouchAt: number;
   crouchUntil: number;
+  /** 2x1ボックス建築の残り手順（0302 #6）。null = ボックス建築中でない。 */
+  boxQueue: BoxStep[] | null;
+  /** 現在のボックス手順を保持しているティック数（設置されるまで待つ用）。 */
+  boxStepTicks: number;
+  /**
+   * セミオート武器の最後のトリガー引き直し時刻（0702 #1）。
+   * エンジンが非オート武器を立ち上がりエッジでのみ発射するため、
+   * ボットも発射間隔が空いたらトリガーを離して引き直す必要がある。
+   */
+  lastTriggerAt: number;
 }
+/** 2x1ボックス建築の1手順（0302 #6）。wall は yaw 方向の前方1セルに置く。 */
+type BoxStep = { piece: "wall" | "floor" | "roof"; yaw: number };
 const botMemory = new WeakMap<FighterState, BotMemory>();
 function memoryOf(bot: FighterState): BotMemory {
   let m = botMemory.get(bot);
@@ -180,6 +196,9 @@ function memoryOf(bot: FighterState): BotMemory {
       emoteUntil: 0,
       nextCrouchAt: 0,
       crouchUntil: 0,
+      boxQueue: null,
+      boxStepTicks: 0,
+      lastTriggerAt: -1000,
     };
     botMemory.set(bot, m);
   }
@@ -235,6 +254,100 @@ function chooseBuildMaterial(bot: FighterState): "wood" | "brick" | "metal" | nu
   if ((bot.materials.brick ?? 0) >= 10) return "brick";
   if ((bot.materials.metal ?? 0) >= 10) return "metal";
   return null;
+}
+
+/** ボットの所持素材の合計（0302 #6：ボックス建築の可否判定用）。 */
+function totalMaterials(bot: FighterState): number {
+  return (
+    (bot.materials.wood ?? 0) +
+    (bot.materials.brick ?? 0) +
+    (bot.materials.metal ?? 0)
+  );
+}
+
+/** 2x1ボックス建築の対象 skill（0302 #6）。これ未満は従来通り1枚ずつ建てる。 */
+export const BOT_BOX_MIN_SKILL = 0.7;
+/** 撃たれた直後とみなす窓（0302 #6）：lastDamagedAt からこの秒数以内。 */
+export const BOT_BOX_TRIGGER_DAMAGE_WINDOW_SEC = 2.0;
+/** 体力がこの値未満でもボックス建築を始める（0302 #6）。 */
+export const BOT_BOX_TRIGGER_HP = 80;
+/** ボックス建築に必要な素材（0302 #6）：床＋壁4枚＋屋根＝6ピース×10。 */
+export const BOT_BOX_MIN_MATERIALS = 60;
+/** ボックスの1手順が置かれずにスキップされるまでのティック数（0302 #6）。
+ * ターボ建築は 0.05秒間隔のため、通常は数ティックで置かれる。
+ * 既に同種ピースがある・素材切れ等のときの無限待ち防止。 */
+export const BOT_BOX_STEP_TIMEOUT_TICKS = 12;
+/** ダウン中のボットが敵から逃げ始める距離（0302 #7）。 */
+export const DOWNED_FLEE_DIST = 40;
+
+/**
+ * 2x1ボックス建築の手順（0302 #6）。
+ * 本家（Fortnite Wiki「Bots」・Chapter 7 Season 1 以降）の基本の防御形。
+ * 床→4方向の壁→屋根の順で、自分のいるセルを囲う。
+ * 壁は yaw で向きを変えて前方1セルに置く（fortniteBuild.ts の
+ * pieceTarget と同じ約束：yaw=0→-Z、π/2→-X、π→+Z、-π/2→+X）。
+ * 屋根は足元セル・段+1、床は足元セルなので yaw は使わない（0 固定）。
+ */
+function boxSteps(): BoxStep[] {
+  return [
+    { piece: "floor", yaw: 0 },
+    { piece: "wall", yaw: 0 },
+    { piece: "wall", yaw: Math.PI / 2 },
+    { piece: "wall", yaw: Math.PI },
+    { piece: "wall", yaw: -Math.PI / 2 },
+    { piece: "roof", yaw: 0 },
+  ];
+}
+
+/**
+ * ボックスの1手順が既に置かれているか（0302 #6）。
+ * pieceTarget と同じ計算をボット側で再現する（ボットは build を
+ * import しない契約のため）。1セル=4m、1段=4m。
+ * 置かれていれば次へ進む・置かれていなければ同じ手順を保持し続ける
+ * （ターボ建築 0.05秒間隔のため、毎ティック切り替えると置き損ねる）。
+ */
+function boxStepDone(state: GameState, bot: FighterState, step: BoxStep): boolean {
+  const gx = Math.round(bot.pos.x / 4);
+  const gz = Math.round(bot.pos.z / 4);
+  const groundY = state.world.heightAt(bot.pos.x, bot.pos.z);
+  const level = Math.max(0, Math.round((bot.pos.y - groundY) / 4));
+  let tx = gx;
+  let tz = gz;
+  let tl = level;
+  if (step.piece === "wall") {
+    tx = gx + Math.round(-Math.sin(step.yaw));
+    tz = gz + Math.round(-Math.cos(step.yaw));
+  } else if (step.piece === "roof") {
+    tl = level + 1;
+  }
+  return state.pieces.some(
+    (p) => p.type === step.piece && p.gx === tx && p.gz === tz && p.level === tl,
+  );
+}
+
+/**
+ * 生きた敵だけを探す（0302 #7：ダウン中の敵からは逃げない）。
+ * nearestEnemy と同じ走査だが、downed=true の者を対象から外す。
+ */
+function nearestLiveEnemy(
+  state: GameState,
+  bot: FighterState,
+  maxDist: number,
+  excludeTeam: boolean,
+): FighterState | null {
+  const all: FighterState[] = [state.player, ...state.bots];
+  let best: FighterState | null = null;
+  let bestD = maxDist;
+  for (const f of all) {
+    if (f === bot || !f.alive || f.gliding || f.downed === true) continue;
+    if (excludeTeam && isTeammate(bot, f)) continue;
+    const d = dist2(bot.pos.x, bot.pos.z, f.pos.x, f.pos.z);
+    if (d < bestD) {
+      bestD = d;
+      best = f;
+    }
+  }
+  return best;
 }
 
 /**
@@ -588,6 +701,41 @@ export function updateBots(state: GameState, dt: number): void {
       continue;
     }
 
+    // ---- ダウン中の這い（0302 #7） ----
+    // 本家（Fortnite Wiki「Bots」）：ボットはダウン中、後ろ向きに這ったり、
+    // プレイヤーや他のボットから転がって離れたりする。
+    // 最寄りの生きた敵が DOWNED_FLEE_DIST 以内にいれば、その敵を向いたまま
+    // 後退する（＝後ろ向きに這って敵から離れる）。敵がいなければ従来通り
+    // 円中心へ、ダウン味方がいればその味方へ這う。
+    // 這い速度はエンジン側の現行値のまま（歩行の40%・2.4m/s）。
+    // 転がりは既存の移動APIに相当物がないため入れない（這いのみ）。
+    if (bot.downed === true) {
+      if (bot.emoteId) clearBotEmote(bot);
+      const threat = nearestLiveEnemy(state, bot, DOWNED_FLEE_DIST, allyActive);
+      if (threat) {
+        const y = yawTo(bot.pos.x, bot.pos.z, threat.pos.x, threat.pos.z);
+        input.yaw = y;
+        input.moveZ = -1;
+      } else {
+        const sDist = dist2(bot.pos.x, bot.pos.z, state.storm.center.x, state.storm.center.z);
+        if (sDist > state.storm.radius * 0.95) {
+          const t = stormTarget(state);
+          const y = yawTo(bot.pos.x, bot.pos.z, t.x, t.z);
+          input.yaw = y;
+          input.moveZ = 1;
+        } else if (allyActive) {
+          const downed = nearestDownedTeammate(state, bot, 200);
+          if (downed) {
+            const y = yawTo(bot.pos.x, bot.pos.z, downed.pos.x, downed.pos.z);
+            input.yaw = y;
+            input.moveZ = 1;
+          }
+        }
+      }
+      bot.input = input;
+      continue;
+    }
+
     const skill = bot.skill;
     // プレイヤー死亡時は味方ボットも通常の敵ボットと同じ標的選定
     // （excludeTeam=false：元味方も標的になりうる）。
@@ -649,6 +797,8 @@ export function updateBots(state: GameState, dt: number): void {
     // 移動と照準は同じ yaw を使うため、逃走中に撃つと円へ向かわなくなる。
     // そのため円外では撃たずに逃げる（移動の優先を徹底する）。
     if (outsideStorm) {
+      // ボックス建築中なら中断する（円内への逃走を優先。0302 #6）。
+      mem.boxQueue = null;
       const t = stormTarget(state);
       const y = yawTo(bot.pos.x, bot.pos.z, t.x, t.z);
       input.yaw = y;
@@ -657,6 +807,30 @@ export function updateBots(state: GameState, dt: number): void {
       if (shouldJump(state, bot, y)) input.jump = true;
       bot.input = input;
       continue;
+    }
+
+    // ---- 蘇生（DBNO・2026-11-26 A班）：ダウンした味方がいれば蘇生を最優先 ----
+    // ストーム外への逃走より後（円外では逃げるのを優先）、戦闘・回復より前。
+    // ダウン味方の近くへ移動し、2.5m 以内で Eキー（interactHeld）を長押しする。
+    // プレイヤーがダウン中（alive=true のまま）の場合も対象になる。
+    if (allyActive) {
+      const downed = nearestDownedTeammate(state, bot, 200);
+      if (downed) {
+        const d = dist2(bot.pos.x, bot.pos.z, downed.pos.x, downed.pos.z);
+        const y = yawTo(bot.pos.x, bot.pos.z, downed.pos.x, downed.pos.z);
+        input.yaw = y;
+        if (d <= 2.5) {
+          input.interactHeld = true;
+          input.moveZ = 0;
+          input.moveX = 0;
+        } else {
+          input.moveZ = 1;
+          input.sprint = true;
+          if (shouldJump(state, bot, y)) input.jump = true;
+        }
+        bot.input = input;
+        continue;
+      }
     }
 
     // ---- キル時エモート（#14）：敵が見えず安全なら 35% でエモート ----
@@ -691,6 +865,73 @@ export function updateBots(state: GameState, dt: number): void {
       continue;
     }
 
+    // ---- 2x1ボックス建築（0302 #6） ----
+    // 本家（Fortnite Wiki「Bots」・Chapter 7 Season 1 以降）の基本の防御形。
+    // 撃たれた直後（2秒以内）にボックス建築を開始し、床→4方向の壁→屋根を
+    // 複数ティックに分けて置く（ターボ建築は 0.05秒間隔のため、置かれるまで
+    // 同じ手順を保持する）。
+    // 戦闘ブロックの前に置く理由：自分の壁が視線を遮ると戦闘ブロックを抜けて
+    // しまい、開始・継続の判定が止まるため（デバッグで確認。壁1枚で視線が
+    // 遮られ、ボックスが始まらないままになる）。開始後はここで最後まで続け、
+    // その間は撃たず・動かない（置くセルがずれないようにする）。
+    // ストーム外への逃走・蘇生・回復はこのより前で処理されるため、そちらが優先。
+    // skill が低いボットは従来通り戦闘中の1枚ずつの建築のみ。
+    // 開始条件：skill 0.7 以上・素材 60 以上・ゼロビルドでないこと＋
+    // （撃たれた直後で敵が 60m 以内）または（HP80 未満で敵が 25m 以内）。
+    if (skill >= BOT_BOX_MIN_SKILL && state.mode !== "zeroBuild") {
+      if (!mem.boxQueue) {
+        const recentlyShot =
+          state.time - bot.lastDamagedAt <= BOT_BOX_TRIGGER_DAMAGE_WINDOW_SEC;
+        if (
+          ((recentlyShot && enemyDist <= 60) ||
+            (bot.hp < BOT_BOX_TRIGGER_HP && enemyDist < 25)) &&
+          totalMaterials(bot) >= BOT_BOX_MIN_MATERIALS &&
+          Math.random() < dt * 2.0
+        ) {
+          mem.boxQueue = boxSteps();
+          mem.boxStepTicks = 0;
+        }
+      }
+      if (mem.boxQueue) {
+        // 現在の手順が置かれたか確認し、置かれていれば次へ進む。
+        // 置かれずにタイムアウトした手順は飛ばす（既に同種ピースがある等）。
+        const head = mem.boxQueue[0];
+        if (head && boxStepDone(state, bot, head)) {
+          mem.boxQueue.shift();
+          mem.boxStepTicks = 0;
+        } else if (head) {
+          mem.boxStepTicks++;
+          if (mem.boxStepTicks > BOT_BOX_STEP_TIMEOUT_TICKS) {
+            mem.boxQueue.shift();
+            mem.boxStepTicks = 0;
+          }
+        }
+        const cur = mem.boxQueue[0];
+        if (!cur) {
+          mem.boxQueue = null;
+        } else {
+          const mat = chooseBuildMaterial(bot);
+          if (!mat) {
+            mem.boxQueue = null;
+          } else {
+            if (!bot.buildMode) input.toggleBuild = true;
+            input.buildMaterial = mat;
+            input.buildPiece = cur.piece;
+            input.placeBuild = true;
+            // 壁のときだけ壁の向きを向く。床・屋根のときは今の向きのまま。
+            if (cur.piece === "wall") input.yaw = cur.yaw;
+            // 建築中は撃たない・動かない。
+            input.firing = false;
+            input.moveX = 0;
+            input.moveZ = 0;
+            input.sprint = false;
+            bot.input = input;
+            continue;
+          }
+        }
+      }
+    }
+
     // ---- 戦闘（味方ボットはプレイヤー近くの敵への集中攻撃対象を使う） ----
     if (seesEnemy && combatEnemy && hasWeapon(bot)) {
       // 武器切替（#1）：距離に応じたスロットへ持ち替える。
@@ -712,7 +953,22 @@ export function updateBots(state: GameState, dt: number): void {
         ),
       );
       // 反応遅延（#9）：見つけた直後は撃たない。skill が低いほど発射が間欠になる。
-      if (reacted && Math.random() < 0.35 + skill * 0.65) input.firing = true;
+      // セミオート武器（0702 #1）：エンジンが立ち上がりエッジでのみ発射するため、
+      // 非オート武器は発射間隔が空いてから1ティックだけトリガーを立てる
+      // （引き直し）。立て続けると skill 1.0 のボットが1発で止まる。
+      // オート武器は従来通り押しっぱなしでよい。
+      if (reacted && Math.random() < 0.35 + skill * 0.65) {
+        let trigger = true;
+        const cur = bot.slots[bot.currentSlot];
+        if (cur) {
+          const def = getWeapon(cur.defId);
+          if (!def.auto) {
+            trigger = state.time - mem.lastTriggerAt >= 1 / def.fireRate;
+            if (trigger) mem.lastTriggerAt = state.time;
+          }
+        }
+        if (trigger) input.firing = true;
+      }
       // 距離を保つ：近すぎれば後退、遠ければ接近。左右にジグザグする。
       if (combatDist < 12) input.moveZ = -0.6;
       else if (combatDist > 40) input.moveZ = 1;
@@ -735,7 +991,8 @@ export function updateBots(state: GameState, dt: number): void {
         input.crouchToggle = true;
         mem.crouchUntil = state.time + 1.5 + Math.random() * 2;
       }
-      // 建築（#5・#12）：skill 0.7 以上は戦闘中にたまに建てる。
+      // 建築（#5・#12）：skill 0.7 以上は戦闘中にたまに1枚ずつ建てる。
+      // 2x1ボックス建築（0302 #6）は戦闘ブロックの前で処理する。
       // 敵が 3m 以上上にいれば階段で高所を取る。近距離は壁で防御、
       // 中距離は 40% で階段（高所取り）、25% で床（頭上の cover）、残り壁。
       if (skill >= 0.7 && combatDist < 25 && Math.random() < dt * 0.4) {

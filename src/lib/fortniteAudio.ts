@@ -581,6 +581,119 @@ export function stopEmoteMusic(): void {
   emoteMusicName = null;
 }
 
+// ---- ボットのエモート音楽（2026-11-26 0502 #1） ----
+// プレイヤーの startEmoteMusic は1曲だけの単一ループだが、ボットは複数人
+// 同時に踊るため botId ごとにタイマーを持つ。UI（FortniteGame.tsx）が
+// 毎フレーム spatialParams（120m減衰）で距離減衰・パンを計算し、
+// start/update に渡す。タイマーは発火のたびに保持中の音量・パンを読むため、
+// ボットが近づく／離れると次のフレーズから音量が変わる。
+// playSound 経由のため効果音スライダー・ミュートと連動する（プレイヤーの
+// エモート音楽と同じバス）。ループしないエモートはここでは扱わず、UI 側で
+// playSound を1回だけ鳴らす。新しい SoundName は追加しない（既存の
+// emote-dance / emote-floss / emote-robot を再利用）。
+
+interface BotEmoteMusicEntry {
+  name: SoundName;
+  volume: number;
+  pan: number;
+  timer: ReturnType<typeof setInterval>;
+}
+
+const botEmoteMusic = new Map<string, BotEmoteMusicEntry>();
+
+function clamp01ForBotMusic(n: number): number {
+  return Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : 0;
+}
+
+function clampPanForBotMusic(n: number): number {
+  return Number.isFinite(n) ? Math.max(-1, Math.min(1, n)) : 0;
+}
+
+/**
+ * ボットのエモート音楽のループ再生を開始する。
+ * 既に同じ botId・同じ曲で再生中なら音量・パンだけ更新する（タイマーを
+ * 作り直さない＝フレーズの途中で途切れない）。曲が違う場合は止めてから
+ * 新しい曲で開始する。ループしない曲（EMOTE_MUSIC_SECONDS に無いもの）は
+ * 何もしない。
+ */
+export function startBotEmoteMusic(
+  botId: string,
+  name: SoundName,
+  volume: number,
+  pan: number,
+): void {
+  const secs = EMOTE_MUSIC_SECONDS[name];
+  if (secs === undefined) return;
+  const existing = botEmoteMusic.get(botId);
+  if (existing && existing.name === name) {
+    existing.volume = clamp01ForBotMusic(volume);
+    existing.pan = clampPanForBotMusic(pan);
+    return;
+  }
+  stopBotEmoteMusic(botId);
+  const entry: BotEmoteMusicEntry = {
+    name,
+    volume: clamp01ForBotMusic(volume),
+    pan: clampPanForBotMusic(pan),
+    timer: setInterval(() => {
+      // 発火時の音量・パンを読む（UI が毎フレーム更新する）。
+      playSound(entry.name, { volume: entry.volume, pan: entry.pan });
+    }, secs * 1000),
+  };
+  botEmoteMusic.set(botId, entry);
+  playSound(name, { volume: entry.volume, pan: entry.pan });
+}
+
+/** 再生中のボットのエモート音楽の音量・パンを更新する。再生中でなければ false。 */
+export function updateBotEmoteMusic(
+  botId: string,
+  volume: number,
+  pan: number,
+): boolean {
+  const entry = botEmoteMusic.get(botId);
+  if (!entry) return false;
+  entry.volume = clamp01ForBotMusic(volume);
+  entry.pan = clampPanForBotMusic(pan);
+  return true;
+}
+
+/** 指定ボットのエモート音楽を止める（ダンス終了・キャンセル時に呼ぶ）。 */
+export function stopBotEmoteMusic(botId: string): void {
+  const entry = botEmoteMusic.get(botId);
+  if (!entry) return;
+  clearInterval(entry.timer);
+  botEmoteMusic.delete(botId);
+}
+
+/** 全ボットのエモート音楽を止める（試合終了・アンマウント時に呼ぶ）。 */
+export function stopAllBotEmoteMusic(): void {
+  for (const botId of [...botEmoteMusic.keys()]) stopBotEmoteMusic(botId);
+}
+
+/** 指定ボットのエモート音楽が再生中か。 */
+export function isBotEmoteMusicPlaying(botId: string): boolean {
+  return botEmoteMusic.has(botId);
+}
+
+/** 指定ボットが再生中のエモート音楽（再生中でなければ null）。 */
+export function getBotEmoteMusicName(botId: string): SoundName | null {
+  return botEmoteMusic.get(botId)?.name ?? null;
+}
+
+/** 指定ボットのエモート音楽の現在の音量・パン（再生中でなければ null）。 */
+export function getBotEmoteMusicParams(
+  botId: string,
+): { volume: number; pan: number } | null {
+  const entry = botEmoteMusic.get(botId);
+  if (!entry) return null;
+  return { volume: entry.volume, pan: entry.pan };
+}
+
+/** 現在再生中のボットのエモート音楽の数（プローブ用）。 */
+export function getBotEmoteMusicCount(): number {
+  return botEmoteMusic.size;
+}
+
 // ---- 持続する風ループ（グライダー降下・ストーム内。2026-11-25 音班） ----
 // ノイズバッファをループ再生する BufferSource＋ゲインを1組だけ持つ。
 // 音量は setGliderWindLevel / setStormWindLevel で 0..1 を指定する。
@@ -673,10 +786,11 @@ export function stopStormWind(): void {
   stormWind = stopWindLoop(stormWind);
 }
 
-/** 全てのループ音（BGM・エモート音楽・風）を止める（試合終了・アンマウント時）。 */
+/** 全てのループ音（BGM・エモート音楽・ボットのエモート音楽・風）を止める（試合終了・アンマウント時）。 */
 export function stopAllAudioLoops(): void {
   stopLobbyBgm();
   stopEmoteMusic();
+  stopAllBotEmoteMusic();
   stopGliderWind();
   stopStormWind();
 }
@@ -744,6 +858,12 @@ export function playSound(
         // 短い 800Hz のビープ（命中マーカー）
         tone(800, 0.07, "sine", 0.35);
         break;
+      case "headshot":
+        // ヘッドショット専用音（0502 #4）：hit より高く鋭い2音のチーン。
+        // 胴体とは明確に違う音でクリティカルを即時フィードバックする。
+        tone(1250, 0.07, "sine", 0.4);
+        tone(1750, 0.14, "sine", 0.35, 0.05);
+        break;
       case "kill":
         // 2音の上昇フレーズ（キル確定音）
         tone(660, 0.1, "triangle", 0.4);
@@ -753,6 +873,13 @@ export function playSound(
         // 木を叩くような短いパーカッション（300Hz＋ノイズ）
         tone(300, 0.09, "triangle", 0.45, 0, 140);
         noise(0.05, 0.3, "bandpass", 900, 0, 1.5);
+        break;
+      case "build-break":
+        // 建築ピース破壊音（0502 #7）：木材が砕けるガシャッという破壊音。
+        // 低域ノイズの崩壊＋低いドンで、置く音（build）とは別物にする。
+        noise(0.2, 0.5, "lowpass", 700);
+        tone(140, 0.2, "triangle", 0.4, 0, 60);
+        noise(0.12, 0.3, "bandpass", 500, 0.03, 1.2);
         break;
       case "harvest":
         // 金属的なチーン（1200Hz の減衰）
@@ -777,6 +904,13 @@ export function playSound(
         tone(300, 0.5, "sine", 0.3, 0, 900);
         tone(600, 0.4, "sine", 0.15, 0.1, 1200);
         break;
+      case "shield-break":
+        // シールドブレイク音（0502 #5）：ガラスが割れるような高域のシャリッ。
+        // 高域ノイズの破砕＋高音の残響で、回復音（shield）とは別物にする。
+        noise(0.28, 0.4, "highpass", 2800);
+        tone(2400, 0.18, "triangle", 0.22);
+        tone(3100, 0.12, "sine", 0.12, 0.04);
+        break;
       case "heal":
         // やわらかい上昇音（回復）
         tone(440, 0.45, "sine", 0.3, 0, 880);
@@ -786,6 +920,13 @@ export function playSound(
         // 低い風のノイズ（1秒、音量控えめ）
         noise(1.0, 0.16, "lowpass", 400);
         noise(1.0, 0.08, "bandpass", 800, 0, 0.7);
+        break;
+      case "storm-tick":
+        // ストームダメージのティック音（0502 #8）：短い警告チック。
+        // 毎秒1回に間引いて鳴らす前提のため、1回分は0.15秒以内の短さにする。
+        tone(520, 0.07, "square", 0.18);
+        tone(340, 0.1, "sine", 0.22, 0.05);
+        noise(0.06, 0.15, "bandpass", 900, 0, 1.5);
         break;
       case "victory":
         // ファンファーレ風の 4音フレーズ（ビクトリーロイヤル）
@@ -931,6 +1072,57 @@ export function playSound(
         // 手を振る挨拶のやわらかい2音
         tone(660, 0.12, "sine", 0.25);
         tone(880, 0.2, "sine", 0.25, 0.12);
+        break;
+      case "weapon-equip":
+        // 武器の装備・持ち替え音（0502 #6）：カチッという2段の金属音＋短いブッ音。
+        // スロット切替の手応え用に短く（約0.15秒）・控えめに。
+        clickAt(1600, 0.3);
+        clickAt(1000, 0.3, 0.07);
+        tone(500, 0.06, "triangle", 0.18, 0.02, 320);
+        break;
+      case "heal-use":
+        // 回復の使用音（0502 #9）：ゴクッ・ゴクッという3回の飲む音（約0.7秒）。
+        // チャンネル中は2秒ごとに繰り返し鳴らす（開始音＋完了音と合わせる）。
+        tone(240, 0.18, "sine", 0.35, 0, 140);
+        tone(240, 0.18, "sine", 0.35, 0.25, 140);
+        tone(240, 0.18, "sine", 0.35, 0.5, 140);
+        noise(0.15, 0.08, "lowpass", 800, 0.05);
+        break;
+      case "revive":
+        // 蘇生の開始音（0502 #10）：やさしく上昇する2音のチャイム（約0.8秒）。
+        tone(520, 0.3, "sine", 0.3, 0, 780);
+        tone(780, 0.5, "sine", 0.25, 0.25, 1040);
+        break;
+      case "reboot-horn":
+        // リブートバンのホーン（0502 #10）：本家の大音量ホーン。
+        // トラックホーン風の2音（349＋440Hz）を2回鳴らす（約1.2秒）。
+        // 遠くまで聞こえるよう減衰は排出側で緩める（maxDist 300m）。
+        tone(349, 0.45, "sawtooth", 0.32, 0, 349);
+        tone(440, 0.45, "sawtooth", 0.28, 0, 440);
+        tone(349, 0.6, "sawtooth", 0.32, 0.55, 349);
+        tone(440, 0.6, "sawtooth", 0.28, 0.55, 440);
+        break;
+      case "launchpad":
+        // ランチパッドの発射音（0502 #11）：機械的な巻き上げ＋ヒュッという上昇音。
+        noise(0.3, 0.35, "bandpass", 1800, 0, 2.5);
+        tone(200, 0.35, "sawtooth", 0.22, 0, 900);
+        noise(0.15, 0.3, "highpass", 2500, 0.2);
+        break;
+      case "bus-horn":
+        // バトルバスのホーン（0502 #12）：出発の合図。低めの2音（233＋294Hz）
+        // を短く1回＋長く1回鳴らす（約1.7秒）。バス出発時に1回だけ鳴らす。
+        tone(233, 0.6, "sawtooth", 0.38, 0, 233);
+        tone(294, 0.6, "sawtooth", 0.33, 0, 294);
+        tone(233, 0.9, "sawtooth", 0.38, 0.7, 233);
+        tone(294, 0.9, "sawtooth", 0.33, 0.7, 294);
+        break;
+      case "door":
+        // ドアの開閉音（0702 #8）：木のドアのギィッというきしみ＋カチッという
+        // ラッチ音。開くときも閉じるときも同じ音（本家も開閉で音が変わらない）。
+        // 位置付きで鳴らすため、遠くのドアは小さく聞こえる。
+        tone(160, 0.18, "triangle", 0.3, 0, 90);
+        noise(0.12, 0.2, "bandpass", 700, 0, 1.5);
+        tone(900, 0.04, "square", 0.15, 0.16);
         break;
       default: {
         // SoundName に音を追加したらここがコンパイルエラーになる（網羅性チェック）。

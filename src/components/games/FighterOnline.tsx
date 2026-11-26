@@ -11,10 +11,13 @@ import {
   STAGES, attackDefOf, createMatch as createLocalMatch, damageColor, getMoveDef, getStage, stepMatch,
   type AttackKind, type FighterInput, type MatchState, type StageBalloon, type StageDef, type StagePlatform,
 } from "@/lib/fighterEngine";
+// O-PREDICT: クライアント予測（オンライン神改善ラウンドA班・2026-11-25）。
+import { estimatePredictTick, mergePredictedFighter, recordPredictInput, simulatePredicted, FIGHTER_PREDICT_MAX_TICKS, type PredictInputRecord } from "@/lib/fighterPredict";
 import { CHARACTER_LIST, CHAR_SERIES, getCharacter, VICTORY_POSES, type CharacterId, type CharPalette, type HitEffect } from "@/lib/fighterCharacters";
 import { ALL_BGM_SONGS, getIllitPlayerState, notifyIllitBgmChanged, setIllitBgmSong } from "@/lib/illitBgm";
 import { interpAttackPose, interpStatePose, interpThrowPose, THROW_RELEASE_F } from "@/lib/fighterKeyframes";
 import { FighterRenderer3D, poseHeightFactor, drawZoomBurst, type Fighter3DInput } from "@/lib/fighterRenderer3d";
+import { fighterGradeFilter, fighterGroundShadowAlpha } from "@/lib/fighterGrade";
 import {
   ARENA_CANNED_MESSAGES, ARENA_ROTATION_LABELS, ARENA_ROTATION_OPTIONS, ARENA_TYPE_LABELS, ARENA_TYPE_OPTIONS, ARENA_BGM_OPTIONS, arenaBgmLabel, arenaTypeHasGate, sanitizeArenaBgm, adoptArenaMatch, buildStageWishes, cancelQuickplay, createArena, createMatch, fetchMyRatings, fighterSpectatorNames, getArenaInfo, getMatchId, getMySlot, getSpectatorCount, isSocketConnected, joinArenaByCode, joinArenaQueue, joinMatch, joinQuickplay, kickFromArena,
   leaveArenaQueue, leaveMatch, leaveSpectate, onArenaJoinedRing, onArenaLeftRing, onArenaMatchVoided, onArenaMessage, onArenaQueueBlocked, onArenaRotation, onArenaRulesChanged, onArenaUpdate, onCpuReturn, onCpuTakeover, onDelay, onDesync, onEnd, onError, onKicked, onLobby, onNetStats, onOpponentDisconnected, onOpponentLeft, onOpponentReconnected, onRoomClosed, onSpecState, onSyncStall,
@@ -1935,6 +1938,12 @@ function RankLaurel({ rank }: { rank: number }) {
 }
 function drawStage(ctx: CanvasRenderingContext2D, stageId: string, t: number, platforms?: StagePlatform[], camX: number = STAGE_W / 2, camY: number = 340, form?: string | null, acidY?: number, info?: StageBackdropInfo | null) {
   const stage = getStage(stageId);
+  // 色味・CGラウンド: 暗いステージの背景持ち上げ（fix-check ハーネスが drawStage を
+  // 単体で抜き出すため、テーブルは関数内に閉じる。外部 import・モジュール変数への
+  // 参照はここに入れないこと）。
+  const SKY_LIFT: Record<string, number> = { final: 1.15, stadium: 1.13, skyline: 1.09, forge: 1.08 };
+  const VILLAGE_SKY_LIFT: Record<string, number> = { day: 1.0, dawn: 1.0, dusk: 1.0, night: 1.13 };
+  const skyLift = stageId === "village" ? (VILLAGE_SKY_LIFT[villageTimeBand()] ?? 1.0) : (SKY_LIFT[stageId] ?? 1.0);
   // 動く足場は state.platforms (ライブ位置) を描く。未対応の古い状態では静的レイアウトにフォールバック。
   const live = platforms ?? stage.platforms;
   ctx.save();
@@ -2012,9 +2021,16 @@ function drawStage(ctx: CanvasRenderingContext2D, stageId: string, t: number, pl
   // 背景全体を少し暗くしてファイターを浮かせる (足場はこの後に描くので影響しない)。
   // 奥行き: 遠い空は薄く霞ませ、近い下部は少し濃くする (遠近感)。やりすぎない濃さに留める。
   const depth = ctx.createLinearGradient(0, -400, 0, STAGE_H + 800);
-  depth.addColorStop(0, "rgba(200,220,255,0.10)");
-  depth.addColorStop(0.45, "rgba(8,6,20,0.10)");
-  depth.addColorStop(1, "rgba(8,6,20,0.30)");
+  if (stage.theme === "dusk" || stage.theme === "ember") {
+    // 色味・CGラウンド: 暗いステージは遠景の霞みを強め、下部の暗転を弱めて足元を見やすくする。
+    depth.addColorStop(0, "rgba(200,220,255,0.16)");
+    depth.addColorStop(0.45, "rgba(8,6,20,0.10)");
+    depth.addColorStop(1, "rgba(8,6,20,0.18)");
+  } else {
+    depth.addColorStop(0, "rgba(200,220,255,0.10)");
+    depth.addColorStop(0.45, "rgba(8,6,20,0.10)");
+    depth.addColorStop(1, "rgba(8,6,20,0.30)");
+  }
   ctx.fillStyle = depth;
   ctx.fillRect(-500, -400, STAGE_W + 1000, STAGE_H + 800);
   };
@@ -2024,7 +2040,9 @@ function drawStage(ctx: CanvasRenderingContext2D, stageId: string, t: number, pl
   const holder = ctx as unknown as { __stageBgCache?: StageBgCacheEntry };
   const canCache = typeof document !== "undefined" && ctx.canvas != null && typeof ctx.drawImage === "function";
   if (!canCache) {
+    if (skyLift !== 1) ctx.filter = `brightness(${skyLift})`;
     drawSky(ctx);
+    if (skyLift !== 1) ctx.filter = "none";
   } else {
     const scale = Math.max(0.1, ctx.canvas.width / STAGE_W);
     const cached = holder.__stageBgCache;
@@ -2043,16 +2061,22 @@ function drawStage(ctx: CanvasRenderingContext2D, stageId: string, t: number, pl
       if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
       const bctx = canvas.getContext("2d");
       if (!bctx) {
+        if (skyLift !== 1) ctx.filter = `brightness(${skyLift})`;
         drawSky(ctx);
+        if (skyLift !== 1) ctx.filter = "none";
       } else {
         // キャッシュはカメラ中心 (camX, camY) を中心とする 1280x720 のワールド窓。
         bctx.setTransform(scale, 0, 0, scale, scale * (STAGE_W / 2 - camX), scale * (STAGE_H / 2 - camY));
         drawSky(bctx);
         holder.__stageBgCache = { canvas, stageId, t, camX, camY, scale };
+        if (skyLift !== 1) ctx.filter = `brightness(${skyLift})`;
         ctx.drawImage(canvas, camX - STAGE_W / 2, camY - STAGE_H / 2, STAGE_W, STAGE_H);
+        if (skyLift !== 1) ctx.filter = "none";
       }
     } else {
+      if (skyLift !== 1) ctx.filter = `brightness(${skyLift})`;
       ctx.drawImage(cached.canvas, camX - STAGE_W / 2, camY - STAGE_H / 2, STAGE_W, STAGE_H);
+      if (skyLift !== 1) ctx.filter = "none";
     }
   }
 
@@ -6759,7 +6783,7 @@ let FRAME_CACHE_FRAME_COUNT = 0;
 // pin は直近 4 キャラ分までに絞る (framePinChar)。対戦人数の上限が 4 人
 // のため、それ以上古いキャラの pin は外して追放対象に戻す。
 const FRAME_PINNED_MOVES = new Set<string>();
-const FRAME_PINNED_STATE_MOVES = ["idle", "walk", "run", "dash"];
+const FRAME_PINNED_STATE_MOVES = ["idle", "walk", "run", "dash", "airdrift", "fullhop"];
 const FRAME_PINNED_CHAR_ORDER: CharacterId[] = [];
 function framePinChar(charId: CharacterId): void {
   if (!FRAME_PINNED_CHAR_ORDER.includes(charId)) FRAME_PINNED_CHAR_ORDER.push(charId);
@@ -9644,7 +9668,7 @@ function drawProjectiles(ctx: Ctx, m: MatchState) {
   }
 }
 
-function drawFighterShadow(ctx: CanvasRenderingContext2D, f: MatchState["fighters"][number], platforms?: StagePlatform[]): void {
+function drawFighterShadow(ctx: CanvasRenderingContext2D, f: MatchState["fighters"][number], platforms?: StagePlatform[], shadowAlpha = 0.32): void {
   const cx = f.x + f.w / 2;
   const feetY = f.y + f.h;
   let surfaceY: number | null = null;
@@ -9665,11 +9689,19 @@ function drawFighterShadow(ctx: CanvasRenderingContext2D, f: MatchState["fighter
   if (h > 700) return;
   const t = Math.min(1, h / 550);
   const scale = 1 - 0.6 * t;
-  const alpha = 0.35 * (1 - 0.75 * t);
+  const alpha = shadowAlpha * (1 - 0.75 * t);
+  // 色味・CGラウンド: 平たい楕円ではなく radial-gradient の柔らかい影にする
+  // （CG的なぼかし。中心が濃く縁へ滑らかに消える）。
   ctx.save();
-  ctx.fillStyle = `rgba(0,0,0,${alpha.toFixed(3)})`;
+  ctx.translate(cx, surfaceY + 4);
+  ctx.scale(f.w * 0.68 * scale, 8 * scale);
+  const grad = ctx.createRadialGradient(0, 0, 0, 0, 0, 1);
+  grad.addColorStop(0, `rgba(0,0,0,${alpha.toFixed(3)})`);
+  grad.addColorStop(0.7, `rgba(0,0,0,${(alpha * 0.45).toFixed(3)})`);
+  grad.addColorStop(1, "rgba(0,0,0,0)");
+  ctx.fillStyle = grad;
   ctx.beginPath();
-  ctx.ellipse(cx, surfaceY + 4, f.w * 0.68 * scale, 8 * scale, 0, 0, Math.PI * 2);
+  ctx.arc(0, 0, 1, 0, Math.PI * 2);
   ctx.fill();
   ctx.restore();
 }
@@ -10160,6 +10192,7 @@ function drawFighter(
   filter?: string,
   isFirst = false,
   shocked = false,
+  stageId?: string,
 ) {
   if (f.stocks <= 0) return;
   // 王冠・マントの描画情報 (drawCharacter へ渡す)。マントの揺れは速度・空中・
@@ -10176,7 +10209,8 @@ function drawFighter(
     // フレーム絵のポーズ (2D・3D のポーズ別高さ係数用。fighterFrameFor と
     // 同じ分岐でフォルダ名を返す)。
     framePose: fighterFramePoseFor(f) ?? undefined,
-    colorFilter: filter ?? "",
+    // 色味・CGラウンド: キャラ別補正＋ステージ別リフトをパレットの前に合成する。
+    colorFilter: fighterGradeFilter(f.charId, stageId ?? "battlefield", filter, stageId === "village" ? villageTimeBand() : null),
     capeSway: Math.min(9, Math.abs(f.vx) / 55) + (f.grounded ? 0 : 3.5) + (f.hitstun > 0 || f.tumble ? 6 : 0) + (f.attack ? 1.5 : 0),
     heldCrown: f.heldCrownOf != null,
     heldBomb: f.heldBombOf != null,
@@ -10239,7 +10273,9 @@ function drawFighter(
   const buried = f.buried > 0;
   const burySink = buried ? f.h * 0.72 : 0;
   const buryWiggle = buried ? Math.sin(t * 25) * 2.5 : 0;
-  drawFighterShadow(ctx, f, platforms);
+  // 色味・CGラウンド: 地面の影αはステージの明るさに連動させる。
+  const shadowAlpha = fighterGroundShadowAlpha(stageId ?? "battlefield", stageId === "village" ? villageTimeBand() : null);
+  drawFighterShadow(ctx, f, platforms, shadowAlpha);
 
   drawFighterConditionBack(ctx, f, cx, cy, t);
   // 受け身のフラッシュ (がけ・壁・天井受け身が決まった瞬間の 0.4 秒)。
@@ -12609,6 +12645,15 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
   // P0-F: サーバーからの表示遅延 K (ms)。fighter:delay / fighter:netstats で更新。
   // 既定 74ms (= D=4F の場合)。
   const displayDelayRef = useRef(74);
+  // O-PREDICT: クライアント予測（オンライン神改善ラウンドA班・2026-11-25）。
+  // 自分のキャラだけローカルで即シミュレーションし、描画時に置き換える。
+  // 予測は既定 ON。?predict=0 で OFF（OFF時は従来動作と同一）。
+  const predictInputsRef = useRef<PredictInputRecord[]>([]);
+  const predictBaseRef = useRef<{ state: MatchState; tick: number } | null>(null);
+  const predictStateRef = useRef<{ state: MatchState; tick: number; at: number } | null>(null);
+  const predictRttRef = useRef(0);
+  const predictEnabledRef = useRef(true);
+  const predictStatsRef = useRef({ ticks: 0, merged: 0, skipped: 0 });
   const parryFreezeRef = useRef(0);
   // N-FFA-UI: 3〜4人乱闘でも使えるよう 4 人分で持つ (2 人のときは先頭 2 要素だけ使う)。
   const prevParryRef = useRef<number[]>([0, 0, 0, 0]);
@@ -13055,6 +13100,8 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
       if (g.ok) setGateInfo({ blocked: g.blocked === true, warning: g.warning === true, warningText: g.warningText ?? null, suspendedUntil: g.suspendedUntil ?? null, suspendReason: g.suspendReason ?? null, disconnects: g.disconnects ?? 0, griefs: g.griefs ?? 0 });
     }).catch(() => {});
     setNetdbg(new URLSearchParams(window.location.search).get("netdbg") === "1");
+    // O-PREDICT: ?predict=0 でクライアント予測を切る（既定 ON）。
+    predictEnabledRef.current = new URLSearchParams(window.location.search).get("predict") !== "0";
     // N-TAG-ECON: ゴールド残高を読み込む。
     setGold(loadFighterGold());
     // N-WARN-TIMING: 前回保存した切断ペナルティをロビー表示時に復元する
@@ -13114,6 +13161,17 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
       prevSnapRef.current = currSnapRef.current;
       currSnapRef.current = snap;
       stateRef.current = state;
+      // O-PREDICT: 新スナップショットで予測を再ベースし、記録済み入力で
+      // 現在推定ティックまで再シミュレーションする（ロールバック再現）。
+      if (predictEnabledRef.current && mySlotRef.current != null) {
+        const myIdx = mySlotRef.current - 1;
+        const nowMs = performance.now();
+        const est = estimatePredictTick(snap.tick, snap.at, nowMs, predictRttRef.current);
+        const sim = simulatePredicted(state, myIdx, predictInputsRef.current, snap.tick, est);
+        predictBaseRef.current = { state, tick: snap.tick };
+        predictStateRef.current = { state: sim.state, tick: snap.tick + sim.ticks, at: nowMs };
+        predictStatsRef.current.ticks = Math.max(0, Math.round(est - snap.tick));
+      }
       // N-REPLAY-ONL: リプレイ用のスナップショット記録 (6 ティックごとに 1 回)。
       // 試合中のみ記録し、フレーム数は 3600 (約 3 分) で打ち切る。
       if (replayMatchRef.current && !state.over && state.frame % 6 === 0 && replayFramesRef.current.length < 3600) {
@@ -13798,6 +13856,9 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
     onNetStats((stats) => {
       setNet(stats);
       if (typeof stats.displayMs === "number" && stats.displayMs > 0) displayDelayRef.current = stats.displayMs;
+      // O-PREDICT: 予測ホライズン用の RTT（自分のスロット分）。
+      const slot = mySlotRef.current;
+      predictRttRef.current = (slot != null ? stats.rtt[slot - 1] : undefined) ?? stats.rtt[0] ?? 0;
     });
     // P0-E/P0-F: 遅延フレーム D・表示遅延 K の変更。HUD の遅延表示も更新する。
     onDelay((info: FighterDelayInfo) => {
@@ -13969,7 +14030,8 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
           charId: f.charId, x: f.x, y: f.y + dy, w: f.w, h: f.h, facing: f.facing,
           img, rage: isRaging(f), burySink: f.buried > 0 ? f.h * 0.72 : 0,
           // パレット色 (V-3D2): 2D と同じフィルタを 3D のテクスチャにも掛ける。
-          filter: colorFilterFor(f.charId, m.fighters.indexOf(f) === mySlotRef.current - 1 ? myColorRef.current : oppColorRef.current) || undefined,
+          // 色味・CGラウンド: キャラ別補正＋ステージ別リフトも同じく合成する。
+          filter: fighterGradeFilter(f.charId, m.stageId, colorFilterFor(f.charId, m.fighters.indexOf(f) === mySlotRef.current - 1 ? myColorRef.current : oppColorRef.current) || undefined, m.stageId === "village" ? villageTimeBand() : null),
           // ポーズ別高さ係数用 (196Z3 §1.2)。fighterFrameFor が選んだ絵の
           // フォルダ／技キー。img.src は base64 のため判別できないので UI 側で渡す。
           pose: fighterFramePoseFor(f) ?? undefined,
@@ -14132,6 +14194,38 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
         const alpha = Math.min(1, Math.max(0, (effNow - displayDelayRef.current - prev.at) / span));
         if (alpha <= 0) m = prev.state;
         else if (alpha < 1) m = lerpOnlineState(prev.state, curr.state, alpha);
+      }
+      // O-PREDICT: 自分のファイターだけ予測値に置き換える（描画のみ。HUD・判定はスナップショット側）。
+      // パリィフリーズ中・下KOシネマティック中は置き換えない。
+      if (predictEnabledRef.current && mySlotRef.current != null && m0 && !m0.over && m0.countdown <= 0 && parryFreezeRef.current <= 0 && downKoSlowRef.current <= 0) {
+        const myIdx = mySlotRef.current - 1;
+        const curr = currSnapRef.current;
+        const base = predictBaseRef.current;
+        if (curr && base) {
+          const nowMs = performance.now();
+          const est = estimatePredictTick(curr.tick, curr.at, nowMs, predictRttRef.current);
+          let pred = predictStateRef.current;
+          if (!pred || pred.tick < base.tick) {
+            // 初回・再ベース直後：ベースから現在推定ティックまで再シミュレーション。
+            const sim = simulatePredicted(base.state, myIdx, predictInputsRef.current, base.tick, est);
+            pred = { state: sim.state, tick: base.tick + sim.ticks, at: nowMs };
+            predictStateRef.current = pred;
+          } else if (est > pred.tick) {
+            // 増分：前回の予測から現在推定ティックまで進める。
+            const sim = simulatePredicted(pred.state, myIdx, predictInputsRef.current, pred.tick, est);
+            pred = { state: sim.state, tick: pred.tick + sim.ticks, at: nowMs };
+            predictStateRef.current = pred;
+          }
+          if (pred && est - base.tick <= FIGHTER_PREDICT_MAX_TICKS) {
+            const merged = mergePredictedFighter(m, pred.state, myIdx);
+            if (merged) {
+              m = merged;
+              predictStatsRef.current.merged++;
+            } else {
+              predictStatsRef.current.skipped++;
+            }
+          }
+        }
       }
       // カメラ: バウンディングボックス方式 (§37)。2人の外接矩形＋余白が画面に
       // 収まるようズームを決める。旧仕様は距離式 (縦 0.7 倍) で、ズームアウト
@@ -14439,10 +14533,10 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
         if (teammateTranslucentRef.current && isTeammate) {
           ctx.save();
           ctx.globalAlpha = 0.5;
-          drawFighter(ctx, dy !== 0 ? { ...f, y: f.y + dy } : f, COLORS[i], m.time, m.fighters[1 - i], m.platforms, colorFilterFor(f.charId, i === mySlotRef.current - 1 ? myColorRef.current : oppColorRef.current), f.id === firstId, f.id === shockedId);
+          drawFighter(ctx, dy !== 0 ? { ...f, y: f.y + dy } : f, COLORS[i], m.time, m.fighters[1 - i], m.platforms, colorFilterFor(f.charId, i === mySlotRef.current - 1 ? myColorRef.current : oppColorRef.current), f.id === firstId, f.id === shockedId, m.stageId);
           ctx.restore();
         } else {
-          drawFighter(ctx, dy !== 0 ? { ...f, y: f.y + dy } : f, COLORS[i], m.time, m.fighters[1 - i], m.platforms, colorFilterFor(f.charId, i === mySlotRef.current - 1 ? myColorRef.current : oppColorRef.current), f.id === firstId, f.id === shockedId);
+          drawFighter(ctx, dy !== 0 ? { ...f, y: f.y + dy } : f, COLORS[i], m.time, m.fighters[1 - i], m.platforms, colorFilterFor(f.charId, i === mySlotRef.current - 1 ? myColorRef.current : oppColorRef.current), f.id === firstId, f.id === shockedId, m.stageId);
         }
       });
       // V-1706-21: 3D 表示時はファイター本体は 3D で描き済みだが、シールド・
@@ -14474,7 +14568,7 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
           const ghostAnim = computeFighterAnim(ghost, m.time);
           ctx.save();
           ctx.globalAlpha = Math.max(0, 0.6 * (1 - dkProg * 0.7));
-          drawCharacter(ctx, dkVictim.charId, dkCine.x, fallY, dkVictim.h, dkVictim.facing, m.time, "idle", ghostAnim);
+          drawCharacter(ctx, dkVictim.charId, dkCine.x, fallY, dkVictim.h, dkVictim.facing, m.time, "idle", ghostAnim, { colorFilter: fighterGradeFilter(dkVictim.charId, m.stageId) });
           ctx.restore();
           // 速度線 (残像の後ろに白い縦線 3 本)
           ctx.save();
@@ -15070,6 +15164,11 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
         edges2.clear();
       } else {
         setCoopInput(null);
+      }
+      // O-PREDICT: 入力を推定ティック付きで記録する（予測シミュレーション用）。
+      if (predictEnabledRef.current && currSnapRef.current) {
+        const estTick = Math.floor(estimatePredictTick(currSnapRef.current.tick, currSnapRef.current.at, performance.now(), predictRttRef.current));
+        recordPredictInput(predictInputsRef.current, estTick, input);
       }
       sendInput(input);
     }, 1000 / 60);
@@ -18186,6 +18285,7 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
                 <div>D {net?.delayFrames ?? 4}F / K {net?.displayMs ?? displayDelayRef.current}ms</div>
                 <div>RTT {net ? `${net.rtt[0]} / ${net.rtt[1]}` : "—"} ms</div>
                 <div>drops {net ? `${net.drops[0]} / ${net.drops[1]}` : "—"}</div>
+                <div>予測 {predictEnabledRef.current ? `ON ${predictStatsRef.current.ticks}F` : "OFF"} / merged {predictStatsRef.current.merged} skip {predictStatsRef.current.skipped}</div>
               </div>
             )}
             {/* タッチ操作 (キャンバス上のオーバーレイ: 左下が移動、右下がアクション。半透明でゲームが見える)

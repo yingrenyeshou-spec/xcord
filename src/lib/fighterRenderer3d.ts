@@ -29,6 +29,7 @@
 // 板の高さは f.h (本家の実測: 立ち姿の高さは f.h そのもの。2D 描画と同じ)。幅は画像のアスペクト比を保つ。
 
 import { crouchHeightFactorOf } from "./fighterCharacters";
+import { fighterStageLift } from "./fighterGrade";
 
 export type Fighter3DInput = {
   charId: string;
@@ -344,6 +345,7 @@ uniform sampler2D uTex;
 uniform float uUseTex;
 uniform vec3 uFogColor;
 uniform float uFogDensity;
+uniform float uAmbient;
 void main() {
   vec4 tex = texture2D(uTex, vUv);
   vec4 base;
@@ -354,7 +356,8 @@ void main() {
     base = vColor;
   }
   // 簡易ライティング: 上を明るく・下を暗く (vUv.y=0 が上)。
-  vec3 col = base.rgb * (0.94 + 0.12 * (1.0 - vUv.y));
+  // 色味・CGラウンド: uAmbient はステージの明るさに連動（暗いステージほど少し上げる）。
+  vec3 col = base.rgb * (0.94 + 0.12 * (1.0 - vUv.y)) * uAmbient;
   // 距離フォグ: 遠いものほどフォグ色に寄せる。
   col = mix(col, uFogColor, vFog * uFogDensity);
   gl_FragColor = vec4(col, base.a);
@@ -400,6 +403,7 @@ export class FighterRenderer3D {
     uMvp: WebGLUniformLocation | null; uTex: WebGLUniformLocation | null; uUseTex: WebGLUniformLocation | null;
     uCamDist: WebGLUniformLocation | null; uFogNear: WebGLUniformLocation | null; uFogFar: WebGLUniformLocation | null;
     uFogColor: WebGLUniformLocation | null; uFogDensity: WebGLUniformLocation | null;
+    uAmbient: WebGLUniformLocation | null;
   } | null = null;
   private posBuf: WebGLBuffer | null = null;
   private uvBuf: WebGLBuffer | null = null;
@@ -438,6 +442,8 @@ export class FighterRenderer3D {
   /** 現在のステージのフォグ色・密度 (updateBackground で設定)。 */
   private fogColor: [number, number, number] = [0.1, 0.35, 0.55];
   private fogDensity = 0.55;
+  // 色味・CGラウンド: ステージの明るさに連動する環境光（暗いステージほど少し上げる）。
+  private ambient = 1;
   private shadowTex: WebGLTexture | null = null;
   private imgTex = new Map<HTMLImageElement, Map<string, WebGLTexture>>();
   private imgTexCount = 0;
@@ -489,6 +495,7 @@ export class FighterRenderer3D {
         uFogFar: gl.getUniformLocation(prog, "uFogFar"),
         uFogColor: gl.getUniformLocation(prog, "uFogColor"),
         uFogDensity: gl.getUniformLocation(prog, "uFogDensity"),
+        uAmbient: gl.getUniformLocation(prog, "uAmbient"),
       };
       this.posBuf = gl.createBuffer();
       this.uvBuf = gl.createBuffer();
@@ -721,6 +728,9 @@ export class FighterRenderer3D {
     const fg = stageFog(stageId);
     this.fogColor = fg.fog;
     this.fogDensity = fg.density;
+    // 色味・CGラウンド: 環境光もステージの明るさに合わせる（すま村は時間帯が
+    // 分からないため既定の夕方値で計算する。2D側は時間帯別に計算している）。
+    this.ambient = fighterStageLift(stageId);
     this.ensureSkyTexture(stageId);
     const states = [
       { t: this.bgFarTime, x: this.bgFarCamX, y: this.bgFarCamY },
@@ -903,6 +913,7 @@ export class FighterRenderer3D {
         gl.uniform1f(this.loc.uFogFar, dist + 2200);
         gl.uniform3f(this.loc.uFogColor, this.fogColor[0], this.fogColor[1], this.fogColor[2]);
         gl.uniform1f(this.loc.uFogDensity, this.fogDensity);
+        gl.uniform1f(this.loc.uAmbient, this.ambient);
       }
       const eyeY = 360 - cam.y + 90;
       // 空 (一番奥の大きな板。空グラデーション。継ぎ目の隙間・画面端の保険)。

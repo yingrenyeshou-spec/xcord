@@ -1150,7 +1150,18 @@ export type FighterState = {
   /** 空中回避の方向 (UI が読む。null = 無方向・回避中でない)。
       方向別総Fはキャラデータ airDodgeDirTotals を参照する (本家 UFD)。 */
   airDodgeDir: AirDodgeDir | null;
-  /** 回避の陳腐化 (本家 §5): 2 秒以内の連続回避の回数と、最後の回避開始時刻 (fightTime) */
+  /** 回避の陳腐化 (本家 §5 / SmashWiki「Spot dodge」「Roll」「Air dodge」)。
+    S-1106-NEW16: 約1秒以内に回避を繰り返すと陳腐化する (旧 2秒)。
+    S-2511-NEW11: 陳腐化の度合い (n = dodgeStreak-1、上限 5) で総Fが伸びる。
+    その場回避: 攻撃用総F = floor(D×(1+P))+1、全行動用総F = round(D_full×(1+P))
+    (P = 0.06n、上限 0.3。ルカリオ表で 6/6 一致)。
+    前ロール: 総F = floor(D×(1+P))+1 (P = 0.06n)。後ろロール: 総F = ceil(D×(1+P))
+    (P = 0.1n、上限 0.5。Wolf 後ろロール段別 5/5、wiki ロール表の最大値と一致)。
+    無敵開始の遅れはその場 floor(3n/5)、ロール floor(4n/5) (ルカリオ表・Wolf 表で一致。
+    旧式 round(0.06n×10) は n=1 から +1F 入り、後ろロールの最大も +3F だった)。
+    無敵終了は陳腐化時 -1F (ルカリオ表 n=1〜4 と一致。n=5 は 1F 短い残差)。
+    空中回避は総F・窓とも従来通り (1906 NEW9: 総Fは新鮮時と同じ base[0])。
+    dodgeStale (キャラ別固定値) は旧式のため不使用。fighterCharacters.ts には残す。 */
   dodgeStreak: number;
   dodgeLastT: number;
   /** 受け身 (本家 §5): 11F 以内にシールドを押したときに残る予約 (秒)。
@@ -5733,49 +5744,75 @@ const AIR_DODGE_DIR_INTANGIBLE: Record<CharacterId, [number, number]> = {
 
 /** 回避の陳腐化 (本家 §5 / SmashWiki「Spot dodge」「Air dodge」)。
     S-1106-NEW16: 約1秒以内に回避を繰り返すと陳腐化する (旧 2秒)。
-    陳腐化時は総フレームが増え (キャラ別データ dodgeStale)、無敵開始が
-    陳腐化度合いに応じて 1〜3F 遅れる (完全陳腐化で +3F)。無敵窓の長さは
-    変わらないため終了も同じだけ後ろへずれる。空中回避はさらに移動距離が
+    S-2511-NEW11: 陳腐化レベル n = min(5, dodgeStreak-1)。総Fは式で伸びる:
+    その場回避 total = floor(D×(100+6n)/100)+1、fullTotal = round(D_full×(100+6n)/100)
+    (D_full = SPOT_DODGE_FULL_FAF)。前ロール floor+1 (P=0.06n)。後ろロールは FAF 基準の
+    ceil (S-2606-NEW1: total = ceil((D+1)×(100+10n)/100)-1。DrakRoar のマリオ例 FAF 35→53)。
+    無敵開始はその場 floor(3n/5)・ロール floor(4n/5) 遅れ。無敵終了はその場・前ロール -1F、
+    後ろロールは DrakRoar 式の補間 (開始とフレーム数を別々に補間。マリオ 16→14 で全 n≥1 一定)。
+    dodgeStale (キャラ別固定値) は旧式のため不使用。空中回避はさらに移動距離が
     33% 減る (stale)。呼び出し時に連打回数を更新する。
     1906 NEW9: 空中回避の陳腐化では総Fは増えない (本家 SmashWiki「Air dodge」:
     終了ラグは陳腐化で増えない)。その場回避・ロールは総F増加のまま。
     S-SP1: その場回避は total = 攻撃用FAF、fullTotal = 全行動用FAF を返す。
     S-AD4: 方向指定空中回避の無敵窓はキャラ別 (AIR_DODGE_DIR_INTANGIBLE)。 */
-function dodgeFramesFor(f: FighterState, state: MatchState, kind: "spot" | "roll" | "air", back: boolean, airDir?: AirDodgeDir | null): { total: number; fullTotal: number; invStart: number; invEnd: number; stale: boolean } {
-  const char = getCharacter(f.charId);
-  // 方向別空中回避 (本家 §14-8: UFD): 方向によって総Fが大きく違う (マリオ: 下 71F /
-  // 上 116F、無方向 52F)。無敵窓は方向別がキャラ別で、無方向とは別
-  // (FEEL_COMPLAINTS §3。旧コードは無方向の窓を流用し 8F 長かった)。
-  // 陳腐化の総Fは方向別総Fに無方向の陳腐化ペナルティ (dodgeStale.air - dodges.air[0]) を足す。
-  const airDirTotal = kind === "air" && airDir != null ? char.airDodgeDirTotals?.[airDir] : undefined;
-  const base = kind === "spot" ? char.dodges.spot : kind === "roll" ? (back ? char.dodges.rollBack : char.dodges.rollFwd) : airDirTotal != null ? [airDirTotal, char.dodges.air[1], char.dodges.air[2]] as [number, number, number] : char.dodges.air;
-  const staleTotal = kind === "spot" ? char.dodgeStale.spot : kind === "roll" ? (back ? char.dodgeStale.rollBack : char.dodgeStale.rollFwd) : airDirTotal != null ? airDirTotal + (char.dodgeStale.air - char.dodges.air[0]) : char.dodgeStale.air;
-  // S-AD4: 方向指定空中回避の無敵窓はキャラ別 (全方向共通)。無方向はキャラ基礎値。
-  const dirInv = kind === "air" && airDir != null ? (AIR_DODGE_DIR_INTANGIBLE[f.charId] ?? [3, 21] as [number, number]) : null;
-  const invStartBase = dirInv ? dirInv[0] : base[1];
-  const invEndBase = dirInv ? dirInv[1] : base[2];
-  // S-SP1: その場回避の全行動用FAF (新鮮時)。陳腐化時は攻撃用・全行動用の両方が +5F。
-  const spotFull = kind === "spot" ? (SPOT_DODGE_FULL_FAF[f.charId] ?? base[0] + 5) : base[0];
-  const stale = f.dodgeStreak > 0 && state.fightTime - f.dodgeLastT < 1;
-  f.dodgeLastT = state.fightTime;
-  if (stale) {
-    f.dodgeStreak += 1;
-    // S-1106-NEW16: 無敵開始の遅れは陳腐化度合い (P = 回避ごとに +0.06、
-    // 上限 0.3) に応じて 1〜3F。完全陳腐化 (P=0.3。6回連続) で +3F 遅れる
-    // (本家 SmashWiki「Spot dodge」)。無敵窓の長さは変わらないため、終了も
-    // 同じだけ後ろへずらす (旧は前後 2F ずつ縮めていた)。
-    const staleP = Math.min(0.3, 0.06 * (f.dodgeStreak - 1));
-    const invDelayF = Math.round(staleP * 10);
-    const invStart = invStartBase + invDelayF;
-    // 1906 NEW9: 空中回避は陳腐化でも総Fは新鮮時と同じ (base[0])。
-    // その場回避は攻撃用・全行動用の両方が +5F、ロールは staleTotal のまま。
-    const total = kind === "air" ? base[0] : staleTotal;
-    const fullTotal = kind === "spot" ? staleTotal + 5 : kind === "air" ? base[0] : staleTotal;
-    return { total, fullTotal, invStart, invEnd: invEndBase + invDelayF, stale: true };
+  function dodgeFramesFor(f: FighterState, state: MatchState, kind: "spot" | "roll" | "air", back: boolean, airDir?: AirDodgeDir | null): { total: number; fullTotal: number; invStart: number; invEnd: number; stale: boolean } {
+    const char = getCharacter(f.charId);
+    // 方向別空中回避 (本家 §14-8: UFD): 方向によって総Fが大きく違う (マリオ: 下 71F /
+    // 上 116F、無方向 52F)。無敵窓は方向別がキャラ別で、無方向とは別
+    // (FEEL_COMPLAINTS §3。旧コードは無方向の窓を流用し 8F 長かった)。
+    const airDirTotal = kind === "air" && airDir != null ? char.airDodgeDirTotals?.[airDir] : undefined;
+    const base = kind === "spot" ? char.dodges.spot : kind === "roll" ? (back ? char.dodges.rollBack : char.dodges.rollFwd) : airDirTotal != null ? [airDirTotal, char.dodges.air[1], char.dodges.air[2]] as [number, number, number] : char.dodges.air;
+    // S-AD4: 方向指定空中回避の無敵窓はキャラ別 (全方向共通)。無方向はキャラ基礎値。
+    const dirInv = kind === "air" && airDir != null ? (AIR_DODGE_DIR_INTANGIBLE[f.charId] ?? [3, 21] as [number, number]) : null;
+    const invStartBase = dirInv ? dirInv[0] : base[1];
+    const invEndBase = dirInv ? dirInv[1] : base[2];
+    // S-SP1: その場回避の全行動用FAF (新鮮時)。陳腐化時は式で伸ばす (下記)。
+    const spotFull = kind === "spot" ? (SPOT_DODGE_FULL_FAF[f.charId] ?? base[0] + 5) : base[0];
+    const stale = f.dodgeStreak > 0 && state.fightTime - f.dodgeLastT < 1;
+    f.dodgeLastT = state.fightTime;
+    if (stale) {
+      f.dodgeStreak += 1;
+      // S-2511-NEW11: 陳腐化レベル n (1〜5)。整数演算 (100+6n)/100・(100+10n)/100
+      // で float 誤差を回避 (商は整数から 0.01 以上離れているため floor/ceil/round は安全)。
+      const n = Math.min(5, f.dodgeStreak - 1);
+      if (kind === "air") {
+        // 1906 NEW9: 空中回避は陳腐化でも総Fは新鮮時と同じ (base[0])。無敵窓は従来通り。
+        const staleP = Math.min(0.3, 0.06 * n);
+        const invDelayF = Math.round(staleP * 10);
+        return { total: base[0], fullTotal: base[0], invStart: invStartBase + invDelayF, invEnd: invEndBase + invDelayF, stale: true };
+      }
+      if (kind === "spot") {
+        const total = Math.floor((base[0] * (100 + 6 * n)) / 100) + 1;
+        const fullTotal = Math.round((spotFull * (100 + 6 * n)) / 100);
+        const invDelayF = Math.floor((3 * n) / 5);
+        return { total, fullTotal, invStart: invStartBase + invDelayF, invEnd: invEndBase - 1, stale: true };
+      }
+      // ロール (back=true が後ろロール)。前ロールは floor+1、後ろロールは FAF 基準の ceil (S-2606-NEW1)。
+      const rollP = back ? 10 * n : 6 * n;
+      const total = back
+        ? Math.ceil(((base[0] + 1) * (100 + rollP)) / 100) - 1
+        : Math.floor((base[0] * (100 + rollP)) / 100) + 1;
+      const invDelayF = Math.floor((4 * n) / 5);
+      if (back) {
+        // S-2606-NEW1: 後ろロールの無敵終了は DrakRoar 式で補間する。式は開始Fと無敵フレーム数を
+        // 別々に補間する（終了Fを直接補間するのではない）。開始: freshStart + floor(4n/5)
+        // （陳腐化時の開始は +4F）。フレーム数: fresh F 枚から stale F 枚へ floor で補間。
+        // stale F 枚 = ceil(F/2)（SmashWiki「Roll」表の全9群で一致: マリオ 12→6、
+        // フォックス 11→6、サムス 16→8、クッパ 13→7、ベヨネッタ 10→5）。
+        // 終了 = 開始 + フレーム数 - 1。マリオ: 16/14/14/14/14/14（DrakRoar 例と完全一致。
+        // 調査ファイルの「floor(16-2n/5)」は終了Fへの誤適用で、表と式は食い違わない）。
+        // 一律 -2 ではない: フォックス／リトル・マックは終了 13（-1）、サムスは 18/17/17/16/16。
+        const freshFrames = invEndBase - invStartBase + 1;
+        const staleFrames = Math.ceil(freshFrames / 2);
+        const invFrames = Math.floor((freshFrames * 5 + (staleFrames - freshFrames) * n) / 5);
+        return { total, fullTotal: total, invStart: invStartBase + invDelayF, invEnd: invStartBase + invDelayF + invFrames - 1, stale: true };
+      }
+      return { total, fullTotal: total, invStart: invStartBase + invDelayF, invEnd: invEndBase - 1, stale: true };
+    }
+    f.dodgeStreak = 1;
+    return { total: base[0], fullTotal: spotFull, invStart: invStartBase, invEnd: invEndBase, stale: false };
   }
-  f.dodgeStreak = 1;
-  return { total: base[0], fullTotal: spotFull, invStart: invStartBase, invEnd: invEndBase, stale: false };
-}
 
 /** つかみ保持時間 (GAME_FEEL §3: 本家式 90 + 1.7p F。p = 被害者の蓄積%。
     0% → 90F (1.5 秒)、100% → 260F (4.33 秒)。%が上がるほど長くなる。
@@ -10533,7 +10570,7 @@ const CARGO_THROW_DEFS: Partial<Record<CharacterId, Partial<Record<ThrowDir, Thr
 const THROW_FRAMES: Partial<Record<CharacterId, Partial<Record<ThrowDir, { releaseF: number; actF: number; totalF: number }>>>> = {
   mario: { f: { releaseF: 13, actF: 28, totalF: 28 }, b: { releaseF: 44, actF: 60, totalF: 60 }, u: { releaseF: 18, actF: 40, totalF: 40 }, d: { releaseF: 18, actF: 40, totalF: 40 } },
   link: { f: { releaseF: 13, actF: 38, totalF: 38 }, b: { releaseF: 14, actF: 39, totalF: 39 }, u: { releaseF: 28, actF: 50, totalF: 50 }, d: { releaseF: 24, actF: 49, totalF: 49 } },
-  pikachu: { f: { releaseF: 30, actF: 44, totalF: 44 }, b: { releaseF: 26, actF: 50, totalF: 50 }, u: { releaseF: 16, actF: 36, totalF: 36 }, d: { releaseF: 21, actF: 52, totalF: 52 } }, // 下投げ解放F 29→21 (スクリプト＋DrakRoar。UFD 29 と食い違うため要確認)
+  pikachu: { f: { releaseF: 30, actF: 44, totalF: 44 }, b: { releaseF: 26, actF: 50, totalF: 50 }, u: { releaseF: 16, actF: 36, totalF: 36 }, d: { releaseF: 29, actF: 52, totalF: 52 } }, // 下投げ解放F 21→29 (C-2606-NEW1。UFD 下投げ Hitbox Active 29・総 51・5.0%。旧 21 は DrakRoar 投げ表のスマブラ4値 (21*—44。Ultimate は FAF 52) の流用で陳腐化。21F は第1ヒット (置く叩きつけ) で Ultimate では 0%・発生同Fで消滅 (SmashWiki「Pikachu (SSBU)」)。ふっとばしは 29F のため releaseF=29。actF/totalF 52 は変更なし (UFD 総 51 の FAF 規約))
   kirby: { f: { releaseF: 45, actF: 59, totalF: 59 }, b: { releaseF: 41, actF: 50, totalF: 50 }, u: { releaseF: 51, actF: 87, totalF: 87 }, d: { releaseF: 58, actF: 88, totalF: 88 } }, // 上投げ解放F 58→51 (スクリプト＋DrakRoar。UFD 58 と食い違うため要確認)
   fox: { f: { releaseF: 11, actF: 34, totalF: 34 }, b: { releaseF: 10, actF: 50, totalF: 50 }, u: { releaseF: 7, actF: 50, totalF: 50 }, d: { releaseF: 34, actF: 55, totalF: 55 } },
   krool: { f: { releaseF: 28, actF: 40, totalF: 40 }, b: { releaseF: 32, actF: 63, totalF: 63 }, u: { releaseF: 67, actF: 104, totalF: 104 }, d: { releaseF: 40, actF: 74, totalF: 74 } },

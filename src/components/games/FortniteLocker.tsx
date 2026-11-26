@@ -1,27 +1,39 @@
 "use client";
 // フォートナイトのロッカー画面（B班：スキン／ロッカー＋2026-11-25 コスメ班）。
-// 自己完結：props 不要。スキン・グライダー・ツルハシ・エモート・ロビー音楽の
-// 5タブで装備切替と、未所持品の Vコイン購入ができる。
+// 自己完結：props 不要。スキン・グライダー・ツルハシ・コントレイル・スプレー・
+// エモート・ロビー音楽の 7タブで装備切替と、未所持品の Vコイン購入ができる。
 // 購入は Vコイン（ゲーム内通貨）のみ。課金はなし。
 import { useState } from "react";
 import {
+  CONTRAILS,
   GLIDERS,
   PICKAXES,
   SKINS,
+  SPRAYS,
+  getEquippedContrailId,
   getEquippedGliderId,
   getEquippedPickaxeId,
   getEquippedSkinId,
+  getEquippedSprayId,
+  getOwnedContrailIds,
   getOwnedGliderIds,
   getOwnedPickaxeIds,
   getOwnedSkinIds,
+  getOwnedSprayIds,
+  setEquippedContrail,
   setEquippedGlider,
   setEquippedPickaxe,
   setEquippedSkin,
+  setEquippedSpray,
+  unlockContrail,
   unlockGlider,
   unlockPickaxe,
+  unlockSpray,
+  type ContrailDef,
   type FortniteSkin,
   type GliderDef,
   type PickaxeDef,
+  type SprayDef,
 } from "@/lib/fortniteCosmetics";
 import {
   EMOTE_FAVORITE_MAX,
@@ -48,12 +60,14 @@ import {
 import { addVCoins, getVCoinBalance, spendVCoins } from "@/lib/fortniteCurrency";
 import { RARITY_COLORS, RARITY_LABELS } from "@/lib/fortniteTypes";
 
-type LockerTab = "skin" | "glider" | "pickaxe" | "emote" | "music";
+type LockerTab = "skin" | "glider" | "pickaxe" | "contrail" | "spray" | "emote" | "music";
 
 const TABS: { id: LockerTab; label: string }[] = [
   { id: "skin", label: "スキン" },
   { id: "glider", label: "グライダー" },
   { id: "pickaxe", label: "ツルハシ" },
+  { id: "contrail", label: "コントレイル" },
+  { id: "spray", label: "スプレー" },
   { id: "emote", label: "エモート" },
   { id: "music", label: "ロビー音楽" },
 ];
@@ -176,6 +190,63 @@ function PickaxePreview({ pickaxe }: { pickaxe: PickaxeDef }) {
   );
 }
 
+/** コントレイルの色見本（0502 #2。primary→secondary のグラデーションの軌跡）。 */
+function ContrailPreview({ contrail }: { contrail: ContrailDef }) {
+  return (
+    <div aria-hidden style={{ width: 96, height: 56, position: "relative" }}>
+      <div
+        style={{
+          position: "absolute",
+          left: 4,
+          right: 4,
+          top: 22,
+          height: 12,
+          borderRadius: 6,
+          background: `linear-gradient(90deg, ${contrail.colors.secondary}, ${contrail.colors.primary})`,
+          opacity: 0.9,
+        }}
+      />
+      {contrail.style === "dots" ? (
+        <>
+          <div style={{ position: "absolute", left: 12, top: 18, width: 10, height: 10, borderRadius: "50%", background: contrail.colors.secondary }} />
+          <div style={{ position: "absolute", left: 40, top: 14, width: 12, height: 12, borderRadius: "50%", background: contrail.colors.primary }} />
+          <div style={{ position: "absolute", left: 70, top: 18, width: 10, height: 10, borderRadius: "50%", background: contrail.colors.primary }} />
+        </>
+      ) : contrail.style === "sparkle" ? (
+        <>
+          <span style={{ position: "absolute", left: 18, top: 6, fontSize: 14, color: contrail.colors.primary }}>✦</span>
+          <span style={{ position: "absolute", left: 66, top: 8, fontSize: 12, color: contrail.colors.secondary }}>✦</span>
+        </>
+      ) : null}
+      <div style={{ position: "absolute", left: 0, top: 40, fontSize: 11, color: "#9fb0c3", width: "100%", textAlign: "center" }}>
+        {contrail.style === "line" ? "ライン" : contrail.style === "dots" ? "ドット" : "スパークル"}
+      </div>
+    </div>
+  );
+}
+
+/** スプレーの見本（0502 #3。図形・文字ベース。試合中は同じ図形を Canvas で描く）。 */
+function SprayPreview({ spray }: { spray: SprayDef }) {
+  return (
+    <div
+      aria-hidden
+      style={{
+        width: 72,
+        height: 72,
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+        fontSize: 40,
+        fontWeight: 900,
+        color: spray.colors.primary,
+        textShadow: `0 0 0 ${spray.colors.secondary}, 2px 2px 0 ${spray.colors.secondary}`,
+      }}
+    >
+      {spray.text}
+    </div>
+  );
+}
+
 export default function FortniteLocker() {
   const [tab, setTab] = useState<LockerTab>("skin");
   const [equippedSkinId, setEquippedSkinId] = useState<string>(() => getEquippedSkinId());
@@ -184,6 +255,10 @@ export default function FortniteLocker() {
   const [ownedGliderIds, setOwnedGliderIds] = useState<string[]>(() => getOwnedGliderIds());
   const [equippedPickaxeId, setEquippedPickaxeId] = useState<string>(() => getEquippedPickaxeId());
   const [ownedPickaxeIds, setOwnedPickaxeIds] = useState<string[]>(() => getOwnedPickaxeIds());
+  const [equippedContrailId, setEquippedContrailId] = useState<string>(() => getEquippedContrailId());
+  const [ownedContrailIds, setOwnedContrailIds] = useState<string[]>(() => getOwnedContrailIds());
+  const [equippedSprayId, setEquippedSprayId] = useState<string>(() => getEquippedSprayId());
+  const [ownedSprayIds, setOwnedSprayIds] = useState<string[]>(() => getOwnedSprayIds());
   const [equippedEmoteId, setEquippedEmoteId] = useState<string>(() => getEquippedEmoteId());
   const [ownedEmoteIds, setOwnedEmoteIds] = useState<string[]>(() => getOwnedEmoteIds());
   /** ホイールのカスタマイズ枠（6枠）の内容。 */
@@ -202,6 +277,8 @@ export default function FortniteLocker() {
   const equippedSkin = SKINS.find((s) => s.id === equippedSkinId) ?? SKINS[0];
   const equippedGlider = GLIDERS.find((g) => g.id === equippedGliderId) ?? GLIDERS[0];
   const equippedPickaxe = PICKAXES.find((p) => p.id === equippedPickaxeId) ?? PICKAXES[0];
+  const equippedContrail = CONTRAILS.find((c) => c.id === equippedContrailId) ?? CONTRAILS[0];
+  const equippedSpray = SPRAYS.find((s) => s.id === equippedSprayId) ?? SPRAYS[0];
   const equippedEmote = EMOTES.find((e) => e.id === equippedEmoteId) ?? EMOTES[0];
 
   /** ホイール8枠の表示用（1〜6枠＝カスタマイズ可、7枠＝ビルトイン固定、8枠＝さいきん使ったもの）。 */
@@ -215,6 +292,8 @@ export default function FortniteLocker() {
     setOwnedSkinIds(getOwnedSkinIds());
     setOwnedGliderIds(getOwnedGliderIds());
     setOwnedPickaxeIds(getOwnedPickaxeIds());
+    setOwnedContrailIds(getOwnedContrailIds());
+    setOwnedSprayIds(getOwnedSprayIds());
     setOwnedEmoteIds(getOwnedEmoteIds());
     setWheelSlots(getEmoteWheelSlots());
     setRecentEmoteId(getRecentEmoteId());
@@ -238,6 +317,20 @@ export default function FortniteLocker() {
   const handleEquipPickaxe = (id: string) => {
     if (setEquippedPickaxe(id)) {
       setEquippedPickaxeId(id);
+      refreshOwned();
+    }
+  };
+
+  const handleEquipContrail = (id: string) => {
+    if (setEquippedContrail(id)) {
+      setEquippedContrailId(id);
+      refreshOwned();
+    }
+  };
+
+  const handleEquipSpray = (id: string) => {
+    if (setEquippedSpray(id)) {
+      setEquippedSprayId(id);
       refreshOwned();
     }
   };
@@ -283,7 +376,7 @@ export default function FortniteLocker() {
   };
 
   /** 未所持品を Vコインで買う。残高不足・二重購入は拒否する。 */
-  const handleBuy = (kind: "glider" | "pickaxe" | "emote", id: string, price: number, name: string) => {
+  const handleBuy = (kind: "glider" | "pickaxe" | "emote" | "contrail" | "spray", id: string, price: number, name: string) => {
     if (getVCoinBalance() < price) {
       setMessage("Vコインが足りません");
       return;
@@ -297,7 +390,11 @@ export default function FortniteLocker() {
         ? unlockGlider(id)
         : kind === "pickaxe"
           ? unlockPickaxe(id)
-          : unlockEmote(id);
+          : kind === "contrail"
+            ? unlockContrail(id)
+            : kind === "spray"
+              ? unlockSpray(id)
+              : unlockEmote(id);
     if (!ok) {
       // 二重購入などで解放できなかった場合は返金する。
       addVCoins(price);
@@ -349,7 +446,7 @@ export default function FortniteLocker() {
     >
       <h2 style={{ margin: "0 0 4px", fontSize: 20 }}>ロッカー</h2>
       <p style={{ margin: "0 0 12px", fontSize: 13, color: "#9fb0c3" }}>
-        スキン・グライダー・ツルハシ・エモートを選んで装備できます。未所持のものは
+        スキン・グライダー・ツルハシ・コントレイル・スプレー・エモートを選んで装備できます。未所持のものは
         Vコインで買えます（課金はありません）。
       </p>
       <div style={{ fontSize: 14, fontWeight: 700, marginBottom: 12 }}>
@@ -599,6 +696,158 @@ export default function FortniteLocker() {
         </>
       )}
 
+      {/* ===== コントレイル（0502 #2） ===== */}
+      {tab === "contrail" && (
+        <>
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: 16,
+              padding: 12,
+              marginBottom: 16,
+              background: "#1a2436",
+              borderRadius: 10,
+              border: `2px solid ${RARITY_COLORS[equippedContrail.rarity]}`,
+            }}
+          >
+            <ContrailPreview contrail={equippedContrail} />
+            <div>
+              <div style={{ fontSize: 12, color: "#9fb0c3" }}>装備中</div>
+              <div style={{ fontSize: 18, fontWeight: 700 }}>{equippedContrail.name}</div>
+              <div style={{ fontSize: 13, color: RARITY_COLORS[equippedContrail.rarity] }}>
+                {RARITY_LABELS[equippedContrail.rarity]}
+              </div>
+              <div style={{ fontSize: 12, color: "#9fb0c3", marginTop: 4 }}>
+                バスから降りてスカイダイビング中・グライダー中に、グライダーの後ろに軌跡を引きます。
+              </div>
+            </div>
+          </div>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(140px, 1fr))", gap: 12 }}>
+            {CONTRAILS.map((contrail) => {
+              const owned = ownedContrailIds.includes(contrail.id);
+              const isEquipped = contrail.id === equippedContrailId;
+              const canAfford = balance >= contrail.price;
+              return (
+                <div key={contrail.id} data-testid={`fortnite-contrail-${contrail.id}`} style={cardStyle(isEquipped, contrail.rarity, owned)}>
+                  <ContrailPreview contrail={contrail} />
+                  <div style={{ fontSize: 14, fontWeight: 700, textAlign: "center" }}>{contrail.name}</div>
+                  <div style={{ fontSize: 12, color: RARITY_COLORS[contrail.rarity] }}>
+                    {RARITY_LABELS[contrail.rarity]}
+                  </div>
+                  {owned ? (
+                    <button
+                      type="button"
+                      data-testid={`fortnite-equip-contrail-${contrail.id}`}
+                      onClick={() => handleEquipContrail(contrail.id)}
+                      disabled={isEquipped}
+                      style={{
+                        padding: "6px 12px",
+                        fontSize: 13,
+                        fontWeight: 700,
+                        borderRadius: 6,
+                        border: "none",
+                        cursor: isEquipped ? "default" : "pointer",
+                        background: isEquipped ? RARITY_COLORS[contrail.rarity] : "#2f6fd0",
+                        color: "#fff",
+                      }}
+                    >
+                      {isEquipped ? "装備中" : "装備する"}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      data-testid={`fortnite-buy-contrail-${contrail.id}`}
+                      onClick={() => handleBuy("contrail", contrail.id, contrail.price, contrail.name)}
+                      disabled={!canAfford}
+                      style={buyButtonStyle(!canAfford)}
+                    >
+                      {canAfford ? `${contrail.price} Vコインで購入` : "Vコインが足りません"}
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </>
+      )}
+
+      {/* ===== スプレー（0502 #3） ===== */}
+      {tab === "spray" && (
+        <>
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: 16,
+              padding: 12,
+              marginBottom: 16,
+              background: "#1a2436",
+              borderRadius: 10,
+              border: `2px solid ${RARITY_COLORS[equippedSpray.rarity]}`,
+            }}
+          >
+            <SprayPreview spray={equippedSpray} />
+            <div>
+              <div style={{ fontSize: 12, color: "#9fb0c3" }}>装備中</div>
+              <div style={{ fontSize: 18, fontWeight: 700 }}>{equippedSpray.name}</div>
+              <div style={{ fontSize: 13, color: RARITY_COLORS[equippedSpray.rarity] }}>
+                {RARITY_LABELS[equippedSpray.rarity]}
+              </div>
+              <div style={{ fontSize: 12, color: "#9fb0c3", marginTop: 4 }}>
+                試合中にYキーで地面に貼れます（3秒クールダウン・60秒で消えます）。
+              </div>
+            </div>
+          </div>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(140px, 1fr))", gap: 12 }}>
+            {SPRAYS.map((spray) => {
+              const owned = ownedSprayIds.includes(spray.id);
+              const isEquipped = spray.id === equippedSprayId;
+              const canAfford = balance >= spray.price;
+              return (
+                <div key={spray.id} data-testid={`fortnite-spray-${spray.id}`} style={cardStyle(isEquipped, spray.rarity, owned)}>
+                  <SprayPreview spray={spray} />
+                  <div style={{ fontSize: 14, fontWeight: 700, textAlign: "center" }}>{spray.name}</div>
+                  <div style={{ fontSize: 12, color: RARITY_COLORS[spray.rarity] }}>
+                    {RARITY_LABELS[spray.rarity]}
+                  </div>
+                  {owned ? (
+                    <button
+                      type="button"
+                      data-testid={`fortnite-equip-spray-${spray.id}`}
+                      onClick={() => handleEquipSpray(spray.id)}
+                      disabled={isEquipped}
+                      style={{
+                        padding: "6px 12px",
+                        fontSize: 13,
+                        fontWeight: 700,
+                        borderRadius: 6,
+                        border: "none",
+                        cursor: isEquipped ? "default" : "pointer",
+                        background: isEquipped ? RARITY_COLORS[spray.rarity] : "#2f6fd0",
+                        color: "#fff",
+                      }}
+                    >
+                      {isEquipped ? "装備中" : "装備する"}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      data-testid={`fortnite-buy-spray-${spray.id}`}
+                      onClick={() => handleBuy("spray", spray.id, spray.price, spray.name)}
+                      disabled={!canAfford}
+                      style={buyButtonStyle(!canAfford)}
+                    >
+                      {canAfford ? `${spray.price} Vコインで購入` : "Vコインが足りません"}
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </>
+      )}
+
       {/* ===== エモート ===== */}
       {tab === "emote" && (
         <>
@@ -688,7 +937,8 @@ export default function FortniteLocker() {
             </div>
           </div>
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(140px, 1fr))", gap: 12 }}>
-            {EMOTES.map((emote: EmoteDef) => {
+            {/* 裏技 F1：隠しエモートは未所持なら一覧に出さない（ショップにも出ない）。 */}
+            {EMOTES.filter((emote: EmoteDef) => !emote.secret || ownedEmoteIds.includes(emote.id)).map((emote: EmoteDef) => {
               const owned = ownedEmoteIds.includes(emote.id);
               const isEquipped = emote.id === equippedEmoteId;
               const canAfford = balance >= emote.price;

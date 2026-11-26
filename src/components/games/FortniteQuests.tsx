@@ -7,7 +7,9 @@ import {
   claimQuestReward,
   formatResetCountdown,
   getActiveQuests,
+  getAllWeeklyQuests,
   getQuestResetInfo,
+  getSeasonInfo,
   type QuestDef,
 } from "@/lib/fortniteQuests";
 
@@ -97,10 +99,16 @@ export default function FortniteQuests(): React.JSX.Element {
   const [quests, setQuests] = useState<QuestRow[]>([]);
   const [message, setMessage] = useState("");
   const [resetInfo, setResetInfo] = useState(() => getQuestResetInfo());
+  const [weeklyWeeks, setWeeklyWeeks] = useState<
+    { weekKey: number; weekLabel: string; isCurrentWeek: boolean; quests: QuestDef[] }[]
+  >([]);
+  const [season, setSeason] = useState(() => getSeasonInfo());
 
   const refresh = useCallback(() => {
     setQuests(getActiveQuests());
     setResetInfo(getQuestResetInfo());
+    setWeeklyWeeks(getAllWeeklyQuests());
+    setSeason(getSeasonInfo());
   }, []);
 
   useEffect(() => {
@@ -123,7 +131,8 @@ export default function FortniteQuests(): React.JSX.Element {
   };
 
   const daily = quests.filter((q) => q.def.period === "daily");
-  const weekly = quests.filter((q) => q.def.period === "weekly");
+  // 週ごとのウィークリー表示用：getActiveQuests の進捗を id で引く。
+  const weeklyById = new Map(quests.map((q) => [q.def.id, q]));
 
   return (
     <div
@@ -139,7 +148,11 @@ export default function FortniteQuests(): React.JSX.Element {
     >
       <h2 style={{ margin: "0 0 4px", fontSize: 22 }}>クエスト</h2>
       <p style={{ margin: "0 0 4px", color: "#b9c0d0", fontSize: 13 }}>
-        試合で進捗がたまる。デイリーは毎日、ウィークリーは毎週月曜に更新される。
+        試合で進捗がたまる。デイリーは毎日、ウィークリーは毎週月曜に新しい
+        クエストが追加される。過去の週のウィークリークエストはシーズン終了
+        （シーズン{season.seasonIndex}・
+        {season.seasonEnd.getMonth() + 1}月{season.seasonEnd.getDate()}日まで、
+        あと{season.weeksLeft}週）まで残り、あとからでも達成できる。
         達成した報酬はその場で自動で付与される（受け取り忘れで消えない）。
       </p>
       <p
@@ -147,7 +160,7 @@ export default function FortniteQuests(): React.JSX.Element {
         style={{ margin: "0 0 12px", color: "#ffd54f", fontSize: 13 }}
       >
         デイリー更新まで{formatResetCountdown(resetInfo.dailyMsLeft)}／
-        ウィークリー更新まで{formatResetCountdown(resetInfo.weeklyMsLeft)}
+        ウィークリー追加まで{formatResetCountdown(resetInfo.weeklyMsLeft)}
       </p>
 
       {message ? (
@@ -180,17 +193,30 @@ export default function FortniteQuests(): React.JSX.Element {
       </div>
 
       <h3 style={{ margin: "0 0 8px", fontSize: 17 }}>ウィークリークエスト</h3>
-      <div
-        style={{
-          display: "grid",
-          gridTemplateColumns: "repeat(auto-fill, minmax(200px, 1fr))",
-          gap: 12,
-        }}
-      >
-        {weekly.map((q) => (
-          <QuestCard key={q.def.id} q={q} onClaim={handleClaim} />
-        ))}
-      </div>
+      {weeklyWeeks.map((week) => (
+        <div key={week.weekKey} style={{ marginBottom: 12 }}>
+          <div style={{ fontSize: 14, fontWeight: 700, color: "#ffd54f", marginBottom: 6 }}>
+            {week.isCurrentWeek ? `今週（${week.weekLabel}）` : `過去の週（${week.weekLabel}）`}
+          </div>
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "repeat(auto-fill, minmax(200px, 1fr))",
+              gap: 12,
+            }}
+          >
+            {week.quests.map((def) => {
+              const q = weeklyById.get(def.id) ?? {
+                def,
+                progress: 0,
+                done: false,
+                claimed: false,
+              };
+              return <QuestCard key={def.id} q={q} onClaim={handleClaim} />;
+            })}
+          </div>
+        </div>
+      ))}
     </div>
   );
 }

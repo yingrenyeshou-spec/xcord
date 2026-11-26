@@ -13,9 +13,17 @@ import { getEquippedSkin, type FortniteSkin } from "@/lib/fortniteCosmetics";
 import {
   emotePose,
   getEquippedEmote,
+  unlockEmote,
   type EmoteDef,
   type EmoteMotion,
 } from "@/lib/fortniteEmotes";
+/** 裏技 F1/F2（Team C）：ロビーのタイトル隠しコマンド／隠し宝箱のヒント。 */
+import {
+  FORTNITE_SECRET_EMOTE_ID,
+  FORTNITE_SECRET_EMOTE_MSG,
+  FORTNITE_SECRET_HINT,
+  checkTitleClicks,
+} from "@/lib/fortniteSecrets";
 import { getVCoinBalance } from "@/lib/fortniteCurrency";
 import {
   LOBBY_BGM_TRACKS,
@@ -29,7 +37,19 @@ import {
   stopEmoteMusic,
   stopLobbyBgm,
 } from "@/lib/fortniteAudio";
-import { RARITY_COLORS, RARITY_LABELS, type DuelBotLevel, type DuelFirstTo, type DuelOptions, type GameMode, type TeamSize } from "@/lib/fortniteTypes";
+import { RARITY_COLORS, RARITY_LABELS, type DuelBotLevel, type DuelFirstTo, type DuelOptions, type FortniteOnlineSession, type GameMode, type TeamSize } from "@/lib/fortniteTypes";
+// フォートナイト Plan B：オンライン 1v1 の部屋作成／参加（2026-11-25・C班）。
+// 部屋コードは 6文字。作った／入ったセッションは onPlay の第4引数で
+// FortniteGame.tsx へ渡す（ゲーム開始時に sendOnlineReady する）。
+import {
+  createOnlineRoom,
+  joinOnlineRoom,
+  leaveOnlineRoom,
+  offOnlineError,
+  offOnlinePeerJoined,
+  onOnlineError,
+  onOnlinePeerJoined,
+} from "@/lib/fortniteOnlineNet";
 import FortniteLocker from "./FortniteLocker";
 import FortniteShop from "./FortniteShop";
 import FortniteBattlePass from "./FortniteBattlePass";
@@ -41,8 +61,10 @@ export interface FortniteLobbyProps {
   /** プレイするモード（ゼロビルド班で "solo" からモード文字列に拡張）。
    * 1v1 のときは第2引数にデュエルの設定（先取・ライバルLv・サイフォン）を渡す。
    * br / zeroBuild のときは第3引数にチーム人数（1=ソロ／2=デュオ／4=スクワッド）
-   * を渡す。デュオ／スクワッドの味方はボット（Plan A）。省略時はソロ。 */
-  onPlay: (mode: GameMode, duelOpts?: DuelOptions, teamSize?: TeamSize) => void;
+   * を渡す。デュオ／スクワッドの味方はボット（Plan A）。省略時はソロ。
+   * 第4引数 onlineSession：オンライン 1v1 の部屋（ロビーで作成／参加済み）。
+   * 渡されたらサーバー権威のオンライン対戦、無ければボット戦。 */
+  onPlay: (mode: GameMode, duelOpts?: DuelOptions, teamSize?: TeamSize, onlineSession?: FortniteOnlineSession | null) => void;
   quality: "low" | "medium" | "high";
   onQualityChange: (q: "low" | "medium" | "high") => void;
   savedStats: { wins: number; matches: number; kills: number; bestPlacement: number };
@@ -369,6 +391,10 @@ export default function FortniteLobby({
   const [vcoins, setVcoins] = useState<number>(() => loadVCoinBalance());
   const [equippedEmote, setEquippedEmote] = useState<EmoteDef | null>(() => loadEquippedEmote());
   const [playingEmote, setPlayingEmote] = useState<EmoteDef | null>(null);
+  /** 裏技 F1 用：タイトルクリックで隠しエモートを解放したときのメッセージ。 */
+  const [secretMsg, setSecretMsg] = useState<string | null>(null);
+  /** 裏技 F1 用：ロビーのタイトルのクリック回数。 */
+  const titleClicksRef = useRef(0);
   const [playKey, setPlayKey] = useState(0);
   const [bgmOn, setBgmOn] = useState<boolean>(() => {
     try {
@@ -393,6 +419,80 @@ export default function FortniteLobby({
   const [duelFirstTo, setDuelFirstTo] = useState<DuelFirstTo>(5);
   const [duelBotLevel, setDuelBotLevel] = useState<DuelBotLevel>(7);
   const [duelSiphon, setDuelSiphon] = useState(true);
+  // ---- フォートナイト Plan B：オンライン 1v1 の部屋（2026-11-25・C班） ----
+  // onlineSession があれば「フレンドとの対戦」モード。部屋コードは 6文字。
+  // 作成＝ホスト（スロット0）、参加＝ゲスト（スロット1）。
+  const [onlineSession, setOnlineSession] = useState<FortniteOnlineSession | null>(null);
+  const [onlineCodeInput, setOnlineCodeInput] = useState("");
+  const [onlineBusy, setOnlineBusy] = useState(false);
+  const [onlineError, setOnlineError] = useState<string | null>(null);
+
+  // 相手の参加・通信エラーをロビーに反映する（購読は fortniteOnlineNet
+  // のモジュール共有。アンマウント時に外す。試合開始でロビーが消えても
+  // 部屋は残すこと。ここで leaveOnlineRoom は呼ばない）。
+  useEffect(() => {
+    const onPeerJoined = (info: { name?: string }) => {
+      const name = typeof info.name === "string" && info.name ? info.name : null;
+      if (!name) return;
+      setOnlineSession((prev) => (prev ? { ...prev, peerName: name } : prev));
+    };
+    const onError = (message: string) => {
+      setOnlineError(message);
+      setOnlineBusy(false);
+    };
+    onOnlinePeerJoined(onPeerJoined);
+    onOnlineError(onError);
+    return () => {
+      offOnlinePeerJoined(onPeerJoined);
+      offOnlineError(onError);
+    };
+  }, []);
+
+  /** オンライン部屋を作る（ホスト）。先取は 1v1 の設定を使う。 */
+  const handleCreateOnlineRoom = async () => {
+    if (onlineBusy || onlineSession) return;
+    setOnlineBusy(true);
+    setOnlineError(null);
+    try {
+      const created = await createOnlineRoom(duelFirstTo);
+      if (created) {
+        setOnlineSession({ roomId: created.roomId, code: created.code, slot: 0, peerName: null, firstTo: duelFirstTo });
+      }
+    } finally {
+      setOnlineBusy(false);
+    }
+  };
+
+  /** コードでオンライン部屋に入る（ゲスト）。 */
+  const handleJoinOnlineRoom = async () => {
+    if (onlineBusy || onlineSession) return;
+    const code = onlineCodeInput.trim().toUpperCase();
+    if (!code) {
+      setOnlineError("部屋コードを入力してください。");
+      return;
+    }
+    setOnlineBusy(true);
+    setOnlineError(null);
+    try {
+      const session = await joinOnlineRoom(code);
+      if (session) setOnlineSession(session);
+      // 失敗時は fortniteOnlineNet の onOnlineError が文言を入れる。
+    } finally {
+      setOnlineBusy(false);
+    }
+  };
+
+  /** オンライン部屋から出る（試合前のみ。試合中の退出はゲーム画面で行う）。 */
+  const handleLeaveOnlineRoom = () => {
+    try {
+      leaveOnlineRoom();
+    } catch {
+      // 退出の失敗はロビー表示を妨げない
+    }
+    setOnlineSession(null);
+    setOnlineCodeInput("");
+    setOnlineError(null);
+  };
   // ロビー表示中のみ BGM を再生する。ロビーを離れる（試合開始・画面離脱＝
   // アンマウント）ときに停止する。BGM がオフのまま戻ってきた場合
   // （勝利画面の BGM が残っている）はここで止める。
@@ -415,6 +515,18 @@ export default function FortniteLobby({
     setVcoins(loadVCoinBalance());
     setEquippedEmote(loadEquippedEmote());
   }, [tab]);
+
+  /** 裏技 F1 (Team C)：ロビーのタイトルを7回クリックすると隠しエモートを解放する。 */
+  const handleTitleClick = () => {
+    titleClicksRef.current += 1;
+    if (!checkTitleClicks(titleClicksRef.current)) return;
+    titleClicksRef.current = 0;
+    if (unlockEmote(FORTNITE_SECRET_EMOTE_ID)) {
+      setSecretMsg(FORTNITE_SECRET_EMOTE_MSG);
+    } else {
+      setSecretMsg("🕺 隠しエモート「ひみつのダンス」はもう解放ずみだよ。ロッカーで装備できるよ");
+    }
+  };
 
   const handlePlayEmote = () => {
     if (!equippedEmote) return;
@@ -473,6 +585,8 @@ export default function FortniteLobby({
         : undefined,
       // チーム人数は br / zeroBuild のときだけ渡す（duel / creative は渡さない）。
       selectedMode === "br" || selectedMode === "zeroBuild" ? teamSize : undefined,
+      // オンライン 1v1 の部屋（1v1 で部屋があるときだけ。無ければボット戦）。
+      selectedMode === "duel" ? onlineSession : undefined,
     );
   };
 
@@ -502,9 +616,16 @@ export default function FortniteLobby({
           flexWrap: "wrap",
         }}
       >
-        <div style={{ fontSize: 28, fontWeight: 900, letterSpacing: 2, textShadow: "0 4px 0 rgba(0,0,0,0.4)" }}>
+        <div
+          onClick={handleTitleClick}
+          title="？"
+          style={{ fontSize: 28, fontWeight: 900, letterSpacing: 2, textShadow: "0 4px 0 rgba(0,0,0,0.4)", cursor: "pointer", userSelect: "none" }}
+        >
           FORTNITE <span style={{ color: "#ffd54f" }}>in xcord</span>
         </div>
+        {secretMsg && (
+          <div style={{ width: "100%", fontSize: 13, fontWeight: 800, color: "#ffd54f" }}>{secretMsg}</div>
+        )}
         <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
           <button
             type="button"
@@ -752,7 +873,71 @@ export default function FortniteLobby({
                         {duelSiphon ? "オン" : "オフ"}
                       </button>
                     </div>
-                    <div style={{ fontSize: 11, opacity: 0.7 }}>フレンドとの対戦は今後の対応です</div>
+                    {/* オンライン 1v1（Plan B・2026-11-25・C班）：フレンドとの対戦。
+                        部屋を作る（ホスト）かコードで入る（ゲスト）。部屋があれば
+                        プレイ開始でオンライン対戦、無ければ従来どおりボット戦。 */}
+                    <div data-testid="fortnite-online-duel" style={{ display: "flex", flexDirection: "column", gap: 8, background: "rgba(255,213,79,0.12)", borderRadius: 10, padding: "10px 12px" }}>
+                      <div style={{ fontSize: 13, fontWeight: 700 }}>フレンドとの対戦（オンライン）</div>
+                      {onlineSession ? (
+                        <>
+                          <div style={{ fontSize: 13 }}>
+                            部屋コード：<span style={{ fontWeight: 800, letterSpacing: 2, color: "#ffd54f" }}>{onlineSession.code}</span>
+                            <span style={{ opacity: 0.75 }}>（相手にこのコードを教えてね）</span>
+                          </div>
+                          <div style={{ fontSize: 12, opacity: 0.85 }}>
+                            {onlineSession.peerName
+                              ? `${onlineSession.peerName}さんが参加しました。プレイ開始で対戦が始まります。`
+                              : "相手を待っています… 相手がコードで入ったらプレイ開始で対戦が始まります。"}
+                          </div>
+                          <div style={{ fontSize: 12, opacity: 0.85 }}>先取 {onlineSession.firstTo} ／ あなたは{onlineSession.slot === 0 ? "ホスト" : "ゲスト"}</div>
+                          <button
+                            type="button"
+                            data-testid="fortnite-online-leave"
+                            onClick={handleLeaveOnlineRoom}
+                            style={{ alignSelf: "flex-start", padding: "4px 14px", borderRadius: 999, border: "1px solid rgba(255,255,255,0.4)", background: "transparent", color: "#fff", cursor: "pointer", fontSize: 13 }}
+                          >
+                            部屋を出る
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+                            <button
+                              type="button"
+                              data-testid="fortnite-online-create"
+                              disabled={onlineBusy}
+                              onClick={handleCreateOnlineRoom}
+                              style={{ padding: "6px 14px", borderRadius: 999, border: "2px solid #ffd54f", background: "rgba(255,213,79,0.25)", color: "#fff", cursor: onlineBusy ? "wait" : "pointer", fontSize: 13, fontWeight: 700 }}
+                            >
+                              {onlineBusy ? "作成中…" : "部屋を作る"}
+                            </button>
+                            <input
+                              data-testid="fortnite-online-code-input"
+                              value={onlineCodeInput}
+                              disabled={onlineBusy}
+                              onChange={(e) => setOnlineCodeInput(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 6))}
+                              placeholder="コード（6文字）"
+                              maxLength={6}
+                              aria-label="部屋コード"
+                              style={{ width: 120, padding: "6px 10px", borderRadius: 999, border: "1px solid rgba(255,255,255,0.4)", background: "rgba(255,255,255,0.12)", color: "#fff", fontSize: 13, letterSpacing: 2 }}
+                            />
+                            <button
+                              type="button"
+                              data-testid="fortnite-online-join"
+                              disabled={onlineBusy || onlineCodeInput.trim().length === 0}
+                              onClick={handleJoinOnlineRoom}
+                              style={{ padding: "6px 14px", borderRadius: 999, border: "1px solid rgba(255,255,255,0.4)", background: "rgba(255,255,255,0.12)", color: "#fff", cursor: onlineBusy || onlineCodeInput.trim().length === 0 ? "not-allowed" : "pointer", fontSize: 13, fontWeight: 700 }}
+                            >
+                              {onlineBusy ? "参加中…" : "コードで参加"}
+                            </button>
+                          </div>
+                          <div style={{ fontSize: 11, opacity: 0.7 }}>部屋を作ったらコードを相手に教えてね。先取は上の設定を使います。作らない・入らない場合はボットとの1v1になります。</div>
+                        </>
+                      )}
+                      {onlineError && (
+                        <div data-testid="fortnite-online-error" style={{ fontSize: 12, fontWeight: 700, color: "#ff9a9a" }}>{onlineError}</div>
+                      )}
+                    </div>
                   </div>
                 )}
                 <div style={{ fontSize: 11, opacity: 0.6, marginTop: 6 }}>
@@ -812,6 +997,8 @@ export default function FortniteLobby({
                 通算戦績： {savedStats.matches}戦 {savedStats.wins}勝 ・ キル {savedStats.kills} ・ 最高順位{" "}
                 {savedStats.bestPlacement > 0 ? `#${savedStats.bestPlacement}` : "—"}
               </div>
+              {/* 裏技 F1/F2 のヒント（答えの回数・正確な場所は書かない）。 */}
+              <div style={{ fontSize: 12, opacity: 0.7 }}>{FORTNITE_SECRET_HINT}</div>
             </div>
           </div>
         )}

@@ -38,6 +38,18 @@ import {
   type RhythmGroup,
   type RhythmSong,
 } from "@/lib/rhythmCharts";
+/** 裏技 R1/R2（Team C）：選曲画面の隠しコマンド／ALL PERFECT の隠し称号。見た目だけ。 */
+import {
+  RHYTHM_FULLCOMBO_HINT,
+  RHYTHM_SECRET_HINT,
+  RHYTHM_SECRET_SEQUENCE,
+  RHYTHM_SECRET_TITLE,
+  RHYTHM_SECRET_TITLE_DESC,
+  isRainbowUnlocked,
+  matchSecretSequence,
+  rainbowJudgeColor,
+  unlockRainbow,
+} from "@/lib/rhythmSecrets";
 // 音ズレ調整 (Bluetooth 対応)。保存キーは rhythmCharts.ts のものと同じ
 // ("xcord:rhythm:judge-offset-ms") ため既存の保存値を引き継ぐ。
 // 範囲だけ ±300ms に広げている (rhythmCharts.ts は第2フェーズの班が
@@ -271,6 +283,12 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
    * 範囲は ±300ms (Bluetooth の遅延 100〜300ms に対応するため)。 */
   const [judgeOffset, setJudgeOffset] = useState(() => loadLatencyOffset());
   const judgeOffsetRef = useRef(judgeOffset);
+  /** 裏技 R1 用：レインボーモード（判定ポップアップが虹色に光る演出だけ。判定・同期は不変）。 */
+  const [rainbowMode, setRainbowMode] = useState(() => isRainbowUnlocked());
+  const rainbowRef = useRef(rainbowMode);
+  rainbowRef.current = rainbowMode;
+  /** 裏技 R1 用：選曲画面での直近のキー入力（隠しコマンドの照合用）。 */
+  const secretKeysRef = useRef<string[]>([]);
   /** レーンのキー割り当て (既定 D/F/G/H/J)。選択画面で変えられ、
    * localStorage に保存して次回も使う。判定はレーン番号だけ見るため、
    * キーの読み取り (下のキーボード処理) だけがこの表を参照する。 */
@@ -297,6 +315,15 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
   /** Bluetooth 出力の確認結果。 */
   const [btState, setBtState] = useState<"idle" | "checking" | "done" | "error">("idle");
   const [btResult, setBtResult] = useState<BluetoothDetectResult | null>(null);
+  /** 判定調整の折りたたみを開くか (結果画面・Bluetoothバナーからの
+   * 導線で、開いたまま選曲画面へ戻るために使う)。 */
+  const [latencyOpen, setLatencyOpen] = useState(false);
+  const latencyDetailsRef = useRef<HTMLDetailsElement | null>(null);
+  /** Bluetooth 自動検出のバナーをこのセッションで閉じたか
+   * (一度閉じたら再表示しない)。 */
+  const [btBannerDismissed, setBtBannerDismissed] = useState(false);
+  /** Bluetooth 自動検出を 1 回だけ実行したか (マウント時に 1 回)。 */
+  const btAutoCheckedRef = useRef(false);
   const calRef = useRef<{
     ctx: AudioContext | null;
     clicks: number[];
@@ -370,6 +397,10 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
   const leadInStartRef = useRef(0);
   const leadInUntilRef = useRef<number | null>(null);
   const leadInTokenRef = useRef(0);
+  /** リードイン中のポーズで止めた時点の経過時間 (ms)。
+   * ポーズ中はリードインタイマーを止め、再開時に残りを続けるためのもの。
+   * null = リードイン中にポーズしていない (リードイン後・未開始)。 */
+  const leadInElapsedRef = useRef<number | null>(null);
   const chartRef = useRef<RhythmChart | null>(null);
   const songRef = useRef<RhythmSong | null>(null);
   const noteStateRef = useRef<{ head: boolean; tail: boolean }[]>([]);
@@ -733,6 +764,42 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
     }
   }, [btState]);
 
+  /** Bluetooth 出力の自動検出 (Team B・遅延調整の見つけやすさ改善)。
+   * 選曲画面の表示時に 1 回だけ detectBluetoothOutput() を呼ぶ。
+   * 手動の「Bluetoothを確認する」と同じ検出を再利用する
+   * (端末名 + 出力遅延)。Bluetooth らしい出力が見つかったときだけ
+   * バナーを出す。検出できなかった (unknown / unsupported) ときは
+   * 何も出さない。対戦モードでは選曲画面がないため実行しない。
+   * AudioContext はユーザー操作なしで作るため、ブラウザによっては
+   * suspended のまま出力遅延が読めないことがある (ベストエフォート)。
+   * バナーは閉じればこのセッションでは再表示しない。 */
+  useEffect(() => {
+    if (versus || btAutoCheckedRef.current) return;
+    btAutoCheckedRef.current = true;
+    let alive = true;
+    void detectBluetoothOutput()
+      .then((r) => {
+        if (!alive) return;
+        if (r.status === "bluetooth" || r.status === "likely-bluetooth") {
+          setBtResult(r);
+          setBtState("done");
+          setBtBannerDismissed(false);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [versus]);
+
+  /** 判定調整の折りたたみを開いて選曲画面へ戻ったとき、その場所まで
+   * スクロールする (結果画面・Bluetoothバナーからの導線用)。 */
+  useEffect(() => {
+    if (latencyOpen && phase === "select") {
+      latencyDetailsRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  }, [latencyOpen, phase]);
+
   /** タップ較正を開始する。500ms 間隔のメトロノームを 8 回鳴らす。
    * mode "recommend" (Bluetooth 用) は結果を自動適用しない。 */
   const startCalibration = useCallback(
@@ -923,6 +990,9 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
     scoreRef.current = 0;
     finishedRef.current = false;
     lastJudgeRef.current = null;
+    // 前回のプレイでリードイン中にポーズした残りは捨てる (新しい
+    // プレイは最初から 1000ms のリードインをやり直す)。
+    leadInElapsedRef.current = null;
     // 背景 MV の重さ監視をリセットする (前回の自動停止を引き継がない)。
     // 失敗フラグもリセットする (同じ曲の「はじめから」でも読み込み直す。
     // 曲を変えたときだけのリセットだと、一時的な失敗のあと同曲の
@@ -1006,8 +1076,20 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
   const pauseGame = useCallback(() => {
     const audio = audioRef.current;
     if (audio) audio.pause();
-    // リードイン中のポーズはリードインを打ち切る (待っている startGame
-    // が音を鳴らさないようトークンも進める)。再開時はすぐ曲が鳴る。
+    // リードイン中のポーズはタイマーを止める (打ち切らない):
+    // 経過時間を保存し、再開時に残りのリードインを続ける。音はまだ
+    // 鳴っていないため、経過時間は仮想クロックの進み具合そのもの。
+    // リードイン後 (音が鳴っている) のポーズでは残りは無いので null に
+    // 戻し、再開時にリードインが誤って走らないようにする。
+    const until = leadInUntilRef.current;
+    if (until !== null) {
+      leadInElapsedRef.current = Math.min(
+        RHYTHM_LEAD_IN_MS,
+        Math.max(0, performance.now() - leadInStartRef.current),
+      );
+    } else {
+      leadInElapsedRef.current = null;
+    }
     leadInUntilRef.current = null;
     leadInTokenRef.current++;
     // ホールドはポーズ中も保持したままにする (音が止まるので時刻は進まない)。
@@ -1022,6 +1104,31 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
   const resumeGame = useCallback(async () => {
     const audio = audioRef.current;
     if (!audio) return;
+    // リードイン中のポーズからの再開: 残りのリードインを続ける。
+    // 経過時間を leadInStart に織り込むことで、仮想クロック
+    // (-offset - 1000 + (now - leadInStart)) がポーズ前後で連続し、
+    // 音が鳴り始める瞬間にちょうど -offset になる (時刻のジャンプなし)。
+    // 対戦でもリードインはローカルだけの待ち (開始同期は startAt で
+    // 済んでいる) のため、相手側の進行には一切影響しない。
+    const elapsed = leadInElapsedRef.current;
+    leadInElapsedRef.current = null;
+    if (elapsed !== null && elapsed < RHYTHM_LEAD_IN_MS) {
+      const remaining = RHYTHM_LEAD_IN_MS - elapsed;
+      leadInStartRef.current = performance.now() - elapsed;
+      leadInUntilRef.current = leadInStartRef.current + RHYTHM_LEAD_IN_MS;
+      const leadInToken = ++leadInTokenRef.current;
+      // startGame と同じく、リードイン中から phase="playing" にして
+      // rAF ループを回し、仮想クロックでノーツを落とす。
+      setPhase("playing");
+      await new Promise<void>((r) => window.setTimeout(r, remaining));
+      // 待っている間に再ポーズ・終了・アンマウントされたら音を鳴らさない
+      // (再ポーズ側が既に leadInUntil を null にしているため、ここで
+      // null にするのはトークン等が一致する場合だけ)。
+      if (leadInToken !== leadInTokenRef.current || audioRef.current !== audio || phaseRef.current !== "playing") {
+        return;
+      }
+      leadInUntilRef.current = null;
+    }
     try {
       await audio.play();
     } catch {
@@ -1050,6 +1157,13 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
     }
     setPhase("select");
   }, []);
+
+  /** 結果画面・Bluetoothバナーから判定調整へ行く (Team B)。
+   * 選曲画面に戻り、判定調整の折りたたみを開いたままにする。 */
+  const goToLatencySettings = useCallback(() => {
+    setLatencyOpen(true);
+    quitToSelect();
+  }, [quitToSelect]);
 
   /** 背景 MV の再生/停止 (phase と bgMvActive の変化に追従)。
    * playing: 楽曲の現在位置に合わせて再生。paused: 映像も止める。
@@ -1345,7 +1459,8 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
         if (age < 450) {
           const alpha = age < 300 ? 1 : 1 - (age - 300) / 150;
           ctx.globalAlpha = alpha;
-          ctx.fillStyle = JUDGE_COLOR[lj.judge];
+          // 裏技 R1：レインボーモード中は判定ポップアップの文字が虹色に光る（見た目だけ）。
+          ctx.fillStyle = rainbowRef.current ? rainbowJudgeColor(now) : JUDGE_COLOR[lj.judge];
           ctx.font = "bold 34px sans-serif";
           ctx.textAlign = "center";
           ctx.textBaseline = "middle";
@@ -1505,6 +1620,18 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
         if (idx >= 0 && !e.repeat) {
           e.preventDefault();
           tapCalibration();
+        }
+        return;
+      }
+      // 裏技 R1 (Team C)：選曲画面での隠しコマンドでレインボーモードを解禁する。
+      // 判定・同期には触らない（見た目だけ）。e.repeat は無視し、入力欄の操作は妨げない。
+      if (phase === "select" && !e.repeat) {
+        const next = [...secretKeysRef.current.slice(-(RHYTHM_SECRET_SEQUENCE.length - 1)), e.key];
+        secretKeysRef.current = next;
+        if (!rainbowRef.current && matchSecretSequence(next)) {
+          unlockRainbow();
+          rainbowRef.current = true;
+          setRainbowMode(true);
         }
         return;
       }
@@ -1689,6 +1816,47 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
           >
             アーティストページ →
           </a>
+        </div>
+
+        {/* Bluetooth 自動検出のバナー (Team B)。Bluetooth らしい出力が
+            検出されたときだけ出す。閉じればこのセッションでは再表示しない。
+            「遅延を調整する」で判定調整の折りたたみを開いたまま移動する。 */}
+        {!btBannerDismissed &&
+          btResult &&
+          (btResult.status === "bluetooth" || btResult.status === "likely-bluetooth") && (
+            <div className="mb-3 flex flex-wrap items-center gap-2 rounded-2xl border border-sky-400/40 bg-sky-500/10 px-4 py-3">
+              <Bluetooth className="h-5 w-5 shrink-0 text-sky-300" />
+              <p className="min-w-0 flex-1 text-xs font-bold leading-relaxed">
+                Bluetoothイヤホンで聴いていませんか？ 音が 100〜300ms
+                遅れて届くため、判定が遅れがちになります。
+                {btResult.deviceLabel ? `（検出：${btResult.deviceLabel}）` : ""}
+              </p>
+              <button
+                type="button"
+                onClick={goToLatencySettings}
+                className="rounded-full bg-sky-500 px-3 py-1.5 text-xs font-black text-white hover:bg-sky-400"
+              >
+                遅延を調整する
+              </button>
+              <button
+                type="button"
+                onClick={() => setBtBannerDismissed(true)}
+                aria-label="Bluetoothの案内を閉じる"
+                className="rounded-full border border-app px-3 py-1.5 text-xs font-bold hover:bg-white/10"
+              >
+                閉じる
+              </button>
+            </div>
+          )}
+
+        {/* 裏技 R1/R2 のヒント（答えは書かない）。レインボーモード解禁中はバッジを出す。 */}
+        <div className="mb-3 flex flex-wrap items-center gap-2 text-xs">
+          <span className="text-muted">{RHYTHM_SECRET_HINT}</span>
+          {rainbowMode && (
+            <span className="rounded-full bg-gradient-to-r from-red-400 via-amber-400 to-emerald-400 px-3 py-1 font-black text-white">
+              🌈 レインボーモード解禁中
+            </span>
+          )}
         </div>
 
         {/* アーティスト選択 (28組をグリッド表示。横1列のタブでは
@@ -1989,8 +2157,15 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
             )}
 
             {/* 判定調整・Bluetooth・キー設定 (ふだん使わない設定は折りたたみ、
-                スタートボタンまでのスクロールを短くする。音量・歌詞・MVは外に残す) */}
-            <details className="mb-4 rounded-2xl border border-app bg-white/5 px-4 py-3">
+                スタートボタンまでのスクロールを短くする。音量・歌詞・MVは外に残す。
+                Team B: 結果画面・Bluetoothバナーからの導線で開いたまま
+                戻ってこられるよう、開閉を latencyOpen で制御する) */}
+            <details
+              ref={latencyDetailsRef}
+              open={latencyOpen}
+              onToggle={(e) => setLatencyOpen(e.currentTarget.open)}
+              className="mb-4 rounded-2xl border border-app bg-white/5 px-4 py-3"
+            >
               <summary className="cursor-pointer text-xs font-bold">
                 判定調整・Bluetooth・キー設定
               </summary>
@@ -2294,6 +2469,8 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
       );
     }
     const total = charts?.[difficulty]?.totalJudgments ?? 0;
+    /** PERFECT率 (遅延調整への導線のヒント表示用)。 */
+    const perfectRate = total > 0 ? result.counts.perfect / total : 0;
     const rankColor =
       result.rank === "S" ? "#fbbf24" : result.rank === "A" ? "#f87171" : result.rank === "B" ? "#38bdf8" : "#94a3b8";
     return (
@@ -2316,6 +2493,18 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
               {result.allPerfect ? "ALL PERFECT" : "FULL COMBO"}
             </span>
           </div>
+        )}
+        {/* 裏技 R2 (Team C)：ALL PERFECT の結果画面にだけ隠し称号を出す（スコア・記録は不変）。 */}
+        {result.allPerfect && (
+          <div className="mb-2">
+            <span className="rounded-full bg-gradient-to-r from-red-400 via-amber-400 to-emerald-400 px-4 py-1 text-sm font-black text-white">
+              {RHYTHM_SECRET_TITLE}
+            </span>
+            <div className="mt-1 text-xs text-white/70">{RHYTHM_SECRET_TITLE_DESC}</div>
+          </div>
+        )}
+        {result.fullCombo && !result.allPerfect && (
+          <div className="mb-2 text-xs font-bold text-white/60">{RHYTHM_FULLCOMBO_HINT}</div>
         )}
         <div className="mb-1 text-3xl font-black tabular-nums">{result.score.toLocaleString()}</div>
         <div className="mb-4 text-sm text-muted">
@@ -2359,6 +2548,27 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
               <span className="w-10 text-right font-bold tabular-nums">{result.counts[j]}</span>
             </div>
           ))}
+        </div>
+        {/* 遅延調整への導線 (Team B)。結果画面から判定調整の折りたたみを
+            開いたまま選曲画面へ戻れる。PERFECT率が低いときは
+            Bluetooth の遅れの可能性も添える。 */}
+        <div className="mb-4 rounded-2xl border border-app bg-white/5 px-4 py-3 text-left">
+          <p className="text-xs font-bold leading-relaxed">
+            タイミングが合わない？
+            {total > 0 && perfectRate < 0.7 && (
+              <span className="font-normal text-muted">
+                {" "}
+                PERFECTが{Math.round(perfectRate * 100)}%と少なめです。Bluetoothイヤホンだと音が遅れて届くことがあります。
+              </span>
+            )}
+          </p>
+          <button
+            type="button"
+            onClick={goToLatencySettings}
+            className="mt-2 flex items-center gap-1.5 rounded-full bg-sky-500/20 px-3 py-1.5 text-xs font-black text-sky-300 hover:bg-sky-500/30"
+          >
+            <Bluetooth size={14} /> 遅延を調整する
+          </button>
         </div>
         <MyRhythmRank />
         <div className="flex gap-2">

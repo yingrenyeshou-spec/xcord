@@ -311,7 +311,11 @@ export function useWebRTCCall() {
           iceRecoveryTimersRef.current.set(targetSocketId, timer);
         }
       } else if (state === "closed") {
-        dropPeer(targetSocketId);
+        // 2026-11-26 0541 #2: 二重の防御。古い PC の遅延 closed が
+        // 作り直した新 PC を殺さないよう、pcsRef に入っているのがこの PC の
+        // ときだけ落とす。dropPeer 経由の close では同期的に map から
+        // 消えているため、ここを素通りしてもクリーンアップは済んでいる。
+        if (pcsRef.current.get(targetSocketId) === pc) dropPeer(targetSocketId);
       }
     };
     pcsRef.current.set(targetSocketId, pc);
@@ -406,6 +410,11 @@ export function useWebRTCCall() {
           // いると setRemoteDescription が InvalidStateError になる。
           // そのままでは復帰できないため作り直す (glare 時は相手の offer を優先)。
           if (pc.signalingState !== "stable") {
+            // 2026-11-26 0541 #2 [Med]: close() の connectionstatechange:
+            // "closed" は非同期で発火し、古い PC に残ったハンドラが dropPeer を
+            // 呼んで作り直したばかりの新 PC を閉じてしまう。close の前に
+            // ハンドラを外し、遅延 closed が届いても何も起きないようにする。
+            pc.onconnectionstatechange = null;
             pc.close();
             pcsRef.current.delete(fromSocketId);
             pc = createPeerConnection(fromSocketId, callId, stream);

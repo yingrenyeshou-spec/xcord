@@ -10,12 +10,23 @@ import {
   dropPlayer,
   updateGame,
   aliveCount,
+  isStormSurgeActive,
+  STORM_SURGE_DAMAGE_THRESHOLD,
+  STORM_SICKNESS_WARN_DAMAGE,
+  STORM_SICKNESS_THRESHOLD_DAMAGE,
   stormTimeLeft,
   loadSavedStats,
   isFlying,
   resetEdit,
+  doorPromptFor,
   setAutoPickupWeapons,
+  setAutoMaterialChange,
+  setAutoConfirmEdits,
+  setConfirmEditOnRelease,
+  setOpenDoorsAutomatically,
   dropCurrentWeapon,
+  dropAmmo,
+  dropMaterial,
   moveWeaponSlot,
   nearestWeaponLoot,
   drainSoundEvents,
@@ -24,8 +35,28 @@ import {
   CHEST_HUM_RANGE,
 } from "@/lib/fortniteEngine";
 import { DUEL_WIN_VCOINS, DUEL_WIN_XP, startDuel } from "@/lib/fortniteDuel";
-import { canPlacePiece, pieceBlocksPoint, pieceTarget } from "@/lib/fortniteBuild";
-import { getWeapon } from "@/lib/fortniteCombat";
+// フォートナイト Plan B：サーバー権威 1v1 オンライン対戦（2026-11-25・C班）。
+// 入力送信（fortniteOnlineNet.ts）＋スナップショット反映（fortniteOnlineApply.ts）。
+// オンライン中はローカルの updateGame を回さず、20Hz のスナップショットだけ
+// で state.player / state.bots[0] を動かす（描画・カメラ・HUD は既存経路）。
+import { applyOnlineSnapshot, buildOnlineInput } from "@/lib/fortniteOnlineApply";
+import {
+  leaveOnlineRoom,
+  offOnlineError,
+  offOnlineForfeit,
+  offOnlinePeerJoined,
+  offOnlinePeerLeft,
+  offOnlineSnapshot,
+  onOnlineError,
+  onOnlineForfeit,
+  onOnlinePeerJoined,
+  onOnlinePeerLeft,
+  onOnlineSnapshot,
+  sendOnlineInput,
+  sendOnlineReady,
+} from "@/lib/fortniteOnlineNet";
+import { canPlacePiece, pieceBlocksPoint, pieceEditTiles, pieceTarget } from "@/lib/fortniteBuild";
+import { fovForWeapon, getWeapon, crosshairGapPx, compassHeadingDeg, compassLabel, shotBlipSizePx, isScopedWeapon } from "@/lib/fortniteCombat";
 import {
   CREATIVE_FLY_DOUBLE_PRESS_MS,
   CREATIVE_PIECE_LIMIT,
@@ -43,6 +74,7 @@ import {
   saveCreativeIsland,
   setCreativeSettings,
   wallHoleSegments,
+  wallTileSegments,
   type CreativeSettings,
   type CreativeSlot,
   type CreativeTimeLimit,
@@ -57,6 +89,10 @@ import {
   stopLobbyBgm,
   startEmoteMusic,
   stopEmoteMusic,
+  startBotEmoteMusic,
+  updateBotEmoteMusic,
+  stopBotEmoteMusic,
+  stopAllBotEmoteMusic,
   startGliderWind,
   setGliderWindLevel,
   stopGliderWind,
@@ -71,16 +107,30 @@ import {
 } from "@/lib/fortniteAudio";
 import { addBattlePassXP, getBattlePassProgress } from "@/lib/fortniteBattlePass";
 import { addVCoins } from "@/lib/fortniteCurrency";
+/** 裏技 F2（Team C）：隠し宝箱のメッシュ色・Vコイン報酬額。 */
+import { SECRET_CHEST_COLOR, SECRET_CHEST_VCOINS } from "@/lib/fortniteSecrets";
 import {
   applyCreativeSessionToQuests,
   applyMatchToQuests,
 } from "@/lib/fortniteQuests";
 import {
   GLIDERS,
+  CONTRAIL_TRAIL_MAX_POINTS,
+  SPRAY_COOLDOWN_MS,
+  SPRAY_LIFETIME_MS,
+  SPRAY_MAX_COUNT,
+  contrailForBot,
+  contrailSegmentColor,
+  getEquippedContrail,
   getEquippedGlider,
   getEquippedPickaxe,
   getEquippedSkin,
+  getEquippedSpray,
+  sprayGroundPoint,
+  updateContrailTrail,
+  type ContrailDef,
   type GliderShape,
+  type SprayDef,
 } from "@/lib/fortniteCosmetics";
 import {
   EMOTE_ONE_SHOT_SECONDS,
@@ -92,7 +142,11 @@ import {
   type EmoteDef,
 } from "@/lib/fortniteEmotes";
 import {
+  POINTER_LOCK_SETTLE_MS,
+  clampMouseDelta,
   loadFortniteSettings,
+  mouseLookDelta,
+  resolveSprintInput,
   saveFortniteSettings,
   keyLabel,
   mouseButtonCode,
@@ -100,6 +154,10 @@ import {
 } from "@/lib/fortniteSettings";
 import FortniteSettingsPanel from "./FortniteSettings";
 import { applyMatchResult, type MatchRewards } from "@/lib/fortniteProgress";
+import {
+  COMPETE_EVENTS,
+  recordMatchToLiveCompeteEvents,
+} from "@/lib/fortniteCompete";
 import FortniteLobby from "./FortniteLobby";
 import {
   RARITY_COLORS,
@@ -107,12 +165,18 @@ import {
   aliveAllies,
   getAllies,
   isTeammate,
+  nearestDownedTeammate,
+  nearestReadyRebootVan,
+  type AmmoType,
   type BuildMaterial,
   type BuildPiece,
   type BuildPieceType,
   type Chest,
+  type DuelFirstTo,
   type DuelOptions,
   type FighterState,
+  type FortniteOnlineSession,
+  type FortniteOnlineSnapshot,
   type GameMode,
   type GamePhase,
   type GameState,
@@ -169,6 +233,114 @@ function nearestDancingBot(
     }
   }
   return best;
+}
+
+/**
+ * スプレーの図形を Canvas に描く（0502 #3。外部画像は使わない）。
+ * g は正方形キャンバス（size×size）の 2D コンテキスト。図形は
+ * def.glyph で切り替え、色は def.colors を使う。text グリフは def.text の
+ * 文字を太字で描く。描画だけの純粋な描画関数（ブラウザ専用）。
+ */
+function drawSprayGlyph(
+  g: CanvasRenderingContext2D,
+  def: SprayDef,
+  size: number,
+): void {
+  const cx = size / 2;
+  const cy = size / 2;
+  g.clearRect(0, 0, size, size);
+  g.fillStyle = def.colors.primary;
+  g.strokeStyle = def.colors.secondary;
+  g.lineWidth = Math.max(2, size * 0.03);
+  g.lineJoin = "round";
+  const R = size * 0.36;
+  switch (def.glyph) {
+    case "star": {
+      // 5角星（外半径 R・内半径 R*0.45）。
+      g.beginPath();
+      for (let i = 0; i < 10; i++) {
+        const r = i % 2 === 0 ? R : R * 0.45;
+        const a = -Math.PI / 2 + (i * Math.PI) / 5;
+        const x = cx + Math.cos(a) * r;
+        const y = cy + Math.sin(a) * r;
+        if (i === 0) g.moveTo(x, y);
+        else g.lineTo(x, y);
+      }
+      g.closePath();
+      g.fill();
+      g.stroke();
+      break;
+    }
+    case "heart": {
+      // ハート（ベジェ曲線）。
+      g.beginPath();
+      g.moveTo(cx, cy + R * 0.85);
+      g.bezierCurveTo(cx - R * 1.15, cy - R * 0.1, cx - R * 0.55, cy - R * 0.95, cx, cy - R * 0.3);
+      g.bezierCurveTo(cx + R * 0.55, cy - R * 0.95, cx + R * 1.15, cy - R * 0.1, cx, cy + R * 0.85);
+      g.closePath();
+      g.fill();
+      g.stroke();
+      break;
+    }
+    case "crown": {
+      // 王冠（5頂点の多角形＋下部の帯）。
+      g.beginPath();
+      g.moveTo(cx - R, cy + R * 0.55);
+      g.lineTo(cx - R, cy - R * 0.2);
+      g.lineTo(cx - R * 0.5, cy + R * 0.15);
+      g.lineTo(cx, cy - R * 0.6);
+      g.lineTo(cx + R * 0.5, cy + R * 0.15);
+      g.lineTo(cx + R, cy - R * 0.2);
+      g.lineTo(cx + R, cy + R * 0.55);
+      g.closePath();
+      g.fill();
+      g.stroke();
+      g.fillRect(cx - R, cy + R * 0.55, R * 2, R * 0.18);
+      break;
+    }
+    case "bolt": {
+      // 稲妻（ジグザグの多角形）。
+      g.beginPath();
+      g.moveTo(cx + R * 0.25, cy - R);
+      g.lineTo(cx - R * 0.55, cy + R * 0.1);
+      g.lineTo(cx - R * 0.05, cy + R * 0.1);
+      g.lineTo(cx - R * 0.25, cy + R);
+      g.lineTo(cx + R * 0.55, cy - R * 0.1);
+      g.lineTo(cx + R * 0.05, cy - R * 0.1);
+      g.closePath();
+      g.fill();
+      g.stroke();
+      break;
+    }
+    case "skull": {
+      // ドクロ（円＋目2つ＋歯の線）。
+      g.beginPath();
+      g.arc(cx, cy - R * 0.1, R * 0.75, 0, Math.PI * 2);
+      g.fill();
+      g.stroke();
+      g.fillStyle = def.colors.secondary;
+      g.beginPath();
+      g.arc(cx - R * 0.3, cy - R * 0.15, R * 0.16, 0, Math.PI * 2);
+      g.arc(cx + R * 0.3, cy - R * 0.15, R * 0.16, 0, Math.PI * 2);
+      g.fill();
+      g.fillRect(cx - R * 0.3, cy + R * 0.45, R * 0.6, R * 0.08);
+      for (let i = -1; i <= 1; i++) {
+        g.fillRect(cx + i * R * 0.22 - R * 0.03, cy + R * 0.45, R * 0.06, R * 0.22);
+      }
+      break;
+    }
+    case "text":
+    default: {
+      // 文字スプレー（太字・中央揃え。縁取り付き）。
+      g.font = `900 ${Math.floor(size * 0.34)}px sans-serif`;
+      g.textAlign = "center";
+      g.textBaseline = "middle";
+      g.lineWidth = Math.max(3, size * 0.05);
+      g.strokeText(def.text, cx, cy);
+      g.fillText(def.text, cx, cy);
+      break;
+    }
+  }
 }
 
 /** 可視化アイコンの種類 → 表示絵文字（1902 #9）。 */
@@ -255,6 +427,14 @@ interface HudSnap {
   stormTargetRadius: number;
   /** プレイヤーが現在のストーム円の外にいるか（警告表示用。1702 Team A #10）。 */
   inStorm: boolean;
+  /** 累計ストームダメージ500以上（シックネス警告。0302 #4）。 */
+  stormSicknessWarned: boolean;
+  /** 累計ストームダメージ600以上（シックネス発動中・3倍。0302 #4）。 */
+  stormSicknessActive: boolean;
+  /** ストームサージ発動中か（縮小中・残り人数が閾値以上・フェーズ1以降。0302 Team B #2）。 */
+  surgeActive: boolean;
+  /** プレイヤー本人の今試合の与ダメージ（サージ進捗バー用。エンジンの stepStormSurge と同じ値）。 */
+  surgeDamageDealt: number;
   phase: GamePhase;
   gliding: boolean;
   healingLeft: number;
@@ -265,14 +445,44 @@ interface HudSnap {
   interactKind: string | null;
   /** 2.5m 以内に未開封の宝箱があるか（Eキーの表示用）。 */
   nearChest: boolean;
+  /** 建築エディット中か（0702 #4。HUD の確定ヒント用）。 */
+  editing: boolean;
+  /** エディット中に狙っているタイル（0702 #4。null = 狙っていない）。 */
+  editingTile: number | null;
+  /** 近くのドア（0702 #8。Eキーの開閉プロンプト用）。null = 近くにない。 */
+  nearDoor: { open: boolean } | null;
   /** 2.5m 以内に武器ルートがあるか（Eキー拾得の表示用。1502項目7）。 */
   nearWeapon: boolean;
+  /** ダウン（DBNO）中か（プレイヤー本人。2026-11-26 A班）。 */
+  downed: boolean;
+  /** ダウン中の残り気力（秒）。ダウン中でなければ 0。 */
+  bleedoutLeft: number;
+  /** ダウン直後の無敵の残り時間（秒。0302調査の追加指示）。ダウン中でなければ 0。 */
+  downedInvulnLeft: number;
+  /** プレイヤーが持っているリブートカード（持ち主の id・名前）。 */
+  rebootCards: { ownerId: string; ownerName: string }[];
+  /** リブートバンの位置と使用可否（ミニマップ用）。 */
+  rebootVans: { x: number; z: number; ready: boolean }[];
+  /** 2.5m 以内にダウン中の味方がいるか（蘇生プロンプト用）。 */
+  nearDowned: boolean;
+  /** 2.5m 以内に使えるリブートバンがあるか（リブートプロンプト用）。 */
+  nearVan: boolean;
+  /** 弾薬の所持数（全種。インベントリ用。2026-11-26 C班 #5）。 */
+  ammo: Record<AmmoType, number>;
+  /** 現在の実効拡散（ラジアン。クロスヘア用。2026-11-26 C班 #6）。 */
+  spreadNow: number;
+  /** スコープ付き武器で ADS 中か（0702 #5。スコープ枠オーバーレイ表示用）。 */
+  scopedAiming: boolean;
+  /** プレイヤーの向き yaw（ラジアン。コンパス用。2026-11-26 C班 #7）。 */
+  yaw: number;
   /** 近くの宝箱がレア宝箱（青）か。 */
   nearChestRare: boolean;
+  /** 近くの宝箱が隠し宝箱（裏技 F2・ピンク）か。 */
+  nearChestSecret: boolean;
   playerPos: Vec3;
   botDots: { x: number; z: number; alive: boolean; ally: boolean }[];
   /** 味方ボット（Plan A。getAllies(state) から取る。ソロでは空）。 */
-  allies: { id: string; name: string; hp: number; shield: number; alive: boolean; kills: number }[];
+  allies: { id: string; name: string; hp: number; shield: number; alive: boolean; kills: number; downed?: boolean }[];
   /** チーム人数（1=ソロ／2=デュオ／4=スクワッド）。 */
   teamSize: TeamSize;
   /** プレイヤー死亡後に味方が戦っているか（観戦中）。 */
@@ -322,6 +532,10 @@ function emptySnap(): HudSnap {
     stormTargetCenter: { x: 0, y: 0, z: 0 },
     stormTargetRadius: 1500,
     inStorm: false,
+    stormSicknessWarned: false,
+    stormSicknessActive: false,
+    surgeActive: false,
+    surgeDamageDealt: 0,
     phase: "lobby",
     gliding: false,
     healingLeft: 0,
@@ -329,8 +543,23 @@ function emptySnap(): HudSnap {
     interactProgress: null,
     interactKind: null,
     nearChest: false,
+    editing: false,
+    editingTile: null,
+    nearDoor: null,
     nearChestRare: false,
+    nearChestSecret: false,
     nearWeapon: false,
+    downed: false,
+    bleedoutLeft: 0,
+    downedInvulnLeft: 0,
+    rebootCards: [],
+    rebootVans: [],
+    nearDowned: false,
+    nearVan: false,
+    ammo: { light: 0, medium: 0, heavy: 0, shells: 0 },
+    spreadNow: 0,
+    scopedAiming: false,
+    yaw: 0,
     playerPos: { x: 0, y: 0, z: 0 },
     botDots: [],
     allies: [],
@@ -354,6 +583,13 @@ type ThreeModule = typeof import("three");
 /** 味方ボットのチームカラー（緑系。ミニマップ・ネームプレート・キャラ色で共通）。 */
 const ALLY_COLOR = "#22c55e";
 const ALLY_COLOR_HEX = 0x22c55e;
+/** 弾薬タイプの日本語ラベル（インベントリの弾薬行用。2026-11-26 C班 #5）。 */
+const AMMO_LABELS: Record<AmmoType, string> = {
+  light: "ライト弾",
+  medium: "ミディアム弾",
+  heavy: "ヘビー弾",
+  shells: "シェル",
+};
 
 interface CharEntry {
   group: InstanceType<ThreeModule["Group"]>;
@@ -372,6 +608,14 @@ interface CharEntry {
     texture: InstanceType<ThreeModule["CanvasTexture"]>;
     sprite: InstanceType<ThreeModule["Sprite"]>;
   };
+  /** コントレイルの軌跡（0502 #2。降下中のみ表示する THREE.Line＋点列）。 */
+  contrail?: {
+    line: InstanceType<ThreeModule["Line"]>;
+    points: Vec3[];
+    def: ContrailDef | null;
+    /** dots スタイルの間引き用フレームカウンタ。 */
+    tick: number;
+  };
 }
 
 interface ThreeCtx {
@@ -388,7 +632,9 @@ interface ThreeCtx {
   // 壁は Group＋4つの分割ボックス。wallHoleSegments で作る。1v1班と共有）。
   pieceMeshes: Map<number, InstanceType<ThreeModule["Object3D"]>>;
   /** ピース id -> 描画時に使った edited（穴あり／なし。変わったら作り直す）。 */
-  pieceEdited: Map<number, boolean>;
+  pieceEdited: Map<number, string>;
+  /** ドア id -> 開閉する扉のグループ（0702 #8。ヒンジ回転で開閉する）。 */
+  doorMeshes: Map<number, InstanceType<ThreeModule["Group"]>>;
   lootMeshes: InstanceType<ThreeModule["Mesh"]>[];
   /** 宝箱 id -> メッシュ（未開封だけ表示。レアは青、標準は金）。 */
   chestMeshes: Map<number, InstanceType<ThreeModule["Mesh"]>>;
@@ -418,12 +664,48 @@ interface ThreeCtx {
 const CAM_DIST = 6;
 /** 視点ピッチのクランプ ±1.45rad（約±83°。見回り項目 (12)：±1.2rad から緩和）。 */
 const PITCH_LIMIT = 1.45;
-/** 通常時のカメラ FOV。 */
-const BASE_FOV = 70;
-/** ADS（右クリック照準）中のカメラ FOV（見回り項目 (1)）。 */
-const ADS_FOV = 55;
-/** マウス感度の基準値（rad/px）。設定の sensX/sensY（0.5〜2倍）を掛ける。 */
-const BASE_SENS = 0.0025;
+/** 通常時のカメラ FOV・ADS・スコープの FOV は fortniteCombat.ts の
+ * BASE_FOV・ADS_FOV・SCOPE_FOV（0702 #5。腰だめ 70・ADS 55・スコープ 20）。 */
+/** マウス感度の基準値は fortniteSettings.ts の BASE_SENS_RAD_PER_PX
+ *（0.0025 rad/px。マウス Team A 2026-11-26 で移管）。 */
+
+/**
+ * ポインターロック取得（Team B 2026-11-26・マウス生入力）。
+ * raw=true（設定「生入力」既定オン）のとき unadjustedMovement:true を要求し、
+ * OS のポインター加速を切った生の movementX を受け取る（Chrome/Edge 対応。
+ * 本家の「Raw Input」に相当）。未対応ブラウザ（Firefox 等）では Promise が
+ * reject されるので通常のロックにフォールバックする。raw=false のときは
+ * 従来通り OS 加速込みの movementX になる。
+ * なお rejected Promise を放置するとコンソールに未処理エラーが出るため、
+ * どちらの分岐でも catch して握り潰す（ロック失敗自体は次回クリックで
+ * 取り直せるため、ここでは何もしない）。
+ */
+function requestGamePointerLock(el: HTMLElement | null | undefined, raw: boolean): void {
+  if (!el) return;
+  const plainLock = (): void => {
+    try {
+      const p = el.requestPointerLock?.();
+      if (p && typeof p.catch === "function") p.catch(() => undefined);
+    } catch {
+      // requestPointerLock 自体が無い環境では何もしない
+    }
+  };
+  if (!raw) {
+    plainLock();
+    return;
+  }
+  try {
+    const p = el.requestPointerLock?.({ unadjustedMovement: true });
+    if (p && typeof p.catch === "function") {
+      p.catch(() => plainLock());
+      return;
+    }
+  } catch {
+    // 下で通常ロックにフォールバックする
+  }
+  // Promise を返さない古い実装では通常ロックに落とす。
+  plainLock();
+}
 
 /**
  * エンジン班との契約で追加された入力フィールド（fortniteTypes.ts の Input に
@@ -487,10 +769,14 @@ export default function FortniteGame() {
   const padAimingRef = useRef(false);
   /** ゲームパッドの照準トグル状態（2102 #2。Toggle Targeting オン時に LT の立上りで反転）。 */
   const padAimToggleRef = useRef(false);
+  /** ダッシュトグルの状態（0702 #3。Toggle Sprint オン時に Shift の押下で反転）。 */
+  const sprintToggleRef = useRef(false);
   /** ゲームパッドのしゃがみホールド状態（2102 #2。Bボタン押下中。ホールド方式用）。 */
   const padCrouchHeldRef = useRef(false);
   /** 建築モードで左クリックを押し続けているか（2102 #1。ターボ建築用）。 */
   const buildHeldRef = useRef(false);
+  /** エディット中に左クリックを押し続けているか（0702 #4b。Confirm Edit on Release 用）。 */
+  const editMouseHeldRef = useRef(false);
   /** タッチのしゃがみボタン押下中か（2102 #2。ホールド方式用）。 */
   const touchCrouchHeldRef = useRef(false);
   /** ゲームパッドの前フレームのボタン状態（エッジ検出用。1102 #2）。 */
@@ -519,6 +805,8 @@ export default function FortniteGame() {
     useHeal: false,
     crouchToggle: false,
     toggleEdit: false,
+    /** 左クリックのエディット確定パルス（0702 #4a）。 */
+    confirmEdit: false,
     /** クリエ：Space二回押しのフライ切替パルス。 */
     flyToggle: false,
     /** クリエ：Deleteキーのピース削除パルス。 */
@@ -536,6 +824,17 @@ export default function FortniteGame() {
   const duelOptsRef = useRef<DuelOptions>({});
   /** チーム人数（Plan A。ロビーで選んだソロ／デュオ／スクワッド。「もう一度プレイ」でも同じ人数で再開する）。 */
   const teamSizeRef = useRef<TeamSize>(1);
+  // ---- フォートナイト Plan B：オンライン 1v1（2026-11-25・C班） ----
+  // ロビーで作った／入った部屋のセッション。null = オフライン（ボット戦）。
+  // オンライン中はループで updateGame を回さず、入力 20Hz 送信＋
+  // スナップショット適用だけを行う（サーバー権威）。
+  const onlineSessionRef = useRef<FortniteOnlineSession | null>(null);
+  /** サーバーから届いた最新のスナップショット（未適用分。seq で新旧判定）。 */
+  const onlineSnapRef = useRef<FortniteOnlineSnapshot | null>(null);
+  /** 適用済みの最新スナップショット seq（古いスナップショットの再適用防止）。 */
+  const onlineLastSeqRef = useRef(-1);
+  /** 入力を最後に送った時刻（performance.now・ms。20Hz スロットル用）。 */
+  const onlineLastInputAtRef = useRef(0);
   /** Spaceキーの前回押下時刻（ms。クリエのフライ二回押し判定用）。 */
   const lastJumpPressAtRef = useRef(0);
   /** クリエ：島設定（My Island・簡易版。ポーズ画面のパネルで変える）。 */
@@ -575,6 +874,23 @@ export default function FortniteGame() {
   const emoteWheelOpenRef = useRef(false);
   /** 再生中のエモート（プレイヤーのみ。{ id, startedAt }）。null = 再生していない。 */
   const activeEmoteRef = useRef<{ id: string; startedAt: number } | null>(null);
+  /** ボットのワンショットエモートの音楽を鳴らし済みの記録（0502 #1）。
+      botId -> 鳴らした emote.startedAt。同じダンスで2回鳴らさないためのもの。 */
+  const botEmoteOneShotPlayedRef = useRef<Map<string, number>>(new Map());
+  /** ループするダンスの音楽を再生中のボット id 集合（0502 #1。踊り止め検出用）。 */
+  const botEmoteMusicPlayingRef = useRef<Set<string>>(new Set());
+  /** 試合中に貼ったスプレー（0502 #3。{ mesh, texture, placedAt }）。 */
+  const spraysRef = useRef<
+    {
+      mesh: InstanceType<ThreeModule["Mesh"]>;
+      texture: InstanceType<ThreeModule["CanvasTexture"]>;
+      placedAt: number;
+    }[]
+  >([]);
+  /** スプレーのクールダウンが明ける時刻（performance.now・ms）。 */
+  const sprayCooldownUntilRef = useRef(0);
+  /** スプレーの期限切れ掃除を最後にした時刻（ms。1秒に1回）。 */
+  const lastSprayPruneAtRef = useRef(0);
   /** エモートホイールのページ（1902 #3。0 = 第1ホイール、1 = 第2ホイール（お気に入り））。 */
   const [emoteWheelPage, setEmoteWheelPageState] = useState<0 | 1>(0);
   const emoteWheelPageRef = useRef<0 | 1>(0);
@@ -598,6 +914,11 @@ export default function FortniteGame() {
     { id: number; kind: VisualSoundKind; bearing: number; at: number }[]
   >([]);
   const visualSoundIdRef = useRef(0);
+  /** コンパスの銃声ブリップ（2026-11-26 C班 #7。2秒で消える。音の可視化設定にはゲートしない）。 */
+  const [shotBlips, setShotBlips] = useState<
+    { id: number; bearing: number; dist: number; at: number }[]
+  >([]);
+  const shotBlipIdRef = useRef(0);
   /** 可視化アイコンの最終整理時刻（ms。期限切れアイコンの掃除用）。 */
   const lastVisualPruneAtRef = useRef(0);
   /** ボットのグライダー風音を最後に鳴らした時刻（ms。1902 #6）。 */
@@ -610,9 +931,34 @@ export default function FortniteGame() {
   const [muted, setMutedState] = useState(false);
   const [savedStats, setSavedStats] = useState<SavedStats>({ wins: 0, matches: 0, kills: 0, bestPlacement: 0 });
   const [hud, setHud] = useState<HudSnap>(emptySnap);
+  // ---- フォートナイト Plan B：オンライン 1v1 の画面表示用ミラー ----
+  // active = オンライン試合中。waiting = 相手待ち（サーバー phase "waiting"）。
+  // notice = 切断・不戦勝・通信エラーのお知らせ（HUD バナーで出す）。
+  const [onlineHud, setOnlineHud] = useState<{
+    active: boolean;
+    peerName: string | null;
+    code: string | null;
+    waiting: boolean;
+    notice: string | null;
+  }>({ active: false, peerName: null, code: null, waiting: false, notice: null });
   const [pointerLocked, setPointerLocked] = useState(false);
+  /**
+   * ポインターロック取得時刻（performance.now()。2026-11-26 マウスC）。
+   * onLockChange がロック取得時に記録し、onMouseMove が取得直後の
+   * イベント（ロック外れ中の蓄積分が載ることがある）を捨てるのに使う。
+   */
+  const lockAcquiredAtRef = useRef(0);
+  /**
+   * ポインターロック取得の失敗（2026-11-26 マウスC）。
+   * Esc 直後の再取得はブラウザのクールダウン（Chrome は約1.25秒）で
+   * pointerlockerror になり、requestGamePointerLock は失敗を握り潰すため
+   * ここで拾ってヒント表示に使う。成功（pointerlockchange）で解除される。
+   */
+  const [lockFailed, setLockFailed] = useState(false);
   const [endStats, setEndStats] = useState({ kills: 0, placement: 0, survivalTime: 0, chestsOpened: 0, teamKills: 0, teamSize: 1 as TeamSize, duelScore: null as { player: number; rival: number } | null });
   const [matchRewards, setMatchRewards] = useState<MatchRewards | null>(null);
+  // 0902 #11：この試合で大会に記録されたスコア（結果画面に表示する）。
+  const [competeScores, setCompeteScores] = useState<{ eventId: string; score: number }[]>([]);
   /** フォートナイト設定（感度・反転・キー）。イベントハンドラは settingsRef 経由で読む。 */
   const [settings, setSettingsState] = useState<FortniteSettings>(() => loadFortniteSettings());
   const settingsRef = useRef<FortniteSettings>(settings);
@@ -642,7 +988,7 @@ export default function FortniteGame() {
     } else {
       const el = mountRef.current;
       if (el && document.pointerLockElement !== el) {
-        el.requestPointerLock?.();
+        requestGamePointerLock(el, settingsRef.current.rawInput);
       }
     }
   }, []);
@@ -670,6 +1016,22 @@ export default function FortniteGame() {
     dropCurrentWeapon(st, st.player);
     setInventorySelected(null);
   }, []);
+  /** インベントリ：弾薬を地面に落とす（2026-11-26 C班 #5）。1回で30個ずつ、全量なら残り全部。 */
+  const handleInventoryDropAmmo = useCallback((type: AmmoType, all: boolean) => {
+    const st = stateRef.current;
+    if (!st) return;
+    const have = st.player.ammo[type] ?? 0;
+    if (have <= 0) return;
+    dropAmmo(st, st.player, type, all ? have : 30);
+  }, []);
+  /** インベントリ：素材を地面に落とす（2026-11-26 C班 #5）。1回で30個ずつ、全量なら残り全部。 */
+  const handleInventoryDropMaterial = useCallback((mat: BuildMaterial, all: boolean) => {
+    const st = stateRef.current;
+    if (!st) return;
+    const have = st.player.materials[mat] ?? 0;
+    if (have <= 0) return;
+    dropMaterial(st, st.player, mat, all ? have : 30);
+  }, []);
   /** インベントリ表示用の武器名・レア度（不明な defId はそのまま表示）。 */
   const slotDisplay = useCallback((defId: string): { name: string; rarity: string } => {
     try {
@@ -688,6 +1050,12 @@ export default function FortniteGame() {
     saveFortniteSettings(next);
     // 武器の自動拾得の設定をエンジンへ反映する（1502項目7）。
     setAutoPickupWeapons(next.autoPickupWeapons);
+    // 素材切れの自動切替の設定をエンジンへ反映する（0702 #7）。
+    setAutoMaterialChange(next.autoMaterialChange);
+    // エディット確定・ドア自動開放の設定をエンジンへ反映する（0702 #4b/#8）。
+    setAutoConfirmEdits(next.autoConfirmEdits);
+    setConfirmEditOnRelease(next.confirmEditOnRelease);
+    setOpenDoorsAutomatically(next.openDoorsAutomatically);
     // 音量スライダーの変更をオーディオへ即反映する（#18）。
     try {
       setVolumes(next.volume);
@@ -701,6 +1069,71 @@ export default function FortniteGame() {
   // 残っていてもエンジン既定 false のままになる問題をここで防ぐ。
   useEffect(() => {
     setAutoPickupWeapons(settingsRef.current.autoPickupWeapons);
+    // 素材切れの自動切替も同じ理由で起動時に反映する（0702 #7。既定オン）。
+    setAutoMaterialChange(settingsRef.current.autoMaterialChange);
+    // エディット確定・ドア自動開放も同じ理由で起動時に反映する（0702 #4b/#8）。
+    setAutoConfirmEdits(settingsRef.current.autoConfirmEdits);
+    setConfirmEditOnRelease(settingsRef.current.confirmEditOnRelease);
+    setOpenDoorsAutomatically(settingsRef.current.openDoorsAutomatically);
+  }, []);
+
+  // ---- フォートナイト Plan B：オンライン 1v1 のソケット購読（2026-11-25・C班） ----
+  // スナップショットは 20Hz で届くため ref にためるだけにし、適用は
+  // メインループ（最新1件だけ・seq で新旧判定）で行う。setState は
+  // 待機→開始の切り替わり・相手名の確定・通知のときだけ行う。
+  useEffect(() => {
+    const onSnap = (snap: FortniteOnlineSnapshot) => {
+      const session = onlineSessionRef.current;
+      if (!session || snap.roomId !== session.roomId) return;
+      if (snap.seq <= onlineLastSeqRef.current) return;
+      onlineSnapRef.current = snap;
+      if (snap.phase !== "waiting") {
+        setOnlineHud((prev) => {
+          if (!prev.active || !prev.waiting) return prev;
+          return { ...prev, waiting: false };
+        });
+      }
+    };
+    const onPeerJoined = (info: { name?: string }) => {
+      const session = onlineSessionRef.current;
+      if (!session) return;
+      const name = typeof info.name === "string" && info.name ? info.name : null;
+      if (name) {
+        session.peerName = name;
+        setOnlineHud((prev) => (prev.active && prev.peerName !== name ? { ...prev, peerName: name } : prev));
+      }
+    };
+    const onPeerLeft = (info: { graceMs?: number }) => {
+      if (!onlineSessionRef.current) return;
+      const graceSec = typeof info.graceMs === "number" ? Math.round(info.graceMs / 1000) : 30;
+      setOnlineHud((prev) =>
+        prev.active ? { ...prev, notice: `相手が切断しました。${graceSec}秒以内に戻れば試合再開します` } : prev,
+      );
+    };
+    const onForfeit = (info: { winnerSlot?: number }) => {
+      const session = onlineSessionRef.current;
+      if (!session) return;
+      const won = info.winnerSlot === session.slot;
+      setOnlineHud((prev) =>
+        prev.active ? { ...prev, notice: won ? "相手が退出したため不戦勝です" : "退出したため不戦敗です" } : prev,
+      );
+    };
+    const onError = (message: string) => {
+      if (!onlineSessionRef.current) return;
+      setOnlineHud((prev) => (prev.active ? { ...prev, notice: message } : prev));
+    };
+    onOnlineSnapshot(onSnap);
+    onOnlinePeerJoined(onPeerJoined);
+    onOnlinePeerLeft(onPeerLeft);
+    onOnlineForfeit(onForfeit);
+    onOnlineError(onError);
+    return () => {
+      offOnlineSnapshot(onSnap);
+      offOnlinePeerJoined(onPeerJoined);
+      offOnlinePeerLeft(onPeerLeft);
+      offOnlineForfeit(onForfeit);
+      offOnlineError(onError);
+    };
   }, []);
 
   // ---- エモート（2026-11-25 エモート・音班 #1/#2） ----
@@ -734,6 +1167,24 @@ export default function FortniteGame() {
     [],
   );
 
+  /**
+   * コンパスに銃声ブリップを1件追加する（2026-11-26 C班 #7）。
+   * shot-* の音イベントから呼ぶ。自分の発射音（1m以内）は出さない。
+   * 2秒より古いブリップは消し、最大8件まで残す。
+   */
+  const pushShotBlip = useCallback((source: { x: number; z: number }) => {
+    const st = stateRef.current;
+    if (!st) return;
+    const dist = Math.hypot(source.x - st.player.pos.x, source.z - st.player.pos.z);
+    if (dist <= 1) return;
+    const bearing = visualBearing(source, st.player.pos, yawRef.current);
+    const id = ++shotBlipIdRef.current;
+    const at = performance.now();
+    setShotBlips((prev) =>
+      [...prev.filter((v) => at - v.at < 2000), { id, bearing, dist, at }].slice(-8),
+    );
+  }, []);
+
   // エモートを開始する（ホイールからの選択・ロビープレビューとは別系統）。
   // ダンス系は音楽ループを開始し、短いエモートは1回だけ音を鳴らす。
   // startedAt 指定時はその時刻から再生する（シンクロ参加でボットと同期するため）。
@@ -763,6 +1214,75 @@ export default function FortniteGame() {
     [cancelEmote],
   );
 
+  // スプレーを貼ったデカールをすべて消す（新しい試合の開始時に呼ぶ）。
+  const clearSprays = useCallback(() => {
+    const ctx = threeRef.current;
+    if (!ctx) {
+      spraysRef.current = [];
+      return;
+    }
+    for (const s of spraysRef.current) {
+      ctx.scene.remove(s.mesh);
+      s.texture.dispose();
+      s.mesh.geometry.dispose();
+      (s.mesh.material as InstanceType<ThreeModule["Material"]>).dispose();
+    }
+    spraysRef.current = [];
+  }, []);
+
+  /**
+   * スプレーを使う（0502 #3。Yキー・設定で変更可）。
+   * 装備中のスプレーをプレイヤーの前方 2.5m の地面に貼る。貼れるのは
+   * 地上にいるときだけ（グライダー中・空中・死亡時は不可）。3秒の
+   * クールダウンあり。20枚を超えたら古いものから消え、60秒で自然に消える。
+   */
+  const trySpray = useCallback(() => {
+    const st = stateRef.current;
+    const ctx = threeRef.current;
+    if (!st || !ctx || screenRef.current !== "playing") return;
+    const p = st.player;
+    if (!p.alive || p.gliding || !p.grounded) return;
+    const now = performance.now();
+    if (now < sprayCooldownUntilRef.current) return;
+    sprayCooldownUntilRef.current = now + SPRAY_COOLDOWN_MS;
+    let def: SprayDef | null = null;
+    try {
+      def = getEquippedSpray();
+    } catch {
+      return;
+    }
+    if (!def) return;
+    const { THREE } = ctx;
+    const target = sprayGroundPoint(p.pos, yawRef.current);
+    const y = st.world.heightAt(target.x, target.z) + 0.06;
+    const canvas = document.createElement("canvas");
+    canvas.width = 256;
+    canvas.height = 256;
+    const g2d = canvas.getContext("2d");
+    if (!g2d) return;
+    drawSprayGlyph(g2d, def, 256);
+    const texture = new THREE.CanvasTexture(canvas);
+    const mesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(1.6, 1.6),
+      new THREE.MeshBasicMaterial({ map: texture, transparent: true, depthWrite: false }),
+    );
+    // 地面に寝かせる（rotation.z は寝かせる前に面内で回す＝向き合わせ）。
+    mesh.rotation.set(-Math.PI / 2, 0, -yawRef.current);
+    mesh.position.set(target.x, y, target.z);
+    mesh.renderOrder = 2;
+    ctx.scene.add(mesh);
+    spraysRef.current.push({ mesh, texture, placedAt: now });
+    // 上限を超えたら古いものから消す。
+    while (spraysRef.current.length > SPRAY_MAX_COUNT) {
+      const old = spraysRef.current.shift();
+      if (!old) break;
+      ctx.scene.remove(old.mesh);
+      old.texture.dispose();
+      old.mesh.geometry.dispose();
+      (old.mesh.material as InstanceType<ThreeModule["Material"]>).dispose();
+    }
+  }, []);
+
   // エモートホイールを開く（ポインターロックを外すがポーズにはしない）。
   const openEmoteWheel = useCallback(() => {
     if (emoteWheelOpenRef.current) return;
@@ -780,7 +1300,7 @@ export default function FortniteGame() {
     setEmoteWheelOpenState(false);
     const el = mountRef.current;
     if (el && document.pointerLockElement !== el) {
-      el.requestPointerLock?.();
+      requestGamePointerLock(el, settingsRef.current.rawInput);
     }
   }, []);
 
@@ -1139,6 +1659,7 @@ export default function FortniteGame() {
       charPrev: new Map(),
       pieceMeshes: new Map(),
       pieceEdited: new Map(),
+      doorMeshes: new Map(),
       lootMeshes: [],
       chestMeshes: new Map(),
       houseMeshes,
@@ -1368,7 +1889,44 @@ export default function FortniteGame() {
       nameplate = { canvas, ctx: nctx, texture, sprite };
     }
     ctx.scene.add(group);
-    const entry: CharEntry = { group, armL, armR, legL, legR, glider, weapon, pickaxe, nameplate };
+    // コントレイル（0502 #2）：降下中の軌跡用ライン。ワールド座標で
+    // 保持するため group ではなく scene に直接追加する。プレイヤーは
+    // ロッカー装備、ボットは id のハッシュで決定的に選ぶ（グライダーと同じ流儀）。
+    let contrailDef: ContrailDef | null = null;
+    try {
+      contrailDef = isPlayer ? getEquippedContrail() : contrailForBot(f.id);
+    } catch {
+      contrailDef = null;
+    }
+    const contrailGeo = new THREE.BufferGeometry();
+    contrailGeo.setAttribute(
+      "position",
+      new THREE.BufferAttribute(new Float32Array(CONTRAIL_TRAIL_MAX_POINTS * 3), 3),
+    );
+    contrailGeo.setAttribute(
+      "color",
+      new THREE.BufferAttribute(new Float32Array(CONTRAIL_TRAIL_MAX_POINTS * 3), 3),
+    );
+    contrailGeo.setDrawRange(0, 0);
+    const contrailLine = new THREE.Line(
+      contrailGeo,
+      new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.85 }),
+    );
+    contrailLine.visible = false;
+    contrailLine.frustumCulled = false;
+    ctx.scene.add(contrailLine);
+    const entry: CharEntry = {
+      group,
+      armL,
+      armR,
+      legL,
+      legR,
+      glider,
+      weapon,
+      pickaxe,
+      nameplate,
+      contrail: { line: contrailLine, points: [], def: contrailDef, tick: 0 },
+    };
     ctx.chars.set(f.id, entry);
     ctx.charPrev.set(f.id, { ...f.pos });
     ctx.charSpeed.set(f.id, 0);
@@ -1392,8 +1950,25 @@ export default function FortniteGame() {
     emoteWheelOpenRef.current = false;
     setEmoteWheelOpenState(false);
     footstepAccRef.current = new Map();
+    // ボットのエモート音楽・スプレーの状態をリセットする（0502 #1/#3）。
+    botEmoteOneShotPlayedRef.current = new Map();
+    botEmoteMusicPlayingRef.current = new Set();
+    clearSprays();
     const gameMode: GameMode = mode ?? modeRef.current;
     modeRef.current = gameMode;
+    // オンライン 1v1 以外の試合を始めるのに、前のオンライン部屋が
+    // 残っていたら抜ける（サーバー側の不戦勝・幽霊部屋を防ぐ）。
+    // 1v1 オンラインのときは playFromLobby がセッションを入れてある。
+    if (gameMode !== "duel" && onlineSessionRef.current) {
+      try {
+        leaveOnlineRoom();
+      } catch {
+        // 退出の失敗は試合開始を妨げない
+      }
+      onlineSessionRef.current = null;
+      onlineSnapRef.current = null;
+      setOnlineHud({ active: false, peerName: null, code: null, waiting: false, notice: null });
+    }
     // チーム人数は br / zeroBuild のときだけ createGame に渡す
     // （duel / creative は渡さない。Plan A・エンジン班が createGame で
     // teamSize に応じて味方ボットを作る前提）。
@@ -1408,11 +1983,14 @@ export default function FortniteGame() {
     openedChestIdsRef.current = new Set();
     lastChestHumAtRef.current = 0;
     setMatchRewards(null);
+    setCompeteScores([]);
     yawRef.current = Math.PI;
     pitchRef.current = -0.15;
     aimingRef.current = false;
     keysRef.current.clear();
     firingRef.current = false;
+    // ダッシュトグルは試合開始時に解除する（0702 #3。前試合の状態を持ち越さない）。
+    sprintToggleRef.current = false;
     // クリエの島設定を保存値から読み直す（前回の変更を次の島にも反映する）。
     if (gameMode === "creative") {
       const loaded = loadCreativeSettings();
@@ -1435,6 +2013,7 @@ export default function FortniteGame() {
     pulses0.useHeal = false;
     pulses0.crouchToggle = false;
     pulses0.toggleEdit = false;
+    pulses0.confirmEdit = false;
     pulses0.flyToggle = false;
     pulses0.deletePiece = false;
     pulses0.pickupWeapon = false;
@@ -1460,7 +2039,7 @@ export default function FortniteGame() {
       setTimeout(() => {
         const el = mountRef.current;
         if (el && document.pointerLockElement !== el) {
-          el.requestPointerLock?.();
+          requestGamePointerLock(el, settingsRef.current.rawInput);
         }
       }, 50);
       return;
@@ -1468,6 +2047,51 @@ export default function FortniteGame() {
     // 1v1：バスなしでアリーナ直行（バリア＋3秒カウントダウンから開始）。
     // クリエと同様にすぐ playing にする（バス画面は出さない）。
     if (gameMode === "duel") {
+      const online = onlineSessionRef.current;
+      if (online) {
+        // オンライン 1v1（Plan B・サーバー権威）：ローカルの startDuel は
+        // 回さない。カウントダウン・体力・スコアはすべてサーバーが決め、
+        // スナップショットで届く。両者 ready 後にサーバーが開始する。
+        // 待機中はカウントダウン表示を出さない（0 のまま・HUD は待機バナー）。
+        if (state.duel) {
+          state.duel.phase = "countdown";
+          state.duel.countdownLeft = 0;
+          state.duel.firstTo = online.firstTo as DuelFirstTo;
+          state.duel.playerScore = 0;
+          state.duel.rivalScore = 0;
+        }
+        // 相手枠（bots[0]）はボットではなく人間。名前が決まっていれば入れる。
+        const peer = state.bots[0];
+        if (peer) {
+          peer.isBot = false;
+          peer.name = online.peerName ?? "相手";
+        }
+        onlineSnapRef.current = null;
+        onlineLastSeqRef.current = -1;
+        onlineLastInputAtRef.current = 0;
+        setOnlineHud({
+          active: true,
+          peerName: online.peerName,
+          code: online.code,
+          waiting: true,
+          notice: null,
+        });
+        setHud(emptySnap());
+        setScreen("playing");
+        try {
+          sendOnlineReady();
+        } catch {
+          // 準備完了の送信失敗は、相手の ready 待ちのままになる
+          // （ソケット再接続時に fortniteOnlineNet が再参加する）。
+        }
+        setTimeout(() => {
+          const el = mountRef.current;
+          if (el && document.pointerLockElement !== el) {
+            requestGamePointerLock(el, settingsRef.current.rawInput);
+          }
+        }, 50);
+        return;
+      }
       try {
         startDuel(state);
       } catch {
@@ -1478,7 +2102,7 @@ export default function FortniteGame() {
       setTimeout(() => {
         const el = mountRef.current;
         if (el && document.pointerLockElement !== el) {
-          el.requestPointerLock?.();
+          requestGamePointerLock(el, settingsRef.current.rawInput);
         }
       }, 50);
       return;
@@ -1486,6 +2110,8 @@ export default function FortniteGame() {
     try {
       startBus(state);
       playSound("bus");
+      // バトルバスのホーン（0502 #12）：バス出発の合図に1回だけ鳴らす。
+      playSound("bus-horn");
     } catch {
       // エンジン班の実装待ちでもバス画面は出す
     }
@@ -1495,7 +2121,7 @@ export default function FortniteGame() {
     setTimeout(() => {
       const el = mountRef.current;
       if (el && document.pointerLockElement !== el) {
-        el.requestPointerLock?.();
+        requestGamePointerLock(el, settingsRef.current.rawInput);
       }
     }, 50);
   }, [buildScene, setScreen, refreshCreativeSlots]);
@@ -1504,11 +2130,26 @@ export default function FortniteGame() {
   // そのまま startGame に渡す。1v1 の設定（先取・ライバルLv・サイフォン）は
   // duelOptsRef に、チーム人数は teamSizeRef に保持し、startGame が
   // createGame に渡す（br / zeroBuild のときだけ）。
+  // 第4引数 onlineSession：オンライン 1v1 の部屋（ロビーで作成／参加済み）。
+  // 渡されたらオンライン試合、渡されなければ前のオンライン部屋が残って
+  // いても抜けてからオフライン試合を始める。
   const playFromLobby = useCallback(
-    (mode: GameMode, duelOpts?: DuelOptions, teamSize?: TeamSize) => {
+    (mode: GameMode, duelOpts?: DuelOptions, teamSize?: TeamSize, onlineSession?: FortniteOnlineSession | null) => {
       if (duelOpts) duelOptsRef.current = duelOpts;
       if (teamSize !== undefined && (mode === "br" || mode === "zeroBuild")) {
         teamSizeRef.current = teamSize;
+      }
+      if (onlineSession) {
+        onlineSessionRef.current = onlineSession;
+      } else if (onlineSessionRef.current) {
+        try {
+          leaveOnlineRoom();
+        } catch {
+          // 退出の失敗は試合開始を妨げない
+        }
+        onlineSessionRef.current = null;
+        onlineSnapRef.current = null;
+        setOnlineHud({ active: false, peerName: null, code: null, waiting: false, notice: null });
       }
       void startGame(mode);
     },
@@ -1548,7 +2189,7 @@ export default function FortniteGame() {
           // エンジン班の実装待ち
         }
         try {
-          // 1v1：BR の報酬式は使わず、勝利時の固定額のみ（XP +20・Vコイン +10。
+          // 1v1：BR の報酬式は使わず、勝利時の固定額のみ（XP +2,000・Vコイン +10。
           // 設計書項目5。敗北時は報酬なし）。クエストも 1v1 で進む
           // （2302 #3：本家はどのモードでもクエストが進む。
           // 宝箱は 1v1 に無いため chestXp は 0 のまま）。
@@ -1593,8 +2234,25 @@ export default function FortniteGame() {
               survivalTime,
               distanceTraveled: state.stats.distanceTraveled ?? 0,
               chestsOpened,
+              // 裏技 F2：隠し宝箱の開封数（Vコイン+100/個。1試合1個まで）。
+              secretChestsOpened: state.stats.secretChestsOpened ?? 0,
             });
             setMatchRewards(rewards);
+          }
+          // 0902 #11：参加登録済みで開催中の大会があれば、この試合の結果を
+          // 大会スコアとして記録する（1v1大会は placement 0 で記録される）。
+          // resultSavedRef ガードの内側なので1試合1回だけ記録される。
+          // 記録の失敗は結果画面を妨げない。
+          try {
+            const recorded = recordMatchToLiveCompeteEvents({
+              kills,
+              placement: state.mode === "duel" ? 0 : placement,
+              survivalTime,
+              mode: state.mode,
+            });
+            setCompeteScores(recorded);
+          } catch {
+            setCompeteScores([]);
           }
         } catch {
           // 報酬付与の失敗は結果画面を妨げない
@@ -1614,6 +2272,7 @@ export default function FortniteGame() {
         // 試合終了時にエモート・風ループを止める（勝利BGMだけ残す）。
         activeEmoteRef.current = null;
         stopEmoteMusic();
+        stopAllBotEmoteMusic();
         stopGliderWind();
         stopStormWind();
       } catch {
@@ -1641,6 +2300,10 @@ export default function FortniteGame() {
       const scr = screenRef.current;
       if (!state || !ctx) return;
       const { THREE } = ctx;
+      // オンライン 1v1（Plan B）かどうか。オンライン中はローカルの
+      // updateGame を回さず、入力送信＋スナップショット適用だけを行う。
+      const onlineSession = onlineSessionRef.current;
+      const isOnlineDuel = onlineSession !== null && state.mode === "duel";
 
       // 入力を組み立てる（プレイヤーのみ。ボットはエンジンが埋める）
       const keys = keysRef.current;
@@ -1812,7 +2475,16 @@ export default function FortniteGame() {
           pitch: pitchRef.current,
           firing: !actionFrozen && (firingRef.current || padFiringRef.current) && !p.buildMode,
           jump: !actionFrozen && (keys.has(sk.jump) || padJump || touchJumpRef.current),
-          sprint: keys.has(sk.sprint) || padSprint || autoRunRef.current || touchMoveRef.current.sprint,
+          // ダッシュ（0702 #3）：常時ダッシュ（Sprint By Default）・
+          // ダッシュトグル（Toggle Sprint）の設定を resolveSprintInput で
+          // 反映する。エンジンの isSprinting は input.sprint を読むだけ。
+          sprint: resolveSprintInput(settingsRef.current, {
+            shiftHeld: keys.has(sk.sprint),
+            toggleOn: sprintToggleRef.current,
+            autoRun: autoRunRef.current,
+            padSprint,
+            touchSprint: touchMoveRef.current.sprint,
+          }),
           reload: pulses.reload,
           slot: pulses.slot,
           toggleBuild: pulses.toggleBuild,
@@ -1839,6 +2511,8 @@ export default function FortniteGame() {
           interactHeld: keys.has(sk.interact),
           // Gキー＝建築エディット切替パルス（P1）。
           toggleEdit: pulses.toggleEdit,
+          // 左クリック＝建築エディット確定パルス（0702 #4a）。
+          confirmEdit: pulses.confirmEdit,
           // クリエ：Space二回押しのフライ切替パルス。
           flyToggle: pulses.flyToggle,
           // クリエ：飛行中の下降（Cキー。Space が上昇）。
@@ -1858,11 +2532,37 @@ export default function FortniteGame() {
         pulses.useHeal = false;
         pulses.crouchToggle = false;
         pulses.toggleEdit = false;
+        pulses.confirmEdit = false;
         pulses.flyToggle = false;
         pulses.deletePiece = false;
         pulses.pickupWeapon = false;
         pulses.dropWeapon = false;
         pulses.slot = 0;
+        // オンライン 1v1（Plan B）：組み立てた入力を 20Hz でサーバーへ送る。
+        // 位置・体力・スコアは送らない（サーバー権威。スナップショットで受ける）。
+        // 建築・回復などの Plan B 対象外の入力は buildOnlineInput が落とす。
+        if (isOnlineDuel && now - onlineLastInputAtRef.current >= 50) {
+          onlineLastInputAtRef.current = now;
+          try {
+            sendOnlineInput(
+              buildOnlineInput({
+                moveX: p.input.moveX,
+                moveZ: p.input.moveZ,
+                yaw: p.input.yaw,
+                pitch: p.input.pitch,
+                firing: p.input.firing,
+                jump: p.input.jump,
+                sprint: p.input.sprint,
+                reload: p.input.reload,
+                aiming: p.input.aiming,
+                crouchHeld: p.input.crouchHeld,
+                slot: p.input.slot,
+              }),
+            );
+          } catch {
+            // 送信失敗は次フレームで送り直す（入力は毎フレーム作り直すため）
+          }
+        }
         // バス降下: ジャンプキーで降下（設定で変えられる。デフォルト Space）。
         if (scr === "bus" && keys.has(settingsRef.current.keys.jump)) {
           try {
@@ -1876,6 +2576,32 @@ export default function FortniteGame() {
 
       // エンジン更新（ポーズ・タイトル・結果画面では止める）
       if (scr === "playing" || scr === "bus") {
+        if (isOnlineDuel) {
+          // オンライン 1v1（Plan B・サーバー権威）：ローカルの updateGame は
+          // 回さない。届いた最新のスナップショット1件だけを state.player /
+          // state.bots[0]（人間）へ反映する。描画・カメラ・HUD はこの後の
+          // 既存の描画同期が state から読むので、そのまま動く。
+          const snap = onlineSnapRef.current;
+          if (snap && onlineSession && snap.seq > onlineLastSeqRef.current) {
+            onlineLastSeqRef.current = snap.seq;
+            try {
+              applyOnlineSnapshot(state, snap, onlineSession.slot);
+            } catch {
+              // スナップショット適用の失敗は次フレームの最新分で回復する
+            }
+            if (snap.phase === "ended") {
+              endToResult(state);
+              try {
+                leaveOnlineRoom();
+              } catch {
+                // 退出の失敗は結果画面を妨げない
+              }
+              onlineSessionRef.current = null;
+              onlineSnapRef.current = null;
+              setOnlineHud((prev) => (prev.active ? { ...prev, active: false, waiting: false } : prev));
+            }
+          }
+        } else {
         try {
           updateGame(state, dt);
         } catch {
@@ -1884,13 +2610,13 @@ export default function FortniteGame() {
         // 音イベントの取り出し（2026-11-25 音班 #11/#13）：
         // エンジンが排出した音を毎フレーム再生する。位置付きの音は
         // プレイヤーからの距離で減衰・左右パンする。同一フレームの
-        // hit/damage は1回にまとめる（散弾のペレット分が重ならないように）。
+        // hit/headshot/damage は1回にまとめる（散弾のペレット分が重ならないように）。
         try {
           const soundEvents = drainSoundEvents(state);
           if (soundEvents.length > 0) {
             const playedOnce = new Set<string>();
             for (const ev of soundEvents) {
-              if (ev.name === "hit" || ev.name === "damage") {
+              if (ev.name === "hit" || ev.name === "headshot" || ev.name === "damage") {
                 if (playedOnce.has(ev.name)) continue;
                 playedOnce.add(ev.name);
               }
@@ -1901,10 +2627,20 @@ export default function FortniteGame() {
                 );
                 continue;
               }
-              const sp = spatialParams(ev.pos, state.player.pos, yawRef.current);
+              const sp = spatialParams(
+                ev.pos,
+                state.player.pos,
+                yawRef.current,
+                // 0502 #10：リブートバンのホーンは maxDist 300m で遠くまで聞こえる。
+                ev.maxDist ?? 120,
+              );
               const vol = sp.volume * (ev.volume ?? 1);
               if (vol <= 0.02) continue;
               playSound(ev.name, { volume: vol, pan: sp.pan });
+              // コンパスの銃声ブリップ（2026-11-26 C班 #7）：shot-* の音だけ。
+              // 届かない遠方の銃声（上で continue 済み）は出さない。自分の発射音は
+              // pushShotBlip 側で 1m 以内として弾く。
+              if (ev.name.startsWith("shot-")) pushShotBlip(ev.pos);
               // 音の可視化（1902 #9）：足音・銃声・宝箱・ストーム警告を方向アイコン化。
               // 自分の位置（1m以内）の音は出さない。
               const distToPlayer = Math.hypot(
@@ -1919,6 +2655,71 @@ export default function FortniteGame() {
           }
         } catch {
           // 音班の実装待ちでも続行
+        }
+        // ボットのエモート音楽（0502 #1）：踊っているボットの f.emote を見て
+        // 音楽を鳴らす。ループするダンスは位置付き・距離減衰付き（120mで無音・
+        // 既存の spatialParams）でループ再生し、毎フレーム音量・パンを更新する。
+        // ワンショットは開始時に1回だけ鳴らす（同じ startedAt では重複しない）。
+        // 踊らなくなったボット（終了・キャンセル・死亡・圏外）は音楽を止める。
+        {
+          const nowPlaying = new Set<string>();
+          for (const b of state.bots) {
+            if (!b.alive || !b.emote) continue;
+            const def = getEmoteById(b.emote.id);
+            if (!def || !def.music) continue;
+            const sp = spatialParams(b.pos, state.player.pos, yawRef.current);
+            if (sp.volume <= 0.02) {
+              try {
+                stopBotEmoteMusic(b.id);
+              } catch {
+                // 無音で続行
+              }
+              continue;
+            }
+            if (def.loop) {
+              nowPlaying.add(b.id);
+              try {
+                if (!updateBotEmoteMusic(b.id, sp.volume, sp.pan)) {
+                  startBotEmoteMusic(b.id, def.music, sp.volume, sp.pan);
+                }
+              } catch {
+                // 無音で続行
+              }
+            } else {
+              const lastPlayed = botEmoteOneShotPlayedRef.current.get(b.id);
+              if (lastPlayed !== b.emote.startedAt) {
+                botEmoteOneShotPlayedRef.current.set(b.id, b.emote.startedAt);
+                try {
+                  playSound(def.music, { volume: sp.volume, pan: sp.pan });
+                } catch {
+                  // 無音で続行
+                }
+              }
+            }
+          }
+          // 踊らなくなったボットのループ音楽を止める。
+          const prevPlaying = botEmoteMusicPlayingRef.current;
+          for (const botId of prevPlaying) {
+            if (!nowPlaying.has(botId)) {
+              try {
+                stopBotEmoteMusic(botId);
+              } catch {
+                // 無音で続行
+              }
+            }
+          }
+          botEmoteMusicPlayingRef.current = nowPlaying;
+          // ワンショットの再生記録の掃除（エモートが終わったボットの分）。
+          for (const botId of [...botEmoteOneShotPlayedRef.current.keys()]) {
+            const b = state.bots.find((x) => x.id === botId);
+            if (
+              !b ||
+              !b.emote ||
+              b.emote.startedAt !== botEmoteOneShotPlayedRef.current.get(botId)
+            ) {
+              botEmoteOneShotPlayedRef.current.delete(botId);
+            }
+          }
         }
         // シンクロ参加プロンプト（1902 #2）：12m以内で踊る味方ボットを探す。
         // 変わったときだけ state を更新する（毎フレームの setState を避ける）。
@@ -1951,6 +2752,25 @@ export default function FortniteGame() {
             const kept = prev.filter((v) => now - v.at < 2500);
             return kept.length === prev.length ? prev : kept;
           });
+        }
+        // スプレーの期限切れ掃除（0502 #3。60秒で消える。1秒に1回だけ確認する）。
+        if (now - lastSprayPruneAtRef.current > 1000) {
+          lastSprayPruneAtRef.current = now;
+          if (spraysRef.current.length > 0) {
+            const kept = spraysRef.current.filter(
+              (s) => now - s.placedAt < SPRAY_LIFETIME_MS,
+            );
+            if (kept.length !== spraysRef.current.length) {
+              for (const s of spraysRef.current) {
+                if (kept.includes(s)) continue;
+                ctx.scene.remove(s.mesh);
+                s.texture.dispose();
+                s.mesh.geometry.dispose();
+                (s.mesh.material as InstanceType<ThreeModule["Material"]>).dispose();
+              }
+              spraysRef.current = kept;
+            }
+          }
         }
         if (state.phase === "ended") {
           endToResult(state);
@@ -1988,6 +2808,7 @@ export default function FortniteGame() {
           setScreen("lobby");
           return;
         }
+        }
       }
 
       // ---- 描画同期 ----
@@ -2002,7 +2823,14 @@ export default function FortniteGame() {
       for (const f of fighters) {
         if (!f.alive && !f.gliding) {
           const old = ctx.chars.get(f.id);
-          if (old) old.group.visible = false;
+          if (old) {
+            old.group.visible = false;
+            // コントレイルも消す（0502 #2。点列も捨てて再降下時に残らないようにする）。
+            if (old.contrail) {
+              old.contrail.points = [];
+              old.contrail.line.visible = false;
+            }
+          }
           continue;
         }
         seen.add(f.id);
@@ -2024,6 +2852,71 @@ export default function FortniteGame() {
         entry.legL.rotation.x = -swing;
         entry.legR.rotation.x = swing;
         entry.glider.visible = f.gliding;
+        // コントレイル（0502 #2）：降下中はグライダーの後方に軌跡を引く。
+        // f.gliding はスカイダイビング中も true（エンジンが落下時に立てる）。
+        // 描画はワールド座標の THREE.Line（頂点カラーで先細りにフェード）。
+        {
+          const c = entry.contrail;
+          if (c) {
+            // ロッカー装備の変更を反映する（プレイヤーのみ毎フレーム確認）。
+            if (f.id === state.player.id) {
+              try {
+                const cur = getEquippedContrail();
+                if (cur && c.def?.id !== cur.id) c.def = cur;
+              } catch {
+                // 装備が読めなければ今の軌跡のまま
+              }
+            }
+            c.tick += 1;
+            if (f.alive && f.gliding) {
+              // 軌跡の起点：グライダーの後方（進行方向の逆・少し下）。
+              const dirX = f.pos.x - prev.x;
+              const dirZ = f.pos.z - prev.z;
+              const dirLen = Math.hypot(dirX, dirZ);
+              const behind = dirLen > 0.001 ? 1.2 / dirLen : 0;
+              const point: Vec3 = {
+                x: f.pos.x - dirX * behind,
+                y: f.pos.y + 2.0,
+                z: f.pos.z - dirZ * behind,
+              };
+              // dots スタイルは1フレームおきに点を足す（点々のパフ）。
+              if (c.def?.style !== "dots" || c.tick % 2 === 0) {
+                c.points = updateContrailTrail(c.points, point);
+              }
+            } else if (c.points.length > 0) {
+              // 降下が終わったら古い方から2点ずつ消してフェードアウトする。
+              c.points = c.points.slice(2);
+            }
+            // ジオメトリへ反映する（頂点カラーは先細りフェード）。
+            const posAttr = c.line.geometry.getAttribute("position") as unknown as {
+              setXYZ(i: number, x: number, y: number, z: number): void;
+              needsUpdate: boolean;
+            };
+            const colAttr = c.line.geometry.getAttribute("color") as unknown as {
+              setXYZ(i: number, x: number, y: number, z: number): void;
+              needsUpdate: boolean;
+            };
+            const n = c.points.length;
+            for (let i = 0; i < n; i++) {
+              const pt = c.points[i];
+              posAttr.setXYZ(i, pt.x, pt.y, pt.z);
+              if (c.def) {
+                const hv = parseInt(contrailSegmentColor(c.def, i, n).slice(1), 16);
+                colAttr.setXYZ(
+                  i,
+                  ((hv >> 16) & 0xff) / 255,
+                  ((hv >> 8) & 0xff) / 255,
+                  (hv & 0xff) / 255,
+                );
+              } else {
+                colAttr.setXYZ(i, 1, 1, 1);
+              }
+            }
+            c.line.geometry.setDrawRange(0, n);
+            posAttr.needsUpdate = true;
+            colAttr.needsUpdate = true;
+          }
+        }
         // 武器を持っているスロットなら銃、空きスロットならツルハシを表示する。
         const hasWeapon = f.slots[f.currentSlot] != null;
         entry.weapon.visible = !f.gliding && hasWeapon;
@@ -2120,21 +3013,29 @@ export default function FortniteGame() {
           const d = Math.hypot(f.pos.x - focusFighter.pos.x, f.pos.z - focusFighter.pos.z);
           entry.group.visible = d < drawDist;
         }
+        // コントレイルの表示はグループの表示と連動させる（0502 #2）。
+        if (entry.contrail) {
+          entry.contrail.line.visible =
+            entry.contrail.points.length > 1 && entry.group.visible;
+        }
       }
       // 消えたキャラのグループを掃除
       for (const [id, entry] of ctx.chars) {
-        if (!seen.has(id)) entry.group.visible = false;
+        if (!seen.has(id)) {
+          entry.group.visible = false;
+          if (entry.contrail) entry.contrail.line.visible = false;
+        }
       }
 
       // 建築ピースの同期
       const pieceIds = new Set<number>();
       for (const piece of state.pieces) {
         pieceIds.add(piece.id);
-        // エディットで穴が開いた壁は、描き直しの対象（edited が変わったら作り直す）。
-        const edited = piece.type === "wall" && piece.edited === true;
+        // エディットで穴が開いた壁は、描き直しの対象（開きタイルが変わったら作り直す）。
+        const editKey = piece.type === "wall" ? pieceEditTiles(piece).join(",") : "";
         const prevEdited = ctx.pieceEdited.get(piece.id);
         let mesh = ctx.pieceMeshes.get(piece.id);
-        if (mesh && prevEdited !== undefined && prevEdited !== edited) {
+        if (mesh && prevEdited !== undefined && prevEdited !== editKey) {
           // 穴の開閉が変わった：古い描画を捨てて作り直す。
           ctx.scene.remove(mesh);
           mesh.traverse((obj) => {
@@ -2152,15 +3053,20 @@ export default function FortniteGame() {
         if (!mesh) {
           const matColor = piece.material === "wood" ? 0x9c7a4a : piece.material === "brick" ? 0xa85b4a : 0x8a97a5;
           const mat = new THREE.MeshLambertMaterial({ color: matColor, transparent: true, opacity: 0.92 });
-          if (edited) {
-            // エディットした壁の穴の描画（クリエ班・1v1班と共有の wallHoleSegments）。
-            // 中央 2×2m の穴を空け、左右の柱＋上下の桟の4つの箱にする。
+          if (editKey !== "") {
+            // エディットした壁の描画（0702 #4）。
+            // タイル指定がある壁は 3x3 の残りタイルで描く（開けたタイルだけ穴）。
+            // 旧 boolean のみの壁（editTiles 未設定・edited=true）は従来通り
+            // 中央の穴（wallHoleSegments）で描く。
             const group = new THREE.Group();
-            for (const seg of wallHoleSegments()) {
+            const segs = piece.editTiles !== undefined ? wallTileSegments(pieceEditTiles(piece)) : wallHoleSegments();
+            for (const seg of segs) {
               const sub = new THREE.Mesh(new THREE.BoxGeometry(seg.w, seg.h, seg.d), mat);
               sub.position.set(seg.dx, seg.dy, seg.dz);
               group.add(sub);
             }
+            // 壁の向きに合わせて回転させる（タイルの左右をエンジンと一致させる）。
+            group.rotation.y = piece.facing ?? 0;
             mesh = group;
           } else {
             mesh = new THREE.Mesh(
@@ -2170,7 +3076,7 @@ export default function FortniteGame() {
           }
           ctx.scene.add(mesh);
           ctx.pieceMeshes.set(piece.id, mesh);
-          ctx.pieceEdited.set(piece.id, edited);
+          ctx.pieceEdited.set(piece.id, editKey);
         }
         mesh.position.set(
           piece.gx * 4,
@@ -2197,6 +3103,52 @@ export default function FortniteGame() {
           });
           ctx.pieceMeshes.delete(id);
           ctx.pieceEdited.delete(id);
+        }
+      }
+
+      // ドアの同期（0702 #8）：state.doors と同数の扉グループを作り、
+      // 開閉でヒンジ回転させる。閉じているときだけ開口部を塞ぐ。
+      {
+        const doorIds = new Set<number>();
+        for (const door of state.doors) {
+          doorIds.add(door.id);
+          let group = ctx.doorMeshes.get(door.id);
+          if (!group) {
+            const mat = new THREE.MeshLambertMaterial({ color: 0x6b4a2f });
+            const panel = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), mat);
+            panel.scale.set(door.width, door.height, 0.15);
+            panel.position.set(door.width / 2, 0, 0);
+            group = new THREE.Group();
+            group.add(panel);
+            ctx.scene.add(group);
+            ctx.doorMeshes.set(door.id, group);
+          }
+          // ヒンジはドアの左端（接線の -側）。開くと約72°回転する。
+          const tx = Math.cos(door.rotY);
+          const tz = Math.sin(door.rotY);
+          group.position.set(
+            door.x - tx * (door.width / 2),
+            door.y + door.height / 2,
+            door.z - tz * (door.width / 2),
+          );
+          group.rotation.y = -door.rotY + (door.open ? -1.25 : 0);
+          const dd = Math.hypot(group.position.x - state.player.pos.x, group.position.z - state.player.pos.z);
+          group.visible = dd < drawDist;
+        }
+        for (const [id, group] of ctx.doorMeshes) {
+          if (!doorIds.has(id)) {
+            ctx.scene.remove(group);
+            group.traverse((obj) => {
+              const m = obj as {
+                geometry?: { dispose: () => void };
+                material?: { dispose: () => void } | { dispose: () => void }[];
+              };
+              m.geometry?.dispose();
+              if (Array.isArray(m.material)) m.material.forEach((x) => x.dispose());
+              else m.material?.dispose();
+            });
+            ctx.doorMeshes.delete(id);
+          }
         }
       }
 
@@ -2270,7 +3222,7 @@ export default function FortniteGame() {
           ctx.scene.add(mesh);
           ctx.chestMeshes.set(chest.id, mesh);
         }
-        (mesh.material as InstanceType<ThreeModule["MeshLambertMaterial"]>).color.set(chest.rare ? 0x2196f3 : 0xffd54f);
+        (mesh.material as InstanceType<ThreeModule["MeshLambertMaterial"]>).color.set(chest.secret ? SECRET_CHEST_COLOR : chest.rare ? 0x2196f3 : 0xffd54f);
         mesh.position.set(chest.pos.x, chest.pos.y + 0.4, chest.pos.z);
         const d = Math.hypot(chest.pos.x - state.player.pos.x, chest.pos.z - state.player.pos.z);
         mesh.visible = !chest.opened && d < drawDist;
@@ -2531,7 +3483,8 @@ export default function FortniteGame() {
       ctx.camera.lookAt(focusFighter.pos.x, focusFighter.pos.y + 2, focusFighter.pos.z);
 
       // ADS中は FOV を狭める（見回り項目 (1)：BASE_FOV 70 → ADS_FOV 55 へ補間）。
-      const targetFov = aimingRef.current ? ADS_FOV : BASE_FOV;
+      // スコープ付き武器の ADS 中はさらに SCOPE_FOV 20 まで狭める（0702 #5）。
+      const targetFov = fovForWeapon(currentWeaponDef(state), aimingRef.current);
       if (Math.abs(ctx.camera.fov - targetFov) > 0.05) {
         ctx.camera.fov += (targetFov - ctx.camera.fov) * Math.min(1, dt * 12);
         ctx.camera.updateProjectionMatrix();
@@ -2554,6 +3507,11 @@ export default function FortniteGame() {
         }
         const it = state.player.interact;
         const nearWeapon = nearestWeaponLoot(state, state.player, 2.5) !== null;
+        // ダウン中の味方・使えるリブートバンが 2.5m 以内か（蘇生・リブートの表示用）。
+        const nearDowned = nearestDownedTeammate(state, state.player, 2.5) !== null;
+        const nearVan =
+          (state.player.rebootCards ?? []).length > 0 &&
+          nearestReadyRebootVan(state, state.player, 2.5) !== null;
         setHud({
           hp: state.player.hp,
           shield: state.player.shield,
@@ -2599,6 +3557,15 @@ export default function FortniteGame() {
               state.player.pos.x - state.storm.center.x,
               state.player.pos.z - state.storm.center.z,
             ) > state.storm.radius,
+          // ストームシックネス（0302 #4）：累計ストームダメージ基準。
+          stormSicknessWarned:
+            (state.player.stormTotalDamage ?? 0) >= STORM_SICKNESS_WARN_DAMAGE,
+          stormSicknessActive:
+            (state.player.stormTotalDamage ?? 0) >= STORM_SICKNESS_THRESHOLD_DAMAGE,
+          // ストームサージの発動状態と自分の与ダメージ（0302 Team B #2）。
+          // state.player.damageDealt は stepStormSurge の判定と同一の値。
+          surgeActive: isStormSurgeActive(state),
+          surgeDamageDealt: state.player.damageDealt ?? 0,
           phase: state.phase,
           gliding: state.player.gliding,
           healingLeft: state.player.healingLeft,
@@ -2606,11 +3573,31 @@ export default function FortniteGame() {
           interactProgress: it ? it.progress : null,
           interactKind: it ? it.kind : null,
           nearChest: nearChest !== null,
+          editing: state.player.editing ?? false,
+          editingTile: state.player.editingTile ?? null,
+          nearDoor: (() => {
+            const pr = doorPromptFor(state, state.player);
+            return pr ? { open: pr.door.open } : null;
+          })(),
           nearChestRare: nearChest?.rare ?? false,
+          nearChestSecret: nearChest?.secret ?? false,
           nearWeapon,
+          downed: state.player.downed ?? false,
+          bleedoutLeft: state.player.bleedoutLeft ?? 0,
+          downedInvulnLeft: state.player.downed
+            ? Math.max(0, (state.player.downedInvulnUntil ?? 0) - state.time)
+            : 0,
+          rebootCards: [...(state.player.rebootCards ?? [])],
+          rebootVans: state.rebootVans.map((v) => ({ x: v.pos.x, z: v.pos.z, ready: v.cooldownUntil <= state.time })),
+          nearDowned,
+          nearVan,
+          ammo: { ...state.player.ammo },
+          spreadNow: state.player.spreadNow ?? 0,
+          scopedAiming: aimingRef.current && isScopedWeapon(currentWeaponDef(state)),
+          yaw: state.player.yaw,
           playerPos: { ...state.player.pos },
           botDots: state.bots.map((b) => ({ x: b.pos.x, z: b.pos.z, alive: b.alive, ally: isTeammate(b, state.player) })),
-          allies: getAllies(state).map((a) => ({ id: a.id, name: a.name, hp: a.hp, shield: a.shield, alive: a.alive, kills: a.kills })),
+          allies: getAllies(state).map((a) => ({ id: a.id, name: a.name, hp: a.hp, shield: a.shield, alive: a.alive, kills: a.kills, downed: a.downed ?? false })),
           teamSize: state.teamSize ?? 1,
           spectating: spectateTarget !== null,
           spectateName: spectateTarget ? spectateTarget.name : null,
@@ -2785,6 +3772,18 @@ export default function FortniteGame() {
           }
         }
       }
+      // スプレー（0502 #3）：Yキー（設定で変更可）で装備中のスプレーを
+      // 地面に貼る。ホイール・インベントリが開いている間は受け付けない。
+      if (code === sk.spray && !repeat) {
+        if (
+          screenRef.current === "playing" &&
+          !emoteWheelOpenRef.current &&
+          !inventoryOpenRef.current
+        ) {
+          trySpray();
+          return;
+        }
+      }
       // ホイールが開いている間は他のアクションのパルスを立てない
       // （1〜8キーでのエモート選択・9キーでのミミックだけ受け付ける）。
       if (emoteWheelOpenRef.current) {
@@ -2850,6 +3849,12 @@ export default function FortniteGame() {
       // しゃがみ（2102 #2）：トグル方式のときだけ押したフレームに crouchToggle を送る
       // （トグルはエンジン側）。ホールド方式（既定）はキーの押下状態を入力組立で読む。
       if (code === sk.crouch && !repeat && settingsRef.current.toggleCrouch) pulses.crouchToggle = true;
+      // ダッシュトグル（0702 #3）：Toggle Sprint オン時は Shift の押下ごとに
+      // ダッシュのオン／オフを反転させる（入力組立で resolveSprintInput が読む）。
+      // オフ時は長押し方式のため何もしない。
+      if (code === sk.sprint && !repeat && settingsRef.current.toggleSprint) {
+        sprintToggleRef.current = !sprintToggleRef.current;
+      }
       if (code.startsWith("Digit")) {
         const n = Number(code.slice(5));
         if (n >= 1 && n <= 6) {
@@ -2908,18 +3913,33 @@ export default function FortniteGame() {
     };
     const onMouseMove = (e: MouseEvent) => {
       if (document.pointerLockElement !== mountRef.current) return;
+      // 再ロック直後の視点暴走防止（2026-11-26 マウスC）：
+      // (1) ロック取得から POINTER_LOCK_SETTLE_MS 以内のイベントは捨てる。
+      //     ロック外れ中に動かしたマウス分が取得直後の最初のイベントに
+      //     載って視点が跳ぶことがある（Chrome の既知の挙動）。
+      // (2) その後も 1イベントの movement をクランプし、数千pxの巨大な
+      //     delta 1発で視点が一回転しないようにする（clampMouseDelta）。
+      if (performance.now() - lockAcquiredAtRef.current < POINTER_LOCK_SETTLE_MS) return;
+      const { x: dx, y: dy } = clampMouseDelta(e.movementX, e.movementY);
       // 感度・反転は設定から読む（見回り項目 (10)）。ADS中は ADS感度倍率を掛ける。
+      // スコープ付き武器の ADS 中はスコープ感度倍率を使う（0702 #6）。
+      // 写像は fortniteSettings.ts の mouseLookDelta（完全リニア・マウス加速なし）。
       const s = settingsRef.current;
-      const adsMult = aimingRef.current ? s.adsSensMult : 1;
-      const sensX = BASE_SENS * s.sensX * adsMult;
-      const sensY = BASE_SENS * s.sensY * adsMult;
-      yawRef.current -= e.movementX * sensX * (s.invertX ? -1 : 1);
+      const scopedNow = isScopedWeapon(currentWeaponDef(stateRef.current));
+      const { yawDelta, pitchDelta } = mouseLookDelta(
+        s,
+        aimingRef.current,
+        scopedNow,
+        dx,
+        dy,
+      );
+      yawRef.current += yawDelta;
       // マウスを下に動かしたら下を向く（フォートナイトと同じ向き）。
       // 逆符号だとマウスを下げると上を向いてしまう。
       // ピッチは ±PITCH_LIMIT（±1.45rad・約±83°。見回り項目 (12)）。
       pitchRef.current = Math.max(
         -PITCH_LIMIT,
-        Math.min(PITCH_LIMIT, pitchRef.current - e.movementY * sensY * (s.invertY ? -1 : 1)),
+        Math.min(PITCH_LIMIT, pitchRef.current + pitchDelta),
       );
     };
     const onMouseDown = (e: MouseEvent) => {
@@ -2929,7 +3949,7 @@ export default function FortniteGame() {
       // （ホイールのボタン操作を優先する）。
       if (emoteWheelOpenRef.current) return;
       if (document.pointerLockElement !== mountRef.current) {
-        if (e.button === 0) mountRef.current?.requestPointerLock?.();
+        if (e.button === 0) requestGamePointerLock(mountRef.current, settingsRef.current.rawInput);
         return;
       }
       // マウスボタンに割り当てられたアクション（1102 #11）：
@@ -2957,6 +3977,21 @@ export default function FortniteGame() {
         }
         return;
       }
+      // 左クリック：エディット中は確定（0702 #4a）。建築・発射にはならない。
+      if (e.button === 0) {
+        const p = stateRef.current?.player;
+        if (p?.editing) {
+          const cfg = settingsRef.current;
+          if (cfg.autoConfirmEdits) return; // 自動確定が面倒を見る
+          if (cfg.confirmEditOnRelease) {
+            // 離したときに確定する（押している間はタイルの狙いだけ変わる）。
+            editMouseHeldRef.current = true;
+          } else {
+            pulsesRef.current.confirmEdit = true;
+          }
+          return;
+        }
+      }
       if (e.button !== 0) return;
       const p = stateRef.current?.player;
       if (p?.buildMode) {
@@ -2972,6 +4007,14 @@ export default function FortniteGame() {
       if (e.button === 0) {
         firingRef.current = false;
         buildHeldRef.current = false;
+        // 離したら確定（0702 #4b。Confirm Edit on Release オン時のみ）。
+        if (editMouseHeldRef.current) {
+          editMouseHeldRef.current = false;
+          const p = stateRef.current?.player;
+          if (p?.editing && settingsRef.current.confirmEditOnRelease && !settingsRef.current.autoConfirmEdits) {
+            pulsesRef.current.confirmEdit = true;
+          }
+        }
       }
       // 右クリック離しで照準解除（見回り項目 (1)）。トグル方式（2102 #2）では離しても維持する。
       if (e.button === 2 && !settingsRef.current.toggleTargeting) aimingRef.current = false;
@@ -2991,23 +4034,44 @@ export default function FortniteGame() {
     const onLockChange = () => {
       const locked = document.pointerLockElement === mountRef.current;
       setPointerLocked(locked);
+      if (locked) {
+        // ロック取得時刻を記録（2026-11-26 マウスC。再ロック直後の
+        // mousemove 暴走防止の基準）。取得失敗ヒントも解除する。
+        lockAcquiredAtRef.current = performance.now();
+        setLockFailed(false);
+      }
       // ロックが外れたらポーズ（プレイ中・バス中のみ。結果画面では何もしない）。
       // エモートホイールを開くためのロック解除ではポーズしない
       // （ホイールを閉じるときにロックを取り直す）。インベントリも同じ扱い
       // （1502項目8。開くときにロックを外し、閉じるときに取り直す）。
+      // オンライン 1v1 ではポーズしない（サーバーは回り続けるため、
+      // ローカルだけ止めるとスナップショットがたまってズレる。Esc で
+      // ロックが外れたらクリックで取り直す）。
       if (
         !locked &&
         (screenRef.current === "playing" || screenRef.current === "bus") &&
         !emoteWheelOpenRef.current &&
-        !inventoryOpenRef.current
+        !inventoryOpenRef.current &&
+        onlineSessionRef.current === null
       ) {
         firingRef.current = false;
         aimingRef.current = false;
         buildHeldRef.current = false;
+        editMouseHeldRef.current = false;
         touchCrouchHeldRef.current = false;
         pausedFromRef.current = screenRef.current;
         setScreen("paused");
       }
+    };
+    /**
+     * ポインターロック取得失敗（2026-11-26 マウスC）。
+     * Esc 直後の再取得はブラウザのクールダウン（Chrome は約1.25秒）で
+     * 失敗する。requestGamePointerLock は失敗を握り潰す設計のため、
+     * ここで拾ってヒント表示だけ行う。自動リトライはジェスチャなしでは
+     * できないため、画面クリックでの再ロック（onMouseDown）に任せる。
+     */
+    const onLockError = () => {
+      setLockFailed(true);
     };
     const onResize = () => {
       const ctx = threeRef.current;
@@ -3024,6 +4088,7 @@ export default function FortniteGame() {
     window.addEventListener("mouseup", onMouseUp);
     window.addEventListener("wheel", onWheel);
     document.addEventListener("pointerlockchange", onLockChange);
+    document.addEventListener("pointerlockerror", onLockError);
     window.addEventListener("resize", onResize);
     return () => {
       window.removeEventListener("keydown", onKeyDown);
@@ -3033,6 +4098,7 @@ export default function FortniteGame() {
       window.removeEventListener("mouseup", onMouseUp);
       window.removeEventListener("wheel", onWheel);
       document.removeEventListener("pointerlockchange", onLockChange);
+      document.removeEventListener("pointerlockerror", onLockError);
       window.removeEventListener("resize", onResize);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -3057,6 +4123,7 @@ export default function FortniteGame() {
     pulses.useHeal = false;
     pulses.crouchToggle = false;
     pulses.toggleEdit = false;
+    pulses.confirmEdit = false;
     pulses.flyToggle = false;
     pulses.deletePiece = false;
     pulses.slot = 0;
@@ -3075,7 +4142,7 @@ export default function FortniteGame() {
     setCreativePanelOpen(false);
     setCreativeExitConfirm(false);
     setScreen(pausedFromRef.current);
-    mountRef.current?.requestPointerLock?.();
+    requestGamePointerLock(mountRef.current, settingsRef.current.rawInput);
   }, [setScreen]);
 
   // クリエ：島を出るときにセッション分のクエスト進捗を付与する（2302 #3）。
@@ -3092,6 +4159,21 @@ export default function FortniteGame() {
     }
   }, []);
 
+  // ---- フォートナイト Plan B：オンライン部屋からの退出（2026-11-25・C班） ----
+  // ロビーに戻るとき・別モードの試合を始めるときに呼ぶ。試合中の退出は
+  // サーバー側で相手の不戦勝になる。終了済みの試合では何も起きない。
+  const leaveOnline = useCallback(() => {
+    if (!onlineSessionRef.current) return;
+    try {
+      leaveOnlineRoom();
+    } catch {
+      // 退出の失敗はロビーへの復帰を妨げない
+    }
+    onlineSessionRef.current = null;
+    onlineSnapRef.current = null;
+    setOnlineHud({ active: false, peerName: null, code: null, waiting: false, notice: null });
+  }, []);
+
   // ロビーに戻る（試合の破棄・ポインターロック解除・戦績の再読込）。
   // クリエで未保存の変更があるときは、すぐに戻らず確認ダイアログを出す。
   const quitToTitle = useCallback(() => {
@@ -3099,6 +4181,7 @@ export default function FortniteGame() {
       setCreativeExitConfirm(true);
       return;
     }
+    leaveOnline();
     grantCreativeSessionRewards();
     if (document.pointerLockElement) document.exitPointerLock();
     stateRef.current = null;
@@ -3108,11 +4191,12 @@ export default function FortniteGame() {
       // エンジン班の実装待ち
     }
     setScreen("lobby");
-  }, [setScreen, creativeDirty, grantCreativeSessionRewards]);
+  }, [setScreen, creativeDirty, grantCreativeSessionRewards, leaveOnline]);
 
   // 確認ダイアログの「保存せずに出る」用（未保存チェックを bypass する）。
   const quitToTitleForce = useCallback(() => {
     setCreativeExitConfirm(false);
+    leaveOnline();
     grantCreativeSessionRewards();
     if (document.pointerLockElement) document.exitPointerLock();
     stateRef.current = null;
@@ -3122,7 +4206,7 @@ export default function FortniteGame() {
       // エンジン班の実装待ち
     }
     setScreen("lobby");
-  }, [setScreen, grantCreativeSessionRewards]);
+  }, [setScreen, grantCreativeSessionRewards, leaveOnline]);
 
   /** クリエ：今の島をスロットへ保存する（version・名前・更新日時付き）。 */
   const handleCreativeSave = useCallback(
@@ -3301,6 +4385,18 @@ export default function FortniteGame() {
       g.arc(bx, by, b.ally ? 3.5 : 2.5, 0, Math.PI * 2);
       g.fill();
     }
+    // リブートバン（DBNO・2026-11-26 A班）：使えるバンは緑の＋、クールダウン中は灰色の＋。
+    for (const v of hud.rebootVans) {
+      const [vx, vy] = toMap(v.x, v.z);
+      g.strokeStyle = v.ready ? "#4ade80" : "#9ca3af";
+      g.lineWidth = 2.5;
+      g.beginPath();
+      g.moveTo(vx - 5, vy);
+      g.lineTo(vx + 5, vy);
+      g.moveTo(vx, vy - 5);
+      g.lineTo(vx, vy + 5);
+      g.stroke();
+    }
     // プレイヤー
     const [px, py] = toMap(hud.playerPos.x, hud.playerPos.z);
     g.fillStyle = "#3b82f6";
@@ -3327,6 +4423,16 @@ export default function FortniteGame() {
   }, [hud, screen]);
 
   const inGame = screen === "playing" || screen === "bus" || screen === "paused";
+  // ストームサージ HUD の表示条件（0302 Team B #2）。
+  // 発動中（縮小中・残り人数が閾値以上・フェーズ1以降）かつプレイ中のときだけ
+  // 表示する。バス・ロビー・待機中・残り人数が閾値未満では出さない。
+  const surgeShown = hud.surgeActive && hud.phase === "playing";
+  const surgeRemaining = Math.max(0, Math.ceil(STORM_SURGE_DAMAGE_THRESHOLD - hud.surgeDamageDealt));
+  const surgePct = Math.max(0, Math.min(100, (hud.surgeDamageDealt / STORM_SURGE_DAMAGE_THRESHOLD) * 100));
+  const surgeSafe = surgeShown && hud.surgeDamageDealt >= STORM_SURGE_DAMAGE_THRESHOLD;
+  // サージ警告の縦位置：シックネス警告（top 140・0302 #4）と同時に出ると
+  // 完全に重なるため、そのときは 1 段下（top 172）にずらす。ストーム警告は top 108。
+  const surgeWarningTop = hud.stormSicknessWarned ? 172 : 140;
   // エモートホイールの表示用（開いているときだけ読む。8枠）。
   // 第1ホイール＝カスタム6枠＋ビルトイン＋さいきん、第2ホイール＝お気に入り8枠。
   const emoteWheelDefs: (EmoteDef | null)[] = emoteWheelOpen
@@ -3520,6 +4626,52 @@ export default function FortniteGame() {
             </div>
           )}
 
+          {/* ストームシックネス警告（0302 #4。既存のストーム警告バナーを流用）。 */}
+          {hud.stormSicknessWarned && hud.phase !== "lobby" && (
+            <div data-testid="fortnite-storm-sickness-warning" style={{ position: "absolute", top: 140, left: "50%", transform: "translateX(-50%)", background: "rgba(120,0,160,0.85)", color: "#fff", borderRadius: 8, padding: "6px 16px", fontSize: 15, fontWeight: 800, textShadow: "0 1px 3px rgba(0,0,0,0.8)" }}>
+              {hud.stormSicknessActive
+                ? "ストームシックネス発動中！ストームダメージ3倍！"
+                : "ストームシックネス警告！ストームダメージが蓄積しています"}
+            </div>
+          )}
+
+          {/* ストームサージ警告（0302 Team B #2。本家は縮小中に閾値未満のプレイヤーへ警告）。
+              ストーム警告（top 108）の下に重ならないよう top 140。シックネス警告と
+              同時表示のときは surgeWarningTop=172 にずらす。閾値到達時は出さない。 */}
+          {surgeShown && !surgeSafe && (
+            <div data-testid="fortnite-surge-warning" style={{ position: "absolute", top: surgeWarningTop, left: "50%", transform: "translateX(-50%)", background: "rgba(120,0,180,0.85)", color: "#fff", borderRadius: 8, padding: "6px 16px", fontSize: 16, fontWeight: 800, textShadow: "0 1px 3px rgba(0,0,0,0.8)", whiteSpace: "nowrap" }}>
+              ストームサージ：あと {surgeRemaining} ダメージ与えれば安全！与えないと5秒ごとに25ダメージ
+            </div>
+          )}
+
+          {/* コンパス（2026-11-26 C班 #7）：方位バー＋銃声の赤いブリップ */}
+          {(screen === "playing" || screen === "bus") && (
+            <div data-testid="fortnite-compass" style={{ position: "absolute", top: 8, left: "50%", transform: "translateX(-50%)", width: 320, maxWidth: "60%", height: 30, background: "rgba(0,0,0,0.55)", borderRadius: 8, overflow: "hidden", zIndex: 6, pointerEvents: "none" }}>
+              {/* 目盛り（±60°の窓。15°ごと。45°刻みは 8 方位ラベル、30°/60° は数字） */}
+              {[-60, -45, -30, -15, 0, 15, 30, 45, 60].map((off) => {
+                const deg = ((Math.round(compassHeadingDeg(hud.yaw)) + off) % 360 + 360) % 360;
+                const label =
+                  deg % 45 === 0 ? compassLabel(deg) : Math.abs(off) === 30 || Math.abs(off) === 60 ? String(deg) : "";
+                return (
+                  <div key={off} style={{ position: "absolute", left: `${50 + (off / 60) * 50}%`, top: 4, transform: "translateX(-50%)", color: off === 0 ? "#ffd54f" : "rgba(255,255,255,0.85)", fontSize: 11, fontWeight: off === 0 ? 800 : 400 }}>
+                    {label}
+                  </div>
+                );
+              })}
+              {/* 中央の針 */}
+              <div style={{ position: "absolute", left: "50%", top: 0, transform: "translateX(-50%)", width: 0, height: 0, borderLeft: "5px solid transparent", borderRight: "5px solid transparent", borderTop: "7px solid #ffd54f" }} />
+              {/* 銃声ブリップ（±60°の窓内だけ。大きさは距離で変わる） */}
+              {shotBlips.map((b) => {
+                if (Math.abs(b.bearing) > 60) return null;
+                const size = shotBlipSizePx(b.dist);
+                const age = performance.now() - b.at;
+                return (
+                  <div key={b.id} data-testid="fortnite-compass-blip" style={{ position: "absolute", left: `calc(${50 + (b.bearing / 60) * 50}% - ${size / 2}px)`, top: 20, width: size, height: size, borderRadius: "50%", background: "#ef4444", opacity: Math.max(0.3, 1 - age / 2000) }} />
+                );
+              })}
+            </div>
+          )}
+
           {/* ピン／マーカー表示（1102 #8）・オートラン表示（1102 #12）・コントローラー表示（1102 #2） */}
           {hud.marker && (
             <div data-testid="fortnite-marker-hud" style={{ position: "absolute", top: 44, left: "50%", transform: "translateX(-50%)", background: "rgba(0,0,0,0.6)", color: hud.marker.danger ? "#ff8a80" : "#ffd54f", borderRadius: 8, padding: "4px 12px", fontSize: 13, fontWeight: 700 }}>
@@ -3596,15 +4748,47 @@ export default function FortniteGame() {
                 </div>
               );
             })}
-          {/* クロスヘア（中央） */}
-          {!hud.buildMode && (
-            <div data-testid="fortnite-crosshair" style={{ position: "absolute", left: "50%", top: "50%", transform: "translate(-50%, -50%)", width: 18, height: 18 }}>
-              <div style={{ position: "absolute", left: 8, top: 0, width: 2, height: 6, background: "#fff", boxShadow: "0 0 2px #000" }} />
-              <div style={{ position: "absolute", left: 8, bottom: 0, width: 2, height: 6, background: "#fff", boxShadow: "0 0 2px #000" }} />
-              <div style={{ position: "absolute", top: 8, left: 0, width: 6, height: 2, background: "#fff", boxShadow: "0 0 2px #000" }} />
-              <div style={{ position: "absolute", top: 8, right: 0, width: 6, height: 2, background: "#fff", boxShadow: "0 0 2px #000" }} />
+          {/* スコープ枠（0702 #5）：スコープ付き武器の ADS 中だけ表示。
+              本家にあるのはスコープ越しの視界（円形の視野＋十字線）のみで、
+              追加の演出は付けない。画面の外側を黒で覆い、中央の円だけが見える。 */}
+          {screen === "playing" && hud.scopedAiming && (
+            <div
+              data-testid="fortnite-scope-overlay"
+              style={{ position: "absolute", inset: 0, pointerEvents: "none", zIndex: 7 }}
+            >
+              <div
+                style={{
+                  position: "absolute", inset: 0,
+                  background: "radial-gradient(circle at 50% 50%, transparent 0, transparent 34vmin, rgba(0,0,0,0.97) 34.5vmin)",
+                }}
+              />
+              <div
+                style={{
+                  position: "absolute", left: "50%", top: "50%", width: "68vmin", height: "68vmin",
+                  transform: "translate(-50%, -50%)", borderRadius: "50%",
+                  border: "3px solid rgba(0,0,0,0.9)", boxSizing: "border-box",
+                }}
+              />
+              <div style={{ position: "absolute", left: "50%", top: "calc(50% - 34vmin)", width: 2, height: "68vmin", transform: "translateX(-50%)", background: "rgba(0,0,0,0.9)" }} />
+              <div style={{ position: "absolute", top: "50%", left: "calc(50% - 34vmin)", height: 2, width: "68vmin", transform: "translateY(-50%)", background: "rgba(0,0,0,0.9)" }} />
+              <div style={{ position: "absolute", left: "50%", top: "50%", width: 4, height: 4, transform: "translate(-50%, -50%)", borderRadius: "50%", background: "#000" }} />
             </div>
           )}
+          {/* クロスヘア（中央。実効拡散に連動。2026-11-26 C班 #6） */}
+          {!hud.buildMode && !hud.scopedAiming &&
+            (() => {
+              const gap = crosshairGapPx(hud.spreadNow ?? 0);
+              const size = Math.round(gap * 2 + 14);
+              const c = size / 2;
+              return (
+                <div data-testid="fortnite-crosshair" style={{ position: "absolute", left: "50%", top: "50%", transform: "translate(-50%, -50%)", width: size, height: size }}>
+                  <div style={{ position: "absolute", left: c - 1, top: 0, width: 2, height: 6, background: "#fff", boxShadow: "0 0 2px #000" }} />
+                  <div style={{ position: "absolute", left: c - 1, bottom: 0, width: 2, height: 6, background: "#fff", boxShadow: "0 0 2px #000" }} />
+                  <div style={{ position: "absolute", top: c - 1, left: 0, width: 6, height: 2, background: "#fff", boxShadow: "0 0 2px #000" }} />
+                  <div style={{ position: "absolute", top: c - 1, right: 0, width: 6, height: 2, background: "#fff", boxShadow: "0 0 2px #000" }} />
+                </div>
+              );
+            })()}
 
           {/* 宝箱の開封プログレス（Eキー長押し中） */}
           {screen === "playing" && hud.interactKind === "chest" && hud.interactProgress != null && (
@@ -3619,7 +4803,14 @@ export default function FortniteGame() {
           {/* 宝箱の近くでのEキー表示 */}
           {screen === "playing" && hud.nearChest && hud.interactKind !== "chest" && (
             <div data-testid="fortnite-chest-prompt" style={{ position: "absolute", left: "50%", bottom: 150, transform: "translateX(-50%)", background: "rgba(0,0,0,0.65)", color: "#fff", borderRadius: 10, padding: "8px 16px", fontSize: 14, textAlign: "center" }}>
-              {keyLabel(settings.keys.interact)}長押しで{hud.nearChestRare ? "レア宝箱" : "宝箱"}を開ける
+              {keyLabel(settings.keys.interact)}長押しで{hud.nearChestSecret ? "✨ 隠し宝箱" : hud.nearChestRare ? "レア宝箱" : "宝箱"}を開ける
+            </div>
+          )}
+
+          {/* ドアの近くでのEキー表示（0702 #8）。宝箱プロンプトと重ならないよう bottom 195 */}
+          {screen === "playing" && hud.nearDoor && !hud.nearChest && hud.interactKind !== "chest" && (
+            <div data-testid="fortnite-door-prompt" style={{ position: "absolute", left: "50%", bottom: 195, transform: "translateX(-50%)", background: "rgba(0,0,0,0.65)", color: "#fff", borderRadius: 10, padding: "8px 16px", fontSize: 14, textAlign: "center" }}>
+              {keyLabel(settings.keys.interact)}でドアを{hud.nearDoor.open ? "閉じる" : "開く"}
             </div>
           )}
 
@@ -3627,6 +4818,49 @@ export default function FortniteGame() {
           {screen === "playing" && hud.nearWeapon && !hud.nearChest && hud.interactKind !== "chest" && (
             <div data-testid="fortnite-weapon-prompt" style={{ position: "absolute", left: "50%", bottom: 150, transform: "translateX(-50%)", background: "rgba(0,0,0,0.65)", color: "#fff", borderRadius: 10, padding: "8px 16px", fontSize: 14, textAlign: "center" }}>
               {keyLabel(settings.keys.interact)}で武器を拾う（{keyLabel(settings.keys.dropWeapon)}で今の武器を落とす）
+            </div>
+          )}
+
+          {/* 蘇生・リブートのプログレス（Eキー長押し中。DBNO・2026-11-26 A班） */}
+          {screen === "playing" && (hud.interactKind === "revive" || hud.interactKind === "reboot") && hud.interactProgress != null && (
+            <div data-testid={hud.interactKind === "revive" ? "fortnite-revive-progress" : "fortnite-reboot-progress"} style={{ position: "absolute", left: "50%", bottom: 150, transform: "translateX(-50%)", width: 220, background: "rgba(0,0,0,0.65)", color: "#fff", borderRadius: 10, padding: "8px 14px", fontSize: 14, textAlign: "center" }}>
+              {hud.interactKind === "revive" ? "味方を蘇生しています…" : "リブート中…"} {Math.round(hud.interactProgress * 100)}%
+              <div style={{ height: 8, background: "rgba(255,255,255,0.25)", borderRadius: 8, overflow: "hidden", marginTop: 6 }}>
+                <div style={{ width: `${Math.max(0, Math.min(100, hud.interactProgress * 100))}%`, height: "100%", background: "#4ade80" }} />
+              </div>
+            </div>
+          )}
+
+          {/* ダウン中の味方の近くでのEキー表示（蘇生。宝箱プロンプトと重ならないよう bottom 195） */}
+          {screen === "playing" && hud.nearDowned && hud.interactKind !== "revive" && !hud.downed && (
+            <div data-testid="fortnite-revive-prompt" style={{ position: "absolute", left: "50%", bottom: 195, transform: "translateX(-50%)", background: "rgba(0,0,0,0.65)", color: "#fff", borderRadius: 10, padding: "8px 16px", fontSize: 14, textAlign: "center" }}>
+              {keyLabel(settings.keys.interact)}長押しで味方を蘇生する
+            </div>
+          )}
+
+          {/* リブートバンの近くでのEキー表示（カード所持時のみ。蘇生プロンプトと重ならないよう bottom 240） */}
+          {screen === "playing" && hud.nearVan && hud.interactKind !== "reboot" && (
+            <div data-testid="fortnite-reboot-prompt" style={{ position: "absolute", left: "50%", bottom: 240, transform: "translateX(-50%)", background: "rgba(0,0,0,0.65)", color: "#fff", borderRadius: 10, padding: "8px 16px", fontSize: 14, textAlign: "center" }}>
+              {keyLabel(settings.keys.interact)}長押しでリブートする（カード {hud.rebootCards.length}枚）
+            </div>
+          )}
+
+          {/* ダウン中バナー（DBNO・2026-11-26 A班） */}
+          {screen === "playing" && hud.downed && (
+            <div data-testid="fortnite-downed-banner" style={{ position: "absolute", left: "50%", top: 148, transform: "translateX(-50%)", background: "rgba(180,0,0,0.85)", color: "#fff", borderRadius: 10, padding: "8px 18px", fontSize: 16, fontWeight: 800, textAlign: "center", zIndex: 6 }}>
+              ダウン中！ 気力 {Math.ceil(hud.bleedoutLeft)}秒 — 味方の蘇生を待ってください
+              {hud.downedInvulnLeft > 0 ? `（無敵 ${Math.ceil(hud.downedInvulnLeft)}秒）` : ""}
+            </div>
+          )}
+
+          {/* リブートカード表示（DBNO・2026-11-26 A班。所持時のみ。右上・キルフィードの下） */}
+          {screen === "playing" && hud.rebootCards.length > 0 && (
+            <div data-testid="fortnite-reboot-cards" style={{ position: "absolute", right: 12, top: 150, background: "rgba(0,0,0,0.55)", color: "#fff", borderRadius: 10, padding: "8px 12px", fontSize: 13, lineHeight: 1.6, textAlign: "right" }}>
+              🎴 リブートカード ×{hud.rebootCards.length}
+              {hud.rebootCards.map((c) => (
+                <div key={c.ownerId}>{c.ownerName} のカード</div>
+              ))}
+              <div style={{ fontSize: 11, color: "rgba(255,255,255,0.75)" }}>リブートバンで復活させられます</div>
             </div>
           )}
 
@@ -3677,7 +4911,7 @@ export default function FortniteGame() {
                 <div key={a.id} data-testid={`fortnite-ally-${a.id}`} style={{ display: "flex", flexDirection: "column", gap: 2 }}>
                   <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, color: "#fff" }}>
                     <span style={{ color: ALLY_COLOR, fontWeight: 700 }}>{a.name}</span>
-                    <span>{a.alive ? "生存" : "死亡"}</span>
+                    <span>{a.alive ? (a.downed ? "ダウン中" : "生存") : "死亡"}</span>
                   </div>
                   <div style={{ height: 8, background: "rgba(255,255,255,0.2)", borderRadius: 8, overflow: "hidden" }}>
                     <div style={{ width: `${Math.max(0, Math.min(100, a.hp))}%`, height: "100%", background: a.hp > 30 ? "#4caf50" : "#e53935" }} />
@@ -3751,14 +4985,29 @@ export default function FortniteGame() {
             </div>
           </div>
 
-          {/* ミニマップ（右下） */}
-          <canvas
-            ref={minimapRef}
-            data-testid="fortnite-minimap"
-            width={160}
-            height={160}
-            style={{ position: "absolute", right: 12, bottom: 12, width: 160, height: 160, borderRadius: "50%", border: "2px solid rgba(255,255,255,0.5)" }}
-          />
+          {/* ミニマップ（右下）＋ストームサージ進捗バー（0302 Team B #2。本家はミニマップの下に表示）。
+              バーは発動中だけ出し、非表示時はミニマップの位置は従来通り（bottom 12）。 */}
+          <div style={{ position: "absolute", right: 12, bottom: 12, width: 160 }}>
+            <canvas
+              ref={minimapRef}
+              data-testid="fortnite-minimap"
+              width={160}
+              height={160}
+              style={{ display: "block", width: 160, height: 160, borderRadius: "50%", border: "2px solid rgba(255,255,255,0.5)" }}
+            />
+            {surgeShown && (
+              <div data-testid="fortnite-surge-progress" style={{ marginTop: 6, background: "rgba(0,0,0,0.6)", borderRadius: 8, padding: "5px 8px", color: "#fff", fontSize: 11, fontWeight: 700, textAlign: "center" }}>
+                <div style={{ display: "flex", justifyContent: "space-between" }}>
+                  <span>ストームサージ</span>
+                  <span>{surgeSafe ? "安全" : `${Math.floor(hud.surgeDamageDealt)}/${STORM_SURGE_DAMAGE_THRESHOLD}`}</span>
+                </div>
+                <div style={{ marginTop: 4, height: 8, borderRadius: 4, background: "rgba(255,255,255,0.25)", overflow: "hidden" }}>
+                  <div style={{ width: `${surgePct}%`, height: "100%", borderRadius: 4, background: surgeSafe ? "#22c55e" : "#c026d3" }} />
+                </div>
+                {!surgeSafe && <div style={{ marginTop: 3, fontWeight: 400 }}>あと {surgeRemaining} ダメージで安全</div>}
+              </div>
+            )}
+          </div>
 
           {/* 1v1：スコアHUD（上中央）・カウントダウン／リスポーン表示 */}
           {hud.mode === "duel" && hud.duel && (
@@ -3767,9 +5016,21 @@ export default function FortniteGame() {
               <span style={{ display: "block", fontSize: 12, fontWeight: 400 }}>先取 {hud.duel.firstTo} ／ ラウンド {hud.duel.round}</span>
             </div>
           )}
-          {hud.mode === "duel" && hud.duel && hud.duel.phase === "countdown" && (
+          {hud.mode === "duel" && hud.duel && hud.duel.phase === "countdown" && !onlineHud.waiting && (
             <div data-testid="fortnite-duel-countdown" style={{ position: "absolute", left: "50%", top: "38%", transform: "translateX(-50%)", background: "rgba(0,0,0,0.65)", color: "#ffd54f", borderRadius: 12, padding: "14px 26px", fontSize: 44, fontWeight: 900, textAlign: "center" }}>
               {Math.ceil(hud.duel.countdownLeft)}
+            </div>
+          )}
+          {/* オンライン 1v1（Plan B）：相手待ち・対戦相手・切断／不戦勝のお知らせ。
+              待機中はカウントダウンの「0」を出さず、このバナーだけを出す。 */}
+          {onlineHud.active && (screen === "playing" || screen === "bus") && (
+            <div data-testid="fortnite-online-status" style={{ position: "absolute", left: "50%", top: 64, transform: "translateX(-50%)", background: "rgba(0,0,0,0.65)", color: "#fff", borderRadius: 10, padding: "8px 18px", fontSize: 14, fontWeight: 700, textAlign: "center", zIndex: 6 }}>
+              {onlineHud.waiting
+                ? `相手を待っています… 部屋コード：${onlineHud.code ?? ""}`
+                : `オンライン対戦中：${onlineHud.peerName ?? "相手"}`}
+              {onlineHud.notice && (
+                <span style={{ display: "block", fontSize: 12, fontWeight: 400, color: "#ffd54f", marginTop: 4 }}>{onlineHud.notice}</span>
+              )}
             </div>
           )}
           {hud.mode === "duel" && hud.duel && hud.duel.phase === "respawn" && (
@@ -3783,6 +5044,7 @@ export default function FortniteGame() {
             <div data-testid="fortnite-build-mode" style={{ position: "absolute", left: "50%", bottom: 90, transform: "translateX(-50%)", background: "rgba(0,0,0,0.65)", color: "#fff", borderRadius: 10, padding: "8px 16px", fontSize: 14, textAlign: "center" }}>
               建築モード： {PIECE_LABELS[hud.selectedPiece]}（{MATERIAL_LABELS[hud.selectedMaterial]}） — {keyLabel(settings.keys.buildWall)} 壁 / {keyLabel(settings.keys.buildFloor)} 床 / {keyLabel(settings.keys.buildStair)} 階段 / {keyLabel(settings.keys.buildRoof)} 屋根 / {keyLabel(settings.keys.cycleMaterial)} 素材切替 / {keyLabel(settings.keys.editBuild)} エディット / クリックで設置
               {hud.mode === "creative" ? " / Delete 狙ったピースを削除" : ""}
+              {hud.editing ? ` / エディット中：左クリックで確定（${hud.editingTile !== null ? ["左上", "上中央", "右上", "左中央", "中央", "右中央", "左下", "下中央", "右下"][hud.editingTile] : "狙いなし"}） / 右クリックでリセット` : ""}
             </div>
           )}
 
@@ -3803,7 +5065,30 @@ export default function FortniteGame() {
             <div data-testid="fortnite-bus-screen" style={{ position: "absolute", left: "50%", top: "38%", transform: "translateX(-50%)", background: "rgba(0,0,0,0.65)", color: "#fff", borderRadius: 12, padding: "14px 26px", fontSize: 20, fontWeight: 800, textAlign: "center" }}>
               バトルバス飛行中…<br />
               <span style={{ fontSize: 15, fontWeight: 600 }}>{keyLabel(settings.keys.jump)}キーで降下（グライダー展開）</span>
-              {!pointerLocked && <div style={{ fontSize: 13, fontWeight: 400, marginTop: 6 }}>画面をクリックするとマウス視点になります</div>}
+              {!pointerLocked && (
+                <div style={{ fontSize: 13, fontWeight: 400, marginTop: 6 }}>
+                  {lockFailed
+                    ? "マウス視点の取得に失敗しました。少し待ってから画面をクリックしてください"
+                    : "画面をクリックするとマウス視点になります"}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* マウス視点が外れているときの再ロック案内（2026-11-26 マウスC）。
+              オンライン 1v1 では Esc でロックが外れてもポーズしないため、
+              playing 中にロック無しになることがある。その場合ここで案内する。
+              エモートホイール／インベントリを開いている間は意図的に外している
+              ので出さない。pointerEvents:none でクリックを邪魔しない
+              （クリック自体が onMouseDown の再ロックになる）。 */}
+          {screen === "playing" && !pointerLocked && !emoteWheelOpen && !inventoryOpen && (
+            <div
+              data-testid="fortnite-relock-hint"
+              style={{ position: "absolute", left: "50%", top: "24%", transform: "translateX(-50%)", background: "rgba(0,0,0,0.65)", color: "#fff", borderRadius: 10, padding: "10px 18px", fontSize: 15, fontWeight: 700, textAlign: "center", pointerEvents: "none" }}
+            >
+              {lockFailed
+                ? "マウス視点の取得に失敗しました。少し待ってから画面をクリックしてください"
+                : "画面をクリックするとマウス視点になります"}
             </div>
           )}
         </div>
@@ -4070,6 +5355,61 @@ export default function FortniteGame() {
               );
             })}
           </div>
+          {/* 弾薬・素材（2026-11-26 C班 #5。30個ずつ／全量ドロップ） */}
+          <div style={{ marginTop: 14 }}>
+            <div style={{ fontSize: 14, fontWeight: 800, marginBottom: 4 }}>弾薬</div>
+            {(["light", "medium", "heavy", "shells"] as AmmoType[]).map((t) => (
+              <div key={t} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 13, padding: "4px 0", borderBottom: "1px solid rgba(255,255,255,0.1)" }}>
+                <span>{AMMO_LABELS[t]}：{hud.ammo[t] ?? 0}</span>
+                <span style={{ display: "flex", gap: 6 }}>
+                  <button
+                    type="button"
+                    data-testid={`fortnite-inventory-drop-ammo-${t}`}
+                    disabled={(hud.ammo[t] ?? 0) <= 0}
+                    onClick={() => handleInventoryDropAmmo(t, false)}
+                    style={{ borderRadius: 8, border: "1px solid rgba(255,255,255,0.35)", background: (hud.ammo[t] ?? 0) > 0 ? "rgba(229,57,53,0.7)" : "rgba(255,255,255,0.08)", color: "#fff", fontSize: 12, padding: "4px 10px", cursor: (hud.ammo[t] ?? 0) > 0 ? "pointer" : "default", opacity: (hud.ammo[t] ?? 0) > 0 ? 1 : 0.5 }}
+                  >
+                    30落とす
+                  </button>
+                  <button
+                    type="button"
+                    data-testid={`fortnite-inventory-drop-ammo-${t}-all`}
+                    disabled={(hud.ammo[t] ?? 0) <= 0}
+                    onClick={() => handleInventoryDropAmmo(t, true)}
+                    style={{ borderRadius: 8, border: "1px solid rgba(255,255,255,0.35)", background: (hud.ammo[t] ?? 0) > 0 ? "rgba(229,57,53,0.7)" : "rgba(255,255,255,0.08)", color: "#fff", fontSize: 12, padding: "4px 10px", cursor: (hud.ammo[t] ?? 0) > 0 ? "pointer" : "default", opacity: (hud.ammo[t] ?? 0) > 0 ? 1 : 0.5 }}
+                  >
+                    全て落とす
+                  </button>
+                </span>
+              </div>
+            ))}
+            <div style={{ fontSize: 14, fontWeight: 800, margin: "10px 0 4px" }}>素材</div>
+            {(["wood", "brick", "metal"] as BuildMaterial[]).map((m) => (
+              <div key={m} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 13, padding: "4px 0", borderBottom: "1px solid rgba(255,255,255,0.1)" }}>
+                <span>{MATERIAL_LABELS[m]}：{hud.materials[m] ?? 0}</span>
+                <span style={{ display: "flex", gap: 6 }}>
+                  <button
+                    type="button"
+                    data-testid={`fortnite-inventory-drop-material-${m}`}
+                    disabled={(hud.materials[m] ?? 0) <= 0}
+                    onClick={() => handleInventoryDropMaterial(m, false)}
+                    style={{ borderRadius: 8, border: "1px solid rgba(255,255,255,0.35)", background: (hud.materials[m] ?? 0) > 0 ? "rgba(229,57,53,0.7)" : "rgba(255,255,255,0.08)", color: "#fff", fontSize: 12, padding: "4px 10px", cursor: (hud.materials[m] ?? 0) > 0 ? "pointer" : "default", opacity: (hud.materials[m] ?? 0) > 0 ? 1 : 0.5 }}
+                  >
+                    30落とす
+                  </button>
+                  <button
+                    type="button"
+                    data-testid={`fortnite-inventory-drop-material-${m}-all`}
+                    disabled={(hud.materials[m] ?? 0) <= 0}
+                    onClick={() => handleInventoryDropMaterial(m, true)}
+                    style={{ borderRadius: 8, border: "1px solid rgba(255,255,255,0.35)", background: (hud.materials[m] ?? 0) > 0 ? "rgba(229,57,53,0.7)" : "rgba(255,255,255,0.08)", color: "#fff", fontSize: 12, padding: "4px 10px", cursor: (hud.materials[m] ?? 0) > 0 ? "pointer" : "default", opacity: (hud.materials[m] ?? 0) > 0 ? 1 : 0.5 }}
+                  >
+                    全て落とす
+                  </button>
+                </span>
+              </div>
+            ))}
+          </div>
           <div style={{ fontSize: 12, color: "rgba(255,255,255,0.75)", marginTop: 10 }}>
             つるはしは6キーでいつでも持ち替えられます（専用スロット）。
           </div>
@@ -4295,6 +5635,19 @@ export default function FortniteGame() {
               {matchRewards.tierUps > 0 && <div>バトルパス ティアアップ！ +{matchRewards.tierUps}</div>}
               {matchRewards.newRewards.length > 0 && <div>新しい報酬：{matchRewards.newRewards.map((r) => r.label).join("、")}</div>}
               {matchRewards.completedQuests.length > 0 && <div>クエスト達成：{matchRewards.completedQuests.map((q) => q.label).join("、")}</div>}
+              {matchRewards.secretChestFound && <div>✨ 隠し宝箱を発見！ +{SECRET_CHEST_VCOINS} Vコイン</div>}
+            </div>
+          )}
+          {competeScores.length > 0 && (
+            <div data-testid="fortnite-compete-score" style={{ fontSize: 15, lineHeight: 1.9, background: "rgba(0,0,0,0.35)", borderRadius: 10, padding: "10px 24px" }}>
+              {competeScores.map((c) => {
+                const event = COMPETE_EVENTS.find((e) => e.id === c.eventId);
+                return (
+                  <div key={c.eventId}>
+                    大会スコア：{event ? event.name : c.eventId} ＋{c.score}点（Competeタブの順位表で確認できます）
+                  </div>
+                );
+              })}
             </div>
           )}
           <button onClick={() => startGame()} style={{ fontSize: 18, fontWeight: 800, padding: "12px 32px", borderRadius: 999, border: "none", background: "#ffd54f", color: "#222", cursor: "pointer" }}>
@@ -4336,6 +5689,19 @@ export default function FortniteGame() {
               {matchRewards.tierUps > 0 && <div>バトルパス ティアアップ！ +{matchRewards.tierUps}</div>}
               {matchRewards.newRewards.length > 0 && <div>新しい報酬：{matchRewards.newRewards.map((r) => r.label).join("、")}</div>}
               {matchRewards.completedQuests.length > 0 && <div>クエスト達成：{matchRewards.completedQuests.map((q) => q.label).join("、")}</div>}
+              {matchRewards.secretChestFound && <div>✨ 隠し宝箱を発見！ +{SECRET_CHEST_VCOINS} Vコイン</div>}
+            </div>
+          )}
+          {competeScores.length > 0 && (
+            <div data-testid="fortnite-compete-score" style={{ fontSize: 15, lineHeight: 1.9, background: "rgba(255,255,255,0.08)", borderRadius: 10, padding: "10px 24px" }}>
+              {competeScores.map((c) => {
+                const event = COMPETE_EVENTS.find((e) => e.id === c.eventId);
+                return (
+                  <div key={c.eventId}>
+                    大会スコア：{event ? event.name : c.eventId} ＋{c.score}点（Competeタブの順位表で確認できます）
+                  </div>
+                );
+              })}
             </div>
           )}
           <button onClick={() => startGame()} style={{ fontSize: 18, fontWeight: 800, padding: "12px 32px", borderRadius: 999, border: "none", background: "#ffd54f", color: "#222", cursor: "pointer" }}>
@@ -4377,4 +5743,15 @@ function weaponAmmoType(defId: string): "light" | "medium" | "heavy" | "shells" 
   if (defId.includes("sniper")) return "heavy";
   if (defId.includes("smg") || defId.includes("pistol")) return "light";
   return "medium";
+}
+
+/** 現在装備中の武器定義（0702 #5/#6。スコープ判定・FOV・感度用。不明なら null）。 */
+function currentWeaponDef(state: GameState | null): import("@/lib/fortniteTypes").WeaponDef | null {
+  try {
+    const inst = state?.player.slots[state.player.currentSlot] ?? null;
+    if (!inst) return null;
+    return getWeapon(inst.defId);
+  } catch {
+    return null;
+  }
 }
