@@ -78,6 +78,13 @@ export default function DMChatPage() {
   // 403 等で {error} が返った場合（ブロック関係）は一覧を空にして案内を出す。
   const safeMessages = Array.isArray(messages) ? messages : [];
   const messagesError = !Array.isArray(messages) && (messages as any)?.error ? String((messages as any).error) : null;
+  // 2026-11-26 0541 #4 [Low]: ブロック時は履歴 GET が 403 になるが、上の
+  // fetcher は !ok で throw するため SWR の messages は undefined になり
+  // messagesError は立たない（live の信号は messagesLoadError.status===403）。
+  // 200 + {error} の経路と throw 経路の両方で通話ログも隠す。通話ログ GET
+  // 自体にブロック確認が無い（daily 2026-11-25 #8 の API 角度）ため、画面側
+  // で抑制する。403 以外の失敗（通信障害等）では隠さない。
+  const messagesBlocked = !!messagesError || (messagesLoadError as any)?.status === 403;
   const { data: conversations } = useSWR("/api/dm", fetcher);
   const { data: targetUser } = useSWR(otherId ? `/api/users/id/${otherId}` : null, fetcher);
   const { data: dmRequest, mutate: mutateDmRequest } = useSWR(otherId ? `/api/dm/${otherId}/request` : null, fetcher);
@@ -244,6 +251,18 @@ export default function DMChatPage() {
   const [olderMessages, setOlderMessages] = useState<any[]>([]);
   const [hasMoreHistory, setHasMoreHistory] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
+  // 2026-11-26 0541 #5: 返信ジャンプでできた未読込ギャップ（around 窓の最新
+  // と最新 50 件の最古の間）。boundary は最新 50 件の最古メッセージ。
+  const [historyGap, setHistoryGap] = useState<{ boundaryId: string; boundaryCreatedAt: string } | null>(null);
+  const [fillingGap, setFillingGap] = useState(false);
+  const fillingGapRef = useRef(false);
+  // 2026-11-26 0541 #8: refreshOlderMessages から最新のコピーを読むための
+  // ref（useCallback の依存を otherId だけにするため）。下の effect で同期する。
+  const olderMessagesRef = useRef<any[]>([]);
+  const safeMessagesRef = useRef<any[]>([]);
+  const lastOlderRefreshRef = useRef(0);
+  useEffect(() => { olderMessagesRef.current = olderMessages; }, [olderMessages]);
+  useEffect(() => { safeMessagesRef.current = safeMessages; }, [safeMessages]);
   const lastOtherIdRef = useRef<string | null>(null);
   // 入力中表示の消去タイマー (新しい typing が来たら前のタイマーを消す) と
   // 送信側のスロットル用 (チャンネルと同じ方式)。
@@ -267,6 +286,9 @@ export default function DMChatPage() {
       setOlderMessages([]);
       setHasMoreHistory(true);
       setLoadingMore(false);
+      setHistoryGap(null);
+      setFillingGap(false);
+      fillingGapRef.current = false;
       setNewMessageCount(0);
       setIsNearBottom(true);
       wasNearBottomRef.current = true;
@@ -322,9 +344,131 @@ export default function DMChatPage() {
     }
   };
 
+  // 2026-11-26 0541 #5 [Low]: 返信ジャンプのギャップ埋め。jumpToReply の
+  // around 窓（前後 25 件）と最新 50 件の間に未読込の区間ができると、
+  // loadMoreHistory は merged[0] より前しか読まないため、その区間は二度と
+  // 表示されなかった。最新 50 件の最古（boundary）を起点に before ページン
+  // グで新しい方から埋め、既知のメッセージ（around 窓）に当たるか履歴が尽
+  // きたら完了とする。失敗・20 ページ上限到達時は historyGap を残し、手動
+  // ボタンで再試行できる。ギャップが閉じたら true、残ったら false を返す。
+  const fillHistoryGap = async (boundary: { id: string; createdAt: string }, knownIds: Set<string>): Promise<boolean> => {
+    if (fillingGapRef.current) return false;
+    fillingGapRef.current = true;
+    setFillingGap(true);
+    try {
+      let cursor = boundary;
+      for (let page = 0; page < 20; page++) {
+        let batch: any;
+        try {
+          batch = await fetcher(`/api/dm/${otherId}?before=${encodeURIComponent(cursor.createdAt)}&beforeId=${encodeURIComponent(cursor.id)}`);
+        } catch {
+          window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "間のメッセージの読み込みに失敗しました", kind: "discord" } }));
+          return false;
+        }
+        if (!Array.isArray(batch) || batch.length === 0) {
+          setHasMoreHistory(false);
+          setHistoryGap(null);
+          return true;
+        }
+        const fresh = batch.filter((m: any) => !knownIds.has(m.id));
+        const hitKnown = batch.some((m: any) => knownIds.has(m.id));
+        if (fresh.length > 0) {
+          setOlderMessages((prev: any[]) => {
+            const seen = new Set<string>();
+            const all = [...prev, ...fresh].filter((m: any) => (seen.has(m.id) ? false : (seen.add(m.id), true)));
+            all.sort((a: any, b: any) => {
+              const d = new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
+              return d !== 0 ? d : (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+            });
+            return all;
+          });
+          fresh.forEach((m: any) => knownIds.add(m.id));
+        }
+        // 既知のメッセージに当たった＝around 窓に到達したのでギャップは閉じた。
+        // 50 件未満＝それより古い履歴は無いので同じく閉じた。
+        if (hitKnown || batch.length < 50) {
+          if (batch.length < 50) setHasMoreHistory(false);
+          setHistoryGap(null);
+          return true;
+        }
+        // batch は時系列昇順（API が反転して返す）なので先頭が最古。
+        cursor = { id: batch[0].id, createdAt: batch[0].createdAt };
+      }
+      // 20 ページ（1000 件）でも埋まらない巨大なギャップは手動再試行に残す。
+      return false;
+    } finally {
+      fillingGapRef.current = false;
+      setFillingGap(false);
+    }
+  };
+
+  // 2026-11-26 0541 #8 [Low]: 読み込み済みの古い履歴の再検証。SWR の 30 秒
+  // リフレッシュは最新 50 件だけを再取得し、olderMessages はソケット断中の
+  // 編集・削除・リアクションを拾わない。ソケット再接続／ウィンドウフォーカス
+  // 時に、読み込み済みの古い範囲も before ページングで再取得し、範囲内のコ
+  // ピーを最新版で置き換える（範囲内でサーバーに無くなったもの＝削除・期限
+  // 切れは落とす。範囲外＝再取得の下限より古いものは未検証のため残す）。
+  // 30 秒のスロットル付き。失敗時は無言で次回に譲る（バックグラウンドの再
+  // 検証のためトーストは出さない）。
+  const refreshOlderMessages = useCallback(async () => {
+    const older = olderMessagesRef.current;
+    const latest = safeMessagesRef.current;
+    if (!otherId || older.length === 0 || latest.length === 0) return;
+    if (Date.now() - lastOlderRefreshRef.current < 30000) return;
+    lastOlderRefreshRef.current = Date.now();
+    const latestOldest = latest[0];
+    const knownIds = new Set<string>(older.map((m: any) => m.id));
+    const oldestLoadedId = older[0].id;
+    const cmpMsg = (a: any, b: any) => {
+      const d = new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
+      return d !== 0 ? d : (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+    };
+    let cursor = { id: latestOldest.id, createdAt: latestOldest.createdAt };
+    const fresh: any[] = [];
+    try {
+      for (let page = 0; page < 20; page++) {
+        const batch = await fetcher(`/api/dm/${otherId}?before=${encodeURIComponent(cursor.createdAt)}&beforeId=${encodeURIComponent(cursor.id)}`);
+        if (!Array.isArray(batch) || batch.length === 0) break;
+        fresh.push(...batch);
+        if (batch.some((m: any) => m.id === oldestLoadedId) || batch.some((m: any) => knownIds.has(m.id))) break;
+        if (batch.length < 50) break;
+        cursor = { id: batch[0].id, createdAt: batch[0].createdAt };
+      }
+    } catch {
+      return;
+    }
+    if (fresh.length === 0) return;
+    const freshById = new Map<string, any>(fresh.map((m: any) => [m.id, m]));
+    // 再取得した範囲の最古（＝再検証の下限）。
+    const oldestFresh = fresh.reduce((a: any, b: any) => (cmpMsg(a, b) <= 0 ? a : b));
+    setOlderMessages((prev: any[]) => {
+      if (prev.length === 0) return prev;
+      const kept = prev
+        .filter((m: any) => {
+          if (freshById.has(m.id)) return true;
+          // 範囲内（再取得の下限より新しく、最新 50 件の最古より古い）のに再
+          // 取得に無い＝削除・期限切れになったものとして落とす。
+          return !(cmpMsg(m, oldestFresh) > 0 && cmpMsg(m, latestOldest) < 0);
+        })
+        .map((m: any) => freshById.get(m.id) ?? m);
+      // ギャップ等で olderMessages に無かった再取得分も足す（#5 の埋めと同じ）。
+      const keptIds = new Set(kept.map((m: any) => m.id));
+      const extra = fresh.filter((m: any) => !keptIds.has(m.id));
+      if (extra.length === 0 && kept.length === prev.length && kept.every((m, i) => m === prev[i])) return prev;
+      const all = [...kept, ...extra];
+      all.sort(cmpMsg);
+      return all;
+    });
+  }, [otherId]);
+
   const markRead = useCallback(() => {
     if (!otherId || typeof document === "undefined" || document.visibilityState !== "visible") return;
     fetch(`/api/dm/${otherId}/read`, { method: "POST" }).catch(() => {});
+    // 2026-11-26 0541 #6: 既読化したら読み込み済みの古い履歴側も read:true に
+    // 楽観更新する。最新 50 件は SWR 再取得で更新されるが olderMessages は
+    // 再取得されないため、古いコピーの read:false が残ると下の #6 補正 effect
+    // が「まだ未読」と誤認して区切りを動かしてしまう。
+    setOlderMessages((prev) => (prev.some((m: any) => m.senderId === otherId && !m.read) ? prev.map((m: any) => (m.senderId === otherId ? { ...m, read: true } : m)) : prev));
     window.dispatchEvent(new CustomEvent("app:toast-dismiss", { detail: { tag: `dm-${otherId}` } }));
     window.dispatchEvent(new CustomEvent("app:toast-dismiss", { detail: { tag: `missed-${otherId}` } }));
   }, [otherId]);
@@ -409,6 +553,11 @@ export default function DMChatPage() {
         typingTimerRef.current = setTimeout(() => setTyping(false), 2000);
       }
     };
+    // 2026-11-26 0541 #8: ソケット再接続時に読み込み済みの古い履歴も再検証
+    // する。切断中に起きた古いメッセージの編集・削除・リアクションを拾う
+    // ため。最新 50 件は SWR の 30 秒リフレッシュが拾う。
+    const onReconnect = () => { void refreshOlderMessages(); };
+    s.on("connect", onReconnect);
     s.on("dm:new", onNew);
     s.on("dm:reaction", onReaction);
     s.on("dm:edited", onEdited);
@@ -421,6 +570,7 @@ export default function DMChatPage() {
         s.emit("dm:typing", { from: meId, to: otherId, active: false });
       }
       dmTypingActiveRef.current = false;
+      s.off("connect", onReconnect);
       s.off("dm:new", onNew);
       s.off("dm:reaction", onReaction);
       s.off("dm:edited", onEdited);
@@ -428,7 +578,21 @@ export default function DMChatPage() {
       s.off("dm:typing", onTyping);
       if (typingTimerRef.current) clearTimeout(typingTimerRef.current);
     };
-  }, [meId, otherId, mutate, markRead, isNearBottomNow]);
+  }, [meId, otherId, mutate, markRead, isNearBottomNow, refreshOlderMessages]);
+
+  // 2026-11-26 0541 #8: ウィンドウフォーカス／タブ復帰時にも古い履歴を再検
+  // 証する。ソケット再接続だけでは、接続が切れずにフォーカスだけ外れていた
+  // 場合の編集・削除を取りこぼすため。30 秒スロットルは関数内で行う。
+  useEffect(() => {
+    const onFocus = () => { void refreshOlderMessages(); };
+    const onVisible = () => { if (document.visibilityState === "visible") void refreshOlderMessages(); };
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [refreshOlderMessages]);
 
   useEffect(() => {
     if (lastOtherIdRef.current !== otherId) {
@@ -507,8 +671,12 @@ export default function DMChatPage() {
     if (sendingRef.current) return;
     sendingRef.current = true;
     const finalText = runChatCommand(text) ?? text;
-    const notifySendFailed = () => {
-      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "メッセージの送信に失敗しました", kind: "discord" } }));
+    // 2026-11-26 0541 #7 [Low]: 429 以外の失敗もサーバーの理由を出す。
+    // 従来は固定文だけで、ブロック直後・タイムアウト中の失敗で原因が分からな
+    // かった。429 分岐・saveEdit と同じく msg.error を渡す。msg.error が無
+    // ければ従来の固定文にフォールバックする。
+    const notifySendFailed = (message?: string) => {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: message || "メッセージの送信に失敗しました", kind: "discord" } }));
     };
     try {
       const res = await fetch(`/api/dm/${otherId}`, {
@@ -542,7 +710,8 @@ export default function DMChatPage() {
         window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: msg.error || "メッセージの送信間隔が短すぎます", kind: "discord" } }));
       } else {
         // 429 以外の失敗も無言にしない (入力は残し、再送できるようにする)。
-        notifySendFailed();
+        // 2026-11-26 0541 #7: サーバーの理由 (msg.error) をトーストに出す。
+        notifySendFailed((msg as any)?.error);
       }
     } catch {
       notifySendFailed();
@@ -680,6 +849,20 @@ export default function DMChatPage() {
         });
         return all;
       });
+      // 2026-11-26 0541 #5: around 窓の最新が最新 50 件の最古より古ければ、
+      // その間が未読込のギャップになる。記録して新しい方から自動で埋める
+      // （埋まらなかった場合はギャップ境界に手動ボタンが出る）。
+      const aroundNewest = around[around.length - 1];
+      const latestOldest = safeMessages[0];
+      if (latestOldest && aroundNewest) {
+        const aroundTime = new Date(aroundNewest.createdAt).getTime();
+        const latestTime = new Date(latestOldest.createdAt).getTime();
+        if (aroundTime < latestTime || (aroundTime === latestTime && aroundNewest.id < latestOldest.id)) {
+          const knownIds = new Set<string>([...olderMessages.map((m: any) => m.id), ...around.map((m: any) => m.id)]);
+          setHistoryGap({ boundaryId: latestOldest.id, boundaryCreatedAt: latestOldest.createdAt });
+          void fillHistoryGap({ id: latestOldest.id, createdAt: latestOldest.createdAt }, knownIds);
+        }
+      }
       // 描画を待ってからスクロールする。
       requestAnimationFrame(() => requestAnimationFrame(() => { scrollToTarget(); }));
     } catch {
@@ -764,15 +947,37 @@ export default function DMChatPage() {
     return out;
   }, [olderMessages, safeMessages, isIncomingPending, isExpired]);
 
+  // 2026-11-26 0541 #6 [Low]: 未読 50 件超のとき「新着メッセージ」区切りが
+  // ずれる問題の補正。最初の取得は最新 50 件だけから firstUnreadId を取る
+  // ため、未読 60 件だと 11 件目に区切りが付く。loadMoreHistory／jumpToReply
+  // で古い履歴が増えたら、allMessages 全体から最古の未読を取り直し、より古
+  // い未読が見つかったときだけ区切りを上に動かす（新しい方へは動かさない。
+  // markRead が olderMessages も read:true に楽観更新するため、既読済みの
+  // 古いコピーを未読と誤認しない）。
+  useEffect(() => {
+    if (!otherId || unreadCapturedFor.current !== otherId) return;
+    const idx = allMessages.findIndex((m: any) => m.senderId === otherId && !m.read);
+    if (idx === -1) return;
+    if (firstUnreadId === null) {
+      setFirstUnreadId(allMessages[idx].id);
+      return;
+    }
+    const curIdx = allMessages.findIndex((m: any) => m.id === firstUnreadId);
+    if (curIdx === -1 || idx < curIdx) setFirstUnreadId(allMessages[idx].id);
+  }, [allMessages, otherId, firstUnreadId]);
+
   // メッセージと通話ログ(不在着信含む)を1つの時系列に統合して表示する
   const timeline = useMemo(() => {
     const msgItems = allMessages.map((m: any) => ({ type: "message" as const, id: m.id, time: m.createdAt, data: m }));
     // 2026-11-24 0541 #2: 承認前の会話では本文と同じく通話ログも描画しない
     // (allMessages が [] を返す二重の防壁と対になる。call GET 側に申請ゲートは
     // 無いためクライアント側で抑制する)。
-    const callItems = isIncomingPending ? [] : (Array.isArray(callLogs) ? callLogs : []).map((c: any) => ({ type: "call" as const, id: `call-${c.id}`, time: c.startedAt, data: c }));
+    // 2026-11-26 0541 #4: ブロック時も同じく通話ログを描画しない。履歴 GET が
+    // 403（messagesBlocked）のとき本文は隠れるのに、call GET にブロック確認が
+    // 無いため通話ログだけが残ってしまっていた。承認前と同様に画面側で抑制する。
+    const callItems = isIncomingPending || messagesBlocked ? [] : (Array.isArray(callLogs) ? callLogs : []).map((c: any) => ({ type: "call" as const, id: `call-${c.id}`, time: c.startedAt, data: c }));
     return [...msgItems, ...callItems].sort((a, b) => new Date(a.time).getTime() - new Date(b.time).getTime());
-  }, [allMessages, callLogs, isIncomingPending]);
+  }, [allMessages, callLogs, isIncomingPending, messagesBlocked]);
 
   let lastReadMineId: string | null = null;
   allMessages.forEach((m: any) => {
@@ -1051,6 +1256,20 @@ export default function DMChatPage() {
 
             return (
               <div key={m.id}>
+                {/* 2026-11-26 0541 #5: ギャップが残っているとき（自動埋めの失敗・
+                    上限到達時）は、ギャップ境界（最新 50 件の最古）の直上に手動の
+                    読み込みボタンを出す。自動埋めが成功すれば historyGap が消え、
+                    このボタンは出ない。 */}
+                {historyGap?.boundaryId === m.id && (
+                  <button
+                    type="button"
+                    className="load-more-history"
+                    onClick={() => void fillHistoryGap({ id: historyGap.boundaryId, createdAt: historyGap.boundaryCreatedAt }, new Set(olderMessages.map((mm: any) => mm.id)))}
+                    disabled={fillingGap}
+                  >
+                    {fillingGap ? "読み込み中…" : "間のメッセージを読み込む"}
+                  </button>
+                )}
                 {showDateDivider && (
                   <div className="discord-day-divider">
                     <span>{formatDayDivider(m.createdAt)}</span>

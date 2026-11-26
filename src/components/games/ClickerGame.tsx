@@ -82,6 +82,15 @@ import {
   type ResearchItem,
   type SynergyUpgrade,
 } from "@/lib/clickerContent";
+/** 裏技 C1/C2（Team C）：777回目のクリック／コンボ111。判定は純粋関数に寄せてある。 */
+import {
+  CLICKER_SECRET_HINT,
+  checkLuckySeven,
+  checkRepeatingCombo,
+  luckySevenReward,
+  markLuckySevenClaimed,
+  repeatingComboBonus,
+} from "@/lib/clickerSecrets";
 import { BarChart3, ChevronDown, ChevronRight, Coins, Crown, FlaskConical, Flame, Gift, Lock, Maximize, Minimize, MousePointerClick, RotateCcw, Sparkles, Sprout, Star, Target, Timer, TrendingUp, Trophy, Wrench } from "lucide-react";
 
 const SAVE_KEY = "xcord.clicker.save";
@@ -1367,6 +1376,10 @@ export default function ClickerGame() {
   const comboBoostUntilRef = useRef(0);
   /** 今のコンボで到達済みの段階ボーナス (一番高い段階)。コンボが 0 になるとリセット。 */
   const comboTierHitRef = useRef(0);
+  /** 裏技 C1 用：総クリック数を同期的に数える ref（連打でレンダーが追いつかない間も正確に）。 */
+  const totalClicksRef = useRef(0);
+  /** 裏技 C2 用：今の連鎖でゾロ目コンボのボーナスを出したか（連鎖が切れたらリセット）。 */
+  const repeatingComboAwardedRef = useRef(false);
   /** 金の連鎖中 (次の金のボーナスは報酬 1.5 倍)。 */
   const chainRef = useRef(false);
   const soundRef = useRef(true);
@@ -1384,6 +1397,8 @@ export default function ClickerGame() {
 
   useEffect(() => {
     stateRef.current = state;
+    // 裏技 C1 用：セーブ読み込み・転生リセット等で総クリック数が変わったら同期する。
+    totalClicksRef.current = state.totalClicks;
   }, [state]);
 
   useEffect(() => {
@@ -1820,7 +1835,11 @@ export default function ClickerGame() {
       lastClickRef.current = nowMs;
       comboRef.current = newCombo;
       setCombo(newCombo);
-      if (newCombo === 1) comboTierHitRef.current = 0;
+      if (newCombo === 1) {
+        comboTierHitRef.current = 0;
+        // 裏技 C2 用：連鎖が切れたらゾロ目ボーナスの出し済みをリセットする。
+        repeatingComboAwardedRef.current = false;
+      }
       clickTimesRef.current = [...clickTimesRef.current.filter((t) => nowMs - t <= 60_000), nowMs];
       // 勝負中はクリックがゲージになる (行動で結果が決まる)。
       if (wagerRef.current) {
@@ -1862,8 +1881,32 @@ export default function ClickerGame() {
           comboTierHitRef.current = t.at;
         }
       }
+      // 裏技 C1/C2 (Team C)：777回目のクリック／コンボ111。報酬は小さめ・回数制限付き。
+      // 総クリック数は ref で同期的に数える（連打でレンダーが追いつかない間も正確に）。
+      totalClicksRef.current += 1;
+      const newTotalClicks = totalClicksRef.current;
+      let secretBonus = 0;
+      let secretToast = "";
+      if (checkLuckySeven(newTotalClicks)) {
+        const reward = luckySevenReward(perSecondRef.current, stateRef.current.coins);
+        markLuckySevenClaimed();
+        secretBonus += reward;
+        secretToast = `🎰 ラッキーセブン！ +${formatNumber(reward)} コイン！`;
+      }
+      if (checkRepeatingCombo(newCombo) && !repeatingComboAwardedRef.current) {
+        repeatingComboAwardedRef.current = true;
+        const bonus = repeatingComboBonus(power);
+        secretBonus += bonus;
+        secretToast = secretToast
+          ? `${secretToast} 🌀 ゾロ目コンボ！ +${formatNumber(bonus)} コイン！`
+          : `🌀 ゾロ目コンボ！ +${formatNumber(bonus)} コイン！`;
+      }
       if (tierLabel) {
         setToast({ id: Date.now(), text: `🔥 ${tierLabel} ボーナス +${formatNumber(tierBonus)} コイン！` });
+        if (soundRef.current) playChime("milestone", effectsRef.current === "calm");
+      }
+      if (secretToast) {
+        setToast({ id: Date.now(), text: secretToast });
         if (soundRef.current) playChime("milestone", effectsRef.current === "calm");
       }
       if (soundRef.current) {
@@ -1872,10 +1915,10 @@ export default function ClickerGame() {
       }
       setState((s) => ({
         ...s,
-        coins: s.coins + power + tierBonus,
+        coins: s.coins + power + tierBonus + secretBonus,
         totalClicks: s.totalClicks + 1,
-        totalEarned: s.totalEarned + power + tierBonus,
-        totalEarnedRun: s.totalEarnedRun + power + tierBonus,
+        totalEarned: s.totalEarned + power + tierBonus + secretBonus,
+        totalEarnedRun: s.totalEarnedRun + power + tierBonus + secretBonus,
         bestCombo: Math.max(s.bestCombo, newCombo),
         bestClickPower: Math.max(s.bestClickPower, power),
         crits: s.crits + (isCrit ? 1 : 0),
@@ -2703,6 +2746,8 @@ export default function ClickerGame() {
       <div className="rounded-2xl px-3 py-2.5 bg-amber-400/10 border border-amber-400/25 text-xs text-amber-100/90 leading-relaxed">
         <span className="font-bold text-amber-200">遊び方：</span>
         ① コインをクリックして稼ぐ → ② 施設を買うと自動で稼げる → ③ 貯まったら「転生」して、さらに速く稼げる
+        <br />
+        {CLICKER_SECRET_HINT}
       </div>
 
       {/* 金のボーナス出現中バナー (見逃さないように) — 高さを予約しておき、出たり消えたりしても下のコインが上下に動かないようにする */}

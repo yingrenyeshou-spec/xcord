@@ -23,7 +23,9 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   // (二重申請レースで重複した行。承認済みユーザーに stale な審査待ち行が
   // 残ると管理者一覧に並び続ける)。却下時も同様に掃除し、再申請は審査済みの
   // この行を基準に 7 日制限がかかる。
-  const [updated] = await prisma.$transaction([
+  // 2026-11-26 日次 #12: isVerified の付与も同じトランザクションに入れる
+  // (user.update だけ失敗するとバッジなしの承認済み状態になるため)。
+  const ops: any[] = [
     prisma.verificationRequest.update({
       where: { id: params.id },
       data: {
@@ -36,9 +38,10 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     prisma.verificationRequest.deleteMany({
       where: { userId: request.userId, status: "pending", id: { not: params.id } },
     }),
-  ]);
+  ];
   if (action === "approve") {
-    await prisma.user.update({ where: { id: request.userId }, data: { isVerified: true } });
+    ops.push(prisma.user.update({ where: { id: request.userId }, data: { isVerified: true } }));
   }
+  const [updated] = await prisma.$transaction(ops);
   return NextResponse.json(updated);
 }

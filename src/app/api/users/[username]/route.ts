@@ -70,8 +70,24 @@ export async function GET(_: Request, context: { params: Promise<{ username: str
   const isLiveAdmin = session?.user?.isAdmin ? !!(await requireAdminSession()) : false;
   const canViewPosts = !user.isPrivate || isLiveAdmin || meId === user.id || isFollowing;
 
+  // 2026-11-26 日次 Team C #4: ブロックされた相手にはプロフィール上部
+  // (bio・誕生日・SNS・場所) を返さない。投稿だけ隠れても bio 等が丸見えでは
+  // ブロックの意味が半減するため。表示名・ユーザー名・アバター・作成日・
+  // フォロー数などはそのまま返す。
+  const visibleUser = blockedByThem
+    ? {
+        ...user,
+        bio: null,
+        location: null,
+        website: null,
+        birthday: null,
+        xHandle: null,
+        instagramHandle: null,
+      }
+    : user;
+
   return NextResponse.json({
-    ...user,
+    ...visibleUser,
     isFollowing,
     followRequested,
     isBlocked,

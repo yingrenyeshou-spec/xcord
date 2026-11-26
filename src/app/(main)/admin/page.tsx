@@ -25,7 +25,18 @@ export default function AdminPage() {
   const { data: session, status } = useSession();
   const { data: tickets, error: ticketsError, mutate } = useSWR("/api/support", fetcher);
   const [expanded, setExpanded] = useState<string | null>(null);
-  const [newPw, setNewPw] = useState("");
+  // 2026-11-26 日次 #10: 一時パスワードはチケット ID ごとに持つ (単一 state
+  // では別チケットを開いたときにも入力値が残り、誤ったチケットでリセットする恐れがある)。
+  const [newPwByTicket, setNewPwByTicket] = useState<Record<string, string>>({});
+  // 2026-11-26 日次 #13: 審査・通報解決の処理中ガード (連打で成功メッセージが
+  // 2回目の 400 エラーで上書きされるのを防ぐ。同ページの broadcasting /
+  // publishingNow と同じパターン)。
+  const [reviewingId, setReviewingId] = useState<string | null>(null);
+  const [resolvingReportId, setResolvingReportId] = useState<string | null>(null);
+  // 2026-11-26 日次 #6: 却下理由の入力欄。却下ボタンを押した申請の ID を保持し、
+  // 理由を note として API へ送る (API は body.note を adminNote に保存済み)。
+  const [rejectingId, setRejectingId] = useState<string | null>(null);
+  const [rejectNote, setRejectNote] = useState("");
   const [msg, setMsg] = useState("");
   const [q, setQ] = useState("");
   const { data: users, error: usersError, mutate: mutateUsers } = useSWR(`/api/admin/users${q ? `?q=${encodeURIComponent(q)}` : ""}`, fetcher);
@@ -37,29 +48,41 @@ export default function AdminPage() {
   const { data: verificationRequests, error: verificationError, mutate: mutateVerification } = useSWR("/api/admin/verification-requests", fetcher);
   const pendingVerification: any[] = (verificationRequests || []).filter((r: any) => r.status === "pending");
   const reviewedVerification: any[] = (verificationRequests || []).filter((r: any) => r.status !== "pending");
-  const reviewVerification = async (id: string, action: "approve" | "reject") => {
-    const res = await fetch(`/api/admin/verification-requests/${id}/review`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action }),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (res.ok) {
-      setMsg(action === "approve" ? "認証バッジを付与しました。" : "申請を却下しました。");
-      mutateVerification();
-    } else setMsg(data.error || "審査に失敗しました");
+  const reviewVerification = async (id: string, action: "approve" | "reject", note?: string) => {
+    if (reviewingId) return;
+    setReviewingId(id);
+    try {
+      const res = await fetch(`/api/admin/verification-requests/${id}/review`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action, ...(note !== undefined ? { note } : {}) }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        setMsg(action === "approve" ? "認証バッジを付与しました。" : "申請を却下しました。");
+        mutateVerification();
+      } else setMsg(data.error || "審査に失敗しました");
+    } finally {
+      setReviewingId(null);
+    }
   };
   const resolveReport = async (id: string, action: "dismiss" | "remove") => {
-    const res = await fetch(`/api/admin/reports/${id}/resolve`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action }),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (res.ok) {
-      setMsg(action === "remove" ? "通報対象を削除しました。" : "通報を対応済みにしました。");
-      mutateReports();
-    } else setMsg(data.error || "対応に失敗しました");
+    if (resolvingReportId) return;
+    setResolvingReportId(id);
+    try {
+      const res = await fetch(`/api/admin/reports/${id}/resolve`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        setMsg(action === "remove" ? "通報対象を削除しました。" : "通報を対応済みにしました。");
+        mutateReports();
+      } else setMsg(data.error || "対応に失敗しました");
+    } finally {
+      setResolvingReportId(null);
+    }
   };
   const [updateNoteText, setUpdateNoteText] = useState("");
   const [publishingNow, setPublishingNow] = useState(false);
@@ -98,21 +121,26 @@ export default function AdminPage() {
   }
 
   const resolve = async (id: string) => {
-    if (newPw.length < 6) {
+    const pw = newPwByTicket[id] || "";
+    if (pw.length < 6) {
       setMsg("6文字以上");
       return;
     }
     const res = await fetch(`/api/support/${id}/resolve`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ newPassword: newPw }),
+      body: JSON.stringify({ newPassword: pw }),
     });
     const data = await res.json();
     if (res.ok) {
       // C1: API は平文パスワードを返さなくなった。入力した一時パスワードは
       // この画面にしかないため、チケットの連絡先情報の手段でユーザーへ伝える。
       setMsg("パスワードをリセットしました。入力した一時パスワードをユーザーへお伝えください。");
-      setNewPw("");
+      setNewPwByTicket((prev) => {
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
       mutate();
     } else setMsg(data.error);
   };
@@ -178,6 +206,8 @@ export default function AdminPage() {
       return;
     }
     setUpdateNoteText("");
+    setExtraNotes([]);
+    setNotesNextCursor(undefined);
     mutateUpdateNotes();
   };
 
@@ -188,11 +218,37 @@ export default function AdminPage() {
       setMsg(data.error || "削除に失敗しました");
       return;
     }
+    setExtraNotes([]);
+    setNotesNextCursor(undefined);
     mutateUpdateNotes();
   };
 
-  const pendingUpdateNotes = (updateNotes || []).filter((n: any) => !n.postedAt);
-  const postedUpdateNotes = (updateNotes || []).filter((n: any) => n.postedAt).slice(0, 5);
+  // 2026-11-26 日次 #11: GET は { notes, nextCursor } を返す。未投稿メモが
+  // 先に並ぶため、50 件を超えた分は「もっと見る」でカーソルを辿って読む。
+  const notesList: any[] = updateNotes?.notes || [];
+  const [extraNotes, setExtraNotes] = useState<any[]>([]);
+  const [notesNextCursor, setNotesNextCursor] = useState<string | null | undefined>(undefined);
+  const [loadingMoreNotes, setLoadingMoreNotes] = useState(false);
+  const allUpdateNotes = [...notesList, ...extraNotes];
+  const updateNotesNextCursor = notesNextCursor !== undefined ? notesNextCursor : updateNotes?.nextCursor ?? null;
+  const loadMoreNotes = async () => {
+    if (!updateNotesNextCursor || loadingMoreNotes) return;
+    setLoadingMoreNotes(true);
+    try {
+      const r = await fetch(`/api/admin/update-notes?cursor=${encodeURIComponent(updateNotesNextCursor)}`);
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(data.error || "読み込みに失敗しました");
+      setExtraNotes((prev) => [...prev, ...(data.notes || [])]);
+      setNotesNextCursor(data.nextCursor ?? null);
+    } catch (e) {
+      setMsg(e instanceof Error ? e.message : "読み込みに失敗しました");
+    } finally {
+      setLoadingMoreNotes(false);
+    }
+  };
+
+  const pendingUpdateNotes = allUpdateNotes.filter((n: any) => !n.postedAt);
+  const postedUpdateNotes = allUpdateNotes.filter((n: any) => n.postedAt).slice(0, 5);
 
   return (
     <div className="flex-1 overflow-y-auto p-6 max-w-5xl mx-auto w-full space-y-6">
@@ -227,9 +283,9 @@ export default function AdminPage() {
               <div className="text-xs text-muted">通報者: @{r.reporter?.username}</div>
               <div className="flex gap-2 pt-1">
                 {(r.targetType === "post" || r.targetType === "channel_message") && (
-                  <button className="btn-ghost border border-app text-sm text-red-400" onClick={() => { if (confirm("通報対象を削除しますか？")) resolveReport(r.id, "remove"); }}>対象を削除</button>
+                  <button className="btn-ghost border border-app text-sm text-red-400" disabled={resolvingReportId === r.id} onClick={() => { if (confirm("通報対象を削除しますか？")) resolveReport(r.id, "remove"); }}>{resolvingReportId === r.id ? "処理中..." : "対象を削除"}</button>
                 )}
-                <button className="btn-ghost border border-app text-sm" onClick={() => resolveReport(r.id, "dismiss")}>問題なしとして閉じる</button>
+                <button className="btn-ghost border border-app text-sm" disabled={resolvingReportId === r.id} onClick={() => resolveReport(r.id, "dismiss")}>{resolvingReportId === r.id ? "処理中..." : "問題なしとして閉じる"}</button>
               </div>
             </div>
           ))
@@ -252,9 +308,32 @@ export default function AdminPage() {
               {r.user?.bio && <div className="text-sm text-muted break-words">{r.user.bio}</div>}
               <div className="text-sm break-words">申請理由：{r.reason}</div>
               <div className="flex gap-2 pt-1">
-                <button className="btn text-sm" onClick={() => reviewVerification(r.id, "approve")}>承認する</button>
-                <button className="btn-ghost border border-app text-sm text-red-400" onClick={() => { if (confirm("この申請を却下しますか？")) reviewVerification(r.id, "reject"); }}>却下する</button>
+                <button className="btn text-sm" disabled={reviewingId === r.id} onClick={() => { if (confirm("この申請を承認しますか？")) reviewVerification(r.id, "approve"); }}>{reviewingId === r.id ? "処理中..." : "承認する"}</button>
+                <button className="btn-ghost border border-app text-sm text-red-400" disabled={reviewingId === r.id} onClick={() => { setRejectingId(r.id); setRejectNote(""); }}>却下する</button>
               </div>
+              {/* 2026-11-26 日次 #6: 却下時に理由入力欄を出し、note として送る。
+                  理由は申請者の却下カードに表示される (adminNote)。 */}
+              {rejectingId === r.id && (
+                <div className="space-y-2 pt-1">
+                  <textarea
+                    className="input min-h-[64px]"
+                    maxLength={500}
+                    placeholder="却下理由（申請者に表示されます）"
+                    value={rejectNote}
+                    onChange={(e) => setRejectNote(e.target.value)}
+                  />
+                  <div className="flex gap-2">
+                    <button
+                      className="btn-ghost border border-app text-sm text-red-400"
+                      disabled={reviewingId === r.id}
+                      onClick={() => { if (confirm("この申請を却下しますか？")) { reviewVerification(r.id, "reject", rejectNote.trim()); setRejectingId(null); } }}
+                    >
+                      {reviewingId === r.id ? "処理中..." : "却下を確定する"}
+                    </button>
+                    <button className="btn-ghost border border-app text-sm" onClick={() => setRejectingId(null)}>キャンセル</button>
+                  </div>
+                </div>
+              )}
             </div>
           ))
         )}
@@ -348,6 +427,13 @@ export default function AdminPage() {
             ))}
           </div>
         )}
+        {updateNotesNextCursor && (
+          <div className="flex justify-center">
+            <button className="btn-ghost border border-app text-sm" disabled={loadingMoreNotes} onClick={loadMoreNotes}>
+              {loadingMoreNotes ? "読み込み中..." : "もっと見る（古いメモを表示）"}
+            </button>
+          </div>
+        )}
       </section>
 
       <section className="card space-y-3">
@@ -425,7 +511,7 @@ export default function AdminPage() {
                     <div className="flex gap-2 items-end">
                       <div className="flex-1">
                         <label className="text-sm text-muted">新しい一時パスワード</label>
-                        <input className="input" value={newPw} onChange={(e) => setNewPw(e.target.value)} placeholder="例: temp1234" />
+                        <input className="input" value={newPwByTicket[t.id] || ""} onChange={(e) => setNewPwByTicket((prev) => ({ ...prev, [t.id]: e.target.value }))} placeholder="例: temp1234" />
                       </div>
                       <button className="btn" onClick={() => resolve(t.id)}>リセット実行</button>
                     </div>

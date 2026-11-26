@@ -379,9 +379,6 @@ export async function startOutgoingCall(toUserId: string, toName: string, video:
     window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "通話中です。現在の通話を終了してから発信してください", kind: "discord" } }));
     return activeCallIdForGuard;
   }
-  // 2026-11-22 1341 #1: 発信時もボイスチャンネル参加中なら先に抜ける。
-  // 抜けずに発信すると acceptCall 側と同じく両方のマイクが生きる。
-  window.dispatchEvent(new CustomEvent("app:voice-leave"));
   let callId = existingCallId || "";
   if (!callId) {
     // サーバー側で DMCallLog を事前作成し、その id を callId として使う。
@@ -423,6 +420,14 @@ export async function startOutgoingCall(toUserId: string, toName: string, video:
     }
   }
   if (!callId) callId = [myUserId, toUserId].sort().join("-") + "-" + Date.now();
+  // 2026-11-22 1341 #1: 発信時もボイスチャンネル参加中なら抜ける。
+  // 抜けずに発信すると acceptCall 側と同じく両方のマイクが生きる。
+  // 2026-11-26 0541 #3 [Low]: 退出は POST 成功後 (callId 確定後) に移した。
+  // 以前は POST の前に抜けていたため、POST が 403/429/500/通信失敗で
+  // throw すると通話は始まっていないのにボイスチャンネルから無言で
+  // 抜けてしまっていた。existingCallId 付きの DM画面経路は POST 済みの
+  // ため従来どおりここで抜ける (呼び出し方の変更なし)。
+  window.dispatchEvent(new CustomEvent("app:voice-leave"));
   getSocket().emit("call:invite", { to: toUserId, callId, video });
   window.dispatchEvent(new CustomEvent("app:start-call", { detail: { callId, partnerUserId: toUserId, partnerName: toName, video } }));
   return callId;

@@ -19,9 +19,22 @@ import { loadFighterKeyConfig, saveFighterKeyConfig, allFighterKeyCodes, keyCode
 import {
   CHARACTER_LIST, CHAR_SERIES, cpuNumberLabel, getCharacter, VICTORY_POSES, type CharacterId, type CharPalette, type HitEffect,
 } from "@/lib/fighterCharacters";
+/** 裏技 S1/S2（Team C）：虹パレット／無傷の勝者。表示のみ。エンジン不変。 */
+import {
+  FIGHTER_SECRET_HINT,
+  FIGHTER_SECRET_TAP_COUNT,
+  FIGHTER_SECRET_TITLE,
+  SECRET_PALETTE,
+  isPerfectWin,
+  isRainbowPaletteUnlocked,
+  nextSecretTap,
+  unlockRainbowPalette,
+  type SecretTapState,
+} from "@/lib/fighterSecrets";
 import { ALL_BGM_SONGS, getIllitPlayerState, notifyIllitBgmChanged, setIllitBgmSong } from "@/lib/illitBgm";
 import { interpAttackPose, interpStatePose, interpThrowPose, THROW_RELEASE_F } from "@/lib/fighterKeyframes";
 import { FIGHTER_STAGE_MODE_LABELS, loadFighterRulesets, saveFighterRulesets, type FighterRuleset, type FighterStageMode } from "@/lib/fighterNet";
+import { fighterGradeFilter, fighterGroundShadowAlpha } from "@/lib/fighterGrade";
 import { FighterRenderer3D, poseHeightFactor, drawZoomBurst, type Fighter3DInput } from "@/lib/fighterRenderer3d";
 import { reportGameResult } from "@/lib/gameStats";
 import { loadKoStars, recordMatchKoStars, koStarsShown } from "@/lib/fighterKoStars";
@@ -3498,7 +3511,11 @@ const FALLBACK_PALETTES: CharPalette[] = [
   { name: "カラー7", filter: "hue-rotate(270deg)", main: "#f72585" },
   { name: "カラー8", filter: "hue-rotate(320deg)", main: "#ff758f" },
 ];
-function palettesOf(charId: CharacterId): CharPalette[] { return getCharacter(charId).palettes ?? FALLBACK_PALETTES; }
+function palettesOf(charId: CharacterId): CharPalette[] {
+  const base = getCharacter(charId).palettes ?? FALLBACK_PALETTES;
+  // 裏技 S1 (Team C)：虹パレットを解禁ずみなら 9 色目「虹」を足す（表示のみ。エンジン不変）。
+  return isRainbowPaletteUnlocked() ? [...base, SECRET_PALETTE] : base;
+}
 function paletteOf(charId: CharacterId, idx: number): CharPalette {
   const ps = palettesOf(charId);
   return ps[((idx % ps.length) + ps.length) % ps.length] ?? ps[0] ?? FALLBACK_PALETTES[0]!;
@@ -3528,7 +3545,7 @@ let FRAME_CACHE_FRAME_COUNT = 0;
 // pin は直近 4 キャラ分までに絞る (framePinChar)。対戦人数の上限が 4 人
 // のため、それ以上古いキャラの pin は外して追放対象に戻す。
 const FRAME_PINNED_MOVES = new Set<string>();
-const FRAME_PINNED_STATE_MOVES = ["idle", "walk", "run", "dash"];
+const FRAME_PINNED_STATE_MOVES = ["idle", "walk", "run", "dash", "airdrift", "fullhop"];
 const FRAME_PINNED_CHAR_ORDER: CharacterId[] = [];
 function framePinChar(charId: CharacterId): void {
   if (!FRAME_PINNED_CHAR_ORDER.includes(charId)) FRAME_PINNED_CHAR_ORDER.push(charId);
@@ -4131,7 +4148,7 @@ function fighterFramePoseFor(f: MatchState["fighters"][number]): string | null {
 // 数 KB のため全技分を読んでも軽い。各技の本体は先頭 6 コマだけ先に読み、
 // 残りはバックグラウンドで 12 コマずつ段階取得する (間引きではなく順序
 // 変更。platdrop 208F / dash 173F / airdrift 125F の動画ダンプを一気に
-// 読まないため)。頻出の基本状態 (idle/walk/run/dash) は pin して追放しない。
+// 読まないため)。頻出の基本状態 (idle/walk/run/dash/airdrift/fullhop) は pin して追放しない。
 // キャラ選択の確定時点でも呼ぶ (FighterGame の select 時 effect、
 // FighterOnline の selectOnlineChar)。試合開始時の 3.2 秒カウントダウン
 // だけでは全技の先頭コマを読み切れないため。
@@ -5962,6 +5979,12 @@ function RankLaurel({ rank }: { rank: number }) {
 }
 function drawStage(ctx: CanvasRenderingContext2D, stageId: string, t: number, platforms?: StagePlatform[], camX: number = STAGE_W / 2, camY: number = 340, form?: string | null, acidY?: number, info?: StageBackdropInfo | null) {
   const stage = getStage(stageId);
+  // 色味・CGラウンド: 暗いステージの背景持ち上げ（fix-check ハーネスが drawStage を
+  // 単体で抜き出すため、テーブルは関数内に閉じる。外部 import・モジュール変数への
+  // 参照はここに入れないこと）。
+  const SKY_LIFT: Record<string, number> = { final: 1.15, stadium: 1.13, skyline: 1.09, forge: 1.08 };
+  const VILLAGE_SKY_LIFT: Record<string, number> = { day: 1.0, dawn: 1.0, dusk: 1.0, night: 1.13 };
+  const skyLift = stageId === "village" ? (VILLAGE_SKY_LIFT[villageTimeBand()] ?? 1.0) : (SKY_LIFT[stageId] ?? 1.0);
   // 動く足場は state.platforms (ライブ位置) を描く。未対応の古い状態では静的レイアウトにフォールバック。
   const live = platforms ?? stage.platforms;
   ctx.save();
@@ -6039,9 +6062,16 @@ function drawStage(ctx: CanvasRenderingContext2D, stageId: string, t: number, pl
   // 背景全体を少し暗くしてファイターを浮かせる (足場はこの後に描くので影響しない)。
   // 奥行き: 遠い空は薄く霞ませ、近い下部は少し濃くする (遠近感)。やりすぎない濃さに留める。
   const depth = ctx.createLinearGradient(0, -400, 0, STAGE_H + 800);
-  depth.addColorStop(0, "rgba(200,220,255,0.10)");
-  depth.addColorStop(0.45, "rgba(8,6,20,0.10)");
-  depth.addColorStop(1, "rgba(8,6,20,0.30)");
+  if (stage.theme === "dusk" || stage.theme === "ember") {
+    // 色味・CGラウンド: 暗いステージは遠景の霞みを強め、下部の暗転を弱めて足元を見やすくする。
+    depth.addColorStop(0, "rgba(200,220,255,0.16)");
+    depth.addColorStop(0.45, "rgba(8,6,20,0.10)");
+    depth.addColorStop(1, "rgba(8,6,20,0.18)");
+  } else {
+    depth.addColorStop(0, "rgba(200,220,255,0.10)");
+    depth.addColorStop(0.45, "rgba(8,6,20,0.10)");
+    depth.addColorStop(1, "rgba(8,6,20,0.30)");
+  }
   ctx.fillStyle = depth;
   ctx.fillRect(-500, -400, STAGE_W + 1000, STAGE_H + 800);
   };
@@ -6051,7 +6081,9 @@ function drawStage(ctx: CanvasRenderingContext2D, stageId: string, t: number, pl
   const holder = ctx as unknown as { __stageBgCache?: StageBgCacheEntry };
   const canCache = typeof document !== "undefined" && ctx.canvas != null && typeof ctx.drawImage === "function";
   if (!canCache) {
+    if (skyLift !== 1) ctx.filter = `brightness(${skyLift})`;
     drawSky(ctx);
+    if (skyLift !== 1) ctx.filter = "none";
   } else {
     const scale = Math.max(0.1, ctx.canvas.width / STAGE_W);
     const cached = holder.__stageBgCache;
@@ -6070,16 +6102,22 @@ function drawStage(ctx: CanvasRenderingContext2D, stageId: string, t: number, pl
       if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
       const bctx = canvas.getContext("2d");
       if (!bctx) {
+        if (skyLift !== 1) ctx.filter = `brightness(${skyLift})`;
         drawSky(ctx);
+        if (skyLift !== 1) ctx.filter = "none";
       } else {
         // キャッシュはカメラ中心 (camX, camY) を中心とする 1280x720 のワールド窓。
         bctx.setTransform(scale, 0, 0, scale, scale * (STAGE_W / 2 - camX), scale * (STAGE_H / 2 - camY));
         drawSky(bctx);
         holder.__stageBgCache = { canvas, stageId, t, camX, camY, scale };
+        if (skyLift !== 1) ctx.filter = `brightness(${skyLift})`;
         ctx.drawImage(canvas, camX - STAGE_W / 2, camY - STAGE_H / 2, STAGE_W, STAGE_H);
+        if (skyLift !== 1) ctx.filter = "none";
       }
     } else {
+      if (skyLift !== 1) ctx.filter = `brightness(${skyLift})`;
       ctx.drawImage(cached.canvas, camX - STAGE_W / 2, camY - STAGE_H / 2, STAGE_W, STAGE_H);
+      if (skyLift !== 1) ctx.filter = "none";
     }
   }
 
@@ -9527,7 +9565,7 @@ function detectReflectFlash(m: MatchState) {
 // (白く光らない)。高く飛ぶほど小さく・薄く、着地近くでは大きく・濃い。
 // ステージ外 (真下に足場がない) には出さない。platforms が無いときは
 // 足元にだけ出す (旧仕様と同じ見た目)。
-function drawFighterShadow(ctx: CanvasRenderingContext2D, f: MatchState["fighters"][number], platforms?: StagePlatform[]): void {
+function drawFighterShadow(ctx: CanvasRenderingContext2D, f: MatchState["fighters"][number], platforms?: StagePlatform[], shadowAlpha = 0.32): void {
   const cx = f.x + f.w / 2;
   const feetY = f.y + f.h;
   let surfaceY: number | null = null;
@@ -9548,11 +9586,19 @@ function drawFighterShadow(ctx: CanvasRenderingContext2D, f: MatchState["fighter
   if (h > 700) return;
   const t = Math.min(1, h / 550);
   const scale = 1 - 0.6 * t;
-  const alpha = 0.35 * (1 - 0.75 * t);
+  const alpha = shadowAlpha * (1 - 0.75 * t);
+  // 色味・CGラウンド: 平たい楕円ではなく radial-gradient の柔らかい影にする
+  // （CG的なぼかし。中心が濃く縁へ滑らかに消える）。
   ctx.save();
-  ctx.fillStyle = `rgba(0,0,0,${alpha.toFixed(3)})`;
+  ctx.translate(cx, surfaceY + 4);
+  ctx.scale(f.w * 0.68 * scale, 8 * scale);
+  const grad = ctx.createRadialGradient(0, 0, 0, 0, 0, 1);
+  grad.addColorStop(0, `rgba(0,0,0,${alpha.toFixed(3)})`);
+  grad.addColorStop(0.7, `rgba(0,0,0,${(alpha * 0.45).toFixed(3)})`);
+  grad.addColorStop(1, "rgba(0,0,0,0)");
+  ctx.fillStyle = grad;
   ctx.beginPath();
-  ctx.ellipse(cx, surfaceY + 4, f.w * 0.68 * scale, 8 * scale, 0, 0, Math.PI * 2);
+  ctx.arc(0, 0, 1, 0, Math.PI * 2);
   ctx.fill();
   ctx.restore();
 }
@@ -10081,7 +10127,7 @@ function drawInvulnSparkles(ctx: Ctx, f: MatchState["fighters"][number], cx: num
   }
 }
 
-function drawFighter(ctx: Ctx, f: MatchState["fighters"][number], t: number, playerColor: string, other?: MatchState["fighters"][number] | null, platforms?: StagePlatform[], filter?: string, isFirst = false, shocked = false) {
+function drawFighter(ctx: Ctx, f: MatchState["fighters"][number], t: number, playerColor: string, other?: MatchState["fighters"][number] | null, platforms?: StagePlatform[], filter?: string, isFirst = false, shocked = false, stageId?: string) {
   if (f.stocks <= 0) return;
   // 王冠・マントの描画情報 (drawCharacter へ渡す)。マントの揺れは速度・空中・
   // 被弾から決める (走る・跳ぶ・ふっとぶとなびく)。王冠は頭にある間だけ描く。
@@ -10097,7 +10143,8 @@ function drawFighter(ctx: Ctx, f: MatchState["fighters"][number], t: number, pla
     // フレーム絵のポーズ (2D・3D のポーズ別高さ係数用。fighterFrameFor と
     // 同じ分岐でフォルダ名を返す)。
     framePose: fighterFramePoseFor(f) ?? undefined,
-    colorFilter: filter ?? "",
+    // 色味・CGラウンド: キャラ別補正＋ステージ別リフトをパレットの前に合成する。
+    colorFilter: fighterGradeFilter(f.charId, stageId ?? "battlefield", filter, stageId === "village" ? villageTimeBand() : null),
     capeSway: Math.min(9, Math.abs(f.vx) / 55) + (f.grounded ? 0 : 3.5) + (f.hitstun > 0 || f.tumble ? 6 : 0) + (f.attack ? 1.5 : 0),
     heldCrown: f.heldCrownOf != null,
     heldBomb: f.heldBombOf != null,
@@ -10158,7 +10205,9 @@ function drawFighter(ctx: Ctx, f: MatchState["fighters"][number], t: number, pla
   const burySink = buried ? f.h * 0.72 : 0;
   const buryWiggle = buried ? Math.sin(t * 25) * 2.5 : 0;
 
-  drawFighterShadow(ctx, f, platforms);
+  // 色味・CGラウンド: 地面の影αはステージの明るさに連動させる。
+  const shadowAlpha = fighterGroundShadowAlpha(stageId ?? "battlefield", stageId === "village" ? villageTimeBand() : null);
+  drawFighterShadow(ctx, f, platforms, shadowAlpha);
 
   drawFighterConditionBack(ctx, f, cx, cy, t);
   // 受け身のフラッシュ (がけ・壁・天井受け身が決まった瞬間の 0.4 秒)。
@@ -12015,6 +12064,10 @@ export default function FighterGame({ initialMode, onBackToTitle }: FighterGameP
   const [stageForm, setStageForm] = useState<StageForm>("normal");
   const [colP1, setColP1] = useState(0);
   const [colP2, setColP2] = useState(0);
+  /** 裏技 S1 用：虹パレット解禁時のメッセージ。 */
+  const [secretMsg, setSecretMsg] = useState<string | null>(null);
+  /** 裏技 S1 用：同じファイターの連続クリックの状態。 */
+  const secretTapRef = useRef<SecretTapState>(null);
   const [tagP1, setTagP1] = useState("");
   const [tagP2, setTagP2] = useState("");
   // S-CTL1: タップジャンプ・スティック感度 (本家のコントローラー設定)。
@@ -12570,7 +12623,8 @@ export default function FighterGame({ initialMode, onBackToTitle }: FighterGameP
           charId: f.charId, x: f.x, y: f.y + dy, w: f.w, h: f.h, facing: f.facing,
           img, rage: isRaging(f), burySink: f.buried > 0 ? f.h * 0.72 : 0,
           // パレット色 (V-3D2): 2D と同じフィルタを 3D のテクスチャにも掛ける。
-          filter: colFilterRef.current[m.fighters.indexOf(f)] || undefined,
+          // 色味・CGラウンド: キャラ別補正＋ステージ別リフトも同じく合成する。
+          filter: fighterGradeFilter(f.charId, m.stageId, colFilterRef.current[m.fighters.indexOf(f)] || undefined, m.stageId === "village" ? villageTimeBand() : null),
           // ポーズ別高さ係数用 (196Z3 §1.2)。fighterFrameFor が選んだ絵の
           // フォルダ／技キー。img.src は base64 のため判別できないので UI 側で渡す。
           pose: fighterFramePoseFor(f) ?? undefined,
@@ -13010,10 +13064,10 @@ export default function FighterGame({ initialMode, onBackToTitle }: FighterGameP
         if (teammateTranslucentRef.current && isTeammateLocal) {
           ctx.save();
           ctx.globalAlpha = 0.5;
-          drawFighter(ctx, dy !== 0 ? { ...f, y: f.y + dy } : f, m.time, modeRef.current === "cpu" && i === 1 ? "#9ca3af" : PLAYER_COLORS[i], m.fighters[1 - i], m.platforms, colFilterRef.current[i], f.id === firstId, f.id === shockedId);
+          drawFighter(ctx, dy !== 0 ? { ...f, y: f.y + dy } : f, m.time, modeRef.current === "cpu" && i === 1 ? "#9ca3af" : PLAYER_COLORS[i], m.fighters[1 - i], m.platforms, colFilterRef.current[i], f.id === firstId, f.id === shockedId, m.stageId);
           ctx.restore();
         } else {
-          drawFighter(ctx, dy !== 0 ? { ...f, y: f.y + dy } : f, m.time, modeRef.current === "cpu" && i === 1 ? "#9ca3af" : PLAYER_COLORS[i], m.fighters[1 - i], m.platforms, colFilterRef.current[i], f.id === firstId, f.id === shockedId);
+          drawFighter(ctx, dy !== 0 ? { ...f, y: f.y + dy } : f, m.time, modeRef.current === "cpu" && i === 1 ? "#9ca3af" : PLAYER_COLORS[i], m.fighters[1 - i], m.platforms, colFilterRef.current[i], f.id === firstId, f.id === shockedId, m.stageId);
         }
       });
       // V-1706-21: 3D 表示時はファイター本体は 3D で描き済みだが、シールド・
@@ -13046,7 +13100,7 @@ export default function FighterGame({ initialMode, onBackToTitle }: FighterGameP
           const ghostAnim = computeFighterAnim(ghost, m.time);
           ctx.save();
           ctx.globalAlpha = Math.max(0, 0.6 * (1 - dkProg * 0.7));
-          drawCharacter(ctx, dkVictim.charId, dkCine.x, fallY, dkVictim.h, dkVictim.facing, m.time, "idle", ghostAnim);
+          drawCharacter(ctx, dkVictim.charId, dkCine.x, fallY, dkVictim.h, dkVictim.facing, m.time, "idle", ghostAnim, { colorFilter: fighterGradeFilter(dkVictim.charId, m.stageId) });
           ctx.restore();
           // 速度線 (残像の後ろに白い縦線 3 本)
           ctx.save();
@@ -13866,6 +13920,13 @@ export default function FighterGame({ initialMode, onBackToTitle }: FighterGameP
     playSfx("cursor");
     // R-1906-NEW7: セット進行中はキャラ変更不可 (本家通り)。
     if (setActive) return;
+    // 裏技 S1 (Team C)：同じファイターを5回連続クリックすると虹パレットを解禁する。
+    const tap = nextSecretTap(secretTapRef.current, id, Date.now());
+    secretTapRef.current = tap;
+    if (tap && tap.count >= FIGHTER_SECRET_TAP_COUNT && !isRainbowPaletteUnlocked()) {
+      unlockRainbowPalette();
+      setSecretMsg("🌈 隠しカラー「虹」を解禁した！ カラー選択に9色目が増えたよ");
+    }
     // S-SELECT-1: 選び直しの判定はこのモードで表示されている枠だけを見る。
     // 非表示の枠 (cpu/2人対戦時の p3/p4。初期値はランダム) に入っているキャラを
     // 押すと pickSlot が隠し枠へ移動し、枠ボタンが無いため次のクリックが
@@ -14530,6 +14591,11 @@ export default function FighterGame({ initialMode, onBackToTitle }: FighterGameP
                   </>
                 )}
               </div>
+              {/* 裏技 S1 のヒント（回数は書かない）。解禁時はメッセージを出す。 */}
+              <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
+                <span className="text-white/50">{FIGHTER_SECRET_HINT}</span>
+                {secretMsg && <span className="font-black text-amber-300">{secretMsg}</span>}
+              </div>
               <div className="grid grid-cols-5 gap-2">
                 {CHARACTER_LIST.map((ch) => charCell(ch, () => pickChar(ch.id)))}
                 <button
@@ -14981,6 +15047,10 @@ export default function FighterGame({ initialMode, onBackToTitle }: FighterGameP
                         ? `${getCharacter(hud.players[(hud.winner ?? 1) - 1].charId).name} WINS!`
                         : `P${hud.winner} (${getCharacter(hud.players[(hud.winner ?? 1) - 1].charId).name}) WINS!`}
                   </div>
+                  {/* 裏技 S2 (Team C)：勝者が一度もダメージを受けずに勝利したら隠し称号を出す（表示のみ）。 */}
+                  {hud.winner !== 0 && isPerfectWin(hud.players[(hud.winner ?? 1) - 1]?.everDamaged) && (
+                    <div className="fg-fade-up text-amber-300 font-black text-lg">{FIGHTER_SECRET_TITLE}</div>
+                  )}
                   <div className="text-xs font-bold text-white/60">Enter で次へ</div>
                 </>
               )}

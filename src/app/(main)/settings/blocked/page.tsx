@@ -17,7 +17,15 @@ export default function BlockedMutedPage() {
     if (busyUser === username) return;
     setBusyUser(username);
     try {
-      const res = await fetch(`/api/users/${username}/block`, { method: "POST" });
+      // 2026-11-26 日次 #15: 解除は解除専用 action で送る（トグルではない）。
+      // 送信前に一覧を再取得し、既に解除済みなら送らずに一覧だけ更新する。
+      // 一覧が古いままトグルを送ると解除のつもりが再ブロックになるため。
+      const fresh = await fetch("/api/me/blocks").then((r) => r.json()).catch(() => null);
+      if (fresh && Array.isArray(fresh.blocked) && !fresh.blocked.some((u: any) => u.username === username)) {
+        mutate();
+        return;
+      }
+      const res = await fetch(`/api/users/${username}/block`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "unblock" }) });
       const data = await res.json().catch(() => ({}));
       if (res.ok) mutate();
       else alert(data.error || "ブロックの変更に失敗しました");
@@ -29,7 +37,14 @@ export default function BlockedMutedPage() {
     if (busyUser === username) return;
     setBusyUser(username);
     try {
-      const res = await fetch(`/api/users/${username}/mute`, { method: "POST" });
+      // 2026-11-26 日次 #15: 解除は解除専用 action で送る（トグルではない）。
+      // 送信前に一覧を再取得し、既に解除済みなら送らずに一覧だけ更新する。
+      const fresh = await fetch("/api/me/blocks").then((r) => r.json()).catch(() => null);
+      if (fresh && Array.isArray(fresh.muted) && !fresh.muted.some((u: any) => u.username === username)) {
+        mutate();
+        return;
+      }
+      const res = await fetch(`/api/users/${username}/mute`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "unmute" }) });
       const data = await res.json().catch(() => ({}));
       if (res.ok) mutate();
       else alert(data.error || "ミュートの変更に失敗しました");

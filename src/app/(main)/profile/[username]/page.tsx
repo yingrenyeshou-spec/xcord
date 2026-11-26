@@ -230,6 +230,10 @@ export default function ProfilePage() {
   // 2026-11-22 日次 #11: ブロック関係ではフォロー／ベルは API が 403 を返す
   // ため、押せるままにしない。鍵アカ＋未フォローのベルも 403 のため同様。
   const isBlockedRelation = !!(user?.isBlocked || user?.blockedByThem);
+  // 2026-11-26 日次 Team C #23: 鍵アカウントをフォローしていない閲覧者や、
+  // ブロックされた閲覧者はフォロー一覧が 403 になるため、数リンクを押せなくする
+  // (押してから汎用エラーが出るより先に分かるようにする)。
+  const followListDisabled = !isMe && !!user && ((user.isPrivate && !isFollowing) || !!user.blockedByThem);
   const bellUnavailable = isBlockedRelation || (!!user?.isPrivate && !isFollowing);
   const isFriend = !!friendStatus?.isFriend;
   const hasMutualFollow = !!friendStatus?.mutual;
@@ -490,23 +494,38 @@ export default function ProfilePage() {
               <Lock size={14} /> {isFollowRequested ? "フォロー申請中です。承認されると投稿を閲覧できます。" : "このアカウントは鍵アカウントです。フォローすると投稿を閲覧できます。"}
             </div>
           )}
-          {user.bio && <div className="mt-2"><MentionText content={user.bio} /></div>}
-          <ProfileSocialLinks xHandle={user.xHandle} instagramHandle={user.instagramHandle} />
-          {(user.location || user.website || user.birthday) && (
-            <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-sm text-muted">
-              {user.location && <span className="inline-flex items-center gap-1"><MapPin size={14} /> {user.location}</span>}
-              {user.website && safeHref(user.website) && (
-                <a href={safeHref(user.website) as string} {...SAFE_LINK_ATTRS} className="inline-flex items-center gap-1 hover:underline">
-                  <Link2 size={14} /> {user.website.replace(/^https?:\/\//, "")}
-                </a>
+          {/* 2026-11-26 日次 Team C #4: ブロックされた相手には bio・SNS・
+              場所・誕生日を表示しない (API 側でも null 化済みの二重ガード)。 */}
+          {!user.blockedByThem && (
+            <>
+              {user.bio && <div className="mt-2"><MentionText content={user.bio} /></div>}
+              <ProfileSocialLinks xHandle={user.xHandle} instagramHandle={user.instagramHandle} />
+              {(user.location || user.website || user.birthday) && (
+                <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-sm text-muted">
+                  {user.location && <span className="inline-flex items-center gap-1"><MapPin size={14} /> {user.location}</span>}
+                  {user.website && safeHref(user.website) && (
+                    <a href={safeHref(user.website) as string} {...SAFE_LINK_ATTRS} className="inline-flex items-center gap-1 hover:underline">
+                      <Link2 size={14} /> {user.website.replace(/^https?:\/\//, "")}
+                    </a>
+                  )}
+                  {user.birthday && <span className="inline-flex items-center gap-1"><Cake size={14} /> 誕生日: {new Date(user.birthday).getMonth() + 1}月{new Date(user.birthday).getDate()}日</span>}
+                </div>
               )}
-              {user.birthday && <span className="inline-flex items-center gap-1"><Cake size={14} /> 誕生日: {new Date(user.birthday).getMonth() + 1}月{new Date(user.birthday).getDate()}日</span>}
-            </div>
+            </>
           )}
           <div className="mt-1 flex items-center gap-1 text-sm text-muted"><CalendarDays size={14} /> {new Date(user.createdAt).getFullYear()}年{new Date(user.createdAt).getMonth() + 1}月から利用しています</div>
           <div className="profile-stats flex gap-4 mt-4 text-sm flex-wrap">
-            <Link href={`/profile/${user.username}/following`} className="hover:underline"><strong>{user._count.following}</strong> <span className="text-muted">フォロー中</span></Link>
-            <Link href={`/profile/${user.username}/followers`} className="hover:underline"><strong>{user._count.followers}</strong> <span className="text-muted">フォロワー</span></Link>
+            {followListDisabled ? (
+              <>
+                <span className="opacity-50 cursor-not-allowed" title="フォロー一覧を見ることができません"><strong>{user._count.following}</strong> <span className="text-muted">フォロー中</span></span>
+                <span className="opacity-50 cursor-not-allowed" title="フォロー一覧を見ることができません"><strong>{user._count.followers}</strong> <span className="text-muted">フォロワー</span></span>
+              </>
+            ) : (
+              <>
+                <Link href={`/profile/${user.username}/following`} className="hover:underline"><strong>{user._count.following}</strong> <span className="text-muted">フォロー中</span></Link>
+                <Link href={`/profile/${user.username}/followers`} className="hover:underline"><strong>{user._count.followers}</strong> <span className="text-muted">フォロワー</span></Link>
+              </>
+            )}
             <span><strong>{user._count.posts}</strong> <span className="text-muted">投稿</span></span>
           </div>
         </div>

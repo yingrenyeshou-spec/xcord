@@ -71,6 +71,36 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     }
     reacted = true;
   }
-  pushGroupReaction(params.id, { messageId, emoji, reacted, userId });
+  // 2026-11-26 0541 #9: group:reaction も pushGroupMessage と同じ
+  // ユーザー別配信にする。リアクターとブロック関係のあるメンバーへは
+  // 送らない (リアクターの名前・ID がブロックした相手の画面に漏れない
+  // ように)。配信先の決定に失敗したときだけ従来の部屋全体配信に
+  // フォールバックする (リアクション自体は成功させる)。
+  // 上のリアクター↔メッセージ送信者のブロック確認 (403) はそのまま残す。
+  let audience: string[] | undefined;
+  try {
+    const members = await prisma.groupMember.findMany({ where: { conversationId: params.id }, select: { userId: true } });
+    const memberIds = members.map((m) => m.userId);
+    const excluded = new Set<string>();
+    if (memberIds.length > 0) {
+      const blocks = await prisma.block.findMany({
+        where: {
+          OR: [
+            { blockerId: userId, blockedId: { in: memberIds } },
+            { blockerId: { in: memberIds }, blockedId: userId },
+          ],
+        },
+        select: { blockerId: true, blockedId: true },
+      });
+      for (const b of blocks) {
+        excluded.add(b.blockerId === userId ? b.blockedId : b.blockerId);
+      }
+    }
+    audience = memberIds.filter((id) => !excluded.has(id));
+  } catch (e) {
+    console.error("[group reaction] audience lookup failed, falling back to room broadcast", e);
+    audience = undefined;
+  }
+  pushGroupReaction(params.id, { messageId, emoji, reacted, userId }, audience);
   return NextResponse.json({ messageId, emoji, reacted, userId });
 }

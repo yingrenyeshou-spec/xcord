@@ -12,6 +12,13 @@ import {
   Brush, Eraser, PaintBucket, RotateCcw, RotateCw, Trash2,
   Minus, Square, Circle, Pipette, ZoomIn, ZoomOut,
 } from "lucide-react";
+/** 裏技 G2（Team C）：G キーの★スタンプ。 */
+import {
+  GARTIC_STAMP_COLOR,
+  GARTIC_STAMP_SHORTCUT_LABEL,
+  GARTIC_STAMP_WIDTH,
+  starStampPoints,
+} from "@/lib/garticSecrets";
 
 // 本家のパレット 18 色 (black, white, pine, green, gold, yellow,
 // dark gray, silver, burgundy, red, plum, pink, blue, cyan, brown, orange, coral, beige)。
@@ -68,6 +75,8 @@ export default function DrawingCanvas({
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const fillLayerRef = useRef<HTMLCanvasElement | null>(null);
   const strokesRef = useRef<Stroke[]>([]);
+  /** 裏技 G2 用：このターンで★スタンプを押したか（1ターン1回まで。描画ステップごとに再マウントされるため自然にリセットされる）。 */
+  const stampUsedRef = useRef(false);
   const currentRef = useRef<Stroke | null>(null);
   // 2026-11-20 日次スイープ #13: 描画中のポインター ID。2本目の指や
   // 右クリックの pointerdown が進行中のストロークを上書きしないようにする。
@@ -309,6 +318,25 @@ export default function DrawingCanvas({
       const key = e.key.toLowerCase();
       if (key === "b") { e.preventDefault(); setTool("pen"); }
       else if (key === "e") { e.preventDefault(); setTool("eraser"); }
+      else if (key === "g") {
+        // 裏技 G2 (Team C)：G キーで金色の★スタンプを1ターンに1回だけ押せる。
+        // 通常のストロークとして追加するため、元に戻す・提出の扱いは他の線と同じ。
+        if (!stampUsedRef.current) {
+          e.preventDefault();
+          stampUsedRef.current = true;
+          pushHistory();
+          const star: Stroke = {
+            color: GARTIC_STAMP_COLOR,
+            width: GARTIC_STAMP_WIDTH,
+            eraser: false,
+            opacity: 1,
+            points: starStampPoints(CANVAS_W / 2, CANVAS_H / 2),
+          };
+          strokesRef.current = [...strokesRef.current, star];
+          setStrokeCount(strokesRef.current.length);
+          redraw();
+        }
+      }
       else if (key === "1" || key === "2" || key === "3") {
         // G-05 Animation: コマ切替 (1/2/3 キー)。
         if (animationMode) { e.preventDefault(); switchFrame(Number(key) - 1); }
@@ -323,7 +351,7 @@ export default function DrawingCanvas({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [disabled, submitting, undo, redo, animationMode, switchFrame]);
+  }, [disabled, submitting, undo, redo, animationMode, switchFrame, pushHistory, redraw]);
 
   const posFromEvent = (e: React.PointerEvent<HTMLCanvasElement>): Point | null => {
     const canvas = canvasRef.current;
@@ -773,7 +801,7 @@ export default function DrawingCanvas({
 
       <p className="text-xs text-white/70 mt-2">
         塗りつぶしは囲んだところに色がつきます。白紙のままでも提出できます。描いた絵は発表まで他のプレイヤーには見えません。
-        ショートカット: Ctrl+Z 元に戻す / Ctrl+Y やり直す / B ブラシ / E 消しゴム / [ ] 太さ
+        ショートカット: Ctrl+Z 元に戻す / Ctrl+Y やり直す / B ブラシ / E 消しゴム / [ ] 太さ / {GARTIC_STAMP_SHORTCUT_LABEL}
         {animationMode ? " / 1・2・3 コマ切替" : ""}
       </p>
       <button

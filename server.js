@@ -20,6 +20,9 @@ const { getToken } = require("next-auth/jwt");
 const { PrismaClient } = require("@prisma/client");
 const { startExternalBackupWorker } = require("./src/lib/externalBackupWorker");
 const { startBootRecovery } = require("./src/lib/bootRecovery");
+// フォートナイト Plan B：サーバー権威 1v1 オンライン対戦のシミュレーション
+// （2026-11-25・オンライン神改善ラウンド C班）。純粋 JS・依存なし。
+const fortniteOnline = require("./src/lib/fortniteOnlineServer");
 
 const prisma = new PrismaClient();
 
@@ -266,6 +269,52 @@ async function cleanupExpiredDmMessages() {
           // 着信側の未読バッジ (不在着信の件数) を更新させる。
           // PATCH 側は pushUnreadChanged([record.toId], { kind: "dm", partnerId: record.fromId })。
           io.to(`user:${call.toId}`).emit("unread:changed", { kind: "dm", partnerId: call.fromId });
+        }
+      }
+    }
+    // 2026-11-26 0541 #1 [Med]: 幽霊「通話中」ログの掃除。両者が「切る」を
+    // 押さずタブを閉じると誰も PATCH end を送らず、completed＋endedAt 未設定の
+    // ログが残る。findActiveDmCall / POST ガードはそれを 24時間以内の有効な
+    // 通話と扱うため、以後すべての新規発信が 409 になる。
+    // 応答から 10分以上経ったものを終了済み (endedAt を立てる) にする。
+    // ただし通話中の通話 (callRooms に部屋が残っているもの) は対象外にする:
+    // 10分を超える正規の長電話を誤って終わらせると、切断後の再入室が
+    // call:join の endedAt チェックで拒否されてしまうため。
+    // フォールバック callId の通話は DMCallLog が無いのでここでは対象外。
+    const staleActiveCutoff = new Date(now.getTime() - 10 * 60 * 1000);
+    const staleActiveRows = await prisma.dMCallLog.findMany({
+      where: { status: "completed", endedAt: null, answeredAt: { lte: staleActiveCutoff } },
+      select: { id: true, fromId: true, toId: true, video: true, answeredAt: true },
+    });
+    // callRooms はトップレベル (server.js:46) のためこの関数から直接見える。
+    const ghostRows = staleActiveRows.filter((c) => !callRooms.has(c.id));
+    if (ghostRows.length > 0) {
+      // 行ごとに行う (durationSec は answeredAt からの通話時間で決まるため
+      // updateMany の一括 data では付けられない)。幽霊行は稀なので負荷は無視できる。
+      for (const call of ghostRows) {
+        const durationSec = call.answeredAt
+          ? Math.max(0, Math.floor((now.getTime() - call.answeredAt.getTime()) / 1000))
+          : 0;
+        await prisma.dMCallLog.update({
+          where: { id: call.id },
+          data: { endedAt: now, durationSec },
+        }).catch(() => null);
+      }
+      process.stdout.write(`[info] stale completed call logs: ${ghostRows.length} closed (endedAt set)\n`);
+      const io = global._io;
+      if (io) {
+        for (const call of ghostRows) {
+          const payload = {
+            callId: call.id,
+            fromId: call.fromId,
+            toId: call.toId,
+            phase: "end",
+            status: "completed",
+            video: call.video,
+            fromName: null,
+          };
+          io.to(`user:${call.fromId}`).emit("dm:call-log", payload);
+          io.to(`user:${call.toId}`).emit("dm:call-log", payload);
         }
       }
     }
@@ -7696,9 +7745,13 @@ app.prepare().then(() => {
   };
   /** 回避の陳腐化 (本家 §5 / SmashWiki「Spot dodge」「Air dodge」)。
       S-1106-NEW16: 約1秒以内に回避を繰り返すと陳腐化する (旧 2秒)。
-      陳腐化時は総フレームが増え (キャラ別データ dodgeStale)、無敵開始が
-      陳腐化度合いに応じて 1〜3F 遅れる (完全陳腐化で +3F)。無敵窓の長さは
-      変わらないため終了も同じだけ後ろへずれる。空中回避はさらに移動距離が
+      S-2511-NEW11: 陳腐化レベル n = min(5, dodgeStreak-1)。総Fは式で伸びる:
+      その場回避 total = floor(D×(100+6n)/100)+1、fullTotal = round(D_full×(100+6n)/100)
+      (D_full = SPOT_DODGE_FULL_FAF)。前ロール floor+1 (P=0.06n)。後ろロールは FAF 基準の
+      ceil (S-2606-NEW1: total = ceil((D+1)×(100+10n)/100)-1。DrakRoar のマリオ例 FAF 35→53)。
+      無敵開始はその場 floor(3n/5)・ロール floor(4n/5) 遅れ。無敵終了はその場・前ロール -1F、
+      後ろロールは DrakRoar 式の補間 (開始とフレーム数を別々に補間。マリオ 16→14 で全 n≥1 一定)。
+      dodgeStale (キャラ別固定値) は旧式のため不使用。空中回避はさらに移動距離が
       33% 減る (stale)。呼び出し時に連打回数を更新する。
       1906 NEW9: 空中回避の陳腐化では総Fは増えない (本家 SmashWiki「Air dodge」:
       終了ラグは陳腐化で増えない)。その場回避・ロールは総F増加のまま。
@@ -7709,32 +7762,54 @@ app.prepare().then(() => {
       // 方向別空中回避 (本家 §14-8: UFD): 方向によって総Fが大きく違う (マリオ: 下 71F /
       // 上 116F、無方向 52F)。無敵窓は方向別がキャラ別で、無方向とは別
       // (FEEL_COMPLAINTS §3。旧コードは無方向の窓を流用し 8F 長かった)。
-      // 陳腐化の総Fは方向別総Fに無方向の陳腐化ペナルティ (dodgeStale.air - dodges.air[0]) を足す。
       const airDirTotal = kind === "air" && airDir != null ? char.airDodgeDirTotals?.[airDir] : undefined;
       const base = kind === "spot" ? char.dodges.spot : kind === "roll" ? (back ? char.dodges.rollBack : char.dodges.rollFwd) : airDirTotal != null ? [airDirTotal, char.dodges.air[1], char.dodges.air[2]] : char.dodges.air;
-      const staleTotal = kind === "spot" ? char.dodgeStale.spot : kind === "roll" ? (back ? char.dodgeStale.rollBack : char.dodgeStale.rollFwd) : airDirTotal != null ? airDirTotal + (char.dodgeStale.air - char.dodges.air[0]) : char.dodgeStale.air;
       // S-AD4: 方向指定空中回避の無敵窓はキャラ別 (全方向共通)。無方向はキャラ基礎値。
       const dirInv = kind === "air" && airDir != null ? (AIR_DODGE_DIR_INTANGIBLE[f.charId] ?? [3, 21]) : null;
       const invStartBase = dirInv ? dirInv[0] : base[1];
       const invEndBase = dirInv ? dirInv[1] : base[2];
-      // S-SP1: その場回避の全行動用FAF (新鮮時)。陳腐化時は攻撃用・全行動用の両方が +5F。
+      // S-SP1: その場回避の全行動用FAF (新鮮時)。陳腐化時は式で伸ばす (下記)。
       const spotFull = kind === "spot" ? (SPOT_DODGE_FULL_FAF[f.charId] ?? base[0] + 5) : base[0];
       const stale = f.dodgeStreak > 0 && state.fightTime - f.dodgeLastT < 1;
       f.dodgeLastT = state.fightTime;
       if (stale) {
           f.dodgeStreak += 1;
-          // S-1106-NEW16: 無敵開始の遅れは陳腐化度合い (P = 回避ごとに +0.06、
-          // 上限 0.3) に応じて 1〜3F。完全陳腐化 (P=0.3。6回連続) で +3F 遅れる
-          // (本家 SmashWiki「Spot dodge」)。無敵窓の長さは変わらないため、終了も
-          // 同じだけ後ろへずらす (旧は前後 2F ずつ縮めていた)。
-          const staleP = Math.min(0.3, 0.06 * (f.dodgeStreak - 1));
-          const invDelayF = Math.round(staleP * 10);
-          const invStart = invStartBase + invDelayF;
-          // 1906 NEW9: 空中回避は陳腐化でも総Fは新鮮時と同じ (base[0])。
-          // その場回避は攻撃用・全行動用の両方が +5F、ロールは staleTotal のまま。
-          const total = kind === "air" ? base[0] : staleTotal;
-          const fullTotal = kind === "spot" ? staleTotal + 5 : kind === "air" ? base[0] : staleTotal;
-          return { total, fullTotal, invStart, invEnd: invEndBase + invDelayF, stale: true };
+          // S-2511-NEW11: 陳腐化レベル n (1〜5)。整数演算 (100+6n)/100・(100+10n)/100
+          // で float 誤差を回避 (商は整数から 0.01 以上離れているため floor/ceil/round は安全)。
+          const n = Math.min(5, f.dodgeStreak - 1);
+          if (kind === "air") {
+              // 1906 NEW9: 空中回避は陳腐化でも総Fは新鮮時と同じ (base[0])。無敵窓は従来通り。
+              const staleP = Math.min(0.3, 0.06 * n);
+              const invDelayF = Math.round(staleP * 10);
+              return { total: base[0], fullTotal: base[0], invStart: invStartBase + invDelayF, invEnd: invEndBase + invDelayF, stale: true };
+          }
+          if (kind === "spot") {
+              const total = Math.floor((base[0] * (100 + 6 * n)) / 100) + 1;
+              const fullTotal = Math.round((spotFull * (100 + 6 * n)) / 100);
+              const invDelayF = Math.floor((3 * n) / 5);
+              return { total, fullTotal, invStart: invStartBase + invDelayF, invEnd: invEndBase - 1, stale: true };
+          }
+          // ロール (back=true が後ろロール)。前ロールは floor+1、後ろロールは FAF 基準の ceil (S-2606-NEW1)。
+          const rollP = back ? 10 * n : 6 * n;
+          const total = back
+              ? Math.ceil(((base[0] + 1) * (100 + rollP)) / 100) - 1
+              : Math.floor((base[0] * (100 + rollP)) / 100) + 1;
+          const invDelayF = Math.floor((4 * n) / 5);
+          if (back) {
+              // S-2606-NEW1: 後ろロールの無敵終了は DrakRoar 式で補間する。式は開始Fと無敵フレーム数を
+              // 別々に補間する（終了Fを直接補間するのではない）。開始: freshStart + floor(4n/5)
+              // （陳腐化時の開始は +4F）。フレーム数: fresh F 枚から stale F 枚へ floor で補間。
+              // stale F 枚 = ceil(F/2)（SmashWiki「Roll」表の全9群で一致: マリオ 12→6、
+              // フォックス 11→6、サムス 16→8、クッパ 13→7、ベヨネッタ 10→5）。
+              // 終了 = 開始 + フレーム数 - 1。マリオ: 16/14/14/14/14/14（DrakRoar 例と完全一致。
+              // 調査ファイルの「floor(16-2n/5)」は終了Fへの誤適用で、表と式は食い違わない）。
+              // 一律 -2 ではない: フォックス／リトル・マックは終了 13（-1）、サムスは 18/17/17/16/16。
+              const freshFrames = invEndBase - invStartBase + 1;
+              const staleFrames = Math.ceil(freshFrames / 2);
+              const invFrames = Math.floor((freshFrames * 5 + (staleFrames - freshFrames) * n) / 5);
+              return { total, fullTotal: total, invStart: invStartBase + invDelayF, invEnd: invStartBase + invDelayF + invFrames - 1, stale: true };
+          }
+          return { total, fullTotal: total, invStart: invStartBase + invDelayF, invEnd: invEndBase - 1, stale: true };
       }
       f.dodgeStreak = 1;
       return { total: base[0], fullTotal: spotFull, invStart: invStartBase, invEnd: invEndBase, stale: false };
@@ -12754,7 +12829,7 @@ app.prepare().then(() => {
   const THROW_FRAMES = {
       mario: { f: { releaseF: 13, actF: 28, totalF: 28 }, b: { releaseF: 44, actF: 60, totalF: 60 }, u: { releaseF: 18, actF: 40, totalF: 40 }, d: { releaseF: 18, actF: 40, totalF: 40 } },
       link: { f: { releaseF: 13, actF: 38, totalF: 38 }, b: { releaseF: 14, actF: 39, totalF: 39 }, u: { releaseF: 28, actF: 50, totalF: 50 }, d: { releaseF: 24, actF: 49, totalF: 49 } },
-      pikachu: { f: { releaseF: 30, actF: 44, totalF: 44 }, b: { releaseF: 26, actF: 50, totalF: 50 }, u: { releaseF: 16, actF: 36, totalF: 36 }, d: { releaseF: 21, actF: 52, totalF: 52 } }, // 下投げ解放F 29→21 (スクリプト＋DrakRoar。UFD 29 と食い違うため要確認)
+      pikachu: { f: { releaseF: 30, actF: 44, totalF: 44 }, b: { releaseF: 26, actF: 50, totalF: 50 }, u: { releaseF: 16, actF: 36, totalF: 36 }, d: { releaseF: 29, actF: 52, totalF: 52 } }, // 下投げ解放F 21→29 (C-2606-NEW1。UFD 下投げ Hitbox Active 29・総 51・5.0%。旧 21 は DrakRoar 投げ表のスマブラ4値 (21*—44。Ultimate は FAF 52) の流用で陳腐化。21F は第1ヒット (置く叩きつけ) で Ultimate では 0%・発生同Fで消滅 (SmashWiki「Pikachu (SSBU)」)。ふっとばしは 29F のため releaseF=29。actF/totalF 52 は変更なし (UFD 総 51 の FAF 規約))
       kirby: { f: { releaseF: 45, actF: 59, totalF: 59 }, b: { releaseF: 41, actF: 50, totalF: 50 }, u: { releaseF: 51, actF: 87, totalF: 87 }, d: { releaseF: 58, actF: 88, totalF: 88 } }, // 上投げ解放F 58→51 (スクリプト＋DrakRoar。UFD 58 と食い違うため要確認)
       fox: { f: { releaseF: 11, actF: 34, totalF: 34 }, b: { releaseF: 10, actF: 50, totalF: 50 }, u: { releaseF: 7, actF: 50, totalF: 50 }, d: { releaseF: 34, actF: 55, totalF: 55 } },
       krool: { f: { releaseF: 28, actF: 40, totalF: 40 }, b: { releaseF: 32, actF: 63, totalF: 63 }, u: { releaseF: 67, actF: 104, totalF: 104 }, d: { releaseF: 40, actF: 74, totalF: 74 } },
@@ -24089,6 +24164,174 @@ app.prepare().then(() => {
     }
   }, 60 * 1000).unref();
 
+  // ---- フォートナイト Plan B：サーバー権威 1v1 オンライン対戦 (2026-11-25・C班) ----
+  // rhythmVersus と同じ作り：1プロセス内の Map 部屋＋30秒の切断猶予＋
+  // レート制限＋ack。違う点：サーバーが試合そのものを回す
+  // （fortniteOnlineServer.js・20Hzティック）。クライアントは入力だけ送り、
+  // 位置・向き・体力・武器・スコアはすべてサーバーが決め、20Hz の
+  // スナップショット（fortnite:snapshot）で両者へ送る。クライアントから
+  // 送られた位置・体力は一切信用しない（そもそも受け取らない）。
+  // 対象は 1v1 デュエルだけ。大人数・BR・ボイス・観戦は次ラウンド。
+  const fortniteOnlineRooms = new Map();
+  const FORTNITE_ONLINE_DISCONNECT_GRACE_MS = fortniteOnline.DISCONNECT_GRACE_MS;
+  const FORTNITE_ONLINE_IDLE_MS = fortniteOnline.IDLE_MS;
+  // 入力のレート制限（1ソケットあたり秒30回。クライアントは 20Hz で送る）。
+  const FORTNITE_ONLINE_INPUT_RATE_PER_SEC = 30;
+
+  function fortniteOnlineRoomOf(socket) {
+    const id = socket.data ? socket.data.fortniteOnlineRoomId : null;
+    if (!id) return null;
+    return fortniteOnlineRooms.get(id) || null;
+  }
+
+  function fortniteOnlineCleanup(match) {
+    if (!match) return;
+    if (match.disconnectTimers) {
+      if (match.disconnectTimers.host) clearTimeout(match.disconnectTimers.host);
+      if (match.disconnectTimers.guest) clearTimeout(match.disconnectTimers.guest);
+      match.disconnectTimers = { host: null, guest: null };
+    }
+    fortniteOnlineRooms.delete(match.roomId);
+  }
+
+  // 1ティック進めてスナップショットを部屋全員へ送る（20Hz の心臓部）。
+  function fortniteOnlineEmitSnapshot(match) {
+    const events = fortniteOnline.tickOnlineMatch(match, Date.now());
+    const snap = fortniteOnline.onlineSnapshot(match, events);
+    io.to("fortnite:" + match.roomId).emit("fortnite:snapshot", snap);
+    return snap;
+  }
+
+  // 猶予切れ・明示退出による不戦勝。残った側を勝者にして最終スナップ
+  // ショット＋ fortnite:forfeit を送る（残った側は結果画面へ進む）。
+  function fortniteOnlineForfeit(match, goneSlot) {
+    if (!match || match.phase === "ended") return;
+    const winnerSlot = goneSlot === 0 ? 1 : 0;
+    const winner = match.fighters[winnerSlot];
+    match.phase = "ended";
+    match.winnerSlot = winnerSlot;
+    match.winnerId = winner ? winner.id : null;
+    match.endTime = match.time ?? 0;
+    match.endedAt = Date.now();
+    match.events.push({ type: "forfeit", winnerSlot, loserSlot: goneSlot });
+    io.to("fortnite:" + match.roomId).emit("fortnite:forfeit", {
+      roomId: match.roomId,
+      slot: goneSlot,
+      winnerSlot,
+      reason: "disconnect",
+    });
+    const snap = fortniteOnline.onlineSnapshot(match, match.events.splice(0));
+    io.to("fortnite:" + match.roomId).emit("fortnite:snapshot", snap);
+  }
+
+  // 明示的な退出（fortnite:leave / 新しい部屋を作る・入るときの古い部屋
+  // からの退出）。待機中ならホストは部屋ごと消す・ゲストは枠を空ける。
+  // 試合中なら残った側の不戦勝にする。
+  function fortniteOnlineLeaveRoom(socket, match, reason) {
+    const userId = socket.data.userId;
+    const slot = fortniteOnline.slotOf(match, userId);
+    if (slot < 0) return;
+    const key = slot === 0 ? "host" : "guest";
+    if (match.disconnectTimers && match.disconnectTimers[key]) {
+      clearTimeout(match.disconnectTimers[key]);
+      match.disconnectTimers[key] = null;
+    }
+    const me = slot === 0 ? match.host : match.guest;
+    if (me) {
+      me.socketId = null;
+      me.connected = false;
+    }
+    if (socket.data.fortniteOnlineRoomId === match.roomId) socket.data.fortniteOnlineRoomId = null;
+    try { socket.leave("fortnite:" + match.roomId); } catch { /* noop */ }
+    match.lastActive = Date.now();
+    if (reason !== "leave") return;
+    const other = slot === 0 ? match.guest : match.host;
+    if (other && other.socketId) {
+      io.to(other.socketId).emit("fortnite:peer-left", { roomId: match.roomId, slot });
+    }
+    if (match.phase === "waiting") {
+      if (slot === 0) {
+        fortniteOnlineCleanup(match);
+      } else {
+        match.guest = null;
+        match.fighters[1] = null;
+      }
+      return;
+    }
+    if (match.phase !== "ended") fortniteOnlineForfeit(match, slot);
+  }
+
+  // 切断時の処理。ソケットだけ外し、30秒の再参加猶予タイマーを仕掛ける。
+  // 猶予内に同じユーザーが fortnite:join で戻ればタイマーを解除し、相手へ
+  // fortnite:peer-joined を再送する（join 側）。猶予切れで相手へ
+  // fortnite:peer-left を送り、試合中なら不戦勝、待機中ならホストは部屋ごと
+  // 消す・ゲストは枠を空ける。
+  function fortniteOnlineHandleDisconnect(socket, match) {
+    const userId = socket.data.userId;
+    const slot = fortniteOnline.slotOf(match, userId);
+    if (slot < 0) return;
+    const key = slot === 0 ? "host" : "guest";
+    const me = slot === 0 ? match.host : match.guest;
+    if (me) {
+      me.socketId = null;
+      me.connected = false;
+    }
+    if (socket.data.fortniteOnlineRoomId === match.roomId) socket.data.fortniteOnlineRoomId = null;
+    try { socket.leave("fortnite:" + match.roomId); } catch { /* noop */ }
+    match.lastActive = Date.now();
+    if (!match.disconnectTimers) match.disconnectTimers = { host: null, guest: null };
+    if (match.disconnectTimers[key]) clearTimeout(match.disconnectTimers[key]);
+    const other = slot === 0 ? match.guest : match.host;
+    if (other && other.socketId) {
+      io.to(other.socketId).emit("fortnite:peer-left", {
+        roomId: match.roomId,
+        slot,
+        graceMs: FORTNITE_ONLINE_DISCONNECT_GRACE_MS,
+      });
+    }
+    match.disconnectTimers[key] = setTimeout(() => {
+      match.disconnectTimers[key] = null;
+      if (me && me.socketId) return; // 再参加済み
+      if (match.phase === "waiting") {
+        if (slot === 0) {
+          fortniteOnlineCleanup(match);
+        } else {
+          match.guest = null;
+          match.fighters[1] = null;
+        }
+        return;
+      }
+      if (match.phase === "ended") return;
+      fortniteOnlineForfeit(match, slot);
+    }, FORTNITE_ONLINE_DISCONNECT_GRACE_MS);
+    if (match.disconnectTimers[key].unref) match.disconnectTimers[key].unref();
+  }
+
+  // 20Hz のティック＋放置掃除（全オンライン試合を1本のタイマーで回す）。
+  // waiting は掃除だけ、ended は60秒保持してから消す（遅れて届く
+  // スナップショット／再参加のため）。
+  setInterval(() => {
+    const now = Date.now();
+    for (const match of [...fortniteOnlineRooms.values()]) {
+      try {
+        if (match.phase === "ended") {
+          if (match.endedAt && now - match.endedAt > fortniteOnline.ENDED_KEEP_MS) {
+            fortniteOnlineCleanup(match);
+          }
+          continue;
+        }
+        if (match.phase === "waiting") {
+          if (now - match.lastActive > FORTNITE_ONLINE_IDLE_MS) fortniteOnlineCleanup(match);
+          continue;
+        }
+        fortniteOnlineEmitSnapshot(match);
+        if (now - match.lastActive > FORTNITE_ONLINE_IDLE_MS) fortniteOnlineCleanup(match);
+      } catch (e) {
+        process.stderr.write("[error] fortnite online tick failed: " + (e instanceof Error ? e.message : String(e)) + "\n");
+      }
+    }
+  }, fortniteOnline.TICK_MS).unref();
+
   function fighterMakeCode() {
     let code = "";
     do {
@@ -30871,6 +31114,148 @@ app.prepare().then(() => {
       }
     });
 
+    // ---- フォートナイト Plan B：サーバー権威 1v1 オンライン対戦 (2026-11-25・C班) ----
+    // 部屋コードは 6文字（fortniteOnlineServer.js の makeCode）。
+    // クライアントは入力（fortnite:input）だけ送り、位置・体力・スコアは
+    // 20Hz の fortnite:snapshot でサーバーから受け取る。
+    socket.on("fortnite:create", async (payload, acknowledge) => {
+      const reply = typeof acknowledge === "function" ? acknowledge : () => {};
+      try {
+        if (!isSocketTokenValid(socket)) return reply({ ok: false, error: "unauthorized" });
+        const userId = socket.data.userId;
+        if (gameRateLimited("fortnite:create:" + userId, 5, 60 * 60 * 1000)) return reply({ ok: false, error: "rate-limited" });
+        // 既存のオンライン部屋に参加中なら先に抜ける。
+        const prev = fortniteOnlineRoomOf(socket);
+        if (prev) fortniteOnlineLeaveRoom(socket, prev, "leave");
+        let roomId = fortniteOnline.makeCode();
+        while (fortniteOnlineRooms.has(roomId)) roomId = fortniteOnline.makeCode();
+        const firstTo = payload?.firstTo === 7 || payload?.firstTo === 10 ? payload.firstTo : 5;
+        const name = socket.data.displayName || "プレイヤー1";
+        const match = fortniteOnline.createOnlineMatch(roomId, userId, name, firstTo);
+        match.host.socketId = socket.id;
+        match.host.connected = true;
+        match.disconnectTimers = { host: null, guest: null };
+        fortniteOnlineRooms.set(roomId, match);
+        socket.data.fortniteOnlineRoomId = roomId;
+        socket.join("fortnite:" + roomId);
+        reply({ ok: true, roomId, code: roomId, slot: 0, hostName: name, firstTo });
+      } catch (e) {
+        process.stderr.write("[error] fortnite:create failed: " + (e instanceof Error ? e.message : String(e)) + "\n");
+        reply({ ok: false, error: "failed" });
+      }
+    });
+
+    socket.on("fortnite:join", async (payload, acknowledge) => {
+      const reply = typeof acknowledge === "function" ? acknowledge : () => {};
+      try {
+        if (!isSocketTokenValid(socket)) return reply({ ok: false, error: "unauthorized" });
+        const userId = socket.data.userId;
+        const code = (typeof payload?.code === "string" ? payload.code : (typeof payload?.roomId === "string" ? payload.roomId : (typeof payload === "string" ? payload : ""))).trim().toUpperCase();
+        const match = fortniteOnlineRooms.get(code);
+        if (!match) return reply({ ok: false, error: "not-found" });
+        const prev = fortniteOnlineRoomOf(socket);
+        if (prev && prev !== match) fortniteOnlineLeaveRoom(socket, prev, "leave");
+        const name = socket.data.displayName || "プレイヤー2";
+        const existingSlot = fortniteOnline.slotOf(match, userId);
+        if (existingSlot >= 0) {
+          // 切断からの復帰（同じユーザー）。30秒の猶予タイマーを解除する。
+          const key = existingSlot === 0 ? "host" : "guest";
+          if (match.disconnectTimers && match.disconnectTimers[key]) {
+            clearTimeout(match.disconnectTimers[key]);
+            match.disconnectTimers[key] = null;
+          }
+          const me = existingSlot === 0 ? match.host : match.guest;
+          if (me) {
+            me.socketId = socket.id;
+            me.connected = true;
+            me.name = name;
+          }
+          const f = match.fighters[existingSlot];
+          if (f) f.name = name;
+          socket.data.fortniteOnlineRoomId = match.roomId;
+          socket.join("fortnite:" + match.roomId);
+          match.lastActive = Date.now();
+          // 再参加したら相手へ fortnite:peer-joined を再送する。
+          io.to("fortnite:" + match.roomId).emit("fortnite:peer-joined", { roomId: match.roomId, slot: existingSlot, name });
+          return reply({
+            ok: true,
+            roomId: match.roomId,
+            slot: existingSlot,
+            hostName: match.host.name,
+            guestName: match.guest ? match.guest.name : null,
+            firstTo: match.firstTo,
+            phase: match.phase,
+          });
+        }
+        if (match.phase === "ended") return reply({ ok: false, error: "denied" });
+        if (match.guest) return reply({ ok: false, error: "full" });
+        // 作成者が待機中に切断していたら、幽霊部屋を作らない（rhythm:join と同じ）。
+        if (!match.host.socketId) return reply({ ok: false, error: "creator-gone" });
+        fortniteOnline.addGuest(match, userId, name);
+        if (match.guest) {
+          match.guest.socketId = socket.id;
+          match.guest.connected = true;
+        }
+        socket.data.fortniteOnlineRoomId = match.roomId;
+        socket.join("fortnite:" + match.roomId);
+        match.lastActive = Date.now();
+        io.to("fortnite:" + match.roomId).emit("fortnite:peer-joined", { roomId: match.roomId, slot: 1, name });
+        reply({ ok: true, roomId: match.roomId, slot: 1, hostName: match.host.name, guestName: name, firstTo: match.firstTo, phase: match.phase });
+      } catch (e) {
+        process.stderr.write("[error] fortnite:join failed: " + (e instanceof Error ? e.message : String(e)) + "\n");
+        reply({ ok: false, error: "failed" });
+      }
+    });
+
+    // 準備完了。両者揃ったらサーバーが 3 秒のカウントダウンを開始する。
+    // ホストが先に ready しても、ゲストが来て ready するまで待つ。
+    socket.on("fortnite:ready", (payload) => {
+      try {
+        if (!isSocketTokenValid(socket)) return;
+        const match = fortniteOnlineRoomOf(socket);
+        if (!match || match.phase !== "waiting") return;
+        const userId = socket.data.userId;
+        if (gameRateLimited("fortnite:ready:" + userId, 10, 60 * 1000)) return;
+        const slot = fortniteOnline.slotOf(match, userId);
+        if (slot < 0) return;
+        const me = slot === 0 ? match.host : match.guest;
+        if (!me) return;
+        me.ready = true;
+        match.lastActive = Date.now();
+        if (fortniteOnline.startOnlineMatch(match, Date.now())) {
+          // カウントダウン開始。最初のスナップショットをすぐ送る。
+          fortniteOnlineEmitSnapshot(match);
+        }
+      } catch { /* 不正値は無視する */ }
+    });
+
+    // 入力の受付（20Hz・fire-and-forget）。位置・体力などの状態値は
+    // 送られても読まない（fortniteOnlineServer.js の validateOnlineInput
+    // が入力だけを検証・正規化する）。30/s を超える送信は捨てる。
+    socket.on("fortnite:input", (payload) => {
+      try {
+        if (!isSocketTokenValid(socket)) return;
+        const match = fortniteOnlineRoomOf(socket);
+        if (!match) return;
+        const userId = socket.data.userId;
+        if (gameRateLimited("fortnite:input:" + userId, FORTNITE_ONLINE_INPUT_RATE_PER_SEC, 1000)) return;
+        const slot = fortniteOnline.slotOf(match, userId);
+        if (slot < 0) return;
+        fortniteOnline.applyOnlineInput(match, slot, payload?.input);
+      } catch { /* 不正値は無視する */ }
+    });
+
+    socket.on("fortnite:leave", (payload, acknowledge) => {
+      const reply = typeof acknowledge === "function" ? acknowledge : () => {};
+      try {
+        const match = fortniteOnlineRoomOf(socket);
+        if (match) fortniteOnlineLeaveRoom(socket, match, "leave");
+        reply({ ok: true });
+      } catch {
+        reply({ ok: false, error: "failed" });
+      }
+    });
+
 
     // P1-7: 従来はイベントごとに宛先ユーザーの存在確認で DB を叩いていた。
     // 宛先が存在しなければ `user:<to>` 部屋は空で emit はどこにも届かないため、
@@ -31623,6 +32008,13 @@ app.prepare().then(() => {
       try {
         const rRoom = rhythmVersusRoomOf(socket);
         if (rRoom) rhythmVersusHandleDisconnect(socket, rRoom);
+      } catch { /* noop */ }
+      // フォートナイト Plan B: 切断時は 30 秒の再参加猶予付きで peer-left を送る。
+      // 猶予内に同じユーザーが fortnite:join で戻ればタイマーが解除され、
+      // 相手へ fortnite:peer-joined が再送される。猶予切れで試合中なら不戦勝。
+      try {
+        const fnRoom = fortniteOnlineRoomOf(socket);
+        if (fnRoom) fortniteOnlineHandleDisconnect(socket, fnRoom);
       } catch { /* noop */ }
 
       // P1-1: キュー待機中の切断もキューから抜ける。

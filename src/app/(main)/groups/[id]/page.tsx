@@ -167,6 +167,57 @@ export default function GroupChatPage() {
   voiceCallRef.current = voiceCall;
   const [editText, setEditText] = useState("");
   const [replyTo, setReplyTo] = useState<any | null>(null);
+
+  // 2026-11-26 0541 #10: グループごとの下書き (本文＋返信先) を
+  // sessionStorage に保存し、グループ切替時に復元する (DM画面の
+  // スクロール位置 `scrollpos:dm:<id>` と同じ方式・同じ保存先)。
+  // キー: `draft:group:<groupId>` (本文)、`draft:group:<groupId>:replyTo`
+  // (返信先メッセージの JSON)。本文・返信先の変化で即保存し、groupId の
+  // 変化で直前のグループ分を保存してから次のグループ分を復元する。
+  // 送信成功時は setText("") / setReplyTo(null) が走り、保存 effect が
+  // キーを消す (送信済み下書きが残らない)。
+  const textRef = useRef(text);
+  textRef.current = text;
+  const replyToRef = useRef(replyTo);
+  replyToRef.current = replyTo;
+  const draftGroupIdRef = useRef<string | null>(null);
+  // 復元直後の保存 effect はスキップする (復元前の古い本文で新グループの
+  // キーを上書きしないため。復元した値は既に保存済みと等しい)。
+  const skipNextDraftSaveRef = useRef(false);
+  const saveGroupDraft = useCallback((id: string, t: string, r: any | null) => {
+    try {
+      const key = `draft:group:${id}`;
+      if (t) sessionStorage.setItem(key, t);
+      else sessionStorage.removeItem(key);
+      const replyKey = `${key}:replyTo`;
+      if (r) sessionStorage.setItem(replyKey, JSON.stringify(r));
+      else sessionStorage.removeItem(replyKey);
+    } catch {}
+  }, []);
+  useEffect(() => {
+    if (!groupId) return;
+    if (draftGroupIdRef.current && draftGroupIdRef.current !== groupId) {
+      saveGroupDraft(draftGroupIdRef.current, textRef.current, replyToRef.current);
+    }
+    draftGroupIdRef.current = groupId;
+    skipNextDraftSaveRef.current = true;
+    try {
+      setText(sessionStorage.getItem(`draft:group:${groupId}`) || "");
+      const savedReply = sessionStorage.getItem(`draft:group:${groupId}:replyTo`);
+      setReplyTo(savedReply ? JSON.parse(savedReply) : null);
+    } catch {
+      setText("");
+      setReplyTo(null);
+    }
+  }, [groupId, saveGroupDraft]);
+  useEffect(() => {
+    if (!groupId) return;
+    if (skipNextDraftSaveRef.current) {
+      skipNextDraftSaveRef.current = false;
+      return;
+    }
+    saveGroupDraft(groupId, text, replyTo);
+  }, [groupId, text, replyTo, saveGroupDraft]);
   const bottomRef = useRef<HTMLDivElement>(null);
   const messagesViewportRef = useRef<HTMLDivElement>(null);
   // リアクション連打ガード: 同じメッセージ+絵文字への送信中は2回目を送らない。
@@ -1116,7 +1167,7 @@ function GroupMemberRow({
         <>
           <button
             onClick={() => setMenuOpen((v) => !v)}
-            className="text-muted hover:text-primary p-1 opacity-0 group-hover/member:opacity-100 shrink-0"
+            className="text-muted hover:text-primary p-1 opacity-0 group-hover/member:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100 shrink-0"
             title="メンバーを管理"
           >
             <MoreVertical size={14} />

@@ -1,27 +1,50 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { requireAdminSession } from "@/lib/requireAdmin";
+import { isRateLimited } from "@/lib/rateLimit";
+import { forbiddenControlChars } from "@/lib/validation";
 
 // サイトのアップデート内容のキュー管理。ここに貯めた内容を、
 // 1日1回(24:00・日本時間)にXcordアカウントがまとめて投稿する(src/lib/siteUpdates.ts)。
-export async function GET() {
+export async function GET(req: Request) {
   // C5: JWT クレームではなく DB の isAdmin を再確認する
   if (!(await requireAdminSession())) return NextResponse.json({ error: "権限なし" }, { status: 403 });
 
+  // 2026-11-26 日次 #11: 未投稿メモを先に返す (postedAt が null の行が先。
+  // Postgres では ASC で NULL が先に並ぶ)。日次投稿は古い未投稿 30 件から
+  // 投稿するため、従来の最新 50 件打ち切りでは古い未投稿メモが管理画面に
+  // 出なくなり削除もできなくなっていた。カーソルページングも併せて付け、
+  // 50 件を超えた分は「もっと見る」で辿れるようにする。
+  const url = new URL(req.url);
+  const cursor = url.searchParams.get("cursor") || undefined;
   const notes = await prisma.siteUpdateNote.findMany({
-    orderBy: { createdAt: "desc" },
+    orderBy: [{ postedAt: "asc" }, { createdAt: "desc" }],
     take: 50,
+    ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
   });
-  return NextResponse.json(notes);
+  const nextCursor = notes.length === 50 ? notes[notes.length - 1].id : null;
+  return NextResponse.json({ notes, nextCursor });
 }
 
 export async function POST(req: Request) {
   // C5: JWT クレームではなく DB の isAdmin を再確認する
-  if (!(await requireAdminSession())) return NextResponse.json({ error: "権限なし" }, { status: 403 });
+  const session = await requireAdminSession();
+  if (!session?.user?.id) return NextResponse.json({ error: "権限なし" }, { status: 403 });
+
+  // 2026-11-26 日次 #8: 放送 (broadcast) と同じく作成レート制限を付ける
+  // (侵害・誤動作した管理者による連打防止。放送と同じ 5 回/時)。
+  if (isRateLimited(`admin-update-notes:${session.user.id}`, 5, 60 * 60_000)) {
+    return NextResponse.json({ error: "お知らせメモの追加回数が多すぎます。しばらくしてからお試しください" }, { status: 429 });
+  }
 
   const body = await req.json().catch(() => ({}));
   const content = String(body.content || "").trim().slice(0, 300);
   if (!content) return NextResponse.json({ error: "内容が空です" }, { status: 400 });
+  // 2026-11-26 日次 #8: 放送と同じく制御文字を 400 にする。メモ内容は
+  // siteUpdates.ts で AI 告知文に整形され @Xcord の公開投稿になるため。
+  if (!forbiddenControlChars.test(content)) {
+    return NextResponse.json({ error: "内容に制御文字は使用できません" }, { status: 400 });
+  }
 
   const note = await prisma.siteUpdateNote.create({ data: { content } });
   return NextResponse.json(note);

@@ -29,6 +29,18 @@ function replyInclude() {
   };
 }
 
+// 2026-11-26 0541 #9: リアクションにも閲覧者のブロック除外を付ける。
+// 本文は notBlockedSender で隠れるのに、ブロックした相手のリアクション
+// だけが履歴に残る不整合があったため (around・本体の両 include で使う)。
+function reactionsInclude(blockedIds: string[]) {
+  return {
+    reactions: {
+      ...(blockedIds.length > 0 ? { where: { userId: { notIn: blockedIds } } } : {}),
+      select: { userId: true, emoji: true },
+    },
+  };
+}
+
 async function ensureMember(conversationId: string, userId: string) {
   const member = await prisma.groupMember.findUnique({ where: { conversationId_userId: { conversationId, userId } } });
   return !!member;
@@ -70,7 +82,7 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
     if (!target || target.conversationId !== params.id) return NextResponse.json([]);
     const aroundInclude = {
       sender: { select: userSelect },
-      reactions: { select: { userId: true, emoji: true } },
+      ...reactionsInclude(blockedIds),
       ...replyInclude(),
     };
     const older = await prisma.groupMessage.findMany({
@@ -113,7 +125,7 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
     },
     orderBy: [{ createdAt: "desc" }, { id: "desc" }],
     take: 50,
-    include: { sender: { select: userSelect }, reactions: { select: { userId: true, emoji: true } }, ...replyInclude() },
+    include: { sender: { select: userSelect }, ...reactionsInclude(blockedIds), ...replyInclude() },
   });
   return NextResponse.json(decryptMessages(messages.reverse()));
 }

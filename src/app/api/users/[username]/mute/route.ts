@@ -3,8 +3,9 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
+import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 
-export async function POST(_: Request, context: { params: Promise<{ username: string }> }) {
+export async function POST(req: Request, context: { params: Promise<{ username: string }> }) {
   const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
@@ -13,6 +14,17 @@ export async function POST(_: Request, context: { params: Promise<{ username: st
   if (isRateLimited(`mute:${session.user.id}`, 20, 10 * 60_000)) {
     return NextResponse.json({ error: "ミュートの回数が多すぎます。少し待ってください" }, { status: 429 });
   }
+  // 2026-11-26 日次 #15: 解除専用の意図を受け付ける。action が
+  // "unmute" のときは解除だけを行い、既に解除済みなら何も作らない
+  // （冪等）。指定がなければ従来どおりトグル動作（他画面の互換用）。
+  let body: any = null;
+  try {
+    body = await parseJsonBody(req);
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    throw e;
+  }
+  const action = typeof body?.action === "string" ? body.action : null;
   const target = await prisma.user.findUnique({ where: { username: params.username.toLowerCase() } });
   if (!target) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
   if (target.id === session.user.id) return NextResponse.json({ error: "自分は不可" }, { status: 400 });
@@ -20,6 +32,16 @@ export async function POST(_: Request, context: { params: Promise<{ username: st
   const existing = await prisma.mute.findUnique({
     where: { muterId_mutedId: { muterId: session.user.id, mutedId: target.id } },
   });
+  if (action === "unmute") {
+    if (existing) {
+      try {
+        await prisma.mute.delete({ where: { id: existing.id } });
+      } catch (e: any) {
+        if (e?.code !== "P2025") throw e;
+      }
+    }
+    return NextResponse.json({ muted: false });
+  }
   if (existing) {
     // 並走した解除リクエストが先に消していた場合は現状 (解除済み) を返す。
     try {

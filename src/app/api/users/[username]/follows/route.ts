@@ -4,6 +4,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { isRateLimited } from "@/lib/rateLimit";
 import { getClientIp } from "@/lib/clientIp";
+import { getExcludedAuthorIds } from "@/lib/postAccess";
 
 type FollowListType = "followers" | "following";
 
@@ -30,6 +31,8 @@ export async function GET(request: Request, context: { params: Promise<{ usernam
   const type = (url.searchParams.get("type") || "following") as FollowListType;
   const cursorParam = url.searchParams.get("cursor");
   const cursorIdParam = url.searchParams.get("cursorId") || "";
+  // 2026-11-26 日次 Team C #22: サーバー側検索 (?q=)。ユーザー名・表示名で部分一致。
+  const q = (url.searchParams.get("q") || "").trim().slice(0, 50);
   const cursorDate = cursorParam && !Number.isNaN(Date.parse(cursorParam)) ? new Date(cursorParam) : null;
   const cursorWhere = cursorDate
     ? {
@@ -81,9 +84,47 @@ export async function GET(request: Request, context: { params: Promise<{ usernam
     }
   }
 
+  // 2026-11-26 日次 Team C #21: 対象ユーザーにブロックされている閲覧者は
+  // フォロワー／フォロー中一覧も読めない (投稿と同じ扱い)。管理者は例外。
+  if (viewerId && viewerId !== profileUser.id) {
+    const blockedByThem = await prisma.block.findUnique({
+      where: { blockerId_blockedId: { blockerId: profileUser.id, blockedId: viewerId } },
+      select: { id: true },
+    });
+    if (blockedByThem) {
+      const viewer = await prisma.user.findUnique({ where: { id: viewerId }, select: { isAdmin: true } });
+      if (!viewer?.isAdmin) {
+        return NextResponse.json({ error: "このユーザーにブロックされているため、フォロー一覧を見ることができません" }, { status: 403 });
+      }
+    }
+  }
+
+  // 2026-11-26 日次 Team C #20: 閲覧者がブロック／ミュートした相手と、
+  // 閲覧者をブロックした相手を一覧から除外する (投稿・DM・グループと同じ
+  // getExcludedAuthorIds)。DB 側の where で絞るためカーソルページングは
+  // そのまま正しく動く (後から削ると hasMore／カーソルがずれるため)。
+  const excludedIds = viewerId ? [...(await getExcludedAuthorIds(viewerId))] : [];
+  // 2026-11-26 日次 Team C #22: 検索フィルタ (関連ユーザーに対する条件)。
+  const searchFilter = (relation: "following" | "follower") =>
+    q
+      ? {
+          [relation]: {
+            OR: [
+              { username: { contains: q, mode: "insensitive" as const } },
+              { displayName: { contains: q, mode: "insensitive" as const } },
+            ],
+          },
+        }
+      : {};
+
   if (type === "following") {
     const rows = await prisma.follow.findMany({
-      where: { followerId: profileUser.id, ...cursorWhere },
+      where: {
+        followerId: profileUser.id,
+        followingId: excludedIds.length ? { notIn: excludedIds } : undefined,
+        ...searchFilter("following"),
+        ...cursorWhere,
+      },
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       take: PAGE_SIZE + 1,
       select: {
@@ -116,7 +157,12 @@ export async function GET(request: Request, context: { params: Promise<{ usernam
   }
 
   const rows = await prisma.follow.findMany({
-    where: { followingId: profileUser.id, ...cursorWhere },
+    where: {
+      followingId: profileUser.id,
+      followerId: excludedIds.length ? { notIn: excludedIds } : undefined,
+      ...searchFilter("follower"),
+      ...cursorWhere,
+    },
     orderBy: [{ createdAt: "desc" }, { id: "desc" }],
     take: PAGE_SIZE + 1,
     select: {

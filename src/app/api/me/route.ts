@@ -123,17 +123,39 @@ export async function PATCH(req: Request) {
   // 攻撃者サーバーへ GET し、IP・UA・閲覧時刻が漏れる (トラッキングピクセル)。
   // アップロード経路は既に ImageKit 経由のため UI の動線は壊れない。
   // 空文字はクリア (null)。許可外ホストは 400 で拒否する。
+  // 2026-11-26 日次 #2: B1以前に保存された任意ホストのアバター／バナーを
+  // 持つユーザーが、表示名だけの変更でも 400 で弾かれてプロフィール編集が
+  // 全面不能になっていた。未変更の既存値（DBに残っている値そのもの）は
+  // allowlist 対象外にする。変更した値だけ従来どおり検証する。
+  // （0741 #1 の allowlist 化そのものは維持し、変更時のみ弾く。）
+  let currentUrls: { avatarUrl: string | null; bannerUrl: string | null } | null = null;
+  const getCurrentUrls = async () => {
+    if (!currentUrls) {
+      currentUrls = await prisma.user.findUnique({ where: { id: session.user.id }, select: { avatarUrl: true, bannerUrl: true } });
+    }
+    return currentUrls;
+  };
   if (typeof body.avatarUrl === "string") {
     const v = body.avatarUrl.trim().slice(0, 1000);
     if (v === "") data.avatarUrl = null;
-    else if (!isAllowedPostImageUrl(v)) return NextResponse.json({ error: "アバター画像はアップロードした画像を指定してください" }, { status: 400 });
-    else data.avatarUrl = v;
+    else {
+      const cur = await getCurrentUrls();
+      if (cur && cur.avatarUrl === v) {
+        // 未変更の既存値は通す（書き換えないので data には入れない）。
+      } else if (!isAllowedPostImageUrl(v)) return NextResponse.json({ error: "アバター画像はアップロードした画像を指定してください" }, { status: 400 });
+      else data.avatarUrl = v;
+    }
   }
   if (typeof body.bannerUrl === "string") {
     const v = body.bannerUrl.trim().slice(0, 1000);
     if (v === "") data.bannerUrl = null;
-    else if (!isAllowedPostImageUrl(v)) return NextResponse.json({ error: "バナー画像はアップロードした画像を指定してください" }, { status: 400 });
-    else data.bannerUrl = v;
+    else {
+      const cur = await getCurrentUrls();
+      if (cur && cur.bannerUrl === v) {
+        // 未変更の既存値は通す（書き換えないので data には入れない）。
+      } else if (!isAllowedPostImageUrl(v)) return NextResponse.json({ error: "バナー画像はアップロードした画像を指定してください" }, { status: 400 });
+      else data.bannerUrl = v;
+    }
   }
   if (typeof body.xHandle === "string" || body.xHandle === null) data.xHandle = body.xHandle?.trim().replace(/^@+/, "").slice(0, 50) || null;
   if (typeof body.instagramHandle === "string" || body.instagramHandle === null) data.instagramHandle = body.instagramHandle?.trim().replace(/^@+/, "").slice(0, 50) || null;

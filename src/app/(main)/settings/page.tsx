@@ -16,7 +16,8 @@ import { getIllitBgmEnabled, setIllitBgmEnabled, getIllitBgmSong, setIllitBgmSon
 import { MUSIC_ARTISTS, getMusicSongsByArtist, isMusicSongPlayable, playableMusicSongs, type MusicArtistId } from "@/lib/musicLibrary";
 import { jacketStyle, CoverImage } from "@/components/SongCover";
 import { AVATAR_DECORATION_IDS, AVATAR_DECORATION_LABELS, BADGE_META, EQUIPPABLE_BADGE_IDS, MAX_EQUIPPED_BADGES } from "@/lib/badges";
-import { SavedAccount, readSavedAccounts, removeSavedAccount, saveAccount, activateSavedAccount, ensureSwitchToken, switchAccountWithPassword, getSwitchTokenStatus } from "@/lib/savedAccounts";
+import { SavedAccount, readSavedAccounts, removeSavedAccount, renameSavedAccount, saveAccount, activateSavedAccount, ensureSwitchToken, switchAccountWithPassword, getSwitchTokenStatus } from "@/lib/savedAccounts";
+import Avatar from "@/components/Avatar";
 import { isValidAccentColor } from "@/lib/validation";
 import { isActivityHidden, setActivityHidden } from "@/lib/activity";
 import { getUiSoundPrefs, setUiSoundPrefs, playUiSound, type UiSoundPrefs } from "@/lib/uiSounds";
@@ -56,6 +57,9 @@ export default function SettingsPage() {
   // 失敗時に undefined を返し、読込前に「保存」を押すと空のプロフィールで
   // 全項目が上書きされた。失敗時は error を表示する。
   const { data: me, error: meError, mutate } = useSWR("/api/me", strictFetcher);
+  // 2026-11-26 日次 #3: 鍵解除時の確認ダイアログで使う保留中のフォロー申請数。
+  // FollowRequestsSection と同じキーなので SWR が共有し、追加のリクエストは出ない。
+  const { data: followRequests } = useSWR("/api/follow-requests", strictFetcher);
   const [tab, setTab] = useState<"profile" | "appearance" | "uimode" | "password" | "privacy" | "notifications" | "devices" | "accounts" | "ai" | "support" | "trash">("profile");
   const mainScrollRef = useRef<HTMLElement>(null);
   // D4: Esc で設定を閉じる（閉じるボタンの ESC 表示どおり。/home へ戻る）。
@@ -240,11 +244,18 @@ export default function SettingsPage() {
     }
     setSavingProfile(true);
     try {
-    const payload: any = { displayName, bio, location: profileLocation, website, birthday: birthday || null, avatarUrl, bannerUrl, xHandle: normalizeSocialHandle(xHandle), instagramHandle: normalizeSocialHandle(instagramHandle), customStatus, aiPersonaNotes, avatarDecoration, badges: equippedBadges };
-    if (username.trim() && username.trim() !== me?.username) {
-      payload.username = username.trim();
-      payload.currentPassword = currentPassword;
-    }
+    // 2026-11-26 日次 #2: avatarUrl / bannerUrl は me から変わったときだけ送る。
+    // B1以前の任意ホストURLを持つユーザーが、表示名だけの変更でもサーバーの
+    // allowlist 400 で弾かれるのを防ぐ（サーバー側でも未変更値は 400 対象外）。
+    const payload: any = { displayName, bio, location: profileLocation, website, birthday: birthday || null, xHandle: normalizeSocialHandle(xHandle), instagramHandle: normalizeSocialHandle(instagramHandle), customStatus, aiPersonaNotes, avatarDecoration, badges: equippedBadges };
+    if (avatarUrl !== (me.avatarUrl || "")) payload.avatarUrl = avatarUrl;
+    if (bannerUrl !== (me.bannerUrl || "")) payload.bannerUrl = bannerUrl;
+    // 2026-11-26 日次 #17: ユーザー名変更はプロフィール保存と別リクエストにする。
+    // 従来は1つのPATCHにまとめていたため、パスワード間違いでプロフィール側の
+    // 変更も一緒に捨てられていた。先にプロフィールだけ保存し、成功したら
+    // ユーザー名変更だけ別PATCHで送る。
+    const newUsername = username.trim();
+    const wantsRename = newUsername !== "" && newUsername !== me?.username;
 
     const res = await fetch("/api/me", {
       method: "PATCH",
@@ -253,10 +264,33 @@ export default function SettingsPage() {
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      setMsg(data.error || "プロフィールの保存に失敗しました");
+      setMsg(`${data.error || "プロフィールの保存に失敗しました"}（ユーザー名の変更は行われていません）`);
       return;
     }
-    setMsg(payload.username ? "プロフィールを保存しました。ユーザー名変更後は再ログイン推奨です" : "プロフィールを保存しました");
+    if (!wantsRename) {
+      setMsg("プロフィールを保存しました");
+      mutate();
+      return;
+    }
+    // ユーザー名変更だけ別PATCH。失敗してもプロフィール側は保存済みで、
+    // メッセージで何が保存され何が保存されなかったか分かるようにする。
+    const res2 = await fetch("/api/me", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: newUsername, currentPassword }),
+    });
+    const data2 = await res2.json().catch(() => ({}));
+    if (!res2.ok) {
+      setMsg(`プロフィールは保存しましたが、ユーザー名の変更に失敗しました（${data2.error || "変更できませんでした"}）。ユーザー名は変更されていません`);
+      mutate();
+      return;
+    }
+    // 2026-11-26 日次 #16: 改名成功時に旧名の保存済みアカウント行を新名へ移行する。
+    const oldUsername = me.username;
+    renameSavedAccount(oldUsername, newUsername);
+    setSavedAccounts(readSavedAccounts());
+    setCurrentPassword("");
+    setMsg("プロフィールを保存しました。ユーザー名変更後は再ログイン推奨です");
     mutate();
     } finally {
       setSavingProfile(false);
@@ -406,6 +440,29 @@ export default function SettingsPage() {
     } else {
       setMsg("設定の変更に失敗しました");
     }
+  };
+
+  // 2026-11-26 日次 #3: 鍵解除時は保留中のフォロー申請が全件自動承認される
+  // （サーバー側の仕様）。申請が 1 件でもある場合は件数を出して確認する。
+  // 0 件なら確認なしでそのまま解除する。SWR の件数がまだ読めていない場合は
+  // 直接 API から件数を取り直す。
+  const togglePrivate = async () => {
+    if (!isPrivate) {
+      patchPrivacy({ isPrivate: true }, "鍵アカウントを有効化しました");
+      return;
+    }
+    let pending = Array.isArray(followRequests) ? followRequests.length : -1;
+    if (pending < 0) {
+      try {
+        const r = await fetch("/api/follow-requests");
+        const d = await r.json().catch(() => null);
+        pending = Array.isArray(d) ? d.length : 0;
+      } catch {
+        pending = 0;
+      }
+    }
+    if (pending > 0 && !confirm(`鍵アカウントを解除すると、保留中のフォロー申請 ${pending} 件がすべて承認され、申請中の全員がフォロワーになります。解除しますか？`)) return;
+    patchPrivacy({ isPrivate: false }, "鍵アカウントを解除しました");
   };
 
   const changePassword = async () => {
@@ -985,9 +1042,9 @@ export default function SettingsPage() {
           <div className="flex items-start justify-between gap-4 p-3 rounded-2xl bg-tertiary/40">
             <div>
               <div className="font-medium inline-flex items-center gap-2"><Lock size={16} /> 鍵アカウント</div>
-              <div className="text-sm text-muted mt-1">有効にすると、あなたをフォローしているユーザーだけがプロフィール投稿を見られます。</div>
+              <div className="text-sm text-muted mt-1">有効にすると、あなたをフォローしているユーザーだけがプロフィール投稿を見られます。解除すると、保留中のフォロー申請はすべて承認されます。</div>
             </div>
-            <button type="button" role="switch" aria-checked={isPrivate} onClick={() => patchPrivacy({ isPrivate: !isPrivate }, !isPrivate ? "鍵アカウントを有効化しました" : "鍵アカウントを解除しました")} className={`w-11 h-6 rounded-full relative transition-colors shrink-0 ${isPrivate ? "accent-bg" : "bg-tertiary"}`}>
+            <button type="button" role="switch" aria-checked={isPrivate} onClick={() => togglePrivate()} className={`w-11 h-6 rounded-full relative transition-colors shrink-0 ${isPrivate ? "accent-bg" : "bg-tertiary"}`}>
               <span className={`absolute top-0.5 left-0.5 w-5 h-5 bg-white rounded-full transition-transform ${isPrivate ? "translate-x-5" : ""}`} />
             </button>
           </div>
@@ -1159,6 +1216,10 @@ function ProfileImagePicker({
   wide?: boolean;
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
+  // 2026-11-26 日次 #14: B1以前に保存された任意ホストの画像をプレビューで
+  // 生描画していたため、allowlist 対象外の preview は描画しない（ヘッダー
+  // プレビュー :601,607 と同じガード）。許可外のときはフォールバック表示になる。
+  const showPreview = !!preview && isAllowedPostImageUrl(preview);
 
   return (
     <div className="space-y-3">
@@ -1179,12 +1240,12 @@ function ProfileImagePicker({
         className={`group relative overflow-hidden border border-app bg-tertiary/40 active:scale-[0.99] transition ${wide ? `w-full ${rounded}` : `inline-flex ${rounded}`}`}
       >
         {wide ? (
-          <div className={`h-36 w-full bg-gradient-to-r from-purple-600 to-blue-600 ${rounded}`} style={preview ? { backgroundImage: `url(${preview})`, backgroundSize: "cover", backgroundPosition: "center" } : undefined}>
-            {!preview && <div className="w-full h-full flex items-center justify-center text-sm text-white/80">{fallbackText}</div>}
+          <div className={`h-36 w-full bg-gradient-to-r from-purple-600 to-blue-600 ${rounded}`} style={showPreview ? { backgroundImage: `url(${preview})`, backgroundSize: "cover", backgroundPosition: "center" } : undefined}>
+            {!showPreview && <div className="w-full h-full flex items-center justify-center text-sm text-white/80">{fallbackText}</div>}
           </div>
         ) : (
           <div className={`w-20 h-20 accent-bg flex items-center justify-center text-white text-2xl font-bold overflow-hidden ${rounded}`}>
-            {preview ? <img src={preview} className="w-full h-full object-cover" alt="" /> : fallbackText}
+            {showPreview ? <img src={preview} className="w-full h-full object-cover" alt="" /> : fallbackText}
           </div>
         )}
         <div className="absolute inset-x-0 bottom-0 bg-black/45 text-white text-xs px-3 py-2 flex items-center justify-center gap-2">
@@ -1355,9 +1416,9 @@ function FollowRequestsSection() {
         {requests?.map((r: any) => (
           <div key={r.id} className="flex items-center gap-3 rounded-2xl bg-tertiary/40 p-3">
             <Link href={`/profile/${r.requester.username}`} className="flex items-center gap-3 min-w-0 flex-1">
-              <div className="w-10 h-10 rounded-full accent-bg overflow-hidden flex items-center justify-center text-white font-bold shrink-0">
-                {r.requester.avatarUrl ? <img loading="lazy" src={r.requester.avatarUrl} alt="" className="w-full h-full object-cover" /> : r.requester.displayName?.[0] || r.requester.username[0]?.toUpperCase()}
-              </div>
+              {/* 2026-11-26 日次 #14: B1以前の任意ホストアバターを生<img>で描画していたため、
+                  Avatar コンポーネント（allowlist ガード付き）に統一する。 */}
+              <Avatar src={r.requester.avatarUrl} name={r.requester.displayName} size={40} />
               <div className="min-w-0">
                 <div className="font-medium truncate">{r.requester.displayName}</div>
                 <div className="text-xs text-muted truncate">@{r.requester.username}</div>
@@ -1402,9 +1463,9 @@ function PostNotifySubscriptionsCard() {
         {subs?.map((u: any) => (
           <div key={u.id} className="flex items-center gap-3 rounded-2xl bg-tertiary/40 p-3">
             <Link href={`/profile/${u.username}`} className="flex items-center gap-3 min-w-0 flex-1">
-              <div className="w-10 h-10 rounded-full accent-bg overflow-hidden flex items-center justify-center text-white font-bold shrink-0">
-                {u.avatarUrl ? <img loading="lazy" src={u.avatarUrl} alt="" className="w-full h-full object-cover" /> : u.displayName?.[0] || u.username[0]?.toUpperCase()}
-              </div>
+              {/* 2026-11-26 日次 #14: B1以前の任意ホストアバターを生<img>で描画していたため、
+                  Avatar コンポーネント（allowlist ガード付き）に統一する。 */}
+              <Avatar src={u.avatarUrl} name={u.displayName} size={40} />
               <div className="min-w-0">
                 <div className="font-medium truncate">{u.displayName}</div>
                 <div className="text-xs text-muted truncate">@{u.username}</div>

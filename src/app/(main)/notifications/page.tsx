@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState } from "react";
 import useSWR from "swr";
 import Link from "next/link";
-import { Heart, Repeat2, UserPlus, MessageCircle, Mail, AtSign, Smile, Hash, Megaphone, Bell, Gamepad2, Shield, Users, Crown } from "lucide-react";
+import { Heart, Repeat2, UserPlus, MessageCircle, Mail, AtSign, Smile, Hash, Megaphone, Bell, Gamepad2, Shield, Users, Crown, Flag } from "lucide-react";
 import { timeAgo } from "@/lib/utils";
 import Avatar from "@/components/Avatar";
 import UserBadge from "@/components/UserBadge";
@@ -267,7 +267,7 @@ export default function NotificationsPage() {
                 {(n.type === "group_invite" || n.type === "group_admin_promoted" || n.type === "group_admin_demoted" || n.type === "group_owner_transferred") && n.contextLabel && (
                   <div className="notif-context">{n.contextLabel}</div>
                 )}
-                {(n.type === "channel_message" || n.type === "dm" || n.type === "like" || n.type === "reaction" || n.type === "repost" || n.type === "comment" || n.type === "post" || n.type === "game_hosted" || n.type === "mention" || n.type === "group_admin_promoted" || n.type === "group_admin_demoted" || n.type === "group_owner_transferred") && n.preview && (
+                {(n.type === "channel_message" || n.type === "dm" || n.type === "like" || n.type === "reaction" || n.type === "repost" || n.type === "comment" || n.type === "post" || n.type === "game_hosted" || n.type === "mention" || n.type === "group_admin_promoted" || n.type === "group_admin_demoted" || n.type === "group_owner_transferred" || n.type === "report_resolved") && n.preview && (
                   <div className="notif-preview truncate">{n.preview}</div>
                 )}
                 <div className="notif-time">{timeAgo(n.createdAt)}</div>
@@ -352,6 +352,8 @@ function icon(type: string) {
     case "group_owner_transferred": return <Crown className={cls} />;
     // 2026-11-22 0741 #24: group_message の表示対応（現在は到達不能の hardening）。
     case "group_message": return <Users className={cls} />;
+    // 2026-11-26 日次 #7: 通報解決の通知アイコン。
+    case "report_resolved": return <Flag className={cls} />;
     default: return null;
   }
 }
@@ -380,6 +382,8 @@ function label(type: string, n?: any) {
     case "group_owner_transferred": return " がグループのオーナー権限をあなたに譲渡しました";
     // 2026-11-22 0741 #24: group_message の表示対応（hardening）。
     case "group_message": return " がグループにメッセージを送信しました";
+    // 2026-11-26 日次 #7: 通報解決の通知文言。
+    case "report_resolved": return " があなたの通報に対応しました";
     default: return "";
   }
 }

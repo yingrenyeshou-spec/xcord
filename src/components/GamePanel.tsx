@@ -16,6 +16,12 @@ import { stopGameWaitIf } from "@/lib/gameWait";
 import { setActivitySource } from "@/lib/activity";
 import { uploadDrawingPng } from "@/lib/upload";
 import { randomGarticPrompt } from "@/lib/garticPrompts";
+/** 裏技 G1（Team C）：お題の隠しワード。スコア・進行には触らない。 */
+import {
+  GARTIC_GOLDEN_TOAST,
+  GARTIC_SECRET_HINT,
+  isGoldenPrompt,
+} from "@/lib/garticSecrets";
 import Avatar from "@/components/Avatar";
 import DrawingCanvas from "@/components/DrawingCanvas";
 import GameRevealModal, { type RevealChain, type RevealScore, parseAnimationFrames, isEmptyRevealChain } from "@/components/GameRevealModal";
@@ -759,6 +765,11 @@ export default function GamePanel({
     const markSubmitted = async () => {
       setText("");
       setAssignment((a: any) => (a ? { ...a, submitted: true } : a));
+      // 裏技 G1 (Team C)：お題にキラキラした言葉が入っていれば、ローカルでだけ祝う
+      // （表示だけ。スコア・お題の扱い・他のプレイヤーには何も変わらない）。
+      if (event === "game:submit-prompt" && isGoldenPrompt(value)) {
+        setNotice(GARTIC_GOLDEN_TOAST);
+      }
       await fetchState(gameId);
     };
     try {
@@ -1344,6 +1355,7 @@ export default function GamePanel({
                         </button>
                         <div className="text-xs text-gray-400">{text.length}/{GAME_TEXT_MAX}</div>
                       </div>
+                      <div className="mt-1 text-xs text-gray-400">{GARTIC_SECRET_HINT}</div>
                       <button onClick={() => submitText("game:submit-prompt")} disabled={!text.trim() || submitting} className="game-btn-primary w-full py-3.5 rounded-2xl font-black text-lg mt-2">
                         {submitting ? "送信中…" : "お題を提出する"}
                       </button>

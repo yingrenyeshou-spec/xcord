@@ -469,6 +469,9 @@ function bannerTitleText(n: any): { title: string; text: string } {
       const where = n.contextLabel ? `【${n.contextLabel}】` : "";
       return { title: who || "だれか", text: `${where}グループのオーナーになりました` };
     }
+    // 2026-11-26 日次 #7: 通報解決のバナー文言。
+    case "report_resolved":
+      return { title: who || "Xcord", text: n.preview || "あなたの通報に対応しました" };
     default:
       return { title: who || "Xcord", text: notifText(n) };
   }
@@ -548,6 +551,9 @@ function notifText(n: any) {
       const where = n.contextLabel ? `【${n.contextLabel}】` : "";
       return `${where}${who}さんがグループのオーナー権限をあなたに譲渡しました`;
     }
+    // 2026-11-26 日次 #7: 通報解決の OS 通知文言。
+    case "report_resolved":
+      return n.preview || "あなたの通報に対応しました";
     default:
       return "新しい通知";
   }

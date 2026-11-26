@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { requireAdminSession } from "@/lib/requireAdmin";
+import { pushNotification } from "@/lib/realtimeNotify";
+import { shouldNotify, getNotifyExcludedRecipientIds } from "@/lib/notifyPrefs";
 
 // POST /api/admin/reports/[id]/resolve  body: { action: "dismiss" | "remove" }
 // "dismiss" = 問題なしとして閉じる。"remove" = 通報対象の投稿/メッセージを削除する。
@@ -38,5 +40,34 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     data: { status: action === "remove" ? "removed" : "dismissed", resolvedById: session.user.id, resolvedAt: new Date() },
     select: { id: true, status: true },
   });
+  // 2026-11-26 日次 #7: 解決を通報者へ通知する (フォロー申請承認と同じ方式。
+  // 通知行＋プッシュ)。通報者が対応者をミュート／ブロックしている場合は送らない。
+  // 通知の作成に失敗しても解決自体は成功しているため、ここでは握りつぶして
+  // 500 にしない (ログだけ残す)。
+  try {
+    const outcome = action === "remove" ? "対象を削除しました" : "問題なしとして閉じました";
+    const preview = `あなたの通報に対応しました（${outcome}）`;
+    const excluded = await getNotifyExcludedRecipientIds(session.user.id, [report.reporterId]);
+    if (!excluded.has(report.reporterId) && (await shouldNotify(report.reporterId, "report_resolved"))) {
+      await prisma.notification.create({
+        data: {
+          type: "report_resolved",
+          recipientId: report.reporterId,
+          actorId: session.user.id,
+          entityId: report.id,
+          preview,
+        },
+      });
+      await pushNotification({
+        recipientId: report.reporterId,
+        type: "report_resolved",
+        actorId: session.user.id,
+        entityId: report.id,
+        preview,
+      });
+    }
+  } catch (e) {
+    console.error("[reports/resolve] failed to notify reporter", e);
+  }
   return NextResponse.json({ ok: true, ...updated });
 }
