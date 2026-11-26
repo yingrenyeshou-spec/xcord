@@ -75,6 +75,10 @@ export default function GamesPage() {
       </div>
       {gate === "open" ? (
         <div className="p-4 sm:p-6 w-full max-w-7xl">
+          {/* H-12: 初めての人への一言案内 (詳しい案内カードは GamesHub 内)。 */}
+          <p className="text-sm text-muted mb-4">
+            ひとりでも、ふたりでも遊べるミニゲーム集です。初めての人は下の「はじめての人へ」からどうぞ。戦績・XP・実績はこの端末に保存されます。
+          </p>
           <GamesHub />
         </div>
       ) : gate === "error" ? (

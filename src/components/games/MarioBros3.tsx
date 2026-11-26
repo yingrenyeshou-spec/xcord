@@ -7363,7 +7363,7 @@ export default function MarioBros3() {
                   スーパーマリオブラザーズ3風
                 </h2>
                 <p className="text-sm text-white/85">
-                  6ワールド・全{MARIO3_LEVELS.length}ステージを駆け抜けよう！敵を踏んで、コインを集めて、ゴールボックスを目指せ。とりでではブンブンを倒そう！
+                  8ワールド・全{MARIO3_LEVELS.length}ステージを駆け抜けよう！敵を踏んで、コインを集めて、ゴールボックスを目指せ。とりでではブンブンを倒そう！
                 </p>
                 {/* スタートボタン (スクロールなしで見えるよう、タイトルの直下に置く) */}
                 <div className="flex flex-wrap items-center justify-center gap-2">

@@ -275,6 +275,8 @@ type Save = {
   lastDaily: string;
   dailyStreak: number;
   goldenClicked: number;
+  /** 期限切れで消えた金のボーナスの数 (C-11・旧セーブでは 0 扱い) */
+  goldenMissed: number;
   frenzies: number;
   clickStorms: number;
   buildingFrenzies: number;
@@ -332,6 +334,7 @@ function emptySave(): Save {
     lastDaily: "",
     dailyStreak: 0,
     goldenClicked: 0,
+    goldenMissed: 0,
     frenzies: 0,
     clickStorms: 0,
     buildingFrenzies: 0,
@@ -390,8 +393,9 @@ function load(): Save {
         if ((p.research as Record<string, unknown>)[r.id] === 1) base.research[r.id] = 1;
       }
     }
-    // P0-1: 終盤施設の価格は 1.2e31〜5e37 のため、クランプは formatNumber の表示上限 1e42 にする。
-    base.coins = Math.min(num(p.coins), 1e42);
+    // C-01: v7 終盤施設の価格は最大 5e46 (oneAboveAll)、マイルストーンは 1e60 まで。
+    // クランプは formatNumber の表示上限 (1e60 = Nod まで + 指数表記フォールバック) に合わせ 1e60 にする。
+    base.coins = Math.min(num(p.coins), 1e60);
     base.totalClicks = Math.floor(num(p.totalClicks));
     base.totalEarned = num(p.totalEarned);
     // v1 セーブには無い項目: 今までの累計獲得をそのまま引き継ぎ、
@@ -407,6 +411,8 @@ function load(): Save {
     // 旧セーブ (ティアなし) は 0 = 第一の世界として読む。SAVE_VERSION は上げない。
     base.tier = Math.min(TRANSCEND_MAX_TIER, Math.floor(num(p.tier)));
     base.goldenClicked = Math.floor(num(p.goldenClicked));
+    // C-11: 旧セーブに無い項目は num() のフォールバックで 0 扱い。
+    base.goldenMissed = Math.floor(num(p.goldenMissed));
     base.frenzies = Math.floor(num(p.frenzies));
     base.clickStorms = Math.floor(num(p.clickStorms));
     base.buildingFrenzies = Math.floor(num(p.buildingFrenzies));
@@ -533,13 +539,20 @@ function maxAffordable(base: number, growth: number, owned: number, coins: numbe
 export function formatNumber(n: number): string {
   if (!Number.isFinite(n)) return "0";
   if (n < 1000) return n < 10 ? n.toFixed(n % 1 === 0 ? 0 : 1) : Math.floor(n).toString();
-  const units = ["", "K", "M", "B", "T", "Qa", "Qi", "Sx", "Sp", "Oc", "No", "Dc", "Ud", "Dd", "Td"];
-  let i = 0;
-  let v = n;
-  while (v >= 1000 && i < units.length - 1) {
+  // C-02: 単位を 1e60 (Nod) まで伸ばす。Td の先は Cookie Clicker と同じ命名
+  // (Qd=1e45, Qid=1e48, Sxd=1e51, Spd=1e54, Ocd=1e57, Nod=1e60)。
+  // それを超えた分はランキング側 (Leaderboard.tsx) と同じ指数表記へフォールバックする。
+  // 単位の段数は log10 で決める。1000 での繰り返し割り算は 1e45・1e60 の境界で
+  // 999.999… に丸まり「1000Td」のような表示になるため使わない。
+  const units = ["", "K", "M", "B", "T", "Qa", "Qi", "Sx", "Sp", "Oc", "No", "Dc", "Ud", "Dd", "Td", "Qd", "Qid", "Sxd", "Spd", "Ocd", "Nod"];
+  let i = Math.min(units.length - 1, Math.floor(Math.log10(n) / 3));
+  let v = n / Math.pow(10, i * 3);
+  // log10 の誤差で段数が 1 つ低く出た分 (v が 1000 未満に丸まる) を補正する。
+  while (v >= 999.995 && i < units.length - 1) {
     v /= 1000;
     i += 1;
   }
+  if (v >= 999.995) return n.toExponential(2);
   return `${v.toFixed(v < 10 ? 2 : v < 100 ? 1 : 0)}${units[i]}`;
 }
 
@@ -1684,6 +1697,8 @@ export default function ClickerGame() {
       } else if (g && nowMs > g.expiresAt) {
         goldenRef.current = null;
         setGolden(null);
+        // C-11: 期限切れで消えた金のボーナスを取り逃がしとして記録する。
+        setState((s) => ({ ...s, goldenMissed: s.goldenMissed + 1 }));
         nextGoldenAtRef.current = nowMs + ((GOLDEN_SPAWN_MIN_S + Math.random() * (GOLDEN_SPAWN_MAX_S - GOLDEN_SPAWN_MIN_S)) * 1000) / Math.max(0.5, multsRef.current.goldenRate);
       }
       // 勝負の時間切れ (クリック数で結果が決まる)。
@@ -2326,6 +2341,7 @@ export default function ClickerGame() {
         lastDaily: s.lastDaily,
         dailyStreak: s.dailyStreak,
         goldenClicked: s.goldenClicked,
+        goldenMissed: s.goldenMissed,
         frenzies: s.frenzies,
         clickStorms: s.clickStorms,
         buildingFrenzies: s.buildingFrenzies,
@@ -2405,6 +2421,7 @@ export default function ClickerGame() {
         lastDaily: s.lastDaily,
         dailyStreak: s.dailyStreak,
         goldenClicked: s.goldenClicked,
+        goldenMissed: s.goldenMissed,
         frenzies: s.frenzies,
         clickStorms: s.clickStorms,
         buildingFrenzies: s.buildingFrenzies,
@@ -3973,6 +3990,7 @@ export default function ClickerGame() {
               { label: "デイリー連続", value: `${state.dailyStreak} 日` },
               { label: "クリティカル回数", value: `${state.crits} 回` },
               { label: "金のボーナス獲得", value: `${state.goldenClicked} 回` },
+              { label: "金のボーナス取り逃がし", value: `${state.goldenMissed} 回` },
               { label: "フィーバー回数", value: `${state.frenzies} 回` },
               { label: "ジャックポット回数", value: `${state.jackpots} 回` },
               { label: "ゴールドラッシュ回数", value: `${state.goldRushes} 回` },
