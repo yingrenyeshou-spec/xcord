@@ -1700,12 +1700,12 @@ app.prepare().then(() => {
           getupAttack: { back: { damage: 7, startF: 19, endF: 25, totalF: 45 }, front: { damage: 7, startF: 16, endF: 22, totalF: 45 } },
           // 床起き上がりロールの無敵終了F (Dragdown): 仰向け 前転 21F・後転 22F、うつ伏せ 前転 19F・後転 24F。
           getupRollIntang: { back: { fwd: 21, back: 22 }, front: { fwd: 19, back: 24 } },
-          // 弱の連段 (C-MA11。UFD): 弱1 2.2% F2-3・総 19F (F5 から弱2へ)、弱2 1.8% F2-3・総 21F (F6 から弱3へ)、弱3 4.0% F3-4・総 33F。
+          // 弱の連段 (C-MA11。UFD): 弱1 2.2% F2-3・総 19F (F5 から弱2へ)、弱2 1.7% F2-3・総 21F (F6 から弱3へ)、弱3 4.0% F3-4・総 33F。
           // 全段 桜井角度 361° (196Y。Kurogane Hammer の解説でマリオの弱1・弱2 は 361° と明記。弱3 も同角度)。
           // 旧は角度未指定で、既定の打ち上げ (vy ≈ -190) が相手を空中に浮かせ、空気抵抗の弱い空中で
           // ~35px 漂わせて弱3 が空振りしていた (196K の押し出し 4.5px は副因)。361° なら低%は
           // ほぼ水平 (0°) に滑り、地上摩擦 (2400) で ~11px しか動かず弱3 が届く。
-          jabChain: { stages: [{ damage: 2.2, startupF: 2, activeF: 2, recoveryF: 15, chainFromF: 5, baseKb: 204, growthKb: 0.31, angleDeg: 361 }, { damage: 1.8, startupF: 2, activeF: 2, recoveryF: 17, chainFromF: 6, baseKb: 204, growthKb: 0.28, angleDeg: 361 }, { damage: 4.0, startupF: 3, activeF: 2, recoveryF: 28, baseKb: 598, growthKb: 1.20, angleDeg: 361 }] },
+          jabChain: { stages: [{ damage: 2.2, startupF: 2, activeF: 2, recoveryF: 15, chainFromF: 5, baseKb: 204, growthKb: 0.31, angleDeg: 361 }, { damage: 1.7, startupF: 2, activeF: 2, recoveryF: 17, chainFromF: 6, baseKb: 204, growthKb: 0.28, angleDeg: 361 }, { damage: 4.0, startupF: 3, activeF: 2, recoveryF: 28, baseKb: 598, growthKb: 1.20, angleDeg: 361 }] },
           colors: { main: "#e52521", dark: "#8f130f", light: "#ff7a6e", accent: "#2563eb", skin: "#ffcf9e" },
           // カラー8色 (196F。SmashWiki オルトコスチューム準拠: 赤/黄(ワリオ)/茶(フォアマンスパイク)/青/緑(ルイージ)/黒/ピンク/白(ウェディング))。
           palettes: [{ name: "赤", filter: "", main: "#e52521" }, { name: "黄", filter: "hue-rotate(49deg)", main: "#ffd60a" }, { name: "茶", filter: "hue-rotate(27deg)", main: "#8d5524" }, { name: "青", filter: "hue-rotate(220deg)", main: "#2563eb" }, { name: "緑", filter: "hue-rotate(130deg)", main: "#2f9e44" }, { name: "黒", filter: "grayscale(1) brightness(0.45)", main: "#2b2b2b" }, { name: "ピンク", filter: "hue-rotate(339deg)", main: "#ff8fb3" }, { name: "白", filter: "grayscale(1) brightness(1.6)", main: "#f0f0f0" }],
@@ -1723,18 +1723,18 @@ app.prepare().then(() => {
               // ダッシュ攻撃: 前半 8% F6-9 / 後半 6% F10-25 を hits[] で実装済み
               // (C-2106-NEW5。旧コメントの「後半ダメージは未再現」は陳腐化)。
               dash: { shieldBonus: 1, damage: 8, angleDeg: 50, baseKb: 575, growthKb: 1.62, shieldstunMult: 1.875, startup: fighterFr(6), active: fighterFr(20), recovery: fighterFr(11), hits: [{ damage: 8, startupF: 6, activeF: 4, angleDeg: 50, baseKb: 575, growthKb: 1.62, shieldstunMult: 1.875 }, { damage: 6, startupF: 10, activeF: 16, angleDeg: 48, baseKb: 563, growthKb: 0.91, shieldstunMult: 1.875 }] }, // 前半 8% F6-9 / 後半 6% F10-25 (S-M7。本家)。196Z3 5-3: 角度 50°/48°・BKB100/KBG43/30 → 比率法 575/1.62・563/0.91。シールドストゥン倍率 1.875 (Dragdown)
-              fsmash: { effect: "flame", damage: 14.7, tip: 17.8, baseKb: 146, growthKb: 6.62, angleDeg: 361, reach: 40, radius: 30, startup: fighterFr(15), active: fighterFr(3), recovery: fighterFr(29) }, // 酸 14.7%・361°・BKB 25/KBG 105 → 比率法 146/6.62 (F9。旧 350/4.3 は未較正で中央撃墜が本家より ~24% 早かった)。甘 17.8% (BKB 25/KBG 99-101) は tip 機構でダメージのみ変わる。持続 3F (C-MA13。本家 F15-17、総 47F)
+              fsmash: { effect: "flame", damage: 14.7, tip: 17.8, baseKb: 146, growthKb: 6.62, angleDeg: 361, reach: 40, radius: 30, startup: fighterFr(15), active: fighterFr(3), recovery: fighterFr(29), tipBaseKb: 103, tipGrowthKb: 7.48 }, // 酸 14.7%・361°・BKB 25/KBG 105 → 比率法 146/6.62 (F9。旧 350/4.3 は未較正で中央撃墜が本家より ~24% 早かった)。甘 17.8% (BKB 25/KBG 99-101) は tip 機構でダメージだけでなく KB も変わる: 方向別 99/100/101 は1欄に収まらないため代表値 KBG 100 → 比率法 103/7.48 (C-2606-NEW6。99→104/7.40・101→103/7.55 で spread は baseKb ±1・growthKb ±0.08 と無視できる)。持続 3F (C-MA13。本家 F15-17、総 47F)
               usmash: { damage: 14, baseKb: 193, growthKb: 5.68, angleDeg: 83, lift: 260, startup: fighterFr(9), active: fighterFr(4), recovery: fighterFr(26) }, // 本家: 14%・83°・BKB 32・KBG 94 → 比率法 193/5.68 (F9。旧 393/3.76 は旧バルーン時代の較正値で、実速換算では ~152% と遅すぎた。本家 ~112%)。持続 4F (C-MA13。本家 F9-12、総 39F)。頭部無敵 9-12F はエンジン側で実装
               dsmash: { damage: 10, baseKb: 330, growthKb: 4.53, angleDeg: 32, startup: fighterFr(5), active: fighterFr(2), recovery: fighterFr(36), backDamage: 12, backFrames: [13, 13], backAngleDeg: 30, backGrowthKb: 5.29 }, // 前 F5-6・後ろ F14 のみ 12%・角度 30° (C-MA9。本家、総 43F)。backFrames は zoneFrame [実F-1, 実F-1]
               // 空中攻撃 (本家フレームデータ準拠): 空Nはセックスキック (判定が長く残る)、
               // 空前は 16F 発生・14%、空後は 6F 発生・10.5%、空上は 4F 発生・7%、
               // 空下は多段ヒット (メテオではない)。オートキャンセル窓あり。
-              nair: { damage: 8, baseKb: 183, growthKb: 3.78, startup: fighterFr(3), active: fighterFr(25), recovery: fighterFr(17), landingLagF: 6, autocancel: [[1, 2], [39, Infinity]], hits: [{ damage: 8, startupF: 3, activeF: 3, baseKb: 183, growthKb: 3.78 }, { damage: 5, startupF: 6, activeF: 22, baseKb: 152, growthKb: 2.38 }] }, // 序盤 8% F3-5・後半 5% F6-27 (C-MA14。本家、総 45F)
-              // 空前: 序盤 12% F16 (非メテオ)、クリーン 14% F17-20 (メテオ)、終盤 10% F21 (C-MA8。本家 UFD、総 59F・着地隙 17F)。
-              fair: { damage: 14, baseKb: 191, growthKb: 4.71, reach: 30, radius: 26, startup: fighterFr(16), active: fighterFr(6), recovery: fighterFr(37), landingLagF: 17, autocancel: [[1, 2], [43, Infinity]], hits: [{ damage: 12, startupF: 16, activeF: 1, baseKb: 198, growthKb: 4.23 }, { damage: 14, startupF: 17, activeF: 4, spike: true, baseKb: 191, growthKb: 4.71 }, { damage: 10, startupF: 21, activeF: 1, baseKb: 156, growthKb: 3.63 }] },
-              bair: { damage: 10.5, baseKb: 120, growthKb: 5.01, startup: fighterFr(6), active: fighterFr(5), recovery: fighterFr(22), landingLagF: 6, autocancel: [[1, 5], [19, Infinity]], hits: [{ damage: 10.5, startupF: 6, activeF: 2, baseKb: 120, growthKb: 5.01 }, { damage: 7, startupF: 8, activeF: 3, baseKb: 109, growthKb: 3.06 }] }, // 序盤 10.5% F6-7・後半 7% F8-10 (C-MA14。本家、総 33F)
-              uair: { damage: 7, lift: 220, baseKb: 500, growthKb: 4.59, angleDeg: 75, startup: fighterFr(4), active: fighterFr(4), recovery: fighterFr(22), landingLagF: 6, autocancel: [[17, Infinity]] }, // 持続 4F (C-MA14。本家 F4-7、総 30F)。196A: baseKb 500 (既定 230→500)。空上連 (ラダー) のため。347 ではヒットストゥン 28F は足りたが打ち上げ高さ (~46px) がマリオの小ジャンプ頂点 (~83px) に届かず、1段目で被害者がマリオより下に落ちて 2段目が届かなかった。500 で打ち上げ ~90px・ヒットストゥン ~40F (被害者 12% 時) となり、2段目以降が繋がる。成長率 2.8 のまま。高%での吹っ飛びは本家より強めになる可能性あり (要再測定)。
-              dair: { damage: 12.5, baseKb: 537, growthKb: 2.83, startup: fighterFr(5), active: fighterFr(18), recovery: fighterFr(14), landingLagF: 15, autocancel: [[1, 4], [33, Infinity]], hits: [{ damage: 1.4, startupF: 5, activeF: 2, baseKb: 297, growthKb: 0.19 }, { damage: 1.4, startupF: 7, activeF: 2, baseKb: 297, growthKb: 0.19 }, { damage: 1.4, startupF: 9, activeF: 2, baseKb: 297, growthKb: 0.19 }, { damage: 1.4, startupF: 11, activeF: 2, baseKb: 297, growthKb: 0.19 }, { damage: 1.4, startupF: 13, activeF: 2, baseKb: 297, growthKb: 0.19 }, { damage: 5.5, startupF: 23, activeF: 2, baseKb: 537, growthKb: 2.83 }], landingHit: { damage: 2.0, radius: 60, fixedKb: 60 } }, // 多段 1.4% (C-MA12。本家、合計 12.5%。C-2106-NEW4: 旧コメントの 1.3%/12.0% は誤りで、UFD は多段 1.4%・合計 12.5%)
+              nair: { damage: 8, baseKb: 183, growthKb: 3.78, angleDeg: 361, startup: fighterFr(3), active: fighterFr(25), recovery: fighterFr(17), landingLagF: 6, autocancel: [[1, 2], [39, Infinity]], hits: [{ damage: 8, startupF: 3, activeF: 3, baseKb: 183, growthKb: 3.78, angleDeg: 361 }, { damage: 5, startupF: 6, activeF: 22, baseKb: 152, growthKb: 2.38, angleDeg: 361 }] }, // 序盤 8% F3-5・後半 5% F6-27 (C-MA14。本家、総 45F)。C-2606-NEW8: 各段 361° (旧は角度未指定で既定 33.7°)
+              // 空前: 序盤 12% F16 (非メテオ)、クリーン 14% F17-20 (メテオ)、終盤 10% F21 (C-MA8。本家 UFD、総 59F・着地隙 17F)。C-2606-NEW8: 序盤・終盤 361° (メテオ窓は spike のため対象外)。
+              fair: { damage: 14, baseKb: 191, growthKb: 4.71, angleDeg: 361, reach: 30, radius: 26, startup: fighterFr(16), active: fighterFr(6), recovery: fighterFr(37), landingLagF: 17, autocancel: [[1, 2], [43, Infinity]], hits: [{ damage: 12, startupF: 16, activeF: 1, baseKb: 198, growthKb: 4.23, angleDeg: 361 }, { damage: 14, startupF: 17, activeF: 4, spike: true, baseKb: 191, growthKb: 4.71 }, { damage: 10, startupF: 21, activeF: 1, baseKb: 156, growthKb: 3.63, angleDeg: 361 }] },
+              bair: { damage: 10.5, baseKb: 120, growthKb: 5.01, angleDeg: 361, startup: fighterFr(6), active: fighterFr(5), recovery: fighterFr(22), landingLagF: 6, autocancel: [[1, 5], [19, Infinity]], hits: [{ damage: 10.5, startupF: 6, activeF: 2, baseKb: 120, growthKb: 5.01, angleDeg: 361 }, { damage: 7, startupF: 8, activeF: 3, baseKb: 109, growthKb: 3.06, angleDeg: 361 }] }, // 序盤 10.5% F6-7・後半 7% F8-10 (C-MA14。本家、総 33F)。C-2606-NEW8: 各段 361° (旧は角度未指定で既定 33.7°)
+              uair: { damage: 7, lift: 220, baseKb: 300, growthKb: 4.59, angleDeg: 75, startup: fighterFr(4), active: fighterFr(4), recovery: fighterFr(22), landingLagF: 6, autocancel: [[17, Infinity]] }, // 持続 4F (C-MA14。本家 F4-7、総 30F)。C-2606-NEW7: baseKb 300 (旧 500)。本家比率法は BKB 10/KBG 135 → 160/4.59 だが、160 では 0% ヒットストゥン 24.0F・打ち上げ 72.4px で 2段目空上の最速到達 (~34.5F: 空上総 30F + ジャンプスクワット 3F + 発生 ~4F - ヒットF) に届かずラダーが真コンボにならない。300 が下限に到達する最小値 (0% ヒットストゥン 34.5F・打ち上げ 157.7px。小ジャンプ頂点 101px を超える。290 は 33.5F で 1F 不足)。本家値 160 からの妥協であり、高%での吹っ飛びは本家より強い (次ラウンドへの申し送り: ジャンプ/ヒットストゥンのエンジン側乖離の可能性)。196A の「500 で打ち上げ ~90px」は現行エンジンで再現せず (500 で 403.1px・0% ヒットストゥン 45.0F)。プローブ probe-2106-fighter-2026-11-26.cjs 参照。
+              dair: { damage: 12.5, baseKb: 537, growthKb: 2.83, startup: fighterFr(5), active: fighterFr(18), recovery: fighterFr(14), landingLagF: 15, autocancel: [[1, 4], [33, Infinity]], hits: [{ damage: 1.4, startupF: 5, activeF: 2, baseKb: 297, growthKb: 0.19, angleDeg: 94 }, { damage: 1.4, startupF: 7, activeF: 2, baseKb: 297, growthKb: 0.19, angleDeg: 94 }, { damage: 1.4, startupF: 9, activeF: 2, baseKb: 297, growthKb: 0.19, angleDeg: 94 }, { damage: 1.4, startupF: 11, activeF: 2, baseKb: 297, growthKb: 0.19, angleDeg: 94 }, { damage: 1.4, startupF: 13, activeF: 2, baseKb: 297, growthKb: 0.19, angleDeg: 94 }, { damage: 5.5, startupF: 23, activeF: 2, baseKb: 537, growthKb: 2.83, angleDeg: 75 }], landingHit: { damage: 2.0, radius: 60, fixedKb: 60, angleDeg: 361 } }, // 多段 1.4% (C-MA12。本家、合計 12.5%。C-2106-NEW4: 旧コメントの 1.3%/12.0% は誤りで、UFD は多段 1.4%・合計 12.5%)。C-2606-NEW8: 多段 94°・〆 75°・着地 361° (旧は角度未指定で既定 33.7°。landingHit.angleDeg は LandingHit 型に欄あり)
           },
           specials: {
               neutral: { shieldBonus: -2.5, effect: "flame", name: "ファイアボール", desc: "炎の玉を飛ばす", behavior: "fireball", damage: 5, baseKb: 200, growthKb: 2.0, lift: 60, startup: fighterFr(17), active: fighterFr(4), recovery: fighterFr(28), reach: 34, radius: 26, projectile: "fireball", projSpeed: 540, projGravity: 120 }, // 遠は 4.0% (C-MA2: エンジン側で距離減衰)。寿命 71F・バウンド・ヒットラグ 0.6 はエンジン側で実装
@@ -1761,18 +1761,18 @@ app.prepare().then(() => {
           // 床起き上がりロールの無敵終了F (Dragdown): 仰向け 前転 24F・後転 31F、うつ伏せ 前転 19F・後転 25F。
           getupRollIntang: { back: { fwd: 24, back: 31 }, front: { fwd: 19, back: 25 } },
           // 弱の連段 (S-M8。UFD): 弱1 3.0% F7-8・総 23F (F12 から弱2へ)、弱2 3.0% F5-6・総 25F (F8 から弱3へ)、弱3 4.0% F6-7・総 34F。弱3は BKB70/KBG70・角度 30° (C-L15。換算 442/1.59)。
-          jabChain: { stages: [{ damage: 3.0, startupF: 7, activeF: 2, recoveryF: 14, chainFromF: 12, baseKb: 165, growthKb: 0.47 }, { damage: 3.0, startupF: 5, activeF: 2, recoveryF: 18, chainFromF: 8, baseKb: 165, growthKb: 0.47 }, { damage: 4.0, startupF: 6, activeF: 2, recoveryF: 26, baseKb: 460, growthKb: 1.59, angleDeg: 30 }] },
+          jabChain: { stages: [{ damage: 3.0, startupF: 7, activeF: 2, recoveryF: 14, chainFromF: 12, baseKb: 165, growthKb: 0.47, angleDeg: 361 }, { damage: 3.0, startupF: 5, activeF: 2, recoveryF: 18, chainFromF: 8, baseKb: 165, growthKb: 0.47, angleDeg: 361 }, { damage: 4.0, startupF: 6, activeF: 2, recoveryF: 26, baseKb: 460, growthKb: 1.59, angleDeg: 30 }] }, // C-2706-NEW4: 弱1・弱2 は 361° (本家 361°/180° のうち 361° を代表値とする。180° のヒットボックスは単一角度欄では表現できないため未表現)
           colors: { main: "#2f9e44", dark: "#1b5e20", light: "#8ce99a", accent: "#b08968", skin: "#ffcf9e" },
           // カラー8色 (196F。SmashWiki 準拠: 緑(クラシック)/青(チャンピオン)/赤(ハイリアン)/灰(鬼神)/藍(近衛)/ティール(トワイライト)/白(スカイウォード)/黒(ダークリンク))。
           palettes: [{ name: "緑", filter: "", main: "#2f9e44" }, { name: "青", filter: "hue-rotate(90deg)", main: "#2563eb" }, { name: "赤", filter: "hue-rotate(230deg)", main: "#e52521" }, { name: "灰", filter: "grayscale(1) brightness(0.85)", main: "#9aa0a6" }, { name: "藍", filter: "hue-rotate(109deg)", main: "#3d3d8f" }, { name: "ティール", filter: "hue-rotate(44deg)", main: "#0f766e" }, { name: "白", filter: "grayscale(1) brightness(1.6)", main: "#f0f0f0" }, { name: "黒", filter: "grayscale(1) brightness(0.45)", main: "#2b2b2b" }],
           moves: {
               // 弱攻撃: 本家は 3 連ジャブ (3.0/3.0/4.0%、発生 7/5/6F、総 23/25/34F)。
               // 連段は jabChain (上のキャラ定義) で実装。ここの単発定義はフォールバック。
-              jab: { effect: "slash", damage: 3, baseKb: 165, growthKb: 0.47, reach: 40, startup: fighterFr(7), active: fighterFr(2), recovery: fighterFr(14) },
+              jab: { effect: "slash", damage: 3, baseKb: 165, growthKb: 0.47, angleDeg: 361, reach: 40, startup: fighterFr(7), active: fighterFr(2), recovery: fighterFr(14) },
               // 強攻撃: 剣のリーチが長い分、発生は遅め・威力は高め。
               ftilt: { effect: "slash", damage: 13, startup: fighterFr(15), active: fighterFr(5), recovery: fighterFr(19), baseKb: 373, growthKb: 4.65, angleDeg: 361, lift: 120, reach: 56, radius: 32 }, // 本家: 13%・361°・BKB 55・KBG 82 → 比率法 373/4.65。持続 F15-19 (5F)・総 39F (C-L14)
-              utilt: { effect: "slash", damage: 11, startup: fighterFr(8), active: fighterFr(5), recovery: fighterFr(22), baseKb: 240, growthKb: 2.8, lift: 220, reach: 40, radius: 38 }, // 持続 F8-12 (5F)・総 35F (C-L14)
-              dtilt: { effect: "slash", damage: 9, startup: fighterFr(10), active: fighterFr(2), recovery: fighterFr(18), baseKb: 220, growthKb: 2.6, lift: 80, reach: 48, radius: 30 }, // 持続 F10-11 (2F)・総 30F (C-L14)
+              utilt: { effect: "slash", damage: 11, startup: fighterFr(8), active: fighterFr(5), recovery: fighterFr(22), baseKb: 240, growthKb: 2.8, angleDeg: 95, lift: 220, reach: 40, radius: 38 }, // 持続 F8-12 (5F)・総 35F (C-L14)。C-2706-NEW3: 95° (本家 95°/85° のうち 95° を代表値とする。85° は単一角度欄では未表現)
+              dtilt: { effect: "slash", damage: 9, startup: fighterFr(10), active: fighterFr(2), recovery: fighterFr(18), baseKb: 220, growthKb: 2.6, angleDeg: 85, lift: 80, reach: 48, radius: 30 }, // 持続 F10-11 (2F)・総 30F (C-L14)。C-2706-NEW3: 85° (本家 BK90/KS30)
               // ダッシュ攻撃: 本家は先端 14.0% / 中間 13.0% / 根元 12.0% (20-23F)。角度は
               // 先端 45° / 中間 50° / 根元 55°。tip の仕組みで 2 区域のみ表現 (近 13% / 遠 14%。根元 12% は近似で 13%)。角度は中間の 50° を代表値とする (C-L15)。
               // (C-NEW-30: 根元 12% は 3 区域目のため tip 機構では表現不可。現状維持)
@@ -1784,21 +1784,21 @@ app.prepare().then(() => {
               // (先端 361° は段別 angleTip で反映。60° は内側部位で未表現)・2段目 48° (段別 angleDeg)。
               // ソードビーム (0% 時のみ。ためで 5〜13%・寿命 32〜40F・初速 2.4〜3.4単位/F) は engine 側で生成 (C-L6)。
               fsmash: { effect: "slash", damage: 20, baseKb: 360, growthKb: 4.2, reach: 62, radius: 34, startup: fighterFr(17), active: fighterFr(12), recovery: fighterFr(31), hits: [{ damage: 7.0, tip: 14, startupF: 17, activeF: 2, baseKb: 264, growthKb: 0.41, angleDeg: 69, angleTip: 361 }, { damage: 12.0, tip: 13, startupF: 32, activeF: 2, angleDeg: 48, requiresPress: true }] },
-              usmash: { effect: "slash", damage: 18, baseKb: 350, lift: 260, startup: fighterFr(10), active: fighterFr(36), recovery: fighterFr(31), hits: [{ damage: 4.0, startupF: 10, activeF: 6, fixedKb: 55, hitstunMod: 3, lift: 0, angleDeg: 105 }, { damage: 3.0, startupF: 25, activeF: 6, fixedKb: 55, hitstunMod: 3, lift: 0, angleDeg: 105 }, { damage: 9.0, tip: 11, startupF: 41, activeF: 5, angleDeg: 80, baseKb: 413, growthKb: 4.72 }] }, // 1-2段目: F10-15・F25-30 (6F化)・固定KB 55 (C-L8。FKB 55/38/28 は部位別 (剣/腕/体) のため代表値 55)。1-2段目は lift 0・角度 105° で相手を真上に打ち上げ、その場に留める (旧は角度なしで前方へ飛ばし、2段目が届かなかった)。angleDeg 90 は推測 (本家の 1・2段目の角度は未入手。真上に打ち上げることで多段が繋がる)。3段目: 剣 11.0% / 腕 10.0% / 体 9.0% (tip で 2 区域。腕 10% は未表現)。角度 80°・BKB 60／KBG 96 → 比率法 413／4.72。1-2段のヒットストゥン補正 +3F (S-HM1。本家 Hitstun 表)
+              usmash: { effect: "slash", damage: 18, baseKb: 350, lift: 260, startup: fighterFr(10), active: fighterFr(36), recovery: fighterFr(31), hits: [{ damage: 4.0, startupF: 10, activeF: 6, fixedKb: 55, hitstunMod: 3, lift: 0, angleDeg: 105 }, { damage: 3.0, startupF: 25, activeF: 6, fixedKb: 55, hitstunMod: 3, lift: 0, angleDeg: 105 }, { damage: 9.0, tip: 11, startupF: 41, activeF: 5, angleDeg: 80, baseKb: 413, growthKb: 4.72 }] }, // 1-2段目: F10-15・F25-30 (6F化)・固定KB 55 (C-L8。FKB 55/38/28 は部位別 (剣/腕/体) のため代表値 55)。1-2段目は lift 0・角度 105° で相手を真上に打ち上げ、その場に留める (旧は角度なしで前方へ飛ばし、2段目が届かなかった)。C-2706-NEW7: 1・2段目の本家角度は 105°/115°/107° (FKV55/38/28。今回の調査で入手済みのため「未入手」は陳腐化)。単一段では 105° を代表値とする (115°・107° は部位別ヒットボックスのため単一角度欄では未表現)。真上に打ち上げることで多段が繋がる。3段目: 剣 11.0% / 腕 10.0% / 体 9.0% (tip で 2 区域。腕 10% は未表現)。角度 80° (本家 80°/90° のうち 80° を代表値とする。90° は単一角度欄では未表現)・BKB 60／KBG 96 → 比率法 413／4.72。1-2段のヒットストゥン補正 +3F (S-HM1。本家 Hitstun 表)
               dsmash: { effect: "slash", damage: 16, tip: 17, baseKb: 340, growthKb: 5.98, angleDeg: 78, startup: fighterFr(12), active: fighterFr(2), recovery: fighterFr(42), backDamage: 11, backFrames: [23, 24], backTip: 12, backAngleDeg: 30, backGrowthKb: 3.33 }, // 前 中間 16% / 先端 17% / 体 14% (F12-13・78°。tip で 2 区域。体 14% は未表現) / 後ろ 剣 12% / 腕 11% / 体 10% (F24-25・30°セミスパイク。backDamage 11 + backTip 12。体 10% は未表現)。backFrames [23, 24] は zoneFrame (実F24-25。C-NEW-29。旧 [23, 25] は実F26 まで含んでいた)。(C-L7。本家 Dragdown/UFD)
               // 空中攻撃 (本家フレームデータ準拠): 空Nはセックスキック、下空中は剣を下へ
               // 突き刺すメテオ (18%)。ジャンプが低く落下が速い = 復帰は弱め (本家通り)。
-              nair: { effect: "slash", damage: 11, baseKb: 169, growthKb: 4.91, startup: fighterFr(7), active: fighterFr(25), recovery: fighterFr(6), landingLagF: 6, autocancel: [[1, 3], [36, Infinity]], tipFrom: 50, hits: [{ damage: 9, tip: 11, startupF: 7, activeF: 2, baseKb: 169, growthKb: 4.91 }, { damage: 6, startupF: 9, activeF: 23, baseKb: 167, growthKb: 3.02 }] }, // 196A: 11% F7-8 / 6% F9-31 (UFD。旧は 11% 一律)。C-NEW-30: クリーン 足 11% / 脚 9% (tip で再現。tipFrom 50 はマルス横強・セフィロス空後と同値の暫定。プローブ較正が望ましい)。脚・足の KB 分割は未確認のため tipBaseKb は未指定 (def 値を使用)
-              fair: { effect: "slash", damage: 18, reach: 56, startup: fighterFr(16), active: fighterFr(11), recovery: fighterFr(24), landingLagF: 11, autocancel: [[53, Infinity]], hits: [{ damage: 8.0, startupF: 16, activeF: 2, baseKb: 193, growthKb: 1.06 }, { damage: 10.0, startupF: 24, activeF: 2 }] }, // 1段目 8.0% は BKB31/KBG28 → 換算 193/1.06 (C-L15)。2段目へ繋ぎやすくするため弱めに
-              bair: { effect: "slash", damage: 12, baseKb: 329, growthKb: 3.33, reach: 52, startup: fighterFr(6), active: fighterFr(12), recovery: fighterFr(12), landingLagF: 6, autocancel: [[29, Infinity]], hits: [{ damage: 5.0, startupF: 6, activeF: 3, fixedKb: 50 }, { damage: 7.0, startupF: 15, activeF: 3, baseKb: 329, growthKb: 3.33 }] }, // 1段目 5.0% は固定ふっとび FKB50/36 (C-L15。代表値 50)
+              nair: { effect: "slash", damage: 11, baseKb: 169, growthKb: 4.91, angleDeg: 361, startup: fighterFr(7), active: fighterFr(25), recovery: fighterFr(6), landingLagF: 6, autocancel: [[1, 3], [36, Infinity]], tipFrom: 50, hits: [{ damage: 9, tip: 11, startupF: 7, activeF: 2, baseKb: 169, growthKb: 4.91, angleDeg: 361 }, { damage: 6, startupF: 9, activeF: 23, baseKb: 167, growthKb: 3.02, angleDeg: 361 }] }, // 196A: 11% F7-8 / 6% F9-31 (UFD。旧は 11% 一律)。C-NEW-30: クリーン 足 11% / 脚 9% (tip で再現。tipFrom 50 はマルス横強・セフィロス空後と同値の暫定。プローブ較正が望ましい)。脚・足の KB 分割は未確認のため tipBaseKb は未指定 (def 値を使用)
+              fair: { effect: "slash", damage: 18, angleDeg: 43, reach: 56, startup: fighterFr(16), active: fighterFr(11), recovery: fighterFr(24), landingLagF: 11, autocancel: [[53, Infinity]], hits: [{ damage: 8.0, startupF: 16, activeF: 2, baseKb: 193, growthKb: 1.06, angleDeg: 43 }, { damage: 10.0, startupF: 24, activeF: 2, baseKb: 345, growthKb: 5.44, angleDeg: 44 }] }, // 1段目 8.0% は BKB31/KBG28 → 換算 193/1.06 (C-L15)。2段目へ繋ぎやすくするため弱めに。C-2706-NEW1/NEW2: 1段目 43° (本家 43°/367°/47°/38° のうち 43° を代表値。367° オートリンク段は単一角度欄では未表現)・2段目 44°・BK43/KBG120 → 比率法 345/5.44 (タスク文の「baseKb 43・growthKb 120」は本家 BK/KBG 値そのもので、エンジン単位への換算が必要なため比率法を適用。43/120 を直値で入れると KB 式 (baseKb + 蓄積% × growthKb) で growthKb 120 が暴走するため採用しない。詳細は Team A 報告書参照)
+              bair: { effect: "slash", damage: 12, baseKb: 329, growthKb: 3.33, angleDeg: 73, reach: 52, startup: fighterFr(6), active: fighterFr(12), recovery: fighterFr(12), landingLagF: 6, autocancel: [[29, Infinity]], hits: [{ damage: 5.0, startupF: 6, activeF: 3, fixedKb: 50, angleDeg: 73 }, { damage: 7.0, startupF: 15, activeF: 3, baseKb: 329, growthKb: 3.33, angleDeg: 361 }] }, // 1段目 5.0% は固定ふっとび FKB50/36 (C-L15。代表値 50)。C-2706-NEW1: 1段目 73° (本家 73°/70°/66° のうち 73° を代表値。FKV50/36)・2段目 361° (BK45/KS98)
               uair: { effect: "slash", damage: 15, baseKb: 130, growthKb: 5.97, angleDeg: 85, lift: 220, startup: fighterFr(11), active: fighterFr(30), recovery: fighterFr(18), landingLagF: 14, autocancel: [[1, 10], [43, Infinity]], hits: [{ damage: 15, startupF: 11, activeF: 3, baseKb: 130, growthKb: 5.97, angleDeg: 85 }, { damage: 13, startupF: 14, activeF: 27, baseKb: 123, growthKb: 4.99 }] }, // 196A: 15% F11-13 / 13% F14-40 (UFD。旧は 15% 一律)
-              dair: { effect: "slash", damage: 18, baseKb: 137, growthKb: 6.04, startup: fighterFr(14), active: fighterFr(51), recovery: fighterFr(14), landingLagF: 19, autocancel: [[1, 9], [65, Infinity]], spike: true, hits: [{ damage: 18, startupF: 14, activeF: 6, spike: true, spikeGroundAngleDeg: 60, baseKb: 137, growthKb: 6.04 }, { damage: 15, startupF: 20, activeF: 45, spike: false, angleDeg: 60, baseKb: 170, growthKb: 5.14 }] }, // クリーン 18% F14-19 メテオ (地上の被害者は 60°。C-NEW-2) / 後半 15% F20-64 角度 60° (C-L10。メテオは前半のみ。ポゴ再ヒットは未再現)
+              dair: { effect: "slash", damage: 18, baseKb: 137, growthKb: 6.04, startup: fighterFr(14), active: fighterFr(51), recovery: fighterFr(14), landingLagF: 19, autocancel: [[1, 9], [65, Infinity]], spike: true, hits: [{ damage: 18, startupF: 14, activeF: 6, spike: true, spikeGroundAngleDeg: 60, baseKb: 137, growthKb: 6.04 }, { damage: 15, startupF: 20, activeF: 45, spike: false, angleDeg: 60, baseKb: 170, growthKb: 5.14 }] }, // クリーン 18% F14-19 メテオ (地上の被害者は 60°。C-NEW-2) / 後半 15% F20-64 角度 60° (C-L10。メテオは前半のみ)。C-2706-NEW5: ポゴ再ヒットを実装 (ポゴ 11%・65°・BK50/KS80 → 比率法 344/3.93。ヒット時 (急降下なし) に vy -465px/s (1.33u/F) へ跳ね返り、30F後に判定が再出現し、最大 3ヒット。エンジン側の ActiveAttack.pogoHits/pogoRearmAt で管理)
           },
           specials: {
-              neutral: { name: "弓矢", desc: "速い矢を放つ", behavior: "arrow", damage: 4, baseKb: 220, growthKb: 2.4, lift: 80, startup: fighterFr(16), active: fighterFr(3), recovery: fighterFr(25), reach: 34, radius: 8, projectile: "arrow", projSpeed: 950, projGravity: 60 }, // ため矢 (C-L3。本家: 4〜12%・速度 950〜3500px/s・発生 16〜52F・総 44〜80F。矢の寿命 46F・判定半径 8px。ためはエンジン側で実装)
-              side: { shieldBonus: -4, name: "ブーメラン", desc: "投げると戻ってくる", behavior: "boomerang", damage: 8, baseKb: 240, growthKb: 2.6, lift: 100, startup: fighterFr(27), active: fighterFr(4), recovery: fighterFr(14), reach: 34, radius: 23, projectile: "boomerang", projSpeed: 640, projGravity: 0 }, // クリーン 8%・後半 6%・戻り 3%。スマッシュ投げ 9.6%・1個制限・キャッチ 9F はエンジン側で実装 (C-L1)
+              neutral: { name: "弓矢", desc: "速い矢を放つ", behavior: "arrow", damage: 4, baseKb: 220, growthKb: 2.4, angleDeg: 361, lift: 80, startup: fighterFr(16), active: fighterFr(3), recovery: fighterFr(25), reach: 34, radius: 8, projectile: "arrow", projSpeed: 950, projGravity: 60 }, // ため矢 (C-L3。本家: 4〜12%・速度 950〜3500px/s・発生 16〜52F・総 44〜80F。矢の寿命 46F・判定半径 8px。ためはエンジン側で実装)。C-2706-NEW6: 桜井角度 361° (本家 BK10/KS71)。ダメージは UFD 値 4% を維持し SW 値 5% にはしない (出典衝突のため)
+              side: { shieldBonus: -4, name: "ブーメラン", desc: "投げると戻ってくる", behavior: "boomerang", damage: 8, baseKb: 240, growthKb: 2.6, angleDeg: 70, lift: 100, startup: fighterFr(27), active: fighterFr(4), recovery: fighterFr(14), reach: 34, radius: 23, projectile: "boomerang", projSpeed: 640, projGravity: 0 }, // クリーン 8%・後半 6%・戻り 3%。スマッシュ投げ 9.6%・1個制限・キャッチ 9F はエンジン側で実装 (C-L1)。C-2706-NEW6: 70° (本家。クリーン 8% 70°・戻り 3% 70°。後半 6% の 65° は段別角度欄がないため未表現)
               up: { effect: "slash", name: "回転斬り", desc: "地上はその場で回転、空中は上昇斬り", behavior: "spinAttack", damage: 14, baseKb: 320, growthKb: 3.6, lift: 300, startup: fighterFr(7), active: fighterFr(33), recovery: fighterFr(36), landingLagF: 30, reach: 32, radius: 48, tipFrom: 65, hits: [{ damage: 14, tip: 11.2, startupF: 7, activeF: 2, carry: true, angleDeg: 367, group: "spin1" }, { damage: 14, tip: 11.2, startupF: 7, activeF: 2, carry: true, angleDeg: 367, group: "spin1", hitDir: "back" }, { damage: 12, tip: 9.6, startupF: 9, activeF: 5, carry: true, angleDeg: 367, group: "spin2" }, { damage: 12, tip: 9.6, startupF: 9, activeF: 5, carry: true, angleDeg: 367, group: "spin2", hitDir: "back" }, { damage: 9, tip: 7.2, startupF: 14, activeF: 10, carry: true, angleDeg: 367, group: "spin3" }, { damage: 9, tip: 7.2, startupF: 14, activeF: 10, carry: true, angleDeg: 367, group: "spin3", hitDir: "back" }, { damage: 7, tip: 5.6, startupF: 24, activeF: 16, carry: false, angleDeg: 69, group: "spin4" }, { damage: 7, tip: 5.6, startupF: 24, activeF: 16, carry: false, angleDeg: 69, group: "spin4", hitDir: "back" }] }, // 地上は減衰 14->12->9->7% (F7-8/9-13/14-23/24-39)。C-NEW-30: 各段に先端 11.2/9.6/7.2/5.6% を tip で追加 (刀身/先端)。U-P0-5: tipFrom 65 (身体押し出しの最短 57.5px を刃に。既定 56 だと刃が到達不能) ＋3段目を 367° オートリンクに (83° だと被害者が上へ逃げ〆に届かず 28% 止まり)。U-P0-5/P1-7: 1・2 段目を carry: true に (367° オートリンクで運び。旧 carry: false だと 1 段目の 7° 吹っ飛びで被害者が逃げ、合計 26% 止まりだった) ＋各段に後ろ段を追加 (C-NEW-38 の同窓ペア段。前後で同じ group のため同一相手に二重ヒットしない)。ため (最大 60F・最大 1.6倍で 22.4%) はエンジン側で実装 (C-L4)。空中版は fighterAttackDefOf で分離 (S-M9。初段 4% / 多段 2% / 最終 4%、総 79F)
-              down: { name: "爆弾", desc: "爆弾を投げる。もう一度下Bで起爆", behavior: "bomb", damage: 7, baseKb: 300, growthKb: 3.2, lift: 200, startup: fighterFr(17), active: fighterFr(4), recovery: fighterFr(18), reach: 34, radius: 30, projectile: "bomb", projSpeed: 420, projGravity: 900 }, // リモートボム (C-L2。本家: 手動起爆・爆発 30秒後・持ち主にも当たる・爆風半径 約82px・投げヒット 1%。発生 17F (爆発 F12-13)・総 39F。旧 44F は 5F 長かった)
+              down: { name: "爆弾", desc: "爆弾を投げる。もう一度下Bで起爆", behavior: "bomb", damage: 7, baseKb: 300, growthKb: 3.2, angleDeg: 52, lift: 200, startup: fighterFr(17), active: fighterFr(4), recovery: fighterFr(18), reach: 34, radius: 30, projectile: "bomb", projSpeed: 420, projGravity: 900 }, // リモートボム (C-L2。本家: 手動起爆・爆発 30秒後・持ち主にも当たる・爆風半径 約82px・投げヒット 1%。発生 17F (爆発 F12-13)・総 39F。旧 44F は 5F 長かった)。C-2706-NEW6: 爆発 52° (本家 BK60/KS115)。投げヒット 1% はエンジン側で 361° 固定のまま
           },
       },
       pikachu: {
@@ -1817,14 +1817,24 @@ app.prepare().then(() => {
           // 床起き上がりロールの無敵終了F (Dragdown): 仰向け 前転 14F・後転 19F、うつ伏せ 前転 19F・後転 19F。
           getupRollIntang: { back: { fwd: 14, back: 19 }, front: { fwd: 19, back: 19 } },
           // 弱の連段 (S-M8。UFD): 弱1 1.4% F2-3・総 17F (F7 から弱2へ)、弱2 1.2%
-          // F2-3・総 17F。弱は 2 段のみ (ラピッドジャブなし。本家 UFD)。
-          jabChain: { stages: [{ damage: 1.4, startupF: 2, activeF: 2, recoveryF: 13, chainFromF: 7, baseKb: 88, growthKb: 0.26, angleDeg: 0 }, { damage: 1.2, startupF: 2, activeF: 2, recoveryF: 13, chainFromF: 7, baseKb: 88, growthKb: 0.24, angleDeg: 0 }] },
+          // F2-3・総 17F。C-2706-NEW12: 本家は 1 回の弱に近 1.4% / 中 1.2% /
+          // 遠 1.0% の 3 区域 (SW「Pikachu (SSBU)/Neutral attack」ID 0/1/2。
+          // 近 BK12/KS20・中 BK12/KS20・遠 BK18/KS30、角度はすべて 0°)。
+          // 3 区域は距離によるため jabChain の 3 段目 (連打ステップ) にはせず、
+          // 1 段目を NEW18 3ゾーン (段別) で実装する (damage は中間の 1.2%。
+          // rootDamage 1.4% / tip 1.0%、KB は比率法で近 88/0.26・中 88/0.24・遠 132/0.34)。
+          // 区域の境界は本家ヒットボックスの遠端 (近端距離 E で 59.5px・73.5px。
+          // 1u=5.83px) をエンジンの弱到達 (E 最大 64px) に線形圧縮して
+          // E'=44.4/52.4px、キャラ平均半幅 33px を足して中心間距離 rootFrom 77 / tipFrom 85。
+          // 2 段目は本家の距離別区域が未調査のため 1.2% 単一のまま (近似)。
+          jabChain: { stages: [{ damage: 1.2, rootDamage: 1.4, rootBaseKb: 88, rootGrowthKb: 0.26, rootFrom: 77, tip: 1.0, tipBaseKb: 132, tipGrowthKb: 0.34, tipFrom: 85, electricAllZones: true, startupF: 2, activeF: 2, recoveryF: 13, chainFromF: 7, baseKb: 88, growthKb: 0.24, angleDeg: 0 }, { damage: 1.2, startupF: 2, activeF: 2, recoveryF: 13, chainFromF: 7, baseKb: 88, growthKb: 0.24, angleDeg: 0 }] },
           colors: { main: "#ffd60a", dark: "#b89b00", light: "#fff3a3", accent: "#ff6b6b", skin: "#ffd60a" },
           // カラー8色 (196F。本家は主に帽子の色違い。体色の hue-rotate は近似)。
           palettes: [{ name: "黄", filter: "", main: "#ffd60a" }, { name: "赤", filter: "hue-rotate(311deg)", main: "#e52521" }, { name: "青", filter: "hue-rotate(171deg)", main: "#2563eb" }, { name: "緑", filter: "hue-rotate(81deg)", main: "#2f9e44" }, { name: "オレンジ", filter: "hue-rotate(341deg)", main: "#f08c21" }, { name: "紫", filter: "hue-rotate(212deg)", main: "#7c3aed" }, { name: "白", filter: "grayscale(1) brightness(1.6)", main: "#f0f0f0" }, { name: "黒", filter: "grayscale(1) brightness(0.45)", main: "#2b2b2b" }],
           moves: {
-              // 弱攻撃: 本家は弱1 1.4% / 弱2 1.2% (発生 2F / 総 17F)。弱は 2 段のみ
-              // (ラピッドジャブなし。本家 UFD)。
+              // 弱攻撃: 本家は 1 回の弱に近 1.4% / 中 1.2% / 遠 1.0% (発生 2F /
+              // 総 17F。SW)。連段は jabChain で実装。1段目は NEW18 3ゾーン (段別) で
+              // 距離別ダメージ (C-2706-NEW12。damage は中間の 1.2%)。
               jab: { damage: 1.4, baseKb: 88, growthKb: 0.26, angleDeg: 0, startup: fighterFr(2), active: fighterFr(2), recovery: fighterFr(13), electric: true },
               // 強攻撃: 小柄で素早い。トラクションは仕様書に記載がないため本家 Wiki 準拠の推定値 (0.11)。
               ftilt: { damage: 9, startup: fighterFr(6), active: fighterFr(3), recovery: fighterFr(20), baseKb: 147, growthKb: 4.16, angleDeg: 361, lift: 120, reach: 40, radius: 30, electric: true, angleUpDamage: 10, angleUpBaseKb: 139, angleUpGrowthKb: 4.53, angleDownDamage: 8, angleDownBaseKb: 155, angleDownGrowthKb: 3.78 }, // 本家: 正面 9%・上 10%・下 8%・361°・BKB 15・KBG 100 → 比率法 正面 147/4.16・上 139/4.53・下 155/3.78 (P-1)。旧 baseKb 176 は BKB 20 に相当し誤りだったため訂正
@@ -1845,7 +1855,7 @@ app.prepare().then(() => {
           },
           specials: {
               neutral: { shieldBonus: -2.5, name: "でんきショック", desc: "地面を走る電気の玉", behavior: "thunderJolt", damage: 6, baseKb: 223, growthKb: 0.91, angleDeg: 361, lift: 60, startup: fighterFr(19), active: fighterFr(4), recovery: fighterFr(28), reach: 34, radius: 26, projectile: "thunderJolt", projSpeed: 500, projGravity: 500 }, // 遠距離は 6→5→4% の二段階減衰 (P-18)。空中発射は 4.8% 一律
-              side: { name: "ロケットずつき", desc: "体当たりで突進する", behavior: "dashHit", damage: 10, baseKb: 268, growthKb: 3.54, angleDeg: 361, lift: 140, startup: fighterFr(18), active: fighterFr(35), recovery: fighterFr(43), reach: 40, radius: 40, electric: true }, // 本家名はロケットずつき (S-M9)。B 長押しでため、離すと突進 (P-13)。タップ 10%・発生 18F / フルため 21.4%・発生 10F (解除時)。角度 361°・BKB 40・KBG 78 (Dragdown)。空中版は総 74F (fighterAttackDefOf で分離)
+              side: { name: "ロケットずつき", desc: "体当たりで突進する", behavior: "dashHit", damage: 6.2, baseKb: 268, growthKb: 3.54, angleDeg: 361, lift: 140, startup: fighterFr(18), active: fighterFr(35), recovery: fighterFr(43), reach: 40, radius: 40, electric: true }, // 本家名はロケットずつき (S-M9)。B 長押しでため、離すと突進 (P-13)。タップ 6.2%・発生 18F / フルため 21.4%・発生 10F (解除時)。角度 361°・BKB 40・KBG 78 (Dragdown)。空中版は総 74F (fighterAttackDefOf で分離)。C-2706-NEW9: 下限は SW 式 6.2 + 15.2×(ためF/80) の 6.2%。UFD の 10.0% はスマッシュ入力時 (20F 分ため) の値で矛盾しない。xcord はスマッシュ入力のため前倒しを未実装のため通常入力の 6.2% を下限とする
               up: { shieldBonus: 5, name: "そらをとぶ", desc: "2回すばやく移動する", behavior: "teleport", damage: 5, baseKb: 161, growthKb: 0.76, lift: 120, startup: fighterFr(15), active: fighterFr(21), recovery: fighterFr(16), landingLagF: 24, reach: 30, radius: 46, hits: [{ damage: 2.0, startupF: 15, activeF: 5, baseKb: 161, growthKb: 0.76, angleDeg: 70 }, { damage: 3.0, startupF: 29, activeF: 5, baseKb: 261, growthKb: 2.83, angleDeg: 70 }] }, // 2段ジップ 2.0% (F15-19) + 3.0% (F29-33)。角度 70°・BKB 20・KBG 50/150 (SmashWiki技術ページ・Dragdown。UFD の 3.0/2.0% は外れ値のため不採用。P-QA-NEW-1)。KB は比率法で入れ替え (C-NEW-6: 1段目 growthKb 0.94→0.76、2段目 2.27→2.83。baseKb 161/261 は比率法 162/257 と整合するため据え置き)。空中版の総 66F は fighterAttackDefOf :3443-3447 で分離済み
               down: { name: "かみなり", desc: "空から雷を落とす", behavior: "thunder", damage: 8, baseKb: 460, growthKb: 2.27, angleDeg: 70, lift: 260, startup: fighterFr(13), active: fighterFr(21), recovery: fighterFr(52), reach: 30, radius: 50, shockwave: 15, shockwaveBaseKb: 396, shockwaveGrowthKb: 4.94, shockwaveAngleDeg: 361 }, // 雷本体 8%・70°・BKB 74/KBG 60 → 460/2.27。メテオ 6%・FKB 125。F34 衝撃波 15%・361°・BKB 70/KBG 77 → 396/4.94・無敵 F34-43 (P-12)
           },
@@ -1889,7 +1899,7 @@ app.prepare().then(() => {
               // 空下は多段ドリル (メテオではない)。5 回ジャンプは回を追うごとに低くなる (本家通り)。
               nair: { damage: 10, baseKb: 261, growthKb: 5.30, angleDeg: 46, startup: fighterFr(8), active: fighterFr(25), recovery: fighterFr(19), landingLagF: 6, autocancel: [[1, 3], [49, Infinity]], hits: [{ damage: 10, startupF: 8, activeF: 2, baseKb: 261, growthKb: 5.30, angleDeg: 46 }, { damage: 8, startupF: 10, activeF: 4, baseKb: 232, growthKb: 3.40 }, { damage: 6, startupF: 14, activeF: 5, baseKb: 244, growthKb: 2.72 }, { damage: 4, startupF: 19, activeF: 14, baseKb: 252, growthKb: 2.04 }] }, // 196A: 10% F8-9 / 8% F10-13 / 6% F14-18 / 4% F19-32 (UFD。旧は 10% 一律)
               fair: { damage: 14, baseKb: 258, growthKb: 4.47, startup: fighterFr(10), active: fighterFr(18), recovery: fighterFr(19), landingLagF: 8, autocancel: [[1, 9], [41, Infinity]], hits: [{ damage: 4.0, startupF: 10, activeF: 2, baseKb: 279, growthKb: 0.88, angleDeg: 53 }, { damage: 4.0, startupF: 17, activeF: 2, baseKb: 186, growthKb: 0.68, carry: true, angleDeg: 367 }, { damage: 6.0, startupF: 25, activeF: 3, baseKb: 258, growthKb: 4.47 }] }, // 196A: ヒット1・2 は F10-11/F17-18 (各2F。UFD。旧 3F は 1F 長い)。ヒット3 F25-27 は 3F のまま S-0306-NEW1: 2段目 367° に carry: true (オートリンク運び)。
-              bair: { damage: 13, baseKb: 110, growthKb: 5.89, startup: fighterFr(6), active: fighterFr(7), recovery: fighterFr(27), landingLagF: 10, autocancel: [[1, 2], [32, Infinity]], hits: [{ damage: 13, startupF: 6, activeF: 3, baseKb: 110, growthKb: 5.89 }, { damage: 8, startupF: 9, activeF: 4, baseKb: 78, growthKb: 4.23 }] }, // 196A: 13% F6-8 / 8% F9-12 (UFD)。持続 4F→7F・後隙 30F→27F (総 40F 維持。旧は判定 F6-9 のみで F10-12 が欠落)
+              bair: { damage: 13, baseKb: 110, growthKb: 5.89, angleDeg: 361, startup: fighterFr(6), active: fighterFr(7), recovery: fighterFr(27), landingLagF: 10, autocancel: [[1, 2], [32, Infinity]], hits: [{ damage: 13, startupF: 6, activeF: 3, baseKb: 110, growthKb: 5.89 }, { damage: 8, startupF: 9, activeF: 4, baseKb: 78, growthKb: 4.23 }] }, // 196A: 13% F6-8 / 8% F9-12 (UFD)。持続 4F→7F・後隙 30F→27F (総 40F 維持。旧は判定 F6-9 のみで F10-12 が欠落) C-2706-NEW13: 両窓 361° (Dragdown)。
               uair: { damage: 10, lift: 220, baseKb: 175, growthKb: 5.21, angleDeg: 70, startup: fighterFr(8), active: fighterFr(6), recovery: fighterFr(21), landingLagF: 7, autocancel: [[1, 7], [20, Infinity]] },
               dair: { damage: 8.0, baseKb: 221, growthKb: 1.66, startup: fighterFr(18), active: fighterFr(18), recovery: fighterFr(18), landingLagF: 16, autocancel: [[1, 17], [48, Infinity]], hits: [{ damage: 1.2, startupF: 18, activeF: 2, baseKb: 213, growthKb: 1.25 }, { damage: 1.2, startupF: 21, activeF: 2, baseKb: 213, growthKb: 1.25 }, { damage: 1.2, startupF: 24, activeF: 2, baseKb: 213, growthKb: 1.25 }, { damage: 1.2, startupF: 27, activeF: 2, baseKb: 213, growthKb: 1.25 }, { damage: 1.2, startupF: 30, activeF: 2, baseKb: 213, growthKb: 1.25 }, { damage: 2.0, startupF: 34, activeF: 1, spike: true, baseKb: 221, growthKb: 1.66 }], landingHit: { damage: 2.0, radius: 60, fixedKb: 40, angleDeg: 60 } }, // §4: 多段ドリル 1.2%x5 + 2.0% + 着地 2.0% (UFD 準拠。C-NEW-37: 1.3%→1.2% に修正。合計 8.5%→8.0%)。最終段 (F34, 2.0%) だけがメテオ (本家)。196A: 最終段は F34 のみ 1F (旧 2F は 1F 長い)。C-NEW-12: 着地ヒット角度 60° (本家。fox fair と同型)。
           },
@@ -1939,11 +1949,11 @@ app.prepare().then(() => {
               // 空中攻撃 (本家フレームデータ準拠): 空前は 18F 発生・16% メテオ、
               // 空後は 7F 発生・13%、空上は 6F 発生・15%、空下は 14F 発生・13%
               // (メテオではない)。威力は全キャラ最大級だが発生が遅い。
-              nair: { damage: 12, startup: fighterFr(10), active: fighterFr(17), recovery: fighterFr(11), landingLagF: 10, autocancel: [[1, 9], [27, Infinity]], baseKb: 148, growthKb: 5.29, hits: [{ damage: 12, startupF: 10, activeF: 4, baseKb: 148, growthKb: 5.29 }, { damage: 9, startupF: 14, activeF: 13, baseKb: 119, growthKb: 4.16 }] }, // D5: 12% F10-13 (BKB 20/KBG 100 → 148/5.29) / 9% F14-26 (BKB 10/KBG 100 → 119/4.16)。持続 F10-26 (17F)。総 38F 維持 (10+17+11)。
+              nair: { damage: 12, startup: fighterFr(10), active: fighterFr(17), recovery: fighterFr(11), landingLagF: 10, autocancel: [[1, 9], [27, Infinity]], baseKb: 148, growthKb: 5.29, angleDeg: 361, hits: [{ damage: 12, startupF: 10, activeF: 4, baseKb: 148, growthKb: 5.29 }, { damage: 9, startupF: 14, activeF: 13, baseKb: 119, growthKb: 4.16 }] }, // D5: 12% F10-13 (BKB 20/KBG 100 → 148/5.29) / 9% F14-26 (BKB 10/KBG 100 → 119/4.16)。持続 F10-26 (17F)。総 38F 維持 (10+17+11)。 C-2706-NEW13: 両窓 361° (Dragdown)。
               // 空前: D4 (本家): 遅い判定 F21-23 だけがメテオ (13%)。持続を F18-23 (6F) に延ばし、
               // meteorFrames [21,23] で窓を限定。総 55F 維持 (18+6+31)。早い判定は 16%。
-              fair: { damage: 16, reach: 48, startup: fighterFr(18), active: fighterFr(6), recovery: fighterFr(31), landingLagF: 17, autocancel: [[56, Infinity]], baseKb: 102, growthKb: 5.78, spike: true, meteorFrames: [20, 22], meteorDamage: 15, meteorBaseKb: 170, meteorGrowthKb: 6.42, damageFalloff: [{ fromF: 23, damage: 13 }] }, // 早 16% F18-20 (BKB 20/KBG 85 → 102/5.78) / 遅メテオ 15% F21-23 (BKB 30/KBG 100 → 170/6.42) / 遅非メテオ 13%。C-NEW-18: meteorFrames [21,23]→[20,22] (zoneFrame。実F21-23。旧は実F22-24 になっていた)。減衰 fromF 21→23 (実F24〜)。ただし UFD/Dragdown では 13% は F21-23 に同時に出る腕の判定 (361°) で時間減衰ではない。active が実F23 までしかないため fromF 23 の減衰は現行モデルでは発火しない (将来の位置別モデル用に残す)。旧 meteorDamage 13 は非メテオの値で誤りだった。DK-NEW-16 の「F20→21」は誤りで F21 が 16% になっていた。
-              bair: { damage: 13, reach: 48, startup: fighterFr(7), active: fighterFr(10), recovery: fighterFr(14), landingLagF: 11, autocancel: [[1, 6], [31, Infinity]], baseKb: 137, growthKb: 5.50, damageFalloff: [{ damage: 8, fromF: 8 }] }, // D6: 持続 4F→10F (本家 F7-16)。総 31F 維持 (7+10+14)。早 13%・BKB 20/KBG 97 → 137/5.50。後半 8% F9-16 は damageFalloff で追加 (C-NEW-30。KB は前半値 137/5.50 のまま。後半 KB 126/3.78 は damageFalloff では変えられないため近似)
+              fair: { damage: 16, reach: 48, startup: fighterFr(18), active: fighterFr(6), recovery: fighterFr(31), landingLagF: 17, autocancel: [[56, Infinity]], baseKb: 102, growthKb: 5.78, angleDeg: 361, spike: true, meteorFrames: [20, 22], meteorDamage: 15, meteorBaseKb: 170, meteorGrowthKb: 6.42, damageFalloff: [{ fromF: 23, damage: 13 }] }, // 早 16% F18-20 (BKB 20/KBG 85 → 102/5.78) / 遅メテオ 15% F21-23 (BKB 30/KBG 100 → 170/6.42) / 遅非メテオ 13%。C-NEW-18: meteorFrames [21,23]→[20,22] (zoneFrame。実F21-23。旧は実F22-24 になっていた)。減衰 fromF 21→23 (実F24〜)。ただし UFD/Dragdown では 13% は F21-23 に同時に出る腕の判定 (361°) で時間減衰ではない。active が実F23 までしかないため fromF 23 の減衰は現行モデルでは発火しない (将来の位置別モデル用に残す)。旧 meteorDamage 13 は非メテオの値で誤りだった。DK-NEW-16 の「F20→21」は誤りで F21 が 16% になっていた。 C-2706-NEW13: 非メテオ窓 361° (Dragdown)。メテオ窓は spike/meteorFrames のまま。
+              bair: { damage: 13, reach: 48, startup: fighterFr(7), active: fighterFr(10), recovery: fighterFr(14), landingLagF: 11, autocancel: [[1, 6], [31, Infinity]], baseKb: 137, growthKb: 5.50, angleDeg: 361, damageFalloff: [{ damage: 8, fromF: 8 }] }, // D6: 持続 4F→10F (本家 F7-16)。総 31F 維持 (7+10+14)。早 13%・BKB 20/KBG 97 → 137/5.50。後半 8% F9-16 は damageFalloff で追加 (C-NEW-30。KB は前半値 137/5.50 のまま。後半 KB 126/3.78 は damageFalloff では変えられないため近似) C-2706-NEW13: 両窓 361° (Dragdown)。
               uair: { damage: 13, lift: 230, startup: fighterFr(6), active: fighterFr(5), recovery: fighterFr(26), landingLagF: 15, autocancel: [[1, 5], [26, Infinity]], baseKb: 203, growthKb: 5.10, angleDeg: 90 }, // 13%・BKB 32/KBG 90 → 比率法 203/5.10。DK-NEW-6: 角度 90°。
               // 空下: メテオ 270° (本家 UFD 14-54F)。判定窓 14-19F はその範囲内。
               dair: { damage: 13, startup: fighterFr(14), active: fighterFr(3), recovery: fighterFr(37), landingLagF: 14, spike: true, autocancel: [[1, 2], [50, Infinity]], baseKb: 135, growthKb: 5.10, tip: 16, tipBaseKb: 158, tipGrowthKb: 6.12, hitDir: "down", tipFrom: 50 }, // C-NEW-32: 足 16% メテオ (先端・tip) / 脚 13% 斜め (根元)。tipFrom 50 はファルコン空下の較正値流用 (要較正)。足 BKB 30/KBG 90 → 158/6.12・脚 BKB 20/KBG 90 → 135/5.10。脚の角度は既定 361° (本家角度は未確認・KH 要確認)。フレーム分割は UFD・SmashWiki とも未特定のため位置分割で実装。
@@ -1995,7 +2005,7 @@ app.prepare().then(() => {
               dsmash: { damage: 14, startup: fighterFr(6), active: fighterFr(2), recovery: fighterFr(44), baseKb: 179, growthKb: 4.53, angleDeg: 25, backFrames: [5, 6] }, // 外側 14%・25°・BKB 30/KBG 75 → 比率法 179/4.53。後ろ 14% F6-7 は backFrames で追加 (C-NEW-38。スプリットキックで前後両方に当たる・SmashWiki)。内側 12% (196/3.97) は部位別で未再現。脚無敵 6-7F はエンジンに部分無敵なしのため未再現
               // 空中攻撃 (本家フレームデータ準拠): 空Nは 4F 発生・9%、空後は 9F 発生・13%、
               // 空下は多段ドリル (メテオではない)。落下速度は全キャラ最速。
-              nair: { damage: 9, startup: fighterFr(4), active: fighterFr(20), recovery: fighterFr(14), landingLagF: 7, autocancel: [[1, 3], [32, Infinity]], baseKb: 119, growthKb: 4.16, hits: [{ damage: 9, startupF: 4, activeF: 3, baseKb: 119, growthKb: 4.16 }, { damage: 6, startupF: 7, activeF: 17, baseKb: 83, growthKb: 3.02 }] }, // 前半 9% F4-6 (BKB 10/KBG 100 → 119/4.16) / 後半 6% F7-23 (BKB 0/KBG 100 → 83/3.02)
+              nair: { damage: 9, startup: fighterFr(4), active: fighterFr(20), recovery: fighterFr(14), landingLagF: 7, autocancel: [[1, 3], [32, Infinity]], baseKb: 119, growthKb: 4.16, angleDeg: 361, hits: [{ damage: 9, startupF: 4, activeF: 3, baseKb: 119, growthKb: 4.16 }, { damage: 6, startupF: 7, activeF: 17, baseKb: 83, growthKb: 3.02 }] }, // 前半 9% F4-6 (BKB 10/KBG 100 → 119/4.16) / 後半 6% F7-23 (BKB 0/KBG 100 → 83/3.02) C-2706-NEW13: 両窓 361° (Dragdown)。
               fair: { damage: 12.2, startup: fighterFr(7), active: fighterFr(21), recovery: fighterFr(15), landingLagF: 18, autocancel: [[46, Infinity]], hits: [{ damage: 1.8, startupF: 7, activeF: 2, fixedKb: 120 }, { damage: 1.2, startupF: 11, activeF: 2 }, { damage: 1.7, startupF: 16, activeF: 2 }, { damage: 2.7, startupF: 21, activeF: 2 }, { damage: 4.8, startupF: 26, activeF: 2, baseKb: 430, growthKb: 2.65, angleDeg: 70 }], landingHit: { damage: 2.0, radius: 60, baseKb: 599, growthKb: 0.53 } }, // H1 1.8% 固定 120 / H5 4.8%・70°・BKB 60/KBG 103 → 430/2.65 / 着地 2.0%・BKB 100/KBG 35 → 599/0.53。H2-H4 の FKB は出典に値なしのため既定のまま
               bair: { damage: 13, startup: fighterFr(9), active: fighterFr(3), recovery: fighterFr(36), landingLagF: 9, autocancel: [[1, 6], [18, Infinity]], baseKb: 134, growthKb: 4.99, angleDeg: 30 }, // 13%・30°・BKB 20/KBG 88 → 比率法 134/4.99。持続 F9-11
               uair: { damage: 15, startup: fighterFr(9), active: fighterFr(5), recovery: fighterFr(21), landingLagF: 13, autocancel: [[1, 8], [25, Infinity]], baseKb: 228, growthKb: 4.90, angleDeg: 85, hits: [{ damage: 5.0, startupF: 9, activeF: 2, fixedKb: 30, angleDeg: 92 }, { damage: 10.0, startupF: 12, activeF: 2, baseKb: 228, growthKb: 4.90, angleDeg: 85 }] }, // 2段 5.0% (固定 30) + 10.0%・85°・BKB 30/KBG 108 → 228/4.90。本家は発生 9F・総 35F (UFD)。F-NEW-12: 1段目 92°
@@ -2247,8 +2257,8 @@ app.prepare().then(() => {
               // 空後は後ろ蹴り 8F・13%、空上はアッパーカット 7F・12%、空下は踏みつけ 14F・14% メテオ。
               // メテオは本家でも空下のみだが、空後もメテオにするのはユーザーの要望
               // (engine 内ではリンク・ピカチュウの空下、DK の空前に次ぐ 5 件目)。
-              nair: { damage: 12, startup: fighterFr(7), active: fighterFr(24), recovery: fighterFr(14), landingLagF: 9, autocancel: [[1, 3], [40, Infinity]], baseKb: 251, growthKb: 3.70, hits: [{ damage: 12, startupF: 7, activeF: 2, baseKb: 251, growthKb: 3.70 }, { damage: 8, startupF: 9, activeF: 22, baseKb: 136, growthKb: 3.40 }] }, // 判定 F7-8 (早 12%・BKB 40/KBG 70 → 251/3.70) / F9-30 (遅 8%・BKB 13/KBG 90 → 136/3.40)。総 45F (UFD。196C: 旧 active 10F/recovery 28F)
-              fair: { damage: 15.5, startup: fighterFr(11), active: fighterFr(7), recovery: fighterFr(36), landingLagF: 11, reach: 52, radius: 55, autocancel: [[1, 2], [40, Infinity]], baseKb: 199, growthKb: 5.02 }, // S-TH3: 埋め追撃のため判定を大きく。判定 F11 / F12-14 / F15-17。総 54F (UFD。196C: 旧 active 4F/recovery 39F)。早 先端 15.5%・BKB 36/KBG 76 → 199/5.02。根元 13.5% (218/4.45)・遅 先端 10% (207/3.17)・遅 根元 8% (218/2.64) は位置・窓別で未再現
+              nair: { damage: 12, startup: fighterFr(7), active: fighterFr(24), recovery: fighterFr(14), landingLagF: 9, autocancel: [[1, 3], [40, Infinity]], baseKb: 251, growthKb: 3.70, angleDeg: 361, hits: [{ damage: 12, startupF: 7, activeF: 2, baseKb: 251, growthKb: 3.70 }, { damage: 8, startupF: 9, activeF: 22, baseKb: 136, growthKb: 3.40 }] }, // 判定 F7-8 (早 12%・BKB 40/KBG 70 → 251/3.70) / F9-30 (遅 8%・BKB 13/KBG 90 → 136/3.40)。総 45F (UFD。196C: 旧 active 10F/recovery 28F) C-2706-NEW13: 両窓 361° (Dragdown)。
+              fair: { damage: 15.5, startup: fighterFr(11), active: fighterFr(7), recovery: fighterFr(36), landingLagF: 11, reach: 52, radius: 55, autocancel: [[1, 2], [40, Infinity]], baseKb: 199, growthKb: 5.02, angleDeg: 361 }, // S-TH3: 埋め追撃のため判定を大きく。判定 F11 / F12-14 / F15-17。総 54F (UFD。196C: 旧 active 4F/recovery 39F)。早 先端 15.5%・BKB 36/KBG 76 → 199/5.02。根元 13.5% (218/4.45)・遅 先端 10% (207/3.17)・遅 根元 8% (218/2.64) は位置・窓別で未再現 C-2706-NEW13: 全窓 361° (Dragdown)。
               bair: { damage: 14.5, tip: 19, tipBaseKb: 206, tipGrowthKb: 6.74, startup: fighterFr(18), active: fighterFr(3), recovery: fighterFr(28), landingLagF: 14, reach: 50, spike: true, autocancel: [[1, 3], [50, Infinity]], baseKb: 90, growthKb: 4.99, angleDeg: 270, rootAngleDeg: 45 }, // 判定 F18-20・総 49F (UFD。196C: 旧 active 4F/recovery 27F)。甘いメテオ 19%・270°・BKB 45/KBG 85 → 206/6.74 は tip で再現 (遠=拳)。酸っぱい 14.5%・BKB 15/KBG 80 → 90/4.99 は近=腕 (C-NEW-27 と同型の tip 構造。ガノン空下と同型)。酸っぱい判定の 45° は rootAngleDeg (C-NEW-41: 汎用 tip 経路で使用し、近ヒットは 45° で打ち出す)。tipFrom は既定 (reach 50 + radius 34/2 = 67)。プローブ較正が望ましい
               uair: { damage: 14, startup: fighterFr(7), active: fighterFr(13), recovery: fighterFr(51), landingLagF: 13, lift: 230, autocancel: [[1, 2], [70, Infinity]], baseKb: 482, growthKb: 3.63, angleDeg: 85, hits: [{ damage: 14, startupF: 7, activeF: 7, baseKb: 482, growthKb: 3.63, angleDeg: 85 }, { damage: 10, startupF: 14, activeF: 6, baseKb: 508, growthKb: 2.36, angleDeg: 85 }] }, // 判定 F7-13 (早 14%・85°・BKB 84/KBG 60 → 482/3.63。Dragdown 採用。KH 56/85 → 327/5.14 と衝突) / F14-19 (遅 10%・BKB 85/KBG 52 → 508/2.36)。総 71F (UFD。196C: 旧 active 5F/recovery 59F)
               dair: { damage: 9, startup: fighterFr(14), active: fighterFr(8), recovery: fighterFr(39), landingLagF: 14, spike: true, autocancel: [[1, 3], [40, Infinity]], baseKb: 288, growthKb: 4.16, angleDeg: 361, meteorFrames: [13, 14], meteorDamage: 12, meteorBaseKb: 88, meteorGrowthKb: 4.76 }, // 判定 F14-15 (早 メテオ 12%・270°・BKB 10/KBG 90 → 88/4.76) / F16-21 (遅 非メテオ 9%・361°・BKB 40/KBG 20 → 288/4.16)。総 61F (UFD。196C: 旧 active 4F/recovery 43F)。C-NEW-25: meteorFrames [13, 15]→[13, 14] (zoneFrame。実F14-15 のみ。旧は実F16 もメテオになっていた)
@@ -2270,12 +2280,14 @@ app.prepare().then(() => {
               side: { shieldBonus: -4.5, name: "クラウナーラン", desc: "王冠を投げると戻ってくる", behavior: "boomerang", damage: 9, baseKb: 250, growthKb: 2.8, lift: 110, startup: fighterFr(27), active: fighterFr(4), recovery: fighterFr(32), reach: 34, radius: 30, projectile: "crown", projSpeed: 660, projGravity: 0 },
               // 上必殺: プロペラパック。上昇系 (spinningKong と同じく判定中 vy=-430)。
               // ヒットは UFD 通り 11/26/41/56/71/86/101F の 7 段 (各 3.0%)、active は
-              // fighterFr(95) で約 643px 上昇する。上昇速度 -430 は 2026-11-15 不満4点ラウンドの
+              // fighterFr(95)。上昇速度 -430 は 2026-11-15 不満4点ラウンドの
               // 実測調整 (旧 -600 だと 2段ジャンプ併用で上ブラストを越えて自滅する)。
-              // -430 だとフル復帰は全 9 ステージ生存し (余裕 49px)、2段ジャンプ併用の
-              // 運搬で 0%・150% の被害者が上ブラストで死ぬ。地上のみの運搬は 150% でも
-              // 足元 -386 までで死なないが、上げると復帰の自滅と両立しない (プローブ実測)。
-              // 運搬で被害者をさらに高く上げるには吸引の位置制御の変更が必要 (別途)。
+              // 2026-11-27 修正: 発生中のブースト速度を -430 にクランプし、上昇を
+              // 80F で区切った (判定・ヒット段は不変)。地面からの上昇 585.9px、
+              // フル復帰の最高到達は全 9 ステージで上ブラスト線以下 (終点で余裕 108.7px、
+              // 2段ジャンプ頂点タイミングでも余裕 4.8px)。上昇終了後はバタバタ落下
+              // (kroolFlutter。本家)。運搬で被害者をさらに高く上げるには吸引の位置制御の
+              // 変更が必要 (別途。吸着は本家にないものとして削除済みのため fix-check §62 は FAIL のまま)。
               up: { name: "プロペラパック", desc: "プロペラで大きく上昇する", behavior: "spinningKong", damage: 9, baseKb: 300, growthKb: 3.4, lift: 300, startup: fighterFr(11), active: fighterFr(95), recovery: fighterFr(26), landingLagF: 30, reach: 0, radius: 35, hitDir: "propeller", hits: [{ damage: 3.0, startupF: 11, activeF: 3 }, { damage: 3.0, startupF: 26, activeF: 3 }, { damage: 3.0, startupF: 41, activeF: 3 }, { damage: 3.0, startupF: 56, activeF: 3 }, { damage: 3.0, startupF: 71, activeF: 3 }, { damage: 3.0, startupF: 86, activeF: 3 }, { damage: 3.0, startupF: 101, activeF: 3, angleDeg: 80, lift: 0 }] }, // U-P0-1: 本家は吸着なし・頭上のプロペラのみ (F11-108・3.0%・リヒット 15F・半径 6.0u=35px・角度 80°)。旧は本家にない吸着 (エンジン側で削除) ＋半径 50px・胸＋前方 32px で地上の隣接相手にも当たっていた。最終段の角度 70°→80° (本家)。
               // 下必殺: ガットチェック (MOVE_ASSIGN P1-2・UFD)。本家はカウンター (反射ではない):
               // 構え F5-28、反撃 1.5倍 (最低 12%・最大 50%)、無敵 F4-15、総 62F、相手を反転。
@@ -2320,7 +2332,7 @@ app.prepare().then(() => {
               nair: { damage: 3.4, baseKb: 279, growthKb: 2.73, angleDeg: 45, startup: fighterFr(4), active: fighterFr(3), recovery: fighterFr(10), landingLagF: 11 }, // 判定 F4-6・総 17F (UFD。196C: 旧 active 8F/recovery 5F)
               // 空前: 遅い判定 (10-11F) がメテオ 270°。エンジンに判定窓の仕組みが
               // ないため全判定に spike (近似)。
-              fair: { damage: 10.5, baseKb: 348, growthKb: 2.97, meteorFrames: [9, 10], meteorDamage: 12, meteorBaseKb: 170, meteorGrowthKb: 2.74, startup: fighterFr(8), active: fighterFr(5), recovery: fighterFr(18), landingLagF: 12, autocancel: [[1, 2], [20, Infinity]], reach: 48, spike: true }, // AC 1-2/20+ (S-M12。本家)。判定 F8-9 (弱・非メテオ) / F10-11 (強メテオ 12%。196Z3 3-1 D4: meteorFrames で窓を限定。旧は全窓がメテオだった。F9 の弱メテオ (10.5%) は 1F のため F8-9 に丸めた近似。F12 は遅ヒットで非メテオ (UFD: スパイクは F9・F10-11 のみ。C-NEW-31。旧 [9,12] は F12 までメテオにしていた)。meteorFrames は zoneFrame (0-based。F10=9) のため [9,10]。他技の meteorFrames/tipFrames は実Fをそのまま書いたものが多く 1F 遅れている疑いあり (別途調査)。なお STEVE_TOOL_DAMAGE が木 12.0% で上書きするため実ダメージは全窓 12.0% (def の 10.5 は死に値)。メテオ窓の違いはふっとび (170/2.74・270°) のみ。ダイヤ等では meteorDamage 12 がツール値 (16.2) を下回るため要再考)。総 31F / 着地隙 12F (UFD。196C: 旧 active 4F/recovery 19F)
+              fair: { damage: 10.5, baseKb: 348, growthKb: 2.97, angleDeg: 361, meteorFrames: [9, 10], meteorDamage: 12, meteorBaseKb: 170, meteorGrowthKb: 2.74, startup: fighterFr(8), active: fighterFr(5), recovery: fighterFr(18), landingLagF: 12, autocancel: [[1, 2], [20, Infinity]], reach: 48, spike: true }, // AC 1-2/20+ (S-M12。本家)。判定 F8-9 (弱・非メテオ) / F10-11 (強メテオ 12%。196Z3 3-1 D4: meteorFrames で窓を限定。旧は全窓がメテオだった。F9 の弱メテオ (10.5%) は 1F のため F8-9 に丸めた近似。F12 は遅ヒットで非メテオ (UFD: スパイクは F9・F10-11 のみ。C-NEW-31。旧 [9,12] は F12 までメテオにしていた)。meteorFrames は zoneFrame (0-based。F10=9) のため [9,10]。他技の meteorFrames/tipFrames は実Fをそのまま書いたものが多く 1F 遅れている疑いあり (別途調査)。なお STEVE_TOOL_DAMAGE が木 12.0% で上書きするため実ダメージは全窓 12.0% (def の 10.5 は死に値)。メテオ窓の違いはふっとび (170/2.74・270°) のみ。ダイヤ等では meteorDamage 12 がツール値 (16.2) を下回るため要再考)。総 31F / 着地隙 12F (UFD。196C: 旧 active 4F/recovery 19F) C-2706-NEW13: 非メテオ窓 361° (Dragdown)。メテオ窓は spike/meteorFrames のまま。
               bair: { damage: 11.5, baseKb: 351, growthKb: 4.33, angleDeg: 50, startup: fighterFr(12), active: fighterFr(5), recovery: fighterFr(30), landingLagF: 12, autocancel: [[1, 4], [22, Infinity]], reach: 52 }, // CHAR_SIZES_GRABS §4-2: 後空ツルハシ 9.8u は前空 9.0u より長い。判定 F12-13 (早) / F14-16 (遅)。AC 1-4/22+。総 47F / 着地隙 12F (UFD。196C: 旧 active 4F/recovery 31F)
               uair: { damage: 6.5, baseKb: 332, growthKb: 2.44, angleDeg: 71, startup: fighterFr(4), active: fighterFr(5), recovery: fighterFr(4), landingLagF: 10, autocancel: [[1, 1], [14, Infinity]], lift: 220 }, // 木 6.5% (旧 7.15 は石の値)。AC 1/14+ (S-0306-NEW2。UFD)
               // 空下: 本家 18.0% / 20F / 59F / 18F。金床 (鉄 1 を消費。鉄がないと 19F の失敗モーション)。
@@ -2554,8 +2566,8 @@ app.prepare().then(() => {
               dsmash: { effect: "darkness", damage: 5, semiSpike: true, fixedKb: 90, startup: fighterFr(15), active: fighterFr(4), recovery: fighterFr(40), backDamage: 15, backFrames: [34, 37], backBaseKb: 345, backGrowthKb: 5.20, backAngleDeg: 35 }, // 前 5% F15-18 (固定 90/95。代表値 90。セミスパイク) / 後ろ 15% F35-38・35°・BKB 61/KBG 81 → 345/5.20 (本家 F35-38。旧 backFrame 35 は F35 のみで誤り)。backFrames は zoneFrame [実F-1, 実F-1]。総 59F (138: 前を追加。後ろ先端の角度・前 160°の後方送りはエンジンの semiSpike (前方15°) では表現できないため残課題)
               // 空中攻撃: 空Nは2段、空下は脚メテオ 270°。威力は最大級だが発生が遅い。
               nair: { damage: 19, startup: fighterFr(7), active: fighterFr(20), recovery: fighterFr(13), landingLagF: 10, autocancel: [[1, 4], [37, Infinity]], baseKb: 178, growthKb: 5.61, hits: [{ damage: 7.0, startupF: 7, activeF: 6, baseKb: 136, growthKb: 1.02, angleDeg: 55, lift: 0 }, { damage: 12.0, startupF: 17, activeF: 10, baseKb: 178, growthKb: 5.61 }] }, // 1段目 7.0% (BKB 20/KBG 30 → 136/1.02) + 2段目 12.0% (BKB 25/KBG 106 → 178/5.61)。1段目は繋ぎヒットのため lift 0 (汎用 nair の lift 90 だと被害者が浮き上がって 2段目が届かず 8.4% 止まりだった。G-2026-11-19)。遅い判定 5.25% (139/0.82) / 9.0% (208/4.41) は未再現 (hits[] の段内代替には group 機構が必要。レポート参照)。AC 1-3/37+。総 40F (UFD。196C: 旧 1段目 activeF 3・2段目 activeF 3・active 13F/recovery 20F)
-              fair: { damage: 17, tip: 18, tipBaseKb: 75, tipGrowthKb: 7.03, startup: fighterFr(14), active: fighterFr(6), recovery: fighterFr(24), landingLagF: 13, reach: 54, autocancel: [[1, 7], [45, Infinity]], baseKb: 88, growthKb: 6.67 }, // 近 17.0%・361°・BKB 20/KBG 93 → 88/6.67。遠 18.0% (BKB 20/KBG 93 → 75/7.03) は先端で再現 (tipFrom 既定 = reach+radius/2 = 71。G-2026-11-19)。判定 F14-19・総 44F。AC 1-6/45+ (UFD。196C: 旧 active 4F/recovery 26F)
-              bair: { damage: 17, tip: 18.5, tipBaseKb: 184, tipGrowthKb: 6.66, startup: fighterFr(10), active: fighterFr(3), recovery: fighterFr(22), landingLagF: 11, reach: 52, autocancel: [[1, 7], [22, Infinity]], baseKb: 203, growthKb: 6.17 }, // 根元 17.0%・361°・BKB 40/KBG 86 → 203/6.17。先端 18.5% (BKB 40/KBG 86 → 184/6.66) は tip で再現 (tipFrom 既定 = 52+17 = 69。G-2026-11-19)。判定 F10-12・総 35F。AC 1-6/22+ (UFD。196C: 旧 active 4F/recovery 21F)
+              fair: { damage: 17, tip: 18, tipBaseKb: 75, tipGrowthKb: 7.03, startup: fighterFr(14), active: fighterFr(6), recovery: fighterFr(24), landingLagF: 13, reach: 54, autocancel: [[1, 7], [45, Infinity]], baseKb: 88, growthKb: 6.67, angleDeg: 361 }, // 近 17.0%・361°・BKB 20/KBG 93 → 88/6.67。遠 18.0% (BKB 20/KBG 93 → 75/7.03) は先端で再現 (tipFrom 既定 = reach+radius/2 = 71。G-2026-11-19)。判定 F14-19・総 44F。AC 1-6/45+ (UFD。196C: 旧 active 4F/recovery 26F) C-2706-NEW13: 361° (SmashWiki)。
+              bair: { damage: 17, tip: 18.5, tipBaseKb: 184, tipGrowthKb: 6.66, startup: fighterFr(10), active: fighterFr(3), recovery: fighterFr(22), landingLagF: 11, reach: 52, autocancel: [[1, 7], [22, Infinity]], baseKb: 203, growthKb: 6.17, angleDeg: 361 }, // 根元 17.0%・361°・BKB 40/KBG 86 → 203/6.17。先端 18.5% (BKB 40/KBG 86 → 184/6.66) は tip で再現 (tipFrom 既定 = 52+17 = 69。G-2026-11-19)。判定 F10-12・総 35F。AC 1-6/22+ (UFD。196C: 旧 active 4F/recovery 21F) C-2706-NEW13: 361° (SmashWiki)。
               uair: { damage: 13, startup: fighterFr(8), active: fighterFr(9), recovery: fighterFr(16), landingLagF: 11, lift: 230, autocancel: [[25, Infinity]], baseKb: 222, growthKb: 5.67, hits: [{ damage: 13, tip: 12, tipBaseKb: 233, tipGrowthKb: 5.29, startupF: 8, activeF: 3, baseKb: 222, growthKb: 5.67 }, { damage: 12, tip: 10, tipBaseKb: 213, tipGrowthKb: 3.63, startupF: 11, activeF: 3, baseKb: 198, growthKb: 4.23, angleDeg: 30 }, { damage: 8, tip: 6, tipBaseKb: 171, tipGrowthKb: 2.12, startupF: 14, activeF: 3, baseKb: 162, growthKb: 2.64, semiSpike: true }] }, // 強 13.0% F8-10 (BKB 35/KBG 100 → 222/5.67) / 中 12.0% F11-13・30° (BKB 30/KBG 80 → 198/4.23) / 遅 8.0% F14-16 セミスパイク (BKB 20/KBG 70 → 162/2.64。旧 12% は誤り。G-2026-11-19)。各窓の遠いほう (弱) は tip で再現: F8-10 12% (BKB 35/KBG 100 → 233/5.29) / F11-13 10% (BKB 30/KBG 80 → 213/3.63) / F14-16 6% (BKB 20/KBG 70 → 171/2.12)。弱判定の BKB/KBG は近判定と同一と仮定し比率法で導出 (C-2606-NEW2。UFD の BKB/KBG 欄は別項目のため読めず)。tipFrom は既定 (reach 28 + radius 38/2 = 47px・垂直距離)。判定 F8-10/11-13/14-16・総 33F。AC 25+ (UFD。196C: 旧 active 5F/recovery 20F)
               dair: { damage: 17, tip: 19, tipBaseKb: 56, tipGrowthKb: 7.93, tipFrom: 10, startup: fighterFr(16), active: fighterFr(3), recovery: fighterFr(25), landingLagF: 16, spike: true, autocancel: [[1, 4], [32, Infinity]], baseKb: 87, growthKb: 7.18 }, // 腰 17.0%・361°・BKB 20/KBG 100 → 87/7.18。脚 19.0%・270°メテオ (BKB 20/KBG 100 → 56/7.93) は tip で再現。tipFrom 10: 既定 47 では落下中の空下が接地の相手に当たる時の中心間距離 (~19-24px) が閾値を超えず脚が出なかった (G-2026-11-19 プローブ確認)。判定 F16-18・総 44F。AC 1-3/32+ (UFD。196C: 旧 active 4F/recovery 24F)
           },
@@ -2615,9 +2627,9 @@ app.prepare().then(() => {
               dsmash: { damage: 14, startup: fighterFr(19), active: fighterFr(2), recovery: fighterFr(27), baseKb: 380, growthKb: 4.2, lift: 180, reach: 50, radius: 36, backDamage: 18, backFrames: [28, 29] }, // 前 14% F19-20・後ろ 18% F29-30 (backFrames 窓・zoneFrame [実F-1, 実F-1]。C-NEW-29。旧 [28, 30] は実F31 まで含んでいた)。総 48F (UFD。196C: 旧 active 3F/recovery 26F)
               // 空中攻撃: 空Nは 2 段、空前はニー (スイート 22%・F14 の 1F のみ・電気・セミスパイク)。
               nair: { damage: 10, baseKb: 353, growthKb: 3.63, angleDeg: 361, startup: fighterFr(7), active: fighterFr(9), recovery: fighterFr(23), landingLagF: 7, autocancel: [[1, 3], [32, Infinity]], hits: [{ damage: 4, startupF: 7, activeF: 2, baseKb: 306, growthKb: 0.57, angleDeg: 74 }, { damage: 6, startupF: 13, activeF: 3, baseKb: 353, growthKb: 3.63, angleDeg: 361 }] }, // 1段目 4% (F7-8) + 2段目 6% (F13-15)。着地隙 7F。総 39F (UFD。196C: 旧 1段目 activeF 3)
-              fair: { damage: 6, tip: 22, tipFrom: 50, tipTo: 100, tipFrames: [13, 13], electric: true, semiSpike: true, damageFalloff: [{ damage: 3, fromF: 14 }], startup: fighterFr(14), active: fighterFr(17), recovery: fighterFr(14), landingLagF: 18, autocancel: [[1, 4], [42, Infinity]], baseKb: 300, growthKb: 3.4, lift: 120, reach: 28, radius: 22 }, // ニー (2026-11-22 P0-3: 到達 72→50px、本家 8.5u。スイート中心は体中心から約29px): スイート 22% (F14 のみ) / 根元 6% / F15 から 3%。tipFrom 50 は SmashWiki ヒットボックス表からの導出: 根元 (ID1) は top 骨・offset 0・半径 3.0u (=17.5px) で体中心付近にあり、被害者の箱が根元に重なるのは中心間 < 17.5+半幅 ≒45px (マリオ) まで。45px は根元、75px はスイート (§28 検証通り)。旧 60 は保守的すぎて窓が 17px しかなく、タスク案の 30 は根元域 (30〜45px) までスイートにしてしまうため 50 とした。tipTo は 100 のまま (遠方の被害者は膝先だけに触れるためスイートが正しい。55 に切ると 55〜77px が根元になってしまう)。C-NEW-21: tipFrames [13,14]→[13,13] (zoneFrame。実F14 のみ。SmashWiki 技術ページ「sweetspot only lasts one frame」。旧は実F15 も 22% になっていた)。判定 F14-30・総 45F・着地隙 18F (S-M10。本家。旧 判定 F14-25・総 46F・着地隙 10F)。AC 1-4/42+ (S-M12。本家)
-              bair: { damage: 8, tip: 13, tipFrames: [9, 10], startup: fighterFr(10), active: fighterFr(6), recovery: fighterFr(19), landingLagF: 10, autocancel: [[1, 4], [19, Infinity]], baseKb: 260, growthKb: 3.0, lift: 120, reach: 48, radius: 34 }, // 発生 10F・判定 F10-11 (早・13%) / F12-15 (遅・8%)。tipFrames [9, 10] は zoneFrame (実F F10-11。C-NEW-9。プローブで F12 が tip になるのを確認し [9, 11] から修正。zoneFrame = 実F - 1)。総 35F (UFD。196C: 旧 active 4F/recovery 21F)
-              uair: { damage: 10, tip: 9, startup: fighterFr(7), active: fighterFr(6), recovery: fighterFr(18), landingLagF: 10, autocancel: [[24, Infinity]], baseKb: 250, growthKb: 3.0, lift: 220, reach: 34, radius: 38, damageFalloff: [{ damage: 8, fromF: 10 }] }, // 前半 近 10% / 遠 9% (F7-10)・後半 8% (F11-12)。tip で遠 9%、damageFalloff で後半 8% を再現 (C-NEW-30)。既知の近似: tip 分岐は falloff を見ないため遅+遠は 9% になる (本家 8%)。着地隙 10F (S-M10。本家。旧は landingLagF 未指定で 0F だった)。総Fは近似値（未確認）。AC 24+ (S-M12。本家。初期窓は報告書に無しのため後期窓のみ)
+              fair: { damage: 6, tip: 22, tipFrom: 50, tipTo: 100, tipFrames: [13, 13], electric: true, semiSpike: true, damageFalloff: [{ damage: 3, fromF: 14 }], startup: fighterFr(14), active: fighterFr(17), recovery: fighterFr(14), landingLagF: 18, autocancel: [[1, 4], [42, Infinity]], baseKb: 300, growthKb: 3.4, angleDeg: 32, rootAngleDeg: 361, lift: 120, reach: 28, radius: 22 }, // ニー (2026-11-22 P0-3: 到達 72→50px、本家 8.5u。スイート中心は体中心から約29px): スイート 22% (F14 のみ) / 根元 6% / F15 から 3%。tipFrom 50 は SmashWiki ヒットボックス表からの導出: 根元 (ID1) は top 骨・offset 0・半径 3.0u (=17.5px) で体中心付近にあり、被害者の箱が根元に重なるのは中心間 < 17.5+半幅 ≒45px (マリオ) まで。45px は根元、75px はスイート (§28 検証通り)。旧 60 は保守的すぎて窓が 17px しかなく、タスク案の 30 は根元域 (30〜45px) までスイートにしてしまうため 50 とした。tipTo は 100 のまま (遠方の被害者は膝先だけに触れるためスイートが正しい。55 に切ると 55〜77px が根元になってしまう)。C-NEW-21: tipFrames [13,14]→[13,13] (zoneFrame。実F14 のみ。SmashWiki 技術ページ「sweetspot only lasts one frame」。旧は実F15 も 22% になっていた)。判定 F14-30・総 45F・着地隙 18F (S-M10。本家。旧 判定 F14-25・総 46F・着地隙 10F)。AC 1-4/42+ (S-M12。本家) C-2706-NEW13: 甘い 32°・酸っぱい/遅れ 361° (SmashWiki)。
+              bair: { damage: 8, tip: 13, tipFrames: [9, 10], startup: fighterFr(10), active: fighterFr(6), recovery: fighterFr(19), landingLagF: 10, autocancel: [[1, 4], [19, Infinity]], baseKb: 260, growthKb: 3.0, angleDeg: 361, lift: 120, reach: 48, radius: 34 }, // 発生 10F・判定 F10-11 (早・13%) / F12-15 (遅・8%)。tipFrames [9, 10] は zoneFrame (実F F10-11。C-NEW-9。プローブで F12 が tip になるのを確認し [9, 11] から修正。zoneFrame = 実F - 1)。総 35F (UFD。196C: 旧 active 4F/recovery 21F) C-2706-NEW13: 361° (SmashWiki)。
+              uair: { damage: 10, tip: 9, startup: fighterFr(7), active: fighterFr(6), recovery: fighterFr(18), landingLagF: 10, autocancel: [[24, Infinity]], baseKb: 250, growthKb: 3.0, angleDeg: 66, angleFalloff: [{ angleDeg: 30, fromF: 10 }], lift: 220, reach: 34, radius: 38, damageFalloff: [{ damage: 8, fromF: 10 }] }, // 前半 近 10% / 遠 9% (F7-10)・後半 8% (F11-12)。tip で遠 9%、damageFalloff で後半 8% を再現 (C-NEW-30)。既知の近似: tip 分岐は falloff を見ないため遅+遠は 9% になる (本家 8%)。着地隙 10F (S-M10。本家。旧は landingLagF 未指定で 0F だった)。総Fは近似値（未確認）。AC 24+ (S-M12。本家。初期窓は報告書に無しのため後期窓のみ) C-2706-NEW13: クリーン 66°・遅れ 30° (SmashWiki)。
               dair: { damage: 14, tip: 14, tipBaseKb: 280, tipGrowthKb: 3.2, hitDir: "down", tipFrom: 50, angleDeg: 0, startup: fighterFr(16), active: fighterFr(3), recovery: fighterFr(25), landingLagF: 12, autocancel: [[1, 3], [39, Infinity]], baseKb: 280, growthKb: 3.2, lift: 60, spike: true, reach: 34, radius: 36 }, // 発生 16F・判定 F16-18。脚 (被害者の中心がファルコンの足元 = 中心間縦距離 50px 以上) は 14%・270° メテオ、腰 (それ以外) は 14%・横方向 0° (KB≧120 で 32°)。UFD は 14% の 1 行のみで腰のダメージ差の出典なしのため両方 14% (旧コメントの「弱 10%」は出典なしのため撤廃)。tipBaseKb/growthKb を明示し TIPPER_KB.dair の倍率 (20/30・80/70) が脚に掛からないようにする。総 44F・着地隙 12F (UFD。196C: 旧 active 4F/recovery 24F)
           },
           specials: {
@@ -2673,10 +2685,10 @@ app.prepare().then(() => {
               dsmash: { damage: 10, tip: 12, startup: fighterFr(9), active: fighterFr(2), recovery: fighterFr(33), baseKb: 433, growthKb: 3.17, angleDeg: 30, lift: 180, reach: 50, radius: 34, backDamage: 12, backFrames: [16, 17], backBaseKb: 419, backGrowthKb: 3.60, backAngleDeg: 30 }, // 前 10% F9-10・30°・BKB 70/KBG 70 → 433/3.17 / 後ろ 12% F17-18・30°・BKB 70/KBG 68 → 419/3.60 (本家 F17-18。旧 backFrame 17 は F17 のみで誤り)。backFrames は zoneFrame [実F-1, 実F-1]。総 44F (138: 前後分離。active 11F→2F、recovery 24F→33F で総F維持)
               // 空中攻撃: 空Nは減衰 (10/9/8%)、空前・空上は多段、空後はチップ (14%)。
               nair: { damage: 10, damageFalloff: [{ damage: 9, fromF: 13 }, { damage: 8, fromF: 15 }], startup: fighterFr(8), active: fighterFr(15), recovery: fighterFr(22), landingLagF: 9, autocancel: [[1, 7], [35, Infinity]], baseKb: 280, growthKb: 4.53, angleDeg: 32, lift: 120, reach: 40, radius: 36, hitDir: "front", backDamage: 9, backFrames: [13, 21], backAngleDeg: 45, backBaseKb: 288, backGrowthKb: 4.16, backKbFalloff: [{ baseKb: 125, growthKb: 3.70, fromF: 15 }] }, // 前 10%・32°・BKB 40/KBG 100 → 280/4.53。後ろ クリーン 9%・45° (BKB 40/KBG 100 → 288/4.16)・遅れ 8% (BKB 10/KBG 98 → 125/3.70、実F16〜)。後ろ判定は実F14-22 (backFrames zoneFrame [13,21])。後ろのダメージ減衰は前と同じ damageFalloff (9% F14-15・8% F16〜) で出る。判定 F8-11/14-15/16-22・総 45F。AC 1-7/35+ (138。MOVE_ASSIGN P0-2。0506 NEW10)。hitDir "front": 汎用空Nの "center" (体中心円・全方位) だと前判定が後ろの相手にも当たり、後ろ判定 (前判定が外れたときだけ見る) が到達不能になるため前方円に変更。後ろ円はその鏡像
-              fair: { damage: 12.8, startup: fighterFr(6), active: fighterFr(26), recovery: fighterFr(27), landingLagF: 14, autocancel: [[47, Infinity]], baseKb: 349, growthKb: 3.70, lift: 120, hits: [{ damage: 3, startupF: 6, activeF: 2, fixedKb: 25 }, { damage: 1.6, startupF: 12, activeF: 2, fixedKb: 35 }, { damage: 1.6, startupF: 18, activeF: 2, fixedKb: 35 }, { damage: 1.6, startupF: 24, activeF: 2, fixedKb: 35 }, { damage: 5, startupF: 30, activeF: 2, baseKb: 349, growthKb: 3.70 }] }, // 初段 3% (固定 25) + 多段 1.6%×3 (固定 35) + 最終 5%・361°・BKB 40/KBG 140 → 349/3.70 = 12.8%。総 59F・着地隙 14F。AC 47+ (138。MOVE_ASSIGN P0-2)
-              bair: { damage: 12, tip: 14, tipFrames: [8, 9], tipBaseKb: 250, tipGrowthKb: 5.92, kbFalloff: [{ baseKb: 169, growthKb: 3.74, fromF: 10 }], damageFalloff: [{ damage: 9, fromF: 10 }], startup: fighterFr(9), active: fighterFr(6), recovery: fighterFr(26), landingLagF: 14, autocancel: [[1, 8], [42, Infinity]], baseKb: 204, growthKb: 5.18, lift: 120, reach: 50, radius: 34 }, // クリーン 12%・361°・BKB 30/KBG 98 → 204/5.18。足先 14% F9-10 (BKB 42/KBG 98 → 250/5.92)・遅れ 9% F11〜 (BKB 20/KBG 90 → 169/3.74)。tipFrames は zoneFrame [8,9] (実F9-10。旧 [8,10] は実F11 まで先端だった)。総 41F・着地隙 14F。AC 1-8/42+ (138。MOVE_ASSIGN P0-2。0506 NEW10)
+              fair: { damage: 12.8, startup: fighterFr(6), active: fighterFr(26), recovery: fighterFr(27), landingLagF: 14, autocancel: [[47, Infinity]], baseKb: 349, growthKb: 3.70, lift: 120, hits: [{ damage: 3, startupF: 6, activeF: 2, fixedKb: 25, angleDeg: 367, carry: true }, { damage: 1.6, startupF: 12, activeF: 2, fixedKb: 35, angleDeg: 367, carry: true }, { damage: 1.6, startupF: 18, activeF: 2, fixedKb: 35, angleDeg: 367, carry: true }, { damage: 1.6, startupF: 24, activeF: 2, fixedKb: 35, angleDeg: 367, carry: true }, { damage: 5, startupF: 30, activeF: 2, baseKb: 349, growthKb: 3.70, angleDeg: 361 }] }, // 初段 3% (固定 25) + 多段 1.6%×3 (固定 35) + 最終 5%・361°・BKB 40/KBG 140 → 349/3.70 = 12.8%。総 59F・着地隙 14F。AC 47+ (138。MOVE_ASSIGN P0-2) C-2706-NEW13: 連携 367°+carry・〆 361° (Dragdown)。
+              bair: { damage: 12, tip: 14, tipFrames: [8, 9], tipBaseKb: 250, tipGrowthKb: 5.92, kbFalloff: [{ baseKb: 169, growthKb: 3.74, fromF: 10 }], damageFalloff: [{ damage: 9, fromF: 10 }], startup: fighterFr(9), active: fighterFr(6), recovery: fighterFr(26), landingLagF: 14, autocancel: [[1, 8], [42, Infinity]], baseKb: 204, growthKb: 5.18, angleDeg: 361, lift: 120, reach: 50, radius: 34 }, // クリーン 12%・361°・BKB 30/KBG 98 → 204/5.18。足先 14% F9-10 (BKB 42/KBG 98 → 250/5.92)・遅れ 9% F11〜 (BKB 20/KBG 90 → 169/3.74)。tipFrames は zoneFrame [8,9] (実F9-10。旧 [8,10] は実F11 まで先端だった)。総 41F・着地隙 14F。AC 1-8/42+ (138。MOVE_ASSIGN P0-2。0506 NEW10) C-2706-NEW13: 361° (Dragdown)。
               uair: { damage: 10.6, startup: fighterFr(5), active: fighterFr(13), recovery: fighterFr(21), landingLagF: 18, autocancel: [[1, 2], [34, Infinity]], baseKb: 373, growthKb: 3.63, angleDeg: 70, lift: 220, hits: [{ damage: 3, startupF: 5, activeF: 2, fixedKb: 90 }, { damage: 1.2, startupF: 7, activeF: 2, hitstunMod: -102, fixedKb: 90 }, { damage: 1.2, startupF: 10, activeF: 2, hitstunMod: -102, fixedKb: 90 }, { damage: 1.2, startupF: 13, activeF: 2, hitstunMod: -102, fixedKb: 90 }, { damage: 4, startupF: 16, activeF: 2, baseKb: 373, growthKb: 3.63, angleDeg: 70 }] }, // 初段 3% (固定 90) + 多段 1.2%×3 (固定 90) + 最終 4%・70°・BKB 40/KBG 160 → 373/3.63 = 10.6%。多段は UFD 1.2% 採用 (Dragdown は 1.3%)。総 39F・着地隙 18F。AC 1-2/34+ (138。MOVE_ASSIGN P0-2)。連携段のヒットストゥン補正 −102F (S-HM1。本家 Hitstun 表。連携が途切れないための負の補正)
-              dair: { damage: 10, spike: true, meteorFrames: [18, 20], meteorDamage: 14, meteorBaseKb: 152, meteorGrowthKb: 5.14, startup: fighterFr(17), active: fighterFr(7), recovery: fighterFr(24), landingLagF: 12, autocancel: [[1, 3], [34, Infinity]], baseKb: 195, growthKb: 4.53, lift: 60, reach: 34, radius: 38 }, // 序盤/終盤 10%・361°・BKB 25/KBG 100 → 195/4.53 / クリーン 14% メテオ・270°・BKB 25/KBG 85 → 152/5.14。総 48F・着地隙 12F。AC 1-3/34+ (138。MOVE_ASSIGN P0-2)。C-NEW-29 監査: meteorFrames [18, 21]→[18, 20] (zoneFrame。実F19-21 のみ。UFD: メテオ F19-21・遅 10% F22-23。旧は実F22 もメテオになっていた)
+              dair: { damage: 10, spike: true, meteorFrames: [18, 20], meteorDamage: 14, meteorBaseKb: 152, meteorGrowthKb: 5.14, startup: fighterFr(17), active: fighterFr(7), recovery: fighterFr(24), landingLagF: 12, autocancel: [[1, 3], [34, Infinity]], baseKb: 195, growthKb: 4.53, angleDeg: 361, lift: 60, reach: 34, radius: 38 }, // 序盤/終盤 10%・361°・BKB 25/KBG 100 → 195/4.53 / クリーン 14% メテオ・270°・BKB 25/KBG 85 → 152/5.14。総 48F・着地隙 12F。AC 1-3/34+ (138。MOVE_ASSIGN P0-2)。C-NEW-29 監査: meteorFrames [18, 21]→[18, 20] (zoneFrame。実F19-21 のみ。UFD: メテオ F19-21・遅 10% F22-23。旧は実F22 もメテオになっていた) C-2706-NEW13: 非メテオ窓 361° (Dragdown)。メテオ窓は spike/meteorFrames のまま。
           },
           specials: {
               // 通常必殺: チャージショット。B 長押しでため、離すと発射。
@@ -2732,11 +2744,11 @@ app.prepare().then(() => {
               usmash: { damage: 12, tip: 14, startup: fighterFr(11), active: fighterFr(4), recovery: fighterFr(31), baseKb: 380, growthKb: 4.2, lift: 280, reach: 34, radius: 44 }, // 発生 11F。総 46F
               dsmash: { damage: 12, startup: fighterFr(7), active: fighterFr(2), recovery: fighterFr(40), baseKb: 314, growthKb: 3.97, angleDeg: 26, lift: 180, reach: 50, radius: 34, backDamage: 10, backFrames: [21, 22], backBaseKb: 317, backGrowthKb: 4.39, backAngleDeg: 26 }, // Y-3: 前 12% F7-8 のみ + 後ろ 10% F22-23 (本家)。backFrames は zoneFrame [実F-1, 実F-1]。総 49F 維持 (active 18 -> 2、recovery 24 -> 40)。
               // 空中攻撃: 空Nは減衰、空前はチップメテオ、空後は 3 段、空下は多段 13 ヒット。
-              nair: { damage: 10, damageFalloff: [{ damage: 7, fromF: 4 }, { damage: 5, fromF: 11 }], startup: fighterFr(3), active: fighterFr(16), recovery: fighterFr(25), landingLagF: 7, autocancel: [[1, 2], [38, Infinity]], baseKb: 240, growthKb: 2.8, lift: 120, reach: 40, radius: 36 }, // 196A: 10% F3-4 / 7% F5-11 / 5% F12-25 (UFD。旧 fromF 8/14 は誤り)。AC 1-2/38+ (UFD。旧は欠落)。総 44F
-              fair: { damage: 15, tip: 14, spike: true, meteorFrames: [15, 19], meteorDamage: 14, startup: fighterFr(16), active: fighterFr(5), recovery: fighterFr(22), landingLagF: 12, autocancel: [[1, 3], [40, Infinity]], baseKb: 280, growthKb: 3.2, lift: 120, reach: 48, radius: 34 }, // 内側 15%・メテオ 14% (F16–20)。総 43F。着地隙 12F (S-M12。本家。旧 9F は 3F 短い)。AC 1-3/40+ (S-M12。本家)。C-NEW-29 監査: meteorFrames [15, 20]→[15, 19] (zoneFrame。実F16-20 のみ。UFD: 単一窓 F16-20。旧は実F21 もメテオになっていた)
-              bair: { damage: 12.5, startup: fighterFr(11), active: fighterFr(9), recovery: fighterFr(35), landingLagF: 11, autocancel: [[1, 5], [44, Infinity]], baseKb: 240, growthKb: 2.8, lift: 120, hits: [{ damage: 3.5, startupF: 11, activeF: 2 }, { damage: 3.5, startupF: 14, activeF: 2 }, { damage: 5.5, startupF: 18, activeF: 2 }] }, // 3.5/3.5/5.5% (F11/14/18)。総 55F。着地隙 11F (S-M12。本家。旧 10F は 1F 短い)。AC 1-5/44+ (S-M12。本家)
+              nair: { damage: 10, damageFalloff: [{ damage: 7, fromF: 4 }, { damage: 5, fromF: 11 }], startup: fighterFr(3), active: fighterFr(16), recovery: fighterFr(25), landingLagF: 7, autocancel: [[1, 2], [38, Infinity]], baseKb: 240, growthKb: 2.8, angleDeg: 361, lift: 120, reach: 40, radius: 36 }, // 196A: 10% F3-4 / 7% F5-11 / 5% F12-25 (UFD。旧 fromF 8/14 は誤り)。AC 1-2/38+ (UFD。旧は欠落)。総 44F C-2706-NEW13: 全窓 361° (Dragdown)。
+              fair: { damage: 15, tip: 14, spike: true, meteorFrames: [15, 19], meteorDamage: 14, startup: fighterFr(16), active: fighterFr(5), recovery: fighterFr(22), landingLagF: 12, autocancel: [[1, 3], [40, Infinity]], baseKb: 280, growthKb: 3.2, angleDeg: 361, lift: 120, reach: 48, radius: 34 }, // 内側 15%・メテオ 14% (F16–20)。総 43F。着地隙 12F (S-M12。本家。旧 9F は 3F 短い)。AC 1-3/40+ (S-M12。本家)。C-NEW-29 監査: meteorFrames [15, 20]→[15, 19] (zoneFrame。実F16-20 のみ。UFD: 単一窓 F16-20。旧は実F21 もメテオになっていた) C-2706-NEW13: 非メテオ窓 361° (Dragdown)。メテオ窓は spike/meteorFrames のまま。
+              bair: { damage: 12.5, startup: fighterFr(11), active: fighterFr(9), recovery: fighterFr(35), landingLagF: 11, autocancel: [[1, 5], [44, Infinity]], baseKb: 240, growthKb: 2.8, lift: 120, hits: [{ damage: 3.5, startupF: 11, activeF: 2, angleDeg: 367, carry: true }, { damage: 3.5, startupF: 14, activeF: 2, angleDeg: 367, carry: true }, { damage: 5.5, startupF: 18, activeF: 2, angleDeg: 54 }] }, // 3.5/3.5/5.5% (F11/14/18)。総 55F。着地隙 11F (S-M12。本家。旧 10F は 1F 短い)。AC 1-5/44+ (S-M12。本家) C-2706-NEW13: 多段 367°+carry・〆 54° (Dragdown)。
               uair: { damage: 12, startup: fighterFr(5), active: fighterFr(2), recovery: fighterFr(29), landingLagF: 8, autocancel: [[1, 4], [31, Infinity]], baseKb: 176, growthKb: 5.29, angleDeg: 90, lift: 240, reach: 34, radius: 38 }, // Y-1: 持続 5F -> 2F (本家 F5-6)。総 36F 維持 (recovery 26 -> 29)。AC 1-4/31+ (S-M12。本家)
-              dair: { damage: 25, startup: fighterFr(16), active: fighterFr(26), recovery: fighterFr(14), landingLagF: 17, autocancel: [[50, Infinity]], baseKb: 240, growthKb: 2.8, lift: 120, landingHit: { damage: 1, radius: 60 }, hits: [{ damage: 2.3, startupF: 16, activeF: 2 }, { damage: 1.8, startupF: 18, activeF: 2 }, { damage: 2.3, startupF: 20, activeF: 2 }, { damage: 1.8, startupF: 22, activeF: 2 }, { damage: 2.3, startupF: 24, activeF: 2 }, { damage: 1.8, startupF: 26, activeF: 2 }, { damage: 1.9, startupF: 28, activeF: 2 }, { damage: 1.4, startupF: 30, activeF: 2 }, { damage: 1.9, startupF: 32, activeF: 2 }, { damage: 1.4, startupF: 34, activeF: 2 }, { damage: 1.9, startupF: 36, activeF: 2 }, { damage: 1.4, startupF: 38, activeF: 2 }, { damage: 2.8, startupF: 41, activeF: 1 }] }, // 多段 前半 2.3/1.8%×6 + 後半 1.9/1.4%×6 + 最終 2.8% (F41) = 25.0% + 着地 1%。発生フレームは UFD と一致 (F16/18/…/41)。本家は中央 2.3/1.9/2.8% (合計 28.0%)・側面 1.8/1.4% (合計 22.0%) の位置別だが、エンジンに多段ヒットの位置別ダメージ機構がないため現行値 (平均 25.0%) のまま (0506 NEW15)。総 56F。着地隙 17F (S-M12。本家。旧 12F は 5F 短い)。AC 50+ (S-M12。本家。初期窓は報告書に無しのため後期窓のみ)
+              dair: { damage: 25, startup: fighterFr(16), active: fighterFr(26), recovery: fighterFr(14), landingLagF: 17, autocancel: [[50, Infinity]], baseKb: 240, growthKb: 2.8, lift: 120, landingHit: { damage: 1, radius: 60, angleDeg: 361 }, hits: [{ damage: 2.3, startupF: 16, activeF: 2, angleDeg: 367, carry: true }, { damage: 1.8, startupF: 18, activeF: 2, angleDeg: 367, carry: true }, { damage: 2.3, startupF: 20, activeF: 2, angleDeg: 367, carry: true }, { damage: 1.8, startupF: 22, activeF: 2, angleDeg: 367, carry: true }, { damage: 2.3, startupF: 24, activeF: 2, angleDeg: 367, carry: true }, { damage: 1.8, startupF: 26, activeF: 2, angleDeg: 367, carry: true }, { damage: 1.9, startupF: 28, activeF: 2, angleDeg: 367, carry: true }, { damage: 1.4, startupF: 30, activeF: 2, angleDeg: 367, carry: true }, { damage: 1.9, startupF: 32, activeF: 2, angleDeg: 367, carry: true }, { damage: 1.4, startupF: 34, activeF: 2, angleDeg: 367, carry: true }, { damage: 1.9, startupF: 36, activeF: 2, angleDeg: 367, carry: true }, { damage: 1.4, startupF: 38, activeF: 2, angleDeg: 367, carry: true }, { damage: 2.8, startupF: 41, activeF: 1, angleDeg: 80 }] }, // 多段 前半 2.3/1.8%×6 + 後半 1.9/1.4%×6 + 最終 2.8% (F41) = 25.0% + 着地 1%。発生フレームは UFD と一致 (F16/18/…/41)。本家は中央 2.3/1.9/2.8% (合計 28.0%)・側面 1.8/1.4% (合計 22.0%) の位置別だが、エンジンに多段ヒットの位置別ダメージ機構がないため現行値 (平均 25.0%) のまま (0506 NEW15)。総 56F。着地隙 17F (S-M12。本家。旧 12F は 5F 短い)。AC 50+ (S-M12。本家。初期窓は報告書に無しのため後期窓のみ) C-2706-NEW13: 多段 367°+carry・〆 80°・着地 361° (Dragdown)。
           },
           specials: {
               // 通常必殺: タマゴ産み。発生 19F、接続窓 19–22F、飲み込みダメージ 7%。
@@ -2791,10 +2803,10 @@ app.prepare().then(() => {
               dsmash: { effect: "slash", damage: 8, tip: 12, startup: fighterFr(6), active: fighterFr(2), recovery: fighterFr(47), baseKb: 360, growthKb: 4.1, lift: 180, reach: 50, radius: 34, backDamage: 12, backFrames: [20, 22], backTip: 17 }, // 前 8/12% F6-7 / 後ろ 12% F21-23・先端 17% (138: 後ろを追加。後ろ先端は backTip)。backFrames は zoneFrame [実F-1, 実F-1]。総 55F
               // 空中攻撃: 空Nは 2 段、空前・空後・空上はチップ、空下は F11 の 1F だけメテオ。
               nair: { effect: "slash", damage: 10.5, startup: fighterFr(6), active: fighterFr(16), recovery: fighterFr(27), landingLagF: 7, autocancel: [[47, Infinity]], baseKb: 352, growthKb: 3.06, angleDeg: 90, lift: 120, hits: [{ damage: 3.5, startupF: 6, activeF: 2, tip: 5.0, baseKb: 301, growthKb: 1.04, angleDeg: 75 }, { damage: 7, startupF: 15, activeF: 7, tip: 9.5, baseKb: 352, growthKb: 3.06, angleDeg: 90 }] }, // 1段目 3.5/5% F6-7 + 2段目 7/9.5% (F15-21)。判定 F6-21・総 49F・着地隙 7F・AC F47〜 (UFD)。
-              fair: { effect: "slash", damage: 8, tip: 11.5, startup: fighterFr(6), active: fighterFr(3), recovery: fighterFr(28), landingLagF: 10, autocancel: [[36, Infinity]], baseKb: 282, growthKb: 3.02, lift: 120, reach: 52, radius: 32 }, // 根元 BKB 40／KBG 80 → 比率法 291／3.00 (旧 250／3.0 はレガシー)。発生 6F・持続 F6-8。総 37F・着地隙 10F・AC F36〜
-              bair: { effect: "slash", damage: 9, tip: 12.5, startup: fighterFr(7), active: fighterFr(5), recovery: fighterFr(27), landingLagF: 10, autocancel: [[1, 2], [32, Infinity]], baseKb: 279, growthKb: 3.53, lift: 120, reach: 50, radius: 32 }, // 根元 BKB 40／KBG 85 → 比率法 296／3.50 (旧 260／3.0 はレガシー)。発生 7F・持続 F7-11。総 39F・着地隙 10F・AC F1-2・F32〜
-              uair: { effect: "slash", damage: 9.5, tip: 13, startup: fighterFr(5), active: fighterFr(5), recovery: fighterFr(35), landingLagF: 8, autocancel: [[1, 2], [38, Infinity]], baseKb: 273, growthKb: 3.48, lift: 240, reach: 34, radius: 38 }, // 根元 BKB 40／KBG 80 → 比率法 291／3.45 (旧 250／3.0 はレガシー)。発生 5F・持続 F5-9。総 45F・着地隙 8F・AC F1-2・F38〜
-              dair: { effect: "slash", damage: 12, tip: 14, spike: true, meteorFrames: [10, 10], meteorDamage: 15, startup: fighterFr(9), active: fighterFr(5), recovery: fighterFr(45), landingLagF: 14, autocancel: [[1, 2], [55, Infinity]], baseKb: 228, growthKb: 3.67, lift: 60, reach: 34, radius: 38 }, // 12/14/15% (メテオ 15% はチップと同窓のため meteorDamage は現行エンジンでは tip に吸収される)。根元 BKB 30／KBG 70 → 比率法 228／3.67 (旧 280／3.2 はレガシー)。持続 F9-13。総 59F・AC F1-2・F55〜。C-NEW-29 監査: meteorFrames [10, 11]→[10, 10] (zoneFrame。実F11 のみ。KH: F11 のみ 15%・270° メテオ。旧は実F12 もメテオになっていた)
+              fair: { effect: "slash", damage: 8, tip: 11.5, startup: fighterFr(6), active: fighterFr(3), recovery: fighterFr(28), landingLagF: 10, autocancel: [[36, Infinity]], baseKb: 282, growthKb: 3.02, angleDeg: 361, lift: 120, reach: 52, radius: 32 }, // 根元 BKB 40／KBG 80 → 比率法 291／3.00 (旧 250／3.0 はレガシー)。発生 6F・持続 F6-8。総 37F・着地隙 10F・AC F36〜 C-2706-NEW13: 361° (Dragdown)。
+              bair: { effect: "slash", damage: 9, tip: 12.5, startup: fighterFr(7), active: fighterFr(5), recovery: fighterFr(27), landingLagF: 10, autocancel: [[1, 2], [32, Infinity]], baseKb: 279, growthKb: 3.53, angleDeg: 361, lift: 120, reach: 50, radius: 32 }, // 根元 BKB 40／KBG 85 → 比率法 296／3.50 (旧 260／3.0 はレガシー)。発生 7F・持続 F7-11。総 39F・着地隙 10F・AC F1-2・F32〜 C-2706-NEW13: 361° (Dragdown)。
+              uair: { effect: "slash", damage: 9.5, tip: 13, startup: fighterFr(5), active: fighterFr(5), recovery: fighterFr(35), landingLagF: 8, autocancel: [[1, 2], [38, Infinity]], baseKb: 273, growthKb: 3.48, angleDeg: 90, rootAngleDeg: 80, lift: 240, reach: 34, radius: 38 }, // 根元 BKB 40／KBG 80 → 比率法 291／3.45 (旧 250／3.0 はレガシー)。発生 5F・持続 F5-9。総 45F・着地隙 8F・AC F1-2・F38〜 C-2706-NEW13: 先端 90°・根元 80° (Dragdown)。
+              dair: { effect: "slash", damage: 12, tip: 14, spike: true, meteorFrames: [10, 10], meteorDamage: 15, startup: fighterFr(9), active: fighterFr(5), recovery: fighterFr(45), landingLagF: 14, autocancel: [[1, 2], [55, Infinity]], baseKb: 228, growthKb: 3.67, angleDeg: 80, rootAngleDeg: 361, lift: 60, reach: 34, radius: 38 }, // 12/14/15% (メテオ 15% はチップと同窓のため meteorDamage は現行エンジンでは tip に吸収される)。根元 BKB 30／KBG 70 → 比率法 228／3.67 (旧 280／3.2 はレガシー)。持続 F9-13。総 59F・AC F1-2・F55〜。C-NEW-29 監査: meteorFrames [10, 11]→[10, 10] (zoneFrame。実F11 のみ。KH: F11 のみ 15%・270° メテオ。旧は実F12 もメテオになっていた) C-2706-NEW13: 先端 80°・根元 361° (Dragdown)。メテオ窓は spike/meteorFrames のまま。
           },
           specials: {
               // 通常必殺: シールドブレイカー。B 長押しでため、フルは 60F。
@@ -4218,6 +4230,17 @@ app.prepare().then(() => {
   /** 急降下の速度 = 通常の最大落下速度の倍率 (本家と同じく 1.6 倍。カービィは 1.968 倍)。
       キャラごとの値は char.fastFallMult で持つ (既定 1.6)。 */
   const FIGHTER_FAST_FALL_MULT = 1.6;
+  /** クルール上B「プロペラパック」後のバタバタ落下の落下速度 (px/s)。
+      本家は「通常よりゆっくり落下する」とのみあり数値の出典がないため近似値。
+      通常の最大落下速度 (525×1.133≒595px/s) の約 1/3。 */
+  const KROOL_FLUTTER_FALL = 200;
+  /** クルール上Bの上昇フレーム数。判定 (active 95F) とは別に上昇だけを区切る。
+      本家は上昇約 76F・総約 108F (二次資料・推定値) だが、xcord の判定は
+      F11〜108 の 7 段・総 132F のため総Fを 108F にすると最終段が出ない。
+      上昇だけを 80F に寄せる (クランプと合わせてフル復帰の頂点を全タイミングで
+      終点の上ブラスト線 968px 以下に収める。85F では 2 段ジャンプ頂点で上Bを
+      出すタイミングが終点で 29.5px 越えたため 80F にした。地面からの上昇は約 586px)。 */
+  const KROOL_RISE_ACTIVE_F = 80;
   const FIGHTER_WALK_SPEED = 410;
   const FIGHTER_RUN_ACCEL = 2600;
   const FIGHTER_AIR_ACCEL = 1500;
@@ -4686,6 +4709,7 @@ app.prepare().then(() => {
           steveElytraDir: null,
           steveRiding: false,
           steveFreefall: false,
+          kroolFlutter: false,
           steveMineIdx: 0,
           cartCaptive: null,
           steveBlockLock: 0,
@@ -6224,13 +6248,16 @@ app.prepare().then(() => {
           }
           // 3ゾーンの根元 (NEW18): 先端でなく rootDamage があり、距離が rootFrom
           // 未満なら根元ダメージ・KB。R.O.B. 横強・前スマ用 + セフィロス 5 技 (C-2106-NEW11)。
+          // C-2706-NEW12: electricAllZones (ピカチュウ弱) の段は根元・中間でも電気属性
+          // (ヒットラグ 1.5 倍・電撃火花) を維持する。未指定時は従来通り非電気
+          // (ファルコンのニーは甘い判定が非電気のため)。
           if (d.rootDamage != null) {
               const dist = fighterZoneDist(f, victim, d);
               const rootFrom = d.rootFrom ?? (d.tipFrom ?? d.reach + d.radius * 0.5);
               if (dist < rootFrom) {
                   return {
                       damage: d.rootDamage * dmgMult,
-                      spike: false, electric: false, effect: d.effect, semiSpike: false, shieldBonus: d.shieldBonus ?? 0,
+                      spike: false, electric: d.electricAllZones ? !!d.electric : false, effect: d.electricAllZones ? (d.effect ?? (d.electric ? "electric" : undefined)) : d.effect, semiSpike: false, shieldBonus: d.shieldBonus ?? 0,
                       baseKb: d.rootBaseKb, growthKb: d.rootGrowthKb,
                       angleDeg: d.rootAngleDeg ?? angleDeg,
                   };
@@ -6238,7 +6265,7 @@ app.prepare().then(() => {
           }
           // 根元の角度 (C-NEW-41): rootAngleDeg がある技は、非先端ヒットをその角度で
           // 打ち出す (クルール空後の酸っぱい 45°。先端は上の tip 分岐で 270° メテオ)。
-          return { damage, spike: false, electric: false, effect: d.effect, semiSpike: false, shieldBonus: d.shieldBonus ?? 0, baseKb: kbFallBaseKb, growthKb: kbFallGrowthKb, angleDeg: d.rootAngleDeg ?? angleDeg };
+          return { damage, spike: false, electric: d.electricAllZones ? !!d.electric : false, effect: d.electricAllZones ? (d.effect ?? (d.electric ? "electric" : undefined)) : d.effect, semiSpike: false, shieldBonus: d.shieldBonus ?? 0, baseKb: kbFallBaseKb, growthKb: kbFallGrowthKb, angleDeg: d.rootAngleDeg ?? angleDeg };
       }
       const isMeteorHit = (d.spike ?? false) && inMeteor;
       return {
@@ -6471,10 +6498,13 @@ app.prepare().then(() => {
               d.baseKb = 5.65 * (18 * (kbg / 100) + bkb) - 1.05 * d.damage * d.growthKb;
           }
           if (spec.behavior === "dashHit" && f.charId === "pikachu") {
-              // ロケットずつき (P-13。UFD): ため量でダメージ・発生が変わる。
-              // タップ 10%・発生 18F / フルため 21.4%・発生 10F (解除時)。BKB 40/KBG 78 はため量によらず一定。
+              // ロケットずつき (P-13。SW「Pikachu (SSBU)/Side special」): ため量でダメージ・発生が変わる。
+              // タップ 6.2%・発生 18F / フルため 21.4%・発生 10F (解除時)。BKB 40/KBG 78 はため量によらず一定。
+              // C-2706-NEW9: 式は SW の 6.2 + 15.2×(ためF/80)。UFD の下限 10.0% はスマッシュ入力時
+              // (20F 分ため: 6.2+15.2×20/80=10.0) の値で、SW 式と矛盾しない。xcord のため量 c は
+              // 0〜1 = ため 0〜80F でスマッシュ入力の前倒しが無いため、下限は通常入力の 6.2%。
               const c = f.attack?.charge ?? 0;
-              d.damage = 10 + 11.4 * c;
+              d.damage = 6.2 + 15.2 * c;
               if (c > 0) {
                   d.startup = 10 / 60;
                   d.startupF = 10;
@@ -7240,6 +7270,24 @@ app.prepare().then(() => {
               // マルスのチップ (S-M8): 段ごとにチップダメージが違う (1段 5.0% / 2段 6.0%)。
               if (st.tip != null)
                   d.tip = st.tip;
+              // 段別 3ゾーン (C-2706-NEW12: ピカチュウ弱 1段目 近1.4/中1.2/遠1.0%。
+              // NEW18 機構の段別版。未指定の段は従来通り単一ダメージ)。
+              if (st.tipFrom != null)
+                  d.tipFrom = st.tipFrom;
+              if (st.tipBaseKb != null)
+                  d.tipBaseKb = st.tipBaseKb;
+              if (st.tipGrowthKb != null)
+                  d.tipGrowthKb = st.tipGrowthKb;
+              if (st.rootDamage != null)
+                  d.rootDamage = st.rootDamage;
+              if (st.rootBaseKb != null)
+                  d.rootBaseKb = st.rootBaseKb;
+              if (st.rootGrowthKb != null)
+                  d.rootGrowthKb = st.rootGrowthKb;
+              if (st.rootFrom != null)
+                  d.rootFrom = st.rootFrom;
+              if (st.electricAllZones != null)
+                  d.electricAllZones = st.electricAllZones;
           }
       }
       // ジョーカー アルセーヌ (本家): 召喚中は通常・空中技にアルセーヌの追加判定が
@@ -9787,6 +9835,7 @@ app.prepare().then(() => {
       borrower.smashCharge = null;
       borrower.dodge = null;
       borrower.helpless = false;
+      borrower.kroolFlutter = false;
       borrower.ledge = null;
       borrower.respawn = 1.0;
       borrower.grounded = false;
@@ -11020,6 +11069,8 @@ app.prepare().then(() => {
           // 被弾で上B後の行動不能も解除される (本家と同じ。ヒットストゥン後は
           // 行動できるが、上Bは消費済みのまま)。
           victim.helpless = false;
+          // クルール上B後のバタバタ落下も被弾で解除される。
+          victim.kroolFlutter = false;
           victim.smashCharge = null;
           victim.punchCharging = false;
           victim.hammerCharging = false;
@@ -13253,20 +13304,20 @@ app.prepare().then(() => {
       kirby: { normalInvuln: 32, normalTotal: 33, rollInvuln: 22, jumpInvuln: 12, jumpActionF: 14, attackInvuln: 22 },
       donkeyKong: { normalInvuln: 33, normalTotal: 34, rollInvuln: 28, jumpInvuln: 12, jumpActionF: 14, attackInvuln: 25 },
       fox: { normalInvuln: 33, normalTotal: 34, rollInvuln: 25, jumpInvuln: 12, jumpActionF: 14, attackInvuln: 21 },
-      krool: { normalInvuln: 33, normalTotal: 34, rollInvuln: 26, jumpInvuln: 12, jumpActionF: 14, attackInvuln: 26 },
+      krool: { normalInvuln: 33, normalTotal: 34, rollInvuln: 26, jumpInvuln: 12, jumpActionF: 14, attackInvuln: 26, attackTotalF: 56 },
       steve: { normalInvuln: 33, normalTotal: 34, rollInvuln: 30, jumpInvuln: 12, jumpActionF: 14, attackInvuln: 26 },
       kazuya: { normalInvuln: 33, normalTotal: 34, rollInvuln: 30, jumpInvuln: 12, jumpActionF: 14, attackInvuln: 26 },
-      bowser: { normalInvuln: 33, normalTotal: 34, rollInvuln: 24, jumpInvuln: 12, jumpActionF: 14, attackInvuln: 24 },
-      ganondorf: { normalInvuln: 32, normalTotal: 33, rollInvuln: 24, jumpInvuln: 12, jumpActionF: 14, attackInvuln: 26 },
+      bowser: { normalInvuln: 33, normalTotal: 34, rollInvuln: 24, jumpInvuln: 12, jumpActionF: 14, attackInvuln: 24, attackTotalF: 56 },
+      ganondorf: { normalInvuln: 32, normalTotal: 33, rollInvuln: 24, jumpInvuln: 12, jumpActionF: 14, attackInvuln: 26, attackTotalF: 57 },
       samus: { normalInvuln: 31, normalTotal: 32, rollInvuln: 22, jumpInvuln: 12, jumpActionF: 14, attackInvuln: 27 },
       falcon: { normalInvuln: 33, normalTotal: 34, rollInvuln: 23, jumpInvuln: 12, jumpActionF: 14, attackInvuln: 24 },
       yoshi: { normalInvuln: 32, normalTotal: 33, rollInvuln: 22, jumpInvuln: 12, jumpActionF: 14, attackInvuln: 22 },
       marth: { normalInvuln: 33, normalTotal: 34, rollInvuln: 27, jumpInvuln: 12, jumpActionF: 14, attackInvuln: 25, attackTotalF: 56 },
       sephiroth: { normalInvuln: 33, normalTotal: 34, rollInvuln: 27, jumpInvuln: 12, jumpActionF: 14, attackInvuln: 26 }, // 崖攻撃 9%・F24-26・総 55F・無敵 F1-26 (DrakRoar 崖上がり表・Dragdown 一致)。通常 1-33/34・ロール 1-27・ジャンプ 1-12/14 も DrakRoar 表通り (既定値と同値)。
       rob: { normalInvuln: 33, normalTotal: 34, rollInvuln: 27, jumpInvuln: 12, jumpActionF: 14, attackInvuln: 22 }, // 崖攻撃 9%・F20-22・総 55F・無敵 F1-22 (DrakRoar 崖上がり表)。通常 1-33/34・ロール 1-27・ジャンプ 1-12/14 も同表通り (既定値と同値)。旧 attackInvuln 26 は既定値の誤り。
-      chrom: { normalInvuln: 33, normalTotal: 34, rollInvuln: 27, jumpInvuln: 12, jumpActionF: 14, attackInvuln: 25 }, // 崖攻撃 10%・F23-25・総 55F・無敵 F1-25 (Dragdown。Dragdown の Total 56 は FAF 56 = 総 55。DrakRoar 表にクロム行なしのため通常・ロール・ジャンプは既定値のまま (未確認。ロイの同表値は 33/34・27・12/14 と一致するがクロム固有の出典ではない)。
+      chrom: { normalInvuln: 33, normalTotal: 34, rollInvuln: 27, jumpInvuln: 12, jumpActionF: 14, attackInvuln: 25, attackTotalF: 56 }, // 崖攻撃 10%・F23-25・総 56F・無敵 F1-25 (Dragdown。旧コメントの「Total 56 は FAF 56 = 総 55」は誤り。S-2706-NEW3。DrakRoar 表にクロム行なしのため通常・ロール・ジャンプは既定値のまま (未確認。ロイの同表値は 33/34・27・12/14 と一致するがクロム固有の出典ではない)。
       littlemac: { normalInvuln: 33, normalTotal: 34, rollInvuln: 25, jumpInvuln: 12, jumpActionF: 14, attackInvuln: 25 }, // 崖攻撃 9%・F23-25・総 55F・無敵 F1-25 (DrakRoar 崖上がり表・SmashWiki Interruptible 56 = FAF)。通常 1-33/34・ジャンプ 1-12/14 も同表通り。ロール無敵は既定値 27 ではなく 25 (DrakRoar 表)。
-      joker: { normalInvuln: 33, normalTotal: 34, rollInvuln: 24, jumpInvuln: 12, jumpActionF: 14, attackInvuln: 26 }, // 崖攻撃 9%・F24-26・総 55F・無敵 F1-26 (DrakRoar 崖上がり表・Dragdown 一致。旧コメントの UFD「無敵 F1-25」は誤り。Dragdown の Total 56 は FAF 56 = 総 55)。通常 1-33/34・ジャンプ 1-12/14 も同表通り。ロール無敵は既定値 27 ではなく 24 (DrakRoar 表)。
+      joker: { normalInvuln: 33, normalTotal: 34, rollInvuln: 24, jumpInvuln: 12, jumpActionF: 14, attackInvuln: 26, attackTotalF: 56 }, // 崖攻撃 9%・F24-26・総 56F・無敵 F1-26 (DrakRoar 崖上がり表・Dragdown 一致。旧コメントの UFD「無敵 F1-25」は誤り。Dragdown の Total 56 が総F。S-2706-NEW3)。通常 1-33/34・ジャンプ 1-12/14 も同表通り。ロール無敵は既定値 27 ではなく 24 (DrakRoar 表)。
   };
   /** 崖上がり攻撃のキャラ別ダメージ・ふっとび (D-2 / 本家: 全キャラ共通で 45°・
       BKB90・KBG20、ダメージはキャラ別 9〜10%。KB は比率法で換算:
@@ -14087,6 +14138,7 @@ app.prepare().then(() => {
           f.hammerRecoilT = 0;
           f.punchCharge = 0;
           f.helpless = false;
+          f.kroolFlutter = false;
           f.ledge = null;
           f.ledgeGrabs = 0;
           f.ledgeRegrabs = 0;
@@ -18064,6 +18116,19 @@ app.prepare().then(() => {
               canActBase = false;
               canAct = false;
           }
+          // ---- クルール上B後のバタバタ落下: 下入力で無防備化＋急降下 (本家) ----
+          // バタバタ落下中は行動可 (helpless ではない) だが、下を押した瞬間に無防備
+          // (ヘルプレス) になり、急降下で速く落ちる。kroolFlutter は着地隙 30F の
+          // 目印として残す (着地処理側で 30F を入れる。物理の落下キャップは
+          // helpless の間はかからないため、急降下の速さは保たれる)。
+          if (f.kroolFlutter && !f.helpless && !f.grounded && !f.tumble && f.hitstun <= 0 && input.down && !f.prevDown) {
+              f.helpless = true;
+              canActBase = false;
+              canAct = false;
+              f.fastFall = true;
+              const ffVy = FIGHTER_MAX_FALL * char.fallSpeed * (char.fastFallMult ?? FIGHTER_FAST_FALL_MULT);
+              f.vy = Math.max(f.vy, ffVy);
+          }
           // ---- 急降下 (ファストフォール) ----
           // 空中で落下中に下を押した瞬間、落下速度を即座に 1.6 倍にする (本家と同じ)。
           // 押しっぱなしでは発動しない (頂点より前から下を押していても落ちない)。
@@ -18712,7 +18777,10 @@ app.prepare().then(() => {
               f.holdUsedAttack = true;
               f.tetherUsed += 1;
               const main = fighterMainPlatform(state);
-              const edgeX = f.facing === -1 ? main.x : main.x + main.w;
+              // テザーの狙う崖は位置基準 (近い方の崖。ジョーカーのフックと同じ式)。
+              // facing 基準だと崖向きで遠い方の崖を指し、ビームが反対側を向く
+              // (2026-11-27 テザー向き修正)。
+              const edgeX = (f.x + f.w / 2) < main.x + main.w / 2 ? main.x : main.x + main.w;
               f.tether = { t: 0, tx: edgeX, ty: main.y };
               f.grabStartup = 30 / 60;
               // Zエア攻撃 (fighterAttackDefOf でサムス専用の Zエア定義に上書きされる)。
@@ -20574,7 +20642,12 @@ app.prepare().then(() => {
               // (旧 -640 だと上昇量が ~190px しかなく、下ブラストゾーンまで届かなかった)。
               // ただし地上版スピン (リンク回転斬り・クッパ旋回要塞・DKスピニングコング) は
               // その場で回転し、上昇しない。クルールのプロペラパックは地上でも上昇する (本家と同じ)。
-              const rising = isRise && inActive &&
+              // クルールのプロペラパックだけ上昇を KROOL_RISE_ACTIVE_F (80F) で区切る。
+              // 判定 (active 95F) はそのまま残し、ヒット段 (F11〜101) は変えない。
+              // inActive と同じ両端 1F 早めの慣習で、上昇窓は実F [11, 90] の 80F。
+              const kroolRiseCap = beh === "spinningKong" && f.charId === "krool" &&
+                  atk.t + 1e-9 >= d.startup + KROOL_RISE_ACTIVE_F / 60 - 1 / 60;
+              const rising = isRise && inActive && !kroolRiseCap &&
                   !((beh === "spinAttack" || beh === "fortress") && atk.grounded) &&
                   !(beh === "spinningKong" && f.charId === "donkeyKong" && atk.grounded);
               // 上昇速度はワザ別: DK のスピニングコングは判定窓が 59F と長く、汎用の
@@ -20583,23 +20656,32 @@ app.prepare().then(() => {
               // 上ブラストを越えない (判定中の上昇 + 終了後の慣性上昇を合わせても
               // 上ブラストに届かない)。クルールのプロペラパックは -430 (2026-11-15
               // 不満4点ラウンドで実測調整: -600 だと 2段ジャンプ併用で上ブラストを
-              // 越えて自滅する。-430 (総上昇 643px) だとフル復帰は全 9 ステージ生存
-              // (戦場の最高足元 -431・余裕 49px)、2段ジャンプ併用の運搬で 0%・150% の
-              // 被害者とも上ブラストで死に、クルールは生存。地上のみの運搬は 150% でも
-              // 足元 -386 まで (死なない) が、上昇量をさらに上げると復帰の自滅と両立
-              // しないため -430 が上限 (-450 だと復帰余裕は 15px しかなく、上昇中に
-              // 上Bを出すと自滅しかねない)。判定は足元ベース (f.y + f.h < blast.top)。
+              // 越えて自滅する)。
+              // 2026-11-27 修正: 発生中の 2段ジャンプブースト速度を -430 にクランプし、
+              // 上昇を 80F で区切った (判定 95F・ヒット段は不変)。測定値: 地面からの
+              // 上昇 585.9px、フル復帰 (フルジャンプ＋2段ジャンプ直後に上B) の最高到達は
+              // 全 9 ステージで上ブラスト線以下 (終点で余裕 108.7px)、2段ジャンプ頂点で
+              // 上Bを出すタイミングでも終点で余裕 4.8px。判定は足元ベース
+              // (f.y + f.h < blast.top)。なお旧コメントの「フル復帰は全 9 ステージ生存
+              // (戦場の最高足元 -431・余裕 49px)」は 2026-11-27 の再測定では再現せず
+              // (修正前は最悪タイミングで全ステージ越境)、数値として陳腐化していた。
               // 運搬で被害者をさらに高く上げるには吸引の位置制御の変更が必要 (別途)。
+              // 吸着は本家にないものとして削除済みのため fix-check §62 は FAIL のまま。
               // 上昇速度はワザ別 (P1: fighterUpBRiseSpeed に集約。DK −550・クルール −430 は
               // 上記の実測調整値、その他は −800)。
               const riseSpeed = fighterUpBRiseSpeed(f, beh);
               if (rising)
                   f.vy = riseSpeed;
-              // U-P0-1 (P1-2): クルールのプロペラパックは発生中 (F1-10) に重力で約 15px
-              // 落下する (本家は発生中も上昇慣性を保つ)。発生中だけ重力を打ち消し、
-              // 入力時の運動量 (ジャンプの上昇・落下速度) をそのまま保つ。
+              // U-P0-1 (P1-2・2026-11-27 修正): クルールのプロペラパックは発生中 (F1-10) に
+              // 重力で約 15px 落下する (本家は発生中も上昇慣性を保つ)。発生中だけ重力を
+              // 打ち消し、入力時の運動量をそのまま保つ。
+              // ただし 2 段ジャンプのブースト速度 (約 -1550px/s) は温存しない。上B本来の
+              // 上昇速度 (-430px/s) より速い上昇速度は -430px/s にクランプする (それより
+              // 遅い速度・落下速度はそのまま保つため、地上からの通常の上Bの上昇量は変わらない)。
               // (ファイアフォックスのため中と同じく、物理ブロックの重力加算を差し引く)。
               if (beh === "spinningKong" && f.charId === "krool" && atk.t < d.startup) {
+                  if (f.vy < riseSpeed)
+                      f.vy = riseSpeed;
                   f.vy -= FIGHTER_GRAVITY * char.gravity * FIGHTER_STEP;
               }
               // C-KAZ3: デビルウィングは本家では上昇中に左右へ動ける (SmashWiki: "he can
@@ -21389,26 +21471,37 @@ app.prepare().then(() => {
                       // C-A5: 2 段目のジップは 1 段目と 35° 以上方向が違わないと出ない (本家。P-QA-NEW-2。
                       // SmashWiki技術ページ「Minimum angle difference for second dash: 35°」)。
                       // 同じ方向への 2 段ジップは出ない (cos 35° = 0.819 より角度が小さいと不発)。
+                      // C-2706-NEW10: 1ジップの移動量は本家 11u/F×5F=55u。1u=5.83pxで
+                      // 55u=321px。2段目は速度倍率 0.9 で 49.5u=289px。移動量は方向に
+                      // よらず一定 (円形) のため、方向ベクトルを単位化してから掛ける。
+                      // (旧: 横 230・縦 150 の楕円で、横 39.5u・斜め 47u・縦 25.7uと短かった。
+                      //  1u=5.83px は歩行・走行・空中速度・落下速度・重力の 5 値で完全一致を確認。
+                      //  ステージ幾何の 5.375px/u とは別系で、キャラ移動には 5.83 を使う。)
+                      const ZIP1 = 321, ZIP2 = 289;
                       let blocked = false;
                       if (zips === 0) {
                           atk.spawned = true;
                           atk.zips = 1;
                           atk.zipAt = atk.t + 14 / 60;
-                          atk.zipDir = { x: dx * 230, y: dy * 150 };
+                          atk.zipDir = { x: dx, y: dy };
                       }
                       else {
                           atk.zips = 2;
                           const zd = atk.zipDir;
-                          const dot = zd ? (dx * 230 * zd.x + dy * 150 * zd.y) / (Math.hypot(dx * 230, dy * 150) * Math.hypot(zd.x, zd.y)) : 0;
+                          const dot = zd ? (dx * zd.x + dy * zd.y) / (Math.hypot(dx, dy) * Math.hypot(zd.x, zd.y)) : 0;
                           // 2 段目は方向入力がなければ出ない (P-14・本家)。30° ルールだけでは
                           // 無入力のフォールバック方向 (真上) が 1 段目と 30° 以上違う場合にすり抜けるため。
                           const noDir = dirX === 0 && dirY === 0;
                           blocked = dot > Math.cos((35 * Math.PI) / 180) || noDir;
                       }
                       if (!blocked) {
-                          // 目的地へ 5F (判定窓) かけて高速移動する。
-                          let tx = Math.max(-100, Math.min(stage.width + 100 - f.w, f.x + dx * 230));
-                          let ty = f.y + dy * 150;
+                          // 目的地へ 5F (判定窓) かけて高速移動する。移動量は ZIP1/ZIP2
+                          // (C-2706-NEW10)。方向ベクトルを単位化するため斜めでも総量は同じ。
+                          const zipMag = atk.zips === 2 ? ZIP2 : ZIP1;
+                          const zipLen = Math.hypot(dx, dy) || 1;
+                          const zipMx = (dx / zipLen) * zipMag, zipMy = (dy / zipLen) * zipMag;
+                          let tx = Math.max(-100, Math.min(stage.width + 100 - f.w, f.x + zipMx));
+                          let ty = f.y + zipMy;
                           // 下向きジップの着地点が固体足場の上面より下にめり込む場合は、
                           // 足場の上に着地させる (めり込んだままにすると横方向の押し出しで
                           // ステージ端へテレポートしてしまう)。
@@ -21470,12 +21563,14 @@ app.prepare().then(() => {
                       atk.spawned = true;
                       state.projectiles.push({
                           id: state.projId++, owner: f.id, kind: "thunderBolt",
-                          x: f.x + f.w / 2, y: f.y - 430, vx: 0, vy: 1500,
+                          // C-2706-NEW11: 雷雲生成高さは本家 105u (105×5.83=612px。旧 430px=73.7u)。
+                          // 雷の速度は本家 -4u/F (4×5.83×60=1399px/s → 1400px/s。旧 1500px/s)。
+                          x: f.x + f.w / 2, y: f.y - 612, vx: 0, vy: 1400,
                           damage: spec.damage, baseKb: spec.baseKb, growthKb: spec.growthKb, lift: spec.lift, angleDeg: spec.angleDeg,
                           radius: 40, life: 1.2, gravity: 0, hitsOwner: true, electric: true, reflectable: true, // S-RF2: 本家は反射可能 (SmashWiki「Reflection」)。
                           // S-SH6: サンダーの落雷のシールド削りは +1 (本家 Shield damage 表)。
                           // 放電 (相手に当たった後の雷) の +2 は別経路のため未配線 (要調査)。
-                          staleKind: "downB", shieldBonus: 1, cloudY: f.y - 430, // §4: 雲の位置を記録 (雲の判定はメテオ)。
+                          staleKind: "downB", shieldBonus: 1, cloudY: f.y - 612, // §4: 雲の位置を記録 (雲の判定はメテオ)。C-2706-NEW11: 105u=612px。
                       });
                   }
                   else if (spec.behavior === "devilBlaster") {
@@ -21587,6 +21682,7 @@ app.prepare().then(() => {
                               damage: Math.floor(4 + 8 * c), baseKb: spec.baseKb, growthKb: spec.growthKb, lift: spec.lift,
                               vx: f.facing * (950 + 2550 * c), radius: spec.radius, life: 46 / 60, gravity: spec.projGravity ?? 60,
                               staleKind: "neutralB", hitlagMult: 0.8,
+                              angleDeg: spec.angleDeg, // C-2706-NEW6: 桜井角度 361° (def から渡す。旧は未指定で既定 33.7° になっていた)
                           });
                       }
                       else if (spec.behavior === "eiha") {
@@ -22278,6 +22374,39 @@ app.prepare().then(() => {
                       });
                   }
               }
+              // C-2706-NEW5: リンク空下のポゴ再ヒット (本家: ポゴ 11.0%・65°・BK50/KS80、
+              // ヒット時 (急降下なし) に垂直速度 1.33 (= 1.33u/F × 5.83px/u × 60F/s ≒
+              // 465px/s 上向き) に設定され、30F後に判定が再出現し、最大 3ヒット)。
+              // 再出現は多段ヒットの最終段が当たった後 (atk.hits=true) でも起きるため、
+              // 多段ヒットブロックの外 (ここ) で毎ティック試す。予約フレームになったら
+              // 通常の空下判定円で探し、当たればポゴ段で fighterApplyHit し、残りがあれば再び
+              // 跳ねて 30F 後を予約する。当たらなければ予約は残し、攻撃が終わるまで
+              // 毎ティック試す (再出現は判定の復活であり、1F 限定の窓ではない)。
+              if (f.charId === "link" && atk.kind === "dair" && atk.pogoRearmAt != null && (atk.pogoHits ?? 0) < 3 && !f.grounded && !f.fastFall) {
+                  const pogoFrame = (atk.t + 1e-9) * 60;
+                  if (pogoFrame >= atk.pogoRearmAt) {
+                      const pogoCenter = fighterHitboxCenter(f, d);
+                      const pogoVictim = state.fighters.find((o) => o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0 && (fighterAttackHitboxHits(f, d, o) || fighterParryBubbleHit(o, pogoCenter.x, pogoCenter.y, d.radius)));
+                      if (pogoVictim) {
+                          const pogoCount = (atk.pogoHits ?? 0) + 1;
+                          fighterApplyHit(state, f, pogoVictim, {
+                              damage: 11 * (atk.dmgScale ?? 1), baseKb: 344, growthKb: 3.93, lift: d.lift,
+                              dir: f.facing, x: pogoCenter.x, y: pogoCenter.y, heavy: false,
+                              radius: d.radius, angleDeg: 65, staleKind: undefined,
+                              noInterrupt: pogoCount < 3, carry: false,
+                          });
+                          atk.pogoHits = pogoCount;
+                          if (pogoCount < 3) {
+                              f.vy = -465;
+                              f.grounded = false;
+                              atk.pogoRearmAt = pogoFrame + 30;
+                          }
+                          else {
+                              atk.pogoRearmAt = undefined;
+                          }
+                      }
+                  }
+              }
               // 多段ヒット (本家 §14-2): 技ごとに決まったフレームで小ダメージを刻む。
               // 各段は自分の窓 [startupF, startupF+activeF) の中で一度だけ当たる。
               // 最終段以外は noInterrupt (相手の攻撃を中断せず、判定に留める)。
@@ -22427,6 +22556,22 @@ app.prepare().then(() => {
                                       if (!atk.hits)
                                           f.attacksHit += 1;
                                       atk.hits = true;
+                                  }
+                              }
+                              // C-2706-NEW5: リンク空下のポゴ予約 (本家: ヒット時 (急降下なし) に
+                              // 垂直速度 1.33 (= 465px/s 上向き) に設定され、30F後に判定が再出現し、
+                              // 最大 3ヒット)。初撃・ポゴ再ヒットともここで数える (再ヒット自体は
+                              // 上の専用ブロックで行うため、ここでは数えない)。3ヒット目なら予約
+                              // しない。急降下中・地上では跳ね返らず予約もしない。
+                              if (f.charId === "link" && atk.kind === "dair") {
+                                  atk.pogoHits = (atk.pogoHits ?? 0) + 1;
+                                  if ((atk.pogoHits ?? 0) < 3 && !f.fastFall && !f.grounded) {
+                                      f.vy = -465;
+                                      f.grounded = false;
+                                      atk.pogoRearmAt = mhFrame + 30;
+                                  }
+                                  else {
+                                      atk.pogoRearmAt = undefined;
                                   }
                               }
                           }
@@ -22861,7 +23006,15 @@ app.prepare().then(() => {
                       // ダークダイブは掴み成功時は行動不能にならない (本家: 掴むと上B即再使用可。
                       // 空振り時は従来通り行動不能)。G-2026-11-19。
                       // グラップリングフックは使用後に行動不能にならない (本家)。
-                      if (upBeh !== "eggThrow" && upBeh !== "elytra" && upBeh !== "devilWings" && upBeh !== "grapplingHook" && !(upBeh === "darkDive" && f.attack.ddGrabFrame != null)) {
+                      if (upBeh === "spinningKong" && f.charId === "krool") {
+                          // クルールのプロペラパック (2026-11-27): 上昇終了後は無防備 (ヘルプレス)
+                          // ではなくバタバタ落下 (本家)。ゆっくり落下し、行動可。下入力で無防備化
+                          // ＋急降下できる。upBUsed は消費済みのまま (再使用はできない)。
+                          f.helpless = false;
+                          f.kroolFlutter = true;
+                          f.fastFall = false;
+                      }
+                      else if (upBeh !== "eggThrow" && upBeh !== "elytra" && upBeh !== "devilWings" && upBeh !== "grapplingHook" && !(upBeh === "darkDive" && f.attack.ddGrabFrame != null)) {
                           f.helpless = true;
                       }
                   }
@@ -23075,6 +23228,14 @@ app.prepare().then(() => {
                       f.vy = Math.min(f.vy, 280);
               }
           }
+          // クルール上B後のバタバタ落下 (2026-11-27。本家: 通常よりゆっくり落下する)。
+          // 行動開始 (攻撃・ジャンプ・空中回避) したら解除する (行動可のため)。
+          // 被弾・タンブル中は解除する (fighterApplyHit でも解除するが、ここでも念のため)。
+          // 無防備化 (下入力) した後はキャップをかけない (急降下で速く落ちる)。
+          if (f.kroolFlutter && (f.attack != null || f.jumpSquat > 0 || (f.dodge && f.dodge.kind === "air") || f.hitstun > 0 || f.tumble))
+              f.kroolFlutter = false;
+          if (f.charId === "krool" && f.kroolFlutter && !f.helpless && !f.grounded)
+              f.vy = Math.min(f.vy, KROOL_FLUTTER_FALL);
           // U-P1-12: 運びの速度同期。運びヒットで運ばれている被害者は、攻撃者が
           // 同じ技を出している間、毎ティック攻撃者の速度に合わせる (重力で減速せず、
           // 上昇→落下の切り替わりにも追従する)。攻撃が終わる・技が変わる・着地で解除。
@@ -23526,6 +23687,13 @@ app.prepare().then(() => {
                   f.danceStallUsed = false;
                   // ファルコンの行動不能 (空中ラプターブーストの空振り) は着地で回復。
                   f.helpless = false;
+                  // クルール上B後のバタバタ落下 (下入力で無防備化した場合も含む) は着地で
+                  // 解除され、着地隙 30F が入る (upB の landingLagF。本家 Timing 表は
+                  // バタバタ落下からの着地 31F・無防備からの着地 30F。xcord は upB 着地隙 30F で統一)。
+                  if (f.kroolFlutter) {
+                      f.kroolFlutter = false;
+                      f.landingLag = Math.max(f.landingLag, fighterAttackDefOf(f, "upB").landingLagF / 60);
+                  }
                   // ヨッシーの二段ジャンプアーマーは着地で消える (NEW_CHARS N4)。
                   f.djArmorT = 0;
                   // スティーブのエリトラ滑空・自由落下は着地で解除される (本家 §2)。
@@ -23873,7 +24041,12 @@ app.prepare().then(() => {
               }
               return false;
           })();
-          if (!f.grounded && !f.ledge && f.ledgeCooldown <= 0 && f.respawn <= 0 && f.hitstun <= 0 && f.crumple <= 0 && !f.eggRoll && !input.down && !dodgeBlocksLedge && !specialBlocksLedge) {
+          // S-2706-NEW2: 空中攻撃中は崖をつかめない (本家 SmashWiki「Wall jump cancel ledge grab」:
+          // 崖つかみは空中攻撃を中断できない)。テザー中は除く (サムス Zエア / ジョーカー
+          // グラップリングフックは必殺技の一種として崖をつかむのが本家通り)。
+          const aerialAttackBlocksLedge = !!f.attack && !f.tether && (f.attack.kind === "nair" || f.attack.kind === "fair" || f.attack.kind === "bair" ||
+              f.attack.kind === "uair" || f.attack.kind === "dair" || f.attack.kind === "air");
+          if (!f.grounded && !f.ledge && f.ledgeCooldown <= 0 && f.respawn <= 0 && f.hitstun <= 0 && f.crumple <= 0 && !f.eggRoll && !input.down && !dodgeBlocksLedge && !specialBlocksLedge && !aerialAttackBlocksLedge) {
               const main = fighterMainPlatform(state);
               const cx = f.x + f.w / 2;
               const topY = main.y;
@@ -23892,14 +24065,18 @@ app.prepare().then(() => {
                   // 左端の崖は右向き (facing 1) が前向き、右端の崖は左向き (-1) が前向き。
                   const reachLeft = tethered ? reachX : (f.facing === 1 ? frontReachX : frontReachX * 0.6);
                   const reachRight = tethered ? reachX : (f.facing === -1 ? frontReachX : frontReachX * 0.6);
+                  // テザーの near は位置基準 (近い方の崖までの距離)。facing 基準だと崖向きで
+                  // 遠い方の崖までの距離を見て絶対につかめない (2026-11-27 テザー向き修正)。
                   const near = tethered
-                      ? (f.facing === -1 ? dLeft < reachX : dRight < reachX)
+                      ? (Math.min(dLeft, dRight) < reachX)
                       : (dLeft < reachLeft || dRight < reachRight);
                   // L-4: テザーの崖つかみ上限は 3 回 (本家 air_lasso_catch_num)。通常は 6 回。
                   // L-1906-NEW3: テザーも 6 回制限に加算される (本家 SmashWiki「Tether recovery」)。
                   // テザー可否にも ledgeGrabs < 6 を条件に入れる。
                   if (near && (tethered ? (f.tetherGrabs < 3 && f.ledgeGrabs < 6) : f.ledgeGrabs < 6)) {
-                      const side = tethered ? f.facing : (dLeft <= dRight ? -1 : 1);
+                      // テザーの side も位置基準 (近い方の崖)。facing だと反対側の崖に
+                      // ワープしてしまう (2026-11-27 テザー向き修正)。非テザーは従来通り。
+                      const side = dLeft <= dRight ? -1 : 1;
                       // 崖トランプ: 相手が崖をつかんでいたら無敵なしで落とす (本家と同じ)
                       const holder = state.fighters.find((o) => o !== f && o.ledge && o.ledge.side === side);
                       if (holder) {
@@ -23987,6 +24164,8 @@ app.prepare().then(() => {
                       // 上B後の行動不能も崖つかまりで解除される (本家と同じ。崖上がり後に
                       // 通常通り動ける。旧: 解除されず、崖上がり後も動けないままだった)。
                       f.helpless = false;
+                      // クルール上B後のバタバタ落下も崖つかまりで解除される。
+                      f.kroolFlutter = false;
                       f.steveBlockLock = 0.6;
                       f.punchCharging = false;
                       f.hammerCharging = false;
@@ -24278,6 +24457,7 @@ app.prepare().then(() => {
                   f.eggRoll = null;
                   f.eggHops = 0;
                   f.helpless = false;
+                  f.kroolFlutter = false;
                   f.ledge = null;
                   f.ledgeGrabs = 0;
                   f.ledgeRegrabs = 0;
@@ -24504,13 +24684,16 @@ app.prepare().then(() => {
       if (!state.over && state.finishing <= 0 && state.timeLimit > 0 && !state.suddenDeath && !state.superSudden && state.fightTime >= state.timeLimit) {
           // S-NEW24: 3〜4人乱闘でも同じ (最多ストックが 1 人だけならその人の勝ち。
           // 並んだら%で決め、%まで並んだらサドンデス。本家は同点 1 位の人だけが
-          // サドンデスに参加するが、xcord では残り全員が参加する (既知の差異。
-          // S-NEW24 残課題))。
+          // サドンデスに参加する (SmashWiki「Sudden Death」)。N-2606-NEW4 で
+          // FFA の参加者を同点 1 位 (dmgWinners) に絞る。チーム戦は切り分けが
+          // 別途必要なため現状維持 (全員参加))。
           // N-TEAM-END: チーム戦ではチームのストック合計で決める (本家 SmashWiki
           // 「Stock」: 制限時間付きは残りストック最多のチームの勝ち。同点なら合計
           // ダメージの少ないチームの勝ち。勝者は最多チームの中で最多ストックのメンバー
           // (同点なら%の少ない方))。
           let leader = null;
+          // N-2606-NEW4: FFA でサドンデスになるときの同点 1 位一覧。チーム戦では null のまま。
+          let sdTied = null;
           if (state.teamMode) {
               const teamTotals = new Map();
               const teamDamage = new Map();
@@ -24552,6 +24735,10 @@ app.prepare().then(() => {
                   const minDmg = Math.min(...leaders.map((o) => o.damage));
                   const dmgWinners = leaders.filter((o) => o.damage === minDmg);
                   leader = dmgWinners.length === 1 ? dmgWinners[0] : null;
+                  // N-2606-NEW4: サドンデスになるとき (leader = null) の参加者は
+                  // この同点 1 位だけ。dmgWinners が 2 人以上いる場合に限る。
+                  if (leader == null)
+                      sdTied = dmgWinners;
               }
           }
           if (leader) {
@@ -24563,24 +24750,42 @@ app.prepare().then(() => {
           }
           else {
               state.suddenDeath = true;
-              // R-1906-NEW1: サドンデス参加者を記録する (ストックが残っている者)。
-              state.suddenDeathParticipants = state.fighters.filter((f) => f.stocks > 0).map((f) => f.id);
+              // R-1906-NEW1: サドンデス参加者を記録する。
+              // N-2606-NEW4: FFA では同点 1 位 (sdTied) だけ。チーム戦 (sdTied = null)
+              // は従来通りストックが残っている者全員。
+              const sdParticipants = sdTied != null
+                  ? sdTied.map((f) => f.id)
+                  : state.fighters.filter((f) => f.stocks > 0).map((f) => f.id);
+              state.suddenDeathParticipants = sdParticipants;
               state.suddenDeathT = 0;
               // ブラストゾーンはここから徐々に縮む (下のスクリーンシュリンクで 1.0 → 0.72)。
               // ブラストラインは 75F 遅れて縮み始める (C-NEW-8)。
               state.blastScale = 1;
               state.blastLineScale = 1;
               state.bobOmbNextT = SUDDEN_DEATH_BOBOMB_FIRST_S;
-              // S-SD5: サドンデスでは全員が 1 ストック・300% になる (本家: 1 ストック勝負。
+              // S-SD5: サドンデスでは参加者が 1 ストック・300% になる (本家: 1 ストック勝負。
               // 先に当てた方が勝ち)。ストックを 1 にしないと、サドンデス中の撃墜で復活して
               // 試合が続いてしまう。
               // S-0306-NEW17: 体力制 (スタミナ) では 300% ではなく全員 HP 1 (damage =
               // staminaHp - 1) でサドンデスに入る (本家 SmashWiki「Sudden Death」)。
               // サドンデス中の体力制 KO も有効 (下の体力制ブロックの suddenDeath 除外を外す)。
+              // N-2606-NEW4: 参加者でない者 (FFA の下位者) は eliminated にして
+              // stocks = 0 にする。eliminated だけだと KO 判定の alive 集計
+              // (stocks > 0 で見る) に残り、参加者が 1 人になっても決着せず試合が
+              // 止まってしまうため。eliminatedFrame はサドンデス開始フレームにし、
+              // N-2606-NEW5 の 2 位判定で参加者より下になるようにする。既に脱落済み
+              // (stocks = 0) の者はそのまま (eliminatedFrame は KO 時のものを残す)。
               for (const f of state.fighters) {
-                  if (f.stocks > 0) {
-                      f.damage = state.staminaHp > 0 ? state.staminaHp - 1 : 300;
-                      f.stocks = 1;
+                  if (sdParticipants.includes(f.id)) {
+                      if (f.stocks > 0) {
+                          f.damage = state.staminaHp > 0 ? state.staminaHp - 1 : 300;
+                          f.stocks = 1;
+                      }
+                  }
+                  else if (f.stocks > 0) {
+                      f.eliminated = true;
+                      f.eliminatedFrame = state.frame;
+                      f.stocks = 0;
                   }
               }
               state.shake = 1;
@@ -24959,18 +25164,21 @@ app.prepare().then(() => {
       const centerX = stage.width / 2;
       const away = Math.abs(cx - centerX) > 520;
       const input = { ...FIGHTER_EMPTY_INPUT };
-      // ---- つかみ・埋まりのもがき (S-2203-02。本家 SmashWiki「Mash」) ----
+      // ---- つかみ・埋まり・シールドブレイクのもがき (S-2203-02。本家 SmashWiki「Mash」) ----
       // Lv1-2 の CPU は暴れない。Lv3 は 12〜13F 間隔、Lv9 は 2〜3F 間隔で暴れ入力を
       // 出す。間隔はレベルで線形補間する (Lv3: 13F → Lv9: 3F)。入力は
       // attack→jump→special→left→right を循環させ、毎回新しい入力のエッジに
       // なるようにする (同じ入力を持ち続けると fighterMashInputId が拾わない)。
       // エンジンの暴れクールダウン (同一 1F・同アクション 2F・異アクション 3F) と
       // 整合するよう間隔は 3F 以上にする。つかまれている間は他の思考をしない。
+      // N-2606-NEW3: シールドブレイク硬直 (shieldBreak > 0。秒単位タイマー) も
+      // 本家「Button mashing」のもがき対象 (stunned including from a shield break)
+      // のため同じブロックで暴れる。Lv1-2 はシールドブレイク時も暴れない。
       // Lv1-2 は暴れない: 通常 AI に落とさず空入力で返す (通常 AI の出力が暴れ入力として
       // 流し込まれ、Lv1-2 が実質もがいてしまうのを防ぐ)。
-      if ((self.grabbedBy != null || self.buried > 0) && levelNum < 3)
+      if ((self.grabbedBy != null || self.buried > 0 || self.shieldBreak > 0) && levelNum < 3)
           return input;
-      if ((self.grabbedBy != null || self.buried > 0) && levelNum >= 3) {
+      if ((self.grabbedBy != null || self.buried > 0 || self.shieldBreak > 0) && levelNum >= 3) {
           const intervalF = Math.max(2, Math.round(12.5 - (levelNum - 3) * 10 / 6));
           if (t - brain.mashAt >= intervalF / 60) {
               const cycle = ["attack", "jump", "special", "left", "right"];
@@ -28395,6 +28603,9 @@ app.prepare().then(() => {
     sb.join("fighter:" + id);
     io.to(sa.id).emit("fighter:start", { matchId: id, stageId, stageForm, you: 1, opponentName: nameB, opponentId: entryB.userId, quickplay: true, elite, colors: match.colors, fsMeterOn, itemsOn, launchRate, hazardsOn, pausing: true });
     io.to(sb.id).emit("fighter:start", { matchId: id, stageId, stageForm, you: 2, opponentName: nameA, opponentId: entryA.userId, quickplay: true, elite, colors: match.colors, fsMeterOn, itemsOn, launchRate, hazardsOn, pausing: true });
+    // 2026-11-27: カウントダウン同期のためレディアップゲートを付ける
+    // (fighterSetReadyGate: クイックプレイ 10秒・ready-wait 無し)。
+    fighterSetReadyGate(match);
     fighterStartLoop(match);
     fighterStartNetLoop(match);
     fighterBroadcast(match);
@@ -28489,6 +28700,9 @@ app.prepare().then(() => {
       }
       io.to(sockets[i].id).emit("fighter:start", { matchId: id, stageId, stageForm, you, opponentName: opponents[0] ? opponents[0].name : "対戦相手", opponentId: opponents[0] ? opponents[0].userId : null, opponents, playerCount: 4, quickplay: true, elite, colors: match.colors, fsMeterOn, itemsOn, teamMode, launchRate, hazardsOn, teams, coop: true, coopSlot: i === 0 ? 2 : 4, pausing: true });
     }
+    // 2026-11-27: カウントダウン同期のためレディアップゲートを付ける
+    // (fighterSetReadyGate: クイックプレイ 10秒・ready-wait 無し)。
+    fighterSetReadyGate(match);
     fighterStartLoop(match);
     fighterStartNetLoop(match);
     fighterBroadcast(match);
@@ -28600,6 +28814,9 @@ app.prepare().then(() => {
       }
       io.to(sockets[i].id).emit("fighter:start", { matchId: id, stageId, stageForm, you: i + 1, opponentName: opponents[0] ? opponents[0].name : "対戦相手", opponentId: opponents[0] ? opponents[0].userId : null, opponents, playerCount: entries.length, quickplay: true, elite, colors: match.colors, fsMeterOn, itemsOn, teamMode, launchRate, hazardsOn, teams, pausing: true });
     }
+    // 2026-11-27: カウントダウン同期のためレディアップゲートを付ける
+    // (fighterSetReadyGate: クイックプレイ 10秒・ready-wait 無し)。
+    fighterSetReadyGate(match);
     fighterStartLoop(match);
     fighterStartNetLoop(match);
     fighterBroadcast(match);
@@ -29138,6 +29355,28 @@ app.prepare().then(() => {
     if (!match || !match.state || !Array.isArray(match.state.fighters)) return 0;
     const fighters = match.state.fighters;
     if (fighters.length < 2 || !winner || winner <= 0) return 0;
+    // N-2606-NEW5: サドンデス時は KO 時刻ベースで並べる (本家 SmashWiki「Sudden Death」:
+    // 3人以上のサドンデスでは遅く KO された方が上位)。勝者以外を (1) サドンデス参加者が
+    // 非参加者より上、(2) 参加者内は eliminatedFrame の遅い順、(3) 同時刻は従来通り
+    // ストック→蓄積% で並べる。eliminatedFrame -1 は未脱落 = 最後まで生き残った扱い
+    // (Infinity) とする。記録がない旧スナップショットでは全員を参加者扱いにする。
+    // サドンデス以外は従来のストック→蓄積%のまま変えない。
+    if (match.state.suddenDeath) {
+      const recorded = Array.isArray(match.state.suddenDeathParticipants) ? match.state.suddenDeathParticipants : null;
+      const effFrame = (f) => { const ef = f.eliminatedFrame; return (typeof ef === "number" && ef >= 0) ? ef : Infinity; };
+      const ranked = fighters.map((f, i) => i).filter((i) => fighters[i]).sort((a, b) => {
+        const fa = fighters[a], fb = fighters[b];
+        const pa = recorded ? (recorded.includes(fa.id) ? 0 : 1) : 0;
+        const pb = recorded ? (recorded.includes(fb.id) ? 0 : 1) : 0;
+        if (pa !== pb) return pa - pb;
+        const ea = effFrame(fa), eb = effFrame(fb);
+        if (ea !== eb) return eb - ea;
+        if ((fb.stocks || 0) !== (fa.stocks || 0)) return (fb.stocks || 0) - (fa.stocks || 0);
+        return (fa.damage || 0) - (fb.damage || 0);
+      });
+      const rest = ranked.filter((i) => i + 1 !== winner);
+      return rest.length > 0 ? rest[0] + 1 : 0;
+    }
     const ranked = fighters.map((f, i) => i).filter((i) => fighters[i]).sort((a, b) => {
       const sa = fighters[a], sb = fighters[b];
       if ((sb.stocks || 0) !== (sa.stocks || 0)) return (sb.stocks || 0) - (sa.stocks || 0);
@@ -29563,9 +29802,9 @@ app.prepare().then(() => {
       // P0-0: ポーズ中はアキュムレータを捨てる (復帰時の入力バースト防止)。
       // lastTickAt はポーズ中も更新し続けているため、復帰時の dt バーストも無い。
       if (match.status !== "fighting") { match.accMs = 0; return; }
-      // N-BGM2-2: アリーナ式レディアップ (コード対戦のみ)。readyDeadline が
-      // 残っている間は、全員が準備完了するか 15 秒経つまでシミュレーションを
-      // 進めない (カウントダウンも進まない)。解除時に fighter:ready-done を送る。
+      // N-BGM2-2: アリーナ式レディアップ (コード対戦 15秒・クイックプレイ 10秒)。
+      // readyDeadline が残っている間は、全員が準備完了するか期限切れまで
+      // シミュレーションを進めない (カウントダウンも進まない)。解除時に fighter:ready-done を送る。
       if (match.readyDeadline) {
         const allReady = match.players.every((p, i) => !p || (match.readyAt && match.readyAt[i]));
         if (Date.now() >= match.readyDeadline || allReady) {
@@ -29778,6 +30017,28 @@ app.prepare().then(() => {
     return stageMode === "random" || stageMode === "random-bf" || stageMode === "random-omega" || stageMode === "random-bf-omega" || stageMode === "in-order" || stageMode === "take-turns";
   }
 
+  // 2026-11-27 クイックプレイのカウントダウン同期 (VS画面ラウンドの申し送り):
+  // fighter:start と同時にカウントダウン (3.2秒) が走ると、VS画面のフレーム
+  // 読み込み待ち (クイックプレイ上限 8秒) の間にカウントダウンを見逃し、試合
+  // 開始直後の最大 ~4.8秒を操作できない。コード対戦と同じレディアップゲート
+  // (fighterStartLoop 内の readyDeadline チェック) を付け、全員の
+  // fighter:ready (フレーム読み込み完了の合図) か期限切れまでシミュレーション
+  // を進めない。期限はクライアントの VS上限 8秒＋余裕でクイックプレイ 10秒、
+  // コード対戦は従来通り 15秒。readyAt は毎回 0 に戻す (リマッチで前試合の
+  // 完了が残っているとゲートが即開いてしまうため)。
+  // クイックプレイでは fighter:ready-wait を送らない (アリーナ式の待機表示・
+  // 辞退ボタンはコード対戦専用のため。送ると「15秒」表記や辞退時の待機戻りが
+  // クイックプレイに合わない)。ready-wait 無しでも fighterStartLoop のゲート
+  // は readyDeadline + readyAt だけで動く。
+  function fighterSetReadyGate(match) {
+    const deadlineMs = match.quickplay ? 10000 : 15000;
+    match.readyDeadline = Date.now() + deadlineMs;
+    match.readyAt = Array.from({ length: match.players.length }, () => 0);
+    if (!match.quickplay) {
+      io.to("fighter:" + match.id).emit("fighter:ready-wait", { matchId: match.id, deadline: match.readyDeadline, ready: match.players.map((p, i) => !p || !!(match.readyAt && match.readyAt[i])) });
+    }
+  }
+
   // N-ARENA: 試合開始の共通処理 (fighter:join の満員時と fighter:arena-start
   // で共用。ステージ決定・fighter:start 送信・15秒レディアップ・ループ開始)。
   function fighterBeginMatch(match) {
@@ -29856,13 +30117,11 @@ app.prepare().then(() => {
           io.to(pp.socketId).emit("fighter:start", { matchId: match.id, stageId: startStageId, stageForm, you: s + 1, opponentName: opponents[0] ? opponents[0].name : "対戦相手", opponentId: opponents[0] ? opponents[0].userId : null, opponents, playerCount: match.players.length, colors: match.colors ?? [0, 0], fsMeterOn: !!match.fsMeterOn, itemsOn: !!match.itemsOn, teamMode: !!match.teamMode, launchRate: match.launchRate ?? match.state?.launchRate ?? 1, hazardsOn: match.hazardsOn ?? match.state?.hazardsOn ?? true, teams: Array.isArray(match.teams) ? [...match.teams] : null, stageMode, pausing: match.pausing !== false, ...(match.coop && coopSlot > 0 ? { coop: true, coopSlot } : {}) });
         }
         // N-BGM2-2: アリーナ式レディアップ (本家 SmashWiki「Battle Arena」:
-        // 開始時に全員へ 15 秒の準備時間)。クイックプレイは本家通り即開始
-        // (fighter:start と同時に始まる) ため、ここ (コード対戦) だけに付ける。
-        // fighter:start は送り済みで、クライアントは fighter:ready を返す。
-        // 全員そろうか 15 秒経てば fighterStartLoop のゲート (P6) が開く。
-        match.readyDeadline = Date.now() + 15000;
-        if (!match.readyAt) match.readyAt = Array.from({ length: match.players.length }, () => 0);
-        io.to("fighter:" + match.id).emit("fighter:ready-wait", { matchId: match.id, deadline: match.readyDeadline, ready: match.players.map((p, i) => !p || !!(match.readyAt && match.readyAt[i])) });
+        // 開始時に全員へ 15 秒の準備時間)。fighter:start は送り済みで、
+        // クライアントは fighter:ready を返す。全員そろうか 15 秒経てば
+        // fighterStartLoop のゲート (P6) が開く。共通ヘルパー
+        // fighterSetReadyGate に集約 (クイックプレイは 10秒・ready-wait 無し)。
+        fighterSetReadyGate(match);
         fighterStartLoop(match);
         fighterStartNetLoop(match);
         fighterBroadcast(match);
@@ -30251,6 +30510,9 @@ app.prepare().then(() => {
         stageMode: fighterSanitizeStageMode(match.stageMode), pausing: match.pausing !== false,
       });
     }
+    // 2026-11-27: リマッチも VS画面を経るためカウントダウン同期のゲートを付ける
+    // (fighterSetReadyGate: クイックプレイ 10秒・コード対戦 15秒)。
+    fighterSetReadyGate(match);
     fighterStartLoop(match);
     fighterStartNetLoop(match);
     fighterBroadcast(match);
@@ -31611,7 +31873,9 @@ app.prepare().then(() => {
           }
         }
         // レディアップ待機中 (コード対戦) なら、準備状況を全員へ送り直す。
-        if (match.readyDeadline) {
+        // クイックプレイには送らない (アリーナ式の待機表示・辞退ボタンは
+        // コード対戦専用のため。ゲート自体は readyDeadline + readyAt だけで動く)。
+        if (match.readyDeadline && !match.quickplay) {
           io.to("fighter:" + match.id).emit("fighter:ready-wait", { matchId: match.id, deadline: match.readyDeadline, ready: match.players.map((p, i) => !p || !!(match.readyAt && match.readyAt[i])) });
         }
       } catch { /* 到着通知の失敗は無視する */ }
@@ -32855,6 +33119,9 @@ app.prepare().then(() => {
           if (match.cpuTakeoverTimers) { for (let s = 0; s < 2; s++) { if (match.cpuTakeoverTimers[s]) { clearTimeout(match.cpuTakeoverTimers[s]); match.cpuTakeoverTimers[s] = null; } } }
           if (p1 && p1.socketId) io.to(p1.socketId).emit("fighter:start", { matchId: match.id, stageId: match.stageId, stageForm: fighterSanitizeStageForm(match.stageForm), you: 1, opponentName: p2 ? p2.name : "プレイヤー2", opponentId: p2 ? p2.userId : null, colors: match.colors ?? [0, 0], fsMeterOn: !!match.fsMeterOn, itemsOn: !!match.itemsOn, teamMode: !!match.teamMode, launchRate: match.launchRate ?? match.state?.launchRate ?? 1, hazardsOn: match.hazardsOn ?? match.state?.hazardsOn ?? true, teams: Array.isArray(match.teams) ? [...match.teams] : null, stageMode: fighterSanitizeStageMode(match.stageMode), pausing: match.pausing !== false });
           if (p2 && p2.socketId) io.to(p2.socketId).emit("fighter:start", { matchId: match.id, stageId: match.stageId, stageForm: fighterSanitizeStageForm(match.stageForm), you: 2, opponentName: p1 ? p1.name : "プレイヤー1", opponentId: p1 ? p1.userId : null, colors: match.colors ?? [0, 0], fsMeterOn: !!match.fsMeterOn, itemsOn: !!match.itemsOn, teamMode: !!match.teamMode, launchRate: match.launchRate ?? match.state?.launchRate ?? 1, hazardsOn: match.hazardsOn ?? match.state?.hazardsOn ?? true, teams: Array.isArray(match.teams) ? [...match.teams] : null, stageMode: fighterSanitizeStageMode(match.stageMode), pausing: match.pausing !== false });
+          // 2026-11-27: リマッチも VS画面を経るためカウントダウン同期のゲートを付ける
+          // (fighterSetReadyGate: クイックプレイ 10秒・コード対戦 15秒)。
+          fighterSetReadyGate(match);
           fighterStartLoop(match);
           fighterStartNetLoop(match);
           fighterBroadcast(match);

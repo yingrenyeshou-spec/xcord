@@ -33,6 +33,9 @@ import {
   loadFighterRulesets,
   type FighterRuleset,
 } from "@/lib/fighterNet";
+import { getFighterFrameLoadState, loadFighterFramesForChars } from "@/lib/fighterFrameLoader";
+import { FighterVsGate } from "@/lib/fighterVsGate";
+import { FighterVsScreen, type FighterVsLoadProgress, type FighterVsPlayer } from "./FighterVsScreen";
 import { advanceInputReplay, createInputReplayPlayer, createReplayCamera, isValidInputReplayData, normalizeInputReplayData, panReplayCamera, resetReplayCamera, seekInputReplay, zoomReplayCamera, REPLAY_CAMERA_PAN_STEP, REPLAY_CAMERA_ZOOM_STEP, type InputReplayData, type InputReplayFrame, type InputReplayPlayer, type ReplayCamera } from "@/lib/fighterInputReplay";
 import { loadFighterKeyConfig } from "@/lib/fighterKeyConfig";
 import { dismissBanner } from "@/lib/bannerBus";
@@ -43,7 +46,7 @@ import { playFighterSfx, isFighterMuted, setFighterMuted, ensureFighterAudio, ty
 import { loadKoStars, recordMatchKoStars, koStarsShown } from "@/lib/fighterKoStars";
 import { playCharSfx } from "@/lib/fighterCharSounds";
 
-type Phase = "lobby" | "waiting" | "fight" | "result" | "replay" | "input-replay";
+type Phase = "lobby" | "waiting" | "vs" | "fight" | "result" | "replay" | "input-replay";
 
 const STAGE_W = 1280;
 const STAGE_H = 720;
@@ -139,30 +142,30 @@ function ControlSettingsSection({ tapJump, stickSensitivity, abSmash, rumble, on
   tapJump: boolean; stickSensitivity: number; abSmash: boolean; rumble: boolean; onChange: (s: CtlSettings) => void;
 }) {
   return (
-    <div className="mt-3 rounded-2xl border border-white/15 bg-white/5 p-3 text-xs">
-      <div className="font-bold text-white">コントローラー設定</div>
-      <label className="mt-2 flex items-center gap-2 text-white/85">
-        <input type="checkbox" checked={tapJump} onChange={(e) => onChange({ tapJump: e.target.checked, stickSensitivity, abSmash, rumble })} />
+    <div className="mt-3 rounded-2xl border border-white/20 bg-white/5 p-4 text-sm space-y-2">
+      <div className="text-base font-black text-white">コントローラー設定</div>
+      <label className="flex items-center gap-2 font-bold text-white">
+        <input type="checkbox" className="h-5 w-5 shrink-0 accent-amber-400" checked={tapJump} onChange={(e) => onChange({ tapJump: e.target.checked, stickSensitivity, abSmash, rumble })} />
         タップジャンプ (上入力でジャンプ)
       </label>
-      <label className="mt-2 flex items-center gap-2 text-white/85">
-        <input type="checkbox" checked={abSmash} onChange={(e) => onChange({ tapJump, stickSensitivity, abSmash: e.target.checked, rumble })} />
+      <label className="flex items-center gap-2 font-bold text-white">
+        <input type="checkbox" className="h-5 w-5 shrink-0 accent-amber-400" checked={abSmash} onChange={(e) => onChange({ tapJump, stickSensitivity, abSmash: e.target.checked, rumble })} />
         A+Bスマッシュ (A+B同時押しでスマッシュが出る。本家は既定OFF)
       </label>
-      <label className="mt-2 flex items-center gap-2 text-white/85">
-        <input type="checkbox" checked={rumble} onChange={(e) => onChange({ tapJump, stickSensitivity, abSmash, rumble: e.target.checked })} />
+      <label className="flex items-center gap-2 font-bold text-white">
+        <input type="checkbox" className="h-5 w-5 shrink-0 accent-amber-400" checked={rumble} onChange={(e) => onChange({ tapJump, stickSensitivity, abSmash, rumble: e.target.checked })} />
         振動 (ランブル。ゲームパッドが被弾時などに振動する。本家は既定ON)
       </label>
       <div className="mt-2 flex items-center gap-2">
-        <span className="text-white/85">スティック感度</span>
+        <span className="font-bold text-white">スティック感度</span>
         {([0.5, 1, 1.5] as const).map((v) => (
-          <button key={v} type="button" onClick={() => onChange({ tapJump, stickSensitivity: v, abSmash, rumble })}
-            className={`rounded-full px-3 py-1 text-xs font-bold ${stickSensitivity === v ? "bg-sky-500 text-white" : "bg-white/10 text-white/85 hover:bg-white/20"}`}>
+          <button key={v} type="button" aria-pressed={stickSensitivity === v} onClick={() => onChange({ tapJump, stickSensitivity: v, abSmash, rumble })}
+            className={`rounded-full px-3 py-1.5 text-sm font-bold ${stickSensitivity === v ? "bg-sky-500 text-slate-900 ring-2 ring-amber-300" : "bg-white/10 text-white hover:bg-white/20"}`}>
             {v === 0.5 ? "低" : v === 1 ? "中" : "高"}
           </button>
         ))}
       </div>
-      <div className="mt-1 text-[11px] text-white/50">感度はスマッシュ入力 (はじき+攻撃) の判定窓に影響します。低 5F/3F・中 6F/4F・高 7F/5F。</div>
+      <div className="text-sm leading-relaxed text-white/90">感度はスマッシュ入力 (はじき+攻撃) の判定窓に影響します。低 5F/3F・中 6F/4F・高 7F/5F。</div>
     </div>
   );
 }
@@ -241,7 +244,7 @@ function FullscreenButton({ isFullscreen, onToggle, className }: { isFullscreen:
       onClick={onToggle}
       aria-label={isFullscreen ? "全画面を終了" : "全画面表示"}
       title={isFullscreen ? "全画面を終了" : "全画面表示"}
-      className={className ?? "inline-flex shrink-0 items-center gap-1 rounded-full bg-white/10 px-3 py-1.5 text-xs font-bold text-white/85 hover:bg-white/20 active:scale-95"}
+      className={className ?? "inline-flex shrink-0 items-center gap-1 rounded-full bg-white/10 px-3 py-1.5 text-sm font-bold text-white hover:bg-white/20 active:scale-95"}
     >
       {isFullscreen ? <Minimize size={14} /> : <Maximize size={14} />}
       {isFullscreen ? "全画面終了" : "全画面"}
@@ -258,9 +261,9 @@ function PadConfigSection({ padName, mapping, rebindAction, onRebind, onReset }:
   onReset: () => void;
 }) {
   return (
-    <div className="mt-3 space-y-2 rounded-2xl border border-white/15 bg-white/5 p-3">
-      <div className="text-sm font-bold text-white">コントローラー</div>
-      <p className="text-[11px] text-white/60 leading-relaxed">
+    <div className="mt-3 space-y-2 rounded-2xl border border-white/20 bg-white/5 p-4">
+      <div className="text-base font-black text-white">コントローラー</div>
+      <p className="text-sm leading-relaxed text-white/85">
         {padName ? `接続中：${padName}` : "コントローラーは未接続です。つなぐとここに名前が出ます。"}
       </p>
       <div className="space-y-1">
@@ -271,23 +274,23 @@ function PadConfigSection({ padName, mapping, rebindAction, onRebind, onReset }:
             : mapping[a.id as PadAction].map((i) => PAD_BUTTON_NAMES[i] ?? `${i}番`).join(" / ");
           const listening = !isMove && rebindAction === a.id;
           return (
-            <div key={a.id} className="flex items-center gap-2 text-xs">
-              <span className="w-16 shrink-0 font-bold text-white/85">{a.label}</span>
-              <span className="min-w-0 flex-1 truncate text-white/70">{listening ? "ボタンを押してください…" : btns}</span>
+            <div key={a.id} className="flex items-center gap-2 text-sm">
+              <span className="w-16 shrink-0 font-bold text-white">{a.label}</span>
+              <span className="min-w-0 flex-1 truncate text-white/85">{listening ? "ボタンを押してください…" : btns}</span>
               {isMove ? (
-                <span className="text-[10px] text-white/40">固定</span>
+                <span className="text-sm font-bold text-white/85">固定</span>
               ) : listening ? (
-                <button type="button" onClick={() => onRebind(null)} className="shrink-0 rounded-full bg-white/10 px-2.5 py-1 text-[11px] font-bold text-white/80 hover:bg-white/20">キャンセル</button>
+                <button type="button" onClick={() => onRebind(null)} className="shrink-0 rounded-full bg-white/10 px-2.5 py-1.5 text-sm font-bold text-white hover:bg-white/20">キャンセル</button>
               ) : (
-                <button type="button" onClick={() => onRebind(a.id as PadAction)} className="shrink-0 rounded-full bg-white/10 px-2.5 py-1 text-[11px] font-bold text-white/80 hover:bg-white/20">変更</button>
+                <button type="button" onClick={() => onRebind(a.id as PadAction)} className="shrink-0 rounded-full bg-white/10 px-2.5 py-1.5 text-sm font-bold text-white hover:bg-white/20">変更</button>
               )}
             </div>
           );
         })}
       </div>
       <div className="flex flex-wrap items-center gap-2">
-        <button type="button" onClick={onReset} className="rounded-full bg-white/10 px-3 py-1 text-[11px] font-bold text-white/80 hover:bg-white/20">デフォルトに戻す</button>
-        <span className="text-[10px] text-white/40">割り当てはこの端末に保存されます。移動は左スティック / 十字キー固定です。</span>
+        <button type="button" onClick={onReset} className="rounded-full bg-white/10 px-3 py-1.5 text-sm font-bold text-white hover:bg-white/20">デフォルトに戻す</button>
+        <span className="text-sm text-white/85">割り当てはこの端末に保存されます。移動は左スティック / 十字キー固定です。</span>
       </div>
     </div>
   );
@@ -6575,14 +6578,14 @@ function jokerHudData(f: MatchState["fighters"][number]): JokerHud | null {
 // 赤・青・緑の 3 チーム、8人乱闘では黄も選択可で計 4 色)。HUD のチーム
 // バッジ (3 か所) とチーム選択 UI で共通して使う。アウトライン表示
 // (チーム帰属の色付きアウトライン) は別途のため対象外。
-const TEAM_BADGE: Array<{ label: string; bg: string }> = [
-  { label: "赤", bg: "bg-red-500" },
-  { label: "青", bg: "bg-blue-500" },
-  { label: "緑", bg: "bg-green-500" },
-  { label: "黄", bg: "bg-yellow-500" },
+const TEAM_BADGE: Array<{ label: string; bg: string; text: string }> = [
+  { label: "赤", bg: "bg-red-700", text: "text-white" },
+  { label: "青", bg: "bg-blue-700", text: "text-white" },
+  { label: "緑", bg: "bg-green-700", text: "text-white" },
+  { label: "黄", bg: "bg-yellow-500", text: "text-slate-900" },
 ];
-function teamBadge(team: number): { label: string; bg: string } {
-  return TEAM_BADGE[team] ?? { label: "", bg: "bg-slate-500" };
+function teamBadge(team: number): { label: string; bg: string; text: string } {
+  return TEAM_BADGE[team] ?? { label: "", bg: "bg-slate-500", text: "text-white" };
 }
 
 // N-FFA-UI: HUD の 1 人分の型。p1/p2 の形に FSメーター・チームを足したもの。
@@ -11746,11 +11749,11 @@ function StageSelectGrid({ stageId, onSelect, form }: { stageId: string; onSelec
         >
           <StagePreview stageId={s.id} form={form} />
           {stageId === s.id && (
-            <span className="absolute right-2 top-2 rounded-full bg-yellow-300 px-2 py-0.5 text-[10px] font-black text-slate-900 shadow">選択中</span>
+            <span className="absolute right-2 top-2 rounded-full bg-yellow-300 px-2 py-0.5 text-xs font-black text-slate-900 shadow">選択中</span>
           )}
           <div className="bg-black/40 px-3 py-2">
             <div className="text-white font-black text-sm leading-tight">{s.name}</div>
-            <div className="text-white/70 text-[11px]">{stageDesc(s)}</div>
+            <div className="text-sm text-white/85">{stageDesc(s)}</div>
           </div>
         </button>
       ))}
@@ -11897,19 +11900,19 @@ function MoveList({ charId }: { charId: CharacterId }) {
   const ch = getCharacter(charId);
   const row = (label: string, def: { startup: number; active: number; recovery: number; damage: number }) => (
     <tr key={label} className="border-t border-white/10">
-      <td className="py-0.5 pr-2 font-bold text-white/90">{label}</td>
-      <td className="py-0.5 text-center tabular-nums">{Math.round(def.damage)}%</td>
-      <td className="py-0.5 text-center tabular-nums">{toFrames(def.startup)}F</td>
+      <td className="py-1 pr-2 font-bold text-white/90">{label}</td>
+      <td className="py-1 text-center tabular-nums">{Math.round(def.damage)}%</td>
+      <td className="py-1 text-center tabular-nums">{toFrames(def.startup)}F</td>
     </tr>
   );
   return (
-    <div className="text-xs text-white/80">
+    <div className="text-sm text-white/90">
       <table className="w-full border-collapse">
         <thead>
-          <tr className="text-white/50">
-            <th className="py-0.5 pr-2 text-left">わざ</th>
-            <th className="py-0.5 text-center">威力</th>
-            <th className="py-0.5 text-center">発生</th>
+          <tr className="text-white/80">
+            <th className="py-1 pr-2 text-left">わざ</th>
+            <th className="py-1 text-center">威力</th>
+            <th className="py-1 text-center">発生</th>
           </tr>
         </thead>
         <tbody>
@@ -11921,15 +11924,15 @@ function MoveList({ charId }: { charId: CharacterId }) {
           })}
         </tbody>
       </table>
-      <p className="mt-1 text-[11px] text-white/45">発生は60fps換算。投げ：つかみ中に方向＋J／パンメル：J。受け身：倒れた瞬間に方向キー／起き上がり攻撃：倒れた状態でJ。がけ受け身：壁・天井に当たる直前にL。</p>
+      <p className="mt-1 text-xs leading-relaxed text-white/75">発生は60fps換算。投げ：つかみ中に方向＋J／パンメル：J。受け身：倒れた瞬間に方向キー／起き上がり攻撃：倒れた状態でJ。がけ受け身：壁・天井に当たる直前にL。</p>
       {charId === "donkeyKong" && (
-        <p className="mt-1 text-[11px] text-white/45">DK：K長押しでためパンチ（最大28%）。横Bで埋め、つかみ中は運べる。</p>
+        <p className="mt-1 text-xs leading-relaxed text-white/75">DK：K長押しでためパンチ（最大28%）。横Bで埋め、つかみ中は運べる。</p>
       )}
       {charId === "krool" && (
-        <p className="mt-1 text-[11px] text-white/45">クルール：空後・空下はメテオ。上Bは相手を運んで上昇。</p>
+        <p className="mt-1 text-xs leading-relaxed text-white/75">クルール：空後・空下はメテオ。上Bは相手を運んで上昇。</p>
       )}
       {charId === "kazuya" && (
-        <p className="mt-1 text-[11px] text-white/45">カズヤ：コマンド入力で強化版。100%+でダメージ1.1倍、下Bがレイジドライブ。</p>
+        <p className="mt-1 text-xs leading-relaxed text-white/75">カズヤ：コマンド入力で強化版。100%+でダメージ1.1倍、下Bがレイジドライブ。</p>
       )}
     </div>
   );
@@ -11939,7 +11942,7 @@ function MoveList({ charId }: { charId: CharacterId }) {
 
 function KeyCap({ label }: { label: string }) {
   return (
-    <span className="inline-block min-w-[22px] rounded-md border border-white/25 bg-white/15 px-1.5 py-0.5 text-center font-black text-white">
+    <span className="inline-block min-w-[22px] rounded-md border border-white/25 bg-white/15 px-1.5 py-1 text-center font-black text-white">
       {label}
     </span>
   );
@@ -11963,16 +11966,16 @@ function ControlsLegend({ twoPlayer }: { twoPlayer?: boolean }) {
   return (
     <div className="space-y-1">
       {rows.map((r) => (
-        <div key={r.action} className="flex items-center gap-2 text-xs">
-          <span className="w-32 shrink-0 text-white/75">{r.action}</span>
+        <div key={r.action} className="flex items-center gap-2 text-sm">
+          <span className="w-32 shrink-0 font-bold text-white/90">{r.action}</span>
           <span className="flex items-center gap-1">
             {r.keys.map((k) => <KeyCap key={k} label={k} />)}
           </span>
         </div>
       ))}
-      <p className="text-[11px] text-white/45 pt-1">強攻撃：方向＋J（同時押し）。スマッシュ：方向をはじいてから方向＋Jでため、離して発動。空中攻撃：空中で方向＋J（無方向＝空N）。W＋J/Kで上強・上必殺。走行中のはじき＋Jはダッシュ攻撃。</p>
+      <p className="text-xs leading-relaxed text-white/75 pt-1">強攻撃：方向＋J（同時押し）。スマッシュ：方向をはじいてから方向＋Jでため、離して発動。空中攻撃：空中で方向＋J（無方向＝空N）。W＋J/Kで上強・上必殺。走行中のはじき＋Jはダッシュ攻撃。</p>
       {twoPlayer && (
-        <p className="text-[11px] text-white/45">2人対戦：1Pは A/D/W/E/S/F/G/R/T（シールドは左Shift）、2Pは矢印キー（シールドはEnter）。</p>
+        <p className="text-sm text-white/80">2人対戦：1Pは A/D/W/E/S/F/G/R/T（シールドは左Shift）、2Pは矢印キー（シールドはEnter）。</p>
       )}
     </div>
   );
@@ -12091,17 +12094,17 @@ function QpWaitMini({ qpStatus, charId, compact = false }: { qpStatus: FighterQu
         <FighterRenderThumb charId={charId} size={compact ? 28 : 40} face load />
       </span>
       <span className="min-w-0 flex-1">
-        <span className={`block truncate font-bold text-white ${compact ? "text-[11px]" : "text-xs"}`}>相手を探しています…（待機 {qpStatus.waitSec}秒）</span>
+        <span className={`block truncate font-bold text-white ${compact ? "text-xs" : "text-sm"}`}>相手を探しています…（待機 {qpStatus.waitSec}秒）</span>
         <span className="mt-1 block h-1.5 w-full overflow-hidden rounded-full bg-white/15">
           <span className="block h-full rounded-full bg-amber-300 transition-all" style={{ width: `${Math.round(progress * 100)}%` }} />
         </span>
         {!compact && (
-          <span className="mt-1 block text-[11px] text-white/60 tabular-nums">推定レート差 ±{qpStatus.allowedDiff}{typeof qpStatus.queueSize === "number" ? ` ・ 待機中 ${qpStatus.queueSize}人` : ""}</span>
+          <span className="mt-1 block text-sm text-white/80 tabular-nums">推定レート差 ±{qpStatus.allowedDiff}{typeof qpStatus.queueSize === "number" ? ` ・ 待機中 ${qpStatus.queueSize}人` : ""}</span>
         )}
         {!compact && (
           // N-BGM2: 離席しても対戦が見つかったらお知らせが届くことと、30秒
           // 無入力で放置判定にならないよう維持 ping を送っていることを示す。
-          <span className="mt-1 block text-[11px] leading-snug text-white/50">このまま別の画面へ行っても、対戦が見つかったらお知らせします。待機中は自動で接続を保っています。</span>
+          <span className="mt-1 block text-sm leading-snug text-white/80">このまま別の画面へ行っても、対戦が見つかったらお知らせします。待機中は自動で接続を保っています。</span>
         )}
       </span>
     </div>
@@ -12116,9 +12119,9 @@ function OnlineTourneyPanel() {
   const rules = ONLINE_TOURNEY_RULES[kind];
   return (
     <div className="rounded-2xl bg-white/5 p-3">
-      <div className="text-xs font-bold text-white/80">オンライントーナメント (本日の開催)</div>
+      <div className="text-sm font-bold text-white/90">オンライントーナメント (本日の開催)</div>
       <div className="mt-2 text-sm font-bold text-white">{rules.name}</div>
-      <div className="mt-1 grid grid-cols-2 gap-x-3 gap-y-0.5 text-xs text-white/70">
+      <div className="mt-1 grid grid-cols-2 gap-x-3 gap-y-0.5 text-sm text-white/85">
         <span>人数</span><span className="text-white/90">{rules.players}</span>
         <span>形式</span><span className="text-white/90">{rules.mode}{rules.stocks ? `・${rules.stocks}ストック` : ""}</span>
         <span>制限時間</span><span className="text-white/90">{rules.timeLimitSec / 60}分</span>
@@ -12126,7 +12129,7 @@ function OnlineTourneyPanel() {
         <span>アイテム</span><span className="text-white/90">{rules.items}</span>
         <span>ステージ</span><span className="text-white/90">{rules.stage}</span>
       </div>
-      <p className="mt-2 text-[11px] leading-snug text-white/50">
+      <p className="mt-2 text-xs leading-snug text-white/80">
         1-on-1 とスマッシュは 2 日周期で交互に開催されます。イベントトーナメントは不定期開催です
         ({ONLINE_TOURNEY_EVENT_RULES.name}: {ONLINE_TOURNEY_EVENT_RULES.players})。
         トーナメントへの参加はまだできません (サーバー側の新規システムが必要です)。
@@ -12704,18 +12707,6 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
   const stocksInitRef = useRef(false);
   const autoJoinedRef = useRef(false);
   const phaseRef = useRef<Phase>("lobby");
-  // V-2201-NEW7: 「Ready to fight!」バナーの確認音は初回表示時に 1 回だけ鳴らす。
-  const readyBannerPlayedRef = useRef(false);
-  useEffect(() => {
-    if (phase === "lobby" && connected) {
-      if (!readyBannerPlayedRef.current) {
-        readyBannerPlayedRef.current = true;
-        playOnlineSfx("confirm");
-      }
-    } else {
-      readyBannerPlayedRef.current = false;
-    }
-  }, [phase, connected]);
   phaseRef.current = phase;
   // D-REC1: 対戦中の切断フラグ（再接続時の再参加のきっかけ）。
   const disconnectedInFightRef = useRef(false);
@@ -12765,6 +12756,20 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
   // N-BGM2-2: アリーナ式レディアップの待機表示 (コード対戦のみ)。
   const [readyWait, setReadyWait] = useState<FighterReadyWaitInfo | null>(null);
   const [readyWaitNow, setReadyWaitNow] = useState(0);
+  // VS画面の読み込み待ち (Team B・2026-11-27): fighter:start を受けたら即 fight
+  // には入らず、VS画面で選択キャラのフレーム読み込みを待つ。
+  const [vsInfo, setVsInfo] = useState<{ players: FighterVsPlayer[]; stageName: string; quickplay: boolean } | null>(null);
+  const [vsProgress, setVsProgress] = useState<FighterVsLoadProgress>({ myLoaded: 0, myTotal: 0, myMissing: 0, oppLoaded: 0, oppTotal: 0, oppMissing: 0, oppKnown: false });
+  const [vsMyReady, setVsMyReady] = useState(false);
+  const [vsOppReady, setVsOppReady] = useState<boolean | null>(null);
+  const vsGateRef = useRef<FighterVsGate | null>(null);
+  const vsCharsRef = useRef<Set<string>>(new Set());
+  const vsMySlotRef = useRef<number | null>(null);
+  // NEW24: 自分のキャラと、相手キャラの判明状況 (スロット単位。同キャラ選択でも
+  // 数え間違えないよう charId ではなくスロットで持つ)。
+  const vsMyCharRef = useRef<CharacterId | null>(null);
+  const vsOppKnownSlotsRef = useRef<Set<number>>(new Set());
+  const vsOppTotalRef = useRef(0);
   // N-WARN-TIMING2: 利用停止ゲートの照会結果 (ロビー表示用。サーバーは
   // 6秒に1回までなので、照会はロビー表示時と手動更新時のみ)。
   const [gateInfo, setGateInfo] = useState<{ blocked: boolean; warning: boolean; warningText: string | null; suspendedUntil: number | null; suspendReason: string | null; disconnects: number; griefs: number } | null>(null);
@@ -12776,6 +12781,8 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
   const koStarsRecordedRef = useRef(false);
 
   const resetToLobby = () => {
+    // VS画面の読み込み待ちも破棄する (タイマーを止める)。
+    cancelVsGate();
     // N-ARENA: 観戦中なら観戦解除 (fighter:unspectate) も送る。
     leaveSpectate();
     leaveMatch();
@@ -12898,6 +12905,163 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
     setRematchRemainSec(null);
     setRematchExpired(false);
   };
+  // ---- VS画面の読み込み待ちゲート (Team B・2026-11-27) ----
+  // fighter:start を受けたら即 fight には入らず、VS画面で選択キャラの
+  // フレーム読み込みを待つ。自分の読み込み完了を fighter:ready に載せて
+  // サーバーへ送り、サーバーの ready-wait (コード対戦のみ・15秒) が全員の
+  // 準備完了か期限切れで fighter:ready-done を送るのを待つ。両方がそろわ
+  // なければ上限時間で進む (VS画面に閉じ込めない)。
+  // NEW24 (Team 2・2026-11-27): クイックプレイでも相手キャラの読み込み完了を
+  // 待つ (waitOppLoad)。相手キャラが不明な間は進まず、最初のスナップショットで
+  // 判明してからそのキャラの読み込みが終わるまで待つ。上限時間 (8秒) は残す。
+  // マウント時の effect のクロージャからも呼ぶため、ここでは ref・安定した
+  // setter・モジュール関数だけを使う。
+  const cancelVsGate = () => {
+    vsGateRef.current?.cancel();
+    vsGateRef.current = null;
+    vsCharsRef.current = new Set();
+    vsMySlotRef.current = null;
+    vsMyCharRef.current = null;
+    vsOppKnownSlotsRef.current = new Set();
+    vsOppTotalRef.current = 0;
+    setVsInfo(null);
+    setVsMyReady(false);
+    setVsOppReady(null);
+    setVsProgress({ myLoaded: 0, myTotal: 0, myMissing: 0, oppLoaded: 0, oppTotal: 0, oppMissing: 0, oppKnown: false });
+  };
+  // getFighterFrameLoadState の戻り値に Team 1 が追加する missing を読むための
+  // 型。ローダー側が未対応の間は missing は undefined → 0 扱い。
+  type VsLoadState = { loaded: number; total: number; done: boolean; missing?: number };
+  const vsLoadStateOf = (chars: string[]): VsLoadState =>
+    getFighterFrameLoadState(chars) as VsLoadState;
+  // 自分・相手の進捗を分けて集計する (NEW24)。相手キャラが未判明の間は相手側は
+  // 0 / 0 のまま (画面では「?」表示)。
+  const refreshVsProgress = () => {
+    const myChar = vsMyCharRef.current;
+    const all = [...vsCharsRef.current];
+    const oppChars = all.filter((c) => c !== myChar);
+    const my = myChar ? vsLoadStateOf([myChar]) : { loaded: 0, total: 0, missing: 0 };
+    const opp = oppChars.length ? vsLoadStateOf(oppChars) : { loaded: 0, total: 0, missing: 0 };
+    setVsProgress({
+      myLoaded: my.loaded,
+      myTotal: my.total,
+      myMissing: my.missing ?? 0,
+      oppLoaded: opp.loaded,
+      oppTotal: opp.total,
+      oppMissing: opp.missing ?? 0,
+      oppKnown: vsOppTotalRef.current > 0 && vsOppKnownSlotsRef.current.size >= vsOppTotalRef.current,
+    });
+  };
+  // 読み込みバッチの完了時に呼ぶ。待ち対象の全キャラが done のときだけ
+  // ゲートへ完了を伝える (相手キャラが後から判明した場合はそちらも待つ)。
+  const onVsLoadSettled = () => {
+    refreshVsProgress();
+    if (getFighterFrameLoadState([...vsCharsRef.current]).done) {
+      vsGateRef.current?.markLoaded();
+      // 相手キャラが全員判明していれば、相手側の読み込み完了もゲートへ伝える
+      // (クイックプレイの waitOppLoad 用。コード対戦はサーバー側の
+      // ready-done が相手の準備を保証するため、ここで伝えても害はない)。
+      if (vsOppTotalRef.current > 0 && vsOppKnownSlotsRef.current.size >= vsOppTotalRef.current) {
+        vsGateRef.current?.markOppLoaded();
+      }
+    }
+  };
+  const startVsGate = (info: FighterStartInfo) => {
+    cancelVsGate();
+    const mySlot = info.you;
+    vsMySlotRef.current = mySlot;
+    const myChar = charIdRef.current;
+    const oppEntries = (info.opponents ?? []).filter((o) => o.slot !== mySlot);
+    const players: FighterVsPlayer[] = [
+      { slot: mySlot, name: null, charId: myChar, colorIndex: myColorRef.current, isMe: true },
+      ...oppEntries.map((o) => ({
+        slot: o.slot,
+        name: o.name ?? null,
+        // fighter:start の opponents には charId が無い場合がある (そのときは
+        // 最初のスナップショットで判明したら追加で読む)。
+        charId: (o.charId ?? null) as CharacterId | null,
+        colorIndex: Array.isArray(info.colors) ? (info.colors[o.slot - 1] ?? 0) : 0,
+        isMe: false,
+      })),
+    ];
+    // 1v1 で opponents が空のとき (クイックプレイ) は相手名だけの枠を作る。
+    if (players.length < 2) {
+      const oppSlot = mySlot === 1 ? 2 : 1;
+      players.push({
+        slot: oppSlot,
+        name: info.opponentName || null,
+        charId: null,
+        colorIndex: Array.isArray(info.colors) ? (info.colors[oppSlot - 1] ?? 0) : 0,
+        isMe: false,
+      });
+    }
+    const stageName = getStage(info.stageId)?.name ?? "";
+    const quickplay = info.quickplay === true;
+    const stageId = info.stageId ?? "";
+    setVsInfo({ players, stageName, quickplay });
+    setVsMyReady(false);
+    setVsOppReady(null);
+    const chars = players
+      .map((p) => p.charId)
+      .filter((c): c is CharacterId => c != null);
+    vsCharsRef.current = new Set(chars);
+    // NEW24: 自分のキャラと相手キャラの判明状況を覚える。fighter:start 時点で
+    // 相手キャラが不明な場合は空のまま (最初のスナップショットで補う)。
+    vsMyCharRef.current = myChar;
+    vsOppTotalRef.current = players.filter((p) => !p.isMe).length;
+    vsOppKnownSlotsRef.current = new Set(
+      players.filter((p) => !p.isMe && p.charId != null).map((p) => p.slot),
+    );
+    refreshVsProgress();
+    const gate = new FighterVsGate({
+      // コード対戦だけサーバー側の ready-wait ゲートがある。クイックプレイは
+      // サーバーが fighter:start と同時に始めるため、自分の読み込み完了で進む。
+      // NEW24: ただしクイックプレイでも相手キャラの読み込み完了を待つ
+      // (waitOppLoad)。相手キャラが不明な間は進まず、スナップショットで判明
+      // してからそのキャラの読み込みが終わるまで待つ。上限時間 (8秒) は
+      // バックストップとして残す (判明しない・読み込みが終わらない場合も進む)。
+      serverGate: !quickplay,
+      waitOppLoad: quickplay,
+      timeoutMs: quickplay ? 8000 : 20000,
+      // VS画面の最低表示時間 (Team A の VS_MIN_MS=2500 と同じ約2〜3秒)。
+      // 両方の準備が早くそろっても VS画面が一瞬で消えないようにする。
+      minMs: 2500,
+      onReadyToSend: () => {
+        setVsMyReady(true);
+        // 自分のフレーム読み込み完了の合図は既存の fighter:ready に載せる
+        // (新規イベントは作らない。サーバーは ready-wait / ready-done で集計する)。
+        sendFighterReady();
+      },
+      onEnter: () => {
+        // VS中に試合が終わった・ロビーへ戻った場合は進まない。
+        if (phaseRef.current !== "vs") return;
+        vsGateRef.current = null;
+        setVsInfo(null);
+        setError(null);
+        setPhase("fight");
+        // V-0906-NEW7: ステージ曲を試合開始時に反映する (決まったステージに選んだ曲があれば流す)。
+        applyStageMusic(stageId);
+        // V-RTF2: 本家の試合開始は 3・2・1・GO! のみで「READY TO FIGHT!」の文字は出ない。
+        // O-BGM: マッチング成立・試合開始の通知 (控えめなビープ + トースト)。
+        if (quickplay) {
+          showOnlineToast("マッチングしました！対戦開始");
+          fighterOnlineBeep(880, 0.12);
+          fighterOnlineBeep(1174, 0.12, 0.14);
+        } else {
+          showOnlineToast("対戦開始！");
+          fighterOnlineBeep(880, 0.12);
+        }
+      },
+    });
+    vsGateRef.current = gate;
+    // 描画側のキャッシュも同時に温める (既存 preload。VS画面の表示中に進む)。
+    for (const c of chars) preloadFighterFrames(c);
+    gate.start();
+    void loadFighterFramesForChars(chars, () => refreshVsProgress()).then(() => {
+      onVsLoadSettled();
+    });
+  };
+
   // R-P1-2: 参加応答を画面に反映する。終了済みの試合 (over) なら結果画面を出し直す
   // (fighter:end を取り逃していた場合も、ここで結果画面が出る)。
   // 開始前なら待機画面、対戦中なら試合画面にする。
@@ -12912,6 +13076,8 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
       setResultRedisplay(true);
       setPhase("result");
     } else {
+      // 再参加は進行中の試合への復帰のため VS画面は出さない (試合に遅れて入るため。
+      // フレームはスナップショット毎の既存 preload でバックグラウンド読み込みする)。
       setPhase(res.started ? "fight" : "waiting");
       // N-BGM2-2: 再参加・復帰で対戦画面に入ったときも到着をサーバーへ知らせる
       // (開始時不在の時間を放置判定から除く)。
@@ -13325,6 +13491,37 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
       // フレーム絵の manifest 先読み (138: 選んだキャラのよく使う技だけ。2回目以降はキャッシュ)。
       // N-FFA-UI: 3〜4人乱闘でも全員のフレーム絵を先読みする。
       for (const f of state.fighters) preloadFighterFrames(f.charId);
+      // VS画面の読み込み待ち (Team B): 最初のスナップショットで相手のキャラが
+      // 判明する (fighter:start の opponents には charId が無い場合がある)。
+      // 判明したら VS画面の表示を更新し、そのキャラのフレームも待ちの対象に加える。
+      // 自分の名前もスナップショットから補う (fighter:start には自分の表示名が無い)。
+      if (phaseRef.current === "vs" && vsGateRef.current) {
+        const mySlot = vsMySlotRef.current;
+        let added = false;
+        for (const f of state.fighters) {
+          if (f.id === mySlot) {
+            setVsInfo((prev) => (prev ? { ...prev, players: prev.players.map((p) => (p.slot === f.id ? { ...p, name: f.name ?? p.name } : p)) } : prev));
+            continue;
+          }
+          // NEW24: スナップショットで姿が見えた相手スロットは判明扱いにする
+          // (同キャラ選択でもスロット単位で数える)。判明した相手キャラは
+          // 下で待ち対象に加え、読み込みが終わるまでゲートは進まない。
+          vsOppKnownSlotsRef.current.add(f.id);
+          if (vsCharsRef.current.has(f.charId)) continue;
+          vsCharsRef.current.add(f.charId);
+          added = true;
+          setVsInfo((prev) => (prev ? { ...prev, players: prev.players.map((p) => (p.slot === f.id ? { ...p, charId: f.charId, name: f.name ?? p.name } : p)) } : prev));
+        }
+        if (added) {
+          const gate = vsGateRef.current;
+          const newChars = [...vsCharsRef.current].filter((c): c is CharacterId => c.length > 0);
+          gate.markLoading();
+          for (const c of newChars) preloadFighterFrames(c);
+          void loadFighterFramesForChars(newChars, () => refreshVsProgress()).then(() => {
+            onVsLoadSettled();
+          });
+        }
+      }
       // P0-G: 対戦相手のレンダーを読み込む (自分の分は選択時に読み込み済み)。
       // loadFighterRender はキャッシュ済みなら即返るため、毎スナップショット
       // 呼んでも fetch は1回だけ。
@@ -13482,24 +13679,14 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
       // P1-1: クイックプレイで組んだ試合なら待機表示を消す。
       setQpStatus(null);
       tauntMsgIdxRef.current += 1; // V-2106-11: 試合ごとにアピール定型文 (試合開始時) を回転。
-      setPhase("fight");
-      // V-0906-NEW7: ステージ曲を試合開始時に反映する (決まったステージに選んだ曲があれば流す)。
-      applyStageMusic(info.stageId ?? "");
-      // N-BGM2-2: 対戦画面に着いたことをサーバーへ知らせる (到着時刻を記録し、
-      // 開始時不在の時間を放置判定から除く)。クイックプレイもコード対戦も同じ。
-      sendFighterReady();
-      setError(null);
-      // V-RTF2: 本家の試合開始は 3・2・1・GO! のみで「READY TO FIGHT!」の文字は出ない
-      // (「Ready to fight!」はキャラセレクト画面のバナー)。掛け声表示は廃止。
-      // O-BGM: マッチング成立・試合開始の通知 (控えめなビープ + トースト)。
-      if (info.quickplay) {
-        showOnlineToast("マッチングしました！対戦開始");
-        fighterOnlineBeep(880, 0.12);
-        fighterOnlineBeep(1174, 0.12, 0.14);
-      } else {
-        showOnlineToast("対戦開始！");
-        fighterOnlineBeep(880, 0.12);
-      }
+      // VS画面の読み込み待ち (Team B): 即 fight には入らず、VS画面で選択キャラの
+      // フレーム読み込みを待つ。自分の読み込み完了を fighter:ready に載せて送り、
+      // サーバーの ready-done (全員準備完了 or 15秒) か上限時間で試合画面へ進む。
+      // ステージ曲・開始トーストは進むとき (ゲートの onEnter) に出す。
+      // V-RTF2: 本家の試合開始は 3・2・1・GO! のみで「READY TO FIGHT!」の文字は出ない。
+      // 掛け声表示は廃止 (セレクト画面のバナーも 2026-11-27 に削除済み)。
+      setPhase("vs");
+      startVsGate(info);
     });
     // N-FFA-UI: ロビーの参加者一覧 (誰かが参加したときに届く。待機中の表示用)。
     // 試合開始 (fighter:start) で消す。
@@ -13889,9 +14076,15 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
     onFighterReadyWait((info) => {
       setReadyWait(info);
       setReadyWaitNow(Date.now());
+      // VS画面の相手準備表示: 自分以外のスロットが全員準備完了かどうか。
+      const me = getMySlot();
+      setVsOppReady(info.ready.length > 0 && info.ready.every((r, i) => i + 1 === me || r));
     });
     onFighterReadyDone(() => {
       setReadyWait(null);
+      setVsOppReady(true);
+      // VS画面の待ちを解除する (自分の読み込み完了と両方そろえば試合画面へ)。
+      vsGateRef.current?.markReleased();
     });
     const onVisible = () => {
       if (document.visibilityState === "visible" && phaseRef.current === "fight") sendFighterReady();
@@ -16337,8 +16530,6 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
 .fg-victory-sway { display: inline-block; animation: fg-victory-sway 1.8s ease-in-out infinite; }
 @keyframes fg-victory-bounce { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-8px); } }
 .fg-victory-bounce { display: inline-block; animation: fg-victory-bounce 1.1s ease-in-out infinite; }
-@keyframes fg-ready-in { 0% { transform: scale(0.6); opacity: 0; } 60% { transform: scale(1.08); opacity: 1; } 100% { transform: scale(1); opacity: 1; } }
-.fg-ready-banner { animation: fg-ready-in 0.45s cubic-bezier(0.2, 1.4, 0.4, 1) both, fg-start-glow 1.8s ease-in-out infinite; }
 `}</style>
       {/* O-BGM: オンライン対戦のトースト通知 (マッチング成立・試合開始・結果)。 */}
       {onlineToast && (
@@ -16438,7 +16629,7 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
                 value={joinCode}
                 onChange={(e) => setJoinCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 6))}
                 placeholder="コードを入力 (例: K7Q2XA)"
-                className="min-w-0 flex-1 rounded-xl border border-white/20 bg-white/10 px-3 py-2 text-sm text-white placeholder:text-white/40"
+                className="min-w-0 flex-1 rounded-xl border border-white/20 bg-white/10 px-3 py-2 text-sm text-white placeholder:text-white/70"
               />
               <button
                 type="button"
@@ -16475,11 +16666,11 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
           <div className="grid gap-4 lg:grid-cols-2">
           <div>
             <div className="mb-2 flex items-center justify-between">
-              <div className="text-sm font-bold text-white">ステージ</div>
+              <div className="text-base font-black text-white">ステージ</div>
               <button
                 type="button"
                 onClick={() => pickStage(randomStageId(stageId))}
-                className="inline-flex items-center gap-1 rounded-full bg-white/10 px-2.5 py-1 text-xs font-bold text-white/85 hover:bg-white/20 active:scale-95"
+                className="inline-flex items-center gap-1 rounded-full bg-white/10 px-2.5 py-1.5 text-sm font-bold text-white hover:bg-white/20 active:scale-95"
               >
                 <Dices size={14} /> ランダム
               </button>
@@ -16489,13 +16680,13 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
               <StagePreview stageId={stageId} large />
               <div className="bg-black/40 px-3 py-2">
                 <div className="text-sm font-black text-white">{getStage(stageId).name}</div>
-                <div className="text-[11px] text-white/70">{stageDesc(getStage(stageId))}</div>
+                <div className="text-sm text-white/85">{stageDesc(getStage(stageId))}</div>
               </div>
             </div>
             {/* V-0906-NEW7: ステージ曲の選択 (本家: ステージ選択で曲を選べる)。
                 選んだ曲はこのステージに保存され、試合開始時に流れる。 */}
             <div className="mt-2 flex items-center gap-2">
-              <span className="text-xs font-bold text-white/70">曲</span>
+              <span className="text-sm font-bold text-white/85">曲</span>
               <select
                 value={getStageMusic(stageId) ?? ""}
                 onChange={(e) => {
@@ -16504,7 +16695,7 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
                   if (v) applyStageMusic(stageId);
                   playOnlineSfx("cursor");
                 }}
-                className="min-w-0 flex-1 rounded-full bg-white/10 px-3 py-1.5 text-xs font-bold text-white/85"
+                className="min-w-0 flex-1 rounded-full bg-white/10 px-3 py-1.5 text-sm font-bold text-white"
                 aria-label="ステージ曲"
               >
                 <option value="">おまかせ（今の曲のまま）</option>
@@ -16518,13 +16709,13 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
                 両者の希望が重なればその中から、重ならなければ希望の中からランダム。
                 クイックプレイ・部屋作成・参加のすべてに使われる。 */}
             <div className="mt-2 rounded-2xl bg-white/5 p-3">
-              <div className="text-xs font-bold text-white/80">ステージ希望（第2・第3希望）</div>
-              <p className="mt-0.5 text-[11px] leading-snug text-white/50">
+              <div className="text-sm font-bold text-white/90">ステージ希望（第2・第3希望）</div>
+              <p className="mt-0.5 text-sm leading-snug text-white/80">
                 第1希望は上で選んだ「{getStage(stageId).name}」です。両者の希望が重なればその中から、重ならなければ希望の中からランダムで決まります。
               </p>
               {[0, 1].map((slot) => (
                 <div key={slot} className="mt-2">
-                  <div className="text-[11px] font-bold text-white/70">
+                  <div className="text-sm font-bold text-white/85">
                     第{slot + 2}希望：{stageWishesExtra[slot] ? getStage(stageWishesExtra[slot]).name : "未選択"}
                   </div>
                   <div className="mt-1 flex flex-wrap gap-1">
@@ -16537,12 +16728,12 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
                           type="button"
                           disabled={isFirst}
                           onClick={() => setWishSlot(slot, id)}
-                          className={`rounded-full px-2 py-1 text-[11px] font-bold transition active:scale-95 ${
+                          className={`rounded-full px-2.5 py-1.5 text-sm font-bold transition active:scale-95 ${
                             picked
                               ? "bg-yellow-300 text-slate-900"
                               : isFirst
-                                ? "bg-white/5 text-white/30"
-                                : "bg-white/10 text-white/80 hover:bg-white/20"
+                                ? "bg-white/5 text-white/50"
+                                : "bg-white/10 text-white hover:bg-white/20"
                           }`}
                         >
                           {getStage(id).name}
@@ -16561,14 +16752,14 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
                 type="button"
                 onClick={() => selectOnlineChar(randomCharId(charId))}
                 disabled={!!qpStatus}
-                className="inline-flex items-center gap-1 rounded-full bg-white/10 px-2.5 py-1 text-xs font-bold text-white/85 hover:bg-white/20 active:scale-95 disabled:cursor-not-allowed disabled:opacity-40"
+                className="inline-flex items-center gap-1 rounded-full bg-white/10 px-2.5 py-1.5 text-sm font-bold text-white hover:bg-white/20 active:scale-95 disabled:cursor-not-allowed disabled:opacity-40"
               >
                 <Dices size={14} /> ランダム
               </button>
             </div>
             {/* N-QP-CHARLOCK: クイックプレイ待機中はキャラ選択ができない (本家は待機中にキャラを変える操作がない)。 */}
             {!!qpStatus && (
-              <div className="mb-2 rounded-xl bg-amber-400/15 px-3 py-2 text-xs font-bold text-amber-200">クイックプレイ待機中のため、キャラは変更できません。</div>
+              <div className="mb-2 rounded-xl bg-amber-400/15 px-3 py-2 text-sm font-bold text-amber-200">クイックプレイ待機中のため、キャラは変更できません。</div>
             )}
             {/* 選択中キャラの大きな肖像プレビュー (P1-6)。 */}
             <div className="mb-2 flex items-center gap-3 rounded-2xl bg-white/5 p-3">
@@ -16578,15 +16769,15 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
               </div>
               <div className="min-w-0">
                 <div className="fg-font text-lg font-black leading-tight text-white">{getCharacter(charId).name}</div>
-                <div className="mt-0.5 text-xs text-white/50">{getCharacter(charId).nameEn} ・ {CHAR_SERIES[charId]}</div>
-                <div className="mt-1 text-[11px] leading-snug text-white/60">{getCharacter(charId).desc}</div>
+                <div className="mt-0.5 text-xs text-white/80">{getCharacter(charId).nameEn} ・ {CHAR_SERIES[charId]}</div>
+                <div className="mt-1 text-sm leading-snug text-white/85">{getCharacter(charId).desc}</div>
                 {/* P1-1: 選んだキャラの戦闘力 (未プレイなら出ない)。 */}
                 {ratingOf(charId) !== null && (
                   <div className="mt-1 text-xs font-bold text-amber-200 tabular-nums">戦闘力 {ratingOf(charId)?.toLocaleString()}</div>
                 )}
                 {/* O-RGSP: ロースター戦闘力 (全キャラの平均。未プレイは 1500 として計算)。 */}
                 {rosterGsp !== null && (
-                  <div className="mt-1 text-[11px] font-bold text-white/50 tabular-nums">ロースター戦闘力 {rosterGsp.toLocaleString()}</div>
+                  <div className="mt-1 text-xs font-bold text-white/80 tabular-nums">ロースター戦闘力 {rosterGsp.toLocaleString()}</div>
                 )}
                 {/* O-ELITE-UI: 選んだキャラがエリート解放なら表示。 */}
                 {eliteOf(charId) && (
@@ -16596,9 +16787,9 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
             </div>
             {/* カラー選択 (196F)。選んだ色は相手にも伝わる (fighter:start の colors)。 */}
             <div className="mb-2 flex items-center gap-2 rounded-2xl bg-white/5 px-3 py-2">
-              <span className="text-xs font-bold text-white/70">カラー</span>
+              <span className="text-sm font-bold text-white/85">カラー</span>
               <ColorSwatches charId={charId} value={myColor} onChange={setMyColor} />
-              <span className="text-xs font-bold text-white/80">{colorNameFor(charId, myColor)}</span>
+              <span className="text-sm font-bold text-white/90">{colorNameFor(charId, myColor)}</span>
             </div>
             <div className="grid grid-cols-2 gap-2">
               {CHARACTER_LIST.map((c) => (
@@ -16627,7 +16818,7 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
                     </>
                   )}
                   {charId === c.id && (
-                    <span className="absolute right-2 top-2 z-10 rounded-full bg-yellow-300 px-2 py-0.5 text-[10px] font-black text-slate-900">選択中</span>
+                    <span className="absolute right-2 top-2 z-10 rounded-full bg-yellow-300 px-2 py-0.5 text-xs font-black text-slate-900">選択中</span>
                   )}
                   <div className="flex items-center gap-2">
                     <span className="relative shrink-0">
@@ -16636,22 +16827,22 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
                     </span>
                     <span className="min-w-0">
                       <span className="fg-font block truncate text-sm font-bold text-white">{c.name}</span>
-                      <span className="mt-0.5 inline-block rounded-full bg-black/30 px-2 py-0.5 text-[10px] font-bold text-white/80">{SERIES_MARK[CHAR_SERIES[c.id]] ?? "?"} {CHAR_SERIES[c.id]}</span>
+                      <span className="mt-0.5 inline-block rounded-full bg-black/30 px-2 py-0.5 text-xs font-bold text-white">{SERIES_MARK[CHAR_SERIES[c.id]] ?? "?"} {CHAR_SERIES[c.id]}</span>
                       {/* P1-1: 自分のそのキャラの戦闘力 (未プレイなら出ない)。 */}
                       {ratingOf(c.id) !== null && (
-                        <span className="ml-1 mt-0.5 inline-block rounded-full bg-amber-400/20 px-2 py-0.5 text-[10px] font-bold text-amber-200">戦闘力 {ratingOf(c.id)?.toLocaleString()}</span>
+                        <span className="ml-1 mt-0.5 inline-block rounded-full bg-amber-400/20 px-2 py-0.5 text-xs font-bold text-amber-200">戦闘力 {ratingOf(c.id)?.toLocaleString()}</span>
                       )}
                       {/* O-ELITE-UI: エリート解放キャラのハイライト (本家はセレクト画面でハイライト)。 */}
                       {eliteOf(c.id) && (
-                        <span className="ml-1 mt-0.5 inline-block rounded-full bg-amber-400 px-2 py-0.5 text-[10px] font-black text-slate-900">Elite</span>
+                        <span className="ml-1 mt-0.5 inline-block rounded-full bg-amber-400 px-2 py-0.5 text-xs font-black text-slate-900">Elite</span>
                       )}
                       {/* V-T1c: 前試合の KO スター (本家のセレクト画面の KO スターはその試合で取ったストック数。5 個まで表示し、6 個以上は ×N)。 */}
                       {koStars[c.id] > 0 && (
-                        <span className="ml-1 mt-0.5 inline-block text-[11px] leading-none text-amber-300" title={`前試合のKO ${koStars[c.id]}`}>{"★".repeat(koStarsShown(koStars[c.id]))}{koStars[c.id] > 5 ? `×${koStars[c.id]}` : ""}</span>
+                        <span className="ml-1 mt-0.5 inline-block text-xs leading-none text-amber-300" title={`前試合のKO ${koStars[c.id]}`}>{"★".repeat(koStarsShown(koStars[c.id]))}{koStars[c.id] > 5 ? `×${koStars[c.id]}` : ""}</span>
                       )}
                     </span>
                   </div>
-                  <div className="mt-1 text-[11px] leading-snug text-white/60">{c.desc}</div>
+                  <div className="mt-1 text-xs leading-snug text-white/85">{c.desc}</div>
                 </button>
               ))}
               <button
@@ -16667,7 +16858,7 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
                   <span className="flex h-16 w-16 shrink-0 items-center justify-center text-3xl font-black text-white">?</span>
                   <span className="text-sm font-bold text-white">ランダム</span>
                 </div>
-                <div className="mt-1 text-[11px] leading-snug text-white/60">おまかせで選ぶ</div>
+                <div className="mt-1 text-xs leading-snug text-white/85">おまかせで選ぶ</div>
               </button>
             </div>
           </div>
@@ -16677,16 +16868,16 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
               (それまでは既定の 3ストック・時間なしで作られる。親がサーバー側を適用する)。
               V-2417-NEW1: ポーズ (Pausing) も部屋主のルール。既定 ON (本家既定は未確認のため ON と決めた)。 */}
           <div className="rounded-2xl bg-white/5 p-3">
-            <div className="text-sm font-bold text-white">ルール</div>
+            <div className="text-base font-black text-white">ルール</div>
             <div className="mt-2 flex flex-wrap items-center gap-1.5">
-              <span className="text-xs text-white/60">ストック</span>
+              <span className="text-sm font-bold text-white/85">ストック</span>
               {/* R-1906-NEW9: 1〜99 (本家通り)。99個のボタンは崩れるためセレクトにする。 */}
-              <select value={onlineStocks} onChange={(e) => setOnlineStocks(Number(e.target.value))} className="rounded-full bg-white/10 px-3 py-1 text-xs font-bold text-white outline-none" aria-label="ストック数">
+              <select value={onlineStocks} onChange={(e) => setOnlineStocks(Number(e.target.value))} className="rounded-full bg-white/10 px-3 py-1.5 text-sm font-bold text-white outline-none" aria-label="ストック数">
                 {Array.from({ length: 99 }, (_, i) => i + 1).map((n) => (<option key={n} value={n} className="text-slate-900">{n}</option>))}
               </select>
             </div>
             <div className="mt-2 flex flex-wrap items-center gap-1.5">
-              <span className="text-xs text-white/60">制限時間</span>
+              <span className="text-sm font-bold text-white/85">制限時間</span>
               {[
                 { v: 0, label: "なし" },
                 { v: 60, label: "1分" },
@@ -16704,14 +16895,14 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
                   key={o.v}
                   type="button"
                   onClick={() => setOnlineTimeLimit(o.v)}
-                  className={`px-2.5 py-1 rounded-full font-bold ${onlineTimeLimit === o.v ? "bg-white text-slate-900" : "bg-white/10 text-white/80"}`}
+                  className={`px-2.5 py-1 rounded-full font-bold ${onlineTimeLimit === o.v ? "bg-white text-slate-900 ring-2 ring-amber-300" : "bg-white/10 text-white hover:bg-white/20"}`}
                 >
                   {o.label}
                 </button>
               ))}
             </div>
             <div className="mt-2 flex flex-wrap items-center gap-1.5">
-              <span className="text-xs text-white/60">体力制</span>
+              <span className="text-sm font-bold text-white/85">体力制</span>
               {[
                 { v: 0, label: "％制" },
                 { v: 100, label: "100HP" },
@@ -16724,7 +16915,7 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
                   key={st.v}
                   type="button"
                   onClick={() => setOnlineStaminaHp(st.v)}
-                  className={`px-2.5 py-1 rounded-full font-bold ${onlineStaminaHp === st.v ? "bg-white text-slate-900" : "bg-white/10 text-white/80"}`}
+                  className={`px-2.5 py-1 rounded-full font-bold ${onlineStaminaHp === st.v ? "bg-white text-slate-900 ring-2 ring-amber-300" : "bg-white/10 text-white hover:bg-white/20"}`}
                 >
                   {st.label}
                 </button>
@@ -16734,7 +16925,7 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
                 対戦に適用される (本家スマブラSP「Rules」Ultimate・Advanced)。
                 OFF の部屋では対戦中のポーズボタンが使えない。 */}
             <div className="mt-2 flex flex-wrap items-center gap-1.5">
-              <span className="text-xs text-white/60">ポーズ</span>
+              <span className="text-sm font-bold text-white/85">ポーズ</span>
               {[
                 { v: true, label: "ON" },
                 { v: false, label: "OFF" },
@@ -16743,45 +16934,45 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
                   key={String(o.v)}
                   type="button"
                   onClick={() => setOnlinePausing(o.v)}
-                  className={`px-2.5 py-1 rounded-full font-bold ${onlinePausing === o.v ? "bg-white text-slate-900" : "bg-white/10 text-white/80"}`}
+                  className={`px-2.5 py-1 rounded-full font-bold ${onlinePausing === o.v ? "bg-white text-slate-900 ring-2 ring-amber-300" : "bg-white/10 text-white hover:bg-white/20"}`}
                 >
                   {o.label}
                 </button>
               ))}
-              <span className="text-[11px] text-white/50">ON なら対戦中に Esc / コントローラーの＋ボタンで試合を止められます</span>
+              <span className="text-sm text-white/80">ON なら対戦中に Esc / コントローラーの＋ボタンで試合を止められます</span>
             </div>
             {/* N-FFA-58-2: 5〜8人も選べる (サーバー・エンジン対応済み。
                 旧「準備中」注意書きは削除。5〜8人対戦の実機プレイは未確認)。 */}
             <div className="mt-2 flex flex-wrap items-center gap-1.5">
-              <span className="text-xs text-white/60">人数</span>
+              <span className="text-sm font-bold text-white/85">人数</span>
               <button type="button" aria-label="人数を減らす" onClick={() => setOnlinePlayerCount((n) => Math.max(2, n - 1))} disabled={onlinePlayerCount <= 2} className="px-2.5 py-1 rounded-full font-bold bg-white/10 text-white/80 hover:bg-white/20 disabled:opacity-40">－</button>
               <span className="px-1 font-bold text-white">{onlinePlayerCount}人</span>
               <button type="button" aria-label="人数を増やす" onClick={() => setOnlinePlayerCount((n) => Math.min(8, n + 1))} disabled={onlinePlayerCount >= 8} className="px-2.5 py-1 rounded-full font-bold bg-white/10 text-white/80 hover:bg-white/20 disabled:opacity-40">＋</button>
             </div>
             {/* N-HOSTSTAGE: アリーナのステージ種別 (本家: 種別のみ選ぶ)。 */}
             <div className="mt-2 flex flex-wrap items-center gap-1.5">
-              <span className="text-xs text-white/60">ステージ</span>
+              <span className="text-sm font-bold text-white/85">ステージ</span>
               {(Object.keys(STAGE_MODE_LABEL) as FighterStageMode[]).map((v) => (
                 <button
                   key={v}
                   type="button"
                   onClick={() => setOnlineStageMode(v)}
-                  className={`px-2.5 py-1 rounded-full font-bold ${onlineStageMode === v ? "bg-white text-slate-900" : "bg-white/10 text-white/80"}`}
+                  className={`px-2.5 py-1 rounded-full font-bold ${onlineStageMode === v ? "bg-white text-slate-900 ring-2 ring-amber-300" : "bg-white/10 text-white hover:bg-white/20"}`}
                 >
                   {STAGE_MODE_LABEL[v]}
                 </button>
               ))}
             </div>
             {onlineStageMode !== "choice" && (
-              <p className="mt-1 text-[11px] leading-snug text-white/50">ステージは試合開始時にランダムで決まります（上のステージ選択は使いません）。</p>
+              <p className="mt-1 text-sm leading-snug text-white/80">ステージは試合開始時にランダムで決まります（上のステージ選択は使いません）。</p>
             )}
             {/* N-QP-FSITEM / N-QP-TEAM: FSメーター・アイテム・チーム戦。 */}
             <div className="mt-2 flex flex-wrap items-center gap-1.5">
-              <span className="text-xs text-white/60">その他</span>
+              <span className="text-sm font-bold text-white/85">その他</span>
               <button
                 type="button"
                 onClick={() => setOnlineFsMeterOn((v) => !v)}
-                className={`rounded-full px-3 py-1 text-xs font-bold transition active:scale-95 ${onlineFsMeterOn ? "bg-amber-400 text-slate-900" : "bg-white/10 text-white/80 hover:bg-white/20"}`}
+                className={`rounded-full px-3 py-1.5 text-sm font-bold transition active:scale-95 ${onlineFsMeterOn ? "bg-amber-400 text-slate-900" : "bg-white/10 text-white/80 hover:bg-white/20"}`}
               >
                 {onlineFsMeterOn ? "FSメーター：オン" : "FSメーター：オフ"}
               </button>
@@ -16792,7 +16983,7 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
                 disabled
                 aria-disabled="true"
                 title="アイテムは未実装のため選べません"
-                className="cursor-not-allowed rounded-full bg-white/5 px-3 py-1 text-xs font-bold text-white/40"
+                className="cursor-not-allowed rounded-full bg-white/5 px-3 py-1.5 text-sm font-bold text-white/70"
               >
                 アイテム：オフ（未実装）
               </button>
@@ -16800,13 +16991,13 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
                 <button
                   type="button"
                   onClick={() => setOnlineTeamMode((v) => !v)}
-                  className={`rounded-full px-3 py-1 text-xs font-bold transition active:scale-95 ${onlineTeamMode ? "bg-amber-400 text-slate-900" : "bg-white/10 text-white/80 hover:bg-white/20"}`}
+                  className={`rounded-full px-3 py-1.5 text-sm font-bold transition active:scale-95 ${onlineTeamMode ? "bg-amber-400 text-slate-900" : "bg-white/10 text-white/80 hover:bg-white/20"}`}
                 >
                   {onlineTeamMode ? "チーム戦：オン（2v2）" : "チーム戦：オフ"}
                 </button>
               )}
               {/* S-2211-02/03-B: ふっとび率・ハザード (サーバー対応済み)。 */}
-              <span className="text-xs text-white/60">ふっとび率</span>
+              <span className="text-sm font-bold text-white/85">ふっとび率</span>
               <input
                 type="range"
                 min={0.5}
@@ -16814,14 +17005,14 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
                 step={0.1}
                 value={onlineLaunchRate}
                 onChange={(e) => setOnlineLaunchRate(parseFloat(e.target.value))}
-                className="w-24 accent-white"
+                className="w-32 accent-amber-300"
                 aria-label="ふっとび率"
               />
-              <span className="px-1 text-xs font-bold text-white">{onlineLaunchRate.toFixed(1)}倍</span>
+              <span className="px-1 text-sm font-bold text-white">{onlineLaunchRate.toFixed(1)}倍</span>
               <button
                 type="button"
                 onClick={() => setOnlineHazardsOn((v) => !v)}
-                className={`rounded-full px-3 py-1 text-xs font-bold transition active:scale-95 ${onlineHazardsOn ? "bg-amber-400 text-slate-900" : "bg-white/10 text-white/80 hover:bg-white/20"}`}
+                className={`rounded-full px-3 py-1.5 text-sm font-bold transition active:scale-95 ${onlineHazardsOn ? "bg-amber-400 text-slate-900" : "bg-white/10 text-white/80 hover:bg-white/20"}`}
               >
                 {onlineHazardsOn ? "ハザード：オン" : "ハザード：オフ"}
               </button>
@@ -16829,17 +17020,17 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
             {/* S-2511-NEW2 (1106): アイテムは未実装のためトグルを無効化した。
                 旧ルールセット等から itemsOn=true が渡ってきても、エンジン側で
                 未使用のため表示だけが残る。 */}
-            <p className="mt-1 text-[11px] leading-snug text-white/50">アイテムは未実装のため選択できません（オンにしてもアイテムは出ません）。</p>
+            <p className="mt-1 text-sm leading-relaxed text-white/90">アイテムは未実装のため選択できません（オンにしてもアイテムは出ません）。</p>
             {onlineTeamMode && onlinePlayerCount === 4 && (
               <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                <span className="text-xs text-white/60">自分のチーム</span>
+                <span className="text-base font-black text-white">自分のチーム</span>
                 {/* S-2511-NEW10 (1906): チーム色は 4 色 (本家 Team Battle: 赤・青・緑・黄)。 */}
                 {TEAM_BADGE.map((tb, v) => (
                   <button
                     key={tb.label}
                     type="button"
                     onClick={() => setJoinTeam(v)}
-                    className={`px-2.5 py-1 rounded-full font-bold ${joinTeam === v ? `${tb.bg} text-white` : "bg-white/10 text-white/80"}`}
+                    className={`px-2.5 py-1 rounded-full font-bold ${joinTeam === v ? `${tb.bg} ${tb.text} ring-2 ring-white` : "bg-white/10 text-white hover:bg-white/20"}`}
                   >
                     {tb.label}チーム
                   </button>
@@ -16848,7 +17039,7 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
                 <button
                   type="button"
                   onClick={() => setJoinTeam(Math.floor(Math.random() * 4))}
-                  className="rounded-full bg-white/10 px-2.5 py-1 text-xs font-bold text-white/80 hover:bg-white/20 active:scale-95"
+                  className="rounded-full bg-white/10 px-2.5 py-1.5 text-sm font-bold text-white hover:bg-white/20 active:scale-95"
                 >
                   <Dices size={12} className="mr-1 inline" />ランダム
                 </button>
@@ -16856,21 +17047,21 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
                 <button
                   type="button"
                   onClick={() => setOnlineTeamAttack((v) => !v)}
-                  className={`rounded-full px-2.5 py-1 text-xs font-bold transition active:scale-95 ${onlineTeamAttack ? "bg-red-500 text-white" : "bg-white/10 text-white/80 hover:bg-white/20"}`}
+                  className={`rounded-full px-2.5 py-1.5 text-sm font-bold transition active:scale-95 ${onlineTeamAttack ? "bg-red-600 text-white" : "bg-white/10 text-white/80 hover:bg-white/20"}`}
                 >
                   {onlineTeamAttack ? "味方攻撃：オン" : "味方攻撃：オフ"}
                 </button>
-                <span className="text-[11px] text-white/50">味方攻撃は既定オフ (本家通り)。オンにすると味方の攻撃も当たります。</span>
+                <span className="text-sm leading-relaxed text-white/90">味方攻撃は既定オフ (本家通り)。オンにすると味方の攻撃も当たります。</span>
                 {/* S-2511-NEW10 (1906): 味方の半透明切替 (本家 Ultimate: 味方を
                     半透明にするか切り替えられる。既定オン)。 */}
                 <button
                   type="button"
                   onClick={() => setTeammateTranslucent((v) => !v)}
-                  className={`rounded-full px-2.5 py-1 text-xs font-bold transition active:scale-95 ${teammateTranslucent ? "bg-sky-500 text-white" : "bg-white/10 text-white/80 hover:bg-white/20"}`}
+                  className={`rounded-full px-2.5 py-1.5 text-sm font-bold transition active:scale-95 ${teammateTranslucent ? "bg-sky-500 text-slate-900 ring-2 ring-white" : "bg-white/10 text-white/80 hover:bg-white/20"}`}
                 >
                   {teammateTranslucent ? "味方を半透明：オン" : "味方を半透明：オフ"}
                 </button>
-                <span className="text-[11px] text-white/50">オンにすると味方が半透明で表示されます（本家通り）。</span>
+                <span className="text-sm leading-relaxed text-white/90">オンにすると味方が半透明で表示されます（本家通り）。</span>
               </div>
             )}
             {/* O-COOP-2: コード対戦でも協力プレイ (4人チーム戦のときだけ。
@@ -16880,43 +17071,43 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
                 <button
                   type="button"
                   onClick={() => setOnlineCoop((v) => !v)}
-                  className={`rounded-full px-3 py-1 text-xs font-bold transition active:scale-95 ${onlineCoop ? "bg-emerald-400 text-slate-900" : "bg-white/10 text-white/80 hover:bg-white/20"}`}
+                  className={`rounded-full px-3 py-1.5 text-sm font-bold transition active:scale-95 ${onlineCoop ? "bg-emerald-400 text-slate-900" : "bg-white/10 text-white/80 hover:bg-white/20"}`}
                 >
                   {onlineCoop ? "協力プレイ：オン（2人で2v2）" : "協力プレイ：オフ"}
                 </button>
                 {onlineCoop && (
                   <>
-                    <span className="text-xs text-white/60">2人目のキャラ</span>
+                    <span className="text-sm font-bold text-white/85">2人目のキャラ</span>
                     <select
                       value={coopCharId}
                       onChange={(e) => setCoopCharId(e.target.value as CharacterId)}
-                      className="rounded-full bg-white/10 px-2.5 py-1 text-xs font-bold text-white outline-none"
+                      className="rounded-full bg-white/10 px-2.5 py-1.5 text-sm font-bold text-white outline-none"
                     >
                       {CHARACTER_LIST.map((c) => (
                         <option key={c.id} value={c.id} className="text-slate-900">{getCharacter(c.id).name}</option>
                       ))}
                     </select>
-                    <span className="text-[11px] text-white/50">2人目は矢印キー＋Enter（シールド）で操作します</span>
+                    <span className="text-sm leading-relaxed text-white/90">2人目は矢印キー＋Enter（シールド）で操作します</span>
                   </>
                 )}
               </div>
             )}
             <div className="mt-2 flex flex-wrap items-center gap-1.5">
-              <span className="text-xs text-white/60">ダメージハンデ</span>
+              <span className="text-sm font-bold text-white/85">ダメージハンデ</span>
               {[0, 1].map((i) => (
-                <label key={i} className="flex items-center gap-1 text-xs font-bold text-white/80">
+                <label key={i} className="flex items-center gap-1 text-sm font-bold text-white">
                   {i === 0 ? "自分" : "相手"}
-                  <select value={onlineHandicaps[i] ?? 0} onChange={(e) => { const next = [...onlineHandicaps]; next[i] = parseInt(e.target.value, 10); setOnlineHandicaps(next); }} className="rounded-full bg-white/10 px-2 py-1 text-xs font-bold text-white outline-none" aria-label={`${i === 0 ? "自分" : "相手"}のダメージハンデ`}>
+                  <select value={onlineHandicaps[i] ?? 0} onChange={(e) => { const next = [...onlineHandicaps]; next[i] = parseInt(e.target.value, 10); setOnlineHandicaps(next); }} className="rounded-full bg-white/10 px-2 py-1.5 text-sm font-bold text-white outline-none" aria-label={`${i === 0 ? "自分" : "相手"}のダメージハンデ`}>
                     {[0, 50, 100, 150, 200, 250, 300].map((d) => (<option key={d} value={d} className="text-slate-900">{d}%</option>))}
                   </select>
                 </label>
               ))}
-              <button type="button" onClick={() => setOnlineUnderdogBoost((v) => !v)} className={`rounded-full px-3 py-1 text-xs font-bold transition active:scale-95 ${onlineUnderdogBoost ? "bg-amber-400 text-slate-900" : "bg-white/10 text-white/80 hover:bg-white/20"}`}>
+              <button type="button" onClick={() => setOnlineUnderdogBoost((v) => !v)} className={`rounded-full px-3 py-1.5 text-sm font-bold transition active:scale-95 ${onlineUnderdogBoost ? "bg-amber-400 text-slate-900" : "bg-white/10 text-white/80 hover:bg-white/20"}`}>
                 {onlineUnderdogBoost ? "アンダードッグブースト：オン" : "アンダードッグブースト：オフ"}
               </button>
-              <span className="text-[11px] text-white/50">開始時のダメージ（0〜300%）。</span>
+              <span className="text-sm leading-relaxed text-white/90">開始時のダメージ（0〜300%）。</span>
             </div>
-            <label className="mt-2 block text-xs font-bold text-white/70">
+            <label className="mt-2 block text-sm font-bold text-white/85">
               保存したルールセット
               <select value="" onChange={(e) => { const r = loadFighterRulesets().find((x) => x.name === e.target.value); if (r) { applyRulesetToCode(r); playOnlineSfx("confirm"); } }} className="mt-1 w-full rounded-xl border border-white/20 bg-white/10 px-3 py-2 text-sm text-white">
                 <option value="" className="text-slate-900">ルールセットを選ぶ</option>
@@ -16925,15 +17116,15 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
             </label>
           </div>
           {/* クイックプレイ (P1-1): レートの近い相手と自動マッチ。 */}
-          <div className="relative rounded-2xl bg-white/5 p-3">
+          <div className="relative rounded-2xl bg-white/5 p-4">
             {/* V-1706-18: Elite タグはカードの右上隅 (本家: クイックプレイの選択肢には右上隅に「Elite」タグ)。 */}
-            {eliteOf(charId) && <span className="absolute right-3 top-3 rounded-full bg-amber-400 px-2 py-0.5 text-[10px] font-black text-slate-900">Elite</span>}
+            {eliteOf(charId) && <span className="absolute right-3 top-3 rounded-full bg-amber-400 px-2 py-0.5 text-xs font-black text-slate-900">Elite</span>}
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <div className="text-sm font-bold text-white">
+                <div className="text-base font-black text-white">
                   クイックプレイ
                 </div>
-                <div className="mt-0.5 text-xs text-white/60">
+                <div className="mt-0.5 text-sm leading-relaxed text-white/85">
                   {onlineRuleAny
                     ? "ルールおまかせで広く相手を探します。対戦ルールは相手のルールになります。回線が不安定なときは入れません。"
                     : "戦闘力の近い相手と自動で対戦します。下のルール（1〜3ストック・2〜7分）で探します。回線が不安定なときは入れません。"}
@@ -16942,19 +17133,19 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
                     N-QP-TIME230: 2:00/2:30 を追加。
                     コード対戦のルールとは別。ルールおまかせのときは送らないため無効化する。 */}
                 <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                  <span className="text-xs text-white/60">ストック</span>
+                  <span className="text-sm font-bold text-white">ストック</span>
                   {[1, 2, 3].map((n) => (
                     <button
                       key={n}
                       type="button"
                       disabled={onlineRuleAny}
-                      onClick={() => setQpStocks(n)}
-                      className={`px-2.5 py-1 rounded-full font-bold disabled:opacity-40 ${qpStocks === n ? "bg-white text-slate-900" : "bg-white/10 text-white/80"}`}
+                      aria-pressed={qpStocks === n} onClick={() => setQpStocks(n)}
+                      className={`px-2.5 py-1 rounded-full font-bold disabled:opacity-40 ${qpStocks === n ? "bg-white text-slate-900 ring-2 ring-amber-300" : "bg-white/10 text-white"}`}
                     >
                       {n}
                     </button>
                   ))}
-                  <span className="ml-2 text-xs text-white/60">制限時間</span>
+                  <span className="ml-2 text-sm font-bold text-white/85">制限時間</span>
                   {[
                     { v: 120, label: "2分" },
                     { v: 150, label: "2分30秒" },
@@ -16968,15 +17159,15 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
                       key={o.v}
                       type="button"
                       disabled={onlineRuleAny}
-                      onClick={() => setQpTimeLimit(o.v)}
-                      className={`px-2.5 py-1 rounded-full font-bold disabled:opacity-40 ${qpTimeLimit === o.v ? "bg-white text-slate-900" : "bg-white/10 text-white/80"}`}
+                      aria-pressed={qpTimeLimit === o.v} onClick={() => setQpTimeLimit(o.v)}
+                      className={`px-2.5 py-1 rounded-full font-bold disabled:opacity-40 ${qpTimeLimit === o.v ? "bg-white text-slate-900 ring-2 ring-amber-300" : "bg-white/10 text-white"}`}
                     >
                       {o.label}
                     </button>
                   ))}
                 </div>
                 <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                  <span className="text-xs text-white/60">体力制</span>
+                  <span className="text-sm font-bold text-white">体力制</span>
                   {[
                     { v: 0, label: "％制" },
                     { v: 100, label: "100HP" },
@@ -16989,8 +17180,8 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
                       key={st.v}
                       type="button"
                       disabled={onlineRuleAny}
-                      onClick={() => setQpStaminaHp(st.v)}
-                      className={`px-2.5 py-1 rounded-full font-bold disabled:opacity-40 ${qpStaminaHp === st.v ? "bg-white text-slate-900" : "bg-white/10 text-white/80"}`}
+                      aria-pressed={qpStaminaHp === st.v} onClick={() => setQpStaminaHp(st.v)}
+                      className={`px-2.5 py-1 rounded-full font-bold disabled:opacity-40 ${qpStaminaHp === st.v ? "bg-white text-slate-900 ring-2 ring-amber-300" : "bg-white/10 text-white"}`}
                     >
                       {st.label}
                     </button>
@@ -16999,7 +17190,7 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
                 {/* N-STAGEFORM: ステージ形式の希望 (本家 Quickplay §Preferred rules)。
                     N-STAGEFORM-SB: 小戦場はステージ自体があるため対応。ルールおまかせのときは無効化する。 */}
                 <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                  <span className="text-xs text-white/60">ステージ形式</span>
+                  <span className="text-sm font-bold text-white">ステージ形式</span>
                   {[
                     { v: "random", label: "ランダム" },
                     { v: "nogimmick", label: "ギミックなし" },
@@ -17011,8 +17202,8 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
                       key={o.v}
                       type="button"
                       disabled={onlineRuleAny}
-                      onClick={() => setQpStageForm(o.v as FighterStageForm)}
-                      className={`px-2.5 py-1 rounded-full font-bold disabled:opacity-40 ${qpStageForm === o.v ? "bg-white text-slate-900" : "bg-white/10 text-white/80"}`}
+                      aria-pressed={qpStageForm === o.v} onClick={() => setQpStageForm(o.v as FighterStageForm)}
+                      className={`px-2.5 py-1 rounded-full font-bold disabled:opacity-40 ${qpStageForm === o.v ? "bg-white text-slate-900 ring-2 ring-amber-300" : "bg-white/10 text-white"}`}
                     >
                       {o.label}
                     </button>
@@ -17022,14 +17213,14 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
                     N-FFA-58: 5〜8人も選べるようにする (サーバー対応前は 1v1
                     扱いになる。対応後に 5〜8人乱闘が始まる)。 */}
                 <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                  <span className="text-xs text-white/60">人数</span>
+                  <span className="text-sm font-bold text-white">人数</span>
                   {[2, 3, 4, 5, 6, 7, 8].map((n) => (
                     <button
                       key={n}
                       type="button"
                       disabled={onlineRuleAny}
-                      onClick={() => setQpPlayerCount(n)}
-                      className={`px-2.5 py-1 rounded-full font-bold disabled:opacity-40 ${qpPlayerCount === n ? "bg-white text-slate-900" : "bg-white/10 text-white/80"}`}
+                      aria-pressed={qpPlayerCount === n} onClick={() => setQpPlayerCount(n)}
+                      className={`px-2.5 py-1 rounded-full font-bold disabled:opacity-40 ${qpPlayerCount === n ? "bg-white text-slate-900 ring-2 ring-amber-300" : "bg-white/10 text-white"}`}
                     >
                       {n}人
                     </button>
@@ -17037,20 +17228,20 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
                 </div>
                 {/* N-QP-FSITEM / N-QP-TEAM: FSメーター・アイテム・チーム戦の希望。 */}
                 <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                  <span className="text-xs text-white/60">その他</span>
+                  <span className="text-sm font-bold text-white">その他</span>
                   <button
                     type="button"
                     disabled={onlineRuleAny}
-                    onClick={() => setQpFsMeterOn((v) => !v)}
-                    className={`rounded-full px-3 py-1 text-xs font-bold transition active:scale-95 disabled:opacity-40 ${qpFsMeterOn ? "bg-amber-400 text-slate-900" : "bg-white/10 text-white/80 hover:bg-white/20"}`}
+                    aria-pressed={qpFsMeterOn} onClick={() => setQpFsMeterOn((v) => !v)}
+                    className={`rounded-full px-3 py-1.5 text-sm font-bold transition active:scale-95 disabled:opacity-40 ${qpFsMeterOn ? "bg-amber-400 text-slate-900 ring-2 ring-white" : "bg-white/10 text-white hover:bg-white/20"}`}
                   >
                     {qpFsMeterOn ? "FSメーター：オン" : "FSメーター：オフ"}
                   </button>
                   <button
                     type="button"
                     disabled={onlineRuleAny}
-                    onClick={() => setQpItemsOn((v) => !v)}
-                    className={`rounded-full px-3 py-1 text-xs font-bold transition active:scale-95 disabled:opacity-40 ${qpItemsOn ? "bg-amber-400 text-slate-900" : "bg-white/10 text-white/80 hover:bg-white/20"}`}
+                    aria-pressed={qpItemsOn} onClick={() => setQpItemsOn((v) => !v)}
+                    className={`rounded-full px-3 py-1.5 text-sm font-bold transition active:scale-95 disabled:opacity-40 ${qpItemsOn ? "bg-amber-400 text-slate-900 ring-2 ring-white" : "bg-white/10 text-white hover:bg-white/20"}`}
                   >
                     {qpItemsOn ? "アイテム：オン" : "アイテム：オフ"}
                   </button>
@@ -17058,8 +17249,8 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
                     <button
                       type="button"
                       disabled={onlineRuleAny}
-                      onClick={() => setQpTeamMode((v) => !v)}
-                      className={`rounded-full px-3 py-1 text-xs font-bold transition active:scale-95 disabled:opacity-40 ${qpTeamMode ? "bg-amber-400 text-slate-900" : "bg-white/10 text-white/80 hover:bg-white/20"}`}
+                      aria-pressed={qpTeamMode} onClick={() => setQpTeamMode((v) => !v)}
+                      className={`rounded-full px-3 py-1.5 text-sm font-bold transition active:scale-95 disabled:opacity-40 ${qpTeamMode ? "bg-amber-400 text-slate-900 ring-2 ring-white" : "bg-white/10 text-white hover:bg-white/20"}`}
                     >
                       {qpTeamMode ? "チーム戦：オン（2v2）" : "チーム戦：オフ"}
                     </button>
@@ -17071,14 +17262,14 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
                     <button
                       type="button"
                       disabled={onlineRuleAny}
-                      onClick={() => setOnlineCoop((v) => !v)}
-                      className={`rounded-full px-3 py-1 text-xs font-bold transition active:scale-95 disabled:opacity-40 ${onlineCoop ? "bg-emerald-400 text-slate-900" : "bg-white/10 text-white/80 hover:bg-white/20"}`}
+                      aria-pressed={onlineCoop} onClick={() => setOnlineCoop((v) => !v)}
+                      className={`rounded-full px-3 py-1.5 text-sm font-bold transition active:scale-95 disabled:opacity-40 ${onlineCoop ? "bg-emerald-400 text-slate-900" : "bg-white/10 text-white hover:bg-white/20"}`}
                     >
                       {onlineCoop ? "協力プレイ：オン（2人で2v2）" : "協力プレイ：オフ"}
                     </button>
                   )}
                   {/* S-2211-02/03-B: ふっとび率・ハザードの希望 (ルールおまかせのときは相手のルールになる)。 */}
-                  <span className="text-xs text-white/60">ふっとび率</span>
+                  <span className="text-sm font-bold text-white">ふっとび率</span>
                   <input
                     type="range"
                     min={0.5}
@@ -17087,48 +17278,48 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
                     value={qpLaunchRate}
                     disabled={onlineRuleAny}
                     onChange={(e) => setQpLaunchRate(parseFloat(e.target.value))}
-                    className="w-24 accent-white disabled:opacity-40"
+                    className="h-6 w-40 accent-amber-300 disabled:opacity-40"
                     aria-label="ふっとび率"
                   />
-                  <span className="px-1 text-xs font-bold text-white">{qpLaunchRate.toFixed(1)}倍</span>
+                  <span className="px-1 text-sm font-bold text-white">{qpLaunchRate.toFixed(1)}倍</span>
                   <button
                     type="button"
                     disabled={onlineRuleAny}
-                    onClick={() => setQpHazardsOn((v) => !v)}
-                    className={`rounded-full px-3 py-1 text-xs font-bold transition active:scale-95 disabled:opacity-40 ${qpHazardsOn ? "bg-amber-400 text-slate-900" : "bg-white/10 text-white/80 hover:bg-white/20"}`}
+                    aria-pressed={qpHazardsOn} onClick={() => setQpHazardsOn((v) => !v)}
+                    className={`rounded-full px-3 py-1.5 text-sm font-bold transition active:scale-95 disabled:opacity-40 ${qpHazardsOn ? "bg-amber-400 text-slate-900 ring-2 ring-white" : "bg-white/10 text-white hover:bg-white/20"}`}
                   >
                     {qpHazardsOn ? "ハザード：オン" : "ハザード：オフ"}
                   </button>
                 </div>
                 {onlineCoop && qpPlayerCount === 4 && qpTeamMode && !onlineRuleAny && (
                   <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                    <span className="text-xs text-white/60">2人目のキャラ</span>
+                    <span className="text-sm font-bold text-white">2人目のキャラ</span>
                     <select
                       value={coopCharId}
                       onChange={(e) => setCoopCharId(e.target.value as CharacterId)}
-                      className="rounded-full bg-white/10 px-2.5 py-1 text-xs font-bold text-white outline-none"
+                      className="rounded-full bg-white/10 px-2.5 py-1.5 text-sm font-bold text-white outline-none"
                     >
                       {CHARACTER_LIST.map((c) => (
                         <option key={c.id} value={c.id} className="text-slate-900">{getCharacter(c.id).name}</option>
                       ))}
                     </select>
-                    <span className="text-[11px] text-white/50">2人目は矢印キー＋Enter（シールド）で操作します</span>
+                    <span className="text-sm leading-relaxed text-white/90">2人目は矢印キー＋Enter（シールド）で操作します</span>
                   </div>
                 )}
                 {qpItemsOn && !onlineRuleAny && (
-                  <p className="mt-1 text-[11px] leading-snug text-white/50">アイテム自体はまだ実装されていないため、オンにしてもアイテムは出ません（ルールの表示のみ）。</p>
+                  <p className="mt-1 text-sm leading-relaxed text-white/90">アイテム自体はまだ実装されていないため、オンにしてもアイテムは出ません（ルールの表示のみ）。</p>
                 )}
                 <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                  <span className="text-xs text-white/60">ダメージハンデ（自分）</span>
-                  <select value={qpHandicaps[0] ?? 0} onChange={(e) => setQpHandicaps([parseInt(e.target.value, 10), 0])} disabled={onlineRuleAny} className="rounded-full bg-white/10 px-2.5 py-1 text-xs font-bold text-white outline-none disabled:opacity-40" aria-label="自分のダメージハンデ">
+                  <span className="text-sm font-bold text-white">ダメージハンデ（自分）</span>
+                  <select value={qpHandicaps[0] ?? 0} onChange={(e) => setQpHandicaps([parseInt(e.target.value, 10), 0])} disabled={onlineRuleAny} className="rounded-full bg-white/10 px-2.5 py-1.5 text-sm font-bold text-white outline-none disabled:opacity-40" aria-label="自分のダメージハンデ">
                     {[0, 50, 100, 150, 200, 250, 300].map((d) => (<option key={d} value={d} className="text-slate-900">{d}%</option>))}
                   </select>
-                  <button type="button" disabled={onlineRuleAny} onClick={() => setQpUnderdogBoost((v) => !v)} className={`rounded-full px-3 py-1 text-xs font-bold transition active:scale-95 disabled:opacity-40 ${qpUnderdogBoost ? "bg-amber-400 text-slate-900" : "bg-white/10 text-white/80 hover:bg-white/20"}`}>
+                  <button type="button" disabled={onlineRuleAny} aria-pressed={qpUnderdogBoost} onClick={() => setQpUnderdogBoost((v) => !v)} className={`rounded-full px-3 py-1.5 text-sm font-bold transition active:scale-95 disabled:opacity-40 ${qpUnderdogBoost ? "bg-amber-400 text-slate-900 ring-2 ring-white" : "bg-white/10 text-white hover:bg-white/20"}`}>
                     {qpUnderdogBoost ? "アンダードッグブースト：オン" : "アンダードッグブースト：オフ"}
                   </button>
-                  <span className="text-[11px] text-white/50">開始時のダメージ（0〜300%）。ルールおまかせのときは無効。</span>
+                  <span className="text-sm leading-relaxed text-white/90">開始時のダメージ（0〜300%）。ルールおまかせのときは無効。</span>
                 </div>
-                <label className="mt-2 block text-xs font-bold text-white/70">
+                <label className="mt-2 block text-sm font-bold text-white/90">
                   保存したルールセット
                   <select value="" onChange={(e) => { const r = loadFighterRulesets().find((x) => x.name === e.target.value); if (r) { applyRulesetToQuickplay(r); playOnlineSfx("confirm"); } }} className="mt-1 w-full rounded-xl border border-white/20 bg-white/10 px-3 py-2 text-sm text-white">
                     <option value="" className="text-slate-900">ルールセットを選ぶ</option>
@@ -17138,8 +17329,8 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
                 {/* O-QOFF: ルールおまかせのトグル (本家は優先ルールをオフにできる)。 */}
                 <button
                   type="button"
-                  onClick={() => setOnlineRuleAny((v) => !v)}
-                  className={`mt-2 rounded-full px-3 py-1 text-xs font-bold transition active:scale-95 ${onlineRuleAny ? "bg-amber-400 text-slate-900" : "bg-white/10 text-white/80 hover:bg-white/20"}`}
+                  aria-pressed={onlineRuleAny} onClick={() => setOnlineRuleAny((v) => !v)}
+                  className={`mt-2 rounded-full px-3 py-1.5 text-sm font-bold transition active:scale-95 ${onlineRuleAny ? "bg-amber-400 text-slate-900 ring-2 ring-white" : "bg-white/10 text-white hover:bg-white/20"}`}
                 >
                   {onlineRuleAny ? "ルールおまかせ：オン" : "ルールおまかせ：オフ"}
                 </button>
@@ -17148,7 +17339,7 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
                 <button
                   type="button"
                   onClick={handleQuickplayCancel}
-                  className="rounded-xl border border-white/20 px-4 py-2 text-sm font-bold text-white/80 hover:bg-white/10"
+                  className="rounded-xl border border-white/20 px-4 py-2 text-sm font-bold text-white hover:bg-white/10"
                 >
                   キャンセル
                 </button>
@@ -17168,7 +17359,7 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
                 {/* N-QP-WAITUI: 選択ファイターのストックアイコンとプログレスバー付きの待機表示
                     (本家 SmashWiki「Background Matchmaking」)。 */}
                 <QpWaitMini qpStatus={qpStatus} charId={charId} />
-                {qpStatus.elite && <span className="mt-1 inline-block rounded-full bg-amber-400 px-2 py-0.5 text-[10px] font-black text-slate-900">Elite</span>}
+                {qpStatus.elite && <span className="mt-1 inline-block rounded-full bg-amber-400 px-2 py-0.5 text-xs font-black text-slate-900">Elite</span>}
                 {typeof qpStatus.queueSize === "number" && qpStatus.queueSize <= 1 && (
                   <span className="mt-1 block text-xs font-normal text-white/70">いま待機している相手はいません。コードで友達を誘うか、しばらくお待ちください。</span>
                 )}
@@ -17181,16 +17372,16 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
           {smashTags.length > 0 && (
             <div className="rounded-2xl bg-white/5 p-3">
               <div className="flex items-center justify-between">
-                <div className="text-xs font-bold text-white/80">最近対戦した相手</div>
+                <div className="text-xs font-bold text-white">最近対戦した相手</div>
                 {/* N-TAG-ECON: ゴールド残高 (タグ売却・チャレンジ報酬・試合報酬で増える)。 */}
                 <span className="text-xs font-black text-yellow-300">🪙 {gold.toLocaleString()} G</span>
               </div>
               <div className="mt-2 space-y-1">
                 {smashTags.slice(0, 8).map((t) => (
-                  <div key={t.id} className="flex items-center justify-between gap-2 text-xs text-white/80">
+                  <div key={t.id} className="flex items-center justify-between gap-2 text-xs text-white">
                     <span className="min-w-0 flex-1 truncate"><span className="font-bold text-white">{t.name}</span>（{t.charName}）</span>
                     <span className="shrink-0 tabular-nums">{t.wins}勝 {t.losses}敗{t.draws > 0 ? ` ${t.draws}分` : ""}</span>
-                    <span className="shrink-0 text-white/40">{new Date(t.lastPlayedAt).toLocaleDateString("ja-JP", { month: "numeric", day: "numeric" })}</span>
+                    <span className="shrink-0 text-white/75">{new Date(t.lastPlayedAt).toLocaleDateString("ja-JP", { month: "numeric", day: "numeric" })}</span>
                     {/* N-TAG-ECON: タグの売却 (本家: 12G から始まり 1 勝ごとに +10)。 */}
                     <button
                       type="button"
@@ -17230,7 +17421,7 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
                             showOnlineToast(`チャレンジ達成！ +${r.reward} G`);
                           }
                         }}
-                        className={`rounded-full px-2.5 py-1 text-[11px] font-bold transition active:scale-95 disabled:cursor-not-allowed disabled:opacity-40 ${claimed ? "bg-emerald-500/30 text-emerald-200" : reached ? "bg-amber-400 text-slate-900" : "bg-white/10 text-white/70"}`}
+                        className={`rounded-full px-2.5 py-1 text-[11px] font-bold transition active:scale-95 disabled:cursor-not-allowed disabled:opacity-40 ${claimed ? "bg-emerald-500/30 text-emerald-200" : reached ? "bg-amber-400 text-slate-900 ring-2 ring-white" : "bg-white/10 text-white/70"}`}
                       >
                         {claimed ? `達成済み ${c.count}個` : `${c.count}個で ${c.reward.toLocaleString()} G`}
                       </button>
@@ -17243,10 +17434,10 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
           {/* N-REPLAY-ONL: 保存したオンラインリプレイ (スナップショット再生)。 */}
           {onlineReplays.length > 0 && (
             <div className="rounded-2xl bg-white/5 p-3">
-              <div className="text-xs font-bold text-white/80">オンラインリプレイ</div>
+              <div className="text-xs font-bold text-white">オンラインリプレイ</div>
               <div className="mt-2 space-y-1">
                 {onlineReplays.map((r) => (
-                  <div key={r.matchId} className="flex items-center justify-between gap-2 text-xs text-white/80">
+                  <div key={r.matchId} className="flex items-center justify-between gap-2 text-xs text-white">
                     <span className="min-w-0 flex-1 truncate">
                       {r.chars.map((c) => getCharacter(c.charId).name).join(" vs ")} ・ {new Date(r.recordedAt).toLocaleDateString("ja-JP", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}
                     </span>
@@ -17274,7 +17465,7 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
               ファイルからの入力リプレイ再生。サーバーに上げたもの・最近のものが並ぶ。 */}
           <div className="rounded-2xl bg-white/5 p-3">
             <div className="flex flex-wrap items-center gap-2">
-              <div className="text-xs font-bold text-white/80">共有リプレイ（入力リプレイ）</div>
+              <div className="text-xs font-bold text-white">共有リプレイ（入力リプレイ）</div>
               <button
                 type="button"
                 onClick={() => { void loadSharedReplays(); }}
@@ -17345,7 +17536,7 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
                 value={sharedReplayOpenId}
                 onChange={(e) => setSharedReplayOpenId(e.target.value.trim())}
                 placeholder="共有IDで開く"
-                className="w-40 rounded-full bg-white/10 px-2.5 py-1 text-xs font-bold text-white placeholder:text-white/40 outline-none"
+                className="w-40 rounded-full bg-white/10 px-2.5 py-1 text-xs font-bold text-white placeholder:text-white/70 outline-none"
               />
               <button
                 type="button"
@@ -17357,13 +17548,6 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
               </button>
             </div>
           </div>
-          {/* V-2201-NEW7: 「Ready to fight!」バナー (本家: 条件がそろうとバナー＋確認音が出る。
-              オンラインでは接続完了＝作成可能になったときに表示する)。 */}
-          {connected && (
-            <div className="fg-ready-banner fg-font rounded-2xl bg-amber-400 px-4 py-2 text-center text-lg font-black tracking-wide text-slate-900">
-              Ready to fight!
-            </div>
-          )}
           {/* 開始バー: 選択内容と作成・参加ボタン。sticky にしないこと (S-SELECT-0:
               sticky bottom-0 だとキャラグリッドの下の行に被さりクリックできなくなる。
               ローカル側 (FighterGame) と同じ不具合)。 */}
@@ -17389,7 +17573,7 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
                   value={joinCode}
                   onChange={(e) => setJoinCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 6))}
                   placeholder="コードを入力 (例: K7Q2XA)"
-                  className="min-w-0 flex-1 rounded-xl border border-white/20 bg-white/10 px-3 py-2 text-sm text-white placeholder:text-white/40"
+                  className="min-w-0 flex-1 rounded-xl border border-white/20 bg-white/10 px-3 py-2 text-sm text-white placeholder:text-white/70"
                 />
                 <button
                   type="button"
@@ -17405,41 +17589,41 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
           {/* N-ARENA: 専用部屋（バトルアリーナ）。本家と同じく、部屋を作る・
               コードで参加する・観戦するの3つの入口をここにまとめる。 */}
           <div className="rounded-2xl border border-amber-400/30 bg-amber-500/5 p-4">
-            <div className="text-sm font-bold text-amber-200">専用部屋（バトルアリーナ）</div>
-            <p className="mt-0.5 text-xs text-white/60">ホストがルールを決めて部屋を作り、コードで参加・観戦できます。観戦は試合に入らず、試合をそのまま見られます。</p>
+            <div className="text-base font-black text-amber-200">専用部屋（バトルアリーナ）</div>
+            <p className="mt-0.5 text-sm leading-relaxed text-white/85">ホストがルールを決めて部屋を作り、コードで参加・観戦できます。観戦は試合に入らず、試合をそのまま見られます。</p>
             <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3">
-              <label className="block text-xs font-bold text-white/70">
+              <label className="block text-sm font-bold text-white">
                 ストック
                 <select value={arenaStocks} onChange={(e) => setArenaStocks(Number(e.target.value))} className="mt-1 w-full rounded-xl border border-white/20 bg-white/10 px-3 py-2 text-sm text-white">
                   {Array.from({ length: 99 }, (_, i) => i + 1).map((n) => (<option key={n} value={n} className="text-slate-900">{n}本</option>))}
                 </select>
               </label>
-              <label className="block text-xs font-bold text-white/70">
+              <label className="block text-sm font-bold text-white">
                 制限時間
                 <select value={arenaTimeLimit} onChange={(e) => setArenaTimeLimit(Number(e.target.value))} className="mt-1 w-full rounded-xl border border-white/20 bg-white/10 px-3 py-2 text-sm text-white">
                   {[0, 60, 90, 120, 150, 180, 240, 300, 420, 600, 720, 5940].map((n) => (<option key={n} value={n} className="text-slate-900">{n === 0 ? "時間なし" : n === 90 ? "1:30" : n === 150 ? "2:30" : n === 5940 ? "99分" : `${n / 60}分`}</option>))}
                 </select>
               </label>
-              <label className="block text-xs font-bold text-white/70">
+              <label className="block text-sm font-bold text-white">
                 ステージ
                 <select value={arenaStageMode} onChange={(e) => setArenaStageMode(e.target.value as FighterStageMode)} className="mt-1 w-full rounded-xl border border-white/20 bg-white/10 px-3 py-2 text-sm text-white">
                   {(Object.keys(STAGE_MODE_LABEL) as FighterStageMode[]).map((v) => (<option key={v} value={v} className="text-slate-900">{STAGE_MODE_LABEL[v]}</option>))}
                 </select>
               </label>
-              <label className="block text-xs font-bold text-white/70">
+              <label className="block text-sm font-bold text-white">
                 対戦人数
                 <select value={arenaMaxPlayers} onChange={(e) => setArenaMaxPlayers(Number(e.target.value))} className="mt-1 w-full rounded-xl border border-white/20 bg-white/10 px-3 py-2 text-sm text-white">
                   {[2, 3, 4].map((n) => (<option key={n} value={n} className="text-slate-900">{n}人</option>))}
                 </select>
               </label>
-              <label className="block text-xs font-bold text-white/70">
+              <label className="block text-sm font-bold text-white">
                 観戦上限
                 <select value={arenaMaxSpectators} onChange={(e) => setArenaMaxSpectators(Number(e.target.value))} className="mt-1 w-full rounded-xl border border-white/20 bg-white/10 px-3 py-2 text-sm text-white">
                   {[0, 1, 2, 3, 4, 5, 6, 7, 8].map((n) => (<option key={n} value={n} className="text-slate-900">{n}人</option>))}
                 </select>
               </label>
               {/* N-2306-NEW1: ローテーション (試合後の入れ替えルール)。 */}
-              <label className="block text-xs font-bold text-white/70">
+              <label className="block text-sm font-bold text-white">
                 ローテーション
                 <select value={arenaRotation} onChange={(e) => setArenaRotation(e.target.value as FighterArenaRotation)} className="mt-1 w-full rounded-xl border border-white/20 bg-white/10 px-3 py-2 text-sm text-white">
                   {ARENA_ROTATION_OPTIONS.map((v) => (<option key={v} value={v} className="text-slate-900">{ARENA_ROTATION_LABELS[v]}</option>))}
@@ -17447,48 +17631,48 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
               </label>
               {/* N-2306-NEW5: アリーナのタイプ (N-0706-NEW5 で本家の7種に拡張。
                   入場制限があるのは初心者のみ・エリートのみだけで、他の5種はラベル)。 */}
-              <label className="block text-xs font-bold text-white/70">
+              <label className="block text-sm font-bold text-white">
                 参加タイプ
                 <select value={arenaType} onChange={(e) => setArenaType(e.target.value as FighterArenaType)} className="mt-1 w-full rounded-xl border border-white/20 bg-white/10 px-3 py-2 text-sm text-white">
                   {ARENA_TYPE_OPTIONS.map((v) => (<option key={v} value={v} className="text-slate-900">{ARENA_TYPE_LABELS[v]}</option>))}
                 </select>
-                <span className="mt-0.5 block text-[10px] font-normal text-white/50">入場制限があるのは「初心者のみ」「エリートのみ」だけです（他は表示ラベル）。</span>
+                <span className="mt-0.5 block text-xs font-normal text-white/80">入場制限があるのは「初心者のみ」「エリートのみ」だけです（他は表示ラベル）。</span>
               </label>
               {/* N-0706-NEW6: 部屋BGM (ロビー曲)。既存のサイトBGMから選ぶ。 */}
-              <label className="block text-xs font-bold text-white/70">
+              <label className="block text-sm font-bold text-white">
                 部屋のBGM（ロビー曲）
                 <select value={arenaBgm} onChange={(e) => setArenaBgm(e.target.value)} className="mt-1 w-full rounded-xl border border-white/20 bg-white/10 px-3 py-2 text-sm text-white">
                   {ARENA_BGM_OPTIONS.map((o) => (<option key={o.id} value={o.id} className="text-slate-900">{o.artist ? `${o.title} (${o.artist})` : o.title}</option>))}
                 </select>
-                <span className="mt-0.5 block text-[10px] font-normal text-white/50">ロビー画面で流れます（試合中のBGMではありません）。</span>
+                <span className="mt-0.5 block text-xs font-normal text-white/80">ロビー画面で流れます（試合中のBGMではありません）。</span>
               </label>
               {/* N-0706-NEW7: ボイスチャット (アリーナ内でマイク通話できるか)。 */}
-              <label className="block text-xs font-bold text-white/70">
+              <label className="block text-sm font-bold text-white">
                 ボイスチャット
                 <select value={arenaVoiceEnabled ? "on" : "off"} onChange={(e) => setArenaVoiceEnabled(e.target.value === "on")} className="mt-1 w-full rounded-xl border border-white/20 bg-white/10 px-3 py-2 text-sm text-white">
                   <option value="off" className="text-slate-900">オフ</option>
                   <option value="on" className="text-slate-900">オン（参加者がマイクで話せます）</option>
                 </select>
               </label>
-              <label className="block text-xs font-bold text-white/70">
+              <label className="block text-sm font-bold text-white">
                 パスワード（任意・数字のみ）
                 <input
                   value={arenaPassword}
                   onChange={(e) => setArenaPassword(e.target.value.replace(/[^0-9]/g, "").slice(0, 8))}
                   placeholder="なし"
                   inputMode="numeric"
-                  className="mt-1 w-full rounded-xl border border-white/20 bg-white/10 px-3 py-2 text-sm text-white placeholder:text-white/40"
+                  className="mt-1 w-full rounded-xl border border-white/20 bg-white/10 px-3 py-2 text-sm text-white placeholder:text-white/70"
                 />
               </label>
             </div>
             <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3">
-              <label className="block text-xs font-bold text-white/70">
+              <label className="block text-sm font-bold text-white">
                 先に○勝
                 <select value={arenaFirstTo} onChange={(e) => setArenaFirstTo(Number(e.target.value))} className="mt-1 w-full rounded-xl border border-white/20 bg-white/10 px-3 py-2 text-sm text-white">
                   {[0, 2, 3, 5].map((n) => (<option key={n} value={n} className="text-slate-900">{n === 0 ? "なし" : `先に${n}勝`}</option>))}
                 </select>
               </label>
-              <label className="block text-xs font-bold text-white/70">
+              <label className="block text-sm font-bold text-white">
                 アンダードッグブースト
                 <select value={arenaUnderdogBoost ? "on" : "off"} onChange={(e) => setArenaUnderdogBoost(e.target.value === "on")} className="mt-1 w-full rounded-xl border border-white/20 bg-white/10 px-3 py-2 text-sm text-white">
                   <option value="off" className="text-slate-900">オフ</option>
@@ -17497,16 +17681,16 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
               </label>
             </div>
             <div className="mt-2 flex flex-wrap items-center gap-1.5">
-              <span className="text-xs text-white/60">ダメージハンデ</span>
+              <span className="text-sm font-bold text-white">ダメージハンデ</span>
               {[0, 1, 2, 3].map((i) => (
-                <label key={i} className="flex items-center gap-1 text-xs font-bold text-white/80">
+                <label key={i} className="flex items-center gap-1 text-sm font-bold text-white">
                   P{i + 1}
-                  <select value={arenaHandicaps[i] ?? 0} onChange={(e) => { const next = [...arenaHandicaps]; next[i] = Number(e.target.value); setArenaHandicaps(next); }} className="rounded-full bg-white/10 px-2 py-1 text-xs font-bold text-white outline-none" aria-label={`P${i + 1}のダメージハンデ`}>
+                  <select value={arenaHandicaps[i] ?? 0} onChange={(e) => { const next = [...arenaHandicaps]; next[i] = Number(e.target.value); setArenaHandicaps(next); }} className="rounded-full border border-white/25 bg-white/10 px-2 py-1.5 text-sm font-bold text-white outline-none" aria-label={`P${i + 1}のダメージハンデ`}>
                     {[0, 50, 100, 150, 200, 250, 300].map((d) => (<option key={d} value={d} className="text-slate-900">{d}%</option>))}
                   </select>
                 </label>
               ))}
-              <span className="text-[11px] text-white/50">開始時のダメージ（0〜300%）。</span>
+              <span className="text-xs text-white/80">開始時のダメージ（0〜300%）。</span>
             </div>
             <label className="mt-2 block text-xs font-bold text-white/70">
               保存したルールセット
@@ -17524,20 +17708,20 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
               {busy ? "作成中…" : "専用部屋を作る"}
             </button>
             <div className="mt-4 border-t border-white/10 pt-3">
-              <div className="text-xs font-bold text-white/80">コードで参加・観戦する</div>
+              <div className="text-sm font-bold text-white">コードで参加・観戦する</div>
               <div className="mt-2 flex flex-wrap gap-2">
                 <input
                   value={arenaJoinCode}
                   onChange={(e) => { setArenaJoinCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 6)); setArenaInfo(null); }}
                   placeholder="コードを入力 (例: K7Q2XA)"
-                  className="min-w-0 flex-1 rounded-xl border border-white/20 bg-white/10 px-3 py-2 text-sm text-white placeholder:text-white/40"
+                  className="min-w-0 flex-1 rounded-xl border border-white/20 bg-white/10 px-3 py-2 text-sm text-white placeholder:text-white/70"
                 />
                 <input
                   value={arenaJoinPassword}
                   onChange={(e) => setArenaJoinPassword(e.target.value.replace(/[^0-9]/g, "").slice(0, 8))}
                   placeholder="パスワード (あれば)"
                   inputMode="numeric"
-                  className="w-36 rounded-xl border border-white/20 bg-white/10 px-3 py-2 text-sm text-white placeholder:text-white/40"
+                  className="w-36 rounded-xl border border-white/20 bg-white/10 px-3 py-2 text-sm text-white placeholder:text-white/70"
                 />
               </div>
               <div className="mt-2 flex flex-wrap gap-2">
@@ -17599,12 +17783,12 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
           <div className="absolute inset-0 bg-black/70" onClick={() => setShowHelp(false)} />
           <div className="relative max-h-[85vh] w-full max-w-lg overflow-y-auto rounded-3xl bg-slate-900 p-4 ring-1 ring-white/20">
             <div className="flex items-center justify-between">
-              <div className="font-bold text-white">操作方法</div>
-              <button type="button" onClick={() => setShowHelp(false)} aria-label="閉じる" className="rounded-full bg-white/10 p-1.5 text-white/80 hover:bg-white/20">
+              <div className="text-lg font-black text-white">操作方法</div>
+              <button type="button" onClick={() => setShowHelp(false)} aria-label="閉じる" className="rounded-full bg-white/10 p-1.5 text-white hover:bg-white/20">
                 <X size={16} />
               </button>
             </div>
-            <div className="mt-3 text-xs">
+            <div className="mt-3 text-sm">
               <ControlsLegend />
             </div>
             <PadConfigSection padName={padName} mapping={padMapping} rebindAction={rebindAction} onRebind={setRebindAction} onReset={resetPadMapping} />
@@ -17612,12 +17796,12 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
             <button
               type="button"
               onClick={() => setShowMoves((v) => !v)}
-              className="mt-3 rounded-full bg-white/10 px-3 py-1 text-xs font-bold text-white/85 hover:bg-white/20"
+              className="mt-3 rounded-full bg-white/10 px-3 py-1.5 text-sm font-bold text-white hover:bg-white/20"
             >
               {showMoves ? "わざリストを閉じる" : `${getCharacter(charId).name} のわざリストを見る (発生フレーム付き)`}
             </button>
             {showMoves && (
-              <div className="rounded-2xl border border-white/15 bg-white/5 p-3 mt-2 text-xs">
+              <div className="rounded-2xl border border-white/15 bg-white/5 p-4 mt-2 text-sm">
                 <div className="mb-1 text-sm font-bold text-white">{getCharacter(charId).name} のわざ</div>
                 <MoveList charId={charId} />
               </div>
@@ -17665,7 +17849,7 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
                         <button
                           type="button"
                           onClick={() => { void handleArenaKick(p.userId as string); }}
-                          className="rounded-full bg-red-500/20 px-2 py-0.5 text-[10px] font-bold text-red-300 hover:bg-red-500/30 active:scale-95"
+                          className="rounded-full bg-red-500/20 px-2.5 py-1 text-xs font-bold text-red-300 hover:bg-red-500/30 active:scale-95"
                         >
                           キック
                         </button>
@@ -17707,8 +17891,8 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
                         >
                           {arenaVoiceBusy ? "参加中…" : "ボイスチャットに参加する"}
                         </button>
-                        <p className="mt-1 text-[11px] text-white/50">マイクを使います。参加すると他の参加者に声が届きます。</p>
-                        {arenaVoiceError && <p className="mt-1 text-[11px] text-red-300">{arenaVoiceError}</p>}
+                        <p className="mt-1 text-xs text-white/80">マイクを使います。参加すると他の参加者に声が届きます。</p>
+                        {arenaVoiceError && <p className="mt-1 text-xs text-red-300">{arenaVoiceError}</p>}
                       </div>
                     ) : (
                       <div className="mt-2">
@@ -17735,7 +17919,7 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
                             {arenaVoicePeers.map((p) => (
                               <div key={p.socketId}>{p.name}{p.muted ? " ・ミュート中" : " ・話し中"}</div>
                             ))}
-                            {arenaVoicePeers.length === 0 && <div className="text-white/50">他の参加者はまだボイスに入っていません</div>}
+                            {arenaVoicePeers.length === 0 && <div className="text-white/80">他の参加者はまだボイスに入っていません</div>}
                           </div>
                         </div>
                         {arenaVoiceStreams.map((s) => (<ArenaVoiceAudio key={s.socketId} stream={s.stream} />))}
@@ -17759,7 +17943,7 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
                 )}
                 {/* N-2306-NEW3: アリーナログ (直近5件)。 */}
                 {arenaLog.length > 0 && (
-                  <div className="mt-2 space-y-0.5 text-xs text-white/60">
+                  <div className="mt-2 space-y-0.5 text-sm leading-relaxed text-white/85">
                     {arenaLog.slice(-5).map((e, i) => (<div key={`${e.at}-${i}`}>{e.name ? `${e.name}: ` : ""}{e.text}</div>))}
                   </div>
                 )}
@@ -17768,54 +17952,54 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
             {/* N-2306-NEW2: ホストだけがルールを変更できる (作成後でも可)。 */}
             {isArenaHost && (
               <div className="mt-3 rounded-xl bg-white/5 p-3 text-left">
-                <div className="text-xs font-bold text-white/80">ルール変更（ホストのみ）</div>
+                <div className="text-sm font-bold text-white">ルール変更（ホストのみ）</div>
                 <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-3">
-                  <label className="block text-xs font-bold text-white/70">
+                  <label className="block text-sm font-bold text-white">
                     ストック
                     <select value={arenaStocks} onChange={(e) => setArenaStocks(Number(e.target.value))} className="mt-1 w-full rounded-xl border border-white/20 bg-white/10 px-3 py-2 text-sm text-white">
                       {Array.from({ length: 99 }, (_, i) => i + 1).map((n) => (<option key={n} value={n} className="text-slate-900">{n}本</option>))}
                     </select>
                   </label>
-                  <label className="block text-xs font-bold text-white/70">
+                  <label className="block text-sm font-bold text-white">
                     制限時間
                     <select value={arenaTimeLimit} onChange={(e) => setArenaTimeLimit(Number(e.target.value))} className="mt-1 w-full rounded-xl border border-white/20 bg-white/10 px-3 py-2 text-sm text-white">
                       {[0, 60, 90, 120, 150, 180, 240, 300, 420, 600, 720, 5940].map((n) => (<option key={n} value={n} className="text-slate-900">{n === 0 ? "時間なし" : n === 90 ? "1:30" : n === 150 ? "2:30" : n === 5940 ? "99分" : `${n / 60}分`}</option>))}
                     </select>
                   </label>
-                  <label className="block text-xs font-bold text-white/70">
+                  <label className="block text-sm font-bold text-white">
                     ステージ
                     <select value={arenaStageMode} onChange={(e) => setArenaStageMode(e.target.value as FighterStageMode)} className="mt-1 w-full rounded-xl border border-white/20 bg-white/10 px-3 py-2 text-sm text-white">
                       {(Object.keys(STAGE_MODE_LABEL) as FighterStageMode[]).map((v) => (<option key={v} value={v} className="text-slate-900">{STAGE_MODE_LABEL[v]}</option>))}
                     </select>
                   </label>
-                  <label className="block text-xs font-bold text-white/70">
+                  <label className="block text-sm font-bold text-white">
                     観戦上限
                     <select value={arenaMaxSpectators} onChange={(e) => setArenaMaxSpectators(Number(e.target.value))} className="mt-1 w-full rounded-xl border border-white/20 bg-white/10 px-3 py-2 text-sm text-white">
                       {[0, 1, 2, 3, 4, 5, 6, 7, 8].map((n) => (<option key={n} value={n} className="text-slate-900">{n}人</option>))}
                     </select>
                   </label>
-                  <label className="block text-xs font-bold text-white/70">
+                  <label className="block text-sm font-bold text-white">
                     ローテーション
                     <select value={arenaRotation} onChange={(e) => setArenaRotation(e.target.value as FighterArenaRotation)} className="mt-1 w-full rounded-xl border border-white/20 bg-white/10 px-3 py-2 text-sm text-white">
                       {ARENA_ROTATION_OPTIONS.map((v) => (<option key={v} value={v} className="text-slate-900">{ARENA_ROTATION_LABELS[v]}</option>))}
                     </select>
                   </label>
-                  <label className="block text-xs font-bold text-white/70">
+                  <label className="block text-sm font-bold text-white">
                     参加タイプ
                     <select value={arenaType} onChange={(e) => setArenaType(e.target.value as FighterArenaType)} className="mt-1 w-full rounded-xl border border-white/20 bg-white/10 px-3 py-2 text-sm text-white">
                       {ARENA_TYPE_OPTIONS.map((v) => (<option key={v} value={v} className="text-slate-900">{ARENA_TYPE_LABELS[v]}</option>))}
                     </select>
-                    <span className="mt-0.5 block text-[10px] font-normal text-white/50">入場制限があるのは「初心者のみ」「エリートのみ」だけです（他は表示ラベル）。</span>
+                    <span className="mt-0.5 block text-xs font-normal text-white/80">入場制限があるのは「初心者のみ」「エリートのみ」だけです（他は表示ラベル）。</span>
                   </label>
                   {/* N-0706-NEW6: 部屋BGM (ロビー曲) の変更。 */}
-                  <label className="block text-xs font-bold text-white/70">
+                  <label className="block text-sm font-bold text-white">
                     部屋のBGM（ロビー曲）
                     <select value={arenaBgm} onChange={(e) => setArenaBgm(e.target.value)} className="mt-1 w-full rounded-xl border border-white/20 bg-white/10 px-3 py-2 text-sm text-white">
                       {ARENA_BGM_OPTIONS.map((o) => (<option key={o.id} value={o.id} className="text-slate-900">{o.artist ? `${o.title} (${o.artist})` : o.title}</option>))}
                     </select>
                   </label>
                   {/* N-0706-NEW7: ボイスチャットの変更。 */}
-                  <label className="block text-xs font-bold text-white/70">
+                  <label className="block text-sm font-bold text-white">
                     ボイスチャット
                     <select value={arenaVoiceEnabled ? "on" : "off"} onChange={(e) => setArenaVoiceEnabled(e.target.value === "on")} className="mt-1 w-full rounded-xl border border-white/20 bg-white/10 px-3 py-2 text-sm text-white">
                       <option value="off" className="text-slate-900">オフ</option>
@@ -17824,13 +18008,13 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
                   </label>
                 </div>
                 <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-3">
-                  <label className="block text-xs font-bold text-white/70">
+                  <label className="block text-sm font-bold text-white">
                     先に○勝
                     <select value={arenaFirstTo} onChange={(e) => setArenaFirstTo(Number(e.target.value))} className="mt-1 w-full rounded-xl border border-white/20 bg-white/10 px-3 py-2 text-sm text-white">
                       {[0, 2, 3, 5].map((n) => (<option key={n} value={n} className="text-slate-900">{n === 0 ? "なし" : `先に${n}勝`}</option>))}
                     </select>
                   </label>
-                  <label className="block text-xs font-bold text-white/70">
+                  <label className="block text-sm font-bold text-white">
                     アンダードッグブースト
                     <select value={arenaUnderdogBoost ? "on" : "off"} onChange={(e) => setArenaUnderdogBoost(e.target.value === "on")} className="mt-1 w-full rounded-xl border border-white/20 bg-white/10 px-3 py-2 text-sm text-white">
                       <option value="off" className="text-slate-900">オフ</option>
@@ -17839,11 +18023,11 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
                   </label>
                 </div>
                 <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                  <span className="text-xs text-white/60">ダメージハンデ</span>
+                  <span className="text-sm font-bold text-white">ダメージハンデ</span>
                   {[0, 1, 2, 3].map((i) => (
-                    <label key={i} className="flex items-center gap-1 text-xs font-bold text-white/80">
+                    <label key={i} className="flex items-center gap-1 text-sm font-bold text-white">
                       P{i + 1}
-                      <select value={arenaHandicaps[i] ?? 0} onChange={(e) => { const next = [...arenaHandicaps]; next[i] = Number(e.target.value); setArenaHandicaps(next); }} className="rounded-full bg-white/10 px-2 py-1 text-xs font-bold text-white outline-none" aria-label={`P${i + 1}のダメージハンデ`}>
+                      <select value={arenaHandicaps[i] ?? 0} onChange={(e) => { const next = [...arenaHandicaps]; next[i] = Number(e.target.value); setArenaHandicaps(next); }} className="rounded-full border border-white/25 bg-white/10 px-2 py-1.5 text-sm font-bold text-white outline-none" aria-label={`P${i + 1}のダメージハンデ`}>
                         {[0, 50, 100, 150, 200, 250, 300].map((d) => (<option key={d} value={d} className="text-slate-900">{d}%</option>))}
                       </select>
                     </label>
@@ -17853,23 +18037,23 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
                   type="button"
                   onClick={() => { void handleArenaRulesChange(); }}
                   disabled={busy || !connected}
-                  className="mt-2 rounded-xl border border-white/20 px-4 py-2 text-sm font-bold text-white/80 hover:bg-white/10 disabled:opacity-50"
+                  className="mt-2 rounded-xl border border-white/20 px-4 py-2 text-sm font-bold text-white hover:bg-white/10 disabled:opacity-50"
                 >
                   ルールを変更する
                 </button>
-                <p className="mt-1 text-[11px] text-white/50">最大人数は変更できません。変えたい場合は部屋を作り直してください。</p>
+                <p className="mt-1 text-xs text-white/80">最大人数は変更できません。変えたい場合は部屋を作り直してください。</p>
               </div>
             )}
             {/* N-2306-NEW3: アリーナの定型文メッセージ。 */}
             <div className="mt-3 rounded-xl bg-white/5 p-3 text-left">
-              <div className="text-xs font-bold text-white/80">定型文メッセージ</div>
+              <div className="text-sm font-bold text-white">定型文メッセージ</div>
               <div className="mt-2 flex flex-wrap gap-1.5">
                 {ARENA_CANNED_MESSAGES.map((m) => (
                   <button
                     key={m.id}
                     type="button"
                     onClick={() => { void handleSendArenaMessage(m.id); }}
-                    className="rounded-full bg-white/10 px-3 py-1 text-xs font-bold text-white hover:bg-white/20 active:scale-95"
+                    className="rounded-full bg-white/10 px-3 py-1.5 text-sm font-bold text-white hover:bg-white/20 active:scale-95"
                   >
                     {m.text}
                   </button>
@@ -17894,7 +18078,7 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
               value={inviteQuery}
               onChange={(e) => { setInviteQuery(e.target.value); setInviteSent(null); }}
               placeholder="ユーザー名で検索"
-              className="w-full rounded-xl border border-white/20 bg-white/10 px-4 py-2 text-white placeholder:text-white/40"
+              className="w-full rounded-xl border border-white/20 bg-white/10 px-4 py-2 text-white placeholder:text-white/70"
             />
             {inviteResults.length > 0 && (
               <div className="mt-2 overflow-hidden rounded-xl border border-white/15 bg-slate-900">
@@ -17923,6 +18107,18 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
             キャンセルする
           </button>
         </div>
+      )}
+
+      {/* VS画面の読み込み待ち (Team B)。試合開始前に両者のフレーム読み込みを待つ。 */}
+      {phase === "vs" && vsInfo && (
+        <FighterVsScreen
+          players={vsInfo.players}
+          stageName={vsInfo.stageName}
+          progress={vsProgress}
+          myReady={vsMyReady}
+          oppReady={vsOppReady}
+          onLeave={resetToLobby}
+        />
       )}
 
       {(phase === "fight" || phase === "result" || phase === "replay" || phase === "input-replay") && (
@@ -18399,7 +18595,7 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
           {phase === "fight" && pauseInfo && (
             <div className="relative z-20 mt-3 rounded-2xl bg-slate-900/95 p-4 ring-1 ring-white/15 flex flex-col items-center justify-center gap-3">
               <span className="text-xl font-black tracking-widest text-white">PAUSE</span>
-              <span className="text-center text-xs font-bold text-white/70">
+              <span className="text-center text-sm font-bold text-white/85">
                 {pauseInfo.by === mySlot ? "あなたがポーズしました" : `${opponentName || "相手"}がポーズしました`}・タイマーは止まっています
                 {pauseRemainSec != null && `（自動再開まで あと${pauseRemainSec}秒）`}
               </span>
@@ -18428,12 +18624,13 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
                     {pauseQuitArmed ? "本当にやめますか？（もう一度押すと放棄）" : "試合をやめる"}
                   </button>
                   {pauseInfo.pausesLeft != null && (
-                    <span className="text-[11px] text-white/50">残りポーズ回数：{pauseInfo.pausesLeft}回</span>
+                    <span className="text-sm text-white/90">残りポーズ回数：{pauseInfo.pausesLeft}回</span>
                   )}
                 </div>
               ) : (
                 <div className="flex w-64 flex-col items-center gap-2">
-                  <div className="text-center text-xs font-bold text-white/70">止まった画面をズーム・移動できます（自分だけの表示）</div>
+                  <div className="text-base font-black text-white">カメラ操作</div>
+                  <div className="text-center text-sm font-bold text-white/85">止まった画面をズーム・移動できます（自分だけの表示）</div>
                   <div className="flex gap-2">
                     <button type="button" onClick={() => setPauseCam((c) => ({ ...c, zoom: Math.min(2, Math.round((c.zoom + 0.25) * 100) / 100) }))} className="game-btn-ghost px-4 py-2 rounded-xl font-bold text-sm">＋ ズーム</button>
                     <button type="button" onClick={() => setPauseCam((c) => ({ ...c, zoom: Math.max(1, Math.round((c.zoom - 0.25) * 100) / 100) }))} className="game-btn-ghost px-4 py-2 rounded-xl font-bold text-sm">－ ズーム</button>
@@ -18477,7 +18674,7 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
                 <div className={`truncate text-xs font-bold${hud?.p1.rage ? " fg-rage-blink" : ""}`} style={{ color: COLORS[0] }}>
                   {hud?.p1.name || "プレイヤー1"}{mySlot === 1 ? " (あなた)" : ""}
                   {hud?.teamMode && (hud.p1.team ?? -1) >= 0 && (
-                    <span className={`ml-1 rounded-full px-1.5 py-0.5 text-[10px] font-bold text-white ${teamBadge(hud.p1.team).bg}`}>{teamBadge(hud.p1.team).label}</span>
+                    <span className={`ml-1 rounded-full px-1.5 py-0.5 text-[10px] font-bold ${teamBadge(hud.p1.team).bg} ${teamBadge(hud.p1.team).text}`}>{teamBadge(hud.p1.team).label}</span>
                   )}
                 </div>
                 <span className="flex items-center gap-0.5">
@@ -18624,7 +18821,7 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
                 <div className={`truncate text-xs font-bold${hud?.p2.rage ? " fg-rage-blink" : ""}`} style={{ color: COLORS[1] }}>
                   {hud?.p2.name || "プレイヤー2"}{mySlot === 2 ? " (あなた)" : ""}
                   {hud?.teamMode && (hud.p2.team ?? -1) >= 0 && (
-                    <span className={`ml-1 rounded-full px-1.5 py-0.5 text-[10px] font-bold text-white ${teamBadge(hud.p2.team).bg}`}>{teamBadge(hud.p2.team).label}</span>
+                    <span className={`ml-1 rounded-full px-1.5 py-0.5 text-[10px] font-bold ${teamBadge(hud.p2.team).bg} ${teamBadge(hud.p2.team).text}`}>{teamBadge(hud.p2.team).label}</span>
                   )}
                 </div>
               </div>
@@ -18938,7 +19135,7 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
                           <div>命中率 {p.attacksThrown > 0 ? `${Math.round((p.attacksHit / p.attacksThrown) * 100)}%` : "—"} ／ 最大ふっとばし速度 {(detailStats?.maxLauncherSpeed[slot - 1] ?? 0).toFixed(1)}m/s</div>
                           <div>地上攻撃 {detailStats?.groundAttacks[slot - 1] ?? 0} ／ 空中攻撃 {detailStats?.airAttacks[slot - 1] ?? 0} ／ スマッシュ攻撃 {detailStats?.smashAttacks[slot - 1] ?? 0}</div>
                           <div>つかみ {detailStats?.grabs[slot - 1] ?? 0} ／ 投げ {detailStats?.throws[slot - 1] ?? 0} ／ 崖つかみ {detailStats?.edgeGrabs[slot - 1] ?? 0} ／ 飛び道具 {detailStats?.projectiles[slot - 1] ?? 0}</div>
-                          <div>アイテム取得 — ／ 切りふだ {p.fsUsed ?? 0}回（発動は未実装）</div>
+                          <div>アイテム取得 — ／ 切りふだ {p.fsUsed ?? 0}回</div>
                           <div>最長無攻撃 {fmtStatTime(Math.max(p.longestNoAttack, hud.fightTime - p.lastAttackAt))} ／ 変身時間 — ／ チーム攻撃 —</div>
                           {d && (
                             <div className="font-bold text-amber-200">戦闘力 {d.after.toLocaleString()}</div>
