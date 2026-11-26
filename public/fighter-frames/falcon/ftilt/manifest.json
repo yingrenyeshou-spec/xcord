@@ -1,7 +1,7 @@
 {
- "source": "dragdown",
+ "source": "choctopus_falcon.mp4",
  "fps": 60,
- "threshold": 14,
+ "threshold": "rembg-u2net",
  "target_h": 192,
  "frames": [
   {
@@ -41,21 +41,152 @@
   {
    "f": 11,
    "file": "f0011.webp.b64",
-   "webp_bytes": 19704,
-   "b64_bytes": 26272,
+   "webp_bytes": 6862,
+   "b64_bytes": 9152,
    "bbox": [
-    0,
-    0,
-    1202,
-    915
+    101,
+    47,
+    158,
+    160
    ],
    "size": [
-    252,
+    98,
     192
    ],
-   "feet_offset_y": 96
+   "feet_offset_y": 95
+  },
+  {
+   "f": 17,
+   "file": "f0017.webp.b64",
+   "webp_bytes": 6712,
+   "b64_bytes": 8952,
+   "bbox": [
+    94,
+    67,
+    151,
+    160
+   ],
+   "size": [
+    118,
+    192
+   ],
+   "feet_offset_y": 94
+  },
+  {
+   "f": 19,
+   "file": "f0019.webp.b64",
+   "webp_bytes": 7050,
+   "b64_bytes": 9400,
+   "bbox": [
+    94,
+    66,
+    157,
+    160
+   ],
+   "size": [
+    129,
+    192
+   ],
+   "feet_offset_y": 94
+  },
+  {
+   "f": 21,
+   "file": "f0021.webp.b64",
+   "webp_bytes": 7832,
+   "b64_bytes": 10444,
+   "bbox": [
+    83,
+    63,
+    164,
+    161
+   ],
+   "size": [
+    159,
+    192
+   ],
+   "feet_offset_y": 95
+  },
+  {
+   "f": 23,
+   "file": "f0023.webp.b64",
+   "webp_bytes": 7228,
+   "b64_bytes": 9640,
+   "bbox": [
+    85,
+    53,
+    157,
+    158
+   ],
+   "size": [
+    132,
+    192
+   ],
+   "feet_offset_y": 95
+  },
+  {
+   "f": 25,
+   "file": "f0025.webp.b64",
+   "webp_bytes": 6768,
+   "b64_bytes": 9024,
+   "bbox": [
+    86,
+    46,
+    156,
+    165
+   ],
+   "size": [
+    114,
+    192
+   ],
+   "feet_offset_y": 95
+  },
+  {
+   "f": 27,
+   "file": "f0027.webp.b64",
+   "webp_bytes": 7546,
+   "b64_bytes": 10064,
+   "bbox": [
+    85,
+    43,
+    158,
+    166
+   ],
+   "size": [
+    115,
+    192
+   ],
+   "feet_offset_y": 95
+  },
+  {
+   "f": 29,
+   "file": "f0029.webp.b64",
+   "webp_bytes": 7340,
+   "b64_bytes": 9788,
+   "bbox": [
+    84,
+    42,
+    159,
+    166
+   ],
+   "size": [
+    117,
+    192
+   ],
+   "feet_offset_y": 95
   }
  ],
- "total_b64_bytes": 74908,
- "n_frames": 3
+ "total_b64_bytes": 125100,
+ "n_frames": 10,
+ "src_fps": 30,
+ "t_start": 351.63,
+ "seek_used": 351.629,
+ "pick": "leftmost",
+ "big_frac": 0.05,
+ "min_w": 40,
+ "min_h": 50,
+ "bottom_trim": 10,
+ "hud_frac": 0.15,
+ "previous_sources": [
+  "dragdown"
+ ]
 }

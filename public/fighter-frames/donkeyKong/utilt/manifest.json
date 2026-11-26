@@ -57,6 +57,23 @@
    "feet_offset_y": 95
   },
   {
+   "f": 9,
+   "file": "f0009.webp.b64",
+   "webp_bytes": 6586,
+   "b64_bytes": 8784,
+   "bbox": [
+    226,
+    148,
+    333,
+    268
+   ],
+   "size": [
+    171,
+    192
+   ],
+   "feet_offset_y": 95
+  },
+  {
    "f": 15,
    "file": "f0015.webp.b64",
    "webp_bytes": 9618,
@@ -193,6 +210,13 @@
    "feet_offset_y": 95
   }
  ],
- "total_b64_bytes": 224632,
- "n_frames": 11
+ "total_b64_bytes": 182720,
+ "n_frames": 12,
+ "traceM": {
+  "source": "banana_dk_360p30.mp4",
+  "promoted_f": [
+   9
+  ],
+  "date": "2026-11-26"
+ }
 }

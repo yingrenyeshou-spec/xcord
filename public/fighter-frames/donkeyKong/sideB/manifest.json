@@ -125,6 +125,57 @@
    "feet_offset_y": 95
   },
   {
+   "f": 19,
+   "file": "f0019.webp.b64",
+   "webp_bytes": 8526,
+   "b64_bytes": 11368,
+   "bbox": [
+    262,
+    112,
+    424,
+    244
+   ],
+   "size": [
+    235,
+    192
+   ],
+   "feet_offset_y": 95
+  },
+  {
+   "f": 21,
+   "file": "f0021.webp.b64",
+   "webp_bytes": 7960,
+   "b64_bytes": 10616,
+   "bbox": [
+    265,
+    116,
+    405,
+    238
+   ],
+   "size": [
+    220,
+    192
+   ],
+   "feet_offset_y": 95
+  },
+  {
+   "f": 23,
+   "file": "f0023.webp.b64",
+   "webp_bytes": 8312,
+   "b64_bytes": 11084,
+   "bbox": [
+    223,
+    113,
+    421,
+    272
+   ],
+   "size": [
+    239,
+    192
+   ],
+   "feet_offset_y": 95
+  },
+  {
    "f": 29,
    "file": "f0029.webp.b64",
    "webp_bytes": 9382,
@@ -140,8 +191,251 @@
     192
    ],
    "feet_offset_y": 95
+  },
+  {
+   "f": 31,
+   "file": "f0031.webp.b64",
+   "webp_bytes": 9330,
+   "b64_bytes": 12440,
+   "bbox": [
+    228,
+    101,
+    389,
+    247
+   ],
+   "size": [
+    212,
+    192
+   ],
+   "feet_offset_y": 95
+  },
+  {
+   "f": 35,
+   "file": "f0035.webp.b64",
+   "webp_bytes": 7902,
+   "b64_bytes": 10536,
+   "bbox": [
+    286,
+    149,
+    416,
+    269
+   ],
+   "size": [
+    208,
+    192
+   ],
+   "feet_offset_y": 95
+  },
+  {
+   "f": 37,
+   "file": "f0037.webp.b64",
+   "webp_bytes": 8606,
+   "b64_bytes": 11476,
+   "bbox": [
+    214,
+    119,
+    411,
+    271
+   ],
+   "size": [
+    248,
+    192
+   ],
+   "feet_offset_y": 95
+  },
+  {
+   "f": 39,
+   "file": "f0039.webp.b64",
+   "webp_bytes": 9076,
+   "b64_bytes": 12104,
+   "bbox": [
+    213,
+    119,
+    409,
+    271
+   ],
+   "size": [
+    247,
+    192
+   ],
+   "feet_offset_y": 95
+  },
+  {
+   "f": 41,
+   "file": "f0041.webp.b64",
+   "webp_bytes": 9230,
+   "b64_bytes": 12308,
+   "bbox": [
+    212,
+    119,
+    404,
+    271
+   ],
+   "size": [
+    242,
+    192
+   ],
+   "feet_offset_y": 95
+  },
+  {
+   "f": 43,
+   "file": "f0043.webp.b64",
+   "webp_bytes": 9210,
+   "b64_bytes": 12280,
+   "bbox": [
+    216,
+    121,
+    401,
+    265
+   ],
+   "size": [
+    246,
+    192
+   ],
+   "feet_offset_y": 95
+  },
+  {
+   "f": 45,
+   "file": "f0045.webp.b64",
+   "webp_bytes": 9168,
+   "b64_bytes": 12224,
+   "bbox": [
+    215,
+    121,
+    400,
+    263
+   ],
+   "size": [
+    250,
+    192
+   ],
+   "feet_offset_y": 95
+  },
+  {
+   "f": 47,
+   "file": "f0047.webp.b64",
+   "webp_bytes": 9572,
+   "b64_bytes": 12764,
+   "bbox": [
+    215,
+    123,
+    397,
+    259
+   ],
+   "size": [
+    256,
+    192
+   ],
+   "feet_offset_y": 95
+  },
+  {
+   "f": 49,
+   "file": "f0049.webp.b64",
+   "webp_bytes": 9996,
+   "b64_bytes": 13328,
+   "bbox": [
+    213,
+    126,
+    396,
+    259
+   ],
+   "size": [
+    264,
+    192
+   ],
+   "feet_offset_y": 95
+  },
+  {
+   "f": 55,
+   "file": "f0055.webp.b64",
+   "webp_bytes": 9014,
+   "b64_bytes": 12020,
+   "bbox": [
+    198,
+    120,
+    366,
+    251
+   ],
+   "size": [
+    246,
+    192
+   ],
+   "feet_offset_y": 95
+  },
+  {
+   "f": 57,
+   "file": "f0057.webp.b64",
+   "webp_bytes": 8492,
+   "b64_bytes": 11324,
+   "bbox": [
+    191,
+    121,
+    348,
+    250
+   ],
+   "size": [
+    233,
+    192
+   ],
+   "feet_offset_y": 95
+  },
+  {
+   "f": 59,
+   "file": "f0059.webp.b64",
+   "webp_bytes": 8220,
+   "b64_bytes": 10960,
+   "bbox": [
+    184,
+    121,
+    332,
+    252
+   ],
+   "size": [
+    217,
+    192
+   ],
+   "feet_offset_y": 95
+  },
+  {
+   "f": 61,
+   "file": "f0061.webp.b64",
+   "webp_bytes": 7950,
+   "b64_bytes": 10600,
+   "bbox": [
+    178,
+    122,
+    328,
+    256
+   ],
+   "size": [
+    215,
+    192
+   ],
+   "feet_offset_y": 95
   }
  ],
- "total_b64_bytes": 275176,
- "n_frames": 8
+ "total_b64_bytes": 305604,
+ "n_frames": 24,
+ "traceM": {
+  "source": "banana_dk_360p30.mp4",
+  "promoted_f": [
+   19,
+   21,
+   23,
+   31,
+   35,
+   37,
+   39,
+   41,
+   43,
+   45,
+   47,
+   49,
+   55,
+   57,
+   59,
+   61
+  ],
+  "date": "2026-11-26"
+ }
 }
