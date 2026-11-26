@@ -1,27 +1,54 @@
 {
- "source": "dragdown",
+ "source": "izaw_chrom.mp4",
  "fps": 60,
- "threshold": 14,
+ "src_fps": 30,
+ "threshold": "rembg-u2net_human_seg",
  "target_h": 192,
+ "t_start": 202.2,
+ "seek_used": 202.199,
+ "pick": "leftmost",
+ "warm": null,
+ "big_frac": 0.5,
+ "min_w": 30,
+ "min_h": 40,
+ "bottom_trim": 10,
+ "hud_frac": 0.15,
  "frames": [
   {
-   "f": 8,
-   "file": "f0008.webp.b64",
-   "webp_bytes": 16574,
-   "b64_bytes": 22100,
+   "f": 1,
+   "file": "f0001.webp.b64",
+   "webp_bytes": 5922,
+   "b64_bytes": 7896,
    "bbox": [
-    29,
-    16,
-    1061,
-    1004
+    288,
+    46,
+    361,
+    171
    ],
    "size": [
-    201,
+    113,
     192
    ],
-   "feet_offset_y": 96
+   "feet_offset_y": 95
+  },
+  {
+   "f": 25,
+   "file": "f0025.webp.b64",
+   "webp_bytes": 4796,
+   "b64_bytes": 6396,
+   "bbox": [
+    336,
+    42,
+    374,
+    124
+   ],
+   "size": [
+    90,
+    192
+   ],
+   "feet_offset_y": 94
   }
  ],
- "total_b64_bytes": 22100,
- "n_frames": 1
+ "total_b64_bytes": 14292,
+ "n_frames": 2
 }

@@ -1,27 +1,105 @@
 {
- "source": "dragdown",
+ "source": "izaw_chrom.mp4",
  "fps": 60,
- "threshold": 14,
+ "src_fps": 30,
+ "threshold": "rembg-u2net_human_seg",
  "target_h": 192,
+ "t_start": 509.2,
+ "seek_used": 509.199,
+ "pick": "leftmost",
+ "warm": null,
+ "big_frac": 0.5,
+ "min_w": 30,
+ "min_h": 40,
+ "bottom_trim": 10,
+ "hud_frac": 0.15,
  "frames": [
   {
-   "f": 5,
-   "file": "f0005.webp.b64",
-   "webp_bytes": 21104,
-   "b64_bytes": 28140,
+   "f": 16,
+   "file": "f0016.webp.b64",
+   "webp_bytes": 5062,
+   "b64_bytes": 6752,
    "bbox": [
-    195,
-    48,
-    1203,
-    926
+    266,
+    137,
+    309,
+    209
    ],
    "size": [
-    220,
+    116,
     192
    ],
-   "feet_offset_y": 96
+   "feet_offset_y": 94
+  },
+  {
+   "f": 17,
+   "file": "f0017.webp.b64",
+   "webp_bytes": 4684,
+   "b64_bytes": 6248,
+   "bbox": [
+    270,
+    139,
+    307,
+    213
+   ],
+   "size": [
+    97,
+    192
+   ],
+   "feet_offset_y": 94
+  },
+  {
+   "f": 18,
+   "file": "f0018.webp.b64",
+   "webp_bytes": 4862,
+   "b64_bytes": 6484,
+   "bbox": [
+    245,
+    139,
+    307,
+    243
+   ],
+   "size": [
+    115,
+    192
+   ],
+   "feet_offset_y": 95
+  },
+  {
+   "f": 19,
+   "file": "f0019.webp.b64",
+   "webp_bytes": 4620,
+   "b64_bytes": 6160,
+   "bbox": [
+    266,
+    141,
+    305,
+    223
+   ],
+   "size": [
+    93,
+    192
+   ],
+   "feet_offset_y": 94
+  },
+  {
+   "f": 21,
+   "file": "f0021.webp.b64",
+   "webp_bytes": 4258,
+   "b64_bytes": 5680,
+   "bbox": [
+    275,
+    143,
+    305,
+    205
+   ],
+   "size": [
+    94,
+    192
+   ],
+   "feet_offset_y": 94
   }
  ],
- "total_b64_bytes": 28140,
- "n_frames": 1
+ "total_b64_bytes": 31324,
+ "n_frames": 5
 }

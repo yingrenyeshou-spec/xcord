@@ -140,8 +140,68 @@
     192
    ],
    "feet_offset_y": 95
+  },
+  {
+   "f": 27,
+   "file": "f0027.webp.b64",
+   "webp_bytes": 6552,
+   "b64_bytes": 8736,
+   "bbox": [
+    347,
+    161,
+    454,
+    292
+   ],
+   "size": [
+    157,
+    192
+   ],
+   "feet_offset_y": 95
+  },
+  {
+   "f": 29,
+   "file": "f0029.webp.b64",
+   "webp_bytes": 7288,
+   "b64_bytes": 9720,
+   "bbox": [
+    344,
+    172,
+    453,
+    296
+   ],
+   "size": [
+    169,
+    192
+   ],
+   "feet_offset_y": 95
+  },
+  {
+   "f": 31,
+   "file": "f0031.webp.b64",
+   "webp_bytes": 8176,
+   "b64_bytes": 10904,
+   "bbox": [
+    324,
+    168,
+    459,
+    296
+   ],
+   "size": [
+    202,
+    192
+   ],
+   "feet_offset_y": 95
   }
  ],
- "total_b64_bytes": 87788,
- "n_frames": 8
+ "total_b64_bytes": 110772,
+ "n_frames": 11,
+ "traceM": {
+  "source": "banana_dk_360p30.mp4",
+  "promoted_f": [
+   27,
+   29,
+   31
+  ],
+  "date": "2026-11-26"
+ }
 }

@@ -1,5 +1,5 @@
 {
- "source": "idle2.webm t=114.0s rembg-u2net",
+ "source": "idle2.webm window=114.0s +0.5/+2.0/+3.5s rembg-u2net (breathing)",
  "fps": 0,
  "threshold": "still",
  "target_h": 192,
@@ -7,21 +7,55 @@
   {
    "f": 1,
    "file": "f0001.webp.b64",
-   "webp_bytes": 14246,
-   "b64_bytes": 18996,
+   "webp_bytes": 14864,
+   "b64_bytes": 19820,
    "bbox": [
     407,
-    75,
-    942,
-    700
+    109,
+    916,
+    701
    ],
    "size": [
-    164,
+    165,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 2,
+   "file": "f0002.webp.b64",
+   "webp_bytes": 13918,
+   "b64_bytes": 18560,
+   "bbox": [
+    399,
+    100,
+    893,
+    699
+   ],
+   "size": [
+    158,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 3,
+   "file": "f0003.webp.b64",
+   "webp_bytes": 15906,
+   "b64_bytes": 21208,
+   "bbox": [
+    400,
+    153,
+    939,
+    699
+   ],
+   "size": [
+    190,
     192
    ],
    "feet_offset_y": 96
   }
  ],
- "total_b64_bytes": 18996,
- "n_frames": 1
+ "total_b64_bytes": 59588,
+ "n_frames": 3
 }
