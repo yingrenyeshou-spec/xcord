@@ -186,6 +186,41 @@ export const storyCreateSchema = z.object({
 
 export const noteCreateSchema = z.object({
   text: safeText(60),
+  // GIF は GIPHY ピッカー (/api/gifs) が返す media.giphy.com の URL のみ。
+  // 任意ホストを許すとノートを見た全員のブラウザが攻撃者サーバーへ GET する
+  // (トラッキングピクセル。投稿画像の isAllowedPostImageUrl と同じ理由)。
+  // 空文字は null 扱い (GIF 解除)。
+  gifUrl: z
+    .preprocess(
+      (v) => (typeof v === "string" && v.trim() === "" ? null : v),
+      z
+        .string()
+        .trim()
+        .max(2048)
+        .refine((u) => {
+          try {
+            const parsed = new URL(u);
+            if (parsed.protocol !== "https:") return false;
+            if (parsed.username || parsed.password) return false;
+            const host = parsed.hostname.toLowerCase().replace(/\.$/, "");
+            return host === "giphy.com" || host.endsWith(".giphy.com");
+          } catch {
+            return false;
+          }
+        }, "GIPHY の GIF URL を指定してください")
+        .nullable(),
+    )
+    .optional()
+    .nullable(),
+  // 曲 id は音楽ライブラリに存在するものだけ。存在確認は API 側で動的に行う
+  // (zod にはライブラリ全体を載せない)。空文字は null 扱い (曲解除)。
+  songId: z
+    .preprocess(
+      (v) => (typeof v === "string" && v.trim() === "" ? null : v),
+      z.string().trim().min(1).max(100).nullable(),
+    )
+    .optional()
+    .nullable(),
   visibility: z.enum(["followers", "close"]).default("followers"),
 });
 
