@@ -7,6 +7,7 @@ import { notExpiredWhere } from "@/lib/dmPrivacy";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 import { dmCreateSchema } from "@/lib/validation";
 import { pushDmMessageDeleted, pushDmMessageEdited } from "@/lib/realtimeNotify";
+import { deleteImageKitAttachments } from "@/lib/imagekit-server";
 
 export async function PATCH(req: Request, context: { params: Promise<{ msgId: string }> }) {
   const params = await context.params;
@@ -90,6 +91,11 @@ export async function DELETE(_: Request, context: { params: Promise<{ msgId: str
   if (block) return NextResponse.json({ error: "ブロック関係のため削除できません" }, { status: 403 });
 
   await prisma.directMessage.delete({ where: { id: params.msgId } });
+  // 2026-11-26 1341 #1 (Team C): DB 行だけでなく ImageKit 側の添付
+  // (imageUrl + images[]、ボイスは #voice 付き URL) も消す。消える
+  // メッセージの約束が添付にも及ぶようにする。削除 helper は throw せず
+  // 失敗をログに残すため、ここで失敗しても DB 削除・応答は止めない。
+  await deleteImageKitAttachments([msg.imageUrl, ...(msg.images ?? [])]);
   // 相手の開いている画面からも即時消す。
   pushDmMessageDeleted(msg.senderId, msg.receiverId, params.msgId);
   return NextResponse.json({ ok: true });

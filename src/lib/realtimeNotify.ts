@@ -312,6 +312,27 @@ export function pushUserEvent(userId: string, event: string, payload: any = {}) 
  *   即時反映のため。ミュートは受信側の通知抑制で、送信の遮断ではない)。
  * - 承認状況・設定の判定に失敗した場合は fail-closed (受信者へ配信しない)。
  */
+/**
+ * DM の既読を送信者へリアルタイムに知らせる (2026-11-26 1341 #4)。
+ * 従来は既読化時に pushUnreadChanged([me]) だけで、送信者側の「既読」
+ * 表示は SWR の 30 秒ポーリングまで付かなかった。pushDmMessage と同じ
+ * `dm:<id1>:<id2>` 部屋へ送るため、会話を開いている送信者の画面に即届く。
+ * ペイロードは { readerId, partnerId, readAt }。受信側は readerId が
+ * 相手（＝自分が送ったメッセージを読んだ人）のときだけ、自分の送信分を
+ * read:true に楽観更新する。承認前・ブロック時は read ルートが早期 return
+ * するため、ここは呼ばれない（嘘の既読を送らない）。
+ */
+export function pushDmRead(readerId: string, partnerId: string) {
+  try {
+    const io = (global as any)._io;
+    if (!io || !readerId || !partnerId) return;
+    const room = [readerId, partnerId].sort().join(":");
+    io.to(`dm:${room}`).emit("dm:read", { readerId, partnerId, readAt: new Date().toISOString() });
+  } catch (err) {
+    console.error("[pushDmRead] failed", err);
+  }
+}
+
 export async function pushDmMessage(message: any) {
   const io = (global as any)._io;
   if (!io || !message?.senderId || !message?.receiverId) return;

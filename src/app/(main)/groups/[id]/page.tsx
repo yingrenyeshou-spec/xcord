@@ -385,10 +385,16 @@ export default function GroupChatPage() {
   }, [markRead, isNearBottom]);
 
   // グループ切替時は読み込んだ過去分を捨てる。
+  // 2026-11-26 1341 #7/#8: 同じ [id] ルートのため再マウントされず、
+  // 添付画像・「入力中…」・通話中バナーが前のグループのまま残る。
+  // 送信時クリアだけでは別グループへ誤送信・誤表示になるため、ここで全て捨てる。
   useEffect(() => {
     setOlderMessages([]);
     setHasMoreHistory(true);
     setLoadingMore(false);
+    setImages([]);
+    setTypingUsers([]);
+    setCallParticipants([]);
   }, [groupId]);
 
   // 最初の取得が 50 件未満なら、それ以上古いメッセージは無い。
@@ -798,8 +804,10 @@ export default function GroupChatPage() {
             </div>
           )}
           <button onClick={() => setShowSearch((v) => !v)} className="text-muted hover:text-primary p-2" title="メッセージを検索"><Search size={18} /></button>
-          <button onClick={() => setCallVideo(false)} className="text-muted hover:text-primary p-2" title="音声通話を開始"><Phone size={18} /></button>
-          <button onClick={() => setCallVideo(true)} className="text-muted hover:text-primary p-2" title="ビデオ通話を開始"><Video size={18} /></button>
+          {/* 2026-11-26 1341 #11: DM通話中はグループ通話に入れない (join() 側でも
+              throw してパネルを閉じる)。ボタン側でも無効化し、押せないことを示す。 */}
+          <button onClick={() => setCallVideo(false)} disabled={voiceCall.dmCallActive} className="text-muted hover:text-primary p-2 disabled:opacity-40 disabled:cursor-not-allowed" title={voiceCall.dmCallActive ? "DM通話中です" : "音声通話を開始"}><Phone size={18} /></button>
+          <button onClick={() => setCallVideo(true)} disabled={voiceCall.dmCallActive} className="text-muted hover:text-primary p-2 disabled:opacity-40 disabled:cursor-not-allowed" title={voiceCall.dmCallActive ? "DM通話中です" : "ビデオ通話を開始"}><Video size={18} /></button>
           <button onClick={() => setShowSettings(true)} className="text-muted hover:text-primary p-2" title="グループ設定"><Settings size={18} /></button>
           <div className="relative">
             <button onClick={() => setShowPrivacyMenu((v) => !v)} className="text-muted hover:text-primary p-2" title="プライバシー設定"><Shield size={18} /></button>

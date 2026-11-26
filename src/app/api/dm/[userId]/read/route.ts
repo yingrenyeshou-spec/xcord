@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { pushUnreadChanged } from "@/lib/realtimeNotify";
+import { pushDmRead, pushUnreadChanged } from "@/lib/realtimeNotify";
 import { notExpiredWhere } from "@/lib/dmPrivacy";
 
 // POST /api/dm/[userId]/read → その相手とのDM(と不在着信)を既読にする。
@@ -38,5 +38,8 @@ export async function POST(_: Request, context: { params: Promise<{ userId: stri
     prisma.dMCallLog.updateMany({ where: { fromId: params.userId, toId: me, calleeSeenAt: null }, data: { calleeSeenAt: new Date() } }),
   ]);
   pushUnreadChanged([me], { kind: "dm", partnerId: params.userId });
+  // 2026-11-26 1341 #4: 送信者へ既読を即時プッシュする。従来は自分の
+  // バッジ更新だけで、送信者側の「既読」は 30 秒ポーリングまで付かなかった。
+  pushDmRead(me, params.userId);
   return NextResponse.json({ ok: true });
 }

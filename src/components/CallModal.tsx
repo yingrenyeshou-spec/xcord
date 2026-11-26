@@ -107,6 +107,22 @@ export default function CallModal({ callId, myUserId, partnerName, video, onEnd,
     if (partnerUserId) getSocket().emit("call:cancel", { to: partnerUserId, callId });
   }, [partnerUserId, callId]);
   const endingRef = useRef(false);
+  // 2026-11-26 1341 #10 (Team C): call:join-denied (rate-limited) 時の
+  // 再 join リトライ用。回線フラップで 5回/分の制限に当たっても即終了せず、
+  // バックオフ付きで call:join を送り直す。制限は 60 秒のスライディング
+  // ウィンドウで、拒否された試行はカウンタを進めない (server.js の
+  // gameRateLimited は制限到達時に stamp を積まない) ため送り直しは安全。
+  // 遅延は 5s/10s/20s/30s (累計 65s でウィンドウを抜ける)。接続が確立
+  // したらリトライは止める。グループ通話 (voice:join) にはレート制限が
+  // 無い (server.js:31577 以降に gameRateLimited は無い) ため同型の
+  // 対応は不要。
+  const joinRetryTimersRef = useRef<number[]>([]);
+  const connectedRef = useRef(false);
+  connectedRef.current = connected;
+  const clearJoinRetries = () => {
+    joinRetryTimersRef.current.forEach((t) => window.clearTimeout(t));
+    joinRetryTimersRef.current = [];
+  };
   // startCall が返す call:* リスナーの解除関数。終了時・アンマウント時に呼ぶ。
   const callListenersCleanupRef = useRef<(() => void) | null>(null);
   // 呼び出しタイムアウト用の effect から最新の handleEnd を呼ぶための ref
@@ -163,6 +179,7 @@ export default function CallModal({ callId, myUserId, partnerName, video, onEnd,
   const handleEnd = async (status: "completed" | "cancelled" | "declined" | "failed" = "completed", opts?: { silent?: boolean }) => {
     if (endingRef.current) return;
     endingRef.current = true;
+    clearJoinRetries();
     callListenersCleanupRef.current?.();
     callListenersCleanupRef.current = null;
     // まだ繋がっていない（呼び出し中）に切った場合、相手の着信画面を消す。
@@ -214,6 +231,32 @@ export default function CallModal({ callId, myUserId, partnerName, video, onEnd,
       if (reason === "replaced") {
         window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "別のタブで通話に参加したため、このタブの通話を終了しました" } }));
         void handleEndRef.current("completed", { silent: true });
+      } else if (reason === "rate-limited") {
+        // 2026-11-26 1341 #10 (Team C): 回線フラップ時の再 join が 5回/分
+        // の制限に当たったもの。ここで即 handleEnd("failed") すると回線が
+        // 回復済みなのに通話が終わるため、バックオフ付きで call:join を
+        // 送り直す。4 回送り直しても通らない場合だけ終了する。なお発信側の
+        // 60 秒呼び出しタイムアウトとは別経路のため、呼び出し中の拒否は
+        // そちらが先に切る場合がある (サーバー側の在籍履歴による免除が
+        // 本来の修正。報告書参照)。
+        if (joinRetryTimersRef.current.length > 0) return; // リトライ連鎖は1本だけ
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "回線が不安定です。通話に再接続しています…" } }));
+        const delays = [5000, 10000, 20000, 30000];
+        const scheduleNext = (idx: number) => {
+          if (idx >= delays.length) {
+            window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "通話に参加できませんでした" } }));
+            void handleEndRef.current("failed");
+            return;
+          }
+          const t = window.setTimeout(() => {
+            joinRetryTimersRef.current = joinRetryTimersRef.current.filter((x) => x !== t);
+            if (endingRef.current || connectedRef.current) return;
+            getSocket().emit("call:join", { callId, userId: myUserId });
+            scheduleNext(idx + 1);
+          }, delays[idx]);
+          joinRetryTimersRef.current.push(t);
+        };
+        scheduleNext(0);
       } else {
         window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "通話に参加できませんでした" } }));
         void handleEndRef.current("failed");
@@ -221,11 +264,18 @@ export default function CallModal({ callId, myUserId, partnerName, video, onEnd,
     };
     s.on("call:peer-left", onEnded);
     s.on("call:join-denied", onJoinDenied);
-    return () => { s.off("call:peer-left", onEnded); s.off("call:join-denied", onJoinDenied); };
+    return () => { s.off("call:peer-left", onEnded); s.off("call:join-denied", onJoinDenied); clearJoinRetries(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [partnerUserId, callId]);
 
   handleEndRef.current = handleEnd;
+
+  // 2026-11-26 1341 #10 (Team C): 接続が確立したら join リトライ連鎖は
+  // 止める。タイマーのコールバック側でも connectedRef を見る二重の防御。
+  useEffect(() => {
+    if (connected) clearJoinRetries();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [connected]);
 
   // アンマウント時 (画面遷移など handleEnd を経ずにモーダルが消える経路) は
   // 通話を明示的に切る。何もしないと WebRTC は useWebRTCCall の

@@ -450,6 +450,13 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
           await pc.setLocalDescription(answer);
           s.emit("voice:signal", { channelId, targetSocketId: fromSocketId, signal: { type: "answer", sdp: answer } });
         } else if (signal.type === "answer") {
+          // 2026-11-26 1341 #12 (Team C): glare で両側が PC を作り直した直後
+          // の古い answer は無視する。signalingState が stable の PC に
+          // answer を setRemoteDescription すると InvalidStateError になり、
+          // 下の catch が dropPeer＋トーストでピアごと切断してしまう。
+          // offer 分岐の !== "stable" ガードと同じ考え方。安定済み＝既に
+          // 有効なリモート記述があるため、この answer は陳腐。
+          if (pc.signalingState === "stable") return;
           await pc.setRemoteDescription(new RTCSessionDescription(signal.sdp));
           await flushPendingCandidates();
         } else if (signal.type === "candidate") {
@@ -717,6 +724,13 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
     const channelId = channelIdRef.current;
     if (!channelId) return false;
     screenTrackRef.current = screenTrack;
+    // 2026-11-26 1341 #14 (Team C): onended はトラック取得直後に設定する。
+    // 従来は再ネゴシエーション完了後 (:785) だったため、共有開始直後の短い
+    // 間にブラウザの「共有を停止」を押すとトラックだけ終わって共有中表示が
+    // 残った。ロールバック時 (renegotiated === 0) の screenTrack.stop() で
+    // onended が発火しても、stopScreenShare は ref が null 済みで無害
+    // (screenSharing はまだ true になっていない)。
+    screenTrack.onended = () => { stopScreenShare(); };
     // 自分の共有画面を専用エリアに映すためのストリーム (localStream はカメラのまま)。
     setLocalScreenStream(new MediaStream([screenTrack]));
     // 現在のカメラ映像トラックを覚えておく(共有終了時に戻すため)
@@ -781,8 +795,8 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
       setLocalScreenStream(null);
       return false;
     }
+    // 2026-11-26 1341 #14: onended は関数冒頭 (トラック取得直後) で設定済み。
     // ブラウザ標準の「共有を停止」ボタンが押された場合にも追従する
-    screenTrack.onended = () => { stopScreenShare(); };
     setScreenSharing(true);
     getSocket().emit("voice:toggle-screenshare", { channelId, screenSharing: true });
     return true;

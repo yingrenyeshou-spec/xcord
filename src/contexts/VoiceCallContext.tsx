@@ -228,9 +228,14 @@ export function VoiceCallProvider({ children }: { children: React.ReactNode }) {
     // getUserMedia が走ってマイクが二重に生き、エコー／混信する。
     // DM通話の応答側は GlobalCallManager が app:voice-leave を送って
     // こちらを抜けてから応答するため、ここは参加要求だけ弾く。
+    // 2026-11-26 1341 #11: 従来はトーストだけで正常 return し、GroupCallPanel
+    // の参加 effect は失敗時のみ onClose() するため、未参加なのに「通話中」
+    // パネルが開いたままになった。throw して呼び出し元に失敗を伝え、
+    // GroupCallPanel は onClose() でパネルを閉じる (チャンネル画面・
+    // GameVideoCall も catch 済みのため安全)。
     if (dmCallActiveRef.current) {
       window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "DM通話中です。DM通話を終了してから参加してください", kind: "discord" } }));
-      return;
+      throw new Error("dm-call-active");
     }
     // 参加処理の実行中は二重参加を防ぐため何もしない（対象チャンネルの上書きもしない）。
     if (voice.joining) return;
@@ -284,6 +289,37 @@ export function VoiceCallProvider({ children }: { children: React.ReactNode }) {
     window.addEventListener("app:voice-leave", onVoiceLeave);
     return () => window.removeEventListener("app:voice-leave", onVoiceLeave);
   }, [leave]);
+
+  // 2026-11-26 1341 #13: ソケット切断の検知・タイムアウト。従来は disconnect
+  // リスナーが無く、サーバー再起動・長時間断線でも参加表示のままマイクだけ
+  // 生きて相手に届かない無音状態になった。DM通話 (CallModal) と同じ 15 秒の
+  // 復帰猶予を置き、その間に再接続すればタイマーを解除する (再接続時の
+  // voice:join 再送は上の onConnect effect が行う)。15 秒以内に復帰しなければ
+  // leave() で自動退出し、トーストで知らせる。
+  const leaveRef = useRef(leave);
+  useEffect(() => { leaveRef.current = leave; });
+  useEffect(() => {
+    const s = getSocket();
+    let timer: number | undefined;
+    const onDisconnect = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        if (!targetRef.current || !voiceRef.current.joined) return;
+        leaveRef.current();
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "接続が切れたため、ボイスチャンネルから退出しました", kind: "discord" } }));
+      }, 15_000);
+    };
+    const onConnect = () => {
+      window.clearTimeout(timer);
+    };
+    s.on("disconnect", onDisconnect);
+    s.on("connect", onConnect);
+    return () => {
+      window.clearTimeout(timer);
+      s.off("disconnect", onDisconnect);
+      s.off("connect", onConnect);
+    };
+  }, []);
 
   // A1 (2026-11-19): キック／退会されたグループの通話に参加中なら、その場で抜ける。
   // グループ画面を離れた後 (/dm 等) でも VoiceCallContext は生き続けるため、

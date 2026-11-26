@@ -228,6 +228,13 @@ export default function RealtimeConnector({
       }
     };
 
+    // 2026-11-26 1341 #4: DM の既読を会話画面へ即時反映する。
+    // dm:call-log と同じく window イベントへ転送し、DM画面が自分の送信分の
+    // read:true を楽観更新する（30 秒ポーリングを待たない）。
+    const onDmRead = (detail: any) => {
+      window.dispatchEvent(new CustomEvent("app:dm-read", { detail }));
+    };
+
     // 既読・新着で未読数が変わった(自分の別端末での既読、チャンネルの新着など)
     const onUnreadChanged = () => refreshUnreadSoon();
 
@@ -284,6 +291,7 @@ export default function RealtimeConnector({
     s.on("connect", onConnect);
     s.on("notification:new", handler);
     s.on("dm:call-log", onCallLog);
+    s.on("dm:read", onDmRead);
     s.on("unread:changed", onUnreadChanged);
     s.on("auth:expired", onAuthExpired);
     // N-BGM2: クイックプレイのマッチング成立を、ファイター画面の外でも知らせる。
@@ -342,6 +350,7 @@ export default function RealtimeConnector({
       s.off("connect", onConnect);
       s.off("notification:new", handler);
       s.off("dm:call-log", onCallLog);
+      s.off("dm:read", onDmRead);
       s.off("unread:changed", onUnreadChanged);
       s.off("auth:expired", onAuthExpired);
       s.off("fighter:start", onFighterStart);

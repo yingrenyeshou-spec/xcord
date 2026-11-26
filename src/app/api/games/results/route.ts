@@ -3,12 +3,15 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
-import { GAME_KEYS } from "@/lib/gameStats";
+import { GAME_KEYS, difficultyReason, isMinesweeperDifficulty, parseDifficultyReason, type MinesweeperDifficulty } from "@/lib/gameStats";
 
 // ミニゲームの結果をサーバーに保存する (全体ランキングの元データ)。
 // result は win | loss | draw (クライアント側の "lose" は "loss" に読み替えて送ること)。
 // score はソロゲームのベスト値。タイム系は「最大値 = ベスト」になるよう負の秒数で
 // 送るため、整数であれば負の値も受け付ける。
+// difficulty はマインスイーパーのみ (easy / normal / hard)。GameResult.reason 列に
+// "difficulty:<値>" として保存し、ランキング側で難易度別に絞れるようにする
+// (スキーマ変更なし。難易度なしの古い行は reason が null のまま残る)。
 
 const RESULT_VALUES = ["win", "loss", "draw"] as const;
 
@@ -42,6 +45,22 @@ export async function POST(req: Request) {
   if (typeof result !== "string" || !(RESULT_VALUES as readonly string[]).includes(result)) {
     return NextResponse.json({ error: "result が不正です (win / loss / draw)" }, { status: 400 });
   }
+  // 難易度別ランキング (2026-11-26): マインスイーパーのみ difficulty を受け付け、
+  // GameResult.reason 列に "difficulty:<値>" として保存する (スキーマ変更なし)。
+  // reason 列は fighter のペナルティ ("disconnect" / "idle" 等) でも使うが、
+  // fighter の集計は game: "fighter" で絞るため衝突しない。
+  // 他ゲームでの difficulty 指定は 400 (誤って reason を汚さない)。
+  let difficulty: MinesweeperDifficulty | null = null;
+  if (body?.difficulty !== undefined && body?.difficulty !== null) {
+    if (game !== "minesweeper") {
+      return NextResponse.json({ error: "difficulty はマインスイーパーでのみ指定できます" }, { status: 400 });
+    }
+    if (!isMinesweeperDifficulty(body.difficulty)) {
+      return NextResponse.json({ error: "difficulty が不正です (easy / normal / hard)" }, { status: 400 });
+    }
+    difficulty = body.difficulty;
+  }
+  const reason: string | null = difficulty ? difficultyReason(difficulty) : null;
   // V-H2 (2026-11-19 変更): スコアは DB の BigInt に収まる範囲のみ受け付ける。
   // クリッカーの累計は INT_MAX (2,147,483,647) をすぐに超えるため、Int32 の
   // 範囲チェックではランキングが上限に張り付いていた。1e300 までの整数を受け付け、
@@ -123,23 +142,27 @@ export async function POST(req: Request) {
       result,
       score: score === null ? null : BigInt(Math.round(score)),
       opponentId,
+      // 難易度も区別する (同じ秒数で easy と hard を 10 秒以内にクリアしても別行)。
+      reason,
       createdAt: { gte: new Date(Date.now() - 10 * 1000) },
     },
     select: { id: true, createdAt: true },
   });
   if (dup) {
     return NextResponse.json(
-      { result: { id: dup.id, userId, game, result, score, opponentId, createdAt: dup.createdAt }, deduped: true },
+      { result: { id: dup.id, userId, game, result, score, opponentId, difficulty, createdAt: dup.createdAt }, deduped: true },
       { status: 200 },
     );
   }
   const row = await prisma.gameResult.create({
     // score は BigInt 列。JSON の number (double) から変換する。
     // 整数値の double なら BigInt() に渡せる (1e60 でも可)。
-    data: { userId, game, result, score: score === null ? null : BigInt(Math.round(score)), opponentId },
+    data: { userId, game, result, score: score === null ? null : BigInt(Math.round(score)), opponentId, reason },
   });
   // BigInt は JSON にできないため、レスポンスでは number に戻す。
-  return NextResponse.json({ result: { ...row, score: row.score === null ? null : Number(row.score) } }, { status: 201 });
+  return NextResponse.json({
+    result: { ...row, score: row.score === null ? null : Number(row.score), difficulty: parseDifficultyReason(row.reason) },
+  }, { status: 201 });
 }
 
 // #22 (2026-11-20): 自分の全体ランキング用記録 (GameResult) をすべて消す。

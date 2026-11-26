@@ -251,6 +251,12 @@ export default function DMChatPage() {
   const [olderMessages, setOlderMessages] = useState<any[]>([]);
   const [hasMoreHistory, setHasMoreHistory] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
+  // 2026-11-26 1341 #5: 通話履歴のページング用。最新 30 件は SWR の
+  // callLogs、それより古い分を olderCallLogs にためる（メッセージの
+  // olderMessages と同じ分離方式。SWR の再取得で古い分が消えないようにする）。
+  const [olderCallLogs, setOlderCallLogs] = useState<any[]>([]);
+  const [hasMoreCalls, setHasMoreCalls] = useState(true);
+  const [loadingMoreCalls, setLoadingMoreCalls] = useState(false);
   // 2026-11-26 0541 #5: 返信ジャンプでできた未読込ギャップ（around 窓の最新
   // と最新 50 件の最古の間）。boundary は最新 50 件の最古メッセージ。
   const [historyGap, setHistoryGap] = useState<{ boundaryId: string; boundaryCreatedAt: string } | null>(null);
@@ -292,6 +298,13 @@ export default function DMChatPage() {
       setNewMessageCount(0);
       setIsNearBottom(true);
       wasNearBottomRef.current = true;
+      // 2026-11-26 1341 #7 (DM側): 会話切替時に添付を残さない。送信時
+      // (:690) のクリアだけでは、添付したまま別会話へ移ると画像・ボイスが
+      // 残り、誤送信できた。通話ログのページング用 state も一緒に初期化する。
+      setImages([]);
+      setOlderCallLogs([]);
+      setHasMoreCalls(true);
+      setLoadingMoreCalls(false);
     }
   }, [otherId]);
   useEffect(() => {
@@ -305,6 +318,11 @@ export default function DMChatPage() {
   useEffect(() => {
     if (Array.isArray(messages) && messages.length < 50) setHasMoreHistory(false);
   }, [messages]);
+
+  // 2026-11-26 1341 #5: 通話ログの初回取得が 30 件未満なら、それより古い通話は無い。
+  useEffect(() => {
+    if (Array.isArray(callLogs) && callLogs.length < 30) setHasMoreCalls(false);
+  }, [callLogs]);
 
   // さらに古いメッセージを読み込む。追加した分だけスクロール位置を補正して、
   // 読んでいた場所が飛ばないようにする（チャンネル画面と同じ仕組み）。
@@ -341,6 +359,34 @@ export default function DMChatPage() {
       window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "過去メッセージの読み込みに失敗しました", kind: "discord" } }));
     } finally {
       setLoadingMore(false);
+    }
+  };
+
+  // 2026-11-26 1341 #5: さらに古い通話ログを読み込む。メッセージの
+  // loadMoreHistory と同じ複合カーソル (startedAt, id) で辿る。返りが
+  // 30 件未満なら履歴は尽きたものとする。
+  const loadMoreCalls = async () => {
+    if (!otherId || loadingMoreCalls || !hasMoreCalls) return;
+    const merged = [...olderCallLogs, ...(Array.isArray(callLogs) ? callLogs : [])];
+    if (!merged.length) return;
+    const oldest = merged.reduce((a: any, b: any) => (new Date(a.startedAt).getTime() <= new Date(b.startedAt).getTime() ? a : b));
+    setLoadingMoreCalls(true);
+    try {
+      const older = await fetcher(`/api/dm/${otherId}/call?before=${encodeURIComponent(oldest.startedAt)}&beforeId=${encodeURIComponent(oldest.id)}`);
+      if (!Array.isArray(older)) {
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "古い通話の読み込みに失敗しました", kind: "discord" } }));
+        return;
+      }
+      if (older.length < 30) setHasMoreCalls(false);
+      if (older.length === 0) return;
+      const prevIds = new Set(merged.map((c: any) => c.id));
+      const fresh = older.filter((c: any) => !prevIds.has(c.id));
+      if (fresh.length === 0) return;
+      setOlderCallLogs((prev) => [...fresh, ...prev]);
+    } catch {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "古い通話の読み込みに失敗しました", kind: "discord" } }));
+    } finally {
+      setLoadingMoreCalls(false);
     }
   };
 
@@ -469,6 +515,11 @@ export default function DMChatPage() {
     // 再取得されないため、古いコピーの read:false が残ると下の #6 補正 effect
     // が「まだ未読」と誤認して区切りを動かしてしまう。
     setOlderMessages((prev) => (prev.some((m: any) => m.senderId === otherId && !m.read) ? prev.map((m: any) => (m.senderId === otherId ? { ...m, read: true } : m)) : prev));
+    // 2026-11-26 1341 #3: 既読化したら「新着メッセージ」区切りも即消す。
+    // 従来は会話切替時しか setFirstUnreadId(null) されず、既読化後も区切りが
+    // 会話を離れるまで残り続けていた。最新 50 件の read:true は SWR 再取得で
+    // 更新されるため、ここでは区切りだけ楽観クリアする。
+    setFirstUnreadId(null);
     window.dispatchEvent(new CustomEvent("app:toast-dismiss", { detail: { tag: `dm-${otherId}` } }));
     window.dispatchEvent(new CustomEvent("app:toast-dismiss", { detail: { tag: `missed-${otherId}` } }));
   }, [otherId]);
@@ -651,6 +702,24 @@ export default function DMChatPage() {
     window.addEventListener("app:dm-call-log", onCallLog);
     return () => window.removeEventListener("app:dm-call-log", onCallLog);
   }, [otherId, mutateCallLogs, markRead, isNearBottomNow]);
+
+  // 2026-11-26 1341 #4: 相手が自分のメッセージを読んだら、既読表示を即時
+  // 更新する。サーバーは既読化時に dm:read を dm 部屋へ送り、
+  // RealtimeConnector が app:dm-read として転送する。readerId が相手の
+  // ときだけ自分の送信分を read:true に楽観更新する（自分の既読化で届いた
+  // 自分宛ての dm:read は無視する）。lastReadMineId は allMessages から
+  // 毎描画で計算されるため、ここで read:true にすれば「既読」位置が動く。
+  useEffect(() => {
+    if (!otherId) return;
+    const onDmRead = (e: any) => {
+      const { readerId } = e.detail || {};
+      if (readerId !== otherId) return;
+      mutate((prev: any[] = []) => (Array.isArray(prev) ? prev.map((m) => (m.senderId === meId ? { ...m, read: true } : m)) : prev), { revalidate: false });
+      setOlderMessages((prev) => prev.map((m: any) => (m.senderId === meId ? { ...m, read: true } : m)));
+    };
+    window.addEventListener("app:dm-read", onDmRead);
+    return () => window.removeEventListener("app:dm-read", onDmRead);
+  }, [otherId, meId, mutate]);
 
   // 2026-11-24 1341 #3: DM承認の即時反映。相手が承認するとサーバーが
   // pushNotification (type: "dm_request_accepted") を送信者の user 部屋へ送り、
@@ -957,7 +1026,13 @@ export default function DMChatPage() {
   useEffect(() => {
     if (!otherId || unreadCapturedFor.current !== otherId) return;
     const idx = allMessages.findIndex((m: any) => m.senderId === otherId && !m.read);
-    if (idx === -1) return;
+    // 2026-11-26 1341 #3: 未読 0 件のときは区切りを消す。従来は早期 return
+    // するだけで、既読化・30 秒ポーリングで read:true が返った後も区切りが
+    // 会話を離れるまで残り続けていた。
+    if (idx === -1) {
+      if (firstUnreadId !== null) setFirstUnreadId(null);
+      return;
+    }
     if (firstUnreadId === null) {
       setFirstUnreadId(allMessages[idx].id);
       return;
@@ -975,7 +1050,11 @@ export default function DMChatPage() {
     // 2026-11-26 0541 #4: ブロック時も同じく通話ログを描画しない。履歴 GET が
     // 403（messagesBlocked）のとき本文は隠れるのに、call GET にブロック確認が
     // 無いため通話ログだけが残ってしまっていた。承認前と同様に画面側で抑制する。
-    const callItems = isIncomingPending || messagesBlocked ? [] : (Array.isArray(callLogs) ? callLogs : []).map((c: any) => ({ type: "call" as const, id: `call-${c.id}`, time: c.startedAt, data: c }));
+    // 2026-11-26 1341 #5: 最新 30 件 (callLogs) に読み込んだ古い分
+    // (olderCallLogs) を足してから時系列に並べる。SWR の再取得で古い分が
+    // 消えないよう分離してある。
+    const allCallLogs = [...olderCallLogs, ...(Array.isArray(callLogs) ? callLogs : [])];
+    const callItems = isIncomingPending || messagesBlocked ? [] : allCallLogs.map((c: any) => ({ type: "call" as const, id: `call-${c.id}`, time: c.startedAt, data: c }));
     return [...msgItems, ...callItems].sort((a, b) => new Date(a.time).getTime() - new Date(b.time).getTime());
   }, [allMessages, callLogs, isIncomingPending, messagesBlocked]);
 
@@ -1039,8 +1118,8 @@ export default function DMChatPage() {
   }
 
   return (
-    <div className="flex-1 flex flex-col overflow-hidden discord-chat-shell">
-      <header className="discord-chat-header">
+    <div className="flex-1 flex flex-col overflow-hidden discord-chat-shell relative">
+      <header className={`discord-chat-header ${screenshotProtection && windowHidden ? "select-none" : ""}`} style={screenshotProtection && windowHidden ? { filter: "blur(10px)" } : undefined}>
         <Link href="/dm" className="discord-chat-back">←</Link>
         <div className="relative shrink-0">
           <Avatar src={partnerUser?.avatarUrl} name={partnerUser?.displayName} size={40} />
@@ -1184,6 +1263,13 @@ export default function DMChatPage() {
         {!messagesError && !messagesLoadError && safeMessages.length > 0 && hasMoreHistory && (
           <button type="button" className="load-more-history" onClick={loadMoreHistory} disabled={loadingMore}>
             {loadingMore ? "読み込み中…" : "さらに古いメッセージを読み込む"}
+          </button>
+        )}
+        {/* 2026-11-26 1341 #5: 通話履歴も 30 件より古い分を遡れるようにする。
+            初回 30 件ちょうど（または読み込み済みの古い分あり）のときだけ出す。 */}
+        {!messagesError && !messagesLoadError && hasMoreCalls && ((Array.isArray(callLogs) && callLogs.length >= 30) || olderCallLogs.length > 0) && (
+          <button type="button" className="load-more-history" onClick={loadMoreCalls} disabled={loadingMoreCalls}>
+            {loadingMoreCalls ? "読み込み中…" : "さらに古い通話を読み込む"}
           </button>
         )}
         {!timeline.length && !messagesError && !messagesLoadError ? (
@@ -1337,7 +1423,7 @@ export default function DMChatPage() {
                                 <span title={new Date(m.createdAt).toLocaleString("ja-JP")}>{formatClockTime(m.createdAt)}</span>
                               </div>
                             )}
-                            <ReactionBar reactions={reactions} onToggle={(emoji) => react(m.id, emoji)} showAddButton={false} />
+                            <ReactionBar reactions={reactions} onToggle={(emoji) => react(m.id, emoji)} />
                           </>
                         )}
                       </div>
@@ -1375,14 +1461,9 @@ export default function DMChatPage() {
             </div>
           </div>
         )}
-        {screenshotProtection && windowHidden && (
-          <div className="absolute inset-0 z-20 flex items-center justify-center bg-black/70 pointer-events-none">
-            <span className="text-white/90 text-sm font-bold px-4 py-2 rounded-full bg-black/50">非表示にしています</span>
-          </div>
-        )}
       </div>
 
-      <div className="chat-composer discord-chat-composer mobile-composer-shell relative">
+      <div className="chat-composer discord-chat-composer mobile-composer-shell relative" style={screenshotProtection && windowHidden ? { filter: "blur(10px)" } : undefined}>
         {isIncomingPending ? (
           <div className="text-sm text-muted px-2 py-3">承認するとメッセージを送信できます。</div>
         ) : (
@@ -1436,6 +1517,16 @@ export default function DMChatPage() {
           </>
         )}
       </div>
+
+      {/* 2026-11-26 1341 #6: 黒オーバーレイはメッセージ一覧の内側ではなく
+          ルート直下に置き、ヘッダー＋コンポーザー（入力中の下書き・添付サムネイル）
+          まで覆う。従来は一覧コンテナの内側だったため、ヘッダー（相手名・
+          アバター）とコンポーザーが隠れず、下書きが覗かれた。 */}
+      {screenshotProtection && windowHidden && (
+        <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/70 pointer-events-none">
+          <span className="text-white/90 text-sm font-bold px-4 py-2 rounded-full bg-black/50">非表示にしています</span>
+        </div>
+      )}
     </div>
   );
 }

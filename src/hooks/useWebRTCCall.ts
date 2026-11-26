@@ -429,6 +429,13 @@ export function useWebRTCCall() {
           await pc.setLocalDescription(answer);
           s.emit("call:signal", { callId, targetSocketId: fromSocketId, userId: myUserId, signal: { type: "answer", sdp: answer } });
         } else if (signal.type === "answer") {
+          // 2026-11-26 1341 #12 (Team C): glare で両側が PC を作り直した直後
+          // の古い answer は無視する。signalingState が stable の PC に
+          // answer を setRemoteDescription すると InvalidStateError になり、
+          // 下の catch が dropPeer＋トーストでピアごと切断してしまう。
+          // offer 分岐の !== "stable" ガード (:411) と同じ考え方。
+          // 安定済み＝既に有効なリモート記述があるため、この answer は陳腐。
+          if (pc.signalingState === "stable") return;
           await pc.setRemoteDescription(new RTCSessionDescription(signal.sdp));
           const pending = pendingCandidatesRef.current.get(fromSocketId) || [];
           for (const candidate of pending) {
@@ -606,6 +613,13 @@ export function useWebRTCCall() {
   ): Promise<boolean> => {
     if (!callIdRef.current) return false;
     screenTrackRef.current = screenTrack;
+    // 2026-11-26 1341 #14 (Team C): onended はトラック取得直後に設定する。
+    // 従来は再ネゴシエーション完了後 (:661) だったため、共有開始直後の短い
+    // 間にブラウザの「共有を停止」を押すとトラックだけ終わって共有中表示が
+    // 残った。ロールバック時 (renegotiated === 0) の screenTrack.stop() で
+    // onended が発火しても、stopScreenShare は ref が null 済みで無害
+    // (screenSharing はまだ true になっていない)。
+    screenTrack.onended = () => { stopScreenShare(); };
     setLocalScreenStream(new MediaStream([screenTrack]));
     cameraTrackRef.current = localStreamRef.current?.getVideoTracks()[0] || cameraTrackRef.current;
     // システム音声トラックが取れたら覚えておく（停止時に使う）。
@@ -658,7 +672,7 @@ export function useWebRTCCall() {
       setLocalScreenStream(null);
       return false;
     }
-    screenTrack.onended = () => { stopScreenShare(); };
+    // 2026-11-26 1341 #14: onended は関数冒頭 (トラック取得直後) で設定済み。
     setScreenSharing(true);
     // 2026-11-22 05:41 #16: 画面共有の開始を相手へ明示シグナルで送る
     // (相手は ontrack のトラック ID 推測ではなくこちらで表示を決める)。

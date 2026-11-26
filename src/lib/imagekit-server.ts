@@ -3,6 +3,7 @@
 // IMAGEKIT_PRIVATE_KEY はブラウザに漏れてはいけない秘密鍵のため、
 // Next.jsのAPI Route(サーバー側)からのみ使用する。
 import ImageKit from "imagekit";
+import { logger } from "@/lib/logger";
 
 // ここで即座に `new ImageKit(...)` すると、環境変数が無いときに
 // ImageKit SDK 自体が例外を投げ、Next.js のビルド(ページデータ収集)時に
@@ -25,4 +26,87 @@ export function getImageKit(): ImageKit {
 
   _imagekit = new ImageKit({ publicKey, privateKey, urlEndpoint });
   return _imagekit;
+}
+
+// ---------------------------------------------------------------------------
+// 2026-11-26 1341 #1 (Team C): ImageKit 添付ファイルの削除。
+// 背景: メッセージ行は imageUrl／images[] に公開 CDN URL だけを保存して
+// おり (prisma/schema.prisma の DirectMessage／GroupMessage)、ImageKit
+// の fileId を保存する列が無い。fileId を保存するには schema 変更＋
+// マイグレーションが必要なため、既存メッセージの削除は URL から fileId
+// を逆引きする方式を取る。アップロード API (imagekit SDK v5) は
+// deleteFile(fileId) のみで URL 指定の削除は無いため、listFiles で
+// 同じ filePath のファイルを探してから削除する。
+// 新規アップロードについては /api/upload が fileId も返すようになり、
+// 将来 fileId 列が追加されればこの逆引きを迂回できる。
+// ---------------------------------------------------------------------------
+
+/** 公開 CDN URL から ImageKit 内の filePath (例: "/dm/abc-123.jpg") を抜く。 */
+/** 自分の ImageKit エンドポイント配下でない URL・不正な URL は null。 */
+export function extractImageKitFilePath(url: string): string | null {
+  try {
+    const endpoint = process.env.IMAGEKIT_URL_ENDPOINT;
+    if (!endpoint) return null;
+    const clean = url.split("#")[0].split("?")[0];
+    const base = endpoint.replace(/\/$/, "");
+    if (!clean.startsWith(base + "/")) return null;
+    const filePath = clean.slice(base.length);
+    // filePath は "/dm/xxx.jpg" 形式。空・ディレクトリ指定は弾く。
+    if (!filePath || filePath.endsWith("/")) return null;
+    return filePath;
+  } catch {
+    return null;
+  }
+}
+
+/** fileId 指定で 1 件削除する。失敗時は false を返す (throw しない)。 */
+export async function deleteImageKitFile(fileId: string): Promise<boolean> {
+  try {
+    await getImageKit().deleteFile(fileId);
+    return true;
+  } catch (err) {
+    logger.warn("ImageKit deleteFile failed", { fileId, message: err instanceof Error ? err.message : String(err) });
+    return false;
+  }
+}
+
+/** 公開 URL 指定で 1 件削除する。fileId を listFiles で逆引きする。 */
+export async function deleteImageKitFileByUrl(url: string): Promise<boolean> {
+  const filePath = extractImageKitFilePath(url);
+  if (!filePath) return false;
+  const slash = filePath.lastIndexOf("/");
+  const folder = slash > 0 ? filePath.slice(0, slash) : "/";
+  const name = filePath.slice(slash + 1);
+  try {
+    const files = await getImageKit().listFiles({ path: folder, name, limit: 1 });
+    const match = (files as unknown as { fileId: string; filePath: string; url: string }[]).find(
+      (f) => f.filePath === filePath
+    );
+    if (!match) {
+      logger.warn("ImageKit delete: file not found for URL", { url, filePath });
+      return false;
+    }
+    return deleteImageKitFile(match.fileId);
+  } catch (err) {
+    logger.warn("ImageKit delete by URL failed", { url, message: err instanceof Error ? err.message : String(err) });
+    return false;
+  }
+}
+
+/**
+ * メッセージの添付 URL 群 (imageUrl + images[]) をまとめて削除する。
+ * 1 件でも失敗しても他は続行し、最後に件数を返す。throw しないため
+ * 呼び出し側 (メッセージ削除 API・期限切れ掃除) は DB 削除を止めない。
+ */
+export async function deleteImageKitAttachments(
+  urls: (string | null | undefined)[]
+): Promise<{ deleted: number; failed: number }> {
+  const targets = [...new Set(urls.filter((u): u is string => typeof u === "string" && u.length > 0))];
+  let deleted = 0;
+  let failed = 0;
+  for (const url of targets) {
+    if (await deleteImageKitFileByUrl(url)) deleted += 1;
+    else failed += 1;
+  }
+  return { deleted, failed };
 }

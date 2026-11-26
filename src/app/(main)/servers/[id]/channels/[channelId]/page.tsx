@@ -791,6 +791,16 @@ export default function ChannelPage() {
     : (server.members || []);
   const onlineMembers = memberListBase.filter((m: any) => !!memberPresence[m.userId]?.online && matchesMemberQuery(m));
   const offlineMembers = memberListBase.filter((m: any) => !memberPresence[m.userId]?.online && matchesMemberQuery(m));
+  // ロールなし（特別表示なし）のメンバーはオンライン／オフラインでまとめ、
+  // 2セクションの下に1つのグループとして出す（ユーザー要望 2026-11-26）。
+  // ヘッダーなし・名前順。オーナーは "owner" キーなので含まれない。
+  const noRoleMembers = [...onlineMembers, ...offlineMembers]
+    .filter((m: any) => memberGroupKey(m, server.ownerId) === "none")
+    .sort((a: any, b: any) =>
+      (a.user?.displayName || a.user?.username || "").localeCompare(b.user?.displayName || b.user?.username || "", "ja")
+    );
+  const onlineShownMembers = onlineMembers.filter((m: any) => memberGroupKey(m, server.ownerId) !== "none");
+  const offlineShownMembers = offlineMembers.filter((m: any) => memberGroupKey(m, server.ownerId) !== "none");
 
   return (
     <div className="discord-surface flex-1 flex overflow-hidden" onTouchStart={edgeSwipe.onTouchStart} onTouchMove={edgeSwipe.onTouchMove} onTouchEnd={edgeSwipe.onTouchEnd}>
@@ -993,6 +1003,7 @@ export default function ChannelPage() {
               <div className="text-xs text-muted mt-1">検索結果は最初の50件まで表示しています（{memberSearchMatchCount}件一致）</div>
             )}
           </div>
+          {onlineShownMembers.length > 0 && (
           <MemberSection
             title={`オンライン — ${memberQueryTrimmed ? onlineMembers.length : onlineCountAll}`}
             members={onlineMembers}
@@ -1013,7 +1024,10 @@ export default function ChannelPage() {
             unassignRole={unassignRole}
             ownerId={server.ownerId}
             meId={meId}
+            hideNoneGroup
           />
+          )}
+          {offlineShownMembers.length > 0 && (
           <MemberSection
             title={`オフライン — ${memberQueryTrimmed ? offlineMembers.length : Math.max(0, membersTotal - onlineCountAll)}`}
             members={offlineMembers}
@@ -1035,7 +1049,22 @@ export default function ChannelPage() {
             ownerId={server.ownerId}
             meId={meId}
             dimOffline
+            hideNoneGroup
           />
+          )}
+          {/* ロールなしのメンバーはオンライン／オフラインをまとめ、ヘッダーなしで出す。 */}
+          {noRoleMembers.length > 0 && (
+            <div className="space-y-0.5">
+              {noRoleMembers.map((m: any) => (
+                <MemberRow key={m.id} member={m} presence={memberPresence[m.userId]} activity={memberActivities?.[m.userId]?.[0]} activities={memberActivities?.[m.userId] || []} dimOffline
+                  canKick={canKick} canBan={canBan} canTimeout={canTimeout} canManageRoles={canManageRoles}
+                  myTopRolePosition={myTopRolePosition} serverRoles={server.roles} isFriend={friendIds?.has(m.userId)}
+                  kickMember={kickMember} banMember={banMember} timeoutMember={timeoutMember} clearTimeout={clearTimeout_}
+                  assignRole={assignRole} unassignRole={unassignRole}
+                  ownerId={server.ownerId} meId={meId} />
+              ))}
+            </div>
+          )}
           {/* 2026-11-24 日次 #4: メンバーは50件ずつ読み込む。 */}
           {!memberQueryTrimmed && membersTotal > (server.members?.length ?? 0) && (
             <div className="px-2 py-3">
@@ -1883,17 +1912,26 @@ function ChannelSettingsModal({ channel, serverId, onClose, onSaved }: any) {
   );
 }
 
+// ロールなし（特別表示なし）の判定を親と MemberSection で共有する。
+// @everyone（position 0・hoist なし）は全員が持つため topRoleOf が返すが、
+// グループキーは "none" になる。
+function topRoleOfMember(m: any) {
+  const roles = (m.roles || []) as any[];
+  if (roles.length === 0) return null;
+  return roles.reduce((top: any, r: any) => (r.position > top.position ? r : top), roles[0]);
+}
+function memberGroupKey(m: any, ownerId: string | null | undefined) {
+  if (m.userId === ownerId) return "owner";
+  const top = topRoleOfMember(m);
+  return top?.hoist ? `role:${top.id}` : "none";
+}
 function MemberSection({
   title, members, memberPresence, memberActivities, canKick, canBan, canTimeout, canManageRoles, myTopRolePosition, serverRoles, friendIds,
-  kickMember, banMember, timeoutMember, clearTimeout, assignRole, unassignRole, ownerId, meId, dimOffline = false,
+  kickMember, banMember, timeoutMember, clearTimeout, assignRole, unassignRole, ownerId, meId, dimOffline = false, hideNoneGroup = false,
 }: any) {
   // P2-4: ロール別グループ表示。オーナー → position の高いロール順 → ロール無し
   // (「メンバー」) の順に小見出しを出す。グループ内は渡された順序のまま。
-  const topRoleOf = (m: any) => {
-    const roles = (m.roles || []) as any[];
-    if (roles.length === 0) return null;
-    return roles.reduce((top: any, r: any) => (r.position > top.position ? r : top), roles[0]);
-  };
+  const topRoleOf = topRoleOfMember;
   const groups: { key: string; label: string; sortKey: number; color: string | null; members: any[] }[] = [];
   const groupByKey = new Map<string, (typeof groups)[number]>();
   for (const m of members) {
@@ -1901,12 +1939,12 @@ function MemberSection({
     const top = isOwner ? null : topRoleOf(m);
     // B-50: 別枠表示（hoist）がオンのロールだけが自分のグループを持つ。
     // オフのロールのメンバーは「メンバー」枠にまとめる（Discord と同じ）。
-    const key = isOwner ? "owner" : top?.hoist ? `role:${top.id}` : "none";
+    const key = memberGroupKey(m, ownerId);
     let g = groupByKey.get(key);
     if (!g) {
       g = {
         key,
-        label: isOwner ? "オーナー" : top ? top.name : "メンバー",
+        label: isOwner ? "オーナー" : top?.hoist ? top.name : "メンバー",
         sortKey: isOwner ? Number.POSITIVE_INFINITY : top ? top.position : -1,
         color: isOwner ? null : top?.color ?? null,
         members: [],
@@ -1936,7 +1974,7 @@ function MemberSection({
       <div className="member-section-title">{title}</div>
       <div className="space-y-0.5">
         {members.length === 0 && <div className="text-xs text-muted px-2 py-1">該当ユーザーはいません</div>}
-        {groups.map((g) => (
+        {groups.filter((g) => !(hideNoneGroup && g.key === "none")).map((g) => (
           <div key={g.key}>
             <div className="member-section-title !py-1" style={g.color ? { color: g.color } : undefined}>
               {g.label} — {g.members.length}
@@ -3414,7 +3452,7 @@ function TextChannelPanel({
                   </div>
                 )}
                 <AttachmentGrid urls={m.images} maxSize={360} />
-                <ReactionBar reactions={reactions} onToggle={(emoji) => react(m.id, emoji)} showAddButton={false} />
+                <ReactionBar reactions={reactions} onToggle={(emoji) => react(m.id, emoji)} />
                 {!isEditing && !m.isSystem && (
                   <div className="message-actions-bar" role="toolbar" aria-label="メッセージの操作" onClick={(e) => e.stopPropagation()}>
                     {/* N-11 (C班 2026-11-24): ツールバー直置きのクイックリアクション行（本家と同じく1タップで反応）。 */}
@@ -4907,7 +4945,7 @@ function VoiceChatSidebar({
                   </div>
                 )}
                 <AttachmentGrid urls={m.images} maxSize={280} />
-                <ReactionBar reactions={reactions} onToggle={(emoji) => react(m.id, emoji)} showAddButton={false} />
+                <ReactionBar reactions={reactions} onToggle={(emoji) => react(m.id, emoji)} />
                 {!isEditing && !m.isSystem && (
                   <div className="message-actions-bar" role="toolbar" aria-label="メッセージの操作" onClick={(e) => e.stopPropagation()}>
                     {/* N-11 (C班 2026-11-24): ツールバー直置きのクイックリアクション行（本家と同じく1タップで反応）。 */}

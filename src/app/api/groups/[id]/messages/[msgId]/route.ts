@@ -7,6 +7,7 @@ import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 import { dmCreateSchema } from "@/lib/validation";
 import { notExpiredWhere } from "@/lib/dmPrivacy";
 import { pushGroupMessageDeleted, pushGroupMessageEdited } from "@/lib/realtimeNotify";
+import { deleteImageKitAttachments } from "@/lib/imagekit-server";
 
 // D-P1-1: 送信・リアクション・既読と同じメンバー確認。キック／退出した
 // 元メンバーが自分の過去メッセージを書き換え・削除できないようにする。
@@ -97,6 +98,10 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
   if (await ensureNoBlockWithMembers(params.id, session.user.id)) return NextResponse.json({ error: "ブロック関係のため削除できません" }, { status: 403 });
 
   await prisma.groupMessage.delete({ where: { id: params.msgId } });
+  // 2026-11-26 1341 #1 (Team C): DM 削除と同じく ImageKit 側の添付も消す
+  // (imageUrl + images[]、ボイスは #voice 付き URL)。helper は throw せず
+  // 失敗をログに残すため、ここで失敗しても DB 削除・応答は止めない。
+  await deleteImageKitAttachments([msg.imageUrl, ...(msg.images ?? [])]);
   // メンバー全員の開いている画面からも即時消す。
   pushGroupMessageDeleted(params.id, params.msgId);
   return NextResponse.json({ ok: true });

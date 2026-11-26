@@ -109,15 +109,36 @@ export async function POST(req: Request, context: { params: Promise<{ userId: st
 }
 
 // 通話ログ一覧取得: DM 画面で通話履歴(不在着信 / 何分電話したか)を表示するために使う
-export async function GET(_req: Request, context: { params: Promise<{ userId: string }> }) {
+// 2026-11-26 1341 #5: `before=<ISO時刻>&beforeId=<id>` の複合カーソル付き
+// ページングを追加。メッセージ GET (/api/dm/[userId]) と同じ契約で、
+// before より前の 30 件を新しい順に返す。カーソル無しなら最新 30 件。
+export async function GET(req: Request, context: { params: Promise<{ userId: string }> }) {
   const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   const me = session.user.id;
   const other = params.userId;
+  const { searchParams } = new URL(req.url);
+  const beforeParam = searchParams.get("before");
+  const beforeDate =
+    beforeParam && !Number.isNaN(Date.parse(beforeParam)) ? new Date(beforeParam) : null;
+  const beforeIdParam = searchParams.get("beforeId");
   const logs = await prisma.dMCallLog.findMany({
-    where: { OR: [{ fromId: me, toId: other }, { fromId: other, toId: me }] },
-    orderBy: { startedAt: "desc" },
+    where: {
+      AND: [
+        { OR: [{ fromId: me, toId: other }, { fromId: other, toId: me }] },
+        // 複合カーソル (startedAt, id)。同一ミリ秒のログが複数あると
+        // startedAt だけでは境界が欠落するため、beforeId があれば第2キーにする。
+        ...(beforeDate
+          ? [
+              beforeIdParam
+                ? { OR: [{ startedAt: { lt: beforeDate } }, { startedAt: beforeDate, id: { lt: beforeIdParam } }] }
+                : { startedAt: { lt: beforeDate } },
+            ]
+          : []),
+      ],
+    },
+    orderBy: [{ startedAt: "desc" }, { id: "desc" }],
     take: 30,
     select: {
       id: true, fromId: true, toId: true, video: true, status: true,

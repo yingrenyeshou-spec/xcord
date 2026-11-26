@@ -4,6 +4,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { DISAPPEAR_SECONDS_OPTIONS } from "@/lib/dmPrivacy";
 import { pushGroupUpdated } from "@/lib/realtimeNotify";
+import { isRateLimited } from "@/lib/rateLimit";
 
 // GET /api/groups/[id]/privacy — 自分のこのグループでのプライバシー設定。
 // POST /api/groups/[id]/privacy { disappearSeconds?, screenshotProtection? } — 変更。
@@ -30,6 +31,12 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  // 2026-11-26 1341 #9: 連打で pushGroupUpdated が全員に撒かれ、全員の画面が
+  // mutateGroup で再取得するのを防ぐ。グループ設定 PATCH と同じ書き方で、
+  // ユーザー単位 10回/分まで。
+  if (isRateLimited(`group-privacy:${session.user.id}`, 10, 60_000)) {
+    return NextResponse.json({ error: "プライバシー設定の変更が多すぎます。しばらくしてからお試しください" }, { status: 429 });
+  }
   const body = await req.json().catch(() => ({}));
   const data: { disappearSeconds?: number; screenshotProtection?: boolean } = {};
   if (body.disappearSeconds !== undefined) {
