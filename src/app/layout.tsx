@@ -54,7 +54,7 @@ export const metadata: Metadata = {
 export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
-  maximumScale: 1,
+  // F-01 (2026-11-26): maximumScale を削除しピンチズームを許可する。
   viewportFit: "cover",
   themeColor: "#0b1018",
 };

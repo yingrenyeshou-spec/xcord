@@ -36,6 +36,14 @@ distanceTraveled: number;
 chestsOpened?: number;
 /** 開封した隠し宝箱の数（裏技 F2。未指定は 0。1試合1個まで）。 */
 secretChestsOpened?: number;
+/**
+ * パーティアシスト（1902 #3）：デュオ／スクワッドの味方ボットの
+ * キル数・与ダメージの合計。クエスト側（applyMatchToQuests）で
+ * アシスト対象のクエストにだけ加算する。未指定は 0 扱い。
+ */
+teammateKills?: number;
+/** パーティアシスト用の味方ボットの与ダメージ合計（上記と同じ扱い）。 */
+teammateDamageDealt?: number;
 }
 
 /** XP の内訳（2302 #8：本家の MATCH RECAP は獲得 XP を発生源別に分けて表示する）。 */
@@ -128,6 +136,10 @@ damageDealt: stats.damageDealt,
 placement: stats.placement,
 survivalTime: stats.survivalTime,
 distanceTraveled: stats.distanceTraveled,
+// パーティアシスト（1902 #3）：味方ボットのキル・ダメージは
+// アシスト対象のクエストにだけ加算される（fortniteQuests.ts）。
+teammateKills: stats.teammateKills ?? 0,
+teammateDamageDealt: stats.teammateDamageDealt ?? 0,
 });
 const questXp = completedQuests.reduce((n, q) => n + q.xp, 0);
 const xp = bd.total + chestXp + questXp;

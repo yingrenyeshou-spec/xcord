@@ -15940,7 +15940,10 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
       return;
     }
     const raw = res.data as { players?: { name: string; charId: CharacterId }[] };
-    const players = (res.players ?? raw.players ?? []).slice(0, 2);
+    // N-2606-NEW1: 2人に切り捨てない。全員分を specPlayers に入れる。
+    // 2位予想UIは 4人以上で表示される（本家通り）。players は
+    // fighterValidateReplayData により 2〜8人・各 name／charId 付きと検証済み。
+    const players = res.players ?? raw.players ?? [];
     setSpecPlayers(players);
     setSpecPredicted(null);
     setSpecPredictedSecond(null);
@@ -16416,6 +16419,37 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
           <p className="text-sm text-white/80">
             対戦コードを作って相手に送るか、もらったコードで参加します。対戦はサーバーで進行するので、どちらかが遅れても判定はズレません。
           </p>
+          {/* D-06 (2026-11-26 UI監査): 入口ボタン (コード作成・参加) をロビー上部にも置く。
+              旧: 開始バーはロビー最下部にしかなく、ステージ・キャラ21枚・ルール・アリーナformを
+              全部スクロールしないと辿り着けなかった。下部の開始バーは選択内容の確認用として残す。
+              sticky は使わない (S-SELECT-0: sticky bottom-0 だとキャラグリッドの下の行に被さり
+              クリックできなくなるため)。下部バーと同じ state / ハンドラを使う。 */}
+          <div className="flex flex-wrap items-center gap-2 rounded-2xl bg-slate-900/95 p-2.5 ring-1 ring-white/20">
+            <button
+              type="button"
+              onClick={() => { playOnlineSfx("confirm"); void handleCreate(); }}
+              disabled={busy || !connected}
+              className="game-btn-primary px-5 py-2.5 rounded-xl font-bold text-sm disabled:opacity-50"
+            >
+              {busy ? "作成中…" : READY_TO_FIGHT_LABEL}
+            </button>
+            <div className="flex min-w-[220px] flex-1 gap-2">
+              <input
+                value={joinCode}
+                onChange={(e) => setJoinCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 6))}
+                placeholder="コードを入力 (例: K7Q2XA)"
+                className="min-w-0 flex-1 rounded-xl border border-white/20 bg-white/10 px-3 py-2 text-sm text-white placeholder:text-white/40"
+              />
+              <button
+                type="button"
+                onClick={() => { playOnlineSfx("confirm"); void handleJoin(); }}
+                disabled={busy || !connected || !joinCode}
+                className="rounded-xl bg-white px-4 py-2 text-sm font-bold text-slate-900 disabled:opacity-50"
+              >
+                参加する
+              </button>
+            </div>
+          </div>
           {/* P0-H: 切断ペナルティの警告 / 利用停止の残り時間。 */}
           {/* O-GRIEF: 放置・自滅による利用停止のときは文言を変える。 */}
           {penalty && (penalty.warning || typeof penalty.suspendedUntil === "number") && (
@@ -17123,7 +17157,7 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
                   type="button"
                   onClick={handleQuickplay}
                   disabled={busy || !connected}
-                  className="game-btn-primary disabled:opacity-50"
+                  className="game-btn-primary px-5 py-2.5 rounded-xl font-bold text-sm disabled:opacity-50"
                 >
                   クイックプレイではじめる
                 </button>
@@ -17346,7 +17380,7 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
                 type="button"
                 onClick={() => { playOnlineSfx("confirm"); void handleCreate(); }}
                 disabled={busy || !connected}
-                className="game-btn-primary transition hover:brightness-110 active:scale-[0.99] disabled:opacity-50"
+                className="game-btn-primary px-5 py-2.5 rounded-xl font-bold text-sm transition hover:brightness-110 active:scale-[0.99] disabled:opacity-50"
               >
                 {busy ? "作成中…" : READY_TO_FIGHT_LABEL}
               </button>
@@ -17485,7 +17519,7 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
               type="button"
               onClick={() => { playOnlineSfx("confirm"); void handleCreateArena(); }}
               disabled={busy || !connected}
-              className="game-btn-primary mt-3 disabled:opacity-50"
+              className="game-btn-primary mt-3 px-5 py-2.5 rounded-xl font-bold text-sm disabled:opacity-50"
             >
               {busy ? "作成中…" : "専用部屋を作る"}
             </button>
@@ -18186,8 +18220,9 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
               {inputReplayUi.error && <p className="mt-1 text-[11px] text-amber-300">{inputReplayUi.error}</p>}
             </div>
           )}
-          {/* 上部バー: タイマー + ヘルプ (V-H15: 本家はタイマーが右上。中央チップは誤りだったため右寄せに直す) */}
-          <div className="flex items-center justify-end gap-2">
+          {/* 上部バー: タイマー + ヘルプ (V-H15: 本家はタイマーが右上。中央チップは誤りだったため右寄せに直す)
+              D-04 (2026-11-26 UI監査): flex-wrap で狭幅では2段に折り返す。 */}
+          <div className="flex flex-wrap items-center justify-end gap-2">
             <div className="flex items-center gap-2 rounded-xl bg-white/10 px-4 py-1.5">
               <span className="fg-font text-xl font-black text-white">{phase === "input-replay" && inputReplayUi ? formatTime(inputReplayUi.tick / 120) : hud ? formatTime(hud.time) : "0:00.00"}</span>
               <span className="text-[11px] text-white/60">{getStage(stateRef.current?.stageId || stageId).name}</span>
@@ -18340,67 +18375,6 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
                 </div>
               </>
             )}
-            {/* V-2417-NEW1: オンラインポーズメニュー (本家 Ultimate のポーズメニュー構成:
-                再開 / カメラ操作 / 技表 / コントローラー接続 / 試合をやめる。フレーム送りは
-                ローカル閲覧のみのためオンラインでは出さない)。
-                ポーズ中はサーバーがシミュレーションを止めているため画面は凍結している
-                (タイマーも進まない)。カメラ・技表はローカルUIのみで共有状態に影響しない。
-                再開と「試合をやめる」だけが共有状態を変える。「試合をやめる」は切断・放棄と
-                同じ結果処理 (相手の勝ち) になる。 */}
-            {phase === "fight" && pauseInfo && (
-              <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-3 bg-black/55 px-4">
-                <span className="text-xl font-black tracking-widest text-white">PAUSE</span>
-                <span className="text-center text-xs font-bold text-white/70">
-                  {pauseInfo.by === mySlot ? "あなたがポーズしました" : `${opponentName || "相手"}がポーズしました`}・タイマーは止まっています
-                  {pauseRemainSec != null && `（自動再開まで あと${pauseRemainSec}秒）`}
-                </span>
-                {pauseMenuTab === "main" ? (
-                  <div className="flex w-64 flex-col items-center gap-2">
-                    <button type="button" onClick={() => requestOnlineResume()} className="game-btn-primary w-full px-4 py-2 rounded-xl font-bold text-sm">
-                      再開
-                    </button>
-                    <button type="button" onClick={() => setPauseMenuTab("camera")} className="game-btn-ghost w-full px-4 py-2 rounded-xl font-bold text-sm">
-                      カメラ操作
-                    </button>
-                    <button type="button" onClick={() => { setShowMoves(true); setShowHelp(true); }} className="game-btn-ghost w-full px-4 py-2 rounded-xl font-bold text-sm">
-                      技表を見る
-                    </button>
-                    <button type="button" onClick={() => setShowHelp(true)} className="game-btn-ghost w-full px-4 py-2 rounded-xl font-bold text-sm">
-                      コントローラー接続{padName ? `：${padName}` : "（未接続）"}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (pauseQuitArmed) resetToLobby();
-                        else setPauseQuitArmed(true);
-                      }}
-                      className="w-full rounded-xl border border-red-400/50 bg-red-500/20 px-4 py-2 font-bold text-sm text-red-200 hover:bg-red-500/30"
-                    >
-                      {pauseQuitArmed ? "本当にやめますか？（もう一度押すと放棄）" : "試合をやめる"}
-                    </button>
-                    {pauseInfo.pausesLeft != null && (
-                      <span className="text-[11px] text-white/50">残りポーズ回数：{pauseInfo.pausesLeft}回</span>
-                    )}
-                  </div>
-                ) : (
-                  <div className="flex w-64 flex-col items-center gap-2">
-                    <div className="text-center text-xs font-bold text-white/70">止まった画面をズーム・移動できます（自分だけの表示）</div>
-                    <div className="flex gap-2">
-                      <button type="button" onClick={() => setPauseCam((c) => ({ ...c, zoom: Math.min(2, Math.round((c.zoom + 0.25) * 100) / 100) }))} className="game-btn-ghost px-4 py-2 rounded-xl font-bold text-sm">＋ ズーム</button>
-                      <button type="button" onClick={() => setPauseCam((c) => ({ ...c, zoom: Math.max(1, Math.round((c.zoom - 0.25) * 100) / 100) }))} className="game-btn-ghost px-4 py-2 rounded-xl font-bold text-sm">－ ズーム</button>
-                    </div>
-                    <div className="flex gap-2">
-                      <button type="button" aria-label="上へ" onClick={() => setPauseCam((c) => ({ ...c, dy: c.dy - 40 }))} className="game-btn-ghost px-4 py-2 rounded-xl font-bold text-sm">↑</button>
-                      <button type="button" aria-label="左へ" onClick={() => setPauseCam((c) => ({ ...c, dx: c.dx - 40 }))} className="game-btn-ghost px-4 py-2 rounded-xl font-bold text-sm">←</button>
-                      <button type="button" aria-label="下へ" onClick={() => setPauseCam((c) => ({ ...c, dy: c.dy + 40 }))} className="game-btn-ghost px-4 py-2 rounded-xl font-bold text-sm">↓</button>
-                      <button type="button" aria-label="右へ" onClick={() => setPauseCam((c) => ({ ...c, dx: c.dx + 40 }))} className="game-btn-ghost px-4 py-2 rounded-xl font-bold text-sm">→</button>
-                    </div>
-                    <button type="button" onClick={() => setPauseCam({ zoom: 1, dx: 0, dy: 0 })} className="game-btn-ghost w-full px-4 py-2 rounded-xl font-bold text-sm">リセット</button>
-                    <button type="button" onClick={() => setPauseMenuTab("main")} className="game-btn-primary w-full px-4 py-2 rounded-xl font-bold text-sm">戻る</button>
-                  </div>
-                )}
-              </div>
-            )}
             {/* V-H24: ストック数ポップアップ (1v1・ストック制でストックを失った直後に残りストック数を表示。本家は "foowish" 効果音付きだが、専用音がないため表示のみ)。 */}
             {phase === "fight" && hud?.ko && hud.ko.age < 1.2 && (hud.staminaHp ?? 0) === 0 && ((hud.players[hud.ko.loser - 1]?.stocks ?? 0) >= 1) && (
               <div className="pointer-events-none absolute inset-x-0 top-1/3 z-10 flex justify-center">
@@ -18411,6 +18385,72 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
               </div>
             )}
           </div>
+
+
+            {/* V-2417-NEW1: オンラインポーズメニュー (本家 Ultimate のポーズメニュー構成:
+                再開 / カメラ操作 / 技表 / コントローラー接続 / 試合をやめる。フレーム送りは
+                ローカル閲覧のみのためオンラインでは出さない)。
+                ポーズ中はサーバーがシミュレーションを止めているため画面は凍結している
+                (タイマーも進まない)。カメラ・技表はローカルUIのみで共有状態に影響しない。
+                再開と「試合をやめる」だけが共有状態を変える。「試合をやめる」は切断・放棄と
+                同じ結果処理 (相手の勝ち) になる。 */}
+          {/* D-01 (2026-11-26 UI監査): ポーズメニューを16:9キャンバス枠の外の通常フローに出す (モーダル化)。
+              旧: キャンバスコンテナ内の absolute inset-0 (overflow-hidden の枠内で切れていた)。 */}
+          {phase === "fight" && pauseInfo && (
+            <div className="relative z-20 mt-3 rounded-2xl bg-slate-900/95 p-4 ring-1 ring-white/15 flex flex-col items-center justify-center gap-3">
+              <span className="text-xl font-black tracking-widest text-white">PAUSE</span>
+              <span className="text-center text-xs font-bold text-white/70">
+                {pauseInfo.by === mySlot ? "あなたがポーズしました" : `${opponentName || "相手"}がポーズしました`}・タイマーは止まっています
+                {pauseRemainSec != null && `（自動再開まで あと${pauseRemainSec}秒）`}
+              </span>
+              {pauseMenuTab === "main" ? (
+                <div className="flex w-64 flex-col items-center gap-2">
+                  <button type="button" onClick={() => requestOnlineResume()} className="game-btn-primary w-full px-4 py-2 rounded-xl font-bold text-sm">
+                    再開
+                  </button>
+                  <button type="button" onClick={() => setPauseMenuTab("camera")} className="game-btn-ghost w-full px-4 py-2 rounded-xl font-bold text-sm">
+                    カメラ操作
+                  </button>
+                  <button type="button" onClick={() => { setShowMoves(true); setShowHelp(true); }} className="game-btn-ghost w-full px-4 py-2 rounded-xl font-bold text-sm">
+                    技表を見る
+                  </button>
+                  <button type="button" onClick={() => setShowHelp(true)} className="game-btn-ghost w-full px-4 py-2 rounded-xl font-bold text-sm">
+                    コントローラー接続{padName ? `：${padName}` : "（未接続）"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (pauseQuitArmed) resetToLobby();
+                      else setPauseQuitArmed(true);
+                    }}
+                    className="w-full rounded-xl border border-red-400/50 bg-red-500/20 px-4 py-2 font-bold text-sm text-red-200 hover:bg-red-500/30"
+                  >
+                    {pauseQuitArmed ? "本当にやめますか？（もう一度押すと放棄）" : "試合をやめる"}
+                  </button>
+                  {pauseInfo.pausesLeft != null && (
+                    <span className="text-[11px] text-white/50">残りポーズ回数：{pauseInfo.pausesLeft}回</span>
+                  )}
+                </div>
+              ) : (
+                <div className="flex w-64 flex-col items-center gap-2">
+                  <div className="text-center text-xs font-bold text-white/70">止まった画面をズーム・移動できます（自分だけの表示）</div>
+                  <div className="flex gap-2">
+                    <button type="button" onClick={() => setPauseCam((c) => ({ ...c, zoom: Math.min(2, Math.round((c.zoom + 0.25) * 100) / 100) }))} className="game-btn-ghost px-4 py-2 rounded-xl font-bold text-sm">＋ ズーム</button>
+                    <button type="button" onClick={() => setPauseCam((c) => ({ ...c, zoom: Math.max(1, Math.round((c.zoom - 0.25) * 100) / 100) }))} className="game-btn-ghost px-4 py-2 rounded-xl font-bold text-sm">－ ズーム</button>
+                  </div>
+                  <div className="flex gap-2">
+                    <button type="button" aria-label="上へ" onClick={() => setPauseCam((c) => ({ ...c, dy: c.dy - 40 }))} className="game-btn-ghost px-4 py-2 rounded-xl font-bold text-sm">↑</button>
+                    <button type="button" aria-label="左へ" onClick={() => setPauseCam((c) => ({ ...c, dx: c.dx - 40 }))} className="game-btn-ghost px-4 py-2 rounded-xl font-bold text-sm">←</button>
+                    <button type="button" aria-label="下へ" onClick={() => setPauseCam((c) => ({ ...c, dy: c.dy + 40 }))} className="game-btn-ghost px-4 py-2 rounded-xl font-bold text-sm">↓</button>
+                    <button type="button" aria-label="右へ" onClick={() => setPauseCam((c) => ({ ...c, dx: c.dx + 40 }))} className="game-btn-ghost px-4 py-2 rounded-xl font-bold text-sm">→</button>
+                  </div>
+                  <button type="button" onClick={() => setPauseCam({ zoom: 1, dx: 0, dy: 0 })} className="game-btn-ghost w-full px-4 py-2 rounded-xl font-bold text-sm">リセット</button>
+                  <button type="button" onClick={() => setPauseMenuTab("main")} className="game-btn-primary w-full px-4 py-2 rounded-xl font-bold text-sm">戻る</button>
+                </div>
+              )}
+            </div>
+          )}
+
 
 
           {/* HUD (本家通り画面下部: %・ストックは画面の下。操作方法の凡例はヘルプモーダルへ移した) */}

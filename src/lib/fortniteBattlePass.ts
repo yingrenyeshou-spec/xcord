@@ -43,6 +43,11 @@ import {
 } from "./fortniteCosmetics";
 import { addVCoins } from "./fortniteCurrency";
 import { getEmoteById, setEquippedEmote, unlockEmote } from "./fortniteEmotes";
+import {
+  LOBBY_BGM_TRACKS,
+  setLobbyBgmTrackId,
+  unlockLobbyBgmTrack,
+} from "./fortniteAudio";
 
 /** バトルパスのティア総数。 */
 export const BP_TIERS = 20;
@@ -66,8 +71,8 @@ export const BP_TIERS_PER_PAGE = 5;
 
 const BP_KEY = "xcord:fortnite:battlepass";
 
-/** バトルパス報酬の種類。シーズン1のティア表は skin / vcoins のみを使うが、将来のシーズンで emote / glider / pickaxe / contrail / spray 報酬を置ける形にしてある。 */
-export type BattlePassRewardType = "skin" | "vcoins" | "emote" | "glider" | "pickaxe" | "contrail" | "spray";
+/** バトルパス報酬の種類。シーズン1のティア表は skin / vcoins のみを使うが、将来のシーズンで emote / glider / pickaxe / contrail / spray 報酬を置ける形にしてある。music（ロビーBGM）は1902 #2でボーナス報酬に使う。 */
+export type BattlePassRewardType = "skin" | "vcoins" | "emote" | "glider" | "pickaxe" | "contrail" | "spray" | "music";
 
 export interface BattlePassReward {
   tier: number;
@@ -78,6 +83,8 @@ export interface BattlePassReward {
   pickaxeId?: string;
   contrailId?: string;
   sprayId?: string;
+  /** ロビーBGMトラック id（type === "music" のとき）。 */
+  bgmTrackId?: string;
   amount?: number;
   label: string;
   /** 所属ページ（2302 #1：1〜4）。 */
@@ -194,6 +201,8 @@ export interface BattlePassBonusReward {
   pickaxeId?: string;
   contrailId?: string;
   sprayId?: string;
+  /** ロビーBGMトラック id（type === "music" のとき）。 */
+  bgmTrackId?: string;
   label: string;
   /** 受け取りに必要なバトルスター（2）。 */
   starCost: number;
@@ -204,6 +213,10 @@ function bonusLabel(
   id: string,
 ): string {
   switch (type) {
+    case "music": {
+      const track = LOBBY_BGM_TRACKS.find((t) => t.id === id);
+      return track ? `♪ ${track.name}（ロビー音楽）` : id;
+    }
     case "skin":
       return getSkinById(id)?.name ?? id;
     case "emote":
@@ -225,6 +238,7 @@ function bonusLabel(
  * ボーナス報酬表（0902 #7：追加スタイル等 8個。メイン報酬と被らない
  * カタログ品を使う。スキン2・グライダー1・ツルハシ1・エモート2・
  * コントレイル1・スプレー1）。
+ * 1902 #2：ロビーBGM 2曲（bonus-9・bonus-10）を追加。計10個。
  */
 export function getBonusRewards(): BattlePassBonusReward[] {
   const defs: { id: string; type: BattlePassRewardType; itemId: string }[] = [
@@ -236,6 +250,8 @@ export function getBonusRewards(): BattlePassBonusReward[] {
     { id: "bonus-6", type: "emote", itemId: "robot" },
     { id: "bonus-7", type: "contrail", itemId: "contrail-rainbow" },
     { id: "bonus-8", type: "spray", itemId: "spray-crown" },
+    { id: "bonus-9", type: "music", itemId: "victory-march" },
+    { id: "bonus-10", type: "music", itemId: "starlight-waltz" },
   ];
   return defs.map((d) => {
     const reward: BattlePassBonusReward = {
@@ -250,6 +266,7 @@ export function getBonusRewards(): BattlePassBonusReward[] {
     if (d.type === "pickaxe") reward.pickaxeId = d.itemId;
     if (d.type === "contrail") reward.contrailId = d.itemId;
     if (d.type === "spray") reward.sprayId = d.itemId;
+    if (d.type === "music") reward.bgmTrackId = d.itemId;
     return reward;
   });
 }
@@ -609,6 +626,9 @@ function grantRewardItem(
     unlockContrail(reward.contrailId);
   } else if (reward.type === "spray" && reward.sprayId) {
     unlockSpray(reward.sprayId);
+  } else if (reward.type === "music" && reward.bgmTrackId) {
+    // ロビーBGM（1902 #2）：アンロック制のため unlock 経由で付与する。
+    return unlockLobbyBgmTrack(reward.bgmTrackId);
   } else {
     return false;
   }
@@ -640,6 +660,9 @@ export function equipBattlePassReward(
   }
   if (reward.type === "spray" && reward.sprayId) {
     return setEquippedSpray(reward.sprayId);
+  }
+  if (reward.type === "music" && reward.bgmTrackId) {
+    return setLobbyBgmTrackId(reward.bgmTrackId);
   }
   return false;
 }

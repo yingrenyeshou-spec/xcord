@@ -2,9 +2,10 @@
 // GamesHub から開かれ、ローカル / オンライン / トレーニングを選ぶ。
 // 見た目は globals.css の .game-shell + .game-btn-primary + .game-chip と
 // Tailwind だけで組む (.fg-font 等は FighterGame / FighterOnline 内の
-// <style> にしかないため使わない)。キャラの顔画像は読み込まない
-// (20キャラ分を読み込むと重くなるため)。
+// <style> にしかないため使わない)。
 import { ArrowLeft, Gamepad2, Swords, Wifi, Dumbbell, Users } from "lucide-react";
+// D-07 (2026-11-26 UI監査): キービジュアルは ./FighterKeyVisual (既存の公式レンダー6キャラを遅延読み込み)。
+import { FighterKeyVisualStrip, FIGHTER_TITLE_KEY_CHARS } from "./FighterKeyVisual";
 
 export type FighterTitleMode = "local" | "online" | "training";
 
@@ -59,9 +60,19 @@ export default function FighterTitleScreen({ onSelect, onBack }: FighterTitleScr
     <div className="game-shell rounded-3xl ring-1 ring-white/15 p-4 sm:p-6 game-pop">
       <div className="text-center space-y-2 pt-2 pb-5">
         <div className="flex items-center justify-center gap-2 text-red-400">
-          <Swords size={28} />
+          <Swords size={28} className="craft-float-soft" />
         </div>
-        <h2 className="font-black tracking-wide text-white text-3xl sm:text-4xl">スマッシュ対戦</h2>
+        {/* D-07 (2026-11-26 UI監査): キービジュアル。旧: 文字＋単色カードのみでキャラ絵が一切なかった。
+            既存の公式レンダー (public/fighter-renders/) を6キャラだけ遅延読み込みする。 */}
+        <FighterKeyVisualStrip chars={FIGHTER_TITLE_KEY_CHARS} size={64} />
+        {/* B班: タイトル文字が1文字ずつ弾んで現れる + きらめくグラデーション */}
+        <h2 className="craft-title-shimmer font-black tracking-wide text-3xl sm:text-4xl" aria-label="スマッシュ対戦">
+          {"スマッシュ対戦".split("").map((ch, i) => (
+            <span key={i} className="craft-title-letter" style={{ animationDelay: `${i * 60}ms` }} aria-hidden="true">
+              {ch}
+            </span>
+          ))}
+        </h2>
         <p className="text-sm text-white/70">20人のファイターが大乱闘！ まずはモードを選ぼう</p>
         <p className="text-xs text-white/50 inline-flex items-center gap-1">
           <Users size={12} /> 20キャラ・9ステージ
@@ -76,9 +87,9 @@ export default function FighterTitleScreen({ onSelect, onBack }: FighterTitleScr
               key={m.mode}
               type="button"
               onClick={() => onSelect(m.mode)}
-              className={`game-chip rounded-2xl p-4 text-left space-y-3 transition-all duration-200 hover:-translate-y-0.5 active:scale-[0.98] ${m.ring}`}
+              className={`game-chip group rounded-2xl p-4 text-left space-y-3 transition-all duration-200 hover:-translate-y-0.5 active:scale-[0.98] ${m.ring}`}
             >
-              <span className={`w-12 h-12 rounded-2xl ${m.iconWrap} flex items-center justify-center`}>
+              <span className={`craft-tile-icon w-12 h-12 rounded-2xl ${m.iconWrap} flex items-center justify-center`}>
                 <Icon size={26} />
               </span>
               <span className="block">

@@ -4,7 +4,11 @@
 // 曲は原曲音源 (.b64) で鳴らす。譜面は src/lib/rhythmCharts.ts で
 // BPM と曲長から自動生成する。
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowLeft, Bluetooth, Check, ChevronRight, Clock, Music, Pause, Play, RotateCcw, Search, Square, Trophy } from "lucide-react";
+import { useFullscreen } from "@/lib/useFullscreen";
+import FullscreenButton from "@/components/FullscreenButton";
+import { ArrowLeft, Bluetooth, Check, ChevronRight, Clock, Crown, Gem, Medal, Music, Pause, Play, RotateCcw, Search, Square, Star, Trophy, type LucideIcon } from "lucide-react";
+// サイトの工夫ラウンド B班 (2026-11-26 再開): リザルトの紙吹雪・カウントアップ・新記録バッジ。
+import { Confetti, CountUp, NewBestBadge } from "./CraftBits";
 import {
   APPROACH_MS,
   CHORUS_PREVIEW_SEC,
@@ -65,6 +69,7 @@ import {
   type BluetoothDetectResult,
 } from "@/lib/rhythmLatency";
 import { reportGameResult } from "@/lib/gameStats";
+import { scoreGapText, TIER_ICONS, tierForGame, type TierId } from "@/lib/rankTiers";
 import {
   formatLaneKey,
   loadRhythmLaneKeys,
@@ -218,16 +223,63 @@ export interface RhythmVersusHooks {
   sabotage?: RhythmVersusSabotage | null;
 }
 
-/** 結果画面に自分の全体順位を出す（B班案1）。API は Leaderboard と同じもの。 */
+/** 前回（前回の結果画面時点）の順位より上がったか。 */
+export function detectRankUp(prevRank: number | null, rank: number): boolean {
+  return prevRank !== null && rank < prevRank;
+}
+
+/** 1つ上の順位の人のベストスコア（上位20件の entries に無ければ null）。 */
+export function aboveBestScore(
+  entries: { rank: number; bestScore: number | null }[],
+  rank: number,
+): number | null {
+  if (rank <= 1) return null;
+  const above = entries.find((e) => e.rank === rank - 1);
+  return above && typeof above.bestScore === "number" ? above.bestScore : null;
+}
+
+/** TierId → lucide アイコン（絵文字禁止。対応表は rankTiers.ts の TIER_ICONS）。 */
+const TIER_ICON_COMPONENTS = { Medal, Crown, Gem, Trophy, Star } as const;
+export function tierIconForId(id: TierId): LucideIcon {
+  return TIER_ICON_COMPONENTS[TIER_ICONS[id]];
+}
+
+/** 前回の結果画面時点の順位（順位アップ判定用。localStorage）。 */
+const RHYTHM_PREV_RANK_KEY = "xcord:rhythm:prev-rank:v1";
+
+/** 結果画面に自分の全体順位を出す（B班案1）。API は Leaderboard と同じもの。
+ * Team C（ランキング工夫）：ティアバッジ・1つ上の順位との差・順位アップの
+ * お祝いを追加。ティア・差分テキストは rankTiers.ts の契約関数を使う。 */
 function MyRhythmRank() {
   const [rank, setRank] = useState<number | null>(null);
+  const [bestScore, setBestScore] = useState<number | null>(null);
+  const [aboveBest, setAboveBest] = useState<number | null>(null);
+  const [rankUp, setRankUp] = useState(false);
+  const [prevRank, setPrevRank] = useState<number | null>(null);
   const [loaded, setLoaded] = useState(false);
   useEffect(() => {
     let alive = true;
     fetch("/api/games/leaderboard?game=rhythm&period=all")
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => {
-        if (alive && d && d.me) setRank(typeof d.me.rank === "number" ? d.me.rank : null);
+        if (!alive || !d || !d.me) return;
+        const r = typeof d.me.rank === "number" ? d.me.rank : null;
+        if (r === null) return;
+        const best = typeof d.me.bestScore === "number" ? d.me.bestScore : null;
+        const entries = Array.isArray(d.entries) ? d.entries : [];
+        let prev: number | null = null;
+        try {
+          const raw = window.localStorage.getItem(RHYTHM_PREV_RANK_KEY);
+          prev = raw !== null && Number.isFinite(Number(raw)) ? Number(raw) : null;
+          window.localStorage.setItem(RHYTHM_PREV_RANK_KEY, String(r));
+        } catch {
+          /* 読めなくても順位表示は出す */
+        }
+        setRank(r);
+        setBestScore(best);
+        setAboveBest(aboveBestScore(entries, r));
+        setRankUp(detectRankUp(prev, r));
+        setPrevRank(prev);
       })
       .catch(() => {})
       .finally(() => {
@@ -238,14 +290,44 @@ function MyRhythmRank() {
     };
   }, []);
   if (!loaded) return null;
+  const tier = rank !== null && bestScore !== null ? tierForGame("rhythm", { bestScore }) : null;
+  const gap = rank !== null && bestScore !== null ? scoreGapText("rhythm", bestScore, aboveBest) : null;
+  const TierIcon = tier ? tierIconForId(tier.id) : Trophy;
   return (
     <div className="mb-4 flex flex-wrap items-center justify-center gap-2 rounded-xl border border-app bg-white/5 px-4 py-2 text-sm">
       <Trophy size={16} className="text-amber-300" />
       {rank ? (
-        <span>
-          あなたの順位：<span className="font-black text-amber-300">{rank}位</span>
-          <span className="text-muted">（最高精度順）</span>
-        </span>
+        <>
+          <span>
+            あなたの順位：
+            <span
+              className="font-black text-amber-300"
+              style={rankUp ? { animation: "heartPop .6s ease both", display: "inline-block" } : undefined}
+            >
+              {rank}位
+            </span>
+            <span className="text-muted">（最高精度順）</span>
+          </span>
+          {tier && (
+            <span
+              className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-black"
+              style={{ color: tier.color, background: tier.bg }}
+            >
+              <TierIcon size={13} />
+              {tier.label}
+            </span>
+          )}
+          {gap && (
+            <span className="text-muted">
+              {gap}で{rank - 1}位
+            </span>
+          )}
+          {rankUp && prevRank !== null && (
+            <span className="font-black text-emerald-300" style={{ animation: "heartPop .6s ease both" }}>
+              順位アップ！{prevRank}位→{rank}位
+            </span>
+          )}
+        </>
       ) : (
         <span className="text-muted">まだランキングに記録がありません</span>
       )}
@@ -293,6 +375,10 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
    * localStorage に保存して次回も使う。判定はレーン番号だけ見るため、
    * キーの読み取り (下のキーボード処理) だけがこの表を参照する。 */
   const [laneKeys, setLaneKeys] = useState<string[]>(() => loadRhythmLaneKeys(LANE_KEYS));
+  /** フルスクリーン（Fキーは既定レーンキー D/F/G/H/J に含まれるため無効・ボタンだけ）。
+   * ユーザーがレーンキーを変えても F を割り当て直せるので、Fキー切替は常に付けない。 */
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const { isFullscreen, isSupported, toggle } = useFullscreen(rootRef, { enableFKey: false });
   /** キー割り当て変更中のレーン (null = 変更中でない)。 */
   const [capturingLane, setCapturingLane] = useState<number | null>(null);
   const capturingLaneRef = useRef<number | null>(null);
@@ -2456,7 +2542,7 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
           <div className="mb-1 text-xs font-bold tracking-widest text-muted">リザルト</div>
           <div className="mb-1 truncate text-lg font-black">{song.title}</div>
           <div className="mb-4 text-3xl font-black tabular-nums">
-            {result.score.toLocaleString()}
+            <CountUp value={result.score} format={(v) => v.toLocaleString()} />
           </div>
           <div className="mb-4 text-sm text-muted">
             精度 {(result.accuracy * 100).toFixed(2)}% ・ 最大コンボ {result.maxCombo} ・
@@ -2474,7 +2560,9 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
     const rankColor =
       result.rank === "S" ? "#fbbf24" : result.rank === "A" ? "#f87171" : result.rank === "B" ? "#38bdf8" : "#94a3b8";
     return (
-      <div className="mx-auto max-w-md text-center">
+      <div className="relative mx-auto max-w-md overflow-hidden text-center">
+        {/* B班: Sランク / ALL PERFECT / FULL COMBO / 新記録のときだけ紙吹雪 (1回だけ落下)。 */}
+        {(result.allPerfect || result.fullCombo || result.rank === "S" || result.isNewBest) && <Confetti />}
         <div className="mb-1 text-xs font-bold tracking-widest text-muted">リザルト</div>
         <div className="mb-1 truncate text-lg font-black">{song.title}</div>
         <div className="mb-4 text-xs text-muted">
@@ -2506,10 +2594,16 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
         {result.fullCombo && !result.allPerfect && (
           <div className="mb-2 text-xs font-bold text-white/60">{RHYTHM_FULLCOMBO_HINT}</div>
         )}
-        <div className="mb-1 text-3xl font-black tabular-nums">{result.score.toLocaleString()}</div>
+        <div className="mb-1 text-3xl font-black tabular-nums">
+          <CountUp value={result.score} format={(v) => v.toLocaleString()} />
+        </div>
         <div className="mb-4 text-sm text-muted">
           精度 {(result.accuracy * 100).toFixed(2)}% ・ 最大コンボ {result.maxCombo} ・ 判定 {total}回
-          {result.isNewBest && <span className="ml-2 font-black text-amber-300">NEW RECORD!</span>}
+          {result.isNewBest && (
+            <span className="ml-2">
+              <NewBestBadge>NEW RECORD!</NewBestBadge>
+            </span>
+          )}
         </div>
         {result.bestCombo > 0 && (
           <div className="mb-4 text-sm">
@@ -2593,7 +2687,7 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
 
   // ---- プレイ中 / ポーズ ----
   return (
-    <div className="mx-auto max-w-[520px]">
+    <div ref={rootRef} className="relative mx-auto max-w-[520px]">
       <div className="mb-2 flex items-center gap-2">
         <div className="min-w-0 flex-1">
           <div className="truncate text-sm font-black">{song?.title ?? ""}</div>
@@ -2603,21 +2697,27 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
           </div>
         </div>
         <div className="text-right">
-          <div className="text-lg font-black tabular-nums leading-none">
+          <div className="text-2xl font-black tabular-nums leading-none">
             {hud.score.toLocaleString()}
           </div>
-          <div className="mt-0.5 text-[10px] text-muted">SCORE</div>
+          <div className="mt-0.5 text-xs text-muted">SCORE</div>
         </div>
         {phase === "playing" && (
           <button
             type="button"
             onClick={pauseGame}
-            className="grid h-9 w-9 place-items-center rounded-full border border-app bg-white/5 hover:bg-white/10"
+            className="grid h-11 w-11 place-items-center rounded-full border border-app bg-white/5 hover:bg-white/10"
             aria-label="ポーズ"
           >
-            <Pause size={16} />
+            <Pause size={20} />
           </button>
         )}
+        <FullscreenButton
+          isFullscreen={isFullscreen}
+          isSupported={isSupported}
+          onToggle={toggle}
+          style={{ borderRadius: 999 }}
+        />
       </div>
 
       {/* コンボ (高さ固定 h-10: コンボの出し入れでフィールドが上下に

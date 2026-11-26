@@ -8,10 +8,13 @@ import {
   formatResetCountdown,
   getActiveQuests,
   getAllWeeklyQuests,
+  getPartyAssistQuestId,
   getQuestResetInfo,
-  getSeasonInfo,
+  setPartyAssistQuestId,
   type QuestDef,
 } from "@/lib/fortniteQuests";
+// シーズン表示（1902 #1）：クエスト画面のシーズン文にも名前・テーマを付ける。
+import { getSeasonDisplay, type FortniteSeasonDisplay } from "@/lib/fortniteSeason";
 
 interface QuestRow {
   def: QuestDef;
@@ -23,9 +26,18 @@ interface QuestRow {
 function QuestCard({
   q,
   onClaim,
+  isAssist,
+  onSetAssist,
+  onClearAssist,
 }: {
   q: QuestRow;
   onClaim: (id: string) => void;
+  /** パーティアシストに指定中かどうか（1902 #3）。 */
+  isAssist: boolean;
+  /** このクエストをパーティアシストに指定する。 */
+  onSetAssist: (id: string) => void;
+  /** パーティアシストの指定を解除する。 */
+  onClearAssist: () => void;
 }): React.JSX.Element {
   const pct = Math.min(100, Math.max(0, (q.progress / q.def.target) * 100));
   return (
@@ -68,6 +80,51 @@ function QuestCard({
       <div style={{ fontSize: 13, color: "#b9c0d0", marginBottom: 8 }}>
         {q.progress} / {q.def.target}
       </div>
+      {/* パーティアシスト（1902 #3）：1件だけ指定でき、指定したクエストは
+          デュオ／スクワッドの味方ボットのキル・ダメージも進捗に数える。
+          達成済み・受取済みのクエストはもう進まないため指定できない。 */}
+      {isAssist ? (
+        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+          <span style={{ color: "#7ee2ff", fontWeight: "bold", fontSize: 13 }}>
+            🤝 パーティアシスト中
+          </span>
+          <button
+            type="button"
+            data-testid={`fortnite-quest-assist-clear-${q.def.id}`}
+            onClick={onClearAssist}
+            style={{
+              padding: "4px 12px",
+              borderRadius: 999,
+              border: "1px solid rgba(255,255,255,0.4)",
+              background: "transparent",
+              color: "#fff",
+              fontSize: 12,
+              cursor: "pointer",
+            }}
+          >
+            解除する
+          </button>
+        </div>
+      ) : !q.done && !q.claimed ? (
+        <button
+          type="button"
+          data-testid={`fortnite-quest-assist-${q.def.id}`}
+          onClick={() => onSetAssist(q.def.id)}
+          style={{
+            padding: "6px 0",
+            width: "100%",
+            borderRadius: 8,
+            border: "1px solid #7ee2ff",
+            background: "transparent",
+            color: "#7ee2ff",
+            fontSize: 13,
+            fontWeight: "bold",
+            cursor: "pointer",
+          }}
+        >
+          🤝 パーティアシストに指定
+        </button>
+      ) : null}
       {q.claimed ? (
         <div style={{ color: "#4caf50", fontWeight: "bold" }}>受取済み</div>
       ) : q.done ? (
@@ -102,13 +159,20 @@ export default function FortniteQuests(): React.JSX.Element {
   const [weeklyWeeks, setWeeklyWeeks] = useState<
     { weekKey: number; weekLabel: string; isCurrentWeek: boolean; quests: QuestDef[] }[]
   >([]);
-  const [season, setSeason] = useState(() => getSeasonInfo());
+  const [season, setSeason] = useState<FortniteSeasonDisplay>(() =>
+    getSeasonDisplay(),
+  );
+  /** パーティアシストに指定中のクエスト id（1902 #3）。未指定は null。 */
+  const [assistId, setAssistId] = useState<string | null>(() =>
+    getPartyAssistQuestId(),
+  );
 
   const refresh = useCallback(() => {
     setQuests(getActiveQuests());
     setResetInfo(getQuestResetInfo());
     setWeeklyWeeks(getAllWeeklyQuests());
-    setSeason(getSeasonInfo());
+    setSeason(getSeasonDisplay());
+    setAssistId(getPartyAssistQuestId());
   }, []);
 
   useEffect(() => {
@@ -127,6 +191,23 @@ export default function FortniteQuests(): React.JSX.Element {
     } else {
       setMessage("受け取れませんでした");
     }
+    refresh();
+  };
+
+  /** パーティアシストの指定（1902 #3）。1件だけ指定できる。 */
+  const handleSetAssist = (id: string) => {
+    if (setPartyAssistQuestId(id)) {
+      setMessage("パーティアシストに指定しました。味方ボットのキル・ダメージもこのクエストの進捗に数えます。");
+    } else {
+      setMessage("パーティアシストに指定できませんでした");
+    }
+    refresh();
+  };
+
+  /** パーティアシストの解除（1902 #3）。 */
+  const handleClearAssist = () => {
+    setPartyAssistQuestId(null);
+    setMessage("パーティアシストを解除しました。");
     refresh();
   };
 
@@ -150,10 +231,17 @@ export default function FortniteQuests(): React.JSX.Element {
       <p style={{ margin: "0 0 4px", color: "#b9c0d0", fontSize: 13 }}>
         試合で進捗がたまる。デイリーは毎日、ウィークリーは毎週月曜に新しい
         クエストが追加される。過去の週のウィークリークエストはシーズン終了
-        （シーズン{season.seasonIndex}・
-        {season.seasonEnd.getMonth() + 1}月{season.seasonEnd.getDate()}日まで、
-        あと{season.weeksLeft}週）まで残り、あとからでも達成できる。
+        （シーズン{season.seasonIndex}「{season.name}」・{season.theme}・
+        {season.endLabel}まで、あと{season.weeksLeft}週・あと{season.daysLeft}日）
+        まで残り、あとからでも達成できる。
         達成した報酬はその場で自動で付与される（受け取り忘れで消えない）。
+      </p>
+      <p style={{ margin: "0 0 12px", color: "#b9c0d0", fontSize: 13 }}>
+        🤝 パーティアシスト：クエストを1件だけ指定でき、指定したクエストは
+        デュオ／スクワッドの味方ボットのキル・ダメージも進捗に数える。
+        指定は保存され、次に開いたときも残る。本家はフィル（マッチメイキングで
+        補充された味方）を対象外としているが、xcord の味方は全員ボットの
+        ため簡易版として数える。
       </p>
       <p
         data-testid="fortnite-quest-reset"
@@ -188,7 +276,14 @@ export default function FortniteQuests(): React.JSX.Element {
         }}
       >
         {daily.map((q) => (
-          <QuestCard key={q.def.id} q={q} onClaim={handleClaim} />
+          <QuestCard
+            key={q.def.id}
+            q={q}
+            onClaim={handleClaim}
+            isAssist={assistId === q.def.id}
+            onSetAssist={handleSetAssist}
+            onClearAssist={handleClearAssist}
+          />
         ))}
       </div>
 
@@ -212,7 +307,16 @@ export default function FortniteQuests(): React.JSX.Element {
                 done: false,
                 claimed: false,
               };
-              return <QuestCard key={def.id} q={q} onClaim={handleClaim} />;
+              return (
+                <QuestCard
+                  key={def.id}
+                  q={q}
+                  onClaim={handleClaim}
+                  isAssist={assistId === def.id}
+                  onSetAssist={handleSetAssist}
+                  onClearAssist={handleClearAssist}
+                />
+              );
             })}
           </div>
         </div>

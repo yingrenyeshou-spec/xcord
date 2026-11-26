@@ -442,7 +442,7 @@ html.rose {
   @apply px-4 py-2 rounded-md font-semibold transition-colors inline-flex items-center justify-center;
   background: linear-gradient(135deg, var(--accent) 0%, #5c6bff 58%, #8f79ff 100%);
   color: white;
-  border: 1px solid rgba(255,255,255,.08);
+  border: 1px solid color-mix(in srgb, var(--text-primary) 8%, transparent);
   box-shadow: 0 14px 36px rgba(40, 53, 120, .34), 0 1px 0 rgba(255,255,255,.12) inset;
 }
 .btn:hover { filter: brightness(1.05); box-shadow: 0 18px 44px rgba(40, 53, 120, .42), 0 1px 0 rgba(255,255,255,.14) inset; }
@@ -471,15 +471,15 @@ html.rose {
   @apply rounded-lg p-4;
   background: color-mix(in srgb, var(--bg-secondary) 86%, transparent);
   border: 1px solid var(--panel-border);
-  box-shadow: 0 22px 50px rgba(0,0,0,.22);
-  backdrop-filter: blur(18px);
+  box-shadow: 0 8px 24px rgba(0,0,0,.22); /* F-05: 影を弱める */
+  backdrop-filter: blur(8px); /* F-05: blur弱体化 */
 }
 
 .glass-panel {
   background: color-mix(in srgb, var(--bg-secondary) 84%, transparent);
   border: 1px solid var(--panel-border);
-  box-shadow: 0 24px 64px rgba(0,0,0,.24);
-  backdrop-filter: blur(18px);
+  box-shadow: 0 12px 32px rgba(0,0,0,.24); /* F-05: 影を弱める */
+  backdrop-filter: blur(8px); /* F-05: blur弱体化 */
 }
 
 .btn, .btn-ghost { transform: translateZ(0); transition: filter .15s ease, background-color .15s ease, box-shadow .18s ease, transform .15s cubic-bezier(.34,1.56,.64,1); }
@@ -558,6 +558,51 @@ html.rose {
 .animate-scale-in      { animation: scaleIn .22s cubic-bezier(.34,1.56,.64,1) both; }
 .animate-slide-in-right { animation: slideInRight .3s cubic-bezier(.22,1,.36,1) both; }
 
+/* =========================================================
+   音楽ページの遊び心 (site-craft Cチーム 2026-11-26)
+   CSS アニメーションのみ。重いライブラリ・画像・動画なし。
+   既存の prefers-reduced-motion ルールが全体で止めるため個別対応は不要。
+   ========================================================= */
+@keyframes musicEq {
+  0%, 100% { transform: scaleY(.3); }
+  50%      { transform: scaleY(1); }
+}
+@keyframes musicFloat {
+  0%, 100% { transform: translateY(0) rotate(-2deg); }
+  50%      { transform: translateY(-5px) rotate(2deg); }
+}
+@keyframes musicNoteBob {
+  0%, 100% { transform: translateY(0) rotate(-6deg); }
+  50%      { transform: translateY(-4px) rotate(8deg); }
+}
+/* イコライザー風バー (再生中だけ動く。停止中は animation-play-state で止める) */
+.music-eq { display: inline-flex; align-items: flex-end; gap: 2px; height: 14px; }
+.music-eq-bar {
+  width: 3px; height: 100%; border-radius: 2px;
+  background: linear-gradient(180deg, #ec4899, #8b5cf6);
+  transform-origin: bottom;
+  animation: musicEq .7s ease-in-out infinite;
+}
+.music-eq-paused .music-eq-bar { animation-play-state: paused; transform: scaleY(.3); }
+/* 空状態の絵文字アート: ゆらゆら浮く */
+.music-empty-art { display: inline-block; /* F-05 (2026-11-26): 装飾の無限アニメーションを停止(静止表示) */ }
+/* 読み込み中の音符: ぴょこぴょこ跳ねる */
+.music-note-bob { display: inline-block; /* F-05 (2026-11-26): 装飾の無限アニメーションを停止(静止表示) */ }
+/* ジャケットのホバー演出: 少し浮いて、再生ボタンがポップする */
+.music-jacket { transition: transform .18s cubic-bezier(.34,1.56,.64,1), box-shadow .18s ease; }
+.music-jacket:hover { transform: scale(1.04) translateY(-2px); box-shadow: 0 8px 20px rgba(0,0,0,.25); }
+.music-jacket .music-jacket-play { transition: transform .18s cubic-bezier(.34,1.56,.64,1); }
+.music-jacket:hover .music-jacket-play { transform: scale(1.15); }
+/* 再生中のジャケット: ほんのり脈打つリング (CSS のみ。既存の ring とは別レイヤー) */
+@keyframes musicNowPulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(236,72,153,.45); }
+  50%      { box-shadow: 0 0 0 4px rgba(236,72,153,.12); }
+}
+.music-now-playing { animation: musicNowPulse 1.8s ease-in-out infinite; }
+.music-btn-pop { transition: transform .15s cubic-bezier(.34,1.56,.64,1), filter .15s ease; }
+.music-btn-pop:hover { transform: translateY(-1px); filter: brightness(1.06); }
+.music-btn-pop:active { transform: scale(.93); }
+
 .modal-overlay { animation: overlayFadeIn .18s ease both; }
 .modal-panel   { animation: modalScaleIn .22s cubic-bezier(.34,1.56,.64,1) both; }
 
@@ -604,7 +649,7 @@ html.rose {
   border-radius: 9999px;
   transition: background-color .15s ease, color .15s ease, transform .1s ease;
 }
-.icon-action:hover { background-color: var(--hover-bg, rgba(255,255,255,.08)); }
+.icon-action:hover { background-color: var(--hover-bg, color-mix(in srgb, var(--text-primary) 8%, transparent)); }
 .icon-action:active { transform: scale(.9); }
 
 .icon-action-round {
@@ -689,7 +734,7 @@ html[data-ui-mode="x"] .profile-top-actions {
 }
 html[data-ui-mode="x"] .sidebar-shell {
   background: var(--bg-primary);
-  border-right: 1px solid rgba(255,255,255,.08);
+  border-right: 1px solid color-mix(in srgb, var(--text-primary) 8%, transparent);
 }
 html[data-ui-mode="x"] .sidebar-brand {
   border-bottom-color: transparent;
@@ -703,11 +748,11 @@ html[data-ui-mode="x"] .nav-item {
   padding-bottom: 12px;
 }
 html[data-ui-mode="x"] .card {
-  border: 1px solid rgba(255,255,255,.08);
+  border: 1px solid color-mix(in srgb, var(--text-primary) 8%, transparent);
   border-radius: 22px;
 }
 html[data-ui-mode="x"] .post-enter {
-  border-color: rgba(255,255,255,.08);
+  border-color: color-mix(in srgb, var(--text-primary) 8%, transparent);
 }
 html[data-ui-mode="x"] .btn,
 html[data-ui-mode="x"] .btn-ghost {
@@ -715,8 +760,8 @@ html[data-ui-mode="x"] .btn-ghost {
 }
 html[data-ui-mode="x"] .input {
   border-radius: 9999px;
-  background: rgba(22,24,28,.92);
-  border-color: rgba(255,255,255,.08);
+  background: color-mix(in srgb, var(--bg-tertiary) 92%, transparent); /* F-06: 直書き色をテーマ変数化 */
+  border-color: color-mix(in srgb, var(--text-primary) 8%, transparent);
 }
 html[data-ui-mode="x"] textarea.input {
   border-radius: 20px;
@@ -731,9 +776,9 @@ html[data-ui-mode="x"] textarea.input {
   display: grid;
   /* Xの実タブ数(5)に合わせてスリム化。サーバー/設定は上部のMobileServerStripへ移動 */
   grid-template-columns: repeat(5, minmax(0, 1fr));
-  border-top: 1px solid rgba(255,255,255,.08);
-  background: rgba(0,0,0,.92);
-  backdrop-filter: blur(14px);
+  border-top: 1px solid color-mix(in srgb, var(--text-primary) 8%, transparent);
+  background: color-mix(in srgb, var(--bg-floating) 92%, transparent); /* F-06: 直書き黒をテーマ変数化 */
+  backdrop-filter: blur(8px); /* F-05: blur弱体化 */
   padding: 8px 6px calc(8px + env(safe-area-inset-bottom));
 }
 .mobile-nav-item {
@@ -752,7 +797,7 @@ html[data-ui-mode="x"] textarea.input {
   color: var(--text-primary);
 }
 .mobile-nav-item:active {
-  background: rgba(255,255,255,.08);
+  background: color-mix(in srgb, var(--text-primary) 8%, transparent);
 }
 /* Discord風: アクティブなタブの背後にアクセントカラーの丸みチップを敷く。
    アイコン自体はXらしく塗りつぶし表現(is-active時にstroke幅で強調)にして
@@ -873,7 +918,7 @@ html[data-ui-mode="x"] textarea.input {
   width: 8px;
   height: 4px;
   border-radius: 2px;
-  background: #fff;
+  background: var(--text-primary); /* F-06: 直書き#fffをテーマ変数化 */
   z-index: 1;
   pointer-events: none;
 }
@@ -891,7 +936,7 @@ html[data-ui-mode="x"] textarea.input {
   width: 10px;
   height: 10px;
   border-radius: 9999px;
-  background: #fff;
+  background: var(--text-primary); /* F-06: 直書き#fffをテーマ変数化 */
   border: 2px solid var(--bg-secondary);
 }
 .mobile-server-badge {
@@ -923,8 +968,8 @@ html[data-ui-mode="x"] textarea.input {
 .timeline-shell {
   max-width: 640px;
   background: var(--bg-primary);
-  border-left: 1px solid rgba(255,255,255,.08);
-  border-right: 1px solid rgba(255,255,255,.08);
+  border-left: 1px solid color-mix(in srgb, var(--text-primary) 8%, transparent);
+  border-right: 1px solid color-mix(in srgb, var(--text-primary) 8%, transparent);
 }
 .right-rail-card {
   border-radius: 24px;
@@ -998,8 +1043,8 @@ html[data-ui-mode="x"] textarea.input {
   max-width: 640px;
   margin: 0 auto;
   width: 100%;
-  border-left: 1px solid rgba(255,255,255,.08);
-  border-right: 1px solid rgba(255,255,255,.08);
+  border-left: 1px solid color-mix(in srgb, var(--text-primary) 8%, transparent);
+  border-right: 1px solid color-mix(in srgb, var(--text-primary) 8%, transparent);
 }
 .profile-banner {
   background-position: center;
@@ -1020,20 +1065,20 @@ html[data-ui-mode="x"] textarea.input {
   position: relative;
 }
 .message-actions {
-  backdrop-filter: blur(10px);
+  backdrop-filter: blur(8px); /* F-05: blur弱体化 */
 }
 
 html[data-ui-mode="x"] .timeline-shell,
 html[data-ui-mode="x"] .profile-shell {
-  border-left-color: rgba(255,255,255,.08);
-  border-right-color: rgba(255,255,255,.08);
-  background: #000;
+  border-left-color: color-mix(in srgb, var(--text-primary) 8%, transparent);
+  border-right-color: color-mix(in srgb, var(--text-primary) 8%, transparent);
+  background: var(--bg-primary); /* F-06: 直書き#000をテーマ変数化(Xモードでは#000と同一) */
 }
 html[data-ui-mode="x"] .composer-shell {
-  background: #000;
+  background: var(--bg-primary); /* F-06: 直書き#000をテーマ変数化(Xモードでは#000と同一) */
 }
 html[data-ui-mode="x"] .post-shell:hover {
-  background: rgba(255,255,255,.02);
+  background: color-mix(in srgb, var(--text-primary) 2%, transparent);
 }
 html[data-ui-mode="x"] .post-meta a:first-child {
   font-weight: 700;
@@ -1058,7 +1103,7 @@ html[data-ui-mode="x"] .profile-stats {
   gap: 20px;
 }
 html[data-ui-mode="x"] .profile-tabs {
-  background: #000;
+  background: var(--bg-primary); /* F-06: 直書き#000をテーマ変数化(Xモードでは#000と同一) */
 }
 
 @media (max-width: 1279px) {
@@ -1141,7 +1186,7 @@ html[data-ui-mode="hybrid"] .server-rail {
 .server-rail-divider {
   width: 32px;
   height: 2px;
-  background: rgba(255,255,255,.08);
+  background: color-mix(in srgb, var(--text-primary) 8%, transparent);
   border-radius: 2px;
   margin: 4px auto;
 }
@@ -1153,7 +1198,7 @@ html[data-ui-mode="hybrid"] .server-rail {
   width: 4px;
   height: 8px;
   border-radius: 0 4px 4px 0;
-  background: #fff;
+  background: var(--text-primary); /* F-06: 直書き#fffをテーマ変数化 */
   transform: translateY(-50%);
   opacity: 0;
   transition: height .2s cubic-bezier(.22,1,.36,1), opacity .15s ease, border-radius .1s ease;
@@ -1225,7 +1270,7 @@ html[data-ui-mode="hybrid"] .rail-mention-badge {
   cursor: pointer;
 }
 .channel-sidebar-header:hover {
-  background-color: rgba(255,255,255,0.04);
+  background-color: color-mix(in srgb, var(--text-primary) 4%, transparent);
 }
 .channel-sidebar-header-sub {
   font-size: 11px;
@@ -1234,7 +1279,7 @@ html[data-ui-mode="hybrid"] .rail-mention-badge {
   margin-top: 1px;
 }
 .channel-sidebar-header.has-banner .channel-sidebar-header-sub {
-  color: rgba(255,255,255,.75);
+  color: color-mix(in srgb, var(--text-primary) 75%, transparent);
 }
 /* サーバーバナー(Nitro風、無料開放)が設定されている場合は縦に伸ばし、
    名前が読めるよう下端に寄せる。background-image は JSX 側でグラデーション+
@@ -1279,11 +1324,11 @@ html[data-ui-mode="hybrid"] .rail-mention-badge {
   min-height: 33px;
 }
 .channel-row:hover {
-  background: rgba(255,255,255,.04);
+  background: color-mix(in srgb, var(--text-primary) 4%, transparent);
   color: var(--text-primary);
 }
 .channel-row.is-active {
-  background: rgba(255,255,255,.08);
+  background: color-mix(in srgb, var(--text-primary) 8%, transparent);
   color: var(--text-primary);
 }
 .channel-row-wrap.is-unread .channel-row {
@@ -1299,7 +1344,7 @@ html[data-ui-mode="hybrid"] .rail-mention-badge {
   width: 4px;
   height: 8px;
   border-radius: 0 4px 4px 0;
-  background: #fff;
+  background: var(--text-primary); /* F-06: 直書き#fffをテーマ変数化 */
   transform: translateY(-50%) scale(0);
   transition: transform .18s cubic-bezier(.34,1.56,.64,1);
   pointer-events: none;
@@ -1340,7 +1385,7 @@ html[data-ui-mode="hybrid"] .rail-mention-badge {
   border-radius: 4px;
 }
 .channel-row-wrap:hover .row-menu-btn { opacity: 1; }
-.channel-row .row-menu-btn:hover { color: var(--text-primary); background: rgba(255,255,255,.08); }
+.channel-row .row-menu-btn:hover { color: var(--text-primary); background: color-mix(in srgb, var(--text-primary) 8%, transparent); }
 
 /* タッチ端末ではホバーが無いため、ホバー限定で隠していた操作ボタンを常時表示する */
 @media (hover: none) {
@@ -1358,7 +1403,7 @@ html[data-ui-mode="hybrid"] .rail-mention-badge {
   color: var(--text-muted);
   transition: background-color .1s ease, color .1s ease;
 }
-.voice-participant-row:hover { background: rgba(255,255,255,.04); color: var(--text-primary); }
+.voice-participant-row:hover { background: color-mix(in srgb, var(--text-primary) 4%, transparent); color: var(--text-primary); }
 .voice-participant-row.is-speaking { color: var(--text-primary); }
 
 /* ボイス参加者のアバターが喋っている時だけ緑の発光リングをまとう。
@@ -1403,8 +1448,8 @@ html[data-ui-mode="hybrid"] .rail-mention-badge {
   transition: background-color .1s ease;
   min-height: 36px;
 }
-.member-row:hover { background: rgba(255,255,255,.05); }
-.member-row.is-open { background: rgba(255,255,255,.08); }
+.member-row:hover { background: color-mix(in srgb, var(--text-primary) 5%, transparent); }
+.member-row.is-open { background: color-mix(in srgb, var(--text-primary) 8%, transparent); }
 .member-row .member-name {
   font-size: 14px;
   font-weight: 500;
@@ -1465,8 +1510,8 @@ html[data-ui-mode="hybrid"] .presence-dot {
   color: var(--text-primary);
   transition: background-color .1s ease;
 }
-.status-menu-item:hover { background: rgba(255,255,255,.06); }
-.status-menu-item.is-active { background: rgba(255,255,255,.08); }
+.status-menu-item:hover { background: color-mix(in srgb, var(--text-primary) 6%, transparent); }
+.status-menu-item.is-active { background: color-mix(in srgb, var(--text-primary) 8%, transparent); }
 .status-menu-dot {
   width: 10px; height: 10px; border-radius: 9999px; flex-shrink: 0;
   background: #80848e;
@@ -1500,7 +1545,7 @@ html[data-ui-mode="hybrid"] .presence-dot {
   filter: blur(8px) saturate(1.2);
   opacity: .22;
   /* アニメーションは控えめに */
-  animation: avatarDecoPulse 4s ease-in-out infinite;
+  /* F-05 (2026-11-26): 装飾の無限アニメーションを停止(静止表示) */
 }
 @keyframes avatarDecoPulse {
   0%, 100% { opacity: .15; }
@@ -1633,7 +1678,7 @@ html[data-ui-mode="hybrid"] .presence-dot {
 .message-row.is-compact { padding-top: 0; padding-bottom: 0; }
 .message-row:hover { background: rgba(4,4,5,.07); }
 html.light .message-row:hover { background: rgba(6,6,7,.04); }
-html[data-ui-mode="x"] .message-row:hover { background: rgba(255,255,255,.03); }
+html[data-ui-mode="x"] .message-row:hover { background: color-mix(in srgb, var(--text-primary) 3%, transparent); }
 
 /* 新着メッセージがふわっと入ってくる演出(盛り上がり感の演出) */
 .message-row.msg-pop-in { animation: msgPopIn .22s ease both; }
@@ -1683,7 +1728,7 @@ html[data-ui-mode="x"] .message-row:hover { background: rgba(255,255,255,.03); }
   color: var(--text-muted);
   transition: background-color .1s ease, color .1s ease, transform .08s ease;
 }
-.message-action-btn:hover { background: rgba(255,255,255,.08); color: var(--text-primary); }
+.message-action-btn:hover { background: color-mix(in srgb, var(--text-primary) 8%, transparent); color: var(--text-primary); }
 .message-action-btn:active { transform: scale(.92); }
 .message-action-btn.is-danger:hover { color: #f23f42; }
 .message-action-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
@@ -1699,7 +1744,7 @@ html[data-ui-mode="x"] .message-row:hover { background: rgba(255,255,255,.03); }
 }
 .header-icon-btn:hover { color: var(--text-primary); background: var(--bg-tertiary); }
 .header-icon-btn.is-active { color: var(--text-primary); background: var(--bg-tertiary); }
-.discord-chat-header-btn.is-active { color: var(--text-primary); background: rgba(255,255,255,.08); }
+.discord-chat-header-btn.is-active { color: var(--text-primary); background: color-mix(in srgb, var(--text-primary) 8%, transparent); }
 
 /* Discord風のカスタムツールチップ（Tooltip.tsx）。ホバー後 350ms 遅れて出す。
    外れるときはすぐ消える。矢印は ::after の三角形。 */
@@ -1750,7 +1795,7 @@ html[data-ui-mode="x"] .message-row:hover { background: rgba(255,255,255,.03); }
 
 .message-actions-divider {
   width: 1px; height: 20px;
-  background: rgba(255,255,255,.08);
+  background: color-mix(in srgb, var(--text-primary) 8%, transparent);
   margin: 0 2px;
 }
 
@@ -1793,7 +1838,7 @@ html.light .chat-composer {
 }
 html[data-ui-mode="x"] .chat-composer {
   background: var(--bg-secondary);
-  border: 1px solid rgba(255,255,255,0.14);
+  border: 1px solid color-mix(in srgb, var(--text-primary) 14%, transparent);
 }
 .chat-composer:focus-within {
   background: #404249;
@@ -1835,7 +1880,7 @@ html[data-ui-mode="x"] .chat-composer:has(.chat-composer-reply) { border-radius:
   color: var(--text-muted);
   transition: color .1s ease, background-color .1s ease, transform .08s ease;
 }
-.chat-composer-icon-btn:hover { color: var(--text-primary); background: rgba(255,255,255,.06); }
+.chat-composer-icon-btn:hover { color: var(--text-primary); background: color-mix(in srgb, var(--text-primary) 6%, transparent); }
 .chat-composer-icon-btn:active { transform: scale(.92); }
 .chat-composer-send {
   width: 36px; height: 36px;
@@ -1866,7 +1911,7 @@ html[data-ui-mode="x"] .chat-composer:has(.chat-composer-reply) { border-radius:
 .chat-composer-attachments,
 .chat-composer-reply {
   padding: 8px 12px;
-  border-bottom: 1px solid rgba(255,255,255,.06);
+  border-bottom: 1px solid color-mix(in srgb, var(--text-primary) 6%, transparent);
 }
 
 /* スマホ: 送信欄の位置を可能な限り画面下に張り付ける。
@@ -1968,9 +2013,9 @@ html[data-ui-mode="x"] .chat-composer:has(.chat-composer-reply) { border-radius:
   font-weight: 900;
   letter-spacing: -0.025em;
   background: color-mix(in srgb, var(--bg-primary) 90%, transparent);
-  backdrop-filter: blur(20px) saturate(1.4);
-  -webkit-backdrop-filter: blur(20px) saturate(1.4);
-  border-bottom: 1px solid rgba(255,255,255,.08);
+  backdrop-filter: blur(8px) saturate(1.2); /* F-05: blur弱体化 */
+  -webkit-backdrop-filter: blur(8px) saturate(1.2); /* F-05: blur弱体化 */
+  border-bottom: 1px solid color-mix(in srgb, var(--text-primary) 8%, transparent);
 }
 html.light .notif-header { background: rgba(255,255,255,.88); }
 .notif-row {
@@ -1982,13 +2027,13 @@ html.light .notif-header { background: rgba(255,255,255,.88); }
   cursor: pointer;
 }
 .notif-row:hover {
-  background: rgba(255,255,255,0.025);
+  background: color-mix(in srgb, var(--text-primary) 2%, transparent);
 }
 html.light .notif-row:hover {
   background: rgba(0,0,0,0.03);
 }
 html.light .notif-row { border-bottom-color: rgba(0,0,0,.06); }
-.notif-row:hover { background: rgba(255,255,255,.03); }
+.notif-row:hover { background: color-mix(in srgb, var(--text-primary) 3%, transparent); }
 html.light .notif-row:hover { background: rgba(0,0,0,.03); }
 .notif-row.is-unread { background: rgba(29,155,240,.06); }
 .notif-row.is-unread:hover { background: rgba(29,155,240,.09); }
@@ -2004,7 +2049,7 @@ html.light .notif-row:hover { background: rgba(0,0,0,.03); }
   border-radius: 9999px;
   display: inline-flex; align-items: center; justify-content: center;
   flex-shrink: 0;
-  background: rgba(255,255,255,.06);
+  background: color-mix(in srgb, var(--text-primary) 6%, transparent);
 }
 .notif-icon-chip.like    { background: rgba(244, 33, 46, .12); color: #f4212e; }
 .notif-icon-chip.reaction{ background: rgba(250, 204, 21, .14); color: #facc15; }
@@ -2030,8 +2075,8 @@ html.light .notif-row:hover { background: rgba(0,0,0,.03); }
 .notif-preview {
   margin-top: 6px;
   padding: 8px 12px;
-  background: rgba(255,255,255,.03);
-  border: 1px solid rgba(255,255,255,.06);
+  background: color-mix(in srgb, var(--text-primary) 3%, transparent);
+  border: 1px solid color-mix(in srgb, var(--text-primary) 6%, transparent);
   border-radius: 12px;
   font-size: 14px;
   line-height: 18px;
@@ -2102,18 +2147,18 @@ html[data-ui-mode="discord"] .card {
 }
 html[data-ui-mode="discord"] .input {
   background: rgba(30,31,34,.92);
-  border-color: rgba(255,255,255,.05);
+  border-color: color-mix(in srgb, var(--text-primary) 5%, transparent);
 }
 html[data-ui-mode="discord"] .btn {
   background: linear-gradient(135deg, #5865F2, #7289DA);
   box-shadow: 0 10px 20px rgba(88,101,242,.22);
 }
 html[data-ui-mode="discord"] .btn-ghost:hover {
-  background: rgba(255,255,255,.06);
+  background: color-mix(in srgb, var(--text-primary) 6%, transparent);
 }
 html[data-ui-mode="discord"] .server-rail {
   background: #1e1f22;
-  border-right: 1px solid rgba(255,255,255,.04);
+  border-right: 1px solid color-mix(in srgb, var(--text-primary) 4%, transparent);
 }
 /* =========================================================
    ハイブリッドモード寄せの見た目
@@ -2141,12 +2186,12 @@ html[data-ui-mode="hybrid"] .nav-item {
   font-weight: 600;
 }
 html[data-ui-mode="hybrid"] .nav-item:hover {
-  background: rgba(255,255,255,.06);
+  background: color-mix(in srgb, var(--text-primary) 6%, transparent);
 }
 /* サーバーレールはDiscordのまま維持(ハイブリッドの核) */
 html[data-ui-mode="hybrid"] .server-rail {
   background: #1e1f22;
-  border-right: 1px solid rgba(255,255,255,.04);
+  border-right: 1px solid color-mix(in srgb, var(--text-primary) 4%, transparent);
 }
 /* 投稿カード・タイムライン: Xの角丸カード + Discordのふんわり影 */
 html[data-ui-mode="hybrid"] .card {
@@ -2156,7 +2201,7 @@ html[data-ui-mode="hybrid"] .card {
   box-shadow: 0 10px 30px rgba(0,0,0,.14);
 }
 html[data-ui-mode="hybrid"] .post-enter {
-  border-color: rgba(255,255,255,.08);
+  border-color: color-mix(in srgb, var(--text-primary) 8%, transparent);
 }
 /* 投稿本文はXの実寸(15px/tabular-nums)を踏襲して読みやすく */
 html[data-ui-mode="hybrid"] .post-shell .mt-1 { font-size: 15px; line-height: 20px; }
@@ -2173,12 +2218,12 @@ html[data-ui-mode="hybrid"] .btn-ghost {
   border-radius: 9999px;
 }
 html[data-ui-mode="hybrid"] .btn-ghost:hover {
-  background: rgba(255,255,255,.06);
+  background: color-mix(in srgb, var(--text-primary) 6%, transparent);
 }
 html[data-ui-mode="hybrid"] .input {
   border-radius: 9999px;
   background: rgba(30,31,34,.92);
-  border-color: rgba(255,255,255,.05);
+  border-color: color-mix(in srgb, var(--text-primary) 5%, transparent);
 }
 html[data-ui-mode="hybrid"] textarea.input {
   border-radius: 20px;
@@ -2199,7 +2244,7 @@ html[data-ui-mode="hybrid"] .profile-top-actions a {
 }
 html[data-ui-mode="hybrid"] .notif-row.is-unread { background: rgba(29,155,240,.08); }
 html[data-ui-mode="hybrid"] .notif-row.is-unread::before { background: var(--accent); }
-html[data-ui-mode="hybrid"] .message-row:hover { background: rgba(255,255,255,.03); }
+html[data-ui-mode="hybrid"] .message-row:hover { background: color-mix(in srgb, var(--text-primary) 3%, transparent); }
 
 .role-gradient-text {
   background-image: linear-gradient(90deg, var(--role-color-a), var(--role-color-b));
@@ -2219,11 +2264,11 @@ html[data-ui-mode="hybrid"] .message-row:hover { background: rgba(255,255,255,.0
 .role-preview-card {
   border-radius: 12px;
   padding: 12px;
-  border: 1px solid rgba(255,255,255,.08);
-  background: linear-gradient(180deg, rgba(88,101,242,.08), rgba(255,255,255,.02));
+  border: 1px solid color-mix(in srgb, var(--text-primary) 8%, transparent);
+  background: linear-gradient(180deg, rgba(88,101,242,.08), color-mix(in srgb, var(--text-primary) 2%, transparent));
 }
 .discord-hero-card {
-  border: 1px solid rgba(255,255,255,.08);
+  border: 1px solid color-mix(in srgb, var(--text-primary) 8%, transparent);
   background: linear-gradient(180deg, rgba(88,101,242,.16), rgba(35,36,40,.92));
   box-shadow: 0 20px 40px rgba(0,0,0,.22);
 }
@@ -2266,7 +2311,7 @@ article .prose,
 
 /* Composer の外枠を Discord の入力欄っぽくワンランク持ち上げる */
 .composer-shell {
-  background: linear-gradient(180deg, rgba(255,255,255,.015), transparent);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--text-primary) 2%, transparent), transparent);
 }
 
 /* 公開範囲チップ (VisibilityPicker) の押下感 */
@@ -2289,13 +2334,13 @@ article[data-visibility="close"] {
 
 /* 投票 Composer 内の選択肢入力に少し柔らかい影 */
 .poll-composer .input {
-  background: rgba(255,255,255,.03);
+  background: color-mix(in srgb, var(--text-primary) 3%, transparent);
 }
 
 /* 画像のみ引用のカードはテキストが無い分、
    高さのバランスを取るために余白を詰め、境界を控えめに。 */
 .image-only-quote {
-  background: rgba(255,255,255,.02);
+  background: color-mix(in srgb, var(--text-primary) 2%, transparent);
 }
 .image-only-quote:hover { background: rgba(88,101,242,.06); }
 
@@ -2310,15 +2355,15 @@ article[data-visibility="close"] {
 }
 
 /* Discord 風の細スクロールバー (下書きメニュー / ロングリストで使用) */
-.scroll-thin { scrollbar-width: thin; scrollbar-color: rgba(255,255,255,.14) transparent; }
+.scroll-thin { scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--text-primary) 14%, transparent) transparent; }
 .scroll-thin::-webkit-scrollbar { width: 8px; }
 .scroll-thin::-webkit-scrollbar-thumb {
-  background: rgba(255,255,255,.14);
+  background: color-mix(in srgb, var(--text-primary) 14%, transparent);
   border-radius: 999px;
   border: 2px solid transparent;
   background-clip: padding-box;
 }
-.scroll-thin::-webkit-scrollbar-thumb:hover { background: rgba(255,255,255,.22); background-clip: padding-box; }
+.scroll-thin::-webkit-scrollbar-thumb:hover { background: color-mix(in srgb, var(--text-primary) 22%, transparent); background-clip: padding-box; }
 
 /* フローティングメニュー全般の見た目を Discord のポップアウトに寄せる */
 .rounded-2xl.border-app.bg-secondary.shadow-2xl {
@@ -2358,7 +2403,7 @@ html[data-ui-mode="discord"] .channel-sidebar-header,
 html[data-ui-mode="discord"] .chat-composer,
 html[data-ui-mode="discord"] .discord-dm-sidebar,
 html[data-ui-mode="discord"] .discord-chat-header {
-  backdrop-filter: blur(14px);
+  backdrop-filter: blur(8px); /* F-05: blur弱体化 */
 }
 
 html[data-ui-mode="discord"] .sidebar-brand {
@@ -2372,11 +2417,11 @@ html[data-ui-mode="discord"] .nav-item {
   color: #b5bac1;
 }
 html[data-ui-mode="discord"] .nav-item:hover {
-  background: rgba(255,255,255,.08);
+  background: color-mix(in srgb, var(--text-primary) 8%, transparent);
   color: #f2f3f5;
 }
 html[data-ui-mode="discord"] .nav-item.bg-tertiary {
-  background: rgba(255,255,255,.1);
+  background: color-mix(in srgb, var(--text-primary) 10%, transparent);
   color: #fff;
 }
 
@@ -2391,7 +2436,7 @@ html[data-ui-mode="discord"] .channel-sidebar-header {
   background-color: rgba(43,45,49,.88);
 }
 html[data-ui-mode="discord"] .channel-row.is-active {
-  background: rgba(255,255,255,.12);
+  background: color-mix(in srgb, var(--text-primary) 12%, transparent);
 }
 html[data-ui-mode="discord"] .voice-participant-row,
 html[data-ui-mode="discord"] .member-row {
@@ -2399,7 +2444,7 @@ html[data-ui-mode="discord"] .member-row {
 }
 html[data-ui-mode="discord"] .voice-participant-row:hover,
 html[data-ui-mode="discord"] .member-row:hover {
-  border-color: rgba(255,255,255,.06);
+  border-color: color-mix(in srgb, var(--text-primary) 6%, transparent);
 }
 
 .discord-dm-shell {
@@ -2414,14 +2459,14 @@ html[data-ui-mode="discord"] .member-row:hover {
   z-index: 8;
   padding: 12px 12px 10px;
   background: linear-gradient(180deg, rgba(43,45,49,.98), rgba(43,45,49,.92));
-  border-bottom: 1px solid rgba(255,255,255,.06);
+  border-bottom: 1px solid color-mix(in srgb, var(--text-primary) 6%, transparent);
 }
 .discord-dm-search-wrap {
   display: flex;
   align-items: center;
   gap: 8px;
   background: rgba(30,31,34,.96);
-  border: 1px solid rgba(255,255,255,.06);
+  border: 1px solid color-mix(in srgb, var(--text-primary) 6%, transparent);
   border-radius: 10px;
   padding: 0 10px;
   min-height: 42px;
@@ -2446,14 +2491,14 @@ html[data-ui-mode="discord"] .member-row:hover {
   transition: background-color .12s ease, color .12s ease;
 }
 .discord-dm-top-action:hover {
-  background: rgba(255,255,255,.08);
+  background: color-mix(in srgb, var(--text-primary) 8%, transparent);
   color: var(--text-primary);
 }
 .discord-dm-search-results {
   margin-top: 10px;
   border-radius: 12px;
   background: rgba(30,31,34,.98);
-  border: 1px solid rgba(255,255,255,.06);
+  border: 1px solid color-mix(in srgb, var(--text-primary) 6%, transparent);
   overflow: hidden;
 }
 .discord-dm-search-user {
@@ -2463,7 +2508,7 @@ html[data-ui-mode="discord"] .member-row:hover {
   padding: 10px 12px;
   transition: background-color .12s ease;
 }
-.discord-dm-search-user:hover { background: rgba(255,255,255,.06); }
+.discord-dm-search-user:hover { background: color-mix(in srgb, var(--text-primary) 6%, transparent); }
 .discord-dm-home-item,
 .discord-dm-item {
   display: flex;
@@ -2479,12 +2524,12 @@ html[data-ui-mode="discord"] .member-row:hover {
 }
 .discord-dm-home-item:hover,
 .discord-dm-item:hover {
-  background: rgba(255,255,255,.08);
+  background: color-mix(in srgb, var(--text-primary) 8%, transparent);
 }
 .discord-dm-home-item.is-active,
 .discord-dm-item.is-active {
-  background: rgba(255,255,255,.12);
-  color: #fff;
+  background: color-mix(in srgb, var(--text-primary) 12%, transparent);
+  color: var(--text-primary); /* F-06: 直書き#fffをテーマ変数化 */
 }
 .discord-dm-home-icon,
 .discord-dm-group-fallback {
@@ -2539,7 +2584,7 @@ html[data-ui-mode="discord"] .member-row:hover {
   transition: background-color .12s ease, opacity .12s ease;
 }
 .discord-dm-pin-btn:hover {
-  background: rgba(255,255,255,.15);
+  background: color-mix(in srgb, var(--text-primary) 15%, transparent);
 }
 .discord-dm-stage {
   background:
@@ -2549,7 +2594,7 @@ html[data-ui-mode="discord"] .member-row:hover {
 .discord-dm-empty-card {
   width: min(760px, calc(100% - 48px));
   border-radius: 28px;
-  border: 1px solid rgba(255,255,255,.08);
+  border: 1px solid color-mix(in srgb, var(--text-primary) 8%, transparent);
   background: linear-gradient(180deg, rgba(43,45,49,.94), rgba(30,31,34,.98));
   box-shadow: 0 28px 64px rgba(0,0,0,.28);
   padding: 32px;
@@ -2586,8 +2631,8 @@ html[data-ui-mode="discord"] .member-row:hover {
 }
 .discord-dm-feature-card {
   border-radius: 18px;
-  border: 1px solid rgba(255,255,255,.06);
-  background: rgba(255,255,255,.03);
+  border: 1px solid color-mix(in srgb, var(--text-primary) 6%, transparent);
+  background: color-mix(in srgb, var(--text-primary) 3%, transparent);
   padding: 16px;
 }
 .discord-dm-feature-title {
@@ -2628,14 +2673,14 @@ html[data-ui-mode="hybrid"] .discord-chat-shell {
 }
 .discord-chat-back:hover,
 .discord-chat-header-btn:hover {
-  background: rgba(255,255,255,.08);
+  background: color-mix(in srgb, var(--text-primary) 8%, transparent);
   color: var(--text-primary);
 }
 .discord-chat-title {
   font-size: 16px;
   line-height: 1.2;
   font-weight: 800;
-  color: #fff;
+  color: var(--text-primary); /* F-06: 直書き#fffをテーマ変数化 */
 }
 .discord-chat-subtitle {
   font-size: 12px;
@@ -2692,7 +2737,7 @@ html[data-ui-mode="hybrid"] .discord-chat-shell {
   content: "";
   flex: 1;
   height: 1px;
-  background: rgba(255,255,255,.08);
+  background: color-mix(in srgb, var(--text-primary) 8%, transparent);
 }
 .discord-day-divider span {
   white-space: nowrap;
@@ -2714,7 +2759,7 @@ html[data-ui-mode="hybrid"] .discord-chat-shell {
   margin-top: var(--msg-compact-gap);
 }
 .discord-message-row:hover {
-  background: rgba(255,255,255,.02);
+  background: color-mix(in srgb, var(--text-primary) 2%, transparent);
 }
 .discord-message-avatar-slot {
   width: var(--msg-avatar-size);
@@ -2737,7 +2782,7 @@ html[data-ui-mode="hybrid"] .discord-chat-shell {
 .discord-message-author {
   font-size: 15px;
   font-weight: 700;
-  color: #fff;
+  color: var(--text-primary); /* F-06: 直書き#fffをテーマ変数化 */
   line-height: var(--msg-header-line);
 }
 .discord-message-meta {
@@ -2769,7 +2814,7 @@ html[data-ui-mode="hybrid"] .discord-chat-shell {
 .discord-chat-composer {
   margin-top: 4px;
   margin-bottom: 18px;
-  border-color: rgba(255,255,255,.06);
+  border-color: color-mix(in srgb, var(--text-primary) 6%, transparent);
 }
 
 /* 通話ログ (Discordスタイル): 通常のメッセージ行と同じ並びで、アイコン+説明文で表示 */
@@ -2781,7 +2826,7 @@ html[data-ui-mode="hybrid"] .discord-chat-shell {
   align-items: center;
   justify-content: center;
   color: #b5bac1;
-  background: rgba(255,255,255,.06);
+  background: color-mix(in srgb, var(--text-primary) 6%, transparent);
 }
 .dm-call-icon-badge.dm-call-icon-missed,
 .dm-call-icon-badge.dm-call-icon-declined,
@@ -2826,7 +2871,7 @@ html[data-ui-mode="hybrid"] .discord-chat-shell {
   gap: 6px;
   padding: 6px 12px;
   border-radius: 999px;
-  background: rgba(255,255,255,.06);
+  background: color-mix(in srgb, var(--text-primary) 6%, transparent);
   color: #8b98a5;
   font-size: 12.5px;
   font-weight: 600;
@@ -3046,7 +3091,7 @@ html[data-ui-mode="x"] .reply-scroll-list::before {
   background: rgb(47, 51, 54);
 }
 html[data-ui-mode="x"] .reply-scroll-item:last-child::after {
-  background: #000;
+  background: var(--bg-primary); /* F-06: 直書き#000をテーマ変数化(Xモードでは#000と同一) */
 }
 
 /* Header actions are deliberately generous on touch devices while staying compact on desktop. */
@@ -3200,7 +3245,7 @@ button, a, input, textarea, select {
   background: color-mix(in srgb, var(--bg-secondary) 92%, var(--accent));
   color: var(--text-primary);
   box-shadow: 0 8px 24px rgba(0,0,0,.24);
-  backdrop-filter: blur(14px);
+  backdrop-filter: blur(8px); /* F-05: blur弱体化 */
   font-size: 12px;
   font-weight: 700;
   transition: transform .15s ease, box-shadow .15s ease, background-color .15s ease;
@@ -3442,7 +3487,7 @@ html::-webkit-scrollbar-thumb:hover {
 
 .sidebar-account {
   min-height: 70px;
-  backdrop-filter: blur(18px) saturate(1.15);
+  backdrop-filter: blur(8px) saturate(1.1); /* F-05: blur弱体化 */
 }
 
 /* 連続した「小見出し」を強くしすぎず、情報階層だけ立たせる */
@@ -3484,7 +3529,7 @@ img[class*="rounded-full"] {
   letter-spacing: -0.006em;
 }
 .profile-social-link svg { opacity: .82; }
-.profile-social-x:hover { border-color: color-mix(in srgb, #fff 36%, var(--accent)); }
+.profile-social-x:hover { border-color: color-mix(in srgb, var(--text-primary) 36%, var(--accent)) /* F-06 */; }
 .profile-social-instagram:hover { border-color: color-mix(in srgb, #E1306C 58%, var(--accent)); }
 
 /* 設定タブ: 下線は細いまま、アクティブ領域にだけ浅い面を与えて現在地を瞬時に認識 */
@@ -3585,13 +3630,13 @@ html[data-ui-mode="discord"] .nav-item {
   padding: 6px 10px;
 }
 html[data-ui-mode="discord"] .nav-item:hover {
-  background: rgba(255,255,255,0.06);
+  background: color-mix(in srgb, var(--text-primary) 6%, transparent);
   color: #dbdee1;
 }
 html[data-ui-mode="discord"] .nav-item[class*="bg-accent"],
 html[data-ui-mode="discord"] .nav-item[class*="text-primary"] {
-  background: rgba(255,255,255,0.08);
-  color: #fff;
+  background: color-mix(in srgb, var(--text-primary) 8%, transparent);
+  color: var(--text-primary); /* F-06: 直書き#fffをテーマ変数化 */
 }
 html[data-ui-mode="discord"] .sidebar-account {
   background: #1e2024;
@@ -3603,8 +3648,8 @@ html[data-ui-mode="discord"] .sidebar-account {
 
 /* ------- X モード サイドバー 強化 ------- */
 html[data-ui-mode="x"] .sidebar-shell {
-  background: #000;
-  border-right: 1px solid rgba(255,255,255,0.08);
+  background: var(--bg-primary); /* F-06: 直書き#000をテーマ変数化(Xモードでは#000と同一) */
+  border-right: 1px solid color-mix(in srgb, var(--text-primary) 8%, transparent);
 }
 html[data-ui-mode="x"] .sidebar-brand {
   border-bottom-color: transparent;
@@ -3621,7 +3666,7 @@ html[data-ui-mode="x"] .nav-item {
   gap: 20px;
 }
 html[data-ui-mode="x"] .nav-item:hover {
-  background: rgba(255,255,255,0.08);
+  background: color-mix(in srgb, var(--text-primary) 8%, transparent);
 }
 html[data-ui-mode="x"] .sidebar-account {
   background: transparent;
@@ -3632,13 +3677,13 @@ html[data-ui-mode="x"] .sidebar-account {
   transition: background 0.15s;
 }
 html[data-ui-mode="x"] .sidebar-account:hover {
-  background: rgba(255,255,255,0.08);
+  background: color-mix(in srgb, var(--text-primary) 8%, transparent);
 }
 
 /* ------- 投稿カード強化 ------- */
 /* Xモード: ホバー時の背景を薄く */
 html[data-ui-mode="x"] .post-shell:hover {
-  background: rgba(255,255,255,0.025);
+  background: color-mix(in srgb, var(--text-primary) 2%, transparent);
 }
 /* Discordモード: 投稿カードはより間隔詰め */
 html[data-ui-mode="discord"] .post-shell {
@@ -3728,7 +3773,7 @@ html[data-ui-mode="discord"] .post-shell {
 }
 html[data-ui-mode="x"] .quote-post-frame {
   border-radius: 12px;
-  border-color: rgba(255,255,255,0.14);
+  border-color: color-mix(in srgb, var(--text-primary) 14%, transparent);
 }
 
 
@@ -3780,7 +3825,7 @@ html[data-ui-mode="hybrid"] .server-rail {
 
 /* ------- ベースラインフォントチューニング ------- */
 html[data-ui-mode="discord"] {
-  font-family: "gg sans", "Noto Sans", "Helvetica Neue", Helvetica, Arial, sans-serif;
+  font-family: "gg sans", "Noto Sans JP", "Helvetica Neue", Helvetica, Arial, sans-serif;
 }
 html[data-ui-mode="x"] {
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
@@ -3824,11 +3869,11 @@ html.light .sidebar-compose-btn {
 
 /* ------- X モード: タイムライン左右線をシャープに ------- */
 html[data-ui-mode="x"] .timeline-shell {
-  border-left-color: rgba(255,255,255,0.08);
-  border-right-color: rgba(255,255,255,0.08);
+  border-left-color: color-mix(in srgb, var(--text-primary) 8%, transparent);
+  border-right-color: color-mix(in srgb, var(--text-primary) 8%, transparent);
 }
 html[data-ui-mode="x"] .post-shell {
-  border-bottom-color: rgba(255,255,255,0.08);
+  border-bottom-color: color-mix(in srgb, var(--text-primary) 8%, transparent);
 }
 
 
@@ -3875,7 +3920,7 @@ html[data-ui-mode="x"] .post-shell {
 
 /* ------- X モード: ポスト区切り線を薄く ------- */
 html[data-ui-mode="x"] .border-app {
-  border-color: rgba(255,255,255,0.08);
+  border-color: color-mix(in srgb, var(--text-primary) 8%, transparent);
 }
 
 /* ------- フォーム入力: focus ringをアクセントカラーに ------- */
@@ -3930,8 +3975,8 @@ html[data-ui-mode="hybrid"] code {
 /* ------- グラスモーフィズム強化 ------- */
 .glass-panel {
   background: color-mix(in srgb, var(--bg-secondary) 80%, transparent) !important;
-  backdrop-filter: blur(20px) saturate(1.4);
-  -webkit-backdrop-filter: blur(20px) saturate(1.4);
+  backdrop-filter: blur(8px) saturate(1.2); /* F-05: blur弱体化 */
+  -webkit-backdrop-filter: blur(8px) saturate(1.2); /* F-05: blur弱体化 */
 }
 
 /* ------- Xcord ランディング: ヒーロー背景グラデーション ------- */
@@ -3994,7 +4039,7 @@ html[data-ui-mode="hybrid"] .member-list {
   transition: background 0.1s ease;
 }
 .member-list-item:hover {
-  background: rgba(255,255,255,0.06);
+  background: color-mix(in srgb, var(--text-primary) 6%, transparent);
 }
 
 /* ------- ステータスドット: Discordより正確 ------- */
@@ -4038,7 +4083,7 @@ html[data-ui-mode="hybrid"] .member-list {
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: rgba(255,255,255,0.8);
+  background: color-mix(in srgb, var(--text-primary) 80%, transparent);
   animation: pulse 1.4s ease-in-out infinite;
 }
 @keyframes pulse {
@@ -4049,7 +4094,7 @@ html[data-ui-mode="hybrid"] .member-list {
 /* ------- X モード: 投稿詳細ページのスレッド表示 ------- */
 html[data-ui-mode="x"] .thread-connector {
   width: 2px;
-  background: rgba(255,255,255,0.14);
+  background: color-mix(in srgb, var(--text-primary) 14%, transparent);
   border-radius: 1px;
   margin: 0 auto;
 }
@@ -4065,7 +4110,7 @@ html[data-ui-mode="x"] .thread-connector {
 }
 .follow-btn.is-following {
   background: transparent;
-  border-color: rgba(255,255,255,0.28);
+  border-color: color-mix(in srgb, var(--text-primary) 28%, transparent);
   color: var(--text-primary);
 }
 .follow-btn.is-following:hover {
@@ -4123,7 +4168,7 @@ html.light[data-ui-mode="discord"] .discord-msg-row:hover {
   background: rgba(0,0,0,0.04);
 }
 html.light .notif-header {
-  background: rgba(255,255,255,.92);
+  background: color-mix(in srgb, var(--text-primary) 92%, transparent);
 }
 
 /* ------- ページトランジション ------- */
@@ -4137,9 +4182,9 @@ html.light .notif-header {
 
 
 /* XCORD FINAL UX CONTRACT */
-:root{--x-font:Inter,ui-sans-serif,-apple-system,BlinkMacSystemFont,"Segoe UI","Noto Sans JP","Hiragino Kaku Gothic ProN",Meiryo,sans-serif}
+/* F-04 (2026-11-26): --x-font を削除。フォントは先頭 html,body の next/font(--font-app/--font-jp)基軸の1系統に統一。 */
 /* D4: モーション時間はファイル先頭の --motion-* へ統一（旧 --x-fast・--x-normal・--x-emph は削除）。 */
-html,body{font-family:var(--x-font);text-rendering:optimizeLegibility;-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale}
+html,body{text-rendering:optimizeLegibility;-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale}
 button,input,textarea,select{font:inherit}
 button,a{-webkit-tap-highlight-color:transparent}
 /* フォーカスリング（単一の定義。D4で4重定義を集約。実効値は変更なし）
@@ -4235,7 +4280,7 @@ html[data-ui-mode="discord"] {
    --accent は UiModeApplier がユーザー設定色でインライン上書きするため触らない。 */
 html[data-ui-mode="hybrid"] .discord-surface,
 html[data-ui-mode="discord"] .discord-surface {
-  font-family: "gg sans", "Noto Sans", "Helvetica Neue", Helvetica, Arial, sans-serif;
+  font-family: "gg sans", "Noto Sans JP", "Helvetica Neue", Helvetica, Arial, sans-serif;
   --bg-primary: var(--discord-bg-3);
   --bg-secondary: var(--discord-bg-2);
   --bg-tertiary: var(--discord-bg-1);
@@ -4272,7 +4317,7 @@ html[data-ui-mode="discord"] .discord-surface {
   top: 0;
   z-index: 12;
   background: color-mix(in srgb, var(--bg-primary) 94%, transparent);
-  backdrop-filter: blur(14px);
+  backdrop-filter: blur(8px); /* F-05: blur弱体化 */
 }
 
 /* 設定: Discordのような全画面ワークスペース */
@@ -4288,7 +4333,7 @@ html[data-ui-mode="discord"] .discord-surface {
 }
 .settings-page-sidebar {
   background: #2b2d31;
-  border-right: 1px solid rgba(255,255,255,.055);
+  border-right: 1px solid color-mix(in srgb, var(--text-primary) 6%, transparent);
   padding: 28px 14px 24px;
   overflow-y: auto;
 }
@@ -4297,13 +4342,13 @@ html[data-ui-mode="discord"] .discord-surface {
   font-weight: 800;
   text-transform: uppercase;
   letter-spacing: .08em;
-  color: rgba(255,255,255,.55);
+  color: color-mix(in srgb, var(--text-primary) 55%, transparent);
   padding: 4px 10px 12px;
 }
 .settings-page-sidebar-group { margin-bottom: 18px; }
 .settings-page-sidebar-label {
   padding: 8px 10px 5px;
-  color: rgba(255,255,255,.42);
+  color: color-mix(in srgb, var(--text-primary) 42%, transparent);
   font-size: 10px;
   font-weight: 800;
   letter-spacing: .08em;
@@ -4320,17 +4365,17 @@ html[data-ui-mode="discord"] .discord-surface {
   padding: 0 10px;
   margin: 2px 0;
   text-align: left;
-  color: rgba(255,255,255,.62);
+  color: color-mix(in srgb, var(--text-primary) 62%, transparent);
   font-size: 14px;
   font-weight: 600;
 }
 .settings-page-sidebar .settings-tab:hover {
-  background: rgba(255,255,255,.06);
-  color: #fff;
+  background: color-mix(in srgb, var(--text-primary) 6%, transparent);
+  color: var(--text-primary); /* F-06: 直書き#fffをテーマ変数化 */
 }
 .settings-page-sidebar .settings-tab.is-active {
-  background: rgba(255,255,255,.09);
-  color: #fff;
+  background: color-mix(in srgb, var(--text-primary) 9%, transparent);
+  color: var(--text-primary); /* F-06: 直書き#fffをテーマ変数化 */
   box-shadow: inset 2px 0 0 var(--accent);
 }
 .settings-page-main {
@@ -4361,7 +4406,7 @@ html[data-ui-mode="discord"] .discord-surface {
   width: 42px;
   height: 42px;
   flex: 0 0 auto;
-  border: 2px solid rgba(255,255,255,.32);
+  border: 2px solid color-mix(in srgb, var(--text-primary) 32%, transparent);
   border-radius: 50%;
   color: var(--text-muted);
   display: flex;
@@ -4404,7 +4449,7 @@ html[data-ui-mode="discord"] .discord-surface {
 }
 html[data-ui-mode="discord"] .message-row:hover,
 html[data-ui-mode="hybrid"] .message-row:hover {
-  background: rgba(255,255,255,.035);
+  background: color-mix(in srgb, var(--text-primary) 4%, transparent);
 }
 .message-actions-bar {
   position: absolute !important;
@@ -4434,7 +4479,7 @@ html[data-ui-mode="hybrid"] .message-row:hover {
 .message-action-btn:hover,
 .message-action-emoji-picker > button:hover {
   color: #fff;
-  background: rgba(255,255,255,.08);
+  background: color-mix(in srgb, var(--text-primary) 8%, transparent);
 }
 .message-action-emoji-picker {
   display: inline-flex;
@@ -4548,7 +4593,7 @@ html[data-ui-mode="hybrid"] .message-row {
 }
 html[data-ui-mode="discord"] .message-row:hover,
 html[data-ui-mode="hybrid"] .message-row:hover {
-  background: rgba(255,255,255,.035);
+  background: color-mix(in srgb, var(--text-primary) 4%, transparent);
 }
 html[data-ui-mode="discord"] .message-row.grouped,
 html[data-ui-mode="hybrid"] .message-row.grouped {
@@ -4576,12 +4621,12 @@ html[data-ui-mode="hybrid"] .channel-row {
 }
 html[data-ui-mode="discord"] .channel-row:hover,
 html[data-ui-mode="hybrid"] .channel-row:hover {
-  background: rgba(255,255,255,.06);
+  background: color-mix(in srgb, var(--text-primary) 6%, transparent);
   color: #dbdee1;
 }
 html[data-ui-mode="discord"] .channel-row.is-active,
 html[data-ui-mode="hybrid"] .channel-row.is-active {
-  background: rgba(255,255,255,.10);
+  background: color-mix(in srgb, var(--text-primary) 10%, transparent);
   color: #f2f3f5;
   box-shadow: none;
 }
@@ -4817,7 +4862,7 @@ html[data-ui-mode="hybrid"] .message-action-btn {
 
 html[data-ui-mode="discord"] .message-action-btn:hover,
 html[data-ui-mode="hybrid"] .message-action-btn:hover {
-  background: rgba(255,255,255,.085);
+  background: color-mix(in srgb, var(--text-primary) 8%, transparent);
 }
 
 html[data-ui-mode="discord"] .message-actions-divider,
@@ -4954,7 +4999,7 @@ html[data-ui-mode="discord"] .server-rail {
   min-width: 72px !important;
   flex: 0 0 72px !important;
   background: #1e1f22 !important;
-  border-right: 1px solid rgba(255,255,255,.035);
+  border-right: 1px solid color-mix(in srgb, var(--text-primary) 4%, transparent);
   padding-top: 12px;
 }
 html[data-ui-mode="discord"] .server-rail-item > a {
@@ -4984,7 +5029,7 @@ html[data-ui-mode="discord"] .server-rail-item.is-unread > a:hover {
 html[data-ui-mode="discord"] .server-rail-item.is-unread .server-rail-pill {
   height: 8px;
   width: 4px;
-  background: #fff;
+  background: var(--text-primary); /* F-06: 直書き#fffをテーマ変数化 */
   opacity: 1;
 }
 html[data-ui-mode="discord"] .server-rail-item.is-active .server-rail-pill {
@@ -5018,11 +5063,11 @@ html[data-ui-mode="discord"] .channel-row {
   font-weight: 500;
 }
 html[data-ui-mode="discord"] .channel-row:hover {
-  background: rgba(255,255,255,.055);
+  background: color-mix(in srgb, var(--text-primary) 6%, transparent);
   color: #dbdee1;
 }
 html[data-ui-mode="discord"] .channel-row.is-active {
-  background: rgba(255,255,255,.10);
+  background: color-mix(in srgb, var(--text-primary) 10%, transparent);
   color: #f2f3f5;
   font-weight: 600;
 }
@@ -5264,7 +5309,7 @@ html[data-ui-mode="discord"] .settings-page-main-inner > .rounded-3xl {
   width: 100% !important;
   border-radius: 8px !important;
   background: #2b2d31 !important;
-  border: 1px solid rgba(255,255,255,.045) !important;
+  border: 1px solid color-mix(in srgb, var(--text-primary) 4%, transparent) !important;
   box-shadow: none !important;
 }
 
@@ -5275,7 +5320,7 @@ html[data-ui-mode="discord"] .profile-inner {
 }
 html[data-ui-mode="discord"] .profile-shell {
   background: #313338 !important;
-  border: 1px solid rgba(255,255,255,.05);
+  border: 1px solid color-mix(in srgb, var(--text-primary) 5%, transparent);
   border-radius: 8px;
   overflow: hidden;
 }
@@ -5287,7 +5332,7 @@ html[data-ui-mode="discord"] .profile-shell .profile-banner {
 html[data-ui-mode="discord"] .card {
   box-shadow: none !important;
   background: #2b2d31;
-  border-color: rgba(255,255,255,.05);
+  border-color: color-mix(in srgb, var(--text-primary) 5%, transparent);
 }
 html[data-ui-mode="discord"] .btn {
   background: #5865f2 !important;
@@ -5382,7 +5427,7 @@ html[data-ui-mode="hybrid"] .channel-sidebar {
   min-height: 40px;
 }
 .member-list-user-row:hover {
-  background: rgba(255,255,255,0.06);
+  background: color-mix(in srgb, var(--text-primary) 6%, transparent);
 }
 html[data-ui-mode="discord"] .member-list-user-row,
 html[data-ui-mode="hybrid"] .member-list-user-row {
@@ -5391,7 +5436,7 @@ html[data-ui-mode="hybrid"] .member-list-user-row {
 html[data-ui-mode="discord"] .member-list-user-row:hover,
 html[data-ui-mode="hybrid"] .member-list-user-row:hover {
   color: #dbdee1;
-  background: rgba(255,255,255,0.06);
+  background: color-mix(in srgb, var(--text-primary) 6%, transparent);
 }
 .member-list-user-name {
   font-size: 15px;
@@ -5515,7 +5560,7 @@ html[data-ui-mode="hybrid"] .chat-composer:focus-within {
   transition: background 0.1s ease, color 0.1s ease, transform 0.1s ease;
 }
 .message-action-btn:hover {
-  background: rgba(255,255,255,0.08);
+  background: color-mix(in srgb, var(--text-primary) 8%, transparent);
   color: var(--text-primary);
   transform: scale(1.1);
 }
@@ -5537,10 +5582,10 @@ html[data-ui-mode="hybrid"] .chat-composer:focus-within {
   width: 4px;
   height: 8px;
   border-radius: 0 4px 4px 0;
-  background: #fff;
+  background: var(--text-primary); /* F-06: 直書き#fffをテーマ変数化 */
 }
 .channel-row-wrap.is-unread .channel-row {
-  color: #fff;
+  color: var(--text-primary); /* F-06: 直書き#fffをテーマ変数化 */
   font-weight: 600;
 }
 .channel-row-wrap.is-unread .channel-unread-dot {
@@ -6032,7 +6077,7 @@ html[data-ui-mode="hybrid"] .x-post-btn {
   0%, 100% { transform: translateY(0); }
   50% { transform: translateY(-7px); }
 }
-.game-float { animation: gameFloat 2.8s ease-in-out infinite; }
+.game-float { /* F-05 (2026-11-26): 装飾の無限アニメーションを停止(静止表示) */ }
 @keyframes gamePop {
   from { opacity: 0; transform: scale(0.92) translateY(10px); }
   to { opacity: 1; transform: scale(1) translateY(0); }
@@ -6042,10 +6087,137 @@ html[data-ui-mode="hybrid"] .x-post-btn {
   0%, 100% { box-shadow: 0 0 0 0 rgba(255, 214, 10, 0.5); }
   50% { box-shadow: 0 0 0 12px rgba(255, 214, 10, 0); }
 }
-.game-glow { animation: gamePulseGlow 1.8s ease-out infinite; }
+.game-glow { /* F-05 (2026-11-26): 装飾の無限アニメーションを停止(静止表示) */ }
 @keyframes gameWiggle {
   0%, 100% { transform: rotate(-2.5deg); }
   50% { transform: rotate(2.5deg); }
 }
-.game-wiggle { animation: gameWiggle 1.6s ease-in-out infinite; }
+.game-wiggle { /* F-05 (2026-11-26): 装飾の無限アニメーションを停止(静止表示) */ }
+/* ゲームハブB班 (2026-11-26): 遊び心の演出。CSS のみ・軽量。
+   常駐 rAF なし。紙吹雪は1回だけ落下し、タイトル文字は1回だけ弾む。 */
+@keyframes craft-confetti-fall {
+  0% { transform: translateY(-12px) rotate(0deg); opacity: 1; }
+  85% { opacity: 1; }
+  100% { transform: translateY(340px) rotate(var(--craft-rot, 360deg)); opacity: 0; }
+}
+.craft-confetti-piece { animation: craft-confetti-fall 1.6s cubic-bezier(0.25, 0.46, 0.45, 0.94) both; }
+@keyframes craft-icon-bounce {
+  0% { transform: scale(1) rotate(0deg); }
+  40% { transform: scale(1.25) rotate(-8deg); }
+  70% { transform: scale(0.95) rotate(4deg); }
+  100% { transform: scale(1.15) rotate(-4deg); }
+}
+.group:hover .craft-tile-icon { animation: craft-icon-bounce 0.5s ease-out both; }
+@keyframes craft-letter-pop {
+  0% { transform: translateY(14px) scale(0.7); opacity: 0; }
+  60% { transform: translateY(-4px) scale(1.12); opacity: 1; }
+  100% { transform: translateY(0) scale(1); opacity: 1; }
+}
+.craft-title-letter { display: inline-block; animation: craft-letter-pop 0.45s cubic-bezier(0.34, 1.56, 0.64, 1) both; }
+@keyframes craft-title-shimmer {
+  0% { background-position: 0% 50%; }
+  50% { background-position: 100% 50%; }
+  100% { background-position: 0% 50%; }
+}
+.craft-title-shimmer {
+  background: linear-gradient(90deg, #fca5a5, #fde68a, #fca5a5, #fda4af);
+  background-size: 200% auto;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  /* F-05 (2026-11-26): 装飾の無限アニメーションを停止(静止表示) */
+}
+@keyframes craft-newbest-pulse {
+  0%, 100% { transform: scale(1); box-shadow: 0 0 0 0 rgba(251, 191, 36, 0.55); }
+  50% { transform: scale(1.06); box-shadow: 0 0 0 8px rgba(251, 191, 36, 0); }
+}
+.craft-newbest { /* F-05 (2026-11-26): 装飾の無限アニメーションを停止(静止表示) */ }
+@keyframes craft-float-soft {
+  0%, 100% { transform: translateY(0) rotate(-4deg); }
+  50% { transform: translateY(-9px) rotate(5deg); }
+}
+.craft-float-soft { /* F-05 (2026-11-26): 装飾の無限アニメーションを停止(静止表示) */ }
+@media (prefers-reduced-motion: reduce) {
+  .craft-confetti-piece, .craft-title-letter, .craft-title-shimmer, .craft-newbest, .craft-float-soft, .group:hover .craft-tile-icon { animation: none; }
+}
 .game-album-page { box-shadow: 0 14px 40px rgba(0, 0, 0, 0.55); }
+
+/* =========================================================
+   サイトの工夫ラウンド 2026-11-26 Team A（ホーム＋プロフィール）
+   CSS アニメーション中心。重いもの・常駐ループはなし。
+   押した瞬間だけ再生される one-shot が中心で、無限ループは使わない。
+   （prefers-reduced-motion の全体停止ルールが既存で効く）
+   ========================================================= */
+@keyframes craftRepostPop {
+  0%   { transform: scale(1) rotate(0deg); }
+  35%  { transform: scale(1.4) rotate(-18deg); }
+  60%  { transform: scale(.88) rotate(8deg); }
+  100% { transform: scale(1) rotate(0deg); }
+}
+.repost-btn { position: relative; overflow: visible; }
+.repost-btn .repost-icon { transition: transform .15s ease; display: inline-flex; }
+.repost-btn.just-reposted .repost-icon { animation: craftRepostPop .45s cubic-bezier(.34,1.56,.64,1); }
+.repost-btn .burst-ring {
+  position: absolute; inset: 0; margin: auto; width: 100%; height: 100%;
+  border-radius: 9999px; border: 2px solid var(--action-repost, #22c55e);
+  pointer-events: none; opacity: 0;
+}
+.repost-btn.just-reposted .burst-ring { animation: ringBurst .5s ease-out; }
+
+/* フォローボタンの成功ポップ（フォロー成立の瞬間だけ .craft-follow-pop を付ける） */
+@keyframes craftFollowPop {
+  0%   { transform: scale(1); }
+  40%  { transform: scale(1.12); }
+  100% { transform: scale(1); }
+}
+.craft-follow-pop { animation: craftFollowPop .35s cubic-bezier(.34,1.56,.64,1); }
+
+/* 空状態のイラスト：ゆっくり上下に漂う（transform のみ） */
+@keyframes craftFloatBob {
+  0%, 100% { transform: translateY(0) rotate(-2deg); }
+  50%      { transform: translateY(-6px) rotate(2deg); }
+}
+.craft-empty-art {
+  font-size: 56px; line-height: 1; display: inline-block;
+  /* F-05 (2026-11-26): 装飾の無限アニメーションを停止(静止表示) */
+  filter: drop-shadow(0 6px 10px rgba(0,0,0,.25));
+}
+
+/* 投稿カードのホバー：ほんの少し浮く（既存の hover 背景と併用） */
+.craft-lift { transition: transform .18s cubic-bezier(.22,1,.36,1), box-shadow .18s ease, background-color .15s ease; }
+.craft-lift:hover { transform: translateY(-1px); }
+
+/* トレンドのメダル：ホバーでだけ揺れる */
+@keyframes craftWiggle {
+  0%, 100% { transform: rotate(0deg); }
+  25%      { transform: rotate(-12deg) scale(1.15); }
+  75%      { transform: rotate(12deg) scale(1.15); }
+}
+.craft-trend-row:hover .craft-trend-medal { animation: craftWiggle .4s ease-in-out; display: inline-block; }
+
+/* ストリークの炎：ホバーでだけはためく */
+@keyframes craftFlameFlicker {
+  0%, 100% { transform: scale(1) rotate(-3deg); }
+  50%      { transform: scale(1.25) rotate(3deg); }
+}
+.craft-streak-badge {
+  display: inline-flex; align-items: center; gap: 4px;
+  font-size: 12px; font-weight: 700; color: #fb923c;
+  background: rgba(251,146,60,.1); border: 1px solid rgba(251,146,60,.35);
+  border-radius: 9999px; padding: 3px 10px; white-space: nowrap;
+}
+.craft-streak-badge:hover .craft-streak-flame { animation: craftFlameFlicker .5s ease-in-out; display: inline-block; }
+
+/* 空状態のコンパクト版（サイドバー内の検索0件など狭い場所向け。漂いは md と同じ） */
+.craft-empty-art-sm {
+  font-size: 32px; line-height: 1; display: inline-block;
+  /* F-05 (2026-11-26): 装飾の無限アニメーションを停止(静止表示) */
+  filter: drop-shadow(0 4px 6px rgba(0,0,0,.25));
+}
+
+/* 新着ポストのピル：上からスッと入ってくる（表示の瞬間だけの one-shot） */
+@keyframes craftNewPosts {
+  0%   { transform: translateY(-8px); opacity: 0; }
+  100% { transform: translateY(0); opacity: 1; }
+}
+.craft-new-posts { animation: craftNewPosts .25s ease-out; }

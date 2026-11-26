@@ -4,13 +4,17 @@
 // ここは「three シーン + 入力 + HUD + 画面遷移」だけを担当する。
 // three は動的 import のみ（トップレベル import 禁止）。/games を開くまで three を読まない。
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type TouchEvent as ReactTouchEvent } from "react";
+import { useFullscreen } from "@/lib/useFullscreen";
+import FullscreenButton from "@/components/FullscreenButton";
 import {
   createGame,
   startBus,
   dropPlayer,
   updateGame,
   aliveCount,
-  isStormSurgeActive,
+  isStormSurgeWarning,
+  getTeamDamageDealt,
+  teamRebootCards,
   STORM_SURGE_DAMAGE_THRESHOLD,
   STORM_SICKNESS_WARN_DAMAGE,
   STORM_SICKNESS_THRESHOLD_DAMAGE,
@@ -57,6 +61,11 @@ import {
 } from "@/lib/fortniteOnlineNet";
 import { canPlacePiece, pieceBlocksPoint, pieceEditTiles, pieceTarget } from "@/lib/fortniteBuild";
 import { fovForWeapon, getWeapon, crosshairGapPx, compassHeadingDeg, compassLabel, shotBlipSizePx, isScopedWeapon } from "@/lib/fortniteCombat";
+import { buildFortniteFace } from "@/lib/fortniteFace";
+import { buildTerrainMesh, buildBuildings, buildChestMesh, setChestOpened } from "@/lib/fortniteWorld";
+import { buildScenery } from "@/lib/fortniteScenery";
+import FortniteMapOverlay, { type FortniteMapData } from "@/components/games/FortniteMapOverlay";
+import FortniteControlsHint from "@/components/games/FortniteControlsHint";
 import {
   CREATIVE_FLY_DOUBLE_PRESS_MS,
   CREATIVE_PIECE_LIMIT,
@@ -101,6 +110,7 @@ import {
   stopAllAudioLoops,
   footstepSoundForSurface,
   footstepSurfaceAt,
+  footstepVolumeMult,
   visualBearing,
   visualKindForSound,
   type VisualSoundKind,
@@ -112,6 +122,7 @@ import { SECRET_CHEST_COLOR, SECRET_CHEST_VCOINS } from "@/lib/fortniteSecrets";
 import {
   applyCreativeSessionToQuests,
   applyMatchToQuests,
+  previewQuestProgress,
 } from "@/lib/fortniteQuests";
 import {
   GLIDERS,
@@ -141,6 +152,12 @@ import {
   setRecentEmoteId,
   type EmoteDef,
 } from "@/lib/fortniteEmotes";
+import {
+  canStartEmote,
+  isEmoteBlockedPosture,
+  resolveEmoteSprint,
+  shouldCancelEmote,
+} from "@/lib/fortniteEmoteRules";
 import {
   POINTER_LOCK_SETTLE_MS,
   clampMouseDelta,
@@ -636,22 +653,20 @@ interface ThreeCtx {
   /** ドア id -> 開閉する扉のグループ（0702 #8。ヒンジ回転で開閉する）。 */
   doorMeshes: Map<number, InstanceType<ThreeModule["Group"]>>;
   lootMeshes: InstanceType<ThreeModule["Mesh"]>[];
-  /** 宝箱 id -> メッシュ（未開封だけ表示。レアは青、標準は金）。 */
-  chestMeshes: Map<number, InstanceType<ThreeModule["Mesh"]>>;
+  /** 宝箱 id -> グループ（本体＋蓋＋ビーコン。未開封だけ表示）。 */
+  chestMeshes: Map<number, InstanceType<ThreeModule["Group"]>>;
   houseMeshes: InstanceType<ThreeModule["Mesh"]>[];
   stormMesh: InstanceType<ThreeModule["Mesh"]>;
   busGroup: InstanceType<ThreeModule["Group"]>;
   propMeshes: InstanceType<ThreeModule["InstancedMesh"]>[];
   lootGeo: InstanceType<ThreeModule["BoxGeometry"]>;
-  /** 宝箱の共有ジオメトリ（1.2×0.8×1.2m）。 */
-  chestGeo: InstanceType<ThreeModule["BoxGeometry"]>;
   /** 建築ゴースト（1502項目11。建築モードで配置先セルに半透明で表示）。 */
   ghostMesh: InstanceType<ThreeModule["Object3D"]> | null;
   /** プロップの描画インスタンス（1502項目10。壊れたプロップを消す用）。 */
   propInstances: {
     prop: Prop;
     hidden: boolean;
-    /** yOff: 幹・岩・低木・車体は 0、木の葉は 7、車のキャビンは 1（× scale で上にずらす）。 */
+    /** yOff: 木の幹 2.5・下段の葉 6.5・上段の葉 10.5、岩・低木・車体は 0、車のキャビンは 1（× scale で上にずらす）。 */
     parts: { mesh: InstanceType<ThreeModule["InstancedMesh"]>; index: number; yOff: number }[];
   }[];
   /** ピン／マーカーの3D表示（1102 #8。八面体のダイヤ＋下向きの印。無ければ null）。 */
@@ -749,9 +764,26 @@ function controlsText(s: FortniteSettings, mode?: GameMode): string {
   );
 }
 
+/** 操作方法ヒントの短縮版（E-04：試合中の常駐ヒント用。全文は約250字で
+ * 画面を覆うため、試合中は最低限のキーだけにする。全文はロビーの
+ * ヒントとポーズ／設定画面で見られる）。 */
+function controlsTextShort(s: FortniteSettings, mode?: GameMode): string {
+  const k = s.keys;
+  const buildPart =
+    mode === "zeroBuild"
+      ? ""
+      : `${keyLabel(k.buildMode)} 建築 / `;
+  return (
+    `${keyLabel(k.moveForward)}${keyLabel(k.moveBack)}${keyLabel(k.moveLeft)}${keyLabel(k.moveRight)} 移動 / マウス 視点 / ` +
+    `クリック 発射 / 右クリック 照準 / ホイール 武器切替 / ` +
+    buildPart +
+    `${keyLabel(k.reload)} リロード / Space ジャンプ / ${keyLabel(k.heal)} 回復 / ` +
+    `${keyLabel(k.interact)} 使う / Esc ポーズ`
+  );
+}
+
 export default function FortniteGame() {
   const mountRef = useRef<HTMLDivElement | null>(null);
-  const minimapRef = useRef<HTMLCanvasElement | null>(null);
   const stateRef = useRef<GameState | null>(null);
   const threeRef = useRef<ThreeCtx | null>(null);
   const threeLoadingRef = useRef<Promise<ThreeModule> | null>(null);
@@ -787,6 +819,8 @@ export default function FortniteGame() {
   const touchMoveRef = useRef({ active: false, x: 0, z: 0, sprint: false });
   /** タッチのジャンプボタン押下中か（1102 #1）。 */
   const touchJumpRef = useRef(false);
+  /** タッチの「使う」ボタン押下中か（E-06：Eキー長押し＝インタラクト相当）。 */
+  const touchInteractHeldRef = useRef(false);
   /** タッチのジョイスティックを掴んでいる指の id（1102 #1）。 */
   const joyIdRef = useRef<number | null>(null);
   /** ジョイスティックの起点（タッチ開始位置。1102 #1）。 */
@@ -864,6 +898,10 @@ export default function FortniteGame() {
   const pausedFromRef = useRef<"playing" | "bus">("playing");
   const qualityRef = useRef<Quality>("medium");
   const resultSavedRef = useRef(false);
+  /** 試合中のクエスト達成を通知済みのクエスト id（1502 #7・方式(a)：新しい試合でリセットする）。 */
+  const notifiedQuestIdsRef = useRef<Set<string>>(new Set());
+  /** 試合中のクエストプレビューを最後に計算したときの戦績の署名（変わったときだけ再計算する）。 */
+  const questPreviewSigRef = useRef("");
   const lastHudAtRef = useRef(0);
   /** 開封音を鳴らし済みの宝箱 id（新しい試合でリセットする）。 */
   const openedChestIdsRef = useRef<Set<number>>(new Set());
@@ -928,6 +966,25 @@ export default function FortniteGame() {
 
   const [screen, setScreenState] = useState<Screen>("lobby");
   const [quality, setQualityState] = useState<Quality>("medium");
+  // 全体マップの開閉（2026-11-26 Team C）。ref は onKeyDown が一度だけ
+  // 登録されるため最新の開閉状態を読むのに使う。
+  const [fullMapOpen, setFullMapOpen] = useState(false);
+  const fullMapOpenRef = useRef(false);
+  const setFullMapOpenBoth = useCallback((open: boolean) => {
+    fullMapOpenRef.current = open;
+    setFullMapOpen(open);
+  }, []);
+  // 操作方法ヒントの表示（2026-11-26 Team A）。試合開始から約6秒で自動で消える。
+  const [hintVisible, setHintVisible] = useState(false);
+  const hintTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const showHint = useCallback(() => {
+    setHintVisible(true);
+    if (hintTimerRef.current) clearTimeout(hintTimerRef.current);
+    hintTimerRef.current = setTimeout(() => setHintVisible(false), 6000);
+  }, []);
+  /** ロビーの操作方法ヒントの表示（E-04：ロビーでは常時表示だった全文ヒントを
+   * 閉じられるようにした。✕で閉じ、「？」ボタンで再表示。自動では消えない）。 */
+  const [lobbyHintVisible, setLobbyHintVisible] = useState(true);
   const [muted, setMutedState] = useState(false);
   const [savedStats, setSavedStats] = useState<SavedStats>({ wins: 0, matches: 0, kills: 0, bestPlacement: 0 });
   const [hud, setHud] = useState<HudSnap>(emptySnap);
@@ -942,6 +999,8 @@ export default function FortniteGame() {
     notice: string | null;
   }>({ active: false, peerName: null, code: null, waiting: false, notice: null });
   const [pointerLocked, setPointerLocked] = useState(false);
+  /** フルスクリーン（Fキーはつるはし KeyF と衝突するため無効・ボタンだけ）。 */
+  const { isFullscreen, isSupported, toggle } = useFullscreen(mountRef, { enableFKey: false });
   /**
    * ポインターロック取得時刻（performance.now()。2026-11-26 マウスC）。
    * onLockChange がロック取得時に記録し、onMouseMove が取得直後の
@@ -1193,7 +1252,8 @@ export default function FortniteGame() {
       const def = getEmoteById(id);
       if (!def) return;
       const p = stateRef.current?.player;
-      if (!p || !p.alive || p.gliding) return;
+      // しゃがみ・スライド中はエモート不可（1502 #1。本家 Movement 表）。
+      if (!p || !canStartEmote(p)) return;
       cancelEmote();
       activeEmoteRef.current = { id, startedAt: startedAt ?? performance.now() };
       try {
@@ -1286,6 +1346,10 @@ export default function FortniteGame() {
   // エモートホイールを開く（ポインターロックを外すがポーズにはしない）。
   const openEmoteWheel = useCallback(() => {
     if (emoteWheelOpenRef.current) return;
+    // しゃがみ・スライド中はホイールを開かない（1502 #1。開いて選んでも
+    // startEmote で弾かれるが、開くこと自体を防ぐ）。
+    const p = stateRef.current?.player;
+    if (p && isEmoteBlockedPosture(p)) return;
     emoteWheelOpenRef.current = true;
     setEmoteWheelOpenState(true);
     emoteWheelPageRef.current = 0;
@@ -1444,65 +1508,34 @@ export default function FortniteGame() {
     dirLight.shadow.camera.far = 1200;
     scene.add(dirLight);
 
-    // 地形: PlaneGeometry 64x64 を heightAt で変形、頂点カラーで草・土・岩を塗り分け。
-    const SEG = 64;
-    const terrainGeo = new THREE.PlaneGeometry(world.size, world.size, SEG, SEG);
-    terrainGeo.rotateX(-Math.PI / 2);
-    const posAttr = terrainGeo.attributes.position as InstanceType<ThreeModule["BufferAttribute"]>;
-    const colors = new Float32Array(posAttr.count * 3);
-    const cGrass = new THREE.Color(0x5da244);
-    const cGrass2 = new THREE.Color(0x6fb354);
-    const cDirt = new THREE.Color(0x8a6b46);
-    const cRock = new THREE.Color(0x8d8d8d);
-    const cSand = new THREE.Color(0xd9c27a);
-    for (let i = 0; i < posAttr.count; i++) {
-      const x = posAttr.getX(i);
-      const z = posAttr.getZ(i);
-      const h = world.heightAt(x, z);
-      posAttr.setY(i, h);
-      // 傾斜を近似して岩肌にする
-      const slope = Math.abs(world.heightAt(x + 4, z) - h) + Math.abs(world.heightAt(x, z + 4) - h);
-      const tmp = new THREE.Color();
-      if (h < 1.5) tmp.copy(cSand);
-      else if (slope > 3.5 || h > 55) tmp.copy(cRock);
-      else if (h > 28) tmp.copy(cDirt).lerp(cGrass, 0.4);
-      else tmp.copy(cGrass).lerp(cGrass2, ((x * 13 + z * 7) % 10) / 10);
-      colors[i * 3] = tmp.r;
-      colors[i * 3 + 1] = tmp.g;
-      colors[i * 3 + 2] = tmp.b;
-    }
-    terrainGeo.setAttribute("color", new THREE.BufferAttribute(colors, 3));
-    terrainGeo.computeVertexNormals();
-    const terrain = new THREE.Mesh(
-      terrainGeo,
-      new THREE.MeshLambertMaterial({ vertexColors: true }),
-    );
-    terrain.receiveShadow = true;
-    scene.add(terrain);
+    // 地形（2026-11-26 Team D）：SEG=128・到達可能な色閾値で起伏を出す。
+    // 旧コードは SEG=64 で丘が潰れ、色閾値（h>55・h>28）が到達不能で
+    // 砂と草の2色しか出なかった。
+    const terrainBuilt = buildTerrainMesh(THREE, world, 128);
+    scene.add(terrainBuilt.mesh);
 
-    // プロップ: 共有ジオメトリ + InstancedMesh（ドローコール削減）。
-    const propMeshes: InstanceType<ThreeModule["InstancedMesh"]>[] = [];
+    // 自然物（2026-11-26 Team D）：木3層・岩・茂み・草・花を buildScenery で描く。
+    // 旧コードは幹が半分地中に埋まり、葉が円錐1個だけののっぺりした三角だった。
+    // 車だけは既存の描画を残す（buildScenery は車を作らない）。
+    const scenery = buildScenery(THREE, world);
+    scene.add(scenery.group);
+    const propInstances: ThreeCtx["propInstances"] = [...scenery.propInstances];
     const dummy = new THREE.Object3D();
-    const byKind = new Map<string, typeof world.props>();
-    for (const p of world.props) {
-      const arr = byKind.get(p.kind) ?? [];
-      arr.push(p);
-      byKind.set(p.kind, arr);
-    }
-    const addInstanced = (
-      list: typeof world.props | undefined,
-      geo: InstanceType<ThreeModule["BufferGeometry"]>,
-      mat: InstanceType<ThreeModule["Material"]>,
-    ): InstanceType<ThreeModule["InstancedMesh"]> | null => {
-      if (!list || list.length === 0) return null;
-      // three 0.187 の型では CylinderGeometry 等が NormalOrGLBufferAttributes 付きで
-      // InstancedMesh の引数型と合わないため、BoxGeometry（NormalBufferAttributes）に寄せる。
+    const cars = world.props.filter((p) => p.kind === "car");
+    const propMeshes: InstanceType<ThreeModule["InstancedMesh"]>[] = [];
+    scenery.group.traverse((o) => {
+      const m = o as InstanceType<ThreeModule["InstancedMesh"]>;
+      if ((o as unknown as { isInstancedMesh?: boolean }).isInstancedMesh) propMeshes.push(m);
+    });
+    // 車: 車体とキャビンの2つの InstancedMesh（旧コードは同じメッシュを
+    // 使い回して行列を上書きし、車体が浮いた1箱だけに見えていた不具合を修正）。
+    const carBodyMesh = cars.length === 0 ? null : (() => {
       const mesh = new THREE.InstancedMesh(
-        geo as unknown as InstanceType<ThreeModule["BoxGeometry"]>,
-        mat,
-        list.length,
+        new THREE.BoxGeometry(4.4, 1.1, 2.0) as unknown as InstanceType<ThreeModule["BoxGeometry"]>,
+        new THREE.MeshLambertMaterial({ color: 0xc0392b }),
+        cars.length,
       );
-      list.forEach((p, i) => {
+      cars.forEach((p, i) => {
         dummy.position.set(p.x, p.y, p.z);
         dummy.rotation.set(0, p.rotY, 0);
         dummy.scale.setScalar(p.scale);
@@ -1512,44 +1545,28 @@ export default function FortniteGame() {
       mesh.instanceMatrix.needsUpdate = true;
       mesh.castShadow = false;
       scene.add(mesh);
-      propMeshes.push(mesh);
       return mesh;
-    };
-    const trees = byKind.get("tree") ?? [];
-    const treeTrunkMesh = addInstanced(trees, new THREE.CylinderGeometry(0.5, 0.8, 5, 6), new THREE.MeshLambertMaterial({ color: 0x6b4a2b }));
-    // 木の葉は幹と同じ位置に円錐を置く（2つ目の InstancedMesh）
-    const treeConeMesh = addInstanced(trees, new THREE.ConeGeometry(3.2, 8, 7), new THREE.MeshLambertMaterial({ color: 0x2f7d32 }));
-    // 円錐の原点が中心なので幹より上にずらす: 行列を組み直す
-    if (trees.length > 0) {
-      const cone = propMeshes[propMeshes.length - 1];
-      trees.forEach((p, i) => {
-        dummy.position.set(p.x, p.y + 7 * p.scale, p.z);
-        dummy.rotation.set(0, p.rotY, 0);
-        dummy.scale.setScalar(p.scale);
-        dummy.updateMatrix();
-        cone.setMatrixAt(i, dummy.matrix);
-      });
-      cone.instanceMatrix.needsUpdate = true;
-    }
-    const rockMesh = addInstanced(byKind.get("rock"), new THREE.DodecahedronGeometry(2.2, 0), new THREE.MeshLambertMaterial({ color: 0x8d8d8d, flatShading: true }));
-    const bushMesh = addInstanced(byKind.get("bush"), new THREE.SphereGeometry(1.6, 8, 6), new THREE.MeshLambertMaterial({ color: 0x3e8e41 }));
-    // 車: 車体とキャビンの2つの InstancedMesh
-    const cars = byKind.get("car") ?? [];
-    const carBodyMesh = addInstanced(cars, new THREE.BoxGeometry(4.4, 1.1, 2.0), new THREE.MeshLambertMaterial({ color: 0xc0392b }));
-    const carCabinMesh = cars.length > 0 ? propMeshes[propMeshes.length - 1] : null;
-    if (cars.length > 0) {
-      const cabin = propMeshes[propMeshes.length - 1];
+    })();
+    const carCabinMesh = cars.length === 0 ? null : (() => {
+      const mesh = new THREE.InstancedMesh(
+        new THREE.BoxGeometry(2.2, 0.9, 1.8) as unknown as InstanceType<ThreeModule["BoxGeometry"]>,
+        new THREE.MeshLambertMaterial({ color: 0x8e44ad }),
+        cars.length,
+      );
       cars.forEach((p, i) => {
         dummy.position.set(p.x, p.y + 1.0 * p.scale, p.z);
         dummy.rotation.set(0, p.rotY, 0);
         dummy.scale.setScalar(p.scale);
         dummy.updateMatrix();
-        cabin.setMatrixAt(i, dummy.matrix);
+        mesh.setMatrixAt(i, dummy.matrix);
       });
-      cabin.instanceMatrix.needsUpdate = true;
-    }
-    // 壊れたプロップを消すための対応表（1502項目10。プロップ→描画インスタンス）。
-    const propInstances: ThreeCtx["propInstances"] = [];
+      mesh.instanceMatrix.needsUpdate = true;
+      mesh.castShadow = false;
+      scene.add(mesh);
+      return mesh;
+    })();
+    if (carBodyMesh) propMeshes.push(carBodyMesh);
+    if (carCabinMesh) propMeshes.push(carCabinMesh);
     {
       type IM = InstanceType<ThreeModule["InstancedMesh"]>;
       const record = (
@@ -1563,67 +1580,19 @@ export default function FortniteGame() {
           if (parts.length > 0) propInstances.push({ prop: p, hidden: false, parts });
         });
       };
-      record(trees, [{ mesh: treeTrunkMesh, yOff: 0 }, { mesh: treeConeMesh, yOff: 7 }]);
-      record(byKind.get("rock") ?? [], [{ mesh: rockMesh, yOff: 0 }]);
-      record(byKind.get("bush") ?? [], [{ mesh: bushMesh, yOff: 0 }]);
       record(cars, [{ mesh: carBodyMesh, yOff: 0 }, { mesh: carCabinMesh, yOff: 1 }]);
     }
 
-    // 建物: 階数分の箱を積む（数は少ないので個別メッシュ＋共有ジオメトリ/マテリアル）。
-    const boxGeo = new THREE.BoxGeometry(1, 1, 1);
-    const houseMats = [0xd8cfc0, 0xb0a89a, 0x9db3c8, 0xc8a89d].map(
-      (c) => new THREE.MeshLambertMaterial({ color: c }),
-    );
-    const stepMat = new THREE.MeshLambertMaterial({ color: 0x9e9e9e });
+    // 建物（2026-11-26 Team D）：窓・ドア開口部・切妻屋根付きの建物にする。
+    // 旧コードは階数分の素の箱＋平板屋根＋看板だけで、窓・ドアが無かった。
+    // 耐久値・ダメージ・当たり判定には触らない（見た目のみ）。
+    const boxGeo = new THREE.BoxGeometry(1, 1, 1); // バス（後段）でも使う。
+    const buildingsBuilt = buildBuildings(THREE, world);
+    scene.add(buildingsBuilt.group);
     const houseMeshes: InstanceType<ThreeModule["Mesh"]>[] = [];
-    world.buildings.forEach((b, bi) => {
-      const mat = houseMats[bi % houseMats.length];
-      const baseY = world.heightAt(b.x, b.z);
-      // Building.floors は階数（number）。1階 = 高さ 3.2m の箱。
-      for (let fi = 0; fi < b.floors; fi++) {
-        const m = new THREE.Mesh(boxGeo, mat);
-        m.position.set(b.x, baseY + 1.6 + fi * 3.2, b.z);
-        m.scale.set(b.w, 3.2, b.d);
-        m.rotation.y = b.rotY;
-        m.castShadow = q.shadows;
-        m.receiveShadow = true;
-        scene.add(m);
-        houseMeshes.push(m);
-      }
-      // 屋根: POIの色アクセント（b.accent）があればその色、無ければ従来色。
-      const roofColor = b.accent ? new THREE.Color(b.accent).getHex() : 0x7a4a3a;
-      const roof = new THREE.Mesh(boxGeo, new THREE.MeshLambertMaterial({ color: roofColor }));
-      const topY = baseY + b.floors * 3.2;
-      roof.position.set(b.x, topY + 0.8, b.z);
-      roof.scale.set(b.w + 1, 1.2, b.d + 1);
-      roof.rotation.y = b.rotY;
-      scene.add(roof);
-      houseMeshes.push(roof);
-      // 看板: POIの色アクセントの薄い板を正面に1枚（1棟1箱に抑える）。
-      if (b.accent) {
-        const sign = new THREE.Mesh(boxGeo, new THREE.MeshLambertMaterial({ color: roofColor }));
-        const fx = Math.sin(b.rotY);
-        const fz = Math.cos(b.rotY);
-        sign.position.set(b.x + fx * (b.d / 2 + 0.15), baseY + 2.6, b.z + fz * (b.d / 2 + 0.15));
-        sign.scale.set(Math.min(b.w * 0.5, 4), 0.9, 0.3);
-        sign.rotation.y = b.rotY;
-        scene.add(sign);
-        houseMeshes.push(sign);
-      }
-      // 低い段差（ポーチ）: Building.steps（マントルで登れる場所）。
-      for (const st of b.steps ?? []) {
-        const cos = Math.cos(b.rotY);
-        const sin = Math.sin(b.rotY);
-        const wx = b.x + st.dx * cos - st.dz * sin;
-        const wz = b.z + st.dx * sin + st.dz * cos;
-        const step = new THREE.Mesh(boxGeo, stepMat);
-        step.position.set(wx, world.heightAt(wx, wz) + st.h / 2, wz);
-        step.scale.set(st.w, st.h, st.d);
-        step.rotation.y = b.rotY;
-        step.receiveShadow = true;
-        scene.add(step);
-        houseMeshes.push(step);
-      }
+    buildingsBuilt.group.traverse((o) => {
+      const m = o as InstanceType<ThreeModule["Mesh"]>;
+      if ((o as unknown as { isMesh?: boolean; isInstancedMesh?: boolean }).isMesh && !(o as unknown as { isInstancedMesh?: boolean }).isInstancedMesh) houseMeshes.push(m);
     });
 
     // ストーム円: 半透明の円筒壁
@@ -1667,7 +1636,6 @@ export default function FortniteGame() {
       busGroup,
       propMeshes,
       lootGeo: new THREE.BoxGeometry(0.9, 0.9, 0.9),
-      chestGeo: new THREE.BoxGeometry(1.2, 0.8, 1.2),
       // 建築ゴースト（1502項目11）：建築モードで配置先セルに半透明で表示。
       // 置ける場所は緑、置けない場所は赤。色・位置・大きさだけ毎フレーム更新する。
       ghostMesh: (() => {
@@ -1769,7 +1737,10 @@ export default function FortniteGame() {
       return mesh;
     };
     box(0.9, 1.0, 0.5, mat, 0, 1.35, 0); // 胴
-    box(0.55, 0.55, 0.55, skin, 0, 2.15, 0); // 頭
+    const head = box(0.55, 0.55, 0.55, skin, 0, 2.15, 0); // 頭
+    // 顔（2026-11-26 Team B）：頭の前面に薄く載せるだけ。頭のサイズ・位置・
+    // 当たり判定は変えない。肌色は装備スキン（プレイヤー）/ 0xf2c89b（ボット）。
+    head.add(buildFortniteFace(THREE, { skinColor: isPlayer ? playerSkinColor : 0xf2c89b }));
     const armL = box(0.28, 0.9, 0.28, mat, -0.62, 1.35, 0);
     const armR = box(0.28, 0.9, 0.28, mat, 0.62, 1.35, 0);
     const legL = box(0.32, 0.85, 0.32, pants, -0.22, 0.43, 0);
@@ -1980,6 +1951,8 @@ export default function FortniteGame() {
     });
     stateRef.current = state;
     resultSavedRef.current = false;
+    notifiedQuestIdsRef.current = new Set();
+    questPreviewSigRef.current = "";
     openedChestIdsRef.current = new Set();
     lastChestHumAtRef.current = 0;
     setMatchRewards(null);
@@ -2166,6 +2139,13 @@ export default function FortniteGame() {
       const chestsOpened = state.stats.chestsOpened ?? 0;
       // チームキル（Plan A）：味方ボットのキル数の合計。チーム戦のときだけ表示する。
       const teamKills = getAllies(state).reduce((n, a) => n + a.kills, 0);
+      // パーティアシスト（1902 #3）：味方ボットの与ダメージの合計。
+      // ソロでは味方がいないため 0。クエスト側でアシスト対象の
+      // クエストにだけ加算する。
+      const teamDamage = getAllies(state).reduce(
+        (n, a) => n + (a.damageDealt ?? 0),
+        0,
+      );
       setEndStats({
         kills,
         placement,
@@ -2203,11 +2183,19 @@ export default function FortniteGame() {
               placement: 0,
               survivalTime,
               distanceTraveled: state.stats.distanceTraveled ?? 0,
+              // パーティアシスト（1902 #3）：1v1 には味方ボットがいないため
+              // 0（teamKills / teamDamage はソロ・デュエルでは 0 になる）。
+              teammateKills: teamKills,
+              teammateDamageDealt: teamDamage,
             });
             const questXp = completedQuests.reduce((n, q) => n + q.xp, 0);
             if (xp > 0) addBattlePassXP(xp);
             if (vcoins > 0) addVCoins(vcoins);
             const afterTier = getBattlePassProgress().tier;
+            // 1502 #7：ティアアップがあれば結果画面でファンファーレを鳴らす
+            // （方式(a)：XP は試合終了時にまとめて付与されるため、試合中の
+            // レベルアップ音は無い。ファンファーレはここで1回だけ）。
+            if (afterTier > beforeTier) playSound("level-up-fanfare");
             setMatchRewards({
               xp: xp + questXp,
               vcoins,
@@ -2236,8 +2224,15 @@ export default function FortniteGame() {
               chestsOpened,
               // 裏技 F2：隠し宝箱の開封数（Vコイン+100/個。1試合1個まで）。
               secretChestsOpened: state.stats.secretChestsOpened ?? 0,
+              // パーティアシスト（1902 #3）：味方ボットのキル・ダメージ。
+              // アシスト対象のクエストにだけ加算される。
+              teammateKills: teamKills,
+              teammateDamageDealt: teamDamage,
             });
             setMatchRewards(rewards);
+            // 1502 #7：ティアアップがあれば結果画面でファンファーレを鳴らす
+            // （方式(a)。デュエル分岐と同様、試合中のレベルアップ音は無い）。
+            if (rewards.tierUps > 0) playSound("level-up-fanfare");
           }
           // 0902 #11：参加登録済みで開催中の大会があれば、この試合の結果を
           // 大会スコアとして記録する（1v1大会は placement 0 で記録される）。
@@ -2437,9 +2432,11 @@ export default function FortniteGame() {
         creativePlaceAttempt = state.mode === "creative" && pulses.placeBuild;
         creativePiecesBefore = state.pieces.length;
         // エモート中（2026-11-25 音班 #1・1902 #1 トラバーサル）：
-        // ジャンプ・発射では全エモートがキャンセルされる。移動キーでは
-        // トラバーサルエモートだけキャンセルされず、踊りながら移動できる
-        // （速度は上がらない・純粋にコスメ）。ループしないエモートは約2秒で自動終了。
+        // ジャンプ・発射・しゃがみ開始・スライド開始では全エモートがキャンセルされる
+        // （1502 #1。本家 Movement 表ではしゃがみ・スライド中の Emote は不可）。
+        // 移動キーではトラバーサルエモートだけキャンセルされず、踊りながら移動できる。
+        // トラバーサル中のダッシュは無効化され速度は歩行のまま（1502 #2。速度は
+        // 上がらない・純粋にコスメ）。ループしないエモートは約2秒で自動終了。
         const activeEmote = activeEmoteRef.current;
         if (activeEmote) {
           const emoteDef = getEmoteById(activeEmote.id);
@@ -2453,11 +2450,17 @@ export default function FortniteGame() {
           const wantsCancelAction =
             keys.has(sk.jump) || firingRef.current || padFiringRef.current;
           if (
-            !state.player.alive ||
-            state.player.gliding ||
-            wantsCancelAction ||
-            (!isTraversal && wantsMove) ||
-            (emoteDef && !emoteDef.loop && emoteT > EMOTE_ONE_SHOT_SECONDS)
+            shouldCancelEmote({
+              alive: state.player.alive,
+              gliding: state.player.gliding,
+              crouching: state.player.crouching,
+              sliding: state.player.sliding,
+              wantsCancelAction,
+              isTraversal,
+              wantsMove,
+              isOneShot: emoteDef != null && !emoteDef.loop,
+              emoteElapsedSec: emoteT,
+            })
           ) {
             cancelEmote();
           }
@@ -2478,13 +2481,18 @@ export default function FortniteGame() {
           // ダッシュ（0702 #3）：常時ダッシュ（Sprint By Default）・
           // ダッシュトグル（Toggle Sprint）の設定を resolveSprintInput で
           // 反映する。エンジンの isSprinting は input.sprint を読むだけ。
-          sprint: resolveSprintInput(settingsRef.current, {
-            shiftHeld: keys.has(sk.sprint),
-            toggleOn: sprintToggleRef.current,
-            autoRun: autoRunRef.current,
-            padSprint,
-            touchSprint: touchMoveRef.current.sprint,
-          }),
+          // トラバーサルエモート中はダッシュ不可（1502 #2。resolveEmoteSprint
+          // が sprint を false にし、速度は歩行のままになる）。
+          sprint: resolveEmoteSprint(
+            traversalEmoting,
+            resolveSprintInput(settingsRef.current, {
+              shiftHeld: keys.has(sk.sprint),
+              toggleOn: sprintToggleRef.current,
+              autoRun: autoRunRef.current,
+              padSprint,
+              touchSprint: touchMoveRef.current.sprint,
+            }),
+          ),
           reload: pulses.reload,
           slot: pulses.slot,
           toggleBuild: pulses.toggleBuild,
@@ -2508,7 +2516,8 @@ export default function FortniteGame() {
             ? undefined
             : keys.has(sk.crouch) || padCrouchHeldRef.current || touchCrouchHeldRef.current,
           // Eキー長押し＝インタラクト（P6。宝箱の開封は次フェーズで接続）。
-          interactHeld: keys.has(sk.interact),
+          // タッチの「使う」ボタンも同じ扱い（E-06）。
+          interactHeld: keys.has(sk.interact) || touchInteractHeldRef.current,
           // Gキー＝建築エディット切替パルス（P1）。
           toggleEdit: pulses.toggleEdit,
           // 左クリック＝建築エディット確定パルス（0702 #4a）。
@@ -2655,6 +2664,62 @@ export default function FortniteGame() {
           }
         } catch {
           // 音班の実装待ちでも続行
+        }
+        // 試合中のクエスト達成のライブ通知（1502 #7・方式(a)プレビュー）：
+        // previewQuestProgress は保存・付与をしない純粋関数なので、毎フレーム
+        // 呼んでも二重付与は起きない（XP は従来通り試合終了時に1回だけ付与）。
+        // 戦績の署名が変わったときだけ再計算する（localStorage 読みを毎フレーム
+        // しないため）。クリエは別系統（applyCreativeSessionToQuests）のため対象外。
+        // placement は試合中は stats.placement が 0 のため生存者数を渡す
+        // （生存者10人なら最悪でも10位＝トップ10確定のため正しい）。
+        if (scr === "playing" && state.mode !== "creative" && state.player.alive) {
+          try {
+            const livePlacement =
+              state.stats.placement > 0 ? state.stats.placement : aliveCount(state);
+            // パーティアシスト（1902 #3）：味方ボットのキル・ダメージも
+            // 署名に入れる（味方の戦績が変わったときだけ再計算する）。
+            const teamKillsLive = getAllies(state).reduce(
+              (n, a) => n + a.kills,
+              0,
+            );
+            const teamDamageLive = getAllies(state).reduce(
+              (n, a) => n + (a.damageDealt ?? 0),
+              0,
+            );
+            const sig = [
+              state.stats.kills,
+              Math.floor(state.stats.damageDealt),
+              livePlacement,
+              Math.floor(state.stats.survivalTime),
+              Math.floor(state.stats.distanceTraveled ?? 0),
+              teamKillsLive,
+              Math.floor(teamDamageLive),
+            ].join("|");
+            if (sig !== questPreviewSigRef.current) {
+              questPreviewSigRef.current = sig;
+              const preview = previewQuestProgress({
+                kills: state.stats.kills,
+                damageDealt: state.stats.damageDealt,
+                placement: livePlacement,
+                survivalTime: state.stats.survivalTime,
+                distanceTraveled: state.stats.distanceTraveled ?? 0,
+                teammateKills: teamKillsLive,
+                teammateDamageDealt: teamDamageLive,
+              });
+              const fresh = preview.filter(
+                (p) => p.newlyDone && !notifiedQuestIdsRef.current.has(p.def.id),
+              );
+              if (fresh.length > 0) {
+                for (const p of fresh) notifiedQuestIdsRef.current.add(p.def.id);
+                playSound("quest-complete");
+                showCreativeToast(
+                  `クエスト達成！「${fresh.map((p) => p.def.label).join("」「")}」 +${fresh.reduce((n, p) => n + p.def.xp, 0)} XP`,
+                );
+              }
+            }
+          } catch {
+            // プレビューの失敗は試合を妨げない（試合終了時の精算は別経路）
+          }
         }
         // ボットのエモート音楽（0502 #1）：踊っているボットの f.emote を見て
         // 音楽を鳴らす。ループするダンスは位置付き・距離減衰付き（120mで無音・
@@ -2993,8 +3058,15 @@ export default function FortniteGame() {
                 const sp = spatialParams(f.pos, state.player.pos, yawRef.current, 25);
                 if (sp.volume > 0.05) {
                   try {
+                    // 味方ボットの足音は敵の半分（1502 #3・公式V.1.10）。
+                    // ソロでは isTeammate が常に false のため倍率 1 で変わらない。
+                    // 可視化アイコン（pushVisualSound）は従来通り出す。
                     playSound(stepName, {
-                      volume: sp.volume * 0.6 * heightVol,
+                      volume:
+                        sp.volume *
+                        0.6 *
+                        heightVol *
+                        footstepVolumeMult(isTeammate(f, state.player)),
                       pan: sp.pan,
                     });
                     pushVisualSound("footstep", f.pos);
@@ -3210,25 +3282,25 @@ export default function FortniteGame() {
         if (m) m.visible = false;
       }
 
-      // 宝箱の同期（未開封だけ表示。レアは青、標準は金）。
-      // シーンは最初の試合のまま使い回すため、古い試合の宝箱メッシュは
-      // 今の試合に無い id として visible=false にする（削除はしない）。
+      // 宝箱の同期（2026-11-26 Team D）：本体＋蓋＋ビーコンのグループで表示。
+      // 未開封だけ表示。開封で蓋が開きビーコンが消える（setChestOpened）。
       const seenChestIds = new Set<number>();
       for (const chest of state.chests) {
         seenChestIds.add(chest.id);
-        let mesh = ctx.chestMeshes.get(chest.id);
-        if (!mesh) {
-          mesh = new THREE.Mesh(ctx.chestGeo, new THREE.MeshLambertMaterial({ color: 0xffd54f }));
-          ctx.scene.add(mesh);
-          ctx.chestMeshes.set(chest.id, mesh);
+        let group = ctx.chestMeshes.get(chest.id);
+        if (!group) {
+          group = buildChestMesh(ctx.THREE, chest);
+          ctx.scene.add(group);
+          ctx.chestMeshes.set(chest.id, group);
         }
-        (mesh.material as InstanceType<ThreeModule["MeshLambertMaterial"]>).color.set(chest.secret ? SECRET_CHEST_COLOR : chest.rare ? 0x2196f3 : 0xffd54f);
-        mesh.position.set(chest.pos.x, chest.pos.y + 0.4, chest.pos.z);
+        // 位置は毎フレーム更新（試合をまたいで id が再利用されても古い位置に残らない）。
+        group.position.set(chest.pos.x, chest.pos.y, chest.pos.z);
+        setChestOpened(group, chest.opened);
         const d = Math.hypot(chest.pos.x - state.player.pos.x, chest.pos.z - state.player.pos.z);
-        mesh.visible = !chest.opened && d < drawDist;
+        group.visible = !chest.opened && d < drawDist;
       }
-      for (const [id, mesh] of ctx.chestMeshes) {
-        if (!seenChestIds.has(id)) mesh.visible = false;
+      for (const [id, group] of ctx.chestMeshes) {
+        if (!seenChestIds.has(id)) group.visible = false;
       }
 
       // 宝箱の音：開封された宝箱があれば「chest」を鳴らす。近く（15m以内）に
@@ -3510,7 +3582,7 @@ export default function FortniteGame() {
         // ダウン中の味方・使えるリブートバンが 2.5m 以内か（蘇生・リブートの表示用）。
         const nearDowned = nearestDownedTeammate(state, state.player, 2.5) !== null;
         const nearVan =
-          (state.player.rebootCards ?? []).length > 0 &&
+          teamRebootCards(state, state.player).length > 0 &&
           nearestReadyRebootVan(state, state.player, 2.5) !== null;
         setHud({
           hp: state.player.hp,
@@ -3562,10 +3634,13 @@ export default function FortniteGame() {
             (state.player.stormTotalDamage ?? 0) >= STORM_SICKNESS_WARN_DAMAGE,
           stormSicknessActive:
             (state.player.stormTotalDamage ?? 0) >= STORM_SICKNESS_THRESHOLD_DAMAGE,
-          // ストームサージの発動状態と自分の与ダメージ（0302 Team B #2）。
-          // state.player.damageDealt は stepStormSurge の判定と同一の値。
-          surgeActive: isStormSurgeActive(state),
-          surgeDamageDealt: state.player.damageDealt ?? 0,
+          // ストームサージの警告表示とチーム合算の与ダメージ（0302 Team B #2、
+          // 1302 Team A #1・#3）。警告は縮小中＋待機中に表示する
+          // （isStormSurgeWarning。ダメージが入るのは待機中のみ）。
+          // surgeDamageDealt はプレイヤーの所属チームの合算で、ソロでは
+          // 本人分だけ（getTeamDamageDealt）。stepStormSurge の判定と同一の値。
+          surgeActive: isStormSurgeWarning(state),
+          surgeDamageDealt: getTeamDamageDealt(state, state.player),
           phase: state.phase,
           gliding: state.player.gliding,
           healingLeft: state.player.healingLeft,
@@ -3587,7 +3662,19 @@ export default function FortniteGame() {
           downedInvulnLeft: state.player.downed
             ? Math.max(0, (state.player.downedInvulnUntil ?? 0) - state.time)
             : 0,
-          rebootCards: [...(state.player.rebootCards ?? [])],
+          // リブートカードはチーム共有（1302 Team B #4）：味方ボットが拾った
+          // カードも表示する（使えるのは持ち主が死亡中のカードだけ）。
+          // 同じ持ち主のカードが複数人に分散している場合は1枚にまとめる。
+          rebootCards: (() => {
+            const seen = new Set<string>();
+            const out: { ownerId: string; ownerName: string }[] = [];
+            for (const c of teamRebootCards(state, state.player)) {
+              if (seen.has(c.ownerId)) continue;
+              seen.add(c.ownerId);
+              out.push({ ownerId: c.ownerId, ownerName: c.ownerName });
+            }
+            return out;
+          })(),
           rebootVans: state.rebootVans.map((v) => ({ x: v.pos.x, z: v.pos.z, ready: v.cooldownUntil <= state.time })),
           nearDowned,
           nearVan,
@@ -3878,6 +3965,21 @@ export default function FortniteGame() {
     const onKeyDown = (e: KeyboardEvent) => {
       const scr = screenRef.current;
       if (scr === "lobby" || scr === "victory" || scr === "defeat") return;
+      // 全体マップが開いている間はゲーム操作を止める（2026-11-26 Team C）。
+      // Mキー／Esc での「閉じる」は FortniteMapOverlay 側が capture で
+      // 受けて止めるため、ここには他のキーの無効化だけを書く。
+      if (fullMapOpenRef.current) return;
+      // 全体マップを開く（Mキー。試合中のみ。ミュートは KeyO に移行済み）。
+      if (e.code === "KeyM" && (scr === "playing" || scr === "bus") && !e.repeat) {
+        setFullMapOpenBoth(true);
+        return;
+      }
+      // 操作方法ヒントの再表示（2026-11-26 Team A）。Hキーは既定では回復キー
+      // のため、回復に割り当てられていない場合だけヒント再表示に使う。
+      if (e.code === "KeyH" && settingsRef.current.keys.heal !== "KeyH" && (scr === "playing" || scr === "bus") && !e.repeat) {
+        showHint();
+        return;
+      }
       // ホイールが開いている間の Esc はホイールを閉じる（ポーズにはしない）。
       if (e.code === "Escape" && emoteWheelOpenRef.current) {
         closeEmoteWheel();
@@ -4296,136 +4398,25 @@ export default function FortniteGame() {
     [refreshCreativeSlots, showCreativeToast],
   );
 
-  // ---- ミニマップ描画（Canvas 2D） ----
+  // 操作方法ヒントの自動表示（2026-11-26 Team A）。試合開始（playing／bus）
+  // で表示し、約6秒で自動で消える。ミニマップ描画は FortniteMapOverlay に移行。
   useEffect(() => {
-    if (screen !== "playing" && screen !== "bus" && screen !== "paused") return;
-    const canvas = minimapRef.current;
-    if (!canvas) return;
-    const g = canvas.getContext("2d");
-    if (!g) return;
-    const W = canvas.width;
-    const H = canvas.height;
-    const toMap = (x: number, z: number): [number, number] => [
-      ((x + 1000) / 2000) * W,
-      ((z + 1000) / 2000) * H,
-    ];
-    g.clearRect(0, 0, W, H);
-    g.fillStyle = "rgba(20, 40, 24, 0.85)";
-    g.beginPath();
-    g.arc(W / 2, H / 2, W / 2 - 2, 0, Math.PI * 2);
-    g.fill();
-    // ストーム円
-    const [sx, sy] = toMap(hud.stormCenter.x, hud.stormCenter.z);
-    const sr = (hud.stormRadius / 2000) * W;
-    g.strokeStyle = "#c026d3";
-    g.lineWidth = 2;
-    g.beginPath();
-    g.arc(sx, sy, Math.max(1, sr), 0, Math.PI * 2);
-    g.stroke();
-    g.fillStyle = "rgba(192, 38, 211, 0.15)";
-    g.beginPath();
-    g.arc(sx, sy, Math.max(1, sr), 0, Math.PI * 2);
-    g.fill();
-    // 次のサークル（1702 Team A #8・#9。白円＝縮小先。待機中から表示する）。
-    // ストームなし（done）のときは描かない。
-    if (hud.stormState !== "done") {
-      const [tx, ty] = toMap(hud.stormTargetCenter.x, hud.stormTargetCenter.z);
-      const tr = (hud.stormTargetRadius / 2000) * W;
-      g.strokeStyle = "#ffffff";
-      g.lineWidth = 2;
-      g.beginPath();
-      g.arc(tx, ty, Math.max(1, tr), 0, Math.PI * 2);
-      g.stroke();
-      const [px0, py0] = toMap(hud.playerPos.x, hud.playerPos.z);
-      // 白線：次のサークルへの最短経路（次の円の外にいるとき）。
-      const distNext = Math.hypot(
-        hud.playerPos.x - hud.stormTargetCenter.x,
-        hud.playerPos.z - hud.stormTargetCenter.z,
-      );
-      if (distNext > hud.stormTargetRadius && hud.stormTargetRadius > 0) {
-        const ux = (hud.playerPos.x - hud.stormTargetCenter.x) / distNext;
-        const uz = (hud.playerPos.z - hud.stormTargetCenter.z) / distNext;
-        const [ex, ey] = toMap(
-          hud.stormTargetCenter.x + ux * hud.stormTargetRadius,
-          hud.stormTargetCenter.z + uz * hud.stormTargetRadius,
-        );
-        g.strokeStyle = "rgba(255,255,255,0.85)";
-        g.lineWidth = 1.5;
-        g.beginPath();
-        g.moveTo(px0, py0);
-        g.lineTo(ex, ey);
-        g.stroke();
-      }
-      // 青線：ストーム内から安全地帯への経路（現在の円の外にいるとき）。
-      const distCur = Math.hypot(
-        hud.playerPos.x - hud.stormCenter.x,
-        hud.playerPos.z - hud.stormCenter.z,
-      );
-      if (distCur > hud.stormRadius) {
-        const ux = (hud.playerPos.x - hud.stormCenter.x) / distCur;
-        const uz = (hud.playerPos.z - hud.stormCenter.z) / distCur;
-        const [ex, ey] = toMap(
-          hud.stormCenter.x + ux * hud.stormRadius,
-          hud.stormCenter.z + uz * hud.stormRadius,
-        );
-        g.strokeStyle = "rgba(59,130,246,0.9)";
-        g.lineWidth = 1.5;
-        g.beginPath();
-        g.moveTo(px0, py0);
-        g.lineTo(ex, ey);
-        g.stroke();
-      }
+    if (screen === "playing" || screen === "bus") {
+      showHint();
+    } else {
+      setHintVisible(false);
+      if (hintTimerRef.current) clearTimeout(hintTimerRef.current);
     }
-    // ボット（味方は緑・敵は赤で別色のドット）
-    for (const b of hud.botDots) {
-      if (!b.alive) continue;
-      const [bx, by] = toMap(b.x, b.z);
-      g.fillStyle = b.ally ? "#22c55e" : "#ef4444";
-      g.beginPath();
-      g.arc(bx, by, b.ally ? 3.5 : 2.5, 0, Math.PI * 2);
-      g.fill();
-    }
-    // リブートバン（DBNO・2026-11-26 A班）：使えるバンは緑の＋、クールダウン中は灰色の＋。
-    for (const v of hud.rebootVans) {
-      const [vx, vy] = toMap(v.x, v.z);
-      g.strokeStyle = v.ready ? "#4ade80" : "#9ca3af";
-      g.lineWidth = 2.5;
-      g.beginPath();
-      g.moveTo(vx - 5, vy);
-      g.lineTo(vx + 5, vy);
-      g.moveTo(vx, vy - 5);
-      g.lineTo(vx, vy + 5);
-      g.stroke();
-    }
-    // プレイヤー
-    const [px, py] = toMap(hud.playerPos.x, hud.playerPos.z);
-    g.fillStyle = "#3b82f6";
-    g.beginPath();
-    g.arc(px, py, 4, 0, Math.PI * 2);
-    g.fill();
-    g.strokeStyle = "#ffffff";
-    g.lineWidth = 1.5;
-    g.beginPath();
-    g.arc(px, py, 4, 0, Math.PI * 2);
-    g.stroke();
-    // ピン／マーカー（1102 #8）：黄色いダイヤで表示。危険マーカー（2102 #4）は赤いダイヤ。
-    if (hud.marker) {
-      const [mx, my] = toMap(hud.marker.x, hud.marker.z);
-      g.fillStyle = hud.marker.danger ? "#e53935" : "#ffd54f";
-      g.beginPath();
-      g.moveTo(mx, my - 6);
-      g.lineTo(mx + 5, my);
-      g.lineTo(mx, my + 6);
-      g.lineTo(mx - 5, my);
-      g.closePath();
-      g.fill();
-    }
-  }, [hud, screen]);
+    return () => {
+      if (hintTimerRef.current) clearTimeout(hintTimerRef.current);
+    };
+  }, [screen, showHint]);
 
   const inGame = screen === "playing" || screen === "bus" || screen === "paused";
-  // ストームサージ HUD の表示条件（0302 Team B #2）。
-  // 発動中（縮小中・残り人数が閾値以上・フェーズ1以降）かつプレイ中のときだけ
-  // 表示する。バス・ロビー・待機中・残り人数が閾値未満では出さない。
+  // ストームサージ HUD の表示条件（0302 Team B #2・1302 Team A #1）。
+  // 警告表示中（縮小中・待機中・残り人数が閾値以上・フェーズ1以降）かつ
+  // プレイ中のときだけ表示する。バス・ロビー・フェーズ0・残り人数が
+  // 閾値未満では出さない。ダメージが入るのは待機中のみ。
   const surgeShown = hud.surgeActive && hud.phase === "playing";
   const surgeRemaining = Math.max(0, Math.ceil(STORM_SURGE_DAMAGE_THRESHOLD - hud.surgeDamageDealt));
   const surgePct = Math.max(0, Math.min(100, (hud.surgeDamageDealt / STORM_SURGE_DAMAGE_THRESHOLD) * 100));
@@ -4557,6 +4548,16 @@ export default function FortniteGame() {
         touchAction: "none",
       }}
     >
+      {/* E-06 第1段階：フォートナイト初の @media 対応。インライン style を
+          上書きするため !important を使う。狭幅では武器スロットとデュエル
+          スコアを縮小し、背の低い画面では武器スロットを少し下げる。 */}
+      <style>{`@media (max-width: 768px) {
+  [data-testid="fortnite-weapon-slots"] > div { width: 52px !important; height: 40px !important; font-size: 10px !important; }
+  [data-testid="fortnite-duel-score"] { font-size: 16px !important; padding: 6px 12px !important; }
+}
+@media (max-height: 560px) {
+  [data-testid="fortnite-weapon-slots"] { bottom: 150px !important; }
+}`}</style>
       {/* ===== ロビー画面（本家式の入り口） ===== */}
       {screen === "lobby" && (
         <div
@@ -4568,6 +4569,7 @@ export default function FortniteGame() {
             quality={quality}
             onQualityChange={setQuality}
             savedStats={savedStats}
+            onOpenSettings={() => setSettingsOpen(true)}
           />
           {/* クリエの時間制限で自動終了したときのお知らせ */}
           {creativeExitNotice && (
@@ -4585,12 +4587,16 @@ export default function FortniteGame() {
               </button>
             </div>
           )}
-          <button
-            onClick={() => setSettingsOpen(true)}
-            style={{ position: "absolute", right: 16, top: 16, zIndex: 6, fontSize: 14, padding: "8px 18px", borderRadius: 999, border: "1px solid rgba(255,255,255,0.5)", background: "rgba(0,0,0,0.55)", color: "#fff", cursor: "pointer" }}
-          >
-            設定（感度・キー変更）
-          </button>
+          {/* 操作方法ヒント（2026-11-26 Team A。E-04：ロビーでは ✕ で閉じて
+              「？」ボタンで再表示できるようにした。全文はロビーで見る）。 */}
+          <FortniteControlsHint
+            visible={lobbyHintVisible}
+            text={controlsText(settings)}
+            inLobby
+            hKeyAvailable={settings.keys.heal !== "KeyH"}
+            onShowHint={() => setLobbyHintVisible(true)}
+            onHideHint={() => setLobbyHintVisible(false)}
+          />
         </div>
       )}
 
@@ -4690,7 +4696,15 @@ export default function FortniteGame() {
           )}
 
           {/* キルフィード（右上） */}
-          <div data-testid="fortnite-killfeed" style={{ position: "absolute", top: 10, right: 12, display: "flex", flexDirection: "column", gap: 4, alignItems: "flex-end", fontSize: 12, color: "#fff" }}>
+          {/* フルスクリーン切替（右上隅。キルフィードと被らないようキルフィードは下へずらす）。
+              ポインターロック中は押すとロックが外れる（通常動作）。 */}
+          <FullscreenButton
+            isFullscreen={isFullscreen}
+            isSupported={isSupported}
+            onToggle={toggle}
+            style={{ position: "absolute", right: 12, top: 10, zIndex: 5, pointerEvents: "auto" }}
+          />
+          <div data-testid="fortnite-killfeed" style={{ position: "absolute", top: 54, right: 12, display: "flex", flexDirection: "column", gap: 4, alignItems: "flex-end", fontSize: 12, color: "#fff" }}>
             {hud.killFeed.map((k, i) => (
               <div key={`${k.at}-${i}`} style={{ background: "rgba(0,0,0,0.55)", borderRadius: 6, padding: "3px 8px" }}>
                 {k.killer} が {k.victim} を倒した（{k.weaponName}）
@@ -4940,14 +4954,18 @@ export default function FortniteGame() {
 
           {/* 武器スロット5つ＋つるはし専用スロット（右下・ミニマップの上） */}
           <div data-testid="fortnite-weapon-slots" style={{ position: "absolute", right: 12, bottom: 176, display: "flex", gap: 6 }}>
-            {hud.slots.map((slot, i) => (
+            {hud.slots.map((slot, i) => {
+              // E-05：内部ID（defId）ではなく日本語の武器名を表示する。
+              // slotDisplay はインベントリ表示と共通（不明な defId はそのまま）。
+              const disp = slot ? slotDisplay(slot.defId) : null;
+              return (
               <div
                 key={i}
                 style={{
                   width: 64,
                   height: 44,
                   borderRadius: 8,
-                  border: `2px solid ${i === hud.currentSlot ? "#ffd54f" : slot ? RARITY_COLORS.common : "rgba(255,255,255,0.35)"}`,
+                  border: `2px solid ${i === hud.currentSlot ? "#ffd54f" : disp ? RARITY_COLORS[disp.rarity as keyof typeof RARITY_COLORS] ?? "rgba(255,255,255,0.35)" : "rgba(255,255,255,0.35)"}`,
                   background: i === hud.currentSlot ? "rgba(255,213,79,0.2)" : "rgba(0,0,0,0.55)",
                   color: "#fff",
                   fontSize: 11,
@@ -4958,10 +4976,11 @@ export default function FortniteGame() {
                 }}
               >
                 <span>{i === 0 ? "⛏" : `${i + 1}`}</span>
-                <span>{slot ? slot.defId : i === 0 ? "つるはし" : "—"}</span>
+                <span>{disp ? disp.name : i === 0 ? "つるはし" : "—"}</span>
                 <span>{slot ? `${slot.ammoInMag}発` : ""}</span>
               </div>
-            ))}
+              );
+            })}
             {/* つるはし専用スロット（1102 #10。6キー／ホイールで持ち替え） */}
             <div
               data-testid="fortnite-pickaxe-slot"
@@ -4985,33 +5004,47 @@ export default function FortniteGame() {
             </div>
           </div>
 
-          {/* ミニマップ（右下）＋ストームサージ進捗バー（0302 Team B #2。本家はミニマップの下に表示）。
-              バーは発動中だけ出し、非表示時はミニマップの位置は従来通り（bottom 12）。 */}
-          <div style={{ position: "absolute", right: 12, bottom: 12, width: 160 }}>
-            <canvas
-              ref={minimapRef}
-              data-testid="fortnite-minimap"
-              width={160}
-              height={160}
-              style={{ display: "block", width: 160, height: 160, borderRadius: "50%", border: "2px solid rgba(255,255,255,0.5)" }}
+          {/* ミニマップ＋全体マップ（2026-11-26 Team C）。描画は FortniteMapOverlay 内の drawFortniteMap。 */}
+          {(screen === "playing" || screen === "bus" || screen === "paused") && (
+            <FortniteMapOverlay
+              data={{
+                world: stateRef.current?.world ?? null,
+                playerPos: hud.playerPos,
+                yaw: hud.yaw,
+                stormCenter: hud.stormCenter,
+                stormRadius: hud.stormRadius,
+                stormTargetCenter: hud.stormTargetCenter,
+                stormTargetRadius: hud.stormTargetRadius,
+                stormState: hud.stormState,
+                stormEnabled: hud.stormRadius > 0,
+                botDots: hud.botDots,
+                rebootVans: hud.rebootVans,
+                marker: hud.marker ? { x: hud.marker.x, z: hud.marker.z, danger: hud.marker.danger } : null,
+              } satisfies FortniteMapData}
+              open={fullMapOpen}
+              onOpenChange={setFullMapOpenBoth}
+              minimapSize={200}
             />
-            {surgeShown && (
-              <div data-testid="fortnite-surge-progress" style={{ marginTop: 6, background: "rgba(0,0,0,0.6)", borderRadius: 8, padding: "5px 8px", color: "#fff", fontSize: 11, fontWeight: 700, textAlign: "center" }}>
-                <div style={{ display: "flex", justifyContent: "space-between" }}>
-                  <span>ストームサージ</span>
-                  <span>{surgeSafe ? "安全" : `${Math.floor(hud.surgeDamageDealt)}/${STORM_SURGE_DAMAGE_THRESHOLD}`}</span>
-                </div>
-                <div style={{ marginTop: 4, height: 8, borderRadius: 4, background: "rgba(255,255,255,0.25)", overflow: "hidden" }}>
-                  <div style={{ width: `${surgePct}%`, height: "100%", borderRadius: 4, background: surgeSafe ? "#22c55e" : "#c026d3" }} />
-                </div>
-                {!surgeSafe && <div style={{ marginTop: 3, fontWeight: 400 }}>あと {surgeRemaining} ダメージで安全</div>}
+          )}
+          {/* ストームサージ進捗バー（0302 Team B #2。ミニマップの上に表示。
+              ミニマップが 160→200px になったため、従来の bottom: 12 では重なる） */}
+          {surgeShown && (
+            <div data-testid="fortnite-surge-progress" style={{ position: "absolute", right: 12, bottom: 218, width: 200, background: "rgba(0,0,0,0.6)", borderRadius: 8, padding: "5px 8px", color: "#fff", fontSize: 11, fontWeight: 700, textAlign: "center" }}>
+              <div style={{ display: "flex", justifyContent: "space-between" }}>
+                <span>ストームサージ</span>
+                <span>{surgeSafe ? "安全" : `${Math.floor(hud.surgeDamageDealt)}/${STORM_SURGE_DAMAGE_THRESHOLD}`}</span>
               </div>
-            )}
-          </div>
+              <div style={{ marginTop: 4, height: 8, borderRadius: 4, background: "rgba(255,255,255,0.25)", overflow: "hidden" }}>
+                <div style={{ width: `${surgePct}%`, height: "100%", borderRadius: 4, background: surgeSafe ? "#22c55e" : "#c026d3" }} />
+              </div>
+              {!surgeSafe && <div style={{ marginTop: 3, fontWeight: 400 }}>あと {surgeRemaining} ダメージで安全</div>}
+            </div>
+          )}
 
-          {/* 1v1：スコアHUD（上中央）・カウントダウン／リスポーン表示 */}
+          {/* 1v1：スコアHUD（E-03：従来は上部中央 top:12・left:50% で通常HUD・
+              コンパスと重なっていたため、左上（「？」ボタンの下）へ移した）。 */}
           {hud.mode === "duel" && hud.duel && (
-            <div data-testid="fortnite-duel-score" style={{ position: "absolute", left: "50%", top: 12, transform: "translateX(-50%)", background: "rgba(0,0,0,0.65)", color: "#fff", borderRadius: 10, padding: "8px 18px", fontSize: 20, fontWeight: 800, textAlign: "center" }}>
+            <div data-testid="fortnite-duel-score" style={{ position: "absolute", left: 12, top: 56, background: "rgba(0,0,0,0.65)", color: "#fff", borderRadius: 10, padding: "8px 18px", fontSize: 20, fontWeight: 800, textAlign: "center", whiteSpace: "nowrap" }}>
               あなた {hud.duel.playerScore} — {hud.duel.rivalScore} ライバル
               <span style={{ display: "block", fontSize: 12, fontWeight: 400 }}>先取 {hud.duel.firstTo} ／ ラウンド {hud.duel.round}</span>
             </div>
@@ -5055,17 +5088,24 @@ export default function FortniteGame() {
             </div>
           )}
 
-          {/* 操作ヒント（設定のキー配置を反映） */}
-          <div style={{ position: "absolute", left: 12, top: 10, fontSize: 11, color: "rgba(255,255,255,0.75)", textShadow: "0 1px 2px #000", maxWidth: 260, lineHeight: 1.6 }}>
-            {controlsText(settings, hud.mode)}
-          </div>
+          {/* 操作ヒント（2026-11-26 Team A）。試合開始から約6秒で自動で消え、
+              「？」ボタン／Hキー（回復に割り当てられていない場合）で再表示。
+              E-04：試合中は短縮版の文言にし、✕ボタンでも閉じられる。 */}
+          <FortniteControlsHint
+            visible={hintVisible}
+            text={controlsTextShort(settings, hud.mode)}
+            inLobby={false}
+            hKeyAvailable={settings.keys.heal !== "KeyH"}
+            onShowHint={showHint}
+            onHideHint={() => setHintVisible(false)}
+          />
 
           {/* バス降下中の表示 */}
           {screen === "bus" && (
             <div data-testid="fortnite-bus-screen" style={{ position: "absolute", left: "50%", top: "38%", transform: "translateX(-50%)", background: "rgba(0,0,0,0.65)", color: "#fff", borderRadius: 12, padding: "14px 26px", fontSize: 20, fontWeight: 800, textAlign: "center" }}>
               バトルバス飛行中…<br />
               <span style={{ fontSize: 15, fontWeight: 600 }}>{keyLabel(settings.keys.jump)}キーで降下（グライダー展開）</span>
-              {!pointerLocked && (
+              {!pointerLocked && !touchMode && (
                 <div style={{ fontSize: 13, fontWeight: 400, marginTop: 6 }}>
                   {lockFailed
                     ? "マウス視点の取得に失敗しました。少し待ってから画面をクリックしてください"
@@ -5081,7 +5121,7 @@ export default function FortniteGame() {
               エモートホイール／インベントリを開いている間は意図的に外している
               ので出さない。pointerEvents:none でクリックを邪魔しない
               （クリック自体が onMouseDown の再ロックになる）。 */}
-          {screen === "playing" && !pointerLocked && !emoteWheelOpen && !inventoryOpen && (
+          {screen === "playing" && !pointerLocked && !touchMode && !emoteWheelOpen && !inventoryOpen && (
             <div
               data-testid="fortnite-relock-hint"
               style={{ position: "absolute", left: "50%", top: "24%", transform: "translateX(-50%)", background: "rgba(0,0,0,0.65)", color: "#fff", borderRadius: 10, padding: "10px 18px", fontSize: 15, fontWeight: 700, textAlign: "center", pointerEvents: "none" }}
@@ -5166,6 +5206,28 @@ export default function FortniteGame() {
           >
             リロード
           </div>
+          {/* 使う（E-06 第1段階。Eキー相当：タップで武器拾得パルス＋長押しで
+              宝箱・蘇生・リブートのインタラクト。ジャンプボタンの右隣）。 */}
+          <div
+            data-testid="fortnite-touch-interact"
+            onTouchStart={(e) => { e.stopPropagation(); touchInteractHeldRef.current = true; pulsesRef.current.pickupWeapon = true; }}
+            onTouchEnd={(e) => { e.stopPropagation(); touchInteractHeldRef.current = false; }}
+            onTouchCancel={(e) => { e.stopPropagation(); touchInteractHeldRef.current = false; }}
+            style={touchBtnStyle(60, 190, 200)}
+          >
+            使う
+          </div>
+          {/* 建築モード切替（E-06 第1段階。Qキー／ゲームパッドと同じ toggleBuild
+              パルス。ゼロビルドでは建築がないため出さない）。 */}
+          {hud.mode !== "zeroBuild" && (
+            <div
+              data-testid="fortnite-touch-build"
+              onTouchStart={(e) => { e.stopPropagation(); pulsesRef.current.toggleBuild = true; }}
+              style={touchBtnStyle(56, 18, 380)}
+            >
+              建築
+            </div>
+          )}
         </div>
       )}
 

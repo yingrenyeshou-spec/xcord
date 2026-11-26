@@ -1,6 +1,7 @@
 "use client";
 // フォートナイトのアイテムショップ画面（C班）。
-// Vコイン残高の表示と、今日の日替わり 6点＋コスメ枠の購入ができる。
+// Vコイン残高の表示と、5セクション（注目・デイリーコスメ・期間限定バンドル・
+// 長期滞在・スペシャルオファー無料）の購入・受け取りができる（1902 #4/#5）。
 // 課金はなし。Vコインは試合・クエスト・バトルパスで稼ぐゲーム内通貨のみ。
 // 購入は長押し確定（0902 #5）。購入履歴・取り消し・返品チケット（0902 #4）、
 // 購入直後の装備ボタン（0902 #10）、全種別のウィッシュリスト（0902 #3）。
@@ -19,27 +20,39 @@ import {
   isSprayOwned,
 } from "@/lib/fortniteCosmetics";
 import { getEmoteById, isEmoteOwned } from "@/lib/fortniteEmotes";
+import { LOBBY_BGM_TRACKS, isLobbyBgmTrackOwned } from "@/lib/fortniteAudio";
 import { getVCoinBalance } from "@/lib/fortniteCurrency";
 import {
   HOLD_TO_BUY_MS,
   SHOP_KIND_LABELS,
   buyCosmeticShopItem,
+  buyLongStayShopItem,
+  buyShopBundle,
   buyShopItem,
   cancelPurchase,
+  claimFreeShopItem,
   equipShopItem,
   getCosmeticDef,
+  getDailyBundles,
   getDailyCosmeticShop,
   getDailyShop,
+  getFreeShopItems,
+  getLongStayShop,
   getPurchaseHistory,
   getReturnTickets,
   getShopResetLabel,
+  getShopSections,
+  getShopTotalOffers,
   getWishlistEntries,
   getWishlistEntriesInShop,
+  isFreeShopItemClaimed,
   isShopItemUsed,
   isWishlisted,
   returnPurchaseWithTicket,
   toggleWishlist,
   type CosmeticShopItem,
+  type FreeShopItem,
+  type ShopBundle,
   type ShopItem,
   type ShopPurchaseKind,
   type ShopPurchaseRecord,
@@ -169,6 +182,17 @@ export default function FortniteShop(): React.JSX.Element {
   const [owned, setOwned] = useState<Record<string, boolean>>({});
   const [cosmeticShop, setCosmeticShop] = useState<CosmeticShopItem[]>([]);
   const [cosmeticOwned, setCosmeticOwned] = useState<Record<string, boolean>>({});
+  // 期間限定バンドル・長期滞在枠・無料枠（1902 #4/#5）。
+  const [bundles, setBundles] = useState<ShopBundle[]>([]);
+  const [longStay, setLongStay] = useState<
+    { kind: ShopPurchaseKind; id: string; price: number }[]
+  >([]);
+  const [freeItems, setFreeItems] = useState<FreeShopItem[]>([]);
+  const [freeClaimed, setFreeClaimed] = useState<Record<string, boolean>>({});
+  const [sections, setSections] = useState<
+    { id: string; label: string; description: string; count: number }[]
+  >([]);
+  const [totalOffers, setTotalOffers] = useState(0);
   const [wishlist, setWishlist] = useState<WishlistEntry[]>([]);
   const [wishlistInShop, setWishlistInShop] = useState<WishlistEntry[]>([]);
   const [history, setHistory] = useState<ShopPurchaseRecord[]>([]);
@@ -202,9 +226,25 @@ export default function FortniteShop(): React.JSX.Element {
               ? isGliderOwned(item.id)
               : item.kind === "pickaxe"
                 ? isPickaxeOwned(item.id)
-                : isEmoteOwned(item.id);
+                : item.kind === "music"
+                  ? isLobbyBgmTrackOwned(item.id)
+                  : isEmoteOwned(item.id);
     }
     setCosmeticOwned(nextCosmeticOwned);
+    setBundles(getDailyBundles());
+    setLongStay(getLongStayShop());
+    const free = getFreeShopItems();
+    setFreeItems(free);
+    const nextFreeClaimed: Record<string, boolean> = {};
+    for (const item of free) {
+      nextFreeClaimed[`${item.kind}:${item.id}`] = isFreeShopItemClaimed(
+        item.kind,
+        item.id,
+      );
+    }
+    setFreeClaimed(nextFreeClaimed);
+    setSections(getShopSections());
+    setTotalOffers(getShopTotalOffers());
     setWishlist(getWishlistEntries());
     setWishlistInShop(getWishlistEntriesInShop());
     setHistory(getPurchaseHistory());
@@ -239,6 +279,42 @@ export default function FortniteShop(): React.JSX.Element {
       setMessage("購入しました！");
     } else {
       setMessage(result.reason ?? "購入できませんでした");
+    }
+    refresh();
+  };
+
+  /** バンドルを買う（1902 #4）。構成品のうち未所持のものが解放される。 */
+  const handleBuyBundle = (bundle: ShopBundle) => {
+    const result = buyShopBundle(bundle.id);
+    if (result.ok) {
+      setMessage(`${bundle.name}を購入しました！`);
+    } else {
+      setMessage(result.reason ?? "購入できませんでした");
+    }
+    refresh();
+  };
+
+  /** 長期滞在枠で買う（1902 #4）。 */
+  const handleBuyLongStay = (kind: ShopPurchaseKind, id: string) => {
+    const result = buyLongStayShopItem(kind, id);
+    if (result.ok) {
+      const def = getCosmeticDef(kind, id);
+      setLastPurchase({ kind, id, name: def?.name ?? id });
+      setMessage("購入しました！");
+    } else {
+      setMessage(result.reason ?? "購入できませんでした");
+    }
+    refresh();
+  };
+
+  /** 無料アイテムを受け取る（1902 #5。0 Vコイン）。 */
+  const handleClaimFree = (item: FreeShopItem) => {
+    const result = claimFreeShopItem(item.kind, item.id);
+    if (result.ok) {
+      const def = getCosmeticDef(item.kind, item.id);
+      setMessage(`${def?.name ?? item.id}を無料で受け取りました！`);
+    } else {
+      setMessage(result.reason ?? "受け取れませんでした");
     }
     refresh();
   };
@@ -300,6 +376,7 @@ export default function FortniteShop(): React.JSX.Element {
       <h2 style={{ margin: "0 0 4px", fontSize: 22 }}>アイテムショップ</h2>
       <p style={{ margin: "0 0 12px", color: "#b9c0d0", fontSize: 13 }}>
         {getShopResetLabel()}
+        {totalOffers > 0 ? `・今日は全${sections.length}セクション・${totalOffers} offers` : ""}
       </p>
 
       <div
@@ -472,13 +549,18 @@ export default function FortniteShop(): React.JSX.Element {
           今日のショップは準備中です。スキンカタログがまだありません。
         </p>
       ) : (
-        <div
-          style={{
-            display: "grid",
-            gridTemplateColumns: "repeat(auto-fill, minmax(180px, 1fr))",
-            gap: 12,
-          }}
-        >
+        <>
+          <h3 style={{ margin: "0 0 8px", fontSize: 16 }}>注目アイテム</h3>
+          <p style={{ margin: "0 0 12px", color: "#b9c0d0", fontSize: 13 }}>
+            今日の目玉スキン（日替わり）。他のセクションは下に続きます。
+          </p>
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "repeat(auto-fill, minmax(180px, 1fr))",
+              gap: 12,
+            }}
+          >
           {shop.map((item) => {
             const skin = getSkinById(item.skinId);
             if (!skin) return null;
@@ -555,13 +637,14 @@ export default function FortniteShop(): React.JSX.Element {
               </div>
             );
           })}
-        </div>
+          </div>
+        </>
       )}
 
-      {/* 今日のコスメ（0502 #2/#3、0902 #2 でグライダー・ツルハシ・エモートを追加）。 */}
+      {/* デイリーコスメ（0502 #2/#3、0902 #2 でグライダー・ツルハシ・エモートを追加、1902 #2 でロビー音楽を追加）。 */}
       {cosmeticShop.length > 0 ? (
         <div style={{ marginTop: 20 }}>
-          <h3 style={{ margin: "0 0 8px", fontSize: 16 }}>今日のコスメ</h3>
+          <h3 style={{ margin: "0 0 8px", fontSize: 16 }}>デイリーコスメ</h3>
           <p style={{ margin: "0 0 12px", color: "#b9c0d0", fontSize: 13 }}>
             コントレイルは降下中の軌跡、スプレーは試合中に地面に貼るグラフィティ、グライダー・ツルハシ・エモートも日替わりで並びます。ロッカーで装備できます。
           </p>
@@ -573,6 +656,77 @@ export default function FortniteShop(): React.JSX.Element {
             }}
           >
             {cosmeticShop.map((item) => {
+              // ロビー音楽（1902 #2）：他のコスメと定義の形が違うため専用カードで表示する。
+              if (item.kind === "music") {
+                const track = LOBBY_BGM_TRACKS.find((t) => t.id === item.id);
+                if (!track) return null;
+                const musicOwned = !!cosmeticOwned[`music:${item.id}`];
+                const musicCanAfford = balance >= item.price;
+                const musicDisabled = musicOwned || !musicCanAfford;
+                const musicRarity = item.price >= 800 ? "epic" : "rare";
+                const musicRarityColor = RARITY_COLORS[musicRarity];
+                const musicWished = isWishlisted(item.id, "music");
+                return (
+                  <div
+                    key={`music-${item.id}`}
+                    data-testid={`fortnite-shop-cosmetic-music-${item.id}`}
+                    style={{
+                      border: `2px solid ${musicRarityColor}`,
+                      borderRadius: 10,
+                      padding: 12,
+                      background: "#232839",
+                    }}
+                  >
+                    <div style={{ display: "flex", justifyContent: "center", marginBottom: 6 }}>
+                      <div aria-hidden style={{ fontSize: 36 }}>♪</div>
+                    </div>
+                    <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                      <div style={{ fontWeight: "bold", fontSize: 15, flex: 1 }}>
+                        ♪ {track.name}
+                      </div>
+                      <button
+                        type="button"
+                        data-testid={`fortnite-shop-wishlist-cosmetic-music-${item.id}`}
+                        aria-pressed={musicWished}
+                        aria-label={`${track.name}をほしいものリストに${musicWished ? "入れています" : "入れる"}`}
+                        title="ほしいものリストに入れる（ショップに再登場したらここで分かります）"
+                        onClick={() => handleWishlist(item.id, "music")}
+                        style={{
+                          padding: "4px 10px",
+                          borderRadius: 999,
+                          border: musicWished ? "2px solid #ff8a80" : "1px solid rgba(255,255,255,0.4)",
+                          background: musicWished ? "rgba(255,138,128,0.25)" : "transparent",
+                          color: musicWished ? "#ff8a80" : "#fff",
+                          fontSize: 14,
+                          fontWeight: 700,
+                          cursor: "pointer",
+                        }}
+                      >
+                        {musicWished ? "♥" : "♡"}
+                      </button>
+                    </div>
+                    <div style={{ color: musicRarityColor, fontSize: 13, margin: "2px 0 6px" }}>
+                      ロビー音楽・{RARITY_LABELS[musicRarity]}
+                    </div>
+                    <div style={{ fontSize: 12, color: "#b9c0d0", marginBottom: 8 }}>
+                      {track.description}
+                    </div>
+                    <div style={{ fontSize: 14, marginBottom: 8 }}>
+                      🪙 {item.price.toLocaleString()} Vコイン
+                    </div>
+                    {musicOwned ? (
+                      <div style={{ color: "#4caf50", fontWeight: "bold" }}>所持済み</div>
+                    ) : (
+                      <HoldToBuyButton
+                        testId={`fortnite-shop-buy-cosmetic-music-${item.id}`}
+                        disabled={musicDisabled}
+                        label={musicCanAfford ? "購入する" : "Vコインが足りません"}
+                        onConfirm={() => handleBuyCosmetic(item.kind, item.id)}
+                      />
+                    )}
+                  </div>
+                );
+              }
               const def =
                 item.kind === "contrail"
                   ? getContrailById(item.id)
@@ -707,6 +861,207 @@ export default function FortniteShop(): React.JSX.Element {
                       label={canAfford ? "購入する" : "Vコインが足りません"}
                       onConfirm={() => handleBuyCosmetic(item.kind, item.id)}
                     />
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      ) : null}
+
+      {/* 期間限定バンドル（1902 #4：セットで2割引。日替わり3セット）。 */}
+      {bundles.length > 0 ? (
+        <div style={{ marginTop: 20 }}>
+          <h3 style={{ margin: "0 0 8px", fontSize: 16 }}>期間限定バンドル</h3>
+          <p style={{ margin: "0 0 12px", color: "#b9c0d0", fontSize: 13 }}>
+            セットで買うと単品合計より2割引。明日には別のセットに入れ替わります。
+          </p>
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "repeat(auto-fill, minmax(200px, 1fr))",
+              gap: 12,
+            }}
+          >
+            {bundles.map((bundle) => {
+              const ownedAll = bundle.items.every((i) => {
+                if (i.kind === "skin") return isSkinOwned(i.id);
+                if (i.kind === "music") return isLobbyBgmTrackOwned(i.id);
+                return !!cosmeticOwned[`${i.kind}:${i.id}`];
+              });
+              const canAfford = balance >= bundle.price;
+              return (
+                <div
+                  key={bundle.id}
+                  data-testid={`fortnite-shop-bundle-${bundle.id}`}
+                  style={{
+                    border: "2px solid #ffd54f",
+                    borderRadius: 10,
+                    padding: 12,
+                    background: "#232839",
+                  }}
+                >
+                  <div style={{ fontWeight: "bold", fontSize: 15 }}>{bundle.name}</div>
+                  <div style={{ fontSize: 13, color: "#b9c0d0", margin: "4px 0 8px" }}>
+                    {bundle.description}
+                  </div>
+                  <div style={{ fontSize: 13, marginBottom: 8 }}>
+                    {bundle.items
+                      .map(
+                        (i) =>
+                          `${SHOP_KIND_LABELS[i.kind]}・${getCosmeticDef(i.kind, i.id)?.name ?? i.id}`,
+                      )
+                      .join(" ＋ ")}
+                  </div>
+                  <div style={{ fontSize: 14, marginBottom: 8 }}>
+                    🪙 {bundle.price.toLocaleString()} Vコイン{" "}
+                    <span style={{ color: "#b9c0d0", textDecoration: "line-through" }}>
+                      {bundle.originalPrice.toLocaleString()} Vコイン
+                    </span>
+                  </div>
+                  {ownedAll ? (
+                    <div style={{ color: "#4caf50", fontWeight: "bold" }}>所持済み</div>
+                  ) : (
+                    <HoldToBuyButton
+                      testId={`fortnite-shop-buy-bundle-${bundle.id}`}
+                      disabled={!canAfford}
+                      label={canAfford ? "購入する" : "Vコインが足りません"}
+                      onConfirm={() => handleBuyBundle(bundle)}
+                    />
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      ) : null}
+
+      {/* 長期滞在枠（1902 #4：毎日入れ替わらない定番商品）。 */}
+      {longStay.length > 0 ? (
+        <div style={{ marginTop: 20 }}>
+          <h3 style={{ margin: "0 0 8px", fontSize: 16 }}>長期滞在</h3>
+          <p style={{ margin: "0 0 12px", color: "#b9c0d0", fontSize: 13 }}>
+            毎日入れ替わらない定番商品。いつ来ても同じものが並んでいます。
+          </p>
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "repeat(auto-fill, minmax(180px, 1fr))",
+              gap: 12,
+            }}
+          >
+            {longStay.map((item) => {
+              const def = getCosmeticDef(item.kind, item.id);
+              if (!def) return null;
+              const owned =
+                item.kind === "skin"
+                  ? isSkinOwned(item.id)
+                  : item.kind === "music"
+                    ? isLobbyBgmTrackOwned(item.id)
+                    : !!cosmeticOwned[`${item.kind}:${item.id}`];
+              const canAfford = balance >= item.price;
+              return (
+                <div
+                  key={`${item.kind}-${item.id}`}
+                  data-testid={`fortnite-shop-longstay-${item.kind}-${item.id}`}
+                  style={{
+                    border: `2px solid ${RARITY_COLORS[def.rarity as keyof typeof RARITY_COLORS]}`,
+                    borderRadius: 10,
+                    padding: 12,
+                    background: "#232839",
+                  }}
+                >
+                  <div style={{ fontWeight: "bold", fontSize: 15 }}>{def.name}</div>
+                  <div style={{ color: RARITY_COLORS[def.rarity as keyof typeof RARITY_COLORS], fontSize: 13, margin: "2px 0 6px" }}>
+                    {SHOP_KIND_LABELS[item.kind]}・{RARITY_LABELS[def.rarity as keyof typeof RARITY_LABELS]}
+                  </div>
+                  <div style={{ fontSize: 14, marginBottom: 8 }}>
+                    🪙 {item.price.toLocaleString()} Vコイン
+                  </div>
+                  {owned ? (
+                    <div style={{ color: "#4caf50", fontWeight: "bold" }}>所持済み</div>
+                  ) : (
+                    <HoldToBuyButton
+                      testId={`fortnite-shop-buy-longstay-${item.kind}-${item.id}`}
+                      disabled={!canAfford}
+                      label={canAfford ? "購入する" : "Vコインが足りません"}
+                      onConfirm={() => handleBuyLongStay(item.kind, item.id)}
+                    />
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      ) : null}
+
+      {/* スペシャルオファー・無料枠（1902 #5：デイリー無料1点＋週替わり無料1点。0 Vコイン）。 */}
+      {freeItems.length > 0 ? (
+        <div style={{ marginTop: 20 }}>
+          <h3 style={{ margin: "0 0 8px", fontSize: 16 }}>スペシャルオファー・無料</h3>
+          <p style={{ margin: "0 0 12px", color: "#b9c0d0", fontSize: 13 }}>
+            Vコイン不要で受け取れます。デイリー無料は毎日、週替わり無料は毎週入れ替わります。
+          </p>
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "repeat(auto-fill, minmax(180px, 1fr))",
+              gap: 12,
+            }}
+          >
+            {freeItems.map((item) => {
+              const def = getCosmeticDef(item.kind, item.id);
+              if (!def) return null;
+              const claimed = !!freeClaimed[`${item.kind}:${item.id}`];
+              const owned =
+                item.kind === "skin"
+                  ? isSkinOwned(item.id)
+                  : item.kind === "music"
+                    ? isLobbyBgmTrackOwned(item.id)
+                    : !!cosmeticOwned[`${item.kind}:${item.id}`];
+              return (
+                <div
+                  key={`${item.kind}-${item.id}`}
+                  data-testid={`fortnite-shop-free-${item.kind}-${item.id}`}
+                  style={{
+                    border: "2px solid #4caf50",
+                    borderRadius: 10,
+                    padding: 12,
+                    background: "#232839",
+                  }}
+                >
+                  <div style={{ fontWeight: "bold", fontSize: 15 }}>{def.name}</div>
+                  <div style={{ color: RARITY_COLORS[def.rarity as keyof typeof RARITY_COLORS], fontSize: 13, margin: "2px 0 6px" }}>
+                    {SHOP_KIND_LABELS[item.kind]}・{RARITY_LABELS[def.rarity as keyof typeof RARITY_LABELS]}
+                  </div>
+                  <div style={{ fontSize: 13, color: "#b9c0d0", marginBottom: 8 }}>
+                    {item.period === "daily" ? "デイリー無料（今日だけ）" : "週替わり無料（今週だけ）"}
+                  </div>
+                  <div style={{ fontSize: 14, fontWeight: "bold", color: "#4caf50", marginBottom: 8 }}>
+                    無料（0 Vコイン）
+                  </div>
+                  {claimed || owned ? (
+                    <div style={{ color: "#4caf50", fontWeight: "bold" }}>
+                      {claimed ? "受け取り済み" : "所持済み"}
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      data-testid={`fortnite-shop-claim-free-${item.kind}-${item.id}`}
+                      onClick={() => handleClaimFree(item)}
+                      style={{
+                        width: "100%",
+                        padding: "8px 0",
+                        borderRadius: 8,
+                        border: "none",
+                        background: "#4caf50",
+                        color: "#fff",
+                        fontWeight: "bold",
+                        cursor: "pointer",
+                      }}
+                    >
+                      無料で受け取る
+                    </button>
                   )}
                 </div>
               );

@@ -25,10 +25,15 @@ import {
   checkTitleClicks,
 } from "@/lib/fortniteSecrets";
 import { getVCoinBalance } from "@/lib/fortniteCurrency";
+// シーズン表示（1902 #1）：ロビー上部にシーズン名・テーマ＋終了日を出す。
+import { getSeasonDisplay, type FortniteSeasonDisplay } from "@/lib/fortniteSeason";
+import { useFullscreen } from "@/lib/useFullscreen";
+import FullscreenButton from "@/components/FullscreenButton";
 import {
   LOBBY_BGM_TRACKS,
   getLobbyBgmEnabled,
   getLobbyBgmTrackId,
+  isLobbyBgmTrackOwned,
   playSound,
   setLobbyBgmEnabled,
   setLobbyBgmTrackId,
@@ -68,6 +73,8 @@ export interface FortniteLobbyProps {
   quality: "low" | "medium" | "high";
   onQualityChange: (q: "low" | "medium" | "high") => void;
   savedStats: { wins: number; matches: number; kills: number; bestPlacement: number };
+  /** 設定画面を開く（E-02：ヘッダー内に組み込むため追加。未指定なら設定ボタンは出さない）。 */
+  onOpenSettings?: () => void;
 }
 
 type LobbyTab = "play" | "locker" | "shop" | "battlepass" | "quests" | "compete";
@@ -385,6 +392,7 @@ export default function FortniteLobby({
   quality,
   onQualityChange,
   savedStats,
+  onOpenSettings,
 }: FortniteLobbyProps): React.JSX.Element {
   const [tab, setTab] = useState<LobbyTab>("play");
   const [skin, setSkin] = useState<FortniteSkin>(() => loadEquippedSkin());
@@ -396,6 +404,9 @@ export default function FortniteLobby({
   /** 裏技 F1 用：ロビーのタイトルのクリック回数。 */
   const titleClicksRef = useRef(0);
   const [playKey, setPlayKey] = useState(0);
+  /** フルスクリーン（ロビーにゲームキーは無いので Fキー切替も有効）。 */
+  const lobbyRef = useRef<HTMLDivElement | null>(null);
+  const { isFullscreen, isSupported, toggle } = useFullscreen(lobbyRef);
   const [bgmOn, setBgmOn] = useState<boolean>(() => {
     try {
       return getLobbyBgmEnabled();
@@ -423,6 +434,10 @@ export default function FortniteLobby({
   // onlineSession があれば「フレンドとの対戦」モード。部屋コードは 6文字。
   // 作成＝ホスト（スロット0）、参加＝ゲスト（スロット1）。
   const [onlineSession, setOnlineSession] = useState<FortniteOnlineSession | null>(null);
+  /** シーズン表示（1902 #1）：名前・テーマ＋終了日＋残り日数。 */
+  const [season, setSeason] = useState<FortniteSeasonDisplay>(() =>
+    getSeasonDisplay(),
+  );
   const [onlineCodeInput, setOnlineCodeInput] = useState("");
   const [onlineBusy, setOnlineBusy] = useState(false);
   const [onlineError, setOnlineError] = useState<string | null>(null);
@@ -514,6 +529,8 @@ export default function FortniteLobby({
     setSkin(loadEquippedSkin());
     setVcoins(loadVCoinBalance());
     setEquippedEmote(loadEquippedEmote());
+    // シーズン表示（1902 #1）も読み直す（日をまたいだ再訪で残り日数が変わるため）。
+    setSeason(getSeasonDisplay());
   }, [tab]);
 
   /** 裏技 F1 (Team C)：ロビーのタイトルを7回クリックすると隠しエモートを解放する。 */
@@ -592,9 +609,12 @@ export default function FortniteLobby({
 
   return (
     <div
+      ref={lobbyRef}
       data-testid="fortnite-lobby"
       style={{
+        position: "relative",
         width: "100%",
+        height: "100%",
         minHeight: 420,
         background: "linear-gradient(160deg, #1b3a6b 0%, #0b1622 60%, #3b1d5e 100%)",
         borderRadius: 12,
@@ -665,8 +685,13 @@ export default function FortniteLobby({
               }}
             >
               {LOBBY_BGM_TRACKS.map((t) => (
-                <option key={t.id} value={t.id} style={{ color: "#000" }}>
-                  {t.name}
+                <option
+                  key={t.id}
+                  value={t.id}
+                  disabled={!isLobbyBgmTrackOwned(t.id)}
+                  style={{ color: "#000" }}
+                >
+                  {isLobbyBgmTrackOwned(t.id) ? t.name : `${t.name} 🔒`}
                 </option>
               ))}
             </select>
@@ -683,7 +708,52 @@ export default function FortniteLobby({
           >
             <span style={{ color: "#7ee2ff" }}>V</span>コイン： {vcoins.toLocaleString("ja-JP")}
           </div>
+          <FullscreenButton isFullscreen={isFullscreen} isSupported={isSupported} onToggle={toggle} />
+          {/* 設定ボタン（E-02：従来は FortniteGame 側で絶対配置されヘッダーと
+              重なっていたため、ヘッダーの右端クラスタに組み込んだ）。 */}
+          {onOpenSettings ? (
+            <button
+              type="button"
+              data-testid="fortnite-lobby-settings"
+              onClick={onOpenSettings}
+              title="設定（感度・キー変更）"
+              style={{
+                fontSize: 14,
+                fontWeight: 700,
+                background: "rgba(255,255,255,0.12)",
+                border: "1px solid rgba(255,255,255,0.4)",
+                borderRadius: 999,
+                padding: "6px 14px",
+                color: "#fff",
+                cursor: "pointer",
+              }}
+            >
+              ⚙️ 設定
+            </button>
+          ) : null}
         </div>
+      </div>
+
+      {/* ===== シーズン表示（1902 #1）：シーズン名・テーマ＋終了日＋残り日数。
+          クエスト画面・バトルパス画面と同一の getSeasonDisplay を使う。 ===== */}
+      <div
+        data-testid="fortnite-lobby-season"
+        style={{
+          display: "flex",
+          alignItems: "center",
+          gap: 8,
+          padding: "10px 18px 0",
+          fontSize: 13,
+          flexWrap: "wrap",
+        }}
+      >
+        <span style={{ fontWeight: 800 }}>
+          シーズン{season.seasonIndex}「{season.name}」
+        </span>
+        <span style={{ opacity: 0.75 }}>— {season.theme}</span>
+        <span style={{ color: "#ffd54f", fontWeight: 700 }}>
+          シーズン終了：{season.endLabel}まであと{season.daysLeft}日
+        </span>
       </div>
 
       {/* ===== タブ ===== */}
@@ -710,8 +780,10 @@ export default function FortniteLobby({
         ))}
       </div>
 
-      {/* ===== タブ内容 ===== */}
-      <div style={{ flex: 1, padding: 18 }}>
+      {/* ===== タブ内容（E-01・E-07：背の低い画面で切れないようスクロール可能に。
+          ヘッダー＋タブは固定で、ここだけスクロールする。minHeight: 0 がないと
+          flex 子が内容高で膨らみスクロールが発生しないため必須）。 ===== */}
+      <div style={{ flex: 1, minHeight: 0, overflowY: "auto", padding: 18 }}>
         {tab === "play" && (
           <div
             style={{

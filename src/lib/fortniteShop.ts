@@ -36,6 +36,15 @@ import {
   unlockEmote,
 } from "./fortniteEmotes";
 import { addVCoins, getVCoinBalance, spendVCoins } from "./fortniteCurrency";
+import {
+  LOBBY_BGM_TRACKS,
+  getLobbyBgmShopPrice,
+  getLobbyBgmTrackId,
+  isLobbyBgmTrackOwned,
+  removeLobbyBgmTrack,
+  setLobbyBgmTrackId,
+  unlockLobbyBgmTrack,
+} from "./fortniteAudio";
 
 export interface ShopItem {
   skinId: string;
@@ -174,8 +183,9 @@ import {
   unlockSpray,
 } from "./fortniteCosmetics";
 
-/** ショップで買えるコスメの種別（スキンは別枠の ShopItem）。 */
-export type CosmeticShopKind = "contrail" | "spray" | "glider" | "pickaxe" | "emote";
+/** ショップで買えるコスメの種別（スキンは別枠の ShopItem）。music は
+ * ロビーBGM（1902 #2：ショップ経路のトラックをここで売る）。 */
+export type CosmeticShopKind = "contrail" | "spray" | "glider" | "pickaxe" | "emote" | "music";
 
 /** 購入履歴・ウィッシュリストで使う全種別（スキン含む）。 */
 export type ShopPurchaseKind = "skin" | CosmeticShopKind;
@@ -186,8 +196,8 @@ export interface CosmeticShopItem {
   price: number;
 }
 
-/** 1日のコスメ枠に出す点数（各2点×5種＝10点）。 */
-export const DAILY_COSMETIC_SHOP_COUNT = 10;
+/** 1日のコスメ枠に出す点数（各2点×6種＝12点。1902 #2 でロビー音楽2点を追加）。 */
+export const DAILY_COSMETIC_SHOP_COUNT = 12;
 /** コスメ枠のうちコントレイルの点数。 */
 export const DAILY_COSMETIC_SHOP_CONTRAIL_COUNT = 2;
 /** コスメ枠のうちスプレーの点数。 */
@@ -198,6 +208,8 @@ export const DAILY_COSMETIC_SHOP_GLIDER_COUNT = 2;
 export const DAILY_COSMETIC_SHOP_PICKAXE_COUNT = 2;
 /** コスメ枠のうちエモートの点数。 */
 export const DAILY_COSMETIC_SHOP_EMOTE_COUNT = 2;
+/** コスメ枠のうちロビー音楽の点数（1902 #2：ショップ経路のトラックから2曲）。 */
+export const DAILY_COSMETIC_SHOP_MUSIC_COUNT = 2;
 
 export function getDailyCosmeticShop(date: Date = new Date()): CosmeticShopItem[] {
   const rng = mulberry32(dateSeed(date));
@@ -234,7 +246,20 @@ export function getDailyCosmeticShop(date: Date = new Date()): CosmeticShopItem[
     EMOTES.filter((e) => e.id !== "wave" && !e.secret),
     DAILY_COSMETIC_SHOP_EMOTE_COUNT,
   ).map((e) => ({ kind: "emote" as const, id: e.id, price: e.price }));
-  return [...contrails, ...sprays, ...gliders, ...pickaxes, ...emotes];
+  // ロビー音楽（1902 #2）：ショップ経路のトラックから2曲。価格は
+  // トラックの source.price。バトルパス・クエスト経路の曲は売らない。
+  const music = pick(
+    LOBBY_BGM_TRACKS.filter((t) => t.source.kind === "shop").map((t) => ({
+      id: t.id,
+      price: getLobbyBgmShopPrice(t.id) ?? 0,
+    })),
+    DAILY_COSMETIC_SHOP_MUSIC_COUNT,
+  ).map((t) => ({
+    kind: "music" as const,
+    id: t.id,
+    price: t.price,
+  }));
+  return [...contrails, ...sprays, ...gliders, ...pickaxes, ...emotes, ...music];
 }
 
 /** コスメ種別ごとのカタログ定義（名前・レアリティ・価格）。 */
@@ -267,6 +292,17 @@ export function getCosmeticDef(
       const d = getEmoteById(id);
       return d ? { name: d.name, rarity: d.rarity, price: d.price } : null;
     }
+    case "music": {
+      const t = LOBBY_BGM_TRACKS.find((x) => x.id === id);
+      if (!t) return null;
+      const price = getLobbyBgmShopPrice(id);
+      if (price === null) return null;
+      return {
+        name: `♪ ${t.name}`,
+        rarity: price >= 800 ? "epic" : "rare",
+        price,
+      };
+    }
     default:
       return null;
   }
@@ -280,6 +316,7 @@ export const SHOP_KIND_LABELS: Record<ShopPurchaseKind, string> = {
   glider: "グライダー",
   pickaxe: "ツルハシ",
   emote: "エモート",
+  music: "ロビー音楽",
 };
 
 function isCosmeticOwned(kind: CosmeticShopKind, id: string): boolean {
@@ -294,6 +331,8 @@ function isCosmeticOwned(kind: CosmeticShopKind, id: string): boolean {
       return isPickaxeOwned(id);
     case "emote":
       return isEmoteOwned(id);
+    case "music":
+      return isLobbyBgmTrackOwned(id);
     default:
       return false;
   }
@@ -311,6 +350,8 @@ function unlockCosmetic(kind: CosmeticShopKind, id: string): boolean {
       return unlockPickaxe(id);
     case "emote":
       return unlockEmote(id);
+    case "music":
+      return unlockLobbyBgmTrack(id);
     default:
       return false;
   }
@@ -362,6 +403,8 @@ export function equipShopItem(kind: ShopPurchaseKind, id: string): boolean {
       return setEquippedPickaxe(id);
     case "emote":
       return setEquippedEmote(id);
+    case "music":
+      return setLobbyBgmTrackId(id);
     default:
       return false;
   }
@@ -390,6 +433,7 @@ const SHOP_KINDS: ShopPurchaseKind[] = [
   "glider",
   "pickaxe",
   "emote",
+  "music",
 ];
 
 function wishlistEntryKey(entry: WishlistEntry): string {
@@ -613,6 +657,8 @@ export function isShopItemUsed(kind: ShopPurchaseKind, id: string): boolean {
       return getEquippedPickaxeId() === id;
     case "emote":
       return getEquippedEmoteId() === id;
+    case "music":
+      return getLobbyBgmTrackId() === id;
     default:
       return false;
   }
@@ -632,6 +678,8 @@ function removeShopItem(kind: ShopPurchaseKind, id: string): boolean {
       return removePickaxe(id);
     case "emote":
       return removeEmote(id);
+    case "music":
+      return removeLobbyBgmTrack(id);
     default:
       return false;
   }
@@ -759,3 +807,448 @@ export function returnPurchaseWithTicket(
 // 初めて購入を実行する。キーボード操作でも同じ（Enter/Space を押し続ける）。
 /** 購入確定までにボタンを押し続ける時間（ms）。 */
 export const HOLD_TO_BUY_MS = 800;
+
+// ---- バンドル（セット販売）・長期滞在枠・無料枠・セクション分け
+// （2026-11-26 1902 #4/#5） ----
+// 本家は313アイテム／35セクションで、注目・デイリー・期間限定・
+// スペシャルオファーに分かれ、長期滞在する商品と24時間で入れ替わる
+// 商品がある。xcord は日替わり16点（スキン6＋コスメ10）の2つの平坦な
+// 並びだけだったため、既存カタログの流用・色違い・セット販売で増やす。
+// 新規アセットの大量取得はしない。課金はなし（Vコインはゲーム内獲得のみ）。
+// 1日の offers 数：注目スキン6＋デイリーコスメ12＋期間限定バンドル3＋
+// 長期滞在4＋無料2＝27 offers（変更前16点→27 offers）。
+
+/** 全種別共通の所持判定（スキン＋コスメ＋ロビー音楽）。 */
+export function isShopItemOwned(kind: ShopPurchaseKind, id: string): boolean {
+  if (kind === "skin") return isSkinOwned(id);
+  return isCosmeticOwned(kind as CosmeticShopKind, id);
+}
+
+/** 全種別共通の解放（スキン＋コスメ＋ロビー音楽）。存在しない id は false。 */
+export function unlockShopItem(kind: ShopPurchaseKind, id: string): boolean {
+  if (kind === "skin") {
+    if (!getSkinById(id)) return false;
+    unlockSkin(id);
+    return isSkinOwned(id);
+  }
+  return unlockCosmetic(kind as CosmeticShopKind, id);
+}
+
+// ---- バンドル（セット販売） ----
+
+/** バンドルの構成アイテム（種別＋id）。 */
+export interface ShopBundleItem {
+  kind: ShopPurchaseKind;
+  id: string;
+}
+
+/** バンドル（セット販売）。単品合計より2割引。 */
+export interface ShopBundle {
+  id: string;
+  name: string;
+  description: string;
+  items: ShopBundleItem[];
+  /** セット価格（単品合計の8割）。 */
+  price: number;
+  /** 単品合計価格（割引前の表示用）。 */
+  originalPrice: number;
+}
+
+/** バンドルカタログ（全6セット。既存カタログ品の組み合わせのみ）。 */
+export const SHOP_BUNDLES: ShopBundle[] = [
+  {
+    id: "bundle-forest",
+    name: "フォレストセット",
+    description: "森のレンジャー一式。スキン＋グライダー＋スプレー。",
+    items: [
+      { kind: "skin", id: "ranger" },
+      { kind: "glider", id: "glider-cloud" },
+      { kind: "spray", id: "spray-star" },
+    ],
+    price: 720,
+    originalPrice: 900,
+  },
+  {
+    id: "bundle-crimson",
+    name: "クリムゾンセット",
+    description: "赤のストライカー一式。スキン＋ツルハシ＋コントレイル。",
+    items: [
+      { kind: "skin", id: "striker" },
+      { kind: "pickaxe", id: "pickaxe-candy" },
+      { kind: "contrail", id: "contrail-rainbow" },
+    ],
+    price: 1200,
+    originalPrice: 1500,
+  },
+  {
+    id: "bundle-snow",
+    name: "スノーセット",
+    description: "雪原の一式。スキン＋グライダー＋スプレー。",
+    items: [
+      { kind: "skin", id: "snow" },
+      { kind: "glider", id: "glider-ember" },
+      { kind: "spray", id: "spray-heart" },
+    ],
+    price: 2000,
+    originalPrice: 2500,
+  },
+  {
+    id: "bundle-galaxy",
+    name: "ギャラクシーセット",
+    description: "銀河のレジェンド一式。スキン＋グライダー＋ツルハシ。",
+    items: [
+      { kind: "skin", id: "galaxy" },
+      { kind: "glider", id: "glider-galaxy" },
+      { kind: "pickaxe", id: "pickaxe-golden" },
+    ],
+    price: 4000,
+    originalPrice: 5000,
+  },
+  {
+    id: "bundle-pop",
+    name: "ポップセット",
+    description: "ポップで踊れる一式。スキン＋ツルハシ＋エモート。",
+    items: [
+      { kind: "skin", id: "pop" },
+      { kind: "pickaxe", id: "pickaxe-candy" },
+      { kind: "emote", id: "dance" },
+    ],
+    price: 1280,
+    originalPrice: 1600,
+  },
+  {
+    id: "bundle-sunset",
+    name: "サンセットセット",
+    description: "夕日の一式。スキン＋グライダー＋スプレー。",
+    items: [
+      { kind: "skin", id: "sunset" },
+      { kind: "glider", id: "glider-sunset" },
+      { kind: "spray", id: "spray-flame" },
+    ],
+    price: 960,
+    originalPrice: 1200,
+  },
+];
+
+/** 1日に出すバンドル数（6セットから日替わりで3セット）。 */
+export const DAILY_BUNDLE_COUNT = 3;
+
+/** バンドルを id で探す。無い場合は null。 */
+export function getBundleById(id: string): ShopBundle | null {
+  return SHOP_BUNDLES.find((b) => b.id === id) ?? null;
+}
+
+/** 今日（date 指定時はその日）の期間限定バンドル（日替わり3セット）。 */
+export function getDailyBundles(date: Date = new Date()): ShopBundle[] {
+  const rng = mulberry32(dateSeed(date) + 7919);
+  const shuffled = [...SHOP_BUNDLES];
+  for (let i = shuffled.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    const tmp = shuffled[i];
+    shuffled[i] = shuffled[j];
+    shuffled[j] = tmp;
+  }
+  return shuffled.slice(0, DAILY_BUNDLE_COUNT);
+}
+
+/** バンドルの構成品をすべて所持しているか。 */
+export function isBundleOwned(bundle: ShopBundle): boolean {
+  return bundle.items.every((item) => isShopItemOwned(item.kind, item.id));
+}
+
+/**
+ * バンドルを買う。Vコインを1回だけ引き、未所持の構成品をすべて解放する。
+ * 価格は未所持品に均等割りして購入履歴に記録する（合計＝セット価格。
+ * 取り消し・返品は構成品ごとに行い、その分の Vコインが戻る）。
+ * 全部所持・残高不足の場合は ok:false と日本語の reason。
+ * nowMs はテスト用の購入時刻（省略時は Date.now()）。
+ */
+export function buyShopBundle(
+  bundleId: string,
+  nowMs: number = Date.now(),
+): { ok: boolean; reason?: string; purchaseIds?: string[] } {
+  const bundle = getBundleById(bundleId);
+  if (!bundle) return { ok: false, reason: "ショップにありません" };
+  const today = getDailyBundles();
+  if (!today.some((b) => b.id === bundleId)) {
+    return { ok: false, reason: "今日のショップにありません" };
+  }
+  const unowned = bundle.items.filter(
+    (item) => !isShopItemOwned(item.kind, item.id),
+  );
+  if (unowned.length === 0) return { ok: false, reason: "すでに持っています" };
+  if (getVCoinBalance() < bundle.price) {
+    return { ok: false, reason: "Vコインが足りません" };
+  }
+  if (!spendVCoins(bundle.price)) {
+    return { ok: false, reason: "Vコインが足りません" };
+  }
+  // 価格を未所持品に均等割りする（端数は最後の1品に寄せる）。
+  const share = Math.floor(bundle.price / unowned.length);
+  const purchaseIds: string[] = [];
+  let failed = false;
+  unowned.forEach((item, i) => {
+    const price = i === unowned.length - 1
+      ? bundle.price - share * (unowned.length - 1)
+      : share;
+    if (!unlockShopItem(item.kind, item.id)) {
+      failed = true;
+      return;
+    }
+    purchaseIds.push(recordPurchase(item.kind, item.id, price, nowMs));
+  });
+  if (failed) {
+    // 所持チェック済みのため通常は起きないが、万一解放できなかった品が
+    // あれば代金を返金する（解放済みの品はそのまま所持扱い）。
+    addVCoins(bundle.price);
+    return { ok: false, reason: "購入できませんでした（一部解放できませんでした）" };
+  }
+  return { ok: true, purchaseIds };
+}
+
+// ---- 長期滞在枠（毎日入れ替わらない商品） ----
+
+/** 長期滞在枠の商品（固定4点。日替わり抽選には入らない）。 */
+export const LONG_STAY_SHOP_ITEMS: ShopBundleItem[] = [
+  { kind: "skin", id: "surfer" },
+  { kind: "glider", id: "glider-ember" },
+  { kind: "pickaxe", id: "pickaxe-frost" },
+  { kind: "spray", id: "spray-heart" },
+];
+
+/** 長期滞在枠の品揃え（価格付き。毎日同じ）。 */
+export function getLongStayShop(): (ShopBundleItem & { price: number })[] {
+  return LONG_STAY_SHOP_ITEMS.map((item) => {
+    const def = getCosmeticDef(item.kind, item.id);
+    return { ...item, price: def ? def.price : 0 };
+  });
+}
+
+/**
+ * 長期滞在枠で買う。日替わり枠と同じく Vコインのみ。
+ * 枠に無い・既に所持・残高不足の場合は ok:false と日本語の reason。
+ * nowMs はテスト用の購入時刻（省略時は Date.now()）。
+ */
+export function buyLongStayShopItem(
+  kind: ShopPurchaseKind,
+  id: string,
+  nowMs: number = Date.now(),
+): { ok: boolean; reason?: string; purchaseId?: string } {
+  const item = LONG_STAY_SHOP_ITEMS.find((i) => i.kind === kind && i.id === id);
+  if (!item) return { ok: false, reason: "ショップにありません" };
+  if (isShopItemOwned(kind, id)) return { ok: false, reason: "すでに持っています" };
+  const def = getCosmeticDef(kind, id);
+  const price = def ? def.price : 0;
+  if (getVCoinBalance() < price) return { ok: false, reason: "Vコインが足りません" };
+  if (!spendVCoins(price)) return { ok: false, reason: "Vコインが足りません" };
+  if (!unlockShopItem(kind, id)) {
+    addVCoins(price);
+    return { ok: false, reason: "購入できませんでした（すでに持っています）" };
+  }
+  const purchaseId = recordPurchase(kind, id, price, nowMs);
+  return { ok: true, purchaseId };
+}
+
+// ---- 無料アイテム枠（1902 #5） ----
+// 本家のスペシャルオファー枠には Vコイン不要で受け取れる無料アイテムが
+// 並ぶことがある。xcord もデイリー無料1点＋週替わり無料1点を用意する。
+// 受け取りは 0 Vコイン。受け取り済みは期間キー（日／週）ごとに記録し、
+// 同じ期間の二重受け取りを防ぐ。購入履歴にも価格 0 で記録する。
+
+/** 無料アイテム枠の1件。 */
+export interface FreeShopItem {
+  kind: ShopPurchaseKind;
+  id: string;
+  /** "daily"＝毎日入れ替わり、"weekly"＝週替わり。 */
+  period: "daily" | "weekly";
+}
+
+/** 1日のデイリー無料枠の点数。 */
+export const DAILY_FREE_SHOP_COUNT = 1;
+/** 1週の週替わり無料枠の点数。 */
+export const WEEKLY_FREE_SHOP_COUNT = 1;
+
+/** デイリー無料の候補プール（日替わりで1点）。 */
+const FREE_DAILY_POOL: FreeShopItem[] = [
+  { kind: "spray", id: "spray-star", period: "daily" },
+  { kind: "spray", id: "spray-bolt", period: "daily" },
+  { kind: "contrail", id: "contrail-mint", period: "daily" },
+  { kind: "emote", id: "cheer", period: "daily" },
+];
+
+/** 週替わり無料の候補プール（週替わりで1点）。 */
+const FREE_WEEKLY_POOL: FreeShopItem[] = [
+  { kind: "glider", id: "glider-sunset", period: "weekly" },
+  { kind: "skin", id: "surfer", period: "weekly" },
+  { kind: "pickaxe", id: "pickaxe-mint", period: "weekly" },
+  { kind: "contrail", id: "contrail-frost", period: "weekly" },
+];
+
+/** 週の seed（UTC の週番号。月曜始まりに寄せない簡易版で十分）。 */
+function weekSeed(date: Date): number {
+  return Math.floor(
+    Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()) /
+      (7 * 24 * 60 * 60 * 1000),
+  );
+}
+
+/** 無料枠の期間キー（受け取り済みの管理用）。 */
+export function getFreeShopPeriodKey(
+  period: "daily" | "weekly",
+  date: Date = new Date(),
+): string {
+  if (period === "daily") return `daily:${dateSeed(date)}`;
+  return `weekly:${weekSeed(date)}`;
+}
+
+/** 今日（date 指定時はその日）の無料枠（デイリー1点＋週替わり1点）。 */
+export function getFreeShopItems(date: Date = new Date()): FreeShopItem[] {
+  const dailyRng = mulberry32(dateSeed(date) + 104729);
+  const daily = FREE_DAILY_POOL[Math.floor(dailyRng() * FREE_DAILY_POOL.length)];
+  const weeklyRng = mulberry32(weekSeed(date) + 104729);
+  let weekly = FREE_WEEKLY_POOL[Math.floor(weeklyRng() * FREE_WEEKLY_POOL.length)];
+  // デイリー無料と週替わり無料が同じ品になったら、週替わり側を次の候補にする。
+  if (weekly.kind === daily.kind && weekly.id === daily.id) {
+    const idx = FREE_WEEKLY_POOL.findIndex(
+      (p) => p.kind === weekly.kind && p.id === weekly.id,
+    );
+    weekly = FREE_WEEKLY_POOL[(idx + 1) % FREE_WEEKLY_POOL.length];
+  }
+  return [daily, weekly];
+}
+
+const FREE_CLAIMED_KEY = "xcord:fortnite:shop:free-claimed";
+
+function loadFreeClaimed(): Record<string, string[]> {
+  if (typeof localStorage === "undefined") return {};
+  try {
+    const raw = localStorage.getItem(FREE_CLAIMED_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+      return {};
+    }
+    const out: Record<string, string[]> = {};
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (Array.isArray(v)) {
+        out[k] = v.filter((x): x is string => typeof x === "string");
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function saveFreeClaimed(claimed: Record<string, string[]>): void {
+  if (typeof localStorage === "undefined") return;
+  try {
+    localStorage.setItem(FREE_CLAIMED_KEY, JSON.stringify(claimed));
+  } catch {
+    // 保存失敗時は無視（ゲームは続行できる）。
+  }
+}
+
+function freeClaimKey(kind: ShopPurchaseKind, id: string): string {
+  return `${kind}:${id}`;
+}
+
+/** 無料アイテムを受け取り済みか（期間ごとに判定）。 */
+export function isFreeShopItemClaimed(
+  kind: ShopPurchaseKind,
+  id: string,
+  date: Date = new Date(),
+): boolean {
+  const item = getFreeShopItems(date).find(
+    (f) => f.kind === kind && f.id === id,
+  );
+  if (!item) return false;
+  const claimed = loadFreeClaimed();
+  const list = claimed[getFreeShopPeriodKey(item.period, date)] ?? [];
+  return list.includes(freeClaimKey(kind, id));
+}
+
+/**
+ * 無料アイテムを受け取る（0 Vコイン）。
+ * 無料枠に無い・受け取り済み・既に所持の場合は ok:false と日本語の reason。
+ * nowMs はテスト用の受け取り時刻（省略時は Date.now()）。
+ */
+export function claimFreeShopItem(
+  kind: ShopPurchaseKind,
+  id: string,
+  date: Date = new Date(),
+  nowMs: number = Date.now(),
+): { ok: boolean; reason?: string } {
+  const item = getFreeShopItems(date).find(
+    (f) => f.kind === kind && f.id === id,
+  );
+  if (!item) return { ok: false, reason: "無料枠にありません" };
+  if (isFreeShopItemClaimed(kind, id, date)) {
+    return { ok: false, reason: "すでに受け取っています" };
+  }
+  if (isShopItemOwned(kind, id)) return { ok: false, reason: "すでに持っています" };
+  if (!unlockShopItem(kind, id)) {
+    return { ok: false, reason: "受け取れませんでした" };
+  }
+  const claimed = loadFreeClaimed();
+  const key = getFreeShopPeriodKey(item.period, date);
+  const list = claimed[key] ?? [];
+  list.push(freeClaimKey(kind, id));
+  claimed[key] = list;
+  saveFreeClaimed(claimed);
+  // 購入履歴にも価格 0 で記録する（取り消し・返品の対象にするため）。
+  recordPurchase(kind, id, 0, nowMs);
+  return { ok: true };
+}
+
+// ---- セクション分け（1902 #4） ----
+
+/** ショップのセクション id。 */
+export type ShopSectionId =
+  | "featured"
+  | "daily"
+  | "bundles"
+  | "longstay"
+  | "free";
+
+/** ショップのセクション定義（表示名＋説明＋その日の offers 数）。 */
+export interface ShopSectionSummary {
+  id: ShopSectionId;
+  label: string;
+  description: string;
+  /** その日の offers 数。 */
+  count: number;
+}
+
+/** セクションの表示定義（順番＝表示順）。 */
+export const SHOP_SECTION_DEFS: {
+  id: ShopSectionId;
+  label: string;
+  description: string;
+}[] = [
+  { id: "featured", label: "注目アイテム", description: "今日の目玉スキン（日替わり）" },
+  { id: "daily", label: "デイリーコスメ", description: "コントレイル・スプレー・グライダー・ツルハシ・エモート・ロビー音楽（日替わり）" },
+  { id: "bundles", label: "期間限定バンドル", description: "セットで2割引（日替わり3セット）" },
+  { id: "longstay", label: "長期滞在", description: "毎日入れ替わらない定番商品" },
+  { id: "free", label: "スペシャルオファー・無料", description: "Vコイン不要で受け取れる無料アイテム（デイリー1点＋週替わり1点）" },
+];
+
+/** その日のショップのセクション一覧（offers 数付き）。 */
+export function getShopSections(date: Date = new Date()): ShopSectionSummary[] {
+  const counts: Record<ShopSectionId, number> = {
+    featured: getDailyShop(date).length,
+    daily: getDailyCosmeticShop(date).length,
+    bundles: getDailyBundles(date).length,
+    longstay: LONG_STAY_SHOP_ITEMS.length,
+    free: getFreeShopItems(date).length,
+  };
+  return SHOP_SECTION_DEFS.map((def) => ({
+    ...def,
+    count: counts[def.id],
+  }));
+}
+
+/** その日のショップの offers 総数（5セクションの合計）。 */
+export function getShopTotalOffers(date: Date = new Date()): number {
+  return getShopSections(date).reduce((sum, s) => sum + s.count, 0);
+}

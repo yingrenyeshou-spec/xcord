@@ -6,6 +6,8 @@ import { useCallback, useEffect, useState } from "react";
 import { RARITY_COLORS } from "@/lib/fortniteTypes";
 import { getSkinById } from "@/lib/fortniteCosmetics";
 import { getVCoinBalance } from "@/lib/fortniteCurrency";
+// シーズン表示（1902 #1）：バトルパス画面にもシーズン終了日を出す。
+import { getSeasonDisplay, type FortniteSeasonDisplay } from "@/lib/fortniteSeason";
 import {
   BP_SEASON_NAME,
   BP_TIERS,
@@ -49,6 +51,10 @@ export default function FortniteBattlePass(): React.JSX.Element {
   const [balance, setBalance] = useState(0);
   const [message, setMessage] = useState("");
   const [lastClaimed, setLastClaimed] = useState<LastClaimed | null>(null);
+  /** シーズン表示（1902 #1）：名前・テーマ＋終了日＋残り日数。 */
+  const [season, setSeason] = useState<FortniteSeasonDisplay>(() =>
+    getSeasonDisplay(),
+  );
 
   const refresh = useCallback(() => {
     const p = getBattlePassProgress();
@@ -63,6 +69,7 @@ export default function FortniteBattlePass(): React.JSX.Element {
     setBonusUnlocked(isBonusPageUnlocked(p));
     setPages(getBattlePassPages());
     setBalance(getVCoinBalance());
+    setSeason(getSeasonDisplay());
   }, []);
 
   useEffect(() => {
@@ -105,6 +112,9 @@ export default function FortniteBattlePass(): React.JSX.Element {
   };
 
   const xpInLevel = xp - (level - 1) * XP_PER_TIER;
+  // E-08：次のティアまでの「残りXP」。従来は xpInLevel（今のティアで稼いだXP）
+  // を「次のティアまで」と表示しており、バー（進捗）と文字が矛盾していた。
+  const xpToNextTier = XP_PER_TIER - xpInLevel;
   const xpPct = Math.min(100, Math.max(0, (xpInLevel / XP_PER_TIER) * 100));
   const progressArg = { tier, claimedTiers, battleStars };
   const bonusProgressArg = { claimedTiers, claimedBonus, battleStars };
@@ -134,6 +144,32 @@ export default function FortniteBattlePass(): React.JSX.Element {
         （ボーナス報酬1個＝2スター）。ティア20到達後もレベルは上がり
         続け、スターを稼いでボーナス報酬を受け取れる。
       </p>
+
+      {/* シーズン表示（1902 #1）：シーズン名・テーマ＋終了日＋残り日数。
+          クエスト画面の表示（シーズン番号・終了日・残り週数）と同一の
+          getSeasonDisplay を使うため矛盾しない。 */}
+      <div
+        data-testid="fortnite-bp-season"
+        style={{
+          marginBottom: 12,
+          padding: "8px 12px",
+          background: "#2a3040",
+          borderRadius: 8,
+          fontSize: 14,
+          lineHeight: 1.6,
+        }}
+      >
+        <div style={{ fontWeight: 800 }}>
+          シーズン{season.seasonIndex}「{season.name}」
+          <span style={{ fontWeight: 400, color: "#b9c0d0" }}>
+            {" "}— {season.theme}
+          </span>
+        </div>
+        <div style={{ color: "#ffd54f" }}>
+          シーズン終了：{season.endLabel}まであと{season.daysLeft}日
+          （あと{season.weeksLeft}週）
+        </div>
+      </div>
 
       <div
         style={{
@@ -187,8 +223,8 @@ export default function FortniteBattlePass(): React.JSX.Element {
       </div>
       <div style={{ fontSize: 13, color: "#b9c0d0", marginBottom: 12 }}>
         {tier >= BP_TIERS
-          ? `XP ${xp.toLocaleString()}（全ティア到達・レベル ${level}・次のレベルまで ${xpInLevel.toLocaleString()} / ${XP_PER_TIER.toLocaleString()} XP）`
-          : `次のティアまで ${xpInLevel.toLocaleString()} / ${XP_PER_TIER.toLocaleString()} XP`}
+          ? `XP ${xp.toLocaleString()}（全ティア到達・レベル ${level}・次のレベルまであと ${xpToNextTier.toLocaleString()} XP（進捗 ${xpInLevel.toLocaleString()} / ${XP_PER_TIER.toLocaleString()} XP））`
+          : `次のティアまであと ${xpToNextTier.toLocaleString()} XP（進捗 ${xpInLevel.toLocaleString()} / ${XP_PER_TIER.toLocaleString()} XP）`}
       </div>
 
       {message ? (
@@ -428,7 +464,9 @@ export default function FortniteBattlePass(): React.JSX.Element {
                             ? "ツルハシ"
                             : r.type === "contrail"
                               ? "コントレイル"
-                              : "スプレー"}
+                              : r.type === "music"
+                                ? "ロビー音楽"
+                                : "スプレー"}
                     {" "}⭐{r.starCost}
                   </div>
                   {claimed ? (

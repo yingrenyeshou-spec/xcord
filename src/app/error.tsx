@@ -45,7 +45,7 @@ export default function ErrorBoundary({
   };
 
   return (
-    <div style={{ maxWidth: 640, margin: "40px auto", padding: 16, color: "#fff" }}>
+    <div style={{ maxWidth: 640, margin: "40px auto", padding: 16, color: "var(--text-primary)" }}>
       <h1 style={{ fontSize: 20, marginBottom: 12 }}>エラーが発生しました</h1>
       <p style={{ opacity: 0.7, marginBottom: 12 }}>
         下のボタンでエラー内容をコピーして、開発者に共有してください。
@@ -54,7 +54,7 @@ export default function ErrorBoundary({
         style={{
           whiteSpace: "pre-wrap",
           wordBreak: "break-word",
-          background: "#1a1d23",
+          background: "var(--bg-tertiary)",
           padding: 12,
           borderRadius: 8,
           fontSize: 13,
@@ -68,9 +68,9 @@ export default function ErrorBoundary({
           onClick={handleCopy}
           style={{
             padding: "8px 16px",
-            background: copied ? "#3ba55d" : "#2b2d31",
-            color: "#fff",
-            border: "1px solid rgba(255,255,255,0.15)",
+            background: copied ? "var(--discord-green)" : "var(--bg-tertiary)",
+            color: "var(--text-primary)",
+            border: "1px solid var(--panel-strong)",
             borderRadius: 6,
           }}
         >
@@ -80,7 +80,7 @@ export default function ErrorBoundary({
           onClick={() => reset()}
           style={{
             padding: "8px 16px",
-            background: "#5865f2",
+            background: "var(--accent)",
             color: "#fff",
             border: "none",
             borderRadius: 6,

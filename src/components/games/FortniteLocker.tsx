@@ -55,6 +55,9 @@ import {
 import {
   LOBBY_BGM_TRACKS,
   getLobbyBgmTrackId,
+  getLobbyBgmUnlockLabel,
+  getOwnedLobbyBgmTrackIds,
+  isLobbyBgmTrackOwned,
   setLobbyBgmTrackId,
 } from "@/lib/fortniteAudio";
 import { addVCoins, getVCoinBalance, spendVCoins } from "@/lib/fortniteCurrency";
@@ -271,6 +274,8 @@ export default function FortniteLocker() {
   const [favoriteEmoteIds, setFavoriteEmoteIds] = useState<string[]>(() => getFavoriteEmoteIds());
   /** 装備中のロビーBGMトラック。 */
   const [bgmTrackId, setBgmTrackId] = useState<string>(() => getLobbyBgmTrackId());
+  /** 所持中のロビーBGMトラック（1902 #2：Default だけ初期解放）。 */
+  const [bgmOwnedIds, setBgmOwnedIds] = useState<string[]>(() => getOwnedLobbyBgmTrackIds());
   const [balance, setBalance] = useState<number>(() => getVCoinBalance());
   const [message, setMessage] = useState<string>("");
 
@@ -295,6 +300,7 @@ export default function FortniteLocker() {
     setOwnedContrailIds(getOwnedContrailIds());
     setOwnedSprayIds(getOwnedSprayIds());
     setOwnedEmoteIds(getOwnedEmoteIds());
+    setBgmOwnedIds(getOwnedLobbyBgmTrackIds());
     setWheelSlots(getEmoteWheelSlots());
     setRecentEmoteId(getRecentEmoteId());
     setBalance(getVCoinBalance());
@@ -367,11 +373,18 @@ export default function FortniteLocker() {
     }
   };
 
-  /** ロビーBGMトラックを装備する（全トラック無料・初期解放）。 */
+  /** ロビーBGMトラックを装備する（所持している曲だけ。1902 #2）。
+   * 未所持の曲は入手経路（バトルパス／ショップ／クエスト）を伝える。 */
   const handleEquipBgmTrack = (id: string) => {
+    const track = LOBBY_BGM_TRACKS.find((t) => t.id === id);
+    if (!track) return;
+    if (!isLobbyBgmTrackOwned(id)) {
+      setMessage(`「${track.name}」はまだ持っていません。${getLobbyBgmUnlockLabel(track)}`);
+      return;
+    }
     if (setLobbyBgmTrackId(id)) {
       setBgmTrackId(id);
-      setMessage(`ロビー音楽を「${LOBBY_BGM_TRACKS.find((t) => t.id === id)?.name ?? id}」にしました`);
+      setMessage(`ロビー音楽を「${track.name}」にしました`);
     }
   };
 
@@ -1043,13 +1056,15 @@ export default function FortniteLocker() {
               ♪ {LOBBY_BGM_TRACKS.find((t) => t.id === bgmTrackId)?.name ?? "デフォルト"}
             </div>
             <div style={{ fontSize: 13, color: "#9fb0c3", marginTop: 4, lineHeight: 1.6 }}>
-              ロビーで流れる曲と、ビクトリーロイヤルのときの曲です。全トラック無料・初期解放済み。
+              ロビーで流れる曲と、ビクトリーロイヤルのときの曲です。「デフォルト」だけが最初から
+              使えます。他の曲はバトルパス・ショップ・クエストで手に入ります（各曲の入手方法は下に表示）。
               ロビーBGMは既定でオンです（ロビー右上の「♪ BGM」ボタンでオン／オフできます）。
             </div>
           </div>
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(200px, 1fr))", gap: 12 }}>
             {LOBBY_BGM_TRACKS.map((track) => {
               const isEquipped = track.id === bgmTrackId;
+              const owned = bgmOwnedIds.includes(track.id);
               return (
                 <div
                   key={track.id}
@@ -1059,6 +1074,7 @@ export default function FortniteLocker() {
                     background: "#1a2436",
                     borderRadius: 10,
                     border: isEquipped ? "2px solid #ffd54f" : "1px solid rgba(255,255,255,0.25)",
+                    opacity: owned ? 1 : 0.75,
                     display: "flex",
                     flexDirection: "column",
                     alignItems: "flex-start",
@@ -1068,23 +1084,27 @@ export default function FortniteLocker() {
                   <div style={{ fontSize: 24 }} aria-hidden>♪</div>
                   <div style={{ fontSize: 15, fontWeight: 700 }}>{track.name}</div>
                   <div style={{ fontSize: 12, color: "#9fb0c3", lineHeight: 1.6 }}>{track.description}</div>
+                  <div style={{ fontSize: 12, color: owned ? "#4caf50" : "#ffb74d", fontWeight: 700 }}>
+                    {owned ? "所持済み" : `🔒 ${getLobbyBgmUnlockLabel(track)}`}
+                  </div>
                   <button
                     type="button"
                     data-testid={`fortnite-equip-bgm-${track.id}`}
                     onClick={() => handleEquipBgmTrack(track.id)}
-                    disabled={isEquipped}
+                    disabled={isEquipped || !owned}
+                    title={owned ? "この曲を装備する" : getLobbyBgmUnlockLabel(track)}
                     style={{
                       padding: "6px 12px",
                       fontSize: 13,
                       fontWeight: 700,
                       borderRadius: 6,
                       border: "none",
-                      cursor: isEquipped ? "default" : "pointer",
-                      background: isEquipped ? "#ffd54f" : "#2f6fd0",
+                      cursor: isEquipped || !owned ? "default" : "pointer",
+                      background: isEquipped ? "#ffd54f" : owned ? "#2f6fd0" : "#555",
                       color: isEquipped ? "#222" : "#fff",
                     }}
                   >
-                    {isEquipped ? "装備中" : "装備する"}
+                    {isEquipped ? "装備中" : owned ? "装備する" : "未所持"}
                   </button>
                 </div>
               );
