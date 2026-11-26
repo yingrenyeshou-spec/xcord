@@ -1,0 +1,47 @@
+{
+ "source": "kaz_720.mp4",
+ "fps": 60,
+ "src_fps": 30,
+ "threshold": "rembg-u2net",
+ "target_h": 192,
+ "t_start": 25.033,
+ "seek_used": 25.032,
+ "pick": "leftmost",
+ "warm": null,
+ "big_frac": 0.5,
+ "min_w": 60,
+ "min_h": 90,
+ "bottom_trim": 10,
+ "hud_frac": 0.15,
+ "frames": [
+  {
+   "f": 7,
+   "file": "f0007.webp.b64",
+   "webp_bytes": 5452,
+   "b64_bytes": 7272,
+   "bbox": [
+    513,
+    297,
+    654,
+    532
+   ],
+   "size": [
+    116,
+    192
+   ],
+   "feet_offset_y": 95
+  }
+ ],
+ "total_b64_bytes": 7272,
+ "n_frames": 1,
+ "curated": true,
+ "curated_kept": [
+  7
+ ],
+ "curated_dropped": [
+  1,
+  3,
+  5,
+  9
+ ]
+}

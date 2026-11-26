@@ -1,44 +1,151 @@
 {
- "source": "dragdown",
+ "source": "kaz_720.mp4",
  "fps": 60,
- "threshold": 14,
+ "src_fps": 30,
+ "threshold": "rembg-u2net",
  "target_h": 192,
+ "t_start": 66.167,
+ "seek_used": 66.166,
+ "pick": "leftmost",
+ "warm": null,
+ "big_frac": 0.5,
+ "min_w": 60,
+ "min_h": 90,
+ "bottom_trim": 10,
+ "hud_frac": 0.15,
  "frames": [
   {
-   "f": 12,
-   "file": "f0012.webp.b64",
-   "webp_bytes": 23688,
-   "b64_bytes": 31584,
+   "f": 1,
+   "file": "f0001.webp.b64",
+   "webp_bytes": 6086,
+   "b64_bytes": 8116,
    "bbox": [
-    0,
-    88,
-    1076,
-    778
+    254,
+    255,
+    429,
+    538
    ],
    "size": [
-    299,
+    119,
     192
    ],
-   "feet_offset_y": 96
+   "feet_offset_y": 95
   },
   {
-   "f": 14,
-   "file": "f0014.webp.b64",
-   "webp_bytes": 8374,
-   "b64_bytes": 11168,
+   "f": 3,
+   "file": "f0003.webp.b64",
+   "webp_bytes": 6286,
+   "b64_bytes": 8384,
    "bbox": [
-    1,
-    5,
-    364,
-    897
+    244,
+    260,
+    420,
+    541
    ],
    "size": [
-    78,
+    121,
     192
    ],
-   "feet_offset_y": 96
+   "feet_offset_y": 95
+  },
+  {
+   "f": 5,
+   "file": "f0005.webp.b64",
+   "webp_bytes": 7798,
+   "b64_bytes": 10400,
+   "bbox": [
+    237,
+    340,
+    443,
+    535
+   ],
+   "size": [
+    203,
+    192
+   ],
+   "feet_offset_y": 95
+  },
+  {
+   "f": 7,
+   "file": "f0007.webp.b64",
+   "webp_bytes": 7072,
+   "b64_bytes": 9432,
+   "bbox": [
+    241,
+    327,
+    449,
+    536
+   ],
+   "size": [
+    191,
+    192
+   ],
+   "feet_offset_y": 95
+  },
+  {
+   "f": 9,
+   "file": "f0009.webp.b64",
+   "webp_bytes": 7180,
+   "b64_bytes": 9576,
+   "bbox": [
+    241,
+    346,
+    449,
+    536
+   ],
+   "size": [
+    210,
+    192
+   ],
+   "feet_offset_y": 95
+  },
+  {
+   "f": 11,
+   "file": "f0011.webp.b64",
+   "webp_bytes": 7266,
+   "b64_bytes": 9688,
+   "bbox": [
+    241,
+    341,
+    448,
+    535
+   ],
+   "size": [
+    205,
+    192
+   ],
+   "feet_offset_y": 95
   }
  ],
- "total_b64_bytes": 42752,
- "n_frames": 2
+ "total_b64_bytes": 55596,
+ "n_frames": 6,
+ "split_from": [
+  "upB_a",
+  "upB_b"
+ ],
+ "curated": true,
+ "curated_kept": [
+  1,
+  3,
+  5,
+  7,
+  9,
+  11
+ ],
+ "curated_dropped": [
+  13,
+  15,
+  25,
+  27,
+  29,
+  31,
+  33,
+  53,
+  55,
+  57,
+  59,
+  61,
+  63,
+  65
+ ]
 }

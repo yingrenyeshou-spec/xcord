@@ -1,8 +1,9 @@
 {
- "source": "run_all.mkv 86.5-88.0s rembg-u2net",
+ "source": "run_all.mkv 86.5-88.0s rembg-u2net | 1-cycle trim f1-16 (cycle 16@30fps)",
  "fps": 30,
  "threshold": "rembg-u2net",
  "target_h": 192,
+ "cycle": 16,
  "frames": [
   {
    "f": 1,
@@ -192,6 +193,57 @@
    "feet_offset_y": 96
   },
   {
+   "f": 12,
+   "file": "f0012.webp.b64",
+   "webp_bytes": 14678,
+   "b64_bytes": 19572,
+   "bbox": [
+    537,
+    240,
+    881,
+    505
+   ],
+   "size": [
+    249,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 13,
+   "file": "f0013.webp.b64",
+   "webp_bytes": 14376,
+   "b64_bytes": 19168,
+   "bbox": [
+    535,
+    238,
+    863,
+    505
+   ],
+   "size": [
+    236,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
+   "f": 14,
+   "file": "f0014.webp.b64",
+   "webp_bytes": 13580,
+   "b64_bytes": 18108,
+   "bbox": [
+    530,
+    245,
+    846,
+    503
+   ],
+   "size": [
+    235,
+    192
+   ],
+   "feet_offset_y": 96
+  },
+  {
    "f": 15,
    "file": "f0015.webp.b64",
    "webp_bytes": 12528,
@@ -224,25 +276,8 @@
     192
    ],
    "feet_offset_y": 96
-  },
-  {
-   "f": 17,
-   "file": "f0017.webp.b64",
-   "webp_bytes": 8824,
-   "b64_bytes": 11768,
-   "bbox": [
-    659,
-    265,
-    831,
-    506
-   ],
-   "size": [
-    137,
-    192
-   ],
-   "feet_offset_y": 96
   }
  ],
- "total_b64_bytes": 231412,
- "n_frames": 14
+ "total_b64_bytes": 276492,
+ "n_frames": 16
 }
