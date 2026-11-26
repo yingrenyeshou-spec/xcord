@@ -48,4 +48,6 @@ export const RIIZE_SONGS: IllitSong[] = [
   s("riize-get-a-guitar", "Get A Guitar", "Get A Guitar", 2023, "A♭ major", 110, 160, "/riize-audio/get-a-guitar.opus.b64", "/riize-audio/get-a-guitar.jpg"),
   s("riize-boom-boom-bass", "Boom Boom Bass", "RIIZING", 2024, "F minor", 117, 153, "/riize-audio/boom-boom-bass.opus.b64", "/riize-audio/boom-boom-bass.jpg"),
   s("riize-siren", "Siren", "Siren", 2024, "C♯ major", 105, 148, "/riize-audio/siren.opus.b64", "/riize-audio/siren.jpg"),
+  s("riize-talk-saxy", "Talk Saxy", "Talk Saxy", 2023, "Bb major (推定)", 89, 191, "/riize-audio/talk-saxy.opus.b64", "/riize-audio/talk-saxy.jpg", 1),
+  s("riize-insomnia", "Insomnia", "Insomnia", 2026, "A major (推定)", 144, 200, "/riize-audio/insomnia.opus.b64", "/riize-audio/insomnia.jpg", 1),
 ];

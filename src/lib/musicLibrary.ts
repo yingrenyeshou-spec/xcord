@@ -290,7 +290,7 @@ function withArtist(songs: IllitSong[], artist: MusicArtistId): MusicSong[] {
   return songs.map((s) => ({ ...s, artist }));
 }
 
-/** 全アーティストの全曲 (ILLIT 86 + aespa 15 + H2H 16 + IVE 20 + NewJeans 18 + 新規 12 アーティスト各 1 曲 + TWICE 16 + ATEEZ 3 + A2O 4 + NEWS 2 + 新規 3 アーティスト (YOASOBI 1 + RIIZE 1 + LE SSERAFIM 6) + 既存アーティスト新曲 17 + INMU KING 1 + Catch Catch 1 + TWICE 人気曲 10 + LE SSERAFIM 人気曲 16 + A2O 人気曲 10 + ヒゲダン人気曲 16 + Vaundy 人気曲 10 + King Gnu 人気曲 10 = 299 + support-ticket cmwvjrdik B班 12曲 (TWS 2 + RIIZE 3 + IVE 2 + aespa 3 + LE SSERAFIM 1 + TWICE 1) = 311 + music-standard 2026-11-25 3曲 (Mrs. GREEN APPLE 青と夏・インフェルノ・ライラック) = 314)。 */
+/** 全アーティストの全曲 (ILLIT 86 + aespa 15 + H2H 16 + IVE 20 + NewJeans 18 + 新規 12 アーティスト各 1 曲 + TWICE 16 + ATEEZ 3 + A2O 4 + NEWS 2 + 新規 3 アーティスト (YOASOBI 1 + RIIZE 1 + LE SSERAFIM 6) + 既存アーティスト新曲 17 + INMU KING 1 + Catch Catch 1 + TWICE 人気曲 10 + LE SSERAFIM 人気曲 16 + A2O 人気曲 10 + ヒゲダン人気曲 16 + Vaundy 人気曲 10 + King Gnu 人気曲 10 = 299 + support-ticket cmwvjrdik B班 12曲 (TWS 2 + RIIZE 3 + IVE 2 + aespa 3 + LE SSERAFIM 1 + TWICE 1) = 311 + music-standard 2026-11-25 18曲 (Mrs. GREEN APPLE 青と夏・インフェルノ・ライラック + YOASOBI 夜に駆ける・群青・勇者 + NEWS 恋を知らない君へ・EMMA + BE:FIRST Mainstream・Smile Again + XG WOKE UP・LEFT RIGHT + ATEEZ Crazy Form・WORK + RIIZE Talk Saxy・Insomnia + TWS はじめまして + HANA Blue Jeans) = 329)。 */
 export const ALL_MUSIC_SONGS: MusicSong[] = [
   ...withArtist(ILLIT_SONGS, "illit"),
   ...withArtist(AESPA_SONGS, "aespa"),

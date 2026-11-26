@@ -277,6 +277,259 @@ export const PICKAXES: PickaxeDef[] = [
   },
 ];
 
+// ---- コントレイル（2026-11-26 0502 #2） ----
+// 本家のコントレイルはロッカーの独立したコスメ枠で、バスから降りて
+// スカイダイビング中・グライダー中にグライダーの後ろに軌跡を引く。
+// 描画は FortniteGame.tsx が THREE.Line（頂点カラーで先細りにフェード）で
+// 行う。style は軌跡の見た目（line＝連続ライン／dots＝点々のパフ／
+// sparkle＝キラキラ混じりのライン）で、描画側が読み分ける。
+
+export const DEFAULT_CONTRAIL_ID = "contrail-default";
+
+/** コントレイルの軌跡スタイル。 */
+export type ContrailStyle = "line" | "dots" | "sparkle";
+
+/** コントレイル（降下時の軌跡。操作班との契約型）。 */
+export interface ContrailDef {
+  id: string;
+  name: string;
+  rarity: Rarity;
+  price: number;
+  /** 軌跡の見た目。 */
+  style: ContrailStyle;
+  colors: { primary: string; secondary: string };
+}
+
+export const CONTRAILS: ContrailDef[] = [
+  {
+    id: "contrail-default",
+    name: "ホワイトスモーク",
+    rarity: "common",
+    price: 0,
+    style: "line",
+    colors: { primary: "#ffffff", secondary: "#cfd8dc" },
+  },
+  {
+    id: "contrail-rainbow",
+    name: "レインボートレイル",
+    rarity: "rare",
+    price: 800,
+    style: "line",
+    colors: { primary: "#ff5252", secondary: "#448aff" },
+  },
+  {
+    id: "contrail-ember",
+    name: "エンバーフレイム",
+    rarity: "epic",
+    price: 1200,
+    style: "sparkle",
+    colors: { primary: "#ff7043", secondary: "#ffd54f" },
+  },
+  {
+    id: "contrail-frost",
+    name: "フロストスノー",
+    rarity: "rare",
+    price: 800,
+    style: "dots",
+    colors: { primary: "#b3e5fc", secondary: "#e1f5fe" },
+  },
+  {
+    id: "contrail-galaxy",
+    name: "ギャラクシースパークル",
+    rarity: "legendary",
+    price: 1500,
+    style: "sparkle",
+    colors: { primary: "#7c4dff", secondary: "#ffd54f" },
+  },
+  {
+    id: "contrail-golden",
+    name: "ゴールデンリボン",
+    rarity: "epic",
+    price: 1200,
+    style: "line",
+    colors: { primary: "#ffd54f", secondary: "#ff8f00" },
+  },
+];
+
+/** 軌跡に保持する点の最大数（約0.4秒分・60fps換算で24点）。 */
+export const CONTRAIL_TRAIL_MAX_POINTS = 24;
+
+/**
+ * 軌跡の点列を1点進める（純粋関数・テスト可能）。
+ * 新しい位置を末尾に追加し、最大数を超えた分は古い方から捨てる。
+ * dots スタイルは1フレームおきに点を足す（描画側が間引いて使うため
+ * ここでは足すだけにしてある）。
+ */
+export function updateContrailTrail(
+  prev: { x: number; y: number; z: number }[],
+  pos: { x: number; y: number; z: number },
+  maxPoints: number = CONTRAIL_TRAIL_MAX_POINTS,
+): { x: number; y: number; z: number }[] {
+  const next = [...prev, { x: pos.x, y: pos.y, z: pos.z }];
+  return next.length > maxPoints
+    ? next.slice(next.length - maxPoints)
+    : next;
+}
+
+/** 16進カラー文字列（#rrggbb）を 0..1 の RGB に分解する。 */
+function hexToRgb01(hex: string): { r: number; g: number; b: number } {
+  const h = hex.replace("#", "");
+  const n = parseInt(h.length === 3 ? h.split("").map((c) => c + c).join("") : h, 16);
+  if (!Number.isFinite(n)) return { r: 1, g: 1, b: 1 };
+  return { r: ((n >> 16) & 0xff) / 255, g: ((n >> 8) & 0xff) / 255, b: (n & 0xff) / 255 };
+}
+
+function rgb01ToHex(c: { r: number; g: number; b: number }): string {
+  const to = (v: number): string =>
+    Math.round(Math.max(0, Math.min(1, v)) * 255)
+      .toString(16)
+      .padStart(2, "0");
+  return `#${to(c.r)}${to(c.g)}${to(c.b)}`;
+}
+
+/**
+ * 軌跡の i 番目（0＝最も古い点）の色（純粋関数・テスト可能）。
+ * primary → secondary へ補間しながら、古い方ほど暗くフェードする
+ * （描画側はこの色を頂点カラーに使う）。total が 1 以下のときは primary。
+ */
+export function contrailSegmentColor(
+  def: ContrailDef,
+  i: number,
+  total: number,
+): string {
+  const from = hexToRgb01(def.colors.primary);
+  const to = hexToRgb01(def.colors.secondary);
+  const t = total <= 1 ? 0 : Math.max(0, Math.min(1, i / (total - 1)));
+  // 古い点（i が小さい）ほど暗く：0.35〜1.0 のフェード。
+  const fade = 0.35 + 0.65 * t;
+  return rgb01ToHex({
+    r: (from.r + (to.r - from.r) * t) * fade,
+    g: (from.g + (to.g - from.g) * t) * fade,
+    b: (from.b + (to.b - from.b) * t) * fade,
+  });
+}
+
+/**
+ * ボットのコントレイル（id のハッシュで決定的に選ぶ。グライダーと同じ流儀）。
+ * ロッカー装備はプレイヤーだけが持つため、ボットは見た目のバラつき用に
+ * カタログから選ぶ。カタログが空なら null。
+ */
+export function contrailForBot(botId: string): ContrailDef | null {
+  if (CONTRAILS.length === 0) return null;
+  let h = 0;
+  for (let i = 0; i < botId.length; i++) {
+    h = (h * 31 + botId.charCodeAt(i)) | 0;
+  }
+  return CONTRAILS[Math.abs(h) % CONTRAILS.length];
+}
+
+// ---- スプレー（2026-11-26 0502 #3） ----
+// 本家のスプレーはロッカーの独立したコスメ枠で、壁・床などの表面に
+// グラフィティ画像を貼る。xcord では外部画像を使わず、Canvas に図形・文字を
+// 描いてテクスチャにする（FortniteGame.tsx の drawSprayGlyph）。
+// glyph が描く図形、text は text グリフの文字（それ以外はロッカー表示用の
+//  short label としても使う）。
+
+export const DEFAULT_SPRAY_ID = "spray-gg";
+
+/** スプレーの図形種別。 */
+export type SprayGlyph = "star" | "heart" | "crown" | "bolt" | "skull" | "text";
+
+/** スプレー（表面に貼るグラフィティ。操作班との契約型）。 */
+export interface SprayDef {
+  id: string;
+  name: string;
+  rarity: Rarity;
+  price: number;
+  glyph: SprayGlyph;
+  /** text グリフの文字（それ以外はロッカーでの表示ラベル）。 */
+  text: string;
+  colors: { primary: string; secondary: string };
+}
+
+export const SPRAYS: SprayDef[] = [
+  {
+    id: "spray-gg",
+    name: "GG！",
+    rarity: "common",
+    price: 0,
+    glyph: "text",
+    text: "GG",
+    colors: { primary: "#ffd54f", secondary: "#212121" },
+  },
+  {
+    id: "spray-star",
+    name: "ゴールデンスター",
+    rarity: "uncommon",
+    price: 300,
+    glyph: "star",
+    text: "★",
+    colors: { primary: "#ffd54f", secondary: "#ff8f00" },
+  },
+  {
+    id: "spray-heart",
+    name: "ハートマーク",
+    rarity: "rare",
+    price: 500,
+    glyph: "heart",
+    text: "♥",
+    colors: { primary: "#ec407a", secondary: "#ad1457" },
+  },
+  {
+    id: "spray-crown",
+    name: "クラウン",
+    rarity: "epic",
+    price: 800,
+    glyph: "crown",
+    text: "♛",
+    colors: { primary: "#ffd54f", secondary: "#7c4dff" },
+  },
+  {
+    id: "spray-bolt",
+    name: "ライトニング",
+    rarity: "rare",
+    price: 500,
+    glyph: "bolt",
+    text: "⚡",
+    colors: { primary: "#ffee58", secondary: "#1565c0" },
+  },
+  {
+    id: "spray-skull",
+    name: "スカルマーク",
+    rarity: "epic",
+    price: 800,
+    glyph: "skull",
+    text: "☠",
+    colors: { primary: "#eceff1", secondary: "#37474f" },
+  },
+];
+
+/** スプレーのクールダウン（ms。連打防止）。 */
+export const SPRAY_COOLDOWN_MS = 3000;
+/** 試合中に残せるスプレーの最大数（超えたら古いものから消える）。 */
+export const SPRAY_MAX_COUNT = 20;
+/** スプレーが消えるまでの時間（ms）。 */
+export const SPRAY_LIFETIME_MS = 60000;
+/** スプレーを貼る位置：プレイヤーの前方何mか。 */
+export const SPRAY_DISTANCE_M = 2.5;
+
+/**
+ * スプレーを貼る地面上の点（純粋関数・テスト可能）。
+ * プレイヤーの前方 SPRAY_DISTANCE_M の地点を返す。高さ（y）は地形の
+ * heightAt を描画側で足す。yaw は fortniteEngine と同じ定義
+ * （forward = (-sin yaw, -cos yaw)）。
+ */
+export function sprayGroundPoint(
+  pos: { x: number; z: number },
+  yaw: number,
+  distance: number = SPRAY_DISTANCE_M,
+): { x: number; z: number } {
+  return {
+    x: pos.x + -Math.sin(yaw) * distance,
+    z: pos.z + -Math.cos(yaw) * distance,
+  };
+}
+
 interface CosmeticsSave {
   owned: string[];
   equipped: string;
@@ -285,6 +538,10 @@ interface CosmeticsSave {
   equippedGlider?: string;
   ownedPickaxes?: string[];
   equippedPickaxe?: string;
+  ownedContrails?: string[];
+  equippedContrail?: string;
+  ownedSprays?: string[];
+  equippedSpray?: string;
 }
 
 function loadSave(): CosmeticsSave {
@@ -295,6 +552,10 @@ function loadSave(): CosmeticsSave {
     equippedGlider: DEFAULT_GLIDER_ID,
     ownedPickaxes: [DEFAULT_PICKAXE_ID],
     equippedPickaxe: DEFAULT_PICKAXE_ID,
+    ownedContrails: [DEFAULT_CONTRAIL_ID],
+    equippedContrail: DEFAULT_CONTRAIL_ID,
+    ownedSprays: [DEFAULT_SPRAY_ID],
+    equippedSpray: DEFAULT_SPRAY_ID,
   };
   if (typeof localStorage === "undefined") return fallback;
   try {
@@ -331,6 +592,31 @@ function loadSave(): CosmeticsSave {
       ownedPickaxes.includes(parsed.equippedPickaxe)
         ? parsed.equippedPickaxe
         : DEFAULT_PICKAXE_ID;
+    // コントレイル／スプレー：旧セーブには無いのでデフォルトのみ所持扱い。
+    const ownedContrails = Array.isArray(parsed.ownedContrails)
+      ? parsed.ownedContrails.filter(
+          (id): id is string =>
+            typeof id === "string" && CONTRAILS.some((c) => c.id === id),
+        )
+      : [];
+    if (!ownedContrails.includes(DEFAULT_CONTRAIL_ID)) ownedContrails.unshift(DEFAULT_CONTRAIL_ID);
+    const equippedContrail =
+      typeof parsed.equippedContrail === "string" &&
+      ownedContrails.includes(parsed.equippedContrail)
+        ? parsed.equippedContrail
+        : DEFAULT_CONTRAIL_ID;
+    const ownedSprays = Array.isArray(parsed.ownedSprays)
+      ? parsed.ownedSprays.filter(
+          (id): id is string =>
+            typeof id === "string" && SPRAYS.some((s) => s.id === id),
+        )
+      : [];
+    if (!ownedSprays.includes(DEFAULT_SPRAY_ID)) ownedSprays.unshift(DEFAULT_SPRAY_ID);
+    const equippedSpray =
+      typeof parsed.equippedSpray === "string" &&
+      ownedSprays.includes(parsed.equippedSpray)
+        ? parsed.equippedSpray
+        : DEFAULT_SPRAY_ID;
     return {
       owned: owned.length > 0 ? owned : [DEFAULT_SKIN_ID],
       equipped,
@@ -338,6 +624,10 @@ function loadSave(): CosmeticsSave {
       equippedGlider,
       ownedPickaxes,
       equippedPickaxe,
+      ownedContrails,
+      equippedContrail,
+      ownedSprays,
+      equippedSpray,
     };
   } catch {
     return fallback;
@@ -391,6 +681,69 @@ export function unlockSkin(id: string): void {
     save.owned.push(id);
     saveSave(save);
   }
+}
+
+// ---- 取り消し・返品用の取り外し（2026-11-26 0902 #4） ----
+// Cancel Purchase／Return Ticket で購入を取り消すとき、所持から外す。
+// デフォルト品は外せない（false）。装備中だった場合はデフォルトに
+// 戻す。存在しない id・未所持は false。
+
+export function removeSkin(id: string): boolean {
+  if (id === DEFAULT_SKIN_ID || !getSkinById(id)) return false;
+  const save = loadSave();
+  if (!save.owned.includes(id)) return false;
+  save.owned = save.owned.filter((x) => x !== id);
+  if (save.equipped === id) save.equipped = DEFAULT_SKIN_ID;
+  saveSave(save);
+  return true;
+}
+
+/** グライダーを所持から外す（デフォルト品は外せない）。 */
+export function removeGlider(id: string): boolean {
+  if (id === DEFAULT_GLIDER_ID || !getGliderById(id)) return false;
+  const save = loadSave();
+  const owned = save.ownedGliders ?? [DEFAULT_GLIDER_ID];
+  if (!owned.includes(id)) return false;
+  save.ownedGliders = owned.filter((x) => x !== id);
+  if (save.equippedGlider === id) save.equippedGlider = DEFAULT_GLIDER_ID;
+  saveSave(save);
+  return true;
+}
+
+/** ツルハシを所持から外す（デフォルト品は外せない）。 */
+export function removePickaxe(id: string): boolean {
+  if (id === DEFAULT_PICKAXE_ID || !getPickaxeById(id)) return false;
+  const save = loadSave();
+  const owned = save.ownedPickaxes ?? [DEFAULT_PICKAXE_ID];
+  if (!owned.includes(id)) return false;
+  save.ownedPickaxes = owned.filter((x) => x !== id);
+  if (save.equippedPickaxe === id) save.equippedPickaxe = DEFAULT_PICKAXE_ID;
+  saveSave(save);
+  return true;
+}
+
+/** コントレイルを所持から外す（デフォルト品は外せない）。 */
+export function removeContrail(id: string): boolean {
+  if (id === DEFAULT_CONTRAIL_ID || !getContrailById(id)) return false;
+  const save = loadSave();
+  const owned = save.ownedContrails ?? [DEFAULT_CONTRAIL_ID];
+  if (!owned.includes(id)) return false;
+  save.ownedContrails = owned.filter((x) => x !== id);
+  if (save.equippedContrail === id) save.equippedContrail = DEFAULT_CONTRAIL_ID;
+  saveSave(save);
+  return true;
+}
+
+/** スプレーを所持から外す（デフォルト品は外せない）。 */
+export function removeSpray(id: string): boolean {
+  if (id === DEFAULT_SPRAY_ID || !getSprayById(id)) return false;
+  const save = loadSave();
+  const owned = save.ownedSprays ?? [DEFAULT_SPRAY_ID];
+  if (!owned.includes(id)) return false;
+  save.ownedSprays = owned.filter((x) => x !== id);
+  if (save.equippedSpray === id) save.equippedSpray = DEFAULT_SPRAY_ID;
+  saveSave(save);
+  return true;
 }
 
 // ---- グライダー／ツルハシ（2026-11-25 ロビー・コスメ班） ----
@@ -495,6 +848,112 @@ export function setEquippedPickaxe(id: string): boolean {
   if (!isPickaxeOwned(id) || !getPickaxeById(id)) return false;
   const save = loadSave();
   save.equippedPickaxe = id;
+  saveSave(save);
+  return true;
+}
+
+// ---- コントレイル／スプレー（2026-11-26 0502 #2/#3） ----
+// グライダー／ツルハシと同じ流儀：getContrailById / getSprayById、
+// getEquipped* / unlock* / setEquipped* をこの名前・形で export する。
+// 保存先はスキンと同じ localStorage "xcord:fortnite:cosmetics"
+// （contrail / spray 欄を追加）。
+
+export function getContrailById(id: string): ContrailDef | undefined {
+  return CONTRAILS.find((c) => c.id === id);
+}
+
+export function getSprayById(id: string): SprayDef | undefined {
+  return SPRAYS.find((s) => s.id === id);
+}
+
+export function getOwnedContrailIds(): string[] {
+  return [...(loadSave().ownedContrails ?? [DEFAULT_CONTRAIL_ID])];
+}
+
+export function getOwnedSprayIds(): string[] {
+  return [...(loadSave().ownedSprays ?? [DEFAULT_SPRAY_ID])];
+}
+
+export function isContrailOwned(id: string): boolean {
+  return getOwnedContrailIds().includes(id);
+}
+
+export function isSprayOwned(id: string): boolean {
+  return getOwnedSprayIds().includes(id);
+}
+
+export function getEquippedContrailId(): string {
+  const save = loadSave();
+  const equipped = save.equippedContrail ?? DEFAULT_CONTRAIL_ID;
+  if ((save.ownedContrails ?? []).includes(equipped) && getContrailById(equipped)) {
+    return equipped;
+  }
+  return DEFAULT_CONTRAIL_ID;
+}
+
+export function getEquippedSprayId(): string {
+  const save = loadSave();
+  const equipped = save.equippedSpray ?? DEFAULT_SPRAY_ID;
+  if ((save.ownedSprays ?? []).includes(equipped) && getSprayById(equipped)) {
+    return equipped;
+  }
+  return DEFAULT_SPRAY_ID;
+}
+
+/** 装備中のコントレイル。カタログが空でない限り null にはならない（デフォルトにフォールバック）。 */
+export function getEquippedContrail(): ContrailDef | null {
+  return getContrailById(getEquippedContrailId()) ?? CONTRAILS[0] ?? null;
+}
+
+/** 装備中のスプレー。カタログが空でない限り null にはならない（デフォルトにフォールバック）。 */
+export function getEquippedSpray(): SprayDef | null {
+  return getSprayById(getEquippedSprayId()) ?? SPRAYS[0] ?? null;
+}
+
+/**
+ * コントレイルを解放する。未所持のものだけ追加し true を返す。
+ * 既に所持・存在しない id は何もせず false。
+ */
+export function unlockContrail(id: string): boolean {
+  if (!getContrailById(id)) return false;
+  const save = loadSave();
+  const owned = save.ownedContrails ?? [DEFAULT_CONTRAIL_ID];
+  if (owned.includes(id)) return false;
+  owned.push(id);
+  save.ownedContrails = owned;
+  saveSave(save);
+  return true;
+}
+
+/**
+ * スプレーを解放する。未所持のものだけ追加し true を返す。
+ * 既に所持・存在しない id は何もせず false。
+ */
+export function unlockSpray(id: string): boolean {
+  if (!getSprayById(id)) return false;
+  const save = loadSave();
+  const owned = save.ownedSprays ?? [DEFAULT_SPRAY_ID];
+  if (owned.includes(id)) return false;
+  owned.push(id);
+  save.ownedSprays = owned;
+  saveSave(save);
+  return true;
+}
+
+/** コントレイルを装備する。未所持・存在しない id は false。 */
+export function setEquippedContrail(id: string): boolean {
+  if (!isContrailOwned(id) || !getContrailById(id)) return false;
+  const save = loadSave();
+  save.equippedContrail = id;
+  saveSave(save);
+  return true;
+}
+
+/** スプレーを装備する。未所持・存在しない id は false。 */
+export function setEquippedSpray(id: string): boolean {
+  if (!isSprayOwned(id) || !getSprayById(id)) return false;
+  const save = loadSave();
+  save.equippedSpray = id;
   saveSave(save);
   return true;
 }

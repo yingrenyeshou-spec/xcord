@@ -124,8 +124,28 @@ export const WEAPONS: WeaponDef[] = [
     structureDamage: 4.3, // 対建築 43（4.3 × 10ペレット）
     auto: false,
     ammoType: "shells",
-    pellets: 8,
+    pellets: 10,
     bulletSpeed: 500,
+  },
+  {
+    id: "shotgun-uncommon",
+    name: "ポンプショットガン",
+    kind: "shotgun",
+    rarity: "uncommon",
+    damage: 9.5, // 合計 95（9.5 × 10ペレット）
+    headshotMult: 1.5,
+    fireRate: 0.7,
+    magSize: 5,
+    reloadTime: 5.0, // 全弾リロード時の合計（表示用）。実際は1発ずつ reloadPerShell
+    reloadPerShell: 1.0, // 1発あたり1.0秒 ×5発 = 5.0秒
+    range: 7,
+    spread: 0.088,
+    falloff: { points: [[7, 1], [10, 0.78], [15, 0.49], [31, 0]] },
+    structureDamage: 4.3,
+    auto: false,
+    ammoType: "shells",
+    pellets: 10,
+    bulletSpeed: 510,
   },
   {
     id: "shotgun-rare",
@@ -144,8 +164,48 @@ export const WEAPONS: WeaponDef[] = [
     structureDamage: 4.3,
     auto: false,
     ammoType: "shells",
-    pellets: 8,
+    pellets: 10,
     bulletSpeed: 520,
+  },
+  {
+    id: "shotgun-epic",
+    name: "ポンプショットガン",
+    kind: "shotgun",
+    rarity: "epic",
+    damage: 10.5, // 合計 105（10.5 × 10ペレット）
+    headshotMult: 1.5,
+    fireRate: 0.7,
+    magSize: 5,
+    reloadTime: 4.65, // 全弾リロード時の合計（表示用）。実際は1発ずつ reloadPerShell
+    reloadPerShell: 0.93, // 1発あたり0.93秒 ×5発 = 4.65秒
+    range: 7,
+    spread: 0.082,
+    falloff: { points: [[7, 1], [10, 0.78], [15, 0.49], [31, 0]] },
+    structureDamage: 4.3,
+    auto: false,
+    ammoType: "shells",
+    pellets: 10,
+    bulletSpeed: 540,
+  },
+  {
+    id: "shotgun-legendary",
+    name: "ポンプショットガン",
+    kind: "shotgun",
+    rarity: "legendary",
+    damage: 11, // 合計 110（11 × 10ペレット）
+    headshotMult: 1.5,
+    fireRate: 0.7,
+    magSize: 5,
+    reloadTime: 4.5, // 全弾リロード時の合計（表示用）。実際は1発ずつ reloadPerShell
+    reloadPerShell: 0.9, // 1発あたり0.9秒 ×5発 = 4.5秒
+    range: 7,
+    spread: 0.08,
+    falloff: { points: [[7, 1], [10, 0.78], [15, 0.49], [31, 0]] },
+    structureDamage: 4.3,
+    auto: false,
+    ammoType: "shells",
+    pellets: 10,
+    bulletSpeed: 550,
   },
   // ---- SMG（medium弾） ----
   {
@@ -160,10 +220,29 @@ export const WEAPONS: WeaponDef[] = [
     reloadTime: 2.0,
     range: 35,
     spread: 0.035,
+    falloff: { points: [[20, 1], [40, 0.45]] },
     auto: true,
     ammoType: "medium",
     pellets: 1,
     bulletSpeed: 800,
+  },
+  {
+    id: "smg-rare",
+    name: "タクティカルSMG",
+    kind: "smg",
+    rarity: "rare",
+    damage: 20,
+    headshotMult: 2.0,
+    fireRate: 10,
+    magSize: 30,
+    reloadTime: 1.95,
+    range: 35,
+    spread: 0.032,
+    falloff: { points: [[20, 1], [40, 0.45]] },
+    auto: true,
+    ammoType: "medium",
+    pellets: 1,
+    bulletSpeed: 825,
   },
   {
     id: "smg-epic",
@@ -177,10 +256,29 @@ export const WEAPONS: WeaponDef[] = [
     reloadTime: 1.9,
     range: 40,
     spread: 0.03,
+    falloff: { points: [[20, 1], [40, 0.45]] },
     auto: true,
     ammoType: "medium",
     pellets: 1,
     bulletSpeed: 850,
+  },
+  {
+    id: "smg-legendary",
+    name: "タクティカルSMG",
+    kind: "smg",
+    rarity: "legendary",
+    damage: 22,
+    headshotMult: 2.0,
+    fireRate: 10.5,
+    magSize: 32,
+    reloadTime: 1.85,
+    range: 40,
+    spread: 0.028,
+    falloff: { points: [[20, 1], [40, 0.45]] },
+    auto: true,
+    ammoType: "medium",
+    pellets: 1,
+    bulletSpeed: 875,
   },
   // ---- スナイパー（heavy弾。距離減衰なし） ----
   {
@@ -199,7 +297,27 @@ export const WEAPONS: WeaponDef[] = [
     ammoType: "heavy",
     pellets: 1,
     bulletSpeed: 450, // プロジェクタイル化：弾速450m/s（Fortnite Wiki「Bolt-Action Sniper Rifle」）
+    scoped: true, // 0702 #5/#6：スコープ付き（ADS でスコープズーム＋スコープ感度）
     gravityScale: 0.12, // 重力スケール0.12（同出典）。遠距離では弾が落ちる
+  },
+  {
+    id: "sniper-epic",
+    name: "ボルトアクションスナイパー",
+    kind: "sniper",
+    rarity: "epic",
+    damage: 110,
+    headshotMult: 2.5,
+    fireRate: 0.33,
+    magSize: 1,
+    reloadTime: 2.9,
+    range: 220,
+    spread: 0.001,
+    auto: false,
+    ammoType: "heavy",
+    pellets: 1,
+    bulletSpeed: 450,
+    scoped: true, // 0702 #5/#6：スコープ付き（ADS でスコープズーム＋スコープ感度）
+    gravityScale: 0.12,
   },
   {
     id: "sniper-legendary",
@@ -217,6 +335,7 @@ export const WEAPONS: WeaponDef[] = [
     ammoType: "heavy",
     pellets: 1,
     bulletSpeed: 450,
+    scoped: true, // 0702 #5/#6：スコープ付き（ADS でスコープズーム＋スコープ感度）
     gravityScale: 0.12,
   },
   // ---- ピストル（light弾） ----
@@ -237,12 +356,106 @@ export const WEAPONS: WeaponDef[] = [
     pellets: 1,
     bulletSpeed: 700,
   },
+  {
+    id: "pistol-uncommon",
+    name: "ピストル",
+    kind: "pistol",
+    rarity: "uncommon",
+    damage: 25,
+    headshotMult: 2.0,
+    fireRate: 6.75,
+    magSize: 15,
+    reloadTime: 1.25,
+    range: 40,
+    spread: 0.014,
+    auto: false,
+    ammoType: "light",
+    pellets: 1,
+    bulletSpeed: 720,
+  },
+  {
+    id: "pistol-rare",
+    name: "ピストル",
+    kind: "pistol",
+    rarity: "rare",
+    damage: 26,
+    headshotMult: 2.0,
+    fireRate: 6.75,
+    magSize: 15,
+    reloadTime: 1.2,
+    range: 40,
+    spread: 0.013,
+    auto: false,
+    ammoType: "light",
+    pellets: 1,
+    bulletSpeed: 740,
+  },
+  {
+    id: "pistol-epic",
+    name: "ピストル",
+    kind: "pistol",
+    rarity: "epic",
+    damage: 27,
+    headshotMult: 2.0,
+    fireRate: 6.75,
+    magSize: 15,
+    reloadTime: 1.15,
+    range: 40,
+    spread: 0.012,
+    auto: false,
+    ammoType: "light",
+    pellets: 1,
+    bulletSpeed: 760,
+  },
+  {
+    id: "pistol-legendary",
+    name: "ピストル",
+    kind: "pistol",
+    rarity: "legendary",
+    damage: 28,
+    headshotMult: 2.0,
+    fireRate: 6.75,
+    magSize: 16,
+    reloadTime: 1.1,
+    range: 40,
+    spread: 0.011,
+    auto: false,
+    ammoType: "light",
+    pellets: 1,
+    bulletSpeed: 780,
+  },
 ];
 
 export function getWeapon(id: string): WeaponDef {
   const def = WEAPONS.find((w) => w.id === id);
   if (!def) throw new Error(`Unknown weapon: ${id}`);
   return def;
+}
+
+/**
+ * カメラ FOV（0702 #5。FortniteGame.tsx の BASE_FOV・ADS_FOV と同じ値。
+ * ここに集約し、スコープ武器の判定とセットで使う）。
+ * - BASE_FOV 70：腰だめ（従来通り）。
+ * - ADS_FOV 55：非スコープ武器の ADS（従来通り）。
+ * - SCOPE_FOV 20：スコープ付き武器の ADS。推定値（本家の確実な数値は
+ *   調査ファイルにも出典にもない）。腰だめ比 3.5倍・ADS 比 2.75倍で、
+ *   一般的なスナイパースコープの 4倍ズーム（70/4 ≒ 17.5）に近い 20 を採用。
+ *   強すぎず弱すぎず、遠距離の精密射撃に使える範囲として選んだ。
+ */
+export const BASE_FOV = 70;
+export const ADS_FOV = 55;
+export const SCOPE_FOV = 20;
+
+/** スコープ付き武器か（0702 #5/#6）。`scoped` フラグが主で、kind sniper が予備判定。 */
+export function isScopedWeapon(def: WeaponDef | null | undefined): boolean {
+  if (def == null) return false;
+  return def.scoped === true || def.kind === "sniper";
+}
+
+/** 照準中の目標 FOV。スコープ武器の ADS だけ SCOPE_FOV、それ以外は従来通り。 */
+export function fovForWeapon(def: WeaponDef | null | undefined, aiming: boolean): number {
+  if (!aiming) return BASE_FOV;
+  return isScopedWeapon(def) ? SCOPE_FOV : ADS_FOV;
 }
 
 export function createWeaponInstance(defId: string): WeaponInst {
@@ -271,14 +484,14 @@ export const BLOOM_MAX_EXTRA = 1.5;
 export const BLOOM_PER_SHOT = 0.15;
 /** ブルーム：撃たないときの減衰（/秒。約1.25秒で全快）。 */
 export const BLOOM_DECAY_PER_SEC = 0.8;
-/** ファーストショット精度：ARは最終発射からこの秒数経過後の初弾が拡散ゼロ。 */
+/** ファーストショット精度：AR・ピストルは最終発射からこの秒数経過後の初弾が拡散ゼロ。 */
 export const FIRST_SHOT_ACCURACY_DELAY = 0.8;
 
 /**
  * 姿勢・移動・連射による実効拡散（ラジアン）。
  * 照準中 ×0.6、しゃがみ／スライド中 ×0.85（両方なら掛け合わせ）。
  * 移動中 ×1.35、空中 ×1.5、連射ブルーム ×(1 + bloom×1.5)。
- * ARのファーストショット精度：最終発射から0.8秒以上経過後の初弾は拡散ゼロ。
+ * AR・ピストルのファーストショット精度：最終発射から0.8秒以上経過後の初弾は拡散ゼロ。
  * エンジンの発射経路（tryFire → firePellet）が使う。
  */
 export function effectiveSpread(
@@ -290,11 +503,11 @@ export function effectiveSpread(
     airborne?: boolean;
     /** 連射ブルーム 0..1（エンジンが発射ごとに蓄積・非発射時に減衰）。 */
     bloom?: number;
-    /** ファーストショット精度の対象弾か（ARのみ有効）。 */
+    /** ファーストショット精度の対象弾か（AR・ピストルのみ有効）。 */
     firstShotAccurate?: boolean;
   },
 ): number {
-  if (opts.firstShotAccurate && def.kind === "ar") return 0;
+  if (opts.firstShotAccurate && (def.kind === "ar" || def.kind === "pistol")) return 0;
   let s = def.spread;
   if (opts.aiming) s *= 0.6;
   if (opts.crouching) s *= 0.85;
@@ -303,6 +516,46 @@ export function effectiveSpread(
   const bloom = Math.max(0, Math.min(1, opts.bloom ?? 0));
   s *= 1 + bloom * BLOOM_MAX_EXTRA;
   return s;
+}
+
+/**
+ * 実効拡散（ラジアン）→ クロスヘアの線の間隔（px。2026-11-26 Team C #6）。
+ * gap = clamp(3 + spread * 600, 3, 48)。線の長さは 6px 固定（UI 側）。
+ * 例：AR 静止 0.02 → 15px、しゃがみ 0.017 → 13.2px、移動 0.027 → 19.2px、
+ * 連射ブルーム最大 0.05 → 33px、ポンプ 0.09 → 48px（上限）。
+ */
+export function crosshairGapPx(spread: number): number {
+  const s = Number.isFinite(spread) ? Math.max(0, spread) : 0;
+  return Math.max(3, Math.min(48, 3 + s * 600));
+}
+
+/**
+ * yaw → コンパスの方角（度。2026-11-26 Team C #7）。
+ * 北（-Z）が 0°、東（+X）が 90°、南（+Z）が 180°、西（-X）が 270°。
+ * エンジンと同じ定義（forward = (-sin yaw, -cos yaw)）。
+ */
+export function compassHeadingDeg(yaw: number): number {
+  const deg = (-yaw * 180) / Math.PI;
+  return ((deg % 360) + 360) % 360;
+}
+
+/** 方角度 → 8方位ラベル（N / NE / E / SE / S / SW / W / NW）。 */
+export function compassLabel(headingDeg: number): string {
+  const labels = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
+  const idx =
+    Math.round((((headingDeg % 360) + 360) % 360) / 45) % 8;
+  return labels[idx];
+}
+
+/**
+ * 銃声ブリップの大きさ（px。2026-11-26 Team C #7）。
+ * 10m で 12px、100m で 4px、その間は線形、範囲外はクランプ。
+ */
+export function shotBlipSizePx(dist: number): number {
+  const d = Number.isFinite(dist) ? Math.max(0, dist) : 0;
+  if (d <= 10) return 12;
+  if (d >= 100) return 4;
+  return 12 - ((d - 10) * 8) / 90;
 }
 
 export function damageAtDistance(def: WeaponDef, dist: number): number {
@@ -398,6 +651,8 @@ export function getHealDef(kind: HealKind): HealDef {
 
 export function startHeal(f: FighterState, kind: HealKind): boolean {
   if (!f.alive) return false;
+  // ダウン中は回復できない（DBNO・2026-11-26 A班。蘇生される側）。
+  if (f.downed) return false;
   // 回復は接地必須（1102 #4・本家仕様：ジャンプ中・落下中・
   // グライダー降下中は開始不可。grounded=false がその全てを表す）。
   if (!f.grounded) return false;

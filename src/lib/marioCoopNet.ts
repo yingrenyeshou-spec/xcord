@@ -81,6 +81,9 @@ let roomId: string | null = null;
 let mySlot: 1 | 2 | null = null;
 let stageId: string | null = null;
 let peerName: string | null = null;
+/** 切断中に送れなかった最新の入力ビット (500ms まで保持)。再接続時に送り直す。 */
+let pendingInputBits: number | null = null;
+let pendingInputAt = 0;
 /** イベント購読は複数可 (Set)。ロビーと MarioBros が同じイベントを
  *  両方購読する (統合で onPeerLeft の上書き衝突を修正)。 */
 const snapshotCbs = new Set<(snap: unknown) => void>();
@@ -170,6 +173,11 @@ function bindListeners() {
     socket.emit("mario:join", { code: rid }, (res: MarioCoopAck) => {
       if (res && res.ok && res.roomId === rid) {
         applySession(res);
+        // 切断中に保持していた入力が 500ms 以内なら送り直す。
+        if (pendingInputBits !== null && Date.now() - pendingInputAt <= 500) {
+          socket.emit("mario:input", { roomId: rid, bits: pendingInputBits });
+        }
+        pendingInputBits = null;
       } else if (res && !res.ok) {
         // 猶予切れなどで部屋が無くなっていたら、古いセッションを捨てる
         // (ロビーに戻すのは呼び出し側の onPeerLeft / エラー表示に任せる)。
@@ -225,7 +233,13 @@ export async function joinRoom(code: string): Promise<{ roomId: string; stageId:
 export function sendInput(bits: number) {
   if (!roomId || mySlot !== 2) return;
   const socket = getSocket();
-  if (!socket.connected) return;
+  if (!socket.connected) {
+    // 切断中は最新の入力を 500ms まで保持し、再接続時に送り直す。
+    // 古いジャンプの誤爆を避けるため 500ms を超えたものは捨てる。
+    pendingInputBits = Math.floor(bits) & 0x3f;
+    pendingInputAt = Date.now();
+    return;
+  }
   socket.emit("mario:input", { roomId, bits: Math.floor(bits) & 0x3f });
 }
 

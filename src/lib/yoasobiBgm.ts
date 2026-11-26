@@ -40,4 +40,7 @@ function s(
 
 export const YOASOBI_SONGS: IllitSong[] = [
   s("yoasobi-idol", "アイドル", "THE BOOK 3", 2023, "A minor (推定)", 166, 213, "/yoasobi-audio/idol.opus.b64", "/yoasobi-audio/idol.jpg"),
+  s("yoasobi-yoru-ni-kakeru", "夜に駆ける", "夜に駆ける", 2019, "C minor (推定)", 130, 261, "/yoasobi-audio/yoru-ni-kakeru.opus.b64", "/yoasobi-audio/yoru-ni-kakeru.jpg", 2),
+  s("yoasobi-gunjou", "群青", "群青", 2020, "Bb major (推定)", 135, 248, "/yoasobi-audio/gunjou.opus.b64", "/yoasobi-audio/gunjou.jpg", 2),
+  s("yoasobi-yuusha", "勇者", "勇者", 2023, "D minor (推定)", 208, 204, "/yoasobi-audio/yuusha.opus.b64", "/yoasobi-audio/yuusha.jpg", 1),
 ];

@@ -424,6 +424,9 @@ export const MRS_GREEN_APPLE_RHYTHM_SONGS: RhythmSong[] = [
   { id: "mrs-green-apple-cinderella", group: "mrs-green-apple", title: "シンデレラ", bpm: 135, durationSec: 275, audioFile: "/mrs-green-apple-audio/cinderella.opus.b64", audioParts: 2 },
   { id: "mrs-green-apple-wanted-wanted", group: "mrs-green-apple", title: "WanteD! WanteD!", bpm: 160, durationSec: 213, audioFile: "/mrs-green-apple-audio/wanted-wanted.opus.b64" },
   { id: "mrs-green-apple-dance-hall", group: "mrs-green-apple", title: "ダンスホール", bpm: 110, durationSec: 203, audioFile: "/mrs-green-apple-audio/dance-hall.opus.b64" },
+  { id: "mrs-green-apple-ao-to-natsu", group: "mrs-green-apple", title: "青と夏", bpm: 185, durationSec: 273, audioFile: "/mrs-green-apple-audio/ao-to-natsu.opus.b64", audioParts: 2 },
+  { id: "mrs-green-apple-inferno", group: "mrs-green-apple", title: "インフェルノ", bpm: 185, durationSec: 221, audioFile: "/mrs-green-apple-audio/inferno.opus.b64" },
+  { id: "mrs-green-apple-lilac", group: "mrs-green-apple", title: "ライラック", bpm: 150, durationSec: 288, audioFile: "/mrs-green-apple-audio/lilac.opus.b64", audioParts: 2 },
 ];
 
 /** M!LK の曲。原曲音源が public/milk-audio/ に入ったらここに追加する。 */
@@ -436,12 +439,16 @@ export const MILK_RHYTHM_SONGS: RhythmSong[] = [
 export const BEFIRST_RHYTHM_SONGS: RhythmSong[] = [
   { id: "befirst-now-u-know", group: "befirst", title: "NOW U KNOW", bpm: 100, durationSec: 187, audioFile: "/befirst-audio/now-u-know.opus.b64" },
   { id: "befirst-boom-boom-back", group: "befirst", title: "Boom Boom Back", bpm: 100, durationSec: 188, audioFile: "/befirst-audio/boom-boom-back.opus.b64" },
+  { id: "befirst-mainstream", group: "befirst", title: "Mainstream", bpm: 100, durationSec: 207, audioFile: "/befirst-audio/mainstream.opus.b64", audioParts: 1 },
+  { id: "befirst-smile-again", group: "befirst", title: "Smile Again", bpm: 108, durationSec: 222, audioFile: "/befirst-audio/smile-again.opus.b64", audioParts: 1 },
 ];
 
 /** XG の曲。原曲音源が public/xg-audio/ に入ったらここに追加する。 */
 export const XG_RHYTHM_SONGS: RhythmSong[] = [
   { id: "xg-depends", group: "xg", title: "DEPENDS", bpm: 111, durationSec: 195, audioFile: "/xg-audio/depends.opus.b64" },
   { id: "xg-shooting-star", group: "xg", title: "SHOOTING STAR", bpm: 163, durationSec: 204, audioFile: "/xg-audio/shooting-star.opus.b64" },
+  { id: "xg-woke-up", group: "xg", title: "WOKE UP", bpm: 147, durationSec: 192, audioFile: "/xg-audio/woke-up.opus.b64", audioParts: 1 },
+  { id: "xg-left-right", group: "xg", title: "LEFT RIGHT", bpm: 100, durationSec: 208, audioFile: "/xg-audio/left-right.opus.b64", audioParts: 1 },
 ];
 
 /** Aぇ! group の曲。原曲音源が public/ae-group-audio/ に入ったらここに追加する。 */
@@ -454,6 +461,7 @@ export const AE_GROUP_RHYTHM_SONGS: RhythmSong[] = [
 export const HANA_RHYTHM_SONGS: RhythmSong[] = [
   { id: "hana-slidin", group: "hana", title: "Slidin", bpm: 150, durationSec: 159, audioFile: "/hana-audio/slidin.opus.b64" },
   { id: "hana-rose", group: "hana", title: "ROSE", bpm: 83, durationSec: 166, audioFile: "/hana-audio/rose.opus.b64" },
+  { id: "hana-blue-jeans", group: "hana", title: "Blue Jeans", bpm: 74, durationSec: 206, audioFile: "/hana-audio/blue-jeans.opus.b64", audioParts: 1 },
 ];
 
 /** 原因は自分にある。 の曲。原曲音源が public/genin-audio/ に入ったらここに追加する。 */
@@ -465,6 +473,7 @@ export const GENIN_RHYTHM_SONGS: RhythmSong[] = [
 export const TWS_RHYTHM_SONGS: RhythmSong[] = [
   { id: "tws-call-my-name", group: "tws", title: "Call My Name", bpm: 166, durationSec: 158, audioFile: "/tws-audio/call-my-name.opus.b64" },
   { id: "tws-overdrive", group: "tws", title: "OVERDRIVE", bpm: 104, durationSec: 160, audioFile: "/tws-audio/overdrive.opus.b64" },
+  { id: "tws-hajimemashite", group: "tws", title: "はじめまして", bpm: 113, durationSec: 184, audioFile: "/tws-audio/hajimemashite.opus.b64", audioParts: 1 },
 ];
 
 /** IS:SUE の曲。原曲音源が public/issue-audio/ に入ったらここに追加する。 */
@@ -509,6 +518,8 @@ export const ATEEZ_RHYTHM_SONGS: RhythmSong[] = [
   { id: "ateez-bouncy", group: "ateez", title: "BOUNCY (K-HOT CHILLI PEPPERS)", bpm: 100, durationSec: 187, audioFile: "/ateez-audio/bouncy.opus.b64" },
   { id: "ateez-drip", group: "ateez", title: "Drip", bpm: 158, durationSec: 191, audioFile: "/ateez-audio/drip.opus.b64" },
   { id: "ateez-lemon-drop", group: "ateez", title: "Lemon Drop", bpm: 104, durationSec: 179, audioFile: "/ateez-audio/lemon-drop.opus.b64" },
+  { id: "ateez-crazy-form", group: "ateez", title: "Crazy Form", bpm: 79, durationSec: 209, audioFile: "/ateez-audio/crazy-form.opus.b64", audioParts: 1 },
+  { id: "ateez-work", group: "ateez", title: "WORK", bpm: 100, durationSec: 181, audioFile: "/ateez-audio/work.opus.b64", audioParts: 1 },
 ];
 
 /** A2O ファミリー (A2O MAY / A2O LITE / A2O SOUL) の曲。 */
@@ -534,16 +545,23 @@ export const A2O_RHYTHM_SONGS: RhythmSong[] = [
 export const NEWS_RHYTHM_SONGS: RhythmSong[] = [
   { id: "news-chankapana", group: "news", title: "チャンカパーナ", bpm: 130, durationSec: 286, audioFile: "/news-audio/chankapana.opus.b64", audioParts: 2 },
   { id: "news-weeeek", group: "news", title: "weeeek", bpm: 110, durationSec: 228, audioFile: "/news-audio/weeeek.opus.b64" },
+  { id: "news-koi-wo-shiranai-kimi-e", group: "news", title: "恋を知らない君へ", bpm: 128, durationSec: 274, audioFile: "/news-audio/koi-wo-shiranai-kimi-e.opus.b64", audioParts: 2 },
+  { id: "news-emma", group: "news", title: "EMMA", bpm: 131, durationSec: 236, audioFile: "/news-audio/emma.opus.b64", audioParts: 1 },
 ];
 
 /** YOASOBI の曲。原曲音源が public/yoasobi-audio/ に入ったらここに追加する。 */
 export const YOASOBI_RHYTHM_SONGS: RhythmSong[] = [
   { id: "yoasobi-idol", group: "yoasobi", title: "アイドル", bpm: 166, durationSec: 213, audioFile: "/yoasobi-audio/idol.opus.b64" },
+  { id: "yoasobi-yoru-ni-kakeru", group: "yoasobi", title: "夜に駆ける", bpm: 130, durationSec: 261, audioFile: "/yoasobi-audio/yoru-ni-kakeru.opus.b64", audioParts: 2 },
+  { id: "yoasobi-gunjou", group: "yoasobi", title: "群青", bpm: 135, durationSec: 248, audioFile: "/yoasobi-audio/gunjou.opus.b64", audioParts: 2 },
+  { id: "yoasobi-yuusha", group: "yoasobi", title: "勇者", bpm: 208, durationSec: 204, audioFile: "/yoasobi-audio/yuusha.opus.b64", audioParts: 1 },
 ];
 
 /** RIIZE の曲。原曲音源が public/riize-audio/ に入ったらここに追加する。 */
 export const RIIZE_RHYTHM_SONGS: RhythmSong[] = [
   { id: "riize-love-119", group: "riize", title: "Love 119", bpm: 99, durationSec: 174, audioFile: "/riize-audio/love-119.opus.b64" },
+  { id: "riize-talk-saxy", group: "riize", title: "Talk Saxy", bpm: 89, durationSec: 191, audioFile: "/riize-audio/talk-saxy.opus.b64", audioParts: 1 },
+  { id: "riize-insomnia", group: "riize", title: "Insomnia", bpm: 144, durationSec: 200, audioFile: "/riize-audio/insomnia.opus.b64", audioParts: 1 },
 ];
 
 /** LE SSERAFIM の曲。原曲音源が public/lessera-audio/ に入ったらここに追加する。 */
@@ -712,7 +730,7 @@ const RHYTHM_DATA_FIXES: Record<string, { durationSec?: number; offsetMs?: numbe
   "higedan-pretender": { durationSec: 315, offsetMs: 190 },
   "higedan-subtitle": { durationSec: 295, offsetMs: 315 },
   "higedan-i-love": { durationSec: 267, offsetMs: 195 },
-  "higedan-115man-kiro-no-film": { durationSec: 306, offsetMs: 520 },
+  "higedan-115man-kiro-no-film": { durationSec: 317, offsetMs: 520 },
   "higedan-mixed-nuts": { durationSec: 218, offsetMs: 395 },
   "higedan-shukumei": { durationSec: 275, offsetMs: 0 },
   "higedan-cry-baby": { durationSec: 235, offsetMs: 60 },
@@ -757,13 +775,13 @@ const RHYTHM_DATA_FIXES: Record<string, { durationSec?: number; offsetMs?: numbe
   "twice-alcohol-free": { durationSec: 209, offsetMs: 497 },
   "twice-more-and-more": { durationSec: 198, offsetMs: 57 },
   "twice-scientist": { durationSec: 192, offsetMs: 12 },
-  "twice-like-ooh-ahh": { durationSec: 205, offsetMs: 23 },
+  "twice-like-ooh-ahh": { durationSec: 215, offsetMs: 23 },
   "twice-cry-for-me": { durationSec: 202, offsetMs: 159 },
   "twice-one-more-time": { durationSec: 179, offsetMs: 208 },
   "twice-bdz": { durationSec: 192, offsetMs: 86 },
-  "yena-smiley": { durationSec: 167, offsetMs: 435 },
+  "yena-smiley": { durationSec: 172, offsetMs: 435 },
   "yena-smartphone": { durationSec: 197, offsetMs: 345 },
-  "yena-hate-rodrigo": { durationSec: 176, offsetMs: 500 },
+  "yena-hate-rodrigo": { durationSec: 179, offsetMs: 500 },
   "yena-nemonemo": { durationSec: 176, offsetMs: 190 },
   "yena-love-war": { durationSec: 185, offsetMs: 105 },
   "yena-good-morning": { durationSec: 180, offsetMs: 160 },
@@ -772,13 +790,24 @@ const RHYTHM_DATA_FIXES: Record<string, { durationSec?: number; offsetMs?: numbe
   "mrs-green-apple-dance-hall": { durationSec: 194, offsetMs: 857 },
   "vaundy-kaiju-no-hanauta": { durationSec: 221, offsetMs: 730 },
   "befirst-boom-boom-back": { durationSec: 183, offsetMs: 0 },
+  "befirst-mainstream": { durationSec: 202, offsetMs: 320 },
+  "befirst-smile-again": { durationSec: 202, offsetMs: 5612 },
   "tws-overdrive": { durationSec: 159, offsetMs: 262 },
+  "tws-hajimemashite": { durationSec: 177, offsetMs: 1553 },
   "hana-rose": { durationSec: 163, offsetMs: 500 },
+  "hana-blue-jeans": { durationSec: 203, offsetMs: 100 },
   "xg-shooting-star": { durationSec: 200, offsetMs: 500 },
+  "xg-woke-up": { durationSec: 183, offsetMs: 6652 },
+  "xg-left-right": { durationSec: 205, offsetMs: 435 },
   "milk-iijan": { durationSec: 195, offsetMs: 800 },
   "ae-group-beginning": { durationSec: 230, offsetMs: 2500 },
   "yoasobi-idol": { durationSec: 211, offsetMs: 300 },
+  "yoasobi-yoru-ni-kakeru": { durationSec: 259, offsetMs: 1685 },
+  "yoasobi-gunjou": { durationSec: 244, offsetMs: 978 },
+  "yoasobi-yuusha": { durationSec: 191, offsetMs: 866 },
   "riize-love-119": { durationSec: 169, offsetMs: 900 },
+  "riize-talk-saxy": { durationSec: 189, offsetMs: 43 },
+  "riize-insomnia": { durationSec: 187, offsetMs: 1261 },
   "ive-blackhole": { durationSec: 188, offsetMs: 200 },
   "ive-fireworks": { durationSec: 175, offsetMs: 660 },
   "h2h-baby-steps": { durationSec: 167, offsetMs: 2300 },
@@ -800,11 +829,15 @@ const RHYTHM_DATA_FIXES: Record<string, { durationSec?: number; offsetMs?: numbe
   "lessera-hot": { durationSec: 143, offsetMs: 190 },
   "ateez-bad": { durationSec: 153, offsetMs: 154 },
   "ateez-bouncy": { durationSec: 184, offsetMs: 2000 },
+  "ateez-crazy-form": { durationSec: 200, offsetMs: 5716 },
+  "ateez-work": { durationSec: 182, offsetMs: 4755 },
   "a2o-boss": { durationSec: 173, offsetMs: 482 },
   "a2o-under-my-skin": { durationSec: 212, offsetMs: 480 },
   "a2o-bbb": { durationSec: 214, offsetMs: 800 },
   "news-chankapana": { durationSec: 286, offsetMs: 3100 },
   "news-weeeek": { durationSec: 225, offsetMs: 404, bpm: 109.975 },
+  "news-koi-wo-shiranai-kimi-e": { durationSec: 273, offsetMs: 2030 },
+  "news-emma": { durationSec: 227, offsetMs: 3937 },
   "twice-what-is-love": { durationSec: 205, offsetMs: 700 },
   "twice-fancy": { durationSec: 214, offsetMs: 1800 },
   "twice-the-feels": { durationSec: 195, offsetMs: 983 },
@@ -900,7 +933,10 @@ const RHYTHM_DATA_FIXES: Record<string, { durationSec?: number; offsetMs?: numbe
   "midnight-fiction": { durationSec: 163, offsetMs: 640 },
   "milk-zattsu-choujou": { durationSec: 203, offsetMs: 1470 },
   "more": { durationSec: 171, offsetMs: 200 },
+  "mrs-green-apple-ao-to-natsu": { durationSec: 269, offsetMs: 2411 },
   "mrs-green-apple-cinderella": { durationSec: 269, offsetMs: 862 },
+  "mrs-green-apple-inferno": { durationSec: 211, offsetMs: 413 },
+  "mrs-green-apple-lilac": { durationSec: 286, offsetMs: 330 },
   "mrs-green-apple-wanted-wanted": { durationSec: 213, offsetMs: 300 },
   "my-world": { durationSec: 102, offsetMs: 300 },
   "newjeans-asap": { durationSec: 133, offsetMs: 3475 },
@@ -946,7 +982,7 @@ const RHYTHM_DATA_FIXES: Record<string, { durationSec?: number; offsetMs?: numbe
   "magnetic-starlight-remix": { durationSec: 165, offsetMs: 189 },
   "magnetic-city-night-remix": { durationSec: 171, offsetMs: 75 },
   "cherish-deep-dive-remix": { durationSec: 146, offsetMs: 345 },
-  "cherish-moonlight-remix": { durationSec: 199, offsetMs: 955 },
+  "cherish-moonlight-remix": { durationSec: 199, offsetMs: 970 },
   "cherish-fever-remix": { durationSec: 165, offsetMs: 640 },
   "cherish-sped-up": { durationSec: 134, offsetMs: 950, bpm: 185.89 },
   "cherish-slowed-reverb": { durationSec: 217, offsetMs: 1600 },
@@ -985,7 +1021,7 @@ const RHYTHM_DATA_FIXES: Record<string, { durationSec?: number; offsetMs?: numbe
   "youre-under-arrest-alarm-remix": { durationSec: 23, offsetMs: 100 },
   "youre-under-arrest-alarm-remix-english-ver": { durationSec: 24, offsetMs: 100 },
   "youre-under-arrest-alarm-remix-japanese-ver": { durationSec: 24, offsetMs: 100 },
-  "not-cute-anymore-meme-ver": { durationSec: 18, offsetMs: 0 },
+  "not-cute-anymore-meme-ver": { durationSec: 19, offsetMs: 1176, bpm: 158.4, offsetSections: [{ untilSec: 4.5, offsetMs: 1224 }] },
 };
 
 for (const s of RHYTHM_SONGS) {
@@ -1856,12 +1892,16 @@ export const CHORUS_START_SEC: Record<string, number> = {
   "almond-chocolate": 161.5,
   "ateez-bad": 38.5,
   "ateez-bouncy": 61.0,
+  "ateez-crazy-form": 25.0,
+  "ateez-work": 52.0,
   "ateez-drip": 51.0,
   "ateez-lemon-drop": 138.0,
   "ayumu-imazu-musubi": 106.0,
   "baby-its-both": 103.5,
   "bamsopoong": 92.5,
   "befirst-boom-boom-back": 146.0,
+  "befirst-mainstream": 80.0,
+  "befirst-smile-again": 55.0,
   "befirst-now-u-know": 98.5,
   "bubee": 143.0,
   "cherish": 136.5,
@@ -1887,6 +1927,7 @@ export const CHORUS_START_SEC: Record<string, number> = {
   "h2h-style": 182.5,
   "h2h-the-chase": 32.5,
   "hana-rose": 85.0,
+  "hana-blue-jeans": 50.0,
   "hana-slidin": 69.5,
   "higedan-115man-kiro-no-film": 204.0,
   "higedan-anarchy": 64.5,
@@ -1976,8 +2017,10 @@ export const CHORUS_START_SEC: Record<string, number> = {
   "milk-iijan": 120.5,
   "milk-zattsu-choujou": 167.0,
   "more": 55.0,
+  "mrs-green-apple-ao-to-natsu": 45.0,
   "mrs-green-apple-cinderella": 227.5,
   "mrs-green-apple-dance-hall": 173.0,
+  "mrs-green-apple-inferno": 55.0,
   "mrs-green-apple-wanted-wanted": 18.0,
   "my-world": 30.5,
   "newjeans-asap": 57.0,
@@ -1998,6 +2041,8 @@ export const CHORUS_START_SEC: Record<string, number> = {
   "newjeans-supernatural": 57.5,
   "newjeans-zero": 63.5,
   "news-chankapana": 146.0,
+  "news-emma": 50.0,
+  "news-koi-wo-shiranai-kimi-e": 30.0,
   "news-weeeek": 68.5,
   "not-cute-anymore": 89.0,
   "not-me": 135.0,
@@ -2006,6 +2051,8 @@ export const CHORUS_START_SEC: Record<string, number> = {
   "pimple": 127.5,
   "pop": 47.0,
   "riize-love-119": 110.0,
+  "riize-insomnia": 70.0,
+  "riize-talk-saxy": 51.0,
   "secret-quest": 112.0,
   "see-u-tonight": 15.5,
   "sunday-morning": 42.5,
@@ -2044,6 +2091,7 @@ export const CHORUS_START_SEC: Record<string, number> = {
   "twice-yes-or-yes": 145.0,
   "tws-call-my-name": 101.0,
   "tws-overdrive": 96.5,
+  "tws-hajimemashite": 70.0,
   "vaundy-chainsaw-blood": 56.0,
   "vaundy-fukakouryoku": 156.0,
   "vaundy-hanauranai": 187.5,
@@ -2058,6 +2106,8 @@ export const CHORUS_START_SEC: Record<string, number> = {
   "vaundy-tokyo-flash": 207.0,
   "xg-depends": 93.0,
   "xg-shooting-star": 106.0,
+  "xg-woke-up": 30.0,
+  "xg-left-right": 19.0,
   "yena-catch-catch": 110.0,
   "yena-dna": 156.0,
   "yena-good-morning": 158.0,
@@ -2066,7 +2116,10 @@ export const CHORUS_START_SEC: Record<string, number> = {
   "yena-nemonemo": 41.5,
   "yena-smartphone": 161.0,
   "yena-smiley": 148.0,
+  "yoasobi-gunjou": 39.0,
   "yoasobi-idol": 99.0,
+  "yoasobi-yoru-ni-kakeru": 75.0,
+  "yoasobi-yuusha": 58.0,
   "youre-under-arrest": 143.5,
   "my-world-sped-up": 23.0,
   "magnetic-sped-up": 28.5,

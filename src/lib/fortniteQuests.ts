@@ -7,9 +7,16 @@
 // 達成したクエストの報酬はその場で自動付与する（2302 #4：受け取り忘れで
 // 消えない。手動受け取りは導入前の取りこぼし分の受け口として残す）。
 // 保存先: localStorage "xcord:fortnite:quests"
-//   （{ date, progress, claimed }。date は最終更新日の YYYY-MM-DD）。
-// 日付が変わったらデイリーをリセット、週（月曜始まり）が変わったら
-// ウィークリーもリセットする。SSR 安全。
+//   （{ date, seasonStart, seasonIndex, progress, claimed, weeklyHistory }。
+//    date は最終更新日の YYYY-MM-DD）。
+// 日付が変わったらデイリーをリセットする。ウィークリーは 0902 #9：
+// 本家は過去の週のウィークリークエストがシーズン終了まで残り、あとからでも
+// 達成できるため、週が変わっても進捗・受取記録を削除しない。週ごとの
+// クエストは weeklyHistory にスナップショットとして残し、シーズン中は
+// 過去週分も一覧に出す。シーズン（12週間）が終わったら新しいシーズンとして
+// ウィークリーをリセットする。xcord にはシーズンの区切りがないため、
+// シーズン開始日（月曜）を保存し、12週間を1シーズンとして扱う。
+// SSR 安全。
 
 import { mulberry32 } from "./fortniteTypes";
 import { addBattlePassXP } from "./fortniteBattlePass";
@@ -76,9 +83,9 @@ export const QUEST_CHAINS: QuestChainDef[] = [
     period: "daily",
     title: "ハンターの試練",
     stages: [
-      { label: "100ダメージ与える", kind: "damage", target: 100, xp: 20, vcoins: 5 },
-      { label: "2キルする", kind: "kills", target: 2, xp: 30, vcoins: 10 },
-      { label: "トップ10に入る", kind: "placement", target: 1, xp: 50, vcoins: 20 },
+      { label: "100ダメージ与える", kind: "damage", target: 100, xp: 1000, vcoins: 5 },
+      { label: "2キルする", kind: "kills", target: 2, xp: 1500, vcoins: 10 },
+      { label: "トップ10に入る", kind: "placement", target: 1, xp: 2500, vcoins: 20 },
     ],
   },
   {
@@ -86,9 +93,9 @@ export const QUEST_CHAINS: QuestChainDef[] = [
     period: "weekly",
     title: "レジェンドへの道",
     stages: [
-      { label: "1000ダメージ与える", kind: "damage", target: 1000, xp: 60, vcoins: 20 },
-      { label: "5キルする", kind: "kills", target: 5, xp: 80, vcoins: 25 },
-      { label: "トップ10に2回入る", kind: "placement", target: 2, xp: 120, vcoins: 40 },
+      { label: "1000ダメージ与える", kind: "damage", target: 1000, xp: 10000, vcoins: 20 },
+      { label: "5キルする", kind: "kills", target: 5, xp: 15000, vcoins: 25 },
+      { label: "トップ10に2回入る", kind: "placement", target: 2, xp: 20000, vcoins: 40 },
     ],
   },
 ];
@@ -145,6 +152,13 @@ const QUESTS_KEY = "xcord:fortnite:quests";
 export const DAILY_QUEST_COUNT = 3;
 /** 1週に出すウィークリークエスト数。 */
 export const WEEKLY_QUEST_COUNT = 3;
+/**
+ * 1シーズンの長さ（0902 #9）。本家はウィークリークエストがシーズン終了まで
+ * 残る。xcord にはシーズンの区切りがないため、シーズン開始日（月曜）を保存し
+ * ここでは 12週間を1シーズンとして扱う。シーズン終了後は新しいシーズンとして
+ * ウィークリーの進捗・受取記録・履歴をリセットする。
+ */
+export const QUEST_SEASON_WEEKS = 12;
 
 interface QuestTemplate {
   kind: QuestKind;
@@ -157,21 +171,23 @@ interface QuestTemplate {
 }
 
 const DAILY_POOL: QuestTemplate[] = [
-  { kind: "damage", target: 500, xp: 50, vcoins: 20, label: "500ダメージ与える" },
-  { kind: "kills", target: 3, xp: 50, vcoins: 20, label: "3キルする" },
-  { kind: "matches", target: 1, xp: 30, vcoins: 10, label: "1試合プレイする" },
-  { kind: "placement", target: 1, xp: 50, vcoins: 20, label: "トップ10に入る" },
-  { kind: "survival", target: 120, xp: 40, vcoins: 15, label: "120秒生き残る" },
-  { kind: "distance", target: 500, xp: 40, vcoins: 15, label: "500m移動する" },
+  // 0902 #8：デイリークエスト1件＝1,000 XP（本家スケール）。
+  { kind: "damage", target: 500, xp: 1000, vcoins: 20, label: "500ダメージ与える" },
+  { kind: "kills", target: 3, xp: 1000, vcoins: 20, label: "3キルする" },
+  { kind: "matches", target: 1, xp: 1000, vcoins: 10, label: "1試合プレイする" },
+  { kind: "placement", target: 1, xp: 1000, vcoins: 20, label: "トップ10に入る" },
+  { kind: "survival", target: 120, xp: 1000, vcoins: 15, label: "120秒生き残る" },
+  { kind: "distance", target: 500, xp: 1000, vcoins: 15, label: "500m移動する" },
 ];
 
 const WEEKLY_POOL: QuestTemplate[] = [
-  { kind: "damage", target: 3000, xp: 150, vcoins: 60, label: "3000ダメージ与える" },
-  { kind: "kills", target: 10, xp: 150, vcoins: 60, label: "10キルする" },
-  { kind: "placement", target: 3, xp: 150, vcoins: 60, label: "トップ10に3回入る" },
-  { kind: "matches", target: 5, xp: 120, vcoins: 50, label: "5試合プレイする" },
-  { kind: "survival", target: 600, xp: 120, vcoins: 50, label: "合計600秒生き残る" },
-  { kind: "distance", target: 3000, xp: 120, vcoins: 50, label: "合計3000m移動する" },
+  // 0902 #8：ウィークリークエスト1件＝20,000 XP（＝1レベルの1/4。本家値）。
+  { kind: "damage", target: 3000, xp: 20000, vcoins: 60, label: "3000ダメージ与える" },
+  { kind: "kills", target: 10, xp: 20000, vcoins: 60, label: "10キルする" },
+  { kind: "placement", target: 3, xp: 20000, vcoins: 60, label: "トップ10に3回入る" },
+  { kind: "matches", target: 5, xp: 20000, vcoins: 50, label: "5試合プレイする" },
+  { kind: "survival", target: 600, xp: 20000, vcoins: 50, label: "合計600秒生き残る" },
+  { kind: "distance", target: 3000, xp: 20000, vcoins: 50, label: "合計3000m移動する" },
 ];
 
 function dateStr(date: Date): string {
@@ -203,7 +219,35 @@ function weekKey(date: Date): number {
   return d.getFullYear() * 10000 + (d.getMonth() + 1) * 100 + d.getDate();
 }
 
-function questId(period: "daily" | "weekly", t: QuestTemplate): string {
+/** 週キー（月曜の YYYYMMDD）→ その月曜日の Date。 */
+export function weekKeyToDate(key: number): Date {
+  const y = Math.floor(key / 10000);
+  const m = Math.floor((key % 10000) / 100);
+  const d = key % 100;
+  return new Date(y, m - 1, d);
+}
+
+/** 日付に n 日足した Date。 */
+function addDays(date: Date, n: number): Date {
+  const d = new Date(date.getTime());
+  d.setDate(d.getDate() + n);
+  return d;
+}
+
+/** 週の表示ラベル（「11月24日週」）。 */
+export function weekLabel(key: number): string {
+  const d = weekKeyToDate(key);
+  return `${d.getMonth() + 1}月${d.getDate()}日週`;
+}
+
+function questId(period: "daily" | "weekly", t: QuestTemplate, seed?: number): string {
+  // 0902 #9：ウィークリーのプールクエストは週ごとに id を分ける
+  // （`weekly-<週キー>-<種別>-<目標>`）。週をまたいでも過去週の進捗と
+  // 衝突せず、シーズン中は過去週分がそのまま残る。段階連鎖の id は
+  // シーズンを通して1本の連鎖のため週スコープにしない（別途定義）。
+  if (period === "weekly" && seed !== undefined) {
+    return `weekly-${seed}-${t.kind}-${t.target}`;
+  }
   return `${period}-${t.kind}-${t.target}`;
 }
 
@@ -222,7 +266,7 @@ function pickQuests(
     shuffled[j] = tmp;
   }
   return shuffled.slice(0, count).map((t) => ({
-    id: questId(period, t),
+    id: questId(period, t, period === "weekly" ? seed : undefined),
     kind: t.kind,
     target: t.target,
     xp: t.xp,
@@ -246,23 +290,116 @@ export function getDailyQuests(date: Date = new Date()): QuestDef[] {
   ];
 }
 
+/**
+ * 指定した週キー（月曜の YYYYMMDD）のウィークリークエスト 3件。
+ * 3件のうち1件は段階連鎖「レジェンドへの道」の現在の段階（2302 #2）、
+ * 残り2件はプールからの決定的な抽選（0902 #9：週キーで seed）。
+ * 今週分は毎回ライブに計算し直す（連鎖の段階が進むため）。過去週分は
+ * weeklyHistory のスナップショットを優先し、なければ決定的に再計算する
+ * （この機能の導入前に過ぎた週のフォールバック。連鎖の段階は当時のものが
+ * 分からないため現在の段階になる）。
+ */
+export function getWeeklyQuestsForWeek(
+  key: number,
+  date: Date = new Date(),
+): QuestDef[] {
+  const save = loadSave(date);
+  const history = save.weeklyHistory[String(key)];
+  if (history && key !== weekKey(date)) return [...history];
+  const chain = QUEST_CHAINS.find((c) => c.period === "weekly");
+  const chained = chain ? [getChainCurrentStage(chain, save)] : [];
+  const defs = [
+    ...chained,
+    ...pickQuests(WEEKLY_POOL, WEEKLY_QUEST_COUNT - chained.length, key, "weekly"),
+  ];
+  // 今週分のスナップショットを更新する（過去週として振り返るときに使う）。
+  if (key === weekKey(date)) {
+    const next: QuestSave = {
+      ...save,
+      weeklyHistory: { ...save.weeklyHistory, [String(key)]: defs },
+    };
+    saveSave(next);
+  }
+  return defs;
+}
+
 /** 指定日を含む週のウィークリークエスト 3件（決定的ローテーション）。
  * 3件のうち1件は段階連鎖「レジェンドへの道」の現在の段階（2302 #2）、
  * 残り2件はプールからのランダム抽選。 */
 export function getWeeklyQuests(date: Date = new Date()): QuestDef[] {
+  return getWeeklyQuestsForWeek(weekKey(date), date);
+}
+
+/**
+ * シーズン開始週から今週までの全週のウィークリークエスト（0902 #9）。
+ * 過去週分も含むため、週をまたいでもやりかけのクエストが一覧に出る。
+ * 段階連鎖は週をまたいで同じ id で続くため、複数週に出る場合は
+ * 最初に出た週のものだけを残す（重複表示しない）。
+ */
+export function getAllWeeklyQuests(date: Date = new Date()): {
+  weekKey: number;
+  weekLabel: string;
+  isCurrentWeek: boolean;
+  quests: QuestDef[];
+}[] {
   const save = loadSave(date);
-  const chain = QUEST_CHAINS.find((c) => c.period === "weekly");
-  const chained = chain ? [getChainCurrentStage(chain, save)] : [];
-  return [
-    ...chained,
-    ...pickQuests(WEEKLY_POOL, WEEKLY_QUEST_COUNT - chained.length, weekKey(date), "weekly"),
-  ];
+  const seasonStart = parseDateStr(save.seasonStart) ?? weekKeyToDate(weekKey(date));
+  const startKey = weekKey(seasonStart);
+  const currentKey = weekKey(date);
+  const seen = new Set<string>();
+  const weeks: {
+    weekKey: number;
+    weekLabel: string;
+    isCurrentWeek: boolean;
+    quests: QuestDef[];
+  }[] = [];
+  let key = startKey;
+  // シーズン長を超えた週は来ないはず（loadSave で新シーズンに切り替わる）が、
+  // 念のため QUEST_SEASON_WEEKS 週で打ち切る。
+  for (let i = 0; i < QUEST_SEASON_WEEKS && key <= currentKey; i++) {
+    const quests = getWeeklyQuestsForWeek(key, date).filter((q) => {
+      if (seen.has(q.id)) return false;
+      seen.add(q.id);
+      return true;
+    });
+    weeks.push({
+      weekKey: key,
+      weekLabel: weekLabel(key),
+      isCurrentWeek: key === currentKey,
+      quests,
+    });
+    key = weekKey(addDays(weekKeyToDate(key), 7));
+  }
+  return weeks;
+}
+
+/** シーズンの情報（0902 #9）。シーズン終了日まで過去週のクエストが残る。 */
+export function getSeasonInfo(date: Date = new Date()): {
+  seasonIndex: number;
+  seasonStart: Date;
+  seasonEnd: Date;
+  weeksLeft: number;
+} {
+  const save = loadSave(date);
+  const seasonStart = parseDateStr(save.seasonStart) ?? weekKeyToDate(weekKey(date));
+  const seasonEnd = addDays(seasonStart, QUEST_SEASON_WEEKS * 7);
+  const weeksLeft = Math.max(
+    0,
+    Math.ceil((seasonEnd.getTime() - date.getTime()) / (7 * 24 * 60 * 60 * 1000)),
+  );
+  return { seasonIndex: save.seasonIndex, seasonStart, seasonEnd, weeksLeft };
 }
 
 interface QuestSave {
   date: string;
+  /** シーズン開始日（月曜）の YYYY-MM-DD。 */
+  seasonStart: string;
+  /** シーズン番号（1始まり。シーズン終了で +1）。 */
+  seasonIndex: number;
   progress: Record<string, number>;
   claimed: string[];
+  /** 週ごとのウィークリークエストのスナップショット（週キー → def 配列）。 */
+  weeklyHistory: Record<string, QuestDef[]>;
 }
 
 function saveSave(save: QuestSave): void {
@@ -275,14 +412,23 @@ function saveSave(save: QuestSave): void {
 }
 
 /**
- * 保存データを読み込む。日付が変わっていたらデイリーの進捗・受取をリセットし、
- * 週が変わっていたらウィークリーの進捗・受取もリセットする。
+ * 保存データを読み込む。日付が変わっていたらデイリーの進捗・受取をリセットする。
+ * ウィークリーは 0902 #9：週が変わっても進捗・受取記録を削除しない
+ * （シーズン終了まで残る）。シーズン（シーズン開始日から12週間）が
+ * 終わっていたら新しいシーズンとしてウィークリーをリセットする。
+ * 旧形式（シーズン情報なし・週スコープなしのウィークリー id）の保存データは
+ * 移行する：旧ウィークリーの進捗・受取は保存日の週のものとして週スコープ
+ * 付き id に付け替え、連鎖の進捗はそのまま残す。
  */
 function loadSave(today: Date): QuestSave {
+  const todayMonday = weekKeyToDate(weekKey(today));
   const fallback: QuestSave = {
     date: dateStr(today),
+    seasonStart: dateStr(todayMonday),
+    seasonIndex: 1,
     progress: {},
     claimed: [],
+    weeklyHistory: {},
   };
   if (typeof localStorage === "undefined") return fallback;
   try {
@@ -297,34 +443,104 @@ function loadSave(today: Date): QuestSave {
         }
       }
     }
-    const claimed = Array.isArray(parsed.claimed)
+    let claimed = Array.isArray(parsed.claimed)
       ? parsed.claimed.filter((id): id is string => typeof id === "string")
       : [];
+    const weeklyHistory: Record<string, QuestDef[]> = {};
+    if (parsed.weeklyHistory && typeof parsed.weeklyHistory === "object") {
+      for (const [k, v] of Object.entries(parsed.weeklyHistory)) {
+        if (Array.isArray(v)) {
+          weeklyHistory[k] = v.filter(
+            (q): q is QuestDef =>
+              !!q && typeof q === "object" && typeof (q as QuestDef).id === "string",
+          );
+        }
+      }
+    }
+    // シーズン開始日：保存されていなければ保存日の週の月曜から始める。
+    const savedDate = parseDateStr(typeof parsed.date === "string" ? parsed.date : "");
+    let seasonStart = parseDateStr(
+      typeof parsed.seasonStart === "string" ? parsed.seasonStart : "",
+    );
+    if (!seasonStart) {
+      seasonStart = savedDate
+        ? weekKeyToDate(weekKey(savedDate))
+        : todayMonday;
+    }
+    let seasonIndex =
+      typeof parsed.seasonIndex === "number" &&
+      Number.isInteger(parsed.seasonIndex) &&
+      parsed.seasonIndex >= 1
+        ? parsed.seasonIndex
+        : 1;
     const save: QuestSave = {
       date: typeof parsed.date === "string" ? parsed.date : "",
+      seasonStart: dateStr(seasonStart),
+      seasonIndex,
       progress,
       claimed,
+      weeklyHistory,
     };
+    // 旧形式の移行：週スコープなしのウィークリー id（`weekly-<種別>-<目標>`）
+    // は保存日の週のものとして週スコープ付き id に付け替える。連鎖の id
+    // （`weekly-chain-legend-N`）はシーズン通しの連鎖のため付け替えない。
+    const savedWeekKey = savedDate ? weekKey(savedDate) : weekKey(today);
+    const migrateId = (id: string): string => {
+      if (!id.startsWith("weekly-")) return id;
+      if (id.startsWith("weekly-chain-")) return id;
+      if (/^weekly-\d{8}-/.test(id)) return id;
+      return id.replace(/^weekly-/, `weekly-${savedWeekKey}-`);
+    };
+    let migrated = false;
+    for (const id of Object.keys(save.progress)) {
+      const next = migrateId(id);
+      if (next !== id) {
+        save.progress[next] = save.progress[id];
+        delete save.progress[id];
+        migrated = true;
+      }
+    }
+    const nextClaimed = save.claimed.map(migrateId);
+    if (nextClaimed.some((id, i) => id !== save.claimed[i])) {
+      save.claimed = nextClaimed;
+      migrated = true;
+    }
+    // 履歴スナップショット内の旧 id も同じ付け替えをする。
+    for (const [k, defs] of Object.entries(save.weeklyHistory)) {
+      for (const def of defs) {
+        const next = migrateId(def.id);
+        if (next !== def.id) {
+          def.id = next;
+          migrated = true;
+        }
+      }
+    }
+    // シーズン終了判定：シーズン開始日から12週間が過ぎていたら新シーズン。
+    // ウィークリーの進捗・受取記録・履歴をリセットし、シーズン番号を進める。
+    const seasonEnd = addDays(seasonStart, QUEST_SEASON_WEEKS * 7);
+    let seasonReset = false;
+    if (today.getTime() >= seasonEnd.getTime()) {
+      for (const id of Object.keys(save.progress)) {
+        if (id.startsWith("weekly-")) delete save.progress[id];
+      }
+      save.claimed = save.claimed.filter((id) => !id.startsWith("weekly-"));
+      save.weeklyHistory = {};
+      seasonStart = todayMonday;
+      save.seasonStart = dateStr(seasonStart);
+      seasonIndex += 1;
+      save.seasonIndex = seasonIndex;
+      seasonReset = true;
+    }
     const todayStr = dateStr(today);
     if (save.date !== todayStr) {
-      const savedDate = parseDateStr(save.date);
-      const weekChanged =
-        !savedDate || weekKey(savedDate) !== weekKey(today);
       // デイリーは毎日リセット。
       for (const id of Object.keys(save.progress)) {
         if (id.startsWith("daily-")) delete save.progress[id];
       }
       save.claimed = save.claimed.filter((id) => !id.startsWith("daily-"));
-      // ウィークリーは週が変わったときだけリセット。
-      if (weekChanged) {
-        for (const id of Object.keys(save.progress)) {
-          if (id.startsWith("weekly-")) delete save.progress[id];
-        }
-        save.claimed = save.claimed.filter(
-          (id) => !id.startsWith("weekly-"),
-        );
-      }
       save.date = todayStr;
+      saveSave(save);
+    } else if (migrated || seasonReset) {
       saveSave(save);
     }
     return save;
@@ -333,14 +549,18 @@ function loadSave(today: Date): QuestSave {
   }
 }
 
-/** 現在有効なクエスト（デイリー 3件＋ウィークリー 3件）と進捗・達成・受取状態。 */
+/** 現在有効なクエスト（デイリー 3件＋ウィークリー：今週 3件＋過去週分）と進捗・達成・受取状態。
+ * 0902 #9：過去週のウィークリーもシーズン終了まで有効なため、シーズン開始週
+ * から今週までの全週分を出す（段階連鎖は週をまたいで同じ id で続くので重複を除く）。
+ * 試合の進捗は今週分と過去週分の両方に加算される（遅れての達成が可能）。 */
 export function getActiveQuests(date: Date = new Date()): {
   def: QuestDef;
   progress: number;
   done: boolean;
   claimed: boolean;
 }[] {
-  const defs = [...getDailyQuests(date), ...getWeeklyQuests(date)];
+  const weeklyDefs = getAllWeeklyQuests(date).flatMap((w) => w.quests);
+  const defs = [...getDailyQuests(date), ...weeklyDefs];
   const save = loadSave(date);
   return defs.map((def) => {
     const progress = save.progress[def.id] ?? 0;
@@ -472,7 +692,8 @@ export function claimQuestReward(id: string, date: Date = new Date()): boolean {
 /**
  * クエストのリセットまでの情報（2302 #5）。
  * デイリーは翌日 0:00（ローカル時刻）に、ウィークリーは次の月曜 0:00 に
- * 更新される。戻り値は各リセット時刻と残りミリ秒。
+ * 新しいクエストが追加される。0902 #9：ウィークリーは追加されるだけで、
+ * 過去週分はシーズン終了まで消えない。戻り値は各追加時刻と残りミリ秒。
  */
 export function getQuestResetInfo(date: Date = new Date()): {
   dailyResetAt: Date;

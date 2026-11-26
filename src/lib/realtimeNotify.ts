@@ -705,8 +705,27 @@ export async function pushPostVisibilityNarrowed(postId: string, authorId: strin
     console.error("[pushPostVisibilityNarrowed] failed", err);
   }
 }
-export function pushGroupReaction(conversationId: string, data: any) {
-  (global as any)._io?.to(`group:${conversationId}`).emit("group:reaction", data);
+/**
+ * グループリアクションのソケット配信。
+ * 2026-11-26 0541 #9: pushGroupMessage と同じく、audienceUserIds が
+ * 渡された場合は各人の user:<id> 部屋へ個別に送る (ブロック関係のある
+ * メンバーへリアクターの名前・ID が漏れないようにする)。省略時は従来通り
+ * group:<id> 部屋全体へ送る。
+ */
+export function pushGroupReaction(conversationId: string, data: any, audienceUserIds?: string[]) {
+  try {
+    const io = (global as any)._io;
+    if (!io) return;
+    if (audienceUserIds && audienceUserIds.length > 0) {
+      for (const userId of audienceUserIds) {
+        io.to(`user:${userId}`).emit("group:reaction", data);
+      }
+    } else {
+      io.to(`group:${conversationId}`).emit("group:reaction", data);
+    }
+  } catch (err) {
+    console.error("[pushGroupReaction] failed", err);
+  }
 }
 export function pushChannelReaction(channelId: string, data: any) { (global as any)._io?.to(`channel:${channelId}`).emit("channel:reaction", data); }
 

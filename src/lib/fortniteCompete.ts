@@ -1,16 +1,19 @@
-// フォートナイトの Compete（競技）タブ：大会・イベントの一覧とブックマーク。
+// フォートナイトの Compete（競技）タブ：大会・イベントの一覧とブックマーク、
+// 参加登録・スコア集計・リーダーボード。
 // 2026-11-25 2302 #9（ロビーに Compete タブがない）。
-// 本家の Compete タブは現在・過去・今後の競技イベントを一覧し、詳細・
-// スコア方式・賞品・リーダーボードが見られ、今後のイベントをブックマーク
-// して開始時に通知を受け取れる。xcord には大会の実データ・スコア集計・
-// リーダーボードが無いため、このファイルは「開催予定の表示＋
-// ブックマークの保存」までを扱う。実データが無い部分は UI 側で
-// 「大会の実データはまだありません」と明記すること。
-// 賞品は Vコイン（ゲーム内通貨）のみ。リアルマネーの賞品は扱わない。
+// 0902 #11：参加ボタン・スコア集計・リーダーボードを追加した。
+// 大会はローカル開催（この端末だけで行う模擬大会）で、本物のサーバー大会では
+// ない。スコアは大会期間中にプレイした試合の結果（キル・順位・生存）から算出し、
+// リーダーボードはプレイヤー＋ボット参加者のスコアで作る。ボットのスコアは
+// 決定的な疑似スコア（実データではない）。賞品は Vコイン（ゲーム内通貨）のみ。
+// リアルマネーの賞品は扱わない。
 // 保存先: localStorage "xcord:fortnite:compete:bookmarks"（ブックマークした
-// イベント id の配列）。SSR 安全。
+// イベント id の配列）、"xcord:fortnite:compete:registrations"（参加登録と
+// 試合記録）、"xcord:fortnite:compete:notified-starts"（開始通知済みの
+// イベント id）。SSR 安全。
 
 import type { GameMode } from "./fortniteTypes";
+import { mulberry32 } from "./fortniteTypes";
 
 export type CompeteEventStatus = "upcoming" | "live" | "ended";
 
@@ -159,7 +162,8 @@ export function isCompeteBookmarked(eventId: string): boolean {
  * ブックマークの追加／解除を切り替える。
  * 返り値は切り替え後の状態（true = ブックマーク済み）。
  * 存在しないイベント id は false。
- * 開始時の通知はまだ無い（大会の実データが無いため。UI 側で明記する）。
+ * ブックマークした大会の開始時は、サイトを開いている間に Compete 画面で
+ * お知らせが出る（getCompeteStartNotifications）。
  */
 export function toggleCompeteBookmark(eventId: string): boolean {
   if (!COMPETE_EVENTS.some((e) => e.id === eventId)) return false;
@@ -173,4 +177,346 @@ export function toggleCompeteBookmark(eventId: string): boolean {
   list.push(eventId);
   saveBookmarks(list);
   return true;
+}
+
+// ================= 参加登録・スコア集計・リーダーボード（0902 #11） =================
+
+const COMPETE_REGISTRATIONS_KEY = "xcord:fortnite:compete:registrations";
+const COMPETE_NOTIFIED_KEY = "xcord:fortnite:compete:notified-starts";
+
+/** 大会で数える試合の上限（本家のウィークリーカップは「3試合の合計順位で競う」ため、最もスコアが高い3試合の合計とする）。 */
+export const COMPETE_COUNTED_MATCHES = 3;
+
+/** 1試合分の大会スコアの入力（既存の試合結果から算出）。 */
+export interface CompeteMatchStats {
+  kills: number;
+  placement: number;
+  survivalTime: number;
+  /** プレイしたモード（大会の対象モードと一致する試合だけ集計する）。 */
+  mode: GameMode;
+}
+
+/** 大会に記録された1試合。 */
+export interface CompeteMatchEntry {
+  playedAt: string;
+  kills: number;
+  placement: number;
+  survivalTime: number;
+  score: number;
+}
+
+/** 参加登録（試合記録つき）。 */
+export interface CompeteRegistration {
+  registeredAt: string;
+  matches: CompeteMatchEntry[];
+}
+
+/** 順位ポイント（1位 100／2〜5位 70／6〜10位 50／11〜25位 25／26位以下 10）。 */
+export function calcCompetePlacementPoints(placement: number): number {
+  if (!Number.isFinite(placement) || placement <= 0) return 0;
+  if (placement === 1) return 100;
+  if (placement <= 5) return 70;
+  if (placement <= 10) return 50;
+  if (placement <= 25) return 25;
+  return 10;
+}
+
+/**
+ * 1試合分の大会スコア（0902 #11）。
+ * 順位ポイント＋キル×10＋生存ボーナス（floor(min(生存,300)/60)×5）。
+ * クリエ（建築コンテスト）は審査制のためスコアは 0（集計対象外）。
+ */
+export function calcCompeteMatchScore(stats: CompeteMatchStats): number {
+  if (stats.mode === "creative") return 0;
+  const kills = Math.max(0, Math.floor(stats.kills));
+  const survival = Math.max(0, stats.survivalTime);
+  const survivalBonus = Math.floor(Math.min(survival, 300) / 60) * 5;
+  return calcCompetePlacementPoints(stats.placement) + kills * 10 + survivalBonus;
+}
+
+function loadRegistrations(): Record<string, CompeteRegistration> {
+  if (typeof localStorage === "undefined") return {};
+  try {
+    const raw = localStorage.getItem(COMPETE_REGISTRATIONS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    const out: Record<string, CompeteRegistration> = {};
+    for (const [id, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (!COMPETE_EVENTS.some((e) => e.id === id)) continue;
+      if (!v || typeof v !== "object") continue;
+      const reg = v as Partial<CompeteRegistration>;
+      out[id] = {
+        registeredAt: typeof reg.registeredAt === "string" ? reg.registeredAt : "",
+        matches: Array.isArray(reg.matches)
+          ? reg.matches.filter(
+              (m): m is CompeteMatchEntry =>
+                !!m &&
+                typeof m === "object" &&
+                typeof (m as CompeteMatchEntry).score === "number",
+            )
+          : [],
+      };
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function saveRegistrations(regs: Record<string, CompeteRegistration>): void {
+  if (typeof localStorage === "undefined") return;
+  try {
+    localStorage.setItem(COMPETE_REGISTRATIONS_KEY, JSON.stringify(regs));
+  } catch {
+    // 保存失敗時は無視（ゲームは続行できる）。
+  }
+}
+
+/** 参加登録済みのイベント id 一覧。 */
+export function getCompeteRegistrations(): string[] {
+  return Object.keys(loadRegistrations());
+}
+
+/** 参加登録済みか。 */
+export function isCompeteRegistered(eventId: string): boolean {
+  return eventId in loadRegistrations();
+}
+
+/** 参加登録を取得する（未登録は null）。 */
+export function getCompeteRegistration(eventId: string): CompeteRegistration | null {
+  return loadRegistrations()[eventId] ?? null;
+}
+
+/**
+ * 大会に参加登録する。開催前・開催中の大会だけ登録できる。
+ * 終了した大会・存在しない大会は false。
+ */
+export function registerForCompeteEvent(eventId: string, now: Date = new Date()): boolean {
+  const event = COMPETE_EVENTS.find((e) => e.id === eventId);
+  if (!event) return false;
+  if (getCompeteEventStatus(event, now) === "ended") return false;
+  const regs = loadRegistrations();
+  if (regs[eventId]) return true;
+  regs[eventId] = { registeredAt: now.toISOString(), matches: [] };
+  saveRegistrations(regs);
+  return true;
+}
+
+/** 参加登録を取り消す（試合記録も一緒に消える）。未登録なら false。 */
+export function unregisterFromCompeteEvent(eventId: string): boolean {
+  const regs = loadRegistrations();
+  if (!regs[eventId]) return false;
+  delete regs[eventId];
+  saveRegistrations(regs);
+  return true;
+}
+
+/**
+ * 大会期間中の1試合を記録する。参加登録済み・開催中・対象モード一致の
+ * 場合だけ記録し、算出したスコアを返す。条件を満たさない場合は null
+ * （理由は error に入る）。クリエの建築コンテストは審査制のため
+ * スコア集計の対象外（error: "creative-no-score"）。
+ */
+export function recordCompeteMatch(
+  eventId: string,
+  stats: CompeteMatchStats,
+  now: Date = new Date(),
+): { score: number } | { error: string } {
+  const event = COMPETE_EVENTS.find((e) => e.id === eventId);
+  if (!event) return { error: "not-found" };
+  if (event.mode === "creative") return { error: "creative-no-score" };
+  const regs = loadRegistrations();
+  const reg = regs[eventId];
+  if (!reg) return { error: "not-registered" };
+  if (getCompeteEventStatus(event, now) !== "live") return { error: "not-live" };
+  if (stats.mode !== event.mode) return { error: "mode-mismatch" };
+  const score = calcCompeteMatchScore(stats);
+  reg.matches.push({
+    playedAt: now.toISOString(),
+    kills: Math.max(0, Math.floor(stats.kills)),
+    placement: Math.max(0, Math.floor(stats.placement)),
+    survivalTime: Math.max(0, Math.floor(stats.survivalTime)),
+    score,
+  });
+  saveRegistrations(regs);
+  return { score };
+}
+
+/**
+ * 1試合の結果を、開催中で対象モードが一致する参加登録済みの大会すべてに
+ * 記録する（FortniteGame の試合終了時に呼ぶ）。1試合で複数大会に記録される
+ * ことはない（期間が重なる大会は対象モードが別）が、将来の重なりにも対応する。
+ */
+export function recordMatchToLiveCompeteEvents(
+  stats: CompeteMatchStats,
+  now: Date = new Date(),
+): { eventId: string; score: number }[] {
+  const out: { eventId: string; score: number }[] = [];
+  for (const eventId of getCompeteRegistrations()) {
+    const event = COMPETE_EVENTS.find((e) => e.id === eventId);
+    if (!event || event.mode !== stats.mode) continue;
+    if (getCompeteEventStatus(event, now) !== "live") continue;
+    const res = recordCompeteMatch(eventId, stats, now);
+    if ("score" in res) out.push({ eventId, score: res.score });
+  }
+  return out;
+}
+
+/** 大会の合計スコア（最もスコアが高い COMPETE_COUNTED_MATCHES 試合の合計）。 */
+export function calcCompeteTotalScore(reg: CompeteRegistration): number {
+  return [...reg.matches]
+    .map((m) => m.score)
+    .sort((a, b) => b - a)
+    .slice(0, COMPETE_COUNTED_MATCHES)
+    .reduce((n, s) => n + s, 0);
+}
+
+/**
+ * リーダーボード用のボット参加者名（本家の命名規則「二つの単語＋数字」に寄せた
+ * ローカル用の名前。fortniteBots.ts の BOT_NAMES とは別に、Compete 専用の
+ * 小さい一覧を使う）。ボットのスコアはイベント id を seed にした決定的な
+ * 疑似スコアで、同じ大会ではいつ見ても同じ順位表になる。
+ */
+export const COMPETE_BOT_NAMES: string[] = [
+  "GhostChicken12",
+  "TurboNinja07",
+  "ShadowWolf19",
+  "NovaKnight88",
+  "BlazeTiger27",
+  "FrostFalcon64",
+  "PixelPirate42",
+  "StormRider31",
+];
+
+export interface CompeteLeaderboardRow {
+  rank: number;
+  name: string;
+  isPlayer: boolean;
+  totalScore: number;
+  matches: number;
+}
+
+function seedFromString(s: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+/**
+ * 大会のリーダーボード（0902 #11）。プレイヤー（参加登録済みの場合）と
+ * ボット参加者 7名のスコアを合計スコア順に並べる。ボットのスコアは決定的な
+ * 疑似スコア（実データではない）。クリエの建築コンテストは審査制のため
+ * scored: false を返し、順位表は作らない。
+ */
+export function getCompeteLeaderboard(
+  eventId: string,
+): { scored: boolean; rows: CompeteLeaderboardRow[] } {
+  const event = COMPETE_EVENTS.find((e) => e.id === eventId);
+  if (!event) return { scored: false, rows: [] };
+  if (event.mode === "creative") return { scored: false, rows: [] };
+  const rng = mulberry32(seedFromString(eventId));
+  const botCount = 7;
+  const rows: CompeteLeaderboardRow[] = [];
+  for (let i = 0; i < botCount; i++) {
+    // ボット1人あたり1〜3試合、1試合30〜180点の疑似スコア。
+    const matches = 1 + Math.floor(rng() * 3);
+    let total = 0;
+    for (let m = 0; m < matches; m++) total += 30 + Math.floor(rng() * 151);
+    rows.push({
+      rank: 0,
+      name: COMPETE_BOT_NAMES[i % COMPETE_BOT_NAMES.length],
+      isPlayer: false,
+      totalScore: total,
+      matches,
+    });
+  }
+  const reg = getCompeteRegistration(eventId);
+  if (reg) {
+    rows.push({
+      rank: 0,
+      name: "あなた",
+      isPlayer: true,
+      totalScore: calcCompeteTotalScore(reg),
+      matches: reg.matches.length,
+    });
+  }
+  rows.sort((a, b) => b.totalScore - a.totalScore || a.name.localeCompare(b.name));
+  rows.forEach((r, i) => {
+    r.rank = i + 1;
+  });
+  return { scored: true, rows };
+}
+
+// ================= 開始通知（ブックマークした大会） =================
+
+function loadNotifiedStarts(): Record<string, string> {
+  if (typeof localStorage === "undefined") return {};
+  try {
+    const raw = localStorage.getItem(COMPETE_NOTIFIED_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof v === "string") out[k] = v;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function saveNotifiedStarts(map: Record<string, string>): void {
+  if (typeof localStorage === "undefined") return;
+  try {
+    localStorage.setItem(COMPETE_NOTIFIED_KEY, JSON.stringify(map));
+  } catch {
+    // 保存失敗時は無視。
+  }
+}
+
+export interface CompeteStartNotification {
+  eventId: string;
+  name: string;
+  startsAt: string;
+  /** "starting-soon"＝15分以内に開始、"started"＝開始から15分以内。 */
+  kind: "starting-soon" | "started";
+}
+
+/**
+ * ブックマークした大会の開始通知（0902 #11）。
+ * 開始15分前〜開始15分以内のブックマーク済み大会を返す。各大会は1回だけ
+ * 返す（返した大会は通知済みとして保存する）。サイトを開いている間に
+ * Compete 画面が定期的に呼ぶことを想定している。サイトを閉じている間の
+ * 開始は通知できない（ローカル開催のため）。
+ */
+export function getCompeteStartNotifications(
+  now: Date = new Date(),
+): CompeteStartNotification[] {
+  const notified = loadNotifiedStarts();
+  const bookmarks = loadBookmarks();
+  const out: CompeteStartNotification[] = [];
+  let changed = false;
+  for (const event of COMPETE_EVENTS) {
+    if (!bookmarks.includes(event.id)) continue;
+    if (notified[event.id]) continue;
+    const start = Date.parse(event.startsAt);
+    const diff = start - now.getTime();
+    if (diff <= 15 * 60 * 1000 && diff > -15 * 60 * 1000) {
+      out.push({
+        eventId: event.id,
+        name: event.name,
+        startsAt: event.startsAt,
+        kind: diff >= 0 ? "starting-soon" : "started",
+      });
+      notified[event.id] = now.toISOString();
+      changed = true;
+    }
+  }
+  if (changed) saveNotifiedStarts(notified);
+  return out;
 }

@@ -550,6 +550,7 @@ export const HANDMADE_LEVELS: LevelSpec[] = [
       { x: 36, y: 9, kind: "brick" },
       { x: 37, y: 9, kind: "brick" },
       { x: 45, y: 7, kind: "hiddencoin" }, // 穴の上の隠しコイン
+      { x: 60, y: 9, kind: "hidden1up" }, // ひみつのブロック (Team B: 平地の 1UP)
       { x: 77, y: 9, kind: "hidden1up" }, // 土管の裏の隠し 1UP
       { x: 90, y: 9, kind: "brick" },
       { x: 91, y: 9, kind: "brick" },
@@ -611,6 +612,7 @@ export const HANDMADE_LEVELS: LevelSpec[] = [
       { x: 194, y: 5, kind: "star" },
       { x: 194, y: 9, kind: "question" },
       { x: 195, y: 9, kind: "brick" },
+      { x: 220, y: 9, kind: "hiddencoin" }, // ひみつのブロック (Team B: 平地の隠しコイン)
       { x: 247, y: 9, kind: "multicoin" },
       { x: 248, y: 9, kind: "brick" },
       { x: 249, y: 9, kind: "question" },
@@ -1206,6 +1208,7 @@ export const HANDMADE_LEVELS: LevelSpec[] = [
       { x: 36, y: 9, kind: "brick" },
       { x: 37, y: 9, kind: "brick" },
       { x: 44, y: 7, kind: "hiddencoin" }, // ブロック列の隙間の隠しコイン
+      { x: 60, y: 9, kind: "hidden1up" }, // ひみつのブロック (Team B: 平地の 1UP)
       { x: 119, y: 9, kind: "brick" },
       { x: 120, y: 9, kind: "brick" },
       { x: 121, y: 9, kind: "brick" },
@@ -1251,6 +1254,7 @@ export const HANDMADE_LEVELS: LevelSpec[] = [
       { x: 199, y: 9, kind: "brick" },
       { x: 200, y: 9, kind: "brick" },
       { x: 201, y: 9, kind: "brick" },
+      { x: 240, y: 9, kind: "hiddencoin" }, // ひみつのブロック (Team B: 平地の隠しコイン)
       { x: 264, y: 11, kind: "brick" }, // 高い土管への踏み台
       { x: 281, y: 9, kind: "question" },
       { x: 282, y: 9, kind: "brick" },
@@ -2596,6 +2600,7 @@ export const HANDMADE_LEVELS: LevelSpec[] = [
       { x: 78, y: 9, kind: "question" },
       { x: 79, y: 9, kind: "brick" },
       { x: 84, y: 7, kind: "hiddencoin" }, // 穴の上の隠しコイン
+      { x: 100, y: 9, kind: "hidden1up" }, // ひみつのブロック (Team B: 平地の 1UP)
       { x: 118, y: 9, kind: "multicoin" },
       { x: 119, y: 9, kind: "brick" },
       { x: 120, y: 9, kind: "question" },
@@ -2649,6 +2654,7 @@ export const HANDMADE_LEVELS: LevelSpec[] = [
       { x: 238, y: 6, kind: "cloud" },
       { x: 239, y: 6, kind: "cloud" },
       { x: 240, y: 6, kind: "cloud" },
+      { x: 250, y: 9, kind: "hiddencoin" }, // ひみつのブロック (Team B: 土管の横の隠しコイン)
       { x: 268, y: 11, kind: "brick" }, // 高い土管への踏み台
       { x: 285, y: 9, kind: "brick" },
       { x: 286, y: 9, kind: "brick" },
@@ -5890,6 +5896,7 @@ export const MARIO_LEVELS: LevelSpec[] = [
       { x: 36, y: 9, kind: "brick" },
       { x: 37, y: 9, kind: "brick" },
       { x: 44, y: 7, kind: "hiddencoin" }, // ブロック列の隙間の隠しコイン
+      { x: 58, y: 9, kind: "hidden1up" }, // ひみつのブロック (Team B: 土管の間の 1UP)
       { x: 68, y: 11, kind: "brick" }, // 高い土管への踏み台
       { x: 90, y: 9, kind: "note" }, // 音符ブロック (C ラウンド。穴 88-90 越えの助け。乗る・叩くとはねる)
       { x: 112, y: 9, kind: "brick" },
@@ -5933,6 +5940,7 @@ export const MARIO_LEVELS: LevelSpec[] = [
       { x: 179, y: 9, kind: "brick" },
       { x: 180, y: 9, kind: "brick" },
       { x: 181, y: 9, kind: "brick" },
+      { x: 190, y: 9, kind: "hiddencoin" }, // ひみつのブロック (Team B: 平地の隠しコイン)
       { x: 213, y: 9, kind: "question" },
       { x: 214, y: 9, kind: "brick" },
       { x: 215, y: 5, kind: "question" },
@@ -5979,6 +5987,7 @@ export const MARIO_LEVELS: LevelSpec[] = [
       { x: 263, h: 2 },
       { x: 268, h: 2 },
       { x: 273, h: 2 },
+      { x: 278, h: 2 }, // ひみつの土管 (Team B: 下キーで 0-1 へ。上の「0」が目印)
     ],
     coins: [
       // 2026-11-25 チケット1: コイン 0→21。地下なのにコイン0は寂しいので穴の上にアーク+平地に列。
@@ -6027,6 +6036,7 @@ export const MARIO_LEVELS: LevelSpec[] = [
       { pipeX: 263, toWorld: 2 },
       { pipeX: 268, toWorld: 3 },
       { pipeX: 273, toWorld: 4 },
+      { pipeX: 278, toWorld: 0 }, // ひみつのワープ (Team B: 0-1 へ)
     ],
   },
   {
@@ -6083,6 +6093,7 @@ export const MARIO_LEVELS: LevelSpec[] = [
       { x: 128, y: 6, kind: "cloud" },
       { x: 129, y: 6, kind: "cloud" },
       { x: 130, y: 6, kind: "cloud" },
+      { x: 135, y: 9, kind: "hidden1up" }, // ひみつのブロック (Team B: 木の上の 1UP)
       { x: 143, y: 9, kind: "hard" },
       { x: 144, y: 9, kind: "hard" },
       { x: 145, y: 9, kind: "hard" },
@@ -6108,6 +6119,7 @@ export const MARIO_LEVELS: LevelSpec[] = [
       { x: 211, y: 9, kind: "brick" },
       { x: 212, y: 9, kind: "question" },
       { x: 213, y: 9, kind: "brick" },
+      { x: 225, y: 9, kind: "hiddencoin" }, // ひみつのブロック (Team B: 木の上の隠しコイン)
       { x: 237, y: 9, kind: "brick" },
       { x: 238, y: 9, kind: "brick" },
       { x: 239, y: 9, kind: "brick" },

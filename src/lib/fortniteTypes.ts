@@ -59,6 +59,13 @@ export interface WeaponDef {
   /** 弾速の目安（m/s、トレーサー演出用）。 */
   bulletSpeed: number;
   /**
+   * スコープ付き武器か（0702 #5/#6）。true の武器は ADS 時に
+   * スコープズーム（FOV 20・推定値）＋スコープ枠オーバーレイになり、
+   * 感度は adsSensMult ではなく scopeSensMult を使う。
+   * 現行はボルトアクションスナイパー 3種のみ true。
+   */
+  scoped?: boolean;
+  /**
    * 距離減衰テーブル（[距離m, 倍率] の折れ線。未設定なら従来式
    * range〜range*2 で 1→0.5）。最終点を超えたら最終倍率で固定。
    * 例：AR [[50,1],[75,0.8],[95,0.66]]、ポンプ [[7,1],[10,0.78],[15,0.49],[31,0]]。
@@ -133,13 +140,29 @@ export interface BuildPiece {
    * false / 未設定 = 穴なし（通常のピース）。
    */
   edited?: boolean;
+  /**
+   * 壁の向き（0702 #4・2026-11-26）。設置時のオーナーの yaw。
+   * 3x3 タイルの左右軸・射線のタイル判定・描画の回転に使う。
+   * 未設定 = 0（前方 -Z。従来の描画と同じ）。
+   */
+  facing?: number;
+  /**
+   * 開いているタイルの一覧（0702 #4・2026-11-26）。0..8 のタイル番号
+   * （行優先：0=左上・1=上中央・2=右上・3=左中央・4=中央・5=右中央・
+   * 6=左下・7=下中央・8=右下。設置者の側＝壁の裏側から見た並び）。
+   * 未設定のときは edited を見る（edited=true なら [4] と同じ）。
+   * 空配列 = 穴なし。
+   */
+  editTiles?: number[];
 }
 
 /**
  * インタラクトの種類（P6・2026-11-25）。
  * chest = 宝箱の開封（次フェーズで使う）。generic = 汎用の長押し操作。
+ * revive = ダウンした味方の蘇生（DBNO・2026-11-26 A班。10秒）。
+ * reboot = リブートバンでの復活（DBNO・2026-11-26 A班。10秒）。
  */
-export type InteractKind = "chest" | "generic";
+export type InteractKind = "chest" | "generic" | "revive" | "reboot";
 
 /** Eキー長押し中のインタラクト状態（P6）。FighterState.interact に持つ。 */
 export interface InteractState {
@@ -172,6 +195,8 @@ export interface LootItem {
   weaponDefId?: string;
   healKind?: HealKind;
   ammoType?: AmmoType;
+  /** 素材ルートの素材種別（kind "material" のとき。未設定 = 木材扱い・旧データ互換）。 */
+  material?: BuildMaterial;
   amount: number;
   rarity: Rarity;
   pos: Vec3;
@@ -219,6 +244,43 @@ export interface Building {
   accent?: string;
   /** 低い段差（ポーチ・1mの段など）。マントル（P4）で登れる場所を作る。 */
   steps?: BuildingStep[];
+  /**
+   * ドアの配置（0702 #8・2026-11-26）。正面の壁（ローカル +d/2 側）に付く。
+   * house は2つ、shop / tower / warehouse は1つ（fortniteTerrain.ts が付ける）。
+   * 未設定 = ドアなし（旧ワールド互換。描画・判定はドアなしとして扱う）。
+   */
+  doors?: BuildingDoor[];
+}
+
+/**
+ * 建物のドア1枚分の配置（0702 #8・2026-11-26）。
+ * dx = 建物中心からのローカル横オフセット（m。正面の壁に沿った位置）。
+ * dz は正面の壁（ローカル +d/2）で固定。width 未設定 = 1.6m。
+ */
+export interface BuildingDoor {
+  dx: number;
+  /** ドアの幅（m。既定 1.6）。 */
+  width?: number;
+}
+
+/**
+ * 試合中のドアの状態（0702 #8・2026-11-26）。createGame が
+ * world.buildings の doors から作る（GameState.doors）。
+ * x / z = ドア中心のワールド座標、y = ドア下端の地面の高さ、
+ * rotY = 建物と同じ向き（法線は (sin rotY, cos rotY)＝正面の外向き）、
+ * width = ドアの幅、height = ドアの高さ（2.4m）、open = 開いているか。
+ */
+export interface DoorState {
+  id: number;
+  /** どの建物のドアか（world.buildings の添字）。 */
+  buildingIndex: number;
+  x: number;
+  z: number;
+  y: number;
+  rotY: number;
+  width: number;
+  height: number;
+  open: boolean;
 }
 
 /** 建物テンプレートの種類（2026-11-25・POI班）。 */
@@ -266,6 +328,8 @@ export interface Chest {
   rare: boolean;
   /** 開封済みか。 */
   opened: boolean;
+  /** 隠し宝箱（裏技 F2。マップ北西の端に1個だけ。レジェンド武器確定）。 */
+  secret?: boolean;
 }
 
 export interface World {
@@ -320,6 +384,13 @@ export interface Input {
   interactHeld?: boolean;
   /** 建築エディットの切替パルス（P1・Gキー。押したフレームだけ true）。 */
   toggleEdit?: boolean;
+  /**
+   * 建築エディットの確定パルス（0702 #4・2026-11-26。左クリック。
+   * 押したフレームだけ true）。エディット中に送ると、狙っているタイルの
+   * 開閉を適用してエディットを抜ける（Gキー2回目と同じ確定）。
+   * Confirm Edit on Release 設定オンのときは離したフレームで送ること。
+   */
+  confirmEdit?: boolean;
   /** 飛行の切替パルス（クリエ・Space二回押し。押したフレームだけ true）。 */
   flyToggle?: boolean;
   /** 飛行中の下降（クリエ・Cキー長押し。Space が上昇）。 */
@@ -424,13 +495,20 @@ export interface FighterState {
    */
   damageDealt?: number;
   /**
-   * ストーム円外にいた累計時間（秒。ストームシックネスの判定用。
-   * 1702 Team A #6）。円内に戻ってもリセットされない（累計）。
-   * 60秒以上でストームダメージ3倍。
+   * 累計ストームダメージ（ストームシックネスの判定用。0302 #4）。
+   * ストーム本体・ストームサージで受けたダメージの累計（シックネス倍率
+   * 込みの実ダメージ）。円内に戻っても減らない。500で警告、600で
+   * シックネス発動（3倍）、800で即全滅。
    */
-  stormOutsideTime?: number;
+  stormTotalDamage?: number;
   /** 照準中か（エンジンが input.aiming から反映。HUD・描画班が読む）。 */
   aiming?: boolean;
+  /**
+   * 現在の実効拡散（ラジアン。2026-11-26 Team C #6）。
+   * エンジンが毎フレーム tryFire と同じ effectiveSpread の計算で更新する。
+   * 武器なしのときは 0。HUD のクロスヘアがこれを読んで広がる。
+   */
+  spreadNow?: number;
   /** しゃがみ中か（input.crouchToggle でトグル）。 */
   crouching?: boolean;
   /** スライド中か（ダッシュ中のしゃがみトグルで入る）。 */
@@ -447,6 +525,44 @@ export interface FighterState {
   editing?: boolean;
   /** エディット中のピース id（editing のときのみ有効）。 */
   editingPieceId?: number | null;
+  /**
+   * エディット中にクロスヘアで狙っているタイル（0702 #4・2026-11-26）。
+   * 0..8（pieceEditTiles と同じ番号）。狙っていない・壁の外なら null。
+   * editing のときだけ有効。HUD・確定処理が読む。
+   */
+  editingTile?: number | null;
+  /**
+   * ダウン（DBNO）中か（2026-11-26 A班）。
+   * チームモード（teamSize>1・br/zeroBuild）で HP が 0 になった味方は
+   * 即死せずダウンに入る。ダウン中は alive=true のまま、HP=0、
+   * 這い移動のみ（通常の約40%）、発射・建築・回復・拾得は不可。
+   * 気力（bleedoutLeft）が 0 になると完全ダウン（死亡扱い）になる。
+   * ソロ・duel・creative では使わない。optional：createBots の
+   * リテラルに無いためエンジンが ensureFighterState で正規化する。
+   */
+  downed?: boolean;
+  /**
+   * ダウン中の残り気力（秒。初期 50。2026-11-26 A班。
+   * 0302調査で60→50に訂正：本家は100HPを2/秒で削る＝50秒）。
+   * 0 になると完全ダウン。蘇生・リブートで 0 にリセットされる。
+   */
+  bleedoutLeft?: number;
+  /**
+   * ダウン直後の無敵が切れる時刻（ゲーム内時刻。2026-11-26 0302調査の追加指示）。
+   * enterDowned で state.time + DOWNED_INVULN_SECONDS（3秒）にセットされる。
+   * この時刻までは武器・落下ダメージを受けない（applyHitZB・applyFallDamage
+   * がガードする）。蘇生・リブート・完全ダウンで 0 に戻る。
+   * ストームダメージは applyStormDamage が hp を直接削るため対象外。
+   * その扱いは 0302班の項目5（ダウン中のストーム被弾）に委ねる。
+   */
+  downedInvulnUntil?: number;
+  /**
+   * 所持中のリブートカード（2026-11-26 A班）。
+   * 完全ダウンした味方のカードを拾うとここに入る。リブートバンで
+   * 直近の1枚（配列の末尾）を使って持ち主を復活させる。
+   * ownerId = カードの元プレイヤーの FighterState.id。
+   */
+  rebootCards?: { ownerId: string; ownerName: string }[];
   // 注意：上記4フィールドは optional。createBots（編集対象外ファイル）の
   // FighterState リテラルを壊さないためで、エンジンが初回 updateGame で
   // デフォルト値（false/false/false/100）に正規化する。プレイヤーは
@@ -477,8 +593,8 @@ export interface StormPhase {
   radiusFactor: number;
   /**
    * 縮小時の中心の最大移動距離（m。本家はフェーズ1〜6が0m、7から
-   * 150/120/120/48/66m。xcordはマップに合わせて約半分に縮小。
-   * 1702 Team A #4）。
+   * 150/120/120/48/66m。xcordはマップの小ささに合わせて本家×0.66に
+   * 縮小（99/79/79/32/44m）。0302 #1）。
    */
   moveDistance: number;
 }
@@ -546,6 +662,124 @@ export interface DuelState {
   endTime: number | null;
 }
 
+// ---- フォートナイト Plan B：サーバー権威 1v1 オンライン対戦（2026-11-25） ----
+// クライアント→サーバーは入力（FortniteOnlineInput）だけ。位置・体力・武器・
+// スコアはサーバー（fortniteOnlineServer.js）が決め、20Hz のスナップショット
+// （FortniteOnlineSnapshot）で両者へ送る。クライアントは位置・体力を送らない。
+// 1人の人間プレイヤーはボットと同じ FighterState として扱う（isBot=false の
+// FighterState を state.bots[0] に入れる。描画・HUD はボットと同じ経路）。
+
+/** クライアント→サーバーへ送る入力（20Hz。状態値は含まない）。 */
+export interface FortniteOnlineInput {
+  moveX: number; // -1..1（右+）
+  moveZ: number; // -1..1（前+）
+  yaw: number;
+  pitch: number;
+  firing: boolean;
+  jump: boolean;
+  sprint: boolean;
+  reload: boolean;
+  aiming: boolean;
+  crouchHeld?: boolean;
+  /** 1..2 の武器スロット。0 = 変更なし。 */
+  slot: number;
+}
+
+/** サーバーが決めた1人のファイターの状態（スナップショット1人分）。 */
+export interface FortniteOnlineFighterSnap {
+  slot: 0 | 1;
+  id: string;
+  name: string;
+  isBot: boolean;
+  pos: Vec3;
+  yaw: number;
+  pitch: number;
+  hp: number;
+  shield: number;
+  alive: boolean;
+  kills: number;
+  currentSlot: number;
+  weaponDefId: string | null;
+  ammoInMag: number;
+  ammoReserve: number;
+  slots: ({ defId: string; ammoInMag: number } | null)[];
+  crouching: boolean;
+  aiming: boolean;
+  firing: boolean;
+  grounded: boolean;
+  damageDealt: number;
+}
+
+/** サーバー→クライアントのスナップショット（20Hz）。 */
+export interface FortniteOnlineSnapshot {
+  roomId: string;
+  seq: number;
+  time: number;
+  phase: "waiting" | "countdown" | "fighting" | "respawn" | "ended";
+  countdownLeft: number;
+  respawnLeft: number;
+  round: number;
+  firstTo: number;
+  scores: [number, number];
+  winnerId: string | null;
+  winnerSlot: number;
+  fighters: [FortniteOnlineFighterSnap | null, FortniteOnlineFighterSnap | null];
+  killFeed: KillFeedEntry[];
+  events: { type: string; [key: string]: unknown }[];
+}
+
+/** オンライン1v1のセッション（ロビー→ゲームへの受け渡し）。 */
+export interface FortniteOnlineSession {
+  roomId: string;
+  code: string;
+  /** 自分のスロット（0=ホスト／1=ゲスト）。 */
+  slot: 0 | 1;
+  /** 相手の表示名（待機中は null。matched で決まる）。 */
+  peerName: string | null;
+  firstTo: number;
+}
+
+/** オンライン対戦の切断・終了の通知。 */
+export interface FortniteOnlinePeerEvent {
+  roomId: string;
+  slot: number;
+  name?: string;
+  /** 再参加の猶予（ms）。切断通知のときだけある。 */
+  graceMs?: number;
+  /** 不戦勝・不戦敗のときの勝者スロット。 */
+  winnerSlot?: number;
+  reason?: string;
+}
+
+/**
+ * リブートカード（DBNO・2026-11-26 A班）。
+ * 完全ダウンした味方が落とす。味方が近くを通ると自動で拾う。
+ * expiresAt（ゲーム内秒）を過ぎると消滅する（落下から約60秒）。
+ */
+export interface RebootCard {
+  id: number;
+  pos: Vec3;
+  /** カードの元プレイヤーの FighterState.id。 */
+  ownerId: string;
+  /** カードの元プレイヤーの表示名（HUD 表示用）。 */
+  ownerName: string;
+  /** 消滅時刻（ゲーム内秒。state.time と比較）。 */
+  expiresAt: number;
+}
+
+/**
+ * リブートバン（DBNO・2026-11-26 A班）。
+ * マップ内の固定位置（POI付近に 2〜3台）。カード所持者が近くで
+ * Eキー10秒チャンネルするとカードの持ち主がバン位置に復活する。
+ * 使用後は cooldownUntil（ゲーム内秒）まで使えない（約60秒）。
+ */
+export interface RebootVan {
+  id: number;
+  pos: Vec3;
+  /** 次に使えるようになる時刻（ゲーム内秒）。0 = すぐ使える。 */
+  cooldownUntil: number;
+}
+
 export interface GameState {
   seed: number;
   /** ゲームモード（P8。createGame の opts.mode。デフォルト "br"）。 */
@@ -564,11 +798,26 @@ export interface GameState {
   /** 宝箱（スポットごとに50%で出現。開封前は loot には出さない）。 */
   chests: Chest[];
   /**
+   * 地面に落ちているリブートカード（DBNO・2026-11-26 A班）。
+   * 完全ダウン時に作られ、味方が拾うか約60秒で消滅すると消える。
+   */
+  rebootCards: RebootCard[];
+  /**
+   * リブートバン（DBNO・2026-11-26 A班。br / zeroBuild のみ 2〜3台）。
+   * creative / duel では空。
+   */
+  rebootVans: RebootVan[];
+  /**
    * ランチパッド（ジャンプパッド。1102 #13）。
    * 乗ると高く跳ぶ。createGame が POI の近くに配置する。
    * 車・バイク等の乗り物本体は未実装（報告書に理由と次の手順を記載）。
    */
   launchPads: Vec3[];
+  /**
+   * ドアの状態（0702 #8・2026-11-26）。createGame が world.buildings の
+   * doors から作る。閉じたドアは移動と視線（弾）を遮る。
+   */
+  doors: DoorState[];
   storm: {
     /** false = ストームなし（P8。createGame の opts.storm=false）。 */
     enabled: boolean;
@@ -603,6 +852,8 @@ export interface GameState {
     distanceTraveled: number;
     /** プレイヤーが開封した宝箱の数（報酬計算用。XP +10・Vコイン +5/個）。 */
     chestsOpened: number;
+    /** プレイヤーが開封した隠し宝箱の数（裏技 F2。1試合1個まで。Vコイン +100/個）。 */
+    secretChestsOpened: number;
   };
 }
 
@@ -628,6 +879,63 @@ export function getAllies(state: GameState): FighterState[] {
 /** 生存中のプレイヤーの味方ボット。 */
 export function aliveAllies(state: GameState): FighterState[] {
   return getAllies(state).filter((b) => b.alive);
+}
+
+/**
+ * ダウン中の味方（DBNO・2026-11-26 A班）。
+ * プレイヤー本人も含む（プレイヤーがダウン中のとき）。alive=true だが
+ * downed=true の者を返す。ソロでは常に空。
+ */
+export function downedAllies(state: GameState): FighterState[] {
+  const all = [state.player, ...state.bots];
+  return all.filter((f) => f.downed === true && f.alive);
+}
+
+/**
+ * 指定ファイターから最も近いダウン中の味方（DBNO・2026-11-26 A班）。
+ * 蘇生の対象探し用（プレイヤー・味方ボット共通）。maxDist m 以内、
+ * 無ければ null。ダウンしていない味方・敵は返さない。
+ */
+export function nearestDownedTeammate(
+  state: GameState,
+  f: FighterState,
+  maxDist: number,
+): FighterState | null {
+  let best: FighterState | null = null;
+  let bestD = maxDist;
+  for (const other of [state.player, ...state.bots]) {
+    if (other === f) continue;
+    if (!other.alive || other.downed !== true) continue;
+    if (!isTeammate(f, other)) continue;
+    const d = Math.hypot(other.pos.x - f.pos.x, other.pos.z - f.pos.z);
+    if (d <= bestD) {
+      bestD = d;
+      best = other;
+    }
+  }
+  return best;
+}
+
+/**
+ * 指定ファイターから最も近い、使える状態のリブートバン（DBNO・2026-11-26 A班）。
+ * クールダウン中のバンは返さない。maxDist m 以内、無ければ null。
+ */
+export function nearestReadyRebootVan(
+  state: GameState,
+  f: FighterState,
+  maxDist: number,
+): RebootVan | null {
+  let best: RebootVan | null = null;
+  let bestD = maxDist;
+  for (const van of state.rebootVans) {
+    if (van.cooldownUntil > state.time) continue;
+    const d = Math.hypot(van.pos.x - f.pos.x, van.pos.z - f.pos.z);
+    if (d <= bestD) {
+      bestD = d;
+      best = van;
+    }
+  }
+  return best;
 }
 
 /** プレイヤーのチームに生存者がいるか（プレイヤー本人を含む）。 */
@@ -673,16 +981,20 @@ export type SoundName =
   | "shot-sniper"
   | "shot-pistol"
   | "hit"
+  | "headshot"
   | "kill"
   | "build"
+  | "build-break"
   | "harvest"
   | "pickup"
   | "chest"
   | "chest-hum"
   | "shield"
+  | "shield-break"
   | "heal"
   | "storm"
   | "storm-warning"
+  | "storm-tick"
   | "victory"
   | "bus"
   | "click"
@@ -702,7 +1014,14 @@ export type SoundName =
   | "emote-robot"
   | "emote-cheer"
   | "emote-taunt"
-  | "emote-wave";
+  | "emote-wave"
+  | "weapon-equip"
+  | "heal-use"
+  | "revive"
+  | "reboot-horn"
+  | "launchpad"
+  | "bus-horn"
+  | "door";
 
 /**
  * エンジンからUIへ渡す音イベント（2026-11-25 エモート・音班）。
@@ -715,6 +1034,12 @@ export interface SoundEvent {
   name: SoundName;
   pos?: Vec3;
   volume?: number;
+  /**
+   * 距離減衰の最大距離（m）。UI 側 spatialParams の maxDist に渡す。
+   * 省略時は既定 120m。リブートバンのホーンのように遠くまで聞こえる
+   * べき音だけ大きくする（0502 #10）。
+   */
+  maxDist?: number;
 }
 
 // ---- モジュール間API（各班はこのシグネチャで export すること） ----
@@ -743,6 +1068,9 @@ export interface SoundEvent {
 //   export const EDIT_RANGE: number // = 5（P1。エディット対象を探す距離）
 //   export function findEditTarget(state: GameState, owner: FighterState): BuildPiece | null
 //   export function togglePieceEdit(piece: BuildPiece): boolean // 穴の開閉を反転し、新しい edited を返す
+//   export function pieceEditTiles(piece: BuildPiece): number[] // 開いているタイル一覧（0702 #4）
+//   export function toggleEditTile(piece: BuildPiece, tile: number): boolean
+//   export function tileIndexAtPiece(piece: BuildPiece, baseY: number, origin: Vec3, dir: Vec3): number | null
 // fortniteCreative.ts（クリエ・2026-11-25）:
 //   export const CREATIVE_VERSION: number // = 1（保存JSONのバージョン）
 //   export const CREATIVE_PIECE_LIMIT: number // = 500（島あたりのピース上限）
@@ -810,16 +1138,34 @@ export interface SoundEvent {
 //   export const CHEST_RARE_RATE: number // = 0.1（宝箱班。レア宝箱への置き換わり率）
 //   export const CHEST_OPEN_TIME: number // = 1.0（宝箱班。Eキー長押しの開封時間・秒）
 //   export const CHEST_HUM_RANGE: number // = 15（宝箱班。環境音が聞こえる距離・m）
-//   export const CHEST_XP: number // = 10（宝箱班。開封1個あたりのバトルパスXP）
+//   export const CHEST_XP: number // = 1000（宝箱班。開封1個あたりのバトルパスXP。0902 #8）
 //   export const CHEST_VCOINS: number // = 5（宝箱班。開封1個あたりのVコイン）
 //   export function nearestUnopenedChest(state: GameState, f: FighterState, maxDist: number): Chest | null
 //   export function makeChestContents(state: GameState, chest: Chest): LootItem[] // 5アイテム構成のうちルート4件を生成（Vコインは報酬計算で扱う）
 //   export function openChest(state: GameState, chest: Chest, opener: FighterState): LootItem[]
 //   export function startInteract(state: GameState, f: FighterState, kind: InteractKind, duration: number, targetPos: Vec3, onComplete: () => void, targetId?: number | null): boolean
 //   export function cancelInteract(state: GameState, f: FighterState): void
+//   // ダウン（DBNO）・蘇生・リブート（2026-11-26 A班）：
+//   export const REVIVE_TIME: number // = 10（蘇生の長押し時間・秒）
+//   export const REVIVE_HP: number // = 30（蘇生後の体力）
+//   export const BLEEDOUT_SECONDS: number // = 50（ダウン中の気力・秒。100HPを2/秒で削る。0302調査で60→50に訂正）
+//   export const DOWNED_INVULN_SECONDS: number // = 3（ダウン直後の無敵・秒。0302調査の追加指示）
+//   export const REBOOT_CARD_EXPIRE_SECONDS: number // = 60（カード消滅まで・秒）
+//   export const REBOOT_CHANNEL_TIME: number // = 10（バンのチャンネル時間・秒）
+//   export const REBOOT_VAN_COOLDOWN: number // = 60（バンの使用後クールダウン・秒）
+//   export const CRAWL_SPEED_MULT: number // = 0.4（這い速度＝通常の40%）
+//   export function dbnoEligible(state: GameState, victim: FighterState): boolean
+//   export function reviveFighter(state: GameState, target: FighterState): void
+//   export function rebootFighter(state: GameState, owner: FighterState, vanPos: Vec3): void
+//   export function nearestDownedTeammate(state: GameState, f: FighterState, maxDist: number): FighterState | null
+//   export function nearestReadyRebootVan(state: GameState, f: FighterState, maxDist: number): RebootVan | null
+//   export function downedAllies(state: GameState): FighterState[]
 //   export const EDIT_RANGE: number // = 5（P1。エディット対象を探す距離）
 //   export function findEditTarget(state: GameState, owner: FighterState): BuildPiece | null
 //   export function togglePieceEdit(piece: BuildPiece): boolean // 穴の開閉を反転し、新しい edited を返す
+//   export function pieceEditTiles(piece: BuildPiece): number[] // 開いているタイル一覧（0702 #4）
+//   export function toggleEditTile(piece: BuildPiece, tile: number): boolean
+//   export function tileIndexAtPiece(piece: BuildPiece, baseY: number, origin: Vec3, dir: Vec3): number | null
 //   export const MANTLE_MAX_HEIGHT: number // = 1.2（P4。よじ登れる最大の高さ）
 //   export function findMantleLedge(state: GameState, f: FighterState): MantleSurface | null
 //   export const OVERSHIELD_MAX: number // = 50（ゼロビルド専用）
@@ -836,8 +1182,11 @@ export interface SoundEvent {
 //   // Deleteキーで狙ったピースを削除（deleteAimedPiece）。
 //   // ピース上限 500／島。落下ダメージは島設定に従い、死なない（HP1で止まる）。
 //   export function setAutoPickupWeapons(v: boolean): void // 武器の自動拾得 on/off（既定 off。1502項目7）
+//   export function setAutoMaterialChange(v: boolean): void // 素材切れの自動切替 on/off（既定 on。0702 #7）
 //   export function nearestWeaponLoot(state: GameState, f: FighterState, maxDist: number): LootItem | null
 //   export function dropCurrentWeapon(state: GameState, f: FighterState): boolean // 現在の武器を地面に落とす（1502項目8）
+//   export function dropAmmo(state: GameState, f: FighterState, ammoType: AmmoType, amount: number): number // 弾薬を地面に落とす（2026-11-26 Team C #5。戻り値 = 実際に落とした数）
+//   export function dropMaterial(state: GameState, f: FighterState, material: BuildMaterial, amount: number): number // 素材を地面に落とす（2026-11-26 Team C #5。戻り値 = 実際に落とした数）
 //   export function moveWeaponSlot(f: FighterState, from: number, to: number): boolean // スロット並べ替え（1502項目8）
 //   export function isFlying(f: FighterState): boolean
 //   export function toggleFly(state: GameState, f: FighterState): boolean

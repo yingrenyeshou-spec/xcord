@@ -48,4 +48,5 @@ export const TWS_SONGS: IllitSong[] = [
   // オンセット自己相関で実測。キーは推定。
   s("tws-plot-twist", "plot twist", "Sparkling Blue", 2024, "F major", 112, 152, "/tws-audio/plot-twist.opus.b64", "/tws-audio/plot-twist.jpg"),
   s("tws-if-im-s", "If I'm S, Can You Be My N?", "SUMMER BEAT!", 2024, "C major (推定)", 118, 168, "/tws-audio/if-im-s.opus.b64", "/tws-audio/if-im-s.jpg"),
+  s("tws-hajimemashite", "はじめまして", "はじめまして", 2024, "D major (推定)", 113, 184, "/tws-audio/hajimemashite.opus.b64", "/tws-audio/hajimemashite.jpg", 1),
 ];

@@ -39,6 +39,8 @@ export interface EmoteDef {
   music: SoundName | null;
   /** ロビーでの説明文。 */
   description: string;
+  /** 隠しエモート（裏技 F1。ショップに出さず、ロッカーにも未所持なら表示しない）。 */
+  secret?: boolean;
 }
 
 /** ループしないエモートの自動終了までの秒数。 */
@@ -154,6 +156,20 @@ export const EMOTES: EmoteDef[] = [
     traversal: false,
     music: "emote-dance",
     description: "両腕を広げてくるくる回り続けるダンス。",
+  },
+  {
+    // 裏技 F1 (Team C)：ロビーのタイトルを7回クリックでだけ解放される隠しエモート。
+    // 価格 0 だがショップには出さず、ロッカーにも未所持なら表示しない。
+    id: "secret-dance",
+    name: "ひみつのダンス",
+    rarity: "legendary",
+    price: 0,
+    motion: "spin",
+    loop: true,
+    traversal: false,
+    music: "emote-dance",
+    description: "ロビーの片隅でだけ踊れる、ひみつのダンス。",
+    secret: true,
   },
 ];
 
@@ -372,6 +388,28 @@ export function setEquippedEmote(id: string): boolean {
   if (!isEmoteOwned(id) || !getEmoteById(id)) return false;
   const save = loadSave();
   save.equipped = id;
+  saveSave(save);
+  return true;
+}
+
+// ---- 取り消し・返品用の取り外し（2026-11-26 0902 #4） ----
+// Cancel Purchase／Return Ticket で購入を取り消すとき、所持から外す。
+// デフォルトエモートは外せない（false）。装備中・ホイール枠・
+// お気に入り・さいきん使った欄にあった場合はデフォルトに戻す。
+
+export function removeEmote(id: string): boolean {
+  if (id === DEFAULT_EMOTE_ID || !getEmoteById(id)) return false;
+  const save = loadSave();
+  if (!save.owned.includes(id)) return false;
+  save.owned = save.owned.filter((x) => x !== id);
+  if (save.equipped === id) save.equipped = DEFAULT_EMOTE_ID;
+  if (save.wheel) {
+    save.wheel = save.wheel.map((w) => (w === id ? DEFAULT_EMOTE_ID : w));
+  }
+  if (save.favorites) {
+    save.favorites = save.favorites.filter((f) => f !== id);
+  }
+  if (save.recentEmote === id) save.recentEmote = DEFAULT_EMOTE_ID;
   saveSave(save);
   return true;
 }

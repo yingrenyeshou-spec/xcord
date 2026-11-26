@@ -195,6 +195,41 @@ export function wallHoleSegments(): {
   ];
 }
 
+/**
+ * 3x3 エディットタイルの描画セグメント（0702 #4・2026-11-26）。
+ * openTiles に入っているタイルを除いた、残りのタイル1枚ずつの箱を返す。
+ * 1タイルは 4/3 x 4/3m（奥行き 4m。壁全体と同じ）。
+ * dx = 左右（col-1 に 4/3 を掛けたもの）、dy = 上下（1-row に 4/3 を掛けたもの）。
+ * wallHoleSegments（中央 2x2m の穴）とは別物。旧 edited のみの壁は
+ * 従来通り wallHoleSegments を使う（FortniteGame.tsx 側で使い分ける）。
+ */
+export function wallTileSegments(openTiles: number[]): {
+  dx: number;
+  dy: number;
+  dz: number;
+  w: number;
+  h: number;
+  d: number;
+}[] {
+  const open = new Set(openTiles.filter((t) => Number.isInteger(t) && t >= 0 && t <= 8));
+  const segs: { dx: number; dy: number; dz: number; w: number; h: number; d: number }[] = [];
+  const size = 4 / 3;
+  for (let tile = 0; tile < 9; tile++) {
+    if (open.has(tile)) continue;
+    const col = tile % 3;
+    const row = Math.floor(tile / 3);
+    segs.push({
+      dx: (col - 1) * size,
+      dy: (1 - row) * size,
+      dz: 0,
+      w: size,
+      h: size,
+      d: 4,
+    });
+  }
+  return segs;
+}
+
 // ---- 保存（localStorage・スロット3個） ----
 
 /** 保存するピース1件の形（id は保存しない。読込時に振り直す）。 */

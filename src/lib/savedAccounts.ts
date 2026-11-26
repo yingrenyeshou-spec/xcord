@@ -122,6 +122,31 @@ export function saveAccount(account: Omit<SavedAccount, "lastUsedAt"> & { lastUs
   writeSavedAccounts([nextAccount, ...rest]);
 }
 
+// 2026-11-26 日次 #16: ユーザー名変更時に旧名の保存済みアカウント行を
+// 新名へ移行する（切替トークン・表示名等はそのまま引き継ぐ）。新名の行が
+// 既にある場合は旧名行だけを消す。移行しないと旧名の死んだ行が残り続け、
+// タップしても切替に失敗するだけになる。
+export function renameSavedAccount(oldUsername: string, newUsername: string): void {
+  const oldName = oldUsername.trim();
+  const newName = newUsername.trim();
+  if (!oldName || !newName || oldName === newName) return;
+  if (typeof window === "undefined") return;
+  const accounts = readSavedAccounts();
+  const oldRow = accounts.find((a) => a.username === oldName);
+  if (!oldRow) return;
+  const existingNew = accounts.find((a) => a.username === newName);
+  if (existingNew) {
+    // 新名の行が既にある場合は旧名行だけ消し、新名行はそのまま残す
+    // （既存行の切替トークンを旧行で上書きしないため）。
+    writeSavedAccounts(accounts.filter((a) => a.username !== oldName));
+    return;
+  }
+  writeSavedAccounts([
+    { ...oldRow, username: newName, lastUsedAt: new Date().toISOString() },
+    ...accounts.filter((a) => a.username !== oldName),
+  ]);
+}
+
 // 「端末から削除」: localStorage の削除に加え、サーバー側の切替トークンも
 // POST /api/account-switch/revoke で無効化する（設計書 §2.4）。
 // revoke は認証必須のため、ログイン中の呼び出し（ログアウト直前・設定画面の

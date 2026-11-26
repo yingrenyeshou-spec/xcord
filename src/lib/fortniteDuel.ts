@@ -2,7 +2,7 @@
 // 設計書項目5（フェーズA）。フェーズB（フレンドとのオンライン対戦）は対象外。
 // 純粋ロジックのみ（three 非依存）。エンジン（fortniteEngine.ts）が
 // createGame / updateGame / handleDeath から呼ぶ。server.js には触らない。
-// 課金要素なし。報酬は勝利時の固定額のみ（XP +20・Vコイン +10。設計値）。
+// 課金要素なし。報酬は勝利時の固定額のみ（XP +2,000・Vコイン +10。設計値）。
 
 import { createWeaponInstance } from "./fortniteCombat";
 import type {
@@ -29,8 +29,8 @@ export const DUEL_RESPAWN_DELAY = 3;
 /** サイフォン（撃破回復）：体力＋50・シールド＋50。既定オン。 */
 export const DUEL_SIPHON_HP = 50;
 export const DUEL_SIPHON_SHIELD = 50;
-/** 勝利報酬（設計値。ゲーム内獲得通貨のみ）。 */
-export const DUEL_WIN_XP = 20;
+/** 勝利報酬（0902 #8：XP 2,000。設計値。ゲーム内獲得通貨のみ）。 */
+export const DUEL_WIN_XP = 2000;
 export const DUEL_WIN_VCOINS = 10;
 /** ライバル（ボット）の表示名。 */
 export const DUEL_RIVAL_NAME = "ライバル";

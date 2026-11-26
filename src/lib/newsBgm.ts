@@ -42,6 +42,8 @@ function s(
 export const NEWS_SONGS: IllitSong[] = [
   s("news-chankapana", "チャンカパーナ", "チャンカパーナ", 2012, "A minor (推定)", 130, 260, "/news-audio/chankapana.opus.b64", "/news-audio/chankapana.jpg", 2),
   s("news-weeeek", "weeeek", "weeeek", 2007, "Ab major (推定)", 110, 231, "/news-audio/weeeek.opus.b64", "/news-audio/weeeek.jpg"),
+  s("news-koi-wo-shiranai-kimi-e", "恋を知らない君へ", "恋を知らない君へ", 2016, "D major (推定)", 128, 274, "/news-audio/koi-wo-shiranai-kimi-e.opus.b64", "/news-audio/koi-wo-shiranai-kimi-e.jpg", 2),
+  s("news-emma", "EMMA", "EMMA", 2017, "G minor (推定)", 131, 236, "/news-audio/emma.opus.b64", "/news-audio/emma.jpg", 1),
 ];
 
 // 推定メモ (クロマ推定で、出典が見つからず表示用の推定値を使っている曲):

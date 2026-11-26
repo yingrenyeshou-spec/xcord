@@ -181,7 +181,7 @@ function buildingSpecForKind(
   rng: () => number,
 ): { w: number; d: number; floors: number; rooms: number } {
   switch (kind) {
-    case "house": // 1〜2階・部屋2〜4・ドア開口部2
+    case "house": // 1〜2階・部屋2〜4・ドア2枚（0702 #8）
       return {
         w: 8 + rng() * 6,
         d: 8 + rng() * 6,
@@ -280,6 +280,13 @@ export function createWorld(seed: number): World {
       // 登れるため、POIの建物にマントルの出番を作る（前提班からの申し送り）。
       // 段の高さは 1.0m（7割）か 0.6m（3割）。
       const stepH = rng() < 0.7 ? 1.0 : 0.6;
+      // ドア（0702 #8）：正面の壁（ローカル +d/2 側）に付ける。
+      // house は正面に2枚（調査の「ドア開口部2」）、shop / tower /
+      // warehouse は1枚。幅は既定 1.6m（DoorState 側で補う）。
+      const doors =
+        kind === "house"
+          ? [{ dx: -spec.w / 4 }, { dx: spec.w / 4 }]
+          : [{ dx: 0 }];
       buildings.push({
         x,
         z,
@@ -292,6 +299,7 @@ export function createWorld(seed: number): World {
         kind,
         rooms: spec.rooms,
         accent: poi.accent,
+        doors,
         steps: [
           {
             dx: 0,

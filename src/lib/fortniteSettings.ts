@@ -31,6 +31,7 @@ export type FortniteActionId =
   | "dropWeapon"
   | "emote"
   | "joinDance"
+  | "spray"
   | "pause"
   | "mute";
 
@@ -46,12 +47,38 @@ export interface FortniteVolumeSettings {
 }
 
 export interface FortniteSettings {
-  /** マウス感度 X（0.5〜2倍。基準 0.0025 rad/px に掛ける）。 */
+  /**
+   * マウス感度 X（0.1〜10倍。基準 BASE_SENS_RAD_PER_PX に掛ける。
+   * 本家の旧スケール 0.1〜10.0 と同じ範囲。マウス Team A 2026-11-26 で
+   * 0.5〜2倍から拡大。旧範囲では本家プロ相当（X/Y 6〜8% ≒ 0.2〜0.3倍）が
+   * 下限 0.5倍の下で設定できなかった）。
+   */
   sensX: number;
-  /** マウス感度 Y（0.5〜2倍）。 */
+  /** マウス感度 Y（0.1〜10倍。X とは独立。本家も X/Y は別設定）。 */
   sensY: number;
-  /** ADS（右クリック照準）中の感度倍率（0.1〜2倍）。 */
+  /**
+   * ADS（右クリック照準）中の感度倍率（0.1〜2倍）。
+   * 本家の「Targeting Sensitivity」と同じく腰だめ感度への倍率で、別設定。
+   * 本家のプロは 40〜50%、既定は 100%。こちらは既定 0.5倍のまま
+   * （ADS は FOV 70→55 に狭まるため画面上の速さは約 1.27倍になり、
+   * 0.5倍だと画面上は腰だめの約 0.64倍で、プロの体感に近い）。
+   */
   adsSensMult: number;
+  /**
+   * スコープ感度倍率（0702 #6。本家の「Scope Sensitivity」）。
+   * スコープ付き武器の ADS 中だけこちらを使う（0.1〜2倍）。
+   * 既定 0.25（推定値：スコープ FOV 20 は ADS 55 の約 0.36 倍なので、
+   * 同じマウス移動量で同じ画面上の移動量になるよう ADS 既定 0.5 より低くした）。
+   */
+  scopeSensMult: number;
+  /**
+   * 生入力（Team B 2026-11-26。本家の「Raw Input」に相当）。
+   * オン（既定）のときポインターロック取得時に unadjustedMovement:true を
+   * 要求し、OS のポインター加速を切った生の movementX を受け取る。
+   * オフのときは従来通り OS 加速込みの movementX になる。
+   * 未対応ブラウザ（Firefox 等）では自動で通常ロックにフォールバックする。
+   */
+  rawInput: boolean;
   /** X 軸（左右）の反転。 */
   invertX: boolean;
   /** Y 軸（上下）の反転。 */
@@ -96,6 +123,46 @@ export interface FortniteSettings {
    * 位置マーカーではなく危険マーカー（赤）になる。
    */
   markDangerWhenTargeting: boolean;
+  /**
+   * 素材切れの自動切替（0702 #7。本家の「Auto Material Change」）。
+   * 既定オン（本家の推奨設定と同じ）。オンにすると使っている素材が
+   * 切れたときに在庫のある次の素材（木→レンガ→金属の循環順）へ自動で
+   * 切り替わり、ターボ建築も途切れない。オフにすると素材切れで建築が止まる。
+   */
+  autoMaterialChange: boolean;
+  /**
+   * 常時ダッシュ（0702 #3。本家の「Sprint By Default」）。
+   * 既定オフ（本家の既定と同じ）。オンにすると既定の移動がダッシュになり、
+   * ダッシュキーを押している間だけ歩行になる。
+   */
+  sprintByDefault: boolean;
+  /**
+   * ダッシュトグル（0702 #3。本家の「Toggle Sprint」）。
+   * 既定オフ＝長押し（本家の既定と同じ）。オンにするとダッシュキーを
+   * 1回押すごとにダッシュのオン／オフが切り替わる。
+   */
+  toggleSprint: boolean;
+  /**
+   * エディットの自動確定（0702 #4b。本家の「Auto Confirm Edits」。
+   * v24.30 で「Confirm Edit on Release」に置き換わった後継設定）。
+   * 既定オフ（本家の既定と同じ）。オンにすると、エディット中に狙った
+   * タイルが決まった瞬間に確定する（左クリック確定が不要になる）。
+   */
+  autoConfirmEdits: boolean;
+  /**
+   * 離したら確定（0702 #4b。本家の「Confirm Edit on Release」）。
+   * 既定オフ（本家の既定と同じ）。オンにすると、エディット中の左クリックは
+   * 押したときではなく離したときに確定する。オフのときは押した瞬間に確定する。
+   * autoConfirmEdits と両方オンのときは autoConfirmEdits を優先する。
+   */
+  confirmEditOnRelease: boolean;
+  /**
+   * ドアの自動開放（0702 #8。本家の「Open doors automatically」）。
+   * 既定オン（本家の推奨設定と同じ）。オンにすると、閉じたドアに
+   * 近づいただけでドアが自動で開く。オフのときは Eキーでの開閉だけになる。
+   * ボットは詰まり防止のため設定に関わらず自動で開ける。
+   */
+  openDoorsAutomatically: boolean;
 }
 
 export interface FortniteActionDef {
@@ -148,6 +215,12 @@ export const FORTNITE_ACTIONS: FortniteActionDef[] = [
     category: "戦闘",
     note: "近くで味方ボットが踊っているときに押すと、同じダンスに途中から参加します（1902 #2）。",
   },
+  {
+    id: "spray",
+    label: "スプレーを使う",
+    category: "戦闘",
+    note: "地面に装備中のスプレーを貼ります（2026-11-26 0502 #3）。3秒のクールダウンあり。貼れるのは地上にいるときだけ。",
+  },
   { id: "buildMode", label: "建築モード切替", category: "建築" },
   { id: "buildWall", label: "建築：壁", category: "建築" },
   { id: "buildFloor", label: "建築：床", category: "建築" },
@@ -177,6 +250,8 @@ export const DEFAULT_FORTNITE_SETTINGS: FortniteSettings = {
   sensX: 1,
   sensY: 1,
   adsSensMult: 0.5,
+  scopeSensMult: 0.25,
+  rawInput: true,
   invertX: false,
   invertY: false,
   autoPickupWeapons: false,
@@ -185,6 +260,12 @@ export const DEFAULT_FORTNITE_SETTINGS: FortniteSettings = {
   toggleCrouch: false,
   toggleTargeting: false,
   markDangerWhenTargeting: true,
+  autoMaterialChange: true,
+  sprintByDefault: false,
+  toggleSprint: false,
+  autoConfirmEdits: false,
+  confirmEditOnRelease: false,
+  openDoorsAutomatically: true,
   volume: { master: 1, music: 0.8, sfx: 1 },
   keys: {
     moveForward: "KeyW",
@@ -209,6 +290,7 @@ export const DEFAULT_FORTNITE_SETTINGS: FortniteSettings = {
     dropWeapon: "KeyJ",
     emote: "KeyB",
     joinDance: "KeyT",
+    spray: "KeyY",
     pause: "Escape",
     mute: "KeyM",
   },
@@ -217,10 +299,136 @@ export const DEFAULT_FORTNITE_SETTINGS: FortniteSettings = {
 /** 武器スロット切替（1〜6キー）はキー変更の対象外。予約済みとして拒否する。 */
 export const RESERVED_SLOT_KEYS = ["Digit1", "Digit2", "Digit3", "Digit4", "Digit5", "Digit6"];
 
-export const SENS_MIN = 0.5;
-export const SENS_MAX = 2;
+/**
+ * 基本感度の範囲（マウス Team A 2026-11-26：0.5〜2倍 → 0.1〜10倍へ拡大。
+ * 本家の旧スケール 0.1〜10.0 と同じ。既定 1.0倍は 360°回転に 2513px
+ * （800DPIで約 8.0cm）で、本家 X感度既定 28%（約 8.6cm/360°）に近い速さ。
+ * 旧保存値（0.5〜2倍）は新範囲の内側なのでそのまま有効。
+ */
+export const SENS_MIN = 0.1;
+export const SENS_MAX = 10;
 export const ADS_SENS_MIN = 0.1;
 export const ADS_SENS_MAX = 2;
+/** スコープ感度倍率の範囲（ADS 感度と同じ 0.1〜2倍。0702 #6）。 */
+export const SCOPE_SENS_MIN = ADS_SENS_MIN;
+export const SCOPE_SENS_MAX = ADS_SENS_MAX;
+
+/**
+ * マウス感度の基準値（rad/px）。FortniteGame.tsx の BASE_SENS をこちらへ移した
+ * （マウス Team A 2026-11-26。設定・UI・プローブで共通の真実の源にするため）。
+ * 感度 1.0倍で 360°回転に 2π/0.0025 ≒ 2513px。800DPI のマウスでは約 8.0cm/360°で、
+ * 本家 X感度既定 28%（約 8.6cm/360°）に近い。
+ */
+export const BASE_SENS_RAD_PER_PX = 0.0025;
+
+/**
+ * マウス移動量 → 視点回転量の純粋関数（マウス Team A 2026-11-26。
+ * FortniteGame.tsx の onMouseMove が使うものと同じ写像。プローブからも直接呼べる）。
+ * 写像は完全リニア（加速・減速なし。本家と同じくマウス加速なし）。
+ * 戻り値は yaw/pitch へ加える rad（yaw は左回りが正のため movementX に - を付ける。
+ * pitch はクランプ（±PITCH_LIMIT）を呼出側で行う）。
+ */
+export function mouseLookDelta(
+  s: Pick<
+    FortniteSettings,
+    "sensX" | "sensY" | "adsSensMult" | "scopeSensMult" | "invertX" | "invertY"
+  >,
+  aiming: boolean,
+  scoped: boolean,
+  movementX: number,
+  movementY: number,
+): { yawDelta: number; pitchDelta: number } {
+  const mult = aimingSensMult(s, aiming, scoped);
+  return {
+    yawDelta: -movementX * BASE_SENS_RAD_PER_PX * s.sensX * mult * (s.invertX ? -1 : 1),
+    pitchDelta: -movementY * BASE_SENS_RAD_PER_PX * s.sensY * mult * (s.invertY ? -1 : 1),
+  };
+}
+
+/** 感度 sens（倍）で 360°回転するのに必要なマウス移動量（px）。設定UIの目安表示用。 */
+export function pxPerFullTurn(sens: number): number {
+  if (!(sens > 0)) return Number.POSITIVE_INFINITY;
+  return (2 * Math.PI) / (BASE_SENS_RAD_PER_PX * sens);
+}
+
+/**
+ * ポインターロック再取得直後の視点暴走防止（2026-11-26 マウスC）。
+ * - POINTER_LOCK_SETTLE_MS: ロック取得からこの時間以内の mousemove は捨てる。
+ *   Esc→再ロック時など、ロック外れ中に動かしたマウス分が取得直後の
+ *   最初のイベントに載って視点が跳ぶのを防ぐ（Chrome で再現する既知の挙動）。
+ * - MOUSE_DELTA_CLAMP_PX: 1回の mousemove で受け付ける movement 上限。
+ *   ロック外れ中の蓄積などで数千pxの巨大な delta が1イベントに載ったときの
+ *   視点の暴走を抑える。既定感度 1倍では 2000px のスパイクが 5.00rad（286°）
+ *   になるところを 250px → 0.625rad（36°）に抑える。感度 10倍では
+ *   250px でも 6.25rad になるが、251px で 360°回る設定自体がそういう
+ *   設定のため、クランプは「異常な1発」を「通常の速いフリック相当」に
+ *   落とすことが目的。通常プレイの 1イベントは数px〜数十pxなので体感に影響しない。
+ */
+export const POINTER_LOCK_SETTLE_MS = 100;
+export const MOUSE_DELTA_CLAMP_PX = 250;
+
+/** mousemove の movement を ±MOUSE_DELTA_CLAMP_PX に収める純粋関数（2026-11-26 マウスC）。 */
+export function clampMouseDelta(
+  movementX: number,
+  movementY: number,
+): { x: number; y: number } {
+  const c = (v: number): number =>
+    Math.max(-MOUSE_DELTA_CLAMP_PX, Math.min(MOUSE_DELTA_CLAMP_PX, v));
+  return { x: c(movementX), y: c(movementY) };
+}
+
+/**
+ * 照準中の実効感度倍率（0702 #6）。照準中でなければ 1。
+ * スコープ付き武器の ADS 中は scopeSensMult、それ以外の ADS 中は adsSensMult。
+ */
+export function aimingSensMult(
+  s: Pick<FortniteSettings, "adsSensMult" | "scopeSensMult">,
+  aiming: boolean,
+  scoped: boolean,
+): number {
+  if (!aiming) return 1;
+  return scoped ? s.scopeSensMult : s.adsSensMult;
+}
+
+/**
+ * ダッシュのレベル入力を決める純粋関数（0702 #3。
+ * FortniteGame.tsx の入力組立が使う。プローブからも直接呼べる）。
+ *
+ * - 既定（両方オフ）：Shift 長押し中だけダッシュ。
+ * - sprintByDefault オン：既定でダッシュ。Shift（・パッド・タッチの
+ *   ダッシュ要求）を押している間だけ歩行になる。
+ * - toggleSprint オン：キーボードのダッシュキーはトグルになる。
+ *   toggleOn がトグル状態（FortniteGame.tsx の sprintToggleRef が
+ *   Shift の押下エッジで反転させる）。パッド・タッチのダッシュは
+ *   トグル対象外で、押している間だけダッシュ要求として扱う。
+ * - autoRun は常にダッシュ（1102 #12。オートランは「走り続ける」機能）。
+ *
+ * 戻り値はエンジンの input.sprint に入るレベル入力。
+ * isSprinting（fortniteEngine.ts）はこれを読むだけなので変更不要。
+ */
+export interface SprintInputState {
+  /** キーボードのダッシュキー（Shift）の押下状態。 */
+  shiftHeld: boolean;
+  /** トグル方式の現在の状態（true = ダッシュ要求オン）。 */
+  toggleOn: boolean;
+  /** オートラン（=キー）のトグル状態。 */
+  autoRun: boolean;
+  /** ゲームパッドのダッシュ（左スティック押し込み）の押下状態。 */
+  padSprint: boolean;
+  /** タッチの仮想ジョイスティックのダッシュ（大きく倒す）の状態。 */
+  touchSprint: boolean;
+}
+export function resolveSprintInput(
+  s: Pick<FortniteSettings, "sprintByDefault" | "toggleSprint">,
+  st: SprintInputState,
+): boolean {
+  // キーボードのダッシュ要求：トグル方式ならトグル状態、長押し方式なら押下状態。
+  const keyReq = s.toggleSprint ? st.toggleOn : st.shiftHeld;
+  // パッド・タッチは押している間だけのダッシュ要求（トグル対象外）。
+  const held = keyReq || st.padSprint || st.touchSprint;
+  // 常時ダッシュなら要求を反転する（押す＝歩行）。オートランは常にダッシュ。
+  return (s.sprintByDefault ? !held : held) || st.autoRun;
+}
 /** 音量スライダーの範囲（0..1）。 */
 export const VOL_MIN = 0;
 export const VOL_MAX = 1;
@@ -245,6 +453,12 @@ export function loadFortniteSettings(): FortniteSettings {
     toggleCrouch: false,
     toggleTargeting: false,
     markDangerWhenTargeting: true,
+    autoMaterialChange: true,
+    sprintByDefault: false,
+    toggleSprint: false,
+    autoConfirmEdits: false,
+    confirmEditOnRelease: false,
+    openDoorsAutomatically: true,
   };
   try {
     if (typeof localStorage === "undefined") return fallback;
@@ -274,6 +488,13 @@ export function loadFortniteSettings(): FortniteSettings {
         ADS_SENS_MIN,
         ADS_SENS_MAX,
       ),
+      scopeSensMult: clamp(
+        typeof p.scopeSensMult === "number" ? p.scopeSensMult : DEFAULT_FORTNITE_SETTINGS.scopeSensMult,
+        SCOPE_SENS_MIN,
+        SCOPE_SENS_MAX,
+      ),
+      // 旧セーブには無い項目なので、未定義なら既定オン（!== false）。
+      rawInput: p.rawInput !== false,
       invertX: p.invertX === true,
       invertY: p.invertY === true,
       volume,
@@ -284,6 +505,12 @@ export function loadFortniteSettings(): FortniteSettings {
       toggleCrouch: p.toggleCrouch === true,
       toggleTargeting: p.toggleTargeting === true,
       markDangerWhenTargeting: p.markDangerWhenTargeting !== false,
+      autoMaterialChange: p.autoMaterialChange !== false,
+      sprintByDefault: p.sprintByDefault === true,
+      toggleSprint: p.toggleSprint === true,
+      autoConfirmEdits: p.autoConfirmEdits === true,
+      confirmEditOnRelease: p.confirmEditOnRelease === true,
+      openDoorsAutomatically: p.openDoorsAutomatically !== false,
     };
   } catch {
     return fallback;
@@ -311,6 +538,12 @@ export function resetFortniteSettings(): FortniteSettings {
     toggleCrouch: false,
     toggleTargeting: false,
     markDangerWhenTargeting: true,
+    autoMaterialChange: true,
+    sprintByDefault: false,
+    toggleSprint: false,
+    autoConfirmEdits: false,
+    confirmEditOnRelease: false,
+    openDoorsAutomatically: true,
   };
   saveFortniteSettings(d);
   return d;

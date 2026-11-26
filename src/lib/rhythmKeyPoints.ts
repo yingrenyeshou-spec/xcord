@@ -320,6 +320,22 @@ export const RHYTHM_KEY_POINTS: Record<string, RhythmKeyPoint[]> = {
     { timeMs: 154800, label: "Slow it down 3" },
     { timeMs: 156750, label: "Fly 4" },
   ],
+  // 群青 (135 BPM): サビ「感じたままに描く/進む/全てを賭けて描く」各4個。
+  // ステップ 320, 374, 444, 496, 888, 948, 1010, 1068, 1616, 1676, 1736, 1792。
+  "yoasobi-gunjou": [
+    { timeMs: 39111, label: "感じたままに描く" },
+    { timeMs: 45111, label: "眠い空気纏う朝に" },
+    { timeMs: 52889, label: "好きなものを好きだと言う" },
+    { timeMs: 58667, label: "本当の自分" },
+    { timeMs: 102222, label: "感じたままに進む" },
+    { timeMs: 108889, label: "重いまぶた擦る夜に" },
+    { timeMs: 115778, label: "好きなことを続けること" },
+    { timeMs: 122222, label: "何枚でも ほら何枚でも" },
+    { timeMs: 183111, label: "全てを賭けて描く" },
+    { timeMs: 189778, label: "朝も夜も走り続け" },
+    { timeMs: 196444, label: "好きなものと向き合うこと" },
+    { timeMs: 202667, label: "もう今はあの日の透明な僕じゃない" },
+  ],
   // アイドル (166 BPM): 「まさに最強で無敵のアイドル」と「天才的なアイドル様」「一番星」「完全なアイ」「愛してる」(終盤の感情の頂点)。
   // ステップ 92, 604, 668, 800, 1112, 1308, 1557, 2098。
   "yoasobi-idol": [
@@ -332,6 +348,38 @@ export const RHYTHM_KEY_POINTS: Record<string, RhythmKeyPoint[]> = {
     { timeMs: 143584, label: "最強で無敵のアイドル 2" },
     { timeMs: 192470, label: "愛してる" },
   ],
+  // 夜に駆ける (130 BPM): サビ「騒がしい日々に笑えない君に」ほか各4個。ch2の201231はlv3（サビ2前半は静かなため）。
+  // ステップ 612, 660, 736, 788, 1600, 1712, 1764, 1804, 1822, 1880, 1940, 2040。
+  "yoasobi-yoru-ni-kakeru": [
+    { timeMs: 74308, label: "騒がしい日々に笑えない君に" },
+    { timeMs: 79846, label: "明けない夜に落ちてゆく前に" },
+    { timeMs: 88615, label: "忘れてしまいたくて閉じ込めた日々も" },
+    { timeMs: 94615, label: "怖くないよいつか日が昇るまで" },
+    { timeMs: 188308, label: "騒がしい日々に笑えなくなっていた" },
+    { timeMs: 201231, label: "明けない夜に零れた涙も" },
+    { timeMs: 207231, label: "変わらない日々に泣いていた僕を" },
+    { timeMs: 211846, label: "君は優しく終わりへと誘う" },
+    { timeMs: 213923, label: "沈むように溶けてゆくように" },
+    { timeMs: 220615, label: "忘れてしまいたくて閉じ込めた日々に" },
+    { timeMs: 227538, label: "涼しい風が空を泳ぐように今" },
+    { timeMs: 239077, label: "二人いま 夜に駆け出していく" },
+  ],
+  // 勇者 (208 BPM): サビ「同じ途を選んだ」ほか各4個。LRC行頭とオンセット強度で照合。
+  // ステップ 764, 814, 876, 1000, 2104, 2164, 2212, 2292, 2364, 2409, 2452, 2499。
+  "yoasobi-yuusha": [
+    { timeMs: 57404, label: "同じ途を選んだ" },
+    { timeMs: 61010, label: "いつの間にかどうして" },
+    { timeMs: 65481, label: "頬を伝う涙の理由をもっと" },
+    { timeMs: 74423, label: "きっと見つけられる" },
+    { timeMs: 154038, label: "知りたいんだ" },
+    { timeMs: 158365, label: "優しく微笑みかける" },
+    { timeMs: 161827, label: "君がいるから" },
+    { timeMs: 167596, label: "間奏の決め手" },
+    { timeMs: 172788, label: "新たな旅の始まりは" },
+    { timeMs: 176034, label: "君が守り抜いたこの地に" },
+    { timeMs: 179135, label: "芽吹いた命と共に" },
+    { timeMs: 182524, label: "芽吹いた命と共に 2" },
+  ],
   // Love 119 (99 BPM): タイトル「one-one-nine」(119番) と「save my life」「emergency love」。
   // ステップ 140, 432, 448, 753, 767, 783, 1025。
   "riize-love-119": [
@@ -342,6 +390,38 @@ export const RHYTHM_KEY_POINTS: Record<string, RhythmKeyPoint[]> = {
     { timeMs: 121061, label: "save my life 2" },
     { timeMs: 123485, label: "emergency love 2" },
     { timeMs: 160152, label: "save my life 3" },
+  ],
+  // Talk Saxy (89 BPM): サビ「Ra-pa-pa-pa, talk saxy」ほか各4個。LRC行頭とオンセット強度で照合。BPMは89で確定（Wikipedia・TuneBat・推定器89.1）。
+  // ステップ 278, 298, 320, 342, 656, 682, 714, 736, 938, 970, 992, 1012。
+  "riize-talk-saxy": [
+    { timeMs: 52247, label: "Ra-pa-pa-pa, talk saxy 1" },
+    { timeMs: 55618, label: "Ra-pa-pa-pa, talk saxy 2" },
+    { timeMs: 59326, label: "talk saxy 3" },
+    { timeMs: 63034, label: "talk saxy 4" },
+    { timeMs: 115955, label: "Ra-pa-pa-pa, talk saxy 5" },
+    { timeMs: 120337, label: "talk saxy 6" },
+    { timeMs: 125730, label: "talk saxy 7" },
+    { timeMs: 129438, label: "Get it straight to the point" },
+    { timeMs: 163483, label: "talk saxy 8" },
+    { timeMs: 168876, label: "talk saxy 9" },
+    { timeMs: 172584, label: "talk saxy 10" },
+    { timeMs: 175955, label: "Get it straight to the point 2" },
+  ],
+  // Insomnia (144 BPM): サビ「I stay up all night」ほか各4個。LRC行頭とオンセット強度で照合。BPMは144で確定（推定器143.9・グリッド集中度1.515x）。音源はMusicCoreライブ映像のため歓声が入る。
+  // ステップ 256, 308, 340, 372, 660, 712, 756, 786, 1420, 1464, 1497, 1532。
+  "riize-insomnia": [
+    { timeMs: 30000, label: "Bulpyeonhae nae chimdaega" },
+    { timeMs: 35417, label: "Jeo munteume wae bichi" },
+    { timeMs: 38750, label: "Wish I could leave it alone" },
+    { timeMs: 42083, label: "I'm addicted to you" },
+    { timeMs: 72083, label: "I stay up all night 1" },
+    { timeMs: 77500, label: "Stay up all night 1" },
+    { timeMs: 82083, label: "I stay up all night 2" },
+    { timeMs: 85208, label: "Till I see the sun" },
+    { timeMs: 151250, label: "Till I see the morning 2" },
+    { timeMs: 155833, label: "Stay up all night 2" },
+    { timeMs: 159271, label: "Stay up all night 3" },
+    { timeMs: 162917, label: "I stay up all night 3" },
   ],
   // BOSS (110 BPM): 「you better tell 'em who's the boss」と「i'm a boss」のスタッター。
   // ステップ 228, 258, 644, 675, 896, 912, 964, 1168。
@@ -365,6 +445,38 @@ export const RHYTHM_KEY_POINTS: Record<string, RhythmKeyPoint[]> = {
     { timeMs: 198115, label: "チャンカパーナ 5" },
     { timeMs: 212885, label: "チャンカパーナ 6" },
   ],
+  // 恋を知らない君へ (128 BPM): 歌詞ファイルなしのため密度でサビ推定（30s/70s/210s）。
+  // ステップ 208, 238, 293, 352, 591, 637, 762, 836, 1748, 1844, 1953, 1979。
+  "news-koi-wo-shiranai-kimi-e": [
+    { timeMs: 28125, label: "chA 恋を知らない君へ 1" },
+    { timeMs: 31641, label: "chA 恋を知らない君へ 2" },
+    { timeMs: 38086, label: "chA 恋を知らない君へ 3" },
+    { timeMs: 45000, label: "chA 恋を知らない君へ 4" },
+    { timeMs: 73008, label: "chB 恋を知らない君へ 1" },
+    { timeMs: 78398, label: "chB 恋を知らない君へ 2" },
+    { timeMs: 93047, label: "chB 恋を知らない君へ 3" },
+    { timeMs: 101719, label: "chB 恋を知らない君へ 4" },
+    { timeMs: 208594, label: "chC 恋を知らない君へ 1" },
+    { timeMs: 219844, label: "chC 恋を知らない君へ 2" },
+    { timeMs: 232617, label: "chC 恋を知らない君へ 3" },
+    { timeMs: 235664, label: "chC 恋を知らない君へ 4" },
+  ],
+  // EMMA (131 BPM): 歌詞ファイルなしのため密度でサビ推定（50s/120s/180s）。
+  // ステップ 432, 464, 508, 552, 1014, 1060, 1120, 1168, 1508, 1580, 1616, 1648。
+  "news-emma": [
+    { timeMs: 53130, label: "chA EMMA 1" },
+    { timeMs: 56794, label: "chA EMMA 2" },
+    { timeMs: 61832, label: "chA EMMA 3" },
+    { timeMs: 66870, label: "chA EMMA 4" },
+    { timeMs: 119771, label: "chB EMMA 1" },
+    { timeMs: 125038, label: "chB EMMA 2" },
+    { timeMs: 131908, label: "chB EMMA 3" },
+    { timeMs: 137405, label: "chB EMMA 4" },
+    { timeMs: 176336, label: "chC EMMA 1" },
+    { timeMs: 184580, label: "chC EMMA 2" },
+    { timeMs: 188702, label: "chC EMMA 3" },
+    { timeMs: 192366, label: "chC EMMA 4" },
+  ],
   // WanteD! WanteD! (160 BPM): 「wow, wanted! wanted!」。4サビ×2回。
   // ステップ 160, 222, 800, 860, 1590, 1652, 1976, 2036。
   "mrs-green-apple-wanted-wanted": [
@@ -376,6 +488,58 @@ export const RHYTHM_KEY_POINTS: Record<string, RhythmKeyPoint[]> = {
     { timeMs: 157875, label: "wow, wanted! wanted! 6" },
     { timeMs: 188250, label: "wow, wanted! wanted! 7" },
     { timeMs: 193875, label: "wow, wanted! wanted! 8" },
+  ],
+  // 青と夏 (185 BPM, offset 2411ms): 各サビのフレーズ頭の強いアクセント (レベル7)。
+  // サビ1 (LRC 45.23s〜): 「傷つき疲れる」「次の恋の行方はどこだ」「映画じゃない」。
+  // サビ2 (122.84s〜)、サビ3 (190.59s〜)。ステップ 564, 604, 652, 696 / 1556, 1600, 1696, 1716 / 2452, 2460, 2676, 2700。
+  "mrs-green-apple-ao-to-natsu": [
+    { timeMs: 48324, label: "ch1 傷つき疲れる 1" },
+    { timeMs: 51568, label: "ch1 次の恋の行方はどこだ 2" },
+    { timeMs: 55459, label: "ch1 映画じゃない 3" },
+    { timeMs: 59027, label: "ch1 映画じゃない 4" },
+    { timeMs: 128757, label: "ch2 もう待ち疲れた 1" },
+    { timeMs: 132324, label: "ch2 本気になればなるほど辛い 2" },
+    { timeMs: 140108, label: "ch2 平和じゃない 私の恋だ 3" },
+    { timeMs: 141730, label: "ch2 平和じゃない 私の恋だ 4" },
+    { timeMs: 201405, label: "ch3 映画じゃない 愛しい日々だ 1" },
+    { timeMs: 202054, label: "ch3 映画じゃない 愛しい日々だ 2" },
+    { timeMs: 219568, label: "ch3 まだまだ終われないこの夏は 3" },
+    { timeMs: 221514, label: "ch3 映画じゃない 君らの番だ 4" },
+  ],
+  // インフェルノ (185 BPM, offset 413ms): 各サビのフレーズ頭の強いアクセント (レベル6-7)。
+  // サビ1 (LRC 55.05s〜): 「永遠は無いんだと」「輝けばいつかは光も絶える」「命の火が消えるその日まで」。
+  // サビ2 (122.35s〜)、サビ3 (174.08s〜)。ステップ 700, 760, 816, 824 / 1472, 1592, 1600, 1656 / 2240, 2256, 2280, 2284。
+  // BPM は 92 (半分テンポの推定ミス) から 185 に修正済み (BEMANIWiki 等で確認)。
+  "mrs-green-apple-inferno": [
+    { timeMs: 59351, label: "ch1 それもまたイイねと笑ってみる 1" },
+    { timeMs: 64216, label: "ch1 輝けばいつかは光も絶える 2" },
+    { timeMs: 68757, label: "ch1 命の火が消えるその日まで 3" },
+    { timeMs: 69405, label: "ch1 命の火が消えるその日まで 4" },
+    { timeMs: 121946, label: "ch2 永遠は無いんだと 1" },
+    { timeMs: 131676, label: "ch2 風船もいつかは萎むか割れる 2" },
+    { timeMs: 132324, label: "ch2 風船もいつかは萎むか割れる 3" },
+    { timeMs: 136865, label: "ch2 命の泉を護り続けて 4" },
+    { timeMs: 184216, label: "ch3 命の火が消えるその日まで 1" },
+    { timeMs: 185514, label: "ch3 命の火が消えるその日まで 2" },
+    { timeMs: 187459, label: "ch3 命の火が消えるその日まで 3" },
+    { timeMs: 187784, label: "ch3 命の火が消えるその日まで 4" },
+  ],
+  // ライラック (150 BPM, offset 330ms): 各サビ区間の強いアクセント (レベル5-7)。
+  // 同期歌詞が無いためサビ位置はオンセット密度＋楽曲構成から推定 (55-85s / 130-160s / 200-230s)。
+  // ステップ 560, 596, 688, 772 / 1356, 1376, 1516, 1568 / 2184, 2208, 2224, 2256。
+  "mrs-green-apple-lilac": [
+    { timeMs: 59200, label: "chA ライラック 1" },
+    { timeMs: 62800, label: "chA ライラック 2" },
+    { timeMs: 72000, label: "chA ライラック 3" },
+    { timeMs: 80400, label: "chA ライラック 4" },
+    { timeMs: 138800, label: "chB ライラック 1" },
+    { timeMs: 140800, label: "chB ライラック 2" },
+    { timeMs: 154800, label: "chB ライラック 3" },
+    { timeMs: 160000, label: "chB ライラック 4" },
+    { timeMs: 221600, label: "chC ライラック 1" },
+    { timeMs: 224000, label: "chC ライラック 2" },
+    { timeMs: 225600, label: "chC ライラック 3" },
+    { timeMs: 228800, label: "chC ライラック 4" },
   ],
   // 怪獣の花唄 (150 BPM): 「騒げ怪獣の歌」と「歌う怪獣の歌」。タイトルフレーズ。
   // ステップ 357, 485, 869, 996, 1381, 1510。
@@ -389,7 +553,39 @@ export const RHYTHM_KEY_POINTS: Record<string, RhythmKeyPoint[]> = {
   ],
   // SHOOTING STAR (163 BPM): 「all these shooting stars」「make a wish」「i'm lookin' so lavish」。
   // ステップ 408, 437, 667, 1176, 1208, 1433。
-  "xg-shooting-star": [
+  // WOKE UP (147 BPM): 歌詞ファイルなしのため密度でサビ推定（30s/55s/135s）。BPMは147で確定（Rekordbox 147・低域キック自己相関ピーク0.43s・102msグリッド。EasySongの73は半テンポ読み）。
+  // ステップ 197, 255, 307, 339, 467, 499, 551, 583, 1236, 1272, 1308, 1364。
+  "xg-woke-up": [
+    { timeMs: 23367, label: "chA WOKE UP 1" },
+    { timeMs: 29286, label: "chA WOKE UP 2" },
+    { timeMs: 34592, label: "chA WOKE UP 3" },
+    { timeMs: 37857, label: "chA WOKE UP 4" },
+    { timeMs: 50918, label: "chB WOKE UP 1" },
+    { timeMs: 54184, label: "chB WOKE UP 2" },
+    { timeMs: 59490, label: "chB WOKE UP 3" },
+    { timeMs: 62755, label: "chB WOKE UP 4" },
+    { timeMs: 129388, label: "chC WOKE UP 1" },
+    { timeMs: 133061, label: "chC WOKE UP 2" },
+    { timeMs: 136735, label: "chC WOKE UP 3" },
+    { timeMs: 142449, label: "chC WOKE UP 4" },
+  ],
+  // LEFT RIGHT (100 BPM): サビ「Left right get it on the floor」「Want your body swervin'」ほか各4個。LRC行頭とオンセット強度で照合。BPMは100で確定（キック自己相関ピーク0.604s・推定器99.9。150は三連符ハットの影響による誤判定のため訂正）。
+  // ステップ 103, 128, 175, 196, 303, 328, 348, 380, 1080, 1114, 1160, 1181。
+  "xg-left-right": [
+    { timeMs: 20250, label: "Left right get it on the floor" },
+    { timeMs: 24000, label: "Left right get in my zone ha" },
+    { timeMs: 31050, label: "Want no drama queen" },
+    { timeMs: 34200, label: "Left right everywhere we go" },
+    { timeMs: 50250, label: "Want your body swervin' left right left right" },
+    { timeMs: 54000, label: "I want your body movin' left right left right" },
+    { timeMs: 57000, label: "Beating up and down spinnin' round and round" },
+    { timeMs: 61800, label: "Burning on the ground" },
+    { timeMs: 166800, label: "Want your body swervin' left right left right 2" },
+    { timeMs: 171900, label: "You keep me up my heart is" },
+    { timeMs: 178800, label: "Burning on the ground 2" },
+    { timeMs: 181950, label: "Can't nobody stop it that's right that's right" },
+  ],
+    "xg-shooting-star": [
     { timeMs: 40491, label: "shooting stars 1" },
     { timeMs: 43160, label: "make a wish 1" },
     { timeMs: 64325, label: "lavish 1" },
@@ -480,6 +676,38 @@ export const RHYTHM_KEY_POINTS: Record<string, RhythmKeyPoint[]> = {
     { timeMs: 143400, label: "Ba-boom, boom, back 3" },
     { timeMs: 160500, label: "We never go back 3" },
   ],
+  // Mainstream (100 BPM): 歌詞ファイルなしのため密度でサビ推定（80s/130s/170s）。
+  // ステップ 500, 540, 566, 592, 835, 864, 896, 922, 1100, 1120, 1184, 1222。
+  "befirst-mainstream": [
+    { timeMs: 79800, label: "chA Mainstream 1" },
+    { timeMs: 85800, label: "chA Mainstream 2" },
+    { timeMs: 89700, label: "chA Mainstream 3" },
+    { timeMs: 93600, label: "chA Mainstream 4" },
+    { timeMs: 130050, label: "chB Mainstream 1" },
+    { timeMs: 134400, label: "chB Mainstream 2" },
+    { timeMs: 139200, label: "chB Mainstream 3" },
+    { timeMs: 143100, label: "chB Mainstream 4" },
+    { timeMs: 169800, label: "chC Mainstream 1" },
+    { timeMs: 172800, label: "chC Mainstream 2" },
+    { timeMs: 182400, label: "chC Mainstream 3" },
+    { timeMs: 188100, label: "chC Mainstream 4" },
+  ],
+  // Smile Again (108 BPM): 歌詞ファイルなしのため密度でサビ推定（55s/125s/165s）。
+  // ステップ 352, 380, 416, 480, 848, 876, 912, 968, 1168, 1196, 1232, 1260。
+  "befirst-smile-again": [
+    { timeMs: 53333, label: "chA Smile Again 1" },
+    { timeMs: 57222, label: "chA Smile Again 2" },
+    { timeMs: 62222, label: "chA Smile Again 3" },
+    { timeMs: 71111, label: "chA Smile Again 4" },
+    { timeMs: 122222, label: "chB Smile Again 1" },
+    { timeMs: 126111, label: "chB Smile Again 2" },
+    { timeMs: 131111, label: "chB Smile Again 3" },
+    { timeMs: 138889, label: "chB Smile Again 4" },
+    { timeMs: 166667, label: "chC Smile Again 1" },
+    { timeMs: 170556, label: "chC Smile Again 2" },
+    { timeMs: 175556, label: "chC Smile Again 3" },
+    { timeMs: 179444, label: "chC Smile Again 4" },
+  ],
   // Slidin (150 BPM): 「Slidin', 行こ outside, baby」と「捕まえてみて stars ain't waiting」。オフセット未設定 (0) だが実測でグリッドに一致。
   // ステップ 606, 644, 1118, 1152, 1372, 1412。
   "hana-slidin": [
@@ -499,6 +727,22 @@ export const RHYTHM_KEY_POINTS: Record<string, RhythmKeyPoint[]> = {
     { timeMs: 85529, label: "OVER OVER OVERDRIVE 3" },
     { timeMs: 97500, label: "my heart 쿵쿵 쿵 2" },
     { timeMs: 132115, label: "my heart 쿵쿵 쿵 3" },
+  ],
+  // はじめまして (113 BPM): 歌詞ファイルなしのため密度でサビ推定（70s/110s/140s）。BPMは113で確定（推定器113.0・キック自己相関ピーク0.534s）。
+  // ステップ 487, 519, 542, 575, 791, 836, 864, 904, 1020, 1082, 1128, 1152。
+  "tws-hajimemashite": [
+    { timeMs: 68894, label: "chA はじめまして 1" },
+    { timeMs: 73142, label: "chA はじめまして 2" },
+    { timeMs: 76195, label: "chA はじめまして 3" },
+    { timeMs: 80575, label: "chA はじめまして 4" },
+    { timeMs: 109248, label: "chB はじめまして 1" },
+    { timeMs: 115221, label: "chB はじめまして 2" },
+    { timeMs: 118938, label: "chB はじめまして 3" },
+    { timeMs: 124248, label: "chB はじめまして 4" },
+    { timeMs: 139646, label: "chC はじめまして 1" },
+    { timeMs: 147876, label: "chC はじめまして 2" },
+    { timeMs: 153982, label: "chC はじめまして 3" },
+    { timeMs: 157168, label: "chC はじめまして 4" },
   ],
   // Under My Skin (A2O) (100 BPM): 「I've got you under my skin」と「you know you've got it」。
   // ステップ 196, 255, 580, 636, 1156, 1215。
@@ -1031,6 +1275,38 @@ export const RHYTHM_KEY_POINTS: Record<string, RhythmKeyPoint[]> = {
     { timeMs: 160385, label: "너만 보여 여기에 3" },
     { timeMs: 169904, label: "너만 보여 여기에 4" },
   ],
+  // Crazy Form (79 BPM): 歌詞ファイルなしのため密度でサビ推定（25s/65s/125s）。BPMは79で確定（キック自己相関ピーク0.766s・推定器79.4）。
+  // ステップ 77, 116, 137, 165, 286, 311, 338, 371, 626, 646, 666, 683。
+  "ateez-crazy-form": [
+    { timeMs: 20696, label: "chA Crazy Form 1" },
+    { timeMs: 28101, label: "chA Crazy Form 2" },
+    { timeMs: 32089, label: "chA Crazy Form 3" },
+    { timeMs: 37405, label: "chA Crazy Form 4" },
+    { timeMs: 60380, label: "chB Crazy Form 1" },
+    { timeMs: 65127, label: "chB Crazy Form 2" },
+    { timeMs: 70253, label: "chB Crazy Form 3" },
+    { timeMs: 76519, label: "chB Crazy Form 4" },
+    { timeMs: 124937, label: "chC Crazy Form 1" },
+    { timeMs: 128734, label: "chC Crazy Form 2" },
+    { timeMs: 132532, label: "chC Crazy Form 3" },
+    { timeMs: 135759, label: "chC Crazy Form 4" },
+  ],
+  // WORK (100 BPM): 歌詞ファイルなしのため密度でサビ推定（52s/80s/110s）。BPMは100で確定（キック自己相関ピーク0.604s・DJアプリ100・Shazam 100。200は8分ハット/ベースの影響による誤判定のため訂正）。音源はMusicCoreライブ映像のため歓声が入る。
+  // ステップ 306, 328, 348, 392, 472, 492, 578, 600, 706, 728, 748, 780。
+  "ateez-work": [
+    { timeMs: 50700, label: "chA WORK 1" },
+    { timeMs: 54000, label: "chA WORK 2" },
+    { timeMs: 57000, label: "chA WORK 3" },
+    { timeMs: 63600, label: "chA WORK 4" },
+    { timeMs: 75600, label: "chB WORK 1" },
+    { timeMs: 78600, label: "chB WORK 2" },
+    { timeMs: 91500, label: "chB WORK 3" },
+    { timeMs: 94800, label: "chB WORK 4" },
+    { timeMs: 110700, label: "chC WORK 1" },
+    { timeMs: 114000, label: "chC WORK 2" },
+    { timeMs: 117000, label: "chC WORK 3" },
+    { timeMs: 121800, label: "chC WORK 4" },
+  ],
   // シンデレラ (135 BPM): 「いいの いいの」と「ねぇ そうだよね？」。サビの繰り返しフレーズ。
   // ステップ 438, 570, 698, 1078, 1338, 1920。
   "mrs-green-apple-cinderella": [
@@ -1061,6 +1337,22 @@ export const RHYTHM_KEY_POINTS: Record<string, RhythmKeyPoint[]> = {
     { timeMs: 124699, label: "Dorodarake demo 3" },
     { timeMs: 138434, label: "Saita hana 4" },
     { timeMs: 140422, label: "Dorodarake demo 4" },
+  ],
+  // Blue Jeans (74 BPM): サビ「Blue jeans, furui suniikaa」ほか各4個。LRC行頭とオンセット強度で照合。BPMは74で確定（推定器73.5・キック自己相関ピーク0.813s。148は拍のピークなし）。offsetは100ms（グリッド走査は無信号1.032xのためfirstBeatを採用）。
+  // ステップ 226, 248, 280, 296, 495, 522, 543, 560, 765, 788, 808, 831。
+  "hana-blue-jeans": [
+    { timeMs: 52297, label: "Blue jeans, furui suniikaa 1" },
+    { timeMs: 56757, label: "Shin ya ichiji, blue jeans 1" },
+    { timeMs: 63243, label: "Kirei hina hitoda, blue jeans 1" },
+    { timeMs: 66486, label: "Kirei hina hitoda, blue jeans 2" },
+    { timeMs: 106824, label: "Blue jeans, furui suniikaa 2" },
+    { timeMs: 112297, label: "Odoru kimi, blue jeans 1" },
+    { timeMs: 116554, label: "Odoru kimi, blue jeans 2" },
+    { timeMs: 120000, label: "Tsugi itsu aeru? Blue jeans 1" },
+    { timeMs: 161554, label: "Kirei hina hitoda, blue jeans 3" },
+    { timeMs: 166216, label: "Odoru kimi, blue jeans 3" },
+    { timeMs: 170270, label: "Odoru kimi, blue jeans 4" },
+    { timeMs: 174932, label: "Tsugi itsu aeru? Blue jeans 2" },
   ],
   // DEPENDS (111 BPM): タイトルをスペルする「D-E-P-E-N-D-S」と「I might call you might call my ex」「Oh damn I got you in distress」。
   // ステップ 272, 288, 302, 656, 670, 686, 1057, 1070。
@@ -3053,6 +3345,25 @@ export const RHYTHM_KEY_POINTS: Record<string, RhythmKeyPoint[]> = {
     { timeMs: 28125, label: "I'm not cute anymore (uh-uh) 1" },
     { timeMs: 61875, label: "I got Suede on my vinyl, 나의  2" },
     { timeMs: 67500, label: "I'm not cute anymore (uh-uh) 2" },
+  ],
+  // NOT CUTE ANYMORE (Meme ver.) (158.4 BPM): メイン区間 (7.7-17.7s) の強いキック12発 (2拍ごと)。
+  // LRCなしのため歌詞ラベルではなく構造ラベル。低域フラックス実測で 12 発のキックが
+  // audio 8.754/9.520/10.263/11.029/11.773/12.539/13.305/14.048/14.814/15.581/16.324/17.090s
+  // にあることを確認し、158.4 BPM グリッドの step 48/56/64/72/80/88/96/104/112/120/128/136
+  // (chart 時刻) に合わせた。全ステップのオンセットレベル 4-7 で全難易度にノーツあり。
+  "not-cute-anymore-meme-ver": [
+    { timeMs: 7576, label: "main kick 1" },
+    { timeMs: 8333, label: "main kick 2" },
+    { timeMs: 9091, label: "main kick 3" },
+    { timeMs: 9848, label: "main kick 4" },
+    { timeMs: 10606, label: "main kick 5" },
+    { timeMs: 11364, label: "main kick 6" },
+    { timeMs: 12121, label: "main kick 7" },
+    { timeMs: 12879, label: "main kick 8" },
+    { timeMs: 13636, label: "main kick 9" },
+    { timeMs: 14394, label: "main kick 10" },
+    { timeMs: 15152, label: "main kick 11" },
+    { timeMs: 15909, label: "main kick 12" },
   ],
   // Secret Quest (Inst.) (142 BPM): LRCなし。サビ頭 (chorus@105.5s) の4拍を実測で特定。
   // ステップ 948, 950, 954, 958。

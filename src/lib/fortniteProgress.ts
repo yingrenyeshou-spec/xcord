@@ -3,16 +3,15 @@
 // applyMatchResult は試合終了時に 1回だけ呼ぶこと（FortniteGame.tsx の
 // endToResult 内、resultSavedRef ガードの内側）。この関数内で
 // addBattlePassXP・applyMatchToQuests・addVCoins を呼び、二重付与を防ぐ。
-// 宝箱の報酬（XP +10・Vコイン +5/個）も stats.chestsOpened からここで
+// 宝箱の報酬（XP 1,000・Vコイン +5/個）も stats.chestsOpened からここで
 // まとめて付与する（2302 #8）。戻り値の breakdown は結果画面の XP 内訳用。
 //
-//
-// 基本 20 ＋ キル数 × 10
-// ＋ 順位ボーナス（1位 50／10位以内 25／25位以内 10）
-// ＋ 生存ボーナス floor(min(survivalTime, 180) / 60) × 5
-//
-// 基本 10 ＋ キル数 × 2 ＋（勝利なら 40／10位以内なら 20）
-// 勝利時は順位ボーナス・Vコインボーナスとも勝利側が優先される。
+// 0902 #8 XPスケール（本家 1レベル＝80,000 XP に近づけた配分）。
+// 基本 4,000 ＋ キル数 × 2,000
+// ＋ 順位ボーナス（1位 12,000／10位以内 6,000／25位以内 3,000）
+// ＋ 生存ボーナス floor(min(survivalTime, 180) / 60) × 1,000
+// 1試合あたり約 4,000〜29,000 XP（＝約 1/20〜1/3 レベル）。
+// ウィークリークエスト1件＝20,000 XP（＝1/4 レベル。本家値）。
 
 import {
 addBattlePassXP,
@@ -23,6 +22,8 @@ type BattlePassReward,
 import { applyMatchToQuests, type QuestDef} from "./fortniteQuests";
 import { addVCoins} from "./fortniteCurrency";
 import { CHEST_VCOINS, CHEST_XP } from "./fortniteEngine";
+/** 裏技 F2（Team C）：隠し宝箱の Vコイン報酬額。 */
+import { SECRET_CHEST_VCOINS } from "./fortniteSecrets";
 
 export interface MatchStats {
 won: boolean;
@@ -33,15 +34,17 @@ survivalTime: number;
 distanceTraveled: number;
 /** 開封した宝箱の数（報酬計算用。未指定は 0）。 */
 chestsOpened?: number;
+/** 開封した隠し宝箱の数（裏技 F2。未指定は 0。1試合1個まで）。 */
+secretChestsOpened?: number;
 }
 
 /** XP の内訳（2302 #8：本家の MATCH RECAP は獲得 XP を発生源別に分けて表示する）。 */
 export interface XpBreakdown {
-/** 試合：基本 20 ＋ 順位ボーナス。 */
+/** 試合：基本 4,000 ＋ 順位ボーナス。 */
 match: number;
-/** 戦闘：キル数 × 10。 */
+/** 戦闘：キル数 × 2,000。 */
 combat: number;
-/** 生存：floor(min(生存時間, 180) / 60) × 5。 */
+/** 生存：floor(min(生存時間, 180) / 60) × 1,000。 */
 survival: number;
 /** 宝箱：開封 1個あたり CHEST_XP。 */
 chests: number;
@@ -57,16 +60,18 @@ vcoins: number;
 tierUps: number;
 newRewards: BattlePassReward[];
 completedQuests: QuestDef[];
+/** 隠し宝箱を見つけたか（裏技 F2。結果画面で表示する）。 */
+secretChestFound?: boolean;
 /** XP の内訳（2302 #8）。 */
 breakdown: XpBreakdown;
 }
 
-/** 順位ボーナス（1位 50／10位以内 25／25位以内 10／それ以外 0）。 */
+/** 順位ボーナス（0902 #8：1位 12,000／10位以内 6,000／25位以内 3,000／それ以外 0）。 */
 export function calcPlacementBonus(placement: number): number {
 if (placement <= 0) return 0;
-if (placement === 1) return 50;
-if (placement <= 10) return 25;
-if (placement <= 25) return 10;
+if (placement === 1) return 12000;
+if (placement <= 10) return 6000;
+if (placement <= 25) return 3000;
 return 0;
 }
 
@@ -85,9 +90,9 @@ export function calcMatchXPBreakdown(stats: MatchStats): {
 } {
 const kills = Math.max(0, Math.floor(stats.kills));
 const survival = Math.max(0, stats.survivalTime);
-const survivalBonus = Math.floor(Math.min(survival, 180) / 60) * 5;
-const match = 20 + calcPlacementBonus(stats.placement);
-const combat = kills * 10;
+const survivalBonus = Math.floor(Math.min(survival, 180) / 60) * 1000;
+const match = 4000 + calcPlacementBonus(stats.placement);
+const combat = kills * 2000;
 return { match, combat, survival: survivalBonus, total: match + combat + survivalBonus };
 }
 
@@ -101,7 +106,7 @@ return 10 + kills * 2 + bonus;
 /**
 * 試合終了時の報酬をまとめて付与する。試合終了時に 1回だけ呼ぶこと。
 * XP→バトルパス、クエスト進捗、Vコインをこの中で一度だけ加算する。
-* 宝箱の報酬（XP +10・Vコイン +5/個）もここでまとめて付与する
+* 宝箱の報酬（XP 1,000・Vコイン +5/個）もここでまとめて付与する
 * （stats.chestsOpened。従来は FortniteGame.tsx 側で別途加算していた
 * が、二重計上を防ぐためここに集約した。2302 #8）。
 * クエスト報酬の XP は applyMatchToQuests 内の自動付与で加算される
@@ -112,7 +117,10 @@ const bd = calcMatchXPBreakdown(stats);
 const chestsOpened = Math.max(0, Math.floor(stats.chestsOpened ?? 0));
 const chestXp = chestsOpened * CHEST_XP;
 const chestVcoins = chestsOpened * CHEST_VCOINS;
-const vcoins = calcMatchVCoins(stats) + chestVcoins;
+// 裏技 F2：隠し宝箱は1個あたり Vコイン+100（1試合1個まで）。
+const secretOpened = Math.max(0, Math.floor(stats.secretChestsOpened ?? 0));
+const secretVcoins = secretOpened * SECRET_CHEST_VCOINS;
+const vcoins = calcMatchVCoins(stats) + chestVcoins + secretVcoins;
 const beforeTier = getBattlePassProgress().tier;
 const completedQuests = applyMatchToQuests({
 kills: stats.kills,
@@ -151,6 +159,7 @@ vcoins,
 tierUps: Math.max(0, bp.tier - beforeTier),
 newRewards,
 completedQuests,
+secretChestFound: secretOpened > 0,
 breakdown,
 };
 }

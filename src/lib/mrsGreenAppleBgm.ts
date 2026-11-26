@@ -46,4 +46,7 @@ export const MRS_GREEN_APPLE_SONGS: IllitSong[] = [
   s("mrs-green-apple-cinderella", "シンデレラ", "POPS", 2026, "E major (推定)", 135, 275, "/mrs-green-apple-audio/cinderella.opus.b64", "/mrs-green-apple-audio/cinderella.jpg", 2),
   s("mrs-green-apple-wanted-wanted", "WanteD! WanteD!", "ENSEMBLE", 2018, "A minor (推定)", 160, 217, "/mrs-green-apple-audio/wanted-wanted.opus.b64", "/mrs-green-apple-audio/wanted-wanted.jpg"),
   s("mrs-green-apple-dance-hall", "ダンスホール", "Unity", 2022, "D major (推定)", 110, 203, "/mrs-green-apple-audio/dance-hall.opus.b64", "/mrs-green-apple-audio/dance-hall.jpg"),
+  s("mrs-green-apple-ao-to-natsu", "青と夏", "青と夏", 2018, "E major (推定)", 185, 273, "/mrs-green-apple-audio/ao-to-natsu.opus.b64", "/mrs-green-apple-audio/ao-to-natsu.jpg", 2),
+  s("mrs-green-apple-inferno", "インフェルノ", "インフェルノ", 2019, "E major (推定)", 185, 221, "/mrs-green-apple-audio/inferno.opus.b64", "/mrs-green-apple-audio/inferno.jpg", 1),
+  s("mrs-green-apple-lilac", "ライラック", "ライラック", 2024, "Bb major (推定)", 150, 288, "/mrs-green-apple-audio/lilac.opus.b64", "/mrs-green-apple-audio/lilac.jpg", 2),
 ];
