@@ -7287,7 +7287,7 @@ export default function MarioBros3() {
                 title="アイテム庫 (Cキーで使う)"
               >
                 📦{hud.stock === "mushroom" ? "🍄" : hud.stock === "fire" ? "🌸" : "🍂"}
-                <span className="text-[10px]">Cキー</span>
+                <span className="text-xs">Cキー</span>
               </span>
             )}
           </div>
@@ -7363,7 +7363,7 @@ export default function MarioBros3() {
                   スーパーマリオブラザーズ3風
                 </h2>
                 <p className="text-sm text-white/85">
-                  8ワールド・全{MARIO3_LEVELS.length}ステージを駆け抜けよう！敵を踏んで、コインを集めて、ゴールボックスを目指せ。とりでではブンブンを倒そう！
+                  6ワールド・全{MARIO3_LEVELS.length}ステージを駆け抜けよう！敵を踏んで、コインを集めて、ゴールボックスを目指せ。とりでではブンブンを倒そう！
                 </p>
                 {/* スタートボタン (スクロールなしで見えるよう、タイトルの直下に置く) */}
                 <div className="flex flex-wrap items-center justify-center gap-2">
@@ -7410,7 +7410,7 @@ export default function MarioBros3() {
                         }}
                         className={`relative rounded-lg px-2.5 py-1 text-xs font-bold ${
                           startStage === i
-                            ? "bg-yellow-400 text-black"
+                            ? "bg-yellow-400 text-black ring-2 ring-white ring-2 ring-white"
                             : "bg-white/15 hover:bg-white/25"
                         }`}
                       >
@@ -7418,7 +7418,7 @@ export default function MarioBros3() {
                         {lv.id.endsWith("-F") && " 🏰"}
                         {cleared.includes(lv.id) && (
                           <span
-                            className="absolute -right-1.5 -top-1.5 flex h-4 w-4 items-center justify-center rounded-full bg-green-500 text-[10px] font-black text-white"
+                            className="absolute -right-1.5 -top-1.5 flex h-4 w-4 items-center justify-center rounded-full bg-green-500 text-xs font-black text-white"
                             title="クリア済み"
                           >
                             ✓
@@ -7428,7 +7428,7 @@ export default function MarioBros3() {
                     ) : null,
                   )}
                 </div>
-                <p className="text-xs text-white/60">
+                <p className="text-xs text-white/75">
                   {cleared.length > 0
                     ? `クリア済み: ${cleared.join("・")} (${cleared.length}/${MARIO3_LEVELS.length})`
                     : "まだクリアしたステージはありません"}
@@ -7463,7 +7463,7 @@ export default function MarioBros3() {
                         blurButton(e);
                       }}
                       className={`rounded-full px-3 py-1 text-xs font-bold disabled:opacity-40 ${
-                        titleBgm === t ? "bg-yellow-400 text-black" : "bg-white/15 text-white hover:bg-white/25"
+                        titleBgm === t ? "bg-yellow-400 text-black ring-2 ring-white ring-2 ring-white" : "bg-white/15 text-white hover:bg-white/25"
                       }`}
                     >
                       {label}
@@ -7482,7 +7482,7 @@ export default function MarioBros3() {
                     </button>
                   )}
                 </div>
-                <p className="text-[11px] text-white/55">♪ 音が出ないときは、上の「🔊 音オン」ボタンが「🔇 音オフ」になっていないか確認してね</p>
+                <p className="text-xs text-white/75">♪ 音が出ないときは、上の「🔊 音オン」ボタンが「🔇 音オフ」になっていないか確認してね</p>
                 <p className="text-xs leading-relaxed text-white/70">
                   ←→ / A D: 移動　Space / W / ↑: ジャンプ（長押しで高くジャンプ）
                   <br />
@@ -7492,7 +7492,7 @@ export default function MarioBros3() {
                   <br />
                   キノコを取ると大きくなって1回だけ耐えられるよ。タヌキで最高速ダッシュするとPメーターがたまって飛行できるよ。ワープ土管に入ると別のワールドへ行けるよ。
                 </p>
-                <p className="text-[11px] text-white/45">※ファンメイドのオリジナル描画ゲームです</p>
+                <p className="text-xs text-white/70">※ファンメイドのオリジナル描画ゲームです</p>
                   </div>
                 </details>
               </div>
@@ -7543,7 +7543,7 @@ export default function MarioBros3() {
                 >
                   {muted ? "🔇 音オフ" : "🔊 音オン"}
                 </button>
-                <p className="text-xs text-white/60">Pキーでも再開できます</p>
+                <p className="text-xs text-white/75">Pキーでも再開できます</p>
               </div>
             </div>
           )}
@@ -7624,7 +7624,7 @@ export default function MarioBros3() {
                   タイトルへ
                 </button>
               </div>
-              <p className="text-xs text-white/60">
+              <p className="text-xs text-white/75">
                 コンティニュー: ワールド {parseInt(MARIO3_LEVELS[gameOverStage].id.split("-")[0], 10) || 1}-1 から再開 (スコア引き継ぎ)
               </p>
             </div>
@@ -7646,7 +7646,7 @@ export default function MarioBros3() {
           </div>
         </div>
 
-        <p className="mt-2 text-center text-xs leading-relaxed text-white/60">
+        <p className="mt-2 text-center text-xs leading-relaxed text-white/75">
           ←→ / A D: 移動　Space / W / ↑: ジャンプ（長押しで高く）　X / Shift: ダッシュ（Bボタン）　X: 火の玉　C: アイテム庫を使う　↓: 土管
           <br />
           ゴールボックスに触れるとカード（🍄🌸⭐）がもらえるよ。3枚そろえると残機ボーナス！タヌキマリオはダッシュボタンでしっぽ攻撃、落下中にジャンプでゆっくり落ちるよ。タヌキで最高速ダッシュするとPメーターがたまり、満タンでジャンプすると飛行できるよ。パワーアップを取るとアイテム庫（Cキー）にしまえるよ。とりでではブンブンを3回踏もう。

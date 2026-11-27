@@ -8,7 +8,7 @@ import { useSession } from "next-auth/react";
 import {
   Hash, Send, Plus, Users, Volume2, Mic, MicOff, Video, VideoOff, PhoneOff, Headphones, Lock,
   Trash2, UserPlus, Settings, Smile, MoreVertical, Pin, Pencil, Search, X, ScreenShare, ScreenShareOff, FolderPlus, UserMinus, CornerUpLeft,
-  Clock, Ban, ExternalLink, MessageCircle, ShieldCheck, ChevronDown, Copy, ChevronLeft, ChevronUp, LogOut, Link2, Mail, Bell, BellOff, Check, CheckCheck, Flag, Calendar, Forward, AudioLines, Keyboard, MessagesSquare, Megaphone, FileText,
+  Clock, Ban, ExternalLink, MessageCircle, ShieldCheck, ChevronDown, Copy, ChevronLeft, ChevronUp, LogOut, Link2, Mail, Bell, BellOff, Check, CheckCheck, Flag, Calendar, Forward, AudioLines, Keyboard, MessagesSquare, MoreHorizontal, Megaphone, FileText,
 } from "lucide-react";
 import { getSocket } from "@/lib/socket";
 import { startGameWait } from "@/lib/gameWait";
@@ -173,7 +173,10 @@ export default function ChannelPage() {
   // 2026-11-24 日次 #4: サーバー詳細はメンバー50件ずつページングで取る。
   // 未指定だと全件返るため、大規模サーバーで初回ペイロードが肥大化していた。
   const [membersLimit, setMembersLimit] = useState(50);
-  const { data: server, mutate: mutateServer } = useSWR(`/api/servers/${serverId}?membersLimit=${membersLimit}`, fetcher);
+  const membersLoadMoreRef = useRef<HTMLDivElement | null>(null);
+  // C-U6: 自動読み込みの多重発火ガード（前回の自動読み込み分が届くまで次を送らない）。
+  const membersAutoLoadRef = useRef({ limit: 50, count: 0 });
+  const { data: server, mutate: mutateServer, isValidating: isValidatingServer } = useSWR(`/api/servers/${serverId}?membersLimit=${membersLimit}`, fetcher);
   // ページングで切れた分は、メンション候補・自分の権限判定・非公開設定の
   // メンバー選択など全件を前提にする箇所のため別途全件で取る。
   // 50人以下のサーバーではページング結果がそのまま全件なので取らない。
@@ -207,6 +210,15 @@ export default function ChannelPage() {
       isPrivate: !!currentChannel.isPrivate,
     });
   }, [serverId, channelId, currentChannel, isVoice]);
+
+  // AI-UI修正 第3波 3-3 (2026-11-27, C-U1対): SidebarNav の「サーバー」リンクが
+  // 最後に開いたサーバーへ飛ぶための記録。読む側は Team B が実装する。
+  useEffect(() => {
+    if (!serverId) return;
+    try {
+      localStorage.setItem("xcord:lastServerId", serverId);
+    } catch {}
+  }, [serverId]);
 
   // 開いているチャンネルが削除された／見えなくなった場合はサーバーホームへ。
   // server 取得前（undefined）や別サーバーの古いキャッシュでは判定しない。
@@ -470,6 +482,9 @@ export default function ChannelPage() {
   // P2-4: メンバー一覧の検索クエリ (他の state と同じ場所で宣言する。
   // `if (!server) return` の後ろに置くと Hooks の順序が変わってしまうため)。
   const [memberQuery, setMemberQuery] = useState("");
+  // AI-UI修正 第2波 (2026-11-27): メンバー検索ボックスは常駐させず、
+  // 見出し行の虫眼鏡を押したときだけ出す。
+  const [showMemberSearch, setShowMemberSearch] = useState(false);
 
   const leaveServer = async () => {
     if (!me?.id) return;
@@ -786,6 +801,8 @@ export default function ChannelPage() {
   };
   const memberQueryTrimmed = memberQuery.trim();
   const memberSearchMatchCount = memberQueryTrimmed ? allMembers.filter(matchesMemberQuery).length : 0;
+  // 検索ボックスの表示条件: 虫眼鏡で開いたか、検索語が入っている間。
+  const memberSearchOpen = showMemberSearch || !!memberQueryTrimmed;
   const memberListBase = memberQueryTrimmed
     ? allMembers.filter(matchesMemberQuery).slice(0, 50)
     : (server.members || []);
@@ -802,6 +819,27 @@ export default function ChannelPage() {
   const onlineShownMembers = onlineMembers.filter((m: any) => memberGroupKey(m, server.ownerId) !== "none");
   const offlineShownMembers = offlineMembers.filter((m: any) => memberGroupKey(m, server.ownerId) !== "none");
 
+  // AI-UI修正 第3波 3-3 (2026-11-27, C-U6): 「もっと見る」が画面内に入ったら
+  // IntersectionObserver で次の50件を自動読み込みする。ボタンは読み込み中表示と
+  // フォールバックとして残す。検索中は自動読み込みしない。取得中は追加しない。
+  useEffect(() => {
+    if (memberQueryTrimmed) return;
+    if (!(membersTotal > (server?.members?.length ?? 0))) return;
+    const el = membersLoadMoreRef.current;
+    if (!el || typeof IntersectionObserver === "undefined") return;
+    const io = new IntersectionObserver((entries) => {
+      if (!entries.some((e) => e.isIntersecting)) return;
+      if (isValidatingServer) return;
+      const loaded = server?.members?.length ?? 0;
+      const prev = membersAutoLoadRef.current;
+      if (loaded <= prev.count && membersLimit >= prev.limit) return;
+      membersAutoLoadRef.current = { limit: membersLimit + 50, count: loaded };
+      setMembersLimit((v) => v + 50);
+    }, { rootMargin: "200px" });
+    io.observe(el);
+    return () => io.disconnect();
+  }, [memberQueryTrimmed, membersTotal, server?.members?.length, membersLimit, isValidatingServer]);
+
   return (
     <div className="discord-surface flex-1 flex overflow-hidden" onTouchStart={edgeSwipe.onTouchStart} onTouchMove={edgeSwipe.onTouchMove} onTouchEnd={edgeSwipe.onTouchEnd}>
       {/* チャンネルリスト */}
@@ -817,21 +855,24 @@ export default function ChannelPage() {
         >
           {/* N-02 (B班 2026-11-24): 本家と同じく名前＋シェブロンのドロップダウン1つ。
               従来のボタン5個（招待・イベント・通知・退出・設定）はメニュー内に集約。
-              人数サブ行は情報として残す（本家に無いが、削ると人数が見えなくなるため）。 */}
+              AI-UI修正 第2波 (2026-11-27): 人数サブ行は本家に無いため常駐させない。
+              バナー有りのときだけ2段表示にし、無ければ人数はツールチップに移す。 */}
           <button
             type="button"
             className="min-w-0 flex-1 flex items-center gap-1 text-left"
             onClick={() => { setShowServerMenu((v) => !v); setShowServerMenuNotif(false); }}
             aria-expanded={showServerMenu}
             aria-label="サーバーメニュー"
-            title="サーバーメニュー"
+            title={server.bannerUrl ? "サーバーメニュー" : `サーバーメニュー（${membersTotal}人・${onlineCountAll}人がオンライン）`}
           >
             <span className="min-w-0 flex-1">
               <span className="truncate block">{server.name}</span>
-              <span className="channel-sidebar-header-sub truncate block">
-                {membersTotal}人
-                {onlineCountAll > 0 && <> · <span className="text-emerald-400">{onlineCountAll}人がオンライン</span></>}
-              </span>
+              {server.bannerUrl && (
+                <span className="channel-sidebar-header-sub truncate block">
+                  {membersTotal}人
+                  {onlineCountAll > 0 && <> · <span className="text-emerald-400">{onlineCountAll}人がオンライン</span></>}
+                </span>
+              )}
             </span>
             <ChevronDown size={16} className={`text-muted shrink-0 transition-transform ${showServerMenu ? "rotate-180" : ""}`} />
           </button>
@@ -928,6 +969,13 @@ export default function ChannelPage() {
               <button onClick={() => { setShowAddCategory(false); setNewCategoryName(""); }} className="text-muted hover:text-primary px-1 shrink-0" aria-label="キャンセル">✕</button>
             </div>
           )}
+          {/* AI-UI修正 第3波 3-3 (2026-11-27, C-U3): カテゴリ追加を右クリック頼みに
+              しないため、一覧下部に常駐ボタン（管理権限者のみ。入力中は隠す）。 */}
+          {canManageChannels && !showAddCategory && (
+            <button type="button" onClick={() => setShowAddCategory(true)} className="w-full text-left px-2 py-1.5 text-sm text-muted hover:text-primary flex items-center gap-1.5">
+              <FolderPlus size={14} className="shrink-0" /> カテゴリを追加
+            </button>
+          )}
         </div>
         <VoiceUserPanel />
       </aside>
@@ -989,10 +1037,27 @@ export default function ChannelPage() {
           className="hidden md:block w-1.5 shrink-0 cursor-col-resize hover:bg-[color-mix(in_srgb,var(--accent)_45%,transparent)] active:bg-[color-mix(in_srgb,var(--accent)_60%,transparent)]"
         />
         <aside style={{ "--col-w": `${memberListW.width}px` } as React.CSSProperties} className={`${showMembers ? "translate-x-0 md:block" : "translate-x-full md:hidden"} member-panel fixed inset-y-0 right-0 z-40 w-[88vw] max-w-[320px] bg-secondary border-l border-app overflow-y-auto transition-transform duration-200 md:static md:w-[var(--col-w,240px)]`}>
-          <div className="member-section-title">メンバー — {membersTotal}</div>
-          {/* P2-4: メンバー検索 (表示名・ユーザー名)。 */}
+          <div className="member-section-title flex items-center justify-between">
+            <span>メンバー — {membersTotal}</span>
+            <button
+              type="button"
+              onClick={() => {
+                if (memberSearchOpen) { setShowMemberSearch(false); setMemberQuery(""); }
+                else setShowMemberSearch(true);
+              }}
+              className="text-muted hover:text-primary p-0.5 rounded"
+              title={memberSearchOpen ? "メンバー検索を閉じる" : "メンバーを検索"}
+              aria-label={memberSearchOpen ? "メンバー検索を閉じる" : "メンバーを検索"}
+              aria-expanded={memberSearchOpen}
+            >
+              {memberSearchOpen ? <X size={14} /> : <Search size={14} />}
+            </button>
+          </div>
+          {/* P2-4: メンバー検索 (表示名・ユーザー名)。虫眼鏡で開いたときだけ出す。 */}
+          {memberSearchOpen && (
           <div className="px-2 pb-2">
             <input
+              autoFocus
               className="input w-full !py-1.5 text-sm"
               placeholder="メンバーを検索…"
               value={memberQuery}
@@ -1003,6 +1068,7 @@ export default function ChannelPage() {
               <div className="text-xs text-muted mt-1">検索結果は最初の50件まで表示しています（{memberSearchMatchCount}件一致）</div>
             )}
           </div>
+          )}
           {onlineShownMembers.length > 0 && (
           <MemberSection
             title={`オンライン — ${memberQueryTrimmed ? onlineMembers.length : onlineCountAll}`}
@@ -1067,9 +1133,9 @@ export default function ChannelPage() {
           )}
           {/* 2026-11-24 日次 #4: メンバーは50件ずつ読み込む。 */}
           {!memberQueryTrimmed && membersTotal > (server.members?.length ?? 0) && (
-            <div className="px-2 py-3">
-              <button type="button" className="btn-ghost w-full text-sm" onClick={() => setMembersLimit((v) => v + 50)}>
-                もっと見る（残り{membersTotal - (server.members?.length ?? 0)}人）
+            <div ref={membersLoadMoreRef} className="px-2 py-3">
+              <button type="button" className="btn-ghost w-full text-sm" disabled={isValidatingServer} onClick={() => setMembersLimit((v) => v + 50)}>
+                {isValidatingServer ? "読み込み中…" : `もっと見る（残り${membersTotal - (server.members?.length ?? 0)}人）`}
               </button>
             </div>
           )}
@@ -1138,7 +1204,7 @@ export default function ChannelPage() {
             </div>
             <label className="flex items-center gap-2 text-sm mb-3 cursor-pointer">
               <input type="checkbox" checked={newChannelPrivate} onChange={(e) => setNewChannelPrivate(e.target.checked)} />
-              非公開チャンネルにする(作成後にロール/メンバーを許可できます)
+              非公開チャンネルにする
             </label>
             <div className="flex gap-2 justify-end">
               <button className="btn-ghost" onClick={() => { setShowNewChannel(false); setNewChannelPrivate(false); }}>キャンセル</button>
@@ -1240,6 +1306,9 @@ function CategoryGroup({ category, channels, serverId, channelId, canManage, onA
   const [renaming, setRenaming] = useState(false);
   const [renameValue, setRenameValue] = useState(category.name);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  // AI-UI修正 第2波 (2026-11-27): 名前変更・削除は見出しのホバーボタンではなく
+  // 右クリックメニューから行う。
+  const [catCtxMenu, setCatCtxMenu] = useState<{ x: number; y: number } | null>(null);
   const saveRename = async () => {
     const name = renameValue.trim();
     setRenaming(false);
@@ -1303,6 +1372,12 @@ function CategoryGroup({ category, channels, serverId, channelId, canManage, onA
         className={`channel-category-heading group cursor-pointer ${collapsed ? "collapsed" : ""}`}
         draggable={canManage}
         onClick={onToggleCollapsed}
+        onContextMenu={(e) => {
+          if (!canManage) return;
+          e.preventDefault();
+          e.stopPropagation();
+          setCatCtxMenu({ x: e.clientX, y: e.clientY });
+        }}
         onDragStart={(e) => {
           e.dataTransfer.setData("application/json", JSON.stringify({ kind: "category", id: category.id, position: category.position ?? index }));
           e.dataTransfer.effectAllowed = "move";
@@ -1336,13 +1411,34 @@ function CategoryGroup({ category, channels, serverId, channelId, canManage, onA
           )}
           {canManage && (
             <>
+              {/* 見出しには + (チャンネル追加) だけ。名前変更・削除は右クリックメニューへ。 */}
               <button onClick={(e) => { e.stopPropagation(); onAdd(); }} className="hover:text-primary" title="チャンネル追加" aria-label="チャンネル追加"><Plus size={14} /></button>
-              <button onClick={(e) => { e.stopPropagation(); setRenameValue(category.name); setRenaming(true); }} className="category-hover-btn hidden group-hover:inline hover:text-primary" title="名前変更" aria-label="名前変更"><Pencil size={11} /></button>
-              <button onClick={(e) => { e.stopPropagation(); setConfirmDelete(true); }} className="category-hover-btn hidden group-hover:inline hover:text-red-400" title="削除" aria-label="カテゴリ削除"><Trash2 size={11} /></button>
+              {/* AI-UI修正 第3波 3-3 (2026-11-27, C-U3): タッチ端末では右クリックが
+                  使えないため、右クリックメニューと同じ内容を開く … ボタン。
+                  デスクトップではホバー時のみ表示（hover 対応端末のみ opacity-0）。 */}
+              <button onClick={(e) => { e.stopPropagation(); const r = e.currentTarget.getBoundingClientRect(); setCatCtxMenu({ x: r.left, y: r.bottom + 2 }); }} className="hover:text-primary [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 focus-visible:opacity-100" title="カテゴリメニュー" aria-label="カテゴリメニュー"><MoreHorizontal size={14} /></button>
             </>
           )}
         </div>
       </div>
+      {catCtxMenu && createPortal(
+        <>
+          <button className="fixed inset-0 z-40 cursor-default" onClick={() => setCatCtxMenu(null)} aria-label="メニューを閉じる" />
+          <div
+            className="fixed z-50 w-48 bg-secondary border border-app rounded-lg shadow-xl py-1 text-sm"
+            style={{
+              top: Math.max(8, Math.min(catCtxMenu.y, window.innerHeight - 120 - 8)),
+              left: Math.max(8, Math.min(catCtxMenu.x, window.innerWidth - 192 - 8)),
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <button onClick={() => { setCatCtxMenu(null); setRenameValue(category.name); setRenaming(true); }} className="w-full text-left px-3 py-1.5 hover:bg-tertiary flex items-center gap-2"><Pencil size={13} /> 名前を変更</button>
+            <button onClick={() => { setCatCtxMenu(null); setConfirmDelete(true); }} className="w-full text-left px-3 py-1.5 hover:bg-tertiary text-red-400 flex items-center gap-2"><Trash2 size={13} /> カテゴリを削除</button>
+            <button onClick={() => { setCatCtxMenu(null); onAdd(); }} className="w-full text-left px-3 py-1.5 hover:bg-tertiary flex items-center gap-2"><Plus size={13} /> チャンネルを作成</button>
+          </div>
+        </>,
+        document.body,
+      )}
       {!collapsed && channels.map((c: any, i: number) => (
         <ChannelRow key={c.id} channel={c} serverId={serverId} channelId={channelId} canManage={canManage} categories={categories} onMutate={onMutate} index={i} siblings={channels} unread={unreadByChannel.get(c.id) || 0} mentions={mentionsByChannel?.get(c.id) || 0} onMoveChannel={onMoveChannel} voiceParticipants={voiceParticipantsByChannel?.[c.id] || []} serverRoles={serverRoles} serverMembers={serverMembers} notifyLevel={notifyLevelByChannel?.get(c.id) || "all"} onMarkChannelRead={onMarkChannelRead} onSetChannelNotify={onSetChannelNotify} />
       ))}
@@ -1360,6 +1456,9 @@ function CategoryGroup({ category, channels, serverId, channelId, canManage, onA
 
 function ChannelRow({ channel, serverId, channelId, canManage, categories, onMutate, index, siblings, unread, mentions = 0, onMoveChannel, voiceParticipants = [], serverRoles, serverMembers, notifyLevel = "all", onMarkChannelRead, onSetChannelNotify }: any) {
   const [menuOpen, setMenuOpen] = useState(false);
+  // AI-UI修正 第3波 3-3 (2026-11-27): ボイス参加者「他N人」のタップ展開用。
+  const [showAllVoiceParticipants, setShowAllVoiceParticipants] = useState(false);
+  useEffect(() => { if (voiceParticipants.length <= 5) setShowAllVoiceParticipants(false); }, [voiceParticipants.length]);
   const [showPermModal, setShowPermModal] = useState(false);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   // B班 2026-11-24: ホバー時の招待ボタンが開く招待モーダル。
@@ -1579,7 +1678,9 @@ function ChannelRow({ channel, serverId, channelId, canManage, categories, onMut
       </Link>
       {voice && voiceParticipants.length > 0 && (
         <div className="mt-0.5 mb-1 space-y-0.5">
-          {voiceParticipants.map((participant: any) => (
+          {/* AI-UI修正 第2波 (2026-11-27): アバター 28px→32px、発話中以外も名前を
+              少し明るくする。6人目以降は「他N人」にまとめる。 */}
+          {(showAllVoiceParticipants ? voiceParticipants : voiceParticipants.slice(0, 5)).map((participant: any) => (
             <div
               key={participant.socketId}
               className={`voice-participant-row ${(participant.speakingLevel || 0) > 0 ? "is-speaking" : ""}`}
@@ -1589,7 +1690,7 @@ function ChannelRow({ channel, serverId, channelId, canManage, categories, onMut
               } as React.CSSProperties) : undefined}
             >
               <div
-                className={`w-7 h-7 rounded-full accent-bg flex items-center justify-center text-[11px] font-bold text-white shrink-0 overflow-hidden voice-avatar ${(participant.speakingLevel || 0) > 0 ? "is-speaking" : ""}`}
+                className={`w-8 h-8 rounded-full accent-bg flex items-center justify-center text-xs font-bold text-white shrink-0 overflow-hidden voice-avatar ${(participant.speakingLevel || 0) > 0 ? "is-speaking" : ""}`}
                 style={participant.speakingLevel ? ({
                   "--speaking-level": participant.speakingLevel,
                 } as React.CSSProperties) : undefined}
@@ -1600,7 +1701,10 @@ function ChannelRow({ channel, serverId, channelId, canManage, categories, onMut
                   participant.displayName?.[0]?.toUpperCase() || participant.name?.[0]?.toUpperCase() || "?"
                 )}
               </div>
-              <span className="truncate min-w-0 flex-1">{participant.displayName || participant.name || "参加者"}</span>
+              <span
+                className="truncate min-w-0 flex-1"
+                style={(participant.speakingLevel || 0) > 0 ? undefined : { color: "color-mix(in srgb, var(--text-primary) 80%, var(--text-muted))" }}
+              >{participant.displayName || participant.name || "参加者"}</span>
               {participant.screenSharing && <ScreenShare size={11} className="text-emerald-400 shrink-0" />}
               {/* D5: デフン中は赤ヘッドホン（ミュートの赤マイクより優先） */}
               {participant.deafened ? (
@@ -1610,6 +1714,11 @@ function ChannelRow({ channel, serverId, channelId, canManage, categories, onMut
               )}
             </div>
           ))}
+          {voiceParticipants.length > 5 && (
+            <button type="button" onClick={() => setShowAllVoiceParticipants((v) => !v)} className="voice-participant-row w-full text-left" aria-expanded={showAllVoiceParticipants}>
+              <span className="truncate">{showAllVoiceParticipants ? "折りたたむ" : `他${voiceParticipants.length - 5}人`}</span>
+            </button>
+          )}
         </div>
       )}
       {menuOpen && createPortal(
@@ -2005,30 +2114,38 @@ function MemberRow({
   const timedOutUntil = m.timeoutUntil ? new Date(m.timeoutUntil) : null;
   const isTimedOut = !!(timedOutUntil && timedOutUntil.getTime() > Date.now());
   const canModerateTarget = !isSelf && !isTargetOwner;
+  // AI-UI修正 第2波 (2026-11-27): オフラインの薄さは globals.css の
+  // .member-row.is-offline (opacity .45) ではなく、コンポーネント側で
+  // 上書きする (opacity .85 + 名前を muted 色 + アバターを grayscale)。
+  const isDimmed = dimOffline && !online;
+  // 2行目はアクティビティかカスタムステータスだけ。ロール名はフォールバック
+  // から外す。どちらも無ければ2行目を出さない。
+  const memberSub = activity ? activityText(activity) : m.user.customStatus;
 
   return (
     <div className="relative">
       <button
         ref={anchorRef}
         onClick={() => setOpen((v) => !v)}
-        className={`member-row ${open ? "is-open" : ""} ${dimOffline && !online ? "is-offline" : ""}`}
+        className={`member-row ${open ? "is-open" : ""} ${isDimmed ? "is-offline" : ""}`}
+        style={isDimmed ? { opacity: 0.85 } : undefined}
       >
         <div className="relative shrink-0">
-          <Avatar src={m.user.avatarUrl} name={m.user.displayName} size={32} decoration={m.user.avatarDecoration} />
+          <Avatar src={m.user.avatarUrl} name={m.user.displayName} size={32} decoration={m.user.avatarDecoration} className={isDimmed ? "grayscale" : ""} />
           <span className={`presence-dot ${statusClass}`} />
         </div>
         <div className="truncate min-w-0 flex-1">
-          <div className={`member-name truncate flex items-center gap-1 ${isGradientRole(colorRole) ? "role-gradient-text" : ""}`} style={getRoleTextStyle(colorRole)}>
+          <div className={`member-name truncate flex items-center gap-1 ${!isDimmed && isGradientRole(colorRole) ? "role-gradient-text" : ""}`} style={isDimmed ? { color: "var(--text-muted)" } : getRoleTextStyle(colorRole)}>
             {m.user.displayName}
             {/* D2: メンバー一覧にも BOT タグを出す（メッセージ側の著者名と同じ表示）。 */}
             {m.user?.isBot && <span className="text-[10px] font-bold bg-[#5865f2] text-white rounded px-1 py-px leading-none">BOT</span>}
             <RoleIcon role={iconRole} size={14} />
             {isTimedOut && <Clock size={11} className="text-amber-400 shrink-0" />}
           </div>
-          {/* Discord風アクティビティ表示: 何かしている時はカスタムステータス/
-              ロール名の代わりにアクティビティを出す (Discord と同じ並び)。
+          {/* Discord風アクティビティ表示: アクティビティかカスタムステータスだけを出す
+              (Discord と同じ)。どちらも無ければ2行目は出さない。
               カスタムステータスはプロフィールカード側で引き続き見られる。 */}
-          <div className="member-sub truncate">{activity ? activityText(activity) : (m.user.customStatus || colorRole?.name || m.role)}</div>
+          {memberSub && <div className="member-sub truncate">{memberSub}</div>}
         </div>
       </button>
 
@@ -2392,6 +2509,10 @@ function TextChannelPanel({
   const [showGif, setShowGif] = useState(false);
   const [showSearch, setShowSearch] = useState(false);
   const [showServerSearch, setShowServerSearch] = useState(false);
+  // AI-UI修正 第3波 3-3 (2026-11-27, C-U9): 検索対象の2段セグメント。
+  // 「サーバー全体」は既存 ServerSearchModal を入力語引き継ぎで開く
+  // （検索ロジックの二重実装を避けるため。詳細は報告書参照）。
+  const [searchScope, setSearchScope] = useState<"channel" | "server">("channel");
   const [showPinned, setShowPinned] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   // チャンネル内検索のデバウンス (ServerSearchModal と同じ 300ms)。
@@ -3216,20 +3337,16 @@ function TextChannelPanel({
         <Hash size={24} className="text-muted shrink-0" />
         <div className="min-w-0 flex-1 flex items-center gap-2">
           <div className="font-semibold truncate text-base">{channelName}</div>
-          {/* チャンネルトピック：未設定のときだけ従来のプレースホルダーを出す。 */}
+          {/* チャンネルトピック：未設定のときは表示しない。 */}
           {channel?.isNsfw && <span className="shrink-0 rounded bg-red-500/20 text-red-400 text-[10px] font-bold px-1.5 py-0.5">NSFW</span>}
           {channel?.isAnnouncement && <span className="shrink-0 rounded bg-tertiary text-muted text-[10px] font-bold px-1.5 py-0.5">お知らせ</span>}
-          {channel?.topic ? (
+          {channel?.topic && (
             <span className="hidden lg:inline text-xs text-muted truncate" title={channel.topic}>{channel.topic}</span>
-          ) : (
-            <span className="hidden lg:inline text-xs text-muted truncate">ここで自由に会話しましょう</span>
           )}
         </div>
         {/* N-10 (C班 2026-11-24): トピックとツールの区切り（本家と同じ）。 */}
         <span className="hidden lg:block w-px self-stretch my-2.5 border-l border-app" aria-hidden="true" />
         <div className="ml-auto flex items-center gap-1.5 shrink-0">
-          {/* 伝言ゲーム: 進行中があればそれを開き、無ければ新規作成フォームを開く。 */}
-          <ChannelGameButton channelId={channelId} onOpenGame={onOpenGame} />
           <div className="relative">
             <Tooltip label="通知設定" side="bottom">
               <button onClick={() => setShowNotifMenu((v) => !v)} className={`header-icon-btn ${showNotifMenu ? "is-active" : ""}`} aria-label="通知設定">
@@ -3239,7 +3356,7 @@ function TextChannelPanel({
             {showNotifMenu && (
               <>
                 <div className="fixed inset-0 z-40" onClick={() => setShowNotifMenu(false)} />
-                <div className="absolute right-0 top-full mt-1 z-50 w-48 bg-[#111214] border border-[#3f4147] rounded shadow-xl py-1 text-sm text-[#b5bac1]">
+                <div className="absolute right-0 top-full mt-1 z-50 w-48 bg-secondary border border-app rounded shadow-xl py-1 text-sm text-muted">
                   <div className="px-3 py-1.5 text-xs text-muted uppercase">このチャンネルの通知</div>
                   {NOTIFY_OPTIONS.map((opt) => (
                     <button key={opt.value} onClick={() => { setShowNotifMenu(false); onChannelNotify(opt.value); }} className={`w-full text-left px-3 py-1.5 hover:bg-[#5865f2] hover:text-white flex items-center justify-between ${channelNotifyLevel === opt.value ? "text-primary font-medium" : "text-muted"}`}>
@@ -3257,7 +3374,7 @@ function TextChannelPanel({
             </button>
           </Tooltip>
           <Tooltip label="検索" side="bottom">
-            <button onClick={() => setShowSearch((v) => !v)} className={`header-icon-btn ${showSearch ? "is-active" : ""}`} aria-label="検索">
+            <button onClick={() => { setShowSearch((v) => !v); setSearchScope("channel"); }} className={`header-icon-btn ${showSearch ? "is-active" : ""}`} aria-label="検索">
               <Search size={24} />
             </button>
           </Tooltip>
@@ -3277,12 +3394,15 @@ function TextChannelPanel({
       </header>
       {showSearch && (
         <div className="border-b border-app p-2 flex items-center gap-2">
-          <input autoFocus className="input flex-1" placeholder="このチャンネル内を検索..." value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} />
-          <button onClick={() => setShowServerSearch(true)} className="text-muted hover:text-primary text-xs shrink-0">サーバー内を検索</button>
-          <button onClick={() => { setShowSearch(false); setSearchQuery(""); }} className="text-muted hover:text-primary"><X size={16} /></button>
+          <div className="flex items-center rounded-md bg-tertiary p-0.5 shrink-0" role="tablist" aria-label="検索対象">
+            <button type="button" role="tab" aria-selected={searchScope === "channel"} onClick={() => setSearchScope("channel")} className={`px-2 py-1 rounded text-xs ${searchScope === "channel" ? "bg-secondary text-primary font-medium shadow-sm" : "text-muted hover:text-primary"}`}>このチャンネル</button>
+            <button type="button" role="tab" aria-selected={searchScope === "server"} onClick={() => { setSearchScope("server"); setShowServerSearch(true); }} className={`px-2 py-1 rounded text-xs ${searchScope === "server" ? "bg-secondary text-primary font-medium shadow-sm" : "text-muted hover:text-primary"}`}>サーバー全体</button>
+          </div>
+          <input autoFocus className="input flex-1 min-w-0" placeholder="このチャンネル内を検索..." value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} />
+          <button onClick={() => { setShowSearch(false); setSearchQuery(""); setSearchScope("channel"); }} className="text-muted hover:text-primary"><X size={16} /></button>
         </div>
       )}
-      {showServerSearch && <ServerSearchModal serverId={serverId} onClose={() => setShowServerSearch(false)} />}
+      {showServerSearch && <ServerSearchModal serverId={serverId} initialQuery={searchQuery} onClose={() => { setShowServerSearch(false); setSearchScope("channel"); }} />}
       <div ref={messagesViewportRef} tabIndex={-1} className="flex-1 overflow-y-auto py-2 chat-message-scroll">
         {showSearch && debouncedSearchQuery.trim() && !searchError && list?.length === 0 && <div className="text-muted text-center">「{debouncedSearchQuery}」に一致するメッセージは見つかりませんでした</div>}
         {showSearch && debouncedSearchQuery.trim() && searchError && <div className="text-muted text-center">{searchError}</div>}
@@ -3292,8 +3412,8 @@ function TextChannelPanel({
           </button>
         )}
         {!showSearch && !channelReadCommitted && initialReadAtRef.current && mergedMessages?.some((m: any) => new Date(m.createdAt).getTime() > new Date(initialReadAtRef.current as string).getTime()) && !isNearBottom && (
-          <button type="button" className="new-message-jump" onClick={jumpToFirstUnread} style={{ background: "#2b2d31", borderColor: "#3f4147" }}>
-            <span className="new-message-jump-dot" style={{ background: "#fff", boxShadow: "0 0 0 4px rgba(255,255,255,.13)" }} />
+          <button type="button" className="new-message-jump" onClick={jumpToFirstUnread}>
+            <span className="new-message-jump-dot" />
             {mergedMessages?.filter((m: any) => new Date(m.createdAt).getTime() > new Date(initialReadAtRef.current as string).getTime()).length || 0}件の新着メッセージ
             <ChevronDown size={16} />
           </button>
@@ -3380,7 +3500,7 @@ function TextChannelPanel({
             >
               {grouped && !m.isSystem && <span className="message-timestamp-hover absolute left-4 top-0 pointer-events-none" title={new Date(m.createdAt).toLocaleString("ja-JP")}>{formatShortTime(new Date(m.createdAt))}</span>}
               {m.isSystem ? (
-                <div className="w-10 shrink-0 flex items-start justify-center"><span className="system-message-mark" aria-hidden>✦</span></div>
+                <div className="w-10 shrink-0" aria-hidden />
               ) : grouped ? (
                 <div className="w-10 shrink-0" aria-hidden />
               ) : isWebhook ? (
@@ -3475,8 +3595,8 @@ function TextChannelPanel({
         })}
         <div ref={bottomRef} />
         {newMessageCount > 0 && !isNearBottom && (
-          <button type="button" className="new-message-jump new-message-jump-latest" onClick={jumpToLatest} style={{ background: "#2b2d31", borderColor: "#3f4147" }}>
-            <span className="new-message-jump-dot" style={{ background: "#fff", boxShadow: "0 0 0 4px rgba(255,255,255,.13)" }} />
+          <button type="button" className="new-message-jump new-message-jump-latest" onClick={jumpToLatest}>
+            <span className="new-message-jump-dot" />
             {newMessageCount}件の新着メッセージ
             <ChevronDown size={16} />
           </button>
@@ -3486,7 +3606,7 @@ function TextChannelPanel({
         <>
           <button type="button" className="fixed inset-0 z-40 cursor-default" aria-label="メッセージメニューを閉じる" />
           <div
-            className="fixed z-50 min-w-[240px] overflow-hidden rounded border border-[#3f4147] bg-[#111214] text-[#b5bac1] shadow-2xl py-1"
+            className="fixed z-50 min-w-[240px] overflow-hidden rounded border border-app bg-secondary text-muted shadow-2xl py-1"
             style={{
               left: Math.max(12, Math.min(messageContextMenu.x, typeof window !== "undefined" ? window.innerWidth - 252 : messageContextMenu.x)),
               top: Math.max(12, Math.min(messageContextMenu.y, typeof window !== "undefined" ? window.innerHeight - 400 : messageContextMenu.y)),
@@ -3507,7 +3627,7 @@ function TextChannelPanel({
                 </button>
               ))}
             </div>
-            <div className="mx-3 my-1 border-t border-[#3f4147]" />
+            <div className="mx-3 my-1 border-t border-app" />
             <button
               type="button"
               onClick={() => { beginReply(messageContextMenu.message); setMessageContextMenu(null); }}
@@ -3554,7 +3674,7 @@ function TextChannelPanel({
             >
               <Mail size={14} /> 未読にする
             </button>
-            <div className="mx-3 my-1 border-t border-[#3f4147]" />
+            <div className="mx-3 my-1 border-t border-app" />
             <button
               type="button"
               onClick={() => copyMessageLink(messageContextMenu.message)}
@@ -3590,7 +3710,7 @@ function TextChannelPanel({
             ))}
             {(messageContextMenu.message.user?.id === meId || canManageMessages) && (
               <>
-                <div className="mx-3 my-1 border-t border-[#3f4147]" />
+                <div className="mx-3 my-1 border-t border-app" />
                 <button
                   type="button"
                   onClick={() => { setMessageContextMenu(null); deleteMessage(messageContextMenu.message.id); }}
@@ -3674,6 +3794,9 @@ function TextChannelPanel({
         )}
         <div className="chat-composer-row">
           {images.length === 0 && <ImageUploadButton images={images} setImages={setImages} folder="channels" deferUpload onFilesSelected={stageFiles} />}
+          {/* AI-UI修正 第2波 (2026-11-27): 伝言ゲームはヘッダーから入力欄の左へ移動。
+              進行中があればそれを開き、無ければ新規作成フォームを開く。 */}
+          <ChannelGameButton channelId={channelId} onOpenGame={onOpenGame} />
           <MentionInput
             ref={composerRef}
             className="chat-composer-input"
@@ -3875,7 +3998,7 @@ function VoiceChannelPanel({
             {showNotifMenu && (
               <>
                 <div className="fixed inset-0 z-40" onClick={() => setShowNotifMenu(false)} />
-                <div className="absolute right-0 top-full mt-1 z-50 w-48 bg-[#111214] border border-[#3f4147] rounded shadow-xl py-1 text-sm text-[#b5bac1]">
+                <div className="absolute right-0 top-full mt-1 z-50 w-48 bg-secondary border border-app rounded shadow-xl py-1 text-sm text-muted">
                   <div className="px-3 py-1.5 text-xs text-muted uppercase">このチャンネルの通知</div>
                   {NOTIFY_OPTIONS.map((opt) => (
                     <button key={opt.value} onClick={() => { setShowNotifMenu(false); onChannelNotify(opt.value); }} className={`w-full text-left px-3 py-1.5 hover:bg-[#5865f2] hover:text-white flex items-center justify-between ${channelNotifyLevel === opt.value ? "text-primary font-medium" : "text-muted"}`}>
@@ -3935,7 +4058,7 @@ function VoiceChannelPanel({
               参加者一覧をタイルで出す（参加ボタンへの誘導つき）。 */}
           {!isThisChannel && (voiceParticipants?.length || 0) > 0 && (
             <div className="mb-3 text-sm text-muted">
-              現在 {voiceParticipants.length}人が参加中です。下のボタンから参加できます。
+              現在 {voiceParticipants.length}人が参加中です。
             </div>
           )}
           <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
@@ -4126,6 +4249,10 @@ function VoiceChatSidebar({
   const [showGif, setShowGif] = useState(false);
   const [showSearch, setShowSearch] = useState(false);
   const [showServerSearch, setShowServerSearch] = useState(false);
+  // AI-UI修正 第3波 3-3 (2026-11-27, C-U9): 検索対象の2段セグメント。
+  // 「サーバー全体」は既存 ServerSearchModal を入力語引き継ぎで開く
+  // （検索ロジックの二重実装を避けるため。詳細は報告書参照）。
+  const [searchScope, setSearchScope] = useState<"channel" | "server">("channel");
   const [showPinned, setShowPinned] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   // チャンネル内検索のデバウンス (ServerSearchModal と同じ 300ms)。
@@ -4795,7 +4922,7 @@ function VoiceChatSidebar({
         <button onClick={() => setShowPinned(true)} className="text-muted hover:text-primary shrink-0" title="ピン留めされたメッセージ" aria-label="ピン留めされたメッセージ">
           <Pin size={15} />
         </button>
-        <button onClick={() => setShowSearch((v) => !v)} className={`shrink-0 hover:text-primary ${showSearch ? "text-primary" : "text-muted"}`} title="検索" aria-label="検索">
+        <button onClick={() => { setShowSearch((v) => !v); setSearchScope("channel"); }} className={`shrink-0 hover:text-primary ${showSearch ? "text-primary" : "text-muted"}`} title="検索" aria-label="検索">
           <Search size={15} />
         </button>
         <button onClick={onClose} className="text-muted hover:text-primary shrink-0" title="閉じる" aria-label="テキストチャットを閉じる">
@@ -4803,13 +4930,18 @@ function VoiceChatSidebar({
         </button>
       </div>
       {showSearch && (
-        <div className="border-b border-app p-2 flex items-center gap-2">
-          <input autoFocus className="input flex-1 text-sm" placeholder="このチャンネル内を検索..." value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} />
-          <button onClick={() => setShowServerSearch(true)} className="text-muted hover:text-primary text-xs shrink-0">サーバー内を検索</button>
-          <button onClick={() => { setShowSearch(false); setSearchQuery(""); }} className="text-muted hover:text-primary"><X size={14} /></button>
+        <div className="border-b border-app p-2 flex flex-col gap-2">
+          <div className="flex items-center rounded-md bg-tertiary p-0.5 self-start" role="tablist" aria-label="検索対象">
+            <button type="button" role="tab" aria-selected={searchScope === "channel"} onClick={() => setSearchScope("channel")} className={`px-2 py-1 rounded text-xs ${searchScope === "channel" ? "bg-secondary text-primary font-medium shadow-sm" : "text-muted hover:text-primary"}`}>このチャンネル</button>
+            <button type="button" role="tab" aria-selected={searchScope === "server"} onClick={() => { setSearchScope("server"); setShowServerSearch(true); }} className={`px-2 py-1 rounded text-xs ${searchScope === "server" ? "bg-secondary text-primary font-medium shadow-sm" : "text-muted hover:text-primary"}`}>サーバー全体</button>
+          </div>
+          <div className="flex items-center gap-2">
+            <input autoFocus className="input flex-1 min-w-0 text-sm" placeholder="このチャンネル内を検索..." value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} />
+            <button onClick={() => { setShowSearch(false); setSearchQuery(""); setSearchScope("channel"); }} className="text-muted hover:text-primary"><X size={14} /></button>
+          </div>
         </div>
       )}
-      {showServerSearch && <ServerSearchModal serverId={serverId} onClose={() => setShowServerSearch(false)} />}
+      {showServerSearch && <ServerSearchModal serverId={serverId} initialQuery={searchQuery} onClose={() => { setShowServerSearch(false); setSearchScope("channel"); }} />}
       <div ref={messagesViewportRef} tabIndex={-1} className="flex-1 overflow-y-auto py-2 chat-message-scroll">
         {showSearch && debouncedSearchQuery.trim() && !searchError && list?.length === 0 && <div className="text-muted text-center text-sm px-3">「{debouncedSearchQuery}」に一致するメッセージは見つかりませんでした</div>}
         {showSearch && debouncedSearchQuery.trim() && searchError && <div className="text-muted text-center text-sm px-3">{searchError}</div>}
@@ -4884,7 +5016,7 @@ function VoiceChatSidebar({
             >
               {grouped && !m.isSystem && <span className="message-timestamp-hover absolute left-2 top-0 pointer-events-none" title={new Date(m.createdAt).toLocaleString("ja-JP")}>{formatShortTime(new Date(m.createdAt))}</span>}
               {m.isSystem ? (
-                <div className="w-7 shrink-0 flex items-start justify-center"><span className="system-message-mark" aria-hidden>✦</span></div>
+                <div className="w-7 shrink-0" aria-hidden />
               ) : grouped ? (
                 <div className="w-7 shrink-0" aria-hidden />
               ) : isWebhook ? (
@@ -4967,8 +5099,8 @@ function VoiceChatSidebar({
         })}
         <div ref={bottomRef} />
         {newMessageCount > 0 && !isNearBottom && (
-          <button type="button" className="new-message-jump new-message-jump-latest" onClick={jumpToLatest} style={{ background: "#2b2d31", borderColor: "#3f4147" }}>
-            <span className="new-message-jump-dot" style={{ background: "#fff", boxShadow: "0 0 0 4px rgba(255,255,255,.13)" }} />
+          <button type="button" className="new-message-jump new-message-jump-latest" onClick={jumpToLatest}>
+            <span className="new-message-jump-dot" />
             {newMessageCount}件の新着メッセージ
             <ChevronDown size={16} />
           </button>
@@ -4978,7 +5110,7 @@ function VoiceChatSidebar({
         <>
           <button type="button" className="fixed inset-0 z-40 cursor-default" aria-label="メッセージメニューを閉じる" />
           <div
-            className="fixed z-50 min-w-[220px] overflow-hidden rounded border border-[#3f4147] bg-[#111214] text-[#b5bac1] shadow-2xl py-1"
+            className="fixed z-50 min-w-[220px] overflow-hidden rounded border border-app bg-secondary text-muted shadow-2xl py-1"
             style={{
               left: Math.max(12, Math.min(messageContextMenu.x, typeof window !== "undefined" ? window.innerWidth - 232 : messageContextMenu.x)),
               top: Math.max(12, Math.min(messageContextMenu.y, typeof window !== "undefined" ? window.innerHeight - 400 : messageContextMenu.y)),
@@ -4999,7 +5131,7 @@ function VoiceChatSidebar({
                 </button>
               ))}
             </div>
-            <div className="mx-3 my-1 border-t border-[#3f4147]" />
+            <div className="mx-3 my-1 border-t border-app" />
             <button
               type="button"
               onClick={() => { beginReply(messageContextMenu.message); setMessageContextMenu(null); }}
@@ -5046,7 +5178,7 @@ function VoiceChatSidebar({
             >
               <Mail size={14} /> 未読にする
             </button>
-            <div className="mx-3 my-1 border-t border-[#3f4147]" />
+            <div className="mx-3 my-1 border-t border-app" />
             <button
               type="button"
               onClick={() => copyMessageLink(messageContextMenu.message)}
@@ -5082,7 +5214,7 @@ function VoiceChatSidebar({
             ))}
             {(messageContextMenu.message.user?.id === meId || canManageMessages) && (
               <>
-                <div className="mx-3 my-1 border-t border-[#3f4147]" />
+                <div className="mx-3 my-1 border-t border-app" />
                 <button
                   type="button"
                   onClick={() => { setMessageContextMenu(null); deleteMessage(messageContextMenu.message.id); }}

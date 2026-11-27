@@ -14,6 +14,12 @@
   --panel-strong: rgba(255,255,255,.16);
   --text-primary: #f5f7fb;
   --text-muted: #97a2b6;
+  /* 2026-11-27 AI-UI第2波 Team A (§1-1): 文字階層を4段階に。
+     --text-muted 自体の値は変えない（コントラスト維持）。
+     secondary/faint は primary/muted からの color-mix で派生させるため、
+     テーマごとの --text-primary/--text-muted の再定義にも追従する。 */
+  --text-secondary: color-mix(in srgb, var(--text-primary) 70%, var(--text-muted));
+  --text-faint: color-mix(in srgb, var(--text-muted) 70%, transparent);
   --accent: #7c89ff;
   --accent-soft: rgba(124,137,255,.18);
   --accent-gold: #c7a96b;
@@ -327,8 +333,86 @@ html.rose {
 .bg-tertiary  { background-color: var(--bg-tertiary); }
 .text-primary { color: var(--text-primary); }
 .text-muted   { color: var(--text-muted); }
+.text-secondary { color: var(--text-secondary); }
+.text-faint     { color: var(--text-faint); }
 .accent       { color: var(--accent); }
 .accent-bg    { background-color: var(--accent); }
+/* =========================================================
+   AI-UI第2波 2-1フォローアップ (2026-11-27):
+   tertiary / secondary / accent / primary は Tailwind の
+   テーマ色に無いため、Tailwind が :hover・透明度 (/NN)・
+   border・ring・text-accent の規則を生成しない。
+   .bg-primary / .bg-secondary / .bg-tertiary / .text-primary は
+   上で手書き定義済みだが、それ以外は未生成のまま TSX で
+   使われていた（52種・552箇所）。ここで手書きで補う。
+   値は var(--bg-*) / var(--text-primary) / var(--accent) を使うため
+   モード (light / discord / hybrid / テーマ色) ごとに自動で追従する。
+   既存の .bg-tertiary 等と同じくレイヤー無し（= Tailwind の
+   ユーティリティより強い）。モード別の !important 上書き
+   （.post-shell:hover 等の統一ホバー値）には負けるのが正しい挙動。
+   ========================================================= */
+/* --- tertiary: 背景ホバー --- */
+.hover\:bg-tertiary:hover { background-color: var(--bg-tertiary); }
+.hover\:bg-tertiary\/40:hover { background-color: color-mix(in srgb, var(--bg-tertiary) 40%, transparent); }
+.hover\:bg-tertiary\/50:hover { background-color: color-mix(in srgb, var(--bg-tertiary) 50%, transparent); }
+.hover\:bg-tertiary\/60:hover { background-color: color-mix(in srgb, var(--bg-tertiary) 60%, transparent); }
+.hover\:bg-tertiary\/70:hover { background-color: color-mix(in srgb, var(--bg-tertiary) 70%, transparent); }
+/* --- tertiary: 背景の透明度 --- */
+.bg-tertiary\/20 { background-color: color-mix(in srgb, var(--bg-tertiary) 20%, transparent); }
+.bg-tertiary\/25 { background-color: color-mix(in srgb, var(--bg-tertiary) 25%, transparent); }
+.bg-tertiary\/30 { background-color: color-mix(in srgb, var(--bg-tertiary) 30%, transparent); }
+.bg-tertiary\/40 { background-color: color-mix(in srgb, var(--bg-tertiary) 40%, transparent); }
+.bg-tertiary\/50 { background-color: color-mix(in srgb, var(--bg-tertiary) 50%, transparent); }
+.bg-tertiary\/55 { background-color: color-mix(in srgb, var(--bg-tertiary) 55%, transparent); }
+.bg-tertiary\/60 { background-color: color-mix(in srgb, var(--bg-tertiary) 60%, transparent); }
+.bg-tertiary\/70 { background-color: color-mix(in srgb, var(--bg-tertiary) 70%, transparent); }
+.bg-tertiary\/80 { background-color: color-mix(in srgb, var(--bg-tertiary) 80%, transparent); }
+.bg-tertiary\/85 { background-color: color-mix(in srgb, var(--bg-tertiary) 85%, transparent); }
+.bg-tertiary\/90 { background-color: color-mix(in srgb, var(--bg-tertiary) 90%, transparent); }
+/* --- tertiary: 枠線 --- */
+.border-tertiary { border-color: var(--bg-tertiary); }
+/* --- secondary: 背景ホバー --- */
+.hover\:bg-secondary:hover { background-color: var(--bg-secondary); }
+.hover\:bg-secondary\/40:hover { background-color: color-mix(in srgb, var(--bg-secondary) 40%, transparent); }
+.hover\:bg-secondary\/50:hover { background-color: color-mix(in srgb, var(--bg-secondary) 50%, transparent); }
+.hover\:bg-secondary\/60:hover { background-color: color-mix(in srgb, var(--bg-secondary) 60%, transparent); }
+.hover\:bg-secondary\/70:hover { background-color: color-mix(in srgb, var(--bg-secondary) 70%, transparent); }
+/* --- secondary: 背景の透明度 --- */
+.bg-secondary\/40 { background-color: color-mix(in srgb, var(--bg-secondary) 40%, transparent); }
+.bg-secondary\/45 { background-color: color-mix(in srgb, var(--bg-secondary) 45%, transparent); }
+.bg-secondary\/60 { background-color: color-mix(in srgb, var(--bg-secondary) 60%, transparent); }
+.bg-secondary\/70 { background-color: color-mix(in srgb, var(--bg-secondary) 70%, transparent); }
+.bg-secondary\/90 { background-color: color-mix(in srgb, var(--bg-secondary) 90%, transparent); }
+/* --- primary: 背景の透明度・枠線 --- */
+.bg-primary\/30 { background-color: color-mix(in srgb, var(--bg-primary) 30%, transparent); }
+.bg-primary\/35 { background-color: color-mix(in srgb, var(--bg-primary) 35%, transparent); }
+.bg-primary\/40 { background-color: color-mix(in srgb, var(--bg-primary) 40%, transparent); }
+.bg-primary\/70 { background-color: color-mix(in srgb, var(--bg-primary) 70%, transparent); }
+.bg-primary\/80 { background-color: color-mix(in srgb, var(--bg-primary) 80%, transparent); }
+.bg-primary\/85 { background-color: color-mix(in srgb, var(--bg-primary) 85%, transparent); }
+.bg-primary\/90 { background-color: color-mix(in srgb, var(--bg-primary) 90%, transparent); }
+.border-primary { border-color: var(--bg-primary); }
+.hover\:border-primary:hover { border-color: var(--bg-primary); }
+/* --- accent: 背景・背景ホバー --- */
+.bg-accent\/10 { background-color: color-mix(in srgb, var(--accent) 10%, transparent); }
+.bg-accent\/15 { background-color: color-mix(in srgb, var(--accent) 15%, transparent); }
+.bg-accent\/20 { background-color: color-mix(in srgb, var(--accent) 20%, transparent); }
+.hover\:bg-accent\/5:hover { background-color: color-mix(in srgb, var(--accent) 5%, transparent); }
+.hover\:bg-accent\/10:hover { background-color: color-mix(in srgb, var(--accent) 10%, transparent); }
+.hover\:bg-accent\/20:hover { background-color: color-mix(in srgb, var(--accent) 20%, transparent); }
+/* --- accent: 文字・枠線・リング --- */
+.text-accent { color: var(--accent); }
+.border-accent { border-color: var(--accent); }
+.border-accent\/50 { border-color: color-mix(in srgb, var(--accent) 50%, transparent); }
+.border-accent\/60 { border-color: color-mix(in srgb, var(--accent) 60%, transparent); }
+.hover\:border-accent:hover { border-color: var(--accent); }
+.hover\:border-accent\/70:hover { border-color: color-mix(in srgb, var(--accent) 70%, transparent); }
+.ring-accent\/40 { --tw-ring-color: color-mix(in srgb, var(--accent) 40%, transparent); }
+.ring-accent\/60 { --tw-ring-color: color-mix(in srgb, var(--accent) 60%, transparent); }
+/* --- text: ホバー・透明度 --- */
+.hover\:text-primary:hover { color: var(--text-primary); }
+.text-primary\/90 { color: color-mix(in srgb, var(--text-primary) 90%, transparent); }
+
 
 /* =========================================================
    カスタムチェックボックス / トグルスイッチ
@@ -440,20 +524,33 @@ html.rose {
 
 .btn {
   @apply px-4 py-2 rounded-md font-semibold transition-colors inline-flex items-center justify-center;
-  background: linear-gradient(135deg, var(--accent) 0%, #5c6bff 58%, #8f79ff 100%);
+  /* 2026-11-27 AI-UI第2波 Team A (§1-1): グラデーション＋大影をやめ、フラットな単色＋弱い影に。 */
+  background: var(--accent);
   color: white;
   border: 1px solid color-mix(in srgb, var(--text-primary) 8%, transparent);
-  box-shadow: 0 14px 36px rgba(40, 53, 120, .34), 0 1px 0 rgba(255,255,255,.12) inset;
+  box-shadow: 0 1px 2px rgba(0,0,0,.18);
 }
-.btn:hover { filter: brightness(1.05); box-shadow: 0 18px 44px rgba(40, 53, 120, .42), 0 1px 0 rgba(255,255,255,.14) inset; }
+.btn:hover { filter: brightness(1.08); box-shadow: 0 2px 8px rgba(0,0,0,.20); }
 .btn-ghost {
   @apply px-4 py-2 rounded-md font-medium transition-colors;
   background: color-mix(in srgb, var(--bg-secondary) 72%, transparent);
   color: var(--text-primary);
   border: 1px solid var(--panel-border);
-  box-shadow: 0 8px 24px rgba(0,0,0,.16);
+  box-shadow: 0 1px 2px rgba(0,0,0,.10); /* 2026-11-27 Team A (G3): 影を弱める */
 }
 .btn-ghost:hover { background: color-mix(in srgb, var(--bg-tertiary) 84%, transparent); }
+
+/* G2 (2026-11-27 Team A): 危険操作ボタン。削除・BAN・退出などはこの赤(#f23f42・本家の赤)に統一する。
+   既存の text-red-400 / bg-red-500 等の場当たり的な赤は、コンポーネント側の付け替え時にここへ寄せる。
+   付け替え自体は各画面班・Wave 3 の担当（.tsx は触らない）。 */
+.btn-danger {
+  @apply px-4 py-2 rounded-md font-semibold transition-colors inline-flex items-center justify-center;
+  background: #f23f42;
+  color: #fff;
+  border: 1px solid color-mix(in srgb, #f23f42 55%, transparent);
+  box-shadow: 0 1px 2px rgba(0,0,0,.18);
+}
+.btn-danger:hover { filter: brightness(1.08); box-shadow: 0 2px 8px rgba(0,0,0,.20); }
 
 .input {
   @apply w-full px-3 py-2 rounded-md outline-none transition-colors;
@@ -468,23 +565,39 @@ html.rose {
 }
 
 .card {
-  @apply rounded-lg p-4;
+  @apply p-4;
   background: color-mix(in srgb, var(--bg-secondary) 86%, transparent);
   border: 1px solid var(--panel-border);
-  box-shadow: 0 8px 24px rgba(0,0,0,.22); /* F-05: 影を弱める */
+  /* 2026-11-27 AI-UI第2波 Team A (§1-1/G1/G3): .card はここ1か所に統合。
+     旧 :3351・:3904 の再定義は削除済み。角丸は --ui-radius-card (16px)、
+     影はごく弱いものだけ残す。種類別の見た目は下のバリアントで分ける。 */
+  border-radius: var(--ui-radius-card);
+  box-shadow: 0 1px 2px rgba(0,0,0,.08);
   backdrop-filter: blur(8px); /* F-05: blur弱体化 */
+}
+/* 空状態など「箱に見せない」カード: 枠・影なし */
+.card-flat {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+/* 設定など「区切りだけ」のカード: 影なし・角丸小でセクション区切りにする */
+.card-section {
+  border-radius: var(--ui-radius-sm);
+  box-shadow: none;
 }
 
 .glass-panel {
   background: color-mix(in srgb, var(--bg-secondary) 84%, transparent);
   border: 1px solid var(--panel-border);
-  box-shadow: 0 12px 32px rgba(0,0,0,.24); /* F-05: 影を弱める */
+  border-radius: var(--ui-radius-card);
+  box-shadow: 0 8px 24px rgba(0,0,0,.18); /* G3: 浮きパネルとしての影だけ残し、弱める */
   backdrop-filter: blur(8px); /* F-05: blur弱体化 */
 }
 
-.btn, .btn-ghost { transform: translateZ(0); transition: filter .15s ease, background-color .15s ease, box-shadow .18s ease, transform .15s cubic-bezier(.34,1.56,.64,1); }
-.btn:hover, .btn-ghost:hover { transform: translateY(-1px); }
-.btn:active, .btn-ghost:active { transform: scale(.96); }
+.btn, .btn-ghost, .btn-danger { transform: translateZ(0); transition: filter .15s ease, background-color .15s ease, box-shadow .18s ease, transform .15s cubic-bezier(.34,1.56,.64,1); }
+.btn:hover, .btn-ghost:hover, .btn-danger:hover { transform: translateY(-1px); }
+.btn:active, .btn-ghost:active, .btn-danger:active { transform: scale(.96); filter: brightness(1.12); box-shadow: 0 1px 2px rgba(0,0,0,.14); }
 
 /* =========================================================
    モーション: キーフレーム定義
@@ -665,8 +778,8 @@ html.rose {
   border-radius: 2px; transition: transform .28s cubic-bezier(.22,1,.36,1), width .28s cubic-bezier(.22,1,.36,1);
 }
 
-.press-scale { transition: transform .12s cubic-bezier(.34,1.56,.64,1); }
-.press-scale:active { transform: scale(.96); } /* N-16 (B班 2026-11-24): .94→.96 に統一（.btn と同じ値） */
+.press-scale { transition: transform .12s cubic-bezier(.34,1.56,.64,1), filter .08s ease, box-shadow .08s ease; }
+.press-scale:active { transform: scale(.96); filter: brightness(1.12); box-shadow: 0 1px 2px rgba(0,0,0,.14); } /* AI-UI修正 第2波 Team A (2026-11-27): .btn:active と同じ明るさ・影に統一 */ /* N-16 (B班 2026-11-24): .94→.96 に統一（.btn と同じ値） */
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
@@ -984,6 +1097,7 @@ html[data-ui-mode="x"] textarea.input {
   padding-right: var(--msg-gutter-x);
 }
 .post-shell .mt-1 {
+  color: var(--text-primary); /* §1-1: 本文は文字階層の最上位 */
   /* 本文はチャットと同じトークンを参照して行間を揃える */
   font-size: var(--msg-body-size);
   line-height: calc(var(--msg-body-size) * var(--msg-body-line));
@@ -1005,39 +1119,44 @@ html[data-ui-mode="x"] textarea.input {
 }
 .post-meta .text-muted {
   font-weight: 400;
+  color: var(--text-secondary); /* §1-1: ハンドル・時刻は本文と muted の中間階層 */
 }
 .post-actions {
   display: flex;
   align-items: center;
   gap: 0;
-  /* 返信・RT・いいね は flex:1 で均等に広げ、
-     ブックマーク・共有は末尾に詰める */
+  /* B-A04 (2026-11-27 Team A): 配置はここ1か所に統合（旧 :3695 の重複定義は削除）。
+     Xと同じ配置 — 返信・リポスト・いいね・閲覧数を等間隔に4つ並べ、
+     ブックマーク・共有(.icon-action-round)は右端に寄せる。
+     リポスト／共有はラッパー div の内側にボタンがあるため、直下の子要素に flex を振る。 */
 }
 .post-actions > * {
+  flex: 1 1 0;
   min-width: 0;
+}
+.post-actions > .icon-action-round,
+.post-actions > :has(> .icon-action-round) {
+  flex: none;
 }
 .post-actions .icon-action {
   width: fit-content;
   margin: 0;
   padding: 6px 8px;
-  opacity: .84;
-}
-.post-actions .icon-action:hover {
-  opacity: 1;
+  justify-content: flex-start;
 }
 .post-actions .icon-action.icon-action-round {
+  flex: none;
+  justify-content: center;
   padding: 7px;
 }
 .post-actions .tabular-nums {
   font-weight: 400;
+  font-size: 13px; /* B-A03: 数値は text-muted のまま */
 }
 /* 返信ボタンは投稿本文の1文字目の真下にアイコンが来るよう、
    ピルのパディング分だけ左に引き戻す(Xと同じ見た目の開始位置) */
 .post-actions > :first-child.icon-action {
   margin-left: -8px;
-}
-.post-actions .tabular-nums {
-  font-size: 13px;
 }
 .profile-shell {
   max-width: 640px;
@@ -1078,7 +1197,7 @@ html[data-ui-mode="x"] .composer-shell {
   background: var(--bg-primary); /* F-06: 直書き#000をテーマ変数化(Xモードでは#000と同一) */
 }
 html[data-ui-mode="x"] .post-shell:hover {
-  background: color-mix(in srgb, var(--text-primary) 2%, transparent);
+  background: color-mix(in srgb, var(--text-primary) 8%, transparent); /* B-A01: 統一ホバー値（ダーク） */
 }
 html[data-ui-mode="x"] .post-meta a:first-child {
   font-weight: 700;
@@ -1307,6 +1426,10 @@ html[data-ui-mode="hybrid"] .rail-mention-badge {
 .channel-category-heading.collapsed .chev { transform: rotate(-90deg); }
 /* B班 2026-11-24: カテゴリ見出しのホバーで名前を明るくする（本家と同じ）。 */
 .channel-category-heading:hover { color: var(--text-primary); }
+/* AI-UI修正 第2波 Team B (2026-11-27): 未読カテゴリの見出し色を強めるフック (C-B1)。
+   is-unread クラスの付与は channels/[channelId]/page.tsx 側 (2-3 サーバー班) のため、
+   付与されるまでこの規則は発火しない。見出し上の余白 (padding-top: 16px) は維持。 */
+.channel-category-heading.is-unread { color: var(--text-primary); }
 
 .channel-row-wrap {
   position: relative;
@@ -1324,9 +1447,13 @@ html[data-ui-mode="hybrid"] .rail-mention-badge {
   min-height: 33px;
 }
 .channel-row:hover {
-  background: color-mix(in srgb, var(--text-primary) 4%, transparent);
+  background: color-mix(in srgb, var(--text-primary) 8%, transparent);
   color: var(--text-primary);
 }
+/* AI-UI修正 第2波 Team B (2026-11-27): チャンネル行ホバーのライト値も統一値に
+   （.message-row / .notif-row と同じ rgba(0,0,0,.05)。既定の 8% mix はライトでは
+   --text-primary #060607 の 8% ≒ .08 になり一段濃いため）。選択中 (.is-active) は維持。 */
+html.light .channel-row:hover { background: rgba(0,0,0,.05); }
 .channel-row.is-active {
   background: color-mix(in srgb, var(--text-primary) 8%, transparent);
   color: var(--text-primary);
@@ -1448,7 +1575,9 @@ html[data-ui-mode="hybrid"] .rail-mention-badge {
   transition: background-color .1s ease;
   min-height: 36px;
 }
-.member-row:hover { background: color-mix(in srgb, var(--text-primary) 5%, transparent); }
+.member-row:hover { background: color-mix(in srgb, var(--text-primary) 8%, transparent); }
+/* AI-UI修正 第2波 Team B (2026-11-27): メンバー行ホバーのライト値も統一値に（同上）。 */
+html.light .member-row:hover { background: rgba(0,0,0,.05); }
 .member-row.is-open { background: color-mix(in srgb, var(--text-primary) 8%, transparent); }
 .member-row .member-name {
   font-size: 14px;
@@ -1461,8 +1590,14 @@ html[data-ui-mode="hybrid"] .rail-mention-badge {
   line-height: 14px;
   color: var(--text-muted);
 }
-.member-row.is-offline { opacity: .45; }
-.member-row.is-offline:hover { opacity: .85; }
+/* AI-UI修正 第2波 Team B (2026-11-27): オフラインは行全体の opacity では薄くしない (C-D3)。
+   名前を muted 色にし、アバターをグレースケールにする。
+   ※ 行の inline style opacity .85・名前の muted 色・Avatar の grayscale クラスは
+   channels/[channelId]/page.tsx の MemberRow (2-3 サーバー班) が既に付けている。
+   CSS 側はそれと競合しないよう、TSX が付けていない場合の受け皿として同じ見た目を定義する。 */
+.member-row.is-offline .member-name { color: var(--text-muted); }
+.member-row.is-offline .accent-bg:not(.grayscale) { filter: grayscale(.7); opacity: .8; }
+.member-row.is-offline .accent-bg:not(.grayscale) img { filter: grayscale(.7); opacity: .8; }
 .presence-dot {
   position: absolute;
   right: -2px;
@@ -1484,22 +1619,8 @@ html[data-ui-mode="hybrid"] .presence-dot {
 .presence-dot.dnd    { background: #f23f42; }
 
 /* =========================================================
-   Nitro風の特典表示・在席状況メニュー
+   在席状況メニュー
    ========================================================= */
-.nitro-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  font-size: 10px;
-  font-weight: 700;
-  padding: 1px 7px;
-  border-radius: 999px;
-  background: linear-gradient(135deg, #f47fff 0%, #7289da 55%, #5865f2 100%);
-  color: #fff;
-  letter-spacing: .02em;
-  vertical-align: middle;
-  white-space: nowrap;
-}
 .status-menu-item {
   display: flex; align-items: center; gap: 10px;
   width: 100%;
@@ -1676,9 +1797,9 @@ html[data-ui-mode="hybrid"] .presence-dot {
 }
 .message-row.grouped,
 .message-row.is-compact { padding-top: 0; padding-bottom: 0; }
-.message-row:hover { background: rgba(4,4,5,.07); }
-html.light .message-row:hover { background: rgba(6,6,7,.04); }
-html[data-ui-mode="x"] .message-row:hover { background: color-mix(in srgb, var(--text-primary) 3%, transparent); }
+.message-row:hover { background: color-mix(in srgb, var(--text-primary) 8%, transparent); }
+html.light .message-row:hover { background: rgba(0,0,0,.05); }
+html[data-ui-mode="x"] .message-row:hover { background: color-mix(in srgb, var(--text-primary) 8%, transparent); }
 
 /* 新着メッセージがふわっと入ってくる演出(盛り上がり感の演出) */
 .message-row.msg-pop-in { animation: msgPopIn .22s ease both; }
@@ -1708,9 +1829,10 @@ html[data-ui-mode="x"] .message-row:hover { background: color-mix(in srgb, var(-
   gap: 2px;
   padding: 2px;
   background: var(--bg-secondary);
-  border: 1px solid rgba(0,0,0,.2);
+  /* AI-UI修正 第2波 Team B (2026-11-27): 白枠寄りの浮きカードに (C-C4)。位置・サイズは本家寄せ済みのため変えない。 */
+  border: 1px solid color-mix(in srgb, var(--text-primary) 16%, transparent);
   border-radius: 8px;
-  box-shadow: 0 2px 10px rgba(0,0,0,.28);
+  box-shadow: 0 4px 16px rgba(0,0,0,.32);
   backdrop-filter: blur(6px);
   z-index: 5;
 }
@@ -2027,14 +2149,14 @@ html.light .notif-header { background: rgba(255,255,255,.88); }
   cursor: pointer;
 }
 .notif-row:hover {
-  background: color-mix(in srgb, var(--text-primary) 2%, transparent);
+  background: color-mix(in srgb, var(--text-primary) 8%, transparent);
 }
 html.light .notif-row:hover {
-  background: rgba(0,0,0,0.03);
+  background: rgba(0,0,0,.05);
 }
 html.light .notif-row { border-bottom-color: rgba(0,0,0,.06); }
-.notif-row:hover { background: color-mix(in srgb, var(--text-primary) 3%, transparent); }
-html.light .notif-row:hover { background: rgba(0,0,0,.03); }
+.notif-row:hover { background: color-mix(in srgb, var(--text-primary) 8%, transparent); }
+html.light .notif-row:hover { background: rgba(0,0,0,.05); }
 .notif-row.is-unread { background: rgba(29,155,240,.06); }
 .notif-row.is-unread:hover { background: rgba(29,155,240,.09); }
 .notif-row.is-unread::before {
@@ -2198,7 +2320,7 @@ html[data-ui-mode="hybrid"] .card {
   border: 1px solid var(--panel-border);
   border-radius: 18px;
   background: linear-gradient(180deg, rgba(43,45,49,.94), rgba(34,35,38,.94));
-  box-shadow: 0 10px 30px rgba(0,0,0,.14);
+  box-shadow: 0 1px 2px rgba(0,0,0,.08); /* G3 (2026-11-27 Team A): 基本定義と同じ弱い影に */
 }
 html[data-ui-mode="hybrid"] .post-enter {
   border-color: color-mix(in srgb, var(--text-primary) 8%, transparent);
@@ -2244,7 +2366,7 @@ html[data-ui-mode="hybrid"] .profile-top-actions a {
 }
 html[data-ui-mode="hybrid"] .notif-row.is-unread { background: rgba(29,155,240,.08); }
 html[data-ui-mode="hybrid"] .notif-row.is-unread::before { background: var(--accent); }
-html[data-ui-mode="hybrid"] .message-row:hover { background: color-mix(in srgb, var(--text-primary) 3%, transparent); }
+html[data-ui-mode="hybrid"] .message-row:hover { background: color-mix(in srgb, var(--text-primary) 8%, transparent); }
 
 .role-gradient-text {
   background-image: linear-gradient(90deg, var(--role-color-a), var(--role-color-b));
@@ -2442,8 +2564,12 @@ html[data-ui-mode="discord"] .voice-participant-row,
 html[data-ui-mode="discord"] .member-row {
   border: 1px solid transparent;
 }
-html[data-ui-mode="discord"] .voice-participant-row:hover,
+html[data-ui-mode="discord"] .voice-participant-row:hover {
+  border-color: color-mix(in srgb, var(--text-primary) 6%, transparent);
+}
+/* AI-UI修正 第2波 Team B (2026-11-27): discord モードのメンバー行ホバーも統一値に。 */
 html[data-ui-mode="discord"] .member-row:hover {
+  background: color-mix(in srgb, var(--text-primary) 8%, transparent);
   border-color: color-mix(in srgb, var(--text-primary) 6%, transparent);
 }
 
@@ -2759,7 +2885,7 @@ html[data-ui-mode="hybrid"] .discord-chat-shell {
   margin-top: var(--msg-compact-gap);
 }
 .discord-message-row:hover {
-  background: color-mix(in srgb, var(--text-primary) 2%, transparent);
+  background: color-mix(in srgb, var(--text-primary) 8%, transparent);
 }
 .discord-message-avatar-slot {
   width: var(--msg-avatar-size);
@@ -3038,7 +3164,7 @@ html[data-ui-mode="hybrid"] .discord-chat-shell {
   position: absolute;
   top: 20px;
   bottom: 0;
-  left: 40px;
+  left: 36px; /* B-A07: アバター中心 16+20=36px に合わせる（旧 40px） */
   width: 2px;
   background: rgba(113, 118, 123, .28);
   pointer-events: none;
@@ -3063,7 +3189,7 @@ html[data-ui-mode="x"] .ancestor-thread-list::before {
   position: absolute;
   top: 0;
   bottom: 0;
-  left: 40px;
+  left: 36px; /* B-A07: アバター中心 16+20=36px に合わせる（旧 40px） */
   width: 2px;
   background: rgba(113, 118, 123, .28);
   pointer-events: none;
@@ -3082,16 +3208,25 @@ html[data-ui-mode="x"] .ancestor-thread-list::before {
   pointer-events: none;
 }
 .reply-scroll-item .post-shell {
-  cursor: default;
+  cursor: pointer;
 }
 .reply-scroll-item .post-shell:hover {
-  background: transparent;
+  background: color-mix(in srgb, var(--text-primary) 8%, transparent); /* B-A06: タイムラインと同じ統一ホバー値 */
 }
 html[data-ui-mode="x"] .reply-scroll-list::before {
   background: rgb(47, 51, 54);
 }
 html[data-ui-mode="x"] .reply-scroll-item:last-child::after {
   background: var(--bg-primary); /* F-06: 直書き#000をテーマ変数化(Xモードでは#000と同一) */
+}
+
+@media (max-width: 640px) {
+  /* B-A07: モバイルは gutter 12px・アバター40px固定（PostCard は w-10 固定）のため
+     中心は 12+20=32px。タスク指定の方式（left＝中心）に合わせて left: 32px にする。
+     --msg-avatar-size のトークン（36px）は投稿アバターと一致しないため calc は使わない。 */
+  .ancestor-thread-list::before,
+  .reply-scroll-list::before { left: 32px; }
+  .reply-scroll-item:last-child::after { left: 32px; }
 }
 
 /* Header actions are deliberately generous on touch devices while staying compact on desktop. */
@@ -3148,15 +3283,23 @@ button, a, input, textarea, select {
   transition: background-color var(--motion-base) ease, transform var(--motion-base) var(--motion-spring), border-color var(--motion-base) ease, opacity var(--motion-base) ease;
 }
 
-.post-shell:hover { background: color-mix(in srgb, var(--bg-secondary) 65%, transparent); }
+.post-shell:hover { background: color-mix(in srgb, var(--text-primary) 8%, transparent); } /* B-A01: 統一ホバー値（ダーク） */
 
 /* N-16 (B班 2026-11-24): チャンネル行の押下は translateY ではなく scale(.96) に統一
-   （.btn・.press-scale と同じ値。投稿カードとメンバー行は C班担当のため従来のまま残す）。 */
+   （.btn・.press-scale と同じ値。投稿カードの押下は Team A 担当のため従来のまま残す。
+   メンバー行の押下は translateY(0.5px) のまま、背景を一段濃くする変更を Team B (2026-11-27) で下に追加）。 */
 .channel-row:active { transform: scale(.96); }
 /* N-16 (B班 2026-11-24 後半): サイドバーのナビ項目の押下も scale(.96) に統一
    （.btn・.press-scale・.channel-row と同じ値）。 */
 .nav-item:active { transform: scale(.96); }
 .post-shell:active, .member-row:active { transform: translateY(0.5px); }
+/* AI-UI修正 第2波 Team B (2026-11-27): メンバー行の押下は translateY だけでなく背景も一段濃くする。
+   .post-shell:active は Team A の担当のため上の共通規則は触らない。 */
+.member-row:active { background: color-mix(in srgb, var(--text-primary) 12%, transparent); }
+html.light .member-row:active { background: rgba(0,0,0,.08); }
+/* AI-UI修正 第2波 Team A (2026-11-27): 投稿カードの押下も .btn:active と同じ考え方で
+   明るさ・影を変える。transform は上の共通規則（translateY(0.5px)）のまま残す。 */
+.post-shell:active { filter: brightness(1.12); box-shadow: 0 1px 2px rgba(0,0,0,.14); transition: transform 0.08s ease, filter .08s ease, box-shadow .08s ease; }
 
 .message-row.msg-pop-in, .post-shell.post-live-in {
   animation: xcordLiveIn 420ms var(--motion-spring) both;
@@ -3333,7 +3476,7 @@ main h2.text-xl, main h2.text-2xl {
 }
 
 /* ボタン/入力の触覚的な基準サイズ。見た目は細くてもクリック領域は40px確保。 */
-.btn, .btn-ghost {
+.btn, .btn-ghost, .btn-danger {
   min-height: var(--ui-control-h-small);
   border-radius: var(--ui-radius-md);
   letter-spacing: -0.006em;
@@ -3347,11 +3490,8 @@ main h2.text-xl, main h2.text-2xl {
 }
 
 
-/* カード: 現状の「箱が連続して見える」印象を弱め、情報のまとまりだけ残す。 */
-.card, .glass-panel {
-  border-radius: var(--ui-radius-lg);
-  box-shadow: 0 14px 38px rgba(0,0,0,.16);
-}
+/* カード: 角丸・影は :470 付近の .card / .glass-panel 基本定義に統合済み
+   （2026-11-27 Team A §1-1/G3。旧ここでの再定義は削除）。 */
 
 /* 設定/一覧の細かいテキストを、スクショのような小さすぎる文字から引き上げる。 */
 .text-xs { line-height: 1.42; }
@@ -3683,7 +3823,7 @@ html[data-ui-mode="x"] .sidebar-account:hover {
 /* ------- 投稿カード強化 ------- */
 /* Xモード: ホバー時の背景を薄く */
 html[data-ui-mode="x"] .post-shell:hover {
-  background: color-mix(in srgb, var(--text-primary) 2%, transparent);
+  background: color-mix(in srgb, var(--text-primary) 8%, transparent); /* B-A01: 統一ホバー値（ダーク） */
 }
 /* Discordモード: 投稿カードはより間隔詰め */
 html[data-ui-mode="discord"] .post-shell {
@@ -3691,22 +3831,8 @@ html[data-ui-mode="discord"] .post-shell {
   padding-bottom: 8px;
 }
 
-/* post-actions: X本家の5つボタン均等配置 */
-.post-actions {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0;
-}
-.post-actions .icon-action {
-  flex: 1;
-  justify-content: flex-start;
-  min-width: 0;
-}
-.post-actions .icon-action.icon-action-round {
-  flex: none;
-  justify-content: center;
-}
+/* post-actions の配置は :1009 付近の基本定義に集約済み（2026-11-27 Team A・B-A04）。
+   旧ここでの重複定義（space-between／コメントの食い違い）は削除。モード別差分が必要な場合はここに置く。 */
 
 /* ------- DropDown メニュー共通 ------- */
 .dropdown-menu {
@@ -3761,6 +3887,7 @@ html[data-ui-mode="discord"] .post-shell {
 
 /* ------- 引用ツイート枠強化 ------- */
 .quote-post-frame {
+  /* B-A11 (2026-11-27 Team A): 角丸16px・border-app に全モード統一（旧 Xモード12pxは廃止）。 */
   border-radius: 16px;
   border: 1px solid var(--panel-border);
   padding: 12px;
@@ -3770,10 +3897,6 @@ html[data-ui-mode="discord"] .post-shell {
 }
 .quote-post-frame:hover {
   background: var(--bg-secondary);
-}
-html[data-ui-mode="x"] .quote-post-frame {
-  border-radius: 12px;
-  border-color: color-mix(in srgb, var(--text-primary) 14%, transparent);
 }
 
 
@@ -3858,7 +3981,7 @@ html.light .border-app {
   border-color: rgba(0,0,0,0.12);
 }
 html.light .post-shell:hover {
-  background: rgba(0,0,0,0.018);
+  background: rgba(0,0,0,.05); /* B-A01: 統一ホバー値（ライト） */
 }
 html.light .sidebar-shell {
   border-right-color: rgba(0,0,0,0.1);
@@ -3900,12 +4023,9 @@ html[data-ui-mode="x"] .post-shell {
   padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 
-/* ------- カード共通: よりシャープなシャドウ ------- */
-.card {
-  box-shadow:
-    0 4px 16px rgba(0,0,0,0.24),
-    0 1px 4px rgba(0,0,0,0.12);
-}
+/* ------- カード共通: 影は :470 付近の .card 基本定義に統合済み
+   （2026-11-27 Team A §1-1/G3。旧ここでの .card 再定義は削除）。
+   モーダルの影は残す（G3）。 ------- */
 .modal-panel {
   box-shadow:
     0 24px 64px rgba(0,0,0,0.42),
@@ -3913,9 +4033,11 @@ html[data-ui-mode="x"] .post-shell {
 }
 
 /* ------- ボタン: activeプレス感 ------- */
-.btn:active, .btn-ghost:active {
-  transform: scale(0.97);
-  transition: transform 0.08s ease;
+.btn:active, .btn-ghost:active, .btn-danger:active {
+  transform: scale(.96); /* N-16 と統一（旧 0.97）。押下時は明るさ・影も変える */
+  filter: brightness(1.12);
+  box-shadow: 0 1px 2px rgba(0,0,0,.14);
+  transition: transform 0.08s ease, filter .08s ease, box-shadow .08s ease;
 }
 
 /* ------- X モード: ポスト区切り線を薄く ------- */
@@ -4196,7 +4318,7 @@ input:focus-visible,textarea:focus-visible,select:focus-visible{outline:2px soli
 .server-rail{isolation:isolate;z-index:30}.server-rail-item{z-index:1}.server-rail-item>a,.server-rail-item>button{position:relative;z-index:2}
 [data-tooltip]::after{z-index:10000!important;pointer-events:none;white-space:nowrap}
 .stories-avatar-wrap{position:relative;overflow:visible;isolation:isolate}.stories-add-button{z-index:20;box-shadow:0 2px 9px rgb(0 0 0/.30)}
-.discord-message-row{transition:background var(--motion-fast) ease,transform var(--motion-fast) var(--motion-spring)}.discord-message-row:hover{background:color-mix(in srgb,currentColor 4%,transparent)}
+.discord-message-row{transition:background var(--motion-fast) ease,transform var(--motion-fast) var(--motion-spring)}.discord-message-row:hover{background:color-mix(in srgb, var(--text-primary) 8%, transparent)}
 .message-row.is-new{animation:xcord-message-in 360ms var(--motion-spring)}@keyframes xcord-message-in{from{opacity:0;transform:translateY(6px) scale(.992)}to{opacity:1;transform:translateY(0) scale(1)}}
 .chat-composer{transition:transform var(--motion-fast) var(--motion-spring),box-shadow var(--motion-fast) ease,border-color var(--motion-fast) ease}.chat-composer:focus-within{transform:translateY(-1px);box-shadow:0 8px 28px rgb(0 0 0/.16)}
 @keyframes xcord-dot{0%,60%,100%{transform:translateY(0);opacity:.45}30%{transform:translateY(-2px);opacity:1}}
@@ -4207,7 +4329,7 @@ input:focus-visible,textarea:focus-visible,select:focus-visible{outline:2px soli
 
 /* Final interaction polish: clear message hierarchy and safe grouped-message timestamps. */
 .message-row { border-radius: 4px; }
-.message-row:hover { background: color-mix(in srgb, var(--text-primary) 4%, transparent); }
+.message-row:hover { background: color-mix(in srgb, var(--text-primary) 8%, transparent); }
 .message-row .message-timestamp-hover { visibility: hidden; }
 .message-row:hover .message-timestamp-hover,
 .message-row:focus-within .message-timestamp-hover { visibility: visible; opacity: .72; }
@@ -4301,16 +4423,15 @@ html[data-ui-mode="discord"] .discord-surface {
   background: var(--bg-primary);
 }
 .profile-shell .profile-banner {
-  height: clamp(190px, 24vw, 300px);
-  min-height: 180px;
+  height: 200px;
 }
 .profile-inner {
-  width: min(1180px, calc(100% - 32px));
+  width: min(600px, calc(100% - 32px));
   margin: 0 auto;
-  padding-bottom: 48px;
+  padding-bottom: 12px;
 }
 .profile-header-row {
-  min-height: 92px;
+  min-height: 68px;
 }
 .profile-tabs {
   position: sticky;
@@ -4318,6 +4439,21 @@ html[data-ui-mode="discord"] .discord-surface {
   z-index: 12;
   background: color-mix(in srgb, var(--bg-primary) 94%, transparent);
   backdrop-filter: blur(8px); /* F-05: blur弱体化 */
+  width: min(600px, calc(100% - 32px));
+  margin: 0 auto;
+}
+
+/* 2026-11-27 プロフィール密度第2弾: タブ下の投稿一覧も本文幅(600px)に揃える。 */
+.profile-posts {
+  width: min(600px, calc(100% - 32px));
+  margin: 0 auto;
+}
+
+/* 2026-11-27 プロフィール密度第2弾: stickyヘッダーも本文幅に揃える。 */
+.profile-shell > header {
+  max-width: 600px;
+  margin-left: auto;
+  margin-right: auto;
 }
 
 /* 設定: Discordのような全画面ワークスペース */
@@ -4338,18 +4474,18 @@ html[data-ui-mode="discord"] .discord-surface {
   overflow-y: auto;
 }
 .settings-page-sidebar-title {
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 800;
   text-transform: uppercase;
   letter-spacing: .08em;
-  color: color-mix(in srgb, var(--text-primary) 55%, transparent);
+  color: #c9cdd3; /* 固定の暗いサイドバー背景 #2b2d31 に対する固定の明るい文字色（ライト時 1.29:1 だったのを 8.64:1 に） */
   padding: 4px 10px 12px;
 }
 .settings-page-sidebar-group { margin-bottom: 18px; }
 .settings-page-sidebar-label {
   padding: 8px 10px 5px;
-  color: color-mix(in srgb, var(--text-primary) 42%, transparent);
-  font-size: 10px;
+  color: #9a9da6; /* #2b2d31 上で 5.09:1（ライト時は 1.23:1 だった） */
+  font-size: 11px;
   font-weight: 800;
   letter-spacing: .08em;
   text-transform: uppercase;
@@ -4365,17 +4501,17 @@ html[data-ui-mode="discord"] .discord-surface {
   padding: 0 10px;
   margin: 2px 0;
   text-align: left;
-  color: color-mix(in srgb, var(--text-primary) 62%, transparent);
+  color: #b5bac1; /* #2b2d31 上で 7.07:1（ライト時は 1.32:1 だった） */
   font-size: 14px;
   font-weight: 600;
 }
 .settings-page-sidebar .settings-tab:hover {
   background: color-mix(in srgb, var(--text-primary) 6%, transparent);
-  color: var(--text-primary); /* F-06: 直書き#fffをテーマ変数化 */
+  color: #ffffff; /* サイドバー背景は全テーマ共通の暗色 #2b2d31 のため固定の白文字 */
 }
 .settings-page-sidebar .settings-tab.is-active {
   background: color-mix(in srgb, var(--text-primary) 9%, transparent);
-  color: var(--text-primary); /* F-06: 直書き#fffをテーマ変数化 */
+  color: #ffffff; /* サイドバー背景は全テーマ共通の暗色 #2b2d31 のため固定の白文字 */
   box-shadow: inset 2px 0 0 var(--accent);
 }
 .settings-page-main {
@@ -4449,7 +4585,7 @@ html[data-ui-mode="discord"] .discord-surface {
 }
 html[data-ui-mode="discord"] .message-row:hover,
 html[data-ui-mode="hybrid"] .message-row:hover {
-  background: color-mix(in srgb, var(--text-primary) 4%, transparent);
+  background: color-mix(in srgb, var(--text-primary) 8%, transparent);
 }
 .message-actions-bar {
   position: absolute !important;
@@ -4517,15 +4653,15 @@ html[data-ui-mode="hybrid"] .chat-composer {
   .settings-page-sidebar { display: none; }
   .settings-mobile-tabs { display: flex; gap: 2px; overflow-x: auto; padding-bottom: 6px; margin-bottom: 12px; -webkit-overflow-scrolling: touch; }
   .settings-page-main-inner { width: min(100% - 28px, 760px); padding-top: 22px; }
-  .profile-inner { width: min(100% - 20px, 780px); }
+  .profile-inner { width: min(600px, calc(100% - 20px)); }
 }
 
 @media (max-width: 767px) {
   .settings-page-shell { position: fixed; }
   .settings-page-main-inner { width: calc(100% - 20px); padding-bottom: 36px; }
   .settings-page-title-row { margin-bottom: 14px; }
-  .profile-shell .profile-banner { height: 165px; min-height: 150px; }
-  .profile-inner { width: calc(100% - 20px); }
+  .profile-shell .profile-banner { height: 150px; }
+  .profile-inner { width: min(600px, calc(100% - 20px)); }
   .message-actions-bar { top: -8px; right: 4px; }
 }
 
@@ -4593,7 +4729,7 @@ html[data-ui-mode="hybrid"] .message-row {
 }
 html[data-ui-mode="discord"] .message-row:hover,
 html[data-ui-mode="hybrid"] .message-row:hover {
-  background: color-mix(in srgb, var(--text-primary) 4%, transparent);
+  background: color-mix(in srgb, var(--text-primary) 8%, transparent);
 }
 html[data-ui-mode="discord"] .message-row.grouped,
 html[data-ui-mode="hybrid"] .message-row.grouped {
@@ -4621,7 +4757,7 @@ html[data-ui-mode="hybrid"] .channel-row {
 }
 html[data-ui-mode="discord"] .channel-row:hover,
 html[data-ui-mode="hybrid"] .channel-row:hover {
-  background: color-mix(in srgb, var(--text-primary) 6%, transparent);
+  background: color-mix(in srgb, var(--text-primary) 8%, transparent);
   color: #dbdee1;
 }
 html[data-ui-mode="discord"] .channel-row.is-active,
@@ -4635,6 +4771,14 @@ html[data-ui-mode="hybrid"] .channel-category-heading {
   padding: 8px 10px 3px;
   font-size: 11px;
   color: #949ba4;
+}
+/* AI-UI修正 第2波 Team B (2026-11-27): 未読カテゴリ見出し (C-B1) の discord/hybrid 対応。
+   上のモード色 #949ba4（詳細度 0,2,1）に対し is-unread 付きで詳細度を上げ、
+   付与時に見出し色が確実に強まるようにする。付与自体は page.tsx 側 (2-3 サーバー班)。
+   色のみ・余白は変えない。 */
+html[data-ui-mode="discord"] .channel-category-heading.is-unread,
+html[data-ui-mode="hybrid"] .channel-category-heading.is-unread {
+  color: var(--text-primary);
 }
 
 /* ヘッダーは48px固定。アイコンの密度も本家寄り。 */
@@ -4723,14 +4867,14 @@ html[data-ui-mode="hybrid"] .settings-page-shell {
 
 /* プロフィールページも「左右の余白だけ残し、中央固定しすぎない」。 */
 .profile-inner {
-  width: min(1500px, calc(100% - 64px)) !important;
+  width: min(600px, calc(100% - 32px)) !important;
   max-width: none !important;
 }
 .profile-shell .profile-banner {
-  height: clamp(210px, 22vw, 320px);
+  height: 200px;
 }
 .profile-header-row {
-  min-height: 104px;
+  min-height: 68px;
 }
 
 /* Emoji picker: メッセージ操作バーの右端を基準に出す。 */
@@ -4760,7 +4904,7 @@ html[data-ui-mode="hybrid"] .settings-page-shell {
     padding-top: 28px;
   }
   .profile-inner {
-    width: calc(100% - 24px) !important;
+    width: min(600px, calc(100% - 24px)) !important;
   }
 }
 
@@ -4768,8 +4912,8 @@ html[data-ui-mode="hybrid"] .settings-page-shell {
   .message-row { padding-left: 10px !important; padding-right: 10px !important; }
   .chat-composer { margin-left: 8px !important; margin-right: 8px !important; }
   .settings-page-main-inner { width: calc(100% - 20px) !important; }
-  .profile-shell .profile-banner { height: 170px; min-height: 150px; }
-  .profile-inner { width: calc(100% - 16px) !important; }
+  .profile-shell .profile-banner { height: 150px; }
+  .profile-inner { width: min(600px, calc(100% - 16px)) !important; }
 }
 
 
@@ -4870,7 +5014,7 @@ html[data-ui-mode="hybrid"] .message-actions-divider { height: 18px; }
 
 html[data-ui-mode="discord"] .message-row:hover,
 html[data-ui-mode="hybrid"] .message-row:hover {
-  background: rgba(4,4,5,.18);
+  background: color-mix(in srgb, var(--text-primary) 8%, transparent);
 }
 
 html[data-ui-mode="discord"] .message-row.is-reply-highlight,
@@ -4893,7 +5037,7 @@ html[data-ui-mode="hybrid"] .typing-strip {
 /* プロフィール/設定は「中央の小箱」ではなく、画面を作業領域として使う */
 html[data-ui-mode="discord"] .profile-inner,
 html[data-ui-mode="hybrid"] .profile-inner {
-  width: min(1680px, calc(100% - 48px)) !important;
+  width: min(600px, calc(100% - 32px)) !important;
 }
 
 html[data-ui-mode="discord"] .settings-page-main-inner,
@@ -5063,7 +5207,7 @@ html[data-ui-mode="discord"] .channel-row {
   font-weight: 500;
 }
 html[data-ui-mode="discord"] .channel-row:hover {
-  background: color-mix(in srgb, var(--text-primary) 6%, transparent);
+  background: color-mix(in srgb, var(--text-primary) 8%, transparent);
   color: #dbdee1;
 }
 html[data-ui-mode="discord"] .channel-row.is-active {
@@ -5132,7 +5276,7 @@ html[data-ui-mode="discord"] .message-row.grouped {
 }
 html[data-ui-mode="discord"] .message-row:hover,
 html[data-ui-mode="discord"] .message-row.actions-tapped {
-  background: rgba(4,4,5,.07);
+  background: color-mix(in srgb, var(--text-primary) 8%, transparent);
 }
 html[data-ui-mode="discord"] .message-row > .flex-1 {
   min-width: 0;
@@ -5315,7 +5459,7 @@ html[data-ui-mode="discord"] .settings-page-main-inner > .rounded-3xl {
 
 /* Profile workspace: full canvas, clean header, no oversized card framing. */
 html[data-ui-mode="discord"] .profile-inner {
-  width: min(1500px, calc(100% - 48px)) !important;
+  width: min(600px, calc(100% - 32px)) !important;
   max-width: none !important;
 }
 html[data-ui-mode="discord"] .profile-shell {
@@ -5325,7 +5469,7 @@ html[data-ui-mode="discord"] .profile-shell {
   overflow: hidden;
 }
 html[data-ui-mode="discord"] .profile-shell .profile-banner {
-  height: clamp(180px, 20vw, 280px);
+  height: 200px;
 }
 
 /* Kill decorative gradient cards/buttons in the Discord workspace. */
@@ -6049,9 +6193,9 @@ html[data-ui-mode="hybrid"] .x-post-btn {
   box-shadow: 0 18px 50px rgba(0, 0, 0, 0.45);
 }
 .game-btn-primary {
-  background: linear-gradient(135deg, #7c5cff, #ff5c8a);
+  background: linear-gradient(135deg, #5b3fd4, #d6336c); /* 白文字のコントラスト 3.80:1 → 6.09:1（端点 6.76 / 4.62） */
   color: #fff;
-  box-shadow: 0 10px 28px rgba(124, 92, 255, 0.45);
+  box-shadow: 0 10px 28px rgba(91, 63, 212, 0.45);
   transition: transform 0.15s cubic-bezier(0.34, 1.56, 0.64, 1), filter 0.15s ease;
 }
 .game-btn-primary:hover:not(:disabled) { transform: translateY(-2px) scale(1.01); filter: brightness(1.06); }
@@ -6180,20 +6324,14 @@ html[data-ui-mode="hybrid"] .x-post-btn {
 .craft-empty-art {
   font-size: 56px; line-height: 1; display: inline-block;
   /* F-05 (2026-11-26): 装飾の無限アニメーションを停止(静止表示) */
-  filter: drop-shadow(0 6px 10px rgba(0,0,0,.25));
+  /* 2026-11-27 Team A (§1-4): 絵文字アートの立体感（drop-shadow）をやめ、文字だけの型に寄せる。
+     絵文字そのものの除去は各画面班の担当（.tsx は触らない）。 */
 }
 
 /* 投稿カードのホバー：ほんの少し浮く（既存の hover 背景と併用） */
 .craft-lift { transition: transform .18s cubic-bezier(.22,1,.36,1), box-shadow .18s ease, background-color .15s ease; }
 .craft-lift:hover { transform: translateY(-1px); }
 
-/* トレンドのメダル：ホバーでだけ揺れる */
-@keyframes craftWiggle {
-  0%, 100% { transform: rotate(0deg); }
-  25%      { transform: rotate(-12deg) scale(1.15); }
-  75%      { transform: rotate(12deg) scale(1.15); }
-}
-.craft-trend-row:hover .craft-trend-medal { animation: craftWiggle .4s ease-in-out; display: inline-block; }
 
 /* ストリークの炎：ホバーでだけはためく */
 @keyframes craftFlameFlicker {
@@ -6212,7 +6350,7 @@ html[data-ui-mode="hybrid"] .x-post-btn {
 .craft-empty-art-sm {
   font-size: 32px; line-height: 1; display: inline-block;
   /* F-05 (2026-11-26): 装飾の無限アニメーションを停止(静止表示) */
-  filter: drop-shadow(0 4px 6px rgba(0,0,0,.25));
+  /* 2026-11-27 Team A (§1-4): md と同じく drop-shadow をやめる。 */
 }
 
 /* 新着ポストのピル：上からスッと入ってくる（表示の瞬間だけの one-shot） */

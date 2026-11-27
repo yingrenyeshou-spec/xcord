@@ -7979,7 +7979,7 @@ export default function MarioBros({
                         }}
                         className={`relative rounded-lg px-2.5 py-1 text-xs font-bold ${
                           startStage === i
-                            ? "bg-yellow-400 text-black"
+                            ? "bg-yellow-400 text-black ring-2 ring-white ring-2 ring-white"
                             : "bg-white/15 hover:bg-white/25"
                         }`}
                       >
@@ -7987,7 +7987,7 @@ export default function MarioBros({
                         {lv.id.endsWith("-4") && " 🏰"}
                         {cleared.includes(lv.id) && (
                           <span
-                            className="absolute -right-1.5 -top-1.5 flex h-4 w-4 items-center justify-center rounded-full bg-green-500 text-[10px] font-black text-white"
+                            className="absolute -right-1.5 -top-1.5 flex h-4 w-4 items-center justify-center rounded-full bg-green-500 text-xs font-black text-white"
                             title="クリア済み"
                           >
                             ✓
@@ -7997,7 +7997,7 @@ export default function MarioBros({
                     ) : null,
                   )}
                 </div>
-                <p className="text-xs text-white/60">
+                <p className="text-xs text-white/75">
                   {cleared.filter((id) => BASE_LEVEL_IDS.includes(id)).length > 0
                     ? `クリア済み: ${cleared.filter((id) => BASE_LEVEL_IDS.includes(id)).join("・")} (${countBaseCleared(cleared)}/${BASE_LEVEL_COUNT})`
                     : "まだクリアしたステージはありません"}
@@ -8024,7 +8024,7 @@ export default function MarioBros({
                                 }}
                                 className={`relative rounded-lg px-2.5 py-1 text-xs font-bold ${
                                   startStage === idx
-                                    ? "bg-yellow-400 text-black"
+                                    ? "bg-yellow-400 text-black ring-2 ring-white ring-2 ring-white"
                                     : "bg-white/15 hover:bg-white/25"
                                 }`}
                               >
@@ -8032,7 +8032,7 @@ export default function MarioBros({
                                 {lv.id.endsWith("-4") && " 🏰"}
                                 {cleared.includes(lv.id) && (
                                   <span
-                                    className="absolute -right-1.5 -top-1.5 flex h-4 w-4 items-center justify-center rounded-full bg-green-500 text-[10px] font-black text-white"
+                                    className="absolute -right-1.5 -top-1.5 flex h-4 w-4 items-center justify-center rounded-full bg-green-500 text-xs font-black text-white"
                                     title="クリア済み"
                                   >
                                     ✓
@@ -8042,7 +8042,7 @@ export default function MarioBros({
                             );
                           })}
                         </div>
-                        <p className="mt-1 text-[11px] text-white/60">
+                        <p className="mt-1 text-xs text-white/75">
                           {filterNextWorldCleared(cleared).length > 0
                             ? `9ワールド クリア済み: ${filterNextWorldCleared(cleared).join("・")} (${filterNextWorldCleared(cleared).length}/4)`
                             : "9ワールドは激ムズ！キノコは各面1個だけだよ"}
@@ -8051,7 +8051,7 @@ export default function MarioBros({
                     ) : (
                       <>
                         <p className="text-xs font-black text-white/70">🔒 9ワールド</p>
-                        <p className="mt-0.5 text-[11px] text-white/60">
+                        <p className="mt-0.5 text-xs text-white/75">
                           {NEXT_WORLD_LOCK_HINT}（あと{nextWorldRemainingCount(cleared)}面・
                           {countBaseCleared(cleared)}/{BASE_LEVEL_COUNT}）
                         </p>
@@ -8077,14 +8077,14 @@ export default function MarioBros({
                             }}
                             className={`relative rounded-lg px-2.5 py-1 text-xs font-bold ${
                               startStage === SECRET_STAGE_INDEX
-                                ? "bg-yellow-400 text-black"
+                                ? "bg-yellow-400 text-black ring-2 ring-white ring-2 ring-white"
                                 : "bg-white/15 hover:bg-white/25"
                             }`}
                           >
                             0-1
                             {cleared.includes(SECRET_STAGE_ID) && (
                               <span
-                                className="absolute -right-1.5 -top-1.5 flex h-4 w-4 items-center justify-center rounded-full bg-green-500 text-[10px] font-black text-white"
+                                className="absolute -right-1.5 -top-1.5 flex h-4 w-4 items-center justify-center rounded-full bg-green-500 text-xs font-black text-white"
                                 title="クリア済み"
                               >
                                 ✓
@@ -8092,10 +8092,10 @@ export default function MarioBros({
                             )}
                           </button>
                         </div>
-                        <p className="mt-1 text-[11px] text-white/60">0-1「ひみつの もり」・夜の森の激ムズ面</p>
+                        <p className="mt-1 text-xs text-white/75">0-1「ひみつの もり」・夜の森の激ムズ面</p>
                       </>
                     ) : (
-                      <p className="text-[11px] text-white/60">{SECRET_HINTS[0]}</p>
+                      <p className="text-xs text-white/75">{SECRET_HINTS[0]}</p>
                     )}
                   </div>
                 )}
@@ -8150,7 +8150,7 @@ export default function MarioBros({
                         blurButton(e);
                       }}
                       className={`rounded-full px-3 py-1 text-xs font-bold disabled:opacity-40 ${
-                        titleBgm === t ? "bg-yellow-400 text-black" : "bg-white/15 text-white hover:bg-white/25"
+                        titleBgm === t ? "bg-yellow-400 text-black ring-2 ring-white ring-2 ring-white" : "bg-white/15 text-white hover:bg-white/25"
                       }`}
                     >
                       {label}
@@ -8169,7 +8169,7 @@ export default function MarioBros({
                     </button>
                   )}
                 </div>
-                <p className="text-[11px] text-white/55">♪ 音が出ないときは、上の「🔊 音オン」ボタンが「🔇 音オフ」になっていないか確認してね</p>
+                <p className="text-xs text-white/75">♪ 音が出ないときは、上の「🔊 音オン」ボタンが「🔇 音オフ」になっていないか確認してね</p>
                 <p className="text-xs leading-relaxed text-white/70">
                   ←→ / A D: 移動　Space / W / ↑: ジャンプ（長押しで高くジャンプ）
                   <br />
@@ -8179,7 +8179,7 @@ export default function MarioBros({
                   <br />
                   キノコを取ると大きくなって1回だけ耐えられるよ。ワープ土管に入ると別のワールドへ行けるよ。
                 </p>
-                <p className="text-[11px] text-white/45">※ファンメイドのオリジナル描画ゲームです</p>
+                <p className="text-xs text-white/70">※ファンメイドのオリジナル描画ゲームです</p>
                   </div>
                 </details>
               </div>
@@ -8232,7 +8232,7 @@ export default function MarioBros({
                 >
                   {muted ? "🔇 音オフ" : "🔊 音オン"}
                 </button>
-                <p className="text-xs text-white/60">Pキーでも再開できます</p>
+                <p className="text-xs text-white/75">Pキーでも再開できます</p>
               </div>
             </div>
           )}
@@ -8327,7 +8327,7 @@ export default function MarioBros({
                   タイトルへ
                 </button>
               </div>
-              <p className="text-xs text-white/60">
+              <p className="text-xs text-white/75">
                 {coop
                   ? "コンティニュー: このステージから再開 (スコア引き継ぎ)"
                   : `コンティニュー: ワールド ${parseInt(ALL_MARIO_LEVELS[gameOverStage].id.split("-")[0], 10) || 1}-1 から再開 (スコア引き継ぎ)`}
@@ -8350,7 +8350,7 @@ export default function MarioBros({
           </div>
         </div>
 
-        <p className="mt-2 text-center text-xs leading-relaxed text-white/60">
+        <p className="mt-2 text-center text-xs leading-relaxed text-white/75">
           ←→ / A D: 移動　Space / W / ↑: ジャンプ（長押しで高く）　X / Shift: ダッシュ（Bボタン）　X: 火の玉　↓: 土管
           <br />
           緑の旗のチェックポイントを越えると、やられてもそこから再開できるよ。城ではクッパを倒すか斧に触れよう。
