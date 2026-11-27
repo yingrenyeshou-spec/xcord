@@ -319,6 +319,42 @@ export const SHOP_KIND_LABELS: Record<ShopPurchaseKind, string> = {
   music: "ロビー音楽",
 };
 
+// ---- ショップの種類フィルター（2026-11-27 0902 #2） ----
+// 本家はショップのフィルターで表示するコスメの種類を一時的に絞れる
+// （Fortnite Wiki「Lobby」Shop節）。セクション分けとは別軸の絞り込みで、
+// フィルターで選んだ種類だけを各セクションから表示する。
+// "bundle"＝期間限定バンドル枠のみ、"free"＝スペシャルオファー・無料枠のみ。
+
+/** ショップの種類フィルター（"all"＝すべて表示）。 */
+export type ShopKindFilter = "all" | ShopPurchaseKind | "bundle" | "free";
+
+/** フィルターの選択肢（表示順）。 */
+export const SHOP_KIND_FILTERS: { id: ShopKindFilter; label: string }[] = [
+  { id: "all", label: "すべて" },
+  { id: "skin", label: "スキン" },
+  { id: "emote", label: "エモート" },
+  { id: "glider", label: "グライダー" },
+  { id: "pickaxe", label: "ツルハシ" },
+  { id: "contrail", label: "コントレイル" },
+  { id: "spray", label: "スプレー" },
+  { id: "music", label: "ロビー音楽" },
+  { id: "bundle", label: "バンドル" },
+  { id: "free", label: "無料" },
+];
+
+/**
+ * ある offer（種別）がフィルターで表示されるか（純粋関数）。
+ * kind は ShopPurchaseKind または "bundle"／"free"（枠の種別）。
+ * バンドルは混成のため種類フィルターでは出さず、"bundle" のときだけ出す。
+ */
+export function shopKindMatchesFilter(
+  kind: ShopPurchaseKind | "bundle" | "free",
+  filter: ShopKindFilter,
+): boolean {
+  if (filter === "all") return true;
+  return kind === filter;
+}
+
 function isCosmeticOwned(kind: CosmeticShopKind, id: string): boolean {
   switch (kind) {
     case "contrail":

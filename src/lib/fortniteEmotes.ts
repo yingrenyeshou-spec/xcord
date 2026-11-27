@@ -8,10 +8,13 @@
 import type { Rarity } from "./fortniteTypes";
 import type { SoundName } from "./fortniteTypes";
 import {
+  getArchivedIds,
   getEquippedEmoticonId,
   getEquippedSkinId,
   getEquippedToyId,
   getSkinById,
+  isArchived,
+  setArchivedFlag,
 } from "./fortniteCosmetics";
 
 /** ロビープレビュー／試合中で再生するモーション種別。 */
@@ -475,10 +478,13 @@ export function getEmoteWheelSlots(): string[] {
   return wheel.slice(0, EMOTE_WHEEL_CUSTOM_COUNT);
 }
 
-/** ホイールのカスタマイズ枠（0..5）にエモートを装備する。未所持・範囲外は false。 */
+/** ホイールのカスタマイズ枠（0..5）にエモートを装備する。未所持・範囲外・
+ * アーカイブ済みは false。 */
 export function setEmoteWheelSlot(index: number, id: string): boolean {
   if (index < 0 || index >= EMOTE_WHEEL_CUSTOM_COUNT) return false;
   if (!isEmoteOwned(id) || !getEmoteById(id)) return false;
+  // アーカイブ済みはホイールに入れられない（2026-11-27 0902 #3）。
+  if (isEmoteArchived(id)) return false;
   const save = loadSave();
   const wheel = getEmoteWheelSlots();
   wheel[index] = id;
@@ -660,4 +666,40 @@ export function getFavoriteWheel(): (string | null)[] {
   const out: (string | null)[] = [...favorites];
   while (out.length < EMOTE_WHEEL_SIZE) out.push(null);
   return out.slice(0, EMOTE_WHEEL_SIZE);
+}
+
+// ---- アーカイブ（2026-11-27 0902 #3） ----
+// 本家 v21.30：アーカイブしたエモートは通常のロッカーに出ない。
+// フラグは fortniteCosmetics.ts のアーカイブ保存（"xcord:fortnite:archived"）
+// に置く。お気に入りのアーカイブは自動でお気に入り解除、ホイール枠・
+// さいきん使った欄・装備もデフォルトに戻す（removeEmote と同じ流儀）。
+
+/** アーカイブ済みエモート id 一覧。 */
+export function getArchivedEmoteIds(): string[] {
+  return getArchivedIds("emote");
+}
+
+/** エモートがアーカイブ済みか。 */
+export function isEmoteArchived(id: string): boolean {
+  return isArchived("emote", id);
+}
+
+/**
+ * エモートのアーカイブ／解除。デフォルト・存在しない id・未所持は false。
+ * アーカイブ時はお気に入り解除・ホイール枠とさいきん欄をデフォルトに・
+ * 装備中ならデフォルトに戻す。解除はフラグを外すだけ（装備・ホイール枠は
+ * 戻らないので、使うときはロッカーで入れ直す）。
+ */
+export function setEmoteArchived(id: string, archived: boolean): boolean {
+  if (id === DEFAULT_EMOTE_ID || !getEmoteById(id) || !isEmoteOwned(id)) return false;
+  if (!setArchivedFlag("emote", id, archived)) return false;
+  if (archived) {
+    const save = loadSave();
+    if (save.favorites) save.favorites = save.favorites.filter((f) => f !== id);
+    if (save.wheel) save.wheel = save.wheel.map((w) => (w === id ? DEFAULT_EMOTE_ID : w));
+    if (save.recentEmote === id) save.recentEmote = DEFAULT_EMOTE_ID;
+    if (save.equipped === id) save.equipped = DEFAULT_EMOTE_ID;
+    saveSave(save);
+  }
+  return true;
 }

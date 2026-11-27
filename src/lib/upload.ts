@@ -69,17 +69,70 @@ import {
   type AttachmentMeta,
 } from "./videoLimits";
 
-async function uploadBlob(blob: Blob, folder: string, fileName: string): Promise<string> {
-  const form = new FormData();
-  form.append("file", blob, fileName);
-  form.append("folder", folder);
-  const res = await fetch("/api/upload", { method: "POST", body: form });
-  if (!res.ok) {
-    const data = await res.json().catch(() => ({}));
-    throw new Error(data.error || "アップロードに失敗しました");
+// 2026-11-27 日次スイープ #23: 描画アップロードにタイムアウトが無かった。
+// GamePanel の他の通信はすべて fetchWithTimeout (15〜30秒) を使っているが、
+// uploadBlob だけ素の fetch で、サーバーが応答しないと uploadDrawingPng が
+// 永遠に await され、提出ボタンが「アップロード中…」のまま固まっていた。
+// 30秒で Abort し、タイムアウト／通信エラーなら1回だけ再試行する。
+// HTTP エラー (4xx/5xx) はサーバーの判断なので再試行しない。
+export const UPLOAD_TIMEOUT_MS = 30000;
+const UPLOAD_MAX_ATTEMPTS = 2; // 初回 + 再試行1回
+
+// タイムアウトであることが呼び出し側から分かるようにする (code / retryable)。
+// GamePanel の submitDrawing は catch で e.message を表示し、finally で
+// uploadingDrawing を戻すため、この例外が投げられればボタンは復帰する。
+export class UploadTimeoutError extends Error {
+  code = "upload-timeout";
+  retryable = true;
+  constructor() {
+    super("アップロードがタイムアウトしました（30秒）。もう一度お試しください");
+    this.name = "UploadTimeoutError";
   }
-  const data = await res.json();
-  return data.url as string;
+}
+
+async function fetchWithTimeout(url: string, options: RequestInit = {}, ms = UPLOAD_TIMEOUT_MS): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), ms);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function uploadBlob(blob: Blob, folder: string, fileName: string): Promise<string> {
+  let lastError: unknown = null;
+  for (let attempt = 0; attempt < UPLOAD_MAX_ATTEMPTS; attempt++) {
+    const form = new FormData();
+    form.append("file", blob, fileName);
+    form.append("folder", folder);
+    try {
+      const res = await fetchWithTimeout("/api/upload", { method: "POST", body: form }, UPLOAD_TIMEOUT_MS);
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data.error || "アップロードに失敗しました");
+      }
+      const data = await res.json();
+      return data.url as string;
+    } catch (e) {
+      // タイムアウト (AbortError) と通信エラー (TypeError) だけ再試行する。
+      const isTimeout = e instanceof DOMException && e.name === "AbortError";
+      const isNetworkError = e instanceof TypeError;
+      if ((isTimeout || isNetworkError) && attempt + 1 < UPLOAD_MAX_ATTEMPTS) {
+        lastError = e;
+        continue;
+      }
+      if (isTimeout) throw new UploadTimeoutError();
+      if (isNetworkError) {
+        const err = new Error("アップロード中に通信が切れました。もう一度お試しください");
+        (err as unknown as { code: string }).code = "upload-network-error";
+        (err as unknown as { retryable: boolean }).retryable = true;
+        throw err;
+      }
+      throw e;
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error("アップロードに失敗しました");
 }
 
 // 伝言ゲーム: 描いた絵 (canvas の PNG) を /api/upload の "games" フォルダへ送る。

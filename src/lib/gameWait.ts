@@ -12,6 +12,8 @@ export type GameWaitInfo = {
   serverId: string;
   /** 自分の ID。キック/離脱済みかを state の players で見るため。 */
   meId?: string;
+  /** 待機の保存時刻 (ms epoch)。復元時の TTL 判定に使う。 */
+  savedAt?: number;
 };
 
 type Listener = () => void;
@@ -24,6 +26,9 @@ let socketWired = false;
 let restored = false;
 
 const WAIT_KEY = "xcord:game-wait";
+
+/** 待機エントリの有効期限。30 分を超えた復元は破棄する (#33)。 */
+export const GAME_WAIT_TTL_MS = 30 * 60 * 1000;
 
 export function getGameWait(): GameWaitInfo | null {
   return wait;
@@ -130,7 +135,7 @@ function ensureSocketWired() {
 }
 
 export function startGameWait(info: GameWaitInfo) {
-  wait = info;
+  wait = { ...info, savedAt: Date.now() };
   persist();
   ensureSocketWired();
   // 開始直後の最小化などで state を取りこぼさないよう、最新状態を取る。
@@ -154,17 +159,78 @@ export function stopGameWaitIf(gameId: string) {
   if (wait?.gameId === gameId) stopGameWait();
 }
 
+function removeStored() {
+  try {
+    localStorage.removeItem(WAIT_KEY);
+  } catch {
+    /* 削除の失敗は復元の可否に影響させない */
+  }
+}
+
+// 復元時の REST 検証 (#33)。GET /api/games/[id] で存在と状態を確認する。
+// - "ok": ゲームがあり、待機を続けられる (lobby / 進行中)。
+// - "gone": 存在しない / 終了・キャンセル済み / 自分が離脱済み → 破棄する。
+// - "unknown": ネットワークエラー・5xx・応答の解析失敗 → 判定できない。
+//   検証できないだけでゲームが終わった証拠はないためエントリを残す。
+//   残しても TTL (30 分) が上限になり、ソケット再接続時の game:sync でも
+//   終了済みなら handleState が待機を解除する。
+async function verifyGameWait(info: GameWaitInfo): Promise<"ok" | "gone" | "unknown"> {
+  let res: Response;
+  try {
+    res = await fetch(`/api/games/${encodeURIComponent(info.gameId)}`);
+  } catch {
+    return "unknown";
+  }
+  if (!res.ok) {
+    if (res.status === 404 || res.status === 401 || res.status === 403) return "gone";
+    return "unknown";
+  }
+  let data: any;
+  try {
+    data = await res.json();
+  } catch {
+    return "unknown";
+  }
+  const game = data?.game;
+  if (!game || typeof game !== "object") return "gone";
+  if (game.status === "finished" || game.status === "cancelled") return "gone";
+  if (info.meId && Array.isArray(game.players)) {
+    const me = game.players.find((p: any) => p.userId === info.meId);
+    if (me?.leftAt) return "gone";
+  }
+  return "ok";
+}
+
 // リロード後の復帰用。レイアウトのフロートがマウント時に一度だけ呼ぶ。
+// TTL (30 分) と GET /api/games/[id] で検証してから復元する (#33)。
+// 検証が終わるまで待機は表示しない (古いエントリが一瞬出るのを防ぐ)。
 // 復帰したら game:sync で最新状態を確認し、始まっていれば自動復帰、
 // 終わっていれば待機を解除する。
-export function restoreGameWait(): GameWaitInfo | null {
+export async function restoreGameWait(): Promise<GameWaitInfo | null> {
   if (restored) return wait;
   restored = true;
   try {
     const raw = localStorage.getItem(WAIT_KEY);
     if (!raw) return null;
     const info = JSON.parse(raw) as GameWaitInfo;
-    if (!info?.gameId || !info?.channelId || !info?.serverId) return null;
+    if (!info?.gameId || !info?.channelId || !info?.serverId) {
+      removeStored();
+      return null;
+    }
+    // TTL: 保存時刻が無い (旧形式)・不正・30 分超は破棄する。
+    if (
+      typeof info.savedAt !== "number" ||
+      !Number.isFinite(info.savedAt) ||
+      Date.now() - info.savedAt > GAME_WAIT_TTL_MS
+    ) {
+      removeStored();
+      return null;
+    }
+    const verdict = await verifyGameWait(info);
+    if (verdict === "gone") {
+      removeStored();
+      return null;
+    }
     wait = info;
     ensureSocketWired();
     try {

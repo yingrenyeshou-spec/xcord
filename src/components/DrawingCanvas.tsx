@@ -57,6 +57,9 @@ type Tool = "pen" | "fill" | "eraser" | "pipette" | ShapeKind;
 
 type HistoryEntry = { strokes: Stroke[]; fillSnapshot: string | null };
 
+/** 2026-11-27 日次スイープ #34: アニメーション1コマ分の undo/redo 履歴。 */
+type FrameHistory = { history: HistoryEntry[]; redo: HistoryEntry[] };
+
 export default function DrawingCanvas({
   onSubmit,
   onSubmitFrames,
@@ -84,6 +87,14 @@ export default function DrawingCanvas({
   const shapeStartRef = useRef<Point | null>(null);
   const historyRef = useRef<HistoryEntry[]>([]);
   const redoRef = useRef<HistoryEntry[]>([]);
+  // 2026-11-27 日次スイープ #34: アニメーションのコマごとに undo/redo 履歴を
+  // 持つ。historyRef/redoRef は表示中のコマのスタックを指し、switchFrame で
+  // ここへ保存・ここから復元する (非アニメーションモードでは使わない)。
+  const frameHistoriesRef = useRef<FrameHistory[]>([
+    { history: [], redo: [] },
+    { history: [], redo: [] },
+    { history: [], redo: [] },
+  ]);
   const [color, setColor] = useState(COLORS[0]);
   // 自由な色 (カラーピッカーで選んだ色)。パレット外の色の保持用。
   const [customColor, setCustomColor] = useState("#ff5c8a");
@@ -121,9 +132,11 @@ export default function DrawingCanvas({
   const drawStrokePath = (ctx: CanvasRenderingContext2D, stroke: Stroke, alphaMul = 1) => {
     ctx.save();
     ctx.globalCompositeOperation = stroke.eraser ? "destination-out" : "source-over";
-    // G-10: 不透明度 (消しゴムは destination-out なので薄く消える)。
-    // G-05: オニオンスキン表示では alphaMul (0.35) を掛ける。
-    ctx.globalAlpha = (stroke.opacity ?? 1) * alphaMul;
+    // G-10: 不透明度。消しゴム (destination-out) は不透明度を引き継ぐと
+    // 低不透明度で半分しか消えずゴースト線が残るため、alpha は 1 にする
+    // (2026-11-27 日次スイープ #32)。オニオンスキン表示の alphaMul (0.35)
+    // だけは消しゴムにも掛ける (前コマのプレビューを薄くするため)。
+    ctx.globalAlpha = stroke.eraser ? alphaMul : (stroke.opacity ?? 1) * alphaMul;
     ctx.strokeStyle = stroke.color;
     ctx.fillStyle = stroke.color;
     ctx.lineWidth = stroke.width;
@@ -267,8 +280,9 @@ export default function DrawingCanvas({
   }, [pushHistory, redraw]);
 
   // G-05 Animation: コマ切替。現在のコマのストローク＋塗りスナップショットを
-  // 保存し、切り替え先のコマを復元する。Undo/Redo の履歴はコマごとに持たない
-  // ため、切替時にクリアする (コマをまたいで元に戻すことはできない)。
+  // 保存し、切り替え先のコマを復元する。Undo/Redo の履歴はコマごとに持つ
+  // (2026-11-27 日次スイープ #34: 以前は切替時にクリアしていたため、
+  // 1コマ目のミスが2コマ目を見た後にもう戻せなくなっていた)。
   const switchFrame = useCallback((next: number) => {
     if (!animationMode || next === activeFrame || next < 0 || next >= ANIMATION_FRAMES) return;
     const cur = framesRef.current[activeFrame];
@@ -276,6 +290,12 @@ export default function DrawingCanvas({
       cur.strokes = [...strokesRef.current];
       cur.fillSnapshot = fillLayerRef.current ? fillLayerRef.current.toDataURL("image/png") : null;
     }
+    // 現在のコマの履歴を保存し、切り替え先のコマの履歴を復元する。
+    const histories = frameHistoriesRef.current;
+    histories[activeFrame] = { history: historyRef.current, redo: redoRef.current };
+    const nextHistory = histories[next] ?? { history: [], redo: [] };
+    historyRef.current = nextHistory.history;
+    redoRef.current = nextHistory.redo;
     const entry = framesRef.current[next];
     strokesRef.current = entry ? [...entry.strokes] : [];
     setStrokeCount(strokesRef.current.length);
@@ -290,10 +310,8 @@ export default function DrawingCanvas({
       };
       img.src = entry.fillSnapshot;
     }
-    historyRef.current = [];
-    redoRef.current = [];
-    setCanUndo(false);
-    setCanRedo(false);
+    setCanUndo(historyRef.current.length > 0);
+    setCanRedo(redoRef.current.length > 0);
     setActiveFrame(next);
     redraw();
   }, [animationMode, activeFrame, redraw]);
@@ -602,6 +620,10 @@ export default function DrawingCanvas({
             ref={canvasRef}
             width={CANVAS_W}
             height={CANVAS_H}
+            // 2026-11-27 日次スイープ #35: 支援技術から見える名前と役割を付ける。
+            // 描画機能そのものは変えない (キーボード描画は非対応のまま)。
+            role="img"
+            aria-label="描画キャンバス"
             className="block w-full cursor-crosshair bg-white"
             style={{ touchAction: "none" }}
             onPointerDown={onPointerDown}

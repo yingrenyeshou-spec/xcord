@@ -1437,3 +1437,216 @@ export function setEquippedToy(id: string): boolean {
   saveSave(save);
   return true;
 }
+
+// ---- アーカイブ（2026-11-27 0902 #3） ----
+// 本家 v21.30：ロッカーのコスメはアーカイブでき、アーカイブしたものは
+// 通常のロッカーに表示されなくなる。フィルター「アーカイブ済み」で
+// 閲覧・再装備・アーカイブ解除ができる。
+// フラグの保存先は別キー "xcord:fortnite:archived"（{ kind: string[] }）。
+// コスメ7種・エモート・ロビー音楽の9種を1キーにまとめるため、
+// 将来のアカウント同期でもこの1キーだけ追加すればよい。
+// 永続化は既存の localStorage の流儀（アカウント同期のゲーム配線は
+// 別ラウンド待ちのため、ここでは localStorage に合わせる）。
+
+/** アーカイブできる所持品の種別（ロッカーの9タブ分）。 */
+export type ArchivableKind =
+  | "skin"
+  | "glider"
+  | "pickaxe"
+  | "contrail"
+  | "spray"
+  | "emoticon"
+  | "toy"
+  | "emote"
+  | "music";
+
+/** アーカイブできるコスメの種別（このファイルのカタログにある7種）。 */
+export type CosmeticsArchivableKind =
+  | "skin"
+  | "glider"
+  | "pickaxe"
+  | "contrail"
+  | "spray"
+  | "emoticon"
+  | "toy";
+
+const ARCHIVED_KEY = "xcord:fortnite:archived";
+
+type ArchivedSave = Partial<Record<ArchivableKind, string[]>>;
+
+function loadArchived(): ArchivedSave {
+  const fallback: ArchivedSave = {};
+  if (typeof localStorage === "undefined") return fallback;
+  try {
+    const raw = localStorage.getItem(ARCHIVED_KEY);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw) as unknown;
+    if (typeof parsed !== "object" || parsed === null) return fallback;
+    const out: ArchivedSave = {};
+    for (const [kind, ids] of Object.entries(parsed as Record<string, unknown>)) {
+      if (!Array.isArray(ids)) continue;
+      out[kind as ArchivableKind] = ids.filter(
+        (id): id is string => typeof id === "string",
+      );
+    }
+    return out;
+  } catch {
+    return fallback;
+  }
+}
+
+function saveArchived(save: ArchivedSave): void {
+  if (typeof localStorage === "undefined") return;
+  try {
+    localStorage.setItem(ARCHIVED_KEY, JSON.stringify(save));
+  } catch {
+    // 保存失敗時は無視（ゲームは続行できる）。
+  }
+}
+
+/** アーカイブ済み id 一覧（種別ごと。常にコピーを返す）。 */
+export function getArchivedIds(kind: ArchivableKind): string[] {
+  return [...(loadArchived()[kind] ?? [])];
+}
+
+/** アーカイブ済みか。 */
+export function isArchived(kind: ArchivableKind, id: string): boolean {
+  return getArchivedIds(kind).includes(id);
+}
+
+/**
+ * アーカイブ済みフラグだけを付ける／外す（種別を問わない低レイヤー）。
+ * カタログ・所持・装備の検証はしない（呼ぶ側の setArchived／
+ * setEmoteArchived・ロッカーの音楽処理が行う）。空の id は false。
+ */
+export function setArchivedFlag(
+  kind: ArchivableKind,
+  id: string,
+  archived: boolean,
+): boolean {
+  if (typeof id !== "string" || id.length === 0) return false;
+  const save = loadArchived();
+  const list = [...(save[kind] ?? [])];
+  const at = list.indexOf(id);
+  if (archived) {
+    if (at < 0) list.push(id);
+  } else if (at >= 0) {
+    list.splice(at, 1);
+  }
+  save[kind] = list;
+  saveArchived(save);
+  return true;
+}
+
+interface ArchiveKindMeta {
+  exists: (id: string) => boolean;
+  isOwned: (id: string) => boolean;
+  getOwnedIds: () => string[];
+  getEquippedId: () => string;
+  resetEquipped: () => void;
+  defaultId: string;
+}
+
+/** 種別ごとのカタログ・所持・装備の対応表（setArchived／getVisibleOwnedIds 用）。 */
+const ARCHIVE_META: Record<CosmeticsArchivableKind, ArchiveKindMeta> = {
+  skin: {
+    exists: (id) => getSkinById(id) !== undefined,
+    isOwned: isSkinOwned,
+    getOwnedIds: getOwnedSkinIds,
+    getEquippedId: getEquippedSkinId,
+    resetEquipped: () => {
+      setEquippedSkin(DEFAULT_SKIN_ID);
+    },
+    defaultId: DEFAULT_SKIN_ID,
+  },
+  glider: {
+    exists: (id) => getGliderById(id) !== undefined,
+    isOwned: isGliderOwned,
+    getOwnedIds: getOwnedGliderIds,
+    getEquippedId: getEquippedGliderId,
+    resetEquipped: () => {
+      setEquippedGlider(DEFAULT_GLIDER_ID);
+    },
+    defaultId: DEFAULT_GLIDER_ID,
+  },
+  pickaxe: {
+    exists: (id) => getPickaxeById(id) !== undefined,
+    isOwned: isPickaxeOwned,
+    getOwnedIds: getOwnedPickaxeIds,
+    getEquippedId: getEquippedPickaxeId,
+    resetEquipped: () => {
+      setEquippedPickaxe(DEFAULT_PICKAXE_ID);
+    },
+    defaultId: DEFAULT_PICKAXE_ID,
+  },
+  contrail: {
+    exists: (id) => getContrailById(id) !== undefined,
+    isOwned: isContrailOwned,
+    getOwnedIds: getOwnedContrailIds,
+    getEquippedId: getEquippedContrailId,
+    resetEquipped: () => {
+      setEquippedContrail(DEFAULT_CONTRAIL_ID);
+    },
+    defaultId: DEFAULT_CONTRAIL_ID,
+  },
+  spray: {
+    exists: (id) => getSprayById(id) !== undefined,
+    isOwned: isSprayOwned,
+    getOwnedIds: getOwnedSprayIds,
+    getEquippedId: getEquippedSprayId,
+    resetEquipped: () => {
+      setEquippedSpray(DEFAULT_SPRAY_ID);
+    },
+    defaultId: DEFAULT_SPRAY_ID,
+  },
+  emoticon: {
+    exists: (id) => getEmoticonById(id) !== undefined,
+    isOwned: isEmoticonOwned,
+    getOwnedIds: getOwnedEmoticonIds,
+    getEquippedId: getEquippedEmoticonId,
+    resetEquipped: () => {
+      setEquippedEmoticon(DEFAULT_EMOTICON_ID);
+    },
+    defaultId: DEFAULT_EMOTICON_ID,
+  },
+  toy: {
+    exists: (id) => getToyById(id) !== undefined,
+    isOwned: isToyOwned,
+    getOwnedIds: getOwnedToyIds,
+    getEquippedId: getEquippedToyId,
+    resetEquipped: () => {
+      setEquippedToy(DEFAULT_TOY_ID);
+    },
+    defaultId: DEFAULT_TOY_ID,
+  },
+};
+
+/**
+ * コスメ（7種）のアーカイブ／解除。デフォルト品・存在しない id・未所持は false。
+ * 装備中のものをアーカイブすると装備がデフォルトに戻る（remove* と同じ流儀）。
+ * 解除はフラグを外すだけ（装備は戻らない）。
+ */
+export function setArchived(
+  kind: CosmeticsArchivableKind,
+  id: string,
+  archived: boolean,
+): boolean {
+  const meta = ARCHIVE_META[kind];
+  if (!meta) return false;
+  if (id === meta.defaultId || !meta.exists(id) || !meta.isOwned(id)) return false;
+  if (!setArchivedFlag(kind, id, archived)) return false;
+  if (archived && meta.getEquippedId() === id) meta.resetEquipped();
+  return true;
+}
+
+/**
+ * アーカイブ済みを除いた所持一覧。ロッカーの通常表示の母集団で、
+ * 将来ランダム装備が付いたときの抽選母集団にもなる（アーカイブ済みは
+ * ランダム装備の対象外＝本家通り。現状ランダム装備機能自体は未実装）。
+ */
+export function getVisibleOwnedIds(kind: CosmeticsArchivableKind): string[] {
+  const meta = ARCHIVE_META[kind];
+  if (!meta) return [];
+  const archived = new Set(getArchivedIds(kind));
+  return meta.getOwnedIds().filter((id) => !archived.has(id));
+}

@@ -5966,9 +5966,13 @@ const SWORD_ARCS: Record<string, Record<string, SwordArc>> = {
   },
   fair: {
     link: { windup: -1, active: 0, len: 30, spin: true },
+    // マルス: 上から下への縦斬り (SmashWiki SSB4技表 "Does a forward vertical slash (up to down)"。近似値（未確認）)。
+    marth: { windup: -1, active: 0.9, len: 30 },
   },
   uair: {
     link: { windup: -0.8, active: -1.57, len: 30 },
+    // マルス: 前→後ろへの上向き斬り (同 "A forward to back upward sword slash"。近似値（未確認）)。
+    marth: { windup: 0.9, active: -1.57, len: 30 },
   },
   dair: {
     link: { windup: -0.8, active: 1.57, len: 30 },
@@ -5976,12 +5980,29 @@ const SWORD_ARCS: Record<string, Record<string, SwordArc>> = {
     // lerp が頭上を通る (近似値（未確認）)。剣長はリンクと同じ 30。
     marth: { windup: -3.14, active: 1.57, len: 30 },
   },
+  // V-2706-NEW33: 空N・空後を追加。リンクの空N・空後は Ultimate では蹴り技
+  // (Smashpedia Link SSBU技表: Neutral Aerial "Link Kick" / Back Aerial "Double Kick")
+  // のため剣軌跡の対象外で、ここには入れない。
+  nair: {
+    // マルス: 前への横斬り→360°回転斬り (SmashWiki SSB4技表 "Two horizontal slashes
+    // around himself via an inward slash followed into a full 360 outward spin")。
+    marth: { windup: -1, active: 0, len: 30, spin: true },
+  },
+  bair: {
+    // マルス: 後方で下→上への斬り (同 "Slashes his sword from bottom to top behind him")。
+    // 角度の折り返しを lerp で表せないため後方 (π) までの短い弧で近似 (近似値（未確認）)。
+    marth: { windup: 2.4, active: 3.14, len: 30 },
+  },
   jab: {
     link: { windup: -2, active: 0.6, len: 30 },
+    // マルス: 前への2連斬り (同 "Does two slashes in front of himself"。近似値（未確認）)。
+    marth: { windup: -0.8, active: 0.6, len: 30 },
   },
   upB: {
     link: { windup: 0, active: 0, len: 30, spin: true },
     kirby: { windup: -0.8, active: -1.57, len: 26 },
+    // マルス: ドルフィンスラッシュ。上への上昇斬り (剣技。上Bは回転斬りではないため spin なし。近似値（未確認）)。
+    marth: { windup: 0.8, active: -1.57, len: 30 },
   },
   sideB: {
     // マルス: ダンシングブレイド。横への一閃 (分岐で軌跡の色が変わる。MR-9)。
@@ -15038,8 +15059,12 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
         // N-0906-B: アングルインジケーター (本家 SmashWiki「Knockback」:
         // ヒット時に吹っ飛び角度を示す破片・泡・線が出る)。吹っ飛び方向
         // (sp.angleRad) に沿って 5 枚の小片を散らす。
+        // V-2706-NEW35: Ultimate では強い攻撃のふっとびに明るい青の
+        // アングルインジケーターが出る (SmashWiki「Super Smash Bros. Ultimate」:
+        // "Knockback dealt by strong attacks will show a bright blue angle indicator")。
+        // 強いヒット (big) は属性色ではなく明るい青 (#35b6ff) で描く。
         if (sp.angleRad != null) {
-          ctx.strokeStyle = eff === "flame" ? "#ffb020" : eff === "electric" ? "#7fd4ff" : "#ffffff";
+          ctx.strokeStyle = sp.big ? "#35b6ff" : eff === "flame" ? "#ffb020" : eff === "electric" ? "#7fd4ff" : "#ffffff";
           ctx.lineWidth = 3;
           for (let i = -2; i <= 2; i++) {
             const a = sp.angleRad + i * 0.22;

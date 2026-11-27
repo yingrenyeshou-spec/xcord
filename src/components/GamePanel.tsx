@@ -192,7 +192,7 @@ function AnimationPlayer({
         </div>
       );
     }
-    return <img src={sourceImageUrl} alt="前の人が描いた絵" className="w-full rounded-2xl border-4 border-white shadow-lg bg-white mb-4" />;
+    return <SafeGameImage src={sourceImageUrl} alt="前の人が描いた絵" className="w-full rounded-2xl border-4 border-white shadow-lg bg-white mb-4" />;
   }
   return (
     <div className="mb-4">
@@ -214,6 +214,31 @@ function AnimationPlayer({
       </div>
     </div>
   );
+}
+
+// #31 (2026-11-27 日次スイープ): 推測/元絵の画像が壊れた URL だと
+// 壊れた画像アイコンだけになり、再読み込み手段もない。onError で
+// エラー表示＋再読み込みボタン (img の key を変えて読み直す) を出す。
+// src が変わったら失敗状態をリセットする (別ステップの絵に進んだとき用)。
+function SafeGameImage({ src, alt, className }: { src: string; alt: string; className?: string }) {
+  const [failed, setFailed] = useState(false);
+  const [reloadKey, setReloadKey] = useState(0);
+  useEffect(() => { setFailed(false); }, [src]);
+  if (failed) {
+    return (
+      <div className="rounded-2xl border-4 border-white shadow-lg bg-white p-6 mb-4 text-center">
+        <div className="text-sm font-bold text-gray-500">絵を読み込めませんでした</div>
+        <button
+          type="button"
+          onClick={() => { setFailed(false); setReloadKey((k) => k + 1); }}
+          className="mt-2 px-3 py-1.5 rounded-full bg-gray-100 hover:bg-gray-200 text-gray-700 text-xs font-black"
+        >
+          もう一度読み込む
+        </button>
+      </div>
+    );
+  }
+  return <img key={reloadKey} src={src} alt={alt} className={className} onError={() => setFailed(true)} />;
 }
 
 function statusLabel(status: string): string {
@@ -260,6 +285,9 @@ export default function GamePanel({
   const [assignment, setAssignment] = useState<any | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // #29 (2026-11-27 日次スイープ): ゲーム読み込みの失敗フラグ。立つと
+  // スピナーではなくエラー＋「もう一度読み込む」ボタンを出す。
+  const [loadFailed, setLoadFailed] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [maxPlayers, setMaxPlayers] = useState(10);
   // G-01/G-02/G-09: モード・カスタムお題・フェーズ別タイマー。
@@ -345,6 +373,9 @@ export default function GamePanel({
     if (gameId) stopGameWaitIf(gameId);
   }, [gameId]);
 
+  // #29: 別のゲームを開いたら読み込み失敗表示をリセットする。
+  useEffect(() => { setLoadFailed(false); }, [gameId]);
+
   // Discord風アクティビティ表示: 伝言ゲームに参加中は
   // 「🎮 ガーティックフォンで遊び中」を公開する。最小化中 (待機) も参加中のため
   // 出し続け、パネルを閉じる (アンマウント)・抜けると消す。
@@ -368,6 +399,7 @@ export default function GamePanel({
       }
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || "ゲームの取得に失敗しました");
+      setLoadFailed(false);
       setGame(data.game);
       // G-01: REST の mode を覚えておく (ソケットの game:state より優先する)。
       if (typeof data.game?.mode === "string") restModeRef.current = data.game.mode;
@@ -377,10 +409,23 @@ export default function GamePanel({
       }
       return data.game;
     } catch (e) {
-      if (!quiet) setError(e instanceof Error ? e.message : "ゲームの取得に失敗しました");
+      if (!quiet) {
+        setError(e instanceof Error ? e.message : "ゲームの取得に失敗しました");
+        // #29: 読み込み失敗はスピナーで固まらせず、リトライ表示にする。
+        setLoadFailed(true);
+      }
       return null;
     }
   }, []);
+
+  // #29: 読み込み失敗時の「もう一度読み込む」。fetchState を再実行し、
+  // 成功すれば loadFailed が下りてゲームが表示される。
+  const retryLoad = useCallback(() => {
+    if (!gameId) return;
+    setLoadFailed(false);
+    setError(null);
+    void fetchState(gameId);
+  }, [gameId, fetchState]);
 
   // 残り時間の表示用 (締め切り自体はサーバー)。
   useEffect(() => {
@@ -599,12 +644,11 @@ export default function GamePanel({
 
   const joinGame = async () => {
     if (!gameId || joining || kicked) return;
-    // G-08 Solo: ソロモードは1人用。ホスト以外が参加しようとしたら止める
-    // (クライアント側のブロック。サーバー側の完全なガードは残課題)。
-    if (gameMode === "solo" && game?.hostId !== meId) {
-      setError("ソロモードは1人用です");
-      return;
-    }
+    // #1 (2026-11-27 日次スイープ): ここにあったソロの参加拒否は削除した。
+    // サーバー側 (REST/socket の join) にソロ制限はなく、ソロは 1 人で
+    // 開始できるのが正しい。クライアントだけで止めると、旧ルール
+    // (開始に 2 人必要) と合わせて人数が 2 人に絶対ならなかった。
+    // 参加可否はサーバーの定員 (maxPlayers) と開始状態が握る。
     setError(null);
     setJoining(true);
     try {
@@ -660,6 +704,20 @@ export default function GamePanel({
     leaveOnce().catch(() => {
       setTimeout(() => { leaveOnce().catch(() => {}); }, 2000);
     });
+  };
+
+  // #8 (2026-11-27 日次スイープ): ヘッダーの ✕ は最小化と同じ扱いにする。
+  // 参加中のゲーム (ロビー/進行中) なら onMinimize 経由で待機登録して閉じる
+  // (親が startGameWait し、フロート表示＋開始時の自動復帰。game:leave は
+  // 送らないのでゲームに残り続ける)。参加していない・ゲームが無い・
+  // 終了/中止済みなら素の onClose (待機登録しない)。離脱 (leaveGame) は
+  // 別経路で、こちらは待機登録しない。
+  const handleClose = () => {
+    if (gameId && amActivePlayer && game && !["finished", "cancelled"].includes(game.status) && onMinimize) {
+      onMinimize(gameId);
+      return;
+    }
+    onClose();
   };
 
   const startGame = async () => {
@@ -1056,7 +1114,7 @@ export default function GamePanel({
             )}
             {/* フルスクリーン (B班 2026-11-26): ヘッダー右端、閉じるボタンの隣。描画キャンバスと被らない。 */}
             <FullscreenButton isFullscreen={isFullscreen} isSupported={isSupported} onToggle={toggleFullscreen} />
-            <button onClick={onClose} className="p-2 rounded-full bg-white/10 hover:bg-white/20 text-white transition-colors" title="閉じる" aria-label="閉じる">
+            <button onClick={handleClose} className="p-2 rounded-full bg-white/10 hover:bg-white/20 text-white transition-colors" title="閉じる" aria-label="閉じる">
               <X size={20} />
             </button>
           </div>
@@ -1123,7 +1181,7 @@ export default function GamePanel({
                     <button
                       key={m.value}
                       type="button"
-                      onClick={() => setMode(m.value)}
+                      onClick={() => selectMode(m.value)}
                       aria-pressed={mode === m.value}
                       className={`rounded-2xl p-3 text-left transition-all ${mode === m.value ? "ring-2 ring-emerald-500 bg-emerald-50" : "bg-gray-100 hover:bg-gray-200"}`}
                     >
@@ -1168,7 +1226,7 @@ export default function GamePanel({
                       <Plus size={16} />
                     </button>
                   </div>
-                  <div className="text-[11px] text-gray-400 mt-1">2〜30人。開始するには 2 人以上が必要です。</div>
+                  <div className="text-[11px] text-gray-400 mt-1">2〜30人。開始するには {garticMinPlayers(mode)} 人以上が必要です。</div>
                 </div>
                 {/* G-09: フェーズ別タイマー (描画・推測を別々に。既定は従来通り 60 秒) */}
                 <div>
@@ -1211,8 +1269,21 @@ export default function GamePanel({
 
           {gameId && !game && (
             <div className="game-card p-10 text-center game-pop">
-              <div className="text-3xl mb-3 animate-bounce">🎲</div>
-              <div className="font-black text-lg">ゲームを読み込んでいます…</div>
+              {loadFailed ? (
+                <>
+                  <div className="text-3xl mb-3">😢</div>
+                  <div className="font-black text-lg">ゲームを読み込めませんでした</div>
+                  <p className="text-sm text-gray-500 mt-1">{error ?? "通信に失敗しました。もう一度お試しください。"}</p>
+                  <button onClick={retryLoad} className="game-btn-primary px-6 py-3 rounded-2xl font-black mt-4">
+                    もう一度読み込む
+                  </button>
+                </>
+              ) : (
+                <>
+                  <div className="text-3xl mb-3 animate-bounce">🎲</div>
+                  <div className="font-black text-lg">ゲームを読み込んでいます…</div>
+                </>
+              )}
             </div>
           )}
 
@@ -1224,7 +1295,7 @@ export default function GamePanel({
                   <Sparkles size={13} /> ロビー · {garticModeLabel(gameMode)} · 描く {game.drawSeconds ?? game.roundLength} 秒 / 推測 {game.guessSeconds ?? game.roundLength} 秒 · 最大 {game.maxPlayers} 人
                 </div>
                 <h2 className="text-2xl font-black mt-3">みんな集まったらスタート！</h2>
-                <p className="text-gray-500 text-sm mt-1">開始後は途中参加できません。開始するには 2 人以上必要です。</p>
+                <p className="text-gray-500 text-sm mt-1">開始後は途中参加できません。開始するには {minPlayersToStart} 人以上必要です。</p>
               </div>
 
               <div>
@@ -1281,7 +1352,7 @@ export default function GamePanel({
                   <p className="flex-1 py-3.5 text-center text-sm font-bold text-red-500">ホストにキックされたため、このゲームには参加できません。</p>
                 )}
                 {amActivePlayer && (
-                  <button onClick={isHost ? startGame : undefined} disabled={!isHost || activePlayers.length < 2 || starting || remoteStarting} className={`flex-1 py-3.5 rounded-2xl font-black text-lg inline-flex items-center justify-center gap-2 game-btn-primary disabled:opacity-60 ${isHost && activePlayers.length >= 2 && !starting && !remoteStarting ? "game-glow" : ""}`}>
+                  <button onClick={isHost ? startGame : undefined} disabled={!isHost || activePlayers.length < minPlayersToStart || starting || remoteStarting} className={`flex-1 py-3.5 rounded-2xl font-black text-lg inline-flex items-center justify-center gap-2 game-btn-primary disabled:opacity-60 ${isHost && activePlayers.length >= minPlayersToStart && !starting && !remoteStarting ? "game-glow" : ""}`}>
                     <Play size={20} /> {starting || remoteStarting ? "開始中…" : "ゲームスタート"}
                   </button>
                 )}
@@ -1299,15 +1370,15 @@ export default function GamePanel({
                   </button>
                 )}
               </div>
-              {amActivePlayer && activePlayers.length < 2 && (
-                <p className="text-center text-xs text-gray-400">あと {2 - activePlayers.length} 人集まるとスタートできます。</p>
+              {amActivePlayer && activePlayers.length < minPlayersToStart && (
+                <p className="text-center text-xs text-gray-400">あと {minPlayersToStart - activePlayers.length} 人集まるとスタートできます。</p>
               )}
               {amActivePlayer && onMinimize && (
                 <p className="text-center text-xs text-gray-400">「投稿を見る」は待機します（ゲームからは抜けません）。始まったら自動でゲームに戻ります。</p>
               )}
               {/* 2026-11-20 日次スイープ #14: ホスト以外は開始ボタンが
                   無効な理由が分からなかったため、文言で示す。 */}
-              {amActivePlayer && !isHost && activePlayers.length >= 2 && (
+              {amActivePlayer && !isHost && activePlayers.length >= minPlayersToStart && (
                 <p className="text-center text-xs text-gray-400">ホストが開始します。開始されるのを待っています。</p>
               )}
             </div>
@@ -1355,7 +1426,12 @@ export default function GamePanel({
                       <div className="flex items-center justify-between mt-1">
                         <button
                           type="button"
-                          onClick={() => setText(randomGarticPrompt(text.trim() || undefined))}
+                          onClick={() => {
+                            // #30: 入力済みのお題を誤タップで消さないよう、上書き前に確認する。
+                            // 空欄のときはそのまま入れる。
+                            if (text.trim() && !window.confirm("書いたお題をランダムなお題で上書きしますか？")) return;
+                            setText(randomGarticPrompt(text.trim() || undefined));
+                          }}
                           className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#f4f2ff] hover:bg-[#e9e4ff] text-[#7c5cff] text-xs font-black transition-colors"
                           title="お題が思いつかないときにランダムで入れる"
                         >
@@ -1377,7 +1453,7 @@ export default function GamePanel({
                       {gameMode === "knockoff" && (assignment.referenceImageUrl || assignment.sourceImageUrl) ? (
                         <div className="game-card p-4 mb-3 text-center">
                           <div className="text-[11px] font-black tracking-widest text-[#7c5cff]">見本 · この絵をそっくり描こう</div>
-                          <img src={assignment.referenceImageUrl || assignment.sourceImageUrl} alt="模写する見本の絵" className="w-full rounded-2xl border-4 border-white shadow-lg bg-white mt-2" />
+                          <SafeGameImage src={assignment.referenceImageUrl || assignment.sourceImageUrl} alt="模写する見本の絵" className="w-full rounded-2xl border-4 border-white shadow-lg bg-white mt-2" />
                         </div>
                       ) : assignment.sourceText ? (
                         <div className="game-card p-4 mb-3 text-center">
@@ -1403,7 +1479,7 @@ export default function GamePanel({
                       {gameMode === "animation" ? (
                         <AnimationPlayer frames={assignment.frames ?? null} sourceImageUrl={assignment.sourceImageUrl ?? null} gameId={gameId ?? ""} assignment={assignment} />
                       ) : assignment.sourceImageUrl ? (
-                        <img src={assignment.sourceImageUrl} alt="前の人が描いた絵" className="w-full rounded-2xl border-4 border-white shadow-lg bg-white mb-4" />
+                        <SafeGameImage src={assignment.sourceImageUrl} alt="前の人が描いた絵" className="w-full rounded-2xl border-4 border-white shadow-lg bg-white mb-4" />
                       ) : (
                         <div className="rounded-2xl bg-gray-100 p-4 mb-4 text-sm text-gray-500 text-center">
                           前の人の絵がありませんでした。何が描かれていたと思うか、自由に書いてください。

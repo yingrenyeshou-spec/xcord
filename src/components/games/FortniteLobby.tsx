@@ -9,10 +9,20 @@
 // 試合開始そのものは親（FortniteGame.tsx 側）が行うため、このファイルは
 // onPlay コールバックを呼ぶだけ。FortniteGame.tsx への統合は親が行う。
 import { useEffect, useRef, useState } from "react";
-import { getEquippedSkin, type FortniteSkin } from "@/lib/fortniteCosmetics";
+import {
+  EMOTICONS,
+  TOYS,
+  getEquippedSkin,
+  type FortniteSkin,
+} from "@/lib/fortniteCosmetics";
 import {
   emotePose,
+  getEmoteById,
+  getEmoteWheel,
   getEquippedEmote,
+  getFavoriteWheel,
+  getWheelCosmetics,
+  setRecentEmoteId,
   unlockEmote,
   type EmoteDef,
   type EmoteMotion,
@@ -153,6 +163,19 @@ const QUALITY_LABELS: Record<FortniteLobbyProps["quality"], string> = {
   low: "低",
   medium: "中",
   high: "高",
+};
+
+/** エモートのモーション → 表示アイコン（ロッカー・ショップと同じ対応）。 */
+const EMOTE_ICONS: Record<string, string> = {
+  wave: "👋",
+  dance: "💃",
+  cheer: "🎉",
+  taunt: "😤",
+  floss: "🕺",
+  robot: "🤖",
+  bow: "🙇",
+  laugh: "😂",
+  spin: "🌀",
 };
 
 /** 装備スキンの読み込みに失敗したときのフォールバック色。 */
@@ -418,6 +441,12 @@ export default function FortniteLobby({
   const [vcoins, setVcoins] = useState<number>(() => loadVCoinBalance());
   const [equippedEmote, setEquippedEmote] = useState<EmoteDef | null>(() => loadEquippedEmote());
   const [playingEmote, setPlayingEmote] = useState<EmoteDef | null>(null);
+  /** エモートホイール（0902 #1。Bキーで開く。8枠＋お気に入り＋エモーティコン）。 */
+  const [wheelOpen, setWheelOpen] = useState(false);
+  const [wheelPage, setWheelPage] = useState<0 | 1>(0);
+  /** ロビーで使ったエモーティコンの吹き出し表示（2.5秒で消える）。 */
+  const [lobbyEmoticon, setLobbyEmoticon] = useState<{ icon: string; name: string; key: number } | null>(null);
+  const emoticonTimerRef = useRef<number | null>(null);
   /** 裏技 F1 用：タイトルクリックで隠しエモートを解放したときのメッセージ。 */
   const [secretMsg, setSecretMsg] = useState<string | null>(null);
   /** 裏技 F1 用：ロビーのタイトルのクリック回数。 */
@@ -537,6 +566,7 @@ export default function FortniteLobby({
     return () => {
       stopLobbyBgm();
       stopEmoteMusic();
+      if (emoticonTimerRef.current !== null) window.clearTimeout(emoticonTimerRef.current);
     };
     // 初回マウント時のみ（トグル操作は handleBgmToggle が行う）。
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -564,34 +594,121 @@ export default function FortniteLobby({
     }
   };
 
-  const handlePlayEmote = () => {
-    if (!equippedEmote) return;
-    // 再生中にもう一度押すと停止する（キャンセル。#5 のループ化と対になる）。
-    if (playingEmote) {
-      try {
-        stopEmoteMusic();
-      } catch {
-        // 音班の実装待ちでも続行
-      }
-      setPlayingEmote(null);
-      return;
+  /** エモートの再生を止める（音楽も止める）。 */
+  const stopEmote = () => {
+    try {
+      stopEmoteMusic();
+    } catch {
+      // 音班の実装待ちでも続行
     }
-    setPlayingEmote(equippedEmote);
+    setPlayingEmote(null);
+  };
+
+  /** 指定したエモートを再生する（ホイール選択・装備中の再生ボタン共通）。
+   * 再生中のものがあれば止めてから切り替える。さいきん使った欄も更新する。 */
+  const playEmoteById = (id: string) => {
+    const def = getEmoteById(id);
+    if (!def) return;
+    try {
+      stopEmoteMusic();
+    } catch {
+      // 音班の実装待ちでも続行
+    }
+    setPlayingEmote(def);
     setPlayKey((k) => k + 1);
     // エモートの音・音楽（#4・2330 #22）：EMOTE_MUSIC 表で決める。
     // ダンス系は音楽ループ、それ以外は1フレーズだけ鳴らす。
     // spin・secret-dance・bow・laugh も専用ループ／専用音になる
     // （旧実装は dance の流用・無音だった）。
     try {
-      const musicKey = emoteMusicFor(equippedEmote.id) ?? equippedEmote.music;
+      const musicKey = emoteMusicFor(def.id) ?? def.music;
       if (musicKey) {
-        if (equippedEmote.loop) startEmoteMusicForEmote(equippedEmote.id);
+        if (def.loop) startEmoteMusicForEmote(def.id);
         else playEmoteMusicPhrase(musicKey);
       }
     } catch {
       // 音班の実装待ちでも続行
     }
+    try {
+      setRecentEmoteId(id);
+    } catch {
+      // 保存失敗時は無視（ゲームは続行できる）
+    }
   };
+
+  const handlePlayEmote = () => {
+    if (!equippedEmote) return;
+    // 再生中にもう一度押すと停止する（キャンセル。#5 のループ化と対になる）。
+    if (playingEmote) {
+      stopEmote();
+      return;
+    }
+    playEmoteById(equippedEmote.id);
+  };
+
+  /** ロビーでエモーティコンを使う（0902 #1。本家はロビーのPlayタブで
+   * エモーティコンも使える）。装備中のエモーティコンをプレビューの上に
+   * 吹き出しで2.5秒出す。トイは試合でのみ使えるためロビーでは出さない。 */
+  const handleUseLobbyEmoticon = () => {
+    const cosmetics = getWheelCosmetics();
+    const def = EMOTICONS.find((e) => e.id === cosmetics.emoticonId);
+    if (!def) return;
+    if (emoticonTimerRef.current !== null) window.clearTimeout(emoticonTimerRef.current);
+    setLobbyEmoticon({ icon: def.icon, name: def.name, key: Date.now() });
+    emoticonTimerRef.current = window.setTimeout(() => setLobbyEmoticon(null), 2500);
+    setWheelOpen(false);
+  };
+
+  // エモートホイール（0902 #1。本家はロビーのPlayタブでBキーで開く）。
+  // Bキーで開閉（再生中はキャンセルが先。試合中と同じ流儀）、
+  // 開いている間は1〜8キーで選択・Esc／Bで閉じる。入力欄では無効。
+  // タブを離れたら閉じる。
+  useEffect(() => {
+    setWheelOpen(false);
+  }, [tab]);
+
+  useEffect(() => {
+    if (tab !== "play") return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" || target.tagName === "SELECT" || target.tagName === "TEXTAREA")
+      ) {
+        return;
+      }
+      if (e.code === "KeyB" && !e.repeat) {
+        e.preventDefault();
+        if (playingEmote) {
+          stopEmote();
+          return;
+        }
+        setWheelOpen((o) => !o);
+        return;
+      }
+      if (!wheelOpen) return;
+      if (e.code === "Escape") {
+        setWheelOpen(false);
+        return;
+      }
+      if (e.code.startsWith("Digit") && !e.repeat) {
+        const n = Number(e.code.slice(5));
+        if (n >= 1 && n <= 8) {
+          const list = wheelPage === 0 ? getEmoteWheel() : getFavoriteWheel();
+          const id = list[n - 1];
+          if (id) {
+            playEmoteById(id);
+            setWheelOpen(false);
+          }
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+    // playEmoteById / stopEmote はモジュール関数＋setStateだけで組まれて
+    // いるため、ここでは state の依存だけを書く。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab, wheelOpen, wheelPage, playingEmote]);
 
   const handleBgmToggle = () => {
     const next = !bgmOn;
@@ -629,6 +746,12 @@ export default function FortniteLobby({
       selectedMode === "duel" ? onlineSession : undefined,
     );
   };
+
+  /** ホイールの表示内容（描画時に毎回読み直す。ロッカーでの変更を反映するため）。 */
+  const wheelList = wheelPage === 0 ? getEmoteWheel() : getFavoriteWheel();
+  const wheelCosmetics = getWheelCosmetics();
+  const wheelEmoticon = EMOTICONS.find((e) => e.id === wheelCosmetics.emoticonId) ?? null;
+  const wheelToy = TOYS.find((t) => t.id === wheelCosmetics.toyId) ?? null;
 
   return (
     <div
@@ -818,7 +941,30 @@ export default function FortniteLobby({
             }}
           >
             {/* 左〜中央：装備スキンのプレビュー */}
-            <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 8 }}>
+            <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 8, position: "relative" }}>
+              {/* ロビーで使ったエモーティコンの吹き出し（0902 #1。2.5秒で消える）。 */}
+              {lobbyEmoticon ? (
+                <div
+                  data-testid="fortnite-lobby-emoticon-bubble"
+                  style={{
+                    position: "absolute",
+                    top: -6,
+                    left: "50%",
+                    transform: "translateX(-50%)",
+                    zIndex: 2,
+                    background: "#fff",
+                    color: "#222",
+                    borderRadius: 999,
+                    padding: "6px 14px",
+                    fontSize: 20,
+                    fontWeight: 800,
+                    boxShadow: "0 4px 12px rgba(0,0,0,0.4)",
+                    whiteSpace: "nowrap",
+                  }}
+                >
+                  {lobbyEmoticon.icon} {lobbyEmoticon.name}
+                </div>
+              ) : null}
               <SkinPreview3D skin={skin} playingEmote={playingEmote} playKey={playKey} />
               <div style={{ fontSize: 16, fontWeight: 800 }}>
                 <span style={{ color: RARITY_COLORS[skin.rarity] }}>{skin.name}</span>
@@ -845,6 +991,25 @@ export default function FortniteLobby({
                     }}
                   >
                     {playingEmote !== null ? "停止する" : "エモートを再生"}
+                  </button>
+                  {/* エモートホイール（0902 #1。Bキーでも開く）。 */}
+                  <button
+                    type="button"
+                    data-testid="fortnite-lobby-emote-wheel-open"
+                    onClick={() => setWheelOpen(true)}
+                    title="Bキーでエモートホイールを開く（ホイールの8枠・お気に入りから選べる）"
+                    style={{
+                      padding: "6px 16px",
+                      borderRadius: 999,
+                      border: "1px solid rgba(255,255,255,0.5)",
+                      background: "rgba(255,255,255,0.12)",
+                      color: "#fff",
+                      fontSize: 14,
+                      fontWeight: 700,
+                      cursor: "pointer",
+                    }}
+                  >
+                    ホイールを開く (B)
                   </button>
                 </div>
               ) : null}
@@ -1113,6 +1278,188 @@ export default function FortniteLobby({
         {tab === "quests" && <FortniteQuests />}
         {tab === "compete" && <FortniteCompete />}
       </div>
+
+      {/* エモートホイール（0902 #1）。Bキーで開く。8枠＋お気に入り＋エモーティコン。
+          試合中のホイールと同じ流儀（Bで開閉・1〜8キーで選択・Escで閉じる）。 */}
+      {wheelOpen && tab === "play" ? (
+        <div
+          data-testid="fortnite-lobby-emote-wheel"
+          role="dialog"
+          aria-label="エモートホイール"
+          style={{
+            position: "absolute",
+            inset: 0,
+            zIndex: 10,
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            background: "rgba(0,0,0,0.6)",
+          }}
+          onClick={() => setWheelOpen(false)}
+        >
+          <div
+            style={{
+              width: "min(560px, 92%)",
+              maxHeight: "86%",
+              overflowY: "auto",
+              background: "#1b2436",
+              border: "2px solid #ffd54f",
+              borderRadius: 16,
+              padding: 16,
+              color: "#fff",
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 4 }}>
+              <div style={{ fontSize: 17, fontWeight: 800, flex: 1 }}>エモートホイール</div>
+              <button
+                type="button"
+                aria-label="ホイールを閉じる"
+                onClick={() => setWheelOpen(false)}
+                style={{
+                  padding: "4px 12px",
+                  borderRadius: 999,
+                  border: "1px solid rgba(255,255,255,0.4)",
+                  background: "transparent",
+                  color: "#fff",
+                  fontSize: 14,
+                  fontWeight: 700,
+                  cursor: "pointer",
+                }}
+              >
+                ✕ 閉じる
+              </button>
+            </div>
+            <div style={{ fontSize: 12, color: "#9fb0c3", marginBottom: 12, lineHeight: 1.6 }}>
+              1〜8キーまたはクリックで選ぶと踊ります。B／Escで閉じます。ロッカーでホイールの1〜6枠・お気に入りを変えられます。
+            </div>
+            <div style={{ display: "flex", gap: 6, marginBottom: 12 }}>
+              <button
+                type="button"
+                data-testid="fortnite-lobby-emote-wheel-page-main"
+                onClick={() => setWheelPage(0)}
+                aria-pressed={wheelPage === 0}
+                style={{
+                  padding: "6px 14px",
+                  borderRadius: 999,
+                  border: wheelPage === 0 ? "2px solid #ffd54f" : "1px solid rgba(255,255,255,0.4)",
+                  background: wheelPage === 0 ? "rgba(255,213,79,0.25)" : "transparent",
+                  color: "#fff",
+                  fontSize: 13,
+                  fontWeight: wheelPage === 0 ? 800 : 400,
+                  cursor: "pointer",
+                }}
+              >
+                ホイール（8枠）
+              </button>
+              <button
+                type="button"
+                data-testid="fortnite-lobby-emote-wheel-page-fav"
+                onClick={() => setWheelPage(1)}
+                aria-pressed={wheelPage === 1}
+                style={{
+                  padding: "6px 14px",
+                  borderRadius: 999,
+                  border: wheelPage === 1 ? "2px solid #ffd54f" : "1px solid rgba(255,255,255,0.4)",
+                  background: wheelPage === 1 ? "rgba(255,213,79,0.25)" : "transparent",
+                  color: "#fff",
+                  fontSize: 13,
+                  fontWeight: wheelPage === 1 ? 800 : 400,
+                  cursor: "pointer",
+                }}
+              >
+                お気に入り
+              </button>
+            </div>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 8 }}>
+              {wheelList.map((id, i) => {
+                const def = id ? getEmoteById(id) : null;
+                const sub =
+                  wheelPage === 0 && i === 6
+                    ? "ビルトイン"
+                    : wheelPage === 0 && i === 7
+                      ? "さいきん"
+                      : `${i + 1}キー`;
+                return (
+                  <button
+                    key={i}
+                    type="button"
+                    data-testid={`fortnite-lobby-emote-wheel-slot-${i + 1}`}
+                    disabled={!def}
+                    onClick={() => {
+                      if (!def) return;
+                      playEmoteById(def.id);
+                      setWheelOpen(false);
+                    }}
+                    title={def ? `${def.name}を踊る（${i + 1}キー）` : "空き枠（ロッカーのお気に入りで登録）"}
+                    style={{
+                      padding: "10px 4px",
+                      borderRadius: 10,
+                      border: "1px solid rgba(255,255,255,0.35)",
+                      background: "#0d1420",
+                      color: "#fff",
+                      cursor: def ? "pointer" : "default",
+                      display: "flex",
+                      flexDirection: "column",
+                      alignItems: "center",
+                      gap: 4,
+                      opacity: def ? 1 : 0.6,
+                    }}
+                  >
+                    <span style={{ fontSize: 26 }} aria-hidden>
+                      {def ? EMOTE_ICONS[def.motion] ?? "😤" : "—"}
+                    </span>
+                    <span style={{ fontSize: 12, fontWeight: 700, textAlign: "center", lineHeight: 1.3 }}>
+                      {def?.name ?? "空き"}
+                    </span>
+                    <span style={{ fontSize: 10, color: "#9fb0c3" }}>{sub}</span>
+                  </button>
+                );
+              })}
+            </div>
+            <div style={{ display: "flex", gap: 8, marginTop: 12, flexWrap: "wrap" }}>
+              <button
+                type="button"
+                data-testid="fortnite-lobby-emote-wheel-emoticon"
+                onClick={handleUseLobbyEmoticon}
+                disabled={!wheelEmoticon}
+                title={wheelEmoticon ? "ロビーでエモーティコンを使う" : "エモーティコンがありません"}
+                style={{
+                  padding: "8px 14px",
+                  borderRadius: 999,
+                  border: "1px solid rgba(255,255,255,0.4)",
+                  background: "rgba(255,255,255,0.12)",
+                  color: "#fff",
+                  fontSize: 13,
+                  fontWeight: 700,
+                  cursor: wheelEmoticon ? "pointer" : "default",
+                  opacity: wheelEmoticon ? 1 : 0.6,
+                }}
+              >
+                {wheelEmoticon ? `${wheelEmoticon.icon} ${wheelEmoticon.name}（エモーティコン）` : "エモーティコンなし"}
+              </button>
+              <button
+                type="button"
+                data-testid="fortnite-lobby-emote-wheel-toy"
+                disabled
+                title="トイは試合中で使えます"
+                style={{
+                  padding: "8px 14px",
+                  borderRadius: 999,
+                  border: "1px solid rgba(255,255,255,0.25)",
+                  background: "transparent",
+                  color: "rgba(255,255,255,0.6)",
+                  fontSize: 13,
+                  fontWeight: 700,
+                  cursor: "default",
+                }}
+              >
+                {wheelToy ? `${wheelToy.icon} ${wheelToy.name}（トイ・試合でのみ使えます）` : "トイなし"}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }

@@ -43,11 +43,16 @@ export default function GameWaitFloat() {
   );
 
   useEffect(() => {
-    restoreGameWait();
-    setWait(getGameWait());
+    // restoreGameWait は TTL＋REST 検証のため非同期。検証が終わるまで
+    // 待機は表示しない (古いエントリが一瞬出るのを防ぐ)。
+    let alive = true;
+    void restoreGameWait().then(() => {
+      if (alive) setWait(getGameWait());
+    });
     const off1 = subscribeGameWait(() => setWait(getGameWait()));
     const off2 = onGameWaitStarted((info) => openGame(info));
     return () => {
+      alive = false;
       off1();
       off2();
     };
@@ -58,7 +63,17 @@ export default function GameWaitFloat() {
     <button
       type="button"
       onClick={() => openGame(wait)}
-      className="fixed right-4 bottom-4 z-40 flex items-center gap-2 rounded-full px-4 py-3 font-black text-sm text-white shadow-xl transition-transform hover:scale-[1.03] active:scale-95"
+      // #24: 常に bottom-20 (画面下端から 80px)。ビデオ通話 FAB
+      // (GameVideoCall: fixed right-3 bottom-3 w-12 h-12 = 下端から
+      // 12〜60px) と右下隅で重なるため、常に FAB 分だけ上に置く。
+      // FAB の表示は GameVideoCall 内部の open state に依存し、こちら
+      // からは観測できない (両者は (main)/layout.tsx の兄弟で、prop を
+      // 渡すにはレイアウトの変更が要る)。パス名だけでの出し分けは、
+      // 通話ウィンドウを開いたとき FAB が消えるのにウィンドウ自体が
+      // 右下に残るため誤判定になる。常時ずらしなら表示の有無に関わらず
+      // 重ならず、通話ボタンが無いときも表示は崩れない (80px 上に浮く
+      // だけ)。モバイルも同じ bottom-20 で FAB (48px) と 20px 空く。
+      className="fixed right-4 bottom-20 z-40 flex items-center gap-2 rounded-full px-4 py-3 font-black text-sm text-white shadow-xl transition-transform hover:scale-[1.03] active:scale-95"
       style={{ background: "linear-gradient(135deg,#7c5cff,#ff5c8a)" }}
       title="タップで伝言ゲームのロビーに戻る"
     >

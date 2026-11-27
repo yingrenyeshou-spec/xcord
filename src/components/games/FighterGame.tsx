@@ -2785,9 +2785,13 @@ const SWORD_ARCS: Record<string, Record<string, SwordArc>> = {
   },
   fair: {
     link: { windup: -1, active: 0, len: 30, spin: true },
+    // マルス: 上から下への縦斬り (SmashWiki SSB4技表 "Does a forward vertical slash (up to down)"。近似値（未確認）)。
+    marth: { windup: -1, active: 0.9, len: 30 },
   },
   uair: {
     link: { windup: -0.8, active: -1.57, len: 30 },
+    // マルス: 前→後ろへの上向き斬り (同 "A forward to back upward sword slash"。近似値（未確認）)。
+    marth: { windup: 0.9, active: -1.57, len: 30 },
   },
   dair: {
     link: { windup: -0.8, active: 1.57, len: 30 },
@@ -2795,12 +2799,29 @@ const SWORD_ARCS: Record<string, Record<string, SwordArc>> = {
     // lerp が頭上を通る (近似値（未確認）)。剣長はリンクと同じ 30。
     marth: { windup: -3.14, active: 1.57, len: 30 },
   },
+  // V-2706-NEW33: 空N・空後を追加。リンクの空N・空後は Ultimate では蹴り技
+  // (Smashpedia Link SSBU技表: Neutral Aerial "Link Kick" / Back Aerial "Double Kick")
+  // のため剣軌跡の対象外で、ここには入れない。
+  nair: {
+    // マルス: 前への横斬り→360°回転斬り (SmashWiki SSB4技表 "Two horizontal slashes
+    // around himself via an inward slash followed into a full 360 outward spin")。
+    marth: { windup: -1, active: 0, len: 30, spin: true },
+  },
+  bair: {
+    // マルス: 後方で下→上への斬り (同 "Slashes his sword from bottom to top behind him")。
+    // 角度の折り返しを lerp で表せないため後方 (π) までの短い弧で近似 (近似値（未確認）)。
+    marth: { windup: 2.4, active: 3.14, len: 30 },
+  },
   jab: {
     link: { windup: -2, active: 0.6, len: 30 },
+    // マルス: 前への2連斬り (同 "Does two slashes in front of himself"。近似値（未確認）)。
+    marth: { windup: -0.8, active: 0.6, len: 30 },
   },
   upB: {
     link: { windup: 0, active: 0, len: 30, spin: true },
     kirby: { windup: -0.8, active: -1.57, len: 26 },
+    // マルス: ドルフィンスラッシュ。上への上昇斬り (剣技。上Bは回転斬りではないため spin なし。近似値（未確認）)。
+    marth: { windup: 0.8, active: -1.57, len: 30 },
   },
   sideB: {
     // マルス: ダンシングブレイド。横への一閃 (分岐で軌跡の色が変わる。MR-9)。
@@ -12001,9 +12022,12 @@ export type FighterGameProps = {
   // E班: タイトル画面へ戻るコールバック。渡されたときだけ「タイトルに戻る」
   // ボタン (選択画面ヘッダー / 結果画面 / ポーズメニュー) を表示する。
   onBackToTitle?: () => void;
+  // V-2706-NEW36: アトラクトモード (デモ対戦)。true なら CPU 同士の試合を
+  // 自動開始し、任意の入力でタイトルに戻る。GamesHub のタイトル画面から使う。
+  demo?: boolean;
 };
 
-export default function FighterGame({ initialMode, onBackToTitle }: FighterGameProps = {}) {
+export default function FighterGame({ initialMode, onBackToTitle, demo }: FighterGameProps = {}) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   // 3D 表示 (WebGL ビルボード) 用。失敗したら 2D にフォールバックする。
   const glCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -12018,6 +12042,10 @@ export default function FighterGame({ initialMode, onBackToTitle }: FighterGameP
   const reportedRef = useRef(false);
   const cpuLevelRef = useRef(3); // V-0106-NEW12: 本家の既定は Lv3。
   const modeRef = useRef<Mode>(initialMode ?? "cpu");
+  // V-2706-NEW36: アトラクトモード (デモ対戦) かどうか。マウント時に決まり変わらない。
+  const demoRef = useRef(demo ?? false);
+  // V-2706-NEW36: デモの再戦フラグ (結果画面で次のデモ試合を自動開始するためのもの)。
+  const demoRestartRef = useRef(false);
   const pausedRef = useRef(false);
   const phaseRef = useRef<Phase>("select");
   const popRef = useRef<{ x: number; y: number; text: string; life: number; big: boolean; color?: string }[]>([]);
@@ -12141,7 +12169,7 @@ export default function FighterGame({ initialMode, onBackToTitle }: FighterGameP
   const cstickRef = useRef<CStickState>({ dir: 0, since: 0, fired: false });
   const [cpuLevelNum, setCpuLevelNum] = useState(3); // V-0106-NEW12: 本家の既定は Lv3。
   const [cpuLevelMenuOpen, setCpuLevelMenuOpen] = useState(false);
-  const [stageId, setStageId] = useState(STAGES[0].id);
+  const [stageId, setStageId] = useState(() => (demo ? randomStageId() : STAGES[0].id));
   const [stocks, setStocks] = useState(3);
   const [timeLimit, setTimeLimit] = useState(0); // 既定は無制限 (本家ローカル既定。R-1906-NEW9。7分はオンライン・クイックプレイの標準)
   // O-HP: 体力制 (staminaHp)。0 = 通常の％制、10/50/100/150/200/250/300/500/999 = そのHPで1ストック。
@@ -12175,8 +12203,8 @@ export default function FighterGame({ initialMode, onBackToTitle }: FighterGameP
     setWinsRef.current = next;
     setSetWins(next);
   };
-  const [selP1, setSelP1] = useState<CharacterId>("mario");
-  const [selP2, setSelP2] = useState<CharacterId>(() => randomCharId("mario")); // CPU の初期選択はランダム (本家通り。SELECT_AUDIT P0)
+  const [selP1, setSelP1] = useState<CharacterId>(() => (demo ? randomCharId() : "mario"));
+  const [selP2, setSelP2] = useState<CharacterId>(() => randomCharId(demo ? selP1 : "mario")); // CPU の初期選択はランダム (本家通り。SELECT_AUDIT P0)
   // セレクト P2: ステージフォーム (Ω化／戦場化)・カラー・タグ。
   const [stageForm, setStageForm] = useState<StageForm>("normal");
   const [colP1, setColP1] = useState(0);
@@ -12505,7 +12533,8 @@ export default function FighterGame({ initialMode, onBackToTitle }: FighterGameP
           nameEn: ch.nameEn,
           tag: [tagP1, tagP2, tagP3, tagP4][i]?.trim() ?? "",
           label: `P${i + 1}`,
-          isCpu: (vsMode === "cpu" && i === 1) || (vsMode === "ffa" && i >= 2) || (vsMode === "training" && i === 1),
+          // V-2706-NEW36: デモ対戦は両方 CPU。
+          isCpu: demoRef.current || (vsMode === "cpu" && i === 1) || (vsMode === "ffa" && i >= 2) || (vsMode === "training" && i === 1),
           filter: colorFilterFor(f.charId, colIdx),
           color: paletteOf(f.charId, colIdx).main,
         };
@@ -12692,6 +12721,13 @@ export default function FighterGame({ initialMode, onBackToTitle }: FighterGameP
     // S-NEW26: Cスティック (1P のみ。2P には Cスティック相当のキーはない)。
     applyCStickInput(p1, keys, cfg.cstick, cstickRef.current, tRef.current);
     const m = matchRef.current;
+    // V-2706-NEW36: デモ対戦は両方 CPU (本家のアトラクトモードは CPU 同士のデモ対戦)。
+    if (demoRef.current) {
+      return [
+        cpuInputByLevel(m, m.fighters[0], cpuLevelRef.current, tRef.current),
+        cpuInputByLevel(m, m.fighters[1], cpuLevelRef.current, tRef.current),
+      ];
+    }
     const out: FighterInput[] = [p1];
     if (mode === "training") {
       // S-NEW25: 練習モードの 2P はダミー CPU (行動は選択画面の設定通り)。
@@ -13434,8 +13470,12 @@ export default function FighterGame({ initialMode, onBackToTitle }: FighterGameP
         // N-0906-B: アングルインジケーター (本家 SmashWiki「Knockback」:
         // ヒット時に吹っ飛び角度を示す破片・泡・線が出る)。吹っ飛び方向
         // (s.angleRad) に沿って 5 枚の小片を散らす。
+        // V-2706-NEW35: Ultimate では強い攻撃のふっとびに明るい青の
+        // アングルインジケーターが出る (SmashWiki「Super Smash Bros. Ultimate」:
+        // "Knockback dealt by strong attacks will show a bright blue angle indicator")。
+        // 強いヒット (big) は属性色ではなく明るい青 (#35b6ff) で描く。
         if (s.angleRad != null) {
-          ctx.strokeStyle = eff === "flame" ? "#ffb020" : eff === "electric" ? "#7fd4ff" : "#ffffff";
+          ctx.strokeStyle = s.big ? "#35b6ff" : eff === "flame" ? "#ffb020" : eff === "electric" ? "#7fd4ff" : "#ffffff";
           ctx.lineWidth = 3;
           for (let i = -2; i <= 2; i++) {
             const a = s.angleRad + i * 0.22;
@@ -13807,6 +13847,45 @@ export default function FighterGame({ initialMode, onBackToTitle }: FighterGameP
     reset();
     setPaused(false);
   };
+
+  // V-2706-NEW36: アトラクトモード (デモ対戦)。
+  // マウント時に試合を自動開始する (選択画面を経ない)。結果画面では 2.5 秒後に
+  // ランダムな組み合わせで次のデモ試合を始める。任意の入力でタイトルに戻る。
+  useEffect(() => {
+    if (!demoRef.current) return;
+    start();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  useEffect(() => {
+    if (!demoRef.current || phase !== "result") return;
+    const t = setTimeout(() => {
+      const c1 = randomCharId();
+      setSelP1(c1);
+      setSelP2(randomCharId(c1));
+      setStageId(randomStageId());
+      demoRestartRef.current = true;
+    }, 2500);
+    return () => clearTimeout(t);
+  }, [demo, phase]);
+  useEffect(() => {
+    if (!demoRef.current || !demoRestartRef.current) return;
+    if (phaseRef.current !== "result") return;
+    demoRestartRef.current = false;
+    start();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selP1, selP2, stageId]);
+  useEffect(() => {
+    if (!demoRef.current) return;
+    const exit = () => onBackToTitle?.();
+    window.addEventListener("keydown", exit);
+    window.addEventListener("pointerdown", exit);
+    window.addEventListener("touchstart", exit);
+    return () => {
+      window.removeEventListener("keydown", exit);
+      window.removeEventListener("pointerdown", exit);
+      window.removeEventListener("touchstart", exit);
+    };
+  }, [demo, onBackToTitle]);
 
   // リザルト送り (Enter のみ): 本家同様、結果画面をキーで進める。
   // 196L: 以前は J / Space も受け付けていたが、ソロ/CPU 戦では J = 攻撃・Space = ジャンプのため

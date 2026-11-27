@@ -6,6 +6,13 @@
 import { useState } from "react";
 import {
   CONTRAILS,
+  DEFAULT_CONTRAIL_ID,
+  DEFAULT_EMOTICON_ID,
+  DEFAULT_GLIDER_ID,
+  DEFAULT_PICKAXE_ID,
+  DEFAULT_SKIN_ID,
+  DEFAULT_SPRAY_ID,
+  DEFAULT_TOY_ID,
   EMOTICONS,
   GLIDERS,
   PICKAXES,
@@ -26,6 +33,9 @@ import {
   getOwnedSkinIds,
   getOwnedSprayIds,
   getOwnedToyIds,
+  isArchived,
+  setArchived,
+  setArchivedFlag,
   setEquippedContrail,
   setEquippedEmoticon,
   setEquippedGlider,
@@ -39,7 +49,9 @@ import {
   unlockPickaxe,
   unlockSpray,
   unlockToy,
+  type ArchivableKind,
   type ContrailDef,
+  type CosmeticsArchivableKind,
   type EmoticonDef,
   type FortniteSkin,
   type GliderDef,
@@ -48,6 +60,7 @@ import {
   type ToyDef,
 } from "@/lib/fortniteCosmetics";
 import {
+  DEFAULT_EMOTE_ID,
   EMOTE_FAVORITE_MAX,
   EMOTE_WHEEL_CUSTOM_COUNT,
   EMOTES,
@@ -60,6 +73,7 @@ import {
   getRecentEmoteId,
   getWheelCosmetics,
   isEmoteFavorite,
+  setEmoteArchived,
   setEmoteWheelSlot,
   setEquippedEmote,
   toggleFavoriteEmote,
@@ -338,6 +352,10 @@ export default function FortniteLocker() {
   const [bgmOwnedIds, setBgmOwnedIds] = useState<string[]>(() => getOwnedLobbyBgmTrackIds());
   const [balance, setBalance] = useState<number>(() => getVCoinBalance());
   const [message, setMessage] = useState<string>("");
+  /** アーカイブ表示（0902 #3）：通常＝アーカイブ済みを隠す／アーカイブ済み＝それだけ出す。 */
+  const [archiveView, setArchiveView] = useState<"normal" | "archived">("normal");
+  /** アーカイブ操作後の再描画トリガー（isArchived は localStorage を毎回読むため）。 */
+  const [, setArchiveVersion] = useState(0);
 
   const equippedSkin = SKINS.find((s) => s.id === equippedSkinId) ?? SKINS[0];
   const equippedGlider = GLIDERS.find((g) => g.id === equippedGliderId) ?? GLIDERS[0];
@@ -361,6 +379,15 @@ export default function FortniteLocker() {
   ];
 
   const refreshOwned = () => {
+    setEquippedSkinId(getEquippedSkinId());
+    setEquippedGliderId(getEquippedGliderId());
+    setEquippedPickaxeId(getEquippedPickaxeId());
+    setEquippedContrailId(getEquippedContrailId());
+    setEquippedSprayId(getEquippedSprayId());
+    setEquippedEmoticonId(getEquippedEmoticonId());
+    setEquippedToyId(getEquippedToyId());
+    setEquippedEmoteId(getEquippedEmoteId());
+    setBgmTrackId(getLobbyBgmTrackId());
     setOwnedSkinIds(getOwnedSkinIds());
     setOwnedGliderIds(getOwnedGliderIds());
     setOwnedPickaxeIds(getOwnedPickaxeIds());
@@ -372,10 +399,93 @@ export default function FortniteLocker() {
     setBgmOwnedIds(getOwnedLobbyBgmTrackIds());
     setWheelSlots(getEmoteWheelSlots());
     setRecentEmoteId(getRecentEmoteId());
+    setFavoriteEmoteIds(getFavoriteEmoteIds());
     setBalance(getVCoinBalance());
   };
 
+  /** アーカイブ表示の絞り込み（通常＝アーカイブ済みを隠す／アーカイブ済み＝それだけ出す）。 */
+  const filterArchived = (kind: ArchivableKind, id: string): boolean =>
+    archiveView === "archived" ? isArchived(kind, id) : !isArchived(kind, id);
+
+  /** アーカイブ済みだったら装備と同時に解除する（0902 #3）。
+   * 本家で装備時に解除されるかは未確認のため、この挙動は判断事項として
+   * 報告書に残す。装備したものが通常の一覧から隠れたままになるのを防ぐ。 */
+  const unarchiveIfNeeded = (kind: ArchivableKind, id: string) => {
+    if (!isArchived(kind, id)) return;
+    if (kind === "emote") setEmoteArchived(id, false);
+    else if (kind === "music") setArchivedFlag("music", id, false);
+    else setArchived(kind as CosmeticsArchivableKind, id, false);
+    setArchiveVersion((v) => v + 1);
+  };
+
+  /** アーカイブ／解除する（0902 #3）。装備中のアーカイブは装備がデフォルトに
+   * 戻る（lib 側）。エモートはお気に入り解除・ホイール枠の差し替えも lib 側。
+   * ロビー音楽は fortniteAudio.ts がこのラウンドの対象外のため、フラグは
+   * コスメ側のアーカイブ保存に置き、装備の戻しだけここで行う。 */
+  const handleArchive = (kind: ArchivableKind, id: string, archived: boolean, name: string) => {
+    let ok = false;
+    if (kind === "emote") {
+      ok = setEmoteArchived(id, archived);
+      if (ok) {
+        setEquippedEmoteId(getEquippedEmoteId());
+        setFavoriteEmoteIds(getFavoriteEmoteIds());
+        setWheelSlots(getEmoteWheelSlots());
+        setRecentEmoteId(getRecentEmoteId());
+      }
+    } else if (kind === "music") {
+      if (id === "default" || !isLobbyBgmTrackOwned(id)) return;
+      ok = setArchivedFlag("music", id, archived);
+      if (ok && archived && getLobbyBgmTrackId() === id) setLobbyBgmTrackId("default");
+      if (ok) setBgmTrackId(getLobbyBgmTrackId());
+    } else {
+      ok = setArchived(kind as CosmeticsArchivableKind, id, archived);
+      if (ok) {
+        setEquippedSkinId(getEquippedSkinId());
+        setEquippedGliderId(getEquippedGliderId());
+        setEquippedPickaxeId(getEquippedPickaxeId());
+        setEquippedContrailId(getEquippedContrailId());
+        setEquippedSprayId(getEquippedSprayId());
+        setEquippedEmoticonId(getEquippedEmoticonId());
+        setEquippedToyId(getEquippedToyId());
+      }
+    }
+    if (ok) {
+      setMessage(
+        archived ? `「${name}」をアーカイブしました` : `「${name}」のアーカイブを解除しました`,
+      );
+      refreshOwned();
+      setArchiveVersion((v) => v + 1);
+    }
+  };
+
+  /** アーカイブ／解除ボタン（所持・デフォルト以外のみ。未所持・デフォルトは出さない）。 */
+  const archiveButton = (kind: ArchivableKind, id: string, name: string, isDefault: boolean) => {
+    if (isDefault) return null;
+    const archived = isArchived(kind, id);
+    return (
+      <button
+        type="button"
+        data-testid={`fortnite-archive-${kind}-${id}`}
+        onClick={() => handleArchive(kind, id, !archived, name)}
+        title={archived ? "アーカイブを解除して通常の一覧に戻す" : "アーカイブして通常の一覧から隠す"}
+        style={{
+          padding: "6px 12px",
+          fontSize: 13,
+          fontWeight: 700,
+          borderRadius: 6,
+          border: "1px solid rgba(255,255,255,0.4)",
+          cursor: "pointer",
+          background: archived ? "rgba(255,213,79,0.25)" : "transparent",
+          color: "#fff",
+        }}
+      >
+        {archived ? "アーカイブ解除" : "アーカイブ"}
+      </button>
+    );
+  };
+
   const handleEquipSkin = (id: string) => {
+    unarchiveIfNeeded("skin", id);
     if (setEquippedSkin(id)) {
       setEquippedSkinId(id);
       refreshOwned();
@@ -383,6 +493,7 @@ export default function FortniteLocker() {
   };
 
   const handleEquipGlider = (id: string) => {
+    unarchiveIfNeeded("glider", id);
     if (setEquippedGlider(id)) {
       setEquippedGliderId(id);
       refreshOwned();
@@ -390,6 +501,7 @@ export default function FortniteLocker() {
   };
 
   const handleEquipPickaxe = (id: string) => {
+    unarchiveIfNeeded("pickaxe", id);
     if (setEquippedPickaxe(id)) {
       setEquippedPickaxeId(id);
       refreshOwned();
@@ -397,6 +509,7 @@ export default function FortniteLocker() {
   };
 
   const handleEquipContrail = (id: string) => {
+    unarchiveIfNeeded("contrail", id);
     if (setEquippedContrail(id)) {
       setEquippedContrailId(id);
       refreshOwned();
@@ -404,6 +517,7 @@ export default function FortniteLocker() {
   };
 
   const handleEquipSpray = (id: string) => {
+    unarchiveIfNeeded("spray", id);
     if (setEquippedSpray(id)) {
       setEquippedSprayId(id);
       refreshOwned();
@@ -411,6 +525,7 @@ export default function FortniteLocker() {
   };
 
   const handleEquipEmoticon = (id: string) => {
+    unarchiveIfNeeded("emoticon", id);
     if (setEquippedEmoticon(id)) {
       setEquippedEmoticonId(id);
       refreshOwned();
@@ -418,6 +533,7 @@ export default function FortniteLocker() {
   };
 
   const handleEquipToy = (id: string) => {
+    unarchiveIfNeeded("toy", id);
     if (setEquippedToy(id)) {
       setEquippedToyId(id);
       refreshOwned();
@@ -425,6 +541,7 @@ export default function FortniteLocker() {
   };
 
   const handleEquipEmote = (id: string) => {
+    unarchiveIfNeeded("emote", id);
     if (setEquippedEmote(id)) {
       setEquippedEmoteId(id);
       refreshOwned();
@@ -465,6 +582,7 @@ export default function FortniteLocker() {
       setMessage(`「${track.name}」はまだ持っていません。${getLobbyBgmUnlockLabel(track)}`);
       return;
     }
+    unarchiveIfNeeded("music", id);
     if (setLobbyBgmTrackId(id)) {
       setBgmTrackId(id);
       setMessage(`ロビー音楽を「${track.name}」にしました`);
@@ -584,6 +702,53 @@ export default function FortniteLocker() {
         </p>
       ) : null}
 
+      {/* アーカイブフィルター（0902 #3。本家 v21.30 の ARCHIVED フィルター）。
+          通常＝アーカイブ済みを隠す／アーカイブ済み＝それだけ出す。 */}
+      <div style={{ display: "flex", gap: 6, marginBottom: 16, flexWrap: "wrap", alignItems: "center" }}>
+        <span style={{ fontSize: 13, fontWeight: 700, color: "#9fb0c3" }}>表示：</span>
+        <button
+          type="button"
+          data-testid="fortnite-locker-archive-filter-all"
+          onClick={() => setArchiveView("normal")}
+          aria-pressed={archiveView === "normal"}
+          style={{
+            padding: "6px 14px",
+            borderRadius: 999,
+            border: archiveView === "normal" ? "2px solid #ffd54f" : "1px solid rgba(255,255,255,0.4)",
+            background: archiveView === "normal" ? "rgba(255,213,79,0.25)" : "transparent",
+            color: "#fff",
+            fontSize: 13,
+            fontWeight: archiveView === "normal" ? 800 : 400,
+            cursor: "pointer",
+          }}
+        >
+          すべて
+        </button>
+        <button
+          type="button"
+          data-testid="fortnite-locker-archive-filter-archived"
+          onClick={() => setArchiveView("archived")}
+          aria-pressed={archiveView === "archived"}
+          style={{
+            padding: "6px 14px",
+            borderRadius: 999,
+            border: archiveView === "archived" ? "2px solid #ffd54f" : "1px solid rgba(255,255,255,0.4)",
+            background: archiveView === "archived" ? "rgba(255,213,79,0.25)" : "transparent",
+            color: "#fff",
+            fontSize: 13,
+            fontWeight: archiveView === "archived" ? 800 : 400,
+            cursor: "pointer",
+          }}
+        >
+          アーカイブ済み
+        </button>
+        {archiveView === "archived" && (
+          <span style={{ fontSize: 12, color: "#9fb0c3" }}>
+            アーカイブ済みだけを表示しています。ここから装備し直す・解除できます。
+          </span>
+        )}
+      </div>
+
       {/* ===== スキン ===== */}
       {tab === "skin" && (
         <>
@@ -612,7 +777,7 @@ export default function FortniteLocker() {
             </div>
           </div>
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(140px, 1fr))", gap: 12 }}>
-            {SKINS.map((skin) => {
+            {SKINS.filter((skin) => filterArchived("skin", skin.id)).map((skin) => {
               const owned = ownedSkinIds.includes(skin.id);
               const isEquipped = skin.id === equippedSkinId;
               const builtIn = EMOTES.find((e) => e.id === getBuiltInEmoteIdForSkin(skin.id));
@@ -650,6 +815,7 @@ export default function FortniteLocker() {
                       未所持（{skin.price} Vコイン）
                     </div>
                   )}
+                  {owned && archiveButton("skin", skin.id, skin.name, skin.id === DEFAULT_SKIN_ID)}
                 </div>
               );
             })}
@@ -682,7 +848,7 @@ export default function FortniteLocker() {
             </div>
           </div>
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(140px, 1fr))", gap: 12 }}>
-            {GLIDERS.map((glider) => {
+            {GLIDERS.filter((glider) => filterArchived("glider", glider.id)).map((glider) => {
               const owned = ownedGliderIds.includes(glider.id);
               const isEquipped = glider.id === equippedGliderId;
               const canAfford = balance >= glider.price;
@@ -723,6 +889,7 @@ export default function FortniteLocker() {
                       {canAfford ? `${glider.price} Vコインで購入` : "Vコインが足りません"}
                     </button>
                   )}
+                  {owned && archiveButton("glider", glider.id, glider.name, glider.id === DEFAULT_GLIDER_ID)}
                 </div>
               );
             })}
@@ -755,7 +922,7 @@ export default function FortniteLocker() {
             </div>
           </div>
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(140px, 1fr))", gap: 12 }}>
-            {PICKAXES.map((pickaxe) => {
+            {PICKAXES.filter((pickaxe) => filterArchived("pickaxe", pickaxe.id)).map((pickaxe) => {
               const owned = ownedPickaxeIds.includes(pickaxe.id);
               const isEquipped = pickaxe.id === equippedPickaxeId;
               const canAfford = balance >= pickaxe.price;
@@ -796,6 +963,7 @@ export default function FortniteLocker() {
                       {canAfford ? `${pickaxe.price} Vコインで購入` : "Vコインが足りません"}
                     </button>
                   )}
+                  {owned && archiveButton("pickaxe", pickaxe.id, pickaxe.name, pickaxe.id === DEFAULT_PICKAXE_ID)}
                 </div>
               );
             })}
@@ -831,7 +999,7 @@ export default function FortniteLocker() {
             </div>
           </div>
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(140px, 1fr))", gap: 12 }}>
-            {CONTRAILS.map((contrail) => {
+            {CONTRAILS.filter((contrail) => filterArchived("contrail", contrail.id)).map((contrail) => {
               const owned = ownedContrailIds.includes(contrail.id);
               const isEquipped = contrail.id === equippedContrailId;
               const canAfford = balance >= contrail.price;
@@ -872,6 +1040,7 @@ export default function FortniteLocker() {
                       {canAfford ? `${contrail.price} Vコインで購入` : "Vコインが足りません"}
                     </button>
                   )}
+                  {owned && archiveButton("contrail", contrail.id, contrail.name, contrail.id === DEFAULT_CONTRAIL_ID)}
                 </div>
               );
             })}
@@ -907,7 +1076,7 @@ export default function FortniteLocker() {
             </div>
           </div>
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(140px, 1fr))", gap: 12 }}>
-            {SPRAYS.map((spray) => {
+            {SPRAYS.filter((spray) => filterArchived("spray", spray.id)).map((spray) => {
               const owned = ownedSprayIds.includes(spray.id);
               const isEquipped = spray.id === equippedSprayId;
               const canAfford = balance >= spray.price;
@@ -948,6 +1117,7 @@ export default function FortniteLocker() {
                       {canAfford ? `${spray.price} Vコインで購入` : "Vコインが足りません"}
                     </button>
                   )}
+                  {owned && archiveButton("spray", spray.id, spray.name, spray.id === DEFAULT_SPRAY_ID)}
                 </div>
               );
             })}
@@ -984,7 +1154,7 @@ export default function FortniteLocker() {
             </div>
           </div>
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(140px, 1fr))", gap: 12 }}>
-            {EMOTICONS.map((emoticon) => {
+            {EMOTICONS.filter((emoticon) => filterArchived("emoticon", emoticon.id)).map((emoticon) => {
               const owned = ownedEmoticonIds.includes(emoticon.id);
               const isEquipped = emoticon.id === equippedEmoticonId;
               const canAfford = balance >= emoticon.price;
@@ -1026,6 +1196,7 @@ export default function FortniteLocker() {
                       {canAfford ? `${emoticon.price} Vコインで購入` : "Vコインが足りません"}
                     </button>
                   )}
+                  {owned && archiveButton("emoticon", emoticon.id, emoticon.name, emoticon.id === DEFAULT_EMOTICON_ID)}
                 </div>
               );
             })}
@@ -1062,7 +1233,7 @@ export default function FortniteLocker() {
             </div>
           </div>
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(140px, 1fr))", gap: 12 }}>
-            {TOYS.map((toy) => {
+            {TOYS.filter((toy) => filterArchived("toy", toy.id)).map((toy) => {
               const owned = ownedToyIds.includes(toy.id);
               const isEquipped = toy.id === equippedToyId;
               const canAfford = balance >= toy.price;
@@ -1104,6 +1275,7 @@ export default function FortniteLocker() {
                       {canAfford ? `${toy.price} Vコインで購入` : "Vコインが足りません"}
                     </button>
                   )}
+                  {owned && archiveButton("toy", toy.id, toy.name, toy.id === DEFAULT_TOY_ID)}
                 </div>
               );
             })}
@@ -1209,7 +1381,7 @@ export default function FortniteLocker() {
           </div>
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(140px, 1fr))", gap: 12 }}>
             {/* 裏技 F1：隠しエモートは未所持なら一覧に出さない（ショップにも出ない）。 */}
-            {EMOTES.filter((emote: EmoteDef) => !emote.secret || ownedEmoteIds.includes(emote.id)).map((emote: EmoteDef) => {
+            {EMOTES.filter((emote: EmoteDef) => !emote.secret || ownedEmoteIds.includes(emote.id)).filter((emote: EmoteDef) => filterArchived("emote", emote.id)).map((emote: EmoteDef) => {
               const owned = ownedEmoteIds.includes(emote.id);
               const isEquipped = emote.id === equippedEmoteId;
               const canAfford = balance >= emote.price;
@@ -1291,6 +1463,7 @@ export default function FortniteLocker() {
                       {canAfford ? `${emote.price} Vコインで購入` : "Vコインが足りません"}
                     </button>
                   )}
+                  {owned && archiveButton("emote", emote.id, emote.name, emote.id === DEFAULT_EMOTE_ID)}
                 </div>
               );
             })}
@@ -1320,7 +1493,7 @@ export default function FortniteLocker() {
             </div>
           </div>
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(200px, 1fr))", gap: 12 }}>
-            {LOBBY_BGM_TRACKS.map((track) => {
+            {LOBBY_BGM_TRACKS.filter((track) => filterArchived("music", track.id)).map((track) => {
               const isEquipped = track.id === bgmTrackId;
               const owned = bgmOwnedIds.includes(track.id);
               return (
@@ -1364,6 +1537,7 @@ export default function FortniteLocker() {
                   >
                     {isEquipped ? "装備中" : owned ? "装備する" : "未所持"}
                   </button>
+                  {owned && archiveButton("music", track.id, track.name, track.id === "default")}
                 </div>
               );
             })}

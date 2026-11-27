@@ -24,6 +24,7 @@ import { LOBBY_BGM_TRACKS, isLobbyBgmTrackOwned } from "@/lib/fortniteAudio";
 import { getVCoinBalance } from "@/lib/fortniteCurrency";
 import {
   HOLD_TO_BUY_MS,
+  SHOP_KIND_FILTERS,
   SHOP_KIND_LABELS,
   buyCosmeticShopItem,
   buyLongStayShopItem,
@@ -42,6 +43,7 @@ import {
   getReturnTickets,
   getShopResetLabel,
   getShopSections,
+  shopKindMatchesFilter,
   getShopTotalOffers,
   getWishlistEntries,
   getWishlistEntriesInShop,
@@ -52,6 +54,7 @@ import {
   toggleWishlist,
   type CosmeticShopItem,
   type FreeShopItem,
+  type ShopKindFilter,
   type ShopBundle,
   type ShopItem,
   type ShopPurchaseKind,
@@ -198,6 +201,8 @@ export default function FortniteShop(): React.JSX.Element {
   const [history, setHistory] = useState<ShopPurchaseRecord[]>([]);
   const [returnTickets, setReturnTickets] = useState(RETURN_TICKET_INITIAL_FALLBACK);
   const [message, setMessage] = useState<string>("");
+  /** 種類フィルター（0902 #2）。セクション分けとは別軸の絞り込み。 */
+  const [kindFilter, setKindFilter] = useState<ShopKindFilter>("all");
   // 直前に買ったアイテム（0902 #10：その場で装備するボタン用）。
   const [lastPurchase, setLastPurchase] = useState<{
     kind: ShopPurchaseKind;
@@ -361,6 +366,17 @@ export default function FortniteShop(): React.JSX.Element {
     refresh();
   };
 
+  // フィルターで表示する offer だけに絞る（0902 #2）。
+  const visibleSkins = shopKindMatchesFilter("skin", kindFilter) ? shop : [];
+  const visibleCosmetics = cosmeticShop.filter((item) =>
+    shopKindMatchesFilter(item.kind, kindFilter),
+  );
+  const visibleLongStay = longStay.filter((item) =>
+    shopKindMatchesFilter(item.kind, kindFilter),
+  );
+  const showBundles = kindFilter === "all" || kindFilter === "bundle";
+  const showFree = kindFilter === "all" || kindFilter === "free";
+
   return (
     <div
       data-testid="fortnite-shop"
@@ -400,6 +416,40 @@ export default function FortniteShop(): React.JSX.Element {
       <p style={{ margin: "0 0 12px", color: "#ffd54f", fontSize: 13 }}>
         課金はありません。Vコインは試合・クエスト・バトルパスで稼げます。
       </p>
+
+      {/* 種類フィルター（0902 #2。本家のショップのフィルター。セクション分けとは別軸）。 */}
+      <div
+        data-testid="fortnite-shop-kind-filter"
+        style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 8 }}
+      >
+        <span style={{ fontSize: 13, fontWeight: 700, color: "#b9c0d0", alignSelf: "center" }}>種類：</span>
+        {SHOP_KIND_FILTERS.map((f) => (
+          <button
+            key={f.id}
+            type="button"
+            data-testid={`fortnite-shop-filter-${f.id}`}
+            onClick={() => setKindFilter(f.id)}
+            aria-pressed={kindFilter === f.id}
+            style={{
+              padding: "6px 14px",
+              borderRadius: 999,
+              border: kindFilter === f.id ? "2px solid #ffd54f" : "1px solid rgba(255,255,255,0.4)",
+              background: kindFilter === f.id ? "rgba(255,213,79,0.25)" : "transparent",
+              color: "#fff",
+              fontSize: 13,
+              fontWeight: kindFilter === f.id ? 800 : 400,
+              cursor: "pointer",
+            }}
+          >
+            {f.label}
+          </button>
+        ))}
+      </div>
+      {kindFilter !== "all" ? (
+        <p style={{ margin: "0 0 12px", color: "#b9c0d0", fontSize: 13 }}>
+          「{SHOP_KIND_FILTERS.find((f) => f.id === kindFilter)?.label ?? kindFilter}」だけを表示しています。
+        </p>
+      ) : null}
 
       {message ? (
         <p
@@ -548,7 +598,7 @@ export default function FortniteShop(): React.JSX.Element {
         <p style={{ color: "#b9c0d0" }}>
           今日のショップは準備中です。スキンカタログがまだありません。
         </p>
-      ) : (
+      ) : visibleSkins.length > 0 ? (
         <>
           <h3 style={{ margin: "0 0 8px", fontSize: 16 }}>注目アイテム</h3>
           <p style={{ margin: "0 0 12px", color: "#b9c0d0", fontSize: 13 }}>
@@ -561,7 +611,7 @@ export default function FortniteShop(): React.JSX.Element {
               gap: 12,
             }}
           >
-          {shop.map((item) => {
+          {visibleSkins.map((item) => {
             const skin = getSkinById(item.skinId);
             if (!skin) return null;
             const isOwned = !!owned[item.skinId];
@@ -639,10 +689,10 @@ export default function FortniteShop(): React.JSX.Element {
           })}
           </div>
         </>
-      )}
+      ) : null}
 
       {/* デイリーコスメ（0502 #2/#3、0902 #2 でグライダー・ツルハシ・エモートを追加、1902 #2 でロビー音楽を追加）。 */}
-      {cosmeticShop.length > 0 ? (
+      {visibleCosmetics.length > 0 ? (
         <div style={{ marginTop: 20 }}>
           <h3 style={{ margin: "0 0 8px", fontSize: 16 }}>デイリーコスメ</h3>
           <p style={{ margin: "0 0 12px", color: "#b9c0d0", fontSize: 13 }}>
@@ -655,7 +705,7 @@ export default function FortniteShop(): React.JSX.Element {
               gap: 12,
             }}
           >
-            {cosmeticShop.map((item) => {
+            {visibleCosmetics.map((item) => {
               // ロビー音楽（1902 #2）：他のコスメと定義の形が違うため専用カードで表示する。
               if (item.kind === "music") {
                 const track = LOBBY_BGM_TRACKS.find((t) => t.id === item.id);
@@ -870,7 +920,7 @@ export default function FortniteShop(): React.JSX.Element {
       ) : null}
 
       {/* 期間限定バンドル（1902 #4：セットで2割引。日替わり3セット）。 */}
-      {bundles.length > 0 ? (
+      {showBundles && bundles.length > 0 ? (
         <div style={{ marginTop: 20 }}>
           <h3 style={{ margin: "0 0 8px", fontSize: 16 }}>期間限定バンドル</h3>
           <p style={{ margin: "0 0 12px", color: "#b9c0d0", fontSize: 13 }}>
@@ -937,7 +987,7 @@ export default function FortniteShop(): React.JSX.Element {
       ) : null}
 
       {/* 長期滞在枠（1902 #4：毎日入れ替わらない定番商品）。 */}
-      {longStay.length > 0 ? (
+      {visibleLongStay.length > 0 ? (
         <div style={{ marginTop: 20 }}>
           <h3 style={{ margin: "0 0 8px", fontSize: 16 }}>長期滞在</h3>
           <p style={{ margin: "0 0 12px", color: "#b9c0d0", fontSize: 13 }}>
@@ -950,7 +1000,7 @@ export default function FortniteShop(): React.JSX.Element {
               gap: 12,
             }}
           >
-            {longStay.map((item) => {
+            {visibleLongStay.map((item) => {
               const def = getCosmeticDef(item.kind, item.id);
               if (!def) return null;
               const owned =
@@ -996,7 +1046,7 @@ export default function FortniteShop(): React.JSX.Element {
       ) : null}
 
       {/* スペシャルオファー・無料枠（1902 #5：デイリー無料1点＋週替わり無料1点。0 Vコイン）。 */}
-      {freeItems.length > 0 ? (
+      {showFree && freeItems.length > 0 ? (
         <div style={{ marginTop: 20 }}>
           <h3 style={{ margin: "0 0 8px", fontSize: 16 }}>スペシャルオファー・無料</h3>
           <p style={{ margin: "0 0 12px", color: "#b9c0d0", fontSize: 13 }}>
