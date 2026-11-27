@@ -1276,7 +1276,6 @@ export default function DMChatPage() {
           <div className="discord-chat-empty">
             <Avatar src={partnerUser?.avatarUrl} name={partnerUser?.displayName} size={84} />
             <h2 className="discord-chat-empty-title">{partnerUser?.displayName || "このユーザー"}との会話を始めよう</h2>
-            <p className="discord-chat-empty-copy">メッセージ、画像、返信、通話、リアクション、既読表示はそのまま利用できます。</p>
           </div>
         ) : (
           timeline.map((item, idx) => {
@@ -1464,9 +1463,7 @@ export default function DMChatPage() {
       </div>
 
       <div className="chat-composer discord-chat-composer mobile-composer-shell relative" style={screenshotProtection && windowHidden ? { filter: "blur(10px)" } : undefined}>
-        {isIncomingPending ? (
-          <div className="text-sm text-muted px-2 py-3">承認するとメッセージを送信できます。</div>
-        ) : (
+        {isIncomingPending ? null : (
           <>
         {replyTo && (
           <div className="chat-composer-reply">

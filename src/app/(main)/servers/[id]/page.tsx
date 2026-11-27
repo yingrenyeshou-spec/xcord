@@ -6,7 +6,7 @@ import useSWR from "swr";
 import Link from "next/link";
 import { Users, MessageSquare } from "lucide-react";
 import { usePresence } from "@/hooks/usePresence";
-import { hasServerPermission } from "@/lib/permissions";
+import { hasServerPermission, topColorRole } from "@/lib/permissions";
 import { optimizedImageUrl, isAllowedPostImageUrl } from "@/lib/imagekitUrl";
 import Avatar from "@/components/Avatar";
 import LoadingScreen from "@/components/LoadingScreen";
@@ -15,7 +15,8 @@ const fetcher = (url: string) => fetch(url).then((r) => r.json());
 
 // サーバーを開いたら前回のテキストチャンネルへ直行する（Discord と同じ動き）。
 // 以前は概要画面を挟んでいたため「サーバーを開いたら変な画面が出る」状態だった。
-// チャンネルが1つも無い場合だけ概要（作成案内）を出す。
+// チャンネルが1つも無い場合も概要ページは出さない（本家に概要ページは無い）。
+// 代わりにチャンネル画面の枠（ヘッダー＋空のチャンネル一覧＋作成ボタン）を出す。
 // チャンネルを「開く」先の選択は、従来のリダイレクト先選択
 // (lastChannel → 先頭のテキストチャンネル → 先頭チャンネル) を再利用する。
 export default function ServerHome() {
@@ -113,7 +114,7 @@ export default function ServerHome() {
 
   return (
     <div className="discord-surface flex-1 overflow-y-auto p-6 max-w-3xl mx-auto w-full">
-      {/* 概要 */}
+      {/* チャンネル画面の枠（チャンネル0件でも概要ページにはしない） */}
       <div className="card mb-4">
         <div className="flex items-start gap-4">
           <div className="w-16 h-16 rounded-2xl accent-bg flex items-center justify-center font-bold text-white text-2xl shrink-0 overflow-hidden">
@@ -134,41 +135,50 @@ export default function ServerHome() {
             </div>
           </div>
         </div>
-        <div className="mt-4 text-sm text-muted">
-          {hasHiddenChannels
-            ? "閲覧できるチャンネルがありません。非公開チャンネルは表示されません。"
-            : "まだチャンネルがありません。"}
+        {/* 空のチャンネル一覧 */}
+        <div className="mt-4 pt-3 border-t border-[var(--panel-border)]">
+          <h2 className="font-bold text-sm mb-2">チャンネル</h2>
+          <p className="text-sm text-muted">
+            {hasHiddenChannels
+              ? "閲覧できるチャンネルがありません。非公開チャンネルは表示されません。"
+              : "まだチャンネルがありません。"}
+          </p>
+          {canManageChannels && !hasHiddenChannels && (
+            <div className="mt-3 flex gap-2">
+              <input
+                className="input flex-1 min-w-0"
+                placeholder="チャンネル名（例：一般）"
+                value={newChannelName}
+                onChange={(e) => setNewChannelName(e.target.value.slice(0, 40))}
+                onKeyDown={(e) => { if (e.key === "Enter") createChannel(); }}
+              />
+              <button className="btn shrink-0" onClick={createChannel} disabled={!newChannelName.trim() || creating}>
+                チャンネルを作成
+              </button>
+            </div>
+          )}
         </div>
-        {canManageChannels && !hasHiddenChannels && (
-          <div className="mt-3 flex gap-2">
-            <input
-              className="input flex-1 min-w-0"
-              placeholder="チャンネル名（例：一般）"
-              value={newChannelName}
-              onChange={(e) => setNewChannelName(e.target.value.slice(0, 40))}
-              onKeyDown={(e) => { if (e.key === "Enter") createChannel(); }}
-            />
-            <button className="btn shrink-0" onClick={createChannel} disabled={!newChannelName.trim() || creating}>
-              チャンネルを作成
-            </button>
-          </div>
-        )}
       </div>
 
       {/* メンバー一覧 (オンライン順) */}
       <div className="card">
         <h2 className="font-bold mb-2">メンバー ({membersTotal})</h2>
         <div className="space-y-1.5">
-          {membersSorted.map((m: any) => (
-            <div key={m.id} className="flex items-center gap-2 text-sm">
-              <span className="relative shrink-0">
-                <Avatar src={m.user?.avatarUrl} name={m.user?.displayName} size={28} />
-                <span className={`absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full border-2 border-[var(--bg-primary)] ${onlineMap[m.user?.id] ? "bg-green-500" : "bg-gray-500"}`} />
-              </span>
-              <span className="truncate">{m.user?.displayName}</span>
-              {m.userId === server.ownerId && <span className="text-xs text-muted shrink-0">オーナー</span>}
-            </div>
-          ))}
+          {membersSorted.map((m: any) => {
+            // C-B5: メンバー名に最上位の色付きロールの色を付ける
+            // （チャンネル画面と同じ topColorRole を使用）。
+            const colorRole = topColorRole(m.roles || []);
+            return (
+              <div key={m.id} className="flex items-center gap-2 text-sm">
+                <span className="relative shrink-0">
+                  <Avatar src={m.user?.avatarUrl} name={m.user?.displayName} size={28} />
+                  <span className={`absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full border-2 border-[var(--bg-primary)] ${onlineMap[m.user?.id] ? "bg-green-500" : "bg-gray-500"}`} />
+                </span>
+                <span className="truncate" style={colorRole?.color ? { color: colorRole.color } : undefined}>{m.user?.displayName}</span>
+                {m.userId === server.ownerId && <span className="text-xs text-muted shrink-0">オーナー</span>}
+              </div>
+            );
+          })}
         </div>
         {/* 2026-11-24 日次 #4: メンバーは50件ずつ読み込む。 */}
         {membersTotal > (server.members?.length ?? 0) && (

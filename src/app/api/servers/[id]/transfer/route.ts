@@ -4,7 +4,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { logAudit } from "@/lib/auditLog";
 import { pushServerEvent, pushUserEvent } from "@/lib/realtimeNotify";
-import { parseJsonBody } from "@/lib/safeJson";
+import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 
 // オーナー譲渡 (オーナーのみ実行可)。譲渡先はそのサーバーのメンバーであること。
 // 譲渡時に server.ownerId を譲渡先に変更し、旧オーナーの membership の role を member に落とす。
@@ -19,7 +19,13 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     return NextResponse.json({ error: "オーナーの譲渡ができるのはサーバーを作成した本人のみです" }, { status: 403 });
   }
 
-  const body: any = await parseJsonBody(req);
+  let body: any;
+  try {
+    body = await parseJsonBody(req);
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    throw e;
+  }
   if (!body) return NextResponse.json({ error: "リクエストの形式が不正です" }, { status: 400 });
   // userId を主とし、memberId (ServerMember.id) も受け付ける。
   const memberId = String(body.memberId || "");

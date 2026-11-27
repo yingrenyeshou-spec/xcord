@@ -51,15 +51,6 @@ export default function BotTab({ server }: { server: any }) {
 
   return (
     <div className="space-y-4">
-      <p className="text-sm text-muted">
-        Bot はプログラムからチャンネルへ投稿するためのアカウントです。トークンを知っているプログラムだけが投稿できます。投稿先はこのサーバーのテキストチャンネルで、送信先のチャンネル ID とトークンを使います。
-      </p>
-      <div className="text-xs text-muted bg-tertiary/40 rounded-lg p-3 break-words">
-        <div className="font-medium text-primary mb-1">使い方</div>
-        <div>POST /api/bot/channels/＜チャンネルID＞/messages</div>
-        <div>Authorization: Bearer ＜トークン＞</div>
-        <div>&#123; &quot;content&quot;: &quot;こんにちは&quot; &#125;</div>
-      </div>
       <div className="flex flex-col sm:flex-row gap-2">
         <input className="input flex-1" placeholder="Bot の名前（例：お知らせBot）" value={name} onChange={(e) => setName(e.target.value)} maxLength={80} />
         <button className="btn flex items-center gap-1" onClick={create} disabled={creating || !name.trim()}>

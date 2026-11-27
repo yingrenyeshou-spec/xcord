@@ -21,6 +21,29 @@ const fetcher = async (url: string) => {
   return r.json();
 };
 
+// C-A1 (2026-11-27): アイコン無しサーバーの背景色パレット。サーバー名の
+// ハッシュで1色に固定する（名前が変わらない限り色も変わらない）。
+// 選択中は従来どおり accent-bg にするので、ここは未選択時の色だけを決める。
+const SERVER_COLOR_PALETTE = [
+  "bg-red-500",
+  "bg-orange-500",
+  "bg-amber-500",
+  "bg-lime-600",
+  "bg-green-500",
+  "bg-teal-500",
+  "bg-cyan-600",
+  "bg-sky-500",
+  "bg-blue-500",
+  "bg-indigo-500",
+  "bg-violet-500",
+  "bg-pink-500",
+];
+const serverColorClass = (name: string) => {
+  let h = 0;
+  for (let i = 0; i < name.length; i++) h = (h * 31 + name.charCodeAt(i)) | 0;
+  return SERVER_COLOR_PALETTE[Math.abs(h) % SERVER_COLOR_PALETTE.length];
+};
+
 export default function ServerRail({ uiMode = "hybrid" }: { uiMode?: string }) {
   const spec = getUiModeSpec(uiMode);
   // レール表示は軽量エンドポイント /api/servers/rail を使う（全サーバー構造を返す
@@ -277,6 +300,15 @@ export default function ServerRail({ uiMode = "hybrid" }: { uiMode?: string }) {
       const last = typeof window !== "undefined" ? localStorage.getItem(`lastChannel:${s.id}`) : null;
       if (last) href = `/servers/${s.id}/channels/${last}`;
     } catch {}
+    // C-A1: アイコン無しサーバーはサーバー名から決まる固定の背景色にする。
+    // アイコン有りサーバーは従来どおり（bg-secondary / 画像そのまま）。
+    // 選択中は従来どおり accent-bg（色は選択状態に譲る）。
+    const hasIcon = !!(s.iconUrl && isAllowedPostImageUrl(s.iconUrl));
+    const iconBgClass = isActive
+      ? "accent-bg text-white rounded-2xl"
+      : hasIcon
+        ? "bg-secondary text-primary hover:accent-bg hover:text-white hover:rounded-2xl"
+        : `${serverColorClass(s.name || "")} text-white hover:accent-bg hover:text-white hover:rounded-2xl`;
     return (
       <div key={s.id} className={`server-rail-item relative group ${isActive ? "is-active" : ""} ${hasUnread && !isActive ? "is-unread" : ""}`}
         onContextMenu={(e) => { e.preventDefault(); setServerMenu({ x: e.clientX, y: e.clientY, server: s }); }}>
@@ -290,13 +322,11 @@ export default function ServerRail({ uiMode = "hybrid" }: { uiMode?: string }) {
             onClick={() => setPendingServerId(s.id)}
             aria-current={isActive ? "page" : undefined}
             data-unread={hasUnread ? "true" : "false"}
-            className={`relative w-11 h-11 md:w-12 md:h-12 rounded-full flex items-center justify-center font-bold cursor-pointer transition-all text-[11px] md:text-base ${isActive
-              ? "accent-bg text-white rounded-2xl"
-              : "bg-secondary text-primary hover:accent-bg hover:text-white hover:rounded-2xl"} ${isMuted ? "opacity-50 grayscale" : ""}`}
+            className={`relative w-11 h-11 md:w-12 md:h-12 rounded-full flex items-center justify-center font-bold cursor-pointer transition-all text-[11px] md:text-base ${iconBgClass} ${isMuted ? "opacity-50 grayscale" : ""}`}
             aria-label={s.name}
           >
             {/* B1以前の任意ホストアイコンは描画せずイニシャルに落とす。 */}
-            {s.iconUrl && isAllowedPostImageUrl(s.iconUrl) ? <img loading="lazy" src={s.iconUrl} className="w-full h-full rounded-[inherit] object-cover" alt="" /> : s.name.slice(0, 2).toUpperCase()}
+            {hasIcon ? <img loading="lazy" src={s.iconUrl} className="w-full h-full rounded-[inherit] object-cover" alt="" /> : s.name.slice(0, 2).toUpperCase()}
             {mentionCount > 0 && (
               <span className="rail-mention-badge animate-scale-in">
                 {mentionCount > 99 ? "99+" : mentionCount}
@@ -346,19 +376,29 @@ export default function ServerRail({ uiMode = "hybrid" }: { uiMode?: string }) {
                   aria-expanded={!collapsed}
                   aria-label={`${sec.label}フォルダを${collapsed ? "展開" : "折りたたみ"}`}
                 >
-                  <span className="grid grid-cols-2 gap-[2px] w-8 h-8 md:w-9 md:h-9">
-                    {miniIcons.map((s: any) => (
-                      s.iconUrl && isAllowedPostImageUrl(s.iconUrl) ? (
-                        <img loading="lazy" key={s.id} src={s.iconUrl} className="w-full h-full rounded-[3px] object-cover" alt="" />
+                  {/* C-A2: 空の灰色マスは出さない。件数に応じてミニアイコンを
+                      大きく配置する（1件＝全面、2件＝左右2分割、3件＝上段全面＋
+                      下段2分割、4件＝2×2）。アイコン無しのミニアイコンも
+                      C-A1 と同じくサーバー名から決まる固定色にする。
+                      0件のフォルダはフォルダ名の頭文字＋固定色を全面に出す。 */}
+                  <span className={`grid gap-[2px] w-8 h-8 md:w-9 md:h-9 ${miniIcons.length <= 1 ? "grid-cols-1 grid-rows-1" : miniIcons.length === 2 ? "grid-cols-2 grid-rows-1" : "grid-cols-2 grid-rows-2"}`}>
+                    {miniIcons.map((s: any, i: number) => {
+                      const hasMiniIcon = !!(s.iconUrl && isAllowedPostImageUrl(s.iconUrl));
+                      const span2 = miniIcons.length === 3 && i === 0 ? "col-span-2" : "";
+                      const miniText = miniIcons.length === 1 ? "text-sm md:text-base" : miniIcons.length === 2 ? "text-[10px] md:text-xs" : "text-[8px] md:text-[10px]";
+                      return hasMiniIcon ? (
+                        <img loading="lazy" key={s.id} src={s.iconUrl} className={`w-full h-full rounded-[3px] object-cover ${span2}`} alt="" />
                       ) : (
-                        <span key={s.id} className="w-full h-full rounded-[3px] bg-tertiary text-white flex items-center justify-center text-[8px] md:text-[10px] font-bold">
+                        <span key={s.id} className={`w-full h-full rounded-[3px] ${serverColorClass(s.name || "")} text-white flex items-center justify-center ${miniText} font-bold ${span2}`}>
                           {s.name.slice(0, 1).toUpperCase()}
                         </span>
-                      )
-                    ))}
-                    {miniIcons.length < 4 && Array.from({ length: 4 - miniIcons.length }).map((_, i) => (
-                      <span key={`empty-${i}`} className="w-full h-full rounded-[3px] bg-tertiary/60" />
-                    ))}
+                      );
+                    })}
+                    {miniIcons.length === 0 && (
+                      <span className={`w-full h-full rounded-[3px] ${serverColorClass(sec.label || "")} text-white flex items-center justify-center text-sm md:text-base font-bold`}>
+                        {(sec.label || "?").slice(0, 1).toUpperCase()}
+                      </span>
+                    )}
                   </span>
                   {collapsed && folderMentions > 0 && (
                     <span className="rail-mention-badge animate-scale-in">
@@ -369,7 +409,10 @@ export default function ServerRail({ uiMode = "hybrid" }: { uiMode?: string }) {
               </div>
             )}
             {!collapsed && sec.items.map(renderServerIcon)}
-            {sec.label && <div className="server-rail-divider" />}
+            {/* C-A6: フォルダ間の区切り線はやめ、余白だけで区切る。
+                区切りは aside（.server-rail）の gap: 8px が担う。
+                DMボタンとサーバー群の間の1本の区切り線は残してある
+                （sections.map の手前にある server-rail-divider）。 */}
           </div>
         );
       })}
@@ -405,7 +448,6 @@ export default function ServerRail({ uiMode = "hybrid" }: { uiMode?: string }) {
             <button onClick={() => setShowOrder(false)} className="text-muted hover:text-primary p-1" aria-label="閉じる"><X size={18} /></button>
           </div>
           {orderError && <div className="text-sm text-red-400 bg-red-500/10 border border-red-500/30 rounded-lg px-3 py-2 mb-3">{orderError}</div>}
-          <p className="text-xs text-muted mb-3">↑↓ボタンで、同じフォルダ内での順番を変えられます。フォルダを選ぶと、そのフォルダにまとめて表示されます。</p>
           <div className="space-y-3">
             {sections.map((sec) => (
               <div key={sec.folderId ?? "none"}>

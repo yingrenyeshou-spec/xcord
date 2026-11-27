@@ -49,9 +49,6 @@ export default function GlobalError({
       <body style={{ background: "#0f1115", color: "#fff", fontFamily: "sans-serif" }}>
         <div style={{ maxWidth: 640, margin: "40px auto", padding: 16 }}>
           <h1 style={{ fontSize: 20, marginBottom: 12 }}>エラーが発生しました</h1>
-          <p style={{ opacity: 0.7, marginBottom: 12 }}>
-            下のボタンでエラー内容をコピーして、開発者に共有してください。
-          </p>
           <pre
             style={{
               whiteSpace: "pre-wrap",

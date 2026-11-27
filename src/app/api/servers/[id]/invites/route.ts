@@ -8,7 +8,7 @@ import { prisma } from "@/lib/prisma";
 import { logAudit } from "@/lib/auditLog";
 import { generateAvailableServerInviteCode } from "@/lib/server-invites";
 import { checkRateLimited } from "@/lib/rateLimitRedis";
-import { parseJsonBody } from "@/lib/safeJson";
+import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 
 const inviteSelect = {
   id: true,
@@ -62,7 +62,13 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   }
 
   // #12: 不正 JSON は握りつぶさず 400 を返す。
-  const body: any = await parseJsonBody(req);
+  let body: any;
+  try {
+    body = await parseJsonBody(req);
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    throw e;
+  }
   if (!body) return NextResponse.json({ error: "リクエストの形式が不正です" }, { status: 400 });
   // expiresInHours: 1〜720 (30 日)。未指定・0 なら無期限。
   const expiresInHours = Number(body.expiresInHours);

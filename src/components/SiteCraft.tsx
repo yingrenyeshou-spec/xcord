@@ -3,22 +3,10 @@
 // 重いライブラリ・画像・常駐ループは使わない。
 import type { ReactNode } from "react";
 
-/** 読み込み中に表示する一言ネタ。日替わりで1つを決定的に選ぶ。 */
-export const LOADING_QUIPS: string[] = [
-  "タイムラインをかき集めています…🐾",
-  "いいねの在庫を確認中…❤️",
-  "投稿たちが起きるのを待っています…💤",
-  "フォロワーの声を拾っています…📡",
-  "今日のトレンドを煮込んでいます…🍲",
-  "クジラも泳いでやってきました…🐳",
-  "通知のホコリを払っています…✨",
-  "あと少しで到着します…🚀",
-];
-
-/** seed 未指定時は「その日の通し日数」で決める（1日1回変わる・描画ごとに変わらない）。 */
-export function pickLoadingQuip(seed?: number): string {
-  const n = seed ?? Math.floor(Date.now() / 86_400_000);
-  return LOADING_QUIPS[((n % LOADING_QUIPS.length) + LOADING_QUIPS.length) % LOADING_QUIPS.length];
+/** 読み込み中はスケルトンのみ（ジョーク文は出さない）。
+ * 呼び出し側（home / profile）は他班の担当のため、export は残し空文字を返す。 */
+export function pickLoadingQuip(_seed?: number): string {
+  return "";
 }
 
 /**
@@ -90,21 +78,14 @@ export function EmptyState({
 export function StreakBadge({ posts }: { posts: Array<{ createdAt: string | Date }> | undefined | null }) {
   const days = computeStreakDayCount(posts);
   if (days <= 0) {
-    return (
-      <span className="craft-streak-badge" title="今日投稿すると連続記録がはじまります">
-        <span className="craft-streak-flame" aria-hidden="true">
-          🔥
-        </span>
-        連続投稿記録なし — 今日が1日目！
-      </span>
-    );
+    return null;
   }
   return (
-    <span className="craft-streak-badge" title={`読み込めた投稿から数えた連続日数です（${days}日）`}>
+    <span className="craft-streak-badge" title={`${days}日連続`}>
       <span className="craft-streak-flame" aria-hidden="true">
         🔥
       </span>
-      {days}日連続投稿中！
+      {days}日連続
     </span>
   );
 }

@@ -235,7 +235,7 @@ export default function TicTacToe() {
       `}</style>
 
       <h2 className="text-center text-2xl font-black tracking-tight">三目並べ</h2>
-      <p className="mt-1 text-center text-xs text-white/60">○が先手です。3つ並べたら勝ち！</p>
+      <p className="mt-1 text-center text-xs text-white/75">○が先手です。3つ並べたら勝ち！</p>
 
       {/* モード切替 */}
       <div className="mt-4 grid grid-cols-2 gap-2">
@@ -261,7 +261,7 @@ export default function TicTacToe() {
 
       {mode === "cpu" && <CpuLevelPicker level={level} onChange={changeLevel} />}
       {mode === "cpu" && (
-        <p className="mt-1 text-center text-[11px] text-white/50">{LEVEL_DESC[level]}</p>
+        <p className="mt-1 text-center text-xs text-white/70">{LEVEL_DESC[level]}</p>
       )}
 
       {/* 状態表示 */}
@@ -343,7 +343,7 @@ export default function TicTacToe() {
           {resultEmoji === "🏆" && <Confetti count={16} />}
           <div className="text-4xl leading-none">{resultEmoji}</div>
           <div className="mt-2 text-xl font-black">{resultText}</div>
-          <p className="mt-1 text-xs text-white/60">{resultSub}</p>
+          <p className="mt-1 text-xs text-white/75">{resultSub}</p>
           <button
             type="button"
             onClick={restart}
@@ -355,7 +355,7 @@ export default function TicTacToe() {
       )}
 
       {/* スコア (CPU戦は今のレベルとの対戦成績) */}
-      <p className="mt-4 text-center text-[11px] font-bold text-white/50">
+      <p className="mt-4 text-center text-xs font-bold text-white/70">
         {mode === "cpu" ? `${LEVEL_LABEL[level]}との対戦成績` : "このセッションの成績"}
       </p>
       <div className="mt-1.5 grid grid-cols-3 gap-2 text-center">
@@ -364,11 +364,11 @@ export default function TicTacToe() {
             leading === "first" ? "ring-2 ring-amber-300/70" : ""
           }`}
         >
-          <div className="text-xs text-white/60">{firstLabel}</div>
+          <div className="text-xs text-white/75">{firstLabel}</div>
           <div className="text-xl font-black tabular-nums">{scores.first}</div>
         </div>
         <div className="rounded-2xl bg-white/10 px-2 py-2">
-          <div className="text-xs text-white/60">引き分け</div>
+          <div className="text-xs text-white/75">引き分け</div>
           <div className="text-xl font-black tabular-nums">{scores.draws}</div>
         </div>
         <div
@@ -376,7 +376,7 @@ export default function TicTacToe() {
             leading === "second" ? "ring-2 ring-amber-300/70" : ""
           }`}
         >
-          <div className="text-xs text-white/60">{secondLabel}</div>
+          <div className="text-xs text-white/75">{secondLabel}</div>
           <div className="text-xl font-black tabular-nums">{scores.second}</div>
         </div>
       </div>

@@ -5,7 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { logAudit } from "@/lib/auditLog";
 import { hasServerPermission } from "@/lib/permissions";
 import { pushServerEvent } from "@/lib/realtimeNotify";
-import { parseJsonBody } from "@/lib/safeJson";
+import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 import { safeText } from "@/lib/validation";
 
 async function ensureCanManage(serverId: string, userId: string) {
@@ -30,7 +30,13 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   const check = await ensureCanManage(params.id, session.user.id);
   if (!check.ok) return NextResponse.json({ error: check.error }, { status: check.status });
 
-  const body: any = await parseJsonBody(req);
+  let body: any;
+  try {
+    body = await parseJsonBody(req);
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    throw e;
+  }
   if (!body) return NextResponse.json({ error: "リクエストの形式が不正です" }, { status: 400 });
   const data: any = {};
   if (typeof body.name === "string") {

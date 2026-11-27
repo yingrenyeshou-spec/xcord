@@ -355,7 +355,7 @@ export default function PostThreadPage() {
       </div>
       ) : (
       <div className="border-b border-app p-4 text-sm text-muted">
-        この投稿への返信は制限されています{replyPolicy === "following" ? "（投稿者がフォローしているアカウントのみ）" : "（メンションされたアカウントのみ）"}。
+        返信は制限されています。
       </div>
       )}
 

@@ -18,14 +18,14 @@ const fetcher = async (url: string) => {
   return res.json();
 };
 
-type Category = { tag: string; label: string; desc: string; icon: LucideIcon };
+type Category = { tag: string; label: string; icon: LucideIcon };
 
 const CATEGORIES: Category[] = [
-  { tag: "ゲーム攻略", label: "攻略・テクニック", desc: "コツ・小技・ボス攻略・ビルド紹介", icon: Swords },
-  { tag: "ゲーム情報", label: "情報・ニュース", desc: "アップデート・セール・新作情報", icon: Newspaper },
-  { tag: "ゲーム募集", label: "メンバー募集", desc: "一緒に遊ぶ仲間・フレンド募集", icon: Users },
-  { tag: "ゲーム感想", label: "感想・レビュー", desc: "遊んだ感想・おすすめ・レビュー", icon: MessageSquare },
-  { tag: "ゲーム動画", label: "動画・クリップ", desc: "プレイ動画・名シーン・スクショ", icon: Video },
+  { tag: "ゲーム攻略", label: "攻略・テクニック", icon: Swords },
+  { tag: "ゲーム情報", label: "情報・ニュース", icon: Newspaper },
+  { tag: "ゲーム募集", label: "メンバー募集", icon: Users },
+  { tag: "ゲーム感想", label: "感想・レビュー", icon: MessageSquare },
+  { tag: "ゲーム動画", label: "動画・クリップ", icon: Video },
 ];
 
 type Sort = "new" | "hot";
@@ -74,8 +74,6 @@ export default function GameMatome() {
     return [...arr].sort((a, b) => popularity(b) - popularity(a));
   }, [posts, sort]);
 
-  const activeCategory = CATEGORIES.find((c) => c.tag === tag);
-
   const applyCustom = () => {
     const t = sanitizeTag(custom);
     if (t) {
@@ -98,10 +96,6 @@ export default function GameMatome() {
 
   return (
     <div className="space-y-4">
-      <p className="text-sm text-muted">
-        ゲームのタグが付いた投稿をカテゴリ別に集めています。投稿に <span className="font-bold">#ゲーム攻略</span> のようなタグを付けると、ここに載ります。
-      </p>
-
       {/* カテゴリ */}
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
         {CATEGORIES.map((c) => (
@@ -118,8 +112,7 @@ export default function GameMatome() {
               <c.icon size={20} className="accent" />
             </span>
             <span className="min-w-0">
-              <span className="block font-bold text-sm">{c.label}</span>
-              <span className="block text-xs text-muted truncate">{c.desc}</span>
+              <span className="block font-bold text-sm">{c.label}{tag === c.tag ? " ✓" : ""}</span>
             </span>
           </button>
         ))}
@@ -136,7 +129,7 @@ export default function GameMatome() {
               if (e.key === "Enter" && !e.nativeEvent.isComposing) applyCustom();
             }}
             maxLength={31}
-            placeholder="ゲーム名などのタグで探す (例: マイクラ)"
+            placeholder="タグで探す"
             className="input w-full pl-9"
             aria-label="タグで探す"
           />
@@ -149,7 +142,7 @@ export default function GameMatome() {
       {/* 話題のタグ */}
       {trendingTags.length > 0 && (
         <div>
-          <div className="text-xs text-muted mb-1.5 inline-flex items-center gap-1">
+          <div className="text-sm text-muted mb-1.5 inline-flex items-center gap-1">
             <Flame size={13} /> いま話題のタグ
           </div>
           <div className="flex flex-wrap gap-1.5">
@@ -158,11 +151,11 @@ export default function GameMatome() {
                 key={t.tag}
                 type="button"
                 onClick={() => setTag(t.tag)}
-                className={`px-2.5 py-1 rounded-full text-xs border border-app hover:border-accent transition-colors ${
+                className={`px-3 py-1.5 rounded-full text-sm border border-app hover:border-accent transition-colors ${
                   tag === t.tag ? "bg-accent/15 border-accent" : ""
                 }`}
               >
-                #{t.tag}
+                {tag === t.tag ? "✓ " : ""}{tag === t.tag ? "✓ " : ""}#{t.tag}
               </button>
             ))}
           </div>
@@ -176,9 +169,8 @@ export default function GameMatome() {
             <Hash size={16} className="accent" />
             {tag}
           </h3>
-          <p className="text-xs text-muted">
-            {activeCategory ? activeCategory.desc : "このタグが付いた投稿"}
-            {Array.isArray(posts) ? ` ・ ${posts.length} 件` : ""}
+          <p className="text-sm text-muted">
+            {Array.isArray(posts) ? `${posts.length} 件` : ""}
           </p>
         </div>
         <div className="flex gap-1.5" role="group" aria-label="並び替え">
@@ -193,9 +185,9 @@ export default function GameMatome() {
               type="button"
               onClick={() => setSort(id)}
               aria-pressed={sort === id}
-              className={`px-3 py-1 rounded-full text-xs font-bold border border-app ${sort === id ? "bg-accent/15 border-accent" : "hover:border-accent"}`}
+              className={`px-3 py-2 rounded-full text-sm font-bold border border-app ${sort === id ? "bg-accent/15 border-accent" : "hover:border-accent"}`}
             >
-              {label}
+              {sort === id ? "✓ " : ""}{sort === id ? "✓ " : ""}{label}
             </button>
           ))}
         </div>
@@ -222,7 +214,6 @@ export default function GameMatome() {
       {!isLoading && !error && list.length === 0 && (
         <div className="card text-center space-y-3 py-8">
           <p className="text-sm font-bold">まだ「#{tag}」の投稿がありません</p>
-          <p className="text-xs text-muted">最初の 1 件を投稿して、まとめを始めよう。</p>
           <div className="flex items-center justify-center gap-2 flex-wrap">
             <button type="button" onClick={copyTag} className="btn-ghost border border-app text-sm inline-flex items-center gap-1.5">
               {copied ? <Check size={15} /> : <Copy size={15} />} {copied ? "コピーしました" : `#${tag} をコピー`}
@@ -240,10 +231,10 @@ export default function GameMatome() {
             <PostCard key={p.id} post={p} onDelete={() => mutate()} index={i} />
           ))}
           <div className="flex items-center justify-center gap-2 pt-2">
-            <button type="button" onClick={copyTag} className="btn-ghost border border-app text-xs inline-flex items-center gap-1.5">
+            <button type="button" onClick={copyTag} className="btn-ghost border border-app text-sm inline-flex items-center gap-1.5">
               {copied ? <Check size={14} /> : <Copy size={14} />} {copied ? "コピーしました" : `#${tag} をコピーして投稿に使う`}
             </button>
-            <Link href={`/explore/tag/${encodeURIComponent(tag)}`} className="text-xs text-muted hover:text-primary underline">
+            <Link href={`/explore/tag/${encodeURIComponent(tag)}`} className="text-sm text-muted hover:text-primary underline">
               タグのページを開く
             </Link>
           </div>

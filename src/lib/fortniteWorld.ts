@@ -9,7 +9,16 @@
 //   const terrain = buildTerrainMesh(THREE, world);
 // 数値（耐久・ダメージ・ルート抽選）には一切触らない。見た目のみ。
 import type * as ThreeModule from "three";
-import type { Building, Chest, Vec3, World } from "./fortniteTypes";
+import type {
+  BiomeKind,
+  BridgeDef,
+  Building,
+  Chest,
+  LandmarkDef,
+  RoadDef,
+  Vec3,
+  World,
+} from "./fortniteTypes";
 
 /** 呼び出し側から渡される three モジュール。 */
 export type ThreeNS = typeof ThreeModule;
@@ -20,6 +29,24 @@ export function hash2i(ix: number, iz: number, seed: number): number {
   h = Math.imul(h ^ (h >>> 13), 1274126177);
   h ^= h >>> 16;
   return (h >>> 0) / 4294967296;
+}
+
+// ---------------------------------------------------------------------------
+// バイオーム（2330-map #9）
+// ---------------------------------------------------------------------------
+
+/**
+ * バイオーム判定。Team A の fortniteTerrain.ts の getBiome と同じ数値・
+ * 同じ順番（重なる場所は先のルールが勝つ）。並行作業のため import
+ * ではなくローカル実装とする（fortniteTypes.ts の BiomeKind の注釈参照）。
+ *   z < -500 → 'snow'、x > 500 → 'cherry'、z > 550 → 'desert'、それ以外 → 'grass'
+ */
+export type FortniteBiome = BiomeKind;
+export function getBiome(x: number, z: number): BiomeKind {
+  if (z < -500) return "snow";
+  if (x > 500) return "cherry";
+  if (z > 550) return "desert";
+  return "grass";
 }
 
 // ---------------------------------------------------------------------------
@@ -34,12 +61,26 @@ export function hash2i(ix: number, iz: number, seed: number): number {
  * ここでは実測の分布に合わせた閾値を使う。slope は 16m 間隔の
  * 高さ差の和 |h(x+16)-h| + |h(z+16)-h|（実測：最大 約1.0〜1.7、
  * p99 約0.9〜1.3、p90 約0.7〜0.9、中央値 約0.3〜0.4。seed で多少変わる）。
+ * バイオームで色を切り替える（2330-map #9）：雪＝白、桜＝淡いピンクの
+ * 地面、砂漠＝砂色、それ以外＝現行の緑。急斜面・高所はバイオームに
+ * かかわらず岩・土にする。
  */
-export type TerrainColorKind = "sand" | "grass" | "grass2" | "dirt" | "rock";
-export function terrainColorKind(h: number, slope: number): TerrainColorKind {
+export type TerrainColorKind =
+  | "sand"
+  | "grass"
+  | "grass2"
+  | "dirt"
+  | "rock"
+  | "snow"
+  | "cherry"
+  | "desert";
+export function terrainColorKind(h: number, slope: number, biome: BiomeKind = "grass"): TerrainColorKind {
   if (h < 2.2) return "sand";
   if (slope > 1.0 || h > 24) return "rock";
   if (slope > 0.75 || h > 16) return "dirt";
+  if (biome === "snow") return "snow";
+  if (biome === "cherry") return "cherry";
+  if (biome === "desert") return "desert";
   // 草は2色を市松に混ぜて平坦な単色を避ける（位置は呼び出し側で決める）。
   return "grass";
 }
@@ -50,6 +91,9 @@ export const TERRAIN_COLORS: Record<TerrainColorKind, [number, number, number]> 
   grass2: [0.44, 0.71, 0.33],
   dirt: [0.54, 0.42, 0.27],
   rock: [0.55, 0.55, 0.55],
+  snow: [0.92, 0.93, 0.96],
+  cherry: [0.9, 0.76, 0.8],
+  desert: [0.86, 0.75, 0.5],
 };
 
 export interface TerrainStats {
@@ -63,6 +107,16 @@ export interface TerrainStats {
   triangleCount: number;
   /** 色分類の内訳（頂点数）。 */
   colorCounts: Record<TerrainColorKind, number>;
+  /** バイオーム別の頂点数（2330-map #9）。 */
+  biomeCounts: Record<BiomeKind, number>;
+  /** 湖面の数（2330-map #5。海は常時1面）。 */
+  lakeCount: number;
+  /** 道路の区間数（2330-map #7）。 */
+  roadSegments: number;
+  /** 橋の数（2330-map #7）。 */
+  bridgeCount: number;
+  /** ランドマークの数（2330-map #4）。 */
+  landmarkCount: number;
 }
 
 /** heightAt をグリッドでサンプリングした起伏統計（描画なし・純粋関数）。 */
@@ -88,7 +142,12 @@ export function sampleTerrainStats(world: World, step = 50): TerrainStats {
     segments: 0,
     vertexCount: n,
     triangleCount: 0,
-    colorCounts: { sand: 0, grass: 0, grass2: 0, dirt: 0, rock: 0 },
+    colorCounts: { sand: 0, grass: 0, grass2: 0, dirt: 0, rock: 0, snow: 0, cherry: 0, desert: 0 },
+    biomeCounts: { snow: 0, cherry: 0, grass: 0, desert: 0 },
+    lakeCount: (world.lakes ?? []).length,
+    roadSegments: (world.roads ?? []).reduce((a, r) => a + Math.max(0, (r.path ?? []).length - 1), 0),
+    bridgeCount: (world.bridges ?? []).length,
+    landmarkCount: (world.landmarks ?? []).length,
   };
 }
 
@@ -98,11 +157,304 @@ export interface TerrainBuildResult {
   stats: TerrainStats;
 }
 
+/** 海面の高さ（m。地形の端は高さ 1m まで落ちるため、その直上に置く）。 */
+export const SEA_LEVEL_Y = 1.02;
+
+export interface WaterBuildStats {
+  /** 海面あり（常時1面）。 */
+  ocean: boolean;
+  lakeCount: number;
+}
+
+export interface WaterBuildResult {
+  group: InstanceType<ThreeNS["Group"]>;
+  stats: WaterBuildStats;
+}
+
+/**
+ * 水面を作る（2330-map #5・#6。泳ぎの仕組みは次ラウンド送りで、見た目のみ）。
+ * 島の周囲に 4200×4200m の海面を y=1.02 に描き（島の端まで届く）、
+ * Team A の world.lakes（地形は約0.5mまで下げ済み）の位置に湖面を描く。
+ * world.lakes が無ければ海面だけを作る（防御的に ?? []）。
+ * 海面・湖面とも1枚の大きな面で、ドローコールは湖の数＋1だけ。
+ */
+export function buildWater(
+  THREE: ThreeNS,
+  world: World,
+): WaterBuildResult {
+  const group = new THREE.Group();
+  group.name = "water";
+  const oceanGeo = new THREE.PlaneGeometry(4200, 4200);
+  oceanGeo.rotateX(-Math.PI / 2);
+  const ocean = new THREE.Mesh(
+    oceanGeo,
+    new THREE.MeshLambertMaterial({
+      color: 0x2b7fc4,
+      transparent: true,
+      opacity: 0.9,
+    }),
+  );
+  ocean.position.y = SEA_LEVEL_Y;
+  ocean.receiveShadow = true;
+  ocean.name = "ocean";
+  group.add(ocean);
+
+  const lakes = world.lakes ?? [];
+  const lakeMat = new THREE.MeshLambertMaterial({
+    color: 0x45a3dd,
+    transparent: true,
+    opacity: 0.9,
+  });
+  for (const lake of lakes) {
+    const geo = new THREE.CircleGeometry(1, 24);
+    geo.rotateX(-Math.PI / 2);
+    const m = new THREE.Mesh(geo, lakeMat);
+    m.position.set(lake.x, SEA_LEVEL_Y, lake.z);
+    m.scale.set(Math.max(1, lake.rx), 1, Math.max(1, lake.rz));
+    m.receiveShadow = true;
+    m.name = "lake";
+    group.add(m);
+  }
+  return { group, stats: { ocean: true, lakeCount: lakes.length } };
+}
+
+export interface RoadsBuildStats {
+  /** 道路の区間数（ポリラインの辺の数）。 */
+  roadSegments: number;
+  /** 道路の総延長（m）。 */
+  roadLengthM: number;
+  bridgeCount: number;
+}
+
+export interface RoadsBuildResult {
+  group: InstanceType<ThreeNS["Group"]>;
+  stats: RoadsBuildStats;
+}
+
+/**
+ * 道路・橋を作る（2330-map #7）。Team A の world.roads（ポリライン・
+ * width 付き）と world.bridges を描く。道路は地面に沿った帯（区間ごと
+ * に1枚の薄い箱）、橋は水面より高いデッキ＋側欄＋橋脚。無い場合は
+ * 空のグループを返す（防御的に ?? []）。
+ * 道路の帯は地面の起伏に沿わせるため、区間の両端の高さの高い方＋0.08m
+ * に置く（地面に埋もれず、浮きすぎない）。
+ */
+export function buildRoadsAndBridges(
+  THREE: ThreeNS,
+  world: World,
+): RoadsBuildResult {
+  const group = new THREE.Group();
+  group.name = "roads";
+  const boxGeo = new THREE.BoxGeometry(1, 1, 1);
+  const roadMat = new THREE.MeshLambertMaterial({ color: 0x404040 });
+  const roadEdgeMat = new THREE.MeshLambertMaterial({ color: 0x6b6b6b });
+  const bridgeMat = new THREE.MeshLambertMaterial({ color: 0x8a6d4b });
+  const bridgeRailMat = new THREE.MeshLambertMaterial({ color: 0x5d4037 });
+
+  let roadSegments = 0;
+  let roadLengthM = 0;
+  const roads: RoadDef[] = world.roads ?? [];
+  for (const road of roads) {
+    const path = road.path ?? [];
+    const width = road.width ?? 6;
+    for (let i = 0; i + 1 < path.length; i++) {
+      const a = path[i];
+      const b = path[i + 1];
+      const dx = b.x - a.x;
+      const dz = b.z - a.z;
+      const len = Math.hypot(dx, dz);
+      if (len < 0.01) continue;
+      const y = Math.max(world.heightAt(a.x, a.z), world.heightAt(b.x, b.z)) + 0.08;
+      const strip = new THREE.Mesh(boxGeo, roadMat);
+      strip.position.set((a.x + b.x) / 2, y, (a.z + b.z) / 2);
+      strip.scale.set(width, 0.12, len + 0.6);
+      strip.rotation.y = Math.atan2(dx, dz);
+      strip.receiveShadow = true;
+      strip.name = "road";
+      group.add(strip);
+      // 中央線（薄い帯。道路の向きが分かるように）。
+      const center = new THREE.Mesh(boxGeo, roadEdgeMat);
+      center.position.set((a.x + b.x) / 2, y + 0.08, (a.z + b.z) / 2);
+      center.scale.set(0.4, 0.05, len + 0.6);
+      center.rotation.y = Math.atan2(dx, dz);
+      center.name = "roadCenter";
+      group.add(center);
+      roadSegments++;
+      roadLengthM += len;
+    }
+  }
+
+  const bridges: BridgeDef[] = world.bridges ?? [];
+  for (const bridge of bridges) {
+    const baseY = world.heightAt(bridge.x, bridge.z);
+    // デッキは水面（y=1.02）より高く、地面より少し上に置く。
+    const deckY = Math.max(baseY, SEA_LEVEL_Y) + 3.0;
+    const deck = new THREE.Mesh(boxGeo, bridgeMat);
+    deck.position.set(bridge.x, deckY, bridge.z);
+    deck.scale.set(bridge.width, 0.5, bridge.length);
+    deck.rotation.y = bridge.rotY;
+    deck.castShadow = true;
+    deck.receiveShadow = true;
+    deck.name = "bridgeDeck";
+    group.add(deck);
+    // 側欄（デッキの両側に低い壁）。
+    const cos = Math.cos(bridge.rotY);
+    const sin = Math.sin(bridge.rotY);
+    for (const side of [-1, 1]) {
+      const rail = new THREE.Mesh(boxGeo, bridgeRailMat);
+      rail.position.set(
+        bridge.x + cos * (side * (bridge.width / 2 - 0.3)),
+        deckY + 0.7,
+        bridge.z - sin * (side * (bridge.width / 2 - 0.3)),
+      );
+      rail.scale.set(0.3, 0.9, bridge.length);
+      rail.rotation.y = bridge.rotY;
+      rail.name = "bridgeRail";
+      group.add(rail);
+    }
+    // 橋脚（デッキから地面まで2本）。
+    for (const along of [-0.3, 0.3]) {
+      const px = bridge.x + sin * along * bridge.length;
+      const pz = bridge.z + cos * along * bridge.length;
+      const groundY = world.heightAt(px, pz);
+      const postH = Math.max(0.5, deckY - groundY);
+      const post = new THREE.Mesh(boxGeo, bridgeRailMat);
+      post.position.set(px, groundY + postH / 2, pz);
+      post.scale.set(bridge.width * 0.6, postH, 1.2);
+      post.rotation.y = bridge.rotY;
+      post.name = "bridgePost";
+      group.add(post);
+    }
+  }
+  return {
+    group,
+    stats: { roadSegments, roadLengthM: Math.round(roadLengthM), bridgeCount: bridges.length },
+  };
+}
+
+export interface LandmarkBuildStats {
+  landmarkCount: number;
+  byKind: Record<string, number>;
+}
+
+export interface LandmarkBuildResult {
+  group: InstanceType<ThreeNS["Group"]>;
+  stats: LandmarkBuildStats;
+}
+
+/** ランドマークの種類ごとの色（見た目のみ）。 */
+export const LANDMARK_COLORS: Record<LandmarkDef["kind"], number> = {
+  turtle: 0x3e7d32,
+  village: 0xc8b89a,
+  boat: 0x8a6d4b,
+  skull: 0xe8e8e8,
+  field: 0x9e9e9e,
+  other: 0x7a7a7a,
+};
+
+/**
+ * ランドマークを作る（2330-map #4）。Team A の world.landmarks
+ * （{ name, x, z, kind }）を、種類ごとの簡単な形・色の専用メッシュで
+ * 描く。無い場合は空のグループを返す（防御的に ?? []）。
+ * 名前の表示は全体マップ側（fortniteMap.ts のランドマークマーカー）。
+ */
+export function buildLandmarks(
+  THREE: ThreeNS,
+  world: World,
+): LandmarkBuildResult {
+  const group = new THREE.Group();
+  group.name = "landmarks";
+  const boxGeo = new THREE.BoxGeometry(1, 1, 1);
+  const sphereGeo = new THREE.SphereGeometry(1, 12, 8);
+  const coneGeo = new THREE.ConeGeometry(1, 1, 8);
+  const matCache = new Map<number, InstanceType<ThreeNS["MeshLambertMaterial"]>>();
+  const matFor = (color: number) => {
+    let m = matCache.get(color);
+    if (!m) {
+      m = new THREE.MeshLambertMaterial({ color });
+      matCache.set(color, m);
+    }
+    return m;
+  };
+  const add = (
+    geo:
+      | InstanceType<ThreeNS["BoxGeometry"]>
+      | InstanceType<ThreeNS["SphereGeometry"]>
+      | InstanceType<ThreeNS["ConeGeometry"]>,
+    color: number,
+    x: number,
+    y: number,
+    z: number,
+    sx: number,
+    sy: number,
+    sz: number,
+    name: string,
+  ): void => {
+    const mesh = new THREE.Mesh(geo, matFor(color));
+    mesh.position.set(x, y, z);
+    mesh.scale.set(sx, sy, sz);
+    mesh.castShadow = true;
+    mesh.name = name;
+    group.add(mesh);
+  };
+
+  const byKind: Record<string, number> = {};
+  const landmarks: LandmarkDef[] = world.landmarks ?? [];
+  for (const lm of landmarks) {
+    const baseY = world.heightAt(lm.x, lm.z);
+    const color = LANDMARK_COLORS[lm.kind] ?? 0x7a7a7a;
+    byKind[lm.kind] = (byKind[lm.kind] ?? 0) + 1;
+    if (lm.kind === "turtle") {
+      // 巨大な亀：甲羅（潰した球）＋頭＋足4本。
+      add(sphereGeo, color, lm.x, baseY + 2.2, lm.z, 7, 2.6, 9, "landmark-turtle-shell");
+      add(sphereGeo, 0x5d8a4a, lm.x, baseY + 1.6, lm.z + 9.5, 1.4, 1.2, 1.6, "landmark-turtle-head");
+      for (const [ox, oz] of [[-5, -5], [5, -5], [-5, 5], [5, 5]] as const) {
+        add(boxGeo, 0x5d8a4a, lm.x + ox, baseY + 0.8, lm.z + oz, 1.6, 1.6, 1.6, "landmark-turtle-leg");
+      }
+    } else if (lm.kind === "village") {
+      // 集落：小さな家3軒（箱＋円錐屋根）。
+      for (let i = 0; i < 3; i++) {
+        const ox = (i - 1) * 9;
+        const oz = (i % 2 === 0 ? -4 : 4);
+        add(boxGeo, color, lm.x + ox, baseY + 1.5, lm.z + oz, 5, 3, 4.5, "landmark-village-house");
+        add(coneGeo, 0x7a4a3a, lm.x + ox, baseY + 4.4, lm.z + oz, 4.2, 2.2, 4.2, "landmark-village-roof");
+      }
+    } else if (lm.kind === "boat") {
+      // 船：船体＋マスト＋帆。
+      add(boxGeo, color, lm.x, baseY + 1.2, lm.z, 9, 1.8, 3.2, "landmark-boat-hull");
+      add(boxGeo, 0x5d4037, lm.x, baseY + 5, lm.z, 0.35, 7, 0.35, "landmark-boat-mast");
+      add(boxGeo, 0xffffff, lm.x + 1.8, baseY + 5.5, lm.z, 3.4, 4.5, 0.15, "landmark-boat-sail");
+    } else if (lm.kind === "skull") {
+      // ドクロ：頭蓋（球）＋顎＋目2つ。
+      add(sphereGeo, color, lm.x, baseY + 3.2, lm.z, 3.4, 3.2, 3.4, "landmark-skull-head");
+      add(boxGeo, 0xd8d8d8, lm.x, baseY + 0.8, lm.z + 1.5, 3.4, 1.6, 2.2, "landmark-skull-jaw");
+      for (const side of [-1, 1]) {
+        add(boxGeo, 0x1a1a1a, lm.x + side * 1.3, baseY + 3.6, lm.z + 2.9, 0.9, 1.1, 0.4, "landmark-skull-eye");
+      }
+    } else if (lm.kind === "field") {
+      // 戦場：壊れた壁2枚＋旗竿＋旗。
+      add(boxGeo, color, lm.x - 4, baseY + 1.2, lm.z, 1, 2.4, 7, "landmark-field-wall");
+      add(boxGeo, color, lm.x + 4, baseY + 0.9, lm.z + 2, 1, 1.8, 5, "landmark-field-wall2");
+      add(boxGeo, 0x5d4037, lm.x, baseY + 3.5, lm.z, 0.3, 7, 0.3, "landmark-field-pole");
+      add(boxGeo, 0xc0392b, lm.x + 1.4, baseY + 6, lm.z, 2.8, 1.6, 0.15, "landmark-field-flag");
+    } else {
+      // other：石のモノリス＋琥珀の結晶。
+      add(boxGeo, color, lm.x, baseY + 3, lm.z, 2.2, 6, 2.2, "landmark-monolith");
+      add(boxGeo, 0xffb300, lm.x, baseY + 6.8, lm.z, 1.2, 1.4, 1.2, "landmark-crystal");
+    }
+  }
+  return { group, stats: { landmarkCount: landmarks.length, byKind } };
+}
+
 /**
  * 地形メッシュを作る。現行は SEG=64（1マス 31.25m）で丘が潰れて
  * 平らに見える。既定 SEG=128（1マス 15.625m＝ハイトマップの
  * グリッド間隔と一致）で起伏をそのまま出す。頂点カラーは
  * terrainColorKind の到達可能な閾値で塗り分ける。
+ * 2330-map：頂点色にバイオームを反映し、海面・湖面・道路・橋・
+ * ランドマークを地形メッシュの子として一緒に付ける（FortniteGame.tsx
+ * は buildTerrainMesh の戻りの .mesh だけを使うため、子を付けても
+ * 呼び出し側の変更は要らない）。
  */
 export function buildTerrainMesh(
   THREE: ThreeNS,
@@ -119,7 +471,11 @@ export function buildTerrainMesh(
     grass2: 0,
     dirt: 0,
     rock: 0,
+    snow: 0,
+    cherry: 0,
+    desert: 0,
   };
+  const biomeCounts: Record<BiomeKind, number> = { snow: 0, cherry: 0, grass: 0, desert: 0 };
   let minH = Infinity;
   let maxH = -Infinity;
   let sum = 0;
@@ -133,7 +489,9 @@ export function buildTerrainMesh(
     sum += h;
     const slope =
       Math.abs(world.heightAt(x + 16, z) - h) + Math.abs(world.heightAt(x, z + 16) - h);
-    let kind = terrainColorKind(h, slope);
+    const biome = getBiome(x, z);
+    biomeCounts[biome]++;
+    let kind = terrainColorKind(h, slope, biome);
     if (kind === "grass") {
       // 市松のばらつき（決定的。頂点座標から決める）。
       kind = (Math.floor(x / 16) + Math.floor(z / 16)) % 2 === 0 ? "grass" : "grass2";
@@ -152,6 +510,13 @@ export function buildTerrainMesh(
   );
   mesh.receiveShadow = true;
   mesh.name = "terrain";
+  // 水面・道路・橋・ランドマークを子として付ける（2330-map #4・#5・#7）。
+  const water = buildWater(THREE, world);
+  const roads = buildRoadsAndBridges(THREE, world);
+  const landmarks = buildLandmarks(THREE, world);
+  mesh.add(water.group);
+  mesh.add(roads.group);
+  mesh.add(landmarks.group);
   return {
     mesh,
     stats: {
@@ -163,6 +528,11 @@ export function buildTerrainMesh(
       vertexCount: pos.count,
       triangleCount: segments * segments * 2,
       colorCounts,
+      biomeCounts,
+      lakeCount: water.stats.lakeCount,
+      roadSegments: roads.stats.roadSegments,
+      bridgeCount: roads.stats.bridgeCount,
+      landmarkCount: landmarks.stats.landmarkCount,
     },
   };
 }
@@ -186,6 +556,14 @@ export interface BuildingBuildStats {
   signMeshes: number;
   /** グループ直下の子オブジェクト数（個別メッシュ＋InstancedMesh）。 */
   groupChildren: number;
+  /** 内装メッシュ数（床スラブ・階段・家具の合計。2330-map #18）。 */
+  interiorMeshes: number;
+  /** 家具の個数（テーブル・椅子・ベッド・棚・パレット。1階のみ）。 */
+  furnitureCount: number;
+  /** 階段の数（1階→2階の登り1便を1と数える）。 */
+  stairCount: number;
+  /** 床スラブの数（階ごとに1枚）。 */
+  floorSlabCount: number;
 }
 
 export interface BuildingBuildResult {
@@ -258,6 +636,39 @@ export function buildBuildings(
   let wallMeshes = 0;
   let roofMeshes = 0;
   let signMeshes = 0;
+  let interiorMeshes = 0;
+  let furnitureCount = 0;
+  let stairCount = 0;
+  let floorSlabCount = 0;
+  // 内装用の共有マテリアル（見た目のみ。家具のHP・素材ドロップは
+  // エンジン側のため本ラウンドでは付けない）。
+  const slabMat = new THREE.MeshLambertMaterial({ color: 0x8a6a42 });
+  const stairMat = new THREE.MeshLambertMaterial({ color: 0x9c7a4a });
+  const furnitureWoodMat = new THREE.MeshLambertMaterial({ color: 0x7a5a34 });
+  const furnitureFabricMat = new THREE.MeshLambertMaterial({ color: 0x7a9cc6 });
+  const furnitureClothMat = new THREE.MeshLambertMaterial({ color: 0xc67a7a });
+  const addInterior = (
+    mat: InstanceType<ThreeNS["MeshLambertMaterial"]>,
+    x: number,
+    y: number,
+    z: number,
+    sx: number,
+    sy: number,
+    sz: number,
+    rotY: number,
+    rotX: number,
+    name: string,
+  ): void => {
+    const m = new THREE.Mesh(boxGeo, mat);
+    m.position.set(x, y, z);
+    m.scale.set(sx, sy, sz);
+    m.rotation.y = rotY;
+    if (rotX !== 0) m.rotation.x = rotX;
+    m.receiveShadow = true;
+    m.name = name;
+    group.add(m);
+    interiorMeshes++;
+  };
 
   for (const b of world.buildings) {
     const baseY = world.heightAt(b.x, b.z);
@@ -278,6 +689,65 @@ export function buildBuildings(
       m.receiveShadow = true;
       group.add(m);
       wallMeshes++;
+    }
+    // ---- 内装（2330-map #18。外観の殻と当たり判定（AABB）は変えない） ----
+    // 床スラブ：各階の床面（壁の箱の内側に薄い板を置く。見た目のみ）。
+    for (let fi = 0; fi < b.floors; fi++) {
+      const w = toWorld(0, 0);
+      addInterior(
+        slabMat,
+        w.x, baseY + fi * BUILDING_FLOOR_H + 0.08, w.z,
+        Math.max(1, b.w - 0.7), 0.15, Math.max(1, b.d - 0.7),
+        b.rotY, 0, "interior-slab",
+      );
+      floorSlabCount++;
+    }
+    // 階段：1階→2階への登り1便を斜めの板で表現する（2階へ階段で
+    // 上がれる見た目にする。3階以上への階段は次ラウンド送り）。
+    if (b.floors >= 2) {
+      const run = Math.max(2, b.d * 0.55);
+      const flightLen = Math.hypot(run, BUILDING_FLOOR_H);
+      const ang = Math.atan2(BUILDING_FLOOR_H, run);
+      const sw = toWorld(-b.w / 2 + 1.3, 0);
+      addInterior(
+        stairMat,
+        sw.x, baseY + BUILDING_FLOOR_H / 2 + 0.1, sw.z,
+        1.6, 0.25, flightLen,
+        b.rotY, ang, "interior-stairs",
+      );
+      stairCount++;
+    }
+    // 家具：1階のみ（house / shop）。rooms 数を上限3個として、
+    // 決定的な順番（建物位置のハッシュ）で種類を割り振る。
+    // 2階以上の家具は次ラウンド送り（規模のため）。
+    if (b.kind === "house" || b.kind === "shop") {
+      const rooms = Math.max(1, b.rooms ?? 2);
+      const pieces = Math.min(rooms, 3);
+      const kinds = ["table", "bed", "shelf", "pallet", "chair"] as const;
+      const start = Math.floor(hash2i(Math.round(b.x), Math.round(b.z), 7) * kinds.length);
+      for (let pi = 0; pi < pieces; pi++) {
+        const kind = kinds[(start + pi) % kinds.length];
+        const lx = -b.w / 2 + 1.8 + (pi % 2) * Math.max(1, b.w - 3.6);
+        const lz = -b.d / 2 + 1.8 + Math.floor(pi / 2) * Math.max(1, b.d - 3.6);
+        const w = toWorld(lx, lz);
+        const fy = baseY + 0.15;
+        if (kind === "table") {
+          addInterior(furnitureWoodMat, w.x, fy + 0.75, w.z, 1.8, 0.12, 1.0, b.rotY, 0, "interior-table");
+          addInterior(furnitureWoodMat, w.x, fy + 0.38, w.z, 0.18, 0.75, 0.18, b.rotY, 0, "interior-table-leg");
+        } else if (kind === "bed") {
+          addInterior(furnitureFabricMat, w.x, fy + 0.25, w.z, 2.0, 0.45, 1.0, b.rotY, 0, "interior-bed");
+          addInterior(furnitureClothMat, w.x - 0.7, fy + 0.55, w.z, 0.5, 0.18, 0.9, b.rotY, 0, "interior-bed-pillow");
+        } else if (kind === "shelf") {
+          addInterior(furnitureWoodMat, w.x, fy + 0.9, w.z, 0.5, 1.8, 1.2, b.rotY, 0, "interior-shelf");
+        } else if (kind === "chair") {
+          addInterior(furnitureWoodMat, w.x, fy + 0.45, w.z, 0.5, 0.1, 0.5, b.rotY, 0, "interior-chair");
+          addInterior(furnitureWoodMat, w.x, fy + 0.75, w.z - 0.22, 0.5, 0.6, 0.08, b.rotY, 0, "interior-chair-back");
+        } else {
+          // パレット（木材の平たい台）。
+          addInterior(furnitureWoodMat, w.x, fy + 0.08, w.z, 1.2, 0.15, 1.2, b.rotY, 0, "interior-pallet");
+        }
+        furnitureCount++;
+      }
     }
     const topY = baseY + b.floors * BUILDING_FLOOR_H;
     const roofMat = roofMatFor(b);
@@ -446,6 +916,10 @@ export function buildBuildings(
       doorRecessCount: recessPlacements.length,
       signMeshes,
       groupChildren: group.children.length,
+      interiorMeshes,
+      furnitureCount,
+      stairCount,
+      floorSlabCount,
     },
   };
 }
@@ -661,6 +1135,10 @@ export function describeWorldData(world: World): {
   rocks: number;
   bushes: number;
   cars: number;
+  landmarks: number;
+  roads: number;
+  bridges: number;
+  lakes: number;
 } {
   const count = (kind: string) => world.props.filter((p) => p.kind === kind).length;
   return {
@@ -673,6 +1151,10 @@ export function describeWorldData(world: World): {
     rocks: count("rock"),
     bushes: count("bush"),
     cars: count("car"),
+    landmarks: (world.landmarks ?? []).length,
+    roads: (world.roads ?? []).length,
+    bridges: (world.bridges ?? []).length,
+    lakes: (world.lakes ?? []).length,
   };
 }
 

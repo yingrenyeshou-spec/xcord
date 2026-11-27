@@ -2,8 +2,9 @@
 // /music トップの「アルバム」シェルフとアーティストページの
 // 「アルバム」一覧で同じ部品を使う。タップでアルバムページへ行く。
 "use client";
+import { useRef } from "react";
 import Link from "next/link";
-import { Play } from "lucide-react";
+import { ChevronLeft, ChevronRight, Play } from "lucide-react";
 import { CoverImage, jacketStyle } from "@/components/SongCover";
 import { formatAlbumDuration, type MusicAlbum } from "@/lib/albumLibrary";
 
@@ -46,13 +47,39 @@ export default function AlbumGrid({
   albums: MusicAlbum[];
   title?: string;
 }) {
+  const ref = useRef<HTMLDivElement>(null);
   if (albums.length === 0) return null;
+  const scrollBy = (dir: 1 | -1) => {
+    const el = ref.current;
+    if (!el) return;
+    el.scrollBy({ left: dir * Math.max(200, el.clientWidth * 0.8), behavior: "smooth" });
+  };
   return (
     <div className="card p-3 mb-4">
       <div className="flex flex-wrap items-center gap-2 mb-2">
-        <h2 className="text-sm font-bold">{title ?? "アルバム"}</h2>
+        <h2 className="text-lg font-bold">{title ?? "アルバム"}</h2>
+        <span className="ml-auto hidden md:inline-flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => scrollBy(-1)}
+            aria-label="アルバムを左へスクロール"
+            title="左へスクロール"
+            className="w-7 h-7 rounded-full border border-app inline-flex items-center justify-center hover:bg-tertiary"
+          >
+            <ChevronLeft size={16} />
+          </button>
+          <button
+            type="button"
+            onClick={() => scrollBy(1)}
+            aria-label="アルバムを右へスクロール"
+            title="右へスクロール"
+            className="w-7 h-7 rounded-full border border-app inline-flex items-center justify-center hover:bg-tertiary"
+          >
+            <ChevronRight size={16} />
+          </button>
+        </span>
       </div>
-      <div className="flex gap-2 overflow-x-auto pb-1">
+      <div ref={ref} className="flex gap-2 overflow-x-auto pb-1 scroll-smooth">
         {albums.map((album) => (
           <AlbumCard key={album.id} album={album} />
         ))}

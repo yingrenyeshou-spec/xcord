@@ -145,7 +145,7 @@ html[data-ui-mode="hybrid"] .channel-row {
 }
 html[data-ui-mode="discord"] .channel-row:hover,
 html[data-ui-mode="hybrid"] .channel-row:hover {
-  background: rgba(255,255,255,.055);
+  background: color-mix(in srgb, var(--text-primary) 8%, transparent);
   color: #dbdee1;
 }
 html[data-ui-mode="discord"] .channel-row.is-active,
@@ -169,7 +169,7 @@ html[data-ui-mode="hybrid"] .channel-row-wrap.is-unread .channel-unread-dot {
 }
 html[data-ui-mode="discord"] .channel-category-heading,
 html[data-ui-mode="hybrid"] .channel-category-heading {
-  padding: 9px 10px 3px;
+  padding: 16px 10px 3px;
   color: #949ba4;
   font-size: 11px;
   font-weight: 700;
@@ -205,7 +205,7 @@ html[data-ui-mode="hybrid"] .message-row {
 }
 html[data-ui-mode="discord"] .message-row:hover,
 html[data-ui-mode="hybrid"] .message-row:hover {
-  background: rgba(255,255,255,.035);
+  background: color-mix(in srgb, var(--text-primary) 8%, transparent);
 }
 html[data-ui-mode="discord"] .message-row.grouped,
 html[data-ui-mode="hybrid"] .message-row.grouped {
@@ -340,7 +340,7 @@ html[data-ui-mode="hybrid"] .post-shell {
   background: transparent !important;
 }
 html[data-ui-mode="discord"] .post-shell:hover,
-html[data-ui-mode="hybrid"] .post-shell:hover { background: rgba(255,255,255,.025) !important; }
+html[data-ui-mode="hybrid"] .post-shell:hover { background: color-mix(in srgb, var(--text-primary) 8%, transparent) !important; /* B-A01: 統一ホバー値（ダーク） */ }
 html[data-ui-mode="discord"] .post-shell .post-meta,
 html[data-ui-mode="hybrid"] .post-shell .post-meta { font-size: 14px; }
 html[data-ui-mode="discord"] .post-shell .mt-1,
@@ -369,19 +369,18 @@ html[data-ui-mode="hybrid"] .post-actions .icon-action {
   background: var(--xc-chat) !important;
 }
 .profile-shell .profile-banner {
-  height: clamp(220px, 26vw, 340px) !important;
-  min-height: 200px !important;
+  height: 200px !important;
   background-color: #232428;
 }
 .profile-inner {
-  width: min(1120px, calc(100% - 48px)) !important;
-  max-width: 1120px !important;
+  width: min(600px, calc(100% - 32px)) !important;
+  max-width: 600px !important;
   margin: 0 auto;
-  padding-bottom: 32px !important;
+  padding-bottom: 12px !important;
 }
 .profile-header-row {
   align-items: flex-end !important;
-  min-height: 106px;
+  min-height: 68px;
 }
 .profile-avatar {
   width: 132px !important;
@@ -394,6 +393,7 @@ html[data-ui-mode="hybrid"] .post-actions .icon-action {
   min-height: 38px;
   border-radius: 8px;
   box-shadow: none !important;
+  font-weight: 700;
 }
 .profile-stats {
   gap: 18px !important;
@@ -411,7 +411,7 @@ html[data-ui-mode="hybrid"] .post-actions .icon-action {
   border-top: 1px solid rgba(255,255,255,.05);
 }
 .profile-tabs > div {
-  width: min(1120px, calc(100% - 48px));
+  width: 100%;
   margin: 0 auto;
 }
 .profile-tabs button {
@@ -495,7 +495,7 @@ html[data-ui-mode="hybrid"] .post-actions .icon-action {
   display: flex;
   align-items: flex-start;
   gap: 12px;
-  padding: 12px 14px;
+  padding: 12px 16px;
   min-width: 0;
   transition: background-color var(--xc-fast) ease;
 }
@@ -680,8 +680,8 @@ html[data-ui-mode="hybrid"] .ai-studio-shell {
 @media (max-width: 900px) {
   html[data-ui-mode="discord"] .settings-page-main-inner,
   html[data-ui-mode="hybrid"] .settings-page-main-inner { width: calc(100% - 28px) !important; }
-  .profile-inner { width: min(100% - 24px, 840px) !important; }
-  .profile-tabs > div { width: min(100% - 24px, 840px); }
+  .profile-inner { width: min(600px, calc(100% - 24px)) !important; }
+  .profile-tabs > div { width: 100%; }
   .xc-ai-start-grid { grid-template-columns: repeat(2, minmax(0,1fr)); }
   .xc-ai-start-card:nth-child(3n) { border-right: 1px solid var(--xc-border); }
   .xc-ai-start-card:nth-child(2n) { border-right: 0; }
@@ -695,12 +695,12 @@ html[data-ui-mode="hybrid"] .ai-studio-shell {
   html[data-ui-mode="hybrid"] .server-rail-item > a { width: 40px; height: 40px; border-radius: 13px; }
   html[data-ui-mode="discord"] .channel-sidebar,
   html[data-ui-mode="hybrid"] .channel-sidebar { width: 280px !important; min-width: 280px !important; }
-  .profile-shell .profile-banner { height: 165px !important; min-height: 145px !important; }
-  .profile-inner { width: calc(100% - 20px) !important; }
+  .profile-shell .profile-banner { height: 150px !important; }
+  .profile-inner { width: min(600px, calc(100% - 20px)) !important; }
   .profile-avatar { width: 96px !important; height: 96px !important; border-width: 4px !important; }
   .profile-header-row { margin-top: -40px !important; }
   .profile-top-actions { width: 100%; justify-content: flex-start !important; }
-  .profile-tabs > div { width: calc(100% - 20px); overflow-x: auto; justify-content: flex-start; }
+  .profile-tabs > div { width: 100%; overflow-x: auto; justify-content: flex-start; }
   .xc-follow-wrap { width: calc(100% - 20px); }
   .xc-follow-row-stats { display: none; }
   .xc-ai-start-grid { grid-template-columns: 1fr; }
@@ -757,7 +757,7 @@ html[data-ui-mode="hybrid"] .message-row {
 }
 html[data-ui-mode="discord"] .message-row:hover,
 html[data-ui-mode="hybrid"] .message-row:hover {
-  background: rgba(0,0,0,.08) !important;
+  background: color-mix(in srgb, var(--text-primary) 8%, transparent) !important;
 }
 html[data-ui-mode="discord"] .message-row .message-actions-bar,
 html[data-ui-mode="hybrid"] .message-row .message-actions-bar {
@@ -844,7 +844,7 @@ html[data-ui-mode="hybrid"] .x-composer:focus-within {
 }
 .profile-stats {
   align-items: center;
-  margin-top: 16px !important;
+  margin-top: 12px !important;
   padding-top: 13px;
   border-top: 1px solid rgba(255,255,255,.055);
 }
@@ -864,6 +864,8 @@ html[data-ui-mode="hybrid"] .x-composer:focus-within {
   top: 0;
   z-index: 6;
   backdrop-filter: blur(10px);
+  width: min(600px, calc(100% - 32px));
+  margin: 0 auto;
 }
 .profile-tabs > div {
   border-bottom: 0 !important;
@@ -1294,7 +1296,7 @@ html[data-ui-mode="discord"] .message-row:hover,
 html[data-ui-mode="discord"] .message-row.actions-tapped,
 html[data-ui-mode="hybrid"] .message-row:hover,
 html[data-ui-mode="hybrid"] .message-row.actions-tapped {
-  background: rgba(4,4,5,.10) !important;
+  background: color-mix(in srgb, var(--text-primary) 8%, transparent) !important;
 }
 html[data-ui-mode="discord"] .message-row.grouped,
 html[data-ui-mode="hybrid"] .message-row.grouped {
@@ -1518,7 +1520,7 @@ html[data-ui-mode="hybrid"] .post-shell {
 }
 html[data-ui-mode="discord"] .post-shell:hover,
 html[data-ui-mode="hybrid"] .post-shell:hover {
-  background: rgba(255,255,255,.022) !important;
+  background: color-mix(in srgb, var(--text-primary) 8%, transparent) !important; /* B-A01: 統一ホバー値（ダーク） */
 }
 html[data-ui-mode="discord"] .post-shell .post-meta,
 html[data-ui-mode="hybrid"] .post-shell .post-meta {
@@ -1732,7 +1734,7 @@ html[data-ui-mode="hybrid"] .profile-shell {
 }
 html[data-ui-mode="discord"] .profile-banner,
 html[data-ui-mode="hybrid"] .profile-banner {
-  height: clamp(180px, 24vw, 280px) !important;
+  height: 200px !important;
   margin: 0 !important;
   border-radius: 0 !important;
   border: 0 !important;
@@ -1740,9 +1742,9 @@ html[data-ui-mode="hybrid"] .profile-banner {
 }
 html[data-ui-mode="discord"] .profile-inner,
 html[data-ui-mode="hybrid"] .profile-inner {
-  width: min(1120px, calc(100% - 48px)) !important;
+  width: min(600px, calc(100% - 32px)) !important;
   margin: -56px auto 0 !important;
-  padding: 0 !important;
+  padding: 0 16px !important;
 }
 html[data-ui-mode="discord"] .profile-header-row,
 html[data-ui-mode="hybrid"] .profile-header-row {
@@ -1767,7 +1769,7 @@ html[data-ui-mode="hybrid"] .profile-stats a {
 }
 html[data-ui-mode="discord"] .profile-tabs,
 html[data-ui-mode="hybrid"] .profile-tabs {
-  top: 0 !important;
+  top: 53px !important;
   background: rgba(49,51,56,.94) !important;
   border-bottom: 1px solid rgba(0,0,0,.22) !important;
   backdrop-filter: blur(14px);
@@ -1981,7 +1983,9 @@ html[data-ui-mode="hybrid"] *::-webkit-scrollbar-thumb:hover {
     margin-right: 10px !important;
   }
   html[data-ui-mode="discord"] .profile-inner,
-  html[data-ui-mode="hybrid"] .profile-inner,
+  html[data-ui-mode="hybrid"] .profile-inner {
+    width: min(600px, calc(100% - 24px)) !important;
+  }
   html[data-ui-mode="discord"] .xc-follow-wrap,
   html[data-ui-mode="hybrid"] .xc-follow-wrap,
   html[data-ui-mode="discord"] .settings-page-main-inner,
@@ -2048,7 +2052,7 @@ html[data-ui-mode="hybrid"] .channel-sidebar-header-sub {
 html[data-ui-mode="discord"] .channel-category-heading,
 html[data-ui-mode="hybrid"] .channel-category-heading {
   min-height: 30px !important;
-  padding: 5px 6px 3px !important;
+  padding: 16px 6px 3px !important;
   color: #949ba4 !important;
   font-size: 11px !important;
   font-weight: 800 !important;
@@ -2058,6 +2062,19 @@ html[data-ui-mode="hybrid"] .channel-category-heading {
 html[data-ui-mode="discord"] .channel-category-heading:hover,
 html[data-ui-mode="hybrid"] .channel-category-heading:hover {
   color: #dbdee1 !important;
+}
+/* AI-UI修正 第2波 Team B (2026-11-27): 未読カテゴリ見出しの色強めフック (C-B1)。
+   globals.css 側と同じく、is-unread クラスの付与は page.tsx 側 (2-3 サーバー班) 待ち。 */
+html[data-ui-mode="discord"] .channel-category-heading.is-unread,
+html[data-ui-mode="hybrid"] .channel-category-heading.is-unread {
+  color: #f2f3f5 !important;
+}
+/* AI-UI修正 第2波 Team B (2026-11-27): ライト＋discord/hybrid では上の #f2f3f5 は
+   明るいサイドバー上で見えなくなるため、ライト時はテーマ色（#060607）に倒す。
+   ダーク時は上の規則がそのまま効く。 */
+html.light[data-ui-mode="discord"] .channel-category-heading.is-unread,
+html.light[data-ui-mode="hybrid"] .channel-category-heading.is-unread {
+  color: var(--text-primary) !important;
 }
 html[data-ui-mode="discord"] .channel-row-wrap,
 html[data-ui-mode="hybrid"] .channel-row-wrap {
@@ -2075,7 +2092,7 @@ html[data-ui-mode="hybrid"] .channel-row {
 }
 html[data-ui-mode="discord"] .channel-row:hover,
 html[data-ui-mode="hybrid"] .channel-row:hover {
-  background: rgba(255,255,255,.06) !important;
+  background: color-mix(in srgb, var(--text-primary) 8%, transparent) !important;
   color: #dbdee1 !important;
 }
 html[data-ui-mode="discord"] .channel-row.is-active,
@@ -2190,8 +2207,9 @@ html[data-ui-mode="hybrid"] .xc-follow-row {
 
 /* AI-generated posts are a first-class content block, not a purple text bubble. */
 .xc-ai-post-block {
-  border: 1px solid rgba(88,101,242,.22);
-  border-radius: 10px;
+  /* B-A11 (2026-11-27 Team A): 引用枠と同じ枠に寄せる — 角丸16px・border-app。 */
+  border: 1px solid var(--panel-border);
+  border-radius: 16px;
   background: #2b2d31;
   overflow: hidden;
 }
@@ -2241,7 +2259,7 @@ html[data-ui-mode="hybrid"] .notif-row {
 }
 html[data-ui-mode="discord"] .notif-row:hover,
 html[data-ui-mode="hybrid"] .notif-row:hover {
-  background: rgba(255,255,255,.035) !important;
+  background: color-mix(in srgb, var(--text-primary) 8%, transparent) !important;
 }
 html[data-ui-mode="discord"] .notif-row.is-unread,
 html[data-ui-mode="hybrid"] .notif-row.is-unread {

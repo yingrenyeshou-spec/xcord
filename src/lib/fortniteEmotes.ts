@@ -7,6 +7,12 @@
 // SSR 安全（localStorage が無い環境では読み書きを何もしない）。
 import type { Rarity } from "./fortniteTypes";
 import type { SoundName } from "./fortniteTypes";
+import {
+  getEquippedEmoticonId,
+  getEquippedSkinId,
+  getEquippedToyId,
+  getSkinById,
+} from "./fortniteCosmetics";
 
 /** ロビープレビュー／試合中で再生するモーション種別。 */
 export type EmoteMotion =
@@ -50,7 +56,12 @@ export const EMOTE_ONE_SHOT_SECONDS = 2.0;
 export const EMOTE_WHEEL_SIZE = 8;
 /** うちカスタマイズ可能な枠数（ロッカーで装備する）。残り2枠は予約枠。 */
 export const EMOTE_WHEEL_CUSTOM_COUNT = 6;
-/** 予約枠7：ビルトインエモート（常に「手を振る」固定）。 */
+/**
+ * 予約枠7のフォールバック：ビルトインエモートが無いスキン用の「手を振る」。
+ * 2026-11-26 2330 #4 から枠[6]は装備中のスキンのビルトインエモートになり、
+ * この定数は「スキン未指定・ビルトイン無効のときの既定値」として残す。
+ * 枠[6]の実際の内容は getBuiltInEmoteIdForSkin() / getEmoteWheel() を読むこと。
+ */
 export const EMOTE_WHEEL_BUILTIN_ID = "wave";
 
 export const DEFAULT_EMOTE_ID = "wave";
@@ -178,12 +189,19 @@ export const EMOTES: EmoteDef[] = [
  * t は再生開始からの秒数。腕の回転（x/z・ラジアン）、体の上下（m）、
  * 体の傾き（x/z・ラジアン）、回転量（spin・ラジアン、絶対値）を返す。
  * ロビープレビューと試合中の描画はどちらもこの値を読む。
+ * 脚の回転 legLx・legRx（2330 B-A7）：dance・floss・cheer 等の
+ * ダンスで足踏みを付ける。旧版は脚のフィールドが無く、FortniteGame.tsx
+ * がエモート中に脚を 0 に固定していた（下半身が棒立ち）。
  */
 export interface EmotePose {
   armLx: number;
   armLz: number;
   armRx: number;
   armRz: number;
+  /** 左脚の回転（x・ラジアン。前＋／後ろ−）。 */
+  legLx: number;
+  /** 右脚の回転（x・ラジアン。前＋／後ろ−）。 */
+  legRx: number;
   bodyY: number;
   bodyRotX: number;
   bodyRotZ: number;
@@ -196,6 +214,8 @@ export function emotePose(motion: EmoteMotion, t: number): EmotePose {
     armLz: 0,
     armRx: 0,
     armRz: 0,
+    legLx: 0,
+    legRx: 0,
     bodyY: 0,
     bodyRotX: 0,
     bodyRotZ: 0,
@@ -205,6 +225,7 @@ export function emotePose(motion: EmoteMotion, t: number): EmotePose {
     case "wave":
       return { ...base, armRz: -2.2 + Math.sin(t * 7) * 0.3 };
     case "dance":
+      // 足踏み：腕の振り（9Hz）と同期して左右の脚を交互に上げる。
       return {
         ...base,
         bodyY: Math.abs(Math.sin(t * 9)) * 0.18,
@@ -212,17 +233,23 @@ export function emotePose(motion: EmoteMotion, t: number): EmotePose {
         armRx: -Math.sin(t * 9) * 0.9,
         armLz: 0.4,
         armRz: -0.4,
+        legLx: -Math.max(0, Math.sin(t * 9)) * 0.7,
+        legRx: -Math.max(0, -Math.sin(t * 9)) * 0.7,
       };
     case "cheer":
+      // 両脚で小さく跳ねる（両脚を同時に少し曲げる）。
       return {
         ...base,
         bodyY: Math.abs(Math.sin(t * 6)) * 0.22,
         armLz: 2.5,
         armRz: -2.5,
+        legLx: -Math.abs(Math.sin(t * 6)) * 0.45,
+        legRx: -Math.abs(Math.sin(t * 6)) * 0.45,
       };
     case "taunt":
       return { ...base, bodyRotZ: 0.12 * Math.sin(t * 3), armLx: -1.1, armRx: -1.1 };
     case "floss":
+      // フロス：腰の振り（5Hz）に合わせて左右の脚を交互に踏む。
       return {
         ...base,
         bodyY: Math.abs(Math.sin(t * 5)) * 0.1,
@@ -231,6 +258,8 @@ export function emotePose(motion: EmoteMotion, t: number): EmotePose {
         armRx: -Math.sin(t * 10) * 1.1,
         armLz: 0.9,
         armRz: -0.9,
+        legLx: -Math.max(0, Math.sin(t * 5)) * 0.6,
+        legRx: -Math.max(0, -Math.sin(t * 5)) * 0.6,
       };
     case "robot": {
       const step = Math.floor(t * 4) % 2;
@@ -241,14 +270,27 @@ export function emotePose(motion: EmoteMotion, t: number): EmotePose {
         armRx: -1.5 + step * 0.4,
         armLz: 0.8,
         armRz: -0.8,
+        // ロボットはカクカクと片脚ずつ踏み出す。
+        legLx: step === 1 ? -0.5 : 0,
+        legRx: step === 1 ? 0 : -0.5,
       };
     }
     case "bow": {
       // 2秒周期で1回お辞儀する（ループしないエモート用）。
+      // お辞儀の最中は膝を少し曲げる。
       const ph = t % 2;
-      return { ...base, bodyRotX: 0.55 * Math.max(0, Math.sin(ph * Math.PI)), armLx: 0.15, armRx: 0.15 };
+      const bowAmt = Math.max(0, Math.sin(ph * Math.PI));
+      return {
+        ...base,
+        bodyRotX: 0.55 * bowAmt,
+        armLx: 0.15,
+        armRx: 0.15,
+        legLx: -0.2 * bowAmt,
+        legRx: -0.2 * bowAmt,
+      };
     }
     case "laugh":
+      // 笑いながら小さく跳ねる（両脚を同時に少し曲げる）。
       return {
         ...base,
         bodyY: Math.abs(Math.sin(t * 12)) * 0.06,
@@ -257,9 +299,20 @@ export function emotePose(motion: EmoteMotion, t: number): EmotePose {
         armRx: -1.2,
         armLz: 0.3,
         armRz: -0.3,
+        legLx: -Math.abs(Math.sin(t * 12)) * 0.3,
+        legRx: -Math.abs(Math.sin(t * 12)) * 0.3,
       };
     case "spin":
-      return { ...base, spinY: t * 4, armLz: 1.2, armRz: -1.2, bodyY: 0.05 };
+      // 回りながら小さく足踏みする。
+      return {
+        ...base,
+        spinY: t * 4,
+        armLz: 1.2,
+        armRz: -1.2,
+        bodyY: 0.05,
+        legLx: -Math.max(0, Math.sin(t * 4)) * 0.4,
+        legRx: -Math.max(0, -Math.sin(t * 4)) * 0.4,
+      };
     default: {
       const _exhaustive: never = motion;
       void _exhaustive;
@@ -449,12 +502,123 @@ export function setRecentEmoteId(id: string): void {
 }
 
 /**
- * エモートホイール全体（8枠）。
- * [0..5] カスタマイズ枠、[6] ビルトイン「手を振る」固定、
- * [7] さいきん使ったエモート。
+ * スキンのビルトインエモート（2026-11-26 2330 #4）。
+ * スキン定義の builtInEmote を返し、無効なもの（存在しない id・
+ * 隠しエモート・未指定）のときは「手を振る」にフォールバックする。
+ * ビルトインはスキンに付属するため、エモート自体の所持は問わない。
  */
-export function getEmoteWheel(): string[] {
-  return [...getEmoteWheelSlots(), EMOTE_WHEEL_BUILTIN_ID, getRecentEmoteId()];
+export function getBuiltInEmoteIdForSkin(skinId: string): string {
+  const skin = getSkinById(skinId);
+  const builtIn = skin?.builtInEmote;
+  if (typeof builtIn === "string") {
+    const def = getEmoteById(builtIn);
+    if (def && !def.secret) return def.id;
+  }
+  return EMOTE_WHEEL_BUILTIN_ID;
+}
+
+/** 装備中のスキンのビルトインエモート。 */
+export function getEquippedBuiltInEmoteId(): string {
+  return getBuiltInEmoteIdForSkin(getEquippedSkinId());
+}
+
+// ---- 挑発エモートの非表示（2026-11-26 2330 #9） ----
+// 本家 v29.30 の「See Confrontational Emotes」設定の対象は Laugh It Up／
+// Take the L／Whipcrack／Make It Plantain の4種。xcord にある対応物は
+// 「爆笑」（laugh＝Laugh It Up 相当）と「挑発ポーズ」（taunt＝Take the L
+// 相当）の2種で、この2種を挑発エモートとして扱う。「大喜び」は祝いの
+// エモートのため対象外。
+
+/** 挑発エモートの id 一覧（本家の See Confrontational Emotes 対象の xcord 対応物）。 */
+export const CONFRONTATIONAL_EMOTE_IDS: readonly string[] = ["laugh", "taunt"];
+
+/**
+ * 他プレイヤーの挑発エモートを隠すか（2026-11-26 2330 #9）。
+ * 設定がオフ（seeConfrontationalEmotes === false）のとき、挑発エモート
+ * （laugh／taunt）なら true を返す。それ以外は false。
+ * このヘルパーは「自分か他人か」を知らないため、呼ぶ側（Team B の
+ * ボット描画側）は他プレイヤー・ボットのエモートにだけ呼ぶこと。
+ * 自分のエモートには呼ばない（自分の挑発は設定に関わらず表示される）。
+ */
+export function isConfrontationalEmoteHidden(
+  emoteId: string,
+  settings: { seeConfrontationalEmotes: boolean },
+): boolean {
+  if (settings.seeConfrontationalEmotes !== false) return false;
+  return (CONFRONTATIONAL_EMOTE_IDS as readonly string[]).includes(emoteId);
+}
+
+// ---- ホイールへのエモーティコン／トイ登録（2026-11-26 2330 #5/#6） ----
+// エモーティコン・トイはエモートホイールに登録されるコスメだが、
+// ホイールの8枠はエモート専用のため、ここでは「装備中の1件」を
+// ホイール付随枠として登録する形にする。描画側（FortniteGame.tsx・
+// Team B）は getWheelCosmetics() / getEmoteWheelEntries() を読んで、
+// エモート8枠とは別枠として表示すること。ゲーム内での頭上表示
+// （エモーティコン）・投げる挙動（トイ）は次ラウンド送り。
+
+/** ホイールに登録されているエモーティコン／トイ（装備中の各1件）。 */
+export interface WheelCosmetics {
+  /** 装備中のエモーティコン。未装備のことはない（デフォルトにフォールバック）。 */
+  emoticonId: string | null;
+  /** 装備中のトイ。未装備のことはない（デフォルトにフォールバック）。 */
+  toyId: string | null;
+}
+
+/** ホイールに登録されているエモーティコン（装備中のもの）。 */
+export function getWheelEmoticonId(): string | null {
+  return getEquippedEmoticonId();
+}
+
+/** ホイールに登録されているトイ（装備中のもの）。 */
+export function getWheelToyId(): string | null {
+  return getEquippedToyId();
+}
+
+/** ホイールに登録されているエモーティコン／トイをまとめて返す。 */
+export function getWheelCosmetics(): WheelCosmetics {
+  return { emoticonId: getWheelEmoticonId(), toyId: getWheelToyId() };
+}
+
+/** ホイールの1枠（エモート8枠＋エモーティコン／トイの付随枠）。 */
+export interface EmoteWheelEntry {
+  kind: "emote" | "emoticon" | "toy";
+  id: string;
+}
+
+/**
+ * ホイール全体の型付き一覧（Team B 用の契約）。
+ * [0..5] カスタマイズ枠、[6] 装備中スキンのビルトイン、[7] さいきん
+ * 使ったエモート、続けて装備中のエモーティコン・トイの付随枠。
+ * エモート8枠だけが要るときは getEmoteWheel() を使うこと。
+ */
+export function getEmoteWheelEntries(skinId?: string): EmoteWheelEntry[] {
+  const entries: EmoteWheelEntry[] = getEmoteWheel(skinId).map((id) => ({
+    kind: "emote" as const,
+    id,
+  }));
+  const cosmetics = getWheelCosmetics();
+  if (cosmetics.emoticonId) {
+    entries.push({ kind: "emoticon", id: cosmetics.emoticonId });
+  }
+  if (cosmetics.toyId) {
+    entries.push({ kind: "toy", id: cosmetics.toyId });
+  }
+  return entries;
+}
+
+/**
+ * エモートホイール全体（8枠）。
+ * [0..5] カスタマイズ枠、[6] 装備中のスキンのビルトインエモート、
+ * [7] さいきん使ったエモート。
+ * skinId を渡すとそのスキンのビルトインを使い、省略すると装備中の
+ * スキンのものを使う（FortniteGame.tsx は引数なしで呼ぶだけでよい）。
+ */
+export function getEmoteWheel(skinId?: string): string[] {
+  const builtIn =
+    typeof skinId === "string"
+      ? getBuiltInEmoteIdForSkin(skinId)
+      : getEquippedBuiltInEmoteId();
+  return [...getEmoteWheelSlots(), builtIn, getRecentEmoteId()];
 }
 
 /** お気に入りエモートの id 一覧（第2ホイール用。登録順・最大8件）。 */

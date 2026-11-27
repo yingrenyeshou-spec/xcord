@@ -97,13 +97,19 @@ export default function DiscoverServersPage() {
       )}
 
       {!servers && !loadError && <div className="text-muted">読み込み中...</div>}
-      {servers?.length === 0 && <div className="text-muted">条件に合うサーバーがありません。「サーバーを作成」から新しいサーバーを作れます。</div>}
+      {servers?.length === 0 && <div className="text-muted">条件に合うサーバーがありません。</div>}
       {servers && servers.length > 0 && (
         <div className="text-sm text-muted mb-3">{total}件のサーバーが見つかりました</div>
       )}
       <div className="grid gap-3 sm:grid-cols-2">
         {servers?.map((s: any) => (
           <div key={s.id} className="card flex flex-col gap-2">
+            {/* C-E1: 設定済みのバナー画像をカード上部に出す（無い場合は出さない）。 */}
+            {s.bannerUrl && isAllowedPostImageUrl(s.bannerUrl) && (
+              <div className="-mx-4 -mt-4 overflow-hidden rounded-t-lg">
+                <img loading="lazy" src={optimizedImageUrl(s.bannerUrl, 640)} className="w-full h-24 object-cover" alt="" />
+              </div>
+            )}
             <div className="flex items-center gap-3">
               <div className="w-12 h-12 rounded-2xl accent-bg flex items-center justify-center font-bold text-white shrink-0">
                 {/* B1以前の任意ホストアイコンは描画せずイニシャルに落とす。 */}

@@ -23,6 +23,12 @@ export interface FortniteMapData {
   botDots: { x: number; z: number; alive: boolean; ally: boolean }[];
   rebootVans: { x: number; z: number; ready: boolean }[];
   marker: { x: number; z: number; danger: boolean } | null;
+  /**
+   * バスの現在位置（2330-map #11）。バス搭乗中にだけ親が渡す。
+   * 未指定なら全体マップにバス経路線を描かない。FortniteGame.tsx
+   * から渡されるまでは未指定のまま（配線は次ラウンド送り）。
+   */
+  busPos?: { x: number; z: number } | null;
 }
 
 export interface FortniteMapOverlayProps {
@@ -105,6 +111,12 @@ export default function FortniteMapOverlay({
       marker: data.marker,
       showLabels: true,
       showTerrain: true,
+      // バス経路（2330-map #11）。busPos が渡されたとき＝バス搭乗中のみ。
+      // 経路の両端は world.busFrom / busTo から取る。
+      bus:
+        data.busPos && data.world
+          ? { from: data.world.busFrom, to: data.world.busTo, pos: data.busPos }
+          : null,
     });
   }, [data, open]);
 
@@ -266,8 +278,12 @@ export default function FortniteMapOverlay({
               <span style={{ color: "#22c55e" }}>●</span> 味方
             </span>
             <span>
-              <span style={{ color: "#ef4444" }}>●</span> 敵
+              <span style={{ color: "#f59e0b" }}>◆</span> ランドマーク
             </span>
+            <span>
+              <span style={{ color: "#38bdf8" }}>┄</span> バス経路（搭乗中）
+            </span>
+            <span>グリッド A〜J・1〜10</span>
             <span>
               <span style={{ color: "#c026d3" }}>○</span> ストーム
             </span>

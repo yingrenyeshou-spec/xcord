@@ -5,10 +5,13 @@ import { Globe, Users, AtSign, ChevronDown } from "lucide-react";
 
 export type ReplyPolicy = "everyone" | "following" | "mentioned";
 
+// B-A13: 返信制限の色は紫系に統一し、公開範囲の緑・青・灰と重ならないようにする。
+// コンポーザーで2つのピルが並んだとき、色だけでどちらか分かるようにするため。
+// フォロー中とメンションは同じ紫系で、区別はアイコン＋ラベルで行う。
 const OPTIONS: { key: ReplyPolicy; label: string; desc: string; icon: any; color: string }[] = [
-  { key: "everyone",  label: "全員が返信可能",            desc: "誰でも返信できます",                                icon: Globe,  color: "#3BA55D" },
-  { key: "following", label: "フォロー中のアカウント",    desc: "投稿者がフォローしているアカウントだけが返信できます", icon: Users,  color: "#5865F2" },
-  { key: "mentioned", label: "メンションされたアカウント", desc: "投稿でメンションされたアカウントだけが返信できます", icon: AtSign, color: "#4CC38A" },
+  { key: "everyone",  label: "全員が返信可能",            desc: "誰でも返信できます",                                icon: Globe,  color: "#8B5CF6" },
+  { key: "following", label: "フォロー中のアカウント",    desc: "投稿者がフォローしているアカウントだけが返信できます", icon: Users,  color: "#7C3AED" },
+  { key: "mentioned", label: "メンションされたアカウント", desc: "投稿でメンションされたアカウントだけが返信できます", icon: AtSign, color: "#A855F7" },
 ];
 
 export default function ReplyPolicyPicker({

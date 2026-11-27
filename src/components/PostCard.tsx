@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { MessageCircle, Repeat2, Heart, Trash2, Check, Pin, Share2, Quote, Megaphone, Lock, MoreHorizontal, Bookmark, Star, Globe, Users, EyeOff, Image as ImageIcon, Send, Sparkles, ChevronRight, Eye, Pencil, VolumeX, Ban, Flag, BarChart3 } from "lucide-react";
+import { MessageCircle, Repeat2, Heart, Trash2, Check, Pin, Share2, Quote, Megaphone, Lock, MoreHorizontal, Bookmark, Star, Globe, Users, EyeOff, Image as ImageIcon, Send, Eye, Pencil, VolumeX, Ban, Flag, BarChart3 } from "lucide-react";
 import { useSession } from "next-auth/react";
 import useSWR, { useSWRConfig } from "swr";
 import { formatClockTime, formatCount } from "@/lib/utils";
@@ -37,7 +37,7 @@ const fetcher = (u: string) => fetch(u).then((r) => r.json());
 const VISIBILITY_META: Record<string, { label: string; color: string; Icon: any }> = {
   public:    { label: "全体公開",   color: "#3BA55D", Icon: Globe },
   followers: { label: "フォロワーのみ", color: "#5865F2", Icon: Users },
-  close:     { label: "親しい友達",   color: "#4CC38A", Icon: Star },
+  close:     { label: "親しい友達",   color: "#5865F2", Icon: Star },
   self:      { label: "自分だけ",     color: "#949BA4", Icon: EyeOff },
 };
 
@@ -57,6 +57,11 @@ export default function PostCard({
   // 11:41 #13: ブックマークの付け外しを親へ通知する (任意)。
   // ブックマークページでは解除時に一覧から外すために使う。
   onBookmarkChange,
+  // 2026-11-27 プロフィール密度 Team B: プロフィール専用のコンパクト表示。
+  // true のときだけ上下パディングとアクション行の余白を詰める。既定 false
+  // では従来の見た目と完全同一 (他ページへの影響ゼロ)。呼び出し側の配線
+  // (profile page.tsx からの compact 渡し) は Team A の範囲。
+  compact = false,
   // 2026-11-23 0341 #10: 引用リポストの作成を親へ通知する (任意)。
   // ホームでは prependPost に渡し、引用直後にタイムラインへ出す。
   onPosted,
@@ -72,6 +77,8 @@ export default function PostCard({
   size?: "default" | "large";
   onNotInterested?: (kind: "post" | "author", post: any) => void;
   onBookmarkChange?: (bookmarked: boolean, post: any) => void;
+  /** プロフィール専用のコンパクト表示 (既定 false = 従来どおり)。true のときだけ上下パディング等を詰める。 */
+  compact?: boolean;
   onPosted?: (post: any) => void;
 }) {
   const { data: session } = useSession();
@@ -603,10 +610,18 @@ export default function PostCard({
 
   const enterDelay = Math.min(index, 8) * 35;
   const quotedImages: string[] = post.quotePost?.images?.length ? post.quotePost.images : (post.quotePost?.imageUrl ? [post.quotePost.imageUrl] : []);
-  const closeTone = displayVisibility === "close" ? "border-l-[3px] border-l-[#4CC38A]" : "";
+  const closeTone = displayVisibility === "close" ? "border-l-[3px] border-l-[#5865F2]" : "";
   const selfTone  = displayVisibility === "self"  ? "border-l-[3px] border-l-[#949BA4] opacity-90" : "";
   const announcementTone = post.isAnnouncement ? "border-amber-400/30 bg-amber-400/[0.05]" : "";
   const mainPostTimeLabel = linkToThread ? null : formatClockTime(post.createdAt);
+  // B-A05: 詳細画面の日時行（Xの「午前9:41 · 2026年11月27日」相当）。
+  const detailDateTime = (() => {
+    const d = new Date(post.createdAt);
+    return `${d.toLocaleTimeString("ja-JP", { hour: "numeric", minute: "2-digit", hour12: true })} · ${d.toLocaleDateString("ja-JP", { year: "numeric", month: "long", day: "numeric" })}`;
+  })();
+  // B-A05: 詳細画面のアクション行はアイコンを一回り大きくする（Xの詳細画面相当）。
+  const actionIconSize = size === "large" ? 20 : 18;
+  const actionIconSizeSm = size === "large" ? 18 : 16;
   const quotePostTimeLabel = post.quotePost ? (linkToThread ? null : formatClockTime(post.quotePost.createdAt)) : "";
   const actionMenuOpen = showRepostMenu || showShareMenu || showMoreMenu;
 
@@ -685,7 +700,7 @@ export default function PostCard({
   return (
     <>
       <article
-        className={`post-enter post-shell craft-lift relative border-b border-app ${size === "large" ? "py-4 post-shell-featured" : "py-3"} transition-colors hover:bg-[rgba(255,255,255,0.025)] ${announcementTone} ${closeTone} ${selfTone} ${actionMenuOpen ? "z-40 relative" : "z-0"} ${linkToThread ? "cursor-pointer" : ""}`}
+        className={`post-enter post-shell craft-lift relative border-b border-app ${size === "large" ? "py-4 post-shell-featured" : compact ? "py-2.5" : "py-3"} transition-colors hover:bg-[rgba(255,255,255,0.025)] ${announcementTone} ${closeTone} ${selfTone} ${actionMenuOpen ? "z-40 relative" : "z-0"} ${linkToThread ? "cursor-pointer" : ""}`}
         style={{ "--enter-delay": `${enterDelay}ms` } as React.CSSProperties}
         onClick={handleArticleClick}
         onKeyDown={handleArticleKeyDown}
@@ -693,33 +708,21 @@ export default function PostCard({
         tabIndex={linkToThread ? 0 : undefined}
       >
         {post.repostedBy && (
-          <div className="flex items-center gap-2 text-xs text-muted mb-1.5 ml-10">
+          <div className={`flex items-center gap-2 text-xs text-muted ${compact ? "mb-1" : "mb-1.5"} ml-10`}>
             <Repeat2 size={14} /> {post.repostedBy.displayName}さんがリポスト
           </div>
         )}
         {pinned && !post.repostedBy && (
-          <div className="flex items-center gap-2 text-xs text-muted mb-1.5 ml-10">
+          <div className={`flex items-center gap-2 text-xs text-muted ${compact ? "mb-1" : "mb-1.5"} ml-10`}>
             <Pin size={14} /> 固定された投稿
           </div>
         )}
-        {post.isAnnouncement && (
-          <div className="flex items-center gap-2 text-xs text-amber-300 mb-2 ml-10">
+        {/* B-A02: ステータス行はリポスト／固定／お知らせの最大2行まで。公開範囲は
+            メタ行のバッジ1か所に集約し、上部の公開範囲行は出さない。お知らせと
+            リポストが重なる場合はリポスト行を優先する。 */}
+        {post.isAnnouncement && !post.repostedBy && (
+          <div className={`flex items-center gap-2 text-xs text-amber-300 ${compact ? "mb-1" : "mb-2"} ml-10`}>
             <Megaphone size={14} /> 管理アカウントからの全体通知
-          </div>
-        )}
-        {displayVisibility === "close" && (
-          <div className="flex items-center gap-2 text-xs mb-2 ml-10" style={{ color: "#4CC38A" }}>
-            <Star size={13} fill="currentColor" /> 親しい友達のみに公開
-          </div>
-        )}
-        {displayVisibility === "self" && (
-          <div className="flex items-center gap-2 text-xs mb-2 ml-10 text-muted">
-            <EyeOff size={13} /> 自分だけに見えるメモ
-          </div>
-        )}
-        {displayVisibility === "followers" && (
-          <div className="flex items-center gap-2 text-xs mb-2 ml-10" style={{ color: "#5865F2" }}>
-            <Users size={13} /> フォロワー限定の投稿
           </div>
         )}
         <div className="flex gap-3">
@@ -735,8 +738,13 @@ export default function PostCard({
                 <UserBadge isPrivate={post.author.isPrivate} isVerified={post.author.isVerified} isAdmin={post.author.isAdmin} size={15} />
               </Link>
               <span className="text-muted">@{normalizeHandle(post.author.username)}</span>
-              <span className="text-muted">·</span>
-              <span className="text-muted" title={formatClockTime(post.createdAt, true)}>{mainPostTimeLabel ?? <LiveTimeAgo date={post.createdAt} />}</span>
+              {/* B-A05: 詳細画面では時刻は下の日時行で出すため、メタ行には出さない。 */}
+              {size !== "large" && (
+                <>
+                  <span className="text-muted">·</span>
+                  <span className="text-muted" title={formatClockTime(post.createdAt, true)}>{mainPostTimeLabel ?? <LiveTimeAgo date={post.createdAt} />}</span>
+                </>
+              )}
               {/* B-46: 編集済み表示。タップすると編集履歴モーダルを開く。 */}
               {displayEditedAt && (
                 <button type="button" className="text-muted text-xs hover:underline" title={formatClockTime(displayEditedAt, true)} onClick={(e) => { e.preventDefault(); e.stopPropagation(); setShowEditHistory(true); }}>· 編集済み</button>
@@ -761,7 +769,7 @@ export default function PostCard({
                     <MoreHorizontal size={16} />
                   </button>
                   {showMoreMenu && (
-                    <div className={`absolute ${moreMenuPlacement.vertical === "up" ? "bottom-full mb-2" : "top-full mt-2"} ${moreMenuPlacement.horizontal === "right" ? "right-0" : "left-0"} w-52 dropdown-menu z-20`} data-no-thread-link onClick={(e) => e.stopPropagation()}>
+                    <div className={`absolute ${moreMenuPlacement.vertical === "up" ? "bottom-full mb-2" : "top-full mt-2"} ${moreMenuPlacement.horizontal === "right" ? "right-0" : "left-0"} w-64 dropdown-menu z-20`} data-no-thread-link onClick={(e) => e.stopPropagation()}>
                       {onTogglePin && (
                         <button
                           onClick={() => { onTogglePin(); setShowMoreMenu(false); }}
@@ -780,6 +788,8 @@ export default function PostCard({
                       <button onClick={(e) => { e.stopPropagation(); setShowMoreMenu(false); setShowAnalytics(true); }} className="w-full text-left px-3 py-2 text-sm hover:bg-tertiary inline-flex items-center gap-2">
                         <BarChart3 size={15} /> 投稿の分析を見る
                       </button>
+                      {/* B-C05: 他人のメニューと同じく、削除の前に区切り線を入れる。幅も w-64 に統一。 */}
+                      <div className="border-t border-app" />
                       <button onClick={(e) => { e.stopPropagation(); setShowMoreMenu(false); del(); }} className="w-full text-left px-3 py-2 text-sm hover:bg-tertiary inline-flex items-center gap-2 text-red-400">
                         <Trash2 size={15} /> 削除
                       </button>
@@ -814,6 +824,11 @@ export default function PostCard({
                           <div className="border-t border-app" />
                         </>
                       )}
+                      {/* B-A12: スーパーいいね（従来は長押し550msの隠し操作のみ）。
+                          「…」メニューに置き、画面からたどれる導線にする。長押しも残す。 */}
+                      <button onClick={(e) => { e.stopPropagation(); setShowMoreMenu(false); toggleSuperLike(); }} className="w-full text-left px-3 py-2 text-sm hover:bg-tertiary inline-flex items-center gap-2">
+                        <Star size={15} className={isSuperLiked ? "text-amber-500" : ""} fill={isSuperLiked ? "currentColor" : "none"} /> {isSuperLiked ? "スーパーいいねを取り消す" : "スーパーいいね"}
+                      </button>
                       <button onClick={(e) => { e.stopPropagation(); toggleMuteAuthor(); }} className="w-full text-left px-3 py-2 text-sm hover:bg-tertiary inline-flex items-center gap-2">
                         <VolumeX size={15} /> {menuRelation?.isMuted ? "ミュートを解除" : `@${post.author?.username} をミュート`}
                       </button>
@@ -854,22 +869,13 @@ export default function PostCard({
                     data-no-thread-link
                     onClick={(event) => { event.stopPropagation(); openThread(); }}
                     className="xc-ai-post-block mt-2 w-full max-w-2xl text-left transition-colors"
-                    aria-label="AI Studioの回答全文を開く"
+                    aria-label="投稿を開く"
                   >
-                    <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--accent)]">
-                      <Sparkles size={13} /> AI Studio の回答
-                    </div>
-                    <div className="mt-1.5 text-sm font-semibold text-primary whitespace-pre-wrap break-words">{displayContent}</div>
-                    <div className="mt-2 inline-flex items-center gap-1 text-xs text-muted">
-                      回答全文を開く <ChevronRight size={13} />
-                    </div>
+                    <div className="text-sm font-semibold text-primary whitespace-pre-wrap break-words">{displayContent}</div>
                   </button>
                 ) : (
                   <section className="xc-ai-post-block mt-3">
-                    <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--accent)]">
-                      <Sparkles size={13} /> AI Studio の回答
-                    </div>
-                    <h1 className="mt-1.5 text-base font-semibold text-primary whitespace-pre-wrap break-words">{displayContent}</h1>
+                    <h1 className="text-base font-semibold text-primary whitespace-pre-wrap break-words">{displayContent}</h1>
                     <div className="mt-3 whitespace-pre-wrap break-words text-[15px] leading-7">
                       <MentionText content={post.aiAnswer} />
                     </div>
@@ -929,8 +935,8 @@ export default function PostCard({
                         onClick={(e) => { e.stopPropagation(); setQuoteSensitiveRevealed(true); }}
                         className="absolute inset-0 flex flex-col items-center justify-center gap-2"
                       >
-                        <span className="inline-flex flex-col items-center gap-2 px-4 py-3 rounded-2xl bg-tertiary border border-app text-sm font-bold">
-                          <EyeOff size={20} />
+                        <span className="inline-flex flex-col items-center gap-1 px-3 py-1.5 rounded-full bg-tertiary border border-app text-xs font-semibold">
+                          <EyeOff size={14} />
                           センシティブな内容を表示
                         </span>
                       </button>
@@ -968,8 +974,8 @@ export default function PostCard({
                         onClick={(e) => { e.stopPropagation(); setQuoteSensitiveRevealed(true); }}
                         className="absolute inset-0 flex flex-col items-center justify-center gap-2"
                       >
-                        <span className="inline-flex flex-col items-center gap-2 px-4 py-3 rounded-2xl bg-tertiary border border-app text-sm font-bold">
-                          <EyeOff size={20} />
+                        <span className="inline-flex flex-col items-center gap-1 px-3 py-1.5 rounded-full bg-tertiary border border-app text-xs font-semibold">
+                          <EyeOff size={14} />
                           センシティブな内容を表示
                         </span>
                       </button>
@@ -1052,28 +1058,57 @@ export default function PostCard({
                   onClick={(e) => { e.stopPropagation(); setSensitiveRevealed(true); }}
                   className="absolute inset-0 flex flex-col items-center justify-center gap-2"
                 >
-                  <span className="inline-flex flex-col items-center gap-2 px-4 py-3 rounded-2xl bg-tertiary border border-app text-sm font-bold">
-                    <EyeOff size={20} />
+                  <span className="inline-flex flex-col items-center gap-1 px-3 py-1.5 rounded-full bg-tertiary border border-app text-xs font-semibold">
+                    <EyeOff size={14} />
                     センシティブな内容を表示
                   </span>
                 </button>
               )}
             </div>
-            <div className="post-actions mt-3 text-muted text-sm" data-no-thread-link onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
+            {/* B-A05: 詳細画面だけ日時行・件数行を出す（Xの詳細レイアウト相当）。
+                件数は PostEngagementDetails と同じ導線で一覧モーダルが開く。 */}
+            {size === "large" && (
+              <>
+                <div className="mt-3 pt-3 border-t border-app text-[15px] text-muted">
+                  {detailDateTime}
+                </div>
+                <div className="mt-3 py-3 border-y border-app flex flex-wrap items-center gap-x-5 gap-y-1 text-[15px]">
+                  <span className="inline-flex items-baseline gap-1">
+                    <PostEngagementDetails postId={post.id} initialTab="reposts" count={rpCount} className="font-bold text-primary" />
+                    <span className="text-muted">件のリポスト</span>
+                  </span>
+                  <span className="inline-flex items-baseline gap-1">
+                    <PostEngagementDetails postId={post.id} initialTab="quotes" count={post._count?.quotedBy ?? 0} className="font-bold text-primary" />
+                    <span className="text-muted">件の引用</span>
+                  </span>
+                  <span className="inline-flex items-baseline gap-1">
+                    <PostEngagementDetails postId={post.id} initialTab="likes" count={likeCount} className="font-bold text-primary" />
+                    <span className="text-muted">件のいいね</span>
+                  </span>
+                  {(post.viewCount ?? 0) > 0 && (
+                    <span className="inline-flex items-baseline gap-1">
+                      <span className="font-bold tabular-nums">{formatCount(post.viewCount)}</span>
+                      <span className="text-muted">回表示</span>
+                    </span>
+                  )}
+                </div>
+              </>
+            )}
+            <div className={`post-actions ${compact ? "mt-2" : "mt-3"} text-muted text-sm`} data-no-thread-link onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
               {linkToThread && !replyBlocked ? (
                 <Link href={`/post/${post.id}?reply=1`} className="icon-action hover:text-[var(--action-reply)]" style={{ "--hover-bg": "var(--action-reply-bg)" } as React.CSSProperties}>
-                  <MessageCircle size={18} /> <span key={post._count?.replies} className="count-bump tabular-nums">{formatCount(post._count?.replies || 0)}</span>
+                  <MessageCircle size={actionIconSize} /> {size !== "large" && (<span key={post._count?.replies} className="count-bump tabular-nums">{formatCount(post._count?.replies || 0)}</span>)}
                 </Link>
               ) : (
-                <span className="icon-action" title={replyBlocked ? "メンションされたアカウントのみ返信できます" : undefined}>
-                  <MessageCircle size={18} /> <span className="tabular-nums">{formatCount(post._count?.replies || 0)}</span>
+                <span className={`icon-action ${replyBlocked ? "opacity-40" : ""}`} title={replyBlocked ? "メンションされたアカウントのみ返信できます" : undefined} aria-disabled={replyBlocked ? true : undefined}>
+                  <MessageCircle size={actionIconSize} /> {size !== "large" && (<span className="tabular-nums">{formatCount(post._count?.replies || 0)}</span>)}
                 </span>
               )}
               <div className={`relative ${showRepostMenu ? "z-30" : ""}`}>
                 <button type="button" onClick={(e) => { e.stopPropagation(); const next = !showRepostMenu; if (next) setRepostMenuPlacement(computeMenuPlacement(e.currentTarget)); setShowRepostMenu(next); setShowShareMenu(false); setShowMoreMenu(false); }} className={`repost-btn icon-action hover:text-[var(--action-repost)] ${reposted ? "text-[var(--action-repost)]" : ""} ${justReposted ? "just-reposted" : ""}`} style={{ "--hover-bg": "var(--action-repost-bg)" } as React.CSSProperties}>
-                  <span className="repost-icon"><Repeat2 size={18} /></span>
+                  <span className="repost-icon"><Repeat2 size={actionIconSize} /></span>
                   <span className="burst-ring" />
-                  <PostEngagementDetails postId={post.id} initialTab="reposts" count={rpCount} />
+                  {size !== "large" && (<PostEngagementDetails postId={post.id} initialTab="reposts" count={rpCount} />)}
                 </button>
                 {showRepostMenu && (
                   <div className={`absolute ${repostMenuPlacement.vertical === "up" ? "bottom-full mb-2" : "top-full mt-2"} ${repostMenuPlacement.horizontal === "right" ? "right-0" : "left-0"} w-48 dropdown-menu z-50`} data-no-thread-link onClick={(e) => e.stopPropagation()}>
@@ -1095,14 +1130,14 @@ export default function PostCard({
                 title={isSuperLiked ? "スーパーいいね済み（長押しで解除）" : "長押しでスーパーいいね"}
                 className={`like-btn icon-action hover:text-[var(--action-like)] ${isSuperLiked ? "text-amber-500 super-liked" : isLiked ? "text-[var(--action-like)]" : ""} ${justLiked ? "just-liked" : ""} ${lpLike.pressing ? "scale-125" : ""}`} style={{ "--hover-bg": "var(--action-like-bg)", "--like-color": "var(--action-like)" } as React.CSSProperties}>
                 <span className="relative inline-flex items-center justify-center">
-                  <Heart size={18} className="like-icon" fill={isLiked || isSuperLiked ? "currentColor" : "none"} />
+                  <Heart size={actionIconSize} className="like-icon" fill={isLiked || isSuperLiked ? "currentColor" : "none"} />
                   <span className="burst-ring" />
                   <span className="spark" style={{ "--sx": "-10px", "--sy": "-8px" } as React.CSSProperties} />
                   <span className="spark" style={{ "--sx": "10px", "--sy": "-8px" } as React.CSSProperties} />
                   <span className="spark" style={{ "--sx": "-10px", "--sy": "8px" } as React.CSSProperties} />
                   <span className="spark" style={{ "--sx": "10px", "--sy": "8px" } as React.CSSProperties} />
                 </span>
-                <PostEngagementDetails postId={post.id} initialTab="likes" count={likeCount} />
+                {size !== "large" && (<PostEngagementDetails postId={post.id} initialTab="likes" count={likeCount} />)}
               </button>
               <button
                 type="button"
@@ -1111,11 +1146,11 @@ export default function PostCard({
                 style={{ "--hover-bg": "rgba(88,101,242,.1)" } as React.CSSProperties}
                 title={bookmarked ? "ブックマークを解除" : "ブックマークに追加"}
               >
-                <Bookmark size={16} className="like-icon" fill={bookmarked ? "currentColor" : "none"} />
+                <Bookmark size={actionIconSizeSm} className="like-icon" fill={bookmarked ? "currentColor" : "none"} />
               </button>
               <div className={`relative ${showShareMenu ? "z-30" : ""}`}>
                 <button type="button" onClick={(e) => { e.stopPropagation(); const next = !showShareMenu; if (next) setShareMenuPlacement(computeMenuPlacement(e.currentTarget)); setShowShareMenu(next); setShowRepostMenu(false); setShowMoreMenu(false); }} className="icon-action icon-action-round hover:text-[var(--action-share)]" style={{ "--hover-bg": "var(--action-share-bg)" } as React.CSSProperties} title="共有">
-                  {copied ? <Check size={16} className="text-green-400" /> : <Share2 size={16} />}
+                  {copied ? <Check size={actionIconSizeSm} className="text-green-400" /> : <Share2 size={actionIconSizeSm} />}
                 </button>
                 {showShareMenu && (
                   <div className={`absolute ${shareMenuPlacement.vertical === "up" ? "bottom-full mb-2" : "top-full mt-2"} ${shareMenuPlacement.horizontal === "right" ? "right-0" : "left-0"} w-56 dropdown-menu z-50`} data-no-thread-link onClick={(e) => e.stopPropagation()}>
@@ -1124,14 +1159,14 @@ export default function PostCard({
                     </button>
                     <button type="button" onClick={(e) => { e.stopPropagation(); copyLink(); }} className="w-full text-left px-3 py-2 text-sm hover:bg-tertiary">リンクをコピー</button>
                     <button type="button" onClick={(e) => { e.stopPropagation(); nativeShare(); }} className="w-full text-left px-3 py-2 text-sm hover:bg-tertiary">共有シートを開く</button>
-                    <div className="px-3 py-2 text-xs text-muted border-t border-app">コピーしたリンクはDMやサーバーでそのまま共有できます。</div>
                   </div>
                 )}
               </div>
-              {/* P1-13: 閲覧数 (件数のみ)。詳細表示時に加算される。0 件のときは表示しない。 */}
-              {(post.viewCount ?? 0) > 0 && (
+              {/* P1-13: 閲覧数 (件数のみ)。詳細表示時に加算される。0 件のときは表示しない。
+                  詳細画面では件数行に出すため、アクション行には出さない。 */}
+              {(post.viewCount ?? 0) > 0 && size !== "large" && (
                 <span className="icon-action" title="閲覧数">
-                  <Eye size={16} /> <span className="tabular-nums">{formatCount(post.viewCount)}</span>
+                  <Eye size={actionIconSizeSm} /> <span className="tabular-nums">{formatCount(post.viewCount)}</span>
                 </span>
               )}
             </div>
@@ -1142,7 +1177,7 @@ export default function PostCard({
       {quoteOpen && (
         <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50" data-no-thread-link onClick={() => setQuoteOpen(false)}>
           <div className="card w-full max-w-xl modal-panel" onClick={(e) => e.stopPropagation()}>
-            <div className="font-bold text-lg mb-3">引用リツイート</div>
+            <div className="font-bold text-lg mb-3">引用</div>
             <MentionInput
               multiline
               rows={4}

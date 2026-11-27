@@ -220,7 +220,7 @@ export default function ExplorePage() {
         <div className="flex items-center gap-2">
           <input
             className="input flex-1"
-            placeholder={aiMode ? "AIに質問する内容を入力..." : "ユーザー名・投稿を検索...（from:名前 has:image has:video has:media has:link has:poll since:2026-01-01）"}
+            placeholder={aiMode ? "AIに質問する内容を入力..." : "ユーザー名・投稿を検索..."}
             value={q}
             onChange={(e) => { setQ(e.target.value); setAiQueried(false); }}
             onKeyDown={(e) => { if (e.key === "Enter" && aiMode) runAiSearch(); }}
@@ -257,7 +257,6 @@ export default function ExplorePage() {
             </button>
           </div>
           {aiError && <div className="text-sm text-red-400">{aiError}</div>}
-          {aiLoading && <div className="text-sm text-muted">投稿を集めてAIが整理しています...</div>}
           {!aiLoading && aiQueried && aiAnswer && (
             <div className="text-sm whitespace-pre-wrap rounded-lg bg-tertiary/40 border border-app px-3 py-2">{aiAnswer}</div>
           )}

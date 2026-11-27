@@ -104,7 +104,8 @@ export default function MobileServerStrip({ uiMode = "hybrid" }: { uiMode?: stri
               {(isActive || hasUnread) && (
                 <span className={`mobile-server-pill ${isActive ? "is-active" : ""}`} aria-hidden="true" />
               )}
-              <span className="mobile-server-label">{s.name}</span>
+              {/* C-F2: サーバー名ラベルは出さない（アイコンのみ）。
+                  名前は Link の title 属性で表示される。 */}
             </Link>
           );
         })}

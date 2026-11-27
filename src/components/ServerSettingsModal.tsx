@@ -7,6 +7,7 @@ import { useRouter } from "next/navigation";
 import {
   X, Smile, Shield, Settings as SettingsIcon, Trash2, Plus, Globe, Lock, Users, Ban,
   Link2, AlertTriangle, Upload, PartyPopper, Hash, Sparkles, ScrollText, Webhook as WebhookIcon, Bot,
+  Clock, MoreHorizontal, UserMinus,
 } from "lucide-react";
 import { compressImage } from "@/lib/upload";
 import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
@@ -27,7 +28,7 @@ const EmojiPicker = dynamic(() => import("./EmojiPicker"), { ssr: false });
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
 
-type Section = "overview" | "roles" | "emoji" | "ai" | "members" | "invites" | "bans" | "audit" | "webhooks" | "bots";
+type Section = "overview" | "roles" | "emoji" | "members" | "invites" | "bans" | "audit" | "webhooks" | "bots";
 
 const NAV_GROUPS: { header: string | null; items: { id: Section; label: string; icon: ReactNode }[] }[] = [
   { header: null, items: [{ id: "overview", label: "概要", icon: <SettingsIcon size={16} /> }] },
@@ -36,7 +37,6 @@ const NAV_GROUPS: { header: string | null; items: { id: Section; label: string; 
     items: [
       { id: "roles", label: "ロール", icon: <Shield size={16} /> },
       { id: "emoji", label: "絵文字", icon: <Smile size={16} /> },
-      { id: "ai", label: "AI設定", icon: <Sparkles size={16} /> },
     ],
   },
   {
@@ -53,12 +53,16 @@ const NAV_GROUPS: { header: string | null; items: { id: Section; label: string; 
       { id: "audit", label: "監査ログ", icon: <ScrollText size={16} /> },
       { id: "webhooks", label: "Webhook", icon: <WebhookIcon size={16} /> },
       { id: "bots", label: "Bot", icon: <Bot size={16} /> },
+      // 第3波 3-3: 「自動返信」(旧 "ai") はナビから外し、Bot セクション内に統合した
+      // (下の bots 分岐で BotTab の下に AiTab を表示)。内部 ID "ai" を他ファイルから
+      // 参照している箇所はないことを grep で確認済み (settings/page.tsx の "ai" は
+      // 別画面の「AIデータ」タブで無関係)。
     ],
   },
 ];
 
 const SECTION_LABEL: Record<Section, string> = {
-  overview: "概要", roles: "ロール", emoji: "絵文字", ai: "AI設定", members: "メンバー", invites: "招待", bans: "BAN一覧", audit: "監査ログ", webhooks: "Webhook", bots: "Bot",
+  overview: "概要", roles: "ロール", emoji: "絵文字", members: "メンバー", invites: "招待", bans: "BAN一覧", audit: "監査ログ", webhooks: "Webhook", bots: "Bot",
 };
 
 // Discord風のフルページ・サーバー設定画面。
@@ -84,7 +88,7 @@ export default function ServerSettingsModal({ server, allMembers, onClose, onSav
   useModalDialog({ onClose, panelRef });
 
   return (
-    <div ref={panelRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label="サーバー設定" className="fixed inset-0 z-50 bg-primary flex flex-col md:flex-row" style={{ animation: "fadeIn .15s ease" }}>
+    <div ref={panelRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label="サーバー設定" className="fixed inset-0 z-50 bg-primary flex flex-col md:flex-row overflow-hidden" style={{ animation: "fadeIn .15s ease" }}>
       {/* サイドバー */}
       <div className="md:w-56 lg:w-60 w-full bg-secondary shrink-0 md:h-full flex md:flex-col border-b md:border-b-0 md:border-r border-app">
         <div className="flex items-center justify-between gap-3 px-4 pt-4 pb-2 md:block md:pt-5 md:pb-2">
@@ -107,7 +111,7 @@ export default function ServerSettingsModal({ server, allMembers, onClose, onSav
                   key={item.id}
                   onClick={() => setSection(item.id)}
                   className={`server-settings-nav-btn w-full flex items-center gap-2 px-3 py-2.5 rounded-md text-[13px] font-medium whitespace-nowrap transition-colors shrink-0 min-h-10
-                    ${section === item.id ? "accent-bg text-white shadow-sm" : "text-muted hover:bg-tertiary hover:text-primary"}`}
+                    ${section === item.id ? "bg-tertiary text-primary" : "text-muted hover:bg-tertiary hover:text-primary"}`}
                 >
                   {item.icon} <span>{item.label}</span>
                 </button>
@@ -117,20 +121,30 @@ export default function ServerSettingsModal({ server, allMembers, onClose, onSav
         </div>
       </div>
 
-      {/* コンテンツ */}
-      <div className="flex-1 overflow-y-auto">
-        <div className="server-settings-content max-w-[720px] mx-auto px-4 sm:px-6 md:px-8 py-6 md:py-8">
+      {/* コンテンツ (C-U10: 横にはみ出す要素があっても画面全体が横スクロールしないよう
+          min-w-0 + overflow-x-hidden を付ける。縦スクロールは維持。ナビの横スクロールは別物で維持) */}
+      <div className="flex-1 min-w-0 overflow-y-auto overflow-x-hidden">
+        <div className="server-settings-content min-w-0 max-w-[720px] mx-auto px-4 sm:px-6 md:px-8 py-6 md:py-8">
           <h2 className="text-2xl md:text-xl font-bold mb-5">{SECTION_LABEL[section]}</h2>
           {section === "overview" && <GeneralTab server={server} allMembers={allMembers} onSaved={onSaved} isOwner={isOwner} canEdit={canManageServer} />}
           {section === "roles" && <RolesTab server={server} onSaved={onSaved} isOwner={isOwner} canManage={canManageRoles} myTopPosition={myTopPosition} myRoles={myRoles} />}
           {section === "emoji" && <EmojiTab serverId={server.id} canManage={canManageEmojis} />}
-          {section === "ai" && <AiTab server={server} onSaved={onSaved} canEdit={canManageServer} />}
           {section === "members" && <MembersTab server={server} allMembers={allMembers} onSaved={onSaved} />}
           {section === "invites" && <ServerSettingsInvitesTab serverId={server.id} isOwner={isOwner} />}
           {section === "bans" && <BansTab server={server} allMembers={allMembers} />}
           {section === "audit" && <AuditLogTab serverId={server.id} />}
           {section === "webhooks" && <WebhookTab server={server} />}
-          {section === "bots" && <BotTab server={server} />}
+          {/* 第3波 3-3: 「自動返信」は Bot セクション内に統合。BotTab は触らず、
+              その下に区切り＋「自動返信」見出し＋ AiTab を並べる。AiTab の props・API・機能は不変。 */}
+          {section === "bots" && (
+            <div className="space-y-3">
+              <BotTab server={server} />
+              <div className="border-t border-app pt-4 space-y-3">
+                <h3 className="text-base font-bold">自動返信</h3>
+                <AiTab server={server} onSaved={onSaved} canEdit={canManageServer} />
+              </div>
+            </div>
+          )}
         </div>
       </div>
 
@@ -235,6 +249,26 @@ function GeneralTab({ server, allMembers, onSaved, isOwner, canEdit }: { server:
 
   return (
     <div className="space-y-3">
+      {/* C-E6: 概要タブの見分け用プレビュー。現在のバナー＋アイコン＋名前を大きく表示する
+          （下のピッカーが編集用、ここは表示のみ。state が変われば連動して変わる）。 */}
+      <div className="rounded-xl overflow-hidden border border-app">
+        <div className="h-24 sm:h-28 bg-tertiary">
+          {bannerUrl ? <img src={bannerUrl} className="w-full h-full object-cover" alt="" /> : null}
+        </div>
+        <div className="flex items-center gap-3 px-4 py-3">
+          {iconUrl ? (
+            <img src={iconUrl} className="w-14 h-14 rounded-2xl object-cover shrink-0" alt="" />
+          ) : (
+            <div className="w-14 h-14 rounded-2xl accent-bg flex items-center justify-center text-white text-lg font-bold shrink-0">
+              {name.slice(0, 2).toUpperCase()}
+            </div>
+          )}
+          <div className="min-w-0">
+            <div className="font-bold truncate">{name}</div>
+            {description && <div className="text-xs text-muted truncate">{description}</div>}
+          </div>
+        </div>
+      </div>
       <div>
         <label className="text-sm text-muted flex items-center gap-1.5">サーバーバナー</label>
         <div className="mt-1.5">
@@ -284,7 +318,6 @@ function GeneralTab({ server, allMembers, onSaved, isOwner, canEdit }: { server:
         <div className="flex items-center justify-between gap-3">
           <div className="min-w-0">
             <div className="text-sm font-medium flex items-center gap-1"><PartyPopper size={14} /> ウェルカムメッセージ</div>
-            <div className="text-xs text-muted">メンバーが参加したときに自動でメッセージを送信する</div>
           </div>
           <button type="button" role="switch" aria-checked={welcomeEnabled} disabled={!canEdit} onClick={() => setWelcomeEnabled(!welcomeEnabled)}
             className={`w-11 h-6 rounded-full relative transition-colors shrink-0 ${welcomeEnabled ? "accent-bg" : "bg-tertiary"} ${!canEdit ? "opacity-50" : ""}`}>
@@ -317,7 +350,6 @@ function GeneralTab({ server, allMembers, onSaved, isOwner, canEdit }: { server:
                 maxLength={500}
                 disabled={!canEdit}
               />
-              <div className="text-xs text-muted mt-1">{"{user} で参加した人へのメンションに置き換わります。空欄なら既定のメッセージを使用します。"}</div>
             </div>
           </div>
         )}
@@ -332,7 +364,6 @@ function GeneralTab({ server, allMembers, onSaved, isOwner, canEdit }: { server:
               <option key={lv.value} value={lv.value}>{lv.label} — {lv.desc}</option>
             ))}
           </select>
-          <div className="text-xs text-muted mt-1">条件を満たさないメンバーはメッセージを送信できません（オーナーとサイト管理者は免除）。</div>
         </div>
         <div>
           <label className="text-sm text-muted">ブロックワード（1行に1語）</label>
@@ -343,7 +374,6 @@ function GeneralTab({ server, allMembers, onSaved, isOwner, canEdit }: { server:
             placeholder={"例:\n荒らしに使う言葉\n宣伝したい単語"}
             disabled={!canEdit}
           />
-          <div className="text-xs text-muted mt-1">ここに含まれる言葉が入ったメッセージは送信できません（オーナーとメッセージ管理権限者は免除。どの言葉に引っかかったかは送信者には表示されません）。</div>
         </div>
       </div>
 
@@ -357,7 +387,7 @@ function GeneralTab({ server, allMembers, onSaved, isOwner, canEdit }: { server:
       {isOwner && (
         <div className="mt-8 border border-red-500/30 rounded-lg p-4 space-y-2">
           <div className="text-sm font-bold flex items-center gap-1.5"><Users size={15} /> オーナーの譲渡</div>
-          <div className="text-xs text-muted">サーバーのオーナーを他のメンバーに譲渡します。譲渡後はあなたは一般メンバーになり、オーナー権限は譲渡先に移ります。この操作は取り消せません。</div>
+          <div className="text-xs text-muted">譲渡後は取り消せません。</div>
           {transferCandidates.length === 0 ? (
             <div className="text-xs text-muted">譲渡できるメンバーがいません</div>
           ) : (
@@ -389,7 +419,7 @@ function GeneralTab({ server, allMembers, onSaved, isOwner, canEdit }: { server:
       {isOwner && (
         <div className="mt-8 border border-red-500/30 rounded-lg p-4 space-y-2">
           <div className="text-sm font-bold text-red-400 flex items-center gap-1.5"><AlertTriangle size={15} /> 危険な操作</div>
-          <div className="text-xs text-muted">サーバーを削除すると、チャンネル・メッセージ・ロール・絵文字などすべてのデータが完全に失われます。この操作は取り消せません。</div>
+          <div className="text-xs text-muted">サーバーを削除すると、チャンネル・メッセージ・ロール・絵文字などすべて削除されます。この操作は取り消せません。</div>
           <button className="btn bg-red-500 hover:bg-red-600 text-sm" onClick={() => setConfirmDelete(true)}>サーバーを削除</button>
         </div>
       )}
@@ -430,10 +460,16 @@ function AiTab({ server, onSaved, canEdit }: { server: any; onSaved?: () => void
 
   return (
     <div className="space-y-3">
+      {/* C-E6: タブ先頭の視覚要素。 */}
+      <div className="flex items-center gap-3 rounded-xl border border-app bg-tertiary/30 px-3 py-2.5">
+        <span className="w-10 h-10 rounded-lg accent-bg flex items-center justify-center text-white shrink-0">
+          <Sparkles size={18} />
+        </span>
+        <span className="text-sm font-medium">@Xcord</span>
+      </div>
       <div className="flex items-center justify-between gap-3">
         <div className="min-w-0">
           <div className="text-sm font-medium flex items-center gap-1"><Sparkles size={14} /> AIチャンネルを有効にする</div>
-          <div className="text-xs text-muted">指定したチャンネルで @Xcord へのメンション、または全発言に自動返信します</div>
         </div>
         <button type="button" role="switch" aria-checked={aiEnabled} disabled={!canEdit} onClick={() => setAiEnabled(!aiEnabled)}
           className={`w-11 h-6 rounded-full relative transition-colors shrink-0 ${aiEnabled ? "accent-bg" : "bg-tertiary"} ${!canEdit ? "opacity-50" : ""}`}>
@@ -456,7 +492,6 @@ function AiTab({ server, onSaved, canEdit }: { server: any; onSaved?: () => void
           <div className="flex items-center justify-between gap-3">
             <div className="min-w-0">
               <div className="text-sm font-medium">全発言に自動返信</div>
-              <div className="text-xs text-muted">OFFの場合は @Xcord とメンションされた時だけ返信します</div>
             </div>
             <button type="button" role="switch" aria-checked={aiAutoReplyAll} disabled={!canEdit} onClick={() => setAiAutoReplyAll(!aiAutoReplyAll)}
               className={`w-11 h-6 rounded-full relative transition-colors shrink-0 ${aiAutoReplyAll ? "accent-bg" : "bg-tertiary"} ${!canEdit ? "opacity-50" : ""}`}>
@@ -471,7 +506,6 @@ function AiTab({ server, onSaved, canEdit }: { server: any; onSaved?: () => void
               <option value="groq">Groq(高速・無料枠)</option>
               <option value="openrouter">OpenRouter(無料モデル)</option>
             </select>
-            <div className="text-xs text-muted mt-1">管理画面のAI設定で使用量が閾値を超えた場合、または管理者が手動切替した場合は自動的に別プロバイダへ切り替わります。</div>
           </div>
         </div>
       )}
@@ -742,11 +776,20 @@ function RolesTab({ server, onSaved, isOwner, canManage, myTopPosition, myRoles 
 
   return (
     <div className="space-y-3">
-      <div className="text-xs text-muted">上にあるロールほど権限の順位が上位です(上位ロールが下位ロールを管理できます)。</div>
       {canManage && (
         <button className="btn-ghost border border-app text-sm flex items-center gap-1" onClick={() => setCreating(true)}>
           <Plus size={14} /> ロールを作成
         </button>
+      )}
+      {roles?.length > 0 && (
+        <div className="flex flex-wrap gap-1.5 rounded-xl border border-app bg-tertiary/30 px-3 py-2.5">
+          {roles.map((r: any) => (
+            <span key={r.id} className="inline-flex items-center gap-1.5 rounded-full bg-tertiary/60 px-2 py-1 text-xs font-medium">
+              <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${isGradientRole(r) ? "role-gradient-swatch" : ""}`} style={getRoleSwatchStyle(r) || { background: "#99AAB5" }} />
+              <span className={`truncate ${isGradientRole(r) ? "role-gradient-text" : ""}`} style={getRoleTextStyle(r)}>{r.name}</span>
+            </span>
+          ))}
+        </div>
       )}
       <div className="space-y-1.5">
         {roles?.length === 0 && <div className="text-sm text-muted">まだロールがありません</div>}
@@ -883,7 +926,6 @@ function RoleEditor({ serverId, role, isOwner, myRoles, onCancel, onSaved }: { s
             </span>
             <RoleIcon role={{ icon, name }} size={16} />
           </span>
-          <div className="text-xs text-muted mt-1">ロール名・メンバー一覧・メッセージ送信者名に反映されます。</div>
         </div>
       </div>
       <div>
@@ -933,8 +975,25 @@ function MembersTab({ server, allMembers, onSaved }: { server: any; allMembers?:
   const myTopPosition = isOwner ? Infinity : topRolePosition(myRoles);
   const canKick = isOwner || hasServerPermission("KICK_MEMBERS", { isOwner: false, roles: myRoles });
   const canBan = isOwner || hasServerPermission("BAN_MEMBERS", { isOwner: false, roles: myRoles });
+  const canTimeout = isOwner || hasServerPermission("TIMEOUT_MEMBERS", { isOwner: false, roles: myRoles });
   const [banTarget, setBanTarget] = useState<any | null>(null);
   const [kickTarget, setKickTarget] = useState<any | null>(null);
+  // 第3波 3-3: キック/BAN/タイムアウトは行末の … ボタンまたは右クリックで開く
+  // メニューに移した (直接ボタンは廃止)。メニューの位置はクリック位置を
+  // ビューポート内に収まるようクランプする。
+  const [menuTarget, setMenuTarget] = useState<any | null>(null);
+  const [menuPos, setMenuPos] = useState<{ x: number; y: number } | null>(null);
+  const [timeoutSubOpen, setTimeoutSubOpen] = useState(false);
+  const closeMenu = () => { setMenuTarget(null); setMenuPos(null); setTimeoutSubOpen(false); };
+  const openMenu = (m: any, x: number, y: number) => {
+    setMenuTarget(m);
+    setTimeoutSubOpen(false);
+    setMenuPos({
+      x: Math.max(8, Math.min(x, window.innerWidth - 216)),
+      y: Math.max(8, Math.min(y, window.innerHeight - 240)),
+    });
+  };
+  const isTimedOut = (m: any) => !!m.timeoutUntil && new Date(m.timeoutUntil).getTime() > Date.now();
 
   const kick = async (memberId: string) => {
     setKickTarget(null);
@@ -946,6 +1005,41 @@ function MembersTab({ server, allMembers, onSaved }: { server: any; allMembers?:
     }
   };
 
+  // タイムアウトはチャンネル画面の MemberRow / ServerProfileCard と同じ API・同じ時間区分
+  // (PATCH /api/servers/:id/members/:memberId/timeout { minutes }、解除は DELETE)。
+  // このタブには従来タイムアウト入口が無かったため、メニュー化にあわせて新規追加する。
+  const timeoutMember = async (memberId: string, minutes: number) => {
+    closeMenu();
+    try {
+      const res = await fetch(`/api/servers/${server.id}/members/${memberId}/timeout`, {
+        method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ minutes }),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: (data as any)?.error || "タイムアウトに失敗しました。", kind: "discord" } }));
+        return;
+      }
+      mutatePaged(); onSaved?.();
+    } catch {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "タイムアウトに失敗しました。", kind: "discord" } }));
+    }
+  };
+
+  const clearTimeoutMember = async (memberId: string) => {
+    closeMenu();
+    try {
+      const res = await fetch(`/api/servers/${server.id}/members/${memberId}/timeout`, { method: "DELETE" });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: (data as any)?.error || "タイムアウトの解除に失敗しました。", kind: "discord" } }));
+        return;
+      }
+      mutatePaged(); onSaved?.();
+    } catch {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "タイムアウトの解除に失敗しました。", kind: "discord" } }));
+    }
+  };
+
   return (
     <div className="space-y-3">
       <div className="text-xs text-muted">メンバー {tabMembers.length} / {membersTotal}人</div>
@@ -953,21 +1047,54 @@ function MembersTab({ server, allMembers, onSaved }: { server: any; allMembers?:
         {tabMembers?.map((m: any) => {
           const targetTop = topRolePosition(m.roles || []);
           const canActOnTarget = m.userId !== server.ownerId && targetTop < myTopPosition;
+          // C-E7: 行にロールと参加日を追加する。@everyone は全員に付く基本ロールのため表示対象から外す。
+          const displayRoles = (m.roles || []).filter((r: any) => !r.isEveryone);
+          const topRole = displayRoles.reduce((top: any, r: any) => (!top || r.position > top.position ? r : top), null);
+          const joined = m.joinedAt ? new Date(m.joinedAt) : null;
+          const joinedLabel = joined && !isNaN(joined.getTime()) ? joined.toLocaleDateString("ja-JP") : "";
           return (
-            <div key={m.id} className="flex items-center justify-between gap-2 p-1.5 rounded hover:bg-tertiary/40">
+            <div
+              key={m.id}
+              className="flex items-center justify-between gap-2 p-1.5 rounded hover:bg-tertiary/40"
+              onContextMenu={(e) => {
+                // 権限のある人だけ右クリックメニューを開く (P1-8 の判定は維持)。
+                if (!canActOnTarget || !(canKick || canBan || canTimeout)) return;
+                e.preventDefault();
+                openMenu(m, e.clientX, e.clientY);
+              }}
+            >
               <div className="flex items-center gap-2 min-w-0">
-                <Avatar src={m.user.avatarUrl} name={m.user.displayName} size={28} />
-                <span className="truncate text-sm">{m.user.displayName}</span>
-              </div>
-              {canActOnTarget && (
-                <div className="flex items-center gap-2 shrink-0">
-                  {canKick && (
-                    <button onClick={() => setKickTarget(m)} className="text-xs text-muted hover:text-yellow-400">キック</button>
-                  )}
-                  {canBan && (
-                    <button onClick={() => setBanTarget(m)} className="text-xs text-muted hover:text-red-400 flex items-center gap-1"><Ban size={12} /> BAN</button>
+                <Avatar src={m.user.avatarUrl} name={m.user.displayName} size={32} />
+                <div className="min-w-0">
+                  <span className="block truncate text-sm">{m.user.displayName}</span>
+                  {(topRole || joinedLabel) && (
+                    <span className="flex items-center gap-2 text-xs text-muted truncate min-w-0">
+                      {topRole && (
+                        <span className="inline-flex items-center gap-1 min-w-0">
+                          <span className={`w-2 h-2 rounded-full shrink-0 ${isGradientRole(topRole) ? "role-gradient-swatch" : ""}`} style={getRoleSwatchStyle(topRole) || { background: "#99AAB5" }} />
+                          <span className={`truncate ${isGradientRole(topRole) ? "role-gradient-text" : ""}`} style={getRoleTextStyle(topRole)}>{topRole.name}</span>
+                        </span>
+                      )}
+                      {joinedLabel && <span className="shrink-0">参加 {joinedLabel}</span>}
+                    </span>
                   )}
                 </div>
+              </div>
+              {/* 第3波 3-3: 直接のキック/BANボタンは廃止し、… ボタンに集約。
+                  タップでも右クリックと同じメニューを開く (タッチ端末対応)。 */}
+              {canActOnTarget && (canKick || canBan || canTimeout) && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    const r = e.currentTarget.getBoundingClientRect();
+                    openMenu(m, r.right - 200, r.bottom + 4);
+                  }}
+                  className="p-1.5 rounded-md text-muted hover:bg-tertiary hover:text-primary shrink-0"
+                  aria-label={`${m.user.displayName} さんの操作メニュー`}
+                  aria-haspopup="menu"
+                >
+                  <MoreHorizontal size={16} />
+                </button>
               )}
             </div>
           );
@@ -978,6 +1105,75 @@ function MembersTab({ server, allMembers, onSaved }: { server: any; allMembers?:
         <button type="button" className="btn-ghost w-full text-sm" onClick={() => setMembersLimit((v) => v + 50)}>
           もっと見る（残り{membersTotal - tabMembers.length}人）
         </button>
+      )}
+
+      {/* 第3波 3-3: メンバー操作メニュー (右クリック / … ボタン共通)。
+          キック・BAN は既存の確認モーダルへ渡すだけで、確認・API呼び出しは不変。
+          タイムアウトはチャンネル画面と同じ API・時間区分。権限のない項目は出さない。 */}
+      {menuTarget && menuPos && (
+        <>
+          <div
+            className="fixed inset-0 z-[65]"
+            onClick={closeMenu}
+            onContextMenu={(e) => { e.preventDefault(); closeMenu(); }}
+          />
+          <div role="menu" className="fixed z-[66] w-52 rounded-lg border border-app bg-secondary shadow-xl py-1" style={{ left: menuPos.x, top: menuPos.y }}>
+            {canTimeout && !isTimedOut(menuTarget) && (
+              <div>
+                <button
+                  type="button"
+                  onClick={() => setTimeoutSubOpen((v) => !v)}
+                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded hover:bg-tertiary text-amber-400 text-sm"
+                  aria-expanded={timeoutSubOpen}
+                >
+                  <Clock size={14} /> タイムアウト
+                  <span className="ml-auto text-xs">{timeoutSubOpen ? "▾" : "▸"}</span>
+                </button>
+                {timeoutSubOpen && (
+                  <div className="pl-6 pb-1 flex flex-col">
+                    {[["10分", 10], ["1時間", 60], ["1日", 60 * 24], ["1週間", 60 * 24 * 7]].map(([label, minutes]) => (
+                      <button
+                        key={label as string}
+                        type="button"
+                        onClick={() => timeoutMember(menuTarget.id, minutes as number)}
+                        className="text-left px-2.5 py-1 rounded hover:bg-tertiary text-xs text-muted hover:text-primary"
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+            {canTimeout && isTimedOut(menuTarget) && (
+              <button
+                type="button"
+                onClick={() => clearTimeoutMember(menuTarget.id)}
+                className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded hover:bg-tertiary text-amber-400 text-sm"
+              >
+                <Clock size={14} /> タイムアウトを解除
+              </button>
+            )}
+            {canKick && (
+              <button
+                type="button"
+                onClick={() => { const t = menuTarget; closeMenu(); setKickTarget(t); }}
+                className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded hover:bg-tertiary text-red-400 text-sm"
+              >
+                <UserMinus size={14} /> キック
+              </button>
+            )}
+            {canBan && (
+              <button
+                type="button"
+                onClick={() => { const t = menuTarget; closeMenu(); setBanTarget(t); }}
+                className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded hover:bg-tertiary text-red-400 text-sm"
+              >
+                <Ban size={14} /> BAN
+              </button>
+            )}
+          </div>
+        </>
       )}
 
       {/* P1-8: キックの確認も confirm() ではなく確認モーダルで行う */}
@@ -1051,7 +1247,7 @@ function BansTab({ server, allMembers }: { server: any; allMembers?: any[] }) {
 function SimpleConfirmModal({ title, message, confirmLabel = "実行", onConfirm, onCancel }: { title: string; message?: string; confirmLabel?: string; onConfirm: () => void; onCancel: () => void }) {
   return (
     <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-[60]" onClick={onCancel}>
-      <div className="card w-80" onClick={(e) => e.stopPropagation()}>
+      <div className="card w-80 max-w-[calc(100vw-2rem)]" onClick={(e) => e.stopPropagation()}>
         <h4 className="font-bold mb-2">{title}</h4>
         {message && <p className="text-xs text-muted mb-2">{message}</p>}
         <div className="flex gap-2 justify-end">
@@ -1067,7 +1263,7 @@ function BanConfirmModal({ member, onCancel, onConfirm }: { member: any; onCance
   const [reason, setReason] = useState("");
   return (
     <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-[60]" onClick={onCancel}>
-      <div className="card w-80" onClick={(e) => e.stopPropagation()}>
+      <div className="card w-80 max-w-[calc(100vw-2rem)]" onClick={(e) => e.stopPropagation()}>
         <h4 className="font-bold mb-2">{member.user.displayName} さんをBANしますか?</h4>
         <p className="text-xs text-muted mb-2">再参加・招待リンクの利用ができなくなります。</p>
         <input className="input mb-3" placeholder="理由(任意)" value={reason} onChange={(e) => setReason(e.target.value)} maxLength={200} />
@@ -1107,8 +1303,8 @@ function MemberRoleAssign({ server, roles, canManage, myTopPosition, onChanged }
         const memberRoleIds = new Set((m.roles || []).map((r: any) => r.id));
         return (
           <div key={m.id} className="flex items-center justify-between gap-2 text-sm">
-            <span className="truncate">{m.user.displayName}</span>
-            <div className="flex gap-1 flex-wrap justify-end">
+            <span className="truncate min-w-0">{m.user.displayName}</span>
+            <div className="flex gap-1 flex-wrap justify-end min-w-0">
               {roles.map((r) => {
                 const has = memberRoleIds.has(r.id);
                 const canToggle = canManage && r.position < myTopPosition;

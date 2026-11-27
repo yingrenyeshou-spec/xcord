@@ -67,15 +67,10 @@ export default function DMListPage() {
       notifyFailed();
     }
   };
+  // 検索欄は既存の会話の絞り込み専用 (D-U4)。新規DMのユーザー検索は
+  // 「＋ 新規DM」ボタンから開く NewDmModal が担う。
   const [q, setQ] = useState("");
-  // 入力のたびに /api/users/search を叩かないよう、300ms デバウンスした
-  // クエリを SWR のキーにする (右レールと同じ方式)。
-  const [debouncedQ, setDebouncedQ] = useState("");
-  useEffect(() => {
-    const t = window.setTimeout(() => setDebouncedQ(q), 300);
-    return () => window.clearTimeout(t);
-  }, [q]);
-  const { data: users, error: usersError } = useSWR(debouncedQ ? `/api/users/search?q=${encodeURIComponent(debouncedQ)}` : null, fetcher);
+  const [showNewDm, setShowNewDm] = useState(false);
   const [showNewGroup, setShowNewGroup] = useState(false);
   const [pinBusy, setPinBusy] = useState<string | null>(null);
 
@@ -144,7 +139,6 @@ export default function DMListPage() {
       return groupName.toLowerCase().includes(needle);
     });
   }, [items, q]);
-  const usersList: any[] = Array.isArray(users) ? users : [];
 
   const togglePin = async (kind: "dm" | "group", id: string) => {
     if (pinBusy) return;
@@ -315,7 +309,8 @@ export default function DMListPage() {
             <Search size={16} className="text-muted shrink-0" />
             <input
               className="discord-dm-search"
-              placeholder="会話を検索または新規DM"
+              placeholder="会話を検索"
+              aria-label="会話を検索"
               value={q}
               onChange={(e) => setQ(e.target.value)}
             />
@@ -323,28 +318,12 @@ export default function DMListPage() {
               <Plus size={16} />
             </button>
           </div>
-          {debouncedQ && (
-            <div className="discord-dm-search-results">
-              {usersList.map((u: any) => (
-                <Link key={u.id} href={`/dm/${u.id}`} className="discord-dm-search-user">
-                  <Avatar src={u.avatarUrl} name={u.displayName} size={34} />
-                  <div className="min-w-0">
-                    <div className="font-semibold truncate">{u.displayName}</div>
-                    <div className="text-xs text-muted truncate">@{u.username}</div>
-                  </div>
-                </Link>
-              ))}
-              {/* 2026-11-23 2141 #6: 0 件・429 時も無言にしない。users が
-                  undefined の間は読み込み中のため何も出さない。 */}
-              {usersError?.status === 429 ? (
-                <div className="px-3 py-2 text-sm text-muted">検索が多すぎます。少し待ってください</div>
-              ) : usersError ? (
-                <div className="px-3 py-2 text-sm text-muted">検索に失敗しました</div>
-              ) : users !== undefined && usersList.length === 0 && filteredItems.length === 0 ? (
-                <div className="px-3 py-2 text-sm text-muted">「{debouncedQ}」に一致する会話・ユーザーが見つかりませんでした</div>
-              ) : null}
-            </div>
-          )}
+          <button
+            onClick={() => setShowNewDm(true)}
+            className="mt-2 flex w-full items-center justify-center gap-1.5 rounded-lg border border-app px-3 py-2 text-sm font-bold hover:bg-tertiary"
+          >
+            <Plus size={16} /> 新規DM
+          </button>
         </div>
 
         <NotesBar />
@@ -489,24 +468,10 @@ export default function DMListPage() {
       </aside>
 
       <div className="flex-1 min-w-0 flex items-center justify-center overflow-y-auto discord-dm-stage">
-        <div className="discord-dm-empty-card">
-          <h1 className="discord-dm-empty-title">友達やサーバーメンバーとすぐ会話</h1>
-          <p className="discord-dm-empty-copy">
-            左の一覧から既存のDMを開くか、上の検索から新しい会話を始められます。グループDM、画像送信、返信、既読、通話、不在着信の記録が利用可能です。
-          </p>
-          <div className="discord-dm-empty-grid">
-            <div className="discord-dm-feature-card">
-              <div className="discord-dm-feature-title">DM</div>
-              <div className="discord-dm-feature-copy">返信・編集・削除・リアクション・既読を利用できます。</div>
-            </div>
-            <div className="discord-dm-feature-card">
-              <div className="discord-dm-feature-title">グループDM</div>
-              <div className="discord-dm-feature-copy">右上の＋から複数人DMを即作成。通話履歴と不在着信もこの画面で確認できます。</div>
-            </div>
-          </div>
-        </div>
+        <h1 className="discord-dm-empty-title">会話を選択してください</h1>
       </div>
 
+      {showNewDm && <NewDmModal onClose={() => setShowNewDm(false)} />}
       {showNewGroup && <NewGroupModal onClose={() => setShowNewGroup(false)} onCreated={() => mutateGroups()} />}
 
       {menu && menuItem && (
@@ -553,6 +518,62 @@ export default function DMListPage() {
           </div>
         </>
       )}
+    </div>
+  );
+}
+
+/** 新規DMの作成モーダル (D-U4)。ユーザー検索は従来の検索欄と同じ
+ * /api/users/search を使う (300ms デバウンス)。ユーザーを選ぶと
+ * /dm/<id> へ行き、そこで会話が開く (従来の検索結果リンクと同じ遷移)。 */
+function NewDmModal({ onClose }: { onClose: () => void }) {
+  const [q, setQ] = useState("");
+  const [debouncedQ, setDebouncedQ] = useState("");
+  useEffect(() => {
+    const t = window.setTimeout(() => setDebouncedQ(q), 300);
+    return () => window.clearTimeout(t);
+  }, [q]);
+  const { data: users, error: usersError } = useSWR(debouncedQ ? `/api/users/search?q=${encodeURIComponent(debouncedQ)}` : null, fetcher);
+  const usersList: any[] = Array.isArray(users) ? users : [];
+
+  return (
+    <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50" onClick={onClose}>
+      <div className="card w-[420px] max-w-[92vw]" onClick={(e) => e.stopPropagation()}>
+        <div className="flex items-center justify-between mb-3">
+          <h3 className="font-bold text-lg">新規DM</h3>
+          <button onClick={onClose} className="text-muted hover:text-primary" aria-label="閉じる"><X size={18} /></button>
+        </div>
+        <div className="relative">
+          <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted" />
+          <input
+            className="input pl-9 w-full"
+            placeholder="ユーザーを検索"
+            aria-label="DMするユーザーを検索"
+            value={q}
+            onChange={(e) => setQ(e.target.value)}
+            autoFocus
+          />
+        </div>
+        {debouncedQ && (
+          <div className="space-y-1 max-h-64 overflow-y-auto mt-2">
+            {usersList.map((u: any) => (
+              <Link key={u.id} href={`/dm/${u.id}`} className="flex items-center gap-2 p-2 rounded hover:bg-tertiary">
+                <Avatar src={u.avatarUrl} name={u.displayName} size={34} />
+                <div className="min-w-0">
+                  <div className="font-semibold truncate">{u.displayName}</div>
+                  <div className="text-xs text-muted truncate">@{u.username}</div>
+                </div>
+              </Link>
+            ))}
+            {usersError?.status === 429 ? (
+              <div className="px-3 py-2 text-sm text-muted">検索が多すぎます。少し待ってください</div>
+            ) : usersError ? (
+              <div className="px-3 py-2 text-sm text-muted">検索に失敗しました</div>
+            ) : users !== undefined && usersList.length === 0 ? (
+              <div className="px-3 py-2 text-sm text-muted">「{debouncedQ}」に一致するユーザーが見つかりませんでした</div>
+            ) : null}
+          </div>
+        )}
+      </div>
     </div>
   );
 }

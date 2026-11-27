@@ -65,7 +65,50 @@ export interface FortniteFaceOptions {
   withHair?: boolean;
   /** 頭の一辺。既定 0.55。ロビーのプレビュー頭（0.42）では 0.42 を渡す。 */
   headSize?: number;
+  /** 顔の個性（目の形・眉・口・髪型・色）。未指定なら既定の顔。 */
+  params?: FortniteFaceParams;
 }
+
+/** 目の形。round＝丸目（既定）／sharp＝切れ長／dot＝点目。 */
+export type FortniteFaceEyeShape = "round" | "sharp" | "dot";
+/** 眉の形。straight＝横棒（既定）／angled＝への字／arched＝アーチ／thick＝太眉。 */
+export type FortniteFaceBrowStyle = "straight" | "angled" | "arched" | "thick";
+/** 口の形。smile＝笑い口（既定）／flat＝真一文字／open＝開いた口／grin＝歯を見せた笑い。 */
+export type FortniteFaceMouthStyle = "smile" | "flat" | "open" | "grin";
+/** 髪型。cap＝キャップ（既定）／long＝ロング（後ろ髪が長い）／spiky＝ツンツン／none＝髪なし。 */
+export type FortniteFaceHairStyle = "cap" | "long" | "spiky" | "none";
+
+/** スキンごとの顔の個性（B-A2。fortniteCosmetics.ts は編集禁止のためここに持つ）。 */
+export interface FortniteFaceParams {
+  eyeShape?: FortniteFaceEyeShape;
+  browStyle?: FortniteFaceBrowStyle;
+  mouthStyle?: FortniteFaceMouthStyle;
+  hairStyle?: FortniteFaceHairStyle;
+  hairColor?: number | string;
+  eyeColor?: number | string;
+  mouthColor?: number | string;
+  browColor?: number | string;
+  /** ほっぺを付けるか。既定 true。 */
+  blush?: boolean;
+}
+
+/** 既定の顔パラメータ（B-A2 以前の固定顔と同一）。 */
+export const DEFAULT_FACE_PARAMS: Required<Omit<FortniteFaceParams, "hairColor" | "eyeColor" | "mouthColor" | "browColor">> & {
+  hairColor: number;
+  eyeColor: number;
+  mouthColor: number;
+  browColor: number;
+} = {
+  eyeShape: "round",
+  browStyle: "straight",
+  mouthStyle: "smile",
+  hairStyle: "cap",
+  hairColor: FORTNITE_FACE_COLORS.hair,
+  eyeColor: FORTNITE_FACE_COLORS.pupil,
+  mouthColor: FORTNITE_FACE_COLORS.mouth,
+  browColor: FORTNITE_FACE_COLORS.brow,
+  blush: true,
+};
 
 type FacePartRole =
   | "hair"
@@ -115,6 +158,145 @@ export const FORTNITE_FACE_PARTS: FacePartSpec[] = [
   { name: "blushR", role: "blush", size: [0.07, 0.045, 0.015], pos: [0.205, -0.06, 0.283] },
 ];
 
+/** 文字列の決定的ハッシュ（ボットの顔・肌色振り分け用。FortniteGame.tsx の hashStr と同じ流儀）。 */
+export function fortniteFaceHash(str: string): number {
+  let h = 0;
+  for (let i = 0; i < str.length; i++) {
+    h = (h * 31 + str.charCodeAt(i)) | 0;
+  }
+  return Math.abs(h);
+}
+
+/**
+ * スキンID→顔パラメータの対応表（B-A2。24スキン全員分）。
+ * fortniteCosmetics.ts は別班が編集中のため FortniteSkin 型には触れず、
+ * ここで id だけを鍵にする。髪色はスキンのテーマ色に寄せ、目・眉・口・
+ * 髪型を組み合わせて 24 通りの顔にする（同一パターンの使い回しなし）。
+ * 未知の id は DEFAULT_FACE_PARAMS になる。
+ */
+export const SKIN_FACE_PARAMS: Record<string, FortniteFaceParams> = {
+  default: { eyeShape: "round", browStyle: "straight", mouthStyle: "smile", hairStyle: "cap", hairColor: 0x2b2118 },
+  ranger: { eyeShape: "sharp", browStyle: "angled", mouthStyle: "flat", hairStyle: "cap", hairColor: 0x1b3a24 },
+  striker: { eyeShape: "sharp", browStyle: "angled", mouthStyle: "grin", hairStyle: "spiky", hairColor: 0xb03a2e },
+  pop: { eyeShape: "round", browStyle: "arched", mouthStyle: "smile", hairStyle: "cap", hairColor: 0xec407a },
+  snow: { eyeShape: "round", browStyle: "straight", mouthStyle: "smile", hairStyle: "long", hairColor: 0xeceff1 },
+  shadow: { eyeShape: "sharp", browStyle: "angled", mouthStyle: "flat", hairStyle: "long", hairColor: 0x6a1b9a },
+  midnight: { eyeShape: "dot", browStyle: "straight", mouthStyle: "flat", hairStyle: "cap", hairColor: 0x111111 },
+  legend: { eyeShape: "round", browStyle: "arched", mouthStyle: "grin", hairStyle: "spiky", hairColor: 0xd9a441 },
+  surfer: { eyeShape: "round", browStyle: "straight", mouthStyle: "smile", hairStyle: "cap", hairColor: 0xd9a441 },
+  sunset: { eyeShape: "round", browStyle: "arched", mouthStyle: "smile", hairStyle: "long", hairColor: 0xe64a19 },
+  pixel: { eyeShape: "dot", browStyle: "straight", mouthStyle: "flat", hairStyle: "cap", hairColor: 0x2f6fd0 },
+  ember: { eyeShape: "sharp", browStyle: "angled", mouthStyle: "grin", hairStyle: "spiky", hairColor: 0xe64a19 },
+  volt: { eyeShape: "sharp", browStyle: "straight", mouthStyle: "grin", hairStyle: "spiky", hairColor: 0xfdd835 },
+  ninja: { eyeShape: "dot", browStyle: "angled", mouthStyle: "flat", hairStyle: "none", hairColor: 0x111111 },
+  aurora: { eyeShape: "round", browStyle: "arched", mouthStyle: "smile", hairStyle: "long", hairColor: 0x00897b },
+  galaxy: { eyeShape: "round", browStyle: "arched", mouthStyle: "smile", hairStyle: "long", hairColor: 0x7c4dff },
+  "coral-pop": { eyeShape: "round", browStyle: "arched", mouthStyle: "grin", hairStyle: "cap", hairColor: 0xff7043 },
+  "frost-ranger": { eyeShape: "sharp", browStyle: "straight", mouthStyle: "flat", hairStyle: "cap", hairColor: 0xb3e5fc },
+  "golden-volt": { eyeShape: "sharp", browStyle: "arched", mouthStyle: "grin", hairStyle: "spiky", hairColor: 0xffd54f },
+  "shadow-pixel": { eyeShape: "dot", browStyle: "angled", mouthStyle: "flat", hairStyle: "cap", hairColor: 0x1a237e },
+  "mint-surfer": { eyeShape: "round", browStyle: "straight", mouthStyle: "smile", hairStyle: "cap", hairColor: 0x80cbc4 },
+  "crimson-aurora": { eyeShape: "sharp", browStyle: "angled", mouthStyle: "grin", hairStyle: "long", hairColor: 0xc62828 },
+  "midnight-galaxy": { eyeShape: "dot", browStyle: "straight", mouthStyle: "smile", hairStyle: "long", hairColor: 0x4527a0 },
+  "sunset-ember": { eyeShape: "round", browStyle: "arched", mouthStyle: "grin", hairStyle: "long", hairColor: 0xff7043 },
+};
+
+/** スキンIDから顔パラメータを返す。未知の id は既定の顔。 */
+export function faceParamsForSkin(skinId: string): FortniteFaceParams {
+  return SKIN_FACE_PARAMS[skinId] ?? DEFAULT_FACE_PARAMS;
+}
+
+/** ボットの肌色カタログ（B-A3。スキンカタログの3色と同じ）。 */
+export const BOT_SKIN_COLORS = ["#f2c89b", "#e8b98a", "#d9a06b"] as const;
+
+/** ボット id のハッシュで決定的に肌色を選ぶ（B-A3）。 */
+export function botSkinColor(botId: string): string {
+  return BOT_SKIN_COLORS[fortniteFaceHash(botId) % BOT_SKIN_COLORS.length];
+}
+
+/** ボットの顔に使うスキンIDのパターン（B-A3。対応表のうち8パターンを循環）。 */
+export const BOT_FACE_PATTERN_IDS = [
+  "default",
+  "striker",
+  "pop",
+  "snow",
+  "shadow",
+  "legend",
+  "pixel",
+  "galaxy",
+] as const;
+
+/** ボット id のハッシュで決定的に顔パターンを選ぶ（B-A3。肌色とは別のハッシュ）。 */
+export function faceParamsForBot(botId: string): FortniteFaceParams {
+  const id = BOT_FACE_PATTERN_IDS[fortniteFaceHash(`${botId}:face`) % BOT_FACE_PATTERN_IDS.length];
+  return SKIN_FACE_PARAMS[id] ?? DEFAULT_FACE_PARAMS;
+}
+
+/**
+ * 顔パラメータを FORTNITE_FACE_PARTS の仕様一覧に反映する（B-A2）。
+ * 元の配列は変更せず、パラメータ分の差し替えをしたコピーを返す。
+ * - 目：sharp＝細く切れ長、dot＝小さな点目、round＝既定の丸目。
+ * - 眉：angled＝への字（内側を下げる回転）、arched＝細いアーチ、thick＝太眉。
+ * - 口：flat＝真一文字（笑い口角なし）、open＝開いた口（縦長）、grin＝広い笑い口。
+ * - 髪：long＝後ろ髪を長く、spiky＝キャップを高く、none＝髪なし。
+ */
+export function facePartsForParams(params?: FortniteFaceParams): FacePartSpec[] {
+  const p: FortniteFaceParams = { ...DEFAULT_FACE_PARAMS, ...(params ?? {}) };
+  const out: FacePartSpec[] = FORTNITE_FACE_PARTS.map((spec) => ({ ...spec }));
+  const byName = new Map(out.map((spec) => [spec.name, spec]));
+  const set = (name: string, patch: Partial<FacePartSpec>): void => {
+    const spec = byName.get(name);
+    if (spec) Object.assign(spec, patch);
+  };
+  if (p.eyeShape === "sharp") {
+    set("eyeWhiteL", { size: [0.12, 0.09, 0.02] });
+    set("eyeWhiteR", { size: [0.12, 0.09, 0.02] });
+    set("pupilL", { size: [0.05, 0.05, 0.02] });
+    set("pupilR", { size: [0.05, 0.05, 0.02] });
+  } else if (p.eyeShape === "dot") {
+    set("eyeWhiteL", { size: [0.07, 0.07, 0.02] });
+    set("eyeWhiteR", { size: [0.07, 0.07, 0.02] });
+    set("pupilL", { size: [0.04, 0.04, 0.02] });
+    set("pupilR", { size: [0.04, 0.04, 0.02] });
+  }
+  if (p.browStyle === "angled") {
+    set("browL", { rotZ: -0.35 });
+    set("browR", { rotZ: 0.35 });
+  } else if (p.browStyle === "arched") {
+    set("browL", { size: [0.13, 0.025, 0.02], rotZ: 0.15 });
+    set("browR", { size: [0.13, 0.025, 0.02], rotZ: -0.15 });
+  } else if (p.browStyle === "thick") {
+    set("browL", { size: [0.13, 0.055, 0.02] });
+    set("browR", { size: [0.13, 0.055, 0.02] });
+  }
+  // flat / open の口は笑い口角を出さない（除去は最後の filter でまとめて行う）。
+  let dropSmileCorners = false;
+  if (p.mouthStyle === "flat") {
+    set("mouth", { size: [0.15, 0.03, 0.02], pos: [0, -0.14, 0.285] });
+    dropSmileCorners = true;
+  }
+  if (p.mouthStyle === "open") {
+    set("mouth", { size: [0.1, 0.09, 0.02], pos: [0, -0.15, 0.285] });
+    dropSmileCorners = true;
+  }
+  if (p.mouthStyle === "grin") {
+    set("mouth", { size: [0.22, 0.045, 0.02] });
+    set("smileL", { size: [0.06, 0.06, 0.02], pos: [-0.135, -0.12, 0.285] });
+    set("smileR", { size: [0.06, 0.06, 0.02], pos: [0.135, -0.12, 0.285] });
+  }
+  if (p.hairStyle === "long") {
+    set("hairBack", { size: [0.59, 0.52, 0.05], pos: [0, -0.03, -0.265] });
+  } else if (p.hairStyle === "spiky") {
+    set("hairCap", { size: [0.59, 0.21, 0.59], pos: [0, 0.26, -0.01] });
+  }
+  return out.filter((spec) => {
+    if (dropSmileCorners && (spec.name === "smileL" || spec.name === "smileR")) return false;
+    if (p.hairStyle === "none" && spec.role === "hair") return false;
+    if (p.blush === false && spec.role === "blush") return false;
+    return true;
+  });
+}
+
 /** WCAG 2.x の相対輝度（0〜1）。hex は 0xRRGGBB。 */
 export function faceLuminance(hex: number): number {
   const channel = (c: number): number => {
@@ -146,11 +328,13 @@ export function buildFortniteFace(
 ): Three.Group {
   const headSize = options.headSize ?? FORTNITE_FACE_HEAD_SIZE;
   const scale = headSize / FORTNITE_FACE_HEAD_SIZE;
-  const withHair = options.withHair ?? true;
-  const hairColor = options.hairColor ?? FORTNITE_FACE_COLORS.hair;
-  const eyeColor = options.eyeColor ?? FORTNITE_FACE_COLORS.pupil;
-  const mouthColor = options.mouthColor ?? FORTNITE_FACE_COLORS.mouth;
-  const browColor = options.browColor ?? FORTNITE_FACE_COLORS.brow;
+  const params = options.params ?? {};
+  // hairStyle "none" は髪なし。withHair: false と同じ扱い。
+  const withHair = (options.withHair ?? true) && params.hairStyle !== "none";
+  const hairColor = options.hairColor ?? params.hairColor ?? FORTNITE_FACE_COLORS.hair;
+  const eyeColor = options.eyeColor ?? params.eyeColor ?? FORTNITE_FACE_COLORS.pupil;
+  const mouthColor = options.mouthColor ?? params.mouthColor ?? FORTNITE_FACE_COLORS.mouth;
+  const browColor = options.browColor ?? params.browColor ?? FORTNITE_FACE_COLORS.brow;
   // 鼻は肌色を 0.8 倍に暗くした色（肌色が変わっても追従する）。
   const noseColor = new THREE.Color(options.skinColor).multiplyScalar(0.8).getHex();
 
@@ -175,7 +359,7 @@ export function buildFortniteFace(
 
   const face = new THREE.Group();
   face.name = "fortniteFace";
-  for (const spec of FORTNITE_FACE_PARTS) {
+  for (const spec of facePartsForParams(options.params)) {
     if (spec.role === "hair" && !withHair) continue;
     const mesh = new THREE.Mesh(
       new THREE.BoxGeometry(spec.size[0] * scale, spec.size[1] * scale, spec.size[2] * scale),

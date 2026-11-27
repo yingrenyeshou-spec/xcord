@@ -75,8 +75,27 @@ function hasWeapon(bot: FighterState): boolean {
   return bot.slots.some((s) => s !== null);
 }
 
-function hasAnyHeal(bot: FighterState): boolean {
-  return Object.values(bot.heals).some((n) => (n ?? 0) > 0);
+/**
+ * 回復に使えるアイテムがあるか（2302 #2・#4）。
+ * pickHealKind（fortniteEngine.ts）と同じ選択順（HP→シールド）で、
+ * 実際に使える種類があるときだけ true。アイテムはあるのに該当する
+ * ゲージが満タンで pickHealKind が null を返す場合に、useHeal を
+ * 立てて立ち止まるだけの空振りを防ぐ。
+ */
+function usableHealKind(bot: FighterState): boolean {
+  if (
+    bot.hp < 100 &&
+    ((bot.heals.medkit ?? 0) > 0 || (bot.heals.bandage ?? 0) > 0)
+  ) {
+    return true;
+  }
+  if (
+    bot.shield < 100 &&
+    ((bot.heals.shield ?? 0) > 0 || (bot.heals.minis ?? 0) > 0)
+  ) {
+    return true;
+  }
+  return false;
 }
 
 /**
@@ -182,6 +201,19 @@ interface BotMemory {
    * ボットも発射間隔が空いたらトリガーを離して引き直す必要がある。
    */
   lastTriggerAt: number;
+  /**
+   * 壁の立ち往生・迂回（2302 #1）。lastX/lastZ/lastPosAt/stuckSecs =
+   * 1秒ごとの進捗で「進めていない時間」を測る。detour = 迂回中の目標
+   * （ドア前・角）とその期限・到着半径。null = 迂回中でない。
+   * 到着半径は角だけ 1.2m に絞る（角の迂回点は角から 3m 外なので、
+   * 2.5m だと角を回る前に「到着」してドア迂回へ戻り、裏壁へ逆戻りする
+   * 無限ループになる。ドア前は 2.5m でよい）。
+   */
+  lastX: number;
+  lastZ: number;
+  lastPosAt: number;
+  stuckSecs: number;
+  detour: { x: number; z: number; until: number; arriveR: number } | null;
 }
 /** 2x1ボックス建築の1手順（0302 #6）。wall は yaw 方向の前方1セルに置く。 */
 type BoxStep = { piece: "wall" | "floor" | "roof"; yaw: number };
@@ -199,6 +231,11 @@ function memoryOf(bot: FighterState): BotMemory {
       boxQueue: null,
       boxStepTicks: 0,
       lastTriggerAt: -1000,
+      lastX: 0,
+      lastZ: 0,
+      lastPosAt: -1000,
+      stuckSecs: 0,
+      detour: null,
     };
     botMemory.set(bot, m);
   }
@@ -279,6 +316,19 @@ export const BOT_BOX_MIN_MATERIALS = 60;
 export const BOT_BOX_STEP_TIMEOUT_TICKS = 12;
 /** ダウン中のボットが敵から逃げ始める距離（0302 #7）。 */
 export const DOWNED_FLEE_DIST = 40;
+/**
+ * ダウン中の転がり（A-3・2026-11-27 Team A。Chapter 7 Season 1 以降）。
+ * 本家（Fortnite Wiki「Bots」）：ボットはダウン中に「後ろ向きに這い、
+ * プレイヤーや他のボットから転がって離れる」。
+ * トリガー：生きた敵が DOWNED_ROLL_TRIGGER_DIST 以内にいるときだけ
+ * 転がる（遠くの敵に転がる必要はない）。1回の転がりは
+ * DOWNED_ROLL_DURATION_SEC 秒、速度はエンジン側の DOWNED_ROLL_SPEED
+ * （6.5m/s・這いの約2.7倍）。次の転がりまでは
+ * DOWNED_ROLL_COOLDOWN_SEC 秒の間隔を空ける。
+ */
+export const DOWNED_ROLL_TRIGGER_DIST = 12;
+export const DOWNED_ROLL_DURATION_SEC = 0.7;
+export const DOWNED_ROLL_COOLDOWN_SEC = 4;
 
 /**
  * 2x1ボックス建築の手順（0302 #6）。
@@ -323,6 +373,18 @@ function boxStepDone(state: GameState, bot: FighterState, step: BoxStep): boolea
   return state.pieces.some(
     (p) => p.type === step.piece && p.gx === tx && p.gz === tz && p.level === tl,
   );
+}
+
+/**
+ * ボットが自分の建てたボックスの中にいるか（2302 #4）。
+ * boxStepDone を 6 手順すべてに流用し、床・4方向の壁・屋根が
+ * 全部そろっているときだけ true。箱の外に出れば false に戻る。
+ * 呼び出しは回復可否の判定時に限る（毎ティック全ボットでは走査
+ * しない。state.pieces の走査が最大 6 回だが、回復候補のボット・
+ * 敵が近いときに限られる）。
+ */
+function isInBox(state: GameState, bot: FighterState): boolean {
+  return boxSteps().every((step) => boxStepDone(state, bot, step));
 }
 
 /**
@@ -648,11 +710,257 @@ export function createBots(count: number, rng: () => number): FighterState[] {
  * フォールバックとして targetCenter が現在の円の内側になければ
  * 現在の中心を使う（初期値 (0,0) は中心と同一なので同じ結果になる）。
  */
+/**
+ * 直線 (ax,az)→(bx,bz) が建物の壁を横切るか。横切るなら迂回先を返す
+ * （2302 #1・ボット用。fortniteEngine.ts の resolveBuildingWallCollision
+ * と同じ幾何（建物ローカル座標・外形の矩形・ドア開口部）で見る。
+ * ボット側はエンジン import 禁止の契約（ファイル先頭）のため自前実装）。
+ * - 標的が建物の内側なら、その建物の最も近いドアの前（外側 1.5m）。
+ *   ただし進路が正面のドア開口部を通る場合は壁を横切らない（null）。
+ * - 標的が建物の外側なら、直線が入る側の角の外側（対角へ 3m）。
+ * - 始点・終点とも建物の内側なら壁は横切らない。
+ * - 屋根の上（feetY が屋根上面以上）のときは壁が遮らないため null。
+ * 壁の破壊はしない（本家ボットは壁をつるはしで壊して入ることもあるが、
+ * 建物の壁に耐久・破壊の仕組みが無く、今回の範囲では迂回で対応する）。
+ */
+function botWallDetourTarget(
+  state: GameState,
+  ax: number,
+  az: number,
+  bx: number,
+  bz: number,
+  feetY: number,
+  /** true のとき、標的が建物の中でもドアではなく角へ迂回する
+   * （ドアの正面軸上で壁に正対して滑れないときのフォールバック）。 */
+  cornerOnly = false,
+): { x: number; z: number; kind: "door" | "corner"; buildingIndex: number } | null {
+  let best: {
+    t: number;
+    detour: { x: number; z: number; kind: "door" | "corner"; buildingIndex: number };
+  } | null = null;
+  for (let bi = 0; bi < state.world.buildings.length; bi++) {
+    const b = state.world.buildings[bi];
+    const cos = Math.cos(b.rotY);
+    const sin = Math.sin(b.rotY);
+    const baseY = state.world.heightAt(b.x, b.z);
+    const topY = baseY + b.floors * 3.2;
+    if (feetY >= topY - 0.05) continue;
+    // 建物ローカル座標へ（回転の逆変換）。
+    const alx = (ax - b.x) * cos + (az - b.z) * sin;
+    const alz = -(ax - b.x) * sin + (az - b.z) * cos;
+    const blx = (bx - b.x) * cos + (bz - b.z) * sin;
+    const blz = -(bx - b.x) * sin + (bz - b.z) * cos;
+    const hw = b.w / 2;
+    const hd = b.d / 2;
+    const inside = (x: number, z: number): boolean =>
+      Math.abs(x) <= hw && Math.abs(z) <= hd;
+    const aIn = inside(alx, alz);
+    const bIn = inside(blx, blz);
+    if (aIn && bIn) continue;
+    // 線分と矩形の交わり（スラブ法）。入る t0・出る t1 を求める。
+    const ddx = blx - alx;
+    const ddz = blz - alz;
+    let t0 = 0;
+    let t1 = 1;
+    let ok = true;
+    for (const [o, d, lo, hi] of [
+      [alx, ddx, -hw, hw],
+      [alz, ddz, -hd, hd],
+    ] as const) {
+      if (Math.abs(d) < 1e-9) {
+        if (o < lo || o > hi) {
+          ok = false;
+          break;
+        }
+      } else {
+        let ta = (lo - o) / d;
+        let tb = (hi - o) / d;
+        if (ta > tb) {
+          const tmp = ta;
+          ta = tb;
+          tb = tmp;
+        }
+        if (ta > t0) t0 = ta;
+        if (tb < t1) t1 = tb;
+        if (t0 > t1) {
+          ok = false;
+          break;
+        }
+      }
+    }
+    if (!ok || t0 >= 1 || t1 <= 0) continue;
+    if (best && t0 >= best.t) continue;
+    // 正面のドア開口部を通る進路は壁を横切らない（ドアから入る・出る）。
+    // 入る点（t0）・出る点（t1）のうち、正面（lz = +hd）のものを見る。
+    const throughDoor = (t: number): boolean => {
+      const ex = alx + ddx * t;
+      const ez = alz + ddz * t;
+      if (ez < hd - 1e-6) return false;
+      for (const d of state.doors) {
+        if (d.buildingIndex !== bi) continue;
+        const doorDx = (d.x - b.x) * cos + (d.z - b.z) * sin;
+        if (Math.abs(ex - doorDx) <= d.width / 2) return true;
+      }
+      return false;
+    };
+    if (!aIn && bIn && throughDoor(t0)) continue;
+    if (aIn && !bIn && throughDoor(t1)) continue;
+    // 入る点（ローカル）に最も近い角。外側へ 3m ずらして迂回先にする。
+    // 3m 外なのは、角を回る前に「到着」扱いにならないため（到着半径は
+    // 角 1.2m。裏壁に沿って滑る最接近は 2.6m 以上あり、角を回らないと
+    // 1.2m 以内に入れない）。2m では到着半径 2.5m と干渉してループした。
+    const ex = alx + ddx * t0;
+    const ez = alz + ddz * t0;
+    const corner = (): { x: number; z: number } => {
+      const clx = (ex >= 0 ? hw : -hw) + (ex >= 0 ? 3 : -3);
+      const clz = (ez >= 0 ? hd : -hd) + (ez >= 0 ? 3 : -3);
+      return {
+        x: b.x + clx * cos - clz * sin,
+        z: b.z + clx * sin + clz * cos,
+      };
+    };
+    let detour: {
+      x: number;
+      z: number;
+      kind: "door" | "corner";
+      buildingIndex: number;
+    };
+    if (bIn && !cornerOnly) {
+      // 標的は建物の中：最も近いドアの前へ（ドアが無ければ最も近い角へ）。
+      let door: { x: number; z: number } | null = null;
+      let bestD = Infinity;
+      for (const d of state.doors) {
+        if (d.buildingIndex !== bi) continue;
+        const dd = Math.hypot(d.x - ax, d.z - az);
+        if (dd < bestD) {
+          bestD = dd;
+          door = d;
+        }
+      }
+      if (door) {
+        // 正面の外向き法線（-sin rotY, cos rotY）へ 1.5m 出た点。
+        const nx = -Math.sin(b.rotY);
+        const nz = Math.cos(b.rotY);
+        detour = {
+          x: door.x + nx * 1.5,
+          z: door.z + nz * 1.5,
+          kind: "door",
+          buildingIndex: bi,
+        };
+      } else {
+        const c = corner();
+        detour = { x: c.x, z: c.z, kind: "corner", buildingIndex: bi };
+      }
+    } else {
+      const c = corner();
+      detour = { x: c.x, z: c.z, kind: "corner", buildingIndex: bi };
+    }
+    best = { t: t0, detour };
+  }
+  return best ? best.detour : null;
+}
+
+/**
+ * 壁の迂回つきの移動目標（2302 #1）。
+ * 直進で建物の壁にぶつかる進路で、1秒以上ほとんど進めていない
+ * （立ち往生）場合に、ドア前または角への迂回目標を返す。
+ * 迂回目標に着いたら、まだ壁が進路にある場合は次の迂回をすぐ決める
+ * （壁に張り付いて止まるのを防ぐ）。進路が開けたら迂回をやめる。
+ * 移動する分岐からのみ呼ぶこと（立ち止まる分岐では呼ばない）。
+ */
+function resolveBotTarget(
+  state: GameState,
+  bot: FighterState,
+  tx: number,
+  tz: number,
+): { x: number; z: number } {
+  const mem = memoryOf(bot);
+  const now = state.time;
+  // グライダー中だけ素通りする。ジャンプ中（空中）でも迂回へ操舵する：
+  // 前壁の前で段差ジャンプを繰り返すと、空中で素通りして宝箱方向
+  // （壁）へ戻り、着地→ジャンプ→壁方向のループでドアへ進めなくなる
+  // ため（2302 #1・H の失敗）。空中でも立ち往生の計測は続ける。
+  if (bot.gliding) return { x: tx, z: tz };
+  // 進捗の記録：1秒ごとに移動量を見る。0.5m 未満なら立ち往生を加算する。
+  if (now - mem.lastPosAt >= 1) {
+    const moved = Math.hypot(bot.pos.x - mem.lastX, bot.pos.z - mem.lastZ);
+    mem.stuckSecs = moved < 0.5 ? mem.stuckSecs + (now - mem.lastPosAt) : 0;
+    mem.lastX = bot.pos.x;
+    mem.lastZ = bot.pos.z;
+    mem.lastPosAt = now;
+  }
+  // 迂回中：着いたら次の迂回（まだ壁が進路にあれば）へ、進路が開けたら直進へ。
+  if (mem.detour) {
+    // 迂回中にさらに立ち往生したら、ドアではなく角への迂回に切り替える
+    // （ドアの正面軸上で壁に正対すると滑らず、ドア迂回だけでは抜けられない）。
+    if (mem.stuckSecs >= 1) {
+      const cornerDet = botWallDetourTarget(
+        state,
+        bot.pos.x,
+        bot.pos.z,
+        tx,
+        tz,
+        bot.pos.y,
+        true,
+      );
+      mem.stuckSecs = 0;
+      if (cornerDet) {
+        mem.detour = { x: cornerDet.x, z: cornerDet.z, until: now + 8, arriveR: 1.2 };
+        return { x: cornerDet.x, z: cornerDet.z };
+      }
+    }
+    const d = Math.hypot(mem.detour.x - bot.pos.x, mem.detour.z - bot.pos.z);
+    const det = botWallDetourTarget(
+      state,
+      bot.pos.x,
+      bot.pos.z,
+      tx,
+      tz,
+      bot.pos.y,
+    );
+    if (d <= mem.detour.arriveR) {
+      mem.detour = det
+        ? { x: det.x, z: det.z, until: now + 8, arriveR: det.kind === "corner" ? 1.2 : 2.5 }
+        : null;
+      if (mem.detour) return { x: mem.detour.x, z: mem.detour.z };
+    } else if (now > mem.detour.until || !det) {
+      mem.detour = null;
+    } else {
+      return { x: mem.detour.x, z: mem.detour.z };
+    }
+  }
+  // 立ち往生（1秒以上進めていない）＋壁が進路にある → 迂回を決める。
+  if (mem.stuckSecs >= 1) {
+    const det = botWallDetourTarget(
+      state,
+      bot.pos.x,
+      bot.pos.z,
+      tx,
+      tz,
+      bot.pos.y,
+    );
+    if (det) {
+      mem.detour = { x: det.x, z: det.z, until: now + 8, arriveR: det.kind === "corner" ? 1.2 : 2.5 };
+      mem.stuckSecs = 0;
+      return { x: det.x, z: det.z };
+    }
+  }
+  return { x: tx, z: tz };
+}
+
 function stormTarget(state: GameState): { x: number; z: number } {
-  const s = state.storm;
-  const d = Math.hypot(s.targetCenter.x - s.center.x, s.targetCenter.z - s.center.z);
-  if (d <= s.radius) return { x: s.targetCenter.x, z: s.targetCenter.z };
-  return { x: s.center.x, z: s.center.z };
+  // S-2・2026-11-27 Team B：常に次の円の中心（targetCenter）へ向かう。
+  // 旧フォールバック（次の中心と現在中心の距離が現在半径を超えると
+  // 現在の中心を返す）は外した。終盤の移動フェーズで次の安全圏へ
+  // 事前に寄れるようになる。
+  // 注意点（調査ファイルの指摘）：待機中に円外のボットが次の円へ直行すると
+  // 現行の安全圏を横切る経路になる。また待機中の待機移動（moveZ 0.3）が
+  // 次の中心へ向かうため、円内にいるボットが待機中に現行の円から出て
+  // ストームダメージを受けながら次の円へ向かうことがある。待機フェーズの
+  // 移動量は小さい（0.3倍速）うえ円外に出れば逃走分岐が全速で次の円へ
+  // 向かわせるため被害は限定的と判断し、今回はフォールバック除去のみを
+  // 行う。待機中の円内待機を現行の円内に留める制御は次ラウンド検討。
+  return { x: state.storm.targetCenter.x, z: state.storm.targetCenter.z };
 }
 
 export function updateBots(state: GameState, dt: number): void {
@@ -673,8 +981,28 @@ export function updateBots(state: GameState, dt: number): void {
     // 味方ボット（プレイヤーと teamId を共有し、プレイヤーが生存中）の
     // 専用行動フラグ。プレイヤー死亡時は false になり、通常の敵ボットと
     // 同じ行動（最寄りの敵・ルート・ストーム回避）になる。
+    // A-4・2026-11-27 Team A：味方ボットを作らないため、現在は常に false
+    // （人間同士のチーム／フィル機能が着いたときのために分岐自体は残す）。
     // 敵ボット（teamId=0）は isTeammate が常に false なので常に false。
     const allyActive = isTeammate(bot, state.player) && state.player.alive;
+
+    // 標的・脅威からの味方除外フラグ（ボット専用スクワッド・2026-11-27
+    // Team B）。allyActive はプレイヤーとの同チームに依存するため、
+    // ボット専用スクワッドでは常に false になり、スクワッドメイトが
+    // 標的・脅威として扱われてしまう（nearestEnemy／nearestLiveEnemy
+    // が味方を返し、ボットが味方を撃とうとする・ダウン中に味方から
+    // 逃げようとする）。そのため除外判定だけはプレイヤーに依存せず、
+    // 生存中のボット同士のスクワッドメイトがいるかどうかで決める。
+    // プレイヤーと同チームのボット（Plan A）は従来通り allyActive を
+    // 使う（プレイヤー死亡時は従来通り味方も標的になりうる）。
+    // ソロ（teamId=0）では isTeammate が常に false なので従来通り
+    // 何も除外しない。プレイヤーへの追従・降下目標などの allyActive
+    // の使い方は変えない。
+    const hasBotSquadmate =
+      (bot.teamId ?? 0) !== 0 &&
+      !isTeammate(bot, state.player) &&
+      state.bots.some((b) => b !== bot && b.alive && isTeammate(bot, b));
+    const excludeTeam = allyActive || hasBotSquadmate;
 
     // ---- 降下中（#16：POI 指向。1302 Team B #5：距離に応じたピッチ） ----
     if (bot.gliding) {
@@ -719,17 +1047,40 @@ export function updateBots(state: GameState, dt: number): void {
       continue;
     }
 
-    // ---- ダウン中の這い（0302 #7） ----
+    // ---- ダウン中の這い＋転がり（0302 #7・A-3） ----
     // 本家（Fortnite Wiki「Bots」）：ボットはダウン中、後ろ向きに這ったり、
     // プレイヤーや他のボットから転がって離れたりする。
     // 最寄りの生きた敵が DOWNED_FLEE_DIST 以内にいれば、その敵を向いたまま
     // 後退する（＝後ろ向きに這って敵から離れる）。敵がいなければ従来通り
     // 円中心へ、ダウン味方がいればその味方へ這う。
     // 這い速度はエンジン側の現行値のまま（歩行の40%・2.4m/s）。
-    // 転がりは既存の移動APIに相当物がないため入れない（這いのみ）。
+    // 転がり（A-3）：生きた敵が DOWNED_ROLL_TRIGGER_DIST 以内にいれば
+    // 一定間隔で敵から離れる方向へ素早く転がる。転がり中は bot の
+    // downedRollUntil を立て、エンジン側が速度を DOWNED_ROLL_SPEED
+    // （6.5m/s）に上げる。転がり中は這いの分岐に入らない。
     if (bot.downed === true) {
       if (bot.emoteId) clearBotEmote(bot);
-      const threat = nearestLiveEnemy(state, bot, DOWNED_FLEE_DIST, allyActive);
+      const threat = nearestLiveEnemy(state, bot, DOWNED_FLEE_DIST, excludeTeam);
+      if ((bot.downedRollUntil ?? 0) <= state.time && threat) {
+        const threatD = dist2(bot.pos.x, bot.pos.z, threat.pos.x, threat.pos.z);
+        if (
+          threatD <= DOWNED_ROLL_TRIGGER_DIST &&
+          state.time >= (bot.downedRollNextAt ?? 0)
+        ) {
+          bot.downedRollUntil = state.time + DOWNED_ROLL_DURATION_SEC;
+          bot.downedRollNextAt = state.time + DOWNED_ROLL_COOLDOWN_SEC;
+        }
+      }
+      if ((bot.downedRollUntil ?? 0) > state.time) {
+        // 転がり中：敵から離れる方向を向いて前進する（這いの後退とは逆向き）。
+        // 敵がいなければ（倒された等）現在の向きのまま前進する。
+        if (threat) {
+          input.yaw = yawTo(bot.pos.x, bot.pos.z, threat.pos.x, threat.pos.z) + Math.PI;
+        }
+        input.moveZ = 1;
+        bot.input = input;
+        continue;
+      }
       if (threat) {
         const y = yawTo(bot.pos.x, bot.pos.z, threat.pos.x, threat.pos.z);
         input.yaw = y;
@@ -738,10 +1089,14 @@ export function updateBots(state: GameState, dt: number): void {
         const sDist = dist2(bot.pos.x, bot.pos.z, state.storm.center.x, state.storm.center.z);
         if (sDist > state.storm.radius * 0.95) {
           const t = stormTarget(state);
-          const y = yawTo(bot.pos.x, bot.pos.z, t.x, t.z);
+          const rt = resolveBotTarget(state, bot, t.x, t.z);
+          const y = yawTo(bot.pos.x, bot.pos.z, rt.x, rt.z);
           input.yaw = y;
           input.moveZ = 1;
-        } else if (allyActive) {
+        } else {
+          // ダウン味方へ這う（ボット専用スクワッド・2026-11-27 Team B：
+          // allyActive ゲートを外した。nearestDownedTeammate が isTeammate
+          // で絞るため、ソロでは null になって従来通り何もしない）。
           const downed = nearestDownedTeammate(state, bot, 200);
           if (downed) {
             const y = yawTo(bot.pos.x, bot.pos.z, downed.pos.x, downed.pos.z);
@@ -758,11 +1113,11 @@ export function updateBots(state: GameState, dt: number): void {
     // プレイヤー死亡時は味方ボットも通常の敵ボットと同じ標的選定
     // （excludeTeam=false：元味方も標的になりうる）。
     // 標的探索の上限は 150m（#8。旧式 70m）。発見そのものは視線付き。
-    const enemy = nearestEnemy(state, bot, BOT_ENEMY_SEARCH_DIST, allyActive);
+    const enemy = nearestEnemy(state, bot, BOT_ENEMY_SEARCH_DIST, excludeTeam);
     const enemyDist = enemy ? dist2(bot.pos.x, bot.pos.z, enemy.pos.x, enemy.pos.z) : Infinity;
     // 味方ボット：プレイヤーから 70m 以内にいる敵を優先的に狙う
     // （プレイヤーと同じ敵への集中攻撃）。いなければ自分から一番近い敵。
-    let combatEnemy = nearestEnemy(state, bot, BOT_ENEMY_SEARCH_DIST, allyActive, true);
+    let combatEnemy = nearestEnemy(state, bot, BOT_ENEMY_SEARCH_DIST, excludeTeam, true);
     let combatDist = combatEnemy
       ? dist2(bot.pos.x, bot.pos.z, combatEnemy.pos.x, combatEnemy.pos.z)
       : Infinity;
@@ -818,7 +1173,8 @@ export function updateBots(state: GameState, dt: number): void {
       // ボックス建築中なら中断する（円内への逃走を優先。0302 #6）。
       mem.boxQueue = null;
       const t = stormTarget(state);
-      const y = yawTo(bot.pos.x, bot.pos.z, t.x, t.z);
+      const rt = resolveBotTarget(state, bot, t.x, t.z);
+      const y = yawTo(bot.pos.x, bot.pos.z, rt.x, rt.z);
       input.yaw = y;
       input.moveZ = 1;
       input.sprint = true;
@@ -831,24 +1187,29 @@ export function updateBots(state: GameState, dt: number): void {
     // ストーム外への逃走より後（円外では逃げるのを優先）、戦闘・回復より前。
     // ダウン味方の近くへ移動し、2.5m 以内で Eキー（interactHeld）を長押しする。
     // プレイヤーがダウン中（alive=true のまま）の場合も対象になる。
-    if (allyActive) {
-      const downed = nearestDownedTeammate(state, bot, 200);
-      if (downed) {
-        const d = dist2(bot.pos.x, bot.pos.z, downed.pos.x, downed.pos.z);
-        const y = yawTo(bot.pos.x, bot.pos.z, downed.pos.x, downed.pos.z);
-        input.yaw = y;
-        if (d <= 2.5) {
-          input.interactHeld = true;
-          input.moveZ = 0;
-          input.moveX = 0;
-        } else {
-          input.moveZ = 1;
-          input.sprint = true;
-          if (shouldJump(state, bot, y)) input.jump = true;
-        }
-        bot.input = input;
-        continue;
+    // ボット専用スクワッド（2026-11-27 Team B）：旧条件は allyActive
+    // （プレイヤーとの同チーム）でゲートされており、ボット専用スクワッド
+    // では常に false になってボットがスクワッドメイトを蘇生しに行かな
+    // かった。nearestDownedTeammate が isTeammate で絞るため、ゲートを
+    // 外してもソロボットは対象が null になって従来通り蘇生しない。
+    // ダウンした敵ボット・ダウンしたプレイヤー（味方ではない）も対象外。
+    const downedMate = nearestDownedTeammate(state, bot, 200);
+    if (downedMate) {
+      const d = dist2(bot.pos.x, bot.pos.z, downedMate.pos.x, downedMate.pos.z);
+      const rt = resolveBotTarget(state, bot, downedMate.pos.x, downedMate.pos.z);
+      const y = yawTo(bot.pos.x, bot.pos.z, rt.x, rt.z);
+      input.yaw = y;
+      if (d <= 2.5) {
+        input.interactHeld = true;
+        input.moveZ = 0;
+        input.moveX = 0;
+      } else {
+        input.moveZ = 1;
+        input.sprint = true;
+        if (shouldJump(state, bot, y)) input.jump = true;
       }
+      bot.input = input;
+      continue;
     }
 
     // ---- キル時エモート（#14）：敵が見えず安全なら 35% でエモート ----
@@ -863,7 +1224,23 @@ export function updateBots(state: GameState, dt: number): void {
     }
 
     // ---- 回復：体力が低く、敵が近くにいなければ回復する ----
-    if (bot.hp < 40 && hasAnyHeal(bot) && bot.healingLeft <= 0 && enemyDist > 30) {
+    // 2302 #2：シールドの事前飲み。旧条件は HP40 未満のときだけで、
+    // HP100・シールド0のボットはシールドポーションを持っていても飲ま
+    // なかった。敵が遠い（30m超）安全なときは、HP回復だけでなく
+    // シールドが減っているときも飲む（usableHealKind が HP→シールドの
+    // 順で使える種類があることを確認する）。HPが減っていて安全なときの
+    // HP回復も同じ条件で発火する（旧条件の HP40 未満は包含される）。
+    // 2302 #4：箱の中での回復。HP40〜80のボットは箱を建てても回復
+    // ブロックが発火しなかった。箱の中（isInBox）にいるときは敵が
+    // 近くても回復する（本家「箱を建てて中で回復する」）。箱の中かどう
+    // かの判定は敵が近いときにだけ走査する（敵が遠ければ不要）。
+    // なお本家ボットの正確な発動条件（満タンHP時に飲むか）の出典は
+    // 見つかっていないため未確認（報告書参照）。
+    if (
+      bot.healingLeft <= 0 &&
+      usableHealKind(bot) &&
+      (enemyDist > 30 || isInBox(state, bot))
+    ) {
       input.useHeal = true;
       bot.input = input;
       continue;
@@ -952,6 +1329,27 @@ export function updateBots(state: GameState, dt: number): void {
 
     // ---- 戦闘（味方ボットはプレイヤー近くの敵への集中攻撃対象を使う） ----
     if (seesEnemy && combatEnemy && hasWeapon(bot)) {
+      // 壁の迂回（2302 #1）：敵が建物の中・壁の向こうで進めないときは、
+      // 撃つのをやめてドア／角への迂回を優先する。
+      const combatMove = resolveBotTarget(
+        state,
+        bot,
+        combatEnemy.pos.x,
+        combatEnemy.pos.z,
+      );
+      if (
+        combatMove.x !== combatEnemy.pos.x ||
+        combatMove.z !== combatEnemy.pos.z
+      ) {
+        input.yaw = yawTo(bot.pos.x, bot.pos.z, combatMove.x, combatMove.z);
+        input.moveZ = 1;
+        input.moveX = 0;
+        input.sprint = true;
+        input.firing = false;
+        if (shouldJump(state, bot, input.yaw)) input.jump = true;
+        bot.input = input;
+        continue;
+      }
       // 武器切替（#1）：距離に応じたスロットへ持ち替える。
       const best = bestSlotForRange(bot, combatDist);
       if (best >= 0 && best !== bot.currentSlot) input.slot = best + 1;
@@ -1035,7 +1433,8 @@ export function updateBots(state: GameState, dt: number): void {
     if (allyActive && !seesEnemy) {
       const dPlayer = dist2(bot.pos.x, bot.pos.z, state.player.pos.x, state.player.pos.z);
       if (dPlayer > 25) {
-        const y = yawTo(bot.pos.x, bot.pos.z, state.player.pos.x, state.player.pos.z);
+        const rt = resolveBotTarget(state, bot, state.player.pos.x, state.player.pos.z);
+        const y = yawTo(bot.pos.x, bot.pos.z, rt.x, rt.z);
         input.yaw = y;
         input.moveZ = 1;
         input.sprint = true;
@@ -1054,7 +1453,8 @@ export function updateBots(state: GameState, dt: number): void {
     if (!hasWeapon(bot)) {
       const loot = nearestLoot(state, bot, 120, allyAnchor);
       if (loot) {
-        const y = yawTo(bot.pos.x, bot.pos.z, loot.pos.x, loot.pos.z);
+        const rt = resolveBotTarget(state, bot, loot.pos.x, loot.pos.z);
+        const y = yawTo(bot.pos.x, bot.pos.z, rt.x, rt.z);
         input.yaw = y;
         input.moveZ = 1;
         input.sprint = true;
@@ -1079,7 +1479,8 @@ export function updateBots(state: GameState, dt: number): void {
         }
       }
       if (best) {
-        const y = yawTo(bot.pos.x, bot.pos.z, best.x, best.z);
+        const rt = resolveBotTarget(state, bot, best.x, best.z);
+        const y = yawTo(bot.pos.x, bot.pos.z, rt.x, rt.z);
         input.yaw = y;
         if (bestD > 3) {
           input.moveZ = 1;
@@ -1097,7 +1498,8 @@ export function updateBots(state: GameState, dt: number): void {
     // そばを通りかかれば即開封する仕組み（stepBotChests）は従来通り。
     const chest = nearestUnopenedChestFor(state, bot, 150, allyAnchor);
     if (chest) {
-      const y = yawTo(bot.pos.x, bot.pos.z, chest.x, chest.z);
+      const rt = resolveBotTarget(state, bot, chest.x, chest.z);
+      const y = yawTo(bot.pos.x, bot.pos.z, rt.x, rt.z);
       input.yaw = y;
       input.moveZ = 1;
       input.sprint = true;
@@ -1114,7 +1516,8 @@ export function updateBots(state: GameState, dt: number): void {
     }
     const loot = nearestLoot(state, bot, 80, allyAnchor);
     if (loot) {
-      const y = yawTo(bot.pos.x, bot.pos.z, loot.pos.x, loot.pos.z);
+      const rt = resolveBotTarget(state, bot, loot.pos.x, loot.pos.z);
+      const y = yawTo(bot.pos.x, bot.pos.z, rt.x, rt.z);
       input.yaw = y;
       input.moveZ = 1;
       if (shouldJump(state, bot, y)) input.jump = true;
@@ -1123,7 +1526,8 @@ export function updateBots(state: GameState, dt: number): void {
     } else {
       // 何もなければ次の円の中心寄りに少し移動して待つ（#6）。
       const t = stormTarget(state);
-      const y = yawTo(bot.pos.x, bot.pos.z, t.x, t.z);
+      const rt = resolveBotTarget(state, bot, t.x, t.z);
+      const y = yawTo(bot.pos.x, bot.pos.z, rt.x, rt.z);
       input.yaw = y;
       input.moveZ = 0.3;
       if (shouldJump(state, bot, y)) input.jump = true;

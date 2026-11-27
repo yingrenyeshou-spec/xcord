@@ -43,6 +43,10 @@ model User {
   isBot            Boolean  @default(false)
   createdAt        DateTime @default(now())
   updatedAt        DateTime @updatedAt
+  // 2026-11-26 アカウント同期: 初回取り込み済みフラグ。
+  // サーバー側の取り込み済み判定に使う (src/lib/accountSyncServer.ts が
+  // 生 SQL で読む。カラム未着地でも API が動くよう best-effort 実装済み)。
+  progressMigratedAt DateTime?
 
   notifyLikes    Boolean @default(true)
   notifyReposts  Boolean @default(true)
@@ -150,6 +154,7 @@ model User {
   closeFriendsTarget CloseFriend[] @relation("CloseFriendTarget")
 
   drafts     PostDraft[]
+  gameProgress GameProgress[]
   pollVotes  PollVote[]
   pinnedTags PinnedTag[]
 
@@ -918,11 +923,18 @@ model GameResult {
 // ベストが消えるため)。game は GameKey + "gamestats" (XP・実績・戦績の
 // 集計) + "settings" (キー配置・操作設定等の小物)。リプレイ
 // (xcord.replays.v1) は容量が大きいため対象外。
+// 2026-11-26 アカウント同期 (account_sync): createdAt と User リレーションを
+// 追加。`game` フィールド名は変更しない — 共通契約の gameKey は API パラメータ名
+// で、Team B の実装 (src/lib/accountSyncServer.ts・src/app/api/account/*) が
+// 既に Prisma フィールド `game` を使っているため。リネームすると Team B の
+// コード (row.game / where: { userId_game } / upsert) が壊れる。
 model GameProgress {
   id        String   @id @default(cuid())
   userId    String
   game      String
   data      Json
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
   @@unique([userId, game])

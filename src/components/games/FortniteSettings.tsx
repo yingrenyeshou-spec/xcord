@@ -7,26 +7,57 @@ import { useEffect, useState } from "react";
 import {
   ADS_SENS_MAX,
   ADS_SENS_MIN,
+  BUILD_SENS_MAX,
+  BUILD_SENS_MIN,
+  EDIT_SENS_MAX,
+  EDIT_SENS_MIN,
+  BRIGHTNESS_MAX,
+  BRIGHTNESS_MIN,
+  COLOR_BLIND_STRENGTH_MAX,
+  COLOR_BLIND_STRENGTH_MIN,
+  DAMAGE_NUMBERS_SCALE_MAX,
+  DAMAGE_NUMBERS_SCALE_MIN,
   DEFAULT_FORTNITE_SETTINGS,
   DIAGONAL_ANGLE_MAX,
   DIAGONAL_ANGLE_MIN,
+  FORTNITE_COLOR_BLIND_MODES,
+  FORTNITE_FPS_LIMITS,
+  HUD_SCALE_MAX,
+  HUD_SCALE_MIN,
+  PAD_DEADZONE_MAX,
+  PAD_DEADZONE_MIN,
+  PAD_LOOK_SENS_MAX,
+  PAD_LOOK_SENS_MIN,
+  RESOLUTION_SCALE_MAX,
+  RESOLUTION_SCALE_MIN,
+  TOUCH_DASH_THRESHOLD_MAX,
+  TOUCH_DASH_THRESHOLD_MIN,
   SCOPE_SENS_MAX,
   SCOPE_SENS_MIN,
+  SLOT_ACTION_IDS,
+  UI_CONTRAST_MAX,
+  UI_CONTRAST_MIN,
   FORTNITE_ACTIONS,
   SENS_MAX,
   SENS_MIN,
   VOL_MAX,
   VOL_MIN,
+  WHEEL_DOWN_CODE,
+  WHEEL_UP_CODE,
   findKeyConflict,
   isReservedSlotKey,
   keyLabel,
+  keyLabelForBinding,
   mouseButtonCode,
   pxPerFullTurn,
   resetFortniteSettings,
   type FortniteActionId,
+  type FortniteKeyBinding,
+  type FortniteFpsLimit,
   type FortniteSettings,
   type FortniteVolumeSettings,
 } from "@/lib/fortniteSettings";
+import { FORTNITE_LANGUAGES, tFortnite } from "@/lib/fortniteI18n";
 /**
  * 移動系の設定のエンジンへの即反映（1702 #9 Force Jog・Custom Diagonal
  * Movement）。設定画面で変えた瞬間にエンジンのキャッシュへ送る。
@@ -52,6 +83,17 @@ export default function FortniteSettingsPanel({
 }: FortniteSettingsPanelProps) {
   // キー取得中のアクション（null = 取得中でない）。
   const [capturing, setCapturing] = useState<FortniteActionId | null>(null);
+  // 取得中の枠（A-14。主・副のどちらに割り当てるか）。
+  const [capturingSlot, setCapturingSlot] = useState<"primary" | "secondary">("primary");
+  // 設定画面のタブ・検索（B-B5。本家の Video／Game／Game UI／
+  // Mouse and Keyboard／Controller／Audio の節立てに合わせる）。
+  const [tab, setTab] = useState<"video" | "game" | "gameUi" | "mouseKeyboard" | "controller" | "audio">("video");
+  const [query, setQuery] = useState("");
+  /** 検索クエリにセクションのキーワードが含まれるか（空なら常に true）。 */
+  const hit = (keywords: string): boolean => {
+    const q = query.trim().toLowerCase();
+    return q === "" || keywords.toLowerCase().includes(q);
+  };
 
   // キー取得中は window の keydown / mousedown を奪い、押されたキー・
   // マウスボタンを割り当てる（1102 #11）。
@@ -59,13 +101,16 @@ export default function FortniteSettingsPanel({
   useEffect(() => {
     if (!open || capturing == null) return;
     const applyCode = (code: string) => {
-      if (isReservedSlotKey(code)) {
+      // 武器スロット切替（Digit1〜6）はスロットアクション（slot1〜5・
+      // pickaxeSlot）にだけ割り当て可（B-B7）。他のアクションには従来通り拒否。
+      if (isReservedSlotKey(code) && !SLOT_ACTION_IDS.includes(capturing)) {
         window.alert(
-          `「${keyLabel(code)}」は武器スロット切替（1〜6キー）で使われているため割り当てできません。`,
+          `「${keyLabel(code)}」は武器スロット切替（1〜6キー）で使われているため割り当てできません。武器スロットのキーを変えたいときは「武器スロット 1〜5」「つるはしスロット」の行を使ってください。`,
         );
         return;
       }
       const conflict = findKeyConflict(settings.keys, code, capturing);
+      const cur: FortniteKeyBinding = settings.keys[capturing];
       const apply = (nextKeys: FortniteSettings["keys"]) => {
         onChange({ ...settings, keys: nextKeys });
         setCapturing(null);
@@ -76,14 +121,18 @@ export default function FortniteSettingsPanel({
           `「${keyLabel(code)}」はすでに「${other?.label ?? conflict}」に割り当てられています。入れ替えますか？`,
         );
         if (!ok) return;
-        // 入れ替え：相手アクションには今のキーを渡す。
+        // 入れ替え：相手アクションのそのコードが入っている枠に、
+        // 今の枠のコードを渡す（主・副の枠をまたがない）。
+        const otherBinding: FortniteKeyBinding = settings.keys[conflict];
+        const conflictSlot =
+          otherBinding.primary === code ? "primary" : "secondary";
         const nextKeys = { ...settings.keys };
-        nextKeys[conflict] = settings.keys[capturing];
-        nextKeys[capturing] = code;
+        nextKeys[conflict] = { ...otherBinding, [conflictSlot]: cur[capturingSlot] };
+        nextKeys[capturing] = { ...cur, [capturingSlot]: code };
         apply(nextKeys);
         return;
       }
-      apply({ ...settings.keys, [capturing]: code });
+      apply({ ...settings.keys, [capturing]: { ...cur, [capturingSlot]: code } });
     };
     const onKeyDown = (e: KeyboardEvent) => {
       e.preventDefault();
@@ -109,18 +158,30 @@ export default function FortniteSettingsPanel({
       }
       applyCode(code);
     };
+    // ホイール（A-15）：取得中はホイールの回転も割り当てに使う。
+    // 上＝WheelUp・下＝WheelDown。スクロールを止めるため preventDefault する。
+    const onWheelCapture = (e: WheelEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      applyCode(e.deltaY > 0 ? WHEEL_DOWN_CODE : WHEEL_UP_CODE);
+    };
     window.addEventListener("keydown", onKeyDown, true);
     window.addEventListener("mousedown", onMouseDown, true);
+    window.addEventListener("wheel", onWheelCapture, { capture: true, passive: false });
     return () => {
       window.removeEventListener("keydown", onKeyDown, true);
       window.removeEventListener("mousedown", onMouseDown, true);
+      window.removeEventListener("wheel", onWheelCapture, { capture: true });
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, capturing]);
 
   if (!open) return null;
 
-  const setSens = (field: "sensX" | "sensY" | "adsSensMult" | "scopeSensMult", v: number) => {
+  const setSens = (
+    field: "sensX" | "sensY" | "adsSensMult" | "scopeSensMult" | "buildSensMult" | "editSensMult",
+    v: number,
+  ) => {
     onChange({ ...settings, [field]: v });
   };
 
@@ -136,10 +197,12 @@ export default function FortniteSettingsPanel({
    * 保存済み設定を遅延読込するため、ここでの送信は「変更中の即反映」が目的。
    */
   const setMovement = (
-    patch: Partial<Pick<FortniteSettings, "forceJog" | "diagonalAngleDeg">>,
+    patch: Partial<
+      Pick<FortniteSettings, "forceJog" | "diagonalAngleDeg" | "sprintCancelsReloading">
+    >,
   ) => {
     const next = { ...settings, ...patch };
-    setFortniteMovementSettings(next.forceJog, next.diagonalAngleDeg);
+    setFortniteMovementSettings(next.forceJog, next.diagonalAngleDeg, next.sprintCancelsReloading);
     onChange(next);
   };
 
@@ -173,21 +236,365 @@ export default function FortniteSettingsPanel({
         onClick={(e) => e.stopPropagation()}
       >
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-          <div style={{ fontSize: 22, fontWeight: 900 }}>フォートナイト設定</div>
+          <div style={{ fontSize: 22, fontWeight: 900 }}>{tFortnite(settings.language, "settings.title")}</div>
           <button
             onClick={onClose}
             style={{ fontSize: 15, padding: "8px 18px", borderRadius: 999, border: "1px solid rgba(255,255,255,0.5)", background: "transparent", color: "#fff", cursor: "pointer" }}
           >
-            閉じる
+            {tFortnite(settings.language, "settings.close")}
           </button>
         </div>
 
+        {/* ---- タブ＋検索（B-B5） ---- */}
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 14 }}>
+          {(
+            [
+              { id: "video", key: "settings.tab.video" },
+              { id: "game", key: "settings.tab.game" },
+              { id: "gameUi", key: "settings.tab.gameUi" },
+              { id: "mouseKeyboard", key: "settings.tab.mouseKeyboard" },
+              { id: "controller", key: "settings.tab.controller" },
+              { id: "audio", key: "settings.tab.audio" },
+            ] as const
+          ).map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              data-testid={`fortnite-settings-tab-${t.id}`}
+              onClick={() => setTab(t.id)}
+              aria-pressed={tab === t.id}
+              style={{
+                padding: "7px 13px",
+                borderRadius: 999,
+                border: tab === t.id ? "2px solid #ffd54f" : "1px solid rgba(255,255,255,0.4)",
+                background: tab === t.id ? "rgba(255,213,79,0.25)" : "transparent",
+                color: "#fff",
+                fontSize: 13,
+                fontWeight: tab === t.id ? 800 : 400,
+                cursor: "pointer",
+              }}
+            >
+              {tFortnite(settings.language, t.key)}
+            </button>
+          ))}
+        </div>
+        <input
+          type="search"
+          data-testid="fortnite-settings-search"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder={tFortnite(settings.language, "settings.search")}
+          aria-label={tFortnite(settings.language, "settings.search")}
+          style={{
+            width: "100%",
+            marginTop: 10,
+            padding: "8px 12px",
+            borderRadius: 8,
+            border: "1px solid rgba(255,255,255,0.4)",
+            background: "rgba(255,255,255,0.08)",
+            color: "#fff",
+            fontSize: 14,
+          }}
+        />
+
+
+        {/* ---- 画質・色覚（B-B2／B-B3。Video タブ） ---- */}
+        {tab === "video" && hit("画質 解像度 FPS V-Sync 明るさ モーションブラー 色覚 コントラスト quality fps brightness color blind") && (
+          <>
+            <div style={{ fontSize: 17, fontWeight: 900, marginTop: 22, paddingTop: 14, borderTop: "1px solid rgba(255,255,255,0.2)" }}>画質</div>
+            <div style={{ fontSize: 13, color: "rgba(255,255,255,0.88)", marginTop: 4, lineHeight: 1.6 }}>
+              学校のゴミPCで重いときは、FPS上限を下げる・解像度スケールを下げる・
+              アンチエイリアスを切ると軽くなります。画質の反映（描画エンジン側）は
+              FortniteGame.tsx への編集仕様書で行います。
+            </div>
+            <label style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 10, marginTop: 10, fontSize: 15 }}>
+              <span style={{ flex: "1 1 180px", minWidth: 180 }}>FPS上限</span>
+              <select
+                data-testid="fortnite-fps-limit"
+                value={settings.fpsLimit}
+                onChange={(e) => onChange({ ...settings, fpsLimit: Number(e.target.value) as FortniteFpsLimit })}
+                style={{ flex: "1 1 140px", minWidth: 140, padding: "8px 10px", borderRadius: 8, border: "1px solid rgba(255,255,255,0.4)", background: "#1b2a3a", color: "#fff", fontSize: 14, cursor: "pointer" }}
+              >
+                {FORTNITE_FPS_LIMITS.map((v) => (
+                  <option key={v} value={v}>{v === 0 ? "無制限" : `${v} FPS`}</option>
+                ))}
+              </select>
+            </label>
+            <label style={{ display: "flex", alignItems: "center", gap: 10, marginTop: 10, fontSize: 15, cursor: "pointer" }}>
+              <input
+                type="checkbox"
+                style={{ width: 20, height: 20, accentColor: "#ffd54f", flexShrink: 0 }}
+                data-testid="fortnite-show-fps"
+                checked={settings.showFps}
+                onChange={(e) => onChange({ ...settings, showFps: e.target.checked })}
+              />
+              FPSを表示
+            </label>
+            <label style={{ display: "flex", alignItems: "center", gap: 10, marginTop: 10, fontSize: 15, cursor: "pointer" }}>
+              <input
+                type="checkbox"
+                style={{ width: 20, height: 20, accentColor: "#ffd54f", flexShrink: 0 }}
+                data-testid="fortnite-antialias"
+                checked={settings.antialias}
+                onChange={(e) => onChange({ ...settings, antialias: e.target.checked })}
+              />
+              アンチエイリアス（オフにすると軽くなる。低画質では自動でオフ）
+            </label>
+            <label style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 10, marginTop: 10, fontSize: 15 }}>
+              <span style={{ flex: "1 1 180px", minWidth: 180 }}>解像度スケール</span>
+              <input
+                type="range"
+                data-testid="fortnite-resolution-scale"
+                min={RESOLUTION_SCALE_MIN}
+                max={RESOLUTION_SCALE_MAX}
+                step={0.05}
+                value={settings.resolutionScale}
+                onChange={(e) => onChange({ ...settings, resolutionScale: Number(e.target.value) })}
+                style={{ flex: "1 1 140px", minWidth: 140, accentColor: "#ffd54f", height: 28, cursor: "pointer" }}
+              />
+              <span style={{ width: 56, flexShrink: 0, textAlign: "right" }}>{Math.round(settings.resolutionScale * 100)}%</span>
+            </label>
+            <label style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 10, marginTop: 10, fontSize: 15 }}>
+              <span style={{ flex: "1 1 180px", minWidth: 180 }}>明るさ</span>
+              <input
+                type="range"
+                data-testid="fortnite-brightness"
+                min={BRIGHTNESS_MIN}
+                max={BRIGHTNESS_MAX}
+                step={0.05}
+                value={settings.brightness}
+                onChange={(e) => onChange({ ...settings, brightness: Number(e.target.value) })}
+                style={{ flex: "1 1 140px", minWidth: 140, accentColor: "#ffd54f", height: 28, cursor: "pointer" }}
+              />
+              <span style={{ width: 56, flexShrink: 0, textAlign: "right" }}>{Math.round(settings.brightness * 100)}%</span>
+            </label>
+            <label style={{ display: "flex", alignItems: "center", gap: 10, marginTop: 10, fontSize: 15, cursor: "pointer" }}>
+              <input
+                type="checkbox"
+                style={{ width: 20, height: 20, accentColor: "#ffd54f", flexShrink: 0 }}
+                data-testid="fortnite-motion-blur"
+                checked={settings.motionBlur}
+                onChange={(e) => onChange({ ...settings, motionBlur: e.target.checked })}
+              />
+              モーションブラー（設定項目のみ。描画への反映は次回以降）
+            </label>
+            <div style={{ fontSize: 17, fontWeight: 900, marginTop: 22, paddingTop: 14, borderTop: "1px solid rgba(255,255,255,0.2)" }}>色覚・見やすさ</div>
+            <label style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 10, marginTop: 10, fontSize: 15 }}>
+              <span style={{ flex: "1 1 180px", minWidth: 180 }}>色覚モード</span>
+              <select
+                data-testid="fortnite-color-blind-mode"
+                value={settings.colorBlindMode}
+                onChange={(e) => onChange({ ...settings, colorBlindMode: e.target.value as FortniteSettings["colorBlindMode"] })}
+                style={{ flex: "1 1 140px", minWidth: 140, padding: "8px 10px", borderRadius: 8, border: "1px solid rgba(255,255,255,0.4)", background: "#1b2a3a", color: "#fff", fontSize: 14, cursor: "pointer" }}
+              >
+                {FORTNITE_COLOR_BLIND_MODES.map((m) => (
+                  <option key={m.id} value={m.id}>{m.label}</option>
+                ))}
+              </select>
+            </label>
+            {settings.colorBlindMode !== "off" && (
+              <label style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 10, marginTop: 10, fontSize: 15 }}>
+                <span style={{ flex: "1 1 180px", minWidth: 180 }}>色覚モードの強度</span>
+                <input
+                  type="range"
+                  data-testid="fortnite-color-blind-strength"
+                  min={COLOR_BLIND_STRENGTH_MIN}
+                  max={COLOR_BLIND_STRENGTH_MAX}
+                  step={1}
+                  value={settings.colorBlindStrength}
+                  onChange={(e) => onChange({ ...settings, colorBlindStrength: Number(e.target.value) })}
+                  style={{ flex: "1 1 140px", minWidth: 140, accentColor: "#ffd54f", height: 28, cursor: "pointer" }}
+                />
+                <span style={{ width: 56, flexShrink: 0, textAlign: "right" }}>{settings.colorBlindStrength}</span>
+              </label>
+            )}
+            <label style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 10, marginTop: 10, fontSize: 15 }}>
+              <span style={{ flex: "1 1 180px", minWidth: 180 }}>UIコントラスト</span>
+              <input
+                type="range"
+                data-testid="fortnite-ui-contrast"
+                min={UI_CONTRAST_MIN}
+                max={UI_CONTRAST_MAX}
+                step={0.05}
+                value={settings.uiContrast}
+                onChange={(e) => onChange({ ...settings, uiContrast: Number(e.target.value) })}
+                style={{ flex: "1 1 140px", minWidth: 140, accentColor: "#ffd54f", height: 28, cursor: "pointer" }}
+              />
+              <span style={{ width: 56, flexShrink: 0, textAlign: "right" }}>{Math.round(settings.uiContrast * 100)}%</span>
+            </label>
+            <div style={{ fontSize: 13, color: "rgba(255,255,255,0.88)", marginTop: 4, lineHeight: 1.6 }}>
+              色覚モードは HUD の色をずらして見やすくします（軽さを落とさない簡易対応）。
+              画質の「低・中・高」3択はポーズ画面にあります。
+            </div>
+          </>
+        )}
+
+        {/* ---- HUD・ダメージ数字（B-B4／B-C7。Game UI タブ） ---- */}
+        {tab === "gameUi" && hit("HUD スケール 体力 ミニマップ クイックバー ターゲット キルフィード ダメージ数字 レティクル hud scale damage") && (
+          <>
+            <div style={{ fontSize: 17, fontWeight: 900, marginTop: 22, paddingTop: 14, borderTop: "1px solid rgba(255,255,255,0.2)" }}>HUD</div>
+            <label style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 10, marginTop: 10, fontSize: 15 }}>
+              <span style={{ flex: "1 1 180px", minWidth: 180 }}>HUDスケール</span>
+              <input
+                type="range"
+                data-testid="fortnite-hud-scale"
+                min={HUD_SCALE_MIN}
+                max={HUD_SCALE_MAX}
+                step={5}
+                value={settings.hudScale}
+                onChange={(e) => onChange({ ...settings, hudScale: Number(e.target.value) })}
+                style={{ flex: "1 1 140px", minWidth: 140, accentColor: "#ffd54f", height: 28, cursor: "pointer" }}
+              />
+              <span style={{ width: 56, flexShrink: 0, textAlign: "right" }}>{settings.hudScale}%</span>
+            </label>
+            {(
+              [
+                { field: "health", label: "体力バーを表示", testid: "fortnite-hud-show-health" },
+                { field: "resources", label: "素材・弾薬を表示", testid: "fortnite-hud-show-resources" },
+                { field: "minimap", label: "ミニマップを表示", testid: "fortnite-hud-show-minimap" },
+                { field: "quickbar", label: "クイックバー（武器スロット）を表示", testid: "fortnite-hud-show-quickbar" },
+                { field: "targetInfo", label: "ターゲット情報（敵の体力バー）を表示", testid: "fortnite-hud-show-target-info" },
+                { field: "killfeed", label: "キルフィードを表示", testid: "fortnite-hud-show-killfeed" },
+              ] as const
+            ).map((row) => (
+              <label key={row.field} style={{ display: "flex", alignItems: "center", gap: 10, marginTop: 8, fontSize: 15, cursor: "pointer" }}>
+                <input
+                  type="checkbox"
+                  style={{ width: 20, height: 20, accentColor: "#ffd54f", flexShrink: 0 }}
+                  data-testid={row.testid}
+                  checked={settings.hudToggles[row.field]}
+                  onChange={(e) => onChange({ ...settings, hudToggles: { ...settings.hudToggles, [row.field]: e.target.checked } })}
+                />
+                {row.label}
+              </label>
+            ))}
+            <div style={{ fontSize: 13, color: "rgba(255,255,255,0.88)", marginTop: 4, lineHeight: 1.6 }}>
+              HUDへの倍率・表示切替の反映は FortniteGame.tsx への編集仕様書で行います。
+            </div>
+            <div style={{ fontSize: 17, fontWeight: 900, marginTop: 22, paddingTop: 14, borderTop: "1px solid rgba(255,255,255,0.2)" }}>ダメージ数字</div>
+            <label style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 10, marginTop: 10, fontSize: 15 }}>
+              <span style={{ flex: "1 1 180px", minWidth: 180 }}>ダメージ数字</span>
+              <select
+                data-testid="fortnite-damage-numbers"
+                value={settings.damageNumbers}
+                onChange={(e) => onChange({ ...settings, damageNumbers: e.target.value as FortniteSettings["damageNumbers"] })}
+                style={{ flex: "1 1 140px", minWidth: 140, padding: "8px 10px", borderRadius: 8, border: "1px solid rgba(255,255,255,0.4)", background: "#1b2a3a", color: "#fff", fontSize: 14, cursor: "pointer" }}
+              >
+                <option value="cumulative">Cumulative（合計）</option>
+                <option value="list">List（一覧）</option>
+                <option value="off">オフ</option>
+              </select>
+            </label>
+            <label style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 10, marginTop: 10, fontSize: 15 }}>
+              <span style={{ flex: "1 1 180px", minWidth: 180 }}>レティクルのダメージ表示</span>
+              <select
+                data-testid="fortnite-reticle-damage-feedback"
+                value={settings.reticleDamageFeedback}
+                onChange={(e) => onChange({ ...settings, reticleDamageFeedback: e.target.value as FortniteSettings["reticleDamageFeedback"] })}
+                style={{ flex: "1 1 140px", minWidth: 140, padding: "8px 10px", borderRadius: 8, border: "1px solid rgba(255,255,255,0.4)", background: "#1b2a3a", color: "#fff", fontSize: 14, cursor: "pointer" }}
+              >
+                <option value="hit-icons">Hit &amp; Icons（命中＋アイコン）</option>
+                <option value="hit">Hit Only（命中だけ）</option>
+                <option value="off">オフ</option>
+              </select>
+            </label>
+            <label style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 10, marginTop: 10, fontSize: 15 }}>
+              <span style={{ flex: "1 1 180px", minWidth: 180 }}>ダメージ数字の大きさ</span>
+              <input
+                type="range"
+                data-testid="fortnite-damage-numbers-scale"
+                min={DAMAGE_NUMBERS_SCALE_MIN}
+                max={DAMAGE_NUMBERS_SCALE_MAX}
+                step={5}
+                value={settings.damageNumbersScale}
+                onChange={(e) => onChange({ ...settings, damageNumbersScale: Number(e.target.value) })}
+                style={{ flex: "1 1 140px", minWidth: 140, accentColor: "#ffd54f", height: 28, cursor: "pointer" }}
+              />
+              <span style={{ width: 56, flexShrink: 0, textAlign: "right" }}>{settings.damageNumbersScale}%</span>
+            </label>
+            <div style={{ fontSize: 13, color: "rgba(255,255,255,0.88)", marginTop: 4, lineHeight: 1.6 }}>
+              ダメージ数字・ヒットマーカーの表示自体は 0502 #13 の対応範囲のため、ここでは設定項目だけを作っています。表示が付いたらこの設定が効きます。
+            </div>
+          </>
+        )}
+
+        {/* ---- コントローラー（B-B7。Controller タブ） ---- */}
+        {tab === "controller" && hit("コントローラー パッド デッドゾーン 感度 controller gamepad deadzone") && (
+          <>
+            <div style={{ fontSize: 17, fontWeight: 900, marginTop: 22, paddingTop: 14, borderTop: "1px solid rgba(255,255,255,0.2)" }}>コントローラー</div>
+            <label style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 10, marginTop: 10, fontSize: 15 }}>
+              <span style={{ flex: "1 1 180px", minWidth: 180 }}>視点感度（パッド）</span>
+              <input
+                type="range"
+                data-testid="fortnite-pad-look-sens"
+                min={PAD_LOOK_SENS_MIN}
+                max={PAD_LOOK_SENS_MAX}
+                step={0.05}
+                value={settings.padLookSens}
+                onChange={(e) => onChange({ ...settings, padLookSens: Number(e.target.value) })}
+                style={{ flex: "1 1 140px", minWidth: 140, accentColor: "#ffd54f", height: 28, cursor: "pointer" }}
+              />
+              <span style={{ width: 56, flexShrink: 0, textAlign: "right" }}>{settings.padLookSens.toFixed(2)}倍</span>
+            </label>
+            <label style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 10, marginTop: 10, fontSize: 15 }}>
+              <span style={{ flex: "1 1 180px", minWidth: 180 }}>デッドゾーン（左スティック・移動）</span>
+              <input
+                type="range"
+                data-testid="fortnite-pad-deadzone-left"
+                min={PAD_DEADZONE_MIN}
+                max={PAD_DEADZONE_MAX}
+                step={0.01}
+                value={settings.padDeadzoneLeft}
+                onChange={(e) => onChange({ ...settings, padDeadzoneLeft: Number(e.target.value) })}
+                style={{ flex: "1 1 140px", minWidth: 140, accentColor: "#ffd54f", height: 28, cursor: "pointer" }}
+              />
+              <span style={{ width: 56, flexShrink: 0, textAlign: "right" }}>{Math.round(settings.padDeadzoneLeft * 100)}%</span>
+            </label>
+            <label style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 10, marginTop: 10, fontSize: 15 }}>
+              <span style={{ flex: "1 1 180px", minWidth: 180 }}>デッドゾーン（右スティック・視点）</span>
+              <input
+                type="range"
+                data-testid="fortnite-pad-deadzone-right"
+                min={PAD_DEADZONE_MIN}
+                max={PAD_DEADZONE_MAX}
+                step={0.01}
+                value={settings.padDeadzoneRight}
+                onChange={(e) => onChange({ ...settings, padDeadzoneRight: Number(e.target.value) })}
+                style={{ flex: "1 1 140px", minWidth: 140, accentColor: "#ffd54f", height: 28, cursor: "pointer" }}
+              />
+              <span style={{ width: 56, flexShrink: 0, textAlign: "right" }}>{Math.round(settings.padDeadzoneRight * 100)}%</span>
+            </label>
+            <label style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 10, marginTop: 10, fontSize: 15 }}>
+              <span style={{ flex: "1 1 180px", minWidth: 180 }}>タッチのダッシュしきい値（仮想ジョイスティック）</span>
+              <input
+                type="range"
+                data-testid="fortnite-touch-dash-threshold"
+                min={TOUCH_DASH_THRESHOLD_MIN}
+                max={TOUCH_DASH_THRESHOLD_MAX}
+                step={0.01}
+                value={settings.touchDashThreshold}
+                onChange={(e) => onChange({ ...settings, touchDashThreshold: Number(e.target.value) })}
+                style={{ flex: "1 1 140px", minWidth: 140, accentColor: "#ffd54f", height: 28, cursor: "pointer" }}
+              />
+              <span style={{ width: 56, flexShrink: 0, textAlign: "right" }}>{Math.round(settings.touchDashThreshold * 100)}%</span>
+            </label>
+            <div style={{ fontSize: 13, color: "rgba(255,255,255,0.88)", marginTop: 4, lineHeight: 1.6 }}>
+              デッドゾーンの既定は左 6%・右 10%（ガイド類の推奨 5〜7%・9〜11%）。
+              視点速度には視点感度（パッド）と ADS・スコープ倍率が反映されます。
+              タッチのダッシュしきい値は、仮想ジョイスティックをここまで倒したらダッシュになる境目です（既定 92%）。
+              プリセット選択（Old School／Builder Pro 等）は今回は未対応です（次回以降）。
+              パッドのボタン割り当てUIは今回は未対応です（次回以降）。
+            </div>
+          </>
+        )}
+        {tab === "mouseKeyboard" && hit("マウス 感度 生入力 反転 mouse sensitivity") && (
+          <>
         {/* ---- マウス感度 ---- */}
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: 22, paddingTop: 14, borderTop: "1px solid rgba(255,255,255,0.2)" }}>
           <div style={{ fontSize: 17, fontWeight: 900 }}>マウス感度</div>
-          {/* 感度だけリセット（2026-11-26 マウスC）。キー配置・音量は変えない。
-              スコープ感度は 0702 修正ラウンドの担当のため、ここでは触らない
-              （下の「デフォルトに戻す」は全体リセットで従来通り対象）。 */}
+          {/* 感度だけリセット（2026-11-26 マウスC＋2330 B-B6）。キー配置・音量は変えない。
+              スコープ感度も対象（B-B6。以前は scopeSensMult だけ残ってしまい、
+              「リセットしたのにスコープだけ速い／遅い」状態になっていた）。 */}
           <button
             type="button"
             data-testid="fortnite-reset-sens"
@@ -197,6 +604,9 @@ export default function FortniteSettingsPanel({
                 sensX: DEFAULT_FORTNITE_SETTINGS.sensX,
                 sensY: DEFAULT_FORTNITE_SETTINGS.sensY,
                 adsSensMult: DEFAULT_FORTNITE_SETTINGS.adsSensMult,
+                scopeSensMult: DEFAULT_FORTNITE_SETTINGS.scopeSensMult,
+                buildSensMult: DEFAULT_FORTNITE_SETTINGS.buildSensMult,
+                editSensMult: DEFAULT_FORTNITE_SETTINGS.editSensMult,
                 invertX: DEFAULT_FORTNITE_SETTINGS.invertX,
                 invertY: DEFAULT_FORTNITE_SETTINGS.invertY,
                 rawInput: DEFAULT_FORTNITE_SETTINGS.rawInput,
@@ -213,6 +623,8 @@ export default function FortniteSettingsPanel({
             { field: "sensY", label: "感度 Y（上下）", min: SENS_MIN, max: SENS_MAX, step: 0.1, value: settings.sensY },
             { field: "adsSensMult", label: "ADS感度倍率（右クリック照準中）", min: ADS_SENS_MIN, max: ADS_SENS_MAX, step: 0.05, value: settings.adsSensMult },
             { field: "scopeSensMult", label: "スコープ感度倍率（スナイパーのスコープ照準中）", min: SCOPE_SENS_MIN, max: SCOPE_SENS_MAX, step: 0.05, value: settings.scopeSensMult }, // 0702 #6
+            { field: "buildSensMult", label: "建築モード感度倍率（建築中の視点）", min: BUILD_SENS_MIN, max: BUILD_SENS_MAX, step: 0.1, value: settings.buildSensMult }, // A-5
+            { field: "editSensMult", label: "エディット感度倍率（エディット中の視点）", min: EDIT_SENS_MIN, max: EDIT_SENS_MAX, step: 0.1, value: settings.editSensMult }, // A-5
           ] as const
         ).map((row) => (
           <label key={row.field} style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 10, marginTop: 10, fontSize: 15 }}>
@@ -282,6 +694,10 @@ export default function FortniteSettingsPanel({
           オン（既定）だとマウスを速く動かしても感度が変わらない生の動きになります。オフにすると Windows／macOS のポインター加速が効いた動きになります。対応ブラウザは Chrome／Edge です。
         </div>
 
+          </>
+        )}
+        {tab === "audio" && hit("音量 音質 バックグラウンド 3Dヘッドフォン 字幕 ボイスチャット volume audio") && (
+          <>
         {/* ---- 音量（#18） ---- */}
         <div style={{ fontSize: 17, fontWeight: 900, marginTop: 22, paddingTop: 14, borderTop: "1px solid rgba(255,255,255,0.2)" }}>音量</div>
         <div style={{ fontSize: 13, color: "rgba(255,255,255,0.88)", marginTop: 4, lineHeight: 1.6 }}>
@@ -302,7 +718,7 @@ export default function FortniteSettingsPanel({
               data-testid={`fortnite-volume-${row.field}`}
               min={VOL_MIN}
               max={VOL_MAX}
-              step={0.05}
+              step={0.01}
               value={row.value}
               onChange={(e) => setVolume(row.field, Number(e.target.value))}
               style={{ flex: "1 1 140px", minWidth: 140, accentColor: "#ffd54f", height: 28, cursor: "pointer" }}
@@ -311,6 +727,125 @@ export default function FortniteSettingsPanel({
           </label>
         ))}
 
+        {/* ---- 音質・バックグラウンド音声（2330 #13） ---- */}
+        <div style={{ fontSize: 15, fontWeight: 900, marginTop: 16 }}>音質</div>
+        <div style={{ display: "flex", gap: 10, marginTop: 8, flexWrap: "wrap" }}>
+          {(
+            [
+              { value: "high", label: "High（高音質）" },
+              { value: "low", label: "Low（軽い）" },
+            ] as const
+          ).map((opt) => (
+            <button
+              key={opt.value}
+              type="button"
+              data-testid={`fortnite-sound-quality-${opt.value}`}
+              onClick={() => onChange({ ...settings, soundQuality: opt.value })}
+              aria-pressed={settings.soundQuality === opt.value}
+              style={{
+                padding: "8px 16px",
+                borderRadius: 999,
+                border: settings.soundQuality === opt.value ? "2px solid #ffd54f" : "1px solid rgba(255,255,255,0.4)",
+                background: settings.soundQuality === opt.value ? "rgba(255,213,79,0.25)" : "transparent",
+                color: "#fff",
+                fontSize: 14,
+                fontWeight: settings.soundQuality === opt.value ? 800 : 400,
+                cursor: "pointer",
+              }}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+        <div style={{ fontSize: 13, color: "rgba(255,255,255,0.88)", marginTop: 4, lineHeight: 1.6 }}>
+          Low にするとシンセの同時発音数が半分（8→4）になり、残響も切れて弱いPCでの負荷が下がります。音量は変わりません。既定は High です。
+        </div>
+        <label style={{ display: "flex", alignItems: "center", gap: 10, marginTop: 10, fontSize: 15, cursor: "pointer" }}>
+          <input
+            type="checkbox"
+            style={{ width: 20, height: 20, accentColor: "#ffd54f", flexShrink: 0 }}
+            data-testid="fortnite-background-audio"
+            checked={settings.backgroundAudio}
+            onChange={(e) => onChange({ ...settings, backgroundAudio: e.target.checked })}
+          />
+          バックグラウンド音声（タブが非表示でも音楽を続ける）
+        </label>
+        <div style={{ fontSize: 13, color: "rgba(255,255,255,0.88)", marginTop: 4, lineHeight: 1.6 }}>
+          オン（既定）のときは別のタブを見ていてもロビーBGMが流れ続けます。オフにするとタブが非表示の間は音楽が止まります。
+        </div>
+        <div style={{ fontSize: 13, color: "rgba(255,255,255,0.88)", marginTop: 4, lineHeight: 1.6 }}>
+          ※ セリフ（Dialogue）・ボイスチャット（Voice Chat）・ムービー（Cinematics）の音量は、鳴らす音源がまだ存在しないため作っていません。音源ができたらバスと一緒に増やします。
+        </div>
+        <label style={{ display: "flex", alignItems: "center", gap: 10, marginTop: 10, fontSize: 15, cursor: "pointer" }}>
+          <input
+            type="checkbox"
+            style={{ width: 20, height: 20, accentColor: "#ffd54f", flexShrink: 0 }}
+            data-testid="fortnite-headphones-3d"
+            checked={settings.headphones3d}
+            onChange={(e) => onChange({ ...settings, headphones3d: e.target.checked })}
+          />
+          3Dヘッドフォン（立体音響）
+        </label>
+        <label style={{ display: "flex", alignItems: "center", gap: 10, marginTop: 10, fontSize: 15, cursor: "pointer" }}>
+          <input
+            type="checkbox"
+            style={{ width: 20, height: 20, accentColor: "#ffd54f", flexShrink: 0 }}
+            data-testid="fortnite-subtitles"
+            checked={settings.subtitles}
+            onChange={(e) => onChange({ ...settings, subtitles: e.target.checked })}
+          />
+          字幕を表示
+        </label>
+        <div style={{ fontSize: 13, color: "rgba(255,255,255,0.88)", marginTop: 4, lineHeight: 1.6 }}>
+          ボイスチャットは未対応です（実装が大規模のため次回以降）。3Dヘッドフォン・字幕の表示への反映も次回以降の対応です。
+        </div>
+          </>
+        )}
+        {/* ---- 言語（B-B1。Game タブ） ---- */}
+        {tab === "game" && hit("言語 language 日本語 英語") && (
+          <>
+            <div style={{ fontSize: 17, fontWeight: 900, marginTop: 22, paddingTop: 14, borderTop: "1px solid rgba(255,255,255,0.2)" }}>言語</div>
+            <label style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 10, marginTop: 10, fontSize: 15 }}>
+              <span style={{ flex: "1 1 180px", minWidth: 180 }}>言語</span>
+              <select
+                data-testid="fortnite-language"
+                value={settings.language}
+                onChange={(e) => onChange({ ...settings, language: e.target.value as FortniteSettings["language"] })}
+                style={{ flex: "1 1 140px", minWidth: 140, padding: "8px 10px", borderRadius: 8, border: "1px solid rgba(255,255,255,0.4)", background: "#1b2a3a", color: "#fff", fontSize: 14, cursor: "pointer" }}
+              >
+                {FORTNITE_LANGUAGES.map((l) => (
+                  <option key={l.id} value={l.id}>{l.label}</option>
+                ))}
+              </select>
+            </label>
+            <div style={{ fontSize: 13, color: "rgba(255,255,255,0.88)", marginTop: 4, lineHeight: 1.6 }}>
+              設定画面のタブ・見出しと HUD の主要文言が切り替わります。
+              画面全体の完全翻訳は次ラウンドの対応です（fortniteI18n.ts のカバー範囲を参照）。
+            </div>
+          </>
+        )}
+        {tab === "game" && hit("エモート 挑発 emote") && (
+          <>
+        {/* ---- 挑発エモートの表示（2330 #9） ---- */}
+        <div style={{ fontSize: 17, fontWeight: 900, marginTop: 22, paddingTop: 14, borderTop: "1px solid rgba(255,255,255,0.2)" }}>エモート</div>
+        <label style={{ display: "flex", alignItems: "center", gap: 10, marginTop: 8, fontSize: 15, cursor: "pointer" }}>
+          <input
+            type="checkbox"
+            style={{ width: 20, height: 20, accentColor: "#ffd54f", flexShrink: 0 }}
+            data-testid="fortnite-see-confrontational-emotes"
+            checked={settings.seeConfrontationalEmotes}
+            onChange={(e) => onChange({ ...settings, seeConfrontationalEmotes: e.target.checked })}
+          />
+          挑発エモートを表示する（See Confrontational Emotes）
+        </label>
+        <div style={{ fontSize: 13, color: "rgba(255,255,255,0.88)", marginTop: 4, lineHeight: 1.6 }}>
+          オフにすると他プレイヤー・ボットの挑発エモート（爆笑・挑発ポーズ）が表示されなくなります。自分のエモートは変わりません。既定はオン（表示する）です。
+        </div>
+
+          </>
+        )}
+        {tab === "game" && hit("音の可視化 音 visualize sound") && (
+          <>
         {/* ---- 音の可視化（1902 #9） ---- */}
         <div style={{ fontSize: 17, fontWeight: 900, marginTop: 22, paddingTop: 14, borderTop: "1px solid rgba(255,255,255,0.2)" }}>音の可視化</div>
         <label style={{ display: "flex", alignItems: "center", gap: 10, marginTop: 8, fontSize: 15, cursor: "pointer" }}>
@@ -327,6 +862,10 @@ export default function FortniteSettingsPanel({
           オンにすると足音・銃声・宝箱・ストーム警告をクロスヘア周りの方向アイコンで表示します（本家と同じ。既定オフ）。音を出せない環境でも索敵情報が分かります。
         </div>
 
+          </>
+        )}
+        {tab === "game" && hit("拾得 自動拾得 pickup") && (
+          <>
         {/* ---- 拾得 ---- */}
         <div style={{ fontSize: 17, fontWeight: 900, marginTop: 22, paddingTop: 14, borderTop: "1px solid rgba(255,255,255,0.2)" }}>拾得</div>
         <label style={{ display: "flex", alignItems: "center", gap: 10, marginTop: 8, fontSize: 15, cursor: "pointer" }}>
@@ -342,6 +881,10 @@ export default function FortniteSettingsPanel({
           オフのときは武器だけEキーで拾い、弾薬・回復・素材は自動で拾います。満杯のときの自動交換は「同じ武器種のより高いレア度」のときだけです。
         </div>
 
+          </>
+        )}
+        {tab === "game" && hit("操作 ダッシュ しゃがみ 照準 建築 エディット ドア 斜め移動 sprint crouch") && (
+          <>
         {/* ---- 操作（2102 #1/#2/#4） ---- */}
         <div style={{ fontSize: 17, fontWeight: 900, marginTop: 22, paddingTop: 14, borderTop: "1px solid rgba(255,255,255,0.2)" }}>操作</div>
         <label style={{ display: "flex", alignItems: "center", gap: 10, marginTop: 8, fontSize: 15, cursor: "pointer" }}>
@@ -369,6 +912,19 @@ export default function FortniteSettingsPanel({
         </label>
         <div style={{ fontSize: 13, color: "rgba(255,255,255,0.88)", marginTop: 4, lineHeight: 1.6 }}>
           オンにするとダッシュキー（Shift）を1回押すごとにダッシュのオン／オフが切り替わります。常時ダッシュと組み合わせると、押すごとにダッシュ／歩行が切り替わります。
+        </div>
+        <label style={{ display: "flex", alignItems: "center", gap: 10, marginTop: 8, fontSize: 15, cursor: "pointer" }}>
+          <input
+            type="checkbox"
+            style={{ width: 20, height: 20, accentColor: "#ffd54f", flexShrink: 0 }}
+            data-testid="fortnite-sprint-cancels-reloading"
+            checked={settings.sprintCancelsReloading}
+            onChange={(e) => setMovement({ sprintCancelsReloading: e.target.checked })}
+          />
+          ダッシュでリロードをキャンセル（本家の「Sprint Cancels Reloading」。既定オフ）{/* A-12 */}
+        </label>
+        <div style={{ fontSize: 13, color: "rgba(255,255,255,0.88)", marginTop: 4, lineHeight: 1.6 }}>
+          オンにするとダッシュを始めた瞬間にリロードが止まります。本家の既定値は未確認のため、従来の挙動（リロードが最後まで進む）を既定に残しています。
         </div>
         <label style={{ display: "flex", alignItems: "center", gap: 10, marginTop: 8, fontSize: 15, cursor: "pointer" }}>
           <input
@@ -502,11 +1058,17 @@ export default function FortniteSettingsPanel({
           オンにすると照準中に置いたマーカーが赤い危険マーカーになります。オフにすると照準中でも黄色い位置マーカーのままです。
         </div>
 
+          </>
+        )}
+        {tab === "mouseKeyboard" && hit("キー設定 キーバインド マップ 武器スロット keybind") && (
+          <>
         {/* ---- キー変更 ---- */}
         <div style={{ fontSize: 17, fontWeight: 900, marginTop: 22, paddingTop: 14, borderTop: "1px solid rgba(255,255,255,0.2)" }}>キー設定</div>
         <div style={{ fontSize: 13, color: "rgba(255,255,255,0.88)", marginTop: 4, lineHeight: 1.6 }}>
-          行をクリックしてからキーまたはマウスボタン（左・右・中・サイド）を押すと割り当てが変わります。Escでキャンセル。
-          1〜6キーは武器スロット切替（6＝つるはし）の予約キーのため割り当てできません。
+          主・副の2つのボタンを押してからキー・マウスボタン・ホイールを押すと割り当てが変わります（1アクション2キーまで。本家と同じ）。
+          副の「×」で副割り当てだけ消せます。ホイールは回すと「ホイール上／下」として割り当てられます（「建築エディットのリセット」への割り当てにおすすめ）。
+          1〜6キーは「武器スロット 1〜5」「つるはしスロット」の行で変えられます（他のアクションには割り当てできません）。
+          Esc（ポーズ）は取得のキャンセルと兼ねているため割り当てを変えられません。パッドの割り当ては今回は未対応です。
           左・右クリックは発射／照準と兼用になります。
           本家デフォルト（F＝修理、G＝建築編集、E＝使う、M＝マップなど）と違う配置は、
           ここでキーを変えることで本家に寄せられます。
@@ -525,31 +1087,84 @@ export default function FortniteSettingsPanel({
                   )}
                 </span>
                 <button
-                  onClick={() => setCapturing(a.id)}
+                  onClick={() => { setCapturingSlot("primary"); setCapturing(a.id); }}
+                  data-testid={`fortnite-key-primary-${a.id}`}
                   style={{
-                    minWidth: 120,
+                    minWidth: 110,
                     padding: "8px 14px",
                     borderRadius: 8,
-                    border: capturing === a.id ? "2px solid #ffd54f" : "1px solid rgba(255,255,255,0.4)",
-                    background: capturing === a.id ? "rgba(255,213,79,0.25)" : "rgba(255,255,255,0.08)",
+                    border: capturing === a.id && capturingSlot === "primary" ? "2px solid #ffd54f" : "1px solid rgba(255,255,255,0.4)",
+                    background: capturing === a.id && capturingSlot === "primary" ? "rgba(255,213,79,0.25)" : "rgba(255,255,255,0.08)",
                     color: "#fff",
                     fontSize: 15,
                     cursor: "pointer",
                   }}
                 >
-                  {capturing === a.id ? "キーを押してください…" : keyLabel(settings.keys[a.id])}
+                  {capturing === a.id && capturingSlot === "primary"
+                    ? "キーを押してください…"
+                    : settings.keys[a.id].primary
+                      ? keyLabel(settings.keys[a.id].primary)
+                      : "主：未割り当て"}
                 </button>
+                <button
+                  onClick={() => { setCapturingSlot("secondary"); setCapturing(a.id); }}
+                  data-testid={`fortnite-key-secondary-${a.id}`}
+                  style={{
+                    minWidth: 110,
+                    padding: "8px 14px",
+                    borderRadius: 8,
+                    border: capturing === a.id && capturingSlot === "secondary" ? "2px solid #ffd54f" : "1px solid rgba(255,255,255,0.4)",
+                    background: capturing === a.id && capturingSlot === "secondary" ? "rgba(255,213,79,0.25)" : "rgba(255,255,255,0.08)",
+                    color: "#fff",
+                    fontSize: 15,
+                    cursor: "pointer",
+                  }}
+                >
+                  {capturing === a.id && capturingSlot === "secondary"
+                    ? "キーを押してください…"
+                    : settings.keys[a.id].secondary
+                      ? keyLabel(settings.keys[a.id].secondary)
+                      : "副：未割り当て"}
+                </button>
+                {settings.keys[a.id].secondary && (
+                  <button
+                    onClick={() =>
+                      onChange({
+                        ...settings,
+                        keys: {
+                          ...settings.keys,
+                          [a.id]: { ...settings.keys[a.id], secondary: null },
+                        },
+                      })
+                    }
+                    data-testid={`fortnite-key-clear-secondary-${a.id}`}
+                    title="副割り当てを消す"
+                    style={{
+                      padding: "8px 10px",
+                      borderRadius: 8,
+                      border: "1px solid rgba(255,255,255,0.4)",
+                      background: "transparent",
+                      color: "#fff",
+                      fontSize: 15,
+                      cursor: "pointer",
+                    }}
+                  >
+                    ×
+                  </button>
+                )}
               </div>
             ))}
           </div>
         ))}
 
+          </>
+        )}
         <div style={{ display: "flex", flexWrap: "wrap", gap: 10, marginTop: 24 }}>
           <button
             onClick={() => {
               const d = resetFortniteSettings();
               // 移動系の設定もエンジンへ即反映する（1702 #9）。
-              setFortniteMovementSettings(d.forceJog, d.diagonalAngleDeg);
+              setFortniteMovementSettings(d.forceJog, d.diagonalAngleDeg, d.sprintCancelsReloading);
               onChange(d);
             }}
             style={{ fontSize: 15, padding: "10px 22px", borderRadius: 999, border: "1px solid rgba(255,255,255,0.5)", background: "transparent", color: "#fff", cursor: "pointer" }}
@@ -564,7 +1179,7 @@ export default function FortniteSettingsPanel({
           </button>
         </div>
         <div style={{ fontSize: 13, color: "rgba(255,255,255,0.8)", marginTop: 12, lineHeight: 1.6 }}>
-          ※ Mキー（マップ）は、対応する機能（マップUI）がまだ無いため今回はキー一覧に入れていません。
+          ※ Mキー（マップ）は「マップを開く」としてキー一覧に入っています（旧注記は古かったため修正）。
         </div>
       </div>
     </div>

@@ -6,45 +6,59 @@
 import { useState } from "react";
 import {
   CONTRAILS,
+  EMOTICONS,
   GLIDERS,
   PICKAXES,
   SKINS,
   SPRAYS,
+  TOYS,
   getEquippedContrailId,
+  getEquippedEmoticonId,
   getEquippedGliderId,
   getEquippedPickaxeId,
   getEquippedSkinId,
   getEquippedSprayId,
+  getEquippedToyId,
   getOwnedContrailIds,
+  getOwnedEmoticonIds,
   getOwnedGliderIds,
   getOwnedPickaxeIds,
   getOwnedSkinIds,
   getOwnedSprayIds,
+  getOwnedToyIds,
   setEquippedContrail,
+  setEquippedEmoticon,
   setEquippedGlider,
   setEquippedPickaxe,
   setEquippedSkin,
   setEquippedSpray,
+  setEquippedToy,
   unlockContrail,
+  unlockEmoticon,
   unlockGlider,
   unlockPickaxe,
   unlockSpray,
+  unlockToy,
   type ContrailDef,
+  type EmoticonDef,
   type FortniteSkin,
   type GliderDef,
   type PickaxeDef,
   type SprayDef,
+  type ToyDef,
 } from "@/lib/fortniteCosmetics";
 import {
   EMOTE_FAVORITE_MAX,
-  EMOTE_WHEEL_BUILTIN_ID,
   EMOTE_WHEEL_CUSTOM_COUNT,
   EMOTES,
+  getBuiltInEmoteIdForSkin,
   getEmoteWheelSlots,
+  getEquippedBuiltInEmoteId,
   getEquippedEmoteId,
   getFavoriteEmoteIds,
   getOwnedEmoteIds,
   getRecentEmoteId,
+  getWheelCosmetics,
   isEmoteFavorite,
   setEmoteWheelSlot,
   setEquippedEmote,
@@ -63,7 +77,7 @@ import {
 import { addVCoins, getVCoinBalance, spendVCoins } from "@/lib/fortniteCurrency";
 import { RARITY_COLORS, RARITY_LABELS } from "@/lib/fortniteTypes";
 
-type LockerTab = "skin" | "glider" | "pickaxe" | "contrail" | "spray" | "emote" | "music";
+type LockerTab = "skin" | "glider" | "pickaxe" | "contrail" | "spray" | "emoticon" | "toy" | "emote" | "music";
 
 const TABS: { id: LockerTab; label: string }[] = [
   { id: "skin", label: "スキン" },
@@ -71,6 +85,8 @@ const TABS: { id: LockerTab; label: string }[] = [
   { id: "pickaxe", label: "ツルハシ" },
   { id: "contrail", label: "コントレイル" },
   { id: "spray", label: "スプレー" },
+  { id: "emoticon", label: "エモーティコン" },
+  { id: "toy", label: "トイ" },
   { id: "emote", label: "エモート" },
   { id: "music", label: "ロビー音楽" },
 ];
@@ -250,6 +266,46 @@ function SprayPreview({ spray }: { spray: SprayDef }) {
   );
 }
 
+/** エモーティコンの見本（2330 #5。絵文字・短い文字。次ラウンドで頭上に表示する）。 */
+function EmoticonPreview({ emoticon }: { emoticon: EmoticonDef }) {
+  return (
+    <div
+      aria-hidden
+      style={{
+        width: 72,
+        height: 72,
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+        fontSize: emoticon.icon.length <= 2 ? 36 : 28,
+        fontWeight: 900,
+        color: "#fff",
+      }}
+    >
+      {emoticon.icon}
+    </div>
+  );
+}
+
+/** トイの見本（2330 #6。絵文字。次ラウンドで投げる物の見た目に使う）。 */
+function ToyPreview({ toy }: { toy: ToyDef }) {
+  return (
+    <div
+      aria-hidden
+      style={{
+        width: 72,
+        height: 72,
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+        fontSize: 40,
+      }}
+    >
+      {toy.icon}
+    </div>
+  );
+}
+
 export default function FortniteLocker() {
   const [tab, setTab] = useState<LockerTab>("skin");
   const [equippedSkinId, setEquippedSkinId] = useState<string>(() => getEquippedSkinId());
@@ -262,6 +318,10 @@ export default function FortniteLocker() {
   const [ownedContrailIds, setOwnedContrailIds] = useState<string[]>(() => getOwnedContrailIds());
   const [equippedSprayId, setEquippedSprayId] = useState<string>(() => getEquippedSprayId());
   const [ownedSprayIds, setOwnedSprayIds] = useState<string[]>(() => getOwnedSprayIds());
+  const [equippedEmoticonId, setEquippedEmoticonId] = useState<string>(() => getEquippedEmoticonId());
+  const [ownedEmoticonIds, setOwnedEmoticonIds] = useState<string[]>(() => getOwnedEmoticonIds());
+  const [equippedToyId, setEquippedToyId] = useState<string>(() => getEquippedToyId());
+  const [ownedToyIds, setOwnedToyIds] = useState<string[]>(() => getOwnedToyIds());
   const [equippedEmoteId, setEquippedEmoteId] = useState<string>(() => getEquippedEmoteId());
   const [ownedEmoteIds, setOwnedEmoteIds] = useState<string[]>(() => getOwnedEmoteIds());
   /** ホイールのカスタマイズ枠（6枠）の内容。 */
@@ -284,12 +344,19 @@ export default function FortniteLocker() {
   const equippedPickaxe = PICKAXES.find((p) => p.id === equippedPickaxeId) ?? PICKAXES[0];
   const equippedContrail = CONTRAILS.find((c) => c.id === equippedContrailId) ?? CONTRAILS[0];
   const equippedSpray = SPRAYS.find((s) => s.id === equippedSprayId) ?? SPRAYS[0];
+  const equippedEmoticon = EMOTICONS.find((e) => e.id === equippedEmoticonId) ?? EMOTICONS[0];
+  const equippedToy = TOYS.find((t) => t.id === equippedToyId) ?? TOYS[0];
   const equippedEmote = EMOTES.find((e) => e.id === equippedEmoteId) ?? EMOTES[0];
+  /** 装備中のスキンのビルトインエモート（2330 #4。ホイール7枠の中身）。 */
+  const equippedBuiltInEmoteId = getEquippedBuiltInEmoteId();
+  const equippedBuiltInEmote = EMOTES.find((e) => e.id === equippedBuiltInEmoteId) ?? EMOTES[0];
+  /** ホイールに登録されているエモーティコン／トイ（2330 #5/#6）。 */
+  const wheelCosmetics = getWheelCosmetics();
 
-  /** ホイール8枠の表示用（1〜6枠＝カスタマイズ可、7枠＝ビルトイン固定、8枠＝さいきん使ったもの）。 */
+  /** ホイール8枠の表示用（1〜6枠＝カスタマイズ可、7枠＝装備中スキンのビルトイン、8枠＝さいきん使ったもの）。 */
   const wheelDisplay: { id: string; label: string; custom: boolean; slotIndex: number | null }[] = [
     ...wheelSlots.map((id, i) => ({ id, label: `${i + 1}枠`, custom: true, slotIndex: i as number | null })),
-    { id: EMOTE_WHEEL_BUILTIN_ID, label: "7枠・ビルトイン", custom: false, slotIndex: null },
+    { id: equippedBuiltInEmoteId, label: `7枠・ビルトイン（${equippedSkin.name}）`, custom: false, slotIndex: null },
     { id: recentEmoteId, label: "8枠・さいきん", custom: false, slotIndex: null },
   ];
 
@@ -299,6 +366,8 @@ export default function FortniteLocker() {
     setOwnedPickaxeIds(getOwnedPickaxeIds());
     setOwnedContrailIds(getOwnedContrailIds());
     setOwnedSprayIds(getOwnedSprayIds());
+    setOwnedEmoticonIds(getOwnedEmoticonIds());
+    setOwnedToyIds(getOwnedToyIds());
     setOwnedEmoteIds(getOwnedEmoteIds());
     setBgmOwnedIds(getOwnedLobbyBgmTrackIds());
     setWheelSlots(getEmoteWheelSlots());
@@ -337,6 +406,20 @@ export default function FortniteLocker() {
   const handleEquipSpray = (id: string) => {
     if (setEquippedSpray(id)) {
       setEquippedSprayId(id);
+      refreshOwned();
+    }
+  };
+
+  const handleEquipEmoticon = (id: string) => {
+    if (setEquippedEmoticon(id)) {
+      setEquippedEmoticonId(id);
+      refreshOwned();
+    }
+  };
+
+  const handleEquipToy = (id: string) => {
+    if (setEquippedToy(id)) {
+      setEquippedToyId(id);
       refreshOwned();
     }
   };
@@ -389,7 +472,7 @@ export default function FortniteLocker() {
   };
 
   /** 未所持品を Vコインで買う。残高不足・二重購入は拒否する。 */
-  const handleBuy = (kind: "glider" | "pickaxe" | "emote" | "contrail" | "spray", id: string, price: number, name: string) => {
+  const handleBuy = (kind: "glider" | "pickaxe" | "emote" | "contrail" | "spray" | "emoticon" | "toy", id: string, price: number, name: string) => {
     if (getVCoinBalance() < price) {
       setMessage("Vコインが足りません");
       return;
@@ -407,7 +490,11 @@ export default function FortniteLocker() {
             ? unlockContrail(id)
             : kind === "spray"
               ? unlockSpray(id)
-              : unlockEmote(id);
+              : kind === "emoticon"
+                ? unlockEmoticon(id)
+                : kind === "toy"
+                  ? unlockToy(id)
+                  : unlockEmote(id);
     if (!ok) {
       // 二重購入などで解放できなかった場合は返金する。
       addVCoins(price);
@@ -459,8 +546,8 @@ export default function FortniteLocker() {
     >
       <h2 style={{ margin: "0 0 4px", fontSize: 20 }}>ロッカー</h2>
       <p style={{ margin: "0 0 12px", fontSize: 13, color: "#9fb0c3" }}>
-        スキン・グライダー・ツルハシ・コントレイル・スプレー・エモートを選んで装備できます。未所持のものは
-        Vコインで買えます（課金はありません）。
+        スキン・グライダー・ツルハシ・コントレイル・スプレー・エモーティコン・トイ・エモートを選んで装備できます。未所持のものは
+        Vコインで買えます（課金はありません）。スキンにはそれぞれ固有のビルトインエモートがあり、装備中のスキンのものがエモートホイールの7枠に出ます。
       </p>
       <div style={{ fontSize: 14, fontWeight: 700, marginBottom: 12 }}>
         Vコイン残高：{balance.toLocaleString("ja-JP")} Vコイン
@@ -519,18 +606,25 @@ export default function FortniteLocker() {
               <div style={{ fontSize: 13, color: RARITY_COLORS[equippedSkin.rarity] }}>
                 {RARITY_LABELS[equippedSkin.rarity]}
               </div>
+              <div style={{ fontSize: 13, color: "#9fb0c3", marginTop: 4 }}>
+                ビルトインエモート：{equippedBuiltInEmote.name}（ホイールの7枠に出ます）
+              </div>
             </div>
           </div>
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(140px, 1fr))", gap: 12 }}>
             {SKINS.map((skin) => {
               const owned = ownedSkinIds.includes(skin.id);
               const isEquipped = skin.id === equippedSkinId;
+              const builtIn = EMOTES.find((e) => e.id === getBuiltInEmoteIdForSkin(skin.id));
               return (
                 <div key={skin.id} data-testid={`fortnite-skin-${skin.id}`} style={cardStyle(isEquipped, skin.rarity, owned)}>
                   <SkinPreview skin={skin} />
                   <div style={{ fontSize: 14, fontWeight: 700, textAlign: "center" }}>{skin.name}</div>
                   <div style={{ fontSize: 12, color: RARITY_COLORS[skin.rarity] }}>
                     {RARITY_LABELS[skin.rarity]}
+                  </div>
+                  <div style={{ fontSize: 12, color: "#9fb0c3", textAlign: "center" }}>
+                    ビルトイン：{builtIn?.name ?? "手を振る"}
                   </div>
                   {owned ? (
                     <button
@@ -861,12 +955,169 @@ export default function FortniteLocker() {
         </>
       )}
 
+      {/* ===== エモーティコン（2330 #5） ===== */}
+      {tab === "emoticon" && (
+        <>
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: 16,
+              padding: 12,
+              marginBottom: 16,
+              background: "#1a2436",
+              borderRadius: 10,
+              border: `2px solid ${RARITY_COLORS[equippedEmoticon.rarity]}`,
+            }}
+          >
+            <EmoticonPreview emoticon={equippedEmoticon} />
+            <div>
+              <div style={{ fontSize: 12, color: "#9fb0c3" }}>装備中（ホイールに登録済み）</div>
+              <div style={{ fontSize: 18, fontWeight: 700 }}>{equippedEmoticon.name}</div>
+              <div style={{ fontSize: 13, color: RARITY_COLORS[equippedEmoticon.rarity] }}>
+                {RARITY_LABELS[equippedEmoticon.rarity]}
+              </div>
+              <div style={{ fontSize: 12, color: "#9fb0c3", marginTop: 4 }}>
+                {equippedEmoticon.description}
+                試合中の頭上表示は次回対応のため、まだ頭には出ません。
+              </div>
+            </div>
+          </div>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(140px, 1fr))", gap: 12 }}>
+            {EMOTICONS.map((emoticon) => {
+              const owned = ownedEmoticonIds.includes(emoticon.id);
+              const isEquipped = emoticon.id === equippedEmoticonId;
+              const canAfford = balance >= emoticon.price;
+              return (
+                <div key={emoticon.id} data-testid={`fortnite-emoticon-${emoticon.id}`} style={cardStyle(isEquipped, emoticon.rarity, owned)}>
+                  <EmoticonPreview emoticon={emoticon} />
+                  <div style={{ fontSize: 14, fontWeight: 700, textAlign: "center" }}>{emoticon.name}</div>
+                  <div style={{ fontSize: 12, color: RARITY_COLORS[emoticon.rarity] }}>
+                    {RARITY_LABELS[emoticon.rarity]}
+                  </div>
+                  <div style={{ fontSize: 12, color: "#9fb0c3", textAlign: "center" }}>{emoticon.description}</div>
+                  {owned ? (
+                    <button
+                      type="button"
+                      data-testid={`fortnite-equip-emoticon-${emoticon.id}`}
+                      onClick={() => handleEquipEmoticon(emoticon.id)}
+                      disabled={isEquipped}
+                      style={{
+                        padding: "6px 12px",
+                        fontSize: 13,
+                        fontWeight: 700,
+                        borderRadius: 6,
+                        border: "none",
+                        cursor: isEquipped ? "default" : "pointer",
+                        background: isEquipped ? RARITY_COLORS[emoticon.rarity] : "#2f6fd0",
+                        color: "#fff",
+                      }}
+                    >
+                      {isEquipped ? "装備中" : "装備する"}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      data-testid={`fortnite-buy-emoticon-${emoticon.id}`}
+                      onClick={() => handleBuy("emoticon", emoticon.id, emoticon.price, emoticon.name)}
+                      disabled={!canAfford}
+                      style={buyButtonStyle(!canAfford)}
+                    >
+                      {canAfford ? `${emoticon.price} Vコインで購入` : "Vコインが足りません"}
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </>
+      )}
+
+      {/* ===== トイ（2330 #6） ===== */}
+      {tab === "toy" && (
+        <>
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: 16,
+              padding: 12,
+              marginBottom: 16,
+              background: "#1a2436",
+              borderRadius: 10,
+              border: `2px solid ${RARITY_COLORS[equippedToy.rarity]}`,
+            }}
+          >
+            <ToyPreview toy={equippedToy} />
+            <div>
+              <div style={{ fontSize: 12, color: "#9fb0c3" }}>装備中（ホイールに登録済み）</div>
+              <div style={{ fontSize: 18, fontWeight: 700 }}>{equippedToy.name}</div>
+              <div style={{ fontSize: 13, color: RARITY_COLORS[equippedToy.rarity] }}>
+                {RARITY_LABELS[equippedToy.rarity]}
+              </div>
+              <div style={{ fontSize: 12, color: "#9fb0c3", marginTop: 4 }}>
+                {equippedToy.description}
+                投げて遊ぶ挙動はエンジンの対応が必要なため次回対応です。
+              </div>
+            </div>
+          </div>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(140px, 1fr))", gap: 12 }}>
+            {TOYS.map((toy) => {
+              const owned = ownedToyIds.includes(toy.id);
+              const isEquipped = toy.id === equippedToyId;
+              const canAfford = balance >= toy.price;
+              return (
+                <div key={toy.id} data-testid={`fortnite-toy-${toy.id}`} style={cardStyle(isEquipped, toy.rarity, owned)}>
+                  <ToyPreview toy={toy} />
+                  <div style={{ fontSize: 14, fontWeight: 700, textAlign: "center" }}>{toy.name}</div>
+                  <div style={{ fontSize: 12, color: RARITY_COLORS[toy.rarity] }}>
+                    {RARITY_LABELS[toy.rarity]}
+                  </div>
+                  <div style={{ fontSize: 12, color: "#9fb0c3", textAlign: "center" }}>{toy.description}</div>
+                  {owned ? (
+                    <button
+                      type="button"
+                      data-testid={`fortnite-equip-toy-${toy.id}`}
+                      onClick={() => handleEquipToy(toy.id)}
+                      disabled={isEquipped}
+                      style={{
+                        padding: "6px 12px",
+                        fontSize: 13,
+                        fontWeight: 700,
+                        borderRadius: 6,
+                        border: "none",
+                        cursor: isEquipped ? "default" : "pointer",
+                        background: isEquipped ? RARITY_COLORS[toy.rarity] : "#2f6fd0",
+                        color: "#fff",
+                      }}
+                    >
+                      {isEquipped ? "装備中" : "装備する"}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      data-testid={`fortnite-buy-toy-${toy.id}`}
+                      onClick={() => handleBuy("toy", toy.id, toy.price, toy.name)}
+                      disabled={!canAfford}
+                      style={buyButtonStyle(!canAfford)}
+                    >
+                      {canAfford ? `${toy.price} Vコインで購入` : "Vコインが足りません"}
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </>
+      )}
+
       {/* ===== エモート ===== */}
       {tab === "emote" && (
         <>
           {/* エモートホイール（8枠・#2）。Bキーで開くホイールの中身。1〜6枠は
-              ここで選んで下の所持エモートを入れる。7枠はビルトイン「手を振る」
-              固定、8枠はさいきん使ったエモート（自動で入る）。 */}
+              ここで選んで下の所持エモートを入れる。7枠は装備中のスキンの
+              ビルトインエモート（2330 #4。スキンを変えると中身も変わる）、
+              8枠はさいきん使ったエモート（自動で入る）。 */}
           <div
             data-testid="fortnite-emote-wheel-slots"
             style={{
@@ -880,8 +1131,15 @@ export default function FortniteLocker() {
             <div style={{ fontSize: 15, fontWeight: 800, marginBottom: 4 }}>エモートホイール（Bキー・8枠）</div>
             <div style={{ fontSize: 12, color: "#9fb0c3", marginBottom: 10, lineHeight: 1.6 }}>
               {selectedWheelSlot === null
-                ? "1〜6枠のどれかを押してから、下の所持エモートを押すとその枠に入ります。試合中はBキーでホイールを開き、1〜8キーまたはクリックで使えます。お気に入り（★）は第2ホイールから使えます。"
+                ? "1〜6枠のどれかを押してから、下の所持エモートを押すとその枠に入ります。試合中はBキーでホイールを開き、1〜8キーまたはクリックで使えます。お気に入り（★）は第2ホイールから使えます。7枠は装備中のスキン（「" + equippedSkin.name + "」）のビルトイン「" + equippedBuiltInEmote.name + "」です。"
                 : `${selectedWheelSlot + 1}枠に入れるエモートを下から選んでください。`}
+            </div>
+            {/* ホイールに登録されているエモーティコン／トイ（2330 #5/#6）。
+                エモート8枠とは別枠としてホイールに登録済み。頭上表示・投げる
+                挙動は次回対応のため、ここでは登録内容の表示だけ。 */}
+            <div style={{ fontSize: 12, color: "#9fb0c3", marginBottom: 10, lineHeight: 1.6 }}>
+              ホイール登録：エモーティコン「{EMOTICONS.find((e) => e.id === wheelCosmetics.emoticonId)?.name ?? "—"}」
+              ・トイ「{TOYS.find((t) => t.id === wheelCosmetics.toyId)?.name ?? "—"}」
             </div>
             <div style={{ display: "grid", gridTemplateColumns: "repeat(8, 1fr)", gap: 8 }}>
               {wheelDisplay.map((slot) => {

@@ -15,6 +15,13 @@ export interface FortniteSkin {
   accentColor: string;
   /** Vコイン価格。デフォルトスキンは 0。 */
   price: number;
+  /**
+   * ビルトインエモート（2026-11-26 2330 #4。本家の Built-in Emote）。
+   * このスキンを装備しているときだけ使える固有エモートの id。
+   * EMOTES にあるものだけ有効（secret は不可）。未指定なら「手を振る」。
+   * 使えるエモートは9種しかないため、24スキンでは割り当てが重複する。
+   */
+  builtInEmote?: string;
 }
 
 export const DEFAULT_SKIN_ID = "default";
@@ -31,6 +38,7 @@ export const SKINS: FortniteSkin[] = [
     skinColor: "#f2c89b",
     accentColor: "#7fb3ff",
     price: 0,
+    builtInEmote: "wave",
   },
   {
     id: "ranger",
@@ -41,6 +49,7 @@ export const SKINS: FortniteSkin[] = [
     skinColor: "#f2c89b",
     accentColor: "#a5d6a7",
     price: 200,
+    builtInEmote: "cheer",
   },
   {
     id: "striker",
@@ -51,6 +60,7 @@ export const SKINS: FortniteSkin[] = [
     skinColor: "#f2c89b",
     accentColor: "#ff8a80",
     price: 400,
+    builtInEmote: "dance",
   },
   {
     id: "pop",
@@ -61,6 +71,7 @@ export const SKINS: FortniteSkin[] = [
     skinColor: "#f2c89b",
     accentColor: "#f8bbd0",
     price: 800,
+    builtInEmote: "taunt",
   },
   {
     id: "snow",
@@ -71,6 +82,7 @@ export const SKINS: FortniteSkin[] = [
     skinColor: "#f2c89b",
     accentColor: "#b3e5fc",
     price: 1200,
+    builtInEmote: "floss",
   },
   {
     id: "shadow",
@@ -81,6 +93,7 @@ export const SKINS: FortniteSkin[] = [
     skinColor: "#e8b98a",
     accentColor: "#ce93d8",
     price: 1200,
+    builtInEmote: "robot",
   },
   {
     id: "midnight",
@@ -91,6 +104,7 @@ export const SKINS: FortniteSkin[] = [
     skinColor: "#d9a06b",
     accentColor: "#90caf9",
     price: 1200,
+    builtInEmote: "bow",
   },
   {
     id: "legend",
@@ -101,6 +115,7 @@ export const SKINS: FortniteSkin[] = [
     skinColor: "#f2c89b",
     accentColor: "#ffe082",
     price: 1500,
+    builtInEmote: "laugh",
   },
   // ---- 2026-11-25 ロビー・コスメ班で追加（合計16種） ----
   {
@@ -112,6 +127,7 @@ export const SKINS: FortniteSkin[] = [
     skinColor: "#e8b98a",
     accentColor: "#80deea",
     price: 300,
+    builtInEmote: "spin",
   },
   {
     id: "sunset",
@@ -122,6 +138,7 @@ export const SKINS: FortniteSkin[] = [
     skinColor: "#f2c89b",
     accentColor: "#ffcc80",
     price: 300,
+    builtInEmote: "wave",
   },
   {
     id: "pixel",
@@ -132,6 +149,7 @@ export const SKINS: FortniteSkin[] = [
     skinColor: "#f2c89b",
     accentColor: "#9fa8da",
     price: 500,
+    builtInEmote: "cheer",
   },
   {
     id: "ember",
@@ -142,6 +160,7 @@ export const SKINS: FortniteSkin[] = [
     skinColor: "#d9a06b",
     accentColor: "#ffab91",
     price: 600,
+    builtInEmote: "dance",
   },
   {
     id: "volt",
@@ -152,6 +171,7 @@ export const SKINS: FortniteSkin[] = [
     skinColor: "#f2c89b",
     accentColor: "#fff176",
     price: 800,
+    builtInEmote: "taunt",
   },
   {
     id: "ninja",
@@ -162,6 +182,7 @@ export const SKINS: FortniteSkin[] = [
     skinColor: "#e8b98a",
     accentColor: "#ef5350",
     price: 1200,
+    builtInEmote: "floss",
   },
   {
     id: "aurora",
@@ -172,6 +193,7 @@ export const SKINS: FortniteSkin[] = [
     skinColor: "#f2c89b",
     accentColor: "#80cbc4",
     price: 1200,
+    builtInEmote: "robot",
   },
   {
     id: "galaxy",
@@ -182,6 +204,7 @@ export const SKINS: FortniteSkin[] = [
     skinColor: "#e8b98a",
     accentColor: "#ffd54f",
     price: 2000,
+    builtInEmote: "bow",
   },
   // ---- 2026-11-26 1902 #4 で追加（色違いバリエーション8種。新規アセットの
   // 大量取得はせず、既存の色組み合わせを流用して品数を増やす） ----
@@ -194,6 +217,7 @@ export const SKINS: FortniteSkin[] = [
     skinColor: "#f2c89b",
     accentColor: "#ffcc80",
     price: 800,
+    builtInEmote: "laugh",
   },
   {
     id: "frost-ranger",
@@ -204,6 +228,7 @@ export const SKINS: FortniteSkin[] = [
     skinColor: "#f2c89b",
     accentColor: "#eceff1",
     price: 300,
+    builtInEmote: "spin",
   },
   {
     id: "golden-volt",
@@ -214,6 +239,7 @@ export const SKINS: FortniteSkin[] = [
     skinColor: "#e8b98a",
     accentColor: "#ff8f00",
     price: 800,
+    builtInEmote: "wave",
   },
   {
     id: "shadow-pixel",
@@ -224,6 +250,7 @@ export const SKINS: FortniteSkin[] = [
     skinColor: "#e8b98a",
     accentColor: "#9fa8da",
     price: 500,
+    builtInEmote: "cheer",
   },
   {
     id: "mint-surfer",
@@ -234,6 +261,7 @@ export const SKINS: FortniteSkin[] = [
     skinColor: "#f2c89b",
     accentColor: "#e0f2f1",
     price: 300,
+    builtInEmote: "dance",
   },
   {
     id: "crimson-aurora",
@@ -244,6 +272,7 @@ export const SKINS: FortniteSkin[] = [
     skinColor: "#f2c89b",
     accentColor: "#ce93d8",
     price: 1200,
+    builtInEmote: "taunt",
   },
   {
     id: "midnight-galaxy",
@@ -254,6 +283,7 @@ export const SKINS: FortniteSkin[] = [
     skinColor: "#d9a06b",
     accentColor: "#7c4dff",
     price: 2000,
+    builtInEmote: "floss",
   },
   {
     id: "sunset-ember",
@@ -264,6 +294,7 @@ export const SKINS: FortniteSkin[] = [
     skinColor: "#d9a06b",
     accentColor: "#ffab91",
     price: 600,
+    builtInEmote: "robot",
   },
 ];
 
@@ -744,6 +775,73 @@ export function sprayGroundPoint(
   };
 }
 
+// ---- エモーティコン（2026-11-26 2330 #5） ----
+// 本家のエモーティコンは Season 2 からある独立したコスメ種で、頭上に表示する
+// 2Dアイコン。xcord ではカタログ＋ロッカー装備＋ホイール登録までをこの
+// ラウンドで作る。ゲーム内での頭上表示は次ラウンド（FortniteGame.tsx は
+// Team B の管轄のため、このラウンドでは触れない）。
+// icon はロッカー表示用の絵文字・短い文字（外部画像は使わない）。
+
+export const DEFAULT_EMOTICON_ID = "emoticon-gg";
+
+/** エモーティコン（頭上に表示するスタンプ。操作班との契約型）。 */
+export interface EmoticonDef {
+  id: string;
+  name: string;
+  rarity: Rarity;
+  price: number;
+  /** ロッカー表示用の絵文字・短い文字。次ラウンドで頭上表示にも使う。 */
+  icon: string;
+  description: string;
+}
+
+export const EMOTICONS: EmoticonDef[] = [
+  { id: "emoticon-gg", name: "GG！", rarity: "common", price: 0, icon: "GG", description: "試合の終わりに「Good Game！」と伝える。" },
+  { id: "emoticon-thanks", name: "ありがとう", rarity: "uncommon", price: 300, icon: "🙏", description: "助けてもらったときのお礼。" },
+  { id: "emoticon-amazing", name: "すごい！", rarity: "rare", price: 500, icon: "🤩", description: "味方のすごいプレイをたたえる。" },
+  { id: "emoticon-sorry", name: "ごめん", rarity: "uncommon", price: 300, icon: "🙇", description: "ミスしたときの謝罪。" },
+  { id: "emoticon-heart", name: "ハート", rarity: "rare", price: 500, icon: "❤️", description: "味方への感謝と好意を伝える。" },
+  { id: "emoticon-like", name: "いいね！", rarity: "common", price: 200, icon: "👍", description: "作戦への賛成・ナイスプレイの合図。" },
+  { id: "emoticon-laugh", name: "笑", rarity: "common", price: 200, icon: "😂", description: "面白かったときの笑い。" },
+  { id: "emoticon-help", name: "助けて！", rarity: "uncommon", price: 300, icon: "🆘", description: "ダウンしたとき・敵に囲まれたときの救援要請。" },
+  { id: "emoticon-go", name: "行くよ！", rarity: "uncommon", price: 300, icon: "🏃", description: "突撃・移動の合図。" },
+  { id: "emoticon-otsu", name: "おつかれ！", rarity: "rare", price: 500, icon: "👋", description: "試合の終わりのあいさつ。" },
+];
+
+// ---- トイ（2026-11-26 2330 #6） ----
+// 本家のトイは Season 5 からあるインタラクティブなコスメ・エモートで、
+// エモートホイールに装備して使う。バスケットボール・ゴルフボール等があり、
+// 投げたボールは他のプレイヤーも触って遊べる。xcord ではカタログ＋
+// ロッカー装備＋ホイール登録までをこのラウンドで作る。投げて遊ぶ挙動は
+// エンジン（fortniteEngine.ts）の仕事のため次ラウンド送り。
+// kind は投げる物の種別（今はボール類だけ。将来の追加に備えて型だけ用意）。
+
+export const DEFAULT_TOY_ID = "toy-basketball";
+
+/** トイの種別。 */
+export type ToyKind = "ball";
+
+/** トイ（投げて遊ぶおもちゃ。操作班との契約型）。 */
+export interface ToyDef {
+  id: string;
+  name: string;
+  rarity: Rarity;
+  price: number;
+  kind: ToyKind;
+  /** ロッカー表示用の絵文字。次ラウンドで投げる物の見た目にも使う。 */
+  icon: string;
+  description: string;
+}
+
+export const TOYS: ToyDef[] = [
+  { id: "toy-basketball", name: "バスケットボール", rarity: "uncommon", price: 300, kind: "ball", icon: "🏀", description: "投げてドリブルできるボール。味方とパスし合って遊べる。" },
+  { id: "toy-soccer", name: "サッカーボール", rarity: "uncommon", price: 300, kind: "ball", icon: "⚽", description: "蹴って転がせるボール。" },
+  { id: "toy-golf", name: "ゴルフボール", rarity: "rare", price: 500, kind: "ball", icon: "⛳", description: "小さくて遠くまで転がるボール。" },
+  { id: "toy-beach", name: "ビーチボール", rarity: "rare", price: 500, kind: "ball", icon: "🏐", description: "軽くてふわりと飛ぶ大きなボール。" },
+  { id: "toy-tennis", name: "テニスボール", rarity: "uncommon", price: 300, kind: "ball", icon: "🎾", description: "小さくて跳ねるボール。" },
+  { id: "toy-bowling", name: "ボウリングボール", rarity: "epic", price: 800, kind: "ball", icon: "🎳", description: "重くてまっすぐ転がるボール。" },
+];
+
 interface CosmeticsSave {
   owned: string[];
   equipped: string;
@@ -756,6 +854,11 @@ interface CosmeticsSave {
   equippedContrail?: string;
   ownedSprays?: string[];
   equippedSpray?: string;
+  /** 旧セーブには無いため optional。無い場合はデフォルトのみ所持扱い。 */
+  ownedEmoticons?: string[];
+  equippedEmoticon?: string;
+  ownedToys?: string[];
+  equippedToy?: string;
 }
 
 function loadSave(): CosmeticsSave {
@@ -770,6 +873,10 @@ function loadSave(): CosmeticsSave {
     equippedContrail: DEFAULT_CONTRAIL_ID,
     ownedSprays: [DEFAULT_SPRAY_ID],
     equippedSpray: DEFAULT_SPRAY_ID,
+    ownedEmoticons: [DEFAULT_EMOTICON_ID],
+    equippedEmoticon: DEFAULT_EMOTICON_ID,
+    ownedToys: [DEFAULT_TOY_ID],
+    equippedToy: DEFAULT_TOY_ID,
   };
   if (typeof localStorage === "undefined") return fallback;
   try {
@@ -831,6 +938,31 @@ function loadSave(): CosmeticsSave {
       ownedSprays.includes(parsed.equippedSpray)
         ? parsed.equippedSpray
         : DEFAULT_SPRAY_ID;
+    // エモーティコン／トイ：旧セーブには無いのでデフォルトのみ所持扱い。
+    const ownedEmoticons = Array.isArray(parsed.ownedEmoticons)
+      ? parsed.ownedEmoticons.filter(
+          (id): id is string =>
+            typeof id === "string" && EMOTICONS.some((e) => e.id === id),
+        )
+      : [];
+    if (!ownedEmoticons.includes(DEFAULT_EMOTICON_ID)) ownedEmoticons.unshift(DEFAULT_EMOTICON_ID);
+    const equippedEmoticon =
+      typeof parsed.equippedEmoticon === "string" &&
+      ownedEmoticons.includes(parsed.equippedEmoticon)
+        ? parsed.equippedEmoticon
+        : DEFAULT_EMOTICON_ID;
+    const ownedToys = Array.isArray(parsed.ownedToys)
+      ? parsed.ownedToys.filter(
+          (id): id is string =>
+            typeof id === "string" && TOYS.some((t) => t.id === id),
+        )
+      : [];
+    if (!ownedToys.includes(DEFAULT_TOY_ID)) ownedToys.unshift(DEFAULT_TOY_ID);
+    const equippedToy =
+      typeof parsed.equippedToy === "string" &&
+      ownedToys.includes(parsed.equippedToy)
+        ? parsed.equippedToy
+        : DEFAULT_TOY_ID;
     return {
       owned: owned.length > 0 ? owned : [DEFAULT_SKIN_ID],
       equipped,
@@ -842,6 +974,10 @@ function loadSave(): CosmeticsSave {
       equippedContrail,
       ownedSprays,
       equippedSpray,
+      ownedEmoticons,
+      equippedEmoticon,
+      ownedToys,
+      equippedToy,
     };
   } catch {
     return fallback;
@@ -956,6 +1092,30 @@ export function removeSpray(id: string): boolean {
   if (!owned.includes(id)) return false;
   save.ownedSprays = owned.filter((x) => x !== id);
   if (save.equippedSpray === id) save.equippedSpray = DEFAULT_SPRAY_ID;
+  saveSave(save);
+  return true;
+}
+
+/** エモーティコンを所持から外す（デフォルト品は外せない）。 */
+export function removeEmoticon(id: string): boolean {
+  if (id === DEFAULT_EMOTICON_ID || !getEmoticonById(id)) return false;
+  const save = loadSave();
+  const owned = save.ownedEmoticons ?? [DEFAULT_EMOTICON_ID];
+  if (!owned.includes(id)) return false;
+  save.ownedEmoticons = owned.filter((x) => x !== id);
+  if (save.equippedEmoticon === id) save.equippedEmoticon = DEFAULT_EMOTICON_ID;
+  saveSave(save);
+  return true;
+}
+
+/** トイを所持から外す（デフォルト品は外せない）。 */
+export function removeToy(id: string): boolean {
+  if (id === DEFAULT_TOY_ID || !getToyById(id)) return false;
+  const save = loadSave();
+  const owned = save.ownedToys ?? [DEFAULT_TOY_ID];
+  if (!owned.includes(id)) return false;
+  save.ownedToys = owned.filter((x) => x !== id);
+  if (save.equippedToy === id) save.equippedToy = DEFAULT_TOY_ID;
   saveSave(save);
   return true;
 }
@@ -1168,6 +1328,112 @@ export function setEquippedSpray(id: string): boolean {
   if (!isSprayOwned(id) || !getSprayById(id)) return false;
   const save = loadSave();
   save.equippedSpray = id;
+  saveSave(save);
+  return true;
+}
+
+// ---- エモーティコン／トイ（2026-11-26 2330 #5/#6） ----
+// コントレイル／スプレーと同じ流儀：getEmoticonById / getToyById、
+// getEquipped* / unlock* / setEquipped* をこの名前・形で export する。
+// 保存先はスキンと同じ localStorage "xcord:fortnite:cosmetics"
+// （emoticon / toy 欄を追加）。
+
+export function getEmoticonById(id: string): EmoticonDef | undefined {
+  return EMOTICONS.find((e) => e.id === id);
+}
+
+export function getToyById(id: string): ToyDef | undefined {
+  return TOYS.find((t) => t.id === id);
+}
+
+export function getOwnedEmoticonIds(): string[] {
+  return [...(loadSave().ownedEmoticons ?? [DEFAULT_EMOTICON_ID])];
+}
+
+export function getOwnedToyIds(): string[] {
+  return [...(loadSave().ownedToys ?? [DEFAULT_TOY_ID])];
+}
+
+export function isEmoticonOwned(id: string): boolean {
+  return getOwnedEmoticonIds().includes(id);
+}
+
+export function isToyOwned(id: string): boolean {
+  return getOwnedToyIds().includes(id);
+}
+
+export function getEquippedEmoticonId(): string {
+  const save = loadSave();
+  const equipped = save.equippedEmoticon ?? DEFAULT_EMOTICON_ID;
+  if ((save.ownedEmoticons ?? []).includes(equipped) && getEmoticonById(equipped)) {
+    return equipped;
+  }
+  return DEFAULT_EMOTICON_ID;
+}
+
+export function getEquippedToyId(): string {
+  const save = loadSave();
+  const equipped = save.equippedToy ?? DEFAULT_TOY_ID;
+  if ((save.ownedToys ?? []).includes(equipped) && getToyById(equipped)) {
+    return equipped;
+  }
+  return DEFAULT_TOY_ID;
+}
+
+/** 装備中のエモーティコン。カタログが空でない限り null にはならない（デフォルトにフォールバック）。 */
+export function getEquippedEmoticon(): EmoticonDef | null {
+  return getEmoticonById(getEquippedEmoticonId()) ?? EMOTICONS[0] ?? null;
+}
+
+/** 装備中のトイ。カタログが空でない限り null にはならない（デフォルトにフォールバック）。 */
+export function getEquippedToy(): ToyDef | null {
+  return getToyById(getEquippedToyId()) ?? TOYS[0] ?? null;
+}
+
+/**
+ * エモーティコンを解放する。未所持のものだけ追加し true を返す。
+ * 既に所持・存在しない id は何もせず false。
+ */
+export function unlockEmoticon(id: string): boolean {
+  if (!getEmoticonById(id)) return false;
+  const save = loadSave();
+  const owned = save.ownedEmoticons ?? [DEFAULT_EMOTICON_ID];
+  if (owned.includes(id)) return false;
+  owned.push(id);
+  save.ownedEmoticons = owned;
+  saveSave(save);
+  return true;
+}
+
+/**
+ * トイを解放する。未所持のものだけ追加し true を返す。
+ * 既に所持・存在しない id は何もせず false。
+ */
+export function unlockToy(id: string): boolean {
+  if (!getToyById(id)) return false;
+  const save = loadSave();
+  const owned = save.ownedToys ?? [DEFAULT_TOY_ID];
+  if (owned.includes(id)) return false;
+  owned.push(id);
+  save.ownedToys = owned;
+  saveSave(save);
+  return true;
+}
+
+/** エモーティコンを装備する。未所持・存在しない id は false。 */
+export function setEquippedEmoticon(id: string): boolean {
+  if (!isEmoticonOwned(id) || !getEmoticonById(id)) return false;
+  const save = loadSave();
+  save.equippedEmoticon = id;
+  saveSave(save);
+  return true;
+}
+
+/** トイを装備する。未所持・存在しない id は false。 */
+export function setEquippedToy(id: string): boolean {
+  if (!isToyOwned(id) || !getToyById(id)) return false;
+  const save = loadSave();
+  save.equippedToy = id;
   saveSave(save);
   return true;
 }

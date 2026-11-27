@@ -83,14 +83,14 @@ export default function ProfileFollowListPage({ type }: { type: FollowListType }
 
   if (error) {
     return (
-      <div className="flex-1 p-8 text-center text-muted">
+      <div className="flex-1 p-6 text-center text-muted">
         {error instanceof Error ? error.message : "フォロー一覧の読み込みに失敗しました"}
         <button onClick={() => mutate()} className="block mx-auto mt-2 text-sm text-[var(--accent)] hover:underline">再試行する</button>
       </div>
     );
   }
   if (!data) return <LoadingScreen />;
-  if (data.error) return <div className="flex-1 p-8 text-muted">{data.error}</div>;
+  if (data.error) return <div className="flex-1 p-6 text-muted">{data.error}</div>;
 
   const title = type === "following" ? "フォロー中" : "フォロワー";
   const followerCount = Number(data.user?._count?.followers ?? 0);
@@ -119,10 +119,10 @@ export default function ProfileFollowListPage({ type }: { type: FollowListType }
           </nav>
         </header>
 
-        <div className="relative mb-3">
+        <div className="relative mb-2">
           <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted pointer-events-none" />
           <input
-            className="input w-full pl-9 h-10 rounded-lg"
+            className="input w-full pl-9 h-9 rounded-lg"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder={`${title}を検索`}
@@ -134,7 +134,7 @@ export default function ProfileFollowListPage({ type }: { type: FollowListType }
           <EmptyState
             art={query ? "🔍" : type === "followers" ? "🫂" : "🌱"}
             title={query ? "条件に一致するユーザーがいません" : type === "followers" ? "まだフォロワーはいません" : "まだフォロー中のユーザーはいません"}
-            sub={query ? "別のキーワードで探してみてください。" : type === "followers" ? "フォローされると、ここに並びます。" : "気になるユーザーを見つけたら、フォローしてみましょう。"}
+            sub={query ? "別のキーワードで探してみてください。" : ""}
           />
         ) : (
           <div className="xc-follow-list">
@@ -144,7 +144,7 @@ export default function ProfileFollowListPage({ type }: { type: FollowListType }
         {/* 2026-11-26 日次 Team C #22: 検索中も「もっと見る」を残す。
             従来は !query 条件で消え、未読込ページへ進めなかった。 */}
         {hasMore && items.length > 0 && (
-          <button onClick={loadMore} disabled={loadingMore} className="w-full py-3 text-sm text-muted hover:text-primary disabled:opacity-50">
+          <button onClick={loadMore} disabled={loadingMore} className="w-full py-2.5 text-sm text-muted hover:text-primary disabled:opacity-50">
             {loadingMore ? "読み込み中…" : "もっと見る"}
           </button>
         )}
@@ -188,15 +188,15 @@ function FollowUserRow({ item, viewerId }: { item: any; viewerId?: string | null
   return (
     <div className="xc-follow-row">
       <Link href={`/profile/${item.username}`} className="xc-follow-row-link">
-        <Avatar src={item.avatarUrl} name={item.displayName} size={44} />
+        <Avatar src={item.avatarUrl} name={item.displayName} size={40} />
         <div className="xc-follow-row-main">
           <div className="xc-follow-row-name inline-flex items-center gap-1.5 max-w-full">
             <span className="truncate">{item.displayName}</span>
             <UserBadge isVerified={item.isVerified} isAdmin={item.isAdmin} isPrivate={item.isPrivate} size={14} />
           </div>
           <div className="xc-follow-row-handle truncate">@{normalizeHandle(item.username)}</div>
-          {item.bio && <div className="xc-follow-row-bio line-clamp-2 break-words">{item.bio}</div>}
-          <div className="xc-follow-row-meta">
+          {item.bio && <div className="xc-follow-row-bio line-clamp-2 break-words" style={{ marginTop: 4 }}>{item.bio}</div>}
+          <div className="xc-follow-row-meta" style={{ marginTop: 5 }}>
             投稿 {item._count?.posts || 0} · フォロー中 {item._count?.following || 0} · フォロワー {item._count?.followers || 0}
           </div>
         </div>
@@ -206,6 +206,7 @@ function FollowUserRow({ item, viewerId }: { item: any; viewerId?: string | null
           type="button"
           onClick={toggle}
           className={`xc-follow-row-action ${following ? "is-following" : ""} ${followPop ? "craft-follow-pop" : ""}`}
+          style={{ minHeight: 32 }}
           disabled={busy}
           title={following ? "フォローを外す" : "フォローする"}
           aria-label={following ? `${item.displayName}のフォローを外す` : `${item.displayName}をフォローする`}

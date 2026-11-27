@@ -94,11 +94,6 @@ export default function ServerInviteModal({ serverId, onClose }: { serverId: str
                       {data.isPublic ? <Globe size={14} /> : <Lock size={14} />}
                       {data.isPublic ? "公開サーバー" : "非公開サーバー"}
                     </div>
-                    <div className="text-xs text-muted">
-                      {data.isPublic
-                        ? "「サーバーを探す」に表示され、誰でも参加できます"
-                        : "「サーバーを探す」には表示されません。招待リンクを知っている人だけが参加できます"}
-                    </div>
                   </div>
                   <button
                     type="button"

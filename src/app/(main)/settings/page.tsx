@@ -83,11 +83,15 @@ export default function SettingsPage() {
     mainScrollRef.current?.scrollTo({ top: 0 });
   }, [tab]);
   // 2026-11-21: ?tab=trash でゴミ箱タブを直接開ける (プロフィール画面の
-  // 「ゴミ箱」リンク用。useSearchParams は Suspense 境界が要るため、
-  // マウント時に window.location.search を読む)。
+  // 「ゴミ箱」リンク用)。2026-11-27 AI-UI第3波 3-4 (D-U3): ?tab=privacy
+  // でもプライバシータブを直接開ける (通知のフォロー申請リンク用。
+  // リンク側は別班が /settings?tab=privacy に変更する)。
+  // useSearchParams は Suspense 境界が要るため、マウント時に
+  // window.location.search を読む。
   useEffect(() => {
     const t = new URLSearchParams(window.location.search).get("tab");
     if (t === "trash") setTab("trash");
+    else if (t === "privacy") setTab("privacy");
   }, []);
   const [msg, setMsg] = useState("");
   const [savingProfile, setSavingProfile] = useState(false);
@@ -382,28 +386,50 @@ export default function SettingsPage() {
     applyAppearancePreview(theme, nextAccent);
   };
 
-  const saveAppearance = async () => {
-    applyAppearancePreview(theme, accentColor);
+  // 2026-11-27 AI-UI第3波 3-4 (D-U1): 外観は変更したら自動で保存する
+  // (下の useEffect で 600ms デバウンス)。「外観を保存」ボタンは廃止。
+  // 検証ロジックは従来の saveAppearance と同じ (#RRGGBB 検証。
+  // 不正な場合はテーマだけ保存する)。
+  const appearanceSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const persistAppearance = async (nextTheme: string, nextAccent: string) => {
+    applyAppearancePreview(nextTheme, nextAccent);
     // 2026-11-22 2341 #6: アクセントカラーの形式を保存前に検証する。
     // 従来は不正な値だとサーバーが 400 を返し、テーマ変更ごと失われていた。
     // 不正な場合はテーマだけ保存し、その旨を伝える。
-    const accentOk = isValidAccentColor(accentColor);
+    const accentOk = isValidAccentColor(nextAccent);
     const res = await fetch("/api/me", {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(accentOk ? { theme, accentColor } : { theme }),
+      body: JSON.stringify(accentOk ? { theme: nextTheme, accentColor: nextAccent } : { theme: nextTheme }),
     });
     if (res.ok) {
       try {
         sessionStorage.removeItem("xcord:preview:theme");
         sessionStorage.removeItem("xcord:preview:accent");
       } catch {}
-      setMsg(accentOk ? "外観を保存しました" : "テーマを保存しました（アクセントカラーは #RRGGBB 形式で入力してください）");
+      // 成功時はメッセージを出さない (変更のたびに表示がうるさいため)。
+      // アクセント無効のときだけ従来どおり伝える。
+      if (!accentOk) setMsg("テーマを保存しました（アクセントカラーは #RRGGBB 形式で入力してください）");
       mutate();
     } else {
       setMsg("外観の保存に失敗しました");
     }
   };
+  // D-U1: テーマ／アクセント変更を 600ms デバウンスして自動 PATCH する。
+  // me 読込前 (formInitializedRef が false) は保存しない。読込前に初期値
+  // "dark" / "#5865F2" を送るとサーバー値を上書きする恐れがあるため
+  // (saveProfile の me ガードと同じ理由)。サーバー値と同一の場合は送らない。
+  useEffect(() => {
+    if (!formInitializedRef.current || !me) return;
+    if (theme === (me.theme || "dark") && accentColor === (me.accentColor || "#5865F2")) return;
+    if (appearanceSaveTimerRef.current) clearTimeout(appearanceSaveTimerRef.current);
+    appearanceSaveTimerRef.current = setTimeout(() => {
+      void persistAppearance(theme, accentColor);
+    }, 600);
+    return () => {
+      if (appearanceSaveTimerRef.current) clearTimeout(appearanceSaveTimerRef.current);
+    };
+  }, [theme, accentColor, me]);
 
   const saveUiMode = async (mode: string) => {
     const prev = uiMode;
@@ -626,8 +652,17 @@ export default function SettingsPage() {
               モバイル用タブバーを置く（.settings-mobile-tabs は
               globals.css で900px以下のときだけ display:flex になる）。
               以前はこの要素自体が存在せず、モバイルではプロフィールタブ
-              しか開けなかった。 */}
-          <nav className="settings-mobile-tabs" aria-label="設定タブ">
+              しか開けなかった。
+              2026-11-27 AI-UI第2波 2-5 (6-12 / D-U8): モバイルは本家Xと
+              同じ縦リストにする。globals.css は触れないため、下の <style>
+              でこの画面だけ上書きする（.settings-mobile-tabs-vertical を
+              併せ持つ nav にだけ効く。デスクトップの左ナビは無変更）。 */}
+          <style>{`@media (max-width: 900px) {
+  .settings-mobile-tabs.settings-mobile-tabs-vertical { flex-direction: column; overflow-x: visible; overflow-y: visible; gap: 2px; }
+  .settings-mobile-tabs.settings-mobile-tabs-vertical .settings-tab { flex: 1 1 auto; width: 100%; text-align: left; border-bottom-width: 0; border-left: 2px solid transparent; }
+  .settings-mobile-tabs.settings-mobile-tabs-vertical .settings-tab.is-active { border-left-color: var(--accent); }
+}`}</style>
+          <nav className="settings-mobile-tabs settings-mobile-tabs-vertical" aria-label="設定タブ">
             <TabBtn active={tab === "profile"} onClick={() => setTab("profile")}>プロフィール</TabBtn>
             <TabBtn active={tab === "appearance"} onClick={() => setTab("appearance")}>外観・テーマ</TabBtn>
             <TabBtn active={tab === "uimode"} onClick={() => setTab("uimode")}>UIモード</TabBtn>
@@ -642,7 +677,7 @@ export default function SettingsPage() {
           </nav>
           <div className="settings-page-title-row">
             <div>
-              <div className="settings-page-kicker">Xcord</div>
+              {/* 2026-11-27 AI-UI第2波 2-5 (6-11): 本家Xと同じく見出しは「設定」だけにする。キッカー「Xcord」を削除。 */}
               <h1 className="text-2xl md:text-3xl font-black tracking-tight">設定</h1>
             </div>
             <Link href="/home" className="settings-back-btn" aria-label="設定を閉じる">
@@ -655,7 +690,8 @@ export default function SettingsPage() {
           {tab === "profile" && (
         <div className="card space-y-4">
           <div className="overflow-hidden rounded-3xl border border-app bg-tertiary/40">
-            <div className="h-36 bg-gradient-to-r from-purple-600 to-blue-600" style={{ backgroundImage: bannerUrl && isAllowedPostImageUrl(bannerUrl) ? `url(${bannerUrl})` : undefined, backgroundSize: "cover", backgroundPosition: "center" }} />
+            {/* 2026-11-27 AI-UI第2波 2-5 (5-7): 未設定時は本家Xと同じ無地グレー。画像がある場合は従来どおり表示する。 */}
+            <div className={`h-36 ${bannerUrl && isAllowedPostImageUrl(bannerUrl) ? "bg-gradient-to-r from-purple-600 to-blue-600" : "bg-tertiary"}`} style={{ backgroundImage: bannerUrl && isAllowedPostImageUrl(bannerUrl) ? `url(${bannerUrl})` : undefined, backgroundSize: "cover", backgroundPosition: "center" }} />
             <div className="px-4 pb-4">
               <div className="flex items-end gap-3 -mt-8">
                 <div className="relative w-16 h-16 shrink-0">
@@ -678,8 +714,7 @@ export default function SettingsPage() {
 
           <div className="rounded-2xl border border-app p-3.5 space-y-4">
             <div>
-              <div className="font-bold flex items-center gap-1.5">アバターデコレーション <span className="nitro-chip">Nitro風</span></div>
-              <div className="text-xs text-muted mt-0.5">アバターにきらめきバッジを添える演出。装備は無料で誰でも変更できます。</div>
+              <div className="font-bold">アバターデコレーション</div>
               <div className="grid grid-cols-3 sm:grid-cols-6 gap-2 mt-2.5">
                 <button
                   onClick={() => setAvatarDecoration(null)}
@@ -701,8 +736,7 @@ export default function SettingsPage() {
               </div>
             </div>
             <div>
-              <div className="font-bold flex items-center gap-1.5">プロフィールバッジ <span className="nitro-chip">Nitro風</span></div>
-              <div className="text-xs text-muted mt-0.5">最大{MAX_EQUIPPED_BADGES}個まで装備できます。サーバープロフィールやプロフィール名の横に表示されます。</div>
+              <div className="font-bold">プロフィールバッジ</div>
               <div className="flex flex-wrap gap-2 mt-2.5">
                 {EQUIPPABLE_BADGE_IDS.map((id) => {
                   const meta = BADGE_META[id];
@@ -778,7 +812,6 @@ export default function SettingsPage() {
           <div className="rounded-2xl border border-app p-4 space-y-3 bg-tertiary/20">
             <div>
               <div className="font-bold">SNSアカウント</div>
-              <div className="text-xs text-muted mt-0.5">プロフィールに公開するX / Instagramのアカウントを設定できます。連携ログインではなく、プロフィールへのリンクとして保存します。</div>
             </div>
             <div className="grid gap-3 sm:grid-cols-2">
               <div>
@@ -802,9 +835,9 @@ export default function SettingsPage() {
             <div className="font-bold mb-2">テーマ</div>
             <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
               {THEMES.map((t) => (
-                <button key={t.id} onClick={() => changeTheme(t.id)} className={`p-3 rounded-lg border-2 text-left transition-all press-scale ${theme === t.id ? "border-[var(--accent)] animate-scale-in" : "border-transparent hover:border-app"}`} style={{ background: t.color }}>
+                <button key={t.id} onClick={() => changeTheme(t.id)} aria-pressed={theme === t.id} className={`p-3 rounded-lg border-2 text-left transition-all press-scale ${theme === t.id ? "border-[var(--accent)] ring-2 ring-[var(--accent)] animate-scale-in" : "border-transparent hover:border-app"}`} style={{ background: t.color }}>
                   <div className="w-full h-16 rounded mb-2" style={{ background: t.color, border: "1px solid rgba(255,255,255,0.1)" }} />
-                  <div className={`text-sm font-medium ${t.id === "light" ? "text-black" : "text-white"}`}>{t.name}</div>
+                  <div className={`text-sm font-medium ${t.id === "light" ? "text-black" : "text-white"}`}>{t.name}{theme === t.id ? " ✓ 選択中" : ""}</div>
                 </button>
               ))}
             </div>
@@ -816,49 +849,50 @@ export default function SettingsPage() {
               <input className="input flex-1 min-w-[180px]" value={accentColor} onChange={(e) => changeAccentColor(e.target.value)} />
               <div className="flex gap-2">
                 {["#5865F2", "#EB459E", "#57F287", "#FEE75C", "#ED4245", "#00B0FF"].map((c) => (
-                  <button key={c} onClick={() => changeAccentColor(c)} className="w-8 h-8 rounded-full border-2 border-app" style={{ background: c }} />
+                  <button key={c} onClick={() => changeAccentColor(c)} aria-pressed={accentColor === c} aria-label={`アクセントカラー ${c}${accentColor === c ? "（選択中）" : ""}`} className={`w-8 h-8 rounded-full border-2 border-app ${accentColor === c ? "outline outline-2 outline-offset-2 outline-[var(--text-primary)]" : ""}`} style={{ background: c }} />
                 ))}
               </div>
             </div>
           </div>
           <div>
             <div className="font-bold mb-2">BGM (ミュージック)</div>
-            <p className="text-xs text-muted mb-1">ILLIT・aespa・H2H・IVE・NewJeans の曲をサイト全体で流します。原曲音源がある曲は原曲で、ILLIT はシンセ再現でも聴けます。ゲーム中は自動で止まります。再生できる曲は全 {playableMusicSongs().length} 曲あります。</p>
             <Link href="/music" className="text-sm accent font-bold">音楽ページで聴く・プレイリストを作る →</Link>
             <NotifyToggle label="BGMを流す" checked={bgmEnabled} onChange={() => changeIllitBgmEnabled(!bgmEnabled)} />
             <div className="flex items-center gap-2 mt-2">
-              <span className="text-xs text-muted shrink-0">音量</span>
+              <span className="text-sm text-muted shrink-0">音量</span>
               <input
                 type="range"
                 min={0}
                 max={100}
                 value={Math.round(bgmVolume * 100)}
                 onChange={(e) => { const v = Number(e.target.value) / 100; setBgmVolume(v); setIllitBgmVolume(v); }}
-                className="flex-1"
+                className="flex-1 h-6"
                 aria-label="BGMの音量"
               />
-              <span className="text-xs text-muted w-9 text-right tabular-nums">{Math.round(bgmVolume * 100)}%</span>
+              <span className="text-sm text-muted w-9 text-right tabular-nums">{Math.round(bgmVolume * 100)}%</span>
             </div>
             {bgmVolume === 0 && (
-              <p className="text-xs text-amber-600 dark:text-amber-400 mt-1">音量が 0 になっています。BGMをオンにしても音が出ません。</p>
+              <p className="text-sm text-amber-700 dark:text-amber-400 mt-1">音量が 0 になっています。BGMをオンにしても音が出ません。</p>
             )}
             {bgmEnabled && (
               <>
                 <div className="flex flex-wrap gap-2 mt-2.5">
                   <button
                     onClick={() => setBgmArtist("all")}
-                    className={`px-3 py-1 rounded-full text-xs font-bold ${bgmArtist === "all" ? "bg-[var(--accent)] text-white" : "border border-app hover:bg-tertiary"}`}
+                    aria-pressed={bgmArtist === "all"}
+                    className={`px-3 py-2 rounded-full text-sm font-bold ${bgmArtist === "all" ? "bg-[var(--accent)] text-white" : "border border-app hover:bg-tertiary"}`}
                   >
-                    すべて
+                    {bgmArtist === "all" ? "✓ " : ""}すべて
                   </button>
                   {MUSIC_ARTISTS.map((a) => (
                     <button
                       key={a.id}
                       onClick={() => setBgmArtist(a.id)}
-                      className={`px-3 py-1 rounded-full text-xs font-bold ${bgmArtist === a.id ? "text-white" : "border border-app hover:bg-tertiary"}`}
+                      aria-pressed={bgmArtist === a.id}
+                      className={`px-3 py-2 rounded-full text-sm font-bold ${bgmArtist === a.id ? "text-white" : "border border-app hover:bg-tertiary"}`}
                       style={bgmArtist === a.id ? { background: a.gradient } : undefined}
                     >
-                      {a.name}
+                      {bgmArtist === a.id ? "✓ " : ""}{a.name}
                     </button>
                   ))}
                 </div>
@@ -874,8 +908,8 @@ export default function SettingsPage() {
                         {s.title[0]}
                       </span>
                       <span className="min-w-0">
-                        <span className="text-sm font-medium block truncate">{s.title}</span>
-                        <span className="text-xs text-muted mt-0.5 block">{s.key}・{s.bpm} BPM{s.audioFile ? "・原曲" : "・シンセ"}</span>
+                        <span className="text-sm font-medium block truncate">{bgmSong === s.id ? "✓ " : ""}{s.title}</span>
+                        <span className="text-sm text-muted mt-0.5 block">{s.key}・{s.bpm} BPM{s.audioFile ? "・原曲" : "・シンセ"}</span>
                       </span>
                     </button>
                   ))}
@@ -883,20 +917,19 @@ export default function SettingsPage() {
               </>
             )}
           </div>
-          <div className="flex items-center justify-between gap-3 pt-2"><span className="text-xs text-muted">変更は画面に即時プレビューされます。保存すると次回起動後も維持されます。</span><button className="btn shrink-0" onClick={saveAppearance}>外観を保存</button></div>
         </div>
       )}
 
       {tab === "uimode" && (
         <div className="card space-y-3">
-          <p className="text-sm text-muted mb-2">アプリ全体のレイアウトと体験を切り替えます。ハイブリッドモードを基準に、会話の没入感を最大化する方向で調整しています。切替後は自動でリロードされます。</p>
+          <p className="text-sm text-muted mb-2">切替後は自動でリロードされます。</p>
           {UI_MODES.map((m) => {
             const Icon = m.icon;
             return (
-              <button key={m.id} onClick={() => saveUiMode(m.id)} className={`w-full text-left p-4 rounded-lg border-2 flex items-start gap-3 transition-all press-scale ${uiMode === m.id ? "border-[var(--accent)] bg-[var(--accent)]/10 animate-scale-in" : "border-app hover:bg-tertiary"}`}>
+              <button key={m.id} onClick={() => saveUiMode(m.id)} aria-pressed={uiMode === m.id} className={`w-full text-left p-4 rounded-lg border-2 flex items-start gap-3 transition-all press-scale ${uiMode === m.id ? "border-[var(--accent)] bg-[var(--accent)]/10 animate-scale-in" : "border-app hover:bg-tertiary"}`}>
                 <Icon size={24} className={uiMode === m.id ? "accent" : "text-muted"} />
                 <div>
-                  <div className="font-bold">{m.name}</div>
+                  <div className="font-bold">{m.name}{uiMode === m.id ? " ✓ 選択中" : ""}</div>
                   <div className="text-sm text-muted">{m.desc}</div>
                 </div>
               </button>
@@ -907,7 +940,6 @@ export default function SettingsPage() {
 
       {tab === "password" && (
         <div className="card space-y-3">
-          <div className="text-sm text-muted">💡 パスワードを忘れそうな場合は、安全な場所にメモしておくことを推奨します。</div>
           <div>
             <label className="text-sm text-muted">現在のパスワード</label>
             <input type="password" className="input" value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} />
@@ -928,34 +960,31 @@ export default function SettingsPage() {
         <div className="space-y-4">
           <div className="card space-y-1">
             <div className="font-bold">通知バナー</div>
-            <p className="text-sm text-muted mb-2">いいね・フォロー・DM・メンションなどの通知を、画面上部のバナーで表示します（既定：オン）。オフにしても赤バッジ・未読・通知一覧は通常どおり更新されます。着信・不在着信のバナーはこの設定に関わらず表示されます。</p>
             <NotifyToggle label="通知バナーを表示する" checked={notifyBanner} onChange={() => toggleNotifyBanner()} />
           </div>
           <div className="card space-y-1">
             <div className="font-bold">サウンド</div>
-            <p className="text-sm text-muted mb-2">通知・メッセージ送信・ボイス参加などの効果音を鳴らします。この端末だけの設定です。着信音のミュートとは別です。</p>
             <NotifyToggle
               label="効果音を鳴らす"
               checked={uiSoundPrefs.enabled}
               onChange={() => setUiSoundPrefsState(setUiSoundPrefs({ enabled: !uiSoundPrefs.enabled }))}
             />
             <div className="flex items-center gap-2 mt-2">
-              <span className="text-xs text-muted shrink-0">音量</span>
+              <span className="text-sm text-muted shrink-0">音量</span>
               <input
                 type="range"
                 min={0}
                 max={100}
                 value={Math.round(uiSoundPrefs.volume * 100)}
                 onChange={(e) => { const v = Number(e.target.value) / 100; setUiSoundPrefsState(setUiSoundPrefs({ volume: v })); }}
-                className="flex-1"
+                className="flex-1 h-6"
                 aria-label="効果音の音量"
               />
-              <span className="text-xs text-muted w-9 text-right tabular-nums">{Math.round(uiSoundPrefs.volume * 100)}%</span>
-              <button type="button" onClick={() => playUiSound("notify")} className="btn-ghost px-3 py-1.5 text-xs shrink-0">試聴</button>
+              <span className="text-sm text-muted w-9 text-right tabular-nums">{Math.round(uiSoundPrefs.volume * 100)}%</span>
+              <button type="button" onClick={() => playUiSound("notify")} className="btn-ghost px-3 py-1.5 text-sm shrink-0">試聴</button>
             </div>
           </div>
           <div className="card space-y-1">
-            <p className="text-sm text-muted mb-2">通知として受け取りたい種類を選べます。サーバー内のメッセージやDMは常に通知一覧の対象外です(@メンション時を除く)。</p>
             <NotifyToggle label="いいね・リアクション" checked={notifyPrefs.notifyLikes} onChange={() => toggleNotifyPref("notifyLikes")} />
             <NotifyToggle label="リツイート" checked={notifyPrefs.notifyReposts} onChange={() => toggleNotifyPref("notifyReposts")} />
             <NotifyToggle label="返信・コメント" checked={notifyPrefs.notifyReplies} onChange={() => toggleNotifyPref("notifyReplies")} />
@@ -970,7 +999,6 @@ export default function SettingsPage() {
           </div>
           <div className="card space-y-1">
             <div className="font-bold">センシティブな投稿</div>
-            <p className="text-sm text-muted mb-2">「センシティブな内容を含む」とされた投稿の表示方法を選べます。</p>
             {([
               { value: "show", label: "表示する", desc: "そのまま表示します" },
               { value: "blur", label: "タップして表示", desc: "ぼかして表示し、タップで解除します" },
@@ -995,13 +1023,12 @@ export default function SettingsPage() {
         <div className="card space-y-4">
           <div>
             <div className="font-bold">AIに渡す補足データ</div>
-            <p className="text-sm text-muted mt-1">ここに書いた内容は、AI Studioや「俺ってどんな人間?」系の解析で参照されます。投稿だけでは伝わらない前提情報、性格、趣味、経歴、見てほしいメモなどを保存できます。</p>
           </div>
           <textarea
             className="input min-h-[220px]"
             value={aiPersonaNotes}
             onChange={(e) => setAiPersonaNotes(e.target.value.slice(0, 12000))}
-            placeholder="例: 自分の趣味 / 仕事 / 価値観 / このアカウントでよく話すテーマ / AIに見てほしい補足資料の要約"
+            placeholder="例：趣味・仕事・経歴"
           />
           <div className="flex items-center justify-between gap-3 flex-wrap">
             <label className="btn-ghost border border-app inline-flex items-center gap-2 cursor-pointer">
@@ -1027,7 +1054,6 @@ export default function SettingsPage() {
         <div className="card space-y-4">
           <div>
             <div className="font-bold">バグ報告・要望・お問い合わせ</div>
-            <p className="text-sm text-muted mt-1">不具合の報告、ほしい機能、お問い合わせはこちらから送れます。送信内容は運営に届き、対応状況は管理画面で確認できます。</p>
           </div>
           <SupportForm />
         </div>
@@ -1042,7 +1068,7 @@ export default function SettingsPage() {
           <div className="flex items-start justify-between gap-4 p-3 rounded-2xl bg-tertiary/40">
             <div>
               <div className="font-medium inline-flex items-center gap-2"><Lock size={16} /> 鍵アカウント</div>
-              <div className="text-sm text-muted mt-1">有効にすると、あなたをフォローしているユーザーだけがプロフィール投稿を見られます。解除すると、保留中のフォロー申請はすべて承認されます。</div>
+              <div className="text-sm text-muted mt-1">解除すると、保留中のフォロー申請はすべて承認されます。</div>
             </div>
             <button type="button" role="switch" aria-checked={isPrivate} onClick={() => togglePrivate()} className={`w-11 h-6 rounded-full relative transition-colors shrink-0 ${isPrivate ? "accent-bg" : "bg-tertiary"}`}>
               <span className={`absolute top-0.5 left-0.5 w-5 h-5 bg-white rounded-full transition-transform ${isPrivate ? "translate-x-5" : ""}`} />
@@ -1051,7 +1077,6 @@ export default function SettingsPage() {
           <div className="flex items-start justify-between gap-4 p-3 rounded-2xl bg-tertiary/40">
             <div>
               <div className="font-medium inline-flex items-center gap-2"><EyeOff size={16} /> オンライン表示を隠す</div>
-              <div className="text-sm text-muted mt-1">Discordの「オンライン表示を隠す」のように、他のユーザーからはオフラインとして見えるようになります。</div>
             </div>
             <button type="button" role="switch" aria-checked={hideOnlineStatus} onClick={() => patchPrivacy({ hideOnlineStatus: !hideOnlineStatus }, !hideOnlineStatus ? "オンライン表示を非表示にしました" : "オンライン表示を公開しました")} className={`w-11 h-6 rounded-full relative transition-colors shrink-0 ${hideOnlineStatus ? "accent-bg" : "bg-tertiary"}`}>
               <span className={`absolute top-0.5 left-0.5 w-5 h-5 bg-white rounded-full transition-transform ${hideOnlineStatus ? "translate-x-5" : ""}`} />
@@ -1060,14 +1085,13 @@ export default function SettingsPage() {
           <div className="flex items-start justify-between gap-4 p-3 rounded-2xl bg-tertiary/40">
             <div>
               <div className="font-medium inline-flex items-center gap-2"><Activity size={16} /> アクティビティを公開しない</div>
-              <div className="text-sm text-muted mt-1">Discordの「アクティビティの公開」と同じものです。有効にすると、聴いている曲・プレイ中のゲーム・通話中のチャンネルが他のユーザーに表示されなくなります。この設定はこの端末だけに保存されます。</div>
+              <div className="text-sm text-muted mt-1">アクティビティを他のユーザーに表示しない</div>
             </div>
             <button type="button" role="switch" aria-checked={hideActivity} onClick={() => { const next = !hideActivity; setHideActivity(next); setActivityHidden(next); }} className={`w-11 h-6 rounded-full relative transition-colors shrink-0 ${hideActivity ? "accent-bg" : "bg-tertiary"}`}>
               <span className={`absolute top-0.5 left-0.5 w-5 h-5 bg-white rounded-full transition-transform ${hideActivity ? "translate-x-5" : ""}`} />
             </button>
           </div>
           <div>
-            <p className="text-sm text-muted">ブロック・ミュートしているユーザーの一覧を管理できます。</p>
             <Link href="/settings/blocked" className="btn-ghost border border-app inline-block mt-3">ブロック/ミュート一覧を見る</Link>
             <Link href="/settings/muted" className="btn-ghost border border-app inline-block mt-3 ml-2">ミュート一覧を見る</Link>
           </div>
@@ -1075,7 +1099,7 @@ export default function SettingsPage() {
             <div className="font-bold flex items-center gap-1.5">
               <span style={{ color: "#4CC38A" }}>★</span> 親しい友達
             </div>
-            <p className="text-sm text-muted mt-1">「親しい友達」限定の投稿は、ここに追加した相手だけに表示されます。追加や解除は相手に通知されません。</p>
+            <p className="text-sm text-muted mt-1">追加や解除は相手に通知されません。</p>
             <Link href="/settings/close-friends" className="btn-ghost border border-app inline-block mt-3">親しい友達を管理</Link>
           </div>
           <MutedWordsManager />
@@ -1089,7 +1113,6 @@ export default function SettingsPage() {
           <div className="card space-y-4">
             <div>
               <div className="font-bold">別アカウントに切り替え</div>
-              <div className="text-sm text-muted mt-1">ログアウトしなくても、この端末に保存した別アカウントへ切り替えられます。</div>
             </div>
             <div className="grid gap-3 md:grid-cols-2">
               <div>
@@ -1107,7 +1130,6 @@ export default function SettingsPage() {
           <div className="card space-y-3">
             <div>
               <div className="font-bold">この端末に追加済みのアカウント</div>
-              <div className="text-sm text-muted mt-1">ログイン済みのアカウントはワンタップで切り替えられます。削除してもサーバー上のアカウントは消えません。</div>
             </div>
             {savedAccounts.length === 0 && <div className="text-sm text-muted">まだ保存されたアカウントはありません</div>}
             <div className="space-y-2">
@@ -1191,9 +1213,12 @@ function NotifyToggle({ label, checked, onChange }: { label: string; checked: bo
   return (
     <div className="flex items-center justify-between py-2 border-b border-app last:border-b-0">
       <span className="text-sm">{label}</span>
-      <button type="button" role="switch" aria-checked={checked} onClick={onChange} className={`w-11 h-6 rounded-full relative transition-colors shrink-0 ${checked ? "accent-bg" : "bg-tertiary"}`}>
-        <span className={`absolute top-0.5 left-0.5 w-5 h-5 bg-white rounded-full transition-transform ${checked ? "translate-x-5" : ""}`} />
-      </button>
+      <span className="flex items-center gap-2 shrink-0">
+        <span className={`text-sm font-bold ${checked ? "accent" : "text-muted"}`}>{checked ? "オン" : "オフ"}</span>
+        <button type="button" role="switch" aria-checked={checked} onClick={onChange} className={`w-11 h-6 rounded-full relative transition-colors shrink-0 ${checked ? "accent-bg" : "bg-tertiary"}`}>
+          <span className={`absolute top-0.5 left-0.5 w-5 h-5 bg-white rounded-full transition-transform ${checked ? "translate-x-5" : ""}`} />
+        </button>
+      </span>
     </div>
   );
 }
@@ -1240,8 +1265,8 @@ function ProfileImagePicker({
         className={`group relative overflow-hidden border border-app bg-tertiary/40 active:scale-[0.99] transition ${wide ? `w-full ${rounded}` : `inline-flex ${rounded}`}`}
       >
         {wide ? (
-          <div className={`h-36 w-full bg-gradient-to-r from-purple-600 to-blue-600 ${rounded}`} style={showPreview ? { backgroundImage: `url(${preview})`, backgroundSize: "cover", backgroundPosition: "center" } : undefined}>
-            {!showPreview && <div className="w-full h-full flex items-center justify-center text-sm text-white/80">{fallbackText}</div>}
+          <div className={`h-36 w-full ${showPreview ? "bg-gradient-to-r from-purple-600 to-blue-600" : "bg-tertiary"} ${rounded}`} style={showPreview ? { backgroundImage: `url(${preview})`, backgroundSize: "cover", backgroundPosition: "center" } : undefined}>
+            {!showPreview && <div className="w-full h-full flex items-center justify-center text-sm text-muted">{fallbackText}</div>}
           </div>
         ) : (
           <div className={`w-20 h-20 accent-bg flex items-center justify-center text-white text-2xl font-bold overflow-hidden ${rounded}`}>
@@ -1455,7 +1480,6 @@ function PostNotifySubscriptionsCard() {
     <div className="card space-y-3">
       <div>
         <div className="font-bold inline-flex items-center gap-2"><BellRing size={16} /> 投稿通知を受け取っているユーザー</div>
-        <div className="text-sm text-muted mt-1">プロフィールのベルボタンで購読したユーザーが新しい投稿をすると通知します。ここからまとめて解除できます。</div>
       </div>
       {subsError && <div className="text-sm text-red-400">購読一覧の読み込みに失敗しました<button className="underline ml-2" onClick={() => mutate()}>再読み込み</button></div>}
       {!subsError && subs?.length === 0 && <div className="text-sm text-muted">まだ購読しているユーザーはいません</div>}
@@ -1516,7 +1540,6 @@ function DevicesTab() {
 
   return (
     <div className="card space-y-2">
-      <p className="text-sm text-muted mb-2">現在ログイン中の端末の一覧です。見覚えのない端末はログアウトさせることができます。</p>
       {sessionsError && <div className="text-sm text-red-400">端末一覧の読み込みに失敗しました。通信状況を確認して、設定を開き直してください。</div>}
       {!sessionsError && sessions?.length === 0 && <div className="text-sm text-muted">ログイン中の端末はありません</div>}
       {sessions?.map((s: any) => (

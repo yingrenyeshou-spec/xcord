@@ -121,6 +121,16 @@ export const MATERIAL_LABELS: Record<BuildMaterial, string> = {
   metal: "鉄",
 };
 export const BUILD_COST = 10;
+/**
+ * 建物の壁の当たり判定の寸法（2302 #1・2026-11-26。本家は建物の壁は固体）。
+ * fortniteEngine.ts の resolveBuildingWallCollision と fortniteBots.ts の
+ * botWallDetourTarget が同じ値を使う（ボット側はエンジン import 禁止の
+ * 契約のため、ここで共有する）。WALL_THICKNESS = 壁の厚さ（m。建物の
+ * 外面から内側へこの厚さだけが壁）。WALL_BODY_RADIUS = 壁判定の体の半径
+ * （m。ドア判定の 0.35 と同程度。被弾判定の FIGHTER_HIT_RADIUS 0.7 とは別）。
+ */
+export const BUILDING_WALL_THICKNESS = 0.35;
+export const BUILDING_WALL_BODY_RADIUS = 0.4;
 
 export type BuildPieceType = "wall" | "floor" | "stair" | "roof";
 export interface BuildPiece {
@@ -147,6 +157,13 @@ export interface BuildPiece {
    */
   facing?: number;
   /**
+   * 設置時刻（B-5・2026-11-27。state.time・秒）。
+   * 建て込み時間（HPランプ）の起点として placePiece が記録する。
+   * stepPieceHpRamp は現状 hp < maxHp だけでランプするため、形成時間で
+   * 絞る場合はこの時刻を使うこと。
+   */
+  placedAt?: number;
+  /**
    * 開いているタイルの一覧（0702 #4・2026-11-26）。0..8 のタイル番号
    * （行優先：0=左上・1=上中央・2=右上・3=左中央・4=中央・5=右中央・
    * 6=左下・7=下中央・8=右下。設置者の側＝壁の裏側から見た並び）。
@@ -162,7 +179,7 @@ export interface BuildPiece {
  * revive = ダウンした味方の蘇生（DBNO・2026-11-26 A班。10秒）。
  * reboot = リブートバンでの復活（DBNO・2026-11-26 A班。10秒）。
  */
-export type InteractKind = "chest" | "generic" | "revive" | "reboot";
+export type InteractKind = "chest" | "generic" | "revive" | "reboot" | "container" | "vehicle";
 
 /** Eキー長押し中のインタラクト状態（P6）。FighterState.interact に持つ。 */
 export interface InteractState {
@@ -179,7 +196,13 @@ export interface InteractState {
 
 /**
  * よじ登れる上面（P4・2026-11-25）。建物の屋根・建築ピースの上面など。
- * topY = 上面の高さ（絶対Y）。minX/maxX/minZ/maxZ = 上面の足場範囲。
+ * topY = 上面の高さ（絶対Y。階段・屋根は代表値＝最大値）。
+ * minX/maxX/minZ/maxZ = 上面の足場範囲。
+ * slope/pyramid（2026-11-27 Team C・B-2/B-3）：斜面・ピラミッドの
+ * 形状。ある場合は上面の高さは mantleTopYAt（fortniteEngine.ts）で
+ * 位置ごとに求めること（topY は最大値として残す）。
+ * pieceId（B-6）：建築ピース由来の上面のときのピース id。建物の
+ * 上面には付かない。ピースが破壊されたらこの上面は無効になる。
  */
 export interface MantleSurface {
   topY: number;
@@ -187,11 +210,17 @@ export interface MantleSurface {
   maxX: number;
   minZ: number;
   maxZ: number;
+  /** 階段の斜面（B-2）。dir = 上り方向の単位ベクトル（xz）。lowY = 低い端の高さ。 */
+  slope?: { dirX: number; dirZ: number; lowY: number };
+  /** 屋根のピラミッド（B-3）。apexY = 頂点（中心）の高さ。 */
+  pyramid?: { apexY: number };
+  /** 建築ピース由来の上面のときのピース id（B-6）。 */
+  pieceId?: number;
 }
 
 export interface LootItem {
   id: number;
-  kind: "weapon" | "ammo" | "heal" | "material";
+  kind: "weapon" | "ammo" | "heal" | "material" | "bars";
   weaponDefId?: string;
   healKind?: HealKind;
   ammoType?: AmmoType;
@@ -210,6 +239,8 @@ export interface LootItem {
 }
 
 export type PropKind = "tree" | "rock" | "car" | "house" | "bush";
+/** 木の種類（2330-map #9・バイオーム連動。tree のときだけ付く）。 */
+export type TreeKind = "pine" | "cherry" | "palm" | "oak";
 export interface Prop {
   kind: PropKind;
   x: number;
@@ -217,6 +248,8 @@ export interface Prop {
   y: number;
   scale: number;
   rotY: number;
+  /** 木の種類（2330-map #9。雪=pine／桜=cherry／南=palm／それ以外=oak）。 */
+  treeKind?: TreeKind;
   /** つるはしで収穫できる素材（bush はなし）。 */
   harvestMaterial?: BuildMaterial;
   harvestAmount?: number;
@@ -322,6 +355,40 @@ export interface PoiDef {
 }
 
 /**
+ * ランドマーク（名前なしPOI。2330-map #4・Team B との共有契約）。
+ * kind: turtle=亀／village=集落／boat=船／skull=ドクロ／field=戦場／other=その他。
+ * 描画とマップ表示は Team B が担当する。ここでは型と配置だけを持つ。
+ */
+export interface LandmarkDef {
+  name: string;
+  x: number;
+  z: number;
+  kind: "turtle" | "village" | "boat" | "skull" | "field" | "other";
+}
+
+/** 道路（2330-map #7・Team B との共有契約）。path はポリライン、width は幅(m)。描画は Team B。 */
+export interface RoadDef {
+  path: Array<{ x: number; z: number }>;
+  width: number;
+}
+
+/** 橋（2330-map #7・Team B との共有契約）。rotY=0 で長軸が Z 軸方向。描画は Team B。 */
+export interface BridgeDef {
+  x: number;
+  z: number;
+  rotY: number;
+  length: number;
+  width: number;
+}
+
+/**
+ * バイオーム（2330-map #9・Team B と同じ判定ルール）。
+ * z < -500 → snow、x > 500 → cherry、z > 550 → desert、それ以外 → grass。
+ * 判定はこの順番（重なる場所は先のルールが勝つ）。getBiome（fortniteTerrain.ts）参照。
+ */
+export type BiomeKind = "snow" | "cherry" | "grass" | "desert";
+
+/**
  * 宝箱（2026-11-25・宝箱班。設計書項目2）。
  * スポットごとに出現率50%で出現し、10%がレア宝箱（青）に置き換わる。
  * 中身は開封時に生成する（開封前は loot には出さない）。
@@ -333,8 +400,99 @@ export interface Chest {
   rare: boolean;
   /** 開封済みか。 */
   opened: boolean;
+  /** 宝箱のHP（マップ #21・本家500。破壊されると opened と共に立つ）。 */
+  hp?: number;
+  /** 宝箱の最大HP（破壊時の素材ドロップ判定用）。 */
+  maxHp?: number;
+  /** 破壊されたか（つるはし・銃で壊された場合。開封済み宝箱は破壊対象外）。 */
+  destroyed?: boolean;
   /** 隠し宝箱（裏技 F2。マップ北西の端に1個だけ。レジェンド武器確定）。 */
   secret?: boolean;
+}
+
+/** その他コンテナの種類（マップ #14・#29）。 */
+export type ContainerKind = "ammoBox" | "safe" | "cashRegister" | "produceBox" | "fishingBarrel";
+
+/** その他コンテナ（マップ #14・#29・2026-11-26 Team B）。宝箱と同じく Eキー長押しで開けるか、つるはし・銃で壊して中身を出す。 */
+export interface Container {
+  id: number;
+  kind: ContainerKind;
+  pos: Vec3;
+  /** レア変種（弾薬箱のみ。20%で8スタック）。 */
+  rare?: boolean;
+  /** 開封済みか。 */
+  opened: boolean;
+  /** コンテナのHP（弾薬箱250・金庫500・レジ250・野菜ボックス150・釣りバレル150。設計値）。 */
+  hp: number;
+  maxHp: number;
+  /** 破壊されたか。 */
+  destroyed?: boolean;
+}
+
+/** サプライラマ（マップ #15・2026-11-26 Team B）。 */
+export interface Llama {
+  id: number;
+  pos: Vec3;
+  /** HP250（本家アーカイブ版）。0になるとドロップを出して消える。 */
+  hp: number;
+  maxHp: number;
+  /** スタンが切れる時刻（ゲーム内秒。200ダメージで約3秒スタン）。 */
+  stunnedUntil: number;
+  /** スタンに入ってからの累計ダメージ（200でスタン）。 */
+  damageSinceStun: number;
+  /** 逃走中に次にドロップを落とす時刻（ゲーム内秒）。 */
+  nextFleeDropAt: number;
+  /** 消えたか（倒された／開けられた）。 */
+  gone?: boolean;
+}
+
+/** 補給物資（マップ #16・2026-11-26 Team B）。 */
+export interface SupplyDrop {
+  id: number;
+  pos: Vec3;
+  /** 落下速度（m/s。風船付き8・風船破壊後25）。 */
+  vy: number;
+  /** 着地済みか。 */
+  landed: boolean;
+  /** 風船のHP（150・設計値。0になると急降下する）。 */
+  balloonHp: number;
+  /** 開封済みか。 */
+  opened: boolean;
+}
+
+/** 乗り物（マップ #10・2026-11-26 Team B。車のみ）。 */
+export interface Vehicle {
+  id: number;
+  pos: Vec3;
+  /** 向き（ラジアン）。 */
+  yaw: number;
+  /** 燃料 0..100（走行で減る。0になると走れない。補給は次ラウンド）。 */
+  fuel: number;
+  /** HP800（本家 Islander Prevalent 相当。設計値）。 */
+  hp: number;
+  maxHp: number;
+  /** 運転者の FighterState.id（null = 誰も乗っていない）。 */
+  driverId: string | null;
+  /** 現在の速度（m/s。表示・プローブ用）。 */
+  speed: number;
+  /** 対応する world.props の車プロップの添字（描画の位置連動用）。 */
+  propIndex: number;
+}
+
+/** 建物の壁・屋根1枚分（マップ #19・2026-11-26 Team B）。 */
+export interface BuildingPart {
+  id: number;
+  /** world.buildings の添字。 */
+  buildingIndex: number;
+  /** 壁か屋根か。 */
+  kind: "wall" | "roof";
+  /** 壁の向き（ローカル座標。east=+x／west=-x／north=-z／south=+z）。屋根は未設定。 */
+  side?: "east" | "west" | "north" | "south";
+  /** HP500（設計値。壁・屋根とも）。 */
+  hp: number;
+  maxHp: number;
+  /** 壊れたか（壊れた壁は当たり判定から外れる。2302 #1 と整合）。 */
+  destroyed: boolean;
 }
 
 export interface World {
@@ -344,8 +502,23 @@ export interface World {
   heightAt: (x: number, z: number) => number;
   props: Prop[];
   buildings: Building[];
-  /** POI（名前付きの場所。6か所。2026-11-25・POI班）。 */
+  /** POI（名前付きの場所。12か所。2026-11-26 2330-map #1・#2・#3。現行シーズン「Treasure Hunters / Crossbones Isle」の12名・固定座標）。 */
   pois: PoiDef[];
+  /**
+   * ランドマーク（2330-map #4。現行シーズンの無名ランドマーク5か所。Team B が描画・マップ表示する）。
+   * 未設定 = なし（旧ワールド互換）。
+   */
+  landmarks?: LandmarkDef[];
+  /** 道路（2330-map #7。幹線道路のポリライン。Team B が描画する）。 */
+  roads?: RoadDef[];
+  /** 橋（2330-map #7。川・湖を渡る橋。Team B が描画する）。 */
+  bridges?: BridgeDef[];
+  /**
+   * 湖（2330-map #5 関連・Team B との共有契約。2〜3か所の固定位置）。
+   * rx / rz は楕円の半径(m)。その場所の地形高さは約 0.5m まで下げてあり、
+   * Team B が y=1.0 に描く水面が埋もれないようになっている。
+   */
+  lakes?: Array<{ x: number; z: number; rx: number; rz: number }>;
   /** 地面ルートの出現位置（宝箱も含む）。 */
   lootSpots: Vec3[];
   /** 宝箱の出現位置（lootSpots とは別）。 */
@@ -406,6 +579,18 @@ export interface Input {
   pickupWeapon?: boolean;
   /** 武器ドロップパルス（ドロップキー。押したフレームだけ true。1502項目8）。 */
   dropWeapon?: boolean;
+  /**
+   * 建築ピースの回転パルス（A-13・2026-11-26 Team A。Rキー。
+   * 押したフレームだけ true。建築モード中のみエンジンが
+   * buildRotation を +1（90°ずつ・mod 4）する。戦闘中はリロード）。
+   */
+  rotateBuild?: boolean;
+  /**
+   * 車のホーン（B-2・2026-11-27 Team B。Kキー。押したフレームだけ
+   * true のパルス。運転中のみ stepVehicles が読む。運転していなければ
+   * 無視する。エンジン側で 0.8秒のクールダウンを掛ける）。
+   */
+  horn?: boolean;
 }
 
 export interface FighterState {
@@ -413,10 +598,14 @@ export interface FighterState {
   name: string;
   isBot: boolean;
   /**
-   * チーム番号（Plan A・味方ボット。2026-11-25）。
+   * チーム番号。
    * 0 / 未設定 = チームなし（ソロ・FFA・全員が敵同士）。
-   * デュオ／スクワッドではプレイヤー＋味方ボットが teamId = 1 を共有し、
-   * 敵ボットは 0 のまま。isTeammate() で判定すること。
+   * ボット専用スクワッド・2026-11-27 Team A：br / zeroBuild の
+   * チームモード（teamSize>1）ではボット同士を teamSize 人ずつの
+   * スクワッドに分け、teamId を 1 から順に振る。プレイヤーは常に
+   * teamId=0 で、ボットと決して同じチームにならない（本家はボットを
+   * 人間の味方にしない。旧 Plan A の味方ボット teamId=1 は廃止）。
+   * ソロ・duel・creative では全員 teamId=0 のまま。isTeammate() で判定すること。
    */
   teamId?: number;
   /** 0..1（ボットのみ。1=最強）。 */
@@ -491,8 +680,62 @@ export interface FighterState {
   emoteStartedAt?: number;
   /** 降下中か。 */
   gliding: boolean;
+  /**
+   * 自由落下（スカイダイビング）中か（エモート #1・2026-11-26 Team B）。
+   * バスから降りた直後は skydiving=true・gliding=false。グライダーは
+   * 手動展開（ジャンプ）か地面の約100m上で自動展開する。
+   * ランチパッド／リフトからは35mで自動展開（skydivingSource="launchpad"）。
+   */
+  skydiving?: boolean;
+  /** スカイダイビングに入った経路（自動展開の高さを決める）。 */
+  skydivingSource?: "bus" | "launchpad";
   /** 最後にダメージを受けた時刻（ゲーム内秒）。 */
   lastDamagedAt: number;
+  /**
+   * 最後にプレイヤーからダメージを受けた時刻（ゲーム内秒。B-C6・
+   * 2026-11-26 Team A。ストーム・ボット同士・落下のダメージでは更新
+   * しない。HUD の敵HP表示（Team C／Team B）が「直近4秒以内に
+   * プレイヤーがダメージを与えた敵」を特定するために読む。初期値 0。
+   * createBots（fortniteBots.ts）のリテラルには無いため optional とし、
+   * エンジンが ensureFighterState で 0 に正規化する）。
+   */
+  lastDamagedByPlayerAt?: number;
+  /**
+   * 所持 Bars（マップ #24・2026-11-26 Team B。試合中の通貨。宝箱の
+   * 5枠目・金庫・レジ・ラマから得る。自販機・NPC の本格実装までは
+   * 使う場所がない。Vコインとは別（Vコインは試合後の報酬計算用）。
+   */
+  bars?: number;
+  /**
+   * 最後にダメージを受けた方向（B-C10・2026-11-26 Team B）。
+   * angle = 攻撃者のワールド方位（atan2(dx, dz)）。at = ゲーム内時刻。
+   * shield = 被弾時にシールドが残っていたか（青アーク／赤アークの区別）。
+   */
+  lastDamageFrom?: { angle: number; at: number; shield: boolean } | null;
+  /**
+   * 直近にダメージを与えた攻撃者の id（S-1・2026-11-27 Team B）。
+   * noteDamageFrom が武器・つるはし・プロジェクタイルの命中時に記録する
+   * （落下・ストーム・サージからは呼ばない）。ストーム／サージ死の
+   * キルクレジット判定（stormKillerFor）が読む。id で持つのは
+   * FighterState 同士の直接参照がシリアライズ時に循環するため。
+   * null / 未設定 = 直近の攻撃者なし。
+   */
+  lastAttackerId?: string | null;
+  /**
+   * 直近にダメージを与えた時刻（ゲーム内秒。S-1）。
+   * ストーム死のクレジットはこの時刻から
+   * STORM_KILL_CREDIT_WINDOW_SEC（10秒・仮定値）以内のときだけ付く。
+   */
+  lastAttackerAt?: number;
+  /** 運転中の乗り物の id（マップ #10。null / 未設定 = 運転していない）。 */
+  vehicleId?: number | null;
+  /**
+   * 建築ピースの回転（A-13・2026-11-26 Team A。0..3＝90°ずつ。
+   * 建築モードで R を押すたびに +1（mod 4）。配置時の facing への
+   * 反映は済み（2026-11-27 Team B：placePiece で yaw に加算する）。
+   * 階段の上り方向は facing 方向になる。）
+   */
+  buildRotation?: number;
   /**
    * この試合で与えた合計ダメージ（ストームサージの判定用。1702 Team A #7）。
    * 武器・つるはし・ショットガンの最低ペレット保証分を加算する。
@@ -514,6 +757,27 @@ export interface FighterState {
    * 武器なしのときは 0。HUD のクロスヘアがこれを読んで広がる。
    */
   spreadNow?: number;
+  /**
+   * ファーストショット精度が発動しているか（A-1・2026-11-27 Team A）。
+   * エンジンが毎ティック更新する。true になるのは AR・ピストルで
+   * 「最終発射から0.8秒以上 かつ ADS中 かつ 実際に静止中 かつ 接地中」
+   * のときだけ。HUD のクロスヘア表示用（本家はレティクルの赤い輝き）。
+   * 描画班が読む。false / 未設定 = 発動していない。
+   */
+  fsaActive?: boolean;
+  /**
+   * リコイル（反動）の蓄積（ラジアン。A-3・2026-11-27 Team A）。
+   * 発射ごとに武器種ごとの垂直キックが recoilPitch に加算され、
+   * recoilYaw には垂直キックの ±20% がランダムに加算される。
+   * 毎ティック時定数 0.12秒で指数減衰する。recoilPitch の合計は
+   * 0.15 rad でクランプされる。実際の照準は
+   * aimDir(yaw + recoilYaw, pitch + recoilPitch) で求める。
+   * カメラ側の反映（視点への加算）は後続の描画班が行う。
+   * 0 / 未設定 = 反動なし。エンジンが ensureFighterState で 0 に正規化する。
+   */
+  recoilPitch?: number;
+  /** リコイルの水平成分（ラジアン。A-3。上記 recoilPitch を参照）。 */
+  recoilYaw?: number;
   /** しゃがみ中か（input.crouchToggle でトグル）。 */
   crouching?: boolean;
   /** スライド中か（ダッシュ中のしゃがみトグルで入る）。 */
@@ -547,6 +811,19 @@ export interface FighterState {
    */
   downed?: boolean;
   /**
+   * ダウン中の転がりが終わる時刻（ゲーム内時刻。A-3・2026-11-27 Team A）。
+   * fortniteBots.ts のダウン中分岐が立てる。エンジンの速度選択が読み、
+   * この時刻までは這い（2.4m/s）ではなく転がり速度（6.5m/s）で移動する。
+   * 描画側（FortniteGame.tsx）も読み、転がり中の回転ポーズを付ける。
+   * downed でないときの値は無視される。
+   */
+  downedRollUntil?: number;
+  /**
+   * 次に転がりを始めてよい時刻（ゲーム内時刻。A-3・2026-11-27 Team A）。
+   * 転がりの間隔（DOWNED_ROLL_COOLDOWN_SEC）を空けるためのもの。
+   */
+  downedRollNextAt?: number;
+  /**
    * ダウン中の残り気力（秒。初期 50。2026-11-26 A班。
    * 0302調査で60→50に訂正：本家は100HPを2/秒で削る＝50秒）。
    * 0 になると完全ダウン。蘇生・リブートで 0 にリセットされる。
@@ -561,6 +838,13 @@ export interface FighterState {
    * その扱いは 0302班の項目5（ダウン中のストーム被弾）に委ねる。
    */
   downedInvulnUntil?: number;
+  /**
+   * ビクトリークラウンを所持しているか（2102 #1・2026-11-26）。
+   * インベントリの枠は取らない。勝利で次試合へ持ち越し、死亡で地面に落とす。
+   * optional：createBots のリテラルに無いためエンジンが初回 updateGame で
+   * false に正規化する（他フィールドと同じ扱い）。
+   */
+  hasCrown?: boolean;
   /**
    * 所持中のリブートカード（2026-11-26 A班）。
    * 完全ダウンした味方のカードを拾うとここに入る。リブートバンで
@@ -773,6 +1057,24 @@ export interface RebootCard {
 }
 
 /**
+ * 地面に落ちているビクトリークラウン（2102 #1・2026-11-26）。
+ * クラウン保持者が完全ダウンしたときに落とす。誰でも拾える
+ * （拾った者が新たな保持者になる）。expiresAt（ゲーム内秒）を
+ * 過ぎると消滅する（落下から約60秒＝本家の1分）。
+ * インベントリの枠は取らない（FighterState.hasCrown だけが真実）。
+ */
+export interface VictoryCrownDrop {
+  id: number;
+  pos: Vec3;
+  /** クラウンの元保持者の FighterState.id。 */
+  ownerId: string;
+  /** クラウンの元保持者の表示名（HUD 表示用）。 */
+  ownerName: string;
+  /** 消滅時刻（ゲーム内秒。state.time と比較）。 */
+  expiresAt: number;
+}
+
+/**
  * リブートバン（DBNO・2026-11-26 A班）。
  * マップ内の固定位置（POI付近に 2〜3台）。カード所持者が近くで
  * Eキー10秒チャンネルするとカードの持ち主がバン位置に復活する。
@@ -802,6 +1104,21 @@ export interface GameState {
   loot: LootItem[];
   /** 宝箱（スポットごとに50%で出現。開封前は loot には出さない）。 */
   chests: Chest[];
+  /** その他コンテナ（マップ #14・#29・2026-11-26 Team B。弾薬箱・金庫・レジ・野菜ボックス・釣りバレル）。 */
+  containers: Container[];
+  /** サプライラマ（マップ #15・2026-11-26 Team B。1試合5体）。 */
+  llamas: Llama[];
+  /** 補給物資（マップ #16・2026-11-26 Team B。風船付きで落下する）。 */
+  supplyDrops: SupplyDrop[];
+  /** 乗り物（マップ #10・2026-11-26 Team B。車のみ。ボート・チョッパーは対象外）。 */
+  vehicles: Vehicle[];
+  /** 建物の壁・屋根のパーツ（マップ #19・2026-11-26 Team B。HPを持ち、壊すと素材が出る）。 */
+  buildingParts: BuildingPart[];
+  /**
+   * 地面に落ちているビクトリークラウン（2102 #1・2026-11-26）。
+   * クラウン保持者の完全ダウン時に作られ、誰かが拾うか約60秒で消滅すると消える。
+   */
+  crownDrops: VictoryCrownDrop[];
   /**
    * 地面に落ちているリブートカード（DBNO・2026-11-26 A班）。
    * 完全ダウン時に作られ、味方が拾うか約60秒で消滅すると消える。
@@ -859,6 +1176,18 @@ export interface GameState {
     chestsOpened: number;
     /** プレイヤーが開封した隠し宝箱の数（裏技 F2。1試合1個まで。Vコイン +100/個）。 */
     secretChestsOpened: number;
+    /**
+     * クラウン所持中にプレイヤーが取ったキル数（2102 #1。ボーナス XP 用。
+     * stats.kills の内数。クラウンを拾う前に取ったキルは含まない）。
+     */
+    crownKills?: number;
+    /**
+     * この試合でプレイヤーが一度でもクラウンを持ったか（2102 #1。
+     * ボーナス XP 用。試合開始時に持ち越していた場合も true）。
+     */
+    hadCrown?: boolean;
+    /** この試合でプレイヤーが得た Bars の合計（マップ #24・結果画面用）。 */
+    barsEarned?: number;
   };
 }
 
@@ -950,14 +1279,24 @@ export function playerTeamAlive(state: GameState): boolean {
 }
 
 /**
- * 生存中のチーム数。プレイヤーのチームが生存していれば 1、
- * さらに生存中の敵ボット 1人ごとに +1（敵ボットは各々が1チーム）。
- * ソロでは生存者数と等しい。
+ * 生存中のチーム数（ボット専用スクワッド・2026-11-27 Team A）。
+ * プレイヤーのチームが生存していれば 1。敵ボットは生存中の異なる
+ * teamId の数だけ数える（同じ teamId の生存ボットは1チーム）。
+ * teamId=0 の生存ボットは1人1チーム。ソロでは生存者数と等しい。
+ * teamPlacement はここから導かれるため、順位もチーム単位になる。
  */
 export function aliveTeamCount(state: GameState): number {
   let n = playerTeamAlive(state) ? 1 : 0;
+  const seen = new Set<number>();
   for (const b of state.bots) {
-    if (b.alive && !isTeammate(b, state.player)) n++;
+    if (!b.alive || isTeammate(b, state.player)) continue;
+    const tid = b.teamId ?? 0;
+    if (tid === 0) {
+      n++;
+    } else if (!seen.has(tid)) {
+      seen.add(tid);
+      n++;
+    }
   }
   return n;
 }
@@ -1031,7 +1370,20 @@ export type SoundName =
   | "reboot-horn"
   | "launchpad"
   | "bus-horn"
-  | "door";
+  | "door"
+  | "downed"
+  // B-1〜B-4（2026-11-27 Team B。補給物資・車・スライド・リブート完了の音）。
+  | "supply-drop-beep"
+  | "supply-drop-fall"
+  | "supply-drop-land"
+  | "supply-balloon-pop"
+  | "supply-drop-open"
+  | "vehicle-engine"
+  | "vehicle-horn"
+  | "vehicle-explosion"
+  | "slide-start"
+  | "slide"
+  | "reboot-complete";
 
 /**
  * エンジンからUIへ渡す音イベント（2026-11-25 エモート・音班）。
@@ -1056,9 +1408,12 @@ export interface SoundEvent {
 // fortniteTerrain.ts:
 //   export function createWorld(seed: number): World
 //   export function randomPointInCircle(world: World, rng: () => number, maxR: number): Vec3
-//   World.pois は6か所のPOI（設計書項目1）。建物はPOIごとに3〜6棟で、
+//   World.pois は12か所のPOI（2330-map #1・#2・#3。現行シーズンの12名・固定座標）。
+//   建物はPOIごとに3〜6棟で、道路沿いに並び向きを道路に揃える（2330-map #28）。
 //   Building.poi/kind/rooms/accent/steps を持つ。宝箱スポットはPOIごとに
-//   4〜8個＋野外15個（約50か所）。
+//   6〜10個＋野外30個＋ランドマーク各2個（約150か所。2330-map #17）。
+//   World.landmarks/roads/bridges/lakes は Team B との共有契約（2330-map #4・#7）。
+//   getBiome(x, z) はバイオーム判定の純粋関数（2330-map #9）。
 // fortniteCombat.ts:
 //   export const WEAPONS: WeaponDef[]
 //   export function getWeapon(id: string): WeaponDef
@@ -1131,12 +1486,14 @@ export interface SoundEvent {
 //   export function recordDuelKill(duel: DuelState, killer: FighterState | null, player: FighterState): boolean // true=決着
 // fortniteEngine.ts:
 //   export function createGame(seed?: number, opts?: CreateGameOptions): GameState
-//   // チーム（Plan A・味方ボット。2026-11-25）：
+//   // チーム（A-4・2026-11-27 Team A：味方ボットは作らない）：
 //   // createGame(seed, { teamSize: 2 | 4 }) は br / zeroBuild のときだけ有効
-//   // （duel / creative は強制 teamSize=1）。allyCount = teamSize-1 人の
-//   // 先頭ボットに teamId=1・skill 0.6〜0.9 を付け、プレイヤーにも teamId=1
-//   // を付ける。ボット総数は 99 のまま（味方は 99 の内数）。ソロ既定の
-//   // createGame(seed) は全員 teamId=0・teamSize=1 で従来通り。
+//   // （duel / creative は強制 teamSize=1）。本家はボットを人間の味方に
+//   // しないためプレイヤーは常に teamId=0。ボット同士はチームモードで
+//   // teamSize 人ずつのボット専用スクワッドに分け、teamId を 1 から順に
+//   // 振る（2026-11-27 Team A）。ソロ・duel・creative では全員 teamId=0。
+//   // ボット総数 99 は維持。
+//   // teamSize は DBNO・リブート・順位のチームモード判定に使う。
 //   // firePellet / tryPickaxeAttack は味方（isTeammate）と味方所有の
 //   // 建築ピースを標的から外す（味方の建築は弾を遮らない・壊されない）。
 //   // 勝敗はチーム単位：プレイヤー死亡時は味方生存中なら ended にせず観戦へ
@@ -1161,7 +1518,9 @@ export interface SoundEvent {
 //   export const BLEEDOUT_SECONDS: number // = 50（ダウン中の気力・秒。100HPを2/秒で削る。0302調査で60→50に訂正）
 //   export const DOWNED_INVULN_SECONDS: number // = 3（ダウン直後の無敵・秒。0302調査の追加指示）
 //   export const REBOOT_CARD_EXPIRE_SECONDS: number // = 60（カード消滅まで・秒）
-//   export const REBOOT_CHANNEL_TIME: number // = 10（バンのチャンネル時間・秒）
+//   export const REBOOT_CHANNEL_TIME: number // = 10（バンのチャンネル時間・秒。ゼロビルド値。S-3 で br は 15秒に分離）
+//   export const REBOOT_CHANNEL_TIME_BR: number // = 15（S-3。建築ありBRのリブート時間・秒）
+//   export function rebootChannelTime(mode: GameMode): number // S-3。モード別のリブート時間（br 15秒・zeroBuild 10秒）
 //   export const REBOOT_VAN_COOLDOWN: number // = 60（バンの使用後クールダウン・秒）
 //   export const CRAWL_SPEED_MULT: number // = 0.4（這い速度＝通常の40%）
 //   export function dbnoEligible(state: GameState, victim: FighterState): boolean

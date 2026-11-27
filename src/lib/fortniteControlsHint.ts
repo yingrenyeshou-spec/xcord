@@ -24,6 +24,20 @@ export const CONTROLS_HINT_AUTO_HIDE_MS = 6000;
 /** ヒント再表示キー（Hキー）。 */
 export const CONTROLS_HINT_TOGGLE_CODE = "KeyH";
 
+/**
+ * 再ロック案内（「画面をクリックするとマウス視点になります」）を出す時間
+ * （A-17 (3)。ロックが外れてからこの時間だけ小さく出す。従来は外れている間
+ * ずっと中央上部に出続けていた）。
+ */
+export const CONTROLS_HINT_RELOCK_MS = 4000;
+
+/**
+ * 建築モードバーの表示方式（A-17 (4)。本家は建築ピースをHUDのスロット表示で
+ * 示すのみで、全文の説明バーは出さない。FortniteGame.tsx はスロット表示
+ * （武器スロット＋選択ピースの強調）にし、全文バーは出さないこと）。
+ */
+export const BUILD_MODE_BAR_MODE = "slots" as const;
+
 export type ControlsHintScreen =
   | "lobby"
   | "bus"
@@ -36,6 +50,43 @@ export interface ControlsHintState {
   screen: ControlsHintScreen;
   /** ヒントが表示され始めてからの経過ミリ秒（試合開始 or Hキー／「？」ボタンでの再表示起点）。 */
   elapsedMsSinceShown: number;
+}
+
+/**
+ * 試合開始時にヒントを自動表示すべきかを返す（A-17 (2)）。
+ * 1試合につき1回だけ：バス→プレイへの遷移でリセットしない。
+ * shownThisMatch はその試合で既に自動表示したか（FortniteGame.tsx が
+ * startGame／ロビー復帰で false に戻す ref で持つ）。
+ * - screen が bus／playing で、まだその試合で自動表示していない → true。
+ * - 既に表示済み（バスで表示した後にプレイへ遷移した等）→ false。
+ * - ロビー／ポーズ／勝敗画面 → false（ロビーは常時表示のため別管理）。
+ */
+export function shouldAutoShowHint(
+  screen: ControlsHintScreen,
+  shownThisMatch: boolean,
+): boolean {
+  if (screen !== "bus" && screen !== "playing") return false;
+  return !shownThisMatch;
+}
+
+/**
+ * 再ロック案内を出すべきかを返す（A-17 (3)）。
+ * playing 中にロックが外れてから CONTROLS_HINT_RELOCK_MS 以内だけ出す。
+ * エモートホイール／インベントリを開いている間は意図的に外しているので出さない。
+ * lockFailed（再取得失敗）のときも同じ時間だけ出す（従来は失敗時にずっと出ていた）。
+ */
+export function resolveRelockHintVisible(opts: {
+  screen: ControlsHintScreen;
+  pointerLocked: boolean;
+  touchMode: boolean;
+  emoteWheelOpen: boolean;
+  inventoryOpen: boolean;
+  /** ロックが外れてからの経過ミリ秒。 */
+  msSinceUnlock: number;
+}): boolean {
+  if (opts.screen !== "playing") return false;
+  if (opts.pointerLocked || opts.touchMode || opts.emoteWheelOpen || opts.inventoryOpen) return false;
+  return opts.msSinceUnlock < CONTROLS_HINT_RELOCK_MS;
 }
 
 /** 操作方法ヒントを表示すべきかを返す。 */

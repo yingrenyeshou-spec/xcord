@@ -268,7 +268,7 @@ export default function Memory({ resumeFromSave = false }: { resumeFromSave?: bo
     <div className="w-full max-w-md mx-auto rounded-3xl border border-white/10 bg-white/5 p-4 sm:p-5 text-white select-none">
       <style>{`@keyframes memshake{0%,100%{transform:translateX(0)}20%{transform:translateX(-5px)}40%{transform:translateX(5px)}60%{transform:translateX(-3px)}80%{transform:translateX(3px)}}`}</style>
       <h2 className="text-center text-2xl font-black tracking-tight">神経衰弱</h2>
-      <p className="mt-1 text-center text-xs text-white/60">同じ絵柄のペアを全部見つけよう</p>
+      <p className="mt-1 text-center text-xs text-white/75">同じ絵柄のペアを全部見つけよう</p>
 
       <div className="mt-4 grid grid-cols-3 gap-2">
         {(Object.keys(LEVELS) as Difficulty[]).map((d) => (
@@ -276,18 +276,19 @@ export default function Memory({ resumeFromSave = false }: { resumeFromSave?: bo
             key={d}
             type="button"
             onClick={() => changeDifficulty(d)}
-            className={`rounded-2xl px-2 py-2 text-xs sm:text-sm font-black ${
+            aria-pressed={difficulty === d}
+            className={`rounded-2xl px-2 py-2.5 text-sm font-black ${
               difficulty === d ? "game-btn-primary" : "bg-white/10 text-white/80 hover:bg-white/20"
             }`}
           >
-            {LEVELS[d].label}
+            {difficulty === d ? "✓ " : ""}{difficulty === d ? "✓ " : ""}{LEVELS[d].label}
           </button>
         ))}
       </div>
-      <p className="mt-2 text-center text-xs text-white/60">{level.desc}</p>
+      <p className="mt-2 text-center text-xs text-white/75">{level.desc}</p>
 
       <div className="mt-3 flex items-center justify-center gap-2">
-        <span className="text-[11px] font-bold text-white/60">カードの裏柄</span>
+        <span className="text-xs font-bold text-white/75">カードの裏柄</span>
         {(Object.keys(CARD_BACKS) as CardBack[]).map((b) => (
           <button
             key={b}
@@ -300,37 +301,37 @@ export default function Memory({ resumeFromSave = false }: { resumeFromSave?: bo
             }`}
           />
         ))}
-        <span className="min-w-[72px] text-left text-[11px] font-bold text-white/60 tabular-nums">{CARD_BACKS[cardBack].label}</span>
+        <span className="min-w-[72px] text-left text-xs font-bold text-white/75 tabular-nums">{CARD_BACKS[cardBack].label}</span>
       </div>
 
       <div className="mt-3 grid grid-cols-4 gap-2 text-center">
         <div className="rounded-2xl bg-white/10 px-1 py-2">
-          <div className="text-[10px] text-white/60">手数</div>
+          <div className="text-xs text-white/75">手数</div>
           <div className="text-lg font-black tabular-nums">{moves}</div>
         </div>
         <div className="rounded-2xl bg-white/10 px-1 py-2">
-          <div className="text-[10px] text-white/60">タイム</div>
+          <div className="text-xs text-white/75">タイム</div>
           <div className="text-lg font-black tabular-nums">{fmtTime(seconds)}</div>
         </div>
         <div className="rounded-2xl bg-white/10 px-1 py-2">
-          <div className="text-[10px] text-white/60">ベスト秒</div>
+          <div className="text-xs text-white/75">ベスト秒</div>
           <div className="text-lg font-black tabular-nums">{bestTime !== null ? fmtTime(bestTime) : "-"}</div>
         </div>
         <div className="rounded-2xl bg-white/10 px-1 py-2">
-          <div className="text-[10px] text-white/60">最少手数</div>
+          <div className="text-xs text-white/75">最少手数</div>
           <div className="text-lg font-black tabular-nums">{bestMoves ?? "-"}</div>
         </div>
       </div>
 
       <div className="mt-3 flex items-center gap-2">
-        <span className="whitespace-nowrap text-[11px] font-bold text-white/60">ペア</span>
+        <span className="whitespace-nowrap text-xs font-bold text-white/75">ペア</span>
         <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-white/10">
           <div
             className="h-full rounded-full bg-gradient-to-r from-violet-400 to-pink-400 transition-all duration-300"
             style={{ width: `${level.pairs > 0 ? (matchedPairs / level.pairs) * 100 : 0}%` }}
           />
         </div>
-        <span className="text-[11px] font-bold text-white/60 tabular-nums">
+        <span className="text-xs font-bold text-white/75 tabular-nums">
           {matchedPairs}/{level.pairs}
         </span>
       </div>

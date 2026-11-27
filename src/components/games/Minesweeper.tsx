@@ -413,7 +413,7 @@ export default function Minesweeper({ resumeFromSave = false }: { resumeFromSave
     <div className="w-full max-w-md mx-auto rounded-3xl border border-white/10 bg-white/5 p-4 sm:p-5 text-white select-none">
       <style>{`@keyframes ms-shake{0%,100%{transform:translateX(0)}20%{transform:translateX(-4px)}40%{transform:translateX(4px)}60%{transform:translateX(-3px)}80%{transform:translateX(3px)}}`}</style>
       <h2 className="text-center text-2xl font-black tracking-tight">マインスイーパー</h2>
-      <p className="mt-1 text-center text-xs text-white/60">右クリック / 長押し / 旗モードで旗を立てる ・ 最初のタップは必ず安全</p>
+      <p className="mt-1 text-center text-xs text-white/75">右クリック / 長押し / 旗モードで旗を立てる ・ 最初のタップは必ず安全</p>
 
       <div className="mt-4 grid grid-cols-3 gap-2">
         {(Object.keys(LEVELS) as Difficulty[]).map((d) => (
@@ -421,29 +421,30 @@ export default function Minesweeper({ resumeFromSave = false }: { resumeFromSave
             key={d}
             type="button"
             onClick={() => changeDifficulty(d)}
-            className={`rounded-2xl px-2 py-2 text-xs sm:text-sm font-black ${
+            aria-pressed={difficulty === d}
+            className={`rounded-2xl px-2 py-2.5 text-sm font-black ${
               difficulty === d ? "game-btn-primary" : "bg-white/10 text-white/80 hover:bg-white/20"
             }`}
           >
-            {LEVELS[d].label}
+            {difficulty === d ? "✓ " : ""}{difficulty === d ? "✓ " : ""}{LEVELS[d].label}
           </button>
         ))}
       </div>
-      <p className="mt-2 text-center text-xs text-white/60">{level.desc}</p>
+      <p className="mt-2 text-center text-xs text-white/75">{level.desc}</p>
 
       <div className="mt-3 grid grid-cols-3 gap-2 text-center">
         <div className="rounded-2xl bg-white/10 px-2 py-2">
-          <div className="text-[10px] text-white/60">残り地雷</div>
+          <div className="text-xs text-white/75">残り地雷</div>
           <div className={`text-lg font-black tabular-nums ${phase === "playing" && minesLeft <= 3 ? "text-rose-300 animate-pulse" : ""}`}>
             {minesLeft}
           </div>
         </div>
         <div className="rounded-2xl bg-white/10 px-2 py-2">
-          <div className="text-[10px] text-white/60">タイム</div>
+          <div className="text-xs text-white/75">タイム</div>
           <div className="text-lg font-black tabular-nums">{fmtTime(seconds)}</div>
         </div>
         <div className="rounded-2xl bg-white/10 px-2 py-2">
-          <div className="text-[10px] text-white/60">ベスト</div>
+          <div className="text-xs text-white/75">ベスト</div>
           <div className="text-lg font-black tabular-nums">{best !== null ? fmtTime(best) : "-"}</div>
         </div>
       </div>
@@ -459,7 +460,7 @@ export default function Minesweeper({ resumeFromSave = false }: { resumeFromSave
             style={{ width: `${safeTotal > 0 ? (openedSafe / safeTotal) * 100 : 0}%` }}
           />
         </div>
-        <span className="text-[11px] font-bold text-white/60 tabular-nums">
+        <span className="text-xs font-bold text-white/75 tabular-nums">
           {openedSafe}/{safeTotal}
         </span>
       </div>

@@ -5,10 +5,15 @@
 // バイリニア補間で滑らかに返す。マップ端は低くして海／崖扱い。
 import { mulberry32 } from "./fortniteTypes";
 import type {
+  BiomeKind,
+  BridgeDef,
   Building,
   BuildingKind,
+  LandmarkDef,
   PoiDef,
   Prop,
+  RoadDef,
+  TreeKind,
   Vec3,
   World,
 } from "./fortniteTypes";
@@ -74,12 +79,136 @@ function fbm(x: number, z: number, seed: number): number {
 }
 
 /**
+ * バイオーム判定（2330-map #9・Team B と同じ数値で実装する純粋関数）。
+ * z < -500 → snow、x > 500 → cherry、z > 550 → desert、それ以外 → grass。
+ * 判定はこの順番（重なる場所は先のルールが勝つ。例：北東は snow）。
+ */
+export function getBiome(x: number, z: number): BiomeKind {
+  if (z < -500) return "snow";
+  if (x > 500) return "cherry";
+  if (z > 550) return "desert";
+  return "grass";
+}
+
+/** バイオームごとの木の種類（2330-map #9。雪＝松、桜＝桜の木、南＝ヤシ、それ以外＝樫）。 */
+function treeKindForBiome(biome: BiomeKind): TreeKind {
+  switch (biome) {
+    case "snow":
+      return "pine";
+    case "cherry":
+      return "cherry";
+    case "desert":
+      return "palm";
+    default:
+      return "oak";
+  }
+}
+
+/**
+ * POI定義（2330-map #1・#2・#3。現行シーズン「Treasure Hunters / Crossbones Isle」の12か所）。
+ * 位置は固定座標（毎試合ランダムにしない）。2000×2000マップ内に分散し、
+ * POI同士は250m以上離す（最短は約250m。プローブで全ペアを検証する）。
+ * kinds はそのPOIで使う建物テンプレートの候補（配置時にここから選ぶ）。
+ */
+const POI_DEFS: {
+  name: string;
+  theme: string;
+  accent: string;
+  x: number;
+  z: number;
+  kinds: BuildingKind[];
+}[] = [
+  { name: "Rubber Resort", theme: "リゾート", accent: "#f39c12", x: -700, z: -650, kinds: ["house", "house", "shop"] },
+  { name: "The Chest", theme: "宝の山", accent: "#d4af37", x: -250, z: -700, kinds: ["warehouse", "house", "shop"] },
+  { name: "Loot Lagoon", theme: "ラグーン", accent: "#2f6fd0", x: 250, z: -650, kinds: ["house", "house", "shop"] },
+  { name: "Fortune's Fort", theme: "砦", accent: "#c0392b", x: 650, z: -550, kinds: ["tower", "house", "house"] },
+  { name: "Lantern Landing", theme: "提灯の集落", accent: "#ff7043", x: -650, z: -150, kinds: ["house", "shop", "shop"] },
+  { name: "Arlong Park", theme: "公園", accent: "#2e7d32", x: -100, z: -250, kinds: ["house", "house", "shop"] },
+  { name: "Cursed Cavern", theme: "呪いの洞窟", accent: "#8e44ad", x: 550, z: -100, kinds: ["tower", "house", "warehouse"] },
+  { name: "The $.$. Rocky", theme: "岩場", accent: "#7f8c8d", x: -600, z: 350, kinds: ["house", "house", "tower"] },
+  { name: "Windmill Village", theme: "風車の村", accent: "#f1c40f", x: 0, z: 150, kinds: ["house", "house", "shop"] },
+  { name: "Loguetown", theme: "港町", accent: "#16a085", x: 600, z: 300, kinds: ["house", "shop", "warehouse"] },
+  { name: "Plunder Port", theme: "略奪港", accent: "#2980b9", x: -250, z: 650, kinds: ["warehouse", "house", "shop"] },
+  { name: "Busy Bay", theme: "にぎやかな湾", accent: "#e91e63", x: 400, z: 700, kinds: ["house", "house", "shop"] },
+];
+
+/** ランドマーク（2330-map #4。現行シーズンの無名ランドマーク5か所・固定位置）。 */
+const LANDMARKS: LandmarkDef[] = [
+  { name: "Baratie", x: 140, z: -420, kind: "boat" },
+  { name: "Giant's Battlefield", x: 350, z: 450, kind: "field" },
+  { name: "The Salty Skull", x: -880, z: 0, kind: "skull" },
+  { name: "Henry", x: 750, z: 50, kind: "turtle" },
+  { name: "Boogie Boat", x: -80, z: 880, kind: "boat" },
+];
+
+/**
+ * 道路（2330-map #7。南北・東西の幹線道路3本のポリライン。描画は Team B）。
+ * R1 南北（西側・湖Aを渡る）／R2 東西（中央・Windmill Village を通る）／
+ * R3 南北〜東西（東側・湖Cを渡る）。
+ */
+const ROADS: RoadDef[] = [
+  {
+    width: 8,
+    path: [
+      { x: -250, z: -850 },
+      { x: -100, z: -500 },
+      { x: -100, z: 0 },
+      { x: -150, z: 400 },
+      { x: -250, z: 850 },
+    ],
+  },
+  {
+    width: 8,
+    path: [
+      { x: -850, z: -150 },
+      { x: -400, z: -100 },
+      { x: 0, z: 150 },
+      { x: 400, z: 200 },
+      { x: 850, z: 300 },
+    ],
+  },
+  {
+    width: 7,
+    path: [
+      { x: 300, z: -850 },
+      { x: 400, z: -550 },
+      { x: 550, z: -300 },
+      { x: 820, z: -300 },
+      { x: 900, z: -100 },
+    ],
+  },
+];
+
+/** 橋（2330-map #7。湖を渡る2か所。rotY=0 で長軸が Z 軸方向。描画は Team B）。 */
+const BRIDGES: BridgeDef[] = [
+  { x: -100, z: -500, rotY: 0, length: 170, width: 8 },
+  { x: 820, z: -300, rotY: Math.PI / 2, length: 200, width: 8 },
+];
+
+/**
+ * 湖（2330-map #5 関連・Team B との共有契約。3か所の固定位置）。
+ * 地形高さは楕円の内側で約 0.5m まで下げる（buildHeightGrid）。
+ * POI中心からは250m以上離す（POIの平坦化と干渉しないため）。
+ */
+const LAKES: Array<{ x: number; z: number; rx: number; rz: number }> = [
+  { x: 0, z: -500, rx: 100, rz: 70 },
+  { x: -350, z: 100, rx: 90, rz: 80 },
+  { x: 820, z: -300, rx: 80, rz: 70 },
+];
+
+/**
  * ハイトマップを生成する。
- * 1) fBm で起伏を作る（高さ 2〜20m）。
- * 2) 3x3 ボックスブラーを3回かけてスムージングする。
- * 3) マップ端（|x| or |z| が 650m 以遠）で高さを 1m へ緩やかに落とし、
+ * 1) fBm で起伏を作る（高さ 2〜28m）。
+ * 2) 3x3 ボックスブラーを3回かけてスムージングし、コントラストを 2倍に広げる。
+ * 3) 北側の高地（z=-350 以北で最大 +7m。450m かけてなだらかに上げるため
+ *    急な垂直の崖にはならない）。合計レンジは 2〜35m（2330-map #8。旧 2〜20m）。
+ * 4) 湖の内側を約 0.5m まで下げる（縁は e=0.6〜1.3 の広い帯でなだらかに繋ぎ、
+ *    湖岸の傾斜が急な崖にならないようにする）。
+ * 5) マップ端（|x| or |z| が 650m 以遠）で高さを 1m へ緩やかに落とし、
  *    海／崖にする（落差が急にならないよう 350m かけて落とす）。
- * 4) 0〜30m にクランプする。
+ * 6) POI周辺を比較的平坦に保つ（POI中心から半径 50m は中心の高さに揃え、
+ *    90m までなだらかに繋ぐ。移動・ボット経路を壊さないため）。
+ * 7) 0〜40m にクランプする。
  */
 function buildHeightGrid(seed: number): number[][] {
   const grid: number[][] = [];
@@ -88,9 +217,28 @@ function buildHeightGrid(seed: number): number[][] {
     const z = -HALF + j * GRID_STEP;
     for (let i = 0; i < GRID_N; i++) {
       const x = -HALF + i * GRID_STEP;
-      row[i] = 2 + fbm(x, z, seed) * 18;
+      let h = 2 + fbm(x, z, seed) * 26;
+      row[i] = h;
     }
     grid.push(row);
+  }
+  // 起伏のコントラストを上げる（2330-map #8）：ブラーで平均化された高さを
+  // 2m を基点に 2倍に広げ、山らしい高低差を作る（谷は 2m のまま上がらない）。
+  // この後に北の高地 +7m が乗るため、全体のレンジは 2〜35m 程度になる。
+  // 傾斜も 2倍になるが、fbm＋ブラー済みの勾配は小さいため崖にはならない
+  // （湖の縁だけ別途なだらかにする。下記参照）。
+  for (let j = 0; j < GRID_N; j++) {
+    for (let i = 0; i < GRID_N; i++) {
+      grid[j][i] = 2 + (grid[j][i] - 2) * 2;
+    }
+  }
+  // 北側の高地（2330-map #8）：z=-350 で 0、z=-800 で最大 +7m。
+  for (let j = 0; j < GRID_N; j++) {
+    const z = -HALF + j * GRID_STEP;
+    const north = smoothstep((-350 - z) / 450);
+    if (north > 0) {
+      for (let i = 0; i < GRID_N; i++) grid[j][i] += north * 7;
+    }
   }
   // スムージング: 3x3 ボックスブラーを3パス。
   for (let pass = 0; pass < 3; pass++) {
@@ -111,6 +259,44 @@ function buildHeightGrid(seed: number): number[][] {
       }
     }
   }
+  // 湖の周りの盆地（2330-map #8）：湖の縁だけを急に下げると、北の高地では
+  // 落差 25m が湖岸に集中して傾斜 70% の崖になる。先に湖の周り e<2.5 の
+  // 広い範囲を 8m 以下の低地になだらかに引き下げ（盆地）、その中で湖を
+  // 0.5m まで下げる。盆地の縁・湖岸とも傾斜は 40% 未満に収まる。
+  for (let j = 0; j < GRID_N; j++) {
+    const z = -HALF + j * GRID_STEP;
+    for (let i = 0; i < GRID_N; i++) {
+      const x = -HALF + i * GRID_STEP;
+      for (const lake of LAKES) {
+        const ex = (x - lake.x) / lake.rx;
+        const ez = (z - lake.z) / lake.rz;
+        const e = Math.sqrt(ex * ex + ez * ez);
+        if (e < 2.5) {
+          const w = e < 1 ? 1 : 1 - smoothstep((e - 1) / 1.5);
+          const target = Math.min(grid[j][i], 8);
+          grid[j][i] = grid[j][i] * (1 - w) + target * w;
+        }
+      }
+    }
+  }
+  // 湖：楕円の内側を約 0.5m まで下げる。e<0.6 は水面の高さで一定にし、
+  // e=0.6〜1.6 の広い帯（半径の 100% ≒ 70〜100m）でなだらかに繋ぐため、
+  // 湖岸が急な崖にならない（2330-map #8。狭い帯だと傾斜が 50% を超えた）。
+  for (let j = 0; j < GRID_N; j++) {
+    const z = -HALF + j * GRID_STEP;
+    for (let i = 0; i < GRID_N; i++) {
+      const x = -HALF + i * GRID_STEP;
+      for (const lake of LAKES) {
+        const ex = (x - lake.x) / lake.rx;
+        const ez = (z - lake.z) / lake.rz;
+        const e = Math.sqrt(ex * ex + ez * ez);
+        if (e < 1.6) {
+          const w = e < 0.6 ? 1 : 1 - smoothstep((e - 0.6) / 1.0);
+          grid[j][i] = grid[j][i] * (1 - w) + 0.5 * w;
+        }
+      }
+    }
+  }
   // 端を低くする（海／崖）。
   for (let j = 0; j < GRID_N; j++) {
     const z = -HALF + j * GRID_STEP;
@@ -118,7 +304,26 @@ function buildHeightGrid(seed: number): number[][] {
       const x = -HALF + i * GRID_STEP;
       const edge = Math.max(Math.abs(x), Math.abs(z)) / HALF;
       const t = smoothstep((edge - 0.65) / 0.35);
-      grid[j][i] = clamp(grid[j][i] * (1 - t) + 1 * t, 0, 30);
+      grid[j][i] = clamp(grid[j][i] * (1 - t) + 1 * t, 0, 40);
+    }
+  }
+  // POI周辺の平坦化（2330-map #8）：POI中心の高さに半径 50m まで揃え、
+  // 90m までなだらかに繋ぐ。湖とは250m以上離れているため干渉しない。
+  for (const poi of POI_DEFS) {
+    const ci = clamp(Math.round((poi.x + HALF) / GRID_STEP), 0, GRID_N - 1);
+    const cj = clamp(Math.round((poi.z + HALF) / GRID_STEP), 0, GRID_N - 1);
+    const hc = grid[cj][ci];
+    const rCells = Math.ceil(90 / GRID_STEP);
+    for (let j = Math.max(0, cj - rCells); j <= Math.min(GRID_N - 1, cj + rCells); j++) {
+      const z = -HALF + j * GRID_STEP;
+      for (let i = Math.max(0, ci - rCells); i <= Math.min(GRID_N - 1, ci + rCells); i++) {
+        const x = -HALF + i * GRID_STEP;
+        const d = Math.hypot(x - poi.x, z - poi.z);
+        if (d < 90) {
+          const w = smoothstep((90 - d) / 40);
+          grid[j][i] = grid[j][i] * (1 - w) + hc * w;
+        }
+      }
     }
   }
   return grid;
@@ -145,35 +350,11 @@ function makeHeightAt(grid: number[][]): (x: number, z: number) => number {
   };
 }
 
-/**
- * POI定義（2026-11-25・POI班。設計書項目1）。
- * 6か所に絞る（設計値。本家の18か所はマップ2000×2000・宝箱密度の都合で多すぎる）。
- * kinds はそのPOIで使う建物テンプレートの候補（配置時にここから選ぶ）。
- */
-const POI_DEFS: {
-  name: string;
-  theme: string;
-  accent: string;
-  kinds: BuildingKind[];
-}[] = [
-  { name: "デーモン・ドウジョウ", theme: "道場・高台", accent: "#c0392b", kinds: ["tower", "house", "house"] },
-  { name: "シー・ポートシティ", theme: "港町", accent: "#2f6fd0", kinds: ["warehouse", "house", "house", "shop"] },
-  { name: "マジック・モッセス", theme: "森の集落", accent: "#2e7d32", kinds: ["house", "house", "shop"] },
-  { name: "キャニオン・クロッシング", theme: "渓谷の商店街", accent: "#e67e22", kinds: ["shop", "shop", "house"] },
-  { name: "ホープフル・ハイツ", theme: "丘の住宅", accent: "#f1c40f", kinds: ["house", "house", "house"] },
-  { name: "シャイニング・スパン", theme: "大橋と詰所", accent: "#8e44ad", kinds: ["tower", "house", "shop"] },
-];
-
-/** POI同士の最小距離（m。設計書の配置ルール：300m以上離す）。 */
-const POI_MIN_DIST = 300;
-/** POI中心から建物を置く半径（m。設計書の配置ルール：60〜120m）。 */
-const POI_BUILDING_RADIUS_MIN = 60;
-const POI_BUILDING_RADIUS_MAX = 120;
 /** POIあたりの建物数（設計書の配置ルール：3〜6棟）。 */
 const POI_BUILDING_MIN = 3;
 const POI_BUILDING_MAX = 6;
-/** 建物同士の最小の隙間（m。旧配置と同じ 15m）。 */
-const BUILDING_GAP = 15;
+/** 街路沿いの建物同士の最小の隙間（m。街並みにするため旧配置の 15m から 5m に）。 */
+const BUILDING_GAP_STREET = 5;
 
 /** 建物テンプレートごとの寸法・階数・部屋数（設計書項目1）。 */
 function buildingSpecForKind(
@@ -222,31 +403,46 @@ export function createWorld(seed: number): World {
   const grid = buildHeightGrid(seed);
   const heightAt = makeHeightAt(grid);
 
-  // ---- POI（6か所。中心同士は300m以上離す） ----
-  const pois: PoiDef[] = [];
-  for (const def of POI_DEFS) {
-    let x = 0;
-    let z = 0;
-    let placed = false;
-    for (let attempt = 0; attempt < 200 && !placed; attempt++) {
-      x = (rng() * 2 - 1) * 700;
-      z = (rng() * 2 - 1) * 700;
-      let ok = true;
-      for (const p of pois) {
-        if (Math.hypot(x - p.x, z - p.z) < POI_MIN_DIST) {
-          ok = false;
-          break;
+  // ---- POI（12か所。2330-map #1・#2。固定座標で毎試合同じ。ランダム配置はしない） ----
+  const pois: PoiDef[] = POI_DEFS.map((def) => ({
+    name: def.name,
+    x: def.x,
+    z: def.z,
+    accent: def.accent,
+    theme: def.theme,
+  }));
+
+  // ---- 建物：POIごとに3〜6棟、POIを通る街路（最寄りの幹線道路と平行）に沿って並べる ----
+  // 2330-map #28。旧配置の「POI中心から半径60〜120mのランダム散布・向き完全ランダム」をやめ、
+  // 街路の両側に並べ、正面（ローカル +d/2・ドア側）が街路を向くよう rotY を街路に揃える。
+  // フェーズA＝見た目＋ルート配置。壁の移動当たり判定はエンジン側の
+  // resolveBuildingWallCollision が持つ（2302 #1）。
+  // 1棟あたりの箱数は少なくする（階数分の箱＋屋根＋看板＋段差1個。学校PCの描画負荷に注意）。
+  /** 指定位置に最も近い道路セグメントの方向（単位ベクトル）を返す。 */
+  const nearestRoadDir = (x: number, z: number): { dx: number; dz: number } => {
+    let best = { dx: 1, dz: 0 };
+    let bestD = Infinity;
+    for (const road of ROADS) {
+      for (let s = 0; s < road.path.length - 1; s++) {
+        const a = road.path[s];
+        const b = road.path[s + 1];
+        const abx = b.x - a.x;
+        const abz = b.z - a.z;
+        const len2 = abx * abx + abz * abz;
+        const t =
+          len2 === 0 ? 0 : clamp(((x - a.x) * abx + (z - a.z) * abz) / len2, 0, 1);
+        const px = a.x + abx * t;
+        const pz = a.z + abz * t;
+        const d = Math.hypot(x - px, z - pz);
+        if (d < bestD) {
+          bestD = d;
+          const len = Math.hypot(abx, abz) || 1;
+          best = { dx: abx / len, dz: abz / len };
         }
       }
-      if (ok) placed = true;
     }
-    // 200回で置けなければ最後の候補をそのまま使う（6か所・1400×1400ではまず起きない）。
-    pois.push({ name: def.name, x, z, accent: def.accent, theme: def.theme });
-  }
-
-  // ---- 建物：POIごとに3〜6棟、POI中心から半径60〜120mに置く ----
-  // フェーズA＝見た目＋ルート配置のみ（当たり判定なし。壁はすり抜けられる）。
-  // 1棟あたりの箱数は少なくする（階数分の箱＋屋根＋看板＋段差1個。学校PCの描画負荷に注意）。
+    return best;
+  };
   const buildings: Building[] = [];
   for (let pi = 0; pi < POI_DEFS.length; pi++) {
     const def = POI_DEFS[pi];
@@ -254,23 +450,33 @@ export function createWorld(seed: number): World {
     const count =
       POI_BUILDING_MIN +
       Math.floor(rng() * (POI_BUILDING_MAX - POI_BUILDING_MIN + 1)); // 3..6
-    for (let attempt = 0; attempt < 200 && buildings.filter((b) => b.poi === poi.name).length < count; attempt++) {
+    // 街路：POI中心を通り、最寄りの幹線道路と平行な直線。dir=街路方向、perp=街路の法線。
+    const dir = nearestRoadDir(poi.x, poi.z);
+    const perp = { x: -dir.dz, z: dir.dx };
+    let placedCount = 0;
+    for (let attempt = 0; attempt < 200 && placedCount < count; attempt++) {
       const kind = def.kinds[Math.floor(rng() * def.kinds.length)];
       const spec = buildingSpecForKind(kind, rng);
       const h =
         spec.floors === 1 ? 6 + rng() * 2 : spec.floors === 2 ? 8 + rng() * 2 : 10 + rng() * 2;
-      const ang = rng() * Math.PI * 2;
-      const rad =
-        POI_BUILDING_RADIUS_MIN +
-        rng() * (POI_BUILDING_RADIUS_MAX - POI_BUILDING_RADIUS_MIN);
-      const x = clamp(poi.x + Math.cos(ang) * rad, -950, 950);
-      const z = clamp(poi.z + Math.sin(ang) * rad, -950, 950);
+      // 街路沿いの位置：街路方向に -44〜+44m、街路から 13〜18m 離れた両側のどちらか。
+      const along = -44 + rng() * 88;
+      const side = rng() < 0.5 ? 1 : -1;
+      const off = 13 + rng() * 5;
+      const x = clamp(poi.x + dir.dx * along + perp.x * side * off, -950, 950);
+      const z = clamp(poi.z + dir.dz * along + perp.z * side * off, -950, 950);
+      // 向き：正面（ローカル +d/2）のワールド向きは (-sin rotY, cos rotY)。
+      // 正面が街路（-perp*side 方向）を向く rotY にする。
+      const fx = -perp.x * side;
+      const fz = -perp.z * side;
+      const rotY = Math.atan2(-fx, fz);
       const r = Math.hypot(spec.w, spec.d) / 2;
       let ok = true;
       for (const b of buildings) {
         const dx = x - b.x;
         const dz = z - b.z;
-        if (Math.hypot(dx, dz) < r + buildingRadius(b) + BUILDING_GAP) {
+        // 街路沿いに建物が並ぶため隙間は旧 15m ではなく 5m（並んだ街並みにする）。
+        if (Math.hypot(dx, dz) < r + buildingRadius(b) + BUILDING_GAP_STREET) {
           ok = false;
           break;
         }
@@ -293,7 +499,7 @@ export function createWorld(seed: number): World {
         w: spec.w,
         d: spec.d,
         h,
-        rotY: rng() * Math.PI * 2,
+        rotY,
         floors: spec.floors,
         poi: poi.name,
         kind,
@@ -310,6 +516,7 @@ export function createWorld(seed: number): World {
           },
         ],
       });
+      placedCount++;
     }
   }
 
@@ -341,10 +548,23 @@ export function createWorld(seed: number): World {
       const z = (rng() * 2 - 1) * 940;
       if (insideBuilding(x, z, 3)) continue;
       if (tooCloseToProp(x, z, minDist)) continue;
-      // プロップHP（1502項目10）：収穫対象（木・岩・車）だけHPを持つ。
-      const propHp =
-        kind === "tree" ? 150 : kind === "rock" ? 150 : kind === "car" ? 200 : undefined;
       const scale = scaleLo + rng() * (scaleHi - scaleLo);
+      // プロップHP（1502項目10）：収穫対象（木・岩・車）だけHPを持つ。
+      // 木は大きさで分ける（マップ #26・2026-11-26 Team B。小さい木150・
+      // 大きい木300の設計値。境界 scale 1.1 は収穫量の境界と同じ）。
+      // ブッシュはHP50（マップ #25。1ヒットで壊れる）。
+      const propHp =
+        kind === "tree"
+          ? scale < 1.1
+            ? 150
+            : 300
+          : kind === "rock"
+            ? 150
+            : kind === "car"
+              ? 200
+              : kind === "bush"
+                ? 50
+                : undefined;
       // 収穫量（1102 #6）：1ヒット50ダメージで木150=3ヒット・岩150=3ヒット・
       // 車200=4ヒット。木は大きさで分ける（小さい木 9/ヒット=27≒28／
       // 大きい木 16/ヒット=48。SypherPK実測：小さい木28・大きい木48）。
@@ -366,6 +586,8 @@ export function createWorld(seed: number): World {
         y: heightAt(x, z),
         scale,
         rotY: rng() * Math.PI * 2,
+        // 木の種類はバイオームで決める（2330-map #9。雪=pine／桜=cherry／南=palm／それ以外=oak）。
+        ...(kind === "tree" ? { treeKind: treeKindForBiome(getBiome(x, z)) } : {}),
         ...(harvestMaterial
           ? { harvestMaterial, harvestAmount: effHarvestAmount }
           : {}),
@@ -375,13 +597,14 @@ export function createWorld(seed: number): World {
     }
   };
   // 合計 222 個（上限 250 個以下）。木 120 / 岩 40 / 車 12 / 低木 50。
-  // プロップHP（1502項目10）：木150・岩150・車200。収穫1ヒットで50減り、
+  // プロップHP（1502項目10）：木150/300（大きさ別）・岩150・車200・ブッシュ50。収穫1ヒットで50減り、
   // 0になると壊れて消える（木=3ヒットで27（小）/48（大）・岩=3ヒットで30素材・
   // 車=4ヒットで28素材。1102 #6）。低木は収穫対象外のためHPなし。
   placeProps("tree", 120, 0.8, 1.4, "wood", 10, 4);
   placeProps("rock", 40, 0.7, 1.6, "brick", 10, 4);
   placeProps("car", 12, 0.9, 1.1, "metal", 15, 6);
-  placeProps("bush", 50, 0.7, 1.3, undefined, undefined, 2);
+  // ブッシュは木材3/ヒット（仮置き・出典なし）・HP50で収穫できる（マップ #25）。
+  placeProps("bush", 50, 0.7, 1.3, "wood", 3, 2);
 
   // ---- ルート出現位置: 120点。建物の周り・内部寄りに多め、野外にも散らす ----
   // （プローブ実測：70点だと武器51個で100人中17%しか武装できず、着地地点によっては最寄り武器まで437mあったため増量。建物寄り84点で各建物に約9個）
@@ -406,9 +629,10 @@ export function createWorld(seed: number): World {
     lootSpots.push({ x, y: heightAt(x, z) + 0.5, z });
   }
 
-  // ---- 宝箱スポット：POIごとに4〜8個＋野外15個＝約50か所 ----
-  // （設計書項目2。旧15か所から増やす。スポットごとの出現率50%は
-  // エンジン側の createGame で適用する。ここでは候補スポットの位置だけ決める。）
+  // ---- 宝箱スポット：POIごとに6〜10個＋野外40個＋ランドマーク各2個＝約150か所 ----
+  // （2330-map #17。旧：POIごとに4〜8個＋野外15個＝約39〜63か所。
+  // スポットごとの出現率50%はエンジン側の createGame で適用する。
+  // ここでは候補スポットの位置だけ決める。）
   const chestSpots: Vec3[] = [];
   const placeChestInBuilding = (b: Building): void => {
     // 建物内部（回転を考慮したローカル座標）
@@ -423,21 +647,23 @@ export function createWorld(seed: number): World {
   for (const poi of pois) {
     const poiBuildings = buildings.filter((b) => b.poi === poi.name);
     if (poiBuildings.length === 0) continue;
-    const count = 4 + Math.floor(rng() * 5); // 4..8
+    const count = 6 + Math.floor(rng() * 5); // 6..10
     for (let i = 0; i < count; i++) {
       placeChestInBuilding(
         poiBuildings[Math.floor(rng() * poiBuildings.length)],
       );
     }
   }
-  while (chestSpots.length < 15) {
-    // POIが1つも建物を持てなかった場合の保険（まず起きない）。
-    const x = (rng() * 2 - 1) * 900;
-    const z = (rng() * 2 - 1) * 900;
-    chestSpots.push({ x, y: heightAt(x, z) + 0.5, z });
+  // ランドマーク各2個（ランドマーク周辺 ±10m）。
+  for (const lm of LANDMARKS) {
+    for (let i = 0; i < 2; i++) {
+      const x = clamp(lm.x + (rng() * 2 - 1) * 10, -950, 950);
+      const z = clamp(lm.z + (rng() * 2 - 1) * 10, -950, 950);
+      chestSpots.push({ x, y: heightAt(x, z) + 0.5, z });
+    }
   }
-  // 野外15個。
-  for (let i = 0; i < 15; i++) {
+  // 野外40個。
+  for (let i = 0; i < 40; i++) {
     const x = (rng() * 2 - 1) * 900;
     const z = (rng() * 2 - 1) * 900;
     chestSpots.push({ x, y: heightAt(x, z) + 0.5, z });
@@ -458,6 +684,12 @@ export function createWorld(seed: number): World {
     props,
     buildings,
     pois,
+    // Team B との共有データ（2330-map #4・#7）。呼び出し側が書き換えても
+    // 次の createWorld に影響しないようコピーを返す。
+    landmarks: LANDMARKS.map((l) => ({ ...l })),
+    roads: ROADS.map((r) => ({ ...r, path: r.path.map((p) => ({ ...p })) })),
+    bridges: BRIDGES.map((b) => ({ ...b })),
+    lakes: LAKES.map((l) => ({ ...l })),
     lootSpots,
     chestSpots,
     busFrom,

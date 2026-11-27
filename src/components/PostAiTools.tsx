@@ -127,7 +127,7 @@ export default function PostAiTools({
           {(translating || translateError) && (
             <span className="inline-flex items-center gap-1 text-muted">
               {translating ? <Loader2 size={12} className="animate-spin" /> : <Languages size={12} />}
-              {translating ? "自動翻訳中…" : "翻訳エラー"}
+              {translating ? "翻訳中…" : "翻訳できませんでした"}
             </span>
           )}
           {translation && (
@@ -145,10 +145,9 @@ export default function PostAiTools({
         </div>
       )}
 
-      {isForeign && translateError && <div className="mt-1 text-xs text-red-400">{translateError}</div>}
       {isForeign && translation && !showOriginal && (
         <div className="mt-1.5 rounded-lg bg-tertiary/40 border border-app px-3 py-2 text-sm" onClick={(e) => e.stopPropagation()}>
-          <div className="text-[11px] text-muted mb-1 inline-flex items-center gap-1"><Languages size={11} /> 自動翻訳(Gemini)</div>
+          <div className="text-[11px] text-muted mb-1 inline-flex items-center gap-1"><Languages size={11} /> 翻訳</div>
           {translation}
         </div>
       )}
@@ -156,7 +155,7 @@ export default function PostAiTools({
       {summaryError && <div className="mt-1 text-xs text-red-400" onClick={(e) => e.stopPropagation()}>{summaryError}</div>}
       {showSummary && summary && (
         <div className="mt-1.5 rounded-lg bg-tertiary/40 border border-app px-3 py-2 text-sm" onClick={(e) => e.stopPropagation()}>
-          <div className="text-[11px] text-muted mb-1 inline-flex items-center gap-1"><Sparkles size={11} /> AI要約(Gemini)</div>
+          <div className="text-[11px] text-muted mb-1 inline-flex items-center gap-1"><Sparkles size={11} /> 要約</div>
           {summary}
         </div>
       )}

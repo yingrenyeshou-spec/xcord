@@ -115,10 +115,10 @@ export function bestPeekLabel(gameId: string, records: Record<string, number>): 
   }
 }
 
-/** ランキング0件のときの遊び心のある文言。ゲーム名で1行目が変わる。 */
+/** ランキング0件のときの文言。 */
 export function emptyLeaderboardCopy(gameLabel: string): { title: string; body: string } {
   return {
     title: "まだ誰も記録がありません",
-    body: `${gameLabel}で遊んで、最初の王者になろう！ 1位の席はまだ空いているよ。`,
+    body: "",
   };
 }

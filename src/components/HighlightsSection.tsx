@@ -112,7 +112,7 @@ export default function HighlightsSection({ user, isMe }: { user: any; isMe: boo
           />
           {!mine && !mineError && <div className="text-sm text-muted">ストーリーを読み込んでいます...</div>}
           {mineError && <div className="text-sm text-red-400">ストーリーの読み込みに失敗しました<button className="underline ml-2" onClick={() => mutateMine()}>再読み込み</button></div>}
-          {mine?.length === 0 && <div className="text-sm text-muted">ストーリーがまだありません。先にストーリーを投稿してください。</div>}
+          {mine?.length === 0 && <div className="text-sm text-muted">ストーリーがまだありません</div>}
           <div className="flex gap-2 overflow-x-auto pb-1">
             {mine?.map((s: any) => {
               const isSelected = selected.has(s.id);

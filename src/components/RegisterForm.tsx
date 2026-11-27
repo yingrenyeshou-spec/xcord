@@ -126,13 +126,12 @@ export default function RegisterForm({ isAddMode = false }: { isAddMode?: boolea
               <div><label className="block text-sm text-muted mb-1">ユーザー名</label><input className="input" value={username} onChange={(e) => setUsername(e.target.value.replace(/[^a-zA-Z0-9_]/g, "").slice(0, 20))} autoFocus placeholder="your_name" /></div>
               <div><label className="block text-sm text-muted mb-1">パスワード</label><input type="password" className="input" value={password} onChange={(e) => setPassword(e.target.value)} /></div>
               <div><label className="block text-sm text-muted mb-1">パスワード (確認)</label><input type="password" className="input" value={password2} onChange={(e) => setPassword2(e.target.value)} /></div>
-              <div className="text-xs text-muted bg-tertiary p-3 rounded-xl">メールアドレスなしで登録できます。パスワードを忘れないよう安全な場所に保管してください。</div>
             </div>
           )}
 
           {step === 1 && (
             <div className="space-y-5">
-              <div className="text-center"><div className="font-bold text-lg">プロフィールを作ろう</div><div className="text-sm text-muted mt-1">Xのプロフィール編集のように、名前・アイコン・自己紹介を最初に設定できます。</div></div>
+              <div className="text-center"><div className="font-bold text-lg">プロフィールを作ろう</div></div>
               <label className="mx-auto w-28 h-28 rounded-full border-2 border-dashed border-app hover:border-[var(--accent)] flex flex-col items-center justify-center overflow-hidden cursor-pointer transition-colors">
                 {avatarPreview ? <img src={avatarPreview} alt="" className="w-full h-full object-cover" /> : <><UserRound size={28} className="text-muted" /><span className="text-xs text-muted mt-1">アイコン</span></>}
                 <input type="file" accept="image/*" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; if (f) pickAvatar(f); }} />

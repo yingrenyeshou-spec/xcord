@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState } from "react";
 import useSWR from "swr";
 import Link from "next/link";
-import { Heart, Repeat2, UserPlus, MessageCircle, Mail, AtSign, Smile, Hash, Megaphone, Bell, Gamepad2, Shield, Users, Crown, Flag } from "lucide-react";
+import { Heart, Repeat2, UserPlus, MessageCircle, Mail, AtSign, Smile, Hash, Megaphone, Bell, Gamepad2, Shield, Users, Crown, Flag, ChevronDown } from "lucide-react";
 import { timeAgo } from "@/lib/utils";
 import Avatar from "@/components/Avatar";
 import UserBadge from "@/components/UserBadge";
@@ -21,13 +21,19 @@ const TYPE_PARAMS: Record<string, string> = {
   comment: "comment",
   follow: "follow,follow_request",
 };
+// 2026-11-27 AI-UI第3波 3-4: タブは本家Xと同じ3つ（すべて／メンション／
+// 未読のみ）。残りの種類（いいね・返信・フォロー）は下の「種類」
+// フィルターメニューへ移し、API の type パラメータで絞り込む機能は残す。
 const TABS = [
   { id: "all", label: "すべて" },
   { id: "mention", label: "メンション" },
+  { id: "unread", label: "未読のみ" },
+] as const;
+const TYPE_FILTERS = [
+  { id: "all", label: "すべて" },
   { id: "like", label: "いいね" },
   { id: "comment", label: "返信" },
   { id: "follow", label: "フォロー" },
-  { id: "unread", label: "未読のみ" },
 ] as const;
 
 // 一覧の行を一意に識別するキー（描画の key と同じ考え方。返信グループは
@@ -36,10 +42,20 @@ const rowKey = (n: any) => n.id || `${n.type}:${n.entityId}`;
 
 export default function NotificationsPage() {
   const [tab, setTab] = useState<(typeof TABS)[number]["id"]>("all");
-  const swrKey =
-    tab === "all" || tab === "unread"
-      ? "/api/notifications"
-      : `/api/notifications?type=${TYPE_PARAMS[tab]}`;
+  // 「種類」フィルター（すべて／いいね／返信／フォロー）。メンションタブは
+  // それ自体が種別絞り込みのため、メンションへ切り替えると「すべて」に戻す。
+  const [typeFilter, setTypeFilter] = useState<(typeof TYPE_FILTERS)[number]["id"]>("all");
+  const [typeMenuOpen, setTypeMenuOpen] = useState(false);
+  const handleTabChange = (id: (typeof TABS)[number]["id"]) => {
+    setTab(id);
+    if (id === "mention") setTypeFilter("all");
+    setTypeMenuOpen(false);
+  };
+  // 実効する ?type= 値。メンションタブは mention 固定、それ以外は
+  // 「種類」フィルターの選択に従う（「すべて」なら絞り込みなし）。
+  const typeParam =
+    tab === "mention" ? TYPE_PARAMS.mention : typeFilter !== "all" ? TYPE_PARAMS[typeFilter] : null;
+  const swrKey = typeParam ? `/api/notifications?type=${typeParam}` : "/api/notifications";
   const { data, error, mutate } = useSWR(swrKey, fetcher);
 
   // 2026-11-21 B2 (0741 #3): 一覧 API は {items, nextCursor, nextCursorId} を
@@ -60,11 +76,12 @@ export default function NotificationsPage() {
     nextCursorRef.current = { cursor: (data as any)?.nextCursor ?? null, cursorId: (data as any)?.nextCursorId ?? null };
   }, [data]);
 
-  // 「未読のみ」は、開いた瞬間の既読化 PATCH より前に SWR が取得した
-  // 最初の未絞り込み一覧から未読のキーを覚えておき、その場で絞る。
-  // （PATCH 後に ?unread=1 で取り直すと全て既読済みで空になってしまうため、
-  // 未読タブはサーバー絞り込みを使わずローカルで絞り込む。後から届いた
-  // 未読通知も拾えるよう、未読キーは和集合で増やしていく。）
+  // 「未読のみ」は、取得した一覧から未読のキーを覚えておき、その場で絞る。
+  // （開いただけでは既読にしないため、未読キーは「すべて既読」を押すまで
+  // 残る。後から届いた未読通知も拾えるよう、未読キーは和集合で増やしていく。）
+  // 2026-11-27 AI-UI第3波 3-4: 旧注記にあった「開いた瞬間の既読化 PATCH」
+  // は廃止したため、このスナップショットは PATCH との競合回避ではなく
+  // 未読タブのローカル絞り込みとして残している。
   const [unreadKeys, setUnreadKeys] = useState<Set<string> | null>(null);
   useEffect(() => {
     if (tab !== "all" && tab !== "unread") return;
@@ -90,7 +107,7 @@ export default function NotificationsPage() {
     if (!cursor) return;
     setLoadingMore(true);
     try {
-      const typeQ = tab !== "all" && tab !== "unread" ? `&type=${encodeURIComponent(TYPE_PARAMS[tab])}` : "";
+      const typeQ = typeParam ? `&type=${encodeURIComponent(typeParam)}` : "";
       const res = await fetch(`/api/notifications?cursor=${encodeURIComponent(cursor)}${cursorId ? `&cursorId=${encodeURIComponent(cursorId)}` : ""}${typeQ}`);
       if (!res.ok) throw new Error("load more failed");
       const page = await res.json();
@@ -137,21 +154,26 @@ export default function NotificationsPage() {
     }
   };
 
-  // 既読化 PATCH は最初の GET が返ってから打つ。PATCH が先に着地すると
-  // 最初の GET が全既読を返し、上の未読スナップショットが空になるため。
-  // (この useEffect は上のスナップショット用より後に宣言されており、
-  // 同じコミットではスナップショットが先に走る。)
-  const didMarkRead = useRef(false);
-  useEffect(() => {
-    if (!data || didMarkRead.current) return;
-    didMarkRead.current = true;
-    fetch("/api/notifications", { method: "PATCH" })
-      .then(() => {
-        // バッジを即更新する (60 秒ポーリング待ちだとバッジが残る)。
-        refreshUnreadSoon();
-      })
-      .catch(() => {});
-  }, [data]);
+  // 2026-11-27 AI-UI第3波 3-4 (D-U2): 開いた瞬間の自動既読は廃止。
+  // 既読化は下の「すべて既読」ボタンを押したときだけ行う（PATCH は
+  // 全件既読化。成功後に一覧を取り直すと未読タブが空になり、未読行の
+  // 青表示も消える）。開くだけでは未読バッジ・未読件数は残る。
+  const [markingRead, setMarkingRead] = useState(false);
+  const markAllRead = async () => {
+    if (markingRead) return;
+    setMarkingRead(true);
+    try {
+      const res = await fetch("/api/notifications", { method: "PATCH" });
+      if (!res.ok) throw new Error("mark all read failed");
+      // バッジを即更新する (60 秒ポーリング待ちだとバッジが残る)。
+      refreshUnreadSoon();
+      await mutate();
+    } catch {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "既読にできませんでした。もう一度お試しください", kind: "discord" } }));
+    } finally {
+      setMarkingRead(false);
+    }
+  };
 
   // ソケット駆動の再検証は 500ms デバウンスする。バースト時に即 mutate すると
   // 30回/分制限を食い潰して 429 になる。
@@ -173,12 +195,44 @@ export default function NotificationsPage() {
 
   return (
     <div className="flex-1 overflow-y-auto">
-      <header className="notif-header">通知</header>
-      <div className="flex gap-1.5 px-3 pt-2 pb-2 border-b border-app overflow-x-auto">
+      {/* 2026-11-27 AI-UI第2波 2-5 (3-5): 行ホバーを bg-tertiary 相当の
+          明確な変化にする。globals.css は触らない。
+          Tailwind の hover:bg-tertiary だけでは効かないことを確認済み:
+          (1) tertiary は Tailwind テーマ色に無くビルド済み CSS に
+          hover: 規則が生成されない (既存の hover:bg-tertiary 164件も
+          同様に無効)、(2) レイヤー済みユーティリティは非レイヤーの
+          globals.css (.notif-row:hover、3%) に負ける、(3) 既定の
+          hybrid / discord モードでは xcord-ultimate.css に
+          !important 付き (0,3,1) の hover 規則がある。inline style は
+          :hover を表せず !important にも負けるため、コンポーネント内
+          <style> (前例: games 各種) で詳細度を上げた !important 規則
+          を置く。2本目の規則は .notif-row を重ねて (0,4,1) にし、
+          読み込み順によらず ultimate 側に勝つ。 */}
+      <style>{`
+        .notif-row:hover { background: var(--bg-tertiary) !important; }
+        html[data-ui-mode="discord"] .notif-row.notif-row:hover,
+        html[data-ui-mode="hybrid"] .notif-row.notif-row:hover { background: var(--bg-tertiary) !important; }
+      `}</style>
+      <header className="notif-header flex items-center justify-between gap-2">
+        <span>通知</span>
+        <button
+          type="button"
+          onClick={markAllRead}
+          disabled={markingRead || !data}
+          className="shrink-0 rounded-full px-3 py-1.5 text-sm font-bold text-muted transition-colors hover:bg-secondary/50 hover:text-primary disabled:opacity-50"
+        >
+          {markingRead ? "既読にしています…" : "すべて既読"}
+        </button>
+      </header>
+      {/* 2026-11-27 AI-UI第3波 3-4 (D-U9): タブは3つ（すべて／メンション／
+          未読のみ）に集約。種類（いいね・返信・フォロー）の絞り込みは
+          右端の「種類」メニューへ移した（第2波の折り返し表示は維持）。
+          メンションタブでは種類メニューを出さない（タブ自体が絞り込み）。 */}
+      <div className="flex flex-wrap items-center gap-1.5 px-3 pt-2 pb-2 border-b border-app">
         {TABS.map((t) => (
           <button
             key={t.id}
-            onClick={() => setTab(t.id)}
+            onClick={() => handleTabChange(t.id)}
             className={`shrink-0 rounded-full px-3 py-1.5 text-sm transition-colors ${
               tab === t.id
                 ? "accent-bg text-white font-bold"
@@ -188,6 +242,43 @@ export default function NotificationsPage() {
             {t.label}
           </button>
         ))}
+        {tab !== "mention" && (
+          <div className="relative ml-auto">
+            <button
+              type="button"
+              onClick={() => setTypeMenuOpen((v) => !v)}
+              aria-haspopup="true"
+              aria-expanded={typeMenuOpen}
+              className="inline-flex shrink-0 items-center gap-1 rounded-full px-3 py-1.5 text-sm text-muted transition-colors hover:bg-secondary/50 hover:text-primary"
+            >
+              {typeFilter === "all" ? "種類" : `種類：${TYPE_FILTERS.find((f) => f.id === typeFilter)?.label}`}
+              <ChevronDown size={14} />
+            </button>
+            {typeMenuOpen && (
+              <>
+                <button
+                  aria-hidden
+                  tabIndex={-1}
+                  className="fixed inset-0 z-20 cursor-default"
+                  onClick={() => setTypeMenuOpen(false)}
+                />
+                <div className="absolute right-0 top-full z-30 mt-1 w-40 overflow-hidden rounded-xl border border-app bg-primary shadow-xl">
+                  {TYPE_FILTERS.map((f) => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      aria-current={typeFilter === f.id ? true : undefined}
+                      onClick={() => { setTypeFilter(f.id); setTypeMenuOpen(false); }}
+                      className={`flex w-full items-center px-3 py-2 text-left text-sm transition-colors hover:bg-secondary/50 ${typeFilter === f.id ? "font-bold text-primary" : "text-primary"}`}
+                    >
+                      {f.label}
+                    </button>
+                  ))}
+                </div>
+              </>
+            )}
+          </div>
+        )}
       </div>
       {!data && !error && (
         <div className="p-5 space-y-4">
@@ -219,7 +310,6 @@ export default function NotificationsPage() {
         <div className="py-16 px-8 text-center animate-fade-in">
           <Bell size={40} className="mx-auto mb-3 text-muted opacity-50" />
           <div className="font-bold text-lg mb-1">{tab === "unread" ? "未読の通知はありません" : "まだ通知はありません"}</div>
-          <div className="text-sm text-muted">{tab === "all" ? "新しいいいねやメンション、チャンネルへのメッセージはここに表示されます。" : "この種類の通知はまだありません。"}</div>
         </div>
       )}
       {list.map((n: any, i: number) => {
@@ -304,9 +394,11 @@ function linkFor(n: any): string {
       return n.entityId ? `/post/${n.entityId}` : "/home";
     case "follow":
       return `/profile/${n.actor.username}`;
-    // B5: フォロー申請の通知は設定画面の申請一覧へ
+    // B5: フォロー申請の通知は設定画面のプライバシー（申請一覧）へ
+    // 2026-11-27 AI-UI第3波 3-4 (D-U3): ?tab=privacy の受け取りは
+    // settings 側を別班 (Team B) が実装する。
     case "follow_request":
-      return "/settings";
+      return "/settings?tab=privacy";
     // 伝言ゲームの開催通知: チャンネルを開いてゲームパネルを直接開く。
     // channelId は一覧 API が Game から補完して返す (DB 行には無い)。
     case "game_hosted":

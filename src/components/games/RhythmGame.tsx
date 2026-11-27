@@ -310,7 +310,7 @@ function MyRhythmRank() {
           </span>
           {tier && (
             <span
-              className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-black"
+              className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-sm font-black"
               style={{ color: tier.color, background: tier.bg }}
             >
               <TierIcon size={13} />
@@ -1873,9 +1873,9 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
     if (versus) {
       return (
         <div className="mx-auto max-w-[520px] text-center">
-          <div className="mb-2 text-xs font-bold tracking-widest text-muted">リズム対戦</div>
+          <div className="mb-2 text-sm font-bold tracking-widest text-muted">リズム対戦</div>
           <div className="mb-1 truncate text-lg font-black">{song?.title ?? ""}</div>
-          <div className="mb-6 text-xs text-muted">
+          <div className="mb-6 text-sm text-muted">
             {RHYTHM_DIFFICULTIES.find((d) => d.id === difficulty)?.label} Lv.
             {charts?.[difficulty]?.level}
           </div>
@@ -1894,11 +1894,11 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
           </span>
           <div>
             <h2 className="text-lg font-black leading-tight">リズムゲーム</h2>
-            <p className="text-xs text-muted">原曲で叩く5レーンノーツゲーム</p>
+            <p className="text-sm text-muted">原曲で叩く5レーンノーツゲーム</p>
           </div>
           <a
             href={`/music/artist/${group}`}
-            className="ml-auto shrink-0 rounded-full border border-app bg-white/5 px-3 py-1.5 text-xs font-bold hover:bg-white/10"
+            className="ml-auto shrink-0 rounded-full border border-app bg-white/5 px-3 py-1.5 text-sm font-bold hover:bg-white/10"
           >
             アーティストページ →
           </a>
@@ -1912,7 +1912,7 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
           (btResult.status === "bluetooth" || btResult.status === "likely-bluetooth") && (
             <div className="mb-3 flex flex-wrap items-center gap-2 rounded-2xl border border-sky-400/40 bg-sky-500/10 px-4 py-3">
               <Bluetooth className="h-5 w-5 shrink-0 text-sky-300" />
-              <p className="min-w-0 flex-1 text-xs font-bold leading-relaxed">
+              <p className="min-w-0 flex-1 text-sm font-bold leading-relaxed">
                 Bluetoothイヤホンで聴いていませんか？ 音が 100〜300ms
                 遅れて届くため、判定が遅れがちになります。
                 {btResult.deviceLabel ? `（検出：${btResult.deviceLabel}）` : ""}
@@ -1920,7 +1920,7 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
               <button
                 type="button"
                 onClick={goToLatencySettings}
-                className="rounded-full bg-sky-500 px-3 py-1.5 text-xs font-black text-white hover:bg-sky-400"
+                className="rounded-full bg-sky-500 px-3 py-1.5 text-sm font-black text-white hover:bg-sky-400"
               >
                 遅延を調整する
               </button>
@@ -1928,7 +1928,7 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
                 type="button"
                 onClick={() => setBtBannerDismissed(true)}
                 aria-label="Bluetoothの案内を閉じる"
-                className="rounded-full border border-app px-3 py-1.5 text-xs font-bold hover:bg-white/10"
+                className="rounded-full border border-app px-3 py-1.5 text-sm font-bold hover:bg-white/10"
               >
                 閉じる
               </button>
@@ -1936,7 +1936,7 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
           )}
 
         {/* 裏技 R1/R2 のヒント（答えは書かない）。レインボーモード解禁中はバッジを出す。 */}
-        <div className="mb-3 flex flex-wrap items-center gap-2 text-xs">
+        <div className="mb-3 flex flex-wrap items-center gap-2 text-sm">
           <span className="text-muted">{RHYTHM_SECRET_HINT}</span>
           {rainbowMode && (
             <span className="rounded-full bg-gradient-to-r from-red-400 via-amber-400 to-emerald-400 px-3 py-1 font-black text-white">
@@ -1949,7 +1949,7 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
             折り返さず画面外にはみ出し、未選択がグレーに見えたため作り直し。
             0曲のアーティストだけ「近日追加」で選べない表示にする) */}
         <div className="mb-2 flex items-center gap-2">
-          <label htmlFor="rhythm-artist-search" className="shrink-0 text-xs font-bold text-muted">
+          <label htmlFor="rhythm-artist-search" className="shrink-0 text-sm font-bold text-muted">
             アーティスト
           </label>
           <div className="relative min-w-0 flex-1">
@@ -1964,7 +1964,7 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
               className="w-full rounded-xl border border-app bg-white/5 py-2 pl-8 pr-3 text-sm font-bold outline-none placeholder:text-muted focus:border-fuchsia-400/60"
             />
           </div>
-          <span className="shrink-0 text-[11px] text-muted">{visibleGroups.length}組</span>
+          <span className="shrink-0 text-sm text-muted">{visibleGroups.length}組</span>
         </div>
         <div className="mb-3 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4" role="group" aria-label="アーティスト選択">
           {visibleGroups.map(({ g, meta, count }) => {
@@ -1997,12 +1997,12 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
                 <span className="h-8 w-1.5 shrink-0 rounded-full" style={{ background: meta.gradient }} aria-hidden />
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-sm font-black">{meta.label}</span>
-                  <span className="block text-[11px] text-muted">
+                  <span className="block text-sm text-muted">
                     {empty ? "近日追加" : `${count}曲`}
                   </span>
                 </span>
                 {active && (
-                  <span className="flex shrink-0 items-center gap-0.5 text-[11px] font-black text-fuchsia-300">
+                  <span className="flex shrink-0 items-center gap-0.5 text-sm font-black text-fuchsia-300">
                     <Check size={14} /> 選択中
                   </span>
                 )}
@@ -2051,7 +2051,7 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
                 <option value="duration">短い順</option>
               </select>
             </div>
-            <p className="mb-2 text-[11px] text-muted">
+            <p className="mb-2 text-sm text-muted">
               {songs.length}曲中 {visibleSongs.length}曲を表示
               {query ? `（「{query}」で検索中）` : ""}
               {sortMode !== "standard" ? "・並べ替え中" : ""}
@@ -2065,7 +2065,7 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
             ) : (
             <>
             {/* サビ試聴の説明 */}
-            <p className="mb-2 text-[11px] text-muted">
+            <p className="mb-2 text-sm text-muted">
               各曲の ▶ ボタンでサビを15秒試聴できます（試聴中は ■ で停止）。
             </p>
             <div ref={songListRef} className="mb-4 max-h-[480px] space-y-2 overflow-y-auto rounded-2xl pr-1">
@@ -2094,22 +2094,22 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
                     <SongThumb song={s} gradient={meta.gradient} />
                     <span className="min-w-0 flex-1">
                       <span className="block truncate font-black">{s.title}</span>
-                      <span className="mt-0.5 flex items-center gap-2 text-xs text-muted">
+                      <span className="mt-0.5 flex items-center gap-2 text-sm text-muted">
                         <span>{meta.artist}</span>
                         <span className="inline-flex items-center gap-0.5">
                           <Clock size={11} /> {formatRhythmTime(s.durationSec)}
                         </span>
                         <span>{s.bpm} BPM</span>
                         {hasMv(rhythmMvSongId(s.id, s.group)) && (
-                          <span className="rounded bg-fuchsia-500/25 px-1.5 py-0.5 text-[10px] font-black text-fuchsia-300">
+                          <span className="rounded bg-fuchsia-500/25 px-1.5 py-0.5 text-sm font-black text-fuchsia-300">
                             MV
                           </span>
                         )}
                       </span>
                     </span>
                     {best > 0 && (
-                      <span className="shrink-0 text-right text-xs">
-                        <span className="block text-[10px] text-muted">ベスト</span>
+                      <span className="shrink-0 text-right text-sm">
+                        <span className="block text-sm text-muted">ベスト</span>
                         <span className="font-black text-amber-300">{best.toLocaleString()}</span>
                       </span>
                     )}
@@ -2134,7 +2134,7 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
                       onClick={() => void startGame()}
                       disabled={phase === "loading"}
                       aria-label={`${s.title}でスタート`}
-                      className="flex h-11 shrink-0 items-center gap-1 rounded-full bg-fuchsia-500 px-3 text-xs font-black text-white shadow hover:bg-fuchsia-400 active:scale-[0.98] disabled:opacity-60"
+                      className="flex h-11 shrink-0 items-center gap-1 rounded-full bg-fuchsia-500 px-3 text-sm font-black text-white shadow hover:bg-fuchsia-400 active:scale-[0.98] disabled:opacity-60"
                     >
                       <Play size={14} /> スタート
                     </button>
@@ -2149,7 +2149,7 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
             {/* 難易度 */}
             {song && charts && (
               <div className="mb-4">
-                <div className="mb-2 text-xs font-bold text-muted">難易度</div>
+                <div className="mb-2 text-sm font-bold text-muted">難易度</div>
                 <div className="grid grid-cols-4 gap-2">
                   {RHYTHM_DIFFICULTIES.map((d) => {
                     const c = charts[d.id];
@@ -2159,14 +2159,15 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
                         key={d.id}
                         type="button"
                         onClick={() => setDifficulty(d.id)}
+                        aria-pressed={active}
                         className={`rounded-xl border px-2 py-3 text-center transition-all ${
-                          active ? "border-transparent text-white shadow" : "border-app bg-white/5"
+                          active ? "border-transparent text-white shadow ring-2 ring-white/70" : "border-app bg-white/5 text-white/90"
                         }`}
                         style={active ? { background: d.color } : undefined}
                       >
-                        <span className="block text-xs font-black">{d.label}</span>
+                        <span className="block text-sm font-black">{active ? "✓ " : ""}{d.label}</span>
                         <span className="mt-0.5 block text-sm font-black">Lv.{c.level}</span>
-                        <span className="block text-[10px] opacity-80">{c.notes.length}ノーツ</span>
+                        <span className="block text-xs opacity-90">{c.notes.length}ノーツ</span>
                       </button>
                     );
                   })}
@@ -2176,23 +2177,23 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
 
             {/* 音量・スタート */}
             <div className="mb-4 flex items-center gap-3 rounded-2xl border border-app bg-white/5 px-4 py-3">
-              <span className="text-xs font-bold text-muted">音量</span>
+              <span className="text-sm font-bold text-muted">音量</span>
               <input
                 type="range"
                 min={0}
                 max={100}
                 value={Math.round(volume * 100)}
                 onChange={(e) => setVolume(Number(e.target.value) / 100)}
-                className="flex-1 accent-fuchsia-400"
+                className="h-6 flex-1 accent-fuchsia-400"
                 aria-label="音量"
               />
-              <span className="w-10 text-right text-xs font-bold">{Math.round(volume * 100)}%</span>
+              <span className="w-10 text-right text-sm font-bold">{Math.round(volume * 100)}%</span>
             </div>
 
             {/* 歌詞表示 (歌詞がある曲だけ。OFF にすれば歌詞は一切出ない) */}
             {hasLyrics(songId) && (
               <div className="mb-4 flex flex-wrap items-center gap-x-5 gap-y-2 rounded-2xl border border-app bg-white/5 px-4 py-3">
-                <label className="flex cursor-pointer items-center gap-2 text-xs font-bold">
+                <label className="flex cursor-pointer items-center gap-2 text-sm font-bold">
                   <input
                     type="checkbox"
                     checked={lyricsEnabled}
@@ -2205,7 +2206,7 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
                   プレイ中に歌詞を表示
                 </label>
                 {lyricsEnabled && (
-                  <label className="flex cursor-pointer items-center gap-2 text-xs font-bold">
+                  <label className="flex cursor-pointer items-center gap-2 text-sm font-bold">
                     <input
                       type="checkbox"
                       checked={kanaEnabled}
@@ -2224,7 +2225,7 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
             {/* 背景MV (MV がある曲だけ。映像のみで音声は出ない) */}
             {hasMv(mvSongId) && (
               <div className="mb-4 flex flex-wrap items-center gap-x-5 gap-y-2 rounded-2xl border border-app bg-white/5 px-4 py-3">
-                <label className="flex cursor-pointer items-center gap-2 text-xs font-bold">
+                <label className="flex cursor-pointer items-center gap-2 text-sm font-bold">
                   <input
                     type="checkbox"
                     checked={bgMvEnabled}
@@ -2236,7 +2237,7 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
                   />
                   プレイ中に背景でMVを流す
                 </label>
-                <span className="text-[11px] text-muted">
+                <span className="text-sm text-muted">
                   MVの音は出ません（曲の音だけ流れます）。重い場合はオフにしてください。
                 </span>
               </div>
@@ -2252,7 +2253,7 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
               onToggle={(e) => setLatencyOpen(e.currentTarget.open)}
               className="mb-4 rounded-2xl border border-app bg-white/5 px-4 py-3"
             >
-              <summary className="cursor-pointer text-xs font-bold">
+              <summary className="cursor-pointer text-sm font-bold">
                 判定調整・Bluetooth・キー設定
               </summary>
               <div className="pt-3">
@@ -2264,7 +2265,7 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
               }}
             >
               <div className="flex items-center gap-3">
-                <span className="text-xs font-bold text-muted">判定調整</span>
+                <span className="text-sm font-bold text-muted">判定調整</span>
                 <input
                   type="range"
                   min={RHYTHM_LATENCY_MIN}
@@ -2276,14 +2277,14 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
                     setJudgeOffset(v);
                     saveLatencyOffset(v);
                   }}
-                  className="flex-1 accent-fuchsia-400"
+                  className="h-6 flex-1 accent-fuchsia-400"
                   aria-label="判定タイミング調整"
                 />
-                <span className="w-14 text-right text-xs font-bold tabular-nums">
+                <span className="w-14 text-right text-sm font-bold tabular-nums">
                   {judgeOffset > 0 ? `+${judgeOffset}` : judgeOffset}ms
                 </span>
               </div>
-              <p className="mt-1 text-[11px] text-muted">
+              <p className="mt-1 text-sm text-muted">
                 音とタップがずれる時に調整。＋は音より早く叩いてしまう人向け、－は遅く叩いてしまう人向け。Bluetoothイヤホンでは－100〜－300ms くらい必要なことがあります。
               </p>
               <div className="mt-2 flex items-center gap-2">
@@ -2291,7 +2292,7 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
                   type="button"
                   onClick={() => void startCalibration()}
                   disabled={calibrating}
-                  className="rounded-full bg-fuchsia-500/20 px-3 py-1.5 text-xs font-black text-fuchsia-300 hover:bg-fuchsia-500/30 disabled:opacity-50"
+                  className="rounded-full bg-fuchsia-500/20 px-3 py-1.5 text-sm font-black text-fuchsia-300 hover:bg-fuchsia-500/30 disabled:opacity-50"
                 >
                   {calibrating ? `タップで調整中… ${calTaps}/8` : "タップで調整する"}
                 </button>
@@ -2299,15 +2300,15 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
                   <button
                     type="button"
                     onClick={cancelCalibration}
-                    className="rounded-full border border-app px-3 py-1.5 text-xs font-bold hover:bg-white/10"
+                    className="rounded-full border border-app px-3 py-1.5 text-sm font-bold hover:bg-white/10"
                   >
                     やめる
                   </button>
                 )}
-                {calMsg && <span className="text-[11px] font-bold text-amber-300">{calMsg}</span>}
+                {calMsg && <span className="text-sm font-bold text-amber-300">{calMsg}</span>}
               </div>
               {calibrating && (
-                <p className="mt-1 text-[11px] text-muted">
+                <p className="mt-1 text-sm text-muted">
                   メトロノームの音に合わせて8回タップしてください（{laneKeys.map(formatLaneKey).join("/")}キーか、この画面のタップ）。
                 </p>
               )}
@@ -2322,31 +2323,31 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
             >
               <div className="flex flex-wrap items-center gap-2">
                 <Bluetooth className="h-4 w-4 shrink-0 text-sky-300" />
-                <span className="text-xs font-bold text-muted">Bluetoothの音ズレ</span>
+                <span className="text-sm font-bold text-muted">Bluetoothの音ズレ</span>
                 <button
                   type="button"
                   onClick={() => void checkBluetooth()}
                   disabled={btState === "checking" || calibrating}
-                  className="rounded-full bg-sky-500/20 px-3 py-1.5 text-xs font-black text-sky-300 hover:bg-sky-500/30 disabled:opacity-50"
+                  className="rounded-full bg-sky-500/20 px-3 py-1.5 text-sm font-black text-sky-300 hover:bg-sky-500/30 disabled:opacity-50"
                 >
                   {btState === "checking" ? "確認中…" : "Bluetoothを確認する"}
                 </button>
               </div>
-              <p className="mt-1 text-[11px] text-muted">
+              <p className="mt-1 text-sm text-muted">
                 Bluetoothイヤホン／スピーカーは音が 100〜300ms 遅れて届くため、判定が遅れがちになります。接続を確認して、タップ較正で合わせてください。
               </p>
               {btState === "error" && (
-                <p className="mt-1 text-[11px] font-bold text-amber-300">
+                <p className="mt-1 text-sm font-bold text-amber-300">
                   確認できませんでした。タップ較正で合わせてください。
                 </p>
               )}
               {btResult && btResult.status === "unsupported" && (
-                <p className="mt-1 text-[11px] font-bold text-amber-300">
+                <p className="mt-1 text-sm font-bold text-amber-300">
                   このブラウザでは出力デバイスの確認ができません（{btResult.reason ?? ""}）。タップ較正で合わせてください。
                 </p>
               )}
               {btResult && btResult.status !== "unsupported" && (
-                <div className="mt-2 text-[11px] font-bold">
+                <div className="mt-2 text-sm font-bold">
                   {btResult.status === "bluetooth" && (
                     <p className="text-sky-300">
                       Bluetooth出力の可能性があります：{btResult.deviceLabel}
@@ -2376,7 +2377,7 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
                       type="button"
                       onClick={() => void startCalibration("recommend")}
                       disabled={calibrating}
-                      className="mt-2 rounded-full bg-fuchsia-500/20 px-3 py-1.5 text-xs font-black text-fuchsia-300 hover:bg-fuchsia-500/30 disabled:opacity-50"
+                      className="mt-2 rounded-full bg-fuchsia-500/20 px-3 py-1.5 text-sm font-black text-fuchsia-300 hover:bg-fuchsia-500/30 disabled:opacity-50"
                     >
                       {calibrating ? `タップで調整中… ${calTaps}/8` : "Bluetooth用にタップ較正する"}
                     </button>
@@ -2385,7 +2386,7 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
               )}
               {calPending !== null && (
                 <div className="mt-2 rounded-xl border border-fuchsia-400/40 bg-fuchsia-500/10 px-3 py-2">
-                  <p className="text-[11px] font-bold">
+                  <p className="text-sm font-bold">
                     推奨する判定調整：
                     <span className="text-fuchsia-300">
                       {calPending > 0 ? `+${calPending}` : calPending}ms
@@ -2396,7 +2397,7 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
                     <button
                       type="button"
                       onClick={applyCalPending}
-                      className="rounded-full bg-fuchsia-500 px-3 py-1.5 text-xs font-black text-white hover:bg-fuchsia-400"
+                      className="rounded-full bg-fuchsia-500 px-3 py-1.5 text-sm font-black text-white hover:bg-fuchsia-400"
                     >
                       この値で適用する
                     </button>
@@ -2406,14 +2407,14 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
                         setCalPending(null);
                         setCalMsg(null);
                       }}
-                      className="rounded-full border border-app px-3 py-1.5 text-xs font-bold hover:bg-white/10"
+                      className="rounded-full border border-app px-3 py-1.5 text-sm font-bold hover:bg-white/10"
                     >
                       やめる
                     </button>
                   </div>
                 </div>
               )}
-              <p className="mt-1 text-[11px] text-muted">
+              <p className="mt-1 text-sm text-muted">
                 ※ ブラウザから Bluetooth 接続を確実に検出することはできません（端末名と出力遅延からの推測です）。音ズレが残る場合はタップ較正を使ってください。
               </p>
             </div>
@@ -2421,7 +2422,7 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
             {/* キー設定 */}
             <div className="mb-4 rounded-2xl border border-app bg-white/5 px-4 py-3">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-bold text-muted">キー設定</span>
+                <span className="text-sm font-bold text-muted">キー設定</span>
                 <button
                   type="button"
                   onClick={() => {
@@ -2430,7 +2431,7 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
                     setKeybindMsg("既定のキー (D/F/G/H/J) に戻しました。");
                   }}
                   disabled={calibrating}
-                  className="rounded-full border border-app px-3 py-1.5 text-xs font-bold hover:bg-white/10 disabled:opacity-50"
+                  className="rounded-full border border-app px-3 py-1.5 text-sm font-bold hover:bg-white/10 disabled:opacity-50"
                 >
                   既定に戻す
                 </button>
@@ -2463,10 +2464,10 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
                   </button>
                 ))}
               </div>
-              <p className="mt-2 text-[11px] text-muted">
+              <p className="mt-2 text-sm text-muted">
                 レーンのキーをタップしてから割り当てるキーを押してください。Escはポーズで使うため割り当てできません。
               </p>
-              {keybindMsg && <p className="mt-1 text-[11px] font-bold text-amber-300">{keybindMsg}</p>}
+              {keybindMsg && <p className="mt-1 text-sm font-bold text-amber-300">{keybindMsg}</p>}
             </div>
 
               </div>
@@ -2481,7 +2482,7 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
               <Play size={22} />
               {phase === "loading" ? "音源を読み込み中…" : "スタート"}
             </button>
-            <p className="mt-3 text-center text-xs text-muted">
+            <p className="mt-3 text-center text-sm text-muted">
               キーボード <b className="text-white">{laneKeys.map(formatLaneKey).join(" ")}</b> で叩く・レーンをタップ/クリックでもOK
               ・Escでポーズ
             </p>
@@ -2492,7 +2493,7 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
                 <div className="card flex flex-wrap items-center gap-2 p-3 shadow-lg">
                   <div className="min-w-0 flex-1">
                     <div className="truncate text-sm font-black">{song.title}</div>
-                    <div className="text-[11px] text-muted">
+                    <div className="text-sm text-muted">
                       {RHYTHM_GROUPS[song.group].label}・
                       {RHYTHM_DIFFICULTIES.find((d) => d.id === difficulty)?.label} Lv.
                       {charts[difficulty].level}
@@ -2505,8 +2506,8 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
                         type="button"
                         onClick={() => setDifficulty(d.id)}
                         aria-pressed={difficulty === d.id}
-                        className={`rounded-full px-2.5 py-1.5 text-xs font-black ${
-                          difficulty === d.id ? "text-white" : "border border-app bg-white/5"
+                        className={`rounded-full px-3 py-2 text-sm font-black ${
+                          difficulty === d.id ? "text-white ring-2 ring-white/80" : "border border-app bg-white/5"
                         }`}
                         style={difficulty === d.id ? { background: d.color } : undefined}
                       >
@@ -2539,7 +2540,7 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
     if (versus) {
       return (
         <div className="mx-auto max-w-[520px] text-center">
-          <div className="mb-1 text-xs font-bold tracking-widest text-muted">リザルト</div>
+          <div className="mb-1 text-sm font-bold tracking-widest text-muted">リザルト</div>
           <div className="mb-1 truncate text-lg font-black">{song.title}</div>
           <div className="mb-4 text-3xl font-black tabular-nums">
             <CountUp value={result.score} format={(v) => v.toLocaleString()} />
@@ -2563,9 +2564,9 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
       <div className="relative mx-auto max-w-md overflow-hidden text-center">
         {/* B班: Sランク / ALL PERFECT / FULL COMBO / 新記録のときだけ紙吹雪 (1回だけ落下)。 */}
         {(result.allPerfect || result.fullCombo || result.rank === "S" || result.isNewBest) && <Confetti />}
-        <div className="mb-1 text-xs font-bold tracking-widest text-muted">リザルト</div>
+        <div className="mb-1 text-sm font-bold tracking-widest text-muted">リザルト</div>
         <div className="mb-1 truncate text-lg font-black">{song.title}</div>
-        <div className="mb-4 text-xs text-muted">
+        <div className="mb-4 text-sm text-muted">
           {RHYTHM_DIFFICULTIES.find((d) => d.id === difficulty)?.label} Lv.
           {charts?.[difficulty]?.level}
         </div>
@@ -2588,11 +2589,11 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
             <span className="rounded-full bg-gradient-to-r from-red-400 via-amber-400 to-emerald-400 px-4 py-1 text-sm font-black text-white">
               {RHYTHM_SECRET_TITLE}
             </span>
-            <div className="mt-1 text-xs text-white/70">{RHYTHM_SECRET_TITLE_DESC}</div>
+            <div className="mt-1 text-sm text-white/75">{RHYTHM_SECRET_TITLE_DESC}</div>
           </div>
         )}
         {result.fullCombo && !result.allPerfect && (
-          <div className="mb-2 text-xs font-bold text-white/60">{RHYTHM_FULLCOMBO_HINT}</div>
+          <div className="mb-2 text-sm font-bold text-white/75">{RHYTHM_FULLCOMBO_HINT}</div>
         )}
         <div className="mb-1 text-3xl font-black tabular-nums">
           <CountUp value={result.score} format={(v) => v.toLocaleString()} />
@@ -2609,7 +2610,7 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
           <div className="mb-4 text-sm">
             ベストコンボ <span className="font-black text-fuchsia-300">{result.bestCombo}コンボ</span>
             {result.isNewBestCombo && (
-              <span className="ml-2 rounded-full bg-fuchsia-500/20 px-2 py-0.5 text-xs font-black text-fuchsia-300">
+              <span className="ml-2 rounded-full bg-fuchsia-500/20 px-2 py-0.5 text-sm font-black text-fuchsia-300">
                 最長コンボ更新！
               </span>
             )}
@@ -2647,7 +2648,7 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
             開いたまま選曲画面へ戻れる。PERFECT率が低いときは
             Bluetooth の遅れの可能性も添える。 */}
         <div className="mb-4 rounded-2xl border border-app bg-white/5 px-4 py-3 text-left">
-          <p className="text-xs font-bold leading-relaxed">
+          <p className="text-sm font-bold leading-relaxed">
             タイミングが合わない？
             {total > 0 && perfectRate < 0.7 && (
               <span className="font-normal text-muted">
@@ -2659,7 +2660,7 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
           <button
             type="button"
             onClick={goToLatencySettings}
-            className="mt-2 flex items-center gap-1.5 rounded-full bg-sky-500/20 px-3 py-1.5 text-xs font-black text-sky-300 hover:bg-sky-500/30"
+            className="mt-2 flex items-center gap-1.5 rounded-full bg-sky-500/20 px-3 py-1.5 text-sm font-black text-sky-300 hover:bg-sky-500/30"
           >
             <Bluetooth size={14} /> 遅延を調整する
           </button>
@@ -2691,7 +2692,7 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
       <div className="mb-2 flex items-center gap-2">
         <div className="min-w-0 flex-1">
           <div className="truncate text-sm font-black">{song?.title ?? ""}</div>
-          <div className="text-[11px] text-muted">
+          <div className="text-sm text-muted">
             {RHYTHM_DIFFICULTIES.find((d) => d.id === difficulty)?.label} Lv.
             {charts?.[difficulty]?.level} ・ {RHYTHM_GROUPS[song?.group ?? "illit"].label}
           </div>
@@ -2700,7 +2701,7 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
           <div className="text-2xl font-black tabular-nums leading-none">
             {hud.score.toLocaleString()}
           </div>
-          <div className="mt-0.5 text-xs text-muted">SCORE</div>
+          <div className="mt-0.5 text-sm text-muted">SCORE</div>
         </div>
         {phase === "playing" && (
           <button
@@ -2730,7 +2731,7 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
             <span className="text-3xl font-black tabular-nums text-white drop-shadow-[0_2px_6px_rgba(0,0,0,0.8)]">
               {hud.combo}
             </span>
-            <span className="ml-1 text-xs font-black text-white/80">COMBO</span>
+            <span className="ml-1 text-sm font-black text-white/80">COMBO</span>
           </>
         )}
       </div>
@@ -2816,7 +2817,7 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
       </div>
 
       {bgMvHeavy && (
-        <p className="mt-2 text-center text-[11px] font-bold text-amber-300">
+        <p className="mt-2 text-center text-sm font-bold text-amber-300">
           背景MVが重いため停止しました。
           <button
             type="button"
@@ -2828,7 +2829,7 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
         </p>
       )}
       {bgMvFailed && (
-        <p className="mt-2 text-center text-[11px] font-bold text-rose-300">
+        <p className="mt-2 text-center text-sm font-bold text-rose-300">
           背景MVを読み込めませんでした。学校のPCではドライブが開けない場合があります。
           {bgMvErrorCode !== null && ` (エラー ${bgMvErrorCode})`}
         </p>
@@ -2850,7 +2851,7 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
         {laneKeys.map((k, i) => (
           <div
             key={i}
-            className="rounded-lg py-1.5 text-xs font-black uppercase"
+            className="rounded-lg py-2 text-sm font-black uppercase"
             style={{ background: hexToRgba(LANE_COLORS[i], 0.18), color: LANE_COLORS[i] }}
           >
             {formatLaneKey(k)}
@@ -2858,7 +2859,7 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
         ))}
       </div>
 
-      <div className="mt-2 flex items-center justify-center gap-1 text-[11px] text-muted">
+      <div className="mt-2 flex items-center justify-center gap-1 text-sm text-muted">
         <Trophy size={12} />
         ベスト {loadRhythmBest(songId, difficulty).toLocaleString()}
       </div>

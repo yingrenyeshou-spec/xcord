@@ -489,20 +489,20 @@ export default function Game2048({ resumeFromSave = false }: { resumeFromSave?: 
         </div>
         <div className="flex gap-2 shrink-0">
           <div className="rounded-xl bg-gray-100 dark:bg-white/10 px-3 py-1.5 text-center min-w-[72px] relative">
-            <div className="text-[10px] font-bold tracking-wider text-gray-500 dark:text-gray-400">スコア</div>
+            <div className="text-xs font-bold tracking-wider text-gray-500 dark:text-gray-400">スコア</div>
             <div className="text-lg font-black leading-tight tabular-nums text-gray-800 dark:text-white">
               <span key={score} className="inline-block" style={{ animation: "score-pop-2048 200ms ease-out" }}>
                 {score}
               </span>
             </div>
             {newBest && score > 0 && (
-              <div className="absolute -top-2.5 -right-1 rounded-full bg-amber-400 px-2 py-0.5 text-[10px] font-black text-amber-900 shadow">
+              <div className="absolute -top-2.5 -right-1 rounded-full bg-amber-400 px-2 py-0.5 text-xs font-black text-amber-900 shadow">
                 新記録！
               </div>
             )}
           </div>
           <div className="rounded-xl bg-gray-100 dark:bg-white/10 px-3 py-1.5 text-center min-w-[72px]">
-            <div className="text-[10px] font-bold tracking-wider text-gray-500 dark:text-gray-400">ベスト</div>
+            <div className="text-xs font-bold tracking-wider text-gray-500 dark:text-gray-400">ベスト</div>
             <div className="text-lg font-black leading-tight tabular-nums text-gray-800 dark:text-white">{best}</div>
           </div>
         </div>
@@ -659,15 +659,15 @@ export default function Game2048({ resumeFromSave = false }: { resumeFromSave?: 
                   {newBest && <NewBestBadge>🎉 新記録達成！</NewBestBadge>}
                   <div className="flex gap-2">
                     <div className="rounded-xl bg-white/10 px-4 py-2 text-center min-w-[84px]">
-                      <div className="text-[10px] font-bold tracking-wider text-white/60">スコア</div>
+                      <div className="text-xs font-bold tracking-wider text-white/75">スコア</div>
                       <div className="text-xl font-black tabular-nums text-white"><CountUp value={score} /></div>
                     </div>
                     <div className="rounded-xl bg-white/10 px-4 py-2 text-center min-w-[84px]">
-                      <div className="text-[10px] font-bold tracking-wider text-white/60">ベスト</div>
+                      <div className="text-xs font-bold tracking-wider text-white/75">ベスト</div>
                       <div className="text-xl font-black tabular-nums text-white">{best}</div>
                     </div>
                     <div className="rounded-xl bg-white/10 px-4 py-2 text-center min-w-[84px]">
-                      <div className="text-[10px] font-bold tracking-wider text-white/60">最大タイル</div>
+                      <div className="text-xs font-bold tracking-wider text-white/75">最大タイル</div>
                       <div className="text-xl font-black tabular-nums text-white">{maxTile}</div>
                     </div>
                   </div>

@@ -36,7 +36,8 @@ export default function PostEngagementDetails({ postId, initialTab = "likes", co
         <div className="fixed inset-0 z-[80] bg-black/60 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-0 sm:p-4" onClick={() => setOpen(false)}>
           <div className="w-full sm:max-w-lg max-h-[78vh] bg-secondary border border-app rounded-t-2xl sm:rounded-2xl shadow-2xl overflow-hidden" onClick={(e) => e.stopPropagation()}>
             <div className="flex items-center justify-between px-4 py-3 border-b border-app">
-              <div className="font-bold">エンゲージメント</div>
+              {/* B-C04: 見出しはタブに応じた具体的な文言にする。「エンゲージメント」は専門用語のため使わない。 */}
+              <div className="font-bold">{tab === "likes" ? "いいねしたユーザー" : tab === "reposts" ? "リポストしたユーザー" : "引用したユーザー"}</div>
               <button type="button" className="text-muted hover:text-primary p-1.5 rounded-lg hover:bg-tertiary" onClick={() => setOpen(false)} aria-label="閉じる"><X size={18} /></button>
             </div>
             <div className="flex border-b border-app px-2">

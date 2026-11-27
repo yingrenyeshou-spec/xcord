@@ -1,13 +1,13 @@
 "use client";
 import { normalizeHandle } from "@/lib/displayName";
 import { SAFE_LINK_ATTRS, safeHref } from "@/lib/safeHref";
-import { useParams } from "next/navigation";
+import { useParams, useRouter } from "next/navigation";
 import useSWR from "swr";
 import { useSession } from "next-auth/react";
 import PostCard from "@/components/PostCard";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
-import { MoreHorizontal, MessageCircle, UserPlus, UserCheck, Clock, Lock, Bell, BellRing, MapPin, Link2, Cake, CalendarDays, Flag, Mic } from "lucide-react";
+import { MoreHorizontal, MessageCircle, UserPlus, UserCheck, Clock, Lock, Bell, BellRing, MapPin, Link2, Cake, CalendarDays, Flag, Mic, ArrowLeft } from "lucide-react";
 import UserBadge from "@/components/UserBadge";
 import ReportModal from "@/components/ReportModal";
 import ProfileBadgeShelf from "@/components/ProfileBadgeShelf";
@@ -38,6 +38,7 @@ const fetcher = async (url: string) => {
 
 export default function ProfilePage() {
   const params = useParams();
+  const router = useRouter();
   const username = params?.username as string;
   const { data: session } = useSession();
   const meId = (session?.user as any)?.id;
@@ -377,36 +378,39 @@ export default function ProfilePage() {
     );
   }
 
-  const renderFriendButton = () => {
-    if (!friendStatus) return <button className="btn-ghost border border-app text-sm" disabled>...</button>;
+  // 2026-11-27 AI-UI第2波 2-5 (5-8 / D-U5): フレンド操作は「…」メニューへ移した。
+  // 旧 renderFriendButton と同じ4状態・同じハンドラ・同じ無効条件で、見た目だけメニュー項目にする。
+  const renderFriendMenuItem = () => {
+    const itemClass = "w-full text-left px-3 py-2 text-sm hover:bg-tertiary inline-flex items-center gap-2 disabled:opacity-50";
+    if (!friendStatus) return <button disabled className={itemClass}>...</button>;
     if (friendStatus.isFriend) {
       return (
         <button
-          onClick={removeFriend}
+          onClick={() => { setMenuOpen(false); removeFriend(); }}
           disabled={friendBusy || hasMutualFollow}
           title="フレンド解除"
-          className={`btn-ghost border border-app text-sm flex items-center gap-1 ${hasMutualFollow ? "opacity-50 cursor-not-allowed" : ""}`}
+          className={itemClass}
         >
-          <UserCheck size={14} /> フレンド
+          <UserCheck size={14} /> フレンド解除
         </button>
       );
     }
     if (friendStatus.state === "request-sent") {
       return (
-        <button disabled className="btn-ghost border border-app text-sm flex items-center gap-1 opacity-70">
+        <button disabled className={itemClass}>
           <Clock size={14} /> 申請中
         </button>
       );
     }
     if (friendStatus.state === "request-received") {
       return (
-        <Link href="/friends" className="btn border border-app text-sm flex items-center gap-1">
+        <Link href="/friends" onClick={() => setMenuOpen(false)} className={itemClass}>
           <UserPlus size={14} /> 申請を承認
         </Link>
       );
     }
     return (
-      <button onClick={sendFriendRequest} disabled={friendBusy} className="btn border border-app text-sm flex items-center gap-1">
+      <button onClick={() => { setMenuOpen(false); sendFriendRequest(); }} disabled={friendBusy} className={itemClass}>
         <UserPlus size={14} /> フレンド申請
       </button>
     );
@@ -414,13 +418,27 @@ export default function ProfilePage() {
 
   return (
     <div ref={scrollRef} className="profile-shell flex-1 overflow-y-auto">
-      <div className="profile-banner h-48 bg-gradient-to-r from-violet-700 via-blue-600 to-indigo-600" style={{ backgroundImage: user.bannerUrl && isAllowedPostImageUrl(user.bannerUrl) ? `url(${optimizedImageUrl(user.bannerUrl, 1200)})` : undefined, backgroundSize: "cover", backgroundPosition: "center" }} />
-      <div className="profile-inner px-4 md:px-5">
-        <div className="profile-header-row flex items-end justify-between -mt-14 gap-4 flex-wrap">
+      {/* 2026-11-27 Team A: 本家Xと同じ sticky ヘッダー (戻る＋名前＋投稿数)。
+          従来はヘッダーが無く戻る手段がブラウザ頼みだった。ホームのヘッダーと
+          同じ bg-primary/90 + backdrop-blur-xl、高さはX実寸の 53px。 */}
+      <header className="sticky top-0 z-10 flex h-[53px] items-center gap-1 border-b border-app bg-primary/90 px-2 backdrop-blur-xl sm:gap-3 sm:px-4">
+        <button onClick={() => router.back()} aria-label="戻る" className="flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-full text-primary transition-colors hover:bg-tertiary/60">
+          <ArrowLeft size={20} />
+        </button>
+        <div className="min-w-0 leading-tight">
+          <div className="truncate text-[20px] font-extrabold leading-6">{user.displayName}</div>
+          <div className="text-[13px] leading-4 text-muted">{user._count.posts}件の投稿</div>
+        </div>
+      </header>
+      {/* 2026-11-27 AI-UI第2波 2-5 (5-7): 未設定バナーは本家Xと同じ無地グレー。
+          画像がある場合は従来どおり表示し、グラデーションは画像の下の予備として残す。 */}
+      <div className={`profile-banner h-[200px] ${user.bannerUrl && isAllowedPostImageUrl(user.bannerUrl) ? "bg-gradient-to-r from-violet-700 via-blue-600 to-indigo-600" : "bg-tertiary"}`} style={{ backgroundImage: user.bannerUrl && isAllowedPostImageUrl(user.bannerUrl) ? `url(${optimizedImageUrl(user.bannerUrl, 1200)})` : undefined, backgroundSize: "cover", backgroundPosition: "center" }} />
+      <div className="profile-inner px-4">
+        <div className="profile-header-row flex items-end justify-between -mt-12 gap-x-4 gap-y-2 flex-wrap md:-mt-[68px]">
           <div className="flex items-end gap-4">
-            <div className="relative w-24 h-24 md:w-32 md:h-32 shrink-0">
+            <div className="relative h-24 w-24 shrink-0 md:h-[132px] md:w-[132px]">
               {user.avatarDecoration && <span aria-hidden className={`avatar-deco avatar-deco-${user.avatarDecoration}`} />}
-              <div className="profile-avatar w-24 h-24 rounded-full accent-bg flex items-center justify-center text-white text-3xl font-bold overflow-hidden relative md:w-32 md:h-32 md:text-4xl">
+              <div className="profile-avatar w-24 h-24 rounded-full accent-bg flex items-center justify-center text-white text-3xl font-bold overflow-hidden relative md:w-[132px] md:h-[132px] md:text-4xl">
                 {user.avatarUrl && isAllowedPostImageUrl(user.avatarUrl) ? <img loading="lazy" src={optimizedImageUrl(user.avatarUrl, 256)} className="w-full h-full rounded-full object-cover" alt="" /> : user.displayName?.[0]}
                 {!isMe && isFriend && <span className={`absolute right-1 bottom-1 w-4 h-4 rounded-full border-2 border-primary ${online ? "bg-emerald-400" : "bg-slate-500"}`} />}
               </div>
@@ -430,17 +448,17 @@ export default function ProfilePage() {
           <div className={`profile-top-actions flex items-center gap-2 flex-wrap justify-end ${isMe ? "" : "w-full sm:w-auto"}`}>
             {isMe ? null : (
               <>
-                <Link href={`/dm/${user.id}`} className="btn-ghost border border-app p-2" title="DM"><MessageCircle size={16} /></Link>
+                <Link href={`/dm/${user.id}`} className="btn-ghost inline-flex !h-[34px] w-[34px] items-center justify-center border border-app !p-0" title="DM"><MessageCircle size={16} /></Link>
                 <button
                   onClick={togglePostNotify}
                   disabled={notifyBusy || bellUnavailable}
-                  className={`btn-ghost border border-app p-2 ${isPostNotifySubscribed ? "accent" : ""} ${bellUnavailable ? "opacity-50 cursor-not-allowed" : ""}`}
+                  className={`btn-ghost inline-flex !h-[34px] w-[34px] items-center justify-center border border-app !p-0 ${isPostNotifySubscribed ? "accent" : ""} ${bellUnavailable ? "opacity-50 cursor-not-allowed" : ""}`}
                   title={isBlockedRelation ? "ブロック関係のため投稿通知は購読できません" : user.isPrivate && !isFollowing ? "鍵アカウントの投稿通知はフォロワーのみ購読できます" : isPostNotifySubscribed ? "投稿通知をオフにする" : "新しい投稿を通知で受け取る"}
                 >
                   {isPostNotifySubscribed ? <BellRing size={16} /> : <Bell size={16} />}
                 </button>
                 <div className="flex items-center gap-1.5">
-                  <button onClick={toggleFollow} disabled={followBusy || isBlockedRelation} title={isBlockedRelation ? "ブロック関係のためフォローできません" : undefined} className={`${isFollowing ? "btn-ghost border border-app" : "btn"} ${isBlockedRelation ? "opacity-50 cursor-not-allowed" : ""} ${followPop ? "craft-follow-pop" : ""}`}>
+                  <button onClick={toggleFollow} disabled={followBusy || isBlockedRelation} title={isBlockedRelation ? "ブロック関係のためフォローできません" : undefined} className={`${isFollowing ? "btn-ghost border border-app" : "btn"} ${isBlockedRelation ? "opacity-50 cursor-not-allowed" : ""} ${followPop ? "craft-follow-pop" : ""} !h-8 !py-0 text-[15px]`}>
                     {isFollowing ? "フォロー中" : isFollowRequested ? "申請中 (タップで取消)" : user.isPrivate ? "フォローして閲覧" : "フォロー"}
                   </button>
                   {friendStatus?.theyFollowYou && (
@@ -449,11 +467,11 @@ export default function ProfilePage() {
                     </span>
                   )}
                 </div>
-                {renderFriendButton()}
                 <div className="relative">
-                  <button onClick={() => setMenuOpen(!menuOpen)} className="btn-ghost border border-app p-2"><MoreHorizontal size={16} /></button>
+                  <button onClick={() => setMenuOpen(!menuOpen)} aria-label="その他の操作" className="btn-ghost inline-flex !h-[34px] w-[34px] items-center justify-center border border-app !p-0"><MoreHorizontal size={16} /></button>
                   {menuOpen && (
                     <div className="absolute right-0 mt-1 bg-secondary border border-app rounded-lg shadow-xl z-20 w-40 overflow-hidden">
+                      {renderFriendMenuItem()}
                       <button onClick={toggleMute} disabled={muteBusy} className="w-full text-left px-3 py-2 text-sm hover:bg-tertiary disabled:opacity-50">
                         {user.isMuted ? "ミュート解除" : "ミュートする"}
                       </button>
@@ -471,7 +489,9 @@ export default function ProfilePage() {
             )}
           </div>
         </div>
-        <div className="mt-4">
+        {/* 2026-11-27 Team A: 名前ブロックはアバター直下に詰める (Xは約4px)。
+            従来 mt-4 (16px) で間延びしていた。 */}
+        <div className="mt-1">
           <div className="flex items-center justify-between gap-2 flex-wrap">
             <div className="text-xl font-black tracking-tight inline-flex items-center gap-2 flex-wrap">
               <span>{user.displayName}</span>
@@ -480,8 +500,8 @@ export default function ProfilePage() {
             </div>
             {isMe && (
               <div className="flex gap-2 shrink-0">
-                <Link href="/settings?tab=trash" className="btn-ghost border border-app text-sm shrink-0">ゴミ箱</Link>
-                <Link href="/settings" className="btn-ghost border border-app text-sm shrink-0">プロフィール編集</Link>
+                <Link href="/settings?tab=trash" className="btn-ghost border border-app text-sm shrink-0 !h-8 !py-0 !rounded-full">ゴミ箱</Link>
+                <Link href="/settings" className="btn-ghost border border-app text-sm shrink-0 !h-8 !py-0 !rounded-full">プロフィール編集</Link>
               </div>
             )}
           </div>
@@ -494,7 +514,6 @@ export default function ProfilePage() {
               ))}
             </div>
           )}
-          {isFriend && <div className="text-xs accent mt-1">✓ フレンド</div>}
           {user.isBlocked && <div className="text-xs text-red-400 mt-1">このユーザーをブロック中です</div>}
           {user.blockedByThem && <div className="text-xs text-red-400 mt-1">このユーザーからブロックされています</div>}
           {user.isPrivate && !canViewPosts && (
@@ -512,7 +531,7 @@ export default function ProfilePage() {
                 <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-sm text-muted">
                   {user.location && <span className="inline-flex items-center gap-1"><MapPin size={14} /> {user.location}</span>}
                   {user.website && safeHref(user.website) && (
-                    <a href={safeHref(user.website) as string} {...SAFE_LINK_ATTRS} className="inline-flex items-center gap-1 hover:underline">
+                    <a href={safeHref(user.website) as string} {...SAFE_LINK_ATTRS} className="inline-flex items-center gap-1 accent hover:underline">
                       <Link2 size={14} /> {user.website.replace(/^https?:\/\//, "")}
                     </a>
                   )}
@@ -522,7 +541,9 @@ export default function ProfilePage() {
             </>
           )}
           <div className="mt-1 flex items-center gap-1 text-sm text-muted"><CalendarDays size={14} /> {new Date(user.createdAt).getFullYear()}年{new Date(user.createdAt).getMonth() + 1}月から利用しています</div>
-          <div className="profile-stats flex gap-4 mt-4 text-sm flex-wrap">
+          {/* 2026-11-27 Team A: Xは bio〜メタ〜フォロー数まで各約12px間隔。
+              従来 mt-4 (16px) → mt-3 (12px)、間隔は gap-4 (16px) → gap-5 (20px)。 */}
+          <div className="profile-stats flex gap-5 mt-3 text-sm flex-wrap">
             {followListDisabled ? (
               <>
                 <span className="opacity-50 cursor-not-allowed" title="フォロー一覧を見ることができません"><strong>{user._count.following}</strong> <span className="text-muted">フォロー中</span></span>
@@ -549,25 +570,39 @@ export default function ProfilePage() {
           フィルタ済み)。リスト管理は自分のプロフィールだけに出す。 */}
       <HighlightsSection user={user} isMe={isMe} />
       {isMe && <ListsSection />}
-      <div className="profile-tabs border-t border-app mt-5">
+      {/* 2026-11-27 Team A: タブまでの間隔を mt-5 (20px) → mt-3 (12px) に詰めた。
+          タブの下線は従来の全幅 border-b-2 ではなく、ホームの TabBtn と同じ
+          X式の中央ピル (h-[3px] w-16 accent-bg) にした。アクティブは太字。
+          sticky は globals.css の .profile-tabs (top: 0) が効くため、上の
+          sticky ヘッダー (53px) と重ならないよう !top-[53px] で下にずらした。 */}
+      <div className="profile-tabs border-t border-app mt-3 !top-[53px]">
         <div className="flex border-b border-app">
-          <button onClick={() => setTab("posts")}
-            className={`flex-1 py-3 text-sm font-medium border-b-2 transition-colors press-scale ${tab === "posts" ? "border-[var(--accent)] text-primary" : "border-transparent text-muted hover:text-primary"}`}>
+          <button onClick={() => setTab("posts")} aria-pressed={tab === "posts"}
+            className={`relative flex-1 py-3 text-[15px] transition-colors press-scale hover:bg-secondary/50 ${tab === "posts" ? "font-bold text-primary" : "font-medium text-muted hover:text-primary"}`}>
             投稿
+            {tab === "posts" && <span className="absolute bottom-0 left-1/2 h-[3px] w-16 -translate-x-1/2 rounded-full accent-bg animate-scale-in" />}
           </button>
-          <button onClick={() => setTab("replies")}
-            className={`flex-1 py-3 text-sm font-medium border-b-2 transition-colors press-scale ${tab === "replies" ? "border-[var(--accent)] text-primary" : "border-transparent text-muted hover:text-primary"}`}>
+          <button onClick={() => setTab("replies")} aria-pressed={tab === "replies"}
+            className={`relative flex-1 py-3 text-[15px] transition-colors press-scale hover:bg-secondary/50 ${tab === "replies" ? "font-bold text-primary" : "font-medium text-muted hover:text-primary"}`}>
             返信
+            {tab === "replies" && <span className="absolute bottom-0 left-1/2 h-[3px] w-16 -translate-x-1/2 rounded-full accent-bg animate-scale-in" />}
           </button>
-          <button onClick={() => setTab("likes")}
-            className={`flex-1 py-3 text-sm font-medium border-b-2 transition-colors press-scale ${tab === "likes" ? "border-[var(--accent)] text-primary" : "border-transparent text-muted hover:text-primary"}`}>
+          <button onClick={() => setTab("likes")} aria-pressed={tab === "likes"}
+            className={`relative flex-1 py-3 text-[15px] transition-colors press-scale hover:bg-secondary/50 ${tab === "likes" ? "font-bold text-primary" : "font-medium text-muted hover:text-primary"}`}>
             いいね
+            {tab === "likes" && <span className="absolute bottom-0 left-1/2 h-[3px] w-16 -translate-x-1/2 rounded-full accent-bg animate-scale-in" />}
           </button>
-          <button onClick={() => setTab("media")}
-            className={`flex-1 py-3 text-sm font-medium border-b-2 transition-colors press-scale ${tab === "media" ? "border-[var(--accent)] text-primary" : "border-transparent text-muted hover:text-primary"}`}>
+          <button onClick={() => setTab("media")} aria-pressed={tab === "media"}
+            className={`relative flex-1 py-3 text-[15px] transition-colors press-scale hover:bg-secondary/50 ${tab === "media" ? "font-bold text-primary" : "font-medium text-muted hover:text-primary"}`}>
             メディア
+            {tab === "media" && <span className="absolute bottom-0 left-1/2 h-[3px] w-16 -translate-x-1/2 rounded-full accent-bg animate-scale-in" />}
           </button>
         </div>
+      </div>
+      {/* 2026-11-27 プロフィール密度第2弾: タブバーだけを sticky にするため
+          .profile-tabs はボタン行で閉じ、投稿一覧は外の .profile-posts に出す。
+          (従来は一覧全体が .profile-tabs 内で、sticky が実質働かなかった) */}
+      <div className="profile-posts">
         {!canViewPosts ? (
           <EmptyState
             art="🔒"
@@ -680,6 +715,7 @@ export default function ProfilePage() {
                     onDelete={() => { mutatePosts(); mutatePinned(); }}
                     index={i}
                     pinned
+                    compact
                     onTogglePin={isMe ? () => togglePin(p.id) : undefined}
                     pinDisabled={pinLoading}
                   />
@@ -701,6 +737,7 @@ export default function ProfilePage() {
                   post={p}
                   onDelete={() => mutatePosts()}
                   index={i}
+                  compact
                   onTogglePin={isMe && tab === "posts" ? () => togglePin(p.id) : undefined}
                   pinDisabled={pinLoading}
                 />

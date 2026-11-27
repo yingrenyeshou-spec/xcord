@@ -346,6 +346,15 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     );
     mentionedTargets = notifiableIds.filter((id) => !silenced.has(id)).map((id) => ({ id }));
   }
+  // 2026-11-23 RT-P1-6: actor はメンション通知と平文通知の両方で使うため
+  // ここで定義する (従来はメンション分岐の中だけにあった)。
+  const actor = {
+    id: msg.user.id,
+    username: msg.user.username,
+    displayName: msg.user.displayName,
+    avatarUrl: msg.user.avatarUrl,
+    isAdmin: msg.user.isAdmin,
+  };
   if (mentionedTargets.length > 0) {
     // 2026-11-22 0741 #13: 1メッセージのメンション通知は最大20人まで
     // （投稿と同じ。@everyone/@here・ロール経由の大量ファンアウトを抑える）。
@@ -372,13 +381,6 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     );
     // DBに保存するだけでなく、リアルタイムにもプッシュする(以前はここが抜けていて、
     // メンションされても通知トーストも赤バッジも出なかった)
-    const actor = {
-      id: msg.user.id,
-      username: msg.user.username,
-      displayName: msg.user.displayName,
-      avatarUrl: msg.user.avatarUrl,
-      isAdmin: msg.user.isAdmin,
-    };
     await Promise.all(
       mentionedTargets.map((u) =>
         pushNotification({
@@ -396,6 +398,49 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   }
   // メンションの有無に関わらず、閲覧できるメンバー全員のサーバー/チャンネル未読バッジを更新させる
   pushUnreadChanged(audienceIds, { kind: "channel", channelId: params.id, serverId: access.serverId });
+
+  // 2026-11-23 RT-P1-6: 平文チャンネルメッセージにも notification:new
+  // (type: "channel_message") を送る。これまで pushNotification を呼ぶ箇所が
+  // 無く、RealtimeConnector の channel_message 扱い (バナー／OS通知／効果音)
+  // が死にコードになっていた。pushNotification は DB 保存せずソケット emit
+  // のみのため、通知一覧には残らない (notifyPrefs.ts の「dm /
+  // channel_message はそもそも通知一覧に残さない方針」通り)。
+  // 二重通知を避けるためメンション対象者 (mention を受け取る人) は除外し、
+  // 送信者本人は audienceIds の時点で除外済み。ブロック／ミュート除外は
+  // メンションと同じ getNotifyExcludedRecipientIds を流用し、チャンネルを
+  // ミュート中／通知レベル「なし」の人もメンションと同じ readStates 判定で
+  // 除外する。チャンネルを開いている人へのバナー抑制と取り込み中 (dnd) の
+  // 抑制は受信側 (RealtimeConnector の isViewing / muted) が行う。
+  const mentionedIdSet = new Set(mentionedTargets.map((u) => u.id));
+  const plainCandidateIds = audienceIds.filter((id) => !mentionedIdSet.has(id));
+  const plainExcludedIds = await getNotifyExcludedRecipientIds(session.user.id, plainCandidateIds);
+  let plainTargets = plainCandidateIds.filter((id) => !plainExcludedIds.has(id));
+  if (plainTargets.length > 0) {
+    const plainReadStates = await prisma.channelReadState.findMany({
+      where: { userId: { in: plainTargets }, channelId: params.id },
+      select: { userId: true, muted: true, notifyLevel: true },
+    });
+    const plainSilenced = new Set(
+      plainReadStates.filter((s) => s.muted || s.notifyLevel === "none").map((s) => s.userId)
+    );
+    plainTargets = plainTargets.filter((id) => !plainSilenced.has(id));
+  }
+  if (plainTargets.length > 0) {
+    await Promise.all(
+      plainTargets.map((id) =>
+        pushNotification({
+          recipientId: id,
+          type: "channel_message",
+          actorId: session.user.id,
+          actor,
+          entityId: params.id,
+          serverId: access.serverId,
+          contextLabel,
+          preview,
+        })
+      )
+    );
+  }
 
   // AIチャンネル / AIメンション / AI発言への返信: レスポンスを遅らせないよう fire-and-forget で生成する
   maybeGenerateAiChannelReply({

@@ -2,13 +2,13 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import useSWR from "swr";
 import Link from "next/link";
-import { Sparkles, RefreshCw, Pin, TrendingUp, Hash, Clapperboard } from "lucide-react";
+import { Sparkles, RefreshCw, Pin, TrendingUp, Hash, Clapperboard, MoreHorizontal, Users } from "lucide-react";
 import PostComposer from "@/components/PostComposer";
 import PostCard from "@/components/PostCard";
 import StoriesBar from "@/components/StoriesBar";
 import { getSocket } from "@/lib/socket";
 import Avatar from "@/components/Avatar";
-import { EmptyState, pickLoadingQuip } from "@/components/SiteCraft";
+import { EmptyState } from "@/components/SiteCraft";
 import UserBadge from "@/components/UserBadge";
 import { useScrollMemory } from "@/hooks/useScrollMemory";
 import { useSession } from "next-auth/react";
@@ -22,17 +22,23 @@ const PAGE_SIZE = 50;
 
 export default function HomePage() {
   // ホーム (時系列・全投稿) タブは廃止。「おすすめ」(重み付きランキング) /
-  // 「フォロー中」 (時系列) / 「親しい友達」 (close 限定) の3タブ。
-  // 既定はおすすめ。固定したリストは list:<id> としてタブに追加される (C-11)。
+  // 「フォロー中」 (時系列) の2タブ (本家Xと同じ)。
+  // 「親しい友達」 (close 限定) はタブから外し、末尾の「…」メニューへ
+  // 移した (2026-11-27 AI-UI第3波 3-4: scope=close の切替ロジックは維持)。
+  // 既定はおすすめ。ピン留めリストも同じ「…」メニューから選ぶ
+  // (2026-11-27 AI-UI第2波 2-5: Xは2タブで、リストがタブとして
+  // 増え続けるのをやめる。scope は list:<id> のまま)。
   const [scope, setScope] = useState<string>("recommended");
   const { data: pinnedListsData } = useSWR<any[]>("/api/me/lists/pinned", fetcher);
   // 2026-11-23 日次 #6: ピン留めリストの取得失敗時 (401/通信失敗) に
-  // タブが無言で消えないよう、前回取得できた値を残す。
+  // メニューの一覧が無言で消えないよう、前回取得できた値を残す.
   const [pinnedListsKept, setPinnedListsKept] = useState<any[] | undefined>(undefined);
   useEffect(() => {
     if (Array.isArray(pinnedListsData)) setPinnedListsKept(pinnedListsData);
   }, [pinnedListsData]);
   const pinnedLists = pinnedListsData ?? pinnedListsKept;
+  const activeList = (Array.isArray(pinnedLists) ? pinnedLists : []).find((l: any) => scope === `list:${l.id}`);
+  const [listsMenuOpen, setListsMenuOpen] = useState(false);
   const [posts, setPosts] = useState<any[] | null>(null);
   const [feedError, setFeedError] = useState(false);
   // ミュートワード：含む投稿をタイムラインから隠す（引用元も対象）。
@@ -735,10 +741,6 @@ export default function HomePage() {
           <div className="flex relative overflow-x-auto">
             <TabBtn active={scope === "recommended"} onClick={() => setScope("recommended")}>おすすめ</TabBtn>
             <TabBtn active={scope === "following"} onClick={() => setScope("following")}>フォロー中</TabBtn>
-            {/* 2026-11-24 19:41 #1: 親しい友達タブ。API の scope=close
-                (route.ts) と onNew の close 分岐は実装済みだったが、
-                setScope("close") を呼ぶ入口が src 全体に無かった。 */}
-            <TabBtn active={scope === "close"} onClick={() => setScope("close")}>親しい友達</TabBtn>
             {/* ショート動画フィードは専用ページ (/videos) の縦スワイプ表示のため、
                 タブはリンクにする。既存タブの scope 切替は変えない。 */}
             <Link
@@ -747,11 +749,21 @@ export default function HomePage() {
             >
               <span className="inline-flex items-center gap-1"><Clapperboard size={14} className="opacity-70" />動画</span>
             </Link>
-            {(Array.isArray(pinnedLists) ? pinnedLists : []).map((l: any) => (
-              <TabBtn key={l.id} active={scope === `list:${l.id}`} onClick={() => setScope(`list:${l.id}`)}>
-                <span className="inline-flex items-center gap-1"><Pin size={12} className="opacity-70" />{l.name}</span>
-              </TabBtn>
-            ))}
+            {/* 2026-11-27 AI-UI第3波 3-4: 「親しい友達」(scope=close) と
+                ピン留めリストを1つの末尾「…」メニューに統合 (タブ行は
+                おすすめ／フォロー中の2つに。2026-11-24 19:41 #1 の
+                close 入口はこのメニュー項目が引き継ぐ)。 */}
+            <button
+              type="button"
+              onClick={() => setListsMenuOpen((v) => !v)}
+              aria-label="その他"
+              aria-haspopup="true"
+              aria-expanded={listsMenuOpen}
+              title={activeList ? `リスト: ${activeList.name}` : scope === "close" ? "親しい友達" : "その他"}
+              className={`shrink-0 px-3 text-muted hover:text-primary transition-colors focus-visible:outline-none ${scope.startsWith("list:") || scope === "close" ? "text-primary" : ""}`}
+            >
+              <MoreHorizontal size={18} className={scope.startsWith("list:") || scope === "close" ? "text-[var(--accent)]" : ""} />
+            </button>
             <button
               onClick={refresh}
               disabled={refreshing}
@@ -770,6 +782,50 @@ export default function HomePage() {
               <Sparkles size={22} />
             </Link>
           </div>
+          {listsMenuOpen && (
+            <>
+              <button
+                aria-hidden
+                tabIndex={-1}
+                className="fixed inset-0 z-20 cursor-default"
+                onClick={() => setListsMenuOpen(false)}
+              />
+              <div className="absolute right-2 top-full z-30 mt-1 w-64 overflow-hidden rounded-xl border border-app bg-primary shadow-xl">
+                <button
+                  type="button"
+                  aria-current={scope === "close" ? true : undefined}
+                  onClick={() => { setScope("close"); setListsMenuOpen(false); }}
+                  className={`flex w-full items-center gap-2 px-3 py-2 text-left text-sm transition-colors hover:bg-secondary/50 ${scope === "close" ? "font-bold text-primary" : "text-primary"}`}
+                >
+                  <Users size={14} className="shrink-0 opacity-70" />
+                  <span className="min-w-0 truncate">親しい友達</span>
+                </button>
+                <div className="px-3 pt-2.5 pb-1 text-xs font-bold text-muted">ピン留めリスト</div>
+                {(Array.isArray(pinnedLists) ? pinnedLists : []).map((l: any) => (
+                  <button
+                    key={l.id}
+                    type="button"
+                    aria-current={scope === `list:${l.id}` ? true : undefined}
+                    onClick={() => { setScope(`list:${l.id}`); setListsMenuOpen(false); }}
+                    className={`flex w-full items-center gap-2 px-3 py-2 text-left text-sm transition-colors hover:bg-secondary/50 ${scope === `list:${l.id}` ? "font-bold text-primary" : "text-primary"}`}
+                  >
+                    <Pin size={14} className="shrink-0 opacity-70" />
+                    <span className="min-w-0 truncate">{l.name}</span>
+                  </button>
+                ))}
+                {(!Array.isArray(pinnedLists) || pinnedLists.length === 0) && (
+                  <div className="px-3 py-2 text-sm text-muted">ピン留めしたリストはありません</div>
+                )}
+                <Link
+                  href="/lists"
+                  onClick={() => setListsMenuOpen(false)}
+                  className="block border-t border-app px-3 py-2 text-sm font-medium text-primary transition-colors hover:bg-secondary/50"
+                >
+                  すべてのリスト
+                </Link>
+              </div>
+            </>
+          )}
         </header>
 
         {newCount > 0 && (
@@ -806,7 +862,7 @@ export default function HomePage() {
           <EmptyState
             art="🐳"
             title="まだ投稿がありません"
-            sub="タイムラインはまだまっさら。気になる話題やユーザーを見つけて、育てましょう。"
+            sub=""
             action={
               <Link href="/explore" className="inline-flex items-center justify-center rounded-full px-4 py-2 text-sm font-semibold accent-bg text-white hover:brightness-110 transition">
                 話題を探す
@@ -814,15 +870,10 @@ export default function HomePage() {
             }
           />
         )}
-        {/* 03:41 #7: 投稿はあるが全てセンシティブ非表示等で描かれていない場合、
-            空表示もカードも出ない空白ページになるため注記を出す。 */}
-        {visiblePosts && visiblePosts.length > 0 && renderedPosts?.length === 0 && (
-          <div className="p-8 text-center text-muted animate-fade-in">表示設定により非表示にしています</div>
-        )}
-        {/* 2026-11-23 1141 #6: ミュートワードで全件弾かれた場合も同じ注記を出す
-            (従来は「まだ投稿がありません」の誤表示になっていた)。 */}
-        {posts && posts.length > 0 && visiblePosts?.length === 0 && (
-          <div className="p-8 text-center text-muted animate-fade-in">表示設定により非表示にしています</div>
+        {/* 03:41 #7 / 2026-11-23 1141 #6: 投稿はあるが全件非表示の
+            ときの注記。2か所に分かれていた表示を1か所にまとめた。 */}
+        {posts && posts.length > 0 && visiblePosts && (visiblePosts.length === 0 || renderedPosts?.length === 0) && (
+          <div className="p-8 text-center text-muted animate-fade-in">非表示の投稿があります</div>
         )}
         {renderedPosts?.map((p: any, i: number) => (
           <div key={p.repostId ? `rp-${p.repostId}` : p.id} className={livePostId === p.id ? "post-live-in" : ""}>
@@ -834,10 +885,7 @@ export default function HomePage() {
         ))}
 
         {posts && posts.length > 0 && (
-          <div ref={sentinelRef} className="py-6 flex items-center justify-center">
-            {loadingMore && <div role="status" aria-live="polite" className="text-sm text-muted animate-fade-in">{pickLoadingQuip()}</div>}
-            {!hasMore && <div className="text-sm text-muted">🎉 タイムラインの底に到達しました！ここまで読んだあなたはえらい</div>}
-          </div>
+          <div ref={sentinelRef} className="py-6 flex items-center justify-center" />
         )}
       </div>
 
@@ -847,11 +895,8 @@ export default function HomePage() {
 }
 
 function TimelineSkeleton() {
-  // サイトの工夫 2026-11-26 Team A: 読み込み中に日替わりの一言を出す。
-  const quip = pickLoadingQuip();
   return (
     <div aria-hidden="true">
-      <p className="px-4 pt-4 pb-1 text-center text-sm text-muted animate-fade-in">{quip}</p>
       {[0, 1, 2, 3].map((i) => (
         <div key={i} className="border-b border-app px-4 py-3 flex gap-3 animate-fade-in" style={{ animationDelay: `${i * 60}ms` }}>
           <div className="w-10 h-10 rounded-full skeleton shrink-0" />
@@ -900,12 +945,8 @@ const RightSidebar = memo(function RightSidebar() {
   return (
     <aside className="right-rail hidden xl:block w-[360px] p-4 space-y-3 overflow-y-auto">
       <div className="card right-rail-card">
-        <div className="flex items-center justify-between gap-3 mb-3">
-          <div>
-            <div className="font-black text-lg tracking-tight">ユーザーを探す</div>
-            <div className="text-xs text-muted mt-0.5">名前や @ユーザー名で検索</div>
-          </div>
-        </div>
+        {/* 2026-11-27 AI-UI第2波 2-5 (2-4): 見出しとサブ文を削り検索欄だけに
+            (Xの右レールは検索欄だけ。placeholder と aria-label が役割を示す)。 */}
         <input className="input" aria-label="ユーザーを検索" placeholder="ユーザーを検索…" value={q} onChange={(e) => setQ(e.target.value)} />
         {data && data.length === 0 && q.trim() && (
           <EmptyState
@@ -949,12 +990,11 @@ const RightSidebar = memo(function RightSidebar() {
                 href={`/explore/tag/${encodeURIComponent(t.tag)}`}
                 className="craft-trend-row flex items-center gap-3 p-2 rounded hover:bg-tertiary transition-colors"
               >
-                {/* サイトの工夫 2026-11-26 Team A: 上位3件はメダル表示にする */}
+                {/* 2026-11-27 AI-UI第2波 2-5 (2-5): メダル絵文字をやめ、
+                    4位以下と同じ順位数字に統一 (Xは順位数字なしだが、
+                    現行の4位以下の数字表示と揃える方を選んだ)。 */}
                 <div className="text-muted text-sm w-4 shrink-0 text-right">
-                  {i === 0 ? <span className="craft-trend-medal" aria-label="1位">🥇</span>
-                    : i === 1 ? <span className="craft-trend-medal" aria-label="2位">🥈</span>
-                    : i === 2 ? <span className="craft-trend-medal" aria-label="3位">🥉</span>
-                    : i + 1}
+                  {i + 1}
                 </div>
                 <div className="min-w-0 flex-1">
                   <div className="font-medium truncate flex items-center gap-0.5">

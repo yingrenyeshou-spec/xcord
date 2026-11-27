@@ -47,21 +47,19 @@ export default function ChannelGameButton({
     active?.status === "reveal" ? "発表中" :
     active ? "プレイ中" : "";
 
+  // コンポーザーの他のアイコンボタン（絵文字・GIF）と同じ .chat-composer-icon-btn
+  // に寄せる。背景は透明・文字なし・Gamepad2 アイコンのみ。進行中のゲームが
+  // あるときは緑ドットと title / aria-label の状態表示で維持する。
   return (
     <button
       onClick={() => onOpenGame(active ? active.id : null)}
-      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-black text-white shadow transition-transform hover:scale-105 active:scale-95"
-      style={{ background: "linear-gradient(135deg,#7c5cff,#ff5c8a)" }}
+      className="chat-composer-icon-btn relative"
       title={active ? `進行中の伝言ゲームを開く (${statusLabel})` : "伝言ゲームを始める"}
-      aria-label={active ? "進行中の伝言ゲームを開く" : "伝言ゲームを始める"}
+      aria-label={active ? `進行中の伝言ゲームを開く (${statusLabel})` : "伝言ゲームを始める"}
     >
-      <Gamepad2 size={15} />
-      <span className="hidden sm:inline">伝言ゲーム</span>
+      <Gamepad2 size={20} />
       {active && (
-        <>
-          <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shrink-0" aria-hidden />
-          <span className="hidden md:inline text-[10px] opacity-90">{statusLabel}</span>
-        </>
+        <span className="absolute top-1 right-1 w-2 h-2 rounded-full bg-emerald-400 animate-pulse" aria-hidden />
       )}
     </button>
   );

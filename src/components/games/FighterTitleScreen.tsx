@@ -26,7 +26,7 @@ const MODES: {
   {
     mode: "local",
     title: "大乱闘",
-    desc: "CPU・2人対戦・3〜4人乱闘。ルールを決めてたたかおう",
+    desc: "CPU・2人対戦・3〜4人乱闘",
     ring: "hover:border-red-400/70 hover:shadow-[0_0_24px_rgba(239,68,68,0.25)]",
     iconWrap: "bg-red-500/20 text-red-400",
     button: "bg-red-500 hover:bg-red-400",
@@ -34,7 +34,7 @@ const MODES: {
   {
     mode: "online",
     title: "オンライン対戦",
-    desc: "コード対戦・クイックプレイ・専用部屋（バトルアリーナ）",
+    desc: "コード対戦・クイックプレイ・専用部屋",
     ring: "hover:border-sky-400/70 hover:shadow-[0_0_24px_rgba(56,189,248,0.25)]",
     iconWrap: "bg-sky-500/20 text-sky-400",
     button: "bg-sky-500 hover:bg-sky-400",
@@ -42,7 +42,7 @@ const MODES: {
   {
     mode: "training",
     title: "トレーニング",
-    desc: "動かないダミー相手に練習。ダメージ固定・速度変更つき",
+    desc: "ダメージ固定・速度変更",
     ring: "hover:border-emerald-400/70 hover:shadow-[0_0_24px_rgba(52,211,153,0.25)]",
     iconWrap: "bg-emerald-500/20 text-emerald-400",
     button: "bg-emerald-500 hover:bg-emerald-400",
@@ -73,8 +73,7 @@ export default function FighterTitleScreen({ onSelect, onBack }: FighterTitleScr
             </span>
           ))}
         </h2>
-        <p className="text-sm text-white/70">20人のファイターが大乱闘！ まずはモードを選ぼう</p>
-        <p className="text-xs text-white/50 inline-flex items-center gap-1">
+        <p className="text-sm text-white/80 inline-flex items-center gap-1">
           <Users size={12} /> 20キャラ・9ステージ
         </p>
       </div>
@@ -94,7 +93,7 @@ export default function FighterTitleScreen({ onSelect, onBack }: FighterTitleScr
               </span>
               <span className="block">
                 <span className="block font-black tracking-wide text-white text-lg">{m.title}</span>
-                <span className="block text-sm text-white/70 mt-1 leading-relaxed">{m.desc}</span>
+                <span className="block text-sm text-white/85 mt-1 leading-relaxed">{m.desc}</span>
               </span>
               <span className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-sm font-bold text-white ${m.button} transition-colors`}>
                 <Gamepad2 size={15} /> あそぶ

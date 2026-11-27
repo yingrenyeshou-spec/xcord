@@ -223,7 +223,7 @@ export default function MusicLibraryPage() {
                 </div>
                 {expandedSongs.length === 0 ? (
                   <p className="text-sm text-muted mt-2">
-                    まだ曲がありません。/music の曲一覧から「＋追加」で曲を入れてください。
+                    まだ曲がありません。
                   </p>
                 ) : (
                   <div className="divide-y divide-[var(--border)] mt-1">
@@ -362,7 +362,7 @@ export default function MusicLibraryPage() {
           recentPlayed.length === 0 &&
           topArtists.length === 0 && (
             <p className="text-sm text-muted">
-              まだライブラリがありません。/music で曲を聴いたり、お気に入りやプレイリストを作るとここに集まります。
+              まだライブラリがありません。
             </p>
           )}
       </div>

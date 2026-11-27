@@ -137,8 +137,8 @@ export const WEAPONS: WeaponDef[] = [
     headshotMult: 1.5,
     fireRate: 0.7,
     magSize: 5,
-    reloadTime: 5.0, // 全弾リロード時の合計（表示用）。実際は1発ずつ reloadPerShell
-    reloadPerShell: 1.0, // 1発あたり1.0秒 ×5発 = 5.0秒
+    reloadTime: 4.84, // 全弾リロード時の合計（表示用）。実際は1発ずつ reloadPerShell
+    reloadPerShell: 0.968, // 1発あたり0.968秒 ×5発 = 4.84秒（本家アンコモン）
     range: 7,
     spread: 0.088,
     falloff: { points: [[7, 1], [10, 0.78], [15, 0.49], [31, 0]] },
@@ -157,8 +157,8 @@ export const WEAPONS: WeaponDef[] = [
     headshotMult: 1.5,
     fireRate: 0.7,
     magSize: 5,
-    reloadTime: 4.8, // 全弾リロード時の合計（表示用）。実際は1発ずつ reloadPerShell
-    reloadPerShell: 0.96, // 1発あたり0.96秒 ×5発 = 4.8秒
+    reloadTime: 4.62, // 全弾リロード時の合計（表示用）。実際は1発ずつ reloadPerShell
+    reloadPerShell: 0.924, // 1発あたり0.924秒 ×5発 = 4.62秒（本家レア）
     range: 7,
     spread: 0.085,
     falloff: { points: [[7, 1], [10, 0.78], [15, 0.49], [31, 0]] },
@@ -177,8 +177,8 @@ export const WEAPONS: WeaponDef[] = [
     headshotMult: 1.5,
     fireRate: 0.7,
     magSize: 5,
-    reloadTime: 4.65, // 全弾リロード時の合計（表示用）。実際は1発ずつ reloadPerShell
-    reloadPerShell: 0.93, // 1発あたり0.93秒 ×5発 = 4.65秒
+    reloadTime: 4.4, // 全弾リロード時の合計（表示用）。実際は1発ずつ reloadPerShell
+    reloadPerShell: 0.88, // 1発あたり0.88秒 ×5発 = 4.4秒（本家エピック）
     range: 7,
     spread: 0.082,
     falloff: { points: [[7, 1], [10, 0.78], [15, 0.49], [31, 0]] },
@@ -197,8 +197,8 @@ export const WEAPONS: WeaponDef[] = [
     headshotMult: 1.5,
     fireRate: 0.7,
     magSize: 5,
-    reloadTime: 4.5, // 全弾リロード時の合計（表示用）。実際は1発ずつ reloadPerShell
-    reloadPerShell: 0.9, // 1発あたり0.9秒 ×5発 = 4.5秒
+    reloadTime: 4.18, // 全弾リロード時の合計（表示用）。実際は1発ずつ reloadPerShell
+    reloadPerShell: 0.836, // 1発あたり0.836秒 ×5発 = 4.18秒（本家レジェンド）
     range: 7,
     spread: 0.08,
     falloff: { points: [[7, 1], [10, 0.78], [15, 0.49], [31, 0]] },
@@ -298,7 +298,7 @@ export const WEAPONS: WeaponDef[] = [
     magSize: 1,
     reloadTime: 3.0,
     range: 200,
-    spread: 0.001,
+    spread: 0.06, // 設計値：腰だめでは極めて不正確（本家仕様）。ADS中はエンジン側で拡散0にする
     auto: false,
     ammoType: "heavy",
     pellets: 1,
@@ -317,7 +317,7 @@ export const WEAPONS: WeaponDef[] = [
     magSize: 1,
     reloadTime: 2.9,
     range: 220,
-    spread: 0.001,
+    spread: 0.06, // 設計値：腰だめでは極めて不正確（本家仕様）。ADS中はエンジン側で拡散0にする
     auto: false,
     ammoType: "heavy",
     pellets: 1,
@@ -336,7 +336,7 @@ export const WEAPONS: WeaponDef[] = [
     magSize: 1,
     reloadTime: 2.8,
     range: 250,
-    spread: 0.001,
+    spread: 0.06, // 設計値：腰だめでは極めて不正確（本家仕様）。ADS中はエンジン側で拡散0にする
     auto: false,
     ammoType: "heavy",
     pellets: 1,
@@ -443,14 +443,14 @@ export function getWeapon(id: string): WeaponDef {
  * ここに集約し、スコープ武器の判定とセットで使う）。
  * - BASE_FOV 70：腰だめ（従来通り）。
  * - ADS_FOV 55：非スコープ武器の ADS（従来通り）。
- * - SCOPE_FOV 20：スコープ付き武器の ADS。推定値（本家の確実な数値は
- *   調査ファイルにも出典にもない）。腰だめ比 3.5倍・ADS 比 2.75倍で、
- *   一般的なスナイパースコープの 4倍ズーム（70/4 ≒ 17.5）に近い 20 を採用。
- *   強すぎず弱すぎず、遠距離の精密射撃に使える範囲として選んだ。
+ * - SCOPE_FOV 17.5：スコープ付き武器の ADS。Hunter・Reaper の 4x からの
+ *   推定（腰だめ 70 / 4 = 17.5。ボルトアクション自体の倍率の直接記載は
+ *   Wiki に見当たらないため確度は中）。腰だめ比 4倍・ADS 比 約3.14倍。
+ *   旧値 20（3.5倍）から 2026-11-27 Team A（A-9）で変更。
  */
 export const BASE_FOV = 70;
 export const ADS_FOV = 55;
-export const SCOPE_FOV = 20;
+export const SCOPE_FOV = 17.5;
 
 /** スコープ付き武器か（0702 #5/#6）。`scoped` フラグが主で、kind sniper が予備判定。 */
 export function isScopedWeapon(def: WeaponDef | null | undefined): boolean {
@@ -627,7 +627,9 @@ export const HEALS: HealDef[] = [
     id: "medkit",
     name: "メディキット",
     amount: 100, // 体力全快（上限 100 でクランプされる）
-    useTime: 9, // 1102項目6：10→9秒（現行「1秒遅延＋9秒」との記述に合わせる）
+    useTime: 10, // 1102項目6の訂正（2026-11-27 Team C・C-1）：Wiki「Med Kit」の
+    // Time of Use は「1秒遅延＋9秒（回復）」＝合計10秒。旧コメントの
+    // 「10→9秒」は「1秒遅延＋9秒」を9秒と読んだ誤り。合計10秒に戻す。
     target: "hp",
     maxStack: 3,
   },
@@ -637,7 +639,7 @@ export const HEALS: HealDef[] = [
     amount: 50,
     useTime: 5,
     target: "shield",
-    maxStack: 2,
+    maxStack: 3,
   },
   {
     id: "minis",
@@ -645,7 +647,7 @@ export const HEALS: HealDef[] = [
     amount: 25,
     useTime: 2,
     target: "shield",
-    maxStack: 10,
+    maxStack: 6,
   },
 ];
 

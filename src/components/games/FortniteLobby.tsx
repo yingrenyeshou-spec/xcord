@@ -31,13 +31,14 @@ import { useFullscreen } from "@/lib/useFullscreen";
 import FullscreenButton from "@/components/FullscreenButton";
 import {
   LOBBY_BGM_TRACKS,
+  emoteMusicFor,
   getLobbyBgmEnabled,
   getLobbyBgmTrackId,
   isLobbyBgmTrackOwned,
-  playSound,
+  playEmoteMusicPhrase,
   setLobbyBgmEnabled,
   setLobbyBgmTrackId,
-  startEmoteMusic,
+  startEmoteMusicForEmote,
   startLobbyBgm,
   stopEmoteMusic,
   stopLobbyBgm,
@@ -61,6 +62,8 @@ import FortniteBattlePass from "./FortniteBattlePass";
 import FortniteQuests from "./FortniteQuests";
 import FortniteCompete from "./FortniteCompete";
 import FortniteSkinFigure from "./FortniteSkinFigure";
+// ロビーの 3D プレビューに顔を付ける（B-A1）。頭メッシュ生成直後に流用する。
+import { buildFortniteFace, faceParamsForSkin } from "@/lib/fortniteFace";
 
 export interface FortniteLobbyProps {
   /** プレイするモード（ゼロビルド班で "solo" からモード文字列に拡張）。
@@ -73,6 +76,11 @@ export interface FortniteLobbyProps {
   quality: "low" | "medium" | "high";
   onQualityChange: (q: "low" | "medium" | "high") => void;
   savedStats: { wins: number; matches: number; kills: number; bestPlacement: number };
+  /**
+   * ビクトリークラウンの永続状態（2102 #1。未指定なら表示しない）。
+   * スプレー絵柄の「クラウン」とは別物（試合間の持ち越しクラウン）。
+   */
+  crown?: { hasCrown: boolean; crownedWins: number };
   /** 設定画面を開く（E-02：ヘッダー内に組み込むため追加。未指定なら設定ボタンは出さない）。 */
   onOpenSettings?: () => void;
 }
@@ -291,7 +299,17 @@ function SkinPreview3D({
         const leftArm = makeArm(-1);
         const rightArm = makeArm(1);
         // 頭・アクセントのバンド
-        character.add(box(0.42, 0.42, 0.42, skinMat, 0, 1.52));
+        // 顔（B-A1）：頭メッシュ生成直後に buildFortniteFace を流用する。
+        // headSize 0.42（ロビーの頭）で、顔はスキンごとのパラメータ。
+        const headMesh = box(0.42, 0.42, 0.42, skinMat, 0, 1.52);
+        headMesh.add(
+          buildFortniteFace(THREE, {
+            skinColor: skin.skinColor,
+            headSize: 0.42,
+            params: faceParamsForSkin(skin.id),
+          }),
+        );
+        character.add(headMesh);
         character.add(box(0.44, 0.1, 0.44, accentMat, 0, 1.74));
         scene.add(character);
 
@@ -392,6 +410,7 @@ export default function FortniteLobby({
   quality,
   onQualityChange,
   savedStats,
+  crown,
   onOpenSettings,
 }: FortniteLobbyProps): React.JSX.Element {
   const [tab, setTab] = useState<LobbyTab>("play");
@@ -559,11 +578,15 @@ export default function FortniteLobby({
     }
     setPlayingEmote(equippedEmote);
     setPlayKey((k) => k + 1);
-    // エモートの音・音楽（#4）：ダンス系は音楽ループ、それ以外は1回だけ鳴らす。
+    // エモートの音・音楽（#4・2330 #22）：EMOTE_MUSIC 表で決める。
+    // ダンス系は音楽ループ、それ以外は1フレーズだけ鳴らす。
+    // spin・secret-dance・bow・laugh も専用ループ／専用音になる
+    // （旧実装は dance の流用・無音だった）。
     try {
-      if (equippedEmote.music) {
-        if (equippedEmote.loop) startEmoteMusic(equippedEmote.music);
-        else playSound(equippedEmote.music);
+      const musicKey = emoteMusicFor(equippedEmote.id) ?? equippedEmote.music;
+      if (musicKey) {
+        if (equippedEmote.loop) startEmoteMusicForEmote(equippedEmote.id);
+        else playEmoteMusicPhrase(musicKey);
       }
     } catch {
       // 音班の実装待ちでも続行
@@ -667,12 +690,12 @@ export default function FortniteLobby({
             ♪ BGM：{bgmOn ? "オン" : "オフ"}
           </button>
           <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 14, fontWeight: 700 }}>
-            曲：
+            曲（全{LOBBY_BGM_TRACKS.length}曲）：
             <select
               data-testid="fortnite-lobby-bgm-track"
               value={bgmTrackId}
               onChange={(e) => handleBgmTrackChange(e.target.value)}
-              title="ロビーBGMの曲（ロッカーでも選べます。勝利時の音楽にも使われます）"
+              title="ロビーBGMの曲（ロッカーでも選べます。勝利時のセレブレーション音楽とバス降下のイントロ音楽＝Momentsにも使われます）"
               style={{
                 fontSize: 14,
                 fontWeight: 700,
@@ -1068,6 +1091,16 @@ export default function FortniteLobby({
               >
                 通算戦績： {savedStats.matches}戦 {savedStats.wins}勝 ・ キル {savedStats.kills} ・ 最高順位{" "}
                 {savedStats.bestPlacement > 0 ? `#${savedStats.bestPlacement}` : "—"}
+                {/* ビクトリークラウンの所持表示（2102 #1。スプレー絵柄とは別物）。 */}
+                {crown && (
+                  <>
+                    <br />
+                    {crown.hasCrown
+                      ? `👑 ビクトリークラウン所持中（次の試合に持ち越し）`
+                      : `👑 ビクトリークラウンなし`}
+                    {crown.crownedWins > 0 ? ` ・ クラウンド勝利 ${crown.crownedWins}回` : ""}
+                  </>
+                )}
               </div>
               {/* 裏技 F1/F2 のヒント（答えの回数・正確な場所は書かない）。 */}
               <div style={{ fontSize: 12, opacity: 0.7 }}>{FORTNITE_SECRET_HINT}</div>

@@ -2,7 +2,7 @@
 // 保存済みの下書き一覧を開き、選んで復元 / 削除するメニュー。
 // PostComposer のヘッダに配置し、バッジで下書き件数を表示する。
 import { useEffect, useState } from "react";
-import { FileText, Trash2, RefreshCw, ChevronDown } from "lucide-react";
+import { FileText, Trash2, RefreshCw, ChevronDown, Save } from "lucide-react";
 import { formatClockTime } from "@/lib/utils";
 
 export type DraftRecord = {
@@ -21,9 +21,15 @@ export type DraftRecord = {
 
 export default function DraftsMenu({
   onRestore,
+  // 2026-11-27 AI-UI 第3波 B-C02: 手動保存の移行先。ツールバーから外した
+  // Save ボタンの代わりに、メニュー内から保存できる。任意 props。
+  onSave,
+  onSaveDisabled = false,
   compact = false,
 }: {
   onRestore: (d: DraftRecord) => void;
+  onSave?: () => void;
+  onSaveDisabled?: boolean;
   compact?: boolean;
 }) {
   const [open, setOpen] = useState(false);
@@ -103,6 +109,17 @@ export default function DraftsMenu({
               <RefreshCw size={12} />
             </button>
           </div>
+          {onSave && (
+            <button
+              type="button"
+              onClick={() => { onSave(); setOpen(false); }}
+              disabled={onSaveDisabled}
+              className="w-full flex items-center gap-2 px-3 py-2.5 text-xs font-medium text-primary hover:bg-tertiary transition-colors disabled:opacity-50 border-b border-app"
+            >
+              <Save size={13} />
+              下書きに保存
+            </button>
+          )}
           <div className="max-h-80 overflow-y-auto scroll-thin">
             {loading && <div className="px-3 py-4 text-xs text-muted">読み込み中...</div>}
             {!loading && loadError && (

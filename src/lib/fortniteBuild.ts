@@ -5,8 +5,11 @@
 //   yaw=0 のとき前方は -Z 方向。three.js の rotation.y と同じ向き。
 //   前方単位ベクトル = (-sin(yaw), 0, -cos(yaw))。
 //   壁は yaw に対して垂直（= 前方方向に面する）になるよう置く。
-//   ※ BuildPiece には向きフィールドが無いため、向きは配置セルと
-//     level だけで決まる。描画班は壁を前方方向に面して描くこと。
+//   ※ B-4（2026-11-27）：BuildPiece.facing は設置時の yaw に
+//     buildRotation（Rキー・0..3＝90°ずつ）を加えたものになる。
+//     向きは配置セル・level・facing で決まる（セルと level だけではない）。
+//     階段の上り方向は facing 方向（前方ベクトル (-sin(facing), -cos(facing))）。
+//     描画班・上面判定班はこの約束で階段の上面・描画を作ること。
 
 import {
   BUILD_COST,
@@ -15,12 +18,23 @@ import {
   type BuildPiece,
   type BuildPieceType,
   type FighterState,
+  type GameMode,
   type GameState,
   type Prop,
 } from "./fortniteTypes";
 
 /** 1セルの辺（m）。 */
 export const CELL_SIZE = 4;
+
+/**
+ * 建築の高さ上限（段数。2102 #5・2026-11-26）。
+ * 本家は上限約40レベル説（pcgearhead「Fortnite Build Limit」）。
+ * 出典はその1件のみで、他の情報源は 12m・56.5m・約35m と食い違っており
+ * 確証が取れていないため、上限値 40 は仮置きとする（報告書に明記）。
+ * level は 0 始まりのため、置けるのは level 0..39 の 40段分。
+ * クリエは島づくりのため上限を適用しない（本家のクリエは別制限）。
+ */
+export const MAX_BUILD_LEVEL = 40;
 
 /** グリッドの半辺（セル数）。マップ半辺 1000m / 4m = 250。 */
 export const GRID_HALF = 250;
@@ -108,11 +122,28 @@ function ownerCell(owner: FighterState): { gx: number; gz: number } {
 }
 
 /**
+ * 配置可能距離（B-7・2026-11-27）。視線レイで狙った先のセルまで置ける。
+ * 本家の正確な射程タイル数は未確認のため、20m（＝5セル）を設計値とする。
+ * 1セル=4mのため、20m先はオーナーのセルからチェビシェフ距離ちょうど5セル。
+ */
+export const BUILD_RANGE_M = 20;
+
+/** 視線レイの刻み（m）。地形（state.world.heightAt）との当たり判定用。 */
+const BUILD_RAY_STEP_M = 0.5;
+
+/**
  * 配置先のセルを決める（描画班のゴースト表示用にも使う）。
- * - wall: 前方1セル、足元の段。
- * - floor: 足元セル、足元の段。
- * - stair: 前方セル、足元の段（上り方向=前方）。
- * - roof: 頭上セル（足元セル）、足元の段+1。
+ * B-7（2026-11-27）：視線で狙った先のセルを選ぶ方式。
+ * 目の位置（owner.pos + y1.5）から aimDir（yaw・pitch。pitch 未設定時は 0）
+ * へ 0.5m 刻みで最大 20m まで進み、地形（state.world.heightAt）に当たった
+ * 点か、最大距離の点のセルを目標セルとする。目標セルはオーナーのセルから
+ * チェビシェフ距離で 5セル以内にクランプする。
+ * - wall / stair: 目標セル、足元の段。目標セルが自分のセルと同じになったら
+ *   前方（yaw の支配的な軸）に1セルずらす（真上を向いている等、狙った先が
+ *   ない場合のフォールバックも兼ねる）。
+ * - floor: 目標セル、足元の段。
+ * - roof: 目標セル、足元の段+1。
+ * 階段の上り方向は facing 方向（B-4 の約束を参照）。
  */
 export function pieceTarget(
   state: GameState,
@@ -121,28 +152,115 @@ export function pieceTarget(
 ): { gx: number; gz: number; level: number } {
   const { gx, gz } = ownerCell(owner);
   const level = feetLevel(state, owner);
+  const pitch = owner.input?.pitch ?? 0;
+  const cp = Math.cos(pitch);
+  // aimDir と同じ向き（エンジン班と共有。pitch + = 上向き）。
+  const dir = {
+    x: -Math.sin(owner.yaw) * cp,
+    y: Math.sin(pitch),
+    z: -Math.cos(owner.yaw) * cp,
+  };
+  const eyeY = owner.pos.y + 1.5;
+  // 当たらなければ最大距離の点を使う（下の tx/tz の初期値）。
+  let tx = owner.pos.x + dir.x * BUILD_RANGE_M;
+  let tz = owner.pos.z + dir.z * BUILD_RANGE_M;
+  for (let d = BUILD_RAY_STEP_M; d <= BUILD_RANGE_M + 1e-9; d += BUILD_RAY_STEP_M) {
+    const x = owner.pos.x + dir.x * d;
+    const y = eyeY + dir.y * d;
+    const z = owner.pos.z + dir.z * d;
+    if (y <= state.world.heightAt(x, z)) {
+      tx = x;
+      tz = z;
+      break;
+    }
+  }
+  // 目標セル（オーナーのセルからチェビシェフ距離 5セル以内にクランプ）。
+  let tgx = Math.round(tx / CELL_SIZE);
+  let tgz = Math.round(tz / CELL_SIZE);
+  tgx = gx + Math.max(-5, Math.min(5, tgx - gx));
+  tgz = gz + Math.max(-5, Math.min(5, tgz - gz));
   switch (type) {
     case "wall":
     case "stair": {
-      // 前方1セル。yaw から前方ベクトルを求め、支配的な軸に丸める。
-      const fx = -Math.sin(owner.yaw);
-      const fz = -Math.cos(owner.yaw);
-      return { gx: gx + Math.round(fx), gz: gz + Math.round(fz), level };
+      // 目標セルが自分のセルと同じなら前方に1セルずらす。
+      if (tgx === gx && tgz === gz) {
+        const fx = -Math.sin(owner.yaw);
+        const fz = -Math.cos(owner.yaw);
+        tgx += Math.round(fx);
+        tgz += Math.round(fz);
+      }
+      return { gx: tgx, gz: tgz, level };
     }
     case "floor":
-      return { gx, gz, level };
+      return { gx: tgx, gz: tgz, level };
     case "roof":
-      return { gx, gz, level: level + 1 };
+      return { gx: tgx, gz: tgz, level: level + 1 };
   }
 }
 
-function inBounds(gx: number, gz: number, level: number): boolean {
+function inBounds(gx: number, gz: number, level: number, mode?: GameMode): boolean {
+  // 高さ上限（2102 #5）：クリエ以外は level 0..MAX_BUILD_LEVEL-1 のみ。
+  if (mode !== "creative" && level >= MAX_BUILD_LEVEL) return false;
   return (
     level >= 0 &&
     gx >= -GRID_HALF &&
     gx <= GRID_HALF &&
     gz >= -GRID_HALF &&
     gz <= GRID_HALF
+  );
+}
+
+/**
+ * 配置先が建築の高さ上限に達しているか（2102 #5。HUD の表示用）。
+ * 上限に達しているとき canPlacePiece は false になる（ゴーストが赤くなる
+ * 既存フィードバックに加え、HUD に文言も出す）。クリエは対象外。
+ */
+export function isBuildHeightLimited(
+  state: GameState,
+  owner: FighterState,
+  type: BuildPieceType,
+): boolean {
+  if (state.mode === "creative") return false;
+  const target = pieceTarget(state, owner, type);
+  return target.level >= MAX_BUILD_LEVEL;
+}
+
+/**
+ * 破壊直後の再設置遅延（B-9・2026-11-27）。v10.20ホットフィックス
+ * （2019-08）の仕様。壁の奪い合いで ping 差が出ないための措置。
+ * 2019年の仕様が現行に残っているかは未確認。
+ */
+export const REBUILD_DELAY_SECONDS = 0.15;
+
+/** 破壊記録の保持期間（秒）。これより古い記録は記録時に掃除する。 */
+const DESTROYED_RECORD_TTL_SECONDS = 1;
+
+/** 破壊されたピースの位置→破壊時刻（state.time）。GameState ごとに持つ。 */
+const destroyedPieces = new WeakMap<GameState, Map<string, number>>();
+
+function destroyedPieceKey(
+  type: BuildPieceType,
+  gx: number,
+  gz: number,
+  level: number,
+): string {
+  return `${type}:${gx}:${gz}:${level}`;
+}
+
+/** ピースの破壊を記録する（damagePiece の破壊時に呼ぶ）。 */
+function recordDestroyedPiece(state: GameState, piece: BuildPiece): void {
+  let map = destroyedPieces.get(state);
+  if (!map) {
+    map = new Map();
+    destroyedPieces.set(state, map);
+  }
+  // 1秒より古い記録を掃除する（無制限に増やさない）。
+  for (const [key, t] of map) {
+    if (state.time - t > DESTROYED_RECORD_TTL_SECONDS) map.delete(key);
+  }
+  map.set(
+    destroyedPieceKey(piece.type, piece.gx, piece.gz, piece.level),
+    state.time,
   );
 }
 
@@ -169,7 +287,7 @@ export function canPlacePiece(
     return false;
   }
   const target = pieceTarget(state, owner, type);
-  if (!inBounds(target.gx, target.gz, target.level)) {
+  if (!inBounds(target.gx, target.gz, target.level, state.mode)) {
     return false;
   }
   // 同じセルに同種ピースがすでにあると置けない（異種との重なりは可）。
@@ -183,7 +301,59 @@ export function canPlacePiece(
   if (duplicate) {
     return false;
   }
+  // 破壊直後の同じ場所への再設置は 0.15秒の遅延がある（B-9）。
+  const destroyedAt = destroyedPieces
+    .get(state)
+    ?.get(destroyedPieceKey(type, target.gx, target.gz, target.level));
+  if (
+    destroyedAt !== undefined &&
+    state.time - destroyedAt < REBUILD_DELAY_SECONDS
+  ) {
+    return false;
+  }
   return true;
+}
+
+/**
+ * 建てた直後のHP（B-5・2026-11-27）。古典データの実測値。
+ * 本家は「置いた直後は最大HPの約半分で、数秒かけてフルHPになる」。
+ * 出典間で初期HPが食い違うため未確認：古典データは木90・レンガ99・
+ * 鉄110だが、2026年実況ではレンガ・鉄とも300から始まるとされる。
+ * ここでは古典データを採用する。MATERIAL_HP の最大値（木150・
+ * レンガ300・鉄500）はそのまま。
+ */
+export const PIECE_HP_INITIAL: Record<BuildMaterial, number> = {
+  wood: 90,
+  brick: 99,
+  metal: 110,
+};
+
+/** HPランプの回復速度（B-5。約16HP/秒で最大HPまで回復する）。 */
+export const PIECE_HP_RAMP_PER_SEC = 16;
+
+/**
+ * 建て込み時間のHPランプ（B-5・2026-11-27。2026-11-27 Team C で
+ * 形成期間限定に修正）。エンジンが毎ティック呼ぶ。
+ * 設置からの経過時間が形成時間（(maxHp - 初期HP) / 16秒。木 約3.75秒・
+ * レンガ 約12.6秒・鉄 約24.4秒）以内のピースだけ、hp を
+ * min(maxHp, hp + 16*dt) にする。形成期間を過ぎたピースは回復しない
+ * （本家に修理はない。戦闘でダメージを受けたピースはそのまま）。
+ * placedAt 未設定の旧ピースは期間内とみなす（従来通り回復する）。
+ */
+export function stepPieceHpRamp(state: GameState, dt: number): void {
+  if (!(dt > 0)) return;
+  for (const p of state.pieces) {
+    if (p.hp >= p.maxHp) continue;
+    const initialHp = PIECE_HP_INITIAL[p.material];
+    const formSeconds = (p.maxHp - initialHp) / PIECE_HP_RAMP_PER_SEC;
+    if (
+      p.placedAt !== undefined &&
+      state.time - p.placedAt > formSeconds
+    ) {
+      continue;
+    }
+    p.hp = Math.min(p.maxHp, p.hp + PIECE_HP_RAMP_PER_SEC * dt);
+  }
 }
 
 export function placePiece(
@@ -205,11 +375,14 @@ export function placePiece(
     gx: target.gx,
     gz: target.gz,
     level: target.level,
-    hp: maxHp,
+    // B-5：置いた瞬間は初期HP（90／99／110）。stepPieceHpRamp で回復する。
+    hp: PIECE_HP_INITIAL[material],
     maxHp,
     ownerId: owner.id,
-    // 壁の向き（0702 #4）。3x3 タイルの左右軸・射線判定・描画に使う。
-    facing: owner.yaw,
+    placedAt: state.time,
+    // B-4：壁の向き。Rキーによる回転（buildRotation・0..3＝90°ずつ）を
+    // yaw に加えたものが facing になる。階段の上り方向は facing 方向。
+    facing: owner.yaw + (owner.buildRotation ?? 0) * (Math.PI / 2),
   };
   state.pieces.push(piece);
   return piece;
@@ -242,12 +415,44 @@ export function pieceBlocksPoint(
   }
   return y >= cy - 2.3 && y <= cy + 2.3;
 }
+/**
+ * 旧定数（B-8・2026-11-27）。エンジン側の stepEdit が EDIT_RANGE + 1 を
+ * 解除距離として参照しているため残す。findEditTarget は方向別の
+ * EDIT_RANGE_FORWARD / EDIT_RANGE_LATERAL を使う（Team C が stepEdit を
+ * 方向別に直すときは editRangeForDirection を使うこと）。
+ */
 export const EDIT_RANGE = 5;
+
+/**
+ * エディットの到達距離（B-8・2026-11-27）。前方約2タイル・横約1.3タイル。
+ * 出典は実況動画1本の実測（2026-06-22）のため確度は中。
+ * 1セル=4mのため前方 10m・横 6.6m とする。
+ */
+export const EDIT_RANGE_FORWARD = 10;
+export const EDIT_RANGE_LATERAL = 6.6;
+
+/**
+ * 視線からの角度（前方を 0・横を ±π/2）に対するエディットの許容距離を返す。
+ * 前方・横の許容距離を長軸・短軸とする楕円の、その方向の半径。
+ * エンジンの stepEdit からも使える（角度は atan2(|横距離|, 前方距離) で
+ * 求める。findEditTarget の楕円判定と同じ楕円）。
+ */
+export function editRangeForDirection(angleRad: number): number {
+  const c = Math.cos(angleRad);
+  const s = Math.sin(angleRad);
+  return (
+    1 /
+    Math.sqrt(
+      (c / EDIT_RANGE_FORWARD) ** 2 + (s / EDIT_RANGE_LATERAL) ** 2,
+    )
+  );
+}
 
 /**
  * エディット対象：自分の壁ピースで最も近いもの（前方にあるもの）。
  * 他人のピースは編集できない（ソロでは自分のものだけ）。
  * 壁以外（床・階段・屋根）は第1弾の対象外。
+ * B-8：到達距離は方向別の楕円判定（前方 10m・横 6.6m）。
  */
 export function findEditTarget(
   state: GameState,
@@ -262,9 +467,19 @@ export function findEditTarget(
     const dx = p.gx * 4 - owner.pos.x;
     const dz = p.gz * 4 - owner.pos.z;
     const d = Math.hypot(dx, dz);
-    if (d > EDIT_RANGE || d >= bestD) continue;
+    if (d > EDIT_RANGE_FORWARD || d >= bestD) continue;
     // 前方にあるものだけ（真横・真後ろは対象外。至近距離 1m 未満は例外）。
     if (d >= 1 && (dx * fx + dz * fz) / d < 0.3) continue;
+    // 方向別の到達距離（楕円判定）：前方距離 fd・横距離 ld として
+    // (fd/10)^2 + (ld/6.6)^2 <= 1 の内側だけが対象。
+    const fd = dx * fx + dz * fz;
+    const ld = dx * fz - dz * fx;
+    if (
+      (fd / EDIT_RANGE_FORWARD) ** 2 + (ld / EDIT_RANGE_LATERAL) ** 2 >
+      1
+    ) {
+      continue;
+    }
     best = p;
     bestD = d;
   }
@@ -428,6 +643,8 @@ export function damagePiece(
   const piece = state.pieces[index];
   piece.hp -= dmg;
   if (piece.hp <= 0) {
+    // B-9：破壊を記録する（同じ場所への再設置に 0.15秒の遅延）。
+    recordDestroyedPiece(state, piece);
     state.pieces.splice(index, 1);
     return true;
   }

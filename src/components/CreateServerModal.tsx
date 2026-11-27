@@ -81,7 +81,6 @@ export default function CreateServerModal({
         <div className="flex items-start justify-between gap-4 mb-5">
           <div>
             <h3 className="text-xl font-bold">新しいサーバーを作成</h3>
-            <p className="text-sm text-muted mt-1">作成後、そのサーバーへ自動的に移動します。</p>
           </div>
           <button className="btn-ghost px-2" onClick={onClose} aria-label="閉じる">×</button>
         </div>
@@ -110,8 +109,7 @@ export default function CreateServerModal({
             )}
           </button>
           <div className="text-xs text-muted">
-            <div className="font-medium text-primary text-sm">サーバーアイコン</div>
-            任意。画像を選択するとアップロードされます。
+            <div className="font-medium text-primary text-sm">サーバーアイコン（任意）</div>
             {iconUrl && (
               <button onClick={() => setIconUrl(null)} className="block mt-1 text-red-400 hover:underline">
                 アイコンを外す
@@ -132,13 +130,13 @@ export default function CreateServerModal({
         <label className="block text-sm text-muted mb-1">説明 (任意)</label>
         <textarea
           className="input mb-4 min-h-[64px] resize-y"
-          placeholder="どんなサーバーかひとことで紹介しましょう"
+          placeholder="説明（任意）"
           value={description}
           onChange={(e) => setDescription(e.target.value.slice(0, 200))}
         />
         <label className="flex items-start gap-3 text-sm text-muted mb-5 cursor-pointer rounded-xl border border-app p-3 hover:bg-tertiary/50">
           <input type="checkbox" className="toggle-switch mt-0.5" checked={isPublic} onChange={(e) => setIsPublic(e.target.checked)} />
-          <span><span className="block text-primary font-medium">公開サーバー</span><span className="text-xs">「サーバーを探す」に表示され、他のユーザーが参加できます。</span></span>
+          <span><span className="block text-primary font-medium">公開サーバー</span></span>
         </label>
         {error && <div className="text-xs text-red-400 mb-4">{error}</div>}
         <div className="flex gap-2 justify-end">

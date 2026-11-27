@@ -561,7 +561,7 @@ export default function Snake({ resumeFromSave = false }: { resumeFromSave?: boo
       <div className="flex items-start justify-between gap-3">
         <div>
           <h2 className="text-lg font-black">🐍 蛇ゲーム</h2>
-          <p className="mt-0.5 text-xs text-white/55">
+          <p className="mt-0.5 text-xs text-white/75">
             矢印キー / WASD で操作・P で一時停止・
             {wrap ? "壁はすり抜ける・" : "壁に当たると終了・"}自分の体に当たると終了
           </p>
@@ -592,31 +592,31 @@ export default function Snake({ resumeFromSave = false }: { resumeFromSave?: boo
       {/* スコア */}
       <div className="mt-3 grid grid-cols-4 gap-2 text-center">
         <div className="rounded-xl bg-white/5 px-2 py-2">
-          <div className="text-[11px] text-white/50">スコア</div>
+          <div className="text-xs text-white/70">スコア</div>
           <div className="text-2xl font-black tabular-nums">{score}</div>
         </div>
         <div className="rounded-xl bg-white/5 px-2 py-2">
-          <div className="text-[11px] text-white/50">ベスト</div>
+          <div className="text-xs text-white/70">ベスト</div>
           <div className="text-2xl font-black tabular-nums">{best}</div>
         </div>
         <div className="rounded-xl bg-white/5 px-2 py-2">
-          <div className="text-[11px] text-white/50">ボーナス</div>
+          <div className="text-xs text-white/70">ボーナス</div>
           <div className="text-2xl font-black tabular-nums text-amber-300">
             {bonusRef.current ? `${bonusLeft}秒` : "—"}
           </div>
         </div>
         <div className="rounded-xl bg-white/5 px-2 py-2">
-          <div className="text-[11px] text-white/50">速さ</div>
+          <div className="text-xs text-white/70">速さ</div>
           <div className="text-2xl font-black tabular-nums text-emerald-300">
             {SPEEDS[speed].ms}
-            <span className="text-xs font-bold text-white/50">ms</span>
+            <span className="text-xs font-bold text-white/70">ms</span>
           </div>
         </div>
       </div>
 
       {/* 速度 */}
       <div className="mt-3 flex flex-wrap items-center gap-2">
-        <span className="text-xs text-white/55">速さ</span>
+        <span className="text-xs text-white/75">速さ</span>
         {(Object.keys(SPEEDS) as Speed[]).map((s) => (
           <button
             key={s}
@@ -630,10 +630,10 @@ export default function Snake({ resumeFromSave = false }: { resumeFromSave?: boo
             {SPEEDS[s].label}
           </button>
         ))}
-        <span className="text-[11px] text-white/40">
+        <span className="text-xs text-white/75">
           {SPEEDS[speed].desc}・{SPEEDS[speed].ms}ms/マス
         </span>
-        <span className="ml-auto text-xs text-white/55">壁</span>
+        <span className="ml-auto text-xs text-white/75">壁</span>
         <button
           type="button"
           onClick={() => setWrap(!wrap)}
@@ -685,7 +685,7 @@ export default function Snake({ resumeFromSave = false }: { resumeFromSave?: boo
           <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 rounded-xl bg-black/60">
             <div className="text-4xl">🐍</div>
             <p className="text-sm font-bold">エサを食べてどんどん長くなろう！</p>
-            <p className="text-xs text-white/60">金の星は +50・5秒限定</p>
+            <p className="text-xs text-white/75">金の星は +50・5秒限定</p>
             <p className="text-xs font-bold text-emerald-300">スコア200で勝利！デイリー達成になるよ</p>
             <button
               type="button"
@@ -720,8 +720,8 @@ export default function Snake({ resumeFromSave = false }: { resumeFromSave?: boo
               スコア <span className="text-xl font-black text-white"><CountUp value={score} /></span>
               {newBest && <span className="ml-2"><NewBestBadge>NEW BEST!</NewBestBadge></span>}
             </p>
-            <p className="text-xs text-white/55">ベスト: {best}</p>
-            <p className="text-xs text-white/55">
+            <p className="text-xs text-white/75">ベスト: {best}</p>
+            <p className="text-xs text-white/75">
               長さ: <span className="font-bold text-white">{finalLength}マス</span>
               （エサ {Math.max(0, finalLength - 3)}個分）
             </p>
@@ -803,7 +803,7 @@ export default function Snake({ resumeFromSave = false }: { resumeFromSave?: boo
         </button>
       </div>
 
-      <p className="mt-3 text-center text-[11px] leading-relaxed text-white/40">
+      <p className="mt-3 text-center text-xs leading-relaxed text-white/75">
         通常エサは +10・金の星は +50 (5秒で消える)。速さはプレイ中でも変えられるよ。
         スタート前に 3・2・1 のカウントダウンがあるよ。「壁: すり抜ける」にすると反対側から出てくるよ。
       </p>

@@ -24,6 +24,8 @@ import { addVCoins} from "./fortniteCurrency";
 import { CHEST_VCOINS, CHEST_XP } from "./fortniteEngine";
 /** 裏技 F2（Team C）：隠し宝箱の Vコイン報酬額。 */
 import { SECRET_CHEST_VCOINS } from "./fortniteSecrets";
+/** ビクトリークラウンのボーナス XP（2102 #1。数値は仮置き。fortniteCrown.ts 参照）。 */
+import { calcCrownBonusXP } from "./fortniteCrown";
 
 export interface MatchStats {
 won: boolean;
@@ -44,6 +46,13 @@ secretChestsOpened?: number;
 teammateKills?: number;
 /** パーティアシスト用の味方ボットの与ダメージ合計（上記と同じ扱い）。 */
 teammateDamageDealt?: number;
+/**
+ * クラウン所持中に取ったキル数（2102 #1。stats.crownKills から渡す。
+ * 未指定は 0）。クラウンを持っていない試合では 0 のまま。
+ */
+crownKills?: number;
+/** この試合で一度でもクラウンを持ったか（2102 #1。未指定は false）。 */
+hadCrown?: boolean;
 }
 
 /** XP の内訳（2302 #8：本家の MATCH RECAP は獲得 XP を発生源別に分けて表示する）。 */
@@ -56,9 +65,11 @@ combat: number;
 survival: number;
 /** 宝箱：開封 1個あたり CHEST_XP。 */
 chests: number;
+/** クラウン：所持中のキル × 250 ＋ 所持ボーナス 500（2102 #1。仮置きの数値）。 */
+crown: number;
 /** クエスト：この試合で達成したクエストの報酬 XP 合計。 */
 quests: number;
-/** 合計（match + combat + survival + chests + quests）。 */
+/** 合計（match + combat + survival + chests + crown + quests）。 */
 total: number;
 }
 
@@ -94,6 +105,7 @@ export function calcMatchXPBreakdown(stats: MatchStats): {
   match: number;
   combat: number;
   survival: number;
+  crown: number;
   total: number;
 } {
 const kills = Math.max(0, Math.floor(stats.kills));
@@ -101,7 +113,9 @@ const survival = Math.max(0, stats.survivalTime);
 const survivalBonus = Math.floor(Math.min(survival, 180) / 60) * 1000;
 const match = 4000 + calcPlacementBonus(stats.placement);
 const combat = kills * 2000;
-return { match, combat, survival: survivalBonus, total: match + combat + survivalBonus };
+// クラウン所持中のボーナス（2102 #1。キル分＋試合分。仮置きの数値）。
+const crown = calcCrownBonusXP(stats.crownKills ?? 0, stats.hadCrown ?? false);
+return { match, combat, survival: survivalBonus, crown, total: match + combat + survivalBonus + crown };
 }
 
 /** 試合 Vコイン（固定式）。 */
@@ -162,6 +176,7 @@ match: bd.match,
 combat: bd.combat,
 survival: bd.survival,
 chests: chestXp,
+crown: bd.crown,
 quests: questXp,
 total: xp,
 };

@@ -6,7 +6,7 @@ import { BADGE_ICONS } from "./badgeIcons";
 // スタッフ/アーリーサポーターは自動判定、それ以外は設定画面で装備したものが表示される。
 export default function ProfileBadgeShelf({
   user,
-  size = 22,
+  size = 20,
   className = "",
 }: {
   user: { isAdmin?: boolean | null; createdAt?: string | Date | null; badges?: string[] | null } | null | undefined;
@@ -18,7 +18,7 @@ export default function ProfileBadgeShelf({
   if (ids.length === 0) return null;
 
   return (
-    <div className={`flex items-center gap-1.5 flex-wrap ${className}`}>
+    <div className={`flex items-center gap-1 flex-wrap ${className}`}>
       {ids.map((id, i) => {
         const meta = BADGE_META[id];
         const Icon = BADGE_ICONS[id];

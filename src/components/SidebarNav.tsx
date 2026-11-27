@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { usePathname } from "next/navigation";
 import { useSession } from "next-auth/react";
 import Link from "next/link";
@@ -30,6 +30,19 @@ export default function SidebarNav({ uiMode = "hybrid" }: { uiMode?: string }) {
   // 通知バッジは軽量カウント (?count=1) を使う。全件取得はしない。
   // 数え方は一覧と同じ（最新200件・陳腐化除外・いいね/リアクションのグループ化・返信グループの件数合計）。
   const notifCount = useNotificationCount();
+  // C-U1: 最後に開いたサーバーを覚えておき、「サーバー」リンクの行き先にする。
+  // Team A がチャンネル画面で書き込むキー (xcord:lastServerId) を読む。
+  // SSR では localStorage を読まないよう、クライアント側で読んで state に入れる。
+  // 初回レンダー時は lastServerId=null のため先頭サーバーへのリンクになり、
+  // effect 後に最後に開いたサーバーへのリンクへ切り替わる。
+  const [lastServerId, setLastServerId] = useState<string | null>(null);
+  useEffect(() => {
+    try {
+      setLastServerId(localStorage.getItem("xcord:lastServerId"));
+    } catch {
+      setLastServerId(null);
+    }
+  }, []);
 
   useEffect(() => {
     if (!me?.username) return;
@@ -47,7 +60,12 @@ export default function SidebarNav({ uiMode = "hybrid" }: { uiMode?: string }) {
   const isX = !spec.sidebarWide;           // X モード: 細いサイドバー
   const isDiscord = spec.hideTimelineNav;   // Discord モード: タイムラインナビ非表示
   const profileHref = `/profile/${me?.username || session?.user?.name || ""}`;
-  const serverHref = servers?.[0]?.id ? `/servers/${servers[0].id}` : "/servers/discover";
+  // C-U1: 最後に開いたサーバーが一覧に含まれていればそこへ飛ぶ。
+  // 含まれない（抜けた・削除された等）場合は先頭サーバー、サーバーが無ければ発見ページ。
+  const serverIds = new Set((servers ?? []).map((s: any) => s.id));
+  const serverHref = lastServerId && serverIds.has(lastServerId)
+    ? `/servers/${lastServerId}`
+    : servers?.[0]?.id ? `/servers/${servers[0].id}` : "/servers/discover";
   const totalNotifCount = notifCount;
 
   return (

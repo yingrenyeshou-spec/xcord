@@ -5,6 +5,7 @@
 // 座標系: ワールドは X/Z が水平面・中心 0,0・半辺 1000m（2000x2000）。
 // マップは左上が (-1000,-1000)、右下が (+1000,+1000)。北（-Z）が上。
 import type { GameState, StormState, Vec3, World } from "./fortniteTypes";
+import { getBiome } from "./fortniteWorld";
 
 /** ワールドの半辺（m）。fortniteTerrain.ts の HALF と同じ値。 */
 export const MAP_WORLD_HALF = 1000;
@@ -29,6 +30,67 @@ export interface PoiMarker {
   color: string;
   x: number;
   z: number;
+}
+
+/** ランドマークのマーカー（ワールド座標のまま返す）。 */
+export interface LandmarkMarker {
+  name: string;
+  kind: string;
+  x: number;
+  z: number;
+}
+
+/** バス経路の描画データ（マップ座標 px）。 */
+export interface BusRouteMapData {
+  from: MapPoint;
+  to: MapPoint;
+  /** バスの現在位置（搭乗中のみ。null = 位置不明）。 */
+  pos: MapPoint | null;
+}
+
+/** グリッドの列ラベル（A〜J）。1マス＝200m。 */
+export const MAP_GRID_COLS = ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J"] as const;
+/** グリッドの行ラベル（1〜10）。 */
+export const MAP_GRID_ROWS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] as const;
+
+/**
+ * ワールド座標 (x, z) のグリッドセル名（例：B4）。本家と同じ A〜J・1〜10
+ * の固定座標。x が -1000〜1000 を10等分して A〜J、z を10等分して 1〜10。
+ */
+export function gridCellLabel(x: number, z: number): string {
+  const col = Math.max(0, Math.min(9, Math.floor(((x + MAP_WORLD_HALF) / MAP_WORLD_SIZE) * 10)));
+  const row = Math.max(0, Math.min(9, Math.floor(((z + MAP_WORLD_HALF) / MAP_WORLD_SIZE) * 10)));
+  return `${MAP_GRID_COLS[col]}${MAP_GRID_ROWS[row]}`;
+}
+
+/**
+ * World.landmarks からランドマークマーカー一覧を作る。無い場合は []。
+ * （Team A のデータが未着でもエラーにならないよう防御的に ?? []）。
+ */
+export function getLandmarkMarkers(world: World | null | undefined): LandmarkMarker[] {
+  if (!world) return [];
+  return (world.landmarks ?? []).map((l) => ({
+    name: l.name,
+    kind: l.kind,
+    x: l.x,
+    z: l.z,
+  }));
+}
+
+/**
+ * バス経路（from→to・現在位置）をマップ座標に変換する。
+ * bus が null / 未指定なら null（バス搭乗中でないときは描かない）。
+ */
+export function busRouteMapPoints(
+  bus: { from: { x: number; z: number }; to: { x: number; z: number }; pos?: { x: number; z: number } | null } | null | undefined,
+  size: number,
+): BusRouteMapData | null {
+  if (!bus) return null;
+  return {
+    from: worldToMap(bus.from.x, bus.from.z, size),
+    to: worldToMap(bus.to.x, bus.to.z, size),
+    pos: bus.pos ? worldToMap(bus.pos.x, bus.pos.z, size) : null,
+  };
 }
 
 /** ボット／味方のマーカー（マップ座標 px）。 */
@@ -129,8 +191,11 @@ export function stormMapCircles(
 }
 
 /**
- * HUD の botDots をマップ上のマーカーに変換する（死んでいるボットは除外）。
- * 味方 ally=true は緑、敵は赤で描く（描画側の色分けの元データ）。
+ * HUD の botDots をマップ上のマーカーに変換する。本家通り、敵の位置は
+ * 表示しない（2330-map #12）：味方（ally=true）で生きているボットだけ
+ * を返す。敵はフィルタで落とす。FortniteGame.tsx は触らないため、
+ * ここ（fortniteMap.ts の描画側）で区別する。ally の区別が無い
+ * 入力（旧データ）は描かない（敵かもしれないため安全側に倒す）。
  */
 export function botMarkers(
   bots: { x: number; z: number; alive: boolean; ally: boolean }[],
@@ -139,6 +204,7 @@ export function botMarkers(
   const out: BotMarker[] = [];
   for (const b of bots) {
     if (!b.alive) continue;
+    if (!b.ally) continue;
     const p = worldToMap(b.x, b.z, size);
     out.push({ x: p.x, y: p.y, alive: b.alive, ally: b.ally });
   }
@@ -209,6 +275,58 @@ export function terrainLightness(world: World | null | undefined, x: number, z: 
   return Math.max(0, Math.min(1, (h - 1) / 29));
 }
 
+/**
+ * マップの地形セル1マスの色（2330-map #6・#9）。バイオームで塗り分け
+ * る：雪＝白、桜＝淡いピンク、砂漠＝砂色、それ以外＝高さで濃淡の付いた緑。
+ * 低地（h < 2.2）は砂浜色。
+ */
+export function terrainCellColor(
+  world: World | null | undefined,
+  x: number,
+  z: number,
+): string {
+  if (!world) return "rgb(24, 64, 40)";
+  const h = world.heightAt(x, z);
+  const t = terrainLightness(world, x, z);
+  if (h < 2.2) return "rgb(194, 168, 107)";
+  const biome = getBiome(x, z);
+  if (biome === "snow") {
+    const v = Math.round(225 + t * 25);
+    return `rgb(${v}, ${v}, ${Math.min(255, v + 5)})`;
+  }
+  if (biome === "cherry") {
+    return `rgb(${Math.round(216 + t * 20)}, ${Math.round(178 + t * 12)}, ${Math.round(196 + t * 10)})`;
+  }
+  if (biome === "desert") {
+    return `rgb(${Math.round(198 + t * 22)}, ${Math.round(172 + t * 18)}, ${Math.round(112 + t * 12)})`;
+  }
+  const green = Math.round(52 + t * 42);
+  const blue = Math.round(40 - t * 18);
+  return `rgb(24, ${green}, ${Math.max(18, blue)})`;
+}
+
+/** 角丸長方形のパスを作る（g.roundRect が無い環境でも動くよう自前で組む）。 */
+export function roundRectPath(
+  g: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number,
+): void {
+  g.beginPath();
+  g.moveTo(x + r, y);
+  g.lineTo(x + w - r, y);
+  g.quadraticCurveTo(x + w, y, x + w, y + r);
+  g.lineTo(x + w, y + h - r);
+  g.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  g.lineTo(x + r, y + h);
+  g.quadraticCurveTo(x, y + h, x, y + h - r);
+  g.lineTo(x, y + r);
+  g.quadraticCurveTo(x, y, x + r, y);
+  g.closePath();
+}
+
 // ---- 描画（Canvas 2D）。入力だけから描く純粋な描画関数 ----
 
 /** drawFortniteMap への入力。FortniteGame.tsx の hud + state.world から作る。 */
@@ -228,14 +346,28 @@ export interface MapDrawInput {
   showLabels: boolean;
   /** 地形の濃淡（heightAt のサンプリング）を描くか。重い場合は false。 */
   showTerrain: boolean;
+  /**
+   * バス経路（2330-map #11）。バス搭乗中にだけ渡す。null / 未指定なら
+   * 経路線を描かない。FortniteGame.tsx から busPos が渡されるまでは
+   * 未指定のままになる（配線は次ラウンド送り。描画側は実装済み）。
+   */
+  bus?: {
+    from: { x: number; z: number };
+    to: { x: number; z: number };
+    /** バスの現在位置。null / 未指定なら経路線だけ描く。 */
+    pos?: { x: number; z: number } | null;
+  } | null;
 }
 
 /**
  * マップ1枚分を canvas に描く。ミニマップと全体マップで共通。
- * 描くもの（下から上へ）：地形の濃淡 → ストーム外の紫かぶせ → ストーム円
+ * 描くもの（下から上へ）：周囲の海 → 島（砂浜の海岸線＋地形の濃淡・
+ * バイオーム色）→ グリッド（全体マップのみ）→ 湖 → 道路・橋 →
+ * バス経路（搭乗中のみ）→ ストーム外の紫かぶせ → ストーム円
  * （紫）→ 次の円（白）→ 安全地帯への経路（白／青）→ POIドット＋名前 →
- * リブートバン（＋）→ ボット（味方=緑・敵=赤）→ ピン（黄／赤ダイヤ）→
- * プレイヤー向き矢印（青）→ 北（N）の表示。
+ * ランドマーク（◆＋名前）→ リブートバン（＋）→ 味方ボット（緑のみ。
+ * 敵は本家通り表示しない）→ ピン（黄／赤ダイヤ）→
+ * プレイヤー向き矢印（青）→ バスの現在位置 → 北（N）の表示。
  */
 export function drawFortniteMap(
   g: CanvasRenderingContext2D,
@@ -246,9 +378,24 @@ export function drawFortniteMap(
   const H = size;
   g.clearRect(0, 0, W, H);
 
-  // 背景：緑の地形。showTerrain のときは 16x16 セルで heightAt を
-  // サンプリングして濃淡を付ける（ミニマップ 200px なら 256 回の呼び出し）。
-  g.fillStyle = "rgba(20, 40, 24, 0.9)";
+  // 背景：周囲の海（2330-map #6）。島は角丸の形で描き、海岸線が
+  // 分かるように砂浜色の縁を残す。
+  g.fillStyle = "rgb(22, 78, 126)";
+  g.fillRect(0, 0, W, H);
+  const islandInset = W * 0.025;
+  const islandR = W * 0.1;
+  roundRectPath(g, islandInset, islandInset, W - islandInset * 2, H - islandInset * 2, islandR);
+  g.fillStyle = "rgb(194, 168, 107)";
+  g.fill();
+  // 地形：16x16 セルで heightAt をサンプリングして濃淡・バイオーム色
+  // を付ける（ミニマップ 200px なら 256 回の呼び出し）。島の形の
+  // 内側だけに描く（海岸線の砂浜が縁として残る）。
+  const terrainInset = W * 0.04;
+  const terrainR = W * 0.085;
+  g.save();
+  roundRectPath(g, terrainInset, terrainInset, W - terrainInset * 2, H - terrainInset * 2, terrainR);
+  g.clip();
+  g.fillStyle = "rgb(24, 64, 40)";
   g.fillRect(0, 0, W, H);
   if (input.showTerrain && input.world) {
     const cells = 16;
@@ -257,14 +404,104 @@ export function drawFortniteMap(
       for (let i = 0; i < cells; i++) {
         const wx = -MAP_WORLD_HALF + ((i + 0.5) / cells) * MAP_WORLD_SIZE;
         const wz = -MAP_WORLD_HALF + ((j + 0.5) / cells) * MAP_WORLD_SIZE;
-        const t = terrainLightness(input.world, wx, wz);
-        // 高いほど明るい緑、低い（海／崖）ほど暗い青緑。
-        const green = Math.round(52 + t * 42);
-        const blue = Math.round(40 - t * 18);
-        g.fillStyle = `rgb(24, ${green}, ${Math.max(18, blue)})`;
+        g.fillStyle = terrainCellColor(input.world, wx, wz);
         g.fillRect(i * cw, j * cw, cw + 1, cw + 1);
       }
     }
+  } else if (input.world) {
+    // showTerrain=false でもバイオームの大まかな塗り分けだけ残す。
+    g.fillStyle = "rgb(24, 64, 40)";
+    g.fillRect(0, 0, W, H);
+  }
+  // 湖（2330-map #5）：水色の楕円。
+  if (input.world) {
+    for (const lake of input.world.lakes ?? []) {
+      const c = worldToMap(lake.x, lake.z, size);
+      const rx = (lake.rx / MAP_WORLD_SIZE) * size;
+      const rz = (lake.rz / MAP_WORLD_SIZE) * size;
+      g.fillStyle = "rgba(74, 163, 223, 0.9)";
+      g.beginPath();
+      g.ellipse(c.x, c.y, Math.max(1, rx), Math.max(1, rz), 0, 0, Math.PI * 2);
+      g.fill();
+    }
+  }
+  g.restore();
+
+  // グリッド（2330-map #13。全体マップのみ＝showLabels のときだけ）。
+  // A〜J・1〜10、1マス＝200m。線は薄く、ラベルは上辺・左辺に置く。
+  if (input.showLabels) {
+    const step = size / 10;
+    g.strokeStyle = "rgba(255, 255, 255, 0.22)";
+    g.lineWidth = 1;
+    for (let k = 1; k < 10; k++) {
+      g.beginPath();
+      g.moveTo(k * step, 0);
+      g.lineTo(k * step, H);
+      g.stroke();
+      g.beginPath();
+      g.moveTo(0, k * step);
+      g.lineTo(W, k * step);
+      g.stroke();
+    }
+    const scale = size / 200;
+    g.font = `700 ${Math.max(11, 13 * scale)}px sans-serif`;
+    g.textAlign = "center";
+    g.fillStyle = "rgba(255, 255, 255, 0.9)";
+    g.lineWidth = 3;
+    g.strokeStyle = "rgba(0,0,0,0.7)";
+    for (let k = 0; k < 10; k++) {
+      const cx = (k + 0.5) * step;
+      g.strokeText(MAP_GRID_COLS[k], cx, 16 * scale);
+      g.fillText(MAP_GRID_COLS[k], cx, 16 * scale);
+      const cy = (k + 0.5) * step;
+      g.strokeText(String(MAP_GRID_ROWS[k]), 12 * scale, cy + 4 * scale);
+      g.fillText(String(MAP_GRID_ROWS[k]), 12 * scale, cy + 4 * scale);
+    }
+  }
+
+  // 道路・橋（2330-map #7。全体マップ・ミニマップ両方に描く）。
+  if (input.world) {
+    const scale = size / 200;
+    for (const road of input.world.roads ?? []) {
+      const path = road.path ?? [];
+      if (path.length < 2) continue;
+      g.strokeStyle = "rgba(64, 64, 64, 0.9)";
+      g.lineWidth = Math.max(2, 4 * scale);
+      g.beginPath();
+      path.forEach((pt, i) => {
+        const p = worldToMap(pt.x, pt.z, size);
+        if (i === 0) g.moveTo(p.x, p.y);
+        else g.lineTo(p.x, p.y);
+      });
+      g.stroke();
+    }
+    for (const bridge of input.world.bridges ?? []) {
+      const c = worldToMap(bridge.x, bridge.z, size);
+      const len = (bridge.length / MAP_WORLD_SIZE) * size;
+      const wid = Math.max(3, (bridge.width / MAP_WORLD_SIZE) * size);
+      g.save();
+      g.translate(c.x, c.y);
+      g.rotate(-bridge.rotY);
+      g.fillStyle = "rgba(138, 109, 75, 0.95)";
+      g.fillRect(-wid / 2, -len / 2, wid, len);
+      g.strokeStyle = "rgba(255, 255, 255, 0.7)";
+      g.lineWidth = 1;
+      g.strokeRect(-wid / 2, -len / 2, wid, len);
+      g.restore();
+    }
+  }
+
+  // バス経路（2330-map #11。bus が渡されたとき＝バス搭乗中のみ）。
+  const busRoute = busRouteMapPoints(input.bus ?? null, size);
+  if (busRoute) {
+    g.strokeStyle = "rgba(56, 189, 248, 0.95)";
+    g.lineWidth = Math.max(2, size / 160);
+    g.setLineDash([10, 6]);
+    g.beginPath();
+    g.moveTo(busRoute.from.x, busRoute.from.y);
+    g.lineTo(busRoute.to.x, busRoute.to.y);
+    g.stroke();
+    g.setLineDash([]);
   }
 
   const storm = stormMapCircles(input.storm, size);
@@ -351,6 +588,32 @@ export function drawFortniteMap(
     }
   }
 
+  // ランドマーク（2330-map #4）。琥珀色のダイヤ＋名前（全体マップのみ）。
+  for (const lm of getLandmarkMarkers(input.world)) {
+    const p = worldToMap(lm.x, lm.z, size);
+    const s = 5 * scale;
+    g.fillStyle = "#f59e0b";
+    g.beginPath();
+    g.moveTo(p.x, p.y - s);
+    g.lineTo(p.x + s, p.y);
+    g.lineTo(p.x, p.y + s);
+    g.lineTo(p.x - s, p.y);
+    g.closePath();
+    g.fill();
+    g.strokeStyle = "#ffffff";
+    g.lineWidth = 1.5;
+    g.stroke();
+    if (input.showLabels) {
+      g.font = `700 ${Math.max(10, 12 * scale)}px sans-serif`;
+      g.textAlign = "center";
+      g.lineWidth = 3;
+      g.strokeStyle = "rgba(0,0,0,0.85)";
+      g.strokeText(lm.name, p.x, p.y - 9 * scale);
+      g.fillStyle = "#ffffff";
+      g.fillText(lm.name, p.x, p.y - 9 * scale);
+    }
+  }
+
   // リブートバン（使える＝緑の＋、クールダウン中＝灰色の＋）。
   for (const v of input.rebootVans) {
     const p = worldToMap(v.x, v.z, size);
@@ -365,11 +628,12 @@ export function drawFortniteMap(
     g.stroke();
   }
 
-  // ボット（味方=緑・敵=赤。死んでいるボットは botMarkers が除外済み）。
+  // ボット（2330-map #12。本家通り、敵は表示しない。味方だけ緑で描く。
+  // botMarkers が敵を除外済みのため、ここに来るのは味方だけ）。
   for (const b of botMarkers(input.bots, size)) {
-    g.fillStyle = b.ally ? "#22c55e" : "#ef4444";
+    g.fillStyle = "#22c55e";
     g.beginPath();
-    g.arc(b.x, b.y, b.ally ? 3.5 * scale : 2.5 * scale, 0, Math.PI * 2);
+    g.arc(b.x, b.y, 3.5 * scale, 0, Math.PI * 2);
     g.fill();
   }
 
@@ -400,6 +664,26 @@ export function drawFortniteMap(
   g.closePath();
   g.fill();
   g.stroke();
+
+  // バスの現在位置（2330-map #11。経路線と一緒に渡されたときだけ）。
+  if (busRoute && busRoute.pos) {
+    g.fillStyle = "#38bdf8";
+    g.beginPath();
+    g.arc(busRoute.pos.x, busRoute.pos.y, Math.max(4, 6 * scale), 0, Math.PI * 2);
+    g.fill();
+    g.strokeStyle = "#ffffff";
+    g.lineWidth = 2;
+    g.stroke();
+    if (input.showLabels) {
+      g.font = `700 ${Math.max(10, 12 * scale)}px sans-serif`;
+      g.textAlign = "center";
+      g.lineWidth = 3;
+      g.strokeStyle = "rgba(0,0,0,0.85)";
+      g.strokeText("バス", busRoute.pos.x, busRoute.pos.y - 10 * scale);
+      g.fillStyle = "#ffffff";
+      g.fillText("バス", busRoute.pos.x, busRoute.pos.y - 10 * scale);
+    }
+  }
 
   // 北（N）の表示。マップの上（-Z）が北。
   g.font = `800 ${Math.max(11, 14 * scale)}px sans-serif`;

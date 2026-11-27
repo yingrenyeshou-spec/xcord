@@ -89,7 +89,7 @@ export default function WebhookTab({ server }: { server: any }) {
         </div>
       )}
       {list.length === 0 ? (
-        <div className="text-sm text-muted">まだ Webhook はありません。上のフォームから作れます。</div>
+        <div className="text-sm text-muted">まだ Webhook はありません。</div>
       ) : (
         <div className="space-y-2">
           {list.map((w: any) => (

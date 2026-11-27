@@ -6,7 +6,7 @@
 // - 公開範囲は「全員」ピルとして控えめに表示
 // - 自動下書き(8秒ごと差分保存)継続
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Vote, Sparkles, Save, X, FileText, CalendarClock, Plus } from "lucide-react";
+import { Vote, X, FileText, CalendarClock, Plus } from "lucide-react";
 import useSWR from "swr";
 import { useSession } from "next-auth/react";
 import Avatar from "./Avatar";
@@ -23,6 +23,12 @@ import DraftsMenu, { DraftRecord } from "./DraftsMenu";
 import { getAttachmentKind, getAttachmentFileName } from "@/lib/attachments";
 import { uploadAttachments, fileSignature } from "@/lib/upload";
 import { type AttachmentMeta } from "@/lib/videoLimits";
+// 2026-11-26 アカウント同期 Team C: 投稿下書きを /api/account/draft にも繋ぐ
+// (loadDraft で開いた時に復元、saveDraft で入力時にデバウンス保存)。
+// 既存の /api/drafts へのリッチ自動保存 (画像・投票・追加分つき、8秒) は
+// そのまま残す。アカウント下書きは本文のみの軽い同期で、復元は
+// 入力が空のときだけ行い、既存の下書き復元と競合しないようにする。
+import { loadDraft, saveDraft } from "@/lib/accountSync";
 
 const fetcher = (u: string) => fetch(u).then(r => r.json());
 
@@ -111,7 +117,19 @@ export default function PostComposer({
   const [isSensitive, setIsSensitive] = useState(false);
   const [showSchedule, setShowSchedule] = useState(false);
   const [showGif, setShowGif] = useState(false);
-  const [scheduledAt, setScheduledAt] = useState("");
+  // 2026-11-27 AI-UI 第3波 B-C08: 予約日時は日付と時刻を分けて入力する。
+  // scheduledAt は導出値（"YYYY-MM-DDTHH:mm"、どちらか空なら ""）。
+  // カスタムカレンダーピッカーは作らない（別ラウンド）。
+  const [scheduleDate, setScheduleDate] = useState("");
+  const [scheduleTime, setScheduleTime] = useState("");
+  const scheduledAt = scheduleDate && scheduleTime ? `${scheduleDate}T${scheduleTime}` : "";
+  // 「予約する」の有効条件：組み立てた日時が有効で、現在＋1分〜30日後の範囲内。
+  const scheduleDateTime = scheduledAt ? new Date(scheduledAt) : null;
+  const scheduleInRange =
+    scheduleDateTime !== null &&
+    !Number.isNaN(scheduleDateTime.getTime()) &&
+    scheduleDateTime.getTime() >= Date.now() + 60_000 &&
+    scheduleDateTime.getTime() <= Date.now() + 30 * 24 * 60 * 60 * 1000;
   // スレッド追加：2件目以降の投稿（最大5件まで追加、合計6件）。
   // 2026-11-19 03:41 連続スイープ D4: 追加分も下書きに含める (extrasDraft)。
   // 2026-11-17 19:41 連続スイープ #3: 追加分にも動画メタと alt を持たせる
@@ -130,11 +148,9 @@ export default function PostComposer({
   const [poll, setPoll] = useState<PollComposerValue | null>(null);
   const [quoteMode, setQuoteMode] = useState<"normal" | "image-only">("normal");
   const [loading, setLoading] = useState(false);
-  const [savedIndicator, setSavedIndicator] = useState<null | "auto" | "manual">(null);
   const [consumeDraftId, setConsumeDraftId] = useState<string | null>(null);
   const [quoteDraft, setQuoteDraft] = useState<QuoteTarget | null>(quote ?? null);
   const activeQuote = quoteDraft;
-  const [focused, setFocused] = useState(false);
   const autoDraftIdRef = useRef<string | null>(null);
   const lastSavedRef = useRef<string>("");
   // 2026-11-23 1141 #7: 自動下書きのタイマー／世代管理。投稿成功時に
@@ -184,6 +200,37 @@ export default function PostComposer({
   useEffect(() => {
     setQuoteDraft(quote ?? null);
   }, [quote?.id]);
+
+  // 2026-11-26 アカウント同期 Team C: 入力内容の最新値を ref で追う
+  // (下書き復元の非同期コールバックが入力中の内容を上書きしないため)。
+  const contentRef = useRef("");
+  useEffect(() => {
+    contentRef.current = content;
+  }, [content]);
+
+  // 2026-11-26 アカウント同期 Team C: 開いた時にサーバーの下書きを復元する。
+  // トップレベル投稿のみ。入力が空のときだけ復元し、既存の /api/drafts 経由の
+  // 復元 (DraftsMenu) や入力中の内容を上書きしない。サーバー未実装・失敗時は
+  // loadDraft が localStorage キャッシュを返す (無ければ何もしない)。
+  const accountDraftRestoredRef = useRef(false);
+  useEffect(() => {
+    if (parentId || accountDraftRestoredRef.current) return;
+    accountDraftRestoredRef.current = true;
+    loadDraft()
+      .then((draft) => {
+        if (draft && contentRef.current.trim() === "") setContent(draft);
+      })
+      .catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // 2026-11-26 アカウント同期 Team C: 入力時にアカウント下書きへデバウンス保存
+  // (saveDraft 内で1秒デバウンス + キャッシュ即時更新。返信モードは対象外)。
+  // 投稿成功で content が空になれば saveDraft("") がサーバー下書きも消す。
+  useEffect(() => {
+    if (parentId) return;
+    saveDraft(content);
+  }, [content]);
 
   // 2026-11-23 日次 #11: 引用を付けるとセンシティブ切替は隠れるが設定値が
   // 残ったまま送られていたため、引用が付いた時点で false にリセットする。
@@ -345,8 +392,6 @@ export default function PostComposer({
           }
           autoDraftIdRef.current = data?.id ?? autoDraftIdRef.current;
           lastSavedRef.current = snapshot;
-          setSavedIndicator("auto");
-          window.setTimeout(() => setSavedIndicator(null), 1200);
         }
       } catch { /* 無視 */ }
     }, 8000);
@@ -371,10 +416,9 @@ export default function PostComposer({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ content, images, visibility: effectiveVisibility, quotePostId: activeQuote?.id || null, quoteMode: activeQuote ? quoteMode : "none", replyToId: parentId || null, pollDraft: poll, isAuto: false, attachmentMeta: attachmentMeta.filter((m) => images.includes(m.url)), altByUrl: Object.fromEntries(Object.entries(altByUrl).filter(([url]) => images.includes(url))), replyPolicy, isSensitive, extrasDraft: extras }),
       });
-      if (res.ok) { setSavedIndicator("manual"); window.setTimeout(() => setSavedIndicator(null), 1500); }
       // 2026-11-17 11:41 #4: 明示的に押した保存の失敗は無言にしない。
       // (自動下書きの無言 catch は設計通りだが、こちらはユーザー操作)。
-      else {
+      if (!res.ok) {
         const data = await res.json().catch(() => ({}));
         window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: (data as any)?.error || "下書きの保存に失敗しました", kind: "discord" } }));
       }
@@ -545,7 +589,7 @@ export default function PostComposer({
       }
       // 2026-11-23 0341 #20: 通常投稿の成功後に予約パネルを閉じて日時を消す
       // (従来は開いたまま古い日時が残り、次を誤って予約しかねなかった)。
-      setShowSchedule(false); setScheduledAt("");
+      setShowSchedule(false); setScheduleDate(""); setScheduleTime("");
       const { _notif, ...post } = data;
       // スレッド追加：2件目以降を前の投稿への返信として順に投稿する。
       // 途中で失敗した場合はそこで止め（それまでの投稿は残る）、投稿できな
@@ -663,7 +707,7 @@ export default function PostComposer({
       if (draftIdsToDelete.length > 0) {
         fetch(`/api/drafts?ids=${encodeURIComponent(draftIdsToDelete.join(","))}`, { method: "DELETE" }).catch(() => {});
       }
-      setShowSchedule(false); setScheduledAt("");
+      setShowSchedule(false); setScheduleDate(""); setScheduleTime("");
       window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: `予約しました（${new Date(scheduledAt).toLocaleString("ja-JP", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}）`, kind: "discord" } }));
     } catch (error) {
       console.error("[PostComposer] schedule failed", error);
@@ -696,22 +740,27 @@ export default function PostComposer({
       {/* ===== 右: 入力エリア + ツールバー ===== */}
       <div className="x-composer-body">
 
-        {/* 公開範囲ピル(Xの「全員が返信できます」相当。フォーカス時のみ表示) */}
-        {(focused || content || visibility !== "public") && (
-          <div className="x-composer-audience">
-            <VisibilityPicker value={effectiveVisibility} onChange={setVisibility} compact maxVisibility={maxVisibility} />
-            <ReplyPolicyPicker value={replyPolicy} onChange={setReplyPolicy} compact />
-            {!activeQuote && (
-              <label className="inline-flex items-center gap-1.5 text-xs text-muted cursor-pointer select-none">
-                <input type="checkbox" checked={isSensitive} onChange={(e) => setIsSensitive(e.target.checked)} className="accent-[var(--accent)]" />
-                センシティブな内容を含む
-              </label>
-            )}
-            {!parentId && (
-              <DraftsMenu onRestore={restoreDraft} compact />
-            )}
-          </div>
-        )}
+        {/* 公開範囲ピル(Xの「全員が返信できます」相当。常時表示) */}
+        <div className="x-composer-audience">
+          <VisibilityPicker value={effectiveVisibility} onChange={setVisibility} compact maxVisibility={maxVisibility} />
+          <ReplyPolicyPicker value={replyPolicy} onChange={setReplyPolicy} compact />
+          {!activeQuote && (
+            <label className="inline-flex items-center gap-1.5 text-xs text-muted cursor-pointer select-none">
+              <input type="checkbox" checked={isSensitive} onChange={(e) => setIsSensitive(e.target.checked)} className="accent-[var(--accent)]" />
+              センシティブな内容を含む
+            </label>
+          )}
+          {!parentId && (
+            <DraftsMenu
+              onRestore={restoreDraft}
+              // 2026-11-27 AI-UI 第3波 B-C02: 手動保存はツールバーから下書きメニューへ移行。
+              // disabled 条件は旧ツールバーの Save ボタンと同じ（saveManualDraft のガードと一致）。
+              onSave={saveManualDraft}
+              onSaveDisabled={(!content.trim() && images.length === 0 && !poll && !activeQuote && !extras.some((ex) => ex.content.trim() || ex.images.length > 0)) || savingManualDraft}
+              compact
+            />
+          )}
+        </div>
 
         {/* テキスト入力 */}
         <MentionInput
@@ -724,7 +773,6 @@ export default function PostComposer({
           maxLength={500}
           autoFocus={autoFocus}
           onSubmit={submit}
-          onFocus={() => setFocused(true)}
           // 2026-11-23 日次 #8: 画像ペースト／ドラッグ＆ドロップで添付する。
           onFiles={(files) => void handlePastedFiles(files)}
         />
@@ -773,7 +821,7 @@ export default function PostComposer({
                     value={altByUrl[src] || ""}
                     onChange={(e) => setAltByUrl((prev) => ({ ...prev, [src]: e.target.value }))}
                     maxLength={200}
-                    placeholder="altテキスト（画像の説明・任意）"
+                    placeholder="altテキスト"
                     className="w-full bg-tertiary rounded px-2 py-1 text-xs outline-none"
                     onClick={(e) => e.stopPropagation()}
                   />
@@ -819,9 +867,6 @@ export default function PostComposer({
         {poll && (
           <div className="mt-2">
             <PollComposer value={poll} onChange={setPoll} onClose={() => setPoll(null)} />
-            {!pollValid && (
-              <p className="text-xs text-amber-300 mt-1">投票には選択肢を2つ以上入力してください</p>
-            )}
           </div>
         )}
 
@@ -903,7 +948,7 @@ export default function PostComposer({
                     value={ex.altByUrl?.[src] || ""}
                     onChange={(e) => updateExtra(i, { altByUrl: { ...(ex.altByUrl || {}), [src]: e.target.value } })}
                     maxLength={200}
-                    placeholder="altテキスト（画像の説明・任意）"
+                    placeholder="altテキスト"
                     className="w-full bg-tertiary rounded px-2 py-1 text-xs outline-none"
                     onClick={(e) => e.stopPropagation()}
                   />
@@ -913,16 +958,8 @@ export default function PostComposer({
           </div>
         ))}
 
-        {/* 自動保存インジケーター */}
-        {savedIndicator && (
-          <p className={`text-[11px] mt-1 flex items-center gap-1 ${savedIndicator === "auto" ? "text-muted" : "text-[var(--accent)]"}`}>
-            <Sparkles size={11} />
-            {savedIndicator === "auto" ? "下書きに自動保存" : "下書きを保存しました"}
-          </p>
-        )}
-
         {/* ===== ツールバー ===== */}
-        <div className="x-composer-toolbar">
+        <div className="x-composer-toolbar max-sm:flex-wrap">
           <div className="x-composer-tools">
             {/* 画像 */}
             <ImageUploadButton
@@ -982,7 +1019,6 @@ export default function PostComposer({
                 title={images.length > 0 ? "画像付きの投稿に投票は付けられません" : poll ? "投票を削除" : "投票を追加"}
               >
                 {poll ? <X size={18} /> : <Vote size={18} />}
-                <span className="x-tool-label">{poll ? "投票を削除" : "投票"}</span>
               </button>
             )}
 
@@ -995,24 +1031,12 @@ export default function PostComposer({
                 title="スレッドに追加"
               >
                 <Plus size={18} />
-                <span className="x-tool-label">追加</span>
               </button>
             )}
 
-            {/* 下書き手動保存（返信モードでは作らない。復元時に返信先が戻らないため） */}
-            {!parentId && (
-              <button
-                type="button"
-                onClick={saveManualDraft}
-                // 2026-11-22 日次 #7: 引用のみ・スレッド追加のみの下書きも保存できる
-                // よう、saveManualDraft のガードと同じ条件にする。
-                disabled={(!content.trim() && images.length === 0 && !poll && !activeQuote && !extras.some((ex) => ex.content.trim() || ex.images.length > 0)) || savingManualDraft}
-                className="x-tool-btn"
-                title="下書きに保存"
-              >
-                <Save size={17} />
-              </button>
-            )}
+            {/* 2026-11-27 AI-UI 第3波 B-C02: 下書き手動保存ボタンはツールバーから外し、
+                下書きメニュー（DraftsMenu）に移した。saveManualDraft 自体は残す。
+                自動下書き（8秒ごと）はそのまま。 */}
 
             {/* 予約投稿（トップレベルの投稿のみ。投票付きは予約できない） */}
             {!parentId && (
@@ -1029,21 +1053,31 @@ export default function PostComposer({
                 {showSchedule && (
                   <div className="absolute left-0 top-full mt-2 w-72 rounded-2xl border border-app bg-secondary shadow-2xl p-3 z-50 space-y-2" onClick={(e) => e.stopPropagation()}>
                     <div className="text-sm font-bold">予約投稿</div>
-                    <input
-                      type="datetime-local"
-                      className="input w-full"
-                      value={scheduledAt}
-                      min={toLocalInputValue(new Date(Date.now() + 60_000))}
-                      max={toLocalInputValue(new Date(Date.now() + 30 * 24 * 60 * 60 * 1000))}
-                      onChange={(e) => setScheduledAt(e.target.value)}
-                    />
-                    <div className="text-xs text-muted">30日先まで予約できます。指定時刻になると自動で投稿されます。</div>
-                    {(!!poll || extras.length > 0) && (
-                      <div className="text-xs text-amber-300">投票・スレッド追加があるときは予約できません。投票や追加分を外すと予約できます。</div>
-                    )}
+                    {/* 2026-11-27 AI-UI 第3波 B-C08: 日付と時刻を分けて入力する
+                        （ネイティブ入力のまま。カスタムピッカーは別ラウンド）。 */}
+                    <div className="flex gap-2">
+                      <input
+                        type="date"
+                        className="input flex-1 min-w-0 text-sm"
+                        style={{ colorScheme: "dark" }}
+                        value={scheduleDate}
+                        min={toLocalInputValue(new Date()).slice(0, 10)}
+                        max={toLocalInputValue(new Date(Date.now() + 30 * 24 * 60 * 60 * 1000)).slice(0, 10)}
+                        onChange={(e) => setScheduleDate(e.target.value)}
+                        aria-label="予約する日付"
+                      />
+                      <input
+                        type="time"
+                        className="input flex-1 min-w-0 text-sm"
+                        style={{ colorScheme: "dark" }}
+                        value={scheduleTime}
+                        onChange={(e) => setScheduleTime(e.target.value)}
+                        aria-label="予約する時刻"
+                      />
+                    </div>
                     <div className="flex justify-end gap-2">
                       <button className="px-3 py-1.5 text-sm rounded hover:bg-tertiary" onClick={() => setShowSchedule(false)}>キャンセル</button>
-                      <button className="px-3 py-1.5 text-sm rounded accent-bg text-white disabled:opacity-50" disabled={!scheduledAt || loading || !!poll || extras.length > 0} onClick={schedulePost}>予約する</button>
+                      <button className="px-3 py-1.5 text-sm rounded accent-bg text-white disabled:opacity-50" disabled={!scheduleInRange || loading || !!poll || extras.length > 0} onClick={schedulePost}>予約する</button>
                     </div>
                   </div>
                 )}
@@ -1051,17 +1085,20 @@ export default function PostComposer({
             )}
           </div>
 
-          {/* 右: 文字カウント + 投稿ボタン */}
-          <div className="x-composer-send">
-            {expandedContent.length > 400 && (
-              <CharCountRing length={expandedContent.length} max={500} />
-            )}
+          {/* 右: 文字カウント + 投稿ボタン。モバイルでツールバーが2段になるとき、送信欄は右寄せにする。 */}
+          <div className="x-composer-send max-sm:ml-auto">
+            {/* B-A10: 文字数リングは入力開始時から常時表示する（X準拠）。
+                CharCountRing は length===0 のとき null を返すため、条件分岐は要らない。 */}
+            <CharCountRing length={expandedContent.length} max={500} />
             <button
               onClick={submit}
               disabled={!canSubmit}
               className="x-post-btn press-scale"
+              // B-C03: globals.css の .x-post-btn（8px 20px / 14px）より一回り大きくする。
+              // globals.css は別班の担当のため、コンポーネント側のインライン指定で寄せる。
+              style={{ padding: "10px 24px", fontSize: 15 }}
             >
-              {loading ? "送信中…" : parentId ? "返信" : extras.length > 0 ? "すべて投稿" : "投稿する"}
+              {loading ? "送信中…" : parentId ? "返信" : extras.length > 0 ? `すべて投稿（${extras.length + 1}件）` : "投稿する"}
             </button>
           </div>
         </div>

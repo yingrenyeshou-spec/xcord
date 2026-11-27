@@ -105,7 +105,7 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
 
   const replyInclude = {
     author: { select: authorSelect },
-    _count: { select: { reposts: true, replies: true } },
+    _count: { select: { reposts: true, replies: true, quotedBy: true } },
     // P0-9: reactions は全件取らず、後で applyReactionSummaries で集計する
     reposts: meId ? { where: { userId: meId }, select: { id: true } } : false,
     quotePost: {
@@ -148,7 +148,7 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
     include: {
       author: { select: authorSelect },
       parent: { select: { id: true, author: { select: authorSelect } } },
-      _count: { select: { reposts: true, replies: true } },
+      _count: { select: { reposts: true, replies: true, quotedBy: true } },
       // P0-9: reactions は全件取らず、後で applyReactionSummaries で集計する
       reposts: meId ? { where: { userId: meId }, select: { id: true } } : false,
       quotePost: {
@@ -517,7 +517,7 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
     },
     include: {
       author: { select: authorSelect },
-      _count: { select: { reposts: true, replies: true } },
+      _count: { select: { reposts: true, replies: true, quotedBy: true } },
       poll: {
         include: {
           options: { include: { _count: { select: { votes: true } } } },

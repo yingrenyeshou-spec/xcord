@@ -69,8 +69,6 @@ export type GameRecord = {
   draws: number;
   streak: number; // 現在の連勝
   bestStreak: number;
-  /** 最終プレイ日時 (epoch ms)。H-06「最近遊んだ」用。未プレイは null。 */
-  lastPlayedAt: number | null;
 };
 
 export type GameStats = {
@@ -108,7 +106,7 @@ const STORAGE_KEY = "xcord.gamestats.v1";
 const EVENT_NAME = "xcord:gamestats";
 
 function emptyRecord(): GameRecord {
-  return { played: 0, wins: 0, losses: 0, draws: 0, streak: 0, bestStreak: 0, lastPlayedAt: null };
+  return { played: 0, wins: 0, losses: 0, draws: 0, streak: 0, bestStreak: 0 };
 }
 
 /** 端末のローカル日付 (YYYY-MM-DD)。 */
@@ -160,7 +158,6 @@ function normalize(raw: unknown): GameStats {
           draws: sanitizeNumber(g.draws),
           streak: sanitizeNumber(g.streak),
           bestStreak: sanitizeNumber(g.bestStreak),
-          lastPlayedAt: typeof g.lastPlayedAt === "number" && Number.isFinite(g.lastPlayedAt) && g.lastPlayedAt > 0 ? g.lastPlayedAt : null,
         };
       }
     }
@@ -328,8 +325,6 @@ export function recordGameResult(game: GameKey, result: GameResult, options: Rec
   const beforeLevel = levelFromXp(stats.xp).level;
   const g = stats.games[game];
   g.played += 1;
-  // H-06: 最終プレイ日時を更新する (「最近遊んだ」順の元データ)。
-  g.lastPlayedAt = Date.now();
   if (result === "win") {
     g.wins += 1;
     g.streak += 1;
@@ -439,10 +434,6 @@ export function updateScoreRecord(key: string, value: number) {
   const stats = loadStats();
   if (value > (stats.records[key] ?? 0)) {
     stats.records[key] = value;
-    // H-06: スコア記録の更新もプレイとみなす (2048 等は reportGameResult を
-    // 通らない場合があるため)。
-    const syncGame = SCORE_SYNC_GAMES[key];
-    if (syncGame) stats.games[syncGame].lastPlayedAt = Date.now();
     for (const a of ACHIEVEMENTS) {
       if (!stats.achievements[a.id] && a.check(stats)) stats.achievements[a.id] = Date.now();
     }
@@ -453,6 +444,7 @@ export function updateScoreRecord(key: string, value: number) {
     // /api/games/results のレート制限 (30 回/分) には当たらない。
     // DB の score は BigInt のため、1e300 で丸める (2026-11-19: 旧 INT_MAX 丸めを撤廃。
     // クリッカーの累計は 2.1B をすぐに超え、ランキングが上限に張り付いていた)。
+    const syncGame = SCORE_SYNC_GAMES[key];
     if (syncGame) {
       syncResultToServer(syncGame, "draw", {
         record: { key, value: Math.min(value, 1e300) },

@@ -9,8 +9,8 @@
 // 当たり判定なし）。既存の収穫・破壊の仕組みと矛盾しない。
 // three は動的 import したものを引数で受け取る（トップレベル import 禁止）。
 import type * as ThreeModule from "three";
-import type { Prop, World } from "./fortniteTypes";
-import { hash2i } from "./fortniteWorld";
+import type { Prop, TreeKind, World } from "./fortniteTypes";
+import { getBiome, hash2i } from "./fortniteWorld";
 
 export type ThreeNS = typeof ThreeModule;
 
@@ -36,6 +36,8 @@ export interface SceneryCounts {
   flowers: number;
   /** InstancedMesh の個数（ドローコール数の目安）。 */
   instancedMeshes: number;
+  /** 木の種類別の本数（2330-map #9。treeKind 無しは 'oak' 扱い）。 */
+  treesByKind: Record<TreeKind, number>;
 }
 
 export interface SceneryBuildResult {
@@ -120,31 +122,71 @@ export function buildScenery(
   const bushes = byKind.get("bush") ?? [];
   // 車は FortniteGame.tsx の既存描画に任せる（ここでは作らない。二重描画防止）。
 
-  // 木：幹＋下段の葉（円錐・大）＋上段の葉（円錐・小）の3層。
-  // 幹は高さ5mの円柱で中心が原点のため、地面に置くには中心を
-  // 地面+2.5mにする必要がある（yOff=0だと幹の下半分2.5mが地中に
-  // 埋まる。現行 FortniteGame.tsx:1542 も同じ埋没をしている）。
-  const trunk = addInstanced(
-    trees,
-    new THREE.CylinderGeometry(0.5, 0.8, 5, 6),
-    new THREE.MeshLambertMaterial({ color: 0x6b4a2b }),
-    2.5,
-    "treeTrunks",
-  );
-  const canopyLow = addInstanced(
-    trees,
-    new THREE.ConeGeometry(3.4, 7, 7),
-    new THREE.MeshLambertMaterial({ color: 0x2f7d32 }),
-    6.5,
-    "treeCanopyLow",
-  );
-  const canopyHigh = addInstanced(
-    trees,
-    new THREE.ConeGeometry(2.2, 5, 7),
-    new THREE.MeshLambertMaterial({ color: 0x43a047 }),
-    10.5,
-    "treeCanopyHigh",
-  );
+  // 木：種類（treeKind。無しは 'oak' 扱い）で色・形を変える（2330-map #9）。
+  // pine＝濃い緑の円錐（雪山の松）、cherry＝ピンクの球形の花（桜）、
+  // palm＝ヤシ（細長い幹＋広がった葉）、oak＝現行の円錐2段。
+  // 種類ごとに InstancedMesh を分ける（種類が増えても最大4種×3層）。
+  const treeKindOf = (p: Prop): TreeKind => p.treeKind ?? "oak";
+  const treesByKind: Record<TreeKind, Prop[]> = { pine: [], cherry: [], palm: [], oak: [] };
+  for (const t of trees) treesByKind[treeKindOf(t)].push(t);
+  const TREE_STYLE: Record<
+    TreeKind,
+    {
+      trunkColor: number;
+      lowColor: number;
+      highColor: number;
+      canopyShape: "cone" | "sphere";
+      trunkH: number;
+      trunkR: number;
+      lowY: number;
+      highY: number;
+    }
+  > = {
+    pine: { trunkColor: 0x5d4037, lowColor: 0x1b5e20, highColor: 0x2e7d32, canopyShape: "cone", trunkH: 5, trunkR: 0.8, lowY: 6.5, highY: 10.5 },
+    cherry: { trunkColor: 0x4e342e, lowColor: 0xf48fb1, highColor: 0xf8bbd0, canopyShape: "sphere", trunkH: 5, trunkR: 0.8, lowY: 6.5, highY: 9.5 },
+    palm: { trunkColor: 0x8d6e63, lowColor: 0x2e7d32, highColor: 0x66bb6a, canopyShape: "cone", trunkH: 7, trunkR: 0.6, lowY: 8.5, highY: 11.5 },
+    oak: { trunkColor: 0x6b4a2b, lowColor: 0x2f7d32, highColor: 0x43a047, canopyShape: "cone", trunkH: 5, trunkR: 0.8, lowY: 6.5, highY: 10.5 },
+  };
+  // 種類ごとの3層メッシュ（破壊同期の対応表も種類ごとに作る）。
+  const treeMeshesByKind = new Map<
+    TreeKind,
+    { trunk: InstanceType<ThreeNS["InstancedMesh"]> | null; low: InstanceType<ThreeNS["InstancedMesh"]> | null; high: InstanceType<ThreeNS["InstancedMesh"]> | null; style: (typeof TREE_STYLE)[TreeKind] }
+  >();
+  for (const kind of ["pine", "cherry", "palm", "oak"] as const) {
+    const list = treesByKind[kind];
+    if (list.length === 0) continue;
+    const style = TREE_STYLE[kind];
+    const canopyGeo =
+      style.canopyShape === "sphere"
+        ? new THREE.SphereGeometry(3.2, 8, 6)
+        : new THREE.ConeGeometry(3.4, 7, 7);
+    const canopyHighGeo =
+      style.canopyShape === "sphere"
+        ? new THREE.SphereGeometry(2.2, 8, 6)
+        : new THREE.ConeGeometry(2.2, 5, 7);
+    const trunk = addInstanced(
+      list,
+      new THREE.CylinderGeometry(style.trunkR * 0.6, style.trunkR, style.trunkH, 6),
+      new THREE.MeshLambertMaterial({ color: style.trunkColor }),
+      style.trunkH / 2,
+      `treeTrunks-${kind}`,
+    );
+    const canopyLow = addInstanced(
+      list,
+      canopyGeo,
+      new THREE.MeshLambertMaterial({ color: style.lowColor }),
+      style.lowY,
+      `treeCanopyLow-${kind}`,
+    );
+    const canopyHigh = addInstanced(
+      list,
+      canopyHighGeo,
+      new THREE.MeshLambertMaterial({ color: style.highColor }),
+      style.highY,
+      `treeCanopyHigh-${kind}`,
+    );
+    treeMeshesByKind.set(kind, { trunk, low: canopyLow, high: canopyHigh, style });
+  }
   // 岩：平らな面の出た多面体（flatShading）。
   const rockMesh = addInstanced(
     rocks,
@@ -175,6 +217,7 @@ export function buildScenery(
   }
 
   // 破壊同期の対応表（木＝幹＋葉2層、岩＝1層、茂み＝1層）。
+  // 木は種類ごとに InstancedMesh が分かれているため、種類ごとに記録する。
   const record = (
     list: Prop[],
     meshes: { mesh: InstanceType<ThreeNS["InstancedMesh"]> | null; yOff: number }[],
@@ -186,11 +229,15 @@ export function buildScenery(
       if (parts.length > 0) propInstances.push({ prop: p, hidden: false, parts });
     });
   };
-  record(trees, [
-    { mesh: trunk, yOff: 2.5 },
-    { mesh: canopyLow, yOff: 6.5 },
-    { mesh: canopyHigh, yOff: 10.5 },
-  ]);
+  for (const kind of ["pine", "cherry", "palm", "oak"] as const) {
+    const entry = treeMeshesByKind.get(kind);
+    if (!entry) continue;
+    record(treesByKind[kind], [
+      { mesh: entry.trunk, yOff: entry.style.trunkH / 2 },
+      { mesh: entry.low, yOff: entry.style.lowY },
+      { mesh: entry.high, yOff: entry.style.highY },
+    ]);
+  }
   record(rocks, [{ mesh: rockMesh, yOff: 0 }]);
   record(bushes, [{ mesh: bushMesh, yOff: 0 }]);
 
@@ -206,7 +253,13 @@ export function buildScenery(
       mat,
       grassCount,
     );
-    const grassGreen = [new THREE.Color(0x4caf50), new THREE.Color(0x66bb6a), new THREE.Color(0x388e3c)];
+    // 草の色はバイオームで変える（2330-map #9。雪＝白っぽい、砂漠＝枯れ草色）。
+    const grassPalettes = {
+      snow: [new THREE.Color(0xdfe9e8), new THREE.Color(0xcfe0d8), new THREE.Color(0xe8efe9)],
+      cherry: [new THREE.Color(0x7cbf7a), new THREE.Color(0x8fce9b), new THREE.Color(0x6abf7a)],
+      desert: [new THREE.Color(0xd6c28a), new THREE.Color(0xcbb27a), new THREE.Color(0xddce9a)],
+      grass: [new THREE.Color(0x4caf50), new THREE.Color(0x66bb6a), new THREE.Color(0x388e3c)],
+    } as const;
     let placed = 0;
     let attempt = 0;
     while (placed < grassCount && attempt < grassCount * 20) {
@@ -223,7 +276,8 @@ export function buildScenery(
       dummy.scale.set(s, s, s);
       dummy.updateMatrix();
       grass.setMatrixAt(placed, dummy.matrix);
-      grass.setColorAt(placed, grassGreen[placed % grassGreen.length]);
+      const palette = grassPalettes[getBiome(x, z)];
+      grass.setColorAt(placed, palette[placed % palette.length]);
       placed++;
     }
     grass.count = placed;
@@ -290,6 +344,12 @@ export function buildScenery(
       grassTufts: grassPlaced,
       flowers: flowersPlaced,
       instancedMeshes,
+      treesByKind: {
+        pine: treesByKind.pine.length,
+        cherry: treesByKind.cherry.length,
+        palm: treesByKind.palm.length,
+        oak: treesByKind.oak.length,
+      },
     },
   };
 }

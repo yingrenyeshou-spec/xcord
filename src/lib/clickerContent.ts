@@ -789,7 +789,7 @@ export const COLLECTION_SETS: CollectionSet[] = [
   {
     id: "col_all",
     name: "全施設コンプリート",
-    desc: "v7以前の30施設を10個ずつ所持",
+    desc: "全30施設を10個ずつ所持",
     icon: "🏆",
     reqs: [
       { genId: "cursor", count: 10 },

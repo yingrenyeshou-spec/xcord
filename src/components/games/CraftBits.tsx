@@ -82,10 +82,6 @@ export function EmptyTrophy({ gameLabel }: { gameLabel: string }) {
         🏆
       </div>
       <p className="font-bold text-sm">{copy.title}</p>
-      <p className="text-xs text-muted">{copy.body}</p>
-      <p className="text-xs text-muted" aria-hidden="true">
-        ( ･∀･)ﾉ おいでよ、チャンピオンの席
-      </p>
     </div>
   );
 }

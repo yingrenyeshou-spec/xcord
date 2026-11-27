@@ -4,7 +4,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
 import { hasServerPermission } from "@/lib/permissions";
-import { getStageContext, buildStageState } from "@/lib/stage";
+import { getStageContext, buildStageState, broadcastStageSpeakers } from "@/lib/stage";
 import { isUserInVoiceChannel } from "@/lib/voiceRooms";
 import { raiseHand, lowerHand } from "@/lib/stageHands";
 
@@ -62,6 +62,12 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   } else {
     lowerHand(params.channelId, targetId);
   }
+
+  // 2026-11-23 RT-P1-3: 挙手／下げも昇格・降格と同じく stage:speakers で
+  // ライブ配信する。StagePanel は stage:speakers を購読して mutate() する
+  // ため、挙手一覧 (raisedHands) を含む state 全体が即時更新される。
+  // 挙手した本人の画面は POST の応答 state で即更新される (StagePanel.call)。
+  await broadcastStageSpeakers(params.id, params.channelId, ctx.server.ownerId);
 
   const state = await buildStageState(params.id, params.channelId, ctx.server.ownerId, me, {
     isOwner: ctx.isOwner,

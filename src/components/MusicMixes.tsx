@@ -6,8 +6,8 @@
 // このコンポーネント自体は /music への配線をしていない
 // (page.tsx は他班が同時作業中のため触れない)。親が置くだけで使える。
 "use client";
-import { useCallback, useEffect, useState } from "react";
-import { Heart, Play, RefreshCw, Sparkles } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { ChevronLeft, ChevronRight, Heart, Play, RefreshCw, Sparkles } from "lucide-react";
 import {
   getMusicArtist,
   getMusicSong,
@@ -43,6 +43,12 @@ export default function MusicMixes({
 }) {
   const [mixes, setMixes] = useState<SavedMusicMix[]>([]);
   const [playingName, setPlayingName] = useState<string | null>(null);
+  const rowRef = useRef<HTMLDivElement>(null);
+  const scrollBy = (dir: 1 | -1) => {
+    const el = rowRef.current;
+    if (!el) return;
+    el.scrollBy({ left: dir * Math.max(200, el.clientWidth * 0.8), behavior: "smooth" });
+  };
 
   /** 2 つのミックスを生成し直して保存する。 */
   const refreshMixes = useCallback(() => {
@@ -78,7 +84,27 @@ export default function MusicMixes({
   return (
     <div>
       <div className="flex items-center gap-2">
-        <h3 className="text-sm font-bold flex-1">ミックス</h3>
+        <h3 className="text-lg font-bold flex-1">ミックス</h3>
+        <span className="hidden md:inline-flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => scrollBy(-1)}
+            aria-label="ミックスを左へスクロール"
+            title="左へスクロール"
+            className="w-7 h-7 rounded-full border border-app inline-flex items-center justify-center hover:bg-tertiary"
+          >
+            <ChevronLeft size={16} />
+          </button>
+          <button
+            type="button"
+            onClick={() => scrollBy(1)}
+            aria-label="ミックスを右へスクロール"
+            title="右へスクロール"
+            className="w-7 h-7 rounded-full border border-app inline-flex items-center justify-center hover:bg-tertiary"
+          >
+            <ChevronRight size={16} />
+          </button>
+        </span>
         <button
           onClick={refreshMixes}
           className="btn !px-2 !py-1 text-xs"
@@ -87,7 +113,7 @@ export default function MusicMixes({
           <RefreshCw size={13} /> 作り直す
         </button>
       </div>
-      <div className="mt-2 space-y-2">
+      <div ref={rowRef} className="mt-2 flex gap-2 overflow-x-auto pb-1 scroll-smooth">
         {ordered.length === 0 && (
           <p className="text-xs text-muted py-2">ミックスを作っています…</p>
         )}
@@ -102,7 +128,7 @@ export default function MusicMixes({
           return (
             <div
               key={mix.name}
-              className="rounded-xl border border-app bg-primary px-3 py-2.5"
+              className="min-w-64 flex-1 shrink-0 rounded-xl border border-app bg-primary px-3 py-2.5"
             >
               <div className="flex items-center gap-2">
                 <span className="shrink-0 text-[var(--accent)]">

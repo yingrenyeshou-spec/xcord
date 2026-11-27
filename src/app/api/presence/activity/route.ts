@@ -4,6 +4,7 @@ import { authOptions } from "@/lib/auth";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 import { isRateLimited } from "@/lib/rateLimit";
 import { getUserActivities, sanitizeActivities, setUserActivities } from "@/lib/activityStore";
+import { pushActivityUpdate } from "@/lib/realtimeNotify";
 
 // Discord風アクティビティ表示 (A): メモリ保持の共有ストア。
 // server.js の presence:{online,status} には activity 欄がないため (server.js は
@@ -40,5 +41,9 @@ export async function POST(req: Request) {
   const items = sanitizeActivities((body as { activities?: unknown } | null)?.activities);
   if (items === null) return NextResponse.json({ error: "bad_activities" }, { status: 400 });
   setUserActivities(userId, items);
+  // 2026-11-23 RT-P1-1: メモリ保持だけでなくソケットでも即配信する。
+  // 受信側 (useActivity) は activity:update を購読して即時更新する。
+  // 失敗しても POST 自体は成功させる (push 側で握りつぶされる)。
+  pushActivityUpdate(userId, items);
   return NextResponse.json({ ok: true });
 }

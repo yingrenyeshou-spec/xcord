@@ -320,7 +320,7 @@ export default function Reversi() {
       <style>{REVERSI_FX}</style>
       <div className="text-center">
         <h2 className="text-2xl font-black tracking-tight">リバーシ</h2>
-        <p className="text-xs text-white/60 mt-0.5">挟んだ石をひっくり返して、多く取った方の勝ち</p>
+        <p className="text-xs text-white/75 mt-0.5">挟んだ石をひっくり返して、多く取った方の勝ち</p>
       </div>
 
       {/* モード切替 */}
@@ -365,7 +365,7 @@ export default function Reversi() {
                 }`}
               >
                 <span
-                  className={`shrink-0 rounded-md px-1.5 py-0.5 text-[11px] font-black ${
+                  className={`shrink-0 rounded-md px-1.5 py-0.5 text-xs font-black ${
                     level === info.id ? "bg-amber-300 text-amber-950" : "bg-white/15 text-white/80"
                   }`}
                 >
@@ -387,19 +387,19 @@ export default function Reversi() {
               {counts.black}
             </span>
           </span>
-          <span className="text-white/40 text-xs">|</span>
+          <span className="text-white/75 text-xs">|</span>
           <span className="flex items-center gap-1.5 text-base font-black">
             <DiscIcon player={WHITE} /> 白
             <span key={`w${counts.white}`} className="inline-block" style={{ animation: "rev-bump .35s ease" }}>
               {counts.white}
             </span>
           </span>
-          <span className="text-white/40 text-xs">|</span>
-          <span className="text-xs text-white/60">
+          <span className="text-white/75 text-xs">|</span>
+          <span className="text-xs text-white/75">
             第{Math.max(moveCount, 0)}手・残り{empties}マス
           </span>
-          <span className="text-white/40 text-xs">|</span>
-          <span className="text-xs text-white/60">
+          <span className="text-white/75 text-xs">|</span>
+          <span className="text-xs text-white/75">
             通算 黒{scores.black}勝・白{scores.white}勝・引き分け{scores.draws}
           </span>
         </div>
@@ -449,7 +449,7 @@ export default function Reversi() {
           className="mt-3 rounded-xl bg-amber-400/15 px-3 py-2 text-center text-sm font-bold text-amber-200 ring-1 ring-amber-300/40"
           style={{ animation: "rev-fade-up .3s ease both" }}
         >
-          <span className="mr-1.5 rounded-md bg-amber-400 px-1.5 py-0.5 text-[11px] font-black text-amber-950">パス</span>
+          <span className="mr-1.5 rounded-md bg-amber-400 px-1.5 py-0.5 text-xs font-black text-amber-950">パス</span>
           {passInfo}
         </div>
       )}
@@ -470,12 +470,12 @@ export default function Reversi() {
       <div className="relative mt-3 rounded-2xl bg-emerald-800 p-1.5 sm:p-2 shadow-inner">
         <div className="grid" style={{ gridTemplateColumns: "20px 1fr", gridTemplateRows: "20px 1fr" }}>
           <div />
-          <div className="grid grid-cols-8 text-center text-[11px] font-black leading-5 text-emerald-100/80">
+          <div className="grid grid-cols-8 text-center text-xs font-black leading-5 text-emerald-100/80">
             {COLS.map((c) => (
               <span key={c}>{c}</span>
             ))}
           </div>
-          <div className="grid items-center justify-items-center text-[11px] font-black text-emerald-100/80" style={{ gridTemplateRows: "repeat(8, minmax(0, 1fr))" }}>
+          <div className="grid items-center justify-items-center text-xs font-black text-emerald-100/80" style={{ gridTemplateRows: "repeat(8, minmax(0, 1fr))" }}>
             {[1, 2, 3, 4, 5, 6, 7, 8].map((n) => (
               <span key={n}>{n}</span>
             ))}
@@ -538,7 +538,7 @@ export default function Reversi() {
                           }`}
                         />
                         {isHovered && flipCount > 0 && (
-                          <span className="absolute -right-0.5 -top-0.5 z-10 rounded-full bg-amber-300 px-1.5 py-0.5 text-[10px] font-black leading-none text-amber-950 shadow">
+                          <span className="absolute -right-0.5 -top-0.5 z-10 rounded-full bg-amber-300 px-1.5 py-0.5 text-xs font-black leading-none text-amber-950 shadow">
                             ×{flipCount}
                           </span>
                         )}
@@ -567,7 +567,7 @@ export default function Reversi() {
               <span className="flex items-center gap-1.5">
                 <DiscIcon player={BLACK} size="w-5 h-5" /> 黒 {counts.black}
               </span>
-              <span className="text-white/50">—</span>
+              <span className="text-white/70">—</span>
               <span className="flex items-center gap-1.5">
                 <DiscIcon player={WHITE} size="w-5 h-5" /> 白 {counts.white}
               </span>
@@ -600,7 +600,7 @@ export default function Reversi() {
         ) : hintLabel ? (
           <span className="font-bold text-amber-300">💡 ヒント：{hintLabel}</span>
         ) : (
-          <span className="text-white/50">
+          <span className="text-white/70">
             {mode === "cpu"
               ? showHints
                 ? "置ける場所にドットが表示されます。ホバーすると何枚返るか見えます"

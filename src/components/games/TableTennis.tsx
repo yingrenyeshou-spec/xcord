@@ -927,7 +927,7 @@ export default function TableTennis({ resumeFromSave = false }: { resumeFromSave
   return (
     <div className="w-full max-w-2xl mx-auto rounded-3xl border border-white/10 bg-white/5 p-4 sm:p-5 text-white select-none">
       <h2 className="text-center text-2xl font-black tracking-tight">🏓 卓球</h2>
-      <p className="mt-1 text-center text-xs text-white/60">11点先取・デュースあり。マウス / タッチ / 矢印キー・WASD でラケットを動かす</p>
+      <p className="mt-1 text-center text-xs text-white/75">11点先取・デュースあり。マウス / タッチ / 矢印キー・WASD でラケットを動かす</p>
 
       {screen === "menu" && (
         <div className="mt-4">
@@ -966,12 +966,13 @@ export default function TableTennis({ resumeFromSave = false }: { resumeFromSave
                 key={d}
                 type="button"
                 onClick={() => startGame(d)}
+                aria-pressed={difficulty === d}
                 className={`rounded-2xl px-2 py-3 text-sm font-black ${
                   difficulty === d ? "game-btn-primary" : "bg-white/10 text-white/80 hover:bg-white/20"
                 }`}
               >
-                {difficultyLabel(d)}
-                <span className="mt-1 block text-[11px] font-bold opacity-70">{DIFFICULTY_DESC[d]}</span>
+                {difficulty === d ? "✓ " : ""}{difficultyLabel(d)}
+                <span className="mt-1 block text-xs font-bold opacity-90">{DIFFICULTY_DESC[d]}</span>
               </button>
             ))}
           </div>
@@ -981,7 +982,7 @@ export default function TableTennis({ resumeFromSave = false }: { resumeFromSave
             <p className="mt-1">・サーブは 2 点ごと、10-10 のデュースからは 1 点ごとに交代するよ。</p>
           </div>
           {stats.played > 0 && (
-            <p className="mt-3 text-center text-xs text-white/60 tabular-nums">
+            <p className="mt-3 text-center text-xs text-white/75 tabular-nums">
               通算 {stats.played} 戦 {stats.wins} 勝 {stats.losses} 敗 ・ ベスト得点 かんたん {stats.best.easy} / ふつう {stats.best.normal} / つよい {stats.best.hard}
             </p>
           )}
@@ -1011,7 +1012,7 @@ export default function TableTennis({ resumeFromSave = false }: { resumeFromSave
                     maxLength={6}
                     inputMode="text"
                     autoCapitalize="characters"
-                    className="min-w-0 flex-1 rounded-xl bg-black/30 px-3 py-2.5 text-sm font-black tracking-[0.3em] text-white placeholder:text-white/40 placeholder:tracking-normal"
+                    className="min-w-0 flex-1 rounded-xl bg-black/30 px-3 py-2.5 text-sm font-black tracking-[0.3em] text-white placeholder:text-white/75 placeholder:tracking-normal"
                     aria-label="参加コード"
                   />
                   <button
@@ -1023,7 +1024,7 @@ export default function TableTennis({ resumeFromSave = false }: { resumeFromSave
                     参加する
                   </button>
                 </div>
-                <p className="mt-2 text-[11px] leading-relaxed text-white/50">招待リンク（/games?tableTennis=コード）で開くと自動で参加するよ。対戦中は上から見た画面で、自分のラケットは常に下側に表示されるよ。</p>
+                <p className="mt-2 text-xs leading-relaxed text-white/70">招待リンク（/games?tableTennis=コード）で開くと自動で参加するよ。対戦中は上から見た画面で、自分のラケットは常に下側に表示されるよ。</p>
               </div>
             </div>
           )}
@@ -1034,7 +1035,7 @@ export default function TableTennis({ resumeFromSave = false }: { resumeFromSave
                 <p className="mt-3 rounded-2xl bg-red-500/20 px-3 py-2 text-center text-xs font-bold text-red-200">{onlineError}</p>
               )}
               <div className="mt-3 rounded-2xl bg-white/10 px-3 py-3 text-center">
-                <p className="text-[11px] text-white/60">参加コード</p>
+                <p className="text-xs text-white/75">参加コード</p>
                 <p className="mt-1 text-3xl font-black tracking-[0.4em] tabular-nums">{onlineCode}</p>
                 <div className="mt-3 flex justify-center gap-2">
                   <button type="button" onClick={() => void copyOnlineCode()} className="rounded-xl bg-white/10 px-3 py-2 text-xs font-black text-white/80 hover:bg-white/20">
@@ -1045,7 +1046,7 @@ export default function TableTennis({ resumeFromSave = false }: { resumeFromSave
                   </button>
                 </div>
                 {onlineCopied && <p className="mt-2 text-xs font-bold text-emerald-300">コピーしたよ！</p>}
-                <p className="mt-2 break-all text-[11px] text-white/50">{onlineCode ? tableTennisInviteLink(onlineCode) : ""}</p>
+                <p className="mt-2 break-all text-xs text-white/70">{onlineCode ? tableTennisInviteLink(onlineCode) : ""}</p>
               </div>
               <p className="mt-3 text-center text-sm font-bold text-white/80">
                 {onlinePeerName ? `相手：${onlinePeerName} さんが来たよ！まもなく始まるよ…` : "相手が参加するのを待っています…"}
@@ -1090,15 +1091,15 @@ export default function TableTennis({ resumeFromSave = false }: { resumeFromSave
         <div className="mt-4">
           <div className="grid grid-cols-3 gap-2 text-center">
             <div className="rounded-2xl bg-white/10 px-2 py-2">
-              <div className="text-[10px] text-white/60">あなた {onlineMyServe ? "🎾サーブ" : ""}</div>
+              <div className="text-xs text-white/75">あなた {onlineMyServe ? "🎾サーブ" : ""}</div>
               <div className="text-2xl font-black tabular-nums">{onlineMyScore}</div>
             </div>
             <div className="rounded-2xl bg-white/10 px-2 py-2">
-              <div className="text-[10px] text-white/60">相手 {onlinePeerName ? `（${onlinePeerName}）` : ""}</div>
+              <div className="text-xs text-white/75">相手 {onlinePeerName ? `（${onlinePeerName}）` : ""}</div>
               <div className="text-2xl font-black tabular-nums">{onlineOppScore}</div>
             </div>
             <div className="rounded-2xl bg-white/10 px-2 py-2">
-              <div className="text-[10px] text-white/60">状態</div>
+              <div className="text-xs text-white/75">状態</div>
               <div className="text-sm font-black leading-8">
                 {onlineStage === "lobby" ? "待機中" : onlineSnap?.phase === "countdown" ? "カウントダウン" : onlineSnap?.phase === "serve" ? "サーブ待ち" : onlineSnap?.phase === "rally" ? "ラリー中" : onlineSnap?.phase === "point" ? "ポイント" : "対戦中"}
               </div>
@@ -1137,7 +1138,7 @@ export default function TableTennis({ resumeFromSave = false }: { resumeFromSave
               🚪 部屋を出る
             </button>
           </div>
-          <p className="mt-2 text-center text-[11px] text-white/50">
+          <p className="mt-2 text-center text-xs text-white/70">
             マウス・タッチでラケットを動かす / 矢印キー・WASD でも動く / スペース：サーブ{onlinePredict ? "" : "（予測 OFF）"}
           </p>
         </div>
@@ -1147,16 +1148,16 @@ export default function TableTennis({ resumeFromSave = false }: { resumeFromSave
         <>
           <div className="mt-4 grid grid-cols-3 gap-2 text-center">
             <div className="rounded-2xl bg-white/10 px-2 py-2">
-              <div className="text-[10px] text-white/60">あなた {server === "player" ? "🎾サーブ" : ""}</div>
+              <div className="text-xs text-white/75">あなた {server === "player" ? "🎾サーブ" : ""}</div>
               <div className="text-2xl font-black tabular-nums">{score.player}</div>
             </div>
             <div className="rounded-2xl bg-white/10 px-2 py-2">
-              <div className="text-[10px] text-white/60">ラリー</div>
+              <div className="text-xs text-white/75">ラリー</div>
               <div className="text-2xl font-black tabular-nums">{rally}</div>
-              <div className="text-[10px] text-white/60">最大 {maxRally}</div>
+              <div className="text-xs text-white/75">最大 {maxRally}</div>
             </div>
             <div className="rounded-2xl bg-white/10 px-2 py-2">
-              <div className="text-[10px] text-white/60">CPU ({difficultyLabel(difficulty)}) {server === "cpu" ? "🎾サーブ" : ""}</div>
+              <div className="text-xs text-white/75">CPU ({difficultyLabel(difficulty)}) {server === "cpu" ? "🎾サーブ" : ""}</div>
               <div className="text-2xl font-black tabular-nums">{score.cpu}</div>
             </div>
           </div>
@@ -1226,12 +1227,13 @@ export default function TableTennis({ resumeFromSave = false }: { resumeFromSave
             <button
               type="button"
               onClick={() => setMuted((v) => !v)}
+              aria-pressed={muted}
               className="rounded-2xl bg-white/10 px-3 py-2.5 text-sm font-black text-white/80 hover:bg-white/20"
             >
               {muted ? "🔇 音なし" : "🔊 音あり"}
             </button>
           </div>
-          <p className="mt-2 text-center text-[11px] text-white/50">スペース: サーブのトス / P・Esc: ポーズ / ラケットはマウス・タッチ・矢印キー・WASD</p>
+          <p className="mt-2 text-center text-xs text-white/70">スペース: サーブのトス / P・Esc: ポーズ / ラケットはマウス・タッチ・矢印キー・WASD</p>
         </>
       )}
     </div>

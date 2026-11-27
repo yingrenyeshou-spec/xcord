@@ -174,7 +174,6 @@ export default function ServerSettingsInvitesTab({ serverId, isOwner }: { server
       <div className="rounded-xl border border-app bg-secondary/60 p-4 space-y-3">
         <div>
           <div className="text-sm font-semibold">追加の招待コード (期限・回数付き)</div>
-          <div className="mt-1 text-sm text-muted">恒久リンクとは別に、期限や利用回数を付けた招待コードを発行できます。期限切れ・上限到達のコードは自動で無効になります。</div>
         </div>
         {isOwner && (
           <div className="flex flex-wrap items-end gap-2">

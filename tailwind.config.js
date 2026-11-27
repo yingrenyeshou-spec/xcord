@@ -35,7 +35,7 @@ module.exports = {
         },
       },
       fontFamily: {
-        sans: ["Inter", "gg sans", "Whitney", "system-ui", "sans-serif"],
+        sans: ["var(--font-app)", "var(--font-jp)", "Noto Sans JP", "Hiragino Kaku Gothic ProN", "Hiragino Sans", "Yu Gothic", "system-ui", "sans-serif"], // F-04 (2026-11-26): next/font(--font-app/--font-jp)基軸の1系統に統一
       },
       boxShadow: {
         // Discord のフローティングパネルに近い立体感

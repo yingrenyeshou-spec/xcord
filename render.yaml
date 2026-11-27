@@ -66,6 +66,16 @@ services:
         value: "3600000"
       - key: B2_BACKUP_CLEANUP_MS
         value: "600000"
+      # WebRTC TURN サーバー（ボイスチャンネル＋DM通話で共通）。
+      # 学校など制限の強いネットワークでは STUN だけでは通話が繋がらないため、
+      # 値は Render Dashboard → Service → Environment で設定すること。
+      # 未設定の場合は従来通り STUN のみで動作する。
+      - key: NEXT_PUBLIC_TURN_URL
+        sync: false
+      - key: NEXT_PUBLIC_TURN_USERNAME
+        sync: false
+      - key: NEXT_PUBLIC_TURN_CREDENTIAL
+        sync: false
 
 databases:
   - name: socialhub-db

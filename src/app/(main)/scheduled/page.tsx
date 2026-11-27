@@ -128,7 +128,7 @@ export default function ScheduledPage() {
         <h1 className="font-bold text-lg">予約投稿</h1>
       </div>
       <div className="p-4 space-y-3 max-w-2xl">
-        <p className="text-sm text-muted">指定した時刻になると自動で投稿されます。予約は30日先まで{!scheduledError && `、${posts.length}件予約中です`}。「編集」から本文・日時・公開範囲を変更できます。</p>
+        <p className="text-sm text-muted">予約は30日先まで{!scheduledError && `、${posts.length}件予約中です`}</p>
         {scheduledError && (
           <div className="p-8 text-center text-muted animate-fade-in">
             <p>予約投稿を読み込めませんでした</p>
@@ -137,8 +137,7 @@ export default function ScheduledPage() {
         )}
         {!scheduledError && posts.length === 0 ? (
           <div className="text-center text-muted py-12">
-            予約中の投稿はありません。<br />
-            ホームの投稿欄にある時計アイコンから予約できます。
+            予約中の投稿はありません。
           </div>
         ) : (
           posts.map((p: any) => (

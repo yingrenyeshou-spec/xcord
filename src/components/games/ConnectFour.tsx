@@ -247,7 +247,7 @@ export default function ConnectFour() {
       {/* タイトル */}
       <div className="text-center mb-3">
         <h2 className="text-2xl font-black text-white tracking-tight">四目並べ</h2>
-        <p className="text-white/60 text-xs mt-1">列をタップしてコマを落とそう。4つ並べたら勝ち！</p>
+        <p className="text-white/75 text-xs mt-1">列をタップしてコマを落とそう。4つ並べたら勝ち！</p>
       </div>
 
       {/* モード切替 */}
@@ -274,25 +274,25 @@ export default function ConnectFour() {
       {mode === "cpu" && (
         <div className="mb-3">
           <CpuLevelPicker level={level} onChange={changeLevel} />
-          <p className="mt-1 text-center text-[11px] text-white/50">{LEVEL_DESC[level]}</p>
+          <p className="mt-1 text-center text-xs text-white/70">{LEVEL_DESC[level]}</p>
         </div>
       )}
 
       {/* スコア */}
       <div className="grid grid-cols-3 gap-2 mb-3 text-center">
         <div className={`bg-white/10 rounded-xl py-2 ${leading === "p1" ? "ring-2 ring-amber-300/70" : ""}`}>
-          <div className="text-[11px] text-white/60 font-bold flex items-center justify-center gap-1">
+          <div className="text-xs text-white/75 font-bold flex items-center justify-center gap-1">
             <span className="inline-block w-3 h-3 rounded-full bg-gradient-to-br from-yellow-300 to-amber-500" />
             {p1Label}
           </div>
           <div className="text-white font-black text-xl leading-tight">{score.p1}</div>
         </div>
         <div className="bg-white/10 rounded-xl py-2">
-          <div className="text-[11px] text-white/60 font-bold">引き分け</div>
+          <div className="text-xs text-white/75 font-bold">引き分け</div>
           <div className="text-white font-black text-xl leading-tight">{score.draws}</div>
         </div>
         <div className={`bg-white/10 rounded-xl py-2 ${leading === "p2" ? "ring-2 ring-amber-300/70" : ""}`}>
-          <div className="text-[11px] text-white/60 font-bold flex items-center justify-center gap-1">
+          <div className="text-xs text-white/75 font-bold flex items-center justify-center gap-1">
             <span className="inline-block w-3 h-3 rounded-full bg-gradient-to-br from-rose-400 to-red-600" />
             {p2Label}
           </div>
@@ -318,7 +318,7 @@ export default function ConnectFour() {
         )}
         {statusText}
         {cpuTurn && <ThinkingDots />}
-        <span className="text-sm font-bold text-white/50">手数 {moveCount}</span>
+        <span className="text-sm font-bold text-white/70">手数 {moveCount}</span>
       </div>
 
       {/* プレビュー (ホバー中の列の上に今の番のコマを表示) */}
@@ -394,7 +394,7 @@ export default function ConnectFour() {
         <div className="cf-card-in mt-3 rounded-3xl border border-emerald-300/30 bg-gradient-to-br from-indigo-500/25 to-violet-500/25 p-4 text-center">
           <div className="text-4xl leading-none">{winner ? "🏆" : "🤝"}</div>
           <div className="mt-2 text-xl font-black text-white">{resultText}</div>
-          <p className="mt-1 text-xs text-white/60">{resultSub}</p>
+          <p className="mt-1 text-xs text-white/75">{resultSub}</p>
           <button
             type="button"
             onClick={restart}
@@ -428,7 +428,7 @@ export default function ConnectFour() {
       </div>
 
       {gameOver && (
-        <p className="text-center text-white/50 text-xs mt-3">「もう一度」で新しい勝負が始まるよ</p>
+        <p className="text-center text-white/70 text-xs mt-3">「もう一度」で新しい勝負が始まるよ</p>
       )}
     </div>
   );

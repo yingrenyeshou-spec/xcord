@@ -5,8 +5,8 @@
 // 渡さないときはこのコンポーネント内で MvPlayer を持ち、連続再生 (playlist) 付きで開く。
 // /music トップへの差し込みは mv-page-insertion-2026-11-22.md の仕様書を参照
 // (page.tsx は音楽 P0 班が所有しているため、このファイル自体は page.tsx を触らない)。
-import { useMemo, useState } from "react";
-import { Clapperboard, Play } from "lucide-react";
+import { useMemo, useRef, useState } from "react";
+import { ChevronLeft, ChevronRight, Clapperboard, Play } from "lucide-react";
 import { getMvEntry, MV_ENTRIES } from "@/lib/mvLibrary";
 import { getMusicArtist, getMusicSong, type MusicSong } from "@/lib/musicLibrary";
 import { jacketStyle, CoverImage } from "@/components/SongCover";
@@ -48,6 +48,12 @@ export default function MvShelf({
   const list = songs ?? allMvSongs;
   // 内部 MvPlayer 用 (onOpenMv がないときだけ使う)。
   const [mvSong, setMvSong] = useState<MusicSong | null>(null);
+  const rowRef = useRef<HTMLDivElement>(null);
+  const scrollBy = (dir: 1 | -1) => {
+    const el = rowRef.current;
+    if (!el) return;
+    el.scrollBy({ left: dir * Math.max(200, el.clientWidth * 0.8), behavior: "smooth" });
+  };
 
   if (list.length === 0) return null;
 
@@ -60,15 +66,35 @@ export default function MvShelf({
     <div className="card p-3 mb-4">
       <div className="flex flex-wrap items-center gap-2 mb-2">
         <Clapperboard size={16} className="text-red-500" />
-        <h2 className="text-sm font-bold">{title}</h2>
+        <h2 className="text-lg font-bold">{title}</h2>
         <span className="text-xs text-muted">
           {subtitle ?? `MVがある曲 ${list.length}曲`}
         </span>
-        <button onClick={() => open(list[0])} className="btn !px-2 !py-1 ml-auto">
+        <span className="ml-auto hidden md:inline-flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => scrollBy(-1)}
+            aria-label="MVを左へスクロール"
+            title="左へスクロール"
+            className="w-7 h-7 rounded-full border border-app inline-flex items-center justify-center hover:bg-tertiary"
+          >
+            <ChevronLeft size={16} />
+          </button>
+          <button
+            type="button"
+            onClick={() => scrollBy(1)}
+            aria-label="MVを右へスクロール"
+            title="右へスクロール"
+            className="w-7 h-7 rounded-full border border-app inline-flex items-center justify-center hover:bg-tertiary"
+          >
+            <ChevronRight size={16} />
+          </button>
+        </span>
+        <button onClick={() => open(list[0])} className="btn !px-2 !py-1">
           <Play size={14} /> 最初から連続で観る
         </button>
       </div>
-      <div className="flex gap-2 overflow-x-auto pb-1">
+      <div ref={rowRef} className="flex gap-2 overflow-x-auto pb-1 scroll-smooth">
         {list.map((song) => {
           const entry = getMvEntry(song.id);
           const durationSec = entry?.durationSec ?? song.durationSec;

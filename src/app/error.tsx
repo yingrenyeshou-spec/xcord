@@ -47,9 +47,6 @@ export default function ErrorBoundary({
   return (
     <div style={{ maxWidth: 640, margin: "40px auto", padding: 16, color: "var(--text-primary)" }}>
       <h1 style={{ fontSize: 20, marginBottom: 12 }}>エラーが発生しました</h1>
-      <p style={{ opacity: 0.7, marginBottom: 12 }}>
-        下のボタンでエラー内容をコピーして、開発者に共有してください。
-      </p>
       <pre
         style={{
           whiteSpace: "pre-wrap",

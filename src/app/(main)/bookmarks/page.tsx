@@ -228,11 +228,6 @@ export default function BookmarksPage() {
             <div className="font-bold text-primary mb-1">
               {folder === "all" && !debouncedQ ? "まだブックマークがありません" : "この条件に一致するブックマークがありません"}
             </div>
-            <div className="text-sm">
-              {folder === "all" && !debouncedQ
-                ? "投稿の「共有」の隣にあるブックマークアイコンをタップして、後で読みたい投稿を保存しましょう。"
-                : "フォルダや検索条件を変えてお試しください。"}
-            </div>
           </div>
         )}
 

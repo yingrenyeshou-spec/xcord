@@ -5,10 +5,13 @@ import { Globe, Users, Star, EyeOff, ChevronDown } from "lucide-react";
 
 export type Visibility = "public" | "followers" | "close" | "self";
 
+// B-A13: 公開範囲の色は「公開＝緑／限定＝青／自分だけ＝灰」の3色に減らす。
+// 従来は全体公開と親しい友達がどちらも緑系で見分けがつかなかった。
+// フォロワーと親しい友達は同じ「限定」青で、区別はアイコン＋ラベルで行う。
 const OPTIONS: { key: Visibility; label: string; desc: string; icon: any; color: string }[] = [
   { key: "public",    label: "全員に公開",     desc: "誰でも見られます",                            icon: Globe,   color: "#3BA55D" },
   { key: "followers", label: "フォロワーのみ",  desc: "あなたのフォロワーだけが見られます",            icon: Users,   color: "#5865F2" },
-  { key: "close",     label: "親しい友達",     desc: "あなたが指定した親しい友達だけに公開",           icon: Star,    color: "#4CC38A" },
+  { key: "close",     label: "親しい友達",     desc: "あなたが指定した親しい友達だけに公開",           icon: Star,    color: "#5865F2" },
   { key: "self",      label: "自分だけ",       desc: "他の誰にも表示されません(メモ用途)",            icon: EyeOff,  color: "#949BA4" },
 ];
 

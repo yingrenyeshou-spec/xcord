@@ -385,9 +385,15 @@ export default function ArtistPage() {
               <div className="min-w-0">
                 <h1 className="text-2xl font-bold leading-tight">{artist.name}</h1>
                 <p className="text-sm text-white/85 mt-1">{artist.blurb}</p>
-                <p className="text-xs text-white/75 mt-1">
-                  {songs.length} 曲・原曲音源 {playable.length} 曲・リズム {rhythmCount} 曲
-                  {mvSongs.length > 0 && `・MV ${mvSongs.length} 曲`}
+                <p className="flex flex-wrap gap-1.5 mt-2">
+                  <span className="text-xs font-bold bg-black/25 rounded-full px-2 py-0.5">全 {songs.length} 曲</span>
+                  <span className="text-xs font-bold bg-black/25 rounded-full px-2 py-0.5">原曲音源 {playable.length} 曲</span>
+                  {rhythmCount > 0 && (
+                    <span className="text-xs font-bold bg-black/25 rounded-full px-2 py-0.5">リズム {rhythmCount} 曲</span>
+                  )}
+                  {mvSongs.length > 0 && (
+                    <span className="text-xs font-bold bg-black/25 rounded-full px-2 py-0.5">MV {mvSongs.length} 曲</span>
+                  )}
                 </p>
               </div>
             </div>
@@ -426,7 +432,6 @@ export default function ArtistPage() {
               className="input pl-9 w-64"
             />
           </div>
-          <span className="text-xs text-muted ml-auto">曲をタップすると詳細 (歌詞・MV・リズム・ベスト) が開きます</span>
         </div>
 
         {/* このアーティストの MV (ある曲だけ。横スクロールで連続再生できる)。 */}
@@ -448,7 +453,7 @@ export default function ArtistPage() {
           <div className="card p-3 mb-4">
             <div className="flex flex-wrap items-center gap-2 mb-2">
               <Music2 size={16} className="text-pink-500" />
-              <h2 className="text-sm font-bold">よく聴く曲トップ5</h2>
+              <h2 className="text-lg font-bold">よく聴く曲トップ5</h2>
               <button onClick={() => playSongs(topSongs)} className="btn !px-2 !py-1 ml-auto">
                 <Play size={14} /> すべて再生
               </button>
@@ -552,14 +557,13 @@ export default function ArtistPage() {
                       {isCurrent && <span className="ml-2 text-[10px] font-bold bg-black/60 text-white px-2 py-0.5 rounded-full">再生中</span>}
                     </div>
                     <div className="text-xs text-muted truncate">
-                      {song.album}・{song.year}・{song.key}・{song.bpm} BPM
+                      {song.album}
                     </div>
                     <div className="text-xs text-muted">
                       {formatDuration(song.durationSec)}
-                      {song.audioFile ? "・原曲" : song.artist === "illit" ? "・シンセ" : "・ダウンロード待ち"}
-                      {best && (
-                        <span className="ml-2 font-bold text-pink-500">
-                          ベスト {(best.acc * 100).toFixed(1)}% ({DIFF_JA[best.difficulty] ?? best.difficulty})
+                      {!song.audioFile && (
+                        <span className="text-[11px] opacity-70">
+                          {song.artist === "illit" ? "・シンセ" : "・ダウンロード待ち"}
                         </span>
                       )}
                     </div>
@@ -636,6 +640,7 @@ export default function ArtistPage() {
                     <div className="text-xs text-muted mt-2">
                       アルバム: {song.album}・{song.year}年・{song.key}・{song.bpm} BPM・
                       {formatDuration(song.durationSec)}
+                      {song.audioFile ? "・原曲" : song.artist === "illit" ? "・シンセ" : "・ダウンロード待ち"}
                       {best
                         ? `・リズムベスト ${(best.acc * 100).toFixed(1)}% (${DIFF_JA[best.difficulty] ?? best.difficulty})`
                         : rhythm
