@@ -13,7 +13,8 @@
     "lint": "next lint",
     "restore": "node scripts/restoreFromB2.js",
     "restore:strict": "XCORD_RESTORE_STRICT=true node scripts/restoreFromB2.js",
-    "snapshot:db": "node scripts/takeDbSnapshot.js"
+    "snapshot:db": "node scripts/takeDbSnapshot.js",
+    "prebuild": "node scripts/decodeFonts.cjs"
   },
   "dependencies": {
     "@prisma/client": "^5.19.1",
