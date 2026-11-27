@@ -130,8 +130,13 @@ function writeProgressCache(gameKey: string, data: unknown): void {
   writeCache(progressCacheKey(gameKey), JSON.stringify({ v: 1, data, updatedAt: Date.now() }));
 }
 
-/** サーバー優先で進捗を読む。失敗時は localStorage キャッシュを返す。無ければ null。 */
-export async function loadProgress(gameKey: GameKey | string): Promise<unknown | null> {
+/** サーバー優先で進捗を読む。失敗時は localStorage キャッシュを返す。無ければ null。
+ * allowCache: false のときは取得失敗時にキャッシュを読まず null を返す
+ * (別アカウントの古いキャッシュを誤って採用しないため。クリッカーのマウント時用)。 */
+export async function loadProgress(
+  gameKey: GameKey | string,
+  opts?: { allowCache?: boolean },
+): Promise<unknown | null> {
   const { ok, json } = await fetchJson(`/api/account/progress?game=${encodeURIComponent(gameKey)}`);
   if (ok && isRecord(json) && "data" in json) {
     writeProgressCache(gameKey, json.data ?? null);
@@ -142,6 +147,7 @@ export async function loadProgress(gameKey: GameKey | string): Promise<unknown |
     writeProgressCache(gameKey, json);
     return json;
   }
+  if (opts?.allowCache === false) return null;
   return readProgressCache(gameKey);
 }
 
@@ -277,12 +283,15 @@ export type MigrateResult = {
 
 /**
  * 初回ログイン時に一度だけ、localStorage の進捗・下書きをサーバーへ取り込む。
- * フラグ `accountSyncMigrated` で二重実行を防ぐ。サーバー側が「既存行あり」で
- * スキップを返した場合もフラグだけ立てて終わる。通信失敗時はフラグを立てず、
- * 次回ログイン時に再試行できるようにする。
+ * フラグはアカウントごとに分ける (userKey 付き。同一ブラウザで別アカウントが
+ * ログインしても、その人の取り込みがスキップされないようにする)。
+ * userKey 無しの呼び出しは従来の旗 `accountSyncMigrated` を使う。
+ * サーバー側が「既存行あり」でスキップを返した場合もフラグだけ立てて終わる。
+ * 通信失敗時はフラグを立てず、次回ログイン時に再試行できるようにする。
  */
-export async function migrateLocalToServer(): Promise<MigrateResult> {
-  if (readCache(ACCOUNT_SYNC_MIGRATED_FLAG) === "1") {
+export async function migrateLocalToServer(userKey?: string): Promise<MigrateResult> {
+  const flagKey = userKey ? `${ACCOUNT_SYNC_MIGRATED_FLAG}:${userKey}` : ACCOUNT_SYNC_MIGRATED_FLAG;
+  if (readCache(flagKey) === "1") {
     return { ok: true, skipped: true, alreadyMigrated: true, migratedGames: [], draftIncluded: false, reason: "already-migrated" };
   }
   const progress = collectLocalProgress();
@@ -294,7 +303,7 @@ export async function migrateLocalToServer(): Promise<MigrateResult> {
   });
   if (!ok && status === 409) {
     // 409 = サーバー側に既存行あり (スキップ): フラグを立てて終わる。
-    writeCache(ACCOUNT_SYNC_MIGRATED_FLAG, "1");
+    writeCache(flagKey, "1");
     return {
       ok: true,
       skipped: true,
@@ -309,7 +318,7 @@ export async function migrateLocalToServer(): Promise<MigrateResult> {
     return { ok: false, skipped: false, alreadyMigrated: false, migratedGames: [], draftIncluded: false, reason: status === 0 ? "network-error" : `http-${status}` };
   }
   const skippedByServer = isRecord(json) && json.skipped === true;
-  writeCache(ACCOUNT_SYNC_MIGRATED_FLAG, "1");
+  writeCache(flagKey, "1");
   return {
     ok: true,
     skipped: skippedByServer,

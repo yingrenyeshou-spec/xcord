@@ -18,13 +18,28 @@
 // - 演出は控えめに: 全画面フラッシュなし・紙吹雪は転生/覚醒のみ・演出トグル (しっかり/控えめ)
 // - パフォーマンス: 生産は 100ms ごとに溜めて 500ms ごとに反映、ショップの行は memo 化、
 //   行の買い物の可否は 500ms 間引きした表示用コイン (shopSnap) で判定する
-// サーバー通信は一切なし。localStorage のみ。
+// 進捗は localStorage が正本で、ログイン時はアカウント同期でサーバーにも保存する
+// (src/lib/accountSync.ts の saveProgress/loadProgress。競合は lastSeen が新しい方を勝ち)。
+// オフライン時は localStorage に留め、復帰時に送る。
 // 累計獲得は gameStats の updateScoreRecord("clicker:total") にも同期し、
 // 既存の実績「小金持ち」「成金」を解除できるようにしている。
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useSession } from "next-auth/react";
 import TopBannerCenter from "@/components/TopBannerCenter";
 import FullscreenCallBar from "@/components/FullscreenCallBar";
 import { updateScoreRecord, resetClickerRecord } from "@/lib/gameStats";
+import { flushPendingSaves, loadProgress, saveProgress } from "@/lib/accountSync";
+import {
+  CLICKER_SERVER_SAVE_MS,
+  SAVE_VERSION,
+  emptySave,
+  hasValidClickerSave,
+  loadClickerSave,
+  pickClickerSave,
+  saveClickerSave,
+  type ClickerStyle,
+  type Save,
+} from "@/lib/clickerSave";
 import { TIER_ICONS, tierForGame, type TierId } from "@/lib/rankTiers";
 import {
   ASCENSION_BONUS_PER_COUNT,
@@ -94,8 +109,6 @@ import {
 } from "@/lib/clickerSecrets";
 import { BarChart3, ChevronDown, ChevronRight, Coins, Crown, FlaskConical, Flame, Gem, Gift, Lock, Maximize, Medal, Minimize, MousePointerClick, RotateCcw, Sparkles, Sprout, Star, Target, Timer, TrendingUp, Trophy, Wrench, type LucideIcon } from "lucide-react";
 
-const SAVE_KEY = "xcord.clicker.save";
-const SAVE_VERSION = 6;
 /** 効果音の ON/OFF の保存キー。ゲームのセーブとは別キー。 */
 const SOUND_KEY = "xcord.clicker.sound";
 /** 演出設定 (しっかり/控えめ) の保存キー。ゲームのセーブとは別キー。 */
@@ -225,290 +238,12 @@ const REBIRTH_BOOST_MULT = 2;
 const PRESTIGE_BOOST_SECONDS = 180;
 const ASCENSION_BOOST_SECONDS = 300;
 
-/** プレイスタイル (型)。長所を伸ばし、短所も伸ばす。転生時のみ切り替え可。 */
-type ClickerStyle = "click" | "idle" | "event" | "balanced";
 const CLICKER_STYLES: Record<ClickerStyle, { name: string; desc: string; click: number; prod: number; golden: number }> = {
   balanced: { name: "バランス型", desc: "クリック・生産・金のボーナスなし", click: 1, prod: 1, golden: 1 },
   click: { name: "連打型", desc: "クリック ×2・生産 ×0.8", click: 2, prod: 0.8, golden: 1 },
   idle: { name: "放置型", desc: "生産 ×2・クリック ×0.8", click: 0.8, prod: 2, golden: 1 },
   event: { name: "イベント型", desc: "金のボーナス ×2・クリック/生産 ×0.9", click: 0.9, prod: 0.9, golden: 2 },
 };
-
-type Save = {
-  v: number;
-  coins: number;
-  totalClicks: number;
-  /** 累計獲得 (転生しても残る) */
-  totalEarned: number;
-  /** 今回の転生での累計獲得 (転生・覚醒ポイント計算用・転生でリセット) */
-  totalEarnedRun: number;
-  gens: Record<string, number>;
-  /** 施設レベル (v4): 施設ごとの Lv. (0〜10)。転生・覚醒でリセットされる。 */
-  genLevels: Record<string, number>;
-  /** 選んでいるコインスキンの id (v4)。見た目のみ。 */
-  coinSkin: string;
-  /** プレイスタイル (v5 追加・転生時のみ変更可)。 */
-  style: ClickerStyle;
-  /** 研究ツリーの取得状況 (v5・1 = 取得済み)。永続で、転生・覚醒でも消えない。 */
-  research: Record<string, number>;
-  clickUps: Record<string, number>;
-  /** 施設専用強化 (0/1) */
-  genUps: Record<string, number>;
-  /** 相乗強化 (0/1) */
-  synergyUps: Record<string, number>;
-  /** 全体強化 (0/1) */
-  globalUps: Record<string, number>;
-  /** 転生ショップのレベル */
-  prestigeShop: Record<string, number>;
-  /** 達成済みマイルストーン id */
-  milestones: string[];
-  /** 達成済み挑戦 id */
-  challenges: string[];
-  prestiges: number;
-  prestigePoints: number;
-  ascensions: number;
-  ascensionPoints: number;
-  /** 超越ティア (0 = 第一の世界。次のレベルへ進むと +1)。 */
-  tier: number;
-  /** 覚醒ショップのレベル */
-  ascensionShop: Record<string, number>;
-  /** デイリーボーナス: 最後に受け取った日 (toDateString) */
-  lastDaily: string;
-  dailyStreak: number;
-  goldenClicked: number;
-  frenzies: number;
-  clickStorms: number;
-  buildingFrenzies: number;
-  crits: number;
-  bestCombo: number;
-  bestPerSecond: number;
-  bestClickPower: number;
-  /** 達成済みクエスト id (v6・順番に1つずつ進む。転生・覚醒でも引き継がれる) */
-  quests: string[];
-  /** 庭園の区画 (v6・null = 空き。転生・覚醒でリセットされる) */
-  gardenPlots: ({ seed: string; plantedAt: number } | null)[];
-  /** 力の種の永続生産ボーナス (v6・最大 +50%。転生・覚醒でも引き継がれる) */
-  gardenProdBonus: number;
-  /** 新しい金のボーナスの獲得回数 (v6) */
-  jackpots: number;
-  goldRushes: number;
-  luckyCoins: number;
-  /** メガラッキー・コンボブーストの獲得回数 (v6) */
-  megaLuckies: number;
-  comboBoosts: number;
-  /** スキル型ゴールデンのジャスト回数 (v5 追加)。 */
-  perfectGoldens: number;
-  /** 勝負の戦績 (v5 追加・転生・覚醒でも引き継がれる)。 */
-  wagersPlayed: number;
-  wagersWon: number;
-  playSeconds: number;
-  lastSeen: number;
-};
-
-function emptySave(): Save {
-  return {
-    v: SAVE_VERSION,
-    coins: 0,
-    totalClicks: 0,
-    totalEarned: 0,
-    totalEarnedRun: 0,
-    gens: {},
-    genLevels: {},
-    coinSkin: "gold",
-    style: "balanced",
-    research: {},
-    clickUps: {},
-    genUps: {},
-    synergyUps: {},
-    globalUps: {},
-    prestigeShop: {},
-    milestones: [],
-    challenges: [],
-    prestiges: 0,
-    prestigePoints: 0,
-    ascensions: 0,
-    ascensionPoints: 0,
-    tier: 0,
-    ascensionShop: {},
-    lastDaily: "",
-    dailyStreak: 0,
-    goldenClicked: 0,
-    frenzies: 0,
-    clickStorms: 0,
-    buildingFrenzies: 0,
-    crits: 0,
-    bestCombo: 0,
-    bestPerSecond: 0,
-    bestClickPower: 0,
-    quests: [],
-    gardenPlots: Array(GARDEN_PLOTS).fill(null),
-    gardenProdBonus: 0,
-    jackpots: 0,
-    goldRushes: 0,
-    luckyCoins: 0,
-    megaLuckies: 0,
-    comboBoosts: 0,
-    perfectGoldens: 0,
-    wagersPlayed: 0,
-    wagersWon: 0,
-    playSeconds: 0,
-    lastSeen: Date.now(),
-  };
-}
-
-function num(v: unknown, fallback = 0): number {
-  return typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : fallback;
-}
-
-/** 破損・改ざんされたセーブでも落ちないよう 1 項目ずつ検証して復元する。
- * v6 リニューアル: バージョンが v6 でないセーブ (v5 以前) は破棄して最初から始める。
- * 旧記録はローカルの gameStats のクリッカー累計も一緒に消す (サーバー DB は触らない)。 */
-function load(): Save {
-  const base = emptySave();
-  if (typeof window === "undefined") return base;
-  try {
-    const raw = window.localStorage.getItem(SAVE_KEY);
-    if (!raw) return base;
-    const p = JSON.parse(raw) as Partial<Save>;
-    if (!p || typeof p !== "object") return base;
-    // v6 でないセーブは読まない。リニューアル前の記録はすべて消して最初から。
-    if (p.v !== SAVE_VERSION) {
-      resetClickerRecord();
-      return base;
-    }
-    if (p.genLevels && typeof p.genLevels === "object") {
-      for (const g of GENERATORS) {
-        const n = (p.genLevels as Record<string, unknown>)[g.id];
-        if (typeof n === "number" && Number.isFinite(n) && n > 0) base.genLevels[g.id] = Math.min(GEN_LEVEL_MAX, Math.floor(n));
-      }
-    }
-    base.coinSkin =
-      typeof p.coinSkin === "string" && COIN_SKINS.some((s) => s.id === p.coinSkin) ? p.coinSkin : "gold";
-    base.style =
-      p.style === "click" || p.style === "idle" || p.style === "event" || p.style === "balanced" ? p.style : "balanced";
-    if (p.research && typeof p.research === "object") {
-      for (const r of RESEARCH) {
-        if ((p.research as Record<string, unknown>)[r.id] === 1) base.research[r.id] = 1;
-      }
-    }
-    // P0-1: 終盤施設の価格は 1.2e31〜5e37 のため、クランプは formatNumber の表示上限 1e42 にする。
-    base.coins = Math.min(num(p.coins), 1e42);
-    base.totalClicks = Math.floor(num(p.totalClicks));
-    base.totalEarned = num(p.totalEarned);
-    // v1 セーブには無い項目: 今までの累計獲得をそのまま引き継ぎ、
-    // 長く遊んでいた人でもすぐ転生できるようにする。
-    base.totalEarnedRun = num(p.totalEarnedRun, base.totalEarned);
-    base.prestiges = Math.floor(num(p.prestiges));
-    // 旧デフォルト「連打型」は選んだものではない（型は転生時にしか選べない）ため、
-    // 転生したことがないセーブの「連打型」は初期値としてバランス型へ移行する。
-    if (base.style === "click" && base.prestiges === 0) base.style = "balanced";
-    base.prestigePoints = Math.floor(num(p.prestigePoints));
-    base.ascensions = Math.floor(num(p.ascensions));
-    base.ascensionPoints = Math.floor(num(p.ascensionPoints));
-    // 旧セーブ (ティアなし) は 0 = 第一の世界として読む。SAVE_VERSION は上げない。
-    base.tier = Math.min(TRANSCEND_MAX_TIER, Math.floor(num(p.tier)));
-    base.goldenClicked = Math.floor(num(p.goldenClicked));
-    base.frenzies = Math.floor(num(p.frenzies));
-    base.clickStorms = Math.floor(num(p.clickStorms));
-    base.buildingFrenzies = Math.floor(num(p.buildingFrenzies));
-    base.crits = Math.floor(num(p.crits));
-    base.bestCombo = Math.floor(num(p.bestCombo));
-    base.bestPerSecond = num(p.bestPerSecond);
-    base.bestClickPower = num(p.bestClickPower);
-    base.playSeconds = Math.min(num(p.playSeconds), 1e9);
-    base.lastSeen = num(p.lastSeen, Date.now());
-    base.lastDaily = typeof p.lastDaily === "string" ? p.lastDaily : "";
-    base.dailyStreak = Math.floor(num(p.dailyStreak));
-    if (p.gens && typeof p.gens === "object") {
-      for (const g of GENERATORS) {
-        const n = (p.gens as Record<string, unknown>)[g.id];
-        if (typeof n === "number" && Number.isFinite(n) && n > 0) base.gens[g.id] = Math.min(1_000_000, Math.floor(n));
-      }
-    }
-    if (p.clickUps && typeof p.clickUps === "object") {
-      for (const u of CLICK_UPGRADES) {
-        const n = (p.clickUps as Record<string, unknown>)[u.id];
-        if (typeof n === "number" && Number.isFinite(n) && n > 0) base.clickUps[u.id] = Math.min(1_000, Math.floor(n));
-      }
-    }
-    if (p.genUps && typeof p.genUps === "object") {
-      for (const u of FACILITY_UPGRADES) {
-        if ((p.genUps as Record<string, unknown>)[u.id] === 1) base.genUps[u.id] = 1;
-      }
-    }
-    if (p.synergyUps && typeof p.synergyUps === "object") {
-      for (const u of SYNERGY_UPGRADES) {
-        if ((p.synergyUps as Record<string, unknown>)[u.id] === 1) base.synergyUps[u.id] = 1;
-      }
-    }
-    if (p.globalUps && typeof p.globalUps === "object") {
-      for (const u of GLOBAL_UPGRADES) {
-        if ((p.globalUps as Record<string, unknown>)[u.id] === 1) base.globalUps[u.id] = 1;
-      }
-    }
-    if (p.prestigeShop && typeof p.prestigeShop === "object") {
-      for (const item of PRESTIGE_SHOP) {
-        const n = (p.prestigeShop as Record<string, unknown>)[item.id];
-        if (typeof n === "number" && Number.isFinite(n) && n > 0) {
-          base.prestigeShop[item.id] = Math.min(item.maxLevel, Math.floor(n));
-        }
-      }
-    }
-    if (p.ascensionShop && typeof p.ascensionShop === "object") {
-      for (const item of ASCENSION_SHOP) {
-        const n = (p.ascensionShop as Record<string, unknown>)[item.id];
-        if (typeof n === "number" && Number.isFinite(n) && n > 0) {
-          base.ascensionShop[item.id] = Math.min(item.maxLevel, Math.floor(n));
-        }
-      }
-    }
-    if (Array.isArray(p.milestones)) {
-      const valid = new Set(MILESTONES.map((m) => m.id));
-      base.milestones = p.milestones.filter((id): id is string => typeof id === "string" && valid.has(id));
-    }
-    if (Array.isArray(p.challenges)) {
-      const valid = new Set(CHALLENGES.map((c) => c.id));
-      base.challenges = p.challenges.filter((id): id is string => typeof id === "string" && valid.has(id));
-    }
-    if (Array.isArray(p.quests)) {
-      const valid = new Set(QUESTS.map((q) => q.id));
-      base.quests = p.quests.filter((id): id is string => typeof id === "string" && valid.has(id));
-    }
-    if (Array.isArray(p.gardenPlots)) {
-      const validSeeds = new Set(GARDEN_SEEDS.map((s) => s.id));
-      base.gardenPlots = Array.from({ length: GARDEN_PLOTS }, (_, i) => {
-        const pl = p.gardenPlots![i];
-        if (!pl || typeof pl !== "object") return null;
-        const seed = (pl as { seed?: unknown }).seed;
-        const plantedAt = (pl as { plantedAt?: unknown }).plantedAt;
-        if (typeof seed !== "string" || !validSeeds.has(seed)) return null;
-        if (typeof plantedAt !== "number" || !Number.isFinite(plantedAt) || plantedAt < 0) return null;
-        return { seed, plantedAt };
-      });
-    }
-    base.gardenProdBonus = Math.min(num(p.gardenProdBonus), GARDEN_PROD_CAP);
-    base.jackpots = Math.floor(num(p.jackpots));
-    base.goldRushes = Math.floor(num(p.goldRushes));
-    base.luckyCoins = Math.floor(num(p.luckyCoins));
-    base.megaLuckies = Math.floor(num(p.megaLuckies));
-    base.comboBoosts = Math.floor(num(p.comboBoosts));
-    base.perfectGoldens = Math.floor(num(p.perfectGoldens));
-    base.wagersPlayed = Math.floor(num(p.wagersPlayed));
-    base.wagersWon = Math.floor(num(p.wagersWon));
-    return base;
-  } catch {
-    return base;
-  }
-}
-
-function save(s: Save) {
-  if (typeof window === "undefined") return;
-  try {
-    window.localStorage.setItem(SAVE_KEY, JSON.stringify({ ...s, v: SAVE_VERSION, lastSeen: Date.now() }));
-  } catch {
-    /* 保存できなくても遊べる */
-  }
-}
 
 function cost(base: number, growth: number, owned: number, count: number): number {
   if (count <= 0) return Infinity;
@@ -1366,6 +1101,8 @@ function MyClickerRank({ totalEarned }: { totalEarned: number }) {
 export default function ClickerGame() {
   const [state, setState] = useState<Save>(emptySave);
   const [loaded, setLoaded] = useState(false);
+  /** アカウント同期用のセッション状態 (未ログイン時はサーバーへ送らない)。 */
+  const { status: sessionStatus } = useSession();
   const [buyAmount, setBuyAmount] = useState<1 | 10 | 100>(1);
   const [tab, setTab] = useState<Tab>("play");
   /** 転生時に切り替えるプレイスタイルの予約 (null = 変更なし)。 */
@@ -1421,6 +1158,12 @@ export default function ClickerGame() {
   const effectsRef = useRef<"full" | "calm">("full");
   const popId = useRef(0);
   const stateRef = useRef<Save>(state);
+  /** マウント時のサーバー読み込みが済んだか (済むまでサーバーへ送らない)。 */
+  const serverSyncedRef = useRef(false);
+  /** マウント時の読み込みを 1 回だけ走らせるためのガード。 */
+  const mountDoneRef = useRef(false);
+  /** 最後にサーバーへ送った時刻 (30秒スロットル用)。 */
+  const lastServerSaveRef = useRef(0);
   const comboRef = useRef(0);
   const lastClickRef = useRef(0);
   const clickTimesRef = useRef<number[]>([]);
@@ -1581,40 +1324,62 @@ export default function ClickerGame() {
   }, []);
 
   // 読み込み + オフライン収入 + デイリーボーナスの確認
+  // アカウント同期: マウント時にサーバー側の進捗も読み、lastSeen が新しい方を採用する
+  // (同値・古い・不正な場合はローカル維持)。セッション確定 (loading 終了) を待ってから
+  // 1 回だけ走らせる。読み込みが終わるまで loaded にならないため、保存との競合は起きない。
   useEffect(() => {
-    const s = load();
-    const m = computeMults(s);
-    const rate = computePerSecond(s, m.prodMult, null);
-    const elapsed = Math.max(0, (Date.now() - s.lastSeen) / 1000);
-    if (elapsed > 60 && rate > 0) {
-      const capped = Math.min(elapsed, m.offlineCapHours * 3600);
-      const gained = rate * capped;
-      s.coins += gained;
-      s.totalEarned += gained;
-      s.totalEarnedRun += gained;
-      // 復帰時の「おかえり」表示 (カードで分かりやすく)。4 時間以上ぶりならおかえりブースト付き。
-      const boosted = elapsed >= RETURN_BOOST_HOURS * 3600;
-      setWelcomeBack({ gained, minutes: Math.floor(capped / 60), boosted });
-      if (boosted) applyBoost(RETURN_BOOST_MULT, RETURN_BOOST_SECONDS, "おかえりブースト");
-      // オフライン収入はトーストで知らせる (バナーはコインの位置を動かしてしまうため)。
-      // ただしオフライン分で目標が達成される場合は、そちらのトーストを優先する。
-      const hitMilestone = MILESTONES.some(
-        (mi) => s.totalEarned - gained < mi.target && s.totalEarned >= mi.target && !s.milestones.includes(mi.id),
-      );
-      if (!hitMilestone) {
-        setToast({
-          id: Date.now(),
-          text: `🌙 おかえり！ オフライン収入 +${formatNumber(gained)} コイン（${Math.floor(capped / 60)}分ぶん）`,
-        });
+    if (mountDoneRef.current) return;
+    if (sessionStatus === "loading") return;
+    mountDoneRef.current = true;
+    let alive = true;
+    (async () => {
+      let s = loadClickerSave();
+      if (sessionStatus === "authenticated") {
+        const serverData = await loadProgress("clicker", { allowCache: false });
+        const serverSave = pickClickerSave(s, serverData, hasValidClickerSave());
+        if (serverSave) {
+          s = serverSave;
+          saveClickerSave(s);
+        }
+        serverSyncedRef.current = true;
       }
-    }
-    if (s.lastDaily !== new Date().toDateString()) setDailyAvailable(true);
-    setState(s);
-    setShopSnap({ coins: s.coins, totalEarned: s.totalEarned });
-    setLoaded(true);
-    nextGoldenAtRef.current = Date.now() + (60 + Math.random() * 60) * 1000;
+      if (!alive) return;
+      const m = computeMults(s);
+      const rate = computePerSecond(s, m.prodMult, null);
+      const elapsed = Math.max(0, (Date.now() - s.lastSeen) / 1000);
+      if (elapsed > 60 && rate > 0) {
+        const capped = Math.min(elapsed, m.offlineCapHours * 3600);
+        const gained = rate * capped;
+        s.coins += gained;
+        s.totalEarned += gained;
+        s.totalEarnedRun += gained;
+        // 復帰時の「おかえり」表示 (カードで分かりやすく)。4 時間以上ぶりならおかえりブースト付き。
+        const boosted = elapsed >= RETURN_BOOST_HOURS * 3600;
+        setWelcomeBack({ gained, minutes: Math.floor(capped / 60), boosted });
+        if (boosted) applyBoost(RETURN_BOOST_MULT, RETURN_BOOST_SECONDS, "おかえりブースト");
+        // オフライン収入はトーストで知らせる (バナーはコインの位置を動かしてしまうため)。
+        // ただしオフライン分で目標が達成される場合は、そちらのトーストを優先する。
+        const hitMilestone = MILESTONES.some(
+          (mi) => s.totalEarned - gained < mi.target && s.totalEarned >= mi.target && !s.milestones.includes(mi.id),
+        );
+        if (!hitMilestone) {
+          setToast({
+            id: Date.now(),
+            text: `🌙 おかえり！ オフライン収入 +${formatNumber(gained)} コイン（${Math.floor(capped / 60)}分ぶん）`,
+          });
+        }
+      }
+      if (s.lastDaily !== new Date().toDateString()) setDailyAvailable(true);
+      setState(s);
+      setShopSnap({ coins: s.coins, totalEarned: s.totalEarned });
+      setLoaded(true);
+      nextGoldenAtRef.current = Date.now() + (60 + Math.random() * 60) * 1000;
+    })();
+    return () => {
+      alive = false;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [sessionStatus]);
 
   /** 溜めた生産を state に反映し、ショップ表示用スナップショットも更新する (500ms ごと)。 */
   const flushPending = useCallback(() => {
@@ -1633,32 +1398,53 @@ export default function ClickerGame() {
     setShopSnap({ coins: cur.coins + p.coins, totalEarned: cur.totalEarned + p.earned });
   }, []);
 
-  /** 未反映の生産も含めて今すぐ保存する (離脱時用)。 */
-  const saveNow = useCallback(() => {
-    const s = stateRef.current;
-    const p = pendingRef.current;
-    save({
-      ...s,
-      coins: s.coins + p.coins,
-      totalEarned: s.totalEarned + p.earned,
-      totalEarnedRun: s.totalEarnedRun + p.earnedRun,
-      playSeconds: s.playSeconds + p.playSeconds,
-      bestPerSecond: Math.max(s.bestPerSecond, p.bestPerSecond),
-    });
-  }, []);
+  /** サーバーへ進捗を送る。30秒スロットル (PUT の制限 10回/分に余裕を持たせる)。
+   * force のとき (離脱時・リセット時) はスロットルを無視し、デバウンス中の保存も即送る。
+   * 未ログイン時・マウント時の読み込みが済んでいない間は送らない。 */
+  const pushClickerProgress = useCallback(
+    (snap: Save, force = false) => {
+      if (sessionStatus !== "authenticated" || !serverSyncedRef.current) return;
+      const nowMs = Date.now();
+      if (!force && nowMs - lastServerSaveRef.current < CLICKER_SERVER_SAVE_MS) return;
+      lastServerSaveRef.current = nowMs;
+      saveProgress("clicker", { ...snap, v: SAVE_VERSION, lastSeen: nowMs });
+      if (force) flushPendingSaves();
+    },
+    [sessionStatus],
+  );
 
-  // セーブ (操作のたびに書き込むと重いので 1 秒間隔 + 離脱時)
+  /** 未反映の生産も含めて今すぐ保存する (離脱時用)。 */
+  const saveNow = useCallback(
+    (forceServer = false) => {
+      const s = stateRef.current;
+      const p = pendingRef.current;
+      const snap: Save = {
+        ...s,
+        coins: s.coins + p.coins,
+        totalEarned: s.totalEarned + p.earned,
+        totalEarnedRun: s.totalEarnedRun + p.earnedRun,
+        playSeconds: s.playSeconds + p.playSeconds,
+        bestPerSecond: Math.max(s.bestPerSecond, p.bestPerSecond),
+      };
+      saveClickerSave(snap);
+      pushClickerProgress(snap, forceServer);
+    },
+    [pushClickerProgress],
+  );
+
+  // セーブ (操作のたびに書き込むと重いので 1 秒間隔 + 離脱時)。
+  // ローカルは 1 秒ごと、サーバーは 30 秒スロットル付き。離脱時は強制的にサーバーへも送る。
   useEffect(() => {
     if (!loaded) return;
     const t = setInterval(() => saveNow(), 1000);
-    const onHide = () => saveNow();
+    const onHide = () => saveNow(true);
     window.addEventListener("beforeunload", onHide);
     document.addEventListener("visibilitychange", onHide);
     return () => {
       clearInterval(t);
       window.removeEventListener("beforeunload", onHide);
       document.removeEventListener("visibilitychange", onHide);
-      saveNow();
+      saveNow(true);
     };
   }, [loaded, saveNow]);
 
@@ -2559,7 +2345,9 @@ export default function ClickerGame() {
     const fresh = emptySave();
     setState(fresh);
     setShopSnap({ coins: 0, totalEarned: 0 });
-    save(fresh);
+    saveClickerSave(fresh);
+    // リセットした空セーブをサーバーへも送る (送らないと別端末で古い進捗が復活する)。
+    pushClickerProgress(fresh, true);
     // 戦績・実績の累計 (clicker:total / clicker_1k / clicker_1m) も消す。
     resetClickerRecord();
     setDailyAvailable(true);
