@@ -2,7 +2,7 @@ import { z } from "zod";
 import { isAllowedPostImageUrl } from "./imagekitUrl";
 import { SUPER_PREFIX } from "./superReaction";
 
-export const forbiddenControlChars = /^[^\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]*$/u;
+export const forbiddenControlChars = /^[^\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u0080-\u009F\u202A-\u202E\u2066-\u2069]*$/u;
 export const safeText = (max: number) =>
   z.string().trim().min(1).max(max).regex(forbiddenControlChars, "制御文字は使用できません");
 
@@ -64,7 +64,7 @@ export const attachmentMetaSchema = z
       width: z.number().int().positive().optional().nullable(),
       height: z.number().int().positive().optional().nullable(),
       posterUrl: imageUrlSchema.optional().nullable(),
-      alt: z.string().max(200).optional().nullable(),
+      alt: z.string().max(200).regex(forbiddenControlChars).optional().nullable(),
     })
   )
   .max(4)

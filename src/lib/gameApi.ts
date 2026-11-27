@@ -227,7 +227,9 @@ export async function cancelEmptyLobby(game: LoadedGame): Promise<LoadedGame> {
 }
 
 // 提出テキストの制御文字チェック (server.js の GAME_TEXT_RE と同じ)。
-const GAME_TEXT_RE = /^[^\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]*$/u;
+// 2026-11-27 連続スイープ #3: C1 (\u0080-\u009F)・双方向オーバーライド
+// (\u202A-\u202E)・双方向アイソレート (\u2066-\u2069) も弾く。
+const GAME_TEXT_RE = /^[^\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u0080-\u009F\u202A-\u202E\u2066-\u2069]*$/u;
 
 /**
  * 描画 PNG の URL 検証 (imageUrl と Animation の各フレームで共通)。
@@ -292,7 +294,7 @@ export async function applyGameStart(tx: any, gameId: string, order: any[], plan
 }
 
 /** REST 経由の提出 (お題・推測文・絵)。server.js の submitGameText /
- * submit-drawing と同じ検証・upsert をする。ソケットが死んでいても
+ * submit-drawing と同じ検証・create-only 提出をする。ソケットが死んでいても
  * 提出できるようにするための REST 版。エラー文字列はソケットと同じ語彙。
  * Animation の描画提出は opts.frames (3 件) を受け取り、GameStep.text に
  * フレーム JSON を保存する (imageUrl には frames[0] を入れる)。 */
@@ -341,33 +343,39 @@ export async function submitGameStep(opts: {
   }
   if (!game) game = await loadGame(gameId);
   if (!game) return { ok: false, error: "not-found" };
+  // 2026-11-27 日次 #37: game:sync / game:join と同じくチャンネル参加権限を
+  // 確認する (ensureChannelMember は canJoinChannel の REST 版)。開始後に
+  // サーバーから退出・除名されたプレイヤーの提出を弾く (GamePlayer の割り当て確認は残す)。
+  const access = await ensureChannelMember(game.channelId, userId);
+  if (!access.ok) return { ok: false, error: "denied" };
   const mode: GarticMode = normalizeGarticMode(game.mode);
   const assignment = getGameAssignment(game, userId);
   if (!assignment) return { ok: false, error: "not-player" };
   if (assignment.kind !== kind) return { ok: false, error: "wrong-step" };
   const existing = await prisma.gameStep.findFirst({ where: { chainId: assignment.chainId, stepIndex: assignment.stepIndex } });
   // 196V (P2-16): 提出済みのステップへの再提出は拒否する (同一著者の上書きも不可)。
-  // 並行する2つの提出が両方チェックをすり抜けた場合は upsert で同一内容が
-  // 書き込まれるだけなので、P2002 回避のための upsert はそのまま残す。
   if (existing) return { ok: false, error: "already-submitted" };
-  const where = { chainId_stepIndex: { chainId: assignment.chainId, stepIndex: assignment.stepIndex } };
-  if (kind === "drawing") {
-    // G-07: Knock-Off の step 0 は描くお題 (文) も一緒に残す。発表で「何を描いたか」、
-    // Score の「最初のお題」として使う。s>=1 の絵には文は付けない。
-    // G-05: Animation はフレーム JSON を text に残す (imageUrl には frames[0])。
-    const subjectText =
-      animationFramesText ?? (mode === "knockoff" && assignment.stepIndex === 0 ? (assignment.sourceText ?? null) : null);
-    await prisma.gameStep.upsert({
-      where,
-      update: { imageUrl },
-      create: { chainId: assignment.chainId, stepIndex: assignment.stepIndex, kind: "drawing", authorId: userId, imageUrl, text: subjectText },
-    });
-  } else {
-    await prisma.gameStep.upsert({
-      where,
-      update: { text },
-      create: { chainId: assignment.chainId, stepIndex: assignment.stepIndex, kind: gameStepDbKind(assignment.stepIndex, mode), authorId: userId, text },
-    });
+  // 2026-11-27 日次 #36: 並行する2つの提出で後勝ちにならないよう create 専用に
+  // する。片方が先に作ればもう片方は P2002 になり already-submitted を返す
+  // (upsert の update はやめる。ソケット側と同一の方針)。
+  try {
+    if (kind === "drawing") {
+      // G-07: Knock-Off の step 0 は描くお題 (文) も一緒に残す。発表で「何を描いたか」、
+      // Score の「最初のお題」として使う。s>=1 の絵には文は付けない。
+      // G-05: Animation はフレーム JSON を text に残す (imageUrl には frames[0])。
+      const subjectText =
+        animationFramesText ?? (mode === "knockoff" && assignment.stepIndex === 0 ? (assignment.sourceText ?? null) : null);
+      await prisma.gameStep.create({
+        data: { chainId: assignment.chainId, stepIndex: assignment.stepIndex, kind: "drawing", authorId: userId, imageUrl, text: subjectText },
+      });
+    } else {
+      await prisma.gameStep.create({
+        data: { chainId: assignment.chainId, stepIndex: assignment.stepIndex, kind: gameStepDbKind(assignment.stepIndex, mode), authorId: userId, text },
+      });
+    }
+  } catch (e: any) {
+    if (e?.code === "P2002") return { ok: false, error: "already-submitted" };
+    throw e;
   }
   const fresh = await loadGame(gameId);
   if (fresh) pushGameState(fresh);

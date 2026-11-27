@@ -25,6 +25,9 @@ export async function POST(_req: Request, context: { params: Promise<{ id: strin
   }
   const existing = game.players?.find((p: any) => p.userId === userId);
   if (existing && !existing.leftAt) {
+    // 2026-11-27 日次 #7: 既に参加済みの再参加でも、切断猶予タイマーが
+    // 残っていれば解除する (REST だけで戻った場合も追い出されないように)。
+    try { (global as any)._cancelGameDisconnectTimer?.(game.id, userId); } catch { /* noop */ }
     return NextResponse.json({ game: serializeGameForViewer(game, userId) });
   }
   // 2026-11-20 日次スイープ #7: キックされたプレイヤーはこのゲームに
@@ -45,6 +48,9 @@ export async function POST(_req: Request, context: { params: Promise<{ id: strin
     update: { leftAt: null },
     create: { gameId: game.id, userId },
   });
+  // 2026-11-27 日次 #7: 参加 (・復帰) したら切断猶予タイマーを解除する。
+  // ソケットが切れたまま REST だけで 10 秒以内に戻った場合も追い出されない。
+  try { (global as any)._cancelGameDisconnectTimer?.(game.id, userId); } catch { /* noop */ }
   const fresh = await loadGame(game.id);
   if (fresh) pushGameState(fresh);
   return NextResponse.json({ game: serializeGameForViewer(fresh ?? game, userId) });

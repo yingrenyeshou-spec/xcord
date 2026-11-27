@@ -459,10 +459,21 @@ app.prepare().then(() => {
   // 伝言ゲーム: ゴーストロビーの自己修復 (2026-11-20 日次 #1)。
   // lobby のまま誰も在籍していないロビーは、再起動後も 409 で新規作成を
   // 弾き続ける (cancelEmptyLobby は読み取り時しか畳まない)。
-  // 在籍者が 1 人以上いるロビーは残す (開始前のロビーは再起動で消さない)。
-  prisma.game.findMany({ where: { status: "lobby" }, include: { players: { select: { leftAt: true } } } })
+  // 2026-11-27 日次 #5: 24 時間以上活動のないロビーは在籍者が 2 人以上でも
+  // 畳む (再起動で切断猶予タイマーが消えたロビーが永久に 409 を塞ぐため)。
+  // 最終活動 = Game.updatedAt と在籍者の最新 joinedAt の遅い方。
+  prisma.game.findMany({ where: { status: "lobby" }, include: { players: { select: { leftAt: true, joinedAt: true } } } })
     .then(async (lobbies) => {
-      const zombieIds = lobbies.filter((g) => !(g.players || []).some((p) => !p.leftAt)).map((g) => g.id);
+      const now = Date.now();
+      const zombieIds = lobbies.filter((g) => {
+        const active = (g.players || []).filter((p) => !p.leftAt);
+        if (active.length === 0) return true;
+        const lastActive = Math.max(
+          new Date(g.updatedAt).getTime(),
+          ...active.map((p) => new Date(p.joinedAt).getTime()),
+        );
+        return now - lastActive > 24 * 60 * 60 * 1000;
+      }).map((g) => g.id);
       if (zombieIds.length === 0) return;
       await prisma.game.updateMany({ where: { id: { in: zombieIds } }, data: { status: "cancelled", stepEndsAt: null } });
       process.stdout.write(`[info] cancelled ${zombieIds.length} empty lobb(y/ies) on startup\n`);
@@ -1005,7 +1016,10 @@ app.prepare().then(() => {
   // カスタムお題がある Normal / Secret / Score は開始時に step 0 を埋めて step 1 から始める。
   // Secret は発表中 (reveal) の作者名を隠し、終了 (finished) 後に開示する。
   // Score は発表ペイロードにチェーンごとのスコアと順位を付ける (DB には保存しない)。
-  const GAME_TEXT_RE = /^[^\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]*$/u;
+  // 2026-11-27 連続スイープ #3: C1 (\u0080-\u009F)・双方向オーバーライド
+  // (\u202A-\u202E)・双方向アイソレート (\u2066-\u2069) も弾く
+  // (src/lib/validation.ts の forbiddenControlChars・gameApi.ts と同じ)。
+  const GAME_TEXT_RE = /^[^\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u0080-\u009F\u202A-\u202E\u2066-\u2069]*$/u;
   const GAME_ACTIVE = new Set(["prompt", "drawing", "guessing"]);
   const gameTimers = new Map(); // gameId -> タイマー (ステップ締め切り)
   const gameRevealIndex = new Map(); // gameId -> 発表中チェーンの index
@@ -1019,6 +1033,9 @@ app.prepare().then(() => {
     const t = gameDisconnectTimers.get(key);
     if (t) { clearTimeout(t); gameDisconnectTimers.delete(key); }
   }
+  // REST 参加/離脱 (src/app/api/games/[id]/join・leave) からも切断猶予タイマーを
+  // 解除できるよう global に出す (2026-11-27 日次 #7)。
+  global._cancelGameDisconnectTimer = cancelGameDisconnectTimer;
   // P2-7: 観戦者 (gameId -> Set<userId>)。インメモリのみ (再起動で消える)。
   // REST (src/lib/gameApi.ts) からも読めるよう global に公開する
   // (同一プロセスのカスタムサーバー前提。REST の発表閲覧判定に使う)。
@@ -1097,8 +1114,11 @@ app.prepare().then(() => {
     return ["宇宙でラーメンを食べる猫", "サーフィンするペンギン", "バレエを踊るゾウ", "サングラスをかけた犬", "空を飛ぶカメ", "ギターを弾くゴリラ", "雪だるまと友達になったシロクマ", "マラソン中のナマケモノ", "忍者になったハムスター", "王冠をかぶったカエル"];
   }
   const GARTIC_FIXED_PROMPTS = loadGarticFixedPrompts();
+  // 2026-11-27 日次 #2: gameState.ts と同じ 9 モードを認める
+  // (旧 3 モード版は sandwich / animation / speedrun / crowd / solo を
+  // 無言で normal に落としていた)。
   function normalizeGarticMode(mode) {
-    return mode === "secret" || mode === "knockoff" || mode === "score" ? mode : "normal";
+    return mode === "secret" || mode === "knockoff" || mode === "score" || mode === "sandwich" || mode === "animation" || mode === "speedrun" || mode === "crowd" || mode === "solo" ? mode : "normal";
   }
   function parseCustomPrompts(raw) {
     const lines = Array.isArray(raw) ? raw.flatMap((s) => String(s ?? "").split("\n")) : String(raw ?? "").split("\n");
@@ -1164,23 +1184,52 @@ app.prepare().then(() => {
   }
   function sanitizeGameCreateOptions(body) {
     const sec = (v) => (typeof v === "number" && Number.isFinite(v) ? Math.min(300, Math.max(10, Math.floor(v))) : null);
+    const mode = normalizeGarticMode(body?.mode);
+    // 2026-11-27 日次 #2: Speedrun は描画・推測とも 15 秒に強制する
+    // (gameState.ts の sanitize と同じ。ホスト指定値は無視)。
+    if (mode === "speedrun") {
+      return {
+        mode,
+        customPrompts: parseCustomPrompts(typeof body?.customPrompts === "string" ? body.customPrompts : "").join("\n"),
+        drawSeconds: 15,
+        guessSeconds: 15,
+      };
+    }
     return {
-      mode: normalizeGarticMode(body?.mode),
+      mode,
       customPrompts: parseCustomPrompts(typeof body?.customPrompts === "string" ? body.customPrompts : "").join("\n"),
       drawSeconds: sec(body?.drawSeconds),
       guessSeconds: sec(body?.guessSeconds),
     };
   }
+  // 2026-11-27 日次 #3: gameState.ts の gameTotalStepsFor / REST 開始と同一。
+  // 開始時に作るチェーン数。sandwich → 2*playerCount、solo → 6、それ以外 → playerCount。
+  function gameTotalStepsFor(mode, playerCount) {
+    const m = normalizeGarticMode(mode);
+    if (m === "sandwich") return 2 * playerCount;
+    if (m === "solo") return 6;
+    return playerCount;
+  }
+  // 2026-11-27 日次 #3: REST 開始 (src/app/api/games/[id]/start/route.ts) と同一の
+  // モード別開始人数。solo → 1 人以上で可、crowd → 9 人以上が必要、それ以外は 2 人以上。
+  function gameMinPlayersFor(mode) {
+    const m = normalizeGarticMode(mode);
+    if (m === "solo") return 1;
+    if (m === "crowd") return 9;
+    return 2;
+  }
   function buildGameStartPlan(game, playerCount, now) {
     const mode = normalizeGarticMode(game.mode);
     const custom = parseCustomPrompts(game.customPrompts);
     const at = now || Date.now();
-    if (mode !== "knockoff" && custom.length > 0 && playerCount >= 2) {
+    const chainCount = gameTotalStepsFor(mode, playerCount);
+    // Solo は 1 人でもカスタムお題の事前配布をする (prefill 1 件)。
+    if (mode !== "knockoff" && custom.length > 0 && (playerCount >= 2 || mode === "solo")) {
       const step = 1;
-      return { status: gameStepKind(step, mode), currentStep: step, stepEndsAt: new Date(at + gameStepSecondsFor(game, step, mode) * 1000), prefillPrompts: pickGamePrompts(custom, playerCount) };
+      return { status: gameStepKind(step, mode), currentStep: step, stepEndsAt: new Date(at + gameStepSecondsFor(game, step, mode) * 1000), chainCount, prefillPrompts: pickGamePrompts(custom, playerCount) };
     }
     const step = 0;
-    return { status: gameStepKind(step, mode), currentStep: step, stepEndsAt: new Date(at + gameStepSecondsFor(game, step, mode) * 1000), prefillPrompts: null };
+    return { status: gameStepKind(step, mode), currentStep: step, stepEndsAt: new Date(at + gameStepSecondsFor(game, step, mode) * 1000), chainCount, prefillPrompts: null };
   }
   // 空白を除いた正規化レーベンシュタイン類似度 (GameRevealModal の textSimilarity と同一)。
   function garticTextSimilarity(a, b) {
@@ -1639,9 +1688,12 @@ app.prepare().then(() => {
   global._cancelGame = cancelGame;
 
   // ゴーストロビーの TTL クリーンアップ (2026-11-20 日次 #1)。
-  // 10 分おきに、0 人ロビーと、24 時間以上放置された 1 人ロビーを畳む。
-  // 1 人ロビーは開始に 2 人要るため放置されても進まず、新規作成だけを
-  // 409 で塞ぐ。2 人以上のロビーは触らない (人を待っている正規の状態)。
+  // 10 分おきに、0 人ロビーと、24 時間以上放置されたロビーを畳む。
+  // 2026-11-27 日次 #5: 2 人以上のロビーにも TTL を付ける。サーバー再起動で
+  // 切断猶予タイマーが消えると、2 人以上が在籍扱いのまま誰も戻らないロビーが
+  // 残り、そのチャンネルで新規作成が永久に 409 になるため。
+  // 最終活動 = Game.updatedAt と在籍者の最新 joinedAt の遅い方
+  // (参加だけでは Game 行が更新されないため joinedAt も見る)。
   // cancelGame の expectedStatus ガードで、読み取り後に開始されていた
   // ゲームは中止しない。
   const GAME_LOBBY_TTL_MS = 24 * 60 * 60 * 1000;
@@ -1649,14 +1701,17 @@ app.prepare().then(() => {
     try {
       const lobbies = await prisma.game.findMany({
         where: { status: "lobby" },
-        select: { id: true, updatedAt: true, players: { select: { leftAt: true } } },
+        select: { id: true, updatedAt: true, players: { select: { leftAt: true, joinedAt: true } } },
       });
       const now = Date.now();
       const staleIds = lobbies.filter((g) => {
-        const active = (g.players || []).filter((p) => !p.leftAt).length;
-        if (active === 0) return true;
-        if (active === 1 && now - new Date(g.updatedAt).getTime() > GAME_LOBBY_TTL_MS) return true;
-        return false;
+        const active = (g.players || []).filter((p) => !p.leftAt);
+        if (active.length === 0) return true;
+        const lastActive = Math.max(
+          new Date(g.updatedAt).getTime(),
+          ...active.map((p) => new Date(p.joinedAt).getTime()),
+        );
+        return now - lastActive > GAME_LOBBY_TTL_MS;
       }).map((g) => g.id);
       for (const id of staleIds) await cancelGame(id, "lobby-expired", "lobby");
       if (staleIds.length > 0) process.stdout.write(`[info] cancelled ${staleIds.length} stale game lobb(y/ies)\n`);
@@ -26464,6 +26519,45 @@ app.prepare().then(() => {
     rhythmVersusRooms.delete(room.roomId);
   }
 
+  // ---- リズム対戦 (versus) の勝敗・没収 (2026-11-27 日次 #7・#17) ----
+  // 勝敗の決定 (両者の結果が揃ったとき)。同点は "draw"。
+  function rhythmVersusDecideWinner(room) {
+    if (!room.hostResult || !room.guestResult) return null;
+    if (room.hostResult.score === room.guestResult.score) return "draw";
+    return room.hostResult.score > room.guestResult.score ? "host" : "guest";
+  }
+
+  // rhythm:result の送信 (勝者 + 没収情報を付ける)。送信したら phase を done にする。
+  // 没収の場合、残った側の結果がまだ無ければ winner は没収から決める。
+  function rhythmVersusEmitResult(room, forfeit) {
+    let winner = rhythmVersusDecideWinner(room);
+    if (!winner && forfeit) winner = forfeit.slot === 1 ? "guest" : "host";
+    room.phase = "done";
+    io.to("rhythm:" + room.roomId).emit("rhythm:result", {
+      roomId: room.roomId,
+      host: room.hostResult,
+      guest: room.guestResult,
+      winner,
+      ...(forfeit ? { forfeit } : {}),
+    });
+    return winner;
+  }
+
+  // プレイ中の没収。抜けた側に結果が無く、相手が残っていれば没収結果を送る。
+  // 抜けた側が既に結果を送り済みなら没収にせず false を返す (呼び出し側が
+  // 部屋を残し、相手の finish を待つ)。発火条件は phase === "playing"
+  // (rhythm:begin 送信後の 3 秒カウントダウン中を含む。合意フェーズは対象外)。
+  function rhythmVersusForfeit(room, leaverKey, reason) {
+    if (!room || room.phase !== "playing") return false;
+    if (room[leaverKey + "Result"]) return false;
+    const otherKey = leaverKey === "host" ? "guest" : "host";
+    const otherSocketId = otherKey === "host" ? room.hostSocketId : room.guestSocketId;
+    if (!otherSocketId) return false;
+    const slot = leaverKey === "host" ? 1 : 2;
+    rhythmVersusEmitResult(room, { slot, reason });
+    return true;
+  }
+
   // 明示的な退出 (rhythm:leave / 新しい部屋を作る・入るときの古い部屋からの退出)。
   // ホストが抜けたら部屋ごと消す。ゲストが抜けたらスロットを空ける。
   function rhythmVersusLeaveRoom(socket, room, reason) {
@@ -26483,6 +26577,23 @@ app.prepare().then(() => {
     if (reason !== "leave") return;
     const otherSocketId = slot === 1 ? room.guestSocketId : room.hostSocketId;
     if (otherSocketId) io.to(otherSocketId).emit("rhythm:peer-left", { roomId: room.roomId, slot });
+    // プレイ中の退出は没収扱い (2026-11-27 日次 #17)。没収結果を送ったら部屋を畳む。
+    if (room.phase === "playing") {
+      if (rhythmVersusForfeit(room, key, "leave")) {
+        rhythmVersusCleanup(room);
+        return;
+      }
+      // 抜けた側が結果を送り済みなら没収にせず、部屋を残して相手の finish を待つ
+      // (ホストが先に終えて抜けても、残った側の finish で通常結果が出る)。
+      if (room[key + "Result"]) {
+        if (slot === 2) {
+          room.guestId = null;
+          room.guestName = null;
+          room.guestSocketId = null;
+        }
+        return;
+      }
+    }
     if (slot === 1) {
       rhythmVersusCleanup(room);
     } else {
@@ -26514,6 +26625,17 @@ app.prepare().then(() => {
       if (sid) return; // 再参加済み
       const otherSocketId = slot === 1 ? room.guestSocketId : room.hostSocketId;
       if (otherSocketId) io.to(otherSocketId).emit("rhythm:peer-left", { roomId: room.roomId, slot });
+      // プレイ中の切断 (猶予切れ) は没収扱い (2026-11-27 日次 #17)。
+      // カウントダウン中 (begin 済み・phase=playing) を含む。没収結果を
+      // 送ったら部屋を畳む。抜けた側が結果を送り済みなら没収にせず、
+      // 部屋を残して相手の finish を待つ。
+      if (room.phase === "playing") {
+        if (rhythmVersusForfeit(room, key, "disconnect")) {
+          rhythmVersusCleanup(room);
+          return;
+        }
+        if (room[key + "Result"]) return;
+      }
       if (slot === 1) {
         rhythmVersusCleanup(room);
       } else {
@@ -30864,12 +30986,17 @@ app.prepare().then(() => {
         if (game.hostId !== userId) return reply({ ok: false, error: "not-host" });
         if (game.status !== "lobby") return reply({ ok: false, error: "already-started" });
         const order = gameOrderOf(game).filter((p) => !p.leftAt);
-        if (order.length < 2) return reply({ ok: false, error: "need-players" });
+        // 2026-11-27 日次 #3: 開始人数はモード別 (REST 開始と同一)。
+        // solo → 1 人以上で可、crowd → 9 人以上が必要、それ以外は 2 人以上。
+        const minPlayers = gameMinPlayersFor(game.mode);
+        if (order.length < minPlayers) return reply({ ok: false, error: "need-players" });
         // ロビーのメンバーに「開始中…」を見せる (ホストの開始ボタンと同じ
         // タイミング)。game:state が届くか失敗して state が送られるまで表示する。
         io.to(`game:${gameId}`).emit("game:starting", { gameId });
         if (game.channelId) io.to(`channel:${game.channelId}`).emit("game:starting", { gameId });
-        // チェーンは開始時の人数分。position = 開始時のプレイヤー順序。
+        // チェーンは plan.chainCount 本 (sandwich → 2N、solo → 6、それ以外 → N)。
+        // position = 開始時のプレイヤー順序の巡回 (applyGameStart と同一)。
+        // (gameId, position) の一意制約のため position は重複しない。
         // createMany と status 更新は1トランザクションにまとめる（途中で止まると
         // チェーンだけ残った開始不能なゲームになる）。再試行で unique に当たらない
         // よう skipDuplicates も付ける。
@@ -30887,16 +31014,26 @@ app.prepare().then(() => {
             data: { status: plan.status, currentStep: plan.currentStep, stepEndsAt: plan.stepEndsAt },
           });
           if (updated.count === 0) return false;
+          const chainCount = plan.chainCount ?? order.length;
           await tx.gameChain.createMany({
-            data: order.map((p, i) => ({ gameId, originUserId: p.userId, position: i })),
+            data: Array.from({ length: chainCount }, (_, i) => ({ gameId, originUserId: order[i % order.length].userId, position: i })),
             skipDuplicates: true,
           });
           if (plan.prefillPrompts) {
             const chains = await tx.gameChain.findMany({ where: { gameId }, orderBy: { position: "asc" } });
-            await tx.gameStep.createMany({
-              data: chains.map((c, i) => ({ chainId: c.id, stepIndex: 0, kind: "prompt", authorId: c.originUserId, text: plan.prefillPrompts[i] })),
-              skipDuplicates: true,
-            });
+            // prefill は先頭 N (= order.length) チェーンにだけ step 0 行を作る
+            // (applyGameStart と同一。余分なチェーンには作らない)。
+            const prefillRows = chains
+              .slice(0, order.length)
+              .map((c, i) => {
+                const text = plan.prefillPrompts[i];
+                if (typeof text !== "string") return null;
+                return { chainId: c.id, stepIndex: 0, kind: "prompt", authorId: c.originUserId, text };
+              })
+              .filter((r) => r !== null);
+            if (prefillRows.length > 0) {
+              await tx.gameStep.createMany({ data: prefillRows, skipDuplicates: true });
+            }
           }
           return true;
         });
@@ -30928,24 +31065,30 @@ app.prepare().then(() => {
         if (!text || text.length > 140 || !GAME_TEXT_RE.test(text)) return reply({ ok: false, error: "invalid-text" });
         const game = await loadGameFull(gameId);
         if (!game) return reply({ ok: false, error: "not-found" });
+        // 2026-11-27 日次 #37: game:sync / game:join と同じくチャンネル参加権限を
+        // 確認する。開始後にサーバーから退出・除名されたプレイヤーの提出を弾く
+        // (GamePlayer の割り当て確認は残す)。
+        if (!(await canJoinChannel(userId, game.channelId))) return reply({ ok: false, error: "denied" });
         const assignment = assignmentOf(game, userId);
         if (!assignment) return reply({ ok: false, error: "not-player" });
         // submit-prompt は step 0 のお題、submit-guess は推測文ステップでのみ有効。
         if (assignment.kind !== expectedKind) return reply({ ok: false, error: "wrong-step" });
         const existing = await prisma.gameStep.findFirst({ where: { chainId: assignment.chainId, stepIndex: assignment.stepIndex } });
         // 196V (P2-16): 提出済みのステップへの再提出は拒否する (同一著者の
-        // 上書きも不可)。並行する2つの提出が両方チェックをすり抜けた場合は
-        // upsert で同一内容が書き込まれるだけなので、P2002 回避のための
-        // upsert はそのまま残す。
+        // 上書きも不可)。
         if (existing) return reply({ ok: false, error: "already-submitted" });
-        // 並行する2つの提出で片方の create が unique 違反 (P2002) になり
-        // 「失敗しました」と誤表示されるのを防ぐため upsert にする。
+        // 2026-11-27 日次 #36: 並行する2つの提出で後勝ちにならないよう create
+        // 専用にする。片方が先に作ればもう片方は P2002 になり
+        // already-submitted を返す (upsert の update はやめる。REST 側と同一の方針)。
         const submitMode = normalizeGarticMode(game.mode);
-        await prisma.gameStep.upsert({
-          where: { chainId_stepIndex: { chainId: assignment.chainId, stepIndex: assignment.stepIndex } },
-          update: { text },
-          create: { chainId: assignment.chainId, stepIndex: assignment.stepIndex, kind: gameStepDbKind(assignment.stepIndex, submitMode), authorId: userId, text },
-        });
+        try {
+          await prisma.gameStep.create({
+            data: { chainId: assignment.chainId, stepIndex: assignment.stepIndex, kind: gameStepDbKind(assignment.stepIndex, submitMode), authorId: userId, text },
+          });
+        } catch (e) {
+          if (e && e.code === "P2002") return reply({ ok: false, error: "already-submitted" });
+          throw e;
+        }
         const fresh = await loadGameFull(gameId);
         if (fresh) emitGameState(fresh);
         reply({ ok: true, gameId, submitted: true });
@@ -30984,26 +31127,32 @@ app.prepare().then(() => {
         if (!urlOk) return reply({ ok: false, error: "invalid-image" });
         const game = await loadGameFull(gameId);
         if (!game) return reply({ ok: false, error: "not-found" });
+        // 2026-11-27 日次 #37: game:sync / game:join と同じくチャンネル参加権限を
+        // 確認する。開始後にサーバーから退出・除名されたプレイヤーの提出を弾く
+        // (GamePlayer の割り当て確認は残す)。
+        if (!(await canJoinChannel(userId, game.channelId))) return reply({ ok: false, error: "denied" });
         const assignment = assignmentOf(game, userId);
         if (!assignment) return reply({ ok: false, error: "not-player" });
         if (assignment.kind !== "drawing") return reply({ ok: false, error: "wrong-step" });
         const existing = await prisma.gameStep.findFirst({ where: { chainId: assignment.chainId, stepIndex: assignment.stepIndex } });
         // 196V (P2-16): 提出済みのステップへの再提出は拒否する (同一著者の
-        // 上書きも不可)。並行する2つの提出が両方チェックをすり抜けた場合は
-        // upsert で同一内容が書き込まれるだけなので、P2002 回避のための
-        // upsert はそのまま残す。
+        // 上書きも不可)。
         if (existing) return reply({ ok: false, error: "already-submitted" });
-        // 並行する2つの提出で片方の create が unique 違反 (P2002) になり
-        // 「失敗しました」と誤表示されるのを防ぐため upsert にする。
+        // 2026-11-27 日次 #36: 並行する2つの提出で後勝ちにならないよう create
+        // 専用にする。片方が先に作ればもう片方は P2002 になり
+        // already-submitted を返す (upsert の update はやめる。REST 側と同一の方針)。
         // G-07: Knock-Off の step 0 は描くお題 (文) も一緒に残す。発表で「何を描いたか」、
         // Score の「最初のお題」として使う。s>=1 の絵には文は付けない。
         const drawMode = normalizeGarticMode(game.mode);
         const subjectText = drawMode === "knockoff" && assignment.stepIndex === 0 ? (assignment.sourceText ?? null) : null;
-        await prisma.gameStep.upsert({
-          where: { chainId_stepIndex: { chainId: assignment.chainId, stepIndex: assignment.stepIndex } },
-          update: { imageUrl },
-          create: { chainId: assignment.chainId, stepIndex: assignment.stepIndex, kind: "drawing", authorId: userId, imageUrl, text: subjectText },
-        });
+        try {
+          await prisma.gameStep.create({
+            data: { chainId: assignment.chainId, stepIndex: assignment.stepIndex, kind: "drawing", authorId: userId, imageUrl, text: subjectText },
+          });
+        } catch (e) {
+          if (e && e.code === "P2002") return reply({ ok: false, error: "already-submitted" });
+          throw e;
+        }
         const fresh = await loadGameFull(gameId);
         if (fresh) emitGameState(fresh);
         reply({ ok: true, gameId, submitted: true });
@@ -31019,7 +31168,9 @@ app.prepare().then(() => {
       const reply = typeof acknowledge === "function" ? acknowledge : () => {};
       try {
         if (!isSocketTokenValid(socket)) return reply({ ok: false, error: "unauthorized" });
-        if (gameRateLimited(`game:next:${socket.data.userId}`, 10, 60 * 1000)) return reply({ ok: false, error: "rate-limited" });
+        // 2026-11-27 日次 #6: Crowd は最大 30 チェーンで発表に 30 回の next を
+        // 要するため、10回/分では発表が途中で止まる。60回/分に緩める (REST 版も同じ)。
+        if (gameRateLimited(`game:next:${socket.data.userId}`, 60, 60 * 1000)) return reply({ ok: false, error: "rate-limited" });
         const gameId = typeof payload?.gameId === "string" ? payload.gameId : (typeof payload === "string" ? payload : "");
         reply(await advanceGameReveal(gameId, socket.data.userId));
       } catch (e) {
@@ -33588,25 +33739,32 @@ app.prepare().then(() => {
     // 妨害 (サーバー側で検証: 10 コンボ到達 + 5 秒クールダウン)。
     // 10 コンボの倍数を超えるたびに 1 回だけ使える (mark が最後に使った
     // 倍数を覚えているため、同じ倍数での連打は通らない)。
+    // 2026-11-27 日次 #20: 成否を送り主に返す (ack / rejected)。
+    // クライアントは ack 時にだけチャージを消費し、却下時はチャージが返る。
     socket.on("rhythm:sabotage", () => {
       try {
         if (!isSocketTokenValid(socket)) return;
         const room = rhythmVersusRoomOf(socket);
-        if (!room || room.phase !== "playing") return;
+        if (!room) return;
+        const reject = (reason) => {
+          try { socket.emit("rhythm:sabotage-rejected", { roomId: room.roomId, reason }); } catch { /* noop */ }
+        };
+        if (room.phase !== "playing") return reject("not-playing");
         const userId = socket.data.userId;
         const key = room.hostId === userId ? "host" : room.guestId === userId ? "guest" : null;
-        if (!key) return;
+        if (!key) return reject("not-playing");
         const otherSocketId = key === "host" ? room.guestSocketId : room.hostSocketId;
-        if (!otherSocketId) return;
+        if (!otherSocketId) return reject("no-opponent");
         const prog = room[key + "Progress"];
-        if (!prog || typeof prog.combo !== "number") return;
+        if (!prog || typeof prog.combo !== "number") return reject("no-progress");
         const mark = Math.floor(prog.combo / 10);
-        if (mark <= room.sabotageMark[key]) return;
+        if (mark <= room.sabotageMark[key]) return reject("combo");
         const now = Date.now();
-        if (now - room.lastSabotageAt[key] < 5000) return;
+        if (now - room.lastSabotageAt[key] < 5000) return reject("cooldown");
         room.sabotageMark[key] = mark;
         room.lastSabotageAt[key] = now;
         room.lastActive = now;
+        try { socket.emit("rhythm:sabotage-ack", { roomId: room.roomId, mark }); } catch { /* noop */ }
         io.to(otherSocketId).emit("rhythm:sabotaged", { roomId: room.roomId, from: key === "host" ? 1 : 2 });
       } catch { /* 不正値は無視する */ }
     });
@@ -33636,12 +33794,8 @@ app.prepare().then(() => {
           io.to(otherSocketId).emit("rhythm:opponent-finished", { roomId: room.roomId, slot: key === "host" ? 1 : 2, ...result });
         }
         if (room.hostResult && room.guestResult) {
-          room.phase = "done";
-          io.to("rhythm:" + room.roomId).emit("rhythm:result", {
-            roomId: room.roomId,
-            host: room.hostResult,
-            guest: room.guestResult,
-          });
+          // 勝者はサーバーが決める (同点は "draw")。両クライアントが同じ結果を見る。
+          rhythmVersusEmitResult(room, null);
         }
       } catch { /* 不正値は無視する */ }
     });
@@ -34704,11 +34858,22 @@ app.prepare().then(() => {
             select: { gameId: true },
           });
           for (const { gameId } of games) {
+            // 2026-11-27 日次 #4: 同じユーザーの別ソケット (別タブ/端末) が
+            // 生きていれば猶予タイマーを仕掛けない。切断したソケットは
+            // removePresenceSocket (この IIFE の await の間に走る) で既に
+            // presenceSockets から外れているため、ここで size > 0 なら
+            // 生き残りのタブがあることになる。
+            const liveSockets = presenceSockets.get(userId);
+            if (liveSockets && liveSockets.size > 0) continue;
             const key = `${gameId}:${userId}`;
             const prev = gameDisconnectTimers.get(key);
             if (prev) clearTimeout(prev);
             const timer = setTimeout(() => {
               gameDisconnectTimers.delete(key);
+              // 発火時にも生存ソケットを再確認する (猶予中に別タブが繋ぎ直し、
+              // game:join / game:sync を送る前にタイマーが発火した場合)。
+              const liveNow = presenceSockets.get(userId);
+              if (liveNow && liveNow.size > 0) return;
               applyGameLeave(gameId, userId).catch((e) => process.stderr.write(`[error] game disconnect leave failed: ${e instanceof Error ? e.message : String(e)}\n`));
             }, GAME_DISCONNECT_GRACE_MS);
             if (timer.unref) timer.unref();

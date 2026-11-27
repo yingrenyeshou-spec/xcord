@@ -27,6 +27,9 @@ export async function POST(_req: Request, context: { params: Promise<{ id: strin
     return NextResponse.json({ game: serializeGameForViewer(game, userId) });
   }
   await prisma.gamePlayer.update({ where: { id: me.id }, data: { leftAt: new Date() } });
+  // 2026-11-27 日次 #7: 明示の離脱では切断猶予タイマーも解除する
+  // (発火時の applyGameLeave は leftAt 済みで no-op になるが、掃除のため)。
+  try { (global as any)._cancelGameDisconnectTimer?.(game.id, userId); } catch { /* noop */ }
   let fresh = await loadGame(game.id);
   if (!fresh) return NextResponse.json({ error: "ゲームが見つかりません" }, { status: 404 });
   const active = (fresh.players ?? []).filter((p: any) => !p.leftAt);

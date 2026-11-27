@@ -1023,7 +1023,7 @@ model GameChain {
   game         Game       @relation(fields: [gameId], references: [id], onDelete: Cascade)
   steps        GameStep[]
 
-  @@unique([gameId, originUserId])
+  @@unique([gameId, position])
   @@index([gameId])
 }
 

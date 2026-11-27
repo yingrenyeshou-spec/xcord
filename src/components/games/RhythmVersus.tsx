@@ -16,6 +16,9 @@
 // - 妨害モード: コンボが 10 の倍数を超えるたびに 1 回、相手の盤面を
 //   すこし妨害できる (ノーツ速度 1.3 倍・3 秒 + ゆれ 2 秒)。
 //   サーバー側でも同じ条件で検証するため、ごまかしは効かない。
+//   チャージはサーバーの ack が返ってから消費し、却下時は返る。
+// - 途中で相手が抜けたら没収 (残った側が最後まで遊ぶと勝ち)。
+//   勝敗はサーバーが決め、同点は引き分け ("draw")。
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowLeft, Music, Play, RotateCcw, Swords, Users, Zap } from "lucide-react";
@@ -37,6 +40,7 @@ import {
   RHYTHM_VERSUS_SABOTAGE_SPEED,
   agreeSong,
   createRoom,
+  getRoomId,
   joinRoom,
   leaveRoom,
   offBegin,
@@ -49,7 +53,6 @@ import {
   offPeerLeft,
   offRematch,
   offRematchWanted,
-  offResult,
   offSabotaged,
   offSongDecided,
   offSongProposed,
@@ -63,7 +66,6 @@ import {
   onPeerLeft,
   onRematch,
   onRematchWanted,
-  onResult,
   onSabotaged,
   onSongDecided,
   onSongProposed,
@@ -78,6 +80,7 @@ import {
   type RhythmVersusResult,
   type RhythmVersusSabotage,
 } from "@/lib/rhythmVersusNet";
+import { getSocket } from "@/lib/socket";
 import { reportGameResult } from "@/lib/gameStats";
 
 type VPhase = "lobby" | "agree" | "playing" | "result";
@@ -127,15 +130,30 @@ export default function RhythmVersus() {
   const [nowTick, setNowTick] = useState(Date.now());
 
   // ---- 結果フェーズ ----
-  const [finalResult, setFinalResult] = useState<{ host: RhythmVersusResult | null; guest: RhythmVersusResult | null } | null>(null);
+  // サーバーが勝者を決める (同点は "draw")。没収の場合は forfeit が付く。
+  const [finalResult, setFinalResult] = useState<{
+    host: RhythmVersusResult | null;
+    guest: RhythmVersusResult | null;
+    winner?: "host" | "guest" | "draw" | null;
+    forfeit?: { slot: number; reason: string } | null;
+  } | null>(null);
   const [iWantRematch, setIWantRematch] = useState(false);
   const [oppWantRematch, setOppWantRematch] = useState(false);
+  // 没収が先に届き、自分の finish を待っている間だけ true。
+  const [forfeitPending, setForfeitPending] = useState(false);
 
   /** 妨害の権利 (サーバー側の検証とちょうど同じ条件)。
    * mark = 最後に妨害を使ったときのコンボの 10 の倍数。
    * 現在のコンボの 10 の倍数が mark を超えたら 1 回使える。 */
   const sabotageMarkRef = useRef(0);
   const lastSabotageSentAtRef = useRef(0);
+  // 妨害の送信待ち (ack が返るまでチャージは消費しない。却下・無応答なら返す)。
+  const pendingSabotageRef = useRef<{ mark: number; sentAt: number; timer: number } | null>(null);
+  const [sabotagePending, setSabotagePending] = useState(false);
+  // 自分の結果 (onRes のクロージャから読む用)。
+  const myResultRef = useRef<RhythmVersusResult | null>(null);
+  // 没収が先に届いたときの待ち (自分の finish で勝ちが決まる)。
+  const pendingForfeitRef = useRef<{ winner: 1 | 2 | 0 | null; slot: number; reason: string } | null>(null);
   const vphaseRef = useRef<VPhase>("lobby");
   vphaseRef.current = vphase;
   const mySlotRef = useRef<1 | 2 | null>(null);
@@ -166,6 +184,14 @@ export default function RhythmVersus() {
     setIWantRematch(false);
     setOppWantRematch(false);
     setPeerLeft(false);
+    setForfeitPending(false);
+    pendingForfeitRef.current = null;
+    myResultRef.current = null;
+    if (pendingSabotageRef.current) {
+      window.clearTimeout(pendingSabotageRef.current.timer);
+      pendingSabotageRef.current = null;
+    }
+    setSabotagePending(false);
     sabotageMarkRef.current = 0;
     lastSabotageSentAtRef.current = 0;
   }, []);
@@ -230,16 +256,98 @@ export default function RhythmVersus() {
       setOppResult({ score: r.score, maxCombo: r.maxCombo, misses: r.misses, accuracy: r.accuracy, rank: r.rank });
       setOppRunning(false);
     };
-    const onRes = (r: { host: RhythmVersusResult | null; guest: RhythmVersusResult | null }) => {
-      setFinalResult(r);
-      setVphase("result");
+    const onRes = (r: {
+      roomId: string;
+      host: RhythmVersusResult | null;
+      guest: RhythmVersusResult | null;
+      winner?: "host" | "guest" | "draw" | null;
+      forfeit?: { slot: number; reason: string } | null;
+    }) => {
+      if (!r || r.roomId !== getRoomId()) return;
       const slot = mySlotRef.current;
-      const mine = slot === 1 ? r.host : r.guest;
+      const myLocal = myResultRef.current;
+      const mine = slot === 1 ? (r.host ?? myLocal) : (r.guest ?? myLocal);
       const opp = slot === 1 ? r.guest : r.host;
-      if (mine && opp) {
-        reportGameResult("rhythm-versus", mine.score >= opp.score ? "win" : "lose");
+      const winnerSlot =
+        r.winner === "host" ? 1 : r.winner === "guest" ? 2 : r.winner === "draw" ? 0 : null;
+      // 没収で自分の結果がまだ無い (プレイ中) なら、自分の finish を待つ。
+      // その間はソロで最後まで遊べる (finish 時に勝ちが決まる)。
+      if (r.forfeit && !mine) {
+        pendingForfeitRef.current = {
+          winner: winnerSlot,
+          slot: r.forfeit.slot,
+          reason: r.forfeit.reason,
+        };
+        setForfeitPending(true);
+        setPeerLeft(true);
+        return;
+      }
+      setFinalResult({
+        host: slot === 1 ? mine : r.host,
+        guest: slot === 2 ? mine : r.guest,
+        winner: r.winner ?? null,
+        forfeit: r.forfeit ?? null,
+      });
+      setVphase("result");
+      setForfeitPending(false);
+      pendingForfeitRef.current = null;
+      if (!mine) return;
+      // 勝敗はサーバーの winner を使う (同点は "draw")。winner が無い
+      // 古い結果だけフォールバックでスコア比較する (同点は draw)。
+      if (winnerSlot === 0) {
+        reportGameResult("rhythm-versus", "draw");
+      } else if (winnerSlot === slot) {
+        reportGameResult("rhythm-versus", "win");
+      } else if (winnerSlot !== null) {
+        reportGameResult("rhythm-versus", "lose");
+      } else if (opp) {
+        reportGameResult(
+          "rhythm-versus",
+          mine.score === opp.score ? "draw" : mine.score > opp.score ? "win" : "lose",
+        );
+      } else if (r.forfeit) {
+        reportGameResult("rhythm-versus", "win");
       }
     };
+    // 妨害の ack / reject。チャージは ack 時にだけ消費し、却下時は返す。
+    const onSabotageAck = (info: { roomId: string; mark?: number }) => {
+      if (!info || info.roomId !== getRoomId()) return;
+      const p = pendingSabotageRef.current;
+      if (!p) return;
+      window.clearTimeout(p.timer);
+      pendingSabotageRef.current = null;
+      setSabotagePending(false);
+      lastSabotageSentAtRef.current = p.sentAt;
+      const mark = typeof info.mark === "number" ? info.mark : p.mark;
+      sabotageMarkRef.current = mark;
+      setSabotageReady(false);
+      setSabotageNextAt((mark + 1) * 10);
+    };
+    const onSabotageRejected = (info: { roomId: string; reason?: string }) => {
+      if (!info || info.roomId !== getRoomId()) return;
+      const p = pendingSabotageRef.current;
+      if (!p) return;
+      window.clearTimeout(p.timer);
+      pendingSabotageRef.current = null;
+      setSabotagePending(false);
+      // チャージを返す: mark・送信時刻は触らない (次の progress で ready が再計算される)。
+      const msg =
+        info.reason === "combo"
+          ? "コンボが足りなかったよ。妨害は使われてないよ"
+          : info.reason === "cooldown"
+            ? "まだクールダウン中だよ。妨害は使われてないよ"
+            : info.reason === "no-progress"
+              ? "まだ始まったばかりだよ。もう一度ためしてみてね"
+              : "妨害できなかったよ。妨害は使われてないよ";
+      setSabotageToast(msg);
+      window.setTimeout(() => setSabotageToast(null), 3500);
+    };
+    // rhythm:result は net 層の転送が winner / forfeit を落とすため、
+    // ここではソケットから直接購読する (onResult は使わない)。
+    const socket = getSocket();
+    socket.on("rhythm:result", onRes);
+    socket.on("rhythm:sabotage-ack", onSabotageAck);
+    socket.on("rhythm:sabotage-rejected", onSabotageRejected);
     const onRem = () => {
       resetAgree();
       setVphase("agree");
@@ -258,11 +366,13 @@ export default function RhythmVersus() {
     onOpponentProgress(onOppProg);
     onSabotaged(onSab);
     onOpponentFinished(onOppFin);
-    onResult(onRes);
     onRematch(onRem);
     onRematchWanted(onRemWanted);
     onError(onErr);
     return () => {
+      socket.off("rhythm:result", onRes);
+      socket.off("rhythm:sabotage-ack", onSabotageAck);
+      socket.off("rhythm:sabotage-rejected", onSabotageRejected);
       offPeerJoined(onJoined);
       offPeerLeft(onLeft);
       offSongProposed(onSongProp);
@@ -273,7 +383,6 @@ export default function RhythmVersus() {
       offOpponentProgress(onOppProg);
       offSabotaged(onSab);
       offOpponentFinished(onOppFin);
-      offResult(onRes);
       offRematch(onRem);
       offRematchWanted(onRemWanted);
       offError(onErr);
@@ -360,21 +469,50 @@ export default function RhythmVersus() {
   }, []);
   const handleMyFinish = useCallback((r: RhythmVersusResult) => {
     setMyResult(r);
+    myResultRef.current = r;
     sendFinish(r);
+    // 没収が先に届いていたら (相手が途中で抜けた)、自分の finish で勝敗が決まる。
+    const fin = pendingForfeitRef.current;
+    if (fin) {
+      pendingForfeitRef.current = null;
+      setForfeitPending(false);
+      const slot = mySlotRef.current;
+      const winnerSlot = fin.winner;
+      setFinalResult({
+        host: slot === 1 ? r : null,
+        guest: slot === 2 ? r : null,
+        winner:
+          winnerSlot === 1 ? "host" : winnerSlot === 2 ? "guest" : slot === 1 ? "host" : "guest",
+        forfeit: { slot: fin.slot, reason: fin.reason },
+      });
+      setVphase("result");
+      reportGameResult("rhythm-versus", winnerSlot === null || winnerSlot === slot ? "win" : "lose");
+    }
   }, []);
   const handleQuit = useCallback(() => {
     resetToLobby();
   }, [resetToLobby]);
 
+  // 妨害の送信。チャージはサーバーの ack が返ってから消費する
+  // (却下・無応答ならチャージは返る)。送信中は二重送信しない。
   const fireSabotage = () => {
     const now = Date.now();
-    if (!sabotageReady) return;
+    if (!sabotageReady || pendingSabotageRef.current) return;
     if (now - lastSabotageSentAtRef.current < RHYTHM_VERSUS_SABOTAGE_COOLDOWN_MS) return;
+    const mark = Math.floor(myCombo / 10);
+    pendingSabotageRef.current = {
+      mark,
+      sentAt: now,
+      timer: window.setTimeout(() => {
+        // 応答なし (切断など): チャージを返して送り直せるようにする。
+        pendingSabotageRef.current = null;
+        setSabotagePending(false);
+        setSabotageToast("妨害の応答がなかったよ。もう一度ためしてみてね");
+        window.setTimeout(() => setSabotageToast(null), 3500);
+      }, 5000),
+    };
+    setSabotagePending(true);
     sendSabotage();
-    lastSabotageSentAtRef.current = now;
-    sabotageMarkRef.current = Math.floor(myCombo / 10);
-    setSabotageReady(false);
-    setSabotageNextAt((sabotageMarkRef.current + 1) * 10);
   };
 
   // ---- 結果 ----
@@ -704,7 +842,9 @@ export default function RhythmVersus() {
         )}
         {peerLeft && (
           <div className="mb-2 rounded-xl border border-amber-400/50 bg-amber-500/15 px-4 py-2 text-center text-sm font-bold text-amber-300">
-            相手が抜けました。ソロで最後まで遊べます。
+            {forfeitPending
+              ? "相手が途中で抜けました。最後まで遊ぶとあなたの勝ちになります。"
+              : "相手が抜けました。ソロで最後まで遊べます。"}
           </div>
         )}
         <div className="flex flex-col gap-3 lg:flex-row lg:items-start">
@@ -724,7 +864,7 @@ export default function RhythmVersus() {
             <button
               type="button"
               onClick={fireSabotage}
-              disabled={!sabotageReady || peerLeft}
+              disabled={!sabotageReady || peerLeft || sabotagePending}
               className={`mt-3 flex w-full items-center justify-center gap-2 rounded-2xl py-3 font-black text-white transition-all ${
                 sabotageReady
                   ? "bg-amber-500 shadow-lg shadow-amber-500/30 hover:bg-amber-400 active:scale-[0.98]"
@@ -732,9 +872,11 @@ export default function RhythmVersus() {
               }`}
             >
               <Zap size={20} />
-              {sabotageReady
-                ? "妨害！（相手のノーツが少し速くなる）"
-                : `妨害は ${sabotageNextAt}コンボで使えるよ（今 ${myCombo}コンボ）`}
+              {sabotagePending
+                ? "妨害を送り中…"
+                : sabotageReady
+                  ? "妨害！（相手のノーツが少し速くなる）"
+                  : `妨害は ${sabotageNextAt}コンボで使えるよ（今 ${myCombo}コンボ）`}
             </button>
             <p className="mt-1 text-center text-[11px] text-muted">
               10コンボごとに1回使えるよ。ノーツが1.3倍速で3秒だけ速くなるよ。
@@ -807,7 +949,26 @@ export default function RhythmVersus() {
     const slot = mySlot;
     const mine = slot === 1 ? finalResult?.host ?? myResult : finalResult?.guest ?? myResult;
     const opp = slot === 1 ? finalResult?.guest ?? oppResult : finalResult?.host ?? oppResult;
-    const iWon = mine && opp ? mine.score >= opp.score : null;
+    // 勝敗はサーバーの winner を使う (同点は "draw")。winner が無い
+    // 古い結果だけスコア比較にフォールバックする (同点は引き分け)。
+    const winnerSlot =
+      finalResult?.winner === "host"
+        ? 1
+        : finalResult?.winner === "guest"
+          ? 2
+          : finalResult?.winner === "draw"
+            ? 0
+            : null;
+    const isDraw =
+      winnerSlot === 0 ||
+      (winnerSlot === null && mine && opp ? mine.score === opp.score : false);
+    const iWon = isDraw
+      ? null
+      : winnerSlot !== null
+        ? winnerSlot === slot
+        : mine && opp
+          ? mine.score > opp.score
+          : null;
     return (
       <div className="mx-auto max-w-2xl">
         <div className="mb-4 text-center">
@@ -816,10 +977,12 @@ export default function RhythmVersus() {
             {decidedSongObj?.title ?? begin?.songId ?? ""}
           </div>
           <div className="mt-2 text-2xl font-black">
-            {peerLeft
-              ? "相手は途中退出しました"
+            {isDraw
+              ? "引き分け！"
               : iWon === null
-                ? "結果を待っています…"
+                ? peerLeft
+                  ? "相手は途中退出しました"
+                  : "結果を待っています…"
                 : iWon
                   ? "あなたの勝ち！"
                   : "相手の勝ち…"}
