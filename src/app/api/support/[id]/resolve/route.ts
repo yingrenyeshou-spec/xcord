@@ -19,6 +19,9 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   if (!body) return NextResponse.json({ error: "リクエストの形式が不正です" }, { status: 400 });
   const newPassword = String(body.newPassword || "");
   if (newPassword.length < 6) return NextResponse.json({ error: "6文字以上" }, { status: 400 });
+  // 2026-11-27 連続スイープ #19: bcrypt は 72バイトで黙って切り捨てるため、
+  // それを超える一時パスワードは末尾が実質無意味になる。72バイト以内に制限する。
+  if (Buffer.byteLength(newPassword, "utf8") > 72) return NextResponse.json({ error: "パスワードは72バイト以内で入力してください" }, { status: 400 });
 
   const ticket = await prisma.supportTicket.findUnique({ where: { id: params.id } });
   if (!ticket) return NextResponse.json({ error: "見つかりません" }, { status: 404 });

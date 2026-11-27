@@ -5,6 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { areFriends } from "@/lib/friends";
 import { pushDmCallUpdate, pushUnreadChanged } from "@/lib/realtimeNotify";
 import { isRateLimited } from "@/lib/rateLimit";
+import { isJsonBodyTooLargeError, parseJsonBody } from "@/lib/safeJson";
 
 // 通話ボタンが押された時の最終ゲート(プロフィール UI が Friend でない時のブロックをすり抜けても API 側で止める)
 export async function POST(req: Request, context: { params: Promise<{ userId: string }> }) {
@@ -83,7 +84,14 @@ export async function POST(req: Request, context: { params: Promise<{ userId: st
   if (await isRateLimited(`dm-call:${session.user.id}`, 5, 60_000)) {
     return NextResponse.json({ error: "通話の開始が多すぎます。少し待ってください" }, { status: 429 });
   }
-  const body = await req.json().catch(() => ({}));
+  // 2026-11-27 連続スイープ #10: 生 req.json() を parseJsonBody に寄せる (1MB 上限・413)。
+  let body: any;
+  try {
+    body = (await parseJsonBody(req)) ?? {};
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    throw e;
+  }
   const video = !!body.video;
   // クライアント側の startOutgoingCall は callId を自前で生成して Socket.IO に乗せるため、
   // その callId を DB の DMCallLog.id として事前作成しておく。これにより後の PATCH (answer / end) で
@@ -155,7 +163,14 @@ export async function PATCH(req: Request, context: { params: Promise<{ userId: s
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
 
-  const body = await req.json().catch(() => ({}));
+  // 2026-11-27 連続スイープ #10: 生 req.json() を parseJsonBody に寄せる (1MB 上限・413)。
+  let body: any;
+  try {
+    body = (await parseJsonBody(req)) ?? {};
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    throw e;
+  }
   const callId = String(body.callId || "");
   const action = String(body.action || "");
   const finalStatus = String(body.status || "completed");

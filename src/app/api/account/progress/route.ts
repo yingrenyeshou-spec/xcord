@@ -4,6 +4,7 @@
 // game はボディ優先・無ければクエリからも受け付ける。どちらもセッション認証必須。
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { isRateLimited } from "@/lib/rateLimit";
 import {
   err,
   isValidGameKey,
@@ -32,6 +33,11 @@ export async function GET(req: Request) {
 export async function PUT(req: Request) {
   const userId = await requireUserId();
   if (!userId) return unauth();
+
+  // 2026-11-27 0941 #11: アカウント同期の書き込みにも軽いレート制限を付ける (10回/分)。
+  if (isRateLimited(`account:progress:${userId}`, 10, 60_000)) {
+    return err(429, "進捗の保存回数が多すぎます。しばらく待ってからお試しください");
+  }
 
   const parsed = await readJsonBody(req);
   if (parsed.ok === false) return parsed.res; // tsconfig は strict:false のため !parsed.ok では絞り込めない (Team C 修正)

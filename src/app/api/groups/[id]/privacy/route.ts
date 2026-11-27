@@ -5,6 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { DISAPPEAR_SECONDS_OPTIONS } from "@/lib/dmPrivacy";
 import { pushGroupUpdated } from "@/lib/realtimeNotify";
 import { isRateLimited } from "@/lib/rateLimit";
+import { isJsonBodyTooLargeError, parseJsonBody } from "@/lib/safeJson";
 
 // GET /api/groups/[id]/privacy — 自分のこのグループでのプライバシー設定。
 // POST /api/groups/[id]/privacy { disappearSeconds?, screenshotProtection? } — 変更。
@@ -37,7 +38,14 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   if (isRateLimited(`group-privacy:${session.user.id}`, 10, 60_000)) {
     return NextResponse.json({ error: "プライバシー設定の変更が多すぎます。しばらくしてからお試しください" }, { status: 429 });
   }
-  const body = await req.json().catch(() => ({}));
+  // 2026-11-27 連続スイープ #10: 生 req.json() を parseJsonBody に寄せる (1MB 上限・413)。
+  let body: any;
+  try {
+    body = (await parseJsonBody(req)) ?? {};
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    throw e;
+  }
   const data: { disappearSeconds?: number; screenshotProtection?: boolean } = {};
   if (body.disappearSeconds !== undefined) {
     const seconds = Number(body.disappearSeconds);

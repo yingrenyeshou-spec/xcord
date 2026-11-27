@@ -5,6 +5,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { checkRateLimited } from "@/lib/rateLimitRedis";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
+import { safeText } from "@/lib/validation";
 import { isSupportFormKind } from "@/lib/supportReport";
 
 // パスワード復旧問い合わせ送信(未ログインでもOK)
@@ -32,6 +33,18 @@ export async function POST(req: Request) {
   // 新種別は内容を長めに (3000字)。パスワード復旧は従来通り 1000字。
   const reason = String(body.reason || "").slice(0, kind === "password" ? 1000 : 3000);
   const contactInfo = String(body.contactInfo || "").slice(0, 200);
+  // 2026-11-27 0941 #7: 4項目は未認証でも投稿でき管理者画面に表示されるため、
+  // 各項目の既存の長さ上限に合わせた safeText(N) で制御文字を弾く
+  // (空文字は任意項目のため素通りさせ、入っている場合だけ検証する)。
+  const isCleanText = (v: string, max: number) => v === "" || safeText(max).safeParse(v).success;
+  if (
+    !isCleanText(title, 100) ||
+    !isCleanText(steps, 2000) ||
+    !isCleanText(reason, kind === "password" ? 1000 : 3000) ||
+    !isCleanText(contactInfo, 200)
+  ) {
+    return NextResponse.json({ error: "制御文字は使用できません" }, { status: 400 });
+  }
   if (kind !== "password" && (!title || !reason)) {
     return NextResponse.json({ error: "タイトルと内容は必須です" }, { status: 400 });
   }

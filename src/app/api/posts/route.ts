@@ -25,6 +25,7 @@ import { applyReactionSummaries } from "@/lib/reactionSummary";
 import { hasActiveTimeout } from "@/lib/timeout";
 import { requireAdminSession } from "@/lib/requireAdmin";
 import { verifyAiAnswerToken } from "@/lib/aiAnswerToken";
+import { isJsonBodyTooLargeError, parseJsonBody } from "@/lib/safeJson";
 
 const authorSelect = {
   id: true,
@@ -1520,7 +1521,15 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: `短時間に投稿しすぎです。1分に${POST_RATE_LIMITS.burst.limit}件まで、1時間に${POST_RATE_LIMITS.sustained.limit}件まで投稿できます。少し時間をおいてお試しください` }, { status: 429 });
   }
 
-  const parsed = postCreateSchema.safeParse(await req.json().catch(() => null));
+  // 2026-11-27 連続スイープ #10: 生 req.json() を parseJsonBody に寄せる (1MB 上限・413)。
+  let rawBody: unknown;
+  try {
+    rawBody = await parseJsonBody(req);
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    throw e;
+  }
+  const parsed = postCreateSchema.safeParse(rawBody);
   if (!parsed.success) return NextResponse.json({ error: "入力内容が不正です" }, { status: 400 });
   const body = parsed.data;
   const content = body.content;

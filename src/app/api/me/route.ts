@@ -96,6 +96,8 @@ export async function PATCH(req: Request) {
   }
   if (typeof body.website === "string") {
     const w = body.website.trim().slice(0, 100);
+    // 2026-11-27 連続スイープ #27: website にも他の項目と同じ制御文字チェックを付ける。
+    if (w && !forbiddenControlChars.test(w)) return NextResponse.json({ error: "ウェブサイトに制御文字は使用できません" }, { status: 400 });
     data.website = w ? (w.startsWith("http://") || w.startsWith("https://") ? w : `https://${w}`) : null;
   }
   if (typeof body.birthday === "string" || body.birthday === null) {
@@ -157,8 +159,17 @@ export async function PATCH(req: Request) {
       else data.bannerUrl = v;
     }
   }
-  if (typeof body.xHandle === "string" || body.xHandle === null) data.xHandle = body.xHandle?.trim().replace(/^@+/, "").slice(0, 50) || null;
-  if (typeof body.instagramHandle === "string" || body.instagramHandle === null) data.instagramHandle = body.instagramHandle?.trim().replace(/^@+/, "").slice(0, 50) || null;
+  // 2026-11-27 連続スイープ #27: ハンドルにも他の項目と同じ制御文字チェックを付ける。
+  if (typeof body.xHandle === "string" || body.xHandle === null) {
+    const v = body.xHandle?.trim().replace(/^@+/, "").slice(0, 50) || null;
+    if (v !== null && !forbiddenControlChars.test(v)) return NextResponse.json({ error: "Xハンドルに制御文字は使用できません" }, { status: 400 });
+    data.xHandle = v;
+  }
+  if (typeof body.instagramHandle === "string" || body.instagramHandle === null) {
+    const v = body.instagramHandle?.trim().replace(/^@+/, "").slice(0, 50) || null;
+    if (v !== null && !forbiddenControlChars.test(v)) return NextResponse.json({ error: "Instagramハンドルに制御文字は使用できません" }, { status: 400 });
+    data.instagramHandle = v;
+  }
   // theme は既定の6種のみ、accentColor は #RRGGBB 形式のみ。
   // 任意の文字列を許すと、プロフィールカードの linear-gradient() 補間経由で
   // CSS インジェクション (url() による他サーバーへの GET = トラッキング) が成立する。
@@ -236,6 +247,12 @@ export async function PATCH(req: Request) {
   if (body.isPrivate === false) {
     const current = await prisma.user.findUnique({ where: { id: session.user.id }, select: { isPrivate: true } });
     wasPrivate = !!current?.isPrivate;
+  }
+
+  // 2026-11-27 連続スイープ #12: 空／無効のみのボディでは data が {} になり
+  // Prisma の検証エラーで 500 になるため、更新項目が無ければ 400 を返す。
+  if (Object.keys(data).length === 0) {
+    return NextResponse.json({ error: "変更する項目がありません" }, { status: 400 });
   }
 
   let updated: any;

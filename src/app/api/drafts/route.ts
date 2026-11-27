@@ -9,7 +9,8 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { imageUrlSchema } from "@/lib/validation";
+import { forbiddenControlChars, imageUrlSchema } from "@/lib/validation";
+import { isJsonBodyTooLargeError, parseJsonBody } from "@/lib/safeJson";
 import { normalizeVisibility } from "@/lib/visibility";
 import { isRateLimited } from "@/lib/rateLimit";
 // 2026-11-23 0341 #14: 正規化は src/lib/draftSanitize.ts の共有ヘルパを使う
@@ -69,8 +70,19 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "下書きの保存が多すぎます。少し待ってください" }, { status: 429 });
   }
 
-  const body = await req.json().catch(() => ({}));
+  // 2026-11-27 連続スイープ #10: 生 req.json() を parseJsonBody に寄せる (1MB 上限・413)。
+  let body: any;
+  try {
+    body = (await parseJsonBody(req)) ?? {};
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    throw e;
+  }
   const content = String(body.content || "").slice(0, 500);
+  // 2026-11-27 連続スイープ #14: 投稿 content と同じく制御文字を 400 にする。
+  if (content && !forbiddenControlChars.test(content)) {
+    return NextResponse.json({ error: "下書きに制御文字は使用できません" }, { status: 400 });
+  }
   // C1 (2026-11-19): 下書き保存時も投稿と同じホスト制限を適用する。
   // 従来は文字列なら何でも保存でき、復元→投稿時に postCreateSchema で弾かれる
   // だけだったが、下書き自体に外部 URL が残るのを防ぐためここで落とす。

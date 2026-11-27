@@ -4,17 +4,19 @@ import bcrypt from "bcryptjs";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
-import { usernameSchema, passwordSchema } from "@/lib/validation";
+import { forbiddenControlChars, usernameSchema, passwordSchema } from "@/lib/validation";
 import { prismaErrorResponse } from "@/lib/apiErrors";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 
 const schema = z.object({
   username: usernameSchema,
   password: passwordSchema,
-  displayName: z.string().min(1).max(30).optional(),
-  bio: z.string().max(300).optional(),
-  xHandle: z.string().max(50).optional(),
-  instagramHandle: z.string().max(50).optional(),
+  // 2026-11-27 0941 #2: PATCH /api/me と同じく制御文字を弾く。
+  // 登録経路だけチェック無しだと未認証で制御文字入りの表示名・自己紹介を作れる迂回路になる。
+  displayName: z.string().min(1).max(30).regex(forbiddenControlChars, "制御文字は使用できません").optional(),
+  bio: z.string().max(300).regex(forbiddenControlChars, "制御文字は使用できません").optional(),
+  xHandle: z.string().max(50).regex(forbiddenControlChars, "制御文字は使用できません").optional(),
+  instagramHandle: z.string().max(50).regex(forbiddenControlChars, "制御文字は使用できません").optional(),
 });
 
 export async function POST(req: Request) {

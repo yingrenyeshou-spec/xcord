@@ -8,6 +8,7 @@ import { noteCreateSchema } from "@/lib/validation";
 import { getMusicSong } from "@/lib/musicLibrary";
 import { prismaErrorResponse } from "@/lib/apiErrors";
 import { pushNoteUpdate } from "@/lib/realtimeNotify";
+import { isJsonBodyTooLargeError, parseJsonBody } from "@/lib/safeJson";
 
 const authorSelect = {
   id: true,
@@ -57,11 +58,13 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "投稿が多すぎます。しばらくしてから再度お試しください" }, { status: 429 });
   }
 
+  // 2026-11-27 連続スイープ #10: 生 req.json() を parseJsonBody に寄せる (1MB 上限・413)。
   let body: any;
   try {
-    body = await req.json();
-  } catch {
-    return NextResponse.json({ error: "リクエストの形式が不正です" }, { status: 400 });
+    body = await parseJsonBody(req);
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    throw e;
   }
 
   const parsed = noteCreateSchema.safeParse(body);

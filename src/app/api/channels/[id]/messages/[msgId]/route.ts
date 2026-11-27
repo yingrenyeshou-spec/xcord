@@ -6,6 +6,7 @@ import { canManageMessagesInChannel } from "@/lib/permissions";
 import { dmSchema } from "@/lib/validation";
 import { pushChannelMessageEdited, pushChannelMessageDeleted } from "@/lib/realtimeNotify";
 import { notifyChannelMentions, removeChannelMessageMentions, resolveChannelMentionRecipientIds } from "@/lib/channelMentions";
+import { isRateLimited } from "@/lib/rateLimit";
 
 async function getContext(msgId: string) {
   const msg = await prisma.channelMessage.findUnique({
@@ -51,6 +52,12 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+
+  // 2026-11-27 連続スイープ #22: 編集のたびにメンション通知が再発行されるため、
+  // 作成と同じスロットル (8回/10秒) を編集にも付ける。
+  if (isRateLimited(`channel-msg-edit:${session.user.id}`, 8, 10_000)) {
+    return NextResponse.json({ error: "メッセージの編集間隔が短すぎます" }, { status: 429 });
+  }
 
   const msg = await getContext(params.msgId);
   if (!msg) return NextResponse.json({ error: "見つかりません" }, { status: 404 });

@@ -8,11 +8,17 @@ import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 import { dmCreateSchema } from "@/lib/validation";
 import { pushDmMessageDeleted, pushDmMessageEdited } from "@/lib/realtimeNotify";
 import { deleteImageKitAttachments } from "@/lib/imagekit-server";
+import { isRateLimited } from "@/lib/rateLimit";
 
 export async function PATCH(req: Request, context: { params: Promise<{ msgId: string }> }) {
   const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+
+  // 2026-11-27 連続スイープ #22: 作成と同じスロットル (10回/10秒) を編集にも付ける。
+  if (isRateLimited(`dm-msg-edit:${session.user.id}`, 10, 10_000)) {
+    return NextResponse.json({ error: "メッセージの編集間隔が短すぎます" }, { status: 429 });
+  }
 
   // 2026-11-22 05:41 #2: 期限切れメッセージは編集できない。findUnique は
   // where に一意キーしか取れないため findFirst に変え、notExpiredWhere()

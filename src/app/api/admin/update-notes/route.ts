@@ -3,6 +3,7 @@ import { prisma } from "@/lib/prisma";
 import { requireAdminSession } from "@/lib/requireAdmin";
 import { isRateLimited } from "@/lib/rateLimit";
 import { forbiddenControlChars } from "@/lib/validation";
+import { isJsonBodyTooLargeError, parseJsonBody } from "@/lib/safeJson";
 
 // サイトのアップデート内容のキュー管理。ここに貯めた内容を、
 // 1日1回(24:00・日本時間)にXcordアカウントがまとめて投稿する(src/lib/siteUpdates.ts)。
@@ -17,11 +18,19 @@ export async function GET(req: Request) {
   // 50 件を超えた分は「もっと見る」で辿れるようにする。
   const url = new URL(req.url);
   const cursor = url.searchParams.get("cursor") || undefined;
-  const notes = await prisma.siteUpdateNote.findMany({
-    orderBy: [{ postedAt: "asc" }, { createdAt: "desc" }],
-    take: 50,
-    ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
-  });
+  // 2026-11-27 連続スイープ #18: 存在しない cursor では Prisma が P2025 を
+  // 投げて 500 になるため、400 に変換する。
+  let notes;
+  try {
+    notes = await prisma.siteUpdateNote.findMany({
+      orderBy: [{ postedAt: "asc" }, { createdAt: "desc" }],
+      take: 50,
+      ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
+    });
+  } catch (e: any) {
+    if (e?.code === "P2025") return NextResponse.json({ error: "指定されたカーソルが見つかりません" }, { status: 400 });
+    throw e;
+  }
   const nextCursor = notes.length === 50 ? notes[notes.length - 1].id : null;
   return NextResponse.json({ notes, nextCursor });
 }
@@ -37,7 +46,14 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "お知らせメモの追加回数が多すぎます。しばらくしてからお試しください" }, { status: 429 });
   }
 
-  const body = await req.json().catch(() => ({}));
+  // 2026-11-27 連続スイープ #10: 生 req.json() を parseJsonBody に寄せる (1MB 上限・413)。
+  let body: any;
+  try {
+    body = (await parseJsonBody(req)) ?? {};
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    throw e;
+  }
   const content = String(body.content || "").trim().slice(0, 300);
   if (!content) return NextResponse.json({ error: "内容が空です" }, { status: 400 });
   // 2026-11-26 日次 #8: 放送と同じく制御文字を 400 にする。メモ内容は

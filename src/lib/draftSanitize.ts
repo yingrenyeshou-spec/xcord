@@ -1,14 +1,19 @@
 // 下書きの pollDraft / extrasDraft の正規化ヘルパ。
+import { forbiddenControlChars } from "./validation";
 // 2026-11-23 0341 #14: POST (src/app/api/drafts/route.ts) と PATCH
 // (src/app/api/drafts/[id]/route.ts) で同じ検証を通すため、POST 側に
 // あったローカル関数をここへ移した共有モジュール。POST の挙動は変えない。
 export function sanitizePollDraft(input: any): any | null {
   if (!input || typeof input !== "object" || Array.isArray(input)) return null;
-  const question = typeof input.question === "string" ? input.question.trim().slice(0, 140) : "";
+  // 2026-11-27 連続スイープ #14: 投票の質問・選択肢にも制御文字チェックを付ける。
+  // 制御文字入りの質問は空扱い、選択肢は落とす (投稿の poll と同じく保存しない)。
+  let question = typeof input.question === "string" ? input.question.trim().slice(0, 140) : "";
+  if (question && !forbiddenControlChars.test(question)) question = "";
   const options = Array.isArray(input.options)
     ? input.options
         .filter((o: any) => typeof o === "string")
         .map((o: string) => o.trim().slice(0, 60))
+        .filter((o: string) => forbiddenControlChars.test(o))
         .slice(0, 4)
     : [];
   const durationHours =
@@ -37,11 +42,15 @@ export function sanitizeExtrasDraft(input: any): any[] | null {
           ? Object.fromEntries(
               Object.entries(ex.altByUrl)
                 .filter(([k, v]) => typeof k === "string" && typeof v === "string" && images.includes(k))
+                .filter(([, v]) => forbiddenControlChars.test(v as string))
                 .map(([k, v]) => [k, (v as string).slice(0, 200)])
             )
           : {};
+      // 2026-11-27 連続スイープ #14: スレッド追加分の本文にも制御文字チェックを付ける。
+      // 制御文字入りの本文は空扱いにする (画像だけの追加分は残す)。
+      const extraContent = typeof ex.content === "string" ? ex.content.slice(0, 500) : "";
       return {
-        content: typeof ex.content === "string" ? ex.content.slice(0, 500) : "",
+        content: extraContent && !forbiddenControlChars.test(extraContent) ? "" : extraContent,
         images,
         attachmentMeta,
         altByUrl,

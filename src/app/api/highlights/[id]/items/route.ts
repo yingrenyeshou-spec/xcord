@@ -27,6 +27,18 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   if (!story || story.authorId !== session.user.id) {
     return NextResponse.json({ error: "自分のストーリーだけ追加できます" }, { status: 400 });
   }
+  // 2026-11-27 連続スイープ #23: ハイライトのアイテム数に上限 100件を付ける。
+  // 既存アイテムの再追加 (upsert の update 側) は件数が増えないため対象外。
+  const existingItem = await prisma.storyHighlightItem.findUnique({
+    where: { highlightId_storyId: { highlightId: id, storyId } },
+    select: { id: true },
+  });
+  if (!existingItem) {
+    const itemCount = await prisma.storyHighlightItem.count({ where: { highlightId: id } });
+    if (itemCount >= 100) {
+      return NextResponse.json({ error: "ハイライトのアイテムは100件までです" }, { status: 400 });
+    }
+  }
   try {
     await prisma.storyHighlightItem.upsert({
       where: { highlightId_storyId: { highlightId: id, storyId } },

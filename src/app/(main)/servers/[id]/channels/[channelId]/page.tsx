@@ -851,7 +851,7 @@ export default function ChannelPage() {
         className={`fixed inset-y-0 left-0 z-40 w-[86vw] max-w-[320px] bg-secondary flex flex-col border-r border-app transform transition-transform duration-200 md:static md:left-0 md:translate-x-0 md:w-[var(--col-w,240px)] ${showChannels ? "translate-x-0 mobile-channel-drawer-with-rail" : "-translate-x-full md:translate-x-0"}`}>
         <div
           className={`channel-sidebar-header relative ${server.bannerUrl ? "has-banner" : ""}`}
-          style={server.bannerUrl ? { backgroundImage: `linear-gradient(180deg, rgba(0,0,0,.1), rgba(0,0,0,.65)), url(${server.bannerUrl})` } : undefined}
+          style={server.bannerUrl && isAllowedPostImageUrl(server.bannerUrl) ? { backgroundImage: `linear-gradient(180deg, rgba(0,0,0,.1), rgba(0,0,0,.65)), url(${server.bannerUrl})` } : undefined}
         >
           {/* N-02 (B班 2026-11-24): 本家と同じく名前＋シェブロンのドロップダウン1つ。
               従来のボタン5個（招待・イベント・通知・退出・設定）はメニュー内に集約。

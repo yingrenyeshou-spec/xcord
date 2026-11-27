@@ -3,6 +3,7 @@ import { prisma } from "@/lib/prisma";
 import { requireAdminSession } from "@/lib/requireAdmin";
 import { pushNotification } from "@/lib/realtimeNotify";
 import { shouldNotify, getNotifyExcludedRecipientIds } from "@/lib/notifyPrefs";
+import { isJsonBodyTooLargeError, parseJsonBody } from "@/lib/safeJson";
 
 // POST /api/admin/reports/[id]/resolve  body: { action: "dismiss" | "remove" }
 // "dismiss" = 問題なしとして閉じる。"remove" = 通報対象の投稿/メッセージを削除する。
@@ -12,7 +13,14 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   const session = await requireAdminSession();
   if (!session) return NextResponse.json({ error: "管理者のみ利用できます" }, { status: 403 });
 
-  const body = await req.json().catch(() => ({}));
+  // 2026-11-27 連続スイープ #10: 生 req.json() を parseJsonBody に寄せる (1MB 上限・413)。
+  let body: any;
+  try {
+    body = (await parseJsonBody(req)) ?? {};
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    throw e;
+  }
   const action = body.action;
   if (action !== "dismiss" && action !== "remove") return NextResponse.json({ error: "指定が不正です" }, { status: 400 });
 

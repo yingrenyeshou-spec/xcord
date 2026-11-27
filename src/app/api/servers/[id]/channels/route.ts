@@ -2,15 +2,25 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { isRateLimited } from "@/lib/rateLimit";
 import { logAudit } from "@/lib/auditLog";
 import { hasServerPermission } from "@/lib/permissions";
 import { pushServerEvent } from "@/lib/realtimeNotify";
 import { channelNameSchema } from "@/lib/validation";
 
+// 2026-11-27 0941 #4: サーバーあたりのチャンネル上限 (Discord は 500 件)。
+// リストメンバー追加 (10回/分＋500人上限) と同じ書き方。
+const MAX_CHANNELS_PER_SERVER = 500;
+const MAX_ALLOWED_IDS = 100;
+
 export async function POST(req: Request, context: { params: Promise<{ id: string }> }) {
   const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  // 2026-11-27 0941 #4: チャンネル作成は 10回/分までに制限する。
+  if (isRateLimited(`channel:create:${session.user.id}`, 10, 60_000)) {
+    return NextResponse.json({ error: "チャンネルの作成回数が多すぎます。少し待ってください" }, { status: 429 });
+  }
   const server = await prisma.server.findUnique({ where: { id: params.id } });
   if (!server) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
 
@@ -37,6 +47,10 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   const isPrivate = body.isPrivate === true;
   const allowedRoleIds: string[] = Array.isArray(body.allowedRoleIds) ? body.allowedRoleIds.filter((x: unknown) => typeof x === "string") : [];
   const allowedMemberIds: string[] = Array.isArray(body.allowedMemberIds) ? body.allowedMemberIds.filter((x: unknown) => typeof x === "string") : [];
+  // 2026-11-27 0941 #4: 許可リストの配列にも上限を付ける (無制限だと巨大な in: クエリになる)。
+  if (allowedRoleIds.length > MAX_ALLOWED_IDS || allowedMemberIds.length > MAX_ALLOWED_IDS) {
+    return NextResponse.json({ error: "許可するロール・メンバーはそれぞれ 100 件までです" }, { status: 400 });
+  }
 
   // #17: カテゴリ・ロール・メンバーが同一サーバー所属か確認する。
   if (categoryId) {
@@ -64,6 +78,10 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   // アドバイザリロックで採番から作成までを1トランザクションで直列化する。
   const channel = await prisma.$transaction(async (tx) => {
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`channel:${params.id}:${categoryId ?? "root"}`}))`;
+    // 2026-11-27 0941 #4: サーバーあたり 500 件上限。件数チェック→作成のレースを
+    // 防ぐため、既存のアドバイザリロックの中で数え直す (リストメンバー追加と同じ方式)。
+    const channelCount = await tx.channel.count({ where: { serverId: params.id } });
+    if (channelCount >= MAX_CHANNELS_PER_SERVER) return null;
     const maxChannelPos = await tx.channel.aggregate({
       where: { serverId: params.id, categoryId },
       _max: { position: true },
@@ -82,6 +100,9 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
       include: { allowedRoles: true, allowedMembers: true },
     });
   });
+  if (!channel) {
+    return NextResponse.json({ error: "チャンネルは 500 件までです" }, { status: 400 });
+  }
   pushServerEvent(params.id, "server:channel-update", { action: "created", channel });
   await logAudit({ serverId: params.id, actorId: session.user.id, action: "channel.create", targetType: "channel", targetId: channel.id, targetName: channel.name });
   return NextResponse.json(channel);

@@ -5,6 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { pushGroupReaction } from "@/lib/realtimeNotify";
 import { isRateLimited } from "@/lib/rateLimit";
 import { isValidReactionEmoji } from "@/lib/validation";
+import { isJsonBodyTooLargeError, parseJsonBody } from "@/lib/safeJson";
 import { isSuperEmoji, checkSuperDailyLimit, SUPER_DAILY_LIMIT } from "@/lib/superReaction";
 import { notExpiredWhere } from "@/lib/dmPrivacy";
 
@@ -17,7 +18,14 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   if (isRateLimited(`group-reaction:${session.user.id}`, 40, 30_000)) {
     return NextResponse.json({ error: "リアクションが多すぎます。少し待ってください" }, { status: 429 });
   }
-  const body = await req.json().catch(() => ({}));
+  // 2026-11-27 連続スイープ #10: 生 req.json() を parseJsonBody に寄せる (1MB 上限・413)。
+  let body: any;
+  try {
+    body = (await parseJsonBody(req)) ?? {};
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    throw e;
+  }
   const emoji = String(body.emoji || "").trim().slice(0, 16);
   const messageId = String(body.messageId || "");
   if (!emoji || !messageId) return NextResponse.json({ error: "パラメータ不足" }, { status: 400 });

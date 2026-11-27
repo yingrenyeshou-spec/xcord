@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
+import { forbiddenControlChars, safeText } from "@/lib/validation";
 
 export const runtime = "nodejs";
 
@@ -22,9 +23,17 @@ function sanitizeSession(raw: any) {
   const now = new Date().toISOString();
   const id = typeof raw?.id === "string" && raw.id.trim() ? raw.id.trim().slice(0, 100) : null;
   if (!id) return null;
-  const title = typeof raw?.title === "string" && raw.title.trim() ? raw.title.trim().slice(0, 120) : "新しい会話";
+  // 2026-11-27 連続スイープ #32: title に safeText(120) を適用する (既存の長さ上限 120 に合わせる)。
+  const rawTitle = typeof raw?.title === "string" ? raw.title.trim().slice(0, 120) : "";
+  if (rawTitle && !safeText(120).safeParse(rawTitle).success) return null;
+  const title = rawTitle || "新しい会話";
   const model = typeof raw?.model === "string" && raw.model.trim() ? raw.model.trim().slice(0, 40) : "auto";
-  const messages = (Array.isArray(raw?.messages) ? raw.messages.slice(0, MAX_MESSAGES) : []).map((m: any) => {
+  const rawMessages = Array.isArray(raw?.messages) ? raw.messages.slice(0, MAX_MESSAGES) : [];
+  // 2026-11-27 連続スイープ #32: メッセージ本文 (文字列 content) に制御文字チェックを付ける。
+  for (const m of rawMessages) {
+    if (m && typeof m === "object" && typeof m.content === "string" && !forbiddenControlChars.test(m.content)) return null;
+  }
+  const messages = rawMessages.map((m: any) => {
     if (m && typeof m === "object" && typeof m.content === "string" && m.content.length > MAX_MESSAGE_CONTENT) {
       return { ...m, content: m.content.slice(0, MAX_MESSAGE_CONTENT) };
     }

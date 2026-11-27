@@ -3,6 +3,8 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
+import { isJsonBodyTooLargeError, parseJsonBody } from "@/lib/safeJson";
+import { safeText } from "@/lib/validation";
 
 // POST /api/friends/request/[username] → 自分→相手へのフレンド申請を作成
 // 既に Friendship がある場合は 200 + 既存状態を返す(冪等)
@@ -30,8 +32,23 @@ export async function POST(req: Request, context: { params: Promise<{ username: 
   });
   if (blocked) return NextResponse.json({ error: "ブロック関係のため申請できません" }, { status: 403 });
 
-  const { message } = await req.json().catch(() => ({ message: "" as string }));
-  const greet = typeof message === "string" ? message.slice(0, 200) : "";
+  // 2026-11-27 0941 #6/#10: 生 req.json() を parseJsonBody (1MB 上限) に寄せる。
+  let body: any;
+  try {
+    body = (await parseJsonBody(req)) ?? {};
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    throw e;
+  }
+  const message = body?.message;
+  // 2026-11-27 0941 #6: 挨拶文は相手画面に表示されるため safeText(200) を適用する
+  // (制御文字を弾く。200字超えは従来どおり切り捨て)。
+  let greet = "";
+  if (typeof message === "string" && message.trim() !== "") {
+    const parsed = safeText(200).safeParse(message.slice(0, 200));
+    if (!parsed.success) return NextResponse.json({ error: "挨拶文に制御文字は使用できません" }, { status: 400 });
+    greet = parsed.data;
+  }
 
   // 既にフレンド成立済みなら 200 を返す
   const [a, b] = me < target.id ? [me, target.id] : [target.id, me];

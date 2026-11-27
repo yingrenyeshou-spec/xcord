@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
+import { safeText } from "@/lib/validation";
 
 // GET /api/me/saved-searches → 保存した検索一覧（新しい順）
 export async function GET() {
@@ -30,6 +31,10 @@ export async function POST(req: Request) {
   // 既存の混在表記の行も拾えるよう、重複判定は insensitive で行う。
   const query = typeof body.query === "string" ? body.query.trim().slice(0, 200).toLowerCase() : "";
   if (!query) return NextResponse.json({ error: "検索語が必要です" }, { status: 400 });
+  // 2026-11-27 連続スイープ #30: query に safeText(200) を適用する (既存の長さ上限 200 に合わせる)。
+  if (!safeText(200).safeParse(query).success) {
+    return NextResponse.json({ error: "検索語に制御文字は使用できません" }, { status: 400 });
+  }
 
   const existing = await prisma.savedSearch.findFirst({
     where: { userId: session.user.id, query: { equals: query, mode: "insensitive" } },

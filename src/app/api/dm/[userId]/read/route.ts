@@ -4,6 +4,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { pushDmRead, pushUnreadChanged } from "@/lib/realtimeNotify";
 import { notExpiredWhere } from "@/lib/dmPrivacy";
+import { isRateLimited } from "@/lib/rateLimit";
 
 // POST /api/dm/[userId]/read → その相手とのDM(と不在着信)を既読にする。
 // DM画面を開いたまま新着を受信した場合も、これを呼んで未読が残らないようにする。
@@ -12,6 +13,11 @@ export async function POST(_: Request, context: { params: Promise<{ userId: stri
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   const me = session.user.id;
+  // 2026-11-27 連続スイープ #17: 呼ぶたびに DB 書き込み＋相手への即時配信が
+  // 走るため、相手ごとに 10回/分までに制限する。
+  if (isRateLimited(`dm-read:${me}:${params.userId}`, 10, 60_000)) {
+    return NextResponse.json({ error: "既読の更新が多すぎます。少し待ってください" }, { status: 429 });
+  }
   // 承認前の会話は受信者に内容を見せないため、既読化もしない。
   // (見ていないのに既読にすると、送信者側に嘘の「既読」が表示されてしまう)
   const incomingPending = await prisma.dMRequest.findFirst({

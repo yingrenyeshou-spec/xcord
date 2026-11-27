@@ -681,6 +681,9 @@ export function startHeal(f: FighterState, kind: HealKind): boolean {
   // 回復は接地必須（1102 #4・本家仕様：ジャンプ中・落下中・
   // グライダー降下中は開始不可。grounded=false がその全てを表す）。
   if (!f.grounded) return false;
+  // スライド中は回復できない（0702 #2・本家仕様：Fortnite Wiki「Movement」
+  // Sliding 節。タイマーは即中断される。Rift-To-Go は xcord に無いため例外なし）。
+  if (f.sliding) return false;
   // 使用中は別の回復を始められない。
   if (f.healingLeft > 0 || f.healingKind !== null) return false;
   const def = getHealDef(kind);
@@ -703,6 +706,14 @@ export function updateHeal(f: FighterState, dt: number): void {
   if (f.healingLeft <= 0 || f.healingKind === null) return;
   // 途中で倒れたら回復はキャンセル（消費した分は戻さない）。
   if (!f.alive) {
+    f.healingLeft = 0;
+    f.healingKind = null;
+    return;
+  }
+  // スライドが始まったら回復は中断する（0702 #2・本家仕様：同上。
+  // ロール着地でもスライドが立つため、updateHeal 側でも毎ティック見る。
+  // 消費した分は戻さない）。
+  if (f.sliding) {
     f.healingLeft = 0;
     f.healingKind = null;
     return;

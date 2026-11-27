@@ -7,6 +7,7 @@ import { hasServerPermission, topRolePosition } from "@/lib/permissions";
 import { pushServerEvent, pushUserEvent } from "@/lib/realtimeNotify";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 import { isRateLimited } from "@/lib/rateLimit";
+import { safeText } from "@/lib/validation";
 
 async function ensureCanBan(serverId: string, userId: string) {
   const server = await prisma.server.findUnique({ where: { id: serverId } });
@@ -102,6 +103,10 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   }
 
   const reason = typeof body.reason === "string" ? body.reason.slice(0, 200) : null;
+  // 2026-11-27 連続スイープ #31: reason に safeText(200) を適用する (既存の長さ上限 200 に合わせる)。
+  if (reason && reason.trim() && !safeText(200).safeParse(reason).success) {
+    return NextResponse.json({ error: "BAN理由に制御文字は使用できません" }, { status: 400 });
+  }
 
   await prisma.$transaction([
     ...(target ? [prisma.serverMember.delete({ where: { id: target.id } })] : []),

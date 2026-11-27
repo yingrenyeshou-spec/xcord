@@ -17,6 +17,7 @@ import { getServerSession } from "next-auth";
 import { NextResponse } from "next/server";
 import { authOptions } from "./auth";
 import { prisma } from "./prisma";
+import { isJsonBodyTooLargeError, parseJsonBody } from "./safeJson";
 
 // gameKey: [a-z0-9-_]、最大64文字。
 export const GAME_KEY_RE = /^[a-z0-9-_]{1,64}$/;
@@ -31,8 +32,15 @@ export function isValidGameKey(value: unknown): value is string {
 }
 
 export function jsonByteSize(value: unknown): number {
-  const text = JSON.stringify(value);
-  return text === undefined ? 0 : Buffer.byteLength(text, "utf8");
+  try {
+    const text = JSON.stringify(value);
+    return text === undefined ? 0 : Buffer.byteLength(text, "utf8");
+  } catch {
+    // 2026-11-27 0941 #13: 深くネストした data で JSON.stringify が
+    // RangeError を投げ、500 になっていた。サイズ上限超過として扱い、
+    // 呼び出し側が 413 で拒否できるようにする (Infinity は常に上限超え)。
+    return Number.POSITIVE_INFINITY;
+  }
 }
 
 export function err(status: number, message: string): NextResponse {
@@ -48,14 +56,20 @@ export async function requireUserId(): Promise<string | null> {
   return typeof id === "string" && id.length > 0 ? id : null;
 }
 
-/** JSON ボディを読む。パース失敗は 400。 */
+/** JSON ボディを読む。パース失敗は 400。巨大ボディは 413。
+ * 2026-11-27 0941 #8: 生 req.json() ではサイズ上限がなく、チャンク転送で
+ * ミドルウェアの 2MB 上限 (Content-Length 経由のみ) を迂回できたため、
+ * parseJsonBody (1MB 上限) に寄せる。呼び出し側の { ok, res } 契約は維持する。 */
 export async function readJsonBody(
   req: Request
 ): Promise<{ ok: true; body: unknown } | { ok: false; res: NextResponse }> {
   let body: unknown;
   try {
-    body = await req.json();
-  } catch {
+    body = await parseJsonBody(req);
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) {
+      return { ok: false, res: err(413, "リクエストボディが大きすぎます") };
+    }
     return { ok: false, res: err(400, "JSON ボディが不正です") };
   }
   return { ok: true, body };

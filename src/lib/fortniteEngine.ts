@@ -233,6 +233,16 @@ export function nextNonEmptyWeaponSlot(
 /** 照準中の移動速度倍率（×0.55）。 */
 const AIM_MOVE_MULT = 0.55;
 /**
+ * 発射中・リロード中の歩行速度倍率（0702 #4・2026-11-27 Team B。出典なし・仮定値）。
+ * 本家は Running の Fire / Reload 欄ともに「✓ (Slow Down)」
+ * （Fortnite Wiki「Movement」状態表）。減速量の数値出典は見つかって
+ * いないため仮定値：0.75。既存の倍率体系との整合で決めた
+ * （ADS 0.55 < 回復 0.6 < 発射・リロード 0.75 ≒ しゃがみ 0.76）。
+ * 照準より弱く、しゃがみと同程度の減速で、撃ちながらの移動は
+ * 5.48 → 4.11 m/s になる。発射とリロードで同じ値を使う。
+ */
+export const FIRE_RELOAD_MOVE_MULT = 0.75;
+/**
  * しゃがみ中の移動速度倍率（×0.76 → 歩行 6m/s のとき 4.56m/s。
  * Fortnite Wiki「Movement」状態表：Running 5.48m/s に対し
  * Crouch Running 4.18m/s、比 4.18/5.48 = 0.763。1702 #3 で 0.5 → 0.76）。
@@ -267,6 +277,47 @@ const JUMP_STAMINA_COST = 5;
 const STAMINA_REGEN_PER_SEC = 15;
 /** スライド中の減速（m/s^2）。8m/s → 3m/s まで約2秒・約11m滑る。 */
 const SLIDE_DECAY_PER_SEC = 2.5;
+/**
+ * スライドの斜面効果（0702 #3・2026-11-27 Team B。出典なし・仮定値）。
+ * 本家は「下りで速く長く、上りで遅い」（Fortnite Wiki「Movement」Sliding 節）。
+ * 減速倍率 = clamp(1 + SLIDE_SLOPE_GAIN × 勾配, MIN, MAX)。
+ * 勾配はスライド方向の地形勾配（上りが正。heightAt を進行方向の
+ * 前後 SLIDE_SLOPE_SAMPLE_DIST m でサンプリング）。
+ * 典型的な地形勾配は |0.1〜0.3| 程度のため、GAIN 3.0 なら倍率は
+ * 下り 0.25〜0.7・上り 1.3〜1.9 程度になる。平地（勾配 0）では倍率 1
+ * で現行値と同一。加速は加えず減速の緩急だけとする。
+ */
+export const SLIDE_SLOPE_SAMPLE_DIST = 4;
+export const SLIDE_SLOPE_GAIN = 3.0;
+export const SLIDE_DECAY_FACTOR_MIN = 0.25;
+export const SLIDE_DECAY_FACTOR_MAX = 2.5;
+/**
+ * スライド方向の地形勾配から減速倍率を求める（0702 #3）。
+ * dirX / dirZ はスライドの進行方向（単位ベクトル・水平）。
+ * 下り（勾配が負）で 1 未満、上りで 1 超を返す。
+ */
+function slideSlopeDecayFactor(
+  state: GameState,
+  f: FighterState,
+  dirX: number,
+  dirZ: number,
+): number {
+  const d = SLIDE_SLOPE_SAMPLE_DIST;
+  const hAhead = state.world.heightAt(
+    f.pos.x + dirX * d,
+    f.pos.z + dirZ * d,
+  );
+  const hBehind = state.world.heightAt(
+    f.pos.x - dirX * d,
+    f.pos.z - dirZ * d,
+  );
+  const slope = (hAhead - hBehind) / (2 * d);
+  return clamp(
+    1 + SLIDE_SLOPE_GAIN * slope,
+    SLIDE_DECAY_FACTOR_MIN,
+    SLIDE_DECAY_FACTOR_MAX,
+  );
+}
 /** スライド終了速度（= しゃがみ速度）。ここまで落ちたらしゃがみへ移行。 */
 const SLIDE_END_SPEED = WALK_SPEED * CROUCH_MOVE_MULT;
 /** スライドの体当たり（キック）の接触範囲（m。1702 #4。出典なし・仮置き）。 */
@@ -3977,6 +4028,11 @@ function stepMovement(state: GameState, f: FighterState, dt: number): void {
   // 照準（ADS）：input.aiming を反映する。ただし A-6：スコープ武器の
   // リロード中（reloadingUntil > state.time）は ADS できない（本家仕様）。
   // リロード開始時に ADS が解除されるのもこの判定でカバーする。
+  // 0702 #1（2026-11-27 Team A）：空中では ADS できない（本家 Wiki
+  // 「Movement」状態表：Jumping / Falling の Aim 欄は ✖）。接地中だけ
+  // ADS になる。f.grounded は前ティックの値のため、ジャンプした
+  // ティック自体は !jumpPressed で塞ぐ。着地したティックから ADS が
+  // 復帰する（押し直し不要。本家の押し直し要否は未確認）。
   // 照準中はダッシュ不可（isSprinting が false を返す）ため、照準開始で
   // ダッシュが解除される。
   const aimWeapon = currentWeapon(f);
@@ -3984,7 +4040,7 @@ function stepMovement(state: GameState, f: FighterState, dt: number): void {
     aimWeapon !== null &&
     isScopedWeapon(aimWeapon.def) &&
     aimWeapon.inst.reloadingUntil > state.time;
-  f.aiming = !!input.aiming && !reloadingScoped;
+  f.aiming = !!input.aiming && f.grounded && !jumpPressed && !reloadingScoped;
 
   // ダッシュ判定（しゃがみトグル前の姿勢で見る。トグルでスライドに入る場合も
   // そのティックの速度はスライド側が決める）。ダウン中はダッシュ不可。
@@ -4043,9 +4099,31 @@ function stepMovement(state: GameState, f: FighterState, dt: number): void {
 
   // スライドの減速。速度がしゃがみ速度まで落ちたらしゃがみへ移行する。
   if (f.sliding) {
+    // 斜面効果（0702 #3）：スライド方向の地形勾配で減速を変える。
+    // 進行方向は入力方向（無入力なら正面）。下り（勾配が負）で減速が
+    // 緩み、上りで強まる。平地では倍率 1 で現行値と同一。
+    const smx = clamp(input.moveX, -1, 1);
+    const smz = clamp(input.moveZ, -1, 1);
+    let dirX: number;
+    let dirZ: number;
+    if (Math.hypot(smx, smz) > 0.05) {
+      const fw0 = forwardOf(f.yaw);
+      const rt0 = rightOf(f.yaw);
+      dirX = rt0.x * smx + fw0.x * smz;
+      dirZ = rt0.z * smx + fw0.z * smz;
+      const dl = Math.hypot(dirX, dirZ);
+      dirX /= dl;
+      dirZ /= dl;
+    } else {
+      const fw0 = forwardOf(f.yaw);
+      dirX = fw0.x;
+      dirZ = fw0.z;
+    }
+    const decayFactor = slideSlopeDecayFactor(state, f, dirX, dirZ);
     const sp = Math.max(
       0,
-      (slideSpeed.get(f) ?? SPRINT_SPEED) - SLIDE_DECAY_PER_SEC * dt,
+      (slideSpeed.get(f) ?? SPRINT_SPEED) -
+        SLIDE_DECAY_PER_SEC * decayFactor * dt,
     );
     slideSpeed.set(f, sp);
     if (sp <= SLIDE_END_SPEED) {
@@ -4108,7 +4186,8 @@ function stepMovement(state: GameState, f: FighterState, dt: number): void {
   }
   // 速度：スライド > ダッシュ > 歩行（照準×0.55・しゃがみ×0.76）。
   // 発射中は isSprinting が false なので、撃ったそのティックから歩行速度になる。
-  // 回復中はさらに ×0.6（1102 #5。スライド中は勢いを殺さない）。
+  // 回復中はさらに ×0.6（1102 #5。スライド中は回復できないため、スライド速度には掛からない）。
+  // 発射中・リロード中はさらに ×0.75（0702 #4。歩行中のみ）。
   let speed: number;
   if (f.downed) {
     // ダウン中は這い移動のみ（通常歩行の40%・2.4m/s。DBNO・2026-11-26 A班）。
@@ -4127,6 +4206,14 @@ function stepMovement(state: GameState, f: FighterState, dt: number): void {
     if (f.aiming) speed *= AIM_MOVE_MULT;
     if (f.crouching) speed *= CROUCH_MOVE_MULT;
     if (f.healingLeft > 0) speed *= HEAL_MOVE_MULT;
+    // 発射中・リロード中の減速（0702 #4）：歩行中に銃を撃つ・リロード
+    // すると ×0.75。つるはし振り（武器なし）は対象外。ダッシュ中は
+    // この分岐に入らない（発射でダッシュ解除、リロード中のダッシュは継続）。
+    const curW = currentWeapon(f);
+    const firingWeapon = input.firing && curW !== null;
+    const reloadingWeapon =
+      curW !== null && curW.inst.reloadingUntil > state.time;
+    if (firingWeapon || reloadingWeapon) speed *= FIRE_RELOAD_MOVE_MULT;
     // 1702 #9 Force Jog：移動速度をジョグ（2m/s）で頭打ちにする。
     // しゃがみジョグも Wiki では 2m/s のため、しゃがみ倍率を掛けた後で
     // min を取る形にし、しゃがみ・照準・回復のどの組合せでも 2m/s を超えない。
@@ -5580,10 +5667,13 @@ function tryFire(state: GameState, f: FighterState): void {
     return;
   }
   const { inst, def } = w;
-  // 1発ずつリロード中（ポンプ）は、弾倉に弾があれば撃って中断できる。
+  // 1発ずつリロード中（ポンプ）は、弾倉に弾があれば「撃つ」ことで中断できる。
   // 弾倉が空ならリロード完了を待つ（従来通り）。
+  // （0702 #6 検証・2026-11-27 Team C：中断は発射入力があるときだけ。
+  //  以前は発射していなくても翌ティックに中断していたため、残弾ありの
+  //  ポンプのリロードが一切進まなかった。）
   if (inst.reloadingUntil > 0) {
-    if (def.reloadPerShell !== undefined && inst.ammoInMag > 0) {
+    if (def.reloadPerShell !== undefined && inst.ammoInMag > 0 && f.input.firing) {
       inst.reloadingUntil = 0;
       reloadShellsLeft.delete(inst);
     } else {
@@ -5870,7 +5960,10 @@ function stepHeal(state: GameState, f: FighterState, dt: number): void {
  * インタラクト開始（P6・Eキー長押しの汎用枠）。
  * 宝箱の開封は stepChestInteract がこの枠を使う（kind "chest"・duration 1.0秒）。
  * - 対象が 2.5m 以内にいるときだけ開始できる。遠い・既に実行中・
- *   死んでいる・グライダー中・duration <= 0 なら false を返す。
+ *   死んでいる・グライダー中・空中（0702 #5：本家 Wiki「Movement」状態表で
+ *   Jumping / Falling の Interact 欄は ✖）・duration <= 0 なら false を返す。
+ *   距離は3次元で測る（0702 #5：水平のみだと宝箱の真上5mを落下しながら
+ *   開封できてしまうため）。
  * - 開始後は updateGame が毎ティック updateInteract を呼ぶ。
  *   E を押し続けると progress が 0→1 に進み、完了時に onComplete を
  *   一度だけ呼んで状態を消す。E を離す・移動する・攻撃する・
@@ -5886,14 +5979,15 @@ export function startInteract(
   targetId: number | null = null,
 ): boolean {
   void state; // 将来：宝箱の開封済み管理などで使うための予約引数。
-  if (!f.alive || f.gliding || f.skydiving) return false;
+  if (!f.alive || f.gliding || f.skydiving || !f.grounded) return false;
   // ダウン中はインタラクトできない（蘇生される側。DBNO・2026-11-26 A班）。
   if (f.downed) return false;
   if (f.interact) return false;
   if (!(duration > 0)) return false;
   const dx = targetPos.x - f.pos.x;
+  const dy = targetPos.y - f.pos.y;
   const dz = targetPos.z - f.pos.z;
-  if (Math.hypot(dx, dz) > INTERACT_RANGE) return false;
+  if (Math.hypot(dx, dy, dz) > INTERACT_RANGE) return false;
   f.interact = {
     kind,
     duration,
@@ -5935,12 +6029,14 @@ function updateInteract(state: GameState, f: FighterState, dt: number): void {
   const input = f.input;
   const moved = Math.abs(input.moveX ?? 0) > 0.05 || Math.abs(input.moveZ ?? 0) > 0.05;
   const dx = it.targetPos.x - f.pos.x;
+  const dy = it.targetPos.y - f.pos.y;
   const dz = it.targetPos.z - f.pos.z;
   const outOfRange =
-    Math.hypot(dx, dz) > INTERACT_RANGE + INTERACT_RANGE_MARGIN;
+    Math.hypot(dx, dy, dz) > INTERACT_RANGE + INTERACT_RANGE_MARGIN;
   if (
     !f.alive ||
     f.gliding ||
+    !f.grounded ||
     !input.interactHeld ||
     moved ||
     input.firing ||

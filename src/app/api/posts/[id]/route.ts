@@ -14,6 +14,7 @@ import { pushPost, pushPostDeleted, pushPostUpdated, pushPostVisibilityNarrowed 
 import { requireAdminSession } from "@/lib/requireAdmin";
 import { extractMentions } from "@/lib/mentions";
 import { runChatCommand } from "@/lib/chatCommands";
+import { isJsonBodyTooLargeError, parseJsonBody } from "@/lib/safeJson";
 
 // P1-13: 閲覧数の重複排除 (同一閲覧者・同一投稿・同一日は 1 回まで)。
 // 閲覧者の特定情報は保存しない。「誰が見たか」ではなく件数だけを数える。
@@ -442,7 +443,15 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
     return NextResponse.json({ error: "編集が多すぎます。少し待ってください" }, { status: 429 });
   }
 
-  const parsed = postEditSchema.safeParse(await req.json().catch(() => null));
+  // 2026-11-27 連続スイープ #10: 生 req.json() を parseJsonBody に寄せる (1MB 上限・413)。
+  let rawBody: unknown;
+  try {
+    rawBody = await parseJsonBody(req);
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    throw e;
+  }
+  const parsed = postEditSchema.safeParse(rawBody);
   if (!parsed.success) return NextResponse.json({ error: "入力内容が不正です" }, { status: 400 });
   const body = parsed.data;
 

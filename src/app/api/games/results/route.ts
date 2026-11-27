@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
+import { isJsonBodyTooLargeError, parseJsonBody } from "@/lib/safeJson";
 import { GAME_KEYS, difficultyReason, isMinesweeperDifficulty, parseDifficultyReason, type MinesweeperDifficulty } from "@/lib/gameStats";
 
 // ミニゲームの結果をサーバーに保存する (全体ランキングの元データ)。
@@ -36,7 +37,13 @@ export async function POST(req: Request) {
   if (isRateLimited(`game:result:${userId}`, 30, 60 * 1000)) {
     return NextResponse.json({ error: "結果の送信回数が多すぎます。しばらく待ってからお試しください" }, { status: 429 });
   }
-  const body = await req.json().catch(() => ({}));
+  let body: any;
+  try {
+    body = (await parseJsonBody(req)) ?? {};
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    throw e;
+  }
   const game = body?.game;
   const result = body?.result;
   if (typeof game !== "string" || !(GAME_KEYS as string[]).includes(game)) {
@@ -77,6 +84,14 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "score が不正です" }, { status: 400 });
     }
     if (body.score < 0 && !(TIME_SCORE_GAMES as readonly string[]).includes(game)) {
+      return NextResponse.json({ error: "score が不正です" }, { status: 400 });
+    }
+    // 2026-11-27 0941 #1: タイム系 (minesweeper / memory / solitaire) の
+    // 正規記録は必ず負の秒数で送られる (gameStats.ts: -Math.round(value))。
+    // 正のスコアを許すと 1 回 POST するだけでランキング 1 位になれるため拒否する。
+    // game2048 は正のポイントが正規のため対象外。
+    const POSITIVE_SCORE_FORBIDDEN_GAMES = ["minesweeper", "memory", "solitaire"] as const;
+    if (body.score > 0 && (POSITIVE_SCORE_FORBIDDEN_GAMES as readonly string[]).includes(game)) {
       return NextResponse.json({ error: "score が不正です" }, { status: 400 });
     }
     // スコアはクライアント申告のため、1e300 を 1 回 POST するだけで全体ランキング 1 位に

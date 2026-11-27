@@ -5,6 +5,8 @@
 // 下書きは既存 PostDraft の自動下書き行 (isAuto=true) を1ユーザー1件として使う。
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { forbiddenControlChars } from "@/lib/validation";
+import { isRateLimited } from "@/lib/rateLimit";
 import {
   err,
   findAccountDraft,
@@ -26,6 +28,12 @@ export async function PUT(req: Request) {
   const userId = await requireUserId();
   if (!userId) return unauth();
 
+  // 2026-11-27 連続スイープ #11-draft: migrate／progress と同じ軽い制限 (10回/分)。
+  // 書き込みの連打で DB の JSON カラムを肥大化させないため。
+  if (isRateLimited(`account-draft:${userId}`, 10, 60_000)) {
+    return err(429, "下書きの保存が多すぎます。少し待ってください");
+  }
+
   const parsed = await readJsonBody(req);
   if (parsed.ok === false) return parsed.res; // tsconfig は strict:false のため !parsed.ok では絞り込めない (Team C 修正)
   const body = (parsed.body ?? {}) as Record<string, unknown>;
@@ -35,6 +43,10 @@ export async function PUT(req: Request) {
   }
   if (body.content.length > MAX_DRAFT_CHARS) {
     return err(400, "content が長すぎます (上限 5000文字)");
+  }
+  // 2026-11-27 連続スイープ #15: 投稿 content と同じく制御文字を 400 にする。
+  if (!forbiddenControlChars.test(body.content)) {
+    return err(400, "content に制御文字は使用できません");
   }
 
   const existing = await findAccountDraft(userId);

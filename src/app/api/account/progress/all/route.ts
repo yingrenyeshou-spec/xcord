@@ -8,7 +8,9 @@ export async function GET() {
   if (!userId) return unauth();
 
   const rows = await prisma.gameProgress.findMany({ where: { userId } });
-  const progress: Record<string, unknown> = {};
+  // 2026-11-27 連続スイープ #16: 素の {} だと "__proto__" キーがプロパティに
+  // ならず読み戻しで消える (保存は通る)。プロトタイプ無しのオブジェクトを使う。
+  const progress: Record<string, unknown> = Object.create(null);
   for (const row of rows) progress[row.game] = row.data;
   return NextResponse.json({ ok: true, progress });
 }

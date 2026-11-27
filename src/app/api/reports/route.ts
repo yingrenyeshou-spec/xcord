@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
+import { safeText } from "@/lib/validation";
 
 const TARGET_TYPES = new Set(["post", "user", "channel_message"]);
 const REASONS = new Set(["スパム", "嫌がらせ・いじめ", "不適切なコンテンツ", "なりすまし", "その他"]);
@@ -21,7 +22,11 @@ export async function POST(req: Request) {
   const targetType = typeof body.targetType === "string" ? body.targetType : "";
   const targetId = typeof body.targetId === "string" ? body.targetId : "";
   const reason = typeof body.reason === "string" ? body.reason : "";
+  // 2026-11-27 連続スイープ #29: details に safeText(500) を適用する (既存の長さ上限 500 に合わせる)。
   const details = typeof body.details === "string" ? body.details.trim().slice(0, 500) : null;
+  if (details && !safeText(500).safeParse(details).success) {
+    return NextResponse.json({ error: "通報内容に制御文字は使用できません" }, { status: 400 });
+  }
   if (!TARGET_TYPES.has(targetType) || !targetId) return NextResponse.json({ error: "通報対象が不正です" }, { status: 400 });
   if (!REASONS.has(reason)) return NextResponse.json({ error: "通報理由を選択してください" }, { status: 400 });
 
