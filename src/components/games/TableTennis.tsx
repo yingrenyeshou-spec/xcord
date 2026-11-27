@@ -4,7 +4,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { reportGameResult } from "@/lib/gameStats";
+import { reportGameResult, tableTennisRecordKey } from "@/lib/gameStats";
 import {
   createTableTennisRoom,
   getTableTennisDisplaySnapshot,
@@ -79,7 +79,6 @@ const DIFFICULTY_DESC: Record<TableTennisDifficulty, string> = {
   hard: "速い・ミス少なめ。上級者向け",
 };
 const STATS_KEY = "xcord.tabletennis.stats.v1";
-const RESULT_KEY = (d: TableTennisDifficulty) => `tabletennis:${d}`;
 
 // ---- 効果音 (WebAudio の短いシンセ音。失敗しても遊べる) ----
 
@@ -181,6 +180,9 @@ function loadLocalStats(): LocalStats {
  * 400 を返していた (difficulty はマインスイーパー専用)。reportGameResult は
  * ローカル記録 (record キー tabletennis:<難易度>) とサーバー送信の両方を行う。
  * result は "win" | "lose" (サーバー側で "loss" に読み替えられる)。
+ * 対戦ゲームは勝敗だけ送る (gameStats.ts の syncResultToServer)。
+ * record (最多得点) は勝利時のみ付ける。敗北時の得点を送るとサーバーの
+ * bestScore が「1 試合の最多得点」になってしまう (10-11 の敗北で 10)。
  */
 function sendTableTennisResult(
   difficulty: TableTennisDifficulty,
@@ -188,9 +190,13 @@ function sendTableTennisResult(
   playerScore: number,
 ): void {
   try {
-    reportGameResult("tabletennis", result, {
-      record: { key: RESULT_KEY(difficulty), value: playerScore },
-    });
+    reportGameResult(
+      "tabletennis",
+      result,
+      result === "win"
+        ? { record: { key: tableTennisRecordKey(difficulty), value: playerScore } }
+        : {},
+    );
   } catch {
     /* 送信できなくても遊べる */
   }
@@ -227,6 +233,11 @@ export default function TableTennis({ resumeFromSave = false }: { resumeFromSave
   const onlineKeysRef = useRef<Set<string>>(new Set());
   const onlineSlotRef = useRef<0 | 1>(0);
   const onlineSnapRef = useRef<TableTennisSnapshot | null>(null);
+  /** 現行の部屋 ID (create / join の返り値)。ロビー effect が前試合の
+   * スナップショットで誤作動しないよう、現行の部屋のものか照合する。 */
+  const onlineRoomRef = useRef<string | null>(null);
+  /** 相手が切断し、サーバーの 30 秒没収待ちの間 true。 */
+  const onlinePeerWaitingRef = useRef(false);
   const onlineServeQueuedRef = useRef(false);
   const onlineReportedRef = useRef(false);
   const onlineAutoJoinRef = useRef(false);
@@ -242,7 +253,13 @@ export default function TableTennis({ resumeFromSave = false }: { resumeFromSave
   const [onlineCopied, setOnlineCopied] = useState(false);
   const [onlineSnap, setOnlineSnap] = useState<TableTennisSnapshot | null>(null);
   const [onlineResult, setOnlineResult] = useState<OnlineResult | null>(null);
+  const [onlinePeerWaiting, setOnlinePeerWaiting] = useState(false);
   const [onlinePredict] = useState(() => isTableTennisPredictionEnabled());
+
+  const setOnlinePeerWaitingBoth = useCallback((v: boolean) => {
+    onlinePeerWaitingRef.current = v;
+    setOnlinePeerWaiting(v);
+  }, []);
 
   const setOnlineStageBoth = useCallback((s: OnlineStage) => {
     onlineStageRef.current = s;
@@ -265,8 +282,35 @@ export default function TableTennis({ resumeFromSave = false }: { resumeFromSave
     setScreen(s);
   }, []);
 
+  /** CPU 戦の開始済み・未完了の試合をやめるときは敗北として記録する (ソリティアのギブアップと同じ)。 */
+  const reportCpuForfeit = useCallback(() => {
+    const g = gameRef.current;
+    if (!g) return;
+    if (screenRef.current !== "playing" && screenRef.current !== "paused") return;
+    if (reportedRef.current) return;
+    reportedRef.current = true;
+    try {
+      reportGameResult("tabletennis", "lose");
+    } catch {
+      /* 記録できなくても遊べる */
+    }
+    setStats((prev) => {
+      const next: LocalStats = { ...prev, played: prev.played + 1, losses: prev.losses + 1 };
+      try {
+        window.localStorage.setItem(STATS_KEY, JSON.stringify(next));
+      } catch {
+        /* 保存できなくても結果は表示する */
+      }
+      return next;
+    });
+  }, []);
+
   const startGame = useCallback(
     (d: TableTennisDifficulty) => {
+      // プレイ中の「はじめから」は開始済み試合の放棄として敗北を記録する。
+      // メニューからの開始・結果画面からの「もう一度」は対象外
+      // (screen が menu / reportedRef が true のため reportCpuForfeit が何もしない)。
+      reportCpuForfeit();
       setDifficulty(d);
       gameRef.current = createGame(d);
       inputRef.current = { targetX: 92, targetY: 220 };
@@ -280,8 +324,14 @@ export default function TableTennis({ resumeFromSave = false }: { resumeFromSave
       setNewBest(false);
       setScreenBoth("playing");
     },
-    [setScreenBoth],
+    [reportCpuForfeit, setScreenBoth],
   );
+
+  /** CPU 戦をあきらめてメニューに戻る (敗北として記録)。 */
+  const quitCpuGame = useCallback(() => {
+    reportCpuForfeit();
+    setScreenBoth("menu");
+  }, [reportCpuForfeit, setScreenBoth]);
 
   const finishGame = useCallback(
     (g: GameState) => {
@@ -297,7 +347,7 @@ export default function TableTennis({ resumeFromSave = false }: { resumeFromSave
           losses: prev.losses + (won ? 0 : 1),
           best: { ...prev.best, [g.difficulty]: Math.max(prev.best[g.difficulty], myScore) },
         };
-        setNewBest(myScore > prev.best[g.difficulty] && myScore > 0);
+        setNewBest(won && myScore > prev.best[g.difficulty] && myScore > 0);
         try {
           window.localStorage.setItem(STATS_KEY, JSON.stringify(next));
         } catch {
@@ -519,7 +569,10 @@ export default function TableTennis({ resumeFromSave = false }: { resumeFromSave
     else if (screen === "paused") setScreenBoth("playing");
   };
 
-  // ---- オンライン対戦：結果記録（1 回だけ。opponentId なし・record なし） ----
+  // ---- オンライン対戦：結果記録（1 回だけ。record なし）
+  // opponentId は負けたときだけ分かる。スナップショットの winnerId は
+  // 勝者の userId で、負ければ勝者＝相手、勝てば勝者＝自分になる。
+  // 勝ったときの相手の userId はネット層に出てこない (peerName のみ)。
   const reportOnlineResult = useCallback(
     (snap: TableTennisSnapshot, reason: string) => {
       if (onlineReportedRef.current) return;
@@ -529,18 +582,57 @@ export default function TableTennis({ resumeFromSave = false }: { resumeFromSave
       const oppScore = snap.scores[mySlot === 0 ? 1 : 0] ?? 0;
       const won = snap.winnerSlot === mySlot;
       try {
-        reportGameResult("tabletennis", won ? "win" : "lose");
+        const opponentId =
+          !won && typeof snap.winnerId === "string" && snap.winnerId ? snap.winnerId : undefined;
+        reportGameResult("tabletennis", won ? "win" : "lose", opponentId ? { opponentId } : {});
       } catch {
         /* 記録できなくても結果は表示する */
       }
+      setOnlinePeerWaitingBoth(false);
       setOnlineResult({ won, myScore, oppScore, reason });
       setOnlineStageBoth("over");
     },
-    [setOnlineStageBoth],
+    [setOnlineStageBoth, setOnlinePeerWaitingBoth],
   );
+
+  /** スナップショット未着の切断／没収でも記録するための合成スナップショット (0-0。スコアは不明のため作らない)。 */
+  const syntheticOnlineSnap = useCallback((won: boolean): TableTennisSnapshot => {
+    const mySlot = onlineSlotRef.current;
+    return {
+      roomId: onlineRoomRef.current ?? "",
+      seq: 0,
+      time: Date.now(),
+      phase: "ended",
+      countdownLeft: 0,
+      pointLeft: 0,
+      round: 0,
+      scores: [0, 0],
+      serveBy: 0,
+      winnerId: null,
+      winnerSlot: won ? mySlot : 1 - mySlot,
+      ball: { x: 0, y: 0, vx: 0, vy: 0, spin: 0, heldBy: 0 },
+      paddles: [null, null],
+      events: [],
+    };
+  }, []);
 
   // ---- オンライン対戦：部屋を抜ける ----
   const leaveOnline = useCallback(() => {
+    // 開始済み・未完了の試合をやめるときは敗北として記録する
+    // (ソリティアのギブアップと同じ)。相手が既に切断済み
+    // (再接続待ち) の場合は相手の離脱による終了のため数えない。
+    if (
+      onlineStageRef.current === "playing" &&
+      !onlineReportedRef.current &&
+      !onlinePeerWaitingRef.current
+    ) {
+      onlineReportedRef.current = true;
+      try {
+        reportGameResult("tabletennis", "lose");
+      } catch {
+        /* 記録できなくても画面は戻る */
+      }
+    }
     try {
       leaveTableTennisRoom();
     } catch {
@@ -549,6 +641,8 @@ export default function TableTennis({ resumeFromSave = false }: { resumeFromSave
     onlineSnapRef.current = null;
     onlineReportedRef.current = false;
     onlineServeQueuedRef.current = false;
+    onlineRoomRef.current = null;
+    setOnlinePeerWaitingBoth(false);
     setOnlineSnap(null);
     setOnlineResult(null);
     setOnlinePeerName(null);
@@ -566,7 +660,7 @@ export default function TableTennis({ resumeFromSave = false }: { resumeFromSave
     } catch {
       /* URL が直せなくても遊べる */
     }
-  }, [setOnlineStageBoth]);
+  }, [setOnlineStageBoth, setOnlinePeerWaitingBoth]);
 
   // ---- オンライン対戦：トップビュー描画 ----
   const drawOnline = useCallback((snap: TableTennisSnapshot | null) => {
@@ -677,14 +771,20 @@ export default function TableTennis({ resumeFromSave = false }: { resumeFromSave
   // ---- オンライン対戦：スナップショット購読・切断・降参 ----
   useEffect(() => {
     const onSnap = (snap: TableTennisSnapshot) => {
+      // 前の部屋の遅れて届いたスナップショットは無視する。
+      if (onlineRoomRef.current && snap.roomId !== onlineRoomRef.current) return;
       onlineSnapRef.current = snap;
       setOnlineSnap(snap);
+      // 生きたスナップショットが届いた＝相手はつながっている。
+      if (snap.phase !== "ended" && snap.phase !== "waiting") setOnlinePeerWaitingBoth(false);
       if (snap.phase === "ended" && onlineStageRef.current === "playing") {
         reportOnlineResult(snap, "試合終了");
       }
     };
     const onJoined = (info: { slot: number; name?: string }) => {
       if (typeof info.name === "string" && info.name) setOnlinePeerName(info.name);
+      // 相手が (再) 参加したので再接続待ちを解除する。
+      setOnlinePeerWaitingBoth(false);
       // 両者揃ったら準備完了を送る（サーバーがカウントダウンを始める）。
       sendTableTennisReady();
     };
@@ -692,13 +792,11 @@ export default function TableTennis({ resumeFromSave = false }: { resumeFromSave
       if (info.slot === onlineSlotRef.current) return;
       setOnlinePeerName(null);
       if (onlineStageRef.current === "playing") {
-        const snap = onlineSnapRef.current;
-        if (snap) {
-          reportOnlineResult({ ...snap, phase: "ended", winnerSlot: onlineSlotRef.current }, "相手が切断しました");
-        } else {
-          setOnlineResult({ won: true, myScore: 0, oppScore: 0, reason: "相手が切断しました" });
-          setOnlineStageBoth("over");
-        }
+        // ここで即勝利にしない。サーバーは切断直後に peer-left を送るが、
+        // 没収は 30 秒の猶予後 (tableTennisServer.js DISCONNECT_GRACE_MS)。
+        // 猶予内に相手が戻れば peer-joined で復帰する。報告は forfeit /
+        // ended スナップショット到着時に行う。
+        setOnlinePeerWaitingBoth(true);
       }
     };
     const onForfeit = (info: { winnerSlot?: number }) => {
@@ -708,8 +806,8 @@ export default function TableTennis({ resumeFromSave = false }: { resumeFromSave
       if (snap) {
         reportOnlineResult({ ...snap, phase: "ended", winnerSlot: won ? onlineSlotRef.current : 1 - onlineSlotRef.current }, "相手が降参しました");
       } else {
-        setOnlineResult({ won, myScore: 0, oppScore: 0, reason: "相手が降参しました" });
-        setOnlineStageBoth("over");
+        // スナップショット未着でも合成スナップショットで記録する。
+        reportOnlineResult(syntheticOnlineSnap(won), "相手が降参しました");
       }
     };
     const onError = (message: string) => {
@@ -728,7 +826,7 @@ export default function TableTennis({ resumeFromSave = false }: { resumeFromSave
       offTableTennisForfeit(onForfeit);
       offTableTennisError(onError);
     };
-  }, [reportOnlineResult, setOnlineStageBoth]);
+  }, [reportOnlineResult, setOnlineStageBoth, setOnlinePeerWaitingBoth, syntheticOnlineSnap]);
 
   // ---- オンライン対戦：アンマウント時に部屋から抜ける ----
   // 別ゲームへ移動してもソケット自体は生きているため、ここで抜けないと
@@ -736,6 +834,32 @@ export default function TableTennis({ resumeFromSave = false }: { resumeFromSave
   // 待たされる。leaveTableTennisRoom は部屋にいないときは無害な no-op。
   useEffect(() => {
     return () => {
+      // 開始済み・未完了の試合を放置して離れるときは敗北として記録する。
+      try {
+        const g = gameRef.current;
+        if (
+          (screenRef.current === "playing" || screenRef.current === "paused") &&
+          g &&
+          !reportedRef.current
+        ) {
+          reportedRef.current = true;
+          reportGameResult("tabletennis", "lose");
+        }
+      } catch {
+        /* 記録できなくても画面遷移は止めない */
+      }
+      try {
+        if (
+          onlineStageRef.current === "playing" &&
+          !onlineReportedRef.current &&
+          !onlinePeerWaitingRef.current
+        ) {
+          onlineReportedRef.current = true;
+          reportGameResult("tabletennis", "lose");
+        }
+      } catch {
+        /* 記録できなくても画面遷移は止めない */
+      }
       try {
         leaveTableTennisRoom();
       } catch {
@@ -818,15 +942,23 @@ export default function TableTennis({ resumeFromSave = false }: { resumeFromSave
         return;
       }
       onlineSlotRef.current = 0;
+      onlineRoomRef.current = room.roomId;
       onlineTargetRef.current = { dx: 0, dy: 120 };
+      // 前試合のスナップショット／結果を残さない。残すとロビー effect が
+      // 前試合の ended スナップショットで相手が来る前に playing に飛ぶ。
+      onlineSnapRef.current = null;
       onlineReportedRef.current = false;
+      onlineServeQueuedRef.current = false;
+      setOnlineSnap(null);
+      setOnlineResult(null);
+      setOnlinePeerWaitingBoth(false);
       setOnlineCode(room.code);
       setOnlinePeerName(null);
       setOnlineStageBoth("lobby");
     } finally {
       setOnlineBusy(false);
     }
-  }, [setOnlineStageBoth]);
+  }, [setOnlineStageBoth, setOnlinePeerWaitingBoth]);
 
   // ---- オンライン対戦：コード参加 ----
   const joinOnlineRoom = useCallback(
@@ -845,8 +977,15 @@ export default function TableTennis({ resumeFromSave = false }: { resumeFromSave
           return false;
         }
         onlineSlotRef.current = session.slot;
+        onlineRoomRef.current = session.roomId;
         onlineTargetRef.current = { dx: 0, dy: 120 };
+        // 前試合のスナップショット／結果を残さない (createOnlineRoom と同じ理由)。
+        onlineSnapRef.current = null;
         onlineReportedRef.current = false;
+        onlineServeQueuedRef.current = false;
+        setOnlineSnap(null);
+        setOnlineResult(null);
+        setOnlinePeerWaitingBoth(false);
         setOnlineCode(session.code);
         setOnlinePeerName(session.peerName);
         setOnlineStageBoth("lobby");
@@ -857,7 +996,7 @@ export default function TableTennis({ resumeFromSave = false }: { resumeFromSave
         setOnlineBusy(false);
       }
     },
-    [setOnlineStageBoth],
+    [setOnlineStageBoth, setOnlinePeerWaitingBoth],
   );
 
   // ---- オンライン対戦：招待リンク（?tableTennis=CODE）からの自動参加 ----
@@ -874,6 +1013,8 @@ export default function TableTennis({ resumeFromSave = false }: { resumeFromSave
   useEffect(() => {
     if (mode !== "online" || onlineStage !== "lobby") return;
     if (!onlineSnap) return;
+    // 現行の部屋のスナップショットだけを見る (前試合の ended は無視)。
+    if (onlineRoomRef.current && onlineSnap.roomId !== onlineRoomRef.current) return;
     if (onlineSnap.phase !== "waiting") setOnlineStageBoth("playing");
   }, [mode, onlineStage, onlineSnap, setOnlineStageBoth]);
 
@@ -1105,6 +1246,11 @@ export default function TableTennis({ resumeFromSave = false }: { resumeFromSave
               </div>
             </div>
           </div>
+          {onlinePeerWaiting && (
+            <p className="mt-2 rounded-2xl bg-amber-500/20 px-3 py-2 text-center text-xs font-bold text-amber-200">
+              相手の接続が切れました。再接続を待っています…（30秒以内に戻らなければ相手の負けになります）
+            </p>
+          )}
           {onlineError && (
             <p className="mt-2 rounded-2xl bg-red-500/20 px-3 py-2 text-center text-xs font-bold text-red-200">{onlineError}</p>
           )}
@@ -1185,6 +1331,13 @@ export default function TableTennis({ resumeFromSave = false }: { resumeFromSave
                   className="rounded-2xl bg-white/10 px-5 py-2.5 text-sm font-black text-white/80 hover:bg-white/20"
                 >
                   はじめから
+                </button>
+                <button
+                  type="button"
+                  onClick={quitCpuGame}
+                  className="rounded-2xl bg-white/10 px-5 py-2.5 text-sm font-black text-white/80 hover:bg-white/20"
+                >
+                  🏳 あきらめる（敗北として記録）
                 </button>
               </div>
             )}

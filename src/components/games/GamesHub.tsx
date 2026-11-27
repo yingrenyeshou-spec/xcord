@@ -173,6 +173,8 @@ export default function GamesHub() {
   // タイトル画面で選んだローカルの初期モード (training のときだけ "training")。
   // FighterGame の initialMode (E班が追加する optional prop) に渡す。
   const [fighterInitialMode, setFighterInitialMode] = useState<"cpu" | "two" | "ffa" | "training" | null>(null);
+  // V-2706-NEW36: アトラクトモード (デモ対戦) を表示中かどうか。
+  const [fighterDemo, setFighterDemo] = useState(false);
   const [marioCoop, setMarioCoop] = useState(false);
   // ハッシュ (#rhythm/<曲ID>) から来たときに最初に選ぶリズムの曲。
   const [rhythmSongId, setRhythmSongId] = useState<string | null>(null);
@@ -303,6 +305,7 @@ export default function GamesHub() {
     setActiveId(null);
     setFighterOnline(false);
     setFighterTitle(false);
+    setFighterDemo(false);
     setFighterInitialMode(null);
     setMarioCoop(false);
     setRhythmSongId(null);
@@ -329,6 +332,7 @@ export default function GamesHub() {
 
   // タイトル画面でのモード選択。
   const selectFighterMode = (mode: "local" | "online" | "training") => {
+    setFighterDemo(false);
     if (mode === "online") {
       setFighterOnline(true);
       setFighterInitialMode(null);
@@ -350,9 +354,36 @@ export default function GamesHub() {
   // タイトルへ戻る (FighterGame / FighterOnline の onBackToTitle から呼ぶ)。
   // fighterInitialMode は null に戻す (次にローカルを開いたとき既定の cpu から始めるため)。
   const backToFighterTitle = () => {
+    setFighterDemo(false);
     setFighterTitle(true);
     setFighterInitialMode(null);
   };
+
+  // V-2706-NEW36: アトラクトモード (本家 SmashWiki「Title screen」: 放置すると
+  // デモ対戦が流れる)。タイトル画面で 30 秒無操作なら CPU 同士のデモ対戦を始める。
+  // 任意の入力でタイマーを 30 秒に戻す。デモ中はタイマーを止める。
+  useEffect(() => {
+    if (activeId !== "fighter" || !fighterTitle || fighterDemo) return;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const arm = () => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        setFighterDemo(true);
+        setFighterTitle(false);
+      }, 30000);
+    };
+    const onInput = () => arm();
+    arm();
+    window.addEventListener("keydown", onInput);
+    window.addEventListener("pointerdown", onInput);
+    window.addEventListener("touchstart", onInput);
+    return () => {
+      if (timer) clearTimeout(timer);
+      window.removeEventListener("keydown", onInput);
+      window.removeEventListener("pointerdown", onInput);
+      window.removeEventListener("touchstart", onInput);
+    };
+  }, [activeId, fighterTitle, fighterDemo]);
 
   const active = GAMES.find((g) => g.id === activeId);
   const daily = dailyGame();
@@ -447,7 +478,10 @@ export default function GamesHub() {
             />
           )}
           {activeId === "fighter" &&
-            (fighterTitle ? (
+            (fighterDemo ? (
+              // V-2706-NEW36: アトラクトモード (デモ対戦)。key を付けて作り直す。
+              <FighterGame key="demo" demo onBackToTitle={backToFighterTitle} />
+            ) : fighterTitle ? (
               <FighterTitleScreen onSelect={selectFighterMode} onBack={closeGame} />
             ) : fighterOnline ? (
               // onBackToTitle は F班が追加する optional prop。
@@ -517,188 +551,158 @@ export default function GamesHub() {
 
       {tab === "play" && (
         <div key="play" className="game-pop space-y-4">
-          {/* プレイヤーカード */}
-          {stats && lv && (
-            <div className="card space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <div className="font-bold">
-                  Lv.{lv.level} <span className="text-sm font-medium text-muted">{rankTitle(lv.level)}</span>
-                </div>
-                <div className="text-xs text-muted tabular-nums">
-                  {lv.current} / {lv.next} XP
-                </div>
-              </div>
-              <div className="h-2 rounded-full bg-black/20 overflow-hidden" role="progressbar" aria-valuenow={Math.round(lv.progress * 100)} aria-valuemin={0} aria-valuemax={100}>
-                <div className="h-full rounded-full game-btn-primary transition-[width] duration-700 ease-out" style={{ width: `${Math.round(lv.progress * 100)}%` }} />
-              </div>
-            </div>
-          )}
-
-          {/* デイリーチャレンジ */}
-          <button
-            type="button"
-            onClick={() => openGame(daily)}
-            className="card w-full text-left flex items-center gap-3 hover:border-accent transition-all duration-200 hover:-translate-y-0.5 active:scale-[0.98]"
-          >
-            <span className="w-11 h-11 rounded-2xl bg-emerald-500/15 flex items-center justify-center shrink-0">
-              <CalendarCheck size={22} className={`text-emerald-400 ${stats?.daily.done ? "" : "game-wiggle"}`} />
-            </span>
-            <span className="min-w-0 flex-1">
-              <span className="block font-bold text-sm">今日のデイリーチャレンジ: {GAME_LABELS[daily]}</span>
-              <span className="block text-xs text-muted">
-                {stats?.daily.done ? "達成済み！また明日挑戦しよう" : "勝つ (クリアする) とボーナス +50 XP"}
-                {stats && stats.daily.streak > 0 && (
-                  <span className="ml-2 inline-flex items-center gap-0.5 text-orange-400">
-                    <Flame size={12} /> {stats.daily.streak}日連続
-                  </span>
-                )}
-              </span>
-            </span>
-            <Play size={18} className="text-muted shrink-0" />
-          </button>
-
           <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
             {GAMES.map((g, i) => {
               const rec = stats?.games[g.id];
-              const card = (
-                <button
-                  type="button"
-                  onClick={() => openGame(g.id)}
-                  className="card group text-left space-y-3 w-full transition-all duration-200 hover:-translate-y-1 hover:border-accent/70 hover:shadow-[0_20px_44px_rgba(124,92,255,0.28)] active:scale-[0.98]"
-                >
-                  <div className="flex items-center gap-3">
-                    <span className={`craft-tile-icon w-12 h-12 rounded-2xl ${g.tile} flex items-center justify-center shrink-0 transition-transform duration-200 group-hover:scale-110 group-hover:-rotate-6`}>
-                      <g.icon size={26} />
-                    </span>
-                    <span className="min-w-0">
-                      <span className="block font-bold text-base">{g.title}</span>
-                      <span className="block text-xs text-muted inline-flex items-center gap-1">
-                        {g.solo ? <User size={12} /> : <Users size={12} />}
-                        {g.players}
-                      </span>
-                    </span>
-                  </div>
-                  <span className="block text-sm text-muted">{g.desc}</span>
-                  {/* D-07 (2026-11-26 UI監査): スマッシュ対戦カードだけキャラ絵のキービジュアルを出す。
-                      旧: 全カード均一のアイコン＋文字のみ。既存の公式レンダー3キャラを遅延読み込みする。 */}
-                  {g.id === "fighter" && (
-                    <span className="block">
-                      <FighterKeyVisualStrip chars={FIGHTER_HUB_KEY_CHARS} size={44} />
-                    </span>
-                  )}
-                  {rec && rec.played > 0 && (
-                    <span className="block text-xs text-muted tabular-nums">
-                      {rec.played}戦 {rec.wins}勝{rec.bestStreak >= 2 ? ` ・ 最高${rec.bestStreak}連勝` : ""}
-                    </span>
-                  )}
-                  {(() => {
-                    // B班: ベスト記録のチラ見せ (記録があるゲームだけ)。
-                    const peek = stats ? bestPeekLabel(g.id, stats.records) : null;
-                    return peek ? <span className="block text-xs font-bold text-amber-400/90 tabular-nums">🏆 {peek}</span> : null;
-                  })()}
-                  <span className="game-btn-primary w-full py-2.5 rounded-xl font-bold text-sm inline-flex items-center justify-center gap-1.5 group-hover:brightness-110">
-                    <Play size={16} /> 遊ぶ
-                  </span>
-                </button>
-              );
+              // ベスト記録のチラ見せ (B班)。無いカードでも h-4 の行を確保し、
+              // カードの高さが揃うようにする (Team F 【4】)。
+              const peek = stats ? bestPeekLabel(g.id, stats.records) : null;
               // 途中保存があるゲームには「つづきから再開」を出す (チケット cmwvfuu1e)。
               // 「遊ぶ」は最初から、「つづきから再開」は保存された盤面から始める。
               const resume = RESUMABLE_GAME_IDS.includes(g.id) ? resumes.find((r) => r.gameId === g.id) : undefined;
-              if (resume)
-                return (
-                  <div key={g.id} className="game-pop" style={{ animationDelay: `${i * 45}ms` }}>
-                    <div className="space-y-2">
-                      {card}
-                      <button
-                        type="button"
-                        onClick={() => resumeGame(g.id)}
-                        className="w-full py-2.5 rounded-xl font-bold text-sm inline-flex items-center justify-center gap-1.5 border border-accent bg-accent/10 hover:bg-accent/20 hover:-translate-y-0.5 active:scale-[0.98] transition-all"
-                      >
-                        <Play size={16} /> つづきから再開（{formatResumeAge(resume.savedAt)}）
-                      </button>
-                    </div>
-                  </div>
-                );
-              // スマッシュ対戦だけオンライン対戦の入口を別ボタンで出す
-              if (g.id !== "fighter" && g.id !== "mario")
-                return (
-                  <div key={g.id} className="game-pop" style={{ animationDelay: `${i * 45}ms` }}>
-                    {card}
-                  </div>
-                );
-              if (g.id === "mario")
-                return (
-                  <div key={g.id} className="game-pop" style={{ animationDelay: `${i * 45}ms` }}>
-                    <div className="space-y-2">
-                      {card}
-                      <button
-                        type="button"
-                        onClick={() => {
-                          openGame("mario");
-                          setMarioCoop(true);
-                        }}
-                        className="w-full py-2.5 rounded-xl font-bold text-sm inline-flex items-center justify-center gap-1.5 border border-accent bg-accent/10 hover:bg-accent/20 hover:-translate-y-0.5 active:scale-[0.98] transition-all"
-                      >
-                        <Users size={16} /> マリオ協力
-                      </button>
-                    </div>
-                  </div>
-                );
+              // カードの下に付く追加ボタン (Team F 【4】: カードの外ではなく
+              // 中に収め、グリッドの行の高さが崩れないようにする)。
+              const extra =
+                resume !== undefined
+                  ? { label: `つづきから再開（${formatResumeAge(resume.savedAt)}）`, icon: Play, onClick: () => resumeGame(g.id) }
+                  : g.id === "fighter"
+                    ? { label: "オンライン対戦", icon: Wifi, onClick: () => openGame("fighter", true) }
+                    : g.id === "mario"
+                      ? {
+                          label: "マリオ協力",
+                          icon: Users,
+                          onClick: () => {
+                            openGame("mario");
+                            setMarioCoop(true);
+                          },
+                        }
+                      : null;
+              const ExtraIcon = extra?.icon;
               return (
-                <div key={g.id} className="game-pop" style={{ animationDelay: `${i * 45}ms` }}>
-                  <div className="space-y-2">
-                    {card}
+                <div key={g.id} className="game-pop h-full" style={{ animationDelay: `${i * 45}ms` }}>
+                  <div className="card group h-full flex flex-col text-left transition-all duration-200 hover:-translate-y-1 hover:border-accent/70 hover:shadow-[0_20px_44px_rgba(124,92,255,0.28)]">
+                    <button type="button" onClick={() => openGame(g.id)} className="flex-1 flex flex-col gap-3 text-left min-w-0">
+                      <span className="flex items-center gap-3">
+                        <span className={`craft-tile-icon w-12 h-12 rounded-2xl ${g.tile} flex items-center justify-center shrink-0 transition-transform duration-200 group-hover:scale-110 group-hover:-rotate-6`}>
+                          <g.icon size={26} />
+                        </span>
+                        <span className="min-w-0">
+                          <span className="block font-bold text-base">{g.title}</span>
+                          <span className="block text-xs text-muted inline-flex items-center gap-1">
+                            {g.solo ? <User size={12} /> : <Users size={12} />}
+                            {g.players}
+                          </span>
+                        </span>
+                      </span>
+                      <span className="block text-sm text-muted min-h-[2.5rem]">{g.desc}</span>
+                      {/* D-07 (2026-11-26 UI監査) + Team F 【5】: スマッシュ対戦だけ
+                          キービジュアルを大きく見やすく出す。既存の公式レンダー3キャラを
+                          遅延読み込みする (新規素材なし)。72px + 帯背景で窮屈さを解消。 */}
+                      {g.id === "fighter" && (
+                        <span className="block rounded-2xl bg-gradient-to-r from-red-500/15 via-violet-500/10 to-sky-500/10 px-2 pt-1.5 pb-0.5">
+                          <FighterKeyVisualStrip chars={FIGHTER_HUB_KEY_CHARS} size={72} />
+                        </span>
+                      )}
+                      {rec && rec.played > 0 ? (
+                        <span className="block h-4 text-xs text-muted tabular-nums">
+                          {rec.played}戦 {rec.wins}勝{rec.bestStreak >= 2 ? ` ・ 最高${rec.bestStreak}連勝` : ""}
+                        </span>
+                      ) : (
+                        <span className="block h-4" aria-hidden="true" />
+                      )}
+                      {peek ? (
+                        <span className="block h-4 text-xs font-bold text-amber-400/90 tabular-nums">🏆 {peek}</span>
+                      ) : (
+                        <span className="block h-4" aria-hidden="true" />
+                      )}
+                    </button>
                     <button
                       type="button"
-                      onClick={() => openGame("fighter", true)}
-                      className="w-full py-2.5 rounded-xl font-bold text-sm inline-flex items-center justify-center gap-1.5 border border-accent bg-accent/10 hover:bg-accent/20 hover:-translate-y-0.5 active:scale-[0.98] transition-all"
+                      onClick={() => openGame(g.id)}
+                      className="game-btn-primary w-full mt-3 py-2.5 rounded-xl font-bold text-sm inline-flex items-center justify-center gap-1.5 group-hover:brightness-110"
                     >
-                      <Wifi size={16} /> オンライン対戦
+                      <Play size={16} /> 遊ぶ
                     </button>
+                    {extra && ExtraIcon && (
+                      <button
+                        type="button"
+                        onClick={extra.onClick}
+                        className="w-full mt-2 py-2.5 rounded-xl font-bold text-sm inline-flex items-center justify-center gap-1.5 border border-accent bg-accent/10 hover:bg-accent/20 active:scale-[0.98] transition-all"
+                      >
+                        <ExtraIcon size={16} /> {extra.label}
+                      </button>
+                    )}
                   </div>
                 </div>
               );
             })}
           </div>
-          <p className="text-xs text-muted inline-flex items-center gap-1.5">
-            <Gamepad2 size={14} /> 伝言ゲームはサーバー内のチャンネルから遊べます。戦績は CPU 対戦とひとり用ゲームのみ記録されます。
-          </p>
+
+          {/* Team F 【1】: レベル/XPは1行の細いバーに圧縮 (タップで戦績・実績タブへ)。
+              ゲーム一覧を最優先にするため、グリッドの後ろに置く。 */}
+          {stats && lv && (
+            <button
+              type="button"
+              onClick={() => switchTab("ranking")}
+              className="w-full flex items-center gap-2 rounded-xl border border-app bg-white/5 px-3 py-1.5 hover:border-accent transition-colors"
+            >
+              <span className="text-xs font-black whitespace-nowrap">
+                Lv.{lv.level} <span className="font-medium text-muted">{rankTitle(lv.level)}</span>
+              </span>
+              <span className="h-1.5 flex-1 rounded-full bg-black/20 overflow-hidden" role="progressbar" aria-valuenow={Math.round(lv.progress * 100)} aria-valuemin={0} aria-valuemax={100}>
+                <span className="block h-full rounded-full game-btn-primary transition-[width] duration-700 ease-out" style={{ width: `${Math.round(lv.progress * 100)}%` }} />
+              </span>
+              <span className="text-[11px] text-muted tabular-nums whitespace-nowrap">
+                {lv.current} / {lv.next} XP
+              </span>
+            </button>
+          )}
+
+          {/* Team F 【1】: デイリーチャレンジも大きなカードではなく1行の細い行に。 */}
+          <button
+            type="button"
+            onClick={() => openGame(daily)}
+            className="w-full flex items-center gap-2 rounded-xl border border-app bg-white/5 px-3 py-1.5 text-left hover:border-accent transition-colors"
+          >
+            <CalendarCheck size={15} className={`text-emerald-400 shrink-0 ${stats?.daily.done ? "" : "game-wiggle"}`} />
+            <span className="min-w-0 flex-1 truncate text-xs font-bold">今日のお題: {GAME_LABELS[daily]}</span>
+            {stats && stats.daily.streak > 0 && (
+              <span className="inline-flex items-center gap-0.5 text-[11px] font-bold text-orange-400 shrink-0">
+                <Flame size={12} /> {stats.daily.streak}日連続
+              </span>
+            )}
+            <span className="text-[11px] font-bold text-emerald-400 shrink-0">{stats?.daily.done ? "達成済み" : "+50 XP"}</span>
+            <Play size={14} className="text-muted shrink-0" />
+          </button>
         </div>
       )}
 
       {tab === "ranking" && stats && lv && (
         <div className="space-y-4 game-pop">
-          <div className="card space-y-2">
-            <div className="flex items-baseline gap-2">
-              <span className="text-2xl font-black bg-gradient-to-r from-violet-400 to-pink-400 bg-clip-text text-transparent">Lv.{lv.level}</span>
-              <span className="font-bold">{rankTitle(lv.level)}</span>
-            </div>
-            <div className="h-2.5 rounded-full bg-black/20 overflow-hidden" role="progressbar" aria-valuenow={Math.round(lv.progress * 100)} aria-valuemin={0} aria-valuemax={100}>
-              <div className="h-full rounded-full game-btn-primary transition-[width] duration-700 ease-out" style={{ width: `${Math.round(lv.progress * 100)}%` }} />
-            </div>
-            <div className="text-xs text-muted tabular-nums">
-              合計 {stats.xp} XP ・ 次のレベルまで {lv.next - lv.current} XP
-            </div>
-          </div>
-
-          <div className="card flex items-center gap-3">
-            <span className="w-11 h-11 rounded-2xl bg-emerald-500/15 flex items-center justify-center shrink-0">
-              <CalendarCheck size={22} className="text-emerald-400" />
+          {/* Team F 【3】: レベル表示とデイリーチャレンジの重複を解消し、1本の細い行にまとめる。 */}
+          <div className="flex items-center gap-2 flex-wrap rounded-xl border border-app bg-white/5 px-3 py-1.5">
+            <span className="text-xs font-black whitespace-nowrap">
+              Lv.{lv.level} <span className="font-medium text-muted">{rankTitle(lv.level)}</span>
             </span>
-            <span className="min-w-0 flex-1">
-              <span className="block font-bold text-sm">今日のデイリーチャレンジ: {GAME_LABELS[daily]}</span>
-              <span className="block text-xs text-muted">
-                {stats.daily.done ? "達成済み！また明日挑戦しよう" : "勝つ (クリアする) とボーナス +50 XP"}
-                {stats.daily.streak > 0 && (
-                  <span className="ml-2 inline-flex items-center gap-0.5 text-orange-400">
-                    <Flame size={12} /> {stats.daily.streak}日連続
-                  </span>
-                )}
+            <span className="h-1.5 w-24 sm:flex-1 rounded-full bg-black/20 overflow-hidden" role="progressbar" aria-valuenow={Math.round(lv.progress * 100)} aria-valuemin={0} aria-valuemax={100}>
+              <span className="block h-full rounded-full game-btn-primary transition-[width] duration-700 ease-out" style={{ width: `${Math.round(lv.progress * 100)}%` }} />
+            </span>
+            <span className="text-[11px] text-muted tabular-nums whitespace-nowrap">
+              合計 {stats.xp} XP ・ あと {lv.next - lv.current} XP
+            </span>
+            <span className="hidden sm:block h-4 w-px bg-white/10" aria-hidden="true" />
+            <CalendarCheck size={14} className="text-emerald-400 shrink-0" />
+            <span className="min-w-0 flex-1 truncate text-xs font-bold">今日のお題: {GAME_LABELS[daily]}</span>
+            {stats.daily.streak > 0 && (
+              <span className="inline-flex items-center gap-0.5 text-[11px] font-bold text-orange-400 shrink-0">
+                <Flame size={12} /> {stats.daily.streak}日連続
               </span>
-            </span>
-            {!stats.daily.done && (
-              <button type="button" onClick={() => openGame(daily)} className="game-btn-primary px-3.5 py-2 rounded-xl text-sm font-bold inline-flex items-center gap-1 shrink-0">
-                <Play size={15} /> 挑戦する
+            )}
+            {stats.daily.done ? (
+              <span className="text-[11px] font-bold text-emerald-400 shrink-0">達成済み</span>
+            ) : (
+              <button type="button" onClick={() => openGame(daily)} className="game-btn-primary px-3 py-1.5 rounded-xl text-xs font-bold inline-flex items-center gap-1 shrink-0">
+                <Play size={13} /> 挑戦する
               </button>
             )}
           </div>

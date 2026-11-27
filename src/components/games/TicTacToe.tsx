@@ -95,7 +95,7 @@ export default function TicTacToe() {
         setScores((s) =>
           r.winner === "draw" ? { ...s, draws: s.draws + 1 } : { ...s, second: s.second + 1 },
         );
-        reportGameResult("tictactoe", r.winner === "draw" ? "draw" : "lose");
+        reportGameResult("tictactoe", r.winner === "draw" ? "draw" : "lose", { cpuHard: level === "hard" });
       } else {
         setTurn("○");
       }
@@ -130,7 +130,15 @@ export default function TicTacToe() {
     }
   };
 
+  /** 開始済み・未完了の CPU 戦をやめるときは敗北として記録する (負け逃げ防止。ソリティアのギブアップと同じ)。 */
+  const reportAbandon = () => {
+    if (mode === "cpu" && !over && board.some((c) => c !== null)) {
+      reportGameResult("tictactoe", "lose", { cpuHard: level === "hard" });
+    }
+  };
+
   const restart = () => {
+    reportAbandon();
     setBoard(EMPTY_BOARD);
     setTurn("○");
     setLastPlaced(null);
@@ -161,6 +169,7 @@ export default function TicTacToe() {
   };
 
   const changeLevel = (l: CpuLevel) => {
+    reportAbandon();
     setLevel(l);
     setBoard(EMPTY_BOARD);
     setTurn("○");
@@ -172,6 +181,7 @@ export default function TicTacToe() {
   };
 
   const changeMode = (m: Mode) => {
+    reportAbandon();
     setMode(m);
     setBoard(EMPTY_BOARD);
     setTurn("○");

@@ -13,7 +13,7 @@ import { isRateLimited } from "@/lib/rateLimit";
 // 順位はメモリで出す (#19 2026-11-20。旧版はゲーム×期間で最大 26 回の
 // groupBy を走らせていた)。
 
-const VERSUS_GAMES: GameKey[] = ["tictactoe", "connectfour", "reversi", "fighter", "tabletennis"];
+const VERSUS_GAMES: GameKey[] = ["tictactoe", "connectfour", "reversi", "fighter", "tabletennis", "rhythm-versus"];
 const MIN_GAMES_FOR_VERSUS = 3;
 
 /** 今週の月曜日 0:00 (JST・UTC+9)。leaderboard ルートと同じ定義。 */
@@ -87,7 +87,11 @@ function ranksFromGrouped(grouped: GroupedRow[], meId: string): Record<string, n
         rows.sort((a, b) => b.wins - a.wins || b.winRate - a.winRate || b.played - a.played);
       } else {
         rows = rows.filter((r) => r.bestScore !== null);
-        rows.sort((a, b) => (b.bestScore ?? 0) - (a.bestScore ?? 0) || b.played - a.played);
+        // #21 (2026-11-27): ソロのタイブレークは played 降順をやめ勝利数順にする。
+        // played は敗北でも増えるため、同点のライバルが遊ぶだけで抜いてしまい
+        // 偽の「抜かれた」通知を量産していた。勝利数も同じなら userId 順で固定し、
+        // プレイ回数では順位が動かないようにする。
+        rows.sort((a, b) => (b.bestScore ?? 0) - (a.bestScore ?? 0) || b.wins - a.wins || (a.userId < b.userId ? -1 : a.userId > b.userId ? 1 : 0));
       }
       const meIndex = rows.findIndex((r) => r.userId === meId);
       rank = meIndex >= 0 ? meIndex + 1 : null;

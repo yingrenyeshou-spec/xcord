@@ -1,6 +1,7 @@
 // リズム対戦の相手盤面 (ミニボード)。
 // 相手の進行 (timeMs + 判定数) だけをサーバー経由で受け取り、譜面
 // (generateChart で両クライアントが同じものを持つ) をローカルで描く。
+// 自分の盤面と同じく applyKeyPoints を適用するため、注入された金ノーツも出る。
 // 進行の更新は約 200ms 間隔・ベストエフォートのため、更新と更新の間は
 // 壁時計で相手の時刻を推定して 60fps で滑らかに進める (遅れても
 // 盤面がカクつかない。多少のずれは許容する設計)。
@@ -16,6 +17,7 @@ import {
   type RhythmChart,
   type RhythmDifficulty,
 } from "@/lib/rhythmCharts";
+import { applyKeyPoints } from "@/lib/rhythmKeyPoints";
 
 const MINI_W = 150;
 const MINI_H = 168;
@@ -52,14 +54,25 @@ export function RhythmOpponentBoard({
 }: RhythmOpponentBoardProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const chartRef = useRef<RhythmChart | null>(null);
+  /** 金ノーツ (キーポイント) の譜面番号。applyKeyPoints が返すもの。
+   * 自分の盤面 (RhythmGame.tsx) と同じ金色 (#fbbf24) で描く。 */
+  const keyIndicesRef = useRef<Set<number>>(new Set());
   const lastRef = useRef<{ timeMs: number; at: number }>({ timeMs: 0, at: 0 });
   const runningRef = useRef(running);
   runningRef.current = running;
 
   // 曲・難易度が決まったら譜面を作る (両クライアントで同じ譜面)。
+  // 自分の盤面と同じ applyKeyPoints を適用し、注入された金ノーツも出す。
   useEffect(() => {
     const song = rhythmSongById(songId);
-    chartRef.current = song ? generateChart(song, difficulty) : null;
+    if (!song) {
+      chartRef.current = null;
+      keyIndicesRef.current = new Set();
+    } else {
+      const { chart, keyIndices } = applyKeyPoints(generateChart(song, difficulty), song);
+      chartRef.current = chart;
+      keyIndicesRef.current = keyIndices;
+    }
     lastRef.current = { timeMs: 0, at: performance.now() };
   }, [songId, difficulty]);
 
@@ -92,6 +105,8 @@ export function RhythmOpponentBoard({
           }
           for (let i = 0; i < chart.notes.length; i++) {
             const n = chart.notes[i];
+            // 金ノーツ (キーポイント) は金色で描く (自分の盤面と同じ色)。
+            const isKey = keyIndicesRef.current.has(i);
             // 判定ラインを過ぎて 160ms 以上経ったノーツは消す
             // (叩いたかミスしたかはわからないため、過ぎたら消えるだけ)。
             if (est > n.time + 160) continue;
@@ -102,8 +117,23 @@ export function RhythmOpponentBoard({
             );
             if (y < -12 || y > MINI_H + 12) continue;
             if (n.type === "tap") {
-              ctx.fillStyle = LANE_COLORS[n.lane];
+              ctx.fillStyle = isKey ? "#fbbf24" : LANE_COLORS[n.lane];
               ctx.fillRect(x + 2, y - 4, MINI_LANE_W - 4, 8);
+              if (isKey) {
+                // 金色の枠 + 中央のダイヤ (キーポイントの目印。自分の盤面と同じ)。
+                ctx.strokeStyle = "#fde68a";
+                ctx.lineWidth = 2;
+                ctx.strokeRect(x + 2, y - 4, MINI_LANE_W - 4, 8);
+                const cx = x + MINI_LANE_W / 2;
+                ctx.beginPath();
+                ctx.moveTo(cx, y - 3);
+                ctx.lineTo(cx + 3, y);
+                ctx.lineTo(cx, y + 3);
+                ctx.lineTo(cx - 3, y);
+                ctx.closePath();
+                ctx.fillStyle = "#fffbeb";
+                ctx.fill();
+              }
             } else {
               const endY =
                 MINI_JUDGE_Y -
@@ -119,8 +149,14 @@ export function RhythmOpponentBoard({
                 ctx.fillRect(x + 2, endY - 3, MINI_LANE_W - 4, 6);
               }
               if (y >= -12 && y <= MINI_H + 12) {
-                ctx.fillStyle = LANE_COLORS[n.lane];
+                // 頭 (まだ叩いていない場合。キーポイントは金色)。
+                ctx.fillStyle = isKey ? "#fbbf24" : LANE_COLORS[n.lane];
                 ctx.fillRect(x + 2, y - 4, MINI_LANE_W - 4, 8);
+                if (isKey) {
+                  ctx.strokeStyle = "#fde68a";
+                  ctx.lineWidth = 2;
+                  ctx.strokeRect(x + 2, y - 4, MINI_LANE_W - 4, 8);
+                }
               }
             }
           }

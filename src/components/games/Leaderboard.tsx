@@ -5,13 +5,13 @@
 // - ソロゲーム: ベストスコア順 (タイム系は最速が 1 位)
 // 期間は「今週 / すべて」を切り替えられる。
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import useSWR from "swr";
 import Link from "next/link";
 import { Crown, Gem, Medal, Star, Trophy, Users } from "lucide-react";
-import { GAME_KEYS, GAME_LABELS, LEADERBOARD_JUMP_STORAGE_KEY, MINESWEEPER_DIFFICULTIES, MINESWEEPER_DIFFICULTY_LABELS, isMinesweeperDifficulty, type GameKey, type MinesweeperDifficulty } from "@/lib/gameStats";
+import { GAME_KEYS, GAME_LABELS, LEADERBOARD_JUMP_STORAGE_KEY, MINESWEEPER_DIFFICULTIES, MINESWEEPER_DIFFICULTY_LABELS, isMinesweeperDifficulty, loadStats, type GameKey, type MinesweeperDifficulty } from "@/lib/gameStats";
 import { detectRankUp, loadPrevRanks, rankStorageKey, watchLeaderboardRank } from "@/lib/rankWatch";
-import { formatCountdown, prevWeekDelta, scoreGapText, seasonInfo, tierForGame, TIER_ICONS, type TierInfo } from "@/lib/rankTiers";
+import { formatCountdown, scoreGapText, seasonInfo, tierForGame, TIER_ICONS, type TierInfo } from "@/lib/rankTiers";
 import { EmptyTrophy } from "./CraftBits";
 
 const fetcher = async (url: string) => {
@@ -20,7 +20,10 @@ const fetcher = async (url: string) => {
   return res.json();
 };
 
-const VERSUS_GAMES: GameKey[] = ["tictactoe", "connectfour", "reversi", "fighter", "tabletennis"];
+const VERSUS_GAMES: GameKey[] = ["tictactoe", "connectfour", "reversi", "fighter", "tabletennis", "rhythm-versus"];
+/** 対戦ランキングに載るための最低戦数。API (leaderboard/route.ts の
+ * MIN_GAMES_FOR_VERSUS) と同じ値にすること。UI 側は「あとN戦」の表示に使う。 */
+const MIN_GAMES_FOR_VERSUS = 3;
 /** タイム系のゲーム (score は負の秒数で保存されている)。 */
 const TIME_GAMES: GameKey[] = ["minesweeper", "memory", "solitaire"];
 
@@ -166,16 +169,34 @@ export default function Leaderboard() {
     fetcher,
   );
   const versus = VERSUS_GAMES.includes(game);
+  // この端末での自分の対戦数 (ローカル戦績)。API は 3 戦未満の自分を
+  // me=null で返すため、サーバー側の戦数はここからは分からない。
+  // 通算 (period=all) で 1〜2 戦のときだけ「あとN戦」を出す。0 戦・
+  // 今週表示・他端末での対戦は exact な N が分からないので出さない。
+  const localPlayed = useMemo(() => {
+    try {
+      return loadStats().games[game]?.played ?? 0;
+    } catch {
+      return 0;
+    }
+  }, [game]);
+  const versusGamesToRank =
+    versus && period === "all" && localPlayed > 0 && localPlayed < MIN_GAMES_FOR_VERSUS
+      ? MIN_GAMES_FOR_VERSUS - localPlayed
+      : null;
   const visibleEntries = showAll ? (data?.entries ?? []) : (data?.entries ?? []).slice(0, 10);
   const season = seasonInfo(now);
   const countdown = formatCountdown(season.endsAt.getTime() - now.getTime());
   // 自分の 1 つ上の順位の人 (自分のカードの「あと○で○位」用)。
-  const aboveMe = data?.me ? data.entries.find((e) => e.rank === data.me!.rank - 1) ?? null : null;
+  // 20 位以下だと entries (上位 20 件) にはいないため、API が返す
+  // data.rival (me.rank − 1 位) をフォールバックにする。rival が無ければ出ない。
+  const aboveMe = data?.me
+    ? (data.entries.find((e) => e.rank === data.me!.rank - 1) ??
+      (data.me.rank > 20 && data.rival?.rank === data.me.rank - 1 ? data.rival : null))
+    : null;
   const myGap = data?.me && aboveMe
     ? scoreGapText(game, versus ? data.me.wins : data.me.bestScore, versus ? aboveMe.wins : aboveMe.bestScore)
     : null;
-  const myPrevWeek = data?.me ? prevWeekDelta(data.prevWeek?.rank ?? null, data.me.rank) : null;
-  // 先週の上位 3 件 (API は Entry[] を返す)。[0] が先週の王者。
   const prevWeekTop = data?.prevWeekTop ?? [];
   const prevChampion = prevWeekTop[0] ?? null;
   const myTier = data?.me ? tierOf(game, data.me) : null;
@@ -221,8 +242,9 @@ export default function Leaderboard() {
             type="button"
             ref={game === k ? activeGameBtnRef : undefined}
             onClick={() => setGame(k)}
-            className={`px-3 py-1.5 rounded-full text-sm font-bold whitespace-nowrap border border-app transition-colors ${
-              game === k ? "bg-accent/15 border-accent" : "hover:border-accent"
+            aria-pressed={game === k}
+            className={`px-3 py-1.5 rounded-full text-sm font-bold whitespace-nowrap border transition-colors ${
+              game === k ? "bg-accent/25 border-accent ring-1 ring-accent/60" : "border-app hover:border-accent"
             }`}
           >
             {GAME_LABELS[k]}
@@ -267,21 +289,12 @@ export default function Leaderboard() {
         </span>
       </div>
 
-      {/* シーズンヘッダー: 今週のシーズン名 + 終了までのカウントダウン。
-          先週の王者 (prevWeekTop[0]) と 2・3 位も出す (API は Entry[] を返す)。 */}
-      <div className="card flex items-center justify-between gap-3 py-2.5">
-        <span className="min-w-0">
-          <span className="block text-sm font-black truncate">シーズン: {season.label}</span>
-          <span className="block text-xs text-muted truncate">
-            {prevChampion
-              ? `先週の王者: ${prevChampion.displayName} (@${prevChampion.username})`
-              : "今週のランキング (月曜 0:00 にリセット)"}
-          </span>
-          {prevWeekTop.length > 1 && (
-            <span className="block text-xs text-muted truncate">
-              {prevWeekTop.slice(1).map((e) => `${e.rank}位 ${e.displayName}`).join(" ・ ")}
-            </span>
-          )}
+      {/* シーズンヘッダー (Team F 【2】: 1行に縮める。先週の王者と終了までの
+          カウントダウンを同じ行に収め、2・3位の行は出さない)。 */}
+      <div className="card flex items-center gap-2 py-2 px-3">
+        <span className="min-w-0 flex-1 truncate text-xs font-bold">
+          シーズン: {season.label}
+          {prevChampion ? ` ・ 先週の王者: ${prevChampion.displayName}` : ""}
         </span>
         <span className="text-xs font-bold text-accent whitespace-nowrap tabular-nums">終了まで {countdown}</span>
       </div>
@@ -315,53 +328,31 @@ export default function Leaderboard() {
         </div>
       )}
 
-      {/* 自分の順位カード: リストの一番下 (旧位置) では 20 行分スクロール
-          しないと見えなかったため、リストの上に固定表示する。スクロール中も
-          画面上部に残る (sticky) ので、どの位置でも自分の順位がすぐ分かる。 */}
+      {/* 自分の順位カード (Team F 【2】: 行との重複を解消してスリムに。
+          順位・名前・スコアの1行だけ。@ユーザー名・戦数・勝率の副行と
+          「あなたの順位」見出し・前週比は出さない)。 */}
       {data?.me && (
-        <div className={`card sticky top-2 z-10 ${rankUp ? "rank-up-celebrate" : ""}`} style={{ borderColor: "var(--accent)" }}>
+        <div className={`card sticky top-2 z-10 py-2 ${rankUp ? "rank-up-celebrate" : ""}`} style={{ borderColor: "var(--accent)" }}>
           {/* 順位アップ時のお祝い: 軽い CSS アニメーション (キラッと光る + 跳ねる) を
               1 回だけ。重いアセット・外部ライブラリは使わない。 */}
           <style>{`@keyframes xcord-rankup-shine { 0% { box-shadow: 0 0 0 0 rgba(250,204,21,0.0); } 30% { box-shadow: 0 0 24px 4px rgba(250,204,21,0.55); } 100% { box-shadow: 0 0 0 0 rgba(250,204,21,0.0); } } @keyframes xcord-rankup-bounce { 0% { transform: translateY(0); } 30% { transform: translateY(-4px); } 60% { transform: translateY(0); } 100% { transform: translateY(0); } } .rank-up-celebrate { animation: xcord-rankup-shine 1.2s ease-out 1, xcord-rankup-bounce 0.9s ease-out 1; }`}</style>
-          <div className="flex items-center gap-3">
-            <span className="shrink-0 text-center">
-              <span className="block text-2xl font-black leading-none tabular-nums text-accent">{data.me.rank}位</span>
-              <span className="mt-1 block text-[10px] font-bold text-muted">あなたの順位</span>
-            </span>
+          <div className="flex items-center gap-2.5">
+            <span className="text-lg font-black tabular-nums text-accent whitespace-nowrap">{data.me.rank}位</span>
             <Avatar entry={data.me} />
-            <span className="min-w-0 flex-1">
-              <span className="block truncate text-[15px] font-bold leading-snug">
-                {data.me.displayName}
-                <span className="ml-1.5 text-[11px] font-bold px-1.5 py-0.5 rounded-full bg-accent/20 text-accent">あなた</span>
-                {myTier && <span className="ml-1.5 align-middle"><TierBadge tier={myTier} /></span>}
-              </span>
-              <span className="block truncate text-xs text-muted">
-                @{data.me.username} ・ {data.me.wins + data.me.losses + data.me.draws}戦
-              </span>
-              {/* 1 つ上の順位との差 (1 位のときは出さない)。前週比は上がっていれば目立たせる。 */}
-              {(myGap || myPrevWeek) && (
-                <span className="mt-1 flex items-center gap-2 flex-wrap">
-                  {myGap && (
-                    <span className="text-xs font-bold text-accent">
-                      {myGap}で{data.me.rank - 1}位
-                    </span>
-                  )}
-                  {myPrevWeek && (
-                    <span className={`text-xs font-bold ${myPrevWeek.up ? "text-amber-400" : "text-muted"}`}>
-                      {myPrevWeek.up ? "▲ " : ""}
-                      {myPrevWeek.text}
-                    </span>
-                  )}
-                </span>
-              )}
+            <span className="min-w-0 flex-1 truncate text-sm font-bold">
+              {data.me.displayName}
+              <span className="ml-1.5 text-[11px] font-bold px-1.5 py-0.5 rounded-full bg-accent/20 text-accent">あなた</span>
+              {myTier && <span className="ml-1.5 align-middle"><TierBadge tier={myTier} /></span>}
             </span>
             <span className="text-right shrink-0">
-              <span className="block text-base font-black tabular-nums">
+              <span className="block text-lg font-black tabular-nums">
                 {versus ? `${data.me.wins}勝` : formatBestScore(game, data.me.bestScore)}
               </span>
-              <span className="block text-xs text-muted tabular-nums">
-                {versus ? `勝率 ${Math.round(data.me.winRate * 100)}%` : game === "rhythm" ? "最高精度" : "ベストスコア"}
-              </span>
+              {myGap && (
+                <span className="block text-[11px] font-bold text-accent whitespace-nowrap">
+                  {myGap}で{data.me.rank - 1}位
+                </span>
+              )}
             </span>
           </div>
         </div>
@@ -376,13 +367,27 @@ export default function Leaderboard() {
           <p className="text-xs text-muted pb-4 -mt-6">
             {game === "minesweeper" && difficulty !== "all"
               ? `${MINESWEEPER_DIFFICULTY_LABELS[difficulty]}で遊ぶと、ここにランキングが表示されます。「全体」には全難易度の記録があります。`
-              : "このゲームで遊ぶと、ここにランキングが表示されます。"}
+              : versus && versusGamesToRank !== null
+                ? `あと${versusGamesToRank}戦すると、ここにランキングが表示されます。`
+                : versus
+                  ? "対戦のランキングは3戦以上が対象です。このゲームで遊ぶと、ここにランキングが表示されます。"
+                  : "このゲームで遊ぶと、ここにランキングが表示されます。"}
           </p>
         </div>
       )}
 
-      {data && !data.me && data.entries.length > 0 && (
-        <p className="text-xs text-muted">あなたの記録はまだありません。このゲームで遊ぶと、ここにあなたの順位が表示されます。</p>
+      {/* 自分の記録がまだランキングに無いときのヒント。以前は
+          entries.length > 0 が条件で、誰も 3 戦していない空の対戦
+          ランキングでは 1〜2 戦の人にも何も出なかったため、条件を外した。
+          空カードと文言が重ならないよう、こちらは自分の順位側の文言にする。 */}
+      {data && !data.me && (
+        <p className="text-xs text-muted">
+          {versus && versusGamesToRank !== null
+            ? `あと${versusGamesToRank}戦するとランキングに載ります。対戦のランキングは3戦以上が対象です。`
+            : versus
+              ? "あと少し遊ぶと、ここにあなたの順位が表示されます。"
+              : "あなたの記録はまだありません。このゲームで遊ぶと、ここにあなたの順位が表示されます。"}
+        </p>
       )}
 
       {data && data.entries.length > 0 && (
@@ -419,23 +424,21 @@ export default function Leaderboard() {
                     {e.displayName}
                     {isMe && <span className="ml-1.5 text-[11px] font-bold px-1.5 py-0.5 rounded-full bg-accent/20 text-accent">あなた</span>}
                     {e.rank === 1 && <Crown size={14} className="inline ml-1.5 text-amber-400" />}
-                    <span className="ml-1.5 align-middle"><TierBadge tier={tierOf(game, e)} /></span>
+                    {(e.rank <= 3 || isMe) && (
+                      <span className="ml-1.5 align-middle"><TierBadge tier={tierOf(game, e)} /></span>
+                    )}
                   </span>
-                  <span className="block text-xs text-muted truncate">@{e.username}</span>
-                </span>
-                {versus ? (
-                  <span className="text-right shrink-0">
-                    <span className="block text-base font-black tabular-nums">{e.wins}勝</span>
-                    <span className="block text-xs text-muted tabular-nums">
-                      {e.wins + e.losses + e.draws}戦 ・ 勝率 {Math.round(e.winRate * 100)}%
-                    </span>
-                  </span>
-                ) : (
-                  <span className="text-right shrink-0">
-                    <span className="block text-base font-black tabular-nums">{formatBestScore(game, e.bestScore)}</span>
+                  {versus ? (
+                    <span className="block text-xs text-muted tabular-nums">勝率 {Math.round(e.winRate * 100)}%</span>
+                  ) : e.wins + e.losses + e.draws > 0 ? (
                     <span className="block text-xs text-muted tabular-nums">{e.wins + e.losses + e.draws}戦</span>
+                  ) : null}
+                </span>
+                <span className="text-right shrink-0">
+                  <span className="block text-lg font-black tabular-nums">
+                    {versus ? `${e.wins}勝` : formatBestScore(game, e.bestScore)}
                   </span>
-                )}
+                </span>
               </Link>
             );
           })}
@@ -454,25 +457,18 @@ export default function Leaderboard() {
             {rankBadge(data.rival.rank)}
             <Avatar entry={data.rival} />
             <span className="min-w-0 flex-1">
-              <span className="block text-[15px] font-bold truncate leading-snug">
-                {data.rival.displayName}
-                <span className="ml-1.5 align-middle"><TierBadge tier={tierOf(game, data.rival)} /></span>
-              </span>
-              <span className="block text-xs text-muted truncate">@{data.rival.username}</span>
-            </span>
-            {versus ? (
-              <span className="text-right shrink-0">
-                <span className="block text-base font-black tabular-nums">{data.rival.wins}勝</span>
-                <span className="block text-xs text-muted tabular-nums">
-                  {data.rival.wins + data.rival.losses + data.rival.draws}戦 ・ 勝率 {Math.round(data.rival.winRate * 100)}%
-                </span>
-              </span>
-            ) : (
-              <span className="text-right shrink-0">
-                <span className="block text-base font-black tabular-nums">{formatBestScore(game, data.rival.bestScore)}</span>
+              <span className="block text-[15px] font-bold truncate leading-snug">{data.rival.displayName}</span>
+              {versus ? (
+                <span className="block text-xs text-muted tabular-nums">勝率 {Math.round(data.rival.winRate * 100)}%</span>
+              ) : data.rival.wins + data.rival.losses + data.rival.draws > 0 ? (
                 <span className="block text-xs text-muted tabular-nums">{data.rival.wins + data.rival.losses + data.rival.draws}戦</span>
+              ) : null}
+            </span>
+            <span className="text-right shrink-0">
+              <span className="block text-lg font-black tabular-nums">
+                {versus ? `${data.rival.wins}勝` : formatBestScore(game, data.rival.bestScore)}
               </span>
-            )}
+            </span>
           </Link>
           {myGap && <p className="pt-2 text-xs font-bold text-accent">{myGap}で{data.me.rank - 1}位に上がれるよ！</p>}
         </div>

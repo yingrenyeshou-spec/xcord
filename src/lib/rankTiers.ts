@@ -17,7 +17,7 @@ export type TierInfo = { id: TierId; label: string; color: string; bg: string };
 export const TIERS: TierInfo[] = [
   { id: "bronze", label: "ブロンズ", color: "#b45309", bg: "rgba(205,127,50,0.15)" },
   { id: "silver", label: "シルバー", color: "#64748b", bg: "rgba(192,192,192,0.18)" },
-  { id: "gold", label: "ゴールド", color: "#b45309", bg: "rgba(245,158,11,0.18)" },
+  { id: "gold", label: "ゴールド", color: "#d97706", bg: "rgba(245,158,11,0.18)" },
   { id: "platinum", label: "プラチナ", color: "#0284c7", bg: "rgba(56,189,248,0.15)" },
   { id: "diamond", label: "ダイヤモンド", color: "#2563eb", bg: "rgba(96,165,250,0.18)" },
   { id: "master", label: "マスター", color: "#9333ea", bg: "rgba(168,85,247,0.18)" },

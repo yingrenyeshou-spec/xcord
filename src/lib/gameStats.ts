@@ -260,7 +260,7 @@ export const ACHIEVEMENTS: Achievement[] = [
   { id: "win_25", title: "常勝", desc: "合計 25 勝する", icon: "⚔️", check: (s) => totalWins(s) >= 25 },
   { id: "streak_3", title: "3 連勝", desc: "どれかのゲームで 3 連勝", icon: "✨", check: (s) => GAME_KEYS.some((k) => s.games[k].bestStreak >= 3) },
   { id: "streak_7", title: "7 連勝", desc: "どれかのゲームで 7 連勝", icon: "🌟", check: (s) => GAME_KEYS.some((k) => s.games[k].bestStreak >= 7) },
-  { id: "all_games", title: "コンプリート", desc: "すべてのゲームを遊ぶ", icon: "🎯", check: (s) => GAME_KEYS.every((k) => s.games[k].played >= 1) },
+  { id: "all_games", title: "コンプリート", desc: "すべてのゲームを遊ぶ", icon: "🎯", check: (s) => GAME_KEYS.filter((k) => k !== "clicker").every((k) => s.games[k].played >= 1) },
   { id: "fighter_first", title: "はじめてのKO", desc: "スマッシュ対戦で 1 勝する", icon: "🥊", check: (s) => s.games.fighter.wins >= 1 },
   { id: "fortnite_first", title: "ビクトリーロイヤル", desc: "フォートナイトで 1 勝する", icon: "👑", check: (s) => s.games.fortnite.wins >= 1 },
   { id: "fighter_hard", title: "最強の挑戦者", desc: "スマッシュ対戦の「つよい」CPU に勝つ", icon: "🔥", check: (s) => (s.records["cpu_hard_wins"] ?? 0) >= 1 },
@@ -279,8 +279,11 @@ export const ACHIEVEMENTS: Achievement[] = [
 // ---- デイリーチャレンジ ----
 
 /** デイリーチャレンジの対象。勝敗 (またはクリア) を記録できるゲームのみ。
- * クリッカーは「勝ち」が無いため対象から外す (達成不能な日を作らない)。 */
-export const DAILY_GAMES: GameKey[] = GAME_KEYS.filter((k) => k !== "clicker");
+ * クリッカーは「勝ち」が無いため対象から外す (達成不能な日を作らない)。
+ * fortnite は勝敗報告が無かったため対象外 (#12 2026-11-27。#3 で報告が
+ * 付いた後に再検討する)。rhythm-versus は CPU／ソロモードが無く2人必須の
+ * ため対象外 (#12)。 */
+export const DAILY_GAMES: GameKey[] = GAME_KEYS.filter((k) => k !== "clicker" && k !== "fortnite" && k !== "rhythm-versus");
 
 /** 日付から決まる「今日のゲーム」。端末が違っても同じ日なら同じゲームになる。 */
 export function dailyGame(date: string = todayKey()): GameKey {
@@ -520,6 +523,9 @@ function syncResultToServer(game: GameKey, result: GameResult, options: RecordOp
   }
   // リズムは record キーに曲・難易度が入っている
   // (rhythm:score:<songId>:<difficulty>)。譜面の総判定数で割って精度にする。
+  // プレイ側 (RhythmGame.tsx) と同じく applyKeyPoints を適用してから
+  // totalJudgments を読むこと。適用しないと注入ノーツ分だけ分母が小さくなり
+  // 精度が水増しされる (#4 2026-11-27。695/1276組み合わせで注入あり)。
   // rhythmCharts は RhythmGame が読み込み済みのため、動的 import は
   // 追加の取得を発生させない (未読込の場合は 1 回だけ遅延読込)。
   // 取得・計算に失敗した場合は生スコアのまま送る (旧挙動)。
@@ -527,15 +533,15 @@ function syncResultToServer(game: GameKey, result: GameResult, options: RecordOp
     const m = /^rhythm:score:([^:]+):(easy|normal|hard|expert)$/.exec(rec.key);
     if (m) {
       const [, songId, difficulty] = m;
-      import("@/lib/rhythmCharts")
-        .then(({ rhythmSongById, generateChart }) => {
+      Promise.all([import("@/lib/rhythmCharts"), import("@/lib/rhythmKeyPoints")])
+        .then(([{ rhythmSongById, generateChart }, { applyKeyPoints }]) => {
           try {
             const song = rhythmSongById(songId);
             if (!song) {
               post(score);
               return;
             }
-            const chart = generateChart(song, difficulty as "easy" | "normal" | "hard" | "expert");
+            const chart = applyKeyPoints(generateChart(song, difficulty as "easy" | "normal" | "hard" | "expert"), song).chart;
             const total = chart.totalJudgments;
             if (!total || total <= 0) {
               post(score);

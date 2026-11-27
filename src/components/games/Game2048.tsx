@@ -264,11 +264,18 @@ export default function Game2048({ resumeFromSave = false }: { resumeFromSave?: 
   const scoreRef = useRef(saved?.score ?? 0);
   const winReported = useRef(false); // 2048 達成の勝利は 1 ゲームに 1 回だけ記録する
   const overReported = useRef(false);
-  // 途中再開: 復元したゲームで 2048 達成 / ゲームオーバー済みなら報告しない。
-  if (saved) {
-    winReported.current = saved.won;
-    overReported.current = false;
-  }
+  // 途中再開: 復元したゲームで 2048 達成済みなら、再開後に再度勝利を報告しない。
+  // マウント時に1回だけ復元する。レンダー中に代入すると、saved.won === false の
+  // 再開ゲームで「このまま続ける」後の毎レンダーで winReported が false に戻り、
+  // 2048 タイルが残る限り毎手 win が再報告される (同じく undo 後の再ゲームオーバーで
+  // lose が再報告される)。saved は useState の初期値で変わらない。
+  useEffect(() => {
+    if (saved) {
+      winReported.current = saved.won;
+      overReported.current = false;
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   useEffect(() => {
     tilesRef.current = tiles;
   }, [tiles]);

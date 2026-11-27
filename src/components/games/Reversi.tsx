@@ -88,13 +88,6 @@ function countDiscs(board: Board): { black: number; white: number } {
 
 const playerName = (p: Player): string => (p === BLACK ? "黒" : "白");
 
-// CPU レベルの違いを一言で説明する (gameAi.ts の実装に即した内容)。
-const LEVEL_INFO: ReadonlyArray<{ id: CpuLevel; title: string; desc: string }> = [
-  { id: "easy", title: "よわい", desc: "たまに適当な手を打つ。気軽にどうぞ" },
-  { id: "normal", title: "ふつう", desc: "角をねらって1手先を読む。ほどよい相手" },
-  { id: "hard", title: "つよい", desc: "4手先まで深く読む。本気の相手" },
-];
-
 function DiscIcon({ player, size = "w-4 h-4" }: { player: Player; size?: string }) {
   return (
     <span
@@ -236,17 +229,27 @@ export default function Reversi() {
     setHint(null);
   };
 
+  /** 開始済み・未完了の CPU 戦をやめるときは敗北として記録する (負け逃げ防止。ソリティアのギブアップと同じ)。 */
+  const reportAbandon = () => {
+    if (mode === "cpu" && !over && moveCount > 0) {
+      reportGameResult("reversi", "lose", { cpuHard: level === "hard" });
+    }
+  };
+
   const restart = () => {
+    reportAbandon();
     resetBoard();
   };
 
   const changeLevel = (l: CpuLevel) => {
+    reportAbandon();
     setLevel(l);
     resetBoard();
   };
 
   const changeMode = (m: Mode) => {
     if (m === mode) return;
+    reportAbandon();
     setMode(m);
     resetBoard();
   };
@@ -349,34 +352,8 @@ export default function Reversi() {
         </button>
       </div>
 
-      {/* CPU の強さ + レベルごとの説明 */}
-      {mode === "cpu" && (
-        <>
-          <CpuLevelPicker level={level} onChange={changeLevel} />
-          <div className="mt-2 space-y-1">
-            {LEVEL_INFO.map((info) => (
-              <button
-                key={info.id}
-                type="button"
-                onClick={() => changeLevel(info.id)}
-                aria-pressed={level === info.id}
-                className={`flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left text-xs transition-colors ${
-                  level === info.id ? "bg-white/15 ring-1 ring-amber-300/60" : "bg-white/5 hover:bg-white/10"
-                }`}
-              >
-                <span
-                  className={`shrink-0 rounded-md px-1.5 py-0.5 text-xs font-black ${
-                    level === info.id ? "bg-amber-300 text-amber-950" : "bg-white/15 text-white/80"
-                  }`}
-                >
-                  {info.title}
-                </span>
-                <span className={level === info.id ? "font-bold text-white" : "text-white/70"}>{info.desc}</span>
-              </button>
-            ))}
-          </div>
-        </>
-      )}
+      {/* CPU の強さ */}
+      {mode === "cpu" && <CpuLevelPicker level={level} onChange={changeLevel} />}
 
       {/* 石の数 + スコアバー */}
       <div className="mt-4">

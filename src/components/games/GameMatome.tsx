@@ -155,7 +155,7 @@ export default function GameMatome() {
                   tag === t.tag ? "bg-accent/15 border-accent" : ""
                 }`}
               >
-                {tag === t.tag ? "✓ " : ""}{tag === t.tag ? "✓ " : ""}#{t.tag}
+                {tag === t.tag ? "✓ " : ""}#{t.tag}
               </button>
             ))}
           </div>
@@ -170,7 +170,7 @@ export default function GameMatome() {
             {tag}
           </h3>
           <p className="text-sm text-muted">
-            {Array.isArray(posts) ? `${posts.length} 件` : ""}
+            {!isLoading ? `${list.length} 件` : ""}
           </p>
         </div>
         <div className="flex gap-1.5" role="group" aria-label="並び替え">
@@ -187,7 +187,7 @@ export default function GameMatome() {
               aria-pressed={sort === id}
               className={`px-3 py-2 rounded-full text-sm font-bold border border-app ${sort === id ? "bg-accent/15 border-accent" : "hover:border-accent"}`}
             >
-              {sort === id ? "✓ " : ""}{sort === id ? "✓ " : ""}{label}
+              {sort === id ? "✓ " : ""}{label}
             </button>
           ))}
         </div>

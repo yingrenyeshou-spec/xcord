@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { reportGameResult, updateScoreRecord } from "@/lib/gameStats";
+import { reportGameResult } from "@/lib/gameStats";
 import { clearResume, loadResume } from "@/lib/gameResume";
 import { useGameResume } from "@/lib/useGameResume";
 import { Confetti, CountUp, NewBestBadge } from "./CraftBits";
@@ -22,8 +22,11 @@ const WRAP_KEY = "xcord.snake.wrap";
 const BONUS_MS = 5000;
 const BONUS_CHANCE = 0.3;
 const COUNTDOWN_MS = 650; // 3・2・1 の 1 拍の長さ
-// 勝利ライン: スコア 200 (通常エサ +10 なら 20 個分)。到達で "win" を報告し、
-// デイリーチャレンジ (達成条件は result === "win") を達成できるようにする。
+// 勝利ライン: スコア 200 (通常エサ +10 なら 20 個分)。200 到達の瞬間には
+// 報告しない。ゲームオーバー／盤面クリア時に 1 回だけ報告し、200 以上なら
+// "win" にする (デイリーチャレンジの達成条件は result === "win")。
+// 途中で報告すると、その後の死亡で最終スコアの "draw" 行がもう 1 行でき、
+// 盤面クリア時は途中の約 200 のまま最終スコアが送られない (#19)。
 const WIN_SCORE = 200;
 
 const SPEEDS: Record<Speed, { label: string; ms: number; desc: string }> = {
@@ -143,7 +146,7 @@ export default function Snake({ resumeFromSave = false }: { resumeFromSave?: boo
   const [best, setBest] = useState(0);
   const [speed, setSpeed] = useState<Speed>(saved?.speed ?? "normal");
   const [newBest, setNewBest] = useState(false);
-  const [dailyWin, setDailyWin] = useState(saved ? saved.score >= WIN_SCORE : false); // 勝利ライン到達 (デイリー達成)
+  const [dailyWin, setDailyWin] = useState(false); // 勝利ライン到達で終了した (デイリー達成)
   const [cleared, setCleared] = useState(false); // 盤面を埋め尽くしてクリア
   const [bonusLeft, setBonusLeft] = useState(0); // ボーナスエサの残り秒 (表示用)
   const [finalLength, setFinalLength] = useState(3); // ゲームオーバー時の長さ
@@ -164,8 +167,13 @@ export default function Snake({ resumeFromSave = false }: { resumeFromSave?: boo
   const bonusRef = useRef<{ pos: Vec; expiresAt: number } | null>(null);
   const scoreRef = useRef(saved?.score ?? 0);
   const bestRef = useRef(0);
-  // 復元したゲームで勝利ライン到達済みなら、再開時の到達報告を重複させない。
-  const reportedRef = useRef(saved ? saved.score >= WIN_SCORE : false);
+  // このゲームの結果はまだ 1 回も報告していない (途中セーブからの再開でも
+  // 終了報告はまだなので false から始める。#19)。
+  const reportedRef = useRef(false);
+  // 壁抜けモードか低速をこのゲーム中に一度でも使ったか (#50)。
+  // 使ったゲームのスコアはランキング対象外にする (下の reportSnakeEnd 参照)。
+  // 再開したゲームはセーブ時点のモードを引き継ぐ。
+  const easyModeUsedRef = useRef(saved ? saved.wrap || saved.speed === "slow" : false);
   const bonusPausedAtRef = useRef<number | null>(null); // ポーズ開始時刻 (ボーナス期限の凍結用)
   const touchStartRef = useRef<{ x: number; y: number } | null>(null);
 
@@ -173,6 +181,9 @@ export default function Snake({ resumeFromSave = false }: { resumeFromSave?: boo
 
   const wrapRef = useRef(wrap);
   wrapRef.current = wrap;
+
+  const speedRef = useRef(speed);
+  speedRef.current = speed;
 
   // 途中再開の自動保存: プレイ中・一時停止中のときだけヘビ・向き・エサ・スコアを残す。
   // まだ始めていない・ゲームオーバー後は保存しない (null で保存を消す)。
@@ -235,6 +246,9 @@ export default function Snake({ resumeFromSave = false }: { resumeFromSave?: boo
     bonusPausedAtRef.current = null;
     scoreRef.current = 0;
     reportedRef.current = false;
+    // 新しいゲームの開始時点のモードで対象外かどうかを初期化する
+    // (途中で壁抜け／低速に切り替えたら changeSpeed / toggleWrap が立てる)。
+    easyModeUsedRef.current = wrapRef.current || speedRef.current === "slow";
     setScore(0);
     setNewBest(false);
     setDailyWin(false);
@@ -258,6 +272,25 @@ export default function Snake({ resumeFromSave = false }: { resumeFromSave?: boo
     }
   }, []);
 
+  /** ゲーム終了時の報告 (1 ゲーム 1 回だけ。#19)。
+   * スコアの記録は標準モード (壁あり・ふつう/はやい) のゲームだけに付ける
+   * (#50)。壁抜けモードは壁死がなく、低速 (180ms/マス) は反応が楽で、
+   * どちらも高スコアが出やすいのに同じ snake:score ランキングに混ざって
+   * いた。キーで分けてもサーバーへの POST には記録キーそのものが載らず
+   * (gameStats.ts の syncResultToServer は game と score だけ送る)、
+   * サーバー側のランキングは分離できないため、かわりに壁抜け／低速の
+   * ゲームは勝敗だけ送ってスコアをランキング対象外にした。ローカルの
+   * ベスト (localStorage) はモードに関係なく残る。 */
+  const reportSnakeEnd = useCallback((result: "win" | "lose", s: number) => {
+    if (easyModeUsedRef.current) {
+      reportGameResult("snake", result);
+      return;
+    }
+    reportGameResult("snake", result, {
+      record: { key: "snake:score", value: s, lowerIsBetter: false },
+    });
+  }, []);
+
   const gameOver = useCallback(() => {
     const s = scoreRef.current;
     setFinalLength(snakeRef.current.length);
@@ -266,17 +299,10 @@ export default function Snake({ resumeFromSave = false }: { resumeFromSave?: boo
     if (s > 0 && !reportedRef.current) {
       reportedRef.current = true;
       // 勝利ライン到達で終わった場合は "win" で報告 (デイリー達成)。
-      if (s >= WIN_SCORE) {
-        setDailyWin(true);
-        reportGameResult("snake", "win", { record: { key: "snake:score", value: s, lowerIsBetter: false } });
-      } else {
-        reportGameResult("snake", "lose", { record: { key: "snake:score", value: s, lowerIsBetter: false } });
-      }
-    } else if (reportedRef.current && s > WIN_SCORE) {
-      // 途中で勝利報告済みの場合も、最終スコアでローカルのベスト記録を更新しておく
-      updateScoreRecord("snake:score", s);
+      if (s >= WIN_SCORE) setDailyWin(true);
+      reportSnakeEnd(s >= WIN_SCORE ? "win" : "lose", s);
     }
-  }, [saveBest]);
+  }, [saveBest, reportSnakeEnd]);
 
   /** 盤面を埋め尽くしたときの勝利 (クリア)。 */
   const winGame = useCallback(() => {
@@ -288,9 +314,23 @@ export default function Snake({ resumeFromSave = false }: { resumeFromSave?: boo
     saveBest(s);
     if (!reportedRef.current) {
       reportedRef.current = true;
-      reportGameResult("snake", "win", { record: { key: "snake:score", value: s, lowerIsBetter: false } });
+      reportSnakeEnd("win", s);
     }
-  }, [saveBest]);
+  }, [saveBest, reportSnakeEnd]);
+
+  /** プレイ中・一時停止中の「最初から」(#22)。開始済み・未完了のゲームを
+   * 途中でやめるので、ソリティアの放棄と同じく "lose" として 1 回だけ
+   * 報告する。放棄したスコアはランキングに入れない (record なし)。
+   * まだ何もしていないゲーム (スコア 0・長さ 3) は未報告のままリセットする。 */
+  const restartMidGame = useCallback(() => {
+    const p = phaseRef.current;
+    if (p !== "playing" && p !== "paused") return;
+    if (!reportedRef.current && (scoreRef.current > 0 || snakeRef.current.length > 3)) {
+      reportedRef.current = true;
+      reportGameResult("snake", "lose");
+    }
+    reset();
+  }, [reset]);
 
   const tick = useCallback(() => {
     if (phaseRef.current !== "playing") return;
@@ -349,14 +389,8 @@ export default function Snake({ resumeFromSave = false }: { resumeFromSave?: boo
       bonusRef.current = null;
       setBonusLeft(0);
     }
-    // 勝利ライン到達で "win" を報告 (ゲームは続く。デイリー達成)。
-    if (scoreRef.current >= WIN_SCORE && !reportedRef.current) {
-      reportedRef.current = true;
-      setDailyWin(true);
-      reportGameResult("snake", "win", {
-        record: { key: "snake:score", value: scoreRef.current, lowerIsBetter: false },
-      });
-    }
+    // 勝利ライン (200) に到達してもここでは報告しない。ゲームオーバー／
+    // 盤面クリア時に 1 回だけ報告する (#19)。
   }, [gameOver, winGame]);
 
   // ゲームループ (速度はプレイ中でも変えられる)
@@ -553,7 +587,18 @@ export default function Snake({ resumeFromSave = false }: { resumeFromSave?: boo
     return () => cancelAnimationFrame(raf);
   }, []);
 
-  const changeSpeed = (s: Speed) => setSpeed(s);
+  const changeSpeed = (s: Speed) => {
+    // 低速に切り替えたゲームはランキング対象外にする (#50)。
+    // 開始時に低速だった場合は reset() で既に立ててある。
+    if (s === "slow") easyModeUsedRef.current = true;
+    setSpeed(s);
+  };
+
+  const toggleWrap = () => {
+    // 壁抜けに切り替えたゲームはランキング対象外にする (#50)。
+    if (!wrap) easyModeUsedRef.current = true;
+    setWrap(!wrap);
+  };
   const isNewBestLive = score > 0 && score > best;
 
   return (
@@ -586,6 +631,17 @@ export default function Snake({ resumeFromSave = false }: { resumeFromSave?: boo
           >
             {phase === "paused" ? "▶ つづける" : "⏸ 一時停止"}
           </button>
+          {(phase === "playing" || phase === "paused") && (
+            <button
+              type="button"
+              onClick={restartMidGame}
+              aria-label="最初からやり直す"
+              title="進行中のゲームをやめて最初から (放棄として1敗になります)"
+              className="rounded-full bg-white/10 px-3 py-1 text-xs font-bold text-white/80 hover:bg-white/20"
+            >
+              ↺ 最初から
+            </button>
+          )}
         </div>
       </div>
 
@@ -636,7 +692,7 @@ export default function Snake({ resumeFromSave = false }: { resumeFromSave?: boo
         <span className="ml-auto text-xs text-white/75">壁</span>
         <button
           type="button"
-          onClick={() => setWrap(!wrap)}
+          onClick={toggleWrap}
           aria-pressed={wrap}
           title={wrap ? "壁に当たると反対側から出てくる" : "壁に当たると終了する"}
           className={`rounded-full px-3 py-1 text-xs font-bold transition ${
@@ -739,21 +795,43 @@ export default function Snake({ resumeFromSave = false }: { resumeFromSave?: boo
       {/* 操作ボタン */}
       <div className="mt-3 flex items-center justify-center gap-2">
         {phase === "playing" ? (
-          <button
-            type="button"
-            onClick={togglePause}
-            className="rounded-full bg-white/10 px-5 py-2 text-sm font-bold hover:bg-white/20"
-          >
-            ⏸ 一時停止 (P)
-          </button>
+          <>
+            <button
+              type="button"
+              onClick={togglePause}
+              className="rounded-full bg-white/10 px-5 py-2 text-sm font-bold hover:bg-white/20"
+            >
+              ⏸ 一時停止 (P)
+            </button>
+            <button
+              type="button"
+              onClick={restartMidGame}
+              aria-label="最初からやり直す"
+              title="進行中のゲームをやめて最初から (放棄として1敗になります)"
+              className="rounded-full bg-white/10 px-5 py-2 text-sm font-bold hover:bg-white/20"
+            >
+              ↺ 最初から
+            </button>
+          </>
         ) : phase === "paused" ? (
-          <button
-            type="button"
-            onClick={togglePause}
-            className="rounded-full bg-emerald-500 px-5 py-2 text-sm font-black text-white hover:bg-emerald-400"
-          >
-            ▶ つづける (P)
-          </button>
+          <>
+            <button
+              type="button"
+              onClick={togglePause}
+              className="rounded-full bg-emerald-500 px-5 py-2 text-sm font-black text-white hover:bg-emerald-400"
+            >
+              ▶ つづける (P)
+            </button>
+            <button
+              type="button"
+              onClick={restartMidGame}
+              aria-label="最初からやり直す"
+              title="進行中のゲームをやめて最初から (放棄として1敗になります)"
+              className="rounded-full bg-white/10 px-5 py-2 text-sm font-bold hover:bg-white/20"
+            >
+              ↺ 最初から
+            </button>
+          </>
         ) : (
           <button
             type="button"

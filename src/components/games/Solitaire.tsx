@@ -263,6 +263,14 @@ export default function Solitaire() {
   const [moves, setMoves] = useState(0);
   const [redealsLeft, setRedealsLeft] = useState<number | null>(null); // 1 枚引きは無制限 (null)
   const [drawCount, setDrawCount] = useState<DrawCount>(1);
+  // 引き枚数切替の 2 段階確認 (#52)。1 回目は確認状態にするだけ。
+  const [confirmDraw, setConfirmDraw] = useState<DrawCount | null>(null);
+  const confirmDrawTimerRef = useRef<number | null>(null);
+  useEffect(() => {
+    return () => {
+      if (confirmDrawTimerRef.current != null) window.clearTimeout(confirmDrawTimerRef.current);
+    };
+  }, []);
   const [phase, setPhase] = useState<Phase>("playing");
   const [seconds, setSeconds] = useState(0);
   const [started, setStarted] = useState(false);
@@ -408,6 +416,27 @@ export default function Solitaire() {
 
   const pushHistory = () => {
     setHistory((h) => [...h.slice(-199), { game: cloneGame(game), score, moves, redealsLeft }]);
+  };
+
+  /** 引き枚数の切替 (2 段階確認付き。2048 の requestNewGame と同じ流儀)。
+   * 引き枚数の切替は設定変更であって「やめる」操作ではないので、1 回の
+   * タップでいきなり敗北として数えるのはやめる。進行中のゲームがある
+   * とき、1 回目は確認状態にするだけで切り替えない。確認後に切り替えた
+   * 場合は、従来どおり進行中のゲームの放棄として newGame が "lose" を
+   * 報告する (「途中でやめると 1 敗」のルールは維持)。未開始なら
+   * 確認なしで切り替わる。 */
+  const requestDrawChange = (draw: DrawCount) => {
+    if (draw === drawCount) return;
+    if (started && phase === "playing" && confirmDraw !== draw) {
+      setConfirmDraw(draw);
+      if (confirmDrawTimerRef.current != null) window.clearTimeout(confirmDrawTimerRef.current);
+      confirmDrawTimerRef.current = window.setTimeout(() => setConfirmDraw(null), 3000);
+      return;
+    }
+    if (confirmDrawTimerRef.current != null) window.clearTimeout(confirmDrawTimerRef.current);
+    confirmDrawTimerRef.current = null;
+    setConfirmDraw(null);
+    newGame(draw);
   };
 
   const newGame = (draw: DrawCount) => {
@@ -1129,23 +1158,31 @@ export default function Solitaire() {
         <span className="ml-auto flex items-center gap-1">
           <button
             type="button"
-            onClick={() => drawCount !== 1 && newGame(1)}
+            onClick={() => requestDrawChange(1)}
             className={`rounded-lg px-2.5 py-1 text-xs font-bold ${
-              drawCount === 1 ? "bg-white text-emerald-900" : "bg-white/10 hover:bg-white/20"
+              confirmDraw === 1
+                ? "bg-amber-300 text-amber-950"
+                : drawCount === 1
+                  ? "bg-white text-emerald-900"
+                  : "bg-white/10 hover:bg-white/20"
             }`}
           >
-            イージー
-            <span className="ml-1 text-[10px] font-normal opacity-70">1枚引き</span>
+            {confirmDraw === 1 ? "切り替える？" : "イージー"}
+            <span className="ml-1 text-[10px] font-normal opacity-70">{confirmDraw === 1 ? "1敗になります" : "1枚引き"}</span>
           </button>
           <button
             type="button"
-            onClick={() => drawCount !== 3 && newGame(3)}
+            onClick={() => requestDrawChange(3)}
             className={`rounded-lg px-2.5 py-1 text-xs font-bold ${
-              drawCount === 3 ? "bg-white text-emerald-900" : "bg-white/10 hover:bg-white/20"
+              confirmDraw === 3
+                ? "bg-amber-300 text-amber-950"
+                : drawCount === 3
+                  ? "bg-white text-emerald-900"
+                  : "bg-white/10 hover:bg-white/20"
             }`}
           >
-            ハード
-            <span className="ml-1 text-[10px] font-normal opacity-70">3枚引き</span>
+            {confirmDraw === 3 ? "切り替える？" : "ハード"}
+            <span className="ml-1 text-[10px] font-normal opacity-70">{confirmDraw === 3 ? "1敗になります" : "3枚引き"}</span>
           </button>
         </span>
       </div>
@@ -1153,7 +1190,8 @@ export default function Solitaire() {
         スコア: 山札→場 +5 / 山札→組札 +10 / 場→組札 +10 / めくる +5 / 組札→場
         −15 / 配り直し −100 (イージー)・−20 (ハード)。ハードは配り直し 2 回まで
         (イージーは無制限)。引き方を切り替えると新しいゲームになります。
-        途中でやめると 1 敗として戦績に数えます。
+        途中でやめると 1 敗として戦績に数えます。進行中のゲームがあるときは、
+        切り替えボタンをもう一度押して確認してください (3 秒で解除)。
       </p>
       <p className="mt-1 min-h-[16px] text-xs text-amber-200">{notice}</p>
 

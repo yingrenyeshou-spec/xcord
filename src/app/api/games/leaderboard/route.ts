@@ -6,7 +6,7 @@ import { GAME_KEYS, difficultyReason, isMinesweeperDifficulty, type GameKey, typ
 import { isRateLimited } from "@/lib/rateLimit";
 
 // 全体ランキング。GET /api/games/leaderboard?game=<key>&period=week|all&difficulty=easy|normal|hard|all
-// - 対戦ゲーム (三目並べ・四目並べ・リバーシ・スマッシュ対戦・卓球): 勝利数順。
+// - 対戦ゲーム (三目並べ・四目並べ・リバーシ・スマッシュ対戦・卓球・リズム対戦): 勝利数順。
 //   同数の場合は勝率、さらにプレイ数で並べる。3 戦未満の人は載せない。
 // - ソロゲーム (2048・マインスイーパー・神経衰弱・クリッカー・ソリティア): ベストスコア順
 //   (score の最大値。タイム系は負の秒数で保存されているので最大値 = 最速)。
@@ -23,7 +23,7 @@ import { isRateLimited } from "@/lib/rateLimit";
 // - rival: 自分がトップ 20 圏外のときだけ、自分の 1 つ上の順位の Entry。
 // - ?friends=1: フレンドだけのランキング (Friendship 両方向 + 自分)。
 
-const VERSUS_GAMES: GameKey[] = ["tictactoe", "connectfour", "reversi", "fighter", "tabletennis"];
+const VERSUS_GAMES: GameKey[] = ["tictactoe", "connectfour", "reversi", "fighter", "tabletennis", "rhythm-versus"];
 const SOLO_GAMES: GameKey[] = ["game2048", "minesweeper", "memory", "clicker"];
 const MIN_GAMES_FOR_VERSUS = 3;
 const TOP_N = 20;
@@ -134,7 +134,11 @@ function rowsFromAgg(agg: Map<string, Agg>, versus: boolean): Row[] {
     rows.sort((a, b) => b.wins - a.wins || b.winRate - a.winRate || b.played - a.played);
   } else {
     rows = rows.filter((r) => r.bestScore !== null);
-    rows.sort((a, b) => (b.bestScore ?? 0) - (a.bestScore ?? 0) || b.played - a.played);
+    // #21 (2026-11-27): ソロのタイブレークは played 降順をやめ勝利数順にする。
+    // played は敗北でも増えるため、同点のライバルが遊ぶだけで抜いてしまい
+    // 偽の「抜かれた」通知を量産していた。勝利数も同じなら userId 順で固定し、
+    // プレイ回数では順位が動かないようにする。
+    rows.sort((a, b) => (b.bestScore ?? 0) - (a.bestScore ?? 0) || b.wins - a.wins || (a.userId < b.userId ? -1 : a.userId > b.userId ? 1 : 0));
   }
   return rows;
 }

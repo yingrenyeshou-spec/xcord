@@ -243,6 +243,7 @@ import {
 } from "@/lib/fortniteSettings";
 import FortniteSettingsPanel from "./FortniteSettings";
 import { applyMatchResult, type MatchRewards } from "@/lib/fortniteProgress";
+import { reportGameResult } from "@/lib/gameStats";
 import {
   COMPETE_EVENTS,
   recordMatchToLiveCompeteEvents,
@@ -595,6 +596,8 @@ interface HudSnap {
   spreadNow: number;
   /** スコープ付き武器で ADS 中か（0702 #5。スコープ枠オーバーレイ表示用）。 */
   scopedAiming: boolean;
+  /** ADS 中か（エンジン状態。クロスヘア用。0702 #1：空中は ADS にならない）。 */
+  aiming: boolean;
   /** ビクトリークラウンを所持しているか（2102 #1。HUD 表示用）。 */
   hasCrown: boolean;
   /** 近く（6m 以内）に落ちているビクトリークラウンがあるか（2102 #1）。 */
@@ -697,6 +700,7 @@ function emptySnap(): HudSnap {
     heals: {},
     spreadNow: 0,
     scopedAiming: false,
+    aiming: false,
     hasCrown: false,
     nearCrown: false,
     heightLimited: false,
@@ -2963,6 +2967,13 @@ export default function FortniteGame() {
       if (!resultSavedRef.current) {
         resultSavedRef.current = true;
         try {
+          // #3 (2026-11-27): Fortnite の勝敗をハブ戦績・ランキング・実績・
+          // デイリーに報告する。resultSavedRef ガードの内側なので1試合1回だけ。
+          reportGameResult("fortnite", won ? "win" : "lose");
+        } catch {
+          /* 報告の失敗は結果画面を妨げない */
+        }
+        try {
           // 通算戦績の保存はエンジン側（handleDeath / 勝利判定）が行う。
           // ここで saveMatchResult も呼ぶと1試合で2回保存され
           // matches/wins/kills が2倍に計上される（2026-11-24 修正）。
@@ -4900,7 +4911,8 @@ export default function FortniteGame() {
 
       // ADS中は FOV を狭める（見回り項目 (1)：BASE_FOV 70 → ADS_FOV 55 へ補間）。
       // スコープ付き武器の ADS 中はさらに SCOPE_FOV 20 まで狭める（0702 #5）。
-      const targetFov = fovForWeapon(currentWeaponDef(state), aimingRef.current);
+      // 0702 #1：エンジン状態を使う（空中は ADS にならないため aimingRef ではダメ）。
+      const targetFov = fovForWeapon(currentWeaponDef(state), state.player.aiming === true);
       if (Math.abs(ctx.camera.fov - targetFov) > 0.05) {
         ctx.camera.fov += (targetFov - ctx.camera.fov) * Math.min(1, dt * 12);
         ctx.camera.updateProjectionMatrix();
@@ -5119,7 +5131,8 @@ export default function FortniteGame() {
           ammo: { ...state.player.ammo },
           heals: { ...state.player.heals },
           spreadNow: state.player.spreadNow ?? 0,
-          scopedAiming: aimingRef.current && isScopedWeapon(currentWeaponDef(state)),
+          aiming: state.player.aiming === true,
+          scopedAiming: state.player.aiming === true && isScopedWeapon(currentWeaponDef(state)),
           hasCrown: state.player.hasCrown === true,
           nearCrown: state.crownDrops.some(
             (c) => Math.hypot(c.pos.x - state.player.pos.x, c.pos.z - state.player.pos.z) <= 6,
@@ -5294,9 +5307,10 @@ export default function FortniteGame() {
     // 危険マーカー（2102 #4。本家の「Mark Danger When Targeting」）：
     // 設定オン（既定オン）かつ ADS 中に置いたマーカーは位置マーカーではなく
     // 危険マーカー（赤）になる。タッチ照準・ゲームパッド LT の照準も含む。
+    // 0702 #1：エンジン状態を使う（空中は ADS にならない）。
     const danger =
       settingsRef.current.markDangerWhenTargeting &&
-      (aimingRef.current || padAimingRef.current);
+      (p.aiming === true);
     const m = {
       x: origin.x + dir.x * t,
       y: origin.y + dir.y * t,
@@ -5580,7 +5594,9 @@ export default function FortniteGame() {
       const plNow = stateRef.current?.player;
       const { yawDelta, pitchDelta } = mouseLookDelta(
         s,
-        aimingRef.current,
+        // 0702 #1：エンジン状態を使う（空中は ADS にならないため
+        // aimingRef ではスコープ感度が空中でも掛かってしまう）。
+        plNow?.aiming === true,
         scopedNow,
         dx,
         dy,
@@ -6140,7 +6156,8 @@ export default function FortniteGame() {
     const scopedNow = isScopedWeapon(currentWeaponDef(stateRef.current));
     const { yawDelta, pitchDelta } = touchLookDelta(
       s,
-      aimingRef.current || padAimingRef.current,
+      // 0702 #1：エンジン状態を使う（空中は ADS にならない）。
+      stateRef.current?.player.aiming === true,
       scopedNow,
       dx,
       dy,
@@ -6538,7 +6555,7 @@ export default function FortniteGame() {
               ADS中はドット＋小さい十字に切り替える）。 */}
           {!hud.buildMode && !hud.scopedAiming &&
             (() => {
-              const aiming = aimingRef.current;
+              const aiming = hud.aiming;
               const gap = aiming ? 2 : crosshairGapPx(hud.spreadNow ?? 0);
               const size = Math.round(gap * 2 + 14);
               const c = size / 2;

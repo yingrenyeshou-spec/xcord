@@ -129,6 +129,12 @@ export default function Memory({ resumeFromSave = false }: { resumeFromSave?: bo
   const [overlayHidden, setOverlayHidden] = useState(false);
   const [cardBack, setCardBack] = useState<CardBack>(loadCardBack);
   const startedAt = useRef<number | null>(null);
+  // reset() は useCallback([]) のため state を直接読むと古くなる。
+  // 開始済み・クリア済みの判定は ref 経由で行う (#51)。
+  const startedRef = useRef(started);
+  startedRef.current = started;
+  const doneRef = useRef(done);
+  doneRef.current = done;
   const lock = useRef(false);
   const timeouts = useRef<ReturnType<typeof setTimeout>[]>([]);
 
@@ -161,6 +167,33 @@ export default function Memory({ resumeFromSave = false }: { resumeFromSave?: bo
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // 全カード揃い・done === false のセーブは、最終ペア直後の 350ms 窓
+  // (勝利判定の setTimeout の前) に保存されたもの (#53)。flip は揃い済み
+  // カードを早期 return するため、このままでは入力で二度と done にならず
+  // ソフトロックする。破棄するのではなく、勝ち取ったクリアとして
+  // マウント時に自動完了させ、勝利を 1 回だけ報告する。
+  const autoCompletedRef = useRef(false);
+  useEffect(() => {
+    if (!saved || autoCompletedRef.current) return;
+    if (!saved.deck.every((c) => c.matched)) return;
+    autoCompletedRef.current = true;
+    const final = saved.seconds;
+    const r = loadStats().records;
+    const bt = r[`memory:${difficulty}:time`];
+    const bm = r[`memory:${difficulty}:moves`];
+    setSeconds(final);
+    setDone(true);
+    setNewRecord({
+      time: typeof bt !== "number" || final < bt,
+      moves: typeof bm !== "number" || saved.moves < bm,
+    });
+    reportGameResult("memory", "win", {
+      record: { key: `memory:${difficulty}:time`, value: Math.max(1, final), lowerIsBetter: true },
+      extraRecords: [{ key: `memory:${difficulty}:moves`, value: saved.moves, lowerIsBetter: true }],
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   // 途中再開の自動保存: 始まっていて未クリアのときだけ山札・手数・経過秒数を残す。
   const snapRef = useRef({ difficulty, deck, moves, seconds, started, done });
   snapRef.current = { difficulty, deck, moves, seconds, started, done };
@@ -177,6 +210,14 @@ export default function Memory({ resumeFromSave = false }: { resumeFromSave?: bo
   }, [done]);
 
   const reset = useCallback((d: Difficulty) => {
+    // 開始済み・未クリアのゲームをやめる場合は敗北として記録する (#51)。
+    // ソリティア (Solitaire.tsx:416) と同じ扱いで、ハブの勝率が恒久的に
+    // 100% になるのを防ぐ。未開始 (1 枚もめくっていない) やクリア済みは
+    // 数えない。難易度切替もこの reset 経由のため、未開始での切替は
+    // 報告されない。
+    if (startedRef.current && !doneRef.current) {
+      reportGameResult("memory", "lose");
+    }
     // 新しい山札を始めたら途中保存は破棄する (古い山札に戻らないように)。
     clearResume("memory");
     clearTimeouts();

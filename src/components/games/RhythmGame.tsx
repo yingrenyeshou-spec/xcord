@@ -61,10 +61,12 @@ import {
 import {
   RHYTHM_LATENCY_MAX,
   RHYTHM_LATENCY_MIN,
+  clampLatencyOffset,
   computeCalibrationOffset,
   detectBluetoothOutput,
   loadLatencyOffset,
   matchCalibrationTap,
+  median,
   saveLatencyOffset,
   type BluetoothDetectResult,
 } from "@/lib/rhythmLatency";
@@ -398,6 +400,10 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
   /** 較正で出した推奨値 (Bluetooth 用。null = 推奨なし)。
    * ユーザーが「この値で適用する」を押すまで判定調整は変わらない。 */
   const [calPending, setCalPending] = useState<number | null>(null);
+  /** プレイ記録から出した判定調整の推奨値 (Team G 2026-11-27)。
+   * finish() でタップずれの中央値から決め、結果画面でワンタップ適用
+   * できる。null = 推奨なし (ずれが小さい・タップが少ない・既に合っている)。 */
+  const [tapAdvice, setTapAdvice] = useState<{ medianDeltaMs: number; recommendedOffsetMs: number } | null>(null);
   /** Bluetooth 出力の確認結果。 */
   const [btState, setBtState] = useState<"idle" | "checking" | "done" | "error">("idle");
   const [btResult, setBtResult] = useState<BluetoothDetectResult | null>(null);
@@ -487,6 +493,25 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
    * ポーズ中はリードインタイマーを止め、再開時に残りを続けるためのもの。
    * null = リードイン中にポーズしていない (リードイン後・未開始)。 */
   const leadInElapsedRef = useRef<number | null>(null);
+  /** 判定クロックの補間用アンカー (Team G 2026-11-27)。
+   * audio.currentTime はブラウザ依存で粗い間隔 (15〜250ms) でしか更新
+   * されないため、そのまま読むと判定が系統的に早めにずれる (読み値が
+   * 真値より最大で更新間隔だけ遅れる)。読み値が変わるたびに
+   * performance.now() で再アンカーし、変わらない間は壁時計で進める
+   * ことで階段状の更新を滑らかにする。誤差は rAF の1フレーム分
+   * (約16ms・PERFECT窓 ±40ms の内側) までに抑えられる。
+   * ポーズ中・再生開始前は補間しない (凍結が正しい挙動のため)。 */
+  const clockRawMsRef = useRef<number | null>(null);
+  const clockPerfMsRef = useRef(0);
+  const clockInterpReadyRef = useRef(false);
+  /** プレイ中のタップずれ (tapClock - noteTime) の記録 (Team G 2026-11-27)。
+   * nowMs() は judgeOffset と出力遅延を既に含むため、記録されるずれは
+   * 「真の遅れ + judgeOffset」になる。中央値が系統的にずれていれば、
+   * 結果画面で判定調整の推奨値をワンタップで適用できるようにする
+   * (Bluetooth のコーデック遅延は outputLatency に含まれず、
+   * 自動検出もラベル・閾値の都合で届かないため、実プレイからの測定が
+   * 最も確実な補正経路になる)。上限 300 件で古いものから捨てる。 */
+  const tapDeltasRef = useRef<number[]>([]);
   const chartRef = useRef<RhythmChart | null>(null);
   const songRef = useRef<RhythmSong | null>(null);
   const noteStateRef = useRef<{ head: boolean; tail: boolean }[]>([]);
@@ -659,7 +684,30 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
       musicSourceRef.current && hitCtxRef.current
         ? (hitCtxRef.current.outputLatency ?? hitCtxRef.current.baseLatency ?? 0) * 1000
         : 0;
-    return audio.currentTime * 1000 - (s.offsetMs ?? 0) + judgeOffsetRef.current - latencyMs;
+    // audio.currentTime の読み値を performance.now() で補間する (Team G)。
+    // 読み値が変わらない間も壁時計で進めるため、判定クロックは階段状に
+    // ならず、タップの判定誤差は rAF 1フレーム分までに収まる。
+    const rawMs = audio.currentTime * 1000;
+    let audioMs: number;
+    if (audio.paused) {
+      // ポーズ中は時刻を凍結する。補間すると壁時計分だけ進んでしまう。
+      // 再開時は次の読み値の変化で再アンカーする。
+      clockInterpReadyRef.current = false;
+      audioMs = rawMs;
+    } else if (clockRawMsRef.current === null || rawMs !== clockRawMsRef.current) {
+      // 読み値が変わったときだけ再アンカーする。再生開始直後 (raw が
+      // 0 のまま) は補間せず凍結したままにする (audio.play() の非同期
+      // 開始待ちの間、壁時計で進めると時刻が先走るため)。
+      clockRawMsRef.current = rawMs;
+      clockPerfMsRef.current = performance.now();
+      clockInterpReadyRef.current = rawMs > 0;
+      audioMs = rawMs;
+    } else if (clockInterpReadyRef.current) {
+      audioMs = rawMs + (performance.now() - clockPerfMsRef.current);
+    } else {
+      audioMs = rawMs;
+    }
+    return audioMs - (s.offsetMs ?? 0) + judgeOffsetRef.current - latencyMs;
   }, []);
 
   /** 保持中のホールドの尾を判定して離す (キー離し・ポーズ時共通)。
@@ -742,6 +790,23 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
     const best = loadRhythmBest(s.id, chart.difficulty);
     const isNewBestCombo = saveRhythmBestCombo(s.id, chart.difficulty, maxComboRef.current);
     const bestCombo = loadRhythmBestCombo(s.id, chart.difficulty);
+    // プレイ記録から判定調整の推奨値を出す (Team G 2026-11-27)。
+    // delta = 真の遅れ + judgeOffset のため、推奨値 = judgeOffset - 中央値。
+    // 対戦モードでは相手と条件の違う判定調整の提案を出さない (ソロのみ)。
+    // タップ 10 回未満・中央値の絶対値 50ms 未満 (PERFECT窓の外に出ない)・
+    // 推奨値と現行値の差 20ms 未満のときは出さない (ノイズ・無意味な提案を防ぐ)。
+    if (!versusRef.current) {
+      const deltas = tapDeltasRef.current;
+      if (deltas.length >= 10) {
+        const med = median(deltas);
+        if (med !== null && Math.abs(med) >= 50) {
+          const recommended = clampLatencyOffset(Math.round(judgeOffsetRef.current - med));
+          if (Math.abs(recommended - judgeOffsetRef.current) >= 20) {
+            setTapAdvice({ medianDeltaMs: Math.round(med), recommendedOffsetMs: recommended });
+          }
+        }
+      }
+    }
     // 対戦モードではソロの戦績として記録しない (親が rhythm-versus
     // として勝敗を記録する)。ソロのときだけ従来通り記録する。
     const v = versusRef.current;
@@ -1026,6 +1091,12 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
     comboBannerShownRef.current = false;
     setLoadError(null);
     setResult(null);
+    // 判定クロックの補間アンカーとタップずれ記録をリセットする (Team G)。
+    // 新しい音源・新しいプレイの測定を古い値と混ぜない。
+    clockRawMsRef.current = null;
+    clockInterpReadyRef.current = false;
+    tapDeltasRef.current = [];
+    setTapAdvice(null);
     setPhase("loading");
     const url = await loadRhythmAudio(s);
     if (!url) {
@@ -1365,6 +1436,12 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
       if (bestIdx < 0) return;
       const note = chart.notes[bestIdx];
       const judge = judgeDelta(t - note.time);
+      // タップずれを記録する (Team G)。ホールドの頭もタップと同じく記録する。
+      // 尾の判定 (releaseHold) は離すタイミングの癖が混ざるため記録しない。
+      tapDeltasRef.current.push(t - note.time);
+      if (tapDeltasRef.current.length > 300) {
+        tapDeltasRef.current.splice(0, tapDeltasRef.current.length - 300);
+      }
       noteStateRef.current[bestIdx].head = true;
       if (note.type === "hold") activeHoldRef.current[lane] = bestIdx;
       applyJudge(judge);
@@ -2664,6 +2741,39 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
           >
             <Bluetooth size={14} /> 遅延を調整する
           </button>
+          {tapAdvice !== null && (
+            <div className="mt-3 rounded-xl border border-fuchsia-400/40 bg-fuchsia-500/10 px-3 py-2">
+              <p className="text-sm font-bold">
+                このプレイのタップは平均{" "}
+                {tapAdvice.medianDeltaMs > 0 ? `+${tapAdvice.medianDeltaMs}` : tapAdvice.medianDeltaMs}ms
+                {tapAdvice.medianDeltaMs > 0 ? "遅れ" : "早まっ"}ていました。判定調整を{" "}
+                <span className="text-fuchsia-300">
+                  {tapAdvice.recommendedOffsetMs > 0 ? `+${tapAdvice.recommendedOffsetMs}` : tapAdvice.recommendedOffsetMs}ms
+                </span>
+                に合わせますか？
+              </p>
+              <div className="mt-2 flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setJudgeOffset(tapAdvice.recommendedOffsetMs);
+                    saveLatencyOffset(tapAdvice.recommendedOffsetMs);
+                    setTapAdvice(null);
+                  }}
+                  className="rounded-full bg-fuchsia-500 px-3 py-1.5 text-sm font-black text-white hover:bg-fuchsia-400"
+                >
+                  この値で適用する
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTapAdvice(null)}
+                  className="rounded-full border border-app px-3 py-1.5 text-sm font-bold hover:bg-white/10"
+                >
+                  やめる
+                </button>
+              </div>
+            </div>
+          )}
         </div>
         <MyRhythmRank />
         <div className="flex gap-2">
@@ -2688,7 +2798,20 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
 
   // ---- プレイ中 / ポーズ ----
   return (
-    <div ref={rootRef} className="relative mx-auto max-w-[520px]">
+    <div
+      ref={rootRef}
+      className={`relative w-full ${isFullscreen ? "flex min-h-full flex-col items-center overflow-y-auto bg-[#05050d] px-2 py-2" : "mx-auto max-w-[520px]"}`}
+    >
+      {/* フル画面でも 520px 幅のカラムに収める (Team G 2026-11-27)。
+          :fullscreen の UA 既定 (max-width:none!important / width:100%!important)
+          が root の max-w-[520px] を無効化し、500x560 のキャンバスが画面幅まで
+          引き伸ばされてぼやける + 判定ラインが画面外に出るのを防ぐ。
+          max-w は内側ラッパーに移し、短い画面では高さに合わせて幅を絞る
+          (0.893 = 500/560)。判定・タイミングはレイアウトに依存しないため変わらない。 */}
+      <div
+        className="w-full max-w-[520px]"
+        style={isFullscreen ? { maxWidth: "min(520px, calc((100dvh - 170px) * 0.893))" } : undefined}
+      >
       <div className="mb-2 flex items-center gap-2">
         <div className="min-w-0 flex-1">
           <div className="truncate text-sm font-black">{song?.title ?? ""}</div>
@@ -2862,6 +2985,7 @@ export default function RhythmGame({ versus, initialSongId }: { versus?: RhythmV
       <div className="mt-2 flex items-center justify-center gap-1 text-sm text-muted">
         <Trophy size={12} />
         ベスト {loadRhythmBest(songId, difficulty).toLocaleString()}
+      </div>
       </div>
     </div>
   );

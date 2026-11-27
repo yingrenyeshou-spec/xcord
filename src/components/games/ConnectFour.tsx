@@ -168,7 +168,15 @@ export default function ConnectFour() {
     };
   }, [mode, turn, gameOver, board, level]);
 
+  /** 開始済み・未完了の CPU 戦をやめるときは敗北として記録する (負け逃げ防止。ソリティアのギブアップと同じ)。 */
+  const reportAbandon = () => {
+    if (mode === "cpu" && !gameOver && board.some((v) => v !== EMPTY)) {
+      reportGameResult("connectfour", "lose", { cpuHard: level === "hard" });
+    }
+  };
+
   const restart = () => {
+    reportAbandon();
     if (cpuTimer.current) clearTimeout(cpuTimer.current);
     scoredRef.current = false;
     setBoard(emptyBoard());
@@ -179,6 +187,7 @@ export default function ConnectFour() {
   };
 
   const changeLevel = (l: CpuLevel) => {
+    reportAbandon();
     if (cpuTimer.current) clearTimeout(cpuTimer.current);
     scoredRef.current = false;
     setLevel(l);
@@ -191,6 +200,7 @@ export default function ConnectFour() {
 
   const switchMode = (m: Mode) => {
     if (m === mode) return;
+    reportAbandon();
     if (cpuTimer.current) clearTimeout(cpuTimer.current);
     scoredRef.current = false;
     setMode(m);
