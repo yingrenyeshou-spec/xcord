@@ -43,12 +43,14 @@ export default function ExplorePage() {
   const [aiError, setAiError] = useState("");
   const [aiQueried, setAiQueried] = useState(false);
   const { data: users, error: usersError, mutate: mutateUsers } = useSWR(
-    debouncedQ && !aiMode ? `/api/users/search?q=${encodeURIComponent(debouncedQ)}` : null,
+    // 2026-11-28 日次 #12: 空白だけの検索は SWR キーを null にする。
+    // 従来は " " が truthy で検索が走り、「見つかりませんでした」が出た。
+    debouncedQ.trim() && !aiMode ? `/api/users/search?q=${encodeURIComponent(debouncedQ)}` : null,
     fetcher,
     { shouldRetryOnError: false }
   );
   const { data: searchPosts, error: searchPostsError, mutate: mutateSearchPosts } = useSWR(
-    debouncedQ && !aiMode ? `/api/posts?scope=search&q=${encodeURIComponent(debouncedQ)}` : null,
+    debouncedQ.trim() && !aiMode ? `/api/posts?scope=search&q=${encodeURIComponent(debouncedQ)}` : null,
     fetcher,
     { shouldRetryOnError: false }
   );
@@ -71,7 +73,7 @@ export default function ExplorePage() {
   }, [searchPosts]);
 
   const loadMoreSearch = async () => {
-    if (!debouncedQ || loadingMoreSearch || !hasMoreSearch) return;
+    if (!debouncedQ.trim() || loadingMoreSearch || !hasMoreSearch) return;
     const all = [...searchItems, ...extraSearchPosts];
     const last = all[all.length - 1];
     if (!last?.createdAt) return;
@@ -158,21 +160,37 @@ export default function ExplorePage() {
         const data = await res.json().catch(() => ({}));
         alert(data.error || "保存に失敗しました");
       }
+    } catch {
+      // 2026-11-28 0741 #12: 従来は try/finally のみで、通信失敗時に
+      // 未処理 reject になっていた。
+      alert("保存に失敗しました");
     } finally {
       setSaveSearchBusy(false);
     }
   };
   const deleteSaved = async (id: string) => {
-    const res = await fetch(`/api/me/saved-searches/${id}`, { method: "DELETE" });
-    if (res.ok) mutateSaved();
-    else {
-      const data = await res.json().catch(() => ({}));
-      alert(data.error || "削除に失敗しました");
+    // 2026-11-28 0741 #12: busy ガードを付ける (従来は連打で
+    // DELETE が二重送信されていた)。
+    if (deleteSavedBusy) return;
+    setDeleteSavedBusy(id);
+    try {
+      const res = await fetch(`/api/me/saved-searches/${id}`, { method: "DELETE" });
+      if (res.ok) mutateSaved();
+      else {
+        const data = await res.json().catch(() => ({}));
+        alert(data.error || "削除に失敗しました");
+      }
+    } catch {
+      // 従来は try/catch が無く、通信失敗時に未処理 reject になっていた。
+      alert("削除に失敗しました");
+    } finally {
+      setDeleteSavedBusy(null);
     }
   };
 
   const [followBusy, setFollowBusy] = useState<string | null>(null);
   const [saveSearchBusy, setSaveSearchBusy] = useState(false);
+  const [deleteSavedBusy, setDeleteSavedBusy] = useState<string | null>(null);
   const follow = async (username: string) => {
     if (followBusy) return;
     setFollowBusy(username);
@@ -183,6 +201,10 @@ export default function ExplorePage() {
         const data = await res.json().catch(() => ({}));
         if (data.error) alert(data.error);
       }
+    } catch {
+      // 2026-11-28 日次 #10: 通信失敗時に無言だった。saveSearch と同じく
+      // alert で知らせる（try/finally だけだと未処理 reject になる）。
+      alert("フォローに失敗しました");
     } finally {
       setFollowBusy(null);
     }
@@ -278,7 +300,7 @@ export default function ExplorePage() {
         </div>
       )}
 
-      {!aiMode && q && debouncedQ && usersError && (
+      {!aiMode && q.trim() && debouncedQ.trim() && usersError && (
         <div className="card modal-panel">
           <div className="font-bold mb-2">ユーザー</div>
           <div className="text-sm text-red-400">
@@ -286,7 +308,7 @@ export default function ExplorePage() {
           </div>
         </div>
       )}
-      {!aiMode && q && debouncedQ && users && (
+      {!aiMode && q.trim() && debouncedQ.trim() && users && (
         <div className="card modal-panel">
           <div className="font-bold mb-2">ユーザー</div>
           {users.length === 0 ? (
@@ -308,7 +330,7 @@ export default function ExplorePage() {
         </div>
       )}
 
-      {!aiMode && q && debouncedQ && (
+      {!aiMode && q.trim() && debouncedQ.trim() && (
         <div>
           <div className="font-bold mb-2">ツイート</div>
           {searchPostsError && (
@@ -345,7 +367,7 @@ export default function ExplorePage() {
         </div>
       )}
 
-      {!q && savedSearches.length > 0 && (
+      {!q.trim() && savedSearches.length > 0 && (
         <div className="card modal-panel">
           <div className="font-bold mb-2 flex items-center gap-1.5">
             <BookmarkPlus size={16} className="text-accent" /> 保存した検索
@@ -354,14 +376,14 @@ export default function ExplorePage() {
             {savedSearches.map((sv: any) => (
               <span key={sv.id} className="inline-flex items-center gap-1 bg-tertiary rounded-full pl-3 pr-1 py-1 text-sm">
                 <button onClick={() => setQ(sv.query)} className="hover:underline">{sv.query}</button>
-                <button onClick={() => deleteSaved(sv.id)} className="text-muted hover:text-primary p-0.5" title="保存を削除" aria-label="保存を削除"><X size={13} /></button>
+                <button onClick={() => deleteSaved(sv.id)} disabled={deleteSavedBusy === sv.id} className="text-muted hover:text-primary p-0.5 disabled:opacity-50" title="保存を削除" aria-label="保存を削除"><X size={13} /></button>
               </span>
             ))}
           </div>
         </div>
       )}
 
-      {!q && trending.length > 0 && (
+      {!q.trim() && trending.length > 0 && (
         <div className="card modal-panel">
           <div className="font-bold mb-2 flex items-center gap-1.5">
             <TrendingUp size={16} className="text-accent" /> トレンド
@@ -388,7 +410,7 @@ export default function ExplorePage() {
         </div>
       )}
 
-      {!q && suggested && suggested.length > 0 && (
+      {!q.trim() && suggested && suggested.length > 0 && (
         <div className="card modal-panel">
           <div className="font-bold mb-2">おすすめユーザー</div>
           <div className="space-y-1">
@@ -411,7 +433,7 @@ export default function ExplorePage() {
         </div>
       )}
 
-      {!q && (
+      {!q.trim() && (
         <div>
           <div className="font-bold mb-2">最新の投稿</div>
           {postsError && (

@@ -32,7 +32,8 @@ export async function GET(request: Request, context: { params: Promise<{ usernam
   const cursorParam = url.searchParams.get("cursor");
   const cursorIdParam = url.searchParams.get("cursorId") || "";
   // 2026-11-26 日次 Team C #22: サーバー側検索 (?q=)。ユーザー名・表示名で部分一致。
-  const q = (url.searchParams.get("q") || "").trim().slice(0, 50);
+  // 2026-11-28 0741 #11: 先頭の @ は除去して検索する。
+  const q = (url.searchParams.get("q") || "").trim().replace(/^@/, "").slice(0, 50);
   const cursorDate = cursorParam && !Number.isNaN(Date.parse(cursorParam)) ? new Date(cursorParam) : null;
   const cursorWhere = cursorDate
     ? {

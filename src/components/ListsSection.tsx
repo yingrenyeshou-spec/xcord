@@ -18,9 +18,13 @@ export default function ListsSection({ hideForm = false }: { hideForm?: boolean 
   const { data: lists, error: listsError, mutate } = useSWR("/api/lists", fetcher);
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
+  // 2026-11-28 日次 #17: /lists と同じ公開チェック（サーバー既定は非公開）。
+  const [isPublic, setIsPublic] = useState(false);
   const [showForm, setShowForm] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // 2026-11-28 日次 #21: 削除中の二重送信ガード。
+  const [deletingId, setDeletingId] = useState<string | null>(null);
 
   const createList = async () => {
     const trimmed = name.trim();
@@ -30,7 +34,7 @@ export default function ListsSection({ hideForm = false }: { hideForm?: boolean 
     const res = await fetch("/api/lists", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name: trimmed, description: description.trim() || null }),
+      body: JSON.stringify({ name: trimmed, description: description.trim() || null, isPublic }),
     });
     const data = await res.json().catch(() => ({}));
     setBusy(false);
@@ -40,18 +44,27 @@ export default function ListsSection({ hideForm = false }: { hideForm?: boolean 
     }
     setName("");
     setDescription("");
+    setIsPublic(false);
     setShowForm(false);
     await mutate();
   };
 
   const deleteList = async (id: string, listName: string) => {
+    // 2026-11-28 日次 #21: 削除中の二重送信を防ぐ。従来は 2 回目の
+    // DELETE が 404 になり「リストが見つかりません」と出ていた。
+    if (deletingId) return;
     if (!confirm(`リスト「${listName}」を削除しますか?`)) return;
-    const res = await fetch(`/api/lists/${id}`, { method: "DELETE" });
-    const data = await res.json().catch(() => ({}));
-    if (res.ok) await mutate();
-    // B6 (2026-11-18 23:41): 失敗時に無言だった。createList と同じく
-    // setError で表示する。
-    else setError(data.error || "削除に失敗しました");
+    setDeletingId(id);
+    try {
+      const res = await fetch(`/api/lists/${id}`, { method: "DELETE" });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) await mutate();
+      // B6 (2026-11-18 23:41): 失敗時に無言だった。createList と同じく
+      // setError で表示する。
+      else setError(data.error || "削除に失敗しました");
+    } finally {
+      setDeletingId(null);
+    }
   };
 
   return (
@@ -75,6 +88,10 @@ export default function ListsSection({ hideForm = false }: { hideForm?: boolean 
               onChange={(e) => setName(e.target.value)}
               onKeyDown={(e) => { if (e.key === "Enter") createList(); }}
             />
+            <label className="inline-flex items-center gap-1.5 text-sm shrink-0 cursor-pointer">
+              <input type="checkbox" checked={isPublic} onChange={(e) => setIsPublic(e.target.checked)} />
+              公開
+            </label>
             <button onClick={createList} disabled={busy || !name.trim()} className="btn disabled:opacity-50">作成</button>
           </div>
           <input
@@ -110,9 +127,11 @@ export default function ListsSection({ hideForm = false }: { hideForm?: boolean 
               <div className="text-xs text-muted truncate">
                 メンバー {l._count?.members ?? 0}人
                 {l.members?.length > 0 && ` · ${l.members.map((m: any) => m.user?.displayName).filter(Boolean).join("、")}`}
+                {/* 2026-11-28 日次 #19: 先頭 5 人だけのとき残り人数を出す。 */}
+                {(l._count?.members ?? 0) > (l.members?.length ?? 0) && ` 他${(l._count?.members ?? 0) - (l.members?.length ?? 0)}人`}
               </div>
             </Link>
-            <button onClick={() => deleteList(l.id, l.name)} className="text-muted hover:text-red-400 p-1" title="リストを削除" aria-label="リストを削除">
+            <button onClick={() => deleteList(l.id, l.name)} disabled={deletingId === l.id} className="text-muted hover:text-red-400 p-1 disabled:opacity-50" title="リストを削除" aria-label="リストを削除">
               <Trash2 size={16} />
             </button>
           </div>

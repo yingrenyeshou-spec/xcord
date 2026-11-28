@@ -18,7 +18,7 @@ export type FighterSfxKind =
   | "hit-weak" | "hit-mid" | "hit-strong" | "hit-smash"
   | "hit-electric" | "hit-fire" | "hit-sweet" | "hit-sour"
   | "shield-hit" | "shield-break" | "parry"
-  | "ko-blast" | "ko-star" | "respawn"
+  | "ko-blast" | "ko-star" | "respawn" | "fly-whistle"
   | "zoom-finish" | "zoom-special"
   | "jump" | "double-jump" | "land" | "land-hard"
   | "grab" | "grab-hit" | "throw" | "pummel"
@@ -329,6 +329,16 @@ function playSfx(ctx: AudioContext, kind: FighterSfxKind): void {
       // "Ascending Whistles" 系の音で、吹っ飛び中はジェット機のような音)。
       tone(ctx, 900, 0.7, { type: "sine", vol: 0.05, slideTo: 2400 });
       noise(ctx, 0.5, { vol: 0.02, cutoff: 2500, sweepTo: 4000 });
+      break;
+    case "fly-whistle":
+      // V-2806-NEW1: ふっとび中の口笛音 (本家 SmashWiki「Super Smash Bros.
+      // Ultimate」: "If dealt enough knockback, they will also play a
+      // whistling sound while flying, akin to a jet plane")。ko-star の
+      // 0.7秒より長く (1.2秒)、低めからゆっくり上昇するホイッスル＋風切り音。
+      // エンジンの flyWhistleT (タンブル開始で 1.2秒立つ) の立ち上がりで
+      // UI 側が鳴らす (Game 側の配線は 3人目への申し送り。レポート参照)。
+      tone(ctx, 700, 1.2, { type: "sine", vol: 0.04, slideTo: 2200 });
+      noise(ctx, 1.0, { vol: 0.02, cutoff: 1800, sweepTo: 3500 });
       break;
     case "respawn":
       // 復活: 復活台が現れるポン＋柔らかい着地。

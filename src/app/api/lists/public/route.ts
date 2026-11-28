@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { isRateLimited } from "@/lib/rateLimit";
 
 // GET /api/lists/public — 公開リストの一覧（発見用）。
 // ブロック関係にある所有者のリストは出さない。
@@ -10,6 +11,10 @@ export async function GET(req: Request) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   const me = session.user.id;
+  // 2026-11-28 日次 #20: 公開リスト一覧も他フィードと同じ 30回/分に制限する。
+  if (isRateLimited(`list-public:${me}`, 30, 60_000)) {
+    return NextResponse.json({ error: "取得回数が多すぎます。少し待ってください" }, { status: 429 });
+  }
   const { searchParams } = new URL(req.url);
   const cursorParam = searchParams.get("cursor");
   const cursorIdParam = searchParams.get("cursorId") || "";

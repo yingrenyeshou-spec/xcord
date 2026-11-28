@@ -107,9 +107,15 @@ export default function QuickSwitcher() {
     }
     const controller = new AbortController();
     const timer = window.setTimeout(async () => {
+      // 2026-11-28 日次 #11: 新しい検索の開始時に古い結果を消す。
+      // 429 等で失敗しても前のクエリの結果が残らないようにする。
+      setUserResults([]);
       try {
         const res = await fetch(`/api/users/search?q=${encodeURIComponent(searchTerm)}`, { signal: controller.signal });
-        if (!res.ok) return;
+        if (!res.ok) {
+          setUserResults([]);
+          return;
+        }
         const data = await res.json();
         setUserResults(
           Array.isArray(data)
@@ -246,7 +252,9 @@ export default function QuickSwitcher() {
 
   const sections = [
     { title: "最近", items: historyItems },
-    { title: "ユーザー", items: userResults },
+    // 2026-11-28 日次 #8: プレフィックス絞り込みが #/!/* のときはユーザー欄を
+    // 出さない（@ のときだけ出す。絞り込み無しのときは従来どおり出す）。
+    { title: "ユーザー", items: prefixMode && prefixMode !== "@" ? [] : userResults },
     { title: "移動", items: filteredStatic },
     { title: "サーバー", items: filteredServers },
     { title: "サーバー・チャンネル", items: filteredChannels },

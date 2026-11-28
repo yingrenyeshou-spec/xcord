@@ -5,6 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { extractMentions } from "@/lib/mentions";
 import { isRateLimited } from "@/lib/rateLimit";
 import { filterNotifiable, getNotifyExcludedRecipientIds } from "@/lib/notifyPrefs";
+import { getChannelNotifyLevels, canPushMention, canPushPlain } from "@/lib/channelNotify";
 import { canViewChannel, canSendInChannel } from "@/lib/permissions";
 import { maybeGenerateAiChannelReply } from "@/lib/aiChannelReply";
 import { pushChannelMessage, pushNotification, pushUnreadChanged } from "@/lib/realtimeNotify";
@@ -337,14 +338,13 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   // （read-states の未読・メンション非表示と同じ判定: muted または notifyLevel=none）。
   let mentionedTargets = notifiableIds.map((id) => ({ id }));
   if (notifiableIds.length > 0) {
-    const readStates = await prisma.channelReadState.findMany({
-      where: { userId: { in: notifiableIds }, channelId: params.id },
-      select: { userId: true, muted: true, notifyLevel: true },
-    });
-    const silenced = new Set(
-      readStates.filter((s) => s.muted || s.notifyLevel === "none").map((s) => s.userId)
-    );
-    mentionedTargets = notifiableIds.filter((id) => !silenced.has(id)).map((id) => ({ id }));
+    // 2026-11-28 0741 #1: サーバー全体のミュート / notifyLevel "none" の
+    // 人にはメンションのプッシュも送らない (赤バッジ自体は残す。
+    // 判定は channelNotify の effectiveLevel で 3 箇所共有)。
+    const levels = await getChannelNotifyLevels(notifiableIds, params.id, access.serverId);
+    mentionedTargets = notifiableIds
+      .filter((id) => canPushMention(levels.get(id) ?? { muted: false, level: "all" }))
+      .map((id) => ({ id }));
   }
   // 2026-11-23 RT-P1-6: actor はメンション通知と平文通知の両方で使うため
   // ここで定義する (従来はメンション分岐の中だけにあった)。
@@ -416,14 +416,11 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   const plainExcludedIds = await getNotifyExcludedRecipientIds(session.user.id, plainCandidateIds);
   let plainTargets = plainCandidateIds.filter((id) => !plainExcludedIds.has(id));
   if (plainTargets.length > 0) {
-    const plainReadStates = await prisma.channelReadState.findMany({
-      where: { userId: { in: plainTargets }, channelId: params.id },
-      select: { userId: true, muted: true, notifyLevel: true },
-    });
-    const plainSilenced = new Set(
-      plainReadStates.filter((s) => s.muted || s.notifyLevel === "none").map((s) => s.userId)
-    );
-    plainTargets = plainTargets.filter((id) => !plainSilenced.has(id));
+    // 2026-11-28 0741 #1/#7: サーバーの無音設定に加え、通知レベル
+    // 「メンションのみ」の人にも平文のバナー通知は送らない
+    // (メンション経路はそのまま通す)。判定は channelNotify で共有。
+    const levels = await getChannelNotifyLevels(plainTargets, params.id, access.serverId);
+    plainTargets = plainTargets.filter((id) => canPushPlain(levels.get(id) ?? { muted: false, level: "all" }));
   }
   if (plainTargets.length > 0) {
     await Promise.all(

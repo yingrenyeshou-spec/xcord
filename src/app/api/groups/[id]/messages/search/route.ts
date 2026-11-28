@@ -29,6 +29,18 @@ function parseQuery(q: string) {
   return { text: text.join(" ") || null, from };
 }
 
+// 2026-11-27 1341 #10 (Team A): メッセージ GET と同じく、ブロックした相手の
+// リアクションを検索結果からも除外する (src/app/api/groups/[id]/messages/route.ts
+// の reactionsInclude と同じ形)。
+function reactionsInclude(blockedIds: string[]) {
+  return {
+    reactions: {
+      ...(blockedIds.length > 0 ? { where: { userId: { notIn: blockedIds } } } : {}),
+      select: { userId: true, emoji: true },
+    },
+  };
+}
+
 export async function GET(req: Request, context: { params: Promise<{ id: string }> }) {
   const params = await context.params;
   const session = await getServerSession(authOptions);
@@ -74,7 +86,7 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
     take: SEARCH_WINDOW,
     include: {
       sender: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
-      reactions: { select: { userId: true, emoji: true } },
+      ...reactionsInclude([...blockedIds]),
     },
   });
 

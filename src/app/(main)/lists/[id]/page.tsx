@@ -87,6 +87,37 @@ export default function ListTimelinePage() {
   const [username, setUsername] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // 2026-11-28 日次 #16: 既存メンバーの再追加を知らせる表示（エラーではない）。
+  const [notice, setNotice] = useState<string | null>(null);
+
+  // 2026-11-28 日次 #14: メンバー追加のユーザー名オートコンプリート。
+  // 従来は完全一致の手入力だけで、綴りを間違えると 404 になっていた。
+  const [memberSuggestions, setMemberSuggestions] = useState<any[]>([]);
+  const [memberSuggestOpen, setMemberSuggestOpen] = useState(false);
+  useEffect(() => {
+    const term = username.trim().replace(/^@/, "");
+    if (!term) {
+      setMemberSuggestions([]);
+      setMemberSuggestOpen(false);
+      return;
+    }
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
+      try {
+        const res = await fetch(`/api/users/search?q=${encodeURIComponent(term)}`, { signal: controller.signal });
+        if (!res.ok) return;
+        const data = await res.json();
+        setMemberSuggestions(Array.isArray(data) ? data.slice(0, 5) : []);
+        setMemberSuggestOpen(true);
+      } catch {
+        // AbortError は無視（入力中の中間リクエストのキャンセル）。
+      }
+    }, 150);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [username]);
 
   // 2026-11-21 B2 (daily #14): リスト名・説明文の編集 (所有者のみ)。
   const [editOpen, setEditOpen] = useState(false);
@@ -122,6 +153,7 @@ export default function ListTimelinePage() {
     if (!name || busy) return;
     setBusy(true);
     setError(null);
+    setNotice(null);
     const res = await fetch(`/api/lists/${id}/members`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -131,6 +163,13 @@ export default function ListTimelinePage() {
     setBusy(false);
     if (!res.ok) {
       setError(data.error || "追加に失敗しました");
+      return;
+    }
+    // 2026-11-28 日次 #16: 既存メンバーの再追加は 201 成功のままだが、
+    // その旨を知らせる（無言の成功にしない）。
+    if (data.alreadyMember) {
+      setNotice("すでに追加されています");
+      setUsername("");
       return;
     }
     setUsername("");
@@ -300,20 +339,46 @@ export default function ListTimelinePage() {
         {list && (
           <section className="border-b border-app px-4 py-3">
             {list.isMine && (
-              <div className="flex items-center gap-2 mb-2">
-                <input
-                  className="input flex-1"
-                  placeholder="@ユーザー名でメンバーを追加"
-                  value={username}
-                  onChange={(e) => setUsername(e.target.value)}
-                  onKeyDown={(e) => { if (e.key === "Enter") addMember(); }}
-                />
+              <div className="flex items-start gap-2 mb-2">
+                <div className="relative flex-1">
+                  <input
+                    className="input w-full"
+                    placeholder="@ユーザー名でメンバーを追加"
+                    value={username}
+                    onChange={(e) => setUsername(e.target.value)}
+                    onKeyDown={(e) => { if (e.key === "Enter") addMember(); }}
+                    onBlur={() => window.setTimeout(() => setMemberSuggestOpen(false), 150)}
+                    onFocus={() => { if (memberSuggestions.length > 0) setMemberSuggestOpen(true); }}
+                  />
+                  {memberSuggestOpen && memberSuggestions.length > 0 && (
+                    <div className="absolute left-0 right-0 top-full z-30 mt-1 overflow-hidden rounded-xl border border-app bg-primary shadow-xl">
+                      {memberSuggestions.map((u: any) => (
+                        <button
+                          key={u.id}
+                          type="button"
+                          onMouseDown={(e) => {
+                            e.preventDefault();
+                            setUsername(u.username);
+                            setMemberSuggestions([]);
+                            setMemberSuggestOpen(false);
+                          }}
+                          className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm hover:bg-secondary/50"
+                        >
+                          <Avatar src={u.avatarUrl} name={u.displayName} size={24} />
+                          <span className="min-w-0 truncate">{u.displayName}</span>
+                          <span className="text-xs text-muted truncate">@{u.username}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
                 <button onClick={addMember} disabled={busy || !username.trim()} className="btn inline-flex items-center gap-1 disabled:opacity-50">
                   <UserPlus size={16} /> 追加
                 </button>
               </div>
             )}
             {error && <div className="text-sm text-red-400 mb-2">{error}</div>}
+            {notice && <div className="text-sm text-muted mb-2">{notice}</div>}
             <div className="flex flex-wrap gap-2">
               {list.members?.map((m: any) => (
                 <span key={m.userId} className="inline-flex items-center gap-1.5 pl-1 pr-2 py-1 rounded-full bg-tertiary text-sm">
@@ -326,7 +391,9 @@ export default function ListTimelinePage() {
                   )}
                 </span>
               ))}
-              {list.members?.length === 0 && <div className="text-sm text-muted">まだメンバーがいません。上の入力欄から追加してください。</div>}
+              {/* 2026-11-28 日次 #15: 空リストの案内は所有者と閲覧者で分ける。
+                  閲覧者には入力欄が無いため「上の入力欄から追加してください」は誤案内。 */}
+              {list.members?.length === 0 && <div className="text-sm text-muted">{list.isMine ? "まだメンバーがいません。上の入力欄から追加してください。" : "まだメンバーがいません"}</div>}
               {(list.memberCount ?? list.members?.length ?? 0) > (list.members?.length ?? 0) && (
                 <button onClick={() => setMembersLimit(500)} className="text-sm text-muted hover:text-primary px-2 py-1">
                   他 {(list.memberCount ?? 0) - (list.members?.length ?? 0)} 人を表示

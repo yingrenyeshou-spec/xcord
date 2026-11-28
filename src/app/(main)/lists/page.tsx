@@ -1,6 +1,7 @@
 "use client";
 import useSWR from "swr";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { ArrowLeft, Globe, ListPlus } from "lucide-react";
 import { useEffect, useState } from "react";
 import ListsSection from "@/components/ListsSection";
@@ -20,6 +21,7 @@ const fetcher = async (url: string) => {
 
 // リストのトップ: 自分のリスト（作成・管理）と公開リストの発見。
 export default function ListsPage() {
+  const router = useRouter();
   const { data: publicLists, error: publicListsError, mutate: mutatePublicLists } = useSWR("/api/lists/public", fetcher);
   // 2026-11-20 07:41 #20: 公開リストのページング。20 件ずつ「もっと見る」で
   // 追加する (複合カーソル)。
@@ -81,7 +83,8 @@ export default function ListsPage() {
     setName("");
     setDescription("");
     setIsPublic(false);
-    window.location.href = `/lists/${data.id}`;
+    // 2026-11-28 日次 #22: フルリロードではなく router.push で遷移する。
+    router.push(`/lists/${data.id}`);
   };
 
   return (

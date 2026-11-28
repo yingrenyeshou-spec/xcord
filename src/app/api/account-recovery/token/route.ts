@@ -4,16 +4,24 @@
 // 失効済みセッションから新しいコードは発行できない。平文のコードは
 // このレスポンスでのみ返し、DB には SHA-256 ハッシュだけを保存する。
 // 復旧時に POST /api/account-recovery/restore へ JWT と一緒に送る。
-import { NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import crypto from "node:crypto";
 import { checkRateLimited } from "@/lib/rateLimitRedis";
+import { isSameOriginRequest } from "@/lib/sameOrigin";
 
 const CODE_TTL_MS = 7 * 24 * 60 * 60_000;
 
-export async function POST() {
+// 2026-11-28 0141 連続スイープ #2: ミドルウェアは /api/account-recovery を
+// CSRF チェックより前に素通りさせるため、ここで自オリジン確認を行う
+// (account-switch の3ルートと同じパターン。Origin・Referer が無い
+// サーバー間呼び出しは通す)。
+export async function POST(req: NextRequest) {
+  if (!isSameOriginRequest(req)) {
+    return NextResponse.json({ error: "オリジンが一致しません" }, { status: 403 });
+  }
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
 

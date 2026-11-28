@@ -58,6 +58,8 @@ export interface FortniteSeasonDisplay {
   weeksLeft: number;
   /** 終了日の表示（「12月5日」）。 */
   endLabel: string;
+  /** バトルパスの報酬期限（固定シーズンのみ。無いときは null）。 */
+  passDeadline: Date | null;
 }
 
 /**
@@ -84,5 +86,6 @@ export function getSeasonDisplay(date: Date = new Date()): FortniteSeasonDisplay
     daysLeft,
     weeksLeft: info.weeksLeft,
     endLabel: `${info.seasonEnd.getMonth() + 1}月${info.seasonEnd.getDate()}日`,
+    passDeadline: info.passDeadline,
   };
 }

@@ -8,6 +8,10 @@
 import type { Rarity } from "./fortniteTypes";
 import type { SoundName } from "./fortniteTypes";
 import {
+  normalizeConfrontationalEmotesVisibility,
+  type ConfrontationalEmotesVisibility,
+} from "./fortniteSettings";
+import {
   getArchivedIds,
   getEquippedEmoticonId,
   getEquippedSkinId,
@@ -46,6 +50,13 @@ export interface EmoteDef {
   traversal: boolean;
   /** 再生時に鳴らす音（ダンス系は音楽、短いものは効果音）。無音なら null。 */
   music: SoundName | null;
+  /**
+   * グループ／シンクロエモートか（A-9・2026-11-27 1502）。
+   * true のエモートだけが参加プロンプトの対象になる（本家はグループエモート
+   * だけが独立した種別で、任意のループエモートでは参加プロンプトは出ない）。
+   * 未指定は false（通常エモート）扱い。
+   */
+  group?: boolean;
   /** ロビーでの説明文。 */
   description: string;
   /** 隠しエモート（裏技 F1。ショップに出さず、ロッカーにも未所持なら表示しない）。 */
@@ -60,10 +71,13 @@ export const EMOTE_WHEEL_SIZE = 8;
 /** うちカスタマイズ可能な枠数（ロッカーで装備する）。残り2枠は予約枠。 */
 export const EMOTE_WHEEL_CUSTOM_COUNT = 6;
 /**
- * 予約枠7のフォールバック：ビルトインエモートが無いスキン用の「手を振る」。
- * 2026-11-26 2330 #4 から枠[6]は装備中のスキンのビルトインエモートになり、
- * この定数は「スキン未指定・ビルトイン無効のときの既定値」として残す。
- * 枠[6]の実際の内容は getBuiltInEmoteIdForSkin() / getEmoteWheel() を読むこと。
+ * 予約枠7のフォールバック（2026-11-27 1502 A-4 で廃止）。
+ * 旧実装はビルトインが無いスキンでも「手を振る」を返していたが、本家では
+ * スキンにビルトインが無ければ枠は空欄のまま（gamingpicked「If your current
+ * skin has none, those slots just stay blank」）。そのためフォールバックは
+ * 使わず、getBuiltInEmoteIdForSkin() は無ければ null を返す。
+ * 定数自体は互換のため残すが、ホイールの組み立てでは読まないこと。
+ * @deprecated ビルトイン無しは null（空欄）。フォールバックに使わないこと。
  */
 export const EMOTE_WHEEL_BUILTIN_ID = "wave";
 
@@ -101,7 +115,9 @@ export const EMOTES: EmoteDef[] = [
     price: 500,
     motion: "dance",
     loop: true,
-    traversal: true,
+    // A-5（2026-11-27 1502）：本家ではその場で踊る Standard（Dance Moves）。
+    // 旧 traversal: true は誤りだったため false にする。
+    traversal: false,
     music: "emote-dance",
     description: "リズムに合わせて腕を振って踊る。",
   },
@@ -123,9 +139,25 @@ export const EMOTES: EmoteDef[] = [
     price: 500,
     motion: "floss",
     loop: true,
-    traversal: true,
+    // A-5（2026-11-27 1502）：本家ではその場で踊る Standard。旧 true は誤り。
+    traversal: false,
     music: "emote-floss",
     description: "腕を左右に大きく振りながら腰を振る人気ダンス。",
+  },
+  {
+    // A-5（2026-11-27 1502）：本物のトラバーサルエモート。
+    // 本家で最初のトラバーサルエモートは Conga（Fortnite Wiki「Emotes」）。
+    // dance / floss を Standard に戻すとトラバーサルが0種になるため追加する。
+    // ポーズは dance モーションの流用（列になって進みながら踊る）。
+    id: "conga",
+    name: "コンガ",
+    rarity: "rare",
+    price: 500,
+    motion: "dance",
+    loop: true,
+    traversal: true,
+    music: "emote-dance",
+    description: "列になって進みながら踊る、本家で最初のトラバーサルエモート。",
   },
   {
     id: "robot",
@@ -170,6 +202,25 @@ export const EMOTES: EmoteDef[] = [
     traversal: false,
     music: "emote-dance",
     description: "両腕を広げてくるくる回り続けるダンス。",
+  },
+  {
+    // A-9（2026-11-27 1502）：グループ／シンクロエモート。
+    // 本家で最初に導入されたグループエモートは High Five（thespike.gg）。
+    // 単独で使うと片手を上げて待つポーズになり、誰かが近づいて画面の
+    // ボタンを押すと一緒にハイファイブする。単独時の「手を上げて待つ」
+    // ポーズの描画は FortniteGame.tsx 側のため次ラウンド送り。
+    // ここでは group: true の種別と isGroupEmote() の土台を作る。
+    // ポーズは wave モーションの流用（片手を上げる）。
+    id: "high-five",
+    name: "ハイファイブ",
+    rarity: "epic",
+    price: 800,
+    motion: "wave",
+    loop: true,
+    traversal: false,
+    group: true,
+    music: null,
+    description: "片手を上げて待つ。誰かが近づいて参加すると一緒にハイファイブするグループエモート。",
   },
   {
     // 裏技 F1 (Team C)：ロビーのタイトルを7回クリックでだけ解放される隠しエモート。
@@ -329,7 +380,7 @@ interface EmotesSave {
   equipped: string;
   /** ホイールのカスタマイズ枠（6枠。旧セーブには無いため optional）。 */
   wheel?: string[];
-  /** ホイール予約枠8：さいきん使ったエモート（旧セーブには無いため optional）。 */
+  /** ホイール予約枠8：さいきん使ったエモート（A-3 でホイール枠ではなくなったが、記録としては残す）。 */
   recentEmote?: string;
   /** お気に入りエモート（第2ホイール用。1902 #3。旧セーブには無いため optional）。 */
   favorites?: string[];
@@ -401,8 +452,32 @@ function saveSave(save: EmotesSave): void {
   }
 }
 
-export function getEmoteById(id: string): EmoteDef | undefined {
+export function getEmoteById(id: string | null | undefined): EmoteDef | undefined {
+  if (typeof id !== "string" || id.length === 0) return undefined;
   return EMOTES.find((e) => e.id === id);
+}
+
+/**
+ * グループ／シンクロエモートか（A-9・2026-11-27 1502）。
+ * EmoteDef.group === true のものだけ true。存在しない id・通常エモートは false。
+ */
+export function isGroupEmote(emoteId: string | null | undefined): boolean {
+  return getEmoteById(emoteId)?.group === true;
+}
+
+/**
+ * ミミックできるか（A-3・2026-11-27 1502）。
+ * 本家は「同じエモートを持っているときだけ」ミミック可。未所持・存在しない
+ * id・空／null の対象はすべて false。ownedEmoteIds は所持中の id 一覧
+ * （getOwnedEmoteIds() の戻り値をそのまま渡す）。
+ */
+export function canMimic(
+  ownedEmoteIds: readonly string[],
+  emoteId: string | null | undefined,
+): boolean {
+  if (typeof emoteId !== "string" || emoteId.length === 0) return false;
+  if (!getEmoteById(emoteId)) return false;
+  return ownedEmoteIds.includes(emoteId);
 }
 
 export function getOwnedEmoteIds(): string[] {
@@ -493,7 +568,7 @@ export function setEmoteWheelSlot(index: number, id: string): boolean {
   return true;
 }
 
-/** さいきん使ったエモート（ホイール予約枠8）。 */
+/** さいきん使ったエモート（A-3 でホイール枠ではなくなった。記録・ロッカー表示用に残す）。 */
 export function getRecentEmoteId(): string {
   const save = loadSave();
   return save.recentEmote ?? "dance";
@@ -508,23 +583,26 @@ export function setRecentEmoteId(id: string): void {
 }
 
 /**
- * スキンのビルトインエモート（2026-11-26 2330 #4）。
+ * スキンのビルトインエモート（2026-11-26 2330 #4、2026-11-27 1502 A-4 で変更）。
  * スキン定義の builtInEmote を返し、無効なもの（存在しない id・
- * 隠しエモート・未指定）のときは「手を振る」にフォールバックする。
+ * 隠しエモート・未指定）のときは null を返す（空欄）。
+ * 本家ではスキンにビルトインが無ければ枠は空欄のまま（gamingpicked
+ * 「If your current skin has none, those slots just stay blank」）で、
+ * 「手を振る」へのフォールバックはしない（旧実装の誤り）。
  * ビルトインはスキンに付属するため、エモート自体の所持は問わない。
  */
-export function getBuiltInEmoteIdForSkin(skinId: string): string {
+export function getBuiltInEmoteIdForSkin(skinId: string): string | null {
   const skin = getSkinById(skinId);
   const builtIn = skin?.builtInEmote;
   if (typeof builtIn === "string") {
     const def = getEmoteById(builtIn);
     if (def && !def.secret) return def.id;
   }
-  return EMOTE_WHEEL_BUILTIN_ID;
+  return null;
 }
 
-/** 装備中のスキンのビルトインエモート。 */
-export function getEquippedBuiltInEmoteId(): string {
+/** 装備中のスキンのビルトインエモート。無ければ null（空欄）。 */
+export function getEquippedBuiltInEmoteId(): string | null {
   return getBuiltInEmoteIdForSkin(getEquippedSkinId());
 }
 
@@ -539,19 +617,31 @@ export function getEquippedBuiltInEmoteId(): string {
 export const CONFRONTATIONAL_EMOTE_IDS: readonly string[] = ["laugh", "taunt"];
 
 /**
- * 他プレイヤーの挑発エモートを隠すか（2026-11-26 2330 #9）。
- * 設定がオフ（seeConfrontationalEmotes === false）のとき、挑発エモート
- * （laugh／taunt）なら true を返す。それ以外は false。
+ * 他プレイヤーの挑発エモートを隠すか（2026-11-26 2330 #9・17巡 E-5）。
+ * 本家 v29.30 の3択「See Confrontational Emotes」に従う。
+ * "anyone" なら誰の挑発も表示する。"never" なら挑発エモート
+ * （laugh／taunt）は常に隠す。"friends"（既定）ならパーティのフレンドの
+ * 挑発だけ表示し、それ以外は隠す。
  * このヘルパーは「自分か他人か」を知らないため、呼ぶ側（Team B の
  * ボット描画側）は他プレイヤー・ボットのエモートにだけ呼ぶこと。
  * 自分のエモートには呼ばない（自分の挑発は設定に関わらず表示される）。
+ * 第3引数 isPartyFriend：エモートした相手がパーティのフレンドかどうか。
+ * 省略時は友達でない扱い（ボットは常に友達でないため、既存の呼び出し側は
+ * そのままで正しく動く。実プレイヤーの友達判定は描画ラウンドで渡すこと）。
+ * 旧セーブの boolean が流れ込んでも正規化して扱う。
  */
 export function isConfrontationalEmoteHidden(
   emoteId: string,
-  settings: { seeConfrontationalEmotes: boolean },
+  settings: { seeConfrontationalEmotes: ConfrontationalEmotesVisibility | boolean },
+  isPartyFriend = false,
 ): boolean {
-  if (settings.seeConfrontationalEmotes !== false) return false;
-  return (CONFRONTATIONAL_EMOTE_IDS as readonly string[]).includes(emoteId);
+  if (!(CONFRONTATIONAL_EMOTE_IDS as readonly string[]).includes(emoteId)) return false;
+  const visibility = normalizeConfrontationalEmotesVisibility(
+    settings.seeConfrontationalEmotes,
+  );
+  if (visibility === "anyone") return false;
+  if (visibility === "never") return true;
+  return !isPartyFriend;
 }
 
 // ---- ホイールへのエモーティコン／トイ登録（2026-11-26 2330 #5/#6） ----
@@ -593,15 +683,18 @@ export interface EmoteWheelEntry {
 
 /**
  * ホイール全体の型付き一覧（Team B 用の契約）。
- * [0..5] カスタマイズ枠、[6] 装備中スキンのビルトイン、[7] さいきん
- * 使ったエモート、続けて装備中のエモーティコン・トイの付随枠。
- * エモート8枠だけが要るときは getEmoteWheel() を使うこと。
+ * [0..5] カスタマイズ枠、[6] 装備中スキンのビルトイン（無ければ除外＝空欄）、
+ * [7] ミミック（対象が無ければ除外＝空欄）、続けて装備中のエモーティコン・
+ * トイの付随枠。空欄は一覧に入れない（ホイールの位置は getEmoteWheel() の
+ * 添字で見ること）。エモート8枠だけが要るときは getEmoteWheel() を使うこと。
  */
 export function getEmoteWheelEntries(skinId?: string): EmoteWheelEntry[] {
-  const entries: EmoteWheelEntry[] = getEmoteWheel(skinId).map((id) => ({
-    kind: "emote" as const,
-    id,
-  }));
+  const entries: EmoteWheelEntry[] = [];
+  for (const id of getEmoteWheel(skinId)) {
+    if (typeof id === "string" && id.length > 0 && getEmoteById(id)) {
+      entries.push({ kind: "emote" as const, id });
+    }
+  }
   const cosmetics = getWheelCosmetics();
   if (cosmetics.emoticonId) {
     entries.push({ kind: "emoticon", id: cosmetics.emoticonId });
@@ -614,17 +707,32 @@ export function getEmoteWheelEntries(skinId?: string): EmoteWheelEntry[] {
 
 /**
  * エモートホイール全体（8枠）。
- * [0..5] カスタマイズ枠、[6] 装備中のスキンのビルトインエモート、
- * [7] さいきん使ったエモート。
+ * [0..5] カスタマイズ枠、[6] 装備中のスキンのビルトインエモート（無ければ null＝空欄）、
+ * [7] ミミック（無ければ null＝空欄）。
+ * A-3（2026-11-27 1502）：旧 [7]「さいきん使ったエモート」は本家に存在しないため
+ * 廃止し、ミミック枠にした（本家：8枠のうちカスタマイズ可は6枠のみ、残り2枠は
+ * ビルトイン用とミミック用の予約枠。dotesports）。
+ * mimicEmoteId にはミミック対象（近くで踊るボット等）のエモート id を渡す。
+ * 所持しているものだけ枠に入り、未所持・対象無し・存在しない id は null になる
+ * （canMimic() で判定）。呼び出し元が対象を渡さない間は [7] は null のまま。
+ * 描画側は null を空欄として扱う（FortniteGame.tsx / FortniteLobby.tsx は
+ * 既に def null を「—」表示＋無効化で扱える。getEmoteById() も null 可）。
  * skinId を渡すとそのスキンのビルトインを使い、省略すると装備中の
  * スキンのものを使う（FortniteGame.tsx は引数なしで呼ぶだけでよい）。
  */
-export function getEmoteWheel(skinId?: string): string[] {
+export function getEmoteWheel(
+  skinId?: string,
+  mimicEmoteId?: string | null,
+): (string | null)[] {
   const builtIn =
     typeof skinId === "string"
       ? getBuiltInEmoteIdForSkin(skinId)
       : getEquippedBuiltInEmoteId();
-  return [...getEmoteWheelSlots(), builtIn, getRecentEmoteId()];
+  const mimic =
+    typeof mimicEmoteId === "string" && canMimic(getOwnedEmoteIds(), mimicEmoteId)
+      ? mimicEmoteId
+      : null;
+  return [...getEmoteWheelSlots(), builtIn, mimic];
 }
 
 /** お気に入りエモートの id 一覧（第2ホイール用。登録順・最大8件）。 */

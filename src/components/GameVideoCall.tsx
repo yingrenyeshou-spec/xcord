@@ -14,7 +14,7 @@ import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { usePathname } from "next/navigation";
 import { useSession } from "next-auth/react";
 import useSWR from "swr";
-import { Loader2, Mic, MicOff, Phone, PhoneOff, ScreenShare, ScreenShareOff, Users, Video, VideoOff, Headphones, Gamepad2 } from "lucide-react";
+import { Loader2, Mic, MicOff, Phone, PhoneOff, ScreenShare, ScreenShareOff, Users, Video, VideoOff, Headphones, Gamepad2, Keyboard } from "lucide-react";
 import { useVoiceCall } from "@/contexts/VoiceCallContext";
 import { startOutgoingCall } from "@/components/GlobalCallManager";
 import Avatar from "@/components/Avatar";
@@ -373,14 +373,19 @@ export default function GameVideoCall() {
                 <div className="text-[11px] text-muted text-center">他のメンバーの参加を待っています…</div>
               )}
               <div className="flex items-center justify-center gap-2 pt-1">
+                {/* 2026-11-27 1341 #13 (D班): GroupCallPanel と同じく PTT 中は
+                    マイクボタンを無効化する。toggleAudio は PTT 中 return するだけ
+                    なので、押せる見た目のままだと「押しても何も起きない」になる。
+                    PTT 中は Vキー押下中だけ Mic が付く表示にする。 */}
                 <button
                   type="button"
                   onClick={voice.toggleAudio}
-                  className={`w-10 h-10 rounded-full flex items-center justify-center ${voice.audioEnabled ? "bg-secondary" : "bg-red-500 text-white"}`}
-                  title={voice.audioEnabled ? "マイクをミュート" : "ミュート解除"}
-                  aria-label={voice.audioEnabled ? "マイクをミュート" : "ミュート解除"}
+                  disabled={voice.pttEnabled}
+                  className={`w-10 h-10 rounded-full flex items-center justify-center disabled:opacity-60 ${voice.pttEnabled ? (voice.pttActive ? "bg-emerald-500 text-white" : "bg-red-500 text-white") : (voice.audioEnabled ? "bg-secondary" : "bg-red-500 text-white")}`}
+                  title={voice.pttEnabled ? "プッシュトゥトーク中（Vキーで話す）" : (voice.audioEnabled ? "マイクをミュート" : "ミュート解除")}
+                  aria-label={voice.pttEnabled ? "プッシュトゥトーク中（Vキーで話す）" : (voice.audioEnabled ? "マイクをミュート" : "ミュート解除")}
                 >
-                  {voice.audioEnabled ? <Mic size={17} /> : <MicOff size={17} />}
+                  {voice.pttEnabled ? (voice.pttActive ? <Mic size={17} /> : <MicOff size={17} />) : (voice.audioEnabled ? <Mic size={17} /> : <MicOff size={17} />)}
                 </button>
                 <button
                   type="button"
@@ -417,6 +422,17 @@ export default function GameVideoCall() {
                   aria-label={voice.deafened ? "スピーカーミュートを解除" : "スピーカーをミュート"}
                 >
                   <Headphones size={17} className={voice.deafened ? "opacity-70" : ""} />
+                </button>
+                {/* 2026-11-27 1341 #13 (D班): PTT の状態表示＋切替。GroupCallPanel
+                    と同じ Keyboard ボタン。オン中はアクセント色で分かる。 */}
+                <button
+                  type="button"
+                  onClick={() => voice.setPttEnabled(!voice.pttEnabled)}
+                  className={`w-10 h-10 rounded-full flex items-center justify-center ${voice.pttEnabled ? "accent-bg text-white" : "bg-secondary"}`}
+                  title={voice.pttEnabled ? "プッシュトゥトークをオフ（Vキーを押している間だけ話す）" : "プッシュトゥトークをオン（Vキーを押している間だけ話す）"}
+                  aria-label="プッシュトゥトークの切り替え"
+                >
+                  <Keyboard size={17} />
                 </button>
                 <button
                   type="button"

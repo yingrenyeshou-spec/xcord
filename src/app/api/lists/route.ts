@@ -13,6 +13,11 @@ import { prismaErrorResponse } from "@/lib/apiErrors";
 export async function GET() {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  // 2026-11-28 日次 #20: 一覧系 GET も他フィードと同じ 30回/分に制限する。
+  // 従来は制限が無く、プロフィールの ListsSection 等からの連打が素通りした。
+  if (isRateLimited(`list-get:${session.user.id}`, 30, 60_000)) {
+    return NextResponse.json({ error: "取得回数が多すぎます。少し待ってください" }, { status: 429 });
+  }
   const lists = await prisma.userList.findMany({
     where: { ownerId: session.user.id },
     orderBy: { createdAt: "desc" },

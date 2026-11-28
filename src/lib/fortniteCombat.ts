@@ -226,7 +226,7 @@ export const WEAPONS: WeaponDef[] = [
     reloadTime: 2.21,
     range: 35,
     spread: 0.035,
-    falloff: { points: [[20, 1], [40, 0.45]] },
+    falloff: { points: [[24, 1], [35, 0.8], [50, 0.65]] }, // 1102 #2：v3.4（24m開始・35mで80%・50mで65%下限）
     auto: true,
     ammoType: "light",
     pellets: 1,
@@ -244,7 +244,7 @@ export const WEAPONS: WeaponDef[] = [
     reloadTime: 2.1,
     range: 35,
     spread: 0.032,
-    falloff: { points: [[20, 1], [40, 0.45]] },
+    falloff: { points: [[24, 1], [35, 0.8], [50, 0.65]] }, // 1102 #2：v3.4（24m開始・35mで80%・50mで65%下限）
     auto: true,
     ammoType: "light",
     pellets: 1,
@@ -262,7 +262,7 @@ export const WEAPONS: WeaponDef[] = [
     reloadTime: 2.0,
     range: 40,
     spread: 0.03,
-    falloff: { points: [[20, 1], [40, 0.45]] },
+    falloff: { points: [[24, 1], [35, 0.8], [50, 0.65]] }, // 1102 #2：v3.4（24m開始・35mで80%・50mで65%下限）
     auto: true,
     ammoType: "light",
     pellets: 1,
@@ -280,7 +280,7 @@ export const WEAPONS: WeaponDef[] = [
     reloadTime: 1.89,
     range: 40,
     spread: 0.028,
-    falloff: { points: [[20, 1], [40, 0.45]] },
+    falloff: { points: [[24, 1], [35, 0.8], [50, 0.65]] }, // 1102 #2：v3.4（24m開始・35mで80%・50mで65%下限）
     auto: true,
     ammoType: "light",
     pellets: 1,
@@ -315,7 +315,7 @@ export const WEAPONS: WeaponDef[] = [
     headshotMult: 2.5,
     fireRate: 0.33,
     magSize: 1,
-    reloadTime: 2.9,
+    reloadTime: 2.85,
     range: 220,
     spread: 0.06, // 設計値：腰だめでは極めて不正確（本家仕様）。ADS中はエンジン側で拡散0にする
     auto: false,
@@ -334,7 +334,7 @@ export const WEAPONS: WeaponDef[] = [
     headshotMult: 2.5,
     fireRate: 0.33,
     magSize: 1,
-    reloadTime: 2.8,
+    reloadTime: 2.7,
     range: 250,
     spread: 0.06, // 設計値：腰だめでは極めて不正確（本家仕様）。ADS中はエンジン側で拡散0にする
     auto: false,
@@ -353,10 +353,11 @@ export const WEAPONS: WeaponDef[] = [
     damage: 24,
     headshotMult: 2.0,
     fireRate: 6.75,
-    magSize: 15,
-    reloadTime: 1.3,
+    magSize: 16,
+    reloadTime: 1.54,
     range: 40,
     spread: 0.015,
+    falloff: { points: [[28, 1], [47.5, 0.85], [70, 0.75], [250, 0.65]] }, // 1102 #3：v3.4（28m開始・47.5mで85%・70mで75%・250mで65%下限）
     auto: false,
     ammoType: "light",
     pellets: 1,
@@ -370,10 +371,11 @@ export const WEAPONS: WeaponDef[] = [
     damage: 25,
     headshotMult: 2.0,
     fireRate: 6.75,
-    magSize: 15,
-    reloadTime: 1.25,
+    magSize: 16,
+    reloadTime: 1.47,
     range: 40,
     spread: 0.014,
+    falloff: { points: [[28, 1], [47.5, 0.85], [70, 0.75], [250, 0.65]] }, // 1102 #3：v3.4（28m開始・47.5mで85%・70mで75%・250mで65%下限）
     auto: false,
     ammoType: "light",
     pellets: 1,
@@ -387,10 +389,11 @@ export const WEAPONS: WeaponDef[] = [
     damage: 26,
     headshotMult: 2.0,
     fireRate: 6.75,
-    magSize: 15,
-    reloadTime: 1.2,
+    magSize: 16,
+    reloadTime: 1.4,
     range: 40,
     spread: 0.013,
+    falloff: { points: [[28, 1], [47.5, 0.85], [70, 0.75], [250, 0.65]] }, // 1102 #3：v3.4（28m開始・47.5mで85%・70mで75%・250mで65%下限）
     auto: false,
     ammoType: "light",
     pellets: 1,
@@ -401,13 +404,14 @@ export const WEAPONS: WeaponDef[] = [
     name: "ピストル",
     kind: "pistol",
     rarity: "epic",
-    damage: 27,
+    damage: 28,
     headshotMult: 2.0,
     fireRate: 6.75,
-    magSize: 15,
-    reloadTime: 1.15,
+    magSize: 16,
+    reloadTime: 1.33,
     range: 40,
     spread: 0.012,
+    falloff: { points: [[28, 1], [47.5, 0.85], [70, 0.75], [250, 0.65]] }, // 1102 #3：v3.4（28m開始・47.5mで85%・70mで75%・250mで65%下限）
     auto: false,
     ammoType: "light",
     pellets: 1,
@@ -418,13 +422,14 @@ export const WEAPONS: WeaponDef[] = [
     name: "ピストル",
     kind: "pistol",
     rarity: "legendary",
-    damage: 28,
+    damage: 29,
     headshotMult: 2.0,
     fireRate: 6.75,
     magSize: 16,
-    reloadTime: 1.1,
+    reloadTime: 1.26,
     range: 40,
     spread: 0.011,
+    falloff: { points: [[28, 1], [47.5, 0.85], [70, 0.75], [250, 0.65]] }, // 1102 #3：v3.4（28m開始・47.5mで85%・70mで75%・250mで65%下限）
     auto: false,
     ammoType: "light",
     pellets: 1,
@@ -441,16 +446,36 @@ export function getWeapon(id: string): WeaponDef {
 /**
  * カメラ FOV（0702 #5。FortniteGame.tsx の BASE_FOV・ADS_FOV と同じ値。
  * ここに集約し、スコープ武器の判定とセットで使う）。
- * - BASE_FOV 70：腰だめ（従来通り）。
- * - ADS_FOV 55：非スコープ武器の ADS（従来通り）。
- * - SCOPE_FOV 17.5：スコープ付き武器の ADS。Hunter・Reaper の 4x からの
- *   推定（腰だめ 70 / 4 = 17.5。ボルトアクション自体の倍率の直接記載は
- *   Wiki に見当たらないため確度は中）。腰だめ比 4倍・ADS 比 約3.14倍。
- *   旧値 20（3.5倍）から 2026-11-27 Team A（A-9）で変更。
+ *
+ * F-1・20巡：本家の基本 FOV 80 は水平画角に傾く（fovcalculatorpro・
+ * UE の慣習。垂直と書く pcgamingtools は少数説。軸は未確定のため
+ * 「水平 80 に寄せる体感合わせ」とする）。Three.js の PerspectiveCamera
+ * の fov は垂直画角のため、水平 80°を基準にアスペクト比から垂直 FOV
+ * を計算する。16:9 では水平 80 ≒ 垂直 50.5°。
+ * - BASE_HORIZONTAL_FOV 80：本家の基本 FOV（水平）。
+ * - BASE_FOV：水平 80 を 16:9 で垂直に換算した値（≒50.5）。旧 70 は
+ *   垂直 70 をそのまま置いたもので、水平換算すると約 95° になっており
+ *   本家より広すぎた。
+ * - ADS_FOV 39.7：非スコープ武器の ADS。旧 55 を BASE_FOV と同じ比率
+ *   （50.5/70）で縮小したもので、新たな出典はない（比率維持の体感合わせ）。
+ * - SCOPE_FOV 12.6：スコープ付き武器の ADS。旧 17.5 を同じ比率で縮小。
+ *   Hunter・Reaper の 4x からの推定（腰だめ比 4倍）は維持。
+ *   腰だめ比 4倍・ADS 比 約3.14倍の関係は変わらない。
+ * ダッシュ・スライドの FOV ボーナス（FortniteGame.tsx:5422-5423 の
+ * +6／+4）は Game 側の値で、同じ比率に直すと +4.3／+2.9 が目安。
+ * カメラ生成（FortniteGame.tsx:2218 の new THREE.PerspectiveCamera(70, ...)）
+ * は 3人目への申し送り：verticalFovFromHorizontal(80, aspect) 経由にすること。
  */
-export const BASE_FOV = 70;
-export const ADS_FOV = 55;
-export const SCOPE_FOV = 17.5;
+export const BASE_HORIZONTAL_FOV = 80;
+/** 水平画角（度）→ 垂直画角（度）。アスペクト比 aspect = width / height。 */
+export function verticalFovFromHorizontal(horizontalFovDeg: number, aspect: number): number {
+  const halfH = (horizontalFovDeg / 2) * (Math.PI / 180);
+  return 2 * Math.atan(Math.tan(halfH) / aspect) * (180 / Math.PI);
+}
+/** 16:9 の画面での垂直 FOV（＝BASE_HORIZONTAL_FOV を 16:9 で換算）。 */
+export const BASE_FOV = verticalFovFromHorizontal(BASE_HORIZONTAL_FOV, 16 / 9);
+export const ADS_FOV = (55 * BASE_FOV) / 70;
+export const SCOPE_FOV = (17.5 * BASE_FOV) / 70;
 
 /** スコープ付き武器か（0702 #5/#6）。`scoped` フラグが主で、kind sniper が予備判定。 */
 export function isScopedWeapon(def: WeaponDef | null | undefined): boolean {
@@ -495,7 +520,9 @@ export const FIRST_SHOT_ACCURACY_DELAY = 0.8;
 
 /**
  * 姿勢・移動・連射による実効拡散（ラジアン）。
- * 照準中 ×0.6、しゃがみ／スライド中 ×0.85（両方なら掛け合わせ）。
+ * 照準中 ×0.6、しゃがみ中 ×0.85。スライド中はしゃがみボーナスなし
+ * （×1.0。スライド中の正しい倍率は未公表のためペナルティ値は発明しない。
+ * 15巡 A-1：呼出側は crouching: f.crouching のみ渡す）。
  * 移動中 ×1.35、空中 ×1.5、連射ブルーム ×(1 + bloom×1.5)。
  * AR・ピストルのファーストショット精度：最終発射から0.8秒以上経過後の初弾は拡散ゼロ。
  * エンジンの発射経路（tryFire → firePellet）が使う。
@@ -649,7 +676,63 @@ export const HEALS: HealDef[] = [
     target: "shield",
     maxStack: 6,
   },
+  // ---- D-9（2026-11-28 27巡）：チャグジャグ＋スラープジュース ----
+  // 出典：Fortnite Wiki「Chug Jug」「Slurp Juice」。
+  // チャグジャグ：レジェンド、使用15秒、体力100＋シールド100を全快、
+  // スタック1。target "both" は両方に全量入る。
+  // スラープジュース：エピック、使用2秒、20秒かけて効果HP 80回復
+  // （0.5秒ごとに2効果HP×40ティック。現行 v37.00〜版。旧版の
+  // 75HP・37.5秒ではない）。移動しながら使える（canUseWhileMoving）。
+  // target "effective" は体力→シールドの順に合計80を配る。
+  {
+    id: "chugjug",
+    name: "チャグジャグ",
+    amount: 100,
+    useTime: 15,
+    target: "both",
+    maxStack: 1,
+  },
+  {
+    id: "slurp",
+    name: "スラープジュース",
+    amount: 80,
+    useTime: 2,
+    target: "effective",
+    maxStack: 3,
+    canUseWhileMoving: true,
+  },
+  // ---- D-11（2026-11-28 27巡）：野菜ボックスの野菜・果物 ----
+  // 出典：Fortnite Wiki「Produce Box」（野菜・果物2種×各2個）・
+  // 「Foraged Items」。全て即時・少量回復（使用1秒・設計値）。
+  // 効果量は各アイテムの Wiki 記載値：リンゴ・バナナは 5HP、
+  // キャベツ・トウモロコシは 10HP、キノコは 5シールド、
+  // スラープキノコは 10効果HP（体力→シールド順）。
+  // ペッパーは 5HP＋速度ブースト（+40%・20秒、設計値）。
+  // ココナッツは Wiki の Produce Box ルート表で ✖ のため除外。
+  // クロムベリーは v20.00 で Vault、Ch7 での復活未確認のため除外。
+  // ゴールデンアップルは Produce Box ルート表に無いため除外。
+  // キャベツ・トウモロコシ・スラープキノコの本家は「時間をかけて回復」
+  // だが、xcord では使用完了時の一括回復に簡略化する（設計値）。
+  { id: "apple", name: "リンゴ", amount: 5, useTime: 1, target: "hp", maxStack: 15 },
+  { id: "banana", name: "バナナ", amount: 5, useTime: 1, target: "hp", maxStack: 15 },
+  { id: "cabbage", name: "キャベツ", amount: 10, useTime: 1, target: "hp", maxStack: 15 },
+  { id: "corn", name: "トウモロコシ", amount: 10, useTime: 1, target: "hp", maxStack: 15 },
+  { id: "pepper", name: "ペッパー", amount: 5, useTime: 1, target: "hp", maxStack: 15 },
+  { id: "mushroom", name: "キノコ", amount: 5, useTime: 1, target: "shield", maxStack: 15 },
+  { id: "slurpmushroom", name: "スラープキノコ", amount: 10, useTime: 1, target: "effective", maxStack: 15 },
 ];
+
+// ---- D-9：スラープジュースの持続回復（2026-11-28 27巡） ----
+// 飲み終わった後、20秒かけて 0.5秒ごとに 2効果HP。合計 80効果HP。
+// 出典：Fortnite Wiki「Slurp Juice」（現行 v37.00〜版）。
+export const SLURP_DURATION_SECONDS = 20;
+export const SLURP_TICK_SECONDS = 0.5;
+export const SLURP_TICK_AMOUNT = 2;
+// ---- D-11：ペッパーの速度ブースト（2026-11-28 27巡） ----
+// 出典：Fortnite Wiki「Pepper」— Speed Boost 付与（倍率・秒数は
+// Wiki に明文がなく設計値：+40%・20秒）。
+export const PEPPER_SPEED_MULT = 1.4;
+export const PEPPER_BOOST_SECONDS = 20;
 
 export function getHealDef(kind: HealKind): HealDef {
   const def = HEALS.find((h) => h.id === kind);
@@ -670,6 +753,18 @@ export function healUseSoundForKind(kind: HealKind): SoundName {
       return "heal-bandage";
     case "shield":
     case "minis":
+    // D-9/D-11（2026-11-28 27巡）：チャグジャグ・スラープジュース・
+    // 野菜・果物は飲む音／食べる音。食べる音が xcord に無いため
+    // 飲む音で代用する。
+    case "chugjug":
+    case "slurp":
+    case "apple":
+    case "banana":
+    case "cabbage":
+    case "corn":
+    case "pepper":
+    case "mushroom":
+    case "slurpmushroom":
       return "heal-drink";
   }
 }
@@ -684,6 +779,10 @@ export function startHeal(f: FighterState, kind: HealKind): boolean {
   // スライド中は回復できない（0702 #2・本家仕様：Fortnite Wiki「Movement」
   // Sliding 節。タイマーは即中断される。Rift-To-Go は xcord に無いため例外なし）。
   if (f.sliding) return false;
+  // D-16（2026-11-28 27巡）：運転中は回復できない（本家仕様：運転者は
+  // アイテム使用不可、助手席のみ可。xcord に助手席の概念は無いため
+  // 乗車中は一律に開始不可。乗車中の継続中断は stepHeal 側）。
+  if (f.vehicleId != null) return false;
   // 使用中は別の回復を始められない。
   if (f.healingLeft > 0 || f.healingKind !== null) return false;
   const def = getHealDef(kind);
@@ -692,6 +791,13 @@ export function startHeal(f: FighterState, kind: HealKind): boolean {
   // 体力／シールドの上限チェック。
   if (def.target === "hp" && f.hp >= MAX_HP) return false;
   if (def.target === "shield" && f.shield >= MAX_SHIELD) return false;
+  // D-9：両方・効果HP系は両方が満タンのときだけ使えない。
+  if (
+    (def.target === "both" || def.target === "effective") &&
+    f.hp >= MAX_HP &&
+    f.shield >= MAX_SHIELD
+  )
+    return false;
   // ミニシールドは本家仕様でシールド 50 未満でのみ使用可。
   if (kind === "minis" && f.shield >= 50) return false;
   // 包帯は本家仕様で体力 75 までしか回復できない（75以上では使えない）。
@@ -699,15 +805,83 @@ export function startHeal(f: FighterState, kind: HealKind): boolean {
   f.heals[kind] = count - 1;
   f.healingKind = kind;
   f.healingLeft = def.useTime;
+  // D-6：メドキットの段階回復の累計をリセットする。
+  f.healApplied = 0;
   return true;
 }
 
+// ---- メドキットの段階回復（D-6・2026-11-28 22巡） ----
+// 本家の現行版メドキットは「1秒遅延＋9秒のティック回復」：
+// 2HP×2ティック、4HP×5ティック、6HP×6ティック、8HP×5ティック、
+// 各ティック0.5秒。合計 4+20+36+40 = 100HP、合計10秒。
+// 出典：Fortnite Wiki「Med Kit」— Use: 1 second delay, then heals
+// 2 HP every 0.5s (x2), 4 HP (x5), 6 HP (x6), 8 HP (x5)。
+// 1102 #6 の「10秒」は Legacy 版（1秒遅延＋9秒の一括回復）の読みで、
+// 現行版はこの段階回復である（調査 1102 の訂正）。
+// 中断時は回復済み分を保持する（healApplied に累計しておく）。
+// 包帯・シールド・ミニは終了時一括のまま対象外。
+const MEDKIT_TICK_SECONDS = 0.5;
+const MEDKIT_TICK_AMOUNTS: number[] = [
+  2, 2, // 1.0〜2.0秒：2HP×2
+  4, 4, 4, 4, 4, // 2.0〜4.5秒：4HP×5
+  6, 6, 6, 6, 6, 6, // 4.5〜7.5秒：6HP×6
+  8, 8, 8, 8, 8, // 7.5〜10.0秒：8HP×5
+];
+/** 経過秒からメドキットの回復済み合計 HP を求める（遅延1秒を含む）。 */
+function medkitHealedByElapsed(elapsed: number): number {
+  if (elapsed <= 1) return 0;
+  // 1ティック目は遅延1秒＋0.5秒後（経過1.5秒）に来る。以後0.5秒ごと。
+  // 浮動小数点の蓄積誤差（1/60 ずつの減算）で境界を逃さないよう 1e-9 の
+  // 余裕を入れる（1ティック 0.5秒に対し無視できる大きさ）。
+  const ticks = Math.min(
+    MEDKIT_TICK_AMOUNTS.length,
+    Math.floor((elapsed - 1) / MEDKIT_TICK_SECONDS + 1e-9),
+  );
+  let total = 0;
+  for (let i = 0; i < ticks; i++) total += MEDKIT_TICK_AMOUNTS[i];
+  return total;
+}
+
 export function updateHeal(f: FighterState, dt: number): void {
+  // D-9（2026-11-28 27巡）：スラープジュースの持続回復は回復チャンネル
+  // とは別枠で進む。飲み終わった後 20秒間、0.5秒ごとに 2効果HP。
+  // チャンネル中・移動中・戦闘中も継続する。死んだら止める。
+  if ((f.slurpLeft ?? 0) > 0) {
+    if (!f.alive) {
+      f.slurpLeft = 0;
+      f.slurpTicked = 0;
+    } else {
+      f.slurpLeft = Math.max(0, (f.slurpLeft ?? 0) - dt);
+      const elapsed = SLURP_DURATION_SECONDS - (f.slurpLeft ?? 0);
+      const due = Math.min(
+        SLURP_DURATION_SECONDS / SLURP_TICK_SECONDS,
+        Math.floor(elapsed / SLURP_TICK_SECONDS + 1e-9),
+      );
+      const ticked = f.slurpTicked ?? 0;
+      if (due > ticked) {
+        const amount = SLURP_TICK_AMOUNT * (due - ticked);
+        const hpHeal = Math.min(amount, MAX_HP - f.hp);
+        f.hp = Math.min(MAX_HP, f.hp + hpHeal);
+        f.shield = Math.min(MAX_SHIELD, f.shield + Math.max(0, amount - hpHeal));
+        f.slurpTicked = due;
+      }
+      if ((f.slurpLeft ?? 0) <= 0) f.slurpTicked = 0;
+    }
+  }
+  // D-11（2026-11-28 27巡）：ペッパーの速度ブーストの残り時間を減らす。
+  if ((f.pepperBoostLeft ?? 0) > 0) {
+    f.pepperBoostLeft = Math.max(0, (f.pepperBoostLeft ?? 0) - dt);
+  }
   if (f.healingLeft <= 0 || f.healingKind === null) return;
+  const kind = f.healingKind;
+  const def = getHealDef(kind);
   // 途中で倒れたら回復はキャンセル（消費した分は戻さない）。
+  // D-6：メドキットは回復済み分（healApplied）が残るため、ここで
+  // 止めても既に適用済みの HP はそのまま残る。
   if (!f.alive) {
     f.healingLeft = 0;
     f.healingKind = null;
+    f.healApplied = 0;
     return;
   }
   // スライドが始まったら回復は中断する（0702 #2・本家仕様：同上。
@@ -716,18 +890,78 @@ export function updateHeal(f: FighterState, dt: number): void {
   if (f.sliding) {
     f.healingLeft = 0;
     f.healingKind = null;
+    f.healApplied = 0;
+    return;
+  }
+  // エモートが始まったら回復は中断する（1102 #5・本家仕様：行動が
+  // エモートを止めるのと対称に、エモート開始も回復を止める。消費した
+  // 分は戻さない。プレイヤーのエモートはコンポーネント側のため、ここで
+  // 止まるのはボットのチャンネルだけ）。
+  if (f.emote) {
+    f.healingLeft = 0;
+    f.healingKind = null;
+    f.healApplied = 0;
+    return;
+  }
+  // C-5・2026-11-28 22巡：ジャンプしたら回復は中断する。
+  // 根拠：Fortnite Wiki「Movement」表 — Use Consumable は Jumping /
+  // Falling 中は ✖（開始時の接地必須と同じ仕様。空中で回復が続くのは
+  // 本家と違う）。確度：中（Wiki の Movement 表が根拠。実機の挙動は
+  // 未確認のため、確度が上がれば見直す）。
+  // 歩いて崖から落ちた場合は grounded=false になるが input.jump が
+  // 立たないため、この分岐では中断しない（対象外として残す）。
+  if (!f.grounded && f.input.jump) {
+    f.healingLeft = 0;
+    f.healingKind = null;
+    f.healApplied = 0;
     return;
   }
   f.healingLeft -= dt;
+  // D-6：メドキットはティックごとに回復を適用する（中断時に回復済み分
+  // を保持するため）。経過秒 = useTime - healingLeft。
+  if (kind === "medkit") {
+    const elapsed = def.useTime - f.healingLeft;
+    const due = medkitHealedByElapsed(elapsed);
+    const applied = f.healApplied ?? 0;
+    if (due > applied) {
+      f.hp = Math.min(MAX_HP, f.hp + (due - applied));
+      f.healApplied = due;
+    }
+    // 終了判定：healingLeft の微小な残り（1/60 減算の蓄積誤差）でも
+    // 終了扱いにする。経過が useTime に達していれば全ティック適用済み。
+    const done = f.healingLeft <= 1e-9 || elapsed >= def.useTime - 1e-9;
+    if (!done) return;
+    f.healingLeft = 0;
+    f.healingKind = null;
+    f.healApplied = 0;
+    return;
+  }
   if (f.healingLeft > 0) return;
-  const def = getHealDef(f.healingKind);
-  if (def.target === "hp") {
+  if (kind === "slurp") {
+    // D-9：スラープジュースは飲み終わってから持続回復が始まる。
+    f.slurpLeft = SLURP_DURATION_SECONDS;
+    f.slurpTicked = 0;
+  } else if (kind === "pepper") {
+    // D-11：ペッパーは 5HP 回復に加え、速度ブースト +40%・20秒（設計値）。
+    f.hp = Math.min(MAX_HP, f.hp + def.amount);
+    f.pepperBoostLeft = PEPPER_BOOST_SECONDS;
+  } else if (def.target === "hp") {
     // 包帯は体力 75 が上限（75を超えて回復しない）。
-    const cap = f.healingKind === "bandage" ? 75 : MAX_HP;
+    const cap = kind === "bandage" ? 75 : MAX_HP;
     f.hp = Math.min(cap, f.hp + def.amount);
-  } else {
+  } else if (def.target === "shield") {
     f.shield = Math.min(MAX_SHIELD, f.shield + def.amount);
+  } else if (def.target === "both") {
+    // D-9：チャグジャグは体力100＋シールド100を両方全快。
+    f.hp = Math.min(MAX_HP, f.hp + def.amount);
+    f.shield = Math.min(MAX_SHIELD, f.shield + def.amount);
+  } else {
+    // D-9/D-11：効果HP系（スラープキノコ）は体力→シールドの順に配る。
+    const hpHeal = Math.min(def.amount, MAX_HP - f.hp);
+    f.hp = Math.min(MAX_HP, f.hp + hpHeal);
+    f.shield = Math.min(MAX_SHIELD, f.shield + (def.amount - hpHeal));
   }
   f.healingLeft = 0;
   f.healingKind = null;
+  f.healApplied = 0;
 }

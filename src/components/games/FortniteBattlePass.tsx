@@ -16,6 +16,7 @@ import {
   claimBonusReward,
   claimTierReward,
   equipBattlePassReward,
+  getAutoClaim,
   getBattlePassPages,
   getBattlePassProgress,
   getBattlePassRewards,
@@ -26,6 +27,7 @@ import {
   isBonusPageUnlocked,
   isBonusRewardClaimable,
   isTierClaimable,
+  setAutoClaim,
   type BattlePassBonusReward,
   type BattlePassPageStatus,
   type BattlePassReward,
@@ -51,6 +53,8 @@ export default function FortniteBattlePass(): React.JSX.Element {
   const [balance, setBalance] = useState(0);
   const [message, setMessage] = useState("");
   const [lastClaimed, setLastClaimed] = useState<LastClaimed | null>(null);
+  /** パス報酬の自動受け取り（19巡 新-2。オンだと解放された報酬を自動で受け取る）。 */
+  const [autoClaim, setAutoClaimState] = useState(false);
   /** シーズン表示（1902 #1）：名前・テーマ＋終了日＋残り日数。 */
   const [season, setSeason] = useState<FortniteSeasonDisplay>(() =>
     getSeasonDisplay(),
@@ -70,6 +74,7 @@ export default function FortniteBattlePass(): React.JSX.Element {
     setPages(getBattlePassPages());
     setBalance(getVCoinBalance());
     setSeason(getSeasonDisplay());
+    setAutoClaimState(getAutoClaim());
   }, []);
 
   useEffect(() => {
@@ -98,6 +103,18 @@ export default function FortniteBattlePass(): React.JSX.Element {
       setLastClaimed(null);
     }
     refresh();
+  };
+
+  /** パス報酬の自動受け取りのオン／オフ（19巡 新-2）。 */
+  const handleAutoClaimToggle = () => {
+    const next = !autoClaim;
+    setAutoClaim(next);
+    setAutoClaimState(next);
+    setMessage(
+      next
+        ? "自動受け取りをオンにしました。次の報酬が解放されたら自動で受け取ります。"
+        : "自動受け取りをオフにしました。",
+    );
   };
 
   // 0902 #10（バトルパス側）：受け取り直後にその場で装備する。
@@ -169,6 +186,44 @@ export default function FortniteBattlePass(): React.JSX.Element {
           シーズン終了：{season.endLabel}まであと{season.daysLeft}日
           （あと{season.weeksLeft}週）
         </div>
+      </div>
+
+      {/* パス報酬の自動受け取り（19巡 新-2）。オンだと次の報酬が解放されたら自動で受け取る。 */}
+      <div
+        data-testid="fortnite-bp-auto-claim"
+        style={{
+          marginBottom: 12,
+          padding: "8px 12px",
+          background: "#2a3040",
+          borderRadius: 8,
+          fontSize: 14,
+          display: "flex",
+          alignItems: "center",
+          gap: 10,
+        }}
+      >
+        <button
+          type="button"
+          data-testid="fortnite-bp-auto-claim-toggle"
+          aria-pressed={autoClaim}
+          onClick={handleAutoClaimToggle}
+          style={{
+            padding: "6px 14px",
+            borderRadius: 999,
+            border: autoClaim ? "2px solid #ffd54f" : "1px solid rgba(255,255,255,0.4)",
+            background: autoClaim ? "rgba(255,213,79,0.25)" : "transparent",
+            color: "#fff",
+            cursor: "pointer",
+            fontSize: 13,
+            fontWeight: 700,
+            flexShrink: 0,
+          }}
+        >
+          {autoClaim ? "自動受け取り：オン" : "自動受け取り：オフ"}
+        </button>
+        <span style={{ color: "#b9c0d0", fontSize: 13, lineHeight: 1.5 }}>
+          オンにすると、次の報酬が解放されたら自動で受け取ります。
+        </span>
       </div>
 
       <div

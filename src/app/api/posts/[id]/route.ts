@@ -15,22 +15,7 @@ import { requireAdminSession } from "@/lib/requireAdmin";
 import { extractMentions } from "@/lib/mentions";
 import { runChatCommand } from "@/lib/chatCommands";
 import { isJsonBodyTooLargeError, parseJsonBody } from "@/lib/safeJson";
-
-// P1-13: 閲覧数の重複排除 (同一閲覧者・同一投稿・同一日は 1 回まで)。
-// 閲覧者の特定情報は保存しない。「誰が見たか」ではなく件数だけを数える。
-// 判定はこのプロセス内の Map だけで行う (Render 無料プランの単一インスタンス前提。
-// 再起動で Map は消え、その後の最初の閲覧で再度 +1 される — わずかな過大計上は許容する)。
-// ログイン中はユーザー ID、未ログインは IP を鍵にする。日付は JST ではなく UTC 日付で区切る
-// (日付の境界が多少ずれても件数の大勢に影響しないため、サーバー時刻に依存しない UTC を使う)。
-const viewDedup = new Map<string, number>();
-function shouldCountView(viewerKey: string, postId: string): boolean {
-  const day = new Date().toISOString().slice(0, 10);
-  const key = `${viewerKey}:${postId}:${day}`;
-  if (viewDedup.has(key)) return false;
-  if (viewDedup.size > 20000) viewDedup.clear();
-  viewDedup.set(key, Date.now());
-  return true;
-}
+import { shouldCountView } from "@/lib/viewCount";
 
 const authorSelect = {
   id: true,
@@ -274,13 +259,16 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
       // 並び順も同じ複合キーにする。createdAt だけだと同ミリ秒の行の順序が
       // 不定になり、2ページ目以降で重複・欠落が出る (createMany の一括作成時)。
       orderBy: [{ createdAt: "asc" }, { id: "asc" }],
-      take,
+      // 2026-11-28 0341 #18: 0階層だけ take+1 で取得して hasMore を決める
+      // (ちょうど take 件で「もっと見る」が空振りするのを防ぐ)。余りは表示前に切る。
+      take: depth === 0 ? take + 1 : take,
       include: replyInclude,
     });
     if (level.length === 0) break;
     if (depth === 0) {
+      repliesHasMore = level.length > firstLevelTake;
+      if (level.length > firstLevelTake) level.pop();
       firstLevelFetched = level;
-      repliesHasMore = level.length >= firstLevelTake;
     }
     const fetchedByParent = new Map<string, number>();
     for (const row of level) fetchedByParent.set(row.parentId, (fetchedByParent.get(row.parentId) || 0) + 1);
@@ -522,7 +510,10 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
       replyPolicy,
       isSensitive,
       attachmentMeta,
-      editedAt: new Date(),
+      // 2026-11-28 0341 #15: 本文または画像が実際に変わったときだけ
+      // editedAt を更新する (従来は公開範囲だけの編集でも「編集済み」が付いた。
+      // 履歴行も同じ contentChanged で作るため条件は一致する)。
+      ...(contentChanged ? { editedAt: new Date() } : {}),
     },
     include: {
       author: { select: authorSelect },

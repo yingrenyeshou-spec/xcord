@@ -28,6 +28,98 @@ export function videoWarning(file: File): string | null {
   return null;
 }
 
+// mp4 のボックス構造を歩いてサンプルエントリ名を集める
+// (moov > trak > mdia > minf > stbl > stsd の中身)。
+// 2026-11-28 0341 #10: HEVC は .mov だけでなく .mp4 コンテナでも
+// Chrome/Firefox で再生できないため、コーデックをヘッダから読んで警告する。
+const HEVC_SAMPLE_ENTRIES = new Set(["hvc1", "hev1"]);
+const MP4_CONTAINER_TYPES = new Set(["moov", "trak", "mdia", "minf", "stbl", "edts", "dinf"]);
+
+function readBoxType(view: DataView, off: number): string {
+  let s = "";
+  for (let i = 0; i < 4; i++) s += String.fromCharCode(view.getUint8(off + i));
+  return s;
+}
+
+function collectSampleEntries(view: DataView, start: number, end: number, out: string[]): void {
+  let off = start;
+  while (off + 8 <= end) {
+    const size = view.getUint32(off);
+    const type = readBoxType(view, off + 4);
+    let header = 8;
+    let boxEnd: number;
+    if (size === 1) {
+      // 64 ビットの largesize。
+      if (off + 16 > end) return;
+      const big = Number(view.getBigUint64(off + 8));
+      if (!Number.isSafeInteger(big) || big < 16) return;
+      header = 16;
+      boxEnd = off + big;
+    } else if (size === 0) {
+      boxEnd = end;
+    } else if (size < 8) {
+      return;
+    } else {
+      boxEnd = off + size;
+    }
+    const contentEnd = Math.min(boxEnd, end);
+    if (type === "stsd") {
+      // version/flags (4) + entry_count (4) の後にエントリが並ぶ。
+      if (off + header + 8 <= contentEnd) {
+        const count = view.getUint32(off + header + 4);
+        let p = off + header + 8;
+        for (let i = 0; i < count && p + 8 <= contentEnd; i++) {
+          const entrySize = view.getUint32(p);
+          out.push(readBoxType(view, p + 4));
+          if (entrySize < 8) break;
+          p += entrySize;
+        }
+      }
+    } else if (MP4_CONTAINER_TYPES.has(type)) {
+      collectSampleEntries(view, off + header, contentEnd, out);
+    }
+    // 次のボックスの開始位置が分からなければここで止める
+    // (mdat がバッファを越える等)。
+    if (boxEnd >= end || boxEnd <= off) return;
+    off = boxEnd;
+  }
+}
+
+function findBoxMarker(buf: Uint8Array, marker: string): number {
+  // marker ("moov") の ASCII を探し、その 4 バイト手前 (サイズ欄) の位置を返す。
+  // 末尾スライスが mdat の途中から始まるときに使う。
+  const m = [marker.charCodeAt(0), marker.charCodeAt(1), marker.charCodeAt(2), marker.charCodeAt(3)];
+  outer: for (let i = 4; i + 4 <= buf.length; i++) {
+    for (let j = 0; j < 4; j++) if (buf[i + j] !== m[j]) continue outer;
+    return i - 4;
+  }
+  return -1;
+}
+
+// mp4 コンテナの動画コーデックが HEVC (H.265) かどうかを判定する。
+// moov 内のサンプルエントリ名 hvc1/hev1 を見る (avc1 = H.264 は対象外)。
+// moov がファイル末尾にある場合 (faststart 無し) は末尾スライスも読む。
+// moov が見つからない・読めない場合は false (警告なし)。
+export async function detectVideoCodecIsHevc(file: File): Promise<boolean> {
+  if (file.type !== "video/mp4" && !/\.mp4$/i.test(file.name || "")) return false;
+  const HEAD_BYTES = 4 * 1024 * 1024;
+  try {
+    const head = new Uint8Array(await file.slice(0, HEAD_BYTES).arrayBuffer());
+    const entries: string[] = [];
+    collectSampleEntries(new DataView(head.buffer), 0, head.length, entries);
+    if (entries.length > 0) return entries.some((e) => HEVC_SAMPLE_ENTRIES.has(e));
+    if (file.size <= HEAD_BYTES) return false;
+    const tail = new Uint8Array(await file.slice(Math.max(0, file.size - HEAD_BYTES)).arrayBuffer());
+    const moovAt = findBoxMarker(tail, "moov");
+    if (moovAt < 0) return false;
+    const tailEntries: string[] = [];
+    collectSampleEntries(new DataView(tail.buffer), moovAt, tail.length, tailEntries);
+    return tailEntries.some((e) => HEVC_SAMPLE_ENTRIES.has(e));
+  } catch {
+    return false;
+  }
+}
+
 // <video> の loadedmetadata で長さ・解像度を読み取る。読み取れない場合 (NaN 等) は null 埋めで返す。
 export function probeVideoFile(file: File): Promise<VideoProbe> {
   return new Promise((resolve) => {
@@ -72,7 +164,14 @@ export async function checkVideoFile(
   if (probe.durationSec !== null && probe.durationSec > opts.maxSeconds) {
     return { ok: false, error: `動画は ${opts.maxSeconds} 秒までにしてください (この動画は約 ${Math.round(probe.durationSec)} 秒です)`, probe };
   }
-  return { ok: true, warning: videoWarning(file), probe };
+  // 2026-11-28 0341 #10: .mp4 コンテナの HEVC も .mov と同じ警告を出す
+  // (コーデックは moov 内のサンプルエントリ名 hvc1/hev1 で判定)。
+  // moov が読めない場合は警告なし (再生可否が分からないため)。
+  let warning = videoWarning(file);
+  if (!warning && (await detectVideoCodecIsHevc(file))) {
+    warning = "HEVC (H.265) 形式の動画は一部のブラウザで再生できない場合があります。H.264 の mp4 への変換をおすすめします。";
+  }
+  return { ok: true, warning, probe };
 }
 
 export type AttachmentMeta = {

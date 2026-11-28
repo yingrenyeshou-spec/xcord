@@ -12,15 +12,22 @@ export type TierId = "bronze" | "silver" | "gold" | "platinum" | "diamond" | "ma
 
 export type TierInfo = { id: TierId; label: string; color: string; bg: string };
 
-/** ティア一覧 (低い順)。label は日本語名。color はバッジの文字・枠色、
- * bg はバッジの背景色 (CSS 色文字列)。 */
+/** ティア一覧 (低い順)。label は日本語名。color はバッジの文字色、
+ * bg はバッジの背景色 (CSS 色文字列)。
+ * 2026-11-27 ランキング・プロフィール修正: 旧値は薄い文字＋薄い背景で
+ * コントラスト比が 2.78〜4.43 (WCAG 4.5 未満) しかなく、ゴールドは
+ * 白背景でほぼ読めなかった (プローブで確認)。全ティアを塗りつぶし型に
+ * し、文字と背景のコントラスト比を 4.5 以上にした。ブロンズとゴールドは
+ * どちらもオレンジ系だったため、ブロンズは濃い茶、ゴールドは明るい金＋
+ * 濃い茶文字にして色相・明度とも分けた。ClickerGame・RhythmGame も
+ * 同じ color/bg を使うため、そちらも同時に読みやすくなる。 */
 export const TIERS: TierInfo[] = [
-  { id: "bronze", label: "ブロンズ", color: "#b45309", bg: "rgba(205,127,50,0.15)" },
-  { id: "silver", label: "シルバー", color: "#64748b", bg: "rgba(192,192,192,0.18)" },
-  { id: "gold", label: "ゴールド", color: "#d97706", bg: "rgba(245,158,11,0.18)" },
-  { id: "platinum", label: "プラチナ", color: "#0284c7", bg: "rgba(56,189,248,0.15)" },
-  { id: "diamond", label: "ダイヤモンド", color: "#2563eb", bg: "rgba(96,165,250,0.18)" },
-  { id: "master", label: "マスター", color: "#9333ea", bg: "rgba(168,85,247,0.18)" },
+  { id: "bronze", label: "ブロンズ", color: "#ffffff", bg: "rgba(146,64,14,0.95)" },
+  { id: "silver", label: "シルバー", color: "#1e293b", bg: "rgba(203,213,225,0.95)" },
+  { id: "gold", label: "ゴールド", color: "#451a03", bg: "rgba(251,191,36,0.95)" },
+  { id: "platinum", label: "プラチナ", color: "#082f49", bg: "rgba(125,211,252,0.95)" },
+  { id: "diamond", label: "ダイヤモンド", color: "#ffffff", bg: "rgba(37,99,235,0.95)" },
+  { id: "master", label: "マスター", color: "#ffffff", bg: "rgba(147,51,234,0.95)" },
 ];
 
 export const TIER_MAP: Record<TierId, TierInfo> = Object.fromEntries(
@@ -149,6 +156,39 @@ export function tierForGame(
   const best = input.bestScore;
   if (best === null || best === undefined || !Number.isFinite(best)) return TIER_MAP.bronze;
   return tierByThresholds(best, thresholds);
+}
+
+// ---- ランクの決まり方 (文字で分かるように) ----
+
+/** このゲームでランクが上がる目安を短い日本語で返す。
+ * 例: 対戦「勝利数 5・10・25・50・100勝でランクアップ」、
+ * 2048「スコア 1000・3000・6000・10000・20000点でランクアップ」、
+ * リズム「精度 80・90・95・98・99.5%でランクアップ」、
+ * タイム系「タイム 300・180・120・90・60秒切りでランクアップ」
+ * (速い順のしきい値を遅い順に並べ直している)。
+ * しきい値テーブルが無いゲームは "" を返す (凡例を出さない)。 */
+export function tierScaleText(game: GameKey): string {
+  if (game === "fortnite") {
+    return `勝利数 ${FORTNITE_THRESHOLDS.join("・")}勝でランクアップ`;
+  }
+  if (VERSUS_GAMES.includes(game)) {
+    return `勝利数 ${VERSUS_THRESHOLDS.join("・")}勝でランクアップ`;
+  }
+  if (game === "rhythm") {
+    const pct = RHYTHM_THRESHOLDS.map((v) => (v / 100).toFixed(v % 100 === 0 ? 0 : 1));
+    return `精度 ${pct.join("・")}%でランクアップ`;
+  }
+  if (TIME_GAMES.includes(game)) {
+    const t = TIME_THRESHOLDS_SEC[game] ?? [60, 90, 120, 180, 300];
+    return `タイム ${[...t].reverse().join("・")}秒切りでランクアップ`;
+  }
+  if (game === "clicker") {
+    const t = SCORE_THRESHOLDS.clicker ?? [];
+    return `コイン ${t.map((v) => compactCoins(v)).join("・")}でランクアップ`;
+  }
+  const thresholds = SCORE_THRESHOLDS[game];
+  if (!thresholds) return "";
+  return `スコア ${thresholds.map((v) => v.toLocaleString()).join("・")}点でランクアップ`;
 }
 
 // ---- シーズン (週) ----

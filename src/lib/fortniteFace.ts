@@ -317,11 +317,85 @@ export function faceContrastRatio(fg: number, bg: number): number {
 }
 
 /**
- * 頭メッシュに取り付ける顔グループを作る。頭メッシュの子にする前提
- * （`head.add(buildFortniteFace(THREE, { skinColor }))`）。
- * 返すグループ自体は位置 (0,0,0)・回転なしで、パーツ座標は頭中心原点。
- * 頭のジオメトリ・位置・当たり判定には一切触らない。
+ * 麦わら帽子を作る（ワンピースコラボ・チケット2）。
+ * 本家 Fortnite × ワンピース「Treasure Hunters」（2026-11-01〜）では
+ * ルフィの麦わら帽子がバックアクセサリー／帽子コスメとして登場する。
+ * 頭メッシュの子にする前提（`head.add(buildStrawHat(THREE, { headSize }))`）。
+ * つば（黄色い円盤）＋ドーム＋赤いバンドの3パーツで、顔パーツと重ならない
+ * （頭頂より上だけに出る）。ロビーのプレビュー頭（0.42）と試合中の頭
+ * （0.55）の両方で headSize を渡して使う。
  */
+export interface StrawHatOptions {
+  /** 頭の一辺。既定 FORTNITE_FACE_HEAD_SIZE（0.55）。 */
+  headSize?: number;
+  /** つばの色。既定は麦わら色 0xf2d06b。 */
+  brimColor?: number | string;
+  /** バンドの色。既定は赤 0xd43d2a。 */
+  bandColor?: number | string;
+}
+
+export function buildStrawHat(
+  THREE: FortniteFaceThree,
+  options: StrawHatOptions = {},
+): Three.Group {
+  const headSize = options.headSize ?? FORTNITE_FACE_HEAD_SIZE;
+  const scale = headSize / FORTNITE_FACE_HEAD_SIZE;
+  const brimColor = options.brimColor ?? 0xf2d06b;
+  const bandColor = options.bandColor ?? 0xd43d2a;
+  const hat = new THREE.Group();
+  hat.name = "strawHat";
+  // つば：頭頂に載る黄色い円盤（頭の一辺 0.55 に対して半径 0.42）。
+  // グライダー（頭上 y=2.6＝頭中心から +0.45）に当たらないよう、
+  // 帽子全体の頂点は頭中心から +0.45 未満に収める。
+  const brim = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.42 * scale, 0.42 * scale, 0.03 * scale, 20),
+    new THREE.MeshLambertMaterial({ color: brimColor }),
+  );
+  brim.position.y = headSize / 2 + 0.005;
+  brim.castShadow = false;
+  hat.add(brim);
+  // ドーム：半球を少しつぶした形。
+  const dome = new THREE.Mesh(
+    new THREE.SphereGeometry(0.24 * scale, 14, 8, 0, Math.PI * 2, 0, Math.PI / 2),
+    new THREE.MeshLambertMaterial({ color: brimColor }),
+  );
+  dome.scale.y = 0.7;
+  dome.position.y = headSize / 2 + 0.005;
+  dome.castShadow = false;
+  hat.add(dome);
+  // バンド：ドームの根元の赤い帯。
+  const band = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.25 * scale, 0.25 * scale, 0.06 * scale, 14),
+    new THREE.MeshLambertMaterial({ color: bandColor }),
+  );
+  band.position.y = headSize / 2 + 0.05;
+  band.castShadow = false;
+  hat.add(band);
+  return hat;
+}
+
+/** 麦わら帽子のオン／オフの保存先（ロッカーの流儀に合わせた localStorage）。 */
+export const STRAW_HAT_STORAGE_KEY = "xcord:fortnite:strawHat";
+
+/** 麦わら帽子がオンか（SSR 安全。未設定ならオフ）。 */
+export function isStrawHatEnabled(): boolean {
+  try {
+    if (typeof localStorage === "undefined") return false;
+    return localStorage.getItem(STRAW_HAT_STORAGE_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+/** 麦わら帽子のオン／オフを保存する（SSR 安全）。 */
+export function setStrawHatEnabled(enabled: boolean): void {
+  try {
+    if (typeof localStorage === "undefined") return;
+    localStorage.setItem(STRAW_HAT_STORAGE_KEY, enabled ? "1" : "0");
+  } catch {
+    // 保存できなくても続行する。
+  }
+}
 export function buildFortniteFace(
   THREE: FortniteFaceThree,
   options: FortniteFaceOptions,

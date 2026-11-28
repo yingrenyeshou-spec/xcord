@@ -12,6 +12,7 @@ import type {
   LandmarkDef,
   PoiDef,
   Prop,
+  RiverDef,
   RoadDef,
   TreeKind,
   Vec3,
@@ -78,15 +79,35 @@ function fbm(x: number, z: number, seed: number): number {
   return sum / weightSum;
 }
 
+/** 1次元ハッシュ（バイオーム境界のうねり用。決定的・シード付き）。 */
+function hash1(n: number, seed: number): number {
+  let h = Math.imul((n | 0) + Math.imul(seed | 0, 374761393), 668265263);
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  h ^= h >>> 16;
+  return (h >>> 0) / 4294967296;
+}
+
+/** 1次元スムーズノイズ（0..1。hash1 の線形補間に smoothstep をかける）。 */
+function smoothNoise1(x: number, seed: number): number {
+  const ix = Math.floor(x);
+  const fx = x - ix;
+  const a = hash1(ix, seed);
+  const b = hash1(ix + 1, seed);
+  return a + (b - a) * smoothstep(fx);
+}
+
 /**
  * バイオーム判定（2330-map #9・Team B と同じ数値で実装する純粋関数）。
- * z < -500 → snow、x > 500 → cherry、z > 550 → desert、それ以外 → grass。
- * 判定はこの順番（重なる場所は先のルールが勝つ。例：北東は snow）。
+ * 境界は直線ではなく決定的なうねり付き（2026-11-27・マップ地形改善。
+ * 本家のバイオーム境界は直線ではなく自然な曲線のため）。うねりは
+ * ±70m・波長約260m。判定の順番は従来通り（重なる場所は先のルールが勝つ。
+ * 例：北東は snow）。
+ * fortniteWorld.ts の getBiome と数値・順番を完全に一致させること。
  */
 export function getBiome(x: number, z: number): BiomeKind {
-  if (z < -500) return "snow";
-  if (x > 500) return "cherry";
-  if (z > 550) return "desert";
+  if (z < -500 + (smoothNoise1(x / 260, 11) - 0.5) * 140) return "snow";
+  if (x > 500 + (smoothNoise1(z / 260, 23) - 0.5) * 140) return "cherry";
+  if (z > 550 + (smoothNoise1(x / 260, 37) - 0.5) * 140) return "desert";
   return "grass";
 }
 
@@ -197,6 +218,83 @@ const LAKES: Array<{ x: number; z: number; rx: number; rz: number }> = [
 ];
 
 /**
+ * 山（2026-11-27・マップ地形改善。本家 Ch.1 の山地を模した4つの山塊）。
+ * 平頂ガウス型：半径の 55% までは頂上高さそのまま、外側 45% で
+ * なだらかに裾へ落ちる（外縁の傾斜は最大で約 0.7＝崖に近い急斜面）。
+ * 頂上は base 高さ＋h で約 50〜70m（本家の山は約 50〜100m）。
+ * 位置は POI 中心から 200m 以上、湖・川・道路からも離してある。
+ */
+const MOUNTAINS: Array<{ x: number; z: number; r: number; h: number; name: string }> = [
+  { x: -850, z: 550, r: 160, h: 42, name: "Mt. West" },
+  { x: 850, z: -750, r: 150, h: 46, name: "Mt. East" },
+  { x: 150, z: 520, r: 170, h: 40, name: "Mt. South" },
+  { x: -450, z: -800, r: 120, h: 44, name: "Mt. North" },
+];
+
+/**
+ * 川（2026-11-27・マップ地形改善。本家 Ch.1 の水系を模した3本）。
+ * 湖から海へ流れる：R1 は湖A→北の海、R2 は湖B→西の海、R3 は湖C→東の海。
+ * 地形は川沿いを約 0.3m まで掘り下げ、Team B が水面を描く（buildWater）。
+ * 道路・POI・山とは交わらない（最短：R1 と The Chest 267m、R2 と Lantern Landing 250m）。
+ */
+const RIVERS: RiverDef[] = [
+  {
+    width: 12,
+    path: [
+      { x: 0, z: -500 },
+      { x: 40, z: -650 },
+      { x: -30, z: -800 },
+      { x: 0, z: -1000 },
+    ],
+  },
+  {
+    width: 12,
+    path: [
+      { x: -350, z: 100 },
+      { x: -550, z: 120 },
+      { x: -750, z: 80 },
+      { x: -1000, z: 100 },
+    ],
+  },
+  {
+    width: 10,
+    path: [
+      { x: 820, z: -300 },
+      { x: 920, z: -320 },
+      { x: 1000, z: -300 },
+    ],
+  },
+];
+
+/**
+ * POIの地形特徴（2026-11-27・マップ地形改善。POIごとに地形の個性を付ける）。
+ * bump＝平頂の丘（山と同じ形）、dish＝窪み（h は負。中心で h m 下がる）。
+ * 砦は丘の上、ラグーンは窪地、洞窟は小高い丘にある。
+ */
+const POI_FEATURES: Array<{ x: number; z: number; r: number; h: number; kind: "bump" | "dish" }> = [
+  { x: 650, z: -550, r: 130, h: 9, kind: "bump" }, // Fortune's Fort の台地
+  { x: 250, z: -650, r: 150, h: -3, kind: "dish" }, // Loot Lagoon の窪地
+  { x: 550, z: -100, r: 110, h: 7, kind: "bump" }, // Cursed Cavern の丘
+];
+
+/** 点 (x, z) からポリラインまでの最短距離（m）。 */
+function distToPolyline(x: number, z: number, path: Array<{ x: number; z: number }>): number {
+  let best = Infinity;
+  for (let s = 0; s + 1 < path.length; s++) {
+    const a = path[s];
+    const b = path[s + 1];
+    const abx = b.x - a.x;
+    const abz = b.z - a.z;
+    const len2 = abx * abx + abz * abz;
+    const t = len2 === 0 ? 0 : clamp(((x - a.x) * abx + (z - a.z) * abz) / len2, 0, 1);
+    const px = a.x + abx * t;
+    const pz = a.z + abz * t;
+    best = Math.min(best, Math.hypot(x - px, z - pz));
+  }
+  return best;
+}
+
+/**
  * ハイトマップを生成する。
  * 1) fBm で起伏を作る（高さ 2〜28m）。
  * 2) 3x3 ボックスブラーを3回かけてスムージングし、コントラストを 2倍に広げる。
@@ -206,9 +304,12 @@ const LAKES: Array<{ x: number; z: number; rx: number; rz: number }> = [
  *    湖岸の傾斜が急な崖にならないようにする）。
  * 5) マップ端（|x| or |z| が 650m 以遠）で高さを 1m へ緩やかに落とし、
  *    海／崖にする（落差が急にならないよう 350m かけて落とす）。
- * 6) POI周辺を比較的平坦に保つ（POI中心から半径 50m は中心の高さに揃え、
+ * 6) 川沿いを約 0.3m まで掘り下げる（2026-11-27。幅の外側 36m でなだらかに繋ぐ）。
+ * 7) 山・POIの地形特徴を載せる（2026-11-27。4つの山塊＋砦の台地＋
+ *    ラグーンの窪地＋洞窟の丘。端の落とし込みの後に載せるため潰されない）。
+ * 8) POI周辺を比較的平坦に保つ（POI中心から半径 50m は中心の高さに揃え、
  *    90m までなだらかに繋ぐ。移動・ボット経路を壊さないため）。
- * 7) 0〜40m にクランプする。
+ * 9) 0〜80m にクランプする（2026-11-27。旧 0〜40m。山の頂上は約 50〜70m）。
  */
 function buildHeightGrid(seed: number): number[][] {
   const grid: number[][] = [];
@@ -304,7 +405,52 @@ function buildHeightGrid(seed: number): number[][] {
       const x = -HALF + i * GRID_STEP;
       const edge = Math.max(Math.abs(x), Math.abs(z)) / HALF;
       const t = smoothstep((edge - 0.65) / 0.35);
-      grid[j][i] = clamp(grid[j][i] * (1 - t) + 1 * t, 0, 40);
+      grid[j][i] = clamp(grid[j][i] * (1 - t) + 1 * t, 0, 80);
+    }
+  }
+  // 川：ポリライン沿いの地形を約 0.3m まで掘り下げる（2026-11-27・
+  // マップ地形改善。本家 Ch.1 の川・Loot Lake の水系を模した3本）。
+  // 幅の内側は完全に掘り、外側 36m でなだらかに繋ぐ。
+  for (let j = 0; j < GRID_N; j++) {
+    const z = -HALF + j * GRID_STEP;
+    for (let i = 0; i < GRID_N; i++) {
+      const x = -HALF + i * GRID_STEP;
+      for (const river of RIVERS) {
+        const d = distToPolyline(x, z, river.path);
+        const half = river.width / 2;
+        if (d < half + 36) {
+          const w = d < half ? 1 : 1 - smoothstep((d - half) / 36);
+          grid[j][i] = grid[j][i] * (1 - w) + 0.3 * w;
+        }
+      }
+    }
+  }
+  // 山・POIの地形特徴（2026-11-27・マップ地形改善）。端の落とし込みの
+  // 後に載せる（端で潰されないため）。POI平坦化の前に載せる
+  // （砦の台地の中心高さが平坦化の基準になる）。
+  for (let j = 0; j < GRID_N; j++) {
+    const z = -HALF + j * GRID_STEP;
+    for (let i = 0; i < GRID_N; i++) {
+      const x = -HALF + i * GRID_STEP;
+      for (const m of MOUNTAINS) {
+        const d = Math.hypot(x - m.x, z - m.z);
+        if (d < m.r) {
+          const t = smoothstep((d - m.r * 0.55) / (m.r * 0.45));
+          grid[j][i] += m.h * (1 - t);
+        }
+      }
+      for (const f of POI_FEATURES) {
+        const d = Math.hypot(x - f.x, z - f.z);
+        if (d < f.r) {
+          if (f.kind === "dish") {
+            const t = smoothstep(d / f.r);
+            grid[j][i] += f.h * (1 - t); // f.h は負（中心で -3m の窪み）
+          } else {
+            const t = smoothstep((d - f.r * 0.55) / (f.r * 0.45));
+            grid[j][i] += f.h * (1 - t);
+          }
+        }
+      }
     }
   }
   // POI周辺の平坦化（2330-map #8）：POI中心の高さに半径 50m まで揃え、
@@ -325,6 +471,10 @@ function buildHeightGrid(seed: number): number[][] {
         }
       }
     }
+  }
+  // 最終クランプ（山の頂上が 80m を超えないよう保証。2026-11-27）。
+  for (let j = 0; j < GRID_N; j++) {
+    for (let i = 0; i < GRID_N; i++) grid[j][i] = clamp(grid[j][i], 0, 80);
   }
   return grid;
 }
@@ -690,6 +840,7 @@ export function createWorld(seed: number): World {
     roads: ROADS.map((r) => ({ ...r, path: r.path.map((p) => ({ ...p })) })),
     bridges: BRIDGES.map((b) => ({ ...b })),
     lakes: LAKES.map((l) => ({ ...l })),
+    rivers: RIVERS.map((r) => ({ ...r, path: r.path.map((p) => ({ ...p })) })),
     lootSpots,
     chestSpots,
     busFrom,

@@ -4,8 +4,9 @@
 // - 投票済み or 締切後: 結果バー付きの表示
 // - multiSelect の場合は「投票を確定」ボタンで最終送信
 import { useEffect, useMemo, useState } from "react";
+import { useSession } from "next-auth/react";
 import { Vote, Users } from "lucide-react";
-import { PollShape, formatPollRemaining } from "@/lib/pollTypes";
+import { PollShape, formatPollRemaining, largestRemainderPercentages } from "@/lib/pollTypes";
 import { formatCount } from "@/lib/utils";
 
 export default function PollDisplay({ poll: initial, readOnly = false }: { poll: PollShape; readOnly?: boolean }) {
@@ -24,10 +25,21 @@ export default function PollDisplay({ poll: initial, readOnly = false }: { poll:
 
   const closed = poll.closed || new Date(poll.closesAt).getTime() <= Date.now();
   const alreadyVoted = poll.myVotes.length > 0;
+  // 2026-11-28 0341 #14: 未ログインだと投票ボタンが押せて「未認証」アラートが出るため、
+  // ゲストは結果表示 (読み取り専用) にする。読み込み中 (loading) は従来通り
+  // 投票フォームのままにし、ログイン済みユーザーに結果が一瞬見えるのを防ぐ。
+  const { status: sessionStatus } = useSession();
+  const isGuest = sessionStatus === "unauthenticated";
   // 2026-11-23 1141 #13: 引用枠の投票は結果表示のみ (投票できない)。
-  const showResults = readOnly || closed || alreadyVoted;
+  const showResults = readOnly || closed || alreadyVoted || isGuest;
 
   const total = poll.totalVotes || 0;
+  // 2026-11-28 0341 #19: 各選択肢を独立に丸めると合計が 99% / 101% になるため、
+  // 最大剰余法で合計ちょうど 100 にする。
+  const percentages = useMemo(
+    () => largestRemainderPercentages(poll.options.map((o) => o.count), total),
+    [poll.options, total]
+  );
   const leader = useMemo(() => {
     if (total === 0) return null;
     let best = poll.options[0];
@@ -36,7 +48,7 @@ export default function PollDisplay({ poll: initial, readOnly = false }: { poll:
   }, [poll.options, total]);
 
   const submit = async (optionIds: string[]) => {
-    if (busy || closed || readOnly || optionIds.length === 0) return;
+    if (busy || closed || readOnly || isGuest || optionIds.length === 0) return;
     setBusy(true);
     try {
       const res = await fetch(`/api/polls/${poll.id}/vote`, {
@@ -67,7 +79,7 @@ export default function PollDisplay({ poll: initial, readOnly = false }: { poll:
   };
 
   const toggleOption = (id: string) => {
-    if (closed || readOnly) return;
+    if (closed || readOnly || isGuest) return;
     if (poll.multiSelect) {
       setPending((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
     } else {
@@ -84,8 +96,8 @@ export default function PollDisplay({ poll: initial, readOnly = false }: { poll:
         </div>
       )}
       <div className="space-y-1.5">
-        {poll.options.map((o) => {
-          const pct = total > 0 ? Math.round((o.count / total) * 100) : 0;
+        {poll.options.map((o, idx) => {
+          const pct = percentages[idx] ?? 0;
           const chosen = poll.myVotes.includes(o.id) || pending.includes(o.id);
           const isLeader = leader?.id === o.id && total > 0;
           if (showResults) {

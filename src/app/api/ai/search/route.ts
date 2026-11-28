@@ -5,6 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { callOpenRouter } from "@/lib/ai";
 import { isRateLimited } from "@/lib/rateLimit";
 import { checkAiUserCap, AiCapExceededError } from "@/lib/aiProviderRouter";
+import { checkAiAnonCap, recordAiAnonUsage, AI_ANON_DAILY_LIMIT, AI_ANON_MONTHLY_LIMIT } from "@/lib/aiAnonCap";
 import { getCloseFriendOwnerIds, getFollowingIds, canViewPost } from "@/lib/visibility";
 import { getExcludedAuthorIds } from "@/lib/postAccess";
 import { getClientIp } from "@/lib/clientIp";
@@ -55,6 +56,21 @@ export async function POST(req: Request) {
     const cap = await checkAiUserCap(meId);
     if (!cap.allowed) {
       return NextResponse.json({ error: new AiCapExceededError(cap).message }, { status: 429 });
+    }
+  } else {
+    // 2026-11-28 日次 #7: 未ログイン時も IP 単位で日次・月次上限を数える。
+    // 従来は 10回/分のバケットだけで、上限が無かった（最大 14,400回/日）。
+    const anonCap = checkAiAnonCap(getClientIp(req.headers));
+    if (!anonCap.allowed) {
+      return NextResponse.json(
+        {
+          error:
+            anonCap.reason === "monthly"
+              ? `未ログインの AI 検索は 1 か月 ${AI_ANON_MONTHLY_LIMIT} 回までです。ログインすると上限が上がります`
+              : `未ログインの AI 検索は 1 日 ${AI_ANON_DAILY_LIMIT} 回までです。ログインすると上限が上がります`,
+        },
+        { status: 429 }
+      );
     }
   }
 
@@ -190,6 +206,9 @@ export async function POST(req: Request) {
 
   try {
     const answer = await callOpenRouter(prompt, 500, undefined, "chat", meId ?? null);
+    // 2026-11-28 日次 #7: 未ログイン時の成功分だけ IP カウンタに記録する
+    // （可視投稿 0 件・エラー時は LLM を呼ばないため数えない）。
+    if (!meId) recordAiAnonUsage(getClientIp(req.headers));
     return NextResponse.json({
       answer,
       posts: visible.map((p) => ({

@@ -1,7 +1,8 @@
-import { NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { isSameOriginRequest } from "@/lib/sameOrigin";
 
 // POST /api/auth/logout — 現在のセッション (LoginSession 行) を無効化する。
 // JWT 自体はクライアントの Cookie 削除だけでは失効せず、maxAge (30日) まで
@@ -17,7 +18,13 @@ import { prisma } from "@/lib/prisma";
 // これにより「ログアウトしたら復帰手段も消える」を実現する。
 // 端末はセッションの sid に紐付く LoginSession.deviceId から取得する。
 // 他端末の切り替えトークンは残す (他端末でのワンタップ切り替えは維持)。
-export async function POST() {
+// 2026-11-28 0141 連続スイープ #2: ミドルウェアは /api/auth を CSRF チェック
+// より前に素通りさせるため、ここで自オリジン確認を行う (account-switch の
+// 3ルートと同じパターン。Origin・Referer が無いサーバー間呼び出しは通す)。
+export async function POST(req: NextRequest) {
+  if (!isSameOriginRequest(req)) {
+    return NextResponse.json({ error: "オリジンが一致しません" }, { status: 403 });
+  }
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ ok: true });
   const userId = session.user.id;

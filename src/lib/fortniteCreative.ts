@@ -14,7 +14,7 @@ import type {
   Vec3,
   World,
 } from "./fortniteTypes";
-import { MATERIAL_HP } from "./fortniteTypes";
+import { pieceHpFor } from "./fortniteBuild";
 
 /** 保存JSONのバージョン。ピースの型が変わったら上げること。 */
 export const CREATIVE_VERSION = 1;
@@ -164,6 +164,55 @@ export function creativeTimeUp(
   return state.time >= settings.timeLimit;
 }
 
+// ---- クリエイティブの XP（2026-11-28 19巡 新-3） ----
+// 本家はどのモードで稼いだ XP も全パスに同時反映される（2024-12-01 以降）。
+// xcord はクリエで遊んでもパスが一切進まなかったため、プレイ時間と
+// 建築数に応じた XP をエンジンがセッション中に少しずつ付与する。
+// BR 1試合の約 9,000 XP（1902 B-3 のアコレード制）に対し、クリエは
+// 放置・量産での稼ぎを防ぐため 1セッション 4,000 XP で頭打ちにする。
+
+/** クリエの時間 XP：60秒ごとに付与する XP。 */
+export const CREATIVE_XP_PER_MINUTE = 300;
+/** クリエの時間 XP のセッション上限（10分で頭打ち）。 */
+export const CREATIVE_XP_TIME_CAP = 3000;
+/** クリエの建築 XP：10ピースごとに付与する XP。 */
+export const CREATIVE_XP_PER_10_PIECES = 100;
+/** クリエの建築 XP のセッション上限（100ピース分で頭打ち）。 */
+export const CREATIVE_XP_BUILD_CAP = 1000;
+/** クリエの XP のセッション合計上限（時間＋建築の合計）。 */
+export const CREATIVE_XP_SESSION_CAP = 4000;
+
+/**
+ * クリエイティブの累計 XP を計算する（純粋関数。エンジン・プローブ共用）。
+ * playSeconds：セッションの累計プレイ時間（秒）。piecesBuilt：建てた
+ * ピース数。alreadyAwarded：このセッションで付与済みの XP。
+ * 時間 XP（60秒ごとに 300、上限 3000）と建築 XP（10ピースごとに 100、
+ * 上限 1000）の合計をセッション上限 4000 で頭打ちし、付与済み分を
+ * 引いた「今回付与すべき分」を返す。0 以下なら 0。
+ */
+export function calcCreativeXp(args: {
+  playSeconds: number;
+  piecesBuilt: number;
+  alreadyAwarded: number;
+}): { xp: number; timeXp: number; buildXp: number } {
+  // 1e-6 の余裕：dt=1/60 の累積は浮動小数点誤差で 60.0 を僅かに下回る
+  // ことがあり（59.9999999…秒）、そのまま floor すると 60秒ちょうどで
+  // 0XP になってしまうため。
+  const seconds = Math.max(0, Math.floor(args.playSeconds + 1e-6));
+  const pieces = Math.max(0, Math.floor(args.piecesBuilt));
+  const already = Math.max(0, Math.floor(args.alreadyAwarded));
+  const timeXp = Math.min(
+    CREATIVE_XP_TIME_CAP,
+    Math.floor(seconds / 60) * CREATIVE_XP_PER_MINUTE,
+  );
+  const buildXp = Math.min(
+    CREATIVE_XP_BUILD_CAP,
+    Math.floor(pieces / 10) * CREATIVE_XP_PER_10_PIECES,
+  );
+  const total = Math.min(CREATIVE_XP_SESSION_CAP, timeXp + buildXp);
+  return { xp: Math.max(0, total - already), timeXp, buildXp };
+}
+
 // ---- エディットした壁の穴の描画（1v1班と共有） ----
 
 /**
@@ -225,6 +274,45 @@ export function wallTileSegments(openTiles: number[]): {
       w: size,
       h: size,
       d: 4,
+    });
+  }
+  return segs;
+}
+
+/**
+ * 3x3 エディットタイルの描画セグメント（水平面版。2026-11-27・エディット配線）。
+ * 床・屋根の残りタイル1枚ずつの箱を返す。1タイルは 4/3 x 4/3m
+ * （厚さ 0.3m＝床の薄板と同じ）。壁版 wallTileSegments と同じ並び
+ * （u＝左右、v＝奥行き＝facing 方向）で、グループの rotation.y =
+ * facing に合わせたローカル座標に変換してある：dx = u（facing の右方向）、
+ * dz = -v（ローカル +z は facing と逆向き）。dy = 0（ピース中心＝薄板の中心）。
+ * 屋根は FortniteGame.tsx 側で dy を -1.85 にずらして底面に置く
+ * （ピラミッドの代わりに平板で描く。穴が見えるための妥協）。
+ */
+export function floorTileSegments(openTiles: number[]): {
+  dx: number;
+  dy: number;
+  dz: number;
+  w: number;
+  h: number;
+  d: number;
+}[] {
+  const open = new Set(openTiles.filter((t) => Number.isInteger(t) && t >= 0 && t <= 8));
+  const segs: { dx: number; dy: number; dz: number; w: number; h: number; d: number }[] = [];
+  const size = 4 / 3;
+  for (let tile = 0; tile < 9; tile++) {
+    if (open.has(tile)) continue;
+    const col = tile % 3;
+    const row = Math.floor(tile / 3);
+    const u = (col - 1) * size;
+    const v = (1 - row) * size;
+    segs.push({
+      dx: u,
+      dy: 0,
+      dz: -v,
+      w: size,
+      h: 0.3,
+      d: size,
     });
   }
   return segs;
@@ -444,7 +532,8 @@ export function applyIslandPieces(
 ): number {
   const pieces: BuildPiece[] = [];
   for (const saved of data.pieces) {
-    const maxHp = MATERIAL_HP[saved.material];
+    // 15巡 B-2：最大HPはピース種別ごとに決める（階段・床・屋根は壁より低い）。
+    const maxHp = pieceHpFor(saved.type, saved.material).max;
     pieces.push({
       id: state.nextId++,
       type: saved.type,

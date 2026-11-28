@@ -6,6 +6,7 @@ import { prisma } from "./prisma";
 import { extractMentions } from "./mentions";
 import { filterNotifiable, getNotifyExcludedRecipientIds } from "./notifyPrefs";
 import { pushNotification } from "./realtimeNotify";
+import { getChannelNotifyLevels, canPushMention } from "./channelNotify";
 import { getChannelAudience, canUseSpecialMention } from "./channelAudience";
 
 const MENTION_PREVIEW_LEN = 80;
@@ -66,14 +67,13 @@ export async function resolveChannelMentionRecipientIds(ctx: MentionCtx): Promis
   const excludedIds = await getNotifyExcludedRecipientIds(ctx.actorId, targetIds);
   const unblockedIds = targetIds.filter((id) => !excludedIds.has(id));
   const notifiableIds = await filterNotifiable(unblockedIds, "mention");
+  // 2026-11-28 0741 #1: サーバー全体のミュート / notifyLevel "none" の
+  // 人にもメンションのプッシュを送らない (赤バッジ自体は残す)。
+  // 判定は channelNotify の effectiveLevel で通常送信と共有。
   let mentionedTargets = notifiableIds;
   if (notifiableIds.length > 0) {
-    const readStates = await prisma.channelReadState.findMany({
-      where: { userId: { in: notifiableIds }, channelId: ctx.channelId },
-      select: { userId: true, muted: true, notifyLevel: true },
-    });
-    const silenced = new Set(readStates.filter((s) => s.muted || s.notifyLevel === "none").map((s) => s.userId));
-    mentionedTargets = notifiableIds.filter((id) => !silenced.has(id));
+    const levels = await getChannelNotifyLevels(notifiableIds, ctx.channelId, ctx.serverId);
+    mentionedTargets = notifiableIds.filter((id) => canPushMention(levels.get(id) ?? { muted: false, level: "all" }));
   }
   return mentionedTargets.slice(0, MAX_MENTION_TARGETS);
 }

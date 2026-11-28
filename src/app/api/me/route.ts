@@ -181,10 +181,18 @@ export async function PATCH(req: Request) {
     if (!isValidAccentColor(body.accentColor)) return NextResponse.json({ error: "アクセントカラーは #RRGGBB 形式で指定してください" }, { status: 400 });
     data.accentColor = body.accentColor;
   }
-  if (typeof body.uiMode === "string" && ["discord", "x", "hybrid"].includes(body.uiMode)) data.uiMode = body.uiMode;
+  // 2026-11-28 0741 #5: 不正な enum 値は 400 を返す (従来は無言で
+  // 捨てていた。theme は既に同じ扱いで 400 を返す)。
+  if (typeof body.uiMode === "string") {
+    if (!["discord", "x", "hybrid"].includes(body.uiMode)) return NextResponse.json({ error: "UIモードが不正です" }, { status: 400 });
+    data.uiMode = body.uiMode;
+  }
   if (typeof body.isPrivate === "boolean") data.isPrivate = body.isPrivate;
   if (typeof body.hideOnlineStatus === "boolean") data.hideOnlineStatus = body.hideOnlineStatus;
-  if (typeof body.status === "string" && ["online", "idle", "dnd"].includes(body.status)) data.status = body.status;
+  if (typeof body.status === "string") {
+    if (!["online", "idle", "dnd"].includes(body.status)) return NextResponse.json({ error: "ステータスが不正です" }, { status: 400 });
+    data.status = body.status;
+  }
   if (typeof body.customStatus === "string") {
     const v = body.customStatus.trim().slice(0, 100) || null;
     if (v !== null && !forbiddenControlChars.test(v)) return NextResponse.json({ error: "ステータスに制御文字は使用できません" }, { status: 400 });
@@ -196,13 +204,18 @@ export async function PATCH(req: Request) {
     data.aiPersonaNotes = v;
   }
   if (typeof body.avatarDecoration === "string" || body.avatarDecoration === null) {
-    data.avatarDecoration = isValidDecorationId(body.avatarDecoration) ? body.avatarDecoration : null;
+    // 2026-11-28 0741 #5: 不正な値は無視する (従来は null を代入して
+    // 装備中のデコレーションを消していた)。null は明示の解除として残す。
+    if (body.avatarDecoration === null || isValidDecorationId(body.avatarDecoration)) {
+      data.avatarDecoration = body.avatarDecoration;
+    }
   }
   if (Array.isArray(body.badges)) data.badges = sanitizeBadgeIds(body.badges);
   for (const key of ["notifyLikes", "notifyReposts", "notifyReplies", "notifyMentions", "notifyFollows", "notifyGameHosted", "notifyAnnouncement", "notifyPosts", "notifyFollowRequests", "notifyQuotes", "notifyGroups", "notifyBanner"] as const) {
     if (typeof body[key] === "boolean") data[key] = body[key];
   }
-  if (typeof body.sensitiveVisibility === "string" && ["show", "blur", "hide"].includes(body.sensitiveVisibility)) {
+  if (typeof body.sensitiveVisibility === "string") {
+    if (!["show", "blur", "hide"].includes(body.sensitiveVisibility)) return NextResponse.json({ error: "表示設定が不正です" }, { status: 400 });
     data.sensitiveVisibility = body.sensitiveVisibility;
   }
 

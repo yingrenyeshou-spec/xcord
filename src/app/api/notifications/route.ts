@@ -4,6 +4,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
 import { pushUnreadChanged } from "@/lib/realtimeNotify";
+import { canViewPost, getFollowingIds, getCloseFriendOwnerIds } from "@/lib/visibility";
 
 // 未読バッジ用の軽量カウント。GET の一覧と同じ数え方にするため、
 // 2026-11-22 1541 #4: 対象は未読の最新 200 件に限る。従来は最新 200 件
@@ -55,7 +56,7 @@ async function countUnreadNotifications(me: string): Promise<number> {
   const existingPosts = entityIds.length
     ? await prisma.post.findMany({
         where: { id: { in: entityIds } },
-        select: { id: true, authorId: true, quotePostId: true, author: { select: { isPrivate: true } } },
+        select: { id: true, authorId: true, quotePostId: true, visibility: true, author: { select: { isPrivate: true } } },
       })
     : [];
   const postById = new Map(existingPosts.map((p) => [p.id, p]));
@@ -80,6 +81,32 @@ async function countUnreadNotifications(me: string): Promise<number> {
       select: { followingId: true },
     });
     for (const f of follows) followedMentionAuthors.add(f.followingId);
+  }
+
+  // 2026-11-28 0741 #9: 公開→フォロワー限定への編集で見られなくなった
+  // 投稿への mention/post 行は数えない (一覧側と同じ canViewPost 判定)。
+  // visibility が public の投稿は判定不要のため、非 public の行がある
+  // ときだけフォロー関係を取得する。
+  let unviewablePostIds = new Set<string>();
+  {
+    const needVisibilityCheck = mentionPosts.some((n) => {
+      const p = postById.get(n.entityId as string);
+      return !!p && (p as any).visibility && (p as any).visibility !== "public";
+    });
+    if (needVisibilityCheck) {
+      const [followingIds, closeFriendOwnerIds, meRow] = await Promise.all([
+        getFollowingIds(me),
+        getCloseFriendOwnerIds(me),
+        prisma.user.findUnique({ where: { id: me }, select: { isAdmin: true } }),
+      ]);
+      for (const n of mentionPosts) {
+        const p = postById.get(n.entityId as string);
+        if (!p) continue;
+        if (!canViewPost({ meId: me, isAdmin: !!meRow?.isAdmin, authorId: p.authorId, visibility: (p as any).visibility, followingIds, closeFriendOwnerIds })) {
+          unviewablePostIds.add(n.entityId as string);
+        }
+      }
+    }
   }
   // 2026-11-22 0741 #8: 終了・キャンセル・削除済みのゲームの game_hosted 行は
   // 一覧を開くまでバッジに残るため、カウント側でも一覧と同じ存在／
@@ -161,6 +188,11 @@ async function countUnreadNotifications(me: string): Promise<number> {
         post.authorId !== me &&
         !followedMentionAuthors.has(post.authorId)
       ) {
+        continue;
+      }
+      // 2026-11-28 0741 #9: 公開→フォロワー限定への編集で見られなく
+      // なった投稿への mention/post 行は数えない。
+      if ((n.type === "mention" || n.type === "post") && !n.serverId && unviewablePostIds.has(n.entityId as string)) {
         continue;
       }
       if (n.type === "like" && n.actorId && !heartSet.has(`${n.actorId}:${n.entityId}`)) continue;
@@ -250,6 +282,11 @@ export async function GET(req: Request) {
     where: {
       recipientId: me,
       type: types ? { in: Array.from(types) } : { not: "comment" },
+      // 2026-11-28 日次 #2: unread=1 のとき DB 側で read:false を絞る。
+      // 従来は 200 件取ってから JS で絞っていたため、窓の外にしか未読が
+      // 無いと「未読の通知はありません」と誤表示された（JS 側の
+      // フィルタは安全網として残す）。
+      ...(unreadOnly ? { read: false } : {}),
       ...(cursorDate
         ? {
             OR: [
@@ -287,11 +324,11 @@ export async function GET(req: Request) {
   const postLinked = notifs.filter(isPostLinked);
   const entityIds = Array.from(new Set(postLinked.map((n) => n.entityId as string)));
 
-  type NotificationPost = { id: string; authorId: string; quotePostId: string | null; author?: { isPrivate: boolean } | null };
+  type NotificationPost = { id: string; authorId: string; quotePostId: string | null; visibility: string; author?: { isPrivate: boolean } | null };
   const existingPosts: NotificationPost[] = entityIds.length
     ? await prisma.post.findMany({
         where: { id: { in: entityIds } },
-        select: { id: true, authorId: true, quotePostId: true, author: { select: { isPrivate: true } } },
+        select: { id: true, authorId: true, quotePostId: true, visibility: true, author: { select: { isPrivate: true } } },
       })
     : [];
   const postById = new Map<string, NotificationPost>(existingPosts.map((p) => [p.id, p]));
@@ -326,6 +363,32 @@ export async function GET(req: Request) {
       select: { followingId: true },
     });
     for (const f of follows) followedMentionAuthors.add(f.followingId);
+  }
+
+  // 2026-11-28 0741 #9: 公開→フォロワー限定への編集で見られなくなった
+  // 投稿への mention/post 行は陳腐化として消す (カウント側と同じ判定)。
+  // visibility が public の投稿は判定不要のため、非 public の行がある
+  // ときだけフォロー関係を取得する。
+  let unviewablePostIds = new Set<string>();
+  {
+    const needVisibilityCheck = mentionPostNotifs.some((n) => {
+      const p = postById.get(n.entityId as string);
+      return !!p && p.visibility && p.visibility !== "public";
+    });
+    if (needVisibilityCheck) {
+      const [followingIds, closeFriendOwnerIds, meRow] = await Promise.all([
+        getFollowingIds(me),
+        getCloseFriendOwnerIds(me),
+        prisma.user.findUnique({ where: { id: me }, select: { isAdmin: true } }),
+      ]);
+      for (const n of mentionPostNotifs) {
+        const p = postById.get(n.entityId as string);
+        if (!p) continue;
+        if (!canViewPost({ meId: me, isAdmin: !!meRow?.isAdmin, authorId: p.authorId, visibility: p.visibility, followingIds, closeFriendOwnerIds })) {
+          unviewablePostIds.add(n.entityId as string);
+        }
+      }
+    }
   }
 
   const likeReactionNotifs = postLinked.filter((n) => (n.type === "like" || n.type === "reaction") && n.actorId);
@@ -432,6 +495,12 @@ export async function GET(req: Request) {
       staleIds.push(n.id);
       return false;
     }
+    // 2026-11-28 0741 #9: 公開→フォロワー限定への編集で見られなく
+    // なった投稿への mention/post 行は陳腐化として消す。
+    if ((n.type === "mention" || n.type === "post") && !n.serverId && unviewablePostIds.has(n.entityId as string)) {
+      staleIds.push(n.id);
+      return false;
+    }
     if (n.type === "like" && n.actorId && !heartSet.has(`${n.actorId}:${n.entityId}`)) {
       staleIds.push(n.id); // いいねが取り消されている
       return false;
@@ -461,7 +530,8 @@ export async function GET(req: Request) {
   // 返信の多いユーザーの初回ページが重かった。
   const replyGroups = !cursorDate
     ? await prisma.postReplyNotifState.findMany({
-    where: { userId: me },
+    // 2026-11-28 日次 #2: unread=1 のとき返信グループも DB 側で未読だけにする。
+    where: { userId: me, ...(unreadOnly ? { read: false } : {}) },
     orderBy: { lastSeenAt: "desc" },
     take: 50,
     include: {
@@ -593,6 +663,11 @@ export async function GET(req: Request) {
 export async function PATCH() {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  // 2026-11-28 0741 #10: 「すべて既読」も GET と同じ 30回/分に制限する。
+  // 従来は制限が無く、連打で毎回 updateMany＋全端末への unread:changed が走った。
+  if (isRateLimited(`notifications-patch:${session.user.id}`, 30, 60_000)) {
+    return NextResponse.json({ error: "取得回数が多すぎます。少し待ってください" }, { status: 429 });
+  }
   // 既読化したらバッジキャッシュを即破棄する（最大 30 秒残り続けるのを防ぐ）。
   countCache.delete(session.user.id);
   await prisma.notification.updateMany({
@@ -600,6 +675,13 @@ export async function PATCH() {
     data: { read: true },
   });
   await prisma.postReplyNotifState.updateMany({
+    where: { userId: session.user.id, read: false },
+    data: { read: true },
+  });
+  // 2026-11-28 日次 #1: 「すべて既読」はチャンネルメンションの既読も進める。
+  // 従来は Notification 行＋PostReplyNotifState だけで、MentionReadState が
+  // 残り、サーバーレールの赤バッジが消えなかった。
+  await prisma.mentionReadState.updateMany({
     where: { userId: session.user.id, read: false },
     data: { read: true },
   });

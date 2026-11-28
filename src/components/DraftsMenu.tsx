@@ -139,8 +139,13 @@ export default function DraftsMenu({
                   <div className="text-xs text-primary line-clamp-2 whitespace-pre-wrap break-words">
                     {autoDraft.content || <span className="text-muted italic">(本文なし)</span>}
                   </div>
-                  <div className="mt-1 text-[10px] text-muted">
+                  <div className="mt-1 text-[10px] text-muted flex items-center gap-2 flex-wrap">
                     {formatClockTime(autoDraft.updatedAt, true)}
+                    {/* 2026-11-28 0341 #11: 自動下書き行にも手動行と同じ
+                        画像／投票バッジを出す (従来は本文＋時刻だけで、
+                        画像・投票付きか分からなかった)。 */}
+                    {autoDraft.images?.length > 0 && <span className="text-[10px]">🖼 {autoDraft.images.length}</span>}
+                    {autoDraft.pollDraft && <span className="text-[10px]">📊 投票</span>}
                   </div>
                 </button>
               </div>

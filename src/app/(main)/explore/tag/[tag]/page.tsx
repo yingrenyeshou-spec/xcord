@@ -9,9 +9,14 @@ import { useScrollMemory } from "@/hooks/useScrollMemory";
 
 // 2026-11-20 07:41 #20: !r.ok 時に throw する (エラーが空結果に見えて
 // 無言の空白になるのを防ぐ。SWR の error で表示する)。
+// 2026-11-28 日次 #13: data.error を通す (explore/page.tsx と同じ形)。
+// 従来はステータスだけの文言で、不正タグの「使えない文字が含まれています」が出なかった。
 const fetcher = async (url: string) => {
   const r = await fetch(url);
-  if (!r.ok) throw new Error(`読み込みに失敗しました (${r.status})`);
+  if (!r.ok) {
+    const data = await r.json().catch(() => ({}));
+    throw new Error(data?.error || `読み込みに失敗しました (${r.status})`);
+  }
   return r.json();
 };
 
@@ -88,7 +93,7 @@ export default function HashtagPage() {
       <div className="p-4 space-y-3">
         {postsError && (
           <div className="text-sm text-red-400 p-6 text-center">
-            投稿の読み込みに失敗しました <button onClick={() => mutate()} className="underline">再試行</button>
+            {postsError.message || "投稿の読み込みに失敗しました"} <button onClick={() => mutate()} className="underline">再試行</button>
           </div>
         )}
         {!posts && !postsError && (

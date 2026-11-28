@@ -11,7 +11,7 @@ import Link from "next/link";
 import { Crown, Gem, Medal, Star, Trophy, Users } from "lucide-react";
 import { GAME_KEYS, GAME_LABELS, LEADERBOARD_JUMP_STORAGE_KEY, MINESWEEPER_DIFFICULTIES, MINESWEEPER_DIFFICULTY_LABELS, isMinesweeperDifficulty, loadStats, type GameKey, type MinesweeperDifficulty } from "@/lib/gameStats";
 import { detectRankUp, loadPrevRanks, rankStorageKey, watchLeaderboardRank } from "@/lib/rankWatch";
-import { formatCountdown, scoreGapText, seasonInfo, tierForGame, TIER_ICONS, type TierInfo } from "@/lib/rankTiers";
+import { scoreGapText, tierForGame, tierScaleText, TIERS, TIER_ICONS, type TierInfo } from "@/lib/rankTiers";
 import { EmptyTrophy } from "./CraftBits";
 
 const fetcher = async (url: string) => {
@@ -47,7 +47,7 @@ type LeaderboardData = {
   versus: boolean;
   entries: Entry[];
   me: Entry | null;
-  /** Team B の API が返す先週の上位 3 件 (先週の王者 + 2・3 位)。配列。
+  /** Team B の API が返す先週の上位 3 件 (1〜3 位)。配列。
    * 先週データ無しなら []。未実装の古い API では undefined。 */
   prevWeekTop?: Entry[];
   /** Team B の API が返す自分の前週の順位とベストスコア (me があるときだけ)。
@@ -127,6 +127,28 @@ function formatBestScore(game: GameKey, score: number | null): string {
   return score.toLocaleString();
 }
 
+/** スコア列の見出し (ゲームごとに何の数値か分かる名前にする)。
+ * 2048 は「ベストスコア」だと何の数値か分からないため「合計スコア」。 */
+function scoreLabel(game: GameKey, versus: boolean): string {
+  if (versus) return "勝利数";
+  if (game === "rhythm") return "最高精度";
+  if (TIME_GAMES.includes(game)) return "最速タイム";
+  if (game === "clicker") return "累計コイン";
+  if (game === "game2048") return "合計スコア";
+  return "ベストスコア";
+}
+
+/** 何の順に並んでいるかを一文で説明する。2048 はタイルを合体して稼いだ
+ * 合計点 (大きいタイル1枚の数字ではない) であることを明記する。 */
+function criterionText(game: GameKey, versus: boolean): string {
+  if (versus) return "勝利数の順（同じ勝利数なら勝率の順）・3戦以上が対象";
+  if (game === "game2048") return "タイルを合体して稼いだ合計点の順（大きいタイル1枚の数字じゃないよ）";
+  if (game === "rhythm") return "一番よかった1曲の精度の順";
+  if (game === "clicker") return "累計で稼いだコインの順";
+  if (TIME_GAMES.includes(game)) return "一番速くクリアしたタイムの順";
+  return "ベストスコアの順";
+}
+
 function rankBadge(rank: number) {
   // 1〜3位は大きく・太くして一目で分かるようにする (4位以下も 28px→32px に拡大)。
   if (rank === 1) return <span className="w-8 h-8 rounded-full bg-amber-400 text-black text-base font-black flex items-center justify-center shrink-0 ring-2 ring-amber-200/70">1</span>;
@@ -159,8 +181,6 @@ export default function Leaderboard() {
   // フレンド絞り込み。?friends=1 を API に付ける (API 側は Team B が実装。
   // 未実装の間は API がパラメータを無視して全体を返す)。
   const [friendsOnly, setFriendsOnly] = useState(false);
-  // シーズンカウントダウン用 (1 分ごとに更新)。
-  const [now, setNow] = useState(() => new Date());
   // 順位アップのお祝い演出 (前回より順位が上がっていたら 1 回だけ)。
   const [rankUp, setRankUp] = useState(false);
   const activeGameBtnRef = useRef<HTMLButtonElement | null>(null);
@@ -185,8 +205,6 @@ export default function Leaderboard() {
       ? MIN_GAMES_FOR_VERSUS - localPlayed
       : null;
   const visibleEntries = showAll ? (data?.entries ?? []) : (data?.entries ?? []).slice(0, 10);
-  const season = seasonInfo(now);
-  const countdown = formatCountdown(season.endsAt.getTime() - now.getTime());
   // 自分の 1 つ上の順位の人 (自分のカードの「あと○で○位」用)。
   // 20 位以下だと entries (上位 20 件) にはいないため、API が返す
   // data.rival (me.rank − 1 位) をフォールバックにする。rival が無ければ出ない。
@@ -197,15 +215,7 @@ export default function Leaderboard() {
   const myGap = data?.me && aboveMe
     ? scoreGapText(game, versus ? data.me.wins : data.me.bestScore, versus ? aboveMe.wins : aboveMe.bestScore)
     : null;
-  const prevWeekTop = data?.prevWeekTop ?? [];
-  const prevChampion = prevWeekTop[0] ?? null;
   const myTier = data?.me ? tierOf(game, data.me) : null;
-
-  // シーズンカウントダウンを 1 分ごとに更新する (軽い setInterval)。
-  useEffect(() => {
-    const id = window.setInterval(() => setNow(new Date()), 60_000);
-    return () => window.clearInterval(id);
-  }, []);
 
   // ゲーム・期間・難易度・フレンド絞り込みを切り替えたら上位 10 件表示に戻す。
   useEffect(() => {
@@ -252,6 +262,18 @@ export default function Leaderboard() {
         ))}
       </div>
 
+      {/* ランク凡例: 6つのランクを色＋アイコン＋文字で並べ、上がる目安も書く。
+          色だけでは分からない (2026-11-27 ユーザー指摘) ため、文字でも分かるようにする。 */}
+      {tierScaleText(game) !== "" && (
+        <div className="flex items-center gap-1.5 flex-wrap">
+          <span className="text-xs font-bold text-muted shrink-0">ランク：</span>
+          {TIERS.map((t) => (
+            <TierBadge key={t.id} tier={t} />
+          ))}
+          <span className="text-xs text-muted">{tierScaleText(game)}</span>
+        </div>
+      )}
+
       {/* 期間切り替え */}
       <div className="flex items-center justify-between gap-2 flex-wrap">
         <div className="inline-flex rounded-xl border border-app overflow-hidden">
@@ -285,18 +307,8 @@ export default function Leaderboard() {
           フレンドのみ
         </button>
         <span className="text-xs text-muted">
-          {versus ? "勝利数順 ・ 3戦以上が対象" : game === "rhythm" ? "最高精度順" : "ベストスコア順"}
+          {criterionText(game, versus)}
         </span>
-      </div>
-
-      {/* シーズンヘッダー (Team F 【2】: 1行に縮める。先週の王者と終了までの
-          カウントダウンを同じ行に収め、2・3位の行は出さない)。 */}
-      <div className="card flex items-center gap-2 py-2 px-3">
-        <span className="min-w-0 flex-1 truncate text-xs font-bold">
-          シーズン: {season.label}
-          {prevChampion ? ` ・ 先週の王者: ${prevChampion.displayName}` : ""}
-        </span>
-        <span className="text-xs font-bold text-accent whitespace-nowrap tabular-nums">終了まで {countdown}</span>
       </div>
 
       {/* 難易度切り替え (マインスイーパーのみ)。「全体」は全難易度混合の従来集計。
@@ -397,7 +409,7 @@ export default function Leaderboard() {
             <span className="w-8 text-center shrink-0">順位</span>
             <span className="w-8 shrink-0" aria-hidden />
             <span className="min-w-0 flex-1">プレイヤー</span>
-            <span className="text-right shrink-0">{versus ? "勝利数" : game === "rhythm" ? "最高精度" : "ベストスコア"}</span>
+            <span className="text-right shrink-0">{scoreLabel(game, versus)}</span>
           </div>
           {visibleEntries.map((e) => {
             const isMe = data.me?.userId === e.userId;
@@ -490,7 +502,7 @@ export default function Leaderboard() {
         <Medal size={14} />
         {versus
           ? "対戦ゲームのランキングはサーバーに送られた対戦結果から集計しています。"
-          : "ソロゲームのランキングはサーバーに送られたベストスコアから集計しています。"}
+          : `ソロゲームのランキングはサーバーに送られた${scoreLabel(game, false)}から集計しています。`}
       </p>
     </div>
   );

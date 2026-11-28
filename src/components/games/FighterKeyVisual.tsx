@@ -50,5 +50,16 @@ export function FighterKeyVisualStrip({ chars, size }: { chars: readonly string[
 
 /** D-07: タイトル画面のキービジュアル (6キャラ)。 */
 export const FIGHTER_TITLE_KEY_CHARS = ["mario", "pikachu", "link", "kirby", "fox", "samus"] as const;
-/** D-07: ハブのスマッシュ対戦カードのキービジュアル (3キャラ。タイトル画面の部分集合)。 */
-export const FIGHTER_HUB_KEY_CHARS = ["mario", "pikachu", "link"] as const;
+
+/** V-2706-NEW40: スマブラのエンブレム (○に十字。本家のスマブラマーク)。
+    ハブのスマッシュ対戦カード用。キャラ絵を3人並べると「なぜこの3人?」に
+    なるため、キャラではなくマークを出す。タイトル画面の6キャラ帯はそのまま。 */
+export function FighterSmashEmblem({ size }: { size: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 100 100" aria-hidden="true" className="shrink-0">
+      <circle cx="50" cy="50" r="44" fill="none" stroke="#ffffff" strokeOpacity="0.85" strokeWidth="9" />
+      <rect x="44" y="10" width="12" height="80" fill="#ffffff" fillOpacity="0.85" />
+      <rect x="10" y="44" width="80" height="12" fill="#ffffff" fillOpacity="0.85" />
+    </svg>
+  );
+}

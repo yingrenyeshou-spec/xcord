@@ -18,8 +18,10 @@ const bodySchema = z.object({
   // 従来は max(300) のみで、160 字制限と制御文字チェックを迂回できていた。
   bio: bioSchema,
   avatarUrl: z.string().url().max(2000).optional().nullable(),
-  xHandle: z.string().trim().max(50).optional().nullable(),
-  instagramHandle: z.string().trim().max(50).optional().nullable(),
+  // 2026-11-28 0141 連続スイープ #1: PATCH /api/me・register と同じく
+  // ハンドルにも制御文字チェックを付ける (復旧経路だけ漏れていた迂回路)。
+  xHandle: z.string().trim().max(50).regex(forbiddenControlChars, "制御文字は使用できません").optional().nullable(),
+  instagramHandle: z.string().trim().max(50).regex(forbiddenControlChars, "制御文字は使用できません").optional().nullable(),
 });
 
 export async function POST(req: NextRequest) {

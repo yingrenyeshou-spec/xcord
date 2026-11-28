@@ -30,7 +30,18 @@ export default function ImageUploadButton({ images, setImages, max = 4, classNam
   };
 
   const handleFiles = async (files: FileList | null) => {
-    if (!files || files.length === 0 || uploadingRef.current) return;
+    if (!files || files.length === 0) {
+      if (inputRef.current) inputRef.current.value = "";
+      return;
+    }
+    // 2026-11-28 0341 #7: アップロード中に選んだファイルは無言で捨てず、
+    // input をリセットして知らせる (リセットしないと、同じファイルを
+    // 選び直しても onChange が発火せず無反応になる)。
+    if (uploadingRef.current) {
+      if (inputRef.current) inputRef.current.value = "";
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "アップロード中です。完了後に再度お試しください", kind: "discord" } }));
+      return;
+    }
     // 2026-11-24 1941 #14: 同じファイルを2回選ぶ重複を弾く。署名は
     // name+size+lastModified (URL は毎回変わるため比較に使えない)。
     // 同じ選択の中の重複もここで落とす。

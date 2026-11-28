@@ -131,7 +131,10 @@ export function VoiceCallProvider({ children }: { children: React.ReactNode }) {
         userId: args.userId,
         name: args.name,
         video: v.videoEnabled,
-        audio: v.audioEnabled,
+        // 2026-11-27 1341 #12 (D班): PTT 中は audioEnabled が true のまま
+        // トラックだけ OFF のため、そのまま送るとサーバーにマイク ON と
+        // 保存される。初回参加 (useVoiceChannel.ts initialAudio) と同じ式にする。
+        audio: v.pttEnabled ? false : v.audioEnabled,
         screenSharing: v.screenSharing,
         // D5: 再接続時もデフン状態を引き継ぐ。
         deafened: deafenedRef.current,
@@ -260,10 +263,16 @@ export function VoiceCallProvider({ children }: { children: React.ReactNode }) {
       targetRef.current = null;
       setTarget(null);
       lastJoinRef.current = null;
-      // マイク／カメラの許可拒否などをトーストで知らせる（CallModal と同じ文言）。
-      window.dispatchEvent(new CustomEvent("app:toast", {
-        detail: { text: "マイク・カメラへのアクセス、または通信の確立に失敗しました" },
-      }));
+      // 2026-11-27 2141 #3 [Low]: サーバー拒否（満員・DM通話中・タイムアウト）は
+      // onJoinDenied が既に理由付きトーストを出しているため、汎用トーストは
+      // 出さない。throw はそのまま伝え、GroupCallPanel は onClose() でパネルを
+      // 閉じる（チャンネル画面・GameVideoCall も catch 済みのため安全）。
+      if ((e as Error)?.message !== "voice-join-denied") {
+        // マイク／カメラの許可拒否などをトーストで知らせる（CallModal と同じ文言）。
+        window.dispatchEvent(new CustomEvent("app:toast", {
+          detail: { text: "マイク・カメラへのアクセス、または通信の確立に失敗しました" },
+        }));
+      }
       throw e;
     }
   }, [voice]);

@@ -78,11 +78,14 @@ export function skydivingPoseKind(
 }
 
 /**
- * コントレイルを出すか（0502 A-2）。グライダー展開中だけでなく、
- * スカイダイビング（自由落下）中も装備中のコントレイルが出る。
+ * コントレイルを出すか（0502 A-2・17巡 E-2）。
+ * 本家はスカイダイビング（自由落下）中のみ。グライダーを開いた瞬間に
+ * 軌跡は消える（「When you pull your glider, they dissipate」）。
+ * 旧来の「グライダー展開中も出す」は本家と違うため廃止。
+ * グライダー風音（shouldPlayBotGliderWind）は別物で、展開中も鳴らす。
  */
 export function shouldShowContrail(f: ContrailFighter): boolean {
-  return f.alive && (f.gliding || f.skydiving === true);
+  return f.alive && f.skydiving === true;
 }
 
 /**

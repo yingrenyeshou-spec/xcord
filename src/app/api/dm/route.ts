@@ -102,6 +102,10 @@ export async function GET() {
   // ブロック関係にある相手の ID 一覧（どちら向きでも相手側の ID を取る）。
   const blockedPartnerIds = new Set(blocks.map((b: any) => (b.blockerId === uid ? b.blockedId : b.blockerId)));
   const unreadByPartner = new Map(unreadGroups.map((g) => [g.senderId, g._count._all]));
+  // 2026-11-27 1341 #3 (Team A): ブロックした相手の未読は DM 一覧に出さない
+  // (通話ループと同じ blockedPartnerIds 除外。未読集計クエリは blocks と
+  // 同じ Promise.all で走るため、ここで map から除く)。
+  for (const blockedId of blockedPartnerIds) unreadByPartner.delete(blockedId);
 
   const partnerIds = Array.from(
     new Set([...sentPartners.map((g) => g.receiverId), ...receivedPartners.map((g) => g.senderId)])
@@ -168,11 +172,17 @@ export async function GET() {
     _count: { _all: true },
   });
   const missedByPartner = new Map(missedUnseen.map((g) => [g.fromId, g._count._all]));
+  // 2026-11-27 1341 #3 (Team A): ブロックした相手の不在着信も未読に加算しない。
+  for (const blockedId of blockedPartnerIds) missedByPartner.delete(blockedId);
 
   const map = new Map<string, any>();
   for (const m of latestMessages) {
     if (!m) continue;
     const partner = m.senderId === uid ? m.receiver : m.sender;
+    // 2026-11-27 1341 #3 (Team A): ブロックした相手の最新メッセージ本文
+    // (復号済み)・未読数は一覧に出さない。通話ループと同じ除外で、
+    // ブロック相手の行自体を作らない (会話画面は履歴 GET が 403 のため)。
+    if (blockedPartnerIds.has(partner.id)) continue;
     map.set(partner.id, {
       partner,
       lastMessage: decryptMessage(m),

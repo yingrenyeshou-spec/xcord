@@ -33,9 +33,6 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   if (!list || list.ownerId !== session.user.id) {
     return NextResponse.json({ error: "リストが見つかりません" }, { status: 404 });
   }
-  if (list._count.members >= 500) {
-    return NextResponse.json({ error: "リストのメンバーは 500 人までです" }, { status: 400 });
-  }
   const target = await prisma.user.findUnique({
     where: { username },
     select: { id: true, username: true, displayName: true, avatarUrl: true },
@@ -52,29 +49,51 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     select: { id: true },
   });
   if (blocked) return NextResponse.json({ error: "ブロック関係のため追加できません" }, { status: 403 });
+  // 2026-11-28 日次 #16: 500 件上限のチェックは新規追加のときだけ行う。
+  // 従来はリスト取得直後の早期チェックで、既存メンバーの再追加も弾いていた。
+  // トランザクション内の数え直しがレース対策の本丸で、ここは高速化の目安。
+  const alreadyMemberFast = await prisma.userListMember.findUnique({
+    where: { listId_userId: { listId: id, userId: target.id } },
+    select: { userId: true },
+  });
+  if (!alreadyMemberFast && list._count.members >= 500) {
+    return NextResponse.json({ error: "リストのメンバーは 500 人までです" }, { status: 400 });
+  }
+  // 2026-11-28 日次 #16: try の外の 201 返却でも alreadyMember を読むため、
+  // 結果は try の外で宣言する。
+  let result: { added: boolean; alreadyMember: boolean } | null = null;
   try {
     // 2026-11-20 07:41 #14: 500 件上限のチェック→追加のレースを防ぐため、
     // リスト単位のアドバイザリロックで直列化してから件数を数え直す
     // (channels/route.ts と同じ方式)。upsert は冪等だが、別ユーザーの
     // 並走追加では件数チェックだけでは防げない。
-    const added = await prisma.$transaction(async (tx) => {
+    // 2026-11-28 日次 #16: 既存メンバーかどうかをロック内で確認して返す。
+    // upsert は冪等で既存か分からないため、再追加が無言の 201 成功になっていた。
+    // 500 件上限のチェックは新規追加のときだけ行う（既存の再追加は枠を使わない）。
+    result = await prisma.$transaction(async (tx) => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${"list-members:" + id}))`;
-      const count = await tx.userListMember.count({ where: { listId: id } });
-      if (count >= 500) return false;
+      const existing = await tx.userListMember.findUnique({
+        where: { listId_userId: { listId: id, userId: target.id } },
+        select: { userId: true },
+      });
+      if (!existing) {
+        const count = await tx.userListMember.count({ where: { listId: id } });
+        if (count >= 500) return { added: false, alreadyMember: false };
+      }
       await tx.userListMember.upsert({
         where: { listId_userId: { listId: id, userId: target.id } },
         create: { listId: id, userId: target.id },
         update: {},
       });
-      return true;
+      return { added: true, alreadyMember: !!existing };
     });
-    if (!added) {
+    if (!result.added) {
       return NextResponse.json({ error: "リストのメンバーは 500 人までです" }, { status: 400 });
     }
   } catch (err) {
     return prismaErrorResponse(err, "POST /api/lists/[id]/members");
   }
-  return NextResponse.json({ ok: true, user: target }, { status: 201 });
+  return NextResponse.json({ ok: true, user: target, alreadyMember: result?.alreadyMember ?? false }, { status: 201 });
 }
 
 export async function DELETE(req: Request, { params }: { params: Promise<{ id: string }> }) {

@@ -55,7 +55,14 @@ export default function NotificationsPage() {
   // 「種類」フィルターの選択に従う（「すべて」なら絞り込みなし）。
   const typeParam =
     tab === "mention" ? TYPE_PARAMS.mention : typeFilter !== "all" ? TYPE_PARAMS[typeFilter] : null;
-  const swrKey = typeParam ? `/api/notifications?type=${typeParam}` : "/api/notifications";
+  // 2026-11-28 日次 #2: 「未読のみ」タブは ?unread=1 を付けて API 側で
+  // 未読だけを取る（最新 200 件の窓の外の未読も拾う）。
+  const unreadParam = tab === "unread" ? "unread=1" : null;
+  const swrKey = typeParam
+    ? `/api/notifications?type=${typeParam}${unreadParam ? `&${unreadParam}` : ""}`
+    : unreadParam
+      ? `/api/notifications?${unreadParam}`
+      : "/api/notifications";
   const { data, error, mutate } = useSWR(swrKey, fetcher);
 
   // 2026-11-21 B2 (0741 #3): 一覧 API は {items, nextCursor, nextCursorId} を
@@ -108,7 +115,8 @@ export default function NotificationsPage() {
     setLoadingMore(true);
     try {
       const typeQ = typeParam ? `&type=${encodeURIComponent(typeParam)}` : "";
-      const res = await fetch(`/api/notifications?cursor=${encodeURIComponent(cursor)}${cursorId ? `&cursorId=${encodeURIComponent(cursorId)}` : ""}${typeQ}`);
+      const unreadQ = tab === "unread" ? "&unread=1" : "";
+      const res = await fetch(`/api/notifications?cursor=${encodeURIComponent(cursor)}${cursorId ? `&cursorId=${encodeURIComponent(cursorId)}` : ""}${typeQ}${unreadQ}`);
       if (!res.ok) throw new Error("load more failed");
       const page = await res.json();
       const items: any[] = Array.isArray(page) ? page : (page?.items ?? []);
@@ -365,7 +373,14 @@ export default function NotificationsPage() {
             </div>
           </div>
         );
-        return <Link key={n.id || `${n.type}-${i}`} href={linkFor(n)}>{content}</Link>;
+        // 2026-11-28 日次 #4: 行き先の無い通知（report_resolved）は Link にせず
+        // div で描画する（タップしても /home へ飛ばない）。
+        const href = linkFor(n);
+        return href ? (
+          <Link key={n.id || `${n.type}-${i}`} href={href}>{content}</Link>
+        ) : (
+          <div key={n.id || `${n.type}-${i}`}>{content}</div>
+        );
       })}
       {data && hasMore && (
         <button onClick={loadMore} disabled={loadingMore} className="w-full py-3 text-sm text-muted hover:text-primary disabled:opacity-50">
@@ -376,7 +391,7 @@ export default function NotificationsPage() {
   );
 }
 
-function linkFor(n: any): string {
+function linkFor(n: any): string | null {
   switch (n.type) {
     case "dm":
       return `/dm/${n.actor.id}`;
@@ -416,6 +431,11 @@ function linkFor(n: any): string {
     // 将来永続化された場合に備えて行き先を用意する（hardening）。
     case "group_message":
       return n.entityId ? `/groups/${n.entityId}` : "/home";
+    // 2026-11-28 日次 #4: 通報解決の通知に行き先ページは無い（ユーザー向け
+    // 通報詳細ページは未実装）。null を返して行をリンクにせず、プレビュー
+    // 文面だけで完結させる。詳細ページの新設は申し送り。
+    case "report_resolved":
+      return null;
     default:
       return "/home";
   }

@@ -160,7 +160,15 @@ export default function RealtimeConnector({
       const tag = toastTag(n);
       const viewing = isViewing(meta.href);
 
-      if (!viewing && !muted()) {
+      // 2026-11-28 日次 #5: isMessageLike は OS通知の抑制条件でも使うため、
+      // バナー定義より前に置く（バナーと同じく、通知ページ滞在中は
+      // メッセージ系以外を出さない）。
+      const isMessageLike = ["channel_message", "mention", "dm", "group_message"].includes(n?.type);
+
+      // 2026-11-28 日次 #3: 内部連携だけの通知は OS通知を出さない。
+      // 2026-11-28 日次 #5: 通知ページ滞在中は、バナーと同じく
+      // メッセージ系以外を OS通知でも出さない（一覧自体が更新されるため）。
+      if (!viewing && !muted() && !SILENT_INTERNAL_TYPES.has(n?.type) && !(onNotificationsPage() && !isMessageLike)) {
         const title = n?.contextLabel ? `Xcord — ${n.contextLabel}` : "Xcord";
         showOsNotification(title, text, tag, meta.href);
       }
@@ -178,19 +186,21 @@ export default function RealtimeConnector({
         // 2026-11-23 2141 #11: オーナー譲渡もバナー対象にする。
         "group_invite", "group_admin_promoted", "group_admin_demoted", "group_owner_transferred",
       ];
-      const isMessageLike = ["channel_message", "mention", "dm", "group_message"].includes(n?.type);
       // UI効果音（C提案）：見ている画面の通知・取り込み中は鳴らさない。
       // バナー対象の通知だけ鳴らす（バナーのON/OFFとは独立した設定）。
-      if (!viewing && !muted() && bannerTypes.includes(n?.type)) {
+      // 2026-11-28 日次 #3: 内部連携だけの通知は効果音も鳴らさない。
+      if (!viewing && !muted() && bannerTypes.includes(n?.type) && !SILENT_INTERNAL_TYPES.has(n?.type)) {
         playUiSound(isMessageLike ? "receive" : "notify");
       }
       // notifyBanner が OFF の時はバナーを出さない（赤バッジ・未読・通知一覧は
       // 通常どおり更新される。OS通知・不在着信バナー・着信バナーは対象外）。
+      // 2026-11-28 日次 #3: 内部連携だけの通知はバナーも出さない。
       if (
         notifyBanner !== false &&
         bannerTypes.includes(n?.type) &&
         !viewing &&
         !muted() &&
+        !SILENT_INTERNAL_TYPES.has(n?.type) &&
         !(onNotificationsPage() && !isMessageLike)
       ) {
         const { title, text: bannerText } = bannerTitleText(n);
@@ -382,6 +392,11 @@ function toastTag(n: any): string {
   }
 }
 
+// 2026-11-28 日次 #3: 内部連携だけの通知は OS通知・バナー・効果音を出さない。
+// dm_request_accepted は DM画面の dmRequest 再取得トリガー専用で、受信者に
+// 見せる通知ではない。app:notification への転送だけ残し、画面側で拾う。
+const SILENT_INTERNAL_TYPES = new Set(["dm_request_accepted"]);
+
 // バナー(トースト)をクリックした時の遷移先と、表示するアバター画像を組み立てる。
 // /notifications 一覧の linkFor と同じルールに合わせている。
 function toastMeta(n: any): { avatarUrl?: string | null; href: string } {
@@ -413,7 +428,13 @@ function toastMeta(n: any): { avatarUrl?: string | null; href: string } {
     case "follow":
       return { avatarUrl: n.actor?.avatarUrl, href: n.actor?.username ? `/profile/${n.actor.username}` : "/home" };
     case "follow_request":
-      return { avatarUrl: n.actor?.avatarUrl, href: "/settings" };
+      // 2026-11-28 日次 #6: フォロー申請の行き先は設定のプライバシータブ
+      // （申請一覧）。linkFor と同じ /settings?tab=privacy にする。
+      return { avatarUrl: n.actor?.avatarUrl, href: "/settings?tab=privacy" };
+    // 2026-11-28 日次 #4: 通報解決に詳細ページは無い。OS通知をタップした
+    // 場合は通知一覧（プレビュー文面がある場所）へ行く（/home にはしない）。
+    case "report_resolved":
+      return { avatarUrl: n.actor?.avatarUrl, href: "/notifications" };
     // 伝言ゲームの開催通知: チャンネルを開いてゲームパネルを直接開く
     // (?game= 付き。チャンネルページ側で読んで自動オープンする)。
     case "game_hosted":

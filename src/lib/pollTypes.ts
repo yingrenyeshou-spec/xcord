@@ -65,3 +65,24 @@ export function formatPollRemaining(closesAt: string | Date): string {
   const d = Math.floor(h / 24);
   return `残り ${d}日`;
 }
+
+// 最大剰余法で各選択肢のパーセント (整数) を求め、合計がちょうど 100 になるようにする。
+// 各選択肢を独立に Math.round すると合計が 99% / 101% になる
+// (2026-11-28 0341 #19)。小数部の大きい順に余りを 1 ずつ配る。
+export function largestRemainderPercentages(counts: number[], total: number): number[] {
+  if (counts.length === 0) return [];
+  const sum = counts.reduce((a, b) => a + b, 0);
+  if (total <= 0 || sum <= 0) return counts.map(() => 0);
+  const raw = counts.map((c) => (c / total) * 100);
+  const floors = raw.map((r) => Math.floor(r));
+  let remainder = 100 - floors.reduce((a, b) => a + b, 0);
+  const order = raw
+    .map((r, i) => ({ i, frac: r - Math.floor(r) }))
+    .sort((a, b) => b.frac - a.frac || a.i - b.i);
+  for (const { i } of order) {
+    if (remainder <= 0) break;
+    floors[i] += 1;
+    remainder -= 1;
+  }
+  return floors;
+}

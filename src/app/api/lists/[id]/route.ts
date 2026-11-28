@@ -21,13 +21,6 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
     where: { id },
     include: {
       owner: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
-      members: {
-        orderBy: { addedAt: "desc" },
-        // 2026-11-23 設定班 0741 #11: DB から取るときに membersLimit で
-        // 切る。従来は最大 500 人を全件取得してから JS で slice していた。
-        take: membersLimit,
-        include: { user: { select: { id: true, username: true, displayName: true, avatarUrl: true } } },
-      },
       // 総件数は _count で取る (members は take で切られているため length は使えない)。
       _count: { select: { members: true } },
     },
@@ -50,10 +43,36 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
   // 2026-11-20 07:41 #8: 公開リストのメンバー一覧から、閲覧者がブロック/
   // ミュートした相手を除外する (タイムラインの visibleMemberIds と同じ
   // ロジック)。所有者本人には全メンバーを見せる (管理のため)。
-  let members = list.members;
-  if (list.ownerId !== session.user.id) {
+  // 2026-11-28 0741 #14: 除外を DB 側の where で行う (follows API と同じ)。
+  // 従来は take の後で JS フィルタしていたため、非所有者の先頭 50 件が
+  // 除外対象ばかりのときに表示が目減りしていた。
+  const memberUserSelect = { id: true, username: true, displayName: true, avatarUrl: true };
+  let members;
+  if (list.ownerId === session.user.id) {
+    const withMembers = await prisma.userList.findUnique({
+      where: { id },
+      include: {
+        members: {
+          orderBy: { addedAt: "desc" },
+          // 2026-11-23 設定班 0741 #11: DB から取るときに membersLimit で
+          // 切る。従来は最大 500 人を全件取得してから JS で slice していた。
+          take: membersLimit,
+          include: { user: { select: memberUserSelect } },
+        },
+      },
+    });
+    members = withMembers?.members ?? [];
+  } else {
     const excludedIds = await getExcludedAuthorIds(session.user.id);
-    members = list.members.filter((m) => !excludedIds.has(m.userId));
+    members = await prisma.userListMember.findMany({
+      where: {
+        listId: id,
+        ...(excludedIds.size ? { userId: { notIn: [...excludedIds] } } : {}),
+      },
+      orderBy: { addedAt: "desc" },
+      take: membersLimit,
+      include: { user: { select: memberUserSelect } },
+    });
   }
   // 2026-11-23 設定班 0741 #11: 総件数は _count から取る (members は
   // take で切られているため length では総数が分からない)。
@@ -100,15 +119,25 @@ export async function DELETE(_req: Request, { params }: { params: Promise<{ id: 
   // 2026-11-21 B2 (daily #13): 削除したリストの id が各ユーザーの
   // pinnedListIds に残ると、固定枠 (5つ) を永久に消費する。
   // ピンしている全ユーザーから当該 id を外す。
+  // 2026-11-28 日次 #23: ピン除去は pin/route.ts と同じ user-pins:
+  // アドバイザリロック下で行う。従来はロック無しの read-modify-write で、
+  // ピン固定と同時実行すると他リストのピンが消えうる（ロック内で
+  // 読み直してから書く）。
   const pinners = await prisma.user.findMany({
     where: { pinnedListIds: { has: id } },
-    select: { id: true, pinnedListIds: true },
+    select: { id: true },
   });
   await Promise.all(
     pinners.map((u) =>
-      prisma.user.update({
-        where: { id: u.id },
-        data: { pinnedListIds: u.pinnedListIds.filter((x) => x !== id) },
+      prisma.$transaction(async (tx) => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${"user-pins:" + u.id}))`;
+        const fresh = await tx.user.findUnique({ where: { id: u.id }, select: { pinnedListIds: true } });
+        const ids = fresh?.pinnedListIds ?? [];
+        if (!ids.includes(id)) return;
+        await tx.user.update({
+          where: { id: u.id },
+          data: { pinnedListIds: ids.filter((x) => x !== id) },
+        });
       })
     )
   );

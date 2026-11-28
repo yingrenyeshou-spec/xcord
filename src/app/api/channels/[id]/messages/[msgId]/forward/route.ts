@@ -8,6 +8,7 @@ import { pushChannelMessage, pushNotification, pushUnreadChanged } from "@/lib/r
 import { getChannelAudience, canUseSpecialMention } from "@/lib/channelAudience";
 import { extractMentions } from "@/lib/mentions";
 import { filterNotifiable, getNotifyExcludedRecipientIds } from "@/lib/notifyPrefs";
+import { getChannelNotifyLevels, canPushMention, canPushPlain } from "@/lib/channelNotify";
 import { checkVerificationLevel, findBlockedWord } from "@/lib/serverSafety";
 
 // POST /api/channels/[id]/messages/[msgId]/forward  body: { channelId }
@@ -186,17 +187,22 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   // 2026-11-22 2341 #9: 通常送信と同じく、チャンネルをミュート中／
   // 通知レベル「なし」のメンバーにはメンション通知を送らない。
   // 従来は notifiableIds をそのまま使い、ミュートを無視していた。
+  // 2026-11-28 0741 #1: サーバー全体のミュート / notifyLevel も同じく
+  // 弾く (判定は channelNotify の effectiveLevel で通常送信と共有)。
   let mentionedTargets = notifiableIds.map((id) => ({ id }));
   if (notifiableIds.length > 0) {
-    const readStates = await prisma.channelReadState.findMany({
-      where: { userId: { in: notifiableIds }, channelId: targetChannelId },
-      select: { userId: true, muted: true, notifyLevel: true },
-    });
-    const silenced = new Set(
-      readStates.filter((s) => s.muted || s.notifyLevel === "none").map((s) => s.userId)
-    );
-    mentionedTargets = notifiableIds.filter((id) => !silenced.has(id)).map((id) => ({ id }));
+    const levels = await getChannelNotifyLevels(notifiableIds, targetChannelId, target.serverId);
+    mentionedTargets = notifiableIds
+      .filter((id) => canPushMention(levels.get(id) ?? { muted: false, level: "all" }))
+      .map((id) => ({ id }));
   }
+  const actor = {
+    id: msg.user.id,
+    username: msg.user.username,
+    displayName: msg.user.displayName,
+    avatarUrl: msg.user.avatarUrl,
+    isAdmin: msg.user.isAdmin,
+  };
   if (mentionedTargets.length > 0) {
     // 2026-11-22 0741 #13: 1件の転送のメンション通知は最大20人まで
     // （通常送信・投稿と同じ）。
@@ -221,18 +227,38 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
         })
       )
     );
-    const actor = {
-      id: msg.user.id,
-      username: msg.user.username,
-      displayName: msg.user.displayName,
-      avatarUrl: msg.user.avatarUrl,
-      isAdmin: msg.user.isAdmin,
-    };
     await Promise.all(
       mentionedTargets.map((u) =>
         pushNotification({
           recipientId: u.id,
           type: "mention",
+          actorId: me,
+          actor,
+          entityId: targetChannelId,
+          serverId: target.serverId,
+          contextLabel,
+          preview,
+        })
+      )
+    );
+  }
+  // 2026-11-28 0741 #8: 転送にも平文のバナー通知を送る (通常送信と同じ)。
+  // メンション対象者は除外し、ブロック/ミュート・チャンネル/サーバーの
+  // 無音・「メンションのみ」の人も通常送信と同じ判定で除外する。
+  const mentionedIdSet = new Set(mentionedTargets.map((u) => u.id));
+  const plainCandidateIds = audienceIds.filter((id) => id !== me && audienceSet.has(id) && !mentionedIdSet.has(id));
+  const plainExcludedIds = await getNotifyExcludedRecipientIds(me, plainCandidateIds);
+  let plainTargets = plainCandidateIds.filter((id) => !plainExcludedIds.has(id));
+  if (plainTargets.length > 0) {
+    const levels = await getChannelNotifyLevels(plainTargets, targetChannelId, target.serverId);
+    plainTargets = plainTargets.filter((id) => canPushPlain(levels.get(id) ?? { muted: false, level: "all" }));
+  }
+  if (plainTargets.length > 0) {
+    await Promise.all(
+      plainTargets.map((id) =>
+        pushNotification({
+          recipientId: id,
+          type: "channel_message",
           actorId: me,
           actor,
           entityId: targetChannelId,

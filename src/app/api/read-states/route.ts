@@ -164,6 +164,12 @@ export async function POST(req: Request) {
         skipDuplicates: true,
       }));
       ops.push(prisma.mentionReadState.updateMany({ where: { userId: me, channelId: { in: ids }, read: false }, data: { read: true } }));
+      // 2026-11-28 日次 #1: サーバー全体を既読にするとき、そのサーバーの
+      // チャンネル宛 mention の Notification 行も既読化する（ベル側）。
+      ops.push(prisma.notification.updateMany({
+        where: { recipientId: me, type: "mention", serverId: String(body.serverId), entityId: { in: ids } },
+        data: { read: true },
+      }));
     }
   }
   // 2026-11-24 日次 #8: channelId 経路でもチャンネル取得＋メンバー／閲覧確認を行う。
@@ -220,6 +226,12 @@ export async function POST(req: Request) {
           where: { userId_serverId: { userId: me, serverId: ch.serverId } },
           update: { lastReadAt: now },
           create: { userId: me, serverId: ch.serverId, lastReadAt: now },
+        }));
+        // 2026-11-28 日次 #1: チャンネルを開くとき、そのチャンネル宛 mention の
+        // Notification 行も既読化する（ベル側）。
+        ops.push(prisma.notification.updateMany({
+          where: { recipientId: me, type: "mention", serverId: ch.serverId, entityId: body.channelId },
+          data: { read: true },
         }));
       }
     }

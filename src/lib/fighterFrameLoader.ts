@@ -52,7 +52,19 @@ const BASIC_MOVES = new Set([
   "airdodge", "helpless", "wallcling", "walljump", "landlag", "turnaround", "footstool",
 ]);
 // 同時 fetch 数 (1キャラ 55技 × 先頭コマを一気に読まないための上限)。
-const CONCURRENCY = 8;
+// DRAWP-T1-9item1: 8 → 16 (2人で約800コマの待ちを短くする。学校PCでも
+// 1ホストあたりの並列上限内に収まる)。
+const CONCURRENCY = 16;
+
+// シンク (DRAWP-T1-9item1): 読み込んだコマの Image をゲーム側の FRAME_IMG_CACHE へ
+// 渡すためのフック。従来は Image を作ってデコードしたあと破棄しており、ゲーム側が
+// 同じ URL をもう一度 fetch + デコードし直していた (VS 待ちが長いのに試合開始後も
+// 絵が出ない原因)。シンク未登録の間は従来通り破棄する。
+export type FighterFrameSink = (charId: string, move: string, file: string, img: HTMLImageElement) => void;
+let frameSink: FighterFrameSink | null = null;
+export function registerFighterFrameSink(sink: FighterFrameSink | null): void {
+  frameSink = sink;
+}
 
 type CharLoad = { loaded: number; total: number; done: boolean; missing: number };
 const LOAD_STATE = new Map<string, CharLoad>();
@@ -81,7 +93,11 @@ function loadFrame(charId: string, move: string, file: string): Promise<boolean>
       return Promise.race([
         decoded,
         new Promise<void>((resolve) => setTimeout(resolve, 5000)),
-      ]).then(() => true);
+      ]).then(() => {
+        // デコード済みの Image をゲーム側のキャッシュへ渡す (破棄しない)。
+        frameSink?.(charId, move, file, img);
+        return true;
+      });
     })
     .catch(() => false);
 }

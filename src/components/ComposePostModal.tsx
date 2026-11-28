@@ -62,7 +62,16 @@ export default function ComposePostModal() {
           </button>
         </div>
         <div className="border-t border-app">
-          <PostComposer onPosted={() => setOpen(false)} />
+          <PostComposer
+            onPosted={(post) => {
+              // 2026-11-28 0341 #1: モーダルからの投稿もホームへ即時反映する。
+              // 従来は onPosted={() => setOpen(false)} で投稿を捨てるだけだったため、
+              // 投稿した本人のホームに自分の投稿がリロードまで出なかった。
+              // ホームは app:post-created を購読して prependPost する。
+              window.dispatchEvent(new CustomEvent("app:post-created", { detail: { post } }));
+              setOpen(false);
+            }}
+          />
         </div>
       </div>
     </div>

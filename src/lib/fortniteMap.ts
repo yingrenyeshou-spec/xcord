@@ -362,7 +362,7 @@ export interface MapDrawInput {
 /**
  * マップ1枚分を canvas に描く。ミニマップと全体マップで共通。
  * 描くもの（下から上へ）：周囲の海 → 島（砂浜の海岸線＋地形の濃淡・
- * バイオーム色）→ グリッド（全体マップのみ）→ 湖 → 道路・橋 →
+ * バイオーム色）→ グリッド（全体マップのみ）→ 湖 → 川 → 道路・橋 →
  * バス経路（搭乗中のみ）→ ストーム外の紫かぶせ → ストーム円
  * （紫）→ 次の円（白）→ 安全地帯への経路（白／青）→ POIドット＋名前 →
  * ランドマーク（◆＋名前）→ リブートバン（＋）→ 味方ボット（緑のみ。
@@ -423,6 +423,24 @@ export function drawFortniteMap(
       g.beginPath();
       g.ellipse(c.x, c.y, Math.max(1, rx), Math.max(1, rz), 0, 0, Math.PI * 2);
       g.fill();
+    }
+    // 川（2026-11-27・エディット配線。マップ地形・建築改善で追加された
+    // world.rivers を、湖と同じ色で幅 river.width の帯として描く）。
+    for (const river of input.world.rivers ?? []) {
+      const path = river.path ?? [];
+      if (path.length < 2) continue;
+      const p0 = worldToMap(path[0].x, path[0].z, size);
+      g.strokeStyle = "rgba(74, 163, 223, 0.9)";
+      g.lineWidth = Math.max(1, (river.width / MAP_WORLD_SIZE) * size);
+      g.lineCap = "round";
+      g.lineJoin = "round";
+      g.beginPath();
+      g.moveTo(p0.x, p0.y);
+      for (let i = 1; i < path.length; i++) {
+        const p = worldToMap(path[i].x, path[i].z, size);
+        g.lineTo(p.x, p.y);
+      }
+      g.stroke();
     }
   }
   g.restore();

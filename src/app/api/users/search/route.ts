@@ -21,7 +21,9 @@ export async function GET(req: Request) {
   // 2026-11-22 1541 #5: 投稿検索と同じ 30回/分＋100字切り詰め。
   // 従来はレート制限も長さ上限もなく、キー入力ごとに叩かれるため
   // LIKE スキャンを無制限に連打できた。
-  const q = (searchParams.get("q") || "").trim().slice(0, 100);
+  // 2026-11-28 0741 #11: 先頭の @ は除去して検索する (@alice でも
+  // alice と同じ結果になる。lists/[id]/members と同じ方式)。
+  const q = (searchParams.get("q") || "").trim().replace(/^@/, "").slice(0, 100);
   if (!q) return NextResponse.json([]);
 
   const session = await getServerSession(authOptions);
