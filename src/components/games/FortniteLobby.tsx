@@ -13,7 +13,11 @@ import {
   EMOTICONS,
   TOYS,
   getEquippedSkin,
+  type ContrailDef,
   type FortniteSkin,
+  type GliderDef,
+  type PickaxeDef,
+  type SprayDef,
 } from "@/lib/fortniteCosmetics";
 import {
   emotePose,
@@ -73,7 +77,7 @@ import FortniteQuests from "./FortniteQuests";
 import FortniteCompete from "./FortniteCompete";
 import FortniteSkinFigure from "./FortniteSkinFigure";
 // ロビーの 3D プレビューに顔を付ける（B-A1）。頭メッシュ生成直後に流用する。
-import { buildFortniteFace, faceParamsForSkin } from "@/lib/fortniteFace";
+import { buildFortniteFace, buildStrawHat, faceParamsForSkin, isStrawHatEnabled, setStrawHatEnabled } from "@/lib/fortniteFace";
 
 export interface FortniteLobbyProps {
   /** プレイするモード（ゼロビルド班で "solo" からモード文字列に拡張）。
@@ -150,6 +154,12 @@ const MODE_PLAY_LABELS: Record<GameMode, string> = {
   duel: "1v1でプレイ",
 };
 
+/**
+ * マッチメイキング表示から自動で試合を開始するまでの時間（ms。19巡 L-3）。
+ * 対戦相手がボットで即開始できるため、待機時間は演出だけの短いものにする。
+ */
+export const QUEUE_AUTO_START_MS = 3000;
+
 const TABS: { id: LobbyTab; label: string }[] = [
   { id: "play", label: "プレイ" },
   { id: "locker", label: "ロッカー" },
@@ -221,14 +231,34 @@ function CssSkinPreview({ skin }: { skin: FortniteSkin }): React.JSX.Element {
  * （腕は肩を支点にしたグループで回し、体も跳ねる）。
  * キャンセル（playingEmote が null になる）まで踊り続ける。
  */
-function SkinPreview3D({
+/**
+ * スキンの3Dプレビュー（ロビー・ロッカー共用）。three を動的 import する。
+ * 19巡 L-4：グライダー／ツルハシ／コントレイル／スプレーも同じシーンに
+ * 描けるよう、任意の装備品を渡せる（渡したものだけ描く）。
+ */
+export function SkinPreview3D({
   skin,
   playingEmote,
   playKey,
+  strawHat,
+  glider,
+  pickaxe,
+  contrail,
+  spray,
 }: {
   skin: FortniteSkin;
   playingEmote: EmoteDef | null;
   playKey: number;
+  /** 麦わら帽子（ワンピースコラボ・チケット2）を頭に付けるか。 */
+  strawHat: boolean;
+  /** グライダー（渡すと頭上にキャノピーを描く。19巡 L-4）。 */
+  glider?: GliderDef | null;
+  /** ツルハシ（渡すと右手に持たせる。19巡 L-4）。 */
+  pickaxe?: PickaxeDef | null;
+  /** コントレイル（渡すと背後に軌跡を描く。19巡 L-4）。 */
+  contrail?: ContrailDef | null;
+  /** スプレー（渡すと背後の壁に描く。19巡 L-4）。 */
+  spray?: SprayDef | null;
 }): React.JSX.Element {
   const mountRef = useRef<HTMLDivElement>(null);
   const [failed, setFailed] = useState(false);
@@ -332,8 +362,95 @@ function SkinPreview3D({
             params: faceParamsForSkin(skin.id),
           }),
         );
+        // 麦わら帽子（ワンピースコラボ・チケット2）：オンのときだけ頭に付ける。
+        if (strawHat) {
+          headMesh.add(buildStrawHat(THREE, { headSize: 0.42 }));
+        }
         character.add(headMesh);
         character.add(box(0.44, 0.1, 0.44, accentMat, 0, 1.74));
+        // グライダー（19巡 L-4）：頭上にキャノピーを広げる（展開時の見た目）。
+        if (glider) {
+          const canopyMat = new THREE.MeshLambertMaterial({
+            color: new THREE.Color(glider.colors.canopy),
+          });
+          const frameMat = new THREE.MeshLambertMaterial({
+            color: new THREE.Color(glider.colors.frame),
+          });
+          const canopy = new THREE.Group();
+          canopy.position.set(0, 2.25, 0);
+          const wingL = new THREE.Mesh(new THREE.BoxGeometry(0.85, 0.06, 0.55), canopyMat);
+          wingL.position.set(-0.45, 0.08, 0);
+          wingL.rotation.z = 0.18;
+          canopy.add(wingL);
+          const wingR = new THREE.Mesh(new THREE.BoxGeometry(0.85, 0.06, 0.55), canopyMat);
+          wingR.position.set(0.45, 0.08, 0);
+          wingR.rotation.z = -0.18;
+          canopy.add(wingR);
+          const strut = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.5, 0.06), frameMat);
+          strut.position.set(0, -0.18, 0);
+          canopy.add(strut);
+          character.add(canopy);
+        }
+        // ツルハシ（19巡 L-4）：右手に持たせる（右腕のグループに入れてポーズに追従）。
+        if (pickaxe) {
+          const handleMat = new THREE.MeshLambertMaterial({
+            color: new THREE.Color(pickaxe.colors.handle),
+          });
+          const headMat = new THREE.MeshLambertMaterial({
+            color: new THREE.Color(pickaxe.colors.head),
+          });
+          const tool = new THREE.Group();
+          tool.position.set(0, -0.62, 0.06);
+          const handle = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.7, 0.06), handleMat);
+          tool.add(handle);
+          const head = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.1, 0.1), headMat);
+          head.position.set(0, 0.32, 0);
+          tool.add(head);
+          rightArm.add(tool);
+        }
+        // コントレイル（19巡 L-4）：背後に primary→secondary の軌跡を描く。
+        if (contrail) {
+          const primary = new THREE.Color(contrail.colors.primary);
+          const secondary = new THREE.Color(contrail.colors.secondary);
+          for (let i = 0; i < 5; i++) {
+            const mat = new THREE.MeshLambertMaterial({
+              color: i % 2 === 0 ? primary : secondary,
+              transparent: true,
+              opacity: 0.9 - i * 0.14,
+            });
+            const dot = new THREE.Mesh(
+              new THREE.BoxGeometry(0.16 - i * 0.02, 0.16 - i * 0.02, 0.16 - i * 0.02),
+              mat,
+            );
+            dot.position.set(0, 1.1 - i * 0.22, -0.35 - i * 0.22);
+            character.add(dot);
+          }
+        }
+        // スプレー（19巡 L-4）：背後の壁に文字を描く（Canvas テクスチャ）。
+        if (spray) {
+          const canvas = document.createElement("canvas");
+          canvas.width = 128;
+          canvas.height = 128;
+          const ctx2d = canvas.getContext("2d");
+          if (ctx2d) {
+            ctx2d.clearRect(0, 0, 128, 128);
+            ctx2d.font = "900 64px sans-serif";
+            ctx2d.textAlign = "center";
+            ctx2d.textBaseline = "middle";
+            ctx2d.lineWidth = 8;
+            ctx2d.strokeStyle = spray.colors.secondary;
+            ctx2d.strokeText(spray.text, 64, 64);
+            ctx2d.fillStyle = spray.colors.primary;
+            ctx2d.fillText(spray.text, 64, 64);
+            const texture = new THREE.CanvasTexture(canvas);
+            const wall = new THREE.Mesh(
+              new THREE.PlaneGeometry(1.0, 1.0),
+              new THREE.MeshBasicMaterial({ map: texture, transparent: true }),
+            );
+            wall.position.set(0, 1.1, -1.15);
+            scene.add(wall);
+          }
+        }
         scene.add(character);
 
         // 地面（円盤＋アクセントのリング）
@@ -351,13 +468,21 @@ function SkinPreview3D({
         ring.position.y = 0.01;
         scene.add(ring);
 
+        // チケット2：開いた瞬間に顔が見えるよう、全回転ではなく正面を向いた
+        // まま左右にゆっくり揺れる（±20°）だけにする。スピンエモート中だけ
+        // 別途回転を足す（蓄積はエモート終了でリセットする）。旧実装は
+        // 0.008rad/frame の全回転で、開いて約3秒で顔が横を向いていた。
+        let spinAccum = 0;
         const tick = () => {
           if (cancelled) return;
-          character.rotation.y += 0.008;
+          const em0 = emoteRef.current;
+          if (em0 && em0.motion === "spin") spinAccum += 0.05;
+          else if (!em0) spinAccum = 0;
+          character.rotation.y = Math.sin(performance.now() * 0.0011) * 0.35 + spinAccum;
           // エモート再生中は emotePose() の腕・体のポーズを付ける。
           // ループする（2026-11-25 音班 #5：3.1秒の強制停止をやめた）。
           // キャンセル（もう一度ボタンを押す）まで踊り続ける。
-          // spin は回転の蓄積で表現する（絶対値だと毎フレームの回転と干渉するため）。
+          // spin の回転は上の spinAccum で足している（ここでは足さない）。
           const em = emoteRef.current;
           const t = em ? (performance.now() - em.startedAt) / 1000 : 0;
           if (em) {
@@ -368,7 +493,6 @@ function SkinPreview3D({
             rightArm.rotation.z = pose.armRz;
             character.position.y = pose.bodyY;
             character.rotation.z = pose.bodyRotZ;
-            if (em.motion === "spin") character.rotation.y += 0.05;
           } else {
             // 通常ポーズに戻す
             leftArm.rotation.set(0, 0, 0);
@@ -408,13 +532,22 @@ function SkinPreview3D({
       cancelAnimationFrame(rafId);
       cleanup?.();
     };
-  }, [skin]);
+  }, [skin, strawHat, glider, pickaxe, contrail, spray]);
 
   if (failed) return <CssSkinPreview skin={skin} />;
+  const previewLabel = [
+    `${skin.name}のプレビュー`,
+    glider ? `グライダー「${glider.name}」` : null,
+    pickaxe ? `ツルハシ「${pickaxe.name}」` : null,
+    contrail ? `コントレイル「${contrail.name}」` : null,
+    spray ? `スプレー「${spray.name}」` : null,
+  ]
+    .filter((part): part is string => part !== null)
+    .join("・");
   return (
     <div
       ref={mountRef}
-      aria-label={`${skin.name}のプレビュー`}
+      aria-label={previewLabel}
       style={{ width: 280, height: 340 }}
     />
   );
@@ -428,6 +561,32 @@ function loadEquippedEmote(): EmoteDef | null {
   }
 }
 
+/** ロビー背景のグラデーション（1902 A-3 簡易版）。
+ * ワンピースコラボ開催中は海＋夕日のコラボ配色、それ以外はシーズン名ごとの配色。
+ * 背景アセット（画像・3Dシーン）の制作は次ラウンド送り。 */
+const LOBBY_BACKGROUND_DEFAULT =
+  "linear-gradient(160deg, #1b3a6b 0%, #0b1622 60%, #3b1d5e 100%)";
+const LOBBY_BACKGROUND_ONEPIECE =
+  "linear-gradient(160deg, #0e4d8f 0%, #0b3a6b 45%, #ff7a1a 130%)";
+const LOBBY_BACKGROUND_BY_SEASON: Record<string, string> = {
+  ファーストドロップ: LOBBY_BACKGROUND_DEFAULT,
+  ストームチェイサー: "linear-gradient(160deg, #3b2d5e 0%, #0b1622 55%, #5e2d5e 100%)",
+  トレジャーハンター: "linear-gradient(160deg, #6b4d1b 0%, #0b1622 55%, #8a6d1b 100%)",
+  ネオンライダー: "linear-gradient(160deg, #1b2a6b 0%, #0b1622 55%, #c2188b 100%)",
+  フロストフォート: "linear-gradient(160deg, #2a6b8f 0%, #0b2233 55%, #bfe8ff 130%)",
+  スカイパイレーツ: "linear-gradient(160deg, #1b6b8f 0%, #0b2233 50%, #ff9a3d 130%)",
+};
+
+/** ワンピースコラボが開催中か（コラボバナーの表示と連動。現在は開催中のため true）。
+ * コラボ終了時は false にするとシーズンごとの背景になる。 */
+export const FORTNITE_ONEPIECE_COLLAB_ACTIVE = true;
+
+/** シーズン名・コラボ開催状況からロビー背景のグラデーションを決める。 */
+export function getLobbyBackgroundGradient(seasonName: string, collabActive = FORTNITE_ONEPIECE_COLLAB_ACTIVE): string {
+  if (collabActive) return LOBBY_BACKGROUND_ONEPIECE;
+  return LOBBY_BACKGROUND_BY_SEASON[seasonName] ?? LOBBY_BACKGROUND_DEFAULT;
+}
+
 export default function FortniteLobby({
   onPlay,
   quality,
@@ -438,6 +597,23 @@ export default function FortniteLobby({
 }: FortniteLobbyProps): React.JSX.Element {
   const [tab, setTab] = useState<LobbyTab>("play");
   const [skin, setSkin] = useState<FortniteSkin>(() => loadEquippedSkin());
+  /** 麦わら帽子（ワンピースコラボ・チケット2）：プレビューと試合中の頭に付く。 */
+  const [strawHat, setStrawHat] = useState<boolean>(() => {
+    try {
+      return isStrawHatEnabled();
+    } catch {
+      return false;
+    }
+  });
+  const handleToggleStrawHat = () => {
+    const next = !strawHat;
+    setStrawHat(next);
+    try {
+      setStrawHatEnabled(next);
+    } catch {
+      // 保存できなくても表示だけ切り替える
+    }
+  };
   const [vcoins, setVcoins] = useState<number>(() => loadVCoinBalance());
   const [equippedEmote, setEquippedEmote] = useState<EmoteDef | null>(() => loadEquippedEmote());
   const [playingEmote, setPlayingEmote] = useState<EmoteDef | null>(null);
@@ -472,7 +648,7 @@ export default function FortniteLobby({
   });
   /** 選択中のモード（既定は前回選んだモード。未保存ならバトルロイヤル。2302 #10）。 */
   const [selectedMode, setSelectedMode] = useState<GameMode>(() => loadLastMode());
-  /** チーム人数（Plan A・味方ボット。1=ソロ／2=デュオ／4=スクワッド。既定はソロ）。 */
+  /** チーム人数（Plan A・味方ボット。1=ソロ／2=デュオ／3=トリオ／4=スクワッド。既定はソロ）。 */
   const [teamSize, setTeamSize] = useState<TeamSize>(1);
   /** 1v1 の設定（先取・ライバルのレベル・サイフォン。既定は先取5・Lv7・オン）。 */
   const [duelFirstTo, setDuelFirstTo] = useState<DuelFirstTo>(5);
@@ -605,7 +781,8 @@ export default function FortniteLobby({
   };
 
   /** 指定したエモートを再生する（ホイール選択・装備中の再生ボタン共通）。
-   * 再生中のものがあれば止めてから切り替える。さいきん使った欄も更新する。 */
+   * 再生中のものがあれば止めてから切り替える。最近使ったエモートの記録も
+   * 更新する（ホイール8枠はミミック枠で、最近使った欄は廃止済み）。 */
   const playEmoteById = (id: string) => {
     const def = getEmoteById(id);
     if (!def) return;
@@ -728,7 +905,34 @@ export default function FortniteLobby({
     setBgmTrackId(id);
   };
 
-  const handlePlay = () => {
+  /**
+   * マッチメイキングの待機（19巡 L-3）。本家はプレイ押下後にキューに入り、
+   * ロビーに経過タイマーが出て、ロビーに戻ってキャンセルできる。
+   * xcord は対戦相手がボットで即開始できるため、待機時間は演出だけ：
+   * キュー表示を出して3秒後に自動で開始する（「今すぐ開始」でも開始、
+   * 「キャンセル」でロビーに戻る。BGMは開始まで止めない）。
+   */
+  const [queue, setQueue] = useState<{ startedAt: number } | null>(null);
+  const [queueElapsed, setQueueElapsed] = useState(0);
+  const queueTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const queueTickRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const queueStartedAtRef = useRef(0);
+  const clearQueueTimers = () => {
+    if (queueTimerRef.current !== null) {
+      clearTimeout(queueTimerRef.current);
+      queueTimerRef.current = null;
+    }
+    if (queueTickRef.current !== null) {
+      clearInterval(queueTickRef.current);
+      queueTickRef.current = null;
+    }
+  };
+  // アンマウント時にタイマーを止める（開始済み・キャンセル済みのときは既に止まっている）。
+  useEffect(() => () => clearQueueTimers(), []);
+
+  const startMatch = () => {
+    clearQueueTimers();
+    setQueue(null);
     // 試合開始時にロビー BGM・プレビュー中のエモート音楽を止める
     // （アンマウント時にも止まる）。
     stopLobbyBgm();
@@ -746,6 +950,33 @@ export default function FortniteLobby({
       selectedMode === "duel" ? onlineSession : undefined,
     );
   };
+  // 自動開始のタイマーが常に最新の startMatch を呼ぶための参照。
+  const startMatchRef = useRef(startMatch);
+  startMatchRef.current = startMatch;
+
+  /** プレイ押下：キューに入る（19巡 L-3）。3秒後に自動で開始する。 */
+  const handlePlay = () => {
+    if (queue) return;
+    const startedAt = Date.now();
+    queueStartedAtRef.current = startedAt;
+    setQueueElapsed(0);
+    setQueue({ startedAt });
+    queueTickRef.current = setInterval(() => {
+      setQueueElapsed(
+        Math.floor((Date.now() - queueStartedAtRef.current) / 1000),
+      );
+    }, 500);
+    queueTimerRef.current = setTimeout(() => {
+      startMatchRef.current();
+    }, QUEUE_AUTO_START_MS);
+  };
+
+  /** キューをキャンセルしてロビーに戻る（19巡 L-3）。BGMは止めていないため再開不要。 */
+  const cancelQueue = () => {
+    clearQueueTimers();
+    setQueue(null);
+    setQueueElapsed(0);
+  };
 
   /** ホイールの表示内容（描画時に毎回読み直す。ロッカーでの変更を反映するため）。 */
   const wheelList = wheelPage === 0 ? getEmoteWheel() : getFavoriteWheel();
@@ -762,7 +993,7 @@ export default function FortniteLobby({
         width: "100%",
         height: "100%",
         minHeight: 420,
-        background: "linear-gradient(160deg, #1b3a6b 0%, #0b1622 60%, #3b1d5e 100%)",
+        background: getLobbyBackgroundGradient(season.name),
         borderRadius: 12,
         overflow: "hidden",
         color: "#fff",
@@ -902,6 +1133,30 @@ export default function FortniteLobby({
         </span>
       </div>
 
+      {/* ===== ワンピースコラボ（チケット2）：本家 Treasure Hunters
+          （2026-11-01〜）ではゴーイングメリー号がバトルバスになる。 ===== */}
+      <div
+        data-testid="fortnite-lobby-onepiece"
+        style={{
+          display: "flex",
+          alignItems: "center",
+          gap: 8,
+          margin: "10px 18px 0",
+          padding: "10px 14px",
+          borderRadius: 12,
+          background: "linear-gradient(90deg, rgba(211,47,47,0.35), rgba(255,213,79,0.25))",
+          border: "1px solid rgba(255,213,79,0.6)",
+          fontSize: 14,
+          fontWeight: 800,
+          flexWrap: "wrap",
+        }}
+      >
+        <span>🏴‍☠️ ワンピースコラボ開催中！</span>
+        <span style={{ fontWeight: 600 }}>
+          バトルバスはゴーイングメリー号に！ルフィたちのスキンはショップをチェック
+        </span>
+      </div>
+
       {/* ===== タブ ===== */}
       <div style={{ display: "flex", gap: 6, padding: "12px 18px 0", flexWrap: "wrap" }}>
         {TABS.map((t) => (
@@ -965,13 +1220,33 @@ export default function FortniteLobby({
                   {lobbyEmoticon.icon} {lobbyEmoticon.name}
                 </div>
               ) : null}
-              <SkinPreview3D skin={skin} playingEmote={playingEmote} playKey={playKey} />
+              <SkinPreview3D skin={skin} playingEmote={playingEmote} playKey={playKey} strawHat={strawHat} />
               <div style={{ fontSize: 16, fontWeight: 800 }}>
                 <span style={{ color: RARITY_COLORS[skin.rarity] }}>{skin.name}</span>
                 <span style={{ opacity: 0.75, fontWeight: 400, marginLeft: 8 }}>
                   {RARITY_LABELS[skin.rarity]}
                 </span>
               </div>
+              {/* 麦わら帽子トグル（ワンピースコラボ・チケット2） */}
+              <button
+                type="button"
+                data-testid="fortnite-lobby-straw-hat-toggle"
+                onClick={handleToggleStrawHat}
+                aria-pressed={strawHat}
+                title="ルフィの麦わら帽子をプレビューと試合中のキャラクターに付ける"
+                style={{
+                  padding: "6px 16px",
+                  borderRadius: 999,
+                  border: strawHat ? "2px solid #f2d06b" : "1px solid rgba(255,255,255,0.5)",
+                  background: strawHat ? "rgba(242,208,107,0.3)" : "transparent",
+                  color: "#fff",
+                  fontSize: 14,
+                  fontWeight: 700,
+                  cursor: "pointer",
+                }}
+              >
+                {strawHat ? "🎩 麦わら帽子：オン" : "麦わら帽子：オフ"}
+              </button>
               {equippedEmote ? (
                 <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 14 }}>
                   <span style={{ opacity: 0.8 }}>エモート：{equippedEmote.name}</span>
@@ -1074,6 +1349,7 @@ export default function FortniteLobby({
                       {([
                         { size: 1 as TeamSize, label: "ソロ" },
                         { size: 2 as TeamSize, label: "デュオ" },
+                        { size: 3 as TeamSize, label: "トリオ" },
                         { size: 4 as TeamSize, label: "スクワッド" },
                       ]).map((t) => (
                         <button
@@ -1087,7 +1363,7 @@ export default function FortniteLobby({
                         </button>
                       ))}
                     </div>
-                    <div style={{ fontSize: 11, opacity: 0.7 }}>デュオ／スクワッドは味方ボットとチームを組みます。友達とのプレイは今後の対応です</div>
+                    <div style={{ fontSize: 11, opacity: 0.7 }}>デュオ／トリオ／スクワッドは味方ボットとチームを組みます。友達とのプレイは今後の対応です</div>
                   </div>
                 )}
                 {/* 1v1 の設定（1v1選択時のみ表示。先取・ライバルLv・サイフォン）。 */}
@@ -1201,26 +1477,90 @@ export default function FortniteLobby({
                   </div>
                 )}
                 <div style={{ fontSize: 11, opacity: 0.6, marginTop: 6 }}>
-                  デュオ／スクワッドは味方ボットとチームを組みます。友達とのプレイは今後の対応です
+                  デュオ／トリオ／スクワッドは味方ボットとチームを組みます。友達とのプレイは今後の対応です
                 </div>
               </div>
 
-              <button
-                data-testid="fortnite-play-button"
-                onClick={handlePlay}
-                style={{
-                  fontSize: 20,
-                  fontWeight: 800,
-                  padding: "12px 36px",
-                  borderRadius: 999,
-                  border: "none",
-                  background: "#ffd54f",
-                  color: "#222",
-                  cursor: "pointer",
-                }}
-              >
-                {MODE_PLAY_LABELS[selectedMode]}
-              </button>
+              {/* マッチメイキングの待機表示（19巡 L-3）。キュー中はプレイ
+                  ボタンの代わりに経過タイマー＋今すぐ開始＋キャンセルを出す。 */}
+              {queue ? (
+                <div
+                  data-testid="fortnite-matchmaking-queue"
+                  style={{
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: 8,
+                    alignItems: "center",
+                    background: "rgba(255,255,255,0.08)",
+                    borderRadius: 10,
+                    padding: "14px 20px",
+                  }}
+                >
+                  <div style={{ fontSize: 16, fontWeight: 800 }}>
+                    マッチメイキング中…{" "}
+                    <span data-testid="fortnite-queue-timer">
+                      {Math.floor(queueElapsed / 60)}:
+                      {String(queueElapsed % 60).padStart(2, "0")}
+                    </span>
+                  </div>
+                  <div style={{ fontSize: 12, opacity: 0.7 }}>
+                    対戦相手を探しています。まもなく試合が始まります。
+                  </div>
+                  <div style={{ display: "flex", gap: 8 }}>
+                    <button
+                      type="button"
+                      data-testid="fortnite-queue-start-now"
+                      onClick={startMatch}
+                      style={{
+                        fontSize: 15,
+                        fontWeight: 800,
+                        padding: "8px 24px",
+                        borderRadius: 999,
+                        border: "none",
+                        background: "#ffd54f",
+                        color: "#222",
+                        cursor: "pointer",
+                      }}
+                    >
+                      今すぐ開始
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="fortnite-queue-cancel"
+                      onClick={cancelQueue}
+                      style={{
+                        fontSize: 15,
+                        fontWeight: 700,
+                        padding: "8px 24px",
+                        borderRadius: 999,
+                        border: "1px solid rgba(255,255,255,0.4)",
+                        background: "transparent",
+                        color: "#fff",
+                        cursor: "pointer",
+                      }}
+                    >
+                      キャンセル
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <button
+                  data-testid="fortnite-play-button"
+                  onClick={handlePlay}
+                  style={{
+                    fontSize: 20,
+                    fontWeight: 800,
+                    padding: "12px 36px",
+                    borderRadius: 999,
+                    border: "none",
+                    background: "#ffd54f",
+                    color: "#222",
+                    cursor: "pointer",
+                  }}
+                >
+                  {MODE_PLAY_LABELS[selectedMode]}
+                </button>
+              )}
 
               <div style={{ display: "flex", gap: 8, alignItems: "center", fontSize: 14 }}>
                 画質：
@@ -1378,7 +1718,7 @@ export default function FortniteLobby({
                   wheelPage === 0 && i === 6
                     ? "ビルトイン"
                     : wheelPage === 0 && i === 7
-                      ? "さいきん"
+                      ? "ミミック"
                       : `${i + 1}キー`;
                 return (
                   <button
@@ -1391,7 +1731,15 @@ export default function FortniteLobby({
                       playEmoteById(def.id);
                       setWheelOpen(false);
                     }}
-                    title={def ? `${def.name}を踊る（${i + 1}キー）` : "空き枠（ロッカーのお気に入りで登録）"}
+                    title={
+                      def
+                        ? `${def.name}を踊る（${i + 1}キー）`
+                        : wheelPage === 0 && i === 6
+                          ? "ビルトイン枠（装備中のスキンのビルトインエモート）"
+                          : wheelPage === 0 && i === 7
+                            ? "ミミック枠（近くで踊る人のエモートを真似る枠）"
+                            : "空き枠（ロッカーのお気に入りで登録）"
+                    }
                     style={{
                       padding: "10px 4px",
                       borderRadius: 10,

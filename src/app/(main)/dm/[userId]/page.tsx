@@ -274,6 +274,11 @@ export default function DMChatPage() {
   // 送信側のスロットル用 (チャンネルと同じ方式)。
   const typingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastTypingEmitRef = useRef(0);
+  // 2026-11-27 1341 #5 (B班): markRead の送信集約・再送用。サーバーは
+  // 相手ごとに 10 回/分までのため、連投のたびに即送ると 429 で捨てられた。
+  const markReadTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const markReadRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const markReadPendingRef = useRef<string | null>(null);
   // 2026-11-23 RT-P1-4: active:false を送り済みかどうかの記録。
   // 空文字・送信・unmount で false を送るのは「入力中だった時」だけにする。
   const dmTypingActiveRef = useRef(false);
@@ -302,6 +307,12 @@ export default function DMChatPage() {
       // (:690) のクリアだけでは、添付したまま別会話へ移ると画像・ボイスが
       // 残り、誤送信できた。通話ログのページング用 state も一緒に初期化する。
       setImages([]);
+      // 2026-11-27 1341 #4 (B班): 会話切替時に返信先・編集中も残さない。
+      // 従来は添付だけクリアしていたため、A への返信を選んだまま B を開くと
+      // 返信バナーが残り、最初の送信が他ペアの replyToId で 400 になった。
+      setReplyTo(null);
+      setEditingId(null);
+      setEditText("");
       setOlderCallLogs([]);
       setHasMoreCalls(true);
       setLoadingMoreCalls(false);
@@ -507,9 +518,30 @@ export default function DMChatPage() {
     });
   }, [otherId]);
 
+  // 2026-11-27 1341 #5 (B班): 既読化の実送信。429 なら pending に残し、
+  // 60 秒の制限窓が明けてから送り直す（61 秒後に自動リトライ）。次回
+  // フォーカス／次新着の markRead() でも再送される。
+  const sendMarkRead = useCallback(async (targetId: string) => {
+    try {
+      const res = await fetch(`/api/dm/${targetId}/read`, { method: "POST" });
+      if (res.status === 429) {
+        markReadPendingRef.current = targetId;
+        if (markReadRetryTimerRef.current) window.clearTimeout(markReadRetryTimerRef.current);
+        markReadRetryTimerRef.current = setTimeout(() => {
+          markReadRetryTimerRef.current = null;
+          if (markReadPendingRef.current === targetId) {
+            markReadPendingRef.current = null;
+            void sendMarkRead(targetId);
+          }
+        }, 61_000);
+      }
+    } catch {
+      // 通信失敗は pending に残さず、次回 markRead() で送り直す。
+    }
+  }, []);
+
   const markRead = useCallback(() => {
     if (!otherId || typeof document === "undefined" || document.visibilityState !== "visible") return;
-    fetch(`/api/dm/${otherId}/read`, { method: "POST" }).catch(() => {});
     // 2026-11-26 0541 #6: 既読化したら読み込み済みの古い履歴側も read:true に
     // 楽観更新する。最新 50 件は SWR 再取得で更新されるが olderMessages は
     // 再取得されないため、古いコピーの read:false が残ると下の #6 補正 effect
@@ -522,7 +554,40 @@ export default function DMChatPage() {
     setFirstUnreadId(null);
     window.dispatchEvent(new CustomEvent("app:toast-dismiss", { detail: { tag: `dm-${otherId}` } }));
     window.dispatchEvent(new CustomEvent("app:toast-dismiss", { detail: { tag: `missed-${otherId}` } }));
-  }, [otherId]);
+    // 2026-11-27 1341 #5 (B班): 送信は 1 秒に 1 回へ集約する。従来は新着の
+    // たびに即送っていたため、1 分に 11 通以上届くと 429 で黙って捨てられ、
+    // 見ているのに未読が残った。タイマー動作中の呼び出しは pending に
+    // まとめて 1 秒後に 1 回だけ送る。429 で残った pending は次回フォーカス／
+    // 次新着の markRead() か 61 秒後の自動リトライで送り直す。
+    markReadPendingRef.current = otherId;
+    if (markReadTimerRef.current) return;
+    markReadTimerRef.current = setTimeout(() => {
+      markReadTimerRef.current = null;
+      const target = markReadPendingRef.current;
+      markReadPendingRef.current = null;
+      if (target) void sendMarkRead(target);
+    }, 1000);
+  }, [otherId, sendMarkRead]);
+
+  // 2026-11-27 1341 #5 (B班): 会話切替・離脱時に未送信の既読化があれば
+  // 即送る。タイマーを残したままだと古い相手への既読化が遅れる・消える。
+  // 制限窓の最中なら即送も 429 になるが、その場合は pending が残り
+  // 61 秒後の自動リトライで届く。
+  useEffect(() => {
+    return () => {
+      if (markReadTimerRef.current) {
+        window.clearTimeout(markReadTimerRef.current);
+        markReadTimerRef.current = null;
+      }
+      if (markReadRetryTimerRef.current) {
+        window.clearTimeout(markReadRetryTimerRef.current);
+        markReadRetryTimerRef.current = null;
+      }
+      const pending = markReadPendingRef.current;
+      markReadPendingRef.current = null;
+      if (pending) void sendMarkRead(pending);
+    };
+  }, [otherId, sendMarkRead]);
 
   // 2026-11-24 1341 #1: 過去ログを読んでいる最中の新着に既読を付けない。
   // 既読化はビューポートが末尾付近のときだけ行う (グループ版 0541 #6 と同じ
@@ -826,6 +891,14 @@ export default function DMChatPage() {
       if (res.ok) {
         setEditingId(null);
         mutate();
+        // 2026-11-27 1341 #6 (B班): 古い履歴側も同じ編集で更新する。
+        // 従来は最新 50 件の SWR だけだったため、ソケット断中は古い
+        // メッセージの編集が画面に反映されなかった。PATCH の返り（更新後
+        // の表示内容）で olderMessages 側も差し替える（onEdited と同じ形）。
+        const data = await res.json().catch(() => ({}));
+        if ((data as any)?.id) {
+          setOlderMessages((prev) => prev.map((m) => (m.id === (data as any).id ? { ...m, ...(data as any) } : m)));
+        }
       } else {
         const data = await res.json().catch(() => ({}));
         notifyEditFailed((data as any)?.error);
@@ -842,7 +915,12 @@ export default function DMChatPage() {
     };
     try {
       const res = await fetch(`/api/dm/messages/${msgId}`, { method: "DELETE" });
-      if (res.ok) mutate((prev: any[] = []) => prev.filter((m) => m.id !== msgId), { revalidate: false });
+      if (res.ok) {
+        mutate((prev: any[] = []) => prev.filter((m) => m.id !== msgId), { revalidate: false });
+        // 2026-11-27 1341 #6 (B班): 古い履歴側も同じ削除で更新する
+        // （onDeleted と同じ形。ソケット断中でも画面から消える）。
+        setOlderMessages((prev) => prev.filter((m) => m.id !== msgId));
+      }
       else notifyDeleteFailed();
     } catch {
       notifyDeleteFailed();
@@ -861,7 +939,11 @@ export default function DMChatPage() {
       });
       const data = await res.json().catch(() => ({}));
       if (res.ok) {
-        mutate();
+        // 2026-11-27 1341 #6 (B班): 最新 50 件と古い履歴の両方に同じ
+        // リアクション更新を適用する（onReaction と同じ形。applyDmReaction
+        // は冪等なのでソケット経由の二重適用でも同じ結果になる）。
+        mutate((prev: any[] = []) => applyDmReaction(prev, data), { revalidate: false });
+        setOlderMessages((prev) => applyDmReaction(prev, data));
       } else {
         // 失敗時も無言にしない (チャンネル側の react() と同じ方式)。
         window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: (data as any)?.error || "リアクションに失敗しました。", kind: "discord" } }));

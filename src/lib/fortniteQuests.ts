@@ -1,4 +1,4 @@
-// フォートナイトのクエスト（デイリー 3件・ウィークリー 3件）。
+// フォートナイトのクエスト（デイリー 3件・ウィークリー 6件・シーズン限定クエスト）。
 // D班（バトルパス／クエスト／試合報酬）が管理する。
 // クエスト内容は日付・週で決定的にローテーションする（同じ日は同じクエスト）。
 // mulberry32（fortniteTypes.ts）で日付・週を seed にしたシャッフルを行う。
@@ -30,6 +30,7 @@ import { mulberry32 } from "./fortniteTypes";
 import { addBattlePassXP } from "./fortniteBattlePass";
 import { addVCoins } from "./fortniteCurrency";
 import { unlockEmote } from "./fortniteEmotes";
+import { unlockSpray } from "./fortniteCosmetics";
 
 export type QuestKind =
   | "damage"
@@ -37,7 +38,22 @@ export type QuestKind =
   | "matches"
   | "placement"
   | "distance"
-  | "survival";
+  | "survival"
+  /**
+   * イベント駆動の進捗種別（26巡 BP-14・BP-16）。試合終了時の
+   * applyMatchToQuests では進まない（deltaFor は 0 を返す）。
+   * エンジン側が recordQuestEvent / recordPoiVisit で都度記録する。
+   * - legendaryPickup：レジェンダリー武器の拾得（BP-14）。
+   * - longRangeHit：50m超からのヒット（BP-14）。
+   * - poiVisit：ネームドロケーションの発見（BP-14）。
+   * - mapShard：キャプテンのマップの欠片の拾得（BP-16a）。
+   * - chestOpened：宝箱の開封（BP-16b）。
+   */
+  | "legendaryPickup"
+  | "longRangeHit"
+  | "poiVisit"
+  | "mapShard"
+  | "chestOpened";
 
 export interface QuestDef {
   id: string;
@@ -46,12 +62,18 @@ export interface QuestDef {
   xp: number;
   vcoins: number;
   label: string;
-  period: "daily" | "weekly";
+  /** 期間。"season"＝シーズン限定クエスト（BP-14・BP-16。固定シーズン中だけ有効）。 */
+  period: "daily" | "weekly" | "season";
   /**
    * エモート報酬（任意）。設定されたクエストは受取時にそのエモートも解放する。
    * 現在のプールには設定されていない（将来のクエストで使うための受け口）。
    */
   emoteRewardId?: string;
+  /**
+   * スプレー報酬（任意）。設定されたクエストは受取時にそのスプレーも解放する。
+   * BP-14・BP-16 のシーズン限定クエストで使う。
+   */
+  sprayRewardId?: string;
   /**
    * 段階連鎖（2302 #2）の所属チェーン。単発クエストは未設定。
    * チェーンの各段階は id が `${chainId}-${stageIndex+1}` になる。
@@ -158,8 +180,14 @@ const QUESTS_KEY = "xcord:fortnite:quests";
 
 /** 1日に出すデイリークエスト数。 */
 export const DAILY_QUEST_COUNT = 3;
-/** 1週に出すウィークリークエスト数。 */
-export const WEEKLY_QUEST_COUNT = 3;
+/**
+ * 1週に出すウィークリークエスト数。
+ * BP-13（26巡）：3→6 に増やした。週3件ではシーズン通算で最大13件に
+ * しかならず、キャプテンX（24件）に届かない。本家は1バッチ5〜7件。
+ * 週6件なら 5週×5件（連鎖を除く週スコープ分）＋連鎖3件＝28件で24件に届く。
+ * 増やす前の週のスナップショットは getWeeklyQuestsForWeek が補う。
+ */
+export const WEEKLY_QUEST_COUNT = 6;
 /**
  * 1シーズンの長さ（0902 #9）。本家はウィークリークエストがシーズン終了まで
  * 残る。xcord にはシーズンの区切りがないため、シーズン開始日（月曜）を保存し
@@ -167,6 +195,71 @@ export const WEEKLY_QUEST_COUNT = 3;
  * ウィークリーの進捗・受取記録・履歴をリセットする。
  */
 export const QUEST_SEASON_WEEKS = 12;
+
+// ---- BP-11（2026-11-28 21巡）：本家 Treasure Hunters の固定シーズン ----
+// 従来は初回プレイ時の月曜から12週間の rolling シーズンだったが、本家は
+// 固定シーズン（2026-11-01〜12-05、パス報酬期限 12-04）のため寄せる。
+// シーズン番号は xcord 独自の番号で、固定シーズンを 3 とする。
+// 固定シーズン終了後の最初のシーズンは 2026-12-07（月曜）開始・番号 4。
+/** 固定シーズン Treasure Hunters の開始日（2026-11-01・日曜）。 */
+export const FIXED_SEASON_START_ISO = "2026-11-01";
+/** 固定シーズン Treasure Hunters の終了日（2026-12-05・土曜）。 */
+export const FIXED_SEASON_END_ISO = "2026-12-05";
+/** 固定シーズンのバトルパス報酬期限（2026-12-04）。 */
+export const FIXED_SEASON_PASS_DEADLINE_ISO = "2026-12-04";
+/** 固定シーズンのシーズン番号（xcord 独自の番号）。 */
+export const FIXED_SEASON_INDEX = 3;
+/** 固定シーズン終了後の最初のシーズン開始日（2026-12-07・月曜）。 */
+export const POST_FIXED_SEASON_START_ISO = "2026-12-07";
+
+/** 指定日以降の最初の月曜日（指定日が月曜ならその日）。 */
+export function firstMondayOnOrAfter(date: Date): Date {
+  const d = new Date(date.getFullYear(), date.getMonth(), date.getDate());
+  const day = (d.getDay() + 6) % 7; // 月曜=0 … 日曜=6
+  if (day !== 0) d.setDate(d.getDate() + (7 - day));
+  return d;
+}
+
+/**
+ * 指定日の「今日のシーズン」（開始日・番号）を返す（BP-11・21巡）。
+ * - 固定シーズン期間中（2026-11-01〜12-05）：開始 11/1・番号 3。
+ * - 固定シーズン終了後：2026-12-07 開始の12週間を番号 4 とし、
+ *   以降は12週間ごとに番号を進める。
+ * - 固定シーズン開始前：今日の週の月曜・番号 1（rolling 時代の
+ *   新規プレイヤーと同じ扱い。保存された rolling シーズンがある
+ *   場合は呼び出し側が保存値を優先する）。
+ */
+export function fixedSeasonFor(today: Date): { start: Date; index: number } {
+  const fixedStart = parseDateStr(FIXED_SEASON_START_ISO) as Date;
+  const fixedEnd = parseDateStr(FIXED_SEASON_END_ISO) as Date;
+  const dayAfterEnd = addDays(fixedEnd, 1);
+  if (today.getTime() >= fixedStart.getTime() && today.getTime() < dayAfterEnd.getTime()) {
+    return { start: fixedStart, index: FIXED_SEASON_INDEX };
+  }
+  if (today.getTime() >= dayAfterEnd.getTime()) {
+    const anchor = parseDateStr(POST_FIXED_SEASON_START_ISO) as Date;
+    const seasonMs = QUEST_SEASON_WEEKS * 7 * 24 * 60 * 60 * 1000;
+    const blocks = Math.max(
+      0,
+      Math.floor((today.getTime() - anchor.getTime()) / seasonMs),
+    );
+    return {
+      start: addDays(anchor, blocks * QUEST_SEASON_WEEKS * 7),
+      index: FIXED_SEASON_INDEX + 1 + blocks,
+    };
+  }
+  return { start: weekKeyToDate(weekKey(today)), index: 1 };
+}
+
+/** 指定日が固定シーズン期間中（2026-11-01〜12-05）かどうか。 */
+export function isInFixedSeason(date: Date): boolean {
+  const fixedStart = parseDateStr(FIXED_SEASON_START_ISO) as Date;
+  const fixedEnd = parseDateStr(FIXED_SEASON_END_ISO) as Date;
+  return (
+    date.getTime() >= fixedStart.getTime() &&
+    date.getTime() < addDays(fixedEnd, 1).getTime()
+  );
+}
 
 interface QuestTemplate {
   kind: QuestKind;
@@ -196,6 +289,15 @@ const WEEKLY_POOL: QuestTemplate[] = [
   { kind: "matches", target: 5, xp: 20000, vcoins: 50, label: "5試合プレイする" },
   { kind: "survival", target: 600, xp: 20000, vcoins: 50, label: "合計600秒生き残る" },
   { kind: "distance", target: 3000, xp: 20000, vcoins: 50, label: "合計3000m移動する" },
+  // BP-13（26巡）：週6件化にあわせてプールを6種→12種に拡充する。
+  // （kind, target）の組み合わせはすべて一意にすること（同じ組み合わせが
+  // 2つあると週スコープ付き id が衝突し、重複除去で週の件数が減る）。
+  { kind: "damage", target: 1500, xp: 20000, vcoins: 50, label: "1500ダメージ与える" },
+  { kind: "kills", target: 5, xp: 20000, vcoins: 50, label: "5キルする" },
+  { kind: "placement", target: 1, xp: 20000, vcoins: 60, label: "トップ10に1回入る" },
+  { kind: "matches", target: 3, xp: 20000, vcoins: 50, label: "3試合プレイする" },
+  { kind: "survival", target: 300, xp: 20000, vcoins: 50, label: "合計300秒生き残る" },
+  { kind: "distance", target: 1500, xp: 20000, vcoins: 50, label: "合計1500m移動する" },
 ];
 
 function dateStr(date: Date): string {
@@ -264,6 +366,12 @@ function pickQuests(
   count: number,
   seed: number,
   period: "daily" | "weekly",
+  /**
+   * 週スコープ付き id に使う seed（省略時は seed と同じ）。過去週の
+   * スナップショット補完（BP-13）ではシャッフル seed と週キーを
+   * 分けるため、id には週キーを渡す。
+   */
+  idSeed?: number,
 ): QuestDef[] {
   const rng = mulberry32(seed);
   const shuffled = [...pool];
@@ -274,7 +382,7 @@ function pickQuests(
     shuffled[j] = tmp;
   }
   return shuffled.slice(0, count).map((t) => ({
-    id: questId(period, t, period === "weekly" ? seed : undefined),
+    id: questId(period, t, period === "weekly" ? (idSeed ?? seed) : undefined),
     kind: t.kind,
     target: t.target,
     xp: t.xp,
@@ -299,13 +407,19 @@ export function getDailyQuests(date: Date = new Date()): QuestDef[] {
 }
 
 /**
- * 指定した週キー（月曜の YYYYMMDD）のウィークリークエスト 3件。
- * 3件のうち1件は段階連鎖「レジェンドへの道」の現在の段階（2302 #2）、
- * 残り2件はプールからの決定的な抽選（0902 #9：週キーで seed）。
+ * 指定した週キー（月曜の YYYYMMDD）のウィークリークエスト 6件。
+ * 6件のうち1件は段階連鎖「レジェンドへの道」の現在の段階（2302 #2）、
+ * 残り5件はプールからの決定的な抽選（0902 #9：週キーで seed）。
  * 今週分は毎回ライブに計算し直す（連鎖の段階が進むため）。過去週分は
  * weeklyHistory のスナップショットを優先し、なければ決定的に再計算する
  * （この機能の導入前に過ぎた週のフォールバック。連鎖の段階は当時のものが
  * 分からないため現在の段階になる）。
+ * BP-13（26巡）：週クエスト数を 3→6 に増やしたため、増やす前の
+ * スナップショット（3件）には不足分をプールから決定的に補う。既存の
+ * 2件＋連鎖はそのまま残し、未使用の（種別・目標）だけを足す。補った
+ * スナップショットは保存し直す。これがないと既存プレイヤーは過去週が
+ * 2件のままで、シーズン通算が 19件止まりになりキャプテンX（24件）に
+ * 届かない（補完あり：5週×5件＋連鎖3件＝28件）。
  */
 export function getWeeklyQuestsForWeek(
   key: number,
@@ -313,7 +427,24 @@ export function getWeeklyQuestsForWeek(
 ): QuestDef[] {
   const save = loadSave(date);
   const history = save.weeklyHistory[String(key)];
-  if (history && key !== weekKey(date)) return [...history];
+  if (history && key !== weekKey(date)) {
+    if (history.length >= WEEKLY_QUEST_COUNT) return [...history];
+    const used = new Set(history.map((q) => `${q.kind}-${q.target}`));
+    const extra = pickQuests(
+      WEEKLY_POOL.filter((t) => !used.has(`${t.kind}-${t.target}`)),
+      WEEKLY_QUEST_COUNT - history.length,
+      key + 7919,
+      "weekly",
+      key,
+    );
+    const defs = [...history, ...extra];
+    const next: QuestSave = {
+      ...save,
+      weeklyHistory: { ...save.weeklyHistory, [String(key)]: defs },
+    };
+    saveSave(next);
+    return defs;
+  }
   const chain = QUEST_CHAINS.find((c) => c.period === "weekly");
   const chained = chain ? [getChainCurrentStage(chain, save)] : [];
   const defs = [
@@ -331,9 +462,9 @@ export function getWeeklyQuestsForWeek(
   return defs;
 }
 
-/** 指定日を含む週のウィークリークエスト 3件（決定的ローテーション）。
- * 3件のうち1件は段階連鎖「レジェンドへの道」の現在の段階（2302 #2）、
- * 残り2件はプールからのランダム抽選。 */
+/** 指定日を含む週のウィークリークエスト 6件（決定的ローテーション）。
+ * 6件のうち1件は段階連鎖「レジェンドへの道」の現在の段階（2302 #2）、
+ * 残り5件はプールからのランダム抽選。 */
 export function getWeeklyQuests(date: Date = new Date()): QuestDef[] {
   return getWeeklyQuestsForWeek(weekKey(date), date);
 }
@@ -352,7 +483,9 @@ export function getAllWeeklyQuests(date: Date = new Date()): {
 }[] {
   const save = loadSave(date);
   const seasonStart = parseDateStr(save.seasonStart) ?? weekKeyToDate(weekKey(date));
-  const startKey = weekKey(seasonStart);
+  // シーズン開始週は「開始日以降の最初の月曜」の週。開始日が月曜なら
+  // その週、固定シーズンの開始日（11/1・日曜）なら翌月曜（11/2）の週から。
+  const startKey = weekKey(firstMondayOnOrAfter(seasonStart));
   const currentKey = weekKey(date);
   const seen = new Set<string>();
   const weeks: {
@@ -387,15 +520,344 @@ export function getSeasonInfo(date: Date = new Date()): {
   seasonStart: Date;
   seasonEnd: Date;
   weeksLeft: number;
+  /** バトルパスの報酬期限（固定シーズンのみ。無いときは null）。 */
+  passDeadline: Date | null;
 } {
   const save = loadSave(date);
   const seasonStart = parseDateStr(save.seasonStart) ?? weekKeyToDate(weekKey(date));
-  const seasonEnd = addDays(seasonStart, QUEST_SEASON_WEEKS * 7);
+  // BP-11（2026-11-28 21巡）：固定シーズンの終了日は 2026-12-05
+  // （開始＋84日＝2026-01-24 ではない）。パス報酬期限は 2026-12-04。
+  const isFixed = dateStr(seasonStart) === FIXED_SEASON_START_ISO;
+  const seasonEnd = isFixed
+    ? (parseDateStr(FIXED_SEASON_END_ISO) as Date)
+    : addDays(seasonStart, QUEST_SEASON_WEEKS * 7);
   const weeksLeft = Math.max(
     0,
     Math.ceil((seasonEnd.getTime() - date.getTime()) / (7 * 24 * 60 * 60 * 1000)),
   );
-  return { seasonIndex: save.seasonIndex, seasonStart, seasonEnd, weeksLeft };
+  return {
+    seasonIndex: save.seasonIndex,
+    seasonStart,
+    seasonEnd,
+    weeksLeft,
+    passDeadline: isFixed ? parseDateStr(FIXED_SEASON_PASS_DEADLINE_ISO) : null,
+  };
+}
+
+/**
+ * ウィークリークエストの通算達成数（BP-7・21巡。キャプテンXトラック用）。
+ * 今シーズンの受取済みウィークリークエスト（週スコープ付き id と
+ * 段階連鎖 `weekly-chain-legend-N`）の件数を数える。デイリーは数えない。
+ * シーズンが切り替わると loadSave が受取記録をリセットするため、
+ * 常に今シーズン分の件数になる。
+ */
+export function getWeeklyCompletedCount(date: Date = new Date()): number {
+  const save = loadSave(date);
+  return save.claimed.filter((id) => id.startsWith("weekly-")).length;
+}
+
+// ---- シーズン限定クエスト（26巡 BP-14・BP-16） ----
+// Treasure Hunters 固定シーズン（2026-11-01〜12-05）だけ有効な
+// クエストライン。id は "season-" 接頭辞で、シーズン切替時に
+// loadSave が進捗・受取記録をリセットする（ウィークリーと同じ扱い）。
+// 進捗の計測は2系統ある：
+// (a) 試合終了時の applyMatchToQuests（汎用種別：placement のみ）。
+// (b) 試合中の recordQuestEvent / recordPoiVisit（イベント駆動種別）。
+// 報酬の XP は各問 10,000 XP（本家値）。Vコインは付かない。
+
+/** ワンピースのエピソードクエスト（BP-14）。各問 10,000 XP。 */
+export const EPISODE_QUESTS: QuestDef[] = [
+  {
+    id: "season-ep-legendary",
+    kind: "legendaryPickup",
+    target: 3,
+    xp: 10000,
+    vcoins: 0,
+    label: "レジェンダリー以上の武器を3個集める",
+    period: "season",
+  },
+  {
+    id: "season-ep-longrange",
+    kind: "longRangeHit",
+    target: 10,
+    xp: 10000,
+    vcoins: 0,
+    label: "50m以上離れた敵に10回ヒットする",
+    period: "season",
+  },
+  {
+    id: "season-ep-poi",
+    kind: "poiVisit",
+    target: 4,
+    xp: 10000,
+    vcoins: 0,
+    label: "ネームドロケーションを4か所発見する",
+    period: "season",
+  },
+  {
+    id: "season-ep-top10",
+    kind: "placement",
+    target: 1,
+    xp: 10000,
+    vcoins: 0,
+    label: "トップ10に1回入る",
+    period: "season",
+  },
+];
+
+/**
+ * BP-14 で実装しなかった4問（コラボ固有トリガーがエンジン側にないため
+ * クエスト自体を入れていない。詳細はラウンドのレポート参照）：
+ * - ゾロの三刀流で700ダメージ（ゾロの刀という武器が存在しない）
+ * - ゴムゴムロケットで250m移動（ゴムゴムの実の移動手段が存在しない）
+ * - ナミのみかん16個集める（みかんアイテムが存在しない）
+ * - 麦わらの一味のNPCと2人話す（NPC会話の仕組みが存在しない）
+ * これらが実装できればエピソードクエストは8問になり、マイルストーンの
+ * 5・7件（サンジ＆チョッパー／バギーのスプレー）も到達可能になる。
+ */
+
+/** マップの欠片の総数（BP-16a。本家は6枚）。 */
+export const MAP_SHARD_TOTAL = 6;
+
+/**
+ * マップの欠片の解放スケジュール（BP-16a。設計値）。
+ * 本家は「毎週新しい欠片が出現し、6枚集める」が、シーズンの月曜は
+ * 11/2・11/9・11/16・11/23・11/30 の5週しかないため、6枚目は最終週の
+ * 12/1（火曜）に出現するものとした。シーズン終了は 12/5。
+ */
+export const MAP_SHARD_UNLOCK_DATES: readonly string[] = [
+  "2026-11-02",
+  "2026-11-09",
+  "2026-11-16",
+  "2026-11-23",
+  "2026-11-30",
+  "2026-12-01",
+];
+
+/** トレジャーハントクエスト（BP-16）。 */
+export const TREASURE_QUESTS: QuestDef[] = [
+  {
+    id: "season-treasure-shard",
+    kind: "mapShard",
+    target: MAP_SHARD_TOTAL,
+    xp: 10000,
+    vcoins: 0,
+    label: `キャプテンのマップの欠片を${MAP_SHARD_TOTAL}枚集める`,
+    period: "season",
+    // 本家の報酬はローディング画面だが xcord に種別がないため、
+    // 同等の既存種別（スプレー）に置き換えた（BP-16a）。
+    sprayRewardId: "spray-treasure-map",
+  },
+  {
+    id: "season-chest-25",
+    kind: "chestOpened",
+    target: 25,
+    xp: 5000,
+    vcoins: 0,
+    label: "宝箱を25個開ける",
+    period: "season",
+  },
+  {
+    id: "season-chest-50",
+    kind: "chestOpened",
+    target: 50,
+    xp: 10000,
+    vcoins: 0,
+    label: "宝箱を50個開ける",
+    period: "season",
+  },
+  {
+    id: "season-chest-100",
+    kind: "chestOpened",
+    target: 100,
+    xp: 20000,
+    vcoins: 0,
+    label: "宝箱を100個開ける",
+    period: "season",
+  },
+  {
+    id: "season-chest-250",
+    kind: "chestOpened",
+    target: 250,
+    xp: 30000,
+    vcoins: 0,
+    label: "宝箱を250個開ける",
+    period: "season",
+  },
+  {
+    id: "season-chest-500",
+    kind: "chestOpened",
+    target: 500,
+    xp: 40000,
+    vcoins: 0,
+    label: "宝箱を500個開ける",
+    period: "season",
+  },
+  {
+    id: "season-chest-1000",
+    kind: "chestOpened",
+    target: 1000,
+    xp: 50000,
+    vcoins: 0,
+    label: "宝箱を1000個開ける",
+    period: "season",
+  },
+];
+
+/**
+ * エピソードクエストの達成数マイルストーン（BP-14。本家は 1・3・5・7件で
+ * 無料スプレー4種）。実装済みクエストが4問のため、到達可能な 1・3件だけを
+ * 付ける。5・7件（サンジ＆チョッパー／バギー）は実装不可のクエストが
+ * あるため到達できず、このラウンドでは付けない。
+ */
+export const EPISODE_MILESTONES: readonly {
+  count: number;
+  sprayId: string;
+  label: string;
+}[] = [
+  { count: 1, sprayId: "spray-luffy-zoro", label: "スプレー「ルフィ＆ゾロ」" },
+  { count: 3, sprayId: "spray-nami-usopp", label: "スプレー「ナミ＆ウソップ」" },
+];
+
+/** 指定日までに解放されたマップの欠片の枚数（固定シーズン外は 0）。 */
+export function getMapShardUnlockedCount(date: Date = new Date()): number {
+  if (!isInFixedSeason(date)) return 0;
+  let count = 0;
+  for (const iso of MAP_SHARD_UNLOCK_DATES) {
+    const d = parseDateStr(iso);
+    if (d !== null && date.getTime() >= d.getTime()) count++;
+  }
+  return count;
+}
+
+/** マップの欠片の解放・収集状況（エンジンの配置判定用）。 */
+export function getTreasureShardProgress(date: Date = new Date()): {
+  unlocked: number;
+  collected: number;
+} {
+  const save = loadSave(date);
+  return {
+    unlocked: getMapShardUnlockedCount(date),
+    collected: Math.min(
+      MAP_SHARD_TOTAL,
+      save.progress["season-treasure-shard"] ?? 0,
+    ),
+  };
+}
+
+/** 指定日のシーズン限定クエスト（固定シーズン中だけ。シーズン外は空）。 */
+export function getSeasonQuests(date: Date = new Date()): QuestDef[] {
+  if (!isInFixedSeason(date)) return [];
+  return [...EPISODE_QUESTS, ...TREASURE_QUESTS];
+}
+
+/** エピソードクエストの達成数（受取済みの件数。マイルストーン判定用）。 */
+export function getEpisodeCompletedCount(date: Date = new Date()): number {
+  const save = loadSave(date);
+  return EPISODE_QUESTS.filter((q) => save.claimed.includes(q.id)).length;
+}
+
+/** エピソードクエストのマイルストーン一覧（達成数・受取状態付き。画面表示用）。 */
+export function getEpisodeMilestones(date: Date = new Date()): {
+  count: number;
+  sprayId: string;
+  label: string;
+  reached: boolean;
+  claimed: boolean;
+}[] {
+  const completed = getEpisodeCompletedCount(date);
+  const save = loadSave(date);
+  const claimedMilestones = save.claimedEpisodeMilestones ?? [];
+  return EPISODE_MILESTONES.map((m) => ({
+    count: m.count,
+    sprayId: m.sprayId,
+    label: m.label,
+    reached: completed >= m.count,
+    claimed: claimedMilestones.includes(m.count),
+  }));
+}
+
+/**
+ * エピソードクエストのマイルストーン報酬を付与する（内部用）。
+ * 達成数に達していて未受取のマイルストーンのスプレーを解放し、
+ * save.claimedEpisodeMilestones に記録する（呼び出し側で saveSave すること）。
+ */
+function grantEpisodeMilestones(save: QuestSave): void {
+  const completed = EPISODE_QUESTS.filter((q) =>
+    save.claimed.includes(q.id),
+  ).length;
+  for (const m of EPISODE_MILESTONES) {
+    if (completed < m.count) continue;
+    if ((save.claimedEpisodeMilestones ?? []).includes(m.count)) continue;
+    unlockSpray(m.sprayId);
+    save.claimedEpisodeMilestones = [
+      ...(save.claimedEpisodeMilestones ?? []),
+      m.count,
+    ];
+  }
+}
+
+/**
+ * 試合中のイベント駆動クエストの進捗を記録する（26巡 BP-14・BP-16）。
+ * エンジン側が呼ぶ（レジェンダリー拾得・50m超ヒット・欠片拾得・宝箱開封）。
+ * 対象のクエストが有効なものだけ進み、達成時は報酬をその場で自動付与する。
+ * 新たに達成したクエストの def を返す（無ければ空配列）。
+ * 試合終了時の applyMatchToQuests とは別経路のため二重加算は起きない
+ * （deltaFor はこれらの種別で 0 を返す）。
+ */
+export function recordQuestEvent(
+  kind: QuestKind,
+  amount = 1,
+  date: Date = new Date(),
+): QuestDef[] {
+  if (!Number.isFinite(amount) || amount <= 0) return [];
+  const active = getActiveQuests(date);
+  const save = loadSave(date);
+  const newlyDone: QuestDef[] = [];
+  let changed = false;
+  for (const q of active) {
+    if (q.claimed || q.done) continue;
+    if (q.def.kind !== kind) continue;
+    const next = Math.min(q.progress + amount, q.def.target);
+    if (next === q.progress) continue;
+    save.progress[q.def.id] = next;
+    changed = true;
+    if (next >= q.def.target) newlyDone.push(q.def);
+  }
+  for (const def of newlyDone) {
+    grantQuestReward(def, save);
+    changed = true;
+  }
+  if (newlyDone.length > 0) grantEpisodeMilestones(save);
+  if (changed) saveSave(save);
+  return newlyDone;
+}
+
+/**
+ * ネームドロケーションの発見を記録する（26巡 BP-14）。
+ * シーズン中に発見した POI 名を保存し、同じ POI の再訪は数えない。
+ * 進捗は発見した POI の数。達成時はエピソードクエストの報酬を自動付与する。
+ * 固定シーズン外は記録しない。既に発見済みの POI なら false を返す。
+ */
+export function recordPoiVisit(poiName: string, date: Date = new Date()): boolean {
+  if (!isInFixedSeason(date)) return false;
+  const quest = EPISODE_QUESTS.find((q) => q.id === "season-ep-poi");
+  if (!quest) return false;
+  const save = loadSave(date);
+  const visited = [...(save.poiVisited ?? [])];
+  if (visited.includes(poiName)) return false;
+  visited.push(poiName);
+  save.poiVisited = visited;
+  save.progress[quest.id] = Math.min(visited.length, quest.target);
+  if (
+    save.progress[quest.id] >= quest.target &&
+    !save.claimed.includes(quest.id)
+  ) {
+    grantQuestReward(quest, save);
+    grantEpisodeMilestones(save);
+  }
+  saveSave(save);
+  return true;
 }
 
 /**
@@ -452,6 +914,17 @@ interface QuestSave {
    * 未指定は null。指定はローカルに保存し、再訪時に維持される。
    */
   partyAssistQuestId: string | null;
+  /**
+   * BP-14（26巡）：シーズン中に発見したネームドロケーション名。
+   * エピソードクエスト「ネームドロケーションを4か所発見する」の
+   * 重複除去用。シーズン切替時にリセットする。
+   */
+  poiVisited: string[];
+  /**
+   * BP-14（26巡）：受取済みのエピソードマイルストーンの達成数
+   * （例：[1, 3]）。シーズン切替時にリセットする。
+   */
+  claimedEpisodeMilestones: number[];
 }
 
 function saveSave(save: QuestSave): void {
@@ -474,14 +947,20 @@ function saveSave(save: QuestSave): void {
  */
 function loadSave(today: Date): QuestSave {
   const todayMonday = weekKeyToDate(weekKey(today));
+  // BP-11（2026-11-28 21巡）：新規プレイヤーのシーズンは固定シーズン
+  // 期間中なら Treasure Hunters（11/1開始・番号3）、終了後なら
+  // 2026-12-07 開始のシーズン（番号4）になる。
+  const todaySeason = fixedSeasonFor(today);
   const fallback: QuestSave = {
     date: dateStr(today),
-    seasonStart: dateStr(todayMonday),
-    seasonIndex: 1,
+    seasonStart: dateStr(todaySeason.start),
+    seasonIndex: todaySeason.index,
     progress: {},
     claimed: [],
     weeklyHistory: {},
     partyAssistQuestId: null,
+    poiVisited: [],
+    claimedEpisodeMilestones: [],
   };
   if (typeof localStorage === "undefined") return fallback;
   try {
@@ -537,6 +1016,14 @@ function loadSave(today: Date): QuestSave {
         typeof parsed.partyAssistQuestId === "string"
           ? parsed.partyAssistQuestId
           : null,
+      poiVisited: Array.isArray(parsed.poiVisited)
+        ? parsed.poiVisited.filter((n): n is string => typeof n === "string")
+        : [],
+      claimedEpisodeMilestones: Array.isArray(parsed.claimedEpisodeMilestones)
+        ? parsed.claimedEpisodeMilestones.filter(
+            (n): n is number => typeof n === "number" && Number.isFinite(n),
+          )
+        : [],
     };
     // 旧形式の移行：週スコープなしのウィークリー id（`weekly-<種別>-<目標>`）
     // は保存日の週のものとして週スコープ付き id に付け替える。連鎖の id
@@ -572,21 +1059,52 @@ function loadSave(today: Date): QuestSave {
         }
       }
     }
-    // シーズン終了判定：シーズン開始日から12週間が過ぎていたら新シーズン。
-    // ウィークリーの進捗・受取記録・履歴をリセットし、シーズン番号を進める。
-    const seasonEnd = addDays(seasonStart, QUEST_SEASON_WEEKS * 7);
+    // シーズン区切り（BP-11・2026-11-28 21巡）：固定シーズンへの移行。
+    // セーブ移行の方針：保存済みのシーズン開始日が「今日のシーズン」と
+    // 違う場合は新シーズンとして扱い、ウィークリーの進捗・受取記録・
+    // 履歴をリセットして開始日・番号を今日のシーズンに寄せる。
+    // 固定シーズン期間中（11/1〜12/5）は今日のシーズン＝11/1開始・番号3
+    // のため、rolling シーズン時代の保存データもここで固定シーズンへ移行する。
+    // 固定シーズン開始前は従来通り、保存されたシーズンの12週間が過ぎて
+    // いたら新シーズン（今日の週の月曜開始・番号＋1）にする。
+    const fixedStart = parseDateStr(FIXED_SEASON_START_ISO) as Date;
     let seasonReset = false;
-    if (today.getTime() >= seasonEnd.getTime()) {
+    const resetWeeklyForNewSeason = (): void => {
       for (const id of Object.keys(save.progress)) {
-        if (id.startsWith("weekly-")) delete save.progress[id];
+        if (id.startsWith("weekly-") || id.startsWith("season-")) {
+          delete save.progress[id];
+        }
       }
-      save.claimed = save.claimed.filter((id) => !id.startsWith("weekly-"));
+      save.claimed = save.claimed.filter(
+        (id) => !id.startsWith("weekly-") && !id.startsWith("season-"),
+      );
       save.weeklyHistory = {};
-      seasonStart = todayMonday;
-      save.seasonStart = dateStr(seasonStart);
-      seasonIndex += 1;
-      save.seasonIndex = seasonIndex;
-      seasonReset = true;
+      save.poiVisited = [];
+      save.claimedEpisodeMilestones = [];
+    };
+    if (today.getTime() >= fixedStart.getTime()) {
+      const current = fixedSeasonFor(today);
+      if (
+        dateStr(seasonStart) !== dateStr(current.start) ||
+        seasonIndex !== current.index
+      ) {
+        resetWeeklyForNewSeason();
+        seasonStart = current.start;
+        save.seasonStart = dateStr(seasonStart);
+        seasonIndex = current.index;
+        save.seasonIndex = seasonIndex;
+        seasonReset = true;
+      }
+    } else {
+      const seasonEnd = addDays(seasonStart, QUEST_SEASON_WEEKS * 7);
+      if (today.getTime() >= seasonEnd.getTime()) {
+        resetWeeklyForNewSeason();
+        seasonStart = todayMonday;
+        save.seasonStart = dateStr(seasonStart);
+        seasonIndex += 1;
+        save.seasonIndex = seasonIndex;
+        seasonReset = true;
+      }
     }
     const todayStr = dateStr(today);
     if (save.date !== todayStr) {
@@ -606,10 +1124,11 @@ function loadSave(today: Date): QuestSave {
   }
 }
 
-/** 現在有効なクエスト（デイリー 3件＋ウィークリー：今週 3件＋過去週分）と進捗・達成・受取状態。
+/** 現在有効なクエスト（デイリー 3件＋ウィークリー：今週 6件＋過去週分＋シーズン限定）と進捗・達成・受取状態。
  * 0902 #9：過去週のウィークリーもシーズン終了まで有効なため、シーズン開始週
  * から今週までの全週分を出す（段階連鎖は週をまたいで同じ id で続くので重複を除く）。
- * 試合の進捗は今週分と過去週分の両方に加算される（遅れての達成が可能）。 */
+ * 試合の進捗は今週分と過去週分の両方に加算される（遅れての達成が可能）。
+ * シーズン限定クエスト（BP-14・BP-16）は固定シーズン中だけ含める。 */
 export function getActiveQuests(date: Date = new Date()): {
   def: QuestDef;
   progress: number;
@@ -617,7 +1136,7 @@ export function getActiveQuests(date: Date = new Date()): {
   claimed: boolean;
 }[] {
   const weeklyDefs = getAllWeeklyQuests(date).flatMap((w) => w.quests);
-  const defs = [...getDailyQuests(date), ...weeklyDefs];
+  const defs = [...getDailyQuests(date), ...weeklyDefs, ...getSeasonQuests(date)];
   const save = loadSave(date);
   return defs.map((def) => {
     const progress = save.progress[def.id] ?? 0;
@@ -650,7 +1169,10 @@ export interface QuestMatchStats {
   teammateDamageDealt?: number;
 }
 
-/** クエスト種別ごとの 1試合分の進捗量。placement はトップ10入賞回数。 */
+/** クエスト種別ごとの 1試合分の進捗量。placement はトップ10入賞回数。
+ * イベント駆動種別（legendaryPickup・longRangeHit・poiVisit・mapShard・
+ * chestOpened）は試合終了時には進まない（recordQuestEvent / recordPoiVisit
+ * が都度記録するため）。ここで 0 を返さないと二重加算になる。 */
 function deltaFor(kind: QuestKind, stats: QuestMatchStats): number {
   switch (kind) {
     case "damage":
@@ -665,12 +1187,19 @@ function deltaFor(kind: QuestKind, stats: QuestMatchStats): number {
       return Math.max(0, Math.floor(stats.survivalTime));
     case "distance":
       return Math.max(0, Math.floor(stats.distanceTraveled));
+    case "legendaryPickup":
+    case "longRangeHit":
+    case "poiVisit":
+    case "mapShard":
+    case "chestOpened":
+      return 0;
   }
 }
 
 /**
  * クエスト報酬を付与する（内部用。XP はバトルパスへ、Vコインは通貨へ）。
- * emoteRewardId があるクエストはエモートも解放する。
+ * emoteRewardId があるクエストはエモートも、sprayRewardId がある
+ * クエストはスプレーも解放する。
  * 付与したら save.claimed に入れる（呼び出し側で saveSave すること）。
  */
 function grantQuestReward(def: QuestDef, save: QuestSave): void {
@@ -678,6 +1207,7 @@ function grantQuestReward(def: QuestDef, save: QuestSave): void {
   addBattlePassXP(def.xp);
   addVCoins(def.vcoins);
   if (def.emoteRewardId) unlockEmote(def.emoteRewardId);
+  if (def.sprayRewardId) unlockSpray(def.sprayRewardId);
   save.claimed.push(def.id);
 }
 
@@ -741,6 +1271,8 @@ export function applyMatchToQuests(
     grantQuestReward(def, save);
     changed = true;
   }
+  // エピソードクエストが達成されたらマイルストーン報酬も付与する（BP-14）。
+  if (newlyDone.length > 0) grantEpisodeMilestones(save);
   if (changed) saveSave(save);
   return newlyDone;
 }
@@ -838,6 +1370,8 @@ export function claimQuestReward(id: string, date: Date = new Date()): boolean {
   const save = loadSave(date);
   if (save.claimed.includes(id)) return false;
   grantQuestReward(q.def, save);
+  // エピソードクエストの受け取りでもマイルストーン報酬を付与する（BP-14）。
+  grantEpisodeMilestones(save);
   saveSave(save);
   return true;
 }

@@ -549,6 +549,11 @@ function VideoItem({
   const [duration, setDuration] = useState<number | null>(meta?.durationSec ?? null);
   const [copied, setCopied] = useState(false);
   const [burst, setBurst] = useState(0);
+  // 2026-11-28 0341 #12: /videos の視聴数 (ローカル表示用)。
+  // 2026-11-28 0341 #17: キャプションの展開状態。
+  const [viewCount, setViewCount] = useState<number>(post.viewCount || 0);
+  const viewCountedRef = useRef(false);
+  const [captionExpanded, setCaptionExpanded] = useState(false);
   const clickTimer = useRef<number | null>(null);
   // 2026-11-23 1141 #15: PostCard と同じく連打ガードを付ける。
   const likeBusyRef = useRef(false);
@@ -564,6 +569,25 @@ function VideoItem({
   useEffect(() => {
     setReactions(toReactionItems(post.reactions, meId));
   }, [post.id, post.reactions, meId]);
+  // 2026-11-28 0341 #12: 動画がアクティブになったら視聴を1回数える
+  // (従来は詳細 GET を呼ばず、viewCount に一切加算されなかった)。
+  // サーバー側の shouldCountView (同一閲覧者・同一日1回) が二重加算を防ぐ。
+  // 投稿が変わったらリセットする (同じコンポーネントの使い回し対策)。
+  useEffect(() => {
+    viewCountedRef.current = false;
+    setViewCount(post.viewCount || 0);
+    setCaptionExpanded(false);
+  }, [post.id]);
+  useEffect(() => {
+    if (!active || viewCountedRef.current) return;
+    viewCountedRef.current = true;
+    fetch(`/api/posts/${post.id}/view`, { method: "POST" })
+      .then((r) => r.json().catch(() => ({})))
+      .then((d: any) => {
+        if (d?.counted) setViewCount((v) => v + 1);
+      })
+      .catch(() => {});
+  }, [active, post.id]);
   // 2026-11-23 19:41 #6: いいね/リポスト件数のライブ更新。PostCard と
   // 同じ `post:counts` を購読する (従来は初回取得時の件数のまま固まった)。
   useEffect(() => {
@@ -891,13 +915,24 @@ function VideoItem({
           </div>
         </div>
         {post.content && (
-          <div className="pointer-events-auto mt-2 line-clamp-3 pr-16 text-[15px] leading-snug text-white [text-shadow:0_1px_2px_rgba(0,0,0,0.6)]">
+          <div
+            className={`pointer-events-auto mt-2 pr-16 text-[15px] leading-snug text-white [text-shadow:0_1px_2px_rgba(0,0,0,0.6)] ${captionExpanded ? "" : "line-clamp-3"} cursor-pointer`}
+            onClick={(e) => {
+              // 2026-11-28 0341 #17: キャプションをタップでその場で展開する
+              // (従来は line-clamp-3 で切れるだけで全文を読む手段が無かった)。
+              // リンクをタップしたときは遷移だけにする (展開トグルはしない)。
+              if ((e.target as HTMLElement).closest("a")) return;
+              setCaptionExpanded((v) => !v);
+            }}
+            role="button"
+            aria-expanded={captionExpanded}
+          >
             <MentionText content={post.content} />
           </div>
         )}
         <div className="mt-1.5 flex items-center gap-3 text-xs text-white/70">
           {durationLabel && <span className="tabular-nums">{durationLabel}</span>}
-          <span className="tabular-nums">{formatCount(post.viewCount || 0)}回視聴</span>
+          <span className="tabular-nums">{formatCount(viewCount)}回視聴</span>
         </div>
       </div>
 

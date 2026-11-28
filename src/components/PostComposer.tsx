@@ -199,6 +199,11 @@ export default function PostComposer({
 
   useEffect(() => {
     setQuoteDraft(quote ?? null);
+    // 2026-11-28 0341 #3: 引用先が変わったときに quoteMode を見直す。
+    // 画像なしの引用に "image-only" が残ると、PostCard の通常引用・画像のみ引用の
+    // どちらの分岐も描画せず引用が不可視になる。画像がない引用は normal に戻す。
+    const nextImages = quote?.images?.length ? quote.images : quote?.imageUrl ? [quote.imageUrl] : [];
+    if (!quote || nextImages.length === 0) setQuoteMode("normal");
   }, [quote?.id]);
 
   // 2026-11-26 アカウント同期 Team C: 入力内容の最新値を ref で追う
@@ -207,6 +212,14 @@ export default function PostComposer({
   useEffect(() => {
     contentRef.current = content;
   }, [content]);
+
+  // 2026-11-28 0341 #8: スレッド追加分の最新状態を ref で追う
+  // (handlePastedFiles のアップロード完了時に、対象の追加分がまだ
+  // 存在するか確認するため)。
+  const extrasRef = useRef<ExtraPost[]>([]);
+  useEffect(() => {
+    extrasRef.current = extras;
+  }, [extras]);
 
   // 2026-11-26 アカウント同期 Team C: 開いた時にサーバーの下書きを復元する。
   // トップレベル投稿のみ。入力が空のときだけ復元し、既存の /api/drafts 経由の
@@ -337,6 +350,23 @@ export default function PostComposer({
       window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: errors[0], kind: "discord" } }));
     }
     if (urls.length > 0) {
+      // 2026-11-28 0341 #8: アップロード中に対象の追加分が削除されていたら、
+      // 画像を無言で捨てずに知らせる (updateExtraWith は存在しない追加分に
+      // 対して何もしないため、従来はアップロード済みの画像が消えていた)。
+      // 追加分の削除時は署名表も一緒に消える (reindexExtraSignatureMaps)
+      // ため、署名表の有無で対象の追加分の存否が分かる。手前の追加分が
+      // 削除されて index がずれていても、署名表は追従するため正しい
+      // 追加分に付く。extrasRef でも存在を二重確認する (送信済みで
+      // 追加分が空になった場合など、署名表だけでは分からないため)。
+      let targetIndex = target ? target.index : -1;
+      if (target) {
+        const found = Array.from(extraSignatureMapsRef.current.entries()).find(([, m]) => m === sigMap);
+        if (!found || !extrasRef.current[found[0]]) {
+          window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "追加分が削除されたため画像を添付できませんでした", kind: "discord" } }));
+          return;
+        }
+        targetIndex = found[0];
+      }
       // 2026-11-24 1941 #14: 成功したファイルだけ署名を登録する
       // (失敗したものは選び直せる)。urls と succeededFiles は同順。
       succeededFiles.forEach((f, i) => {
@@ -344,7 +374,7 @@ export default function PostComposer({
         if (url) sigMap.set(fileSignature(f), url);
       });
       if (target) {
-        const i = target.index;
+        const i = targetIndex;
         // 2026-11-26 1141 #3: 呼び出し時のクロージャの extras[i] から
         // パッチを作ると、アップロード中に2回ペーストしたときに後勝ちで
         // 先の画像・メタが消える。最新の prev から合成する。
@@ -411,11 +441,23 @@ export default function PostComposer({
     savingDraftRef.current = true;
     setSavingManualDraft(true);
     try {
-      const res = await fetch("/api/drafts", {
-        method: "POST",
+      // 2026-11-28 0341 #6: 下書きを復元して手動保存するときは、復元した
+      // 行を PATCH で更新する (従来は常に POST で新規行を作り、復元元と
+      // 重複していた)。復元元が既に消えていた場合 (404) は新規作成に落とす。
+      // PATCH 成功後も consumeDraftId は残し、次回以降の保存も同じ行を更新する。
+      const draftBody = { content, images, visibility: effectiveVisibility, quotePostId: activeQuote?.id || null, quoteMode: activeQuote ? quoteMode : "none", replyToId: parentId || null, pollDraft: poll, isAuto: false, attachmentMeta: attachmentMeta.filter((m) => images.includes(m.url)), altByUrl: Object.fromEntries(Object.entries(altByUrl).filter(([url]) => images.includes(url))), replyPolicy, isSensitive, extrasDraft: extras };
+      let res = await fetch(consumeDraftId ? `/api/drafts/${consumeDraftId}` : "/api/drafts", {
+        method: consumeDraftId ? "PATCH" : "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ content, images, visibility: effectiveVisibility, quotePostId: activeQuote?.id || null, quoteMode: activeQuote ? quoteMode : "none", replyToId: parentId || null, pollDraft: poll, isAuto: false, attachmentMeta: attachmentMeta.filter((m) => images.includes(m.url)), altByUrl: Object.fromEntries(Object.entries(altByUrl).filter(([url]) => images.includes(url))), replyPolicy, isSensitive, extrasDraft: extras }),
+        body: JSON.stringify(draftBody),
       });
+      if (!res.ok && consumeDraftId && res.status === 404) {
+        res = await fetch("/api/drafts", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(draftBody),
+        });
+      }
       // 2026-11-17 11:41 #4: 明示的に押した保存の失敗は無言にしない。
       // (自動下書きの無言 catch は設計通りだが、こちらはユーザー操作)。
       if (!res.ok) {
@@ -511,6 +553,9 @@ export default function PostComposer({
               avatarUrl: p.author?.avatarUrl || null,
             },
           });
+          // 2026-11-28 0341 #3: 復元した引用に画像が無ければ image-only を
+          // normal に戻す (上の effect は prop 経由の変更しか見ないためここで直す)。
+          if (!(p.images?.length) && !p.imageUrl) setQuoteMode("normal");
         } else {
           setQuoteDraft(null);
           alert("引用元の投稿を読み込めませんでした。公開範囲や削除状態を確認してください。");
@@ -900,6 +945,9 @@ export default function PostComposer({
               value={ex.content}
               onChange={(v) => updateExtra(i, { content: v })}
               maxLength={500}
+              // 2026-11-28 0341 #9: 追加分もメイン欄と同じく Ctrl/Cmd+Enter で
+              // 送信できるようにする (従来はメイン欄にしか onSubmit が無かった)。
+              onSubmit={submit}
               // 2026-11-23 日次 #8: 追加分も画像ペースト／ドロップで添付する。
               onFiles={(files) => void handlePastedFiles(files, { index: i })}
             />

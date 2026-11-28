@@ -4,8 +4,9 @@
 // （SKINS / getSkinById / unlockSkin / isSkinOwned）。
 // SKINS が空（B班未完成・カタログ未登録）の場合は空の品揃えを返す。
 
-import { mulberry32 } from "./fortniteTypes";
+import { mulberry32, type Rarity } from "./fortniteTypes";
 import {
+  ONE_PIECE_SKIN_IDS,
   SKINS,
   getEquippedContrailId,
   getEquippedGliderId,
@@ -13,7 +14,9 @@ import {
   getEquippedSkinId,
   getEquippedSprayId,
   getSkinById,
+  isOnePieceSaleActive,
   isSkinOwned,
+  isSkinPurchasable,
   removeContrail,
   removeGlider,
   removePickaxe,
@@ -53,6 +56,9 @@ export interface ShopItem {
 
 /** 1日のショップに出す点数。 */
 export const DAILY_SHOP_COUNT = 6;
+
+/** コラボ販売中に注目枠へ必ず入れるワンピーススキンの点数（19巡 新-1）。 */
+export const DAILY_ONEPIECE_COUNT = 3;
 
 /** デフォルトスキン（初期所持・非売品）は品揃えから除く。 */
 const DEFAULT_SKIN_ID = "default";
@@ -103,17 +109,110 @@ export function getNextShopReset(date: Date = new Date()): Date {
 }
 
 /**
- * 今日（date 指定時はその日）の日替わり品揃え。
- * 日付（YYYYMMDD）を seed にした決定的な疑似乱数で、デフォルト以外の
- * スキンから 6点選ぶ。同じ日は同じ品揃え、違う日は（高確率で）違う品揃え。
- * price はスキンカタログの price をそのまま使う。
+ * 注目枠（スキン6点）の seed（1902 B-4：本家の注目アイテムは 48時間滞在）。
+ * UTC 日付をエポックからの日数に直して 2日単位に丸めるため、2日連続で
+ * 同じ品揃えになり、その次の 2日で入れ替わる。日付 seed（YYYYMMDD）は
+ * 線形な日数ではないため、そのまま 2 で割ってはいけない。
+ * デイリーコスメ枠は 24時間のまま（dateSeed を使う）。
+ */
+function featuredSeed(date: Date): number {
+  const days = Math.floor(
+    Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()) /
+      86400000,
+  );
+  return Math.floor(days / 2);
+}
+
+/**
+ * 今日（date 指定時はその日）の注目枠の品揃え（1902 B-4：48時間滞在）。
+ * 2日単位の seed にした決定的な疑似乱数で、デフォルト以外の
+ * スキンから 6点選ぶ。同じ 2日間は同じ品揃え、次の 2日間は（高確率で）
+ * 違う品揃え。price はスキンカタログの price をそのまま使う。
+ * ショップ全体のリセットは毎日 00:00 UTC（＝09:00 JST）のまま
+ * （getNextShopReset・SHOP_RESET_HOUR_JST 参照）。
+ * 2026-11-28 19巡 新-1：ワンピースコラボ販売中はコラボスキンを
+ * 3点まで必ず含める（残り3点は通常抽選）。パス専用スキンは対象外。
+ * 期間終了した限定スキンは品揃えから外す。
  */
 export function getDailyShop(date: Date = new Date()): ShopItem[] {
   if (!Array.isArray(SKINS) || SKINS.length === 0) return [];
-  const pool = SKINS.filter((s) => s.id !== DEFAULT_SKIN_ID);
+  const purchasable = SKINS.filter(
+    (s) => s.id !== DEFAULT_SKIN_ID && isSkinPurchasable(s.id, date),
+  );
+  if (purchasable.length === 0) return [];
+  const rng = mulberry32(featuredSeed(date));
+  // Fisher-Yates シャッフル（決定的）。
+  const shuffled = [...purchasable];
+  for (let i = shuffled.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    const tmp = shuffled[i];
+    shuffled[i] = shuffled[j];
+    shuffled[j] = tmp;
+  }
+  // ワンピースコラボ販売中：コラボスキンを3点まで必ず含める。
+  // （シャッフル済みの中からコラボ品を先に3点取り、残りを通常品で埋める。）
+  if (isOnePieceSaleActive(date)) {
+    const op = shuffled.filter((s) => ONE_PIECE_SKIN_IDS.includes(s.id));
+    const rest = shuffled.filter((s) => !ONE_PIECE_SKIN_IDS.includes(s.id));
+    const picked = [
+      ...op.slice(0, DAILY_ONEPIECE_COUNT),
+      ...rest.slice(0, DAILY_SHOP_COUNT - DAILY_ONEPIECE_COUNT),
+    ];
+    // コラボ品が3点に満たない日は通常品で埋める（将来の追加・削除に備える）。
+    if (picked.length < DAILY_SHOP_COUNT) {
+      const used = new Set(picked.map((s) => s.id));
+      for (const s of rest) {
+        if (picked.length >= DAILY_SHOP_COUNT) break;
+        if (!used.has(s.id)) picked.push(s);
+      }
+    }
+    return picked.slice(0, DAILY_SHOP_COUNT).map((s) => ({
+      skinId: s.id,
+      price: s.price,
+    }));
+  }
+  return shuffled.slice(0, DAILY_SHOP_COUNT).map((s) => ({
+    skinId: s.id,
+    price: s.price,
+  }));
+}
+
+// ---- デイリースキン枠（26巡 BP-17） ----
+// 本家のアイテムショップは「注目（48時間）」と「デイリー（24時間）」の
+// 2本立て。注目枠は高レア品 6点で 48時間滞在、デイリー枠は低〜中レア品
+// 4〜6点で 24時間ごとに入れ替わる。xcord は注目枠（getDailyShop・48時間）
+// しかなかったため、24時間 seed のデイリースキン枠を追加する。
+// 品揃えの抽選ロジックは注目枠のものを流用する（決定的な Fisher-Yates
+// シャッフル）。注目枠の当日分とは重複しない。
+// ショップ画面の表示配線はコンポーネント側への申し送り（FortniteShop.tsx）。
+// デイリーコスメ枠（コントレイル等 12点）は従来通り 24時間のまま。
+
+/** デイリースキン枠の点数（本家は 4〜6点。xcord は 4点）。 */
+export const DAILY_SKIN_FRAME_COUNT = 4;
+/** デイリースキン枠の対象レアリティ（低〜中レア。本家通り）。 */
+export const DAILY_SKIN_FRAME_RARITIES: readonly Rarity[] = [
+  "common",
+  "uncommon",
+  "rare",
+];
+
+/**
+ * 今日（date 指定時はその日）のデイリースキン枠の品揃え（24時間で入れ替わる）。
+ * JST 9:00 切り替えの日付 seed（dateSeed）で決定的に抽選する。
+ * 注目枠の当日分・デフォルトスキン・パス専用・販売終了品は除く。
+ */
+export function getDailySkinFrame(date: Date = new Date()): ShopItem[] {
+  if (!Array.isArray(SKINS) || SKINS.length === 0) return [];
+  const featuredIds = new Set(getDailyShop(date).map((i) => i.skinId));
+  const pool = SKINS.filter(
+    (s) =>
+      s.id !== DEFAULT_SKIN_ID &&
+      !featuredIds.has(s.id) &&
+      DAILY_SKIN_FRAME_RARITIES.includes(s.rarity) &&
+      isSkinPurchasable(s.id, date),
+  );
   if (pool.length === 0) return [];
   const rng = mulberry32(dateSeed(date));
-  // Fisher-Yates シャッフル（決定的）。
   const shuffled = [...pool];
   for (let i = shuffled.length - 1; i > 0; i--) {
     const j = Math.floor(rng() * (i + 1));
@@ -121,10 +220,37 @@ export function getDailyShop(date: Date = new Date()): ShopItem[] {
     shuffled[i] = shuffled[j];
     shuffled[j] = tmp;
   }
-  return shuffled.slice(0, DAILY_SHOP_COUNT).map((s) => ({
+  return shuffled.slice(0, DAILY_SKIN_FRAME_COUNT).map((s) => ({
     skinId: s.id,
     price: s.price,
   }));
+}
+
+/**
+ * スキン枠の購入（注目枠・デイリー枠の共通処理）。
+ * 品揃えに無い・既に所持・残高不足の場合は ok:false と日本語の reason。
+ */
+function buySkinFromList(
+  list: ShopItem[],
+  skinId: string,
+  nowMs: number,
+): { ok: boolean; reason?: string; purchaseId?: string } {
+  const item = list.find((i) => i.skinId === skinId);
+  if (!item) return { ok: false, reason: "ショップにありません" };
+  // 期間限定スキンの販売終了チェック（19巡 新-1。念のための二重ガード。
+  // getDailyShop / getDailySkinFrame が期間終了品を品揃えから外すため
+  // 通常はここに来ない）。
+  if (!isSkinPurchasable(skinId)) {
+    return { ok: false, reason: "販売が終了しています" };
+  }
+  if (isSkinOwned(skinId)) return { ok: false, reason: "すでに持っています" };
+  const skin = getSkinById(skinId);
+  const price = skin ? skin.price : item.price;
+  if (getVCoinBalance() < price) return { ok: false, reason: "Vコインが足りません" };
+  if (!spendVCoins(price)) return { ok: false, reason: "Vコインが足りません" };
+  unlockSkin(skinId);
+  const purchaseId = recordPurchase("skin", skinId, price, nowMs);
+  return { ok: true, purchaseId };
 }
 
 /**
@@ -137,17 +263,19 @@ export function buyShopItem(
   skinId: string,
   nowMs: number = Date.now(),
 ): { ok: boolean; reason?: string; purchaseId?: string } {
-  const shop = getDailyShop();
-  const item = shop.find((i) => i.skinId === skinId);
-  if (!item) return { ok: false, reason: "ショップにありません" };
-  if (isSkinOwned(skinId)) return { ok: false, reason: "すでに持っています" };
-  const skin = getSkinById(skinId);
-  const price = skin ? skin.price : item.price;
-  if (getVCoinBalance() < price) return { ok: false, reason: "Vコインが足りません" };
-  if (!spendVCoins(price)) return { ok: false, reason: "Vコインが足りません" };
-  unlockSkin(skinId);
-  const purchaseId = recordPurchase("skin", skinId, price, nowMs);
-  return { ok: true, purchaseId };
+  return buySkinFromList(getDailyShop(), skinId, nowMs);
+}
+
+/**
+ * デイリースキン枠で買う（26巡 BP-17）。注目枠と同じ購入フロー。
+ * 品揃えに無い・既に所持・残高不足の場合は ok:false と日本語の reason。
+ * nowMs はテスト用の購入時刻（省略時は Date.now()）。
+ */
+export function buyDailySkinItem(
+  skinId: string,
+  nowMs: number = Date.now(),
+): { ok: boolean; reason?: string; purchaseId?: string } {
+  return buySkinFromList(getDailySkinFrame(), skinId, nowMs);
 }
 
 /** 「M月D日 9:00 に更新」的な表示用文字列（JST 9:00 切り替え。0902 #1）。 */
@@ -227,19 +355,25 @@ export function getDailyCosmeticShop(date: Date = new Date()): CosmeticShopItem[
     return shuffled.slice(0, count);
   };
   const contrails = pick(
-    CONTRAILS.filter((c) => c.id !== "contrail-default"),
+    // 26巡：パス・クエスト専用（passOnly）のコントレイルは出さない。
+    CONTRAILS.filter((c) => c.id !== "contrail-default" && !c.passOnly),
     DAILY_COSMETIC_SHOP_CONTRAIL_COUNT,
   ).map((c) => ({ kind: "contrail" as const, id: c.id, price: c.price }));
   const sprays = pick(
-    SPRAYS.filter((s) => s.id !== "spray-gg"),
+    // 26巡：パス・クエスト専用（passOnly）のスプレーは出さない。
+    SPRAYS.filter((s) => s.id !== "spray-gg" && !s.passOnly),
     DAILY_COSMETIC_SHOP_SPRAY_COUNT,
   ).map((s) => ({ kind: "spray" as const, id: s.id, price: s.price }));
   const gliders = pick(
-    GLIDERS.filter((g) => g.id !== "glider-default"),
+    // BP-9（21巡）：パス専用グライダー（Crow's Nest Cascade 等）は
+    // 日替わりショップに出さない（buyCosmeticShopItem は当日分しか
+    // 売らないため、ここで弾けば買えない）。
+    GLIDERS.filter((g) => g.id !== "glider-default" && !g.passOnly),
     DAILY_COSMETIC_SHOP_GLIDER_COUNT,
   ).map((g) => ({ kind: "glider" as const, id: g.id, price: g.price }));
   const pickaxes = pick(
-    PICKAXES.filter((p) => p.id !== "pickaxe-default"),
+    // 26巡：パス・クエスト専用（passOnly）のツルハシは出さない。
+    PICKAXES.filter((p) => p.id !== "pickaxe-default" && !p.passOnly),
     DAILY_COSMETIC_SHOP_PICKAXE_COUNT,
   ).map((p) => ({ kind: "pickaxe" as const, id: p.id, price: p.price }));
   const emotes = pick(
@@ -878,19 +1012,48 @@ export interface ShopBundleItem {
   id: string;
 }
 
-/** バンドル（セット販売）。単品合計より2割引。 */
+/** バンドル（セット販売）。割引率はバンドルごとに持つ（19巡 新-4）。 */
 export interface ShopBundle {
   id: string;
   name: string;
   description: string;
   items: ShopBundleItem[];
-  /** セット価格（単品合計の8割）。 */
+  /** セット価格（単品合計 × (1 - discountRate)。未指定は 0.2＝2割引）。 */
   price: number;
   /** 単品合計価格（割引前の表示用）。 */
   originalPrice: number;
+  /**
+   * 割引率（0〜1。未指定は 0.2＝2割引）。本家のコラボバンドルは深い割引
+   * （ワンピースバンドル約51%引き・麦わらバンドル約35%引き）のため、
+   * バンドルごとに持たせる。既存6セットは 0.2 のまま。
+   */
+  discountRate?: number;
 }
 
-/** バンドルカタログ（全6セット。既存カタログ品の組み合わせのみ）。 */
+/**
+ * バンドルの割引率（未指定は 0.2＝2割引）。price / originalPrice からは
+ * 計算しない（端数丸めで表示がブレるため、設定値を正とする）。
+ */
+export function bundleDiscountRate(bundle: ShopBundle): number {
+  if (
+    typeof bundle.discountRate === "number" &&
+    Number.isFinite(bundle.discountRate) &&
+    bundle.discountRate >= 0 &&
+    bundle.discountRate < 1
+  ) {
+    return bundle.discountRate;
+  }
+  return 0.2;
+}
+
+/** バンドルの割引表示（例：「2割引」「51%引き」）。 */
+export function bundleDiscountLabel(bundle: ShopBundle): string {
+  const rate = bundleDiscountRate(bundle);
+  if (Math.abs(rate - 0.2) < 1e-9) return "2割引";
+  return `${Math.round(rate * 100)}%引き`;
+}
+
+/** バンドルカタログ（全8セット。既存カタログ品の組み合わせのみ。ワンピース2セットは期間限定）。 */
 export const SHOP_BUNDLES: ShopBundle[] = [
   {
     id: "bundle-forest",
@@ -964,6 +1127,43 @@ export const SHOP_BUNDLES: ShopBundle[] = [
     price: 960,
     originalPrice: 1200,
   },
+  // ---- ワンピースコラボバンドル（19巡 新-1・新-4。販売は 2026-12-05 まで） ----
+  // 価格と単品合計は出典（gamingroute）の本家値。構成品は 21巡 BP-12 で
+  // 公式内訳に差し替えた（gamingroute の Wave 1／Wave 2 区分による）。
+  // One Pieceバンドル：Wave 1 のルフィ1800＋ナミ1600＋ウソップ1600の
+  // 3セット（サンジ・バギーは Wave 2 のため外す）。3セット合計は 5000
+  // で、単品合計 8200 との差 3200 はゴーイングメリー号グライダー・
+  // 肉骨ツルハシ・バックブリング・エモート等の付属品分だが、xcord には
+  // これらの品目が存在しないため中身の差し替えだけとし、付属品は未実装
+  // （不足分としてレポートに明記）。価格 4000・割引率 0.512 は維持。
+  // 麦わらの一味バンドル：ゾロ1800＋サンジ1600＋チョッパー1500＝4900
+  // → 3200（約35%引き）。内容合計＝単品合計が一致する。
+  {
+    id: "bundle-one-piece",
+    name: "ワンピースバンドル",
+    description: "Wave 1 の3人セット。ルフィ＋ナミ＋ウソップ。12月5日までの期間限定。",
+    items: [
+      { kind: "skin", id: "luffy" },
+      { kind: "skin", id: "nami" },
+      { kind: "skin", id: "usopp" },
+    ],
+    price: 4000,
+    originalPrice: 8200,
+    discountRate: 0.512,
+  },
+  {
+    id: "bundle-straw-hats",
+    name: "麦わらの一味バンドル",
+    description: "ゾロ＋サンジ＋チョッパーの3人セット。12月5日までの期間限定。",
+    items: [
+      { kind: "skin", id: "zoro" },
+      { kind: "skin", id: "sanji" },
+      { kind: "skin", id: "chopper" },
+    ],
+    price: 3200,
+    originalPrice: 4900,
+    discountRate: 0.347,
+  },
 ];
 
 /** 1日に出すバンドル数（6セットから日替わりで3セット）。 */
@@ -974,7 +1174,17 @@ export function getBundleById(id: string): ShopBundle | null {
   return SHOP_BUNDLES.find((b) => b.id === id) ?? null;
 }
 
-/** 今日（date 指定時はその日）の期間限定バンドル（日替わり3セット）。 */
+/** ワンピースコラボバンドルの id（期間限定。販売は 2026-12-05 まで）。 */
+export const ONE_PIECE_BUNDLE_IDS: readonly string[] = [
+  "bundle-one-piece",
+  "bundle-straw-hats",
+];
+
+/** 今日（date 指定時はその日）の期間限定バンドル（日替わり3セット）。
+ * 2026-11-28 19巡 新-1：ワンピースコラボ販売中はコラボバンドル2点を
+ * 必ず含め、残り1枠を既存6セットから日替わりで選ぶ。販売終了後は
+ * 従来通り 8セットから日替わり3セット（コラボ品は選ばれない）。
+ */
 export function getDailyBundles(date: Date = new Date()): ShopBundle[] {
   const rng = mulberry32(dateSeed(date) + 7919);
   const shuffled = [...SHOP_BUNDLES];
@@ -984,7 +1194,17 @@ export function getDailyBundles(date: Date = new Date()): ShopBundle[] {
     shuffled[i] = shuffled[j];
     shuffled[j] = tmp;
   }
-  return shuffled.slice(0, DAILY_BUNDLE_COUNT);
+  if (isOnePieceSaleActive(date)) {
+    const op = SHOP_BUNDLES.filter((b) => ONE_PIECE_BUNDLE_IDS.includes(b.id));
+    const rest = shuffled.filter((b) => !ONE_PIECE_BUNDLE_IDS.includes(b.id));
+    return [...op, ...rest.slice(0, Math.max(0, DAILY_BUNDLE_COUNT - op.length))].slice(
+      0,
+      DAILY_BUNDLE_COUNT,
+    );
+  }
+  return shuffled
+    .filter((b) => !ONE_PIECE_BUNDLE_IDS.includes(b.id))
+    .slice(0, DAILY_BUNDLE_COUNT);
 }
 
 /** バンドルの構成品をすべて所持しているか。 */
@@ -1262,9 +1482,9 @@ export const SHOP_SECTION_DEFS: {
   label: string;
   description: string;
 }[] = [
-  { id: "featured", label: "注目アイテム", description: "今日の目玉スキン（日替わり）" },
+  { id: "featured", label: "注目アイテム", description: "48時間滞在の目玉スキン（2日ごとに入れ替わり）" },
   { id: "daily", label: "デイリーコスメ", description: "コントレイル・スプレー・グライダー・ツルハシ・エモート・ロビー音楽（日替わり）" },
-  { id: "bundles", label: "期間限定バンドル", description: "セットで2割引（日替わり3セット）" },
+  { id: "bundles", label: "期間限定バンドル", description: "セット割引（日替わり3セット。割引率はセットごとに違う）" },
   { id: "longstay", label: "長期滞在", description: "毎日入れ替わらない定番商品" },
   { id: "free", label: "スペシャルオファー・無料", description: "Vコイン不要で受け取れる無料アイテム（デイリー1点＋週替わり1点）" },
 ];

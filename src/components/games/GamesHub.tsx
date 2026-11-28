@@ -6,7 +6,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import {
-  ArrowLeft, Bomb, Brain, CalendarCheck, CircleDot, Clock, Crosshair, Crown, Flame, Flag, Gamepad2, Hash, LayoutGrid, Loader2, MousePointerClick,
+  ArrowLeft, Bomb, Brain, CalendarCheck, CircleDot, Crosshair, Crown, Flame, Flag, Gamepad2, Hash, LayoutGrid, Loader2, MousePointerClick,
   Music, Newspaper, Play, RefreshCw, Spade, Swords, Target, Trophy, User, Users, Wifi, Worm, type LucideIcon,
 } from "lucide-react";
 import {
@@ -14,14 +14,13 @@ import {
   subscribeGameResult, subscribeGameStats, type GameKey, type GameStats,
 } from "@/lib/gameStats";
 import { getMusicSong } from "@/lib/musicLibrary";
-import { formatCountdown, seasonInfo } from "@/lib/rankTiers";
 import { setActivitySource } from "@/lib/activity";
 import { useFullscreen } from "@/lib/useFullscreen";
 import FullscreenButton from "@/components/FullscreenButton";
 import { formatResumeAge, listResumes, type ResumeSummary } from "@/lib/gameResume";
 import { bestPeekLabel } from "@/lib/gameCraft";
 // D-07 (2026-11-26 UI監査): スマッシュ対戦カードのキービジュアル (既存の公式レンダー3キャラを遅延読み込み)。
-import { FighterKeyVisualStrip, FIGHTER_HUB_KEY_CHARS } from "./FighterKeyVisual";
+import { FighterSmashEmblem } from "./FighterKeyVisual";
 
 const GameLoading = () => (
   <div className="py-16 flex flex-col items-center gap-3 text-sm text-muted">
@@ -30,26 +29,6 @@ const GameLoading = () => (
     <div className="w-full max-w-md h-40 rounded-2xl bg-white/5 animate-pulse" />
   </div>
 );
-
-/** Team C（ランキング工夫）：今週シーズンの終了までのカウントダウン。
- * rankTiers.ts の契約関数 (seasonInfo / formatCountdown) だけを使う。
- * 1 分ごとの更新で十分 (秒単位のチカチカは不要)。Leaderboard 本体は変えない。 */
-function SeasonCountdown() {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const t = setInterval(() => setNow(Date.now()), 60_000);
-    return () => clearInterval(t);
-  }, []);
-  const season = seasonInfo(new Date(now));
-  return (
-    <div className="flex items-center justify-center gap-1.5 text-xs text-muted">
-      <Clock size={13} className="text-amber-300" />
-      <span>
-        今週のシーズン（{season.label}）終了まで {formatCountdown(season.endsAt.getTime() - now)}
-      </span>
-    </div>
-  );
-}
 
 const TicTacToe = dynamic(() => import("./TicTacToe"), { ssr: false, loading: GameLoading });
 const ConnectFour = dynamic(() => import("./ConnectFour"), { ssr: false, loading: GameLoading });
@@ -596,11 +575,14 @@ export default function GamesHub() {
                       </span>
                       <span className="block text-sm text-muted min-h-[2.5rem]">{g.desc}</span>
                       {/* D-07 (2026-11-26 UI監査) + Team F 【5】: スマッシュ対戦だけ
-                          キービジュアルを大きく見やすく出す。既存の公式レンダー3キャラを
-                          遅延読み込みする (新規素材なし)。72px + 帯背景で窮屈さを解消。 */}
+                          キービジュアルを大きく見やすく出す。V-2706-NEW40: キャラ絵3人
+                          (マリオ・ピカチュウ・リンク) は「なぜこの3人?」になるため廃止し、
+                          スマブラのエンブレム (○に十字) を出す。 */}
                       {g.id === "fighter" && (
                         <span className="block rounded-2xl bg-gradient-to-r from-red-500/15 via-violet-500/10 to-sky-500/10 px-2 pt-1.5 pb-0.5">
-                          <FighterKeyVisualStrip chars={FIGHTER_HUB_KEY_CHARS} size={72} />
+                          <span className="flex items-center justify-center py-1" aria-hidden="true">
+                            <FighterSmashEmblem size={56} />
+                          </span>
                         </span>
                       )}
                       {rec && rec.played > 0 ? (
@@ -836,7 +818,6 @@ export default function GamesHub() {
 
       {tab === "leaderboard" && (
         <div className="game-pop space-y-2">
-          <SeasonCountdown />
           <Leaderboard />
         </div>
       )}

@@ -6,7 +6,7 @@ import { prisma } from "@/lib/prisma";
 import { extractMentions } from "@/lib/mentions";
 import { isPostRateLimited, isRateLimited, POST_RATE_LIMITS } from "@/lib/rateLimit";
 import { filterNotifiable, shouldNotify } from "@/lib/notifyPrefs";
-import { pushNotification, pushPost, pushPostReply, pushPostToUsers } from "@/lib/realtimeNotify";
+import { pushNotification, pushPost, pushPostCounts, pushPostReply, pushPostToUsers } from "@/lib/realtimeNotify";
 import {
   buildVisibilityWhere,
   canViewPost,
@@ -150,6 +150,22 @@ const postInclude = {
     },
   },
 } as const;
+
+// 2026-11-28 日次 #9: "..." の引用符フレーズを 1 トークンとして抽出する。
+// 従来は空白で割っていたため "hello world" が "hello + world" に分裂し、
+// フレーズ一致にならずほぼ 0 件になっていた。閉じていない引用符は
+// unmatchedQuote=true で返し、呼び出し側で 400 にする（未対応演算子の
+// 400 方針と同じ）。
+// 型注釈を付けていないのは、プローブがこの関数を抜き出して JS として
+// 実行するため（TS の型注釈は eval できない）。
+function extractQuotedPhrases(input) {
+  const phrases = [];
+  const rest = input.replace(/"([^"]+)"/g, (_m, p) => {
+    phrases.push(p);
+    return " ";
+  });
+  return { phrases, rest, unmatchedQuote: rest.includes('"') };
+}
 
 export async function GET(req: Request) {
   const session = await getServerSession(authOptions);
@@ -417,9 +433,17 @@ export async function GET(req: Request) {
     let searchText = raw;
     const fromQuoted = raw.match(/from:"([^"]+)"/i) || raw.match(/from:'([^']+)'/i);
     if (fromQuoted) {
-      from = fromQuoted[1].trim() || null;
+      // 2026-11-28 0741 #11: 先頭の @ は除去する (from:@"alice" でも同じ)。
+      from = fromQuoted[1].trim().replace(/^@/, "") || null;
       searchText = raw.replace(fromQuoted[0], " ");
     }
+    // 2026-11-28 日次 #9: "..." の引用符フレーズは 1 トークンとして抜き出す。
+    // 閉じていない引用符は未対応演算子と同じく 400 で知らせる。
+    const { phrases, rest, unmatchedQuote } = extractQuotedPhrases(searchText);
+    if (unmatchedQuote) {
+      return NextResponse.json({ error: "引用符 \"...\" は閉じて入力してください（例: \"hello world\"）" }, { status: 400 });
+    }
+    searchText = rest;
     const tokens = searchText.split(/\s+/).filter(Boolean);
     const text: string[] = [];
     // 2026-11-22 0741 #29: has: は複数指定可（AND で絞る）。has:media は
@@ -447,7 +471,8 @@ export async function GET(req: Request) {
         if (from !== null) {
           return NextResponse.json({ error: `from: は1つまで指定できます: ${t}` }, { status: 400 });
         }
-        from = fm[1];
+        // 2026-11-28 0741 #11: 先頭の @ は除去する (from:@alice でも同じ)。
+        from = fm[1].replace(/^@/, "");
         continue;
       }
       const hm = t.match(/^has:(image|video|link|poll|media)$/i);
@@ -477,6 +502,9 @@ export async function GET(req: Request) {
       if ((t.startsWith("#") || t.startsWith("＃")) && t.length > 1) { tags.push(t.slice(1)); continue; }
       text.push(t);
     }
+    // 2026-11-28 日次 #9: 引用符フレーズは 1 つの contains 条件にする
+    // （"hello world" は "hello world" を含む投稿にだけヒットする）。
+    text.push(...phrases);
     if (unknownHas.length > 0) {
       return NextResponse.json(
         { error: `対応していない has: 演算子です: ${unknownHas.join(" ")}（使えるのは has:image / has:video / has:media / has:link / has:poll）` },
@@ -601,7 +629,10 @@ export async function GET(req: Request) {
     // 生枯渇したとき、返却 50 件の余り 10 件が hasMore=false で到達不能に
     // なっていた。余りがあるときのカーソルはページ末尾の収集済みアイテム
     // (生カーソルだと余り分がスキップされる)。余りが無ければ生カーソル。
-    const hasMore = collected.length > PAGE_SIZE || !exhausted;
+    // 2026-11-28 0741 #13: 0 件のときは hasMore を false にする。
+    // 従来は 5 バッチ全てがフィルタで落ちても hasMore=true になり、
+    // 「もっと見る」が何もしないボタンとして残っていた。
+    const hasMore = page.length > 0 && (collected.length > PAGE_SIZE || !exhausted);
     const pageCursor =
       collected.length > PAGE_SIZE
         ? { createdAt: page[PAGE_SIZE - 1].createdAt, id: page[PAGE_SIZE - 1].id }
@@ -618,8 +649,9 @@ export async function GET(req: Request) {
     const tag = (searchParams.get("tag") || "").trim().replace(/^[#＃]/, "").toLowerCase();
     if (!tag) return NextResponse.json({ items: [], hasMore: false, nextCursor: null, nextCursorId: null });
     // ReDoS 対策: tag を正規表現に補間するため、文字種を限定する。
-    // 文字・数字・_ 以外（量指定子や括弧など）は [] を返す。
-    if (!/^[\p{L}\p{N}_]+$/u.test(tag)) return NextResponse.json({ items: [], hasMore: false, nextCursor: null, nextCursorId: null });
+    // 2026-11-28 日次 #13: 不正なタグ文字は空結果ではなく 400 で知らせる。
+    // 従来は [] を返していたため、タグページが「まだありません」と誤表示した。
+    if (!/^[\p{L}\p{N}_]+$/u.test(tag)) return NextResponse.json({ error: "使えない文字が含まれています" }, { status: 400 });
     const excludeIds = Array.from(await getExcludeIds());
     // 2026-11-23 0341 #7: ハッシュタグにも feedHide (興味なし) を適用する
     // (他スコープと同じく作者単位・投稿単位の両方)。
@@ -684,7 +716,9 @@ export async function GET(req: Request) {
     // 2026-11-22 2341 #12 追加修正: 検索スコープと同じく、収集済みの余りも
     // hasMore に含め、余りがあるときのカーソルはページ末尾の収集済みアイテム
     // にする (生カーソルだと、フィルタで弾かれた分と合わせて余り分が消える)。
-    const hasMore = collected.length > PAGE_SIZE || !exhausted;
+    // 2026-11-28 0741 #13: 0 件のときは hasMore を false にする
+    // (検索スコープと同じ。従来は全てフィルタで落ちても true だった)。
+    const hasMore = filtered.length > 0 && (collected.length > PAGE_SIZE || !exhausted);
     const pageCursor =
       collected.length > PAGE_SIZE
         ? { createdAt: filtered[PAGE_SIZE - 1].createdAt, id: filtered[PAGE_SIZE - 1].id }
@@ -769,7 +803,9 @@ export async function GET(req: Request) {
     let cursor: { createdAt: Date; id: string } | null =
       cursorDate ? { createdAt: cursorDate, id: cursorIdParam || "" } : null;
     const collected: any[] = [];
-    for (let b = 0; b < MAX_BATCHES && collected.length < PAGE_SIZE; b++) {
+    // 2026-11-28 0341 #18: take+1 (51 件) まで集めてサーバー主導の hasMore を返す
+    // (ちょうど 50 件で「もっと見る」が空振りするのを防ぐ)。
+    for (let b = 0; b < MAX_BATCHES && collected.length < PAGE_SIZE + 1; b++) {
       const found = await prisma.post.findMany({
         where: buildWhere(cursor),
         orderBy: [{ createdAt: "desc" }, { id: "desc" }],
@@ -792,7 +828,7 @@ export async function GET(req: Request) {
       ...shape(p),
       replyToUsername: p.parent?.author?.username,
     }));
-    return NextResponse.json(shaped);
+    return NextResponse.json({ posts: shaped, hasMore: collected.length > PAGE_SIZE });
   }
 
   if (scope === "bookmarks") {
@@ -1169,13 +1205,33 @@ export async function GET(req: Request) {
     const repostExtraPostAnd: any[] = [];
     if (hiddenAuthorIds.size > 0) repostExtraPostAnd.push({ authorId: { notIn: Array.from(hiddenAuthorIds) } });
     if (hiddenPostIds.size > 0) repostExtraPostAnd.push({ id: { notIn: Array.from(hiddenPostIds) } });
+    // 2026-11-28 0341 #4: おすすめにも汎用テールと同じ管理者アナウンスの
+    // 先頭ブースト (1時間以内・5件まで) を適用する。初回ページのみ
+    // (2ページ目以降はカーソルと矛盾するため時系列のまま)。
+    // ブーストしたアナウンスは fill とリポスト側から除外する (二重表示防止)。
+    let boostedAnnouncements: any[] = [];
+    if (!cursorDate) {
+      const announcementBoostCutoff = new Date(Date.now() - 60 * 60 * 1000);
+      boostedAnnouncements = await prisma.post.findMany({
+        where: { ...where, isAnnouncement: true, createdAt: { gte: announcementBoostCutoff } },
+        orderBy: { createdAt: "desc" },
+        take: 5,
+        include: includeWithMe,
+      });
+      const boostedIds = boostedAnnouncements.map((a) => a.id);
+      if (boostedIds.length > 0) {
+        where.id = { notIn: [...((where as any).id?.notIn ?? []), ...boostedIds] };
+        repostExtraPostAnd.push({ id: { notIn: boostedIds } });
+      }
+    }
+    const visibleBoosted = notMuted(boostedAnnouncements);
     // 19:41 #2: ミュートワードで弾かれる分を補うため、50 件集まるまで
     // 最大 5 バッチ繰り返し取得する (検索・ハッシュタグと同じ方式)。
     const PAGE_SIZE = 50;
     const BATCH_SIZE = takeN(PAGE_SIZE);
     const MAX_BATCHES = 5;
     const collected: any[] = [];
-    for (let b = 0; b < MAX_BATCHES && collected.length < PAGE_SIZE; b++) {
+    for (let b = 0; b < MAX_BATCHES && collected.length < PAGE_SIZE - visibleBoosted.length; b++) {
       const batchWhere: any = { ...where, ...cursorWhereFor(postCursor, firstBatch) };
       const [posts, reposts] = await Promise.all([
         prisma.post.findMany({
@@ -1197,7 +1253,7 @@ export async function GET(req: Request) {
       if (posts.length < BATCH_SIZE && reposts.length < BATCH_SIZE) break;
     }
     // 11:41 #2: ミュートワードに当たる投稿を除く (補充ループで 50 件まで集める)。
-    const page = collected.slice(0, PAGE_SIZE);
+    const page = [...visibleBoosted, ...collected].slice(0, PAGE_SIZE);
     await applyReactionSummaries(page, meId);
     await loadBookmarksFor(page);
     return NextResponse.json(page.map((p) => shape(p)));
@@ -1310,7 +1366,9 @@ export async function GET(req: Request) {
     let firstBatch = true;
     const collected: any[] = [];
     const reposter = await prisma.user.findUnique({ where: { id: userId }, select: authorSelect });
-    for (let b = 0; b < MAX_BATCHES && collected.length < PAGE_SIZE; b++) {
+    // 2026-11-28 0341 #18: take+1 (51 件) まで集めてサーバー主導の hasMore を返す
+    // (ちょうど 50 件で「もっと見る」が空振りするのを防ぐ)。
+    for (let b = 0; b < MAX_BATCHES && collected.length < PAGE_SIZE + 1; b++) {
       const cursorWhere: any = cursorWhereFor(postCursor, firstBatch);
       const repostCursorWhere: any = cursorWhereFor(repostCursor, firstBatch);
       const repostWhere: any = { userId, ...repostCursorWhere };
@@ -1345,7 +1403,7 @@ export async function GET(req: Request) {
     await applyReactionSummaries(merged, meId);
     await loadBookmarksFor(merged);
 
-    return NextResponse.json(merged.map(shape));
+    return NextResponse.json({ posts: merged.map(shape), hasMore: collected.length > PAGE_SIZE });
   }
 
   const PAGE_SIZE = 50;
@@ -1992,6 +2050,25 @@ export async function POST(req: Request) {
   // タイムラインに載る新規投稿は、保存完了時点で全端末へ配信する。
   // 返信はスレッド専用なので、ホームの再読み込みを不要に発生させない。
   if (!body.parentId && visibility === "public") pushPost(result);
+  // 2026-11-28 0341 #13: 引用作成時に引用元へ最新の件数を配信する
+  // (詳細ページの「件の引用」がライブ更新されるように)。
+  // 件数は _count と同じ数え方 (❤️ の PostReaction 行数、Repost 行数、
+  // 引用は quotePostId が一致する投稿数)。_count.quotedBy と同じく
+  // 削除済み引用も数えるため deletedAt では絞らない。
+  if (quotePostId) {
+    void (async () => {
+      try {
+        const [likes, reposts, quotes] = await Promise.all([
+          prisma.postReaction.count({ where: { postId: quotePostId, emoji: "❤️" } }),
+          prisma.repost.count({ where: { postId: quotePostId } }),
+          prisma.post.count({ where: { quotePostId } }),
+        ]);
+        pushPostCounts(quotePostId, likes, reposts, quotes);
+      } catch (err) {
+        console.error("[post.create quote counts] failed", err);
+      }
+    })();
+  }
   // 2026-11-23 19:41 #3: 親しい友達投稿は timeline ルームへ流せない
   // (全員に本文が届く) ため、投稿者が親しい友達に指定した人だけの
   // `user:<id>` ルームへ送る。自分の端末は PostComposer の onPosted

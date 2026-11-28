@@ -60,6 +60,7 @@ import {
   type GameState,
   type TableTennisDifficulty,
 } from "@/lib/tableTennis";
+import type { TableTennis3dRenderer } from "@/lib/tableTennis3d";
 
 type Screen = "menu" | "playing" | "paused" | "over";
 
@@ -226,8 +227,20 @@ export default function TableTennis({ resumeFromSave = false }: { resumeFromSave
   const [newBest, setNewBest] = useState(false);
   const mutedRef = useRef(false);
 
+  // ---- 3D 描画（three.js。読み込めなければ Canvas 2D にフォールバック） ----
+  const localWrapRef = useRef<HTMLDivElement | null>(null);
+  const mount3dRef = useRef<HTMLDivElement | null>(null);
+  const renderer3dRef = useRef<TableTennis3dRenderer | null>(null);
+  const [r3Ready, setR3Ready] = useState(false);
+  const serveHintRef = useRef<string | null>(null);
+  const [serveHint, setServeHint] = useState<string | null>(null);
+
   // ---- オンライン対戦の状態 ----
   const onlineCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const onlineWrapRef = useRef<HTMLDivElement | null>(null);
+  const onlineMount3dRef = useRef<HTMLDivElement | null>(null);
+  const onlineRenderer3dRef = useRef<TableTennis3dRenderer | null>(null);
+  const [onlineR3Ready, setOnlineR3Ready] = useState(false);
   /** 表示座標での自分のラケット目標位置 (dx 横・dy 縦、+dy が手前＝下側)。 */
   const onlineTargetRef = useRef({ dx: 0, dy: 120 });
   const onlineKeysRef = useRef<Set<string>>(new Set());
@@ -365,8 +378,95 @@ export default function TableTennis({ resumeFromSave = false }: { resumeFromSave
     [setScreenBoth],
   );
 
+  // ---- 3D 描画の初期化（CPU 戦） ----
+  // three は動的 import（フォートナイトと同じ方式）。mode が cpu の間だけ
+  // レンダラーを保持し、menu では mount から外すだけ（再生成しない）。
+  useEffect(() => {
+    if (mode !== "cpu") return;
+    let alive = true;
+    let r: TableTennis3dRenderer | null = null;
+    void (async () => {
+      try {
+        const mod = await import("@/lib/tableTennis3d");
+        if (!alive) return;
+        r = mod.createTableTennis3dRenderer();
+        const ok = await r.load();
+        if (!alive) {
+          r.dispose();
+          return;
+        }
+        if (!ok) return; // WebGL 不可 → Canvas 2D のまま。
+        renderer3dRef.current = r;
+        setR3Ready(true);
+      } catch {
+        r?.dispose();
+      }
+    })();
+    return () => {
+      alive = false;
+      renderer3dRef.current = null;
+      r?.dispose();
+      setR3Ready(false);
+    };
+  }, [mode]);
+
+  // 3D canvas の装着（mount が表示されている間だけ）。
+  useEffect(() => {
+    if (!r3Ready) return;
+    const mount = mount3dRef.current;
+    const r = renderer3dRef.current;
+    if (!mount || !r) return;
+    r.attach(mount);
+    return () => r.detach();
+  }, [r3Ready, screen]);
+
+  // ---- 3D 描画の初期化（オンライン対戦） ----
+  useEffect(() => {
+    if (mode !== "online") return;
+    let alive = true;
+    let r: TableTennis3dRenderer | null = null;
+    void (async () => {
+      try {
+        const mod = await import("@/lib/tableTennis3d");
+        if (!alive) return;
+        r = mod.createTableTennis3dRenderer();
+        const ok = await r.load();
+        if (!alive) {
+          r.dispose();
+          return;
+        }
+        if (!ok) return;
+        onlineRenderer3dRef.current = r;
+        setOnlineR3Ready(true);
+      } catch {
+        r?.dispose();
+      }
+    })();
+    return () => {
+      alive = false;
+      onlineRenderer3dRef.current = null;
+      r?.dispose();
+      setOnlineR3Ready(false);
+    };
+  }, [mode]);
+
+  useEffect(() => {
+    if (!onlineR3Ready) return;
+    const mount = onlineMount3dRef.current;
+    const r = onlineRenderer3dRef.current;
+    if (!mount || !r) return;
+    r.attach(mount);
+    return () => r.detach();
+  }, [onlineR3Ready, onlineStage]);
+
   // ---- 描画 ----
   const draw = useCallback((g: GameState | null) => {
+    // 3D が使えるときは WebGL で描く（2D はフォールバック）。
+    const r3 = renderer3dRef.current;
+    if (r3?.isReady && mount3dRef.current) {
+      r3.renderLocal(g);
+      return;
+    }
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext("2d");
@@ -502,6 +602,19 @@ export default function TableTennis({ resumeFromSave = false }: { resumeFromSave
       }
       setRally(g.rally);
       setMaxRally(g.maxRally);
+      // 3D 時のサーブヒント（DOM 表示用。2D はキャンバス内に描く）。
+      const hint =
+        g.phase === "serve"
+          ? g.server === "player"
+            ? g.serveToss
+              ? "ラケットをボールに当ててサーブ！"
+              : "あなたのサーブ — スペースキー / タップでトス"
+            : "相手のサーブ…"
+          : null;
+      if (hint !== serveHintRef.current) {
+        serveHintRef.current = hint;
+        setServeHint(hint);
+      }
       draw(g);
       if (g.phase === "over") finishGame(g);
     };
@@ -510,10 +623,18 @@ export default function TableTennis({ resumeFromSave = false }: { resumeFromSave
   }, [draw, finishGame]);
 
   // ---- 入力 ----
-  const canvasPos = useCallback((e: React.PointerEvent<HTMLCanvasElement> | React.MouseEvent<HTMLCanvasElement>) => {
+  const canvasPos = useCallback((e: React.PointerEvent<HTMLElement> | React.MouseEvent<HTMLElement>) => {
+    const wrap = localWrapRef.current;
     const canvas = canvasRef.current;
-    if (!canvas) return null;
-    const rect = canvas.getBoundingClientRect();
+    const el = wrap ?? canvas;
+    if (!el) return null;
+    const rect = el.getBoundingClientRect();
+    // 3D のときはレイキャストでラケットの動く面との交点を求める。
+    const r3 = renderer3dRef.current;
+    if (r3?.isReady && mount3dRef.current) {
+      const p = r3.localPointer(e.clientX, e.clientY, rect);
+      if (p) return p;
+    }
     return {
       x: ((e.clientX - rect.left) / rect.width) * VIEW_W,
       y: ((e.clientY - rect.top) / rect.height) * VIEW_H,
@@ -521,7 +642,7 @@ export default function TableTennis({ resumeFromSave = false }: { resumeFromSave
   }, []);
 
   const onPointer = useCallback(
-    (e: React.PointerEvent<HTMLCanvasElement>) => {
+    (e: React.PointerEvent<HTMLElement>) => {
       const p = canvasPos(e);
       if (!p) return;
       inputRef.current = {
@@ -664,6 +785,15 @@ export default function TableTennis({ resumeFromSave = false }: { resumeFromSave
 
   // ---- オンライン対戦：トップビュー描画 ----
   const drawOnline = useCallback((snap: TableTennisSnapshot | null) => {
+    // 3D が使えるときは WebGL で描く（2D はフォールバック）。
+    const r3 = onlineRenderer3dRef.current;
+    if (r3?.isReady && onlineMount3dRef.current) {
+      const slot = onlineSlotRef.current;
+      const target = displayTargetToInput(onlineTargetRef.current.dx, onlineTargetRef.current.dy, slot);
+      const disp = getTableTennisDisplaySnapshot({ px: target.px, py: target.py }) ?? snap;
+      r3.renderOnline(disp, slot, onlineTargetRef.current);
+      return;
+    }
     const canvas = onlineCanvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext("2d");
@@ -1019,10 +1149,28 @@ export default function TableTennis({ resumeFromSave = false }: { resumeFromSave
   }, [mode, onlineStage, onlineSnap, setOnlineStageBoth]);
 
   // ---- オンライン対戦：ポインター入力（マウス／タッチ） ----
-  const onOnlinePointer = useCallback((e: React.PointerEvent<HTMLCanvasElement>) => {
+  const onOnlinePointer = useCallback((e: React.PointerEvent<HTMLElement>) => {
+    const wrap = onlineWrapRef.current;
     const canvas = onlineCanvasRef.current;
-    if (!canvas) return;
-    const rect = canvas.getBoundingClientRect();
+    const el = wrap ?? canvas;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    // 3D のときはレイキャストでラケットの動く面との交点を求める。
+    const r3 = onlineRenderer3dRef.current;
+    if (r3?.isReady && onlineMount3dRef.current) {
+      const p = r3.onlinePointer(e.clientX, e.clientY, rect);
+      if (p) {
+        onlineTargetRef.current = {
+          dx: Math.max(-90, Math.min(90, p.dx)),
+          dy: Math.max(-170, Math.min(170, p.dy)),
+        };
+        const snap = onlineSnapRef.current;
+        if (snap && snap.phase === "serve" && snap.serveBy === onlineSlotRef.current) {
+          onlineServeQueuedRef.current = true;
+        }
+        return;
+      }
+    }
     const cx = ((e.clientX - rect.left) / rect.width) * TT_ONLINE_VIEW_W;
     const cy = ((e.clientY - rect.top) / rect.height) * TT_ONLINE_VIEW_H;
     const d = canvasToDisplay(cx, cy, TT_ONLINE_VIEW_W, TT_ONLINE_VIEW_H);
@@ -1254,16 +1402,46 @@ export default function TableTennis({ resumeFromSave = false }: { resumeFromSave
           {onlineError && (
             <p className="mt-2 rounded-2xl bg-red-500/20 px-3 py-2 text-center text-xs font-bold text-red-200">{onlineError}</p>
           )}
-          <div className="relative mt-2 flex justify-center">
-            <canvas
-              ref={onlineCanvasRef}
-              width={TT_ONLINE_VIEW_W}
-              height={TT_ONLINE_VIEW_H}
-              onPointerMove={onOnlinePointer}
-              onPointerDown={onOnlinePointer}
-              className="w-full max-w-[420px] touch-none rounded-2xl"
-              aria-label="卓球オンライン・上から見たコート"
-            />
+          <div ref={onlineWrapRef} className="relative mt-2 flex justify-center">
+            {onlineR3Ready ? (
+              <div
+                ref={onlineMount3dRef}
+                onPointerMove={onOnlinePointer}
+                onPointerDown={onOnlinePointer}
+                className="w-full max-w-[420px] touch-none overflow-hidden rounded-2xl"
+                style={{ aspectRatio: `${TT_ONLINE_VIEW_W} / ${TT_ONLINE_VIEW_H}` }}
+                aria-label="卓球オンライン・3Dコート"
+              />
+            ) : (
+              <canvas
+                ref={onlineCanvasRef}
+                width={TT_ONLINE_VIEW_W}
+                height={TT_ONLINE_VIEW_H}
+                onPointerMove={onOnlinePointer}
+                onPointerDown={onOnlinePointer}
+                className="w-full max-w-[420px] touch-none rounded-2xl"
+                aria-label="卓球オンライン・上から見たコート"
+              />
+            )}
+            {onlineR3Ready && (
+              <div className="pointer-events-none absolute inset-0 z-[5] flex flex-col items-center justify-start pt-2">
+                {!onlineSnap ? (
+                  <p className="text-base font-black text-white drop-shadow">相手を待っています…</p>
+                ) : onlineSnap.phase === "countdown" ? (
+                  <p className="mt-24 text-5xl font-black text-white drop-shadow">
+                    {Math.max(1, Math.ceil(onlineSnap.countdownLeft))}
+                  </p>
+                ) : onlineSnap.phase === "serve" ? (
+                  <p className="text-base font-black text-white drop-shadow">
+                    {onlineSnap.serveBy === onlineSlotRef.current ? "あなたのサーブ — スペース / タップ" : "相手のサーブ…"}
+                  </p>
+                ) : onlineSnap.phase === "point" ? (
+                  <p className="text-base font-black text-white drop-shadow">ポイント！</p>
+                ) : onlineSnap.phase === "waiting" ? (
+                  <p className="text-base font-black text-white drop-shadow">相手を待っています…</p>
+                ) : null}
+              </div>
+            )}
           </div>
           <div className="mt-3 grid grid-cols-2 gap-2">
             <button
@@ -1309,16 +1487,32 @@ export default function TableTennis({ resumeFromSave = false }: { resumeFromSave
           </div>
           <p className="mt-2 min-h-5 text-center text-sm font-bold text-white/80">{pointMsg ?? "　"}</p>
 
-          <div className="relative mt-1">
-            <canvas
-              ref={canvasRef}
-              width={VIEW_W}
-              height={VIEW_H}
-              onPointerMove={onPointer}
-              onPointerDown={onPointer}
-              className="w-full touch-none rounded-2xl"
-              aria-label="卓球のコート"
-            />
+          <div ref={localWrapRef} className="relative mt-1">
+            {r3Ready ? (
+              <div
+                ref={mount3dRef}
+                onPointerMove={onPointer}
+                onPointerDown={onPointer}
+                className="w-full touch-none overflow-hidden rounded-2xl"
+                style={{ aspectRatio: `${VIEW_W} / ${VIEW_H}` }}
+                aria-label="卓球の3Dコート"
+              />
+            ) : (
+              <canvas
+                ref={canvasRef}
+                width={VIEW_W}
+                height={VIEW_H}
+                onPointerMove={onPointer}
+                onPointerDown={onPointer}
+                className="w-full touch-none rounded-2xl"
+                aria-label="卓球のコート"
+              />
+            )}
+            {r3Ready && serveHint && (
+              <div className="pointer-events-none absolute inset-x-0 top-3 z-[5] text-center text-sm font-black text-white drop-shadow">
+                {serveHint}
+              </div>
+            )}
             {screen === "paused" && (
               <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 rounded-2xl bg-black/60 p-4 text-center">
                 <p className="text-xl font-black">ポーズ中</p>

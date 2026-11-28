@@ -22,6 +22,7 @@ import ListsSection from "@/components/ListsSection";
 import HighlightsSection from "@/components/HighlightsSection";
 import { optimizedImageUrl, isAllowedPostImageUrl } from "@/lib/imagekitUrl";
 import { getAttachmentKind } from "@/lib/attachments";
+import { findAttachmentMeta } from "@/lib/videoLimits";
 import { getSocket } from "@/lib/socket";
 
 const fetcher = async (url: string) => {
@@ -35,6 +36,14 @@ const fetcher = async (url: string) => {
   }
   return r.json();
 };
+
+// 2026-11-28 0341 #20: メディアタイルの動画に再生時間バッジを出すため
+// (PostImages.tsx の TimelineVideo と同じ m:ss 形式)。
+function formatDuration(sec: number | null | undefined): string | null {
+  if (sec === null || sec === undefined || !Number.isFinite(sec) || sec < 0) return null;
+  const s = Math.round(sec);
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}
 
 export default function ProfilePage() {
   const params = useParams();
@@ -94,24 +103,23 @@ export default function ProfilePage() {
     setHasMoreMedia(true);
   }, [tab, username]);
   useEffect(() => {
-    if (tab === "likes") {
-      // サーバー駆動の hasMore (件数では判定しない。#14 の行き止まり対策)。
-      if (posts && !Array.isArray(posts)) setHasMorePosts(!!posts.hasMore);
-    } else if (posts) {
-      setHasMorePosts(posts.length >= 50);
-    }
+    // 2026-11-28 0341 #18: 投稿・返信タブも { posts, hasMore } を返すため、
+    // サーバー駆動の hasMore を使う (件数では判定しない。ちょうど 50 件で
+    // 「もっと見る」が空振りするのを防ぐ)。旧形式の配列のまま返る場合も両対応する。
+    if (!posts) return;
+    if (!Array.isArray(posts)) setHasMorePosts(!!posts?.hasMore);
+    else setHasMorePosts(posts.length >= 50);
   }, [posts, tab]);
   useEffect(() => {
     // 2026-11-22 1541 #17: サーバー返却の hasMore を使う (件数では判定しない)。
     if (mediaPosts) setHasMoreMedia(!Array.isArray(mediaPosts) ? !!mediaPosts.hasMore : mediaPosts.length >= 50);
   }, [mediaPosts]);
 
-  // いいねタブは { posts, hasMore } を返す (サーバー駆動の hasMore)。
-  // 他タブは配列のまま。API エラー時 ({ error }) は空配列にし、スプレッドで落ちないようにする。
-  const postsList = tab === "likes"
-    ? (Array.isArray(posts) ? posts : (posts?.posts ?? []))
-    : (Array.isArray(posts) ? posts : []);
-  const showMorePosts = tab === "likes" ? hasMorePosts : !!postsList && postsList.length >= 50 && hasMorePosts;
+  // 2026-11-28 0341 #18: 投稿・返信・いいねタブは { posts, hasMore } を返す
+  // (サーバー駆動の hasMore)。旧形式の配列のまま返る場合も両対応する。
+  // API エラー時 ({ error }) は空配列にし、スプレッドで落ちないようにする。
+  const postsList: any[] = Array.isArray(posts) ? posts : (posts?.posts ?? []);
+  const showMorePosts = !!postsList && postsList.length > 0 && hasMorePosts;
   // 2026-11-22 1541 #17: メディアタブは { posts, hasMore } を返す
   // (サーバー駆動の hasMore)。旧形式の配列のまま返る場合も両対応する。
   const mediaItems: any[] = Array.isArray(mediaPosts) ? mediaPosts : (mediaPosts?.posts ?? []);
@@ -133,8 +141,8 @@ export default function ProfilePage() {
         const existing = new Set([...(postsList || []), ...prev].map((p: any) => (p.repostId ? `rp-${p.repostId}` : p.id)));
         return [...prev, ...list.filter((p: any) => !existing.has(p.repostId ? `rp-${p.repostId}` : p.id))];
       });
-      // いいねタブはサーバー返却の hasMore を使う (件数では判定しない)。
-      setHasMorePosts(tab === "likes" && data && !Array.isArray(data) ? !!data.hasMore : list.length >= 50);
+      // 2026-11-28 0341 #18: 投稿・返信・いいねタブはサーバー返却の hasMore を使う (件数では判定しない)。
+      setHasMorePosts(data && !Array.isArray(data) ? !!data.hasMore : list.length >= 50);
     } catch {
       // 2026-11-20 07:41 #5: 追加読み込みの失敗時は hasMore を変えず、
       // 「もっと見る」を残して再試行できるようにする。
@@ -432,13 +440,13 @@ export default function ProfilePage() {
       </header>
       {/* 2026-11-27 AI-UI第2波 2-5 (5-7): 未設定バナーは本家Xと同じ無地グレー。
           画像がある場合は従来どおり表示し、グラデーションは画像の下の予備として残す。 */}
-      <div className={`profile-banner h-[200px] ${user.bannerUrl && isAllowedPostImageUrl(user.bannerUrl) ? "bg-gradient-to-r from-violet-700 via-blue-600 to-indigo-600" : "bg-tertiary"}`} style={{ backgroundImage: user.bannerUrl && isAllowedPostImageUrl(user.bannerUrl) ? `url(${optimizedImageUrl(user.bannerUrl, 1200)})` : undefined, backgroundSize: "cover", backgroundPosition: "center" }} />
-      <div className="profile-inner px-4">
+      <div className={`profile-banner ${user.bannerUrl && isAllowedPostImageUrl(user.bannerUrl) ? "bg-gradient-to-r from-violet-700 via-blue-600 to-indigo-600" : "bg-tertiary"}`} style={{ backgroundImage: user.bannerUrl && isAllowedPostImageUrl(user.bannerUrl) ? `url(${optimizedImageUrl(user.bannerUrl, 1200)})` : undefined, backgroundSize: "cover", backgroundPosition: "center" }} />
+      <div className="profile-inner">
         <div className="profile-header-row flex items-end justify-between -mt-12 gap-x-4 gap-y-2 flex-wrap md:-mt-[68px]">
           <div className="flex items-end gap-4">
-            <div className="relative h-24 w-24 shrink-0 md:h-[132px] md:w-[132px]">
+            <div className="relative h-[88px] w-[88px] shrink-0 md:h-[132px] md:w-[132px]">
               {user.avatarDecoration && <span aria-hidden className={`avatar-deco avatar-deco-${user.avatarDecoration}`} />}
-              <div className="profile-avatar w-24 h-24 rounded-full accent-bg flex items-center justify-center text-white text-3xl font-bold overflow-hidden relative md:w-[132px] md:h-[132px] md:text-4xl">
+              <div className="profile-avatar h-full w-full rounded-full accent-bg flex items-center justify-center text-white text-3xl font-bold overflow-hidden relative md:text-4xl">
                 {user.avatarUrl && isAllowedPostImageUrl(user.avatarUrl) ? <img loading="lazy" src={optimizedImageUrl(user.avatarUrl, 256)} className="w-full h-full rounded-full object-cover" alt="" /> : user.displayName?.[0]}
                 {!isMe && isFriend && <span className={`absolute right-1 bottom-1 w-4 h-4 rounded-full border-2 border-primary ${online ? "bg-emerald-400" : "bg-slate-500"}`} />}
               </div>
@@ -462,7 +470,7 @@ export default function ProfilePage() {
                     {isFollowing ? "フォロー中" : isFollowRequested ? "申請中 (タップで取消)" : user.isPrivate ? "フォローして閲覧" : "フォロー"}
                   </button>
                   {friendStatus?.theyFollowYou && (
-                    <span className="text-[11px] text-muted bg-tertiary/60 border border-app rounded-full px-2 py-1 whitespace-nowrap">
+                    <span className="hidden min-[400px]:inline-block text-[11px] text-muted bg-tertiary/60 border border-app rounded-full px-2 py-1 whitespace-nowrap">
                       フォローされています
                     </span>
                   )}
@@ -655,6 +663,11 @@ export default function ProfilePage() {
                   const kind = getAttachmentKind(src);
                   const isVideo = kind === "video";
                   const isAudio = kind === "audio";
+                  // 2026-11-28 0341 #20: 動画タイルに再生時間バッジを出す
+                  // (タイムラインの TimelineVideo と同じ attachmentMeta.durationSec)。
+                  const videoDurationLabel = isVideo
+                    ? formatDuration(findAttachmentMeta(p.attachmentMeta, src)?.durationSec)
+                    : null;
                   return (
                     <Link key={p.id} href={`/post/${p.id}`} className="relative aspect-square rounded-lg overflow-hidden bg-tertiary/30 block group">
                       {isVideo ? (
@@ -668,7 +681,7 @@ export default function ProfilePage() {
                         <img src={optimizedImageUrl(src, 600)} loading="lazy" className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform" alt="" />
                       )}
                       {isVideo && (
-                        <span className="absolute bottom-1.5 right-1.5 bg-black/70 text-white text-[10px] px-1.5 py-0.5 rounded">動画</span>
+                        <span className="absolute bottom-1.5 right-1.5 bg-black/70 text-white text-[10px] px-1.5 py-0.5 rounded tabular-nums">{videoDurationLabel ?? "動画"}</span>
                       )}
                       {isAudio && (
                         <span className="absolute bottom-1.5 right-1.5 bg-black/70 text-white text-[10px] px-1.5 py-0.5 rounded">音声</span>

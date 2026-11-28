@@ -100,7 +100,6 @@ import {
 } from "@/lib/clickerContent";
 /** 裏技 C1/C2（Team C）：777回目のクリック／コンボ111。判定は純粋関数に寄せてある。 */
 import {
-  CLICKER_SECRET_HINT,
   checkLuckySeven,
   checkRepeatingCombo,
   luckySevenReward,
@@ -120,8 +119,8 @@ const COMBO_WINDOW_MS = 1500;
 const COMBO_BOOST_WINDOW_MULT = 2;
 /** コンボが切れたあとの減り方 (毎秒この数だけ減る。いきなり 0 にはならない) */
 const COMBO_DECAY_PER_SEC = 30;
-/** コンボ 1 あたりの威力加算 */
-const COMBO_PER_CLICK = 0.02;
+/** コンボ 1 あたりの威力加算 (2026-11-27: 増えやすすぎたため 0.02 → 0.005) */
+const COMBO_PER_CLICK = 0.005;
 /** コンボ上限の初期値 */
 const COMBO_BASE_CAP = 200;
 /** コンボ段階ボーナス: 到達した段階で即コイン (クリック威力の倍率) + 通知 */
@@ -166,15 +165,15 @@ function effectivePrestigeGain(totalEarnedRun: number, prestiges: number): numbe
 const OFFLINE_BASE_HOURS = 8;
 /** 金のボーナスの表示時間 */
 const GOLDEN_VISIBLE_MS = 13_000;
-/** フィーバーの持続時間 (秒) と生産倍率 */
+/** フィーバーの持続時間 (秒) と生産倍率 (2026-11-27: 増えやすすぎたため x7 → x3) */
 const FRENZY_SECONDS = 30;
-const FRENZY_MULT = 7;
+const FRENZY_MULT = 3;
 /** クリティカル: 5% の確率でクリック威力 10 倍 */
 const CRIT_CHANCE = 0.05;
 const CRIT_MULT = 10;
-/** クリックスストーム: 15 秒間クリック威力 10 倍 */
+/** クリックスストーム: 15 秒間クリック威力 5 倍 (2026-11-27: 増えやすすぎたため x10 → x5) */
 const CLICK_STORM_SECONDS = 15;
-const CLICK_STORM_MULT = 10;
+const CLICK_STORM_MULT = 5;
 /** 施設フィーバー: 30 秒間その施設の生産 10 倍 */
 const BUILDING_FRENZY_SECONDS = 30;
 const BUILDING_FRENZY_MULT = 10;
@@ -268,7 +267,10 @@ function maxAffordable(base: number, growth: number, owned: number, coins: numbe
 
 export function formatNumber(n: number): string {
   if (!Number.isFinite(n)) return "0";
-  if (n < 1000) return n < 10 ? n.toFixed(n % 1 === 0 ? 0 : 1) : Math.floor(n).toString();
+  // 10,000 未満は正確な整数で表示する (4,009 が "4.01K" になって
+  // 10 コイン増えるまで表示が動かず「止まって見える」のを直す。2026-11-27)。
+  if (n < 10) return n % 1 === 0 ? n.toFixed(0) : n.toFixed(1);
+  if (n < 10000) return Math.floor(n).toLocaleString("en-US");
   const units = ["", "K", "M", "B", "T", "Qa", "Qi", "Sx", "Sp", "Oc", "No", "Dc", "Ud", "Dd", "Td"];
   let i = 0;
   let v = n;
@@ -467,8 +469,8 @@ function computeMults(
     (s.globalUps["g_off24"] ? 4 : 0) +
     (s.globalUps["g_off48"] ? 8 : 0) +
     (s.globalUps["g_off96"] ? 16 : 0);
-  // クリックの生産連動 (v6: 基本 0.2% が常時つく。終盤でもクリックが生産に追いつく)。
-  const clickSyncRate = 0.002 + (s.globalUps["g_clickSync"] ? 0.01 : 0) + (s.globalUps["g_clickSync2"] ? 0.03 : 0);
+  // クリックの生産連動 (v6: 基本 0.1% が常時つく。2026-11-27: 増えやすすぎたため 0.2% → 0.1%)。
+  const clickSyncRate = 0.001 + (s.globalUps["g_clickSync"] ? 0.01 : 0) + (s.globalUps["g_clickSync2"] ? 0.03 : 0);
   const critChance = CRIT_CHANCE + shopAdd("crit") + critChanceBonus;
   const critMult = CRIT_MULT + shopAdd("critMult");
   return { clickMult, prodMult, goldenRate, comboCap, offlineCapHours, clickSyncRate, critChance, critMult };
@@ -1584,6 +1586,10 @@ export default function ClickerGame() {
     const maxGenLevel = Math.max(0, ...levels);
     const ownedLevels = GENERATORS.filter((g) => (s.gens[g.id] ?? 0) > 0).map((g) => s.genLevels[g.id] ?? 0);
     const allGenLevel = ownedLevels.length > 0 ? Math.min(...ownedLevels) : 0;
+    // はじめの4施設の最低レベル (未所持は 0)。c_allLv10 用。所持施設全体で見ると
+    // 新しい施設を買うたびに 0 に戻り、全40施設だと総費用が 4e49 コインで事実上
+    // クリア不可能になるため、固定の4施設で判定する (2026-11-27)。
+    const allEarlyGenLevel = Math.min(...GENERATORS.filter((g) => g.category === "early").map((g) => s.genLevels[g.id] ?? 0));
     const fresh = CHALLENGES.filter((c) => {
       if (s.challenges.includes(c.id)) return false;
       switch (c.kind) {
@@ -1609,6 +1615,8 @@ export default function ClickerGame() {
           return maxGenLevel >= c.target;
         case "allGenLevel":
           return allGenLevel >= c.target;
+        case "allGenLevelEarly":
+          return allEarlyGenLevel >= c.target;
         default:
           return false;
       }
@@ -1796,13 +1804,13 @@ export default function ClickerGame() {
     const durMult = timingMult === 3 ? 1.5 : timingMult === 2 ? 1.25 : 1;
     const timingLabel = timingMult === 3 ? "🎯 ジャスト！" : timingMult === 2 ? "👍 グッド！" : "";
     if (g.type === "lucky") {
-      // ラッキー: 15 分ぶんの生産か所持金の 15% の小さい方 (最低 +100)
-      const reward = Math.max(100, Math.min(perSecond * 900, stateRef.current.coins * 0.15)) * timingMult * chainMult;
+      // ラッキー: 15 分ぶんの生産か所持金の 5% の小さい方 (最低 +50。2026-11-27: 15% → 5%)
+      const reward = Math.max(50, Math.min(perSecond * 900, stateRef.current.coins * 0.05)) * timingMult * chainMult;
       setState((s) => ({ ...s, coins: s.coins + reward, totalEarned: s.totalEarned + reward, totalEarnedRun: s.totalEarnedRun + reward, goldenClicked: s.goldenClicked + 1, perfectGoldens: s.perfectGoldens + (timingMult === 3 ? 1 : 0) }));
       setToast({ id: Date.now(), text: `${timingLabel}${chainLabel}🌟 ラッキー！ +${formatNumber(reward)} コイン${timingMult > 1 ? ` (×${timingMult})` : ""}` });
       if (soundRef.current) playChime("golden", effectsRef.current === "calm");
     } else if (g.type === "frenzy") {
-      // フィーバー: 30 秒間 生産 x7 (タイミングが良いと持続時間が伸びる)
+      // フィーバー: 30 秒間 生産 x3 (タイミングが良いと持続時間が伸びる)
       const secs = Math.round(FRENZY_SECONDS * durMult * chainMult);
       frenzyUntilRef.current = Date.now() + secs * 1000;
       setFrenzyUntil(frenzyUntilRef.current);
@@ -1810,7 +1818,7 @@ export default function ClickerGame() {
       setToast({ id: Date.now(), text: `${timingLabel}${chainLabel}🔥 フィーバー！ ${secs}秒間 生産 x${FRENZY_MULT}` });
       if (soundRef.current) playChime("golden", effectsRef.current === "calm");
     } else if (g.type === "clickStorm") {
-      // クリックスストーム: 15 秒間 クリック威力 x10 (タイミングが良いと持続時間が伸びる)
+      // クリックスストーム: 15 秒間 クリック威力 x5 (タイミングが良いと持続時間が伸びる)
       const secs = Math.round(CLICK_STORM_SECONDS * durMult * chainMult);
       clickStormUntilRef.current = Date.now() + secs * 1000;
       setClickStormUntil(clickStormUntilRef.current);
@@ -1818,8 +1826,8 @@ export default function ClickerGame() {
       setToast({ id: Date.now(), text: `${timingLabel}${chainLabel}⚡ クリックスストーム！ ${secs}秒間 クリック威力 x${CLICK_STORM_MULT}` });
       if (soundRef.current) playChime("golden", effectsRef.current === "calm");
     } else if (g.type === "jackpot") {
-      // ジャックポット: 3 時間ぶんの生産か所持金の 25% の小さい方 (最低 +1,000)
-      const reward = Math.max(1_000, Math.min(perSecond * 60 * JACKPOT_MINUTES, stateRef.current.coins * 0.25)) * timingMult * chainMult;
+      // ジャックポット: 3 時間ぶんの生産か所持金の 8% の小さい方 (最低 +200。2026-11-27: 25% → 8%)
+      const reward = Math.max(200, Math.min(perSecond * 60 * JACKPOT_MINUTES, stateRef.current.coins * 0.08)) * timingMult * chainMult;
       setState((s) => ({ ...s, coins: s.coins + reward, totalEarned: s.totalEarned + reward, totalEarnedRun: s.totalEarnedRun + reward, goldenClicked: s.goldenClicked + 1, jackpots: s.jackpots + 1, perfectGoldens: s.perfectGoldens + (timingMult === 3 ? 1 : 0) }));
       setToast({ id: Date.now(), text: `${timingLabel}${chainLabel}🎰 ジャックポット！ +${formatNumber(reward)} コイン${timingMult > 1 ? ` (×${timingMult})` : ""}` });
       if (soundRef.current) playChime("golden", effectsRef.current === "calm");
@@ -1832,14 +1840,14 @@ export default function ClickerGame() {
       setToast({ id: Date.now(), text: `${timingLabel}${chainLabel}💰 ゴールドラッシュ！ ${secs}秒間 生産 x${GOLD_RUSH_MULT}` });
       if (soundRef.current) playChime("golden", effectsRef.current === "calm");
     } else if (g.type === "luckyCoin") {
-      // ラッキーコイン: 30 分ぶんの生産か所持金の 10% の小さい方 (最低 +500)
-      const reward = Math.max(500, Math.min(perSecond * 1800, stateRef.current.coins * 0.1)) * timingMult * chainMult;
+      // ラッキーコイン: 30 分ぶんの生産か所持金の 3% の小さい方 (最低 +100。2026-11-27: 10% → 3%)
+      const reward = Math.max(100, Math.min(perSecond * 1800, stateRef.current.coins * 0.03)) * timingMult * chainMult;
       setState((s) => ({ ...s, coins: s.coins + reward, totalEarned: s.totalEarned + reward, totalEarnedRun: s.totalEarnedRun + reward, goldenClicked: s.goldenClicked + 1, luckyCoins: s.luckyCoins + 1, perfectGoldens: s.perfectGoldens + (timingMult === 3 ? 1 : 0) }));
       setToast({ id: Date.now(), text: `${timingLabel}${chainLabel}🪙 ラッキーコイン！ +${formatNumber(reward)} コイン${timingMult > 1 ? ` (×${timingMult})` : ""}` });
       if (soundRef.current) playChime("golden", effectsRef.current === "calm");
     } else if (g.type === "megaLucky") {
-      // メガラッキー: 10 分ぶんの生産か所持金の 50% の小さい方 (最低 +10,000)
-      const reward = Math.max(10_000, Math.min(perSecond * 60 * MEGA_LUCKY_MINUTES, stateRef.current.coins * 0.5)) * timingMult * chainMult;
+      // メガラッキー: 10 分ぶんの生産か所持金の 10% の小さい方 (最低 +1,000。2026-11-27: 50% → 10%)
+      const reward = Math.max(1_000, Math.min(perSecond * 60 * MEGA_LUCKY_MINUTES, stateRef.current.coins * 0.10)) * timingMult * chainMult;
       setState((s) => ({ ...s, coins: s.coins + reward, totalEarned: s.totalEarned + reward, totalEarnedRun: s.totalEarnedRun + reward, goldenClicked: s.goldenClicked + 1, megaLuckies: s.megaLuckies + 1, perfectGoldens: s.perfectGoldens + (timingMult === 3 ? 1 : 0) }));
       setToast({ id: Date.now(), text: `${timingLabel}${chainLabel}💎 メガラッキー！ +${formatNumber(reward)} コイン${timingMult > 1 ? ` (×${timingMult})` : ""}` });
       if (soundRef.current) playChime("golden", effectsRef.current === "calm");
@@ -2388,6 +2396,11 @@ export default function ClickerGame() {
     const owned = GENERATORS.filter((g) => (state.gens[g.id] ?? 0) > 0);
     return owned.length > 0 ? Math.min(...owned.map((g) => state.genLevels[g.id] ?? 0)) : 0;
   }, [state.gens, state.genLevels]);
+  /** はじめの4施設の最低レベル (未所持は 0。c_allLv10 の進み具合表示用) */
+  const allEarlyGenLevel = useMemo(
+    () => Math.min(...GENERATORS.filter((g) => g.category === "early").map((g) => state.genLevels[g.id] ?? 0)),
+    [state.genLevels],
+  );
   /** 1分間のクリック数 (挑戦タブの進み具合用。描画ごとに 1 回だけ計算する) */
   const clicksPerMinute = clickTimesRef.current.filter((t) => Date.now() - t <= 60_000).length;
   /** 研究の取得数 */
@@ -2586,14 +2599,6 @@ export default function ClickerGame() {
           {toast.text}
         </div>
       )}
-
-      {/* 遊び方 */}
-      <div className="rounded-2xl px-3 py-2.5 bg-amber-400/10 border border-amber-400/25 text-xs text-amber-100/90 leading-relaxed">
-        <span className="font-bold text-amber-200">遊び方：</span>
-        ① コインをクリックして稼ぐ → ② 施設を買うと自動で稼げる → ③ 貯まったら「転生」して、さらに速く稼げる
-        <br />
-        {CLICKER_SECRET_HINT}
-      </div>
 
       {/* 金のボーナス出現中バナー (見逃さないように) — 高さを予約しておき、出たり消えたりしても下のコインが上下に動かないようにする */}
       <div className="min-h-[38px]">
@@ -3673,7 +3678,9 @@ export default function ClickerGame() {
                                 ? maxGenLevel
                                 : c.kind === "allGenLevel"
                                   ? allGenLevel
-                                  : state.totalEarned;
+                                  : c.kind === "allGenLevelEarly"
+                                    ? allEarlyGenLevel
+                                    : state.totalEarned;
             return <ChallengeRow key={c.id} c={c} achieved={achieved} current={current} />;
           })}
         </div>

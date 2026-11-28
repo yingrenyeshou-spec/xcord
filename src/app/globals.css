@@ -1207,16 +1207,26 @@ html[data-ui-mode="x"] .post-actions .icon-action {
   min-width: 0;
   color: rgba(231,233,234,.78);
 }
-html[data-ui-mode="x"] .profile-banner {
-  height: 200px;
+/* 2026-11-27 ランキング・プロフィール修正: 以下の3規則はデスクトップ限定。
+ * 従来はトップレベルにあり、モバイルの media query (バナー150px・
+ * アバター88px) より詳細度で勝ってしまい、Xモードのスマホでバナー200px・
+ * アバター132px・ヘッダー行-66px になっていた (サイズが終わってる原因)。 */
+@media (min-width: 768px) {
+  html[data-ui-mode="x"] .profile-banner {
+    height: 200px;
+  }
 }
-html[data-ui-mode="x"] .profile-avatar {
-  width: 132px;
-  height: 132px;
-  border-width: 4px;
+@media (min-width: 768px) {
+  html[data-ui-mode="x"] .profile-avatar {
+    width: 132px;
+    height: 132px;
+    border-width: 4px;
+  }
 }
-html[data-ui-mode="x"] .profile-header-row {
-  margin-top: -66px;
+@media (min-width: 768px) {
+  html[data-ui-mode="x"] .profile-header-row {
+    margin-top: -66px;
+  }
 }
 html[data-ui-mode="x"] .profile-stats {
   gap: 20px;
@@ -4653,7 +4663,8 @@ html[data-ui-mode="hybrid"] .chat-composer {
   .settings-page-sidebar { display: none; }
   .settings-mobile-tabs { display: flex; gap: 2px; overflow-x: auto; padding-bottom: 6px; margin-bottom: 12px; -webkit-overflow-scrolling: touch; }
   .settings-page-main-inner { width: min(100% - 28px, 760px); padding-top: 22px; }
-  .profile-inner { width: min(600px, calc(100% - 20px)); }
+  /* 2026-11-27: タブ・投稿一覧と同じ 100%-32px に統一 (従来 -20px で横幅がずれていた)。 */
+  .profile-inner { width: min(600px, calc(100% - 32px)); }
 }
 
 @media (max-width: 767px) {
@@ -4661,7 +4672,8 @@ html[data-ui-mode="hybrid"] .chat-composer {
   .settings-page-main-inner { width: calc(100% - 20px); padding-bottom: 36px; }
   .settings-page-title-row { margin-bottom: 14px; }
   .profile-shell .profile-banner { height: 150px; }
-  .profile-inner { width: min(600px, calc(100% - 20px)); }
+  /* 2026-11-27: タブ・投稿一覧と同じ 100%-32px に統一 (従来 -20px で横幅がずれていた)。 */
+  .profile-inner { width: min(600px, calc(100% - 32px)); }
   .message-actions-bar { top: -8px; right: 4px; }
 }
 
@@ -4904,7 +4916,8 @@ html[data-ui-mode="hybrid"] .settings-page-shell {
     padding-top: 28px;
   }
   .profile-inner {
-    width: min(600px, calc(100% - 24px)) !important;
+    /* 2026-11-27: タブ・投稿一覧と同じ 100%-32px に統一 (従来 -24px で横幅がずれていた)。 */
+    width: min(600px, calc(100% - 32px)) !important;
   }
 }
 
@@ -4913,7 +4926,8 @@ html[data-ui-mode="hybrid"] .settings-page-shell {
   .chat-composer { margin-left: 8px !important; margin-right: 8px !important; }
   .settings-page-main-inner { width: calc(100% - 20px) !important; }
   .profile-shell .profile-banner { height: 150px; }
-  .profile-inner { width: min(600px, calc(100% - 16px)) !important; }
+  /* 2026-11-27: タブ・投稿一覧と同じ 100%-32px に統一 (従来 -16px で横幅がずれていた)。 */
+  .profile-inner { width: min(600px, calc(100% - 32px)) !important; }
 }
 
 

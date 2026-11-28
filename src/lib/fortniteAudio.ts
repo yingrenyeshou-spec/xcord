@@ -4,7 +4,7 @@
 // initAudio() はユーザー操作（クリック・キー入力）のタイミングで呼ぶこと
 // （ブラウザの自動再生制限対策）。AudioContext 未生成時の playSound は無音で無視する。
 
-import type { FighterState, GameState, SoundName } from "./fortniteTypes";
+import type { BiomeKind, FighterState, GameState, SoundName } from "./fortniteTypes";
 import {
   soundQualityMaxSynthVoices,
   soundQualityReverbEnabled,
@@ -69,9 +69,13 @@ export function getVolumes(): FortniteVolumes {
 //   音楽は編曲を薄くする方向で軽くする（下の scheduleBgmBar を参照）。
 //   風ループ・バスエンジン等の持続ループは tone()/noise() を通らないため
 //   対象外（常時1組だけのため）。
-// ・残響：fortniteAudio.ts にコンボルバー／ディレイユニットは存在しない
-//   ため、「残響として存在するテール層」＝BGMパッドのオクターブ重ねと
-//   宝箱シマーの倍音だけを Low 時に切る（isReverbEnabled() で判定）。
+// ・残響：B-8（2026-11-27 1502 Team B）で本物の ConvolverNode ベースの
+//   グローバルリバーブを追加した（下の ensureReverbNodes／generateReverbImpulse）。
+//   他プレイヤーの3D武器音（shot-*）をウェット／ドライ混合で通す。Low 時は
+//   isReverbEnabled() が false になり、コンボルバーは作らず送りもしない
+//   （学校のゴミPCへの配慮。ウェット既定 0.15 と控えめ）。
+//   なお BGMパッドのオクターブ重ねと宝箱シマーの倍音というシンセのテール層も
+//   従来通り isReverbEnabled() でゲートする。
 
 let soundQuality: FortniteSoundQuality = "high";
 
@@ -93,6 +97,98 @@ export function getMaxSynthVoices(): number {
 /** 現在の音質で残響（テール層）を鳴らすか（Low はなし）。 */
 export function isReverbEnabled(): boolean {
   return soundQualityReverbEnabled(soundQuality);
+}
+
+// ---- グローバルリバーブ（B-8・2026-11-27 1502 Team B） ----
+// 本家 Season 8 Epic AMA「All 3rd person weapon sounds from other players
+// are now mono and run through the new reverb」「There is now a global
+// reverb available」。共有の ConvolverNode を1つだけ作り、他プレイヤーの
+// 3D武器音（shot-*）の声をウェット／ドライ混合で通す（playSound 参照）。
+// インパルス応答は程序生成（generateReverbImpulse・純粋関数）し、生成は
+// 1回だけ（ensureReverbNodes のガード）。Low 音質では作らない。
+
+/** リバーブのウェット量の既定（控えめ。学校のゴミPCへの配慮）。 */
+export const REVERB_WET_DEFAULT = 0.15;
+/** リバーブのインパルス応答の長さ（秒）。 */
+export const REVERB_IR_SECONDS = 1.2;
+/** リバーブのインパルス応答の減衰（大きいほど早く消える）。 */
+export const REVERB_IR_DECAY = 3.5;
+
+let reverbSend: GainNode | null = null;
+let reverbConvolver: ConvolverNode | null = null;
+let reverbWet: GainNode | null = null;
+let reverbWetAmount = REVERB_WET_DEFAULT;
+
+/**
+ * リバーブのインパルス応答を程序生成する（純粋関数・Node で検証可能）。
+ * 決定的な LCG 乱数による減衰ノイズ（モノラル）。seed が同じなら同じ配列を
+ * 返す。sampleRate・durationSec・decay・seed を引数で受ける。
+ */
+export function generateReverbImpulse(
+  sampleRate: number,
+  durationSec = REVERB_IR_SECONDS,
+  decay = REVERB_IR_DECAY,
+  seed = 1337,
+): Float32Array {
+  const len = Math.max(1, Math.floor(sampleRate * durationSec));
+  const out = new Float32Array(len);
+  let s = seed >>> 0;
+  for (let i = 0; i < len; i++) {
+    s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
+    const white = (s / 4294967296) * 2 - 1;
+    const t = i / len;
+    out[i] = white * Math.pow(1 - t, decay);
+  }
+  return out;
+}
+
+/** リバーブの共有ノードを1回だけ作る（ctx 無し・Low 音質なら何もしない）。 */
+export function ensureReverbNodes(): boolean {
+  if (reverbConvolver) return true;
+  if (!ctx || !master || !isReverbEnabled()) return false;
+  try {
+    const ir = generateReverbImpulse(ctx.sampleRate);
+    const buf = ctx.createBuffer(1, ir.length, ctx.sampleRate);
+    buf.getChannelData(0).set(ir);
+    const convolver = ctx.createConvolver();
+    convolver.buffer = buf;
+    const wet = ctx.createGain();
+    wet.gain.value = reverbWetAmount;
+    const send = ctx.createGain();
+    send.gain.value = 1;
+    send.connect(convolver);
+    convolver.connect(wet);
+    wet.connect(master);
+    reverbSend = send;
+    reverbConvolver = convolver;
+    reverbWet = wet;
+    return true;
+  } catch {
+    reverbSend = null;
+    reverbConvolver = null;
+    reverbWet = null;
+    return false;
+  }
+}
+
+/** リバーブの共有ノードが作られているか（プローブ・デバッグ用）。 */
+export function isReverbReady(): boolean {
+  return reverbConvolver !== null;
+}
+
+/** リバーブのウェット量（0..1）を設定する。 */
+export function setReverbWet(amount: number): void {
+  reverbWetAmount = Number.isFinite(amount)
+    ? Math.max(0, Math.min(1, amount))
+    : REVERB_WET_DEFAULT;
+  if (reverbWet && ctx) {
+    reverbWet.gain.setTargetAtTime(reverbWetAmount, ctx.currentTime, 0.05);
+  }
+}
+
+/** 現在のリバーブのウェット量。 */
+export function getReverbWet(): number {
+  return reverbWetAmount;
 }
 
 /** 発音中の声の時間窓（同時発音数の判定用）。 */
@@ -140,21 +236,42 @@ export function getActiveSynthVoiceCount(): number {
 }
 
 /**
- * 3Dオーディオ用の音量・パン計算（純粋関数・テスト可能）。
+ * 足音の高さによるピッチ倍率（B-6・2026-11-27 1502 Team B。公式v6.0
+ * 「Footsteps will decrease in pitch the farther they are below you, and
+ * increase in pitch the higher they are above you」）。
+ * dy = 音源の高さ − 聞き手の高さ（m）。上にいるほど高く、下にいるほど低く、
+ * 1m あたり 0.015 変化し、0.85〜1.20 でクランプする（±10m で両端）。
+ * 純粋関数・テスト可能。
+ */
+export function footstepPitchForHeight(dy: number): number {
+  if (!Number.isFinite(dy)) return 1;
+  return Math.max(0.85, Math.min(1.2, 1 + dy * 0.015));
+}
+
+/**
+ * 3Dオーディオ用の音量・パン・ピッチ計算（純粋関数・テスト可能）。
  * source が listener から maxDist 以上離れていたら無音（volume 0）。
  * pan は listener の向き（yaw）に対する source の左右位置（-1..1）。
  * yaw は fortniteEngine と同じ定義（forward = (-sin yaw, -cos yaw)）。
+ * dy（任意）＝ 音源の高さ − 聞き手の高さ（m）。渡すと pitch が
+ * footstepPitchForHeight(dy) になる。渡さなければ pitch は 1
+ * （既存の呼び出し元は pitch を読まず、挙動は変わらない）。
+ * 壁・地形・建築による遮蔽（こもり）のレイキャストは未実装：既存ヘルパーに
+ * 遮蔽判定が無い（rayHitFighter／rayHitPiece は射撃専用・エンジン内部）ため
+ * 次ラウンド送り（FortniteGame.tsx:4400-4435 の足音ブロックで使う予定）。
  */
 export function spatialParams(
   source: { x: number; z: number },
   listener: { x: number; z: number },
   yaw: number,
   maxDist = 120,
-): { volume: number; pan: number } {
+  dy?: number,
+): { volume: number; pan: number; pitch: number } {
   const dx = source.x - listener.x;
   const dz = source.z - listener.z;
   const dist = Math.hypot(dx, dz);
-  if (dist >= maxDist) return { volume: 0, pan: 0 };
+  const pitch = footstepPitchForHeight(dy ?? 0);
+  if (dist >= maxDist) return { volume: 0, pan: 0, pitch };
   const volume = 1 - dist / maxDist;
   // 右方向はローカル +X を yaw 回転させたもの：(cos yaw, -sin yaw)。
   // yaw=0（forward=-Z）のとき右は +X になる。
@@ -162,7 +279,7 @@ export function spatialParams(
   const rz = -Math.sin(yaw);
   const pan =
     dist < 0.001 ? 0 : Math.max(-1, Math.min(1, (dx * rx + dz * rz) / dist));
-  return { volume, pan };
+  return { volume, pan, pitch };
 }
 
 // ---- 足音の床素材（2026-11-25 Team C・1902 #5） ----
@@ -241,7 +358,36 @@ export function footstepSurfaceAt(state: GameState, f: FighterState): FootstepSu
 // HUD の方向アイコンに変換する。対象外の音は null（表示しない）。
 
 /** 可視化アイコンの種類（HUD が絵文字に変換する）。 */
-export type VisualSoundKind = "footstep" | "gunshot" | "chest" | "storm";
+export type VisualSoundKind =
+  | "footstep"
+  | "gunshot"
+  | "chest"
+  | "storm"
+  | "car"
+  | "heal"
+  | "explosion"
+  | "glider";
+
+/**
+ * 可視化アイコンの最低不透明度（B-3・v43.10：インジケーターの最低不透明度30%。
+ * lib 側の土台として定数だけ置く。適用は FortniteGame.tsx の描画側で次ラウンド）。
+ */
+export const VISUAL_SOUND_MIN_OPACITY = 0.3;
+
+/**
+ * 音源の上下判定（B-3・v43.10 の lib 側土台。純粋関数・テスト可能）。
+ * dy = 音源の高さ − 聞き手の高さ（m）。|dy| が 2m 以下なら同じ階（level）、
+ * それより上なら up、下なら down。閾値 2m は足音ブロックの上下階判定
+ * （FortniteGame.tsx:4400 付近の dy > 2／dy < -2）と同じ値。
+ * pushVisualSound への配線（FortniteGame.tsx:1609-1623）と宝箱アイコンへの
+ * 矢印表示はコンポーネント側のため次ラウンド送り。
+ */
+export function visualVertical(dy: number): "up" | "down" | "level" {
+  if (!Number.isFinite(dy)) return "level";
+  if (dy > 2) return "up";
+  if (dy < -2) return "down";
+  return "level";
+}
 
 /** SoundName → 可視化アイコンの種類。対象外なら null。 */
 export function visualKindForSound(name: SoundName): VisualSoundKind | null {
@@ -265,6 +411,26 @@ export function visualKindForSound(name: SoundName): VisualSoundKind | null {
   }
   if (name === "chest" || name === "chest-hum") return "chest";
   if (name === "storm-warning") return "storm";
+  // B-2（2026-11-27 コンポーネント配線 Team B）：distinct アイコンへの写し直し。
+  // 車→car（🚗）、回復→heal（💊）、爆発→explosion（💥）、グライダー→glider（🪂）。
+  // 継続音（車・グライダー）は 0.2〜0.45秒ごとに排出されるため、表示の間引きは
+  // pushVisualSound 側（FortniteGame.tsx）で同一 kind 1.5秒に1回に抑える。
+  if (name === "vehicle-engine") return "car";
+  if (
+    name === "heal-use" ||
+    name === "heal-bandage" ||
+    name === "heal-drink" ||
+    name === "heal"
+  ) {
+    return "heal";
+  }
+  if (name === "vehicle-explosion") return "explosion";
+  if (name === "glider-deploy") return "glider";
+  // 17巡 N-2 の残り（描画ラウンド送り）："reboot-horn" と "crown-pickup" は
+  // 専用種別（"reboot"／"crown"）で可視化するのが本家通りだが、種別を
+  // VisualSoundKind に増やすと FortniteGame.tsx の VISUAL_SOUND_ICONS
+  //（Record<VisualSoundKind, string>・全件必須）が不足して tsc が壊れる。
+  // アイコンの2行追加と併せて描画ラウンドで対応すること（今は null のまま）。
   return null;
 }
 
@@ -329,9 +495,11 @@ function tone(
   const osc = ctx.createOscillator();
   const g = ctx.createGain();
   osc.type = type;
-  osc.frequency.setValueAtTime(Math.max(1, freq), t0);
+  // B-6：playSound の pitch（足音の上下階ピッチ）を周波数に掛ける。
+  // activePitch は playSound が設定し、finally で 1 に戻す。
+  osc.frequency.setValueAtTime(Math.max(1, freq * activePitch), t0);
   if (slideTo !== undefined) {
-    osc.frequency.exponentialRampToValueAtTime(Math.max(1, slideTo), t0 + dur);
+    osc.frequency.exponentialRampToValueAtTime(Math.max(1, slideTo * activePitch), t0 + dur);
   }
   g.gain.setValueAtTime(0.0001, t0);
   g.gain.exponentialRampToValueAtTime(Math.max(0.0001, vol), t0 + 0.005);
@@ -362,6 +530,8 @@ function noise(
   const src = ctx.createBufferSource();
   src.buffer = buf;
   src.loop = true;
+  // B-6：playSound の pitch をノイズの再生速度に掛ける（tone() と同じ倍率）。
+  src.playbackRate.value = activePitch;
   const filter = ctx.createBiquadFilter();
   filter.type = filterType;
   filter.frequency.setValueAtTime(filterFreq, t0);
@@ -594,6 +764,29 @@ export const LOBBY_BGM_TRACKS: readonly LobbyBgmTrack[] = [
       [783.99, 659.25, 523.25, 587.33, 659.25, 783.99, 880.0, 783.99],
       [698.46, 587.33, 523.25, 440.0, 523.25, 587.33, 698.46, 587.33],
       [466.16, 587.33, 698.46, 587.33, 523.25, 440.0, 392.0, 349.23],
+    ],
+  },
+  // ---- 2026-11-28 21巡 BP-8（メイントラック報酬多様化） ----
+  // メイントラックのティア17報酬として追加するバトルパス入手の曲。
+  // 従来のバトルパス入手曲はボーナス報酬の2曲（victory-march／
+  // starlight-waltz）だけで、メイントラックの音楽報酬に使える曲が無かった
+  // ため新規追加した（自作ループのバリエーション。実曲の取得はしない）。
+  {
+    id: "treasure-anthem",
+    name: "トレジャーアンセム",
+    description: "G–D–Em–C の宝探しを思わせる高揚感のあるループ。",
+    source: { kind: "battlepass", rewardId: "tier-17" },
+    chords: [
+      [98.0, 123.47, 146.83], // G
+      [146.83, 185.0, 220.0], // D
+      [164.81, 196.0, 246.94], // Em
+      [130.81, 164.81, 196.0], // C
+    ],
+    melody: [
+      [587.33, 659.25, 783.99, 659.25, 587.33, 523.25, 587.33, 659.25],
+      [523.25, 587.33, 698.46, 783.99, 698.46, 587.33, 523.25, 587.33],
+      [659.25, 783.99, 880.0, 783.99, 659.25, 587.33, 523.25, 587.33],
+      [523.25, 659.25, 783.99, 880.0, 783.99, 659.25, 587.33, 523.25],
     ],
   },
   {
@@ -904,6 +1097,23 @@ export function unlockLobbyBgmTrack(id: string): boolean {
   return true;
 }
 
+/**
+ * ロビーBGMのランダム抽選（L-11・21巡。本家のロッカー「…」メニュー
+ * 「ランダムで再生」に相当）。所持曲（getOwnedLobbyBgmTrackIds）から
+ * 1曲を一様ランダムで選ぶ。装備中の曲は変えない（選んだ曲を流すかどうかは
+ * 呼び出し側＝ロビー表示側が決める）。rng・ownedIds はテスト用の注入口で、
+ * 省略時は Math.random・所持曲一覧を使う。所持曲が空になることは無い
+ * （default は常に所持）が、念のため空なら "default" を返す。
+ */
+export function pickRandomLobbyBgmTrackId(
+  rng: () => number = Math.random,
+  ownedIds: string[] = getOwnedLobbyBgmTrackIds(),
+): string {
+  if (ownedIds.length === 0) return "default";
+  const idx = Math.min(ownedIds.length - 1, Math.floor(rng() * ownedIds.length));
+  return ownedIds[idx];
+}
+
 /** ロビーBGMトラックを所持から外す（取り消し・返品用）。Default は外せない。
  * 装備中だった場合は Default に戻す。存在しない id・未所持は false。 */
 export function removeLobbyBgmTrack(id: string): boolean {
@@ -963,6 +1173,116 @@ let bgmTimer: ReturnType<typeof setInterval> | null = null;
 let bgmNextBarAt = 0;
 let bgmBar = 0;
 
+// ---- Moments の曲選択（17巡 N-4・本家 v34.00） ----
+// ロッカーの Game Moments で「バスから降りるときのイントロ音楽」と
+// 「ビクトリーロイヤル時のセレブレーション音楽」を別々に選ぶ。
+// 未選択（保存なし＝null）のときは装備中のロビーBGMを使う（従来通り）。
+// 選べるのは所持中のトラックだけ（ロビーBGMと同じアンロック制）。
+// 保存先：localStorage `xcord:fortnite-moments-intro-track`／
+// `xcord:fortnite-moments-celebration-track`（トラック id 文字列）。
+const MOMENTS_INTRO_TRACK_KEY = "xcord:fortnite-moments-intro-track";
+const MOMENTS_CELEBRATION_TRACK_KEY = "xcord:fortnite-moments-celebration-track";
+
+/** Moments のスロット（"intro"＝バス降下時、"celebration"＝ビクトリーロイヤル時）。 */
+export type MomentsSlot = "intro" | "celebration";
+
+function momentsTrackKey(slot: MomentsSlot): string {
+  return slot === "intro" ? MOMENTS_INTRO_TRACK_KEY : MOMENTS_CELEBRATION_TRACK_KEY;
+}
+
+/**
+ * Moments で選ばれたトラック id。未選択（ロビーBGM追従）・無効な id・
+ * 未所持の曲のときは null を返す。
+ */
+export function getMomentsTrackId(slot: MomentsSlot): string | null {
+  try {
+    if (typeof window === "undefined") return null;
+    const raw = window.localStorage.getItem(momentsTrackKey(slot));
+    if (!raw) return null;
+    if (!LOBBY_BGM_TRACKS.some((t) => t.id === raw)) return null;
+    if (!isLobbyBgmTrackOwned(raw)) return null;
+    return raw;
+  } catch {
+    return null;
+  }
+}
+
+/** Moments のイントロ音楽に選ばれたトラック id（未選択なら null）。 */
+export function getMomentsIntroTrackId(): string | null {
+  return getMomentsTrackId("intro");
+}
+
+/** Moments のセレブレーション音楽に選ばれたトラック id（未選択なら null）。 */
+export function getMomentsCelebrationTrackId(): string | null {
+  return getMomentsTrackId("celebration");
+}
+
+/**
+ * Moments の曲を選ぶ。id が null のときは選択を消してロビーBGM追従に戻す。
+ * 存在しない曲・未所持の曲は選べず false を返す。
+ */
+export function setMomentsTrackId(slot: MomentsSlot, id: string | null): boolean {
+  if (id !== null) {
+    if (!LOBBY_BGM_TRACKS.some((t) => t.id === id)) return false;
+    if (!isLobbyBgmTrackOwned(id)) return false;
+  }
+  try {
+    if (typeof window !== "undefined") {
+      if (id === null) window.localStorage.removeItem(momentsTrackKey(slot));
+      else window.localStorage.setItem(momentsTrackKey(slot), id);
+    }
+  } catch {
+    // 保存できなくても選択自体は次回起動まで反映しない（次バーから読む）。
+  }
+  return true;
+}
+
+/** Moments のイントロ音楽を選ぶ（null＝ロビーBGM追従）。 */
+export function setMomentsIntroTrackId(id: string | null): boolean {
+  return setMomentsTrackId("intro", id);
+}
+
+/** Moments のセレブレーション音楽を選ぶ（null＝ロビーBGM追従）。 */
+export function setMomentsCelebrationTrackId(id: string | null): boolean {
+  return setMomentsTrackId("celebration", id);
+}
+
+/**
+ * Moments で実際に流すトラック。選ばれた所持中の曲があればそれを、
+ * 未選択・無効なときは装備中のロビーBGMを返す。
+ */
+export function resolveMomentsTrack(slot: MomentsSlot): LobbyBgmTrack {
+  const id = getMomentsTrackId(slot);
+  if (id) {
+    const track = LOBBY_BGM_TRACKS.find((t) => t.id === id);
+    if (track) return track;
+  }
+  return getLobbyBgmTrack();
+}
+
+/** Moments のイントロ音楽として流すトラック。 */
+export function getMomentsIntroTrack(): LobbyBgmTrack {
+  return resolveMomentsTrack("intro");
+}
+
+/** Moments のセレブレーション音楽として流すトラック。 */
+export function getMomentsCelebrationTrack(): LobbyBgmTrack {
+  return resolveMomentsTrack("celebration");
+}
+
+/**
+ * Moments で選ばれた曲を BGM スケジューラに一時的に使わせるための上書き。
+ * null＝装備中のロビーBGM。stopLobbyBgm() で消える（ロビーに戻る・
+ * 次の試合開始時に、ロビーBGMへ戻る）。小節ごとに読むため、再生中の
+ * 切り替えも次の小節から反映される。
+ */
+let bgmTrackOverride: LobbyBgmTrack | null = null;
+
+/** 現在の BGM トラック上書き（Moments 用。プローブ・デバッグ用）。 */
+export function getBgmTrackOverride(): LobbyBgmTrack | null {
+  return bgmTrackOverride;
+}
+
 /** ロビー BGM のオン／オフ設定（localStorage。未設定時はオン＝本家と同じ）。 */
 export function getLobbyBgmEnabled(): boolean {
   try {
@@ -993,7 +1313,8 @@ function scheduleBgmBar(barIndex: number, barStart: number): void {
   if (!ctx) return;
   const when = Math.max(0, barStart - ctx.currentTime);
   // トラックは小節ごとに読み直す（ロッカーでの変更を再生中に反映する）。
-  const track = getLobbyBgmTrack();
+  // Moments の上書き（勝利・バス降下時）があるときはそちらを優先する。
+  const track = bgmTrackOverride ?? getLobbyBgmTrack();
   const chords = track.chords;
   const melody = track.melody;
   const chord = chords[barIndex % chords.length];
@@ -1057,23 +1378,30 @@ export function startLobbyBgm(): boolean {
 
 /** ロビー BGM を停止する（試合開始時・ロビー離脱時に呼ぶ）。
  * Moments のイントロ再生中なら、その自動停止タイマーも消す
- * （ロビーに戻った直後にイントロのタイマーが BGM を止めないように）。 */
+ * （ロビーに戻った直後にイントロのタイマーが BGM を止めないように）。
+ * Moments のトラック上書きも消して、次に流れる BGM を装備中の
+ * ロビーBGMに戻す。 */
 export function stopLobbyBgm(): void {
   stopMomentIntroTimerOnly();
+  bgmTrackOverride = null;
   if (bgmTimer !== null) {
     clearInterval(bgmTimer);
     bgmTimer = null;
   }
 }
 
-// ---- Moments（2330 #14） ----
+// ---- Moments（2330 #14・17巡 N-4） ----
 // 本家 v34.00 以降、ジャムトラックは Moments として「バスから降りるときの
 // イントロ音楽」と「ビクトリーロイヤル時のセレブレーション音楽」にも装備
 // できる。xcord には実曲（ジャムトラック）が無いため、装備中のロビーBGM
 // （自作シンセループ）をそのまま Moments の音楽として使う。
+// ロッカーの Moments 欄でイントロ／セレブレーションを別々に選べる
+// （getMomentsTrackId／setMomentsTrackId。未選択ならロビーBGM追従）。
+// 選んだ曲は BGM スケジューラへの一時的な上書き（bgmTrackOverride）で
+// 流し、stopLobbyBgm() でロビーBGMへ戻る。
 // ・セレブレーション：勝利ファンファーレ（victory・約4.7秒）のあと、
-//   装備中のロビーBGMを流す（勝利画面にいる間は流れ続ける）。
-// ・イントロ：バスから降りた瞬間に装備中のロビーBGMを1ループ（16秒）だけ
+//   選ばれたセレブレーション音楽を流す（勝利画面にいる間は流れ続ける）。
+// ・イントロ：バスから降りた瞬間に選ばれたイントロ音楽を1ループ（16秒）だけ
 //   流し、自動で止める（試合中に BGM が流れ続けない＝本家BRと同じ）。
 
 /** Moments イントロの長さ（秒。ロビーBGM 1ループ＝4小節×4秒）。 */
@@ -1098,25 +1426,104 @@ export function isMomentIntroPlaying(): boolean {
 
 /**
  * ビクトリーロイヤルのセレブレーション音楽を開始する。
- * 勝利ファンファーレ（約4.7秒）を鳴らし、装備中のロビーBGMを
- * セレブレーション音楽として流す（勝利画面にいる間は流れ続ける。
- * ロビーに戻る・次の試合開始時に止まる）。
+ * 勝利ファンファーレ（約4.7秒）を鳴らし、Moments で選ばれた
+ * セレブレーション音楽（未選択なら装備中のロビーBGM）を流す
+ * （勝利画面にいる間は流れ続ける。ロビーに戻る・次の試合開始時に止まる）。
  */
 export function startVictoryCelebration(): void {
   playSound("victory");
   stopMomentIntroTimerOnly();
+  bgmTrackOverride = getMomentsCelebrationTrack();
   startLobbyBgm();
+}
+
+// ---- ミュージカルコントレイル（B-10・2026-11-27 1502 Team B） ----
+// 本家 Moments（Chapter 6 Season 2〜）「Musical Contrails will override
+// Intro Music when the player is dropping from the Battle Bus」。
+// コントレイル定義（fortniteCosmetics.ts の ContrailDef）への musicTrackId
+// 追加は Team A の所有ファイルのため次ラウンド送り。ここではコントレイルID→
+// 音楽トラックID の登録先（レジストリ）と、バス降下時の解決（resolve／
+// startBusDropIntro の上書き判定）という「上書きの仕組みまで」を作る。
+// 登録先は空のままにする：ライセンス曲の音源はリポジトリに存在せず、実在の
+// 曲の音をシンセで捏造してはいけない。音源（ジャムトラック／実曲）が用意
+// できたら registerMusicalContrailTrack で登録し、playMusicalContrailTrack
+// を実音源の再生に差し替えること。現状は playMusicalContrailTrack が常に
+// false を返し、startBusDropIntro は既定のロビーBGMイントロにフォールバックする。
+
+/** ミュージカルコントレイルの登録先（コントレイルID → 音楽トラックID）。空から始める。 */
+const musicalContrailTracks = new Map<string, string>();
+
+/** ミュージカルコントレイルのトラックを登録する（実音源が用意できてから呼ぶこと）。 */
+export function registerMusicalContrailTrack(contrailId: string, trackId: string): void {
+  if (typeof contrailId !== "string" || contrailId === "") return;
+  if (typeof trackId !== "string" || trackId === "") return;
+  musicalContrailTracks.set(contrailId, trackId);
+}
+
+/** コントレイルIDに登録された音楽トラックID（未登録なら null）。 */
+export function getMusicalContrailTrack(contrailId: string): string | null {
+  return musicalContrailTracks.get(contrailId) ?? null;
+}
+
+/**
+ * バス降下時のイントロ音楽を解決する（純粋関数・テスト可能）。
+ * ミュージカルコントレイル装備時（登録あり）はそのトラックで上書きし、
+ * それ以外は従来のロビーBGMイントロになる。
+ */
+export function resolveBusDropIntroMusic(
+  contrailId?: string | null,
+): { kind: "lobby-bgm" } | { kind: "musical-contrail"; trackId: string } {
+  const trackId =
+    typeof contrailId === "string" ? getMusicalContrailTrack(contrailId) : null;
+  if (trackId) return { kind: "musical-contrail", trackId };
+  return { kind: "lobby-bgm" };
+}
+
+/**
+ * ミュージカルコントレイルのトラックを再生する。実音源が無いため現状は
+ * 常に false（再生しなかった）を返す。実在の曲の音を捏造しないための
+ * 明示的な未実装：音源が用意できたらここを実再生に差し替えること。
+ */
+export function playMusicalContrailTrack(_trackId: string): boolean {
+  void _trackId;
+  return false;
 }
 
 /**
  * バス降下時のイントロ音楽を開始する。装備中のロビーBGMを1ループ
  * （16秒）だけ流し、自動で止める。すでに再生中なら何もしない。
  * ロビーBGM がオフの設定でも鳴らさない（設定を尊重する）。
+ * contrailId（任意）：装備中のコントレイルID。ミュージカルコントレイルが
+ * 登録されていればそのトラックで上書きする（B-10）。実音源が無い現状は
+ * 再生に失敗するため、既定のロビーBGMイントロにフォールバックする。
  */
-export function startBusDropIntro(): void {
+export function startBusDropIntro(contrailId?: string | null): void {
   if (momentIntroActive) return;
   if (!getLobbyBgmEnabled()) return;
-  if (!startLobbyBgm()) return;
+  const resolved = resolveBusDropIntroMusic(contrailId);
+  if (resolved.kind === "musical-contrail") {
+    // 実音源が用意できたらここで playMusicalContrailTrack が true を返し、
+    // イントロとしてそのトラックが流れる。現状は false のためフォールバックする。
+    if (playMusicalContrailTrack(resolved.trackId)) {
+      momentIntroActive = true;
+      momentIntroTimer = setTimeout(() => {
+        momentIntroActive = false;
+        momentIntroTimer = null;
+        stopLobbyBgm();
+      }, MOMENT_INTRO_SECONDS * 1000);
+      return;
+    }
+  }
+  // Moments のイントロ曲を上書きしてから BGM を開始する（未選択なら装備中の
+  // ロビーBGM）。startLobbyBgm 内で1小節目が即スケジュールされるため、
+  // 上書きは開始より先に行う。ミュージカルコントレイルが再生された場合は
+  // この分岐に来ない。
+  bgmTrackOverride = getMomentsIntroTrack();
+  if (!startLobbyBgm()) {
+    // 開始に失敗したら上書きを残さない（次に流れる BGM がイントロ曲にならないように）。
+    bgmTrackOverride = null;
+    return;
+  }
   momentIntroActive = true;
   momentIntroTimer = setTimeout(() => {
     momentIntroActive = false;
@@ -1543,6 +1950,8 @@ interface WindLoop {
   src: AudioBufferSourceNode;
   gain: GainNode;
   level: number;
+  /** 再生速度（B-13・ドップラー用。1 = 等速）。 */
+  rate: number;
 }
 
 let gliderWind: WindLoop | null = null;
@@ -1567,7 +1976,7 @@ function startWindLoop(
   filter.connect(gain);
   gain.connect(sfxBus);
   src.start();
-  return { src, gain, level: 0 };
+  return { src, gain, level: 0, rate: 1 };
 }
 
 function setWindLevel(loop: WindLoop | null, level: number): void {
@@ -1575,6 +1984,18 @@ function setWindLevel(loop: WindLoop | null, level: number): void {
   const clamped = Math.max(0, Math.min(1, level));
   loop.level = clamped;
   loop.gain.gain.setTargetAtTime(clamped * 0.35, ctx.currentTime, 0.1);
+}
+
+/** 風ループの再生速度を設定する（B-13・ドップラー用。0.80〜1.25 にクランプ）。 */
+function setWindRate(loop: WindLoop | null, rate: number): void {
+  if (!loop || !ctx) return;
+  const clamped = Math.max(0.8, Math.min(1.25, Number.isFinite(rate) ? rate : 1));
+  loop.rate = clamped;
+  try {
+    loop.src.playbackRate.setTargetAtTime(clamped, ctx.currentTime, 0.05);
+  } catch {
+    // 古い実装では playbackRate が無い場合があるため無視する。
+  }
 }
 
 function stopWindLoop(loop: WindLoop | null): WindLoop | null {
@@ -1587,6 +2008,19 @@ function stopWindLoop(loop: WindLoop | null): WindLoop | null {
   return null;
 }
 
+/**
+ * ドップラー率（B-13・2026-11-27 1502 Team B。公式v6.0「Added a doppler
+ * pitch effect to the gliding audio」）。純粋関数・テスト可能。
+ * relativeSpeed = 音源が聞き手に近づく速度（m/s。正＝接近）。接近するほど
+ * 高く（最大 1.25）、遠ざかるほど低く（最小 0.80）なる。1m/s あたり 0.01。
+ * 敵グライダーの接近速度はコンポーネント側で計算して渡す（次ラウンド送り。
+ * FortniteGame.tsx:4948-4955 のグライダー風ブロック）。
+ */
+export function dopplerRate(relativeSpeed: number): number {
+  if (!Number.isFinite(relativeSpeed)) return 1;
+  return Math.max(0.8, Math.min(1.25, 1 + relativeSpeed * 0.01));
+}
+
 /** グライダーの風切り音ループを開始する（既に開始済みなら何もしない）。 */
 export function startGliderWind(): void {
   if (gliderWind) return;
@@ -1594,10 +2028,20 @@ export function startGliderWind(): void {
   gliderWind = startWindLoop("bandpass", 900);
 }
 
-/** グライダーの風切り音の大きさ（0..1。降下速度に連動させる）。 */
-export function setGliderWindLevel(level: number): void {
+/**
+ * グライダーの風切り音の大きさ（0..1。降下速度に連動させる）。
+ * doppler（任意）＝ dopplerRate() で計算したドップラー率。渡すと風ループの
+ * 再生速度に反映する。渡さなければ前回の率を維持する。
+ */
+export function setGliderWindLevel(level: number, doppler?: number): void {
   if (!gliderWind) return;
   setWindLevel(gliderWind, level);
+  if (doppler !== undefined) setWindRate(gliderWind, doppler);
+}
+
+/** グライダー風ループの現在のドップラー率（プローブ・デバッグ用。未開始なら 1）。 */
+export function getGliderWindDoppler(): number {
+  return gliderWind?.rate ?? 1;
 }
 
 export function isGliderWindPlaying(): boolean {
@@ -1624,6 +2068,123 @@ export function isStormWindPlaying(): boolean {
 /** ストーム内の風音ループを停止する。 */
 export function stopStormWind(): void {
   stormWind = stopWindLoop(stormWind);
+}
+
+// ---- バイオーム／環境アンビエント（B-11・2026-11-27 1502 Team B） ----
+// 公式v10.00「Ambient sound no longer cuts out when players walk between
+// biomes」— バイオームごとにアンビエント音がある。公式v8.10「Removed outdoor
+// ambient sounds when gliding」— グライダー中は屋外アンビエント音を除去。
+// バイオーム判定は fortniteWorld.ts:45-50／fortniteTerrain.ts:86-91 と同じ
+// 数値・同じ順番のローカル実装（biomeAt。あちらと同じく並行作業のため
+// import ではなくローカルに置く流儀）。ループ自体は既存の startWindLoop 系を
+// 再利用し、バイオームごとにフィルタと音量を変える。1ループだけを使い回し、
+// バイオームが変わったときだけ作り直す（切れ目は v10.00 の趣旨に反するが、
+// クロスフェードは学校のゴミPCへの負荷と相談して次ラウンド以降）。
+// 駆動（プレイヤー位置からの biomeAt 呼び出し＋グライダー中の除去）は
+// コンポーネント側のため次ラウンド送り（FortniteGame.tsx:4948-4955 の
+// グライダー風ブロック付近で、1秒に1回程度の間引きで呼ぶ想定）。
+
+/** バイオーム → アンビエントのフィルタと音量（純粋関数・テスト可能）。 */
+export function biomeAmbientParams(biome: BiomeKind): {
+  filterType: BiquadFilterType;
+  filterFreq: number;
+  level: number;
+} {
+  switch (biome) {
+    case "snow":
+      // 雪原：こもった低い風（高域を落とす）。
+      return { filterType: "lowpass", filterFreq: 400, level: 0.45 };
+    case "cherry":
+      // 桜：軽い高めの風（花びらの気配）。
+      return { filterType: "bandpass", filterFreq: 900, level: 0.5 };
+    case "desert":
+      // 砂漠：乾いた低い風（やや強め）。
+      return { filterType: "lowpass", filterFreq: 250, level: 0.55 };
+    case "grass":
+    default:
+      // 草原：標準の風。
+      return { filterType: "bandpass", filterFreq: 700, level: 0.5 };
+  }
+}
+
+/**
+ * バイオーム判定（fortniteWorld.ts／fortniteTerrain.ts の getBiome と同じ
+ * 数値・同じ順番。z < -500 → snow、x > 500 → cherry、z > 550 → desert、
+ * それ以外 → grass。重なる場所は先のルールが勝つ）。
+ */
+export function biomeAt(x: number, z: number): BiomeKind {
+  if (z < -500) return "snow";
+  if (x > 500) return "cherry";
+  if (z > 550) return "desert";
+  return "grass";
+}
+
+/**
+ * 湖・水辺の近さ判定（純粋関数・テスト可能）。lakes は World.lakes と同じ
+ * 形（{x, z, rx, rz} の楕円）。楕円の内側＋10m の余白なら true。
+ * 海岸（heightAt < 1.5 の砂浜）は地形高さが要るため、コンポーネント側で
+ * heightAt と組み合わせて nearWater を決めること。
+ */
+export function nearWaterAt(
+  x: number,
+  z: number,
+  lakes: ReadonlyArray<{ x: number; z: number; rx: number; rz: number }>,
+): boolean {
+  const margin = 10;
+  for (const lake of lakes) {
+    const dx = (x - lake.x) / (lake.rx + margin);
+    const dz = (z - lake.z) / (lake.rz + margin);
+    if (dx * dx + dz * dz <= 1) return true;
+  }
+  return false;
+}
+
+let biomeWind: WindLoop | null = null;
+let biomeWindBiome: BiomeKind | null = null;
+let biomeWindNearWater = false;
+
+/**
+ * バイオーム別アンビエントループを設定する。gliding が true なら
+ * ループを止める（v8.10：グライダー中は屋外アンビエント音を除去）。
+ * nearWater が true なら水辺の柔らかい音（lowpass 500・0.4）に寄せる。
+ * 同じバイオーム・同じ nearWater なら何もしない（再生成しない）。
+ */
+export function setBiomeAmbient(
+  biome: BiomeKind,
+  opts?: { gliding?: boolean; nearWater?: boolean },
+): void {
+  const gliding = opts?.gliding === true;
+  const nearWater = opts?.nearWater === true;
+  if (gliding) {
+    stopBiomeAmbient();
+    return;
+  }
+  if (biomeWind && biomeWindBiome === biome && biomeWindNearWater === nearWater) {
+    return;
+  }
+  stopBiomeAmbient();
+  initAudio();
+  const params = nearWater
+    ? { filterType: "lowpass" as BiquadFilterType, filterFreq: 500, level: 0.4 }
+    : biomeAmbientParams(biome);
+  biomeWind = startWindLoop(params.filterType, params.filterFreq);
+  if (biomeWind) {
+    setWindLevel(biomeWind, params.level);
+    biomeWindBiome = biome;
+    biomeWindNearWater = nearWater;
+  }
+}
+
+/** 現在のアンビエントのバイオーム（ループが無ければ null）。 */
+export function getBiomeAmbient(): BiomeKind | null {
+  return biomeWind ? biomeWindBiome : null;
+}
+
+/** バイオーム別アンビエントループを停止する。 */
+export function stopBiomeAmbient(): void {
+  biomeWind = stopWindLoop(biomeWind);
+  biomeWindBiome = null;
+  biomeWindNearWater = false;
 }
 
 // ---- バトルバスのエンジン音ループ（2330 #18） ----
@@ -1902,14 +2463,22 @@ export function stopAllAudioLoops(): void {
 /** playSound の実行中に tone/noise が使う出力先（パンのため毎回作る）。 */
 let activeOut: AudioNode | null = null;
 
+/** playSound の実行中に tone/noise が使うピッチ倍率（B-6・足音の上下階。既定 1）。 */
+let activePitch = 1;
+
 /**
  * 効果音を鳴らす。opts.volume（0..1・既定1）と opts.pan（-1..1・既定0）を
  * 指定できる（3Dオーディオ：距離減衰・ステレオパン用）。
+ * opts.pitch（任意・B-6）は足音の上下階ピッチ（spatialParams の pitch）。
+ * opts.dry（任意・24巡 N-6）は true ならリバーブ送りへ繋がない
+ * （自分の銃声をドライな2Dステレオにするため。UI 側が shot-* で
+ * isSelf のときに渡す）。
  * 内部で音量ゲイン＋StereoPanner を1回だけ作り、tone/noise はそこへ繋ぐ。
+ * B-8：3D武器音（shot-*）は共有コンボルバーへも送る（ウェット／ドライ混合）。
  */
 export function playSound(
   name: SoundName,
-  opts?: { volume?: number; pan?: number },
+  opts?: { volume?: number; pan?: number; pitch?: number; dry?: boolean },
 ): void {
   if (!ctx || !master || muted) return;
   const vol = opts?.volume === undefined ? 1 : Math.max(0, Math.min(1, opts.volume));
@@ -1930,7 +2499,27 @@ export function playSound(
       out = panner;
     }
     out.connect(sfxBus ?? master);
+    // B-8：武器音はリバーブ送りにも繋ぐ（ドライは上の sfxBus 経由のまま）。
+    // N-6・2026-11-28 24巡：自分の発射音はドライにするため、opts.dry が
+    // true の shot-* は送らない（本家 Season 8 AMA「自分の武器音は 2D
+    // ステレオ、他人の武器音はモノラル＋リバーブ」）。Low 音質では送らない。
+    if (
+      name.startsWith("shot-") &&
+      !opts?.dry &&
+      isReverbEnabled() &&
+      ensureReverbNodes() &&
+      reverbSend
+    ) {
+      try {
+        g.connect(reverbSend);
+      } catch {
+        // 送りの接続失敗は無音化せず、ドライだけで続行する。
+      }
+    }
     activeOut = out;
+    activePitch = opts?.pitch !== undefined && Number.isFinite(opts.pitch)
+      ? Math.max(0.5, Math.min(2, opts.pitch))
+      : 1;
     switch (name) {
       case "shot-ar":
         // 短いノイズバースト＋矩形波 180Hz のアタック（0.08秒）
@@ -2011,10 +2600,28 @@ export function playSound(
         tone(1800, 0.2, "sine", 0.15);
         tone(2400, 0.12, "sine", 0.08);
         break;
+      case "harvest-weak":
+        // 弱点ヒット専用音（24巡 N-11・v8.00「弱点ヒット音を改善」）。
+        // 通常の harvest（1200Hz のチーン）より高く明るい3音で、
+        // 弱点に当たった手応えが即分かるようにする。
+        tone(1800, 0.25, "triangle", 0.4);
+        tone(2400, 0.2, "sine", 0.2);
+        tone(3200, 0.15, "sine", 0.12);
+        break;
       case "pickup":
         // 上昇する 2音（440→660Hz）
         tone(440, 0.09, "sine", 0.35);
         tone(660, 0.14, "sine", 0.35, 0.08);
+        break;
+      case "crown-pickup":
+        // クラウン拾得専用音（17巡 N-2）。汎用 pickup（440→660の2音）より
+        // 明るく華やかな3音のチャイム（C6–E6–G6）＋きらめきで、王冠を
+        // 拾ったことが即分かるようにする。拾ったのが自分でなくても鳴る
+        // （stepVictoryCrowns が拾った者全員で排出する）。
+        tone(1047, 0.12, "triangle", 0.35);
+        tone(1319, 0.12, "triangle", 0.35, 0.07);
+        tone(1568, 0.3, "triangle", 0.35, 0.14);
+        tone(2093, 0.2, "sine", 0.1, 0.14);
         break;
       case "chest":
         // キラキラした上昇アルペジオ（3音）
@@ -2338,10 +2945,21 @@ export function playSound(
         tone(660, 0.12, "triangle", 0.3, 0.08);
         tone(990, 0.2, "triangle", 0.3, 0.18);
         break;
+      case "container-open":
+        // コンテナ（弾薬箱・金庫など）の開封音（24巡 N-12）。
+        // 木のガチャッ＋短い2音で、宝箱の3音アルペジオ（chest）や
+        // 補給物資（supply-drop-open）とは聞き分ける。
+        noise(0.1, 0.4, "bandpass", 700, 0, 1.5);
+        tone(520, 0.1, "triangle", 0.3, 0.06);
+        tone(780, 0.18, "triangle", 0.3, 0.14);
+        break;
       case "vehicle-engine":
         // 車のエンジン音（B-2）：1回分・0.35秒の低いエンジンの唸り。
-        // 速度連動で 0.45秒（低速）〜0.2秒（最高速）ごとに排出され、
+        // 速度連動で 0.30秒（低速）〜0.2秒（最高速）ごとに排出され、
         // 音量も 0.25〜1.0 で変わる（storm-tick と同じ定期排出方式）。
+        // B-9（2026-11-27 1502 Team B）：低速 0.45秒だった排出間隔を
+        // 0.30秒に詰め、音長（0.35秒）以下にして途切れを無くした。
+        // 停車時はアイドリング音として 0.35秒間隔で同じ音を出す。
         tone(65, 0.35, "sawtooth", 0.22, 0, 78);
         tone(130, 0.35, "sawtooth", 0.1, 0, 150);
         noise(0.35, 0.05, "lowpass", 300);
@@ -2388,6 +3006,67 @@ export function playSound(
         noise(0.8, 0.25, "bandpass", 1000, 0.3, 1.2);
         tone(200, 0.8, "sine", 0.15, 0.3, 800);
         break;
+      case "edit-confirm":
+        // エディット確定音（B-1・2026-11-27 1502 Team B。公式v9.10）。
+        // 壁を編集して確定したときのカチッ＋短いチャイム（約0.15秒）。
+        // 建築音（build・木材のトントン）とは聞き分ける。
+        clickAt(1800, 0.3);
+        tone(1320, 0.12, "triangle", 0.25, 0.03);
+        break;
+      case "llama-break":
+        // ラマ破壊音（B-4・2026-11-27 1502 Team B）。資源が爆発する大きな音
+        // （約0.9秒）。小さな拾得音（pickup）の流用をやめ、遠くまで届く
+        // ドン＋バラバラと散る音にする。
+        noise(0.8, 0.7, "lowpass", 500);
+        tone(55, 0.6, "sine", 0.6, 0, 32);
+        noise(0.5, 0.4, "bandpass", 1200, 0.05, 1.5);
+        tone(880, 0.15, "triangle", 0.25, 0.1, 1320);
+        tone(1175, 0.2, "triangle", 0.22, 0.22);
+        break;
+      case "llama-baa":
+        // ラマの鳴き声（B-4・2026-11-27 1502 Team B）。特徴的な甲高い
+        // メェー（baa）。ビブラート付きの2段の鳴き声（約0.7秒）。
+        tone(700, 0.3, "sawtooth", 0.16, 0, 950);
+        tone(1050, 0.3, "sawtooth", 0.08, 0, 1400);
+        tone(750, 0.35, "sawtooth", 0.14, 0.35, 1000);
+        tone(1125, 0.35, "sawtooth", 0.07, 0.35, 1500);
+        break;
+      case "storm-sickness-warning":
+        // ストームシックネス警告音（B-5・2026-11-27 1502 Team B）。
+        // 累計ストームダメージ500到達の視覚＋音の警告。1秒ごとの
+        // storm-tick とは別に、3回鳴らす警告音（約1.2秒）。
+        tone(880, 0.2, "square", 0.25);
+        tone(880, 0.2, "square", 0.25, 0.3);
+        tone(1175, 0.35, "square", 0.25, 0.6);
+        break;
+      case "ads-in":
+        // ADS開始音（B-7・2026-11-27 1502 Team B。Season 8 Epic AMA）。
+        // 照準を覗くときのカチッという短い音（約0.08秒）。
+        clickAt(1200, 0.3);
+        break;
+      case "ads-out":
+        // ADS終了音（B-7）。照準を外すときのカチッという短い音。
+        clickAt(900, 0.25);
+        break;
+      case "crouch-in":
+        // しゃがみ開始音（B-7）。しゃがむときの布擦れ＋低いトン（約0.15秒）。
+        noise(0.15, 0.15, "lowpass", 600);
+        tone(180, 0.12, "sine", 0.18, 0, 120);
+        break;
+      case "crouch-out":
+        // しゃがみ終了音（B-7）。立ち上がるときの布擦れ＋軽いトン（約0.15秒）。
+        noise(0.15, 0.15, "lowpass", 700);
+        tone(220, 0.12, "sine", 0.16, 0, 280);
+        break;
+      case "headshot-shield-break":
+        // ヘッドショット＋シールドブレイク同時専用音（B-12・公式v9.10）。
+        // 単独の headshot（高いチーン）と shield-break（ガシャッ）を
+        // 重ねるのではなく、1音にまとめた専用音（約0.35秒）。
+        tone(1568, 0.12, "triangle", 0.35);
+        tone(2093, 0.2, "triangle", 0.3, 0.08);
+        noise(0.25, 0.35, "bandpass", 2000, 0.02, 2);
+        tone(1047, 0.15, "triangle", 0.25, 0.05);
+        break;
       default: {
         // SoundName に音を追加したらここがコンパイルエラーになる（網羅性チェック）。
         const _exhaustiveCheck: never = name;
@@ -2399,5 +3078,6 @@ export function playSound(
     // 再生中のエラーはゲームを止めない（無音で無視）。
   } finally {
     activeOut = null;
+    activePitch = 1;
   }
 }

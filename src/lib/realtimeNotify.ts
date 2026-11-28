@@ -143,17 +143,19 @@ export async function pushPostToUsers(post: any, userIds: string[]): Promise<voi
  * 非公開引用を除去したものになる。
  */
 /**
- * いいね/リポスト件数のライブ更新 (2026-11-20 11:41 #10)。
+ * いいね/リポスト/引用件数のライブ更新 (2026-11-20 11:41 #10)。
  * reaction / repost ルートに重複実装されていたものをここへ集約
- * (2026-11-20 バックエンド小修正)。ペイロードは { postId, likes, reposts } で、
+ * (2026-11-20 バックエンド小修正)。ペイロードは { postId, likes, reposts, quotes? } で、
  * ホーム／詳細ページの PostCard が `post:counts` として購読する。
+ * quotes は渡されたときだけ含める (2026-11-28 0341 #13: 引用作成時に
+ * 引用元へ最新の件数を配信し、詳細ページの「件の引用」をライブ更新する)。
  * 配信先は timeline ルーム (pushPost と同じ)。
  */
-export function pushPostCounts(postId: string, likes: number, reposts: number) {
+export function pushPostCounts(postId: string, likes: number, reposts: number, quotes?: number) {
   try {
     const io = (global as any)._io;
     if (!io) return;
-    io.to("timeline").emit("post:counts", { postId, likes, reposts });
+    io.to("timeline").emit("post:counts", { postId, likes, reposts, ...(typeof quotes === "number" ? { quotes } : {}) });
   } catch (err) {
     console.error("[pushPostCounts] failed", err);
   }

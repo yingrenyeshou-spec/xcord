@@ -152,10 +152,23 @@ export default function GroupChatPage() {
   // さらに古い50件を olderMessages にためる。SWR の再検証は最新50件だけを
   // 返すため、olderMessages を分離しておかないと読み込んだ過去分が消える。
   const [olderMessages, setOlderMessages] = useState<any[]>([]);
+  // 2026-11-27 1341 #8: refreshOlderMessages から最新のコピーを読むための
+  // ref（useCallback の依存を groupId だけにするため）。下の effect で同期する。
+  const olderMessagesRef = useRef<any[]>([]);
+  const safeMessagesRef = useRef<any[]>([]);
+  const lastOlderRefreshRef = useRef(0);
+  useEffect(() => { olderMessagesRef.current = olderMessages; }, [olderMessages]);
+  useEffect(() => { safeMessagesRef.current = safeMessages; }, [safeMessages]);
   // 返信ジャンプ時の一時ハイライト対象 (DM 画面と同じ)。
   const [replyHighlightId, setReplyHighlightId] = useState<string | null>(null);
   const [hasMoreHistory, setHasMoreHistory] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
+  // 2026-11-27 2141 #2 [Low]: 返信ジャンプのギャップ埋め（DM版 2026-11-26 0541 #5 と同じ）。
+  // jumpToReply の around 窓と最新 50 件の間に未読込の区間ができたとき、その境界を記録する。
+  // 自動埋め（fillHistoryGap）が失敗・上限到達した場合は、境界の直上に手動ボタンが出る。
+  const [historyGap, setHistoryGap] = useState<{ boundaryId: string; boundaryCreatedAt: string } | null>(null);
+  const [fillingGap, setFillingGap] = useState(false);
+  const fillingGapRef = useRef(false);
   // グループ通話 (B-32)。callVideo: null = 通話に参加していない。
   const [callVideo, setCallVideo] = useState<boolean | null>(null);
   const [callParticipants, setCallParticipants] = useState<any[]>([]);
@@ -392,6 +405,10 @@ export default function GroupChatPage() {
     setOlderMessages([]);
     setHasMoreHistory(true);
     setLoadingMore(false);
+    // 2026-11-27 2141 #2: ギャップ埋めの状態も前のグループのものは捨てる。
+    setHistoryGap(null);
+    setFillingGap(false);
+    fillingGapRef.current = false;
     setImages([]);
     setTypingUsers([]);
     setCallParticipants([]);
@@ -440,6 +457,66 @@ export default function GroupChatPage() {
     }
   };
 
+  // 2026-11-27 2141 #2 [Low]: 返信ジャンプのギャップ埋め。jumpToReply の
+  // around 窓（前後 25 件）と最新 50 件の間に未読込の区間ができると、
+  // loadMoreHistory は merged[0] より前しか読まないため、その区間は二度と
+  // 表示されなかった。最新 50 件の最古（boundary）を起点に before ページン
+  // グで新しい方から埋め、既知のメッセージ（around 窓）に当たるか履歴が尽
+  // きたら完了とする。失敗・20 ページ上限到達時は historyGap を残し、手動
+  // ボタンで再試行できる。ギャップが閉じたら true、残ったら false を返す。
+  // DM版 2026-11-26 0541 #5 と同じ方式で、取得先だけグループの
+  // /api/groups/${groupId}/messages に変えている。
+  const fillHistoryGap = async (boundary: { id: string; createdAt: string }, knownIds: Set<string>): Promise<boolean> => {
+    if (fillingGapRef.current) return false;
+    fillingGapRef.current = true;
+    setFillingGap(true);
+    try {
+      let cursor = boundary;
+      for (let page = 0; page < 20; page++) {
+        let batch: any;
+        try {
+          batch = await fetcher(`/api/groups/${groupId}/messages?before=${encodeURIComponent(cursor.createdAt)}&beforeId=${encodeURIComponent(cursor.id)}`);
+        } catch {
+          window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "間のメッセージの読み込みに失敗しました", kind: "discord" } }));
+          return false;
+        }
+        if (!Array.isArray(batch) || batch.length === 0) {
+          setHasMoreHistory(false);
+          setHistoryGap(null);
+          return true;
+        }
+        const fresh = batch.filter((m: any) => !knownIds.has(m.id));
+        const hitKnown = batch.some((m: any) => knownIds.has(m.id));
+        if (fresh.length > 0) {
+          setOlderMessages((prev: any[]) => {
+            const seen = new Set<string>();
+            const all = [...prev, ...fresh].filter((m: any) => (seen.has(m.id) ? false : (seen.add(m.id), true)));
+            all.sort((a: any, b: any) => {
+              const d = new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
+              return d !== 0 ? d : (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+            });
+            return all;
+          });
+          fresh.forEach((m: any) => knownIds.add(m.id));
+        }
+        // 既知のメッセージに当たった＝around 窓に到達したのでギャップは閉じた。
+        // 50 件未満＝それより古い履歴は無いので同じく閉じた。
+        if (hitKnown || batch.length < 50) {
+          if (batch.length < 50) setHasMoreHistory(false);
+          setHistoryGap(null);
+          return true;
+        }
+        // batch は時系列昇順（API が反転して返す）なので先頭が最古。
+        cursor = { id: batch[0].id, createdAt: batch[0].createdAt };
+      }
+      // 20 ページ（1000 件）でも埋まらない巨大なギャップは手動再試行に残す。
+      return false;
+    } finally {
+      fillingGapRef.current = false;
+      setFillingGap(false);
+    }
+  };
+
   // 読み込んだ過去分 + 最新 50 件を id 重複なしでつなげる。
   // 2026-11-22 05:41 #1: 取得後に期限を迎えたものも描画から外す。
   const displayMessages = useMemo(() => {
@@ -451,6 +528,66 @@ export default function GroupChatPage() {
     }
     return out;
   }, [olderMessages, safeMessages, isExpired]);
+
+  // 2026-11-27 1341 #8 [Low]: 読み込み済みの古い履歴の再検証。SWR の 30 秒
+  // リフレッシュは最新 50 件だけを再取得し、olderMessages はソケット断中の
+  // 編集・削除・リアクションを拾わない。ソケット再接続／ウィンドウフォーカス
+  // 時に、読み込み済みの古い範囲も before ページングで再取得し、範囲内のコ
+  // ピーを最新版で置き換える（範囲内でサーバーに無くなったもの＝削除・期限
+  // 切れは落とす。範囲外＝再取得の下限より古いものは未検証のため残す）。
+  // 30 秒のスロットル付き。失敗時は無言で次回に譲る（バックグラウンドの再
+  // 検証のためトーストは出さない）。DM版 2026-11-26 0541 #8 と同じ方式で、
+  // 取得先だけグループの /api/groups/${groupId}/messages に変えている。
+  const refreshOlderMessages = useCallback(async () => {
+    const older = olderMessagesRef.current;
+    const latest = safeMessagesRef.current;
+    if (!groupId || older.length === 0 || latest.length === 0) return;
+    if (Date.now() - lastOlderRefreshRef.current < 30000) return;
+    lastOlderRefreshRef.current = Date.now();
+    const latestOldest = latest[0];
+    const knownIds = new Set<string>(older.map((m: any) => m.id));
+    const oldestLoadedId = older[0].id;
+    const cmpMsg = (a: any, b: any) => {
+      const d = new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
+      return d !== 0 ? d : (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+    };
+    let cursor = { id: latestOldest.id, createdAt: latestOldest.createdAt };
+    const fresh: any[] = [];
+    try {
+      for (let page = 0; page < 20; page++) {
+        const batch = await fetcher(`/api/groups/${groupId}/messages?before=${encodeURIComponent(cursor.createdAt)}&beforeId=${encodeURIComponent(cursor.id)}`);
+        if (!Array.isArray(batch) || batch.length === 0) break;
+        fresh.push(...batch);
+        if (batch.some((m: any) => m.id === oldestLoadedId) || batch.some((m: any) => knownIds.has(m.id))) break;
+        if (batch.length < 50) break;
+        cursor = { id: batch[0].id, createdAt: batch[0].createdAt };
+      }
+    } catch {
+      return;
+    }
+    if (fresh.length === 0) return;
+    const freshById = new Map<string, any>(fresh.map((m: any) => [m.id, m]));
+    // 再取得した範囲の最古（＝再検証の下限）。
+    const oldestFresh = fresh.reduce((a: any, b: any) => (cmpMsg(a, b) <= 0 ? a : b));
+    setOlderMessages((prev: any[]) => {
+      if (prev.length === 0) return prev;
+      const kept = prev
+        .filter((m: any) => {
+          if (freshById.has(m.id)) return true;
+          // 範囲内（再取得の下限より新しく、最新 50 件の最古より古い）のに再
+          // 取得に無い＝削除・期限切れになったものとして落とす。
+          return !(cmpMsg(m, oldestFresh) > 0 && cmpMsg(m, latestOldest) < 0);
+        })
+        .map((m: any) => freshById.get(m.id) ?? m);
+      // ギャップ等で olderMessages に無かった再取得分も足す（jumpToReply の埋めと同じ）。
+      const keptIds = new Set(kept.map((m: any) => m.id));
+      const extra = fresh.filter((m: any) => !keptIds.has(m.id));
+      if (extra.length === 0 && kept.length === prev.length && kept.every((m, i) => m === prev[i])) return prev;
+      const all = [...kept, ...extra];
+      all.sort(cmpMsg);
+      return all;
+    });
+  }, [groupId]);
 
   useEffect(() => {
     if (!groupId) return;
@@ -561,6 +698,11 @@ export default function GroupChatPage() {
         timers.delete(fromId);
       }, 4000));
     };
+    // 2026-11-27 1341 #8: ソケット再接続時に読み込み済みの古い履歴も再検証
+    // する。切断中に起きた古いメッセージの編集・削除・リアクションを拾う
+    // ため。最新 50 件は SWR の 30 秒リフレッシュが拾う。
+    const onReconnect = () => { void refreshOlderMessages(); };
+    s.on("connect", onReconnect);
     s.on("group:new", onNew);
     s.on("group:typing", onTyping);
     s.on("group:reaction", onReaction);
@@ -576,8 +718,22 @@ export default function GroupChatPage() {
       typingActiveRef.current = false;
       typingTimers.current.forEach((t) => clearTimeout(t));
       typingTimers.current.clear();
-      s.emit("leave:group", groupId); s.off("group:new", onNew); s.off("group:typing", onTyping); s.off("group:reaction", onReaction); s.off("group:edited", onEdited); s.off("group:deleted", onDeleted); s.off("group:member-removed", onMemberRemoved); s.off("group:call-state", onCallState); s.off("group:updated", onGroupUpdated); s.off("group:member-added", onMemberAdded); };
-  }, [groupId, mutate, mutateGroup, markRead, meId, router]);
+      s.emit("leave:group", groupId); s.off("connect", onReconnect); s.off("group:new", onNew); s.off("group:typing", onTyping); s.off("group:reaction", onReaction); s.off("group:edited", onEdited); s.off("group:deleted", onDeleted); s.off("group:member-removed", onMemberRemoved); s.off("group:call-state", onCallState); s.off("group:updated", onGroupUpdated); s.off("group:member-added", onMemberAdded); };
+  }, [groupId, mutate, mutateGroup, markRead, meId, router, refreshOlderMessages]);
+
+  // 2026-11-27 1341 #8: ウィンドウフォーカス／タブ復帰時にも古い履歴を再検
+  // 証する。ソケット再接続だけでは、接続が切れずにフォーカスだけ外れていた
+  // 場合の編集・削除を取りこぼすため。30 秒スロットルは関数内で行う。
+  useEffect(() => {
+    const onFocus = () => { void refreshOlderMessages(); };
+    const onVisible = () => { if (document.visibilityState === "visible") void refreshOlderMessages(); };
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [refreshOlderMessages]);
 
   // グループDMのリアクション（1:1 DM と同じトグルAPI）。
   const react = async (messageId: string, emoji: string) => {
@@ -590,9 +746,16 @@ export default function GroupChatPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ messageId, emoji }),
       });
-      if (res.ok) mutate();
-      else {
-        const data = await res.json().catch(() => ({}));
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        // 2026-11-27 2141 #1 [Low]: 最新 50 件と古い履歴の両方に同じリアク
+        // ション更新を適用する（onReaction と同じ形。applyGroupReaction は冪等
+        // なのでソケット経由の二重適用でも同じ結果になる。API の返りは
+        // { messageId, emoji, reacted, userId } で applyGroupReaction の
+        // 期待する形と一致する。DM版 2026-11-27 1341 #6 と同じ）。
+        mutate((prev: any[] = []) => applyGroupReaction(prev, data), { revalidate: false });
+        setOlderMessages((prev) => applyGroupReaction(prev, data));
+      } else {
         window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: (data as any)?.error || "リアクションに失敗しました。", kind: "discord" } }));
       }
     } finally {
@@ -619,8 +782,12 @@ export default function GroupChatPage() {
     if (sendingRef.current) return;
     sendingRef.current = true;
     const finalText = runChatCommand(text) ?? text;
-    const notifySendFailed = () => {
-      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "メッセージの送信に失敗しました", kind: "discord" } }));
+    // 2026-11-27 1341 #9 [Low]: 429 以外の失敗もサーバーの理由を出す。
+    // 従来は固定文だけで、タイムアウト中・ブロック直後の失敗で原因が分からな
+    // かった。429 分岐・saveEdit と同じく msg.error を渡す。msg.error が無
+    // ければ従来の固定文にフォールバックする (DM版 2026-11-26 0541 #7 と同じ)。
+    const notifySendFailed = (message?: string) => {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: message || "メッセージの送信に失敗しました", kind: "discord" } }));
     };
     try {
       const res = await fetch(`/api/groups/${groupId}/messages`, {
@@ -641,7 +808,8 @@ export default function GroupChatPage() {
         window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: msg.error || "メッセージの送信間隔が短すぎます", kind: "discord" } }));
       } else {
         // 429 以外の失敗も無言にしない (入力は残し、再送できるようにする)。
-        notifySendFailed();
+        // 2026-11-27 1341 #9: サーバーの理由 (msg.error) をトーストに出す。
+        notifySendFailed((msg as any)?.error);
       }
     } catch {
       notifySendFailed();
@@ -672,9 +840,19 @@ export default function GroupChatPage() {
       const res = await fetch(`/api/groups/${groupId}/messages/${editingId}`, {
         method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ content: editText }),
       });
-      if (res.ok) { setEditingId(null); mutate(); }
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        setEditingId(null);
+        mutate();
+        // 2026-11-27 2141 #1 [Low]: 古い履歴側も同じ編集で更新する。
+        // PATCH の返り（更新後の表示内容）で olderMessages 側も差し替える
+        // （onEdited と同じ形。ソケット断中でも画面に反映される。
+        // DM版 2026-11-27 1341 #6 と同じ）。
+        if ((data as any)?.id) {
+          setOlderMessages((prev) => prev.map((m) => (m.id === (data as any).id ? { ...m, ...(data as any) } : m)));
+        }
+      }
       else {
-        const data = await res.json().catch(() => ({}));
         notifyEditFailed((data as any)?.error);
       }
     } catch {
@@ -688,7 +866,13 @@ export default function GroupChatPage() {
     };
     try {
       const res = await fetch(`/api/groups/${groupId}/messages/${msgId}`, { method: "DELETE" });
-      if (res.ok) mutate((prev: any[] = []) => prev.filter((m) => m.id !== msgId), { revalidate: false });
+      if (res.ok) {
+        mutate((prev: any[] = []) => prev.filter((m) => m.id !== msgId), { revalidate: false });
+        // 2026-11-27 2141 #1 [Low]: 古い履歴側も同じ削除で更新する
+        // （onDeleted と同じ形。ソケット断中でも画面から消える。
+        // DM版 2026-11-27 1341 #6 と同じ）。
+        setOlderMessages((prev) => prev.filter((m) => m.id !== msgId));
+      }
       else notifyDeleteFailed();
     } catch {
       notifyDeleteFailed();
@@ -759,6 +943,20 @@ export default function GroupChatPage() {
         });
         return all;
       });
+      // 2026-11-27 2141 #2 [Low]: around 窓の最新が最新 50 件の最古より古ければ、
+      // その間が未読込のギャップになる。記録して新しい方から自動で埋める
+      // （埋まらなかった場合はギャップ境界に手動ボタンが出る。DM版 2026-11-26 0541 #5 と同じ）。
+      const aroundNewest = around[around.length - 1];
+      const latestOldest = safeMessages[0];
+      if (latestOldest && aroundNewest) {
+        const aroundTime = new Date(aroundNewest.createdAt).getTime();
+        const latestTime = new Date(latestOldest.createdAt).getTime();
+        if (aroundTime < latestTime || (aroundTime === latestTime && aroundNewest.id < latestOldest.id)) {
+          const knownIds = new Set<string>([...olderMessages.map((m: any) => m.id), ...around.map((m: any) => m.id)]);
+          setHistoryGap({ boundaryId: latestOldest.id, boundaryCreatedAt: latestOldest.createdAt });
+          void fillHistoryGap({ id: latestOldest.id, createdAt: latestOldest.createdAt }, knownIds);
+        }
+      }
       // 描画を待ってからスクロールする。
       requestAnimationFrame(() => requestAnimationFrame(() => { scrollToTarget(); }));
     } catch {
@@ -772,8 +970,8 @@ export default function GroupChatPage() {
 
   return (
     <div className="flex-1 flex overflow-hidden">
-      <div className="flex-1 flex flex-col overflow-hidden">
-        <header className="border-b border-app p-3 flex items-center gap-3">
+      <div className="flex-1 flex flex-col overflow-hidden relative">
+        <header className={`border-b border-app p-3 flex items-center gap-3 ${screenshotProtection && windowHidden ? "select-none" : ""}`} style={screenshotProtection && windowHidden ? { filter: "blur(10px)" } : undefined}>
           <Link href="/dm" className="text-muted hover:text-primary">←</Link>
           {group?.iconUrl ? (
             <Avatar src={group.iconUrl} name={groupName} size={36} className="shrink-0" />
@@ -917,7 +1115,7 @@ export default function GroupChatPage() {
           </div>
         )}
         {callParticipants.length > 0 && callVideo === null && (
-          <div className="px-4 py-2 border-b border-app bg-tertiary/40 flex items-center gap-3">
+          <div className="px-4 py-2 border-b border-app bg-tertiary/40 flex items-center gap-3" style={screenshotProtection && windowHidden ? { filter: "blur(10px)" } : undefined}>
             <span className="text-sm">
               📞 通話中 · {callParticipants.length}人
               {callParticipants.length > 0 && `（${callParticipants.map((p: any) => p.displayName).filter(Boolean).join("、")}）`}
@@ -953,7 +1151,22 @@ export default function GroupChatPage() {
             const grouped = !!prevMsg && prevMsg.senderId === m.senderId &&
               new Date(m.createdAt).getTime() - new Date(prevMsg.createdAt).getTime() < 5 * 60 * 1000;
             return (
-              <div key={m.id} data-message-id={m.id} className={`group-message-row flex gap-2 group ${isMine ? "justify-end" : "justify-start"} ${grouped ? "mt-0.5" : "mt-2"} ${replyHighlightId === m.id ? "is-reply-highlight" : ""}`}>
+              <div key={m.id}>
+                {/* 2026-11-27 2141 #2: ギャップが残っているとき（自動埋めの失敗・
+                    上限到達時）は、ギャップ境界（最新 50 件の最古）の直上に手動の
+                    読み込みボタンを出す。自動埋めが成功すれば historyGap が消え、
+                    このボタンは出ない（DM版 2026-11-26 0541 #5 と同じ）。 */}
+                {historyGap?.boundaryId === m.id && (
+                  <button
+                    type="button"
+                    className="load-more-history"
+                    onClick={() => void fillHistoryGap({ id: historyGap.boundaryId, createdAt: historyGap.boundaryCreatedAt }, new Set(olderMessages.map((mm: any) => mm.id)))}
+                    disabled={fillingGap}
+                  >
+                    {fillingGap ? "読み込み中…" : "間のメッセージを読み込む"}
+                  </button>
+                )}
+                <div data-message-id={m.id} className={`group-message-row flex gap-2 group ${isMine ? "justify-end" : "justify-start"} ${grouped ? "mt-0.5" : "mt-2"} ${replyHighlightId === m.id ? "is-reply-highlight" : ""}`}>
                 {!isMine && (
                   grouped ? (
                     <div className="w-7 shrink-0 flex items-end justify-center">
@@ -1001,6 +1214,7 @@ export default function GroupChatPage() {
                   </div>
                 </div>
               </div>
+              </div>
             );
           })}
             </div>
@@ -1017,13 +1231,8 @@ export default function GroupChatPage() {
               </div>
             </div>
           )}
-          {screenshotProtection && windowHidden && (
-            <div className="absolute inset-0 z-20 flex items-center justify-center bg-black/70 pointer-events-none">
-              <span className="text-white/90 text-sm font-bold px-4 py-2 rounded-full bg-black/50">非表示にしています</span>
-            </div>
-          )}
         </div>
-        <div className="typing-strip min-h-[24px] px-4 flex items-center" aria-live="polite" aria-atomic="true">
+        <div className="typing-strip min-h-[24px] px-4 flex items-center" aria-live="polite" aria-atomic="true" style={screenshotProtection && windowHidden ? { filter: "blur(10px)" } : undefined}>
           {typingUsers.length > 0 && (
             <span className="typing-strip-pill">
               <span className="typing-strip-dots">
@@ -1035,7 +1244,7 @@ export default function GroupChatPage() {
             </span>
           )}
         </div>
-        <div className="border-t border-app p-3 space-y-2 relative mobile-composer-shell">
+        <div className="border-t border-app p-3 space-y-2 relative mobile-composer-shell" style={screenshotProtection && windowHidden ? { filter: "blur(10px)" } : undefined}>
           {replyTo && <ReplyComposerBanner message={replyTo} onClear={() => setReplyTo(null)} />}
           <ImageUploadButton images={images} setImages={setImages} />
           {showGif && <GifPicker onSelect={addGif} onClose={() => setShowGif(false)} />}
@@ -1048,6 +1257,16 @@ export default function GroupChatPage() {
             <button className="btn" onClick={send}><Send size={16} /></button>
           </div>
         </div>
+        {/* 2026-11-27 1341 #7: 黒オーバーレイはメッセージ一覧の内側ではなく
+            カラム直下に置き、ヘッダー＋通話バナー＋入力中表示＋コンポーザー
+            （下書き本文・添付サムネイル）まで覆う。DM版 2026-11-26 1341 #6
+            と同じ方式。従来は一覧コンテナの内側だったため、ヘッダーとコン
+            ポーザーが隠れず下書きが覗かれた。 */}
+        {screenshotProtection && windowHidden && (
+          <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/70 pointer-events-none">
+            <span className="text-white/90 text-sm font-bold px-4 py-2 rounded-full bg-black/50">非表示にしています</span>
+          </div>
+        )}
       </div>
 
       {showMembers && (

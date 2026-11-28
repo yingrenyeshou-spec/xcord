@@ -92,6 +92,48 @@ function formatAccuracy(a: number): string {
   return `${(a * 100).toFixed(2)}%`;
 }
 
+/** #49: サーバー時計との差 (ms。serverNow - clientNow。正ならサーバー時計が進んでいる)。
+ * 合意フェーズ中に rhythm:ping を 3 回送って測り、中央値を保持する。
+ * begin の startAt はサーバー時刻のため、この差を引いて自端末の時刻に
+ * 直してから RhythmGame へ渡す (時計のずれがそのまま開始ずれになるのを防ぐ)。 */
+let serverClockOffsetMs: number | null = null;
+export function getServerClockOffsetMs(): number | null {
+  return serverClockOffsetMs;
+}
+/** ping 往復のサンプルから時計の差の中央値を取る (NTP 式。t1 は ack 受信時刻)。 */
+export function medianClockOffsetMs(samples: { t0: number; t1: number; serverNow: number }[]): number | null {
+  if (!samples.length) return null;
+  const offsets = samples.map((s) => s.serverNow - (s.t0 + s.t1) / 2).sort((a, b) => a - b);
+  return offsets[Math.floor(offsets.length / 2)];
+}
+/** サーバー時計との差を測る (3 サンプル・中央値。失敗時は前回の値を残す)。 */
+export function measureServerClockOffset(): void {
+  const socket = getSocket();
+  if (!socket.connected) return;
+  const samples: { t0: number; t1: number; serverNow: number }[] = [];
+  let finished = 0;
+  for (let i = 0; i < 3; i++) {
+    window.setTimeout(() => {
+      const t0 = Date.now();
+      let settled = false;
+      const settle = (serverNow?: number) => {
+        if (settled) return;
+        settled = true;
+        if (typeof serverNow === "number") samples.push({ t0, t1: Date.now(), serverNow });
+        finished++;
+        if (finished >= 3) {
+          const med = medianClockOffsetMs(samples);
+          if (med !== null) serverClockOffsetMs = med;
+        }
+      };
+      socket.emit("rhythm:ping", { t0 }, (res: { ok?: boolean; serverNow?: number } | null) => {
+        settle(res && res.ok ? res.serverNow : undefined);
+      });
+      window.setTimeout(() => settle(), 3000);
+    }, i * 300);
+  }
+}
+
 export default function RhythmVersus() {
   const [vphase, setVphase] = useState<VPhase>("lobby");
   const [code, setCode] = useState("");
@@ -234,7 +276,10 @@ export default function RhythmVersus() {
       setDecidedDiff(info.difficulty);
     };
     const onBeginEv = (info: { songId: string; difficulty: RhythmDifficulty; startAt: number }) => {
-      setBegin(info);
+      // #49: startAt はサーバー時刻。測った時計の差を引いて自端末の時刻に
+      // 直す (未計測なら 0 = 従来通り)。
+      const offset = getServerClockOffsetMs() ?? 0;
+      setBegin({ songId: info.songId, difficulty: info.difficulty, startAt: info.startAt - offset });
       setVphase("playing");
     };
     const onOppProg = (p: RhythmVersusProgress & { slot: number }) => {
@@ -351,6 +396,8 @@ export default function RhythmVersus() {
     const onRem = () => {
       resetAgree();
       setVphase("agree");
+      // #49: 再戦の合意フェーズでも時計の差を測り直す。
+      measureServerClockOffset();
     };
     const onRemWanted = () => {
       setOppWantRematch(true);
@@ -413,6 +460,8 @@ export default function RhythmVersus() {
     setCode(res.code);
     setMySlot(1);
     setPeerName(null);
+    // #49: 合意フェーズの間にサーバー時計との差を測る。
+    measureServerClockOffset();
   };
   const handleJoin = async () => {
     if (!joinCode.trim()) return;
@@ -424,6 +473,8 @@ export default function RhythmVersus() {
     setMySlot(2);
     setPeerName(res.hostName);
     setVphase("agree");
+    // #49: 合意フェーズの間にサーバー時計との差を測る。
+    measureServerClockOffset();
   };
 
   // ---- 合意 ----

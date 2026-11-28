@@ -19,8 +19,21 @@ import {
   isSkinOwned,
   isSprayOwned,
 } from "@/lib/fortniteCosmetics";
-import { getEmoteById, isEmoteOwned } from "@/lib/fortniteEmotes";
-import { LOBBY_BGM_TRACKS, isLobbyBgmTrackOwned } from "@/lib/fortniteAudio";
+import { EMOTE_ONE_SHOT_SECONDS, getEmoteById, isEmoteOwned } from "@/lib/fortniteEmotes";
+import {
+  LOBBY_BGM_TRACKS,
+  MOMENT_INTRO_SECONDS,
+  emoteMusicFor,
+  getLobbyBgmTrackId,
+  isLobbyBgmPlaying,
+  isLobbyBgmTrackOwned,
+  playEmoteMusicPhrase,
+  setLobbyBgmTrackId,
+  startEmoteMusicForEmote,
+  startLobbyBgm,
+  stopEmoteMusic,
+  stopLobbyBgm,
+} from "@/lib/fortniteAudio";
 import { getVCoinBalance } from "@/lib/fortniteCurrency";
 import {
   HOLD_TO_BUY_MS,
@@ -176,6 +189,11 @@ const EMOTE_ICONS: Record<string, string> = {
   spin: "🌀",
 };
 
+/** ループエモートのプレビュー再生時間（ms。単発は EMOTE_ONE_SHOT_SECONDS＝約2秒）。 */
+const EMOTE_LOOP_PREVIEW_MS = 4000;
+/** ジャムトラック未所有時の試聴時間（ms。所有済みは全曲＝1ループ16秒）。 */
+const MUSIC_PREVIEW_MS = 8000;
+
 // getReturnTickets の初期表示用（refresh で上書きされる）。
 const RETURN_TICKET_INITIAL_FALLBACK = 3;
 
@@ -209,6 +227,150 @@ export default function FortniteShop(): React.JSX.Element {
     id: string;
     name: string;
   } | null>(null);
+
+  // ---- 1902 B-5：購入前プレビュー ----
+  // エモート：ロビーと同じ再生方法（emoteMusicFor ?? def.music。ループは
+  // startEmoteMusicForEmote、単発は playEmoteMusicPhrase）。箱キャラの
+  // 静止画しかないため、踊る様子は絵文字のアニメーション＋音楽で代用する。
+  // ジャムトラック：試聴は装備中のロビーBGMを一時的に切り替えて流す
+  // （BGMスケジューラは小節ごとにトラックを読み直すため、切り替えがその
+  // まま反映される）。止めるとき・時間切れで装備を元に戻し、試聴前に
+  // 流れていた BGM は再開する。所有済みなら全曲（1ループ16秒）、
+  // 未所有なら 8秒の試聴（本家と同じ扱い）。
+  const [previewEmoteId, setPreviewEmoteId] = useState<string | null>(null);
+  const [previewMusicId, setPreviewMusicId] = useState<string | null>(null);
+  const previewEmoteTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const previewMusicTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const previewMusicRestoreRef = useRef<{
+    trackId: string;
+    wasPlaying: boolean;
+  } | null>(null);
+
+  const stopEmotePreview = useCallback(() => {
+    if (previewEmoteTimerRef.current !== null) {
+      clearTimeout(previewEmoteTimerRef.current);
+      previewEmoteTimerRef.current = null;
+    }
+    try {
+      stopEmoteMusic();
+    } catch {
+      // 音班の実装待ちでも続行
+    }
+    setPreviewEmoteId(null);
+  }, []);
+
+  const handlePreviewEmote = useCallback(
+    (emoteId: string) => {
+      if (previewEmoteId === emoteId) {
+        stopEmotePreview();
+        return;
+      }
+      stopEmotePreview();
+      const def = getEmoteById(emoteId);
+      if (!def) return;
+      setPreviewEmoteId(emoteId);
+      try {
+        const musicKey = emoteMusicFor(emoteId) ?? def.music;
+        if (musicKey) {
+          if (def.loop) startEmoteMusicForEmote(emoteId);
+          else playEmoteMusicPhrase(musicKey);
+        }
+      } catch {
+        // 音班の実装待ちでも続行
+      }
+      const ms = def.loop ? EMOTE_LOOP_PREVIEW_MS : EMOTE_ONE_SHOT_SECONDS * 1000;
+      previewEmoteTimerRef.current = setTimeout(() => {
+        try {
+          stopEmoteMusic();
+        } catch {
+          // 音班の実装待ちでも続行
+        }
+        setPreviewEmoteId(null);
+        previewEmoteTimerRef.current = null;
+      }, ms);
+    },
+    [previewEmoteId, stopEmotePreview],
+  );
+
+  const stopMusicPreview = useCallback(() => {
+    if (previewMusicTimerRef.current !== null) {
+      clearTimeout(previewMusicTimerRef.current);
+      previewMusicTimerRef.current = null;
+    }
+    try {
+      stopLobbyBgm();
+    } catch {
+      // 音班の実装待ちでも続行
+    }
+    const restore = previewMusicRestoreRef.current;
+    previewMusicRestoreRef.current = null;
+    if (restore) {
+      try {
+        setLobbyBgmTrackId(restore.trackId);
+        if (restore.wasPlaying) startLobbyBgm();
+      } catch {
+        // 音班の実装待ちでも続行
+      }
+    }
+    setPreviewMusicId(null);
+  }, []);
+
+  const handlePreviewMusic = useCallback(
+    (trackId: string, owned: boolean) => {
+      if (previewMusicId === trackId) {
+        stopMusicPreview();
+        return;
+      }
+      stopMusicPreview();
+      const prevTrackId = getLobbyBgmTrackId();
+      const wasPlaying = isLobbyBgmPlaying();
+      previewMusicRestoreRef.current = { trackId: prevTrackId, wasPlaying };
+      try {
+        stopLobbyBgm();
+        setLobbyBgmTrackId(trackId);
+        startLobbyBgm();
+      } catch {
+        // 音班の実装待ちでも続行
+      }
+      setPreviewMusicId(trackId);
+      const ms = owned ? MOMENT_INTRO_SECONDS * 1000 : MUSIC_PREVIEW_MS;
+      previewMusicTimerRef.current = setTimeout(() => {
+        stopMusicPreview();
+      }, ms);
+    },
+    [previewMusicId, stopMusicPreview],
+  );
+
+  // ショップを離れるときはプレビューを止め、試聴前の BGM 装備に戻す。
+  useEffect(() => {
+    return () => {
+      if (previewEmoteTimerRef.current !== null) {
+        clearTimeout(previewEmoteTimerRef.current);
+      }
+      if (previewMusicTimerRef.current !== null) {
+        clearTimeout(previewMusicTimerRef.current);
+      }
+      try {
+        stopEmoteMusic();
+      } catch {
+        // 音班の実装待ちでも続行
+      }
+      try {
+        stopLobbyBgm();
+      } catch {
+        // 音班の実装待ちでも続行
+      }
+      const restore = previewMusicRestoreRef.current;
+      if (restore) {
+        try {
+          setLobbyBgmTrackId(restore.trackId);
+          if (restore.wasPlaying) startLobbyBgm();
+        } catch {
+          // 音班の実装待ちでも続行
+        }
+      }
+    };
+  }, []);
 
   const refresh = useCallback(() => {
     const items = getDailyShop();
@@ -389,6 +551,7 @@ export default function FortniteShop(): React.JSX.Element {
         borderRadius: 12,
       }}
     >
+      <style>{`@keyframes fortnite-shop-emote-preview { 0% { transform: translateY(0) rotate(-8deg) scale(1); } 25% { transform: translateY(-10px) rotate(8deg) scale(1.15); } 50% { transform: translateY(0) rotate(-8deg) scale(1); } 75% { transform: translateY(-10px) rotate(8deg) scale(1.15); } 100% { transform: translateY(0) rotate(-8deg) scale(1); } }`}</style>
       <h2 style={{ margin: "0 0 4px", fontSize: 22 }}>アイテムショップ</h2>
       <p style={{ margin: "0 0 12px", color: "#b9c0d0", fontSize: 13 }}>
         {getShopResetLabel()}
@@ -602,7 +765,7 @@ export default function FortniteShop(): React.JSX.Element {
         <>
           <h3 style={{ margin: "0 0 8px", fontSize: 16 }}>注目アイテム</h3>
           <p style={{ margin: "0 0 12px", color: "#b9c0d0", fontSize: 13 }}>
-            今日の目玉スキン（日替わり）。他のセクションは下に続きます。
+            48時間滞在の目玉スキン（2日ごとに入れ替わり）。他のセクションは下に続きます。
           </p>
           <div
             style={{
@@ -764,6 +927,27 @@ export default function FortniteShop(): React.JSX.Element {
                     <div style={{ fontSize: 14, marginBottom: 8 }}>
                       🪙 {item.price.toLocaleString()} Vコイン
                     </div>
+                    {/* 1902 B-5：ジャムトラックの試聴（所有済みなら全曲、未所有なら8秒）。 */}
+                    <button
+                      type="button"
+                      data-testid={`fortnite-shop-listen-music-${item.id}`}
+                      onClick={() => handlePreviewMusic(item.id, musicOwned)}
+                      style={{
+                        width: "100%",
+                        padding: "8px 0",
+                        borderRadius: 8,
+                        border: "1px solid rgba(255,255,255,0.4)",
+                        background: previewMusicId === item.id ? "#6a1b9a" : "transparent",
+                        color: "#fff",
+                        fontWeight: "bold",
+                        cursor: "pointer",
+                        marginBottom: 8,
+                      }}
+                    >
+                      {previewMusicId === item.id
+                        ? "■ 試聴を止める"
+                        : `♪ 試聴する${musicOwned ? "（全曲）" : ""}`}
+                    </button>
                     {musicOwned ? (
                       <div style={{ color: "#4caf50", fontWeight: "bold" }}>所持済み</div>
                     ) : (
@@ -866,7 +1050,16 @@ export default function FortniteShop(): React.JSX.Element {
                         }}
                       />
                     ) : (
-                      <div aria-hidden style={{ fontSize: 36 }}>
+                      <div
+                        aria-hidden
+                        style={{
+                          fontSize: 36,
+                          animation:
+                            previewEmoteId === item.id
+                              ? "fortnite-shop-emote-preview 0.6s ease-in-out infinite"
+                              : undefined,
+                        }}
+                      >
                         {EMOTE_ICONS[item.id] ?? "🎭"}
                       </div>
                     )}
@@ -902,6 +1095,27 @@ export default function FortniteShop(): React.JSX.Element {
                   <div style={{ fontSize: 14, marginBottom: 8 }}>
                     🪙 {item.price.toLocaleString()} Vコイン
                   </div>
+                  {/* 1902 B-5：エモートのプレビュー（音楽＋絵文字アニメーション）。 */}
+                  {item.kind === "emote" ? (
+                    <button
+                      type="button"
+                      data-testid={`fortnite-shop-preview-emote-${item.id}`}
+                      onClick={() => handlePreviewEmote(item.id)}
+                      style={{
+                        width: "100%",
+                        padding: "8px 0",
+                        borderRadius: 8,
+                        border: "1px solid rgba(255,255,255,0.4)",
+                        background: previewEmoteId === item.id ? "#6a1b9a" : "transparent",
+                        color: "#fff",
+                        fontWeight: "bold",
+                        cursor: "pointer",
+                        marginBottom: 8,
+                      }}
+                    >
+                      {previewEmoteId === item.id ? "■ 停止" : "▶ プレビュー"}
+                    </button>
+                  ) : null}
                   {isOwned ? (
                     <div style={{ color: "#4caf50", fontWeight: "bold" }}>所持済み</div>
                   ) : (
@@ -1090,6 +1304,29 @@ export default function FortniteShop(): React.JSX.Element {
                   <div style={{ fontSize: 14, fontWeight: "bold", color: "#4caf50", marginBottom: 8 }}>
                     無料（0 Vコイン）
                   </div>
+                  {/* 1902 B-5：無料枠のジャムトラックも試聴できる。 */}
+                  {item.kind === "music" ? (
+                    <button
+                      type="button"
+                      data-testid={`fortnite-shop-listen-music-${item.id}`}
+                      onClick={() => handlePreviewMusic(item.id, owned)}
+                      style={{
+                        width: "100%",
+                        padding: "8px 0",
+                        borderRadius: 8,
+                        border: "1px solid rgba(255,255,255,0.4)",
+                        background: previewMusicId === item.id ? "#6a1b9a" : "transparent",
+                        color: "#fff",
+                        fontWeight: "bold",
+                        cursor: "pointer",
+                        marginBottom: 8,
+                      }}
+                    >
+                      {previewMusicId === item.id
+                        ? "■ 試聴を止める"
+                        : `♪ 試聴する${owned ? "（全曲）" : ""}`}
+                    </button>
+                  ) : null}
                   {claimed || owned ? (
                     <div style={{ color: "#4caf50", fontWeight: "bold" }}>
                       {claimed ? "受け取り済み" : "所持済み"}

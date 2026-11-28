@@ -59,10 +59,36 @@ export type FortniteActionId =
    */
   | "resetEdit"
   /**
-   * 車のホーン（B-2・2026-11-27 Team B。運転中に押すとホーンを鳴らす。
-   * 既定は Kキー。H は回復・J は武器ドロップで使用中のため空きキーの K を選んだ）。
+   * 修理／アップグレード（K-15・2026-11-28 25巡。本家は F キーで修理
+   * （Fortnite Wiki「Controls」）。xcord は F をつるはし／収穫に使って
+   * いるため、F の役割整理が親判断待ちの間は既定は未割り当て
+   * （設定で割り当て可）。エンジン側は input.repairHeld で修理チャンネル
+   * が動く（fortniteEngine.ts の stepRepairInteract）。
    */
-  | "horn";
+  | "repair"
+  /**
+   * 車のホーン（B-2・2026-11-27 Team B。運転中に押すとホーンを鳴らす。
+   * 既定は右クリック Mouse2（K-17・2026-11-28 25巡で KeyK から変更。
+   * 本家も右クリック。運転中は ADS と競合しないようエンジン側の
+   * stepVehicles で aiming を切る）。H は回復・J は武器ドロップで使用中）。
+   */
+  | "horn"
+  /**
+   * 発射（B-7・2026-11-27 13巡 Team C。本家は全アクションの割当変更が
+   * 前提。既定は左クリック Mouse0。従来のハードコードと同じ）。
+   */
+  | "fire"
+  /**
+   * 照準（B-7・2026-11-27 13巡 Team C。既定は右クリック Mouse2。
+   * 従来のハードコードと同じ）。
+   */
+  | "aim"
+  /**
+   * 建築設置（B-7・2026-11-27 13巡 Team C。既定は左クリック Mouse0。
+   * 従来のハードコードと同じ。発射とは別アクションのため、建築モード中
+   * だけ別ボタンに移すこともできる）。
+   */
+  | "placeBuild";
 
 /**
  * 1アクションのキー割り当て（A-14・2026-11-26 Team A。本家は
@@ -75,6 +101,18 @@ export interface FortniteKeyBinding {
 }
 
 export type FortniteKeyBindings = Record<FortniteActionId, FortniteKeyBinding>;
+
+/**
+ * キーボードプリセット（K-5。本家の「Keyboard Binding Presets」2種）。
+ * "standard"＝既定（Fortnite Wiki「Settings」：Default controls with
+ * building buttons below the movement keys）、"oldSchool"＝元の配置
+ * （同：Original Controls for Fortnite）。コントローラープリセットは対象外。
+ */
+export type FortniteKeyboardPreset = "standard" | "oldSchool";
+export const KEYBOARD_PRESET_LABELS: Record<FortniteKeyboardPreset, string> = {
+  standard: "Standard（既定）",
+  oldSchool: "Old School",
+};
 
 /** 割り当ての主キーを作る（既定値の記述用）。 */
 export function keyBinding(primary: string, secondary: string | null = null): FortniteKeyBinding {
@@ -155,8 +193,73 @@ export const DEFAULT_HUD_TOGGLES: FortniteHudToggles = {
 };
 export type FortniteDamageNumbersMode = "cumulative" | "list" | "off";
 export type FortniteReticleDamageFeedback = "hit-icons" | "hit" | "off";
-export type FortniteFpsLimit = 0 | 30 | 60 | 120 | 144;
-export const FORTNITE_FPS_LIMITS: FortniteFpsLimit[] = [0, 30, 60, 120, 144];
+export type FortniteFpsLimit = 0 | 30 | 60 | 120 | 144 | 160 | 165 | 180 | 200 | 240 | 360;
+export const FORTNITE_FPS_LIMITS: FortniteFpsLimit[] = [0, 30, 60, 120, 144, 160, 165, 180, 200, 240, 360];
+
+/**
+ * マッチメイキング リージョン（L-10・21巡。本家の Settings > Game >
+ * Matchmaking Region。Auto 既定＋8リージョン）。
+ * ※v42.20 の北米リージョン統合（NA-East／NA-Central／NA-West が1つに
+ * なる話）は出典が食い違うため未確認。統合が確定したら一覧を見直すこと。
+ * ※xcord の試合はローカル対ボットのため、この選択に実際の通信効果は
+ * ない（表示・保存だけの項目）。オンライン対戦が来たら再検討すること。
+ */
+export type FortniteMatchmakingRegion =
+  | "auto"
+  | "na-east"
+  | "na-central"
+  | "na-west"
+  | "europe"
+  | "oceania"
+  | "brazil"
+  | "asia"
+  | "middle-east";
+
+export const MATCHMAKING_REGIONS: { id: FortniteMatchmakingRegion; label: string }[] = [
+  { id: "auto", label: "自動" },
+  { id: "na-east", label: "北米東部" },
+  { id: "na-central", label: "北米中部" },
+  { id: "na-west", label: "北米西部" },
+  { id: "europe", label: "ヨーロッパ" },
+  { id: "oceania", label: "オセアニア" },
+  { id: "brazil", label: "ブラジル" },
+  { id: "asia", label: "アジア" },
+  { id: "middle-east", label: "中東" },
+];
+
+/** マッチメイキング リージョンの表示名。未設定・壊れた値は「自動」。 */
+export function getMatchmakingRegionLabel(region: unknown): string {
+  const found = MATCHMAKING_REGIONS.find((r) => r.id === region);
+  return found ? found.label : "自動";
+}
+
+/** マッチメイキング リージョンの正規化。未設定・壊れた値は既定の "auto"。 */
+export function normalizeMatchmakingRegion(value: unknown): FortniteMatchmakingRegion {
+  return MATCHMAKING_REGIONS.some((r) => r.id === value)
+    ? (value as FortniteMatchmakingRegion)
+    : "auto";
+}
+
+/**
+ * 挑発エモートの表示範囲（17巡 E-5。本家 v29.30 の「See Confrontational Emotes」3択）。
+ * "anyone"＝全員から表示する、"friends"＝パーティのフレンドからのみ表示する（既定）、
+ * "never"＝表示しない。
+ */
+export type ConfrontationalEmotesVisibility = "anyone" | "friends" | "never";
+
+/**
+ * 挑発エモート表示の正規化（17巡 E-5）。旧セーブの boolean も読む
+ * （true＝全員表示→"anyone"、false＝表示しない→"never"）。
+ * 未設定・壊れた値は既定の "friends" になる。
+ */
+export function normalizeConfrontationalEmotesVisibility(
+  value: unknown,
+): ConfrontationalEmotesVisibility {
+  if (value === "anyone" || value === "friends" || value === "never") return value;
+  if (value === true) return "anyone";
+  if (value === false) return "never";
+  return "friends";
+}
 
 export interface FortniteSettings {
   /**
@@ -206,15 +309,27 @@ export interface FortniteSettings {
   invertX: boolean;
   /** Y 軸（上下）の反転。 */
   invertY: boolean;
+  /**
+   * 空中時の操作反転（M-6・20巡。本家の「Invert Airborne Controls」。
+   * Settings > Game > Movement）。既定オフ。オンのとき、空中（ジャンプ・
+   * 落下・グライダー・スカイダイビング）にいるときだけマウス／タッチの
+   * 視点移動が両軸とも反転する。地上では invertX／invertY のみが効く。
+   * グライダー・スカイダイビング中も空中として扱う（Game 側が airborne
+   * として渡す。3人目への申し送り：FortniteGame.tsx の視点適用側で
+   * airborne 判定を渡すこと）。
+   */
+  invertAirborne: boolean;
   /** 音量（マスター／音楽／効果音。0..1）。 */
   volume: FortniteVolumeSettings;
   /**
-   * 挑発エモートの表示（2026-11-26 2330 #9。本家の「See Confrontational Emotes」）。
-   * 既定オン（true＝表示する。本家と同じ既定）。オフにすると他プレイヤー・
-   * ボットの挑発エモート（爆笑・挑発ポーズ）が表示されなくなる。
+   * 挑発エモートの表示（2026-11-26 2330 #9・17巡 E-5。本家の「See Confrontational Emotes」）。
+   * 本家 v29.30 は3択「From anyone／From friends in party／Never」で、既定は
+   * friends in party。オフにすると他プレイヤー・ボットの挑発エモート
+   * （爆笑・挑発ポーズ）が表示されなくなる。
    * 判定は fortniteEmotes.ts の isConfrontationalEmoteHidden() が行う。
+   * 第3引数にパーティの友達かどうかを渡す（渡さない場合は友達でない扱い）。
    */
-  seeConfrontationalEmotes: boolean;
+  seeConfrontationalEmotes: ConfrontationalEmotesVisibility;
   /**
    * 音質（2026-11-26 2330 #13。本家の「Sound Quality」）。
    * 既定 "high"（現行の音のまま）。"low" にするとシンセの同時発音数と
@@ -300,6 +415,55 @@ export interface FortniteSettings {
    */
   confirmEditOnRelease: boolean;
   /**
+   * シンプルエディット（K-6。本家の「Simple Edit」。Settings > Game >
+   * Building）。既定オフ（本家の既定と同じ）。オンにすると、Gキー1回押しで
+   * エディット状態に入らず、クロスヘア位置に応じた編集プリセットをその場で
+   * 適用する。Simple Build は対象外。
+   */
+  simpleEdit: boolean;
+  /**
+   * Hold to Swap Pickup（K-12・20巡。本家の「Hold to Swap Pickup」）。
+   * 既定オン（＝現行のタップ即交換を維持。出典から既定値は断定できないため
+   * 現行挙動側に寄せる）。オンのとき手動拾得（Eキー）でインベントリ満杯
+   * なら持っている武器と即交換する。オフのとき満杯時の手動拾得は交換せず、
+   * 地面の武器はそのまま残る。空きスロットがあるときは設定に関係なく拾う。
+   * 自動拾得（autoPickupWeapons）の制限（同種・高レアのみ交換）とは別系統
+   * で、こちらは手動拾得だけを制御する。なお本家の「長押しで交換」という
+   * ジェスチャーそのものは未実装で、この設定は交換の可否を制御する。
+   */
+  holdToSwapPickup: boolean;
+  /**
+   * Reset Building Choice（K-14・20巡。本家の「Reset Building Choice」）。
+   * 既定オフ（＝現行挙動：前回のピースを維持）。オンのとき建築モードに
+   * 入るたび selectedPiece が "wall" に戻る。オフのとき前回選んだピース
+   * （床・階段・屋根）が建築モードを出入りしても残る。
+   */
+  resetBuildingChoice: boolean;
+  /**
+   * Simple Build（K-11・20巡。本家の「Simple Build」）。既定オフ。
+   * オンにすると建築の2つ目のボタン（simpleBuildNext）が視点方向で
+   * ピースを自動決定する：上向き＝階段、下向き＝床、もう1回下向き＝屋根、
+   * 水平＝床。壁は常に1つ目のボタン（buildPiece="wall"）。キーボード／
+   * マウスでは建築ボタンが直接押せるため恩恵は小さい。
+   */
+  simpleBuild: boolean;
+  /**
+   * Disable Pre-Edit Option（K-13・20巡。本家の「Disable Pre-Edit Option」）。
+   * 既定オフ（＝プリ・エディット可）。オンのとき設置前のブループリント
+   * 状態でのタイル選択（preEditTiles）を保持せず、設置時に編集は反映
+   * されない。オフのときブループリントで選んだタイルが設置時にそのまま
+   * 反映される。
+   */
+  disablePreEdit: boolean;
+  /**
+   * キーボードプリセット（K-5。本家の「Keyboard Binding Presets」）。
+   * "standard"＝既定（建築ボタンが移動キーの下＝Z/X/C/V）、
+   * "oldSchool"＝本家の元の配置（建築スロット F1〜F4 等）。
+   * プリセットを選ぶとキー割り当てが一括で置き換わる。キーを手で変えると
+   * プリセットとの一致が崩れる（detectKeyboardPreset が "custom" を返す）。
+   */
+  keyboardPreset: FortniteKeyboardPreset;
+  /**
    * ドアの自動開放（0702 #8。本家の「Open doors automatically」）。
    * 既定オン（本家の推奨設定と同じ）。オンにすると、閉じたドアに
    * 近づいただけでドアが自動で開く。オフのときは Eキーでの開閉だけになる。
@@ -332,6 +496,23 @@ export interface FortniteSettings {
   diagonalAngleDeg: number;
   /** 言語（B-B1。既定は日本語。翻訳テーブルは fortniteI18n.ts）。 */
   language: FortniteLanguage;
+  /**
+   * マッチメイキング リージョン（L-10・21巡。本家の Settings > Game >
+   * Matchmaking Region。Auto 既定＋8リージョン。ロビー右上にも表示する
+   * （FortniteLobby.tsx への画面配線は申し送り）。
+   * ※v42.20 の北米リージョン統合は出典が食い違うため未確認。
+   * ※xcord の試合はローカル対ボットのため、この選択に実際の通信効果は
+   * ない（表示・保存だけの項目）。
+   */
+  matchmakingRegion: FortniteMatchmakingRegion;
+  /**
+   * ロビーBGMのランダム再生（L-11・21巡。本家のロッカー「…」メニュー
+   * 「ランダムで再生」に相当。既定オフ＝装備曲を固定で流す。オンのとき
+   * ロビー表示時に所持曲から1曲を抽選する（fortniteAudio.ts の
+   * pickRandomLobbyBgmTrackId）。ロッカーの「…」メニュー・ロビーの表示は
+   * 画面側のため申し送り）。
+   */
+  lobbyBgmRandom: boolean;
   /** FPS上限（B-B2。0＝無制限。描画側の反映は FortniteGame.tsx への編集仕様書）。 */
   fpsLimit: FortniteFpsLimit;
   /** FPS表示（B-B2。オンにすると画面隅にFPSを出す。反映は編集仕様書）。 */
@@ -451,7 +632,13 @@ export const FORTNITE_ACTIONS: FortniteActionDef[] = [
     id: "editBuild",
     label: "建築エディット",
     category: "建築",
-    note: "Gキー。1回目で狙った自分の壁をエディット状態に入り、2回目で穴の開閉を適用する（2026-11-25 第2弾の前提条件P1で追加）。エディット中は撃てない。",
+    note: "Gキー。1回目で狙った自分の壁をエディット状態に入り、2回目で穴の開閉を適用する（2026-11-25 第2弾の前提条件P1で追加）。エディット中は撃てない。左クリックでタイルを複数選択してから G2回目でまとめて確定できる（K-27・25巡）。",
+  },
+  {
+    id: "repair",
+    label: "修理 / アップグレード",
+    category: "建築",
+    note: "K-15・2026-11-28 25巡。本家は F キーで修理／アップグレード（Fortnite Wiki「Controls」）。xcord は F をつるはし／収穫に使っているため、F の役割整理が親判断待ちの間は既定は未割り当て（設定で割り当て可）。エンジン側は input.repairHeld で修理チャンネルが動く（fortniteEngine.ts の stepRepairInteract）。Game 側の held(\"repair\") 配線は 3人目班への申し送り。",
   },
   { id: "pause", label: "ポーズ", category: "その他" },
   { id: "mute", label: "ミュート切替", category: "その他" },
@@ -483,8 +670,14 @@ export const FORTNITE_ACTIONS: FortniteActionDef[] = [
     id: "horn",
     label: "車のホーン",
     category: "乗り物",
-    note: "Kキー。車の運転中に押すとホーンを鳴らす（B-2・2026-11-27 Team B）。設定で変更可。",
+    note: "右クリック。車の運転中に押すとホーンを鳴らす（B-2・2026-11-27 Team B。K-17・25巡で既定を KeyK → Mouse2 に。本家も右クリック。運転中は ADS と競合しないようエンジン側で aiming を切る。設定で変更可）。",
   },
+  // B-7（2026-11-27 13巡 Team C）：発射・照準・建築設置をキー変更可能に
+  // する。既定は従来のハードコードと同じ（左＝発射・設置、右＝照準）。
+  // 3つともマウスボタン既定のため、設定UIの取得ではマウスも押せる。
+  { id: "fire", label: "発射", category: "戦闘" },
+  { id: "aim", label: "照準", category: "戦闘" },
+  { id: "placeBuild", label: "建築設置", category: "建築" },
 ];
 
 /**
@@ -503,15 +696,27 @@ export const FORTNITE_ACTIONS: FortniteActionDef[] = [
  * （H は回復・J は武器ドロップのため、空きキーの K を選んだ）。
  */
 export const DEFAULT_FORTNITE_SETTINGS: FortniteSettings = {
-  sensX: 1,
-  sensY: 1,
-  adsSensMult: 0.5,
-  scopeSensMult: 0.25,
+  // A-1（2026-11-27 13巡）：既定のマウス感度を 1.0 → 0.3 に下げる。
+  // Epic の PC 設定ガイドは X・Y 感度を 5〜10% の範囲で推奨し、800DPI 換算で
+  // 41.2〜20.6cm/360°。0.3 倍は pxPerFullTurn で約 26.6cm/360° になり、
+  // 推奨範囲の中央付近に収まる。旧既定 1.0 は約 8.0cm/360° で推奨の
+  // 2.6〜5 倍速かった。既存ユーザーの保存値（localStorage）は
+  // loadFortniteSettings が保存値を優先して読むため変わらない。
+  sensX: 0.3,
+  sensY: 0.3,
+  // M-8（2026-11-28 25巡）：ADS・スコープ感度倍率の既定を本家通り 1.0 に。
+  // 本家は Targeting Sensitivity・Scope Sensitivity とも既定 100%
+  // （esportsinsider 既定設定表・dexerto・mitchcactus が一致。旧既定
+  // 0.5/0.25 は xcord 独自の値）。既存ユーザーの保存値は
+  // loadFortniteSettings が保存値を優先して読むため変わらない。確度：中。
+  adsSensMult: 1,
+  scopeSensMult: 1,
   buildSensMult: 1,
   editSensMult: 1,
   rawInput: true,
   invertX: false,
   invertY: false,
+  invertAirborne: false,
   autoPickupWeapons: false,
   visualizeSoundEffects: false,
   turboBuilding: true,
@@ -528,6 +733,8 @@ export const DEFAULT_FORTNITE_SETTINGS: FortniteSettings = {
   forceJog: false,
   diagonalAngleDeg: 45,
   language: "ja",
+  matchmakingRegion: "auto",
+  lobbyBgmRandom: false,
   fpsLimit: 0,
   showFps: false,
   antialias: true,
@@ -548,7 +755,7 @@ export const DEFAULT_FORTNITE_SETTINGS: FortniteSettings = {
   padDeadzoneLeft: 0.06,
   padDeadzoneRight: 0.1,
   touchDashThreshold: 0.92,
-  seeConfrontationalEmotes: true,
+  seeConfrontationalEmotes: "friends",
   soundQuality: "high",
   backgroundAudio: true,
   volume: { master: 1, music: 0.8, sfx: 1 },
@@ -568,6 +775,10 @@ export const DEFAULT_FORTNITE_SETTINGS: FortniteSettings = {
     buildRoof: keyBinding("KeyV"),
     cycleMaterial: keyBinding("KeyN"),
     editBuild: keyBinding("KeyG"),
+    // K-15（2026-11-28 25巡）：修理／アップグレード。既定は未割り当て。
+    // 本家は F だが xcord は F を harvest に使っているため、役割整理が
+    // 親判断待ちの間は F を奪わない（設定で割り当て可）。
+    repair: keyBinding(""),
     harvest: keyBinding("KeyF"),
     reload: keyBinding("KeyR"),
     heal: keyBinding("KeyH"),
@@ -587,9 +798,100 @@ export const DEFAULT_FORTNITE_SETTINGS: FortniteSettings = {
     pickaxeSlot: keyBinding("Digit6"),
     prevWeapon: keyBinding(""),
     resetEdit: keyBinding(""),
-    horn: keyBinding("KeyK"),
+    // K-17（2026-11-28 25巡）：ホーン既定を KeyK → 右クリック Mouse2 に。
+    // 本家も右クリック（3つの二次情報源が一致。Wiki「Controls」にホーンの
+    // 一次記載なし。確度：中）。aim（照準）も既定 Mouse2 だが、運転中は
+    // エンジン側で aiming を切るため競合しない。運転中でなければ従来通り ADS。
+    horn: keyBinding("Mouse2"),
+    // B-7（2026-11-27 13巡 Team C）：既定は従来のハードコードと同じ。
+    fire: keyBinding("Mouse0"),
+    aim: keyBinding("Mouse2"),
+    placeBuild: keyBinding("Mouse0"),
   },
+  // K-6：Simple Edit は既定オフ。K-5：プリセットは既定 Standard。
+  simpleEdit: false,
+  // K-12：Hold to Swap Pickup は既定オン（現行のタップ即交換を維持）。
+  holdToSwapPickup: true,
+  // K-14：Reset Building Choice は既定オフ（現行挙動：前回のピース維持）。
+  resetBuildingChoice: false,
+  // K-11：Simple Build は既定オフ。K-13：Disable Pre-Edit は既定オフ。
+  simpleBuild: false,
+  disablePreEdit: false,
+  keyboardPreset: "standard",
 };
+
+/**
+ * Old School プリセットのキー表（K-5）。出典は Fortnite Wiki「Controls」の
+ * Windows 既定キー表（＝Old School 相当。Standard は建築ボタンが移動キーの下
+ * ＝Z/X/C/V で、xcord の既定と一致する）。Standard からの差分だけを上書きする。
+ * - 建築スロット：壁 F1・床 F2・階段 F3・屋根 F4（Wiki「Building Slot 1〜4」）。
+ * - harvest：未割り当て。Wiki では F＝Repair/Upgrade で、つるはしはスロット1＋
+ *   左クリックのため harvest キー自体がない。xcord の修理は K-15・25巡で
+ *   キー割り当て可能になった（既定は未割り当て。F の役割整理は親判断待ちの
+ *   ため、Old School でも F は harvest から奪わない。修理に F を使いたい
+ *   場合は設定で repair に F を割り当てること）。
+ *   つるはしはスロット6＋左クリックで振れる。
+ * - cycleMaterial：KeyN のまま。Wiki は RMB だが、xcord は B-1（13巡）で
+ *   「建築モード中の RMB＝素材切替」を aim バインド経由で既に実装しているため、
+ *   cycleMaterial を Mouse2 にすると建築モードで2回切替・戦闘モードで ADS と
+ *   同時に切替えてしまう。FortniteGame.tsx:6000 に buildMode ガードが入れば
+ *   Mouse2 にできる（3人目班の配線ラウンドへ申し送り）。
+ * - スロット番号：Wiki は 1＝つるはし・2〜6＝武器だが、xcord は Digit キーが
+ *   スロット番号に直結する実装（FortniteGame.tsx:6020-6021）のため、
+ *   プリセットでは番号を変えられない。FortniteGame.tsx 側の対応が必要。
+ * - joinDance：KeyT のまま。Wiki の T は Trap Equip/Picker だが xcord に
+ *   トラップ装備アクションがないため、xcord 独自の「一緒に踊る」を T に残した。
+ * - Z/X/C：未割り当て（Wiki は Ability Slot 1〜3。xcord に対応アクションなし）。
+ * - V：未割り当て（Wiki は Selected Building Type。xcord に対応アクションなし）。
+ *   buildRoof は F4 へ移る。
+ * - emote：KeyB のまま（progameguides「Emote: B」。Wiki 表の「Quick Chat: B」
+ *   は Save the World 時代の表記のため、現行の B＝エモートを採用）。
+ * - その他（WASD・Space・Shift・Mouse0/2・R・E・G・Q・M・I・B・=・O・J・H・
+ *   Y・Escape）は Standard と同じ。ホーンは K-17・25巡で両プリセットとも
+ *   Mouse2（K キーは既定では未使用）。
+ */
+export const OLD_SCHOOL_KEY_OVERRIDES: Partial<Record<FortniteActionId, FortniteKeyBinding>> = {
+  buildWall: keyBinding("F1"),
+  buildFloor: keyBinding("F2"),
+  buildStair: keyBinding("F3"),
+  buildRoof: keyBinding("F4"),
+  harvest: keyBinding(""),
+};
+
+/** プリセットのキー表を新しいオブジェクトで返す（呼び出し元の変更が既定に波及しない）。 */
+export function keyboardPresetKeys(preset: FortniteKeyboardPreset): FortniteKeyBindings {
+  const keys = {} as FortniteKeyBindings;
+  for (const id of Object.keys(DEFAULT_FORTNITE_SETTINGS.keys) as FortniteActionId[]) {
+    keys[id] = { ...DEFAULT_FORTNITE_SETTINGS.keys[id] };
+  }
+  if (preset === "oldSchool") {
+    for (const [id, b] of Object.entries(OLD_SCHOOL_KEY_OVERRIDES) as [FortniteActionId, FortniteKeyBinding][]) {
+      keys[id] = { ...b };
+    }
+  }
+  return keys;
+}
+
+/** プリセットを適用した設定を返す（keys を一括で置き換える。元の設定は変えない）。 */
+export function applyKeyboardPreset(
+  settings: FortniteSettings,
+  preset: FortniteKeyboardPreset,
+): FortniteSettings {
+  return { ...settings, keyboardPreset: preset, keys: keyboardPresetKeys(preset) };
+}
+
+/** キー表がどのプリセットと一致するかを返す。一致しなければ "custom"。 */
+export function detectKeyboardPreset(keys: FortniteKeyBindings): FortniteKeyboardPreset | "custom" {
+  const same = (a: FortniteKeyBindings, b: FortniteKeyBindings): boolean => {
+    for (const id of Object.keys(a) as FortniteActionId[]) {
+      if (a[id]?.primary !== b[id]?.primary || a[id]?.secondary !== b[id]?.secondary) return false;
+    }
+    return true;
+  };
+  if (same(keys, DEFAULT_FORTNITE_SETTINGS.keys)) return "standard";
+  if (same(keys, keyboardPresetKeys("oldSchool"))) return "oldSchool";
+  return "custom";
+}
 
 /** 武器スロット切替（1〜6キー）はキー変更の対象外。予約済みとして拒否する。 */
 export const RESERVED_SLOT_KEYS = ["Digit1", "Digit2", "Digit3", "Digit4", "Digit5", "Digit6"];
@@ -682,12 +984,13 @@ export function mouseLookDelta(
     | "editSensMult"
     | "invertX"
     | "invertY"
+    | "invertAirborne"
   >,
   aiming: boolean,
   scoped: boolean,
   movementX: number,
   movementY: number,
-  mode?: { buildMode?: boolean; editing?: boolean },
+  mode?: { buildMode?: boolean; editing?: boolean; airborne?: boolean },
 ): { yawDelta: number; pitchDelta: number } {
   const mult =
     aimingSensMult(s, aiming, scoped) *
@@ -696,9 +999,13 @@ export function mouseLookDelta(
       : mode?.buildMode === true
         ? s.buildSensMult
         : 1);
+  // M-6・20巡：Invert Airborne Controls。空中（mode.airborne）のときだけ
+  // 両軸とも反転する。グライダー・スカイダイビングも空中として Game 側が
+  // 渡す（FortniteGame.tsx の視点適用側で airborne 判定を渡すこと）。
+  const airborneFlip = mode?.airborne === true && s.invertAirborne === true ? -1 : 1;
   return {
-    yawDelta: -movementX * BASE_SENS_RAD_PER_PX * s.sensX * mult * (s.invertX ? -1 : 1),
-    pitchDelta: -movementY * BASE_SENS_RAD_PER_PX * s.sensY * mult * (s.invertY ? -1 : 1),
+    yawDelta: -movementX * BASE_SENS_RAD_PER_PX * s.sensX * mult * (s.invertX ? -1 : 1) * airborneFlip,
+    pitchDelta: -movementY * BASE_SENS_RAD_PER_PX * s.sensY * mult * (s.invertY ? -1 : 1) * airborneFlip,
   };
 }
 
@@ -724,17 +1031,21 @@ export function padLookSpeedRadPerSec(
 export function touchLookDelta(
   s: Pick<
     FortniteSettings,
-    "sensX" | "sensY" | "adsSensMult" | "scopeSensMult" | "invertX" | "invertY"
+    "sensX" | "sensY" | "adsSensMult" | "scopeSensMult" | "invertX" | "invertY" | "invertAirborne"
   >,
   aiming: boolean,
   scoped: boolean,
   dx: number,
   dy: number,
+  mode?: { airborne?: boolean },
 ): { yawDelta: number; pitchDelta: number } {
   const mult = aimingSensMult(s, aiming, scoped);
+  // M-6・20巡：Invert Airborne Controls。空中（mode.airborne）のときだけ
+  // 両軸とも反転する（マウスと同じ写像）。
+  const airborneFlip = mode?.airborne === true && s.invertAirborne === true ? -1 : 1;
   return {
-    yawDelta: -dx * TOUCH_LOOK_BASE_RAD_PER_PX * s.sensX * mult * (s.invertX ? -1 : 1),
-    pitchDelta: -dy * TOUCH_LOOK_BASE_RAD_PER_PX * s.sensY * mult * (s.invertY ? -1 : 1),
+    yawDelta: -dx * TOUCH_LOOK_BASE_RAD_PER_PX * s.sensX * mult * (s.invertX ? -1 : 1) * airborneFlip,
+    pitchDelta: -dy * TOUCH_LOOK_BASE_RAD_PER_PX * s.sensY * mult * (s.invertY ? -1 : 1) * airborneFlip,
   };
 }
 
@@ -754,14 +1065,14 @@ export function pxPerFullTurn(sens: number): number {
  *   最初のイベントに載って視点が跳ぶのを防ぐ（Chrome で再現する既知の挙動）。
  * - MOUSE_DELTA_CLAMP_PX: 1回の mousemove で受け付ける movement 上限。
  *   ロック外れ中の蓄積などで数千pxの巨大な delta が1イベントに載ったときの
- *   視点の暴走を抑える。既定感度 1倍では 2000px のスパイクが 5.00rad（286°）
- *   になるところを 250px → 0.625rad（36°）に抑える。感度 10倍では
- *   250px でも 6.25rad になるが、251px で 360°回る設定自体がそういう
- *   設定のため、クランプは「異常な1発」を「通常の速いフリック相当」に
- *   落とすことが目的。通常プレイの 1イベントは数px〜数十pxなので体感に影響しない。
+ *   視点の暴走を抑える。M-3（2026-11-28）：旧値 250px では高DPI・高速フリックで
+ *   1イベントが上限を超えやすく、超えた分が切り捨てられて視点が手の動きに
+ *   追いつかなかった。1000px に緩和する（既定感度 1倍では 1000px ≒ 2.5rad・
+ *   約143°で、素早い振り向き1回分に相当。完全撤去は暴走防止のためしない）。
+ *   通常プレイの 1イベントは数px〜数十pxなので体感に影響しない。
  */
 export const POINTER_LOCK_SETTLE_MS = 50;
-export const MOUSE_DELTA_CLAMP_PX = 250;
+export const MOUSE_DELTA_CLAMP_PX = 1000;
 
 /** mousemove の movement を ±MOUSE_DELTA_CLAMP_PX に収める純粋関数（2026-11-26 マウスC）。 */
 export function clampMouseDelta(
@@ -938,6 +1249,8 @@ export function loadFortniteSettings(): FortniteSettings {
     forceJog: false,
     diagonalAngleDeg: 45,
   language: "ja",
+    matchmakingRegion: "auto",
+    lobbyBgmRandom: false,
     fpsLimit: 0,
     showFps: false,
     antialias: true,
@@ -958,7 +1271,7 @@ export function loadFortniteSettings(): FortniteSettings {
     padDeadzoneLeft: 0.06,
     padDeadzoneRight: 0.1,
     touchDashThreshold: 0.92,
-    seeConfrontationalEmotes: true,
+    seeConfrontationalEmotes: "friends",
     soundQuality: "high",
     backgroundAudio: true,
   };
@@ -1043,6 +1356,7 @@ export function loadFortniteSettings(): FortniteSettings {
       rawInput: p.rawInput !== false,
       invertX: p.invertX === true,
       invertY: p.invertY === true,
+      invertAirborne: p.invertAirborne === true,
       volume,
       keys,
       autoPickupWeapons: p.autoPickupWeapons === true,
@@ -1057,9 +1371,23 @@ export function loadFortniteSettings(): FortniteSettings {
       sprintCancelsReloading: p.sprintCancelsReloading === true,
       autoConfirmEdits: p.autoConfirmEdits === true,
       confirmEditOnRelease: p.confirmEditOnRelease === true,
+      // K-6：旧セーブには無いため未定義なら既定オフ。
+      simpleEdit: p.simpleEdit === true,
+      // K-12：旧セーブには無いため未定義なら既定オン（現行挙動を維持）。
+      holdToSwapPickup: p.holdToSwapPickup !== false,
+      // K-14：旧セーブには無いため未定義なら既定オフ。
+      resetBuildingChoice: p.resetBuildingChoice === true,
+      // K-11：旧セーブには無いため未定義なら既定オフ。
+      simpleBuild: p.simpleBuild === true,
+      // K-13：旧セーブには無いため未定義なら既定オフ（プリ・エディット可）。
+      disablePreEdit: p.disablePreEdit === true,
+      // K-5：旧セーブ・壊れた値は既定 "standard"。
+      keyboardPreset: p.keyboardPreset === "oldSchool" ? "oldSchool" : "standard",
       openDoorsAutomatically: p.openDoorsAutomatically !== false,
       forceJog: p.forceJog === true,
-      seeConfrontationalEmotes: p.seeConfrontationalEmotes !== false,
+      seeConfrontationalEmotes: normalizeConfrontationalEmotesVisibility(
+        p.seeConfrontationalEmotes,
+      ),
       // 旧セーブには無い・壊れた値は既定 "high"（現行の音のまま）。
       soundQuality: p.soundQuality === "low" ? "low" : "high",
       backgroundAudio: p.backgroundAudio !== false,
@@ -1071,7 +1399,11 @@ export function loadFortniteSettings(): FortniteSettings {
         DIAGONAL_ANGLE_MAX,
       ),
       language: p.language === "en" ? "en" : "ja",
-      fpsLimit: ([0, 30, 60, 120, 144] as const).includes(p.fpsLimit as FortniteFpsLimit)
+      // L-10：旧セーブ・壊れた値は既定 "auto"（正規化で吸収）。
+      matchmakingRegion: normalizeMatchmakingRegion(p.matchmakingRegion),
+      // L-11：旧セーブには無いため未定義なら既定オフ。
+      lobbyBgmRandom: p.lobbyBgmRandom === true,
+      fpsLimit: FORTNITE_FPS_LIMITS.includes(p.fpsLimit as FortniteFpsLimit)
         ? (p.fpsLimit as FortniteFpsLimit)
         : 0,
       showFps: p.showFps === true,
@@ -1223,7 +1555,7 @@ export function resetFortniteSettings(): FortniteSettings {
     padDeadzoneLeft: 0.06,
     padDeadzoneRight: 0.1,
     touchDashThreshold: 0.92,
-    seeConfrontationalEmotes: true,
+    seeConfrontationalEmotes: "friends",
     soundQuality: "high",
     backgroundAudio: true,
   };
@@ -1244,6 +1576,49 @@ export function findKeyConflict(
     if (bindingHas(keys[def.id], code)) return def.id;
   }
   return null;
+}
+
+/**
+ * キー競合の解決方法（K-8）。本家は1キーに1アクションしか割り当てられず、
+ * 新しいアクションにキーを割り当てると前のアクションは未割り当てになる
+ * （Epic の説明に警告なし・取り消しなし）。
+ * - "swap"：従来の入れ替え（相手アクションが、今の枠の古いキーをもらう）。
+ * - "unbind"：本家と同じ（相手アクションを未割り当てにする）。
+ * - "cancel"：何もしない（null を返す）。
+ */
+export type KeyConflictResolution = "swap" | "unbind" | "cancel";
+
+/**
+ * キー割り当ての適用（K-8）。code を action の slot（主・副）に割り当てる。
+ * 競合があれば resolution に従って解決する。競合がなければそのまま割り当てる。
+ * 新しいキー表を返す（元のキー表は変えない）。"cancel" のときは null を返す。
+ */
+export function resolveKeyConflict(
+  keys: FortniteKeyBindings,
+  code: string,
+  action: FortniteActionId,
+  slot: "primary" | "secondary",
+  resolution: KeyConflictResolution,
+): FortniteKeyBindings | null {
+  if (!code) return null;
+  const conflict = findKeyConflict(keys, code, action);
+  if (resolution === "cancel" && conflict) return null;
+  const nextKeys: FortniteKeyBindings = { ...keys };
+  const cur: FortniteKeyBinding = { ...keys[action] };
+  if (conflict) {
+    const otherBinding: FortniteKeyBinding = { ...keys[conflict] };
+    const conflictSlot = otherBinding.primary === code ? "primary" : "secondary";
+    if (resolution === "unbind") {
+      // 本家と同じ：旧アクションを未割り当てにする。
+      nextKeys[conflict] = { ...otherBinding, [conflictSlot]: "" };
+    } else {
+      // 入れ替え：相手アクションのそのコードが入っている枠に、今の枠のコードを渡す
+      // （主・副の枠をまたがない。従来の挙動）。
+      nextKeys[conflict] = { ...otherBinding, [conflictSlot]: cur[slot] };
+    }
+  }
+  nextKeys[action] = { ...cur, [slot]: code };
+  return nextKeys;
 }
 
 /** ホイール方向のコード（A-15。キー割り当てのコードとして扱う）。 */

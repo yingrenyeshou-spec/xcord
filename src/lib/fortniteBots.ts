@@ -13,10 +13,18 @@ import { isTeammate, nearestDownedTeammate } from "./fortniteTypes";
 import { getWeapon } from "./fortniteCombat";
 
 /**
- * ボット名（2026-11-25・1702 Team B #15）。
- * 本家（Fortnite Wiki「Bots」）の命名規則「二つの単語＋1〜2桁の数字」
- * （例：BellyFlop40・KittyCat80・GhostChicken12）に寄せた 110 名。
+ * ボット名（2026-11-25・1702 Team B #15、2026-11-27・1302 Team A B-2 で改訂）。
+ * 本家（Fortnite Wiki「Bots」の Username List）は「二単語＋1〜2桁の数字」が
+ * 多いがそれだけではなく、数字なし（CrepeSalad 等）・3桁（AtTheBeach321）・
+ * 4桁（SpiffyPowder6866）・スペース入り（Brauny Banana）・特殊文字入り
+ * （&darkBeast&）が混ざっている。「AIs」ページも "often having two words in
+ * camel case followed by a 1 or 2 digit number" と「しばしば」と書くのみ。
+ * そのため 105 名のうち 14 名を実在の本家名に入れ替え、パターンを混ぜた
+ * （数字なし 10＝うちスペース入り 2・特殊文字 1 を含む、3桁以上 4、
+ * 残り 91 が従来の「二単語＋1〜2桁」型）。
  * createBots は重複なしで割り当てるため 99 体分より多めに入れてある。
+ * 名前は表示専用（キルフィードは React のテキスト描画で、スペースや & は
+ * そのまま表示される。ID・キーとしては使われない）ため、スペース・& は安全。
  */
 export const BOT_NAMES: string[] = [
   "GhostChicken12", "BellyFlop40", "KittyCat80", "TurboNinja07", "LuckyStriker23",
@@ -27,7 +35,7 @@ export const BOT_NAMES: string[] = [
   "GoldenTiger11", "SilverFox36", "HappyClown84", "CrazyBuilder45", "SneakyRogue62",
   "BraveLion18", "ChillyPenguin25", "MuddyFarmer91", "FunkyDancer13", "SaltySailor48",
   "SweatyGamer05", "DustyDriver39", "RustyKnight72", "PeppyPilot26", "JollyFisher54",
-  "ZippyRunner08", "QuietSniper61", "WildPanther33", "CalmWizard17", "BoldArcher79",
+  "Meshuncle", "QuietSniper61", "WildPanther33", "CalmWizard17", "BoldArcher79",
   "SwiftJumper44", "CleverFox22", "MightyTitan69", "GentleGiant04", "RapidRacer95",
   "CosmicStar71", "ElectricEel28", "FrozenYeti16", "HiddenNinja93", "JumpyFrog51",
   "KindBaker82", "LazyLion37", "MagicMage14", "NobleKnight60", "OceanRider85",
@@ -36,10 +44,10 @@ export const BOT_NAMES: string[] = [
   "ArcticFox01", "BananaBandit32", "CandyClown49", "DaringDiver75", "EchoHunter20",
   "FancyFisher43", "GrumpyBear06", "HastyHawk59", "IcyImpala81", "JazzyJumper35",
   "KeenKangaroo97", "LunarWolf50", "MellowMage87", "NiftyNinja38", "OnyxOwl70",
-  "PluckyPilot46", "QuirkyQueen53", "RowdyRanger94", "SassyShark67", "TidyTiger78",
-  "UrbanUmpire89", "VelvetViper12", "WindyWizard65", "XenialYeti33", "YummyBaker21",
-  "ZippyZebra56", "AmberArcher74", "BriskBuilder92", "CloudyClown19", "DizzyDancer83",
-  "EmeraldEagle27", "FrostyFox40", "GiddyGamer96", "HazyHunter58", "IvoryImpala69",
+  "PluckyPilot46", "A Sweaty Dog", "&darkBeast&", "SassyShark67", "TidyTiger78",
+  "UrbanUmpire89", "CrepeSalad", "WindyWizard65", "DoubleDaring", "YummyBaker21",
+  "ZippyZebra56", "SpiffyPowder6866", "AboveMule633", "AtTheBeach321", "HotelBlankets",
+  "LuckyNumber4279", "Brauny Banana", "BoldPrediction", "BrainInvader", "FlimsyGoat",
 ];
 
 function neutralInput(): Input {
@@ -99,6 +107,23 @@ function usableHealKind(bot: FighterState): boolean {
 }
 
 /**
+ * 着地直後の猶予判定（2026-11-27 開始直後の死亡対応）。
+ * プレイヤーが着地してから LANDING_GRACE_SECONDS 秒以内で、
+ * 武器を1つも持たず、着地後に攻撃もしていない場合に true。
+ * true のあいだ、ボットの敵走査はプレイヤーを標的・脅威から外す。
+ * 武器を拾うか攻撃するか、時間が過ぎれば猶予は終わる。
+ * ボット同士には適用しない（プレイヤー限定）。
+ */
+function isPlayerInLandingGrace(state: GameState, f: FighterState): boolean {
+  if (f !== state.player) return false;
+  const landAt = f.lastLandAt ?? -Infinity;
+  if (!(state.time - landAt < LANDING_GRACE_SECONDS)) return false;
+  if (f.slots.some((sl) => sl !== null)) return false;
+  if ((f.lastFiredAt ?? -Infinity) > landAt) return false;
+  return true;
+}
+
+/**
  * (x, z) から一番近い敵を探す。味方（excludeTeam が true のとき bot と
  * isTeammate な者）は標的から外す。gliding 中の者は狙わない。
  * プレイヤー死亡時は味方ボットも通常の敵ボットと同じ扱いにするため、
@@ -122,6 +147,7 @@ function nearestEnemyTo(
     for (const f of all) {
       if (f === bot || !f.alive || f.gliding) continue;
       if (excludeTeam && isTeammate(bot, f)) continue;
+      if (isPlayerInLandingGrace(state, f)) continue;
       const d = dist2(x, z, f.pos.x, f.pos.z);
       if (d < bestD) {
         bestD = d;
@@ -134,6 +160,7 @@ function nearestEnemyTo(
   for (const f of all) {
     if (f === bot || !f.alive || f.gliding) continue;
     if (excludeTeam && isTeammate(bot, f)) continue;
+    if (isPlayerInLandingGrace(state, f)) continue;
     const d = dist2(x, z, f.pos.x, f.pos.z);
     if (d < maxDist) cands.push({ f, d });
   }
@@ -157,6 +184,14 @@ function nearestEnemy(
 /**
  * 最寄りのルート。anchor が指定されればその点から anchor.max 以内の物だけ
  * を対象にする（味方ボットがプレイヤーから 60m 以上離れるルートを狙わない用）。
+ * B-1・2026-11-27 Team A：弾薬（kind "ammo"）は対象から外す。
+ * 本家（Fortnite Wiki「AIs」— "Searching Ammo Crates and not picking up
+ * the ammo"）通りボットは弾薬を拾わない（pickUp の case "ammo" がボットに
+ * false を返す・0302 A-2）。弾薬を返すと、武器なし分岐・待機分岐が拾えない
+ * 弾薬へ向かい続け、その場で足踏みする。ボットのリロードは無限予備弾薬
+ * （#11）のため弾薬は不要。nearestLoot の呼び出しは3か所すべてボット専用
+ * （グライダー・武器なし・待機）で、プレイヤー側の拾得経路は別（stepPickups
+ * → pickUp）のため、ここでの除外はプレイヤーの挙動を変えない。
  */
 function nearestLoot(
   state: GameState,
@@ -167,6 +202,7 @@ function nearestLoot(
   let best: LootItem | null = null;
   let bestD = maxDist;
   for (const l of state.loot) {
+    if (l.kind === "ammo") continue;
     if (anchor && dist2(anchor.x, anchor.z, l.pos.x, l.pos.z) > anchor.max) continue;
     const d = dist2(bot.pos.x, bot.pos.z, l.pos.x, l.pos.z);
     if (d < bestD) {
@@ -191,6 +227,8 @@ interface BotMemory {
   emoteUntil: number;
   nextCrouchAt: number;
   crouchUntil: number;
+  /** 次にスライドを試みてよい時刻（B-6・28巡）。0 = いつでも可。 */
+  nextSlideAt: number;
   /** 2x1ボックス建築の残り手順（0302 #6）。null = ボックス建築中でない。 */
   boxQueue: BoxStep[] | null;
   /** 現在のボックス手順を保持しているティック数（設置されるまで待つ用）。 */
@@ -228,6 +266,7 @@ function memoryOf(bot: FighterState): BotMemory {
       emoteUntil: 0,
       nextCrouchAt: 0,
       crouchUntil: 0,
+      nextSlideAt: 0,
       boxQueue: null,
       boxStepTicks: 0,
       lastTriggerAt: -1000,
@@ -245,8 +284,32 @@ function memoryOf(bot: FighterState): BotMemory {
 /** 発見距離（#8）：skill 0.2→47m、0.5→80m、1.0→135m。旧式は最大60m。 */
 export const BOT_SPOT_DIST_BASE = 25;
 export const BOT_SPOT_DIST_PER_SKILL = 110;
+/**
+ * 戦闘中のスライド（B-6・28巡。以下すべて設計値）。
+ * 本家はボットが戦闘中の移動にスライドを混ぜる（コミュニティのボット
+ * 見分け方インフォグラフィック2件のみが根拠で、Wiki「Bots」にスライドの
+ * 記載はないため確度：中。頻度は控えめにしている）。
+ * - BOT_SLIDE_RATE_PER_SEC：接近中にスライドを試みる頻度（/秒）。
+ * - BOT_SLIDE_COOLDOWN_SEC：次のスライドまでの最短間隔（＋0〜同秒のランダム）。
+ * - BOT_SLIDE_MIN_DIST／MAX_DIST：スライドを試みる敵との距離（m）。
+ */
+export const BOT_SLIDE_RATE_PER_SEC = 0.4;
+export const BOT_SLIDE_COOLDOWN_SEC = 6;
+export const BOT_SLIDE_MIN_DIST = 12;
+export const BOT_SLIDE_MAX_DIST = 40;
 /** 標的探索の上限距離（#8）：旧式 70m → 150m。 */
 export const BOT_ENEMY_SEARCH_DIST = 150;
+/**
+ * 着地直後の猶予（2026-11-27 開始直後の死亡対応。チケット班の指示 §3）。
+ * プレイヤーが着地してからこの秒数のあいだ、武器を持たず・攻撃もして
+ * いなければ、ボットはそのプレイヤーを標的にしない。
+ * 5秒は仮定値（チケット班の指示は 5〜8秒）。本家に同仕様の出典はない。
+ * なおチケット班のレポートは resolveBotTarget（910行目付近）を標的選定と
+ * 書いているが、resolveBotTarget は壁迂回の「移動目標」を返す関数で、
+ * 戦闘の標的選定は nearestEnemy／nearestEnemyTo（＋脅威判定の
+ * nearestLiveEnemy）が担う。猶予はその3走査に入れる。
+ */
+export const LANDING_GRACE_SECONDS = 5;
 /** 反応遅延（#9）：1.0 - skill*0.7 秒（skill 1.0→0.3秒、0.2→0.86秒）。 */
 export function botReactionDelay(skill: number): number {
   return 1.0 - skill * 0.7;
@@ -310,6 +373,18 @@ export const BOT_BOX_TRIGGER_DAMAGE_WINDOW_SEC = 2.0;
 export const BOT_BOX_TRIGGER_HP = 80;
 /** ボックス建築に必要な素材（0302 #6）：床＋壁4枚＋屋根＝6ピース×10。 */
 export const BOT_BOX_MIN_MATERIALS = 60;
+/**
+ * ボットの収穫の打ち切り値（B-5・2026-11-28 23巡）。本家 Wiki「Bots」は
+ * 倒したボットが "usually have plenty of Materials" とするが、旧式は
+ * 合計30で収穫を打ち切っており、壁3〜4枚分しか持たなかった。
+ * 2x1ボックス建築に必要な BOT_BOX_MIN_MATERIALS = 60 に届くよう、
+ * 調査の推奨 100〜200 の中間値 150 とした。1振り約9〜16素材のため
+ * 150 まで貯めるのに約10〜16振り（約10〜16秒）かかる。
+ * 建築頻度・バランスへの影響：素材は建築で消費される（1ピース10・
+ * ボックス1回60）ため、150あっても最大15ピース分で頭打ちになり、
+ * 収穫し直さない限り建築し続けられない。素材ルートの拾得は別枠。
+ */
+export const BOT_HARVEST_MATERIAL_CAP = 150;
 /** ボックスの1手順が置かれずにスキップされるまでのティック数（0302 #6）。
  * ターボ建築は 0.05秒間隔のため、通常は数ティックで置かれる。
  * 既に同種ピースがある・素材切れ等のときの無限待ち防止。 */
@@ -403,6 +478,7 @@ function nearestLiveEnemy(
   for (const f of all) {
     if (f === bot || !f.alive || f.gliding || f.downed === true) continue;
     if (excludeTeam && isTeammate(bot, f)) continue;
+    if (isPlayerInLandingGrace(state, f)) continue;
     const d = dist2(bot.pos.x, bot.pos.z, f.pos.x, f.pos.z);
     if (d < bestD) {
       bestD = d;
@@ -577,6 +653,9 @@ function nearestPoiLootTarget(
   let best: { x: number; z: number } | null = null;
   let bestD = Infinity;
   for (const l of state.loot) {
+    // B-1・2026-11-27 Team A：弾薬は降下目標からも外す（nearestLoot と同じ理由。
+    // ボットは弾薬を拾わないため、弾薬の場所へ降りても武器がないままになる）。
+    if (l.kind === "ammo") continue;
     const dPoi = dist2(poi.x, poi.z, l.pos.x, l.pos.z);
     if (dPoi > 200) continue;
     if (dPoi < bestD) {
@@ -626,7 +705,26 @@ function shouldJump(state: GameState, bot: FighterState, yaw: number): boolean {
 /** ボットのエモートの長さ（#14）。ループしないもの 2.0秒、ループするもの 3.0秒。 */
 export const BOT_EMOTE_ONE_SHOT_SECONDS = 2.0;
 export const BOT_EMOTE_LOOP_SECONDS = 3.0;
-const BOT_EMOTE_LOOP_IDS = new Set(["dance", "floss", "robot", "spin"]);
+const BOT_EMOTE_LOOP_IDS = new Set(["dance", "floss", "robot", "spin", "conga", "high-five"]);
+/**
+ * トラバーサルエモートの id（A-10・2026-11-27 1502）。
+ * fortniteEmotes.ts の EMOTES の traversal: true と同期させること
+ * （BOT_EMOTE_LOOP_IDS と同じくローカルの写し。ボット側は emotes を
+ * import しない契約のため、ここで持つ。現行は conga のみ）。
+ */
+const BOT_TRAVERSAL_EMOTE_IDS = new Set(["conga"]);
+/**
+ * トラバーサルエモート中のボットの移動速度（m/s。A-10）。
+ * エンジンの JOG_SPEED（fortniteEngine.ts:258・2m/s）と同じ値。
+ * 本家 Wiki「Movement」表でエモート可の移動状態は Jogging (Slow) 2m/s のみ。
+ */
+export const BOT_TRAVERSAL_EMOTE_JOG_SPEED = 2;
+/**
+ * エンジンの歩行速度 WALK_SPEED（fortniteEngine.ts:179・5.48m/s）の写し。
+ * input.moveZ の比率計算用（2 / 5.48 ≒ 0.365 で約 2m/s になる）。
+ * エンジンは input の大きさを速度に反映する（len <= 1 は正規化しない）。
+ */
+const BOT_WALK_SPEED = 5.48;
 /** キル時・待機時に出すエモートの候補（fortniteEmotes.ts の EMOTES の id）。 */
 const BOT_KILL_EMOTES = ["cheer", "taunt", "dance", "laugh"];
 const BOT_IDLE_EMOTES = ["wave", "dance", "bow"];
@@ -658,6 +756,66 @@ function clearBotEmote(bot: FighterState): void {
   bot.emote = null;
 }
 
+/**
+ * ボットのアウトフィット候補（28巡 B-8）。
+ * SKINS（fortniteCosmetics.ts）の id と一致させること。描画側は
+ * getSkinById(id) で色を引く。本家はボットごとに別アウトフィットを使う
+ * （Wiki「Bots」Cosmetics 節「Bots will use a set number of cosmetics,
+ * ranging from Recruit Outfits to even in rare occasions Unreleased
+ * Cosmetics」）。コラボ・パス限定も含めた全スキンから選ぶ（本家も
+ * 未発売コスメをボットが使うことがあるため）。
+ * 注意：ここに無い id を追加しないこと。SKINS に新スキンが増えたら
+ * こちらにも追加すること。
+ */
+export const BOT_OUTFIT_IDS: readonly string[] = [
+  "default", "ranger", "striker", "pop", "snow", "shadow", "midnight",
+  "legend", "surfer", "sunset", "pixel", "ember", "volt", "ninja",
+  "aurora", "galaxy", "coral-pop", "frost-ranger", "golden-volt",
+  "shadow-pixel", "mint-surfer", "crimson-aurora", "midnight-galaxy",
+  "sunset-ember", "luffy", "nami", "usopp", "zoro", "sanji", "chopper",
+  "buggy", "ace", "robin", "kawaii-leader", "buccaneer-jones",
+  "charlotte-sensei", "captain-x",
+];
+
+/**
+ * ボットのバックブリング候補（28巡 B-8）。
+ * バックブリングのカタログ自体が xcord に存在しないため、ボット用の
+ * プールをここで定義する（全て設計値）。shape は描画側が解釈する
+ * 簡易形状（pack＝リュック、cape＝マント、shield＝盾、wings＝翼、
+ * quiver＝矢筒、satchel＝肩掛け袋）。本家のバックブリングの形状・色の
+ * 実値は未確認のため、実物と一致しないものがある。
+ */
+export interface BotBackblingDef {
+  id: string;
+  name: string;
+  shape: "pack" | "cape" | "shield" | "wings" | "quiver" | "satchel";
+  color: string;
+}
+export const BOT_BACKBLINGS: readonly BotBackblingDef[] = [
+  { id: "bb-pack-ridge", name: "リュック", shape: "pack", color: "#7c5a3a" },
+  { id: "bb-cape-crimson", name: "マント", shape: "cape", color: "#b91c1c" },
+  { id: "bb-shield-round", name: "円盾", shape: "shield", color: "#94a3b8" },
+  { id: "bb-wings-angel", name: "翼", shape: "wings", color: "#f8fafc" },
+  { id: "bb-quiver-hunter", name: "矢筒", shape: "quiver", color: "#92400e" },
+  { id: "bb-satchel-scout", name: "肩掛け袋", shape: "satchel", color: "#3f6212" },
+  { id: "bb-pack-neon", name: "ネオンリュック", shape: "pack", color: "#22d3ee" },
+  { id: "bb-cape-shadow", name: "影マント", shape: "cape", color: "#1f2937" },
+  { id: "bb-shield-tower", name: "塔盾", shape: "shield", color: "#78350f" },
+  { id: "bb-wings-bat", name: "コウモリ翼", shape: "wings", color: "#312e81" },
+  { id: "bb-pack-tank", name: "酸素タンク", shape: "pack", color: "#0e7490" },
+  { id: "bb-cape-banner", name: "旗", shape: "cape", color: "#166534" },
+];
+
+/** 文字列の簡易ハッシュ（FNV-1a）。B-8 の割り当てに使う。 */
+function hashStr(s: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
 export function createBots(count: number, rng: () => number): FighterState[] {
   // 名前をシャッフルして重複なしで割り当てる。
   const names = [...BOT_NAMES];
@@ -673,11 +831,34 @@ export function createBots(count: number, rng: () => number): FighterState[] {
     if (r < 0.6) skill = 0.2 + rng() * 0.3;
     else if (r < 0.9) skill = 0.5 + rng() * 0.3;
     else skill = 0.8 + rng() * 0.2;
+    // バトルパスレベル（16巡 B-3。本家はキルフィードでボットのBPレベルが見える）。
+    // 分布の本家出典はないため skill と同じ 60/30/10 の重みで割り振る
+    // （低レベル 1〜30 が約6割、中 31〜70 が約3割、高 71〜100 が約1割）。
+    // 実ロビーも低レベルが多数・高レベルは少数という想定の設計値。
+    const lr = rng();
+    let battlePassLevel: number;
+    if (lr < 0.6) battlePassLevel = 1 + Math.floor(rng() * 30);
+    else if (lr < 0.9) battlePassLevel = 31 + Math.floor(rng() * 40);
+    else battlePassLevel = 71 + Math.floor(rng() * 30);
     bots.push({
       id: `bot-${i}`,
       name: names[i % names.length],
       isBot: true,
       skill,
+      battlePassLevel,
+      // B-8（28巡）：アウトフィット一式とバックブリングを割り当てる。
+      // 名前＋通し番号のハッシュで決めるため、createBots の rng 消費量は
+      // 変わらない（既存プローブの再現性に影響しない）。名前は試合ごとに
+      // シャッフルされるため、同じ番号でも試合ごとに違う組み合わせになる。
+      skinId:
+        BOT_OUTFIT_IDS[
+          hashStr(names[i % names.length] + "#" + i) % BOT_OUTFIT_IDS.length
+        ],
+      backblingId:
+        BOT_BACKBLINGS[
+          hashStr("bb#" + i + "#" + names[i % names.length]) %
+            BOT_BACKBLINGS.length
+        ].id,
       pos: { x: 0, y: 300, z: 0 },
       yaw: rng() * Math.PI * 2,
       hp: 100,
@@ -960,6 +1141,9 @@ function stormTarget(state: GameState): { x: number; z: number } {
   // 移動量は小さい（0.3倍速）うえ円外に出れば逃走分岐が全速で次の円へ
   // 向かわせるため被害は限定的と判断し、今回はフォールバック除去のみを
   // 行う。待機中の円内待機を現行の円内に留める制御は次ラウンド検討。
+  // S-5・2026-11-27 Team A：上記の「次ラウンド検討」は待機分岐側で対応済み。
+  // 待機中の drift は目標（次の円の中心）が現行円の内側にあるときだけ行い、
+  // 目標が円外ならその場に留まる（待機分岐のガード参照）。
   return { x: state.storm.targetCenter.x, z: state.storm.targetCenter.z };
 }
 
@@ -1160,7 +1344,19 @@ export function updateBots(state: GameState, dt: number): void {
       clearBotEmote(bot);
     }
     // エモート中はその場で立ち止まる（移動・発射しない）。
+    // ただしトラバーサルエモート（A-10・2026-11-27 1502）は移動しながら踊る：
+    // 前進のみ・ジョグ速度（2m/s）相当で進み続ける。向きは現在の yaw のまま
+    // （目標への操舵はしない。踊りながら進むだけ）。
+    // 速度の出し方：エンジンの stepMovement は input の大きさを速度に反映
+    // する（len <= 1 は正規化しない）ため、moveZ = 2 / 5.48 ≒ 0.365 で
+    // 約 2m/s（= JOG_SPEED）になる。発射はしない。
     if (bot.emoteId && state.time < mem.emoteUntil) {
+      if (BOT_TRAVERSAL_EMOTE_IDS.has(bot.emoteId)) {
+        input.yaw = bot.yaw;
+        input.moveZ = BOT_TRAVERSAL_EMOTE_JOG_SPEED / BOT_WALK_SPEED;
+        bot.input = input;
+        continue;
+      }
       bot.input = input;
       continue;
     }
@@ -1179,6 +1375,26 @@ export function updateBots(state: GameState, dt: number): void {
       input.moveZ = 1;
       input.sprint = true;
       if (shouldJump(state, bot, y)) input.jump = true;
+      bot.input = input;
+      continue;
+    }
+
+    // ---- 宝箱チャンネル中の Eキー長押し（B-4・2026-11-28 23巡） ----
+    // stepBotChests（fortniteEngine.ts）が宝箱・弾薬箱・補給物資の開封を
+    // startInteract の 1.0秒チャンネルで開始する。チャンネル中は Eキー
+    // （interactHeld）を押し続けないと updateInteract が即キャンセル
+    // するため、ここで長押ししてその場に立ち止まる（移動入力はエンジンの
+    // stepMovement がインタラクト中に無効化するため、moveZ=0 は保険）。
+    // ストーム外への逃走はこのより前で処理されるため、円外では逃げるのを
+    // 優先し、チャンネルは updateInteract の範囲外判定で切れる。
+    if (
+      bot.interact &&
+      (bot.interact.kind === "chest" || bot.interact.kind === "container")
+    ) {
+      input.interactHeld = true;
+      input.moveZ = 0;
+      input.moveX = 0;
+      input.firing = false;
       bot.input = input;
       continue;
     }
@@ -1391,21 +1607,55 @@ export function updateBots(state: GameState, dt: number): void {
       else input.moveZ = 0.3;
       input.moveX = Math.sin(state.time * 2 + bot.skill * 10) > 0 ? 0.7 : -0.7;
       input.sprint = combatDist > 30;
+      // スライド（B-6・28巡）：戦闘中の接近時にダッシュ＋しゃがみトグルを
+      // 同ティックで出し、スライドに入る。エンジンのスライド条件は
+      // 「ダッシュ中のしゃがみトグル」（fortniteEngine.ts のしゃがみ処理）
+      // のため、sprint を立てた同ティックで crouchToggle を立てる必要がある。
+      // 旧式はしゃがみを接近・中距離のときだけ使い、そのとき sprint は
+      // false だったため構造的にスライドできなかった。
+      // スライドの開始にはエンジンの isSprinting が要り、射撃中はダッシュ
+      // できないため、スライドを決めたティックだけ射撃を1ティック止める
+      // （本家もスライド開始には射撃をやめる必要がある。スライド中は
+      // エンジンの既存ルールで射撃できるため、翌ティックから撃ち続ける）。
+      // 回復中・スタミナ切れ・空中・建築中は試みない。
+      let slidThisTick = false;
+      if (
+        !bot.sliding &&
+        !bot.crouching &&
+        bot.grounded &&
+        combatDist > BOT_SLIDE_MIN_DIST &&
+        combatDist <= BOT_SLIDE_MAX_DIST &&
+        (bot.stamina ?? 100) > 0 &&
+        state.time >= mem.nextSlideAt &&
+        Math.random() < dt * BOT_SLIDE_RATE_PER_SEC
+      ) {
+        input.sprint = true;
+        input.crouchToggle = true;
+        input.firing = false;
+        mem.nextSlideAt =
+          state.time +
+          BOT_SLIDE_COOLDOWN_SEC +
+          Math.random() * BOT_SLIDE_COOLDOWN_SEC;
+        slidThisTick = true;
+      }
       // しゃがみ（#4）：戦闘中にたまにしゃがむ。ダッシュ中（30m超）は
       // しゃがみトグルがスライドになるため、接近・中距離のときだけ。
       // しゃがみ中は 1.5〜3.5秒で立ち上がり、2〜6秒後にまたしゃがむ。
-      if (bot.crouching && state.time >= mem.crouchUntil) {
-        input.crouchToggle = true;
-        mem.nextCrouchAt = state.time + 2 + Math.random() * 4;
-      } else if (
-        !bot.crouching &&
-        combatDist <= 30 &&
-        combatDist > 12 &&
-        state.time >= mem.nextCrouchAt &&
-        Math.random() < dt * 0.25
-      ) {
-        input.crouchToggle = true;
-        mem.crouchUntil = state.time + 1.5 + Math.random() * 2;
+      // スライドしたティックは通常のしゃがみ分岐を出さない（トグルの二重発行を防ぐ）。
+      if (!slidThisTick) {
+        if (bot.crouching && state.time >= mem.crouchUntil) {
+          input.crouchToggle = true;
+          mem.nextCrouchAt = state.time + 2 + Math.random() * 4;
+        } else if (
+          !bot.crouching &&
+          combatDist <= 30 &&
+          combatDist > 12 &&
+          state.time >= mem.nextCrouchAt &&
+          Math.random() < dt * 0.25
+        ) {
+          input.crouchToggle = true;
+          mem.crouchUntil = state.time + 1.5 + Math.random() * 2;
+        }
       }
       // 建築（#5・#12）：skill 0.7 以上は戦闘中にたまに1枚ずつ建てる。
       // 2x1ボックス建築（0302 #6）は戦闘ブロックの前で処理する。
@@ -1466,7 +1716,7 @@ export function updateBots(state: GameState, dt: number): void {
 
     // ---- 素材がない：近くの収穫できるプロップへ向かい、つるはしを振る ----
     const totalMat = bot.materials.wood + bot.materials.brick + bot.materials.metal;
-    if (totalMat < 30) {
+    if (totalMat < BOT_HARVEST_MATERIAL_CAP) {
       let best: { x: number; z: number } | null = null;
       let bestD = 60;
       for (const p of state.world.props) {
@@ -1495,7 +1745,7 @@ export function updateBots(state: GameState, dt: number): void {
 
     // ---- 宝箱へ向かう（#2）：未開封の宝箱を目的地候補に加える ----
     // 武器あり・ストーム内・敵なしのときに 150m 以内の宝箱へ向かう。
-    // そばを通りかかれば即開封する仕組み（stepBotChests）は従来通り。
+    // そばを通りかかれば1.0秒チャンネルで開封する仕組み（stepBotChests）は従来通り。
     const chest = nearestUnopenedChestFor(state, bot, 150, allyAnchor);
     if (chest) {
       const rt = resolveBotTarget(state, bot, chest.x, chest.z);
@@ -1525,12 +1775,30 @@ export function updateBots(state: GameState, dt: number): void {
       if (bot.buildMode) input.toggleBuild = true;
     } else {
       // 何もなければ次の円の中心寄りに少し移動して待つ（#6）。
+      // S-5・2026-11-27 Team A：次の円の中心が現行円の内側にあるときだけ
+      // drift する。移動フェーズ（7〜11）では次の中心が現行円の外に出うる
+      // ため、ガードなしだと円内のボットが待機中に円外へ歩き出して
+      // ストームダメージ（5〜10%/秒）を無為に受ける。目標が現行円の外なら
+      // その場に留まる（本家は待機中に次の円へ動くかはプレイヤー自身の判断で、
+      // 縮小開始前にストームへ入る必要はない）。
+      // 目標が円内なら、円内の点から円内の点への直線は円内に収まるため安全。
+      // フェーズ1〜6は次の中心が現行中心と同一（内包）のため従来通り drift する。
+      // 円外への逃走分岐・ダウン中の這いは別分岐（stormTarget を直接使う）のため
+      // このガードの影響を受けない。
       const t = stormTarget(state);
-      const rt = resolveBotTarget(state, bot, t.x, t.z);
-      const y = yawTo(bot.pos.x, bot.pos.z, rt.x, rt.z);
-      input.yaw = y;
-      input.moveZ = 0.3;
-      if (shouldJump(state, bot, y)) input.jump = true;
+      const targetInCircle =
+        dist2(state.storm.center.x, state.storm.center.z, t.x, t.z) <=
+        state.storm.radius;
+      if (targetInCircle) {
+        const rt = resolveBotTarget(state, bot, t.x, t.z);
+        const y = yawTo(bot.pos.x, bot.pos.z, rt.x, rt.z);
+        input.yaw = y;
+        input.moveZ = 0.3;
+        if (shouldJump(state, bot, y)) input.jump = true;
+      } else {
+        // 円外の目標へは drift しない（その場待機）。
+        input.moveZ = 0;
+      }
       // 待機時エモート（#14）：何もないとき低確率（約2%/秒）でエモートする。
       if (!bot.emoteId && Math.random() < dt * 0.02) {
         startBotEmote(

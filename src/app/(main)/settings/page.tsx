@@ -320,9 +320,15 @@ export default function SettingsPage() {
   };
 
   const handleAiMemoFile = async (file: File) => {
-    const text = (await file.text()).slice(0, 12000);
-    setAiPersonaNotes((prev) => (prev ? `${prev}\n\n${text}`.slice(0, 12000) : text));
-    setMsg("AI向けデータを読み込みました");
+    try {
+      const text = (await file.text()).slice(0, 12000);
+      setAiPersonaNotes((prev) => (prev ? `${prev}\n\n${text}`.slice(0, 12000) : text));
+      setMsg("AI向けデータを読み込みました");
+    } catch {
+      // 2026-11-28 0741 #6: 従来は try/catch が無く、ファイル読込失敗で
+      // 未処理 reject になっていた。
+      setMsg("AI向けデータの読み込みに失敗しました");
+    }
   };
 
   const saveAiProfile = async () => {
@@ -397,21 +403,28 @@ export default function SettingsPage() {
     // 従来は不正な値だとサーバーが 400 を返し、テーマ変更ごと失われていた。
     // 不正な場合はテーマだけ保存し、その旨を伝える。
     const accentOk = isValidAccentColor(nextAccent);
-    const res = await fetch("/api/me", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(accentOk ? { theme: nextTheme, accentColor: nextAccent } : { theme: nextTheme }),
-    });
-    if (res.ok) {
-      try {
-        sessionStorage.removeItem("xcord:preview:theme");
-        sessionStorage.removeItem("xcord:preview:accent");
-      } catch {}
-      // 成功時はメッセージを出さない (変更のたびに表示がうるさいため)。
-      // アクセント無効のときだけ従来どおり伝える。
-      if (!accentOk) setMsg("テーマを保存しました（アクセントカラーは #RRGGBB 形式で入力してください）");
-      mutate();
-    } else {
+    try {
+      const res = await fetch("/api/me", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(accentOk ? { theme: nextTheme, accentColor: nextAccent } : { theme: nextTheme }),
+      });
+      if (res.ok) {
+        try {
+          sessionStorage.removeItem("xcord:preview:theme");
+          sessionStorage.removeItem("xcord:preview:accent");
+        } catch {}
+        // 成功時はメッセージを出さない (変更のたびに表示がうるさいため)。
+        // アクセント無効のときだけ従来どおり伝える。
+        if (!accentOk) setMsg("テーマを保存しました（アクセントカラーは #RRGGBB 形式で入力してください）");
+        mutate();
+      } else {
+        setMsg("外観の保存に失敗しました");
+      }
+    } catch {
+      // 2026-11-28 0741 #3: 従来は try/catch が無く、通信失敗時に
+      // 未処理 reject になっていた。デバウンス呼び出し (void) のため
+      // 呼び出し側でも拾えない。
       setMsg("外観の保存に失敗しました");
     }
   };
@@ -479,12 +492,24 @@ export default function SettingsPage() {
     }
     let pending = Array.isArray(followRequests) ? followRequests.length : -1;
     if (pending < 0) {
+      // 2026-11-28 0741 #2: 申請数が確定できないときは解除を中断する
+      // (フェイルクローズ)。従来は pending=0 として無言で確認を
+      // スキップし、鍵解除が即実行されていた。
       try {
         const r = await fetch("/api/follow-requests");
+        if (!r.ok) {
+          setMsg("フォロー申請の件数を確認できませんでした。通信状態を確認してからもう一度お試しください");
+          return;
+        }
         const d = await r.json().catch(() => null);
-        pending = Array.isArray(d) ? d.length : 0;
+        if (!Array.isArray(d)) {
+          setMsg("フォロー申請の件数を確認できませんでした。通信状態を確認してからもう一度お試しください");
+          return;
+        }
+        pending = d.length;
       } catch {
-        pending = 0;
+        setMsg("フォロー申請の件数を確認できませんでした。通信状態を確認してからもう一度お試しください");
+        return;
       }
     }
     if (pending > 0 && !confirm(`鍵アカウントを解除すると、保留中のフォロー申請 ${pending} 件がすべて承認され、申請中の全員がフォロワーになります。解除しますか？`)) return;
@@ -1471,6 +1496,10 @@ function PostNotifySubscriptionsCard() {
       const res = await fetch(`/api/users/${username}/notify-posts`, { method: "POST" });
       if (res.ok) mutate();
       else alert((await res.json().catch(() => ({}))).error || "通知の解除に失敗しました");
+    } catch {
+      // 2026-11-28 0741 #4: 従来は try/finally のみで、通信失敗時に
+      // 未処理 reject になっていた。
+      alert("通知の解除に失敗しました");
     } finally {
       setUnsubscribing(null);
     }

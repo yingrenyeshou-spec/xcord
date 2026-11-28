@@ -16,15 +16,53 @@ export interface FortniteSkin {
   /** Vコイン価格。デフォルトスキンは 0。 */
   price: number;
   /**
-   * ビルトインエモート（2026-11-26 2330 #4。本家の Built-in Emote）。
+   * 期間限定販売の終了時刻（epoch ms。2026-11-28 19巡 新-1：ワンピース
+   * コラボは 2026-12-05 23:59 UTC で販売終了）。未設定＝常設。
+   * 終了後はショップの日替わり枠・ロッカー購入の対象外になる。
+   */
+  limitedUntil?: number;
+  /**
+   * バトルパス専用報酬（2026-11-28 19巡 新-1：エース／ニコ・ロビン）。
+   * ショップの日替わり枠・ロッカー購入の対象外。パス報酬でのみ入手できる。
+   */
+  passOnly?: boolean;
+  /**
+   * ビルトインエモート（2026-11-26 2330 #4、2026-11-27 1502 A-4 で縮小）。
    * このスキンを装備しているときだけ使える固有エモートの id。
-   * EMOTES にあるものだけ有効（secret は不可）。未指定なら「手を振る」。
-   * 使えるエモートは9種しかないため、24スキンでは割り当てが重複する。
+   * EMOTES にあるものだけ有効（secret は不可）。未指定ならビルトインなしで、
+   * ホイールのビルトイン枠は空欄のまま（本家：Built-in Cosmetics は特定の
+   * スキンにだけ付属し、無ければ枠は空欄）。
+   * 本家でビルトイン付きが plausible なのはごく一部の特別なスキンのため、
+   * xcord では epic / legendary の「 signature 」3スキン（legend・galaxy・
+   * shadow）だけに残し、他の21スキンからは外してある。
    */
   builtInEmote?: string;
 }
 
 export const DEFAULT_SKIN_ID = "default";
+
+/**
+ * ワンピースコラボ（Treasure Hunters）のショップ販売終了時刻
+ * （2026-11-28 19巡 新-1：本家は 2026-12-05 23:59 UTC で販売終了）。
+ * SKINS のコラボ品の limitedUntil に使う。
+ */
+export const ONE_PIECE_SALE_END_MS = Date.UTC(2026, 11, 5, 23, 59, 59);
+
+/** ワンピースコラボのショップ販売スキン id（7人）。 */
+export const ONE_PIECE_SKIN_IDS: readonly string[] = [
+  "luffy",
+  "nami",
+  "usopp",
+  "zoro",
+  "sanji",
+  "chopper",
+  "buggy",
+];
+
+/** ワンピースコラボの販売期間中か（終了時刻を含む）。 */
+export function isOnePieceSaleActive(date: Date = new Date()): boolean {
+  return date.getTime() <= ONE_PIECE_SALE_END_MS;
+}
 
 const COSMETICS_KEY = "xcord:fortnite:cosmetics";
 
@@ -38,7 +76,6 @@ export const SKINS: FortniteSkin[] = [
     skinColor: "#f2c89b",
     accentColor: "#7fb3ff",
     price: 0,
-    builtInEmote: "wave",
   },
   {
     id: "ranger",
@@ -49,7 +86,6 @@ export const SKINS: FortniteSkin[] = [
     skinColor: "#f2c89b",
     accentColor: "#a5d6a7",
     price: 200,
-    builtInEmote: "cheer",
   },
   {
     id: "striker",
@@ -60,7 +96,6 @@ export const SKINS: FortniteSkin[] = [
     skinColor: "#f2c89b",
     accentColor: "#ff8a80",
     price: 400,
-    builtInEmote: "dance",
   },
   {
     id: "pop",
@@ -71,7 +106,6 @@ export const SKINS: FortniteSkin[] = [
     skinColor: "#f2c89b",
     accentColor: "#f8bbd0",
     price: 800,
-    builtInEmote: "taunt",
   },
   {
     id: "snow",
@@ -82,7 +116,6 @@ export const SKINS: FortniteSkin[] = [
     skinColor: "#f2c89b",
     accentColor: "#b3e5fc",
     price: 1200,
-    builtInEmote: "floss",
   },
   {
     id: "shadow",
@@ -104,7 +137,6 @@ export const SKINS: FortniteSkin[] = [
     skinColor: "#d9a06b",
     accentColor: "#90caf9",
     price: 1200,
-    builtInEmote: "bow",
   },
   {
     id: "legend",
@@ -127,7 +159,6 @@ export const SKINS: FortniteSkin[] = [
     skinColor: "#e8b98a",
     accentColor: "#80deea",
     price: 300,
-    builtInEmote: "spin",
   },
   {
     id: "sunset",
@@ -138,7 +169,6 @@ export const SKINS: FortniteSkin[] = [
     skinColor: "#f2c89b",
     accentColor: "#ffcc80",
     price: 300,
-    builtInEmote: "wave",
   },
   {
     id: "pixel",
@@ -149,7 +179,6 @@ export const SKINS: FortniteSkin[] = [
     skinColor: "#f2c89b",
     accentColor: "#9fa8da",
     price: 500,
-    builtInEmote: "cheer",
   },
   {
     id: "ember",
@@ -160,7 +189,6 @@ export const SKINS: FortniteSkin[] = [
     skinColor: "#d9a06b",
     accentColor: "#ffab91",
     price: 600,
-    builtInEmote: "dance",
   },
   {
     id: "volt",
@@ -171,7 +199,6 @@ export const SKINS: FortniteSkin[] = [
     skinColor: "#f2c89b",
     accentColor: "#fff176",
     price: 800,
-    builtInEmote: "taunt",
   },
   {
     id: "ninja",
@@ -182,7 +209,6 @@ export const SKINS: FortniteSkin[] = [
     skinColor: "#e8b98a",
     accentColor: "#ef5350",
     price: 1200,
-    builtInEmote: "floss",
   },
   {
     id: "aurora",
@@ -193,7 +219,6 @@ export const SKINS: FortniteSkin[] = [
     skinColor: "#f2c89b",
     accentColor: "#80cbc4",
     price: 1200,
-    builtInEmote: "robot",
   },
   {
     id: "galaxy",
@@ -217,7 +242,6 @@ export const SKINS: FortniteSkin[] = [
     skinColor: "#f2c89b",
     accentColor: "#ffcc80",
     price: 800,
-    builtInEmote: "laugh",
   },
   {
     id: "frost-ranger",
@@ -228,7 +252,6 @@ export const SKINS: FortniteSkin[] = [
     skinColor: "#f2c89b",
     accentColor: "#eceff1",
     price: 300,
-    builtInEmote: "spin",
   },
   {
     id: "golden-volt",
@@ -239,7 +262,6 @@ export const SKINS: FortniteSkin[] = [
     skinColor: "#e8b98a",
     accentColor: "#ff8f00",
     price: 800,
-    builtInEmote: "wave",
   },
   {
     id: "shadow-pixel",
@@ -250,7 +272,6 @@ export const SKINS: FortniteSkin[] = [
     skinColor: "#e8b98a",
     accentColor: "#9fa8da",
     price: 500,
-    builtInEmote: "cheer",
   },
   {
     id: "mint-surfer",
@@ -261,7 +282,6 @@ export const SKINS: FortniteSkin[] = [
     skinColor: "#f2c89b",
     accentColor: "#e0f2f1",
     price: 300,
-    builtInEmote: "dance",
   },
   {
     id: "crimson-aurora",
@@ -272,7 +292,6 @@ export const SKINS: FortniteSkin[] = [
     skinColor: "#f2c89b",
     accentColor: "#ce93d8",
     price: 1200,
-    builtInEmote: "taunt",
   },
   {
     id: "midnight-galaxy",
@@ -283,7 +302,6 @@ export const SKINS: FortniteSkin[] = [
     skinColor: "#d9a06b",
     accentColor: "#7c4dff",
     price: 2000,
-    builtInEmote: "floss",
   },
   {
     id: "sunset-ember",
@@ -294,7 +312,156 @@ export const SKINS: FortniteSkin[] = [
     skinColor: "#d9a06b",
     accentColor: "#ffab91",
     price: 600,
-    builtInEmote: "robot",
+  },
+  // ---- ワンピースコラボ（Treasure Hunters・2026-11-28 19巡 新-1） ----
+  // 本家のショップ価格（V-Bucks）をそのまま Vコイン価格として使う。
+  // ショップ販売は 2026-12-05 23:59 UTC まで。アートは既存スキンと
+  // 同じ色フィールド方式（実写・公式画像は使わない）。
+  {
+    id: "luffy",
+    name: "モンキー・D・ルフィ",
+    rarity: "legendary",
+    shirtColor: "#d32f2f",
+    pantsColor: "#1a237e",
+    skinColor: "#f2c89b",
+    accentColor: "#f6d365",
+    price: 1800,
+    limitedUntil: ONE_PIECE_SALE_END_MS,
+  },
+  {
+    id: "nami",
+    name: "ナミ",
+    rarity: "epic",
+    shirtColor: "#ef6c00",
+    pantsColor: "#1565c0",
+    skinColor: "#f2c89b",
+    accentColor: "#ffffff",
+    price: 1600,
+    limitedUntil: ONE_PIECE_SALE_END_MS,
+  },
+  {
+    id: "usopp",
+    name: "ウソップ",
+    rarity: "epic",
+    shirtColor: "#6d4c41",
+    pantsColor: "#33691e",
+    skinColor: "#8d6e63",
+    accentColor: "#ffeb3b",
+    price: 1600,
+    limitedUntil: ONE_PIECE_SALE_END_MS,
+  },
+  {
+    id: "zoro",
+    name: "ロロノア・ゾロ",
+    rarity: "legendary",
+    shirtColor: "#2e7d32",
+    pantsColor: "#212121",
+    skinColor: "#f2c89b",
+    accentColor: "#ffffff",
+    price: 1800,
+    limitedUntil: ONE_PIECE_SALE_END_MS,
+  },
+  {
+    id: "sanji",
+    name: "サンジ",
+    rarity: "epic",
+    shirtColor: "#1565c0",
+    pantsColor: "#0d47a1",
+    skinColor: "#f2c89b",
+    accentColor: "#ffeb3b",
+    price: 1600,
+    limitedUntil: ONE_PIECE_SALE_END_MS,
+  },
+  {
+    id: "chopper",
+    name: "トニートニー・チョッパー",
+    rarity: "rare",
+    shirtColor: "#8d6e63",
+    pantsColor: "#a1887f",
+    skinColor: "#d7ccc8",
+    accentColor: "#f48fb1",
+    price: 1500,
+    limitedUntil: ONE_PIECE_SALE_END_MS,
+  },
+  {
+    id: "buggy",
+    name: "バギー",
+    rarity: "epic",
+    shirtColor: "#c62828",
+    pantsColor: "#283593",
+    skinColor: "#f2c89b",
+    accentColor: "#ffffff",
+    price: 1600,
+    limitedUntil: ONE_PIECE_SALE_END_MS,
+  },
+  {
+    id: "ace",
+    name: "ポートガス・D・エース",
+    rarity: "legendary",
+    shirtColor: "#e65100",
+    pantsColor: "#37474f",
+    skinColor: "#f2c89b",
+    accentColor: "#ff5722",
+    price: 0,
+    passOnly: true,
+  },
+  {
+    id: "robin",
+    name: "ニコ・ロビン",
+    rarity: "legendary",
+    shirtColor: "#6a1b9a",
+    pantsColor: "#212121",
+    skinColor: "#f2c89b",
+    accentColor: "#ce93d8",
+    price: 0,
+    passOnly: true,
+  },
+  // ---- 2026-11-28 21巡 BP-6（パス分岐選択）・BP-7（キャプテンXトラック） ----
+  // 本家 Treasure Hunters パスの分岐選択・最終報酬。パス専用（passOnly）で、
+  // ショップでは買えない。アートは既存の色ブロック方式（公式アートは未導入）。
+  {
+    id: "kawaii-leader",
+    name: "カワイイチームリーダー",
+    rarity: "epic",
+    shirtColor: "#f48fb1",
+    pantsColor: "#4a148c",
+    skinColor: "#f2c89b",
+    accentColor: "#ff80ab",
+    price: 0,
+    passOnly: true,
+  },
+  {
+    id: "buccaneer-jones",
+    name: "海賊ジョーンズ",
+    rarity: "epic",
+    shirtColor: "#5d4037",
+    pantsColor: "#3e2723",
+    skinColor: "#f2c89b",
+    accentColor: "#ffd54f",
+    price: 0,
+    passOnly: true,
+  },
+  {
+    id: "charlotte-sensei",
+    name: "シャーロット先生",
+    rarity: "legendary",
+    shirtColor: "#37474f",
+    pantsColor: "#263238",
+    skinColor: "#f2c89b",
+    accentColor: "#80cbc4",
+    price: 0,
+    passOnly: true,
+  },
+  {
+    id: "captain-x",
+    name: "キャプテンX",
+    rarity: "legendary",
+    shirtColor: "#0d47a1",
+    pantsColor: "#1a237e",
+    skinColor: "#f2c89b",
+    accentColor: "#ffd54f",
+    price: 0,
+    passOnly: true,
   },
 ];
 
@@ -313,6 +480,8 @@ export interface GliderDef {
   /** 形状。FortniteGame.tsx のグライダー描画が読む。 */
   shape: GliderShape;
   colors: { canopy: string; frame: string };
+  /** パス専用（BP-9 初勝利グライダー等）。日替わりショップには出ない。 */
+  passOnly?: boolean;
 }
 
 /** ツルハシ（収穫・近接攻撃時の見た目。操作班との契約型）。 */
@@ -322,6 +491,8 @@ export interface PickaxeDef {
   rarity: Rarity;
   price: number;
   colors: { head: string; handle: string };
+  /** パス・クエスト専用（グライダーの passOnly と同じ流儀）。日替わりショップには出ない。 */
+  passOnly?: boolean;
 }
 
 export const GLIDERS: GliderDef[] = [
@@ -390,6 +561,31 @@ export const GLIDERS: GliderDef[] = [
     shape: "surfboard",
     colors: { canopy: "#ff8a65", frame: "#4e342e" },
   },
+  // ---- 2026-11-28 21巡 BP-9（シーズン初勝利グライダー） ----
+  // 本家 Treasure Hunters の初勝利報酬「Crow's Nest Cascade」。
+  // パス専用（passOnly）で日替わりショップには出ない。価格は 0（非売品）。
+  {
+    id: "glider-crows-nest",
+    name: "Crow's Nest Cascade",
+    rarity: "legendary",
+    price: 0,
+    shape: "wing",
+    colors: { canopy: "#ffd54f", frame: "#5d4037" },
+    passOnly: true,
+  },
+  // ---- 2026-11-28 26巡 BP-7 フォローアップ（キャプテンX 14件の置き換え） ----
+  // 本家はバックブリング「Rogue Wave and Tidecutter」だが xcord に
+  // バックブリング種別がないため、同等の既存種別（グライダー）に置き換えた。
+  // 名称は本家のまま使う。パス・クエスト専用（passOnly）で非売品。
+  {
+    id: "glider-rogue-wave",
+    name: "Rogue Wave and Tidecutter",
+    rarity: "epic",
+    price: 0,
+    shape: "wing",
+    colors: { canopy: "#26a69a", frame: "#ffd54f" },
+    passOnly: true,
+  },
 ];
 
 export const PICKAXES: PickaxeDef[] = [
@@ -450,6 +646,17 @@ export const PICKAXES: PickaxeDef[] = [
     price: 1200,
     colors: { head: "#ff5252", handle: "#448aff" },
   },
+  // ---- 2026-11-28 26巡 BP-7 フォローアップ（キャプテンX 18件） ----
+  // 本家通りツルハシ「High Tide」。出典は Beebom のみ（確度：中）。
+  // パス・クエスト専用（passOnly）で非売品。
+  {
+    id: "pickaxe-high-tide",
+    name: "High Tide",
+    rarity: "epic",
+    price: 0,
+    colors: { head: "#26a69a", handle: "#37474f" },
+    passOnly: true,
+  },
 ];
 
 // ---- コントレイル（2026-11-26 0502 #2） ----
@@ -473,6 +680,10 @@ export interface ContrailDef {
   /** 軌跡の見た目。 */
   style: ContrailStyle;
   colors: { primary: string; secondary: string };
+  /** ミュージカルコントレイルの音楽トラックID（任意。B-10）。実音源が無い現状は未設定のまま。 */
+  musicTrackId?: string;
+  /** パス・クエスト専用（グライダーの passOnly と同じ流儀）。日替わりショップには出ない。 */
+  passOnly?: boolean;
 }
 
 export const CONTRAILS: ContrailDef[] = [
@@ -556,6 +767,18 @@ export const CONTRAILS: ContrailDef[] = [
     price: 800,
     style: "line",
     colors: { primary: "#ff8a65", secondary: "#ffcc80" },
+  },
+  // ---- 2026-11-28 26巡 BP-7 フォローアップ（キャプテンX 20件） ----
+  // 本家通りコントレイル「Captain X's」。出典は Beebom のみ（確度：中）。
+  // パス・クエスト専用（passOnly）で非売品。
+  {
+    id: "contrail-captain-x",
+    name: "Captain X's",
+    rarity: "epic",
+    price: 0,
+    style: "sparkle",
+    colors: { primary: "#ffd54f", secondary: "#26a69a" },
+    passOnly: true,
   },
 ];
 
@@ -653,6 +876,8 @@ export interface SprayDef {
   /** text グリフの文字（それ以外はロッカーでの表示ラベル）。 */
   text: string;
   colors: { primary: string; secondary: string };
+  /** パス・クエスト専用（グライダーの passOnly と同じ流儀）。日替わりショップには出ない。 */
+  passOnly?: boolean;
 }
 
 export const SPRAYS: SprayDef[] = [
@@ -747,6 +972,65 @@ export const SPRAYS: SprayDef[] = [
     text: "◆",
     colors: { primary: "#80cbc4", secondary: "#00695c" },
   },
+  // ---- 2026-11-28 26巡 BP-7 フォローアップ／BP-14／BP-16（クエスト・パス専用スプレー） ----
+  // すべて passOnly（非売品）で日替わりショップには出ない。
+  // spray-treasure-begins：BP-7 4件の置き換え。本家はローディング画面
+  // 「The Treasure Hunt Begins」だが xcord に種別がないためスプレーに置き換えた。
+  {
+    id: "spray-treasure-begins",
+    name: "トレジャーハント開始",
+    rarity: "epic",
+    price: 0,
+    glyph: "text",
+    text: "🏴‍☠️",
+    colors: { primary: "#ffd54f", secondary: "#37474f" },
+    passOnly: true,
+  },
+  // spray-all-treasure：BP-7 12件。本家通りスプレー「He Who Sees All Treasure」。
+  {
+    id: "spray-all-treasure",
+    name: "He Who Sees All Treasure",
+    rarity: "epic",
+    price: 0,
+    glyph: "text",
+    text: "👁️",
+    colors: { primary: "#80cbc4", secondary: "#00695c" },
+    passOnly: true,
+  },
+  // spray-luffy-zoro：BP-14 エピソードクエスト1件達成の無料スプレー。
+  {
+    id: "spray-luffy-zoro",
+    name: "ルフィ＆ゾロ",
+    rarity: "epic",
+    price: 0,
+    glyph: "text",
+    text: "🍖",
+    colors: { primary: "#ff5252", secondary: "#2e7d32" },
+    passOnly: true,
+  },
+  // spray-nami-usopp：BP-14 エピソードクエスト3件達成の無料スプレー。
+  {
+    id: "spray-nami-usopp",
+    name: "ナミ＆ウソップ",
+    rarity: "epic",
+    price: 0,
+    glyph: "text",
+    text: "🍊",
+    colors: { primary: "#ff8f00", secondary: "#5d4037" },
+    passOnly: true,
+  },
+  // spray-treasure-map：BP-16a マップの欠片6枚達成の置き換え。本家は
+  // ローディング画面だが xcord に種別がないためスプレーに置き換えた。
+  {
+    id: "spray-treasure-map",
+    name: "キャプテンの地図",
+    rarity: "epic",
+    price: 0,
+    glyph: "text",
+    text: "🗺️",
+    colors: { primary: "#d4af37", secondary: "#5d4037" },
+    passOnly: true,
+  },
 ];
 
 /** スプレーのクールダウン（ms。連打防止）。 */
@@ -793,6 +1077,8 @@ export interface EmoticonDef {
   /** ロッカー表示用の絵文字・短い文字。次ラウンドで頭上表示にも使う。 */
   icon: string;
   description: string;
+  /** パス・クエスト専用（グライダーの passOnly と同じ流儀）。日替わりショップには出ない。 */
+  passOnly?: boolean;
 }
 
 export const EMOTICONS: EmoticonDef[] = [
@@ -806,6 +1092,10 @@ export const EMOTICONS: EmoticonDef[] = [
   { id: "emoticon-help", name: "助けて！", rarity: "uncommon", price: 300, icon: "🆘", description: "ダウンしたとき・敵に囲まれたときの救援要請。" },
   { id: "emoticon-go", name: "行くよ！", rarity: "uncommon", price: 300, icon: "🏃", description: "突撃・移動の合図。" },
   { id: "emoticon-otsu", name: "おつかれ！", rarity: "rare", price: 500, icon: "👋", description: "試合の終わりのあいさつ。" },
+  // ---- 2026-11-28 26巡 BP-7 フォローアップ（キャプテンX 8件の置き換え） ----
+  // 本家はバナーアイコンだが xcord に種別がないため、同等の既存種別
+  // （エモーティコン）に置き換えた。パス・クエスト専用（passOnly）で非売品。
+  { id: "emoticon-treasure-hunt", name: "トレジャーハント", rarity: "rare", price: 0, icon: "🏴‍☠️", description: "宝探しの合図。", passOnly: true },
 ];
 
 // ---- トイ（2026-11-26 2330 #6） ----
@@ -995,6 +1285,24 @@ function saveSave(save: CosmeticsSave): void {
 
 export function getSkinById(id: string): FortniteSkin | undefined {
   return SKINS.find((s) => s.id === id);
+}
+
+/**
+ * スキンが今買えるか（2026-11-28 19巡 新-1）。
+ * パス専用（passOnly）は買えない。期間限定品は終了時刻を過ぎると買えない。
+ * 既に所持している場合の判定はここではしない（呼び出し側の所持チェックと併用）。
+ */
+export function isSkinPurchasable(id: string, date: Date = new Date()): boolean {
+  const skin = getSkinById(id);
+  if (!skin) return false;
+  if (skin.passOnly) return false;
+  if (
+    typeof skin.limitedUntil === "number" &&
+    date.getTime() > skin.limitedUntil
+  ) {
+    return false;
+  }
+  return true;
 }
 
 export function getOwnedSkinIds(): string[] {

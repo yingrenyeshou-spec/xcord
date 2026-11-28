@@ -2,7 +2,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import useSWR from "swr";
 import Link from "next/link";
-import { Sparkles, RefreshCw, Pin, TrendingUp, Hash, Clapperboard, MoreHorizontal, Users } from "lucide-react";
+import { Sparkles, RefreshCw, Pin, TrendingUp, Hash, Clapperboard, MoreHorizontal, Users, X } from "lucide-react";
 import PostComposer from "@/components/PostComposer";
 import PostCard from "@/components/PostCard";
 import StoriesBar from "@/components/StoriesBar";
@@ -29,7 +29,7 @@ export default function HomePage() {
   // (2026-11-27 AI-UI第2波 2-5: Xは2タブで、リストがタブとして
   // 増え続けるのをやめる。scope は list:<id> のまま)。
   const [scope, setScope] = useState<string>("recommended");
-  const { data: pinnedListsData } = useSWR<any[]>("/api/me/lists/pinned", fetcher);
+  const { data: pinnedListsData, mutate: mutatePinnedLists } = useSWR<any[]>("/api/me/lists/pinned", fetcher);
   // 2026-11-23 日次 #6: ピン留めリストの取得失敗時 (401/通信失敗) に
   // メニューの一覧が無言で消えないよう、前回取得できた値を残す.
   const [pinnedListsKept, setPinnedListsKept] = useState<any[] | undefined>(undefined);
@@ -38,6 +38,19 @@ export default function HomePage() {
   }, [pinnedListsData]);
   const pinnedLists = pinnedListsData ?? pinnedListsKept;
   const activeList = (Array.isArray(pinnedLists) ? pinnedLists : []).find((l: any) => scope === `list:${l.id}`);
+  // 2026-11-28 日次 #18: ピン留めリストメニューから固定解除できるようにする。
+  // 従来はメニューに「開く」しか無く、解除はリスト詳細ページのピン釦だけだった。
+  const unpinList = useCallback(async (listId: string) => {
+    const res = await fetch(`/api/lists/${listId}/pin`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ pinned: false }),
+    });
+    if (res.ok) {
+      await mutatePinnedLists();
+      if (scope === `list:${listId}`) setScope("recommended");
+    }
+  }, [mutatePinnedLists, scope]);
   const [listsMenuOpen, setListsMenuOpen] = useState(false);
   const [posts, setPosts] = useState<any[] | null>(null);
   const [feedError, setFeedError] = useState(false);
@@ -296,6 +309,13 @@ export default function HomePage() {
     // 日次 11-16 #3: 固定リストのタブでは、リストに入っていない自分の投稿を
     // 先頭に出さない (リストの内容と一致しないため)。
     if (scope.startsWith("list:")) return;
+    // 2026-11-28 0341 #5: 深くスクロールしているときは挿入せず件数だけ数える
+    // (onNew の deliver() と同じ規則。先頭への挿入で表示中の内容がずれるのを防ぐ)。
+    // モーダルからの投稿もここを通る (app:post-created → prependPost)。
+    if ((scrollRef.current?.scrollTop ?? 0) >= 40) {
+      setNewCount((c) => c + 1);
+      return;
+    }
     // 自分の投稿は「新しい投稿」バッジ付きで先頭へ (投稿直後の即時反映用)。
     if (post.author?.id === session?.user?.id) {
       setLivePostId(post.id);
@@ -506,7 +526,11 @@ export default function HomePage() {
       // 入らないようにする (従来はタブに関係なく挿入されていた)。
       if (scopeNow === "close" && post.visibility !== "close") return;
       if (post.visibility === "close" && scopeNow !== "close" && scopeNow !== "all" && scopeNow !== "recommended" && scopeNow !== "following") return;
-      if (scopeNow === "following") {
+      // 2026-11-28 0341 #2: おすすめも、リポスト行はリポスターのフォロー確認をする
+      // (REST の fetchFeedReposts はフォロー中＋自分のリポスターに限定しているため、
+      // ライブ側も合わせないとフォロー外のリポストが表示されてリロードで消える)。
+      // 素の投稿はおすすめの取得対象 (全公開投稿) のため確認しない。
+      if (scopeNow === "following" || (scopeNow === "recommended" && post.repostedBy)) {
         // 2026-11-23 19:41 #2: リポスト行は元作者ではなくリポスターで
         // フォロー確認する (サーバーはリポスターがフォロー中なら行を返す)。
         // 2026-11-25 0341 #2: 自分のリポストはフォロー確認をしない。
@@ -715,6 +739,20 @@ export default function HomePage() {
     // ハンドラを登録し直し、古いスコープへの誤挿入を防ぐ)。
   }, [session?.user?.id, prependPost]);
 
+  // 2026-11-28 0341 #1: モーダルコンポーザーからの投稿を即時反映する
+  // (ComposePostModal が app:post-created で投稿を渡す。ホームの
+  // inline コンポーザーは onPosted={prependPost} で直接渡すが、モーダルは
+  // 画面を跨いで使われるため window イベント経由にする)。
+  // 自分の投稿は onNew のソケット経路では弾かれるため二重反映しない。
+  useEffect(() => {
+    const onPostCreated = (e: Event) => {
+      const post = (e as CustomEvent).detail?.post;
+      if (post) prependPost(post);
+    };
+    window.addEventListener("app:post-created", onPostCreated);
+    return () => window.removeEventListener("app:post-created", onPostCreated);
+  }, [prependPost]);
+
   // ピルをタップしたときだけ新着を先頭へ反映し、最上部へスクロールする。
   const showNewPosts = useCallback(async () => {
     // 2026-11-23 日次 #5: ピルは refresh の成功時に消える (失敗時は残す)。
@@ -802,16 +840,26 @@ export default function HomePage() {
                 </button>
                 <div className="px-3 pt-2.5 pb-1 text-xs font-bold text-muted">ピン留めリスト</div>
                 {(Array.isArray(pinnedLists) ? pinnedLists : []).map((l: any) => (
-                  <button
-                    key={l.id}
-                    type="button"
-                    aria-current={scope === `list:${l.id}` ? true : undefined}
-                    onClick={() => { setScope(`list:${l.id}`); setListsMenuOpen(false); }}
-                    className={`flex w-full items-center gap-2 px-3 py-2 text-left text-sm transition-colors hover:bg-secondary/50 ${scope === `list:${l.id}` ? "font-bold text-primary" : "text-primary"}`}
-                  >
-                    <Pin size={14} className="shrink-0 opacity-70" />
-                    <span className="min-w-0 truncate">{l.name}</span>
-                  </button>
+                  <div key={l.id} className="flex items-center">
+                    <button
+                      type="button"
+                      aria-current={scope === `list:${l.id}` ? true : undefined}
+                      onClick={() => { setScope(`list:${l.id}`); setListsMenuOpen(false); }}
+                      className={`flex min-w-0 flex-1 items-center gap-2 px-3 py-2 text-left text-sm transition-colors hover:bg-secondary/50 ${scope === `list:${l.id}` ? "font-bold text-primary" : "text-primary"}`}
+                    >
+                      <Pin size={14} className="shrink-0 opacity-70" />
+                      <span className="min-w-0 truncate">{l.name}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void unpinList(l.id)}
+                      className="shrink-0 p-2 text-muted hover:text-red-400"
+                      title="固定を外す"
+                      aria-label={`${l.name} の固定を外す`}
+                    >
+                      <X size={14} />
+                    </button>
+                  </div>
                 ))}
                 {(!Array.isArray(pinnedLists) || pinnedLists.length === 0) && (
                   <div className="px-3 py-2 text-sm text-muted">ピン留めしたリストはありません</div>

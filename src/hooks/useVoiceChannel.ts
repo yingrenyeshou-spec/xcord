@@ -368,6 +368,15 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
     setJoined(true);
 
     const s = getSocket();
+    // 2026-11-27 2141 #3 [Low]: 承諾／拒否の判定用リスナー。emit の前に登録する
+    // （emit 後に登録するとサーバーの即時応答を取りこぼす）。永続ハンドラ
+    // （onVoiceState／onJoinDenied）とは別の一時リスナーで、判定後に外す。
+    let resolveVerdict: (v: "accepted" | "denied") => void = () => {};
+    const verdictPromise = new Promise<"accepted" | "denied">((resolve) => { resolveVerdict = resolve; });
+    const onVerdictState = ({ channelId: cid }: any) => { if (cid === channelId) resolveVerdict("accepted"); };
+    const onVerdictDenied = ({ channelId: cid }: any) => { if (cid === channelId) resolveVerdict("denied"); };
+    s.on("voice:state", onVerdictState);
+    s.on("voice:join-denied", onVerdictDenied);
     s.emit("voice:join", {
       channelId,
       userId,
@@ -551,6 +560,23 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
     };
     soundboardHandlerRef.current = onSoundboardPlayed;
     s.on("soundboard:played", onSoundboardPlayed);
+    // 2026-11-27 2141 #3 [Low]: サーバーの承諾／拒否を待ってから参加を完了する。
+    // 従来は voice:join の emit 直後に return true していたため、拒否
+    // （満員・DM通話中・タイムアウト）が届いても join() は正常終了し、
+    // VoiceCallContext.join() も throw せず、GroupCallPanel の .catch が
+    // 発火しないまま「通話中」パネルが残った。承諾はサーバーが join 成功時に
+    // 必ず送る voice:state、拒否は voice:join-denied で判定する。
+    // 5 秒以内に応答が無ければ従来通り参加したものとして進む（サーバー遅延時の後方互換）。
+    const verdict = await Promise.race([
+      verdictPromise,
+      new Promise<"accepted">((resolve) => window.setTimeout(() => resolve("accepted"), 5000)),
+    ]);
+    s.off("voice:state", onVerdictState);
+    s.off("voice:join-denied", onVerdictDenied);
+    if (verdict === "denied") {
+      // onJoinDenied が既に cleanup＋理由トースト済み（登録順で先に走る）。
+      throw new Error("voice-join-denied");
+    }
     return true;
   }, [createPC, audioEnabled, dropPeer, pushCallEvent]);
 
@@ -1014,7 +1040,10 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
       if (channelIdRef.current) getSocket().emit("voice:toggle-audio", { channelId: channelIdRef.current, audio: false });
     } else {
       // 聴衆のまま PTT を切った場合はマイクを戻さない（戻すと聴衆が話せてしまう）。
-      const restore = stageAudienceRef.current ? false : audioEnabled;
+      // 2026-11-27 1341 #2 (D班): デフン中も戻さない。audioEnabled は PTT 中も
+      // true のままのため、デフンを見ないと PTTオン→デフン→PTTオフで
+      // track.enabled=true + voice:toggle-audio(audio:true) になり声が漏れる。
+      const restore = stageAudienceRef.current || deafenedRef.current ? false : audioEnabled;
       track.enabled = restore;
       if (channelIdRef.current) getSocket().emit("voice:toggle-audio", { channelId: channelIdRef.current, audio: restore });
     }

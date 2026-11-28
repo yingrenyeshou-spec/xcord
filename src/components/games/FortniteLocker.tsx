@@ -34,6 +34,7 @@ import {
   getOwnedSprayIds,
   getOwnedToyIds,
   isArchived,
+  isSkinPurchasable,
   setArchived,
   setArchivedFlag,
   setEquippedContrail,
@@ -47,6 +48,7 @@ import {
   unlockEmoticon,
   unlockGlider,
   unlockPickaxe,
+  unlockSkin,
   unlockSpray,
   unlockToy,
   type ArchivableKind,
@@ -70,7 +72,6 @@ import {
   getEquippedEmoteId,
   getFavoriteEmoteIds,
   getOwnedEmoteIds,
-  getRecentEmoteId,
   getWheelCosmetics,
   isEmoteFavorite,
   setEmoteArchived,
@@ -84,12 +85,20 @@ import {
   LOBBY_BGM_TRACKS,
   getLobbyBgmTrackId,
   getLobbyBgmUnlockLabel,
+  getMomentsCelebrationTrackId,
+  getMomentsIntroTrackId,
   getOwnedLobbyBgmTrackIds,
   isLobbyBgmTrackOwned,
   setLobbyBgmTrackId,
+  setMomentsTrackId,
+  type MomentsSlot,
 } from "@/lib/fortniteAudio";
 import { addVCoins, getVCoinBalance, spendVCoins } from "@/lib/fortniteCurrency";
 import { RARITY_COLORS, RARITY_LABELS } from "@/lib/fortniteTypes";
+/** ロビーの3Dプレビューを流用（1902 A-2：エモートプレビュー用）。
+ * FortniteLobby がこのファイルを import しているため循環 import になるが、
+ * どちらも関数宣言のみで、使うのは描画時だけのため問題ない。 */
+import { SkinPreview3D } from "./FortniteLobby";
 
 type LockerTab = "skin" | "glider" | "pickaxe" | "contrail" | "spray" | "emoticon" | "toy" | "emote" | "music";
 
@@ -342,18 +351,33 @@ export default function FortniteLocker() {
   const [wheelSlots, setWheelSlots] = useState<string[]>(() => getEmoteWheelSlots());
   /** 枠に入れる先として選んでいるホイール枠（null = 未選択）。 */
   const [selectedWheelSlot, setSelectedWheelSlot] = useState<number | null>(null);
-  /** ホイール予約枠8：さいきん使ったエモート。 */
-  const [recentEmoteId, setRecentEmoteId] = useState<string>(() => getRecentEmoteId());
   /** お気に入りエモート（1902 #3。第2ホイールの中身）。 */
   const [favoriteEmoteIds, setFavoriteEmoteIds] = useState<string[]>(() => getFavoriteEmoteIds());
   /** 装備中のロビーBGMトラック。 */
   const [bgmTrackId, setBgmTrackId] = useState<string>(() => getLobbyBgmTrackId());
   /** 所持中のロビーBGMトラック（1902 #2：Default だけ初期解放）。 */
   const [bgmOwnedIds, setBgmOwnedIds] = useState<string[]>(() => getOwnedLobbyBgmTrackIds());
+  /** Moments のイントロ音楽（17巡 N-4。null＝ロビーBGM追従）。 */
+  const [momentsIntroId, setMomentsIntroId] = useState<string | null>(() => getMomentsIntroTrackId());
+  /** Moments のセレブレーション音楽（17巡 N-4。null＝ロビーBGM追従）。 */
+  const [momentsCelebrationId, setMomentsCelebrationId] = useState<string | null>(() => getMomentsCelebrationTrackId());
   const [balance, setBalance] = useState<number>(() => getVCoinBalance());
   const [message, setMessage] = useState<string>("");
   /** アーカイブ表示（0902 #3）：通常＝アーカイブ済みを隠す／アーカイブ済み＝それだけ出す。 */
   const [archiveView, setArchiveView] = useState<"normal" | "archived">("normal");
+  /** エモートプレビュー（1902 A-2）：試しに踊らせているエモート（null = 未選択）。 */
+  const [previewEmote, setPreviewEmote] = useState<EmoteDef | null>(null);
+  /** エモートプレビューの再生回数（同じエモートをもう一度押したときの再再生用）。 */
+  const [previewPlayKey, setPreviewPlayKey] = useState(0);
+  /**
+   * グライダー／ツルハシ／コントレイル／スプレーの3Dプレビュー（19巡 L-4）。
+   * エモートと同じ流儀：選んだものを装備中のスキンで3D表示する。
+   * null = 装備中のものを表示。未所持のものも試せる。
+   */
+  const [previewGlider, setPreviewGlider] = useState<GliderDef | null>(null);
+  const [previewPickaxe, setPreviewPickaxe] = useState<PickaxeDef | null>(null);
+  const [previewContrail, setPreviewContrail] = useState<ContrailDef | null>(null);
+  const [previewSpray, setPreviewSpray] = useState<SprayDef | null>(null);
   /** アーカイブ操作後の再描画トリガー（isArchived は localStorage を毎回読むため）。 */
   const [, setArchiveVersion] = useState(0);
 
@@ -365,17 +389,19 @@ export default function FortniteLocker() {
   const equippedEmoticon = EMOTICONS.find((e) => e.id === equippedEmoticonId) ?? EMOTICONS[0];
   const equippedToy = TOYS.find((t) => t.id === equippedToyId) ?? TOYS[0];
   const equippedEmote = EMOTES.find((e) => e.id === equippedEmoteId) ?? EMOTES[0];
-  /** 装備中のスキンのビルトインエモート（2330 #4。ホイール7枠の中身）。 */
+  /** 装備中のスキンのビルトインエモート（2330 #4。ホイール7枠の中身）。
+   * A-4：ビルトインが無いスキンでは null（既定エモートへの暗黙フォールバックは廃止）。 */
   const equippedBuiltInEmoteId = getEquippedBuiltInEmoteId();
-  const equippedBuiltInEmote = EMOTES.find((e) => e.id === equippedBuiltInEmoteId) ?? EMOTES[0];
+  const equippedBuiltInEmote = EMOTES.find((e) => e.id === equippedBuiltInEmoteId) ?? null;
   /** ホイールに登録されているエモーティコン／トイ（2330 #5/#6）。 */
   const wheelCosmetics = getWheelCosmetics();
 
-  /** ホイール8枠の表示用（1〜6枠＝カスタマイズ可、7枠＝装備中スキンのビルトイン、8枠＝さいきん使ったもの）。 */
-  const wheelDisplay: { id: string; label: string; custom: boolean; slotIndex: number | null }[] = [
+  /** ホイール8枠の表示用（1〜6枠＝カスタマイズ可、7枠＝装備中スキンのビルトイン、8枠＝ミミック）。
+   * A-3：8枠はミミック枠（近くで踊る人のエモートを真似る枠。固定のエモートは入らないため id は null）。 */
+  const wheelDisplay: { id: string | null; label: string; custom: boolean; slotIndex: number | null }[] = [
     ...wheelSlots.map((id, i) => ({ id, label: `${i + 1}枠`, custom: true, slotIndex: i as number | null })),
     { id: equippedBuiltInEmoteId, label: `7枠・ビルトイン（${equippedSkin.name}）`, custom: false, slotIndex: null },
-    { id: recentEmoteId, label: "8枠・さいきん", custom: false, slotIndex: null },
+    { id: null, label: "8枠・ミミック", custom: false, slotIndex: null },
   ];
 
   const refreshOwned = () => {
@@ -398,7 +424,6 @@ export default function FortniteLocker() {
     setOwnedEmoteIds(getOwnedEmoteIds());
     setBgmOwnedIds(getOwnedLobbyBgmTrackIds());
     setWheelSlots(getEmoteWheelSlots());
-    setRecentEmoteId(getRecentEmoteId());
     setFavoriteEmoteIds(getFavoriteEmoteIds());
     setBalance(getVCoinBalance());
   };
@@ -430,7 +455,6 @@ export default function FortniteLocker() {
         setEquippedEmoteId(getEquippedEmoteId());
         setFavoriteEmoteIds(getFavoriteEmoteIds());
         setWheelSlots(getEmoteWheelSlots());
-        setRecentEmoteId(getRecentEmoteId());
       }
     } else if (kind === "music") {
       if (id === "default" || !isLobbyBgmTrackOwned(id)) return;
@@ -563,6 +587,18 @@ export default function FortniteLocker() {
     setFavoriteEmoteIds(getFavoriteEmoteIds());
   };
 
+  /** エモートをプレビューで踊らせる（1902 A-2：未所持でも試せる。買う前の確認用）。
+   * 再生中のエモートをもう一度押すと最初から踊り直す。 */
+  const handlePreviewEmote = (emote: EmoteDef) => {
+    setPreviewEmote(emote);
+    setPreviewPlayKey((k) => k + 1);
+  };
+
+  /** エモートプレビューを止める。 */
+  const handleStopPreviewEmote = () => {
+    setPreviewEmote(null);
+  };
+
   /** ホイール枠にエモートを入れる（枠を選んでから所持エモートで呼ぶ）。 */
   const handleWheelSlotAssign = (id: string) => {
     if (selectedWheelSlot === null) return;
@@ -589,14 +625,55 @@ export default function FortniteLocker() {
     }
   };
 
+  /** Moments の曲を選ぶ（17巡 N-4）。id が null のときはロビーBGM追従に戻す。
+   * 選べるのは所持中の曲だけ。 */
+  const handleSetMomentsTrack = (slot: MomentsSlot, id: string | null) => {
+    if (id !== null) unarchiveIfNeeded("music", id);
+    if (!setMomentsTrackId(slot, id)) return;
+    if (slot === "intro") {
+      setMomentsIntroId(getMomentsIntroTrackId());
+      setMessage(
+        id === null
+          ? "イントロ音楽をロビーBGMと同じにしました"
+          : `イントロ音楽を「${LOBBY_BGM_TRACKS.find((t) => t.id === id)?.name ?? id}」にしました`,
+      );
+    } else {
+      setMomentsCelebrationId(getMomentsCelebrationTrackId());
+      setMessage(
+        id === null
+          ? "セレブレーション音楽をロビーBGMと同じにしました"
+          : `セレブレーション音楽を「${LOBBY_BGM_TRACKS.find((t) => t.id === id)?.name ?? id}」にしました`,
+      );
+    }
+  };
+
   /** 未所持品を Vコインで買う。残高不足・二重購入は拒否する。 */
-  const handleBuy = (kind: "glider" | "pickaxe" | "emote" | "contrail" | "spray" | "emoticon" | "toy", id: string, price: number, name: string) => {
+  const handleBuy = (kind: "skin" | "glider" | "pickaxe" | "emote" | "contrail" | "spray" | "emoticon" | "toy", id: string, price: number, name: string) => {
+    // 期間限定スキンの販売終了チェック（19巡 新-1。Vコインを引く前に弾く）。
+    if (kind === "skin" && !isSkinPurchasable(id)) {
+      setMessage("販売が終了しています");
+      return;
+    }
     if (getVCoinBalance() < price) {
       setMessage("Vコインが足りません");
       return;
     }
     if (!spendVCoins(price)) {
       setMessage("Vコインが足りません");
+      return;
+    }
+    // スキンだけ unlockSkin が成否を返さないため、ここで所持済みを弾いてから
+    // 解放する（1902 A-4：他カテゴリと同じ購入ボタンをスキンタブにも付けた）。
+    if (kind === "skin") {
+      if (getOwnedSkinIds().includes(id)) {
+        addVCoins(price);
+        setMessage("購入できませんでした（すでに持っています）");
+        refreshOwned();
+        return;
+      }
+      unlockSkin(id);
+      setMessage(`${name}を購入しました！`);
+      refreshOwned();
       return;
     }
     const ok =
@@ -665,7 +742,7 @@ export default function FortniteLocker() {
       <h2 style={{ margin: "0 0 4px", fontSize: 20 }}>ロッカー</h2>
       <p style={{ margin: "0 0 12px", fontSize: 13, color: "#9fb0c3" }}>
         スキン・グライダー・ツルハシ・コントレイル・スプレー・エモーティコン・トイ・エモートを選んで装備できます。未所持のものは
-        Vコインで買えます（課金はありません）。スキンにはそれぞれ固有のビルトインエモートがあり、装備中のスキンのものがエモートホイールの7枠に出ます。
+        Vコインで買えます（課金はありません）。スキンによっては固有のビルトインエモートがあり、ある場合は装備中のスキンのものがエモートホイールの7枠に出ます。ビルトインが無いスキンでは7枠は空欄（「なし」）です。
       </p>
       <div style={{ fontSize: 14, fontWeight: 700, marginBottom: 12 }}>
         Vコイン残高：{balance.toLocaleString("ja-JP")} Vコイン
@@ -772,7 +849,7 @@ export default function FortniteLocker() {
                 {RARITY_LABELS[equippedSkin.rarity]}
               </div>
               <div style={{ fontSize: 13, color: "#9fb0c3", marginTop: 4 }}>
-                ビルトインエモート：{equippedBuiltInEmote.name}（ホイールの7枠に出ます）
+                ビルトインエモート：{equippedBuiltInEmote?.name ?? "なし"}（ホイールの7枠に出ます）
               </div>
             </div>
           </div>
@@ -781,6 +858,7 @@ export default function FortniteLocker() {
               const owned = ownedSkinIds.includes(skin.id);
               const isEquipped = skin.id === equippedSkinId;
               const builtIn = EMOTES.find((e) => e.id === getBuiltInEmoteIdForSkin(skin.id));
+              const canAfford = balance >= skin.price;
               return (
                 <div key={skin.id} data-testid={`fortnite-skin-${skin.id}`} style={cardStyle(isEquipped, skin.rarity, owned)}>
                   <SkinPreview skin={skin} />
@@ -789,7 +867,7 @@ export default function FortniteLocker() {
                     {RARITY_LABELS[skin.rarity]}
                   </div>
                   <div style={{ fontSize: 12, color: "#9fb0c3", textAlign: "center" }}>
-                    ビルトイン：{builtIn?.name ?? "手を振る"}
+                    ビルトイン：{builtIn?.name ?? "なし"}
                   </div>
                   {owned ? (
                     <button
@@ -811,9 +889,19 @@ export default function FortniteLocker() {
                       {isEquipped ? "装備中" : "装備する"}
                     </button>
                   ) : (
-                    <div style={{ padding: "6px 12px", fontSize: 13, borderRadius: 6, background: "#0d1420", color: "#9fb0c3" }}>
-                      未所持（{skin.price} Vコイン）
-                    </div>
+                    <button
+                      type="button"
+                      data-testid={`fortnite-buy-skin-${skin.id}`}
+                      onClick={() => handleBuy("skin", skin.id, skin.price, skin.name)}
+                      disabled={!canAfford || !isSkinPurchasable(skin.id)}
+                      style={buyButtonStyle(!canAfford || !isSkinPurchasable(skin.id))}
+                    >
+                      {!isSkinPurchasable(skin.id)
+                        ? "販売終了"
+                        : canAfford
+                          ? `${skin.price} Vコインで購入`
+                          : "Vコインが足りません"}
+                    </button>
                   )}
                   {owned && archiveButton("skin", skin.id, skin.name, skin.id === DEFAULT_SKIN_ID)}
                 </div>
@@ -826,25 +914,44 @@ export default function FortniteLocker() {
       {/* ===== グライダー ===== */}
       {tab === "glider" && (
         <>
+          {/* グライダープレビュー（19巡 L-4）：装備中のスキンにグライダーを付けて3D表示。 */}
           <div
+            data-testid="fortnite-glider-preview"
             style={{
-              display: "flex",
-              alignItems: "center",
-              gap: 16,
               padding: 12,
               marginBottom: 16,
               background: "#1a2436",
               borderRadius: 10,
-              border: `2px solid ${RARITY_COLORS[equippedGlider.rarity]}`,
+              border: `2px solid ${RARITY_COLORS[(previewGlider ?? equippedGlider).rarity]}`,
             }}
           >
-            <GliderPreview glider={equippedGlider} />
-            <div>
-              <div style={{ fontSize: 12, color: "#9fb0c3" }}>装備中</div>
-              <div style={{ fontSize: 18, fontWeight: 700 }}>{equippedGlider.name}</div>
-              <div style={{ fontSize: 13, color: RARITY_COLORS[equippedGlider.rarity] }}>
-                {RARITY_LABELS[equippedGlider.rarity]}
-              </div>
+            <div style={{ fontSize: 15, fontWeight: 800, marginBottom: 4 }}>グライダープレビュー</div>
+            <div style={{ fontSize: 12, color: "#9fb0c3", marginBottom: 10, lineHeight: 1.6 }}>
+              {previewGlider
+                ? `「${previewGlider.name}」を装備中のスキン「${equippedSkin.name}」で試しています。`
+                : `装備中の「${equippedGlider.name}」を表示しています。下のグライダーの「▶ プレビュー」を押すと、ここで3Dで見られます。未所持のものも試せます。`}
+            </div>
+            <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 8 }}>
+              <SkinPreview3D skin={equippedSkin} playingEmote={null} playKey={0} strawHat={false} glider={previewGlider ?? equippedGlider} />
+              {previewGlider && (
+                <button
+                  type="button"
+                  data-testid="fortnite-preview-glider-stop"
+                  onClick={() => setPreviewGlider(null)}
+                  style={{
+                    padding: "6px 16px",
+                    fontSize: 13,
+                    fontWeight: 700,
+                    borderRadius: 999,
+                    border: "1px solid rgba(255,255,255,0.4)",
+                    background: "transparent",
+                    color: "#fff",
+                    cursor: "pointer",
+                  }}
+                >
+                  ■ 停止
+                </button>
+              )}
             </div>
           </div>
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(140px, 1fr))", gap: 12 }}>
@@ -859,6 +966,23 @@ export default function FortniteLocker() {
                   <div style={{ fontSize: 12, color: RARITY_COLORS[glider.rarity] }}>
                     {RARITY_LABELS[glider.rarity]}
                   </div>
+                  <button
+                    type="button"
+                    data-testid={`fortnite-preview-glider-${glider.id}`}
+                    onClick={() => setPreviewGlider(glider)}
+                    style={{
+                      padding: "6px 12px",
+                      fontSize: 13,
+                      fontWeight: 700,
+                      borderRadius: 6,
+                      border: "1px solid rgba(255,255,255,0.4)",
+                      background: "transparent",
+                      color: "#fff",
+                      cursor: "pointer",
+                    }}
+                  >
+                    ▶ プレビュー
+                  </button>
                   {owned ? (
                     <button
                       type="button"
@@ -900,25 +1024,44 @@ export default function FortniteLocker() {
       {/* ===== ツルハシ ===== */}
       {tab === "pickaxe" && (
         <>
+          {/* ツルハシプレビュー（19巡 L-4）：装備中のスキンにツルハシを持たせて3D表示。 */}
           <div
+            data-testid="fortnite-pickaxe-preview"
             style={{
-              display: "flex",
-              alignItems: "center",
-              gap: 16,
               padding: 12,
               marginBottom: 16,
               background: "#1a2436",
               borderRadius: 10,
-              border: `2px solid ${RARITY_COLORS[equippedPickaxe.rarity]}`,
+              border: `2px solid ${RARITY_COLORS[(previewPickaxe ?? equippedPickaxe).rarity]}`,
             }}
           >
-            <PickaxePreview pickaxe={equippedPickaxe} />
-            <div>
-              <div style={{ fontSize: 12, color: "#9fb0c3" }}>装備中</div>
-              <div style={{ fontSize: 18, fontWeight: 700 }}>{equippedPickaxe.name}</div>
-              <div style={{ fontSize: 13, color: RARITY_COLORS[equippedPickaxe.rarity] }}>
-                {RARITY_LABELS[equippedPickaxe.rarity]}
-              </div>
+            <div style={{ fontSize: 15, fontWeight: 800, marginBottom: 4 }}>ツルハシプレビュー</div>
+            <div style={{ fontSize: 12, color: "#9fb0c3", marginBottom: 10, lineHeight: 1.6 }}>
+              {previewPickaxe
+                ? `「${previewPickaxe.name}」を装備中のスキン「${equippedSkin.name}」で試しています。`
+                : `装備中の「${equippedPickaxe.name}」を表示しています。下のツルハシの「▶ プレビュー」を押すと、ここで3Dで見られます。未所持のものも試せます。`}
+            </div>
+            <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 8 }}>
+              <SkinPreview3D skin={equippedSkin} playingEmote={null} playKey={0} strawHat={false} pickaxe={previewPickaxe ?? equippedPickaxe} />
+              {previewPickaxe && (
+                <button
+                  type="button"
+                  data-testid="fortnite-preview-pickaxe-stop"
+                  onClick={() => setPreviewPickaxe(null)}
+                  style={{
+                    padding: "6px 16px",
+                    fontSize: 13,
+                    fontWeight: 700,
+                    borderRadius: 999,
+                    border: "1px solid rgba(255,255,255,0.4)",
+                    background: "transparent",
+                    color: "#fff",
+                    cursor: "pointer",
+                  }}
+                >
+                  ■ 停止
+                </button>
+              )}
             </div>
           </div>
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(140px, 1fr))", gap: 12 }}>
@@ -933,6 +1076,23 @@ export default function FortniteLocker() {
                   <div style={{ fontSize: 12, color: RARITY_COLORS[pickaxe.rarity] }}>
                     {RARITY_LABELS[pickaxe.rarity]}
                   </div>
+                  <button
+                    type="button"
+                    data-testid={`fortnite-preview-pickaxe-${pickaxe.id}`}
+                    onClick={() => setPreviewPickaxe(pickaxe)}
+                    style={{
+                      padding: "6px 12px",
+                      fontSize: 13,
+                      fontWeight: 700,
+                      borderRadius: 6,
+                      border: "1px solid rgba(255,255,255,0.4)",
+                      background: "transparent",
+                      color: "#fff",
+                      cursor: "pointer",
+                    }}
+                  >
+                    ▶ プレビュー
+                  </button>
                   {owned ? (
                     <button
                       type="button"
@@ -974,28 +1134,46 @@ export default function FortniteLocker() {
       {/* ===== コントレイル（0502 #2） ===== */}
       {tab === "contrail" && (
         <>
+          {/* コントレイルプレビュー（19巡 L-4）：装備中のスキンの背後に軌跡を描いて3D表示。 */}
           <div
+            data-testid="fortnite-contrail-preview"
             style={{
-              display: "flex",
-              alignItems: "center",
-              gap: 16,
               padding: 12,
               marginBottom: 16,
               background: "#1a2436",
               borderRadius: 10,
-              border: `2px solid ${RARITY_COLORS[equippedContrail.rarity]}`,
+              border: `2px solid ${RARITY_COLORS[(previewContrail ?? equippedContrail).rarity]}`,
             }}
           >
-            <ContrailPreview contrail={equippedContrail} />
-            <div>
-              <div style={{ fontSize: 12, color: "#9fb0c3" }}>装備中</div>
-              <div style={{ fontSize: 18, fontWeight: 700 }}>{equippedContrail.name}</div>
-              <div style={{ fontSize: 13, color: RARITY_COLORS[equippedContrail.rarity] }}>
-                {RARITY_LABELS[equippedContrail.rarity]}
-              </div>
-              <div style={{ fontSize: 12, color: "#9fb0c3", marginTop: 4 }}>
-                バスから降りてスカイダイビング中・グライダー中に、グライダーの後ろに軌跡を引きます。
-              </div>
+            <div style={{ fontSize: 15, fontWeight: 800, marginBottom: 4 }}>コントレイルプレビュー</div>
+            <div style={{ fontSize: 12, color: "#9fb0c3", marginBottom: 10, lineHeight: 1.6 }}>
+              {previewContrail
+                ? `「${previewContrail.name}」を装備中のスキン「${equippedSkin.name}」で試しています。`
+                : `装備中の「${equippedContrail.name}」を表示しています。下のコントレイルの「▶ プレビュー」を押すと、ここで3Dで見られます。未所持のものも試せます。`}
+              <br />
+              バスから降りてスカイダイビング中・グライダー中に、グライダーの後ろに軌跡を引きます。
+            </div>
+            <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 8 }}>
+              <SkinPreview3D skin={equippedSkin} playingEmote={null} playKey={0} strawHat={false} contrail={previewContrail ?? equippedContrail} />
+              {previewContrail && (
+                <button
+                  type="button"
+                  data-testid="fortnite-preview-contrail-stop"
+                  onClick={() => setPreviewContrail(null)}
+                  style={{
+                    padding: "6px 16px",
+                    fontSize: 13,
+                    fontWeight: 700,
+                    borderRadius: 999,
+                    border: "1px solid rgba(255,255,255,0.4)",
+                    background: "transparent",
+                    color: "#fff",
+                    cursor: "pointer",
+                  }}
+                >
+                  ■ 停止
+                </button>
+              )}
             </div>
           </div>
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(140px, 1fr))", gap: 12 }}>
@@ -1010,6 +1188,23 @@ export default function FortniteLocker() {
                   <div style={{ fontSize: 12, color: RARITY_COLORS[contrail.rarity] }}>
                     {RARITY_LABELS[contrail.rarity]}
                   </div>
+                  <button
+                    type="button"
+                    data-testid={`fortnite-preview-contrail-${contrail.id}`}
+                    onClick={() => setPreviewContrail(contrail)}
+                    style={{
+                      padding: "6px 12px",
+                      fontSize: 13,
+                      fontWeight: 700,
+                      borderRadius: 6,
+                      border: "1px solid rgba(255,255,255,0.4)",
+                      background: "transparent",
+                      color: "#fff",
+                      cursor: "pointer",
+                    }}
+                  >
+                    ▶ プレビュー
+                  </button>
                   {owned ? (
                     <button
                       type="button"
@@ -1051,28 +1246,46 @@ export default function FortniteLocker() {
       {/* ===== スプレー（0502 #3） ===== */}
       {tab === "spray" && (
         <>
+          {/* スプレープレビュー（19巡 L-4）：装備中のスキンの背後の壁にスプレーを描いて3D表示。 */}
           <div
+            data-testid="fortnite-spray-preview"
             style={{
-              display: "flex",
-              alignItems: "center",
-              gap: 16,
               padding: 12,
               marginBottom: 16,
               background: "#1a2436",
               borderRadius: 10,
-              border: `2px solid ${RARITY_COLORS[equippedSpray.rarity]}`,
+              border: `2px solid ${RARITY_COLORS[(previewSpray ?? equippedSpray).rarity]}`,
             }}
           >
-            <SprayPreview spray={equippedSpray} />
-            <div>
-              <div style={{ fontSize: 12, color: "#9fb0c3" }}>装備中</div>
-              <div style={{ fontSize: 18, fontWeight: 700 }}>{equippedSpray.name}</div>
-              <div style={{ fontSize: 13, color: RARITY_COLORS[equippedSpray.rarity] }}>
-                {RARITY_LABELS[equippedSpray.rarity]}
-              </div>
-              <div style={{ fontSize: 12, color: "#9fb0c3", marginTop: 4 }}>
-                試合中にYキーで地面に貼れます（3秒クールダウン・60秒で消えます）。
-              </div>
+            <div style={{ fontSize: 15, fontWeight: 800, marginBottom: 4 }}>スプレープレビュー</div>
+            <div style={{ fontSize: 12, color: "#9fb0c3", marginBottom: 10, lineHeight: 1.6 }}>
+              {previewSpray
+                ? `「${previewSpray.name}」を装備中のスキン「${equippedSkin.name}」で試しています。`
+                : `装備中の「${equippedSpray.name}」を表示しています。下のスプレーの「▶ プレビュー」を押すと、ここで3Dで見られます。未所持のものも試せます。`}
+              <br />
+              試合中にYキーで地面に貼れます（3秒クールダウン・60秒で消えます）。
+            </div>
+            <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 8 }}>
+              <SkinPreview3D skin={equippedSkin} playingEmote={null} playKey={0} strawHat={false} spray={previewSpray ?? equippedSpray} />
+              {previewSpray && (
+                <button
+                  type="button"
+                  data-testid="fortnite-preview-spray-stop"
+                  onClick={() => setPreviewSpray(null)}
+                  style={{
+                    padding: "6px 16px",
+                    fontSize: 13,
+                    fontWeight: 700,
+                    borderRadius: 999,
+                    border: "1px solid rgba(255,255,255,0.4)",
+                    background: "transparent",
+                    color: "#fff",
+                    cursor: "pointer",
+                  }}
+                >
+                  ■ 停止
+                </button>
+              )}
             </div>
           </div>
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(140px, 1fr))", gap: 12 }}>
@@ -1087,6 +1300,23 @@ export default function FortniteLocker() {
                   <div style={{ fontSize: 12, color: RARITY_COLORS[spray.rarity] }}>
                     {RARITY_LABELS[spray.rarity]}
                   </div>
+                  <button
+                    type="button"
+                    data-testid={`fortnite-preview-spray-${spray.id}`}
+                    onClick={() => setPreviewSpray(spray)}
+                    style={{
+                      padding: "6px 12px",
+                      fontSize: 13,
+                      fontWeight: 700,
+                      borderRadius: 6,
+                      border: "1px solid rgba(255,255,255,0.4)",
+                      background: "transparent",
+                      color: "#fff",
+                      cursor: "pointer",
+                    }}
+                  >
+                    ▶ プレビュー
+                  </button>
                   {owned ? (
                     <button
                       type="button"
@@ -1288,8 +1518,9 @@ export default function FortniteLocker() {
         <>
           {/* エモートホイール（8枠・#2）。Bキーで開くホイールの中身。1〜6枠は
               ここで選んで下の所持エモートを入れる。7枠は装備中のスキンの
-              ビルトインエモート（2330 #4。スキンを変えると中身も変わる）、
-              8枠はさいきん使ったエモート（自動で入る）。 */}
+              ビルトインエモート（2330 #4。スキンを変えると中身も変わる。
+              ビルトインが無いスキンでは空欄）、8枠はミミック（近くで踊る人の
+              エモートを真似る枠。所持しているエモートだけ真似できる）。 */}
           <div
             data-testid="fortnite-emote-wheel-slots"
             style={{
@@ -1303,7 +1534,7 @@ export default function FortniteLocker() {
             <div style={{ fontSize: 15, fontWeight: 800, marginBottom: 4 }}>エモートホイール（Bキー・8枠）</div>
             <div style={{ fontSize: 12, color: "#9fb0c3", marginBottom: 10, lineHeight: 1.6 }}>
               {selectedWheelSlot === null
-                ? "1〜6枠のどれかを押してから、下の所持エモートを押すとその枠に入ります。試合中はBキーでホイールを開き、1〜8キーまたはクリックで使えます。お気に入り（★）は第2ホイールから使えます。7枠は装備中のスキン（「" + equippedSkin.name + "」）のビルトイン「" + equippedBuiltInEmote.name + "」です。"
+                ? "1〜6枠のどれかを押してから、下の所持エモートを押すとその枠に入ります。試合中はBキーでホイールを開き、1〜8キーまたはクリックで使えます。お気に入り（★）は第2ホイールから使えます。7枠は装備中のスキン（「" + equippedSkin.name + "」）のビルトイン「" + (equippedBuiltInEmote?.name ?? "なし") + "」です。8枠はミミック（近くで踊る人のエモートを真似る枠。8キーで使えます）です。"
                 : `${selectedWheelSlot + 1}枠に入れるエモートを下から選んでください。`}
             </div>
             {/* ホイールに登録されているエモーティコン／トイ（2330 #5/#6）。
@@ -1355,6 +1586,48 @@ export default function FortniteLocker() {
               </button>
             )}
           </div>
+          {/* エモートプレビュー（1902 A-2）：選んだエモートを装備中のスキンで踊らせる。
+              ロビーの SkinPreview3D を流用。未所持のエモートも試せる（買う前の確認用）。
+              麦わら帽子はロッカーにトグルがないため付けない。 */}
+          <div
+            data-testid="fortnite-emote-preview"
+            style={{
+              padding: 12,
+              marginBottom: 16,
+              background: "#1a2436",
+              borderRadius: 10,
+              border: "2px solid #ffd54f55",
+            }}
+          >
+            <div style={{ fontSize: 15, fontWeight: 800, marginBottom: 4 }}>エモートプレビュー</div>
+            <div style={{ fontSize: 12, color: "#9fb0c3", marginBottom: 10, lineHeight: 1.6 }}>
+              {previewEmote
+                ? `「${previewEmote.name}」を装備中のスキン「${equippedSkin.name}」で踊っています。`
+                : "下のエモートの「▶ プレビュー」を押すと、ここで装備中のスキンが踊ります。未所持のエモートも試せます。"}
+            </div>
+            {previewEmote && (
+              <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 8 }}>
+                <SkinPreview3D skin={equippedSkin} playingEmote={previewEmote} playKey={previewPlayKey} strawHat={false} />
+                <button
+                  type="button"
+                  data-testid="fortnite-preview-stop"
+                  onClick={handleStopPreviewEmote}
+                  style={{
+                    padding: "6px 16px",
+                    fontSize: 13,
+                    fontWeight: 700,
+                    borderRadius: 999,
+                    border: "1px solid rgba(255,255,255,0.4)",
+                    background: "transparent",
+                    color: "#fff",
+                    cursor: "pointer",
+                  }}
+                >
+                  ■ 停止
+                </button>
+              </div>
+            )}
+          </div>
           <div
             style={{
               display: "flex",
@@ -1394,6 +1667,24 @@ export default function FortniteLocker() {
                     {RARITY_LABELS[emote.rarity]}
                   </div>
                   <div style={{ fontSize: 12, color: "#9fb0c3", textAlign: "center" }}>{emote.description}</div>
+                  <button
+                    type="button"
+                    data-testid={`fortnite-preview-emote-${emote.id}`}
+                    onClick={() => handlePreviewEmote(emote)}
+                    title="装備中のスキンでこのエモートを踊らせて試す（未所持でも試せます）"
+                    style={{
+                      padding: "6px 12px",
+                      fontSize: 13,
+                      fontWeight: 700,
+                      borderRadius: 6,
+                      border: "1px solid rgba(255,255,255,0.4)",
+                      cursor: "pointer",
+                      background: previewEmote?.id === emote.id ? "rgba(255,213,79,0.25)" : "transparent",
+                      color: "#ffd54f",
+                    }}
+                  >
+                    ▶ プレビュー
+                  </button>
                   {selectedWheelSlot !== null && owned && (
                     <button
                       type="button"
@@ -1487,9 +1778,10 @@ export default function FortniteLocker() {
               ♪ {LOBBY_BGM_TRACKS.find((t) => t.id === bgmTrackId)?.name ?? "デフォルト"}
             </div>
             <div style={{ fontSize: 13, color: "#9fb0c3", marginTop: 4, lineHeight: 1.6 }}>
-              ロビーで流れる曲と、ビクトリーロイヤルのときの曲です。「デフォルト」だけが最初から
-              使えます。他の曲はバトルパス・ショップ・クエストで手に入ります（各曲の入手方法は下に表示）。
-              ロビーBGMは既定でオンです（ロビー右上の「♪ BGM」ボタンでオン／オフできます）。
+              ロビーで流れる曲です。「デフォルト」だけが最初から使えます。他の曲はバトルパス・
+              ショップ・クエストで手に入ります（各曲の入手方法は下に表示）。ロビーBGMは既定でオンです
+              （ロビー右上の「♪ BGM」ボタンでオン／オフできます）。バス降下時・ビクトリーロイヤル時の
+              曲は下の「モーメンツ」で別に選べます（選ばないときはこの曲が使われます）。
             </div>
           </div>
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(200px, 1fr))", gap: 12 }}>
@@ -1541,6 +1833,79 @@ export default function FortniteLocker() {
                 </div>
               );
             })}
+          </div>
+          {/* ---- モーメンツ（17巡 N-4。本家 v34.00 の Game Moments） ---- */}
+          <div
+            style={{
+              marginTop: 16,
+              padding: 12,
+              background: "#1a2436",
+              borderRadius: 10,
+              border: "1px solid rgba(255,255,255,0.25)",
+            }}
+          >
+            <div style={{ fontSize: 15, fontWeight: 700 }}>モーメンツ（Moments）</div>
+            <div style={{ fontSize: 13, color: "#9fb0c3", marginTop: 4, lineHeight: 1.6 }}>
+              バスから降りるときの曲（イントロ）と、ビクトリーロイヤルのときの曲（セレブレーション）を別々に選べます。選ばないときは上のロビーBGMが使われます。所持している曲だけ選べます。
+            </div>
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12, marginTop: 10 }}>
+              <label style={{ display: "block", fontSize: 13, fontWeight: 700 }}>
+                イントロ音楽（バス降下時）
+                <select
+                  data-testid="fortnite-moments-intro"
+                  value={momentsIntroId ?? ""}
+                  onChange={(e) => handleSetMomentsTrack("intro", e.target.value === "" ? null : e.target.value)}
+                  style={{
+                    display: "block",
+                    width: "100%",
+                    marginTop: 6,
+                    padding: "8px 10px",
+                    fontSize: 14,
+                    borderRadius: 6,
+                    border: "1px solid rgba(255,255,255,0.4)",
+                    background: "#0f1722",
+                    color: "#fff",
+                  }}
+                >
+                  <option value="">ロビーBGMと同じ</option>
+                  {LOBBY_BGM_TRACKS.filter(
+                    (track) => bgmOwnedIds.includes(track.id) && filterArchived("music", track.id),
+                  ).map((track) => (
+                    <option key={track.id} value={track.id}>
+                      {track.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label style={{ display: "block", fontSize: 13, fontWeight: 700 }}>
+                セレブレーション音楽（ビクトリーロイヤル時）
+                <select
+                  data-testid="fortnite-moments-celebration"
+                  value={momentsCelebrationId ?? ""}
+                  onChange={(e) => handleSetMomentsTrack("celebration", e.target.value === "" ? null : e.target.value)}
+                  style={{
+                    display: "block",
+                    width: "100%",
+                    marginTop: 6,
+                    padding: "8px 10px",
+                    fontSize: 14,
+                    borderRadius: 6,
+                    border: "1px solid rgba(255,255,255,0.4)",
+                    background: "#0f1722",
+                    color: "#fff",
+                  }}
+                >
+                  <option value="">ロビーBGMと同じ</option>
+                  {LOBBY_BGM_TRACKS.filter(
+                    (track) => bgmOwnedIds.includes(track.id) && filterArchived("music", track.id),
+                  ).map((track) => (
+                    <option key={track.id} value={track.id}>
+                      {track.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
           </div>
         </>
       )}

@@ -24,6 +24,7 @@ import {
   FORTNITE_FPS_LIMITS,
   HUD_SCALE_MAX,
   HUD_SCALE_MIN,
+  KEYBOARD_PRESET_LABELS,
   PAD_DEADZONE_MAX,
   PAD_DEADZONE_MIN,
   PAD_LOOK_SENS_MAX,
@@ -44,6 +45,8 @@ import {
   VOL_MIN,
   WHEEL_DOWN_CODE,
   WHEEL_UP_CODE,
+  applyKeyboardPreset,
+  detectKeyboardPreset,
   findKeyConflict,
   isReservedSlotKey,
   keyLabel,
@@ -51,11 +54,14 @@ import {
   mouseButtonCode,
   pxPerFullTurn,
   resetFortniteSettings,
+  resolveKeyConflict,
   type FortniteActionId,
   type FortniteKeyBinding,
   type FortniteFpsLimit,
+  type FortniteKeyboardPreset,
   type FortniteSettings,
   type FortniteVolumeSettings,
+  type KeyConflictResolution,
 } from "@/lib/fortniteSettings";
 import { FORTNITE_LANGUAGES, tFortnite } from "@/lib/fortniteI18n";
 /**
@@ -64,7 +70,7 @@ import { FORTNITE_LANGUAGES, tFortnite } from "@/lib/fortniteI18n";
  * FortniteGame.tsx は編集禁止のため、設定画面側からエンジンへ直接送る。
  * 保存（localStorage）自体は onChange → 親の updateSettings が行う。
  */
-import { setFortniteMovementSettings } from "@/lib/fortniteEngine";
+import { setFortniteMovementSettings, setSimpleEdit, setHoldToSwapPickup, setResetBuildingChoice, setSimpleBuild, setDisablePreEdit } from "@/lib/fortniteEngine";
 
 interface FortniteSettingsPanelProps {
   open: boolean;
@@ -85,6 +91,14 @@ export default function FortniteSettingsPanel({
   const [capturing, setCapturing] = useState<FortniteActionId | null>(null);
   // 取得中の枠（A-14。主・副のどちらに割り当てるか）。
   const [capturingSlot, setCapturingSlot] = useState<"primary" | "secondary">("primary");
+  // キー競合の解決ダイアログ（K-8。null = 表示していない）。
+  // 3択（入れ替える／前の割り当てを外す／キャンセル）のため window.confirm は使わない。
+  const [conflictDialog, setConflictDialog] = useState<null | {
+    code: string;
+    action: FortniteActionId;
+    slot: "primary" | "secondary";
+    conflict: FortniteActionId;
+  }>(null);
   // 設定画面のタブ・検索（B-B5。本家の Video／Game／Game UI／
   // Mouse and Keyboard／Controller／Audio の節立てに合わせる）。
   const [tab, setTab] = useState<"video" | "game" | "gameUi" | "mouseKeyboard" | "controller" | "audio">("video");
@@ -98,8 +112,9 @@ export default function FortniteSettingsPanel({
   // キー取得中は window の keydown / mousedown を奪い、押されたキー・
   // マウスボタンを割り当てる（1102 #11）。
   // Esc は取得のキャンセル（ポーズのデフォルトキーでもあるため割り当てない）。
+  // 競合ダイアログが開いている間は取得を止める（ダイアログのボタンだけを受け付ける）。
   useEffect(() => {
-    if (!open || capturing == null) return;
+    if (!open || capturing == null || conflictDialog != null) return;
     const applyCode = (code: string) => {
       // 武器スロット切替（Digit1〜6）はスロットアクション（slot1〜5・
       // pickaxeSlot）にだけ割り当て可（B-B7）。他のアクションには従来通り拒否。
@@ -116,20 +131,10 @@ export default function FortniteSettingsPanel({
         setCapturing(null);
       };
       if (conflict) {
-        const other = FORTNITE_ACTIONS.find((a) => a.id === conflict);
-        const ok = window.confirm(
-          `「${keyLabel(code)}」はすでに「${other?.label ?? conflict}」に割り当てられています。入れ替えますか？`,
-        );
-        if (!ok) return;
-        // 入れ替え：相手アクションのそのコードが入っている枠に、
-        // 今の枠のコードを渡す（主・副の枠をまたがない）。
-        const otherBinding: FortniteKeyBinding = settings.keys[conflict];
-        const conflictSlot =
-          otherBinding.primary === code ? "primary" : "secondary";
-        const nextKeys = { ...settings.keys };
-        nextKeys[conflict] = { ...otherBinding, [conflictSlot]: cur[capturingSlot] };
-        nextKeys[capturing] = { ...cur, [capturingSlot]: code };
-        apply(nextKeys);
+        // K-8：競合の解決は3択ダイアログで行う（入れ替える／前の割り当てを外す／
+        // キャンセル）。window.confirm は2択のため使わない。ダイアログを開いて
+        // 取得はそのまま待つ（キャンセルしたら別のキーを押せる）。
+        setConflictDialog({ code, action: capturing, slot: capturingSlot, conflict });
         return;
       }
       apply({ ...settings.keys, [capturing]: { ...cur, [capturingSlot]: code } });
@@ -174,7 +179,50 @@ export default function FortniteSettingsPanel({
       window.removeEventListener("wheel", onWheelCapture, { capture: true });
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, capturing]);
+  }, [open, capturing, conflictDialog]);
+
+  /**
+   * 競合ダイアログの解決（K-8）。resolution が "cancel" のときはダイアログを
+   * 閉じるだけで取得は続ける（別のキーを押せる）。それ以外は割り当てて取得を終える。
+   */
+  const resolveConflict = (resolution: KeyConflictResolution) => {
+    if (!conflictDialog) return;
+    if (resolution === "cancel") {
+      setConflictDialog(null);
+      return;
+    }
+    const nextKeys = resolveKeyConflict(
+      settings.keys,
+      conflictDialog.code,
+      conflictDialog.action,
+      conflictDialog.slot,
+      resolution,
+    );
+    setConflictDialog(null);
+    setCapturing(null);
+    if (nextKeys) onChange({ ...settings, keys: nextKeys });
+  };
+
+  /**
+   * 割り当ての解除（K-7）。主・副のどちらかを消す。消した結果そのアクションの
+   * 割り当てがすべてなくなるときは確認する（誤操作防止の最低限のガード）。
+   */
+  const clearBinding = (actionId: FortniteActionId, slot: "primary" | "secondary") => {
+    const b = settings.keys[actionId];
+    const other = slot === "primary" ? b.secondary : b.primary;
+    if (!other) {
+      const label = FORTNITE_ACTIONS.find((a) => a.id === actionId)?.label ?? actionId;
+      const ok = window.confirm(`「${label}」の割り当てがすべてなくなります。よろしいですか？`);
+      if (!ok) return;
+    }
+    onChange({
+      ...settings,
+      keys: {
+        ...settings.keys,
+        [actionId]: { ...b, [slot]: slot === "primary" ? "" : null },
+      },
+    });
+  };
 
   if (!open) return null;
 
@@ -678,6 +726,19 @@ export default function FortniteSettingsPanel({
             />
             Y軸を反転
           </label>
+          <label style={{ display: "flex", alignItems: "center", gap: 10, cursor: "pointer" }}>
+            <input
+              type="checkbox"
+              style={{ width: 20, height: 20, accentColor: "#ffd54f", flexShrink: 0 }}
+              data-testid="fortnite-invert-airborne"
+              checked={settings.invertAirborne}
+              onChange={(e) => onChange({ ...settings, invertAirborne: e.target.checked })}
+            />
+            空中時の操作を反転（本家の「Invert Airborne Controls」。既定オフ）{/* M-6・20巡 */}
+          </label>
+        </div>
+        <div style={{ fontSize: 13, color: "rgba(255,255,255,0.88)", marginTop: 4, lineHeight: 1.6 }}>
+          オンにするとジャンプ中・落下中・グライダー／スカイダイビング中の視点移動が両軸とも反転します。地上では通常の反転設定だけが効きます。
         </div>
         {/* 生入力（Team B 2026-11-26。本家の「Raw Input」）。オンだと OS の
             マウス加速を切った生の動きで視点が回る。オフだと OS 加速込みになる。 */}
@@ -826,20 +887,35 @@ export default function FortniteSettingsPanel({
         )}
         {tab === "game" && hit("エモート 挑発 emote") && (
           <>
-        {/* ---- 挑発エモートの表示（2330 #9） ---- */}
+        {/* ---- 挑発エモートの表示（2330 #9・17巡 E-5：本家 v29.30 の3択） ---- */}
         <div style={{ fontSize: 17, fontWeight: 900, marginTop: 22, paddingTop: 14, borderTop: "1px solid rgba(255,255,255,0.2)" }}>エモート</div>
-        <label style={{ display: "flex", alignItems: "center", gap: 10, marginTop: 8, fontSize: 15, cursor: "pointer" }}>
-          <input
-            type="checkbox"
-            style={{ width: 20, height: 20, accentColor: "#ffd54f", flexShrink: 0 }}
-            data-testid="fortnite-see-confrontational-emotes"
-            checked={settings.seeConfrontationalEmotes}
-            onChange={(e) => onChange({ ...settings, seeConfrontationalEmotes: e.target.checked })}
-          />
-          挑発エモートを表示する（See Confrontational Emotes）
-        </label>
+        <div data-testid="fortnite-see-confrontational-emotes" style={{ marginTop: 8 }}>
+          <div style={{ fontSize: 15, fontWeight: 700 }}>挑発エモートを表示する（See Confrontational Emotes）</div>
+          {(
+            [
+              ["anyone", "全員から表示する"],
+              ["friends", "パーティのフレンドからのみ表示する"],
+              ["never", "表示しない"],
+            ] as const
+          ).map(([value, label]) => (
+            <label
+              key={value}
+              style={{ display: "flex", alignItems: "center", gap: 10, marginTop: 8, fontSize: 15, cursor: "pointer" }}
+            >
+              <input
+                type="radio"
+                name="fortnite-see-confrontational-emotes"
+                style={{ width: 20, height: 20, accentColor: "#ffd54f", flexShrink: 0 }}
+                data-testid={`fortnite-see-confrontational-emotes-${value}`}
+                checked={settings.seeConfrontationalEmotes === value}
+                onChange={() => onChange({ ...settings, seeConfrontationalEmotes: value })}
+              />
+              {label}
+            </label>
+          ))}
+        </div>
         <div style={{ fontSize: 13, color: "rgba(255,255,255,0.88)", marginTop: 4, lineHeight: 1.6 }}>
-          オフにすると他プレイヤー・ボットの挑発エモート（爆笑・挑発ポーズ）が表示されなくなります。自分のエモートは変わりません。既定はオン（表示する）です。
+          他プレイヤー・ボットの挑発エモート（爆笑・挑発ポーズ）の表示範囲です。自分のエモートは変わりません。既定は「パーティのフレンドからのみ表示する」です。
         </div>
 
           </>
@@ -879,6 +955,24 @@ export default function FortniteSettingsPanel({
         </label>
         <div style={{ fontSize: 13, color: "rgba(255,255,255,0.88)", marginTop: 4, lineHeight: 1.6 }}>
           オフのときは武器だけEキーで拾い、弾薬・回復・素材は自動で拾います。満杯のときの自動交換は「同じ武器種のより高いレア度」のときだけです。
+        </div>
+        <label style={{ display: "flex", alignItems: "center", gap: 10, marginTop: 8, fontSize: 15, cursor: "pointer" }}>
+          <input
+            type="checkbox"
+            style={{ width: 20, height: 20, accentColor: "#ffd54f", flexShrink: 0 }}
+            data-testid="fortnite-hold-to-swap-pickup"
+            checked={settings.holdToSwapPickup}
+            onChange={(e) => {
+              const next = { ...settings, holdToSwapPickup: e.target.checked };
+              // エンジンへ即反映する（保存だけではエンジンのキャッシュが古いままになるため）。
+              setHoldToSwapPickup(next.holdToSwapPickup);
+              onChange(next);
+            }}
+          />
+          満杯時にEキーで武器を交換する（本家の「Hold to Swap Pickup」。既定オン）{/* K-12・20巡 */}
+        </label>
+        <div style={{ fontSize: 13, color: "rgba(255,255,255,0.88)", marginTop: 4, lineHeight: 1.6 }}>
+          オンにするとインベントリ満杯のときにEキーで拾うと装備中の武器と交換します。オフにすると満杯のときは交換せず、地面の武器はそのまま残ります。空きがあるときは設定に関わらず拾います。
         </div>
 
           </>
@@ -1012,6 +1106,78 @@ export default function FortniteSettingsPanel({
           <input
             type="checkbox"
             style={{ width: 20, height: 20, accentColor: "#ffd54f", flexShrink: 0 }}
+            data-testid="fortnite-simple-edit"
+            checked={settings.simpleEdit}
+            onChange={(e) => {
+              const next = { ...settings, simpleEdit: e.target.checked };
+              // エンジンへ即反映する（保存だけではエンジンのキャッシュが古いままになるため）。
+              setSimpleEdit(next.simpleEdit);
+              onChange(next);
+            }}
+          />
+          シンプルエディット（本家の「Simple Edit」。既定オフ）{/* K-6 */}
+        </label>
+        <div style={{ fontSize: 13, color: "rgba(255,255,255,0.88)", marginTop: 4, lineHeight: 1.6 }}>
+          オンにすると Gキー1回押しでクロスヘア位置に応じた編集プリセットがその場で適用されます（壁の中央＝窓→ドア→全開、隅＝三角→角→全開、床＝ハーフ→クォーター→全開）。もう一度押すと次へ進み、最後の次は元に戻ります。階段は1回押しで向きが反転します。
+        </div>
+        <label style={{ display: "flex", alignItems: "center", gap: 10, marginTop: 8, fontSize: 15, cursor: "pointer" }}>
+          <input
+            type="checkbox"
+            style={{ width: 20, height: 20, accentColor: "#ffd54f", flexShrink: 0 }}
+            data-testid="fortnite-simple-build"
+            checked={settings.simpleBuild}
+            onChange={(e) => {
+              const next = { ...settings, simpleBuild: e.target.checked };
+              // エンジンへ即反映する（保存だけではエンジンのキャッシュが古いままになるため）。
+              setSimpleBuild(next.simpleBuild);
+              onChange(next);
+            }}
+          />
+          シンプルビルド（本家の「Simple Build」。既定オフ）{/* K-11・20巡 */}
+        </label>
+        <div style={{ fontSize: 13, color: "rgba(255,255,255,0.88)", marginTop: 4, lineHeight: 1.6 }}>
+          オンにすると建築の2つ目のボタンで視点方向からピースが自動で決まります（上向き＝階段、下向き＝床、もう1回下向き＝屋根、水平＝床）。壁は常に1つ目のボタンです。キーボード／マウスでは建築ボタンが直接押せるため恩恵は小さいです。
+        </div>
+        <label style={{ display: "flex", alignItems: "center", gap: 10, marginTop: 8, fontSize: 15, cursor: "pointer" }}>
+          <input
+            type="checkbox"
+            style={{ width: 20, height: 20, accentColor: "#ffd54f", flexShrink: 0 }}
+            data-testid="fortnite-disable-pre-edit"
+            checked={settings.disablePreEdit}
+            onChange={(e) => {
+              const next = { ...settings, disablePreEdit: e.target.checked };
+              // エンジンへ即反映する（保存だけではエンジンのキャッシュが古いままになるため）。
+              setDisablePreEdit(next.disablePreEdit);
+              onChange(next);
+            }}
+          />
+          プリ・エディットを無効にする（本家の「Disable Pre-Edit Option」。既定オフ）{/* K-13・20巡 */}
+        </label>
+        <div style={{ fontSize: 13, color: "rgba(255,255,255,0.88)", marginTop: 4, lineHeight: 1.6 }}>
+          オンにすると設置前のブループリント状態でタイルを選んでも、設置時に編集が反映されません。オフのとき選んだタイルが設置時にそのまま反映されます。
+        </div>
+        <label style={{ display: "flex", alignItems: "center", gap: 10, marginTop: 8, fontSize: 15, cursor: "pointer" }}>
+          <input
+            type="checkbox"
+            style={{ width: 20, height: 20, accentColor: "#ffd54f", flexShrink: 0 }}
+            data-testid="fortnite-reset-building-choice"
+            checked={settings.resetBuildingChoice}
+            onChange={(e) => {
+              const next = { ...settings, resetBuildingChoice: e.target.checked };
+              // エンジンへ即反映する（保存だけではエンジンのキャッシュが古いままになるため）。
+              setResetBuildingChoice(next.resetBuildingChoice);
+              onChange(next);
+            }}
+          />
+          建築モードに入るたび壁から始める（本家の「Reset Building Choice」。既定オフ）{/* K-14・20巡 */}
+        </label>
+        <div style={{ fontSize: 13, color: "rgba(255,255,255,0.88)", marginTop: 4, lineHeight: 1.6 }}>
+          オンにすると建築モードに入るたび選択が壁に戻ります。オフのとき前回選んだピース（床・階段・屋根）が建築モードを出入りしても残ります。
+        </div>
+        <label style={{ display: "flex", alignItems: "center", gap: 10, marginTop: 8, fontSize: 15, cursor: "pointer" }}>
+          <input
+            type="checkbox"
+            style={{ width: 20, height: 20, accentColor: "#ffd54f", flexShrink: 0 }}
             data-testid="fortnite-open-doors-automatically"
             checked={settings.openDoorsAutomatically}
             onChange={(e) => onChange({ ...settings, openDoorsAutomatically: e.target.checked })}
@@ -1066,12 +1232,48 @@ export default function FortniteSettingsPanel({
         <div style={{ fontSize: 17, fontWeight: 900, marginTop: 22, paddingTop: 14, borderTop: "1px solid rgba(255,255,255,0.2)" }}>キー設定</div>
         <div style={{ fontSize: 13, color: "rgba(255,255,255,0.88)", marginTop: 4, lineHeight: 1.6 }}>
           主・副の2つのボタンを押してからキー・マウスボタン・ホイールを押すと割り当てが変わります（1アクション2キーまで。本家と同じ）。
-          副の「×」で副割り当てだけ消せます。ホイールは回すと「ホイール上／下」として割り当てられます（「建築エディットのリセット」への割り当てにおすすめ）。
+          主・副の「×」で割り当てを消せます（最後の1つを消すときは確認します）。ホイールは回すと「ホイール上／下」として割り当てられます（「建築エディットのリセット」への割り当てにおすすめ）。
           1〜6キーは「武器スロット 1〜5」「つるはしスロット」の行で変えられます（他のアクションには割り当てできません）。
           Esc（ポーズ）は取得のキャンセルと兼ねているため割り当てを変えられません。パッドの割り当ては今回は未対応です。
           左・右クリックは発射／照準と兼用になります。
           本家デフォルト（F＝修理、G＝建築編集、E＝使う、M＝マップなど）と違う配置は、
           ここでキーを変えることで本家に寄せられます。
+        </div>
+        {/* キーボードプリセット（K-5。本家の「Keyboard Binding Presets」2種）。
+            選ぶとキー割り当てが一括で置き換わる。手でキーを変えると「カスタム」になる。 */}
+        <div style={{ display: "flex", alignItems: "center", gap: 10, marginTop: 12, fontSize: 15, flexWrap: "wrap" }}>
+          <span>キーボードプリセット</span>
+          <select
+            data-testid="fortnite-keyboard-preset"
+            value={detectKeyboardPreset(settings.keys)}
+            onChange={(e) => {
+              const preset = e.target.value as FortniteKeyboardPreset;
+              if (preset !== "standard" && preset !== "oldSchool") return;
+              const ok = window.confirm(
+                `キーボードプリセットを「${KEYBOARD_PRESET_LABELS[preset]}」にします。現在のキー割り当てはすべて置き換わります。よろしいですか？`,
+              );
+              if (!ok) return;
+              onChange(applyKeyboardPreset(settings, preset));
+            }}
+            style={{
+              padding: "8px 12px",
+              borderRadius: 8,
+              border: "1px solid rgba(255,255,255,0.4)",
+              background: "rgba(255,255,255,0.08)",
+              color: "#fff",
+              fontSize: 15,
+              cursor: "pointer",
+            }}
+          >
+            <option value="standard">Standard（既定）</option>
+            <option value="oldSchool">Old School</option>
+            {detectKeyboardPreset(settings.keys) === "custom" && (
+              <option value="custom" disabled>カスタム</option>
+            )}
+          </select>
+        </div>
+        <div style={{ fontSize: 13, color: "rgba(255,255,255,0.88)", marginTop: 4, lineHeight: 1.6 }}>
+          Standard は建築ボタンが移動キーの下（壁 Z・床 X・階段 C・屋根 V）。Old School は本家の元の配置（建築スロット F1〜F4、F＝修理など。つるはしはスロット6＋左クリック、素材切替は N のまま。詳しくは設定の注記を参照）。
         </div>
         {CATEGORIES.map((cat) => (
           <div key={cat} style={{ marginTop: 10 }}>
@@ -1106,6 +1308,24 @@ export default function FortniteSettingsPanel({
                       ? keyLabel(settings.keys[a.id].primary)
                       : "主：未割り当て"}
                 </button>
+                {settings.keys[a.id].primary && (
+                  <button
+                    onClick={() => clearBinding(a.id, "primary")}
+                    data-testid={`fortnite-key-clear-primary-${a.id}`}
+                    title="主割り当てを消す"
+                    style={{
+                      padding: "8px 10px",
+                      borderRadius: 8,
+                      border: "1px solid rgba(255,255,255,0.4)",
+                      background: "transparent",
+                      color: "#fff",
+                      fontSize: 15,
+                      cursor: "pointer",
+                    }}
+                  >
+                    ×
+                  </button>
+                )}
                 <button
                   onClick={() => { setCapturingSlot("secondary"); setCapturing(a.id); }}
                   data-testid={`fortnite-key-secondary-${a.id}`}
@@ -1128,15 +1348,7 @@ export default function FortniteSettingsPanel({
                 </button>
                 {settings.keys[a.id].secondary && (
                   <button
-                    onClick={() =>
-                      onChange({
-                        ...settings,
-                        keys: {
-                          ...settings.keys,
-                          [a.id]: { ...settings.keys[a.id], secondary: null },
-                        },
-                      })
-                    }
+                    onClick={() => clearBinding(a.id, "secondary")}
                     data-testid={`fortnite-key-clear-secondary-${a.id}`}
                     title="副割り当てを消す"
                     style={{
@@ -1182,6 +1394,64 @@ export default function FortniteSettingsPanel({
           ※ Mキー（マップ）は「マップを開く」としてキー一覧に入っています（旧注記は古かったため修正）。
         </div>
       </div>
+      {/* キー競合の解決ダイアログ（K-8）。本家は1キーに1アクションしか割り当てられず、
+          新しいアクションにキーを割り当てると前のアクションは未割り当てになる。 */}
+      {conflictDialog && (
+        <div
+          data-testid="fortnite-key-conflict-dialog"
+          style={{
+            position: "fixed",
+            inset: 0,
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            background: "rgba(0,0,0,0.6)",
+            zIndex: 60,
+          }}
+        >
+          <div
+            style={{
+              width: "min(92vw, 460px)",
+              padding: 20,
+              borderRadius: 16,
+              background: "#1c2733",
+              border: "1px solid rgba(255,255,255,0.25)",
+              color: "#fff",
+              boxShadow: "0 12px 40px rgba(0,0,0,0.5)",
+            }}
+          >
+            <div style={{ fontSize: 17, fontWeight: 900 }}>キーが重なっています</div>
+            <div style={{ fontSize: 14, marginTop: 10, lineHeight: 1.7 }}>
+              「{keyLabel(conflictDialog.code)}」はすでに「
+              {FORTNITE_ACTIONS.find((a) => a.id === conflictDialog.conflict)?.label ?? conflictDialog.conflict}
+              」に割り当てられています。どうしますか？
+            </div>
+            <div style={{ display: "flex", flexDirection: "column", gap: 8, marginTop: 16 }}>
+              <button
+                data-testid="fortnite-key-conflict-swap"
+                onClick={() => resolveConflict("swap")}
+                style={{ padding: "10px 14px", borderRadius: 10, border: "1px solid rgba(255,255,255,0.4)", background: "rgba(255,255,255,0.08)", color: "#fff", fontSize: 15, cursor: "pointer", textAlign: "left" }}
+              >
+                入れ替える（前のアクションに今のキーを渡す）
+              </button>
+              <button
+                data-testid="fortnite-key-conflict-unbind"
+                onClick={() => resolveConflict("unbind")}
+                style={{ padding: "10px 14px", borderRadius: 10, border: "1px solid rgba(255,255,255,0.4)", background: "rgba(255,255,255,0.08)", color: "#fff", fontSize: 15, cursor: "pointer", textAlign: "left" }}
+              >
+                前の割り当てを外す（本家と同じ）
+              </button>
+              <button
+                data-testid="fortnite-key-conflict-cancel"
+                onClick={() => resolveConflict("cancel")}
+                style={{ padding: "10px 14px", borderRadius: 10, border: "none", background: "#ffd54f", color: "#222", fontSize: 15, fontWeight: 700, cursor: "pointer" }}
+              >
+                キャンセル
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

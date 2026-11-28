@@ -40,12 +40,34 @@ export function hash2i(ix: number, iz: number, seed: number): number {
  * 同じ順番（重なる場所は先のルールが勝つ）。並行作業のため import
  * ではなくローカル実装とする（fortniteTypes.ts の BiomeKind の注釈参照）。
  *   z < -500 → 'snow'、x > 500 → 'cherry'、z > 550 → 'desert'、それ以外 → 'grass'
+ * 2026-11-27：境界は直線ではなく決定的なうねり付き（±70m・波長約260m。
+ * fortniteTerrain.ts と数値・順番を完全に一致させること）。
  */
 export type FortniteBiome = BiomeKind;
+/** 0..1 にクランプするスムーズステップ（バイオーム境界のうねり用）。 */
+function smoothstepLocal(t: number): number {
+  const c = Math.max(0, Math.min(1, t));
+  return c * c * (3 - 2 * c);
+}
+/** 1次元ハッシュ（fortniteTerrain.ts の hash1 と同じ）。 */
+function hash1Local(n: number, seed: number): number {
+  let h = Math.imul((n | 0) + Math.imul(seed | 0, 374761393), 668265263);
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  h ^= h >>> 16;
+  return (h >>> 0) / 4294967296;
+}
+/** 1次元スムーズノイズ（fortniteTerrain.ts の smoothNoise1 と同じ）。 */
+function smoothNoise1Local(x: number, seed: number): number {
+  const ix = Math.floor(x);
+  const fx = x - ix;
+  const a = hash1Local(ix, seed);
+  const b = hash1Local(ix + 1, seed);
+  return a + (b - a) * smoothstepLocal(fx);
+}
 export function getBiome(x: number, z: number): BiomeKind {
-  if (z < -500) return "snow";
-  if (x > 500) return "cherry";
-  if (z > 550) return "desert";
+  if (z < -500 + (smoothNoise1Local(x / 260, 11) - 0.5) * 140) return "snow";
+  if (x > 500 + (smoothNoise1Local(z / 260, 23) - 0.5) * 140) return "cherry";
+  if (z > 550 + (smoothNoise1Local(x / 260, 37) - 0.5) * 140) return "desert";
   return "grass";
 }
 
@@ -63,7 +85,8 @@ export function getBiome(x: number, z: number): BiomeKind {
  * p99 約0.9〜1.3、p90 約0.7〜0.9、中央値 約0.3〜0.4。seed で多少変わる）。
  * バイオームで色を切り替える（2330-map #9）：雪＝白、桜＝淡いピンクの
  * 地面、砂漠＝砂色、それ以外＝現行の緑。急斜面・高所はバイオームに
- * かかわらず岩・土にする。
+ * かかわらず岩・土にする。2026-11-27：山の頂上（約 50〜70m）は雪冠
+ * （h > 52 かつ slope <= 0.75 のとき snow）。
  */
 export type TerrainColorKind =
   | "sand"
@@ -76,6 +99,8 @@ export type TerrainColorKind =
   | "desert";
 export function terrainColorKind(h: number, slope: number, biome: BiomeKind = "grass"): TerrainColorKind {
   if (h < 2.2) return "sand";
+  // 雪冠（2026-11-27。山の頂上は約 50〜70m。なだらかな高所は雪、急斜面は岩）。
+  if (h > 52 && slope <= 0.75) return "snow";
   if (slope > 1.0 || h > 24) return "rock";
   if (slope > 0.75 || h > 16) return "dirt";
   if (biome === "snow") return "snow";
@@ -164,6 +189,8 @@ export interface WaterBuildStats {
   /** 海面あり（常時1面）。 */
   ocean: boolean;
   lakeCount: number;
+  /** 川の水面の数（2026-11-27・マップ地形改善）。 */
+  riverCount: number;
 }
 
 export interface WaterBuildResult {
@@ -215,7 +242,44 @@ export function buildWater(
     m.name = "lake";
     group.add(m);
   }
-  return { group, stats: { ocean: true, lakeCount: lakes.length } };
+  // 川（2026-11-27・マップ地形改善。world.rivers のポリライン沿いに
+  // 水面を描く。地形は川沿いを約 0.3m まで掘り下げ済みのため、水面
+  // y=1.03 は川底の上に来る。海面（1.02）より 1cm 上げて海岸での
+  // z-fighting を避ける。50m ごとに分割してポリラインに沿わせる）。
+  const rivers = world.rivers ?? [];
+  const riverGeo = new THREE.BoxGeometry(1, 1, 1);
+  let riverCount = 0;
+  for (const river of rivers) {
+    const path = river.path ?? [];
+    const width = river.width ?? 10;
+    for (let i = 0; i + 1 < path.length; i++) {
+      const a = path[i];
+      const b = path[i + 1];
+      const dx = b.x - a.x;
+      const dz = b.z - a.z;
+      const len = Math.hypot(dx, dz);
+      if (len < 0.01) continue;
+      const n = Math.max(1, Math.ceil(len / 50));
+      for (let s = 0; s < n; s++) {
+        const t0 = s / n;
+        const t1 = (s + 1) / n;
+        const x0 = a.x + dx * t0;
+        const z0 = a.z + dz * t0;
+        const x1 = a.x + dx * t1;
+        const z1 = a.z + dz * t1;
+        const segLen = Math.hypot(x1 - x0, z1 - z0);
+        const m = new THREE.Mesh(riverGeo, lakeMat);
+        m.position.set((x0 + x1) / 2, SEA_LEVEL_Y + 0.01, (z0 + z1) / 2);
+        m.scale.set(width, 0.1, segLen + 0.6);
+        m.rotation.y = Math.atan2(x1 - x0, z1 - z0);
+        m.receiveShadow = true;
+        m.name = "river";
+        group.add(m);
+        riverCount++;
+      }
+    }
+  }
+  return { group, stats: { ocean: true, lakeCount: lakes.length, riverCount } };
 }
 
 export interface RoadsBuildStats {
@@ -236,8 +300,11 @@ export interface RoadsBuildResult {
  * width 付き）と world.bridges を描く。道路は地面に沿った帯（区間ごと
  * に1枚の薄い箱）、橋は水面より高いデッキ＋側欄＋橋脚。無い場合は
  * 空のグループを返す（防御的に ?? []）。
- * 道路の帯は地面の起伏に沿わせるため、区間の両端の高さの高い方＋0.08m
- * に置く（地面に埋もれず、浮きすぎない）。
+ * 道路の帯は地面の起伏に沿わせるため、区間を 25m ごとに分割し、各小片
+ * を両端の高さで傾けて置く（2026-11-27・マップ地形改善。旧版は区間
+ * 全体を1枚の平板で両端の高い方に置いていたため、最大 15m 浮く区間が
+ * あった。50m 分割では地形の曲率で最大 1.8m の浮きが残ったため 25m
+ * にした。lookAt で小片の長軸を両端を結ぶ方向に向ける）。
  */
 export function buildRoadsAndBridges(
   THREE: ThreeNS,
@@ -264,21 +331,32 @@ export function buildRoadsAndBridges(
       const dz = b.z - a.z;
       const len = Math.hypot(dx, dz);
       if (len < 0.01) continue;
-      const y = Math.max(world.heightAt(a.x, a.z), world.heightAt(b.x, b.z)) + 0.08;
-      const strip = new THREE.Mesh(boxGeo, roadMat);
-      strip.position.set((a.x + b.x) / 2, y, (a.z + b.z) / 2);
-      strip.scale.set(width, 0.12, len + 0.6);
-      strip.rotation.y = Math.atan2(dx, dz);
-      strip.receiveShadow = true;
-      strip.name = "road";
-      group.add(strip);
-      // 中央線（薄い帯。道路の向きが分かるように）。
-      const center = new THREE.Mesh(boxGeo, roadEdgeMat);
-      center.position.set((a.x + b.x) / 2, y + 0.08, (a.z + b.z) / 2);
-      center.scale.set(0.4, 0.05, len + 0.6);
-      center.rotation.y = Math.atan2(dx, dz);
-      center.name = "roadCenter";
-      group.add(center);
+      const n = Math.max(1, Math.ceil(len / 25));
+      for (let s = 0; s < n; s++) {
+        const t0 = s / n;
+        const t1 = (s + 1) / n;
+        const x0 = a.x + dx * t0;
+        const z0 = a.z + dz * t0;
+        const x1 = a.x + dx * t1;
+        const z1 = a.z + dz * t1;
+        const segLen = Math.hypot(x1 - x0, z1 - z0);
+        const y0 = world.heightAt(x0, z0) + 0.08;
+        const y1 = world.heightAt(x1, z1) + 0.08;
+        const strip = new THREE.Mesh(boxGeo, roadMat);
+        strip.position.set((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2);
+        strip.scale.set(width, 0.12, segLen + 0.6);
+        strip.lookAt(x1, y1, z1);
+        strip.receiveShadow = true;
+        strip.name = "road";
+        group.add(strip);
+        // 中央線（薄い帯。道路の向きが分かるように）。
+        const center = new THREE.Mesh(boxGeo, roadEdgeMat);
+        center.position.set((x0 + x1) / 2, (y0 + y1) / 2 + 0.08, (z0 + z1) / 2);
+        center.scale.set(0.4, 0.05, segLen + 0.6);
+        center.lookAt(x1, y1 + 0.08, z1);
+        center.name = "roadCenter";
+        group.add(center);
+      }
       roadSegments++;
       roadLengthM += len;
     }

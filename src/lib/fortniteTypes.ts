@@ -97,7 +97,22 @@ export interface WeaponInst {
   reloadingUntil: number;
 }
 
-export type HealKind = "bandage" | "medkit" | "shield" | "minis";
+export type HealKind =
+  | "bandage"
+  | "medkit"
+  | "shield"
+  | "minis"
+  // D-9（2026-11-28 27巡）：チャグジャグ＋スラープジュース。
+  | "chugjug"
+  | "slurp"
+  // D-11（2026-11-28 27巡）：野菜ボックスの野菜・果物。
+  | "apple"
+  | "banana"
+  | "cabbage"
+  | "corn"
+  | "pepper"
+  | "mushroom"
+  | "slurpmushroom";
 export interface HealDef {
   id: HealKind;
   name: string;
@@ -105,8 +120,13 @@ export interface HealDef {
   amount: number;
   /** 使用時間（秒）。 */
   useTime: number;
-  target: "hp" | "shield";
+  // D-9/D-11（2026-11-28 27巡）："both" = 体力とシールドの両方に
+  // 全量（チャグジャグ）、"effective" = 体力→シールドの順に合計量を
+  // 配る（スラープジュース・スラープキノコ）。
+  target: "hp" | "shield" | "both" | "effective";
   maxStack: number;
+  /** 移動しながら使えるか（スラープジュースのみ true。D-9）。 */
+  canUseWhileMoving?: boolean;
 }
 
 export type BuildMaterial = "wood" | "brick" | "metal";
@@ -133,6 +153,12 @@ export const BUILDING_WALL_THICKNESS = 0.35;
 export const BUILDING_WALL_BODY_RADIUS = 0.4;
 
 export type BuildPieceType = "wall" | "floor" | "stair" | "roof";
+/**
+ * 階段の形状（D-8・2026-11-28 22巡。本家は編集で形状を切り替えられる）。
+ * full = 通常の階段、half = 細い階段（Half Stair）、
+ * angled = 斜め階段（Angled Stair）。未設定 = full。
+ */
+export type StairShape = "full" | "half" | "angled";
 export interface BuildPiece {
   id: number;
   type: BuildPieceType;
@@ -171,6 +197,18 @@ export interface BuildPiece {
    * 空配列 = 穴なし。
    */
   editTiles?: number[];
+  /**
+   * 屋根の上がっているコーナー一覧（D-7・2026-11-28 22巡。本家は屋根を
+   * 2x2 コーナー制で編集する）。コーナー番号は 0=奥左・1=奥右・2=手前左・
+   * 3=手前右（設置者の yaw=0 を基準に、u>=0 が右・v>=0 が手前）。
+   * 屋根以外では使わない。未設定・空配列 = 全コーナー下がった状態。
+   */
+  roofCorners?: number[];
+  /**
+   * 階段の形状（D-8・2026-11-28 22巡）。未設定 = "full"（通常の階段）。
+   * 階段以外では使わない。
+   */
+  stairShape?: StairShape;
 }
 
 /**
@@ -179,7 +217,20 @@ export interface BuildPiece {
  * revive = ダウンした味方の蘇生（DBNO・2026-11-26 A班。10秒）。
  * reboot = リブートバンでの復活（DBNO・2026-11-26 A班。10秒）。
  */
-export type InteractKind = "chest" | "generic" | "revive" | "reboot" | "container" | "vehicle";
+export type InteractKind =
+  | "chest"
+  | "generic"
+  | "revive"
+  | "reboot"
+  | "container"
+  | "vehicle"
+  | "repair"
+  /**
+   * 車からの降車（K-16・2026-11-28 25巡。Eキー長押し 0.5秒のチャンネル。
+   * 乗車と同じ長さ。車が動き続けるため updateInteract の範囲チェックは
+   * この kind では適用しない。Space＝降車の旧挙動はブレーキに変わる）。
+   */
+  | "vehicleExit";
 
 /** Eキー長押し中のインタラクト状態（P6）。FighterState.interact に持つ。 */
 export interface InteractState {
@@ -192,6 +243,12 @@ export interface InteractState {
   targetId: number | null;
   /** 対象の位置（範囲チェック用）。 */
   targetPos: Vec3;
+  /**
+   * 範囲チェックに使う最大距離（m。未設定時は INTERACT_RANGE = 2.5）。
+   * 修理はピース中心までの距離で判定するため REPAIR_RANGE = 5 を入れる
+   * （B-2 修理・2026-11-27 エンジン側）。
+   */
+  range?: number;
 }
 
 /**
@@ -220,7 +277,8 @@ export interface MantleSurface {
 
 export interface LootItem {
   id: number;
-  kind: "weapon" | "ammo" | "heal" | "material" | "bars";
+  kind: "weapon" | "ammo" | "heal" | "material" | "bars" | "shard";
+  /** BP-16（26巡）：キャプテンのマップの欠片（kind "shard" のとき）。拾うとシーズンクエストの進捗＋1。描画はコンポーネント側の loot 汎用描画（rarity 色の箱）がそのまま使う。 */
   weaponDefId?: string;
   healKind?: HealKind;
   ammoType?: AmmoType;
@@ -232,10 +290,30 @@ export interface LootItem {
   /** 宝箱・補給物資から出たものか。 */
   fromChest: boolean;
   /**
+   * スポーン島の拾得物か（19巡 L-2）。true のものは島終了時に回収され、
+   * 本戦に持ち越せない。拾われてスロットに入った分も終了時に没収する。
+   */
+  spawnLoot?: boolean;
+  /**
    * 武器ルートの残弾（1102 #3）。プレイヤーが落とした武器だけが持つ。
    * 未設定 = 満タン扱い（宝箱・床ルート・古いセーブ由来の互換フォールバック）。
    */
   ammoInMag?: number;
+}
+
+/**
+ * 投げた回復アイテム（1102 #6・2026-11-27）。回復チャンネル中に投げると
+ * 飛翔し、味方に当たれば直接付与、地面に着けばルートになる。
+ * スナイパーの弾と同じく GameState には載せず、エンジン内の WeakMap で
+ * 持つ（シリアライズ対象外にするため）。
+ */
+export interface ThrownHeal {
+  id: number;
+  pos: Vec3;
+  vel: Vec3;
+  kind: HealKind;
+  amount: number;
+  owner: FighterState;
 }
 
 export type PropKind = "tree" | "rock" | "car" | "house" | "bush";
@@ -253,6 +331,12 @@ export interface Prop {
   /** つるはしで収穫できる素材（bush はなし）。 */
   harvestMaterial?: BuildMaterial;
   harvestAmount?: number;
+  /**
+   * 弱点（Weak Spot）の相対位置（C-4・2026-11-28 22巡。環境物の収穫用）。
+   * 1撃目で生成され、弱点ヒットで別の場所へ移動する。dx/dz はプロップ
+   * 中心からの相対座標（m）。プレイヤー建築物には使わない。
+   */
+  weakSpot?: { dx: number; dz: number };
   /**
    * プロップのHP（1502項目10）。収穫ヒットごとに 50 減り、0 になると
    * 壊れて消える（描画も消える）。未設定のプロップは種類ごとの既定値
@@ -381,10 +465,17 @@ export interface BridgeDef {
   width: number;
 }
 
+/** 川（2026-11-27・マップ地形改善。RoadDef と同じ形）。path はポリライン、width は幅(m)。地形は川沿いを約 0.3m まで掘り下げ、Team B が水面を描く。 */
+export interface RiverDef {
+  path: Array<{ x: number; z: number }>;
+  width: number;
+}
+
 /**
  * バイオーム（2330-map #9・Team B と同じ判定ルール）。
  * z < -500 → snow、x > 500 → cherry、z > 550 → desert、それ以外 → grass。
  * 判定はこの順番（重なる場所は先のルールが勝つ）。getBiome（fortniteTerrain.ts）参照。
+ * 2026-11-27：境界は直線ではなく決定的なうねり付き（±70m・波長約260m）。
  */
 export type BiomeKind = "snow" | "cherry" | "grass" | "desert";
 
@@ -400,6 +491,12 @@ export interface Chest {
   rare: boolean;
   /** 開封済みか。 */
   opened: boolean;
+  /**
+   * 開封した時刻（ゲーム内秒。D-3・2026-11-28 22巡）。
+   * stepChestRefills が CHEST_REFILL_SECONDS 経過で opened を false に
+   * 戻し、再抽選できるようにする。未開封・リフィル前は未設定。
+   */
+  openedAt?: number;
   /** 宝箱のHP（マップ #21・本家500。破壊されると opened と共に立つ）。 */
   hp?: number;
   /** 宝箱の最大HP（破壊時の素材ドロップ判定用）。 */
@@ -519,6 +616,8 @@ export interface World {
    * Team B が y=1.0 に描く水面が埋もれないようになっている。
    */
   lakes?: Array<{ x: number; z: number; rx: number; rz: number }>;
+  /** 川（2026-11-27。3本のポリライン。地形は川沿いを約 0.3m まで掘り下げてあり、Team B が水面を描く）。 */
+  rivers?: RiverDef[];
   /** 地面ルートの出現位置（宝箱も含む）。 */
   lootSpots: Vec3[];
   /** 宝箱の出現位置（lootSpots とは別）。 */
@@ -553,6 +652,22 @@ export interface Input {
   toggleBuild: boolean;
   /** 建築ピース切替（1..4 相当のキー入力を班で決める）。 */
   buildPiece: BuildPieceType | null;
+  /**
+   * Simple Build の2つ目ボタン（K-11・20巡。押したフレームだけ true）。
+   * Simple Build 設定オンのとき、視点方向（input.pitch）から置くピース
+   * を自動決定する：上向き＝階段、下向き＝床、もう1回下向き＝屋根、
+   * 水平＝床。壁は常に1つ目のボタン（buildPiece="wall"）。画面側の
+   * 配線は FortniteGame.tsx（3人目への申し送り）。
+   */
+  simpleBuildNext?: boolean;
+  /**
+   * Pre-Edit のタイル選択（K-13・20巡。押したフレームだけ送る）。
+   * 設置前のブループリント状態で選んだタイル番号（0..8）の配列。
+   * エンジンが次の設置まで保持し、置いたピースにそのまま反映する。
+   * Disable Pre-Edit 設定オンのときは保持しない。画面側のブループリント
+   * UI は FortniteGame.tsx（3人目への申し送り）。
+   */
+  preEditTiles?: number[];
   buildMaterial: BuildMaterial | null;
   placeBuild: boolean;
   harvest: boolean;
@@ -560,12 +675,24 @@ export interface Input {
   useHeal: boolean;
   /** Eキー長押し中か（P6・インタラクト。held の間だけ進捗が進む）。 */
   interactHeld?: boolean;
+  /**
+   * 修理キー長押し中か（B-2 修理・2026-11-27 エンジン側。held の間だけ
+   * 修理チャンネルが進む。interactHeld（Eキー）とは別キー。
+   * FORTNITE_ACTIONS に "repair" がある（K-15・25巡で追加）。既定キーは
+   * 未割り当て（Fキーは harvest のまま。役割整理は親判断待ち）。
+   * コンポーネント側は FORTNITE_ACTIONS の "repair" を held("repair") で
+   * ここに渡すこと（パルスではなくレベル入力）。
+   */
+  repairHeld?: boolean;
   /** 建築エディットの切替パルス（P1・Gキー。押したフレームだけ true）。 */
   toggleEdit?: boolean;
   /**
    * 建築エディットの確定パルス（0702 #4・2026-11-26。左クリック。
-   * 押したフレームだけ true）。エディット中に送ると、狙っているタイルの
-   * 開閉を適用してエディットを抜ける（Gキー2回目と同じ確定）。
+   * 押したフレームだけ true）。K-27・25巡：エディット中の左クリックは
+   * 「狙っているタイルの選択／選択解除」になり、確定はしなくなった。
+   * Gキー2回目（toggleEdit）で、選択した全タイルの開閉をまとめて適用
+   * してエディットを抜ける。選択が空で狙いがあるときは狙ったタイル1枚
+   * を適用する（従来の G・G 流れ）。選択も狙いも無いときは何も変わらない。
    * Confirm Edit on Release 設定オンのときは離したフレームで送ること。
    */
   confirmEdit?: boolean;
@@ -586,7 +713,8 @@ export interface Input {
    */
   rotateBuild?: boolean;
   /**
-   * 車のホーン（B-2・2026-11-27 Team B。Kキー。押したフレームだけ
+   * 車のホーン（B-2・2026-11-27 Team B。右クリック Mouse2。K-17・25巡で
+   * 既定を KeyK から変更。本家も右クリック。押したフレームだけ
    * true のパルス。運転中のみ stepVehicles が読む。運転していなければ
    * 無視する。エンジン側で 0.8秒のクールダウンを掛ける）。
    */
@@ -610,6 +738,26 @@ export interface FighterState {
   teamId?: number;
   /** 0..1（ボットのみ。1=最強）。 */
   skill: number;
+  /**
+   * バトルパスレベル（16巡 B-3。本家はキルフィードでボットのBPレベルが見える）。
+   * ボットは createBots が 1〜100 で付与する。プレイヤーは未設定
+   * （アカウント側のレベル表示は描画ラウンドで解決する）ため optional。
+   */
+  battlePassLevel?: number;
+  /**
+   * 装備中のアウトフィット（スキン）の id（28巡 B-8。ボットのみ付与）。
+   * SKINS（fortniteCosmetics.ts）の id。描画側が getSkinById で色を引く。
+   * 本家はボットごとに別アウトフィットを使う（Wiki「Bots」Cosmetics 節）。
+   * プレイヤーはロッカーの装備を描画側で直接読むため未設定。
+   */
+  skinId?: string;
+  /**
+   * 装備中のバックブリングの id（28巡 B-8。ボットのみ付与）。
+   * BOT_BACKBLINGS（fortniteBots.ts）の id。描画側が形状・色を引く。
+   * バックブリングのカタログ自体が xcord に存在しないため、ボット用の
+   * プールは fortniteBots.ts 内の BOT_BACKBLINGS（設計値）で定義する。
+   */
+  backblingId?: string;
   pos: Vec3;
   yaw: number;
   /** 体力 0..100。 */
@@ -641,6 +789,26 @@ export interface FighterState {
   /** 回復使用中の残り時間（秒）。0 = 使用していない。 */
   healingLeft: number;
   healingKind: HealKind | null;
+  /**
+   * メドキットの段階回復で既に回復した HP（D-6・2026-11-28 22巡）。
+   * 中断時に回復済み分を保持するため、updateHeal がティックごとに加算
+   * する。startHeal で 0 にリセットする。メドキット以外では使わない。
+   */
+  healApplied?: number;
+  /**
+   * スラープジュースの持続回復の残り時間（秒。D-9・2026-11-28 27巡）。
+   * 飲み終わった後、20秒かけて 0.5秒ごとに 2効果HP 回復する。
+   * updateHeal が減らし、slurpTicked に適用済みティック数を数える。
+   * 回復チャンネルとは別枠で、移動中・戦闘中も継続する。
+   */
+  slurpLeft?: number;
+  slurpTicked?: number;
+  /**
+   * ペッパーの速度ブーストの残り時間（秒。D-11・2026-11-28 27巡）。
+   * ペッパー使用完了時に 20秒（設計値）を入れ、updateHeal が減らす。
+   * 残り時間 > 0 の間、stepMovement が移動速度に ×1.4（設計値）を掛ける。
+   */
+  pepperBoostLeft?: number;
   /**
    * 装備時間の終了時刻（ゲーム内秒。1102 #3）。
    * 武器を切り替えた直後はこの時刻まで発射できない（ダブルポンプ封じ）。
@@ -727,6 +895,21 @@ export interface FighterState {
    * STORM_KILL_CREDIT_WINDOW_SEC（10秒・仮定値）以内のときだけ付く。
    */
   lastAttackerAt?: number;
+  /**
+   * 最後に着地した時刻（ゲーム内秒。2026-11-27 着地直後の猶予）。
+   * bunnyLastLandAt（エンジン内 WeakMap）と同期してエンジンが着地時に
+   * 記録する。BOT 班が読めるよう FighterState にも持つ（エンジンは
+   * fortniteBots を import するため逆方向の import は循環になる）。
+   * 未着地 = -Infinity（ensureFighterState で初期化）。
+   */
+  lastLandAt?: number;
+  /**
+   * 最後に攻撃した時刻（ゲーム内秒。2026-11-27 着地直後の猶予）。
+   * 武器の発射（tryFire）・つるはし振り（tryPickaxeAttack）でエンジンが
+   * 記録する。着地後に攻撃したら猶予を解除する判定に使う。
+   * 未攻撃 = -Infinity（ensureFighterState で初期化）。
+   */
+  lastFiredAt?: number;
   /** 運転中の乗り物の id（マップ #10。null / 未設定 = 運転していない）。 */
   vehicleId?: number | null;
   /**
@@ -782,6 +965,8 @@ export interface FighterState {
   crouching?: boolean;
   /** スライド中か（ダッシュ中のしゃがみトグルで入る）。 */
   sliding?: boolean;
+  /** スキッド中か（A-8・2026-11-27 13巡。下り斜面への着地で立つ高速スライド状態）。 */
+  skidding?: boolean;
   /** スタミナ 0..100（初期100。HUD は state.player.stamina を読む）。 */
   stamina?: number;
   /**
@@ -858,11 +1043,36 @@ export interface FighterState {
   // makePlayer で最初から設定される。
 }
 
+/**
+ * キルフィード項目の死因の種別（28巡 ST-8）。
+ * 本家（Wiki「Message Feed」）は環境死に専用文型を使うため、描画側が
+ * 文型を分けるためのもの。未設定＝通常の武器キル（"kill" と同義）。
+ * - "kill"：通常の武器キル（`{killer} が {victim} を倒した {武器}`）。
+ * - "storm"：ストーム死（`Player 1 was lost in the storm`。キラー・武器なし）。
+ * - "surge"：サージ死（`Player 1 was eliminated by the storm surge`）。
+ * - "storm-credit"：キルクレジット付きストーム死／サージ死
+ *   （`Player 1 eliminated Player 2 in the storm`）。
+ * - "storm-knock"：ストームによるノック
+ *   （`Player 1 was knocked out by the storm`）。
+ */
+export type KillFeedKind =
+  | "kill"
+  | "storm"
+  | "surge"
+  | "storm-credit"
+  | "storm-knock";
+
 export interface KillFeedEntry {
   killer: string;
   victim: string;
   weaponName: string;
   at: number;
+  /** 死因の種別（28巡 ST-8）。未設定＝通常の武器キル。 */
+  kind?: KillFeedKind;
+  /** キラーのバトルパスレベル（16巡 B-3。ボットのみ付与。未設定＝表示なし）。 */
+  killerLevel?: number;
+  /** 被害者のバトルパスレベル（同上）。 */
+  victimLevel?: number;
 }
 
 export type StormState = "waiting" | "shrinking" | "done";
@@ -888,10 +1098,10 @@ export interface StormPhase {
   moveDistance: number;
 }
 
-export type GamePhase = "lobby" | "bus" | "playing" | "ended";
+export type GamePhase = "lobby" | "spawn" | "bus" | "playing" | "ended";
 
-/** チームの人数（Plan A・味方ボット。2026-11-25）。1=ソロ／2=デュオ／4=スクワッド。 */
-export type TeamSize = 1 | 2 | 4;
+/** チームの人数（Plan A・味方ボット。2026-11-25）。1=ソロ／2=デュオ／3=トリオ／4=スクワッド（19巡 L-1 でトリオ追加）。 */
+export type TeamSize = 1 | 2 | 3 | 4;
 
 /**
  * ゲームモード（P8・2026-11-25 前提条件）。
@@ -1091,7 +1301,7 @@ export interface GameState {
   seed: number;
   /** ゲームモード（P8。createGame の opts.mode。デフォルト "br"）。 */
   mode: GameMode;
-  /** チームの人数（Plan A。1=ソロ／2=デュオ／4=スクワッド。既定 1）。 */
+  /** チームの人数（Plan A。1=ソロ／2=デュオ／3=トリオ／4=スクワッド。既定 1）。 */
   teamSize: TeamSize;
   /** 1v1 の対戦状態（mode "duel" のときだけある。詳細は fortniteDuel.ts）。 */
   duel?: DuelState | null;
@@ -1155,6 +1365,13 @@ export interface GameState {
      * 5秒ごとにサージ判定を行う。
      */
     surgeTimer: number;
+    /**
+     * ストームサージの現在のダメージ閾値（16巡 ST-2。生存者の与ダメージ
+     * 平均。サージ判定のタイミングで更新する。描画ラウンドが HUD の
+     * 「X/50」表示を「X/<この値>」に置き換えるための露出。初回計算
+     * まではフォールバック値 50）。
+     */
+    surgeThreshold: number;
   };
   killFeed: KillFeedEntry[];
   /** エンジンが排出した未再生の音イベント（2026-11-25 音班。UIが毎フレーム取り出す）。 */
@@ -1163,8 +1380,26 @@ export interface GameState {
   /** バスの現在位置（bus フェーズで使う）。 */
   busPos: Vec3;
   busT: number;
+  /**
+   * スポーン島の残り時間（秒。19巡 L-2）。phase === "spawn" のときだけ
+   * 10 から減り、0 になるとエンジンが装備をリセットして startBus を呼ぶ。
+   * それ以外は 0。
+   */
+  spawnT: number;
+  /**
+   * スポーン島開始時点の nextId（19巡 L-2）。この値以上の id の建築ピースは
+   * スポーン島で建てたものとして、島終了時に除去する。
+   */
+  spawnPieceIdStart: number;
   /** 連番 ID の払い出し。 */
   nextId: number;
+  /**
+   * BP-14（26巡）：この試合で発見済みのネームドロケーション名。
+   * 試合中の重複記録を防ぐための一時記録（シーズン通算の重複除去は
+   * クエスト側の保存データで行う）。未設定のときは stepPoiVisits が
+   * 遅延初期化する（旧セーブ・テスト用 state との互換のため任意）。
+   */
+  poiVisitedThisMatch?: Set<string>;
   stats: {
     kills: number;
     placement: number;
@@ -1188,6 +1423,16 @@ export interface GameState {
     hadCrown?: boolean;
     /** この試合でプレイヤーが得た Bars の合計（マップ #24・結果画面用）。 */
     barsEarned?: number;
+    /**
+     * クリエイティブでこのセッションに付与済みの XP（19巡 新-3）。
+     * エンジンがプレイ時間・建築数に応じて加算していく。セッション上限
+     * CREATIVE_XP_SESSION_CAP（fortniteCreative.ts）で頭打ち。
+     */
+    creativeXpAwarded?: number;
+    /** クリエイティブの累計プレイ時間（秒。19巡 新-3。playing 中のみ加算）。 */
+    creativePlaySeconds?: number;
+    /** クリエイティブで建てたピース数（19巡 新-3。XP 計算用）。 */
+    creativePiecesBuilt?: number;
   };
 }
 
@@ -1331,7 +1576,12 @@ export type SoundName =
   | "build"
   | "build-break"
   | "harvest"
+  // 弱点ヒット専用音（24巡 N-11・v8.00「弱点ヒット音を改善」）。
+  // 通常の harvest より高く明るい音で、弱点に当たった手応えを分からせる。
+  | "harvest-weak"
   | "pickup"
+  // クラウン拾得専用音（17巡 N-2）。汎用 pickup とは別物にする。
+  | "crown-pickup"
   | "chest"
   | "chest-hum"
   | "shield"
@@ -1378,12 +1628,25 @@ export type SoundName =
   | "supply-drop-land"
   | "supply-balloon-pop"
   | "supply-drop-open"
+  // コンテナ（弾薬箱・金庫など）の開封音（24巡 N-12）。
+  | "container-open"
   | "vehicle-engine"
   | "vehicle-horn"
   | "vehicle-explosion"
   | "slide-start"
   | "slide"
-  | "reboot-complete";
+  | "reboot-complete"
+  // B-1〜B-13（2026-11-27 1502 Team B。エディット確定・ラマ・
+  // ストームシックネス警告・ADS／しゃがみ・ヘッドショット＋シールドブレイク）。
+  | "edit-confirm"
+  | "llama-break"
+  | "llama-baa"
+  | "storm-sickness-warning"
+  | "ads-in"
+  | "ads-out"
+  | "crouch-in"
+  | "crouch-out"
+  | "headshot-shield-break";
 
 /**
  * エンジンからUIへ渡す音イベント（2026-11-25 エモート・音班）。
@@ -1402,6 +1665,13 @@ export interface SoundEvent {
    * べき音だけ大きくする（0502 #10）。
    */
   maxDist?: number;
+  /**
+   * 音を出したのがローカルプレイヤー本人か（24巡 N-6）。
+   * 本家は自分の武器音＝ドライな2Dステレオ、他人の音＝モノラル＋リバーブ
+   * のため、UI 側は shot-* で isSelf が true のときに playSound へ
+   * dry: true を渡す。省略時は他人扱い。
+   */
+  isSelf?: boolean;
 }
 
 // ---- モジュール間API（各班はこのシグネチャで export すること） ----
@@ -1487,7 +1757,7 @@ export interface SoundEvent {
 // fortniteEngine.ts:
 //   export function createGame(seed?: number, opts?: CreateGameOptions): GameState
 //   // チーム（A-4・2026-11-27 Team A：味方ボットは作らない）：
-//   // createGame(seed, { teamSize: 2 | 4 }) は br / zeroBuild のときだけ有効
+//   // createGame(seed, { teamSize: 2 | 3 | 4 }) は br / zeroBuild のときだけ有効
 //   // （duel / creative は強制 teamSize=1）。本家はボットを人間の味方に
 //   // しないためプレイヤーは常に teamId=0。ボット同士はチームモードで
 //   // teamSize 人ずつのボット専用スクワッドに分け、teamId を 1 から順に
@@ -1512,6 +1782,16 @@ export interface SoundEvent {
 //   export function openChest(state: GameState, chest: Chest, opener: FighterState): LootItem[]
 //   export function startInteract(state: GameState, f: FighterState, kind: InteractKind, duration: number, targetPos: Vec3, onComplete: () => void, targetId?: number | null): boolean
 //   export function cancelInteract(state: GameState, f: FighterState): void
+//   // 修理（B-2・2026-11-27 エンジン側。チャンネル式・素材予約＋返金方式）：
+//   export const REPAIR_RANGE: number // = 5（修理の到達距離・m。ピース中心までの3D距離。仮定値）
+//   export const REPAIR_HP_PER_SEC: number // = 32（修理速度・HP/秒。建築ランプ 16 の2倍「建築と同程度だが速い」。仮定値）
+//   export const REPAIR_MIN_DURATION: number // = 0.5（最短チャンネル時間・秒。仮定値）
+//   export function repairCostFor(piece: BuildPiece): number // 修理コスト = ceil(10 × ダメージ割合)。本家 Wiki「Building」
+//   export function findRepairTarget(state: GameState, f: FighterState): BuildPiece | null // 自分のダメージ済みピースを前方・5m以内で探す
+//   // 足音の遮蔽（B-6・2026-11-27 エンジン側。地形・建物・ピースでレイキャスト）：
+//   export const FOOTSTEP_OCCLUDED_ONE: number // = 0.7（遮蔽物1つのときの音量倍率）
+//   export const FOOTSTEP_OCCLUDED_MULTI: number // = 0.5（遮蔽物2つ以上のときの音量倍率）
+//   export function footstepOcclusionFactor(state: GameState, from: Vec3, to: Vec3): number // 遮蔽なし=1・1つ=0.7・2つ以上=0.5
 //   // ダウン（DBNO）・蘇生・リブート（2026-11-26 A班）：
 //   export const REVIVE_TIME: number // = 10（蘇生の長押し時間・秒）
 //   export const REVIVE_HP: number // = 30（蘇生後の体力）

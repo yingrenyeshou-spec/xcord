@@ -389,6 +389,18 @@ export function useWebRTCCall() {
       s.emit("call:video", { callId, video: videoEnabledRef.current });
       // #15: offer 作成・送信の失敗を握りつぶさない。失敗時はピアを外して
       // トーストを出す (無言で接続が止まるのを防ぐ)。
+      // 2026-11-27 1341 #11 (D班): 同一ソケットの call:join 再送 (CallModal の
+      // レート制限リトライ等) で peer-joined が重なると、既存 PC を閉じずに
+      // 作り直して二重化する。offer 分岐と同じく先に閉じる。ハンドラを先に
+      // 外すのは遅延 closed が新 PC を殺さないため (2026-11-26 0541 #2)。
+      // 既存の ICE 回復タイマーも消す (古い PC のタイマーが新 PC に触れないよう)。
+      const existingPc = pcsRef.current.get(socketId);
+      if (existingPc) {
+        existingPc.onconnectionstatechange = null;
+        existingPc.close();
+        pcsRef.current.delete(socketId);
+        clearIceRecoveryTimer(socketId);
+      }
       try {
         const pc = createPeerConnection(socketId, callId, stream);
         const offer = await pc.createOffer();

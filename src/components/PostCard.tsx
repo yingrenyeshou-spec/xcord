@@ -87,6 +87,9 @@ export default function PostCard({
 
   const [reposted, setReposted] = useState<boolean>(!!post.reposted);
   const [rpCount, setRpCount] = useState<number>(post._count?.reposts || 0);
+  // 2026-11-28 0341 #13: 引用件数も post:counts でライブ更新する
+  // (従来は post._count?.quotedBy を読むだけで、引用されても件数が変わらなかった)。
+  const [quoteCount, setQuoteCount] = useState<number>(post._count?.quotedBy ?? 0);
   const [bookmarked, setBookmarked] = useState<boolean>(!!post.bookmarked);
   const [justBookmarked, setJustBookmarked] = useState(false);
   const [reactions, setReactions] = useState<ReactionItem[]>(() => toReactionItems(post.reactions, meId));
@@ -278,7 +281,8 @@ export default function PostCard({
     if (repostBusyRef.current) return;
     setReposted(!!post.reposted);
     setRpCount(post._count?.reposts || 0);
-  }, [post.id, post.reposted, post._count?.reposts]);
+    setQuoteCount(post._count?.quotedBy ?? 0);
+  }, [post.id, post.reposted, post._count?.reposts, post._count?.quotedBy]);
 
   // 11:41 #10: いいね/リポスト件数のライブ更新。
   // サーバー側 (reaction / repost ルート) が `post:counts`
@@ -295,6 +299,9 @@ export default function PostCard({
     const onCounts = (payload: any) => {
       if (!payload || payload.postId !== post.id) return;
       if (typeof payload.reposts === "number") setRpCount(payload.reposts);
+      // 2026-11-28 0341 #13: 引用件数も post:counts で更新する
+      // (サーバーは引用作成時に quotes を配信する)。
+      if (typeof payload.quotes === "number") setQuoteCount(payload.quotes);
       if (typeof payload.likes === "number") {
         const likes = payload.likes;
         setReactions((prev) => {
@@ -891,8 +898,10 @@ export default function PostCard({
             </div>
             {/* 2026-11-23 日次 #17: 引用先が見られない・削除済みのときは
                 引用コメントだけが文脈なしで残らないよう専用文言を出す。
-                (quoteHidden は API の shape が立てるフラグ)。 */}
-            {!post.quotePost && (post as any).quoteHidden && !isImageOnlyQuote && (
+                (quoteHidden は API の shape が立てるフラグ)。
+                2026-11-28 0341 #16: 画像のみ引用のときも同じ文言を出す
+                (従来は !isImageOnlyQuote で弾き、何も表示されなかった)。 */}
+            {!post.quotePost && (post as any).quoteHidden && (
               <div className="mt-3 rounded-2xl border border-app p-3 text-sm text-muted">
                 引用先の投稿は表示できません
               </div>
@@ -982,6 +991,15 @@ export default function PostCard({
                     )}
                   </div>
                 )}
+              </div>
+            )}
+            {/* 2026-11-28 0341 #16: 画像のみ引用の画像が編集で消えたら、
+                引用枠ごと無言で消えずにプレースホルダを出す
+                (引用先の投稿自体は残っているため、誰の引用かは示す)。 */}
+            {post.quotePost && isImageOnlyQuote && quotedImages.length === 0 && (
+              <div className="mt-3 rounded-2xl border border-app p-3 text-sm text-muted">
+                <span className="font-medium text-primary">@{normalizeHandle(post.quotePost.author.username)}</span>
+                <span> の引用：引用先の画像は削除されました</span>
               </div>
             )}
             {post.poll && <PollDisplay poll={post.poll} />}
@@ -1078,7 +1096,7 @@ export default function PostCard({
                     <span className="text-muted">件のリポスト</span>
                   </span>
                   <span className="inline-flex items-baseline gap-1">
-                    <PostEngagementDetails postId={post.id} initialTab="quotes" count={post._count?.quotedBy ?? 0} className="font-bold text-primary" />
+                    <PostEngagementDetails postId={post.id} initialTab="quotes" count={quoteCount} className="font-bold text-primary" />
                     <span className="text-muted">件の引用</span>
                   </span>
                   <span className="inline-flex items-baseline gap-1">

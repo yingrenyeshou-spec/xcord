@@ -13,7 +13,6 @@
 
 import {
   BUILD_COST,
-  MATERIAL_HP,
   type BuildMaterial,
   type BuildPiece,
   type BuildPieceType,
@@ -21,6 +20,7 @@ import {
   type GameMode,
   type GameState,
   type Prop,
+  type StairShape,
 } from "./fortniteTypes";
 
 /** 1セルの辺（m）。 */
@@ -131,18 +131,94 @@ export const BUILD_RANGE_M = 20;
 /** 視線レイの刻み（m）。地形（state.world.heightAt）との当たり判定用。 */
 const BUILD_RAY_STEP_M = 0.5;
 
+/** レイと AABB の当たり（スラブ法）。当たらなければ null。 */
+function rayAabb(
+  o: { x: number; y: number; z: number },
+  d: { x: number; y: number; z: number },
+  cx: number,
+  cy: number,
+  cz: number,
+  half: number,
+): { dist: number; axis: "x" | "y" | "z" } | null {
+  let tmin = -Infinity;
+  let tmax = Infinity;
+  let entryAxis: "x" | "y" | "z" = "x";
+  const axes: Array<["x" | "y" | "z", number, number, number]> = [
+    ["x", o.x, d.x, cx],
+    ["y", o.y, d.y, cy],
+    ["z", o.z, d.z, cz],
+  ];
+  for (const [axis, oo, dd, cc] of axes) {
+    const lo = cc - half;
+    const hi = cc + half;
+    if (Math.abs(dd) < 1e-9) {
+      if (oo < lo || oo > hi) return null;
+      continue;
+    }
+    let t1 = (lo - oo) / dd;
+    let t2 = (hi - oo) / dd;
+    if (t1 > t2) {
+      const tmp = t1;
+      t1 = t2;
+      t2 = tmp;
+    }
+    if (t1 > tmin) {
+      tmin = t1;
+      entryAxis = axis;
+    }
+    tmax = Math.min(tmax, t2);
+    if (tmin > tmax) return null;
+  }
+  if (tmax < 0) return null;
+  // 視点が箱の内側（自分の足元の床に立っている等）なら当たり無し扱い。
+  if (tmin < 0) return null;
+  if (tmin > BUILD_RANGE_M) return null;
+  return { dist: tmin, axis: entryAxis };
+}
+
+/**
+ * レイと全ピースの AABB の当たり判定。最も近い当たりを返す。
+ * ピースは 4x4x4m の箱（中心 gx*4, baseY+level*4+2, gz*4・半辺 2.05m）
+ * として扱う。axis はレイが入った面の軸（"y"＝上面／下面、"x"・"z"＝側面）。
+ */
+function rayHitPiece(
+  state: GameState,
+  origin: { x: number; y: number; z: number },
+  dir: { x: number; y: number; z: number },
+): { piece: BuildPiece; dist: number; axis: "x" | "y" | "z" } | null {
+  let best: { piece: BuildPiece; dist: number; axis: "x" | "y" | "z" } | null = null;
+  for (const piece of state.pieces) {
+    const baseY = state.world.heightAt(piece.gx * 4, piece.gz * 4);
+    const hit = rayAabb(
+      origin,
+      dir,
+      piece.gx * 4,
+      baseY + piece.level * 4 + 2,
+      piece.gz * 4,
+      2.05,
+    );
+    if (hit === null) continue;
+    if (best !== null && hit.dist >= best.dist) continue;
+    best = { piece, dist: hit.dist, axis: hit.axis };
+  }
+  return best;
+}
+
 /**
  * 配置先のセルを決める（描画班のゴースト表示用にも使う）。
  * B-7（2026-11-27）：視線で狙った先のセルを選ぶ方式。
- * 目の位置（owner.pos + y1.5）から aimDir（yaw・pitch。pitch 未設定時は 0）
- * へ 0.5m 刻みで最大 20m まで進み、地形（state.world.heightAt）に当たった
- * 点か、最大距離の点のセルを目標セルとする。目標セルはオーナーのセルから
- * チェビシェフ距離で 5セル以内にクランプする。
- * - wall / stair: 目標セル、足元の段。目標セルが自分のセルと同じになったら
- *   前方（yaw の支配的な軸）に1セルずらす（真上を向いている等、狙った先が
- *   ない場合のフォールバックも兼ねる）。
- * - floor: 目標セル、足元の段。
- * - roof: 目標セル、足元の段+1。
+ * 2026-11-27 修正（マップ地形・建築改善）：旧版は段数を常に「足元の段」
+ * にしていたため、高所から下の地面を狙うとピースが空中（足元の段の
+ * 高さ）に浮いた（ゴミと言われる主因）。新版は視線レイの当たりで決める：
+ * - 既存ピースに当たった場合：側面（x/z 軸）ならそのピースの隣のセル・
+ *   同じ段（本家のスナップ。壁の側面を狙えば隣に壁が立つ）、上面
+ *   （y 軸・下向き）なら同じセル・1段上（積み上げ）。屋根は当たった
+ *   ピースの直上（同じセル・1段上）に置く。
+ * - 地形に当たった場合：当たったセルの地面の段（0）。屋根は 1。
+ *   斜面でも狙った地点の地面にピースが立つ。
+ * - どちらにも当たらなかった場合：最大距離の点・足元の段（従来通り。
+ *   空中に壁を伸ばすときのフォールバック）。屋根は足元の段+1。
+ * 目標セルはオーナーのセルからチェビシェフ距離で 5セル以内にクランプする。
  * 階段の上り方向は facing 方向（B-4 の約束を参照）。
  */
 export function pieceTarget(
@@ -151,7 +227,7 @@ export function pieceTarget(
   type: BuildPieceType,
 ): { gx: number; gz: number; level: number } {
   const { gx, gz } = ownerCell(owner);
-  const level = feetLevel(state, owner);
+  const feet = feetLevel(state, owner);
   const pitch = owner.input?.pitch ?? 0;
   const cp = Math.cos(pitch);
   // aimDir と同じ向き（エンジン班と共有。pitch + = 上向き）。
@@ -160,42 +236,81 @@ export function pieceTarget(
     y: Math.sin(pitch),
     z: -Math.cos(owner.yaw) * cp,
   };
-  const eyeY = owner.pos.y + 1.5;
-  // 当たらなければ最大距離の点を使う（下の tx/tz の初期値）。
+  const eye = { x: owner.pos.x, y: owner.pos.y + 1.5, z: owner.pos.z };
+  // 1) 既存ピースへの当たり（最も近いもの）。
+  const pieceHit = rayHitPiece(state, eye, dir);
+  // 2) 地形への当たり（最も近いもの。0.5m 刻みで最大 20m まで進む）。
+  let terrainDist = Infinity;
   let tx = owner.pos.x + dir.x * BUILD_RANGE_M;
   let tz = owner.pos.z + dir.z * BUILD_RANGE_M;
   for (let d = BUILD_RAY_STEP_M; d <= BUILD_RANGE_M + 1e-9; d += BUILD_RAY_STEP_M) {
-    const x = owner.pos.x + dir.x * d;
-    const y = eyeY + dir.y * d;
-    const z = owner.pos.z + dir.z * d;
+    const x = eye.x + dir.x * d;
+    const y = eye.y + dir.y * d;
+    const z = eye.z + dir.z * d;
     if (y <= state.world.heightAt(x, z)) {
+      terrainDist = d;
       tx = x;
       tz = z;
       break;
     }
   }
-  // 目標セル（オーナーのセルからチェビシェフ距離 5セル以内にクランプ）。
+  // 3) 近い方の当たりを使う。
+  let level = feet;
+  if (pieceHit !== null && pieceHit.dist <= terrainDist) {
+    const p = pieceHit.piece;
+    if (type === "roof") {
+      // 屋根は当たったピースの直上。
+      return {
+        gx: gx + Math.max(-5, Math.min(5, p.gx - gx)),
+        gz: gz + Math.max(-5, Math.min(5, p.gz - gz)),
+        level: p.level + 1,
+      };
+    }
+    if (pieceHit.axis === "y" && dir.y < 0) {
+      // 上面から入った（上から降りて上面に当たった）→ 同じセル・1段上。
+      return {
+        gx: gx + Math.max(-5, Math.min(5, p.gx - gx)),
+        gz: gz + Math.max(-5, Math.min(5, p.gz - gz)),
+        level: p.level + 1,
+      };
+    }
+    if (pieceHit.axis === "x") {
+      // 側面（x 方向）→ レイの来た側の隣のセル・同じ段。
+      return {
+        gx: gx + Math.max(-5, Math.min(5, p.gx - Math.sign(dir.x) - gx)),
+        gz: gz + Math.max(-5, Math.min(5, p.gz - gz)),
+        level: p.level,
+      };
+    }
+    if (pieceHit.axis === "z") {
+      // 側面（z 方向）→ レイの来た側の隣のセル・同じ段。
+      return {
+        gx: gx + Math.max(-5, Math.min(5, p.gx - gx)),
+        gz: gz + Math.max(-5, Math.min(5, p.gz - Math.sign(dir.z) - gz)),
+        level: p.level,
+      };
+    }
+    // 下面からの当たり（下から見上げた場合）は同じセル・同じ段扱い。
+    return {
+      gx: gx + Math.max(-5, Math.min(5, p.gx - gx)),
+      gz: gz + Math.max(-5, Math.min(5, p.gz - gz)),
+      level: p.level,
+    };
+  }
+  if (terrainDist !== Infinity) {
+    // 地形に当たった → 当たったセルの地面の段（0）。屋根は 1。
+    let tgx = Math.round(tx / CELL_SIZE);
+    let tgz = Math.round(tz / CELL_SIZE);
+    tgx = gx + Math.max(-5, Math.min(5, tgx - gx));
+    tgz = gz + Math.max(-5, Math.min(5, tgz - gz));
+    return { gx: tgx, gz: tgz, level: type === "roof" ? 1 : 0 };
+  }
+  // どちらにも当たらなければ最大距離の点・足元の段（従来通り）。
   let tgx = Math.round(tx / CELL_SIZE);
   let tgz = Math.round(tz / CELL_SIZE);
   tgx = gx + Math.max(-5, Math.min(5, tgx - gx));
   tgz = gz + Math.max(-5, Math.min(5, tgz - gz));
-  switch (type) {
-    case "wall":
-    case "stair": {
-      // 目標セルが自分のセルと同じなら前方に1セルずらす。
-      if (tgx === gx && tgz === gz) {
-        const fx = -Math.sin(owner.yaw);
-        const fz = -Math.cos(owner.yaw);
-        tgx += Math.round(fx);
-        tgz += Math.round(fz);
-      }
-      return { gx: tgx, gz: tgz, level };
-    }
-    case "floor":
-      return { gx: tgx, gz: tgz, level };
-    case "roof":
-      return { gx: tgx, gz: tgz, level: level + 1 };
-  }
+  return { gx: tgx, gz: tgz, level: type === "roof" ? feet + 1 : feet };
 }
 
 function inBounds(gx: number, gz: number, level: number, mode?: GameMode): boolean {
@@ -264,6 +379,76 @@ function recordDestroyedPiece(state: GameState, piece: BuildPiece): void {
   );
 }
 
+// ---- 接続条件・崩壊連鎖（D-2・2026-11-28 22巡） ----
+// 本家は建築ピースが何かと繋がっていないと置けず、土台を壊すと上の
+// ピースが連鎖で崩壊する。接続の判定は「同じセルで高さ差1段以内」か
+// 「隣接セル（マンハッタン距離1）で高さ差1段以内」のどちらか。
+// レベル0のピースは地面に直置きのため常に支持あり。支持はレベル0の
+// ピースからの到達可能性（BFS）で判定する。
+// 根拠：Fortnite Wiki「Building」— 建築は床・壁への接続が必須で、
+// 支持を失ったピースは崩壊する（本家の崩壊連鎖）。
+// 既存の挙動への影響：設置時 canPlacePiece に支持判定を追加する。
+// クリエイティブ島の初期配置（applyIslandPieces）は canPlacePiece を
+// 経由しないため影響なし。崩壊は破壊時（damagePiece）にだけ走る。
+
+/** 2つのピースが接続しているか（同じセルで高さ差1段以内、または隣接セルで高さ差1段以内）。 */
+function piecesConnect(a: BuildPiece, b: BuildPiece): boolean {
+  const dgx = Math.abs(a.gx - b.gx);
+  const dgz = Math.abs(a.gz - b.gz);
+  const dl = Math.abs(a.level - b.level);
+  if (dgx === 0 && dgz === 0) return dl <= 1;
+  if (dgx + dgz === 1) return dl <= 1;
+  return false;
+}
+
+/**
+ * ピースが支持されているか。レベル0は地面に直置きのため常に支持あり。
+ * それ以外は、接続グラフ上でレベル0のピースに到達できれば支持あり。
+ */
+export function isPieceSupported(state: GameState, piece: BuildPiece): boolean {
+  if (piece.level <= 0) return true;
+  const pieces = state.pieces;
+  // BFS：レベル0のピースから到達できる集合を作る。
+  const supported = new Set<number>();
+  const queue: BuildPiece[] = [];
+  for (const p of pieces) {
+    if (p.level <= 0) {
+      supported.add(p.id);
+      queue.push(p);
+    }
+  }
+  while (queue.length > 0) {
+    const cur = queue.pop()!;
+    for (const p of pieces) {
+      if (supported.has(p.id)) continue;
+      if (piecesConnect(cur, p)) {
+        supported.add(p.id);
+        queue.push(p);
+      }
+    }
+  }
+  return supported.has(piece.id);
+}
+
+/**
+ * 支持を失ったピースを全て崩壊させる（連鎖崩壊）。
+ * 破壊されたピースを除いた状態で支持判定を繰り返し、支持なしの
+ * ピースを1つずつ除去する（除去でさらに支持を失うものも連鎖する）。
+ * 返すのは崩壊したピースの一覧（破壊された本体は含まない）。
+ * 崩壊したピースも recordDestroyedPiece に記録する（再建遅延の対象）。
+ */
+export function collapseUnsupportedPieces(state: GameState): BuildPiece[] {
+  const collapsed: BuildPiece[] = [];
+  for (;;) {
+    const unsupported = state.pieces.find((p) => !isPieceSupported(state, p));
+    if (!unsupported) break;
+    state.pieces = state.pieces.filter((p) => p.id !== unsupported.id);
+    recordDestroyedPiece(state, unsupported);
+    collapsed.push(unsupported);
+  }
+  return collapsed;
+}
+
 export function canPlacePiece(
   state: GameState,
   owner: FighterState,
@@ -311,6 +496,23 @@ export function canPlacePiece(
   ) {
     return false;
   }
+  // D-2・2026-11-28 22巡：接続条件。置く場所が何とも繋がっていない
+  // （地面・既存ピースに支持されていない）場合は置けない。空中には
+  // 置けない。判定は仮のピースを作って isPieceSupported に任せる。
+  const candidate: BuildPiece = {
+    id: -1,
+    type,
+    material,
+    gx: target.gx,
+    gz: target.gz,
+    level: target.level,
+    hp: 1,
+    maxHp: 1,
+    ownerId: owner.id,
+  };
+  if (!isPieceSupported({ ...state, pieces: [...state.pieces, candidate] }, candidate)) {
+    return false;
+  }
   return true;
 }
 
@@ -328,6 +530,48 @@ export const PIECE_HP_INITIAL: Record<BuildMaterial, number> = {
   metal: 110,
 };
 
+/**
+ * ピース種別ごとの初期HP・最大HP（15巡 B-2。Wikiアーカイブ版「Building」表）。
+ * 壁：木90/150・レンガ99/300・鉄110/500（従来通り。レンガ壁の表値は100
+ * だが現行99との1HP差は別項目にしないため99のまま）。
+ * 階段・床・屋根：木84/140・レンガ94/280・鉄104/460。
+ * 壁と同じ値を使っていた従来の PIECE_HP_INITIAL / MATERIAL_HP は
+ * 互換のため残すが、新規のHP決定は pieceHpFor を使うこと。
+ */
+export const PIECE_HP: Record<
+  BuildPieceType,
+  Record<BuildMaterial, { initial: number; max: number }>
+> = {
+  wall: {
+    wood: { initial: 90, max: 150 },
+    brick: { initial: 99, max: 300 },
+    metal: { initial: 110, max: 500 },
+  },
+  stair: {
+    wood: { initial: 84, max: 140 },
+    brick: { initial: 94, max: 280 },
+    metal: { initial: 104, max: 460 },
+  },
+  floor: {
+    wood: { initial: 84, max: 140 },
+    brick: { initial: 94, max: 280 },
+    metal: { initial: 104, max: 460 },
+  },
+  roof: {
+    wood: { initial: 84, max: 140 },
+    brick: { initial: 94, max: 280 },
+    metal: { initial: 104, max: 460 },
+  },
+};
+
+/** ピース種別・素材ごとの初期HP・最大HPを返す（15巡 B-2）。 */
+export function pieceHpFor(
+  type: BuildPieceType,
+  material: BuildMaterial,
+): { initial: number; max: number } {
+  return PIECE_HP[type][material];
+}
+
 /** HPランプの回復速度（B-5。約16HP/秒で最大HPまで回復する）。 */
 export const PIECE_HP_RAMP_PER_SEC = 16;
 
@@ -344,7 +588,9 @@ export function stepPieceHpRamp(state: GameState, dt: number): void {
   if (!(dt > 0)) return;
   for (const p of state.pieces) {
     if (p.hp >= p.maxHp) continue;
-    const initialHp = PIECE_HP_INITIAL[p.material];
+    // 15巡 B-2：形成期間はピース種別ごとの初期HPで求める
+    // （階段・床・屋根は壁より短い。木の階段 3.5秒 vs 木の壁 3.75秒）。
+    const initialHp = pieceHpFor(p.type, p.material).initial;
     const formSeconds = (p.maxHp - initialHp) / PIECE_HP_RAMP_PER_SEC;
     if (
       p.placedAt !== undefined &&
@@ -366,7 +612,9 @@ export function placePiece(
   }
   const material = owner.selectedMaterial;
   const target = pieceTarget(state, owner, type);
-  const maxHp = MATERIAL_HP[material];
+  // 15巡 B-2：初期HP・最大HPはピース種別ごとに決める。
+  const hpDef = pieceHpFor(type, material);
+  const maxHp = hpDef.max;
   owner.materials[material] -= BUILD_COST;
   const piece: BuildPiece = {
     id: state.nextId++,
@@ -375,8 +623,9 @@ export function placePiece(
     gx: target.gx,
     gz: target.gz,
     level: target.level,
-    // B-5：置いた瞬間は初期HP（90／99／110）。stepPieceHpRamp で回復する。
-    hp: PIECE_HP_INITIAL[material],
+    // B-5：置いた瞬間は初期HP。stepPieceHpRamp で回復する。
+    // 15巡 B-2：階段・床・屋根は壁より低い（木84/レンガ94/鉄104）。
+    hp: hpDef.initial,
     maxHp,
     ownerId: owner.id,
     placedAt: state.time,
@@ -449,21 +698,21 @@ export function editRangeForDirection(angleRad: number): number {
 }
 
 /**
- * エディット対象：自分の壁ピースで最も近いもの（前方にあるもの）。
- * 他人のピースは編集できない（ソロでは自分のものだけ）。
- * 壁以外（床・階段・屋根）は第1弾の対象外。
+ * エディット対象の共通選択：指定した種類の自分のピースで最も近いもの
+ * （前方にあるもの）。他人のピースは編集できない（ソロでは自分のものだけ）。
  * B-8：到達距離は方向別の楕円判定（前方 10m・横 6.6m）。
  */
-export function findEditTarget(
+function findEditTargetOfTypes(
   state: GameState,
   owner: FighterState,
+  types: Set<BuildPieceType>,
 ): BuildPiece | null {
   const fx = -Math.sin(owner.yaw);
   const fz = -Math.cos(owner.yaw);
   let best: BuildPiece | null = null;
   let bestD = Infinity;
   for (const p of state.pieces) {
-    if (p.type !== "wall" || p.ownerId !== owner.id) continue;
+    if (!types.has(p.type) || p.ownerId !== owner.id) continue;
     const dx = p.gx * 4 - owner.pos.x;
     const dz = p.gz * 4 - owner.pos.z;
     const d = Math.hypot(dx, dz);
@@ -484,6 +733,60 @@ export function findEditTarget(
     bestD = d;
   }
   return best;
+}
+
+/**
+ * エディット対象：自分の壁ピースで最も近いもの（前方にあるもの）。
+ * 他人のピースは編集できない（ソロでは自分のものだけ）。
+ * 壁以外（床・階段・屋根）は第1弾の対象外。
+ * B-8：到達距離は方向別の楕円判定（前方 10m・横 6.6m）。
+ */
+export function findEditTarget(
+  state: GameState,
+  owner: FighterState,
+): BuildPiece | null {
+  return findEditTargetOfTypes(state, owner, new Set(["wall"]));
+}
+
+/**
+ * エディット対象（2026-11-27・マップ地形・建築改善）：自分の壁・床・
+ * 屋根ピースで最も近いもの（前方にあるもの）。本家は壁・床を 3x3 タイルで、
+ * 屋根を 2x2 コーナーで編集できる（D-7・2026-11-28 22巡で訂正。旧コメント
+ * の「屋根も 3x3 タイル」は Wiki と食い違う誤り）。
+ * 階段はタイル編集の対象外で、代わりに形状の切り替え（cycleStairShape）
+ * ・向きの反転（flipStairPiece）を使う。旧 findEditTarget（壁のみ）は
+ * そのまま残し、エンジンがこちらに切り替えるまで挙動は変わらない。
+ */
+export function findEditTargetAny(
+  state: GameState,
+  owner: FighterState,
+): BuildPiece | null {
+  return findEditTargetOfTypes(state, owner, new Set(["wall", "floor", "roof"]));
+}
+
+/**
+ * 階段の反転対象（2026-11-27・マップ地形・建築改善）：自分の階段ピースで
+ * 最も近いもの（前方にあるもの）。本家の階段エディットはタイル編集では
+ * なく形状の切り替え（cycleStairShape）と向きの反転（flipStairPiece）
+ * である（D-8・2026-11-28 22巡で形状を追加）。
+ */
+export function findStairFlipTarget(
+  state: GameState,
+  owner: FighterState,
+): BuildPiece | null {
+  return findEditTargetOfTypes(state, owner, new Set(["stair"]));
+}
+
+/**
+ * 階段の向きを反転する（2026-11-27・マップ地形・建築改善。本家の階段
+ * エディット＝方向反転。facing に π を加え、(-π, π] に正規化する）。
+ */
+export function flipStairPiece(piece: Pick<BuildPiece, "facing">): void {
+  const f = piece.facing ?? 0;
+  let nf = f + Math.PI;
+  while (nf > Math.PI) nf -= Math.PI * 2;
+  while (nf <= -Math.PI) nf += Math.PI * 2;
+  piece.facing = nf;
 }
 
 /**
@@ -564,6 +867,51 @@ export function tileIndexAtPiece(
 }
 
 /**
+ * レイと床・屋根ピースの上面（水平面）の交点からタイル番号を求める
+ * （2026-11-27・マップ地形・建築改善。本家は床を 3x3 タイルで編集できる。
+ * 屋根は 2x2 コーナー制のため、この関数は床専用として使うこと。
+ * 屋根には roofCornerAtRay を使う。D-7・2026-11-28 22巡で訂正。旧コメント
+ * の「屋根も 3x3 タイル」は Wiki と食い違う誤り）。
+ * 上面に当たらなければ null。タイルの並びは壁と同じ
+ * tileIndexFromOffset（u＝左右＝facing の右方向、v＝奥行き＝facing 方向）。
+ * 壁と違い上下の反転はない（上から見下ろすため向きは facing で固定）。
+ * 狙う面は見た目の上面に合わせる（2026-11-27・エディット配線で修正。
+ * 旧版は 4m 立方体の上面（+4m）だったが、床の上に立って見下ろすと
+ * 面が目の上（目 +3.65m）に来て null になり、屋根もほぼ当たらなかった。
+ * 床は描画の薄板上面（+2.15m、pieceSurface と同じ）、屋根は底面
+ * （+0m。ピラミッドの裏側＝平らな天井面。下から見るときに正確で、
+ * 上から見るときも急な視線では真の斜面ヒットと一致する。ピラミッド
+ * 面そのものとの交差は未実装のため、境界付近で ±1 タイルずれる場合がある）。
+ */
+export function tileIndexAtFloorPiece(
+  piece: Pick<BuildPiece, "gx" | "gz" | "level" | "facing" | "type">,
+  baseY: number,
+  origin: { x: number; y: number; z: number },
+  dir: { x: number; y: number; z: number },
+): number | null {
+  const cx = piece.gx * 4;
+  const cz = piece.gz * 4;
+  const topY =
+    baseY +
+    piece.level * 4 +
+    (piece.type === "floor" ? 2.15 : piece.type === "roof" ? 0 : 4);
+  if (Math.abs(dir.y) < 1e-6) return null;
+  const t = (topY - origin.y) / dir.y;
+  if (t < 0) return null;
+  const hx = origin.x + dir.x * t - cx;
+  const hz = origin.z + dir.z * t - cz;
+  if (Math.abs(hx) > 2 || Math.abs(hz) > 2) return null;
+  const f = piece.facing ?? 0;
+  const rx = Math.cos(f);
+  const rz = -Math.sin(f);
+  const fx = -Math.sin(f);
+  const fz = -Math.cos(f);
+  const u = hx * rx + hz * rz;
+  const v = hx * fx + hz * fz;
+  return tileIndexFromOffset(u, v);
+}
+
+/**
  * ピースで開いているタイルの一覧（ソート済みのコピー）。
  * editTiles 未設定のときは旧 boolean（edited=true なら中央 [4]）を読む。
  * 旧データ・旧コードとの互換のためのフォールバック。
@@ -615,6 +963,138 @@ export function clearEditTiles(piece: BuildPiece): void {
   piece.edited = false;
 }
 
+// ---- 屋根の 2x2 コーナー編集（D-7・2026-11-28 22巡） ----
+// 本家の屋根エディットは 3x3 タイルではなく、屋根の4隅（コーナー）を
+// 1つずつ上げる・下げる 2x2 コーナー制（Fortnite Wiki「Building」—
+// 屋根の編集は4つのコーナーを持ち上げる方式）。
+// コーナー番号：0=奥左・1=奥右・2=手前左・3=手前右。奥／手前・左／右は
+// ピースの facing を基準にする（u＝facing の右方向、v＝facing 方向。
+// v>=0 が手前）。描画側（FortniteGame.tsx）は roofCorners を読んで
+// 上がったコーナーを描く（申し送り）。
+
+/** 屋根のコーナー数（2x2）。 */
+export const ROOF_CORNER_COUNT = 4;
+
+/**
+ * 水平オフセット (u, v) からコーナー番号を求める。
+ * u = facing の右方向（>=0 が右）、v = facing 方向（>=0 が手前）。
+ */
+export function roofCornerIndexFromOffset(u: number, v: number): number {
+  const col = u >= 0 ? 1 : 0;
+  const row = v >= 0 ? 1 : 0;
+  return row * 2 + col;
+}
+
+/**
+ * レイと屋根ピースの底面（水平面。tileIndexAtFloorPiece と同じ +0m）の
+ * 交点からコーナー番号を求める。屋根の外・水平レイなら null。
+ * 底面を使うため、屋根の上から見下ろすときも下から見上げるときも
+ * 同じコーナーが返る。
+ */
+export function roofCornerAtRay(
+  piece: Pick<BuildPiece, "gx" | "gz" | "level" | "facing">,
+  baseY: number,
+  origin: { x: number; y: number; z: number },
+  dir: { x: number; y: number; z: number },
+): number | null {
+  const cx = piece.gx * 4;
+  const cz = piece.gz * 4;
+  const planeY = baseY + piece.level * 4;
+  if (Math.abs(dir.y) < 1e-6) return null;
+  const t = (planeY - origin.y) / dir.y;
+  if (t < 0) return null;
+  const hx = origin.x + dir.x * t - cx;
+  const hz = origin.z + dir.z * t - cz;
+  if (Math.abs(hx) > 2 || Math.abs(hz) > 2) return null;
+  const f = piece.facing ?? 0;
+  const rx = Math.cos(f);
+  const rz = -Math.sin(f);
+  const fx = -Math.sin(f);
+  const fz = -Math.cos(f);
+  const u = hx * rx + hz * rz;
+  const v = hx * fx + hz * fz;
+  return roofCornerIndexFromOffset(u, v);
+}
+
+/** 屋根で上がっているコーナーの一覧（ソート済みのコピー）。 */
+export function roofCorners(piece: BuildPiece): number[] {
+  return [...(piece.roofCorners ?? [])].sort((a, b) => a - b);
+}
+
+/** 指定コーナーが上がっているか。 */
+export function isRoofCornerRaised(piece: BuildPiece, corner: number): boolean {
+  return roofCorners(piece).includes(corner);
+}
+
+/** 上がっているコーナーを piece に書き戻す。 */
+function writeRoofCorners(piece: BuildPiece, corners: number[]): void {
+  const sorted = [...new Set(corners)]
+    .filter((c) => Number.isInteger(c) && c >= 0 && c < ROOF_CORNER_COUNT)
+    .sort((a, b) => a - b);
+  piece.roofCorners = sorted;
+  // 屋根は 3x3 タイルを使わないため、古いタイルが残っていたら消す
+  // （pieceEditTiles の edited フォールバックで [4] が出るのを防ぐ）。
+  piece.editTiles = [];
+  // edited は「何か編集されているか」と同期させておく
+  // （旧描画・旧判定が edited を読んでも壊れないようにする）。
+  piece.edited = sorted.length > 0;
+}
+
+/** 指定コーナーの上げ／下げを反転し、新しい状態（上がっているか）を返す。範囲外なら false。 */
+export function toggleRoofCorner(piece: BuildPiece, corner: number): boolean {
+  if (!Number.isInteger(corner) || corner < 0 || corner >= ROOF_CORNER_COUNT) return false;
+  const corners = roofCorners(piece);
+  const i = corners.indexOf(corner);
+  if (i >= 0) corners.splice(i, 1);
+  else corners.push(corner);
+  writeRoofCorners(piece, corners);
+  return i < 0;
+}
+
+/** 指定コーナーを上げる／下げる（上げた状態を返す）。範囲外なら false。 */
+export function setRoofCorner(piece: BuildPiece, corner: number, raised: boolean): boolean {
+  if (!Number.isInteger(corner) || corner < 0 || corner >= ROOF_CORNER_COUNT) return false;
+  const corners = roofCorners(piece);
+  const i = corners.indexOf(corner);
+  if (raised && i < 0) corners.push(corner);
+  if (!raised && i >= 0) corners.splice(i, 1);
+  writeRoofCorners(piece, corners);
+  return raised;
+}
+
+/** すべてのコーナーを下げる（エディットリセット用）。 */
+export function clearRoofCorners(piece: BuildPiece): void {
+  piece.roofCorners = [];
+  piece.editTiles = [];
+  piece.edited = false;
+}
+
+// ---- 階段の形状バリエーション（D-8・2026-11-28 22巡） ----
+// 本家の階段エディットは反転だけでなく、形状の切り替えもある
+// （Fortnite Wiki「Building」— 階段は Half Stair（細い階段）や
+// Angled Stair（斜め階段）に形状変更できる）。形状は full → half →
+// angled → full の順に循環する。描画側（FortniteGame.tsx）は
+// stairShape を読んで形状を描く（申し送り）。
+
+/** 階段の形状の一覧（循環順）。 */
+export const STAIR_SHAPES: StairShape[] = ["full", "half", "angled"];
+
+/** 階段の形状を次へ循環させ、新しい形状を返す。階段以外でも full から始める。 */
+export function cycleStairShape(piece: BuildPiece): StairShape {
+  const cur: StairShape = piece.stairShape ?? "full";
+  const i = STAIR_SHAPES.indexOf(cur);
+  const next = STAIR_SHAPES[(i + 1) % STAIR_SHAPES.length];
+  piece.stairShape = next;
+  return next;
+}
+
+/** 階段の形状を指定する。形状を返し、不正値なら false で不変。 */
+export function setStairShape(piece: BuildPiece, shape: StairShape): boolean {
+  if (!STAIR_SHAPES.includes(shape)) return false;
+  piece.stairShape = shape;
+  return true;
+}
+
 /**
  * ピースの穴の開閉を反転し、新しい edited を返す。
  * true = 1タイル分の穴が開いている（窓・出入口として使える）。
@@ -646,6 +1126,8 @@ export function damagePiece(
     // B-9：破壊を記録する（同じ場所への再設置に 0.15秒の遅延）。
     recordDestroyedPiece(state, piece);
     state.pieces.splice(index, 1);
+    // D-2・2026-11-28 22巡：支持を失ったピースを連鎖で崩壊させる。
+    collapseUnsupportedPieces(state);
     return true;
   }
   return false;
