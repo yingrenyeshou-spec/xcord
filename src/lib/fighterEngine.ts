@@ -513,6 +513,10 @@ export type MultiHit = {
       resolveZoneHit の tipBaseKb/tipGrowthKb と同義 (多段ヒット経路用)。 */
   tipBaseKb?: number;
   tipGrowthKb?: number;
+  /** 先端ヒットの固定ふっとび (C-2906-NEW11): この段の先端ヒット時の fixedKb。
+      未指定時は段の fixedKb。R.O.B. 空上多段の先端 ID1 (240°・BK25) 用。
+      地上/空中別 fixedKb (groundFixedKb/airFixedKb) がある場合はそちらが優先。 */
+  tipFixedKb?: number;
   /** セミスパイク (NEW_CHARS N1): 15° の低い角度で飛ぶ。未指定なら技の既定値 */
   semiSpike?: boolean;
   /** この段の判定方向 (138): "back" なら後方に出す (スティーブ下スマの後ろ多段用)。
@@ -649,6 +653,13 @@ export type AttackDef = {
       を表すものが多く、そのまま使うと上向き・水平に飛んで壊れるため。
       地上の相手へのバウンド (上へ跳ね返る) は従来通りで変わらない。 */
   meteorAngleDeg?: number;
+  /** 部位 intangible (C-2906-NEW5/NEW8。本家: クッパ空上 頭無敵 F3-13・
+      空下 四肢無敵 F14-60 など)。この技を出している間、指定した部位は
+      攻撃判定を受けない (頭 = ハートボックス上部 25%、四肢 = 下部 25%)。
+      全身無敵ではない。体 (中部) への攻撃は通る。frames は zoneFrame
+      [実F-1, 実F-1]。attackDefOf が SpecialDef からも伝播させる。
+      クロム上スマの腕無敵 (C-2511-NEW10) など他の部位無敵にも流用可。 */
+  intangible?: { part: "head" | "limbs"; frames: [number, number] }[];
   /** チップ判定 (NEW_CHARS N1、マルスの剣先・ファルコンのニーなど):
       先端ヒット時のダメージ (根元は damage)。距離は攻撃者の中心から
       相手の中心までを判定方向に測る (上・下は垂直、それ以外は水平)。 */
@@ -4354,6 +4365,66 @@ function circleHitsBox(cx: number, cy: number, r: number, f: FighterState): bool
   return dx * dx + dy * dy <= r * r;
 }
 
+/** 円と矩形の重なり (circleHitsBox の矩形版。部位 intangible 用)。 */
+function circleHitsRect(cx: number, cy: number, r: number, left: number, top: number, right: number, bottom: number): boolean {
+  const nx = Math.max(left, Math.min(cx, right));
+  const ny = Math.max(top, Math.min(cy, bottom));
+  const dx = cx - nx;
+  const dy = cy - ny;
+  return dx * dx + dy * dy <= r * r;
+}
+
+/** 被害者が現在出している攻撃の部位 intangible 帯 (C-2906-NEW5/NEW8)。
+    頭 = ハートボックス上部 25%、四肢 = 下部 25%。窓は zoneFrame
+    (実F-1) で見る。攻撃中でない・def に指定がない・窓外なら空配列。 */
+function intangibleBands(victim: FighterState): { top: number; bottom: number }[] {
+  const atk = victim.attack;
+  if (!atk) return [];
+  const def = attackDefOf(victim, atk.kind);
+  const bands = def.intangible;
+  if (!bands || bands.length === 0) return [];
+  const frame = Math.floor((atk.t + 1e-9) * 60);
+  const box = hurtboxRect(victim);
+  const h = box.bottom - box.top;
+  const out: { top: number; bottom: number }[] = [];
+  for (const b of bands) {
+    if (frame < b.frames[0] || frame > b.frames[1]) continue;
+    if (b.part === "head") out.push({ top: box.top, bottom: box.top + h * 0.25 });
+    else out.push({ top: box.bottom - h * 0.25, bottom: box.bottom });
+  }
+  return out;
+}
+
+/** 攻撃判定の円が、被害者の無敵部位にのみ当たり、体の他の部分に
+    当たらないか。無敵部位にしか当たらない場合に true。
+    (円がハートボックスに当たらなければ false。) */
+function circleHitsOnlyIntangible(cx: number, cy: number, r: number, victim: FighterState): boolean {
+  const bands = intangibleBands(victim);
+  if (bands.length === 0) return false;
+  if (!circleHitsBox(cx, cy, r, victim)) return false;
+  const box = hurtboxRect(victim);
+  // 無敵帯の y 境界でハートボックスを分割し、帯でない区間に円が
+  // 当たるか調べる。帯でない区間に当たれば体に当たる (false)。
+  const cuts = new Set<number>([box.top, box.bottom]);
+  for (const b of bands) { cuts.add(b.top); cuts.add(b.bottom); }
+  const ys = [...cuts].sort((a, b) => a - b);
+  for (let i = 0; i + 1 < ys.length; i++) {
+    const y0 = ys[i], y1 = ys[i + 1];
+    if (y1 <= y0) continue;
+    const mid = (y0 + y1) / 2;
+    if (bands.some((b) => mid >= b.top && mid < b.bottom)) continue;
+    if (circleHitsRect(cx, cy, r, box.left, y0, box.right, y1)) return false;
+  }
+  return true;
+}
+
+/** 攻撃判定の円が被害者の体 (無敵部位を除く) に当たるか。
+    部位 intangible の技を出している被害者には、無敵部位にしか
+    当たらない判定は通らない。パリィ (シールドバブル) には影響しない。 */
+function circleHitsBody(cx: number, cy: number, r: number, victim: FighterState): boolean {
+  return circleHitsBox(cx, cy, r, victim) && !circleHitsOnlyIntangible(cx, cy, r, victim);
+}
+
 /** 縦長カプセル判定 (upReach 用)。カプセル = 中央の矩形 + 両端の半円。
     矩形部分は区間の重なり、両端は既存の円判定で調べる。 */
 function verticalCapsuleHitsBox(cx: number, yTop: number, yBottom: number, r: number, f: FighterState): boolean {
@@ -4368,10 +4439,15 @@ function verticalCapsuleHitsBox(cx: number, yTop: number, yBottom: number, r: nu
 function attackHitboxHits(f: FighterState, def: AttackDef, victim: FighterState): boolean {
   if (def.upReach != null) {
     const c = hitboxCenter(f, def);
+    // (注) upReach カプセル経路は部位 intangible 未対応 (C-2906-NEW5/NEW8 の
+    //  技は upReach を使わないため)。カプセルが無敵部位にのみ当たる場合は
+    //  誤って当たる (既知の制限)。
     return verticalCapsuleHitsBox(c.x, f.y + f.h - def.upReach + def.radius, f.y + f.h - 6, def.radius, victim);
   }
   const c = hitboxCenter(f, def);
-  return circleHitsBox(c.x, c.y, def.radius, victim);
+  // C-2906-NEW5/NEW8: 部位 intangible の被害者には、無敵部位にしか
+  // 当たらない判定は通らない (circleHitsBody)。
+  return circleHitsBody(c.x, c.y, def.radius, victim);
 }
 
 /** 攻撃の判定位置。hitDir があればそれを優先する (後ろ空中は後方、空中ニュートラルは
@@ -4868,6 +4944,9 @@ export function attackDefOf(f: FighterState, kind: AttackKind): AttackDef {
       tip: spec.tip, tipFrom: spec.tipFrom, tipTo: spec.tipTo, tipFrames: spec.tipFrames, tipBaseKb: spec.tipBaseKb, tipGrowthKb: spec.tipGrowthKb,
       damageFalloff: spec.damageFalloff,
       meteorFrames: spec.meteorFrames, meteorDamage: spec.meteorDamage,
+      // C-2906-NEW7: メテオ角度・部位 intangible を SpecialDef から伝播させる
+      // (通常技は getMoveDef のスプレッドで伝播済み。必殺ワザはここで写す)。
+      meteorAngleDeg: spec.meteorAngleDeg, intangible: spec.intangible,
       // 攻撃側だけヒットラグを受けない (カズヤ デビルフィスト。S-M10)。
       noAttackerHitlag: spec.noAttackerHitlag ?? false,
       semiSpike: spec.semiSpike, shieldBonus: spec.shieldBonus,
@@ -10441,7 +10520,7 @@ function updateProjectiles(state: MatchState) {
         // リンクのリモートボム (C-L2。本家): 接触では爆発せず、投げヒット 1% で
         // 跳ね返る。持ち主への接触ヒットはない (爆発だけが持ち主に当たる)。
         // サムスのボムは従来通り接触で爆発する。
-        if (circleHitsBox(p.x, p.y, p.radius, f)) {
+        if (circleHitsBody(p.x, p.y, p.radius, f)) {
           const ownerF = state.fighters.find((o) => o.id === p.owner);
           if (ownerF?.charId === "link" && f.id !== p.owner) {
             p.hitIds = p.hitIds ?? [];
@@ -10485,7 +10564,7 @@ function updateProjectiles(state: MatchState) {
       // 早く当たる (体の半幅 27px の代わりに身長の半分 39px を使っていた)。
       // S-2106-20(a): パリィ窓中はフルシールドバブル越しのヒットも検出する
       // (弾がバブルに触れればパリィになる)。
-      if (circleHitsBox(p.x, p.y, p.radius, f) || parryBubbleHit(f, p.x, p.y, p.radius)) {
+      if (circleHitsBody(p.x, p.y, p.radius, f) || parryBubbleHit(f, p.x, p.y, p.radius)) {
         // 王冠は飛びながら当たる (本家: 飛び道具ではなくヒットボックスを出す実体)。
         // 同じ相手には 1 投げにつき 1 回だけ当て、飛び続ける。
         if (p.kind === "crown") {
@@ -10586,7 +10665,7 @@ function updateProjectiles(state: MatchState) {
           // S-2106-12: シールドポーク判定用の判定円半径 (弾の radius)。
           radius: p.radius,
           // S-2106-20(a): バブル越しのパリィ専用ヒット。
-          bubbleOnly: !circleHitsBox(p.x, p.y, p.radius, f),
+          bubbleOnly: !circleHitsBody(p.x, p.y, p.radius, f),
         });
         // tempo P0-3: 飛び道具のヒットを命中率に数える (1 発につき 1 回まで)。
         // 反射された弾・自分へのヒットは数えない (投げた本人の attacksThrown と対応させるため)。
@@ -19684,7 +19763,7 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
           // S-2106-20(a): パリィ窓中はフルシールドバブル越しのヒットも検出する (上の find の parryBubbleHit)。
           // N-FFA-HIT: 判定に当たる相手を全員から探す (旧: 先頭の1人だけを判定し、
           // その人が範囲外だと他の相手にも当たらなかった。3〜4人乱闘で技が空振りする)。
-          const victim = state.fighters.find((o) => o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0 && (circleHitsBox(hx, hy, d.radius, o) || parryBubbleHit(o, hx, hy, d.radius)));
+          const victim = state.fighters.find((o) => o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0 && (circleHitsBody(hx, hy, d.radius, o) || parryBubbleHit(o, hx, hy, d.radius)));
           if (victim) {
             atk.lastHitAt = atk.t;
             applyHit(state, f, victim, {
@@ -19705,7 +19784,7 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
               // 地上版スピンはその場で回転するため運ばない。
               carry: rising,
               // S-2106-20(a): バブル越しのパリィ専用ヒット。
-              bubbleOnly: !circleHitsBox(hx, hy, d.radius, victim),
+              bubbleOnly: !circleHitsBody(hx, hy, d.radius, victim),
               // クッパのファイアブレスは本家では間接飛び道具 (S-RF3)。
               // 飛び道具化は未実施のため、最低限パリィ (-1F) とカウンター不発を
               // 本家通りにする。反射・吸収は飛び道具実体がないため未対応 (残課題)。
@@ -19728,7 +19807,7 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
         const hy = tiltUp ? center.y - d.reach * 0.77 : tiltDown ? center.y + d.reach * 0.64 : center.y;
         // S-2106-20(a): パリィ窓中はフルシールドバブル越しのヒットも検出する (上の find の parryBubbleHit)。
         // N-FFA-HIT: 判定に当たる相手を全員から探す (サイト1と同じ理由)。
-        const victim = state.fighters.find((o) => o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0 && (circleHitsBox(hx, hy, d.radius, o) || parryBubbleHit(o, hx, hy, d.radius)));
+        const victim = state.fighters.find((o) => o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0 && (circleHitsBody(hx, hy, d.radius, o) || parryBubbleHit(o, hx, hy, d.radius)));
         if (victim) {
           if (!atk.hits) f.attacksHit += 1;
           atk.hits = true;
@@ -19754,7 +19833,7 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
             // クッパのファイアブレスは本家では間接飛び道具 (S-RF3。〆の一撃も同じ)。
             fromProjectile: beh === "tornado" && f.charId === "bowser",
             // S-2106-20(a): バブル越しのパリィ専用ヒット。
-            bubbleOnly: !circleHitsBox(hx, hy, d.radius, victim),
+            bubbleOnly: !circleHitsBody(hx, hy, d.radius, victim),
           });
         }
       }
@@ -19903,10 +19982,11 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
                     ? segGroundAng
                     : (!hasTip && gaAngle != null ? gaAngle : (h.angleDeg ?? (foxFairMid ? 367 : d.angleDeg))));
               // C-2806-NEW7/NEW8: 地上/空中別固定ふっとび。tip と tip なし段に適用し、
-              // 根元には適用しない。
+              // 根元には適用しない。C-2906-NEW11: 先端の固定ふっとび (tipFixedKb) は
+              // 地上/空中別値がない場合に先端へ適用する (R.O.B. 空上多段の先端 ID1 BK25)。
               const segFixedKb = (h.fixedKbLate != null && h.fixedKbLateF != null && mhFrame >= h.fixedKbLateF - 1)
                 ? h.fixedKbLate
-                : ((mhIsTip || !hasTip) && gaFixedKb != null ? gaFixedKb : (h.fixedKb ?? (foxFairMid ? 120 : undefined)));
+                : ((mhIsTip || !hasTip) && gaFixedKb != null ? gaFixedKb : (mhIsTip && h.tipFixedKb != null ? h.tipFixedKb : (h.fixedKb ?? (foxFairMid ? 120 : undefined))));
               applyHit(state, f, victim, {
                 damage: mhTip,
                 baseKb: mhTipBaseKb,
@@ -20017,7 +20097,7 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
         if (!clanked && !hit && backHitF) {
           // 上スマ・空Nの後ろ円は前判定の鏡像 (体中心線で反転)。下スマは従来通り足元レベルの円。
           const back = (d.kind === "usmash" || d.kind === "nair") ? { x: 2 * (f.x + f.w / 2) - center.x, y: center.y } : { x: f.x + f.w / 2 - f.facing * d.reach, y: f.y + f.h - 6 };
-          const backVictim = state.fighters.find((o) => o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0 && (circleHitsBox(back.x, back.y, d.radius, o) || parryBubbleHit(o, back.x, back.y, d.radius)));
+          const backVictim = state.fighters.find((o) => o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0 && (circleHitsBody(back.x, back.y, d.radius, o) || parryBubbleHit(o, back.x, back.y, d.radius)));
           if (backVictim) { hit = true; hitBack = true; hitCenter = back; victim = backVictim; }
         }
         // ジャイアントパンチの肘判定 (本家: フルチャージは拳 28% / 肘 18% (地上)、
@@ -20031,7 +20111,7 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
         let hitElbow = false;
         if (!clanked && !hit && beh === "chargePunch") {
           const elbow = { x: (f.x + f.w / 2) - f.facing * d.reach * 0.55, y: center.y };
-          const elbowVictim = state.fighters.find((o) => o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0 && (circleHitsBox(elbow.x, elbow.y, 30, o) || parryBubbleHit(o, elbow.x, elbow.y, 30)));
+          const elbowVictim = state.fighters.find((o) => o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0 && (circleHitsBody(elbow.x, elbow.y, 30, o) || parryBubbleHit(o, elbow.x, elbow.y, 30)));
           if (elbowVictim) { hit = true; hitElbow = true; hitCenter = elbow; victim = elbowVictim; }
         }
         if (hit && victim) {
@@ -20118,7 +20198,7 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
             // 後ろ判定は hitCenter が後ろ円のため後ろ円で見る (前方のカプセル/円で
             // 見ると後ろの被害者は常に bubbleOnly になり下スマ後ろが 0 ダメージに
             // なる。2026-11-22 P0-6 修正時の回帰を復旧)。肘判定は半径 30 の円。
-            bubbleOnly: hitElbow ? !circleHitsBox(hitCenter.x, hitCenter.y, 30, victim) : hitBack ? !circleHitsBox(hitCenter.x, hitCenter.y, d.radius, victim) : !attackHitboxHits(f, d, victim),
+            bubbleOnly: hitElbow ? !circleHitsBody(hitCenter.x, hitCenter.y, 30, victim) : hitBack ? !circleHitsBody(hitCenter.x, hitCenter.y, d.radius, victim) : !attackHitboxHits(f, d, victim),
             heavy: d.baseKb * kbScale > 420 || atk.kind === "special",
             crouch: victim.grounded && !!vInput.down,
             hitlagMult: d.hitlagMult ?? 1,
