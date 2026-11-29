@@ -34,6 +34,51 @@ export async function POST(req: Request, context: { params: Promise<{ userId: st
     select: { id: true },
   });
   if (block) return NextResponse.json({ error: "ブロック関係のため通話できません" }, { status: 403 });
+  // 2026-11-29 連続スイープ 0741 #1 [Med-Low]: 受信者が発信者をミュートして
+  // いる、または DM通知を「なし」にしているときは着信を鳴らさない。
+  // DM メッセージの pushDmMessage と同じ判定（ミュート＋DMNotifySetting
+  // level === "none"）を流用する。該当時は不在着信ログだけ残し、403 を
+  // 返す。403 だと呼び出し元の startOutgoingCall / DMページの call() が
+  // call:invite を出さずに止まるため、受信側は鳴らない。
+  // エラーメッセージは汎用文言にし、ミュート／通知OFFの有無が発信者に
+  // 漏れないようにする。server.js の call:invite 直叩き経路はこの
+  // ルートでは塞げないため、残件として報告書に記録する。
+  const [calleeMutedCaller, calleeNotifySetting] = await Promise.all([
+    prisma.mute.findFirst({
+      where: { muterId: target.id, mutedId: session.user.id },
+      select: { id: true },
+    }),
+    prisma.dMNotifySetting.findUnique({
+      where: { userId_partnerId: { userId: target.id, partnerId: session.user.id } },
+      select: { level: true },
+    }),
+  ]);
+  if (calleeMutedCaller || calleeNotifySetting?.level === "none") {
+    // 同じペアの不在着信ログが 60 秒以内にあれば作り直さない
+    // （403 の連打で不在着信ログが増え続けるのを防ぐ）。
+    const recentMissed = await prisma.dMCallLog.findFirst({
+      where: {
+        fromId: session.user.id,
+        toId: target.id,
+        status: "missed",
+        startedAt: { gt: new Date(Date.now() - 60 * 1000) },
+      },
+      select: { id: true },
+    });
+    if (!recentMissed) {
+      const missedBody: any = await parseJsonBody(req).catch(() => ({}));
+      await prisma.dMCallLog.create({
+        data: {
+          fromId: session.user.id,
+          toId: target.id,
+          video: !!missedBody?.video,
+          status: "missed",
+          endedAt: new Date(),
+        },
+      });
+    }
+    return NextResponse.json({ error: "通話を開始できませんでした" }, { status: 403 });
+  }
   // 2026-11-19 13:41 #7: 同一ペアで呼び出し中 (ringing) のログがあれば
   // 新規作成せずそれを返す。2タブ・API直叩きでの重複ログを防ぐ。
   // 向きは問わない (A→B の呼び出し中に B→A が来ても同じ通話)。

@@ -73,6 +73,10 @@ export default function CloseFriendsSettingsPage() {
       mutate();
       setQ("");
       setResults([]);
+    } catch {
+      // 2026-11-29 連続スイープ 0741 #9: 従来は try/finally のみで
+      // fetch throw 時に未処理 reject になり、addError も表示されなかった。
+      setAddError("追加に失敗しました");
     } finally {
       setAdding(null);
     }

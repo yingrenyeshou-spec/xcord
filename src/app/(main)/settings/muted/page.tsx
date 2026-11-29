@@ -4,12 +4,19 @@ import useSWR from "swr";
 import Link from "next/link";
 import Avatar from "@/components/Avatar";
 
-const fetcher = (url: string) => fetch(url).then((r) => r.json());
+// 2026-11-29 連続スイープ 0741 #7: 失敗時に throw する strictFetcher にする。
+// 従来は {error} が data 扱いになり、読込失敗時に無言の空白になった。
+// ブロック一覧 (settings/blocked) と同じ形に統一する。
+const fetcher = async (url: string) => {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(`読み込みに失敗しました (${r.status})`);
+  return r.json();
+};
 
 // ミュート中のユーザー一覧。ブロック一覧 (settings/blocked) と同じ
 // /api/me/blocks を使い、ミュート側だけを表示する。
 export default function MutedPage() {
-  const { data, mutate } = useSWR("/api/me/blocks", fetcher);
+  const { data, error, mutate } = useSWR("/api/me/blocks", fetcher);
   // B2 (2026-11-18 23:41): ミュート API はトグル式のため、解除の連打で
   // 解除→再ミュートと反転する。送信中のユーザー名を保持しガードする。
   const [busyUser, setBusyUser] = useState<string | null>(null);
@@ -40,6 +47,11 @@ export default function MutedPage() {
       <div>
         <Link href="/settings" className="text-sm accent hover:underline">← 設定に戻る</Link>
       </div>
+      {error && (
+        <div className="card text-sm text-red-400 p-4">
+          一覧の読み込みに失敗しました <button onClick={() => mutate()} className="underline">再試行</button>
+        </div>
+      )}
       <div>
         <h2 className="text-lg font-bold mb-2">ミュート中のユーザー</h2>
         <div className="card divide-y divide-app">

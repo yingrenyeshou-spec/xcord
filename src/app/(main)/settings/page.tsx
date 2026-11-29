@@ -296,6 +296,10 @@ export default function SettingsPage() {
     setCurrentPassword("");
     setMsg("プロフィールを保存しました。ユーザー名変更後は再ログイン推奨です");
     mutate();
+    } catch {
+      // 2026-11-29 連続スイープ 0741 #4: 従来は try/finally のみで
+      // catch が無く、通信失敗時に未処理 reject になり無言で失敗した。
+      setMsg("プロフィールの保存に失敗しました");
     } finally {
       setSavingProfile(false);
     }
@@ -541,6 +545,10 @@ export default function SettingsPage() {
         setNewPassword("");
         setNewPassword2("");
       }
+    } catch {
+      // 2026-11-29 連続スイープ 0741 #5: 従来は try/finally のみで
+      // catch が無く、通信失敗時に未処理 reject になり無言で失敗した。
+      setMsg("パスワードの変更に失敗しました");
     } finally {
       setChangingPassword(false);
     }
@@ -605,11 +613,19 @@ export default function SettingsPage() {
       return;
     }
     setSwitchLoading(true);
-    const result = await switchAccountWithPassword(switchUsername.trim(), switchPassword);
-    setSwitchLoading(false);
-    if (!result.ok) {
-      setMsg(result.error || "アカウント切り替えに失敗しました");
+    try {
+      const result = await switchAccountWithPassword(switchUsername.trim(), switchPassword);
+      if (!result.ok) {
+        setMsg(result.error || "アカウント切り替えに失敗しました");
+        return;
+      }
+    } catch {
+      // 2026-11-29 連続スイープ 0741 #3: 通信失敗時に未処理 reject で
+      // ボタンが「切り替え中...」のまま固まっていた。finally で必ず戻す。
+      setMsg("アカウント切り替えに失敗しました。通信状態を確認してからもう一度お試しください");
       return;
+    } finally {
+      setSwitchLoading(false);
     }
     setMsg("アカウントを切り替えました");
     setSwitchPassword("");

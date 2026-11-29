@@ -85,7 +85,16 @@ export default function HashtagPage() {
             {tag}
           </div>
           <div className="text-xs text-muted">
-            {postsError ? "読み込みに失敗しました" : posts ? `${allPosts.length}件の投稿` : "読み込み中..."}
+            {postsError
+              ? "読み込みに失敗しました"
+              : posts
+                // 2026-11-29 連続スイープ 0741 #17: allPosts は読み込み済み分
+                // のみで総件数ではないため、「もっと見る」で増える間は
+                // 「表示中 N件」と出す。全部読み切ったら総件数として出す。
+                ? hasMore
+                  ? `表示中 ${allPosts.length}件`
+                  : `${allPosts.length}件の投稿`
+                : "読み込み中..."}
           </div>
         </div>
       </header>

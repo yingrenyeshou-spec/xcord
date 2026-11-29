@@ -271,6 +271,15 @@ export async function GET(req: Request) {
 
   // 2026-11-21 B2 (0741 #3): 複合カーソル (createdAt, id) でページングする。
   // cursor が無ければ先頭ページ。comment 行は取得から除外する (#1)。
+  // 2026-11-29 連続スイープ 0741 #13: ?limit= を読んで取得件数に反映する。
+  // 従来は limit を黙って無視し、常に 200 件窓で取っていた（?limit=5 で
+  // 43 件返ることがライブで確認された）。指定が無ければ従来どおり 200 件。
+  // 1〜50 にクランプする。返信グループの take も同じ窓に合わせる
+  // （指定が無ければ従来どおり 50 件）。
+  const rawLimit = Number(searchParams.get("limit"));
+  const pageSize = Number.isFinite(rawLimit) && searchParams.get("limit") !== null
+    ? Math.max(1, Math.min(Math.floor(rawLimit) || 5, 50))
+    : 200;
   const cursorParam = searchParams.get("cursor");
   const cursorIdParam = searchParams.get("cursorId") || "";
   const cursorDate = cursorParam && !Number.isNaN(Date.parse(cursorParam)) ? new Date(cursorParam) : null;
@@ -297,7 +306,7 @@ export async function GET(req: Request) {
         : {}),
     },
     orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-    take: 200,
+    take: pageSize,
     include: {
       actor: {
         select: {
@@ -533,7 +542,7 @@ export async function GET(req: Request) {
     // 2026-11-28 日次 #2: unread=1 のとき返信グループも DB 側で未読だけにする。
     where: { userId: me, ...(unreadOnly ? { read: false } : {}) },
     orderBy: { lastSeenAt: "desc" },
-    take: 50,
+    take: Math.min(50, pageSize),
     include: {
       post: {
         select: {
@@ -649,10 +658,11 @@ export async function GET(req: Request) {
   let out = groups;
   if (types) out = out.filter((g: any) => types.has(g.type));
   if (unreadOnly) out = out.filter((g: any) => !g.read);
-  // 2026-11-21 B2 (0741 #3): 200 件の窓が満杯なら続きがある。
+  // 2026-11-21 B2 (0741 #3): 窓が満杯なら続きがある。
   // 次ページのカーソルは窓の最後の行にする (返したグループはすべて
   // 窓内に収まるため、途中で切って取りこぼす心配がない)。
-  const lastRow = notifs.length >= 200 ? notifs[notifs.length - 1] : null;
+  // 2026-11-29 0741 #13: 窓の大きさは pageSize（?limit= 指定時はその値）。
+  const lastRow = notifs.length >= pageSize ? notifs[notifs.length - 1] : null;
   return NextResponse.json({
     items: out,
     nextCursor: lastRow ? lastRow.createdAt.toISOString() : null,
@@ -684,6 +694,13 @@ export async function PATCH() {
   await prisma.mentionReadState.updateMany({
     where: { userId: session.user.id, read: false },
     data: { read: true },
+  });
+  // 2026-11-29 連続スイープ 0741 #11: 「すべて既読」は不在着信バッジも
+  // 消す。従来は DMCallLog に触れず、該当 DM を1件ずつ開かないと
+  // calleeSeenAt が立たずバッジが残り続けた。
+  await prisma.dMCallLog.updateMany({
+    where: { toId: session.user.id, calleeSeenAt: null },
+    data: { calleeSeenAt: new Date() },
   });
   // 自分の全端末へ即時反映させる (バッジが最大 60 秒残るのを防ぐ)。
   pushUnreadChanged([session.user.id], { kind: "notifications" });

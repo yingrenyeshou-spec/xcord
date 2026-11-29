@@ -35,14 +35,17 @@ export async function POST(req: Request) {
   if (rejectedAt && Date.now() - new Date(rejectedAt).getTime() < 7 * 24 * 60 * 60_000) {
     return NextResponse.json({ error: "却下された申請の再申請は7日後から可能です" }, { status: 400 });
   }
-  // 申請は 1 日 3 回まで。
-  if (isRateLimited(`verification-request:${session.user.id}`, 3, 24 * 60 * 60_000)) {
-    return NextResponse.json({ error: "申請回数が多すぎます。明日以降にお試しください" }, { status: 429 });
-  }
+  // 2026-11-29 連続スイープ 0741 #8: reason の必須・制御文字チェックは
+  // レート制限より先に行う。従来は空の申請でも 400 になる前に枠を消費し、
+  // 空送信 3 回で当日は正しい申請もできなくなっていた。
   const body = await req.json().catch(() => ({}));
   const reason = String(body.reason || "").trim().slice(0, 500);
   if (!reason) return NextResponse.json({ error: "申請理由を書いてください" }, { status: 400 });
   if (!forbiddenControlChars.test(reason)) return NextResponse.json({ error: "申請理由に制御文字は使用できません" }, { status: 400 });
+  // 申請は 1 日 3 回まで。
+  if (isRateLimited(`verification-request:${session.user.id}`, 3, 24 * 60 * 60_000)) {
+    return NextResponse.json({ error: "申請回数が多すぎます。明日以降にお試しください" }, { status: 429 });
+  }
   // 2026-11-22 2341 #3: pending 確認→作成のレースを防ぐため、ユーザー単位の
   // アドバイザリロックで直列化してから pending を数え直す
   // (saved-searches と同じ方式)。上の早期チェックは通常時の高速路で、

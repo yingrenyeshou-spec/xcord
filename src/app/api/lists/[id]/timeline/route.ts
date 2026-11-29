@@ -203,6 +203,11 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
   }
   if (excludedIds.size > 0) repostPostAnd.push({ authorId: { notIn: Array.from(excludedIds) } });
   if (hiddenPostIds.size > 0) repostPostAnd.push({ id: { notIn: Array.from(hiddenPostIds) } });
+  // 2026-11-29 連続スイープ 0741 #14: リポスト経由でも作者単位の feedHide
+  // を効かせる。従来は投稿単位の hiddenPostIds しか見ず、「興味なし」に
+  // した作者の投稿がメンバーのリポスト経由でリストTLに出ていた。
+  // 素の投稿側は feedVisibleMemberIds で既に作者単位 feedHide が効いている。
+  if (hiddenAuthorIds.size > 0) repostPostAnd.push({ authorId: { notIn: Array.from(hiddenAuthorIds) } });
   const memberAuthorSelect = {
     id: true, username: true, displayName: true, avatarUrl: true, isPrivate: true, isVerified: true, isAdmin: true,
   };

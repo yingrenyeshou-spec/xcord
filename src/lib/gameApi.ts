@@ -4,6 +4,7 @@ import { prisma } from "@/lib/prisma";
 import { canViewChannel } from "@/lib/permissions";
 import { isRateLimited } from "@/lib/rateLimit";
 import { filterNotifiable, getNotifyExcludedRecipientIds } from "@/lib/notifyPrefs";
+import { canPushMention, getChannelNotifyLevels } from "@/lib/channelNotify";
 import { pushNotification } from "@/lib/realtimeNotify";
 import {
   ANIMATION_FRAMES,
@@ -560,6 +561,19 @@ export async function notifyGameHosted(game: LoadedGame): Promise<void> {
       // 届いていた。ブロックと同様にミュートも除外する。
       const hostMuted = await getNotifyExcludedRecipientIds(game.hostId, recipients);
       recipients = recipients.filter((id) => !hostMuted.has(id));
+      // 2026-11-29 連続スイープ 0741 #12: サーバー全体やそのチャンネルを
+      // ミュートしている受信者にも game_hosted が届いていた。チャンネル
+      // メッセージ経路と同じ effectiveLevel（チャンネル設定が無ければ
+      // サーバー設定）で、ミュート／"none" の受信者を除外する。
+      // game_hosted はメンション級の通知のため "mentions" の人は受ける
+      // （canPushMention。平文メッセージの canPushPlain ではない）。
+      if (recipients.length > 0) {
+        const levels = await getChannelNotifyLevels(recipients, game.channelId, game.serverId);
+        recipients = recipients.filter((id) => {
+          const level = levels.get(id);
+          return level ? canPushMention(level) : true;
+        });
+      }
     }
     if (recipients.length === 0) return;
     const actor = await prisma.user.findUnique({

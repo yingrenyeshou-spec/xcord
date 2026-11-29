@@ -349,11 +349,19 @@ export async function switchAccountWithPassword(username: string, password: stri
   if (!name || !password) {
     return { ok: false, error: "切り替えるアカウント名とパスワードを入力してください" };
   }
-  const res = await signIn("credentials", { username: name, password, redirect: false });
-  if (res?.error) {
-    return { ok: false, error: "アカウント切り替えに失敗しました" };
+  // 2026-11-29 連続スイープ 0741 #3: signIn が通信失敗で throw すると
+  // 呼び出し元の setSwitchLoading(false) に到達せずボタンが固まる。
+  // ここで握りつぶして {ok:false} を返す（ワンタップ切替の
+  // activateSavedAccount と同じ扱い）。
+  try {
+    const res = await signIn("credentials", { username: name, password, redirect: false });
+    if (res?.error) {
+      return { ok: false, error: "アカウント切り替えに失敗しました" };
+    }
+    await cacheCurrentSessionToken({ username: name });
+  } catch {
+    return { ok: false, error: "通信に失敗しました" };
   }
-  await cacheCurrentSessionToken({ username: name });
   return { ok: true };
 }
 

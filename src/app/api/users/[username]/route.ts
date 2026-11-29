@@ -86,8 +86,23 @@ export async function GET(_: Request, context: { params: Promise<{ username: str
       }
     : user;
 
+  // 2026-11-29 連続スイープ 0741 #2 [Med-Low]: API が返す birthday の
+  // 年を 2000 に丸める。UI は月日のみ表示する設計（profile ページは
+  // getMonth()+1 月 getDate() 日だけを描画）なのに、API を直接見れば
+  // 生まれた年が分かる漏れがあった。時刻部分はそのままにして年月日
+  // の解釈が変わらないようにする（2000 年はうるう年のため 2/29 も維持）。
+  // blockedByThem のときは上の visibleUser で既に null になっている。
+  const visibleBirthday = visibleUser.birthday
+    ? (() => {
+        const d = new Date(visibleUser.birthday);
+        d.setUTCFullYear(2000);
+        return d.toISOString();
+      })()
+    : null;
+
   return NextResponse.json({
     ...visibleUser,
+    birthday: visibleBirthday,
     isFollowing,
     followRequested,
     isBlocked,

@@ -4,11 +4,18 @@ import useSWR from "swr";
 import Link from "next/link";
 import Avatar from "@/components/Avatar";
 
-const fetcher = (url: string) => fetch(url).then((r) => r.json());
+// 2026-11-29 連続スイープ 0741 #7: 失敗時に throw する strictFetcher にする。
+// 従来は {error} が data 扱いになり、読込失敗時に無言の空白になった。
+// 他のカード（MutedWordsManager 等）と同じ形に統一する。
+const fetcher = async (url: string) => {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(`読み込みに失敗しました (${r.status})`);
+  return r.json();
+};
 
 // ブロック中/ミュート中の一覧管理ページ
 export default function BlockedMutedPage() {
-  const { data, mutate } = useSWR("/api/me/blocks", fetcher);
+  const { data, error, mutate } = useSWR("/api/me/blocks", fetcher);
   // B2 (2026-11-18 23:41): ブロック／ミュート API はトグル式のため、解除の
   // 連打で解除→再ブロックと反転する。送信中のユーザー名を保持しガードする。
   const [busyUser, setBusyUser] = useState<string | null>(null);
@@ -58,6 +65,11 @@ export default function BlockedMutedPage() {
       <div>
         <Link href="/settings" className="text-sm accent hover:underline">← 設定に戻る</Link>
       </div>
+      {error && (
+        <div className="card text-sm text-red-400 p-4">
+          一覧の読み込みに失敗しました <button onClick={() => mutate()} className="underline">再試行</button>
+        </div>
+      )}
       <div>
         <h2 className="text-lg font-bold mb-2">ブロック中のユーザー</h2>
         <div className="card divide-y divide-app">

@@ -8,6 +8,38 @@ import { setDnd } from "@/lib/dndState";
 import { playUiSound } from "@/lib/uiSounds";
 import { isFighterScreenActive } from "@/lib/fighterNet";
 
+// 2026-11-29 連続スイープ 0741 #10: DM相手の「通知を出さない」判定。
+// ミュート中か、DM通知レベルが "none" なら true。相手ごとに 5 分キャッシュする。
+// 判定に失敗したときは false（従来どおり表示する。fail-open）。
+const dmSilencedCache = new Map<string, { silenced: boolean; at: number }>();
+async function isDmPartnerSilenced(partnerId: string): Promise<boolean> {
+  if (!partnerId) return false;
+  const cached = dmSilencedCache.get(partnerId);
+  if (cached && Date.now() - cached.at < 5 * 60_000) return cached.silenced;
+  let silenced = false;
+  try {
+    const [notifyRes, idRes] = await Promise.all([
+      fetch(`/api/dm/${partnerId}/notifications`),
+      fetch(`/api/users/id/${partnerId}`),
+    ]);
+    const notifyData = await notifyRes.json().catch(() => ({}));
+    if (notifyRes.ok && notifyData?.level === "none") silenced = true;
+    if (!silenced && idRes.ok) {
+      const idData = await idRes.json().catch(() => ({}));
+      const username = typeof idData?.username === "string" ? idData.username : "";
+      if (username) {
+        const userRes = await fetch(`/api/users/${encodeURIComponent(username)}`);
+        const userData = await userRes.json().catch(() => ({}));
+        if (userRes.ok && userData?.isMuted) silenced = true;
+      }
+    }
+  } catch {
+    // 取得失敗時は表示する（fail-open）。
+  }
+  dmSilencedCache.set(partnerId, { silenced, at: Date.now() });
+  return silenced;
+}
+
 // アプリ全体で1度だけソケット接続を確立、通知を受け取る
 // uiMode を渡すと、Xモードで見ている最中にDiscordモード(チャンネル)の
 // メッセージを受信した場合でも「どこで・誰から」を明示した画面通知を出す。
@@ -225,14 +257,23 @@ export default function RealtimeConnector({
         const kind = detail.video ? "ビデオ通話" : "音声通話";
         const text = `${detail.fromName || "だれか"}さんからの不在着信(${kind})`;
         if (!isViewing(href) && !muted()) {
-          showOsNotification("不在着信", text, `missed-${detail.fromId}`, href);
-          pushBanner({
-            tag: `missed-${detail.fromId}`,
-            kind: "missed-call",
-            title: detail.fromName || "だれか",
-            text,
-            href,
-            sticky: true,
+          // 2026-11-29 連続スイープ 0741 #10: 相手をミュートしている、
+          // または DM通知を「なし」にしている場合はバナー・OS通知を出さない。
+          // バッジ集計側は既に同条件で除外しているため、表示だけ揃える。
+          // チェックに失敗したときは従来どおり表示する（fail-open）。
+          // 判定は相手ごとに 5 分キャッシュする（不在着信のたびに 3 本の
+          // API を叩かないため）。即時反映は DM 画面の不在着信ログで行う。
+          void isDmPartnerSilenced(detail.fromId).then((silenced) => {
+            if (silenced) return;
+            showOsNotification("不在着信", text, `missed-${detail.fromId}`, href);
+            pushBanner({
+              tag: `missed-${detail.fromId}`,
+              kind: "missed-call",
+              title: detail.fromName || "だれか",
+              text,
+              href,
+              sticky: true,
+            });
           });
         }
       }

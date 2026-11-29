@@ -4,6 +4,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
 import { getClientIp } from "@/lib/clientIp";
+import { getExcludedAuthorIds } from "@/lib/postAccess";
 
 // おすすめフォロー: まだフォローしていない・ブロック関係にないユーザーをフォロワー数順に提案する
 export async function GET(req: Request) {
@@ -14,20 +15,24 @@ export async function GET(req: Request) {
     return NextResponse.json({ error: "取得回数が多すぎます。少し待ってください" }, { status: 429 });
   }
   const { searchParams } = new URL(req.url);
-  const limit = Math.min(Number(searchParams.get("limit")) || 5, 20);
+  // 2026-11-29 連続スイープ 0741 #16: limit に下限を付ける。従来は
+  // Math.min のみで、?limit=-1 が take: -1 になり Prisma が末尾から
+  // 1 件（フォロワー最少のユーザー）を返していた。
+  const limit = Math.max(1, Math.min(Number(searchParams.get("limit")) || 5, 20));
 
   let excludeIds: string[] = meId ? [meId] : [];
   if (meId) {
-    const [follows, blocks, blockedBy] = await Promise.all([
+    // 2026-11-29 連続スイープ 0741 #15: ミュートしたユーザーも除外する。
+    // getExcludedAuthorIds はミュート＋双方向ブロックを返す（検索側と
+    // 同じ除外条件）。フォロー済みは従来どおり別途取得する。
+    const [follows, excluded] = await Promise.all([
       prisma.follow.findMany({ where: { followerId: meId }, select: { followingId: true } }),
-      prisma.block.findMany({ where: { blockerId: meId }, select: { blockedId: true } }),
-      prisma.block.findMany({ where: { blockedId: meId }, select: { blockerId: true } }),
+      getExcludedAuthorIds(meId),
     ]);
     excludeIds = [
       ...excludeIds,
       ...follows.map((f) => f.followingId),
-      ...blocks.map((b) => b.blockedId),
-      ...blockedBy.map((b) => b.blockerId),
+      ...Array.from(excluded),
     ];
   }
 

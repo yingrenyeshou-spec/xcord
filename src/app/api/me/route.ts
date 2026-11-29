@@ -78,6 +78,16 @@ export async function PATCH(req: Request) {
     throw e;
   }
   if (!body) return NextResponse.json({ error: "リクエストの形式が不正です" }, { status: 400 });
+  // 2026-11-29 連続スイープ 0741 #6: currentPassword / newPassword が
+  // 非文字列だと bcrypt.compare / bcrypt.hash が throw して 500 になる。
+  // DELETE 側と同じく、文字列でなければ 400 を返す（数値 123456 は
+  // String().length で 6 文字と判定されて素通りしていた）。
+  if (body.currentPassword !== undefined && typeof body.currentPassword !== "string") {
+    return NextResponse.json({ error: "現在のパスワードが正しくありません" }, { status: 400 });
+  }
+  if (body.newPassword !== undefined && typeof body.newPassword !== "string") {
+    return NextResponse.json({ error: "新しいパスワードが正しくありません" }, { status: 400 });
+  }
   const data: any = {};
   if (typeof body.displayName === "string") {
     const v = body.displayName.slice(0, 30);
