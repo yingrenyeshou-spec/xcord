@@ -696,6 +696,14 @@ export function resetSimpleEditCache(): void {
  * キャッシュが古いままになるため）。localStorage が無い環境（Node
  * プローブ等）では既定値が返る。
  */
+/**
+ * Hold to Swap Pickup の長押ししきい値（秒。K-32・2026-11-29 30巡）。
+ * Eキー長押しで武器交換するとき、タップと区別するための保持時間。
+ * 本家の具体的な秒数は出典なしのため 0.25秒は設計値
+ * （「長押し」の体感として、0.5秒の車両降車チャンネルより短く、
+ * 1ティックの誤爆が起きない長さ）。
+ */
+export const PICKUP_SWAP_HOLD_SECONDS = 0.25;
 // K-12：Hold to Swap Pickup。既定オン（＝現行のタップ即交換を維持）。
 let holdToSwapPickupCache: boolean | null = null;
 function holdToSwapPickupEnabled(): boolean {
@@ -714,6 +722,26 @@ export function setHoldToSwapPickup(v: boolean): void {
 /** プローブ用：遅延読込キャッシュを捨て、次回に保存済み設定を読み直す。 */
 export function resetHoldToSwapPickupCache(): void {
   holdToSwapPickupCache = null;
+}
+// K-31：Tap to Search/Interact。既定オン（＝タップ1回で宝箱・弾薬箱・
+// 補給物資の開封チャンネルを開始し、完了まで E を押し続けなくてよい）。
+let tapToSearchCache: boolean | null = null;
+function tapToSearchEnabled(): boolean {
+  if (tapToSearchCache == null) {
+    try {
+      tapToSearchCache = loadFortniteSettings().tapToSearch !== false;
+    } catch {
+      tapToSearchCache = true;
+    }
+  }
+  return tapToSearchCache;
+}
+export function setTapToSearch(v: boolean): void {
+  tapToSearchCache = v;
+}
+/** プローブ用：遅延読込キャッシュを捨て、次回に保存済み設定を読み直す。 */
+export function resetTapToSearchCache(): void {
+  tapToSearchCache = null;
 }
 // K-14：Reset Building Choice。既定オフ（＝現行挙動：前回のピース維持）。
 // 変数名は resetBuildingChoiceValue（resetBuildingChoiceCache は
@@ -1056,8 +1084,14 @@ export const SUPPLY_DROP_FIRST_AT = 180;
 export const SUPPLY_DROP_INTERVAL = 90;
 /** 車のHP（マップ #10・本家 Islander Prevalent 800。設計値）。 */
 export const VEHICLE_HP = 800;
-/** 車の最高速度（m/s。設計値。ダッシュ7.39より速い）。 */
-export const VEHICLE_MAX_SPEED = 20;
+/**
+ * 車の最高速度（m/s。M-9・2026-11-29 30巡：20→35.8。Whiplash の巡航
+ * 80mph（約35.8m/s）。複数ガイドが一致（pcgamen「Regular tyres top
+ * speed (road): 81 mph」・gamerant「80 mph (90 with Boost)」・thegamer
+ * 「Whiplash 78mph」）。xcord の車は汎用車のため Whiplash 値を目標値と
+ * する親判断。設計値）。
+ */
+export const VEHICLE_MAX_SPEED = 35.8;
 /** 車の燃料消費（走行中・毎秒。設計値）。 */
 export const VEHICLE_FUEL_DRAIN_PER_SEC = 2;
 /** 車の破壊時の爆発音が聞こえる最大距離（m。B-2・2026-11-27 Team B。爆発は遠くまで届くため既定の 120m より広くする）。 */
@@ -1073,9 +1107,13 @@ export const VEHICLE_HORN_COOLDOWN = 0.8;
 /** 車の降車に必要な Eキー長押し時間（秒。K-16・2026-11-28 25巡。乗車と
  * 同じ 0.5秒チャンネル。設計値。Space＝降車の旧挙動はブレーキに変わる）。 */
 export const VEHICLE_EXIT_DURATION = 0.5;
-/** 車のブースト倍率（K-16・2026-11-28 25巡。Shift 長押しで最高速度×1.5。
- * 出典なし・設計値。本家のブースト倍率は未確認）。 */
-export const VEHICLE_BOOST_MULT = 1.5;
+/**
+ * 車のブースト倍率（K-16・2026-11-28 25巡。Shift 長押しで最高速度を上げる。
+ * M-9・2026-11-29 30巡：1.5→1.2。ブースト時 90〜100mph に対し巡航
+ * 80mph の比は約 1.13〜1.25 倍（pcgamen・gamerant・thegamer が一致）。
+ * 1.2 はその中間。ブースト時 35.8×1.2≒43m/s。設計値）。
+ */
+export const VEHICLE_BOOST_MULT = 1.2;
 /** ブースト中の燃料消費倍率（K-16・2026-11-28 25巡。設計値）。 */
 export const VEHICLE_BOOST_FUEL_MULT = 2;
 /** 車のブレーキの接近速度（K-16・2026-11-28 25巡。Space 長押しで目標速度 0
@@ -1425,6 +1463,29 @@ export function emitJumpSound(state: GameState, f: FighterState): void {
  * 具体的な m 数は未公表のため 0.3m は設計値。
  */
 export const LAND_SOUND_MIN_FALL_M = 0.3;
+
+/**
+ * ハードル／マントル音の到達距離（m。29巡 N-19）。
+ * v34.00 の一行が根拠で、音色・到達距離の詳細は未確認のため 25m は設計値
+ * （敵のジャンプ音・足音の可聴範囲と同じ値）。
+ */
+export const MANTLE_SOUND_MAX_DIST_M = 25;
+
+/**
+ * 弾の着弾音の到達距離（m。29巡 N-20）。
+ * v10.00 の明文はあるが到達距離の数値は未確認のため 60m は設計値
+ * （足音 25m より広く、銃声 200m より狭い中間の値）。
+ */
+export const BULLET_IMPACT_MAX_DIST_M = 60;
+
+/**
+ * 弾の着弾音を排出する（29巡 N-20。建築ピースへの非破壊命中・
+ * 地面や地形への命中）。破壊時は build-break が鳴るため、こちらは
+ * 壊れなかった命中でのみ呼ぶこと。
+ */
+export function emitBulletImpactSound(state: GameState, pos: Vec3): void {
+  emitSound(state, "bullet-impact", { ...pos }, 1, BULLET_IMPACT_MAX_DIST_M);
+}
 
 /**
  * 落下距離 → 着地音の音量。1m以上は従来式（0.5 + fall/20）。
@@ -3792,6 +3853,30 @@ function completeDown(
 }
 
 /** 倒れたファイターの後処理：武器ドロップ・キルフィード・勝敗判定。 */
+/**
+ * バスドライバーへの感謝をキルフィードに1行追加する（29巡 E-11）。
+ * 本家の文言は `[name] has thanked the bus driver.`。感謝は1試合1回きり
+ * （回数制限は FortniteGame.tsx 側の thankedBusDriverRef が持つ）。
+ * フィード項目の種別は "bus-thanks"（描画は kind で分岐し、killer の名前
+ * から文言を組み立てる。FortniteGame.tsx 側の配線が要る）。
+ * 感謝時の効果音は fortniteAudio.ts の "bus-thanks" を鳴らすこと
+ * （playSound("bus-thanks")。音の排出はこのヘルパーではしない）。
+ * クエスト進捗への接続は A-11 の既知の残件のため、ここではやらない。
+ */
+export function pushBusThanksFeed(state: GameState, playerName: string): void {
+  if (state.phase === "ended") return;
+  state.killFeed.push({
+    killer: playerName,
+    victim: "",
+    weaponName: "",
+    at: state.time,
+    kind: "bus-thanks",
+  });
+  if (state.killFeed.length > 20) {
+    state.killFeed.splice(0, state.killFeed.length - 20);
+  }
+}
+
 function handleDeath(
   state: GameState,
   victim: FighterState,
@@ -5531,6 +5616,8 @@ function stepMovement(state: GameState, f: FighterState, dt: number): void {
         if (hurdle) {
           f.pos.y = mantleTopYAt(hurdle, f.pos.x, f.pos.z);
           standSurface.set(f, hurdle);
+          // N-19（29巡）：ハードル成立時にマントル音を排出する。
+          emitSound(state, "mantle", { ...f.pos }, 1, MANTLE_SOUND_MAX_DIST_M);
         }
       }
     }
@@ -5644,6 +5731,8 @@ function stepMovement(state: GameState, f: FighterState, dt: number): void {
         f.vy = 0;
         fallPeakY.delete(f);
         standSurface.set(f, ledge);
+        // N-19（29巡）：マントル成立時にマントル音を排出する。
+        emitSound(state, "mantle", { ...f.pos }, 1, MANTLE_SOUND_MAX_DIST_M);
         // 着地でウォールキック回数をリセットする。
         wallKickCount.set(f, 0);
         return;
@@ -6408,6 +6497,12 @@ function firePellet(
     bestTarget === state.player,
   );
   if (worldT !== null) {
+    // N-20（29巡）：地形・建物・プロップへの着弾音。着弾点は発射点＋方向×距離。
+    emitBulletImpactSound(state, {
+      x: origin.x + dir.x * worldT,
+      y: origin.y + dir.y * worldT,
+      z: origin.z + dir.z * worldT,
+    });
     return { dealt: 0, target: null, dist: worldT };
   }
   if (bestPieceId !== -1 && bestPieceT < bestT) {
@@ -6417,6 +6512,13 @@ function firePellet(
     const piece = state.pieces.find((p) => p.id === bestPieceId);
     if (damagePiece(state, bestPieceId, structDmg)) {
       emitBuildBreakSound(state, piece, shooter);
+    } else {
+      // N-20（29巡）：壊れなかった命中でも着弾音を鳴らす（破壊時は build-break のみ）。
+      emitBulletImpactSound(state, {
+        x: origin.x + dir.x * bestPieceT,
+        y: origin.y + dir.y * bestPieceT,
+        z: origin.z + dir.z * bestPieceT,
+      });
     }
     return { dealt: 0, target: null, dist: bestPieceT };
   }
@@ -6896,6 +6998,8 @@ function stepProjectiles(state: GameState, dt: number): void {
       if (pr.dist > PROJECTILE_MAX_DIST) { consumed = true; break; }
       // 地面に当たったら消える。
       if (pr.pos.y <= state.world.heightAt(pr.pos.x, pr.pos.z)) {
+        // N-20（29巡）：地面への着弾音（プロジェクタイル弾の着地点）。
+        emitBulletImpactSound(state, { ...pr.pos });
         consumed = true;
         break;
       }
@@ -6981,6 +7085,13 @@ function stepProjectiles(state: GameState, dt: number): void {
         const piece = state.pieces.find((p) => p.id === bestPieceId);
         if (damagePiece(state, bestPieceId, structDmg)) {
           emitBuildBreakSound(state, piece, pr.shooter);
+        } else {
+          // N-20（29巡）：壊れなかった命中でも着弾音を鳴らす（破壊時は build-break のみ）。
+          emitBulletImpactSound(state, {
+            x: prev.x + dir.x * bestPieceT,
+            y: prev.y + dir.y * bestPieceT,
+            z: prev.z + dir.z * bestPieceT,
+          });
         }
         consumed = true;
         break;
@@ -7568,6 +7679,7 @@ export function startInteract(
   onComplete: () => void,
   targetId: number | null = null,
   range: number = INTERACT_RANGE,
+  opts?: { sticky?: boolean },
 ): boolean {
   void state; // 将来：宝箱の開封済み管理などで使うための予約引数。
   if (!f.alive || f.gliding || f.skydiving || !f.grounded) return false;
@@ -7586,6 +7698,9 @@ export function startInteract(
     targetId,
     targetPos: { ...targetPos },
     range,
+    // K-31：sticky は宝箱・弾薬箱・補給物資（chest／container）のときだけ
+    // 有効にする（蘇生・リブート・修理・乗車・降車は対象外）。
+    sticky: opts?.sticky === true && (kind === "chest" || kind === "container"),
   };
   // S-4：リブートの再開時は温存した進捗から続ける（中断→減衰後の残り）。
   // 進捗は割合（0..1）のため duration（br 15秒／ゼロビルド 10秒）には
@@ -7653,8 +7768,15 @@ function updateInteract(state: GameState, f: FighterState, dt: number): void {
   // B-2 修理：長押し入力は repairHeld（修理キー）を見る。Eキー
   // （interactHeld）では修理チャンネルは進まない・切れない。
   // 他の kind は従来通り interactHeld。
+  // K-31：sticky チャンネル（Tap to Search オンでタップ開始した
+  // 宝箱・弾薬箱・補給物資）は E の長押しを要求しない。移動・攻撃・
+  // ジャンプ・範囲外・滑空でのキャンセルは下の条件で従来通り。
   const heldOk =
-    it.kind === "repair" ? !!input.repairHeld : !!input.interactHeld;
+    it.sticky === true
+      ? true
+      : it.kind === "repair"
+        ? !!input.repairHeld
+        : !!input.interactHeld;
   if (
     !f.alive ||
     f.gliding ||
@@ -8505,7 +8627,10 @@ function stepChestInteract(state: GameState): void {
   const p = state.player;
   if (!p.alive || p.gliding || p.skydiving || !p.grounded) return;
   if (p.interact) return;
-  if (!p.input.interactHeld) return;
+  // K-31：Tap to Search オンなら Eキーのタップ（pickupWeapon パルス）でも
+  // 開封チャンネルを開始する。オフのときは従来通り E長押しだけ。
+  const tapStart = p.input.pickupWeapon === true && tapToSearchEnabled();
+  if (!p.input.interactHeld && !tapStart) return;
   // 運転中は降りるのが先（E長押しで降りる。stepVehicles が扱う）。
   if (p.vehicleId != null) return;
   // 最も近い開封対象（宝箱・コンテナ・着地済み補給物資・乗り物）を開ける。
@@ -8558,19 +8683,19 @@ function stepChestInteract(state: GameState): void {
     if (!c) return;
     startInteract(state, p, "chest", CHEST_OPEN_TIME, c.pos, () => {
       openChest(state, c, p);
-    }, c.id);
+    }, c.id, INTERACT_RANGE, { sticky: tapToSearchEnabled() });
   } else if (target.kind === "container") {
     const c = state.containers.find((x) => x.id === target.id);
     if (!c) return;
     startInteract(state, p, "container", CHEST_OPEN_TIME, c.pos, () => {
       openContainer(state, c, p);
-    }, c.id);
+    }, c.id, INTERACT_RANGE, { sticky: tapToSearchEnabled() });
   } else if (target.kind === "supply") {
     const d = state.supplyDrops.find((x) => x.id === target.id);
     if (!d) return;
     startInteract(state, p, "container", CHEST_OPEN_TIME, d.pos, () => {
       openSupplyDrop(state, d, p);
-    }, d.id);
+    }, d.id, INTERACT_RANGE, { sticky: tapToSearchEnabled() });
   } else {
     const v = state.vehicles.find((x) => x.id === target.id);
     if (!v) return;
@@ -10110,9 +10235,53 @@ function stepWeaponPickup(state: GameState): void {
   if (p.interact) return;
   const item = nearestWeaponLoot(state, p, PICKUP_RADIUS);
   if (!item) return;
-  // 手動拾得（1102 #4）：満杯時は装備中の武器と無条件に交換する。
-  // K-12・20巡：Hold to Swap Pickup オフのときは満杯時の交換をしない。
-  if (pickUp(state, p, item, true, holdToSwapPickupEnabled())) {
+  // 手動拾得（1102 #4）：空きスロットがあれば即拾う。
+  // K-32・2026-11-29 30巡：満杯のときはタップでは交換しない。
+  // Hold to Swap Pickup オンなら E長押し（PICKUP_SWAP_HOLD_SECONDS）で
+  // 交換するため保留し、stepPickupSwapHold が長押しを見て交換する。
+  // オフなら従来通り交換しない（地面の武器はそのまま残る）。
+  if (p.slots.some((slot) => slot === null)) {
+    if (pickUp(state, p, item, true, holdToSwapPickupEnabled())) {
+      emitSound(state, "pickup", { ...p.pos });
+      state.loot = state.loot.filter((l) => l.id !== item.id);
+    }
+    return;
+  }
+  if (holdToSwapPickupEnabled()) {
+    pendingSwapPickup.set(p, { itemId: item.id, heldSec: 0 });
+  }
+}
+
+/**
+ * K-32：長押し交換の保留（Hold to Swap Pickup）。
+ * Eキーのタップで満杯時に武器を拾おうとしたとき、即交換せずに保留する。
+ * E を PICKUP_SWAP_HOLD_SECONDS 以上押し続ければ交換し、途中で離せば
+ * 交換しない（タップ＝拾うだけ）。保留中の武器が消えた・範囲外に出た・
+ * インタラクトが始まった場合も破棄する。
+ */
+const pendingSwapPickup = new WeakMap<FighterState, { itemId: number; heldSec: number }>();
+
+/**
+ * K-32：長押し交換の保留の消化（stepWeaponPickup の直後に毎ティック呼ぶ）。
+ * E を PICKUP_SWAP_HOLD_SECONDS 以上押し続けたら保留中の武器と交換する。
+ * 途中で E を離した・対象が消えた・範囲外に出た・インタラクトが始まったら
+ * 保留を破棄する（タップでは交換しない）。
+ */
+function stepPickupSwapHold(state: GameState, dt: number): void {
+  const p = state.player;
+  const pending = pendingSwapPickup.get(p);
+  if (!pending) return;
+  if (!p.alive || p.downed || p.gliding || p.interact || !p.input.interactHeld) {
+    pendingSwapPickup.delete(p);
+    return;
+  }
+  pending.heldSec += dt;
+  if (pending.heldSec < PICKUP_SWAP_HOLD_SECONDS) return;
+  const item = state.loot.find((l) => l.id === pending.itemId);
+  pendingSwapPickup.delete(p);
+  if (!item || item.kind !== "weapon") return;
+  if (Math.hypot(item.pos.x - p.pos.x, item.pos.z - p.pos.z) > PICKUP_RADIUS) return;
+  if (pickUp(state, p, item, true, true)) {
     emitSound(state, "pickup", { ...p.pos });
     state.loot = state.loot.filter((l) => l.id !== item.id);
   }
@@ -11152,6 +11321,9 @@ export function updateGame(state: GameState, dt: number): void {
 
   // Eキーでの武器拾得（1502項目7。自動拾得オフのときの拾う手段）。
   stepWeaponPickup(state);
+
+  // K-32：長押し交換の保留の消化（満杯時の E長押しで武器を交換する）。
+  stepPickupSwapHold(state, step);
 
   // ルート拾得。
   stepPickups(state);

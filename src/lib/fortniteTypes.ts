@@ -249,6 +249,13 @@ export interface InteractState {
    * （B-2 修理・2026-11-27 エンジン側）。
    */
   range?: number;
+  /**
+   * タップ開始のチャンネルか（K-31・2026-11-29 30巡。Tap to Search/Interact
+   * オンで宝箱・弾薬箱・補給物資を開けたときだけ true）。true のとき
+   * updateInteract は Eキーの長押しを要求せず、完了まで進捗が進む。
+   * 移動・攻撃・ジャンプ・範囲外・滑空でのキャンセルは従来通り。
+   */
+  sticky?: boolean;
 }
 
 /**
@@ -1054,13 +1061,17 @@ export interface FighterState {
  *   （`Player 1 eliminated Player 2 in the storm`）。
  * - "storm-knock"：ストームによるノック
  *   （`Player 1 was knocked out by the storm`）。
+ * - "bus-thanks"：バスドライバーへの感謝（29巡 E-11）
+ *   （`[name] has thanked the bus driver.`。キラー・武器なし。
+ *   描画は kind で分岐し、killer の名前から文言を組み立てる）。
  */
 export type KillFeedKind =
   | "kill"
   | "storm"
   | "surge"
   | "storm-credit"
-  | "storm-knock";
+  | "storm-knock"
+  | "bus-thanks";
 
 export interface KillFeedEntry {
   killer: string;
@@ -1575,6 +1586,10 @@ export type SoundName =
   | "kill"
   | "build"
   | "build-break"
+  // 弾の着弾音（29巡 N-20・v10.00「Added new bullet impact sounds」）。
+  // 建築ピースへの非破壊命中・地面や地形への命中で鳴る短い音。
+  // 破壊時は build-break が鳴る（素材別の分離は今後の課題）。
+  | "bullet-impact"
   | "harvest"
   // 弱点ヒット専用音（24巡 N-11・v8.00「弱点ヒット音を改善」）。
   // 通常の harvest より高く明るい音で、弱点に当たった手応えを分からせる。
@@ -1594,6 +1609,9 @@ export type SoundName =
   | "quest-complete"
   | "level-up-fanfare"
   | "bus"
+  // バスドライバーへの感謝音（29巡 E-11）。Bキーで感謝したときに鳴る
+  // 短いチャイム。フィード表示（pushBusThanksFeed）と対で使う。
+  | "bus-thanks"
   | "click"
   | "reload"
   | "damage"
@@ -1604,6 +1622,10 @@ export type SoundName =
   | "footstep-dirt"
   | "jump"
   | "land"
+  // ハードル／マントル音（29巡 N-19・v34.00「The mantling sound effect
+  // volume has been adjusted」＝マントル音の存在が前提）。段差の乗り上がり・
+  // よじ登り成立時に鳴る短い音。音色・到達距離は未確認のため設計値。
+  | "mantle"
   | "glider-deploy"
   | "glider-wind"
   | "emote-dance"

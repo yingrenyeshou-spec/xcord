@@ -1618,7 +1618,7 @@ export function emoteMusicSeconds(key: EmoteMusicKey): number {
 
 /**
  * 新規パターン4曲の1フレーズを鳴らす（シンセ直書き）。
- * dest 省略時は音楽バス。ボット用に volume/pan 付きの dest を渡す
+ * dest 省略時は効果音バス。ボット用に volume/pan 付きの dest を渡す
  * こともある（playEmoteMusicPhrase が作る）。
  */
 function playEmoteMusicPattern(
@@ -1682,8 +1682,15 @@ function playEmoteMusicPattern(
 /**
  * 音楽キー1フレーズ分を鳴らす。既存の SoundName は playSound 経由、
  * 新規パターン4曲は playEmoteMusicPattern 経由。
- * opts 無しなら音楽バスへ（プレイヤー用）、volume/pan 付きなら
- * その場で作るゲイン＋パンナー経由で効果音バスへ（ボット用）。
+ * 29巡 N-16：公式 v1.10 パッチノート「All audio for the dance emote is
+ * now adjusted with the SFX slider instead of Music」通り、既定の送り先は
+ * 効果音バス（sfxBus）。従来は musicBus が既定で、自分の4曲だけ Music
+ * スライダー連動になる不整合があった。opts 付き（ボット用）は従来通り
+ * その場で作るゲイン＋パンナー経由で効果音バスへ。
+ * 注意：Music スライダー 0 のユーザーは、今まで聞こえていた自分の4曲が
+ * 聞こえなくなる（SFX スライダー 0 なら逆に聞こえなくなる。本家通り）。
+ * 音量は旧エモート（playSound 経由・SFX バス）と同じバス・同じ扱いのため
+ * 聞こえ方は揃う。
  */
 export function playEmoteMusicPhrase(
   key: EmoteMusicKey,
@@ -1696,7 +1703,7 @@ export function playEmoteMusicPhrase(
     key === "emote-laugh"
   ) {
     if (!ctx) return;
-    let dest: AudioNode | null = musicBus ?? sfxBus ?? null;
+    let dest: AudioNode | null = sfxBus ?? musicBus ?? null;
     if (opts !== undefined) {
       const vol =
         opts.volume === undefined ? 1 : Math.max(0, Math.min(1, opts.volume));
@@ -2594,6 +2601,15 @@ export function playSound(
         tone(140, 0.2, "triangle", 0.4, 0, 60);
         noise(0.12, 0.3, "bandpass", 500, 0.03, 1.2);
         break;
+      case "bullet-impact":
+        // 弾の着弾音（29巡 N-20・v10.00「Added new bullet impact sounds」）。
+        // 建築ピースへの非破壊命中・地面や地形への命中で鳴る短いチッという
+        // 衝撃音。破壊時の build-break（ガシャッという崩壊音）とは別物で、
+        // 壊れない命中でも弾が当たったことが分かるようにする。素材別
+        // （木・鉄・土）の分離は今後の課題のため、まず1音だけ。
+        noise(0.05, 0.4, "bandpass", 2500, 0, 1.5);
+        tone(1200, 0.04, "square", 0.15, 0, 900);
+        break;
       case "harvest":
         // 金属的なチーン（1200Hz の減衰）
         tone(1200, 0.3, "triangle", 0.35);
@@ -2689,6 +2705,13 @@ export function playSound(
         tone(110, 0.5, "sawtooth", 0.12, 0, 130);
         noise(0.5, 0.06, "lowpass", 300);
         break;
+      case "bus-thanks":
+        // バスドライバーへの感謝音（29巡 E-11）。感謝したときに鳴る短い
+        // 暖かいチャイム（C6→E6の2音）。宝箱（chest・3音アルペジオ）や
+        // 拾得音（pickup・440→660Hz）より高く短くして聞き分ける。
+        tone(1047, 0.12, "triangle", 0.3);
+        tone(1319, 0.22, "triangle", 0.3, 0.09);
+        break;
       case "click":
         // UI クリック（短い 1000Hz）
         clickAt(1000, 0.25);
@@ -2738,6 +2761,14 @@ export function playSound(
         // 着地音（ドスッという低域の衝撃音。落下が大きいほど音量が上がる）
         tone(70, 0.16, "sine", 0.5, 0, 40);
         noise(0.12, 0.32, "lowpass", 450);
+        break;
+      case "mantle":
+        // ハードル／マントル音（29巡 N-19・v34.00「The mantling sound effect
+        // volume has been adjusted」）。段差の乗り上がり・よじ登り成立時に
+        // 鳴る短い音。着地音（land・ドスッ）より軽く短い、布擦れ＋小さな
+        // 踏み込みの音にする。音色・到達距離は未確認のため設計値。
+        noise(0.08, 0.3, "bandpass", 900, 0, 1.5);
+        tone(180, 0.1, "sine", 0.25, 0, 140);
         break;
       case "glider-deploy":
         // グライダー展開のヒュッ（風の立ち上がり・0.5秒）

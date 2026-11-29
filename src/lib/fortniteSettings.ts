@@ -26,6 +26,14 @@ export type FortniteActionId =
   | "buildRoof"
   | "cycleMaterial"
   | "editBuild"
+  /**
+   * 建築ピースの回転（K-25・2026-11-29 30巡。本家の Rotate Building。
+   * 建築ピースの回転を独立キーに割り当てる。既定は未割り当て。
+   * エンジンは input.rotateBuild パルスで buildRotation を +1 する
+   * （A-13 と同じ処理）。Rキーは従来通りリロードキーと共用
+   * （建築モード中は回転・戦闘中はリロード）。Game 側の
+   * held("rotateBuild") 配線は 3人目への申し送り。 */
+  | "rotateBuild"
   | "harvest"
   | "reload"
   | "heal"
@@ -433,6 +441,17 @@ export interface FortniteSettings {
    */
   holdToSwapPickup: boolean;
   /**
+   * Tap to Search/Interact（K-31・2026-11-29 30巡。本家の
+   * 「Tap To Search/Interact」。Settings > Game > Extra Game Options）。
+   * 既定オン（ガイド類はオン推奨で一致。Wiki からは既定値は断定できない
+   * ため、ガイド推奨側に寄せる決定）。オンのとき宝箱・弾薬箱・補給物資の
+   * 開封チャンネルを Eキー1回タップで開始でき、完了まで E を押し続ける
+   * 必要がない（チャンネル自体は 1.0秒残る）。オフのとき従来通り
+   * E長押しが必要。蘇生・リブート・修理・乗車のチャンネルは対象外
+   * （あくまで宝箱・弾薬箱・補給物資の「探す」操作だけ）。
+   */
+  tapToSearch: boolean;
+  /**
    * Reset Building Choice（K-14・20巡。本家の「Reset Building Choice」）。
    * 既定オフ（＝現行挙動：前回のピースを維持）。オンのとき建築モードに
    * 入るたび selectedPiece が "wall" に戻る。オフのとき前回選んだピース
@@ -560,6 +579,44 @@ export interface FortniteSettings {
    */
   padDeadzoneRight: number;
   /**
+   * エイムアシストの強さ（K-35・2026-11-29 30巡。本家の
+   * Aim Assist Strength。0〜100%。既定 100＝現行の固定値そのまま）。
+   * 0 で無効化。Game 側のエイムアシスト（FortniteGame.tsx の
+   * パッド照準・発射中の寄せ）に aimAssistParamsFor() の倍率を掛ける。
+   * xcord の固定値（15°以内・60m以内・毎秒0.5radまで・誤差の30%ずつ）が
+   * 本家の 100% 相当かどうかは未確認のため設計値。
+   */
+  aimAssistStrength: number;
+  /**
+   * パッド視点のダンプニング時間（秒。K-36・2026-11-29 30巡。本家の
+   * Look Dampening Time。0〜1秒。既定 0＝遅延なし）。
+   * スティックを倒してから全速になるまでの立ち上がり時間。
+   * padLookDampenedRate() で使う。Game 側の視点適用への反映は
+   * 3人目への申し送り。
+   */
+  lookDampeningTime: number;
+  /**
+   * パッド視点の入力カーブ（K-36。本家の Look Input Curve）。
+   * linear＝スティック倒し量に比例。exponential＝倒し量の2乗
+   * （小さい倒しは遅く、大きく倒すと速い）。既定 linear
+   * （pcgamesn・dexerto が Linear を既定とする。prosettings の
+   * Okis は Exponential を使うため出典は割れている）。
+   */
+  lookInputCurve: "linear" | "exponential";
+  /**
+   * パッド視点のターニングブースト（%。K-36。本家の
+   * Turning Horizontal/Vertical Boost。0〜100%。既定 0）。
+   * スティックを最大まで倒したときの追加速度。倒し量に比例して掛かる。
+   */
+  turningHorizontalBoost: number;
+  turningVerticalBoost: number;
+  /**
+   * パッド視点の ADS ターニングブースト（%。K-36。本家の
+   * ADS Turning Boost。0〜100%。既定 0）。照準中だけ
+   * turningHorizontalBoost／turningVerticalBoost に上乗せする。
+   */
+  adsTurningBoost: number;
+  /**
    * タッチの仮想ジョイスティックのダッシュしきい値（A-16。0.5〜0.99。
    * 既定 0.92＝従来の固定値と同じ。倒し具合がこの値を超えたらダッシュ）。
    */
@@ -633,6 +690,12 @@ export const FORTNITE_ACTIONS: FortniteActionDef[] = [
     label: "建築エディット",
     category: "建築",
     note: "Gキー。1回目で狙った自分の壁をエディット状態に入り、2回目で穴の開閉を適用する（2026-11-25 第2弾の前提条件P1で追加）。エディット中は撃てない。左クリックでタイルを複数選択してから G2回目でまとめて確定できる（K-27・25巡）。",
+  },
+  {
+    id: "rotateBuild",
+    label: "建築ピース回転",
+    category: "建築",
+    note: "K-25・2026-11-29 30巡。本家の Rotate Building（建築ピースの回転を独立キーに割り当て）。既定は未割り当て。Rキーは従来通りリロードキーと共用（建築モード中は回転・戦闘中はリロードになる。Game 側は is(\"reload\") の分岐のまま）。設定で割り当てたキーを使うには Game 側の held(\"rotateBuild\") 配線が必要（3人目への申し送り）。エンジンは input.rotateBuild パルスで buildRotation を +1 する（A-13 と同じ処理）。",
   },
   {
     id: "repair",
@@ -754,6 +817,15 @@ export const DEFAULT_FORTNITE_SETTINGS: FortniteSettings = {
   padLookSens: 1,
   padDeadzoneLeft: 0.06,
   padDeadzoneRight: 0.1,
+  // K-35（2026-11-29 30巡）：エイムアシストの強さ。既定 100＝現行値。
+  aimAssistStrength: 100,
+  // K-36（2026-11-29 30巡）：パッドの高度な感度。既定は現行挙動と同じ
+  // （ダンプニング 0・カーブ Linear・ブースト 0%）。
+  lookDampeningTime: 0,
+  lookInputCurve: "linear",
+  turningHorizontalBoost: 0,
+  turningVerticalBoost: 0,
+  adsTurningBoost: 0,
   touchDashThreshold: 0.92,
   seeConfrontationalEmotes: "friends",
   soundQuality: "high",
@@ -775,6 +847,10 @@ export const DEFAULT_FORTNITE_SETTINGS: FortniteSettings = {
     buildRoof: keyBinding("KeyV"),
     cycleMaterial: keyBinding("KeyN"),
     editBuild: keyBinding("KeyG"),
+    // K-15    editBuild: keyBinding("KeyG"),
+    // K-25（2026-11-29 30巡）：建築ピース回転。既定は未割り当て
+    // （Rキーは従来通りリロードと共用。K-15 の repair と同じ流儀）。
+    rotateBuild: keyBinding(""),
     // K-15（2026-11-28 25巡）：修理／アップグレード。既定は未割り当て。
     // 本家は F だが xcord は F を harvest に使っているため、役割整理が
     // 親判断待ちの間は F を奪わない（設定で割り当て可）。
@@ -812,6 +888,9 @@ export const DEFAULT_FORTNITE_SETTINGS: FortniteSettings = {
   simpleEdit: false,
   // K-12：Hold to Swap Pickup は既定オン（現行のタップ即交換を維持）。
   holdToSwapPickup: true,
+  // K-31（2026-11-29 30巡）：Tap to Search/Interact。既定オン
+  // （ガイド類はオン推奨で一致。Wiki からは既定値は断定できない）。
+  tapToSearch: true,
   // K-14：Reset Building Choice は既定オフ（現行挙動：前回のピース維持）。
   resetBuildingChoice: false,
   // K-11：Simple Build は既定オフ。K-13：Disable Pre-Edit は既定オフ。
@@ -930,6 +1009,15 @@ export const PAD_LOOK_SENS_MAX = 3;
 /** ゲームパッドのデッドゾーンの範囲（A-16。0〜0.3。左・右スティック共通の範囲）。 */
 export const PAD_DEADZONE_MIN = 0;
 export const PAD_DEADZONE_MAX = 0.3;
+/** エイムアシストの強さの範囲（K-35。0〜100%。既定 100）。 */
+export const AIM_ASSIST_STRENGTH_MIN = 0;
+export const AIM_ASSIST_STRENGTH_MAX = 100;
+/** パッド視点のダンプニング時間の範囲（K-36。0〜1秒。既定 0）。 */
+export const LOOK_DAMPENING_TIME_MIN = 0;
+export const LOOK_DAMPENING_TIME_MAX = 1;
+/** パッド視点のターニングブーストの範囲（K-36。0〜100%。既定 0）。 */
+export const TURNING_BOOST_MIN = 0;
+export const TURNING_BOOST_MAX = 100;
 /** タッチの仮想ジョイスティックのダッシュしきい値の範囲（A-16。0.5〜0.99）。 */
 export const TOUCH_DASH_THRESHOLD_MIN = 0.5;
 export const TOUCH_DASH_THRESHOLD_MAX = 0.99;
@@ -1016,11 +1104,129 @@ export function mouseLookDelta(
  * プローブからも直接呼べる。呼出側はスティック入力（-1..1）を掛ける。
  */
 export function padLookSpeedRadPerSec(
-  s: Pick<FortniteSettings, "padLookSens" | "adsSensMult" | "scopeSensMult">,
+  s: Pick<
+    FortniteSettings,
+    "padLookSens" | "adsSensMult" | "scopeSensMult" | "buildSensMult" | "editSensMult"
+  >,
   aiming: boolean,
   scoped: boolean,
+  mode?: { buildMode?: boolean; editing?: boolean },
 ): number {
-  return PAD_LOOK_BASE_RAD_PER_SEC * s.padLookSens * aimingSensMult(s, aiming, scoped);
+  // K-36：建築・エディット中は buildSensMult／editSensMult も掛ける
+  // （従来はマウスにしか掛からず、パッドの建築中視点は戦闘中と同じ遅さ
+  // だった。未指定・旧呼出では倍率 1 のため従来通り）。
+  const modeMult =
+    mode?.editing === true
+      ? (s.editSensMult ?? 1)
+      : mode?.buildMode === true
+        ? (s.buildSensMult ?? 1)
+        : 1;
+  return PAD_LOOK_BASE_RAD_PER_SEC * s.padLookSens * aimingSensMult(s, aiming, scoped) * modeMult;
+}
+
+/**
+ * エイムアシストの実効パラメータ（K-35・2026-11-29 30巡）。
+ * Game 側のエイムアシスト（FortniteGame.tsx。パッドの照準・発射中に
+ * クロスヘアから 15°以内・60m以内の最も近い敵へ寄せる処理）が使う。
+ * 固定値（最大角 0.26rad＝15°・最大距離 60m・最大ステップ 0.5rad/秒・
+ * 誤差の 30% ずつ）に aimAssistStrength（0〜100%）の倍率を掛ける。
+ * 100% で現行値そのまま、0% で無効化。未設定（旧セーブ等）は 100 とみなす。
+ * xcord の固定値が本家の 100% 相当かどうかは未確認のため設計値。
+ */
+export const AIM_ASSIST_MAX_ANGLE_RAD = 0.26;
+export const AIM_ASSIST_MAX_DIST_M = 60;
+export const AIM_ASSIST_MAX_STEP_RAD_PER_SEC = 0.5;
+export const AIM_ASSIST_PULL_FRACTION = 0.3;
+export function aimAssistParamsFor(s: Pick<FortniteSettings, "aimAssistStrength">): {
+  strength01: number;
+  enabled: boolean;
+  maxAngleRad: number;
+  maxDistM: number;
+  maxStepRadPerSec: number;
+  pullFraction: number;
+} {
+  const strength01 =
+    clamp(typeof s.aimAssistStrength === "number" ? s.aimAssistStrength : 100, 0, 100) / 100;
+  return {
+    strength01,
+    enabled: strength01 > 0,
+    maxAngleRad: AIM_ASSIST_MAX_ANGLE_RAD,
+    maxDistM: AIM_ASSIST_MAX_DIST_M,
+    maxStepRadPerSec: AIM_ASSIST_MAX_STEP_RAD_PER_SEC * strength01,
+    pullFraction: AIM_ASSIST_PULL_FRACTION * strength01,
+  };
+}
+
+/**
+ * パッド視点の入力カーブ写像（K-36・2026-11-29 30巡。本家の
+ * Look Input Curve）。x はスティック倒し量（-1..1）。
+ * linear＝そのまま。exponential＝符号付き2乗（小さい倒しは遅く、
+ * 大きく倒すと速い。2乗は設計値。実機の指数カーブの次数は未確認）。
+ */
+export function applyPadLookCurve(x: number, curve: "linear" | "exponential"): number {
+  if (curve === "exponential") return Math.sign(x) * x * x;
+  return x;
+}
+
+/**
+ * パッド視点のダンプニング（K-36。本家の Look Dampening Time）。
+ * 目標角速度 target へ現在角速度 current から近づける 1ティック分の
+ * 指数立ち上がり。dampeningTime=0 なら即 target（従来通り）。
+ * dt はティック時間（秒）。
+ */
+export function padLookDampenedRate(
+  current: number,
+  target: number,
+  dampeningTime: number,
+  dt: number,
+): number {
+  if (!(dampeningTime > 0) || !(dt > 0)) return target;
+  return current + (target - current) * (1 - Math.exp(-dt / dampeningTime));
+}
+
+/**
+ * パッド視点の詳細角速度（K-36・2026-11-29 30巡。Game 側の
+ * パッド視点適用が使う。padLookSpeedRadPerSec の拡張版で、横・縦を分ける）。
+ * 基準 2.2rad/秒 × padLookSens × ADS/スコープ倍率 × 建築・エディット倍率
+ * に、ターニングブーストを掛ける。ブーストはスティック倒し量に比例
+ * （stickMag 0＝なし、1＝最大まで倒したとき全量）。照準中は
+ * adsTurningBoost を横・縦両方に上乗せする。ブースト量の
+ * 「倒し量に比例」という掛け方は設計値（本家の式は非公開）。
+ * ダンプニングと入力カーブはここでは扱わない（カーブはスティック入力に
+ * applyPadLookCurve()、ダンプニングは padLookDampenedRate() を使うこと）。
+ */
+export function padLookSpeedDetailed(
+  s: Pick<
+    FortniteSettings,
+    | "padLookSens"
+    | "adsSensMult"
+    | "scopeSensMult"
+    | "buildSensMult"
+    | "editSensMult"
+    | "turningHorizontalBoost"
+    | "turningVerticalBoost"
+    | "adsTurningBoost"
+  >,
+  opts: {
+    aiming: boolean;
+    scoped: boolean;
+    buildMode?: boolean;
+    editing?: boolean;
+    stickMagX?: number;
+    stickMagY?: number;
+  },
+): { yawRadPerSec: number; pitchRadPerSec: number } {
+  const base = padLookSpeedRadPerSec(s, opts.aiming, opts.scoped, {
+    buildMode: opts.buildMode,
+    editing: opts.editing,
+  });
+  const adsBoost = opts.aiming ? (s.adsTurningBoost ?? 0) : 0;
+  const magX = Math.max(0, Math.min(1, opts.stickMagX ?? 1));
+  const magY = Math.max(0, Math.min(1, opts.stickMagY ?? 1));
+  return {
+    yawRadPerSec: base * (1 + (((s.turningHorizontalBoost ?? 0) + adsBoost) / 100) * magX),
+    pitchRadPerSec: base * (1 + (((s.turningVerticalBoost ?? 0) + adsBoost) / 100) * magY),
+  };
 }
 
 /**
@@ -1375,6 +1581,8 @@ export function loadFortniteSettings(): FortniteSettings {
       simpleEdit: p.simpleEdit === true,
       // K-12：旧セーブには無いため未定義なら既定オン（現行挙動を維持）。
       holdToSwapPickup: p.holdToSwapPickup !== false,
+      // K-31：旧セーブには無いため未定義なら既定オン（ガイド推奨側）。
+      tapToSearch: p.tapToSearch !== false,
       // K-14：旧セーブには無いため未定義なら既定オフ。
       resetBuildingChoice: p.resetBuildingChoice === true,
       // K-11：旧セーブには無いため未定義なら既定オフ。
@@ -1487,6 +1695,32 @@ export function loadFortniteSettings(): FortniteSettings {
             : 0.1,
         PAD_DEADZONE_MIN,
         PAD_DEADZONE_MAX,
+      ),
+      aimAssistStrength: clamp(
+        typeof p.aimAssistStrength === "number" ? p.aimAssistStrength : 100,
+        AIM_ASSIST_STRENGTH_MIN,
+        AIM_ASSIST_STRENGTH_MAX,
+      ),
+      lookDampeningTime: clamp(
+        typeof p.lookDampeningTime === "number" ? p.lookDampeningTime : 0,
+        LOOK_DAMPENING_TIME_MIN,
+        LOOK_DAMPENING_TIME_MAX,
+      ),
+      lookInputCurve: p.lookInputCurve === "exponential" ? "exponential" : "linear",
+      turningHorizontalBoost: clamp(
+        typeof p.turningHorizontalBoost === "number" ? p.turningHorizontalBoost : 0,
+        TURNING_BOOST_MIN,
+        TURNING_BOOST_MAX,
+      ),
+      turningVerticalBoost: clamp(
+        typeof p.turningVerticalBoost === "number" ? p.turningVerticalBoost : 0,
+        TURNING_BOOST_MIN,
+        TURNING_BOOST_MAX,
+      ),
+      adsTurningBoost: clamp(
+        typeof p.adsTurningBoost === "number" ? p.adsTurningBoost : 0,
+        TURNING_BOOST_MIN,
+        TURNING_BOOST_MAX,
       ),
       touchDashThreshold: clamp(
         typeof p.touchDashThreshold === "number" ? p.touchDashThreshold : 0.92,

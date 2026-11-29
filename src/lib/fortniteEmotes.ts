@@ -386,7 +386,14 @@ interface EmotesSave {
   favorites?: string[];
 }
 
-/** お気に入りの最大数（第2ホイールの枠数と同じ8枠）。 */
+/**
+ * お気に入りの旧上限（第2ホイールの枠数と同じ8枠）。
+ * 29巡 E-9（2026-02のホイール更新で本家はお気に入り無制限）で上限を撤廃
+ * したため、lib 側ではもう使わない。FortniteLocker.tsx がまだ参照する
+ * ため export は残す（画面側の上限撤廃は3人目への申し送り）。
+ * @deprecated お気に入りは無制限。第2ホイールは getFavoriteWheelPage で
+ * ページ分けする。表示の上限として使わないこと。
+ */
 export const EMOTE_FAVORITE_MAX = 8;
 
 /** ホイール枠の既定値（所持しているものだけ残す）。 */
@@ -431,13 +438,14 @@ function loadSave(): EmotesSave {
       typeof parsed.recentEmote === "string" && owned.includes(parsed.recentEmote)
         ? parsed.recentEmote
         : "dance";
-    // お気に入り：所持しているものだけ残し、最大8件まで。
+    // お気に入り：所持しているものだけ残す。29巡 E-9 で上限を撤廃したため
+    // 切り捨てはしない（旧セーブの8件超もそのまま読む）。
     const favorites = Array.isArray(parsed.favorites)
       ? parsed.favorites.filter(
           (id): id is string => typeof id === "string" && owned.includes(id),
         )
       : [];
-    return { owned, equipped, wheel, recentEmote, favorites: favorites.slice(0, EMOTE_FAVORITE_MAX) };
+    return { owned, equipped, wheel, recentEmote, favorites };
   } catch {
     return fallback;
   }
@@ -735,7 +743,7 @@ export function getEmoteWheel(
   return [...getEmoteWheelSlots(), builtIn, mimic];
 }
 
-/** お気に入りエモートの id 一覧（第2ホイール用。登録順・最大8件）。 */
+/** お気に入りエモートの id 一覧（第2ホイール用。登録順・上限なし。29巡 E-9）。 */
 export function getFavoriteEmoteIds(): string[] {
   return [...(loadSave().favorites ?? [])];
 }
@@ -748,7 +756,8 @@ export function isEmoteFavorite(id: string): boolean {
 /**
  * お気に入りの登録／解除を切り替える。登録後の状態（true = お気に入り）を返す。
  * 未所持・存在しない id は false（何もしない）。
- * 上限8件に達しているときの新規登録は false（解除はいつでもできる）。
+ * 29巡 E-9：お気に入りは無制限（2026-02の本家ホイール更新通り）のため、
+ * 上限による拒否はしない（解除はいつでもできる）。
  */
 export function toggleFavoriteEmote(id: string): boolean {
   if (!getEmoteById(id) || !isEmoteOwned(id)) return false;
@@ -761,7 +770,6 @@ export function toggleFavoriteEmote(id: string): boolean {
     saveSave(save);
     return false;
   }
-  if (favorites.length >= EMOTE_FAVORITE_MAX) return false;
   favorites.push(id);
   save.favorites = favorites;
   saveSave(save);
@@ -770,10 +778,30 @@ export function toggleFavoriteEmote(id: string): boolean {
 
 /** 第2ホイール（お気に入り・8枠）。空き枠は null（未登録）になる。 */
 export function getFavoriteWheel(): (string | null)[] {
+  return getFavoriteWheelPage(0);
+}
+
+/**
+ * 第2ホイールの指定ページ（29巡 E-9。お気に入り無制限に伴う複数ページ化）。
+ * 1ページ8枠。page 0 は従来の getFavoriteWheel() と同じ（先頭8件）。
+ * 範囲外のページは空き枠だけ（全 null）を返す。描画側は
+ * getFavoriteWheelPageCount() でページ数を取って切り替えること。
+ */
+export function getFavoriteWheelPage(page: number): (string | null)[] {
   const favorites = getFavoriteEmoteIds();
-  const out: (string | null)[] = [...favorites];
+  const start = Math.max(0, Math.floor(page)) * EMOTE_WHEEL_SIZE;
+  const slice = favorites.slice(start, start + EMOTE_WHEEL_SIZE);
+  const out: (string | null)[] = [...slice];
   while (out.length < EMOTE_WHEEL_SIZE) out.push(null);
-  return out.slice(0, EMOTE_WHEEL_SIZE);
+  return out;
+}
+
+/**
+ * 第2ホイールのページ数（29巡 E-9）。お気に入り0件でも1ページ。
+ * 8件まで1ページ、9〜16件で2ページ、17〜24件で3ページ、…。
+ */
+export function getFavoriteWheelPageCount(): number {
+  return Math.max(1, Math.ceil(getFavoriteEmoteIds().length / EMOTE_WHEEL_SIZE));
 }
 
 // ---- アーカイブ（2026-11-27 0902 #3） ----

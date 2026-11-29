@@ -21,6 +21,11 @@
  * - A-11（2026-11-27 1502）：バス搭乗中にエモートボタンでバスドライバーに
  *   感謝できる（クエスト文「Press the emote button during your ride on the
  *   Battle Bus」）。
+ * - E-10（2026-11-29 29巡）：Wiki「Movement」状態表で Flying 行の Emote 欄は
+ *   ✓。クリエの飛行中はエモート可。A-1 の落下ガードとは別（飛行は
+ *   grounded=false だが落下ではないため、flying フラグで例外にする）。
+ *   配線は FortniteGame.tsx 側：canStartEmote / shouldCancelEmote に
+ *   `flying: isFlying(state.player)` を渡すこと。
  */
 
 import { EMOTE_ONE_SHOT_SECONDS } from "./fortniteEmotes";
@@ -42,6 +47,9 @@ export function isEmoteBlockedPosture(p: EmotePosture): boolean {
  * A-1：落下中（grounded === false）は不可。A-2：運転中（vehicleId 設定時）は
  * 不可。grounded / vehicleId が未指定（旧呼び出し）のときは従来通り許可する
  * （FighterState をそのまま渡す呼び出し元では両方とも入っている）。
+ * E-10：クリエの飛行中（flying === true）は grounded === false でも開始可。
+ * flying 未指定のときは従来通り落下ガードが働く（呼び出し元の未配線でも
+ * 挙動は変わらない）。
  */
 export function canStartEmote(
   p: {
@@ -51,10 +59,12 @@ export function canStartEmote(
     grounded?: boolean;
     /** 運転中の乗り物の id（fortniteTypes.ts の FighterState.vehicleId）。未指定なら見ない。 */
     vehicleId?: number | null;
+    /** クリエの飛行中か（E-10。fortniteEngine.ts の isFlying(f) で取る）。未指定なら落下扱い。 */
+    flying?: boolean;
   } & EmotePosture,
 ): boolean {
   if (!p.alive || p.gliding) return false;
-  if (p.grounded === false) return false;
+  if (p.grounded === false && p.flying !== true) return false;
   if (p.vehicleId != null) return false;
   return !isEmoteBlockedPosture(p);
 }
@@ -67,6 +77,8 @@ export interface EmoteCancelInput extends EmotePosture {
   grounded?: boolean;
   /** 運転中の乗り物の id（A-2）。未指定なら見ない。 */
   vehicleId?: number | null;
+  /** クリエの飛行中か（E-10。true なら落下ガードの対象外）。未指定なら落下扱い。 */
+  flying?: boolean;
   /** ジャンプ・発射など、即キャンセルのアクション入力があるか。 */
   wantsCancelAction: boolean;
   /** 建築の入力があるか（1102 #5。建築もエモートを中断する）。 */
@@ -98,10 +110,11 @@ export interface EmoteCancelInput extends EmotePosture {
  * 1102 #5：建築・回復の入力でもキャンセルする（本家仕様：行動がエモートを止める）。
  * A-1：落下した瞬間にキャンセルする。A-2：運転席に着いたらキャンセルする。
  * A-7：手動リロードでもキャンセルする（自動リロードは対象外）。
+ * E-10：クリエの飛行中（flying === true）は落下ガードの対象外（踊り続ける）。
  */
 export function shouldCancelEmote(i: EmoteCancelInput): boolean {
   if (!i.alive || i.gliding || i.wantsCancelAction) return true;
-  if (i.grounded === false) return true;
+  if (i.grounded === false && i.flying !== true) return true;
   if (i.vehicleId != null) return true;
   if (i.wantsBuild === true || i.wantsHeal === true) return true;
   if (i.wantsReload === true) return true;
