@@ -32,6 +32,39 @@ export const DUEL_SIPHON_SHIELD = 50;
 /** 勝利報酬（0902 #8：XP 2,000。設計値。ゲーム内獲得通貨のみ）。 */
 export const DUEL_WIN_XP = 2000;
 export const DUEL_WIN_VCOINS = 10;
+/**
+ * 1v1の時間制XP（BP-22・2026-11-29 31巡）：クリエイティブと同じ流儀。
+ * 60秒ごとに 300 XP、セッション上限 4,000 XP。敗北時もプレイ時間分が
+ * 入る（本家：Epic ヘルプセンターによれば、どのモードで遊んでもプレイ
+ * 時間でXPが入る）。勝利時の固定額（DUEL_WIN_XP）とは別枠で加算する。
+ * 適用は画面側のため、ここでは計算ヘルパーだけ作る（申し送り）。
+ */
+export const DUEL_TIME_XP_PER_MINUTE = 300;
+/** 1v1の時間制XPのセッション合計上限（クリエイティブと同じ 4,000）。 */
+export const DUEL_TIME_XP_SESSION_CAP = 4000;
+
+/**
+ * 1v1の累計時間制XPを計算する（純粋関数。calcCreativeXp と同じ流儀で、
+ * 建築分はないため時間分だけ）。
+ * playSeconds：セッションの累計プレイ時間（秒）。alreadyAwarded：
+ * このセッションで付与済みの時間制XP。時間 XP（60秒ごとに 300）を
+ * セッション上限 4,000 で頭打ちし、付与済み分を引いた「今回付与すべき分」
+ * を返す。0 以下なら 0。
+ */
+export function calcDuelTimeXp(args: {
+  playSeconds: number;
+  alreadyAwarded: number;
+}): { xp: number; timeXp: number } {
+  // 1e-6 の余裕：dt=1/60 の累積は浮動小数点誤差で 60.0 を僅かに下回る
+  // ことがあるため（calcCreativeXp と同じ理由）。
+  const seconds = Math.max(0, Math.floor(args.playSeconds + 1e-6));
+  const already = Math.max(0, Math.floor(args.alreadyAwarded));
+  const timeXp = Math.min(
+    DUEL_TIME_XP_SESSION_CAP,
+    Math.floor(seconds / 60) * DUEL_TIME_XP_PER_MINUTE,
+  );
+  return { xp: Math.max(0, timeXp - already), timeXp };
+}
 /** ライバル（ボット）の表示名。 */
 export const DUEL_RIVAL_NAME = "ライバル";
 /** スポーン位置：中心から ±15m（アリーナ半辺 20m の内側）。 */

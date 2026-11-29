@@ -253,17 +253,48 @@ function buySkinFromList(
   return { ok: true, purchaseId };
 }
 
+// ---- ワンピースコラボ欄（BP-21・2026-11-29 31巡） ----
+// 本家はワンピース全品が 2026-11-13〜12-05 までショップに常時並ぶ
+// （バギー 1,600 V-Bucks も常時販売）。xcord は注目枠の48時間抽選で
+// コラボ品を3点までしか出さず、バギーは当たった2日間しか買えなかった。
+// コラボ販売期間中は7人全員をこの欄に常時並べる。注目枠（getDailyShop）
+// のワンピース3点はそのまま残す（19巡プローブの期待値を維持する）。
+// 画面側はこの欄を独立セクションとして表示すること（申し送り）。
+// バギーバンドル（本家は11/13に単品セットあり）までは含めない。
+
+/**
+ * 今日（date 指定時はその日）のワンピースコラボ欄の品揃え。
+ * 販売期間中はワンピース7人全員、期間外は空。パス専用・販売終了品は
+ * 含まない（isSkinPurchasable で判定する）。
+ */
+export function getOnePieceShop(date: Date = new Date()): ShopItem[] {
+  if (!isOnePieceSaleActive(date)) return [];
+  return ONE_PIECE_SKIN_IDS.map((id) => getSkinById(id))
+    .filter(
+      (s): s is NonNullable<typeof s> =>
+        !!s && isSkinPurchasable(s.id, date),
+    )
+    .map((s) => ({ skinId: s.id, price: s.price }));
+}
+
 /**
  * ショップでスキンを買う。成功時は Vコインを引いてスキンを解放し、
  * 購入履歴に記録する（0902 #4）。
  * 品揃えに無い・既に所持・残高不足の場合は ok:false と日本語の reason。
  * nowMs はテスト用の購入時刻（省略時は Date.now()）。
+ * BP-21：注目枠に加えてワンピースコラボ欄の品も買える。date は
+ * テスト用の営業日（省略時は今日）。
  */
 export function buyShopItem(
   skinId: string,
   nowMs: number = Date.now(),
+  date: Date = new Date(),
 ): { ok: boolean; reason?: string; purchaseId?: string } {
-  return buySkinFromList(getDailyShop(), skinId, nowMs);
+  return buySkinFromList(
+    [...getDailyShop(date), ...getOnePieceShop(date)],
+    skinId,
+    nowMs,
+  );
 }
 
 /**

@@ -8,6 +8,10 @@ import type { Rarity } from "./fortniteTypes";
 export interface FortniteSkin {
   id: string;
   name: string;
+  /** 説明文（ロッカー表示用。エモート類と同じ流儀）。 */
+  description?: string;
+  /** セット名（本家の "Part of the ○○ set"。未設定＝無所属）。 */
+  set?: string;
   rarity: Rarity;
   shirtColor: string;
   pantsColor: string;
@@ -70,6 +74,8 @@ export const SKINS: FortniteSkin[] = [
   {
     id: "default",
     name: "ブルー・ルーキー",
+    description: "島に降り立ったばかりのルーキー。青いユニフォームが目印。",
+    set: "ルーキー",
     rarity: "common",
     shirtColor: "#2f6fd0",
     pantsColor: "#1e3a5f",
@@ -80,6 +86,8 @@ export const SKINS: FortniteSkin[] = [
   {
     id: "ranger",
     name: "フォレストレンジャー",
+    description: "森に溶け込むレンジャー。静かに敵を狙う。",
+    set: "レンジャー",
     rarity: "uncommon",
     shirtColor: "#2e7d32",
     pantsColor: "#1b3a24",
@@ -90,6 +98,8 @@ export const SKINS: FortniteSkin[] = [
   {
     id: "striker",
     name: "クリムゾンストライカー",
+    description: "赤いユニフォームのストライカー。正面突破が得意。",
+    set: "ストライカー",
     rarity: "rare",
     shirtColor: "#c62828",
     pantsColor: "#4a1020",
@@ -100,6 +110,8 @@ export const SKINS: FortniteSkin[] = [
   {
     id: "pop",
     name: "ポップキャンディ",
+    description: "甘くてポップなキャンディカラーのアウトフィット。",
+    set: "ポップ",
     rarity: "rare",
     shirtColor: "#ec407a",
     pantsColor: "#4a1942",
@@ -110,6 +122,8 @@ export const SKINS: FortniteSkin[] = [
   {
     id: "snow",
     name: "ホワイトスノー",
+    description: "雪原に映える白いアウトフィット。",
+    set: "スノー",
     rarity: "epic",
     shirtColor: "#eceff1",
     pantsColor: "#90a4ae",
@@ -120,6 +134,8 @@ export const SKINS: FortniteSkin[] = [
   {
     id: "shadow",
     name: "ミッドナイトシャドウ",
+    description: "夜の闇に紛れる紫のシャドウ。ビルトインエモート付き。",
+    set: "シャドウ",
     rarity: "epic",
     shirtColor: "#6a1b9a",
     pantsColor: "#2a0a3d",
@@ -131,6 +147,8 @@ export const SKINS: FortniteSkin[] = [
   {
     id: "midnight",
     name: "ブラックミッドナイト",
+    description: "真夜中の闇をまとった黒のアウトフィット。",
+    set: "ミッドナイト",
     rarity: "epic",
     shirtColor: "#212121",
     pantsColor: "#111111",
@@ -141,6 +159,8 @@ export const SKINS: FortniteSkin[] = [
   {
     id: "legend",
     name: "ゴールデンレジェンド",
+    description: "金色に輝く伝説のアウトフィット。ビルトインエモート付き。",
+    set: "レジェンド",
     rarity: "legendary",
     shirtColor: "#f9a825",
     pantsColor: "#5d4037",
@@ -153,6 +173,8 @@ export const SKINS: FortniteSkin[] = [
   {
     id: "surfer",
     name: "サーフライダー",
+    description: "波乗り気分のサーファー。",
+    set: "サーフ",
     rarity: "uncommon",
     shirtColor: "#00acc1",
     pantsColor: "#006064",
@@ -163,6 +185,8 @@ export const SKINS: FortniteSkin[] = [
   {
     id: "sunset",
     name: "メロウサンセット",
+    description: "夕焼け色のメロウなアウトフィット。",
+    set: "サンセット",
     rarity: "uncommon",
     shirtColor: "#ff8a65",
     pantsColor: "#4e342e",
@@ -173,6 +197,8 @@ export const SKINS: FortniteSkin[] = [
   {
     id: "pixel",
     name: "ピクセルヒーロー",
+    description: "ドット絵のヒーロー。レトロゲームの主人公気分。",
+    set: "ピクセル",
     rarity: "rare",
     shirtColor: "#5c6bc0",
     pantsColor: "#1a237e",
@@ -183,6 +209,8 @@ export const SKINS: FortniteSkin[] = [
   {
     id: "ember",
     name: "エンバーブレイズ",
+    description: "燃え上がる炎のような赤いアウトフィット。",
+    set: "エンバー",
     rarity: "rare",
     shirtColor: "#e64a19",
     pantsColor: "#3e2723",
@@ -193,6 +221,8 @@ export const SKINS: FortniteSkin[] = [
   {
     id: "volt",
     name: "ボルトスパーク",
+    description: "黄色く光る電撃のスパーク。",
+    set: "ボルト",
     rarity: "rare",
     shirtColor: "#fdd835",
     pantsColor: "#424242",
@@ -203,6 +233,8 @@ export const SKINS: FortniteSkin[] = [
   {
     id: "ninja",
     name: "シャドウニンジャ",
+    description: "影に潜むニンジャ。赤い差し色が目印。",
+    set: "ニンジャ",
     rarity: "epic",
     shirtColor: "#37474f",
     pantsColor: "#102027",
@@ -213,6 +245,8 @@ export const SKINS: FortniteSkin[] = [
   {
     id: "aurora",
     name: "オーロラウィスプ",
+    description: "夜空のオーロラをまとった不思議なアウトフィット。",
+    set: "オーロラ",
     rarity: "epic",
     shirtColor: "#7e57c2",
     pantsColor: "#311b92",
@@ -223,6 +257,8 @@ export const SKINS: FortniteSkin[] = [
   {
     id: "galaxy",
     name: "ギャラクシーナイト",
+    description: "銀河をまとった夜の騎士。ビルトインエモート付き。",
+    set: "ギャラクシー",
     rarity: "legendary",
     shirtColor: "#4527a0",
     pantsColor: "#12005e",
@@ -236,6 +272,8 @@ export const SKINS: FortniteSkin[] = [
   {
     id: "coral-pop",
     name: "コーラルポップ",
+    description: "サンゴ色のポップなアウトフィット。",
+    set: "ポップ",
     rarity: "rare",
     shirtColor: "#ff7043",
     pantsColor: "#4e342e",
@@ -246,6 +284,8 @@ export const SKINS: FortniteSkin[] = [
   {
     id: "frost-ranger",
     name: "フロストレンジャー",
+    description: "氷の森のレンジャー。",
+    set: "レンジャー",
     rarity: "uncommon",
     shirtColor: "#b3e5fc",
     pantsColor: "#37474f",
@@ -256,6 +296,8 @@ export const SKINS: FortniteSkin[] = [
   {
     id: "golden-volt",
     name: "ゴールデンボルト",
+    description: "金色の電撃をまとったボルト。",
+    set: "ボルト",
     rarity: "rare",
     shirtColor: "#ffd54f",
     pantsColor: "#5d4037",
@@ -266,6 +308,8 @@ export const SKINS: FortniteSkin[] = [
   {
     id: "shadow-pixel",
     name: "シャドウピクセル",
+    description: "影色のドットヒーロー。",
+    set: "ピクセル",
     rarity: "rare",
     shirtColor: "#37474f",
     pantsColor: "#102027",
@@ -276,6 +320,8 @@ export const SKINS: FortniteSkin[] = [
   {
     id: "mint-surfer",
     name: "ミントサーファー",
+    description: "ミント色の爽やかなサーファー。",
+    set: "サーフ",
     rarity: "uncommon",
     shirtColor: "#80cbc4",
     pantsColor: "#00695c",
@@ -286,6 +332,8 @@ export const SKINS: FortniteSkin[] = [
   {
     id: "crimson-aurora",
     name: "クリムゾンオーロラ",
+    description: "深紅のオーロラをまとったアウトフィット。",
+    set: "オーロラ",
     rarity: "epic",
     shirtColor: "#c62828",
     pantsColor: "#311b92",
@@ -296,6 +344,8 @@ export const SKINS: FortniteSkin[] = [
   {
     id: "midnight-galaxy",
     name: "ミッドナイトギャラクシー",
+    description: "真夜中の銀河をまとったアウトフィット。",
+    set: "ギャラクシー",
     rarity: "legendary",
     shirtColor: "#12005e",
     pantsColor: "#212121",
@@ -306,6 +356,8 @@ export const SKINS: FortniteSkin[] = [
   {
     id: "sunset-ember",
     name: "サンセットエンバー",
+    description: "夕焼けと炎の赤いアウトフィット。",
+    set: "エンバー",
     rarity: "rare",
     shirtColor: "#ff8a65",
     pantsColor: "#3e2723",
@@ -320,6 +372,8 @@ export const SKINS: FortniteSkin[] = [
   {
     id: "luffy",
     name: "モンキー・D・ルフィ",
+    description: "ゴムゴムの実の能力者。海賊王を目指す麦わらの一味の船長。",
+    set: "麦わらの一味",
     rarity: "legendary",
     shirtColor: "#d32f2f",
     pantsColor: "#1a237e",
@@ -331,6 +385,8 @@ export const SKINS: FortniteSkin[] = [
   {
     id: "nami",
     name: "ナミ",
+    description: "航海士のナミ。お金とみかんが大好き。",
+    set: "麦わらの一味",
     rarity: "epic",
     shirtColor: "#ef6c00",
     pantsColor: "#1565c0",
@@ -342,6 +398,8 @@ export const SKINS: FortniteSkin[] = [
   {
     id: "usopp",
     name: "ウソップ",
+    description: "狙撃手のウソップ。勇敢なる海の戦士を目指す。",
+    set: "麦わらの一味",
     rarity: "epic",
     shirtColor: "#6d4c41",
     pantsColor: "#33691e",
@@ -353,6 +411,8 @@ export const SKINS: FortniteSkin[] = [
   {
     id: "zoro",
     name: "ロロノア・ゾロ",
+    description: "三刀流の剣士ロロノア・ゾロ。世界一の大剣豪を目指す。",
+    set: "麦わらの一味",
     rarity: "legendary",
     shirtColor: "#2e7d32",
     pantsColor: "#212121",
@@ -364,6 +424,8 @@ export const SKINS: FortniteSkin[] = [
   {
     id: "sanji",
     name: "サンジ",
+    description: "コックのサンジ。足技の達人。",
+    set: "麦わらの一味",
     rarity: "epic",
     shirtColor: "#1565c0",
     pantsColor: "#0d47a1",
@@ -375,6 +437,8 @@ export const SKINS: FortniteSkin[] = [
   {
     id: "chopper",
     name: "トニートニー・チョッパー",
+    description: "ヒトヒトの実を食べたトナカイの船医。",
+    set: "麦わらの一味",
     rarity: "rare",
     shirtColor: "#8d6e63",
     pantsColor: "#a1887f",
@@ -386,6 +450,8 @@ export const SKINS: FortniteSkin[] = [
   {
     id: "buggy",
     name: "バギー",
+    description: "バラバラの実の能力者。バギー海賊団の船長。",
+    set: "バギー海賊団",
     rarity: "epic",
     shirtColor: "#c62828",
     pantsColor: "#283593",
@@ -397,6 +463,8 @@ export const SKINS: FortniteSkin[] = [
   {
     id: "ace",
     name: "ポートガス・D・エース",
+    description: "メラメラの実の能力者。白ひげ海賊団2番隊隊長。",
+    set: "白ひげ海賊団",
     rarity: "legendary",
     shirtColor: "#e65100",
     pantsColor: "#37474f",
@@ -408,6 +476,8 @@ export const SKINS: FortniteSkin[] = [
   {
     id: "robin",
     name: "ニコ・ロビン",
+    description: "考古学者のニコ・ロビン。花を咲かせる能力者。",
+    set: "麦わらの一味",
     rarity: "legendary",
     shirtColor: "#6a1b9a",
     pantsColor: "#212121",
@@ -422,6 +492,8 @@ export const SKINS: FortniteSkin[] = [
   {
     id: "kawaii-leader",
     name: "カワイイチームリーダー",
+    description: "宝探しチームのリーダー。かわいさと元気が武器。",
+    set: "トレジャーハンター",
     rarity: "epic",
     shirtColor: "#f48fb1",
     pantsColor: "#4a148c",
@@ -433,6 +505,8 @@ export const SKINS: FortniteSkin[] = [
   {
     id: "buccaneer-jones",
     name: "海賊ジョーンズ",
+    description: "海賊姿のジョーンズ。宝の地図を手に島を駆ける。",
+    set: "トレジャーハンター",
     rarity: "epic",
     shirtColor: "#5d4037",
     pantsColor: "#3e2723",
@@ -444,6 +518,8 @@ export const SKINS: FortniteSkin[] = [
   {
     id: "charlotte-sensei",
     name: "シャーロット先生",
+    description: "宝探しの先生シャーロット。知識が一番の武器。",
+    set: "トレジャーハンター",
     rarity: "legendary",
     shirtColor: "#37474f",
     pantsColor: "#263238",
@@ -455,6 +531,8 @@ export const SKINS: FortniteSkin[] = [
   {
     id: "captain-x",
     name: "キャプテンX",
+    description: "伝説の宝を追うキャプテンX。シーズンの顔。",
+    set: "トレジャーハンター",
     rarity: "legendary",
     shirtColor: "#0d47a1",
     pantsColor: "#1a237e",
@@ -475,6 +553,10 @@ export type GliderShape = "standard" | "wing" | "umbrella" | "surfboard";
 export interface GliderDef {
   id: string;
   name: string;
+  /** 説明文（ロッカー表示用。エモート類と同じ流儀）。 */
+  description?: string;
+  /** セット名（本家の "Part of the ○○ set"。未設定＝無所属）。 */
+  set?: string;
   rarity: Rarity;
   price: number;
   /** 形状。FortniteGame.tsx のグライダー描画が読む。 */
@@ -488,6 +570,10 @@ export interface GliderDef {
 export interface PickaxeDef {
   id: string;
   name: string;
+  /** 説明文（ロッカー表示用。エモート類と同じ流儀）。 */
+  description?: string;
+  /** セット名（本家の "Part of the ○○ set"。未設定＝無所属）。 */
+  set?: string;
   rarity: Rarity;
   price: number;
   colors: { head: string; handle: string };
@@ -499,6 +585,8 @@ export const GLIDERS: GliderDef[] = [
   {
     id: "glider-default",
     name: "スタンダードグライダー",
+    description: "誰でも使える基本のグライダー。",
+    set: "スタンダード",
     rarity: "common",
     price: 0,
     shape: "standard",
@@ -507,6 +595,8 @@ export const GLIDERS: GliderDef[] = [
   {
     id: "glider-cloud",
     name: "クラウドサーファー",
+    description: "雲の上でサーフィンする気分のグライダー。",
+    set: "クラウド",
     rarity: "uncommon",
     price: 400,
     shape: "surfboard",
@@ -515,6 +605,8 @@ export const GLIDERS: GliderDef[] = [
   {
     id: "glider-ember",
     name: "エンバーウィング",
+    description: "炎の翼で空を滑るグライダー。",
+    set: "エンバー",
     rarity: "rare",
     price: 800,
     shape: "wing",
@@ -523,6 +615,8 @@ export const GLIDERS: GliderDef[] = [
   {
     id: "glider-galaxy",
     name: "ギャラクシーセイル",
+    description: "銀河の星屑をまとった傘型グライダー。",
+    set: "ギャラクシー",
     rarity: "legendary",
     price: 1500,
     shape: "umbrella",
@@ -532,6 +626,8 @@ export const GLIDERS: GliderDef[] = [
   {
     id: "glider-rainbow",
     name: "レインボーセイル",
+    description: "虹色の帆で空を渡るグライダー。",
+    set: "レインボー",
     rarity: "rare",
     price: 800,
     shape: "standard",
@@ -540,6 +636,8 @@ export const GLIDERS: GliderDef[] = [
   {
     id: "glider-frost",
     name: "フロストウィング",
+    description: "氷の翼で冷たい空を滑るグライダー。",
+    set: "フロスト",
     rarity: "rare",
     price: 800,
     shape: "wing",
@@ -548,6 +646,8 @@ export const GLIDERS: GliderDef[] = [
   {
     id: "glider-shadow",
     name: "シャドウグライダー",
+    description: "影に紛れて静かに降下するグライダー。",
+    set: "シャドウ",
     rarity: "epic",
     price: 1200,
     shape: "standard",
@@ -556,6 +656,8 @@ export const GLIDERS: GliderDef[] = [
   {
     id: "glider-sunset",
     name: "サンセットサーファー",
+    description: "夕焼け色のサーフボードで空を滑る。",
+    set: "サンセット",
     rarity: "uncommon",
     price: 400,
     shape: "surfboard",
@@ -567,6 +669,8 @@ export const GLIDERS: GliderDef[] = [
   {
     id: "glider-crows-nest",
     name: "Crow's Nest Cascade",
+    description: "シーズン初勝利の証。見張り台から飛び立つグライダー。",
+    set: "トレジャーハンター",
     rarity: "legendary",
     price: 0,
     shape: "wing",
@@ -580,6 +684,8 @@ export const GLIDERS: GliderDef[] = [
   {
     id: "glider-rogue-wave",
     name: "Rogue Wave and Tidecutter",
+    description: "キャプテンXの軌跡。荒波を切り裂くグライダー。",
+    set: "トレジャーハンター",
     rarity: "epic",
     price: 0,
     shape: "wing",
@@ -592,6 +698,8 @@ export const PICKAXES: PickaxeDef[] = [
   {
     id: "pickaxe-default",
     name: "スタンダードツルハシ",
+    description: "誰でも使える基本のツルハシ。",
+    set: "スタンダード",
     rarity: "common",
     price: 0,
     colors: { head: "#9e9e9e", handle: "#5d4037" },
@@ -599,6 +707,8 @@ export const PICKAXES: PickaxeDef[] = [
   {
     id: "pickaxe-candy",
     name: "キャンディハンマー",
+    description: "甘いキャンディ色のハンマー。",
+    set: "ポップ",
     rarity: "uncommon",
     price: 300,
     colors: { head: "#ec407a", handle: "#4a1942" },
@@ -606,6 +716,8 @@ export const PICKAXES: PickaxeDef[] = [
   {
     id: "pickaxe-frost",
     name: "フロストアックス",
+    description: "氷の刃で素材を砕くアックス。",
+    set: "フロスト",
     rarity: "rare",
     price: 700,
     colors: { head: "#b3e5fc", handle: "#37474f" },
@@ -613,6 +725,8 @@ export const PICKAXES: PickaxeDef[] = [
   {
     id: "pickaxe-golden",
     name: "ゴールデンピッケル",
+    description: "黄金に輝くピッケル。収穫もゴージャスに。",
+    set: "レジェンド",
     rarity: "legendary",
     price: 1500,
     colors: { head: "#ffd54f", handle: "#5d4037" },
@@ -621,6 +735,8 @@ export const PICKAXES: PickaxeDef[] = [
   {
     id: "pickaxe-ember",
     name: "エンバーハンマー",
+    description: "炎をまとったハンマー。",
+    set: "エンバー",
     rarity: "rare",
     price: 700,
     colors: { head: "#ff7043", handle: "#4a1020" },
@@ -628,6 +744,8 @@ export const PICKAXES: PickaxeDef[] = [
   {
     id: "pickaxe-galaxy",
     name: "ギャラクシーピッケル",
+    description: "銀河の輝きを宿したピッケル。",
+    set: "ギャラクシー",
     rarity: "legendary",
     price: 1500,
     colors: { head: "#7c4dff", handle: "#ffd54f" },
@@ -635,6 +753,8 @@ export const PICKAXES: PickaxeDef[] = [
   {
     id: "pickaxe-mint",
     name: "ミントピッケル",
+    description: "ミント色の爽やかなピッケル。",
+    set: "ミント",
     rarity: "uncommon",
     price: 300,
     colors: { head: "#80cbc4", handle: "#00695c" },
@@ -642,6 +762,8 @@ export const PICKAXES: PickaxeDef[] = [
   {
     id: "pickaxe-rainbow",
     name: "レインボーピッケル",
+    description: "虹色に輝くピッケル。",
+    set: "レインボー",
     rarity: "epic",
     price: 1200,
     colors: { head: "#ff5252", handle: "#448aff" },
@@ -652,6 +774,8 @@ export const PICKAXES: PickaxeDef[] = [
   {
     id: "pickaxe-high-tide",
     name: "High Tide",
+    description: "キャプテンXのツルハシ。満ち潮の力で砕く。",
+    set: "トレジャーハンター",
     rarity: "epic",
     price: 0,
     colors: { head: "#26a69a", handle: "#37474f" },
@@ -675,6 +799,10 @@ export type ContrailStyle = "line" | "dots" | "sparkle";
 export interface ContrailDef {
   id: string;
   name: string;
+  /** 説明文（ロッカー表示用。エモート類と同じ流儀）。 */
+  description?: string;
+  /** セット名（本家の "Part of the ○○ set"。未設定＝無所属）。 */
+  set?: string;
   rarity: Rarity;
   price: number;
   /** 軌跡の見た目。 */
@@ -690,6 +818,8 @@ export const CONTRAILS: ContrailDef[] = [
   {
     id: "contrail-default",
     name: "ホワイトスモーク",
+    description: "白い煙の基本の軌跡。",
+    set: "スタンダード",
     rarity: "common",
     price: 0,
     style: "line",
@@ -698,6 +828,8 @@ export const CONTRAILS: ContrailDef[] = [
   {
     id: "contrail-rainbow",
     name: "レインボートレイル",
+    description: "虹色のラインで空に線を引く。",
+    set: "レインボー",
     rarity: "rare",
     price: 800,
     style: "line",
@@ -706,6 +838,8 @@ export const CONTRAILS: ContrailDef[] = [
   {
     id: "contrail-ember",
     name: "エンバーフレイム",
+    description: "炎のきらめきを残して降りる。",
+    set: "エンバー",
     rarity: "epic",
     price: 1200,
     style: "sparkle",
@@ -714,6 +848,8 @@ export const CONTRAILS: ContrailDef[] = [
   {
     id: "contrail-frost",
     name: "フロストスノー",
+    description: "雪の結晶が舞う軌跡。",
+    set: "フロスト",
     rarity: "rare",
     price: 800,
     style: "dots",
@@ -722,6 +858,8 @@ export const CONTRAILS: ContrailDef[] = [
   {
     id: "contrail-galaxy",
     name: "ギャラクシースパークル",
+    description: "星屑をまき散らす銀河の軌跡。",
+    set: "ギャラクシー",
     rarity: "legendary",
     price: 1500,
     style: "sparkle",
@@ -730,6 +868,8 @@ export const CONTRAILS: ContrailDef[] = [
   {
     id: "contrail-golden",
     name: "ゴールデンリボン",
+    description: "金色のリボンのような軌跡。",
+    set: "レジェンド",
     rarity: "epic",
     price: 1200,
     style: "line",
@@ -739,6 +879,8 @@ export const CONTRAILS: ContrailDef[] = [
   {
     id: "contrail-mint",
     name: "ミントトレイル",
+    description: "ミント色の点々が残る爽やかな軌跡。",
+    set: "ミント",
     rarity: "uncommon",
     price: 500,
     style: "dots",
@@ -747,6 +889,8 @@ export const CONTRAILS: ContrailDef[] = [
   {
     id: "contrail-crimson",
     name: "クリムゾントレイル",
+    description: "深紅のラインで空を切る。",
+    set: "クリムゾン",
     rarity: "rare",
     price: 800,
     style: "line",
@@ -755,6 +899,8 @@ export const CONTRAILS: ContrailDef[] = [
   {
     id: "contrail-shadow",
     name: "シャドウトレイル",
+    description: "影のきらめきを残す軌跡。",
+    set: "シャドウ",
     rarity: "epic",
     price: 1200,
     style: "sparkle",
@@ -763,6 +909,8 @@ export const CONTRAILS: ContrailDef[] = [
   {
     id: "contrail-sunset",
     name: "サンセットトレイル",
+    description: "夕焼け色のラインで降りる。",
+    set: "サンセット",
     rarity: "rare",
     price: 800,
     style: "line",
@@ -774,6 +922,8 @@ export const CONTRAILS: ContrailDef[] = [
   {
     id: "contrail-captain-x",
     name: "Captain X's",
+    description: "キャプテンXのコントレイル。金色のきらめき。",
+    set: "トレジャーハンター",
     rarity: "epic",
     price: 0,
     style: "sparkle",
@@ -870,6 +1020,10 @@ export type SprayGlyph = "star" | "heart" | "crown" | "bolt" | "skull" | "text";
 export interface SprayDef {
   id: string;
   name: string;
+  /** 説明文（ロッカー表示用。エモート類と同じ流儀）。 */
+  description?: string;
+  /** セット名（本家の "Part of the ○○ set"。未設定＝無所属）。 */
+  set?: string;
   rarity: Rarity;
   price: number;
   glyph: SprayGlyph;
@@ -884,6 +1038,8 @@ export const SPRAYS: SprayDef[] = [
   {
     id: "spray-gg",
     name: "GG！",
+    description: "試合の終わりに「Good Game！」と伝えるスプレー。",
+    set: "スタンダード",
     rarity: "common",
     price: 0,
     glyph: "text",
@@ -893,6 +1049,8 @@ export const SPRAYS: SprayDef[] = [
   {
     id: "spray-star",
     name: "ゴールデンスター",
+    description: "金色の星を壁に残す。",
+    set: "スター",
     rarity: "uncommon",
     price: 300,
     glyph: "star",
@@ -902,6 +1060,8 @@ export const SPRAYS: SprayDef[] = [
   {
     id: "spray-heart",
     name: "ハートマーク",
+    description: "感謝の気持ちをハートで伝える。",
+    set: "ハート",
     rarity: "rare",
     price: 500,
     glyph: "heart",
@@ -911,6 +1071,8 @@ export const SPRAYS: SprayDef[] = [
   {
     id: "spray-crown",
     name: "クラウン",
+    description: "勝利の証のクラウンを壁に貼る。",
+    set: "クラウン",
     rarity: "epic",
     price: 800,
     glyph: "crown",
@@ -920,6 +1082,8 @@ export const SPRAYS: SprayDef[] = [
   {
     id: "spray-bolt",
     name: "ライトニング",
+    description: "稲妻のマークを残す。",
+    set: "ライトニング",
     rarity: "rare",
     price: 500,
     glyph: "bolt",
@@ -929,6 +1093,8 @@ export const SPRAYS: SprayDef[] = [
   {
     id: "spray-skull",
     name: "スカルマーク",
+    description: "ドクロのマークで敵を威嚇。",
+    set: "スカル",
     rarity: "epic",
     price: 800,
     glyph: "skull",
@@ -939,6 +1105,8 @@ export const SPRAYS: SprayDef[] = [
   {
     id: "spray-moon",
     name: "ムーンマーク",
+    description: "三日月を静かに残す。",
+    set: "ムーン",
     rarity: "uncommon",
     price: 300,
     glyph: "text",
@@ -948,6 +1116,8 @@ export const SPRAYS: SprayDef[] = [
   {
     id: "spray-flame",
     name: "フレイムマーク",
+    description: "炎のマークを残す。",
+    set: "フレイム",
     rarity: "rare",
     price: 500,
     glyph: "text",
@@ -957,6 +1127,8 @@ export const SPRAYS: SprayDef[] = [
   {
     id: "spray-wave",
     name: "ウェーブマーク",
+    description: "波のマークを残す。",
+    set: "ウェーブ",
     rarity: "rare",
     price: 500,
     glyph: "text",
@@ -966,6 +1138,8 @@ export const SPRAYS: SprayDef[] = [
   {
     id: "spray-diamond",
     name: "ダイヤモンドマーク",
+    description: "ダイヤの輝きを壁に残す。",
+    set: "ダイヤモンド",
     rarity: "epic",
     price: 800,
     glyph: "text",
@@ -979,6 +1153,8 @@ export const SPRAYS: SprayDef[] = [
   {
     id: "spray-treasure-begins",
     name: "トレジャーハント開始",
+    description: "宝探しの始まりを告げるスプレー。",
+    set: "トレジャーハンター",
     rarity: "epic",
     price: 0,
     glyph: "text",
@@ -990,6 +1166,8 @@ export const SPRAYS: SprayDef[] = [
   {
     id: "spray-all-treasure",
     name: "He Who Sees All Treasure",
+    description: "すべてを見通す宝の目。",
+    set: "トレジャーハンター",
     rarity: "epic",
     price: 0,
     glyph: "text",
@@ -1001,6 +1179,8 @@ export const SPRAYS: SprayDef[] = [
   {
     id: "spray-luffy-zoro",
     name: "ルフィ＆ゾロ",
+    description: "ルフィとゾロのコンビスプレー。肉が目印。",
+    set: "麦わらの一味",
     rarity: "epic",
     price: 0,
     glyph: "text",
@@ -1012,6 +1192,8 @@ export const SPRAYS: SprayDef[] = [
   {
     id: "spray-nami-usopp",
     name: "ナミ＆ウソップ",
+    description: "ナミとウソップのコンビスプレー。みかんが目印。",
+    set: "麦わらの一味",
     rarity: "epic",
     price: 0,
     glyph: "text",
@@ -1024,6 +1206,8 @@ export const SPRAYS: SprayDef[] = [
   {
     id: "spray-treasure-map",
     name: "キャプテンの地図",
+    description: "キャプテンの宝の地図。",
+    set: "トレジャーハンター",
     rarity: "epic",
     price: 0,
     glyph: "text",

@@ -63,6 +63,14 @@ export const BP_TIERS = 20;
 export const XP_PER_TIER = 80000;
 /** 旧 XP スケール（1ティア＝100 XP）。移行時の換算率の分母。 */
 export const XP_PER_TIER_LEGACY = 100;
+/**
+ * スーパーチャージXPの倍率（BP-19・2026-11-29 31巡：本家は約4倍
+ * （3.75倍）。thegamer／1v9／Epic ヘルプセンター経由）。
+ * 逃したデイリー／ウィークリークエスト分の不足XPプールが残っている間、
+ * 試合XP（アコレード合計）にこの倍率が掛かる。クエスト達成ボーナス
+ * （20,000 XP等）には適用しない。プールは付与したボーナス分だけ減る。
+ */
+export const SUPERCHARGE_MULT = 3.75;
 /** 保存データのスキーマ版。3＝80,000 XP スケール＋クレーム制（バトルスター廃止）。 */
 export const BP_SAVE_VERSION = 3;
 /** メイン報酬1個あたりのクレーム（1902 B-1：本家はレベルアップごとに1個受け取れる）。 */
@@ -557,6 +565,13 @@ interface BattlePassSave {
    * 達成件数は fortniteQuests.ts の getWeeklyCompletedCount で数える。
    */
   claimedCaptainX?: number[];
+  /**
+   * スーパーチャージXPの不足プール（BP-19・2026-11-29 31巡）。
+   * 逃したデイリー／ウィークリークエストの XP の未回収分。試合XP
+   * （アコレード合計）に 3.75倍を適用したとき、付与したボーナス分
+   * だけ減る。0 になれば通常の等倍に戻る。未設定＝0。
+   */
+  superchargePool?: number;
 }
 
 function loadSave(): BattlePassSave {
@@ -566,6 +581,7 @@ function loadSave(): BattlePassSave {
     xpVersion: BP_SAVE_VERSION,
     claimsSpent: 0,
     claimedBonus: [],
+    superchargePool: 0,
   };
   if (typeof localStorage === "undefined") return fallback;
   try {
@@ -653,6 +669,12 @@ function loadSave(): BattlePassSave {
       branchChoices,
       claimedBranch,
       claimedCaptainX,
+      // BP-19：不足プール（未設定・壊れた値は 0）。
+      superchargePool:
+        typeof parsed.superchargePool === "number" &&
+        Number.isFinite(parsed.superchargePool)
+          ? Math.max(0, Math.floor(parsed.superchargePool))
+          : 0,
     };
     // 移行（1902 B-1）：
     // ・xpVersion 未設定／1（旧 100 XP スケール）：XP を ×800 し、
@@ -768,6 +790,89 @@ export function autoClaimAvailableRewards(): {
   const empty = { tiers: [] as number[], bonus: [] as string[] };
   if (!getAutoClaim()) return empty;
   return claimAllRewards();
+}
+
+// ---- BP-19（2026-11-29 31巡）：スーパーチャージXP ----
+// 本家：デイリー／ウィークリークエストを逃すとスーパーチャージXPが
+// 自動で発動し、XPがもらえる行動の獲得量が約4倍（3.75倍）になる。
+// 逃した分のXPを取り戻すまで続き、XPバーが金色＋稲妻アイコン、通知が
+// オレンジ色になる。クエスト達成ボーナス（20,000 XP等）には適用されない。
+// xcord の実装：
+// ・不足プール（superchargePool）は逃したクエストの XP の合計。
+//   蓄積は fortniteQuests.ts のリセット時（デイリーの日替わり・
+//   ウィークリーのシーズン切替）で行い、このファイルの
+//   addSuperchargePool で加算する。
+// ・倍率の適用は applySuperchargeToMatchXp で行い、試合XP（アコレード
+//   合計）にだけ掛ける。クエスト達成ボーナスは fortniteQuests.ts の
+//   grantQuestReward が addBattlePassXP を直接呼ぶため、ここを通らず
+//   倍率は掛からない。クリエイティブの時間制XP・デュエルの勝利XPも
+//   この関数を通らないため等倍のまま（フォローアップで判断すること）。
+// ・プールは付与したボーナス分だけ減る。プールよりボーナスが大きい
+//   ときはプール分だけ上乗せしてプールを 0 にする（部分倍率）。
+// ・金色バー・通知色の表示は画面側のため、isSupercharged /
+//   getSuperchargeStatus を画面側が読むこと（申し送り）。
+
+/** スーパーチャージXPの不足プール（未回収の逃したクエストXP）。 */
+export function getSuperchargePool(): number {
+  const save = loadSave();
+  return Math.max(0, Math.floor(save.superchargePool ?? 0));
+}
+
+/**
+ * 不足プールへ逃したクエストの XP を加算する（fortniteQuests.ts の
+ * リセット時に呼ぶ。0 以下・非数値は無視する）。
+ */
+export function addSuperchargePool(amount: number): void {
+  if (!Number.isFinite(amount) || amount <= 0) return;
+  const save = loadSave();
+  save.superchargePool =
+    Math.max(0, Math.floor(save.superchargePool ?? 0)) + Math.floor(amount);
+  saveSave(save);
+}
+
+/** スーパーチャージXPが発動中か（プールが残っているか）。画面の金色バー・通知色の判定に使う。 */
+export function isSupercharged(): boolean {
+  return getSuperchargePool() > 0;
+}
+
+/** スーパーチャージXPの表示用状態（画面側が金色バー・通知色に使う）。 */
+export function getSuperchargeStatus(): {
+  active: boolean;
+  pool: number;
+  mult: number;
+} {
+  const pool = getSuperchargePool();
+  return { active: pool > 0, pool, mult: SUPERCHARGE_MULT };
+}
+
+/**
+ * 試合XP（アコレード合計）にスーパーチャージ倍率を適用する。
+ * プールが無ければそのまま返す。プールがあるときは基本 XP に
+ * (3.75 − 1) 倍のボーナスを上乗せし、プールはボーナス分だけ減る。
+ * プールよりボーナスが大きいときはプール分だけ上乗せする。
+ * 戻り値の xp が実際に付与すべき XP。プールの減少はここで保存する。
+ */
+export function applySuperchargeToMatchXp(baseXp: number): {
+  xp: number;
+  bonusXp: number;
+  supercharged: boolean;
+  poolLeft: number;
+} {
+  const base = Math.max(0, Math.floor(baseXp));
+  const pool = getSuperchargePool();
+  if (base <= 0 || pool <= 0) {
+    return { xp: base, bonusXp: 0, supercharged: false, poolLeft: pool };
+  }
+  const bonus = Math.min(pool, Math.floor(base * (SUPERCHARGE_MULT - 1)));
+  const save = loadSave();
+  save.superchargePool = pool - bonus;
+  saveSave(save);
+  return {
+    xp: base + bonus,
+    bonusXp: bonus,
+    supercharged: bonus > 0,
+    poolLeft: pool - bonus,
+  };
 }
 
 /**

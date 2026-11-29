@@ -27,6 +27,7 @@
 
 import {
 addBattlePassXP,
+applySuperchargeToMatchXp,
 getBattlePassProgress,
 getBattlePassRewards,
 type BattlePassReward,
@@ -110,7 +111,13 @@ chests: number;
 crown: number;
 /** クエスト：この試合で達成したクエストの報酬 XP 合計。 */
 quests: number;
-/** 合計（match + combat + survival + chests + crown + quests）。 */
+/**
+ * スーパーチャージ：試合XPへの上乗せ分（BP-19・2026-11-29 31巡）。
+ * 倍率が掛からなかったときは 0。結果画面の内訳表示用。デュエル側の
+ * breakdown（FortniteGame.tsx）は作らないため任意項目にする。
+ */
+superchargedXp?: number;
+/** 合計（match + combat + survival + chests + crown + quests + superchargedXp）。 */
 total: number;
 /** アコレード別の内訳（1902 B-3：結果画面の表示用。0 の項目は含まない）。 */
 accolades?: XpAccolade[];
@@ -131,6 +138,11 @@ breakdown: XpBreakdown;
  * 結果画面で「初勝利グライダー獲得」の表示に使う（画面側への申し送り）。
  */
 firstWinGliderGranted?: boolean;
+/**
+ * この試合でスーパーチャージXPが発動したか（BP-19・2026-11-29 31巡）。
+ * 結果画面の金色表示・通知色の判定に使う（画面側への申し送り）。
+ */
+supercharged?: boolean;
 }
 
 /** 順位アコレード（1902 B-3：仮定値。1位 1,500／10位以内 1,000／25位以内 500／それ以外 0）。 */
@@ -290,10 +302,14 @@ teammateKills: stats.teammateKills ?? 0,
 teammateDamageDealt: stats.teammateDamageDealt ?? 0,
 });
 const questXp = completedQuests.reduce((n, q) => n + q.xp, 0);
-const xp = bd.total + questXp;
+// BP-19：試合XP（アコレード合計）にだけスーパーチャージ倍率を適用する。
+// クエスト達成ボーナス（questXp）は applyMatchToQuests の中で既に
+// 付与済みのため、ここでは加算するだけで倍率は掛けない。
+const sc = applySuperchargeToMatchXp(bd.total);
+const xp = sc.xp + questXp;
 // クエスト XP は applyMatchToQuests の中で既に付与済みのため、
-// ここで加算するのは試合 XP（アコレード合計）だけ。
-const bp = addBattlePassXP(bd.total);
+// ここで加算するのは試合 XP（アコレード合計・スーパーチャージ込み）だけ。
+const bp = addBattlePassXP(sc.xp);
 addVCoins(vcoins);
 // BP-9：シーズン初勝利なら Crow's Nest Cascade グライダーを付与する。
 const firstWinGliderGranted = grantFirstWinGlider(stats.won);
@@ -314,8 +330,15 @@ survival: bd.survival,
 chests: bd.chests,
 crown: bd.crown,
 quests: questXp,
+superchargedXp: sc.bonusXp,
 total: xp,
-accolades: bd.accolades,
+accolades: [
+  ...(bd.accolades ?? []),
+  // BP-19：スーパーチャージの上乗せ分もアコレードとして内訳に出す。
+  ...(sc.bonusXp > 0
+    ? [{ id: "supercharged", label: "スーパーチャージXP", xp: sc.bonusXp }]
+    : []),
+],
 };
 return {
 xp,
@@ -326,5 +349,6 @@ completedQuests,
 secretChestFound: secretOpened > 0,
 breakdown,
 firstWinGliderGranted,
+supercharged: sc.supercharged,
 };
 }

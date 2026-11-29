@@ -27,7 +27,7 @@
 // SSR 安全。
 
 import { mulberry32 } from "./fortniteTypes";
-import { addBattlePassXP } from "./fortniteBattlePass";
+import { addBattlePassXP, addSuperchargePool } from "./fortniteBattlePass";
 import { addVCoins } from "./fortniteCurrency";
 import { unlockEmote } from "./fortniteEmotes";
 import { unlockSpray } from "./fortniteCosmetics";
@@ -391,6 +391,62 @@ function pickQuests(
     period,
     ...(t.emoteRewardId ? { emoteRewardId: t.emoteRewardId } : {}),
   }));
+}
+
+/**
+ * BP-19（2026-11-29 31巡）：逃したデイリークエストの XP を合計する
+ * （スーパーチャージプールへの加算用。loadSave の日替わりリセットで、
+ * 消える前に呼ぶこと）。
+ * 最終プレイ日（fromDate）から今日の前日まで、1日ずつその日の
+ * デイリー3件（連鎖1件＋プール2件）の XP を合計する。受取済みのものは
+ * 最終プレイ日分だけ除く（受取記録があるのは最終プレイ日の分だけ。
+ * 遊んでいない日の分は全件が逃した扱い。デイリーの id は日付に依存
+ * しないため、日をまたいで同じ id のクエストが出ても、最終プレイ日
+ * 以外の日では受取済みとみなさない）。
+ * 連鎖クエストはその時点の現在の段階を使う。遊んでいない日には段階が
+ * 進まないため、最終プレイ日時点の段階をそのまま全日に適用する
+ * （設計値）。連鎖を全段階終えている場合は、遊んでいない日には連鎖
+ * クエストは出ない扱いにする（最終プレイ日分は受取済みチェックで除く）。
+ * 365日を超える隔たりは直近365日分だけ数える（壊れた保存日の暴走防止）。
+ */
+function missedDailyXpForSupercharge(
+  save: QuestSave,
+  fromDate: Date,
+  toDate: Date,
+): number {
+  const chain = QUEST_CHAINS.find((c) => c.period === "daily");
+  const chainStage = chain ? getChainCurrentStage(chain, save) : null;
+  const chainComplete = chain
+    ? chain.stages.every((st, i) => {
+        const id = chainStageId(chain.chainId, i + 1);
+        return (save.progress[id] ?? 0) >= st.target && save.claimed.includes(id);
+      })
+    : true;
+  const start = new Date(fromDate.getFullYear(), fromDate.getMonth(), fromDate.getDate());
+  const end = new Date(toDate.getFullYear(), toDate.getMonth(), toDate.getDate());
+  let total = 0;
+  let day = start;
+  let guard = 0;
+  while (day.getTime() < end.getTime() && guard < 365) {
+    guard += 1;
+    const isLastPlayedDay = day.getTime() === start.getTime();
+    const stage = isLastPlayedDay ? chainStage : chainComplete ? null : chainStage;
+    const defs = [
+      ...(stage ? [stage] : []),
+      ...pickQuests(
+        DAILY_POOL,
+        DAILY_QUEST_COUNT - (stage ? 1 : 0),
+        dateSeed(day),
+        "daily",
+      ),
+    ];
+    for (const def of defs) {
+      if (isLastPlayedDay && save.claimed.includes(def.id)) continue;
+      total += def.xp;
+    }
+    day = addDays(day, 1);
+  }
+  return total;
 }
 
 /** 指定日のデイリークエスト 3件（決定的ローテーション）。
@@ -1070,6 +1126,21 @@ function loadSave(today: Date): QuestSave {
     const fixedStart = parseDateStr(FIXED_SEASON_START_ISO) as Date;
     let seasonReset = false;
     const resetWeeklyForNewSeason = (): void => {
+      // BP-19：シーズン終了で失効するウィークリークエストの XP を
+      // スーパーチャージプールへ加算する（消える前に計算すること）。
+      // 週スナップショットにある分だけが対象（開いたことのない週の分は
+      // 数えない。連鎖の段階は全週で同じ id のため重複除去する）。
+      // シーズン限定クエスト（BP-14・BP-16）は対象外。
+      const seenWeekly = new Set<string>();
+      let missedWeeklyXp = 0;
+      for (const defs of Object.values(save.weeklyHistory)) {
+        for (const def of defs) {
+          if (seenWeekly.has(def.id)) continue;
+          seenWeekly.add(def.id);
+          if (!save.claimed.includes(def.id)) missedWeeklyXp += def.xp;
+        }
+      }
+      if (missedWeeklyXp > 0) addSuperchargePool(missedWeeklyXp);
       for (const id of Object.keys(save.progress)) {
         if (id.startsWith("weekly-") || id.startsWith("season-")) {
           delete save.progress[id];
@@ -1108,6 +1179,12 @@ function loadSave(today: Date): QuestSave {
     }
     const todayStr = dateStr(today);
     if (save.date !== todayStr) {
+      // BP-19：消える前に、逃したデイリークエストの XP を
+      // スーパーチャージプールへ加算する。
+      if (savedDate) {
+        const missed = missedDailyXpForSupercharge(save, savedDate, today);
+        if (missed > 0) addSuperchargePool(missed);
+      }
       // デイリーは毎日リセット。
       for (const id of Object.keys(save.progress)) {
         if (id.startsWith("daily-")) delete save.progress[id];
