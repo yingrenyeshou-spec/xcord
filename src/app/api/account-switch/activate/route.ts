@@ -75,10 +75,17 @@ export async function POST(req: NextRequest) {
   // クライアント班の改修対象。
   const nextRaw = randomUUID().replaceAll("-", "") + randomUUID().replaceAll("-", "");
   const nextHash = createHash("sha256").update(nextRaw).digest("hex");
-  await prisma.accountSwitchToken.update({
-    where: { id: record.id },
+  // 2026-11-29 日次 #8: 旧ハッシュを条件にした更新にする。2タブが同じトークンで
+  // 同時に activate すると、従来は両方成功して後勝ちのハッシュだけが残り、
+  // 先に成功したタブの新トークンが失われていた。競合した側は 409 で返す
+  // (先に成功したタブが新しいトークンを持っているため、そちらで切り替え直せる)。
+  const rotated = await prisma.accountSwitchToken.updateMany({
+    where: { id: record.id, tokenHash: hash },
     data: { tokenHash: nextHash, deviceId, lastUsedAt: new Date(), expiresAt: new Date(Date.now() + 14 * 86400000) },
   });
+  if (rotated.count === 0) {
+    return NextResponse.json({ error: "他のタブで切り替えが完了しました。もう一度お試しください" }, { status: 409 });
+  }
   const res = NextResponse.json({ ok: true, username: record.user.username, switchToken: nextRaw });
   res.cookies.set(COOKIE_NAME, token, { httpOnly: true, sameSite: "lax", path: "/", secure: process.env.NODE_ENV === "production", maxAge: MAX_AGE });
   return res;

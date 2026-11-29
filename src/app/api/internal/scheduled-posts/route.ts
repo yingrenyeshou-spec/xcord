@@ -70,14 +70,20 @@ export async function POST(req: Request) {
   }
 
   try {
+    // 2026-11-29 日次 #17: 詰まった予約 (タイムアウト中・引用が見られない) が
+    // 先頭 20 件を塞ぐと、21 件目以降が永久に公開されない (starvation)。
+    // 取得枠を 100 件に広げ、詰まり行を飛ばして公開可能なものを最大 20 件まで
+    // 進める。1 回の実行で公開する件数は従来通り最大 20 件。
     const due = await prisma.scheduledPost.findMany({
       where: { scheduledAt: { lte: new Date() } },
       orderBy: { scheduledAt: "asc" },
-      take: 20,
+      take: 100,
     });
+    const MAX_PUBLISH_PER_RUN = 20;
 
     const publishedIds: string[] = [];
     for (const sp of due) {
+      if (publishedIds.length >= MAX_PUBLISH_PER_RUN) break;
       try {
         // 2026-11-20 03:41 #15: タイムアウト中は公開を延期する
         // (行は削除せず残し、次回の公開処理で再試行される)。

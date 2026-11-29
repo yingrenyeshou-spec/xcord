@@ -4,7 +4,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { normalizeVisibility } from "@/lib/visibility";
-import { imageUrlSchema } from "@/lib/validation";
+import { forbiddenControlChars, imageUrlSchema } from "@/lib/validation";
 import { isRateLimited } from "@/lib/rateLimit";
 import { sanitizeExtrasDraft, sanitizePollDraft } from "@/lib/draftSanitize";
 
@@ -34,7 +34,14 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   }
   const body = await req.json().catch(() => ({}));
   const data: any = {};
-  if (typeof body.content === "string") data.content = body.content.slice(0, 500);
+  if (typeof body.content === "string") {
+    // 2026-11-29 日次 #19: POST と同じく制御文字を 400 にする
+    // (PATCH 経由で素通りしていた穴を塞ぐ)。
+    if (body.content && !forbiddenControlChars.test(body.content)) {
+      return NextResponse.json({ error: "下書きに制御文字は使用できません" }, { status: 400 });
+    }
+    data.content = body.content.slice(0, 500);
+  }
   if (Array.isArray(body.images)) {
     data.images = body.images.filter((u: any) => typeof u === "string" && imageUrlSchema.safeParse(u).success).slice(0, 4);
   }

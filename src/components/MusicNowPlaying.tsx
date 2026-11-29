@@ -7,7 +7,7 @@
 // MV はここでは開かず、親 (onOpenMv) に渡して MvPlayer を開く
 // (MvPlayer は BGM を止めるため、重ねて開かない)。
 "use client";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import Link from "next/link";
 import {
@@ -84,6 +84,9 @@ export default function MusicNowPlaying({
   const [progress, setProgress] = useState(0);
   const [times, setTimes] = useState({ positionSec: 0, durationSec: 0 });
   const [volume, setVolume] = useState(1);
+  // ミュート前に戻すための直前の音量 (0 より大きい値だけ覚える。
+  // ミニプレイヤー・/music ページと同じ方式)。
+  const prevVolumeRef = useRef(1);
   const [nextSongId, setNextSongId] = useState<string | null>(null);
   const [autoplayActive, setAutoplayActive] = useState(false);
   // 「BGMに設定しました」の表示用 (2 秒で消える)。
@@ -320,9 +323,17 @@ export default function MusicNowPlaying({
             <div className="flex items-center gap-2 mt-4 max-w-xs mx-auto w-full">
               <button
                 onClick={() => {
-                  if (volume === 0) setIllitBgmVolume(1);
-                  else setIllitBgmVolume(0);
-                  setVolume(getIllitBgmVolume());
+                  // 2026-11-29 日次 #12: ミュート解除はミュート前の音量に戻す
+                  // (従来は常に 100% に戻っていた)。
+                  if (volume === 0) {
+                    const v = prevVolumeRef.current > 0 ? prevVolumeRef.current : 1;
+                    setVolume(v);
+                    setIllitBgmVolume(v);
+                  } else {
+                    prevVolumeRef.current = volume;
+                    setVolume(0);
+                    setIllitBgmVolume(0);
+                  }
                 }}
                 className="btn !px-1.5 !py-1 shrink-0"
                 title={volume === 0 ? "ミュート解除" : "ミュート"}
@@ -337,6 +348,7 @@ export default function MusicNowPlaying({
                 value={Math.round(volume * 100)}
                 onChange={(e) => {
                   const v = Number(e.target.value) / 100;
+                  if (v > 0) prevVolumeRef.current = v;
                   setVolume(v);
                   setIllitBgmVolume(v);
                 }}

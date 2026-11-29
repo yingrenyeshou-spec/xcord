@@ -5,7 +5,7 @@
 // MV_PLAYBACK を "direct" にすれば直リンク <video> に切り替えられる。直リンクは混雑時に
 // 上限エラーが出ることがあるため、未認証での実測で安定すると確認できた場合のみ切り替える)。
 // YouTube の iframe / リンクは使わない (学校の PC でブロックされるため)。
-// 開いたら BGM を止める (MV の音と二重にならないため。位置はレジューム用に保存される)。
+// 開いたら BGM を一時停止する (MV の音と二重にならないため。閉じたら同じ位置から再開する)。
 // 閉じたら動画も止まる (アンマウントで停止 + 明示的に pause)。
 // 全画面はプレイヤーの標準コントロールから使える。
 // 透明バグ注意: 以前は bg-[var(--bg)] / border-[var(--border)] を使っていたが、
@@ -25,7 +25,7 @@ import { createPortal } from "react-dom";
 import { Clapperboard, ListVideo, ScrollText, SkipBack, SkipForward, X } from "lucide-react";
 import { getMvEntry, getMvPreviewUrl, getMvUrl, MV_PLAYBACK } from "@/lib/mvLibrary";
 import { mvOffsetSec, rhythmMvSongId } from "@/components/RhythmBgMv";
-import { stopIllitBgm } from "@/lib/illitBgm";
+import { isIllitBgmPlaying, pauseIllitBgm, resumeIllitBgmUser, setIllitMvOpen } from "@/lib/illitBgm";
 import { hasLyrics } from "@/lib/lyrics";
 import LyricsView from "@/components/LyricsView";
 import type { MusicSong } from "@/lib/musicLibrary";
@@ -89,6 +89,10 @@ export default function MvPlayer({
   const [showLyrics, setShowLyrics] = useState(false);
   const [videoTimeSec, setVideoTimeSec] = useState(0);
   const videoRef = useRef<HTMLVideoElement>(null);
+  // MV を開く前に音楽が鳴っていたかどうか (閉じたときに再開するため)。
+  // 曲送りで MV が切り替わっても初回だけ記録する (2曲目以降は一時停止中のため
+  // isIllitBgmPlaying() が false になり、再記録すると再開しなくなる)。
+  const mvMusicRef = useRef<{ wasPlaying: boolean } | null>(null);
 
   // 連続再生の位置。
   const playlistIndex =
@@ -97,6 +101,10 @@ export default function MvPlayer({
   const prevSong = hasPlaylist && playlistIndex > 0 ? playlist[playlistIndex - 1] : undefined;
   const nextSong =
     hasPlaylist && playlistIndex < playlist.length - 1 ? playlist[playlistIndex + 1] : undefined;
+  // Driveプレビュー再生中かどうか (直リンク失敗時のフォールバック含む)。
+  // 2026-11-29 日次 #14: プレビューでは iframe から ended / 再生時刻が
+  // 取れないため、自動連続再生と歌詞同期が動かない。
+  const isPreview = playbackMode === "preview" || MV_PLAYBACK === "preview";
 
   const navigate = (target: MusicSong) => {
     if (onSongChange) onSongChange(target);
@@ -109,13 +117,33 @@ export default function MvPlayer({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [song?.id]);
 
-  // MV を開いたら BGM を止める (MV の音と二重にならないため)。
-  // stopIllitBgm() は今の位置をレジューム用に保存する。
+  // MV を開いたら BGM を一時停止する (MV の音と二重にならないため)。
+  // 2026-11-29 日次 #9: pauseIllitBgm() は曲・キュー・再生位置・デコード済み
+  // バッファを残すため、閉じたら同じ位置から即再開できる (従来の
+  // stopIllitBgm() はキューを空にし、閉じた後の再開手段が無く、
+  // ミニプレイヤー自体が消えていた)。MV モーダルが開いている間は
+  // resumeOnGesture の自動再開も抑止する (日次 #10)。
   useEffect(() => {
     if (!effectiveSong || !entry) return;
-    stopIllitBgm();
+    setIllitMvOpen(true);
+    if (mvMusicRef.current == null) {
+      const wasPlaying = isIllitBgmPlaying();
+      mvMusicRef.current = { wasPlaying };
+      if (wasPlaying) pauseIllitBgm();
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [effectiveSong?.id]);
+
+  // アンマウント時 (閉じる処理を経ずに消えた場合の保険) に音楽を戻す。
+  useEffect(() => {
+    return () => {
+      setIllitMvOpen(false);
+      const state = mvMusicRef.current;
+      mvMusicRef.current = null;
+      if (state?.wasPlaying) resumeIllitBgmUser();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // 曲が変わったら状態をリセットする。
   useEffect(() => {
@@ -144,14 +172,15 @@ export default function MvPlayer({
     setPlaybackMode("direct");
   };
 
-  // Esc で閉じる。
+  // Esc で閉じる (close() 経由で音楽の再開も行う)。
   useEffect(() => {
     if (!effectiveSong) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape") close();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [effectiveSong, onClose]);
 
   const close = () => {
@@ -160,6 +189,12 @@ export default function MvPlayer({
     } catch {
       /* 止められなくても閉じる */
     }
+    // 2026-11-29 日次 #9: MV を閉じたら、開く前に鳴っていた音楽を
+    // 同じ位置から再開する (鳴っていなかったときは何もしない)。
+    setIllitMvOpen(false);
+    const state = mvMusicRef.current;
+    mvMusicRef.current = null;
+    if (state?.wasPlaying) resumeIllitBgmUser();
     onClose();
   };
 
@@ -251,12 +286,23 @@ export default function MvPlayer({
             />
           )}
         </div>
-        {playbackMode === "preview" && MV_PLAYBACK !== "preview" && (
+        {isPreview && (
           <div className="flex flex-wrap items-center gap-2 px-3 pt-2 text-xs text-muted">
-            <span>直リンクで再生できなかったため、Driveプレビューで再生しています。</span>
-            <button onClick={retryDirect} className="btn !px-2 !py-1">
-              直リンクで再試行
-            </button>
+            {playbackMode === "preview" && MV_PLAYBACK !== "preview" && (
+              <span>直リンクで再生できなかったため、Driveプレビューで再生しています。</span>
+            )}
+            {/* 2026-11-29 日次 #14: プレビューでは自動で次のMVへ進まない
+                (iframe から ended が取れないため手動送りのみ)。歌詞も同期なしの全文表示。 */}
+            <span>
+              プレビュー再生では、終わっても自動で次のMVへ進みません
+              {hasPlaylist ? "。「次のMV」ボタンで手動で進んでください。" : "。"}
+              歌詞は同期なしの全文表示になります。
+            </span>
+            {playbackMode === "preview" && MV_PLAYBACK !== "preview" && (
+              <button onClick={retryDirect} className="btn !px-2 !py-1">
+                直リンクで再試行
+              </button>
+            )}
           </div>
         )}
         <div className="flex flex-wrap items-center gap-2 px-3 py-2 text-xs">
@@ -306,7 +352,10 @@ export default function MvPlayer({
         </div>
         {showLyrics && lyricsAvailable && (
           <div className="border-t border-app">
-            <LyricsView songId={effectiveSong.id} positionSec={lyricPositionSec} />
+            {/* 2026-11-29 日次 #14: プレビュー再生では映像時刻が取れないため
+                positionSec=-1 で同期なしの全文表示にする (findCurrentLine が
+                -1 を返し、ハイライト・自動スクロールが付かない)。 */}
+            <LyricsView songId={effectiveSong.id} positionSec={isPreview ? -1 : lyricPositionSec} />
           </div>
         )}
       </div>

@@ -45,9 +45,11 @@ export async function POST(req: Request) {
   if (!deviceId) {
     return NextResponse.json({ error: "端末情報が必要です" }, { status: 400 });
   }
-  // 既存の未使用トークンは無効化してから新しいものを発行する (有効なトークンは常に 1 本)。
-  // アカウント復旧コードと同じパターン。ローテーション済み (lastUsedAt 付き) のものは残す。
-  await prisma.accountSwitchToken.deleteMany({ where: { userId, lastUsedAt: null } }).catch(() => {});
+  // 既存の未使用トークンは無効化してから新しいものを発行する (有効なトークンは端末ごとに 1 本)。
+  // 2026-11-29 日次 #5: 削除は現在の deviceId に限定する。ユーザー単位で全削除すると、
+  // 別端末でログインしただけで元の端末の未使用トークンが消え、ワンタップ切り替えが
+  // 401「期限切れ」になる。ローテーション済み (lastUsedAt 付き) のものは残す。
+  await prisma.accountSwitchToken.deleteMany({ where: { userId, deviceId, lastUsedAt: null } }).catch(() => {});
   await prisma.accountSwitchToken.create({ data: { userId, tokenHash, deviceId, expiresAt: new Date(Date.now() + 14 * 86400000) } });
   await prisma.accountSwitchToken.deleteMany({ where: { userId, expiresAt: { lt: new Date() } } }).catch(() => {});
   return NextResponse.json({ switchToken: raw, username: (session.user as any).name || null });

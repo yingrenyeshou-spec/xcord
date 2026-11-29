@@ -121,6 +121,9 @@ export async function middleware(req: NextRequest) {
   // ページ: 未認証は問答無用でログイン画面へ
   if (!token) {
     const loginUrl = new URL("/login", req.url);
+    // 2026-11-29 日次 #3: ログイン後に元の行き先へ戻れるよう、パス+クエリを
+    // callbackUrl に付ける (LoginForm が相対パスだけを許可して遷移する)。
+    loginUrl.searchParams.set("callbackUrl", `${req.nextUrl.pathname}${req.nextUrl.search}`);
     return NextResponse.redirect(loginUrl);
   }
   return NextResponse.next();

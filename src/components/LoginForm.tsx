@@ -7,6 +7,16 @@ import { removeSavedAccount, SavedAccount, readSavedAccounts, cacheCurrentSessio
 import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
 import { LogoMark } from "@/components/Logo";
 
+// middleware が付けた ?callbackUrl=<元のパス> があれば、ログイン後にそこへ戻る。
+// 相対パス ("/" 始まり・"//" でない) だけを許可し、外部 URL への
+// リダイレクト (オープンリダイレクト) には使えないようにする。
+function getSafeCallbackUrl(): string {
+  if (typeof window === "undefined") return "/home";
+  const raw = new URLSearchParams(window.location.search).get("callbackUrl") || "";
+  if (!raw.startsWith("/") || raw.startsWith("//")) return "/home";
+  return raw;
+}
+
 export default function LoginForm({ isAddMode = false }: { isAddMode?: boolean }) {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -43,21 +53,40 @@ export default function LoginForm({ isAddMode = false }: { isAddMode?: boolean }
     e.preventDefault();
     setError("");
     setLoading(true);
-    ensureDeviceId();
-    const res = await signIn("credentials", {
-      username: username.trim(),
-      password,
-      redirect: false,
-    });
-    if (res?.error) {
+    try {
+      ensureDeviceId();
+      const res = await signIn("credentials", {
+        username: username.trim(),
+        password,
+        redirect: false,
+      });
+      if (res?.error) {
+        setLoading(false);
+        // 2026-11-29 日次 #2: レート制限時は専用メッセージを出す
+        // (auth.ts が RATE_LIMITED を投げる)。
+        if (res.error === "RATE_LIMITED") {
+          setError("試行回数が多すぎます。しばらくしてからお試しください");
+        } else {
+          setError("ユーザー名またはパスワードが違います");
+        }
+        return;
+      }
+      // 次回からパスワード無しで切り替えられるよう、今のセッションをこの端末にキャッシュしておく
+      // 2026-11-29 日次 #7: 遅い回線で発行が詰まっても遷移を遅らせないよう、
+      // 5 秒で切り上げて先に遷移する (発行はバックグラウンドで続く。
+      // 失敗しても次回以降の読み込みで取り直す)。
+      const cachePromise = cacheCurrentSessionToken({ username: username.trim() });
+      cachePromise.catch(() => {});
+      await Promise.race([cachePromise, new Promise((r) => setTimeout(r, 5000))]);
       setLoading(false);
-      setError("ユーザー名またはパスワードが違います");
-      return;
+      // 2026-11-29 日次 #3: 深いリンクから来たときは元の行き先へ戻る。
+      router.push(getSafeCallbackUrl());
+    } catch {
+      // 2026-11-29 日次 #4: 通信失敗時にボタンが「ログイン中...」のまま
+      // 固まらないよう、try/catch で囲んで loading を戻す。
+      setLoading(false);
+      setError("通信に失敗しました。もう一度お試しください");
     }
-    // 次回からパスワード無しで切り替えられるよう、今のセッションをこの端末にキャッシュしておく
-    await cacheCurrentSessionToken({ username: username.trim() });
-    setLoading(false);
-    router.push("/home");
   };
 
   const quickSwitch = async (accountUsername: string) => {

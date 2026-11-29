@@ -232,16 +232,18 @@ export default function PostThreadPage() {
     if (loadingChildId) return;
     let cursor = childCursors[parentId];
     if (cursor === null) return; // 読み切り
-    // 2026-11-23 0341 #11: 初回クリック (カーソル未設定) のとき、カーソル無しで
-    // 取ると先頭 50 件が返り、既に 50〜100 件読み込み済みだと何も増えない。
-    // 既読の子返信のうち最も古いもの (createdAt|id) からカーソルを作る。
+    // 2026-11-29 日次 #16: 初回クリック (カーソル未設定) のとき、既読の子返信の
+    // うち最も新しいもの (createdAt|id) からカーソルを作る。API のカーソルは
+    // `createdAt gt` (それより後だけ返す) のため、最も古いものから作ると
+    // 既読分 (50〜100 件読み込み済みのときは 50 件) を返し直すだけで
+    // 新着が 0 件になる (2026-11-23 0341 #11 の修正は 50 件未満の帯だけ有効だった)。
     if (cursor === undefined) {
       const knownChildren = allReplies.filter((r: any) => r.parentId === parentId);
       if (knownChildren.length > 0) {
-        const oldest = knownChildren.reduce((a: any, b: any) =>
-          new Date(a.createdAt).getTime() <= new Date(b.createdAt).getTime() ? a : b
+        const newest = knownChildren.reduce((a: any, b: any) =>
+          new Date(a.createdAt).getTime() >= new Date(b.createdAt).getTime() ? a : b
         );
-        cursor = `${new Date(oldest.createdAt).toISOString()}|${oldest.id}`;
+        cursor = `${new Date(newest.createdAt).toISOString()}|${newest.id}`;
       }
     }
     setLoadingChildId(parentId);
@@ -335,6 +337,10 @@ export default function PostThreadPage() {
             </div>
           ))}
         </section>
+      )}
+      {/* 2026-11-29 日次 #21: 祖先が 12 段で打ち切られたときは、上が切れたことを示す。 */}
+      {post.ancestorsTruncated && (
+        <p className="px-4 py-2 text-xs text-muted border-b border-app">これより上の返信は表示できません</p>
       )}
 
       <PostCard key={post.id} post={post} onDelete={() => router.push("/home")} linkToThread={false} size="large" />

@@ -21,7 +21,13 @@ export const authOptions: NextAuthOptions = {
         if (!credentials?.username || !credentials?.password) return null;
         const ip = getClientIp((req as any)?.headers);
         const username = credentials.username.toLowerCase();
-        if (isRateLimited(`login:ip:${ip}`, 10, 60_000) || isRateLimited(`login:user:${username}`, 5, 60_000)) return null;
+        // 2026-11-29 日次 #2: レート制限時は専用エラーを投げる。
+        // next-auth は authorize の throw を /error?error=<message> への
+        // 401 リダイレクトにし、redirect:false の signIn は res.error に
+        // その文言を返す (LoginForm で「試行回数が多すぎます」と出し分ける)。
+        if (isRateLimited(`login:ip:${ip}`, 10, 60_000) || isRateLimited(`login:user:${username}`, 5, 60_000)) {
+          throw new Error("RATE_LIMITED");
+        }
         // DBダウン時は findUnique が投げる。NextAuth に投げると 500 になり
         // ログイン画面が落ちるため、ここでは null を返して通常の
         // 「ログインできませんでした」扱いにする。JWT セッション保持者は
@@ -94,11 +100,20 @@ export const authOptions: NextAuthOptions = {
       if (session.user) {
         const sid = token.sid as string | undefined;
         if (sid) {
-          const stillValid = await prisma.loginSession.findUnique({ where: { id: sid } }).catch(() => null);
-          if (stillValid) {
-            await prisma.loginSession.update({ where: { id: sid }, data: { lastSeenAt: new Date() } }).catch(() => {});
-          }
-          if (!stillValid) {
+          // 2026-11-29 日次 #1: DB到達不能 (throw) と行なし (失効済み) を区別する。
+          // findUnique が throw したとき catch で null 扱いにすると、全セッションが
+          // 無効判定になり、DB障害中にログイン済み全員が /login へ飛ばされる。
+          // throw 時はセッションを維持する (fail open。JWT 自体は有効なため)。
+          // 2026-11-29 日次 #6: lastSeenAt は前回更新から 5 分以上経っている
+          // ときだけ更新する (ページ遷移のたびの書き込みをやめる)。
+          const stillValid = await prisma.loginSession.findUnique({ where: { id: sid } }).catch(() => undefined);
+          if (stillValid === undefined) {
+            // DB到達不能: セッションを維持し、lastSeenAt の更新はしない。
+          } else if (stillValid) {
+            if (Date.now() - new Date(stillValid.lastSeenAt).getTime() >= 5 * 60 * 1000) {
+              await prisma.loginSession.update({ where: { id: sid }, data: { lastSeenAt: new Date() } }).catch(() => {});
+            }
+          } else {
             return { ...session, user: undefined } as any;
           }
         }

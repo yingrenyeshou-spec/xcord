@@ -1865,6 +1865,14 @@ let illitLoopCount = 0;
 let illitVolume = 1;
 /** ユーザーが明示的に停止した (設定の自動再開を抑止する)。 */
 let illitUserStopped = false;
+/** MV モーダルが開いている (開いている間は resumeOnGesture の自動再開を抑止する)。 */
+let illitMvOpen = false;
+/** MV モーダルの開閉をエンジンに知らせる (MvPlayer から呼ぶ)。
+ * 2026-11-29 日次 #10: MV を開いた直後のクリックで設定 BGM が MV の音と
+ * 重なって鳴り出すのを防ぐ (stopIllitBgm() は illitUserStopped を立てないため)。 */
+export function setIllitMvOpen(open: boolean): void {
+  illitMvOpen = open;
+}
 /** /games 進入時に一時停止した (離れたら再開する)。 */
 let illitSuspended = false;
 /** 再生状態の保存先 (リロード後に途中から再開するため)。 */
@@ -2961,6 +2969,11 @@ function onIllitAudioEnded(): void {
  * 曲を選んだときは必ず頭から (fromStart)。一時停止からの再開だけが
  * 記憶した再生位置を使う (fromStart なしのとき)。 */
 function loadIllitSong(song: IllitSong, startTime: number, opts?: { fromStart?: boolean }): void {
+  // 2026-11-29 日次 #15: 直前の曲のデコード済み FLAC バッファをキャッシュに
+  // 退避する (全ファイル分デコード済みのときだけ)。従来は illitSong = song
+  // の代入後に `illitSong.id !== song.id` を判定していたため常に false の
+  // 到達不能な分岐だった。旧曲 id を先に変数へ退避してから代入する。
+  const prevSong = illitSong;
   illitSong = song;
   illitAudioFailed = false;
   illitAudioBlocked = false;
@@ -2971,8 +2984,8 @@ function loadIllitSong(song: IllitSong, startTime: number, opts?: { fromStart?: 
   if (!song.audioFile) void ensureIllitSynth().catch(() => {});
   // 直前の曲のデコード済み FLAC バッファをキャッシュに退避する
   // (全ファイル分デコード済みのときだけ)。曲戻し・再タップが即再生になる。
-  if (illitFlacBuffer && illitFlacFullReady && illitSong && illitSong.id !== song.id) {
-    cacheIllitFlacBuffer(illitSong.id, illitFlacBuffer);
+  if (illitFlacBuffer && illitFlacFullReady && prevSong && prevSong.id !== song.id) {
+    cacheIllitFlacBuffer(prevSong.id, illitFlacBuffer);
   }
   stopIllitAudioEl();
   if (song.audioFile) {
@@ -3663,6 +3676,10 @@ function haltIllitAudio(): void {
     clearInterval(illitTimer);
     illitTimer = null;
   }
+  // 2026-11-29 日次 #15: 旧曲 id を先に変数へ退避してから null にする。
+  // 従来は illitSong = null の後に `illitSong` を判定していたため常に false の
+  // 到達不能な分岐だった。
+  const haltedSong = illitSong;
   illitSong = null;
   illitPendingSeek = null;
   illitAudioBlocked = false;
@@ -3670,8 +3687,8 @@ function haltIllitAudio(): void {
   // デコード済みの FLAC バッファをキャッシュに退避する (全ファイル分
   // デコード済みのときだけ。プレフィックスだけのものは部分的なので
   // 捨てる)。次に同じ曲を選んだら即再生できる。
-  if (illitFlacBuffer && illitFlacFullReady && illitSong) {
-    cacheIllitFlacBuffer(illitSong.id, illitFlacBuffer);
+  if (illitFlacBuffer && illitFlacFullReady && haltedSong) {
+    cacheIllitFlacBuffer(haltedSong.id, illitFlacBuffer);
   }
   illitFlacBuffer = null;
   stopIllitAudioEl();
@@ -4178,6 +4195,9 @@ if (typeof window !== "undefined") {
   const resumeOnGesture = () => {
     // /games 進入中の一時停止では何もしない (離れたら resume が再開する)。
     if (illitSuspended) return;
+    // 2026-11-29 日次 #10: MV モーダルが開いている間は自動再開しない
+    // (MV の音と設定 BGM が重なるのを防ぐ)。
+    if (illitMvOpen) return;
     // 再生中の原曲音源が止まっていたら、設定のオン/オフに関わらず再試行する。
     // 音楽ページは設定とは別に playIllitQueue で再生するため、ここで BGM 設定を
     // 条件にすると、初回 play() の失敗が二度と回復しない (既定で BGM はオフ)。

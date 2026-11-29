@@ -189,8 +189,9 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
   // P1-13: 閲覧数。canView を通った (表示が許可された) 閲覧だけを数える。
   // 見られない投稿の閲覧が件数に漏れることはない。同一閲覧者の連打・再読み込みは
   // shouldCountView (同一ユーザー/同一日は 1 回) で弾く。
+  // 2026-11-29 日次 #18: 自分の投稿の閲覧は数えない (X と同じ)。
   const viewerKey = meId || `ip:${getClientIp(req.headers)}`;
-  if (!isChildFetch && shouldCountView(viewerKey, params.id)) {
+  if (!isChildFetch && meId !== post.authorId && shouldCountView(viewerKey, params.id)) {
     await prisma.post.update({
       where: { id: params.id },
       data: { viewCount: { increment: 1 } },
@@ -201,6 +202,8 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
   // 祖先スレッド(この投稿が返信している元投稿を、遡れるところまで遡って取得)
   // タイムライン上で「何に対する返信か」がひと目で分かるよう、本文付きで返す。
   const ancestors: any[] = [];
+  // 2026-11-29 日次 #21: 祖先が 12 段で打ち切られたかどうか。
+  let ancestorsTruncated = false;
   // 子返信の追加読み込みでは祖先は不要（クライアントは既に持っている）。
   if (!isChildFetch) {
     let cursorParentId: string | null | undefined = post.parentId;
@@ -218,6 +221,8 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
       cursorParentId = anc.parentId;
       guard += 1;
     }
+    // 12 段まで遡ってもまだ親が残っているときは、上が切れたことになる。
+    ancestorsTruncated = guard >= MAX_DEPTH && !!cursorParentId;
   }
 
   // 返信ツリーの BFS。バズ投稿で全返信を一度に取得しないよう、階層ごとに
@@ -399,7 +404,7 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
     visibleTopLevelReplyCount === null
       ? shape(post)
       : { ...shape(post), _count: { ...(post as any)._count, replies: visibleTopLevelReplyCount } };
-  return NextResponse.json({ ...detailPost, ancestors: ancestors.map(shape), replies: shapedReplies, repliesNextCursor, repliesHasMore, cappedReplyIds });
+  return NextResponse.json({ ...detailPost, ancestors: ancestors.map(shape), ancestorsTruncated, replies: shapedReplies, repliesNextCursor, repliesHasMore, cappedReplyIds });
 }
 
 // P1-9: 投稿の編集 (本文・画像・公開範囲)。投稿者本人または管理者のみ。

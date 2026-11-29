@@ -202,7 +202,10 @@ export default function MusicQueuePanel({
             <button
               onClick={() => {
                 if (!snapshot) return;
-                playIllitQueue(snapshot.orderIds, snapshot.currentPos, { fromStart: true });
+                // 2026-11-29 日次 #11: 止めた曲は保存済みのレジューム位置から
+                // 再開する。fromStart を付けると途中位置が捨てられ、文言の
+                // 「続きから」と食い違う (以降の曲は頭から流れる)。
+                playIllitQueue(snapshot.orderIds, snapshot.currentPos);
               }}
               className="btn w-full"
             >

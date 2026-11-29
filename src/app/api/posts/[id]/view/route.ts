@@ -60,7 +60,8 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   // (鍵が違うと共有 Map での重複排除が働かない)。
   const viewerKey = meId || `ip:${getClientIp(req.headers)}`;
   let counted = false;
-  if (shouldCountView(viewerKey, post.id)) {
+  // 2026-11-29 日次 #18: 自分の投稿の閲覧は数えない (X と同じ)。
+  if (meId !== post.authorId && shouldCountView(viewerKey, post.id)) {
     counted = true;
     await prisma.post.update({ where: { id: post.id }, data: { viewCount: { increment: 1 } } }).catch(() => {});
   }

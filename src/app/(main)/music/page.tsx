@@ -283,6 +283,11 @@ export default function MusicPage() {
       // 再生が止まった (キュー終了など) ときも状態を追従する。
       const st = getIllitPlayerState();
       setPlayer((prev) => (samePlayerState(prev, st) ? prev : st));
+      // 2026-11-29 日次 #13: ミニプレイヤー側で音量を変えたときも
+      // スライダー表示を追従させる (ミニプレイヤーの追従 effect と同じ方式)。
+      // 値が変わっていないときは前の state を返して再レンダーを止める。
+      const v = getIllitBgmVolume();
+      setVolume((prev) => (Math.abs(prev - v) < 0.001 ? prev : v));
       // 再生中の曲・キューを覚えておく (停止後の再開・最初から再生用)。
       if (st.songId) {
         lastPlayedRef.current = { ids: st.queue, index: st.queueIndex, songId: st.songId };
