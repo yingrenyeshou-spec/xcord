@@ -5297,23 +5297,27 @@ export function attackDefOf(f: FighterState, kind: AttackKind): AttackDef {
       }
     }
     if (spec.behavior === "spinAttack" && air) {
-      // リンク回転斬り空中版 (S-M9。UFD): 初段 4.0% F8-9 / 多段 2.0% F12-13・
-      // 16-17・19-20・22-23・26-27・31-32・38-39 / 最終 4.0% F47-49。着地隙 30F。
+      // リンク回転斬り空中版 (S-M9。UFD): 初段 4.0% F8-9 / 前 2.0% F16-17・
+      // 22-23・31-32 / 後 2.0% F12-13・19-20・26-27・38-39 / 最終 4.0% F47-49。着地隙 30F。
       // 総 91F (C-L5。UFD アニメーション長。本家 79F は誤り)。地上版は単発 14% (減衰あり)。
-      // 前後ヒット分離 (C-L5): 後ヒット 2.0% は後方 (hitDir "back") で F12・19・26・38 の
-      // 1F 後ろ (F13・20・27・39) に出す。多段ヒット経路は 1 段ずつ順に処理するため、
-      // 同じ F の前後 2 段は前段が外すと後段の窓が過ぎて出ない。そのため後段を 1F ずらす。
+      // C-2906-NEW203: 前後窓を本家通りに是正 (旧は前段を F12・19・26・38 = 本家の後窓に
+      // 置き、後段を 1F ずらして F13・20・27・39 に出していた。旧構造では前方の相手に
+      // 2.0%×7 + 初段 + 〆 = 22% 入り、本家 (前方の相手は前窓のみ: 4 + 2×3 + 4 = 14%) より
+      // 8% 多かった)。段数は 13 → 9 (前 4 + 後 4 + 〆)。fix-check §56-9 の「13段」
+      // の期待値も 9段への更新が要る。
+      // 各段の固定ふっとび (C-2906-NEW203。本家 FKV。fixedKb は FKV と同一値):
+      // 前 107/107/71/62 (F8-9/16-17/22-23/31-32)、後 95 (全4窓)。
       // 多段は isRise の既定で運ぶ (carry。オートリンク 367° 相当)。最終段は桜井角度・
       // ヒットラグ 2.0 倍。各段の角度は本家値 (C-NEW-5: 前 367°/367°/83°/69°・
       // 後 145°/145°/150°/160°)。S-2203 のゲートにより具体角度 (83°/69°/145°/150°/
       // 160°/361°) は carry を上書きして吹っ飛びに反映される。367° の段だけ carry
-      // (オートリンク相当) のまま。角度なしの段 (F12・19・26・38) も carry する。
-      // 前 F12・19・26・38 の段は本家に前ヒットがない近似のため角度なし。
+      // (オートリンク相当) のまま。〆の BK30/KS200 → 比率法 354/4.53 は未適用
+      // (現状は top-level 320/3.6 のフォールバック。要フォローアップ)。
       d.startup = 8 / 60; d.startupF = 8;
       d.active = 42 / 60; d.activeF = 42;
       d.recovery = 41 / 60; d.recoveryF = 41; // 総 91F
       d.damage = 4.0;
-      d.hits = [{ damage: 4.0, startupF: 8, activeF: 2, angleDeg: 367 }, { damage: 2.0, startupF: 12, activeF: 2 }, { damage: 2.0, startupF: 13, activeF: 2, hitDir: "back", angleDeg: 145 }, { damage: 2.0, startupF: 16, activeF: 2, angleDeg: 367 }, { damage: 2.0, startupF: 19, activeF: 2 }, { damage: 2.0, startupF: 20, activeF: 2, hitDir: "back", angleDeg: 145 }, { damage: 2.0, startupF: 22, activeF: 2, angleDeg: 83 }, { damage: 2.0, startupF: 26, activeF: 2 }, { damage: 2.0, startupF: 27, activeF: 2, hitDir: "back", angleDeg: 150 }, { damage: 2.0, startupF: 31, activeF: 2, angleDeg: 69 }, { damage: 2.0, startupF: 38, activeF: 2 }, { damage: 2.0, startupF: 39, activeF: 2, hitDir: "back", angleDeg: 160 }, { damage: 4.0, startupF: 47, activeF: 3, angleDeg: 361, hitlagMult: 2.0 }];
+      d.hits = [{ damage: 4.0, startupF: 8, activeF: 2, angleDeg: 367, fixedKb: 107 }, { damage: 2.0, startupF: 12, activeF: 2, hitDir: "back", angleDeg: 145, fixedKb: 95 }, { damage: 2.0, startupF: 16, activeF: 2, angleDeg: 367, fixedKb: 107 }, { damage: 2.0, startupF: 19, activeF: 2, hitDir: "back", angleDeg: 145, fixedKb: 95 }, { damage: 2.0, startupF: 22, activeF: 2, angleDeg: 83, fixedKb: 71 }, { damage: 2.0, startupF: 26, activeF: 2, hitDir: "back", angleDeg: 150, fixedKb: 95 }, { damage: 2.0, startupF: 31, activeF: 2, angleDeg: 69, fixedKb: 62 }, { damage: 2.0, startupF: 38, activeF: 2, hitDir: "back", angleDeg: 160, fixedKb: 95 }, { damage: 4.0, startupF: 47, activeF: 3, angleDeg: 361, hitlagMult: 2.0 }];
     }
     if (spec.behavior === "spinningKong" && f.charId === "donkeyKong" && air) {
       // DK スピニングコング空中版 (S-M9。UFD): 初段 5.0% F4-6 / 多段 1.0% F10-12・
@@ -6335,9 +6339,10 @@ function armorFor(f: FighterState, kind: AttackKind, def: AttackDef, grounded: b
   if (c === "donkeyKong") {
     // ジャイアントパンチの SA はフルチャージ時のみ (本家: フルチャージの
     // 地上 F9–20 / 空中 F15–20。無ためは SA なし。旧: ため量に関わらず出ていた)。
-    if (kind === "neutralB" && (f.attack?.charge ?? 0) >= 1) return grounded ? { activeF: 9, endF: 20 } : { activeF: 15, endF: 20 };
-    if (kind === "sideB") return { activeF: 5, endF: 14 };
-    if (kind === "upB") return { activeF: 5, endF: 17 };
+    // C-2906-NEW194: endF は排他規約で最終F+1 (旧 {9,20}/{15,20}/{5,14}/{5,17} は末尾 1F 短かった)。
+    if (kind === "neutralB" && (f.attack?.charge ?? 0) >= 1) return grounded ? { activeF: 9, endF: 21 } : { activeF: 15, endF: 21 };
+    if (kind === "sideB") return { activeF: 5, endF: 15 };
+    if (kind === "upB") return { activeF: 5, endF: 18 };
   }
   if (c === "kirby") {
     // ストーン (SSBU: 25% ダメージアーマー。変身中は 25% 超の一撃で割れ、
@@ -6568,6 +6573,9 @@ function releaseCommandGrab(state: MatchState, grabber: FighterState) {
 }
 
 /** コマンド投げの吹っ飛び速度を KB 式から計算する (applyHit と同じ式。196Z3 追加1)。
+    S-2911-NEW96: applyHit と同じ近似式 (weightScale = sqrt(100/w) を全体に掛ける)。
+    通常投げの throwKbVelocity は本家式のため、投げとコマンド投げで体重の効き方が
+    違う内部不整合がある。式交換は将来ラウンド (NEW93/NEW96) で再較正と共に行う。
     本家は投げも KB 式で吹っ飛ぶため、固定速度だと高%で弱すぎる (ヘヴンズドアは
     100% で実質 38% 弱かった)。angleDeg 361° は投げでは常に空中扱い (38°) とする
     (投げは相手を浮かせてから打ち出すため)。kbDamage は加算後の蓄積%。
@@ -8673,6 +8681,10 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
     // 飛び道具は攻撃側は変化なし。防御側は間接 -1F、直接 +8F (S-DP1: direct フラグで区別)。
     // 飛び道具のパリィは攻撃側にヒットラグを与えない (本家: 飛び道具の使用者は hitstop を受けない)。
     // 防御側には 3F の行動可能無敵 (Dragdown: 3 frames of actionable intangibility)。
+    // S-2911-NEW94: パリィ時の攻撃側へのシールド押し出し倍率 (Ultimate) は未確認
+    // (Perfect shield 頁に Ultimate の記載なし。旧作のみ: Melee は通常シールドより
+    // 大きい、Brawl は 0.15倍、Smash 4 はほぼ除去)。本家値が分からないため、
+    // 現状は攻撃側・防御側とも押し出しなしのままにしておく (倍率の創作はしない)。
     const d = o.damage;
     const parryBase = hitlagSeconds(d, !!o.electric, false, o.hitlagMult ?? 1, !!o.crouch, state.fighters.length);
     if (o.fromProjectile) {
@@ -8904,6 +8916,14 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
   // 全ダッシュ攻撃) は baseKb が既に B×5.4 のため復元しない。
   // (旧式は baseKb + kbDamage×growthKb で、加算前%を加算後%と誤認していた
   // ため、低%で過小・高%で過大な急峻なカーブになっていた。)
+  // S-2911-NEW96 (deferred): 通常投げだけが本家 KB 式 (throwKbVelocity) で、
+  // 通常技・コマンド投げは近似式 (体重係数 weightScale = sqrt(100/w) を KB 全体に
+  // 掛ける。本家式は体重項 200/(w+100)×1.4 が成長項の中にだけあり、+18 の定数項と
+  // BKB には掛からない)。同じ相手・同じ%でも投げと通常技で体重の効き方が違う内部
+  // 不整合。構造誤差は 0% で ±14% (フォックス +14.0%・クッパ −13.9%)、100% で
+  // ±5%、200% で ±3% (NEW93 の数値化。式の比較のみ)。applyHit の式を本家式に
+  // 置き換えるには全ロースターの再較正＋プローブが要るため、本ラウンドでは式を
+  // 変えず、将来の式交換ラウンド (NEW93/NEW96) への申し送りとして記録する。
   let kb = ((kbDirect ? o.baseKb : o.baseKb / 1.05 + o.growthKb * o.damage) + kbDamage * o.growthKb * staleKb) * ws * rage * (o.crouch ? 0.85 : 1);
   // 固定ふっとび (S-RF1。本家: レイジ・陳腐化・しゃがみ軽減・蓄積%は乗らない。
   // 体重係数だけが掛かる。Dragdown の値は本家 KB 単位のため ×5.4 でエンジン換算)。
@@ -11476,7 +11496,11 @@ const PUMMEL_INTERVAL_F: Partial<Record<CharacterId, number>> = {
     約 100% 撃墜、上投げは約 160% 撃墜 (2026-11-14 撃墜修正で再測定)。
     カズヤ後ろ投げは撃墜投げ (14%)、スティーブ下投げは
     アンビル 15%。下投げの埋め (クルール) はエンジンに仕組みがないため通常の下投げ。
-    パンメルもキャラ別 (カズヤ 3.4% は全キャラ最強)。 */
+    パンメルもキャラ別 (カズヤ 3.4% は全キャラ最強)。
+    C-2906-NEW177: bkb/kbg/angleDeg が揃う投げは throwKbVelocity の式経路で投げられ、
+    上の kbMult/kbRate 較正・撃墜%の記述は適用されない (死に値)。式経路の 0% 初速
+    (被害者マリオ・1v1): リンク上 648・フォックス上 946・クルール前 730・クルール後 841・
+    クルール上 1003・マリオ後 870・ピカチュウ上 726 px/s。 */
 export type ThrowDir = "f" | "b" | "u" | "d";
 export type ThrowDef = { damage: number; vx: number; vy: number; stun: number;
   /** 本家 KB (F2/M-1): BKB・KBG・角度が揃うと投げのふっとびを本家 KB 式で
@@ -11488,7 +11512,7 @@ export type ThrowDef = { damage: number; vx: number; vy: number; stun: number;
       ときに指定。未指定時は damage)。カズヤ後ろ投げは 0%、フォックス後ろ/上投げは
       2%、ファルコン前/後/上投げは 4/4/5%。 */
   kbDamage?: number;
-  kbMult?: number; /** 投げの蓄積%あたりの伸び率 (KBG 相当。未指定時は後ろ投げ 0.003・上投げ 0.0035)。本家は投げごとに KBG が大きく違う (カズヤ後ろ投げ 340・リンク上投げ 230 など) ため、極端な投げはここで傾きを調整する。kbMult が 0% 時の初速、kbRate が伸びを決める */ kbRate?: number; /** 埋め投げ (クルール下投げ 6%)。打ち上げずに埋める */ bury?: boolean; /** 技中の多段ヒット (C-B17・C-L12): 投げ前に与えるダメージ。frame = 投げ開始からのフレーム。release (投げダメージ) は ThrowDef.damage と releaseF で別に扱う */ hits?: { frame: number; damage: number; /** スティーブ下投げの金床ヒット: 鉄が無いと発火せず、発火時に鉄を 1 消費する */ needsIron?: boolean }[]; /** 投げ中の周囲への巻き込み (C-K4): カービィ上投げは F45-53 に周囲へ 7.0%。frame = 投げ開始からのフレーム (1 回だけ発火)。radius = カービィ中心からの半径 (px)。KB は未確認のため巻き込み既定値 (300/3.4) */ collateral?: { frame: number; damage: number; radius: number } };
+  kbMult?: number; /** 投げの蓄積%あたりの伸び率 (KBG 相当。未指定時は後ろ投げ 0.003・上投げ 0.0035)。本家は投げごとに KBG が大きく違う (カズヤ後ろ投げ 340・リンク上投げ 230 など) ため、極端な投げはここで傾きを調整する。kbMult が 0% 時の初速、kbRate が伸びを決める (旧経路のみ。bkb/kbg/angleDeg が揃う投げでは throwKbVelocity (式経路) が使われ、kbMult/kbRate は読まれない死に値。C-2906-NEW177。生きるのは bkb/kbg/angleDeg のいずれかが無い投げだけ) */ kbRate?: number; /** 埋め投げ (クルール下投げ 6%)。打ち上げずに埋める */ bury?: boolean; /** 技中の多段ヒット (C-B17・C-L12): 投げ前に与えるダメージ。frame = 投げ開始からのフレーム。release (投げダメージ) は ThrowDef.damage と releaseF で別に扱う */ hits?: { frame: number; damage: number; /** スティーブ下投げの金床ヒット: 鉄が無いと発火せず、発火時に鉄を 1 消費する */ needsIron?: boolean }[]; /** 投げ中の周囲への巻き込み (C-K4): カービィ上投げは F45-53 に周囲へ 7.0%。frame = 投げ開始からのフレーム (1 回だけ発火)。radius = カービィ中心からの半径 (px)。KB は未確認のため巻き込み既定値 (300/3.4) */ collateral?: { frame: number; damage: number; radius: number } };
 const THROW_DEFS: Partial<Record<CharacterId, Partial<Record<ThrowDir, ThrowDef>>>> = {
   mario: {
     // 投げ全方向 (本家 UFD: 前 8.0%・45° / 後 11.0%・45° / 上 7.0%・90° /
@@ -11504,6 +11528,10 @@ const THROW_DEFS: Partial<Record<CharacterId, Partial<Record<ThrowDir, ThrowDef>
     // 実KB は 0%→200% で 2.48 倍になるが既定では 1.6 倍しかない)。
     // kbMult 0.77 は無入力境界 ~127% を維持するための調整 (0% 初速
     // 560px/s)。復帰あり境界は ~254%→~200% 方向へ (manifest 170 実測)。
+    // C-2906-NEW177: 上の kbMult/kbRate 較正は死に値。bkb/kbg/angleDeg
+    // 揃いのため式経路 (throwKbVelocity) で投げられ、0% 初速は 870px/s
+    // (被害者マリオ・1v1。旧経路 567px/s)。無入力境界 ~127%・中央 ~160%
+    // の較正は式経路では適用されない (要プローブ実測)。
     // 振り回し中の巻き込み 8.0% (C-2106-NEW11。本家 UFD: 50°・BKB 100・
     // KBG 70・13-39F)。窓 13-39F はカービィ上投げの前例 (窓 F45-53 を
     // frame 45 の単発で近似) に倣い、窓開始 F13 の単発で近似。半径 70 は
@@ -11527,6 +11555,9 @@ const THROW_DEFS: Partial<Record<CharacterId, Partial<Record<ThrowDir, ThrowDef>
     // (本家 28.8F に近づく)。
     // kbRate 0.006 (KBG 55 相当。マリオ後ろ投げ KBG 66→0.0074 からの比例)
     // で%伸びを付け、~20% で前投げ→DA が切れる (SmashWiki)。
+    // C-2906-NEW177: kbRate 0.006 は死に値 (式経路)。式経路の 0% 初速は
+    // 730px/s (被害者マリオ・1v1) で、上の「560px/s に較正 (600 は上限)」
+    // の判断は式経路では成立しない (730 > 600)。0% コンボの実態は要プローブ。
     // F24-26 の 7.0% 判定は巻き込みか前段ヒットか不明のため未追加 (要確認)。
     f: { damage: 10, vx: 345, vy: -441, stun: 0.55, kbRate: 0.006, bkb: 60, kbg: 55, angleDeg: 52 },
     // 後ろ投げ 35° (596, -418)。本家は崖際 124% 撃墜 (SmashWiki)。
@@ -11535,9 +11566,16 @@ const THROW_DEFS: Partial<Record<CharacterId, Partial<Record<ThrowDir, ThrowDef>
     // より緩やか — エンジンの崖際→ブラスト距離 (490px) が本家より短く、
     // 実KB の傾きでは 0% でも崖際撃墜してしまう。0% の打ち上げ強さ
     // (691 px/s) を優先し、傾きを犠牲にした (中央撃墜は >320% になる)。
+    // C-2906-NEW177: kbMult 0.94/kbRate 0.0014 は死に値 (式経路)。式経路の
+    // 0% 初速は 841px/s (旧 691px/s の +22%)、124% では 1458px/s (旧 811
+    // の +80%)。上の「崖際 ~124%」較正 (しきい値 ~800px/s) は適用されず、
+    // 実際の崖際撃墜は大幅に早い疑い (要プローブ実測)。
     b: { damage: 11, vx: 596, vy: -418, stun: 0.55, kbMult: 0.94, kbRate: 0.0014, bkb: 70, kbg: 56, angleDeg: 35 },
     // 上投げ 16%。kbRate 0.0019 (初速 1500 が既に高いため、既定 0.0035 より
     // 緩やかにして中央 ~160% に調整。実測)。
+    // C-2906-NEW177: kbMult 1.0/kbRate 0.0019 は死に値 (式経路)。式経路の
+    // 0% 初速は 1003px/s (旧 1517px/s ≒ 1500 の -34%)。「中央 ~160%」
+    // の較正は式経路では適用されない (要プローブ実測)。
     u: { damage: 16, vx: 80, vy: -1500, stun: 0.6, kbMult: 1.0, kbRate: 0.0019, bkb: 85, kbg: 44, angleDeg: 90 },
     // 下投げは埋め (本家 5%。旧 6% は誤り。埋めは releaseThrow の bury 側で処理)。
     d: { damage: 5, vx: 0, vy: 0, stun: 0.5, bury: true, bkb: 30, kbg: 90, angleDeg: 48 },
@@ -11582,6 +11620,9 @@ const THROW_DEFS: Partial<Record<CharacterId, Partial<Record<ThrowDir, ThrowDef>
     // 上投げ: 本家は 5.0% (F26) + 2.0% (リリース F28) = 7.0% (C-L12)。角度 90°。
     // kbRate 0.0053 (KBG 230 相当。既定 0.0035 では 385% まで撃墜しなかった)
     // で中央 ~256% に調整 (dump 参考値のため要確認)。
+    // C-2906-NEW177: kbRate 0.0053 は死に値 (式経路)。式経路の 0% 初速は
+    // 648px/s (旧 832px/s の -22%)、256% では 2259px/s (旧 1961 の +15%)。
+    // 「中央 ~256%」の較正は式経路では適用されない (要プローブ実測)。
     u: { damage: 2.0, vx: 80, vy: -820, stun: 0.6, hits: [{ frame: 26, damage: 5.0 }], kbRate: 0.0053, bkb: 24, kbg: 230, angleDeg: 90 },
     // 下投げ: 本家は 3.0% (F22) + 3.0% (リリース F24) = 6.0% (C-L12)。角度 83°。
     // リンクの下投げは投げ手のラグが 25F と長いため硬直 0.7s (S-TH3。0.65s では上空中が 1T 遅れた)。
@@ -11596,6 +11637,9 @@ const THROW_DEFS: Partial<Record<CharacterId, Partial<Record<ThrowDir, ThrowDef>
     // 上投げ: 本家は 3.0% (F14) + 投げ 5.0% (F16) = 8.0%。最強の撃墜投げ
     // (本家 ~160%)。kbRate 0.0086 (KBG 129 相当の急な伸び。既定 0.0035
     // では >320% まで撃墜しなかった) で中央 ~160% に調整 (実測)。
+    // C-2906-NEW177: kbRate 0.0086 は死に値 (式経路)。式経路の 0% 初速は
+    // 726px/s (旧 832px/s)。「中央 ~160%」の較正は式経路では適用されない
+    // (要プローブ実測)。
     u: { damage: 5, vx: 80, vy: -820, stun: 0.6, hits: [{ frame: 14, damage: 3.0 }], kbRate: 0.0086, bkb: 48, kbg: 129, angleDeg: 90 },
     // 下投げ 83° (85, -695)。
     d: { damage: 5, vx: 85, vy: -695, stun: 0.65, bkb: 60, kbg: 100, angleDeg: 83 },
@@ -11644,6 +11688,9 @@ const THROW_DEFS: Partial<Record<CharacterId, Partial<Record<ThrowDir, ThrowDef>
     // 後ろ投げと同じくリリース後の弾は未対応。合計 8% を F7 一括で維持。
     // kbRate 0.0041 (KBG 110 相当。既定 0.0035 では 344% まで撃墜しなかった)
     // で中央 ~294% に調整 (SmashWiki。実測)。
+    // C-2906-NEW177: kbRate 0.0041 は死に値 (式経路)。式経路の 0% 初速は
+    // 946px/s (旧 893px/s の +6%)、256% では 1717px/s (旧 1829 の -6%)。
+    // 「中央 ~294%」の較正は式経路では適用されない (要プローブ実測)。
     u: { damage: 8, vx: 80, vy: -880, stun: 0.95, kbRate: 0.0041, bkb: 75, kbg: 110, angleDeg: 90, kbDamage: 2 }, // S-TH3: 0% で上空中が届くよう打ち上げを強化 (旧 -820 では被害者が着地してしまう。15% の -857 でつながるため -880 に)
     // 下投げ: 本家はブラスター 2.0%×3 (F26/29/32) + 投げ 1.0% (F34) = 7.0%・60°。
     // 旧は 3.0% 単発で合計が誤っていた。
@@ -11819,20 +11866,20 @@ const THROW_FRAMES: Partial<Record<CharacterId, Partial<Record<ThrowDir, { relea
 };
 /** DK の通常投げのフレーム (UFD の投げ表: リリース F / 行動可能 F / 総 F)。
     行動可能 F = 投げ終わりに動けるまでの時間。releaseF で相手を放し、actF まで
-    投げ手は動けない (本家通り。旧仕様は即リリースで 2F で動けた)。 */
+    投げ手は動けない (本家通り。旧仕様は即リリースで 2F で動けた)。C-2906-NEW178: actF +1 (通常 b 39→40・u 43→44・d 54→55、担ぎ f 45→46・b 42→43・u 29→30・d 44→45。本家 Interruptible。旧は 1F 短かった)。 */
 const DK_THROW_FRAMES: Record<ThrowDir, { releaseF: number; actF: number; totalF: number }> = {
-  b: { releaseF: 15, actF: 39, totalF: 65 },
-  u: { releaseF: 14, actF: 43, totalF: 59 },
-  d: { releaseF: 19, actF: 54, totalF: 64 },
+  b: { releaseF: 15, actF: 40, totalF: 65 },
+  u: { releaseF: 14, actF: 44, totalF: 59 },
+  d: { releaseF: 19, actF: 55, totalF: 64 },
   // 前投げは存在しない (前+攻撃 = 担ぎ移行)。未使用のフォールバック。
   f: { releaseF: 15, actF: 40, totalF: 65 },
 };
 /** DK の担ぎ投げのフレーム (UFD の投げ表)。担ぎ投げは投げモーション中に KB アーマー。 */
 const CARGO_THROW_FRAMES: Record<ThrowDir, { releaseF: number; actF: number; totalF: number }> = {
-  f: { releaseF: 15, actF: 45, totalF: 64 },
-  b: { releaseF: 16, actF: 42, totalF: 59 },
-  u: { releaseF: 15, actF: 29, totalF: 49 },
-  d: { releaseF: 17, actF: 44, totalF: 59 },
+  f: { releaseF: 15, actF: 46, totalF: 64 },
+  b: { releaseF: 16, actF: 43, totalF: 59 },
+  u: { releaseF: 15, actF: 30, totalF: 49 },
+  d: { releaseF: 17, actF: 45, totalF: 59 },
 };
 
 /** 投げ定義を返す。未指定は既定値 (前/後 9%、上/下 8%、硬直 0.5〜0.6 秒)。 */
@@ -16147,28 +16194,34 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
     }
 
     // ---- マルスのシールドブレイカーのため (NEW_CHARS N9) ----
-    // B 長押しでため続け、離すと発射する。キャンセルでため量は保持される。
-    // フルチャージは 60F。ため中は移動できない。
-    // 角度変更 (C-M11): 上/下入力はためキャンセルではなく角度変更になる
-    // (本家: 上/下に角度変更可)。空中でためると空中運動量を失い、
-    // リリース時に前方へ運動量が付く (未ため 0.5・フル 2.0 単位/F)。
+    // B 長押しでため続け、離すと発射する。フルチャージは 60F。ため中は移動できない。
+    // S-2911-NEW98 (本家 SmashWiki「Charge」表: Shield-cancellable? No /
+    // Automatically activates at full charge): シールド・つかみ・ジャンプ・方向の
+    // 入力でためをキャンセルできない (旧キャンセル分岐は削除)。フルチャージ (1.0)
+    // に達したら B を押したまま自動発動する。ため量は発射まで保持される
+    // (キャンセル自体がないため「キャンセルで保持」の旧記述も削除)。
+    // 角度変更 (C-M11): 上/下入力は角度変更になる (本家: 上/下に角度変更可)。
+    // 空中でためると空中運動量を失い、リリース時に前方へ運動量が付く
+    // (未ため 0.5・フル 2.0 単位/F)。
     if (f.charId === "marth" && f.shieldBreakerCharging) {
-      const cancel =
-        (input.shield && !f.prevShield) || (input.grab && !f.prevGrab) || (input.jump && !f.prevJump) ||
-        (input.left && !f.prevLeft) || (input.right && !f.prevRight);
       // 上/下は角度変更 (ためは続く)。上 = 1、下 = -1。
       if (input.up && !f.prevUp) f.shieldBreakerAngle = 1;
       if (input.down && !f.prevDown) f.shieldBreakerAngle = -1;
       // 空中ためは運動量を失う (本家と同じ)。
       if (!f.grounded) f.vx = approach(f.vx, 0, 1500 * STEP);
-      if (cancel) {
-        f.shieldBreakerCharging = false;
-      } else if (input.special) {
+      if (input.special) {
         f.shieldBreakerCharge = Math.min(1, f.shieldBreakerCharge + STEP / (60 / 60));
         // 浮動小数点の累積誤差で 1.0 ちょうどにならない (120 tick 後に
         // 0.9999999999999989) と `>= 1` が永遠に真にならないので、誤差範囲で
         // 1 に丸める (DK のためパンチと同じ 1 行スナップ。P1)。
         if (f.shieldBreakerCharge > 1 - 1e-9) f.shieldBreakerCharge = 1;
+        if (f.shieldBreakerCharge >= 1) {
+          // フルチャージで自動発動 (本家)。発射パターンはリリース時と同一
+          // (空中は前方へ運動量 700px/s = フル 2.0 単位/F、地上は運動量なし)。
+          f.shieldBreakerCharging = false;
+          if (!f.grounded) f.vx = f.facing * (175 + 525 * f.shieldBreakerCharge);
+          f.attack = { kind: "neutralB", t: 0, hits: false, behavior: "shieldBreaker", grounded: f.grounded };
+        }
       } else {
         f.shieldBreakerCharging = false;
         // 空中リリースは前方へ運動量が付く (本家: 未ため 0.5・フル 2.0 単位/F
@@ -16180,6 +16233,12 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
 
     // ---- セフィロスのフレアのため (本家): B 長押しでため続け、離すと発射する。
     // ためは蓄積しない (キャンセル・発射で 0 に戻る)。フルチャージは約 103F。
+    // S-2911-NEW98 補足 (本家 SmashWiki「Flare / Megaflare / Gigaflare」):
+    // フレア／メガフレア段階ではシールド／ジャンプでキャンセル可 (ためは失われる)
+    // ため、ここのキャンセル分岐は残す (シールドブレイカーの No とは別物。
+    // 旧「フレアブレードも No」はクロム／ロイの話で、セフィロスのフレアには当たらない。
+    // クロムのフレアブレードは既にキャンセルなし＋240F 自動発射)。ギガフレア段階
+    // ではキャンセル不可で、フルチャージで自動発動する。
     // ため F20 以降でジャンプ/シールド/つかみによるキャンセル可。
     // キャンセル時はジャンプ・シールドの入力バッファ (0.15 秒) が生きるため、
     // 翌ティックにジャンプ・シールド (地上 + 方向なら回避) が出る。
@@ -16191,6 +16250,14 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
         f.flareChargeF = 0;
       } else if (input.special) {
         f.flareChargeF = Math.min(103, f.flareChargeF + STEP * 60);
+        if (f.flareChargeF >= 103) {
+          // フルチャージ (ギガフレア) で自動発動 (本家: automatically launch
+          // when fully charged)。103F に達したティックで発射するため、
+          // ギガフレア段階でのキャンセル不可も同時に満たす。
+          f.flareCharging = false;
+          f.flareChargeF = 0;
+          f.attack = { kind: "neutralB", t: 0, hits: false, behavior: "flare", grounded: f.grounded, charge: 2 };
+        }
       } else {
         f.flareCharging = false;
         const stage = f.flareChargeF >= 103 ? 2 : f.flareChargeF >= 31 ? 1 : 0;
@@ -22448,13 +22515,10 @@ export function drainEvents(state: MatchState): { hits: HitEvent[]; kos: KoEvent
 
 // ---- CPU ----
 // 難易度で反応速度と攻撃頻度を変える。1-9 の数値レベルにも対応。
-export type CpuLevel = "easy" | "normal" | "hard";
-
-const CPU_PROFILE: Record<CpuLevel, { react: number; aggro: number; jumpChance: number; shieldChance: number }> = {
-  easy: { react: 0.28, aggro: 0.35, jumpChance: 0.2, shieldChance: 0.05 },
-  normal: { react: 0.16, aggro: 0.6, jumpChance: 0.4, shieldChance: 0.18 },
-  hard: { react: 0.08, aggro: 0.85, jumpChance: 0.6, shieldChance: 0.35 },
-};
+// S-2911-NEW95: 旧 easy/normal/hard の CPU_PROFILE 表と cpuInput ラッパーは
+// デッドコードのため削除 (CPU_PROFILE を読むのは cpuInput だけで、cpuInput の
+// 呼び出し元はコード全体に 0件。実ゲームは cpuInputByLevel → cpuInputWithProfile
+// を使う。react はインラインプロファイルでも読まれず、反応は reactDelay の式が担う)。
 
 type CpuProfile = {
   react: number; aggro: number; jumpChance: number; shieldChance: number;
@@ -22789,14 +22853,19 @@ function cpuInputWithProfile(state: MatchState, self: FighterState, p: CpuProfil
       } else if (!underPlatform && self.jumpsLeft <= 0 && edgeDist > 100 && belowTop && levelNum >= 6 && (self.charId === "fox" || self.charId === "falcon" || self.charId === "ganondorf") && t >= (brain.specialCooldownUntil ?? 0)) {
         // 横Bで横の間合いを詰める (196Z3 項目14)。フォックス・ファルコン・
         // ガノンの横Bは横復帰。ジャンプを使い切って崖まで横に遠いときに使う。
-        // C-CPU-NEW4: 横B復帰は Lv6 以上のみ (本家: 低レベルは上Bだけの単純な復帰)。
+        // C-CPU-NEW4: 横B復帰は Lv6 以上のみ。S-2911-NEW97: 旧文言「本家: 低レベルは
+        // 上Bだけの単純な復帰」は誤解を招くため訂正 — レベルで制限されているのは
+        // 横B復帰とヨッシー下B復帰だけで、二段ジャンプ・壁ジャンプ・テザーには
+        // レベル制限がなく Lv1 の CPU も使う。本家の低レベル CPU の復帰選択は
+        // 未確認のため、ゲートの追加はしない (コメントの訂正のみ)。
         // 横Bで崖へ寄せ、届いたら上Bで上がる。クールダウンで連発を防ぐ。
         input.special = true;
         input.left = toward < 0; input.right = toward > 0;
         brain.specialCooldownUntil = t + 1.5;
       } else if (self.charId === "yoshi" && levelNum >= 6 && belowTop && self.jumpsLeft <= 0 && self.vy > 0 && t >= (brain.specialCooldownUntil ?? 0)) {
         // 下Bで上に跳ぶ (196Z3 項目14)。ヨッシーボムは F7 で小さく跳ぶ (-434)。
-        // C-CPU-NEW4: 下B復帰は Lv6 以上のみ (本家: 低レベルは上Bだけの単純な復帰)。
+        // C-CPU-NEW4: 下B復帰は Lv6 以上のみ (S-2911-NEW97: 旧文言「本家: 低レベルは
+        // 上Bだけ」は訂正。上記の横B復帰の注記を参照)。
         // 崖の下で落ちているときに下Bで高さを稼ぐ。クールダウンで連発を防ぐ。
         input.special = true; input.down = true;
         brain.specialCooldownUntil = t + 1.5;
@@ -23445,16 +23514,6 @@ function cpuInputWithProfile(state: MatchState, self: FighterState, p: CpuProfil
     }
   }
   return input;
-}
-
-export function cpuInput(state: MatchState, self: FighterState, level: CpuLevel, t: number): FighterInput {
-  const base = CPU_PROFILE[level];
-  const levelNum = level === "easy" ? 1 : level === "hard" ? 9 : 5;
-  return cpuInputWithProfile(
-    state, self,
-    { ...base, dodgeChance: 0.08, specialChance: 0.1 },
-    t, levelNum,
-  );
 }
 
 /** CPU レベル 1-9 (1 = よわい、5 = ふつう、9 = 最強)。 */

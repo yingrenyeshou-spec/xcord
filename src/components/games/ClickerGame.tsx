@@ -35,8 +35,10 @@ import {
   emptySave,
   hasValidClickerSave,
   loadClickerSave,
+  parseClickerSave,
   pickClickerSave,
   saveClickerSave,
+  saveTranscendBackup,
   type ClickerStyle,
   type Save,
 } from "@/lib/clickerSave";
@@ -1344,6 +1346,11 @@ export default function ClickerGame() {
           saveClickerSave(s);
         }
         serverSyncedRef.current = true;
+        // ローカルのティアがサーバーより大きい場合は、ローカルをサーバーへ即送信する
+        // (超越後に別端末でティア 0 がサーバーへ書かれていた場合の復旧。1 秒間隔の
+        // 定期保存でもいずれ送られるが、タブをすぐ閉じると届かないためここで送る)。
+        const serverParsed = parseClickerSave(serverData);
+        if (serverParsed && s.tier > serverParsed.tier) pushClickerProgress(s, true);
       }
       if (!alive) return;
       const m = computeMults(s);
@@ -2121,7 +2128,7 @@ export default function ClickerGame() {
     if (gain <= 0) return;
     if (
       !window.confirm(
-        `転生しますか？\n【失うもの】コイン・施設・施設レベル・クリック強化・施設専用強化・相乗強化・庭園の作物\n【残るもの】全体強化・研究・転生ショップ・転生ポイント・型・称号・目標・挑戦・クエスト・庭園の永続ボーナス・総クリック・累計獲得・コインスキン・デイリー連続\n代わりに転生ポイント +${gain} を獲得し、転生ボーナス（生産・クリック +${prestigeBonusPercent(state.prestiges + 1)}%）が永続します。転生直後は3分間 生産×2 の再出発ブースト付き。`,
+        `転生しますか？\n【失うもの】コイン・施設・施設レベル・クリック強化・施設専用強化・相乗強化・庭園の作物\n【残るもの】超越ティア・全体強化・研究・転生ショップ・転生ポイント・型・称号・目標・挑戦・クエスト・庭園の永続ボーナス・総クリック・累計獲得・コインスキン・デイリー連続\n代わりに転生ポイント +${gain} を獲得し、転生ボーナス（生産・クリック +${prestigeBonusPercent(state.prestiges + 1)}%）が永続します。転生直後は3分間 生産×2 の再出発ブースト付き。`,
       )
     )
       return;
@@ -2142,50 +2149,57 @@ export default function ClickerGame() {
     setWager(null);
     boostRef.current = null;
     setBoost(null);
-    setState((s) => {
-      const fresh = emptySave();
-      return {
-        ...fresh,
-        coins: startCoins,
-        totalClicks: s.totalClicks,
-        totalEarned: s.totalEarned,
-        totalEarnedRun: 0,
-        prestiges: s.prestiges + 1,
-        prestigePoints: s.prestigePoints + gain,
-        prestigeShop: s.prestigeShop,
-        milestones: s.milestones,
-        challenges: s.challenges,
-        quests: s.quests,
-        gardenProdBonus: s.gardenProdBonus,
-        jackpots: s.jackpots,
-        goldRushes: s.goldRushes,
-        luckyCoins: s.luckyCoins,
-        perfectGoldens: s.perfectGoldens,
-        megaLuckies: s.megaLuckies,
-        comboBoosts: s.comboBoosts,
-        wagersPlayed: s.wagersPlayed,
-        wagersWon: s.wagersWon,
-        style: pendingStyle ?? s.style,
-        ascensions: s.ascensions,
-        ascensionPoints: s.ascensionPoints,
-        ascensionShop: s.ascensionShop,
-        globalUps: s.globalUps,
-        research: s.research,
-        coinSkin: s.coinSkin,
-        lastDaily: s.lastDaily,
-        dailyStreak: s.dailyStreak,
-        goldenClicked: s.goldenClicked,
-        frenzies: s.frenzies,
-        clickStorms: s.clickStorms,
-        buildingFrenzies: s.buildingFrenzies,
-        crits: s.crits,
-        bestCombo: s.bestCombo,
-        bestPerSecond: s.bestPerSecond,
-        bestClickPower: s.bestClickPower,
-        playSeconds: s.playSeconds,
-        lastSeen: Date.now(),
-      };
-    });
+    // 転生後のセーブをその場で作り、state・ローカル・サーバーへ即反映する。
+    // (doTranscend と同じく、1 秒間隔の定期保存だけだと転生直後にタブを閉じたときに
+    // サーバーへ tier 付きセーブが届かず、別端末で tier 0 に上書きされて消える。)
+    const base = stateRef.current;
+    const prestiged: Save = {
+      ...emptySave(),
+      coins: startCoins,
+      totalClicks: base.totalClicks,
+      totalEarned: base.totalEarned,
+      totalEarnedRun: 0,
+      tier: base.tier,
+      tierReachedAt: base.tierReachedAt,
+      prestiges: base.prestiges + 1,
+      prestigePoints: base.prestigePoints + gain,
+      prestigeShop: base.prestigeShop,
+      milestones: base.milestones,
+      challenges: base.challenges,
+      quests: base.quests,
+      gardenProdBonus: base.gardenProdBonus,
+      jackpots: base.jackpots,
+      goldRushes: base.goldRushes,
+      luckyCoins: base.luckyCoins,
+      perfectGoldens: base.perfectGoldens,
+      megaLuckies: base.megaLuckies,
+      comboBoosts: base.comboBoosts,
+      wagersPlayed: base.wagersPlayed,
+      wagersWon: base.wagersWon,
+      style: pendingStyle ?? base.style,
+      ascensions: base.ascensions,
+      ascensionPoints: base.ascensionPoints,
+      ascensionShop: base.ascensionShop,
+      globalUps: base.globalUps,
+      research: base.research,
+      coinSkin: base.coinSkin,
+      lastDaily: base.lastDaily,
+      dailyStreak: base.dailyStreak,
+      goldenClicked: base.goldenClicked,
+      frenzies: base.frenzies,
+      clickStorms: base.clickStorms,
+      buildingFrenzies: base.buildingFrenzies,
+      crits: base.crits,
+      bestCombo: base.bestCombo,
+      bestPerSecond: base.bestPerSecond,
+      bestClickPower: base.bestClickPower,
+      playSeconds: base.playSeconds,
+      lastSeen: Date.now(),
+    };
+    setState(prestiged);
+    saveClickerSave(prestiged);
+    // reset() / doTranscend と同じくサーバーへ即送信する (30 秒スロットルを無視)。
+    pushClickerProgress(prestiged, true);
     setPendingStyle(null);
     applyBoost(REBIRTH_BOOST_MULT, PRESTIGE_BOOST_SECONDS, "再出発ブースト");
     setShopSnap({ coins: startCoins, totalEarned: state.totalEarned });
@@ -2200,7 +2214,7 @@ export default function ClickerGame() {
     if (!canAscend) return;
     if (
       !window.confirm(
-        `覚醒しますか？\n【失うもの】コイン・施設・施設レベル・クリック強化・施設専用強化・相乗強化・転生回数・転生ポイント・庭園の作物\n【残るもの】全体強化・研究・転生ショップ・覚醒ショップ・覚醒ポイント・型・称号・目標・挑戦・クエスト・庭園の永続ボーナス・総クリック・累計獲得・コインスキン・デイリー連続\n代わりに覚醒ポイント +${aGain} を獲得し、覚醒ボーナス（生産・クリック +${(state.ascensions + 1) * 100}%）が永続します。覚醒直後は5分間 生産×2 の再出発ブースト付き。`,
+        `覚醒しますか？\n【失うもの】コイン・施設・施設レベル・クリック強化・施設専用強化・相乗強化・転生回数・転生ポイント・庭園の作物\n【残るもの】超越ティア・全体強化・研究・転生ショップ・覚醒ショップ・覚醒ポイント・型・称号・目標・挑戦・クエスト・庭園の永続ボーナス・総クリック・累計獲得・コインスキン・デイリー連続\n代わりに覚醒ポイント +${aGain} を獲得し、覚醒ボーナス（生産・クリック +${(state.ascensions + 1) * 100}%）が永続します。覚醒直後は5分間 生産×2 の再出発ブースト付き。`,
       )
     )
       return;
@@ -2221,50 +2235,57 @@ export default function ClickerGame() {
     setWager(null);
     boostRef.current = null;
     setBoost(null);
-    setState((s) => {
-      const fresh = emptySave();
-      return {
-        ...fresh,
-        coins: startCoins,
-        totalClicks: s.totalClicks,
-        totalEarned: s.totalEarned,
-        totalEarnedRun: 0,
-        prestiges: 0,
-        prestigePoints: 0,
-        prestigeShop: s.prestigeShop,
-        milestones: s.milestones,
-        challenges: s.challenges,
-        quests: s.quests,
-        gardenProdBonus: s.gardenProdBonus,
-        jackpots: s.jackpots,
-        goldRushes: s.goldRushes,
-        luckyCoins: s.luckyCoins,
-        perfectGoldens: s.perfectGoldens,
-        megaLuckies: s.megaLuckies,
-        comboBoosts: s.comboBoosts,
-        wagersPlayed: s.wagersPlayed,
-        wagersWon: s.wagersWon,
-        style: s.style,
-        ascensions: s.ascensions + 1,
-        ascensionPoints: s.ascensionPoints + aGain,
-        ascensionShop: s.ascensionShop,
-        globalUps: s.globalUps,
-        research: s.research,
-        coinSkin: s.coinSkin,
-        lastDaily: s.lastDaily,
-        dailyStreak: s.dailyStreak,
-        goldenClicked: s.goldenClicked,
-        frenzies: s.frenzies,
-        clickStorms: s.clickStorms,
-        buildingFrenzies: s.buildingFrenzies,
-        crits: s.crits,
-        bestCombo: s.bestCombo,
-        bestPerSecond: s.bestPerSecond,
-        bestClickPower: s.bestClickPower,
-        playSeconds: s.playSeconds,
-        lastSeen: Date.now(),
-      };
-    });
+    // 覚醒後のセーブをその場で作り、state・ローカル・サーバーへ即反映する。
+    // (doTranscend と同じく、1 秒間隔の定期保存だけだと覚醒直後にタブを閉じたときに
+    // サーバーへ tier 付きセーブが届かず、別端末で tier 0 に上書きされて消える。)
+    const base = stateRef.current;
+    const ascended: Save = {
+      ...emptySave(),
+      coins: startCoins,
+      totalClicks: base.totalClicks,
+      totalEarned: base.totalEarned,
+      totalEarnedRun: 0,
+      tier: base.tier,
+      tierReachedAt: base.tierReachedAt,
+      prestiges: 0,
+      prestigePoints: 0,
+      prestigeShop: base.prestigeShop,
+      milestones: base.milestones,
+      challenges: base.challenges,
+      quests: base.quests,
+      gardenProdBonus: base.gardenProdBonus,
+      jackpots: base.jackpots,
+      goldRushes: base.goldRushes,
+      luckyCoins: base.luckyCoins,
+      perfectGoldens: base.perfectGoldens,
+      megaLuckies: base.megaLuckies,
+      comboBoosts: base.comboBoosts,
+      wagersPlayed: base.wagersPlayed,
+      wagersWon: base.wagersWon,
+      style: base.style,
+      ascensions: base.ascensions + 1,
+      ascensionPoints: base.ascensionPoints + aGain,
+      ascensionShop: base.ascensionShop,
+      globalUps: base.globalUps,
+      research: base.research,
+      coinSkin: base.coinSkin,
+      lastDaily: base.lastDaily,
+      dailyStreak: base.dailyStreak,
+      goldenClicked: base.goldenClicked,
+      frenzies: base.frenzies,
+      clickStorms: base.clickStorms,
+      buildingFrenzies: base.buildingFrenzies,
+      crits: base.crits,
+      bestCombo: base.bestCombo,
+      bestPerSecond: base.bestPerSecond,
+      bestClickPower: base.bestClickPower,
+      playSeconds: base.playSeconds,
+      lastSeen: Date.now(),
+    };
+    setState(ascended);
+    saveClickerSave(ascended);
+    // reset() / doTranscend と同じくサーバーへ即送信する (30 秒スロットルを無視)。
+    pushClickerProgress(ascended, true);
     applyBoost(REBIRTH_BOOST_MULT, ASCENSION_BOOST_SECONDS, "再出発ブースト");
     setShopSnap({ coins: startCoins, totalEarned: state.totalEarned });
     updateScoreRecord("clicker:total", state.totalEarned);
@@ -2300,22 +2321,31 @@ export default function ClickerGame() {
     setWager(null);
     boostRef.current = null;
     setBoost(null);
-    setState((s) => {
-      const fresh = emptySave();
-      return {
-        ...fresh,
-        totalEarned: s.totalEarned,
-        tier: s.tier + 1,
-        milestones: s.milestones,
-        challenges: s.challenges,
-        coinSkin: s.coinSkin,
-        style: s.style,
-        lastDaily: s.lastDaily,
-        dailyStreak: s.dailyStreak,
-        playSeconds: s.playSeconds,
-        lastSeen: Date.now(),
-      };
-    });
+    // 超越したセーブをその場で作り、state・ローカル・サーバーへ即反映する。
+    // (以前は 1 秒間隔の定期保存に依存しており、超越直後にタブを閉じると
+    // サーバーへ tier が届かず、別端末で tier 0 に上書きされて消えていた。)
+    const base = stateRef.current;
+    const transcended: Save = {
+      ...emptySave(),
+      totalEarned: base.totalEarned,
+      tier: base.tier + 1,
+      // このティアに到達した時刻。競合解決で「ティアが大きい方を残す」判断に使う。
+      tierReachedAt: Date.now(),
+      milestones: base.milestones,
+      challenges: base.challenges,
+      coinSkin: base.coinSkin,
+      style: base.style,
+      lastDaily: base.lastDaily,
+      dailyStreak: base.dailyStreak,
+      playSeconds: base.playSeconds,
+      lastSeen: Date.now(),
+    };
+    // 超越前のセーブを 1 世代だけ別キーに残す (ティア消失時の復旧手段)。
+    saveTranscendBackup(base);
+    setState(transcended);
+    saveClickerSave(transcended);
+    // reset() と同じくサーバーへ即送信する (30 秒スロットルを無視)。
+    pushClickerProgress(transcended, true);
     applyBoost(REBIRTH_BOOST_MULT, 300, "再出発ブースト");
     setShopSnap({ coins: 0, totalEarned: state.totalEarned });
     updateScoreRecord("clicker:total", state.totalEarned);
