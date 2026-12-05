@@ -7,6 +7,7 @@ import { getChannelAudience } from "@/lib/channelAudience";
 import { secretsEqual } from "@/lib/internalAuth";
 import { dmCreateSchema, safeText } from "@/lib/validation";
 import { findBlockedWord } from "@/lib/serverSafety";
+import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 import { notifyChannelMentions } from "@/lib/channelMentions";
 
@@ -55,7 +56,16 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   if (overrideName && !safeText(80).safeParse(overrideName).success) {
     return NextResponse.json({ error: "表示名に制御文字は使用できません" }, { status: 400 });
   }
-  const overrideAvatar = typeof body.avatar_url === "string" && body.avatar_url.startsWith("http") ? body.avatar_url.slice(0, 500) : "";
+  // #10 (2026-11-29 1741): avatar_url も投稿画像と同じ allowlist で弾く。
+  // 未指定・空文字の場合は従来通り ""（＝ webhook 本体の avatarUrl にフォールバック）。
+  const rawOverrideAvatar = typeof body.avatar_url === "string" ? body.avatar_url.trim() : "";
+  let overrideAvatar = "";
+  if (rawOverrideAvatar) {
+    if (!isAllowedPostImageUrl(rawOverrideAvatar)) {
+      return NextResponse.json({ error: "アバターはアップロードした画像を指定してください" }, { status: 400 });
+    }
+    overrideAvatar = rawOverrideAvatar.slice(0, 500);
+  }
   const msg = await prisma.channelMessage.create({
     data: {
       content,

@@ -1,7 +1,8 @@
 "use client";
 // フォートナイトのロッカー画面（B班：スキン／ロッカー＋2026-11-25 コスメ班）。
-// 自己完結：props 不要。スキン・グライダー・ツルハシ・コントレイル・スプレー・
-// エモート・ロビー音楽の 7タブで装備切替と、未所持品の Vコイン購入ができる。
+// 自己完結：props 不要。スキン・サイドキック・グライダー・ツルハシ・
+// コントレイル・スプレー・エモート・ロビー音楽の 10タブで装備切替と、
+// 未所持品の Vコイン購入ができる。
 // 購入は Vコイン（ゲーム内通貨）のみ。課金はなし。
 import { useState } from "react";
 import {
@@ -16,6 +17,7 @@ import {
   EMOTICONS,
   GLIDERS,
   PICKAXES,
+  SIDEKICKS,
   SKINS,
   SPRAYS,
   TOYS,
@@ -23,6 +25,7 @@ import {
   getEquippedEmoticonId,
   getEquippedGliderId,
   getEquippedPickaxeId,
+  getEquippedSidekickId,
   getEquippedSkinId,
   getEquippedSprayId,
   getEquippedToyId,
@@ -30,10 +33,12 @@ import {
   getOwnedEmoticonIds,
   getOwnedGliderIds,
   getOwnedPickaxeIds,
+  getOwnedSidekickIds,
   getOwnedSkinIds,
   getOwnedSprayIds,
   getOwnedToyIds,
   isArchived,
+  isSidekickPurchasable,
   isSkinPurchasable,
   setArchived,
   setArchivedFlag,
@@ -41,6 +46,7 @@ import {
   setEquippedEmoticon,
   setEquippedGlider,
   setEquippedPickaxe,
+  setEquippedSidekickId,
   setEquippedSkin,
   setEquippedSpray,
   setEquippedToy,
@@ -48,6 +54,7 @@ import {
   unlockEmoticon,
   unlockGlider,
   unlockPickaxe,
+  unlockSidekick,
   unlockSkin,
   unlockSpray,
   unlockToy,
@@ -58,6 +65,7 @@ import {
   type FortniteSkin,
   type GliderDef,
   type PickaxeDef,
+  type SidekickDef,
   type SprayDef,
   type ToyDef,
 } from "@/lib/fortniteCosmetics";
@@ -100,10 +108,11 @@ import { RARITY_COLORS, RARITY_LABELS } from "@/lib/fortniteTypes";
  * どちらも関数宣言のみで、使うのは描画時だけのため問題ない。 */
 import { SkinPreview3D } from "./FortniteLobby";
 
-type LockerTab = "skin" | "glider" | "pickaxe" | "contrail" | "spray" | "emoticon" | "toy" | "emote" | "music";
+type LockerTab = "skin" | "sidekick" | "glider" | "pickaxe" | "contrail" | "spray" | "emoticon" | "toy" | "emote" | "music";
 
 const TABS: { id: LockerTab; label: string }[] = [
   { id: "skin", label: "スキン" },
+  { id: "sidekick", label: "サイドキック" },
   { id: "glider", label: "グライダー" },
   { id: "pickaxe", label: "ツルハシ" },
   { id: "contrail", label: "コントレイル" },
@@ -329,10 +338,77 @@ function ToyPreview({ toy }: { toy: ToyDef }) {
   );
 }
 
+/**
+ * サイドキックの簡易表示（2026-12-04 L-35。SkinPreview の流儀）。
+ * チョッパーの色を使った小さい人型：角（ツノ）＋ピンクの帽子（accent）＋
+ * 頭（skinColor）＋胴（shirtColor）＋脚（pantsColor）。本物の3Dモデル
+ * ではなく色ブロックの簡易表示のため、見た目の再現度には限界がある。
+ * 試合中の横を歩く挙動は Team B（ロビー／マッチ）の範囲。
+ */
+function SidekickPreview({ sidekick, size = 72 }: { sidekick: SidekickDef; size?: number }) {
+  const s = size / 72;
+  return (
+    <div
+      aria-hidden
+      style={{
+        width: size,
+        height: size,
+        display: "flex",
+        flexDirection: "column",
+        alignItems: "center",
+        justifyContent: "flex-end",
+        gap: 1,
+      }}
+    >
+      {/* ツノ */}
+      <div style={{ display: "flex", gap: 14 * s }}>
+        <div style={{ width: 4 * s, height: 12 * s, background: sidekick.skinColor, borderRadius: 2, transform: "rotate(-20deg)" }} />
+        <div style={{ width: 4 * s, height: 12 * s, background: sidekick.skinColor, borderRadius: 2, transform: "rotate(20deg)" }} />
+      </div>
+      {/* 帽子（ピンク） */}
+      <div
+        style={{
+          width: 30 * s,
+          height: 9 * s,
+          background: sidekick.accentColor,
+          borderRadius: "10px 10px 2px 2px",
+        }}
+      />
+      {/* 頭 */}
+      <div
+        style={{
+          width: 26 * s,
+          height: 20 * s,
+          background: sidekick.skinColor,
+          borderRadius: "20% 20% 4px 4px",
+        }}
+      />
+      {/* 胴 */}
+      <div
+        style={{
+          width: 34 * s,
+          height: 26 * s,
+          background: sidekick.shirtColor,
+          borderRadius: 4,
+          border: `2px solid ${sidekick.accentColor}`,
+        }}
+      />
+      {/* 脚 */}
+      <div style={{ display: "flex", gap: 3 * s }}>
+        <div style={{ width: 12 * s, height: 22 * s, background: sidekick.pantsColor, borderRadius: 2 }} />
+        <div style={{ width: 12 * s, height: 22 * s, background: sidekick.pantsColor, borderRadius: 2 }} />
+      </div>
+    </div>
+  );
+}
+
 export default function FortniteLocker() {
   const [tab, setTab] = useState<LockerTab>("skin");
   const [equippedSkinId, setEquippedSkinId] = useState<string>(() => getEquippedSkinId());
   const [ownedSkinIds, setOwnedSkinIds] = useState<string[]>(() => getOwnedSkinIds());
+  /** 装備中のサイドキック（2026-12-04 L-35。null＝相棒なし）。 */
+  const [equippedSidekickId, setEquippedSidekickIdState] = useState<string | null>(() => getEquippedSidekickId());
+  const [ownedSidekickIds, setOwnedSidekickIds] = useState<string[]>(() => getOwnedSidekickIds());
   const [equippedGliderId, setEquippedGliderId] = useState<string>(() => getEquippedGliderId());
   const [ownedGliderIds, setOwnedGliderIds] = useState<string[]>(() => getOwnedGliderIds());
   const [equippedPickaxeId, setEquippedPickaxeId] = useState<string>(() => getEquippedPickaxeId());
@@ -382,6 +458,8 @@ export default function FortniteLocker() {
   const [, setArchiveVersion] = useState(0);
 
   const equippedSkin = SKINS.find((s) => s.id === equippedSkinId) ?? SKINS[0];
+  /** 装備中のサイドキック（null＝相棒なし。スキン表示と混同しないよう別変数）。 */
+  const equippedSidekick = equippedSidekickId === null ? null : (SIDEKICKS.find((s) => s.id === equippedSidekickId) ?? null);
   const equippedGlider = GLIDERS.find((g) => g.id === equippedGliderId) ?? GLIDERS[0];
   const equippedPickaxe = PICKAXES.find((p) => p.id === equippedPickaxeId) ?? PICKAXES[0];
   const equippedContrail = CONTRAILS.find((c) => c.id === equippedContrailId) ?? CONTRAILS[0];
@@ -406,6 +484,7 @@ export default function FortniteLocker() {
 
   const refreshOwned = () => {
     setEquippedSkinId(getEquippedSkinId());
+    setEquippedSidekickIdState(getEquippedSidekickId());
     setEquippedGliderId(getEquippedGliderId());
     setEquippedPickaxeId(getEquippedPickaxeId());
     setEquippedContrailId(getEquippedContrailId());
@@ -415,6 +494,7 @@ export default function FortniteLocker() {
     setEquippedEmoteId(getEquippedEmoteId());
     setBgmTrackId(getLobbyBgmTrackId());
     setOwnedSkinIds(getOwnedSkinIds());
+    setOwnedSidekickIds(getOwnedSidekickIds());
     setOwnedGliderIds(getOwnedGliderIds());
     setOwnedPickaxeIds(getOwnedPickaxeIds());
     setOwnedContrailIds(getOwnedContrailIds());
@@ -465,6 +545,7 @@ export default function FortniteLocker() {
       ok = setArchived(kind as CosmeticsArchivableKind, id, archived);
       if (ok) {
         setEquippedSkinId(getEquippedSkinId());
+        setEquippedSidekickIdState(getEquippedSidekickId());
         setEquippedGliderId(getEquippedGliderId());
         setEquippedPickaxeId(getEquippedPickaxeId());
         setEquippedContrailId(getEquippedContrailId());
@@ -512,6 +593,25 @@ export default function FortniteLocker() {
     unarchiveIfNeeded("skin", id);
     if (setEquippedSkin(id)) {
       setEquippedSkinId(id);
+      refreshOwned();
+    }
+  };
+
+  /** サイドキックを装備する（2026-12-04 L-35。スキンの見た目は変わらない）。 */
+  const handleEquipSidekick = (id: string) => {
+    unarchiveIfNeeded("sidekick", id);
+    if (setEquippedSidekickId(id)) {
+      setEquippedSidekickIdState(id);
+      setMessage(`サイドキック「${SIDEKICKS.find((s) => s.id === id)?.name ?? id}」を連れていきます`);
+      refreshOwned();
+    }
+  };
+
+  /** サイドキックを外す（相棒なしにする）。 */
+  const handleUnequipSidekick = () => {
+    if (setEquippedSidekickId(null)) {
+      setEquippedSidekickIdState(null);
+      setMessage("サイドキックを外しました");
       refreshOwned();
     }
   };
@@ -648,9 +748,13 @@ export default function FortniteLocker() {
   };
 
   /** 未所持品を Vコインで買う。残高不足・二重購入は拒否する。 */
-  const handleBuy = (kind: "skin" | "glider" | "pickaxe" | "emote" | "contrail" | "spray" | "emoticon" | "toy", id: string, price: number, name: string) => {
-    // 期間限定スキンの販売終了チェック（19巡 新-1。Vコインを引く前に弾く）。
+  const handleBuy = (kind: "skin" | "sidekick" | "glider" | "pickaxe" | "emote" | "contrail" | "spray" | "emoticon" | "toy", id: string, price: number, name: string) => {
+    // 期間限定スキン／サイドキックの販売終了チェック（19巡 新-1。Vコインを引く前に弾く）。
     if (kind === "skin" && !isSkinPurchasable(id)) {
+      setMessage("販売が終了しています");
+      return;
+    }
+    if (kind === "sidekick" && !isSidekickPurchasable(id)) {
       setMessage("販売が終了しています");
       return;
     }
@@ -672,6 +776,19 @@ export default function FortniteLocker() {
         return;
       }
       unlockSkin(id);
+      setMessage(`${name}を購入しました！`);
+      refreshOwned();
+      return;
+    }
+    // サイドキックだけ unlockSidekick が成否を返すため、他カテゴリと同じ
+    // 流儀（下の ok 分岐）で扱う。
+    if (kind === "sidekick") {
+      if (!unlockSidekick(id)) {
+        addVCoins(price);
+        setMessage("購入できませんでした（すでに持っています）");
+        refreshOwned();
+        return;
+      }
       setMessage(`${name}を購入しました！`);
       refreshOwned();
       return;
@@ -741,8 +858,8 @@ export default function FortniteLocker() {
     >
       <h2 style={{ margin: "0 0 4px", fontSize: 20 }}>ロッカー</h2>
       <p style={{ margin: "0 0 12px", fontSize: 13, color: "#9fb0c3" }}>
-        スキン・グライダー・ツルハシ・コントレイル・スプレー・エモーティコン・トイ・エモートを選んで装備できます。未所持のものは
-        Vコインで買えます（課金はありません）。スキンによっては固有のビルトインエモートがあり、ある場合は装備中のスキンのものがエモートホイールの7枠に出ます。ビルトインが無いスキンでは7枠は空欄（「なし」）です。
+        スキン・サイドキック・グライダー・ツルハシ・コントレイル・スプレー・エモーティコン・トイ・エモートを選んで装備できます。未所持のものは
+        Vコインで買えます（課金はありません）。サイドキックはプレイヤーの横を歩く相棒で、スキンの見た目は変わりません。スキンによっては固有のビルトインエモートがあり、ある場合は装備中のスキンのものがエモートホイールの7枠に出ます。ビルトインが無いスキンでは7枠は空欄（「なし」）です。
       </p>
       <div style={{ fontSize: 14, fontWeight: 700, marginBottom: 12 }}>
         Vコイン残高：{balance.toLocaleString("ja-JP")} Vコイン
@@ -904,6 +1021,123 @@ export default function FortniteLocker() {
                     </button>
                   )}
                   {owned && archiveButton("skin", skin.id, skin.name, skin.id === DEFAULT_SKIN_ID)}
+                </div>
+              );
+            })}
+          </div>
+        </>
+      )}
+
+      {/* ===== サイドキック（2026-12-04 L-35） ===== */}
+      {tab === "sidekick" && (
+        <>
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: 16,
+              padding: 12,
+              marginBottom: 16,
+              background: "#1a2436",
+              borderRadius: 10,
+              border: equippedSidekick
+                ? `2px solid ${RARITY_COLORS[equippedSidekick.rarity]}`
+                : "2px solid #ffd54f55",
+            }}
+          >
+            {equippedSidekick ? (
+              <>
+                <SidekickPreview sidekick={equippedSidekick} size={96} />
+                <div>
+                  <div style={{ fontSize: 12, color: "#9fb0c3" }}>連れているサイドキック（試合中、プレイヤーの横を歩きます）</div>
+                  <div style={{ fontSize: 18, fontWeight: 700 }}>{equippedSidekick.name}</div>
+                  <div style={{ fontSize: 13, color: RARITY_COLORS[equippedSidekick.rarity] }}>
+                    {RARITY_LABELS[equippedSidekick.rarity]}
+                  </div>
+                  <div style={{ fontSize: 12, color: "#9fb0c3", marginTop: 4 }}>
+                    {equippedSidekick.description}
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="fortnite-unequip-sidekick"
+                    onClick={handleUnequipSidekick}
+                    style={{
+                      marginTop: 8,
+                      padding: "6px 12px",
+                      fontSize: 13,
+                      fontWeight: 700,
+                      borderRadius: 6,
+                      border: "1px solid rgba(255,255,255,0.4)",
+                      background: "transparent",
+                      color: "#fff",
+                      cursor: "pointer",
+                    }}
+                  >
+                    外す（相棒なしにする）
+                  </button>
+                </div>
+              </>
+            ) : (
+              <div>
+                <div style={{ fontSize: 12, color: "#9fb0c3" }}>連れているサイドキック</div>
+                <div style={{ fontSize: 18, fontWeight: 700 }}>なし</div>
+                <div style={{ fontSize: 12, color: "#9fb0c3", marginTop: 4 }}>
+                  サイドキックはプレイヤーの横を歩く相棒です。スキンの見た目は変わりません。下の一覧から所持しているサイドキックを選んで連れていけます。
+                </div>
+              </div>
+            )}
+          </div>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(140px, 1fr))", gap: 12 }}>
+            {SIDEKICKS.filter((sidekick) => filterArchived("sidekick", sidekick.id)).map((sidekick) => {
+              const owned = ownedSidekickIds.includes(sidekick.id);
+              const isEquipped = sidekick.id === equippedSidekickId;
+              const canAfford = balance >= sidekick.price;
+              return (
+                <div key={sidekick.id} data-testid={`fortnite-sidekick-${sidekick.id}`} style={cardStyle(isEquipped, sidekick.rarity, owned)}>
+                  <SidekickPreview sidekick={sidekick} />
+                  <div style={{ fontSize: 14, fontWeight: 700, textAlign: "center" }}>{sidekick.name}</div>
+                  <div style={{ fontSize: 12, color: RARITY_COLORS[sidekick.rarity] }}>
+                    {RARITY_LABELS[sidekick.rarity]}
+                  </div>
+                  <div style={{ fontSize: 12, color: "#9fb0c3", textAlign: "center" }}>{sidekick.description}</div>
+                  {sidekick.set ? (
+                    <div style={{ fontSize: 12, color: "#9fb0c3", textAlign: "center" }}>{sidekick.set} セット</div>
+                  ) : null}
+                  {owned ? (
+                    <button
+                      type="button"
+                      data-testid={`fortnite-equip-sidekick-${sidekick.id}`}
+                      onClick={() => handleEquipSidekick(sidekick.id)}
+                      disabled={isEquipped}
+                      style={{
+                        padding: "6px 12px",
+                        fontSize: 13,
+                        fontWeight: 700,
+                        borderRadius: 6,
+                        border: "none",
+                        cursor: isEquipped ? "default" : "pointer",
+                        background: isEquipped ? RARITY_COLORS[sidekick.rarity] : "#2f6fd0",
+                        color: "#fff",
+                      }}
+                    >
+                      {isEquipped ? "連れている" : "連れていく"}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      data-testid={`fortnite-buy-sidekick-${sidekick.id}`}
+                      onClick={() => handleBuy("sidekick", sidekick.id, sidekick.price, sidekick.name)}
+                      disabled={!canAfford || !isSidekickPurchasable(sidekick.id)}
+                      style={buyButtonStyle(!canAfford || !isSidekickPurchasable(sidekick.id))}
+                    >
+                      {!isSidekickPurchasable(sidekick.id)
+                        ? "販売終了"
+                        : canAfford
+                          ? `${sidekick.price} Vコインで購入`
+                          : "Vコインが足りません"}
+                    </button>
+                  )}
+                  {owned && archiveButton("sidekick", sidekick.id, sidekick.name, false)}
                 </div>
               );
             })}

@@ -70,6 +70,9 @@ export type Save = {
   ascensionPoints: number;
   /** 超越ティア (0 = 第一の世界。次のレベルへ進むと +1)。 */
   tier: number;
+  /** このティアに到達した時刻 (epoch ms)。競合解決で使う。
+   * 旧セーブ (本項目なし) は 0 = 不明として読む。 */
+  tierReachedAt: number;
   /** 覚醒ショップのレベル */
   ascensionShop: Record<string, number>;
   /** デイリーボーナス: 最後に受け取った日 (toDateString) */
@@ -129,6 +132,7 @@ export function emptySave(): Save {
     ascensions: 0,
     ascensionPoints: 0,
     tier: 0,
+    tierReachedAt: Date.now(),
     ascensionShop: {},
     lastDaily: "",
     dailyStreak: 0,
@@ -199,6 +203,9 @@ export function parseClickerSave(data: unknown): Save | null {
   base.ascensionPoints = Math.floor(num(p.ascensionPoints));
   // 旧セーブ (ティアなし) は 0 = 第一の世界として読む。SAVE_VERSION は上げない。
   base.tier = Math.min(TRANSCEND_MAX_TIER, Math.floor(num(p.tier)));
+  // 旧セーブ (到達時刻なし) は 0 = 不明として読む。競合解決では 0 同士の場合
+  // ティアが大きい方を採用する (下記 pickClickerSave)。
+  base.tierReachedAt = num(p.tierReachedAt);
   base.goldenClicked = Math.floor(num(p.goldenClicked));
   base.frenzies = Math.floor(num(p.frenzies));
   base.clickStorms = Math.floor(num(p.clickStorms));
@@ -320,6 +327,32 @@ export function saveClickerSave(s: Save): void {
   }
 }
 
+/** 超越直前のセーブを 1 世代だけ別キーに残す (ティア消失時の復旧手段)。
+ * 超越するたびに上書きされる。復旧は手動 (親が localStorage から読むか、
+ * 将来の復旧 UI で使う)。 */
+export const PRE_TRANSCEND_KEY = `${SAVE_KEY}.pre-transcend`;
+
+export function saveTranscendBackup(s: Save): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(PRE_TRANSCEND_KEY, JSON.stringify({ ...s, v: SAVE_VERSION, lastSeen: Date.now() }));
+  } catch {
+    /* 保存できなくても超越自体は止めない */
+  }
+}
+
+/** 超越直前のバックアップを読む。無ければ null。 */
+export function loadTranscendBackup(): Save | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(PRE_TRANSCEND_KEY);
+    if (!raw) return null;
+    return parseClickerSave(JSON.parse(raw));
+  } catch {
+    return null;
+  }
+}
+
 /** 有効な v6 のローカルセーブが存在するかどうか。
  * キーが無い・破損・v6 でない場合は false (サーバー側があればそちらを採用してよい)。 */
 export function hasValidClickerSave(): boolean {
@@ -340,11 +373,24 @@ export function hasValidClickerSave(): boolean {
  * 有効なローカルセーブが無い場合 (localValid=false: 初回・別端末・v6 でない旧セーブ) は
  * サーバー側が有効なら無条件で採用する (空セーブの lastSeen=現在時刻が
  * サーバーより新しく見えて復元を妨げないようにするため)。
+ * ただしティアが違う場合は lastSeen だけでは決めない。ティアは単調に増える値
+ * (リセットを除く) なのに、lastSeen だけだと超越後に別端末でティア 0 のまま
+ * 遊んだセーブの方が新しく見えて、ティア 1 を上書きで消してしまう。
+ * ティアが違う場合は「そのティアに到達した時刻 (tierReachedAt)」が新しい方を
+ * 採用する。リセットはティア 0 への到達時刻を現在時刻にするため、古い
+ * ティア 1 より新しくなり、リセットが勝つ (古い進捗の復活を防ぐ)。
+ * 到達時刻が同じ場合 (旧セーブで両方 0 など) はティアが大きい方を採用する。
  * 2台の端末の時計が大きくずれていると新しい方が負ける場合がある (既知の制限)。 */
 export function pickClickerSave(local: Save, serverData: unknown, localValid = true): Save | null {
   const server = parseClickerSave(serverData);
   if (!server) return null;
   if (!localValid) return server;
+  if (server.tier !== local.tier) {
+    if (server.tierReachedAt !== local.tierReachedAt) {
+      return server.tierReachedAt > local.tierReachedAt ? server : null;
+    }
+    return server.tier > local.tier ? server : null;
+  }
   if (server.lastSeen > local.lastSeen) return server;
   return null;
 }

@@ -129,11 +129,11 @@ export default function DraftsMenu({
               <div className="px-3 py-4 text-xs text-muted">保存された下書きはまだありません。</div>
             )}
             {autoDraft && (
-              <div className="border-b border-app/60 bg-tertiary/30">
+              <div className="border-b border-app/60 bg-tertiary/30 flex items-start gap-2 px-3 py-2.5">
                 <button
                   type="button"
                   onClick={() => { onRestore(autoDraft); setOpen(false); }}
-                  className="w-full text-left px-3 py-2.5"
+                  className="flex-1 text-left min-w-0"
                 >
                   <div className="text-[10px] text-[var(--accent)] font-bold mb-0.5">自動保存された下書き</div>
                   <div className="text-xs text-primary line-clamp-2 whitespace-pre-wrap break-words">
@@ -147,6 +147,16 @@ export default function DraftsMenu({
                     {autoDraft.images?.length > 0 && <span className="text-[10px]">🖼 {autoDraft.images.length}</span>}
                     {autoDraft.pollDraft && <span className="text-[10px]">📊 投票</span>}
                   </div>
+                </button>
+                {/* 2026-12-04 1141 #9: 自動下書き行にも手動行と同じ削除ボタン
+                    (同じ remove: 確認ダイアログ＋楽観削除＋失敗時復元)。 */}
+                <button
+                  type="button"
+                  onClick={() => remove(autoDraft.id)}
+                  className="icon-action icon-action-round text-muted hover:text-red-400"
+                  title="この下書きを削除"
+                >
+                  <Trash2 size={13} />
                 </button>
               </div>
             )}

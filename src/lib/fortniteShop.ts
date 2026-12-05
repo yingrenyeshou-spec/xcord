@@ -6,27 +6,35 @@
 
 import { mulberry32, type Rarity } from "./fortniteTypes";
 import {
+  ONE_PIECE_SIDEKICK_IDS,
   ONE_PIECE_SKIN_IDS,
   SKINS,
   getEquippedContrailId,
   getEquippedGliderId,
   getEquippedPickaxeId,
+  getEquippedSidekickId,
   getEquippedSkinId,
   getEquippedSprayId,
+  getSidekickById,
   getSkinById,
   isOnePieceSaleActive,
+  isSidekickOwned,
+  isSidekickPurchasable,
   isSkinOwned,
   isSkinPurchasable,
   removeContrail,
   removeGlider,
   removePickaxe,
+  removeSidekick,
   removeSkin,
   removeSpray,
   setEquippedContrail,
   setEquippedGlider,
   setEquippedPickaxe,
+  setEquippedSidekickId,
   setEquippedSkin,
   setEquippedSpray,
+  unlockSidekick,
   unlockSkin,
 } from "./fortniteCosmetics";
 import {
@@ -257,24 +265,86 @@ function buySkinFromList(
 // 本家はワンピース全品が 2026-11-13〜12-05 までショップに常時並ぶ
 // （バギー 1,600 V-Bucks も常時販売）。xcord は注目枠の48時間抽選で
 // コラボ品を3点までしか出さず、バギーは当たった2日間しか買えなかった。
-// コラボ販売期間中は7人全員をこの欄に常時並べる。注目枠（getDailyShop）
+// コラボ販売期間中はスキン6人＋サイドキック1点（チョッパー。2026-12-04
+// L-35 でスキンから移行）をこの欄に常時並べる。注目枠（getDailyShop）
 // のワンピース3点はそのまま残す（19巡プローブの期待値を維持する）。
 // 画面側はこの欄を独立セクションとして表示すること（申し送り）。
 // バギーバンドル（本家は11/13に単品セットあり）までは含めない。
 
 /**
- * 今日（date 指定時はその日）のワンピースコラボ欄の品揃え。
- * 販売期間中はワンピース7人全員、期間外は空。パス専用・販売終了品は
- * 含まない（isSkinPurchasable で判定する）。
+ * ワンピースコラボ欄の1件（種別付き。スキン枠の ShopItem とは別形）。
+ * チョッパーは 2026-12-04 L-35 でスキンからサイドキックに移行したため
+ * kind: "sidekick" で返す。画面側は kind で表示・購入を分けること。
  */
-export function getOnePieceShop(date: Date = new Date()): ShopItem[] {
+export interface OnePieceShopItem {
+  kind: ShopPurchaseKind;
+  id: string;
+  price: number;
+}
+
+/**
+ * 今日（date 指定時はその日）のワンピースコラボ欄の品揃え。
+ * 販売期間中はワンピースのスキン6人＋サイドキック1点（チョッパー）、
+ * 期間外は空。パス専用・販売終了品は含まない（isSkinPurchasable /
+ * isSidekickPurchasable で判定する）。
+ */
+export function getOnePieceShop(date: Date = new Date()): OnePieceShopItem[] {
   if (!isOnePieceSaleActive(date)) return [];
-  return ONE_PIECE_SKIN_IDS.map((id) => getSkinById(id))
+  const skins = ONE_PIECE_SKIN_IDS.map((id) => getSkinById(id))
     .filter(
       (s): s is NonNullable<typeof s> =>
         !!s && isSkinPurchasable(s.id, date),
     )
-    .map((s) => ({ skinId: s.id, price: s.price }));
+    .map((s) => ({ kind: "skin" as const, id: s.id, price: s.price }));
+  const sidekicks = ONE_PIECE_SIDEKICK_IDS.map((id) => getSidekickById(id))
+    .filter(
+      (s): s is NonNullable<typeof s> =>
+        !!s && isSidekickPurchasable(s.id, date),
+    )
+    .map((s) => ({ kind: "sidekick" as const, id: s.id, price: s.price }));
+  return [...skins, ...sidekicks];
+}
+
+/**
+ * ワンピースコラボ欄で買う（種別付き。スキン／サイドキック共通）。
+ * 品揃えに無い・既に所持・残高不足の場合は ok:false と日本語の reason。
+ * nowMs はテスト用の購入時刻（省略時は Date.now()）。date はテスト用の
+ * 営業日（省略時は今日）。サイドキックは unlockSidekick で付与し、
+ * 購入履歴にも kind: "sidekick" で記録する（取り消し・返品も同じ種別）。
+ */
+export function buyOnePieceShopItem(
+  kind: ShopPurchaseKind,
+  id: string,
+  nowMs: number = Date.now(),
+  date: Date = new Date(),
+): { ok: boolean; reason?: string; purchaseId?: string } {
+  const list = getOnePieceShop(date);
+  const item = list.find((i) => i.kind === kind && i.id === id);
+  if (!item) return { ok: false, reason: "ショップにありません" };
+  if (kind === "sidekick") {
+    if (!isSidekickPurchasable(id, date)) {
+      return { ok: false, reason: "販売が終了しています" };
+    }
+    if (isSidekickOwned(id)) return { ok: false, reason: "すでに持っています" };
+    const def = getSidekickById(id);
+    const price = def ? def.price : item.price;
+    if (getVCoinBalance() < price) return { ok: false, reason: "Vコインが足りません" };
+    if (!spendVCoins(price)) return { ok: false, reason: "Vコインが足りません" };
+    if (!unlockSidekick(id)) {
+      // 二重購入などで解放できなかった場合は返金する（スキン枠と同じ流儀）。
+      addVCoins(price);
+      return { ok: false, reason: "購入できませんでした（すでに持っています）" };
+    }
+    const purchaseId = recordPurchase("sidekick", id, price, nowMs);
+    return { ok: true, purchaseId };
+  }
+  return buySkinFromList(
+    list
+      .filter((i) => i.kind === "skin")
+      .map((i) => ({ skinId: i.id, price: i.price })),
+    id,
+    nowMs,
+  );
 }
 
 /**
@@ -284,14 +354,26 @@ export function getOnePieceShop(date: Date = new Date()): ShopItem[] {
  * nowMs はテスト用の購入時刻（省略時は Date.now()）。
  * BP-21：注目枠に加えてワンピースコラボ欄の品も買える。date は
  * テスト用の営業日（省略時は今日）。
+ * 2026-12-04 L-35：id がワンピース欄のサイドキック（チョッパー）の
+ * ときはサイドキック購入に振り分ける（画面側は buyOnePieceShopItem
+ * に kind を付けて呼ぶのが正式。こちらは旧呼び出しとの互換用）。
  */
 export function buyShopItem(
   skinId: string,
   nowMs: number = Date.now(),
   date: Date = new Date(),
 ): { ok: boolean; reason?: string; purchaseId?: string } {
+  const op = getOnePieceShop(date);
+  if (op.some((i) => i.kind === "sidekick" && i.id === skinId)) {
+    return buyOnePieceShopItem("sidekick", skinId, nowMs, date);
+  }
   return buySkinFromList(
-    [...getDailyShop(date), ...getOnePieceShop(date)],
+    [
+      ...getDailyShop(date),
+      ...op
+        .filter((i) => i.kind === "skin")
+        .map((i) => ({ skinId: i.id, price: i.price })),
+    ],
     skinId,
     nowMs,
   );
@@ -343,8 +425,10 @@ import {
 } from "./fortniteCosmetics";
 
 /** ショップで買えるコスメの種別（スキンは別枠の ShopItem）。music は
- * ロビーBGM（1902 #2：ショップ経路のトラックをここで売る）。 */
-export type CosmeticShopKind = "contrail" | "spray" | "glider" | "pickaxe" | "emote" | "music";
+ * ロビーBGM（1902 #2：ショップ経路のトラックをここで売る）。sidekick は
+ * サイドキック（2026-12-04 L-35：チョッパー。ワンピース欄・バンドルで扱う。
+ * 日替わりコスメ枠には出ない）。 */
+export type CosmeticShopKind = "contrail" | "spray" | "glider" | "pickaxe" | "emote" | "music" | "sidekick";
 
 /** 購入履歴・ウィッシュリストで使う全種別（スキン含む）。 */
 export type ShopPurchaseKind = "skin" | CosmeticShopKind;
@@ -457,6 +541,10 @@ export function getCosmeticDef(
       const d = getEmoteById(id);
       return d ? { name: d.name, rarity: d.rarity, price: d.price } : null;
     }
+    case "sidekick": {
+      const d = getSidekickById(id);
+      return d ? { name: d.name, rarity: d.rarity, price: d.price } : null;
+    }
     case "music": {
       const t = LOBBY_BGM_TRACKS.find((x) => x.id === id);
       if (!t) return null;
@@ -482,6 +570,7 @@ export const SHOP_KIND_LABELS: Record<ShopPurchaseKind, string> = {
   pickaxe: "ツルハシ",
   emote: "エモート",
   music: "ロビー音楽",
+  sidekick: "サイドキック",
 };
 
 // ---- ショップの種類フィルター（2026-11-27 0902 #2） ----
@@ -497,6 +586,7 @@ export type ShopKindFilter = "all" | ShopPurchaseKind | "bundle" | "free";
 export const SHOP_KIND_FILTERS: { id: ShopKindFilter; label: string }[] = [
   { id: "all", label: "すべて" },
   { id: "skin", label: "スキン" },
+  { id: "sidekick", label: "サイドキック" },
   { id: "emote", label: "エモート" },
   { id: "glider", label: "グライダー" },
   { id: "pickaxe", label: "ツルハシ" },
@@ -534,6 +624,8 @@ function isCosmeticOwned(kind: CosmeticShopKind, id: string): boolean {
       return isEmoteOwned(id);
     case "music":
       return isLobbyBgmTrackOwned(id);
+    case "sidekick":
+      return isSidekickOwned(id);
     default:
       return false;
   }
@@ -553,6 +645,8 @@ function unlockCosmetic(kind: CosmeticShopKind, id: string): boolean {
       return unlockEmote(id);
     case "music":
       return unlockLobbyBgmTrack(id);
+    case "sidekick":
+      return unlockSidekick(id);
     default:
       return false;
   }
@@ -606,6 +700,8 @@ export function equipShopItem(kind: ShopPurchaseKind, id: string): boolean {
       return setEquippedEmote(id);
     case "music":
       return setLobbyBgmTrackId(id);
+    case "sidekick":
+      return setEquippedSidekickId(id);
     default:
       return false;
   }
@@ -635,6 +731,7 @@ const SHOP_KINDS: ShopPurchaseKind[] = [
   "pickaxe",
   "emote",
   "music",
+  "sidekick",
 ];
 
 function wishlistEntryKey(entry: WishlistEntry): string {
@@ -860,6 +957,8 @@ export function isShopItemUsed(kind: ShopPurchaseKind, id: string): boolean {
       return getEquippedEmoteId() === id;
     case "music":
       return getLobbyBgmTrackId() === id;
+    case "sidekick":
+      return getEquippedSidekickId() === id;
     default:
       return false;
   }
@@ -881,6 +980,8 @@ function removeShopItem(kind: ShopPurchaseKind, id: string): boolean {
       return removeEmote(id);
     case "music":
       return removeLobbyBgmTrack(id);
+    case "sidekick":
+      return removeSidekick(id);
     default:
       return false;
   }
@@ -1169,6 +1270,7 @@ export const SHOP_BUNDLES: ShopBundle[] = [
   // （不足分としてレポートに明記）。価格 4000・割引率 0.512 は維持。
   // 麦わらの一味バンドル：ゾロ1800＋サンジ1600＋チョッパー1500＝4900
   // → 3200（約35%引き）。内容合計＝単品合計が一致する。
+  // 2026-12-04 L-35：チョッパーはサイドキック（kind: "sidekick"）で入る。
   {
     id: "bundle-one-piece",
     name: "ワンピースバンドル",
@@ -1185,11 +1287,11 @@ export const SHOP_BUNDLES: ShopBundle[] = [
   {
     id: "bundle-straw-hats",
     name: "麦わらの一味バンドル",
-    description: "ゾロ＋サンジ＋チョッパーの3人セット。12月5日までの期間限定。",
+    description: "ゾロ＋サンジ＋サイドキックのチョッパーのセット。12月5日までの期間限定。",
     items: [
       { kind: "skin", id: "zoro" },
       { kind: "skin", id: "sanji" },
-      { kind: "skin", id: "chopper" },
+      { kind: "sidekick", id: "chopper" },
     ],
     price: 3200,
     originalPrice: 4900,

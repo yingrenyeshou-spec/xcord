@@ -50,11 +50,22 @@ export async function POST(_: Request, context: { params: Promise<{ username: st
     if (!isFollowing) return NextResponse.json({ error: "鍵アカウントの投稿通知はフォロワーのみ購読できます" }, { status: 403 });
   }
 
+  // 2026-11-29 連続スイープ 1541 #27: ユーザー単位の上限 100 件（muted-words と同じ）。
+  // アドバイザリロックで直列化してから件数を数え直す
+  // (saved-searches と同じ方式)。上限超過は 400 で拒否する。
   try {
-    await prisma.postNotifySubscription.create({
-      data: { subscriberId: session.user.id, targetId: target.id },
+    await prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${"notify-posts:" + session.user.id}))`;
+      const count = await tx.postNotifySubscription.count({ where: { subscriberId: session.user.id } });
+      if (count >= 100) throw new Error("NOTIFY_POSTS_LIMIT");
+      await tx.postNotifySubscription.create({
+        data: { subscriberId: session.user.id, targetId: target.id },
+      });
     });
   } catch (e: any) {
+    if (e?.message === "NOTIFY_POSTS_LIMIT") {
+      return NextResponse.json({ error: "投稿通知の購読は 100 件までです" }, { status: 400 });
+    }
     // 並走した購読リクエストが先に作っていた場合は現状 (購読中) を返す。
     if (e?.code === "P2002") return NextResponse.json({ subscribed: true });
     throw e;

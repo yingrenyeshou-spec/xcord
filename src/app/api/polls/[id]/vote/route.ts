@@ -13,6 +13,7 @@ import { isRateLimited } from "@/lib/rateLimit";
 import { canInteractWithPost } from "@/lib/postAccess";
 import { hasActiveTimeout } from "@/lib/timeout";
 import { requireAdminSession } from "@/lib/requireAdmin";
+import { isJsonBodyTooLargeError, parseJsonBody } from "@/lib/safeJson";
 
 export async function GET(_req: Request, context: { params: Promise<{ id: string }> }) {
   const params = await context.params;
@@ -65,7 +66,15 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     return NextResponse.json({ error: "投票が多すぎます。少し待ってください" }, { status: 429 });
   }
 
-  const body = await req.json().catch(() => ({}));
+  // 2026-12-04 連続スイープ 1141 #20: 生 req.json() を parseJsonBody に寄せる
+  // (1MB 上限・413)。不正 JSON は従来通り {} 扱い (有効な選択肢なしの 400 になる)。
+  let body: any;
+  try {
+    body = (await parseJsonBody(req)) ?? {};
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    throw e;
+  }
   const optionIds: string[] = Array.isArray(body.optionIds) ? body.optionIds.filter((x: any) => typeof x === "string") : [];
 
   const poll = await prisma.poll.findUnique({

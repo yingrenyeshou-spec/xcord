@@ -92,7 +92,10 @@ async function guardTimelinePost(post: any): Promise<any | null> {
   // (安全側)。公開引用・引用なしは従来通り送る。
   let safePost = post;
   if (post.quotePost && (post.quotePost.visibility !== "public" || post.quotePost.author?.isPrivate === true)) {
-    safePost = { ...post, quotePost: null };
+    // 2026-12-04 連続スイープ 1141 #7: 引用を除去するとき quoteHidden も立てる。
+    // 立てないと PostCard は引用枠も「表示できません」注記も出さず、引用コメント
+    // だけが残る (REST の shapePost は立てるためリロードすると注記が出る)。
+    safePost = { ...post, quotePost: null, quoteHidden: true };
   }
   if (safePost.poll && Array.isArray(safePost.poll.myVotes) && safePost.poll.myVotes.length > 0) {
     return { ...safePost, poll: { ...safePost.poll, myVotes: [] } };
@@ -145,17 +148,19 @@ export async function pushPostToUsers(post: any, userIds: string[]): Promise<voi
 /**
  * いいね/リポスト/引用件数のライブ更新 (2026-11-20 11:41 #10)。
  * reaction / repost ルートに重複実装されていたものをここへ集約
- * (2026-11-20 バックエンド小修正)。ペイロードは { postId, likes, reposts, quotes? } で、
+ * (2026-11-20 バックエンド小修正)。ペイロードは { postId, likes, reposts, quotes?, superLikes? } で、
  * ホーム／詳細ページの PostCard が `post:counts` として購読する。
  * quotes は渡されたときだけ含める (2026-11-28 0341 #13: 引用作成時に
  * 引用元へ最新の件数を配信し、詳細ページの「件の引用」をライブ更新する)。
+ * superLikes も渡されたときだけ含める (2026-12-04 1141 #15: リアクション
+ * 変更時にスーパーいいね件数を配信し、カードの表示をライブ更新する)。
  * 配信先は timeline ルーム (pushPost と同じ)。
  */
-export function pushPostCounts(postId: string, likes: number, reposts: number, quotes?: number) {
+export function pushPostCounts(postId: string, likes: number, reposts: number, quotes?: number, superLikes?: number) {
   try {
     const io = (global as any)._io;
     if (!io) return;
-    io.to("timeline").emit("post:counts", { postId, likes, reposts, ...(typeof quotes === "number" ? { quotes } : {}) });
+    io.to("timeline").emit("post:counts", { postId, likes, reposts, ...(typeof quotes === "number" ? { quotes } : {}), ...(typeof superLikes === "number" ? { superLikes } : {}) });
   } catch (err) {
     console.error("[pushPostCounts] failed", err);
   }
@@ -377,8 +382,13 @@ export async function pushDmMessage(message: any) {
     // 承認前は受信者に届けないが、送信者本人の全端末へは即時反映させる
     io.to(`user:${message.senderId}`).emit("dm:new", view);
   }
-  // 未読バッジは /api/unread・/api/dm 側が申請中／ミュートを除外して集計するため、
-  // ここは送ってよい (内容は含まず、再取得した数が 0 ならバッジは出ない)。
+  // 未読バッジは /api/unread・/api/dm 側が申請中／DM通知なし／ミュートを
+  // 除外して集計するため、ここは送ってよい (内容は含まず、再取得した数が
+  // 0 ならバッジは出ない)。
+  // 2026-11-29 連続スイープ 1541 #37: 従来このコメントはミュート除外を
+  // バッジ側が行うと主張していたが、実際は /api/unread・/api/dm が
+  // prisma.mute を参照しておらず主張は誤りだった。本修正で両 API に
+  // ミュート除外を追加し、コメントの主張どおりにした。
   io.to(`user:${message.receiverId}`).emit("unread:changed", { kind: "dm", partnerId: message.senderId });
 }
 

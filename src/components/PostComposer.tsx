@@ -22,6 +22,10 @@ import PollComposer, { DEFAULT_POLL, PollComposerValue } from "./PollComposer";
 import DraftsMenu, { DraftRecord } from "./DraftsMenu";
 import { getAttachmentKind, getAttachmentFileName } from "@/lib/attachments";
 import { uploadAttachments, fileSignature } from "@/lib/upload";
+// 2026-11-29 連続スイープ 1941 #2: サーバーと同じ forbiddenControlChars
+// (src/lib/validation.ts:6) を import して使う。正規表現をコピーして別物に
+// しない (サーバーと判定がずれないようにするため)。
+import { forbiddenControlChars } from "@/lib/validation";
 import { type AttachmentMeta } from "@/lib/videoLimits";
 // 2026-11-26 アカウント同期 Team C: 投稿下書きを /api/account/draft にも繋ぐ
 // (loadDraft で開いた時に復元、saveDraft で入力時にデバウンス保存)。
@@ -270,10 +274,91 @@ export default function PostComposer({
     ? new Set(poll.options.map((o) => o.trim()).filter(Boolean)).size
     : 0;
   const pollValid = !poll || pollValidOptions >= 2;
+
+  // 2026-11-29 連続スイープ 1941 #2: 制御文字の検査。サーバーと同じ
+  // forbiddenControlChars (アンカー付き `^[^...]*$`) を1文字ずつ当て、
+  // 弾かれる文字を特定する (正規表現をコピーせず、import したものをそのまま使う)。
+  // 対象は本文 (展開後)・投票の質問と選択肢・スレッド追加分・altテキスト。
+  const CONTROL_CHAR_LABELS: Record<number, string> = {
+    0x202a: "左から右への埋め込み",
+    0x202b: "右から左への埋め込み",
+    0x202c: "方向制御の終了",
+    0x202d: "左から右への上書き",
+    0x202e: "右から左への上書き",
+    0x2066: "左から右への分離",
+    0x2067: "右から左への分離",
+    0x2068: "最初の強い文字による分離",
+    0x2069: "分離の終了",
+  };
+  const describeControlChar = (ch: string): string => {
+    const cp = ch.codePointAt(0) ?? 0;
+    const hex = `U+${cp.toString(16).toUpperCase().padStart(4, "0")}`;
+    const label = CONTROL_CHAR_LABELS[cp];
+    return label ? `${hex}（${label}）` : `${hex}の制御文字`;
+  };
+  const findControlChar = (s: string): string | null => {
+    for (const ch of s) {
+      if (!forbiddenControlChars.test(ch)) return ch;
+    }
+    return null;
+  };
+  // 最初に見つかった制御文字の問題を具体的なメッセージで返す (無ければ null)。
+  // 方式: 除去ではなく具体的なエラーを出す (見えない文字を黙って消すと、
+  // 投稿内容が変わったことに気づけないため)。
+  const findControlCharProblem = (): string | null => {
+    const check = (label: string, value: string): string | null => {
+      const ch = findControlChar(value);
+      return ch
+        ? `${label}に${describeControlChar(ch)}が含まれています。見えない文字を削除してから投稿してください。`
+        : null;
+    };
+    let problem = check("本文", expandedContent);
+    if (problem) return problem;
+    if (poll) {
+      problem = check("投票の質問", poll.question);
+      if (problem) return problem;
+      for (let i = 0; i < poll.options.length; i++) {
+        problem = check(`投票の選択肢${i + 1}`, poll.options[i]);
+        if (problem) return problem;
+      }
+    }
+    for (let i = 0; i < extras.length; i++) {
+      problem = check(`スレッドの${i + 2}件目`, extras[i].content);
+      if (problem) return problem;
+    }
+    for (const [url, alt] of Object.entries(altByUrl)) {
+      if (!images.includes(url)) continue;
+      problem = check("altテキスト", alt);
+      if (problem) return problem;
+    }
+    for (let i = 0; i < extras.length; i++) {
+      for (const [url, alt] of Object.entries(extras[i].altByUrl || {})) {
+        if (!extras[i].images.includes(url)) continue;
+        problem = check(`スレッドの${i + 2}件目のaltテキスト`, alt);
+        if (problem) return problem;
+      }
+    }
+    return null;
+  };
+  const controlCharError = findControlCharProblem();
+  // 1件目の投稿として送れる内容があるか (本文・画像・引用・投票のいずれか)。
+  const hasMainContent = content.trim().length > 0 || images.length > 0 || !!activeQuote || !!poll;
+  // 2026-11-29 連続スイープ 1941 #11: 本文が空のまま追加分だけ作った状態では
+  // 投稿ボタンが理由無しに無効になるため、理由を投稿ボタン横に出す
+  // (+ ボタン自体も本文が空のとき無効化する。下のツールバー参照)。
+  const submitBlockReason =
+    controlCharError ??
+    (!hasMainContent && extras.length > 0 && !resumeThreadId
+      ? "1件目の本文が空のため投稿できません。本文を入力してください。"
+      : null);
   const canSubmit =
     !loading &&
-    expandedContent.length <= 500 &&
+    // 2026-11-29 連続スイープ 1941 #7: 文字数はトリム後の長さで判定する
+    // (サーバーは z.string().trim().max(500))。末尾の空白・改行が多い本文
+    // (495字＋改行10個) はサーバーでは有効なため、クライアントでも通す。
+    expandedContent.trim().length <= 500 &&
     pollValid &&
+    !controlCharError &&
     (content.trim().length > 0 || images.length > 0 || !!activeQuote || !!poll ||
       // 2026-11-23 日次 #9: スレッド追加の再試行 (本文なし・追加分のみ) も送れるようにする。
       (extras.some((ex) => ex.content.trim() || ex.images.length > 0) && !!resumeThreadId));
@@ -344,8 +429,12 @@ export default function PostComposer({
     if (dupCount > 0) {
       window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "重複するファイルは追加しませんでした", kind: "discord" } }));
     }
-    const { urls, errors, meta, warnings, succeededFiles } = await uploadAttachments(newFiles, "posts", slots);
+    const { urls, errors, meta, warnings, succeededFiles, dropped } = await uploadAttachments(newFiles, "posts", slots);
     if (warnings.length > 0) setVideoWarning(warnings[0]);
+    // 2026-11-29 連続スイープ 1941 #10: 上限で切り捨てた分をトーストで知らせる。
+    if (dropped > 0) {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: `画像は4枚までです。${dropped}件は追加しませんでした`, kind: "discord" } }));
+    }
     if (errors.length > 0) {
       window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: errors[0], kind: "discord" } }));
     }
@@ -575,12 +664,22 @@ export default function PostComposer({
     submittingRef.current = true;
     setLoading(true);
     try {
+      // 2026-11-29 連続スイープ 1941 #2: 送信前に制御文字を検査し、具体的な
+      // エラーで止める (サーバーの汎用 400「入力内容が不正です」にしない)。
+      // canSubmit でも弾いているが、送信直前の再確認 (ランダム系コマンドの
+      // 展開結果が描画時と変わりうるため)。
+      const controlProblem = findControlCharProblem();
+      if (controlProblem) {
+        alert(controlProblem);
+        return;
+      }
       const finalContent = runChatCommand(content) ?? content;
       // 2026-11-20 11:41 連続スイープ #21: 展開後の文字数で 500 字制限を判定する
       // (canSubmit も展開後で判定しているが、ランダム系コマンドは描画時と送信時で
       // 展開結果が変わりうるため送信時にも確認する)。ここでの return は finally で
       // submittingRef を解除する。
-      if (finalContent.length > 500) {
+      // 2026-11-29 連続スイープ 1941 #7: 判定はトリム後の長さで行う。
+      if (finalContent.trim().length > 500) {
         alert("展開後の文字数が500字を超えています。短くしてから投稿してください。");
         return;
       }
@@ -647,7 +746,8 @@ export default function PostComposer({
         // 2026-11-20 19:41 #12: スレッド追加分もチャットコマンドを展開する
         // (通常投稿と同じ)。展開後の 500 字超はその場で止める。
         const exContent = runChatCommand(ex.content.trim()) ?? ex.content.trim();
-        if (exContent.length > 500) {
+        // 2026-11-29 連続スイープ 1941 #7: 判定はトリム後の長さで行う。
+        if (exContent.trim().length > 500) {
           window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "スレッドの続きの展開後の文字数が500字を超えています。", kind: "discord" } }));
           failedIndex = i;
           break;
@@ -688,7 +788,17 @@ export default function PostComposer({
       // 再試行時に残りをその返信として送れるようにする。全て成功したら消す。
       setResumeThreadId(failedIndex === -1 ? null : threadParentId);
       playUiSound("send");
+      // 2026-12-04 1141 #11: スレッド再試行の成功時も onPosted を呼ぶ
+      // (従来は呼ばず、ComposePostModal が閉じなかった)。
+      // 再試行モードは新規トップ投稿を作らないため渡せる実体がなく、
+      // data は { id: resumeThreadId } のスタブだけである点に注意:
+      // スタブをそのまま渡すとホームの prependPost が内容のない行を
+      // 先頭に挿してしまう (既存行をスタブで置き換える) ため null を渡す。
+      // prependPost(null) は早期 return し、モーダル側は onPosted 呼び出しで
+      // 閉じる。追加分は既存投稿への返信のため先頭への挿入は不要。
+      // 一部失敗時 (failedIndex !== -1) は残りを再試行できるよう開いたままにする。
       if (!isThreadResume) onPosted({ ...post, liked: false, reposted: false, bookmarked: false });
+      else if (failedIndex === -1) onPosted(null);
     } catch (error) {
       console.error("[PostComposer] submit failed", error);
       alert("通信に失敗しました。入力内容は残しているので、接続を確認して再度お試しください。");
@@ -712,10 +822,18 @@ export default function PostComposer({
     scheduleRef.current = true;
     setLoading(true);
     try {
+      // 2026-11-29 連続スイープ 1941 #2: 予約送信も通常投稿と同じく制御文字を
+      // 送信前に検査し、具体的なエラーで止める。
+      const controlProblem = findControlCharProblem();
+      if (controlProblem) {
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: controlProblem, kind: "discord" } }));
+        return;
+      }
       // 2026-11-20 19:41 #12: 予約投稿もチャットコマンドを展開する (通常投稿と同じ)。
       // 展開後の 500 字チェックも行う。
       const finalContent = runChatCommand(content) ?? content;
-      if (finalContent.length > 500) {
+      // 2026-11-29 連続スイープ 1941 #7: 判定はトリム後の長さで行う。
+      if (finalContent.trim().length > 500) {
         window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "展開後の文字数が500字を超えています。短くしてから予約してください。", kind: "discord" } }));
         return;
       }
@@ -861,7 +979,10 @@ export default function PostComposer({
                     <X size={14} />
                   </button>
                 </div>
-                {kind === "image" && (
+                {/* 2026-11-29 連続スイープ 1941 #14: alt入力は画像だけでなく
+                    動画にも出す (サーバーの attachmentMetaSchema は動画メタにも
+                    alt (最大200字) を許可している)。 */}
+                {(kind === "image" || kind === "video") && (
                   <input
                     value={altByUrl[src] || ""}
                     onChange={(e) => setAltByUrl((prev) => ({ ...prev, [src]: e.target.value }))}
@@ -987,10 +1108,11 @@ export default function PostComposer({
                 onVideoWarning={(w) => setVideoWarning(w)}
               />
             </div>
-            {/* 2026-11-17 19:41 連続スイープ #3: 追加分の alt 入力 (メインと同じ)。 */}
+            {/* 2026-11-17 19:41 連続スイープ #3: 追加分の alt 入力 (メインと同じ)。
+                2026-11-29 連続スイープ 1941 #14: 動画にも出す (メインと同じ)。 */}
             {ex.images.length > 0 && (
               <div className="mt-2 space-y-1">
-                {ex.images.filter((src) => getAttachmentKind(src) === "image").map((src) => (
+                {ex.images.filter((src) => getAttachmentKind(src) === "image" || getAttachmentKind(src) === "video").map((src) => (
                   <input
                     key={src}
                     value={ex.altByUrl?.[src] || ""}
@@ -1071,12 +1193,16 @@ export default function PostComposer({
             )}
 
             {/* スレッド追加 — X の投稿欄の「+」。返信には使えない */}
+            {/* 2026-11-29 連続スイープ 1941 #11: 1件目の本文が空のときは無効化する
+                (追加分だけ作っても投稿ボタンが理由無しに無効になるため)。
+                再試行中 (resumeThreadId あり) は追加分のみの投稿が送れるため有効のまま。 */}
             {!parentId && extras.length < 5 && (
               <button
                 type="button"
                 onClick={() => setExtras((prev) => [...prev, { content: "", images: [], attachmentMeta: [], altByUrl: {} }])}
-                className="x-tool-btn"
-                title="スレッドに追加"
+                disabled={!hasMainContent && !resumeThreadId}
+                className="x-tool-btn disabled:opacity-40"
+                title={!hasMainContent && !resumeThreadId ? "本文を入力してから追加できます" : "スレッドに追加"}
               >
                 <Plus size={18} />
               </button>
@@ -1125,7 +1251,7 @@ export default function PostComposer({
                     </div>
                     <div className="flex justify-end gap-2">
                       <button className="px-3 py-1.5 text-sm rounded hover:bg-tertiary" onClick={() => setShowSchedule(false)}>キャンセル</button>
-                      <button className="px-3 py-1.5 text-sm rounded accent-bg text-white disabled:opacity-50" disabled={!scheduleInRange || loading || !!poll || extras.length > 0} onClick={schedulePost}>予約する</button>
+                      <button className="px-3 py-1.5 text-sm rounded accent-bg text-white disabled:opacity-50" disabled={!scheduleInRange || loading || !!poll || extras.length > 0 || (!content.trim() && images.length === 0 && !activeQuote)} onClick={schedulePost}>予約する</button>
                     </div>
                   </div>
                 )}
@@ -1136,8 +1262,15 @@ export default function PostComposer({
           {/* 右: 文字カウント + 投稿ボタン。モバイルでツールバーが2段になるとき、送信欄は右寄せにする。 */}
           <div className="x-composer-send max-sm:ml-auto">
             {/* B-A10: 文字数リングは入力開始時から常時表示する（X準拠）。
-                CharCountRing は length===0 のとき null を返すため、条件分岐は要らない。 */}
-            <CharCountRing length={expandedContent.length} max={500} />
+                CharCountRing は length===0 のとき null を返すため、条件分岐は要らない。
+                2026-11-29 連続スイープ 1941 #7: 表示もトリム後の長さで行う
+                (canSubmit の判定と一致させる)。 */}
+            <CharCountRing length={expandedContent.trim().length} max={500} />
+            {/* 2026-11-29 連続スイープ 1941 #2/#11: 投稿ボタンが無効な理由を出す
+                (制御文字・1件目の本文が空のとき)。 */}
+            {submitBlockReason && (
+              <span className="text-[11px] text-red-400 self-center text-right max-w-[240px]">{submitBlockReason}</span>
+            )}
             <button
               onClick={submit}
               disabled={!canSubmit}

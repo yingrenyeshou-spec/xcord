@@ -17,27 +17,31 @@ async function ensureMember(conversationId: string, userId: string) {
   return !!member;
 }
 
-// 2026-11-22 1341 #14: 編集・削除が他のメンバーへライブ配信されるため、
-// 送信者と他のメンバーの間にブロック関係があれば止める（DM の編集・削除と
-// 同じ双方向確認。グループ送信 POST は通知・未読だけ抑制しているが、編集・
-// 削除は部屋全体へ無条件 emit されるため、保存自体を 403 で止める方式）。
-async function ensureNoBlockWithMembers(conversationId: string, userId: string) {
+// 2026-11-29 2141 #1: 編集・削除が他のメンバーへライブ配信されるため、
+// 送信者と他のメンバーの間にブロック関係がある場合、編集内容がブロック
+// 相手へ届かないよう配信対象から外す（2026-11-22 1341 #14 の意図「部屋
+// 全体への無条件emitを防ぐ」を維持）。ただし保存自体を 403 で止めるのは
+// 過剰だったため、ゲートとしては使わない。ブロック相手の id と他の
+// メンバー全員の id を返す。
+async function getBlockedMemberIds(conversationId: string, userId: string) {
   const others = await prisma.groupMember.findMany({
     where: { conversationId, userId: { not: userId } },
     select: { userId: true },
   });
-  if (others.length === 0) return false;
   const otherIds = others.map((m) => m.userId);
-  const block = await prisma.block.findFirst({
+  if (otherIds.length === 0) return { blockedIds: [] as string[], otherIds };
+  const blocks = await prisma.block.findMany({
     where: {
       OR: [
         { blockerId: userId, blockedId: { in: otherIds } },
         { blockerId: { in: otherIds }, blockedId: userId },
       ],
     },
-    select: { id: true },
+    select: { blockerId: true, blockedId: true },
   });
-  return !!block;
+  const blocked = new Set<string>();
+  for (const b of blocks) blocked.add(b.blockerId === userId ? b.blockedId : b.blockerId);
+  return { blockedIds: [...blocked], otherIds };
 }
 
 export async function PATCH(req: Request, context: { params: Promise<{ id: string; msgId: string }> }) {
@@ -57,8 +61,8 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   if (!msg || msg.conversationId !== params.id) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
   if (!(await ensureMember(params.id, session.user.id))) return NextResponse.json({ error: "このグループのメンバーではありません" }, { status: 403 });
   if (msg.senderId !== session.user.id) return NextResponse.json({ error: "権限がありません" }, { status: 403 });
-  // 2026-11-22 1341 #14: 他のメンバーとのブロック関係があれば編集できない。
-  if (await ensureNoBlockWithMembers(params.id, session.user.id)) return NextResponse.json({ error: "ブロック関係のため編集できません" }, { status: 403 });
+  // 2026-11-29 2141 #1: ブロック関係があっても編集自体は許可する。
+  // 配信だけブロック相手へ届けない（下の emit 分岐を参照）。
 
   let raw;
   try {
@@ -85,8 +89,27 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
     data: { content: newContent ? encrypt(newContent) : newContent, editedAt: new Date() },
   });
   const view = { ...updated, content: decrypt(updated.content) };
-  // メンバー全員の開いている画面にも編集を即時反映する。
-  pushGroupMessageEdited(params.id, view);
+  // 2026-11-29 2141 #1: ブロック相手がいる場合、部屋全体への emit では
+  // 編集内容がブロック相手へ届いてしまうため、送信者＋ブロック関係の無い
+  // メンバー各人の user:<id> 部屋へ送る（グループ送信 POST の
+  // pushGroupMessage と同じ方式）。ブロック相手がいなければ従来通り
+  // 部屋全体へ emit する。
+  const { blockedIds, otherIds } = await getBlockedMemberIds(params.id, session.user.id);
+  if (blockedIds.length > 0) {
+    const blocked = new Set(blockedIds);
+    const audience = [session.user.id, ...otherIds.filter((id) => !blocked.has(id))];
+    try {
+      const io = (global as any)._io;
+      if (io) {
+        for (const uid of audience) io.to(`user:${uid}`).emit("group:edited", { conversationId: params.id, message: view });
+      }
+    } catch (err) {
+      console.error("[pushGroupMessageEdited] failed", err);
+    }
+  } else {
+    // メンバー全員の開いている画面にも編集を即時反映する。
+    pushGroupMessageEdited(params.id, view);
+  }
   return NextResponse.json(view);
 }
 
@@ -100,8 +123,9 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
   if (!msg || msg.conversationId !== params.id) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
   if (!(await ensureMember(params.id, session.user.id))) return NextResponse.json({ error: "このグループのメンバーではありません" }, { status: 403 });
   if (msg.senderId !== session.user.id) return NextResponse.json({ error: "権限がありません" }, { status: 403 });
-  // 2026-11-22 1341 #14: 他のメンバーとのブロック関係があれば削除できない。
-  if (await ensureNoBlockWithMembers(params.id, session.user.id)) return NextResponse.json({ error: "ブロック関係のため削除できません" }, { status: 403 });
+  // 2026-11-29 2141 #1: ブロック関係があっても削除は許可する。削除の
+  // socket emit は msgId のみで内容を含まないため、ブロック相手へ編集
+  // 内容が漏れる心配はない。
 
   await prisma.groupMessage.delete({ where: { id: params.msgId } });
   // 2026-11-26 1341 #1 (Team C): DM 削除と同じく ImageKit 側の添付も消す

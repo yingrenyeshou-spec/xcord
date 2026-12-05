@@ -25,16 +25,24 @@ export default function VerificationRequestCard() {
     if (!reason.trim()) return;
     setError("");
     setSubmitting(true);
-    const res = await fetch("/api/me/verification-request", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ reason: reason.trim() }),
-    });
-    const body = await res.json().catch(() => ({}));
-    setSubmitting(false);
-    if (!res.ok) { setError(body.error || "申請に失敗しました"); return; }
-    setReason("");
-    void mutate();
+    // 2026-11-30 連続スイープ 2341 #6: try/finally 化する。従来は素の
+    // await fetch で、通信失敗時に setSubmitting(false) まで届かず
+    // ボタンが「申請中…」のまま永久に無効になった。
+    try {
+      const res = await fetch("/api/me/verification-request", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reason: reason.trim() }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) { setError(body.error || "申請に失敗しました"); return; }
+      setReason("");
+      void mutate();
+    } catch {
+      setError("申請に失敗しました。通信状況を確認してもう一度お試しください");
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -56,7 +64,10 @@ export default function VerificationRequestCard() {
           </div>
           <div className="text-sm text-muted whitespace-pre-wrap break-words">申請理由：{request.reason}</div>
         </div>
-      ) : (
+      ) : loadError ? null : (
+        // 2026-11-30 連続スイープ 2341 #25: 読込失敗時はフォームを出さない。
+        // 従来は data が undefined のため申請フォームの分岐に落ち、審査中か
+        // 分からないまま申請でき、保留中の申請を重複して送る恐れがあった。
         <div className="space-y-3">
           <p className="text-sm text-muted">
             クリエイターや団体など、なりすまし対策が必要なアカウントは認証バッジを申請できます。管理者が内容を確認して承認します。

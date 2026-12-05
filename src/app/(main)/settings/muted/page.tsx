@@ -4,7 +4,7 @@ import useSWR from "swr";
 import Link from "next/link";
 import Avatar from "@/components/Avatar";
 
-// 2026-11-29 連続スイープ 0741 #7: 失敗時に throw する strictFetcher にする。
+// 2026-11-29 連続スイープ 0741 #7（1541 巡で対応）: 失敗時に throw する strictFetcher にする。
 // 従来は {error} が data 扱いになり、読込失敗時に無言の空白になった。
 // ブロック一覧 (settings/blocked) と同じ形に統一する。
 const fetcher = async (url: string) => {
@@ -16,7 +16,7 @@ const fetcher = async (url: string) => {
 // ミュート中のユーザー一覧。ブロック一覧 (settings/blocked) と同じ
 // /api/me/blocks を使い、ミュート側だけを表示する。
 export default function MutedPage() {
-  const { data, error, mutate } = useSWR("/api/me/blocks", fetcher);
+  const { data, error, mutate, isLoading } = useSWR("/api/me/blocks", fetcher);
   // B2 (2026-11-18 23:41): ミュート API はトグル式のため、解除の連打で
   // 解除→再ミュートと反転する。送信中のユーザー名を保持しガードする。
   const [busyUser, setBusyUser] = useState<string | null>(null);
@@ -37,6 +37,11 @@ export default function MutedPage() {
       const data = await res.json().catch(() => ({}));
       if (res.ok) mutate();
       else alert(data.error || "ミュートの変更に失敗しました");
+      // 2026-11-29 連続スイープ 1541 #13: close-friends add と同じ形で
+      // catch + alert を付ける。従来は POST の fetch throw 時に busy が
+      // 戻るだけで、無言失敗し行も残った。
+    } catch {
+      alert("ミュートの解除に失敗しました。通信を確認してもう一度お試しください");
     } finally {
       setBusyUser(null);
     }
@@ -55,6 +60,9 @@ export default function MutedPage() {
       <div>
         <h2 className="text-lg font-bold mb-2">ミュート中のユーザー</h2>
         <div className="card divide-y divide-app">
+          {/* 2026-11-29 連続スイープ 1541 #32: 読込中は「読み込み中…」を出す
+              (blocked ページと同じ。従来は空のカードだけだった)。 */}
+          {isLoading && <div className="text-muted text-sm py-2">読み込み中…</div>}
           {data?.muted?.length === 0 && <div className="text-muted text-sm py-2">なし</div>}
           {data?.muted?.map((u: any) => (
             <div key={u.id} className="flex items-center justify-between py-2">

@@ -17,8 +17,11 @@ export default function ScreenShareView({ stream, name, isLocal }: { stream: Med
   }, [stream]);
 
   useEffect(() => {
+    // 2026-12-04 1341 #14: 自分のコンテナがフルスクリーンのときだけ
+    // true にする。従来はどの要素でも true になり、ゲーム本体のフルスク
+    // リーン中にボタンが「終了」表示になってゲームの全画面を抜けてしまった。
     const onChange = () => {
-      setIsFullscreen(!!document.fullscreenElement);
+      setIsFullscreen(document.fullscreenElement === containerRef.current);
     };
     document.addEventListener("fullscreenchange", onChange);
     return () => document.removeEventListener("fullscreenchange", onChange);
@@ -29,7 +32,9 @@ export default function ScreenShareView({ stream, name, isLocal }: { stream: Med
     const video = videoRef.current;
     if (!container) return;
     try {
-      if (document.fullscreenElement) {
+      // 2026-12-04 1341 #14: 自分のコンテナがフルスクリーンのときだけ終了
+      // し、それ以外 (ゲーム本体が全画面中でも) は共有コンテナを全画面化する。
+      if (document.fullscreenElement === container) {
         void document.exitFullscreen().catch(() => {});
         return;
       }

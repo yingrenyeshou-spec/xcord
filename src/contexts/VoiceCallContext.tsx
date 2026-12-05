@@ -248,11 +248,16 @@ export function VoiceCallProvider({ children }: { children: React.ReactNode }) {
     if (voice.joined && targetRef.current && targetRef.current.channelId !== nextTarget.channelId) {
       voice.leave();
     }
-    targetRef.current = nextTarget;
-    setTarget(nextTarget);
-    lastJoinRef.current = { userId, name, video, extras };
     try {
-      await voice.join(nextTarget.channelId, userId, name, video, extras);
+      // 2026-12-04 1341 #10: voice.join() が false (別の参加処理が実行中)
+      // を返したら対象を書き換えずに帰る。従来は join の前に targetRef／
+      // setTarget を書き換えていたため、実際は A に残ったまま表示だけ B
+      // になる二重参加が起きた。target の確定は参加成功の後で行う。
+      const ok = await voice.join(nextTarget.channelId, userId, name, video, extras);
+      if (!ok) return;
+      targetRef.current = nextTarget;
+      setTarget(nextTarget);
+      lastJoinRef.current = { userId, name, video, extras };
       // D5: チャンネル移動時もデフン状態を引き継ぐ。voice:join 時点では
       // 常に false で入るため、入室直後に送り直す。
       if (deafenedRef.current) {
@@ -297,6 +302,22 @@ export function VoiceCallProvider({ children }: { children: React.ReactNode }) {
     const onVoiceLeave = () => leave();
     window.addEventListener("app:voice-leave", onVoiceLeave);
     return () => window.removeEventListener("app:voice-leave", onVoiceLeave);
+  }, [leave]);
+
+  // 2026-11-29 2141 #15: 5秒フォールバックで参加済み扱いになった後の遅延拒否。
+  // useVoiceChannel の onJoinDenied が app:voice-join-denied を送る。
+  // join() は既に true を返しているため GroupCallPanel の .catch は発火せず、
+  // ここで target を消さないと「通話中」パネルと「参加中」バッジが残る。
+  // 5秒以内の拒否は join() が throw して join() の catch が target を消すため、
+  // フック側はその場合はイベントを送らない。チャンネルが一致するときだけ抜ける。
+  useEffect(() => {
+    const onJoinDenied = (e: Event) => {
+      const channelId = (e as CustomEvent<{ channelId?: string }>).detail?.channelId;
+      if (!channelId || targetRef.current?.channelId !== channelId) return;
+      leave();
+    };
+    window.addEventListener("app:voice-join-denied", onJoinDenied);
+    return () => window.removeEventListener("app:voice-join-denied", onJoinDenied);
   }, [leave]);
 
   // 2026-11-26 1341 #13: ソケット切断の検知・タイムアウト。従来は disconnect

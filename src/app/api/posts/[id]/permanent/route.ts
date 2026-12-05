@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { isRateLimited } from "@/lib/rateLimit";
 import { requireAdminSession } from "@/lib/requireAdmin";
 
 // ゴミ箱からの完全削除 (2026-11-21)。投稿者本人または管理者のみ。
@@ -12,6 +13,11 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
   const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  // 2026-12-04 連続スイープ 1141 #19: 完全削除の連打防止 (リアクション／
+  // ブックマークと同じ 50回/30秒)。
+  if (isRateLimited(`post-permanent:${session.user.id}`, 50, 30_000)) {
+    return NextResponse.json({ error: "完全削除が多すぎます。少し待ってください" }, { status: 429 });
+  }
 
   // ゴミ箱の投稿は通常の取得では見えないため、deletedAt を明示して探す
   // (src/lib/prisma.ts の拡張は deletedAt を明示したクエリは素通しする)。

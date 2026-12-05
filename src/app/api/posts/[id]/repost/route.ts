@@ -3,7 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { shouldNotify, getNotifyExcludedRecipientIds } from "@/lib/notifyPrefs";
-import { pushNotification, pushPost, pushPostCounts, pushPostRepostRemoved } from "@/lib/realtimeNotify";
+import { pushNotification, pushPost, pushPostCounts, pushPostRepostRemoved, pushPostToUsers } from "@/lib/realtimeNotify";
 import { canInteractWithPost } from "@/lib/postAccess";
 import { isRateLimited } from "@/lib/rateLimit";
 import { hasActiveTimeout } from "@/lib/timeout";
@@ -159,6 +159,33 @@ export async function POST(_: Request, context: { params: Promise<{ id: string }
       repostedBy: reposter,
       repostId: repost.id,
     });
+  }
+  // 2026-12-04 連続スイープ 1141 #2: フォロワー限定のリポストもライブ配信する。
+  // 送り先はリポストした人のフォロワーのうち、元投稿も見られる人
+  // (元投稿の作者のフォロワー) だけに絞る。リポストした人のフォロワー全員へ
+  // 送ると、元投稿を見られない人へ本文が漏れる (REST のフィードは元投稿の
+  // 可視性で絞るため)。自分の端末はクライアント側で即時反映される。
+  if (post.visibility === "followers") {
+    const reposter = await prisma.user.findUnique({ where: { id: userId }, select: authorSelect });
+    const [reposterFollowers, authorFollowers] = await Promise.all([
+      prisma.follow.findMany({ where: { followingId: userId }, select: { followerId: true } }).catch(() => [] as { followerId: string }[]),
+      prisma.follow.findMany({ where: { followingId: post.authorId }, select: { followerId: true } }).catch(() => [] as { followerId: string }[]),
+    ]);
+    const authorFollowerIds = new Set(authorFollowers.map((f) => f.followerId));
+    const targets = reposterFollowers.filter((f) => authorFollowerIds.has(f.followerId)).map((f) => f.followerId);
+    pushPostToUsers(
+      {
+        ...post,
+        poll: post.poll ? shapePoll(post.poll, userId) : null,
+        reactions: [],
+        liked: false,
+        reposted: true,
+        bookmarked: false,
+        repostedBy: reposter,
+        repostId: repost.id,
+      },
+      targets
+    );
   }
   // 2026-11-20 11:41 #10: リポスト作成でも最新の件数を配信する。
   const createdCounts = await getPostCounts(postId);

@@ -11,10 +11,6 @@ import { isRateLimited } from "@/lib/rateLimit";
 export async function POST(req: Request, { params }: { params: Promise<{ id: string }> }) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
-  // 2026-11-20 07:41 #17: メンバー追加は 10回/分までに制限する。
-  if (isRateLimited(`list-member-add:${session.user.id}`, 10, 60_000)) {
-    return NextResponse.json({ error: "追加が多すぎます。少し待ってください" }, { status: 429 });
-  }
   const { id } = await params;
   let body: any = null;
   try {
@@ -26,6 +22,13 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   // 小文字化して照合する (@Alice でも見つかる)。
   const username = String(body?.username || "").trim().replace(/^@/, "").toLowerCase();
   if (!username) return NextResponse.json({ error: "ユーザー名が必要です" }, { status: 400 });
+  // 2026-11-29 連続スイープ 2341 S5: 空／欠落フィールドのチェックを
+  // レート制限より前に移す。従来は空送信でも 10回/分の枠を消費していた。
+  // 認証チェックの順序は変えない。
+  // 2026-11-20 07:41 #17: メンバー追加は 10回/分までに制限する。
+  if (isRateLimited(`list-member-add:${session.user.id}`, 10, 60_000)) {
+    return NextResponse.json({ error: "追加が多すぎます。少し待ってください" }, { status: 429 });
+  }
   const list = await prisma.userList.findUnique({
     where: { id },
     include: { _count: { select: { members: true } } },
@@ -99,14 +102,17 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
 export async function DELETE(req: Request, { params }: { params: Promise<{ id: string }> }) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
-  // 2026-11-21 B2 (daily #17): メンバー削除の連打を防ぐ (POST と同じ 10回/分)。
-  if (isRateLimited(`list-member-remove:${session.user.id}`, 10, 60_000)) {
-    return NextResponse.json({ error: "削除が多すぎます。少し待ってください" }, { status: 429 });
-  }
   const { id } = await params;
   const { searchParams } = new URL(req.url);
   const userId = (searchParams.get("userId") || "").trim();
   if (!userId) return NextResponse.json({ error: "userId が必要です" }, { status: 400 });
+  // 2026-11-29 連続スイープ 2341 S5: userId 検証をレート制限より前に移す。
+  // 従来は欠落した削除でも 10回/分の枠を消費していた。認証チェックの
+  // 順序は変えない。
+  // 2026-11-21 B2 (daily #17): メンバー削除の連打を防ぐ (POST と同じ 10回/分)。
+  if (isRateLimited(`list-member-remove:${session.user.id}`, 10, 60_000)) {
+    return NextResponse.json({ error: "削除が多すぎます。少し待ってください" }, { status: 429 });
+  }
   const list = await prisma.userList.findUnique({ where: { id }, select: { ownerId: true } });
   if (!list || list.ownerId !== session.user.id) {
     return NextResponse.json({ error: "リストが見つかりません" }, { status: 404 });

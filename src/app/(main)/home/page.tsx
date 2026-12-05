@@ -229,6 +229,9 @@ export default function HomePage() {
     setFeedError(false);
     setHasMore(true);
     setNewCount(0);
+    // 2026-11-29 19:41 #8: 「新しい投稿」バッジも消す (残すとタブ切替後の
+    // 新しい一覧で同じ投稿にバッジが付く)。
+    setLivePostId(null);
     // 2026-11-24 19:41 #6: この読込中に数える分だけを照合するため、
     // 前の読込で残ったキーを捨てる (タブ切替でもここで捨てられる)。
     pendingNewIdsRef.current.clear();
@@ -309,6 +312,9 @@ export default function HomePage() {
     // 日次 11-16 #3: 固定リストのタブでは、リストに入っていない自分の投稿を
     // 先頭に出さない (リストの内容と一致しないため)。
     if (scope.startsWith("list:")) return;
+    // 2026-11-29 19:41 #6: 親しい友達タブでは close 限定の投稿だけ先頭に出す
+    // (onNew の close 判定と同じ条件。公開投稿が close タブに入るのを防ぐ)。
+    if (scope === "close" && post.visibility !== "close") return;
     // 2026-11-28 0341 #5: 深くスクロールしているときは挿入せず件数だけ数える
     // (onNew の deliver() と同じ規則。先頭への挿入で表示中の内容がずれるのを防ぐ)。
     // モーダルからの投稿もここを通る (app:post-created → prependPost)。
@@ -542,7 +548,9 @@ export default function HomePage() {
         }
         const authorId = (post.repostedBy?.id ?? post.author?.id) as string | undefined;
         if (!authorId) {
-          setNewCount((c) => c + 1);
+          // 2026-12-04 11:41 #8: フォールバックも deliver() 経由にする
+          // (先頭にいれば挿入、読込中は pendingNewIdsRef に残して幽霊ピルにしない)。
+          deliver();
           return;
         }
         const cached = followCheckCacheRef.current.get(authorId);
@@ -554,7 +562,8 @@ export default function HomePage() {
         if (cachedFresh === false) return;
         const username = (post.repostedBy?.username ?? post.author?.username) as string | undefined;
         if (!username) {
-          setNewCount((c) => c + 1);
+          // 2026-12-04 11:41 #8: フォールバックも deliver() 経由にする。
+          deliver();
           return;
         }
         fetcher(`/api/users/${encodeURIComponent(username)}`)
@@ -563,12 +572,18 @@ export default function HomePage() {
             followCheckCacheRef.current.set(authorId, { value: following, at: Date.now() });
             // タブが切り替わっていたら何もしない (別スコープの判定になるため)。
             if (scopeRef.current !== scopeNow) return;
+            // 2026-12-04 11:41 #8: 確認中に表示済みになった／ミュート・削除
+            // された投稿を配信しないよう、配信直前に再確認する。
+            if (postIdsRef.current.has(key)) return;
+            if (post.repostId && postIdsRef.current.has(post.id)) return;
+            if (isHiddenPost(post)) return;
             if (following) deliver();
           })
           .catch(() => {
             // 確認に失敗したら数える側に倒す (従来の挙動)。
+            // 2026-12-04 11:41 #8: フォールバックも deliver() 経由にする。
             if (scopeRef.current !== scopeNow) return;
-            setNewCount((c) => c + 1);
+            deliver();
           });
         return;
       }
@@ -587,8 +602,11 @@ export default function HomePage() {
       if (isHiddenPost(reply)) return;
       const parentId = reply.parentId as string;
       const rootId = payload?.rootPostId as string | undefined;
-      setPosts((prev) =>
-        (prev || []).map((p: any) => {
+      setPosts((prev) => {
+        // 2026-11-29 19:41 #1: 読込中 (posts: null) は null のまま返し、
+        // [] に変えない (スケルトン表示を維持する)。
+        if (!prev) return prev;
+        return prev.map((p: any) => {
           // 2026-11-23 1141 #3: ネスト返信 (parentId !== rootId) ではルート投稿の
           // 件数を増やさない。Prisma の _count.replies は直下の子だけを数えるため、
           // ルートを増やすと表示だけがリロードまで膨らんでいた。
@@ -596,8 +614,8 @@ export default function HomePage() {
           if (rootId && parentId !== rootId) return p;
           const replies = (p._count?.replies ?? 0) + 1;
           return { ...p, _count: { ...(p._count || {}), replies } };
-        })
-      );
+        });
+      });
     };
     s.on("post:reply", onReply);
     // 19:41 #1: 他のユーザーの削除・編集をタイムラインへ即時反映する。
@@ -605,8 +623,10 @@ export default function HomePage() {
       // pushPostDeleted は { postId } を送る (文字列の旧形式も許容)。
       const deletedId = typeof payload === "string" ? payload : payload?.postId;
       if (!deletedId) return;
-      setPosts((prev) =>
-        (prev || []).flatMap((p: any) => {
+      setPosts((prev) => {
+        // 2026-11-29 19:41 #1: 読込中 (posts: null) は null のまま返す。
+        if (!prev) return prev;
+        return prev.flatMap((p: any) => {
           if (p.id === deletedId) return [];
           // 03:41 #3: 引用先の削除は、引用ブロックだけ消す (引用した行は残す)。
           // 2026-11-24 19:41 #3: quotePost: null と同時に quoteHidden: true
@@ -614,8 +634,8 @@ export default function HomePage() {
           // リロード時の shapePost と同じ表示にする)。
           if (p.quotePost?.id === deletedId) return [{ ...p, quotePost: null, quoteHidden: true }];
           return [p];
-        })
-      );
+        });
+      });
     };
     // 2026-11-17 19:41 連続スイープ #2: リポストの解除を即時反映する。
     // リポスト行は repostId 付きで一覧に入っているため、該当行だけ外す。
@@ -626,17 +646,34 @@ export default function HomePage() {
       if (!removedId) return;
       const row = (postsRef.current || []).find((p: any) => p.repostId === removedId);
       if (!row) {
-        setPosts((prev) => (prev || []).filter((p: any) => p.repostId !== removedId));
+        setPosts((prev) => {
+          if (!prev) return prev;
+          return prev.filter((p: any) => p.repostId !== removedId);
+        });
         return;
       }
       const toPlainRow = (p: any) => {
         const { repostedBy, repostId, ...rest } = p;
         return { ...rest, _sortAt: p.createdAt };
       };
+      // 2026-11-29 19:41 #9: _sortAt (無ければ createdAt) の降順に並べ直す。
+      // リポスト解除で素の行に戻したとき、リポスト時刻の位置に残らないようにする。
+      const sortFeedRows = (list: any[]) =>
+        [...list].sort((a, b) => {
+          const ka = a._sortAt || a.createdAt || "";
+          const kb = b._sortAt || b.createdAt || "";
+          return kb > ka ? 1 : kb < ka ? -1 : 0;
+        });
       const removeRow = () =>
-        setPosts((prev) => (prev || []).filter((p: any) => p.repostId !== removedId));
+        setPosts((prev) => {
+          if (!prev) return prev;
+          return prev.filter((p: any) => p.repostId !== removedId);
+        });
       const keepAsPlain = () =>
-        setPosts((prev) => (prev || []).map((p: any) => (p.repostId === removedId ? toPlainRow(p) : p)));
+        setPosts((prev) => {
+          if (!prev) return prev;
+          return sortFeedRows(prev.map((p: any) => (p.repostId === removedId ? toPlainRow(p) : p)));
+        });
       // 自分の投稿はフォロー関係なく一覧に残る。
       if (row.author?.id && row.author.id === session?.user?.id) {
         keepAsPlain();
@@ -657,7 +694,10 @@ export default function HomePage() {
       const refetched = await fetcher(`/api/posts?scope=ids&ids=${encodeURIComponent(row.id)}`).catch(() => undefined);
       if (Array.isArray(refetched) && refetched.length > 0) {
         const plain = refetched[0];
-        setPosts((prev) => (prev || []).map((p: any) => (p.repostId === removedId ? plain : p)));
+        setPosts((prev) => {
+          if (!prev) return prev;
+          return sortFeedRows(prev.map((p: any) => (p.repostId === removedId ? plain : p)));
+        });
       } else {
         removeRow();
       }
@@ -677,8 +717,10 @@ export default function HomePage() {
       const refetched = await fetcher(`/api/posts?scope=ids&ids=${encodeURIComponent(narrowedId)}`).catch(() => undefined);
       const stillVisible = Array.isArray(refetched) && refetched.length > 0;
       const freshPost = stillVisible ? refetched[0] : null;
-      setPosts((prev) =>
-        (prev || []).flatMap((p: any) => {
+      setPosts((prev) => {
+        // 2026-11-29 19:41 #1: 読込中 (posts: null) は null のまま返す。
+        if (!prev) return prev;
+        return prev.flatMap((p: any) => {
           if (p.id === narrowedId) return stillVisible ? [freshPost] : [];
           // 03:41 #3: 引用先の限定化は、見られなくなった引用ブロックだけ隠す。
           // 見られる場合は引用ブロックを最新化する。
@@ -688,13 +730,15 @@ export default function HomePage() {
             return stillVisible ? [{ ...p, quotePost: freshPost }] : [{ ...p, quotePost: null, quoteHidden: true }];
           }
           return [p];
-        })
-      );
+        });
+      });
     };
     const onUpdated = (updated: any) => {
       if (!updated?.id) return;
-      setPosts((prev) =>
-        (prev || []).flatMap((p: any) => {
+      setPosts((prev) => {
+        // 2026-11-29 19:41 #1: 読込中 (posts: null) は null のまま返す。
+        if (!prev) return prev;
+        return prev.flatMap((p: any) => {
           if (p.id === updated.id) {
             const merged = {
               ...p,
@@ -720,8 +764,8 @@ export default function HomePage() {
             return [{ ...p, quotePost: mergedQuote }];
           }
           return [p];
-        })
-      );
+        });
+      });
     };
     s.on("post:deleted", onDeleted);
     s.on("post:updated", onUpdated);

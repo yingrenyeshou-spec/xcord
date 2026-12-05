@@ -17,8 +17,15 @@ import {
   type FortniteSkin,
   type GliderDef,
   type PickaxeDef,
+  type SidekickDef,
   type SprayDef,
 } from "@/lib/fortniteCosmetics";
+// L-35 サイドキック（Team B）：ロビーでプレイヤーの横に相棒を描く。
+import {
+  buildSidekickGroup,
+  loadEquippedSidekickDef,
+  sidekickDefToSkin,
+} from "@/lib/fortniteSidekick";
 import {
   emotePose,
   getEmoteById,
@@ -245,6 +252,7 @@ export function SkinPreview3D({
   pickaxe,
   contrail,
   spray,
+  sidekick,
 }: {
   skin: FortniteSkin;
   playingEmote: EmoteDef | null;
@@ -259,6 +267,8 @@ export function SkinPreview3D({
   contrail?: ContrailDef | null;
   /** スプレー（渡すと背後の壁に描く。19巡 L-4）。 */
   spray?: SprayDef | null;
+  /** L-35 サイドキック（渡すとプレイヤーの横に小さめの相棒を描く。null＝なし）。 */
+  sidekick?: SidekickDef | null;
 }): React.JSX.Element {
   const mountRef = useRef<HTMLDivElement>(null);
   const [failed, setFailed] = useState(false);
@@ -453,6 +463,16 @@ export function SkinPreview3D({
         }
         scene.add(character);
 
+        // L-35 サイドキック：装備中はプレイヤーの横に小さめの相棒を置く。
+        // ロビーのキャラ（高さ約1.79）は試合中のキャラ（約2.42）より小さい
+        // ため、サイドキック（約1.35m）も 0.75倍にして並べる。
+        let sidekickFigure: ReturnType<typeof buildSidekickGroup> | null = null;
+        if (sidekick) {
+          sidekickFigure = buildSidekickGroup(THREE, sidekick);
+          sidekickFigure.group.scale.setScalar(0.75);
+          sidekickFigure.group.position.set(0.85, 0, 0.12);
+          scene.add(sidekickFigure.group);
+        }
         // 地面（円盤＋アクセントのリング）
         const ground = new THREE.Mesh(
           new THREE.CircleGeometry(1.15, 32),
@@ -500,6 +520,17 @@ export function SkinPreview3D({
             character.position.y = 0;
             character.rotation.z = 0;
           }
+          // L-35 サイドキック：プレイヤーと同じ向きで、少しだけ跳ねながら並ぶ。
+          if (sidekickFigure) {
+            sidekickFigure.group.rotation.y = character.rotation.y;
+            const skT = performance.now() * 0.004;
+            sidekickFigure.group.position.y = Math.abs(Math.sin(skT)) * 0.04;
+            const skSwing = Math.sin(skT) * 0.35;
+            sidekickFigure.armL.rotation.x = skSwing;
+            sidekickFigure.armR.rotation.x = -skSwing;
+            sidekickFigure.legL.rotation.x = -skSwing;
+            sidekickFigure.legR.rotation.x = skSwing;
+          }
           renderer.render(scene, camera);
           rafId = requestAnimationFrame(tick);
         };
@@ -532,9 +563,20 @@ export function SkinPreview3D({
       cancelAnimationFrame(rafId);
       cleanup?.();
     };
-  }, [skin, strawHat, glider, pickaxe, contrail, spray]);
+  }, [skin, strawHat, glider, pickaxe, contrail, spray, sidekick]);
 
-  if (failed) return <CssSkinPreview skin={skin} />;
+  // L-35 サイドキック：three が使えないときの CSS フォールバックでも、
+  // 装備中はプレイヤーの横に小さめの相棒（色付き div）を並べる。
+  if (failed) {
+    return (
+      <div style={{ display: "flex", alignItems: "flex-end", gap: 4 }}>
+        <CssSkinPreview skin={skin} />
+        {sidekick ? (
+          <FortniteSkinFigure skin={sidekickDefToSkin(sidekick)} scale={0.45} />
+        ) : null}
+      </div>
+    );
+  }
   const previewLabel = [
     `${skin.name}のプレビュー`,
     glider ? `グライダー「${glider.name}」` : null,
@@ -597,6 +639,8 @@ export default function FortniteLobby({
 }: FortniteLobbyProps): React.JSX.Element {
   const [tab, setTab] = useState<LobbyTab>("play");
   const [skin, setSkin] = useState<FortniteSkin>(() => loadEquippedSkin());
+  /** L-35 サイドキック：装備中の相棒（Team A の getEquippedSidekick を読む。未装備＝null）。 */
+  const [sidekick, setSidekick] = useState<SidekickDef | null>(null);
   /** 麦わら帽子（ワンピースコラボ・チケット2）：プレビューと試合中の頭に付く。 */
   const [strawHat, setStrawHat] = useState<boolean>(() => {
     try {
@@ -754,6 +798,8 @@ export default function FortniteLobby({
     setSkin(loadEquippedSkin());
     setVcoins(loadVCoinBalance());
     setEquippedEmote(loadEquippedEmote());
+    // L-35 サイドキック：ロッカーでの装備変更もここで読み直す。
+    setSidekick(loadEquippedSidekickDef());
     // シーズン表示（1902 #1）も読み直す（日をまたいだ再訪で残り日数が変わるため）。
     setSeason(getSeasonDisplay());
   }, [tab]);
@@ -1220,7 +1266,7 @@ export default function FortniteLobby({
                   {lobbyEmoticon.icon} {lobbyEmoticon.name}
                 </div>
               ) : null}
-              <SkinPreview3D skin={skin} playingEmote={playingEmote} playKey={playKey} strawHat={strawHat} />
+              <SkinPreview3D skin={skin} playingEmote={playingEmote} playKey={playKey} strawHat={strawHat} sidekick={sidekick} />
               <div style={{ fontSize: 16, fontWeight: 800 }}>
                 <span style={{ color: RARITY_COLORS[skin.rarity] }}>{skin.name}</span>
                 <span style={{ opacity: 0.75, fontWeight: 400, marginLeft: 8 }}>

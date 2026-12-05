@@ -112,13 +112,20 @@ export default function GroupChatPage() {
   const [searchError, setSearchError] = useState<string | null>(null);
   const [searchWindowLimited, setSearchWindowLimited] = useState(false);
   const [searchHasMore, setSearchHasMore] = useState(false);
+  const [searchLoadingMore, setSearchLoadingMore] = useState(false);
+  // 2026-12-04 1341 #8: 検索の連番ガード。先行クエリの fetch が後続より
+  // 遅く返ったときに古い結果で新しい検索を上書きしないためのもの。
+  const searchSeqRef = useRef(0);
   const runSearch = useCallback(async (query: string) => {
     const trimmed = query.trim();
+    const seq = ++searchSeqRef.current;
+    setSearchLoadingMore(false);
     if (!trimmed) {
       setSearchResults([]);
       setSearchError(null);
       setSearchHasMore(false);
       setSearchWindowLimited(false);
+      setSearching(false);
       return;
     }
     setSearching(true);
@@ -126,6 +133,8 @@ export default function GroupChatPage() {
     try {
       const res = await fetch(`/api/groups/${groupId}/messages/search?q=${encodeURIComponent(trimmed)}`);
       const data = await res.json().catch(() => ({}));
+      // 最新のクエリ以外は破棄する (先行クエリの遅延応答)。
+      if (seq !== searchSeqRef.current) return;
       if (!res.ok) {
         setSearchError((data as any)?.error || "検索に失敗しました");
         setSearchResults([]);
@@ -135,12 +144,41 @@ export default function GroupChatPage() {
       setSearchHasMore(!!(data as any)?.hasMore);
       setSearchWindowLimited(!!(data as any)?.windowLimited);
     } catch {
+      if (seq !== searchSeqRef.current) return;
       setSearchError("検索に失敗しました");
       setSearchResults([]);
     } finally {
-      setSearching(false);
+      if (seq === searchSeqRef.current) setSearching(false);
     }
   }, [groupId]);
+  // 2026-11-29 2141 #8 [Low]: 検索結果のページング。サーバーは
+  // before / beforeId / limit に対応し hasMore を返すことを確認済み
+  // (messages/search/route.ts)。最後の結果をカーソルにして次の 25 件を
+  // 追加する。従来は hasMore のときに「さらに結果があります。キーワードを
+  // 絞ってください」と出すだけで、最初の 25 件より先に到達できなかった。
+  const loadMoreSearchResults = async () => {
+    const trimmed = searchQ.trim();
+    const last = searchResults[searchResults.length - 1];
+    if (!trimmed || !last || searching || searchLoadingMore || !searchHasMore) return;
+    setSearchLoadingMore(true);
+    try {
+      const res = await fetch(`/api/groups/${groupId}/messages/search?q=${encodeURIComponent(trimmed)}&before=${encodeURIComponent(last.createdAt)}&beforeId=${encodeURIComponent(last.id)}&limit=25`);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setSearchError((data as any)?.error || "検索に失敗しました");
+        return;
+      }
+      const more = Array.isArray((data as any)?.results) ? (data as any).results : [];
+      const seen = new Set(searchResults.map((r: any) => r.id));
+      setSearchResults([...searchResults, ...more.filter((r: any) => !seen.has(r.id))]);
+      setSearchHasMore(!!(data as any)?.hasMore);
+      setSearchWindowLimited(!!(data as any)?.windowLimited);
+    } catch {
+      setSearchError("検索に失敗しました");
+    } finally {
+      setSearchLoadingMore(false);
+    }
+  };
   // 入力のたびに叩かないよう 300ms デバウンスする (DM 一覧の検索と同じ方式)。
   useEffect(() => {
     if (!showSearch) return;
@@ -701,7 +739,10 @@ export default function GroupChatPage() {
     // 2026-11-27 1341 #8: ソケット再接続時に読み込み済みの古い履歴も再検証
     // する。切断中に起きた古いメッセージの編集・削除・リアクションを拾う
     // ため。最新 50 件は SWR の 30 秒リフレッシュが拾う。
-    const onReconnect = () => { void refreshOlderMessages(); };
+    // 2026-12-04 1341 #1: 再接続時に join:group も再送する。送らないと
+    // group:<id> 部屋から外れたままになり、group:new／edited／deleted／
+    // reaction／typing／call-state 等のライブ更新が一切届かなくなる。
+    const onReconnect = () => { if (s.connected) s.emit("join:group", groupId); void refreshOlderMessages(); };
     s.on("connect", onReconnect);
     s.on("group:new", onNew);
     s.on("group:typing", onTyping);
@@ -818,7 +859,11 @@ export default function GroupChatPage() {
     }
   };
 
-  const startEdit = (m: any) => { setEditingId(m.id); setEditText(m.content); };
+  // 2026-11-29 2141 #9: 画像のみメッセージも編集可能にする。content が
+  // null/空でも editText を "" で開く (input の value が null だと
+  // 非制御になり React 警告が出るため)。saveEdit は画像が残る場合の
+  // 空 content 保存に対応済み (2026-11-24 1341 #9)。
+  const startEdit = (m: any) => { setEditingId(m.id); setEditText(m.content ?? ""); };
   const saveEdit = async () => {
     if (!editingId) return;
     // 2026-11-24 0541 #11: 空のまま保存すると API が 400「内容が空です」で
@@ -1102,7 +1147,11 @@ export default function GroupChatPage() {
                     <div className="text-sm truncate">{r.content || (r.images?.length ? "画像を送信しました" : "メッセージ")}</div>
                   </button>
                 ))}
-                {searchHasMore && <div className="text-xs text-muted px-2 py-1">さらに結果があります。キーワードを絞ってください</div>}
+                {searchHasMore && (
+                  <button onClick={() => void loadMoreSearchResults()} disabled={searchLoadingMore} className="w-full text-left text-xs text-primary px-2 py-1.5 rounded hover:bg-tertiary disabled:opacity-40">
+                    {searchLoadingMore ? "読み込み中…" : "もっと見る"}
+                  </button>
+                )}
                 {searchWindowLimited && <div className="text-xs text-muted px-2 py-1">直近 500 件の中から検索しています</div>}
               </div>
             )}
@@ -1120,7 +1169,10 @@ export default function GroupChatPage() {
               📞 通話中 · {callParticipants.length}人
               {callParticipants.length > 0 && `（${callParticipants.map((p: any) => p.displayName).filter(Boolean).join("、")}）`}
             </span>
-            <button onClick={() => setCallVideo(false)} className="btn text-sm ml-auto">参加する</button>
+            {/* 2026-12-04 1341 #7: DM通話中は参加できない (ヘッダーの通話
+                ボタンと同じく無効化する。従来は押せてパネルが一瞬開いて即
+                閉じるだけだった)。 */}
+            <button onClick={() => setCallVideo(false)} disabled={voiceCall.dmCallActive} className="btn text-sm ml-auto disabled:opacity-40 disabled:cursor-not-allowed" title={voiceCall.dmCallActive ? "DM通話中です" : undefined}>参加する</button>
           </div>
         )}
         <div className="flex-1 relative overflow-hidden">
@@ -1204,10 +1256,13 @@ export default function GroupChatPage() {
                     {!isEditing && (
                       <div className="hidden group-hover:flex items-center gap-1">
                         <button onClick={() => beginReply(m)} className="text-muted hover:text-primary p-1" title="返信"><CornerUpLeft size={12} /></button>
-                        {/* 2026-11-23 1341 #9: テキストの無い (画像のみの) メッセージでは
-                            編集ボタンを出さない。startEdit は content を空で開き、保存すると
-                            PATCH が空 content を 400 で弾いて必ず失敗した (DM #8 と同じ)。 */}
-                        {isMine && !!m.content && <button onClick={() => startEdit(m)} className="text-muted hover:text-primary p-1"><Pencil size={12} /></button>}
+                        {/* 2026-11-29 2141 #9: 画像を持つ自分のメッセージにも
+                            編集ボタンを出す。旧コメントの「空 content の編集は
+                            PATCH が 400 で弾く」は 2026-11-24 1341 #9 で解消済み
+                            (画像が残るメッセージへの空 content 編集を許可)。
+                            画像の有無は saveEdit / 編集保存ボタンと同じ
+                            m.images?.length で判定する。 */}
+                        {isMine && (!!m.content || (m.images?.length ?? 0) > 0) && <button onClick={() => startEdit(m)} className="text-muted hover:text-primary p-1"><Pencil size={12} /></button>}
                         {isMine && <button onClick={(e) => deleteMessage(m.id, e.shiftKey)} className="text-muted hover:text-red-400 p-1" title="削除(Shift+クリックで確認なしで削除)"><Trash2 size={12} /></button>}
                       </div>
                     )}

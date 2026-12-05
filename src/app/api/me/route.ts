@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { Prisma } from "@prisma/client";
 import { pushPresenceSettings } from "@/lib/realtimeNotify";
 import bcrypt from "bcryptjs";
 import { getServerSession } from "next-auth";
@@ -8,9 +9,24 @@ import { isValidDecorationId, sanitizeBadgeIds } from "@/lib/badges";
 import { isRateLimited } from "@/lib/rateLimit";
 import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
-import { bioSchema, forbiddenControlChars, isValidAccentColor, isValidThemeId } from "@/lib/validation";
+import { bioSchema, forbiddenControlChars, isValidAccentColor, isValidThemeId, passwordSchema } from "@/lib/validation";
 
 const USERNAME_RE = /^[a-z0-9_]{3,20}$/;
+
+const HANDLE_RE = /^[A-Za-z0-9_]{1,50}$/;
+
+// 2026-11-29 連続スイープ 1541 #26: クライアントの normalizeSocialHandle
+// (settings/page.tsx) と同じ正規化をサーバー側でも行う。
+function normalizeSocialHandleServer(value: string): string {
+  return value
+    .trim()
+    .replace(/^@+/, "")
+    .replace(/^https?:\/\/(?:www\.)?(?:x\.com|twitter\.com|instagram\.com)\//i, "")
+    .replace(/^@+/, "")
+    .replace(/\s/g, "")
+    .replace(/[?#].*$/, "")
+    .replace(/\/$/, "");
+}
 
 export async function GET() {
   const session = await getServerSession(authOptions);
@@ -66,10 +82,6 @@ export async function GET() {
 export async function PATCH(req: Request) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
-  // プロフィール更新は DB 書き込みを伴うため、1分に30回まで。
-  if (isRateLimited(`me:patch:${session.user.id}`, 30, 60_000)) {
-    return NextResponse.json({ error: "更新回数が多すぎます。少し待ってください" }, { status: 429 });
-  }
   let body: any;
   try {
     body = await parseJsonBody(req);
@@ -78,7 +90,7 @@ export async function PATCH(req: Request) {
     throw e;
   }
   if (!body) return NextResponse.json({ error: "リクエストの形式が不正です" }, { status: 400 });
-  // 2026-11-29 連続スイープ 0741 #6: currentPassword / newPassword が
+  // 2026-11-29 連続スイープ 0741 #6（1541 巡で対応）: currentPassword / newPassword が
   // 非文字列だと bcrypt.compare / bcrypt.hash が throw して 500 になる。
   // DELETE 側と同じく、文字列でなければ 400 を返す（数値 123456 は
   // String().length で 6 文字と判定されて素通りしていた）。
@@ -88,45 +100,76 @@ export async function PATCH(req: Request) {
   if (body.newPassword !== undefined && typeof body.newPassword !== "string") {
     return NextResponse.json({ error: "新しいパスワードが正しくありません" }, { status: 400 });
   }
+  // 2026-11-29 連続スイープ 2341 #34: body 検証（パース＋必須フィールド
+  // の存在確認）をレート制限より前に移す。従来は空／不正なリクエストでも
+  // 30回/分の枠を消費していた。認証チェックの順序は変えない。
+  // プロフィール更新は DB 書き込みを伴うため、1分に30回まで。
+  if (isRateLimited(`me:patch:${session.user.id}`, 30, 60_000)) {
+    return NextResponse.json({ error: "更新回数が多すぎます。少し待ってください" }, { status: 429 });
+  }
   const data: any = {};
   if (typeof body.displayName === "string") {
-    const v = body.displayName.slice(0, 30);
+    // 2026-11-29 連続スイープ 1541 #25: 上限超過は 400 にする（従来は黙って切り捨て）。
+    if (body.displayName.length > 30) return NextResponse.json({ error: "表示名は30文字までです" }, { status: 400 });
+    const v = body.displayName;
     if (!forbiddenControlChars.test(v)) return NextResponse.json({ error: "表示名に制御文字は使用できません" }, { status: 400 });
     data.displayName = v;
   }
   if (typeof body.bio === "string") {
-    const parsed = bioSchema.safeParse(body.bio.slice(0, 160));
+    // 2026-11-29 連続スイープ 1541 #25: 上限超過は 400 にする（従来は黙って切り捨て）。
+    if (body.bio.trim().length > 160) return NextResponse.json({ error: "自己紹介は160文字までです" }, { status: 400 });
+    const parsed = bioSchema.safeParse(body.bio);
     if (!parsed.success) return NextResponse.json({ error: "自己紹介に制御文字は使用できません" }, { status: 400 });
     data.bio = parsed.data ?? null;
   }
   if (typeof body.location === "string") {
-    const v = body.location.trim().slice(0, 50) || null;
+    // 2026-11-29 連続スイープ 1541 #25: 上限超過は 400 にする（従来は黙って切り捨て）。
+    if (body.location.trim().length > 50) return NextResponse.json({ error: "場所は50文字までです" }, { status: 400 });
+    const v = body.location.trim() || null;
     if (v !== null && !forbiddenControlChars.test(v)) return NextResponse.json({ error: "場所に制御文字は使用できません" }, { status: 400 });
     data.location = v;
   }
   if (typeof body.website === "string") {
-    const w = body.website.trim().slice(0, 100);
+    // 2026-11-29 連続スイープ 1541 #25: 上限超過は 400 にする（従来は黙って切り捨て）。
+    if (body.website.trim().length > 100) return NextResponse.json({ error: "ウェブサイトは100文字までです" }, { status: 400 });
+    const w = body.website.trim();
     // 2026-11-27 連続スイープ #27: website にも他の項目と同じ制御文字チェックを付ける。
     if (w && !forbiddenControlChars.test(w)) return NextResponse.json({ error: "ウェブサイトに制御文字は使用できません" }, { status: 400 });
-    data.website = w ? (w.startsWith("http://") || w.startsWith("https://") ? w : `https://${w}`) : null;
+    // 2026-11-29 連続スイープ 1541 #26: new URL() + http(s) チェックで不正な URL は 400 にする。
+    // スキーム無しは従来どおり https:// を付けて検証する。
+    if (w) {
+      const candidate = w.startsWith("http://") || w.startsWith("https://") ? w : `https://${w}`;
+      let parsedUrl: URL | null = null;
+      try { parsedUrl = new URL(candidate); } catch { parsedUrl = null; }
+      if (!parsedUrl || (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") || !parsedUrl.hostname || parsedUrl.username || parsedUrl.password) {
+        return NextResponse.json({ error: "ウェブサイトのURLが正しくありません" }, { status: 400 });
+      }
+      data.website = candidate;
+    } else {
+      data.website = null;
+    }
   }
   if (typeof body.birthday === "string" || body.birthday === null) {
     if (body.birthday === null) data.birthday = null;
     else {
-      // 2026-11-23 設定班 2341 #5: 存在しない日付・未来日を 400 で拒否する。
-      // 従来は NaN チェックだけで、2026-02-30 は 3月2日に繰り上がって保存
-      // され、未来日 (2099年など) もそのまま保存されていた。
-      const d = new Date(body.birthday);
-      if (Number.isNaN(d.getTime())) return NextResponse.json({ error: "誕生日が正しくありません" }, { status: 400 });
+      // 2026-11-29 連続スイープ 1541 #3: YYYY-MM-DD 形式以外は 400 で拒否する。
+      // 従来は厳密チェックが YYYY-MM-DD のときだけ走り、"2020/02/30" や
+      // "Feb 30 2020" が new Date() の繰り上がりで 2020-03-01 として保存されていた。
+      // 年齢 13〜120 歳の範囲も要求する（13歳未満・120歳超は 400）。
       const dateOnly = body.birthday.match(/^(\d{4})-(\d{2})-(\d{2})$/);
-      if (dateOnly) {
-        const [, y, m, day] = dateOnly;
-        const check = new Date(Date.UTC(Number(y), Number(m) - 1, Number(day)));
-        if (check.getUTCFullYear() !== Number(y) || check.getUTCMonth() !== Number(m) - 1 || check.getUTCDate() !== Number(day)) {
-          return NextResponse.json({ error: "誕生日が正しくありません" }, { status: 400 });
-        }
+      if (!dateOnly) return NextResponse.json({ error: "誕生日が正しくありません" }, { status: 400 });
+      const [, y, m, day] = dateOnly;
+      const year = Number(y), month = Number(m), date = Number(day);
+      const check = new Date(Date.UTC(year, month - 1, date));
+      if (check.getUTCFullYear() !== year || check.getUTCMonth() !== month - 1 || check.getUTCDate() !== date) {
+        return NextResponse.json({ error: "誕生日が正しくありません" }, { status: 400 });
       }
+      const d = check;
       if (d.getTime() > Date.now()) return NextResponse.json({ error: "誕生日に未来の日付は指定できません" }, { status: 400 });
+      const today = new Date();
+      let age = today.getUTCFullYear() - year;
+      if (today.getUTCMonth() + 1 < month || (today.getUTCMonth() + 1 === month && today.getUTCDate() < date)) age -= 1;
+      if (age < 13 || age > 120) return NextResponse.json({ error: "誕生日が正しくありません" }, { status: 400 });
       data.birthday = d;
     }
   }
@@ -148,7 +191,13 @@ export async function PATCH(req: Request) {
     return currentUrls;
   };
   if (typeof body.avatarUrl === "string") {
-    const v = body.avatarUrl.trim().slice(0, 1000);
+    const v = body.avatarUrl.trim();
+    // 2026-11-29 連続スイープ 1541 #25: 上限超過は 400 にする（従来は黙って切り捨て）。
+    // 未変更の既存値（DBに残っている値そのもの）は従来どおり通す。
+    if (v.length > 1000) {
+      const cur = await getCurrentUrls();
+      if (!cur || cur.avatarUrl !== v) return NextResponse.json({ error: "アバター画像のURLが長すぎます" }, { status: 400 });
+    }
     if (v === "") data.avatarUrl = null;
     else {
       const cur = await getCurrentUrls();
@@ -159,7 +208,13 @@ export async function PATCH(req: Request) {
     }
   }
   if (typeof body.bannerUrl === "string") {
-    const v = body.bannerUrl.trim().slice(0, 1000);
+    const v = body.bannerUrl.trim();
+    // 2026-11-29 連続スイープ 1541 #25: 上限超過は 400 にする（従来は黙って切り捨て）。
+    // 未変更の既存値（DBに残っている値そのもの）は従来どおり通す。
+    if (v.length > 1000) {
+      const cur = await getCurrentUrls();
+      if (!cur || cur.bannerUrl !== v) return NextResponse.json({ error: "バナー画像のURLが長すぎます" }, { status: 400 });
+    }
     if (v === "") data.bannerUrl = null;
     else {
       const cur = await getCurrentUrls();
@@ -169,14 +224,22 @@ export async function PATCH(req: Request) {
       else data.bannerUrl = v;
     }
   }
-  // 2026-11-27 連続スイープ #27: ハンドルにも他の項目と同じ制御文字チェックを付ける。
+  // 2026-11-29 連続スイープ 1541 #26: ハンドルもクライアントと同じ正規化をサーバー側で行い、
+  // 文字種 ^[A-Za-z0-9_]{1,50}$ を要求する。#25 と整合し、50 文字超も 400 にする
+  // （従来は trim／@除去／slice のみで、空白・?#・末尾 / 入りも通っていた）。
   if (typeof body.xHandle === "string" || body.xHandle === null) {
-    const v = body.xHandle?.trim().replace(/^@+/, "").slice(0, 50) || null;
+    const raw = body.xHandle === null ? "" : normalizeSocialHandleServer(body.xHandle);
+    if (raw.length > 50) return NextResponse.json({ error: "Xハンドルは50文字までです" }, { status: 400 });
+    const v = raw || null;
+    if (v !== null && !HANDLE_RE.test(v)) return NextResponse.json({ error: "Xハンドルは英数字と _ のみ使用できます" }, { status: 400 });
     if (v !== null && !forbiddenControlChars.test(v)) return NextResponse.json({ error: "Xハンドルに制御文字は使用できません" }, { status: 400 });
     data.xHandle = v;
   }
   if (typeof body.instagramHandle === "string" || body.instagramHandle === null) {
-    const v = body.instagramHandle?.trim().replace(/^@+/, "").slice(0, 50) || null;
+    const raw = body.instagramHandle === null ? "" : normalizeSocialHandleServer(body.instagramHandle);
+    if (raw.length > 50) return NextResponse.json({ error: "Instagramハンドルは50文字までです" }, { status: 400 });
+    const v = raw || null;
+    if (v !== null && !HANDLE_RE.test(v)) return NextResponse.json({ error: "Instagramハンドルは英数字と _ のみ使用できます" }, { status: 400 });
     if (v !== null && !forbiddenControlChars.test(v)) return NextResponse.json({ error: "Instagramハンドルに制御文字は使用できません" }, { status: 400 });
     data.instagramHandle = v;
   }
@@ -204,12 +267,16 @@ export async function PATCH(req: Request) {
     data.status = body.status;
   }
   if (typeof body.customStatus === "string") {
-    const v = body.customStatus.trim().slice(0, 100) || null;
+    // 2026-11-29 連続スイープ 1541 #25: 上限超過は 400 にする（従来は黙って切り捨て）。
+    if (body.customStatus.trim().length > 100) return NextResponse.json({ error: "ステータスは100文字までです" }, { status: 400 });
+    const v = body.customStatus.trim() || null;
     if (v !== null && !forbiddenControlChars.test(v)) return NextResponse.json({ error: "ステータスに制御文字は使用できません" }, { status: 400 });
     data.customStatus = v;
   }
   if (typeof body.aiPersonaNotes === "string") {
-    const v = body.aiPersonaNotes.slice(0, 12000);
+    // 2026-11-29 連続スイープ 1541 #25: 上限超過は 400 にする（従来は黙って切り捨て）。
+    if (body.aiPersonaNotes.length > 12000) return NextResponse.json({ error: "AI向けデータは12000文字までです" }, { status: 400 });
+    const v = body.aiPersonaNotes;
     if (!forbiddenControlChars.test(v)) return NextResponse.json({ error: "AI向けデータに制御文字は使用できません" }, { status: 400 });
     data.aiPersonaNotes = v;
   }
@@ -230,18 +297,32 @@ export async function PATCH(req: Request) {
   }
 
   const requestedUsername = typeof body.username === "string" ? body.username.trim().toLowerCase() : null;
-  const wantsUsernameChange = !!requestedUsername;
   const wantsPasswordChange = !!body.newPassword;
+
+  // 2026-11-29 連続スイープ 2341 #35: 現在名と同じ username は改名なし
+  // として扱い、パスワードチェックをスキップする。従来は非空なら
+  // wantsUsernameChange が true になり、変更がないのに現在のパスワードを
+  // 要求して 400 になっていた。スキップの範囲はユーザー名が現在と同一の
+  // 場合に限定し、他のフィールドのパスワード要求ルールは変えない。
+  // 判定に me.username が要るため、username 指定時はここで me を読む。
+  let me: any = null;
+  let wantsUsernameChange = false;
+  if (requestedUsername) {
+    me = await prisma.user.findUnique({ where: { id: session.user.id } });
+    if (!me) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
+    wantsUsernameChange = requestedUsername !== me.username;
+  }
 
   // パスワード変更は currentPassword の総当たりを防ぐため、1時間に5回まで。
   if (wantsPasswordChange && isRateLimited(`password-change:${session.user.id}`, 5, 60 * 60_000)) {
     return NextResponse.json({ error: "パスワード変更の試行回数が多すぎます。しばらくしてからお試しください" }, { status: 429 });
   }
 
-  let me: any = null;
   if (wantsUsernameChange || wantsPasswordChange) {
-    me = await prisma.user.findUnique({ where: { id: session.user.id } });
-    if (!me) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
+    if (!me) {
+      me = await prisma.user.findUnique({ where: { id: session.user.id } });
+      if (!me) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
+    }
     const ok = await bcrypt.compare(body.currentPassword || "", me.passwordHash);
     if (!ok) return NextResponse.json({ error: "現在のパスワードが違います" }, { status: 400 });
   }
@@ -258,8 +339,12 @@ export async function PATCH(req: Request) {
   }
 
   if (body.newPassword) {
-    if (String(body.newPassword).length < 6) {
-      return NextResponse.json({ error: "6文字以上必要です" }, { status: 400 });
+    // 2026-11-29 連続スイープ 1541 #5: passwordSchema（min 8・max 128）を適用する。
+    // 従来は下限 6 文字のみで上限がなく、bcrypt が 72 バイト超を黙って切り捨てて
+    // 末尾だけ違う長いパスワード同士が同じハッシュで認証できていた。
+    // 非文字列は上の 0741 #6 チェックで既に 400 済みのため、ここでは文字列として扱える。
+    if (!passwordSchema.safeParse(body.newPassword).success) {
+      return NextResponse.json({ error: "パスワードは8文字以上128文字以内で入力してください" }, { status: 400 });
     }
     data.passwordHash = await bcrypt.hash(body.newPassword, 10);
   }
@@ -299,52 +384,74 @@ export async function PATCH(req: Request) {
   // 2026-11-22 0741 #3: 改名時に自分の bio・自分へのメンションがある投稿本文・
   // 自分の保存済み検索の `@旧名` / `from:旧名` を新名へ置換する。
   // 置換しないと過去投稿・bio のメンションが 404 リンクになり、
-  // `from:旧名` の保存済み検索が 0 件を返す。失敗しても改名自体は
-  // 成功しているため、ここは best-effort（エラーは握りつぶす）。
+  // `from:旧名` の保存済み検索が 0 件を返す。
+  // 2026-11-29 連続スイープ 2341 #13: 書き換えをバッチ化する。従来は
+  // postMention 全件→投稿ごとに findUnique＋update を逐次実行し、
+  // 全体を try/catch で握りつぶしていた。100 件ずつのチャンクで
+  // regexp_replace の一括 UPDATE にし、1000 件で打ち切る。
+  // Postgres の正規表現は先読みを使えないため、後続文字を
+  // `([^a-zA-Z0-9_]|$)` で取って置換に `\1` で戻す（@旧名2 への誤置換を防ぐ）。
+  // 失敗は握りつぶさず mentionRewrite としてレスポンスに返す。
+  // バックグラウンドジョブへの移行はしない（同期バッチ化で十分と判断）。
+  // 改名自体の成功は維持する（書き換え失敗でも ok: true を返す）。
+  let mentionRewrite: { attempted: number; succeeded: number; failed: number } | null = null;
   if (data.username && me?.username && me.username !== data.username) {
     const oldName = String(me.username);
     const newName = String(data.username);
     const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    // `@旧名` の直後がユーザー名文字でない場合だけ置換（@旧名2 への誤置換を防ぐ）。
-    const replaceMention = (text: string) =>
-      text.replace(new RegExp(`@${escapeRegExp(oldName)}(?![a-zA-Z0-9_])`, "gi"), `@${newName}`);
+    const mentionPattern = `@${escapeRegExp(oldName)}([^a-zA-Z0-9_]|$)`;
+    const mentionReplacement = `@${newName}\\1`;
+    const MENTION_REWRITE_CHUNK_SIZE = 100;
+    const MENTION_REWRITE_MAX_POSTS = 1000;
+    let attempted = 0;
+    let succeeded = 0;
+    let extraFailed = 0;
+    // bio は 1 件だけのため従来どおり単発更新する。
     try {
       const cur = await prisma.user.findUnique({ where: { id: session.user.id }, select: { bio: true } });
       if (cur?.bio) {
-        const nextBio = replaceMention(cur.bio);
+        const nextBio = cur.bio.replace(new RegExp(`@${escapeRegExp(oldName)}(?![a-zA-Z0-9_])`, "gi"), `@${newName}`);
         if (nextBio !== cur.bio) {
           await prisma.user.update({ where: { id: session.user.id }, data: { bio: nextBio } });
         }
       }
+    } catch {
+      extraFailed += 1;
+    }
+    try {
       const mentions = await prisma.postMention.findMany({
         where: { userId: session.user.id },
         select: { postId: true },
       });
       const mentionedPostIds = Array.from(new Set(mentions.map((m) => m.postId)));
-      for (const postId of mentionedPostIds) {
-        const p = await prisma.post.findUnique({ where: { id: postId }, select: { content: true } });
-        if (!p?.content) continue;
-        const nextContent = replaceMention(p.content);
-        if (nextContent !== p.content) {
-          await prisma.post.update({ where: { id: postId }, data: { content: nextContent } });
+      attempted = mentionedPostIds.length;
+      const targetIds = mentionedPostIds.slice(0, MENTION_REWRITE_MAX_POSTS);
+      for (let i = 0; i < targetIds.length; i += MENTION_REWRITE_CHUNK_SIZE) {
+        const chunk = targetIds.slice(i, i + MENTION_REWRITE_CHUNK_SIZE);
+        try {
+          const affected = await prisma.$executeRaw`
+            UPDATE "Post"
+            SET content = regexp_replace(content, ${mentionPattern}, ${mentionReplacement}, 'gi')
+            WHERE id IN (${Prisma.join(chunk)}) AND content ~* ${mentionPattern}`;
+          succeeded += Number(affected);
+        } catch {
+          // このチャンク分は failed に回る（attempted - succeeded で集計）。
         }
       }
-      const searches = await prisma.savedSearch.findMany({
-        where: { userId: session.user.id },
-        select: { id: true, query: true },
-      });
-      for (const s of searches) {
-        const nextQuery = s.query.replace(
-          new RegExp(`from:${escapeRegExp(oldName)}(?![a-zA-Z0-9_])`, "gi"),
-          `from:${newName}`
-        );
-        if (nextQuery !== s.query) {
-          await prisma.savedSearch.update({ where: { id: s.id }, data: { query: nextQuery } });
-        }
+      // 保存済み検索は最大 25 件のため 1 回の一括 UPDATE で十分。
+      try {
+        const searchPattern = `from:${escapeRegExp(oldName)}([^a-zA-Z0-9_]|$)`;
+        await prisma.$executeRaw`
+          UPDATE "SavedSearch"
+          SET query = regexp_replace(query, ${searchPattern}, ${`from:${newName}\\1`}, 'gi')
+          WHERE "userId" = ${session.user.id} AND query ~* ${searchPattern}`;
+      } catch {
+        extraFailed += 1;
       }
     } catch {
-      // 改名自体は成功しているため握りつぶす
+      // postMention の読み取り失敗時は attempted のまま failed に回る。
     }
+    mentionRewrite = { attempted, succeeded, failed: attempted - succeeded + extraFailed };
   }
   // 2026-11-20 07:41 #4: 鍵解除 (公開化) したら、残っているフォロー申請を
   // 全て承認する (Follow 化して申請行を消す)。公開後に「申請中」が残ると、
@@ -391,16 +498,18 @@ export async function PATCH(req: Request) {
   }
   // パスワードハッシュなどの機密項目をレスポンスに含めない
   const { passwordHash: _ph, ...safeUser } = updated as any;
-  return NextResponse.json({ ok: true, user: safeUser });
+  // 2026-11-29 連続スイープ 2341 #13: 改名時のメンション書き換え結果を
+  // 返す（失敗があればクライアントに分かるようにする）。
+  return NextResponse.json({ ok: true, user: safeUser, ...(mentionRewrite ? { mentionRewrite } : {}) });
 }
 
 export async function DELETE(req: Request) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
-  // パスワード総当たりを防ぐため、1時間に5回まで。
-  if (isRateLimited(`account-delete:${session.user.id}`, 5, 60 * 60_000)) {
-    return NextResponse.json({ error: "削除の試行回数が多すぎます。しばらくしてからお試しください" }, { status: 429 });
-  }
+  // 2026-11-29 連続スイープ 2341 #34: body 検証（パース＋必須フィールド
+  // の存在確認）をレート制限より前に移す。従来は空／不正な DELETE でも
+  // 5回/時の枠を消費し、空の DELETE を5回送ると本物の削除が1時間できなく
+  // なっていた。認証チェックの順序は変えない。
   let body: any = null;
   try {
     body = await parseJsonBody(req);
@@ -409,6 +518,11 @@ export async function DELETE(req: Request) {
     throw e;
   }
   const currentPassword = typeof body?.currentPassword === "string" ? body.currentPassword : "";
+  if (!currentPassword) return NextResponse.json({ error: "現在のパスワードが必要です" }, { status: 400 });
+  // パスワード総当たりを防ぐため、1時間に5回まで。
+  if (isRateLimited(`account-delete:${session.user.id}`, 5, 60 * 60_000)) {
+    return NextResponse.json({ error: "削除の試行回数が多すぎます。しばらくしてからお試しください" }, { status: 429 });
+  }
   const me = await prisma.user.findUnique({ where: { id: session.user.id } });
   if (!me) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
   const ok = await bcrypt.compare(currentPassword, me.passwordHash);

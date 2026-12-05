@@ -4,6 +4,7 @@ import { randomBytes, createHash } from "crypto";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { hasServerPermission } from "@/lib/permissions";
+import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
 import { safeText } from "@/lib/validation";
 
 // Webhook の管理（B-12）。作成・一覧・削除はサーバーオーナーまたは
@@ -78,12 +79,22 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   }
   const rawToken = randomBytes(24).toString("hex");
   const tokenHash = createHash("sha256").update(rawToken).digest("hex");
+  // #10 (2026-11-29 1741): avatarUrl も投稿画像と同じ allowlist で弾く。
+  // 未指定・空文字の場合は従来通り null。
+  const rawAvatarUrl = typeof body.avatarUrl === "string" ? body.avatarUrl.trim() : "";
+  let avatarUrl: string | null = null;
+  if (rawAvatarUrl) {
+    if (!isAllowedPostImageUrl(rawAvatarUrl)) {
+      return NextResponse.json({ error: "アバターはアップロードした画像を指定してください" }, { status: 400 });
+    }
+    avatarUrl = rawAvatarUrl.slice(0, 500);
+  }
   const webhook = await prisma.webhook.create({
     data: {
       serverId: params.id,
       channelId,
       name,
-      avatarUrl: typeof body.avatarUrl === "string" && body.avatarUrl.startsWith("http") ? body.avatarUrl.slice(0, 500) : null,
+      avatarUrl,
       tokenHash,
       creatorId: session.user.id,
     },

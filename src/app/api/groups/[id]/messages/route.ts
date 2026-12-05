@@ -172,6 +172,20 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
       where: { id: replyToId, conversationId: params.id, AND: [notExpiredWhere()] },
     });
     if (!replyTarget) return NextResponse.json({ error: "返信先メッセージが見つかりません" }, { status: 400 });
+    // 2026-11-29 2141 #6: 返信先の送信者との間にブロック関係（双方向
+    // どちらか）があれば返信できない（グループリアクションと同じ確認）。
+    // 無いとブロックした相手のメッセージへ返信でき、引用がブロックした
+    // 本人を含む全員に内容を埋め込んでしまう。
+    const replyBlock = await prisma.block.findFirst({
+      where: {
+        OR: [
+          { blockerId: session.user.id, blockedId: replyTarget.senderId },
+          { blockerId: replyTarget.senderId, blockedId: session.user.id },
+        ],
+      },
+      select: { id: true },
+    });
+    if (replyBlock) return NextResponse.json({ error: "ブロック関係のため返信できません" }, { status: 403 });
     safeReplyToId = replyTarget.id;
   }
 

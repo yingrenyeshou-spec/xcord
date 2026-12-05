@@ -12,14 +12,16 @@ export async function POST(_: Request, context: { params: Promise<{ username: st
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
 
+  // 2026-11-29 連続スイープ 1541 #23: 対象の解決（404・自己チェック）をレート制限より先に行う。
+  // 従来は存在しないユーザー名への試行でも枠を消費していた。
+  const target = await prisma.user.findUnique({ where: { username: params.username.toLowerCase() } });
+  if (!target) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
+  if (target.id === session.user.id) return NextResponse.json({ error: "自分は不可" }, { status: 400 });
+
   // フォロー/解除の連打で通知が蓄積しないよう、10分に20回まで。
   if (isRateLimited(`follow:${session.user.id}`, 20, 10 * 60_000)) {
     return NextResponse.json({ error: "フォローの操作が多すぎます。しばらくしてからお試しください" }, { status: 429 });
   }
-
-  const target = await prisma.user.findUnique({ where: { username: params.username.toLowerCase() } });
-  if (!target) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
-  if (target.id === session.user.id) return NextResponse.json({ error: "自分は不可" }, { status: 400 });
 
   const block = await prisma.block.findFirst({
     where: {
@@ -63,6 +65,12 @@ export async function POST(_: Request, context: { params: Promise<{ username: st
         ],
         source: "auto-mutual-follow",
       },
+    });
+    // 2026-11-29 連続スイープ 2341 #18: フォロー解除時、解除者の投稿通知
+    // 購読も消す。残すと再フォローで忘れていたベルが黙って復活する
+    // （block/route.ts と同じ書き方）。
+    await prisma.postNotifySubscription.deleteMany({
+      where: { subscriberId: session.user.id, targetId: target.id },
     });
     return NextResponse.json({ following: false });
   }

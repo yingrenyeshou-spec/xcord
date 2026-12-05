@@ -3,12 +3,23 @@ import useSWR from "swr";
 import { X, Eye, Heart, Repeat2, MessageCircle, Bookmark } from "lucide-react";
 import { formatClockTime } from "@/lib/utils";
 
-const fetcher = (url: string) => fetch(url).then((r) => r.json());
+// 2026-12-04 連続スイープ 1141 #16: 詳細ページの fetcher と同じく !r.ok 時に
+// throw し、SWR の error で失敗を表示する (従来は { error } を返して
+// data.engagementRate が undefined になり「undefined%」と出ていた)。
+const fetcher = async (url: string) => {
+  const r = await fetch(url);
+  if (!r.ok) {
+    const err: any = new Error(`読み込みに失敗しました (${r.status})`);
+    err.status = r.status;
+    throw err;
+  }
+  return r.json();
+};
 
 // 投稿の分析モーダル（B-47）。投稿者だけが見られる数字：
 // 閲覧数・いいね・リポスト・返信・ブックマーク・エンゲージメント率。
 export default function PostAnalyticsModal({ postId, onClose }: { postId: string; onClose: () => void }) {
-  const { data } = useSWR<any>(`/api/posts/${postId}/analytics`, fetcher);
+  const { data, error } = useSWR<any>(`/api/posts/${postId}/analytics`, fetcher);
   const stats = [
     { label: "閲覧数", value: data?.viewCount ?? "—", icon: <Eye size={18} /> },
     { label: "いいね", value: data?.likes ?? "—", icon: <Heart size={18} /> },
@@ -53,7 +64,8 @@ export default function PostAnalyticsModal({ postId, onClose }: { postId: string
             </div>
           </div>
         )}
-        {!data && <div className="text-sm text-muted mt-2">読み込み中…</div>}
+        {!data && !error && <div className="text-sm text-muted mt-2">読み込み中…</div>}
+        {error && <div className="text-sm text-red-500 mt-2">読み込めませんでした</div>}
       </div>
     </div>
   );

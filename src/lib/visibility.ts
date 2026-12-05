@@ -15,6 +15,12 @@ export function normalizeVisibility(v: any): PostVisibility {
   return POST_VISIBILITIES.includes(v) ? v : "public";
 }
 
+// 書き込み側の厳密チェック用。normalizeVisibility は読み取り側でも使うため
+// 丸めの挙動は変えず、作成・編集時に不正値を 400 にする判定はここで行う。
+export function isValidVisibility(v: unknown): v is PostVisibility {
+  return POST_VISIBILITIES.includes(v as PostVisibility);
+}
+
 // 自分を「親しい友達」に登録している人のID一覧 = close 投稿が見えるオーナーの集合
 export async function getCloseFriendOwnerIds(meId?: string): Promise<Set<string>> {
   if (!meId) return new Set<string>();

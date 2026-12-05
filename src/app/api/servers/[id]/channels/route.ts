@@ -41,6 +41,11 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   const name = String(body.name || "").slice(0, 40).trim();
   if (name && !channelNameSchema.safeParse(name).success) return NextResponse.json({ error: "名前が不正です" }, { status: 400 });
   // B-51: フォーラムチャンネルも作れる（type: "forum"）。ステージも同様。
+  // 未知の type は黙って "text" にせず 400 にする。未指定の場合は従来通り "text"。
+  // "text" の明示指定は有効（サーバー画面の作成 UI が type: "text" を送る）。
+  if (body.type !== undefined && body.type !== "text" && body.type !== "voice" && body.type !== "forum" && body.type !== "stage") {
+    return NextResponse.json({ error: "チャンネルの種類が不正です" }, { status: 400 });
+  }
   const type = body.type === "voice" ? "voice" : body.type === "forum" ? "forum" : body.type === "stage" ? "stage" : "text";
   if (!name) return NextResponse.json({ error: "名前が必要" }, { status: 400 });
   const categoryId = typeof body.categoryId === "string" ? body.categoryId : null;

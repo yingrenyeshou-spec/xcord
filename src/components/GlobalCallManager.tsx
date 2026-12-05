@@ -12,6 +12,7 @@ import {
 } from "@/lib/bannerBus";
 import { startRingtone, stopRingtone } from "@/lib/ringtone";
 import { closeOsNotification, showOsNotification } from "@/lib/osNotify";
+import { isDnd } from "@/lib/dndState";
 
 // アプリ全体で発着信を検知するグローバルマネージャ。layout に1つだけ配置する。
 // 着信表示は全画面共通の上部バナー（TopBannerCenter）にした。
@@ -114,6 +115,24 @@ export default function GlobalCallManager() {
         }
         return;
       }
+      // 2026-11-29 連続スイープ 1541 #39: 「取り込み中」(DND) の間は着信音・
+      // バイブ・OS通知を出さず、着信モーダルも出さない。話し中拒否と同じ扱い
+      // (即 decline＋拒否ログ) にし、発信側の呼び出しループを止める。
+      // DND は通知の抑止であり通話不能ではないが、RealtimeConnector が
+      // DND 中のバナー／OS通知／音をすべて抑止するのと整合させ、着信を
+      // 黙って見逃すのではなく拒否として DM 一覧に残す。無音のまま放置
+      // すると発信側が 60 秒リングし続けるため、放置はしない。
+      if (isDnd()) {
+        if (data?.from) s.emit("call:decline", { to: data.from, callId: data.callId });
+        if (data?.callId && data?.from && markBusyDeclined(data.callId)) {
+          fetch(`/api/dm/${data.from}/call`, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ callId: data.callId, action: "end", status: "declined" }),
+          }).catch(() => {});
+        }
+        return;
+      }
       const info: IncomingCallInfo = { callId: data?.callId, from: data?.from, fromName: data?.fromName, video: !!data?.video };
       setIncoming(info);
       emitIncomingCall(info);
@@ -177,13 +196,23 @@ export default function GlobalCallManager() {
         window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "通話の終了を相手に伝えられませんでした（相手側はまもなく自動で消えます）", kind: "discord" } }));
       });
     };
+    // 2026-12-04 1341 #6: onCancelFailed と同じく、PATCH が失敗したら
+    // トーストで知らせる。従来は無言で、拒否が届かなかったことに受信者が
+    // 気づけず、発信側は 70秒バックストップまで呼び出しが鳴り続けた。
     const onDeclineFailed = ({ callId, to }: any = {}) => {
       if (!callId || !to) return;
+      const notifyFailed = () => {
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "拒否を相手に伝えられませんでした（相手側はまもなく自動で消えます）", kind: "discord" } }));
+      };
       fetch(`/api/dm/${to}/call`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ callId, action: "end", status: "declined" }),
-      }).catch(() => {});
+      }).then((r) => {
+        if (!r.ok) notifyFailed();
+      }).catch(() => {
+        notifyFailed();
+      });
     };
     s.on("call:cancel-failed", onCancelFailed);
     s.on("call:decline-failed", onDeclineFailed);
@@ -212,6 +241,20 @@ export default function GlobalCallManager() {
         if (current?.callId === d.callId) return;
         if (current) {
           // 通話中・着信表示中は call:incoming と同じく話し中拒否。
+          if (d.fromId) getSocket().emit("call:decline", { to: d.fromId, callId: d.callId });
+          if (markBusyDeclined(d.callId)) {
+            fetch(`/api/dm/${d.fromId}/call`, {
+              method: "PATCH",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ callId: d.callId, action: "end", status: "declined" }),
+            }).catch(() => {});
+          }
+          return;
+        }
+        // 2026-11-29 連続スイープ 1541 #39: フォールバック経路 (dm:call-log)
+        // でも DND 中は onIncoming と同じく即 decline し、着信音・バイブ・
+        // OS通知・着信モーダルを出さない。ここだけ通すと DND が抜け道になる。
+        if (isDnd()) {
           if (d.fromId) getSocket().emit("call:decline", { to: d.fromId, callId: d.callId });
           if (markBusyDeclined(d.callId)) {
             fetch(`/api/dm/${d.fromId}/call`, {

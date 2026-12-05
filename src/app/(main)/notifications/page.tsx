@@ -175,6 +175,12 @@ export default function NotificationsPage() {
       if (!res.ok) throw new Error("mark all read failed");
       // バッジを即更新する (60 秒ポーリング待ちだとバッジが残る)。
       refreshUnreadSoon();
+      // 2026-11-29 連続スイープ 2341 N2: 追加ページ分も既読表示にする。
+      // 従来は mutate()（先頭ページのみ）だけで、extraItems と unreadKeys
+      // が残り 2ページ目以降の行が未読表示・「未読のみ」タブに残った。
+      // 追加行を捨て、未読キー集合を空にすることで先頭ページの再取得と整合する。
+      setExtraItems([]);
+      setUnreadKeys(new Set());
       await mutate();
     } catch {
       window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "既読にできませんでした。もう一度お試しください", kind: "discord" } }));

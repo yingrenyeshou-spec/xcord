@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { isRateLimited } from "@/lib/rateLimit";
 
 // 自分の投稿のピン留め/解除(プロフィール上部に表示するため)
 const MAX_PINNED = 5;
@@ -13,6 +14,11 @@ export async function POST(_: Request, context: { params: Promise<{ id: string }
 
   const userId = session.user.id;
   const postId = params.id;
+  // 2026-12-04 連続スイープ 1141 #19: ピン留め連打のレート制限
+  // (リアクション／ブックマークと同じ 50回/30秒)。
+  if (isRateLimited(`post-pin:${userId}`, 50, 30_000)) {
+    return NextResponse.json({ error: "ピン留めが多すぎます。少し待ってください" }, { status: 429 });
+  }
 
   const post = await prisma.post.findUnique({ where: { id: postId }, select: { authorId: true } });
   if (!post) return NextResponse.json({ error: "投稿が見つかりません" }, { status: 404 });

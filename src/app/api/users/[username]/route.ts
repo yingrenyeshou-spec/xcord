@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { areFriends } from "@/lib/friends";
+import { isMutualFollow } from "@/lib/friends";
 import { requireAdminSession } from "@/lib/requireAdmin";
 
 export async function GET(_: Request, context: { params: Promise<{ username: string }> }) {
@@ -51,7 +51,10 @@ export async function GET(_: Request, context: { params: Promise<{ username: str
       prisma.block.findUnique({ where: { blockerId_blockedId: { blockerId: meId, blockedId: user.id } } }),
       prisma.mute.findUnique({ where: { muterId_mutedId: { muterId: meId, mutedId: user.id } } }),
       prisma.block.findUnique({ where: { blockerId_blockedId: { blockerId: user.id, blockedId: meId } } }),
-      areFriends(meId, user.id),
+      // 2026-11-29 連続スイープ 2341 #1: GET は読み取り専用の
+      // isMutualFollow を使う。従来の areFriends は Friendship 行の
+      // 作成＋フォロー申請の承認まで行い、閲覧だけで関係が書き換わっていた。
+      isMutualFollow(meId, user.id),
       prisma.postNotifySubscription.findUnique({ where: { subscriberId_targetId: { subscriberId: meId, targetId: user.id } } }),
       // B5: 鍵アカウントへの申請中かどうか (申請中はフォロワーではない)
       prisma.followRequest.findFirst({ where: { requesterId: meId, targetId: user.id, status: "pending" } }),
@@ -74,6 +77,9 @@ export async function GET(_: Request, context: { params: Promise<{ username: str
   // (bio・誕生日・SNS・場所) を返さない。投稿だけ隠れても bio 等が丸見えでは
   // ブロックの意味が半減するため。表示名・ユーザー名・アバター・作成日・
   // フォロー数などはそのまま返す。
+  // 2026-11-29 連続スイープ 2341 #17: ブロックされた閲覧者・鍵アカの
+  // 非フォロワーには pinnedPostIds も返さない（ID と件数だけでも漏れる
+  // ため。bio 等と同じゲート）。
   const visibleUser = blockedByThem
     ? {
         ...user,
@@ -83,8 +89,11 @@ export async function GET(_: Request, context: { params: Promise<{ username: str
         birthday: null,
         xHandle: null,
         instagramHandle: null,
+        pinnedPostIds: [],
       }
-    : user;
+    : !canViewPosts
+      ? { ...user, pinnedPostIds: [] }
+      : user;
 
   // 2026-11-29 連続スイープ 0741 #2 [Med-Low]: API が返す birthday の
   // 年を 2000 に丸める。UI は月日のみ表示する設計（profile ページは

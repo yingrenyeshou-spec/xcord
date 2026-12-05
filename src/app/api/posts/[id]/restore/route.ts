@@ -3,7 +3,9 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { requireAdminSession } from "@/lib/requireAdmin";
-import { pushPost, pushPostReply } from "@/lib/realtimeNotify";
+import { pushPost, pushPostReply, pushPostToUsers } from "@/lib/realtimeNotify";
+import { shapePoll } from "@/lib/pollTypes";
+import { isRateLimited } from "@/lib/rateLimit";
 
 // ゴミ箱からの復元 (2026-11-21)。投稿者本人または管理者のみ。
 // deletedAt を null に戻すだけなので、公開範囲・返信・引用・投票は
@@ -12,6 +14,11 @@ export async function POST(_: Request, context: { params: Promise<{ id: string }
   const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  // 2026-12-04 連続スイープ 1141 #19: 復元の連打防止 (リアクション／
+  // ブックマークと同じ 50回/30秒)。
+  if (isRateLimited(`post-restore:${session.user.id}`, 50, 30_000)) {
+    return NextResponse.json({ error: "復元が多すぎます。少し待ってください" }, { status: 429 });
+  }
 
   // ゴミ箱の投稿は通常の取得では見えないため、deletedAt を明示して探す
   // (src/lib/prisma.ts の拡張は deletedAt を明示したクエリは素通しする)。
@@ -25,14 +32,50 @@ export async function POST(_: Request, context: { params: Promise<{ id: string }
     return NextResponse.json({ error: "権限がありません" }, { status: 403 });
   }
 
+  // 2026-12-04 連続スイープ 1141 #4: 作成時と同じく poll・quotePost も含める。
+  // 無いとライブで届いた復元行だけ投票・引用枠が消える (リロードすると出る)。
   const restored = await prisma.post.update({
     where: { id: params.id },
     data: { deletedAt: null },
     include: {
       author: { select: { id: true, username: true, displayName: true, avatarUrl: true, isPrivate: true, isVerified: true, isAdmin: true } },
       _count: { select: { reposts: true, replies: true } },
+      poll: {
+        include: {
+          options: { include: { _count: { select: { votes: true } } } },
+          votes: { where: { userId: session.user.id }, select: { optionId: true, userId: true } },
+        },
+      },
+      quotePost: {
+        select: {
+          id: true,
+          content: true,
+          images: true,
+          imageUrl: true,
+          createdAt: true,
+          authorId: true,
+          isAnnouncement: true,
+          visibility: true,
+          isSensitive: true,
+          author: { select: { id: true, username: true, displayName: true, avatarUrl: true, isPrivate: true, isVerified: true, isAdmin: true } },
+          poll: {
+            include: {
+              options: { include: { _count: { select: { votes: true } } } },
+              votes: { where: { userId: session.user.id }, select: { optionId: true, userId: true } },
+            },
+          },
+        },
+      },
     },
   });
+  // 作成時と同じ形に整形する (生の poll だと件数が NaN になるため shapePoll を通す)。
+  const shaped = {
+    ...restored,
+    quotePost: (restored as any).quotePost
+      ? { ...(restored as any).quotePost, poll: (restored as any).quotePost.poll ? shapePoll((restored as any).quotePost.poll, session.user.id) : null }
+      : null,
+    poll: (restored as any).poll ? shapePoll((restored as any).poll, session.user.id) : null,
+  };
 
   // 復元をタイムラインへ即時反映する。公開投稿のみ送る
   // (pushPost / pushPostReply は鍵アカしかガードせず、限定投稿を
@@ -41,10 +84,18 @@ export async function POST(_: Request, context: { params: Promise<{ id: string }
   // 返信の復元は詳細ページの購読に合わせ post:reply を送る。
   if (restored.visibility === "public") {
     if (restored.parentId) {
-      await pushPostReply(restored);
+      await pushPostReply(shaped);
     } else {
-      await pushPost(restored);
+      await pushPost(shaped);
     }
+  } else if (restored.visibility === "followers" && !restored.parentId) {
+    // 2026-12-04 連続スイープ 1141 #2: フォロワー限定の復元もフォロワーの
+    // `user:<id>` ルームへ個別配信する (返信の復元はホーム配信の対象外のため
+    // 作成時と同じく送らない)。
+    const targets = await prisma.follow
+      .findMany({ where: { followingId: restored.authorId }, select: { followerId: true } })
+      .catch(() => [] as { followerId: string }[]);
+    await pushPostToUsers(shaped, targets.map((t) => t.followerId));
   }
-  return NextResponse.json({ ok: true, post: restored });
+  return NextResponse.json({ ok: true, post: shaped });
 }

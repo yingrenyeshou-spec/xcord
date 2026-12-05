@@ -36,6 +36,13 @@ export async function GET(req: Request, context: { params: Promise<{ userId: str
   const me = session.user.id;
   const other = params.userId;
 
+  // 2026-11-29 連続スイープ 2141 #12: 存在しないユーザー ID の履歴 GET は
+  // 404 を返す（POST と同じ）。無いと画面が「会話を始めよう」の空表示＋
+  // 生きたコンポーザーを出し、送信して初めて POST の 404 が出る。
+  // 画面側の「ユーザーが見つかりません」表示は別班（E班）が担当。
+  const recipient = await prisma.user.findUnique({ where: { id: other }, select: { id: true } });
+  if (!recipient) return NextResponse.json({ error: "ユーザーが見つかりません" }, { status: 404 });
+
   // B6: POST と同じく、ブロック関係がある相手の履歴は返さない。
   // 従来の GET はブロック確認なしに最大 200 件返し、既読まで付けていた。
   const block = await prisma.block.findFirst({
@@ -54,11 +61,22 @@ export async function GET(req: Request, context: { params: Promise<{ userId: str
   // 送信者本人 (me → other の pending) の閲覧は許可する。
   // (申請行そのものが無い古い会話は対象外にするため、dmRequestNeeded ではなく
   //  pending 行の有無で判定する)
-  const incomingPending = await prisma.dMRequest.findFirst({
-    where: { fromUserId: other, toUserId: me, status: "pending" },
-    select: { id: true },
-  });
-  if (incomingPending) {
+  // 2026-11-29 連続スイープ 2141 #11: GET 側のみの修正。
+  // pending 行が残っていても、受信者 (me) が送信者 (other) をフォロー中なら
+  // 申請は不要（dmRequestNeeded と同じ判定）なので pending を無視する。
+  // フォロー経路への DMRequest 更新は入れない（フォロー API の
+  // トランザクションを触らないため）。
+  const [incomingPending, followsSender] = await Promise.all([
+    prisma.dMRequest.findFirst({
+      where: { fromUserId: other, toUserId: me, status: "pending" },
+      select: { id: true },
+    }),
+    prisma.follow.findUnique({
+      where: { followerId_followingId: { followerId: me, followingId: other } },
+      select: { followerId: true },
+    }),
+  ]);
+  if (incomingPending && !followsSender) {
     return NextResponse.json({ error: "メッセージ申請の承認が必要です" }, { status: 403 });
   }
 

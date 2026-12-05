@@ -52,16 +52,24 @@ export const DEFAULT_SKIN_ID = "default";
  */
 export const ONE_PIECE_SALE_END_MS = Date.UTC(2026, 11, 5, 23, 59, 59);
 
-/** ワンピースコラボのショップ販売スキン id（7人）。 */
+/** ワンピースコラボのショップ販売スキン id（6人。2026-12-04 L-35：
+ * チョッパーはスキンからサイドキックに移行したためここから外した。
+ * サイドキック版は ONE_PIECE_SIDEKICK_IDS を参照）。 */
 export const ONE_PIECE_SKIN_IDS: readonly string[] = [
   "luffy",
   "nami",
   "usopp",
   "zoro",
   "sanji",
-  "chopper",
   "buggy",
 ];
+
+/**
+ * ワンピースコラボのショップ販売サイドキック id（2026-12-04 L-35）。
+ * 本家はチョッパーを Sidekick として 1,500 V-Bucks で販売する。
+ * 旧スキン "chopper" の所持者は loadSave の移行で自動付与される。
+ */
+export const ONE_PIECE_SIDEKICK_IDS: readonly string[] = ["chopper"];
 
 /** ワンピースコラボの販売期間中か（終了時刻を含む）。 */
 export function isOnePieceSaleActive(date: Date = new Date()): boolean {
@@ -369,6 +377,9 @@ export const SKINS: FortniteSkin[] = [
   // 本家のショップ価格（V-Bucks）をそのまま Vコイン価格として使う。
   // ショップ販売は 2026-12-05 23:59 UTC まで。アートは既存スキンと
   // 同じ色フィールド方式（実写・公式画像は使わない）。
+  // 2026-12-04 L-35：チョッパーはスキンからサイドキックに移行したため
+  // ここには無い（SIDEKICKS の "chopper" を参照）。旧所持者の移行は
+  // loadSave が行う。
   {
     id: "luffy",
     name: "モンキー・D・ルフィ",
@@ -432,19 +443,6 @@ export const SKINS: FortniteSkin[] = [
     skinColor: "#f2c89b",
     accentColor: "#ffeb3b",
     price: 1600,
-    limitedUntil: ONE_PIECE_SALE_END_MS,
-  },
-  {
-    id: "chopper",
-    name: "トニートニー・チョッパー",
-    description: "ヒトヒトの実を食べたトナカイの船医。",
-    set: "麦わらの一味",
-    rarity: "rare",
-    shirtColor: "#8d6e63",
-    pantsColor: "#a1887f",
-    skinColor: "#d7ccc8",
-    accentColor: "#f48fb1",
-    price: 1500,
     limitedUntil: ONE_PIECE_SALE_END_MS,
   },
   {
@@ -540,6 +538,61 @@ export const SKINS: FortniteSkin[] = [
     accentColor: "#ffd54f",
     price: 0,
     passOnly: true,
+  },
+];
+
+// ---- サイドキック（2026-12-04 L-35） ----
+// 本家のサイドキックはロッカーの独立セクションで、プレイヤーの横を歩く
+// コンパニオン。スキンとは別種別で、装備しても見た目は変わらない。
+// 第1号はワンピースのチョッパー（本家は Sidekick として 1,500 V-Bucks
+// で販売。2026-11-29 のユーザー決定でスキンから移行）。
+// 色は旧スキン定義のものを流用し、簡易プレビュー（SidekickPreview・
+// ロッカー側）で使う。試合中の追従挙動は Team B（ロビー／マッチ）の範囲。
+// icon はロッカー表示用の絵文字（エモーティコンの icon と同じ流儀）。
+// 装備は「1体のみ・なし可」（equippedSidekick は string | null）で、
+// デフォルトのサイドキックは無い（未装備＝相棒なし）。
+
+/** サイドキック（プレイヤーの横を歩く相棒。操作班との契約型）。 */
+export interface SidekickDef {
+  id: string;
+  name: string;
+  /** 説明文（ロッカー表示用。スキンと同じ流儀）。 */
+  description?: string;
+  /** セット名（本家の "Part of the ○○ set"。未設定＝無所属）。 */
+  set?: string;
+  rarity: Rarity;
+  /** ロッカー表示用の絵文字・短い文字。 */
+  icon: string;
+  /** 簡易プレビュー用の色（スキンの色フィールドと同じ流儀）。 */
+  shirtColor: string;
+  pantsColor: string;
+  skinColor: string;
+  accentColor: string;
+  /** Vコイン価格。 */
+  price: number;
+  /**
+   * 期間限定販売の終了時刻（epoch ms。スキンの limitedUntil と同じ流儀）。
+   * 未設定＝常設。終了後はショップの日替わり枠・ロッカー購入の対象外になる。
+   */
+  limitedUntil?: number;
+  /** パス専用（スキンの passOnly と同じ流儀）。日替わりショップには出ない。 */
+  passOnly?: boolean;
+}
+
+export const SIDEKICKS: SidekickDef[] = [
+  {
+    id: "chopper",
+    name: "トニートニー・チョッパー",
+    description: "ヒトヒトの実を食べたトナカイの船医。プレイヤーの横を歩く相棒。",
+    set: "麦わらの一味",
+    rarity: "rare",
+    icon: "🦌",
+    shirtColor: "#8d6e63",
+    pantsColor: "#a1887f",
+    skinColor: "#d7ccc8",
+    accentColor: "#f48fb1",
+    price: 1500,
+    limitedUntil: ONE_PIECE_SALE_END_MS,
   },
 ];
 
@@ -1333,6 +1386,13 @@ interface CosmeticsSave {
   equippedEmoticon?: string;
   ownedToys?: string[];
   equippedToy?: string;
+  /**
+   * サイドキック（2026-12-04 L-35）。旧セーブには無いため optional。
+   * 無い場合は未所持・未装備扱い。装備は「1体のみ・なし可」のため
+   * equippedSidekick は string | null（null＝相棒なし）。
+   */
+  ownedSidekicks?: string[];
+  equippedSidekick?: string | null;
 }
 
 function loadSave(): CosmeticsSave {
@@ -1351,16 +1411,29 @@ function loadSave(): CosmeticsSave {
     equippedEmoticon: DEFAULT_EMOTICON_ID,
     ownedToys: [DEFAULT_TOY_ID],
     equippedToy: DEFAULT_TOY_ID,
+    ownedSidekicks: [],
+    equippedSidekick: null,
   };
   if (typeof localStorage === "undefined") return fallback;
   try {
     const raw = localStorage.getItem(COSMETICS_KEY);
     if (!raw) return fallback;
     const parsed = JSON.parse(raw) as Partial<CosmeticsSave>;
+    // 2026-12-04 L-35 移行：旧スキン "chopper" の所持者をサイドキックへ。
+    // owned に "chopper" があればサイドキック "chopper" を自動付与し、
+    // スキン側の owned からは外す（SKINS に定義が無くなったため）。
+    // 装備中スキンが "chopper" だった場合はデフォルトスキンに戻す。
+    // この移行は読み込み時に毎回適用するため冪等で、旧セーブのままでも
+    // 壊れない（保存し直しは次回の書き込み時に行われる）。
     const owned = Array.isArray(parsed.owned)
       ? parsed.owned.filter((id): id is string => typeof id === "string")
       : [DEFAULT_SKIN_ID];
-    const equipped = typeof parsed.equipped === "string" ? parsed.equipped : DEFAULT_SKIN_ID;
+    const hadChopperSkin = owned.includes("chopper");
+    const ownedSkins = hadChopperSkin
+      ? owned.filter((id) => id !== "chopper")
+      : owned;
+    let equipped = typeof parsed.equipped === "string" ? parsed.equipped : DEFAULT_SKIN_ID;
+    if (equipped === "chopper") equipped = DEFAULT_SKIN_ID;
     // グライダー／ツルハシ：旧セーブには無いのでデフォルトのみ所持扱い。
     // カタログに無い id は捨てる（将来の削除・改名に備える）。
     const ownedGliders = Array.isArray(parsed.ownedGliders)
@@ -1437,8 +1510,25 @@ function loadSave(): CosmeticsSave {
       ownedToys.includes(parsed.equippedToy)
         ? parsed.equippedToy
         : DEFAULT_TOY_ID;
+    // サイドキック：旧セーブには無いので未所持・未装備扱い。
+    // 旧スキン "chopper" の所持者は上で移行した分をここで付与する。
+    // カタログに無い id は捨てる（将来の削除・改名に備える）。
+    const ownedSidekicks = Array.isArray(parsed.ownedSidekicks)
+      ? parsed.ownedSidekicks.filter(
+          (id): id is string =>
+            typeof id === "string" && SIDEKICKS.some((s) => s.id === id),
+        )
+      : [];
+    if (hadChopperSkin && !ownedSidekicks.includes("chopper")) {
+      ownedSidekicks.push("chopper");
+    }
+    const equippedSidekick =
+      typeof parsed.equippedSidekick === "string" &&
+      ownedSidekicks.includes(parsed.equippedSidekick)
+        ? parsed.equippedSidekick
+        : null;
     return {
-      owned: owned.length > 0 ? owned : [DEFAULT_SKIN_ID],
+      owned: ownedSkins.length > 0 ? ownedSkins : [DEFAULT_SKIN_ID],
       equipped,
       ownedGliders,
       equippedGlider,
@@ -1452,6 +1542,8 @@ function loadSave(): CosmeticsSave {
       equippedEmoticon,
       ownedToys,
       equippedToy,
+      ownedSidekicks,
+      equippedSidekick,
     };
   } catch {
     return fallback;
@@ -1930,17 +2022,120 @@ export function setEquippedToy(id: string): boolean {
   return true;
 }
 
+// ---- サイドキック（2026-12-04 L-35） ----
+// トイと同じ流儀：getSidekickById、getEquippedSidekick* / unlockSidekick /
+// setEquippedSidekickId をこの名前・形で export する。保存先はスキンと
+// 同じ localStorage "xcord:fortnite:cosmetics"（ownedSidekicks /
+// equippedSidekick 欄を追加）。装備は「1体のみ・なし可」のため
+// equippedSidekick は string | null（null＝相棒なし）。デフォルトの
+// サイドキックは無い。試合中の追従挙動は Team B（ロビー／マッチ）の範囲。
+
+export function getSidekickById(id: string): SidekickDef | undefined {
+  return SIDEKICKS.find((s) => s.id === id);
+}
+
+/**
+ * サイドキックが今買えるか（スキンの isSkinPurchasable と同じ流儀）。
+ * パス専用（passOnly）は買えない。期間限定品は終了時刻を過ぎると買えない。
+ * 既に所持している場合の判定はここではしない（呼び出し側の所持チェックと併用）。
+ */
+export function isSidekickPurchasable(id: string, date: Date = new Date()): boolean {
+  const def = getSidekickById(id);
+  if (!def) return false;
+  if (def.passOnly) return false;
+  if (
+    typeof def.limitedUntil === "number" &&
+    date.getTime() > def.limitedUntil
+  ) {
+    return false;
+  }
+  return true;
+}
+
+export function getOwnedSidekickIds(): string[] {
+  return [...(loadSave().ownedSidekicks ?? [])];
+}
+
+export function isSidekickOwned(id: string): boolean {
+  return getOwnedSidekickIds().includes(id);
+}
+
+/** 装備中のサイドキック id。未装備（相棒なし）は null。 */
+export function getEquippedSidekickId(): string | null {
+  const save = loadSave();
+  const equipped = save.equippedSidekick ?? null;
+  if (
+    equipped !== null &&
+    (save.ownedSidekicks ?? []).includes(equipped) &&
+    getSidekickById(equipped)
+  ) {
+    return equipped;
+  }
+  return null;
+}
+
+/** 装備中のサイドキック。未装備（相棒なし）は null。 */
+export function getEquippedSidekick(): SidekickDef | null {
+  const id = getEquippedSidekickId();
+  return id === null ? null : (getSidekickById(id) ?? null);
+}
+
+/**
+ * サイドキックを解放する。未所持のものだけ追加し true を返す。
+ * 既に所持・存在しない id は何もせず false。
+ */
+export function unlockSidekick(id: string): boolean {
+  if (!getSidekickById(id)) return false;
+  const save = loadSave();
+  const owned = save.ownedSidekicks ?? [];
+  if (owned.includes(id)) return false;
+  owned.push(id);
+  save.ownedSidekicks = owned;
+  saveSave(save);
+  return true;
+}
+
+/**
+ * サイドキックを装備する／外す。未所持・存在しない id は false。
+ * id が null のときは装備を外す（相棒なしにする）。
+ */
+export function setEquippedSidekickId(id: string | null): boolean {
+  if (id === null) {
+    const save = loadSave();
+    save.equippedSidekick = null;
+    saveSave(save);
+    return true;
+  }
+  if (!isSidekickOwned(id) || !getSidekickById(id)) return false;
+  const save = loadSave();
+  save.equippedSidekick = id;
+  saveSave(save);
+  return true;
+}
+
+/** サイドキックを所持から外す（取り消し・返品用。デフォルト品は無いため全品対象）。 */
+export function removeSidekick(id: string): boolean {
+  if (!getSidekickById(id)) return false;
+  const save = loadSave();
+  const owned = save.ownedSidekicks ?? [];
+  if (!owned.includes(id)) return false;
+  save.ownedSidekicks = owned.filter((x) => x !== id);
+  if (save.equippedSidekick === id) save.equippedSidekick = null;
+  saveSave(save);
+  return true;
+}
+
 // ---- アーカイブ（2026-11-27 0902 #3） ----
 // 本家 v21.30：ロッカーのコスメはアーカイブでき、アーカイブしたものは
 // 通常のロッカーに表示されなくなる。フィルター「アーカイブ済み」で
 // 閲覧・再装備・アーカイブ解除ができる。
 // フラグの保存先は別キー "xcord:fortnite:archived"（{ kind: string[] }）。
-// コスメ7種・エモート・ロビー音楽の9種を1キーにまとめるため、
+// コスメ8種・エモート・ロビー音楽の10種を1キーにまとめるため、
 // 将来のアカウント同期でもこの1キーだけ追加すればよい。
 // 永続化は既存の localStorage の流儀（アカウント同期のゲーム配線は
 // 別ラウンド待ちのため、ここでは localStorage に合わせる）。
 
-/** アーカイブできる所持品の種別（ロッカーの9タブ分）。 */
+/** アーカイブできる所持品の種別（ロッカーの10タブ分）。 */
 export type ArchivableKind =
   | "skin"
   | "glider"
@@ -1949,10 +2144,11 @@ export type ArchivableKind =
   | "spray"
   | "emoticon"
   | "toy"
+  | "sidekick"
   | "emote"
   | "music";
 
-/** アーカイブできるコスメの種別（このファイルのカタログにある7種）。 */
+/** アーカイブできるコスメの種別（このファイルのカタログにある8種）。 */
 export type CosmeticsArchivableKind =
   | "skin"
   | "glider"
@@ -1960,7 +2156,8 @@ export type CosmeticsArchivableKind =
   | "contrail"
   | "spray"
   | "emoticon"
-  | "toy";
+  | "toy"
+  | "sidekick";
 
 const ARCHIVED_KEY = "xcord:fortnite:archived";
 
@@ -2111,11 +2308,24 @@ const ARCHIVE_META: Record<CosmeticsArchivableKind, ArchiveKindMeta> = {
     },
     defaultId: DEFAULT_TOY_ID,
   },
+  // サイドキック（2026-12-04 L-35）：デフォルト品は無いため defaultId は
+  // 空文字（実在の id と一致しない）。装備の戻しは「外す」（null）にする。
+  sidekick: {
+    exists: (id) => getSidekickById(id) !== undefined,
+    isOwned: isSidekickOwned,
+    getOwnedIds: getOwnedSidekickIds,
+    getEquippedId: () => getEquippedSidekickId() ?? "",
+    resetEquipped: () => {
+      setEquippedSidekickId(null);
+    },
+    defaultId: "",
+  },
 };
 
 /**
- * コスメ（7種）のアーカイブ／解除。デフォルト品・存在しない id・未所持は false。
- * 装備中のものをアーカイブすると装備がデフォルトに戻る（remove* と同じ流儀）。
+ * コスメ（8種）のアーカイブ／解除。デフォルト品・存在しない id・未所持は false。
+ * サイドキックにはデフォルト品が無いため全品が対象。
+ * 装備中のものをアーカイブすると装備がデフォルトに戻る（サイドキックは外れる）。
  * 解除はフラグを外すだけ（装備は戻らない）。
  */
 export function setArchived(

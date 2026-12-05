@@ -202,6 +202,13 @@ import {
   type SprayDef,
 } from "@/lib/fortniteCosmetics";
 import {
+  buildSidekickGroup,
+  loadEquippedSidekickDef,
+  sidekickTargetPos,
+  stepSidekickFollow,
+  type SidekickDef,
+} from "@/lib/fortniteSidekick";
+import {
   EMOTE_ONE_SHOT_SECONDS,
   canMimic,
   emotePose,
@@ -814,6 +821,24 @@ interface CharEntry {
   };
 }
 
+/** L-35 サイドキックの実行時状態（自分の分だけ。見た目のみで、当たり判定・
+ * HP・ダメージ・建築・拾得は一切なし）。グループは試合をまたいで使い回す
+ * （装備が変わったら次の startGame で def を読み直し、ループ側で表示を切る）。 */
+interface SidekickRuntime {
+  /** 装備中のサイドキック定義（未装備＝null）。マッチ開始時に1回だけ読む。 */
+  def: SidekickDef | null;
+  /** three グループ（未作成＝null。初回の表示時に作る）。 */
+  group: InstanceType<ThreeModule["Group"]> | null;
+  armL: InstanceType<ThreeModule["Group"]> | null;
+  armR: InstanceType<ThreeModule["Group"]> | null;
+  legL: InstanceType<ThreeModule["Group"]> | null;
+  legR: InstanceType<ThreeModule["Group"]> | null;
+  /** 現在位置（補間で追う。初回はプレイヤー位置にスナップ）。 */
+  pos: Vec3;
+  /** 初回配置済みか。 */
+  placed: boolean;
+}
+
 interface ThreeCtx {
   THREE: ThreeModule;
   renderer: InstanceType<ThreeModule["WebGLRenderer"]>;
@@ -1193,6 +1218,18 @@ export default function FortniteGame() {
   /** コントレイル装備を最後に読み直した時刻（チケット2・軽量化：毎フレームの
       localStorage 読み＋JSON.parse を 500ms 間引きにする）。 */
   const lastContrailCheckAtRef = useRef(0);
+  // L-35 サイドキック（自分の分だけ。装備はマッチ開始時に1回だけ読む。
+  // フレーム毎の localStorage 読みはしない）。
+  const sidekickRef = useRef<SidekickRuntime>({
+    def: null,
+    group: null,
+    armL: null,
+    armR: null,
+    legL: null,
+    legR: null,
+    pos: { x: 0, y: 0, z: 0 },
+    placed: false,
+  });
   /** FPS表示（B-B2）。メインループで測った FPS を約500ms ごとに state へ出す。 */
   const [fps, setFps] = useState(0);
   const fpsFramesRef = useRef(0);
@@ -2927,6 +2964,10 @@ export default function FortniteGame() {
     notifiedQuestIdsRef.current = new Set();
     questPreviewSigRef.current = "";
     openedChestIdsRef.current = new Set();
+    // L-35 サイドキック：装備をマッチ開始時に1回だけ読む（フレーム毎の
+    // localStorage 読みはしない）。未装備なら def=null で表示しない。
+    sidekickRef.current.def = loadEquippedSidekickDef();
+    sidekickRef.current.placed = false;
     setMatchRewards(null);
     setCompeteScores([]);
     yawRef.current = Math.PI;
@@ -4280,6 +4321,10 @@ export default function FortniteGame() {
               old.contrail.line.visible = false;
             }
           }
+          // L-35 サイドキック：自分が死んだら相棒も消す。
+          if (f.id === state.player.id && sidekickRef.current.group) {
+            sidekickRef.current.group.visible = false;
+          }
           continue;
         }
         seen.add(f.id);
@@ -4334,6 +4379,63 @@ export default function FortniteGame() {
         entry.armR.rotation.x = -swing;
         entry.legL.rotation.x = -swing;
         entry.legR.rotation.x = swing;
+        // L-35 サイドキック：自分の分だけ、プレイヤーの斜め後ろ
+        // （進行方向の右＋少し後ろ）を補間で追う。見た目だけ。
+        // 特殊状態（グライダー／スカイダイビング／車両／バス搭乗／ダウン）
+        // では無理に描かず消す。泳ぎはエンジンに存在しないため対象外。
+        if (f.id === state.player.id) {
+          const sidekickRt = sidekickRef.current;
+          const hideSidekick =
+            !f.alive ||
+            f.gliding ||
+            f.skydiving ||
+            f.vehicleId != null ||
+            ridingBus ||
+            f.downed === true;
+          if (sidekickRt.def !== null && !hideSidekick) {
+            let skGroup = sidekickRt.group;
+            if (!skGroup) {
+              const built = buildSidekickGroup(THREE, sidekickRt.def);
+              sidekickRt.group = built.group;
+              sidekickRt.armL = built.armL;
+              sidekickRt.armR = built.armR;
+              sidekickRt.legL = built.legL;
+              sidekickRt.legR = built.legR;
+              ctx.scene.add(built.group);
+              skGroup = built.group;
+            }
+            const skTarget = sidekickTargetPos(f.pos, f.yaw);
+            const skTargetY = state.world.heightAt(skTarget.x, skTarget.z);
+            if (!sidekickRt.placed) {
+              sidekickRt.pos = { x: skTarget.x, y: skTargetY, z: skTarget.z };
+              sidekickRt.placed = true;
+            } else {
+              sidekickRt.pos = stepSidekickFollow(
+                sidekickRt.pos,
+                { x: skTarget.x, y: skTargetY, z: skTarget.z },
+                dt,
+              );
+            }
+            skGroup.visible = true;
+            skGroup.position.set(
+              sidekickRt.pos.x,
+              sidekickRt.pos.y +
+                (animSpeed > 0.5
+                  ? Math.abs(Math.sin((now / 90) * swingFreq)) * 0.06
+                  : 0),
+              sidekickRt.pos.z,
+            );
+            skGroup.rotation.y = f.yaw + Math.PI;
+            if (sidekickRt.armL && sidekickRt.armR && sidekickRt.legL && sidekickRt.legR) {
+              sidekickRt.armL.rotation.x = swing;
+              sidekickRt.armR.rotation.x = -swing;
+              sidekickRt.legL.rotation.x = -swing;
+              sidekickRt.legR.rotation.x = swing;
+            }
+          } else if (sidekickRt.group) {
+            sidekickRt.group.visible = false;
+          }
+        }
         entry.glider.visible = f.gliding;
         // グライダー・スカイダイビングの姿勢（B-A9／0502 A-1）。
         // エンジンはスカイダイビング中に skydiving=true・gliding=false を

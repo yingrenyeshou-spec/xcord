@@ -19,6 +19,12 @@ export async function GET(req: Request) {
   const cursorParam = searchParams.get("cursor");
   const cursorIdParam = searchParams.get("cursorId") || "";
   const cursorDate = cursorParam && !Number.isNaN(Date.parse(cursorParam)) ? new Date(cursorParam) : null;
+  // 2026-11-29 連続スイープ 2341 S6: cursor 付きで解析不能なら 400 を返す。
+  // 従来は黙って 1 ページ目を hasMore: true 付きで返し直していた
+  // （フォロー一覧の 1541 #29 と同じ対応）。
+  if (cursorParam && Number.isNaN(Date.parse(cursorParam))) {
+    return NextResponse.json({ error: "カーソルが不正です" }, { status: 400 });
+  }
   const blocks = await prisma.block.findMany({
     where: { OR: [{ blockerId: me }, { blockedId: me }] },
     select: { blockerId: true, blockedId: true },

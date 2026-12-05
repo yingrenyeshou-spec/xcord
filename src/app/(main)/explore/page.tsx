@@ -63,10 +63,15 @@ export default function ExplorePage() {
   const [loadingMoreSearch, setLoadingMoreSearch] = useState(false);
   const [hasMoreSearch, setHasMoreSearch] = useState(true);
   const [moreSearchError, setMoreSearchError] = useState(false);
+  // 2026-11-29 連続スイープ 2341 #5: 「もっと見る」の世代ガード。クエリ
+  // 切替で世代を進め、飛行中の旧クエリの応答は破棄する。検索・最新投稿で別世代。
+  const loadMoreSearchSeqRef = useRef(0);
+  const loadMorePostsSeqRef = useRef(0);
   useEffect(() => {
     setExtraSearchPosts([]);
     setHasMoreSearch(true);
     setMoreSearchError(false);
+    loadMoreSearchSeqRef.current++;
   }, [debouncedQ]);
   useEffect(() => {
     if (searchPosts) setHasMoreSearch(searchHasMore);
@@ -77,10 +82,14 @@ export default function ExplorePage() {
     const all = [...searchItems, ...extraSearchPosts];
     const last = all[all.length - 1];
     if (!last?.createdAt) return;
+    // 2026-11-29 連続スイープ 2341 #5: 世代を進め、応答時に世代が
+    // 変わっていれば旧クエリへの混入として破棄する。
+    const seq = ++loadMoreSearchSeqRef.current;
     setLoadingMoreSearch(true);
     setMoreSearchError(false);
     try {
       const data = await fetcher(`/api/posts?scope=search&q=${encodeURIComponent(debouncedQ)}&cursor=${encodeURIComponent(last.createdAt)}&cursorId=${encodeURIComponent(last.id)}`);
+      if (seq !== loadMoreSearchSeqRef.current) return;
       const list = Array.isArray(data) ? data : (data?.items ?? []);
       setExtraSearchPosts((prev) => {
         const existing = new Set([...searchItems, ...prev].map((p: any) => p.id));
@@ -107,6 +116,7 @@ export default function ExplorePage() {
     setExtraPosts([]);
     setHasMorePosts(true);
     setMorePostsError(false);
+    loadMorePostsSeqRef.current++;
   }, [q]);
   // 2026-11-22 1541 #18: scope=all は { items, hasMore } を返す
   // (サーバー駆動の hasMore)。旧形式の配列のまま返る場合も両対応する。
@@ -122,10 +132,14 @@ export default function ExplorePage() {
     if (loadingMorePosts || !hasMorePosts) return;
     const last = allPosts[allPosts.length - 1];
     if (!last?.createdAt) return;
+    // 2026-11-29 連続スイープ 2341 #5: 世代を進め、応答時に世代が
+    // 変わっていれば旧一覧への混入として破棄する。
+    const seq = ++loadMorePostsSeqRef.current;
     setLoadingMorePosts(true);
     setMorePostsError(false);
     try {
       const data = await fetcher(`/api/posts?scope=all&cursor=${encodeURIComponent(last.createdAt)}&cursorId=${encodeURIComponent(last.id)}`);
+      if (seq !== loadMorePostsSeqRef.current) return;
       const list = Array.isArray(data) ? data : (data?.items ?? []);
       setExtraPosts((prev) => {
         const existing = new Set([...postItems, ...prev].map((p: any) => p.id));

@@ -283,6 +283,11 @@ export async function GET(req: Request) {
   const cursorParam = searchParams.get("cursor");
   const cursorIdParam = searchParams.get("cursorId") || "";
   const cursorDate = cursorParam && !Number.isNaN(Date.parse(cursorParam)) ? new Date(cursorParam) : null;
+  // 2026-11-29 連続スイープ 2341 N3: cursor 付きで解析不能なら 400 を返す。
+  // 従来は黙って 1 ページ目から返し直していた（1541 #29 と同じ対応）。
+  if (cursorParam && Number.isNaN(Date.parse(cursorParam))) {
+    return NextResponse.json({ error: "カーソルが不正です" }, { status: 400 });
+  }
   // 2026-11-22 1541 #9: 種別タブ (?type=) は DB 側で絞る。従来は 200 件窓を
   // 取ってから JS で絞っていたため、窓外にしか該当行がないと「まだありません」
   // と誤表示された。返信グループは別テーブルから付けるため、type=comment
@@ -686,20 +691,29 @@ export async function PATCH() {
   });
   await prisma.postReplyNotifState.updateMany({
     where: { userId: session.user.id, read: false },
-    data: { read: true },
+    // 2026-11-29 連続スイープ 2341 N1: read と一緒に count も 0 にする。
+    // 従来は read だけ立て、count が残ったまま次の返信で increment され、
+    // 既読済み分まで水増し表示された（1541 #38 の MentionReadState 側と同じ形）。
+    data: { read: true, count: 0 },
   });
   // 2026-11-28 日次 #1: 「すべて既読」はチャンネルメンションの既読も進める。
   // 従来は Notification 行＋PostReplyNotifState だけで、MentionReadState が
   // 残り、サーバーレールの赤バッジが消えなかった。
+  // 2026-11-29 連続スイープ 1541 #38: read と一緒に count も 0 にする。
+  // 従来は read だけ立て、count が残ったまま次のメンションで increment
+  // され、既読済み分まで水増し表示された。
   await prisma.mentionReadState.updateMany({
     where: { userId: session.user.id, read: false },
-    data: { read: true },
+    data: { read: true, count: 0 },
   });
   // 2026-11-29 連続スイープ 0741 #11: 「すべて既読」は不在着信バッジも
   // 消す。従来は DMCallLog に触れず、該当 DM を1件ずつ開かないと
   // calleeSeenAt が立たずバッジが残り続けた。
+  // 2026-12-04 1341 #3: missed だけを既読化する (read ルートと同じ)。
+  // ringing に calleeSeenAt を立てると、後で missed になっても未読集計
+  // (missed かつ calleeSeenAt null) から漏れてバッジが付かなくなる。
   await prisma.dMCallLog.updateMany({
-    where: { toId: session.user.id, calleeSeenAt: null },
+    where: { toId: session.user.id, status: "missed", calleeSeenAt: null },
     data: { calleeSeenAt: new Date() },
   });
   // 自分の全端末へ即時反映させる (バッジが最大 60 秒残るのを防ぐ)。

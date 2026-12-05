@@ -18,6 +18,9 @@ const fetcher = async (url: string) => {
 
 export default function CloseFriendsSettingsPage() {
   const { data, error, mutate, isLoading } = useSWR("/api/close-friends", fetcher);
+  // 2026-11-30 連続スイープ 2341 #27: 検索結果から自分を除外するための
+  // 現在のユーザー名（API 側は依頼者を除外しない）。
+  const { data: me } = useSWR("/api/me", fetcher);
   const [q, setQ] = useState("");
   const [results, setResults] = useState<any[]>([]);
   const [searching, setSearching] = useState(false);
@@ -25,19 +28,39 @@ export default function CloseFriendsSettingsPage() {
   const [adding, setAdding] = useState<string | null>(null);
   const [addError, setAddError] = useState("");
   const [removeError, setRemoveError] = useState("");
+  // 2026-11-29 連続スイープ 1541 #31: 解除中のユーザー名 (二重送信ガード)。
+  const [removing, setRemoving] = useState<string | null>(null);
   const searchTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // 2026-11-29 連続スイープ 1541 #30: 検索の連番。遅れて届いた先行クエリの
+  // 応答は現在のクエリと一致しないため破棄する。
+  const searchSeq = useRef(0);
 
-  const list: any[] = Array.isArray(data) ? data : [];
+  // 2026-11-30 連続スイープ 2341 #28: user が null の行を落とす。従来は
+  // c.user.id を無条件に参照し、削除済みユーザー等の不整合行が1つあると
+  // ページ全体がクラッシュした。
+  const list: any[] = (Array.isArray(data) ? data : []).filter((c) => c?.user);
   const closeIds = new Set(list.map((c) => c.user.id));
+  // 2026-11-30 連続スイープ 2341 #27: 検索結果から自分を除外する。
+  // 従来は自分にも「追加」ボタンが出て、押すとサーバーの 400 になった。
+  const visibleResults = results.filter((u) => u.username !== me?.username);
 
   const search = async (value: string) => {
     setQ(value);
     if (searchTimer.current) clearTimeout(searchTimer.current);
     if (!value.trim()) {
+      // 2026-11-30 連続スイープ 2341 #10: 空入力では連番を進めて飛行中の
+      // 検索を無効化し、エラーと検索中表示も消す。従来はタイマー解除と
+      // setResults だけで、発火済みの fetch が古い結果を復活させた。
+      ++searchSeq.current;
+      setSearchError("");
+      setSearching(false);
       setResults([]);
       return;
     }
     // 入力のたびに API を叩かないよう 300ms 待つ。
+    // 2026-11-29 連続スイープ 1541 #30: 連番でレースガードする。従来は
+    // 解決時に無条件で setResults し、遅い先行クエリが新しい結果を上書きした。
+    const seq = ++searchSeq.current;
     searchTimer.current = setTimeout(async () => {
       setSearching(true);
       setSearchError("");
@@ -45,18 +68,24 @@ export default function CloseFriendsSettingsPage() {
         const res = await fetch(`/api/users/search?q=${encodeURIComponent(value.trim())}`);
         if (!res.ok) throw new Error(`検索に失敗しました (${res.status})`);
         const data = await res.json();
+        if (seq !== searchSeq.current) return;
         setResults(Array.isArray(data) ? data.slice(0, 8) : []);
       } catch {
+        if (seq !== searchSeq.current) return;
         // 2026-11-22 1541 #12: 検索の失敗を無言の 0 件とせず、エラーを表示する。
         setSearchError("検索に失敗しました。もう一度お試しください");
         setResults([]);
       } finally {
-        setSearching(false);
+        if (seq === searchSeq.current) setSearching(false);
       }
     }, 300);
   };
 
   const add = async (username: string) => {
+    // 2026-11-30 連続スイープ 2341 #26: remove と同じ形の二重送信ガード。
+    // 従来は adding のチェックなしに setAdding し、再描画前のダブル
+    // クリックで POST が2発飛んだ。
+    if (adding === username) return;
     setAdding(username);
     setAddError("");
     try {
@@ -74,7 +103,7 @@ export default function CloseFriendsSettingsPage() {
       setQ("");
       setResults([]);
     } catch {
-      // 2026-11-29 連続スイープ 0741 #9: 従来は try/finally のみで
+      // 2026-11-29 連続スイープ 0741 #9（1541 巡で対応）: 従来は try/finally のみで
       // fetch throw 時に未処理 reject になり、addError も表示されなかった。
       setAddError("追加に失敗しました");
     } finally {
@@ -83,14 +112,25 @@ export default function CloseFriendsSettingsPage() {
   };
 
   const remove = async (username: string) => {
+    // 2026-11-29 連続スイープ 1541 #31: 解除中のユーザー名で二重送信を
+    // ガードする (add の adding と同じ形)。従来は busy state がなく、
+    // ダブルクリックで DELETE が2発飛び、2発目の 404 で removeError が立った。
+    if (removing === username) return;
+    setRemoving(username);
     setRemoveError("");
-    const res = await fetch(`/api/close-friends/${username}`, { method: "DELETE" });
-    if (!res.ok) {
-      const data = await res.json().catch(() => ({}));
-      setRemoveError(data.error || "解除に失敗しました");
-      return;
+    try {
+      const res = await fetch(`/api/close-friends/${username}`, { method: "DELETE" });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        setRemoveError(data.error || "解除に失敗しました");
+        return;
+      }
+      mutate();
+    } catch {
+      setRemoveError("解除に失敗しました。通信を確認してもう一度お試しください");
+    } finally {
+      setRemoving(null);
     }
-    mutate();
   };
 
   return (
@@ -136,9 +176,9 @@ export default function CloseFriendsSettingsPage() {
         {searching && <div className="text-xs text-muted mt-2">検索中…</div>}
         {searchError && <div className="text-xs text-red-500 mt-2">{searchError}</div>}
         {addError && <div className="text-xs text-red-500 mt-2">{addError}</div>}
-        {results.length > 0 && (
+        {visibleResults.length > 0 && (
           <div className="mt-3 rounded-xl border border-app divide-y divide-app overflow-hidden">
-            {results.map((u) => {
+            {visibleResults.map((u) => {
               const already = closeIds.has(u.id);
               return (
                 <div key={u.id} className="flex items-center gap-3 px-3 py-2">
@@ -201,7 +241,8 @@ export default function CloseFriendsSettingsPage() {
               </div>
               <button
                 onClick={() => remove(c.user.username)}
-                className="icon-action icon-action-round text-muted hover:text-red-400"
+                disabled={removing === c.user.username}
+                className="icon-action icon-action-round text-muted hover:text-red-400 disabled:opacity-50"
                 title="親しい友達から解除"
               >
                 <X size={16} />

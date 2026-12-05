@@ -5,7 +5,18 @@ import { X } from "lucide-react";
 import { formatClockTime } from "@/lib/utils";
 import { useModalDialog } from "@/hooks/useModalDialog";
 
-const fetcher = (url: string) => fetch(url).then((r) => r.json());
+// 2026-12-04 連続スイープ 1141 #17: 詳細ページの fetcher と同じく !r.ok 時に
+// throw し、SWR の error で失敗を表示する (従来は { error } を返して
+// edits が [] になり「過去のバージョンはありません。」と出ていた)。
+const fetcher = async (url: string) => {
+  const r = await fetch(url);
+  if (!r.ok) {
+    const err: any = new Error(`読み込みに失敗しました (${r.status})`);
+    err.status = r.status;
+    throw err;
+  }
+  return r.json();
+};
 
 // 投稿の編集履歴モーダル（B-46）。現在の投稿が一番上、その下に
 // 編集前のバージョンを新しい順で並べる。
@@ -15,7 +26,7 @@ export default function EditHistoryModal({ postId, currentContent, currentImages
   currentImages?: string[];
   onClose: () => void;
 }) {
-  const { data } = useSWR<any[]>(`/api/posts/${postId}/edits`, fetcher);
+  const { data, error } = useSWR<any[]>(`/api/posts/${postId}/edits`, fetcher);
   const edits = Array.isArray(data) ? data : [];
   const panelRef = useRef<HTMLDivElement>(null);
   // D4: Esc閉じ・フォーカストラップ・フォーカス復帰を共通フックへ統一。
@@ -36,7 +47,9 @@ export default function EditHistoryModal({ postId, currentContent, currentImages
               <div className="text-xs text-muted mt-1">画像 {currentImages.length}枚</div>
             )}
           </div>
-          {edits.length === 0 ? (
+          {error ? (
+            <div className="text-sm text-red-500">履歴を読み込めませんでした</div>
+          ) : edits.length === 0 ? (
             <div className="text-sm text-muted">過去のバージョンはありません。</div>
           ) : (
             edits.map((e: any) => (

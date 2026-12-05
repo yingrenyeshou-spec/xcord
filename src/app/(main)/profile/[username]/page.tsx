@@ -73,6 +73,21 @@ export default function ProfilePage() {
   const [followPop, setFollowPop] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
 
+  // 2026-11-29 連続スイープ 1541 #6: 別プロフィールへ遷移したらフォロー／
+  // 申請中／ベルのローカル状態をリセットする。従来はトグルハンドラ内でしか
+  // set されず、A さんの状態が B さんのサーバー値を上書きした。
+  // 2026-11-29 連続スイープ 2341 #15: タブ・「…」メニュー・通報モーダルも
+  // 遷移時にリセットする。従来は A さんの「いいね」タブや開いたままの
+  // メニュー／通報モーダルが B さんのプロフィールに持ち越された。
+  useEffect(() => {
+    setFollowing(null);
+    setFollowRequested(null);
+    setPostNotifySubscribed(null);
+    setTab("posts");
+    setMenuOpen(false);
+    setShowReport(false);
+  }, [username]);
+
   const canViewPosts = !!user?.canViewPosts;
   const pinnedIds: string[] = canViewPosts ? user?.pinnedPostIds || [] : [];
   const { data: posts, error: postsError, mutate: mutatePosts } = useSWR(
@@ -102,6 +117,14 @@ export default function ProfilePage() {
     setHasMorePosts(true);
     setHasMoreMedia(true);
   }, [tab, username]);
+  // 2026-11-29 連続スイープ 2341 #16: タブ切替はクリック時に extras を
+  // setTab の前に消す。useEffect（描画後）での消去だけだと、切替直後の
+  // 1レンダーだけ前タブの「もっと見る」分が新タブの下にチラついた。
+  const switchTab = (next: "posts" | "replies" | "likes" | "media") => {
+    setExtraPosts([]);
+    setExtraMedia([]);
+    setTab(next);
+  };
   useEffect(() => {
     // 2026-11-28 0341 #18: 投稿・返信タブも { posts, hasMore } を返すため、
     // サーバー駆動の hasMore を使う (件数では判定しない。ちょうど 50 件で
@@ -191,6 +214,10 @@ export default function ProfilePage() {
       if (res.ok) {
         mutate();
         mutatePinned();
+        // 2026-11-29 連続スイープ 1541 #36: メイン一覧も再取得する。従来は
+        // 呼んでおらず、ピン留め欄の再取得が先に解決すると新しくピン留め
+        // した投稿が一時的に 2 箇所に表示された。
+        mutatePosts();
       } else if (data.error) {
         alert(data.error);
       }
@@ -219,12 +246,19 @@ export default function ProfilePage() {
       mutatePosts();
       mutatePinned();
       mutateMedia();
+      // 2026-11-29 連続スイープ 1541 #34: ヘッダーの投稿件数
+      // (user._count.posts) も更新する。従来は一覧だけ再取得し、
+      // 件数が 1 件多いままになった。
+      mutate();
     };
     const onUpdated = () => {
       mutatePosts();
       mutatePinned();
       // 2026-11-23 1141 #17: メディアタブも再取得する。
       mutateMedia();
+      // 2026-11-29 連続スイープ 1541 #34: onDeleted と同じく
+      // ヘッダーの投稿件数も更新する。
+      mutate();
     };
     s.on("post:deleted", onDeleted);
     s.on("post:updated", onUpdated);
@@ -348,6 +382,13 @@ export default function ProfilePage() {
       const data = await res.json().catch(() => ({}));
       if (res.ok) {
         mutate();
+        // 2026-11-29 連続スイープ 1541 #6: ブロック API はフォロー行と
+        // 投稿通知購読を削除するため、ローカルの 3 状態もクリアする。
+        // 従来は mutate() だけで、ブロック解除後に「フォロー中」・
+        // 購読中の表示が残った。
+        setFollowing(null);
+        setFollowRequested(null);
+        setPostNotifySubscribed(null);
         setMenuOpen(false);
       } else alert(data.error || "ブロックの変更に失敗しました");
     } finally {
@@ -456,7 +497,14 @@ export default function ProfilePage() {
           <div className={`profile-top-actions flex items-center gap-2 flex-wrap justify-end ${isMe ? "" : "w-full sm:w-auto"}`}>
             {isMe ? null : (
               <>
-                <Link href={`/dm/${user.id}`} className="btn-ghost inline-flex !h-[34px] w-[34px] items-center justify-center border border-app !p-0" title="DM"><MessageCircle size={16} /></Link>
+                {/* 2026-11-29 連続スイープ 2341 #19: DM ボタンもブロック関係では
+                    無効化／グレー表示にする。従来は無条件の Link で、開くと
+                    エラー表示だけが出た（ベル・フォローは無効化済み）。 */}
+                {isBlockedRelation ? (
+                  <span className="btn-ghost inline-flex !h-[34px] w-[34px] items-center justify-center border border-app !p-0 opacity-50 cursor-not-allowed" title="ブロック関係のためDMは送れません" aria-disabled="true"><MessageCircle size={16} /></span>
+                ) : (
+                  <Link href={`/dm/${user.id}`} className="btn-ghost inline-flex !h-[34px] w-[34px] items-center justify-center border border-app !p-0" title="DM"><MessageCircle size={16} /></Link>
+                )}
                 <button
                   onClick={togglePostNotify}
                   disabled={notifyBusy || bellUnavailable}
@@ -585,22 +633,22 @@ export default function ProfilePage() {
           sticky ヘッダー (53px) と重ならないよう !top-[53px] で下にずらした。 */}
       <div className="profile-tabs border-t border-app mt-3 !top-[53px]">
         <div className="flex border-b border-app">
-          <button onClick={() => setTab("posts")} aria-pressed={tab === "posts"}
+          <button onClick={() => switchTab("posts")} aria-pressed={tab === "posts"}
             className={`relative flex-1 py-3 text-[15px] transition-colors press-scale hover:bg-secondary/50 ${tab === "posts" ? "font-bold text-primary" : "font-medium text-muted hover:text-primary"}`}>
             投稿
             {tab === "posts" && <span className="absolute bottom-0 left-1/2 h-[3px] w-16 -translate-x-1/2 rounded-full accent-bg animate-scale-in" />}
           </button>
-          <button onClick={() => setTab("replies")} aria-pressed={tab === "replies"}
+          <button onClick={() => switchTab("replies")} aria-pressed={tab === "replies"}
             className={`relative flex-1 py-3 text-[15px] transition-colors press-scale hover:bg-secondary/50 ${tab === "replies" ? "font-bold text-primary" : "font-medium text-muted hover:text-primary"}`}>
             返信
             {tab === "replies" && <span className="absolute bottom-0 left-1/2 h-[3px] w-16 -translate-x-1/2 rounded-full accent-bg animate-scale-in" />}
           </button>
-          <button onClick={() => setTab("likes")} aria-pressed={tab === "likes"}
+          <button onClick={() => switchTab("likes")} aria-pressed={tab === "likes"}
             className={`relative flex-1 py-3 text-[15px] transition-colors press-scale hover:bg-secondary/50 ${tab === "likes" ? "font-bold text-primary" : "font-medium text-muted hover:text-primary"}`}>
             いいね
             {tab === "likes" && <span className="absolute bottom-0 left-1/2 h-[3px] w-16 -translate-x-1/2 rounded-full accent-bg animate-scale-in" />}
           </button>
-          <button onClick={() => setTab("media")} aria-pressed={tab === "media"}
+          <button onClick={() => switchTab("media")} aria-pressed={tab === "media"}
             className={`relative flex-1 py-3 text-[15px] transition-colors press-scale hover:bg-secondary/50 ${tab === "media" ? "font-bold text-primary" : "font-medium text-muted hover:text-primary"}`}>
             メディア
             {tab === "media" && <span className="absolute bottom-0 left-1/2 h-[3px] w-16 -translate-x-1/2 rounded-full accent-bg animate-scale-in" />}

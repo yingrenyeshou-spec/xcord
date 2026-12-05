@@ -32,7 +32,10 @@ export default function ListsPage() {
   // 2026-11-22 1541 #18: /api/lists/public は { items, hasMore } を返す
   // (サーバー駆動の hasMore)。旧形式の配列のまま返る場合も両対応する。
   const publicListItems: any[] = Array.isArray(publicLists) ? publicLists : (publicLists?.items ?? []);
-  const allPublicLists = [...publicListItems, ...extraLists];
+  // 2026-11-29 連続スイープ 2341 S3: 描画時に id で dedup する（探索・タグと
+  // 同じ方式）。従来は素通しで、1ページ目取得と再検証の間に updatedAt が
+  // 動くと重複行・重複 key になった。
+  const allPublicLists = [...publicListItems, ...extraLists.filter((l: any) => !publicListItems.some((q: any) => q.id === l.id))];
   useEffect(() => {
     if (publicLists) setHasMoreLists(!Array.isArray(publicLists) ? !!publicLists.hasMore : publicLists.length >= 20);
   }, [publicLists]);
@@ -69,22 +72,29 @@ export default function ListsPage() {
     if (!trimmed || busy) return;
     setBusy(true);
     setError(null);
-    const res = await fetch("/api/lists", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name: trimmed, description: description.trim() || null, isPublic }),
-    });
-    const data = await res.json().catch(() => ({}));
-    setBusy(false);
-    if (!res.ok) {
-      setError(data.error || "作成に失敗しました");
-      return;
+    // 2026-11-29 連続スイープ 2341 S1: try/catch＋finally 化。従来は素の
+    // await fetch で、通信失敗時に busy=true のまま固まり未処理 reject になった。
+    try {
+      const res = await fetch("/api/lists", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: trimmed, description: description.trim() || null, isPublic }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(data.error || "作成に失敗しました");
+        return;
+      }
+      setName("");
+      setDescription("");
+      setIsPublic(false);
+      // 2026-11-28 日次 #22: フルリロードではなく router.push で遷移する。
+      router.push(`/lists/${data.id}`);
+    } catch {
+      setError("作成に失敗しました。通信を確認してもう一度お試しください");
+    } finally {
+      setBusy(false);
     }
-    setName("");
-    setDescription("");
-    setIsPublic(false);
-    // 2026-11-28 日次 #22: フルリロードではなく router.push で遷移する。
-    router.push(`/lists/${data.id}`);
   };
 
   return (

@@ -135,8 +135,12 @@ export default function DMListPage() {
         return (p.displayName || "").toLowerCase().includes(needle) || (p.username || "").toLowerCase().includes(needle) || (item.data.lastMessage?.content || "").toLowerCase().includes(needle);
       }
       const g = item.data;
-      const groupName = g.name || g.members?.map((m: any) => m.user.displayName).join(", ") || "";
-      return groupName.toLowerCase().includes(needle);
+      // 2026-12-04 1341 #9: 名前付きグループもメンバー名で絞り込めるように
+      // する。従来は名前があるとメンバー名が検索対象に入らず、コメント
+      // (「グループは名前・メンバー名で絞る」) と実装が食い違っていた。
+      const groupName = (g.name || "").toLowerCase();
+      const memberNames = (g.members || []).map((m: any) => m.user?.displayName || "").join(" ").toLowerCase();
+      return groupName.includes(needle) || memberNames.includes(needle);
     });
   }, [items, q]);
 
@@ -169,11 +173,20 @@ export default function DMListPage() {
   const [menu, setMenu] = useState<{ x: number; y: number; item: any } | null>(null);
   const [menuDmLevel, setMenuDmLevel] = useState<string | null>(null);
   const menuDmLevelCache = useRef(new Map<string, string>());
+  // 2026-11-29 2141 #14 [Low]: 現在開いているメニューの item.id を ref で
+  // 追う。fetch の .then は openMenu 呼び出し時の menu state をキャプチャ
+  // するため、state だけでは別会話の遅延結果を弾けない。
+  const menuItemIdRef = useRef<string | null>(null);
   const longPressTimer = useRef<any>(null);
   const suppressClickUntilRef = useRef(0);
 
   useEffect(() => {
-    if (!menu) return;
+    if (!menu) {
+      // メニューが閉じたら追跡もクリアする (遅れて届いた取得結果が
+      // 次に開くメニューに適用されないようにする)。
+      menuItemIdRef.current = null;
+      return;
+    }
     const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setMenu(null); };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
@@ -181,6 +194,7 @@ export default function DMListPage() {
 
   const openMenu = (x: number, y: number, item: any) => {
     setMenu({ x, y, item });
+    menuItemIdRef.current = item.id;
     if (item.kind === "dm") {
       // DM のミュート状態は一覧のレスポンスに含まれないため、開くときに取得する。
       const cached = menuDmLevelCache.current.get(item.id);
@@ -188,7 +202,11 @@ export default function DMListPage() {
       fetch(`/api/dm/${item.id}/notifications`).then((r) => r.json()).then((d) => {
         const level = typeof d?.level === "string" ? d.level : "all";
         menuDmLevelCache.current.set(item.id, level);
-        setMenuDmLevel(level);
+        // 2026-11-29 2141 #14: 取得中に別の会話のメニューを開いていたら、
+        // 遅れて届いたこの結果を適用しない (A のミュート状態が B の
+        // メニューに表示される競合を防ぐ)。キャッシュへの保存は
+        // item 単位のため無条件でよい。
+        if (menuItemIdRef.current === item.id) setMenuDmLevel(level);
       }).catch(() => {});
     }
   };

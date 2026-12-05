@@ -41,7 +41,11 @@ export async function POST(_: Request, context: { params: Promise<{ userId: stri
   await Promise.all([
     // 期限切れのメッセージは既読化しない (表示されないため)
     prisma.directMessage.updateMany({ where: { senderId: params.userId, receiverId: me, read: false, AND: [notExpiredWhere()] }, data: { read: true } }),
-    prisma.dMCallLog.updateMany({ where: { fromId: params.userId, toId: me, calleeSeenAt: null }, data: { calleeSeenAt: new Date() } }),
+    // 2026-12-04 1341 #3: 不在着信 (missed) だけを既読化する。status
+    // フィルタ無しだと呼び出し中 (ringing) のログにも calleeSeenAt が
+    // 立ち、後で missed になっても未読集計 (missed かつ calleeSeenAt
+    // null) から漏れてバッジが付かなくなる。
+    prisma.dMCallLog.updateMany({ where: { fromId: params.userId, toId: me, status: "missed", calleeSeenAt: null }, data: { calleeSeenAt: new Date() } }),
   ]);
   pushUnreadChanged([me], { kind: "dm", partnerId: params.userId });
   // 2026-11-26 1341 #4: 送信者へ既読を即時プッシュする。従来は自分の

@@ -37,6 +37,12 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
   const cursorParam = searchParams.get("cursor");
   const cursorIdParam = searchParams.get("cursorId") || "";
   const cursorDate = cursorParam && !Number.isNaN(Date.parse(cursorParam)) ? new Date(cursorParam) : null;
+  // 2026-11-29 連続スイープ 2341 S6: cursor 付きで解析不能なら 400 を返す。
+  // 従来は黙って 1 ページ目を hasMore: true 付きで返し直していた
+  // （フォロー一覧の 1541 #29 と同じ対応）。
+  if (cursorParam && Number.isNaN(Date.parse(cursorParam))) {
+    return NextResponse.json({ error: "カーソルが不正です" }, { status: 400 });
+  }
 
   const list = await prisma.userList.findUnique({
     where: { id },
@@ -297,6 +303,12 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
       p.quotePost &&
       // 2026-11-21: ゴミ箱の引用先は表示しない (引用元の本文が漏れるため)。
       !p.quotePost.deletedAt &&
+      // 2026-11-29 連続スイープ 1541 #41: 引用先の作者がミュート／ブロック
+      // 対象 (excludedIds) や「興味なし」(hiddenAuthorIds) でも、従来は
+      // 鍵アカ＋公開範囲だけを見て引用本文を出していた。投稿本体は DB 条件
+      // で除外されるのに引用枠だけ抜けるため、ここでも弾く。
+      !excludedIds.has(p.quotePost.authorId) &&
+      !hiddenAuthorIds.has(p.quotePost.authorId) &&
       (!p.quotePost.author?.isPrivate || p.quotePost.authorId === meId || isAdmin || followingIds.has(p.quotePost.authorId)) &&
       canViewPost({
         meId,

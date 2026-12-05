@@ -7,6 +7,7 @@ import { hasServerPermission } from "@/lib/permissions";
 import { pushServerEvent } from "@/lib/realtimeNotify";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 import { safeText } from "@/lib/validation";
+import { isRateLimited } from "@/lib/rateLimit";
 
 async function ensureCanManage(serverId: string, userId: string) {
   const server = await prisma.server.findUnique({ where: { id: serverId } });
@@ -47,11 +48,22 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
     }
     data.name = name;
   }
-  if (typeof body.position === "number") data.position = body.position;
+  if (typeof body.position === "number") {
+    // 非有限値（position: 1e999 → JSON パースで Infinity）は Prisma の Int 更新で 500 になるため 400 にする。
+    // 1.5 のような有限値は従来通り floor される。
+    if (!Number.isFinite(body.position)) return NextResponse.json({ error: "位置が不正です" }, { status: 400 });
+    data.position = body.position;
+  }
+
+  // カテゴリ編集の連打も作成と同じくユーザー単位1分に10回まで。
+  if (isRateLimited(`category:edit:${session.user.id}`, 10, 60_000)) {
+    return NextResponse.json({ error: "カテゴリの編集回数が多すぎます。少し待ってください" }, { status: 429 });
+  }
+
+  const current = await prisma.category.findUnique({ where: { id: params.categoryId }, select: { id: true, serverId: true, position: true } });
+  if (!current || current.serverId !== params.id) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
 
   const category = await prisma.$transaction(async (tx) => {
-    const current = await tx.category.findUnique({ where: { id: params.categoryId }, select: { id: true, serverId: true, position: true } });
-    if (!current || current.serverId !== params.id) throw new Error("CATEGORY_NOT_FOUND");
     const nextPosition = typeof data.position === "number" ? Math.max(0, Math.floor(data.position)) : current.position;
     const updated = await tx.category.update({ where: { id: params.categoryId }, data: { ...data, position: nextPosition } });
     const siblings = await tx.category.findMany({ where: { serverId: params.id, id: { not: params.categoryId } }, orderBy: [{ position: "asc" }, { createdAt: "asc" }], select: { id: true } });

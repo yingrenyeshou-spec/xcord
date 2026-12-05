@@ -25,6 +25,19 @@ export default function GifPicker({
   const [unavailable, setUnavailable] = useState(false);
   const searchRef = useRef<HTMLInputElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
+  // 2026-11-29 連続スイープ 1941 #12: 検索の競合対策。新しい検索が始まったら
+  // 前の fetch を Abort し、応答時にも最新のリクエストかを確認する。
+  // デバウンスで連発した検索のうち遅れて届いた古い応答が setGifs で一覧を
+  // 上書きするのを防ぐ。
+  const loadControllerRef = useRef<AbortController | null>(null);
+  const loadSeqRef = useRef(0);
+
+  // アンマウント時に進行中の検索を止める (破棄された応答の setState を防ぐ)。
+  useEffect(() => {
+    return () => {
+      loadControllerRef.current?.abort();
+    };
+  }, []);
 
   // ポップオーバーがビューポートからはみ出さないよう、アンカー（= このパネルを
   // 直接包む relative な親要素。PostComposer では GIF ボタン直上の小さなラッパー、
@@ -59,12 +72,19 @@ export default function GifPicker({
   }, []);
 
   const load = async (q: string, t: "gif" | "sticker", off: number, append: boolean) => {
+    const seq = ++loadSeqRef.current;
+    loadControllerRef.current?.abort();
+    const controller = new AbortController();
+    loadControllerRef.current = controller;
     setLoading(true);
     setError(null);
     try {
       const params = new URLSearchParams({ q, type: t, limit: String(LIMIT), offset: String(off) });
-      const res = await fetch(`/api/gifs?${params}`);
+      const res = await fetch(`/api/gifs?${params}`, { signal: controller.signal });
+      // 開始後に新しい検索が始まっていたら、この応答は破棄する。
+      if (controller.signal.aborted) return;
       const data = await res.json().catch(() => ({}));
+      if (controller.signal.aborted) return;
       if (res.status === 503) {
         setUnavailable(true);
         setGifs([]);
@@ -80,10 +100,14 @@ export default function GifPicker({
       setGifs((prev) => (append ? [...prev, ...rows] : rows));
       setTotal(typeof (data as any)?.total === "number" ? (data as any).total : rows.length);
       setOffset(off);
-    } catch {
+    } catch (e) {
+      // Abort された古い検索はエラー表示しない (新しい検索が進行中)。
+      if (e instanceof DOMException && e.name === "AbortError") return;
       setError("通信に失敗しました");
     } finally {
-      setLoading(false);
+      // 最新のリクエストだけが loading を落とす (古い応答が新しい検索の
+      // 読み込み中表示を消さないようにする)。
+      if (loadSeqRef.current === seq) setLoading(false);
     }
   };
 

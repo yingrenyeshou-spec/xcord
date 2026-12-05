@@ -13,6 +13,7 @@ import {
   getCloseFriendOwnerIds,
   getFollowingIds,
   normalizeVisibility,
+  isValidVisibility,
   POST_VISIBILITIES,
 } from "@/lib/visibility";
 import { shapePoll } from "@/lib/pollTypes";
@@ -62,7 +63,11 @@ function shapePost(
   isAdmin: boolean | undefined,
   allowedAuthorIds: Set<string>,
   closeFriendOwnerIds: Set<string>,
-  bookmarkedIds: Set<string> = new Set<string>()
+  bookmarkedIds: Set<string> = new Set<string>(),
+  // 2026-11-29 連続スイープ 1541 #41: ミュート／ブロックした作者の引用先を
+  // 隠すための除外集合 (getExcludedAuthorIds と同じ意味論)。渡されない
+  // 呼び出し元では空集合になり、従来どおり表示される (安全側の既定値)。
+  excludedIds: Set<string> = new Set<string>()
 ) {
   const canViewQuotedByAccount = p.quotePost
     ? canViewPrivateAccount({
@@ -85,7 +90,13 @@ function shapePost(
       })
     : false;
 
-  const canViewQuoted = canViewQuotedByAccount && canViewQuotedByVisibility;
+  // 2026-11-29 連続スイープ 1541 #41: 引用先の作者がミュート／ブロック
+  // 対象でも、従来は鍵アカ＋公開範囲だけを見て引用本文を出していた。
+  // 投稿本体は DB 条件で除外されるのに引用枠だけ抜けるため、ここでも弾く。
+  const canViewQuoted =
+    canViewQuotedByAccount &&
+    canViewQuotedByVisibility &&
+    (!p.quotePost || !excludedIds.has(p.quotePost.authorId));
 
   return {
     ...p,
@@ -161,7 +172,10 @@ const postInclude = {
 function extractQuotedPhrases(input) {
   const phrases = [];
   const rest = input.replace(/"([^"]+)"/g, (_m, p) => {
-    phrases.push(p);
+    // 2026-11-29 連続スイープ 2341 S4: 空白だけのフレーズは落とす。
+    // 従来は `" "` がそのままフレーズになり、`content contains " "` が
+    // ほぼ全投稿に当たっていた。
+    if (p.trim()) phrases.push(p);
     return " ";
   });
   return { phrases, rest, unmatchedQuote: rest.includes('"') };
@@ -174,6 +188,12 @@ export async function GET(req: Request) {
   const userId = searchParams.get("userId");
   const cursorParam = searchParams.get("cursor");
   const cursorDate = cursorParam && !Number.isNaN(Date.parse(cursorParam)) ? new Date(cursorParam) : null;
+  // 2026-11-29 連続スイープ 2341 S6: cursor 付きで解析不能なら 400 を返す。
+  // 従来は黙って 1 ページ目を hasMore: true 付きで返し直していた
+  // （フォロー一覧の 1541 #29 と同じ対応）。
+  if (cursorParam && Number.isNaN(Date.parse(cursorParam))) {
+    return NextResponse.json({ error: "カーソルが不正です" }, { status: 400 });
+  }
   const cursorIdParam = searchParams.get("cursorId");
   const meId = session?.user?.id;
   // 2026-11-20 11:41 #6: scope を許可リストで検証する。未知値は
@@ -290,7 +310,15 @@ export async function GET(req: Request) {
   const visibleRootFilter =
     isAdmin ? {} : { AND: [privateAccountFilter, visibilityWhere] };
 
-  const shape = (p: any) => shapePost(p, meId, isAdmin, allowedAuthorIds, closeFriendOwnerIds, bookmarkedIds);
+  // 2026-11-29 連続スイープ 1541 #41: shapePost へ渡す除外集合。
+  // 全スコープの shape 呼び出し (検索・ハッシュタグ・返信・ブックマーク・
+  // いいね・メディア・動画・おすすめ・汎用テール・ユーザー) で共通に使う。
+  // getExcludeIds() はキャッシュ付きのため、各スコープの where 条件で
+  // 既に取得済みなら追加クエリは走らない。未取得のスコープ (返信・
+  // メディア等) でも、ここで一度だけ解決して引用チェックに使う。
+  let shapeExcludedIds: Set<string> = new Set<string>();
+  const shape = (p: any) => shapePost(p, meId, isAdmin, allowedAuthorIds, closeFriendOwnerIds, bookmarkedIds, shapeExcludedIds);
+  shapeExcludedIds = await getExcludeIds();
 
   // 11:41 #2: ミュートワードはホームだけでなく、フィード API を通る全スコープで
   // 適用する (検索・ハッシュタグ・プロフィール・ブックマーク・リスト・詳細返信)。
@@ -412,6 +440,25 @@ export async function GET(req: Request) {
       byId.set(r.post.id, { ...r.post, repostedBy: r.user, repostId: r.id, _sortAt: r.createdAt });
     }
     return [...byId.values()].sort((a, b) => new Date(b._sortAt).getTime() - new Date(a._sortAt).getTime());
+  };
+
+  // 2026-12-04 連続スイープ 1141 #5: バッチをまたいだ重複除去。
+  // mergeFeedPosts は1バッチ内しか畳まないため、2バッチ目以降で同じ投稿が
+  // 素の投稿として再登場し、リポスト行と素の投稿の2行が1ページに並びうる。
+  // 投稿 id でバッチ横断に重複除去し、リポスト行を優先して残す
+  // (先に素の行が入っていて後からリポスト行が来たら置き換える)。
+  const dedupeIntoCollected = (collected: any[], seenIds: Set<string>, batch: any[]) => {
+    for (const item of batch) {
+      if (seenIds.has(item.id)) {
+        if (item.repostedBy) {
+          const idx = collected.findIndex((c) => c.id === item.id);
+          if (idx >= 0 && !collected[idx].repostedBy) collected[idx] = item;
+        }
+        continue;
+      }
+      seenIds.add(item.id);
+      collected.push(item);
+    }
   };
 
   if (scope === "search") {
@@ -1231,6 +1278,7 @@ export async function GET(req: Request) {
     const BATCH_SIZE = takeN(PAGE_SIZE);
     const MAX_BATCHES = 5;
     const collected: any[] = [];
+    const seenCollectedIds = new Set<string>();
     for (let b = 0; b < MAX_BATCHES && collected.length < PAGE_SIZE - visibleBoosted.length; b++) {
       const batchWhere: any = { ...where, ...cursorWhereFor(postCursor, firstBatch) };
       const [posts, reposts] = await Promise.all([
@@ -1249,7 +1297,7 @@ export async function GET(req: Request) {
       const split = advanceSplitCursors(posts, reposts);
       if (split.post) postCursor = split.post;
       if (split.repost) repostCursor = split.repost;
-      collected.push(...notMuted(batchMerged));
+      dedupeIntoCollected(collected, seenCollectedIds, notMuted(batchMerged));
       if (posts.length < BATCH_SIZE && reposts.length < BATCH_SIZE) break;
     }
     // 11:41 #2: ミュートワードに当たる投稿を除く (補充ループで 50 件まで集める)。
@@ -1365,6 +1413,7 @@ export async function GET(req: Request) {
     let repostCursor: { createdAt: Date; id: string } | null = postCursor;
     let firstBatch = true;
     const collected: any[] = [];
+    const seenCollectedIds = new Set<string>();
     const reposter = await prisma.user.findUnique({ where: { id: userId }, select: authorSelect });
     // 2026-11-28 0341 #18: take+1 (51 件) まで集めてサーバー主導の hasMore を返す
     // (ちょうど 50 件で「もっと見る」が空振りするのを防ぐ)。
@@ -1395,7 +1444,7 @@ export async function GET(req: Request) {
       const split = advanceSplitCursors(authored, reposts);
       if (split.post) postCursor = split.post;
       if (split.repost) repostCursor = split.repost;
-      collected.push(...notMuted(batchMerged));
+      dedupeIntoCollected(collected, seenCollectedIds, notMuted(batchMerged));
       if (authored.length < BATCH_SIZE && reposts.length < BATCH_SIZE) break;
     }
 
@@ -1446,6 +1495,7 @@ export async function GET(req: Request) {
     let repostCursor: { createdAt: Date; id: string } | null = postCursor;
     let firstBatch = withReposts;
     const collected: any[] = [];
+    const seenCollectedIds = new Set<string>();
     for (let b = 0; b < MAX_BATCHES && collected.length < COLLECT_TARGET; b++) {
       const [found, foundReposts] = await Promise.all([
         prisma.post.findMany({
@@ -1482,7 +1532,7 @@ export async function GET(req: Request) {
       const split = advanceSplitCursors(found, foundReposts);
       if (split.post) postCursor = split.post;
       if (split.repost) repostCursor = split.repost;
-      collected.push(...notMuted(batchMerged));
+      dedupeIntoCollected(collected, seenCollectedIds, notMuted(batchMerged));
       if (found.length < BATCH_SIZE && foundReposts.length < BATCH_SIZE) break;
     }
     posts = collected;
@@ -1512,6 +1562,7 @@ export async function GET(req: Request) {
     let postCursor: { createdAt: Date; id: string } | null = null;
     let repostCursor: { createdAt: Date; id: string } | null = null;
     const collected: any[] = [];
+    const seenCollectedIds = new Set<string>();
     for (let b = 0; b < MAX_BATCHES && collected.length < need; b++) {
       const [fill, foundReposts] = await Promise.all([
         prisma.post.findMany({
@@ -1538,7 +1589,7 @@ export async function GET(req: Request) {
       const split = advanceSplitCursors(fill, foundReposts);
       if (split.post) postCursor = split.post;
       if (split.repost) repostCursor = split.repost;
-      collected.push(...notMuted(batchMerged));
+      dedupeIntoCollected(collected, seenCollectedIds, notMuted(batchMerged));
       if (fill.length < BATCH_SIZE && foundReposts.length < BATCH_SIZE) break;
     }
     posts = [...visibleAnnouncements, ...collected];
@@ -1605,6 +1656,11 @@ export async function POST(req: Request) {
   // (通常ユーザーは JWT が false のまま短絡し、余計なクエリは走らない)。
   const isAdmin = session.user.isAdmin ? !!(await requireAdminSession()) : false;
   const isAnnouncement = !!body.isAnnouncement && isAdmin;
+  // 不正な visibility は public へ丸めず 400 にする (fail-open 防止)。
+  // 未指定 (undefined) の場合は従来通り normalizeVisibility の既定 public になる。
+  if (body.visibility !== undefined && !isValidVisibility(body.visibility)) {
+    return NextResponse.json({ error: "公開範囲が不正です" }, { status: 400 });
+  }
   let visibility = normalizeVisibility(body.visibility);
   const consumeDraftId = body.consumeDraftId || null;
 
@@ -1650,6 +1706,15 @@ export async function POST(req: Request) {
       include: { author: { select: { id: true, isPrivate: true } } },
     });
     if (!parent) return NextResponse.json({ error: "返信先の投稿が見つかりません" }, { status: 404 });
+    // 2026-11-29 連続スイープ1941 #4: ソフト削除された親への返信を弾く。
+    // findUnique(include) は deletedAt を返さないため素通りしていた
+    // (src/lib/prisma.ts の拡張は deletedAt を明示したクエリだけ素通しする。
+    // findFirst + deletedAt: { not: null } は復元ルートと同じ抜け道)。
+    const parentDeleted = await prisma.post.findFirst({
+      where: { id: body.parentId, deletedAt: { not: null } },
+      select: { id: true },
+    });
+    if (parentDeleted) return NextResponse.json({ error: "返信先の投稿は削除されました" }, { status: 404 });
     const accountAllowed = canViewPrivateAccount({
       meId: session.user.id,
       isAdmin,
@@ -1698,6 +1763,14 @@ export async function POST(req: Request) {
       include: { author: { select: { id: true, isPrivate: true } } },
     });
     if (!quoted) return NextResponse.json({ error: "引用元の投稿が見つかりません" }, { status: 404 });
+    // 2026-11-29 連続スイープ1941 #3: ソフト削除された引用元は
+    // findUnique(include) では deletedAt が返らず素通りしていたため、
+    // 削除済みかを確認して 400 にする (#4 と同じ抜け道)。
+    const quotedDeleted = await prisma.post.findFirst({
+      where: { id: quotePostId, deletedAt: { not: null } },
+      select: { id: true },
+    });
+    if (quotedDeleted) return NextResponse.json({ error: "引用元の投稿は削除されました" }, { status: 400 });
     const quoteAccountAllowed = canViewPrivateAccount({
       meId: session.user.id,
       isAdmin,
@@ -2079,6 +2152,18 @@ export async function POST(req: Request) {
         .findMany({ where: { ownerId: session.user.id }, select: { targetId: true } })
         .catch(() => [] as { targetId: string }[]);
       await pushPostToUsers(result, targets.map((t) => t.targetId));
+    })();
+  }
+  // 2026-12-04 連続スイープ 1141 #2: フォロワー限定の投稿も close と同じ方式で
+  // フォロワーの `user:<id>` ルームへ個別配信する (従来は public・close の
+  // 分岐しかなく、フォロワー限定だけどの経路でもライブで届かなかった)。
+  // 自分の端末は PostComposer の onPosted 経由で即時反映されるため送り先に含めない。
+  if (!body.parentId && visibility === "followers") {
+    void (async () => {
+      const targets = await prisma.follow
+        .findMany({ where: { followingId: session.user.id }, select: { followerId: true } })
+        .catch(() => [] as { followerId: string }[]);
+      await pushPostToUsers(result, targets.map((t) => t.followerId));
     })();
   }
   // 2026-11-20 11:41 #2: 返信作成時も post:reply を配信する

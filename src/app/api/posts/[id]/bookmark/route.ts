@@ -4,6 +4,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { canInteractWithPost } from "@/lib/postAccess";
 import { isRateLimited } from "@/lib/rateLimit";
+import { isJsonBodyTooLargeError, parseJsonBody } from "@/lib/safeJson";
 import { safeText } from "@/lib/validation";
 import { hasActiveTimeout } from "@/lib/timeout";
 import { requireAdminSession } from "@/lib/requireAdmin";
@@ -24,7 +25,15 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   if (isRateLimited(`post-bookmark:${userId}`, 50, 30_000)) {
     return NextResponse.json({ error: "ブックマークが多すぎます。少し待ってください" }, { status: 429 });
   }
-  const body = await req.json().catch(() => null);
+  // 2026-12-04 連続スイープ 1141 #20: 生 req.json() を parseJsonBody に寄せる
+  // (1MB 上限・413)。不正 JSON・空ボディは従来通り null 扱い。
+  let body: any;
+  try {
+    body = await parseJsonBody(req);
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    throw e;
+  }
   const folderRaw = typeof body?.folder === "string" ? body.folder.trim().slice(0, 30) : "";
   // 17:41 11-16 #4: フォルダ名にも制御文字チェックを通す（空なら default）。
   let folder = "default";

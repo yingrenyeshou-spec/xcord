@@ -92,14 +92,24 @@ export function readSavedAccounts(): SavedAccount[] {
   }
 }
 
-export function writeSavedAccounts(accounts: SavedAccount[]) {
-  if (typeof window === "undefined") return;
-  window.localStorage.setItem(STORAGE_KEY, JSON.stringify(accounts.slice(0, 12)));
+export function writeSavedAccounts(accounts: SavedAccount[]): boolean {
+  // 2026-11-29 連続スイープ 1541 #7: 容量超過／プライベートモードで
+  // setItem が throw しても呼び出し元を壊さないよう、成否を boolean で返す。
+  if (typeof window === "undefined") return false;
+  try {
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(accounts.slice(0, 12)));
+    return true;
+  } catch {
+    return false;
+  }
 }
 
-export function saveAccount(account: Omit<SavedAccount, "lastUsedAt"> & { lastUsedAt?: string }) {
+export function saveAccount(
+  account: Omit<SavedAccount, "lastUsedAt"> & { lastUsedAt?: string },
+  opts?: { updateLastUsedAt?: boolean },
+): boolean {
   const trimmedUsername = account.username.trim();
-  if (!trimmedUsername) return;
+  if (!trimmedUsername) return false;
   const existing = readSavedAccounts().find((item) => item.username === trimmedUsername);
   const nextToken = account.switchToken ?? existing?.switchToken ?? "";
   const nextAccount: SavedAccount = {
@@ -116,10 +126,17 @@ export function saveAccount(account: Omit<SavedAccount, "lastUsedAt"> & { lastUs
     switchToken: nextToken,
     switchTokenStatus:
       account.switchTokenStatus ?? existing?.switchTokenStatus ?? (nextToken ? "valid" : "missing"),
-    lastUsedAt: account.lastUsedAt || new Date().toISOString(),
+    // 2026-11-29 連続スイープ 1541 #21: updateLastUsedAt:false のときは
+    // 既存の lastUsedAt を維持する（me effect の refetch で並び順が変わらない）。
+    // 新規行のときだけ現在時刻を入れる。既定は従来どおり現在時刻で更新する。
+    lastUsedAt:
+      account.lastUsedAt ||
+      (opts?.updateLastUsedAt === false
+        ? (existing?.lastUsedAt ?? new Date().toISOString())
+        : new Date().toISOString()),
   };
   const rest = readSavedAccounts().filter((item) => item.username !== trimmedUsername);
-  writeSavedAccounts([nextAccount, ...rest]);
+  return writeSavedAccounts([nextAccount, ...rest]);
 }
 
 // 2026-11-26 日次 #16: ユーザー名変更時に旧名の保存済みアカウント行を
@@ -153,10 +170,12 @@ export function renameSavedAccount(oldUsername: string, newUsername: string): vo
 // 削除）でのみサーバー側も消える。ログアウト状態での削除や、サーバー班の
 // revoke がまだ未実装で 404 を返す場合はローカル削除のみで完了扱いにする。
 // いずれの場合もローカル削除は revoke の成否に関わらず行う。
-export async function removeSavedAccount(username: string): Promise<void> {
+export async function removeSavedAccount(username: string): Promise<boolean> {
   const trimmed = username.trim();
-  if (!trimmed) return;
-  writeSavedAccounts(readSavedAccounts().filter((item) => item.username !== trimmed));
+  if (!trimmed) return false;
+  // 2026-11-29 連続スイープ 1541 #7: ローカル書き込みの成否を返す。
+  // 呼び出し元が削除の成否（行の残留）を検出できるようにする。
+  const written = writeSavedAccounts(readSavedAccounts().filter((item) => item.username !== trimmed));
   try {
     await fetch("/api/account-switch/revoke", {
       method: "POST",
@@ -170,6 +189,7 @@ export async function removeSavedAccount(username: string): Promise<void> {
   } catch {
     // サーバー側の無効化に失敗してもローカル削除は維持する。
   }
+  return written;
 }
 
 export async function cacheCurrentSessionToken(account: { username: string; displayName?: string | null; avatarUrl?: string | null }): Promise<{ issued: boolean }> {
@@ -224,15 +244,22 @@ const ensureInFlight = new Map<string, Promise<boolean>>();
 const ensureLastAttemptAt = new Map<string, number>();
 const ENSURE_COOLDOWN_MS = 30_000;
 
-export async function ensureSwitchToken(account: { username: string; displayName?: string | null; avatarUrl?: string | null }): Promise<boolean> {
+export type EnsureSwitchTokenResult = { ok: boolean; cooldown: boolean; retryAfterMs?: number };
+
+// 2026-11-29 連続スイープ 1541 #16: クールダウン中は false だけでなく
+// cooldown と残り時間を返す。呼び出し元は「失敗」ではなく「しばらく
+// 待ってから」と表示できる。従来の ensureSwitchToken は boolean のまま残し、
+// 他の呼び出し元（SidebarNav / AccountSwitcher）の挙動は変えない。
+export async function ensureSwitchTokenDetailed(account: { username: string; displayName?: string | null; avatarUrl?: string | null }): Promise<EnsureSwitchTokenResult> {
   const username = account.username.trim();
-  if (!username || typeof window === "undefined") return false;
+  if (!username || typeof window === "undefined") return { ok: false, cooldown: false };
   const saved = readSavedAccounts().find((a) => a.username === username);
-  if (saved?.switchToken && getSwitchTokenStatus(saved) === "valid") return true;
+  if (saved?.switchToken && getSwitchTokenStatus(saved) === "valid") return { ok: true, cooldown: false };
   const inFlight = ensureInFlight.get(username);
-  if (inFlight) return inFlight;
+  if (inFlight) return { ok: await inFlight, cooldown: false };
   const last = ensureLastAttemptAt.get(username) ?? 0;
-  if (Date.now() - last < ENSURE_COOLDOWN_MS) return false;
+  const retryAfterMs = ENSURE_COOLDOWN_MS - (Date.now() - last);
+  if (retryAfterMs > 0) return { ok: false, cooldown: true, retryAfterMs };
   const p = (async () => {
     ensureLastAttemptAt.set(username, Date.now());
     try {
@@ -245,7 +272,11 @@ export async function ensureSwitchToken(account: { username: string; displayName
     }
   })();
   ensureInFlight.set(username, p);
-  return p;
+  return { ok: await p, cooldown: false };
+}
+
+export async function ensureSwitchToken(account: { username: string; displayName?: string | null; avatarUrl?: string | null }): Promise<boolean> {
+  return (await ensureSwitchTokenDetailed(account)).ok;
 }
 
 export type ActivateResult = {
@@ -276,20 +307,26 @@ export async function activateSavedAccount(username: string): Promise<ActivateRe
       const data = await res.json().catch(() => ({}));
       if (res.status === 401) {
         // 期限切れ (401) のときだけ保存トークンを破棄し、状態を expired にする。
-        saveAccount({
-          username: account.username,
-          displayName: account.displayName,
-          bio: account.bio,
-          avatarUrl: account.avatarUrl,
-          bannerUrl: account.bannerUrl,
-          xHandle: account.xHandle,
-          instagramHandle: account.instagramHandle,
-          theme: account.theme,
-          accentColor: account.accentColor,
-          uiMode: account.uiMode,
-          switchToken: "",
-          switchTokenStatus: "expired",
-        });
+        // 2026-11-29 連続スイープ 1541 #7: 破棄の書き込みが失敗しても
+        // （容量超過等）expired として返す。従来は write の throw が外側
+        // catch に拾われ kind:"failed"／「通信に失敗しました」と誤報し、
+        // 期限切れトークンの破棄が走らなかった。
+        try {
+          saveAccount({
+            username: account.username,
+            displayName: account.displayName,
+            bio: account.bio,
+            avatarUrl: account.avatarUrl,
+            bannerUrl: account.bannerUrl,
+            xHandle: account.xHandle,
+            instagramHandle: account.instagramHandle,
+            theme: account.theme,
+            accentColor: account.accentColor,
+            uiMode: account.uiMode,
+            switchToken: "",
+            switchTokenStatus: "expired",
+          });
+        } catch {}
         return { ok: false, status: 401, kind: "expired", error: data.error || "切り替えトークンの期限が切れました。パスワードを入力してください" };
       }
       if (res.status === 403) {

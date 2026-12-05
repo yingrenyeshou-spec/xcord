@@ -11,7 +11,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { forbiddenControlChars, imageUrlSchema } from "@/lib/validation";
 import { isJsonBodyTooLargeError, parseJsonBody } from "@/lib/safeJson";
-import { normalizeVisibility } from "@/lib/visibility";
+import { normalizeVisibility, isValidVisibility } from "@/lib/visibility";
 import { isRateLimited } from "@/lib/rateLimit";
 // 2026-11-23 0341 #14: 正規化は src/lib/draftSanitize.ts の共有ヘルパを使う
 // (PATCH 側と同一の検証にするため、ローカル定義を移した)。
@@ -90,6 +90,10 @@ export async function POST(req: Request) {
   const images: string[] = Array.isArray(body.images)
     ? body.images.filter((u: any) => typeof u === "string" && imageUrlSchema.safeParse(u).success).slice(0, 4)
     : [];
+  // 不正な visibility は public へ丸めず 400 にする (fail-open 防止)。
+  if (body.visibility !== undefined && !isValidVisibility(body.visibility)) {
+    return NextResponse.json({ error: "公開範囲が不正です" }, { status: 400 });
+  }
   const visibility = normalizeVisibility(body.visibility);
   const quotePostId = typeof body.quotePostId === "string" ? body.quotePostId : null;
   const quoteMode = ["normal", "image-only", "none"].includes(body.quoteMode) ? body.quoteMode : "normal";
@@ -100,7 +104,11 @@ export async function POST(req: Request) {
   // 復元時に PollComposer へそのまま渡されていた。編集中の投票
   // （空文字の選択肢を含む）は落とさず、形と大きさだけ整える。
   const pollDraft = sanitizePollDraft(body.pollDraft);
-  const isAuto = !!body.isAuto;
+  // 文字列 "false" などが !! で true にならないよう真偽値のみ受け付ける。
+  if (body.isAuto !== undefined && typeof body.isAuto !== "boolean") {
+    return NextResponse.json({ error: "isAuto は真偽値で指定してください" }, { status: 400 });
+  }
+  const isAuto = body.isAuto === true;
   // 日次 11-16 #1: 動画メタデータ (ポスター等) と画像の alt テキストも下書きに残す。
   // 復元時に動画メタ・alt が失われていた問題の対応。添付 URL のものだけに絞る。
   const attachmentMeta = Array.isArray(body.attachmentMeta)
@@ -116,7 +124,10 @@ export async function POST(req: Request) {
       : null;
   // 19:41 #4: 返信ポリシーとセンシティブ設定も下書きに残す。
   const replyPolicy = ["everyone", "following", "mentioned"].includes(body.replyPolicy) ? body.replyPolicy : "everyone";
-  const isSensitive = !!body.isSensitive;
+  if (body.isSensitive !== undefined && typeof body.isSensitive !== "boolean") {
+    return NextResponse.json({ error: "isSensitive は真偽値で指定してください" }, { status: 400 });
+  }
+  const isSensitive = body.isSensitive === true;
   // 2026-11-19 03:41 連続スイープ D4: スレッド追加分 (extras) も下書きに残す。
   const extrasDraft = sanitizeExtrasDraft(body.extrasDraft);
 

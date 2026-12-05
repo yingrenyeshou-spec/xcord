@@ -3,6 +3,8 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { DISAPPEAR_SECONDS_OPTIONS } from "@/lib/dmPrivacy";
+import { isRateLimited } from "@/lib/rateLimit";
+import { isJsonBodyTooLargeError, parseJsonBody } from "@/lib/safeJson";
 
 // GET /api/dm/[userId]/privacy — この相手との DM のプライバシー設定。
 // POST /api/dm/[userId]/privacy { disappearSeconds?, screenshotProtection? } — 変更。
@@ -31,7 +33,19 @@ export async function POST(req: Request, context: { params: Promise<{ userId: st
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   const me = session.user.id;
   if (params.userId === me) return NextResponse.json({ error: "自分自身には設定できません" }, { status: 400 });
-  const body = await req.json().catch(() => ({}));
+  // 2026-11-29 連続スイープ 2141 #19: グループプライバシー POST と同じく
+  // ユーザー単位 10回/分まで。
+  if (isRateLimited(`dm-privacy:${me}`, 10, 60_000)) {
+    return NextResponse.json({ error: "プライバシー設定の変更が多すぎます。しばらくしてからお試しください" }, { status: 429 });
+  }
+  // 2026-11-29 連続スイープ 2141 #19: 生 req.json() を parseJsonBody に寄せる (1MB 上限・413)。
+  let body: any;
+  try {
+    body = (await parseJsonBody(req)) ?? {};
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    throw e;
+  }
   const data: { disappearSeconds?: number; screenshotProtection?: boolean } = {};
   if (body.disappearSeconds !== undefined) {
     const seconds = Number(body.disappearSeconds);

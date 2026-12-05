@@ -3,14 +3,14 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { canViewPost, getCloseFriendOwnerIds, getFollowingIds, normalizeVisibility, POST_VISIBILITIES, type PostVisibility } from "@/lib/visibility";
+import { canViewPost, getCloseFriendOwnerIds, getFollowingIds, normalizeVisibility, isValidVisibility, POST_VISIBILITIES, type PostVisibility } from "@/lib/visibility";
 import { getExcludedAuthorIds } from "@/lib/postAccess";
 import { applyReactionSummaries } from "@/lib/reactionSummary";
 import { postEditSchema } from "@/lib/validation";
 import { hasActiveTimeout } from "@/lib/timeout";
 import { shapePoll } from "@/lib/pollTypes";
 import { isRateLimited } from "@/lib/rateLimit";
-import { pushPost, pushPostDeleted, pushPostUpdated, pushPostVisibilityNarrowed } from "@/lib/realtimeNotify";
+import { pushPost, pushPostCounts, pushPostDeleted, pushPostUpdated, pushPostToUsers, pushPostVisibilityNarrowed } from "@/lib/realtimeNotify";
 import { requireAdminSession } from "@/lib/requireAdmin";
 import { extractMentions } from "@/lib/mentions";
 import { runChatCommand } from "@/lib/chatCommands";
@@ -448,6 +448,37 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   if (!parsed.success) return NextResponse.json({ error: "入力内容が不正です" }, { status: 400 });
   const body = parsed.data;
 
+  // 2026-11-29 連続スイープ1941 #18: 楽観的ロック。クライアントが
+  // expectedEditedAt (編集開始時に API から受け取った editedAt をそのまま)
+  // を送った場合だけ、現在の editedAt と比較し、不一致なら 409 を返す。
+  // 送られなかった場合 (null・未指定・空文字も含む) は従来通り上書きする
+  // (既存クライアントを壊さない)。editedAt は初回編集まで null のため、
+  // 現在値が null の場合は競合し得ない (editedAt は null に戻らない) として通す。
+  // 不正な日付文字列は 400 にする。409 には現在の editedAt も返す
+  // (currentEditedAt。クライアントは再読込に使える)。
+  // 注意: postEditSchema は expectedEditedAt を知らない (zod が落とす) ため、
+  // rawBody から直接読む。validation.ts は他班の所管のため触らない。
+  const expectedEditedAtRaw = (rawBody as any)?.expectedEditedAt;
+  if (expectedEditedAtRaw !== undefined && expectedEditedAtRaw !== null && expectedEditedAtRaw !== "") {
+    const expectedMs = Date.parse(String(expectedEditedAtRaw));
+    if (Number.isNaN(expectedMs)) {
+      return NextResponse.json({ error: "expectedEditedAt が不正です" }, { status: 400 });
+    }
+    if (post.editedAt) {
+      const currentMs = new Date(post.editedAt).getTime();
+      if (currentMs !== expectedMs) {
+        return NextResponse.json(
+          {
+            error: "他の場所で編集されました。最新の内容を確認してから再度編集してください",
+            code: "EDIT_CONFLICT",
+            currentEditedAt: new Date(post.editedAt).toISOString(),
+          },
+          { status: 409 }
+        );
+      }
+    }
+  }
+
   // 2026-11-23 0341 #18: 編集経路でもチャットコマンドを展開する
   // (作成経路では展開されるのに編集では生テキストのままだった)。
   // 展開後の 500 字チェックも行う (postEditSchema は展開前の文字数しか見ない)。
@@ -457,6 +488,10 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
     if (content.length > 500) return NextResponse.json({ error: "本文は500字までです" }, { status: 400 });
   }
   const images = body.images !== undefined ? body.images : post.images;
+  // 不正な visibility は public へ丸めず 400 にする (fail-open 防止)。
+  if (body.visibility !== undefined && !isValidVisibility(body.visibility)) {
+    return NextResponse.json({ error: "公開範囲が不正です" }, { status: 400 });
+  }
   let visibility: PostVisibility = body.visibility !== undefined ? normalizeVisibility(body.visibility) : normalizeVisibility(post.visibility);
   // 2026-11-20 19:41 #1: 返信の公開範囲は親投稿以下にクランプする
   // (作成時 src/app/api/posts/route.ts:1164-1170 と同じ比較)。
@@ -595,11 +630,39 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   // 公開→限定: 他人の一覧に残った公開版を外す (削除相当のイベント)。
   // 限定→公開: 新規投稿として配信する (持っていない人の一覧にピルで出す)
   //   + 既に持っている人向けに更新も送る (一覧の内容を最新化する)。
-  if (post.visibility === "public" && visibility !== "public") {
+  // 2026-12-04 連続スイープ 1141 #6: 公開範囲の順序は POST_VISIBILITIES
+  // (public > followers > close > self)。狭める方向では常に
+  // pushPostVisibilityNarrowed を送り (従来は public→非公開だけ)、
+  // 広げる方向では新たに見られるようになった層へ個別配信する
+  // (従来は非公開→public だけ)。受信側は narrowed を受けて scope=ids で
+  // 再取得し、まだ見られる行は残すため、close→followers のような
+  // 一部が狭まる広げ方でも narrowed を併せて送ってよい。
+  const oldRank = POST_VISIBILITIES.indexOf(post.visibility as PostVisibility);
+  const newRank = POST_VISIBILITIES.indexOf(visibility);
+  if (newRank > oldRank) {
     await pushPostVisibilityNarrowed(params.id, session.user.id, visibility);
-  } else if (post.visibility !== "public" && visibility === "public") {
-    pushPost(responsePost);
-    await pushPostUpdated(responsePost);
+  } else if (newRank < oldRank) {
+    if (visibility === "public") {
+      pushPost(responsePost);
+      await pushPostUpdated(responsePost);
+    } else {
+      // 返信の広げはホーム配信の対象外 (作成時と同じく送らない) が、
+      // narrowed は送る (詳細ページも購読しており、見られなくなった人の行を外すため)。
+      await pushPostVisibilityNarrowed(params.id, session.user.id, visibility);
+      if (!responsePost.parentId) {
+        if (visibility === "followers") {
+          const targets = await prisma.follow
+            .findMany({ where: { followingId: session.user.id }, select: { followerId: true } })
+            .catch(() => [] as { followerId: string }[]);
+          await pushPostToUsers(responsePost, targets.map((t) => t.followerId));
+        } else if (visibility === "close") {
+          const targets = await prisma.closeFriend
+            .findMany({ where: { ownerId: session.user.id }, select: { targetId: true } })
+            .catch(() => [] as { targetId: string }[]);
+          await pushPostToUsers(responsePost, targets.map((t) => t.targetId));
+        }
+      }
+    }
   } else {
     await pushPostUpdated(responsePost);
   }
@@ -646,5 +709,55 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
   }
   // 19:41 #1: 削除を他のユーザーのタイムラインへ即時反映する。
   await pushPostDeleted(params.id);
+  // 2026-11-29 連続スイープ1941 #5: 削除した投稿が返信・引用なら、親／引用先へ
+  // 最新の件数を配信する (repost/route.ts:65 と同じ pushPostCounts パターン)。
+  // post.count は Prisma 拡張が deletedAt:null を足すため、削除した分だけ減る
+  // (作成時の posts/route.ts:2080-2092 と同じ数え方)。
+  // 引用件数は PostCard の post:counts 購読 (setQuoteCount) が拾う。
+  // 返信件数は PostCard が post._count.replies を prop から直接描くため
+  // post:counts では届かず、親投稿を post:updated としても送り、ホームの
+  // onUpdated のマージで _count.replies を更新する (詳細ページも onUpdated で
+  // mutate する)。_count 自体はソフト削除済みも数えるため、返信数・引用数は
+  // post.count で数え直して上書きする。pushPostUpdated は公開トップレベル投稿
+  // だけ配信するため、限定・ネストした親の返信件数はこの経路では届かず、
+  // 次回取得で直る。配信の失敗は削除自体を失敗させない (try/catch)。
+  if (post.parentId || post.quotePostId) {
+    try {
+      const countTargets = [...new Set([post.parentId, post.quotePostId].filter((v): v is string => !!v))];
+      const countsById = new Map<string, { likes: number; reposts: number; quotes: number }>();
+      for (const targetId of countTargets) {
+        const [likes, reposts, quotes] = await Promise.all([
+          prisma.postReaction.count({ where: { postId: targetId, emoji: "❤️" } }),
+          prisma.repost.count({ where: { postId: targetId } }),
+          prisma.post.count({ where: { quotePostId: targetId } }),
+        ]);
+        countsById.set(targetId, { likes, reposts, quotes });
+        pushPostCounts(targetId, likes, reposts, quotes);
+      }
+      if (post.parentId) {
+        const liveReplies = await prisma.post.count({ where: { parentId: post.parentId } });
+        const parentRow = await prisma.post.findUnique({
+          where: { id: post.parentId },
+          include: {
+            author: { select: authorSelect },
+            _count: { select: { reposts: true, replies: true, quotedBy: true } },
+          },
+        });
+        if (parentRow) {
+          const parentCounts = countsById.get(post.parentId);
+          await pushPostUpdated({
+            ...parentRow,
+            _count: {
+              ...parentRow._count,
+              replies: liveReplies,
+              quotedBy: parentCounts ? parentCounts.quotes : parentRow._count.quotedBy,
+            },
+          });
+        }
+      }
+    } catch (err) {
+      console.error("[post.delete parent counts] failed", err);
+    }
+  }
   return NextResponse.json({ ok: true, trashed: true });
 }

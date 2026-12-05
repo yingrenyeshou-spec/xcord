@@ -108,7 +108,7 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     data: {
       serverId: params.id, name, color, secondaryColor, gradientEnabled, icon, permissions, position,
       hoist: body.hoist === true,
-      mentionable: body.mentionable !== false,
+      mentionable: body.mentionable === true,
     },
   });
   pushServerEvent(params.id, "server:role-update", { action: "created", role });

@@ -4,7 +4,7 @@ import { getSocket, reconnectSocket } from "@/lib/socket";
 import { refreshUnreadSoon } from "@/lib/unreadSync";
 import { pushBanner, BANNER_EVENTS } from "@/lib/bannerBus";
 import { closeOsNotification, showOsNotification } from "@/lib/osNotify";
-import { setDnd } from "@/lib/dndState";
+import { setDnd, PRESENCE_STATUS_STORAGE_KEY } from "@/lib/dndState";
 import { playUiSound } from "@/lib/uiSounds";
 import { isFighterScreenActive } from "@/lib/fighterNet";
 
@@ -140,6 +140,22 @@ export default function RealtimeConnector({
       markActivity();
     };
     const onStorageActivity = (e: StorageEvent) => {
+      // 2026-11-29 連続スイープ 1541 #40: 別タブで在席ステータスが変わった
+      // (VoiceUserPanel.applyStatus が localStorage に書く。storage イベントは
+      // 書いたタブ以外にだけ届くため、ここは他タブ専用)。同一タブの
+      // presence:status-changed と同じく手動変更として扱い、自動 idle の
+      // 印も消す。サーバーへの再送はしない (書いたタブが PATCH＋
+      // presence:set-status 済みのため)。
+      if (e.key === PRESENCE_STATUS_STORAGE_KEY) {
+        const status = e.newValue || "";
+        if (status === "online" || status === "idle" || status === "dnd") {
+          currentStatus = status;
+          manualStatus = status;
+          autoIdle = false;
+          setDnd(status === "dnd");
+        }
+        return;
+      }
       if (e.key !== LAST_ACTIVITY_KEY) return;
       const v = Number(e.newValue || "0");
       if (Number.isFinite(v) && v > lastActivityAt) lastActivityAt = v;

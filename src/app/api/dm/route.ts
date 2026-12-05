@@ -29,7 +29,7 @@ export async function GET() {
   // 会話相手を groupBy で列挙し、相手ごとに最新 1 件だけを取る（履歴の件数に比例しない）。
   // 未読件数も groupBy 集計で取る。レスポンスの形は従来通り
   // [{ partner, lastMessage, unreadCount, isPinned }]。
-  const [sentPartners, receivedPartners, unreadGroups, callFrom, callTo, me, mutedSettings, blocks] = await Promise.all([
+  const [sentPartners, receivedPartners, unreadGroups, callFrom, callTo, me, mutedSettings, mutes, blocks] = await Promise.all([
     prisma.directMessage.groupBy({
       by: ["receiverId"],
       where: { senderId: uid },
@@ -60,6 +60,9 @@ export async function GET() {
     }),
     prisma.user.findUnique({ where: { id: uid }, select: { pinnedDmIds: true } }),
     prisma.dMNotifySetting.findMany({ where: { userId: uid, level: "none" }, select: { partnerId: true } }),
+    // 2026-11-29 連続スイープ 1541 #37: 自分がミュートした相手の未読・
+    // 不在着信も集計から除外する (下の mutedPartnerIds へ統合)。
+    prisma.mute.findMany({ where: { muterId: uid }, select: { mutedId: true } }),
     // 2026-11-22 1341 #7: 通話ログループでもブロック相手を除外するための一覧。
     prisma.block.findMany({
       where: { OR: [{ blockerId: uid }, { blockedId: uid }] },
@@ -98,7 +101,9 @@ export async function GET() {
     : [];
   const pinnedDmIds = me?.pinnedDmIds || [];
   // 通知を切った相手の未読は 0 として返す（バッジ・太字表示を出さない）。
+  // 2026-11-29 連続スイープ 1541 #37: ミュートした相手も同じ扱いにする。
   const mutedPartnerIds = new Set(mutedSettings.map((r: any) => r.partnerId));
+  for (const m of (mutes as any[])) mutedPartnerIds.add(m.mutedId);
   // ブロック関係にある相手の ID 一覧（どちら向きでも相手側の ID を取る）。
   const blockedPartnerIds = new Set(blocks.map((b: any) => (b.blockerId === uid ? b.blockedId : b.blockerId)));
   const unreadByPartner = new Map(unreadGroups.map((g) => [g.senderId, g._count._all]));
@@ -106,6 +111,9 @@ export async function GET() {
   // (通話ループと同じ blockedPartnerIds 除外。未読集計クエリは blocks と
   // 同じ Promise.all で走るため、ここで map から除く)。
   for (const blockedId of blockedPartnerIds) unreadByPartner.delete(blockedId);
+  // 2026-11-29 連続スイープ 1541 #37: ミュートした相手の未読も同じく
+  // 集計から除く (最終段の mutedPartnerIds による 0 化と二重の安全策)。
+  for (const mutedId of mutedPartnerIds) unreadByPartner.delete(mutedId);
 
   const partnerIds = Array.from(
     new Set([...sentPartners.map((g) => g.receiverId), ...receivedPartners.map((g) => g.senderId)])
@@ -174,6 +182,9 @@ export async function GET() {
   const missedByPartner = new Map(missedUnseen.map((g) => [g.fromId, g._count._all]));
   // 2026-11-27 1341 #3 (Team A): ブロックした相手の不在着信も未読に加算しない。
   for (const blockedId of blockedPartnerIds) missedByPartner.delete(blockedId);
+  // 2026-11-29 連続スイープ 1541 #37: ミュートした相手の不在着信も
+  // 未読に加算しない (最終段の mutedPartnerIds による 0 化と二重の安全策)。
+  for (const mutedId of mutedPartnerIds) missedByPartner.delete(mutedId);
 
   const map = new Map<string, any>();
   for (const m of latestMessages) {

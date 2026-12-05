@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { isJsonBodyTooLargeError, parseJsonBody } from "@/lib/safeJson";
 
 const VALID_LEVELS = new Set(["all", "mentions", "none"]);
 
@@ -25,7 +26,14 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
 
-  const body = await req.json().catch(() => ({}));
+  // 2026-11-29 連続スイープ 2141 #10: 生 req.json() を parseJsonBody に寄せる (1MB 上限・413)。
+  let body: any;
+  try {
+    body = (await parseJsonBody(req)) ?? {};
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    throw e;
+  }
   const level = typeof body.level === "string" ? body.level : "";
   if (!VALID_LEVELS.has(level)) {
     return NextResponse.json({ error: "levelは all / mentions / none のいずれかである必要があります" }, { status: 400 });

@@ -34,7 +34,7 @@ function formatDuration(sec: number) {
 
 // 1:1 通話モーダル。通話時間の表示 / 切断時の DB ログ保存 / 「不在着信」「何分電話したか」の記録を行う
 export default function CallModal({ callId, myUserId, partnerName, video, onEnd, autoStart, partnerUserId, isCaller, floating }: CallModalProps) {
-  const { localStream, remotePeers, connected, videoEnabled, audioEnabled, screenSharing, localScreenStream, remoteScreenSharing, remoteVideoEnabled, startCall, endCall, toggleVideo, toggleAudio, toggleScreenShare } = useWebRTCCall();
+  const { localStream, remotePeers, connected, videoEnabled, audioEnabled, screenSharing, localScreenStream, remoteScreenSharing, remoteVideoEnabled, remoteAudioEnabled, startCall, endCall, toggleVideo, toggleAudio, toggleScreenShare } = useWebRTCCall();
   // 2026-11-24 0541 #13: 相手映像の表示条件。ストリームの有無だけでは
   // 足りない（音声のみ通話では映像トラックが無く、カメラOFFではトラックが
   // muted、画面共有終了では ended になる。いずれも黒画面・最終フレームに
@@ -412,6 +412,12 @@ export default function CallModal({ callId, myUserId, partnerName, video, onEnd,
             {!screenSharing && remoteScreenSharing && showRemoteVideo && (
               <div className="absolute top-2 left-2 z-10 bg-black/50 backdrop-blur px-2 py-0.5 rounded-full text-white text-[11px] flex items-center gap-1"><ScreenShare size={11} /> 相手が画面を共有中</div>
             )}
+            {/* 2026-11-29 2141 #16: 相手のミュート表示。call:audio で受信した
+                remoteAudioEnabled が false のときにマイクオフアイコンを出す。
+                自分の画面共有中はメインが自分の画面のため出さない。 */}
+            {!remoteAudioEnabled && !screenSharing && (
+              <div className="absolute top-2 right-2 z-10 bg-black/50 backdrop-blur px-2 py-0.5 rounded-full text-white text-[11px] flex items-center gap-1" title="相手はミュート中です"><MicOff size={11} /> ミュート中</div>
+            )}
             {videoEnabled && localStream && (
               <video ref={localVideoRef} autoPlay playsInline muted
                 className="absolute bottom-2 right-2 w-20 h-14 rounded-lg object-cover border-2 border-white/20" />
@@ -460,6 +466,12 @@ export default function CallModal({ callId, myUserId, partnerName, video, onEnd,
         {!screenSharing && remoteScreenSharing && showRemoteVideo && (
           <div className="absolute top-3 left-3 z-10 bg-black/50 backdrop-blur px-2.5 py-1 rounded-full text-white text-xs flex items-center gap-2" style={{ top: connected ? 52 : 12 }}>
             <ScreenShare size={12} /> 相手が画面を共有中
+          </div>
+        )}
+        {/* 2026-11-29 2141 #16: 相手のミュート表示（floating 版と同じ条件）。 */}
+        {!remoteAudioEnabled && !screenSharing && (
+          <div className="absolute top-3 right-3 z-10 bg-black/50 backdrop-blur px-2.5 py-1 rounded-full text-white text-xs flex items-center gap-2" title="相手はミュート中です">
+            <MicOff size={12} /> ミュート中
           </div>
         )}
         {/* D5: 自分が共有中は自分の画面をメインに表示する。 */}

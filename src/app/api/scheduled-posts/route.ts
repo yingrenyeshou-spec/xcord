@@ -3,7 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
-import { normalizeVisibility, canViewPost, getCloseFriendOwnerIds, getFollowingIds } from "@/lib/visibility";
+import { normalizeVisibility, isValidVisibility, canViewPost, getCloseFriendOwnerIds, getFollowingIds } from "@/lib/visibility";
 import { attachmentMetaSchema, contentSchema, imageUrlSchema } from "@/lib/validation";
 import { hasActiveTimeout } from "@/lib/timeout";
 import { requireAdminSession } from "@/lib/requireAdmin";
@@ -91,6 +91,8 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: `予約できるのは${MAX_SCHEDULE_DAYS}日先までです` }, { status: 400 });
   }
 
+  // 2026-12-04 連続スイープ 1141 #13: ここは早期の速攻チェックにすぎない。
+  // 本当の上限判定は作成時のトランザクション内で行う (下の $transaction 参照)。
   const activeCount = await prisma.scheduledPost.count({ where: { authorId: me } });
   if (activeCount >= MAX_ACTIVE) return NextResponse.json({ error: `予約投稿は${MAX_ACTIVE}件までです` }, { status: 400 });
 
@@ -101,6 +103,11 @@ export async function POST(req: Request) {
   const attachmentMeta = parsedAttachmentMeta.success && parsedAttachmentMeta.data
     ? parsedAttachmentMeta.data.filter((m: any) => images.includes(m.url))
     : null;
+  // 不正な visibility は public へ丸めず 400 にする (fail-open 防止)。
+  // scheduled-posts/[id] の編集時と同じ文言。
+  if (body.visibility !== undefined && !isValidVisibility(body.visibility)) {
+    return NextResponse.json({ error: "公開範囲が不正です" }, { status: 400 });
+  }
   const visibility = normalizeVisibility(body.visibility);
   const replyPolicy = ["everyone", "following", "mentioned"].includes(body.replyPolicy) ? body.replyPolicy : "everyone";
   // 2026-11-19 03:41 連続スイープ D1: 引用・センシティブ指定も予約に含める。
@@ -151,8 +158,31 @@ export async function POST(req: Request) {
   }
   const isSensitive = !!body.isSensitive;
 
-  const created = await prisma.scheduledPost.create({
-    data: { authorId: me, content, images, attachmentMeta, visibility, replyPolicy, quotePostId, quoteMode, isSensitive, scheduledAt },
-  });
+  // 2026-12-04 連続スイープ 1141 #13: 上限チェックを count + create と同じ
+  // トランザクション内で行う (check-then-create の競合で 101 件以上になるのを防ぐ)。
+  // Read Committed では並行トランザクションが両方 99 件を見て素通りしうるため
+  // Serializable 分離レベルで実行し、直列化失敗 (P2034) は再試行する。
+  // 3 回とも直列化失敗したら 409 (ピン留めの CAS と同じ文言)。
+  let created: Awaited<ReturnType<typeof prisma.scheduledPost.create>> | null = null;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      created = await prisma.$transaction(
+        async (tx) => {
+          const countInTx = await tx.scheduledPost.count({ where: { authorId: me } });
+          if (countInTx >= MAX_ACTIVE) return null;
+          return tx.scheduledPost.create({
+            data: { authorId: me, content, images, attachmentMeta, visibility, replyPolicy, quotePostId, quoteMode, isSensitive, scheduledAt },
+          });
+        },
+        { isolationLevel: "Serializable" }
+      );
+      break;
+    } catch (e: any) {
+      if (e?.code === "P2034" && attempt < 2) continue;
+      if (e?.code === "P2034") return NextResponse.json({ error: "混雑しています。もう一度お試しください" }, { status: 409 });
+      throw e;
+    }
+  }
+  if (!created) return NextResponse.json({ error: `予約投稿は${MAX_ACTIVE}件までです` }, { status: 400 });
   return NextResponse.json({ ok: true, post: created });
 }

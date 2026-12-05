@@ -184,6 +184,20 @@ const MentionInput = forwardRef<MentionInputHandle, MentionInputProps>(function 
   const wrapperRef = useRef<HTMLDivElement>(null);
   const activeMentionRef = useRef("");
   const listboxId = useId();
+  // 2026-11-29 連続スイープ 1941 #7: maxLength はトリム後の長さで判定する
+  // (サーバーは z.string().trim().max(500))。末尾の空白・改行は長さに数え
+  // ないため、ネイティブの maxLength (生文字数で切る) は使わず、ここで
+  // 切り詰める。超過分は末尾の非空白から削り、先頭・末尾の空白は残す。
+  const composingRef = useRef(false);
+  const clampMaxLength = (text: string): string => {
+    if (maxLength == null) return text;
+    const trimmed = text.trim();
+    if (trimmed.length <= maxLength) return text;
+    const excess = trimmed.length - maxLength;
+    const lead = text.slice(0, text.length - text.trimStart().length);
+    const trail = text.slice(text.trimEnd().length);
+    return lead + trimmed.slice(0, trimmed.length - excess) + trail;
+  };
 
   // "mention" = @ユーザー検索, "emoji" = :カスタム絵文字, "command" = /ショートカットコマンド, "channel" = #チャンネル
   const [mode, setMode] = useState<"mention" | "emoji" | "command" | "channel" | null>(null);
@@ -269,8 +283,18 @@ const MentionInput = forwardRef<MentionInputHandle, MentionInputProps>(function 
 
   const handleChange = (event: React.ChangeEvent<HTMLTextAreaElement | HTMLInputElement>) => {
     const text = event.target.value;
-    onChange(text);
-    updateSuggestions(text, event.target.selectionStart ?? text.length);
+    // IME変換中は中間値をそのまま通す (変換中に弾くと IME が壊れるため)。
+    // 確定時に handleCompositionEnd で切り詰める。
+    const next = composingRef.current ? text : clampMaxLength(text);
+    onChange(next);
+    updateSuggestions(next, Math.min(event.target.selectionStart ?? next.length, next.length));
+  };
+
+  const handleCompositionEnd = (event: React.CompositionEvent<HTMLTextAreaElement | HTMLInputElement>) => {
+    composingRef.current = false;
+    const text = event.currentTarget.value;
+    const next = clampMaxLength(text);
+    if (next !== text) onChange(next);
   };
 
   const handleCursorChange = (event: React.SyntheticEvent<HTMLTextAreaElement | HTMLInputElement>) => {
@@ -533,6 +557,12 @@ const MentionInput = forwardRef<MentionInputHandle, MentionInputProps>(function 
     [specialResults, results, serverMembers, localMemberResults]
   );
 
+  // 2026-12-04 11:41 #1: serverMembers があるとき fetch 効果は results を
+  // 常に空にするため、描画もローカル候補を使う。mergedMentions と同じ順序・
+  // 件数なので、ハイライト index (mentionUserOffset 基準) やキーボード移動・
+  // aria-activedescendant と一致する。
+  const displayedUserResults = serverMembers ? localMemberResults : results;
+
   const mentionOpen = mode === "mention" && query !== null && (loading || mergedMentions.length > 0 || roleResults.length > 0);
   const emojiOpen = mode === "emoji" && query !== null && (unicodeEmojiResults.length > 0 || emojiResults.length > 0);
   const channelOpen = mode === "channel" && query !== null && channelResults.length > 0;
@@ -645,10 +675,15 @@ const MentionInput = forwardRef<MentionInputHandle, MentionInputProps>(function 
   const sharedProps = {
     value,
     placeholder,
-    maxLength,
+    // 2026-11-29 連続スイープ 1941 #7: ネイティブの maxLength は生文字数で
+    // 切るため使わない (トリム後長さの判定は handleChange で行う)。
     autoFocus,
     className: className || "input",
     onChange: handleChange,
+    onCompositionStart: () => {
+      composingRef.current = true;
+    },
+    onCompositionEnd: handleCompositionEnd,
     onClick: handleCursorChange,
     onKeyUp: handleCursorChange,
     onKeyDown: handleKeyDown,
@@ -727,10 +762,10 @@ const MentionInput = forwardRef<MentionInputHandle, MentionInputProps>(function 
               </div>
             </button>
           ))}
-          {loading && results.length === 0 && specialResults.length === 0 && (
+          {loading && displayedUserResults.length === 0 && specialResults.length === 0 && (
             <div className="suggest-row text-xs text-muted">検索中...</div>
           )}
-          {results.map((user, offset) => {
+          {displayedUserResults.map((user, offset) => {
             const index = mentionUserOffset + offset;
             return (
               <button

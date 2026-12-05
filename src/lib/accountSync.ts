@@ -160,6 +160,10 @@ function putProgressNow(gameKey: string, data: unknown): void {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ data }),
+    // beforeunload 中に開始してもページ破棄時に中断されないようにする
+    // (超越直後にタブを閉じると tier がサーバーへ届かなかった穴Aの根本対応)。
+    // keepalive は 64KB 制限があるが、ゲームの進捗は数KBのため問題ない。
+    keepalive: true,
   }).catch(() => {
     // PUT 失敗時はキャッシュに残っているので次回 load で復旧できる。無言でよい。
   });

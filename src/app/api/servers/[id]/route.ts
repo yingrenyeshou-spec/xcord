@@ -130,7 +130,10 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   if (!body) return NextResponse.json({ error: "リクエストの形式が不正です" }, { status: 400 });
   const data: any = {};
   if (typeof body.isPublic === "boolean") data.isPublic = body.isPublic;
-  if (typeof body.verificationLevel === "string" && ["none", "low", "medium", "high", "very_high"].includes(body.verificationLevel)) {
+  if (typeof body.verificationLevel === "string") {
+    if (!["none", "low", "medium", "high", "very_high"].includes(body.verificationLevel)) {
+      return NextResponse.json({ error: "認証レベルが不正です" }, { status: 400 });
+    }
     data.verificationLevel = body.verificationLevel;
   }
   if (Array.isArray(body.blockedWords)) {
@@ -198,7 +201,10 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   // AIチャンネル設定
   if (typeof body.aiEnabled === "boolean") data.aiEnabled = body.aiEnabled;
   if (typeof body.aiAutoReplyAll === "boolean") data.aiAutoReplyAll = body.aiAutoReplyAll;
-  if (typeof body.aiProvider === "string" && ["openrouter", "gemini", "groq"].includes(body.aiProvider)) {
+  if (typeof body.aiProvider === "string") {
+    if (!["openrouter", "gemini", "groq"].includes(body.aiProvider)) {
+      return NextResponse.json({ error: "AIプロバイダーが不正です" }, { status: 400 });
+    }
     data.aiProvider = body.aiProvider;
   }
   if (typeof body.aiChannelId === "string" || body.aiChannelId === null) {

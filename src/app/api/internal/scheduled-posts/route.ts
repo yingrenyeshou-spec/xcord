@@ -102,7 +102,20 @@ export async function POST(req: Request) {
             where: { id: publishQuotePostId },
             include: { author: { select: { id: true, isPrivate: true } } },
           });
-          if (!quoted) {
+          // 2026-11-29 連続スイープ1941 #3: ソフト削除された引用元は
+          // findUnique(include) では deletedAt が返らず素通りしていたため、
+          // ここで確認する。削除されていたら引用なしで公開する
+          // (コメントの「削除されていたら引用なしで公開する」の意図通り)。
+          const quotedDeleted = quoted
+            ? await prisma.post.findFirst({
+                where: { id: publishQuotePostId, deletedAt: { not: null } },
+                select: { id: true },
+              })
+            : null;
+          if (!quoted || quotedDeleted) {
+            if (quotedDeleted) {
+              logger.warn("scheduled-post publish: quote source deleted", { scheduledPostId: sp.id, quotePostId: publishQuotePostId });
+            }
             publishQuotePostId = null;
           } else {
             // 2026-11-20 03:41 #10: 公開時も通常投稿 (posts/route.ts:1107-1131)
@@ -330,13 +343,25 @@ export async function POST(req: Request) {
           // `user:<id>` ルームへ pushPostToUsers でライブ配信する。
           // 予約投稿は常にトップレベルなので parentId の判定は不要。
           // 購読者への投稿通知は通常投稿同様 public のみが対象のため、
-          // ここでは送らない (followers/self も通常投稿と同じく配信なし)。
+          // ここでは送らない。
           const targets = await prisma.closeFriend
             .findMany({ where: { ownerId: sp.authorId }, select: { targetId: true } })
             .catch(() => [] as { targetId: string }[]);
           await pushPostToUsers(
             { ...result, poll: null, reactions: [], liked: false, reposted: false, bookmarked: false },
             targets.map((t) => t.targetId)
+          );
+        } else if (sp.visibility === "followers") {
+          // 2026-12-04 連続スイープ 1141 #2: フォロワー限定の予約投稿も、
+          // 通常投稿 (posts/route.ts) と同じくフォロワーの `user:<id>`
+          // ルームへ pushPostToUsers でライブ配信する。
+          // 購読者への投稿通知は通常投稿同様 public のみが対象のため送らない。
+          const targets = await prisma.follow
+            .findMany({ where: { followingId: sp.authorId }, select: { followerId: true } })
+            .catch(() => [] as { followerId: string }[]);
+          await pushPostToUsers(
+            { ...result, poll: null, reactions: [], liked: false, reposted: false, bookmarked: false },
+            targets.map((t) => t.followerId)
           );
         }
         publishedIds.push(result.id);

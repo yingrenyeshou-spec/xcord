@@ -2,6 +2,8 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { isRateLimited } from "@/lib/rateLimit";
+import { isJsonBodyTooLargeError, parseJsonBody } from "@/lib/safeJson";
 
 // GET /api/dm/[userId]/notifications — この相手との DM の通知レベル。
 // POST /api/dm/[userId]/notifications { level: "all" | "none" } — 変更。
@@ -26,7 +28,19 @@ export async function POST(req: Request, context: { params: Promise<{ userId: st
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   const me = session.user.id;
   if (params.userId === me) return NextResponse.json({ error: "自分自身には設定できません" }, { status: 400 });
-  const body = await req.json().catch(() => ({}));
+  // 2026-11-29 連続スイープ 2141 #18: グループ通知 PATCH には制限値が無いため、
+  // 兄弟の設定系（グループプライバシー POST）と同じユーザー単位 10回/分で揃える。
+  if (isRateLimited(`dm-notifications:${me}`, 10, 60_000)) {
+    return NextResponse.json({ error: "通知設定の変更が多すぎます。しばらくしてからお試しください" }, { status: 429 });
+  }
+  // 2026-11-29 連続スイープ 2141 #18: 生 req.json() を parseJsonBody に寄せる (1MB 上限・413)。
+  let body: any;
+  try {
+    body = (await parseJsonBody(req)) ?? {};
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    throw e;
+  }
   const level = body.level;
   if (level !== "all" && level !== "none") {
     return NextResponse.json({ error: "level は all か none です" }, { status: 400 });

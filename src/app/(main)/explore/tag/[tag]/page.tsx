@@ -39,10 +39,14 @@ export default function HashtagPage() {
   const [loadingMore, setLoadingMore] = useState(false);
   const [hasMore, setHasMore] = useState(true);
   const [moreError, setMoreError] = useState(false);
+  // 2026-11-29 連続スイープ 2341 #5: 「もっと見る」の世代ガード。タグ
+  // 切替で世代を進め、飛行中の旧タグの応答は破棄する。
+  const loadMoreSeqRef = useRef(0);
   useEffect(() => {
     setExtraPosts([]);
     setHasMore(true);
     setMoreError(false);
+    loadMoreSeqRef.current++;
   }, [tag]);
   useEffect(() => {
     if (posts) setHasMore(postsHasMore);
@@ -56,10 +60,14 @@ export default function HashtagPage() {
     if (loadingMore || !hasMore) return;
     const last = allPosts[allPosts.length - 1];
     if (!last?.createdAt) return;
+    // 2026-11-29 連続スイープ 2341 #5: 世代を進め、応答時に世代が
+    // 変わっていれば旧タグへの混入として破棄する。
+    const seq = ++loadMoreSeqRef.current;
     setLoadingMore(true);
     setMoreError(false);
     try {
       const data = await fetcher(`/api/posts?scope=hashtag&tag=${encodeURIComponent(tag)}&cursor=${encodeURIComponent(last.createdAt)}&cursorId=${encodeURIComponent(last.id)}`);
+      if (seq !== loadMoreSeqRef.current) return;
       const list = Array.isArray(data) ? data : (data?.items ?? []);
       setExtraPosts((prev) => {
         const existing = new Set([...postItems, ...prev].map((p: any) => p.id));

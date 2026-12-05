@@ -3,7 +3,7 @@
 // - 未投票の場合: クリック可能な選択肢
 // - 投票済み or 締切後: 結果バー付きの表示
 // - multiSelect の場合は「投票を確定」ボタンで最終送信
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useSession } from "next-auth/react";
 import { Vote, Users } from "lucide-react";
 import { PollShape, formatPollRemaining, largestRemainderPercentages } from "@/lib/pollTypes";
@@ -13,6 +13,10 @@ export default function PollDisplay({ poll: initial, readOnly = false }: { poll:
   const [poll, setPoll] = useState<PollShape>(initial);
   const [pending, setPending] = useState<string[]>([]); // 複数選択時の一時選択
   const [busy, setBusy] = useState(false);
+  // 2026-12-04 連続スイープ 1141 #3: 一度投票したあと投票先を変更できるよう、
+  // 結果表示から投票フォームへ戻るための状態。投票済みの開いた投票だけが使う。
+  const [changingVote, setChangingVote] = useState(false);
+  const prevPollIdRef = useRef(initial.id);
   // 2026-11-23 1141 #10: 締切を過ぎても開きっぱなしの画面では投票ボタンが
   // 残り続けたため、30 秒間隔で再描画して締切を反映する。
   const [, setTick] = useState(0);
@@ -21,7 +25,20 @@ export default function PollDisplay({ poll: initial, readOnly = false }: { poll:
     return () => window.clearInterval(t);
   }, []);
 
-  useEffect(() => setPoll(initial), [initial.id, initial.closesAt, initial.totalVotes]);
+  // 2026-12-04 連続スイープ 1141 #14: 単一選択の再投票や票の移動では
+  // totalVotes が変わらないため、親の SWR 再取得で initial.myVotes /
+  // initial.options が変わっても effect が発火しなかった。依存に追加する。
+  // setPoll(initial) は poll state だけを置き換え、pending (一時選択) には
+  // 触らないため、複数選択の送信前の一時選択は消えない。
+  // changingVote は投票が切り替わったときだけ戻す (再取得で編集中に
+  // 結果表示へ戻されるのを防ぐ)。
+  useEffect(() => {
+    setPoll(initial);
+    if (prevPollIdRef.current !== initial.id) {
+      prevPollIdRef.current = initial.id;
+      setChangingVote(false);
+    }
+  }, [initial.id, initial.closesAt, initial.totalVotes, initial.myVotes, initial.options]);
 
   const closed = poll.closed || new Date(poll.closesAt).getTime() <= Date.now();
   const alreadyVoted = poll.myVotes.length > 0;
@@ -31,7 +48,9 @@ export default function PollDisplay({ poll: initial, readOnly = false }: { poll:
   const { status: sessionStatus } = useSession();
   const isGuest = sessionStatus === "unauthenticated";
   // 2026-11-23 1141 #13: 引用枠の投票は結果表示のみ (投票できない)。
-  const showResults = readOnly || closed || alreadyVoted || isGuest;
+  // 2026-12-04 連続スイープ 1141 #3: 投票済みでも changingVote の間だけ
+  // 投票フォームに戻す (サーバーは再投票対応済み)。
+  const showResults = (readOnly || closed || alreadyVoted || isGuest) && !changingVote;
 
   const total = poll.totalVotes || 0;
   // 2026-11-28 0341 #19: 各選択肢を独立に丸めると合計が 99% / 101% になるため、
@@ -68,6 +87,7 @@ export default function PollDisplay({ poll: initial, readOnly = false }: { poll:
       if (res.ok) {
         setPoll(data);
         setPending([]);
+        setChangingVote(false);
       } else {
         alert(data.error || "投票に失敗しました");
       }
@@ -152,6 +172,19 @@ export default function PollDisplay({ poll: initial, readOnly = false }: { poll:
             className="btn ml-auto py-1 px-3 text-xs"
           >
             投票を確定
+          </button>
+        )}
+        {/* 2026-12-04 連続スイープ 1141 #3: 投票済みの開いた投票だけに
+            「投票を変更」を出す。締切済み・読み取り専用・ゲストには出さない。
+            複数選択では現在の投票を pending に入れてからフォームへ戻す。 */}
+        {showResults && alreadyVoted && !closed && !readOnly && !isGuest && (
+          <button
+            type="button"
+            onClick={() => { setPending(poll.myVotes); setChangingVote(true); }}
+            disabled={busy}
+            className="btn-ghost ml-auto py-1 px-3 text-xs"
+          >
+            投票を変更
           </button>
         )}
       </div>

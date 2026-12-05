@@ -85,6 +85,12 @@ export default function DMChatPage() {
   // 自体にブロック確認が無い（daily 2026-11-25 #8 の API 角度）ため、画面側
   // で抑制する。403 以外の失敗（通信障害等）では隠さない。
   const messagesBlocked = !!messagesError || (messagesLoadError as any)?.status === 403;
+  // 2026-11-29 2141 #12 [Low] 画面側: 存在しないユーザー ID の DM は履歴 GET が
+  // 404 { error: "ユーザーが見つかりません" } を返す（D班・サーバー側）。
+  // fetcher が !ok で throw するため SWR の error になる。404 時は汎用の
+  // 「読み込みに失敗しました」＋再試行ではなく「ユーザーが見つかりません」を出し、
+  // コンポーザー・通話ボタン等を無効化する。
+  const userNotFound = (messagesLoadError as any)?.status === 404;
   const { data: conversations } = useSWR("/api/dm", fetcher);
   const { data: targetUser } = useSWR(otherId ? `/api/users/id/${otherId}` : null, fetcher);
   const { data: dmRequest, mutate: mutateDmRequest } = useSWR(otherId ? `/api/dm/${otherId}/request` : null, fetcher);
@@ -121,6 +127,13 @@ export default function DMChatPage() {
   const { data: privacy, mutate: mutatePrivacy } = useSWR(otherId ? `/api/dm/${otherId}/privacy` : null, fetcher);
   const disappearSeconds: number = privacy?.disappearSeconds ?? 0;
   const screenshotProtection: boolean = !!privacy?.screenshotProtection;
+  // 2026-11-29 2141 #5 [Med-Low]: ロード前は privacy が undefined で
+  // disappearSeconds / screenshotProtection が両方デフォルト (0 / false) に
+  // 見える。読み込み前に片方だけ変えると、もう片方がサーバー値ではなく
+  // デフォルトで POST されて上書きされる。SWR のロード完了まで設定 UI を
+  // 無効化し、savePrivacy でもガードする (サーバー側は部分更新を受け付ける
+  // ことを確認済みだが、仕様変更に依存しない方式を選ぶ)。
+  const privacyLoaded = privacy !== undefined;
   const [showPrivacyMenu, setShowPrivacyMenu] = useState(false);
   const DISAPPEAR_OPTIONS: { value: number; label: string }[] = [
     { value: 0, label: "オフ" },
@@ -132,6 +145,9 @@ export default function DMChatPage() {
   ];
   const disappearLabel = (sec: number) => DISAPPEAR_OPTIONS.find((o) => o.value === sec)?.label ?? "オフ";
   const savePrivacy = async (patch: { disappearSeconds?: number; screenshotProtection?: boolean }) => {
+    // 2026-11-29 2141 #5: ロード完了前は next がデフォルト値で組み立てられて
+    // もう片方を上書きするため、保存しない (UI 側でも無効化しているが二重の防壁)。
+    if (!privacyLoaded) return;
     const next = { disappearSeconds, screenshotProtection, ...patch };
     mutatePrivacy(next, { revalidate: false });
     // 2026-11-19 13:41 #8: 失敗時は楽観更新をサーバー値へ戻し、無言にしない
@@ -307,6 +323,13 @@ export default function DMChatPage() {
       // (:690) のクリアだけでは、添付したまま別会話へ移ると画像・ボイスが
       // 残り、誤送信できた。通話ログのページング用 state も一緒に初期化する。
       setImages([]);
+      // 2026-12-04 1341 #4: 会話切替時に GIF／通知／プライバシーメニューも
+      // 閉じる。開いたままだと切替先の画面に前の会話のメニューが残る。
+      // 録音中のボイスは VoiceMessageRecorder の resetKey={otherId} で
+      // 破棄する (録音を続けると停止時の音声が切替先の添付に入る)。
+      setShowGif(false);
+      setShowNotifMenu(false);
+      setShowPrivacyMenu(false);
       // 2026-11-27 1341 #4 (B班): 会話切替時に返信先・編集中も残さない。
       // 従来は添付だけクリアしていたため、A への返信を選んだまま B を開くと
       // 返信バナーが残り、最初の送信が他ペアの replyToId で 400 になった。
@@ -672,7 +695,10 @@ export default function DMChatPage() {
     // 2026-11-26 0541 #8: ソケット再接続時に読み込み済みの古い履歴も再検証
     // する。切断中に起きた古いメッセージの編集・削除・リアクションを拾う
     // ため。最新 50 件は SWR の 30 秒リフレッシュが拾う。
-    const onReconnect = () => { void refreshOlderMessages(); };
+    // 2026-12-04 1341 #2: 再接続時に join:dm も再送する。送らないと
+    // dm:<pair> 部屋から外れたままになり、dm:new／edited／deleted／
+    // reaction／typing 等のライブ更新が一切届かなくなる。
+    const onReconnect = () => { if (s.connected) s.emit("join:dm", { a: meId, b: otherId }); void refreshOlderMessages(); };
     s.on("connect", onReconnect);
     s.on("dm:new", onNew);
     s.on("dm:reaction", onReaction);
@@ -801,6 +827,9 @@ export default function DMChatPage() {
   }, [mutateDmRequest]);
 
   const send = async () => {
+    // 2026-11-29 2141 #12: 存在しない相手への送信はしない（コンポーザー側でも
+    // 無効化しているが二重の防壁）。
+    if (userNotFound) return;
     if (!text.trim() && images.length === 0) return;
     if (sendingRef.current) return;
     sendingRef.current = true;
@@ -1033,6 +1062,9 @@ export default function DMChatPage() {
   };
 
   const call = async (video: boolean) => {
+    // 2026-11-29 2141 #12: 存在しない相手への発信はしない（ヘッダーの通話ボタン
+    // 側でも無効化しているが二重の防壁。通話ログの「かけ直す」経路もここを通る）。
+    if (userNotFound) return;
     // 通話ボタンの連打で POST が 2 本走り DMCallLog が 2 件できないようにする
     // (送信中ガード sendingRef と同じ方式。POST 完了で解除する)。
     if (callingRef.current) return;
@@ -1058,9 +1090,17 @@ export default function DMChatPage() {
         window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: data.error || "通話を開始できませんでした", kind: "discord" } }));
         return;
       }
+      // 2026-11-29 2141 #13 [Low]: 既存の ringing ログを再利用した場合
+      // (data.alreadyRinging)、サーバーはそのログの video を返す
+      // (call/route.ts が { ok, video: existingRinging.video,
+      // callId, alreadyRinging: true } を返すことを確認済み)。
+      // 従来は自分のボタンの video をそのまま startOutgoingCall に渡し、
+      // ログ (音声) と実際の通話 (ビデオ) が食い違っていた。
+      // 既存ログ再利用時はログの種別を優先し、新規作成時のみボタンの種別を使う。
+      const effectiveVideo = data.alreadyRinging ? !!data.video : video;
       // data.callId は API 側で生成された DMCallLog の id。ここで生成済みなので
       // GlobalCallManager 側では新たに作成させず、この id をそのまま使わせる。
-      startOutgoingCall(otherId, partnerName, video, meId, meName, data.callId);
+      startOutgoingCall(otherId, partnerName, effectiveVideo, meId, meName, data.callId);
     } finally {
       callingRef.current = false;
     }
@@ -1208,7 +1248,7 @@ export default function DMChatPage() {
           <span className={`presence-dot ${otherState?.online ? otherState.status || "online" : ""}`} />
         </div>
         <div className="flex-1 min-w-0">
-          <div className="discord-chat-title">{partnerUser?.displayName || "会話"}</div>
+          <div className="discord-chat-title">{userNotFound ? "ユーザーが見つかりません" : (partnerUser?.displayName || "会話")}</div>
           <div className="discord-chat-subtitle">
             {typing ? (
               <span className="inline-flex items-center gap-1.5 accent font-medium">
@@ -1239,10 +1279,10 @@ export default function DMChatPage() {
           </div>
         )}
         <div className="flex items-center gap-1">
-          <button onClick={() => call(false)} disabled={callDisabled} className="discord-chat-header-btn disabled:opacity-40 disabled:cursor-not-allowed" title={callDisabled ? "フレンド同士のみ通話できます" : "音声通話"}><Phone size={18} /></button>
-          <button onClick={() => call(true)} disabled={callDisabled} className="discord-chat-header-btn disabled:opacity-40 disabled:cursor-not-allowed" title={callDisabled ? "フレンド同士のみ通話できます" : "ビデオ通話"}><Video size={18} /></button>
+          <button onClick={() => call(false)} disabled={callDisabled || userNotFound} className="discord-chat-header-btn disabled:opacity-40 disabled:cursor-not-allowed" title={userNotFound ? "ユーザーが見つかりません" : (callDisabled ? "フレンド同士のみ通話できます" : "音声通話")}><Phone size={18} /></button>
+          <button onClick={() => call(true)} disabled={callDisabled || userNotFound} className="discord-chat-header-btn disabled:opacity-40 disabled:cursor-not-allowed" title={userNotFound ? "ユーザーが見つかりません" : (callDisabled ? "フレンド同士のみ通話できます" : "ビデオ通話")}><Video size={18} /></button>
           <div className="relative">
-            <button onClick={() => setShowNotifMenu((v) => !v)} className={`discord-chat-header-btn ${showNotifMenu ? "is-active" : ""}`} title="通知設定">
+            <button onClick={() => setShowNotifMenu((v) => !v)} disabled={userNotFound} className={`discord-chat-header-btn ${showNotifMenu ? "is-active" : ""} disabled:opacity-40 disabled:cursor-not-allowed`} title={userNotFound ? "ユーザーが見つかりません" : "通知設定"}>
               {notifyLevel === "none" ? <BellOff size={18} /> : <Bell size={18} />}
             </button>
             {showNotifMenu && (
@@ -1262,7 +1302,7 @@ export default function DMChatPage() {
             )}
           </div>
           <div className="relative">
-            <button onClick={() => setShowPrivacyMenu((v) => !v)} className={`discord-chat-header-btn ${showPrivacyMenu ? "is-active" : ""}`} title="プライバシー設定">
+            <button onClick={() => setShowPrivacyMenu((v) => !v)} disabled={!privacyLoaded || userNotFound} className={`discord-chat-header-btn ${showPrivacyMenu ? "is-active" : ""} disabled:opacity-40`} title={userNotFound ? "ユーザーが見つかりません" : (privacyLoaded ? "プライバシー設定" : "プライバシー設定を読み込み中…")}>
               <Shield size={18} />
             </button>
             {showPrivacyMenu && (
@@ -1276,8 +1316,9 @@ export default function DMChatPage() {
                       <button
                         key={opt.value}
                         type="button"
+                        disabled={!privacyLoaded}
                         onClick={() => void savePrivacy({ disappearSeconds: opt.value })}
-                        className={`px-2.5 py-1.5 rounded-full text-xs border ${disappearSeconds === opt.value ? "accent-bg text-white border-transparent" : "border-app hover:bg-tertiary"}`}
+                        className={`px-2.5 py-1.5 rounded-full text-xs border disabled:opacity-40 ${disappearSeconds === opt.value ? "accent-bg text-white border-transparent" : "border-app hover:bg-tertiary"}`}
                       >
                         {opt.label}
                       </button>
@@ -1290,8 +1331,9 @@ export default function DMChatPage() {
                       role="switch"
                       aria-checked={screenshotProtection}
                       aria-label="スクショ防止"
+                      disabled={!privacyLoaded}
                       onClick={() => void savePrivacy({ screenshotProtection: !screenshotProtection })}
-                      className={`relative w-11 h-6 rounded-full shrink-0 transition-colors ${screenshotProtection ? "accent-bg" : "bg-tertiary"}`}
+                      className={`relative w-11 h-6 rounded-full shrink-0 transition-colors disabled:opacity-40 ${screenshotProtection ? "accent-bg" : "bg-tertiary"}`}
                     >
                       <span className={`absolute top-0.5 h-5 w-5 rounded-full bg-white transition-all ${screenshotProtection ? "left-[22px]" : "left-0.5"}`} />
                     </button>
@@ -1338,8 +1380,14 @@ export default function DMChatPage() {
             messagesError とは別経路）。 */}
         {messagesLoadError && !messagesError && (
           <div className="px-4 py-6 text-center">
-            <div className="text-sm text-muted">メッセージの読み込みに失敗しました</div>
-            <button type="button" className="btn text-sm mt-3" onClick={() => mutate()}>再試行する</button>
+            {userNotFound ? (
+              <div className="text-sm text-muted">ユーザーが見つかりません</div>
+            ) : (
+              <>
+                <div className="text-sm text-muted">メッセージの読み込みに失敗しました</div>
+                <button type="button" className="btn text-sm mt-3" onClick={() => mutate()}>再試行する</button>
+              </>
+            )}
           </div>
         )}
         {!messagesError && !messagesLoadError && safeMessages.length > 0 && hasMoreHistory && (
@@ -1545,7 +1593,13 @@ export default function DMChatPage() {
       </div>
 
       <div className="chat-composer discord-chat-composer mobile-composer-shell relative" style={screenshotProtection && windowHidden ? { filter: "blur(10px)" } : undefined}>
-        {isIncomingPending ? null : (
+        {isIncomingPending ? null : userNotFound ? (
+          <div className="px-4 py-3 text-center text-sm text-muted">ユーザーが見つかりません</div>
+        ) : otherId === meId ? (
+          // 2026-12-04 1341 #5: 自分宛ての DM は送信できない (検索 API 側で
+          // 自分を除外済みだが、直 URL で開けた場合の死にコンポーザー対策)。
+          <div className="px-4 py-3 text-center text-sm text-muted">自分自身にはDMを送信できません</div>
+        ) : (
           <>
         {replyTo && (
           <div className="chat-composer-reply">
@@ -1590,7 +1644,7 @@ export default function DMChatPage() {
           <button onClick={() => setShowGif((v) => !v)} className="chat-composer-icon-btn" title="GIF" aria-label="GIF">
             <span className="text-[11px] font-extrabold leading-none">GIF</span>
           </button>
-          <VoiceMessageRecorder folder="dm" disabled={images.length >= 4} generationRef={sendGenerationRef} onRecorded={(url) => setImages((current) => [...current, url].slice(0, 4))} />
+          <VoiceMessageRecorder folder="dm" disabled={images.length >= 4} generationRef={sendGenerationRef} resetKey={otherId} onRecorded={(url) => setImages((current) => [...current, url].slice(0, 4))} />
           <button className="chat-composer-send shrink-0" onClick={send} disabled={!text.trim() && images.length === 0} aria-label="送信"><Send size={16} /></button>
         </div>
           </>

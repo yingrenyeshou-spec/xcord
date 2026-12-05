@@ -52,7 +52,7 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     reacted = false;
   } else {
     // スーパーリアクションは1日5回まで（superReaction.ts）。
-    if (isSuperEmoji(emoji) && !(await checkSuperDailyLimit(prisma.channelReaction, userId))) {
+    if (isSuperEmoji(emoji) && !(await checkSuperDailyLimit(userId))) {
       return NextResponse.json({ error: `スーパーリアクションは1日${SUPER_DAILY_LIMIT}回までです` }, { status: 429 });
     }
     try {

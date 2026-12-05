@@ -64,7 +64,13 @@ export default function ImageUploadButton({ images, setImages, max = 4, classNam
     if (deferUpload && onFilesSelected) {
       // 遅延モードでは署名を登録しない (呼び出し側がステージングを管理し、
       // ここで登録すると外した後の選び直しを誤って弾くため)。
-      onFilesSelected(picked.slice(0, Math.max(0, max - images.length)));
+      // 2026-11-29 連続スイープ 1941 #10: 残り枠を超えた分は無言で捨てず件数を知らせる。
+      const room = Math.max(0, max - images.length);
+      const dropped = Math.max(0, picked.length - room);
+      onFilesSelected(picked.slice(0, room));
+      if (dropped > 0) {
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: `画像は${max}枚までです。${dropped}件は追加しませんでした`, kind: "discord" } }));
+      }
       if (inputRef.current) inputRef.current.value = "";
       return;
     }
@@ -72,9 +78,13 @@ export default function ImageUploadButton({ images, setImages, max = 4, classNam
     setLoading(true);
     setError(null);
     try {
-      const { urls: uploaded, errors, meta, warnings, succeededFiles } = await uploadAttachments(picked, folder, max - images.length, videoLimits || {});
+      const { urls: uploaded, errors, meta, warnings, succeededFiles, dropped } = await uploadAttachments(picked, folder, max - images.length, videoLimits || {});
       if (warnings.length > 0) onVideoWarning?.(warnings[0]);
       if (meta.length > 0) onMeta?.(meta);
+      // 2026-11-29 連続スイープ 1941 #10: 上限で切り捨てた分をトーストで知らせる。
+      if (dropped > 0) {
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: `画像は${max}枚までです。${dropped}件は追加しませんでした`, kind: "discord" } }));
+      }
       if (errors.length > 0) {
         // 実際のサーバー側エラー理由(ファイル形式不一致・サイズ超過・アップロード設定不備など)を
         // そのまま表示する。以前は理由を握りつぶして汎用メッセージのみ出していた。

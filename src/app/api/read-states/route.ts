@@ -163,7 +163,13 @@ export async function POST(req: Request) {
         data: ids.map((channelId) => ({ userId: me, channelId, lastReadAt: now })),
         skipDuplicates: true,
       }));
-      ops.push(prisma.mentionReadState.updateMany({ where: { userId: me, channelId: { in: ids }, read: false }, data: { read: true } }));
+      ops.push(prisma.mentionReadState.updateMany({
+        where: { userId: me, channelId: { in: ids }, read: false },
+        // 2026-11-29 連続スイープ 1541 #38: read と一緒に count も 0 にする。
+        // 従来は read だけ立て、count が残ったまま次のメンションで increment
+        // され、既読済み分まで水増し表示された。
+        data: { read: true, count: 0 },
+      }));
       // 2026-11-28 日次 #1: サーバー全体を既読にするとき、そのサーバーの
       // チャンネル宛 mention の Notification 行も既読化する（ベル側）。
       ops.push(prisma.notification.updateMany({
@@ -217,7 +223,10 @@ export async function POST(req: Request) {
       // チャンネルを見たとき、そのチャンネル宛の自分宛メンションは既読化
       ops.push(prisma.mentionReadState.updateMany({
         where: { userId: me, channelId: body.channelId, read: false },
-        data: { read: true },
+        // 2026-11-29 連続スイープ 1541 #38: read と一緒に count も 0 にする。
+        // 従来は read だけ立て、count が残ったまま次のメンションで increment
+        // され、既読済み分まで水増し表示された。
+        data: { read: true, count: 0 },
       }));
       // サーバー既読も一緒に進める（上記で検証済みのチャンネルのサーバー）。
       const ch = readChannel;
@@ -239,7 +248,9 @@ export async function POST(req: Request) {
   if (Array.isArray(body.postIds) && body.postIds.length > 0) {
     ops.push(prisma.postReplyNotifState.updateMany({
       where: { userId: me, postId: { in: body.postIds }, read: false },
-      data: { read: true },
+      // 2026-11-29 連続スイープ 2341 N1: read と一緒に count も 0 にする
+      // （1541 #38 の MentionReadState 側と同じ形）。
+      data: { read: true, count: 0 },
     }));
   }
 

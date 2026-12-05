@@ -103,6 +103,11 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
     throw e;
   }
   if (!body) return NextResponse.json({ error: "リクエストの形式が不正です" }, { status: 400 });
+  // code が present で文字列でない場合（code: 123 など）は String() で "123" に
+  // 強制せず 400 にする。未指定・空文字は従来通り下の VANITY_CODE_RE の 400 になる。
+  if (body.code !== undefined && typeof body.code !== "string") {
+    return NextResponse.json({ error: "招待コードは文字列で指定してください" }, { status: 400 });
+  }
   const code = String(body.code || "").trim();
   if (!VANITY_CODE_RE.test(code)) {
     return NextResponse.json({ error: "招待コードは英数字とハイフンで3〜32文字にしてください" }, { status: 400 });

@@ -29,9 +29,23 @@ import PostAiTools from "./PostAiTools";
 import PostTranslation from "./PostTranslation";
 import PostEngagementDetails from "./PostEngagementDetails";
 import { normalizeHandle } from "@/lib/displayName";
+import { forbiddenControlChars } from "@/lib/validation";
 import { mentionsUser } from "@/lib/mentions";
 
 const fetcher = (u: string) => fetch(u).then((r) => r.json());
+
+// 2026-11-29 連続スイープ 1941 #2: 制御文字の特定用 (1文字単位の検査)。
+// 判定そのものはサーバーと同一の forbiddenControlChars
+// (src/lib/validation.ts) で行い、こちらは原因文字を U+XXXX で示すためだけに使う。
+const FORBIDDEN_CONTROL_CHAR_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u0080-\u009F\u202A-\u202E\u2066-\u2069]/u;
+const findForbiddenControlChar = (text: string): string | null => {
+  for (const ch of text) {
+    if (FORBIDDEN_CONTROL_CHAR_RE.test(ch)) {
+      return `U+${ch.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}`;
+    }
+  }
+  return null;
+};
 
 // 公開範囲バッジの見た目定義
 const VISIBILITY_META: Record<string, { label: string; color: string; Icon: any }> = {
@@ -173,7 +187,7 @@ export default function PostCard({
   useEffect(() => {
     setEditOverride(null); setMenuRelation(null); setSensitiveRevealed(false); setQuoteSensitiveRevealed(false);
     setEditing(false); setEditContent(""); setEditImages([]); setEditMeta([]);
-    setEditVisibility("public"); setEditReplyPolicy("everyone"); setEditIsSensitive(false); setEditError(null);
+    setEditVisibility("public"); setEditReplyPolicy("everyone"); setEditIsSensitive(false); setEditError(null); setEditConflict(false);
     setQuoteOpen(false); setQuoteText(""); setQuoteVisibility("public");
   }, [post.id]);
   // 2026-11-23 0341 #13: 自分の編集のローカル上書き (editOverride) は、
@@ -208,6 +222,8 @@ export default function PostCard({
   // (state だけだと再描画前の連打を防げない。いいねの likeBusyRef と同じ方式)。
   const editSavingRef = useRef(false);
   const [editError, setEditError] = useState<string | null>(null);
+  // 2026-11-29 連続スイープ 1941 #18: 他タブ・他端末での同時編集と競合したときに立てる。
+  const [editConflict, setEditConflict] = useState(false);
 
   const startEdit = () => {
     setEditContent(displayContent || "");
@@ -217,6 +233,7 @@ export default function PostCard({
     setEditReplyPolicy(displayReplyPolicy || "everyone");
     setEditIsSensitive(!!displayIsSensitive);
     setEditError(null);
+    setEditConflict(false);
     setEditing(true);
     setShowMoreMenu(false);
   };
@@ -239,9 +256,19 @@ export default function PostCard({
           replyPolicy: editReplyPolicy,
           isSensitive: editIsSensitive,
           attachmentMeta: editMeta.filter((m) => editImages.includes(m.url)),
+          // 2026-11-29 連続スイープ 1941 #18: 競合検出用に編集開始時点の
+          // editedAt を送る (B班が PATCH 側で不一致時に 409 を返す)。
+          expectedEditedAt: displayEditedAt ?? null,
         }),
       });
       const data = await res.json().catch(() => ({}));
+      if (res.status === 409) {
+        // 2026-11-29 連続スイープ 1941 #18: 他タブ・他端末で編集されていた。
+        // 編集中の内容は残したまま、再読み込みを促す。
+        setEditConflict(true);
+        setEditError(data.error || "他の場所で編集されました。編集中の内容をコピーしてから再読み込みしてください。");
+        return;
+      }
       if (!res.ok) {
         setEditError(data.error || "編集に失敗しました");
         return;
@@ -316,6 +343,22 @@ export default function PostCard({
           return [...prev, { emoji: "❤️", count: likes, reacted: false }];
         });
       }
+      // 2026-12-04 連続スイープ 1141 #15: スーパーいいね件数も post:counts で
+      // ライブ更新する (サーバーはリアクション変更時に superLikes を配信する)。
+      if (typeof payload.superLikes === "number") {
+        const superLikes = payload.superLikes;
+        setReactions((prev) => {
+          const idx = prev.findIndex((r) => r.emoji === "super:❤️");
+          if (idx >= 0) {
+            if (prev[idx].count === superLikes) return prev;
+            const updated = [...prev];
+            updated[idx] = { ...updated[idx], count: superLikes };
+            return updated;
+          }
+          if (superLikes <= 0) return prev;
+          return [...prev, { emoji: "super:❤️", count: superLikes, reacted: false }];
+        });
+      }
     };
     s.on("post:counts", onCounts);
     return () => {
@@ -331,9 +374,13 @@ export default function PostCard({
   const likeReaction = reactions.find((r) => r.emoji === "❤️");
   const isLiked = !!likeReaction?.reacted;
   const likeCount = likeReaction?.count || 0;
-  // スーパーいいね（`super:❤️` 行。長押しで付ける。件数には数えない）。
+  // スーパーいいね（`super:❤️` 行。長押しで付ける。いいね件数には数えない）。
+  // 2026-12-04 連続スイープ 1141 #15: 件数は reactions の集計 (count) に
+  // あるため、カードにも表示する (従来は isSuperLiked の判定にしか使わず、
+  // 件数がどこにも出なかった)。
   const superLikeReaction = reactions.find((r) => r.emoji === "super:❤️");
   const isSuperLiked = !!superLikeReaction?.reacted;
+  const superLikeCount = superLikeReaction?.count || 0;
   const postUrl = typeof window !== "undefined" ? `${window.location.origin}/post/${post.id}` : `/post/${post.id}`;
 
   const repost = async () => {
@@ -374,6 +421,21 @@ export default function PostCard({
     // 2026-11-20 19:41 #8: ref ロックで再描画前の連打も防ぐ (saveEdit と同じ方式)。
     // state だけだと連打で同一引用が2件作られる。成功・失敗いずれでも finally で解除する。
     if (quoteLoadingRef.current) return;
+    // 2026-11-29 連続スイープ 1941 #13: 引用の引用はサーバーが 400 にする
+    // (posts/route.ts:1748-1752) ため、送信側でも先に弾く
+    // (ボタン側でも無効化している。念のための二重ガード)。
+    if (post.quotePostId) {
+      alert("引用付きの投稿は引用できません");
+      return;
+    }
+    // 2026-11-29 連続スイープ 1941 #2: 送信前にサーバーと同じ正規表現
+    // (forbiddenControlChars) で制御文字を検査する。PDF 等からのペーストで
+    // 混入した不可視文字を、汎用エラーではなく原因文字付きで示す。
+    if (!forbiddenControlChars.test(quoteText)) {
+      const bad = findForbiddenControlChar(quoteText);
+      alert(`制御文字${bad ? ` (${bad})` : ""} が含まれているため投稿できません。見えない文字を削除してから再度お試しください。`);
+      return;
+    }
     if (!quoteText.trim() && !post.id) return;
     quoteLoadingRef.current = true;
     setQuoteLoading(true);
@@ -428,7 +490,9 @@ export default function PostCard({
       });
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
-        throw new Error(data.error || "いいねに失敗しました");
+        const err: any = new Error(data.error || "いいねに失敗しました");
+        err.status = res.status;
+        throw err;
       }
       playUiSound("react");
       // 通知は /api/posts/[id]/reaction 側(サーバー)で保存 + プッシュ済み
@@ -436,7 +500,11 @@ export default function PostCard({
       // 2026-11-22 日次 #9: 失敗時に無言で戻さない。
       // 2026-11-23 日次 #16: toggleSuperLike と同じくサーバーの理由を出す
       // (レート制限・タイムアウト・403 の理由が従来は固定文言で隠れていた)。
-      alert(e?.message || "いいねに失敗しました");
+      // 2026-11-29 連続スイープ 1941 #17: 投稿が削除済み (404) のときは
+      // カード自体が消えるため「投稿が見つかりません」のアラートは出さない
+      // (他タブで削除された場合などの残存レース)。表示だけ元に戻す。
+      const gone = e?.status === 404 || /見つかりません/.test(e?.message || "");
+      if (!gone) alert(e?.message || "いいねに失敗しました");
       setReactions((prev) => {
         const idx = prev.findIndex((r) => r.emoji === "❤️");
         if (idx < 0) return prev;
@@ -471,11 +539,16 @@ export default function PostCard({
       });
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
-        throw new Error(data.error || "スーパーいいねに失敗しました");
+        const err: any = new Error(data.error || "スーパーいいねに失敗しました");
+        err.status = res.status;
+        throw err;
       }
       playUiSound("react");
     } catch (e: any) {
-      alert(e?.message || "スーパーいいねに失敗しました");
+      // 2026-11-29 連続スイープ 1941 #17: toggleLike と同じく、投稿が
+      // 削除済み (404) のときはアラートを出さず表示だけ元に戻す。
+      const gone = e?.status === 404 || /見つかりません/.test(e?.message || "");
+      if (!gone) alert(e?.message || "スーパーいいねに失敗しました");
       setReactions((prev) => {
         const idx = prev.findIndex((r) => r.emoji === "super:❤️");
         if (idx < 0) return prev;
@@ -575,6 +648,16 @@ export default function PostCard({
   const del = async () => {
     // 2026-11-21: 削除はゴミ箱行き (30日以内なら設定の「ゴミ箱」から復元できる)。
     if (!confirm("この投稿をゴミ箱に移動しますか？30日以内なら復元できます。")) return;
+    // 2026-11-29 連続スイープ 1941 #17: いいね／リポスト／ブックマークの
+    // 送信中に削除すると、送信中の API が削除済みで 404 になり
+    // 「投稿が見つかりません」のアラートが出る。送信が終わるまで削除を
+    // 遅らせる (最大 5 秒。それ以上は待たずに削除する)。
+    // 2026-12-04 連続スイープ 1141 #21: 引用送信中も待つ (従来は対象外で、
+    // 送信中の引用 POST が 404/400 になり失敗アラートが残った)。
+    const deleteDeadline = Date.now() + 5000;
+    while ((likeBusyRef.current || repostBusyRef.current || bookmarkBusyRef.current || quoteLoadingRef.current) && Date.now() < deleteDeadline) {
+      await new Promise((r) => setTimeout(r, 50));
+    }
     try {
       const res = await fetch(`/api/posts/${post.id}`, { method: "DELETE" });
       if (res.ok) {
@@ -1056,6 +1139,12 @@ export default function PostCard({
                   センシティブな内容を含む
                 </label>
                 {editError && <div className="text-xs text-red-400">{editError}</div>}
+                {/* 2026-11-29 連続スイープ 1941 #18: 同時編集の競合時は再読み込みを促す。 */}
+                {editConflict && (
+                  <div>
+                    <button type="button" className="btn-ghost text-xs" onClick={() => window.location.reload()}>再読み込みする</button>
+                  </div>
+                )}
                 <div className="flex gap-2 justify-end">
                   <button className="btn-ghost" onClick={() => setEditing(false)} disabled={editSaving}>キャンセル</button>
                   <button className="btn" onClick={saveEdit} disabled={editSaving || editContent.length > 500}>{editSaving ? "保存中…" : "保存"}</button>
@@ -1103,6 +1192,13 @@ export default function PostCard({
                     <PostEngagementDetails postId={post.id} initialTab="likes" count={likeCount} className="font-bold text-primary" />
                     <span className="text-muted">件のいいね</span>
                   </span>
+                  {/* 2026-12-04 連続スイープ 1141 #15: スーパーいいね件数も出す (0 件のときは隠す)。 */}
+                  {superLikeCount > 0 && (
+                    <span className="inline-flex items-baseline gap-1">
+                      <span className="font-bold text-amber-500 tabular-nums">{formatCount(superLikeCount)}</span>
+                      <span className="text-muted">件のスーパーいいね</span>
+                    </span>
+                  )}
                   {(post.viewCount ?? 0) > 0 && (
                     <span className="inline-flex items-baseline gap-1">
                       <span className="font-bold tabular-nums">{formatCount(post.viewCount)}</span>
@@ -1133,7 +1229,9 @@ export default function PostCard({
                     <button type="button" onClick={(e) => { e.stopPropagation(); repost(); }} className="w-full text-left px-3 py-2 text-sm hover:bg-tertiary inline-flex items-center gap-2">
                       <Repeat2 size={15} /> {reposted ? "リポストを取り消す" : "リポスト"}
                     </button>
-                    <button type="button" onClick={(e) => { e.stopPropagation(); setQuoteOpen(true); setShowRepostMenu(false); }} className="w-full text-left px-3 py-2 text-sm hover:bg-tertiary inline-flex items-center gap-2">
+                    {/* 2026-11-29 連続スイープ 1941 #13: 引用付き投稿
+                        (quotePostId あり) は引用の引用になるためボタンを無効化する。 */}
+                    <button type="button" disabled={!!post.quotePostId} title={post.quotePostId ? "引用付きの投稿は引用できません" : undefined} onClick={(e) => { e.stopPropagation(); setQuoteOpen(true); setShowRepostMenu(false); }} className="w-full text-left px-3 py-2 text-sm hover:bg-tertiary inline-flex items-center gap-2 disabled:opacity-50">
                       <Quote size={15} /> 引用リポスト
                     </button>
                   </div>
@@ -1157,6 +1255,14 @@ export default function PostCard({
                 </span>
                 {size !== "large" && (<PostEngagementDetails postId={post.id} initialTab="likes" count={likeCount} />)}
               </button>
+              {/* 2026-12-04 連続スイープ 1141 #15: スーパーいいね件数をいいねボタンの
+                  横に出す (0 件のときは隠す)。 */}
+              {superLikeCount > 0 && (
+                <span className="inline-flex items-center gap-1 text-amber-500" title="スーパーいいね">
+                  <Star size={actionIconSizeSm} fill="currentColor" />
+                  <span className="text-xs tabular-nums">{formatCount(superLikeCount)}</span>
+                </span>
+              )}
               <button
                 type="button"
                 onClick={(e) => { e.stopPropagation(); toggleBookmark(); }}
@@ -1212,7 +1318,7 @@ export default function PostCard({
                 <UserBadge isPrivate={post.author.isPrivate} isVerified={post.author.isVerified} isAdmin={post.author.isAdmin} size={13} />
                 <span>@{normalizeHandle(post.author.username)}</span>
               </div>
-              <div className="mt-1 text-sm"><MentionText content={post.content} /></div>
+              <div className="mt-1 text-sm"><MentionText content={displayContent} /></div>
             </div>
             <div className="flex items-center justify-between mt-3">
               <div className="flex items-center gap-2">

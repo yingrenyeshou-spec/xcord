@@ -104,6 +104,12 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
     data.permissions = permissions;
   }
 
+  // 空データ（{} や認識されない項目だけ）では Prisma の更新が検証エラーで 500 になるため 400 にする。
+  // レート制限の前に置き、空データで制限を消費させない。
+  if (Object.keys(data).length === 0) {
+    return NextResponse.json({ error: "変更する項目がありません" }, { status: 400 });
+  }
+
   // ロール編集の連打も作成と同じくユーザー単位1分に10回まで。
   if (isRateLimited(`role:edit:${session.user.id}`, 10, 60_000)) {
     return NextResponse.json({ error: "ロールの編集回数が多すぎます。少し待ってください" }, { status: 429 });

@@ -9,6 +9,7 @@ import { canInteractWithPost } from "@/lib/postAccess";
 import { hasActiveTimeout } from "@/lib/timeout";
 import { requireAdminSession } from "@/lib/requireAdmin";
 import { isValidReactionEmoji } from "@/lib/validation";
+import { isJsonBodyTooLargeError, parseJsonBody } from "@/lib/safeJson";
 import { isSuperEmoji, checkSuperDailyLimit, SUPER_DAILY_LIMIT } from "@/lib/superReaction";
 
 // 2026-11-20 11:41 #10: いいね/リポスト件数のライブ更新。
@@ -16,13 +17,15 @@ import { isSuperEmoji, checkSuperDailyLimit, SUPER_DAILY_LIMIT } from "@/lib/sup
 // 別班がホーム／詳細ページ側で `post:counts`（{ postId, likes, reposts }）を購読する。
 
 // 件数は既存の _count と同じ数え方：いいねは ❤️ の PostReaction 行数、
-// リポストは Repost 行数。
+// リポストは Repost 行数。スーパーいいねは `super:❤️` の行数
+// (2026-12-04 連続スイープ 1141 #15: post:counts でも配信する)。
 async function getPostCounts(postId: string) {
-  const [likes, reposts] = await Promise.all([
+  const [likes, reposts, superLikes] = await Promise.all([
     prisma.postReaction.count({ where: { postId, emoji: "\u2764\ufe0f" } }),
     prisma.repost.count({ where: { postId } }),
+    prisma.postReaction.count({ where: { postId, emoji: "super:\u2764\ufe0f" } }),
   ]);
-  return { likes, reposts };
+  return { likes, reposts, superLikes };
 }
 
 
@@ -33,7 +36,15 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   if (isRateLimited(`post-reaction:${session.user.id}`, 50, 30_000)) {
     return NextResponse.json({ error: "リアクションが多すぎます。少し待ってください" }, { status: 429 });
   }
-  const body = await req.json().catch(() => ({}));
+  // 2026-12-04 連続スイープ 1141 #20: 生 req.json() を parseJsonBody に寄せる
+  // (1MB 上限・413)。不正 JSON は従来通り {} 扱い (emoji必須の 400 になる)。
+  let body: any;
+  try {
+    body = (await parseJsonBody(req)) ?? {};
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    throw e;
+  }
   const emoji = String(body.emoji || "").trim().slice(0, 16);
   if (!emoji) return NextResponse.json({ error: "emoji必須" }, { status: 400 });
   // 17:41 11-15 #3: 任意の16文字テキストはリアクションにできない。絵文字1文字か :name: 形式だけ。
@@ -83,7 +94,7 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     });
     if (!allowed) return NextResponse.json({ error: "この投稿は表示できません" }, { status: 403 });
     // スーパーリアクションは1日5回まで（superReaction.ts）。
-    if (isSuperEmoji(emoji) && !(await checkSuperDailyLimit(prisma.postReaction, userId))) {
+    if (isSuperEmoji(emoji) && !(await checkSuperDailyLimit(userId))) {
       return NextResponse.json({ error: `スーパーリアクションは1日${SUPER_DAILY_LIMIT}回までです` }, { status: 429 });
     }
     try {
@@ -132,6 +143,6 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   }
   // 2026-11-20 11:41 #10: いいね／解除の両方で最新の件数を配信する。
   const counts = await getPostCounts(postId);
-  pushPostCounts(postId, counts.likes, counts.reposts);
+  pushPostCounts(postId, counts.likes, counts.reposts, undefined, counts.superLikes);
   return NextResponse.json({ emoji, reacted, userId });
 }

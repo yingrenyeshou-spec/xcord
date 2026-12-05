@@ -23,14 +23,21 @@ export async function GET() {
 export async function POST(req: Request) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
-  if (isRateLimited(`muted-words:${session.user.id}`, 30, 60_000)) {
-    return NextResponse.json({ error: "操作が多すぎます。少し待ってください" }, { status: 429 });
-  }
+  // 2026-11-29 連続スイープ 1541 #23: 空・制御文字チェックをレート制限より先に行う。
+  // 従来は空送信でも枠を消費していた。
   const body = await req.json().catch(() => ({}));
-  const word = typeof body.word === "string" ? body.word.trim().slice(0, 100) : "";
+  // 2026-11-29 連続スイープ 2341 #33: 上限を超える入力は 400 にする。
+  // 従来は slice(0, 100) で黙って切り捨てて保存していたため、ユーザーは
+  // 全文が保存されたと思い込んでいた。
+  const rawWord = typeof body.word === "string" ? body.word.trim() : "";
+  if (rawWord.length > 100) return NextResponse.json({ error: "ミュートワードは100文字までです" }, { status: 400 });
+  const word = rawWord;
   if (!word) return NextResponse.json({ error: "単語を入力してください" }, { status: 400 });
   if (!forbiddenControlChars.test(word)) {
     return NextResponse.json({ error: "制御文字は使用できません" }, { status: 400 });
+  }
+  if (isRateLimited(`muted-words:${session.user.id}`, 30, 60_000)) {
+    return NextResponse.json({ error: "操作が多すぎます。少し待ってください" }, { status: 429 });
   }
   const existing = await prisma.mutedWord.findUnique({
     where: { userId_word: { userId: session.user.id, word } },

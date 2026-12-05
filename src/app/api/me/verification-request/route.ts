@@ -39,7 +39,11 @@ export async function POST(req: Request) {
   // レート制限より先に行う。従来は空の申請でも 400 になる前に枠を消費し、
   // 空送信 3 回で当日は正しい申請もできなくなっていた。
   const body = await req.json().catch(() => ({}));
-  const reason = String(body.reason || "").trim().slice(0, 500);
+  // 2026-11-29 連続スイープ 1541 #24: reason は文字列を要求する。従来は
+  // String() 強制で reason: 12345 が "12345"、{} が "[object Object]" として正規の申請
+  // として保存されていた。空文字・配列は従来どおり 400。
+  if (typeof body.reason !== "string") return NextResponse.json({ error: "申請理由を書いてください" }, { status: 400 });
+  const reason = body.reason.trim().slice(0, 500);
   if (!reason) return NextResponse.json({ error: "申請理由を書いてください" }, { status: 400 });
   if (!forbiddenControlChars.test(reason)) return NextResponse.json({ error: "申請理由に制御文字は使用できません" }, { status: 400 });
   // 申請は 1 日 3 回まで。

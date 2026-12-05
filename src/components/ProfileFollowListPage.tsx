@@ -39,7 +39,11 @@ export default function ProfileFollowListPage({ type }: { type: FollowListType }
     return () => clearTimeout(t);
   }, [query]);
   const qParam = debouncedQuery ? `&q=${encodeURIComponent(debouncedQuery)}` : "";
-  const { data, error, mutate } = useSWR(username ? `/api/users/${username}/follows?type=${type}${qParam}` : null, fetcher);
+  // 2026-11-29 連続スイープ 2341 #3: keepPreviousData を付け、デバウンスで
+  // SWR キーが変わっても前データを保つ。従来はキー変化のたびに data が
+  // undefined になり `if (!data) return <LoadingScreen />` でページ全体
+  // （検索 input を含む）がアンマウントされ、1文字打つたびにフォーカスが外れた。
+  const { data, error, mutate } = useSWR(username ? `/api/users/${username}/follows?type=${type}${qParam}` : null, fetcher, { keepPreviousData: true });
   // 2026-11-22 1541 #10: サーバー駆動のページング (50 件ずつ)。
   const [extraItems, setExtraItems] = useState<any[]>([]);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -138,7 +142,7 @@ export default function ProfileFollowListPage({ type }: { type: FollowListType }
           />
         ) : (
           <div className="xc-follow-list">
-            {items.map((item: any) => <FollowUserRow key={item.id} item={item} viewerId={data.viewerId || null} />)}
+            {items.map((item: any) => <FollowUserRow key={item.id} item={item} viewerId={data.viewerId || null} onMutated={() => mutate()} />)}
           </div>
         )}
         {/* 2026-11-26 日次 Team C #22: 検索中も「もっと見る」を残す。
@@ -153,9 +157,23 @@ export default function ProfileFollowListPage({ type }: { type: FollowListType }
   );
 }
 
-function FollowUserRow({ item, viewerId }: { item: any; viewerId?: string | null }) {
+function FollowUserRow({ item, viewerId, onMutated }: { item: any; viewerId?: string | null; onMutated?: () => void }) {
   const [following, setFollowing] = useState(Boolean(item.isFollowing));
+  // 2026-11-29 連続スイープ 1541 #11: 鍵アカへのフォロー申請中かどうか。
+  // 一覧 API は isFollowing しか返さないため初期値はトグル応答で知る
+  // (item.requested 等が付いていればそれを使う)。申請中は「申請中」と
+  // 表示し、タップで申請取消になることが分かるようにする。
+  const [requested, setRequested] = useState(Boolean(item.requested ?? item.isRequested ?? item.followRequested));
   const [busy, setBusy] = useState(false);
+  // 2026-11-29 連続スイープ 1541 #35: 行 state を prop 更新に同期する。
+  // 従来は useState の初期値きりで、SWR の再検証でフォロー状態が変わっても
+  // 行は古いボタンラベルを保った。
+  useEffect(() => {
+    setFollowing(Boolean(item.isFollowing));
+  }, [item.isFollowing]);
+  useEffect(() => {
+    setRequested(Boolean(item.requested ?? item.isRequested ?? item.followRequested));
+  }, [item.requested, item.isRequested, item.followRequested]);
   // サイトの工夫 2026-11-26 Team A（再開）: 一覧内のフォロー成立時だけポップさせる。
   const [followPop, setFollowPop] = useState(false);
 
@@ -165,20 +183,32 @@ function FollowUserRow({ item, viewerId }: { item: any; viewerId?: string | null
     if (!viewerId || viewerId === item.id || busy) return;
     setBusy(true);
     const previous = following;
-    setFollowing(!previous);
+    const previousRequested = requested;
+    // 申請中のタップは申請取消 (フォローにはならない) のため楽観更新しない。
+    if (previousRequested) setRequested(false);
+    else setFollowing(!previous);
     try {
       const res = await fetch(`/api/users/${encodeURIComponent(item.username)}/follow`, { method: "POST" });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || "変更できませんでした");
       setFollowing(Boolean(data.following));
+      // 2026-11-29 連続スイープ 1541 #11: 鍵アカは { following:false,
+      // requested:true } が返る。従来は requested を読まずボタンが即
+      // 「フォロー」に戻り、2回目のタップで申請が黙って取消された。
+      setRequested(Boolean(data.requested));
       if (data.following) {
         setFollowPop(true);
         window.setTimeout(() => setFollowPop(false), 400);
       }
+      // 2026-11-29 連続スイープ 1541 #12: 一覧を再取得してヘッダーの
+      // フォロワー数／フォロー中件数を更新する。従来は行のローカル state
+      // だけ更新し、件数がトグル前のままになった。
+      onMutated?.();
     } catch (e) {
       // 2026-11-23 設定班 0741 #17: 失敗時は楽観更新を戻すだけでなく、
       // 理由を alert で出す。従来は無言で元に戻るだけだった。
       setFollowing(previous);
+      setRequested(previousRequested);
       alert(e instanceof Error ? e.message : "フォローの変更に失敗しました");
     } finally {
       setBusy(false);
@@ -208,11 +238,11 @@ function FollowUserRow({ item, viewerId }: { item: any; viewerId?: string | null
           className={`xc-follow-row-action ${following ? "is-following" : ""} ${followPop ? "craft-follow-pop" : ""}`}
           style={{ minHeight: 32 }}
           disabled={busy}
-          title={following ? "フォローを外す" : "フォローする"}
-          aria-label={following ? `${item.displayName}のフォローを外す` : `${item.displayName}をフォローする`}
+          title={following ? "フォローを外す" : requested ? "申請中 (タップで申請を取り消す)" : "フォローする"}
+          aria-label={following ? `${item.displayName}のフォローを外す` : requested ? `${item.displayName}へのフォロー申請を取り消す` : `${item.displayName}をフォローする`}
         >
           {busy ? <Loader2 size={14} className="animate-spin" /> : following ? <UserCheck size={14} /> : <UserPlus size={14} />}
-          <span>{following ? "フォロー中" : "フォロー"}</span>
+          <span>{following ? "フォロー中" : requested ? "申請中 (タップで取消)" : "フォロー"}</span>
         </button>
       ) : (
         <div className="xc-follow-row-stats">

@@ -35,6 +35,16 @@ export function useWebRTCCall() {
   // 2026-11-24 0541 #13: 自分のカメラ状態の最新値（onConnect / onPeerJoined
   // のクロージャから読むため state ではなく ref で持つ）。
   const videoEnabledRef = useRef(true);
+  // 2026-11-29 2141 #3: カメラ切替の実行中ガード。連打で getUserMedia が
+  // 二重に走り映像トラックが2本になるのを防ぐ（1回目が落ち着くまで2回目を無視）。
+  const togglingVideoRef = useRef(false);
+  // 2026-11-29 2141 #16: 相手のミュート状態。相手からの call:audio で更新する。
+  // 初期値は true（未対応の古いクライアント相手はシグナルが来ないため。
+  // remoteVideoEnabled と同じ考え方）。
+  const [remoteAudioEnabled, setRemoteAudioEnabled] = useState(true);
+  // 2026-11-29 2141 #16: 自分のミュート状態の最新値（onConnect / onPeerJoined
+  // のクロージャから読むため state ではなく ref で持つ。call:video と同じ方式）。
+  const audioEnabledRef = useRef(true);
   const screenTrackRef = useRef<MediaStreamTrack | null>(null);
   // #12 (2026-11-21): 画面共有のシステム音声トラック。マイクとは別トラックで送る。
   const screenAudioTrackRef = useRef<MediaStreamTrack | null>(null);
@@ -117,6 +127,8 @@ export function useWebRTCCall() {
       // 2026-11-24 0541 #13: 相手のカメラ状態もリセットする（次の相手に
       // 前の相手の OFF が残らないように）。
       setRemoteVideoEnabled(true);
+      // 2026-11-29 2141 #16: 相手のミュート状態も初期値に戻す。
+      setRemoteAudioEnabled(true);
     }
   }, []);
   // startCall で登録した call:* リスナーの解除関数。外さないと通話を繰り返す
@@ -159,6 +171,9 @@ export function useWebRTCCall() {
     setRemoteScreenSharing(false);
     // 2026-11-24 0541 #13: 相手のカメラ状態も初期値に戻す。
     setRemoteVideoEnabled(true);
+    // 2026-11-29 2141 #16: 相手のミュート状態も初期値に戻す。
+    setRemoteAudioEnabled(true);
+    audioEnabledRef.current = true;
     videoEnabledRef.current = true;
   }, [stopGameShareWatch]);
 
@@ -329,7 +344,23 @@ export function useWebRTCCall() {
     const callGen = ++callGenRef.current;
     callIdRef.current = callId;
     myUserIdRef.current = myUserId;
-    const stream = await navigator.mediaDevices.getUserMedia({ video, audio: true });
+    // 2026-12-04 1341 #11: カメラ付きの取得に失敗したら音声のみで1回だけ
+    // 取り直す。カメラ拒否・他アプリ使用中だけで音声通話まで潰さない。
+    // video=false での失敗はそのまま throw する (従来どおり)。
+    let stream: MediaStream;
+    let actualVideo = video;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ video, audio: true });
+    } catch (e) {
+      if (!video) throw e;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ video: false, audio: true });
+      } catch {
+        throw e;
+      }
+      actualVideo = false;
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "カメラが使えないため、音声のみで通話を開始します", kind: "discord" } }));
+    }
     // 2026-11-22 1341 #2: 待機中に切られていたら、取得したストリームを即止めて
     // call:join を送らない。止めないと許可後に参加が完了しマイクが生きたまま残る。
     if (callGen !== callGenRef.current) {
@@ -338,15 +369,20 @@ export function useWebRTCCall() {
     }
     localStreamRef.current = stream;
     setLocalStream(stream);
-    setVideoEnabled(video);
-    videoEnabledRef.current = video;
+    setVideoEnabled(actualVideo);
+    videoEnabledRef.current = actualVideo;
+    // 2026-11-29 2141 #16: 通話開始時のマイクは ON（getUserMedia audio:true）。
+    audioEnabledRef.current = true;
 
     const s = getSocket();
     s.emit("call:join", { callId, userId: myUserId });
     // 2026-11-24 0541 #13: 自分のカメラ状態を相手へ明示する（音声のみ開始の
     // video=false も送る。送らないと相手は接続直後に黒い画面になる）。
     // call:screen-share と同じ方式（サーバーが通話部屋の在籍者へだけ中継）。
-    s.emit("call:video", { callId, video });
+    // 2026-12-04 1341 #11: 音声のみフォールバック時は actualVideo=false を送る。
+    s.emit("call:video", { callId, video: actualVideo });
+    // 2026-11-29 2141 #16: 自分のミュート状態も相手へ明示する（call:video と同じ方式）。
+    s.emit("call:audio", { callId, audio: true });
 
     // #2: ソケットの一瞬の切断で通話が即終了しないよう、再接続時に
     // call:join を再送してルームへ復帰させる。サーバー側は disconnect 時に
@@ -368,6 +404,8 @@ export function useWebRTCCall() {
       }
       // 2026-11-24 0541 #13: 再接続時も自分のカメラ状態を送り直す。
       s.emit("call:video", { callId: cid, video: videoEnabledRef.current });
+      // 2026-11-29 2141 #16: 再接続時も自分のミュート状態を送り直す。
+      s.emit("call:audio", { callId: cid, audio: audioEnabledRef.current });
     };
     s.on("connect", onConnect);
 
@@ -387,6 +425,8 @@ export function useWebRTCCall() {
       s.emit("call:screen-share", { callId, screenSharing: !!screenTrackRef.current });
       // 2026-11-24 0541 #13: 新しく参加したピアへ現在のカメラ状態も明示する。
       s.emit("call:video", { callId, video: videoEnabledRef.current });
+      // 2026-11-29 2141 #16: 新しく参加したピアへ現在のミュート状態も明示する。
+      s.emit("call:audio", { callId, audio: audioEnabledRef.current });
       // #15: offer 作成・送信の失敗を握りつぶさない。失敗時はピアを外して
       // トーストを出す (無言で接続が止まるのを防ぐ)。
       // 2026-11-27 1341 #11 (D班): 同一ソケットの call:join 再送 (CallModal の
@@ -492,11 +532,20 @@ export function useWebRTCCall() {
       setRemoteVideoEnabled(!!video);
     };
 
+    // 2026-11-29 2141 #16: 相手からのミュート状態の明示シグナル。
+    // call:video と同じ方式。audio=false のとき CallModal はリモートタイルに
+    // マイクオフアイコンを出す。サーバー側の中継（B班）は call:video と
+    // 同じく通話部屋の在籍者へだけ送る。
+    const onAudio = ({ audio }: { audio?: boolean }) => {
+      setRemoteAudioEnabled(!!audio);
+    };
+
     s.on("call:peer-joined", onPeerJoined);
     s.on("call:signal", onSignal);
     s.on("call:peer-left", onPeerLeft);
     s.on("call:screen-share", onScreenShare);
     s.on("call:video", onVideo);
+    s.on("call:audio", onAudio);
 
     // 前の通話のリスナーが残っていたら先に外す (startCall の二重呼び出し対策)。
     listenersCleanupRef.current?.();
@@ -506,6 +555,7 @@ export function useWebRTCCall() {
       s.off("call:peer-left", onPeerLeft);
       s.off("call:screen-share", onScreenShare);
       s.off("call:video", onVideo);
+      s.off("call:audio", onAudio);
       s.off("connect", onConnect);
     };
     listenersCleanupRef.current = off;
@@ -518,8 +568,14 @@ export function useWebRTCCall() {
   }, [cleanup]);
 
   const toggleVideo = useCallback(async () => {
+    // 2026-11-29 2141 #3: カメラON連打ガード。1回目の getUserMedia 待機中に
+    // 2回目が走ると両方とも track===undefined を見て getUserMedia＋addTrack し、
+    // 映像トラックが2本になる。1回目が落ち着くまで2回目は無視する。
+    if (togglingVideoRef.current) return;
     const stream = localStreamRef.current;
     if (!stream) return;
+    togglingVideoRef.current = true;
+    try {
     const newState = !videoEnabled;
     let track = stream.getVideoTracks()[0];
 
@@ -566,6 +622,26 @@ export function useWebRTCCall() {
       }
     }
 
+    // 2026-11-29 2141 #3: OFF 時は全映像トラックを無効化する。既に重複した
+    // 2本目以降があれば止めてストリーム・各 PC から外す（連打で2本になって
+    // いた状態の救済。OFF にしても1本が撮り続けるのを防ぐ）。1本目は
+    // disabled のまま残し、次回ONは enabled だけで復帰できるようにする。
+    if (!newState) {
+      const videoTracks = stream.getVideoTracks();
+      videoTracks.forEach((t, i) => {
+        t.enabled = false;
+        if (i > 0) {
+          if (cameraTrackRef.current === t) cameraTrackRef.current = videoTracks[0] ?? null;
+          t.stop();
+          stream.removeTrack(t);
+          for (const pc of pcsRef.current.values()) {
+            const sender = pc.getSenders().find((s) => s.track === t);
+            if (sender) { try { pc.removeTrack(sender); } catch {} }
+          }
+        }
+      });
+    }
+
     setVideoEnabled(newState);
     videoEnabledRef.current = newState;
     if (track) track.enabled = newState;
@@ -573,12 +649,22 @@ export function useWebRTCCall() {
     // 黒い映像のままアバターに戻らない。カメラ取得の失敗時は上の catch で
     // 早期 return するため、ここには成功時しか到達しない。
     if (callIdRef.current) getSocket().emit("call:video", { callId: callIdRef.current, video: newState });
+    } finally {
+      togglingVideoRef.current = false;
+    }
   }, [videoEnabled]);
 
   const toggleAudio = useCallback(() => {
     if (!localStream) return;
     const track = localStream.getAudioTracks()[0];
-    if (track) { track.enabled = !track.enabled; setAudioEnabled(track.enabled); }
+    if (track) {
+      track.enabled = !track.enabled;
+      setAudioEnabled(track.enabled);
+      audioEnabledRef.current = track.enabled;
+      // 2026-11-29 2141 #16: ミュート状態を相手へ送る (call:video と同じ方式)。
+      // サーバー側の中継（B班）は call:video と同じく通話部屋の在籍者へだけ送る。
+      if (callIdRef.current) getSocket().emit("call:audio", { callId: callIdRef.current, audio: track.enabled });
+    }
   }, [localStream]);
 
   // D5: 1:1通話の画面共有。ボイスチャンネル側の toggleScreenShare と同じ方式
@@ -736,5 +822,5 @@ export function useWebRTCCall() {
 
   useEffect(() => () => cleanup(), []); // eslint-disable-line
 
-  return { localStream, remotePeers, connected, videoEnabled, audioEnabled, screenSharing, localScreenStream, remoteScreenSharing, remoteVideoEnabled, startCall, endCall, toggleVideo, toggleAudio, toggleScreenShare, shareGameScreen };
+  return { localStream, remotePeers, connected, videoEnabled, audioEnabled, screenSharing, localScreenStream, remoteScreenSharing, remoteVideoEnabled, remoteAudioEnabled, startCall, endCall, toggleVideo, toggleAudio, toggleScreenShare, shareGameScreen };
 }

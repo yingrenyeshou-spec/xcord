@@ -3,7 +3,7 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { normalizeVisibility } from "@/lib/visibility";
+import { isValidVisibility } from "@/lib/visibility";
 import { forbiddenControlChars, imageUrlSchema } from "@/lib/validation";
 import { isRateLimited } from "@/lib/rateLimit";
 import { sanitizeExtrasDraft, sanitizePollDraft } from "@/lib/draftSanitize";
@@ -45,7 +45,14 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   if (Array.isArray(body.images)) {
     data.images = body.images.filter((u: any) => typeof u === "string" && imageUrlSchema.safeParse(u).success).slice(0, 4);
   }
-  if (typeof body.visibility === "string") data.visibility = normalizeVisibility(body.visibility);
+  // 不正な visibility は public へ丸めず 400 にする (fail-open 防止)。
+  // 文字列以外が present の場合も不正値として 400 にする。
+  if (body.visibility !== undefined) {
+    if (!isValidVisibility(body.visibility)) {
+      return NextResponse.json({ error: "公開範囲が不正です" }, { status: 400 });
+    }
+    data.visibility = body.visibility;
+  }
   if (typeof body.quotePostId === "string" || body.quotePostId === null) data.quotePostId = body.quotePostId;
   if (["normal", "image-only", "none"].includes(body.quoteMode)) data.quoteMode = body.quoteMode;
   if (typeof body.replyToId === "string" || body.replyToId === null) data.replyToId = body.replyToId;

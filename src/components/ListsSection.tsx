@@ -31,22 +31,29 @@ export default function ListsSection({ hideForm = false }: { hideForm?: boolean 
     if (!trimmed || busy) return;
     setBusy(true);
     setError(null);
-    const res = await fetch("/api/lists", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name: trimmed, description: description.trim() || null, isPublic }),
-    });
-    const data = await res.json().catch(() => ({}));
-    setBusy(false);
-    if (!res.ok) {
-      setError(data.error || "作成に失敗しました");
-      return;
+    // 2026-11-29 連続スイープ 2341 S1: try/catch＋finally 化。従来は素の
+    // await fetch で、通信失敗時に busy=true のまま固まり未処理 reject になった。
+    try {
+      const res = await fetch("/api/lists", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: trimmed, description: description.trim() || null, isPublic }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(data.error || "作成に失敗しました");
+        return;
+      }
+      setName("");
+      setDescription("");
+      setIsPublic(false);
+      setShowForm(false);
+      await mutate();
+    } catch {
+      setError("作成に失敗しました。通信を確認してもう一度お試しください");
+    } finally {
+      setBusy(false);
     }
-    setName("");
-    setDescription("");
-    setIsPublic(false);
-    setShowForm(false);
-    await mutate();
   };
 
   const deleteList = async (id: string, listName: string) => {
@@ -55,6 +62,8 @@ export default function ListsSection({ hideForm = false }: { hideForm?: boolean 
     if (deletingId) return;
     if (!confirm(`リスト「${listName}」を削除しますか?`)) return;
     setDeletingId(id);
+    // 2026-11-29 連続スイープ 2341 S1: catch を付け、通信失敗時も setError
+    // で表示する。従来は try/finally のみで失敗が無言だった。
     try {
       const res = await fetch(`/api/lists/${id}`, { method: "DELETE" });
       const data = await res.json().catch(() => ({}));
@@ -62,6 +71,8 @@ export default function ListsSection({ hideForm = false }: { hideForm?: boolean 
       // B6 (2026-11-18 23:41): 失敗時に無言だった。createList と同じく
       // setError で表示する。
       else setError(data.error || "削除に失敗しました");
+    } catch {
+      setError("削除に失敗しました。通信を確認してもう一度お試しください");
     } finally {
       setDeletingId(null);
     }

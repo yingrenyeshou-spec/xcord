@@ -119,6 +119,14 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
   const [stageAudience, setStageAudienceState] = useState(false);
   // 参加処理の実行中フラグ（二重参加ガード用）。
   const joiningRef = useRef(false);
+  // 2026-11-29 2141 #3: カメラ切替の実行中ガード。連打で getUserMedia が
+  // 二重に走り映像トラックが2本になるのを防ぐ（1回目が落ち着くまで2回目を無視）。
+  const togglingVideoRef = useRef(false);
+  // 2026-11-29 2141 #15: 参加判定の verdict（承諾／拒否／5秒タイムアウト）が
+  // 解決済みかどうか。解決後に遅れて voice:join-denied が届いた場合だけ
+  // app:voice-join-denied を送る（解決前は join() が throw してコンテキストの
+  // catch が target を消すため送らない）。
+  const joinVerdictResolvedRef = useRef(false);
   // 2026-11-22 1341 #2: getUserMedia 待機中の参加を取り消すための世代番号。
   // leave() で世代を進め、待機から戻った joinInner はストリームを即止めて
   // voice:join を送らない（許可ダイアログ表示中に抜けるとゴースト参加になる）。
@@ -348,10 +356,28 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
     const joinGen = ++joinGenRef.current;
     channelIdRef.current = channelId;
     userIdRef.current = userId;
-    const stream = await navigator.mediaDevices.getUserMedia({
-      video,
-      audio: { echoCancellation: true, noiseSuppression: noiseSuppressionRef.current, autoGainControl: true },
-    });
+    // 2026-12-04 1341 #11: カメラ付きの取得に失敗したら音声のみで1回だけ
+    // 取り直す。カメラ拒否・他アプリ使用中だけでボイス参加全体を潰さない。
+    // video=false での失敗はそのまま throw する (従来どおり)。
+    let stream: MediaStream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        video,
+        audio: { echoCancellation: true, noiseSuppression: noiseSuppressionRef.current, autoGainControl: true },
+      });
+    } catch (e) {
+      if (!video) throw e;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: false,
+          audio: { echoCancellation: true, noiseSuppression: noiseSuppressionRef.current, autoGainControl: true },
+        });
+      } catch {
+        throw e;
+      }
+      video = false;
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "カメラが使えないため、音声のみで参加します", kind: "discord" } }));
+    }
     // 2026-11-22 1341 #2: 待機中に抜けていたら、取得したストリームを即止めて
     // 参加しない。止めないと許可後に voice:join が送られマイクが生きたまま残る。
     if (joinGen !== joinGenRef.current) {
@@ -373,7 +399,14 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
     // （onVoiceState／onJoinDenied）とは別の一時リスナーで、判定後に外す。
     let resolveVerdict: (v: "accepted" | "denied") => void = () => {};
     const verdictPromise = new Promise<"accepted" | "denied">((resolve) => { resolveVerdict = resolve; });
-    const onVerdictState = ({ channelId: cid }: any) => { if (cid === channelId) resolveVerdict("accepted"); };
+    // 2026-12-04 1341 #12: voice:state は他人の出入りでも届くため、参加者
+    // 一覧に自分の socketId が含まれるときだけ承諾とみなす。従来は到着
+    // だけで承諾し、直後に拒否されても参加音が鳴って一瞬「参加中」になった。
+    const onVerdictState = ({ channelId: cid, participants }: any) => {
+      if (cid !== channelId) return;
+      if (Array.isArray(participants) && !participants.some((p: any) => p?.socketId === s.id)) return;
+      resolveVerdict("accepted");
+    };
     const onVerdictDenied = ({ channelId: cid }: any) => { if (cid === channelId) resolveVerdict("denied"); };
     s.on("voice:state", onVerdictState);
     s.on("voice:join-denied", onVerdictDenied);
@@ -501,6 +534,15 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
       localStreamRef.current = null;
       setLocalStream(null);
       cleanup();
+      // 2026-11-29 2141 #15: 5秒フォールバックで参加済み扱いになった後の遅延拒否。
+      // join() は既に true を返し VoiceCallContext が target を保持したままの
+      // ため、ここで app:voice-join-denied を送り、コンテキスト側で target を
+      // 消して「通話中」パネル／「参加中」バッジを落とす。verdict 解決前
+      // （5秒以内の拒否）は join() が throw してコンテキストの catch が
+      // target を消すため送らない。
+      if (joinVerdictResolvedRef.current) {
+        window.dispatchEvent(new CustomEvent("app:voice-join-denied", { detail: { channelId: cid, reason } }));
+      }
       // 2026-11-22 1341 #6: reason=replaced は別タブで参加し直した旧タブ。
       // エラーではないため「参加できませんでした」は出さず、DM側と同じ文言で
       // 静かに抜ける（CallModal の call:join-denied replaced と同じ扱い）。
@@ -567,10 +609,15 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
     // 発火しないまま「通話中」パネルが残った。承諾はサーバーが join 成功時に
     // 必ず送る voice:state、拒否は voice:join-denied で判定する。
     // 5 秒以内に応答が無ければ従来通り参加したものとして進む（サーバー遅延時の後方互換）。
+    joinVerdictResolvedRef.current = false;
     const verdict = await Promise.race([
       verdictPromise,
       new Promise<"accepted">((resolve) => window.setTimeout(() => resolve("accepted"), 5000)),
     ]);
+    // 2026-11-29 2141 #15: verdict が解決した時点でフラグを立てる。これ以降に
+    // 遅れて voice:join-denied が届いたら onJoinDenied が app:voice-join-denied
+    // を送り、コンテキスト側で target を消す。
+    joinVerdictResolvedRef.current = true;
     s.off("voice:state", onVerdictState);
     s.off("voice:join-denied", onVerdictDenied);
     if (verdict === "denied") {
@@ -582,32 +629,39 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
 
   // 二重参加ガード付きの参加処理。連打・二重実行で getUserMedia と
   // ソケットハンドラが重複登録されるのを防ぐ。参加ボタン側は joining で無効化する。
+  // 2026-12-04 1341 #10: 参加できたかどうかを boolean で返す。参加処理の
+  // 実行中に呼ばれたら false を返し (従来は無言の undefined)、呼び出し元
+  // (VoiceCallContext) が対象チャンネルの書き換えをしないようにする。
+  // 既に同じチャンネルに参加済みの場合は true (参加状態は成立している)。
   const join = useCallback(async (
     channelId: string,
     userId: string,
     name: string,
     video: boolean,
     extras?: { displayName?: string; avatarUrl?: string }
-  ) => {
-    if (joiningRef.current) return;
+  ): Promise<boolean> => {
+    if (joiningRef.current) return false;
     // 既に同じチャンネルに参加済み（ストリーム取得済み）なら何もしない。
-    if (channelIdRef.current === channelId && localStreamRef.current) return;
+    if (channelIdRef.current === channelId && localStreamRef.current) return true;
     joiningRef.current = true;
     setJoining(true);
     try {
       // 2026-11-22 1341 #2: 待機中に抜けて参加が取りやめになった場合は、
       // 参加音・カメラ再送をしない。
       const joinedOk = await joinInner(channelId, userId, name, video, extras);
-      if (!joinedOk) return;
+      if (!joinedOk) return false;
       playUiSound("join");
       // #15 フォローアップ (2026-11-21 2141): サーバーは join 時の申告フラグを
       // 無視して video=false で初期化するため、カメラONで参加した場合は
       // join 直後に toggle で送り直す。同じソケットからの emit は順序通りに
       // 処理されるため join の後になる。画面共有・デフンは参加時点では OFF
       // のため送り直しは不要 (共有開始・デフン操作時に toggle が送られる)。
-      if (video) {
+      // 2026-12-04 1341 #11: カメラ取得に失敗して音声のみで参加した場合は
+      // ビデオトラックが無いため再送しない (送ると相手にカメラONと誤表示される)。
+      if (video && localStreamRef.current?.getVideoTracks().length) {
         getSocket().emit("voice:toggle-video", { channelId, video: true });
       }
+      return true;
     } finally {
       joiningRef.current = false;
       setJoining(false);
@@ -641,8 +695,14 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
   }, [cleanup, detachListeners]);
 
   const toggleVideo = useCallback(async () => {
+    // 2026-11-29 2141 #3: カメラON連打ガード。1回目の getUserMedia 待機中に
+    // 2回目が走ると両方とも track===undefined を見て getUserMedia＋addTrack し、
+    // 映像トラックが2本になる。1回目が落ち着くまで2回目は無視する。
+    if (togglingVideoRef.current) return;
     const stream = localStreamRef.current;
     if (!stream) return;
+    togglingVideoRef.current = true;
+    try {
     const newState = !videoEnabled;
     // 2026-11-23 0541 #1: ステージの聴衆はカメラを出せない。OFF にする分
     // (newState=false) は通す (降格時に残った映像を消せるように)。
@@ -695,9 +755,32 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
       }
     }
 
+    // 2026-11-29 2141 #3: OFF 時は全映像トラックを無効化する。既に重複した
+    // 2本目以降があれば止めてストリーム・各 PC から外す（連打で2本になって
+    // いた状態の救済。OFF にしても1本が撮り続けるのを防ぐ）。1本目は
+    // disabled のまま残し、次回ONは enabled だけで復帰できるようにする。
+    if (!newState) {
+      const videoTracks = stream.getVideoTracks();
+      videoTracks.forEach((t, i) => {
+        t.enabled = false;
+        if (i > 0) {
+          if (cameraTrackRef.current === t) cameraTrackRef.current = videoTracks[0] ?? null;
+          t.stop();
+          stream.removeTrack(t);
+          for (const pc of pcsRef.current.values()) {
+            const sender = pc.getSenders().find((s) => s.track === t);
+            if (sender) { try { pc.removeTrack(sender); } catch {} }
+          }
+        }
+      });
+    }
+
     setVideoEnabled(newState);
     if (channelIdRef.current) getSocket().emit("voice:toggle-video", { channelId: channelIdRef.current, video: newState });
     if (track) track.enabled = newState;
+    } finally {
+      togglingVideoRef.current = false;
+    }
   }, [videoEnabled]);
 
   const toggleAudio = useCallback(() => {
@@ -984,6 +1067,12 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
       oldTrack.stop();
       stream.removeTrack(oldTrack);
       stream.addTrack(newTrack);
+      // 2026-11-29 2141 #17: トラック交換後に state のストリームも更新する。
+      // toggleVideo は setLocalStream(new MediaStream(...)) で state をコピーに
+      // するため、ref 側の元オブジェクトでだけ removeTrack/addTrack しても
+      // state 側は止まった旧マイクを指したままになり、LocalTile の useMicLevel
+      // が旧トラックを読み続けて発話リングが 0 のままになる。
+      setLocalStream(new MediaStream(stream.getTracks()));
     } catch {
       // 取得に失敗した場合は元のトラックのまま（設定だけ次回参加時に反映）。
     }

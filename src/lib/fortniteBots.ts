@@ -765,14 +765,17 @@ function clearBotEmote(bot: FighterState): void {
  * Cosmetics」）。コラボ・パス限定も含めた全スキンから選ぶ（本家も
  * 未発売コスメをボットが使うことがあるため）。
  * 注意：ここに無い id を追加しないこと。SKINS に新スキンが増えたら
- * こちらにも追加すること。
+ * こちらにも追加すること。2026-12-04 L-35：チョッパーはスキンから
+ * サイドキックに移行したため SKINS から外れ、ここからも外した
+ * （ボットの skinId は描画で getSkinById 解決されない＝BOT_COLORS
+ * で色を付けるため、生成・描画とも壊れないことを確認済み）。
  */
 export const BOT_OUTFIT_IDS: readonly string[] = [
   "default", "ranger", "striker", "pop", "snow", "shadow", "midnight",
   "legend", "surfer", "sunset", "pixel", "ember", "volt", "ninja",
   "aurora", "galaxy", "coral-pop", "frost-ranger", "golden-volt",
   "shadow-pixel", "mint-surfer", "crimson-aurora", "midnight-galaxy",
-  "sunset-ember", "luffy", "nami", "usopp", "zoro", "sanji", "chopper",
+  "sunset-ember", "luffy", "nami", "usopp", "zoro", "sanji",
   "buggy", "ace", "robin", "kawaii-leader", "buccaneer-jones",
   "charlotte-sensei", "captain-x",
 ];

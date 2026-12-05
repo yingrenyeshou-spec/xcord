@@ -39,6 +39,13 @@ export async function GET() {
   const pendingSenders = await pendingRequestSenderIds(me);
   const mutedSettings = await prisma.dMNotifySetting.findMany({ where: { userId: me, level: "none" }, select: { partnerId: true } });
   const mutedPartnerIds = new Set(mutedSettings.map((r) => r.partnerId));
+  // 2026-11-29 連続スイープ 1541 #37: 自分がミュートした送信者も未読・
+  // 不在着信の集計から除外する。従来は DMNotifySetting (level "none")
+  // しか見ず、ミュート相手のバッジが残り続けた。realtimeNotify.ts の
+  // pushDmMessage はミュートでバナーを抑止していたが、バッジ側が
+  // 除外していなかったため主張と実装が食い違っていた。
+  const mutes = await prisma.mute.findMany({ where: { muterId: me }, select: { mutedId: true } });
+  for (const m of mutes) mutedPartnerIds.add(m.mutedId);
   const dmByUser: Record<string, number> = {};
   for (const g of dmGroups) { if (pendingSenders.includes(g.senderId) || mutedPartnerIds.has(g.senderId)) continue; dmByUser[g.senderId] = (dmByUser[g.senderId] || 0) + g._count._all; }
   for (const c of missedCalls) { if (pendingSenders.includes(c.fromId) || mutedPartnerIds.has(c.fromId)) continue; dmByUser[c.fromId] = (dmByUser[c.fromId] || 0) + c._count._all; }

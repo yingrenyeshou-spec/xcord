@@ -42,7 +42,11 @@ export default function PostThreadPage() {
   const [extraReplies, setExtraReplies] = useState<any[]>([]);
   const [extraCursor, setExtraCursor] = useState<string | null | undefined>(undefined);
   const [loadingMoreReplies, setLoadingMoreReplies] = useState(false);
-  useEffect(() => { setExtraReplies([]); setExtraCursor(undefined); }, [postId]);
+  // 2026-11-29 連続スイープ 1941 #20: 「話題の順」の入力に使うライブ件数。
+  // PostCard 側の楽観更新・post:counts 購読はカードのローカル state だけを
+  // 更新するため、詳細ページでも post:counts を購読して並び替えへ反映する。
+  const [liveCounts, setLiveCounts] = useState<Record<string, { likes?: number; reposts?: number }>>({});
+  useEffect(() => { setExtraReplies([]); setExtraCursor(undefined); setLiveCounts({}); }, [postId]);
   // 2026-11-21 B8 #1: ミュート/ブロックした作者、feedHide した作者・投稿、
   // センシティブ非表示、ミュートワード該当（本文・引用・投票文）を弾く
   // 判定（ホームの isHiddenPost と同じ意味論）。ソケットハンドラは
@@ -175,6 +179,26 @@ export default function PostThreadPage() {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [postId, session?.user?.id]);
+  // 2026-11-29 連続スイープ 1941 #20: post:counts を詳細ページ側でも購読し、
+  // 返信へのいいね直後に「話題の順」の並びへ反映させる (SWR 再取得を待たない)。
+  // ペイロードは { postId, likes, reposts, quotes? } (replies は含まないため
+  // 返信件数は SWR 値のまま)。
+  useEffect(() => {
+    const s = getSocket();
+    const onCounts = (payload: any) => {
+      if (!payload?.postId) return;
+      setLiveCounts((prev) => {
+        const next = { ...(prev[payload.postId] || {}) };
+        if (typeof payload.likes === "number") next.likes = payload.likes;
+        if (typeof payload.reposts === "number") next.reposts = payload.reposts;
+        return { ...prev, [payload.postId]: next };
+      });
+    };
+    s.on("post:counts", onCounts);
+    return () => {
+      s.off("post:counts", onCounts);
+    };
+  }, []);
   const nextRepliesCursor = extraCursor === undefined ? (post?.repliesNextCursor ?? null) : extraCursor;
   const loadMoreReplies = async () => {
     if (!nextRepliesCursor || loadingMoreReplies) return;
@@ -207,11 +231,22 @@ export default function PostThreadPage() {
       return true;
     });
   }, [post?.replies, extraReplies, replyFilter]);
+  // 2026-11-29 連続スイープ 1941 #15: 祖先にも返信と同じ isHiddenReply を掛ける。
+  // ミュート／ブロック成功時に PostCard が mutate("/api/me/blocks") するため
+  // replyFilter が更新され、祖先が即座に消える (詳細ページの SWR 再取得を待たない)。
+  const visibleAncestors = useMemo(
+    () => (post?.ancestors || []).filter((a: any) => !isHiddenReply(a, replyFilter)),
+    [post?.ancestors, replyFilter]
+  );
   const sortedReplies = useMemo(() => {
     const list = [...allReplies];
     const engagement = (r: any) => {
-      const likes = (r.reactions || []).find((x: any) => x.emoji === "❤️")?.count || 0;
-      return likes + (r._count?.reposts || 0) + (r._count?.replies || 0);
+      // 2026-11-29 連続スイープ 1941 #20: いいね・リポスト件数は
+      // post:counts のライブ値を優先する (SWR 再取得を待たない)。
+      const live = liveCounts[r.id];
+      const likes = live?.likes ?? (r.reactions || []).find((x: any) => x.emoji === "❤️")?.count ?? 0;
+      const reposts = live?.reposts ?? r._count?.reposts ?? 0;
+      return likes + reposts + (r._count?.replies || 0);
     };
     if (replySort === "latest") return list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
     if (replySort === "top") {
@@ -221,7 +256,7 @@ export default function PostThreadPage() {
       });
     }
     return list.sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
-  }, [allReplies, replySort]);
+  }, [allReplies, replySort, liveCounts]);
   // 2026-11-21 B8 #6: 深い階層の返信の追加読み込み。API は
   // ?repliesParentId=<親ID> でその親の子返信だけを返す（50件ずつ）。
   const cappedIds = useMemo(
@@ -238,9 +273,13 @@ export default function PostThreadPage() {
     // 既読分 (50〜100 件読み込み済みのときは 50 件) を返し直すだけで
     // 新着が 0 件になる (2026-11-23 0341 #11 の修正は 50 件未満の帯だけ有効だった)。
     if (cursor === undefined) {
-      const knownChildren = allReplies.filter((r: any) => r.parentId === parentId);
-      if (knownChildren.length > 0) {
-        const newest = knownChildren.reduce((a: any, b: any) =>
+      // 2026-11-29 連続スイープ 1941 #19: allReplies は isHiddenReply で
+      // 絞り済みのため、既読の子が全て非表示対象だとフィルタ後の子は 0 件に
+      // なり、カーソル無しで先頭 50 件を再取得して 0 件になる。フィルタ前の
+      // 既読子 (post.replies + extraReplies) からも最大 createdAt を見る。
+      const allKnownChildren = [...(post?.replies || []), ...extraReplies].filter((r: any) => r.parentId === parentId);
+      if (allKnownChildren.length > 0) {
+        const newest = allKnownChildren.reduce((a: any, b: any) =>
           new Date(a.createdAt).getTime() >= new Date(b.createdAt).getTime() ? a : b
         );
         cursor = `${new Date(newest.createdAt).toISOString()}|${newest.id}`;
@@ -329,9 +368,9 @@ export default function PostThreadPage() {
         <span className="font-bold text-lg">投稿</span>
       </header>
 
-      {post.ancestors?.length > 0 && (
+      {visibleAncestors.length > 0 && (
         <section className="ancestor-thread-list" aria-label="返信元スレッド">
-          {post.ancestors.map((a: any) => (
+          {visibleAncestors.map((a: any) => (
             <div key={a.id} className="ancestor-thread-item">
               <PostCard post={a} onDelete={() => mutate()} />
             </div>

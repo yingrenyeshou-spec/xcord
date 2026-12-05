@@ -60,7 +60,11 @@ export const attachmentMetaSchema = z
       kind: z.enum(["image", "video", "file"]),
       mime: z.string().max(100).optional().nullable(),
       sizeBytes: z.number().int().nonnegative().optional().nullable(),
-      durationSec: z.number().nonnegative().optional().nullable(),
+      // 連続スイープ 1741 #9: 保存される表示用メタの durationSec を投稿上限
+      // POST_VIDEO_MAX_SECONDS (140秒) でクランプする (拒否ではなくクランプ)。
+      // transform は nonnegative 検証の後で走るため、負数は従来通り失敗し、
+      // 未指定・null は従来通り通る。
+      durationSec: z.number().nonnegative().optional().nullable().transform((v) => (v == null ? v : Math.min(v, 140))),
       width: z.number().int().positive().optional().nullable(),
       height: z.number().int().positive().optional().nullable(),
       posterUrl: imageUrlSchema.optional().nullable(),
@@ -103,7 +107,11 @@ export function isValidReactionEmoji(value: string): boolean {
 // P1-2: 動画メタデータ (ストーリー用。投稿用は attachmentMetaSchema を使う)
 export const storyMetaSchema = z
   .object({
-    durationSec: z.number().nonnegative().optional().nullable(),
+    // 連続スイープ 1741 #9: 保存される表示用メタの durationSec をストーリー上限
+    // STORY_VIDEO_MAX_SECONDS (60秒) でクランプする (拒否ではなくクランプ)。
+    // transform は nonnegative 検証の後で走るため、負数は従来通り失敗し、
+    // 未指定・null は従来通り通る。
+    durationSec: z.number().nonnegative().optional().nullable().transform((v) => (v == null ? v : Math.min(v, 60))),
     width: z.number().int().positive().optional().nullable(),
     height: z.number().int().positive().optional().nullable(),
     mime: z.string().max(100).optional().nullable(),

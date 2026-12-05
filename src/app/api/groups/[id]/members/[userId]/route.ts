@@ -5,6 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { pushGroupMemberRemoved, pushGroupUpdated, pushNotification } from "@/lib/realtimeNotify";
 import { getNotifyExcludedRecipientIds, shouldNotify } from "@/lib/notifyPrefs";
 import { isRateLimited } from "@/lib/rateLimit";
+import { isJsonBodyTooLargeError, parseJsonBody } from "@/lib/safeJson";
 import { removePinnedGroupId } from "@/lib/groupPins";
 
 // グループの管理人まわりの権限:
@@ -49,7 +50,14 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
     return NextResponse.json({ error: "オーナーの権限は変更できません" }, { status: 400 });
   }
 
-  const body = await req.json().catch(() => ({}));
+  // 2026-11-29 連続スイープ 2141 #10: 生 req.json() を parseJsonBody に寄せる (1MB 上限・413)。
+  let body: any;
+  try {
+    body = (await parseJsonBody(req)) ?? {};
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    throw e;
+  }
   if (typeof body.isAdmin !== "boolean") {
     return NextResponse.json({ error: "isAdminが必要です" }, { status: 400 });
   }

@@ -1,5 +1,5 @@
 // 下書きの pollDraft / extrasDraft の正規化ヘルパ。
-import { forbiddenControlChars } from "./validation";
+import { forbiddenControlChars, imageUrlSchema } from "./validation";
 // 2026-11-23 0341 #14: POST (src/app/api/drafts/route.ts) と PATCH
 // (src/app/api/drafts/[id]/route.ts) で同じ検証を通すため、POST 側に
 // あったローカル関数をここへ移した共有モジュール。POST の挙動は変えない。
@@ -31,8 +31,12 @@ export function sanitizeExtrasDraft(input: any): any[] | null {
     .slice(0, 5)
     .filter((ex: any) => ex && typeof ex === "object" && !Array.isArray(ex))
     .map((ex: any) => {
+      // 2026-12-04 1141 #10: メイン画像と同じ imageUrlSchema
+      // (ImageKit/Giphy のみ) で絞る。従来は文字列チェックだけで、
+      // 任意の外部 URL が残り、復元→スレッド投稿時に posts 側の
+      // ホスト検証で 400 になってスレッドだけ壊れていた。
       const images: string[] = Array.isArray(ex.images)
-        ? ex.images.filter((u: any) => typeof u === "string").slice(0, 4)
+        ? ex.images.filter((u: any) => typeof u === "string" && imageUrlSchema.safeParse(u).success).slice(0, 4)
         : [];
       const attachmentMeta = Array.isArray(ex.attachmentMeta)
         ? ex.attachmentMeta.filter((m: any) => m && typeof m.url === "string" && images.includes(m.url)).slice(0, 4)

@@ -39,7 +39,12 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
     data.name = name;
   }
   if (body.categoryId === null || typeof body.categoryId === "string") data.categoryId = body.categoryId || null;
-  if (typeof body.position === "number") data.position = body.position;
+  if (typeof body.position === "number") {
+    // 非有限値（position: 1e999 → JSON パースで Infinity）は Prisma の Int 更新で 500 になるため 400 にする。
+    // 1.5 のような有限値は従来通り floor される。
+    if (!Number.isFinite(body.position)) return NextResponse.json({ error: "位置が不正です" }, { status: 400 });
+    data.position = body.position;
+  }
   if (typeof body.isPrivate === "boolean") data.isPrivate = body.isPrivate;
   if (typeof body.topic === "string") {
     const topic = body.topic.slice(0, 120).trim();
@@ -96,9 +101,10 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
     }
   }
 
+  const current = await prisma.channel.findUnique({ where: { id: params.channelId }, select: { id: true, categoryId: true, position: true, serverId: true } });
+  if (!current || current.serverId !== params.id) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
+
   const channel = await prisma.$transaction(async (tx) => {
-    const current = await tx.channel.findUnique({ where: { id: params.channelId }, select: { id: true, categoryId: true, position: true, serverId: true } });
-    if (!current || current.serverId !== params.id) throw new Error("CHANNEL_NOT_FOUND");
     const nextCategoryId = Object.prototype.hasOwnProperty.call(data, "categoryId") ? data.categoryId : current.categoryId;
     const nextPosition = typeof data.position === "number" ? Math.max(0, Math.floor(data.position)) : current.position;
     data.position = nextPosition;

@@ -38,6 +38,10 @@ export async function GET(req: Request) {
   // 2026-11-21 B2: ブロック/ミュート除外を take の前に DB 条件へ入れる。
   // 取得後に弾くと、上位 50 件が除外対象ばかりのときに一致が欠落する。
   const excludedIds = await getExcludedAuthorIds(meId);
+  // 2026-12-04 1341 #5: 自分自身も検索結果から除外する。従来は自分が
+  // 残り、新規DMで自分を選ぶと送信 400 の行き止まり会話が開けた。
+  // candidateIds 側の除外だけでは返却に使われないため、ここで弾く。
+  if (meId) excludedIds.add(meId);
   // 2026-11-23 設定班 2341 #12: 完全一致 (前方一致) を先に別クエリで取る。
   // 従来は orderBy なしの take: 50 だけだったため、一致ユーザーが
   // 先頭 50 件に入らないと完全一致でも検索結果に一切出なかった。

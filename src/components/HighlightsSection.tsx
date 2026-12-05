@@ -28,10 +28,19 @@ export default function HighlightsSection({ user, isMe }: { user: any; isMe: boo
   const [title, setTitle] = useState("");
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState(false);
+  // 2026-11-29 連続スイープ 1541 #33: 削除中のハイライト id (連打ガード)。
+  const [deletingId, setDeletingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const { data: mine, error: mineError, mutate: mutateMine } = useSWR(showForm && isMe ? "/api/stories/mine" : null, fetcher);
 
   const toggleSelect = (id: string) => {
+    // 2026-11-30 連続スイープ 2341 #22: 50 件上限（highlightCreateSchema
+    // と同じ）。従来は上限チェックがなく、51 件以上選ぶと送信後に
+    // サーバーで失敗した。
+    if (!selected.has(id) && selected.size >= 50) {
+      setError("ハイライトは1つあたり50件までです");
+      return;
+    }
     setSelected((prev) => {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
@@ -43,6 +52,11 @@ export default function HighlightsSection({ user, isMe }: { user: any; isMe: boo
   const createHighlight = async () => {
     const t = title.trim();
     if (!t || selected.size === 0 || busy) return;
+    // 2026-11-30 連続スイープ 2341 #22: 念のため送信前にも上限を守る。
+    if (selected.size > 50) {
+      setError("ハイライトは1つあたり50件までです");
+      return;
+    }
     setBusy(true);
     setError(null);
     // 2026-11-23 設定班 2341 #3: try/finally 化し、通信失敗でも
@@ -70,14 +84,27 @@ export default function HighlightsSection({ user, isMe }: { user: any; isMe: boo
   };
 
   const deleteHighlight = async (id: string, hTitle: string) => {
+    // 2026-11-29 連続スイープ 1541 #33: createHighlight と同じ try/catch +
+    // busy ガードを付ける。従来は fetch(DELETE) を素で await し、通信失敗は
+    // 未処理 reject でエラー表示なし、ダブルクリックで 2 回目の DELETE が
+    // 404 になり削除成功後に「削除に失敗しました」が出た。
+    if (deletingId) return;
     if (!confirm(`ハイライト「${hTitle}」を削除しますか? 中のストーリー本体は消えません。`)) return;
-    const res = await fetch(`/api/highlights/${id}`, { method: "DELETE" });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      setError(data.error || "削除に失敗しました");
-      return;
+    setDeletingId(id);
+    setError(null);
+    try {
+      const res = await fetch(`/api/highlights/${id}`, { method: "DELETE" });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(data.error || "削除に失敗しました");
+        return;
+      }
+      await mutate();
+    } catch {
+      setError("通信に失敗しました。もう一度お試しください");
+    } finally {
+      setDeletingId(null);
     }
-    await mutate();
   };
 
   const coverOf = (h: any) => {
@@ -120,7 +147,8 @@ export default function HighlightsSection({ user, isMe }: { user: any; isMe: boo
                 <button
                   key={s.id}
                   onClick={() => toggleSelect(s.id)}
-                  className={`relative w-16 h-16 rounded-2xl overflow-hidden shrink-0 border-2 ${isSelected ? "border-[var(--accent)]" : "border-transparent"}`}
+                  disabled={!isSelected && selected.size >= 50}
+                  className={`relative w-16 h-16 rounded-2xl overflow-hidden shrink-0 border-2 disabled:opacity-50 ${isSelected ? "border-[var(--accent)]" : "border-transparent"}`}
                   title={s.expired ? "期限切れのストーリー" : "公開中のストーリー"}
                 >
                   {s.mediaType === "video" ? (
@@ -138,6 +166,8 @@ export default function HighlightsSection({ user, isMe }: { user: any; isMe: boo
             })}
           </div>
           {error && <div className="text-sm text-red-400">{error}</div>}
+          {/* 2026-11-30 連続スイープ 2341 #22: 上限到達時はその旨を表示する。 */}
+          {selected.size >= 50 && <div className="text-xs text-muted">50件までです。これ以上は選択できません</div>}
           <button onClick={createHighlight} disabled={busy || !title.trim() || selected.size === 0} className="btn disabled:opacity-50">
             ハイライトを作成 ({selected.size}件)
           </button>
@@ -169,7 +199,8 @@ export default function HighlightsSection({ user, isMe }: { user: any; isMe: boo
               {isMe && (
                 <button
                   onClick={() => deleteHighlight(h.id, h.title)}
-                  className="absolute top-0 right-0 w-5 h-5 rounded-full bg-black/70 text-white flex items-center justify-center"
+                  disabled={deletingId === h.id}
+                  className="absolute top-0 right-0 w-5 h-5 rounded-full bg-black/70 text-white flex items-center justify-center disabled:opacity-50"
                   title="ハイライトを削除"
                   aria-label="ハイライトを削除"
                 >

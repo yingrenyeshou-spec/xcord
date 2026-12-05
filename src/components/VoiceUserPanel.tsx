@@ -7,6 +7,7 @@ import { Mic, MicOff, Headphones, Settings, PhoneOff } from "lucide-react";
 import Avatar from "./Avatar";
 import FloatingPanel from "./FloatingPanel";
 import { useVoiceCall } from "@/contexts/VoiceCallContext";
+import { publishPresenceStatus } from "@/lib/dndState";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
 
@@ -55,6 +56,10 @@ export default function VoiceUserPanel() {
     const ok = await patchMe({ status, hideOnlineStatus: false });
     if (ok) {
       window.dispatchEvent(new CustomEvent("presence:status-changed", { detail: { status } }));
+      // 2026-11-29 連続スイープ 1541 #40: 他タブの RealtimeConnector へ
+      // storage イベントでステータス変更を伝える (同一タブの CustomEvent
+      // だけでは他タブに届かない)。キーは dndState.ts で共有する。
+      publishPresenceStatus(status);
       if (isInvisible) window.dispatchEvent(new CustomEvent("presence:visibility-changed", { detail: { hidden: false } }));
     }
   };

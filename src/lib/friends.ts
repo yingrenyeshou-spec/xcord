@@ -5,35 +5,39 @@ export function pairIds(a: string, b: string): [string, string] {
   return a < b ? [a, b] : [b, a];
 }
 
-// 2 ユーザーがフレンドかどうか(Friendship 1 行で確認)
-export async function areFriends(a: string, b: string): Promise<boolean> {
+// 2026-11-29 連続スイープ 2341 #1: 読み取り専用の相互フォロー判定。
+// Friendship 行の有無と相互フォローを読むだけで、行の作成・削除・
+// フォロー申請の承認は一切しない。プロフィール GET 等の読み取り経路は
+// こちらを使う（areFriends もこちらに委譲し、GET から書き込みが
+// 走らないようにする）。
+export async function isMutualFollow(a: string, b: string): Promise<boolean> {
   if (a === b) return false;
   const [userAId, userBId] = pairIds(a, b);
   const f = await prisma.friendship.findUnique({
     where: { userAId_userBId: { userAId, userBId } },
     select: { id: true, source: true },
   });
-  if (f) {
-    // 2026-11-24 0541 #1 (バックストップ): 自動成立の Friendship 行は
-    // 相互フォローが前提。フォロー解除時に行を消すのが本筋だが、この修正
-    // より前に陳腐化した行 (フォロー解除済みなのに残っている) が DB に
-    // あると、ここだけで true になって通話が通ってしまう。相互フォローが
-    // 切れていたら行を消して false を返す。手動のフレンド申請で成立した
-    // 行 (source=manual) はフォローと独立のためそのまま true。
-    if (f.source === "auto-mutual-follow") {
-      const [fwd, rev] = await Promise.all([
-        prisma.follow.findUnique({ where: { followerId_followingId: { followerId: a, followingId: b } }, select: { followerId: true } }),
-        prisma.follow.findUnique({ where: { followerId_followingId: { followerId: b, followingId: a } }, select: { followerId: true } }),
-      ]);
-      if (!fwd || !rev) {
-        await prisma.friendship.delete({ where: { id: f.id } }).catch(() => {});
-        return false;
-      }
-    }
-    return true;
-  }
-  const auto = await ensureMutualFollowFriendship(a, b);
-  return !!auto;
+  // 手動フレンドはフォローと独立のため行があれば true。
+  if (f && f.source === "manual") return true;
+  const [fwd, rev] = await Promise.all([
+    prisma.follow.findUnique({ where: { followerId_followingId: { followerId: a, followingId: b } }, select: { followerId: true } }),
+    prisma.follow.findUnique({ where: { followerId_followingId: { followerId: b, followingId: a } }, select: { followerId: true } }),
+  ]);
+  // 自動成立行は相互フォローが切れていれば stale として false
+  // （行の削除は書き込み経路に任せ、ここでは消さない）。
+  // 行が無い場合も、相互フォローそのものがフレンド成立の条件。
+  return !!fwd && !!rev;
+}
+
+// 2 ユーザーがフレンドかどうか(Friendship 1 行で確認)
+// 2026-11-29 連続スイープ 2341 #1: 読み取り専用にした。従来は行が無い
+// ときに ensureMutualFollowFriendship を呼んで Friendship 行を作り、
+// 両方向の pending フォロー申請まで accepted にしていたため、
+// プロフィール GET だけでフレンド成立・申請承認が起きていた。
+// 行の作成・申請の承認はフォロー／解除アクション
+// （ensureMutualFollowFriendship の呼び出し元）だけが行う。
+export async function areFriends(a: string, b: string): Promise<boolean> {
+  return isMutualFollow(a, b);
 }
 
 // 相互フォロー(Follow が両方あるか)を判定して Friendship を自動作成

@@ -8,6 +8,8 @@
 // 表示側は baseEmoji() で剥がして描画するため、ユーザーには `super:` は見えない。
 // いいね件数（❤️ の行数）は完全一致で数えるため、スーパーいいねは件数を水増ししない。
 
+import { prisma } from "@/lib/prisma";
+
 export const SUPER_PREFIX = "super:";
 // 1人1日あたりのスーパー回数（連打・スパム防止。Discordのスーパーにも回数制限がある）。
 export const SUPER_DAILY_LIMIT = 5;
@@ -55,21 +57,27 @@ export function toggleSuperEmoji(emoji: string): string {
 }
 
 // サーバー側：そのユーザーが今日付けたスーパーの件数を数える。
-// delegate は各リアクションモデルの Prisma デリゲート
-// （prisma.postReaction / channelReaction / dMReaction / groupMessageReaction）。
-// Prisma の count の戻り値型はモデルごとに `number | {}` を含むため、
-// 厳密な型付けはせず any で受ける（戻り値は number か確認して返す）。
-export async function countTodaySuperReactions(delegate: any, userId: string): Promise<number> {
+// 2026-11-29 連続スイープ 2141 #7: 従来は呼び出し元が渡した1テーブルの
+// デリゲートしか数えず、面ごとに5回＝最大20回/日になっていた。
+// 「1人1日あたり5回」の通りにするため、4つのリアクションテーブル
+// （PostReaction / ChannelReaction / DMReaction / GroupMessageReaction）を
+// 横断して合計する。共有カウンターではなく既存行の集計のまま
+// （スキーマ変更なし・既存の super: プレフィックス方式を維持）。
+export async function countTodaySuperReactions(userId: string): Promise<number> {
   const start = new Date();
   start.setHours(0, 0, 0, 0);
-  const n = await delegate.count({
-    where: { userId, emoji: { startsWith: SUPER_PREFIX }, createdAt: { gte: start } },
-  });
-  return typeof n === "number" ? n : 0;
+  const where = { userId, emoji: { startsWith: SUPER_PREFIX }, createdAt: { gte: start } };
+  const counts = await Promise.all([
+    prisma.postReaction.count({ where }),
+    prisma.channelReaction.count({ where }),
+    prisma.dMReaction.count({ where }),
+    prisma.groupMessageReaction.count({ where }),
+  ]);
+  return counts.reduce((sum, n) => sum + (typeof n === "number" ? n : 0), 0);
 }
 
 // サーバー側：日次上限に達していたら false（ルート側で 429 を返す）。
-export async function checkSuperDailyLimit(delegate: any, userId: string): Promise<boolean> {
-  const used = await countTodaySuperReactions(delegate, userId);
+export async function checkSuperDailyLimit(userId: string): Promise<boolean> {
+  const used = await countTodaySuperReactions(userId);
   return used < SUPER_DAILY_LIMIT;
 }

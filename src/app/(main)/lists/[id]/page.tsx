@@ -1,7 +1,7 @@
 "use client";
 import { useParams } from "next/navigation";
 import useSWR from "swr";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { ArrowLeft, ListPlus, UserPlus, X, Globe, Lock, ImagePlus, Pin } from "lucide-react";
 import { compressImage } from "@/lib/upload";
@@ -35,10 +35,18 @@ export default function ListTimelinePage() {
   const [extraPosts, setExtraPosts] = useState<any[]>([]);
   const [loadingMore, setLoadingMore] = useState(false);
   const [hasMore, setHasMore] = useState(true);
+  // 2026-11-29 連続スイープ 1541 #44: 「もっと見る」の読込失敗表示用。
+  const [moreError, setMoreError] = useState<string | null>(null);
+  // 2026-11-29 連続スイープ 2341 #5: 「もっと見る」の世代ガード。id 切替で
+  // 世代を進め、飛行中の旧リストの応答は破棄する（AbortController なしの
+  // 世代チェックのみ。探索・タグページと同じ方式）。
+  const loadMoreSeqRef = useRef(0);
   useEffect(() => {
     setExtraPosts([]);
     setHasMore(true);
     setTimelineNext(null);
+    setMoreError(null);
+    loadMoreSeqRef.current++;
   }, [id]);
   useEffect(() => {
     if (posts) {
@@ -50,13 +58,21 @@ export default function ListTimelinePage() {
     if (!id || loadingMore || !hasMore) return;
     const all = [...timelinePosts, ...extraPosts];
     const last = all[all.length - 1];
-    // サーバーが返す nextCursor があればそれを使い、無ければ最終投稿から作る。
-    const cursor = timelineNext?.cursor || last?.createdAt;
-    const cursorId = timelineNext?.cursorId || last?.id;
+    // 2026-11-29 連続スイープ 2341 #2: カーソルは表示中の最終アイテムから
+    // 作る（探索・タグと同じ方式）。timelineNext は先頭ページの再取得で
+    // 1ページ目に戻るため使わない。従来は timelineNext のカーソルが優先され、
+    // 2ページ目以降を読んだ後の「もっと見る」がほぼ空振りした。
+    const cursor = last?.createdAt;
+    const cursorId = last?.id;
     if (!cursor) return;
+    // 2026-11-29 連続スイープ 2341 #5: 世代を進め、応答時に世代が
+    // 変わっていれば旧リストへの混入として破棄する。
+    const seq = ++loadMoreSeqRef.current;
     setLoadingMore(true);
+    setMoreError(null);
     try {
       const data = await fetcher(`/api/lists/${id}/timeline?cursor=${encodeURIComponent(cursor)}${cursorId ? `&cursorId=${encodeURIComponent(cursorId)}` : ""}`);
+      if (seq !== loadMoreSeqRef.current) return;
       const list = Array.isArray(data) ? data : (data?.items ?? []);
       setExtraPosts((prev) => {
         const existing = new Set([...timelinePosts, ...prev].map((p: any) => p.id));
@@ -64,6 +80,11 @@ export default function ListTimelinePage() {
       });
       setHasMore(Array.isArray(data) ? list.length >= 50 : !!data.hasMore);
       if (!Array.isArray(data)) setTimelineNext({ cursor: data.nextCursor ?? null, cursorId: data.nextCursorId ?? null });
+      // 2026-11-29 連続スイープ 1541 #44: catch でエラー state を立てる。
+      // 従来は try/finally のみで、追加読込の失敗が無言だった (探索・
+      // タグページは moreSearchError／morePostsError／moreError で表示する)。
+    } catch {
+      setMoreError("追加の読み込みに失敗しました");
     } finally {
       setLoadingMore(false);
     }
@@ -72,16 +93,22 @@ export default function ListTimelinePage() {
   const { data: pinnedLists, mutate: mutatePinned } = useSWR("/api/me/lists/pinned", fetcher);
   const isPinned = (Array.isArray(pinnedLists) ? pinnedLists : []).some((l: any) => l.id === id);
   const togglePin = useCallback(async () => {
-    const res = await fetch(`/api/lists/${id}/pin`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ pinned: !isPinned }),
-    });
-    if (res.ok) {
-      await mutatePinned();
-    } else {
-      const data = await res.json().catch(() => ({}));
-      setError(data.error || "固定に失敗しました");
+    // 2026-11-29 連続スイープ 1541 #42: try/catch を付け、通信失敗を
+    // 未処理 reject にせず setError で表示する。
+    try {
+      const res = await fetch(`/api/lists/${id}/pin`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ pinned: !isPinned }),
+      });
+      if (res.ok) {
+        await mutatePinned();
+      } else {
+        const data = await res.json().catch(() => ({}));
+        setError(data.error || "固定に失敗しました");
+      }
+    } catch {
+      setError("通信に失敗しました。もう一度お試しください");
     }
   }, [id, isPinned, mutatePinned]);
   const [username, setUsername] = useState("");
@@ -136,16 +163,23 @@ export default function ListTimelinePage() {
     if (!name) { setError("リスト名が必要です"); return; }
     setSavingEdit(true);
     setError(null);
-    const res = await fetch(`/api/lists/${id}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name, description: editDesc.trim() || null }),
-    });
-    const data = await res.json().catch(() => ({}));
-    setSavingEdit(false);
-    if (!res.ok) { setError(data.error || "保存に失敗しました"); return; }
-    setEditOpen(false);
-    await mutateList();
+    // 2026-11-29 連続スイープ 1541 #42: try/finally 化し、通信失敗でも
+    // 保存ボタンが「保存中…」のまま固まらないようにする。
+    try {
+      const res = await fetch(`/api/lists/${id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name, description: editDesc.trim() || null }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) { setError(data.error || "保存に失敗しました"); return; }
+      setEditOpen(false);
+      await mutateList();
+    } catch {
+      setError("保存に失敗しました。通信を確認してもう一度お試しください");
+    } finally {
+      setSavingEdit(false);
+    }
   }, [id, list, editName, editDesc, mutateList]);
 
   const addMember = useCallback(async () => {
@@ -154,54 +188,73 @@ export default function ListTimelinePage() {
     setBusy(true);
     setError(null);
     setNotice(null);
-    const res = await fetch(`/api/lists/${id}/members`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ username: name }),
-    });
-    const data = await res.json().catch(() => ({}));
-    setBusy(false);
-    if (!res.ok) {
-      setError(data.error || "追加に失敗しました");
-      return;
-    }
-    // 2026-11-28 日次 #16: 既存メンバーの再追加は 201 成功のままだが、
-    // その旨を知らせる（無言の成功にしない）。
-    if (data.alreadyMember) {
-      setNotice("すでに追加されています");
+    // 2026-11-29 連続スイープ 1541 #42: saveListEdit と同じく try/finally 化し、
+    // 通信失敗でも追加ボタンが無効のまま固まらないようにする。
+    try {
+      const res = await fetch(`/api/lists/${id}/members`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username: name }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(data.error || "追加に失敗しました");
+        return;
+      }
+      // 2026-11-28 日次 #16: 既存メンバーの再追加は 201 成功のままだが、
+      // その旨を知らせる（無言の成功にしない）。
+      if (data.alreadyMember) {
+        setNotice("すでに追加されています");
+        setUsername("");
+        return;
+      }
       setUsername("");
-      return;
+      await mutateList();
+      await mutatePosts();
+    } catch {
+      setError("追加に失敗しました。通信を確認してもう一度お試しください");
+    } finally {
+      setBusy(false);
     }
-    setUsername("");
-    await mutateList();
-    await mutatePosts();
   }, [username, busy, id, mutateList, mutatePosts]);
 
   const removeMember = useCallback(async (userId: string) => {
     // 2026-11-21 B2 (daily #17): 誤タップ防止のため確認を出す
     // (リスト削除と同じく confirm ありにする)。
     if (!confirm("このメンバーをリストから外しますか?")) return;
-    const res = await fetch(`/api/lists/${id}/members?userId=${encodeURIComponent(userId)}`, { method: "DELETE" });
-    if (res.ok) {
-      await mutateList();
-      await mutatePosts();
-    } else {
-      const data = await res.json().catch(() => ({}));
-      setError(data.error || "削除に失敗しました");
+    // 2026-11-29 連続スイープ 1541 #42: try/catch を付け、通信失敗を
+    // 未処理 reject にせず setError で表示する。
+    try {
+      const res = await fetch(`/api/lists/${id}/members?userId=${encodeURIComponent(userId)}`, { method: "DELETE" });
+      if (res.ok) {
+        await mutateList();
+        await mutatePosts();
+      } else {
+        const data = await res.json().catch(() => ({}));
+        setError(data.error || "削除に失敗しました");
+      }
+    } catch {
+      setError("通信に失敗しました。もう一度お試しください");
     }
   }, [id, mutateList, mutatePosts]);
 
   const togglePublic = useCallback(async () => {
     if (!list) return;
-    const res = await fetch(`/api/lists/${id}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ isPublic: !list.isPublic }),
-    });
-    if (res.ok) await mutateList();
-    else {
-      const data = await res.json().catch(() => ({}));
-      setError(data.error || "公開設定の変更に失敗しました");
+    // 2026-11-29 連続スイープ 1541 #42: try/catch を付け、通信失敗を
+    // 未処理 reject にせず setError で表示する。
+    try {
+      const res = await fetch(`/api/lists/${id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ isPublic: !list.isPublic }),
+      });
+      if (res.ok) await mutateList();
+      else {
+        const data = await res.json().catch(() => ({}));
+        setError(data.error || "公開設定の変更に失敗しました");
+      }
+    } catch {
+      setError("通信に失敗しました。もう一度お試しください");
     }
   }, [id, list, mutateList]);
 
@@ -224,15 +277,21 @@ export default function ListTimelinePage() {
   }, [id, mutateList]);
 
   const removeBanner = useCallback(async () => {
-    const res = await fetch(`/api/lists/${id}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ bannerUrl: null }),
-    });
-    if (res.ok) await mutateList();
-    else {
-      const data = await res.json().catch(() => ({}));
-      setError(data.error || "バナーの削除に失敗しました");
+    // 2026-11-29 連続スイープ 1541 #42: try/catch を付け、通信失敗を
+    // 未処理 reject にせず setError で表示する。
+    try {
+      const res = await fetch(`/api/lists/${id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ bannerUrl: null }),
+      });
+      if (res.ok) await mutateList();
+      else {
+        const data = await res.json().catch(() => ({}));
+        setError(data.error || "バナーの削除に失敗しました");
+      }
+    } catch {
+      setError("通信に失敗しました。もう一度お試しください");
     }
   }, [id, mutateList]);
 
@@ -394,7 +453,11 @@ export default function ListTimelinePage() {
               {/* 2026-11-28 日次 #15: 空リストの案内は所有者と閲覧者で分ける。
                   閲覧者には入力欄が無いため「上の入力欄から追加してください」は誤案内。 */}
               {list.members?.length === 0 && <div className="text-sm text-muted">{list.isMine ? "まだメンバーがいません。上の入力欄から追加してください。" : "まだメンバーがいません"}</div>}
-              {(list.memberCount ?? list.members?.length ?? 0) > (list.members?.length ?? 0) && (
+              {/* 2026-11-29 連続スイープ 2341 S2: membersLimit が既に 500 の
+                  ときはボタンを隠す（API 側がフィルタ後件数を返す修正と
+                  別チームで並行。二重のガード）。従来は memberCount が
+                  フィルタ前の総数のため、非所有者でボタンが永久に残った。 */}
+              {(list.memberCount ?? list.members?.length ?? 0) > (list.members?.length ?? 0) && membersLimit < 500 && (
                 <button onClick={() => setMembersLimit(500)} className="text-sm text-muted hover:text-primary px-2 py-1">
                   他 {(list.memberCount ?? 0) - (list.members?.length ?? 0)} 人を表示
                 </button>
@@ -411,9 +474,13 @@ export default function ListTimelinePage() {
           </div>
         )}
         {posts && !postsError && timelinePosts.length === 0 && extraPosts.length === 0 && <div className="p-8 text-center text-muted">メンバーの投稿はまだありません</div>}
-        {[...timelinePosts, ...extraPosts].map((p: any, i: number) => (
+        {/* 2026-11-29 連続スイープ 1541 #43: 描画時に id で dedup する。
+            探索・タグページと同じ形。従来は素通しで、1ページ目の投稿削除後に
+            mutatePosts() で詰まった分が追加分と重複表示された。 */}
+        {[...timelinePosts, ...extraPosts.filter((p: any) => !timelinePosts.some((q: any) => q.id === p.id))].map((p: any, i: number) => (
           <PostCard key={p.id} post={p} onDelete={() => mutatePosts()} index={i} />
         ))}
+        {moreError && <div className="py-3 text-center text-sm text-red-400">{moreError}</div>}
         {posts && hasMore && (
           <button onClick={loadMore} disabled={loadingMore} className="w-full py-3 text-sm text-muted hover:text-primary disabled:opacity-50">
             {loadingMore ? "読み込み中…" : "もっと見る"}

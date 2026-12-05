@@ -35,6 +35,17 @@ export async function GET(request: Request, context: { params: Promise<{ usernam
   // 2026-11-28 0741 #11: 先頭の @ は除去して検索する。
   const q = (url.searchParams.get("q") || "").trim().replace(/^@/, "").slice(0, 50);
   const cursorDate = cursorParam && !Number.isNaN(Date.parse(cursorParam)) ? new Date(cursorParam) : null;
+  // 2026-11-29 連続スイープ 1541 #29: cursor 付きで解析不能なら 400 を返す。
+  // 従来は黙って 1 ページ目から返し直していた。
+  if (cursorParam && Number.isNaN(Date.parse(cursorParam))) {
+    return NextResponse.json({ error: "カーソルが不正です" }, { status: 400 });
+  }
+  // 2026-11-29 連続スイープ 2341 #21: cursor なしで cursorId だけある
+  // ときも 400 を返す。従来は cursorWhere が {} になり、孤立した
+  // cursorId を送っても黙って 1 ページ目を返し直していた。
+  if (!cursorParam && cursorIdParam) {
+    return NextResponse.json({ error: "カーソルが不正です" }, { status: 400 });
+  }
   const cursorWhere = cursorDate
     ? {
         OR: cursorIdParam
@@ -145,12 +156,19 @@ export async function GET(request: Request, context: { params: Promise<{ usernam
           select: { followingId: true },
         })).map((row) => row.followingId))
       : new Set<string>();
+    // 2026-11-29 連続スイープ 1541 #11: 一覧 API も申請中を返す（行の初期表示用）。
+    const requestedIds = viewerId && items.length
+      ? new Set((await prisma.followRequest.findMany({
+          where: { requesterId: viewerId, targetId: { in: items.map((item) => item.id) }, status: "pending" },
+          select: { targetId: true },
+        })).map((row) => row.targetId))
+      : new Set<string>();
 
     return NextResponse.json({
       user: profileUser,
       type,
       viewerId,
-      items: items.map((item) => ({ ...item, isFollowing: followingIds.has(item.id) })),
+      items: items.map((item) => ({ ...item, isFollowing: followingIds.has(item.id), isRequested: requestedIds.has(item.id) })),
       hasMore,
       nextCursor: hasMore && last ? last.createdAt.toISOString() : null,
       nextCursorId: hasMore && last ? last.id : null,
@@ -183,12 +201,19 @@ export async function GET(request: Request, context: { params: Promise<{ usernam
         select: { followingId: true },
       })).map((row) => row.followingId))
     : new Set<string>();
+  // 2026-11-29 連続スイープ 1541 #11: 一覧 API も申請中を返す（行の初期表示用）。
+  const requestedIds = viewerId && items.length
+    ? new Set((await prisma.followRequest.findMany({
+        where: { requesterId: viewerId, targetId: { in: items.map((item) => item.id) }, status: "pending" },
+        select: { targetId: true },
+      })).map((row) => row.targetId))
+    : new Set<string>();
 
   return NextResponse.json({
     user: profileUser,
     type,
     viewerId,
-    items: items.map((item) => ({ ...item, isFollowing: followingIds.has(item.id) })),
+    items: items.map((item) => ({ ...item, isFollowing: followingIds.has(item.id), isRequested: requestedIds.has(item.id) })),
     hasMore,
     nextCursor: hasMore && last ? last.createdAt.toISOString() : null,
     nextCursorId: hasMore && last ? last.id : null,

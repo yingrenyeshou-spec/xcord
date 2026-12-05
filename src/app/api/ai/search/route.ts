@@ -44,6 +44,13 @@ export async function POST(req: Request) {
   // 従来は JWT を信じて鍵・限定投稿を LLM に渡せていた。
   const isAdmin = session?.user?.isAdmin ? !!(await requireAdminSession()) : false;
 
+  // 2026-11-29 連続スイープ 2341 S5: body パース／空クエリの 400 を
+  // レート制限より前に移す。従来は空送信でも 10回/分の枠を消費していた。
+  // 認証チェックの順序は変えない。
+  const body = await req.json().catch(() => ({}));
+  const query = String(body.query || "").trim().slice(0, 200);
+  if (!query) return NextResponse.json({ error: "検索キーワードを入力してください" }, { status: 400 });
+
   // 未ログイン時は IP 別のバケットにする (全員共有の "anon" だと
   // 1 人の連打で他の全ログアウトユーザーの検索も 429 になる)。
   if (isRateLimited(`ai-search:${meId || `ip:${getClientIp(req.headers)}`}`, 10, 60_000)) {
@@ -73,10 +80,6 @@ export async function POST(req: Request) {
       );
     }
   }
-
-  const body = await req.json().catch(() => ({}));
-  const query = String(body.query || "").trim().slice(0, 200);
-  if (!query) return NextResponse.json({ error: "検索キーワードを入力してください" }, { status: 400 });
 
   const keywords = extractKeywords(query);
   const searchTerms = keywords.length > 0 ? keywords : [query];

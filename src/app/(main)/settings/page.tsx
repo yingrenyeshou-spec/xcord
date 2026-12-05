@@ -16,7 +16,7 @@ import { getIllitBgmEnabled, setIllitBgmEnabled, getIllitBgmSong, setIllitBgmSon
 import { MUSIC_ARTISTS, getMusicSongsByArtist, isMusicSongPlayable, playableMusicSongs, type MusicArtistId } from "@/lib/musicLibrary";
 import { jacketStyle, CoverImage } from "@/components/SongCover";
 import { AVATAR_DECORATION_IDS, AVATAR_DECORATION_LABELS, BADGE_META, EQUIPPABLE_BADGE_IDS, MAX_EQUIPPED_BADGES } from "@/lib/badges";
-import { SavedAccount, readSavedAccounts, removeSavedAccount, renameSavedAccount, saveAccount, activateSavedAccount, ensureSwitchToken, switchAccountWithPassword, getSwitchTokenStatus } from "@/lib/savedAccounts";
+import { SavedAccount, readSavedAccounts, removeSavedAccount, renameSavedAccount, saveAccount, activateSavedAccount, ensureSwitchToken, ensureSwitchTokenDetailed, switchAccountWithPassword, getSwitchTokenStatus } from "@/lib/savedAccounts";
 import Avatar from "@/components/Avatar";
 import { isValidAccentColor } from "@/lib/validation";
 import { isActivityHidden, setActivityHidden } from "@/lib/activity";
@@ -103,7 +103,71 @@ export default function SettingsPage() {
   const [switchPassword, setSwitchPassword] = useState("");
   const [switchLoading, setSwitchLoading] = useState(false);
   const [quickSwitchUsername, setQuickSwitchUsername] = useState("");
+  // 2026-11-30 連続スイープ 2341 #9: 復旧コードは SettingsPage 側の state で
+  // 持つ。従来は RecoveryCodeCard 内の useState だったため、アカウントタブ
+  // 以外へ移るとアンマウントされて発行直後のコードが消えた。
+  const [recoveryCode, setRecoveryCode] = useState<string | null>(null);
+  const [recoveryCodeExpiresAt, setRecoveryCodeExpiresAt] = useState<string | null>(null);
   const [reissuingUsername, setReissuingUsername] = useState("");
+  // 2026-11-29 連続スイープ 1541 #1: アバター／バナーアップロード中フラグと世代トークン。
+  const [uploadingAvatar, setUploadingAvatar] = useState(false);
+  const [uploadingBanner, setUploadingBanner] = useState(false);
+  const avatarUploadGenRef = useRef(0);
+  const bannerUploadGenRef = useRef(0);
+  // 2026-11-29 連続スイープ 1541 #20: AIデータ保存中フラグ。
+  const [savingAi, setSavingAi] = useState(false);
+  // 2026-11-29 連続スイープ 1541 #9: UIモード保存中ガード＋リロードタイマー（最大1回）。
+  const [savingUiMode, setSavingUiMode] = useState(false);
+  const savingUiModeRef = useRef(false);
+  const uiModeReloadTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const privacySavingRef = useRef(false);
+  const [privacySaving, setPrivacySaving] = useState(false);
+  // 2026-11-30 連続スイープ 2341 #11: togglePrivate 専用の in-flight ガード。
+  // privacySaving は patchPrivacy() 内でしか立たないため、申請件数フェッチ
+  // 中のダブルクリックをここで防ぐ。
+  const togglePrivateInFlightRef = useRef(false);
+  // 2026-11-29 連続スイープ 1541 #8: 通知トグルのキー単位 in-flight ガード。
+  const notifyInFlightRef = useRef(new Set<string>());
+  const notifyBannerInFlightRef = useRef(false);
+  const sensitiveInFlightRef = useRef(false);
+  // 2026-11-29 連続スイープ 1541 #16: トークン再発行クールダウンの期限（ms epoch）と表示用現在時刻。
+  const [reissueCooldownUntil, setReissueCooldownUntil] = useState(0);
+  const [reissueCooldownUsername, setReissueCooldownUsername] = useState("");
+  const [cooldownNow, setCooldownNow] = useState(0);
+  // 2026-11-29 連続スイープ 1541 #2: 外観デバウンスの保留分＋サーバー値（アンマウント時フラッシュ用）。
+  const appearancePendingRef = useRef<{ theme: string; accent: string } | null>(null);
+  // 2026-11-30 連続スイープ 2341 #29: 外観 PATCH の世代カウンタ（アバター
+  // アップロードと同じ方式）。遅い古い PATCH が新しいテーマを上書きしない。
+  const appearanceGenRef = useRef(0);
+  const meRef = useRef<any>(null);
+  // 2026-11-29 連続スイープ 1541 #19: msg 自動消去タイマー。
+  const msgTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // 2026-11-29 連続スイープ 1541 #19: タブ切替で msg をクリアする。
+  // 従来はプロフィールタブの成功メッセージが別タブに移っても残った。
+  useEffect(() => {
+    setMsg("");
+  }, [tab]);
+  // 2026-11-29 連続スイープ 1541 #19: msg は 8 秒で自動消去する。
+  useEffect(() => {
+    if (!msg) return;
+    if (msgTimerRef.current) clearTimeout(msgTimerRef.current);
+    msgTimerRef.current = setTimeout(() => setMsg(""), 8000);
+    return () => {
+      if (msgTimerRef.current) clearTimeout(msgTimerRef.current);
+    };
+  }, [msg]);
+  // 2026-11-29 連続スイープ 1541 #16: クールダウン表示の 1 秒刻み更新。期限切れで解除する。
+  useEffect(() => {
+    if (!reissueCooldownUntil) return;
+    setCooldownNow(Date.now());
+    const t = setInterval(() => {
+      const now = Date.now();
+      setCooldownNow(now);
+      if (now >= reissueCooldownUntil) setReissueCooldownUntil(0);
+    }, 1000);
+    return () => clearInterval(t);
+  }, [reissueCooldownUntil]);
 
   const [displayName, setDisplayName] = useState("");
   const [bio, setBio] = useState("");
@@ -190,6 +254,7 @@ export default function SettingsPage() {
   const formInitializedRef = useRef(false);
   useEffect(() => {
     if (me) {
+      meRef.current = me;
       if (!formInitializedRef.current) {
         formInitializedRef.current = true;
         setDisplayName(me.displayName || "");
@@ -230,7 +295,10 @@ export default function SettingsPage() {
       document.documentElement.className = me.theme || "dark";
       // 既存の不正な accentColor は --accent に入れない (無効な CSS 変数になるため)。
       document.documentElement.style.setProperty("--accent", isValidAccentColor(me.accentColor) ? me.accentColor : "#5865F2");
-      saveAccount({ username: me.username, displayName: me.displayName, avatarUrl: me.avatarUrl });
+      // 2026-11-29 連続スイープ 1541 #21: refetch のたびに lastUsedAt を
+      // 書き換えないよう、切替時フラグなし（= 既存の lastUsedAt を維持）で保存する。
+      // 実際の切替時は activate/パスワード切替経路が lastUsedAt を更新する。
+      saveAccount({ username: me.username, displayName: me.displayName, avatarUrl: me.avatarUrl }, { updateLastUsedAt: false });
       // 切替トークンが未発行の場合だけ再発行を試みる（トークンがある場合は
       // 再発行しない。他端末の未使用トークンを潰さないため）。
       ensureSwitchToken({ username: me.username, displayName: me.displayName, avatarUrl: me.avatarUrl });
@@ -260,6 +328,19 @@ export default function SettingsPage() {
     // ユーザー名変更だけ別PATCHで送る。
     const newUsername = username.trim();
     const wantsRename = newUsername !== "" && newUsername !== me?.username;
+    // 2026-11-29 連続スイープ 1541 #17: 改名は PATCH の前に検証する。
+    // 従来は 1〜2 文字の改名や currentPassword 空の改名も第2 PATCH に送り、
+    // プロフィール本体の保存後にサーバーに拒否される半成功になっていた。
+    if (wantsRename) {
+      if (newUsername.length < 3 || newUsername.length > 20) {
+        setMsg("ユーザー名は3〜20文字で入力してください");
+        return;
+      }
+      if (!currentPassword.trim()) {
+        setMsg("ユーザー名を変更するには現在のパスワードを入力してください");
+        return;
+      }
+    }
 
     const res = await fetch("/api/me", {
       method: "PATCH",
@@ -286,6 +367,11 @@ export default function SettingsPage() {
     const data2 = await res2.json().catch(() => ({}));
     if (!res2.ok) {
       setMsg(`プロフィールは保存しましたが、ユーザー名の変更に失敗しました（${data2.error || "変更できませんでした"}）。ユーザー名は変更されていません`);
+      // 2026-11-30 連続スイープ 2341 #12: 改名失敗時は入力欄を現在の
+      // ユーザー名に戻す。従来は失敗した新名が残り、formInitializedRef が
+      // 再取得した me からの再初期化を防ぐため、失敗した改名を黙って
+      // 再試行する形になっていた。
+      setUsername(me.username);
       mutate();
       return;
     }
@@ -306,24 +392,65 @@ export default function SettingsPage() {
   };
 
   const handleAvatarFile = async (file: File) => {
+    // 2026-11-29 連続スイープ 1541 #14: メモリに読む前にサイズ・種別を
+    // チェックする（20MB超・非画像を拒否し、理由付きで伝える）。
+    if (file.size > 20 * 1024 * 1024) {
+      setMsg("画像は20MB以下のものを選択してください");
+      return;
+    }
+    if (!file.type.startsWith("image/")) {
+      setMsg("画像ファイルを選択してください");
+      return;
+    }
+    // 2026-11-29 連続スイープ 1541 #1: 世代トークンで古い完了を無視する。
+    // 2枚連続選択で先に選んだ方の完了が遅れて届いても、新しい選択を上書きしない。
+    const gen = ++avatarUploadGenRef.current;
+    setUploadingAvatar(true);
     try {
       const url = await compressImage(file, 1024, 0.92, "avatars");
+      if (gen !== avatarUploadGenRef.current) return;
       setAvatarUrl(url);
-    } catch {
-      setMsg("アバター画像のアップロードに失敗しました");
+    } catch (e) {
+      if (gen !== avatarUploadGenRef.current) return;
+      setMsg(e instanceof Error && e.message ? e.message : "アバター画像のアップロードに失敗しました");
+    } finally {
+      if (gen === avatarUploadGenRef.current) setUploadingAvatar(false);
     }
   };
 
   const handleBannerFile = async (file: File) => {
+    // 2026-11-29 連続スイープ 1541 #14: メモリに読む前にサイズ・種別を
+    // チェックする（20MB超・非画像を拒否し、理由付きで伝える）。
+    if (file.size > 20 * 1024 * 1024) {
+      setMsg("画像は20MB以下のものを選択してください");
+      return;
+    }
+    if (!file.type.startsWith("image/")) {
+      setMsg("画像ファイルを選択してください");
+      return;
+    }
+    // 2026-11-29 連続スイープ 1541 #1: 世代トークンで古い完了を無視する。
+    const gen = ++bannerUploadGenRef.current;
+    setUploadingBanner(true);
     try {
       const url = await compressImage(file, 1600, 0.9, "posts");
+      if (gen !== bannerUploadGenRef.current) return;
       setBannerUrl(url);
-    } catch {
-      setMsg("バナー画像のアップロードに失敗しました");
+    } catch (e) {
+      if (gen !== bannerUploadGenRef.current) return;
+      setMsg(e instanceof Error && e.message ? e.message : "バナー画像のアップロードに失敗しました");
+    } finally {
+      if (gen === bannerUploadGenRef.current) setUploadingBanner(false);
     }
   };
 
   const handleAiMemoFile = async (file: File) => {
+    // 2026-11-29 連続スイープ 1541 #15: file.text() の前に 1MB 超を拒否する。
+    // 従来はファイル全体をメモリに読んでから 12,000 文字に切っていた。
+    if (file.size > 1024 * 1024) {
+      setMsg("AI向けデータのファイルは1MB以下のものを選択してください");
+      return;
+    }
     try {
       const text = (await file.text()).slice(0, 12000);
       setAiPersonaNotes((prev) => (prev ? `${prev}\n\n${text}`.slice(0, 12000) : text));
@@ -343,6 +470,10 @@ export default function SettingsPage() {
       setMsg("プロフィール情報を読み込めていません。少し待ってからもう一度お試しください");
       return;
     }
+    // 2026-11-29 連続スイープ 1541 #20: 保存中／連打ガード。従来は
+    // ボタンが !me のときだけ無効で、ダブルクリックで PATCH が重複した。
+    if (savingAi) return;
+    setSavingAi(true);
     try {
       const res = await fetch("/api/me", {
         method: "PATCH",
@@ -357,6 +488,8 @@ export default function SettingsPage() {
       }
     } catch {
       setMsg("AI向けデータの保存に失敗しました");
+    } finally {
+      setSavingAi(false);
     }
   };
 
@@ -396,6 +529,26 @@ export default function SettingsPage() {
     applyAppearancePreview(theme, nextAccent);
   };
 
+  // 2026-11-29 連続スイープ 1541 #2: 保存失敗時にプレビューキーを消し、
+  // サーバーテーマを再適用する。残すと UiModeApplier が未保存テーマを
+  // 適用し続け、永続 localStorage "theme" にまで書いてしまう。
+  const clearAppearancePreviewAndReapplyServer = () => {
+    try {
+      sessionStorage.removeItem("xcord:preview:theme");
+      sessionStorage.removeItem("xcord:preview:accent");
+    } catch {}
+    const serverTheme = meRef.current?.theme || "dark";
+    const serverAccent = meRef.current?.accentColor || "#5865F2";
+    setTheme(serverTheme);
+    setAccentColor(serverAccent);
+    document.documentElement.className = serverTheme;
+    if (isValidAccentColor(serverAccent)) {
+      document.documentElement.style.setProperty("--accent", serverAccent);
+      document.documentElement.style.setProperty("--accent-soft", `${serverAccent}22`);
+    }
+    window.dispatchEvent(new Event("xcord:appearance-preview"));
+  };
+
   // 2026-11-27 AI-UI第3波 3-4 (D-U1): 外観は変更したら自動で保存する
   // (下の useEffect で 600ms デバウンス)。「外観を保存」ボタンは廃止。
   // 検証ロジックは従来の saveAppearance と同じ (#RRGGBB 検証。
@@ -403,6 +556,10 @@ export default function SettingsPage() {
   const appearanceSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const persistAppearance = async (nextTheme: string, nextAccent: string) => {
     applyAppearancePreview(nextTheme, nextAccent);
+    // 2026-11-30 連続スイープ 2341 #29: 世代カウンタで古い PATCH の完了を
+    // 無視する。デバウンス中の PATCH と新しい変更が並走し、遅い古い方が
+    // あと勝ちで新しいテーマを上書きするのを防ぐ。
+    const gen = ++appearanceGenRef.current;
     // 2026-11-22 2341 #6: アクセントカラーの形式を保存前に検証する。
     // 従来は不正な値だとサーバーが 400 を返し、テーマ変更ごと失われていた。
     // 不正な場合はテーマだけ保存し、その旨を伝える。
@@ -413,6 +570,7 @@ export default function SettingsPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(accentOk ? { theme: nextTheme, accentColor: nextAccent } : { theme: nextTheme }),
       });
+      if (gen !== appearanceGenRef.current) return;
       if (res.ok) {
         try {
           sessionStorage.removeItem("xcord:preview:theme");
@@ -424,12 +582,15 @@ export default function SettingsPage() {
         mutate();
       } else {
         setMsg("外観の保存に失敗しました");
+        clearAppearancePreviewAndReapplyServer();
       }
     } catch {
       // 2026-11-28 0741 #3: 従来は try/catch が無く、通信失敗時に
       // 未処理 reject になっていた。デバウンス呼び出し (void) のため
       // 呼び出し側でも拾えない。
+      if (gen !== appearanceGenRef.current) return;
       setMsg("外観の保存に失敗しました");
+      clearAppearancePreviewAndReapplyServer();
     }
   };
   // D-U1: テーマ／アクセント変更を 600ms デバウンスして自動 PATCH する。
@@ -440,7 +601,9 @@ export default function SettingsPage() {
     if (!formInitializedRef.current || !me) return;
     if (theme === (me.theme || "dark") && accentColor === (me.accentColor || "#5865F2")) return;
     if (appearanceSaveTimerRef.current) clearTimeout(appearanceSaveTimerRef.current);
+    appearancePendingRef.current = { theme, accent: accentColor };
     appearanceSaveTimerRef.current = setTimeout(() => {
+      appearancePendingRef.current = null;
       void persistAppearance(theme, accentColor);
     }, 600);
     return () => {
@@ -448,40 +611,99 @@ export default function SettingsPage() {
     };
   }, [theme, accentColor, me]);
 
+  // 2026-11-30 連続スイープ 2341 #8: アンマウント時に UI モード変更の
+  // リロードタイマーをクリアする。従来はクリアがなく、モード変更から
+  // 800ms 以内に別ページへ移動すると移動先がフルリロードされた。
+  useEffect(() => {
+    return () => {
+      if (uiModeReloadTimerRef.current) {
+        clearTimeout(uiModeReloadTimerRef.current);
+        uiModeReloadTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  // 2026-11-29 連続スイープ 1541 #2: アンマウント時に保留中のデバウンス
+  // 保存をフラッシュする。従来は effect クリーンアップでタイマーを破棄する
+  // だけだったため、変更後 600ms 以内の離脱で保存が黙って消えていた。
+  useEffect(() => {
+    return () => {
+      if (appearanceSaveTimerRef.current) clearTimeout(appearanceSaveTimerRef.current);
+      const pending = appearancePendingRef.current;
+      appearancePendingRef.current = null;
+      if (pending && formInitializedRef.current && meRef.current) {
+        const serverTheme = meRef.current.theme || "dark";
+        const serverAccent = meRef.current.accentColor || "#5865F2";
+        if (pending.theme !== serverTheme || pending.accent !== serverAccent) {
+          void persistAppearance(pending.theme, pending.accent);
+        }
+      }
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const saveUiMode = async (mode: string) => {
+    // 2026-11-29 連続スイープ 1541 #9: 保存中ガード（state＋refの二重）。
+    // 2つのモードを素早く押すと PATCH が2発飛び、先のリロードが後の
+    // PATCH を中断しうるため、保存中は受け付けずリロードも最大1回だけにする。
+    if (savingUiModeRef.current) return;
     const prev = uiMode;
     setUiMode(mode);
-    const res = await fetch("/api/me", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ uiMode: mode }),
-    });
-    if (res.ok) {
-      setMsg("UIモードを変更しました。反映のため画面をリロードします");
-      mutate();
-      setTimeout(() => location.reload(), 800);
-    } else {
+    savingUiModeRef.current = true;
+    setSavingUiMode(true);
+    try {
+      const res = await fetch("/api/me", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ uiMode: mode }),
+      });
+      if (res.ok) {
+        setMsg("UIモードを変更しました。反映のため画面をリロードします");
+        mutate();
+        if (!uiModeReloadTimerRef.current) {
+          uiModeReloadTimerRef.current = setTimeout(() => location.reload(), 800);
+        }
+      } else {
+        setUiMode(prev);
+        setMsg("表示モードの変更に失敗しました");
+      }
+    } catch {
       setUiMode(prev);
       setMsg("表示モードの変更に失敗しました");
+    } finally {
+      savingUiModeRef.current = false;
+      setSavingUiMode(false);
     }
   };
 
   const patchPrivacy = async (patch: { isPrivate?: boolean; hideOnlineStatus?: boolean }, successMessage: string) => {
-    const res = await fetch("/api/me", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(patch),
-    });
-    if (res.ok) {
-      if (typeof patch.isPrivate === "boolean") setIsPrivate(patch.isPrivate);
-      if (typeof patch.hideOnlineStatus === "boolean") {
-        setHideOnlineStatus(patch.hideOnlineStatus);
-        window.dispatchEvent(new CustomEvent("presence:visibility-changed", { detail: { hidden: patch.hideOnlineStatus } }));
+    // 2026-11-29 連続スイープ 1541 #9: 連打ガード。togglePrivate からの
+    // fire-and-forget 連打でも PATCH は1本だけにする。
+    if (privacySavingRef.current) return;
+    privacySavingRef.current = true;
+    setPrivacySaving(true);
+    try {
+      const res = await fetch("/api/me", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(patch),
+      });
+      if (res.ok) {
+        if (typeof patch.isPrivate === "boolean") setIsPrivate(patch.isPrivate);
+        if (typeof patch.hideOnlineStatus === "boolean") {
+          setHideOnlineStatus(patch.hideOnlineStatus);
+          window.dispatchEvent(new CustomEvent("presence:visibility-changed", { detail: { hidden: patch.hideOnlineStatus } }));
+        }
+        setMsg(successMessage);
+        mutate();
+      } else {
+        setMsg("設定の変更に失敗しました");
       }
-      setMsg(successMessage);
-      mutate();
-    } else {
+    } catch {
       setMsg("設定の変更に失敗しました");
+    } finally {
+      privacySavingRef.current = false;
+      setPrivacySaving(false);
     }
   };
 
@@ -490,8 +712,14 @@ export default function SettingsPage() {
   // 0 件なら確認なしでそのまま解除する。SWR の件数がまだ読めていない場合は
   // 直接 API から件数を取り直す。
   const togglePrivate = async () => {
+    // 2026-11-30 連続スイープ 2341 #11: 先頭で in-flight ガードを立てる。
+    // 従来は privacySaving が patchPrivacy() 内でしか立たず、申請件数
+    // フェッチ中のダブルクリックで fetch と confirm() が2重に走った。
+    if (togglePrivateInFlightRef.current) return;
+    togglePrivateInFlightRef.current = true;
+    try {
     if (!isPrivate) {
-      patchPrivacy({ isPrivate: true }, "鍵アカウントを有効化しました");
+      await patchPrivacy({ isPrivate: true }, "鍵アカウントを有効化しました");
       return;
     }
     let pending = Array.isArray(followRequests) ? followRequests.length : -1;
@@ -517,7 +745,10 @@ export default function SettingsPage() {
       }
     }
     if (pending > 0 && !confirm(`鍵アカウントを解除すると、保留中のフォロー申請 ${pending} 件がすべて承認され、申請中の全員がフォロワーになります。解除しますか？`)) return;
-    patchPrivacy({ isPrivate: false }, "鍵アカウントを解除しました");
+    await patchPrivacy({ isPrivate: false }, "鍵アカウントを解除しました");
+    } finally {
+      togglePrivateInFlightRef.current = false;
+    }
   };
 
   const changePassword = async () => {
@@ -555,52 +786,89 @@ export default function SettingsPage() {
   };
 
   const toggleNotifyPref = async (key: keyof typeof notifyPrefs) => {
+    // 2026-11-29 連続スイープ 1541 #8: キー単位の in-flight ガード。
+    // ダブルクリックで逆値の PATCH が2発飛ぶのを防ぐ。
+    if (notifyInFlightRef.current.has(key)) return;
     const prev = notifyPrefs[key];
     const next = { ...notifyPrefs, [key]: !prev };
     setNotifyPrefs(next);
-    const res = await fetch("/api/me", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ [key]: next[key] }),
-    });
-    if (!res.ok) {
-      setNotifyPrefs({ ...notifyPrefs, [key]: prev });
+    notifyInFlightRef.current.add(key);
+    try {
+      const res = await fetch("/api/me", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ [key]: next[key] }),
+      });
+      if (!res.ok) {
+        // 2026-11-29 連続スイープ 1541 #8: 関数型ロールバック。従来の
+        // スナップショット式は、その間にトグルした別キーまで巻き戻していた。
+        setNotifyPrefs((p) => ({ ...p, [key]: prev }));
+        setMsg("通知設定の変更に失敗しました");
+      }
+    } catch {
+      setNotifyPrefs((p) => ({ ...p, [key]: prev }));
       setMsg("通知設定の変更に失敗しました");
+    } finally {
+      notifyInFlightRef.current.delete(key);
     }
   };
 
   const toggleNotifyBanner = async () => {
+    // 2026-11-29 連続スイープ 1541 #8: toggleNotifyPref と同型の連打ガード。
+    if (notifyBannerInFlightRef.current) return;
     const prev = notifyBanner;
     const next = !prev;
     setNotifyBanner(next);
-    const res = await fetch("/api/me", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ notifyBanner: next }),
-    });
-    if (!res.ok) {
+    notifyBannerInFlightRef.current = true;
+    try {
+      const res = await fetch("/api/me", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ notifyBanner: next }),
+      });
+      if (!res.ok) {
+        setNotifyBanner(prev);
+        setMsg("通知設定の変更に失敗しました");
+      }
+    } catch {
       setNotifyBanner(prev);
       setMsg("通知設定の変更に失敗しました");
+    } finally {
+      notifyBannerInFlightRef.current = false;
     }
   };
 
   const changeSensitiveVisibility = async (next: "show" | "blur" | "hide") => {
+    // 2026-11-29 連続スイープ 1541 #8: toggleNotifyPref と同型の連打ガード。
+    if (sensitiveInFlightRef.current) return;
     const prev = sensitiveVisibility;
     setSensitiveVisibility(next);
-    const res = await fetch("/api/me", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ sensitiveVisibility: next }),
-    });
-    if (!res.ok) {
+    sensitiveInFlightRef.current = true;
+    try {
+      const res = await fetch("/api/me", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sensitiveVisibility: next }),
+      });
+      if (!res.ok) {
+        setSensitiveVisibility(prev);
+        setMsg("センシティブ表示設定の変更に失敗しました");
+      }
+    } catch {
       setSensitiveVisibility(prev);
       setMsg("センシティブ表示設定の変更に失敗しました");
+    } finally {
+      sensitiveInFlightRef.current = false;
     }
   };
 
   const forgetSavedAccount = (username: string) => {
-    removeSavedAccount(username);
-    setSavedAccounts(readSavedAccounts());
+    // 2026-11-29 連続スイープ 1541 #7: write 失敗（容量超過等）でも
+    // 未処理 reject にならないよう成否を見て、行が残る場合は伝える。
+    void removeSavedAccount(username).then((ok) => {
+      setSavedAccounts(readSavedAccounts());
+      if (!ok) setMsg("端末からの削除に失敗しました。ストレージを確認してからもう一度お試しください");
+    });
     if (switchUsername === username) setSwitchUsername("");
   };
 
@@ -633,6 +901,8 @@ export default function SettingsPage() {
   };
 
   const quickSwitchAccount = async (accountUsername: string) => {
+    // 2026-11-29 連続スイープ 1541 #10: 実行中は2回目の切替を始めない。
+    if (quickSwitchUsername) return;
     setQuickSwitchUsername(accountUsername);
     const result = await activateSavedAccount(accountUsername);
     if (!result.ok) {
@@ -658,11 +928,24 @@ export default function SettingsPage() {
   // 他アカウントのトークンはそのアカウントのセッションが無いと発行できないため、
   // 再発行ボタンは現在のアカウントの行にだけ出す。
   const reissueToken = async (accountUsername: string) => {
+    if (reissuingUsername === accountUsername) return;
     setReissuingUsername(accountUsername);
-    const ok = await ensureSwitchToken({ username: accountUsername, displayName: me?.displayName, avatarUrl: me?.avatarUrl });
+    // 2026-11-29 連続スイープ 1541 #16: クールダウン中は「失敗」ではなく
+    // 待つよう伝える（カウントダウン付きでボタンを無効化する）。
+    const result = await ensureSwitchTokenDetailed({ username: accountUsername, displayName: me?.displayName, avatarUrl: me?.avatarUrl });
     setReissuingUsername("");
     setSavedAccounts(readSavedAccounts());
-    setMsg(ok ? "切り替えトークンを再発行しました" : "トークンの再発行に失敗しました。パスワードでログインし直してください");
+    if (result.ok) {
+      setReissueCooldownUntil(0);
+      setMsg("切り替えトークンを再発行しました");
+    } else if (result.cooldown) {
+      const sec = Math.max(1, Math.ceil((result.retryAfterMs ?? 0) / 1000));
+      setReissueCooldownUsername(accountUsername);
+      setReissueCooldownUntil(Date.now() + (result.retryAfterMs ?? 0));
+      setMsg(`切り替えトークンの再発行はしばらく待ってからお試しください（あと約${sec}秒）`);
+    } else {
+      setMsg("トークンの再発行に失敗しました。パスワードでログインし直してください");
+    }
   };
 
   return (
@@ -865,7 +1148,7 @@ export default function SettingsPage() {
               </div>
             </div>
           </div>
-          <button className="btn" onClick={saveProfile} disabled={savingProfile || !me}>保存</button>
+          <button className="btn" onClick={saveProfile} disabled={savingProfile || uploadingAvatar || uploadingBanner || !me}>保存</button>
           {meError && <div className="text-sm text-red-400">プロフィールの読み込みに失敗しました。ページを再読み込みしてください。</div>}
         </div>
       )}
@@ -967,7 +1250,7 @@ export default function SettingsPage() {
           {UI_MODES.map((m) => {
             const Icon = m.icon;
             return (
-              <button key={m.id} onClick={() => saveUiMode(m.id)} aria-pressed={uiMode === m.id} className={`w-full text-left p-4 rounded-lg border-2 flex items-start gap-3 transition-all press-scale ${uiMode === m.id ? "border-[var(--accent)] bg-[var(--accent)]/10 animate-scale-in" : "border-app hover:bg-tertiary"}`}>
+              <button key={m.id} onClick={() => saveUiMode(m.id)} disabled={savingUiMode} aria-pressed={uiMode === m.id} className={`w-full text-left p-4 rounded-lg border-2 flex items-start gap-3 transition-all press-scale ${uiMode === m.id ? "border-[var(--accent)] bg-[var(--accent)]/10 animate-scale-in" : "border-app hover:bg-tertiary"}`}>
                 <Icon size={24} className={uiMode === m.id ? "accent" : "text-muted"} />
                 <div>
                   <div className="font-bold">{m.name}{uiMode === m.id ? " ✓ 選択中" : ""}</div>
@@ -1087,7 +1370,7 @@ export default function SettingsPage() {
             </label>
             <div className="text-xs text-muted">{aiPersonaNotes.length}/12000文字</div>
           </div>
-          <button className="btn" onClick={saveAiProfile} disabled={!me}>AIデータを保存</button>
+          <button className="btn" onClick={saveAiProfile} disabled={savingAi || !me}>{savingAi ? "保存中..." : "AIデータを保存"}</button>
         </div>
       )}
 
@@ -1111,7 +1394,7 @@ export default function SettingsPage() {
               <div className="font-medium inline-flex items-center gap-2"><Lock size={16} /> 鍵アカウント</div>
               <div className="text-sm text-muted mt-1">解除すると、保留中のフォロー申請はすべて承認されます。</div>
             </div>
-            <button type="button" role="switch" aria-checked={isPrivate} onClick={() => togglePrivate()} className={`w-11 h-6 rounded-full relative transition-colors shrink-0 ${isPrivate ? "accent-bg" : "bg-tertiary"}`}>
+            <button type="button" role="switch" aria-checked={isPrivate} disabled={privacySaving} onClick={() => togglePrivate()} className={`w-11 h-6 rounded-full relative transition-colors shrink-0 ${isPrivate ? "accent-bg" : "bg-tertiary"}`}>
               <span className={`absolute top-0.5 left-0.5 w-5 h-5 bg-white rounded-full transition-transform ${isPrivate ? "translate-x-5" : ""}`} />
             </button>
           </div>
@@ -1119,7 +1402,7 @@ export default function SettingsPage() {
             <div>
               <div className="font-medium inline-flex items-center gap-2"><EyeOff size={16} /> オンライン表示を隠す</div>
             </div>
-            <button type="button" role="switch" aria-checked={hideOnlineStatus} onClick={() => patchPrivacy({ hideOnlineStatus: !hideOnlineStatus }, !hideOnlineStatus ? "オンライン表示を非表示にしました" : "オンライン表示を公開しました")} className={`w-11 h-6 rounded-full relative transition-colors shrink-0 ${hideOnlineStatus ? "accent-bg" : "bg-tertiary"}`}>
+            <button type="button" role="switch" aria-checked={hideOnlineStatus} disabled={privacySaving} onClick={() => patchPrivacy({ hideOnlineStatus: !hideOnlineStatus }, !hideOnlineStatus ? "オンライン表示を非表示にしました" : "オンライン表示を公開しました")} className={`w-11 h-6 rounded-full relative transition-colors shrink-0 ${hideOnlineStatus ? "accent-bg" : "bg-tertiary"}`}>
               <span className={`absolute top-0.5 left-0.5 w-5 h-5 bg-white rounded-full transition-transform ${hideOnlineStatus ? "translate-x-5" : ""}`} />
             </button>
           </div>
@@ -1183,7 +1466,7 @@ export default function SettingsPage() {
                     <button
                       type="button"
                       onClick={() => (tokenStatus === "valid" ? quickSwitchAccount(account.username) : setSwitchUsername(account.username))}
-                      disabled={isSwitching}
+                      disabled={isSwitching || quickSwitchUsername !== ""}
                       className="flex items-center gap-3 min-w-0 flex-1 text-left"
                     >
                       <div className="w-11 h-11 rounded-full accent-bg overflow-hidden flex items-center justify-center text-white font-bold shrink-0">
@@ -1208,20 +1491,22 @@ export default function SettingsPage() {
                       <button
                         type="button"
                         onClick={() => reissueToken(account.username)}
-                        disabled={reissuingUsername === account.username}
+                        disabled={reissuingUsername === account.username || quickSwitchUsername !== "" || (reissueCooldownUsername === account.username && reissueCooldownUntil > cooldownNow)}
                         className="text-xs accent hover:underline shrink-0"
                       >
-                        {reissuingUsername === account.username ? "再発行中…" : "トークンを再発行"}
+                        {reissuingUsername === account.username ? "再発行中…" : reissueCooldownUsername === account.username && reissueCooldownUntil > cooldownNow ? `再発行まであと${Math.max(1, Math.ceil((reissueCooldownUntil - cooldownNow) / 1000))}秒` : "トークンを再発行"}
                       </button>
                     )}
-                    <button type="button" onClick={() => forgetSavedAccount(account.username)} className="text-xs text-muted hover:text-red-400 shrink-0">端末から削除</button>
+                    <button type="button" onClick={() => forgetSavedAccount(account.username)} disabled={quickSwitchUsername !== ""} className="text-xs text-muted hover:text-red-400 shrink-0 disabled:opacity-50">端末から削除</button>
                   </div>
                 );
               })}
             </div>
           </div>
-          <RecoveryCodeCard />
-          <DeleteAccountCard username={me?.username} />
+          {/* 2026-11-30 連続スイープ 2341 #9: コード state は SettingsPage 側で
+              持つため、タブを切り替えてもカードが消えずコードが残る。 */}
+          <RecoveryCodeCard code={recoveryCode} expiresAt={recoveryCodeExpiresAt} onIssued={(c, e) => { setRecoveryCode(c); setRecoveryCodeExpiresAt(e); }} />
+          <DeleteAccountCard username={me?.username} meLoaded={!!me} />
         </div>
           )}
         </div>
@@ -1323,11 +1608,12 @@ function ProfileImagePicker({
   );
 }
 
-function RecoveryCodeCard() {
+function RecoveryCodeCard({ code, expiresAt, onIssued }: { code: string | null; expiresAt: string | null; onIssued: (code: string, expiresAt: string | null) => void }) {
   // C4: アカウント復旧コードの発行。ログイン中に発行しておく使い捨てコード
   // (7 日有効・1 回限り)。平文はこの画面でのみ一度だけ表示する。
-  const [code, setCode] = useState<string | null>(null);
-  const [expiresAt, setExpiresAt] = useState<string | null>(null);
+  // 2026-11-30 連続スイープ 2341 #9: code / expiresAt は親 (SettingsPage)
+  // の state で持つ。従来はこのカード内の useState だったため、タブ切替で
+  // アンマウントされて発行直後のコードが消えた。
   const [issuing, setIssuing] = useState(false);
   const [error, setError] = useState("");
   const [copied, setCopied] = useState(false);
@@ -1340,8 +1626,7 @@ function RecoveryCodeCard() {
       const res = await fetch("/api/account-recovery/token", { method: "POST" });
       const d = await res.json();
       if (!res.ok) throw new Error(d.error || "発行に失敗しました");
-      setCode(d.recoveryCode);
-      setExpiresAt(d.expiresAt);
+      onIssued(d.recoveryCode, d.expiresAt);
       setCopied(false);
     } catch (e) {
       setError(e instanceof Error ? e.message : "発行に失敗しました");
@@ -1380,7 +1665,7 @@ function RecoveryCodeCard() {
   );
 }
 
-function DeleteAccountCard({ username }: { username?: string | null }) {
+function DeleteAccountCard({ username, meLoaded }: { username?: string | null; meLoaded?: boolean }) {
   // アカウント削除。削除 API (DELETE /api/me) はパスワード確認付きで、
   // 投稿・DM・フォロー・通知・セッション等をすべて連鎖削除する。
   // 削除後は復旧ページへ移動する (signOut はしない。/recover が古い JWT
@@ -1390,8 +1675,23 @@ function DeleteAccountCard({ username }: { username?: string | null }) {
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState("");
   const [done, setDone] = useState(false);
+  // 2026-11-29 連続スイープ 1541 #22: リダイレクトタイマーを保持し、
+  // アンマウント時にクリアする（離脱後の意図しない遷移を防ぐ）。
+  const redirectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => {
+    return () => {
+      if (redirectTimerRef.current) clearTimeout(redirectTimerRef.current);
+    };
+  }, []);
 
   const remove = async () => {
+    // 2026-11-30 連続スイープ 2341 #32: me 未読込の間は削除しない。従来は
+    // username が undefined でも削除が進み、削除済みアカウントの保存行が
+    // 端末に残った（ボタンも meLoaded で無効化する）。
+    if (!meLoaded) {
+      setError("アカウント情報を読み込めていません。少し待ってからもう一度お試しください");
+      return;
+    }
     if (!password) {
       setError("現在のパスワードを入力してください");
       return;
@@ -1409,10 +1709,12 @@ function DeleteAccountCard({ username }: { username?: string | null }) {
       const d = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(d.error || "削除に失敗しました");
       // 端末に保存した切替用アカウント情報も消す (サーバー側の切替トークンは
-      // 削除 API が無効化済み)。
-      if (username) removeSavedAccount(username);
+      // 削除 API が無効化済みのため、revoke は失敗しても遷移を続ける)。
+      // 2026-11-29 連続スイープ 1541 #22: revoke を await する。従来は
+      // await なしで、遷移で revoke fetch が切られうる構造だった。
+      if (username) await removeSavedAccount(username);
       setDone(true);
-      setTimeout(() => router.replace("/recover"), 1200);
+      redirectTimerRef.current = setTimeout(() => router.replace("/recover"), 1200);
     } catch (e) {
       setError(e instanceof Error ? e.message : "削除に失敗しました");
     } finally {
@@ -1440,14 +1742,14 @@ function DeleteAccountCard({ username }: { username?: string | null }) {
         <input type="password" className="input" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="パスワード" autoComplete="current-password" />
       </div>
       {error && <div className="text-sm text-red-400">{error}</div>}
-      <button className="btn-ghost border border-red-500/50 text-red-400" onClick={remove} disabled={deleting}>{deleting ? "削除中..." : "アカウントを削除する"}</button>
+      <button className="btn-ghost border border-red-500/50 text-red-400" onClick={remove} disabled={deleting || !meLoaded}>{deleting ? "削除中..." : "アカウントを削除する"}</button>
     </div>
   );
 }
 
 function FollowRequestsSection() {
   // B5: 鍵アカウントへのフォロー申請一覧。承認すると初めて Follow が作られる。
-  const { data: requests, error: requestsError, mutate } = useSWR("/api/follow-requests", strictFetcher);
+  const { data: requests, error: requestsError, mutate, isLoading } = useSWR("/api/follow-requests", strictFetcher);
   const [busyId, setBusyId] = useState<string | null>(null);
 
   const decide = async (id: string, action: "approve" | "reject") => {
@@ -1477,9 +1779,13 @@ function FollowRequestsSection() {
         <div className="text-sm text-muted mt-1">鍵アカウントへのフォロー申請です。承認するまで相手はフォロワーにならず、投稿も見られません。</div>
       </div>
       {requestsError && <div className="text-sm text-red-400">フォロー申請の読み込みに失敗しました<button className="underline ml-2" onClick={() => mutate()}>再読み込み</button></div>}
-      {!requestsError && (!requests || requests.length === 0) && <div className="text-sm text-muted">承認待ちの申請はありません</div>}
+      {/* 2026-11-30 連続スイープ 2341 #7: 読込中は空メッセージを出さない。
+          従来は data が undefined の間も「承認待ちの申請はありません」と出た。 */}
+      {isLoading && <div className="text-sm text-muted">読み込み中…</div>}
+      {!requestsError && !isLoading && (!Array.isArray(requests) || requests.length === 0) && <div className="text-sm text-muted">承認待ちの申請はありません</div>}
       <div className="space-y-2">
-        {requests?.map((r: any) => (
+        {/* 2026-11-29 連続スイープ 1541 #18: 非配列の成功ペイロードで描画が落ちないようガードする。 */}
+        {(Array.isArray(requests) ? requests : []).map((r: any) => (
           <div key={r.id} className="flex items-center gap-3 rounded-2xl bg-tertiary/40 p-3">
             <Link href={`/profile/${r.requester.username}`} className="flex items-center gap-3 min-w-0 flex-1">
               {/* 2026-11-26 日次 #14: B1以前の任意ホストアバターを生<img>で描画していたため、
@@ -1500,7 +1806,7 @@ function FollowRequestsSection() {
 }
 
 function PostNotifySubscriptionsCard() {
-  const { data: subs, error: subsError, mutate } = useSWR("/api/me/notify-subscriptions", strictFetcher);
+  const { data: subs, error: subsError, mutate, isLoading } = useSWR("/api/me/notify-subscriptions", strictFetcher);
   // B4 (2026-11-18 23:41): 解除 API はトグル式のため、連打で解除→再購読と
   // 反転する。解除ボタンごとに送信中ガードを付け、完了まで disabled にする。
   const [unsubscribing, setUnsubscribing] = useState<string | null>(null);
@@ -1527,9 +1833,13 @@ function PostNotifySubscriptionsCard() {
         <div className="font-bold inline-flex items-center gap-2"><BellRing size={16} /> 投稿通知を受け取っているユーザー</div>
       </div>
       {subsError && <div className="text-sm text-red-400">購読一覧の読み込みに失敗しました<button className="underline ml-2" onClick={() => mutate()}>再読み込み</button></div>}
-      {!subsError && subs?.length === 0 && <div className="text-sm text-muted">まだ購読しているユーザーはいません</div>}
+      {/* 2026-11-30 連続スイープ 2341 #7: 読込中は空メッセージを出さない。
+          従来は data が undefined の間も「まだ購読しているユーザーはいません」と出た。 */}
+      {isLoading && <div className="text-sm text-muted">読み込み中…</div>}
+      {!subsError && !isLoading && (!Array.isArray(subs) || subs.length === 0) && <div className="text-sm text-muted">まだ購読しているユーザーはいません</div>}
       <div className="space-y-2">
-        {subs?.map((u: any) => (
+        {/* 2026-11-29 連続スイープ 1541 #18: 非配列の成功ペイロードで描画が落ちないようガードする。 */}
+        {(Array.isArray(subs) ? subs : []).map((u: any) => (
           <div key={u.id} className="flex items-center gap-3 rounded-2xl bg-tertiary/40 p-3">
             <Link href={`/profile/${u.username}`} className="flex items-center gap-3 min-w-0 flex-1">
               {/* 2026-11-26 日次 #14: B1以前の任意ホストアバターを生<img>で描画していたため、
@@ -1551,7 +1861,48 @@ function PostNotifySubscriptionsCard() {
 function DevicesTab() {
   // 2026-11-21 B2 (0741 #9): 失敗時に throw する strictFetcher を使う。
   // 従来の fetcher は !r.ok 時に undefined を返し、無言の空白になっていた。
-  const { data: sessions, error: sessionsError, mutate } = useSWR("/api/me/sessions", strictFetcher);
+  const { data, error: sessionsError, mutate, isLoading } = useSWR("/api/me/sessions", strictFetcher);
+  // 2026-11-29 連続スイープ 1541 #4: 端末一覧はカーソルページング付きの
+  // { sessions, hasMore, nextCursor, nextCursorId } になった。旧配列の
+  // キャッシュが残っていても描画できるよう両形に対応する。
+  const sessions: any[] = Array.isArray(data) ? data : Array.isArray((data as any)?.sessions) ? (data as any).sessions : [];
+  const hasMore = Array.isArray(data) ? false : Boolean((data as any)?.hasMore);
+  const nextCursor = Array.isArray(data) ? null : (data as any)?.nextCursor ?? null;
+  const nextCursorId = Array.isArray(data) ? null : (data as any)?.nextCursorId ?? null;
+  const [extraSessions, setExtraSessions] = useState<any[]>([]);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [moreError, setMoreError] = useState("");
+  const [extraHasMore, setExtraHasMore] = useState<boolean | null>(null);
+  const nextCursorRef = useRef<{ cursor: string | null; cursorId: string | null } | null>(null);
+  const allSessions = [...sessions, ...extraSessions.filter((s: any) => !sessions.some((q: any) => q.id === s.id))];
+  // 2026-11-29 連続スイープ 1541 #4: 2 ページ目以降のカーソルは ref に保持する。
+  const effectiveCursor = nextCursorRef.current?.cursor ?? nextCursor;
+  const effectiveCursorId = nextCursorRef.current?.cursorId ?? nextCursorId;
+  const effectiveHasMore = extraHasMore ?? hasMore;
+
+  const loadMore = async () => {
+    if (!effectiveCursor || loadingMore) return;
+    setLoadingMore(true);
+    setMoreError("");
+    try {
+      const q = new URLSearchParams({ cursor: effectiveCursor, ...(effectiveCursorId ? { cursorId: effectiveCursorId } : {}) });
+      const res = await fetch(`/api/me/sessions?${q.toString()}`);
+      if (!res.ok) throw new Error("failed");
+      const page = await res.json();
+      setExtraSessions((prev) => [...prev, ...((page?.sessions as any[]) || [])]);
+      if (page?.hasMore && page?.nextCursor) {
+        nextCursorRef.current = { cursor: page.nextCursor, cursorId: page.nextCursorId ?? null };
+        setExtraHasMore(true);
+      } else {
+        nextCursorRef.current = null;
+        setExtraHasMore(false);
+      }
+    } catch {
+      setMoreError("追加の読み込みに失敗しました");
+    } finally {
+      setLoadingMore(false);
+    }
+  };
 
   const [loggingOutId, setLoggingOutId] = useState<string | null>(null);
 
@@ -1565,7 +1916,13 @@ function DevicesTab() {
     setLoggingOutId(id);
     try {
       const res = await fetch(`/api/me/sessions/${id}`, { method: "DELETE" });
-      if (res.ok || res.status === 404) mutate();
+      if (res.ok || res.status === 404) {
+        // 2026-11-29 連続スイープ 1541 #4: 追加ページも取り直す（削除済み行が残らないよう）。
+        setExtraSessions([]);
+        nextCursorRef.current = null;
+        setExtraHasMore(null);
+        mutate();
+      }
       else alert((await res.json().catch(() => ({}))).error || "端末のログアウトに失敗しました");
     } catch {
       alert("端末のログアウトに失敗しました");
@@ -1583,11 +1940,23 @@ function DevicesTab() {
     return "その他の端末";
   };
 
+  // 2026-11-30 連続スイープ 2341 #31: createdAt が不正な行は「不明」に
+  // フォールバックする。従来は new Date(...).toLocaleString() を無条件に
+  // 呼び "Invalid Date" が出た。
+  const formatSessionDate = (value: any) => {
+    const d = new Date(value);
+    return Number.isNaN(d.getTime()) ? "不明" : d.toLocaleString("ja-JP");
+  };
+
   return (
     <div className="card space-y-2">
-      {sessionsError && <div className="text-sm text-red-400">端末一覧の読み込みに失敗しました。通信状況を確認して、設定を開き直してください。</div>}
-      {!sessionsError && sessions?.length === 0 && <div className="text-sm text-muted">ログイン中の端末はありません</div>}
-      {sessions?.map((s: any) => (
+      {sessionsError && <div className="text-sm text-red-400">端末一覧の読み込みに失敗しました。通信状況を確認して、設定を開き直してください。{/* 2026-11-30 連続スイープ 2341 #24: 再試行ボタンを付ける。従来は開き直すしかなかった。 */}<button className="underline ml-2" onClick={() => mutate()}>再試行する</button></div>}
+      {/* 2026-11-30 連続スイープ 2341 #7: 読込中は空メッセージを出さない。
+          従来は data が undefined の間も「ログイン中の端末はありません」と出た。 */}
+      {isLoading && <div className="text-sm text-muted">読み込み中…</div>}
+      {!sessionsError && !isLoading && allSessions.length === 0 && <div className="text-sm text-muted">ログイン中の端末はありません</div>}
+      {/* 2026-11-29 連続スイープ 1541 #18: 非配列の成功ペイロードで描画が落ちないようガードする。 */}
+      {allSessions.map((s: any) => (
         <div key={s.id} className="flex items-center gap-3 p-2 rounded-lg bg-tertiary/40">
           {/iphone|ipad|android/i.test(s.userAgent || "") ? <Smartphone size={20} className="text-muted shrink-0" /> : <Monitor size={20} className="text-muted shrink-0" />}
           <div className="flex-1 min-w-0">
@@ -1595,15 +1964,25 @@ function DevicesTab() {
               {describe(s.userAgent)}
               {s.isCurrent && <span className="text-xs accent">この端末</span>}
             </div>
-            <div className="text-xs text-muted">ログイン日時: {new Date(s.createdAt).toLocaleString("ja-JP")}</div>
+            <div className="text-xs text-muted">ログイン日時: {formatSessionDate(s.createdAt)}</div>
           </div>
+          {/* 2026-11-30 連続スイープ 2341 #23: loggingOutId が立っている間は
+              全行のログアウトボタンを無効化する。従来は実行中の行だけ無効で、
+              他行は押しても無言で何も起きないデッドクリックになった。 */}
           {!s.isCurrent && (
-            <button onClick={() => logout(s.id)} disabled={loggingOutId === s.id} className="text-muted hover:text-red-400 shrink-0 disabled:opacity-50" title="ログアウト">
+            <button onClick={() => logout(s.id)} disabled={!!loggingOutId} className="text-muted hover:text-red-400 shrink-0 disabled:opacity-50" title="ログアウト">
               <LogOut size={16} />
             </button>
           )}
         </div>
       ))}
+      {/* 2026-11-29 連続スイープ 1541 #4: 50 件を超える古いセッションも辿れる。 */}
+      {moreError && <div className="text-sm text-red-400">{moreError}</div>}
+      {effectiveHasMore && (
+        <button onClick={loadMore} disabled={loadingMore} className="text-sm accent disabled:opacity-50">
+          {loadingMore ? "読み込み中..." : "もっと見る"}
+        </button>
+      )}
     </div>
   );
 }

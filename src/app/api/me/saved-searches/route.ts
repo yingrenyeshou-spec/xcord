@@ -21,19 +21,26 @@ export async function GET() {
 export async function POST(req: Request) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
-  // 保存した検索の作成は 1 分に 10 回まで (連打・並列リクエストのバースト防止)。
-  if (isRateLimited(`saved-search:create:${session.user.id}`, 10, 60_000)) {
-    return NextResponse.json({ error: "保存回数が多すぎます。少し待ってください" }, { status: 429 });
-  }
+  // 2026-11-29 連続スイープ 1541 #23: 空・制御文字チェックをレート制限より先に行う。
+  // 従来は空送信でも枠を消費していた（10回/分のため空送信 10 回で正規の保存が 1 分間できなくなった）。
   const body = await req.json().catch(() => ({}));
   // 2026-11-21 B2 (0741 #6): 検索自体が大文字小文字を区別しないため、
   // 保存時も小文字に正規化する ("IVE" と "ive" の二重保存を防ぐ)。
   // 既存の混在表記の行も拾えるよう、重複判定は insensitive で行う。
-  const query = typeof body.query === "string" ? body.query.trim().slice(0, 200).toLowerCase() : "";
+  // 2026-11-29 連続スイープ 2341 #33: 上限を超える入力は 400 にする。
+  // 従来は slice(0, 200) で黙って切り捨てて保存していたため、ユーザーは
+  // 全文が保存されたと思い込んでいた。
+  const rawQuery = typeof body.query === "string" ? body.query.trim() : "";
+  if (rawQuery.length > 200) return NextResponse.json({ error: "保存できる検索は200文字までです" }, { status: 400 });
+  const query = rawQuery.toLowerCase();
   if (!query) return NextResponse.json({ error: "検索語が必要です" }, { status: 400 });
   // 2026-11-27 連続スイープ #30: query に safeText(200) を適用する (既存の長さ上限 200 に合わせる)。
   if (!safeText(200).safeParse(query).success) {
     return NextResponse.json({ error: "検索語に制御文字は使用できません" }, { status: 400 });
+  }
+  // 保存した検索の作成は 1 分に 10 回まで (連打・並列リクエストのバースト防止)。
+  if (isRateLimited(`saved-search:create:${session.user.id}`, 10, 60_000)) {
+    return NextResponse.json({ error: "保存回数が多すぎます。少し待ってください" }, { status: 429 });
   }
 
   const existing = await prisma.savedSearch.findFirst({

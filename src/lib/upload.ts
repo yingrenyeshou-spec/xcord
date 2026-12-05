@@ -150,6 +150,15 @@ export async function compressImage(
   quality = 0.92,
   folder: "posts" | "avatars" | "dm" | "channels" | "emojis" | "stories" | "servers" = "posts"
 ): Promise<string> {
+  // 2026-11-29 連続スイープ 1541 #14: FileReader でメモリに読む前に
+  // サイズ・種別をチェックする（20MB超・非画像を理由付きで拒否）。
+  // 従来は数百MBのファイルも data URL として丸ごと読んでから失敗した。
+  if (file.size > 20 * 1024 * 1024) {
+    throw new Error("画像は20MB以下のものを選択してください");
+  }
+  if (file.type && !file.type.startsWith("image/")) {
+    throw new Error("画像ファイルを選択してください");
+  }
   if (isAnimatableType(file.type)) {
     return uploadBlob(file, folder, file.name || "image.gif");
   }
@@ -227,8 +236,14 @@ export async function uploadAttachments(
   folder: "posts" | "avatars" | "dm" | "channels" | "emojis" | "stories" | "servers" = "posts",
   max = 4,
   opts: { maxSeconds?: number; maxBytes?: number } = {}
-): Promise<{ urls: string[]; errors: string[]; meta: AttachmentMeta[]; warnings: string[]; succeededFiles: File[] }> {
-  const arr = Array.from(files).slice(0, max);
+): Promise<{ urls: string[]; errors: string[]; meta: AttachmentMeta[]; warnings: string[]; succeededFiles: File[]; dropped: number }> {
+  // 2026-11-29 連続スイープ 1941 #10: 上限を超えて切り捨てた件数を dropped
+  // として返す (従来は無言で slice していた)。呼び出し側が「画像は4枚まで
+  // です。N件は追加しませんでした」と知らせるために使う。
+  const limit = Math.max(0, max);
+  const allFiles = Array.from(files);
+  const arr = allFiles.slice(0, limit);
+  const dropped = Math.max(0, allFiles.length - arr.length);
   const urls: string[] = [];
   const errors: string[] = [];
   const meta: AttachmentMeta[] = [];
@@ -277,5 +292,5 @@ export async function uploadAttachments(
       errors.push(e instanceof Error ? e.message : "アップロードに失敗しました");
     }
   }
-  return { urls, errors, meta, warnings, succeededFiles };
+  return { urls, errors, meta, warnings, succeededFiles, dropped };
 }

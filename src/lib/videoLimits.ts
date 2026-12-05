@@ -2,6 +2,8 @@
 // サーバー側 (/api/upload) の上限は 40MB。クライアント側のチェックは送信前の
 // フィードバック用で、直接 API を叩く迂回は防げない(サイズだけはサーバーでも弾く)。
 // 長さのサーバー側検査はしていない (ffprobe 等の導入は P2 のトランスコードと一緒に検討)。
+// ただし保存される durationSec はサーバー側で投稿 140秒／ストーリー 60秒にクランプされる
+// (src/lib/validation.ts の attachmentMetaSchema／storyMetaSchema)。ファイル自体の長さ検査 (ffprobe) は P2 として未導入。
 
 export const POST_VIDEO_MAX_SECONDS = 140; // X 準拠の 2:20
 export const POST_VIDEO_MAX_BYTES = 40 * 1024 * 1024; // サーバー側 (/api/upload) と同一

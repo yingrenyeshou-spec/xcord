@@ -47,6 +47,9 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
   // 従来は take の後で JS フィルタしていたため、非所有者の先頭 50 件が
   // 除外対象ばかりのときに表示が目減りしていた。
   const memberUserSelect = { id: true, username: true, displayName: true, avatarUrl: true };
+  // 2026-11-29 連続スイープ 2341 S2: 非所有者のフィルタ後件数を数える
+  // ため、除外集合はメンバー取得の前に用意する。所有者には従来通り全件数。
+  const excludedIdsForCount = list.ownerId === session.user.id ? null : await getExcludedAuthorIds(session.user.id);
   let members;
   if (list.ownerId === session.user.id) {
     const withMembers = await prisma.userList.findUnique({
@@ -63,7 +66,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
     });
     members = withMembers?.members ?? [];
   } else {
-    const excludedIds = await getExcludedAuthorIds(session.user.id);
+    const excludedIds = excludedIdsForCount ?? new Set<string>();
     members = await prisma.userListMember.findMany({
       where: {
         listId: id,
@@ -76,8 +79,18 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
   }
   // 2026-11-23 設定班 0741 #11: 総件数は _count から取る (members は
   // take で切られているため length では総数が分からない)。
-  // 非所有者の場合、ブロック/ミュートで弾いた分も総数に含まれる点に注意。
-  const memberCount = list._count.members;
+  // 2026-11-29 連続スイープ 2341 S2: 非所有者にはブロック/ミュートで
+  // 弾いた分を除いた件数を返す。従来は未フィルタの _count を返し、
+  // 「他 N 人を表示」が永久に残っていた。所有者には従来通り全件数。
+  const memberCount =
+    list.ownerId === session.user.id
+      ? list._count.members
+      : await prisma.userListMember.count({
+          where: {
+            listId: id,
+            ...(excludedIdsForCount && excludedIdsForCount.size ? { userId: { notIn: [...excludedIdsForCount] } } : {}),
+          },
+        });
   return NextResponse.json({ ...list, members: members.slice(0, membersLimit), memberCount, isMine: list.ownerId === session.user.id });
 }
 

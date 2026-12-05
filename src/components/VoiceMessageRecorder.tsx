@@ -42,6 +42,7 @@ export default function VoiceMessageRecorder({
   disabled = false,
   className = "chat-composer-icon-btn",
   generationRef,
+  resetKey,
 }: {
   folder?: UploadFolder;
   onRecorded: (url: string) => void;
@@ -51,6 +52,10 @@ export default function VoiceMessageRecorder({
   // 録音開始時の世代を覚え、送信後にアップロードが完了した録音の
   // onRecorded を破棄する。未指定なら従来どおり常に onRecorded を呼ぶ。
   generationRef?: { current: number };
+  // 2026-12-04 1341 #4: 会話切替キー (DM 画面は otherId を渡す)。変わったら
+  // 録音中のものは破棄する。アンマウント時の stop() だけでは onstop 経由の
+  // finishUpload が走り、切替先の添付に URL が入ってしまうため。
+  resetKey?: string;
 }) {
   const [recording, setRecording] = useState(false);
   const [seconds, setSeconds] = useState(0);
@@ -82,6 +87,30 @@ export default function VoiceMessageRecorder({
     if (errorTimerRef.current) clearTimeout(errorTimerRef.current);
     errorTimerRef.current = setTimeout(() => setError(null), 5000);
   };
+
+  // 2026-12-04 1341 #4: resetKey (会話切替) が変わったら録音中のものを
+  // 破棄する。cancelRef を立ててから stop するため、onstop 経由の
+  // finishUpload は冒頭で return し、切替先へ URL が渡らない。
+  const prevResetKeyRef = useRef(resetKey);
+  useEffect(() => {
+    if (prevResetKeyRef.current === resetKey) return;
+    prevResetKeyRef.current = resetKey;
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
+      cancelRef.current = true;
+      clearTimer();
+      try {
+        mediaRecorderRef.current.stop();
+      } catch {
+        // すでに停止済み
+      }
+      chunksRef.current = [];
+      stopStream();
+      setRecording(false);
+    } else if (uploading) {
+      // アップロード中のものも破棄する (完了後の onRecorded を抑止)。
+      cancelRef.current = true;
+    }
+  }, [resetKey, uploading]);
 
   // アンマウント時に録音中なら破棄する。
   useEffect(
@@ -115,6 +144,9 @@ export default function VoiceMessageRecorder({
     setUploading(true);
     try {
       const { urls, errors } = await uploadAttachments([file], folder, 1);
+      // 2026-12-04 1341 #4: アップロード中に会話切替で破棄されていたら
+      // URL を渡さない (開始時のチェックだけでは飛行中の分を止められない)。
+      if (cancelRef.current) return;
       if (urls.length > 0) {
         // 2026-11-24 1341 #5: 録音開始後に送信が行われていたら (世代が進んで
         // いたら)、この音声 URL は次のメッセージの添付にしない。アップロード
