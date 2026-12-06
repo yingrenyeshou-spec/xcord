@@ -14,14 +14,36 @@ import { isRateLimited } from "@/lib/rateLimit";
 // メンバー限定。ブロックしたユーザーのメッセージは除外する。
 const SEARCH_WINDOW = 500;
 
+// 2026-12-06 1341 #6: from: は空白を含む表示名に対応する。
+// - from:"山田 太郎" → 引用符内を1つの送信者名として扱う (本文検索と併用可)。
+// - from:山田 太郎 → 引用符なしは後続のトークンも送信者名として消費する
+//   (次の演算子 key: まで)。from:山田 こんにちは のように本文も絞りたい
+//   場合は from:"山田" こんにちは と引用符で区切ること。
 function parseQuery(q: string) {
-  const tokens = q.split(/\s+/).filter(Boolean);
+  const rawTokens = q.match(/from:"[^"]*"|"[^"]*"|\S+/g) ?? [];
   const text: string[] = [];
   let from: string | null = null;
-  for (const t of tokens) {
+  for (let i = 0; i < rawTokens.length; i++) {
+    const raw = rawTokens[i];
+    const quoted = raw.startsWith('"') && raw.endsWith('"') && raw.length >= 2;
+    const t = quoted ? raw.slice(1, -1) : raw;
     const m = t.match(/^from:(.+)$/i);
     if (m) {
-      from = m[1];
+      let value = m[1];
+      if (value.startsWith('"') && value.endsWith('"') && value.length >= 2) {
+        value = value.slice(1, -1);
+      } else {
+        // 引用符なし: 後続のトークンを送信者名として消費する。
+        const parts = [value];
+        while (i + 1 < rawTokens.length) {
+          const next = rawTokens[i + 1];
+          if (/^[a-zA-Z]+:/.test(next)) break;
+          i++;
+          parts.push(next.startsWith('"') && next.endsWith('"') && next.length >= 2 ? next.slice(1, -1) : next);
+        }
+        value = parts.join(" ");
+      }
+      from = value;
       continue;
     }
     text.push(t);

@@ -31733,6 +31733,10 @@ app.prepare().then(() => {
 
     socket.on("join:dm", async ({ a, b } = {}) => {
       if (!isSocketTokenValid(socket)) return;
+      // 2026-12-06 1341 #4: join:dm にもレート制限を付ける (call:join と同じ
+      // 方式で 10回/分)。従来は無制限で、1回あたり canDmTypeBetween の
+      // 最大3クエリ (block＋follow＋DMRequest) が走った。
+      if (gameRateLimited(`join:dm:${socket.data.userId}`, 10, 60 * 1000)) return;
       if (a && b && [a, b].includes(socket.data.userId)) {
         // 2026-11-22 05:41 #5: ソケット部屋の参加にもブロック＋申請のゲートを付ける。
         // 従来はペアの一方であることしか確認せず、ブロックされた相手が dm: ルームに
@@ -35247,6 +35251,10 @@ app.prepare().then(() => {
     // 配信先は group:<id> ルーム (join:group で参加済みのメンバーのみ)。
     socket.on("group:typing", async ({ groupId, active = true } = {}) => {
       if (!isSocketTokenValid(socket) || !groupId) return;
+      // 2026-12-06 1341 #5: join:group と同じ型・長さガード。従来は truthy
+      // チェックだけで、文字列でない groupId が canJoinGroup の Prisma
+      // クエリで型検証エラーになり未処理 rejection になった。
+      if (typeof groupId !== "string" || groupId.length > 128) return;
       // dm:typing / channel:typing と同じく 2秒以内の再送は捨てる。停止は即通す。
       if (active !== false) {
         const now = Date.now();

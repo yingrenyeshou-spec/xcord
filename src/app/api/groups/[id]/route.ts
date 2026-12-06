@@ -26,7 +26,10 @@ export async function GET(_: Request, context: { params: Promise<{ id: string }>
   }
   const group = await prisma.groupConversation.findUnique({
     where: { id: params.id },
-    include: { members: { include: { user: { select: userSelect } } } },
+    // 2026-12-06 1341 #3: メンバー行は user・isAdmin・joinedAt だけ返す。
+    // 従来は include で GroupMember の全スカラー (notifyLevel・
+    // disappearSeconds・screenshotProtection・lastReadAt) が全員分返っていた。
+    include: { members: { select: { userId: true, isAdmin: true, joinedAt: true, user: { select: userSelect } } } },
   });
   if (!group) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
   return NextResponse.json(group);

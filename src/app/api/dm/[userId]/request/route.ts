@@ -28,10 +28,20 @@ export async function GET(_req: Request, context: { params: Promise<{ userId: st
   });
   if (block) return NextResponse.json({ error: "ブロック関係のため表示できません" }, { status: 403 });
 
-  const request = await prisma.dMRequest.findFirst({
-    where: { OR: [{ fromUserId: me, toUserId: other }, { fromUserId: other, toUserId: me }] },
+  // 2026-12-06 1341 #1: 両方向に DMRequest 行があると findFirst の返り値が
+  // 不定になり、却下済みの古い行が返ると承認バナーが出ないまま履歴 GET が
+  // 403 になる。相手からの pending (incoming) を明示的に先に見る。
+  // 無ければ従来通りどちらかの方向の行を返す。
+  const incomingPending = await prisma.dMRequest.findFirst({
+    where: { fromUserId: other, toUserId: me, status: "pending" },
     select: { status: true, fromUserId: true },
   });
+  const request =
+    incomingPending ??
+    (await prisma.dMRequest.findFirst({
+      where: { OR: [{ fromUserId: me, toUserId: other }, { fromUserId: other, toUserId: me }] },
+      select: { status: true, fromUserId: true },
+    }));
   if (!request) return NextResponse.json({ status: null, direction: null });
   return NextResponse.json({
     status: request.status,

@@ -6,6 +6,7 @@ import { decrypt, encrypt } from "@/lib/dmCrypto";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 import { dmCreateSchema } from "@/lib/validation";
 import { notExpiredWhere } from "@/lib/dmPrivacy";
+import { hasActiveTimeout } from "@/lib/timeout";
 import { pushGroupMessageDeleted, pushGroupMessageEdited } from "@/lib/realtimeNotify";
 import { deleteImageKitAttachments } from "@/lib/imagekit-server";
 import { isRateLimited } from "@/lib/rateLimit";
@@ -61,6 +62,12 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   if (!msg || msg.conversationId !== params.id) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
   if (!(await ensureMember(params.id, session.user.id))) return NextResponse.json({ error: "このグループのメンバーではありません" }, { status: 403 });
   if (msg.senderId !== session.user.id) return NextResponse.json({ error: "権限がありません" }, { status: 403 });
+  // 2026-12-06 1341 #2: タイムアウト中は編集もできない (送信 POST と同じ
+  // ゲート。従来は送信だけブロックされ、編集は素通りだった)。
+  // 削除は自分の内容を消すだけなのでゲートを入れない。
+  if (await hasActiveTimeout(session.user.id)) {
+    return NextResponse.json({ error: "タイムアウト中はメッセージを編集できません" }, { status: 403 });
+  }
   // 2026-11-29 2141 #1: ブロック関係があっても編集自体は許可する。
   // 配信だけブロック相手へ届けない（下の emit 分岐を参照）。
 

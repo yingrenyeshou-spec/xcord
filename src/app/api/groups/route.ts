@@ -22,7 +22,11 @@ export async function GET() {
       include: {
         conversation: {
           include: {
-            members: { include: { user: { select: userSelect } } },
+            // 2026-12-06 1341 #3: メンバー行は user・isAdmin・joinedAt だけ返す。
+            // 従来は include で GroupMember の全スカラー (notifyLevel・
+            // disappearSeconds・screenshotProtection・lastReadAt) が全員分
+            // 返っていた。画面は自分の設定を別エンドポイントから取るため不要。
+            members: { select: { userId: true, isAdmin: true, joinedAt: true, user: { select: userSelect } } },
             // 消えるメッセージ: 期限切れのものは最新メッセージとして表示しない
             messages: { where: notExpiredWhere(), orderBy: { createdAt: "desc" }, take: 1, include: { sender: { select: userSelect } } },
           },
@@ -151,7 +155,8 @@ export async function POST(req: Request) {
     if (!existingId) return null;
     return prisma.groupConversation.findUnique({
       where: { id: existingId },
-      include: { members: { include: { user: { select: userSelect } } } },
+      // 2026-12-06 1341 #3: 一覧 GET と同じく個人設定系フィールドを返さない。
+      include: { members: { select: { userId: true, isAdmin: true, joinedAt: true, user: { select: userSelect } } } },
     });
   }
   const existingGroup = await findExistingGroup();
@@ -172,7 +177,8 @@ export async function POST(req: Request) {
         memberHash,
         members: { create: allIds.map((userId) => ({ userId, isAdmin: userId === session.user.id })) },
       },
-      include: { members: { include: { user: { select: userSelect } } } },
+      // 2026-12-06 1341 #3: 一覧 GET と同じく個人設定系フィールドを返さない。
+      include: { members: { select: { userId: true, isAdmin: true, joinedAt: true, user: { select: userSelect } } } },
     });
   } catch (e: any) {
     if (e?.code === "P2002") {

@@ -8,6 +8,7 @@ import { isValidReactionEmoji } from "@/lib/validation";
 import { isJsonBodyTooLargeError, parseJsonBody } from "@/lib/safeJson";
 import { isSuperEmoji, checkSuperDailyLimit, SUPER_DAILY_LIMIT } from "@/lib/superReaction";
 import { notExpiredWhere } from "@/lib/dmPrivacy";
+import { hasActiveTimeout } from "@/lib/timeout";
 
 // POST /api/groups/[id]/reaction  body: { messageId, emoji }
 // 1:1 DM の /api/dm/[userId]/reaction と同じく、既存なら外し、無ければ付けるトグル。
@@ -35,6 +36,11 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   const userId = session.user.id;
   const member = await prisma.groupMember.findUnique({ where: { conversationId_userId: { conversationId: params.id, userId } } });
   if (!member) return NextResponse.json({ error: "このグループのメンバーではありません" }, { status: 403 });
+  // 2026-12-06 1341 #2: タイムアウト中はリアクションもできない (送信 POST
+  // と同じゲート。従来は送信だけブロックされ、リアクションは素通りだった)。
+  if (await hasActiveTimeout(session.user.id)) {
+    return NextResponse.json({ error: "タイムアウト中はリアクションできません" }, { status: 403 });
+  }
   // 2026-11-22 1341 #15: 期限切れメッセージにはリアクションできない。
   // findUnique は where に一意キーしか取れないため findFirst に変え、
   // notExpiredWhere() を付ける（DM 版のリアクションと同じ方式）。
