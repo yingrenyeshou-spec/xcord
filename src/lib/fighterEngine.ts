@@ -744,6 +744,9 @@ export type AttackDef = {
       floor(0.8×d×t×m×p+2)。m は技別倍率 (マリオ DA 1.875 等)。
       t (技種)・p (飛び道具) はエンジン側で決める。未指定時は 1.0) */
   shieldstunMult?: number;
+  /** 後ろ判定のシールドストゥン倍率 (C-2906-NEW254(c): ジョーカー・
+      アルセーヌ版下スマ後ろ 0.9425。未指定時は shieldstunMult と同じ) */
+  backShieldstunMult?: number;
   /** 間接・非飛び道具のヒット (S-PR2b): パリィ時は防御側 +2F (直接は +11F)。
       SpecialDef / MoveDef から伝播させる */
   indirect?: boolean;
@@ -1629,7 +1632,9 @@ export type FighterState = {
   counterPendingT: number;
   /** ジョーカー 反逆の守り (C-1306-NEW4。本家): 構えで攻撃を吸収した最後の
       時刻 (state.frame・ティック単位)。-1 = 吸収なし。反撃はこの時刻から
-      33F (66ティック) 以内に B を離したときだけ出る。離さなければ構えが続く。 */
+      33F (66ティック) 以内に B を離したときだけ出る。離さなければ構えが続く。
+      (C-2906-NEW251 訂正: SW概説頁「releases the button within 33 frames」＋
+      Dragdown で 33F が決着。SW鎧一覧頁の「20F」は外れ値。旧 33F が正しい)。 */
   rebelsGuardHitAt: number;
   /** ヨッシー: 二段ジャンプアーマーの残りプール (エンジン KB 単位。初期 648 = 120 Smash KB)
       と有効残り時間 (秒。1–44F が有効) (NEW_CHARS N4) */
@@ -4108,6 +4113,7 @@ function updateSteveEntities(state: MatchState, inputs: FighterInput[]): void {
       }
     }
     // 空のトロッコ: 地上の相手を捕まえ、空中の相手をふっとばす (本家 §1)。
+    // C-2906-NEW240: 空中ヒット 7.0%・BK66/KS64 → 比率法 422/2.18・60°。
     if (cart.rider == null && cart.captive == null && (cart.hitCd ?? 0) <= 0) {
       for (let i = 0; i < state.fighters.length; i++) {
         const f = state.fighters[i];
@@ -4125,7 +4131,7 @@ function updateSteveEntities(state: MatchState, inputs: FighterInput[]): void {
         } else {
           const owner = state.fighters[cart.owner ?? 0] ?? f;
           applyHit(state, owner, f, {
-            damage: 7, baseKb: 260, growthKb: 3.0, lift: 120,
+            damage: 7, baseKb: 422, growthKb: 2.18, lift: 120, angleDeg: 60,
             dir: cart.dir ?? 1, x: cart.x, y: cart.y, heavy: false,
           });
           cart.hitCd = 0.4;
@@ -4134,6 +4140,7 @@ function updateSteveEntities(state: MatchState, inputs: FighterInput[]): void {
       }
     }
     // 乗車中のトロッコのヒット (本家 §1: 速度依存ダメージ。遅いほど 7.5%、速いほど 15.6%、動力レールは 19%)。
+    // C-2906-NEW240: BK60/KS74 → 比率法 382/3.21・43°。
     if (cart.rider != null && rider && (cart.hitCd ?? 0) <= 0) {
       for (let i = 0; i < state.fighters.length; i++) {
         if (i === cart.rider) continue;
@@ -4144,7 +4151,7 @@ function updateSteveEntities(state: MatchState, inputs: FighterInput[]): void {
           const spd = Math.abs(cart.vx);
           const dmg = (cart.poweredT ?? 0) > 0 ? 19 : 7.5 + Math.min(1, spd / STEVE_CART_MAX_SPEED) * 8.1;
           applyHit(state, rider, f, {
-            damage: dmg, baseKb: 260, growthKb: 3.0, lift: 120,
+            damage: dmg, baseKb: 382, growthKb: 3.21, lift: 120, angleDeg: 43,
             dir: cart.dir ?? 1, x: cart.x, y: cart.y, heavy: dmg >= 12,
           });
           cart.hitCd = 0.4;
@@ -5686,22 +5693,25 @@ export function attackDefOf(f: FighterState, kind: AttackKind): AttackDef {
       d.active = 4 / 60; d.activeF = 4;
       d.shieldstunMult = 0.90625;
     } else if (kind === "usmash") {
-      // +5.0 (490/4.79/83°、合計 17.0%)。腕 intangible F12-17＋6% ダメージ制
-      // アーマー F7-11 はエンジンに部位 intangible の表現がないため未実装 (TODO)。
+      // +5.0 (490/4.79/83°、合計 17.0%)。6% ダメージ制アーマー F7-11 は
+      // armorFor で実装済み (C-2906-NEW254(a))。腕 intangible F12-17 は
+      // 部位 intangible の帯が頭/四肢のみで腕を表現できないため未実装 (TODO)。
       // 旧コメントの「右腕無敵 F10-14」は誤り (本家は無敵ではなく intangible で、
       // フレームも違う。UFD)。
       d.damage += 5.0; d.baseKb = 490; d.growthKb = 4.79; d.angleDeg = 83;
     } else if (kind === "dsmash") {
       // 前 +6.0 (387/4.78/38°、合計 18.0%)・後ろ +6.0 (366/4.78/30°、合計 18.0%)。
-      // 後ろのシールドストゥン倍率 0.9425 は後ろ専用フィールドがないため未実装 (TODO)。
+      // 後ろのシールドストゥン倍率 0.9425 は backShieldstunMult で実装 (C-2906-NEW254(c))。
       d.damage += 6.0; d.baseKb = 387; d.growthKb = 4.78; d.angleDeg = 38;
       if (d.backDamage != null) {
         d.backDamage += 6.0;
         d.backBaseKb = 366; d.backGrowthKb = 4.78; d.backAngleDeg = 30;
+        d.backShieldstunMult = 0.9425;
       }
     } else if (kind === "nair") {
       // 本家は背後の別判定のみ追加だが、エンジンに背後判定の枠がないため
       // 技全体を強化する近似 (正面も強くなる点は本家と違う。TODO)。
+      // C-2906-NEW254(b): 1306 班で再確認。背後だけを強化する仕組みはなく未着手。
       // +4.0 (401/3.15/46°、合計 11.0%)。
       d.damage += 4.0; d.baseKb = 401; d.growthKb = 3.15; d.angleDeg = 46;
     } else if (kind === "fair") {
@@ -5711,10 +5721,15 @@ export function attackDefOf(f: FighterState, kind: AttackKind): AttackDef {
       d.baseKb = 404; d.growthKb = 3.70; d.angleDeg = 34;
     } else if (kind === "bair") {
       // +7.0 (420/3.88/35°、合計 16.0%)。
+      // C-2906-NEW259: 本家は 9.0/7.0% の 2 判定 (合算 16.0% は UFD の誤掲)。
+      // hits[] の同窓 2 段化では判定円が 1 つのため位置で段を選べず、先段が常に
+      // 勝つため未着手。段別ヒットボックス位置の仕組みが要る。
       d.damage += 7.0; d.baseKb = 420; d.growthKb = 3.88; d.angleDeg = 35;
     } else if (kind === "uair") {
       // 検証 E6: 多段への追加 (uairMulti) は出典なしのため削除。〆だけ強化する。
       // 〆 +7.0 (389/4.29/80°、合計 10.0%)。多段は素のまま。
+      // C-2906-NEW260: 本家は最終段 3.0/7.0% の 2 判定 (合算 10.0% は UFD の誤掲)。
+      // NEW259 と同型で、hits[] の同窓 2 段化では位置で段を選べないため未着手。
       d.hits = d.hits.map((h) => ({ ...h }));
       d.hits[1].damage += 7.0; d.hits[1].baseKb = 389; d.hits[1].growthKb = 4.29; d.hits[1].angleDeg = 80;
     } else if (kind === "dair") {
@@ -5758,13 +5773,42 @@ export function attackDefOf(f: FighterState, kind: AttackKind): AttackDef {
     d.spike = false;
   }
   // カズヤ下スマの空中版 (K-4。Dragdown): 地上 BKB 100/KBG 10 に対し
-  // 空中は BKB 20/KBG 80。空中 17% → 184/5.74、13% → 132/4.53。
-  // P3 2026-11-24: 旧 92 は比率法の半分 (184 が比率法の値)。
-  // 地上版は def の 544/0.72 (17%)。空中では KB を弱め、F19 を 13% にする。
+  // 空中は BKB 20/KBG 80。空中 17% → 92/5.74、13% → 132/4.53。
+  // C-2906-NEW233: 現行式 (N-2706-NEW3) では 17% → 91.9/5.74。旧 184 は
+  // 旧式値で、P3 2026-11-24 の「旧 92 は比率法の半分」は式変更で陳腐化。
+  // 地上版は def の 562/0.72 (17%)。空中では KB を弱め、F19 を 13% にする。
+  // (C-2906-NEW243: 13% の KB を kbFalloff で追加。15%/11% の副ゾーンは
+  // 位置分割の仕組みがなく未表現。地上版は C-2906-NEW233 で 544→562 に戻した)
   if (f.charId === "kazuya" && kind === "dsmash" && !(f.attack?.grounded ?? f.grounded)) {
-    d.baseKb = 184;
+    d.baseKb = 92;
     d.growthKb = 5.74;
     d.damageFalloff = [{ damage: 13, fromF: 18 }]; // zoneFrame 18 = 実F19 (遅 13% の初F)。
+    d.kbFalloff = [{ fromF: 18, baseKb: 132, growthKb: 4.53 }]; // 遅 13% の KB (BK20/KS80 → 132/4.53)。
+  }
+  // C-2906-NEW246: スティーブ下強の多段リヒット (本家: 0.8% が 6F ごとに再ヒット
+  // F12-35、最終段 6.4% F36-39)。def は F12-14 と F36-39 の 2 段のみで中間が
+  // 空白 (自認)。hits[] の逐次段機構で F18/24/30 の 3 段を合成する (既存の
+  // 1 段目と同じ形: 0.8%・activeF 3・間接)。d.hits への再代入は attackDefOf 内の
+  // コピーに対するもので元の def は汚染しない。上スマのマグマ段 (F17-48) は
+  // 再ヒット間隔が未確認のため未着手。
+  if (f.charId === "steve" && kind === "dtilt" && d.hits && d.hits.length === 2 && !d.hits.some((h) => h.startupF === 18)) {
+    d.hits = [
+      d.hits[0],
+      { damage: 0.8, startupF: 18, activeF: 3, indirect: true },
+      { damage: 0.8, startupF: 24, activeF: 3, indirect: true },
+      { damage: 0.8, startupF: 30, activeF: 3, indirect: true },
+      d.hits[1],
+    ];
+  }
+  // C-2906-NEW255: カズヤ・ツナミキック 1 段目の空中版 (本家: 空中 FKV 21・70°。
+  // 地上は FKV 61・90°)。段別 ground*/air* 機構 (C-2806-NEW7/NEW8) で分離する
+  // (ground/air は被害者の接地で見る既存規約)。2 段目シールド削り +13 は
+  // 「遅いバリアントのみ」のため 1 段にまとめられず未実装。しゃがみジャブの
+  // ダウン中のみ当たる別判定 (60 FKB/270°) はエンジンにダウン相手限定ヒットの
+  // 仕組みがないため未実装。
+  if (f.charId === "kazuya" && kind === "dftilt" && d.hits && d.hits[0]?.startupF === 10) {
+    d.hits = d.hits.map((h) => ({ ...h }));
+    d.hits[0] = { ...d.hits[0], groundFixedKb: 61, groundAngleDeg: 90, airFixedKb: 21, airAngleDeg: 70 };
   }
   // スティーブの素材別ダメージ・金ツールのフレーム (本家 STEVE_SPEC §5)。
   // steveTool がないファイター (フレームデータ表示・fix-check の defXX) は
@@ -5811,6 +5855,26 @@ export function attackDefOf(f: FighterState, kind: AttackKind): AttackDef {
         d.tipFalloff = [{ fromF: 9, damage: late }];
       }
       if (tier === "fist") d.spike = false;
+      // C-2906-NEW256: 金のみ KS が高い (SW「Steve (SSBU)/Forward aerial」)。
+      // Early BK56/KS81 → 357/3.82、Late BK48/KS79 → 299/4.18、メテオ BK25/KS67 → 165/3.54。
+      // 他 tier は木と共通 (Early BK56/KS63・Late BK48/KS63・メテオ BK25/KS58)。
+      // 前スマの素材別 KS (木・石・鉄 85／ダイヤ 90／金 101) は def の木 tier KB (360/4.3) が
+      // 比率法 (193/5.46) と合わず、木 tier の基準値の決着が先のため未着手。
+      if (tier === "gold") { d.baseKb = 357; d.growthKb = 3.82; d.kbFalloff = [{ fromF: 9, baseKb: 299, growthKb: 4.18 }]; d.tipBaseKb = 165; d.tipGrowthKb = 3.54; }
+    }
+    // C-2906-NEW237: 空後の素材別・時間別ダメージ (空前 C-2806-NEW10 と同型)。
+    // Early (実F12-13) / Late (実F14-16)。STEVE_TOOL_DAMAGE.bair は後半値
+    // (木 13.0%) のため、Early = Late × 11.5/13.0 (木 11.5/13.0。他 tier は
+    // 同比率の推認)。fromF 13 は zoneFrame (実F14-1)。
+    if (kind === "bair") {
+      const ti = steveTierIdx(tier);
+      const lateTable = STEVE_TOOL_DAMAGE.bair;
+      if (lateTable) {
+        const late = lateTable[ti];
+        const early = late * (11.5 / 13.0);
+        d.damage = early;
+        d.damageFalloff = [{ fromF: 13, damage: late }];
+      }
     }
     if (tier === "gold") {
       const gf = STEVE_GOLD_FRAMES[kind];
@@ -6407,13 +6471,19 @@ function armorFor(f: FighterState, kind: AttackKind, def: AttackDef, grounded: b
     if (kind === "dair") return { activeF: 14, endF: 25 };
     if (kind === "sideB") return { damageThreshold: 12, activeF: 6, endF: 63 };
   }
+  if (c === "joker" && f.arsene) {
+    // C-2906-NEW254(a): アルセーヌ版上スマの 6% ダメージ制アーマー F7-11。
+    // 右腕 intangible F12-17 は部位 intangible の帯が頭/四肢のみで腕を
+    // 表現できないため未実装 (TODO)。endF は排他規約で最終F+1。
+    if (kind === "usmash") return { damageThreshold: 6, activeF: 7, endF: 12 };
+  }
   if (c === "kazuya") {
-    if (kind === "fsmash") return { damageThreshold: 10, activeF: 7, endF: 24 };
-    if (kind === "usmash") return { damageThreshold: 6, activeF: 7, endF: 11 };
-    if (kind === "dsmash") return { damageThreshold: 6, activeF: 7, endF: 15 };
-    if (kind === "downB") return { damageThreshold: 10, activeF: 5, endF: 13 };
+    if (kind === "fsmash") return { damageThreshold: 10, activeF: 7, endF: 25 };
+    if (kind === "usmash") return { damageThreshold: 6, activeF: 7, endF: 12 };
+    if (kind === "dsmash") return { damageThreshold: 6, activeF: 7, endF: 16 };
+    if (kind === "downB") return { damageThreshold: 10, activeF: 5, endF: 14 };
     // レイジドライブ (UFD): 通常版は SA F5-13、コマンド入力版は SA F4-10。
-    if (kind === "rageDrive") return f.attack?.command ? { activeF: 4, endF: 10 } : { activeF: 5, endF: 13 };
+    if (kind === "rageDrive") return f.attack?.command ? { activeF: 4, endF: 11 } : { activeF: 5, endF: 14 };
   }
   if (c === "falcon") {
     // ラプターブースト (本家: 10% 以下の攻撃に耐えるアーマー。開始 10F・終了 14F。
@@ -8299,16 +8369,22 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
       victim.attackCooldown = vBeh === "tetrakarn" ? 38 / 60 : (cr?.totalF ?? 40) / 60;
       victim.invuln = vBeh === "tetrakarn" ? 8 / 60 : (cr?.invulnF ?? 9) / 60;
       victim.facing = dirToAttacker;
-      // 両者 21F フリーズ (ヒットラグ)。反撃の KB は技定義 (マルス・クルール共に
-      // baseKb 380 / growthKb 4.0)。反撃自体はカウンターされない。
+      // 両者 21F フリーズ (ヒットラグ)。反撃の KB・角度は技定義から読む
+      // (マルス 539/2.27・クルール 380/4.0・テトラカーン 477/2.70・クロム
+      // 337/3.78・リトルマック 536/2.27。旧コメントの「マルス・クルール共に
+      // 380/4.0」は陳腐化。C-2906-NEW244。テトラカーン 477/2.70 は旧式値で
+      // NEW233・A班範囲)。反撃自体はカウンターされない。
       victim.hitlag = Math.max(victim.hitlag, 21 / 60);
       attacker.hitlag = Math.max(attacker.hitlag, 21 / 60);
       // 空中カウンターは別値 (NEW23): クロムは空中 BKB 45/KBG 95 (地上 45/100)。
       // 代表ダメージ 8% での比率法: 地上 337/3.78 → 空中 321/3.59。
       const counterAir = !victim.grounded && victim.charId === "chrom";
+      // C-2906-NEW244: 反撃の角度も技定義から渡す (テトラカーン 361°。クロム・
+      // リトルマックも def の 361° が通る。マルス・クルールは def に angleDeg が
+      // ないため従来通り既定 33.7° のまま。def 側での追加は A班へ申し送り)。
       victim.counterPending = {
         victimId: attacker.id, damage: counterDmg, baseKb: counterAir ? 321 : vDef.baseKb, growthKb: counterAir ? 3.59 : vDef.growthKb, lift: 180,
-        dir: dirToAttacker, x: victim.x + victim.w / 2, y: victim.y + victim.h * 0.5,
+        dir: dirToAttacker, x: victim.x + victim.w / 2, y: victim.y + victim.h * 0.5, angleDeg: vDef.angleDeg,
       };
       victim.counterPendingT = 21 / 60;
       return;
@@ -11851,7 +11927,7 @@ const THROW_FRAMES: Partial<Record<CharacterId, Partial<Record<ThrowDir, { relea
   fox: { f: { releaseF: 11, actF: 34, totalF: 34 }, b: { releaseF: 10, actF: 50, totalF: 50 }, u: { releaseF: 7, actF: 50, totalF: 50 }, d: { releaseF: 34, actF: 55, totalF: 55 } },
   krool: { f: { releaseF: 28, actF: 40, totalF: 40 }, b: { releaseF: 32, actF: 63, totalF: 63 }, u: { releaseF: 67, actF: 104, totalF: 104 }, d: { releaseF: 40, actF: 74, totalF: 74 } },
   steve: { f: { releaseF: 14, actF: 50, totalF: 50 }, b: { releaseF: 24, actF: 35, totalF: 35 }, u: { releaseF: 19, actF: 48, totalF: 48 }, d: { releaseF: 20, actF: 30, totalF: 30 } },
-  kazuya: { f: { releaseF: 42, actF: 76, totalF: 76 }, b: { releaseF: 46, actF: 84, totalF: 84 }, u: { releaseF: 14, actF: 76, totalF: 76 }, d: { releaseF: 34, actF: 55, totalF: 55 } }, // 前投げ解放F 11→42 (5%+5%+投げ2%)。上投げ actF 66→76 (DrakRoar FAF 76・スクリプト 75。UFD 総F 65 と食い違うため要確認)
+  kazuya: { f: { releaseF: 42, actF: 76, totalF: 76 }, b: { releaseF: 46, actF: 84, totalF: 84 }, u: { releaseF: 14, actF: 76, totalF: 76 }, d: { releaseF: 34, actF: 55, totalF: 55 } }, // 前投げ解放F 11→42 (5%+5%+投げ2%)。上投げ actF 66→76 (C-2906-NEW255: SW Interruptible 76 で決着。UFD 総F 65 は外れ値。前投げで SW 76＝UFD 75＋1 が exactly 成立することからも SW 76 が正しい。Dragdown では裁定不可)
   bowser: { f: { releaseF: 36, actF: 59, totalF: 59 }, b: { releaseF: 19, actF: 39, totalF: 39 }, u: { releaseF: 57, actF: 75, totalF: 75 }, d: { releaseF: 37, actF: 85, totalF: 85 } },
   ganondorf: { f: { releaseF: 13, actF: 40, totalF: 40 }, b: { releaseF: 14, actF: 50, totalF: 50 }, u: { releaseF: 13, actF: 44, totalF: 44 }, d: { releaseF: 23, actF: 40, totalF: 40 } },
   samus: { f: { releaseF: 16, actF: 42, totalF: 42 }, b: { releaseF: 12, actF: 50, totalF: 50 }, u: { releaseF: 16, actF: 42, totalF: 42 }, d: { releaseF: 21, actF: 38, totalF: 38 } },
@@ -13825,7 +13901,9 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
     // ときだけ出る)。タイマー欄はヒットストップ中も進むため、ヒット
     // ストップ中の離しもここで検出できる (prevSpecial は前ティックの
     // B 状態。syncEdges はこの後に走るため、まだ前ティックの値)。
-    // 33F = 66ティック (STEP = 1/120 秒)。離さなければ T は減らさず
+    // 33F = 66ティック (STEP = 1/120 秒)。C-2906-NEW251 訂正: SW概説頁
+    // 「releases the button within 33 frames」＋ Dragdown で 33F が決着。
+    // SW鎧一覧頁の「20F」は外れ値。離さなければ T は減らさず
     // 待ち続け、窓を過ぎたら反撃なしで破棄する。
     if (f.counterPending && f.counterPendingT > 0) {
       if (f.counterPending.rebelsGuard) {
@@ -19834,7 +19912,9 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
           if (victim) {
             atk.lastHitAt = atk.t;
             applyHit(state, f, victim, {
-              // 天上天下 (カズヤ) の多段は 5% ずつ (本家と同じく他の上Bより重い)。
+              // C-2906-NEW250: 天上天下の 5% チックは到達不能 (def up は hits[] の
+              // ため isMulti=false になり hits[] 経路が減衰を処理する)。isMulti 共有
+              // コードのため除去しない (他の上昇系・トルネードが使う)。
               // ファイアブレス (C-B15。本家): 7F ごとに 1.8%。劣化 (breathHeat) で
               // 最大半分になる (劣化後のダメージは報告書に無いため 0.5倍で近似)。
               damage: beh === "devilWings" ? 5 : beh === "tornado" && f.charId === "bowser" ? 1.8 * (1 - 0.5 * (f.breathHeat ?? 0)) : 3, baseKb: 120, growthKb: 1.2,
@@ -19879,6 +19959,8 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
           if (!atk.hits) f.attacksHit += 1;
           atk.hits = true;
           const vInput = inputs[victim.id - 1] ?? EMPTY_INPUT;
+          // C-2906-NEW250: 下の〆減衰表もデビルウィングスでは到達不能 (同上。
+          // hits[] 経路が減衰を担う)。isMulti 共有ブロックのため除去しない。
           // デビルウィングスのフィニッシャー減衰 (K-NEW-13。本家: 〆のダメージは
           // 発火フレームで変わる。F30-31 18%・F32-33 16%・F34 13%・F35-36 10%・
           // F37 7%。フレームの区切りは UFD の窓表からの近似。F30 は発生 12F +
@@ -20227,6 +20309,15 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
           // 後ろ判定のときだけ tip を置き換えた def で解決する。
           const zoneDef = hitBack && d.backTip != null ? { ...d, tip: d.backTip } : d;
           const zone = resolveZoneHit(f, victim, zoneDef, dmg, zoneFrame, baseDmg > 0 ? dmg / baseDmg : 1);
+          // C-2906-NEW253: スティーブ空前 F9 (zoneFrame 8) の根元ヒットは本家にない
+          // 近似 (F9 はスパイク ID2 のみ。def コメント C-2806-NEW3 自認)。スパイク
+          // (zone.spike・先端) のときは当たり、根元の桜井ヒットのときだけこの
+          // ティックは当てない。d.spike が偽の素手 tier は従来通り (スパイク自体なし)。
+          // atk.hits は立てないため F10-12 で改めて判定する。
+          const steveFairF9Root = f.charId === "steve" && atk.kind === "fair" && d.spike && zoneFrame === 8 && !zone.spike;
+          if (steveFairF9Root) {
+            // 根元ヒットなし: applyHit・Special Zoom・atk.hits の後処理をすべて飛ばす。
+          } else {
           // セフィロス下スマの地面爆発 (a) (C-2106-NEW7。本家 UFD: 地上版は剣に
           // 加え地面に爆発 (甘い 16.5% / 酸っぱい 13.5%・シールド +15/+10・63°)。
           // 剣が当たった相手が爆発円内 (かつ地上) なら、爆発の値で上書きする。
@@ -20310,8 +20401,8 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
             meteorAngleDeg: d.meteorAngleDeg,
             // つまずき率 (C-N6)。マルス下強 35%・サムス下強 40% (本家 Hitbox 表)。
             tripChance: d.tripChance,
-            // シールドストゥン倍率 m (196Z3 5-2)。
-            shieldstunMult: d.shieldstunMult,
+            // シールドストゥン倍率 m (196Z3 5-2)。後ろ判定は後ろ専用倍率。
+            shieldstunMult: hitBack ? (d.backShieldstunMult ?? d.shieldstunMult) : d.shieldstunMult,
             staleKind: atk.kind,
           });
           // シールドブレイカーの頭部 1.15 倍 (C-M11。本家: 頭部に当たると
@@ -20394,6 +20485,7 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
           }
           if (!atk.hits) f.attacksHit += 1;
           atk.hits = true;
+          }
         } else {
           // スティーブの設置物に当たる (本家: ブロック・TNT・トロッコ・作業台は攻撃で壊せる)。
           // 設置物には 0.3 秒のヒット間隔があるため、1 振りで 1 回だけ当たる。
