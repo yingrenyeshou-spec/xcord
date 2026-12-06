@@ -40,11 +40,28 @@ type TetrisSnapshot,
 } from "@/lib/tetrisEngine";
 import { loadStats, reportGameResult, updateScoreRecord} from "@/lib/gameStats";
 import {
-ensureTetrisAudio,
-isTetrisMuted,
-playTetrisSfx,
-setTetrisMuted,
+  ensureTetrisAudio,
+  getTetrisBgmVolume,
+  isTetrisMuted,
+  playTetrisSfx,
+  setTetrisBgmLevel,
+  setTetrisBgmVolume,
+  setTetrisMuted,
+  startTetrisBgm,
+  stopTetrisBgm,
 } from "@/lib/tetrisSound";
+import {
+  DEFAULT_TETRIS_KEYS,
+  TETRIS_ACTION_LABELS,
+  TETRIS_ACTION_ORDER,
+  cloneTetrisKeys,
+  findKeyOwner,
+  keyLabel,
+  loadTetrisKeys,
+  saveTetrisKeys,
+  type TetrisAction,
+  type TetrisKeyMap,
+} from "@/lib/tetrisKeys";
 
 // 勝利ライン: スコア 10000 以上で "win"、未満で "draw"。
 // Snake.tsx は WIN_SCORE=200 で win/draw を分けている。テトリスは
@@ -255,6 +272,22 @@ if (ev.points > 0) parts.push(`+${ev.points}`);
 return parts.join(" ");
 }
 
+/** 操作方法の一覧 (現在のキー設定で表示する)。スタート画面・ポーズ画面・ヘルプで共用。 */
+function ControlsTable({ bindings }: { bindings: TetrisKeyMap }) {
+  return (
+    <div className="grid w-full max-w-[320px] grid-cols-2 gap-x-4 gap-y-0.5 text-left text-[11px] text-white/75">
+      {TETRIS_ACTION_ORDER.map((a) => (
+        <div key={a} className="flex items-center justify-between gap-2">
+          <span>{TETRIS_ACTION_LABELS[a]}</span>
+          <span className="font-bold text-white">
+            {bindings[a].map((c) => keyLabel(c)).join(" / ")}
+          </span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export default function TetrisGame() {
 const boardRef = useRef<HTMLCanvasElement | null>(null);
 const holdRef = useRef<HTMLCanvasElement | null>(null);
@@ -277,6 +310,23 @@ return 0;
 }
 });
 const [muted, setMutedState] = useState<boolean>(() => isTetrisMuted());
+// キー設定 (localStorage に保存。次回起動時に復元される)。
+const [bindings, setBindings] = useState<TetrisKeyMap>(() => loadTetrisKeys());
+const bindingsRef = useRef(bindings);
+bindingsRef.current = bindings;
+// BGM の音量 (効果音と別。localStorage に保存)。
+const [bgmVolume, setBgmVolumeState] = useState<number>(() => getTetrisBgmVolume());
+// 設定パネル・ヘルプの開閉。開いている間はゲーム操作を受け付けない。
+const [settingsOpen, setSettingsOpen] = useState(false);
+const [helpOpen, setHelpOpen] = useState(false);
+// キー設定のキャプチャ中 (どのアクションに割り当てようとしているか)。
+const [capturing, setCapturing] = useState<TetrisAction | null>(null);
+// 重複キーの警告 (置き換えるかキャンセルするか選ぶ)。
+const [conflict, setConflict] = useState<{
+  action: TetrisAction;
+  code: string;
+  from: TetrisAction;
+} | null>(null);
 const lastScoreRef = useRef(0);
 const prevLevelRef = useRef(1);
 // このゲームの結果はまだ 1 回も報告していない (Snake.tsx #19 と同じ)。
@@ -302,6 +352,7 @@ setPhaseState(p);
 const reportGameOver = useCallback(() => {
 if (reportedRef.current) return;
 reportedRef.current = true;
+stopTetrisBgm();
 const s = lastScoreRef.current;
 playTetrisSfx("gameover");
 if (s > 0) {
@@ -321,7 +372,10 @@ lastScoreRef.current = ev.score;
 if (ev.linesCleared >= 4) playTetrisSfx("tetris");
 else if (ev.linesCleared > 0) playTetrisSfx("clear");
 else playTetrisSfx("lock");
-if (ev.level > prevLevelRef.current) playTetrisSfx("levelup");
+if (ev.level > prevLevelRef.current) {
+playTetrisSfx("levelup");
+setTetrisBgmLevel(ev.level); // BGM のテンポも上げる
+}
 prevLevelRef.current = ev.level;
 // フラッシュ: エンジンが報告した消去行 (clearedRows) を使う。
 if (ev.linesCleared > 0) {
@@ -357,15 +411,18 @@ lastSigRef.current = "";
 next.start();
 setHud({ score: 0, lines: 0, level: 1, combo: 0, b2b: false, lastClear: null});
 setPhase("playing");
+startTetrisBgm(1);
 return;
 }
 if (phaseRef.current === "idle") {
 reportedRef.current = false;
 eng.start();
 setPhase("playing");
+startTetrisBgm(1);
 } else if (phaseRef.current === "paused") {
 eng.resume();
 setPhase("playing");
+startTetrisBgm(prevLevelRef.current);
 }
 }, [setPhase]);
 
@@ -391,6 +448,7 @@ ensureTetrisAudio();
 next.start();
 setHud({ score: 0, lines: 0, level: 1, combo: 0, b2b: false, lastClear: null});
 setPhase("playing");
+startTetrisBgm(1);
 }, [setPhase]);
 
 const togglePause = useCallback(() => {
@@ -399,9 +457,11 @@ if (!eng) return;
 if (phaseRef.current === "playing") {
 eng.pause();
 setPhase("paused");
+stopTetrisBgm();
 } else if (phaseRef.current === "paused") {
 eng.resume();
 setPhase("playing");
+startTetrisBgm(prevLevelRef.current);
 }
 }, [setPhase]);
 
@@ -525,68 +585,84 @@ raf = requestAnimationFrame(loop);
 return () => cancelAnimationFrame(raf);
 }, [handleLockEvent, reportGameOver, setPhase]);
 
-// ---- キーボード ----
+/** キー設定の更新 (保存つき)。キーボード effect より前で定義すること
+ * (effect の依存配列で使うため。後だと TDZ エラーになる)。 */
+const updateBindings = useCallback((next: TetrisKeyMap) => {
+  saveTetrisKeys(next);
+  setBindings(next);
+}, []);
+
+// ---- キーボード (キー設定に従う) ----
 useEffect(() => {
 const onKeyDown = (e: KeyboardEvent) => {
 const target = e.target as HTMLElement | null;
 if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT")) return;
-// Space・矢印キーでのページスクロールを防ぐ。
-if (e.code === "Space" || e.code.startsWith("Arrow")) e.preventDefault();
+// キー設定のキャプチャ中: 押したキーをそのアクションに割り当てる。
+if (capturing) {
+e.preventDefault();
+if (e.repeat) return;
+if (e.code === "Escape") {
+setCapturing(null); // Esc はキャンセル (割り当てない)
+return;
+}
+const b = bindingsRef.current;
+if (b[capturing].includes(e.code)) {
+setCapturing(null); // 既にそのアクションにあるキー
+return;
+}
+const owner = findKeyOwner(b, e.code);
+if (owner && owner !== capturing) {
+// 他のアクションに割り当て済み: 置き換えるかキャンセルか選んでもらう。
+setConflict({ action: capturing, code: e.code, from: owner });
+} else {
+updateBindings({ ...b, [capturing]: [...b[capturing], e.code] });
+}
+setCapturing(null);
+return;
+}
+// 設定・ヘルプを開いている間はゲーム操作を受け付けない (Esc で閉じる)。
+if (settingsOpen || helpOpen) {
+if (e.code === "Escape") {
+setSettingsOpen(false);
+setHelpOpen(false);
+}
+return;
+}
+const b = bindingsRef.current;
+// 割り当て済みのキーでのページスクロールを防ぐ (Space・矢印キーなど)。
+if (
+b.left.includes(e.code) ||
+b.right.includes(e.code) ||
+b.softDrop.includes(e.code) ||
+b.rotateCW.includes(e.code) ||
+b.rotateCCW.includes(e.code) ||
+b.hardDrop.includes(e.code) ||
+b.hold.includes(e.code) ||
+b.pause.includes(e.code)
+) {
+e.preventDefault();
+}
 if (e.repeat) return; // 長押しリピートは自前の DAS / ARR で管理する。
-switch (e.code) {
-case "ArrowLeft":
-pressDir(-1);
-break;
-case "ArrowRight":
-pressDir(1);
-break;
-case "ArrowDown":
-pressDown();
-break;
-case "ArrowUp":
-case "KeyX":
-doRotate(1);
-break;
-case "KeyZ":
-doRotate(-1);
-break;
-case "Space":
-doHardDrop();
-break;
-case "KeyC":
-case "ShiftLeft":
-case "ShiftRight":
-doHold();
-break;
-case "KeyP":
-case "Escape":
-togglePause();
-break;
-case "KeyR":
+if (b.left.includes(e.code)) pressDir(-1);
+else if (b.right.includes(e.code)) pressDir(1);
+else if (b.softDrop.includes(e.code)) pressDown();
+else if (b.rotateCW.includes(e.code)) doRotate(1);
+else if (b.rotateCCW.includes(e.code)) doRotate(-1);
+else if (b.hardDrop.includes(e.code)) doHardDrop();
+else if (b.hold.includes(e.code)) doHold();
+else if (b.pause.includes(e.code)) togglePause();
+else if (e.code === "KeyR") {
 if (phaseRef.current === "idle" || phaseRef.current === "over") startGame();
 else restart();
-break;
-case "Enter":
+} else if (e.code === "Enter") {
 if (phaseRef.current === "idle" || phaseRef.current === "over") startGame();
-break;
-default:
-break;
 }
 };
 const onKeyUp = (e: KeyboardEvent) => {
-switch (e.code) {
-case "ArrowLeft":
-releaseDir(-1);
-break;
-case "ArrowRight":
-releaseDir(1);
-break;
-case "ArrowDown":
-releaseDown();
-break;
-default:
-break;
-}
+const b = bindingsRef.current;
+if (b.left.includes(e.code)) releaseDir(-1);
+else if (b.right.includes(e.code)) releaseDir(1);
+else if (b.softDrop.includes(e.code)) releaseDown();
 };
 // ウィンドウからフォーカスが外れたら一時停止する (誤って進まないように)。
 const onBlur = () => {
@@ -600,7 +676,7 @@ window.removeEventListener("keydown", onKeyDown);
 window.removeEventListener("keyup", onKeyUp);
 window.removeEventListener("blur", onBlur);
 };
-}, [pressDir, releaseDir, pressDown, releaseDown, doRotate, doHardDrop, doHold, togglePause, startGame, restart]);
+}, [pressDir, releaseDir, pressDown, releaseDown, doRotate, doHardDrop, doHold, togglePause, startGame, restart, capturing, settingsOpen, helpOpen, updateBindings]);
 
 const toggleMute = () => {
 const next =!muted;
@@ -608,16 +684,70 @@ setTetrisMuted(next);
 setMutedState(next);
 };
 
+/** アクションからキーを1つ外す (最後の1つは外せない)。 */
+const removeKey = useCallback(
+  (action: TetrisAction, code: string) => {
+    const b = bindingsRef.current;
+    if (b[action].length <= 1) return;
+    updateBindings({ ...b, [action]: b[action].filter((c) => c !== code) });
+  },
+  [updateBindings],
+);
+
+/** キー設定をデフォルトに戻す。 */
+const resetBindings = useCallback(() => {
+  updateBindings(cloneTetrisKeys(DEFAULT_TETRIS_KEYS));
+  setCapturing(null);
+  setConflict(null);
+}, [updateBindings]);
+
+/** 重複キーの「置き換える」を選んだとき: 元のアクションから外してこちらに付ける。 */
+const resolveConflictReplace = useCallback(() => {
+  if (!conflict) return;
+  const b = bindingsRef.current;
+  // 元のアクションの唯一のキーは置き換えられない (UI 側でもボタンを出さない)。
+  if (b[conflict.from].length <= 1) return;
+  const next = { ...b };
+  next[conflict.from] = b[conflict.from].filter((c) => c !== conflict.code);
+  next[conflict.action] = [...b[conflict.action], conflict.code];
+  updateBindings(next);
+  setConflict(null);
+}, [conflict, updateBindings]);
+
+/** BGM の音量変更 (効果音と別。保存つき)。 */
+const changeBgmVolume = useCallback((v: number) => {
+  setTetrisBgmVolume(v);
+  setBgmVolumeState(v);
+}, []);
+
+/** 設定パネルを開く (プレイ中なら一時停止してから開く)。 */
+const openSettings = useCallback(() => {
+  if (phaseRef.current === "playing") togglePause();
+  setHelpOpen(false);
+  setCapturing(null);
+  setConflict(null);
+  setSettingsOpen(true);
+}, [togglePause]);
+
+/** ヘルプを開く (プレイ中なら一時停止してから開く)。 */
+const openHelp = useCallback(() => {
+  if (phaseRef.current === "playing") togglePause();
+  setSettingsOpen(false);
+  setHelpOpen(true);
+}, [togglePause]);
+
+// 画面を離れたら BGM を止める (アンマウント時)。
+useEffect(() => () => {
+  stopTetrisBgm();
+}, []);
+
 const isNewBestLive = hud.score > 0 && hud.score > best;
 
 return (
-<div className="mx-auto w-full max-w-[560px] rounded-2xl bg-slate-900/80 p-4 text-white shadow-xl sm:p-5">
+<div className="relative mx-auto w-full max-w-[560px] rounded-2xl bg-slate-900/80 p-4 text-white shadow-xl sm:p-5">
 <div className="flex items-start justify-between gap-3">
 <div>
 <h2 className="text-lg font-black">🧱 テトリス</h2>
-<p className="mt-0.5 text-xs text-white/75">
-←→ 移動・↓ ソフトドロップ・↑/X 回転・Z 逆回転・Space ハードドロップ・C ホールド・P 一時停止
-</p>
 </div>
 <div className="flex shrink-0 items-center gap-2">
 {isNewBestLive && (
@@ -625,6 +755,22 @@ return (
 NEW BEST!
 </span>
 )}
+<button
+type="button"
+onClick={openHelp}
+aria-label="操作方法を見る"
+className="rounded-full bg-white/10 px-3 py-1 text-xs font-bold text-white/80 hover:bg-white/20"
+>
+？
+</button>
+<button
+type="button"
+onClick={openSettings}
+aria-label="設定を開く"
+className="rounded-full bg-white/10 px-3 py-1 text-xs font-bold text-white/80 hover:bg-white/20"
+>
+⚙ 設定
+</button>
 <button
 type="button"
 onClick={toggleMute}
@@ -682,7 +828,6 @@ height={2 * MINI}
 className="mx-auto mt-1 block rounded-lg bg-black/30"
 aria-label="ホールド中のブロック"
 />
-<div className="mt-1 text-[10px] text-white/50">C / Shift</div>
 {(phase === "playing" || phase === "paused") && (
 <button
 type="button"
@@ -709,6 +854,7 @@ aria-label="テトリスの画面"
 <p className="text-xs text-white/75">4ライン同時消しは「テトリス」で高得点</p>
 <p className="text-xs font-bold text-cyan-300">スコア10000で勝利！デイリー達成になるよ</p>
 {best > 0 && <p className="text-xs text-white/75">ベスト: {best}</p>}
+<ControlsTable bindings={bindings} />
 <button
 type="button"
 onClick={startGame}
@@ -721,6 +867,7 @@ className="rounded-full bg-cyan-500 px-6 py-2 text-sm font-black text-white hove
 {phase === "paused" && (
 <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 rounded-xl bg-black/60">
 <p className="text-lg font-black">一時停止中</p>
+<ControlsTable bindings={bindings} />
 <button
 type="button"
 onClick={togglePause}
@@ -748,7 +895,7 @@ type="button"
 onClick={startGame}
 className="mt-2 rounded-full bg-cyan-500 px-6 py-2 text-sm font-black text-white hover:bg-cyan-400"
 >
-もう一度 (R)
+もう一度
 </button>
 </div>
 )}
@@ -877,7 +1024,7 @@ type="button"
 onClick={togglePause}
 className="rounded-full bg-white/10 px-5 py-2 text-sm font-bold hover:bg-white/20"
 >
-⏸ 一時停止 (P)
+⏸ 一時停止
 </button>
 ): (
 <button
@@ -885,15 +1032,155 @@ type="button"
 onClick={togglePause}
 className="rounded-full bg-cyan-500 px-5 py-2 text-sm font-black text-white hover:bg-cyan-400"
 >
-▶ つづける (P)
+▶ つづける
 </button>
 )}
 </div>
 
-<p className="mt-3 text-center text-xs leading-relaxed text-white/75">
-ラインを消すとスコアが入るよ。4ライン同時消し (テトリス) は高得点。
-コンボや B2B (連続テトリス) でもボーナスが付くよ。
+{/* 設定パネル */}
+{settingsOpen && (
+<div className="absolute inset-0 z-20 flex flex-col items-center justify-start gap-4 overflow-y-auto rounded-2xl bg-black/85 p-4">
+<div className="flex w-full items-center justify-between">
+<h3 className="text-base font-black">⚙ 設定</h3>
+<button
+type="button"
+onClick={() => setSettingsOpen(false)}
+className="rounded-full bg-white/10 px-3 py-1 text-xs font-bold text-white/80 hover:bg-white/20"
+>
+✕ 閉じる
+</button>
+</div>
+{/* BGM の音量 (効果音と別) */}
+<div className="w-full rounded-xl bg-white/5 p-3">
+<div className="flex items-center justify-between text-sm font-bold">
+<span>🎵 BGMの音量</span>
+<span className="tabular-nums">{Math.round(bgmVolume * 100)}%</span>
+</div>
+<input
+type="range"
+min={0}
+max={100}
+value={Math.round(bgmVolume * 100)}
+onChange={(e) => changeBgmVolume(Number(e.target.value) / 100)}
+className="mt-2 w-full"
+aria-label="BGMの音量"
+/>
+<p className="mt-1 text-[11px] leading-relaxed text-white/60">
+0% で BGM オフ。🔊ボタンで効果音と一緒に消せます。
 </p>
+</div>
+{/* キー設定 */}
+<div className="w-full rounded-xl bg-white/5 p-3">
+<div className="flex items-center justify-between">
+<span className="text-sm font-bold">⌨️ キー設定</span>
+<button
+type="button"
+onClick={resetBindings}
+className="rounded-full bg-white/10 px-2.5 py-1 text-[11px] font-bold text-white/80 hover:bg-white/20"
+>
+デフォルトに戻す
+</button>
+</div>
+{TETRIS_ACTION_ORDER.map((a) => (
+<div key={a} className="mt-2.5 flex items-center justify-between gap-2">
+<span className="shrink-0 text-xs">{TETRIS_ACTION_LABELS[a]}</span>
+<div className="flex flex-wrap items-center justify-end gap-1">
+{bindings[a].map((code) => (
+<span
+key={code}
+className="flex items-center gap-1 rounded-md bg-white/10 px-2 py-1 text-xs font-bold"
+>
+{keyLabel(code)}
+{bindings[a].length > 1 && (
+<button
+type="button"
+onClick={() => removeKey(a, code)}
+aria-label={`${TETRIS_ACTION_LABELS[a]}の${keyLabel(code)}を外す`}
+className="text-white/50 hover:text-white"
+>
+×
+</button>
+)}
+</span>
+))}
+<button
+type="button"
+onClick={() => {
+setConflict(null);
+setCapturing(capturing === a ? null : a);
+}}
+className="rounded-md bg-cyan-500/20 px-2 py-1 text-xs font-bold text-cyan-300 hover:bg-cyan-500/30"
+>
+{capturing === a ? "キーを押してね… (Escでやめる)" : "＋ 追加"}
+</button>
+</div>
+</div>
+))}
+{conflict && (
+<div className="mt-3 rounded-lg bg-amber-500/20 p-2.5 text-xs leading-relaxed">
+<p>
+「{keyLabel(conflict.code)}」はすでに「{TETRIS_ACTION_LABELS[conflict.from]}」に割り当てられています。
+</p>
+{bindings[conflict.from].length > 1 ? (
+<div className="mt-2 flex gap-2">
+<button
+type="button"
+onClick={resolveConflictReplace}
+className="rounded-full bg-amber-400 px-3 py-1 text-xs font-black text-amber-950"
+>
+置き換える
+</button>
+<button
+type="button"
+onClick={() => setConflict(null)}
+className="rounded-full bg-white/10 px-3 py-1 text-xs font-bold"
+>
+キャンセル
+</button>
+</div>
+) : (
+<div className="mt-2 flex items-center gap-2">
+<p className="text-white/75">
+「{TETRIS_ACTION_LABELS[conflict.from]}」の唯一のキーなので置き換えられません。
+</p>
+<button
+type="button"
+onClick={() => setConflict(null)}
+className="shrink-0 rounded-full bg-white/10 px-3 py-1 text-xs font-bold"
+>
+キャンセル
+</button>
+</div>
+)}
+</div>
+)}
+<p className="mt-2 text-[11px] leading-relaxed text-white/60">
+設定は保存され、次回もそのまま使えます。追加は「＋ 追加」を押してからキーを押してください。
+</p>
+</div>
+</div>
+)}
+
+{/* ヘルプ (操作方法) */}
+{helpOpen && (
+<div className="absolute inset-0 z-20 flex flex-col items-center justify-start gap-4 overflow-y-auto rounded-2xl bg-black/85 p-4">
+<div className="flex w-full items-center justify-between">
+<h3 className="text-base font-black">？ 操作方法</h3>
+<button
+type="button"
+onClick={() => setHelpOpen(false)}
+className="rounded-full bg-white/10 px-3 py-1 text-xs font-bold text-white/80 hover:bg-white/20"
+>
+✕ 閉じる
+</button>
+</div>
+<ControlsTable bindings={bindings} />
+<div className="w-full max-w-[320px] text-[11px] leading-relaxed text-white/75">
+<p>ラインを消すとスコアが入るよ。4ライン同時消し (テトリス) は高得点。コンボや B2B (連続テトリス) でもボーナスが付くよ。</p>
+<p className="mt-2">キーの割り当ては ⚙ 設定から変えられるよ。</p>
+</div>
+</div>
+)}
 </div>
 );
 }

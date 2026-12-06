@@ -49,6 +49,8 @@ export function setTetrisMuted(muted: boolean): void {
   } catch {
     /* 保存できなくても動く */
   }
+  // BGM のゲインもミュートに追従させる (後方で定義。関数宣言のため巻き上げられる)。
+  applyBgmGain();
 }
 
 function armResumeOnGesture(): void {
@@ -188,4 +190,176 @@ export function playTetrisSfx(kind: TetrisSfxKind): void {
   } catch {
     /* 音が出なくてもゲームは続ける */
   }
+}
+
+// ---- BGM (チップチューン風ループ。WebAudio 合成のみ。音源ファイル不使用) ----
+// オリジナルの軽快なメロディ (A マイナー)。コロブチカの引用ではない。
+// 32 ステップ (8 分音符 x 32 = 4 小節) のループ。リード (square)＋
+// ベース (triangle)＋ハット (ノイズ)。レベルが上がるとテンポが上がる。
+// スケジューラは 40ms 間隔の setInterval で 0.18 秒先まで音符を予約する
+// (setInterval 1 本だけで、ゲームの rAF とは別系統。軽い)。
+// 音量は効果音と別 (localStorage に保存)。ミュートは共通 (setTetrisMuted)。
+// Node/SSR (window なし) では全関数が no-op になる。
+export const TETRIS_BGM_LEAD: readonly (number | null)[] = [
+  69, 72, 76, 81, 79, 76, 72, 76,
+  74, 76, 77, 76, 74, 72, 74, 71,
+  72, 76, 81, 79, 77, 76, 74, 76,
+  77, 76, 74, 72, 71, 72, 74, 76,
+];
+export const TETRIS_BGM_BASS: readonly (number | null)[] = [
+  45, null, 52, null, 45, null, 52, null,
+  38, null, 45, null, 38, null, 45, null,
+  41, null, 48, null, 41, null, 48, null,
+  40, null, 47, null, 40, null, 47, null,
+];
+const BGM_STEPS = 32;
+const BGM_VOL_KEY = "xcord:tetris-bgm-volume";
+
+export function tetrisBgmBpm(level: number): number {
+  return Math.min(176, 126 + (Math.max(1, Math.floor(level)) - 1) * 6);
+}
+
+let bgmTimer: ReturnType<typeof setInterval> | null = null;
+let bgmGain: GainNode | null = null;
+let bgmStep = 0;
+let bgmNextTime = 0;
+let bgmLevel = 1;
+let bgmVolumeCache: number | null = null;
+
+export function getTetrisBgmVolume(): number {
+  if (bgmVolumeCache !== null) return bgmVolumeCache;
+  let v = 0.5;
+  try {
+    if (typeof localStorage !== "undefined") {
+      const raw = localStorage.getItem(BGM_VOL_KEY);
+      if (raw !== null) {
+        const n = Number(raw);
+        if (Number.isFinite(n)) v = Math.min(1, Math.max(0, n));
+      }
+    }
+  } catch {
+    /* 読めなくても既定値で動く */
+  }
+  bgmVolumeCache = v;
+  return v;
+}
+
+export function setTetrisBgmVolume(v: number): void {
+  const clamped = Math.min(1, Math.max(0, v));
+  bgmVolumeCache = clamped;
+  try {
+    localStorage.setItem(BGM_VOL_KEY, String(clamped));
+  } catch {
+    /* 保存できなくても動く */
+  }
+  applyBgmGain();
+}
+
+export function isTetrisBgmPlaying(): boolean {
+  return bgmTimer !== null;
+}
+
+function midiFreq(m: number): number {
+  return 440 * Math.pow(2, (m - 69) / 12);
+}
+
+// BGM の実効ゲイン (ミュート時は 0、そうでなければ BGM 音量)。
+function applyBgmGain(): void {
+  if (!bgmGain || !audioCtx) return;
+  const target = isTetrisMuted() ? 0 : getTetrisBgmVolume();
+  bgmGain.gain.setTargetAtTime(target * 0.9, audioCtx.currentTime, 0.05);
+}
+
+function scheduleBgmStep(step: number, t0: number): void {
+  const ctx = audioCtx;
+  if (!ctx || !bgmGain) return;
+  const stepDur = 60 / tetrisBgmBpm(bgmLevel) / 2; // 8 分音符
+  const lead = TETRIS_BGM_LEAD[step];
+  if (lead !== null && lead !== undefined) {
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = "square";
+    osc.frequency.setValueAtTime(midiFreq(lead), t0);
+    g.gain.setValueAtTime(0.0001, t0);
+    g.gain.exponentialRampToValueAtTime(0.045, t0 + 0.01);
+    g.gain.setValueAtTime(0.045, t0 + Math.max(0.01, stepDur - 0.02));
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + stepDur);
+    osc.connect(g);
+    g.connect(bgmGain);
+    osc.start(t0);
+    osc.stop(t0 + stepDur + 0.02);
+  }
+  const bass = TETRIS_BGM_BASS[step];
+  if (bass !== null && bass !== undefined) {
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = "triangle";
+    osc.frequency.setValueAtTime(midiFreq(bass), t0);
+    const dur = stepDur * 2;
+    g.gain.setValueAtTime(0.0001, t0);
+    g.gain.exponentialRampToValueAtTime(0.07, t0 + 0.01);
+    g.gain.setValueAtTime(0.07, t0 + Math.max(0.01, dur - 0.02));
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+    osc.connect(g);
+    g.connect(bgmGain);
+    osc.start(t0);
+    osc.stop(t0 + dur + 0.02);
+  }
+  // ハット (裏拍のノイズ。ごく小さい音量)。
+  if (step % 2 === 1) {
+    const src = ctx.createBufferSource();
+    src.buffer = getNoiseBuffer(ctx);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.012, t0);
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.03);
+    src.connect(g);
+    g.connect(bgmGain);
+    src.start(t0, Math.random());
+    src.stop(t0 + 0.05);
+  }
+}
+
+function bgmTick(): void {
+  const ctx = audioCtx;
+  if (!ctx) return;
+  const stepDur = 60 / tetrisBgmBpm(bgmLevel) / 2;
+  while (bgmNextTime < ctx.currentTime + 0.18) {
+    scheduleBgmStep(bgmStep, Math.max(bgmNextTime, ctx.currentTime));
+    bgmNextTime += stepDur;
+    bgmStep = (bgmStep + 1) % BGM_STEPS;
+  }
+}
+
+/** BGM を再生する (既に再生中ならレベルだけ更新)。開始ボタン押下などユーザー操作の中で呼ぶこと。 */
+export function startTetrisBgm(level = 1): void {
+  if (typeof window === "undefined") return;
+  const ctx = ensureTetrisAudio();
+  if (!ctx) return;
+  bgmLevel = Math.max(1, Math.floor(level));
+  if (!bgmGain) {
+    bgmGain = ctx.createGain();
+    bgmGain.gain.value = 0;
+    bgmGain.connect(ctx.destination);
+  }
+  applyBgmGain();
+  if (bgmTimer !== null) return; // 既に再生中
+  bgmStep = 0;
+  bgmNextTime = ctx.currentTime + 0.06;
+  bgmTimer = setInterval(bgmTick, 40);
+}
+
+/** BGM を止める (予約済みの 0.18 秒分だけ鳴ってすぐ消える)。 */
+export function stopTetrisBgm(): void {
+  if (bgmTimer !== null) {
+    clearInterval(bgmTimer);
+    bgmTimer = null;
+  }
+  if (bgmGain && audioCtx) {
+    bgmGain.gain.setTargetAtTime(0, audioCtx.currentTime, 0.03);
+  }
+}
+
+/** BGM のテンポを今のレベルに合わせる (レベルアップ時に呼ぶ)。 */
+export function setTetrisBgmLevel(level: number): void {
+  bgmLevel = Math.max(1, Math.floor(level));
 }

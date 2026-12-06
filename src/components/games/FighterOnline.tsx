@@ -20,14 +20,14 @@ import { FighterRenderer3D, poseHeightFactor, drawZoomBurst, type Fighter3DInput
 import { fighterGradeFilter, fighterGroundShadowAlpha } from "@/lib/fighterGrade";
 import {
   ARENA_CANNED_MESSAGES, ARENA_ROTATION_LABELS, ARENA_ROTATION_OPTIONS, ARENA_TYPE_LABELS, ARENA_TYPE_OPTIONS, ARENA_BGM_OPTIONS, arenaBgmLabel, arenaTypeHasGate, sanitizeArenaBgm, adoptArenaMatch, buildStageWishes, cancelQuickplay, createArena, createMatch, fetchMyRatings, fighterSpectatorNames, getArenaInfo, getMatchId, getMySlot, getSpectatorCount, isSocketConnected, joinArenaByCode, joinArenaQueue, joinMatch, joinQuickplay, kickFromArena,
-  leaveArenaQueue, leaveMatch, leaveSpectate, onArenaJoinedRing, onArenaLeftRing, onArenaMatchVoided, onArenaMessage, onArenaQueueBlocked, onArenaRotation, onArenaRulesChanged, onArenaUpdate, onCpuReturn, onCpuTakeover, onDelay, onDesync, onEnd, onError, onKicked, onLobby, onNetStats, onOpponentDisconnected, onOpponentLeft, onOpponentReconnected, onRoomClosed, onSpecState, onSyncStall,
+  leaveArenaQueue, leaveMatch, leaveSpectate, listArenas, onArenaJoinedRing, onArenaLeftRing, onArenaMatchVoided, onArenaMessage, onArenaQueueBlocked, onArenaRotation, onArenaRulesChanged, onArenaUpdate, onCpuReturn, onCpuTakeover, onDelay, onDesync, onEnd, onError, onKicked, onLobby, onNetStats, onOpponentDisconnected, onOpponentLeft, onOpponentReconnected, onRoomClosed, onSpecState, onSyncStall,
   onPaused, onPauseRejected, onQuickplayRemoved, onQuickplayStatus, onRematchDeclined, onRematchRequest, onResumed, onResync, onStart, onState, recoverMatch, requestPause, requestRematch, requestResume,
   requestShareStock, respondRematch, sendArenaMessage, sendFighterReady, sendInput, setCoopActive, setCoopInput, fetchMatchReplayInputs, queryPenaltyGate, setFighterScreenActive, spectateMatch, startArenaMatch, updateArenaRules,
   onFighterReadyWait, onFighterReadyDone, uploadFighterReplay, fetchSharedReplayList, fetchSharedReplayById, deleteSharedReplay,
   joinArenaVoice, leaveArenaVoice, onArenaVoicePeers, onArenaVoiceStream, setArenaVoiceMuted,
   requestRandomSpecReplay, sendSpecPredict, finishSpecReplay,
   currentOnlineTourneyKind, ONLINE_TOURNEY_RULES, ONLINE_TOURNEY_EVENT_RULES,
-  type FighterAck, type FighterArenaInfo, type FighterArenaJoinedRingInfo, type FighterArenaLeftRingInfo, type FighterArenaLogEntry, type FighterArenaMessageInfo, type FighterArenaQueueBlockedInfo, type FighterArenaQueueEntry, type FighterArenaRotation, type FighterArenaRotationInfo, type FighterArenaRules, type FighterArenaRulesChangedInfo, type FighterArenaType, type FighterArenaUpdate, type FighterArenaVoicePeer, type FighterCpuTakeoverInfo, type FighterDelayInfo, type FighterEndInfo, type FighterLobbyInfo, type FighterNetStats,
+  type FighterAck, type FighterArenaInfo, type FighterArenaJoinedRingInfo, type FighterArenaLeftRingInfo, type FighterArenaListEntry, type FighterArenaLogEntry, type FighterArenaMessageInfo, type FighterArenaQueueBlockedInfo, type FighterArenaQueueEntry, type FighterArenaRotation, type FighterArenaRotationInfo, type FighterArenaRules, type FighterArenaRulesChangedInfo, type FighterArenaType, type FighterArenaUpdate, type FighterArenaVoicePeer, type FighterCpuTakeoverInfo, type FighterDelayInfo, type FighterEndInfo, type FighterLobbyInfo, type FighterNetStats,
   type FighterPauseInfo, type FighterPauseRejectedInfo, type FighterQuickplayStatus, type FighterRatingEntry, type FighterRematchOptions, type FighterResumeInfo, type FighterRoomClosedInfo, type FighterSpectatorFighter, type FighterSpectatorSnapshot, type FighterStageForm, type FighterStageMode, type FighterStartInfo, type FighterSyncStallInfo,
   type FighterReadyWaitInfo, type FighterReplayConfig, type FighterSharedReplayEntry,
   loadFighterRulesets,
@@ -12461,10 +12461,10 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
   const [hoverChar, setHoverChar] = useState<CharacterId | null>(null); // 手カーソルの追従先 (P1-7)
   // ルール選択 (138 P0): オンラインもストック・制限時間を選べる (既定 3ストック・7分)。
   const [onlineStocks, setOnlineStocks] = useState(3);
-  // V-2417-NEW1: 部屋主のポーズルール (バトルアリーナ型。既定 ON。本家スマブラSP
-  // 「Rules」Ultimate・Advanced の Pausing。既定値が本家で未確認のため ON と決めた)。
-  // 作成時に fighter:create へ送り、fighter:start で両者に共有される。
-  const [onlinePausing, setOnlinePausing] = useState(true);
+  // O-NEW84: オンライン対戦ではポーズ不可。既定 OFF で固定し、トグルは無効化する
+  // (本家スマブラSP のオンライン対戦にポーズはない。V-2417-NEW1 の ON 既定は廃止)。
+  // 作成時に fighter:create へ送るが、サーバー側で常に false にされる。
+  const [onlinePausing, setOnlinePausing] = useState(false);
   // O-HP: 体力制 (staminaHp)。0 = 通常の％制、100/150/200/250/300 = そのHPで1ストック
   // (本家の範囲。10/50/500/999 は UI から除去し、サーバー側でも％制に落とす。N-HP-DEADOPT)。
   // ルールオブジェクトのフィールド名は staminaHp (ローカル側・オンラインラウンドと共通の契約)。
@@ -12584,6 +12584,14 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
   // N-ARENA: コード参加・観戦のフォーム (コード＋パスワード)。
   const [arenaJoinCode, setArenaJoinCode] = useState("");
   const [arenaJoinPassword, setArenaJoinPassword] = useState("");
+  // O-NEW85: 公開アリーナ一覧 (fighter:list-arenas)。フィルタは既存の3種のみ。
+  const [arenaListPublic, setArenaListPublic] = useState<FighterArenaListEntry[]>([]);
+  const [arenaListFriends, setArenaListFriends] = useState<FighterArenaListEntry[]>([]);
+  const [arenaListBusy, setArenaListBusy] = useState(false);
+  const [arenaListError, setArenaListError] = useState<string | null>(null);
+  const [arenaListType, setArenaListType] = useState<FighterArenaType | "">("");
+  const [arenaListMaxPlayers, setArenaListMaxPlayers] = useState<number | "">("");
+  const [arenaListTeam, setArenaListTeam] = useState<"" | "on" | "off">("");
   const [arenaInfoBusy, setArenaInfoBusy] = useState(false);
   // N-ARENA: 観戦描画用のローカル MatchState (spec-state から組み立てる。
   // createLocalMatch で土台を作り、毎スナップショットで位置・%・ストックを上書きする)。
@@ -16253,8 +16261,61 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
   };
 
   // N-ARENA: コードで専用部屋に対戦者として参加する。
-  const handleJoinArena = async () => {
-    const code = arenaJoinCode.trim().toUpperCase();
+  // O-NEW85: 公開アリーナ一覧を取得する (フィルタ付き)。サーバーは 10回/分まで。
+  const refreshArenaList = async () => {
+    if (!connected || arenaListBusy) return;
+    setArenaListBusy(true);
+    setArenaListError(null);
+    const res = await listArenas({
+      arenaType: arenaListType === "" ? null : arenaListType,
+      maxPlayers: arenaListMaxPlayers === "" ? null : arenaListMaxPlayers,
+      teamMode: arenaListTeam === "" ? null : arenaListTeam === "on",
+    });
+    setArenaListBusy(false);
+    if (!res.ok) {
+      setArenaListError(res.error === "rate-limited" ? "取得が多すぎます。しばらく待ってください。" : "一覧を取得できませんでした。");
+      return;
+    }
+    setArenaListPublic(res.public ?? []);
+    setArenaListFriends(res.friends ?? []);
+  };
+
+  // O-NEW85: 公開アリーナ一覧の1行 (公開・フレンド共通)。パスワード付きの部屋は
+  // コードを入力欄に入れるだけにし、パスワードを入れてから既存の参加・観戦ボタンで入る。
+  const renderArenaListRow = (e: FighterArenaListEntry, fromFriends: boolean) => (
+    <div key={e.matchId} className="mt-2 rounded-xl bg-white/5 p-3 text-left">
+      <div className="flex flex-wrap items-center gap-2 text-sm font-bold text-white">
+        <span>{e.hostName ?? "—"}</span>
+        <span className="text-xs font-normal text-white/70">{ARENA_TYPE_LABELS[e.arenaType] ?? e.arenaType}</span>
+        {fromFriends && (<span className="rounded-full bg-white/10 px-2 py-0.5 text-xs">フレンド</span>)}
+        {e.hasPassword && (<span className="rounded-full bg-white/10 px-2 py-0.5 text-xs">パスワードあり</span>)}
+      </div>
+      <div className="mt-0.5 text-xs text-white/70">
+        {e.playerCount}/{e.maxPlayers}人・観戦 {e.spectatorCount}/{e.maxSpectators}人・{e.stocks}ストック・{e.timeLimit === 0 ? "時間なし" : `${e.timeLimit / 60}分`}{e.teamMode ? "・チーム戦" : ""}{e.status ? `・${e.status}` : ""}
+      </div>
+      <div className="mt-2 flex flex-wrap gap-2">
+        <button
+          type="button"
+          onClick={() => { playOnlineSfx("confirm"); if (e.hasPassword) { setArenaJoinCode(e.matchId); } else { void handleJoinArena(e.matchId); } }}
+          disabled={busy || !connected}
+          className="rounded-xl bg-white px-4 py-2 text-sm font-bold text-slate-900 disabled:opacity-50"
+        >
+          {e.hasPassword ? "コードを入力欄に入れる" : "参加する"}
+        </button>
+        <button
+          type="button"
+          onClick={() => { playOnlineSfx("confirm"); if (e.hasPassword) { setArenaJoinCode(e.matchId); } else { void handleSpectate(e.matchId); } }}
+          disabled={busy || !connected}
+          className="rounded-xl bg-amber-400 px-4 py-2 text-sm font-bold text-slate-900 disabled:opacity-50"
+        >
+          {e.hasPassword ? "コードを入力欄に入れる" : "観戦する"}
+        </button>
+      </div>
+    </div>
+  );
+
+  const handleJoinArena = async (codeOverride?: string) => {
+    const code = (codeOverride ?? arenaJoinCode).trim().toUpperCase();
     if (!code) { setError("コードを入力してください。"); return; }
     if (!connected) { setError("接続が必要です。ログアウト→ログインし直すと直ることがあります。"); return; }
     setError(null);
@@ -16278,8 +16339,8 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
 
   // N-ARENA: 試合を観戦する。成功したら観戦専用ルームに入り、以降
   // fighter:spec-state (約12.5Hz) で試合を描く。観戦中は入力を送らない。
-  const handleSpectate = async () => {
-    const code = arenaJoinCode.trim().toUpperCase();
+  const handleSpectate = async (codeOverride?: string) => {
+    const code = (codeOverride ?? arenaJoinCode).trim().toUpperCase();
     if (!code) { setError("コードを入力してください。"); return; }
     if (!connected) { setError("接続が必要です。ログアウト→ログインし直すと直ることがあります。"); return; }
     setError(null);
@@ -17215,9 +17276,8 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
                 </button>
               ))}
             </div>
-            {/* V-2417-NEW1: ポーズ (Pausing) の on/off。部屋主のルールとして
-                対戦に適用される (本家スマブラSP「Rules」Ultimate・Advanced)。
-                OFF の部屋では対戦中のポーズボタンが使えない。 */}
+            {/* O-NEW84: ポーズはオンライン対戦では使えないため OFF で固定し、
+                トグルは無効化する (本家スマブラSP のオンライン対戦にポーズはない)。 */}
             <div className="mt-2 flex flex-wrap items-center gap-1.5">
               <span className="text-sm font-bold text-white/85">ポーズ</span>
               {[
@@ -17227,13 +17287,14 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
                 <button
                   key={String(o.v)}
                   type="button"
+                  disabled
                   onClick={() => setOnlinePausing(o.v)}
-                  className={`px-2.5 py-1 rounded-full font-bold ${onlinePausing === o.v ? "bg-white text-slate-900 ring-2 ring-amber-300" : "bg-white/10 text-white hover:bg-white/20"}`}
+                  className={`px-2.5 py-1 rounded-full font-bold disabled:opacity-50 ${onlinePausing === o.v ? "bg-white text-slate-900 ring-2 ring-amber-300" : "bg-white/10 text-white hover:bg-white/20"}`}
                 >
                   {o.label}
                 </button>
               ))}
-              <span className="text-sm text-white/80">ON なら対戦中に Esc / コントローラーの＋ボタンで試合を止められます</span>
+              <span className="text-sm text-white/80">オンライン対戦ではポーズはできません</span>
             </div>
             {/* N-FFA-58-2: 5〜8人も選べる (サーバー・エンジン対応済み。
                 旧「準備中」注意書きは削除。5〜8人対戦の実機プレイは未確認)。 */}
@@ -18066,6 +18127,59 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
                     <div>試合数：{arenaInfo.arenaBattles}試合</div>
                   )}
                 </div>
+              )}
+            </div>
+            {/* O-NEW85: 公開アリーナ一覧 (サーバーの fighter:list-arenas を呼ぶ)。 */}
+            <div className="mt-4 border-t border-white/10 pt-3">
+              <div className="text-sm font-bold text-white">公開アリーナ</div>
+              <p className="mt-0.5 text-xs text-white/70">公開中の部屋と、フレンドの部屋を一覧で見られます。パスワード付きの部屋はコードを入力欄に入れてから参加してください。</p>
+              <div className="mt-2 flex flex-wrap gap-2">
+                <label className="block text-xs font-bold text-white">
+                  タイプ
+                  <select value={arenaListType} onChange={(e) => setArenaListType(e.target.value as FighterArenaType | "")} className="mt-1 rounded-xl border border-white/20 bg-white/10 px-3 py-2 text-sm text-white">
+                    <option value="" className="text-slate-900">すべて</option>
+                    {ARENA_TYPE_OPTIONS.map((v) => (<option key={v} value={v} className="text-slate-900">{ARENA_TYPE_LABELS[v]}</option>))}
+                  </select>
+                </label>
+                <label className="block text-xs font-bold text-white">
+                  対戦人数
+                  <select value={arenaListMaxPlayers === "" ? "" : String(arenaListMaxPlayers)} onChange={(e) => setArenaListMaxPlayers(e.target.value === "" ? "" : Number(e.target.value))} className="mt-1 rounded-xl border border-white/20 bg-white/10 px-3 py-2 text-sm text-white">
+                    <option value="" className="text-slate-900">すべて</option>
+                    {[2, 3, 4, 5, 6, 7, 8].map((n) => (<option key={n} value={n} className="text-slate-900">{n}人</option>))}
+                  </select>
+                </label>
+                <label className="block text-xs font-bold text-white">
+                  チーム戦
+                  <select value={arenaListTeam} onChange={(e) => setArenaListTeam(e.target.value as "" | "on" | "off")} className="mt-1 rounded-xl border border-white/20 bg-white/10 px-3 py-2 text-sm text-white">
+                    <option value="" className="text-slate-900">すべて</option>
+                    <option value="on" className="text-slate-900">チーム戦のみ</option>
+                    <option value="off" className="text-slate-900">チーム戦以外</option>
+                  </select>
+                </label>
+                <button
+                  type="button"
+                  onClick={() => { void refreshArenaList(); }}
+                  disabled={arenaListBusy || !connected}
+                  className="self-end rounded-xl border border-white/20 px-4 py-2 text-sm font-bold text-white/80 hover:bg-white/10 disabled:opacity-50"
+                >
+                  {arenaListBusy ? "取得中…" : "一覧を更新"}
+                </button>
+              </div>
+              {arenaListError && (<p className="mt-2 text-xs text-red-300">{arenaListError}</p>)}
+              {arenaListPublic.length === 0 && arenaListFriends.length === 0 && !arenaListBusy && !arenaListError && (
+                <p className="mt-2 text-xs text-white/70">まだ一覧がありません。「一覧を更新」を押してください。</p>
+              )}
+              {arenaListFriends.length > 0 && (
+                <>
+                  <div className="mt-3 text-xs font-bold text-white/80">フレンドのアリーナ</div>
+                  {arenaListFriends.map((e) => renderArenaListRow(e, true))}
+                </>
+              )}
+              {arenaListPublic.length > 0 && (
+                <>
+                  <div className="mt-3 text-xs font-bold text-white/80">公開中のアリーナ</div>
+                  {arenaListPublic.map((e) => renderArenaListRow(e, false))}
+                </>
               )}
             </div>
           </div>
