@@ -1,17 +1,25 @@
-// ビクトリークラウン（2102 #1・2026-11-26）。
-// 本家（Fortnite Wiki「Victory Crown」、fortnite.com Chapter 3 Season 1）:
-//   ビクトリーロイヤルを取ると次の試合にクラウンを持ち越す。クラウン付きで
-//   勝つと「クラウンド・ビクトリーロイヤル」になり、シーズン中の回数が
-//   クラウニング・アチーブメント・エモートに表示される。クラウン所持中は
-//   キル・生存でボーナスXP。倒されたクラウン保持者からクラウンを拾え、
-//   地面に落ちたクラウンは1分で消える。クラウンはインベントリの枠を取らない。
-// 永続化は localStorage のみ（API・Prisma には触れない。アカウント同期班が
-// 編集中のため）。localStorage が使えない環境ではメモリ上の値で動く
-// （gameStats.ts と同じ方針）。
+// ビクトリークラウン（C-54・Infinite S1 v44.00 で仕様変更）。
+// 本家（Epic 公式 v44.00 パッチノート QoL 項目・2026-12-06）：
+//   "Victory Crowns can no longer be carried or worn, and picking one up
+//   uses it right away to fully restore Health and Shield."
+// すなわち王冠は持ち運び・装備ができなくなり、拾った瞬間に体力・
+// シールドを全回復する消耗品になった。従来の仕様（次試合への持ち越し・
+// クラウン付き勝利「クラウンド・ビクトリーロイヤル」・所持中のキル／
+// 生存ボーナス XP・任意ドロップ）はすべて廃止された。
+// 旧仕様の名残：localStorage キー "xcord.fortnite.victoryCrown.v1" に
+// 残っている持ち越し状態はもう読まない（残置しても無害）。
+// 王冠の出現元：新仕様では Infinite（Run 中のプレイヤー）を倒すと
+// 王冠を落とす（Polygon・Infinite S1 解説）。xcord には Run の仕組み
+// （C-57）がまだ無いため、当面は少数のボットを「王冠保持者」として
+// 立て、その撃破時に王冠を落とす（fortniteEngine.ts の試合開始時）。
+// C-57 の実装時に本物の Infinite へ置き換えること。
+// C-33（王冠の任意ドロップ）は前提が無くなったため廃止：
+// 持てないものは落とせない。拾得時の回復量・条件の詳細（満タン時の
+// 拾得可否など）は公式発表にないため、回復アイテムと同じ扱い
+// （体力・シールドのどちらかが減っているときだけ拾う）にする。
 // 注意：既存の「クラウン」スプレー絵柄（fortniteCosmetics.ts）とは別物。
 
-/** localStorage キー。 */
-export const VICTORY_CROWN_STORAGE_KEY = "xcord.fortnite.victoryCrown.v1";
+import { MAX_HP, MAX_SHIELD } from "./fortniteCombat";
 
 /** 地面に落ちたクラウンが消えるまでの時間（秒。本家は1分）。 */
 export const CROWN_EXPIRE_SECONDS = 60;
@@ -20,88 +28,17 @@ export const CROWN_EXPIRE_SECONDS = 60;
 export const CROWN_PICKUP_RADIUS = 2.5;
 
 /**
- * クラウン所持中のキルボーナス XP（1キルあたり）。
- * 仮置き：本家の数値出典が見つかっていないため控えめな値にした。
- * 本家の基本キル XP は 2,000（fortniteProgress.ts）のため +250 は約 1/8。
+ * 王冠の拾得（C-54・v44.00）：拾った瞬間に体力・シールドを全回復する。
+ * 戻り値は実際に回復した量（満タンなら 0）。回復アイテムと同じ扱いで、
+ * 体力・シールドとも満タンの者は拾わない（呼び出し側で判定すること）。
  */
-export const CROWN_KILL_BONUS_XP = 250;
-
-/**
- * クラウン所持中の試合ボーナス XP（試合終了時にクラウンを持っていた場合）。
- * 仮置き：本家の数値出典が見つかっていないため控えめな値にした。
- */
-export const CROWN_MATCH_BONUS_XP = 500;
-
-/** クラウンの永続状態。 */
-export interface CrownState {
-  /** 次の試合に持ち越すクラウンを持っているか。 */
-  hasCrown: boolean;
-  /** クラウン付き勝利（クラウンド・ビクトリーロイヤル）の通算回数。 */
-  crownedWins: number;
-}
-
-const FALLBACK: CrownState = { hasCrown: false, crownedWins: 0 };
-
-/** localStorage が使えない環境用のメモリ上の退避先。 */
-let memoryCrown: CrownState = { ...FALLBACK };
-
-export function loadCrownState(): CrownState {
-  try {
-    if (typeof localStorage === "undefined") return { ...memoryCrown };
-    const raw = localStorage.getItem(VICTORY_CROWN_STORAGE_KEY);
-    if (!raw) return { ...FALLBACK };
-    const parsed = JSON.parse(raw) as Partial<CrownState>;
-    return {
-      hasCrown: parsed.hasCrown === true,
-      crownedWins: Math.max(0, Math.floor(parsed.crownedWins ?? 0)),
-    };
-  } catch {
-    return { ...memoryCrown };
-  }
-}
-
-export function saveCrownState(state: CrownState): CrownState {
-  const next: CrownState = {
-    hasCrown: state.hasCrown === true,
-    crownedWins: Math.max(0, Math.floor(state.crownedWins)),
-  };
-  memoryCrown = { ...next };
-  try {
-    if (typeof localStorage !== "undefined") {
-      localStorage.setItem(VICTORY_CROWN_STORAGE_KEY, JSON.stringify(next));
-    }
-  } catch {
-    // SSR / ストレージ不可のときはメモリ上の値だけで動く。
-  }
-  return { ...next };
-}
-
-/**
- * 試合終了時のクラウン持ち越しを記録する。BR / ゼロビルドのみ。
- * 1v1・クリエでは呼ばないこと（呼んでも何もしない）。
- * - 勝利＋クラウン所持：クラウンド勝利 +1、クラウン維持。
- * - 勝利＋クラウンなし：クラウンを新規獲得（次試合へ持ち越し）。
- * - 敗北：クラウンを失う（死亡時に地面へ落とした扱い。拾い直しは
- *   その試合の中だけ。敗北後の次試合には持ち越さない）。
- */
-export function recordCrownMatchEnd(
-  won: boolean,
-  hadCrown: boolean,
-  mode: string,
-): CrownState {
-  if (mode !== "br" && mode !== "zeroBuild") return loadCrownState();
-  const cur = loadCrownState();
-  if (won) {
-    return saveCrownState({
-      hasCrown: true,
-      crownedWins: cur.crownedWins + (hadCrown ? 1 : 0),
-    });
-  }
-  return saveCrownState({ hasCrown: false, crownedWins: cur.crownedWins });
-}
-
-/** クラウン所持中のボーナス XP（キル分＋試合分）。仮置きの数値（上記参照）。 */
-export function calcCrownBonusXP(crownKills: number, hadCrown: boolean): number {
-  const kills = Math.max(0, Math.floor(crownKills));
-  return kills * CROWN_KILL_BONUS_XP + (hadCrown ? CROWN_MATCH_BONUS_XP : 0);
+export function applyCrownPickup(f: {
+  hp: number;
+  shield: number;
+}): { hpHealed: number; shieldHealed: number } {
+  const hpHealed = Math.max(0, MAX_HP - f.hp);
+  const shieldHealed = Math.max(0, MAX_SHIELD - f.shield);
+  f.hp = MAX_HP;
+  f.shield = MAX_SHIELD;
+  return { hpHealed, shieldHealed };
 }

@@ -83,7 +83,6 @@ import {
   sendOnlineReady,
 } from "@/lib/fortniteOnlineNet";
 import { canPlacePiece, isBuildHeightLimited, pieceBlocksPoint, pieceEditTiles, pieceTarget } from "@/lib/fortniteBuild";
-import { loadCrownState, type CrownState } from "@/lib/fortniteCrown";
 import { fovForWeapon, getWeapon, crosshairGapPx, compassHeadingDeg, compassLabel, shotBlipSizePx, isScopedWeapon, HEALS } from "@/lib/fortniteCombat";
 import { tFortnite } from "@/lib/fortniteI18n";
 import { buildFortniteFace, buildStrawHat, botSkinColor, faceParamsForBot, faceParamsForSkin, isStrawHatEnabled } from "@/lib/fortniteFace";
@@ -642,8 +641,6 @@ interface HudSnap {
   scopedAiming: boolean;
   /** ADS 中か（エンジン状態。クロスヘア用。0702 #1：空中は ADS にならない）。 */
   aiming: boolean;
-  /** ビクトリークラウンを所持しているか（2102 #1。HUD 表示用）。 */
-  hasCrown: boolean;
   /** 近く（6m 以内）に落ちているビクトリークラウンがあるか（2102 #1）。 */
   nearCrown: boolean;
   /** 建築の高さ上限（40段）に達しているか（2102 #5。HUD 表示用）。 */
@@ -749,7 +746,6 @@ function emptySnap(): HudSnap {
     aimHeld: false,
     scopedAiming: false,
     aiming: false,
-    hasCrown: false,
     nearCrown: false,
     heightLimited: false,
     yaw: 0,
@@ -909,6 +905,10 @@ const CAM_DIST = 6;
  * マウス・パッド・タッチすべて同じ上限。本家の上限値は未確認のため
  * ±89°の設計値）。 */
 const PITCH_LIMIT = 1.55;
+/** K-77：エモートホイールを開く D-pad 下の長押し時間（ms。本家は
+ * D-pad 下を「長押し」でホイールを開く。タップでの誤爆を防ぐため
+ * 300ms 保持したら開く。設計値）。 */
+const DPAD_EMOTE_HOLD_MS = 300;
 /** 通常時のカメラ FOV・ADS・スコープの FOV は fortniteCombat.ts の
  * BASE_FOV・ADS_FOV・SCOPE_FOV（0702 #5。腰だめ 70・ADS 55・スコープ 20）。 */
 /** マズルフラッシュの表示時間（ms。A-4。設計値）。 */
@@ -1112,6 +1112,16 @@ export default function FortniteGame() {
   const touchCrouchHeldRef = useRef(false);
   /** ゲームパッドの前フレームのボタン状態（エッジ検出用。1102 #2）。 */
   const gamepadPrevRef = useRef<boolean[]>([]);
+  /** K-77：D-pad 下の長押し開始時刻（performance.now()。0＝押されていない。
+   * 300ms 保持でエモートホイールを開く）。 */
+  const dpadDownHoldStartRef = useRef(0);
+  /** K-77：D-pad 下の長押しでホイールを開いた後、離すまで再発火しないための旗。 */
+  const dpadDownWheelOpenedRef = useRef(false);
+  /** K-77：ホイール内のパッド選択で使う前フレームのボタン状態（エッジ検出用。
+   * メインの gamepadPrevRef とは別（勝利画面でも使うため）。 */
+  const padWheelPrevRef = useRef<boolean[]>([]);
+  /** K-77：ホイール内のパッド選択位置（-1＝未選択。D-pad 左右で移動し、A で決定）。 */
+  const emoteWheelPadIndexRef = useRef(-1);
   /** ピン／マーカー（1102 #8。中クリックで置く。60秒で消える。danger = 危険マーカー（2102 #4））。 */
   const markerRef = useRef<{ x: number; y: number; z: number; at: number; danger: boolean } | null>(null);
   /** タッチの仮想ジョイスティック（1102 #1）。 */
@@ -1243,6 +1253,9 @@ export default function FortniteGame() {
   const musicPausedByHiddenRef = useRef(false);
   /** エモートホイールを開いているか（state と同期する ref。キーハンドラ・ループから読む）。 */
   const [emoteWheelOpen, setEmoteWheelOpenState] = useState(false);
+  /** K-77：ホイール内のパッド選択位置の表示用 state（-1＝未選択。
+   * emoteWheelPadIndexRef と対で持つ。既存のホイール開閉と同じ型）。 */
+  const [emoteWheelPadIndex, setEmoteWheelPadIndexState] = useState(-1);
   const emoteWheelOpenRef = useRef(false);
   /** 再生中のエモート（プレイヤーのみ。{ id, startedAt }）。null = 再生していない。 */
   const activeEmoteRef = useRef<{ id: string; startedAt: number } | null>(null);
@@ -1360,8 +1373,6 @@ export default function FortniteGame() {
   const [lobbyHintVisible, setLobbyHintVisible] = useState(true);
   const [muted, setMutedState] = useState(false);
   const [savedStats, setSavedStats] = useState<SavedStats>({ wins: 0, matches: 0, kills: 0, bestPlacement: 0 });
-  /** ビクトリークラウンの永続状態（2102 #1。ロビー表示用。試合終了時に更新）。 */
-  const [crownState, setCrownState] = useState<CrownState>(() => loadCrownState());
   const [hud, setHud] = useState<HudSnap>(emptySnap);
   // ---- フォートナイト Plan B：オンライン 1v1 の画面表示用ミラー ----
   // active = オンライン試合中。waiting = 相手待ち（サーバー phase "waiting"）。
@@ -1399,7 +1410,7 @@ export default function FortniteGame() {
    * ここで拾ってヒント表示に使う。成功（pointerlockchange）で解除される。
    */
   const [lockFailed, setLockFailed] = useState(false);
-  const [endStats, setEndStats] = useState({ kills: 0, placement: 0, survivalTime: 0, chestsOpened: 0, teamKills: 0, teamSize: 1 as TeamSize, duelScore: null as { player: number; rival: number } | null, crownedWin: false, crownedWins: 0 });
+  const [endStats, setEndStats] = useState({ kills: 0, placement: 0, survivalTime: 0, chestsOpened: 0, teamKills: 0, teamSize: 1 as TeamSize, duelScore: null as { player: number; rival: number } | null });
   const [matchRewards, setMatchRewards] = useState<MatchRewards | null>(null);
   // 0902 #11：この試合で大会に記録されたスコア（結果画面に表示する）。
   const [competeScores, setCompeteScores] = useState<{ eventId: string; score: number }[]>([]);
@@ -2112,6 +2123,10 @@ export default function FortniteGame() {
     if (!emoteWheelOpenRef.current) return;
     emoteWheelOpenRef.current = false;
     setEmoteWheelOpenState(false);
+    // K-77：パッド選択位置もリセットする（次に開いたときに古い枠が
+    // 光ったままにならない）。
+    emoteWheelPadIndexRef.current = -1;
+    setEmoteWheelPadIndexState(-1);
     const el = mountRef.current;
     if (el && document.pointerLockElement !== el) {
       requestGamePointerLock(el, settingsRef.current.rawInput);
@@ -2149,7 +2164,6 @@ export default function FortniteGame() {
     setQualityState(q);
     try {
       setSavedStats(loadSavedStats());
-      setCrownState(loadCrownState());
     } catch {
       // エンジン班の実装待ちでもタイトルは出せる
     }
@@ -3171,12 +3185,7 @@ export default function FortniteGame() {
         duelScore: state.duel
           ? { player: state.duel.playerScore, rival: state.duel.rivalScore }
           : null,
-        // クラウン付き勝利か（2102 #1）。エンジンの saveMatchResult が
-        // 既に持ち越しを記録済みのため、loadCrownState() は試合後の値。
-        crownedWin: won && state.mode !== "duel" && state.player.hasCrown === true,
-        crownedWins: loadCrownState().crownedWins,
       });
-      setCrownState(loadCrownState());
       if (!resultSavedRef.current) {
         resultSavedRef.current = true;
         try {
@@ -3234,7 +3243,6 @@ export default function FortniteGame() {
                 combat: 0,
                 survival: 0,
                 chests: 0,
-                crown: 0,
                 quests: questXp,
                 total: xp + questXp,
               },
@@ -3252,9 +3260,6 @@ export default function FortniteGame() {
               chestsOpened,
               // 裏技 F2：隠し宝箱の開封数（Vコイン+100/個。1試合1個まで）。
               secretChestsOpened: state.stats.secretChestsOpened ?? 0,
-              // クラウン所持中のボーナス XP（2102 #1。仮置きの数値）。
-              crownKills: state.stats.crownKills ?? 0,
-              hadCrown: state.stats.hadCrown ?? false,
               // パーティアシスト（1902 #3）：味方ボットのキル・ダメージ。
               // アシスト対象のクエストにだけ加算される。
               teammateKills: teamKills,
@@ -3325,6 +3330,81 @@ export default function FortniteGame() {
     let raf = 0;
     let last = performance.now();
     let disposed = false;
+    // K-77＋E-41：ゲームパッドのエモートホイール操作。playing/bus の
+    // 入力組立と victory の視点専用ブロックの両方から毎フレーム呼ぶ。
+    // D-pad 下（button 13）の長押し（300ms）でホイールを開く（本家：
+    // D-pad 下を長押しでエモートホイールを開く。bus では Bキーと同じく
+    // 開かない）。ホイールが開いている間は D-pad 左右（button 14/15）
+    // で枠を選び、A（button 0）で決定、B（button 1）で閉じる。
+    // padWheelPrevRef はメインの gamepadPrevRef とは別（勝利画面でも使う）。
+    const pollPadEmoteWheel = (pad: Gamepad, now: number) => {
+      const b = (i: number) =>
+        (pad.buttons[i]?.pressed ?? false) || (pad.buttons[i]?.value ?? 0) > 0.3;
+      const prev = padWheelPrevRef.current;
+      // ホイールが開いている間：左右で選択・Aで決定・Bで閉じる。
+      if (emoteWheelOpenRef.current) {
+        // D-pad 下の長押しフラグは離したらリセットする（次に開くときのため）。
+        if (!b(13)) {
+          dpadDownHoldStartRef.current = 0;
+          dpadDownWheelOpenedRef.current = false;
+        }
+        if (b(14) && !prev[14]) {
+          const next = emoteWheelPadIndexRef.current <= 0 ? 7 : emoteWheelPadIndexRef.current - 1;
+          emoteWheelPadIndexRef.current = next;
+          setEmoteWheelPadIndexState(next);
+        }
+        if (b(15) && !prev[15]) {
+          const next =
+            emoteWheelPadIndexRef.current < 0 ? 0 : (emoteWheelPadIndexRef.current + 1) % 8;
+          emoteWheelPadIndexRef.current = next;
+          setEmoteWheelPadIndexState(next);
+        }
+        if (b(0) && !prev[0]) {
+          // 未選択のまま A を押したらまず 1枠目を光らせるだけにする。
+          if (emoteWheelPadIndexRef.current < 0) {
+            emoteWheelPadIndexRef.current = 0;
+            setEmoteWheelPadIndexState(0);
+          } else {
+            const mimicEmoteId =
+              nearestDancingBot(stateRef.current, 15, false, "nonGroup")?.emoteId ?? null;
+            const wheel =
+              emoteWheelPageRef.current === 0
+                ? getEmoteWheel(undefined, mimicEmoteId)
+                : getFavoriteWheel();
+            const id = wheel[emoteWheelPadIndexRef.current];
+            if (id) {
+              closeEmoteWheel();
+              startEmote(id);
+            }
+          }
+        }
+        if (b(1) && !prev[1]) closeEmoteWheel();
+        padWheelPrevRef.current = pad.buttons.map((x) => x.pressed);
+        return;
+      }
+      // ホイールが閉じている間：D-pad 下の長押しで開く（playing/victory のみ）。
+      if (screenRef.current === "playing" || screenRef.current === "victory") {
+        if (b(13)) {
+          if (dpadDownWheelOpenedRef.current) {
+            // 開いたまま押し続けても再発火しない
+          } else if (dpadDownHoldStartRef.current === 0) {
+            dpadDownHoldStartRef.current = now;
+          } else if (now - dpadDownHoldStartRef.current >= DPAD_EMOTE_HOLD_MS) {
+            openEmoteWheel();
+            if (emoteWheelOpenRef.current) {
+              dpadDownWheelOpenedRef.current = true;
+              emoteWheelPadIndexRef.current = 0;
+              setEmoteWheelPadIndexState(0);
+            }
+            dpadDownHoldStartRef.current = 0;
+          }
+        } else {
+          dpadDownHoldStartRef.current = 0;
+          dpadDownWheelOpenedRef.current = false;
+        }
+      }
+      padWheelPrevRef.current = pad.buttons.map((x) => x.pressed);
+    };
     const loop = (now: number) => {
       if (disposed) return;
       raf = requestAnimationFrame(loop);
@@ -3444,6 +3524,9 @@ export default function FortniteGame() {
             }
             if (b(8) && !prev[8]) autoRunRef.current = !autoRunRef.current;
             gamepadPrevRef.current = pad.buttons.map((x) => x.pressed);
+            // K-77：D-pad 下の長押しでエモートホイールを開く＋ホイール内の
+            // パッド選択（左右で移動・Aで決定・Bで閉じる）。
+            pollPadEmoteWheel(pad, now);
             // エイムアシスト（1102 #2）：パッドの照準・発射中に限る。
             // クロスヘアから 15°以内・60m以内の最も近い敵へ、毎秒 0.5rad
             // まで弱く寄せる（誤差の 30% ずつ）。マウスには適用しない。
@@ -3690,6 +3773,42 @@ export default function FortniteGame() {
             // エンジン班の実装待ち
           }
           setScreen("playing");
+        }
+      }
+
+      // E-41：勝利画面でもゲームパッドの右スティックで視点が動く。
+      // 入力組立は playing/bus だけのため、視点（yaw/pitch）だけここで
+      // 別に回す。移動・発射などの入力は勝利画面では送らない。
+      // カメラはこの後の描画同期が yawRef/pitchRef から毎フレーム作るため、
+      // ここで更新すればエモート中のキャラを別角度から見られる。
+      // 右スティックの向き・感度・デッドゾーンは試合中と同じ
+      // （padLookSpeedRadPerSec・padDeadzoneRight。ADSなし）。
+      if (scr === "victory") {
+        try {
+          const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+          let pad: Gamepad | null = null;
+          for (const g of pads) {
+            if (g && g.connected) {
+              pad = g;
+              break;
+            }
+          }
+          if (pad) {
+            const s = settingsRef.current;
+            const dzLook = (v: number) => (Math.abs(v) < s.padDeadzoneRight ? 0 : v);
+            const lookX = dzLook(pad.axes[2] ?? 0);
+            const lookY = dzLook(pad.axes[3] ?? 0);
+            const padLookSpeed = padLookSpeedRadPerSec(s, false, false);
+            yawRef.current -= lookX * padLookSpeed * dt;
+            pitchRef.current = Math.max(
+              -PITCH_LIMIT,
+              Math.min(PITCH_LIMIT, pitchRef.current - lookY * padLookSpeed * dt),
+            );
+            // K-77：勝利画面でも D-pad 下の長押しでホイールを開ける。
+            pollPadEmoteWheel(pad, now);
+          }
+        } catch {
+          // Gamepad API が無くても勝利画面は出る
         }
       }
 
@@ -5766,7 +5885,6 @@ export default function FortniteGame() {
           aimHeld: state.player.input.aiming === true,
           aiming: state.player.aiming === true,
           scopedAiming: state.player.aiming === true && isScopedWeapon(currentWeaponDef(state)),
-          hasCrown: state.player.hasCrown === true,
           nearCrown: state.crownDrops.some(
             (c) => Math.hypot(c.pos.x - state.player.pos.x, c.pos.z - state.player.pos.z) <= 6,
           ),
@@ -6266,6 +6384,24 @@ export default function FortniteGame() {
     };
     const onMouseDown = (e: MouseEvent) => {
       const scr = screenRef.current;
+      // E-41：勝利画面でも 3D 部分のクリックでポインターロックを取り直す。
+      // 勝利画面は背景 transparent のオーバーレイで、ボタン・戦績パネル以外は
+      // キャンバスが見えている。ロックが取れれば onMouseMove が視点を動かす
+      // （onMouseMove はロックだけが条件で scr を見ない）。
+      // ボタン類のクリックではロックを取らない（e.target がキャンバス／
+      // マウント自身のときだけ。パネル内のクリックはボタン操作のまま）。
+      // ホイールが開いている間はホイール操作を優先する。ロック済みの
+      // クリックは発射などに繋げない（勝利画面では何もしない）。
+      if (scr === "victory") {
+        if (emoteWheelOpenRef.current) return;
+        if (e.button === 0 && document.pointerLockElement !== mountRef.current) {
+          const t = e.target as HTMLElement | null;
+          if (t && (t === mountRef.current || t.tagName === "CANVAS")) {
+            requestGamePointerLock(mountRef.current, settingsRef.current.rawInput);
+          }
+        }
+        return;
+      }
       if (scr !== "playing" && scr !== "bus") return;
       // エモートホイールが開いている間はゲームへのクリックを無効化する
       // （ホイールのボタン操作を優先する）。
@@ -6568,7 +6704,6 @@ export default function FortniteGame() {
     stateRef.current = null;
     try {
       setSavedStats(loadSavedStats());
-      setCrownState(loadCrownState());
     } catch {
       // エンジン班の実装待ち
     }
@@ -6589,7 +6724,6 @@ export default function FortniteGame() {
     stateRef.current = null;
     try {
       setSavedStats(loadSavedStats());
-      setCrownState(loadCrownState());
     } catch {
       // エンジン班の実装待ち
     }
@@ -6909,7 +7043,6 @@ export default function FortniteGame() {
             quality={quality}
             onQualityChange={setQuality}
             savedStats={savedStats}
-            crown={crownState}
             onOpenSettings={() => setSettingsOpen(true)}
           />
           {/* クリエの時間制限で自動終了したときのお知らせ */}
@@ -6964,9 +7097,6 @@ export default function FortniteGame() {
               <>
                 <span data-testid="fortnite-alive-count">👤 {tFortnite(settings.language, "hud.alive")} {hud.alive}人</span>
                 <span data-testid="fortnite-kills">💀 {tFortnite(settings.language, "hud.kills")} {hud.kills}</span>
-                {hud.hasCrown && (
-                  <span data-testid="fortnite-crown-held" style={{ color: "#ffd54f" }}>👑 クラウン所持中</span>
-                )}
                 <span data-testid="fortnite-storm-timer">
                   ⚡ {tFortnite(settings.language, "hud.storm")} {hud.stormState === "waiting" ? "縮小まで" : hud.stormState === "shrinking" ? "縮小中" : "終了"}{" "}
                   {Math.max(0, Math.ceil(hud.stormTimer))}秒
@@ -7581,10 +7711,10 @@ export default function FortniteGame() {
             </div>
           )}
 
-          {/* ビクトリークラウンが近くに落ちている（2102 #1。拾得は自動・2.5m以内）。 */}
-          {hud.nearCrown && !hud.hasCrown && (
+          {/* ビクトリークラウンが近くに落ちている（C-54・v44.00。拾得は自動・2.5m以内・即全回復）。 */}
+          {hud.nearCrown && (
             <div data-testid="fortnite-crown-near" style={{ position: "absolute", left: "50%", bottom: 130, transform: "translateX(-50%)", background: "rgba(120,85,0,0.85)", color: "#ffd54f", borderRadius: 10, padding: "8px 16px", fontSize: 14, fontWeight: 700, textAlign: "center" }}>
-              👑 ビクトリークラウンが近くにある！近づくと拾える（60秒で消える）
+              👑 ビクトリークラウンが近くにある！近づくと体力・シールドが全回復する（60秒で消える）
             </div>
           )}
 
@@ -7809,6 +7939,7 @@ export default function FortniteGame() {
             </div>
             <div style={{ fontSize: 12, color: "rgba(255,255,255,0.7)", marginTop: 8, lineHeight: 1.6 }}>
               1〜8キーまたはクリックでエモートを使う。Bキーでもう一度押すと閉じる。
+              パッド：十字キー下長押しで開く、左右で選択、Aで決定、Bで閉じる。
               {emoteWheelPage === 0
                 ? "トラバーサルエモート（コンガ）は踊りながら移動できます。枠の内容はロッカーで変えられます。"
                 : "お気に入り（ロッカーで★を付けたエモート）だけが並びます。空き枠はロッカーで★を付けて埋められます。"}
@@ -7832,8 +7963,15 @@ export default function FortniteGame() {
                     gap: 2,
                     padding: "10px 4px",
                     borderRadius: 10,
-                    border: "1px solid rgba(255,255,255,0.35)",
-                    background: "rgba(255,255,255,0.08)",
+                    // K-77：パッドで選んでいる枠を金枠で光らせる。
+                    border:
+                      emoteWheelPadIndex === i
+                        ? "2px solid #ffd54f"
+                        : "1px solid rgba(255,255,255,0.35)",
+                    background:
+                      emoteWheelPadIndex === i
+                        ? "rgba(255,213,79,0.25)"
+                        : "rgba(255,255,255,0.08)",
                     color: "#fff",
                     cursor: def ? "pointer" : "default",
                   }}
@@ -8322,18 +8460,6 @@ export default function FortniteGame() {
           <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 12, pointerEvents: "auto" }}>
           <div style={{ fontSize: 14, fontWeight: 800, color: "#ffe082", background: "rgba(0,0,0,0.45)", borderRadius: 999, padding: "4px 14px" }}>Bキーでエモートホイールを開いて踊って祝おう！</div>
           <div style={{ fontSize: 18 }}>{endStats.duelScore ? "先取でライバルに勝利！" : "ビクトリーロイヤル！最後の一人になった！"}</div>
-          {/* ビクトリークラウン（2102 #1）。クラウン付き勝利はクラウンド・
-              ビクトリーロイヤルとして区別して表示する。 */}
-          {!endStats.duelScore && endStats.crownedWin && (
-            <div data-testid="fortnite-crowned-victory" style={{ fontSize: 18, fontWeight: 800, color: "#ffd54f" }}>
-              👑 クラウンド・ビクトリーロイヤル！（クラウン付き勝利 {endStats.crownedWins}回目）
-            </div>
-          )}
-          {!endStats.duelScore && !endStats.crownedWin && (
-            <div data-testid="fortnite-crown-earned" style={{ fontSize: 16, color: "#ffe082" }}>
-              👑 ビクトリークラウンを獲得！次の試合に持ち越す
-            </div>
-          )}
           <div style={{ fontSize: 16, lineHeight: 1.9, background: "rgba(0,0,0,0.35)", borderRadius: 10, padding: "10px 24px" }}>
             {endStats.duelScore ? (
               <>スコア {endStats.duelScore.player} — {endStats.duelScore.rival} / キル数 {endStats.kills} / 所要時間 {Math.floor(endStats.survivalTime / 60)}分{Math.floor(endStats.survivalTime % 60)}秒</>
@@ -8349,9 +8475,6 @@ export default function FortniteGame() {
                   <div>試合 +{matchRewards.breakdown.match} XP</div>
                   <div>戦闘 +{matchRewards.breakdown.combat} XP</div>
                   <div>生存 +{matchRewards.breakdown.survival} XP</div>
-                  {matchRewards.breakdown.crown > 0 ? (
-                    <div>クラウン +{matchRewards.breakdown.crown} XP</div>
-                  ) : null}
                   {matchRewards.breakdown.chests > 0 ? (
                     <div>宝箱 +{matchRewards.breakdown.chests} XP</div>
                   ) : null}
@@ -8407,9 +8530,6 @@ export default function FortniteGame() {
                   <div>試合 +{matchRewards.breakdown.match} XP</div>
                   <div>戦闘 +{matchRewards.breakdown.combat} XP</div>
                   <div>生存 +{matchRewards.breakdown.survival} XP</div>
-                  {matchRewards.breakdown.crown > 0 ? (
-                    <div>クラウン +{matchRewards.breakdown.crown} XP</div>
-                  ) : null}
                   {matchRewards.breakdown.chests > 0 ? (
                     <div>宝箱 +{matchRewards.breakdown.chests} XP</div>
                   ) : null}

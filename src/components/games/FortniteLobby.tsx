@@ -97,11 +97,6 @@ export interface FortniteLobbyProps {
   quality: "low" | "medium" | "high";
   onQualityChange: (q: "low" | "medium" | "high") => void;
   savedStats: { wins: number; matches: number; kills: number; bestPlacement: number };
-  /**
-   * ビクトリークラウンの永続状態（2102 #1。未指定なら表示しない）。
-   * スプレー絵柄の「クラウン」とは別物（試合間の持ち越しクラウン）。
-   */
-  crown?: { hasCrown: boolean; crownedWins: number };
   /** 設定画面を開く（E-02：ヘッダー内に組み込むため追加。未指定なら設定ボタンは出さない）。 */
   onOpenSettings?: () => void;
 }
@@ -634,7 +629,6 @@ export default function FortniteLobby({
   quality,
   onQualityChange,
   savedStats,
-  crown,
   onOpenSettings,
 }: FortniteLobbyProps): React.JSX.Element {
   const [tab, setTab] = useState<LobbyTab>("play");
@@ -1642,16 +1636,6 @@ export default function FortniteLobby({
               >
                 通算戦績： {savedStats.matches}戦 {savedStats.wins}勝 ・ キル {savedStats.kills} ・ 最高順位{" "}
                 {savedStats.bestPlacement > 0 ? `#${savedStats.bestPlacement}` : "—"}
-                {/* ビクトリークラウンの所持表示（2102 #1。スプレー絵柄とは別物）。 */}
-                {crown && (
-                  <>
-                    <br />
-                    {crown.hasCrown
-                      ? `👑 ビクトリークラウン所持中（次の試合に持ち越し）`
-                      : `👑 ビクトリークラウンなし`}
-                    {crown.crownedWins > 0 ? ` ・ クラウンド勝利 ${crown.crownedWins}回` : ""}
-                  </>
-                )}
               </div>
               {/* 裏技 F1/F2 のヒント（答えの回数・正確な場所は書かない）。 */}
               <div style={{ fontSize: 12, opacity: 0.7 }}>{FORTNITE_SECRET_HINT}</div>

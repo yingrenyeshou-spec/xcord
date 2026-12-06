@@ -41,8 +41,7 @@ import { unlockGlider } from "./fortniteCosmetics";
 import { CHEST_VCOINS } from "./fortniteEngine";
 /** 裏技 F2（Team C）：隠し宝箱の Vコイン報酬額。 */
 import { SECRET_CHEST_VCOINS } from "./fortniteSecrets";
-/** ビクトリークラウンのボーナス XP（2102 #1。数値は仮置き。fortniteCrown.ts 参照）。 */
-import { calcCrownBonusXP } from "./fortniteCrown";
+/** ビクトリークラウンのボーナス XP は v44.00（C-54）で廃止。 */
 
 export interface MatchStats {
 won: boolean;
@@ -63,13 +62,6 @@ secretChestsOpened?: number;
 teammateKills?: number;
 /** パーティアシスト用の味方ボットの与ダメージ合計（上記と同じ扱い）。 */
 teammateDamageDealt?: number;
-/**
- * クラウン所持中に取ったキル数（2102 #1。stats.crownKills から渡す。
- * 未指定は 0）。クラウンを持っていない試合では 0 のまま。
- */
-crownKills?: number;
-/** この試合で一度でもクラウンを持ったか（2102 #1。未指定は false）。 */
-hadCrown?: boolean;
 /**
  * 生き延びたストームサークルの数（1902 B-3：本家のアコレードは
  * 1サークル生存あたり 2,000 XP）。エンジン側から渡せるようになる
@@ -107,8 +99,6 @@ combat: number;
 survival: number;
 /** 宝箱：開封 1個あたり 750。 */
 chests: number;
-/** クラウン：所持中のキル × 250 ＋ 所持ボーナス 500（2102 #1。仮置きの数値）。 */
-crown: number;
 /** クエスト：この試合で達成したクエストの報酬 XP 合計。 */
 quests: number;
 /**
@@ -117,7 +107,7 @@ quests: number;
  * breakdown（FortniteGame.tsx）は作らないため任意項目にする。
  */
 superchargedXp?: number;
-/** 合計（match + combat + survival + chests + crown + quests + superchargedXp）。 */
+/** 合計（match + combat + survival + chests + quests + superchargedXp）。 */
 total: number;
 /** アコレード別の内訳（1902 B-3：結果画面の表示用。0 の項目は含まない）。 */
 accolades?: XpAccolade[];
@@ -191,7 +181,6 @@ export function calcMatchXPBreakdown(stats: MatchStats): {
   combat: number;
   survival: number;
   chests: number;
-  crown: number;
   total: number;
   accolades: XpAccolade[];
 } {
@@ -201,15 +190,12 @@ const match = calcPlacementAccolade(stats.placement);
 const combat = kills * ACCOLADE_ELIMINATION_XP;
 const survival = calcStormSurvivalXP(stats);
 const chests = chestsOpened * ACCOLADE_CHEST_XP;
-// クラウン所持中のボーナス（2102 #1。キル分＋試合分。仮置きの数値）。
-const crown = calcCrownBonusXP(stats.crownKills ?? 0, stats.hadCrown ?? false);
 const accolades: XpAccolade[] = [];
 if (combat > 0) accolades.push({ id: "elimination", label: `撃破 ×${kills}`, xp: combat });
 if (match > 0) accolades.push({ id: "placement", label: stats.placement === 1 ? "ビクトリーロイヤル" : `順位 ${stats.placement}位`, xp: match });
 if (survival > 0) accolades.push({ id: "storm", label: `ストームサークル生存 ×${survival / ACCOLADE_STORM_CIRCLE_XP}`, xp: survival });
 if (chests > 0) accolades.push({ id: "chest", label: `宝箱を開けた ×${chestsOpened}`, xp: chests });
-if (crown > 0) accolades.push({ id: "crown", label: "ビクトリークラウン", xp: crown });
-return { match, combat, survival, chests, crown, total: match + combat + survival + chests + crown, accolades };
+return { match, combat, survival, chests, total: match + combat + survival + chests, accolades };
 }
 
 /** 試合 Vコイン（固定式）。 */
@@ -328,7 +314,6 @@ match: bd.match,
 combat: bd.combat,
 survival: bd.survival,
 chests: bd.chests,
-crown: bd.crown,
 quests: questXp,
 superchargedXp: sc.bonusXp,
 total: xp,

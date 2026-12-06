@@ -798,10 +798,13 @@ export function startHeal(f: FighterState, kind: HealKind): boolean {
     f.shield >= MAX_SHIELD
   )
     return false;
-  // ミニシールドは本家仕様でシールド 50 未満でのみ使用可。
-  if (kind === "minis" && f.shield >= 50) return false;
-  // 包帯は本家仕様で体力 75 までしか回復できない（75以上では使えない）。
-  if (kind === "bandage" && f.hp >= 75) return false;
+  // C-55（2026-12-06・v44.00 Infinite S1）：ミニシールドの上限 50 は撤廃。
+  // 本家 v44.00 パッチノート「Small Shield Potions are no longer capped
+  // at 50 Shield」。シールド 100 まで使える。満タン時は上の MAX_SHIELD
+  // チェックが弾く。
+  // C-55（2026-12-06・v44.00 Infinite S1）：包帯の上限 75 は撤廃。
+  // 本家 v44.00 パッチノート「Bandages no longer stop at 75 Health」。
+  // 体力 100 まで使える。満タン時は上の MAX_HP チェックが弾く。
   f.heals[kind] = count - 1;
   f.healingKind = kind;
   f.healingLeft = def.useTime;
@@ -946,9 +949,9 @@ export function updateHeal(f: FighterState, dt: number): void {
     f.hp = Math.min(MAX_HP, f.hp + def.amount);
     f.pepperBoostLeft = PEPPER_BOOST_SECONDS;
   } else if (def.target === "hp") {
-    // 包帯は体力 75 が上限（75を超えて回復しない）。
-    const cap = kind === "bandage" ? 75 : MAX_HP;
-    f.hp = Math.min(cap, f.hp + def.amount);
+    // C-55（2026-12-06・v44.00）：包帯の上限 75 は撤廃され体力 100 まで
+    // 回復する。包帯も含め全ての hp 系は MAX_HP でクランプする。
+    f.hp = Math.min(MAX_HP, f.hp + def.amount);
   } else if (def.target === "shield") {
     f.shield = Math.min(MAX_SHIELD, f.shield + def.amount);
   } else if (def.target === "both") {

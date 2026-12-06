@@ -39,6 +39,8 @@ import {
   getHealDef,
   healUseSoundForKind,
   isScopedWeapon,
+  MAX_HP,
+  MAX_SHIELD,
   PEPPER_SPEED_MULT,
   startHeal,
   updateHeal,
@@ -186,15 +188,11 @@ import {
   type WeaponKind,
 } from "./fortniteTypes";
 /**
- * ビクトリークラウン（2102 #1）。fortniteCrown.ts はエンジンを import
- * しないため循環 import は無い。
+ * ビクトリークラウン（C-54・Infinite S1 v44.00）。fortniteCrown.ts は
+ * エンジンを import しないため循環 import は無い。
+ * 拾得＝即全回復の消耗品。持ち越し・装備・ボーナス XP は廃止。
  */
-import {
-  CROWN_EXPIRE_SECONDS,
-  CROWN_PICKUP_RADIUS,
-  loadCrownState,
-  recordCrownMatchEnd,
-} from "./fortniteCrown";
+import { applyCrownPickup, CROWN_EXPIRE_SECONDS, CROWN_PICKUP_RADIUS } from "./fortniteCrown";
 
 const STATS_KEY = "xcord:fortnite-stats";
 
@@ -2734,7 +2732,7 @@ export function createGame(
     spawnT: 0,
     spawnPieceIdStart: 0,
     nextId: 1,
-    stats: { kills: 0, placement: 0, survivalTime: 0, damageDealt: 0, distanceTraveled: 0, chestsOpened: 0, secretChestsOpened: 0, crownKills: 0, hadCrown: false, creativeXpAwarded: 0, creativePlaySeconds: 0, creativePiecesBuilt: 0 },
+    stats: { kills: 0, placement: 0, survivalTime: 0, damageDealt: 0, distanceTraveled: 0, chestsOpened: 0, secretChestsOpened: 0, creativeXpAwarded: 0, creativePlaySeconds: 0, creativePiecesBuilt: 0 },
   };
 
   // ドア（0702 #8）：建物の doors から作る。id は nextId から振る。
@@ -2781,15 +2779,19 @@ export function createGame(
     }
   }
 
-  // ビクトリークラウンの持ち越し（2102 #1・BR / ゼロビルドのみ）。
-  // 前試合で勝利したプレイヤーはクラウンを持った状態で開始する。
-  // ボットは他のプレイヤーの代わりとして約5%（最大5人）がクラウン持ちで
-  // 開始する（倒して拾う駆け引きのため）。
-  // 1v1・クリエではクラウンは無い（前試合の持ち越し対象外）。
+  // ビクトリークラウンの保持者ボット（C-54・Infinite S1 v44.00）。
+  // 本家では Infinite（Run 中のプレイヤー）を倒すと王冠を落とす。
+  // xcord には Run の仕組み（C-57）がまだ無いため、当面は他のプレイヤー
+  // の代わりとして約5%（最大5人）のボットを王冠保持者として立てる
+  // （倒して拾う駆け引きのため）。プレイヤーは前試合の勝利を持ち越さない
+  // （持ち越しは v44.00 で廃止）。保持者は王冠を「装備」しているわけでは
+  // なく、撃破時に王冠を落とすだけ（XP ボーナス・クラウンド勝利なし）。
+  // 1v1・クリエではクラウンは無い。C-57 の実装時に本物の Infinite へ
+  // 置き換えること。
   if (mode === "br" || mode === "zeroBuild") {
-    const carried = loadCrownState().hasCrown;
-    state.player.hasCrown = carried;
-    state.stats.hadCrown = carried;
+    // プレイヤーは王冠を持たない（v44.00 で持ち越しは廃止）。
+    // ensureFighterState でも false に正規化されるが、ここで明示する。
+    state.player.hasCrown = false;
     let crownedBots = 0;
     for (const b of state.bots) {
       if (crownedBots >= 5) break;
@@ -3517,13 +3519,6 @@ export function saveMatchResult(
   won: boolean,
   kills: number,
   placement: number,
-  /**
-   * ビクトリークラウンの持ち越し記録（2102 #1。省略時はクラウンを触らない）。
-   * 呼び出し時点で state.player.hasCrown を読んだ値を渡すこと。
-   * 死亡時は handleDeath のクラウンドロップで既に false になっているため、
-   * 敗北＝クラウン喪失として記録される。1v1・クリエでは渡さないこと。
-   */
-  crown?: { hadCrown: boolean; mode: GameMode },
 ): SavedStats {
   const stats = loadSavedStats();
   stats.matches += 1;
@@ -3542,9 +3537,8 @@ export function saveMatchResult(
   } catch {
     // SSR / ストレージ不可のときは無視する。
   }
-  // ビクトリークラウンの持ち越し（2102 #1。BR / ゼロビルドのみ。
-  // recordCrownMatchEnd 側でもモードを絞っている）。
-  if (crown) recordCrownMatchEnd(won, crown.hadCrown, crown.mode);
+  // ビクトリークラウンの持ち越しは v44.00（C-54）で廃止されたため、
+  // 試合終了時のクラウン記録はしない。
   return stats;
 }
 
@@ -4022,10 +4016,11 @@ function handleDeath(
       fromChest: false,
     });
   }
-  // ビクトリークラウンを落とす（2102 #1・本家仕様）。
-  // インベントリの枠は取らないためスロット操作は不要。落としたクラウンは
-  // 誰でも拾え、60秒で消滅する（stepVictoryCrowns）。1v1 ではそもそも
-  // クラウンを持たないためここには来ない。
+  // ビクトリークラウンを落とす（C-54・Infinite S1 v44.00）。
+  // 王冠保持者（当面は保持者ボット。C-57 で本物の Infinite へ置き換え）
+  // の撃破時に落とす。落としたクラウンは誰でも拾え、拾った瞬間に
+  // 体力・シールドが全回復する消耗品（stepVictoryCrowns）。60秒で消滅。
+  // 1v1 ではそもそも保持者がいないためここには来ない。
   if (victim.hasCrown === true) {
     victim.hasCrown = false;
     const crown: VictoryCrownDrop = {
@@ -4073,11 +4068,6 @@ function handleDeath(
     // 味方ボットのキルは味方本人の kills に付くが、stats.kills（XP・Vコインの
     // 報酬計算の元）には加算しない（Plan A の決定事項）。
     if (killer === state.player) state.stats.kills += 1;
-    // クラウン所持中のキルはボーナス XP の対象（2102 #1）。
-    // stats.crownKills は stats.kills の内数。
-    if (killer === state.player && killer.hasCrown === true) {
-      state.stats.crownKills = (state.stats.crownKills ?? 0) + 1;
-    }
     if (state.mode === "zeroBuild") {
       // ゼロビルド：撃破でオーバーシールドが即50に全回復する（2026年更新）。
       killer.overshield = OVERSHIELD_MAX;
@@ -4103,30 +4093,21 @@ function handleDeath(
     const placement = teamPlacement(state);
     state.stats.placement = placement;
     state.phase = "ended";
-    saveMatchResult(false, state.stats.kills, placement, {
-      hadCrown: state.player.hasCrown === true,
-      mode: state.mode,
-    });
+    saveMatchResult(false, state.stats.kills, placement);
     return;
   }
   if (!playerTeamAlive(state)) {
     const placement = teamPlacement(state);
     state.stats.placement = placement;
     state.phase = "ended";
-    saveMatchResult(false, state.stats.kills, placement, {
-      hadCrown: state.player.hasCrown === true,
-      mode: state.mode,
-    });
+    saveMatchResult(false, state.stats.kills, placement);
     return;
   }
   if (aliveTeamCount(state) === 1) {
     state.winnerId = state.player.id;
     state.phase = "ended";
     state.stats.placement = 1;
-    saveMatchResult(true, state.stats.kills, 1, {
-      hadCrown: state.player.hasCrown === true,
-      mode: state.mode,
-    });
+    saveMatchResult(true, state.stats.kills, 1);
   }
 }
 
@@ -8178,12 +8159,14 @@ function stepRebootCards(state: GameState): void {
 }
 
 /**
- * ビクトリークラウンの消滅・自動拾得（2102 #1・2026-11-26）。
- * expiresAt を過ぎたクラウンは消える。クラウンを持っていない者が
- * 2.5m 以内を通ると自動で拾う（リブートカードと同じ半径・同じ方式）。
- * 敵・味方の区別なく誰でも拾える（本家は倒した保持者から誰でも拾える）。
- * 拾った者は新たな保持者になる。クラウンはインベントリの枠を取らない。
- * プレイヤーが拾ったときは hadCrown を立て、ボーナス XP の対象にする。
+ * ビクトリークラウンの消滅・自動拾得（C-54・Infinite S1 v44.00）。
+ * expiresAt を過ぎたクラウンは消える。2.5m 以内を通ると自動で拾う
+ * （リブートカードと同じ半径・同じ方式）。敵・味方の区別なく誰でも
+ * 拾える。拾った瞬間に体力・シールドが全回復し、王冠は消滅する
+ * （持ち運び・装備はしない。保持者にならない）。
+ * 回復アイテムと同じ扱いで、体力・シールドとも満タンの者は拾わない
+ * （満タンで踏んでも消費しない。本家の満タン時可否は未確認のため、
+ * 拾得の無駄遣いとボットによる吸い取りを防ぐ側に寄せている）。
  */
 function stepVictoryCrowns(state: GameState): void {
   if (state.crownDrops.length === 0) return;
@@ -8194,17 +8177,16 @@ function stepVictoryCrowns(state: GameState): void {
   const taken = new Set<number>();
   for (const f of allFighters(state)) {
     if (!f.alive || f.downed || f.gliding) continue;
-    if (f.hasCrown === true) continue;
+    // 体力・シールドとも満タンなら拾わない（上記コメント参照）。
+    if (f.hp >= MAX_HP && f.shield >= MAX_SHIELD) continue;
     for (const crown of state.crownDrops) {
       if (taken.has(crown.id)) continue;
       const dx = crown.pos.x - f.pos.x;
       const dz = crown.pos.z - f.pos.z;
       if (dx * dx + dz * dz > CROWN_PICKUP_RADIUS * CROWN_PICKUP_RADIUS) continue;
-      f.hasCrown = true;
+      // 拾得＝即全回復（v44.00）。王冠はここで消滅し、誰も保持しない。
+      applyCrownPickup(f);
       taken.add(crown.id);
-      if (f === state.player) {
-        state.stats.hadCrown = true;
-      }
       // クラウン拾得専用音（17巡 N-2）。誰が拾っても鳴らす（旧来は
       // プレイヤーだけが汎用 pickup を鳴らしていた）。音の到達距離は
       // 他の拾得音と同じ既定（消費側で maxDist 未指定＝120m）。
@@ -11430,10 +11412,7 @@ export function updateGame(state: GameState, dt: number): void {
         state.winnerId = state.player.id;
         state.phase = "ended";
         state.stats.placement = 1;
-        saveMatchResult(true, state.stats.kills, 1, {
-          hadCrown: state.player.hasCrown === true,
-          mode: state.mode,
-        });
+        saveMatchResult(true, state.stats.kills, 1);
       }
     } else if (aliveCount(state) === 1) {
       const winner = allFighters(state).find((f) => f.alive);
@@ -11442,10 +11421,7 @@ export function updateGame(state: GameState, dt: number): void {
         state.phase = "ended";
         const won = winner === state.player;
         state.stats.placement = won ? 1 : aliveCount(state) + 1;
-        saveMatchResult(won, state.stats.kills, state.stats.placement, {
-          hadCrown: state.player.hasCrown === true,
-          mode: state.mode,
-        });
+        saveMatchResult(won, state.stats.kills, state.stats.placement);
       }
     }
   }
