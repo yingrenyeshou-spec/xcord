@@ -3,7 +3,7 @@
 // localStorage が使えない環境 (プライベートモード等) でもゲーム自体は遊べるよう、
 // すべての読み書きを try/catch で包み、失敗時はメモリ上の値で動く。
 
-export type GameKey = "tictactoe" | "connectfour" | "reversi" | "game2048" | "minesweeper" | "memory" | "fighter" | "clicker" | "solitaire" | "snake" | "mario" | "mario3" | "rhythm" | "rhythm-versus" | "fortnite" | "tabletennis";
+export type GameKey = "tictactoe" | "connectfour" | "reversi" | "game2048" | "minesweeper" | "memory" | "fighter" | "clicker" | "solitaire" | "snake" | "mario" | "mario3" | "rhythm" | "rhythm-versus" | "fortnite" | "tabletennis" | "tetris";
 export type GameResult = "win" | "lose" | "draw";
 
 /** マインスイーパー画面からランキング画面へ「今の難易度タブで開く」ための
@@ -81,7 +81,7 @@ export type GameStats = {
   daily: { date: string; done: boolean; streak: number; lastDoneDate: string | null };
 };
 
-export const GAME_KEYS: GameKey[] = ["tictactoe", "connectfour", "reversi", "game2048", "minesweeper", "memory", "fighter", "clicker", "solitaire", "snake", "mario", "mario3", "rhythm", "rhythm-versus", "fortnite", "tabletennis"];
+export const GAME_KEYS: GameKey[] = ["tictactoe", "connectfour", "reversi", "game2048", "minesweeper", "memory", "fighter", "clicker", "solitaire", "snake", "mario", "mario3", "rhythm", "rhythm-versus", "fortnite", "tabletennis", "tetris"];
 
 export const GAME_LABELS: Record<GameKey, string> = {
   tictactoe: "三目並べ",
@@ -100,6 +100,7 @@ export const GAME_LABELS: Record<GameKey, string> = {
   "rhythm-versus": "リズム対戦",
   fortnite: "フォートナイト",
   tabletennis: "卓球",
+  tetris: "テトリス",
 };
 
 const STORAGE_KEY = "xcord.gamestats.v1";
@@ -430,6 +431,7 @@ const SCORE_SYNC_GAMES: Record<string, GameKey> = {
   "snake:score": "snake",
   "mario:score": "mario",
   "mario3:score": "mario3",
+  "tetris:score": "tetris",
 };
 
 /** 2048 のようにスコアを競うゲームの最高記録だけを更新する (勝敗は付けない)。 */

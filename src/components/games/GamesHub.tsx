@@ -6,7 +6,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import {
-  ArrowLeft, Bomb, Brain, CalendarCheck, CircleDot, Crosshair, Crown, Flame, Flag, Gamepad2, Hash, LayoutGrid, Loader2, MousePointerClick,
+  ArrowLeft, Blocks, Bomb, Brain, CalendarCheck, CircleDot, Crosshair, Crown, Flame, Flag, Gamepad2, Hash, LayoutGrid, Loader2, MousePointerClick,
   Music, Newspaper, Play, RefreshCw, Spade, Swords, Target, Trophy, User, Users, Wifi, Worm, type LucideIcon,
 } from "lucide-react";
 import {
@@ -72,6 +72,8 @@ const TableTennis = dynamic(
   () => import("./TableTennis").catch(() => ({ default: TableTennisMissing })),
   { ssr: false, loading: GameLoading },
 );
+// 新規: テトリス (エンジン班の TetrisEngine + UI・配線班の TetrisGame)。
+const TetrisGame = dynamic(() => import("./TetrisGame"), { ssr: false, loading: GameLoading });
 
 type GameInfo = { id: GameKey; title: string; desc: string; players: string; solo: boolean; icon: LucideIcon; light?: boolean; tile: string };
 
@@ -92,6 +94,7 @@ const GAMES: GameInfo[] = [
   { id: "rhythm-versus", title: "リズム対戦", desc: "曲を出し合って2人で叩く対戦。10コンボで相手の盤面をすこし妨害できる", players: "2人対戦・4難易度", solo: false, icon: Swords, tile: "bg-fuchsia-500/20 text-fuchsia-300" },
   { id: "fortnite", title: "フォートナイト", desc: "バスから降下して武器と建築で戦う、100人のバトルロイヤル。最後の1人を目指せ", players: "ひとり用・100人バトルロイヤル", solo: true, icon: Crosshair, tile: "bg-indigo-500/20 text-indigo-400" },
   { id: "tabletennis", title: "卓球", desc: "スピンをかけて打ち合う、11点先取の卓球。CPU戦とオンライン対戦あり", players: "CPU対戦・オンライン対戦", solo: false, icon: Target, tile: "bg-green-500/20 text-green-400" },
+  { id: "tetris", title: "テトリス", desc: "ブロックをそろえて消す、定番の落ちものパズル", players: "ひとり用", solo: true, icon: Blocks, tile: "bg-cyan-500/20 text-cyan-400" },
 ];
 
 type Tab = "play" | "ranking" | "leaderboard" | "matome";
@@ -106,7 +109,7 @@ const RESUMABLE_GAME_IDS: GameKey[] = ["game2048", "minesweeper", "memory", "sna
 // ため小ゲーム扱いに含める。
 const HUB_FULLSCREEN_GAME_IDS: GameKey[] = [
   "tictactoe", "connectfour", "reversi", "game2048", "minesweeper",
-  "memory", "solitaire", "snake", "mario3",
+  "memory", "solitaire", "snake", "mario3", "tetris",
 ];
 
 function parseHash(): { tab: Tab; game: GameKey | null; online: boolean; rhythmSongId: string | null; fighterTitle: boolean } {
@@ -554,6 +557,7 @@ export default function GamesHub() {
           {activeId === "rhythm-versus" && <RhythmVersus />}
           {activeId === "fortnite" && <FortniteGame />}
           {activeId === "tabletennis" && <TableTennis />}
+          {activeId === "tetris" && <TetrisGame />}
         </div>
         <div className="flex justify-center pt-1">
           <button type="button" onClick={closeGame} className="rounded-full border border-app bg-white/5 px-4 py-2 text-sm font-bold inline-flex items-center gap-1.5 hover:border-accent hover:bg-accent/10 hover:-translate-x-0.5 active:scale-[0.97] transition-all shadow-sm">

@@ -79,6 +79,10 @@ export function bestPeekLabel(gameId: string, records: Record<string, number>): 
       const s = v("snake:score");
       return s !== undefined ? `ベスト ${s}` : null;
     }
+    case "tetris": {
+      const s = v("tetris:score");
+      return s !== undefined ? `ベスト ${s}` : null;
+    }
     case "mario": {
       const s = v("mario:score");
       return s !== undefined ? `ベスト ${s}` : null;

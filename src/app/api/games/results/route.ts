@@ -28,6 +28,7 @@ const MAX_SCORE_ABS: Record<string, number> = {
   snake: 10_000_000,
   mario: 100_000_000,
   mario3: 100_000_000,
+  tetris: 10_000_000,
 };
 
 export async function POST(req: Request) {
