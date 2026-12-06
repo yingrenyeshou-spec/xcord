@@ -25,7 +25,9 @@ export default function ListTimelinePage() {
   // 「他 N 人を表示」で全件 (最大 500 件) に広げる。
   const [membersLimit, setMembersLimit] = useState(50);
   const { data: list, mutate: mutateList } = useSWR(id ? `/api/lists/${id}?membersLimit=${membersLimit}` : null, fetcher);
-  const { data: posts, error: postsError, mutate: mutatePosts } = useSWR(id ? `/api/lists/${id}/timeline` : null, fetcher);
+  // 2026-12-06 連続スイープ 0741 #7: 429 時に無限リトライしないよう
+  // shouldRetryOnError: false を付ける (探索ページの検索キーと同じ方式)。
+  const { data: posts, error: postsError, mutate: mutatePosts } = useSWR(id ? `/api/lists/${id}/timeline` : null, fetcher, { shouldRetryOnError: false });
   // 2026-11-21 B2 (daily #16): タイムラインは {items, hasMore,
   // nextCursor, nextCursorId} を返す。旧形式 (配列) も読める。
   const timelinePosts: any[] = Array.isArray(posts) ? posts : (posts?.items ?? []);
@@ -47,6 +49,17 @@ export default function ListTimelinePage() {
     setTimelineNext(null);
     setMoreError(null);
     loadMoreSeqRef.current++;
+    // 2026-12-06 連続スイープ 0741 #8: リスト切替時に前リストの状態を
+    // 引き継がない。従来はメンバー上限・追加ボックス・編集フォームが残り、
+    // B を開いた直後に A の上限 500 人分を読んだり、A の名前で B に追加したり、
+    // A の名前の編集フォームが開いたままになった。
+    setMembersLimit(50);
+    setUsername("");
+    setMemberSuggestions([]);
+    setMemberSuggestOpen(false);
+    setEditOpen(false);
+    setEditName("");
+    setEditDesc("");
   }, [id]);
   useEffect(() => {
     if (posts) {
@@ -90,7 +103,9 @@ export default function ListTimelinePage() {
     }
   };
   // ホーム固定 (C-11)。固定中かどうかは /api/me/lists/pinned で見る。
-  const { data: pinnedLists, mutate: mutatePinned } = useSWR("/api/me/lists/pinned", fetcher);
+  // 2026-12-06 連続スイープ 0741 #7: 429 時に無限リトライしないよう
+  // shouldRetryOnError: false を付ける (タイムラインキーと同じ方式)。
+  const { data: pinnedLists, mutate: mutatePinned } = useSWR("/api/me/lists/pinned", fetcher, { shouldRetryOnError: false });
   const isPinned = (Array.isArray(pinnedLists) ? pinnedLists : []).some((l: any) => l.id === id);
   const togglePin = useCallback(async () => {
     // 2026-11-29 連続スイープ 1541 #42: try/catch を付け、通信失敗を

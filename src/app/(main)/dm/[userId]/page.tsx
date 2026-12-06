@@ -1279,10 +1279,10 @@ export default function DMChatPage() {
           </div>
         )}
         <div className="flex items-center gap-1">
-          <button onClick={() => call(false)} disabled={callDisabled || userNotFound} className="discord-chat-header-btn disabled:opacity-40 disabled:cursor-not-allowed" title={userNotFound ? "ユーザーが見つかりません" : (callDisabled ? "フレンド同士のみ通話できます" : "音声通話")}><Phone size={18} /></button>
-          <button onClick={() => call(true)} disabled={callDisabled || userNotFound} className="discord-chat-header-btn disabled:opacity-40 disabled:cursor-not-allowed" title={userNotFound ? "ユーザーが見つかりません" : (callDisabled ? "フレンド同士のみ通話できます" : "ビデオ通話")}><Video size={18} /></button>
+          <button onClick={() => call(false)} disabled={callDisabled || userNotFound || messagesBlocked} className="discord-chat-header-btn disabled:opacity-40 disabled:cursor-not-allowed" title={userNotFound ? "ユーザーが見つかりません" : messagesBlocked ? "ブロック中のため表示できません" : (callDisabled ? "フレンド同士のみ通話できます" : "音声通話")}><Phone size={18} /></button>
+          <button onClick={() => call(true)} disabled={callDisabled || userNotFound || messagesBlocked} className="discord-chat-header-btn disabled:opacity-40 disabled:cursor-not-allowed" title={userNotFound ? "ユーザーが見つかりません" : messagesBlocked ? "ブロック中のため表示できません" : (callDisabled ? "フレンド同士のみ通話できます" : "ビデオ通話")}><Video size={18} /></button>
           <div className="relative">
-            <button onClick={() => setShowNotifMenu((v) => !v)} disabled={userNotFound} className={`discord-chat-header-btn ${showNotifMenu ? "is-active" : ""} disabled:opacity-40 disabled:cursor-not-allowed`} title={userNotFound ? "ユーザーが見つかりません" : "通知設定"}>
+            <button onClick={() => setShowNotifMenu((v) => !v)} disabled={userNotFound || messagesBlocked} className={`discord-chat-header-btn ${showNotifMenu ? "is-active" : ""} disabled:opacity-40 disabled:cursor-not-allowed`} title={userNotFound ? "ユーザーが見つかりません" : messagesBlocked ? "ブロック中のため表示できません" : "通知設定"}>
               {notifyLevel === "none" ? <BellOff size={18} /> : <Bell size={18} />}
             </button>
             {showNotifMenu && (
@@ -1382,6 +1382,10 @@ export default function DMChatPage() {
           <div className="px-4 py-6 text-center">
             {userNotFound ? (
               <div className="text-sm text-muted">ユーザーが見つかりません</div>
+            ) : messagesBlocked ? (
+              // 2026-12-06 日次 #4: ブロック中の 403 は通信障害ではなく
+              // ブロックのため表示できない。汎用エラー＋再試行は出さない。
+              <div className="text-sm text-muted">ブロック中のため表示できません</div>
             ) : (
               <>
                 <div className="text-sm text-muted">メッセージの読み込みに失敗しました</div>
@@ -1595,6 +1599,10 @@ export default function DMChatPage() {
       <div className="chat-composer discord-chat-composer mobile-composer-shell relative" style={screenshotProtection && windowHidden ? { filter: "blur(10px)" } : undefined}>
         {isIncomingPending ? null : userNotFound ? (
           <div className="px-4 py-3 text-center text-sm text-muted">ユーザーが見つかりません</div>
+        ) : messagesBlocked ? (
+          // 2026-12-06 日次 #4: ブロック中はコンポーザーを出さず、送れない
+          // 入力欄で失敗を繰り返させない（userNotFound と同列の扱い）。
+          <div className="px-4 py-3 text-center text-sm text-muted">ブロック中のため表示できません</div>
         ) : otherId === meId ? (
           // 2026-12-04 1341 #5: 自分宛ての DM は送信できない (検索 API 側で
           // 自分を除外済みだが、直 URL で開けた場合の死にコンポーザー対策)。

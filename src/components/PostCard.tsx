@@ -31,6 +31,7 @@ import PostEngagementDetails from "./PostEngagementDetails";
 import { normalizeHandle } from "@/lib/displayName";
 import { forbiddenControlChars } from "@/lib/validation";
 import { mentionsUser } from "@/lib/mentions";
+import { runChatCommand } from "@/lib/chatCommands";
 
 const fetcher = (u: string) => fetch(u).then((r) => r.json());
 
@@ -398,12 +399,39 @@ export default function PostCard({
     // 2026-11-22 日次 #9: 失敗時に無言で戻さない（del() と同じく alert を出す）。
     try {
       const res = await fetch(`/api/posts/${post.id}/repost`, { method: "POST" });
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        const data = await res.json().catch(() => ({}));
         setReposted(prev);
         setRpCount((c: number) => c + (prev ? 1 : -1));
         alert(data.error || "リポストに失敗しました");
         return;
+      }
+      // 2026-12-06 日次 #3: リポスト成功時に onPosted で行をローカル挿入する。
+      // フォロワー限定・close・self のリポストはサーバー配信だけでは自分の
+      // 端末に出ない (home の onNew は表示済み原投稿のリポストを弾く) ため、
+      // ここでの挿入が主経路になる。サーバー側も配信対象に行為者本人を
+      // 含めているが、home の prependPost が repostId で重複除去するため
+      // ソケット到着と二重表示にはならない。repostId が無い (旧レスポンス)
+      // ときは挿入しない (id が無い行は重複除去できないため)。
+      if (!prev && data?.repostId) {
+        onPosted?.({
+          ...post,
+          reposted: true,
+          repostedBy:
+            data.repostedBy ||
+            ({
+              id: meId,
+              username: (session?.user as any)?.username || (session?.user as any)?.name || "",
+              displayName: (session?.user as any)?.name || "",
+              avatarUrl: (session?.user as any)?.image || null,
+              isPrivate: false,
+              isVerified: !!(session?.user as any)?.isVerified,
+              isAdmin: !!(session?.user as any)?.isAdmin,
+            } as any),
+          repostId: data.repostId,
+          _count: { ...(post._count || {}), reposts: (post._count?.reposts || 0) + 1 },
+          _sortAt: new Date().toISOString(),
+        });
       }
     } catch {
       setReposted(prev);
@@ -437,13 +465,23 @@ export default function PostCard({
       return;
     }
     if (!quoteText.trim() && !post.id) return;
+    // 2026-12-06 日次 #9: 引用でもチャットコマンドを展開する
+    // (メインのコンポーザー PostComposer.tsx:676 と同じ流儀。
+    // 従来は /tableflip 等が文字通り投稿されていた)。
+    // 展開後の 500 字チェックも行う (展開前は 500 字以内でも
+    // 展開で超えることがあるため)。
+    const expandedQuoteText = runChatCommand(quoteText) ?? quoteText;
+    if (expandedQuoteText.trim().length > 500) {
+      alert("展開後の文字数が500字を超えています。短くしてから投稿してください。");
+      return;
+    }
     quoteLoadingRef.current = true;
     setQuoteLoading(true);
     try {
       const res = await fetch("/api/posts", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ content: quoteText, quotePostId: post.id, visibility: quoteVisibility }),
+        body: JSON.stringify({ content: expandedQuoteText, quotePostId: post.id, visibility: quoteVisibility }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {

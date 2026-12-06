@@ -262,9 +262,24 @@ export default function ProfilePage() {
     };
     s.on("post:deleted", onDeleted);
     s.on("post:updated", onUpdated);
+    // 2026-12-06 連続スイープ 0741 #6: フォロー申請の承認も即時反映する。
+    // サーバーは承認時に type: "follow" の通知を送る (follow-requests/[id]) が、
+    // 従来は post:deleted／post:updated しか購読せず、開いているプロフィールは
+    // 「申請中」のままだった。通知ページ・DM画面と同じ app:notification 購読で、
+    // follow 通知を受けたらユーザー情報とフレンド状態を再取得する
+    // (canViewPosts が変わると投稿 SWR のキーも変わり投稿一覧も再取得される)。
+    const onNotification = (e: Event) => {
+      const detail = (e as CustomEvent<any>).detail;
+      if (detail?.type === "follow") {
+        mutate();
+        mutateFriend();
+      }
+    };
+    window.addEventListener("app:notification", onNotification);
     return () => {
       s.off("post:deleted", onDeleted);
       s.off("post:updated", onUpdated);
+      window.removeEventListener("app:notification", onNotification);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);

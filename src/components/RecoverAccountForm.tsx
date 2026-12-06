@@ -30,7 +30,15 @@ export default function RecoverAccountForm() {
         const res = await fetch("/api/account-recovery/status", { cache: "no-store" });
         const data = await res.json();
         if (!data.recoverable) {
-          setError("このブラウザには復旧できるXCORDアカウントが見つかりません。");
+          // 2026-12-06 連続スイープ 0741 #2: username_taken のときは汎用文言
+          // ではなく区別して表示する（status API は reason: "username_taken"
+          // を返す。ポリシー部分＝ユーザー名予約・別名復旧は決定待ちのため
+          // ここでは表示の区別のみ行う）。
+          if (data.reason === "username_taken") {
+            setError("その名前は既に使われています。削除したアカウントのユーザー名が他の人に登録されたため、この名前では復旧できません。");
+          } else {
+            setError("このブラウザには復旧できるXCORDアカウントが見つかりません。");
+          }
           return;
         }
         setCandidate(data.user);

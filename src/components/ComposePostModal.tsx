@@ -63,13 +63,16 @@ export default function ComposePostModal() {
         </div>
         <div className="border-t border-app">
           <PostComposer
-            onPosted={(post) => {
+            onPosted={(post, opts) => {
               // 2026-11-28 0341 #1: モーダルからの投稿もホームへ即時反映する。
               // 従来は onPosted={() => setOpen(false)} で投稿を捨てるだけだったため、
               // 投稿した本人のホームに自分の投稿がリロードまで出なかった。
               // ホームは app:post-created を購読して prependPost する。
-              window.dispatchEvent(new CustomEvent("app:post-created", { detail: { post } }));
-              setOpen(false);
+              // 2026-12-06 日次 #11: スレッド追加の一部失敗時は閉じない
+              // (残りの追加分と resumeThreadId がコンポーザーに残り、再試行
+              // できる)。メイン投稿自体はホームへ先頭挿入する。
+              if (post) window.dispatchEvent(new CustomEvent("app:post-created", { detail: { post } }));
+              if (!opts?.partialFailure) setOpen(false);
             }}
           />
         </div>

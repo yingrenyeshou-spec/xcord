@@ -6,7 +6,8 @@ import { pushGroupReaction } from "@/lib/realtimeNotify";
 import { isRateLimited } from "@/lib/rateLimit";
 import { isValidReactionEmoji } from "@/lib/validation";
 import { isJsonBodyTooLargeError, parseJsonBody } from "@/lib/safeJson";
-import { isSuperEmoji, checkSuperDailyLimit, SUPER_DAILY_LIMIT } from "@/lib/superReaction";
+import { isSuperEmoji, SUPER_DAILY_LIMIT } from "@/lib/superReaction";
+import { checkSuperDailyLimit } from "@/lib/superReactionServer";
 import { notExpiredWhere } from "@/lib/dmPrivacy";
 import { hasActiveTimeout } from "@/lib/timeout";
 

@@ -2587,6 +2587,50 @@ function TextChannelPanel({
     fetcher
   );
 
+  // 2026-12-06 日次 #5: チャンネル内検索のページング。API が { results, hasMore }
+  // を返すようになったため、先頭ページ＋追加ページをためて「さらに表示」で辿る
+  // （サーバー横断検索 ServerSearchModal と同型）。旧形の配列が返ってきた場合も読む。
+  const [searchExtra, setSearchExtra] = useState<any[]>([]);
+  const [searchExtraHasMore, setSearchExtraHasMore] = useState<boolean | null>(null);
+  const [searchLoadingMore, setSearchLoadingMore] = useState(false);
+  useEffect(() => {
+    setSearchExtra([]);
+    setSearchExtraHasMore(null);
+    setSearchLoadingMore(false);
+  }, [debouncedSearchQuery]);
+  const searchFirstPage: any[] = Array.isArray(searchResults) ? searchResults : (searchResults?.results ?? []);
+  const searchFirstHasMore = Array.isArray(searchResults) ? searchFirstPage.length >= 50 : !!searchResults?.hasMore;
+  const searchHasMore = searchExtraHasMore ?? searchFirstHasMore;
+  const searchList = (() => {
+    const seen = new Set<string>();
+    const out: any[] = [];
+    for (const m of [...searchFirstPage, ...searchExtra]) {
+      if (!seen.has(m.id)) { seen.add(m.id); out.push(m); }
+    }
+    return out;
+  })();
+  const loadMoreSearch = async () => {
+    if (searchLoadingMore || !searchHasMore || !searchList.length) return;
+    const last = searchList[searchList.length - 1];
+    setSearchLoadingMore(true);
+    try {
+      const res = await fetch(`/api/channels/${channelId}/messages?q=${encodeURIComponent(debouncedSearchQuery)}&before=${encodeURIComponent(last.createdAt)}&beforeId=${encodeURIComponent(last.id)}`);
+      const page = await res.json().catch(() => ({}));
+      if (!res.ok || (page as any)?.error) throw new Error(String((page as any)?.error || "検索に失敗しました"));
+      const items: any[] = Array.isArray(page) ? page : (page?.results ?? []);
+      const hasMore = Array.isArray(page) ? items.length >= 50 : !!page?.hasMore;
+      setSearchExtra((prev) => {
+        const seen = new Set([...searchFirstPage, ...prev].map((m: any) => m.id));
+        return [...prev, ...items.filter((m: any) => !seen.has(m.id))];
+      });
+      setSearchExtraHasMore(hasMore);
+    } catch {
+      // 失敗時は hasMore を残し、再試行できるようにする。
+    } finally {
+      setSearchLoadingMore(false);
+    }
+  };
+
   useEffect(() => {
     if (!messageContextMenu) return;
     const close = () => setMessageContextMenu(null);
@@ -3313,7 +3357,7 @@ function TextChannelPanel({
     return out;
   })();
   const searchError = !Array.isArray(searchResults) && (searchResults as any)?.error ? String((searchResults as any).error) : null;
-  const list = showSearch && debouncedSearchQuery.trim() ? (Array.isArray(searchResults) ? searchResults : []) : mergedMessages;
+  const list = showSearch && debouncedSearchQuery.trim() ? searchList : mergedMessages;
   // 2026-11-24 日次 #10: 検索表示中かどうか（行クリックの挙動を切り替える）。
   const isSearchMode = showSearch && !!debouncedSearchQuery.trim();
   // ↑キーで直前の自分のメッセージを編集する（Discordと同じ）。入力中は発火しない。
@@ -3593,6 +3637,13 @@ function TextChannelPanel({
             </Fragment>
           );
         })}
+        {/* 2026-12-06 日次 #5: 検索結果が 50 件で打ち切られないよう、続きが
+            あれば「さらに表示」で古い一致へ辿る（サーバー横断検索と同型）。 */}
+        {isSearchMode && searchHasMore && (
+          <button type="button" className="load-more-history" onClick={() => void loadMoreSearch()} disabled={searchLoadingMore}>
+            {searchLoadingMore ? "読み込み中…" : "さらに表示"}
+          </button>
+        )}
         <div ref={bottomRef} />
         {newMessageCount > 0 && !isNearBottom && (
           <button type="button" className="new-message-jump new-message-jump-latest" onClick={jumpToLatest}>
@@ -4367,6 +4418,50 @@ function VoiceChatSidebar({
     fetcher
   );
 
+  // 2026-12-06 日次 #5: チャンネル内検索のページング（テキスト側と同じ）。
+  // API が { results, hasMore } を返すため、先頭ページ＋追加ページをためて
+  // 「さらに表示」で辿る。旧形の配列が返ってきた場合も読む。
+  const [searchExtra, setSearchExtra] = useState<any[]>([]);
+  const [searchExtraHasMore, setSearchExtraHasMore] = useState<boolean | null>(null);
+  const [searchLoadingMore, setSearchLoadingMore] = useState(false);
+  useEffect(() => {
+    setSearchExtra([]);
+    setSearchExtraHasMore(null);
+    setSearchLoadingMore(false);
+  }, [debouncedSearchQuery]);
+  const searchFirstPage: any[] = Array.isArray(searchResults) ? searchResults : (searchResults?.results ?? []);
+  const searchFirstHasMore = Array.isArray(searchResults) ? searchFirstPage.length >= 50 : !!searchResults?.hasMore;
+  const searchHasMore = searchExtraHasMore ?? searchFirstHasMore;
+  const searchList = (() => {
+    const seen = new Set<string>();
+    const out: any[] = [];
+    for (const m of [...searchFirstPage, ...searchExtra]) {
+      if (!seen.has(m.id)) { seen.add(m.id); out.push(m); }
+    }
+    return out;
+  })();
+  const loadMoreSearch = async () => {
+    if (searchLoadingMore || !searchHasMore || !searchList.length) return;
+    const last = searchList[searchList.length - 1];
+    setSearchLoadingMore(true);
+    try {
+      const res = await fetch(`/api/channels/${channelId}/messages?q=${encodeURIComponent(debouncedSearchQuery)}&before=${encodeURIComponent(last.createdAt)}&beforeId=${encodeURIComponent(last.id)}`);
+      const page = await res.json().catch(() => ({}));
+      if (!res.ok || (page as any)?.error) throw new Error(String((page as any)?.error || "検索に失敗しました"));
+      const items: any[] = Array.isArray(page) ? page : (page?.results ?? []);
+      const hasMore = Array.isArray(page) ? items.length >= 50 : !!page?.hasMore;
+      setSearchExtra((prev) => {
+        const seen = new Set([...searchFirstPage, ...prev].map((m: any) => m.id));
+        return [...prev, ...items.filter((m: any) => !seen.has(m.id))];
+      });
+      setSearchExtraHasMore(hasMore);
+    } catch {
+      // 失敗時は hasMore を残し、再試行できるようにする。
+    } finally {
+      setSearchLoadingMore(false);
+    }
+  };
+
   useEffect(() => {
     if (!messageContextMenu) return;
     const close = () => setMessageContextMenu(null);
@@ -4910,7 +5005,7 @@ function VoiceChatSidebar({
     return out;
   })();
   const searchError = !Array.isArray(searchResults) && (searchResults as any)?.error ? String((searchResults as any).error) : null;
-  const list = showSearch && debouncedSearchQuery.trim() ? (Array.isArray(searchResults) ? searchResults : []) : mergedMessages;
+  const list = showSearch && debouncedSearchQuery.trim() ? searchList : mergedMessages;
   // 2026-11-24 日次 #10: 検索表示中かどうか（行クリックの挙動を切り替える）。
   const isSearchMode = showSearch && !!debouncedSearchQuery.trim();
 
@@ -5097,6 +5192,13 @@ function VoiceChatSidebar({
             </div>
           );
         })}
+        {/* 2026-12-06 日次 #5: 検索結果が 50 件で打ち切られないよう、続きが
+            あれば「さらに表示」で古い一致へ辿る（サーバー横断検索と同型）。 */}
+        {isSearchMode && searchHasMore && (
+          <button type="button" className="load-more-history" onClick={() => void loadMoreSearch()} disabled={searchLoadingMore}>
+            {searchLoadingMore ? "読み込み中…" : "さらに表示"}
+          </button>
+        )}
         <div ref={bottomRef} />
         {newMessageCount > 0 && !isNearBottom && (
           <button type="button" className="new-message-jump new-message-jump-latest" onClick={jumpToLatest}>

@@ -501,12 +501,19 @@ model Notification {
   actor        User?    @relation("NotifActor", fields: [actorId], references: [id], onDelete: Cascade)
   entityId     String?
   serverId     String?
+  // 2026-12-06 連続スイープ 0741 #3: メンション通知がどのチャンネル
+  // メッセージ由来かを保持する (削除・編集時に該当行だけ消せるように)。
+  // NULL = マイグレーション前に作られた行・メンション以外 (従来どおり
+  // entityId 等での近似フォールバック)。FK は付けない (entityId と同じく
+  // 素の文字列で保持し、メッセージ削除時のカスケード挙動を変えない)。
+  messageId    String?
   contextLabel String?
   preview      String?
   read         Boolean  @default(false)
   createdAt    DateTime @default(now())
 
   @@index([recipientId, read, createdAt])
+  @@index([messageId])
 }
 
 model AiUsageEvent {
@@ -1214,6 +1221,9 @@ model DMRequest {
   toUser     User     @relation("DMRequestTo", fields: [toUserId], references: [id], onDelete: Cascade)
   status     String   @default("pending") // "pending" | "accepted" | "declined"
   createdAt  DateTime @default(now())
+  // 2026-12-06 日次スイープ #2: 却下された時刻。却下後24hの再申請
+  // クールダウンに使う（友達申請の rejected + resolvedAt と同じ流儀）。
+  declinedAt DateTime?
 
   @@unique([fromUserId, toUserId])
   @@index([toUserId, status])

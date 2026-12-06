@@ -4,7 +4,7 @@ import Link from "next/link";
 import { Check, Clock, UserPlus, X } from "lucide-react";
 import Avatar from "@/components/Avatar";
 import UserBadge from "@/components/UserBadge";
-import { useMemo } from "react";
+import { useEffect, useMemo } from "react";
 import { usePresenceStatus } from "@/hooks/usePresenceStatus";
 import { useActivity } from "@/hooks/useActivity";
 import { activityText } from "@/lib/activity";
@@ -15,6 +15,21 @@ const fetcher = (url: string) => fetch(url).then((r) => r.json());
 
 export default function FriendsPage() {
   const { data, mutate } = useSWR("/api/friends", fetcher);
+  // 2026-12-06 連続スイープ 0741 #6: フレンド申請の到着を即時反映する。
+  // 従来は getSocket の参照自体がなく、申請が届いても一覧は変わらなかった。
+  // 申請作成時にサーバーが type: "friend_request" をソケットで送る
+  // (friends/request/[username]) ため、通知ページ・DM画面と同じ
+  // app:notification 購読で受けて mutate() する。DM画面の
+  // dm_request_accepted と同じく、画面側トリガー専用の内部種別
+  // (RealtimeConnector の SILENT_INTERNAL_TYPES 参照)。
+  useEffect(() => {
+    const onNotification = (e: Event) => {
+      const detail = (e as CustomEvent<any>).detail;
+      if (detail?.type === "friend_request") mutate();
+    };
+    window.addEventListener("app:notification", onNotification);
+    return () => window.removeEventListener("app:notification", onNotification);
+  }, [mutate]);
   const friendIds = useMemo(() => (data?.friends || []).map((f: any) => f.id), [data?.friends]);
   const presence = usePresenceStatus(friendIds);
   // Discord風アクティビティ表示: フレンドが今していること。

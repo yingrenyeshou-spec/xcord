@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { isRateLimited } from "@/lib/rateLimit";
 
 // 2026-11-29 連続スイープ 1541 #4: 端末一覧にカーソルページングを付ける。
 // 従来は take: 50 固定でカーソルがなく、50 件を超えるユーザーは最古の
@@ -14,6 +15,11 @@ const lastSweepAt = new Map<string, number>();
 export async function GET(request: Request) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  // 2026-12-06 連続スイープ 0741 #11: 他の読み取り系と同じユーザー単位
+  // 30回/分のバケットを付ける (設定画面を開くたびに走る軽量 GET)。
+  if (isRateLimited(`me-sessions:${session.user.id}`, 30, 60_000)) {
+    return NextResponse.json({ error: "取得回数が多すぎます。少し待ってください" }, { status: 429 });
+  }
 
   const url = new URL(request.url);
   const cursorParam = url.searchParams.get("cursor");

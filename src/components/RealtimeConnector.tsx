@@ -281,6 +281,10 @@ export default function RealtimeConnector({
           // API を叩かないため）。即時反映は DM 画面の不在着信ログで行う。
           void isDmPartnerSilenced(detail.fromId).then((silenced) => {
             if (silenced) return;
+            // 2026-12-06 日次 #12: ミュート判定の非同期チェック中に DM を
+            // 開いた・取り込み中にした場合は表示しない。チェック前の
+            // isViewing/muted では防げないため、表示直前に再チェックする。
+            if (isViewing(href) || muted()) return;
             showOsNotification("不在着信", text, `missed-${detail.fromId}`, href);
             pushBanner({
               tag: `missed-${detail.fromId}`,
@@ -452,7 +456,10 @@ function toastTag(n: any): string {
 // 2026-11-28 日次 #3: 内部連携だけの通知は OS通知・バナー・効果音を出さない。
 // dm_request_accepted は DM画面の dmRequest 再取得トリガー専用で、受信者に
 // 見せる通知ではない。app:notification への転送だけ残し、画面側で拾う。
-const SILENT_INTERNAL_TYPES = new Set(["dm_request_accepted"]);
+// 2026-12-06 連続スイープ 0741 #6: friend_request も同じく、フレンド画面の
+// 一覧再取得トリガー専用 (申請作成時に受信者へ送る)。DB の Notification 行は
+// 作らないため、通知一覧・バッジには出ない。
+const SILENT_INTERNAL_TYPES = new Set(["dm_request_accepted", "friend_request"]);
 
 // バナー(トースト)をクリックした時の遷移先と、表示するアバター画像を組み立てる。
 // /notifications 一覧の linkFor と同じルールに合わせている。

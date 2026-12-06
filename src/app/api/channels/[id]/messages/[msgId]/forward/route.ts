@@ -214,6 +214,7 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
         actorId: me,
         entityId: targetChannelId,
         serverId: target.serverId,
+        messageId: msg.id,
         contextLabel,
         preview,
       })),

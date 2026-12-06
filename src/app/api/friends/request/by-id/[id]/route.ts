@@ -29,6 +29,21 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   }
   if (action === "accept") {
     if (fr.receiverId !== me) return NextResponse.json({ error: "受信者のみ承認可能" }, { status: 403 });
+    // 2026-12-06 連続スイープ 0741 #1: 承認時にブロック関係があれば 403
+    // にする。フォロー申請の承認 (follow-requests/[id]/route.ts) と同形。
+    // ブロック中に承認すると、ブロックが消したはずの Friendship が復活する。
+    const blockedRelation = await prisma.block.findFirst({
+      where: {
+        OR: [
+          { blockerId: me, blockedId: fr.senderId },
+          { blockerId: fr.senderId, blockedId: me },
+        ],
+      },
+      select: { id: true },
+    });
+    if (blockedRelation) {
+      return NextResponse.json({ error: "ブロック関係のため承認できません" }, { status: 403 });
+    }
     const [userAId, userBId] = pairIds(fr.senderId, fr.receiverId);
     await prisma.$transaction([
       prisma.friendship.upsert({
@@ -37,6 +52,22 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
         create: { userAId, userBId, source: "manual" },
       }),
       prisma.friendRequest.update({ where: { id: fr.id }, data: { status: "accepted", resolvedAt: new Date() } }),
+      // 2026-12-06 日次スイープ #16: 友達承認で DM を解錠する。DM 可否は
+      // フォロー基準のため、Friendship だけでは DM 承認バナーが出続けた。
+      // 両方向 accepted を立てる（片方向だけだと逆方向の初回送信が
+      // ensureDMRequest の逆 accepted 判定に依存する）。直接 upsert のため
+      // #2 の却下クールダウン（ensureDMRequest 内だけ）と衝突しない。
+      // 却下済み行があっても承認で上書きし、declinedAt を消す。
+      prisma.dMRequest.upsert({
+        where: { fromUserId_toUserId: { fromUserId: fr.senderId, toUserId: fr.receiverId } },
+        create: { fromUserId: fr.senderId, toUserId: fr.receiverId, status: "accepted" },
+        update: { status: "accepted", declinedAt: null },
+      }),
+      prisma.dMRequest.upsert({
+        where: { fromUserId_toUserId: { fromUserId: fr.receiverId, toUserId: fr.senderId } },
+        create: { fromUserId: fr.receiverId, toUserId: fr.senderId, status: "accepted" },
+        update: { status: "accepted", declinedAt: null },
+      }),
     ]);
     return NextResponse.json({ ok: true });
   }

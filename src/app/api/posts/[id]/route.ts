@@ -361,7 +361,12 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
   ]);
   // 2026-11-21 B8 #7: 返信カードの _count.replies は不可視の返信も数えるため、
   // 可視の子返信数に置き換える。頭打ちの親（子が上限超で全件が分からない
-  // もの）とカーソル付き取得時は元の件数のままにする（19:41 #3 と同じ扱い）。
+  // もの）は元の件数のままにする（19:41 #3 と同じ扱い）。
+  // 2026-12-06 日次 #20: カーソル付きの追加ページ (loadMoreReplies／
+  // 子返信の追加読み込み) で来た返信も同じく置き換える。従来は先頭ページ
+  // だけ置き換えていたため、追加分だけ生の件数 (不可視込み) で並んでいた。
+  // 追加ページの BFS もそのページの子を上限まで全件取るため、可視件数は
+  // 先頭ページと同じ精度で分かる (頭打ちの親は cappedParentIds で除外)。
   const visibleChildCount = new Map<string, number>();
   for (const r of allReplies) {
     if (!r.parentId) continue;
@@ -374,7 +379,7 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
       if (parentAuthor) extra.replyToUsername = parentAuthor.username;
     }
     const shaped = { ...shape(r), ...extra };
-    if (!hasCursor && !cappedParentIds.has(r.id)) {
+    if (!cappedParentIds.has(r.id)) {
       shaped._count = { ...(r as any)._count, replies: visibleChildCount.get(r.id) ?? 0 };
     }
     return shaped;
@@ -451,15 +456,29 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   // 2026-11-29 連続スイープ1941 #18: 楽観的ロック。クライアントが
   // expectedEditedAt (編集開始時に API から受け取った editedAt をそのまま)
   // を送った場合だけ、現在の editedAt と比較し、不一致なら 409 を返す。
-  // 送られなかった場合 (null・未指定・空文字も含む) は従来通り上書きする
-  // (既存クライアントを壊さない)。editedAt は初回編集まで null のため、
-  // 現在値が null の場合は競合し得ない (editedAt は null に戻らない) として通す。
+  // 送られなかった場合 (未指定・空文字) は従来通り上書きする
+  // (既存クライアントを壊さない)。
+  // 2026-12-06 日次 #10: キーが明示的に null で送られた場合は「今も未編集
+  // であること」を期待として扱う。従来は null だとチェック自体が走らず、
+  // 未編集投稿を 2 タブで同時編集すると両方通り、後勝ちで先の編集が無言で
+  // 消えていた。editedAt が立っていたら 409 を返す。
   // 不正な日付文字列は 400 にする。409 には現在の editedAt も返す
   // (currentEditedAt。クライアントは再読込に使える)。
   // 注意: postEditSchema は expectedEditedAt を知らない (zod が落とす) ため、
   // rawBody から直接読む。validation.ts は他班の所管のため触らない。
   const expectedEditedAtRaw = (rawBody as any)?.expectedEditedAt;
-  if (expectedEditedAtRaw !== undefined && expectedEditedAtRaw !== null && expectedEditedAtRaw !== "") {
+  if (expectedEditedAtRaw === null) {
+    if (post.editedAt) {
+      return NextResponse.json(
+        {
+          error: "他の場所で編集されました。最新の内容を確認してから再度編集してください",
+          code: "EDIT_CONFLICT",
+          currentEditedAt: new Date(post.editedAt).toISOString(),
+        },
+        { status: 409 }
+      );
+    }
+  } else if (expectedEditedAtRaw !== undefined && expectedEditedAtRaw !== "") {
     const expectedMs = Date.parse(String(expectedEditedAtRaw));
     if (Number.isNaN(expectedMs)) {
       return NextResponse.json({ error: "expectedEditedAt が不正です" }, { status: 400 });

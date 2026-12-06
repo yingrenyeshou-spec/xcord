@@ -474,6 +474,17 @@ export async function PATCH(req: Request) {
         skipDuplicates: true,
       });
       await tx.followRequest.deleteMany({ where: { id: { in: pendings.map((p) => p.id) } } });
+      // 2026-12-06 連続スイープ 0741 #4: 承認済みになった申請の
+      // follow_request 通知行も同じトランザクション内で消す。残すと
+      // 通知一覧に幽霊行が残り、未読バッジにも数え続けられる
+      // (承認・却下・取消では既に消している)。
+      await tx.notification.deleteMany({
+        where: {
+          type: "follow_request",
+          recipientId: session.user.id,
+          actorId: { in: pendings.map((p) => p.requesterId) },
+        },
+      });
     });
   }
   // パスワード変更時は、他の端末のログインセッションとアカウント切替トークンを

@@ -114,6 +114,10 @@ export default function HomePage() {
     nextCursor: null,
     nextCursorId: null,
   });
+  // 2026-12-06 日次 #18: おすすめ/フォロー中/すべて は API が
+  // {items, hasMore} を返す (scope=all と同じ形)。サーバー主導の hasMore
+  // はここに保持する (配列のまま返る close 等では null のまま)。
+  const feedPageRef = useRef<{ hasMore: boolean | null }>({ hasMore: null });
   useEffect(() => {
     postsRef.current = posts;
     postIdsRef.current = new Set((posts || []).map((p: any) => (p.repostId ? `rp-${p.repostId}` : p.id)));
@@ -204,7 +208,17 @@ export default function HomePage() {
       return data;
     }
     const data = await fetcher(`/api/posts?scope=${scope}`);
-    return Array.isArray(data) ? data : undefined;
+    if (!data) return undefined;
+    // 2026-12-06 日次 #18: おすすめ/フォロー中/すべて は {items, hasMore}
+    // 形 (scope=all と同じ)。旧形式の配列のまま返るスコープ (close 等)
+    // も両対応する。カーソルは従来通り一覧の末尾から作るため、ここでは
+    // hasMore だけ ref に保持する。
+    if (!Array.isArray(data)) {
+      feedPageRef.current = { hasMore: !!data.hasMore };
+      return Array.isArray(data.items) ? data.items : undefined;
+    }
+    feedPageRef.current = { hasMore: null };
+    return data;
   }, [scope]);
 
   // 先頭ページ読み込み後のカーソル・hasMore 設定。固定リストはサーバーが
@@ -218,7 +232,10 @@ export default function HomePage() {
     }
     setCursor(list.length > 0 ? list[list.length - 1]._sortAt || list[list.length - 1].createdAt : null);
     setCursorId(list.length > 0 ? list[list.length - 1].repostId || list[list.length - 1].id : null);
-    setHasMore(list.length >= PAGE_SIZE);
+    // 2026-12-06 日次 #18: サーバー主導の hasMore があればそれを使う
+    // (ちょうど 50 件の境界で空フェッチが 1 回走るのを防ぐ)。無ければ
+    // 従来の件数推定。
+    setHasMore(feedPageRef.current.hasMore ?? list.length >= PAGE_SIZE);
   }, [scope]);
 
   const loadFirstPage = useCallback(async () => {
@@ -331,7 +348,16 @@ export default function HomePage() {
       // 初回読込中はAPIの正規レスポンスを優先し、完了済みの一覧だけを即時更新する。
       if (!prev) return prev;
       const postKey = post.repostId ? `rp-${post.repostId}` : post.id;
-      const withoutDuplicate = prev.filter((item: any) => (item.repostId ? `rp-${item.repostId}` : item.id) !== postKey);
+      const withoutDuplicate = prev.filter((item: any) => {
+        const itemKey = item.repostId ? `rp-${item.repostId}` : item.id;
+        if (itemKey === postKey) return false;
+        // 2026-12-06 日次 #3: リポスト行 (repostId 付き) は素の投稿と
+        // 同じ post.id を持つ。REST の mergeFeedPosts と同じく素の行を
+        // リポスト行で置き換え、同じ投稿が 2 行並ばないようにする。
+        // (PostCard.repost() のローカル挿入とソケット配信の両経路で効く)
+        if (post.repostId && item.id === post.id) return false;
+        return true;
+      });
       return [post, ...withoutDuplicate];
     });
   }, [session?.user?.id, scope]);
@@ -420,8 +446,10 @@ export default function HomePage() {
       const data = await fetcher(`/api/posts?scope=${scope}&cursor=${encodeURIComponent(cursor)}${cursorId ? `&cursorId=${encodeURIComponent(cursorId)}` : ""}`);
       if (requestId !== requestIdRef.current) return;
       // 取得失敗時はカーソルを進めず、通知して次回の再試行に備える。
-      if (!Array.isArray(data)) throw new Error("Timeline page request failed");
-      const list = data;
+      // 2026-12-06 日次 #18: おすすめ/フォロー中/すべて は {items, hasMore}
+      // 形。配列のまま返るスコープ (close 等) も両対応する。
+      if (!data || (!Array.isArray(data) && !Array.isArray(data.items))) throw new Error("Timeline page request failed");
+      const list = Array.isArray(data) ? data : data.items;
       setPosts((prev) => {
         const existingIds = new Set((prev || []).map((p: any) => p.repostId ? `rp-${p.repostId}` : p.id));
         const fresh = list.filter((p: any) => !existingIds.has(p.repostId ? `rp-${p.repostId}` : p.id));
@@ -429,7 +457,7 @@ export default function HomePage() {
       });
       setCursor(list.length > 0 ? list[list.length - 1]._sortAt || list[list.length - 1].createdAt : cursor);
       setCursorId(list.length > 0 ? list[list.length - 1].repostId || list[list.length - 1].id : cursorId);
-      setHasMore(list.length >= PAGE_SIZE);
+      setHasMore(!Array.isArray(data) ? !!data.hasMore : list.length >= PAGE_SIZE);
     } catch {
       window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "続きの投稿を読み込めませんでした。もう一度お試しください", kind: "discord" } }));
     } finally {

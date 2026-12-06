@@ -147,48 +147,61 @@ export async function POST(_: Request, context: { params: Promise<{ id: string }
   // REST 取得に任せる)。素の返信は post:new の対象外のまま。
   // ホームの onNew / prependPost は repostedBy 付きなら parentId 付きでも
   // 受け入れるため、このままの形で届く。
+  // 2026-12-06 日次 #3: reposter は全 visibility で使うため 1 回だけ取る
+  // (従来は public / followers で別々に取っていた)。
+  const reposter = await prisma.user.findUnique({ where: { id: userId }, select: authorSelect });
+  const repostPayload = {
+    ...post,
+    poll: post.poll ? shapePoll(post.poll, userId) : null,
+    reactions: [],
+    liked: false,
+    reposted: true,
+    bookmarked: false,
+    repostedBy: reposter,
+    repostId: repost.id,
+  };
   if (post.visibility === "public") {
-    const reposter = await prisma.user.findUnique({ where: { id: userId }, select: authorSelect });
-    pushPost({
-      ...post,
-      poll: post.poll ? shapePoll(post.poll, userId) : null,
-      reactions: [],
-      liked: false,
-      reposted: true,
-      bookmarked: false,
-      repostedBy: reposter,
-      repostId: repost.id,
-    });
+    pushPost(repostPayload);
   }
   // 2026-12-04 連続スイープ 1141 #2: フォロワー限定のリポストもライブ配信する。
   // 送り先はリポストした人のフォロワーのうち、元投稿も見られる人
   // (元投稿の作者のフォロワー) だけに絞る。リポストした人のフォロワー全員へ
   // 送ると、元投稿を見られない人へ本文が漏れる (REST のフィードは元投稿の
-  // 可視性で絞るため)。自分の端末はクライアント側で即時反映される。
+  // 可視性で絞るため)。
+  // 2026-12-06 日次 #3: 配信対象に行為者本人も含める (従来は対象外で、
+  // クライアント側も行を挿入しなかったため自分のタイムラインに出なかった)。
+  // クライアント側でも onPosted で行をローカル挿入するが、home の
+  // prependPost が repostId で重複除去するため二重表示にはならない。
   if (post.visibility === "followers") {
-    const reposter = await prisma.user.findUnique({ where: { id: userId }, select: authorSelect });
     const [reposterFollowers, authorFollowers] = await Promise.all([
       prisma.follow.findMany({ where: { followingId: userId }, select: { followerId: true } }).catch(() => [] as { followerId: string }[]),
       prisma.follow.findMany({ where: { followingId: post.authorId }, select: { followerId: true } }).catch(() => [] as { followerId: string }[]),
     ]);
     const authorFollowerIds = new Set(authorFollowers.map((f) => f.followerId));
     const targets = reposterFollowers.filter((f) => authorFollowerIds.has(f.followerId)).map((f) => f.followerId);
-    pushPostToUsers(
-      {
-        ...post,
-        poll: post.poll ? shapePoll(post.poll, userId) : null,
-        reactions: [],
-        liked: false,
-        reposted: true,
-        bookmarked: false,
-        repostedBy: reposter,
-        repostId: repost.id,
-      },
-      targets
-    );
+    pushPostToUsers(repostPayload, [...targets, userId]);
+  }
+  // 2026-12-06 日次 #3: close / self 限定のリポストにも配信経路を作る
+  // (従来は無く、リロード時の REST 取得にしか出なかった)。
+  // close は followers と同じ考え方で、リポストした人のフォロワーのうち
+  // 元投稿も見られる人 (元投稿の作者の親しい友達) に絞る。行為者本人も含める。
+  if (post.visibility === "close") {
+    const [reposterFollowers, authorCloseFriends] = await Promise.all([
+      prisma.follow.findMany({ where: { followingId: userId }, select: { followerId: true } }).catch(() => [] as { followerId: string }[]),
+      prisma.closeFriend.findMany({ where: { ownerId: post.authorId }, select: { targetId: true } }).catch(() => [] as { targetId: string }[]),
+    ]);
+    const authorCloseFriendIds = new Set(authorCloseFriends.map((f) => f.targetId));
+    const targets = reposterFollowers.filter((f) => authorCloseFriendIds.has(f.followerId)).map((f) => f.followerId);
+    pushPostToUsers(repostPayload, [...targets, userId]);
+  }
+  // self は行為者本人しか見られないため、本人だけに送る。
+  if (post.visibility === "self") {
+    pushPostToUsers(repostPayload, [userId]);
   }
   // 2026-11-20 11:41 #10: リポスト作成でも最新の件数を配信する。
   const createdCounts = await getPostCounts(postId);
   pushPostCounts(postId, createdCounts.likes, createdCounts.reposts);
-  return NextResponse.json({ reposted: true });
+  // 2026-12-06 日次 #3: クライアント側のローカル挿入 (onPosted) 用に
+  // repostId と repostedBy を返す。
+  return NextResponse.json({ reposted: true, repostId: repost.id, repostedBy: reposter });
 }

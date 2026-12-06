@@ -124,15 +124,31 @@ function parseHash(): { tab: Tab; game: GameKey | null; online: boolean; rhythmS
   return { tab: "play", game: null, online: false, rhythmSongId: null, fighterTitle: false };
 }
 
-function setHash(value: string) {
+function setHash(value: string, push = false) {
   if (typeof window === "undefined") return;
   try {
     const url = `${window.location.pathname}${window.location.search}${value ? `#${value}` : ""}`;
-    window.history.replaceState(null, "", url);
+    // 2026-12-06 日次 #7: ゲーム開閉・タブ切替は pushState で履歴に積む
+    // (replaceState だとゲーム画面で「戻る」を押したとき一覧に戻らず
+    // /games から出てしまう)。ハッシュが変わらない遷移 (例:
+    // タイトル画面→ローカル対戦で #fighter のまま) では履歴を積まない。
+    if (push && url !== `${window.location.pathname}${window.location.search}${window.location.hash}`) {
+      window.history.pushState(null, "", url);
+      pushedDepthRef.current += 1;
+    } else {
+      window.history.replaceState(null, "", url);
+    }
   } catch {
     /* noop */
   }
 }
+
+// 2026-12-06 日次 #7: この画面で pushState した回数 (初期ロードからの
+// 深さ)。ブラウザの「戻る/進む」で hashchange が発火したら 0 に戻す
+// (その時点の履歴位置はブラウザが管理するため、closeGame の go(-n)
+// が古い深さで戻りすぎるのを防ぐ)。setHash より先に宣言すること
+// (モジュール直下の関数宣言は巻き上げられるが ref は巻き上げられない)。
+const pushedDepthRef = { current: 0 };
 
 type Toast = { id: number; text: string; tone: "xp" | "achievement" | "level" | "daily" };
 
@@ -174,6 +190,8 @@ export default function GamesHub() {
 
   // 初回: ハッシュから状態を復元、戦績を読み込む (SSR との不一致を避けるためマウント後に実行)
   useEffect(() => {
+    // 2026-12-06 日次 #7: 初期ロード時は push した履歴はない。
+    pushedDepthRef.current = 0;
     const { tab: t, game, online, rhythmSongId: rs, fighterTitle: ft } = parseHash();
     setTab(t);
     setActiveId(game);
@@ -190,12 +208,23 @@ export default function GamesHub() {
     }
     setStats(loadStats());
     const onHash = () => {
+      // 2026-12-06 日次 #7: ブラウザの戻る/進むでハッシュが変わったときは
+      // push した深さを 0 に戻す (closeGame の go(-n) が古い深さで戻りすぎないように)。
+      pushedDepthRef.current = 0;
       const p = parseHash();
       setTab(p.tab);
       setActiveId(p.game);
       setFighterOnline(p.online);
       setFighterTitle(p.fighterTitle);
       setRhythmSongId(p.rhythmSongId);
+      // 一覧 (ゲームなし) に戻ったときはタイトル画面の残り状態も消す
+      // (デモ対戦のまま一覧に戻ると、次に開いたときデモから始まってしまう)。
+      if (!p.game) {
+        setFighterDemo(false);
+        setMarioCoop(false);
+        setResumeRequest(null);
+        setFighterInitialMode(null);
+      }
     };
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
@@ -258,6 +287,15 @@ export default function GamesHub() {
     [pushToast],
   );
 
+  // 2026-12-06 日次 #8: ゲームを開いたらハブの先頭へスクロールする。
+  // window.scrollTo(0, 0) は効かない (実際のスクロール容器は
+  // games/page.tsx の内側 div で、文書自体はスクロールしないため)。
+  // ハブのルート要素 (hubGameRef) へ scrollIntoView すれば内側の容器が
+  // スクロールする。タイトル画面→モード選択でも先頭に戻す。
+  useEffect(() => {
+    if (activeId) hubGameRef.current?.scrollIntoView({ block: "start" });
+  }, [activeId, fighterTitle]);
+
   const openGame = (id: GameKey, online = false) => {
     setTab("play");
     setActiveId(id);
@@ -272,13 +310,12 @@ export default function GamesHub() {
       // まずタイトル画面 (モード選択) を開く。ハッシュは #fighter。
       setFighterTitle(true);
       setFighterInitialMode(null);
-      setHash("fighter");
+      setHash("fighter", true);
     } else {
       setFighterTitle(false);
       setFighterInitialMode(null);
-      setHash(online ? "fighter-online" : id);
+      setHash(online ? "fighter-online" : id, true);
     }
-    if (typeof window !== "undefined") window.scrollTo(0, 0);
   };
   const closeGame = () => {
     setActiveId(null);
@@ -289,7 +326,21 @@ export default function GamesHub() {
     setMarioCoop(false);
     setRhythmSongId(null);
     setResumeRequest(null);
-    setHash("");
+    // 2026-12-06 日次 #7: この画面で pushState した分だけまとめて戻る
+    // (history.go(-n)。一覧に戻るボタンとブラウザの「戻る」が重複して
+    // 2段戻らないよう、戻る先は初期ロード時のエントリちょうどにする)。
+    // push していない (深リンク直開きなど) ときは従来通り置き換える。
+    if (typeof window !== "undefined" && pushedDepthRef.current > 0) {
+      const n = pushedDepthRef.current;
+      pushedDepthRef.current = 0;
+      try {
+        window.history.go(-n);
+      } catch {
+        setHash("");
+      }
+    } else {
+      setHash("");
+    }
   };
   // 途中保存があるゲームを保存された状態で開く。
   // key を付け替えて作り直す (同じマウントを使い回すと useState の初期値が再適用されないため)。
@@ -306,7 +357,7 @@ export default function GamesHub() {
     setMarioCoop(false);
     setRhythmSongId(null);
     setResumeRequest(null);
-    setHash(t === "play" ? "" : t);
+    setHash(t === "play" ? "" : t, true);
   };
 
   // タイトル画面でのモード選択。
@@ -316,19 +367,18 @@ export default function GamesHub() {
       setFighterOnline(true);
       setFighterInitialMode(null);
       setFighterTitle(false);
-      setHash("fighter-online");
+      setHash("fighter-online", true);
     } else if (mode === "training") {
       setFighterOnline(false);
       setFighterInitialMode("training");
       setFighterTitle(false);
-      setHash("fighter");
+      setHash("fighter", true);
     } else {
       setFighterOnline(false);
       setFighterInitialMode(null);
       setFighterTitle(false);
-      setHash("fighter");
+      setHash("fighter", true);
     }
-    if (typeof window !== "undefined") window.scrollTo(0, 0);
   };
   // タイトルへ戻る (FighterGame / FighterOnline の onBackToTitle から呼ぶ)。
   // fighterInitialMode は null に戻す (次にローカルを開いたとき既定の cpu から始めるため)。
@@ -352,15 +402,30 @@ export default function GamesHub() {
       }, 30000);
     };
     const onInput = () => arm();
+    // 2026-12-06 日次 #14: マウス移動・ホイールでもタイマーを戻す。
+    // mousemove は 500ms に 1 回までに間引く (毎フレームの arm は避ける)。
+    // wheel はスクロール中の連続発火でも arm 自体が軽い (clearTimeout +
+    // setTimeout) ためそのまま受け付ける。
+    let lastMouseReset = 0;
+    const onMouseMove = () => {
+      const now = Date.now();
+      if (now - lastMouseReset < 500) return;
+      lastMouseReset = now;
+      arm();
+    };
     arm();
     window.addEventListener("keydown", onInput);
     window.addEventListener("pointerdown", onInput);
     window.addEventListener("touchstart", onInput);
+    window.addEventListener("mousemove", onMouseMove);
+    window.addEventListener("wheel", onInput, { passive: true });
     return () => {
       if (timer) clearTimeout(timer);
       window.removeEventListener("keydown", onInput);
       window.removeEventListener("pointerdown", onInput);
       window.removeEventListener("touchstart", onInput);
+      window.removeEventListener("mousemove", onMouseMove);
+      window.removeEventListener("wheel", onInput);
     };
   }, [activeId, fighterTitle, fighterDemo]);
 
@@ -408,7 +473,7 @@ export default function GamesHub() {
                 onClick={() => {
                   setFighterOnline(false);
                   setFighterInitialMode(null);
-                  setHash("fighter");
+                  setHash("fighter", true);
                 }}
                 className={`px-2.5 py-1 text-xs font-bold ${!fighterOnline ? "bg-accent/15" : "text-muted"}`}
               >
@@ -419,7 +484,7 @@ export default function GamesHub() {
                 onClick={() => {
                   setFighterOnline(true);
                   setFighterInitialMode(null);
-                  setHash("fighter-online");
+                  setHash("fighter-online", true);
                 }}
                 className={`px-2.5 py-1 text-xs font-bold inline-flex items-center gap-1 ${fighterOnline ? "bg-accent/15" : "text-muted"}`}
               >

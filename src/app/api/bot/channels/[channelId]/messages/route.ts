@@ -81,6 +81,6 @@ export async function POST(req: Request, context: { params: Promise<{ channelId:
   // 2026-11-23 設定班 0741 #5: Bot メッセージの @メンションも通常送信と
   // 同じく通知する (従来はメンション抽出・通知が一切無かった)。
   // actor は Bot ユーザー (bot.botUserId)。
-  await notifyChannelMentions({ channelId: channel.id, serverId: channel.serverId, actorId: bot.botUserId, content }).catch(() => null);
+  await notifyChannelMentions({ channelId: channel.id, serverId: channel.serverId, actorId: bot.botUserId, content, messageId: msg.id }).catch(() => null);
   return NextResponse.json({ id: msg.id, channel_id: channel.id, created_at: msg.createdAt });
 }

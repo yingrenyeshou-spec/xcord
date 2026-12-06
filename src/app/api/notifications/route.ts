@@ -596,6 +596,33 @@ export async function GET(req: Request) {
     : [];
   const replyActorById = new Map(replyActors.map((a) => [a.id, a]));
 
+  // 2026-12-06 日次 #6: 返信グループのプレビューは返信先の自分の投稿文ではなく
+  // 最新の返信文にする。各グループの最新返信（parentId = 対象投稿）の createdAt
+  // の最大値を groupBy で取り、その時刻の返信本文を 1 本だけ引く。
+  const latestReplyByPost = new Map<string, string>();
+  if (replyGroups.length) {
+    const postIds = replyGroups.map((r) => r.postId);
+    const latest = await prisma.post.groupBy({
+      by: ["parentId"],
+      where: { parentId: { in: postIds } },
+      _max: { createdAt: true },
+    });
+    const maxDates = latest.map((l) => l._max.createdAt).filter((d): d is Date => !!d);
+    if (maxDates.length) {
+      const replies = await prisma.post.findMany({
+        where: { parentId: { in: postIds }, createdAt: { in: maxDates } },
+        select: { parentId: true, content: true, createdAt: true },
+      });
+      for (const l of latest) {
+        if (!l.parentId || !l._max.createdAt) continue;
+        const hit = replies.find(
+          (r) => r.parentId === l.parentId && r.createdAt.getTime() === l._max.createdAt!.getTime()
+        );
+        if (hit?.content) latestReplyByPost.set(l.parentId, hit.content);
+      }
+    }
+  }
+
   const groups: any[] = [];
   const groupIndex = new Map<string, number>();
 
@@ -645,7 +672,9 @@ export async function GET(req: Request) {
       recipientId: me,
       entityId: r.postId,
       post: r.post,
-      preview: r.post?.content ? r.post.content.slice(0, 140) : null,
+      // 2026-12-06 日次 #6: プレビューは最新の返信文。返信が残っていない
+      // （削除済み等）ときだけ従来どおり自分の投稿文にフォールバックする。
+      preview: latestReplyByPost.get(r.postId)?.slice(0, 140) ?? (r.post?.content ? r.post.content.slice(0, 140) : null),
       actors: actor ? [actor] : [],
       count: r.count,
       lastSeenAt: r.lastSeenAt,

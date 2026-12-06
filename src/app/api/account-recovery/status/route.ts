@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getToken } from "next-auth/jwt";
 import { prisma } from "@/lib/prisma";
+import { isRateLimited } from "@/lib/rateLimit";
 
 export async function GET(req: NextRequest) {
   const token = await getToken({
@@ -11,6 +12,11 @@ export async function GET(req: NextRequest) {
 
   if (!token?.id || typeof token.id !== "string") {
     return NextResponse.json({ recoverable: false });
+  }
+  // 2026-12-06 連続スイープ 0741 #11: 他の読み取り系と同じユーザー単位
+  // 30回/分のバケットを付ける (セッションではなく JWT のユーザー ID で key を切る)。
+  if (isRateLimited(`account-recovery-status:${token.id}`, 30, 60_000)) {
+    return NextResponse.json({ error: "取得回数が多すぎます。少し待ってください" }, { status: 429 });
   }
 
   // C4: ここは JWT の存在だけを見る事前チェック (復旧コードの有無は

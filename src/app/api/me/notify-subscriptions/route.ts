@@ -2,11 +2,17 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { isRateLimited } from "@/lib/rateLimit";
 
 // 自分が投稿通知を購読しているユーザーの一覧(設定画面での管理用)
 export async function GET() {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  // 2026-12-06 連続スイープ 0741 #11: 他の読み取り系と同じユーザー単位
+  // 30回/分のバケットを付ける。
+  if (isRateLimited(`notify-subscriptions:${session.user.id}`, 30, 60_000)) {
+    return NextResponse.json({ error: "取得回数が多すぎます。少し待ってください" }, { status: 429 });
+  }
 
   // 2026-11-29 連続スイープ 1541 #27: take: 100 を付ける（購読上限 100 件と整合）。
   const subs = await prisma.postNotifySubscription.findMany({

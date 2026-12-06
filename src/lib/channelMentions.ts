@@ -17,6 +17,10 @@ type MentionCtx = {
   serverId: string;
   actorId: string;
   content: string;
+  // 2026-12-06 連続スイープ 0741 #3: 通知行とメッセージを結び付ける
+  // (Notification.messageId)。渡さない場合は従来どおり messageId
+  // なしで作る (Bot/Webhook など後から渡す経路は呼び出し側で付ける)。
+  messageId?: string | null;
   // 返信先メッセージの投稿者 (返信時は内容に @ が無くても通知対象になる)。
   replyToUserId?: string | null;
 };
@@ -103,6 +107,7 @@ export async function notifyChannelMentions(ctx: MentionCtx & { recipientIds?: s
       actorId: ctx.actorId,
       entityId: ctx.channelId,
       serverId: ctx.serverId,
+      messageId: ctx.messageId ?? null,
       contextLabel,
       preview,
     })),
@@ -136,26 +141,57 @@ export async function notifyChannelMentions(ctx: MentionCtx & { recipientIds?: s
 // メッセージ削除・編集でメンションが無くなった受信者の通知を掃除する。
 // recipientIds を渡すとその宛先だけを掃除する (編集時の差分用)。
 // 渡さない場合は旧本文から宛先を求める (削除時用)。
-// Notification 行には messageId が無いため、該当チャンネルでその actor から
-// 最後に作られたメンション行 (削除・編集されたメッセージの行とみなす) の
-// preview だけ null 化し、MentionReadState を 1 減算する。
-// (複数メッセージの行が混ざる場合の近似である点に注意。行の完全削除には
-//  Notification への messageId 保持が必要で、本ラウンドの範囲外。)
+// 2026-12-06 連続スイープ 0741 #3: ctx.messageId があれば、その
+// メッセージ由来の通知行だけを messageId で特定して行ごと削除する
+// (削除された本文が通知一覧・未読バッジに残らない)。MentionReadState
+// は実際に消した行数だけ減算する。
+// messageId が無い場合 (マイグレーション前に作られた行) だけ、従来の
+// 近似フォールバックを使う: messageId が NULL の最新行の preview を
+// null 化する (messageId 付きの生きている行を誤って消さないよう、
+// NULL 行に限定する)。
 export async function removeChannelMessageMentions(ctx: MentionCtx & { recipientIds?: string[] }): Promise<string[]> {
   const targets = ctx.recipientIds ?? (await resolveChannelMentionRecipientIds(ctx));
   if (targets.length === 0) return [];
   for (const id of targets) {
-    const latest = await prisma.notification.findFirst({
-      where: { type: "mention", recipientId: id, actorId: ctx.actorId, entityId: ctx.channelId, serverId: ctx.serverId },
-      orderBy: { createdAt: "desc" },
-      select: { id: true },
-    });
-    if (latest) {
-      await prisma.notification.update({ where: { id: latest.id }, data: { preview: null } }).catch(() => null);
+    let removed = 0;
+    if (ctx.messageId) {
+      const res = await prisma.notification
+        .deleteMany({
+          where: {
+            type: "mention",
+            recipientId: id,
+            actorId: ctx.actorId,
+            entityId: ctx.channelId,
+            serverId: ctx.serverId,
+            messageId: ctx.messageId,
+          },
+        })
+        .catch(() => null);
+      removed = res?.count ?? 0;
     }
-    await prisma.mentionReadState
-      .updateMany({ where: { userId: id, channelId: ctx.channelId }, data: { count: { decrement: 1 } } })
-      .catch(() => null);
+    if (removed === 0) {
+      const legacy = await prisma.notification.findFirst({
+        where: {
+          type: "mention",
+          recipientId: id,
+          actorId: ctx.actorId,
+          entityId: ctx.channelId,
+          serverId: ctx.serverId,
+          messageId: null,
+        },
+        orderBy: { createdAt: "desc" },
+        select: { id: true },
+      });
+      if (legacy) {
+        await prisma.notification.update({ where: { id: legacy.id }, data: { preview: null } }).catch(() => null);
+        removed = 1;
+      }
+    }
+    if (removed > 0) {
+      await prisma.mentionReadState
+        .updateMany({ where: { userId: id, channelId: ctx.channelId }, data: { count: { decrement: removed } } })
+        .catch(() => null);
+    }
   }
   // 減算で 0 を下回った分を 0 に戻す。
   await prisma.mentionReadState

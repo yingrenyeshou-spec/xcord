@@ -238,6 +238,10 @@ export default function PostThreadPage() {
     () => (post?.ancestors || []).filter((a: any) => !isHiddenReply(a, replyFilter)),
     [post?.ancestors, replyFilter]
   );
+  // 2026-12-06 日次 #19: ミュート／ブロック／ミュートワード等で途中の祖先が
+  // 消えた件数。0 より大きいときは注記を出す (12 段打ち切りの
+  // ancestorsTruncated と同じ流儀)。黙って消すとスレッドが飛んだように見える。
+  const hiddenAncestorCount = (post?.ancestors?.length ?? 0) - visibleAncestors.length;
   const sortedReplies = useMemo(() => {
     const list = [...allReplies];
     const engagement = (r: any) => {
@@ -380,6 +384,10 @@ export default function PostThreadPage() {
       {/* 2026-11-29 日次 #21: 祖先が 12 段で打ち切られたときは、上が切れたことを示す。 */}
       {post.ancestorsTruncated && (
         <p className="px-4 py-2 text-xs text-muted border-b border-app">これより上の返信は表示できません</p>
+      )}
+      {/* 2026-12-06 日次 #19: 途中の祖先が非表示フィルタで消えたときも注記する。 */}
+      {hiddenAncestorCount > 0 && (
+        <p className="px-4 py-2 text-xs text-muted border-b border-app">表示できない返信があります</p>
       )}
 
       <PostCard key={post.id} post={post} onDelete={() => router.push("/home")} linkToThread={false} size="large" />

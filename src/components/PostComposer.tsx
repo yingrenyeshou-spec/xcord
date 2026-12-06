@@ -77,7 +77,9 @@ export default function PostComposer({
   compact = false,
   autoFocus = false,
 }: {
-  onPosted: (p: any) => void;
+  // 2026-12-06 日次 #11: 第2引数でスレッド追加の部分失敗を伝える。
+  // 失敗時はモーダル版コンポーザーが閉じずに残りを再試行できるようにする。
+  onPosted: (p: any, opts?: { partialFailure?: boolean }) => void;
   parentId?: string;
   quote?: QuoteTarget | null;
   defaultVisibility?: Visibility;
@@ -797,7 +799,10 @@ export default function PostComposer({
       // prependPost(null) は早期 return し、モーダル側は onPosted 呼び出しで
       // 閉じる。追加分は既存投稿への返信のため先頭への挿入は不要。
       // 一部失敗時 (failedIndex !== -1) は残りを再試行できるよう開いたままにする。
-      if (!isThreadResume) onPosted({ ...post, liked: false, reposted: false, bookmarked: false });
+      // 2026-12-06 日次 #11: onPosted に部分失敗フラグを渡す。モーダル側は
+      // 失敗時は閉じず、ホーム側はメイン投稿だけ先頭へ挿入する (ホーム直置き
+      // の onPosted=prependPost は閉じるものがないため第2引数を無視する)。
+      if (!isThreadResume) onPosted({ ...post, liked: false, reposted: false, bookmarked: false }, { partialFailure: failedIndex !== -1 });
       else if (failedIndex === -1) onPosted(null);
     } catch (error) {
       console.error("[PostComposer] submit failed", error);

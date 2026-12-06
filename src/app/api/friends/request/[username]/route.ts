@@ -5,6 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
 import { isJsonBodyTooLargeError, parseJsonBody } from "@/lib/safeJson";
 import { safeText } from "@/lib/validation";
+import { pushNotification } from "@/lib/realtimeNotify";
 
 // POST /api/friends/request/[username] → 自分→相手へのフレンド申請を作成
 // 既に Friendship がある場合は 200 + 既存状態を返す(冪等)
@@ -73,5 +74,11 @@ export async function POST(req: Request, context: { params: Promise<{ username: 
   const created = await prisma.friendRequest.create({
     data: { senderId: me, receiverId: target.id, status: "pending", message: greet || null },
   });
+  // 2026-12-06 連続スイープ 0741 #6: 申請の到着を受信者のフレンド画面へ
+  // 即時反映する。従来は Notification 行もソケットプッシュも無く、
+  // 受信側が購読しても届くものが無かった。DB 行は作らずソケット配信だけ
+  // (dm_request_accepted と同じ内部トリガー種別。バナー・OS通知・
+  // 効果音は RealtimeConnector の SILENT_INTERNAL_TYPES で抑止)。
+  await pushNotification({ recipientId: target.id, type: "friend_request", actorId: me });
   return NextResponse.json({ ok: true, state: "request-sent", requestId: created.id });
 }

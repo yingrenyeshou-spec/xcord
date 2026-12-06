@@ -55,7 +55,15 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
   });
   if (!server) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
 
-  const me = server.members.find((m) => m.userId === session.user.id);
+  // 2026-12-06 日次スイープ #1: メンバー確認はページング窓の外で別クエリ
+  // (userId_serverId) で行う。従来は take: membersLimit で切った窓の中から
+  // 本人を探していたため、51人目以降に参加した正規メンバーが 403 になって
+  // サーバーを一切開けなかった。窓の中身 (shapedMembers) は従来通り
+  // ページングされたまま返す（「もっと見る」の総件数・順序は不変）。
+  const me = await prisma.serverMember.findUnique({
+    where: { userId_serverId: { userId: session.user.id, serverId: params.id } },
+    include: { roles: { include: { role: true } } },
+  });
   if (!me) return NextResponse.json({ error: "このサーバーのメンバーではありません" }, { status: 403 });
 
   const shapedMembers = server.members.map((m) => ({ ...m, roles: m.roles.map((mr) => mr.role) }));

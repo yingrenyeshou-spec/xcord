@@ -153,7 +153,9 @@ export default function ExplorePage() {
       setLoadingMorePosts(false);
     }
   };
-  const { data: suggested, mutate: mutateSuggested } = useSWR(!q ? "/api/users/suggested?limit=5" : null, fetcher);
+  // 2026-12-06 連続スイープ 0741 #7: 429 時に無限リトライしないよう
+  // shouldRetryOnError: false を付ける (同ページの検索・フィードキーと同じ方式)。
+  const { data: suggested, mutate: mutateSuggested } = useSWR(!q ? "/api/users/suggested?limit=5" : null, fetcher, { shouldRetryOnError: false });
   const { data: trendingData } = useSWR(!q ? "/api/trending/hashtags?limit=8" : null, fetcher);
   const { data: savedData, mutate: mutateSaved } = useSWR("/api/me/saved-searches", fetcher);
   const savedSearches: any[] = savedData?.saved || [];
@@ -314,7 +316,7 @@ export default function ExplorePage() {
         </div>
       )}
 
-      {!aiMode && q.trim() && debouncedQ.trim() && usersError && (
+      {!aiMode && q.trim() && q === debouncedQ && usersError && (
         <div className="card modal-panel">
           <div className="font-bold mb-2">ユーザー</div>
           <div className="text-sm text-red-400">
@@ -322,7 +324,7 @@ export default function ExplorePage() {
           </div>
         </div>
       )}
-      {!aiMode && q.trim() && debouncedQ.trim() && users && (
+      {!aiMode && q.trim() && q === debouncedQ && users && (
         <div className="card modal-panel">
           <div className="font-bold mb-2">ユーザー</div>
           {users.length === 0 ? (
@@ -344,7 +346,13 @@ export default function ExplorePage() {
         </div>
       )}
 
-      {!aiMode && q.trim() && debouncedQ.trim() && (
+      {/* 2026-12-06 連続スイープ 0741 #10: デバウンス中 (q !== debouncedQ)
+          は前クエリの投稿を表示しない。従来は searchItems が残ったまま
+          出ていたため、入力欄の新しい検索語と食い違う旧結果を速くクリック
+          すると別クエリの投稿を開けた。ユーザー欄 (2341 #10 と同形) にも
+          同じゲートを付けた — 現行コードにユーザー結果のクリア処理は無く、
+          同じ陳腐表示が残っていたため。 */}
+      {!aiMode && q.trim() && q === debouncedQ && (
         <div>
           <div className="font-bold mb-2">ツイート</div>
           {searchPostsError && (

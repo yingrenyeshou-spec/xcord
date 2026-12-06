@@ -8,7 +8,7 @@ import { dmCreateSchema } from "@/lib/validation";
 import { prismaErrorResponse } from "@/lib/apiErrors";
 import { pushDmMessage } from "@/lib/realtimeNotify";
 import { hasActiveTimeout } from "@/lib/timeout";
-import { ensureDMRequest } from "@/lib/dmRequests";
+import { declinedHiddenPartnerIds, ensureDMRequest } from "@/lib/dmRequests";
 import { encrypt } from "@/lib/dmCrypto";
 import { decryptMessage, decryptMessages, getDmExpiresAt, notExpiredWhere } from "@/lib/dmPrivacy";
 
@@ -78,6 +78,17 @@ export async function GET(req: Request, context: { params: Promise<{ userId: str
   ]);
   if (incomingPending && !followsSender) {
     return NextResponse.json({ error: "メッセージ申請の承認が必要です" }, { status: 403 });
+  }
+
+  // 2026-12-06 日次スイープ #2: 却下済みの会話は両者とも履歴を読めない
+  // （「削除する」を押しても全履歴が読めていた穴）。ただしどちら向きかに
+  // pending / accepted があればそちらを優先する（再申請・承認済み・却下した
+  // 側からの再開）。フォロー中は pending と同じく申請不要のため除外する。
+  // クールダウン中の送信者からのメッセージは保存だけされ、ライブ配信も
+  // dmRequestNeeded が止めるため、却下した側には届かない。
+  const declinedHidden = await declinedHiddenPartnerIds(me);
+  if (declinedHidden.includes(other) && !followsSender) {
+    return NextResponse.json({ error: "メッセージ申請が却下されたため表示できません" }, { status: 403 });
   }
 
   // P0-7: カーソルページング（チャンネル/グループと同じ契約）。

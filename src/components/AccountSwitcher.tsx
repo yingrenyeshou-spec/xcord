@@ -100,6 +100,10 @@ export default function AccountSwitcher({
   };
 
   const forget = (username: string) => {
+    // 2026-12-06 日次 #13: 削除前に確認する。removeSavedAccount は
+    // localStorage の削除に加えサーバー側の切替トークンも revoke するため、
+    // 誤タップ1回でワンタップ切り替えが恒久的に消えてしまう。
+    if (!window.confirm("保存済みアカウントを削除しますか？次回からパスワード入力が必要になります。")) return;
     removeSavedAccount(username);
     setAccounts(readSavedAccounts());
   };

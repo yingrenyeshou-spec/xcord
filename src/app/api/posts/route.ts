@@ -1274,12 +1274,15 @@ export async function GET(req: Request) {
     const visibleBoosted = notMuted(boostedAnnouncements);
     // 19:41 #2: ミュートワードで弾かれる分を補うため、50 件集まるまで
     // 最大 5 バッチ繰り返し取得する (検索・ハッシュタグと同じ方式)。
+    // 2026-12-06 日次 #18: ブースト分込みで 51 件まで集め、サーバー主導の
+    // hasMore を返す (scope=all と同じ。ちょうど 50 件で「もっと見る」が
+    // 空振りするのを防ぐ)。
     const PAGE_SIZE = 50;
     const BATCH_SIZE = takeN(PAGE_SIZE);
     const MAX_BATCHES = 5;
     const collected: any[] = [];
     const seenCollectedIds = new Set<string>();
-    for (let b = 0; b < MAX_BATCHES && collected.length < PAGE_SIZE - visibleBoosted.length; b++) {
+    for (let b = 0; b < MAX_BATCHES && collected.length < PAGE_SIZE + 1 - visibleBoosted.length; b++) {
       const batchWhere: any = { ...where, ...cursorWhereFor(postCursor, firstBatch) };
       const [posts, reposts] = await Promise.all([
         prisma.post.findMany({
@@ -1304,7 +1307,15 @@ export async function GET(req: Request) {
     const page = [...visibleBoosted, ...collected].slice(0, PAGE_SIZE);
     await applyReactionSummaries(page, meId);
     await loadBookmarksFor(page);
-    return NextResponse.json(page.map((p) => shape(p)));
+    // 2026-12-06 日次 #18: scope=all と同じ {items, hasMore, nextCursor,
+    // nextCursorId} を返す。51 件目があれば次ページあり。
+    const last = page[page.length - 1];
+    return NextResponse.json({
+      items: page.map((p) => shape(p)),
+      hasMore: [...visibleBoosted, ...collected].length > PAGE_SIZE,
+      nextCursor: last ? new Date(last._sortAt || last.createdAt).toISOString() : null,
+      nextCursorId: last ? last.id : null,
+    });
   }
 
   let where: any = { parentId: null, ...visibleRootFilter };
@@ -1460,8 +1471,9 @@ export async function GET(req: Request) {
   const MAX_BATCHES = 5;
   // 2026-11-22 1541 #18: scope=all (探索の「最新の投稿」) だけ 51 件集めて
   // hasMore を決める。ちょうど 50 件で「もっと見る」が空振りするのを防ぐ。
-  // 他スコープ (following/close) は従来通り 50 件まで。
-  const COLLECT_TARGET = scope === "all" ? PAGE_SIZE + 1 : PAGE_SIZE;
+  // 2026-12-06 日次 #18: following も同じく 51 件集める (おすすめは専用
+  // ブランチで同じ方式)。close は従来通り 50 件まで。
+  const COLLECT_TARGET = scope === "all" || scope === "following" ? PAGE_SIZE + 1 : PAGE_SIZE;
   // フォロー中タブだけ、フォロー中 + 自分のリポスト行も混ぜる (03:41 #1)。
   // おすすめタブは専用ブランチで同じ処理をしている。「すべて」「親しい友達」は従来通り。
   const withReposts = scope === "following" && !!meId;
@@ -1601,8 +1613,9 @@ export async function GET(req: Request) {
   await loadBookmarksFor(page);
   // 2026-11-22 1541 #18: scope=all だけ {items, hasMore, nextCursor,
   // nextCursorId} を返す (検索・ハッシュタグと同じ形)。51 件目があれば次ページあり。
-  // 他スコープは従来通り配列のまま。
-  if (scope === "all") {
+  // 2026-12-06 日次 #18: following も同じ形を返す (おすすめは専用ブランチで
+  // 同じ形)。他スコープは従来通り配列のまま。
+  if (scope === "all" || scope === "following") {
     const last = page[page.length - 1];
     return NextResponse.json({
       items: page.map(shape),

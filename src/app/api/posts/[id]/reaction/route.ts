@@ -10,7 +10,8 @@ import { hasActiveTimeout } from "@/lib/timeout";
 import { requireAdminSession } from "@/lib/requireAdmin";
 import { isValidReactionEmoji } from "@/lib/validation";
 import { isJsonBodyTooLargeError, parseJsonBody } from "@/lib/safeJson";
-import { isSuperEmoji, checkSuperDailyLimit, SUPER_DAILY_LIMIT } from "@/lib/superReaction";
+import { isSuperEmoji, SUPER_DAILY_LIMIT } from "@/lib/superReaction";
+import { checkSuperDailyLimit } from "@/lib/superReactionServer";
 
 // 2026-11-20 11:41 #10: いいね/リポスト件数のライブ更新。
 // pushPostCounts は realtimeNotify.ts に集約 (2026-11-20 バックエンド小修正)。

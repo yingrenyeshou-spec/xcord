@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { requireAdminSession } from "@/lib/requireAdmin";
 import { pushNotification } from "@/lib/realtimeNotify";
+import { removeChannelMessageMentions } from "@/lib/channelMentions";
 import { shouldNotify, getNotifyExcludedRecipientIds } from "@/lib/notifyPrefs";
 import { isJsonBodyTooLargeError, parseJsonBody } from "@/lib/safeJson";
 
@@ -37,7 +38,30 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
       await prisma.notification.deleteMany({ where: { entityId: report.targetId } });
       await prisma.postReplyNotifState.deleteMany({ where: { postId: report.targetId } });
     } else if (report.targetType === "channel_message") {
+      // 2026-12-06 連続スイープ 0741 #5: 削除前にメッセージを取得し、
+      // メンション通知も掃除する (通常削除と同じ removeChannelMessageMentions)。
+      // 取得しないと本文から宛先が求められず、削除された本文のプレビューと
+      // 未読カウント (MentionReadState) が残ってしまう。
+      const targetMsg = await prisma.channelMessage.findUnique({
+        where: { id: report.targetId },
+        select: {
+          id: true,
+          content: true,
+          channelId: true,
+          userId: true,
+          channel: { select: { serverId: true } },
+        },
+      });
       await prisma.channelMessage.deleteMany({ where: { id: report.targetId } });
+      if (targetMsg) {
+        await removeChannelMessageMentions({
+          channelId: targetMsg.channelId,
+          serverId: targetMsg.channel.serverId,
+          actorId: targetMsg.userId,
+          content: targetMsg.content,
+          messageId: targetMsg.id,
+        }).catch(() => null);
+      }
     } else {
       return NextResponse.json({ error: "ユーザーの通報は削除で対応できません（ブロック等で対応してください）" }, { status: 400 });
     }

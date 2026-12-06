@@ -109,7 +109,7 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
     const replyToUserId = msg.replyToId
       ? (await prisma.channelMessage.findUnique({ where: { id: msg.replyToId }, select: { userId: true } }))?.userId ?? null
       : null;
-    const base = { channelId: params.id, serverId: msg.channel.serverId, actorId: msg.userId, replyToUserId };
+    const base = { channelId: params.id, serverId: msg.channel.serverId, actorId: msg.userId, messageId: params.msgId, replyToUserId };
     const [oldIds, newIds] = await Promise.all([
       resolveChannelMentionRecipientIds({ ...base, content: msg.content }),
       resolveChannelMentionRecipientIds({ ...base, content }),
@@ -152,12 +152,12 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
   // 2026-11-23 設定班 0741 #3: 削除前にメンション宛先を求め、削除後に
   // そのメンション通知を掃除する (preview null 化 + MentionReadState 減算)。
   // 削除してからでは本文から宛先が求められないため、削除前に解決しておく。
-  let deleteMentionCtx: { channelId: string; serverId: string; actorId: string; content: string; replyToUserId: string | null } | null = null;
+  let deleteMentionCtx: { channelId: string; serverId: string; actorId: string; content: string; messageId: string; replyToUserId: string | null } | null = null;
   try {
     const replyToUserId = msg.replyToId
       ? (await prisma.channelMessage.findUnique({ where: { id: msg.replyToId }, select: { userId: true } }))?.userId ?? null
       : null;
-    deleteMentionCtx = { channelId: params.id, serverId: msg.channel.serverId, actorId: msg.userId, content: msg.content, replyToUserId };
+    deleteMentionCtx = { channelId: params.id, serverId: msg.channel.serverId, actorId: msg.userId, content: msg.content, messageId: params.msgId, replyToUserId };
   } catch {
     deleteMentionCtx = null;
   }

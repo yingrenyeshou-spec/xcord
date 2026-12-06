@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { pendingRequestSenderIds } from "@/lib/dmRequests";
+import { declinedHiddenPartnerIds, pendingRequestSenderIds } from "@/lib/dmRequests";
 import { decryptMessage, notExpiredWhere } from "@/lib/dmPrivacy";
 
 // 通話ログをDM一覧の「最新メッセージ」欄に表示するためのプレビュー文言
@@ -120,7 +120,12 @@ export async function GET() {
   );
   // メッセージ申請中（自分宛て・未承認）の相手は一覧に出さない。
   const pendingSenders = await pendingRequestSenderIds(uid);
-  const visiblePartnerIds = partnerIds.filter((id) => !pendingSenders.includes(id));
+  // 2026-12-06 日次スイープ #2: 却下済みの会話も一覧に出さない（再申請・
+  // 承認済み・却下した側からの再開がある相手は declinedHiddenPartnerIds
+  // が除外するため、ここでは却下だけが残っている相手だけが弾かれる）。
+  const declinedHidden = await declinedHiddenPartnerIds(uid);
+  const declinedHiddenSet = new Set(declinedHidden);
+  const visiblePartnerIds = partnerIds.filter((id) => !pendingSenders.includes(id) && !declinedHiddenSet.has(id));
   // P0-1 (2026-11-19 軽量化): 従来は相手ごとに findFirst を 1 回ずつ発行する
   // N+1 だった。1 回の findMany（新しい順・相手数×20件の窓）で全相手分を
   // 取得し、JS で相手ごとに最新 1 件へ振り分ける。DM一覧は 30 秒ポーリング
@@ -213,7 +218,8 @@ export async function GET() {
     const partnerId = c.fromId === uid ? c.toId : c.fromId;
     // フォロー外フレンドからの不在着信だけで、未承認・ブロック中の相手が
     // DM一覧に出てしまうのを防ぐ（却下後に通話しても再表示されない）。
-    if (pendingSenderSet.has(partnerId) || blockedPartnerIds.has(partnerId)) continue;
+    // 2026-12-06 日次スイープ #2: 却下済みの相手の通話も同じく弾く。
+    if (pendingSenderSet.has(partnerId) || declinedHiddenSet.has(partnerId) || blockedPartnerIds.has(partnerId)) continue;
     const activityAt = c.endedAt || c.startedAt;
     const existing = map.get(partnerId);
     if (existing && new Date(existing.lastMessage.createdAt) >= new Date(activityAt)) continue;

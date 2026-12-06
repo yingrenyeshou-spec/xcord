@@ -96,10 +96,23 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
     // 従来の 13 項目 (bio・bannerUrl・customStatus・accentColor・createdAt を
     // 含む) はメッセージ表示のどこからも読まれていなかった（メンバー一覧の
     // customStatus は別 API のデータ）。50 件×30 秒ごとに運ぶ量を減らす。
+    // 2026-12-06 日次 #5: 検索にも通常履歴と同じ before／beforeId カーソルを
+    // 受け付ける。従来は take: 50 で打ち切られ、50 件より古い一致に届かなかった。
+    // 51 件取って 50 件だけ返し、余りがあれば hasMore: true にする（サーバー
+    // 横断検索と同型の { results, hasMore } 形）。
     const messages = await prisma.channelMessage.findMany({
-      where: { channelId: params.id, content: { contains: q, mode: "insensitive" }, userId: { notIn: blockedIds } },
-      orderBy: { createdAt: "desc" },
-      take: 50,
+      where: {
+        channelId: params.id,
+        content: { contains: q, mode: "insensitive" },
+        userId: { notIn: blockedIds },
+        ...(beforeDate
+          ? beforeIdParam
+            ? { OR: [{ createdAt: { lt: beforeDate } }, { createdAt: beforeDate, id: { lt: beforeIdParam } }] }
+            : { createdAt: { lt: beforeDate } }
+          : {}),
+      },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      take: 51,
       include: {
         user: { select: { id: true, username: true, displayName: true, avatarUrl: true, avatarDecoration: true, badges: true, isAdmin: true, isBot: true } },
         reactions: { select: { userId: true, emoji: true } },
@@ -107,7 +120,7 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
         ...forwardedFromInclude,
       },
     });
-    return NextResponse.json(messages);
+    return NextResponse.json({ results: messages.slice(0, 50), hasMore: messages.length > 50 });
   }
 
   // B-36: around — 指定メッセージを含む前後 12 件＋対象（計 25 件）。
@@ -366,6 +379,7 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
         actorId: session.user.id,
         entityId: params.id,
         serverId: access.serverId,
+        messageId: msg.id,
         contextLabel,
         preview,
       })),

@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { signIn } from "next-auth/react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
+import { Eye, EyeOff } from "lucide-react";
 import { removeSavedAccount, SavedAccount, readSavedAccounts, cacheCurrentSessionToken, activateSavedAccount, ensureDeviceId, getSwitchTokenStatus } from "@/lib/savedAccounts";
 import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
 import { LogoMark } from "@/components/Logo";
@@ -20,6 +21,7 @@ function getSafeCallbackUrl(): string {
 export default function LoginForm({ isAddMode = false }: { isAddMode?: boolean }) {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const [switchingUsername, setSwitchingUsername] = useState("");
@@ -113,6 +115,10 @@ export default function LoginForm({ isAddMode = false }: { isAddMode?: boolean }
   };
 
   const forgetAccount = (accountUsername: string) => {
+    // 2026-12-06 日次 #13: 削除前に確認する。removeSavedAccount は
+    // localStorage の削除に加えサーバー側の切替トークンも revoke するため、
+    // 誤タップ1回でワンタップ切り替えが恒久的に消えてしまう。
+    if (!window.confirm("保存済みアカウントを削除しますか？次回からパスワード入力が必要になります。")) return;
     removeSavedAccount(accountUsername);
     setSavedAccounts(readSavedAccounts());
     if (username === accountUsername) setUsername("");
@@ -201,7 +207,24 @@ export default function LoginForm({ isAddMode = false }: { isAddMode?: boolean }
           </div>
           <div>
             <label className="block text-sm text-muted mb-1">パスワード</label>
-            <input type="password" className="input" value={password} onChange={(e) => setPassword(e.target.value)} required />
+            <div className="relative">
+              <input
+                type={showPassword ? "text" : "password"}
+                className="input pr-10"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                required
+                autoComplete="current-password"
+              />
+              <button
+                type="button"
+                onClick={() => setShowPassword((v) => !v)}
+                aria-label={showPassword ? "パスワードを隠す" : "パスワードを表示"}
+                className="absolute right-2 top-1/2 -translate-y-1/2 text-muted hover:text-primary p-1"
+              >
+                {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
+              </button>
+            </div>
           </div>
           <button type="submit" disabled={loading} className="btn w-full">
             {loading ? "ログイン中..." : "ログイン"}

@@ -78,10 +78,17 @@ export default function NotificationsPage() {
     setLoadingMore(false);
   }, [swrKey]);
   // 先頭ページの nextCursor を覚えておく。
+  // 2026-12-06 日次 #15: リセットは swrKey（タブ／種類フィルター）の変化時に
+  // 限定する。従来は [data] 依存で再検証のたびに先頭ページのカーソルへ戻り、
+  // loadMore が進めたカーソルが消えて同じページを再取得していた。
+  const cursorSyncedKeyRef = useRef<string | null>(null);
   useEffect(() => {
+    if (!data) return;
+    if (cursorSyncedKeyRef.current === swrKey) return;
+    cursorSyncedKeyRef.current = swrKey;
     setHasMore(!!(data as any)?.nextCursor);
     nextCursorRef.current = { cursor: (data as any)?.nextCursor ?? null, cursorId: (data as any)?.nextCursorId ?? null };
-  }, [data]);
+  }, [data, swrKey]);
 
   // 「未読のみ」は、取得した一覧から未読のキーを覚えておき、その場で絞る。
   // （開いただけでは既読にしないため、未読キーは「すべて既読」を押すまで
@@ -181,6 +188,10 @@ export default function NotificationsPage() {
       // 追加行を捨て、未読キー集合を空にすることで先頭ページの再取得と整合する。
       setExtraItems([]);
       setUnreadKeys(new Set());
+      // 2026-12-06 日次 #15: 追加ページ分を捨てたので、次の再検証で先頭ページの
+      // カーソルへ同期し直す（同期済みキーを外さないと hasMore が進んだ先の
+      // ままになり「もっと見る」が出なくなる）。
+      cursorSyncedKeyRef.current = null;
       await mutate();
     } catch {
       window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "既読にできませんでした。もう一度お試しください", kind: "discord" } }));
@@ -357,6 +368,11 @@ export default function NotificationsPage() {
                 )}
                 {others > 0 && <span className="text-muted"> 他{others}人</span>}
                 <span className="text-muted">{label(n.type, n)}</span>
+                {/* 2026-12-06 日次 #6: 返信グループは actors が常に1人のため
+                    「他N人」は常に 0 件。件数はここに「返信{n.count}件」と出す。 */}
+                {n._kind === "reply-group" && (n.count || 0) > 0 && (
+                  <span className="text-muted"> 返信{n.count}件</span>
+                )}
                 {n.type === "channel_message" && n.contextLabel && (
                   <div className="notif-context">{n.contextLabel}</div>
                 )}

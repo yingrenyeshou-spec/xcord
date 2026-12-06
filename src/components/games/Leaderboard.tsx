@@ -184,9 +184,13 @@ export default function Leaderboard() {
   // 順位アップのお祝い演出 (前回より順位が上がっていたら 1 回だけ)。
   const [rankUp, setRankUp] = useState(false);
   const activeGameBtnRef = useRef<HTMLButtonElement | null>(null);
-  const { data, error, isLoading } = useSWR<LeaderboardData>(
+  // 2026-12-06 日次 #22: keepPreviousData を付け、ゲーム/期間の切替時に
+  // 前の一覧を残す (既定ではキー変更時に data が undefined になり
+  // 「読み込み中…」で一覧全体が消える)。
+  const { data, error, isLoading, mutate } = useSWR<LeaderboardData>(
     `/api/games/leaderboard?game=${game}&period=${period}${game === "minesweeper" ? `&difficulty=${difficulty}` : ""}${friendsOnly ? "&friends=1" : ""}`,
     fetcher,
+    { keepPreviousData: true },
   );
   const versus = VERSUS_GAMES.includes(game);
   // この端末での自分の対戦数 (ローカル戦績)。API は 3 戦未満の自分を
@@ -371,7 +375,20 @@ export default function Leaderboard() {
       )}
 
       {isLoading && <div className="py-16 text-center text-sm text-muted animate-pulse">読み込み中…</div>}
-      {error && <div className="card text-sm text-red-400">ランキングを読み込めませんでした。しばらくしてからもう一度お試しください。</div>}
+      {error && (
+        <div className="card text-sm text-red-400 flex items-center justify-between gap-3">
+          <span>ランキングを読み込めませんでした。しばらくしてからもう一度お試しください。</span>
+          {/* 2026-12-06 日次 #21: 再試行ボタンを付ける (従来はテキストだけで
+              タブ切替まで再取得できなかった)。 */}
+          <button
+            type="button"
+            onClick={() => void mutate()}
+            className="shrink-0 rounded-full border border-app bg-white/5 px-3 py-1.5 text-xs font-bold text-primary hover:border-accent"
+          >
+            もう一度試す
+          </button>
+        </div>
+      )}
 
       {data && data.entries.length === 0 && (
         <div className="card text-center">

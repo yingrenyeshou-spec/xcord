@@ -12,6 +12,21 @@ export function pairIds(a: string, b: string): [string, string] {
 // 走らないようにする）。
 export async function isMutualFollow(a: string, b: string): Promise<boolean> {
   if (a === b) return false;
+  // 2026-12-06 連続スイープ 0741 #1: ブロック中はフレンドではない。
+  // ブロック時は Friendship 行も消されるが、競合で残った行や承認経路の
+  // 抜けで残った手動フレンド行があっても、ブロック中は true を返さない
+  // （二重の防壁。呼び出し側: プロフィールの isFriend 表示・通話ゲート・
+  // フレンド確認はいずれもブロック中に false であることが正しい）。
+  const blocked = await prisma.block.findFirst({
+    where: {
+      OR: [
+        { blockerId: a, blockedId: b },
+        { blockerId: b, blockedId: a },
+      ],
+    },
+    select: { id: true },
+  });
+  if (blocked) return false;
   const [userAId, userBId] = pairIds(a, b);
   const f = await prisma.friendship.findUnique({
     where: { userAId_userBId: { userAId, userBId } },

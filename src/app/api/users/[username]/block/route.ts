@@ -104,6 +104,19 @@ export async function POST(req: Request, context: { params: Promise<{ username: 
       ],
     },
   });
+  // 2026-12-06 連続スイープ 0741 #1: ブロック時は両方向の pending
+  // 手動フレンド申請 (FriendRequest) も消す。残すと、ブロック中に受信者が
+  // 承認して Friendship が復活し、ブロックが意図して消したはずのフレンド
+  // 関係が成立してしまう（フォロー申請と同じ抜け）。
+  await prisma.friendRequest.deleteMany({
+    where: {
+      status: "pending",
+      OR: [
+        { senderId: session.user.id, receiverId: target.id },
+        { senderId: target.id, receiverId: session.user.id },
+      ],
+    },
+  });
   await prisma.notification.deleteMany({
     where: {
       type: "follow_request",

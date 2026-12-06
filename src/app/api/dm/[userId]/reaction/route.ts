@@ -6,7 +6,8 @@ import { pushDmReaction } from "@/lib/realtimeNotify";
 import { notExpiredWhere } from "@/lib/dmPrivacy";
 import { isRateLimited } from "@/lib/rateLimit";
 import { isValidReactionEmoji } from "@/lib/validation";
-import { isSuperEmoji, checkSuperDailyLimit, SUPER_DAILY_LIMIT } from "@/lib/superReaction";
+import { isSuperEmoji, SUPER_DAILY_LIMIT } from "@/lib/superReaction";
+import { checkSuperDailyLimit } from "@/lib/superReactionServer";
 
 export async function POST(req: Request, context: { params: Promise<{ userId: string }> }) {
   const params = await context.params;

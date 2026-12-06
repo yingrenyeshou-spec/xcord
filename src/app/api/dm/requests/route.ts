@@ -84,7 +84,12 @@ export async function POST(req: Request) {
 
   const updated = await prisma.dMRequest.update({
     where: { id: request.id },
-    data: { status: action === "accept" ? "accepted" : "declined" },
+    // 2026-12-06 日次スイープ #2: 却下時刻を記録する（却下後24hの再申請
+    // クールダウン用）。承認時は却下時刻を消す。
+    data: {
+      status: action === "accept" ? "accepted" : "declined",
+      declinedAt: action === "accept" ? null : new Date(),
+    },
     select: { status: true },
   });
   // 2026-11-24 1341 #3: 承認を送信者へソケットで即時通知する。送信者側の

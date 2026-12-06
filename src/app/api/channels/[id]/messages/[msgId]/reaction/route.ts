@@ -6,7 +6,8 @@ import { pushChannelReaction } from "@/lib/realtimeNotify";
 import { canViewChannel } from "@/lib/permissions";
 import { isRateLimited } from "@/lib/rateLimit";
 import { isValidReactionEmoji } from "@/lib/validation";
-import { isSuperEmoji, checkSuperDailyLimit, SUPER_DAILY_LIMIT } from "@/lib/superReaction";
+import { isSuperEmoji, SUPER_DAILY_LIMIT } from "@/lib/superReaction";
+import { checkSuperDailyLimit } from "@/lib/superReactionServer";
 
 export async function POST(req: Request, context: { params: Promise<{ id: string; msgId: string }> }) {
   const params = await context.params;
@@ -38,6 +39,12 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   const roles = member.roles.map((r) => r.role);
   if (!canViewChannel(message.channel, { isOwner: message.channel.server.ownerId === userId, roles, serverMemberId: member.id })) {
     return NextResponse.json({ error: "アクセス権がありません" }, { status: 403 });
+  }
+  // 2026-12-06 日次 #17: タイムアウト中のメンバーはリアクションの付け外しも
+  // できない（メッセージ送信ルートと同じゲート。付け・外し両方を塞ぐため
+  // existing の確認より前に置く）。
+  if (member.timeoutUntil && new Date(member.timeoutUntil) > new Date()) {
+    return NextResponse.json({ error: "タイムアウト中はリアクションできません" }, { status: 403 });
   }
   const existing = await prisma.channelReaction.findUnique({ where: { userId_messageId_emoji: { userId, messageId, emoji } } });
 

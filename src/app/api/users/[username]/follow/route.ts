@@ -128,6 +128,11 @@ export async function POST(_: Request, context: { params: Promise<{ username: st
       await prisma.followRequest.deleteMany({
         where: { requesterId: session.user.id, targetId: target.id, status: "pending" },
       });
+      // 2026-12-06 連続スイープ 0741 #4: 申請行と対の follow_request
+      // 通知行も消す (残すと通知一覧に幽霊行が残る)。
+      await prisma.notification.deleteMany({
+        where: { type: "follow_request", recipientId: target.id, actorId: session.user.id },
+      });
       return NextResponse.json({ following: true });
     }
     throw e;
@@ -136,6 +141,11 @@ export async function POST(_: Request, context: { params: Promise<{ username: st
   // (オーナーの「フォロー申請」一覧に幽霊申請が残るのを防ぐ)。
   await prisma.followRequest.deleteMany({
     where: { requesterId: session.user.id, targetId: target.id, status: "pending" },
+  });
+  // 2026-12-06 連続スイープ 0741 #4: 申請行と対の follow_request
+  // 通知行も消す (残すと通知一覧に幽霊行が残る)。
+  await prisma.notification.deleteMany({
+    where: { type: "follow_request", recipientId: target.id, actorId: session.user.id },
   });
   // 相互フォロー成立で自動的に Friendship を作成(プロフィールで「フレンド」と表示される)
   const autoFriend = await ensureMutualFollowFriendship(session.user.id, target.id);

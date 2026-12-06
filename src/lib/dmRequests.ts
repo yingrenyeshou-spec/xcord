@@ -10,7 +10,8 @@ export async function dmRequestNeeded(fromUserId: string, toUserId: string): Pro
   return !follows && req?.status !== "accepted";
 }
 
-// DM 送信時に呼ぶ。申請が必要なら pending の申請を作る（却下済みなら再申請になる）。
+// DM 送信時に呼ぶ。申請が必要なら pending の申請を作る（却下済みなら
+// 24hクールダウン明けに再申請になる。期間内は declined のまま残す）。
 // 逆方向の申請が既に承認済みの場合は、その会話は両者で成立しているため、
 // 逆方向を pending では作らず accepted として記録する。
 // これがないと、承認した側 (B) の返信が相手 (A) に「承認前の申請」扱いされ、
@@ -19,23 +20,44 @@ export async function dmRequestNeeded(fromUserId: string, toUserId: string): Pro
 // なお「逆申請を作らない」だけでは直らない：GET は pending 行の有無で判定するため
 // 403 は消えるが、pushDmMessage 側の dmRequestNeeded は逆方向 accepted を見ない
 // ためライブ配信が止まったままになる。accepted 行を作ることで両方が通る。
+// 2026-12-06 日次スイープ #2: DM申請の却下後クールダウン（友達申請の
+// 却下後24hと同じ）。却下された送信者がメッセージを送っても、この期間内は
+// pending へ復活しない。却下した本人（= 却下行の toUserId）が逆方向から
+// 送る場合は別行のため、ここには来ずクールダウンの対象外になる。
+export const DM_DECLINE_COOLDOWN_MS = 24 * 60 * 60 * 1000;
+
 export async function ensureDMRequest(fromUserId: string, toUserId: string) {
   if (!(await dmRequestNeeded(fromUserId, toUserId))) return null;
-  const reverse = await prisma.dMRequest.findUnique({
-    where: { fromUserId_toUserId: { fromUserId: toUserId, toUserId: fromUserId } },
-    select: { status: true },
-  });
+  const [existing, reverse] = await Promise.all([
+    prisma.dMRequest.findUnique({
+      where: { fromUserId_toUserId: { fromUserId, toUserId } },
+    }),
+    prisma.dMRequest.findUnique({
+      where: { fromUserId_toUserId: { fromUserId: toUserId, toUserId: fromUserId } },
+      select: { status: true },
+    }),
+  ]);
   if (reverse?.status === "accepted") {
     return prisma.dMRequest.upsert({
       where: { fromUserId_toUserId: { fromUserId, toUserId } },
       create: { fromUserId, toUserId, status: "accepted" },
-      update: { status: "accepted" },
+      update: { status: "accepted", declinedAt: null },
     });
+  }
+  // 却下済み行: 却下から24h以内は pending へ復活させない（行は declined
+  // のまま残し、送信者へのライブ配信も dmRequestNeeded が止める）。
+  // declinedAt が無い旧行は作成時刻を却下時刻とみなす（作成から24h超なら
+  // 復活を許す。却下は作成より後なので、作成から24h以内なら確実に期間内）。
+  if (existing?.status === "declined") {
+    const declinedAt = existing.declinedAt ?? existing.createdAt;
+    if (Date.now() - declinedAt.getTime() < DM_DECLINE_COOLDOWN_MS) {
+      return existing;
+    }
   }
   return prisma.dMRequest.upsert({
     where: { fromUserId_toUserId: { fromUserId, toUserId } },
     create: { fromUserId, toUserId, status: "pending" },
-    update: { status: "pending" },
+    update: { status: "pending", declinedAt: null },
   });
 }
 
@@ -43,4 +65,24 @@ export async function ensureDMRequest(fromUserId: string, toUserId: string) {
 export async function pendingRequestSenderIds(toUserId: string): Promise<string[]> {
   const reqs = await prisma.dMRequest.findMany({ where: { toUserId, status: "pending" }, select: { fromUserId: true } });
   return reqs.map((r) => r.fromUserId);
+}
+
+// 2026-12-06 日次スイープ #2: 却下済みで隠すべき会話の相手 ID 一覧
+// （DM 一覧・未読バッジ・履歴 GET から隠すため）。
+// 却下行がどちら向きかにあっても、どちら向きかに pending / accepted が
+// あれば隠さない（再申請・承認済み・却下した側からの再開を優先する）。
+// 友達承認 (#16) は両方向 accepted を立てるため、承認後はここから外れる。
+export async function declinedHiddenPartnerIds(userId: string): Promise<string[]> {
+  const reqs = await prisma.dMRequest.findMany({
+    where: { OR: [{ fromUserId: userId }, { toUserId: userId }] },
+    select: { fromUserId: true, toUserId: true, status: true },
+  });
+  const open = new Set<string>();
+  const declined = new Set<string>();
+  for (const r of reqs) {
+    const partner = r.fromUserId === userId ? r.toUserId : r.fromUserId;
+    if (r.status === "accepted" || r.status === "pending") open.add(partner);
+    else if (r.status === "declined") declined.add(partner);
+  }
+  return [...declined].filter((id) => !open.has(id));
 }

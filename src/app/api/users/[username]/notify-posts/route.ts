@@ -2,12 +2,19 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { isRateLimited } from "@/lib/rateLimit";
 
 // 「このユーザーが投稿したら通知してほしい」という購読のON/OFFを切り替える
 export async function POST(_: Request, context: { params: Promise<{ username: string }> }) {
   const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  // 2026-12-06 連続スイープ 0741 #11: フォロー／ブロック／ミュートのトグルと
+  // 同じくトグル連打を抑える (兄弟ルートは 20回/10分だが、投稿通知トグルは
+  // 読み取り系と同じ 30回/分にする — 設定画面のベル連打が対象のため)。
+  if (isRateLimited(`notify-posts:${session.user.id}`, 30, 60_000)) {
+    return NextResponse.json({ error: "操作が多すぎます。少し待ってください" }, { status: 429 });
+  }
 
   const target = await prisma.user.findUnique({ where: { username: params.username.toLowerCase() } });
   if (!target) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
