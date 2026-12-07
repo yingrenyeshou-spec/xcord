@@ -5451,12 +5451,15 @@ function PeerTile({ peer, deafened }: { peer: any; deafened?: boolean }) {
       style={showVideo && level > 0 ? speakingRingStyle(level) : undefined}
     >
       {/* 音声のみの相手でも音が聞こえるよう、video要素は常にマウントしたまま
-          見た目だけ切り替える(video非表示時にDOMごと外すと音声トラックも止まってしまうため) */}
+          見た目だけ切り替える(video非表示時にDOMごと外すと音声トラックも止まってしまうため)
+          2026-12-07 blitz I班 #2: 音声は常駐層（VoiceResidentAudio）が唯一の
+          再生口のため、タイル側の <video> は常に muted にする（二重再生防止）。
+          デフンも常駐側の muted で行う。 */}
       <video
         ref={videoRef}
         autoPlay
         playsInline
-        muted={!!deafened}
+        muted
         className="w-full h-full object-cover"
         style={{ display: showVideo ? "block" : "none" }}
       />

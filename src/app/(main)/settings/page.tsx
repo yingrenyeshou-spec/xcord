@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import useSWR from "swr";
 import Link from "next/link";
-import { MessageSquare, Rss, LayoutGrid, Monitor, Smartphone, LogOut, Lock, LockKeyhole, ImageIcon, EyeOff, Upload, AtSign, BellRing, UserPlus, Trash2, Activity } from "lucide-react";
+import { MessageSquare, Rss, LayoutGrid, Monitor, Smartphone, LogOut, Lock, LockKeyhole, ImageIcon, Eye, EyeOff, Upload, AtSign, BellRing, UserPlus, Trash2, Activity } from "lucide-react";
 import { compressImage } from "@/lib/upload";
 import UserBadge from "@/components/UserBadge";
 import MutedWordsManager from "@/components/MutedWordsManager";
@@ -193,6 +193,11 @@ export default function SettingsPage() {
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [newPassword2, setNewPassword2] = useState("");
+  // 2026-12-07 blitz C1 (2341 #11): パスワードタブの表示切替。LoginForm と
+  // 同じ Eye/EyeOff ボタン＋autoComplete (日次 #23 の LoginForm 修正と同形)。
+  const [showCurrentPassword, setShowCurrentPassword] = useState(false);
+  const [showNewPassword, setShowNewPassword] = useState(false);
+  const [showNewPassword2, setShowNewPassword2] = useState(false);
   const [notifyPrefs, setNotifyPrefs] = useState({
     notifyLikes: true,
     notifyReposts: true,
@@ -756,8 +761,12 @@ export default function SettingsPage() {
       setMsg("新パスワードが一致しません");
       return;
     }
-    if (newPassword.length < 6) {
-      setMsg("6文字以上必要です");
+    // 2026-12-07 blitz C1 (2341 #10): サーバーは passwordSchema (min 8・
+    // max 128) を強制するため、クライアント検査も 8 文字に合わせる。
+    // 従来は 6 文字検査で、6〜7 文字はクライアントを通ってからサーバーで
+    // 400 になる二度手間だった。
+    if (newPassword.length < 8) {
+      setMsg("8文字以上必要です");
       return;
     }
     if (changingPassword) return;
@@ -863,6 +872,13 @@ export default function SettingsPage() {
   };
 
   const forgetSavedAccount = (username: string) => {
+    // 2026-12-07 blitz C1 (2341 #5): 削除前に確認する。LoginForm・
+    // AccountSwitcher と同じ文言。従来は確認なしで removeSavedAccount を
+    // 直接呼び、誤タップ1回でサーバー側の切替トークンまで revoke されて
+    // ワンタップ切り替えが恒久的に消えた (日次 #13 の修正がこの呼び出し元
+    // だけ漏れていた)。同ファイルの他の破壊的操作 (復旧コード再発行・
+    // アカウント削除・端末ログアウト) はすべて confirm 付き。
+    if (!window.confirm("保存済みアカウントを削除しますか？次回からパスワード入力が必要になります。")) return;
     // 2026-11-29 連続スイープ 1541 #7: write 失敗（容量超過等）でも
     // 未処理 reject にならないよう成否を見て、行が残る場合は伝える。
     void removeSavedAccount(username).then((ok) => {
@@ -1266,15 +1282,45 @@ export default function SettingsPage() {
         <div className="card space-y-3">
           <div>
             <label className="text-sm text-muted">現在のパスワード</label>
-            <input type="password" className="input" value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} />
+            <div className="relative">
+              <input type={showCurrentPassword ? "text" : "password"} className="input pr-10" value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} autoComplete="current-password" />
+              <button
+                type="button"
+                onClick={() => setShowCurrentPassword((v) => !v)}
+                aria-label={showCurrentPassword ? "パスワードを隠す" : "パスワードを表示"}
+                className="absolute right-2 top-1/2 -translate-y-1/2 text-muted hover:text-primary p-1"
+              >
+                {showCurrentPassword ? <EyeOff size={18} /> : <Eye size={18} />}
+              </button>
+            </div>
           </div>
           <div>
             <label className="text-sm text-muted">新しいパスワード</label>
-            <input type="password" className="input" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} />
+            <div className="relative">
+              <input type={showNewPassword ? "text" : "password"} className="input pr-10" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} autoComplete="new-password" />
+              <button
+                type="button"
+                onClick={() => setShowNewPassword((v) => !v)}
+                aria-label={showNewPassword ? "パスワードを隠す" : "パスワードを表示"}
+                className="absolute right-2 top-1/2 -translate-y-1/2 text-muted hover:text-primary p-1"
+              >
+                {showNewPassword ? <EyeOff size={18} /> : <Eye size={18} />}
+              </button>
+            </div>
           </div>
           <div>
             <label className="text-sm text-muted">新しいパスワード (確認)</label>
-            <input type="password" className="input" value={newPassword2} onChange={(e) => setNewPassword2(e.target.value)} />
+            <div className="relative">
+              <input type={showNewPassword2 ? "text" : "password"} className="input pr-10" value={newPassword2} onChange={(e) => setNewPassword2(e.target.value)} autoComplete="new-password" />
+              <button
+                type="button"
+                onClick={() => setShowNewPassword2((v) => !v)}
+                aria-label={showNewPassword2 ? "パスワードを隠す" : "パスワードを表示"}
+                className="absolute right-2 top-1/2 -translate-y-1/2 text-muted hover:text-primary p-1"
+              >
+                {showNewPassword2 ? <EyeOff size={18} /> : <Eye size={18} />}
+              </button>
+            </div>
           </div>
           <button className="btn" onClick={changePassword} disabled={changingPassword}>パスワードを変更</button>
         </div>

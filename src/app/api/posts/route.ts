@@ -117,6 +117,72 @@ function shapePost(
   };
 }
 
+// 2026-12-07 blitz 1941 #9: ホームフィードの _count.replies は不可視の
+// 返信込みの生件数で、詳細ページの可視件数と食い違う。詳細 GET
+// (posts/[id]/route.ts:403-411) と同じく、可視のトップレベル返信数に
+// 置き換える。1ページ分の投稿の直接の返信だけを1クエリで取り、鍵アカ・
+// 公開範囲・ミュート／ブロック除外で絞って数える。取得が上限 (2000件)
+// に達したら全件が分からないため置き換えず生の件数のままにする
+// (詳細ページの頭打ち時フォールバックと同じ扱い)。
+const VISIBLE_REPLY_COUNT_CAP = 2000;
+async function applyVisibleReplyCounts(
+  posts: any[],
+  meId: string | undefined,
+  isAdmin: boolean | undefined,
+  allowedAuthorIds: Set<string>,
+  closeFriendOwnerIds: Set<string>,
+  excludedIds: Set<string>
+): Promise<void> {
+  const ids = [...new Set(posts.map((p) => p.id).filter(Boolean))];
+  if (ids.length === 0) return;
+  const replies = await prisma.post
+    .findMany({
+      where: { parentId: { in: ids } },
+      select: {
+        parentId: true,
+        authorId: true,
+        visibility: true,
+        author: { select: { isPrivate: true } },
+      },
+      take: VISIBLE_REPLY_COUNT_CAP,
+    })
+    .catch(() => [] as any[]);
+  if (replies.length >= VISIBLE_REPLY_COUNT_CAP) return;
+  const counts = new Map<string, number>();
+  for (const r of replies) {
+    if (!r.parentId) continue;
+    if (excludedIds.has(r.authorId)) continue;
+    if (
+      !canViewPrivateAccount({
+        meId,
+        isAdmin,
+        authorId: r.authorId,
+        authorPrivate: r.author?.isPrivate,
+        allowedAuthorIds,
+      })
+    ) {
+      continue;
+    }
+    if (
+      !canViewPost({
+        meId,
+        isAdmin,
+        authorId: r.authorId,
+        visibility: r.visibility,
+        followingIds: allowedAuthorIds,
+        closeFriendOwnerIds,
+      })
+    ) {
+      continue;
+    }
+    counts.set(r.parentId, (counts.get(r.parentId) || 0) + 1);
+  }
+  for (const p of posts) {
+    if (!p._count) continue;
+    p._count = { ...p._count, replies: counts.get(p.id) ?? 0 };
+  }
+}
+
 // P0-9: ブックマークは「返却する投稿分」だけ取得する。
 // 従来は全 GET でユーザーのブックマーク全件を取得していた。
 async function getBookmarkedIdsFor(meId: string | undefined, postIds: string[]) {
@@ -1610,6 +1676,8 @@ export async function GET(req: Request) {
   // 11:41 #2: ミュートワードに当たる投稿を除く (補充ループで 50 件まで集める)。
   const page = posts.slice(0, PAGE_SIZE);
   await applyReactionSummaries(page, meId);
+  // 2026-12-07 blitz 1941 #9: 返信件数を可視件数に寄せる (詳細ページと同じ数え方)。
+  await applyVisibleReplyCounts(page, meId, isAdmin, allowedAuthorIds, closeFriendOwnerIds, shapeExcludedIds);
   await loadBookmarksFor(page);
   // 2026-11-22 1541 #18: scope=all だけ {items, hasMore, nextCursor,
   // nextCursorId} を返す (検索・ハッシュタグと同じ形)。51 件目があれば次ページあり。
@@ -2092,6 +2160,10 @@ export async function POST(req: Request) {
           recipientId: id,
           actorId: session.user.id,
           entityId: post.id,
+          // 2026-12-07 blitz 2341 #7: メンション通知行にプレビューが無く、
+          // 通知一覧に本文が出なかった。pushNotification 側と同じ
+          // preview を保存する (可視性チェック済みの相手だけが対象)。
+          preview: content ? content.slice(0, 140) : null,
         })),
       });
       await Promise.all(

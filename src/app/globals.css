@@ -4314,7 +4314,7 @@ html.light .notif-header {
 
 
 /* XCORD FINAL UX CONTRACT */
-/* F-04 (2026-11-26): --x-font を削除。フォントは先頭 html,body の next/font(--font-app/--font-jp)基軸の1系統に統一。 */
+/* F-04 (2026-11-26): --x-font を削除。フォントは先頭 html,body の --font-app/--font-jp 基軸の1系統に統一。(2026-12-07: next/font/google から src/app/fonts.css のセルフホスト @font-face へ移行。変数名・描画は同一。) */
 /* D4: モーション時間はファイル先頭の --motion-* へ統一（旧 --x-fast・--x-normal・--x-emph は削除）。 */
 html,body{text-rendering:optimizeLegibility;-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale}
 button,input,textarea,select{font:inherit}
