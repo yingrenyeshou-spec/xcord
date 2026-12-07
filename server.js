@@ -2740,7 +2740,7 @@ app.prepare().then(() => {
           // 床起き上がり攻撃 (Dragdown): 仰向け 7% F19-25・総 45F、うつ伏せ 7% F19-25・総 45F。
           getupAttack: { back: { damage: 7, startF: 19, endF: 25, totalF: 45 }, front: { damage: 7, startF: 19, endF: 25, totalF: 45 } },
           getupAttackKb: { baseKb: 489, growthKb: 1.63, angleDeg: 48 }, // C-2906-NEW235: 床起き上がり攻撃 7%・BKB80/KBG48 → 比率法 489/1.63・48°（リンク・DK・フォックスと共通の全キャラ共通値。旧エンジン既定 712/1.08・33.7° は誤り）
-          tripAttack: { damage: 5, startF: 19, endF: 32, totalF: 50 }, // C-2906-NEW236: 転倒攻撃 5.0%・Hit 1 F19-20・Hit 2 F31-32・Interruptible 50・361°・BK60/KS50 (SW技術頁。エンジン既定 {5,19,26,49} は誤り)
+          tripAttack: { damage: 5, startF: 19, endF: 32, totalF: 50 }, // C-2906-NEW236: 転倒攻撃 5.0%・Hit 1 F19-20・Hit 2 F31-32・Interruptible 50・361°・BK60/KS50 (SW技術頁。エンジン既定 {5,19,26,49} は誤り。C-2906-NEW314: エンジンで D-1 型 2 窓化 [[19,20],[31,32]])
           // 床起き上がりロールの無敵終了F (Dragdown): 仰向け 前転 21F・後転 22F、うつ伏せ 前転 19F・後転 24F。
           getupRollIntang: { back: { fwd: 21, back: 22 }, front: { fwd: 19, back: 24 } },
           colors: { main: "#3fa7d6", dark: "#2b6a8a", light: "#8ed0f0", accent: "#8b5a2b", skin: "#f0c08a" },
@@ -2811,7 +2811,7 @@ app.prepare().then(() => {
           // 床起き上がり攻撃 (Dragdown): 仰向け 7% F19-25・総 45F、うつ伏せ 7% F19-25・総 45F。
           getupAttack: { back: { damage: 7, startF: 19, endF: 25, totalF: 45 }, front: { damage: 7, startF: 19, endF: 25, totalF: 45 } },
           getupAttackKb: { baseKb: 489, growthKb: 1.63, angleDeg: 48 }, // C-2906-NEW235: 床起き上がり攻撃 7%・BKB80/KBG48 → 比率法 489/1.63・48°（リンク・DK・フォックスと共通の全キャラ共通値。旧エンジン既定 712/1.08・33.7° は誤り）
-          tripAttack: { damage: 5, startF: 19, endF: 25, totalF: 50 }, // C-2906-NEW236: 転倒攻撃 5.0%・Hit 1 F19-20・Hit 2 F24-25・Interruptible 50・361°・BK60/KS50 (SW技術頁。エンジン既定 {5,19,26,49} は誤り)
+          tripAttack: { damage: 5, startF: 19, endF: 25, totalF: 50 }, // C-2906-NEW236: 転倒攻撃 5.0%・Hit 1 F19-20・Hit 2 F24-25・Interruptible 50・361°・BK60/KS50 (SW技術頁。エンジン既定 {5,19,26,49} は誤り。C-2906-NEW314: エンジンで D-1 型 2 窓化 [[19,20],[24,25]])
           // 床起き上がりロールの無敵終了F (Dragdown): 仰向け 前転 21F・後転 22F、うつ伏せ 前転 19F・後転 24F。
           getupRollIntang: { back: { fwd: 21, back: 22 }, front: { fwd: 19, back: 24 } },
           // 弱の連段 (S-M8。UFD §2c): 10連フラッシュパンチ。全段のダメージ・発生・総Fは UFD 通り。
@@ -3827,7 +3827,7 @@ app.prepare().then(() => {
               jab: { damage: 1.5, baseKb: 166, growthKb: 0.33, angleDeg: 361, startup: fighterFr(1), active: fighterFr(1), recovery: fighterFr(14), reach: 34, radius: 30 }, // TODO(未確認): reach/radius はパンチ射程の暫定値
               // ダッシュ攻撃: 風判定 F1-4 (0%・FKB 20) あり (NEW5)。本体 10% F7-9・総 33F。
               dash: { damage: 10, baseKb: 490, growthKb: 3.17, angleDeg: 60, startup: fighterFr(7), active: fighterFr(3), recovery: fighterFr(23), reach: 46, radius: 34 }, // TODO(未確認): reach/radius は暫定値
-              // 横強: 2段。1段目 F4-5・4%、2段目 F12-13・8%・総 37F。反発無効 (相殺しない。エンジン未対応のため TODO)。
+              // 横強: 2段。1段目 F4-5・4%、2段目 F12-13・8%・総 37F。反発無効 (相殺しない。エンジンの fighterClankEligibleAttack／fighterResolveClank で実装済み。C-2906-NEW311)。
               // 検証 E5: 1段目の代表ペアは 60°/FKB 22 (KH の並行リスト。60°は FKB 22 と組む。40°なら 37)。
               ftilt: {
                   damage: 8, baseKb: 317, growthKb: 4.91, angleDeg: 361, startup: fighterFr(4), active: fighterFr(10), recovery: fighterFr(23), lift: 120, reach: 42, radius: 32,
@@ -3894,20 +3894,23 @@ app.prepare().then(() => {
               // ため中は F1 からダメージ制アーマー (無ため 8% / 1v1 9.6% → フルチャージ 14% / 1v1 16.8%)。
               // シールドキャンセル可・反転可。ためは保持不可。部分ためはダメージ 12.0→28.6% に伸びる
               // (UFD。線形であることの直接の出典はなく UNVERIFIED — 検証班)。
-              // 無ため (地上): 初段 F36-37・12% / 中段 F38-41・10% / 後段 F42-49・8%、角度 35°、BKB 50、KBG 65、総 77F。
+              // 無ため (地上): 初段 F36-37・12% / 中段 F38-41・10% / 後段 F42-49・8%、角度 35°、BKB 50、KBG 70、総 77F。
               // 反転版 (地上): 初段 F40-41・10% / 中段 F42-45・8% / 後段 F46-53・6% (検証 E4: 後段は 6%。反転版の段別タイミングはエンジン TODO)。
               // フルチャージ (地上): F123-142・30% 一律・角度 361°・BKB 50・KBG 77 → 68/9.31、総 232F。
-              // 空中版: 無ため 10% (F36-39) / 後半 8% (F40-42)・BKB 25・KBG 80 → 185/3.63、総 84F。
+              // 空中版: 無ため 10% (F36-39) / 後半 8% (F40-42)・BKB 25・KBG 85 → 187/3.85、総 84F。
+              // C-2906-NEW318: KBG はため量で変わる (本家 Little Mac 本頁の更新履歴。未チャージ地上 70/空中 85、フル地上 77/空中 95。旧 def の 65/80 は誤り)。
+              // エンジンが部分ためで KBG(c) = 地上 70+7c / 空中 85+10c に線形補間して各 hit の baseKb/growthKb を再計算する (中間の線形は UNVERIFIED)。
+              // フル分岐の値 (地上 68/9.31・空中 72/7.89) は KBG 77/95 と整合するため変更なし。def の baseKb/growthKb は c=0 の値。
               // フルチャージ空中 20% (F122-132)・BKB 25・KBG 95 → 72/7.89、総 232F。反転版フル 18%。
               // 空中では威力・移動距離とも低下。崖つかみ不可 (技終了まで)。
               neutral: {
                   name: "ストレートラッシュ", desc: "ためて放つ強烈なストレート。ためるほど威力と移動距離が増す",
-                  behavior: "straightLunge", damage: 12, baseKb: 305, growthKb: 3.44, angleDeg: 35, lift: 140,
+                  behavior: "straightLunge", damage: 12, baseKb: 307, growthKb: 3.7, angleDeg: 35, lift: 140,
                   startup: fighterFr(36), active: fighterFr(14), recovery: fighterFr(27), reach: 52, radius: 44,
                   hits: [
-                      { damage: 12, startupF: 36, activeF: 2, baseKb: 305, growthKb: 3.44, angleDeg: 35 },
-                      { damage: 10, startupF: 38, activeF: 4, baseKb: 318, growthKb: 2.95, angleDeg: 35 },
-                      { damage: 8, startupF: 42, activeF: 8, baseKb: 328, growthKb: 2.46, angleDeg: 35 },
+                      { damage: 12, startupF: 36, activeF: 2, baseKb: 307, growthKb: 3.7, angleDeg: 35 },
+                      { damage: 10, startupF: 38, activeF: 4, baseKb: 320, growthKb: 3.17, angleDeg: 35 },
+                      { damage: 8, startupF: 42, activeF: 8, baseKb: 331, growthKb: 2.64, angleDeg: 35 },
                   ],
               },
               // 横B ジョルトブロー (Jolt Haymaker): 14%・角度 361°・BKB 75・KBG 63 → 432/3.81。
@@ -3974,10 +3977,10 @@ app.prepare().then(() => {
           grabReach: { stand: 84, dash: 84, pivot: 117 }, // 立ち 14.4u / ダッシュ 14.4u / ピボット 20.1u (SmashWiki「R.O.B. (SSBU)/Grab」最遠端 ×5.83px/u。NEW12。旧ピボット 84px は立ちと同じ誤値)
           // つかみ (SmashWiki R.O.B. (SSBU)/Grab のグラブボックス最遠端をマリオ 112px = 12.0u 基準で換算。
           // 立ち: Z 11.6 + 半径 2.8 = 14.4u、ダッシュ: Z 12.2 + 半径 2.2 = 14.4u、ピボット: Z 17.3 + 半径 2.8 = 20.1u)。
-          // 床起き上がり攻撃 (SmashWiki「R.O.B. (SSBU)/Floor attack (front)/(back)」: 7.0%・48°・BK 80/KS 48、Hit 1 F17-18・Hit 2 F22-23、Interruptible 46、無敵 F1-23。C-2906-NEW299。エンジンは単一窓 [startF, endF] のため F19-21 の隙間は潰れる。マックの転倒攻撃と同慣例。NEW307 参照)。
+          // 床起き上がり攻撃 (SmashWiki「R.O.B. (SSBU)/Floor attack (front)/(back)」: 7.0%・48°・BK 80/KS 48、Hit 1 F17-18・Hit 2 F22-23、Interruptible 46、無敵 F1-23。C-2906-NEW299。エンジンは D-1 型で 2窓 [[startF, startF+1], [endF-1, endF]] に分割するため [17,23] → [[17,18],[22,23]] となり SmashWiki 値と一致する。C-2906-NEW315)。
           getupAttack: { back: { damage: 7, startF: 17, endF: 23, totalF: 46 }, front: { damage: 7, startF: 17, endF: 23, totalF: 46 } },
           getupAttackKb: { baseKb: 489, growthKb: 1.63, angleDeg: 48 }, // C-2906-NEW298：床起き上がり攻撃の KB。UFD は画像のみで3キャラ分の個別値は未確認のため、他キャラ共通の採用値（BKB80/KBG48）を使用。なおロボット自身の BK 80/KS 48 は SmashWiki 技術頁で確認済み（NEW299 調査）
-          // 転倒攻撃 (SmashWiki「R.O.B. (SSBU)/Floor attack (trip)」: 5.0%・361°・BK 60/KS 50、Hit 1 F20-21・Hit 2 F27-28、Interruptible 50、無敵 F1-7。C-2906-NEW299。KB はエンジン固定 383/1.32・361° で BK 60/KS 50 と一致。単一窓のため F22-26 の隙間は潰れる。NEW307 参照)。
+          // 転倒攻撃 (SmashWiki「R.O.B. (SSBU)/Floor attack (trip)」: 5.0%・361°・BK 60/KS 50、Hit 1 F20-21・Hit 2 F27-28、Interruptible 50、無敵 F1-7。C-2906-NEW299。KB はエンジン固定 383/1.32・361° で BK 60/KS 50 と一致。C-2906-NEW314: エンジンで D-1 型 2 窓化 [[20,21],[27,28]] のため F22-26 の隙間が空く)。
           tripAttack: { damage: 5, startF: 20, endF: 28, totalF: 50 },
           // 弱の連段 (UFD/KH): 弱1 3.0% F3-4・総 20F (F11 から弱2へ)、弱2 3.0% F3-4・総 20F。
           jabChain: { stages: [{ damage: 3.0, startupF: 3, activeF: 2, recoveryF: 15, chainFromF: 11, baseKb: 111, growthKb: 0.28, angleDeg: 361 }, { damage: 3.0, startupF: 3, activeF: 2, recoveryF: 15, baseKb: 329, growthKb: 2.27, angleDeg: 361 }] },
@@ -7370,9 +7373,17 @@ app.prepare().then(() => {
               // 無ため地上: 初段 F36-37・12% / 中段 F38-41・10% / 後段 F42-49・8%、総 77F。
               // フルチャージ地上: 発射 F4 + 判定 20F・30%・総 232F (F123-142 相当)。
               // 空中版: 無ため 10%/8%・総 84F、フル 20%・総 232F。
+              // C-2906-NEW318: KBG はため量で変わる (本家 Little Mac 本頁の更新履歴)。
+              // 未チャージ地上 KBG 70 → フル 77、空中 85 → 95。BKB は地上 50・空中 25 で一定。
+              // 中間の変化が線形か段階的かは出典がないため線形補間を設計判断として採用
+              // (UNVERIFIED)。フル分岐の値 (地上 68/9.31・空中 72/7.89) は検算すると
+              // すでに KBG 77/95 と整合するため書き換えない。
               const c = Math.min(1, f.attack?.charge ?? 0);
               const airL = !(f.attack?.grounded ?? f.grounded);
               if (c >= 1) {
+                  // C-2906-NEW318: フル値は KBG 77/95 と整合するため変更なし (検算:
+                  // 地上 growthKb = 7.555×(0.1+30/20)×0.77 = 9.31、baseKb =
+                  // 5.65×(18×0.77+50) − 1.05×30×9.31 = 68。空中は 7.89/72 で同じく一致)。
                   d.damage = airL ? 20 : 30;
                   d.baseKb = airL ? 72 : 68;
                   d.growthKb = airL ? 7.89 : 9.31;
@@ -7388,11 +7399,17 @@ app.prepare().then(() => {
               else if (airL) {
                   const dmg = 10 + 10 * c;
                   d.damage = dmg;
-                  // C-2906-NEW304: 部分ためでは各 hit の baseKb をダメージに応じて再計算する。
-                  // 現行式は baseKb がダメージに依存する (baseKb = 5.65×(18×KBG/100+BKB)
-                  // − 1.05×d×growthKb) ため、baseKb 固定のままだと KB が約 2 倍の傾きで伸びる。
-                  // dk は無ためダメージからの増加分 (2 段目は dmg-2 のため同じ dk)。
-                  const dk = dmg - 10;
+                  // C-2906-NEW318 (C-2906-NEW304 の後継): KBG(c) = 85 + 10c (空中。BKB 25 一定)。
+                  // 各 hit の growthKb/baseKb を換算式 (growthKb = 7.555×(0.1+d/20)×(KBG/100)、
+                  // baseKb = 5.65×(18×KBG/100+BKB) − 1.05×d×growthKb) で KBG(c) から再計算する。
+                  // KBG 固定なら NEW304 の dk 補正 (185 − 1.05×dk×3.63) と同じ値になる。
+                  // 中間の線形補間は UNVERIFIED (出典なしの設計判断)。
+                  const kbgC = 85 + 10 * c;
+                  const lungeKbA = (dHit) => {
+                      const g = 7.555 * (0.1 + dHit / 20) * (kbgC / 100);
+                      return { baseKb: 5.65 * (18 * (kbgC / 100) + 25) - 1.05 * dHit * g, growthKb: g };
+                  };
+                  const ha1 = lungeKbA(dmg), ha2 = lungeKbA(dmg - 2);
                   d.startup = 36 / 60;
                   d.startupF = 36;
                   d.active = 7 / 60;
@@ -7400,22 +7417,28 @@ app.prepare().then(() => {
                   d.recovery = 41 / 60;
                   d.recoveryF = 41; // 総 84F
                   d.hits = [
-                      { damage: dmg, startupF: 36, activeF: 4, baseKb: 185 - 1.05 * dk * 3.63, growthKb: 3.63, angleDeg: 35 },
-                      { damage: dmg - 2, startupF: 40, activeF: 3, baseKb: 185 - 1.05 * dk * 3.63, growthKb: 3.63, angleDeg: 35 },
+                      { damage: dmg, startupF: 36, activeF: 4, baseKb: ha1.baseKb, growthKb: ha1.growthKb, angleDeg: 35 },
+                      { damage: dmg - 2, startupF: 40, activeF: 3, baseKb: ha2.baseKb, growthKb: ha2.growthKb, angleDeg: 35 },
                   ];
               }
               else {
                   const dmg = 12 + 16.6 * c;
                   d.damage = dmg;
-                  // C-2906-NEW304: 部分ためでは各 hit の baseKb をダメージに応じて再計算する。
-                  // 現行式は baseKb がダメージに依存する (baseKb = 5.65×(18×KBG/100+BKB)
-                  // − 1.05×d×growthKb) ため、baseKb 固定のままだと KB が約 2 倍の傾きで伸びる。
-                  // dk は無ためダメージからの増加分 (2・3 段目は dmg-2・dmg-4 のため同じ dk)。
-                  const dk = dmg - 12;
+                  // C-2906-NEW318 (C-2906-NEW304 の後継): KBG(c) = 70 + 7c (地上。BKB 50 一定)。
+                  // 各 hit の growthKb/baseKb を換算式 (growthKb = 7.555×(0.1+d/20)×(KBG/100)、
+                  // baseKb = 5.65×(18×KBG/100+BKB) − 1.05×d×growthKb) で KBG(c) から再計算する。
+                  // KBG 固定なら NEW304 の dk 補正 (305 − 1.05×dk×3.44 等) と同じ値になる。
+                  // 中間の線形補間は UNVERIFIED (出典なしの設計判断)。
+                  const kbgC = 70 + 7 * c;
+                  const lungeKbG = (dHit) => {
+                      const g = 7.555 * (0.1 + dHit / 20) * (kbgC / 100);
+                      return { baseKb: 5.65 * (18 * (kbgC / 100) + 50) - 1.05 * dHit * g, growthKb: g };
+                  };
+                  const hg1 = lungeKbG(dmg), hg2 = lungeKbG(dmg - 2), hg3 = lungeKbG(dmg - 4);
                   d.hits = [
-                      { damage: dmg, startupF: 36, activeF: 2, baseKb: 305 - 1.05 * dk * 3.44, growthKb: 3.44, angleDeg: 35 },
-                      { damage: dmg - 2, startupF: 38, activeF: 4, baseKb: 318 - 1.05 * dk * 2.95, growthKb: 2.95, angleDeg: 35 },
-                      { damage: dmg - 4, startupF: 42, activeF: 8, baseKb: 328 - 1.05 * dk * 2.46, growthKb: 2.46, angleDeg: 35 },
+                      { damage: dmg, startupF: 36, activeF: 2, baseKb: hg1.baseKb, growthKb: hg1.growthKb, angleDeg: 35 },
+                      { damage: dmg - 2, startupF: 38, activeF: 4, baseKb: hg2.baseKb, growthKb: hg2.growthKb, angleDeg: 35 },
+                      { damage: dmg - 4, startupF: 42, activeF: 8, baseKb: hg3.baseKb, growthKb: hg3.growthKb, angleDeg: 35 },
                   ];
               }
           }
@@ -12818,7 +12841,7 @@ app.prepare().then(() => {
               continue;
           // 拾う。拾い猶予 (armT) が残っている間は拾えない (被弾で落とした本人が
           // その場で拾い直すのを防ぐ)。誰でも拾える (本家と同じ)。
-          // 自分のジャイロを拾った場合も持つだけ (本家のドック戻し・再チャージは未実装)。
+          // 自分のジャイロを拾った場合はドックに戻して再チャージする (C-2906-NEW302)。
           if (item.armT > 0)
               continue;
           for (const f of state.fighters) {
@@ -15237,7 +15260,9 @@ app.prepare().then(() => {
       // チャージ系 (ジャイアントパンチ等) はダメージに織り込み済みのため掛けない。
       // フレアブレードは charge がフレーム数 (0..240) のため、ため倍率の対象外
       // (NEW14 付随の既存バグ修正: 旧は 1+0.4×240 = 97 倍で 999% になっていた)。
-      const chargeOf = (beh, atk, charId) => (beh === "chargePunch" || beh === "flareBlade" || (beh === "dashHit" && charId === "pikachu") || (beh === "hammer" && charId === "kirby")) ? 1 : 1 + 0.4 * (atk.charge ?? 0);
+      const chargeOf = (beh, atk, charId) => 
+      // C-2906-NEW318: straightLunge は fighterAttackDefOf でダメージにため量を織り込み済みのため掛けない (二重計算になる)。
+      (beh === "chargePunch" || beh === "flareBlade" || beh === "straightLunge" || (beh === "dashHit" && charId === "pikachu") || (beh === "hammer" && charId === "kirby")) ? 1 : 1 + 0.4 * (atk.charge ?? 0);
       const dmgA = d.damage * chargeOf(fighterBehaviorOf(f, fAtk.kind), fAtk, f.charId) * (fAtk.dmgScale ?? 1);
       const dmgV = d2.damage * chargeOf(fighterBehaviorOf(victim, vAtk.kind), vAtk, victim.charId) * (vAtk.dmgScale ?? 1);
       const strongDmg = Math.max(dmgA, dmgV);
@@ -18420,11 +18445,15 @@ app.prepare().then(() => {
                   f.getupAttackEndF = ta.endF;
                   f.getupAttackTotalF = ta.totalF;
                   f.getupAttackHit = false;
-                  // C-2906-NEW307: マックの転倒攻撃は 2 窓 (F18-19 / F22-23。def コメント)。
-                  // 床起き上がり攻撃と同じ D-1 型分割 [[startF, startF+1], [endF-1, endF]]。
-                  // クロムは単一窓「F20-31」のため適用しない。他キャラの 2 窓化は別途確認が必要
-                  // (steve/kazuya も def コメントに 2 窓とあるが、本ラウンドではマックのみ)。
-                  f.getupAttackWins = f.charId === "littlemac"
+                  // C-2906-NEW307 / C-2906-NEW314: 転倒攻撃は 2 窓 (D-1 型分割 [[startF, startF+1],
+                  // [endF-1, endF]])。マック F18-19/F22-23 (NEW307)、ロボット F20-21/F27-28・
+                  // スティーブ F19-20/F31-32・カズヤ F19-20/F24-25 (C-2906-NEW314。いずれも def
+                  // コメントの SmashWiki 値と D-1 分割が完全一致するため適用)。
+                  // クロムは単一窓「F20-31」のため適用しない。他キャラは def コメントに
+                  // 2 窓の明記がないため適用しない (link F19-29・DK F19-25・joker F19-32・
+                  // krool F19-26・samus F19-36・marth F20-30 は単一範囲の記載のみ。
+                  // sephiroth は startF=endF-1 のため D-1 分割が退化する)。
+                  f.getupAttackWins = (f.charId === "littlemac" || f.charId === "rob" || f.charId === "steve" || f.charId === "kazuya")
                       ? [[ta.startF, ta.startF + 1], [ta.endF - 1, ta.endF]]
                       : [[ta.startF, ta.endF]];
                   f.getupAttackHitMask = 0;
@@ -23745,7 +23774,8 @@ app.prepare().then(() => {
                               // パンチはダメージに織り込み済みのため掛けない。通常経路と同じ式)。
                               // 地上回転斬りのためは spinCharge→dmgScale 経路のため atk.charge は
                               // 立たず、二重計算にならない。
-                              const mhChargeScale = (beh === "chargePunch" || beh === "flareBlade" || (beh === "dashHit" && f.charId === "pikachu")) ? 1 : 1 + 0.4 * (atk.charge ?? 0);
+                              // C-2906-NEW318: straightLunge は fighterAttackDefOf でダメージにため量を織り込み済みのため掛けない (二重計算になる。フル 30% が 42% になっていた)。
+                              const mhChargeScale = (beh === "chargePunch" || beh === "flareBlade" || beh === "straightLunge" || (beh === "dashHit" && f.charId === "pikachu")) ? 1 : 1 + 0.4 * (atk.charge ?? 0);
                               const mhTip = mhIsTip ? h.tip * mhChargeScale * (atk.dmgScale ?? 1) : h.damage * mhChargeScale * (atk.dmgScale ?? 1);
                               // チップ (C-M1): 多段のチップ段も baseKb/growthKb が上がる。
                               const mhMult = mhIsTip ? fighterTipperKbMult(f, atk.kind) : null;
@@ -23957,7 +23987,8 @@ app.prepare().then(() => {
                       // 肘は拳の 18/28 (地上)・15/25 (空中) 倍のダメージ (本家の比率。
                       // 無ための肘は 6.4% / 6.0% 相当。ふっとびは拳と同じ近似)。
                       const elbowScale = hitElbow ? ((atk.grounded ?? f.grounded) ? 18 / 28 : 15 / 25) : 1;
-                      const chargeScale = (beh === "chargePunch" || beh === "flareBlade" || (beh === "dashHit" && f.charId === "pikachu") || (beh === "hammer" && f.charId === "kirby")) ? 1 : 1 + 0.4 * (atk.charge ?? 0);
+                      // C-2906-NEW318: straightLunge は fighterAttackDefOf でダメージにため量を織り込み済みのため掛けない (二重計算になる。フル 30% が 42% になっていた)。
+                      const chargeScale = (beh === "chargePunch" || beh === "flareBlade" || beh === "straightLunge" || (beh === "dashHit" && f.charId === "pikachu") || (beh === "hammer" && f.charId === "kirby")) ? 1 : 1 + 0.4 * (atk.charge ?? 0);
                       // ショートホップ空中攻撃はダメージ 0.85 倍 (本家と同じ)
                       // 下スマッシュの後ろ判定は専用ダメージ (C-MA9: マリオは後ろ 12%)。
                       const baseDmg = hitBack ? (d.backDamage ?? d.damage) : d.damage;
@@ -24247,7 +24278,8 @@ app.prepare().then(() => {
                   else {
                       // スティーブの設置物に当たる (本家: ブロック・TNT・トロッコ・作業台は攻撃で壊せる)。
                       // 設置物には 0.3 秒のヒット間隔があるため、1 振りで 1 回だけ当たる。
-                      const chargeScale = (beh === "chargePunch" || beh === "flareBlade" || (beh === "dashHit" && f.charId === "pikachu") || (beh === "hammer" && f.charId === "kirby")) ? 1 : 1 + 0.4 * (atk.charge ?? 0);
+                      // C-2906-NEW318: straightLunge は fighterAttackDefOf でダメージにため量を織り込み済みのため掛けない (二重計算になる)。
+                      const chargeScale = (beh === "chargePunch" || beh === "flareBlade" || beh === "straightLunge" || (beh === "dashHit" && f.charId === "pikachu") || (beh === "hammer" && f.charId === "kirby")) ? 1 : 1 + 0.4 * (atk.charge ?? 0);
                       fighterDamageSteveEntity(state, f, hitCenter.x, hitCenter.y, d.radius, d.damage * chargeScale * (atk.dmgScale ?? 1));
                   }
                   // セフィロス下スマの地面爆発 (b) (C-2106-NEW7): 剣が誰にも当たらなくても、
@@ -24282,7 +24314,8 @@ app.prepare().then(() => {
                   // 壁の円に重なればカウンターが発動し、攻撃は消費される (多段技の 2 段目
                   // 以降・飛び道具の壁ヒットは未対応)。
                   if (!hit && !clanked && inActive && !d.directProjectile) {
-                      const wallDmg = d.damage * (1 + 0.4 * (atk.charge ?? 0)) * (atk.dmgScale ?? 1);
+                      // C-2906-NEW318: straightLunge は fighterAttackDefOf でダメージにため量を織り込み済みのため掛けない (二重計算になる)。
+                      const wallDmg = d.damage * (beh === "straightLunge" ? 1 : 1 + 0.4 * (atk.charge ?? 0)) * (atk.dmgScale ?? 1);
                       for (const o of state.fighters) {
                           if (o === f || o.respawn > 0 || o.stocks <= 0 || o.charId !== "sephiroth" ||
                               o.attack?.behavior !== "scintilla" || o.attack == null)
@@ -32415,6 +32448,290 @@ app.prepare().then(() => {
     } catch { /* noop */ }
   }, 60 * 60 * 1000).unref();
 
+
+// ============================================================================
+// テトリス・オンライン対戦 (B班 2026-12-07)
+// 契約: ~/workspace/xcord-impl/tetris-online-contract.md (暫定 v1)
+// - 試合はインメモリのみで管理する。サーバー再起動・デプロイで全試合・
+//   待機キュー・部屋は消える。DB への永続化はしない (復元なし)。
+// - 既存の fighter:* ハンドラは書き換えていない。tetris:* はこのブロックと
+//   io.on("connection") 内の末尾 (disconnect の直前) にだけ追加してある。
+// - 対戦結果の保存はサーバーでは行わない。tetris:result を受けた各クライ
+//   アントが既存の reportGameResult("tetris", ...) で /api/games/results
+//   へ送る (既存 GameResult 流用・マイグレーションなし)。
+// ============================================================================
+const TETRIS_PROTOCOL_VERSION = 1;
+const TETRIS_CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // fighter と同じ (0/O・1/I 除外)
+const TETRIS_GARBAGE_DELAY_MS = 600; // ガベージ到着までの遅延 (契約 §4)
+const TETRIS_DISCONNECT_GRACE_MS = 3000; // 切断時の再接続猶予 (契約 §8)
+const TETRIS_STATE_MIN_INTERVAL_MS = 100; // スナップショット中継は 10Hz 上限
+const TETRIS_GARBAGE_MIN_INTERVAL_MS = 120; // ガベージ受理の最小間隔
+const TETRIS_MAX_SCORE = 10_000_000; // /api/games/results の tetris 上限と同じ
+const TETRIS_FINISHED_TTL_MS = 10 * 60 * 1000; // 終了済み試合の保持 (再戦用)
+const TETRIS_WAITING_TTL_MS = 60 * 60 * 1000; // 誰も来ない部屋の保持
+
+// ガベージ表 (契約 §4 v1。Tetris Wiki 一般表に準拠。コーディネーター裁定 2026-12-07)。
+// 基本: Single 0 / Double 1 / Triple 2 / Tetris 4。
+// T-Spin フル: Single 2 / Double 4 / Triple 6。ミニ: Single 0 / Double 1 / Triple 0
+// (Wiki 一般表にミニ Triple の項目なしのため 0)。
+// コンボ加算 max(0, combo-1)、B2B +1 (難しい消去のとき)、パーフェクトクリア +10。
+// b2b 引数は消去「前」の backToBack 状態。LockEvent.backToBack は消去後の値のため、
+// ハンドラは前回報告の b2b を prevB2b として渡すこと (初回 Tetris に +1 しないため)。
+function tetrisGarbageForClear(clear, prevB2b) {
+  const lines = clear && clear.lines;
+  const tspin = clear && clear.tspin;
+  const combo = clear && clear.combo;
+  const b2b = prevB2b === true;
+  const pc = clear && clear.perfectClear;
+  if (!Number.isInteger(lines) || lines < 0 || lines > 4) return null;
+  if (tspin !== "none" && tspin !== "mini" && tspin !== "full") return null;
+  if (!Number.isInteger(combo) || combo < 0 || combo > 99) return null;
+  if (typeof clear.b2b !== "boolean" || typeof pc !== "boolean") return null;
+  let base = 0;
+  if (tspin === "none") base = [0, 0, 1, 2, 4][lines];
+  else if (tspin === "full") base = [0, 2, 4, 6, 6][lines];
+  else base = [0, 0, 1, 0, 0][lines]; // mini
+  const comboBonus = Math.max(0, combo - 1);
+  const difficult = lines === 4 || (tspin !== "none" && lines > 0);
+  const b2bBonus = b2b && difficult ? 1 : 0;
+  const pcBonus = pc && lines > 0 ? 10 : 0;
+  return base + comboBonus + b2bBonus + pcBonus;
+}
+
+// 試合オブジェクト (インメモリ)。
+// { id(=code), code, status: "waiting"|"ready"|"playing"|"finished",
+//   players: [{userId,name,socketId,ready,lastStateSeq,lastStateAt,lastState,
+//               lastGarbageSeq,lastGarbageAt,totalGarbageSent,prevB2b}|null, ...],
+//   seed, createdAt, startedAt, finishedAt, winnerUserId, loserUserId,
+//   rematchFrom: userId|null, disconnectTimers: { [userId]: Timeout } }
+const tetrisMatches = new Map(); // code -> match
+const tetrisQueue = []; // [{ socketId, userId, name, enqueuedAt }]
+
+function tetrisMakeCode() {
+  let code = "";
+  do {
+    code = "";
+    for (let i = 0; i < 6; i++) code += TETRIS_CODE_CHARS[Math.floor(Math.random() * TETRIS_CODE_CHARS.length)];
+  } while (tetrisMatches.has(code));
+  return code;
+}
+
+function tetrisMakeSeed() {
+  return Math.floor(Math.random() * 0x7fffffff);
+}
+
+function tetrisMatchOf(socket) {
+  const id = socket.data ? socket.data.tetrisMatchId : null;
+  if (!id) return null;
+  return tetrisMatches.get(id) || null;
+}
+
+function tetrisPlayerSlot(match, userId) {
+  if (!match) return -1;
+  for (let i = 0; i < match.players.length; i++) {
+    const p = match.players[i];
+    if (p && p.userId === userId) return i;
+  }
+  return -1;
+}
+
+function tetrisOtherPlayer(match, userId) {
+  if (!match) return null;
+  for (const p of match.players) {
+    if (p && p.userId !== userId) return p;
+  }
+  return null;
+}
+
+function tetrisPublicPlayer(p) {
+  if (!p) return null;
+  return { userId: p.userId, name: p.name };
+}
+
+function tetrisNewPlayer(socket) {
+  return {
+    userId: socket.data.userId,
+    name: socket.data.displayName || "プレイヤー",
+    socketId: socket.id,
+    ready: false,
+    lastStateSeq: 0,
+    lastStateAt: 0,
+    lastState: null,
+    lastGarbageSeq: 0,
+    lastGarbageAt: 0,
+    totalGarbageSent: 0,
+  };
+}
+
+function tetrisClearDisconnectTimer(match, userId) {
+  if (!match || !match.disconnectTimers) return;
+  const t = match.disconnectTimers[userId];
+  if (t) {
+    clearTimeout(t);
+    delete match.disconnectTimers[userId];
+  }
+}
+
+function tetrisRemoveFromQueue(userId) {
+  const idx = tetrisQueue.findIndex((q) => q.userId === userId);
+  if (idx === -1) return false;
+  tetrisQueue.splice(idx, 1);
+  return true;
+}
+
+// 両者 ready なら試合開始する。開始時に両者へ tetris:start を送る。
+function tetrisMaybeStart(match) {
+  if (!match || match.status !== "ready") return false;
+  if (match.players.length < 2 || !match.players[0] || !match.players[1]) return false;
+  if (!match.players[0].ready || !match.players[1].ready) return false;
+  match.status = "playing";
+  match.startedAt = Date.now();
+  const startsAt = Date.now() + 3000; // 3 秒のカウントダウン表示用
+  for (let i = 0; i < 2; i++) {
+    const p = match.players[i];
+    io.to(p.socketId).emit("tetris:start", {
+      matchId: match.id,
+      seed: match.seed,
+      startsAt,
+      youAre: i + 1,
+      opponent: tetrisPublicPlayer(match.players[1 - i]),
+    });
+  }
+  return true;
+}
+
+// 勝敗を確定し、両者へ tetris:result を送る。試合は再戦用に残す。
+function tetrisFinishMatch(match, winnerUserId, loserUserId, reason) {
+  if (!match || match.status === "finished") return false;
+  match.status = "finished";
+  match.finishedAt = Date.now();
+  match.winnerUserId = winnerUserId;
+  match.loserUserId = loserUserId;
+  match.rematchFrom = null;
+  for (const p of match.players) {
+    if (p) tetrisClearDisconnectTimer(match, p.userId);
+  }
+  const winner = match.players.find((p) => p && p.userId === winnerUserId);
+  const loser = match.players.find((p) => p && p.userId === loserUserId);
+  const payload = {
+    matchId: match.id,
+    winnerUserId,
+    loserUserId,
+    reason,
+    winnerScore: winner && winner.lastState ? winner.lastState.score : undefined,
+    loserScore: loser && loser.lastState ? loser.lastState.score : undefined,
+  };
+  for (const p of match.players) {
+    if (p) io.to(p.socketId).emit("tetris:result", payload);
+  }
+  return true;
+}
+
+function tetrisDeleteMatch(match) {
+  if (!match) return;
+  for (const p of match.players) {
+    if (p) tetrisClearDisconnectTimer(match, p.userId);
+  }
+  tetrisMatches.delete(match.id);
+}
+
+// 待機キューが 2 人揃えばマッチを作る (先着順)。
+function tetrisTryMatchQueue() {
+  while (tetrisQueue.length >= 2) {
+    const a = tetrisQueue.shift();
+    const b = tetrisQueue.shift();
+    if (a.userId === b.userId) {
+      // 同一ユーザーの二重待機が残っていた場合は片方だけ戻す。
+      tetrisQueue.unshift(b);
+      continue;
+    }
+    const code = tetrisMakeCode();
+    const match = {
+      id: code,
+      code,
+      status: "ready",
+      players: [
+        { ...a, socketId: a.socketId, ready: false, lastStateSeq: 0, lastStateAt: 0, lastState: null, lastGarbageSeq: 0, lastGarbageAt: 0, totalGarbageSent: 0 },
+        { ...b, socketId: b.socketId, ready: false, lastStateSeq: 0, lastStateAt: 0, lastState: null, lastGarbageSeq: 0, lastGarbageAt: 0, totalGarbageSent: 0 },
+      ],
+      seed: tetrisMakeSeed(),
+      createdAt: Date.now(),
+      startedAt: 0,
+      finishedAt: 0,
+      winnerUserId: null,
+      loserUserId: null,
+      rematchFrom: null,
+      disconnectTimers: {},
+    };
+    // players の形を tetrisNewPlayer と揃える (queue には name/userId しかないため)。
+    match.players[0].name = a.name;
+    match.players[1].name = b.name;
+    tetrisMatches.set(code, match);
+    const sockA = io.sockets.sockets.get(a.socketId);
+    const sockB = io.sockets.sockets.get(b.socketId);
+    if (sockA) sockA.data.tetrisMatchId = code;
+    if (sockB) sockB.data.tetrisMatchId = code;
+    io.to(a.socketId).emit("tetris:matched", { matchId: code, code, opponent: { userId: b.userId, name: b.name }, seed: match.seed, youAre: 1 });
+    io.to(b.socketId).emit("tetris:matched", { matchId: code, code, opponent: { userId: a.userId, name: a.name }, seed: match.seed, youAre: 2 });
+  }
+}
+
+// 切断時の処理。キューからは即外す。試合中は 3 秒の再接続猶予を設け、
+// 猶予切れで切断側の負け (playing) / 試合破棄 (waiting・ready)。
+function tetrisHandleDisconnect(socket) {
+  const userId = socket.data ? socket.data.userId : null;
+  if (!userId) return;
+  tetrisRemoveFromQueue(userId);
+  const match = tetrisMatchOf(socket);
+  if (!match) return;
+  const slot = tetrisPlayerSlot(match, userId);
+  if (slot === -1) return;
+  if (match.status === "finished") {
+    // 終了済み: 再戦の猶予は残すため試合は消さない (TTL 掃除に任せる)。
+    socket.data.tetrisMatchId = null;
+    return;
+  }
+  const other = tetrisOtherPlayer(match, userId);
+  const leftSocketId = socket.id;
+  const timer = setTimeout(() => {
+    try {
+      const m = tetrisMatches.get(match.id);
+      if (!m) return;
+      const p = m.players[slot];
+      // 猶予内に同じユーザーが戻ってソケットを差し替えていたら何もしない。
+      if (!p || p.socketId !== leftSocketId) return;
+      tetrisClearDisconnectTimer(m, userId);
+      if (m.status === "playing") {
+        const winner = tetrisOtherPlayer(m, userId);
+        if (winner) tetrisFinishMatch(m, winner.userId, userId, "disconnect");
+        if (winner) io.to(winner.socketId).emit("tetris:opponent-left", { matchId: m.id, reason: "disconnect" });
+      } else {
+        // waiting / ready: 試合を破棄して残った側へ通知する。
+        tetrisDeleteMatch(m);
+        if (other) io.to(other.socketId).emit("tetris:opponent-left", { matchId: match.id, reason: "disconnect" });
+      }
+    } catch (e) {
+      process.stderr.write("[error] tetris disconnect timer failed: " + (e instanceof Error ? e.message : String(e)) + "\n");
+    }
+  }, TETRIS_DISCONNECT_GRACE_MS);
+  if (timer.unref) timer.unref();
+  match.disconnectTimers[userId] = timer;
+}
+
+// 終了済み・放置された試合の掃除 (1 分ごと)。
+setInterval(() => {
+  try {
+    const now = Date.now();
+    for (const [code, m] of tetrisMatches.entries()) {
+      if (m.status === "finished" && m.finishedAt && now - m.finishedAt > TETRIS_FINISHED_TTL_MS) {
+        tetrisDeleteMatch(m);
+      } else if ((m.status === "waiting" || m.status === "ready") && now - m.createdAt > TETRIS_WAITING_TTL_MS) {
+        tetrisDeleteMatch(m);
+      }
+    }
+  } catch { /* noop */ }
+}, 60 * 1000).unref();
+
   io.on("connection", (socket) => {
     process.stdout.write(`[info] socket connected ${socket.id}\n`);
     // 認証済みソケットは接続直後から本人のuser roomへ参加し、
@@ -36869,6 +37186,394 @@ app.prepare().then(() => {
       broadcastGroupCallState(channelId);
     });
 
+
+    // ---- テトリス・オンライン対戦 (B班 2026-12-07) ----
+    // 契約: ~/workspace/xcord-impl/tetris-online-contract.md (暫定 v1)。
+    // 既存の fighter:* ハンドラは書き換えていない。ここから下が tetris:* のみ。
+    socket.on("tetris:queue", (payload, acknowledge) => {
+      const reply = typeof acknowledge === "function" ? acknowledge : () => {};
+      try {
+        if (!isSocketTokenValid(socket)) return reply({ ok: false, error: "unauthorized" });
+        if (payload && typeof payload.protocolVersion === "number" && payload.protocolVersion !== TETRIS_PROTOCOL_VERSION) return reply({ ok: false, error: "version-outdated" });
+        const userId = socket.data.userId;
+        if (gameRateLimited("tetris:queue:" + userId, 10, 60 * 1000)) return reply({ ok: false, error: "rate-limited" });
+        const cur = tetrisMatchOf(socket);
+        if (cur && cur.status !== "finished") return reply({ ok: false, error: "in-match" });
+        if (cur && cur.status === "finished") socket.data.tetrisMatchId = null;
+        const existing = tetrisQueue.find((q) => q.userId === userId);
+        if (existing) return reply({ ok: true, queued: true, position: tetrisQueue.indexOf(existing) + 1 });
+        tetrisQueue.push({ socketId: socket.id, userId, name: socket.data.displayName || "プレイヤー", enqueuedAt: Date.now() });
+        tetrisTryMatchQueue();
+        const pos = tetrisQueue.findIndex((q) => q.userId === userId);
+        if (pos === -1) return reply({ ok: true, queued: false, matched: true });
+        return reply({ ok: true, queued: true, position: pos + 1 });
+      } catch (e) {
+        process.stderr.write("[error] tetris:queue failed: " + (e instanceof Error ? e.message : String(e)) + "\n");
+        reply({ ok: false, error: "failed" });
+      }
+    });
+
+    socket.on("tetris:queue-cancel", (payload, acknowledge) => {
+      const reply = typeof acknowledge === "function" ? acknowledge : () => {};
+      try {
+        if (!isSocketTokenValid(socket)) return reply({ ok: false, error: "unauthorized" });
+        const removed = tetrisRemoveFromQueue(socket.data.userId);
+        return reply({ ok: true, removed });
+      } catch {
+        return reply({ ok: false, error: "failed" });
+      }
+    });
+
+    socket.on("tetris:create-room", (payload, acknowledge) => {
+      const reply = typeof acknowledge === "function" ? acknowledge : () => {};
+      try {
+        if (!isSocketTokenValid(socket)) return reply({ ok: false, error: "unauthorized" });
+        if (payload && typeof payload.protocolVersion === "number" && payload.protocolVersion !== TETRIS_PROTOCOL_VERSION) return reply({ ok: false, error: "version-outdated" });
+        const userId = socket.data.userId;
+        if (gameRateLimited("tetris:create-room:" + userId, 10, 60 * 1000)) return reply({ ok: false, error: "rate-limited" });
+        const cur = tetrisMatchOf(socket);
+        if (cur && cur.status !== "finished") return reply({ ok: false, error: "in-match" });
+        if (cur && cur.status === "finished") socket.data.tetrisMatchId = null;
+        tetrisRemoveFromQueue(userId);
+        const code = tetrisMakeCode();
+        const match = {
+          id: code,
+          code,
+          status: "waiting",
+          players: [tetrisNewPlayer(socket), null],
+          seed: tetrisMakeSeed(),
+          createdAt: Date.now(),
+          startedAt: 0,
+          finishedAt: 0,
+          winnerUserId: null,
+          loserUserId: null,
+          rematchFrom: null,
+          disconnectTimers: {},
+        };
+        tetrisMatches.set(code, match);
+        socket.data.tetrisMatchId = code;
+        return reply({ ok: true, code, matchId: code });
+      } catch (e) {
+        process.stderr.write("[error] tetris:create-room failed: " + (e instanceof Error ? e.message : String(e)) + "\n");
+        reply({ ok: false, error: "failed" });
+      }
+    });
+
+    // 部屋への参加。試合中の同一 userId からの参加は再接続の復帰として扱う
+    // (ソケット差し替え + 切断タイマー解除 + 相手へ opponent-rejoined)。
+    socket.on("tetris:join-room", (payload, acknowledge) => {
+      const reply = typeof acknowledge === "function" ? acknowledge : () => {};
+      try {
+        if (!isSocketTokenValid(socket)) return reply({ ok: false, error: "unauthorized" });
+        if (payload && typeof payload.protocolVersion === "number" && payload.protocolVersion !== TETRIS_PROTOCOL_VERSION) return reply({ ok: false, error: "version-outdated" });
+        const userId = socket.data.userId;
+        if (gameRateLimited("tetris:join-room:" + userId, 10, 60 * 1000)) return reply({ ok: false, error: "rate-limited" });
+        const code = (typeof payload?.code === "string" ? payload.code : (typeof payload?.matchId === "string" ? payload.matchId : "")).trim().toUpperCase();
+        if (!code) return reply({ ok: false, error: "not-found" });
+        const match = tetrisMatches.get(code);
+        if (!match) return reply({ ok: false, error: "not-found" });
+        const slot = tetrisPlayerSlot(match, userId);
+        if (slot !== -1) {
+          // 再参加 (同一 userId)。ソケットを差し替えて続行する。
+          const p = match.players[slot];
+          tetrisClearDisconnectTimer(match, userId);
+          p.socketId = socket.id;
+          socket.data.tetrisMatchId = match.id;
+          const other = tetrisOtherPlayer(match, userId);
+          if (other && match.status === "playing") io.to(other.socketId).emit("tetris:opponent-rejoined", { matchId: match.id, opponent: tetrisPublicPlayer(p) });
+          return reply({ ok: true, rejoined: true, matchId: match.id, youAre: slot + 1, status: match.status, opponent: tetrisPublicPlayer(other) });
+        }
+        const cur = tetrisMatchOf(socket);
+        if (cur && cur.id !== match.id && cur.status !== "finished") return reply({ ok: false, error: "in-match" });
+        if (match.status === "finished") return reply({ ok: false, error: "not-found" });
+        if (match.players[0] && match.players[1]) return reply({ ok: false, error: "room-full" });
+        tetrisRemoveFromQueue(userId);
+        const emptySlot = match.players[0] ? 1 : 0;
+        match.players[emptySlot] = tetrisNewPlayer(socket);
+        match.status = "ready";
+        match.createdAt = Date.now();
+        socket.data.tetrisMatchId = match.id;
+        const other = tetrisOtherPlayer(match, userId);
+        if (other) io.to(other.socketId).emit("tetris:opponent-joined", { matchId: match.id, opponent: tetrisPublicPlayer(match.players[emptySlot]) });
+        return reply({ ok: true, matchId: match.id, youAre: emptySlot + 1, opponent: tetrisPublicPlayer(other) });
+      } catch (e) {
+        process.stderr.write("[error] tetris:join-room failed: " + (e instanceof Error ? e.message : String(e)) + "\n");
+        reply({ ok: false, error: "failed" });
+      }
+    });
+
+    socket.on("tetris:ready", (payload, acknowledge) => {
+      const reply = typeof acknowledge === "function" ? acknowledge : () => {};
+      try {
+        if (!isSocketTokenValid(socket)) return reply({ ok: false, error: "unauthorized" });
+        const userId = socket.data.userId;
+        const matchId = typeof payload?.matchId === "string" ? payload.matchId.trim().toUpperCase() : "";
+        const match = (matchId ? tetrisMatches.get(matchId) : null) || tetrisMatchOf(socket);
+        if (!match) return reply({ ok: false, error: "not-found" });
+        const slot = tetrisPlayerSlot(match, userId);
+        if (slot === -1) return reply({ ok: false, error: "not-in-match" });
+        if (match.status === "playing") return reply({ ok: true, ready: true, started: true });
+        if (match.status === "finished") return reply({ ok: false, error: "already-finished" });
+        if (match.status !== "ready") return reply({ ok: false, error: "waiting-opponent" });
+        match.players[slot].ready = true;
+        const started = tetrisMaybeStart(match);
+        return reply({ ok: true, ready: true, started });
+      } catch {
+        return reply({ ok: false, error: "failed" });
+      }
+    });
+
+    // 自分のボードスナップショットを受信し、相手へ中継する。10Hz 上限。
+    // 不正なスナップショットは黙って捨てる (ack なし)。
+    socket.on("tetris:state", (payload) => {
+      try {
+        if (!isSocketTokenValid(socket)) return;
+        const userId = socket.data.userId;
+        const matchId = typeof payload?.matchId === "string" ? payload.matchId.trim().toUpperCase() : "";
+        const match = (matchId ? tetrisMatches.get(matchId) : null) || tetrisMatchOf(socket);
+        if (!match || match.status !== "playing") return;
+        const slot = tetrisPlayerSlot(match, userId);
+        if (slot === -1) return;
+        const p = match.players[slot];
+        const other = tetrisOtherPlayer(match, userId);
+        if (!other) return;
+        const seq = payload?.seq;
+        if (!Number.isInteger(seq) || seq <= p.lastStateSeq) return;
+        const now = Date.now();
+        if (now - p.lastStateAt < TETRIS_STATE_MIN_INTERVAL_MS) return;
+        const board = payload?.board;
+        if (!Array.isArray(board) || board.length !== 20) return;
+        for (const row of board) {
+          if (typeof row !== "string" || row.length !== 10 || !/^[.IOTSZJLG]{10}$/.test(row)) return;
+        }
+        const score = payload?.score;
+        const lines = payload?.lines;
+        const level = payload?.level;
+        const combo = payload?.combo;
+        const garbagePending = payload?.garbagePending;
+        const alive = payload?.alive;
+        if (!Number.isInteger(score) || score < 0 || score > TETRIS_MAX_SCORE) return;
+        if (!Number.isInteger(lines) || lines < 0 || lines > 99999) return;
+        if (!Number.isInteger(level) || level < 1 || level > 99) return;
+        if (!Number.isInteger(combo) || combo < 0 || combo > 99) return;
+        if (!Number.isInteger(garbagePending) || garbagePending < 0 || garbagePending > 999) return;
+        if (typeof alive !== "boolean") return;
+        p.lastStateSeq = seq;
+        p.lastStateAt = now;
+        p.lastState = { score, lines, level, combo, garbagePending, alive };
+        io.to(other.socketId).emit("tetris:opponent-state", {
+          matchId: match.id,
+          seq,
+          board,
+          score,
+          lines,
+          level,
+          combo,
+          garbagePending,
+          alive,
+        });
+      } catch { /* noop */ }
+    });
+
+    // 消去報告を受信し、サーバー側でガベージ量を再計算して遅延つきで相手へ送る。
+    // クライアント申告の量は信用しない (ペイロードに量の欄自体がない)。
+    socket.on("tetris:garbage", (payload, acknowledge) => {
+      const reply = typeof acknowledge === "function" ? acknowledge : () => {};
+      try {
+        if (!isSocketTokenValid(socket)) return reply({ ok: false, error: "unauthorized" });
+        const userId = socket.data.userId;
+        const matchId = typeof payload?.matchId === "string" ? payload.matchId.trim().toUpperCase() : "";
+        const match = (matchId ? tetrisMatches.get(matchId) : null) || tetrisMatchOf(socket);
+        if (!match) return reply({ ok: false, error: "not-found" });
+        const slot = tetrisPlayerSlot(match, userId);
+        if (slot === -1) return reply({ ok: false, error: "not-in-match" });
+        if (match.status !== "playing") return reply({ ok: false, error: "not-playing" });
+        const p = match.players[slot];
+        const other = tetrisOtherPlayer(match, userId);
+        if (!other) return reply({ ok: false, error: "not-playing" });
+        const seq = payload?.seq;
+        if (!Number.isInteger(seq) || seq <= p.lastGarbageSeq) return reply({ ok: false, error: "invalid-clear" });
+        // B2B 加算は消去前の状態で判定する (payload.b2b は消去後の値のため初回 Tetris
+        // でも true になる)。前回報告の b2b を prevB2b として保持する。
+        const garbage = tetrisGarbageForClear(payload, p.prevB2b === true);
+        if (garbage === null) return reply({ ok: false, error: "invalid-clear" });
+        const now = Date.now();
+        if (now - p.lastGarbageAt < TETRIS_GARBAGE_MIN_INTERVAL_MS) return reply({ ok: false, error: "too-fast" });
+        // 累計レート検証: 試合経過 1 秒あたり 2 行 + 20 行の余裕を超えたら拒否する。
+        const elapsedSec = Math.max(1, Math.floor((now - (match.startedAt || now)) / 1000));
+        if (p.totalGarbageSent + garbage > elapsedSec * 2 + 20) return reply({ ok: false, error: "invalid-clear" });
+        p.lastGarbageSeq = seq;
+        p.lastGarbageAt = now;
+        p.totalGarbageSent += garbage;
+        p.prevB2b = payload.b2b === true;
+        const amount = garbage;
+        const timer = setTimeout(() => {
+          try {
+            const m = tetrisMatches.get(match.id);
+            if (!m || m.status !== "playing") return;
+            const o = tetrisOtherPlayer(m, userId);
+            if (!o) return;
+            io.to(o.socketId).emit("tetris:garbage-incoming", { matchId: m.id, amount, at: Date.now() });
+          } catch { /* noop */ }
+        }, TETRIS_GARBAGE_DELAY_MS);
+        if (timer.unref) timer.unref();
+        return reply({ ok: true, garbage: amount });
+      } catch (e) {
+        process.stderr.write("[error] tetris:garbage failed: " + (e instanceof Error ? e.message : String(e)) + "\n");
+        reply({ ok: false, error: "failed" });
+      }
+    });
+
+    // KO 申告。self-topout は申告者の負けとして受理。opponent-topout は
+    // 相手の直近スナップショットが alive:false のときだけ受理する。
+    socket.on("tetris:ko", (payload, acknowledge) => {
+      const reply = typeof acknowledge === "function" ? acknowledge : () => {};
+      try {
+        if (!isSocketTokenValid(socket)) return reply({ ok: false, error: "unauthorized" });
+        const userId = socket.data.userId;
+        const matchId = typeof payload?.matchId === "string" ? payload.matchId.trim().toUpperCase() : "";
+        const match = (matchId ? tetrisMatches.get(matchId) : null) || tetrisMatchOf(socket);
+        if (!match) return reply({ ok: false, error: "not-found" });
+        const slot = tetrisPlayerSlot(match, userId);
+        if (slot === -1) return reply({ ok: false, error: "not-in-match" });
+        if (match.status === "finished") return reply({ ok: false, error: "already-finished" });
+        if (match.status !== "playing") return reply({ ok: false, error: "not-playing" });
+        const other = tetrisOtherPlayer(match, userId);
+        if (!other) return reply({ ok: false, error: "not-playing" });
+        const kind = payload?.kind;
+        if (kind === "self-topout") {
+          tetrisFinishMatch(match, other.userId, userId, "ko");
+          return reply({ ok: true, accepted: true });
+        }
+        if (kind === "opponent-topout") {
+          const oppState = other.lastState;
+          if (!oppState || oppState.alive !== false) return reply({ ok: false, error: "unverified" });
+          tetrisFinishMatch(match, userId, other.userId, "ko");
+          return reply({ ok: true, accepted: true });
+        }
+        return reply({ ok: false, error: "invalid-kind" });
+      } catch {
+        return reply({ ok: false, error: "failed" });
+      }
+    });
+
+    // 再戦。finished の試合でのみ有効。要求 → 相手へ rematch-request。
+    // 相手が accept:true → 新 seed で即 tetris:start。accept:false → 要求者へ declined。
+    socket.on("tetris:rematch", (payload, acknowledge) => {
+      const reply = typeof acknowledge === "function" ? acknowledge : () => {};
+      try {
+        if (!isSocketTokenValid(socket)) return reply({ ok: false, error: "unauthorized" });
+        const userId = socket.data.userId;
+        const matchId = typeof payload?.matchId === "string" ? payload.matchId.trim().toUpperCase() : "";
+        const match = (matchId ? tetrisMatches.get(matchId) : null) || tetrisMatchOf(socket);
+        if (!match) return reply({ ok: false, error: "not-found" });
+        const slot = tetrisPlayerSlot(match, userId);
+        if (slot === -1) return reply({ ok: false, error: "not-in-match" });
+        if (match.status !== "finished") return reply({ ok: false, error: "not-finished" });
+        const other = tetrisOtherPlayer(match, userId);
+        if (!other) return reply({ ok: false, error: "not-playing" });
+        const accept = payload?.accept;
+        if (accept === true) {
+          if (match.rematchFrom !== other.userId) return reply({ ok: false, error: "no-request" });
+          match.seed = tetrisMakeSeed();
+          match.status = "playing";
+          match.startedAt = Date.now();
+          match.finishedAt = 0;
+          match.winnerUserId = null;
+          match.loserUserId = null;
+          match.rematchFrom = null;
+          for (const p of match.players) {
+            if (!p) continue;
+            p.ready = true;
+            p.lastStateSeq = 0;
+            p.lastStateAt = 0;
+            p.lastState = null;
+            p.lastGarbageSeq = 0;
+            p.lastGarbageAt = 0;
+            p.totalGarbageSent = 0;
+          }
+          const startsAt = Date.now() + 3000;
+          for (let i = 0; i < 2; i++) {
+            const p = match.players[i];
+            io.to(p.socketId).emit("tetris:start", { matchId: match.id, seed: match.seed, startsAt, youAre: i + 1, opponent: tetrisPublicPlayer(match.players[1 - i]) });
+          }
+          return reply({ ok: true, accepted: true, started: true });
+        }
+        if (accept === false) {
+          if (match.rematchFrom !== other.userId) return reply({ ok: false, error: "no-request" });
+          io.to(other.socketId).emit("tetris:rematch-declined", { matchId: match.id });
+          tetrisDeleteMatch(match);
+          socket.data.tetrisMatchId = null;
+          return reply({ ok: true, accepted: false });
+        }
+        // 要求 (accept 省略)。
+        if (match.rematchFrom === userId) return reply({ ok: true, requested: true, already: true });
+        if (match.rematchFrom === other.userId) return reply({ ok: false, error: "already-requested" });
+        match.rematchFrom = userId;
+        io.to(other.socketId).emit("tetris:rematch-request", { matchId: match.id, from: tetrisPublicPlayer(match.players[slot]) });
+        return reply({ ok: true, requested: true });
+      } catch {
+        return reply({ ok: false, error: "failed" });
+      }
+    });
+
+    socket.on("tetris:leave", (payload, acknowledge) => {
+      const reply = typeof acknowledge === "function" ? acknowledge : () => {};
+      try {
+        if (!isSocketTokenValid(socket)) return reply({ ok: false, error: "unauthorized" });
+        const userId = socket.data.userId;
+        const matchId = typeof payload?.matchId === "string" ? payload.matchId.trim().toUpperCase() : "";
+        const match = (matchId ? tetrisMatches.get(matchId) : null) || tetrisMatchOf(socket);
+        if (!match) return reply({ ok: true, left: false });
+        const slot = tetrisPlayerSlot(match, userId);
+        if (slot === -1) return reply({ ok: true, left: false });
+        const other = tetrisOtherPlayer(match, userId);
+        tetrisClearDisconnectTimer(match, userId);
+        socket.data.tetrisMatchId = null;
+        if (match.status === "playing") {
+          if (other) tetrisFinishMatch(match, other.userId, userId, "leave");
+          if (other) io.to(other.socketId).emit("tetris:opponent-left", { matchId: match.id, reason: "leave" });
+        } else if (match.status === "finished") {
+          // 終了済み: 試合は再戦用に残す (TTL 掃除に任せる)。
+        } else {
+          tetrisDeleteMatch(match);
+          if (other) io.to(other.socketId).emit("tetris:opponent-left", { matchId: match.id, reason: "leave" });
+        }
+        return reply({ ok: true, left: true });
+      } catch {
+        return reply({ ok: false, error: "failed" });
+      }
+    });
+
+    // 切断後の再接続で試合へ復帰する (tetris:join-room と同じ再参加処理)。
+    socket.on("tetris:recover", (payload, acknowledge) => {
+      const reply = typeof acknowledge === "function" ? acknowledge : () => {};
+      try {
+        if (!isSocketTokenValid(socket)) return reply({ ok: false, error: "unauthorized" });
+        const userId = socket.data.userId;
+        const matchId = typeof payload?.matchId === "string" ? payload.matchId.trim().toUpperCase() : "";
+        const match = matchId ? tetrisMatches.get(matchId) : tetrisMatchOf(socket);
+        if (!match) return reply({ ok: false, error: "not-found" });
+        const slot = tetrisPlayerSlot(match, userId);
+        if (slot === -1) return reply({ ok: false, error: "not-in-match" });
+        const p = match.players[slot];
+        tetrisClearDisconnectTimer(match, userId);
+        p.socketId = socket.id;
+        socket.data.tetrisMatchId = match.id;
+        const other = tetrisOtherPlayer(match, userId);
+        if (other && match.status === "playing") io.to(other.socketId).emit("tetris:opponent-rejoined", { matchId: match.id, opponent: tetrisPublicPlayer(p) });
+        return reply({ ok: true, matchId: match.id, youAre: slot + 1, status: match.status, seed: match.seed, opponent: tetrisPublicPlayer(other) });
+      } catch {
+        return reply({ ok: false, error: "failed" });
+      }
+    });
+
+    // テトリス対戦の切断処理 (fighter:* の disconnect とは別リスナー。
+    // 既存の disconnect ハンドラは書き換えていない)。
+    socket.on("disconnect", () => {
+      try { tetrisHandleDisconnect(socket); } catch { /* noop */ }
+    });
+
     socket.on("disconnect", () => {
       // スマッシュ対戦: 切断時は 10 秒の猶予付きで不戦敗扱いにする。
       // N-ARENA: 観戦者の切断は試合に一切影響させない (観戦リストからのみ外す)。
@@ -37062,3 +37767,77 @@ app.prepare().then(() => {
     scheduleTrashPurge();
   });
 });
+
+// ============================================================================
+// トーナメント (2026-12-07 A班)
+// - クライアントは tournament:join { tournamentId } で tournament:{id}
+//   ルームに入り、tournament:vote / tournament:update を受ける。
+//   投票・確定の配信は API Route 側 (src/lib/tournamentServer.ts の
+//   emitTournament) が global._io 経由で行う。ここでは参加・退出だけ扱う。
+// - 締切の自動処理は、予約投稿と同じ流儀で 60 秒ごとに内部 API
+//   POST /api/internal/tournament-deadlines を叩く (起動直後にも 1 回)。
+// - 既存ハンドラは書き換えていない。io は app.prepare() 内の const のため、
+//   global._io が設定されるのを待ってから接続ハンドラを登録する。
+// ============================================================================
+const TOURNAMENT_DEADLINE_CHECK_INTERVAL_MS = 60 * 1000;
+
+async function checkTournamentDeadlines() {
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}/api/internal/tournament-deadlines`, {
+      method: "POST",
+      headers: { "x-internal-secret": process.env.INTERNAL_API_SECRET },
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      process.stderr.write(`[error] checkTournamentDeadlines: internal API returned ${res.status} ${JSON.stringify(body)}\n`);
+      return;
+    }
+    if (body?.settled > 0) {
+      process.stdout.write(`[info] tournament deadlines settled: ${body.settled}\n`);
+    }
+  } catch (err) {
+    process.stderr.write(`[error] checkTournamentDeadlines failed: ${err instanceof Error ? err.message : String(err)}\n`);
+  }
+}
+
+function scheduleTournamentDeadlineCheck() {
+  const timer = setInterval(() => checkTournamentDeadlines().catch(() => {}), TOURNAMENT_DEADLINE_CHECK_INTERVAL_MS);
+  if (typeof timer.unref === "function") timer.unref();
+  // 起動直後の 1 回は listen 完了を待ってから (即実行すると接続前に
+  // fetch が失敗する。予約投稿は listen コールバック内から呼ぶため即実行でよいが、
+  // ここはファイル末尾の追記で listen の外にあるため 5 秒遅らせる)。
+  const first = setTimeout(() => checkTournamentDeadlines().catch(() => {}), 5000);
+  if (typeof first.unref === "function") first.unref();
+}
+
+let _tournamentIoAttached = false;
+function attachTournamentSocketHandlers() {
+  if (_tournamentIoAttached) return;
+  const io = global._io;
+  if (!io) return;
+  _tournamentIoAttached = true;
+  io.on("connection", (socket) => {
+    socket.on("tournament:join", (payload) => {
+      const tournamentId = payload && typeof payload.tournamentId === "string" ? payload.tournamentId : null;
+      if (!tournamentId) return;
+      socket.join(`tournament:${tournamentId}`);
+    });
+    socket.on("tournament:leave", (payload) => {
+      const tournamentId = payload && typeof payload.tournamentId === "string" ? payload.tournamentId : null;
+      if (!tournamentId) return;
+      socket.leave(`tournament:${tournamentId}`);
+    });
+  });
+}
+
+const _tournamentIoTimer = setInterval(() => {
+  try {
+    attachTournamentSocketHandlers();
+  } catch {
+    // io がまだ無い間は次回に持ち越す
+  }
+  if (_tournamentIoAttached) clearInterval(_tournamentIoTimer);
+}, 1000);
+if (typeof _tournamentIoTimer.unref === "function") _tournamentIoTimer.unref();
+attachTournamentSocketHandlers();
+scheduleTournamentDeadlineCheck();
