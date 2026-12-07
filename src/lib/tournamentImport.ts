@@ -5,7 +5,7 @@
 // (start で作り直す)。設定は export の tournament.settings があれば引き継ぐ。
 import { prisma } from "@/lib/prisma";
 import { parseTournamentImport } from "@/lib/tournamentTypes";
-import { normalizeTournamentSettings, parseTournamentSize } from "@/lib/tournamentServer";
+import { normalizeTournamentSettings } from "@/lib/tournamentServer";
 
 export async function importTournamentFromExport(raw: unknown, ownerId: string) {
   const parsed = parseTournamentImport(raw);
@@ -15,13 +15,15 @@ export async function importTournamentFromExport(raw: unknown, ownerId: string) 
     typeof (raw as Record<string, unknown>).tournament === "object"
     ? ((raw as Record<string, unknown>).tournament as Record<string, unknown>).settings
     : undefined;
-  const sizeBody = rawSettings && typeof rawSettings === "object" && typeof (rawSettings as any).size === "number"
-    ? { size: (rawSettings as any).size }
-    : { size: 8 };
-  const { size } = parseTournamentSize(sizeBody);
+  // 2026-12-07 D班: settings.size が旧エクスポートに残っていても無視する
+  // (normalizeTournamentSettings が size を読まない)。参加人数は固定しない。
+  // 2026-12-07 F班: 過去の voteStartAt でも受け入れる (復元のため。
+  // export 時は未来だった開始時刻が import 時には過去になっているのが普通。
+  // 過去時刻は votingOpen=true になるので、復元直後から投票可)。
+  // 不正な形式の voteStartAt は normalize が null に落とす (復元は続ける)。
   const { settings } = normalizeTournamentSettings(
-    rawSettings && typeof rawSettings === "object" ? { settings: rawSettings, size } : { size },
-    size,
+    rawSettings && typeof rawSettings === "object" ? { settings: rawSettings } : {},
+    { allowPastVoteStartAt: true },
   );
   const created = await prisma.$transaction(async (tx) => {
     const t = await tx.tournament.create({
@@ -29,7 +31,6 @@ export async function importTournamentFromExport(raw: unknown, ownerId: string) 
         title: data.title,
         description: data.description,
         status: "collecting",
-        size,
         settings: settings as any,
         creatorId: ownerId,
       },

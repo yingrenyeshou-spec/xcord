@@ -6,21 +6,15 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Trophy } from "lucide-react";
 import { createTournament } from "@/lib/tournamentApi";
-import type { CreateTournamentInput, SeedMode, TournamentSize, WinMode } from "@/lib/tournamentTypes";
-import {
-  TOURNAMENT_SIZES,
-  defaultCreateForm,
-  resizeRoundDeadlines,
-  roundCount,
-  roundLabel,
-  validateCreateForm,
-} from "@/lib/tournamentTypes";
+import type { CreateTournamentInput, SeedMode, WinMode } from "@/lib/tournamentTypes";
+import { defaultCreateForm, validateCreateForm } from "@/lib/tournamentTypes";
 import { useMe } from "@/hooks/useSharedData";
 
 const SEED_MODE_LABEL: Record<SeedMode, string> = {
   random: "ランダム",
   manual: "手動",
   class: "クラス分散",
+  approval: "承認順",
 };
 
 const inputCls =
@@ -30,6 +24,9 @@ export default function TournamentNewPage() {
   const router = useRouter();
   const { data: me } = useMe();
   const [form, setForm] = useState<CreateTournamentInput>(defaultCreateForm);
+  // 投票開始日時 (datetime-local の文字列。空=すぐ投票可)。CreateTournamentInput
+  // には含めず、送信時に ISO 文字列として別途送る (F班のサーバー側で settings.voteStartAt へ)。
+  const [voteStartAt, setVoteStartAt] = useState("");
   const [errors, setErrors] = useState<string[]>([]);
   const [submitting, setSubmitting] = useState(false);
 
@@ -37,14 +34,6 @@ export default function TournamentNewPage() {
 
   function set<K extends keyof CreateTournamentInput>(key: K, value: CreateTournamentInput[K]) {
     setForm((prev) => ({ ...prev, [key]: value }));
-  }
-
-  function setSize(size: TournamentSize) {
-    setForm((prev) => ({
-      ...prev,
-      size,
-      roundDeadlineMinutes: resizeRoundDeadlines(prev.roundDeadlineMinutes, size),
-    }));
   }
 
   function setDeadline(round: number, minutes: number | null) {
@@ -58,6 +47,15 @@ export default function TournamentNewPage() {
     e.preventDefault();
     if (submitting || !canCreate) return;
     const errs = validateCreateForm(form);
+    // 締切 (1〜6回戦分) は validateCreateForm が見る (D班: MAX_TOURNAMENT_ROUNDS=6)。
+    // 投票開始日時: 空=すぐ投票可。過去時刻は作成前に弾く (サーバー側でも400)。
+    let voteStartAtIso: string | null = null;
+    if (voteStartAt) {
+      const t = new Date(voteStartAt).getTime();
+      if (Number.isNaN(t)) errs.push("投票開始日時が正しくありません");
+      else if (t < Date.now()) errs.push("投票開始日時は過去の時刻にできません");
+      else voteStartAtIso = new Date(t).toISOString();
+    }
     if (errs.length > 0) {
       setErrors(errs);
       return;
@@ -65,7 +63,7 @@ export default function TournamentNewPage() {
     setErrors([]);
     setSubmitting(true);
     try {
-      const t = await createTournament(form);
+      const t = await createTournament(form, { voteStartAt: voteStartAtIso });
       router.push(`/tournaments/${t.id}`);
     } catch (err: any) {
       setErrors([err?.message || "作成できませんでした"]);
@@ -115,25 +113,6 @@ export default function TournamentNewPage() {
             </div>
 
             <div>
-              <span className="block text-sm font-bold mb-1">参加人数</span>
-              <div className="flex gap-2">
-                {TOURNAMENT_SIZES.map((n) => (
-                  <button
-                    key={n}
-                    type="button"
-                    onClick={() => setSize(n)}
-                    aria-pressed={form.size === n}
-                    className={`flex-1 rounded-full border py-2 text-sm font-bold ${
-                      form.size === n ? "bg-accent text-white border-transparent" : "border-app hover:bg-tertiary"
-                    }`}
-                  >
-                    {n}人
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div>
               <label className="block text-sm font-bold mb-1">シード順</label>
               <select
                 value={form.seedMode}
@@ -151,9 +130,9 @@ export default function TournamentNewPage() {
             <div>
               <span className="block text-sm font-bold mb-1">ラウンドごとの投票締切 (分)</span>
               <div className="space-y-2">
-                {Array.from({ length: roundCount(form.size) }, (_, i) => i + 1).map((r) => (
+                {[1, 2, 3, 4, 5, 6].map((r) => (
                   <div key={r} className="flex items-center gap-2">
-                    <label className="w-20 shrink-0 text-sm">{roundLabel(form.size, r)}</label>
+                    <label className="w-20 shrink-0 text-sm">{r}回戦</label>
                     <input
                       type="number"
                       min={0}
@@ -170,6 +149,17 @@ export default function TournamentNewPage() {
                   </div>
                 ))}
               </div>
+            </div>
+
+            <div>
+              <label className="block text-sm font-bold mb-1">投票開始日時</label>
+              <input
+                type="datetime-local"
+                value={voteStartAt}
+                onChange={(e) => setVoteStartAt(e.target.value)}
+                className={inputCls}
+              />
+              <p className="mt-1 text-xs text-secondary">空欄=すぐ投票できます</p>
             </div>
 
             <div>

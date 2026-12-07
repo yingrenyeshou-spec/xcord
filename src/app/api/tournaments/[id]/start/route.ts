@@ -1,7 +1,8 @@
-// ブラケット生成 (2026-12-07 A班)。
+// ブラケット生成 (2026-12-07 A班。2026-12-07 D班で固定人数を撤廃)。
 // POST /api/tournaments/[id]/start (作成者のみ)
 // body: { manualOrder?: string[] } (seedMode=manual のときの候補 id の順番)
-// 承認済みが size 人に満たなければ 400。敗者復活 (losersBracket) は未対応のため 400。
+// 承認済みが2人以上なら開始可 (奇数でも可。不戦勝で吸収する)。
+// 敗者復活 (losersBracket) は未対応のため 400。
 import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -37,8 +38,8 @@ export async function POST(req: Request, context: Ctx) {
     where: { tournamentId: t.id, status: "approved" },
     orderBy: { createdAt: "asc" },
   });
-  if (approved.length < t.size) {
-    return NextResponse.json({ error: `承認済みの候補が足りません（${approved.length}/${t.size}人）` }, { status: 400 });
+  if (approved.length < 2) {
+    return NextResponse.json({ error: `承認済みの候補が足りません（${approved.length}人。2人以上必要です）` }, { status: 400 });
   }
   const now = new Date();
   await prisma.$transaction(async (tx) => {

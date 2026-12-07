@@ -1806,7 +1806,10 @@ model Tournament {
   title       String
   description String?
   status      String                @default("collecting")
-  size        Int                   @default(8) // 4 | 8 | 16 | 32
+  // 2026-12-07 D班 (固定人数撤廃): 参加人数は推薦で集まった承認済み候補数で
+  // 決まるため、size カラムは廃止 (migration
+  // 20261207193000_tournament_drop_size)。settings JSON 内の size は
+  // コード側で無視する (既存行の JSON は触らない)。
   settings    Json
   creatorId   String
   creator     User                  @relation("TournamentCreator", fields: [creatorId], references: [id], onDelete: Cascade)

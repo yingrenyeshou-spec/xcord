@@ -14,7 +14,7 @@ export async function POST(req: Request, context: Ctx) {
   const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
-  const t = await prisma.tournament.findUnique({ where: { id: params.id }, select: { id: true, status: true, size: true, creatorId: true } });
+  const t = await prisma.tournament.findUnique({ where: { id: params.id }, select: { id: true, status: true, creatorId: true } });
   if (!t) return NextResponse.json({ error: "トーナメントが見つかりません" }, { status: 404 });
   if (t.creatorId !== session.user.id) return NextResponse.json({ error: "作成者のみ承認できます" }, { status: 403 });
   if (t.status !== "collecting" && t.status !== "ready") {
@@ -32,10 +32,11 @@ export async function POST(req: Request, context: Ctx) {
   const candidate = await prisma.tournamentCandidate.findFirst({ where: { id: params.cid, tournamentId: t.id } });
   if (!candidate) return NextResponse.json({ error: "候補が見つかりません" }, { status: 404 });
   const updated = await prisma.tournamentCandidate.update({ where: { id: candidate.id }, data: { status } });
-  // 承認済みが size 人に達したら「開始待ち」にする (ready)。却下で割ったら collecting に戻す。
+  // 2026-12-07 D班 (固定人数撤廃): 承認済みが2人以上で「開始待ち」にする
+  // (ready)。却下で2人を割ったら collecting に戻す。
   if (t.status === "collecting" || t.status === "ready") {
     const approvedCount = await prisma.tournamentCandidate.count({ where: { tournamentId: t.id, status: "approved" } });
-    const nextStatus = approvedCount >= t.size ? "ready" : "collecting";
+    const nextStatus = approvedCount >= 2 ? "ready" : "collecting";
     if (nextStatus !== t.status) {
       await prisma.tournament.update({ where: { id: t.id }, data: { status: nextStatus } });
     }

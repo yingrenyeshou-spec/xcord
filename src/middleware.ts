@@ -85,6 +85,20 @@ export async function middleware(req: NextRequest) {
     return NextResponse.next();
   }
 
+  // トーナメント詳細の公開 (2026-12-07 B班: ゲスト推薦)。
+  // 詳細ページと、詳細表示に必要な2つの GET だけを未認証で通す
+  // (一覧 /api/tournaments や export/share/matches/vote 等は対象外)。
+  // POST /api/tournaments/[id]/candidates は下の API 判定で素通りさせる
+  // (A班のゲスト受付と対になる。ルート側が nominatorId null・承認待ちで
+  // 保存し、レート制限・入力検証も担う)。CSRF チェックはそのまま通るため
+  // ログイン中の他サイトからの投稿はここで弾かれる。
+  const isPublicTournamentGet =
+    (req.method === "GET" || req.method === "HEAD") &&
+    (/^\/tournaments\/[^/]+$/.test(pathname) ||
+      /^\/api\/tournaments\/[^/]+$/.test(pathname) ||
+      /^\/api\/tournaments\/[^/]+\/candidates$/.test(pathname));
+  if (isPublicTournamentGet) return NextResponse.next();
+
   // CSRF チェック: 非 GET の /api/* で Origin/Referer が自サイトと違うものは 403。
   if (
     pathname.startsWith("/api/") &&
@@ -112,9 +126,13 @@ export async function middleware(req: NextRequest) {
     secureCookie: process.env.NODE_ENV === "production",
   });
 
-  // API: 未認証は401(各ルート内でも二重チェック済みだが、ここでも早期return)
+  // API: 未認証は401(各ルート内でも二重チェック済みだが、ここでも早期return)。
+  // 例外はゲスト推薦の POST 1本のみ (2026-12-07 B班。A班のルート側で
+  // 未認証を受け付けるよう変更中。CSRF チェックは上で済ませている)。
   if (pathname.startsWith("/api/")) {
-    if (!token) return NextResponse.json({ error: "未認証" }, { status: 401 });
+    const isGuestCandidatePost =
+      req.method === "POST" && /^\/api\/tournaments\/[^/]+\/candidates$/.test(pathname);
+    if (!token && !isGuestCandidatePost) return NextResponse.json({ error: "未認証" }, { status: 401 });
     return NextResponse.next();
   }
 

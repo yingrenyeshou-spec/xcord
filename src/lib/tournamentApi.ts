@@ -79,11 +79,21 @@ export async function fetchTournamentDetail(id: string): Promise<TournamentDetai
   return detail;
 }
 
-export async function createTournament(input: CreateTournamentInput): Promise<Tournament> {
+export async function createTournament(
+  input: CreateTournamentInput,
+  extra?: { voteStartAt?: string | null },
+): Promise<Tournament> {
+  const payload = buildCreateTournamentPayload(input) as Record<string, unknown>;
+  // 固定人数は廃止 (2026-12-07 E班/D班): size は送らない。
+  // D班が buildCreateTournamentPayload から size を消したため、現在この
+  // delete は no-op (念のためのガードとして残す)。
+  delete payload.size;
+  // 投票開始日時 (F班契約: settings.voteStartAt)。未指定 (null) なら送らない。
+  if (extra?.voteStartAt) payload.voteStartAt = extra.voteStartAt;
   const data = await api<any>("/api/tournaments", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(buildCreateTournamentPayload(input)),
+    body: JSON.stringify(payload),
   });
   return (data?.tournament ?? data) as Tournament;
 }

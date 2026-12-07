@@ -7,7 +7,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
 import { isJsonBodyTooLargeError, parseJsonBody } from "@/lib/safeJson";
-import { normalizeTournamentSettings, parseTournamentSize, settingsOf } from "@/lib/tournamentServer";
+import { normalizeTournamentSettings, settingsOf } from "@/lib/tournamentServer";
 
 const creatorSelect = { id: true, username: true, displayName: true, avatarUrl: true, isVerified: true } as const;
 
@@ -23,7 +23,6 @@ function shapeListItem(t: any) {
       : null,
     createdAt: t.createdAt.toISOString(),
     updatedAt: t.updatedAt.toISOString(),
-    size: t.size,
     settings: settingsOf(t),
     candidateCount: t._count?.candidates ?? 0,
     matchCount: t._count?.matches ?? 0,
@@ -74,14 +73,13 @@ export async function POST(req: Request) {
   if (!title) errors.push("タイトルを入力してください");
   if (title.length > 100) errors.push("タイトルは100文字以内にしてください");
   if (description.length > 1000) errors.push("説明は1000文字以内にしてください");
-  const { size, errors: sizeErrors } = parseTournamentSize(body);
-  errors.push(...sizeErrors);
-  const { settings, errors: settingsErrors } = normalizeTournamentSettings(body, size);
+  // 2026-12-07 D班: 参加人数 (size) は廃止。送られてきても無視する。
+  const { settings, errors: settingsErrors } = normalizeTournamentSettings(body);
   errors.push(...settingsErrors);
   if (errors.length > 0) return NextResponse.json({ error: errors.join(" / ") }, { status: 400 });
 
   const created = await prisma.tournament.create({
-    data: { title, description: description || null, status: "collecting", size, settings: settings as any, creatorId: session.user.id },
+    data: { title, description: description || null, status: "collecting", settings: settings as any, creatorId: session.user.id },
     include: { creator: { select: creatorSelect }, _count: { select: { candidates: true, matches: true } } },
   });
   return NextResponse.json(shapeListItem(created), { status: 201 });

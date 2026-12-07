@@ -9,8 +9,8 @@ import { prisma } from "@/lib/prisma";
 import { isJsonBodyTooLargeError, parseJsonBody } from "@/lib/safeJson";
 import {
   normalizeTournamentSettings,
-  parseTournamentSize,
   settleDueMatches,
+  settingsOf,
   shapeTournamentDetail,
 } from "@/lib/tournamentServer";
 
@@ -70,15 +70,23 @@ export async function PATCH(req: Request, context: Ctx) {
     if (description.length > 1000) errors.push("説明は1000文字以内にしてください");
     else data.description = description || null;
   }
-  let size = t.size;
-  if (body.size !== undefined) {
-    const parsed = parseTournamentSize(body);
-    errors.push(...parsed.errors);
-    size = parsed.size;
-    data.size = size;
-  }
-  if (body.settings !== undefined || body.seedMode !== undefined || body.seeding !== undefined || body.roundDeadlineMinutes !== undefined) {
-    const { settings, errors: settingsErrors } = normalizeTournamentSettings({ ...body, size }, size);
+  // 2026-12-07 D班: 参加人数 (size) の変更は廃止。body.size が来ても無視する。
+  // 2026-12-07 F班: voteStartAt の変更も settings 再生成のトリガーにする
+  // (トップレベル・settings 入れ子の両方)。
+  // settings の再生成は既存 settings を下敷きにして行う。PATCH は部分更新の
+  // ため、送られていない項目を既定値で上書きしない (voteStartAt だけの
+  // PATCH でシード順・締切などが初期値に戻るのを防ぐ。逆に、voteStartAt を
+  // 送らない settings PATCH でも既存の voteStartAt は残る)。
+  const nestedSettings = body.settings && typeof body.settings === "object" ? body.settings : undefined;
+  if (
+    body.settings !== undefined ||
+    body.seedMode !== undefined ||
+    body.seeding !== undefined ||
+    body.roundDeadlineMinutes !== undefined ||
+    body.voteStartAt !== undefined ||
+    nestedSettings?.voteStartAt !== undefined
+  ) {
+    const { settings, errors: settingsErrors } = normalizeTournamentSettings({ ...settingsOf(t as any), ...body });
     errors.push(...settingsErrors);
     data.settings = settings as any;
   }

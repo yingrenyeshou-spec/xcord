@@ -2,6 +2,9 @@
 // POST   /api/tournaments/[id]/matches/[mid]/vote { candidateId }
 //        1人1対戦1票 (DB のユニーク制約で保証)。変更は設定の allowVoteChange に従う。
 //        締切後は 400。同じ候補への再投票はそのまま 200 (変更なし)。
+//        投票開始時刻 (settings.voteStartAt) の前は 400「投票はまだ始まっていません」
+//        (2026-12-07 F班。DELETE には開始前チェックを入れない。開始前に票は
+//        存在しないため DELETE は「投票していません」404 になる)。
 // DELETE /api/tournaments/[id]/matches/[mid]/vote
 //        取り消し。allowVoteChange=false のときは 400。
 // 勝敗は常にサーバー側で票数を数えて決める。firstTo 到達時は即確定する。
@@ -11,6 +14,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
 import { isJsonBodyTooLargeError, parseJsonBody } from "@/lib/safeJson";
+import { isVotingOpen } from "@/lib/tournamentTypes";
 import {
   emitTournament,
   maybeDecideByFirstTo,
@@ -52,6 +56,11 @@ export async function POST(req: Request, context: Ctx) {
   await settleDueMatches(t.id);
   const fresh = await prisma.tournamentMatch.findUnique({ where: { id: m.id } });
   if (!fresh) return NextResponse.json({ error: "対戦が見つかりません" }, { status: 404 });
+  // 2026-12-07 F班: 投票開始時刻の前は投票できない。レート制限より前に
+  // 判定する (開始前の連打で制限枠を消費し、開始直後に投票できなくなるのを防ぐ)。
+  if (!isVotingOpen(settingsOf(t as any).voteStartAt)) {
+    return NextResponse.json({ error: "投票はまだ始まっていません" }, { status: 400 });
+  }
   if (isRateLimited(`tournament-vote:${session.user.id}`, 30, 60_000)) {
     return NextResponse.json({ error: "投票が多すぎます。少し待ってください" }, { status: 429 });
   }

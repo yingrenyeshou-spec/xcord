@@ -13,11 +13,14 @@ function toast(text: string) {
 export default function CandidateForm({
   tournamentId,
   mode,
+  hideImage,
   onSubmitted,
 }: {
   tournamentId: string;
   /** recommend: 誰でもできる推薦 / direct: 作成者の直接追加 */
   mode: "recommend" | "direct";
+  /** ゲスト (未ログイン) は /api/upload が使えないため画像欄を出さない */
+  hideImage?: boolean;
   onSubmitted?: () => void;
 }) {
   const [name, setName] = useState("");
@@ -59,7 +62,7 @@ export default function CandidateForm({
       setGrade("");
       setNote("");
       setImages([]);
-      toast(mode === "direct" ? "追加しました" : "推薦しました");
+      toast(mode === "direct" ? "追加しました" : "推薦しました（承認待ち）");
       onSubmitted?.();
     } catch {
       toast("送信できませんでした");
@@ -91,10 +94,12 @@ export default function CandidateForm({
           <span className="mb-1 block text-xs text-muted">一言メモ</span>
           <input className={inputCls} value={note} maxLength={200} onChange={(e) => setNote(e.target.value)} placeholder="一言メモ（任意）" />
         </label>
-        <div className="col-span-2">
-          <span className="mb-1 block text-xs text-muted">画像（任意）</span>
-          <ImageUploadButton images={images} setImages={setImages} max={1} folder="posts" />
-        </div>
+        {!hideImage && (
+          <div className="col-span-2">
+            <span className="mb-1 block text-xs text-muted">画像（任意）</span>
+            <ImageUploadButton images={images} setImages={setImages} max={1} folder="posts" />
+          </div>
+        )}
       </div>
       {errors.length > 0 && (
         <ul className="mt-2 text-sm text-red-400">

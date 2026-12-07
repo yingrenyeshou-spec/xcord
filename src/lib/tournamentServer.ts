@@ -1,12 +1,16 @@
 // トーナメントのサーバー側共通処理 (2026-12-07 A班)。
-// 共有の型・純粋関数 (seedCandidates / feedTarget / roundCount /
+// 共有の型・純粋関数 (seedCandidates / feedTargetForTotalRounds / roundCount /
 // validateCandidateInput / parseTournamentImport / buildTournamentExport)
 // は src/lib/tournamentTypes.ts (B班/C班) を使う。ここは DB と勝敗判定だけ。
 import { prisma } from "./prisma";
 import {
-  TOURNAMENT_SIZES,
+  MAX_TOURNAMENT_ROUNDS,
+  MIN_TOURNAMENT_PARTICIPANTS,
+  bracketSeedOrder,
   buildTournamentExport,
-  feedTarget,
+  feedTargetForTotalRounds,
+  isVotingOpen,
+  parseVoteStartAt,
   roundCount,
   seedCandidates,
 } from "./tournamentTypes";
@@ -17,7 +21,6 @@ import type {
   TournamentCandidate as SharedCandidate,
   TournamentMatch as SharedMatch,
   TournamentSettings,
-  TournamentSize,
   WinMode,
 } from "./tournamentTypes";
 
@@ -26,7 +29,7 @@ export type TournamentRow = {
   title: string;
   description: string | null;
   status: string;
-  size: number;
+  // 2026-12-07 D班: size カラム廃止。参加人数は承認済み候補数で決まる。
   settings: unknown;
   creatorId: string;
   createdAt: Date;
@@ -67,28 +70,35 @@ export type VoteRow = { userId: string; candidateId: string; createdAt: Date };
 // settings の正規化。B班の buildCreateTournamentPayload が送るフラットな
 // 形と、task 指定の settings 入れ子の両方を受け付ける。
 // seeding は seedMode の別名 ("class-spread" は "class" に寄せる)。
+// 2026-12-07 D班: 固定サイズは廃止。body / settings 内の size が来ても
+// 無視する (旧クライアント・旧エクスポートとの互換のためエラーにしない)。
+// roundDeadlineMinutes は人数に依存しない最大 MAX_TOURNAMENT_ROUNDS
+// ラウンド分まで受け付け、開始時に実際の総ラウンド数に合わせて読む。
+// 足りない分は null (=締切なし) 扱い。
 // ---------------------------------------------------------------------------
-export function normalizeTournamentSettings(body: any, size: number): { settings: TournamentSettings; errors: string[] } {
+export function normalizeTournamentSettings(
+  body: any,
+  opts?: { allowPastVoteStartAt?: boolean },
+): { settings: TournamentSettings; errors: string[] } {
   const errors: string[] = [];
   const nested = body && typeof body === "object" && body.settings && typeof body.settings === "object" ? body.settings : {};
   const flat = body && typeof body === "object" ? body : {};
   const pick = (key: string) => (nested[key] !== undefined ? nested[key] : flat[key]);
 
-  const totalRounds = Math.log2(size);
   const rawDeadlines = pick("roundDeadlineMinutes");
   const roundDeadlineMinutes: Record<number, number | null> = {};
-  for (let r = 1; r <= totalRounds; r++) {
+  for (let r = 1; r <= MAX_TOURNAMENT_ROUNDS; r++) {
     const v = rawDeadlines && typeof rawDeadlines === "object" ? rawDeadlines[r] ?? rawDeadlines[String(r)] : undefined;
     if (v === null || v === undefined) roundDeadlineMinutes[r] = 1440;
     else if (Number.isInteger(v) && v >= 0) roundDeadlineMinutes[r] = v;
     else errors.push(`${r}回戦の締切は0以上の分数で入力してください`);
   }
 
-  let seedMode = pick("seedMode") ?? pick("seeding") ?? "random";
+  let seedMode = pick("seedMode") ?? pick("seeding") ?? "approval";
   if (seedMode === "class-spread") seedMode = "class";
-  if (seedMode !== "random" && seedMode !== "manual" && seedMode !== "class") {
-    errors.push("シード順は random / manual / class-spread から選んでください");
-    seedMode = "random";
+  if (seedMode !== "random" && seedMode !== "manual" && seedMode !== "class" && seedMode !== "approval") {
+    errors.push("シード順は approval / random / manual / class-spread から選んでください");
+    seedMode = "approval";
   }
   const winMode = pick("winMode") ?? "majority";
   if (winMode !== "majority" && winMode !== "firstTo") {
@@ -104,8 +114,14 @@ export function normalizeTournamentSettings(body: any, size: number): { settings
     const v = pick(key);
     return v === undefined || v === null ? def : !!v;
   };
+  // 2026-12-07 F班: 投票開始時刻。未指定/null＝すぐ投票可。過去時刻は
+  // 作成・PATCH では 400 (errors に入れる)。import 時だけ
+  // allowPastVoteStartAt=true で受け入れる (復元のため)。
+  const parsedVoteStart = parseVoteStartAt(pick("voteStartAt"), {
+    allowPastVoteStartAt: opts?.allowPastVoteStartAt,
+  });
+  if (!parsedVoteStart.ok && parsedVoteStart.error) errors.push(parsedVoteStart.error);
   const settings: TournamentSettings = {
-    size: size as TournamentSize,
     seedMode: seedMode as SeedMode,
     roundDeadlineMinutes,
     allowVoteChange: boolField("allowVoteChange", true),
@@ -114,30 +130,32 @@ export function normalizeTournamentSettings(body: any, size: number): { settings
     firstToVotes: Number.isInteger(firstToVotes) ? firstToVotes : 10,
     thirdPlace: boolField("thirdPlace", false),
     losersBracket: boolField("losersBracket", false),
+    voteStartAt: parsedVoteStart.ok ? parsedVoteStart.value : null,
   };
   return { settings, errors };
 }
 
-export function parseTournamentSize(body: any): { size: number; errors: string[] } {
-  const size = body?.size ?? body?.settings?.size ?? 8;
-  if (!TOURNAMENT_SIZES.includes(size)) {
-    return { size: 8, errors: ["参加人数は 4 / 8 / 16 / 32 から選んでください"] };
-  }
-  return { size, errors: [] };
-}
-
 export function settingsOf(t: TournamentRow): TournamentSettings {
   const s = (t.settings ?? {}) as Partial<TournamentSettings>;
-  const size = (TOURNAMENT_SIZES.includes(t.size as TournamentSize) ? t.size : 8) as TournamentSize;
-  const totalRounds = roundCount(size);
   const roundDeadlineMinutes: Record<number, number | null> = {};
-  for (let r = 1; r <= totalRounds; r++) {
+  for (let r = 1; r <= MAX_TOURNAMENT_ROUNDS; r++) {
     const v = (s.roundDeadlineMinutes as any)?.[r] ?? (s.roundDeadlineMinutes as any)?.[String(r)];
     roundDeadlineMinutes[r] = v === null || v === undefined ? 1440 : v;
   }
+  const seedModeRaw = (s as any).seedMode;
+  // 2026-12-07 F班: 投票開始時刻。無効な文字列・未指定は null (すぐ投票可)。
+  // 既存トーナメント (voteStartAt なし) は null になり従来通り。
+  const voteStartRaw = (s as any).voteStartAt;
+  let voteStartAt: string | null = null;
+  if (typeof voteStartRaw === "string" && voteStartRaw.trim() !== "") {
+    const t = Date.parse(voteStartRaw);
+    if (!Number.isNaN(t)) voteStartAt = new Date(t).toISOString();
+  }
   return {
-    size,
-    seedMode: s.seedMode === "manual" || s.seedMode === "class" ? s.seedMode : "random",
+    seedMode:
+      seedModeRaw === "manual" || seedModeRaw === "class" || seedModeRaw === "random" || seedModeRaw === "approval"
+        ? seedModeRaw
+        : "approval",
     roundDeadlineMinutes,
     allowVoteChange: s.allowVoteChange !== false,
     showLiveCounts: s.showLiveCounts !== false,
@@ -145,6 +163,7 @@ export function settingsOf(t: TournamentRow): TournamentSettings {
     firstToVotes: Number.isInteger(s.firstToVotes) && (s.firstToVotes as number) >= 1 ? (s.firstToVotes as number) : 10,
     thirdPlace: !!s.thirdPlace,
     losersBracket: !!s.losersBracket,
+    voteStartAt,
   };
 }
 
@@ -228,7 +247,9 @@ export async function shapeTournamentDetail(
       firstToVotes: settings.winMode === "firstTo" ? settings.firstToVotes : null,
     }),
   );
-  const final = matches.find((m) => m.kind === "main" && m.round === roundCount(settings.size));
+  const final = matches
+    .filter((m) => m.kind === "main")
+    .sort((a, b) => b.round - a.round)[0];
   return {
     id: t.id,
     title: t.title,
@@ -241,6 +262,11 @@ export async function shapeTournamentDetail(
     createdAt: t.createdAt.toISOString(),
     updatedAt: t.updatedAt.toISOString(),
     settings,
+    // 2026-12-07 F班: 投票開始時刻と投票可否をトップレベルにも載せる
+    // (E班との契約)。votingOpen は GET のたびに現在時刻で計算する
+    // (cron 不要。開始時刻を過ぎれば次の GET から true になる)。
+    voteStartAt: settings.voteStartAt,
+    votingOpen: isVotingOpen(settings.voteStartAt),
     candidates: candidates.map((c) => shapeCandidate(c, c.nominatorId ? nominators.get(c.nominatorId) ?? null : null)),
     matches: shapedMatches,
     championId: final?.winnerId ?? null,
@@ -282,9 +308,18 @@ export function decideWinnerId(match: MatchRow, votes: VoteRow[]): string | null
 
 type Tx = Parameters<Parameters<typeof prisma.$transaction>[0]>[0];
 
-async function openNextRoundSlot(tx: Tx, tournament: TournamentRow, match: MatchRow, winnerId: string, now: Date) {
+/** tx 内の main 対戦の最大ラウンド = 総ラウンド数 (ブラケットは開始時に全ラウンド分作る)。 */
+async function totalRoundsInTx(tx: Tx, tournamentId: string): Promise<number> {
+  const rows = await tx.tournamentMatch.findMany({
+    where: { tournamentId, kind: "main" },
+    select: { round: true },
+  });
+  return Math.max(0, ...rows.map((r) => r.round));
+}
+
+async function openNextRoundSlot(tx: Tx, tournament: TournamentRow, match: MatchRow, winnerId: string, now: Date, totalRounds: number) {
   const settings = settingsOf(tournament);
-  const target = feedTarget(settings.size, match.round, match.position, "main");
+  const target = feedTargetForTotalRounds(totalRounds, match.round, match.position, "main");
   if (!target) return;
   const next = await tx.tournamentMatch.findFirst({
     where: { tournamentId: tournament.id, kind: "main", round: target.round, position: target.position },
@@ -307,6 +342,7 @@ async function openNextRoundSlot(tx: Tx, tournament: TournamentRow, match: Match
  */
 export async function decideMatchInTx(tx: Tx, tournament: TournamentRow, match: MatchRow, now: Date): Promise<MatchRow> {
   const settings = settingsOf(tournament);
+  const totalRounds = await totalRoundsInTx(tx, tournament.id);
   const votes = await tx.tournamentVote.findMany({ where: { matchId: match.id }, orderBy: { createdAt: "asc" } });
   const winnerId = decideWinnerId(match, votes);
   const updated = await tx.tournamentMatch.update({
@@ -314,9 +350,8 @@ export async function decideMatchInTx(tx: Tx, tournament: TournamentRow, match: 
     data: { status: "decided", winnerId },
   });
   if (winnerId && match.kind === "main") {
-    await openNextRoundSlot(tx, tournament, match, winnerId, now);
+    await openNextRoundSlot(tx, tournament, match, winnerId, now, totalRounds);
   }
-  const totalRounds = roundCount(settings.size);
   if (match.kind === "main" && match.round === totalRounds - 1 && settings.thirdPlace && winnerId) {
     // 準決勝が両方決まったら、敗者同士の3位決定戦を作る。
     const semis = await tx.tournamentMatch.findMany({
@@ -414,7 +449,31 @@ export async function maybeDecideByFirstTo(tournament: TournamentRow, matchId: s
   return decided as MatchRow | null;
 }
 
-/** ブラケット生成 (start 用)。承認済み候補をシード順に並べて初戦を作り、後のラウンド分も先に作る。 */
+/**
+ * ブラケット生成 (start 用)。承認済み候補をシード順に並べて初戦を作り、後のラウンド分も先に作る。
+ *
+ * 2026-12-07 D班 (固定人数撤廃): 承認済み N 人 (N>=2) で開始可。
+ * 総ラウンド数 R = ceil(log2(N))、ブラケット枠 P = 2^R。
+ * 2の冪に足りない B = P - N 人分は不戦勝 (bye) で吸収する。
+ *
+ * 不戦勝の付与: 標準シード順 (bracketSeedOrder) で上位シードに与える。
+ * 標準シード順は隣り合う2スロットが相補ペア (和が P+1) のため、
+ * 不戦勝が1対戦に2つ入ることはなく、上位 B シードがちょうど1回ずつ
+ * 不戦勝を得る。既定の seedMode は "approval" (早く承認された候補が
+ * 上位シード) のため、不戦勝は承認の早い候補へ行く。
+ *
+ * 不戦勝マッチの表現 (E班向け):
+ * - 1回戦の不戦勝マッチは candidateAId=不戦勝の候補、candidateBId=null、
+ *   status="decided"、winnerId=candidateAId、deadlineAt=null で作る。
+ *   (既存の MatchRow の status/winner の語彙そのまま。votesA/votesB は 0。
+ *   isVoteOpen は candidateBId が無いため false になる。)
+ * - 作成直後に既存の feedTarget (次ラウンドへの送り) で勝者を次ラウンドへ
+ *   送る (openNextRoundSlot を流用)。送り先のもう片方の枠が空なら
+ *   次ラウンドは upcoming のまま、両枠が埋まれば open になり、
+ *   そのラウンドの roundDeadlineMinutes から締切を付ける。
+ * - 不戦勝マッチ自体は「決着済み」として表示する。UI では candidateBId が
+ *   null かつ status="decided" の 1回戦マッチを「不戦勝」と表示すること。
+ */
 export async function createBracketInTx(
   tx: Tx,
   tournament: TournamentRow,
@@ -423,6 +482,10 @@ export async function createBracketInTx(
   now: Date,
 ) {
   const settings = settingsOf(tournament);
+  const n = approved.length;
+  if (n < MIN_TOURNAMENT_PARTICIPANTS) {
+    throw new Error(`承認済みの候補が足りません（${n}人。2人以上必要です）`);
+  }
   const seeded = seedCandidates(
     approved.map((c) => ({
       id: c.id,
@@ -440,15 +503,41 @@ export async function createBracketInTx(
     settings.seedMode,
     manualOrder,
   );
-  const totalRounds = roundCount(settings.size);
+  const totalRounds = roundCount(n);
+  const bracketSizeValue = 2 ** totalRounds;
+  const seedOrder = bracketSeedOrder(bracketSizeValue);
+  // seedOrder[i] はスロット i (0始まり) に入るシード番号 (1始まり)。
+  // シード s の候補は seeded[s-1]。存在しないシード (>N) のスロットは空き。
+  const slotCandidate = (slotIndex: number): CandidateRow | undefined => {
+    const seed = seedOrder[slotIndex];
+    return seed <= n ? (seeded[seed - 1] as unknown as CandidateRow | undefined) : undefined;
+  };
   const firstMins = settings.roundDeadlineMinutes[1];
   const firstDeadline = firstMins === null || firstMins === undefined ? null : new Date(now.getTime() + firstMins * 60_000);
+  // 全ラウンド分の枠を先に作る。1回戦以外は候補未定の upcoming。
   for (let r = 1; r <= totalRounds; r++) {
-    const count = settings.size / 2 ** r;
+    const count = 2 ** (totalRounds - r);
     for (let pos = 1; pos <= count; pos++) {
       const isFirst = r === 1;
-      const a = isFirst ? seeded[(pos - 1) * 2] : undefined;
-      const b = isFirst ? seeded[(pos - 1) * 2 + 1] : undefined;
+      let a: CandidateRow | undefined;
+      let b: CandidateRow | undefined;
+      let status: string = "upcoming";
+      let deadline: Date | null = null;
+      if (isFirst) {
+        a = slotCandidate((pos - 1) * 2);
+        b = slotCandidate((pos - 1) * 2 + 1);
+        if (a && b) {
+          status = "open";
+          deadline = firstDeadline;
+        } else if (a || b) {
+          // 不戦勝: 片方だけいる対戦は作成時に決着済みにする。
+          status = "decided";
+        } else {
+          // 標準シード順では起こらない (相補ペアのため)。保険として upcoming。
+          status = "upcoming";
+        }
+      }
+      const winner = status === "decided" ? (a ?? b) : undefined;
       await tx.tournamentMatch.create({
         data: {
           tournamentId: tournament.id,
@@ -457,11 +546,21 @@ export async function createBracketInTx(
           position: pos,
           candidateAId: a?.id ?? null,
           candidateBId: b?.id ?? null,
-          status: isFirst ? "open" : "upcoming",
-          deadlineAt: isFirst ? firstDeadline : null,
+          status,
+          deadlineAt: deadline,
+          winnerId: winner?.id ?? null,
         },
       });
     }
+  }
+  // 不戦勝の勝者を次ラウンドへ送る (通常の勝者の送りと同じ経路)。
+  const byeMatches = await tx.tournamentMatch.findMany({
+    where: { tournamentId: tournament.id, kind: "main", round: 1, status: "decided" },
+    orderBy: { position: "asc" },
+  });
+  for (const m of byeMatches) {
+    if (!m.winnerId) continue;
+    await openNextRoundSlot(tx, tournament, m as MatchRow, m.winnerId, now, totalRounds);
   }
   await tx.tournament.update({ where: { id: tournament.id }, data: { status: "running" } });
   return seeded;
@@ -498,8 +597,9 @@ export function buildExport(tournament: TournamentRow, candidates: CandidateRow[
       })),
     },
   );
-  // C班の型には無いが、復元時に設定 (size / 締切 / 勝敗方式) を引き継ぐため
+  // C班の型には無いが、復元時に設定 (締切 / 勝敗方式) を引き継ぐため
   // tournament.settings に入れておく。parseTournamentImport は未知の項目を無視する。
+  // 2026-12-07 D班: settings に size はもう含まれない (export に size を含めない)。
   return { ...exp, tournament: { ...exp.tournament, settings } };
 }
 

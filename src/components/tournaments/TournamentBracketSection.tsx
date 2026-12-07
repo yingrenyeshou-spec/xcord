@@ -21,13 +21,12 @@ import type {
   TournamentCandidate,
   TournamentMatch,
   TournamentSettings,
-  TournamentSize,
 } from "@/lib/tournamentTypes";
 import {
-  TOURNAMENT_SIZES,
   applyVoteOptimistic,
   approvedCandidates,
   championOf,
+  isVotingOpen,
   resolveVoteAction,
 } from "@/lib/tournamentTypes";
 
@@ -49,19 +48,21 @@ function normalizeDetail(data: any): {
   settings: TournamentSettings | null;
   matches: TournamentMatch[];
   championId: string | null;
+  voteStartAt: string | null;
 } {
   const t = data?.tournament ?? data ?? {};
   const settings = (data?.settings ?? t?.settings ?? null) as TournamentSettings | null;
   const matches = (Array.isArray(data?.matches) ? data.matches : (Array.isArray(t?.matches) ? t.matches : [])) as TournamentMatch[];
   const championId = (data?.championId ?? t?.championId ?? championOf(matches)) as string | null;
-  return { settings, matches, championId };
+  const voteStartAt = (data?.voteStartAt ?? t?.voteStartAt ?? settings?.voteStartAt ?? null) as string | null;
+  return { settings, matches, championId, voteStartAt };
 }
 
-function inferSize(settings: TournamentSettings | null, matches: TournamentMatch[]): TournamentSize {
-  if (settings?.size && (TOURNAMENT_SIZES as readonly number[]).includes(settings.size)) return settings.size;
-  const maxRound = Math.max(0, ...matches.filter((m) => m.kind === "main").map((m) => m.round));
-  const size = 2 ** Math.max(1, maxRound) as TournamentSize;
-  return (TOURNAMENT_SIZES as readonly number[]).includes(size) ? size : 8;
+// 投票開始時刻の短い表示 (例: 12/7 21:00)。
+function formatVoteStart(voteStartAt: string): string {
+  const d = new Date(voteStartAt);
+  if (Number.isNaN(d.getTime())) return "";
+  return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
 
 export default function TournamentBracketSection({
@@ -76,10 +77,13 @@ export default function TournamentBracketSection({
   isCreator: boolean;
 }) {
   const { data, mutate } = useSWR(tournamentId ? `/api/tournaments/${tournamentId}` : null, fetcher);
-  const { settings, matches, championId } = useMemo(() => normalizeDetail(data), [data]);
-  const size = inferSize(settings, matches);
+  const { settings, matches, championId, voteStartAt } = useMemo(() => normalizeDetail(data), [data]);
   const candidatesById = useMemo(() => new Map(candidates.map((c) => [c.id, c])), [candidates]);
   const [now, setNow] = useState(() => Date.now());
+  // 投票開始時刻 (F班契約: settings.voteStartAt / 詳細 voteStartAt。未指定=すぐ投票可)。
+  // now (1秒刻み) で判定するので、開始時刻を過ぎれば再取得なしで投票可になる。
+  const votingOpen = isVotingOpen(voteStartAt, now);
+  const voteStartInMin = voteStartAt && !votingOpen ? Math.ceil((Date.parse(voteStartAt) - now) / 60_000) : null;
   const [votingMatchId, setVotingMatchId] = useState<string | null>(null);
   const [advancingId, setAdvancingId] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
@@ -147,6 +151,10 @@ export default function TournamentBracketSection({
 
   async function handleVote(match: TournamentMatch, candidateId: string) {
     if (votingMatchId) return;
+    if (!votingOpen) {
+      toast("投票はまだ始まっていません");
+      return;
+    }
     const decision = resolveVoteAction({ match, candidateId, allowVoteChange, now });
     if (decision.action === "blocked") {
       toast(decision.reason || "投票できません");
@@ -273,6 +281,11 @@ export default function TournamentBracketSection({
 
   return (
     <section className="mt-6">
+      {voteStartAt && !votingOpen && voteStartInMin !== null && (
+        <p className="mb-3 text-sm text-secondary">
+          投票開始 {formatVoteStart(voteStartAt)}・あと{voteStartInMin}分
+        </p>
+      )}
       {champion && (
         <div className="mb-4 flex items-center gap-2 rounded-2xl border border-app bg-secondary px-4 py-3">
           <Crown size={20} className="text-yellow-400 shrink-0" />
@@ -288,12 +301,12 @@ export default function TournamentBracketSection({
           <h2 className="text-base font-semibold">トーナメント表</h2>
           <div className="mt-3">
             <BracketView
-              size={size}
               matches={matches}
               candidatesById={candidatesById}
               settings={settings}
               now={now}
               votingMatchId={votingMatchId}
+              votingOpen={votingOpen}
               onVote={handleVote}
             />
           </div>

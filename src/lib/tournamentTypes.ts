@@ -347,16 +347,28 @@ export function tournamentCandidateApproveUrl(id: string, candidateId: string): 
 // 実行時依存なし。node の型除去で直接読めるよう erasable な構文だけを使う。
 // ===========================================================================
 
+export const MIN_TOURNAMENT_PARTICIPANTS = 2;
+/** ラウンドごとの締切 (roundDeadlineMinutes) を持つ最大ラウンド数。
+ * 参加人数 N の総ラウンド数は ceil(log2(N)) で、N<=64 なら 6 ラウンド以内に
+ * 収まる。7ラウンド目以降 (N>=65) の締切は未設定 (=締切なし) 扱い。 */
+export const MAX_TOURNAMENT_ROUNDS = 6;
+
+// 2026-12-07 D班 (固定人数撤廃): 4/8/16/32 の固定サイズは廃止。
+// 参加人数は承認済み候補の数 N で決まる。旧 UI (E班担当) が参照する間だけ
+// 残す互換用の定数で、新規コードは使わないこと。
+/** @deprecated 固定サイズは廃止。参加人数は承認済み候補数で決まる。 */
 export const TOURNAMENT_SIZES = [4, 8, 16, 32] as const;
+/** @deprecated 固定サイズは廃止。 */
 export type TournamentSize = (typeof TOURNAMENT_SIZES)[number];
 
-export type SeedMode = "random" | "manual" | "class";
+export type SeedMode = "random" | "manual" | "class" | "approval";
 export type WinMode = "majority" | "firstTo";
 export type MatchStatus = "upcoming" | "open" | "closed" | "decided";
 export type MatchKind = "main" | "third-place";
 
 export interface TournamentSettings {
-  size: TournamentSize;
+  // 2026-12-07 D班: size は廃止。参加人数は承認済み候補数で決まる。
+  // 既存行の settings JSON に size が残っていても settingsOf が無視する。
   seedMode: SeedMode;
   /** ラウンド番号 (1=初戦) ごとの投票締切 (ラウンド開始からの分数。null/0=締切なし) */
   roundDeadlineMinutes: Record<number, number | null>;
@@ -367,6 +379,8 @@ export interface TournamentSettings {
   firstToVotes: number;
   thirdPlace: boolean;
   losersBracket: boolean;
+  /** 投票開始時刻 (ISO 8601)。null・未指定＝すぐ投票可。2026-12-07 F班 */
+  voteStartAt: string | null;
 }
 
 export interface TournamentMatch {
@@ -398,12 +412,16 @@ export interface TournamentDetail extends Tournament {
   championId?: string | null;
   isOwner?: boolean;
   canCreate?: boolean;
+  /** 投票開始時刻 (settings.voteStartAt と同じ値。2026-12-07 F班) */
+  voteStartAt?: string | null;
+  /** 今投票できるか (未指定または現在時刻 >= voteStartAt なら true。GET のたびに計算) */
+  votingOpen?: boolean;
 }
 
 export interface CreateTournamentInput {
   title: string;
   description: string;
-  size: TournamentSize;
+  // 2026-12-07 D班: size は廃止 (参加人数は承認済み候補数で決まる)。
   seedMode: SeedMode;
   roundDeadlineMinutes: Record<number, number | null>;
   allowVoteChange: boolean;
@@ -419,7 +437,6 @@ export function buildCreateTournamentPayload(input: CreateTournamentInput): Reco
   return {
     title: input.title.trim(),
     description: input.description.trim(),
-    size: input.size,
     seedMode: input.seedMode,
     roundDeadlineMinutes: input.roundDeadlineMinutes,
     allowVoteChange: input.allowVoteChange,
@@ -431,50 +448,115 @@ export function buildCreateTournamentPayload(input: CreateTournamentInput): Reco
   };
 }
 
-export function roundCount(size: TournamentSize): number {
-  return Math.log2(size);
+// ---------------------------------------------------------------------------
+// 2026-12-07 D班 (固定人数撤廃): 以下の関数は「参加人数 N」または
+// 「総ラウンド数」から導く。固定サイズ (4/8/16/32) は使わない。
+// 2の冪に足りない分は不戦勝 (bye) で吸収する。総ラウンド数 R に対して
+// ブラケット枠は 2^R 人分で、不戦勝は 2^R - N 人分。
+// ---------------------------------------------------------------------------
+
+/** 参加人数 N の総ラウンド数。N>=2 で ceil(log2(N))。N<2 なら 0。 */
+export function roundCount(participantCount: number): number {
+  if (!Number.isFinite(participantCount) || participantCount < 2) return 0;
+  return Math.ceil(Math.log2(participantCount));
 }
 
-export function matchesPerRound(size: TournamentSize, round: number): number {
-  return size / 2 ** round;
+/** 参加人数 N のブラケット枠 (2^総ラウンド数)。 */
+export function bracketSize(participantCount: number): number {
+  return 2 ** roundCount(participantCount);
+}
+
+/** 参加人数 N のときの不戦勝の数 (ブラケット枠 - N)。 */
+export function byeCount(participantCount: number): number {
+  return bracketSize(participantCount) - participantCount;
+}
+
+/**
+ * 標準シード順 (ブラケット枠分のスロットに第何シードを置くか)。
+ * bracketSize は 2 の冪。隣り合う2スロット (1回戦の対戦) は
+ * シード番号の和が bracketSize+1 になる相補ペアなので、不戦勝枠
+ * (存在しないシード) が1対戦に2つ入ることはない。
+ * 例: 8枠 -> [1,8,5,4,3,6,7,2]、4枠 -> [1,4,3,2]。
+ */
+export function bracketSeedOrder(bracketSizeValue: number): number[] {
+  if (bracketSizeValue <= 1) return [1];
+  let order = [1, 2];
+  let size = 2;
+  while (size < bracketSizeValue) {
+    const next = size * 2;
+    const expanded: number[] = [];
+    for (const s of order) expanded.push(s, next + 1 - s);
+    order = expanded;
+    size = next;
+  }
+  return order;
+}
+
+/** 参加人数 N・ラウンド round (1=初戦) の対戦数 (不戦勝マッチを含む枠数)。 */
+export function matchesPerRound(participantCount: number, round: number): number {
+  const total = roundCount(participantCount);
+  if (round < 1 || round > total) return 0;
+  return 2 ** (total - round);
 }
 
 /** ラウンド表示名。round は 1=初戦。 */
-export function roundLabel(size: TournamentSize, round: number, kind: MatchKind = "main"): string {
+export function roundLabelForTotalRounds(totalRounds: number, round: number, kind: MatchKind = "main"): string {
   if (kind === "third-place") return "3位決定戦";
-  const total = roundCount(size);
-  if (round === total) return "決勝";
-  if (round === total - 1) return "準決勝";
-  if (round === total - 2) return "準々決勝";
+  if (round === totalRounds) return "決勝";
+  if (round === totalRounds - 1) return "準決勝";
+  if (round === totalRounds - 2) return "準々決勝";
   return `${round}回戦`;
 }
 
+/** ラウンド表示名。round は 1=初戦。第1引数は参加人数 N。 */
+export function roundLabel(participantCount: number, round: number, kind: MatchKind = "main"): string {
+  return roundLabelForTotalRounds(roundCount(participantCount), round, kind);
+}
+
 /** この対戦の勝者が進む先。決勝 (・3位決定戦) なら null。 */
-export function feedTarget(
-  size: TournamentSize,
+export function feedTargetForTotalRounds(
+  totalRounds: number,
   round: number,
   position: number,
   kind: MatchKind = "main",
 ): { round: number; position: number; slot: "A" | "B" } | null {
   if (kind !== "main") return null;
-  if (round >= roundCount(size)) return null;
+  if (round >= totalRounds) return null;
   return { round: round + 1, position: Math.ceil(position / 2), slot: position % 2 === 1 ? "A" : "B" };
 }
 
-/** 対戦一覧をラウンドごとに並べる。3位決定戦は最後の列として分離する。 */
+/** この対戦の勝者が進む先。決勝 (・3位決定戦) なら null。第1引数は参加人数 N。 */
+export function feedTarget(
+  participantCount: number,
+  round: number,
+  position: number,
+  kind: MatchKind = "main",
+): { round: number; position: number; slot: "A" | "B" } | null {
+  return feedTargetForTotalRounds(roundCount(participantCount), round, position, kind);
+}
+
+/**
+ * 対戦一覧をラウンドごとに並べる。3位決定戦は最後の列として分離する。
+ * 第1引数が参加人数 N のときはそこから総ラウンド数を導く。
+ * 第1引数に対戦一覧だけを渡すと、main の最大ラウンドから総ラウンド数を導く。
+ */
 export function groupMatchesByRound(
-  size: TournamentSize,
-  matches: TournamentMatch[],
+  participantCountOrMatches: number | TournamentMatch[],
+  matches?: TournamentMatch[],
 ): { round: number; kind: MatchKind; label: string; matches: TournamentMatch[] }[] {
-  const total = roundCount(size);
+  const list = Array.isArray(participantCountOrMatches) ? participantCountOrMatches : (matches ?? []);
+  const total =
+    typeof participantCountOrMatches === "number"
+      ? roundCount(participantCountOrMatches)
+      : Math.max(0, ...list.filter((m) => m.kind === "main").map((m) => m.round));
   const groups: { round: number; kind: MatchKind; label: string; matches: TournamentMatch[] }[] = [];
   for (let r = 1; r <= total; r++) {
-    const ms = matches
+    const ms = list
       .filter((m) => m.kind === "main" && m.round === r)
       .sort((a, b) => a.position - b.position);
-    groups.push({ round: r, kind: "main", label: roundLabel(size, r), matches: ms });
+    groups.push({ round: r, kind: "main", label: roundLabelForTotalRounds(total, r), matches: ms });
   }
-  const third = matches
+  const third = list
     .filter((m) => m.kind === "third-place")
     .sort((a, b) => a.position - b.position);
   if (third.length > 0) {
@@ -495,6 +577,38 @@ export function isPastDeadline(deadlineAt: string | null, now: number = Date.now
   if (!deadlineAt) return false;
   const t = Date.parse(deadlineAt);
   if (Number.isNaN(t)) return false;
+  return now >= t;
+}
+
+/**
+ * 投票開始時刻 (voteStartAt) の検証・正規化。2026-12-07 F班。
+ * - 未指定 / null / 空文字 → { ok: true, value: null } (すぐ投票可)。
+ * - ISO 8601 として読めない文字列 → { ok: false, error: "投票開始時刻の形式が正しくありません" }。
+ * - 過去の時刻 → 既定では { ok: false, error: "投票開始時刻は今より後の時刻にしてください" }。
+ *   import 時だけ allowPastVoteStartAt=true で受け入れる (復元のため。
+ *   過去時刻は isVotingOpen が true を返すので、復元直後から投票可になる)。
+ * - 有効な時刻 → ISO 文字列に正規化した value を返す。
+ */
+export function parseVoteStartAt(
+  value: unknown,
+  opts?: { allowPastVoteStartAt?: boolean; now?: number },
+): { ok: boolean; value: string | null; error?: string } {
+  if (value === undefined || value === null) return { ok: true, value: null };
+  if (typeof value !== "string" || value.trim() === "") return { ok: true, value: null };
+  const t = Date.parse(value.trim());
+  if (Number.isNaN(t)) return { ok: false, value: null, error: "投票開始時刻の形式が正しくありません" };
+  const now = opts?.now ?? Date.now();
+  if (!opts?.allowPastVoteStartAt && t < now) {
+    return { ok: false, value: null, error: "投票開始時刻は今より後の時刻にしてください" };
+  }
+  return { ok: true, value: new Date(t).toISOString() };
+}
+
+/** 投票開始時刻を過ぎているか (投票可か)。未指定/null なら true。境界 (now == voteStartAt) は true。 */
+export function isVotingOpen(voteStartAt: string | null | undefined, now: number = Date.now()): boolean {
+  if (!voteStartAt) return true;
+  const t = Date.parse(voteStartAt);
+  if (Number.isNaN(t)) return true;
   return now >= t;
 }
 
@@ -547,6 +661,8 @@ export function resolveVoteAction(args: {
   match: TournamentMatch;
   candidateId: string;
   allowVoteChange: boolean;
+  /** トーナメントの投票開始時刻 (settings.voteStartAt)。未指定なら開始時刻なし。2026-12-07 F班 */
+  voteStartAt?: string | null;
   now?: number;
 }): VoteDecision {
   const { match, candidateId, allowVoteChange } = args;
@@ -555,6 +671,9 @@ export function resolveVoteAction(args: {
     return { action: "blocked", reason: "この対戦は終了しました" };
   }
   if (match.status !== "open") return { action: "blocked", reason: "まだ投票できません" };
+  if (!isVotingOpen(args.voteStartAt, now)) {
+    return { action: "blocked", reason: "投票はまだ始まっていません" };
+  }
   if (match.candidateAId !== candidateId && match.candidateBId !== candidateId) {
     return { action: "blocked", reason: "この対戦の候補ではありません" };
   }
@@ -619,6 +738,9 @@ export function shuffle<T>(arr: T[], rand: () => number = Math.random): T[] {
 
 /**
  * シード順の決定 (承認済み候補だけが対象)。
+ * - approval: 承認された順 (渡された配列の順番のまま。start 時は
+ *   createdAt 昇順で渡されるため、早く承認された候補が上位シード)。
+ *   不戦勝の公平性のため 2026-12-07 D班から既定のシード順とする。
  * - random: シャッフル
  * - manual: manualOrder (候補 id の配列) の順。漏れた候補は末尾に受付順で足す
  * - class: クラス (className) が偏らないようラウンドロビンで分散する
@@ -630,6 +752,7 @@ export function seedCandidates(
   rand: () => number = Math.random,
 ): TournamentCandidate[] {
   const approved = candidates.filter((c) => c.status === "approved");
+  if (seedMode === "approval") return approved;
   if (seedMode === "manual" && manualOrder) {
     const byId = new Map(approved.map((c) => [c.id, c]));
     const ordered: TournamentCandidate[] = [];
@@ -669,24 +792,23 @@ export function seedCandidates(
   return shuffle(approved, rand);
 }
 
-/** 作成フォームの検証 */
+/** 作成フォームの検証 (参加人数は不要。締切は最大 MAX_TOURNAMENT_ROUNDS ラウンド分まで)。 */
 export function validateCreateForm(input: CreateTournamentInput): string[] {
   const errors: string[] = [];
   const title = input.title.trim();
   if (!title) errors.push("タイトルを入力してください");
   if (title.length > 100) errors.push("タイトルは100文字以内にしてください");
   if (input.description.trim().length > 1000) errors.push("説明は1000文字以内にしてください");
-  if (!TOURNAMENT_SIZES.includes(input.size)) errors.push("参加人数を選択してください");
   if (input.winMode === "firstTo") {
     if (!Number.isInteger(input.firstToVotes) || input.firstToVotes < 1) {
       errors.push("先に取る票数は1以上の整数にしてください");
     }
     if (input.firstToVotes > 10000) errors.push("先に取る票数は10000以下にしてください");
   }
-  for (let r = 1; r <= roundCount(input.size); r++) {
+  for (let r = 1; r <= MAX_TOURNAMENT_ROUNDS; r++) {
     const v = input.roundDeadlineMinutes[r];
     if (v !== null && v !== undefined && (!Number.isInteger(v) || v < 0)) {
-      errors.push(`${roundLabel(input.size, r)}の締切は0以上の分数で入力してください`);
+      errors.push(`${roundLabelForTotalRounds(MAX_TOURNAMENT_ROUNDS, r)}の締切は0以上の分数で入力してください`);
     }
   }
   return errors;
@@ -697,8 +819,7 @@ export function defaultCreateForm(): CreateTournamentInput {
   return {
     title: "",
     description: "",
-    size: 8,
-    seedMode: "random",
+    seedMode: "approval",
     roundDeadlineMinutes: { 1: 1440, 2: 1440, 3: 1440 },
     allowVoteChange: true,
     showLiveCounts: true,
@@ -709,13 +830,15 @@ export function defaultCreateForm(): CreateTournamentInput {
   };
 }
 
-/** 人数変更時にラウンドごとの締切の枠を作り直す (既存の入力は残す) */
+/** ラウンドごとの締切の枠を作り直す (既存の入力は残す)。
+ * totalRounds は作る枠のラウンド数。既定は MAX_TOURNAMENT_ROUNDS (6)。
+ * 開始時に実際の総ラウンド数に合わせて読み、足りない分は締切なし扱い。 */
 export function resizeRoundDeadlines(
   prev: Record<number, number | null>,
-  size: TournamentSize,
+  totalRounds: number = MAX_TOURNAMENT_ROUNDS,
 ): Record<number, number | null> {
   const next: Record<number, number | null> = {};
-  for (let r = 1; r <= roundCount(size); r++) {
+  for (let r = 1; r <= totalRounds; r++) {
     next[r] = prev[r] ?? 1440;
   }
   return next;

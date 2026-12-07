@@ -13,6 +13,7 @@ import CandidateForm from "@/components/tournaments/CandidateForm";
 import CandidateList from "@/components/tournaments/CandidateList";
 import {
   TOURNAMENT_STATUS_LABEL,
+  approvedCandidates,
   isTournamentCreator,
   type Tournament,
   type TournamentCandidate,
@@ -32,8 +33,11 @@ export default function TournamentDetail() {
   const params = useParams();
   const router = useRouter();
   const id = params?.id as string;
-  const { data: session } = useSession();
+  const { data: session, status: sessionStatus } = useSession();
   const myId = (session?.user as any)?.id as string | undefined;
+  // ゲスト (未ログイン確定) のときだけ推薦フォームの画像欄を隠す。
+  // 読込中 (loading) は表示したままにし、ログイン中の見た目を変えない。
+  const isGuest = sessionStatus === "unauthenticated";
 
   const { data: tournamentData, error: tError } = useSWR<Tournament | { tournament: Tournament }>(
     id ? `/api/tournaments/${id}` : null,
@@ -67,6 +71,7 @@ export default function TournamentDetail() {
   }
 
   const isCreator = isTournamentCreator(tournament, myId);
+  const approvedCount = approvedCandidates(candidates).length;
 
   return (
     <div className="mx-auto max-w-2xl px-4 py-4">
@@ -82,6 +87,9 @@ export default function TournamentDetail() {
       <div className="mt-3">
         <h1 className="text-xl font-bold">{tournament.title}</h1>
         <p className="mt-1 text-sm text-muted">{TOURNAMENT_STATUS_LABEL[tournament.status] ?? tournament.status}</p>
+        {tournament.status === "collecting" && (
+          <p className="mt-1 text-sm text-muted">承認済み {approvedCount}人・募集中</p>
+        )}
         {tournament.description && <p className="mt-2 whitespace-pre-wrap text-sm">{tournament.description}</p>}
         {tournament.creator && (
           <p className="mt-2 text-xs text-muted">
@@ -119,7 +127,7 @@ export default function TournamentDetail() {
           />
         </div>
         <div className="mt-4 grid gap-4 md:grid-cols-2">
-          <CandidateForm tournamentId={tournament.id} mode="recommend" onSubmitted={() => mutateCandidates()} />
+          <CandidateForm tournamentId={tournament.id} mode="recommend" hideImage={isGuest} onSubmitted={() => mutateCandidates()} />
           {isCreator && (
             <CandidateForm tournamentId={tournament.id} mode="direct" onSubmitted={() => mutateCandidates()} />
           )}
