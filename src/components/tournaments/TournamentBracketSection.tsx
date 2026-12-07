@@ -9,6 +9,7 @@ import { useEffect, useMemo, useState } from "react";
 import useSWR from "swr";
 import { ArrowDown, ArrowUp, Crown, Play } from "lucide-react";
 import BracketView from "@/components/tournaments/BracketView";
+import TournamentVoteRules from "@/components/tournaments/TournamentVoteRules";
 import { getSocket } from "@/lib/socket";
 import {
   advanceMatch,
@@ -286,6 +287,8 @@ export default function TournamentBracketSection({
           投票開始 {formatVoteStart(voteStartAt)}・あと{voteStartInMin}分
         </p>
       )}
+      {/* 投票ルールの説明 (2026-12-08)。設定が読めたら表示する。 */}
+      {settings && <TournamentVoteRules settings={settings} voteStartAt={voteStartAt} />}
       {champion && (
         <div className="mb-4 flex items-center gap-2 rounded-2xl border border-app bg-secondary px-4 py-3">
           <Crown size={20} className="text-yellow-400 shrink-0" />

@@ -125,6 +125,7 @@ export default function TournamentNewPage() {
                   </option>
                 ))}
               </select>
+              <p className="mt-1 text-xs text-secondary">承認順は早く承認された候補が上位シード。不戦勝は上位シードに入る</p>
             </div>
 
             <div>
@@ -159,7 +160,7 @@ export default function TournamentNewPage() {
                 onChange={(e) => setVoteStartAt(e.target.value)}
                 className={inputCls}
               />
-              <p className="mt-1 text-xs text-secondary">空欄=すぐ投票できます</p>
+              <p className="mt-1 text-xs text-secondary">空欄=すぐ投票できます。開始前は投票できない</p>
             </div>
 
             <div>
@@ -199,25 +200,36 @@ export default function TournamentNewPage() {
                   />
                 </div>
               )}
+              <p className="mt-1 text-xs text-secondary">
+                {form.winMode === "firstTo"
+                  ? "どちらかが先にN票に達した時点で即確定する"
+                  : "締切の時点で票が多い方が勝ち。同票は先にその票数に達した方"}
+              </p>
             </div>
 
             <div className="space-y-2">
-              <label className="flex items-center gap-2 text-sm">
-                <input
-                  type="checkbox"
-                  checked={form.allowVoteChange}
-                  onChange={(e) => set("allowVoteChange", e.target.checked)}
-                />
-                投票の変更を許可する
-              </label>
-              <label className="flex items-center gap-2 text-sm">
-                <input
-                  type="checkbox"
-                  checked={form.showLiveCounts}
-                  onChange={(e) => set("showLiveCounts", e.target.checked)}
-                />
-                ライブ集計 (票数) を表示する
-              </label>
+              <div>
+                <label className="flex items-center gap-2 text-sm">
+                  <input
+                    type="checkbox"
+                    checked={form.allowVoteChange}
+                    onChange={(e) => set("allowVoteChange", e.target.checked)}
+                  />
+                  投票の変更を許可する
+                </label>
+                <p className="mt-0.5 pl-6 text-xs text-secondary">オフにすると投票は1回きりで、取り消しもできない</p>
+              </div>
+              <div>
+                <label className="flex items-center gap-2 text-sm">
+                  <input
+                    type="checkbox"
+                    checked={form.showLiveCounts}
+                    onChange={(e) => set("showLiveCounts", e.target.checked)}
+                  />
+                  ライブ集計 (票数) を表示する
+                </label>
+                <p className="mt-0.5 pl-6 text-xs text-secondary">オフにすると票数は表示されない</p>
+              </div>
               <label className="flex items-center gap-2 text-sm">
                 <input
                   type="checkbox"
