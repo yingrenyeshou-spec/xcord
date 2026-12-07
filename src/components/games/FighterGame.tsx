@@ -16,6 +16,7 @@ import {
   type ShieldBreakEvent, type StageBalloon, type StageDef, type StagePlatform, type TechEvent, type TrainingCpuBehavior,
 } from "@/lib/fighterEngine";
 import { loadFighterKeyConfig, saveFighterKeyConfig, allFighterKeyCodes, keyCodeLabel, FIGHTER_ACTIONS, CSTICK_MODES, DEFAULT_KEY_CONFIG, type FighterKeyConfig, type CStickConfig } from "@/lib/fighterKeyConfig";
+import { applyCStickDir, clonePadMapping, DEFAULT_PAD_MAPPING, firstPad, firstPressedPadButton, loadPadMapping, PAD_ACTIONS, PAD_BUTTON_NAMES, readPadInput, rumbleGamepad, savePadMapping, type CStickState, type PadAction, type PadMapping, type PadRead } from "@/lib/gamepad";
 import {
   CHARACTER_LIST, CHAR_SERIES, cpuNumberLabel, getCharacter, type CharacterId, type CharPalette, type HitEffect,
 } from "@/lib/fighterCharacters";
@@ -35,6 +36,7 @@ import { ALL_BGM_SONGS, getIllitPlayerState, notifyIllitBgmChanged, setIllitBgmS
 import { interpAttackPose, interpStatePose, interpThrowPose, THROW_RELEASE_F } from "@/lib/fighterKeyframes";
 import { FIGHTER_STAGE_MODE_LABELS, loadFighterRulesets, saveFighterRulesets, type FighterRuleset, type FighterStageMode } from "@/lib/fighterNet";
 import { fighterGradeFilter, fighterGroundShadowAlpha } from "@/lib/fighterGrade";
+import { FighterQualityScaler, loadFighterLowPower, saveFighterLowPower } from "@/lib/fighterPerf";
 import { FighterRenderer3D, poseHeightFactor, drawZoomBurst, type Fighter3DInput } from "@/lib/fighterRenderer3d";
 import { reportGameResult } from "@/lib/gameStats";
 import { loadKoStars, recordMatchKoStars, koStarsShown } from "@/lib/fighterKoStars";
@@ -59,97 +61,14 @@ type FighterPose = "idle" | "attack" | "shield" | "dizzy" | "ledge" | "taunt" | 
 
 
 // Cスティック (S-NEW26): 押した方向＋モードに応じた入力を 1P の入力に重ねる。
-// 方向は押した瞬間の 1 ティックだけ出す (スマッシュは「はじき＋攻撃」と同じ扱い)。
-// 強攻撃は方向を 7F ほど保持してから攻撃する (歩き→強攻撃)。
+// キー→方向の算出だけここに残し、モード別の挙動は src/lib/gamepad.ts の
+// applyCStickDir に集約 (パッドの右スティックと共通)。
 // dir: 0 = 押していない、1 = 右、-1 = 左、2 = 下、-2 = 上。
-type CStickState = { dir: number; since: number; fired: boolean };
 function applyCStickInput(p1: FighterInput, keys: Set<string>, cs: CStickConfig, st: CStickState, nowS: number): void {
   const dir = keys.has(cs.up) ? -2 : keys.has(cs.down) ? 2 : keys.has(cs.left) ? -1 : keys.has(cs.right) ? 1 : 0;
-  if (dir === 0) { st.dir = 0; st.fired = false; return; }
-  if (dir !== st.dir) { st.dir = dir; st.since = nowS; st.fired = false; }
-  const setDir = () => {
-    if (st.dir === -1) p1.left = true;
-    else if (st.dir === 1) p1.right = true;
-    else if (st.dir === -2) p1.up = true;
-    else if (st.dir === 2) p1.down = true;
-  };
-  if (cs.mode === "shield") { p1.shield = true; return; }
-  if (cs.mode === "jump") {
-    if (!st.fired) { p1.jump = true; st.fired = true; }
-    return;
-  }
-  if (cs.mode === "tilt") {
-    setDir();
-    if (!st.fired && nowS - st.since >= 7 / 60) { p1.attack = true; st.fired = true; }
-    return;
-  }
-  // smash / special / grab: 押した瞬間の 1 ティックだけ方向＋アクションを出す。
-  if (!st.fired) {
-    setDir();
-    if (cs.mode === "smash") p1.attack = true;
-    else if (cs.mode === "special") p1.special = true;
-    else if (cs.mode === "grab") p1.grab = true;
-    st.fired = true;
-  }
+  applyCStickDir(p1, dir, cs, st, nowS);
 }
 
-// ---- コントローラー (Gamepad API。両ファイルで同一) ----
-// standard mapping 前提。複数台ある場合は最初の1台を使う。
-// キーボードだけのときは一切影響しない (パッド未接続なら常に無入力)。
-type PadAction = "attack" | "special" | "jump" | "shield" | "grab" | "taunt" | "pause";
-const PAD_ACTIONS: { id: PadAction | "move"; label: string; fixed?: string }[] = [
-  { id: "attack", label: "攻撃" },
-  { id: "special", label: "必殺技" },
-  { id: "jump", label: "ジャンプ" },
-  { id: "shield", label: "シールド" },
-  { id: "grab", label: "つかみ" },
-  { id: "taunt", label: "アピール" },
-  { id: "pause", label: "ポーズ" },
-  { id: "move", label: "移動", fixed: "左スティック / 十字キー" },
-];
-const PAD_BUTTON_NAMES = ["A", "B", "X", "Y", "L", "R", "ZL", "ZR", "セレクト", "スタート", "左スティック押し込み", "右スティック押し込み", "十字上", "十字下", "十字左", "十字右", "ホーム"];
-type PadMapping = Record<PadAction, number[]>;
-const DEFAULT_PAD_MAPPING: PadMapping = {
-  attack: [0],
-  special: [1],
-  jump: [2, 3],
-  shield: [4, 5],
-  grab: [6, 7],
-  taunt: [8],
-  pause: [9],
-};
-const PAD_MAPPING_KEY = "fighterPadMapping.v1";
-function clonePadMapping(m: PadMapping): PadMapping {
-  return {
-    attack: [...m.attack], special: [...m.special], jump: [...m.jump],
-    shield: [...m.shield], grab: [...m.grab], taunt: [...m.taunt], pause: [...m.pause],
-  };
-}
-function loadPadMapping(): PadMapping {
-  if (typeof window === "undefined") return clonePadMapping(DEFAULT_PAD_MAPPING);
-  try {
-    const raw = window.localStorage.getItem(PAD_MAPPING_KEY);
-    if (!raw) return clonePadMapping(DEFAULT_PAD_MAPPING);
-    const p = JSON.parse(raw) as Partial<Record<PadAction, unknown>>;
-    if (!p || typeof p !== "object") return clonePadMapping(DEFAULT_PAD_MAPPING);
-    const out = clonePadMapping(DEFAULT_PAD_MAPPING);
-    (Object.keys(DEFAULT_PAD_MAPPING) as PadAction[]).forEach((k) => {
-      const v = p[k];
-      if (Array.isArray(v)) {
-        const nums = v.filter(
-          (n): n is number => typeof n === "number" && Number.isInteger(n) && n >= 0 && n < PAD_BUTTON_NAMES.length,
-        );
-        if (nums.length > 0) out[k] = nums;
-      }
-    });
-    return out;
-  } catch {
-    return clonePadMapping(DEFAULT_PAD_MAPPING);
-  }
-}
-function savePadMapping(m: PadMapping): void {
-  try { window.localStorage.setItem(PAD_MAPPING_KEY, JSON.stringify(m)); } catch { /* 保存失敗は無視 */ }
-}
 // S-CTL1: タップジャンプ・スティック感度 (本家のコントローラー設定)。既定は
 // タップジャンプ ON・感度中。localStorage に保存する。
 const CTL_SETTINGS_KEY = "fighterControlSettings.v1";
@@ -204,26 +123,7 @@ function ControlSettingsSection({ tapJump, stickSensitivity, abSmash, rumble, on
     </div>
   );
 }
-function firstPad(): Gamepad | null {
-  if (typeof navigator === "undefined" || !navigator.getGamepads) return null;
-  const pads = navigator.getGamepads();
-  for (const p of pads) if (p && p.connected) return p;
-  return null;
-}
 
-// C-CTL-NEW3: ゲームパッドの振動 (Gamepad API の vibrationActuator)。
-// 被弾時 (弱)・シールドブレイク時 (強) に振動させる。navigator.vibrate は
-// 使わない (ゲームパッド用ではないため)。非対応の環境では何もしない。
-// 実機での動作確認は未実施 (学校PC・ブラウザ依存)。
-function rumbleGamepad(strong: boolean): void {
-  try {
-    const pad = firstPad();
-    const actuator = (pad as unknown as { vibrationActuator?: { playEffect?: (type: string, params: { duration: number; strongMagnitude: number; weakMagnitude: number }) => Promise<void> } } | null)?.vibrationActuator;
-    const p = actuator?.playEffect?.("dual-rumble", { duration: strong ? 200 : 100, strongMagnitude: strong ? 1 : 0.6, weakMagnitude: strong ? 0.8 : 0.4 });
-    if (p && typeof p.catch === "function") p.catch(() => { /* 振動の失敗は無視 */ });
-  } catch { /* 振動非対応の環境では無視 */ }
-}
-const PAD_DEADZONE = 0.4;
 // DRAWP-T1 (重さ改善 2026-11-27): getStage は STAGES の線形探索。描画パスから
 // 毎フレーム複数回呼ばれるため、単一エントリで覚える (STAGES は実行時に変わらない)。
 let stageDefCacheId = "";
@@ -231,35 +131,6 @@ let stageDefCache: StageDef | null = null;
 function getStageCached(id: string): StageDef {
   if (id !== stageDefCacheId || !stageDefCache) { stageDefCacheId = id; stageDefCache = getStage(id); }
   return stageDefCache;
-}
-function readPadInput(mapping: PadMapping): { input: FighterInput; pause: boolean } {
-  const empty: FighterInput = {
-    left: false, right: false, jump: false, up: false, attack: false,
-    special: false, grab: false, taunt: false, down: false, shield: false,
-  };
-  const pad = firstPad();
-  if (!pad) return { input: empty, pause: false };
-  const pressed = (idx: number) => pad.buttons[idx]?.pressed ?? false;
-  const any = (list: number[]) => list.some(pressed);
-  const ax = pad.axes[0] ?? 0;
-  const ay = pad.axes[1] ?? 0;
-  const input: FighterInput = {
-    left: ax < -PAD_DEADZONE || pressed(14),
-    right: ax > PAD_DEADZONE || pressed(15),
-    up: ay < -PAD_DEADZONE || pressed(12),
-    down: ay > PAD_DEADZONE || pressed(13),
-    // 左スティックの上下傾き (C-NEW-4): ファルコンパンチ空中版の縦ブースト量に使う。
-    // 十字キー上/下はフル傾き (±1)。スティック未使用時は ay (0) だが、その場合は
-    // 上下入力自体が立たないためエンジン側で読まない。
-    stickY: pressed(12) ? -1 : pressed(13) ? 1 : ay,
-    jump: any(mapping.jump),
-    attack: any(mapping.attack),
-    special: any(mapping.special),
-    shield: any(mapping.shield),
-    grab: any(mapping.grab),
-    taunt: any(mapping.taunt),
-  };
-  return { input, pause: any(mapping.pause) };
 }
 
 // ---- フルスクリーン (両ファイルで同一) ----
@@ -4795,7 +4666,11 @@ const FRAME_STAND_W: Record<CharacterId, number> = {
 // 1枚あたり約 (66+16)×u ≒ 110×110px・約50KB なので上限でも 400KB 程度で
 // 有界。フレームが変わったときだけ再レンダリングする。document が無い環境
 // (fix-check ハーネス) では従来通り shadowBlur で直接描く。
-const SHADOW_SPRITE_MAX = 8;
+// PERF (重さ対策 2026-12-07): 8 -> 96。歩行 32F・走り 13F・待機 3F の
+// サイクルを 2 人分まかなう (48F x 2)。8 件では技を出すたびに待機コマが
+// 追放され、影 (shadowBlur) の描き直しが毎フレーム起きていた。1 枚 ~40-90KB
+// のため 96 枚でも ~4-9MB。grade filter 焼き込み分はキーで区別する。
+const SHADOW_SPRITE_MAX = 96;
 const SHADOW_SPRITE_PAD = 8; // blur 4 + offsetY 2 + 余白 2 (ローカル単位)
 type ShadowSpriteEntry = { canvas: HTMLCanvasElement; w: number; h: number; x0: number; y0: number };
 const shadowSpriteCache = new Map<string, ShadowSpriteEntry>();
@@ -4805,14 +4680,14 @@ let shadowSpriteNextId = 1;
 /** 現在のフレーム絵の影付きスプライトを返す。未キャッシュなら影付きで
     オフスクリーンに描いて登録する。document が無い環境では null を返し、
     呼び出し側が従来通り shadowBlur で直接描く。 */
-function shadowSpriteFor(img: HTMLImageElement, dw: number, dh: number, topY: number, u: number): ShadowSpriteEntry | null {
+function shadowSpriteFor(img: HTMLImageElement, dw: number, dh: number, topY: number, u: number, filter = ""): ShadowSpriteEntry | null {
   if (typeof document === "undefined") return null;
   let id = shadowSpriteImgIds.get(img);
   if (id == null) {
     id = shadowSpriteNextId++;
     shadowSpriteImgIds.set(img, id);
   }
-  const key = id + "|" + Math.round(dw * 100) + "|" + Math.round(dh * 100) + "|" + Math.round(topY * 100) + "|" + Math.round(u * 10000);
+  const key = id + "|" + Math.round(dw * 100) + "|" + Math.round(dh * 100) + "|" + Math.round(topY * 100) + "|" + Math.round(u * 10000) + "|" + filter;
   const hit = shadowSpriteCache.get(key);
   if (hit) {
     // LRU: 使ったものを末尾へ。
@@ -4834,7 +4709,13 @@ function shadowSpriteFor(img: HTMLImageElement, dw: number, dh: number, topY: nu
   bctx.shadowColor = "rgba(0,0,0,0.65)";
   bctx.shadowBlur = 4;
   bctx.shadowOffsetY = 2;
+  // PERF (重さ対策 2026-12-07): grade filter (brightness/saturate) を
+  // スプライト作成時に焼き込む。従来は毎フレーム ctx.filter 付きで描いており、
+  // Chromium の filtered drawImage 低速パスに落ちていた。影も含めて同じ
+  // filter 下で描くため画素は従来と同一 (brightness は合成と可換)。
+  if (filter) bctx.filter = filter;
   bctx.drawImage(img, -dw / 2, topY, dw, dh);
+  if (filter) bctx.filter = "none";
   const entry: ShadowSpriteEntry = { canvas, w: dw + SHADOW_SPRITE_PAD * 2, h: dh + SHADOW_SPRITE_PAD * 2, x0, y0 };
   shadowSpriteCache.set(key, entry);
   // 有界化: 上限を超えたら最も古いものから捨てる。
@@ -4985,10 +4866,15 @@ function drawCharacter(
       }
       frameTopY = 33 - (ih / 2 + frameImg0.feetOffsetY) * s0 * (frameDh / 66);
     }
-    const spr = shadowSpriteFor(frameImg0.img, frameDw, frameDh, frameTopY, u);
+    const spr = shadowSpriteFor(frameImg0.img, frameDw, frameDh, frameTopY, u, extra?.colorFilter ?? "");
     if (spr) {
       ctx.shadowBlur = 0;
+      // PERF (重さ対策 2026-12-07): filter はスプライトに焼き込み済みのため
+      // ここでは外す (毎フレームの filtered drawImage を避ける)。パリィ発光は
+      // 従来通り filter 下で描くよう、描いた直後に戻す。
+      ctx.filter = "none";
       ctx.drawImage(spr.canvas, spr.x0, spr.y0, spr.w, spr.h);
+      if (extra?.colorFilter) ctx.filter = extra.colorFilter;
     } else {
       ctx.shadowColor = "rgba(0,0,0,0.65)";
       ctx.shadowBlur = 4;
@@ -6187,7 +6073,7 @@ function shakeOffset(shake: number, kind: "large" | "medium" | "small" | "quake"
 // キャッシュせず毎フレーム描く。見た目は変わらない (視差の誤差は 2px 未満)。
 // 入れ物は ctx に付ける (fix-check のハーネスは drawStage だけを抜き出すため、
 // キャッシュの仕組みは drawStage 内に閉じる必要がある)。
-type StageBgCacheEntry = { canvas: HTMLCanvasElement; stageId: string; t: number; camX: number; camY: number; scale: number };
+type StageBgCacheEntry = { canvas: HTMLCanvasElement; stageId: string; t: number; camX: number; camY: number; scale: number; skyLift: number };
 
 // V-1706-15/16: 背景描画へ渡す試合情報 (Ω形式・変形までの時間・残り時間・順位)。
 // エンジンには触らず、描画側で stageForm (コンポーネントの state / サーバーの
@@ -6397,6 +6283,7 @@ function drawStage(ctx: CanvasRenderingContext2D, stageId: string, t: number, pl
     // アイドル時の再描画は 10回/s -> 4回/s になる。カメラ16px ルールは不変。
     const stale =
       !cached || cached.stageId !== stageId || cached.scale !== scale ||
+      cached.skyLift !== skyLift ||
       t < cached.t || t - cached.t >= 0.25 ||
       Math.abs(camX - cached.camX) >= 16 || Math.abs(camY - cached.camY) >= 16;
     if (stale) {
@@ -6413,16 +6300,20 @@ function drawStage(ctx: CanvasRenderingContext2D, stageId: string, t: number, pl
       } else {
         // キャッシュはカメラ中心 (camX, camY) を中心とする 1280x720 のワールド窓。
         bctx.setTransform(scale, 0, 0, scale, scale * (STAGE_W / 2 - camX), scale * (STAGE_H / 2 - camY));
+        // PERF (重さ対策 2026-12-07): 空の持ち上げ (brightness) はキャッシュ作成時に
+        // 焼き込む。従来は毎フレームの blit に ctx.filter を掛けており、暗いステージ
+        // (final/stadium/skyline/forge/すま村の夜) で毎フレーム filtered drawImage に
+        // なっていた。brightness は RGB の定数倍で source-over 合成と可換のため、
+        // 焼き込み後の画素は従来と同一 (丸め誤差のみ)。
+        if (skyLift !== 1) bctx.filter = `brightness(${skyLift})`;
         drawSky(bctx);
-        holder.__stageBgCache = { canvas, stageId, t, camX, camY, scale };
-        if (skyLift !== 1) ctx.filter = `brightness(${skyLift})`;
+        if (skyLift !== 1) bctx.filter = "none";
+        holder.__stageBgCache = { canvas, stageId, t, camX, camY, scale, skyLift };
         ctx.drawImage(canvas, camX - STAGE_W / 2, camY - STAGE_H / 2, STAGE_W, STAGE_H);
-        if (skyLift !== 1) ctx.filter = "none";
       }
     } else {
-      if (skyLift !== 1) ctx.filter = `brightness(${skyLift})`;
+      // PERF: brightness はキャッシュに焼き込み済みのため blit は filter なし。
       ctx.drawImage(cached.canvas, camX - STAGE_W / 2, camY - STAGE_H / 2, STAGE_W, STAGE_H);
-      if (skyLift !== 1) ctx.filter = "none";
     }
   }
 
@@ -12435,6 +12326,9 @@ export default function FighterGame({ initialMode, onBackToTitle, demo }: Fighte
   const [showPauseKeys, setShowPauseKeys] = useState(false);
   // S-NEW26: Cスティックの状態機械 (押された方向・押した時刻・発火済みか)。
   const cstickRef = useRef<CStickState>({ dir: 0, since: 0, fired: false });
+  // C-CTL-PAD: パッドの Cスティック (右スティック) 用の状態。キーボード
+  // Cスティック (cstickRef) とは別に管理する (since/fired が混ざらないよう)。
+  const padCstickRef = useRef<CStickState>({ dir: 0, since: 0, fired: false });
   const [cpuLevelNum, setCpuLevelNum] = useState(3); // V-0106-NEW12: 本家の既定は Lv3。
   const [cpuLevelMenuOpen, setCpuLevelMenuOpen] = useState(false);
   const [stageId, setStageId] = useState(() => (demo ? randomStageId() : STAGES[0].id));
@@ -12542,6 +12436,14 @@ export default function FighterGame({ initialMode, onBackToTitle, demo }: Fighte
   // 描画ループは [phase] 固定の effect のため、3D の ON/OFF は ref 経由で読む。
   const use3dRef = useRef(false);
   useEffect(() => { use3dRef.current = use3d; }, [use3d]);
+  // PERF (重さ対策 2026-12-07): 軽量モード (手動。オンで描画解像度を最低まで下げる)。
+  // オフでも FPS が低いと自動で段階的に解像度を下げる (自動低下は常時オン)。
+  // 設定は localStorage に保存し、オンライン対戦でも同じ設定で始まる。
+  // ループは [readInputs] 固定の effect のため、値は ref 経由で読む。
+  const [lowPower, setLowPower] = useState<boolean>(() => loadFighterLowPower());
+  const lowPowerRef = useRef(lowPower);
+  const qualityRef = useRef<FighterQualityScaler | null>(null);
+  useEffect(() => { lowPowerRef.current = lowPower; qualityRef.current?.setForcedLow(lowPower); }, [lowPower]);
   // V-2106-15: レーダーのサイズ (本家はオプションで小さく／消せる)。
   // 大 → 小 → OFF → 大の順に切り替え。localStorage に保存。
   const [radarSize, setRadarSize] = useState<"large" | "small" | "off">(() => {
@@ -12575,14 +12477,14 @@ export default function FighterGame({ initialMode, onBackToTitle, demo }: Fighte
   const [selStep, setSelStep] = useState<SelStep>("rules");
   const [rulesets, setRulesets] = useState<FighterRuleset[]>(() => loadFighterRulesets());
   const [rulesetName, setRulesetName] = useState("");
-  const [detailRulesOpen, setDetailRulesOpen] = useState(false); // DRAWP-T1-9item8: 詳細ルールは既定で折りたたむ。
+  const [detailRulesOpen, setDetailRulesOpen] = useState(false); // DRAWP-T1-9item8: 詳細設定は既定で折りたたむ (C班 2026-12-07: ルールセット・人数・練習設定・キー設定もここに畳む)。
   const [pickSlot, setPickSlot] = useState<"p1" | "p2" | "p3" | "p4">("p1");
   const [hoverChar, setHoverChar] = useState<CharacterId | null>(null); // 手カーソルの追従先 (P1-7)
   const [padName, setPadName] = useState<string | null>(null);
   const [padMapping, setPadMapping] = useState<PadMapping>(() => loadPadMapping());
   const padMappingRef = useRef(padMapping);
   // DRAWP-T1: 今フレームに読んだパッド入力 (loop で1回だけ読み、readInputs と共有する)。
-  const padCacheRef = useRef<{ input: FighterInput; pause: boolean } | null>(null);
+  const padCacheRef = useRef<PadRead | null>(null);
   const [rebindAction, setRebindAction] = useState<PadAction | null>(null);
   const padPausePrevRef = useRef(false);
   useEffect(() => { padMappingRef.current = padMapping; }, [padMapping]);
@@ -12604,7 +12506,7 @@ export default function FighterGame({ initialMode, onBackToTitle, demo }: Fighte
     const timer = setInterval(() => {
       const pad = firstPad();
       if (!pad) return;
-      const idx = pad.buttons.findIndex((b) => b?.pressed);
+      const idx = firstPressedPadButton(pad);
       if (idx < 0) return;
       const next = { ...padMappingRef.current, [rebindAction]: [idx] };
       padMappingRef.current = next;
@@ -12998,6 +12900,8 @@ export default function FighterGame({ initialMode, onBackToTitle, demo }: Fighte
     };
     // S-NEW26: Cスティック (1P のみ。2P には Cスティック相当のキーはない)。
     applyCStickInput(p1, keys, cfg.cstick, cstickRef.current, tRef.current);
+    // C-CTL-PAD: パッドの Cスティック (右スティック) も同じモード・同じ受付で重ねる。
+    applyCStickDir(p1, pad.cstickDir, cfg.cstick, padCstickRef.current, tRef.current);
     const m = matchRef.current;
     // V-2706-NEW36: デモ対戦は両方 CPU (本家のアトラクトモードは CPU 同士のデモ対戦)。
     if (demoRef.current) {
@@ -13056,10 +12960,16 @@ export default function FighterGame({ initialMode, onBackToTitle, demo }: Fighte
     if (!canvas) return;
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
-    const dpr = Math.min(2, typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1);
-    canvas.width = STAGE_W * dpr;
-    canvas.height = STAGE_H * dpr;
-    ctx.scale(dpr, dpr);
+    // PERF (重さ対策 2026-12-07): 描画解像度は FPS 連動で自動調整する
+    // (FighterQualityScaler)。初期値は端末 DPR (上限 2)。軽量モード指定時は最低から始まる。
+    if (!qualityRef.current) qualityRef.current = new FighterQualityScaler(
+      Math.min(2, typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1),
+      lowPowerRef.current,
+    );
+    const quality = qualityRef.current;
+    canvas.width = Math.round(STAGE_W * quality.scale);
+    canvas.height = Math.round(STAGE_H * quality.scale);
+    ctx.setTransform(quality.scale, 0, 0, quality.scale, 0, 0);
 
     // 3D 描画 (1フレーム。背景・足場・ファイターを WebGL ビルボードで描く)。
     // 成功したら true、失敗したら false (呼び出し側は 2D 描画に戻る)。
@@ -13984,6 +13894,15 @@ export default function FighterGame({ initialMode, onBackToTitle, demo }: Fighte
       const last = lastRef.current || now;
       const rawDt = now - last;
       lastRef.current = now;
+      // PERF (重さ対策 2026-12-07): FPS を測り、重いときは描画解像度を段階的に下げる。
+      // canvas のリサイズは ctx の状態を初期化するため、base transform を掛け直す。
+      // 判定・見た目の論理は変わらず、画素数だけが減る (最大で 2560x1440 → 960x540)。
+      if (quality.update(rawDt)) {
+        const qs = quality.scale;
+        canvas.width = Math.round(STAGE_W * qs);
+        canvas.height = Math.round(STAGE_H * qs);
+        ctx.setTransform(qs, 0, 0, qs, 0, 0);
+      }
       // パリィ直後の短いスロー: 0.25 秒間だけ時間を 0.35 倍にする (本家のパリィ演出)。
       // S-NEW25: 練習モードの速度変更 (0.25〜2倍。パリィのスローと掛け合わせる)。
       const speedScale = modeRef.current === "training" ? trainingSpeedRef.current : 1;
@@ -14135,6 +14054,13 @@ export default function FighterGame({ initialMode, onBackToTitle, demo }: Fighte
           }
         }
       }
+      // PERF (重さ対策 2026-12-07): エフェクト配列の上限。乱闘の多段ヒットで
+      // 火花・ダメージ数字が際限なく増えると描画パスが膨らむため、古いものから
+      // 切り捨てる。通常プレイ (同時に数十個以下) では上限に届かず見た目は変わらない。
+      if (sparkRef.current.length > 160) sparkRef.current.splice(0, sparkRef.current.length - 160);
+      if (popRef.current.length > 32) popRef.current.splice(0, popRef.current.length - 32);
+      if (ringRef.current.length > 16) ringRef.current.splice(0, ringRef.current.length - 16);
+      if (koSplashRef.current.length > 8) koSplashRef.current.splice(0, koSplashRef.current.length - 8);
       // カメラの平滑・減衰は実時間 dt ベース (CAMERA §33 / C6)。rawDt を渡す
       // (エンジン用の dt はスロー調整済みの別物なので混ぜない)。
       render(rawDt);
@@ -14818,7 +14744,7 @@ export default function FighterGame({ initialMode, onBackToTitle, demo }: Fighte
                 aria-expanded={detailRulesOpen}
                 className="mt-1 flex w-full items-center justify-between border-t border-white/10 pt-3 text-base font-black tracking-wide text-white active:scale-[0.99]"
               >
-                <span>詳細ルール</span>
+                <span>詳細設定</span>
                 <span className="rounded-full bg-white/10 px-2.5 py-0.5 text-xs font-bold text-white/85">{detailRulesOpen ? "閉じる ▲" : "開く ▼"}</span>
               </button>
               {detailRulesOpen && (<>
@@ -15010,7 +14936,6 @@ export default function FighterGame({ initialMode, onBackToTitle, demo }: Fighte
                 )}
                 <span className="text-sm leading-relaxed text-white/90">通常開始→全員1ストックで縮小開始（開始時0%は出典未確認）。</span>
               </div>
-              </>)}
               <div className="space-y-2 rounded-2xl bg-white/5 p-3">
                 <div className="flex flex-wrap items-center gap-1.5">
                   <span className="text-base font-black text-white">ルールセット</span>
@@ -15163,6 +15088,7 @@ export default function FighterGame({ initialMode, onBackToTitle, demo }: Fighte
                 </div>
                 <p className="text-sm leading-relaxed text-white/90">ボタンを押してからキーを押すと割り当てが変わります (Esc でやめる)。Cスティックは押した方向の技を出します。</p>
               </div>
+              </>)}
             </div>
           )}
 
@@ -16217,6 +16143,16 @@ export default function FighterGame({ initialMode, onBackToTitle, demo }: Fighte
                 {hideAttackFx ? "非表示中" : "表示中"}
               </button>
               <span className="text-sm font-bold text-white">ヒット火花を隠します</span>
+            </div>
+            {/* PERF (重さ対策 2026-12-07): 軽量モード。描画解像度を下げて FPS を上げる。
+                オフでも FPS が低いと自動で段階的に下がる (自動低下は常時オン)。
+                設定は保存され、オンライン対戦でも同じ設定で始まる。 */}
+            <div className="flex flex-wrap items-center justify-center gap-2 text-sm font-bold text-white">
+              <span className="w-24 shrink-0 text-left">軽量モード</span>
+              <button type="button" aria-pressed={lowPower} onClick={() => { const v = !lowPower; setLowPower(v); saveFighterLowPower(v); }} className={`rounded-full px-3 py-1 ${lowPower ? "bg-amber-400 text-slate-900 ring-2 ring-white" : "bg-white/10 hover:bg-white/20"}`}>
+                {lowPower ? "オン" : "オフ"}
+              </button>
+              <span className="text-sm font-bold text-white">重いとき解像度を下げて軽くします</span>
             </div>
             {/* コントローラー: 現在のキー設定の一覧 (読み取り専用。変更はキャラ選択画面のキー設定で)。 */}
             {showPauseKeys && (
