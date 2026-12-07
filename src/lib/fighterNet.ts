@@ -733,6 +733,8 @@ export type FighterEndInfo = {
   firstTo?: number;
   setWins?: number[];
   setWinner?: number;
+  /** V-2911-NEW196: ジョーカーの切りふだで結果画面へ直行したかどうか。サーバーが fighter:end に載せる。 */
+  jokerFsDirect?: boolean;
 };
 
 export type FighterAck = {
@@ -799,6 +801,10 @@ export type FighterAck = {
   status?: string;
   /** N-ARENA: 部屋が存在するか (fighter:arena-info の応答)。 */
   exists?: boolean;
+  /** O-NEW85: 公開アリーナ一覧 (fighter:list-arenas の応答)。 */
+  public?: FighterArenaListEntry[];
+  /** O-NEW85: フレンドのアリーナ一覧 (fighter:list-arenas の応答)。 */
+  friends?: FighterArenaListEntry[];
   /** N-ARENA: 計測値 (fighter:debug-stats の応答)。 */
   tickTimeMs?: number;
   specEmitMs?: number;
@@ -859,6 +865,8 @@ const ERROR_TEXT: Record<string, string> = {
   "wrong-password": "パスワードが違います。確認してもう一度お試しください。",
   "arena-full": "部屋は満員です。",
   "spectators-full": "観戦者は満員です。",
+  // O-NEW89: キックされたアリーナへの再入場禁止 (B班のサーバー側が "kicked" を返す)。
+  kicked: "キックされたためこのアリーナには再入場できません。",
   // N-2306-NEW5: アリーナのタイプによる入場ブロック。
   "not-elite": "エリート限定の部屋です。エリートスマッシュのファイターが必要です。",
   "is-elite": "初心者限定の部屋です。エリートスマッシュのファイターがある方は入れません。",
@@ -2275,6 +2283,44 @@ export async function getArenaInfo(code: string): Promise<FighterArenaInfo> {
   };
 }
 
+/** O-NEW85: 公開アリーナ一覧の1件分 (fighter:list-arenas の応答。
+ * サーバーの fighterArenaListEntry と同型。コード・パスワード類は含まない)。 */
+export type FighterArenaListEntry = {
+  matchId: string;
+  hostName: string | null;
+  hostUserId: string | null;
+  arenaType: FighterArenaType;
+  arenaTypeColor: string;
+  maxPlayers: number;
+  playerCount: number;
+  queueCount: number;
+  spectatorCount: number;
+  maxSpectators: number;
+  status: string;
+  hasPassword: boolean;
+  stocks: number;
+  timeLimit: number;
+  stageMode: FighterStageMode;
+  teamMode: boolean;
+  isPublic: boolean;
+  visibility: string;
+  createdAt: number;
+};
+
+/** O-NEW85: 公開アリーナ一覧を取得する (fighter:list-arenas)。
+ * フィルタは既存の3種 (arenaType / maxPlayers / teamMode) のみ。
+ * サーバー側で public / friends に振り分け済み (重複なし)。 */
+export async function listArenas(filters?: { arenaType?: FighterArenaType | null; maxPlayers?: number | null; teamMode?: boolean | null }): Promise<{ ok: boolean; error?: string; public?: FighterArenaListEntry[]; friends?: FighterArenaListEntry[] }> {
+  bindListeners();
+  const payload: { arenaType?: string; maxPlayers?: number; teamMode?: boolean; protocolVersion: number } = { protocolVersion: FIGHTER_PROTOCOL_VERSION };
+  if (filters?.arenaType) payload.arenaType = filters.arenaType;
+  if (filters?.maxPlayers) payload.maxPlayers = filters.maxPlayers;
+  if (typeof filters?.teamMode === "boolean") payload.teamMode = filters.teamMode;
+  const res = await emitWithAck("fighter:list-arenas", payload);
+  if (!res.ok) return { ok: false, error: res.error };
+  return { ok: true, public: res.public ?? [], friends: res.friends ?? [] };
+}
+
 /** N-ARENA: 参加者をキックする (ホストのみ。対戦者・観戦者の両方に使える)。
  * キックされた側には fighter:kicked が届く。 */
 export async function kickFromArena(targetUserId: string): Promise<FighterAck> {
@@ -2282,6 +2328,23 @@ export async function kickFromArena(targetUserId: string): Promise<FighterAck> {
   if (!matchId) return { ok: false, error: "failed" };
   if (!targetUserId) return { ok: false, error: "failed" };
   return emitWithAck("fighter:arena-kick", { matchId, targetUserId });
+}
+
+/** O-NEW90: プレイヤーを通報する (任天堂公式「How to Report Cheating,
+ * Profanity, or Inappropriate Behavior」相当。理由は公式の区分に合わせた5つ)。
+ * B班のサーバー側ハンドラ (fighter:report-player) が Report モデルに記録する。
+ * 既に通報済みなら error "already-reported"、通報が多すぎれば "rate-limited"。
+ * 失敗時の文言は画面側で ack を見て決めるため、ここでは reportAckError を呼ばない。 */
+export type FighterReportReason = "不適切なニックネーム" | "チート" | "放置" | "嫌がらせ" | "その他";
+export const FIGHTER_REPORT_REASONS: FighterReportReason[] = ["不適切なニックネーム", "チート", "放置", "嫌がらせ", "その他"];
+export async function reportPlayer(targetUserId: string, reason: FighterReportReason, details?: string, matchId?: string): Promise<FighterAck> {
+  bindListeners();
+  if (!targetUserId) return { ok: false, error: "invalid-target" };
+  const payload: Record<string, unknown> = { targetUserId, reason };
+  const mid = matchId ?? getMatchId() ?? spectateMatchId ?? undefined;
+  if (mid) payload.matchId = mid;
+  if (details) payload.details = details.slice(0, 500);
+  return emitWithAck("fighter:report-player", payload);
 }
 
 /** N-ARENA: アリーナの試合を開始する (ホストのみ。2人以上で開始、15秒レディアップ)。
@@ -2550,7 +2613,9 @@ export async function joinArenaVoice(arenaId: string): Promise<FighterArenaVoice
     return { ok: false, error: "mic-unavailable" };
   }
   try {
-    voiceLocalStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+    // 2026-12-07 blitz I班 #6: エコーキャンセル・ノイズ抑制・自動ゲインを付ける
+    // （ボイスチャンネルと同じ constraints。素の audio: true だと自分の声が相手に返る）。
+    voiceLocalStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }, video: false });
   } catch {
     return { ok: false, error: "mic-denied" };
   }

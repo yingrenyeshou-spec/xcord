@@ -19,9 +19,9 @@ import { interpAttackPose, interpStatePose, interpThrowPose, THROW_RELEASE_F } f
 import { FighterRenderer3D, poseHeightFactor, drawZoomBurst, type Fighter3DInput } from "@/lib/fighterRenderer3d";
 import { fighterGradeFilter, fighterGroundShadowAlpha } from "@/lib/fighterGrade";
 import {
-  ARENA_CANNED_MESSAGES, ARENA_ROTATION_LABELS, ARENA_ROTATION_OPTIONS, ARENA_TYPE_LABELS, ARENA_TYPE_OPTIONS, ARENA_BGM_OPTIONS, arenaBgmLabel, arenaTypeHasGate, sanitizeArenaBgm, adoptArenaMatch, buildStageWishes, cancelQuickplay, createArena, createMatch, fetchMyRatings, fighterSpectatorNames, getArenaInfo, getMatchId, getMySlot, getSpectatorCount, isSocketConnected, joinArenaByCode, joinArenaQueue, joinMatch, joinQuickplay, kickFromArena,
+  ARENA_CANNED_MESSAGES, ARENA_ROTATION_LABELS, ARENA_ROTATION_OPTIONS, ARENA_TYPE_LABELS, ARENA_TYPE_OPTIONS, ARENA_BGM_OPTIONS, arenaBgmLabel, arenaTypeHasGate, sanitizeArenaBgm, adoptArenaMatch, buildStageWishes, cancelQuickplay, createArena, createMatch, fetchMyRatings, FIGHTER_REPORT_REASONS, fighterSpectatorNames, getArenaInfo, getMatchId, getMySlot, getSpectatorCount, isSocketConnected, joinArenaByCode, joinArenaQueue, joinMatch, joinQuickplay, kickFromArena,
   leaveArenaQueue, leaveMatch, leaveSpectate, listArenas, onArenaJoinedRing, onArenaLeftRing, onArenaMatchVoided, onArenaMessage, onArenaQueueBlocked, onArenaRotation, onArenaRulesChanged, onArenaUpdate, onCpuReturn, onCpuTakeover, onDelay, onDesync, onEnd, onError, onKicked, onLobby, onNetStats, onOpponentDisconnected, onOpponentLeft, onOpponentReconnected, onRoomClosed, onSpecState, onSyncStall,
-  onPaused, onPauseRejected, onQuickplayRemoved, onQuickplayStatus, onRematchDeclined, onRematchRequest, onResumed, onResync, onStart, onState, recoverMatch, requestPause, requestRematch, requestResume,
+  onPaused, onPauseRejected, onQuickplayRemoved, onQuickplayStatus, onRematchDeclined, onRematchRequest, onResumed, onResync, onStart, onState, recoverMatch, reportPlayer, requestPause, requestRematch, requestResume,
   requestShareStock, respondRematch, sendArenaMessage, sendFighterReady, sendInput, setCoopActive, setCoopInput, fetchMatchReplayInputs, queryPenaltyGate, setFighterScreenActive, spectateMatch, startArenaMatch, updateArenaRules,
   onFighterReadyWait, onFighterReadyDone, uploadFighterReplay, fetchSharedReplayList, fetchSharedReplayById, deleteSharedReplay,
   joinArenaVoice, leaveArenaVoice, onArenaVoicePeers, onArenaVoiceStream, setArenaVoiceMuted,
@@ -29,7 +29,7 @@ import {
   currentOnlineTourneyKind, ONLINE_TOURNEY_RULES, ONLINE_TOURNEY_EVENT_RULES,
   type FighterAck, type FighterArenaInfo, type FighterArenaJoinedRingInfo, type FighterArenaLeftRingInfo, type FighterArenaListEntry, type FighterArenaLogEntry, type FighterArenaMessageInfo, type FighterArenaQueueBlockedInfo, type FighterArenaQueueEntry, type FighterArenaRotation, type FighterArenaRotationInfo, type FighterArenaRules, type FighterArenaRulesChangedInfo, type FighterArenaType, type FighterArenaUpdate, type FighterArenaVoicePeer, type FighterCpuTakeoverInfo, type FighterDelayInfo, type FighterEndInfo, type FighterLobbyInfo, type FighterNetStats,
   type FighterPauseInfo, type FighterPauseRejectedInfo, type FighterQuickplayStatus, type FighterRatingEntry, type FighterRematchOptions, type FighterResumeInfo, type FighterRoomClosedInfo, type FighterSpectatorFighter, type FighterSpectatorSnapshot, type FighterStageForm, type FighterStageMode, type FighterStartInfo, type FighterSyncStallInfo,
-  type FighterReadyWaitInfo, type FighterReplayConfig, type FighterSharedReplayEntry,
+  type FighterReadyWaitInfo, type FighterReplayConfig, type FighterReportReason, type FighterSharedReplayEntry,
   loadFighterRulesets,
   type FighterRuleset,
 } from "@/lib/fighterNet";
@@ -562,6 +562,27 @@ function kazuyaThrowCamTarget(m: MatchState): { x: number; y: number; scale: num
     x: (thrower.x + thrower.w / 2 + victim.x + victim.w / 2) / 2,
     y: (thrower.y + thrower.h / 2 + victim.y + victim.h / 2) / 2,
     scale: 2.3,
+  };
+}
+
+/** V-2911-NEW189: カズヤのつかみ成立時の専用カメラアングル (本家 SmashWiki「Camera」:
+    カズヤのつかみのほとんどは鉄拳風の特殊アングルを使う。1v1 限定)。
+    つかみホールド中 (grabbing あり・throwAnim なし) の投げ手と相手の中点に寄せる。
+    投げモーションに入ったら V-1706-NEW8 の投げカメラへ引き継ぐため、throwAnim
+    がある間は null を返す。3人以上では代替アングル = 通常カメラ (null。
+    V-1706-NEW8 と同じ扱い。ステージ遮蔽の判定は 2D 描画では遮らないため人数のみ)。
+    ズームは投げ (2.3 倍) より控えめな 1.6 倍 (近似値。専用アングルの具体的な
+    角度・構図は出典に詳細なし)。ローカル側と同一の実装。 */
+function kazuyaGrabCamTarget(m: MatchState): { x: number; y: number; scale: number } | null {
+  if (m.fighters.length !== 2) return null;
+  const grabber = m.fighters.find((f) => f.charId === "kazuya" && f.grabbing != null && !f.throwAnim && f.respawn <= 0);
+  if (!grabber) return null;
+  const victim = m.fighters.find((o) => o.id === grabber.grabbing);
+  if (!victim) return null;
+  return {
+    x: (grabber.x + grabber.w / 2 + victim.x + victim.w / 2) / 2,
+    y: (grabber.y + grabber.h / 2 + victim.y + victim.h / 2) / 2,
+    scale: 1.6,
   };
 }
 
@@ -6645,8 +6666,8 @@ function jokerHudData(f: MatchState["fighters"][number]): JokerHud | null {
 
 // S-2511-NEW10 (1906): チーム色 4 色 (本家 SmashWiki「Team Battle」:
 // 赤・青・緑の 3 チーム、8人乱闘では黄も選択可で計 4 色)。HUD のチーム
-// バッジ (3 か所) とチーム選択 UI で共通して使う。アウトライン表示
-// (チーム帰属の色付きアウトライン) は別途のため対象外。
+// バッジ (3 か所) とチーム選択 UI で共通して使う。V-2911-NEW194:
+// 体のアウトライン表示は drawFighterOverlays 側。
 const TEAM_BADGE: Array<{ label: string; bg: string; text: string }> = [
   { label: "赤", bg: "bg-red-700", text: "text-white" },
   { label: "青", bg: "bg-blue-700", text: "text-white" },
@@ -6656,6 +6677,25 @@ const TEAM_BADGE: Array<{ label: string; bg: string; text: string }> = [
 function teamBadge(team: number): { label: string; bg: string; text: string } {
   return TEAM_BADGE[team] ?? { label: "", bg: "bg-slate-500", text: "text-white" };
 }
+
+// V-2911-NEW194: チーム色アウトラインの色 (TEAM_BADGE と同じ並び: 0=赤/1=青/2=緑/3=黄。
+// canvas 描画用の hex。HUD のチームバッジ・味方半透明トグルはそのまま)。
+const TEAM_OUTLINE_COLORS = ["#ef4444", "#3b82f6", "#22c55e", "#eab308"];
+
+// V-2911-NEW192: 敗者の拍手のキャラ別差異 (旧版 SmashWiki「Results screen」Trivia。
+// プリン・ミュウツー・アイスクライマーは拍手しない、ワリオは挑発する。新版では
+// 削除されているため確度は中。専用アートは作らず既存ポーズの流用にとどめる。
+// 現行ロースター20キャラに該当キャラはいないため、将来の追加キャラ用の分岐)。
+const LOSER_NO_CLAP_CHAR_IDS = new Set(["jigglypuff", "mewtwo", "iceclimbers", "iceClimbers"]);
+function loserResultAnimClass(charId: string): string {
+  if (charId === "wario") return "fg-loser-taunt";
+  if (LOSER_NO_CLAP_CHAR_IDS.has(charId)) return "fg-loser-nod";
+  return "fg-loser-clap";
+}
+
+// V-2911-NEW196: ジョーカーの切りふだ直行時の怪盗団のセリフ (音声素材は使わない。
+// テキストのみ。Results screen 頁: 勝者アナウンスはなく怪盗団のセリフになる)。
+const JOKER_FS_QUOTE = "見事なショウだったな";
 
 // N-FFA-UI: HUD の 1 人分の型。p1/p2 の形に FSメーター・チームを足したもの。
 // hud.players はこの型の配列 (2〜4 人)。p1/p2 は 2 人表示の互換用に
@@ -6675,6 +6715,9 @@ type FighterHudPlayer = {
   fsStandby: boolean;
   /** V-0906-NEW3: 切りふだの発動回数 (結果画面の Final Smashes 用。エンジンの fsUsed)。 */
   fsUsed: number;
+  /** V-2911-NEW186: 結果画面の詳細スタッツ用 (泳いだ時間・拾ったアイテム・変身時間・チーム攻撃)。
+      エンジンが f.swimTime / f.itemsGrabbed / f.transformTime / f.teamAttacks に加算する。 */
+  swimTime: number; itemsGrabbed: number; transformTime: number; teamAttacks: number;
   /** N-QP-TEAM: チーム (0=赤 / 1=青 / 2=緑 / 3=黄 / -1=なし)。 */
   team: number;
   /** N-RESULT-MISSING: 回復量 (結果画面用。エンジンが fighterEngine.ts:10616 で f.totalHeal に加算し、スナップショット経由で実値が届く)。 */
@@ -6699,6 +6742,8 @@ type FighterHud = {
   fsMeterOn: boolean;
   /** N-QP-TEAM: チーム戦か。 */
   teamMode: boolean;
+  /** V-2911-NEW196: ジョーカーの切りふだ直行 (B班のサーバー対応後に state に載る。無ければ false で通常表示)。 */
+  jokerFsDirect: boolean;
   staminaHp: number; time: number; fightTime: number; over: boolean; timeoutWin: boolean;
   lastKoDamage: number; lastKoSlot: number; ko: { loser: number; seq: number; age: number } | null;
 };
@@ -9382,6 +9427,9 @@ const throwFlashById = new Map<number, { at: number; dir: ThrowDir }>();
 const hitFlashById = new Map<number, { at: number; damage: number }>();
 // フットストゥールの接触フラッシュ (踏んだ瞬間の 0.15 秒だけ白く光る。描画のみ)。
 const footstoolFlashById = new Map<number, { at: number }>();
+// V-2911-NEW183: ファントム・フットスツールの黄色いジャンプサークル用
+// (踏んだ瞬間に記録し 0.3 秒だけ描く。エンジンの phantomFootstool フラグは共有済み)。
+const phantomFootstoolById = new Map<number, { at: number }>();
 // カービィのストーンの形態 (K-35。本家は 6 形態からランダム。描画のみ。ストーン
 // 開始時に決め、終わるまで同じ形態。ファイターごとに保持)。
 const kirbyStoneFormById = new Map<number, number>();
@@ -9896,7 +9944,7 @@ function firstPlaceFighterId(m: MatchState): number | null {
   return top.id;
 }
 
-function drawFighterOverlays(ctx: Ctx, f: MatchState["fighters"][number], t: number, playerColor: string, stars = 0, isFirst = false): void {
+function drawFighterOverlays(ctx: Ctx, f: MatchState["fighters"][number], t: number, playerColor: string, stars = 0, isFirst = false, hideMarker = false): void {
   const cx = f.x + f.w / 2;
   const cy = f.y + f.h / 2;
   // V-2201-NEW1: 首位の輝き (本家: 乱闘で首位のファイターが時々光る。7 秒周期で
@@ -10031,24 +10079,30 @@ function drawFighterOverlays(ctx: Ctx, f: MatchState["fighters"][number], t: num
   drawFastFallStars(ctx, f, t);
   // プレイヤーマーカー (本家式: 頭上の小さな上向き三角▲。プレイヤー色で識別する。
   // 名前も楕円リングも本家にはないので描かない)。
-  ctx.save();
-  ctx.fillStyle = playerColor;
-  ctx.strokeStyle = "rgba(0,0,0,0.6)";
-  ctx.lineWidth = 2;
+  // V-2911-NEW190: 画面KO中は残りのファイターのインジケーターを消す
+  // (本家 SSB4「Screen KO」: 画面KOされたキャラが実際にKOされるまで消える。
+  // hideMarker が真のとき三角も％表示も描かない。カメラのランダム移動は未実装)。
   const triY = f.y - 14 + Math.sin(t * 3 + f.id * 2) * 2;
-  ctx.beginPath();
-  ctx.moveTo(cx, triY - 9);
-  ctx.lineTo(cx + 9, triY + 6);
-  ctx.lineTo(cx - 9, triY + 6);
-  ctx.closePath();
-  ctx.fill();
-  ctx.stroke();
-  ctx.restore();
+  if (!hideMarker) {
+    ctx.save();
+    ctx.fillStyle = playerColor;
+    ctx.strokeStyle = "rgba(0,0,0,0.6)";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(cx, triY - 9);
+    ctx.lineTo(cx + 9, triY + 6);
+    ctx.lineTo(cx - 9, triY + 6);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+  }
   // V-H28: 高%のとき頭上マーカーの位置へ現在のダメージ%を表示する (本家は
   // Brawl 以降、頭上マーカーの位置に%が時々出る。Brawl では概ね高%のときだけ)。
   // Ultimate の閾値・頻度・表示時間は未確認のため、100% 以上で常時表示とする。
   // 体力制では残り HP を表示する (f.hp > 0 が体力制の目印。% 制では hp = 0)。
-  if (f.damage >= 100) {
+  // V-2911-NEW190: 画面KO中は％表示もインジケーターの一部として消す。
+  if (!hideMarker && f.damage >= 100) {
     const staminaMode = (f.hp ?? 0) > 0;
     const pctLabel = staminaMode ? `HP ${Math.max(0, Math.round(f.hp ?? 0))}` : `${f.damage.toFixed(0)}%`;
     ctx.save();
@@ -10118,6 +10172,21 @@ function drawFighterOverlays(ctx: Ctx, f: MatchState["fighters"][number], t: num
     ctx.beginPath();
     ctx.ellipse(cx, cy, f.w * 0.62, f.h * 0.52, 0, 0, Math.PI * 2);
     ctx.fill();
+    ctx.restore();
+  }
+  // V-2911-NEW194: チーム戦のチーム色アウトライン (本家 SmashWiki「Team Battle」:
+  // スマブラ4・Ultimate ではチーム帰属を体の色付きアウトラインで示す。HUD の
+  // チームバッジ・味方半透明トグルはそのまま。team >= 0 がチーム戦の目印。
+  // フレームアート側の対応は不要で、描画の輪郭線のみで再現する)。
+  if (f.team >= 0) {
+    const teamColor = TEAM_OUTLINE_COLORS[f.team] ?? "#ffffff";
+    ctx.save();
+    ctx.globalAlpha = 0.9;
+    ctx.strokeStyle = teamColor;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.ellipse(cx, cy, f.w * 0.62, f.h * 0.55, 0, 0, Math.PI * 2);
+    ctx.stroke();
     ctx.restore();
   }
 }
@@ -10364,6 +10433,7 @@ function drawFighter(
   isFirst = false,
   shocked = false,
   stageId?: string,
+  hideMarker = false,
 ) {
   if (f.stocks <= 0) return;
   // 王冠・マントの描画情報 (drawCharacter へ渡す)。マントの揺れは速度・空中・
@@ -10807,10 +10877,18 @@ function drawFighter(
 
   // フットストゥールの接触フラッシュ (白い閃光だけ、踏んだ瞬間の 0.15 秒。
   // 被弾フラッシュと同じ楕円を再利用。金色・火花は出さない)。
+  // V-2911-NEW183: ファントム・フットスツール (踏まれた側が技中) のときだけ
+  // 黄色いジャンプサークルも出す (本家 SSBU 頁)。通常の足場では出ない。
+  // 描画側の判定: 踏んだ瞬間にエンジンの phantomFootstool フラグが立って
+  // いればファントムとして記録する (3〜4人対戦でも描画側の other 依存がないため判定漏れがない)。
   if (stoolT > 0) {
-    if (!footstoolFlashById.has(f.id)) footstoolFlashById.set(f.id, { at: t });
+    if (!footstoolFlashById.has(f.id)) {
+      footstoolFlashById.set(f.id, { at: t });
+      if ((f as unknown as { phantomFootstool?: boolean }).phantomFootstool) phantomFootstoolById.set(f.id, { at: t });
+    }
   } else {
     footstoolFlashById.delete(f.id);
+    phantomFootstoolById.delete(f.id);
   }
   const stoolFlash = footstoolFlashById.get(f.id);
   if (stoolFlash && t - stoolFlash.at < 0.15) {
@@ -10820,6 +10898,20 @@ function drawFighter(
     ctx.beginPath();
     ctx.ellipse(cx + hitShx, cy + hitShy, f.w * 0.75, f.h * 0.69, 0, 0, Math.PI * 2);
     ctx.fill();
+    ctx.restore();
+  }
+  // V-2911-NEW183: ファントム時の黄色いジャンプサークル (0.3 秒。控えめに
+  // 体の周りへ少し広がりながら消える。大きさ・表示時間・位置は本家と未確認)。
+  const phantomStool = phantomFootstoolById.get(f.id);
+  if (phantomStool && t - phantomStool.at < 0.3) {
+    const pp = (t - phantomStool.at) / 0.3;
+    ctx.save();
+    ctx.globalAlpha = 0.85 * (1 - pp);
+    ctx.strokeStyle = "#ffd60a";
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.arc(cx + hitShx, cy + hitShy, f.h * 0.55 + pp * 16, 0, Math.PI * 2);
+    ctx.stroke();
     ctx.restore();
   }
 
@@ -11777,7 +11869,7 @@ function drawFighter(
 
   // V-1706-21: シールド・星・マーカー等のオーバーレイは 3D 表示時も 2D で描くため
   // drawFighterOverlays へ分離した (3D では drawFighter 本体を飛ばす)。
-  drawFighterOverlays(ctx, f, t, color, anim.stars, isFirst);
+  drawFighterOverlays(ctx, f, t, color, anim.stars, isFirst, hideMarker);
   ctx.restore();
 }
 
@@ -12575,6 +12667,8 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
   // N-2306-NEW1/3: 待機列・ログ・試合数・連勝数 (arena-info / arena-update で更新)。
   const [arenaQueue, setArenaQueue] = useState<FighterArenaQueueEntry[]>([]);
   const [arenaLog, setArenaLog] = useState<FighterArenaLogEntry[]>([]);
+  // O-NEW87: アリーナログの全件表示 (展開時は全件、閉じると直近5件に戻る)。
+  const [arenaLogExpanded, setArenaLogExpanded] = useState(false);
   const [arenaBattles, setArenaBattles] = useState(0);
   const [arenaStreaks, setArenaStreaks] = useState<{ userId: string; name: string; streak: number }[]>([]);
   // N-2306-NEW7: 試合中の入室で次試合まで待たされている観戦 (spec-state が来たら消える)。
@@ -12584,6 +12678,8 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
   // N-ARENA: コード参加・観戦のフォーム (コード＋パスワード)。
   const [arenaJoinCode, setArenaJoinCode] = useState("");
   const [arenaJoinPassword, setArenaJoinPassword] = useState("");
+  // O-NEW88: 一覧の行ごとのパスワード入力欄 (行のパスワードを優先する。参加フォームとは別管理)。
+  const [arenaListPasswords, setArenaListPasswords] = useState<Record<string, string>>({});
   // O-NEW85: 公開アリーナ一覧 (fighter:list-arenas)。フィルタは既存の3種のみ。
   const [arenaListPublic, setArenaListPublic] = useState<FighterArenaListEntry[]>([]);
   const [arenaListFriends, setArenaListFriends] = useState<FighterArenaListEntry[]>([]);
@@ -12687,6 +12783,22 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
   const [pauseInfo, setPauseInfo] = useState<{ by: number; tick: number; untilMs: number | null; pausesLeft: number | null } | null>(null);
   const [pauseMenuTab, setPauseMenuTab] = useState<"main" | "camera">("main");
   const [pauseCam, setPauseCam] = useState({ zoom: 1, dx: 0, dy: 0 });
+  // V-2911-NEW187: ポーズカメラのフィルター16種 (本家「Camera」: ポーズカメラは16種の
+  // フィルター。オンラインのポーズはサーバー承認制のため、フィルター・フレームは
+  // ローカル表示のみに適用し、サーバーへは送信しない。ローカル側と同一の16種)。
+  type PauseFilter = "none" | "mono" | "sepia" | "vivid" | "twotone" | "warm" | "cool" | "retro" | "noir" | "pop" | "soft" | "dramatic" | "pastel" | "invert" | "poster" | "golden" | "night";
+  const PAUSE_FILTER_IDS: PauseFilter[] = ["none", "mono", "sepia", "vivid", "twotone", "warm", "cool", "retro", "noir", "pop", "soft", "dramatic", "pastel", "invert", "poster", "golden", "night"];
+  const PAUSE_FILTER_LABELS: Record<PauseFilter, string> = { none: "なし", mono: "モノクロ", sepia: "セピア", vivid: "ビビッド", twotone: "ツートーン", warm: "ウォーム", cool: "クール", retro: "レトロ", noir: "ノワール", pop: "ポップ", soft: "ソフト", dramatic: "ドラマチック", pastel: "パステル", invert: "ネガ", poster: "ポスター", golden: "ゴールデン", night: "ナイト" };
+  const [pauseFilter, setPauseFilter] = useState<PauseFilter>("none");
+  const pauseFilterCss: Record<PauseFilter, string> = { none: "", mono: "grayscale(1)", sepia: "sepia(0.75)", vivid: "saturate(1.7) contrast(1.12)", twotone: "grayscale(1) contrast(2.4) brightness(1.15)", warm: "sepia(0.45) saturate(1.4)", cool: "sepia(0.25) hue-rotate(165deg) saturate(1.3)", retro: "sepia(0.6) contrast(0.92) brightness(1.06)", noir: "grayscale(1) contrast(1.6) brightness(0.92)", pop: "saturate(2) contrast(1.25)", soft: "brightness(1.12) saturate(0.9) contrast(0.9)", dramatic: "contrast(1.5) saturate(1.3) brightness(0.95)", pastel: "saturate(0.7) brightness(1.15) contrast(0.85)", invert: "invert(1)", poster: "contrast(1.8) saturate(1.6)", golden: "sepia(0.9) saturate(1.6) hue-rotate(-12deg)", night: "brightness(0.7) contrast(1.2) hue-rotate(200deg) saturate(1.2)" };
+  // V-2911-NEW188: ポーズカメラのフレーム20種 (本家「Camera」: ポーズカメラは20種のフレーム。
+  // 内訳は右下の黒いゲームロゴの例示のみのため、本家らしい20種を CSS の縁装飾で
+  // 近似する。なし＋20種。見た目・名前は未確認のため近似扱い。ローカル表示のみ)。
+  type PauseFrame = "none" | "black" | "white" | "gold" | "silver" | "red" | "blue" | "green" | "pink" | "purple" | "orange" | "rainbow" | "checker" | "dots" | "stripes" | "logo" | "stars" | "hearts" | "flame" | "ice" | "wood";
+  const PAUSE_FRAME_IDS: PauseFrame[] = ["none", "black", "white", "gold", "silver", "red", "blue", "green", "pink", "purple", "orange", "rainbow", "checker", "dots", "stripes", "logo", "stars", "hearts", "flame", "ice", "wood"];
+  const PAUSE_FRAME_LABELS: Record<PauseFrame, string> = { none: "なし", black: "黒", white: "白", gold: "金", silver: "銀", red: "赤", blue: "青", green: "緑", pink: "ピンク", purple: "紫", orange: "オレンジ", rainbow: "虹", checker: "チェッカー", dots: "ドット", stripes: "ストライプ", logo: "ゲームロゴ", stars: "スター", hearts: "ハート", flame: "炎", ice: "氷", wood: "木目" };
+  const PAUSE_FRAME_STYLES = { black: { boxShadow: "inset 0 0 0 16px rgba(0,0,0,0.92)" }, white: { boxShadow: "inset 0 0 0 16px rgba(255,255,255,0.92)" }, gold: { boxShadow: "inset 0 0 0 16px #d4af37, inset 0 0 0 19px rgba(255,255,255,0.7)" }, silver: { boxShadow: "inset 0 0 0 16px #c0c0c0, inset 0 0 0 19px rgba(255,255,255,0.7)" }, red: { boxShadow: "inset 0 0 0 16px #dc2626" }, blue: { boxShadow: "inset 0 0 0 16px #2563eb" }, green: { boxShadow: "inset 0 0 0 16px #16a34a" }, pink: { boxShadow: "inset 0 0 0 16px #ec4899" }, purple: { boxShadow: "inset 0 0 0 16px #9333ea" }, orange: { boxShadow: "inset 0 0 0 16px #ea580c" }, rainbow: { border: "16px solid transparent", borderImage: "linear-gradient(90deg,#ef4444,#f59e0b,#22c55e,#06b6d4,#3b82f6,#a855f7) 1" }, checker: { boxShadow: "inset 0 0 0 16px #111111, inset 0 0 0 19px rgba(255,255,255,0.85), inset 0 0 0 22px #111111" }, dots: { boxShadow: "inset 0 0 0 16px rgba(17,17,17,0.92)", border: "3px dotted rgba(255,255,255,0.8)" }, stripes: { boxShadow: "inset 0 0 0 16px #dc2626, inset 0 0 0 20px #ffffff, inset 0 0 0 24px #dc2626" }, logo: { boxShadow: "inset 0 0 0 16px rgba(0,0,0,0.92)" }, stars: { boxShadow: "inset 0 0 0 16px #facc15, inset 0 0 0 19px rgba(255,255,255,0.8), 0 0 24px rgba(250,204,21,0.45)" }, hearts: { boxShadow: "inset 0 0 0 16px #f472b6, inset 0 0 0 19px rgba(255,255,255,0.7)" }, flame: { boxShadow: "inset 0 0 0 16px #f97316, inset 0 0 0 20px #dc2626" }, ice: { boxShadow: "inset 0 0 0 16px #bae6fd, inset 0 0 0 19px rgba(255,255,255,0.9), 0 0 24px rgba(186,230,253,0.5)" }, wood: { boxShadow: "inset 0 0 0 16px #8b5a2b, inset 0 0 0 19px #5d3a1a" } };
+  const [pauseFrame, setPauseFrame] = useState<PauseFrame>("none");
   const [pauseQuitArmed, setPauseQuitArmed] = useState(false);
   const [pauseRemainSec, setPauseRemainSec] = useState<number | null>(null);
   // V-2417-NEW1: ソケットハンドラ・入力ループ・キーボード (マウント時に1度だけ
@@ -12703,6 +12815,12 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
   const [copied, setCopied] = useState(false);
   const [showMoves, setShowMoves] = useState(false);
   const [showHelp, setShowHelp] = useState(false);
+  // O-NEW90: 通報モーダル (対象・理由・詳細)。理由は任天堂公式の区分に合わせた5つ。
+  const [reportTarget, setReportTarget] = useState<{ userId: string; name: string } | null>(null);
+  const [reportReason, setReportReason] = useState<FighterReportReason>("不適切なニックネーム");
+  const [reportDetails, setReportDetails] = useState("");
+  const [reportBusy, setReportBusy] = useState(false);
+  const [reportError, setReportError] = useState<string | null>(null);
   // V-2417-NEW1: キーボード effect (マウント時に1度だけ登録) からモーダルの
   // 開閉を読むための ref (Esc はモーダルが開いていれば閉じる、無ければポーズ)。
   const showHelpRef = useRef(false);
@@ -13374,14 +13492,14 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
       charId: validChar(sf.charId), kos: 0, koCount: 0, dealt: 0, taken: 0, sd: 0,
       attacksThrown: 0, attacksHit: 0, maxHitDealt: 0, groundTime: 0, airTime: 0,
       rage: false, eyeGlow: false, nearHud: false,
-      fsMeter: 0, fsTriggerT: 0, fsStandby: false, fsUsed: 0, team: -1,
+      fsMeter: 0, fsTriggerT: 0, fsStandby: false, fsUsed: 0, swimTime: 0, itemsGrabbed: 0, transformTime: 0, teamAttacks: 0, team: -1,
       totalHeal: 0, peakDamage: sf.pct, maxLaunchDist: 0, longestNoAttack: 0, lastAttackAt: 0,
       everDamaged: sf.pct > 0,
     });
     const players = snap.fighters.map(mkHudPlayer);
     setHud({
       p1: players[0], p2: players[1] ?? players[0], players,
-      fsMeterOn: false, teamMode: false, staminaHp: 0,
+      fsMeterOn: false, teamMode: false, jokerFsDirect: false, staminaHp: 0,
       time: snap.timeLeft, fightTime: 0, over: snap.over, timeoutWin: false,
       lastKoDamage: 0, lastKoSlot: -1, ko: null,
     });
@@ -13749,7 +13867,7 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
       const mkHudPlayer = (i: number): FighterHudPlayer => {
         const f = state.fighters[i];
         const side = i % 2 === 0 ? "left" : "right";
-        return { name: f.name, damage: f.damage, hp: f.hp ?? 0, stocks: f.stocks, steve: steveHudData(f), wing: wingHudData(f), rob: robHudData(f), mac: macHudData(f), joker: jokerHudData(f), charId: f.charId, kos: f.kos, koCount: f.koCount, dealt: f.dealt, taken: f.taken, sd: ex.sds[i] ?? 0, attacksThrown: f.attacksThrown, attacksHit: f.attacksHit, maxHitDealt: f.maxHitDealt, groundTime: f.groundTime, airTime: f.airTime, rage: isRaging(f), eyeGlow: eyeGlowFor(f), nearHud: state.fighters.some((g) => fighterBehindMeter(g, camRef.current, side)), fsMeter: f.fsMeter ?? 0, fsTriggerT: f.fsTriggerT ?? 0, fsStandby: (f as unknown as { fsStandby?: boolean }).fsStandby ?? false, fsUsed: f.fsUsed ?? 0, team: f.team ?? -1, totalHeal: f.totalHeal ?? 0, peakDamage: f.peakDamage ?? 0, maxLaunchDist: f.maxLaunchDist ?? 0, longestNoAttack: f.longestNoAttack ?? 0, lastAttackAt: f.lastAttackAt ?? 0, everDamaged: f.everDamaged ?? false };
+        return { name: f.name, damage: f.damage, hp: f.hp ?? 0, stocks: f.stocks, steve: steveHudData(f), wing: wingHudData(f), rob: robHudData(f), mac: macHudData(f), joker: jokerHudData(f), charId: f.charId, kos: f.kos, koCount: f.koCount, dealt: f.dealt, taken: f.taken, sd: ex.sds[i] ?? 0, attacksThrown: f.attacksThrown, attacksHit: f.attacksHit, maxHitDealt: f.maxHitDealt, groundTime: f.groundTime, airTime: f.airTime, rage: isRaging(f), eyeGlow: eyeGlowFor(f), nearHud: state.fighters.some((g) => fighterBehindMeter(g, camRef.current, side)), fsMeter: f.fsMeter ?? 0, fsTriggerT: f.fsTriggerT ?? 0, fsStandby: (f as unknown as { fsStandby?: boolean }).fsStandby ?? false, fsUsed: f.fsUsed ?? 0, swimTime: f.swimTime ?? 0, itemsGrabbed: f.itemsGrabbed ?? 0, transformTime: f.transformTime ?? 0, teamAttacks: f.teamAttacks ?? 0, team: f.team ?? -1, totalHeal: f.totalHeal ?? 0, peakDamage: f.peakDamage ?? 0, maxLaunchDist: f.maxLaunchDist ?? 0, longestNoAttack: f.longestNoAttack ?? 0, lastAttackAt: f.lastAttackAt ?? 0, everDamaged: f.everDamaged ?? false };
       };
       const players = state.fighters.map((_, i) => mkHudPlayer(i));
       setHud((prev) => {
@@ -13765,6 +13883,8 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
           players,
           fsMeterOn: state.fsMeterOn ?? false,
           teamMode: state.teamMode ?? false,
+          // V-2911-NEW196: 切りふだ直行フラグ (サーバー state 経由。B班の契約)。
+          jokerFsDirect: (state as unknown as { jokerFsDirect?: boolean }).jokerFsDirect ?? false,
 
           staminaHp: state.staminaHp ?? 0,
           time: state.time, fightTime: state.fightTime, over: state.over, timeoutWin: state.timeoutWin, lastKoDamage: state.lastKoDamage ?? 0, lastKoSlot: state.lastKoSlot ?? -1,
@@ -13782,6 +13902,7 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
           && a.nearHud === b.nearHud && a.fsMeter === b.fsMeter && a.fsTriggerT === b.fsTriggerT && a.team === b.team
           && a.totalHeal === b.totalHeal && a.peakDamage === b.peakDamage && a.maxLaunchDist === b.maxLaunchDist
           && a.longestNoAttack === b.longestNoAttack && a.lastAttackAt === b.lastAttackAt && a.everDamaged === b.everDamaged
+          && a.swimTime === b.swimTime && a.itemsGrabbed === b.itemsGrabbed && a.transformTime === b.transformTime && a.teamAttacks === b.teamAttacks
           && sameHudData(a.steve ?? null, b.steve ?? null)
           && sameHudData(a.wing ?? null, b.wing ?? null)
           && sameHudData(a.rob ?? null, b.rob ?? null)
@@ -13794,7 +13915,7 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
           && prev.timeoutWin === next.timeoutWin
           && (prev.ko?.seq ?? null) === (next.ko?.seq ?? null)
           && (prev.ko ? prev.ko.age < 1.2 : false) === (next.ko ? next.ko.age < 1.2 : false)
-          && prev.fsMeterOn === next.fsMeterOn && prev.teamMode === next.teamMode) return prev;
+          && prev.fsMeterOn === next.fsMeterOn && prev.teamMode === next.teamMode && prev.jokerFsDirect === next.jokerFsDirect) return prev;
         return next;
       });
     });
@@ -14808,6 +14929,14 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
         my = kazThrowCam.y;
         targetScale = Math.max(targetScale, kazThrowCam.scale);
       }
+      // V-2911-NEW189: カズヤのつかみホールド中の専用カメラ。投げが始まれば
+      // 投げカメラへ引き継ぐため、throwCam がある間はつかみカメラを使わない。
+      const kazGrabCam = kazuyaGrabCamTarget(m);
+      if (kazGrabCam && !kazThrowCam) {
+        mx = kazGrabCam.x;
+        my = kazGrabCam.y;
+        targetScale = Math.max(targetScale, kazGrabCam.scale);
+      }
       // 平滑は dt ベースの指数平滑 (C6)。旧 0.08/フレーム ≒ τ0.2 秒、旧 0.1 ≒ τ0.16 秒。
       // ふっとび中は追従を速くする (C-CAM1: τ 位置 0.16→0.08・ズーム 0.20→0.10)。
       // 2026-11-20: ふっとび中でない時の追従は遅くする (位置 τ0.16→0.25・ズーム
@@ -14815,7 +14944,7 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
       // 揺れ続けた。本家のカメラは中立時は重く、ふっとび時だけ素早く追う
       // (CAM-SLOW)。ふっとび中の τ は変更なし。
       // V-1706-NEW8: カズヤの投げ中はふっとび中と同じ速い追従にする (専用アングルへの切り替え)。
-      let launching = kazThrowCam != null;
+      let launching = kazThrowCam != null || kazGrabCam != null;
       if (!launching) { for (const f of m.fighters) { if (f.hitstun > 0.05) { launching = true; break; } } }
       // tempo P1-8: ズームの追従を遅くする (通常時 τ0.35→0.5、ふっとび時 τ0.10→0.15)。
       // 位置の追従は変えない。
@@ -15005,6 +15134,10 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
         ctx.fillRect(0, 0, ctx.canvas.width, ctx.canvas.height);
         ctx.restore();
       }
+      // V-2911-NEW190: 画面KO中は残りのファイターのインジケーターを消す
+      // (koKind === "screen" かつ respawn > 0 の間。KOされた側は drawFighter が
+      // respawn > 0 で描かないため、残りの側だけ hideMarker で消す)。
+      const screenKoActive = m.fighters.some((ff) => ff.koKind === "screen" && ff.respawn > 0);
       if (!did3d) m.fighters.forEach((f, i) => {
         const dy = platformDyFor(f, m.time);
         // S-2511-NEW10 (1906): 味方の半透明 (トグルがオン・チーム戦・自分の
@@ -15016,10 +15149,10 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
         if (teammateTranslucentRef.current && isTeammate) {
           ctx.save();
           ctx.globalAlpha = 0.5;
-          drawFighter(ctx, dy !== 0 ? { ...f, y: f.y + dy } : f, COLORS[i], m.time, m.fighters[1 - i], m.platforms, colorFilterFor(f.charId, i === mySlotRef.current - 1 ? myColorRef.current : oppColorRef.current), f.id === firstId, f.id === shockedId, m.stageId);
+          drawFighter(ctx, dy !== 0 ? { ...f, y: f.y + dy } : f, COLORS[i], m.time, m.fighters[1 - i], m.platforms, colorFilterFor(f.charId, i === mySlotRef.current - 1 ? myColorRef.current : oppColorRef.current), f.id === firstId, f.id === shockedId, m.stageId, screenKoActive);
           ctx.restore();
         } else {
-          drawFighter(ctx, dy !== 0 ? { ...f, y: f.y + dy } : f, COLORS[i], m.time, m.fighters[1 - i], m.platforms, colorFilterFor(f.charId, i === mySlotRef.current - 1 ? myColorRef.current : oppColorRef.current), f.id === firstId, f.id === shockedId, m.stageId);
+          drawFighter(ctx, dy !== 0 ? { ...f, y: f.y + dy } : f, COLORS[i], m.time, m.fighters[1 - i], m.platforms, colorFilterFor(f.charId, i === mySlotRef.current - 1 ? myColorRef.current : oppColorRef.current), f.id === firstId, f.id === shockedId, m.stageId, screenKoActive);
         }
       });
       // V-1706-21: 3D 表示時はファイター本体は 3D で描き済みだが、シールド・
@@ -15027,7 +15160,7 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
       // オーバーレイは 2D の体に絡むため対象外。drawStateOverlay は現在 no-op)。
       if (did3d) m.fighters.forEach((f, i) => {
         const anim3d = computeFighterAnim(f, m.time);
-        drawFighterOverlays(ctx, f, m.time, COLORS[i], anim3d.stars, f.id === firstId);
+        drawFighterOverlays(ctx, f, m.time, COLORS[i], anim3d.stars, f.id === firstId, screenKoActive);
         // 剣の軌跡だけ (drawAttackOverlay は現在軌跡のみを描く。体は 3D 側にあるため二重描画なし)。
         drawAttackOverlay(ctx, f, anim3d, f.x + f.w / 2, f.y + f.h / 2, f.facing, m.time);
       });
@@ -16280,8 +16413,9 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
     setArenaListFriends(res.friends ?? []);
   };
 
-  // O-NEW85: 公開アリーナ一覧の1行 (公開・フレンド共通)。パスワード付きの部屋は
-  // コードを入力欄に入れるだけにし、パスワードを入れてから既存の参加・観戦ボタンで入る。
+  // O-NEW85: 公開アリーナ一覧の1行 (公開・フレンド共通)。
+  // O-NEW88: パスワード付きの部屋は行の入力欄でパスワードを入れてそのまま
+  // 参加・観戦できる (行のパスワードを優先し、参加フォームとは別管理)。
   const renderArenaListRow = (e: FighterArenaListEntry, fromFriends: boolean) => (
     <div key={e.matchId} className="mt-2 rounded-xl bg-white/5 p-3 text-left">
       <div className="flex flex-wrap items-center gap-2 text-sm font-bold text-white">
@@ -16294,33 +16428,44 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
         {e.playerCount}/{e.maxPlayers}人・観戦 {e.spectatorCount}/{e.maxSpectators}人・{e.stocks}ストック・{e.timeLimit === 0 ? "時間なし" : `${e.timeLimit / 60}分`}{e.teamMode ? "・チーム戦" : ""}{e.status ? `・${e.status}` : ""}
       </div>
       <div className="mt-2 flex flex-wrap gap-2">
+        {e.hasPassword && (
+          <input
+            value={arenaListPasswords[e.matchId] ?? ""}
+            onChange={(ev) => setArenaListPasswords((prev) => ({ ...prev, [e.matchId]: ev.target.value.replace(/[^0-9]/g, "").slice(0, 8) }))}
+            placeholder="パスワード"
+            inputMode="numeric"
+            aria-label={`${e.hostName ?? "部屋"}のパスワード`}
+            className="w-36 rounded-xl border border-white/20 bg-white/10 px-3 py-2 text-sm text-white placeholder:text-white/70"
+          />
+        )}
         <button
           type="button"
-          onClick={() => { playOnlineSfx("confirm"); if (e.hasPassword) { setArenaJoinCode(e.matchId); } else { void handleJoinArena(e.matchId); } }}
+          onClick={() => { playOnlineSfx("confirm"); void handleJoinArena(e.matchId, arenaListPasswords[e.matchId]); }}
           disabled={busy || !connected}
           className="rounded-xl bg-white px-4 py-2 text-sm font-bold text-slate-900 disabled:opacity-50"
         >
-          {e.hasPassword ? "コードを入力欄に入れる" : "参加する"}
+          参加する
         </button>
         <button
           type="button"
-          onClick={() => { playOnlineSfx("confirm"); if (e.hasPassword) { setArenaJoinCode(e.matchId); } else { void handleSpectate(e.matchId); } }}
+          onClick={() => { playOnlineSfx("confirm"); void handleSpectate(e.matchId, arenaListPasswords[e.matchId]); }}
           disabled={busy || !connected}
           className="rounded-xl bg-amber-400 px-4 py-2 text-sm font-bold text-slate-900 disabled:opacity-50"
         >
-          {e.hasPassword ? "コードを入力欄に入れる" : "観戦する"}
+          観戦する
         </button>
       </div>
     </div>
   );
 
-  const handleJoinArena = async (codeOverride?: string) => {
+  const handleJoinArena = async (codeOverride?: string, passwordOverride?: string) => {
     const code = (codeOverride ?? arenaJoinCode).trim().toUpperCase();
     if (!code) { setError("コードを入力してください。"); return; }
     if (!connected) { setError("接続が必要です。ログアウト→ログインし直すと直ることがあります。"); return; }
     setError(null);
     setBusy(true);
-    const res = await joinArenaByCode(code, arenaJoinPassword || undefined, { charId, color: myColor });
+    // O-NEW88: 行のパスワードを優先する (未入力なら参加フォームのパスワード)。
+    const res = await joinArenaByCode(code, (passwordOverride ?? arenaJoinPassword) || undefined, { charId, color: myColor });
     setBusy(false);
     applyPenaltyAck(res);
     if (res.ok && res.matchId) {
@@ -16334,24 +16479,29 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
       applyJoinResult(res);
       // N-2306-NEW1/3: 待機列・ログも更新する (参加時は arena-update が来ないため)。
       void refreshArenaMeta(code);
+    } else if (res.error === "kicked") {
+      // O-NEW89: キックされたアリーナには再入場できない (B班のサーバー側が弾く)。
+      setError("キックされたためこのアリーナには再入場できません。");
     }
   };
 
   // N-ARENA: 試合を観戦する。成功したら観戦専用ルームに入り、以降
   // fighter:spec-state (約12.5Hz) で試合を描く。観戦中は入力を送らない。
-  const handleSpectate = async (codeOverride?: string) => {
+  const handleSpectate = async (codeOverride?: string, passwordOverride?: string) => {
     const code = (codeOverride ?? arenaJoinCode).trim().toUpperCase();
     if (!code) { setError("コードを入力してください。"); return; }
     if (!connected) { setError("接続が必要です。ログアウト→ログインし直すと直ることがあります。"); return; }
     setError(null);
     setBusy(true);
-    const res = await spectateMatch(code, arenaJoinPassword || undefined);
+    // O-NEW88: 行のパスワードを優先する (未入力なら参加フォームのパスワード)。
+    const res = await spectateMatch(code, (passwordOverride ?? arenaJoinPassword) || undefined);
     setBusy(false);
     if (!res.ok) {
       setError(
         res.error === "timeout" ? "サーバーからの応答がありませんでした。接続を確認してください。"
         : res.error === "spectators-full" ? "観戦者は満員です。"
         : res.error === "wrong-password" ? "パスワードが違います。"
+        : res.error === "kicked" ? "キックされたためこのアリーナには再入場できません。"
         : "観戦できませんでした。コードを確認してください。",
       );
       return;
@@ -16391,6 +16541,33 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
   const handleArenaKick = async (targetUserId: string) => {
     const res = await kickFromArena(targetUserId);
     if (!res.ok) setError("キックできませんでした。");
+  };
+
+  // O-NEW90: 通報を送る (fighter:report-player。B班のサーバー側ハンドラが受ける)。
+  const handleSubmitReport = async () => {
+    if (!reportTarget || reportBusy) return;
+    setReportBusy(true);
+    setReportError(null);
+    const res = await reportPlayer(reportTarget.userId, reportReason, reportDetails.trim() || undefined, getMatchId() ?? undefined);
+    setReportBusy(false);
+    if (res.ok) {
+      setReportTarget(null);
+      setReportDetails("");
+      showOnlineToast("通報を送信しました。");
+      return;
+    }
+    if (res.error === "already-reported") {
+      setReportTarget(null);
+      setReportDetails("");
+      showOnlineToast("すでに通報済みです。");
+      return;
+    }
+    setReportError(
+      res.error === "rate-limited" ? "通報が多すぎます。しばらく待ってください。"
+      : res.error === "invalid-target" ? "通報できませんでした。相手を確認してください。"
+      : res.error === "unauthorized" ? "ログインが必要です。ログインし直してください。"
+      : "通報を送信できませんでした。",
+    );
   };
 
   // N-ARENA: アリーナの試合を開始する (ホストのみ。2人以上で開始)。
@@ -16552,6 +16729,7 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
         res.error === "not-elite" ? "エリート限定の部屋です。エリートスマッシュのファイターが必要です。"
         : res.error === "is-elite" ? "初心者限定の部屋です。エリートスマッシュのファイターがある方は入れません。"
         : res.error === "queue-full" ? "待機列が満員です。"
+        : res.error === "kicked" ? "キックされたためこのアリーナには再入場できません。"
         : "参加できませんでした。",
       );
       return;
@@ -16789,6 +16967,8 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
   const resultOthers = resultRanked.filter(({ slot }) => slot !== endInfo?.winner);
   // ONL-NEW-11: ノーコンテスト (両者切断。引き分けとは区別して表示する)。
   const isNoContest = endInfo ? endInfo.reason === "disconnect-both" || endInfo.reason === "desync" : false;
+  // V-2911-NEW196: ジョーカーの切りふだ直行 (hud 経由。B班のサーバー対応後に載る。無ければ通常表示)。
+  const isJokerFsDirect = hud?.jokerFsDirect === true || endInfo?.jokerFsDirect === true;
   // O-HP: HUD のダメージ表示。体力制では残り HP (HP 123)、% 制では蓄積% (123.4%)。
   // 体力制の色は受けたダメージ (staminaHp - hp) で決める (% 制と同じ見た目)。
   // N-FFA-UI: 3〜4人乱闘でも使えるようスロット番号で引く (players[slot-1])。
@@ -16879,6 +17059,12 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
    キャラ固有の拍手アニメ・勝利アニメ本体は専用アートが必要なため未対応。 */
 @keyframes fg-loser-clap { 0%, 100% { transform: translateY(0) rotate(-2deg); } 50% { transform: translateY(-4px) rotate(2deg); } }
 .fg-loser-clap { display: inline-block; animation: fg-loser-clap 0.7s ease-in-out infinite; }
+/* V-2911-NEW192: 拍手しない敗者 (プリン・ミュウツー・アイスクライマー) は静止に近い小さなうなずきだけ。
+   ワリオは挑発ポーズ (左右に揺れる近似。専用アートなし)。 */
+@keyframes fg-loser-nod { 0%, 100% { transform: translateY(0) rotate(0deg); } 50% { transform: translateY(1px) rotate(1deg); } }
+.fg-loser-nod { display: inline-block; animation: fg-loser-nod 1.4s ease-in-out infinite; }
+@keyframes fg-loser-taunt { 0%, 100% { transform: translateY(0) rotate(-4deg); } 50% { transform: translateY(-3px) rotate(5deg); } }
+.fg-loser-taunt { display: inline-block; animation: fg-loser-taunt 0.9s ease-in-out infinite; }
 @keyframes fg-victory-zoom { from { transform: scale(0.92); } to { transform: scale(1.05); } }
 .fg-victory-zoom { display: inline-block; animation: fg-victory-zoom 2.4s ease-in-out infinite alternate; }
 @keyframes fg-victory-sway { 0%, 100% { transform: translateX(-4px) rotate(-1deg); } 50% { transform: translateX(4px) rotate(1deg); } }
@@ -18132,7 +18318,7 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
             {/* O-NEW85: 公開アリーナ一覧 (サーバーの fighter:list-arenas を呼ぶ)。 */}
             <div className="mt-4 border-t border-white/10 pt-3">
               <div className="text-sm font-bold text-white">公開アリーナ</div>
-              <p className="mt-0.5 text-xs text-white/70">公開中の部屋と、フレンドの部屋を一覧で見られます。パスワード付きの部屋はコードを入力欄に入れてから参加してください。</p>
+              <p className="mt-0.5 text-xs text-white/70">公開中の部屋と、フレンドの部屋を一覧で見られます。パスワード付きの部屋は一覧の行でパスワードを入れて参加できます。</p>
               <div className="mt-2 flex flex-wrap gap-2">
                 <label className="block text-xs font-bold text-white">
                   タイプ
@@ -18218,6 +18404,46 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
         </div>
       )}
 
+      {/* O-NEW90: 通報モーダル (理由5つ＋任意の詳細500字まで。showHelp と同じ簡易モーダル)。 */}
+      {reportTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-label="通報">
+          <div className="absolute inset-0 bg-black/70" onClick={() => { if (!reportBusy) setReportTarget(null); }} />
+          <div className="relative max-h-[85vh] w-full max-w-md overflow-y-auto rounded-3xl bg-slate-900 p-4 ring-1 ring-white/20">
+            <div className="flex items-center justify-between">
+              <div className="text-lg font-black text-white">{reportTarget.name} を通報</div>
+              <button type="button" onClick={() => setReportTarget(null)} aria-label="閉じる" disabled={reportBusy} className="rounded-full bg-white/10 p-1.5 text-white hover:bg-white/20 disabled:opacity-50">
+                <X size={16} />
+              </button>
+            </div>
+            <div className="mt-3 space-y-2">
+              {FIGHTER_REPORT_REASONS.map((r) => (
+                <label key={r} className="flex items-center gap-2 rounded-xl bg-white/5 px-3 py-2 text-sm font-bold text-white">
+                  <input type="radio" name="fighter-report-reason" checked={reportReason === r} onChange={() => setReportReason(r)} className="accent-amber-400" />
+                  {r}
+                </label>
+              ))}
+            </div>
+            <textarea
+              value={reportDetails}
+              onChange={(e) => setReportDetails(e.target.value.slice(0, 500))}
+              placeholder="詳細（任意・500字まで）"
+              rows={3}
+              className="mt-3 w-full rounded-xl border border-white/20 bg-white/10 px-3 py-2 text-sm text-white placeholder:text-white/70"
+            />
+            <div className="mt-1 text-right text-xs text-white/60">{reportDetails.length}/500</div>
+            {reportError && <p className="mt-2 text-sm text-red-300">{reportError}</p>}
+            <div className="mt-3 flex gap-2">
+              <button type="button" onClick={() => setReportTarget(null)} disabled={reportBusy} className="flex-1 rounded-xl border border-white/20 px-4 py-2 text-sm font-bold text-white/80 hover:bg-white/10 disabled:opacity-50">
+                キャンセル
+              </button>
+              <button type="button" onClick={() => { void handleSubmitReport(); }} disabled={reportBusy || !connected} className="flex-1 rounded-xl bg-white px-4 py-2 text-sm font-bold text-slate-900 disabled:opacity-50">
+                {reportBusy ? "送信中…" : "通報する"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {phase === "waiting" && (
         <div className="space-y-4">
           <div className="rounded-2xl border border-white/15 bg-white/5 p-4 text-center">
@@ -18252,16 +18478,28 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
                   {lobbyPlayers.players.map((p, i) => (
                     <div key={i} className="flex items-center justify-between gap-2 text-xs text-white/80">
                       <span>{p ? `${p.slot}P ${p.name}` : `${i + 1}P （募集中）`}</span>
-                      {/* N-ARENA: ホストは各参加者をキックできる (自分以外・userId がある場合)。 */}
-                      {isArenaHost && p && p.userId && p.slot !== mySlot && (
-                        <button
-                          type="button"
-                          onClick={() => { void handleArenaKick(p.userId as string); }}
-                          className="rounded-full bg-red-500/20 px-2.5 py-1 text-xs font-bold text-red-300 hover:bg-red-500/30 active:scale-95"
-                        >
-                          キック
-                        </button>
-                      )}
+                      {/* O-NEW90: 通報 (自分以外・userId がある場合。キックとは間隔を空けて誤タップを防ぐ)。 */}
+                      <div className="flex items-center gap-2">
+                        {p && p.userId && p.slot !== mySlot && (
+                          <button
+                            type="button"
+                            onClick={() => { setReportTarget({ userId: p.userId as string, name: p.name }); setReportDetails(""); setReportError(null); }}
+                            className="rounded-full bg-white/10 px-2.5 py-1 text-xs font-bold text-white/80 hover:bg-white/20 active:scale-95"
+                          >
+                            通報
+                          </button>
+                        )}
+                        {/* N-ARENA: ホストは各参加者をキックできる (自分以外・userId がある場合)。 */}
+                        {isArenaHost && p && p.userId && p.slot !== mySlot && (
+                          <button
+                            type="button"
+                            onClick={() => { void handleArenaKick(p.userId as string); }}
+                            className="rounded-full bg-red-500/20 px-2.5 py-1 text-xs font-bold text-red-300 hover:bg-red-500/30 active:scale-95"
+                          >
+                            キック
+                          </button>
+                        )}
+                      </div>
                     </div>
                   ))}
                 </div>
@@ -18349,10 +18587,19 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
                     <div className="mt-0.5 text-white/60">{arenaStreaks.filter((s) => s.streak > 0).slice(0, 3).map((s) => `${s.name} ${s.streak}連勝`).join("、")}</div>
                   </div>
                 )}
-                {/* N-2306-NEW3: アリーナログ (直近5件)。 */}
+                {/* N-2306-NEW3: アリーナログ (直近5件。O-NEW87: 展開時は全件)。 */}
                 {arenaLog.length > 0 && (
                   <div className="mt-2 space-y-0.5 text-sm leading-relaxed text-white/85">
-                    {arenaLog.slice(-5).map((e, i) => (<div key={`${e.at}-${i}`}>{e.name ? `${e.name}: ` : ""}{e.text}</div>))}
+                    {(arenaLogExpanded ? arenaLog : arenaLog.slice(-5)).map((e, i) => (<div key={`${e.at}-${i}`}>{e.name ? `${e.name}: ` : ""}{e.text}</div>))}
+                    {arenaLog.length > 5 && (
+                      <button
+                        type="button"
+                        onClick={() => setArenaLogExpanded((v) => !v)}
+                        className="rounded-full bg-white/10 px-3 py-1 text-xs font-bold text-white hover:bg-white/20 active:scale-95"
+                      >
+                        {arenaLogExpanded ? "閉じる" : "すべて表示"}
+                      </button>
+                    )}
                   </div>
                 )}
               </div>
@@ -18876,8 +19123,17 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
             {/* 3D 表示時は WebGL キャンバスが下、2D キャンバスが上の重ね描き。2D は透明部分から 3D が透ける */}
             {/* V-2417-NEW1: ポーズ中のカメラ操作 (ローカル表示のみ)。止まった画面を
                 ズーム・移動する。共有状態には一切影響しない。 */}
-            <canvas ref={glCanvasRef} className="absolute inset-0 z-0 block h-full w-full" style={{ aspectRatio: "16 / 9", display: use3d ? "block" : "none", ...(pauseInfo ? { transform: `translate(${pauseCam.dx}px, ${pauseCam.dy}px) scale(${pauseCam.zoom})` } : {}) }} />
-            <canvas ref={canvasRef} className="relative z-10 block h-auto w-full" style={{ aspectRatio: "16 / 9", ...(pauseInfo ? { transform: `translate(${pauseCam.dx}px, ${pauseCam.dy}px) scale(${pauseCam.zoom})` } : {}) }} />
+            <canvas ref={glCanvasRef} className="absolute inset-0 z-0 block h-full w-full" style={{ aspectRatio: "16 / 9", display: use3d ? "block" : "none", ...(pauseInfo ? { transform: `translate(${pauseCam.dx}px, ${pauseCam.dy}px) scale(${pauseCam.zoom})` } : {}), ...(pauseInfo && pauseFilter !== "none" ? { filter: pauseFilterCss[pauseFilter] } : {}) }} />
+            <canvas ref={canvasRef} className="relative z-10 block h-auto w-full" style={{ aspectRatio: "16 / 9", ...(pauseInfo ? { transform: `translate(${pauseCam.dx}px, ${pauseCam.dy}px) scale(${pauseCam.zoom})` } : {}), ...(pauseInfo && pauseFilter !== "none" ? { filter: pauseFilterCss[pauseFilter] } : {}) }} />
+            {/* V-2911-NEW188: ポーズカメラのフレーム (ポーズ中のみ。ローカル表示のみ)。
+                「ゲームロゴ」は本家の例示 (右下の黒いゲームロゴ) の近似。 */}
+            {pauseInfo && pauseFrame !== "none" && (
+              <div className="pointer-events-none absolute inset-0 z-30" style={PAUSE_FRAME_STYLES[pauseFrame]} aria-hidden="true">
+                {pauseFrame === "logo" && (
+                  <span className="absolute bottom-2 right-3 rounded bg-black px-2 py-0.5 text-[10px] font-black tracking-widest text-white">SMASH</span>
+                )}
+              </div>
+            )}
             {/* V-1706-18: 切断時はゲームがフリーズし、ローディングアイコンが出る
                 (本家: 相手の切断時はゲームがフリーズし、数秒間ローディングアイコンが
                 出て、切断したプレイヤーは CPU に置き換わる。xcord は 30 秒ポーズで
@@ -19050,6 +19306,24 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
                     <button type="button" aria-label="右へ" onClick={() => setPauseCam((c) => ({ ...c, dx: c.dx + 40 }))} className="game-btn-ghost px-5 py-2.5 rounded-xl font-bold text-sm">→</button>
                   </div>
                   <button type="button" onClick={() => setPauseCam({ zoom: 1, dx: 0, dy: 0 })} className="game-btn-ghost w-full px-5 py-2.5 rounded-xl font-bold text-sm">リセット</button>
+                  {/* V-2911-NEW187: フィルター (ローカル表示のみ。サーバーへは送信しない)。 */}
+                  <div className="text-base font-black text-white">フィルター</div>
+                  <div className="flex flex-wrap justify-center gap-1">
+                    {PAUSE_FILTER_IDS.map((f) => (
+                      <button key={f} type="button" aria-pressed={pauseFilter === f} onClick={() => setPauseFilter(f)} className={`rounded-full px-2 py-1 text-xs font-bold ${pauseFilter === f ? "bg-amber-400 text-slate-900 ring-2 ring-white" : "bg-white/10 hover:bg-white/20"}`}>
+                        {PAUSE_FILTER_LABELS[f]}
+                      </button>
+                    ))}
+                  </div>
+                  {/* V-2911-NEW188: フレーム (ローカル表示のみ。サーバーへは送信しない)。 */}
+                  <div className="text-base font-black text-white">フレーム</div>
+                  <div className="flex flex-wrap justify-center gap-1">
+                    {PAUSE_FRAME_IDS.map((f) => (
+                      <button key={f} type="button" aria-pressed={pauseFrame === f} onClick={() => setPauseFrame(f)} className={`rounded-full px-2 py-1 text-xs font-bold ${pauseFrame === f ? "bg-amber-400 text-slate-900 ring-2 ring-white" : "bg-white/10 hover:bg-white/20"}`}>
+                        {PAUSE_FRAME_LABELS[f]}
+                      </button>
+                    ))}
+                  </div>
                   <button type="button" onClick={() => setPauseMenuTab("main")} className="game-btn-primary w-full px-5 py-2.5 rounded-xl font-bold text-sm">戻る</button>
                 </div>
               )}
@@ -19144,7 +19418,6 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
                       N-0906-I: 満タン時は本家の青い発光＋電撃の放射 (青白いバー＋青い稲妻＋青いグロー)。 */}
               {hud?.fsMeterOn && (
                 <div className="mt-1 flex items-center gap-1">
-                  <span className="shrink-0 rounded bg-black/30 px-1 py-0.5 text-[10px] font-bold leading-none text-white">FS</span>
                   <span className="relative h-2 flex-1 overflow-hidden rounded-full bg-black/30" style={{ boxShadow: hud.p1.fsMeter >= 100 ? "0 0 10px rgba(59,130,246,0.85), 0 0 18px rgba(96,165,250,0.5)" : undefined }}>
                     <span className={`block h-full rounded-full transition-all ${hud.p1.fsMeter >= 100 ? "bg-sky-300" : "bg-sky-400"}`} style={{ width: `${Math.min(100, Math.round(hud.p1.fsMeter))}%` }} />
                     {/* V-2201-NEW2: 満タン＝待機中は電気でビリビリする (本家 SmashWiki「Damage meter」)。 */}
@@ -19156,12 +19429,8 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
                       </span>
                     )}
                   </span>
-                  <span className="shrink-0 text-[10px] font-bold tabular-nums text-white/70">{hud.p1.fsMeter >= 100 ? "満タン" : `${Math.floor(hud.p1.fsMeter)}%`}</span>
-                  {/* N-FS-TRIGGER: 切りふだ発動直後または待機中に「切りふだ！」を表示する
-                      (技そのものは未実装。S-2511-NEW1: fsTriggerT > 0 または fsStandby)。 */}
-                  {(hud.p1.fsTriggerT > 0 || hud.p1.fsStandby) && (
-                    <span className="shrink-0 rounded bg-amber-400 px-1 py-0.5 text-[10px] font-bold leading-none text-black">切りふだ！</span>
-                  )}
+                  {/* V-2911-NEW184: 本家の FSメーターは色付きバーのみのため「FS」ラベル・
+                      数値％・「切りふだ！」バッジは出さない (バー＋満タン時の青い輝きのみ)。 */}
                 </div>
               )}
               {/* V-1706-3: KOを取った側のメーターは炎に包まれる。 */}
@@ -19260,7 +19529,6 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
                       N-0906-I: 満タン時は本家の青い発光＋電撃の放射 (青白いバー＋青い稲妻＋青いグロー)。 */}
               {hud?.fsMeterOn && (
                 <div className="mt-1 flex items-center gap-1">
-                  <span className="shrink-0 rounded bg-black/30 px-1 py-0.5 text-[10px] font-bold leading-none text-white">FS</span>
                   <span className="relative h-2 flex-1 overflow-hidden rounded-full bg-black/30" style={{ boxShadow: hud.p2.fsMeter >= 100 ? "0 0 10px rgba(59,130,246,0.85), 0 0 18px rgba(96,165,250,0.5)" : undefined }}>
                     <span className={`block h-full rounded-full transition-all ${hud.p2.fsMeter >= 100 ? "bg-sky-300" : "bg-sky-400"}`} style={{ width: `${Math.min(100, Math.round(hud.p2.fsMeter))}%` }} />
                     {/* V-2201-NEW2: 満タン＝待機中は電気でビリビリする (本家 SmashWiki「Damage meter」)。 */}
@@ -19272,12 +19540,8 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
                       </span>
                     )}
                   </span>
-                  <span className="shrink-0 text-[10px] font-bold tabular-nums text-white/70">{hud.p2.fsMeter >= 100 ? "満タン" : `${Math.floor(hud.p2.fsMeter)}%`}</span>
-                  {/* N-FS-TRIGGER: 切りふだ発動直後または待機中に「切りふだ！」を表示する
-                      (技そのものは未実装。S-2511-NEW1: fsTriggerT > 0 または fsStandby)。 */}
-                  {(hud.p2.fsTriggerT > 0 || hud.p2.fsStandby) && (
-                    <span className="shrink-0 rounded bg-amber-400 px-1 py-0.5 text-[10px] font-bold leading-none text-black">切りふだ！</span>
-                  )}
+                  {/* V-2911-NEW184: 本家の FSメーターは色付きバーのみのため「FS」ラベル・
+                      数値％・「切りふだ！」バッジは出さない (バー＋満タン時の青い輝きのみ)。 */}
                 </div>
               )}
               {/* V-1706-3: KOを取った側のメーターは炎に包まれる。 */}
@@ -19329,8 +19593,7 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
                     </div>
                     {hud.fsMeterOn && (
                       <div className="mt-1 flex items-center gap-1">
-                        <span className="shrink-0 rounded bg-black/30 px-1 py-0.5 text-[10px] font-bold leading-none text-white">FS</span>
-                        <span className="relative h-2 flex-1 overflow-hidden rounded-full bg-black/30" style={{ boxShadow: pp.fsMeter >= 100 ? "0 0 10px rgba(59,130,246,0.85), 0 0 18px rgba(96,165,250,0.5)" : undefined }}>
+                              <span className="relative h-2 flex-1 overflow-hidden rounded-full bg-black/30" style={{ boxShadow: pp.fsMeter >= 100 ? "0 0 10px rgba(59,130,246,0.85), 0 0 18px rgba(96,165,250,0.5)" : undefined }}>
                           <span className={`block h-full rounded-full transition-all ${pp.fsMeter >= 100 ? "bg-sky-300" : "bg-sky-400"}`} style={{ width: `${Math.min(100, Math.round(pp.fsMeter))}%` }} />
                           {/* V-2201-NEW2: 満タン＝待機中は電気でビリビリする (本家 SmashWiki「Damage meter」)。 */}
                           {pp.fsMeter >= 100 && (
@@ -19341,12 +19604,8 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
                             </span>
                           )}
                         </span>
-                        <span className="shrink-0 text-[10px] font-bold tabular-nums text-white/70">{pp.fsMeter >= 100 ? "満タン" : `${Math.floor(pp.fsMeter)}%`}</span>
-                        {/* N-FS-TRIGGER: 切りふだ発動直後または待機中に「切りふだ！」を表示する
-                            (技そのものは未実装。S-2511-NEW1: fsTriggerT > 0 または fsStandby)。 */}
-                        {(pp.fsTriggerT > 0 || pp.fsStandby) && (
-                          <span className="shrink-0 rounded bg-amber-400 px-1 py-0.5 text-[10px] font-bold leading-none text-black">切りふだ！</span>
-                        )}
+                        {/* V-2911-NEW184: 本家の FSメーターは色付きバーのみのため「FS」ラベル・
+                            数値％・「切りふだ！」バッジは出さない (バー＋満タン時の青い輝きのみ)。 */}
                       </div>
                     )}
                   </div>
@@ -19385,7 +19644,7 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
           )}
 
           {phase === "result" && endInfo && (
-            <div className="rounded-2xl border border-white/15 bg-white/5 p-4 text-center">
+            <div className={`rounded-2xl border p-4 text-center ${isJokerFsDirect ? "border-red-500/50 bg-red-950/40" : "border-white/15 bg-white/5"}`}>
               {/* 196L: 紙吹雪 (段階 1 以降。ClickerGame と同じ fixed 全画面・12 枚)。 */}
               {resultStage >= 1 && resultConfetti.length > 0 && (
                 <div className="pointer-events-none fixed inset-0 z-[60] overflow-hidden" aria-hidden>
@@ -19401,18 +19660,39 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
               {/* 段階表示 (138 / V-T3c): 0 = GAME!/TIME! + 勝利！ → 1 = 勝利ポーズ → 2 = パネル。 */}
               {resultStage === 0 && (
                 <>
-                  {/* V-T6b-R: 本家は Brawl 以降「GAME!」は緑。TIME! は白のまま。 */}
-                  <div className={`fg-game-in fg-font font-black text-6xl tracking-widest drop-shadow-[0_4px_20px_rgba(0,0,0,0.9)] ${hud?.timeoutWin ? "text-white" : "text-green-400"}`}>
-                    {hud?.timeoutWin ? "TIME!" : "GAME!"}
-                  </div>
-                  <div className="fg-fade-up fg-font mt-1 text-3xl font-black text-white">{isNoContest ? "ノーコンテスト" : isDraw ? "引き分け" : iWon ? "勝利！" : "敗北…"}</div>
-                  {endReasonText && <p className="mt-1 text-sm text-white/70">{endReasonText}</p>}
+                  {/* V-2911-NEW196: ジョーカーの切りふだ直行 (総攻撃スプラッシュのまま。「WINS!」は出さず
+                      怪盗団のセリフを表示。音声素材は使わない)。 */}
+                  {isJokerFsDirect ? (
+                    <>
+                      <div className="fg-game-in fg-font font-black text-6xl tracking-widest text-red-500 drop-shadow-[0_4px_20px_rgba(0,0,0,0.9)]">
+                        総攻撃
+                      </div>
+                      <div className="fg-fade-up fg-font mt-1 text-3xl font-black text-white">「{JOKER_FS_QUOTE}」</div>
+                    </>
+                  ) : (
+                    <>
+                      {/* V-T6b-R: 本家は Brawl 以降「GAME!」は緑。TIME! は白のまま。 */}
+                      <div className={`fg-game-in fg-font font-black text-6xl tracking-widest drop-shadow-[0_4px_20px_rgba(0,0,0,0.9)] ${hud?.timeoutWin ? "text-white" : "text-green-400"}`}>
+                        {hud?.timeoutWin ? "TIME!" : "GAME!"}
+                      </div>
+                      <div className="fg-fade-up fg-font mt-1 text-3xl font-black text-white">{isNoContest ? "ノーコンテスト" : isDraw ? "引き分け" : iWon ? "勝利！" : "敗北…"}</div>
+                      {endReasonText && <p className="mt-1 text-sm text-white/70">{endReasonText}</p>}
+                    </>
+                  )}
                   <p className="mt-1 text-xs font-bold text-white/60">Enter で次へ</p>
                 </>
               )}
               {resultStage === 1 && hud && (
                 <>
-                  {isDraw ? (
+                  {isJokerFsDirect ? (
+                    /* V-2911-NEW196: 切りふだ直行は勝利ポーズを出さずスプラッシュのまま。 */
+                    <>
+                      <div className="fg-game-in fg-font font-black text-6xl tracking-widest text-red-500 drop-shadow-[0_4px_20px_rgba(0,0,0,0.9)]">
+                        総攻撃
+                      </div>
+                      <div className="fg-fade-up fg-font mt-1 text-3xl font-black text-white">「{JOKER_FS_QUOTE}」</div>
+                    </>
+                  ) : isDraw ? (
                     <div className="fg-fade-up mt-3 flex items-end justify-center gap-4">
                       {hud.players.map((p) => (
                         <div key={p.name} className="flex flex-col items-center gap-1">
@@ -19431,7 +19711,8 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
                         <span className="rounded-full bg-white/15 px-2 py-0.5 text-[10px] font-black text-white/80">{resultOthers[0] ? `${resultRanked.findIndex((r) => r.slot === resultOthers[0].slot) + 1}位` : "2位"}</span>
                         {/* V-1706-13: 敗者の拍手 (本家: 敗者ウィンドウでキャラ固有の拍手アニメ。
                             専用アートはないため、既存ポートレートに拍手の上下動を付ける近似)。 */}
-                        <span className="fg-loser-clap">
+                        {/* V-2911-NEW192: 敗者の拍手はキャラ別 (プリン・ミュウツー・アイスクライマーは拍手せず、ワリオは挑発)。 */}
+                        <span className={loserResultAnimClass(resultOthers[0]?.p.charId ?? "mario")}>
                         <FighterRenderThumb charId={resultOthers[0]?.p.charId ?? "mario"} size={64} />
                         </span>
                         <span className="fg-font text-xs font-black text-white">{resultOthers[0]?.p.name ?? ""}</span>
@@ -19515,21 +19796,38 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
                       const d = endInfo.ratings?.find((r) => r.slot === slot) ?? null;
                       return (
                       <div key={p.name} className={`rounded-2xl p-3 tabular-nums ${isWinner ? "bg-yellow-400/15 ring-1 ring-yellow-300/50" : "bg-white/5"}`}>
-                        <div className="flex items-center justify-between">
+                        <div className="flex items-center justify-between gap-2">
                           <span className="fg-font text-sm font-black text-white">{isNoContest ? "ノーコンテスト" : isDraw ? "引き分け" : `${rank}位`} {p.name}</span>
-                          {isWinner && <span className="text-sm text-yellow-300">👑</span>}
+                          <span className="flex shrink-0 items-center gap-2">
+                            {isWinner && <span className="text-sm text-yellow-300">👑</span>}
+                            {/* O-NEW90: 対戦相手を通報する (自分以外・userId が分かる場合のみ)。 */}
+                            {slot !== mySlot && opponentsRef.current.get(slot) && (
+                              <button
+                                type="button"
+                                onClick={() => { setReportTarget({ userId: opponentsRef.current.get(slot) as string, name: p.name }); setReportDetails(""); setReportError(null); }}
+                                className="rounded-full bg-white/10 px-2.5 py-1 text-xs font-bold text-white/80 hover:bg-white/20 active:scale-95"
+                              >
+                                通報
+                              </button>
+                            )}
+                          </span>
                         </div>
                         <div className="mt-1 text-xs leading-relaxed text-white/80">
                           <div>KOs {p.kos} ／ Falls {p.koCount} ／ SDs {p.sd ?? 0}</div>
                           <div>与ダメージ {Math.round(p.dealt)}% ／ 被ダメージ {Math.round(p.taken)}%</div>
                           <div>回復量 {Math.round(p.totalHeal)}% ／ 最高蓄積 {Math.round(p.peakDamage)}%</div>
-                          <div>ふっとばし距離 {p.maxLaunchDist.toFixed(1)}m ／ 最大ふっとび速度 {(detailStats?.maxLaunchSpeed[slot - 1] ?? 0).toFixed(1)}m/s</div>
+                          {/* V-2911-NEW186: 速度は本家の km/h。detailStats は m/s 保存のため表示で ×3.6。 */}
+                          <div>ふっとばし距離 {p.maxLaunchDist.toFixed(1)}m ／ 最大ふっとび速度 {((detailStats?.maxLaunchSpeed[slot - 1] ?? 0) * 3.6).toFixed(1)}km/h</div>
                           <div>地上 {fmtStatTime(p.groundTime)} ／ 空中 {fmtStatTime(p.airTime)}</div>
-                          <div>命中率 {p.attacksThrown > 0 ? `${Math.round((p.attacksHit / p.attacksThrown) * 100)}%` : "—"} ／ 最大ふっとばし速度 {(detailStats?.maxLauncherSpeed[slot - 1] ?? 0).toFixed(1)}m/s</div>
-                          <div>地上攻撃 {detailStats?.groundAttacks[slot - 1] ?? 0} ／ 空中攻撃 {detailStats?.airAttacks[slot - 1] ?? 0}</div>
+                          <div>泳いだ時間 {fmtStatTime(p.swimTime ?? 0)}</div>
+                          <div>命中率 {p.attacksThrown > 0 ? `${Math.round((p.attacksHit / p.attacksThrown) * 100)}%` : "—"} ／ 最大ふっとばし速度 {((detailStats?.maxLauncherSpeed[slot - 1] ?? 0) * 3.6).toFixed(1)}km/h</div>
+                          <div>地上攻撃 {detailStats?.groundAttacks[slot - 1] ?? 0} ／ 空中攻撃 {detailStats?.airAttacks[slot - 1] ?? 0} ／ スマッシュ攻撃 {detailStats?.smashAttacks[slot - 1] ?? 0}</div>
                           <div>つかみ {detailStats?.grabs[slot - 1] ?? 0} ／ 投げ {detailStats?.throws[slot - 1] ?? 0} ／ 崖つかみ {detailStats?.edgeGrabs[slot - 1] ?? 0} ／ 飛び道具 {detailStats?.projectiles[slot - 1] ?? 0}</div>
+                          <div>拾ったアイテム {p.itemsGrabbed ?? 0}</div>
                           <div>切りふだ {p.fsUsed ?? 0}回</div>
+                          {hud.teamMode && <div>チーム攻撃 {p.teamAttacks ?? 0}</div>}
                           <div>最長無攻撃 {fmtStatTime(Math.max(p.longestNoAttack, hud.fightTime - p.lastAttackAt))}</div>
+                          <div>変身時間 {fmtStatTime(p.transformTime ?? 0)}</div>
                           {d && (
                             <div className="font-bold text-amber-200">戦闘力 {d.after.toLocaleString()}</div>
                           )}
