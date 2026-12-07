@@ -26,6 +26,7 @@ export type FortniteI18nKey =
   | "settings.tab.gameUi"
   | "settings.tab.mouseKeyboard"
   | "settings.tab.controller"
+  | "settings.tab.touch"
   | "settings.tab.audio"
   | "settings.language"
   | "settings.video.quality"
@@ -81,6 +82,7 @@ export const FORTNITE_I18N: Record<FortniteLanguage, Record<FortniteI18nKey, str
     "settings.tab.gameUi": "ゲームUI",
     "settings.tab.mouseKeyboard": "マウスとキーボード",
     "settings.tab.controller": "コントローラー",
+    "settings.tab.touch": "タッチとモーション",
     "settings.tab.audio": "オーディオ",
     "settings.language": "言語",
     "settings.video.quality": "画質",
@@ -134,6 +136,7 @@ export const FORTNITE_I18N: Record<FortniteLanguage, Record<FortniteI18nKey, str
     "settings.tab.gameUi": "Game UI",
     "settings.tab.mouseKeyboard": "Mouse and Keyboard",
     "settings.tab.controller": "Controller",
+    "settings.tab.touch": "Touch and Motion",
     "settings.tab.audio": "Audio",
     "settings.language": "Language",
     "settings.video.quality": "Quality",

@@ -14,7 +14,7 @@
     "restore": "node scripts/restoreFromB2.js",
     "restore:strict": "XCORD_RESTORE_STRICT=true node scripts/restoreFromB2.js",
     "snapshot:db": "node scripts/takeDbSnapshot.js",
-    "prebuild": "node scripts/decodeFonts.cjs"
+    "prebuild": "node scripts/decodeFonts.cjs && node scripts/decodeIcons.cjs"
   },
   "dependencies": {
     "@prisma/client": "^5.19.1",
@@ -25,7 +25,6 @@
     "jsonwebtoken": "^9.0.2",
     "jszip": "^3.10.1",
     "lucide-react": "^0.441.0",
-    "megajs": "^1.3.10",
     "next": "15.5.25",
     "next-auth": "^4.24.15",
     "react": "^18.3.1",

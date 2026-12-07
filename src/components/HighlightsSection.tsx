@@ -3,7 +3,7 @@ import { useState } from "react";
 import useSWR from "swr";
 import { Plus, Trash2, Play } from "lucide-react";
 import StoryViewerModal from "@/components/StoryViewerModal";
-import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
+import {isAllowedPostImageUrl, optimizedImageUrl} from "@/lib/imagekitUrl";
 
 // 2026-11-23 設定班 2341 #3: !r.ok 時に throw する strict fetcher。
 // 従来は 401/500 時に {error} を返して highlights が undefined のまま
@@ -155,7 +155,7 @@ export default function HighlightsSection({ user, isMe }: { user: any; isMe: boo
                     <span className="w-full h-full bg-tertiary flex items-center justify-center text-muted"><Play size={18} /></span>
                   ) : s.mediaUrl && isAllowedPostImageUrl(s.mediaUrl) ? (
                     // eslint-disable-next-line @next/next/no-img-element
-                    <img loading="lazy" src={s.mediaUrl} className="w-full h-full object-cover" alt="" />
+                    <img loading="lazy" src={optimizedImageUrl(s.mediaUrl, 128)} className="w-full h-full object-cover" alt="" />
                   ) : (
                     <span className="w-full h-full flex items-center justify-center text-xs p-1" style={{ background: s.bgColor || undefined }}>{s.caption || "テキスト"}</span>
                   )}
@@ -189,7 +189,7 @@ export default function HighlightsSection({ user, isMe }: { user: any; isMe: boo
               >
                 {cover?.kind === "image" && cover.url ? (
                   // eslint-disable-next-line @next/next/no-img-element
-                  <img loading="lazy" src={cover.url} className="w-full h-full object-cover" alt="" />
+                  <img loading="lazy" src={optimizedImageUrl(cover.url, 128)} className="w-full h-full object-cover" alt="" />
                 ) : (
                   <span className="w-full h-full flex items-center justify-center text-muted"><Play size={18} /></span>
                 )}

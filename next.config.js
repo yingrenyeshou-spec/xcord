@@ -115,6 +115,13 @@ const nextConfig = {
         source: "/genin-audio/:path*",
         headers: [{ key: "Cache-Control", value: "public, max-age=3600" }],
       },
+      // B-2026-12-07 (性能B班・再派遣): higedan-audio (Official HIGE DANdism)
+      // が後から追加されたがルールが無く既定 max-age=0 のままだったので追加。
+      // 音源と同じく中身が変わりうるため max-age=3600 (immutable 不可)。
+      {
+        source: "/higedan-audio/:path*",
+        headers: [{ key: "Cache-Control", value: "public, max-age=3600" }],
+      },
       {
         source: "/tws-audio/:path*",
         headers: [{ key: "Cache-Control", value: "public, max-age=3600" }],
@@ -181,6 +188,38 @@ const nextConfig = {
       },
       {
         source: "/fighter-renders/:path*",
+        headers: [{ key: "Cache-Control", value: "public, max-age=3600" }],
+      },
+      // B-2026-12-07 (性能B班): /fonts/* にも max-age=3600 を付ける。
+      // 従来はルールが無く既定 max-age=0 のため、再訪のたびに全サブセットが
+      // 条件付き再検証 (304 でも往復が発生) していた。音源・フレームと同じ
+      // 3600 にする (immutable にはしない。フォントも中身が同じパスで
+      // 差し替わることがあり、音源と同じ轍を踏まないため)。
+      {
+        source: "/fonts/:path*",
+        headers: [{ key: "Cache-Control", value: "public, max-age=3600" }],
+      },
+      // B-2026-12-07 (性能B班): PWA アイコン類も同じく max-age=3600。
+      // 内容は滅多に変わらないが、差し替え時の取り残しを避けるため immutable にはしない。
+      // (headers の source は :param(正規表現) を解釈しないため、個別に列挙する。)
+      {
+        source: "/icon-192.png",
+        headers: [{ key: "Cache-Control", value: "public, max-age=3600" }],
+      },
+      {
+        source: "/icon-512.png",
+        headers: [{ key: "Cache-Control", value: "public, max-age=3600" }],
+      },
+      {
+        source: "/apple-touch-icon.png",
+        headers: [{ key: "Cache-Control", value: "public, max-age=3600" }],
+      },
+      {
+        source: "/favicon.ico",
+        headers: [{ key: "Cache-Control", value: "public, max-age=3600" }],
+      },
+      {
+        source: "/icon.svg",
         headers: [{ key: "Cache-Control", value: "public, max-age=3600" }],
       },
       {

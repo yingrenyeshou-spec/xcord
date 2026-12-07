@@ -5,6 +5,7 @@
 // - モバイルではスクロール可能、PC ではホバーで拡大
 import { useQuickEmojis } from "@/hooks/useRecentEmojis";
 import { recordEmojiUse } from "@/lib/recentEmojis";
+import { optimizedImageUrl } from "@/lib/imagekitUrl";
 import useSWR from "swr";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
@@ -51,7 +52,7 @@ export default function QuickEmojiBar({
           >
             {custom ? (
               <img loading="lazy"
-                src={custom.imageUrl}
+                src={optimizedImageUrl(custom.imageUrl, 64)}
                 alt={name}
                 className="w-5 h-5 object-contain"
               />

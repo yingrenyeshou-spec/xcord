@@ -4,7 +4,7 @@ import { SmilePlus, Clock, Search, X } from "lucide-react";
 import useSWR from "swr";
 import { recordEmojiUse } from "@/lib/recentEmojis";
 import { useRecentEmojis } from "@/hooks/useRecentEmojis";
-import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
+import { isAllowedPostImageUrl, optimizedImageUrl } from "@/lib/imagekitUrl";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
 
@@ -677,7 +677,7 @@ export default function EmojiPicker({
                       if (!found) return null;
                       // B1以前の任意ホスト絵文字は描画しない。
                       if (!isAllowedPostImageUrl(found.imageUrl)) return null;
-                      return <img loading="lazy" src={found.imageUrl} className="w-7 h-7 object-contain" alt={name} />;
+                      return <img loading="lazy" src={optimizedImageUrl(found.imageUrl, 64)} className="w-7 h-7 object-contain" alt={name} />;
                     }}
                   />
                 </>
@@ -795,7 +795,7 @@ function CustomEmojiGrid({
           title={`${e.name} (${e.server?.name || "不明なサーバー"})`}
         >
           <span className="relative inline-block">
-            <img loading="lazy" src={e.imageUrl} className="w-9 h-9 object-contain" alt={e.name} />
+            <img loading="lazy" src={optimizedImageUrl(e.imageUrl, 96)} className="w-9 h-9 object-contain" alt={e.name} />
             {e.animated && (
               <span className="absolute -top-1 -right-1 text-[8px] font-bold bg-black/60 text-white rounded px-0.5">GIF</span>
             )}

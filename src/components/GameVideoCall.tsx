@@ -18,11 +18,16 @@ import { Loader2, Mic, MicOff, Phone, PhoneOff, ScreenShare, ScreenShareOff, Use
 import { useVoiceCall } from "@/contexts/VoiceCallContext";
 import { startOutgoingCall } from "@/components/GlobalCallManager";
 import Avatar from "@/components/Avatar";
-import FloatingCallWindow from "@/components/FloatingCallWindow";
-import ScreenShareView from "@/components/ScreenShareView";
+import dynamic from "next/dynamic";
+
+// PERF-1207-A: 通話ウィンドウ・画面共有・通話イベント表示は、ビデオ通話の
+// パネルを開くまで読まない。入口ボタンだけは常時表示のため本体は静的のまま、
+// 開いたときだけ描画される3点だけ遅延読み込みにする。
+const FloatingCallWindow = dynamic(() => import("@/components/FloatingCallWindow"), { ssr: false });
+const ScreenShareView = dynamic(() => import("@/components/ScreenShareView"), { ssr: false });
+const VoiceCallEvents = dynamic(() => import("@/components/VoiceCallEvents"), { ssr: false });
 import { useMicLevel, speakingRingStyle } from "@/hooks/useVoiceActivity";
 import { formatCallDuration } from "@/lib/voiceFormat";
-import VoiceCallEvents from "@/components/VoiceCallEvents";
 
 const fetcher = async (url: string) => {
   const res = await fetch(url);

@@ -3,7 +3,13 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useSession } from "next-auth/react";
 import { usePathname } from "next/navigation";
 import { getSocket } from "@/lib/socket";
-import CallModal from "./CallModal";
+import dynamic from "next/dynamic";
+
+// PERF-1207-A: CallModal (useWebRTCCall・通話画面全体) は通話が始まるまで
+// 読まない。従来は静的 import のため (main) レイアウトの共有チャンクに入り、
+// 通話を使わないページの初期 JS を押し上げていた。activeCall があるときだけ
+// 描画されるので、遅延読み込みで十分 (応答時のチャンク取得は通話確立より速い)。
+const CallModal = dynamic(() => import("./CallModal"), { ssr: false });
 import {
   BANNER_EVENTS,
   clearIncomingCall,

@@ -6,6 +6,7 @@
 // マップは左上が (-1000,-1000)、右下が (+1000,+1000)。北（-Z）が上。
 import type { GameState, StormState, Vec3, World } from "./fortniteTypes";
 import { getBiome } from "./fortniteWorld";
+import { getWallX } from "./fortniteTerrain";
 
 /** ワールドの半辺（m）。fortniteTerrain.ts の HALF と同じ値。 */
 export const MAP_WORLD_HALF = 1000;
@@ -145,7 +146,7 @@ export function worldRadiusToMap(radius: number, size: number): number {
 
 /**
  * World.pois から POIマーカー一覧を作る。順序は World.pois のまま。
- * 6か所あるはずで、0件なら呼び出し側（＝ワールド生成）がおかしい。
+ * 14か所あるはずで、0件なら呼び出し側（＝ワールド生成）がおかしい。
  */
 export function getPoiMarkers(world: World | null | undefined): PoiMarker[] {
   if (!world) return [];
@@ -266,19 +267,20 @@ export function routeToCircle(
 }
 
 /**
- * 地形の明るさ 0..1（heightAt を 1〜30m から正規化）。マップ背景の
- * 濃淡に使うだけの表示用。world が無ければ 0.5（平坦）を返す。
+ * 地形の明るさ 0..1（heightAt を 1〜56m から正規化。山の頂上は約 60〜75m）。
+ * マップ背景の濃淡に使うだけの表示用。world が無ければ 0.5（平坦）を返す。
  */
 export function terrainLightness(world: World | null | undefined, x: number, z: number): number {
   if (!world) return 0.5;
   const h = world.heightAt(x, z);
-  return Math.max(0, Math.min(1, (h - 1) / 29));
+  return Math.max(0, Math.min(1, (h - 1) / 55));
 }
 
 /**
- * マップの地形セル1マスの色（2330-map #6・#9）。バイオームで塗り分け
- * る：雪＝白、桜＝淡いピンク、砂漠＝砂色、それ以外＝高さで濃淡の付いた緑。
- * 低地（h < 2.2）は砂浜色。
+ * マップの地形セル1マスの色（2330-map #6・#9、2026-12-07・Barrier Bay 化）。
+ * バイオームで塗り分ける：雪＝白、青い森＝青みがかった緑、秋の森＝橙がかった
+ * 茶、それ以外＝高さで濃淡の付いた緑。低地（h < 2.2）は砂浜色。
+ * 湖の周り（楕円の 1.5倍以内）はスラープ色にする。
  */
 export function terrainCellColor(
   world: World | null | undefined,
@@ -295,10 +297,16 @@ export function terrainCellColor(
     return `rgb(${v}, ${v}, ${Math.min(255, v + 5)})`;
   }
   if (biome === "cherry") {
-    return `rgb(${Math.round(216 + t * 20)}, ${Math.round(178 + t * 12)}, ${Math.round(196 + t * 10)})`;
+    return `rgb(${Math.round(96 + t * 24)}, ${Math.round(128 + t * 20)}, ${Math.round(168 + t * 18)})`;
   }
   if (biome === "desert") {
-    return `rgb(${Math.round(198 + t * 22)}, ${Math.round(172 + t * 18)}, ${Math.round(112 + t * 12)})`;
+    return `rgb(${Math.round(172 + t * 26)}, ${Math.round(112 + t * 18)}, ${Math.round(64 + t * 12)})`;
+  }
+  // スラープ地帯：湖の周りは明るい青。
+  for (const lake of world.lakes ?? []) {
+    const ex = (x - lake.x) / (lake.rx * 1.5);
+    const ez = (z - lake.z) / (lake.rz * 1.5);
+    if (ex * ex + ez * ez <= 1) return `rgb(${Math.round(52 + t * 20)}, ${Math.round(148 + t * 22)}, ${Math.round(216 + t * 16)})`;
   }
   const green = Math.round(52 + t * 42);
   const blue = Math.round(40 - t * 18);
@@ -363,6 +371,7 @@ export interface MapDrawInput {
  * マップ1枚分を canvas に描く。ミニマップと全体マップで共通。
  * 描くもの（下から上へ）：周囲の海 → 島（砂浜の海岸線＋地形の濃淡・
  * バイオーム色）→ グリッド（全体マップのみ）→ 湖 → 川 → 道路・橋 →
+ * 壁 →
  * バス経路（搭乗中のみ）→ ストーム外の紫かぶせ → ストーム円
  * （紫）→ 次の円（白）→ 安全地帯への経路（白／青）→ POIドット＋名前 →
  * ランドマーク（◆＋名前）→ リブートバン（＋）→ 味方ボット（緑のみ。
@@ -413,12 +422,17 @@ export function drawFortniteMap(
     g.fillStyle = "rgb(24, 64, 40)";
     g.fillRect(0, 0, W, H);
   }
-  // 湖（2330-map #5）：水色の楕円。
+  // 湖（2330-map #5、2026-12-07・浅瀬の縁を追加）：水色の楕円。
   if (input.world) {
     for (const lake of input.world.lakes ?? []) {
       const c = worldToMap(lake.x, lake.z, size);
       const rx = (lake.rx / MAP_WORLD_SIZE) * size;
       const rz = (lake.rz / MAP_WORLD_SIZE) * size;
+      // 浅瀬の縁（湖より一回り大きい砂色の楕円）。
+      g.fillStyle = "rgba(194, 168, 107, 0.55)";
+      g.beginPath();
+      g.ellipse(c.x, c.y, Math.max(1, rx * 1.3), Math.max(1, rz * 1.3), 0, 0, Math.PI * 2);
+      g.fill();
       g.fillStyle = "rgba(74, 163, 223, 0.9)";
       g.beginPath();
       g.ellipse(c.x, c.y, Math.max(1, rx), Math.max(1, rz), 0, 0, Math.PI * 2);
@@ -509,6 +523,33 @@ export function drawFortniteMap(
     }
   }
 
+  // 巨大な壁（2026-12-07・Barrier Bay 化）：東の縁を走る淡い石の線。
+  // getWallX で 40m ごとにサンプリングしてポリラインで描く。
+  // 全体マップ・ミニマップ両方に描く（ストーム円より下の層）。
+  {
+    g.strokeStyle = "rgba(216, 210, 196, 0.95)";
+    g.lineWidth = Math.max(2, size / 90);
+    g.lineCap = "round";
+    g.beginPath();
+    for (let z = -1000; z <= 1000; z += 40) {
+      const p = worldToMap(getWallX(z), z, size);
+      if (z === -1000) g.moveTo(p.x, p.y);
+      else g.lineTo(p.x, p.y);
+    }
+    g.stroke();
+    if (input.showLabels) {
+      const mid = worldToMap(getWallX(0), 0, size);
+      const s2 = size / 200;
+      g.font = `700 ${Math.max(10, 12 * s2)}px sans-serif`;
+      g.textAlign = "center";
+      g.lineWidth = 3;
+      g.strokeStyle = "rgba(0,0,0,0.85)";
+      g.strokeText("壁", mid.x - 14 * s2, mid.y);
+      g.fillStyle = "#ffffff";
+      g.fillText("壁", mid.x - 14 * s2, mid.y);
+    }
+  }
+
   // バス経路（2330-map #11。bus が渡されたとき＝バス搭乗中のみ）。
   const busRoute = busRouteMapPoints(input.bus ?? null, size);
   if (busRoute) {
@@ -582,7 +623,7 @@ export function drawFortniteMap(
     }
   }
 
-  // POI（名前付きの場所。6か所）。ドット＋アクセント色の枠。
+  // POI（名前付きの場所。14か所）。ドット＋アクセント色の枠。
   const scale = size / 200;
   for (const poi of getPoiMarkers(input.world)) {
     const p = worldToMap(poi.x, poi.z, size);

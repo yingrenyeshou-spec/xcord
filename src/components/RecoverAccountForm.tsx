@@ -1,5 +1,6 @@
 "use client";
 import { useEffect, useState } from "react";
+import { optimizedAvatarUrl } from "@/lib/imagekitUrl";
 import { signIn } from "next-auth/react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
@@ -128,7 +129,7 @@ export default function RecoverAccountForm() {
 
               <div className="flex items-center gap-3 rounded-2xl bg-tertiary/40 p-3">
                 <div className="w-14 h-14 rounded-full overflow-hidden accent-bg flex items-center justify-center text-white font-bold shrink-0">
-                  {avatarUrl ? <img src={avatarUrl} alt="" className="w-full h-full object-cover" /> : <UserRound />}
+                  {avatarUrl ? <img src={optimizedAvatarUrl(avatarUrl, 128)} alt="" className="w-full h-full object-cover" /> : <UserRound />}
                 </div>
                 <div className="min-w-0"><div className="font-semibold truncate">{displayName || candidate.username}</div><div className="text-xs text-muted">@{candidate.username}</div></div>
               </div>

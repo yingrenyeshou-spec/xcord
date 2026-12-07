@@ -1,6 +1,6 @@
 // フォートナイト・自然物ビルダー（Team D：木・岩・草・茂み・花）。
 //
-// createWorld の world.props（tree 120 / rock 40 / bush 50 / car 12）を
+// createWorld の world.props（tree 210 / rock 64 / bush 80 / car 16）を
 // 描く。木・岩・車は PROP_DEFAULT_HP（tree:150 / rock:150 / car:200）で
 // 破壊可能なので、描画インスタンスとプロップを1対1で対応付け、
 // 壊れたときに消せる形で返す（FortniteGame.tsx の propInstances と
@@ -38,6 +38,12 @@ export interface SceneryCounts {
   instancedMeshes: number;
   /** 木の種類別の本数（2330-map #9。treeKind 無しは 'oak' 扱い）。 */
   treesByKind: Record<TreeKind, number>;
+  /** 道路沿いのフェンスの柱の数（2026-12-07・Barrier Bay 化）。 */
+  fencePosts: number;
+  /** Flaming Fields の干し草の数（2026-12-07）。 */
+  hayBales: number;
+  /** POIの看板の数（2026-12-07）。 */
+  poiSigns: number;
 }
 
 export interface SceneryBuildResult {
@@ -47,9 +53,9 @@ export interface SceneryBuildResult {
 }
 
 export interface SceneryOptions {
-  /** 草の株数（既定 1200）。0 で草なし。 */
+  /** 草の株数（既定 1800）。0 で草なし。 */
   grassCount?: number;
-  /** 花の数（既定 150）。0 で花なし。 */
+  /** 花の数（既定 260）。0 で花なし。 */
   flowerCount?: number;
 }
 
@@ -77,8 +83,8 @@ export function buildScenery(
   world: World,
   opts: SceneryOptions = {},
 ): SceneryBuildResult {
-  const grassCount = opts.grassCount ?? 1200;
-  const flowerCount = opts.flowerCount ?? 150;
+  const grassCount = opts.grassCount ?? 1800;
+  const flowerCount = opts.flowerCount ?? 260;
   const group = new THREE.Group();
   group.name = "scenery";
   const propInstances: PropInstance[] = [];
@@ -123,9 +129,12 @@ export function buildScenery(
   // 車は FortniteGame.tsx の既存描画に任せる（ここでは作らない。二重描画防止）。
 
   // 木：種類（treeKind。無しは 'oak' 扱い）で色・形を変える（2330-map #9）。
-  // pine＝濃い緑の円錐（雪山の松）、cherry＝ピンクの球形の花（桜）、
+  // pine＝濃い緑の円錐（雪山の松）、cherry＝青い球形の樹冠（2026-12-07・
+  // Barrier Bay 化。Weeping Waters の青い木。型名は cherry のまま色だけ青）、
   // palm＝ヤシ（細長い幹＋広がった葉）、oak＝現行の円錐2段。
-  // 種類ごとに InstancedMesh を分ける（種類が増えても最大4種×3層）。
+  // 秋の森（desert バイオーム）の樫はインスタンスカラーで秋色にする
+  // （下記の oakCanopyColors）。種類ごとに InstancedMesh を分ける
+  // （種類が増えても最大4種×3層）。
   const treeKindOf = (p: Prop): TreeKind => p.treeKind ?? "oak";
   const treesByKind: Record<TreeKind, Prop[]> = { pine: [], cherry: [], palm: [], oak: [] };
   for (const t of trees) treesByKind[treeKindOf(t)].push(t);
@@ -143,7 +152,7 @@ export function buildScenery(
     }
   > = {
     pine: { trunkColor: 0x5d4037, lowColor: 0x1b5e20, highColor: 0x2e7d32, canopyShape: "cone", trunkH: 5, trunkR: 0.8, lowY: 6.5, highY: 10.5 },
-    cherry: { trunkColor: 0x4e342e, lowColor: 0xf48fb1, highColor: 0xf8bbd0, canopyShape: "sphere", trunkH: 5, trunkR: 0.8, lowY: 6.5, highY: 9.5 },
+    cherry: { trunkColor: 0x2e3a4e, lowColor: 0x3f6fb5, highColor: 0x6fa8dc, canopyShape: "sphere", trunkH: 5, trunkR: 0.8, lowY: 6.5, highY: 9.5 },
     palm: { trunkColor: 0x8d6e63, lowColor: 0x2e7d32, highColor: 0x66bb6a, canopyShape: "cone", trunkH: 7, trunkR: 0.6, lowY: 8.5, highY: 11.5 },
     oak: { trunkColor: 0x6b4a2b, lowColor: 0x2f7d32, highColor: 0x43a047, canopyShape: "cone", trunkH: 5, trunkR: 0.8, lowY: 6.5, highY: 10.5 },
   };
@@ -186,6 +195,32 @@ export function buildScenery(
       `treeCanopyHigh-${kind}`,
     );
     treeMeshesByKind.set(kind, { trunk, low: canopyLow, high: canopyHigh, style });
+  }
+  // 樫の樹冠の色のばらつき（2026-12-07・Barrier Bay 化）：秋の森
+  // （desert バイオーム）の樫は橙・赤の秋色、それ以外の樫は緑の濃淡を
+  // インスタンスカラーで付ける。同じものの繰り返しに見えないようにする。
+  {
+    const oakEntry = treeMeshesByKind.get("oak");
+    if (oakEntry) {
+      const autumn = [
+        new THREE.Color(0xd2691e),
+        new THREE.Color(0xe08a2e),
+        new THREE.Color(0xc0392b),
+      ];
+      const greens = [
+        new THREE.Color(0x2f7d32),
+        new THREE.Color(0x43a047),
+        new THREE.Color(0x388e3c),
+      ];
+      treesByKind.oak.forEach((t, i) => {
+        const palette = getBiome(t.x, t.z) === "desert" ? autumn : greens;
+        const c = palette[i % palette.length];
+        if (oakEntry.low) oakEntry.low.setColorAt(i, c);
+        if (oakEntry.high) oakEntry.high.setColorAt(i, c);
+      });
+      if (oakEntry.low?.instanceColor) oakEntry.low.instanceColor.needsUpdate = true;
+      if (oakEntry.high?.instanceColor) oakEntry.high.instanceColor.needsUpdate = true;
+    }
   }
   // 岩：平らな面の出た多面体（flatShading）。
   const rockMesh = addInstanced(
@@ -253,10 +288,11 @@ export function buildScenery(
       mat,
       grassCount,
     );
-    // 草の色はバイオームで変える（2330-map #9。雪＝白っぽい、砂漠＝枯れ草色）。
+    // 草の色はバイオームで変える（2026-12-07・Barrier Bay 化。雪＝白っぽい、
+    // 青い森＝青緑、秋の森＝枯れ草色、それ以外＝緑）。
     const grassPalettes = {
       snow: [new THREE.Color(0xdfe9e8), new THREE.Color(0xcfe0d8), new THREE.Color(0xe8efe9)],
-      cherry: [new THREE.Color(0x7cbf7a), new THREE.Color(0x8fce9b), new THREE.Color(0x6abf7a)],
+      cherry: [new THREE.Color(0x5b8f8a), new THREE.Color(0x6fa8a0), new THREE.Color(0x4a7d8f)],
       desert: [new THREE.Color(0xd6c28a), new THREE.Color(0xcbb27a), new THREE.Color(0xddce9a)],
       grass: [new THREE.Color(0x4caf50), new THREE.Color(0x66bb6a), new THREE.Color(0x388e3c)],
     } as const;
@@ -304,14 +340,35 @@ export function buildScenery(
       new THREE.Color(0xffffff),
       new THREE.Color(0xce93d8),
     ];
+    // Bluebell Bluffs の花畑（2026-12-07）：最初の 40 本は南の花畑
+    // （-150, 820）周辺に青・白の花を集めて植える。
+    const bluebellColors = [
+      new THREE.Color(0x7e57c2),
+      new THREE.Color(0x5c6bc0),
+      new THREE.Color(0xffffff),
+      new THREE.Color(0x9575cd),
+    ];
     let placed = 0;
     let attempt = 0;
     while (placed < flowerCount && attempt < flowerCount * 20) {
       attempt++;
-      const hx = hash2i(attempt, 101, world.seed ^ 0xf10e);
-      const hz = hash2i(attempt, 202, world.seed ^ 0xf10e);
-      const x = (hx * 2 - 1) * 900;
-      const z = (hz * 2 - 1) * 900;
+      let x: number;
+      let z: number;
+      let color: InstanceType<ThreeNS["Color"]>;
+      if (placed < 40) {
+        // 花畑クラスター：中心 (-150, 820) から半径 120m 以内。
+        const ang = hash2i(attempt, 404, world.seed) * Math.PI * 2;
+        const rad = Math.sqrt(hash2i(attempt, 505, world.seed)) * 120;
+        x = -150 + Math.cos(ang) * rad;
+        z = 820 + Math.sin(ang) * rad;
+        color = bluebellColors[placed % bluebellColors.length];
+      } else {
+        const hx = hash2i(attempt, 101, world.seed ^ 0xf10e);
+        const hz = hash2i(attempt, 202, world.seed ^ 0xf10e);
+        x = (hx * 2 - 1) * 900;
+        z = (hz * 2 - 1) * 900;
+        color = petalColors[placed % petalColors.length];
+      }
       if (insideBuilding(world, x, z, 3)) continue;
       if (world.heightAt(x, z) < 1.6) continue;
       dummy.position.set(x, world.heightAt(x, z) + 0.35, z);
@@ -319,7 +376,7 @@ export function buildScenery(
       dummy.scale.setScalar(0.8 + hash2i(attempt, 303, world.seed) * 0.6);
       dummy.updateMatrix();
       flowers.setMatrixAt(placed, dummy.matrix);
-      flowers.setColorAt(placed, petalColors[placed % petalColors.length]);
+      flowers.setColorAt(placed, color);
       placed++;
     }
     flowers.count = placed;
@@ -328,6 +385,147 @@ export function buildScenery(
     flowers.name = "flowers";
     group.add(flowers);
     flowersPlaced = placed;
+  }
+
+  // ---- 道端の小道具（2026-12-07・Barrier Bay 化。装飾のみ・HPなし） ----
+  // すべて InstancedMesh に集約する（ドローコールは種類ごとに1回）。
+  // フェンス：西海岸道路（R1）と南道路（R4）沿いに 25m ごとに柱を立てる。
+  // 干し草：Flaming Fields の農地に 10 個。看板：各POIに1枚（アクセント色）。
+  type Placement = { x: number; y: number; z: number; rotY: number; sx: number; sy: number; sz: number };
+  const makeInstanced = (
+    geo: InstanceType<ThreeNS["BufferGeometry"]>,
+    mat: InstanceType<ThreeNS["Material"]>,
+    list: Placement[],
+    name: string,
+  ): InstanceType<ThreeNS["InstancedMesh"]> | null => {
+    if (list.length === 0) return null;
+    const mesh = new THREE.InstancedMesh(
+      geo as unknown as InstanceType<ThreeNS["BoxGeometry"]>,
+      mat,
+      list.length,
+    );
+    list.forEach((p, i) => {
+      dummy.position.set(p.x, p.y, p.z);
+      dummy.rotation.set(0, p.rotY, 0);
+      dummy.scale.set(p.sx, p.sy, p.sz);
+      dummy.updateMatrix();
+      mesh.setMatrixAt(i, dummy.matrix);
+    });
+    mesh.instanceMatrix.needsUpdate = true;
+    mesh.name = name;
+    group.add(mesh);
+    return mesh;
+  };
+  const fencePlacements: Placement[] = [];
+  const roads = world.roads ?? [];
+  for (const roadIdx of [0, 3]) {
+    const road = roads[roadIdx];
+    if (!road) continue;
+    const path = road.path ?? [];
+    for (let s = 0; s + 1 < path.length; s++) {
+      const a = path[s];
+      const b = path[s + 1];
+      const dx = b.x - a.x;
+      const dz = b.z - a.z;
+      const len = Math.hypot(dx, dz);
+      if (len < 1) continue;
+      const nx = -dz / len;
+      const nz = dx / len;
+      const n = Math.floor(len / 25);
+      for (let k = 0; k <= n; k++) {
+        const t = k / Math.max(1, n);
+        const x = a.x + dx * t + nx * 6;
+        const z = a.z + dz * t + nz * 6;
+        if (insideBuilding(world, x, z, 2)) continue;
+        if (world.heightAt(x, z) < 1.6) continue;
+        fencePlacements.push({
+          x,
+          y: world.heightAt(x, z) + 0.55,
+          z,
+          rotY: 0,
+          sx: 0.18,
+          sy: 1.1,
+          sz: 0.18,
+        });
+      }
+    }
+  }
+  makeInstanced(
+    new THREE.BoxGeometry(1, 1, 1),
+    new THREE.MeshLambertMaterial({ color: 0x8d6e63 }),
+    fencePlacements,
+    "fencePosts",
+  );
+  // 干し草：Flaming Fields（-620, 330）周辺の農地に 10 個。
+  const hayPlacements: Placement[] = [];
+  for (let k = 0; k < 10; k++) {
+    const ang = hash2i(k, 606, world.seed) * Math.PI * 2;
+    const rad = 30 + hash2i(k, 707, world.seed) * 90;
+    const x = -620 + Math.cos(ang) * rad;
+    const z = 330 + Math.sin(ang) * rad;
+    if (insideBuilding(world, x, z, 2)) continue;
+    if (world.heightAt(x, z) < 1.6) continue;
+    hayPlacements.push({
+      x,
+      y: world.heightAt(x, z) + 0.7,
+      z,
+      rotY: hash2i(k, 808, world.seed) * Math.PI,
+      sx: 1.6,
+      sy: 1.4,
+      sz: 1.6,
+    });
+  }
+  makeInstanced(
+    new THREE.CylinderGeometry(1, 1, 1, 8),
+    new THREE.MeshLambertMaterial({ color: 0xd7b95c }),
+    hayPlacements,
+    "hayBales",
+  );
+  // POIの看板：各POIの中心からマップ中心向きに 40m の場所に立てる
+  // （建物と重なる場合は東西南北にずらして避ける）。板の色は POI の
+  // アクセント色（インスタンスカラー）。
+  const signPostPlacements: Placement[] = [];
+  const signBoardPlacements: Placement[] = [];
+  const signColors: InstanceType<ThreeNS["Color"]>[] = [];
+  for (const poi of world.pois) {
+    const len = Math.hypot(poi.x, poi.z) || 1;
+    const dirs = [
+      { dx: (-poi.x / len) * 40, dz: (-poi.z / len) * 40 },
+      { dx: 40, dz: 0 },
+      { dx: -40, dz: 0 },
+      { dx: 0, dz: 40 },
+      { dx: 0, dz: -40 },
+    ];
+    let spot: { x: number; z: number } | null = null;
+    for (const d of dirs) {
+      const x = poi.x + d.dx;
+      const z = poi.z + d.dz;
+      if (!insideBuilding(world, x, z, 2) && world.heightAt(x, z) >= 1.6) {
+        spot = { x, z };
+        break;
+      }
+    }
+    if (!spot) continue;
+    const y = world.heightAt(spot.x, spot.z);
+    signPostPlacements.push({ x: spot.x, y: y + 1.0, z: spot.z, rotY: 0, sx: 0.25, sy: 2.0, sz: 0.25 });
+    signBoardPlacements.push({ x: spot.x, y: y + 2.2, z: spot.z, rotY: Math.atan2(-poi.x, -poi.z), sx: 2.6, sy: 1.2, sz: 0.15 });
+    signColors.push(new THREE.Color(poi.accent));
+  }
+  makeInstanced(
+    new THREE.BoxGeometry(1, 1, 1),
+    new THREE.MeshLambertMaterial({ color: 0x5d4037 }),
+    signPostPlacements,
+    "signPosts",
+  );
+  const signBoards = makeInstanced(
+    new THREE.BoxGeometry(1, 1, 1),
+    new THREE.MeshLambertMaterial({ color: 0xffffff }),
+    signBoardPlacements,
+    "signBoards",
+  );
+  if (signBoards) {
+    signColors.forEach((c, i) => signBoards.setColorAt(i, c));
+    if (signBoards.instanceColor) signBoards.instanceColor.needsUpdate = true;
   }
 
   const instancedMeshes = group.children.filter(
@@ -350,6 +548,9 @@ export function buildScenery(
         palm: treesByKind.palm.length,
         oak: treesByKind.oak.length,
       },
+      fencePosts: fencePlacements.length,
+      hayBales: hayPlacements.length,
+      poiSigns: signBoardPlacements.length,
     },
   };
 }

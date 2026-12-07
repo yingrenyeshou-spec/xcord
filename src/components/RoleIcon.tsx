@@ -1,5 +1,6 @@
 "use client";
 import useSWR from "swr";
+import { optimizedImageUrl } from "@/lib/imagekitUrl";
 
 // ロールの絵文字アイコン表示。EmojiPicker/ReactionBar と同じ表現規約を使う:
 // - 通常のUnicode絵文字はそのまま文字列として保存
@@ -42,7 +43,7 @@ export default function RoleIcon({
     if (!customUrl) return null;
     return (
       <img loading="lazy"
-        src={customUrl}
+        src={optimizedImageUrl(customUrl, 64)}
         alt={icon}
         title={role?.name}
         className={`role-icon-chip role-icon-chip-image inline-flex object-contain shrink-0 align-middle ${className}`}

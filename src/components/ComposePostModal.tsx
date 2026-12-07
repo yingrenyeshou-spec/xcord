@@ -7,7 +7,13 @@
 // → FABはページ遷移をせず、この共通モーダルを直接開く方式にする(ページに依存しない)。
 import { useEffect, useRef, useState } from "react";
 import { X } from "lucide-react";
-import PostComposer from "./PostComposer";
+import dynamic from "next/dynamic";
+
+// PERF-1207-A: PostComposer (MentionInput・GifPicker・PollComposer 等を含む
+// 重い投稿フォーム) はモーダルを開くまで読まない。従来は静的 import のため
+// (main) レイアウトの共有チャンクに入り、全ページの初期 JS を押し上げていた。
+// モーダルは app:compose-open でのみ開くので、開いた瞬間の遅延読み込みで十分。
+const PostComposer = dynamic(() => import("./PostComposer"), { ssr: false });
 
 export default function ComposePostModal() {
   const [open, setOpen] = useState(false);
@@ -25,13 +31,22 @@ export default function ComposePostModal() {
       if (e.key === "Escape") setOpen(false);
     };
     window.addEventListener("keydown", onKey);
-    // 開いた直後にテキストエリアへフォーカスする
-    const t = window.setTimeout(() => {
-      panelRef.current?.querySelector("textarea")?.focus();
-    }, 50);
+    // 開いた直後にテキストエリアへフォーカスする。PERF-1207-A: PostComposer
+    // が遅延読み込みのため、初回はチャンク取得が 50ms を超えることがある。
+    // テキストエリアが現れるまで短く再試行する (最大 1 秒、フォーカス成功で停止)。
+    const focusNow = () => {
+      const ta = panelRef.current?.querySelector("textarea");
+      if (ta) { ta.focus(); return true; }
+      return false;
+    };
+    const t = window.setTimeout(focusNow, 50);
+    const iv = window.setInterval(() => { if (focusNow()) window.clearInterval(iv); }, 100);
+    const stop = window.setTimeout(() => window.clearInterval(iv), 1000);
     return () => {
       window.removeEventListener("keydown", onKey);
       window.clearTimeout(t);
+      window.clearInterval(iv);
+      window.clearTimeout(stop);
     };
   }, [open]);
 

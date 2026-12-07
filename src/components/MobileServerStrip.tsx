@@ -10,9 +10,12 @@ import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Plus, Compass, Settings, Sparkles } from "lucide-react";
 import { getUiModeSpec } from "@/lib/uiModeSpec";
-import CreateServerModal from "@/components/CreateServerModal";
+import dynamic from "next/dynamic";
+
+// PERF-1207-A: サーバー作成モーダルは開くまで読まない (ServerRail と同じ)。
+const CreateServerModal = dynamic(() => import("@/components/CreateServerModal"), { ssr: false });
 import { useReadStatesCached } from "@/hooks/useSharedData";
-import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
+import {isAllowedPostImageUrl, optimizedImageUrl} from "@/lib/imagekitUrl";
 
 const fetcher = async (url: string) => {
   const r = await fetch(url);
@@ -93,7 +96,7 @@ export default function MobileServerStrip({ uiMode = "hybrid" }: { uiMode?: stri
               >
                 {/* B1以前の任意ホストアイコンは描画せずイニシャルに落とす。 */}
                 {s.iconUrl && isAllowedPostImageUrl(s.iconUrl) ? (
-                  <img loading="lazy" src={s.iconUrl} className="w-full h-full rounded-[inherit] object-cover" alt="" />
+                  <img loading="lazy" src={optimizedImageUrl(s.iconUrl, 96)} className="w-full h-full rounded-[inherit] object-cover" alt="" />
                 ) : (
                   s.name.slice(0, 2).toUpperCase()
                 )}

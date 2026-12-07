@@ -3,7 +3,7 @@ import Link from "next/link";
 import useSWR from "swr";
 import { tokenizeContent, parseInviteCode, parsePostId, isSpecialMention, analyzeEmojiOnlyContent, looksLikeHtmlSnippet } from "@/lib/mentions";
 import { safeHref } from "@/lib/safeHref";
-import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
+import { isAllowedPostImageUrl, optimizedImageUrl } from "@/lib/imagekitUrl";
 import ServerInviteEmbed from "./ServerInviteEmbed";
 import PostEmbed from "./PostEmbed";
 import OgpCard from "./OgpCard";
@@ -132,7 +132,7 @@ export default function MentionText({
             // B1以前の任意ホスト絵文字は描画側で弾き、:name: のまま出す。
             if (emojiData && isAllowedPostImageUrl(emojiData.url)) {
               return (
-                <img loading="lazy" key={i} src={emojiData.url} alt={`:${t.value}:`} 
+                <img loading="lazy" key={i} src={optimizedImageUrl(emojiData.url, 320)} alt={`:${t.value}:`} 
                   title={`:${t.value}:${emojiData.serverName ? ` (${emojiData.serverName})` : ""}`}
                   className={isSticker
                     ? "inline-block w-40 h-40 align-text-bottom object-contain"

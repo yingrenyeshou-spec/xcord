@@ -1,5 +1,6 @@
 "use client";
 import { useParams } from "next/navigation";
+import { optimizedImageUrl } from "@/lib/imagekitUrl";
 import useSWR from "swr";
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
@@ -350,7 +351,7 @@ export default function ListTimelinePage() {
 
         {list?.bannerUrl && (
           <div className="relative h-32 md:h-40 overflow-hidden border-b border-app">
-            <img loading="lazy" src={list.bannerUrl} className="w-full h-full object-cover" alt="" />
+            <img loading="lazy" src={optimizedImageUrl(list.bannerUrl, 1200)} className="w-full h-full object-cover" alt="" />
           </div>
         )}
         {list?.isMine && (

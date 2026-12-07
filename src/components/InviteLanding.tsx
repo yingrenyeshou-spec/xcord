@@ -4,7 +4,7 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import useSWR, { useSWRConfig } from "swr";
 import { ArrowRight, Hash, Link2, Users } from "lucide-react";
-import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
+import {isAllowedPostImageUrl, optimizedImageUrl} from "@/lib/imagekitUrl";
 import type { InvitePreview } from "@/lib/invitePreview";
 
 const fetcher = (url: string) => fetch(url).then((response) => response.json());
@@ -102,7 +102,7 @@ export default function InviteLanding({
           <div className="w-20 h-20 rounded-3xl accent-bg flex items-center justify-center text-2xl font-bold text-white mx-auto mb-4 overflow-hidden">
             {/* B1以前の任意ホストアイコンは描画せずイニシャルに落とす。 */}
             {data.iconUrl && isAllowedPostImageUrl(data.iconUrl) ? (
-              <img src={data.iconUrl} className="w-full h-full object-cover" alt="" />
+              <img src={optimizedImageUrl(data.iconUrl, 192)} className="w-full h-full object-cover" alt="" />
             ) : (
               data.name.slice(0, 2).toUpperCase()
             )}

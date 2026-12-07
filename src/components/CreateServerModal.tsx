@@ -1,5 +1,6 @@
 "use client";
 import { useRef, useState } from "react";
+import { optimizedImageUrl } from "@/lib/imagekitUrl";
 import { createPortal } from "react-dom";
 import { Image as ImageIcon, Loader2, X } from "lucide-react";
 import { compressImage } from "@/lib/upload";
@@ -101,7 +102,7 @@ export default function CreateServerModal({
             title="サーバーアイコンを選択"
           >
             {iconUrl ? (
-              <img src={iconUrl} className="w-full h-full object-cover" alt="" />
+              <img src={optimizedImageUrl(iconUrl, 128)} className="w-full h-full object-cover" alt="" />
             ) : uploadingIcon ? (
               <Loader2 size={20} className="animate-spin" />
             ) : (

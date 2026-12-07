@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { X, ChevronLeft, ChevronRight, Trash2, Eye, Volume2, VolumeX } from "lucide-react";
 import Avatar from "@/components/Avatar";
-import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
+import {isAllowedPostImageUrl, optimizedImageUrl} from "@/lib/imagekitUrl";
 import { timeAgo } from "@/lib/utils";
 
 type StoryItem = {
@@ -268,7 +268,7 @@ export default function StoryViewerModal({
                 onEnded={goNextItem}
               />
             ) : (
-              <img src={mediaUrl} className="max-w-full max-h-full object-contain" alt="" draggable={false} />
+              <img src={optimizedImageUrl(mediaUrl, 1600)} className="max-w-full max-h-full object-contain" alt="" draggable={false} />
             )
           ) : (
             <div

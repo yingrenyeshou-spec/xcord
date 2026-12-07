@@ -5,6 +5,17 @@
 // TETRIS_COLORS / COLS / VISIBLE_ROWS / HIDDEN_ROWS / TOTAL_ROWS /
 // SRS_SHAPES / SPAWN_X / SPAWN_Y のみに依存する。DAS / ARR は UI 班が担当し、エンジンには含めない。
 //
+// 対戦用 (C 班 2026-12-07): ガベージ行 (addGarbage / queueGarbage /
+// applyDueGarbage)、ガベージ計算 (garbageForClear)、対戦用スナップ
+// ショット (toVersusSnapshot)。ソロの既存 public API の振る舞いは
+// 変えない (LockEvent に garbage フィールドを追加したのみ)。
+// 契約ファイル tetris-online-contract.md は 2026-12-07 時点で存在
+// せず、B 班の暫定契約は入手できなかったため、ガベージ表・seed 方針は
+// C 班提案として実装し、チームノートに明記してある。遅延時間は
+// コーディネーター裁定で契約 §4 と同じ 600ms に統一した
+// (GARBAGE_DELAY_MS = 600)。B 班はサーバー側の
+// 再計算が garbageForClear と一致することを確認すること。
+//
 // 出典:
 // - Tetris Guideline (ガイドライン): 7-bag、SRS 回転、ロックディレイ、
 //   重力式 time = (0.8 - ((level-1)*0.007))^(level-1) 秒/行、
@@ -25,7 +36,10 @@
 
 export type TetrominoKind = "I" | "O" | "T" | "S" | "Z" | "J" | "L";
 export type RotationState = 0 | 1 | 2 | 3;
-export type CellValue = TetrominoKind | null;
+/** 盤面のセル値。ガベージ行のセルは "G" (灰色表示)。ソロでは出ない。 */
+export type CellValue = TetrominoKind | "G" | null;
+/** ガベージセルの表示色 (TETRIS_COLORS には含めない)。 */
+export const GARBAGE_COLOR = "#8a8f98";
 
 export const COLS = 10;
 export const VISIBLE_ROWS = 20;
@@ -38,6 +52,116 @@ export const SPAWN_Y = 0;
 export const LOCK_DELAY_MS = 500;
 export const LOCK_RESET_MAX = 15;
 export const NEXT_COUNT = 5;
+
+/** ガベージがキューに入ってから盤面に落ちるまでの遅延 (C 班提案値)。
+ * B 班のサーバー側契約と合わせること。A 班はこの間に到着予告を表示する。
+ * 遅延中の反撃キャンセル (自分の消去で到着待ちガベージを相殺) は
+ * 本ラウンドでは未実装 (今後の課題。チームノート参照)。 */
+export const GARBAGE_DELAY_MS = 600;
+/** Perfect Clear のガベージ加算 (Tetris Wiki「Garbage」一般表: +10)。 */
+export const PERFECT_CLEAR_GARBAGE = 10;
+
+/** 到着待ちのガベージ 1 件。lines = 行数、arrivesAtMs = 到着時刻
+ * (tick(nowMs) と同じ時刻基準・ミリ秒)。 */
+export interface PendingGarbage {
+  lines: number;
+  arrivesAtMs: number;
+}
+
+/** 対戦相手プレビュー用の軽量スナップショット。頻繁に送るため
+ * board は行ごとに 10 文字の文字列 ('.' = 空、ミノは種別の英字、
+ * ガベージは 'G')。JSON サイズは実測で約 500 バイト。
+ * versusStringsToBoard() で CellValue[][] に戻せる。 */
+export interface TetrisVersusSnapshot {
+  board: string[];
+  active: ActivePiece | null;
+  hold: TetrominoKind | null;
+  canHold: boolean;
+  next: TetrominoKind[];
+  score: number;
+  lines: number;
+  level: number;
+  combo: number;
+  backToBack: boolean;
+  phase: TetrisSnapshot["phase"];
+  /** 到着待ちガベージの合計行数 (A 班の表示用)。 */
+  pendingGarbage: number;
+}
+
+/** 盤面を対戦スナップショット用の文字列行に変換する。 */
+export function versusBoardToStrings(board: CellValue[][]): string[] {
+  return board.map((row) =>
+    row.map((c) => (c === null ? "." : c)).join(""),
+  );
+}
+
+/** 対戦スナップショットの文字列行を盤面に戻す。'G' はガベージセル。 */
+export function versusStringsToBoard(rows: string[]): CellValue[][] {
+  return rows.map((row) =>
+    Array.from({ length: COLS }, (_, x) => {
+      const ch = row[x];
+      if (ch === undefined || ch === ".") return null;
+      if (ch === "G") return "G" as CellValue;
+      return ch as TetrominoKind;
+    }),
+  );
+}
+
+// ---- ガベージ計算表 (ガイドライン準拠) ----
+// 出典: Tetris Wiki「Garbage」頁の General Garbage System in
+// Guideline Games (https://tetris.wiki/Garbage) および同頁の
+// B2B 表 (Tetris Online (Japan) 頁の表と一致)。
+//   Single 0 / Double 1 / Triple 2 / Tetris 4
+//   Mini T-Spin Single 0 / Mini T-Spin Double 1
+//   T-Spin Single 2 / T-Spin Double 4 / T-Spin Triple 6
+//   T-Spin (0 ライン、mini/full とも) 0
+//   B2B ボーナス: B2B 対象の消去 (Tetris・ライン消去ありの T-Spin、
+//   mini 含む) で +1。よって B2B Tetris 5、T-Spin Single 3、
+//   T-Spin Double 5、T-Spin Triple 7、Mini Single 1、Mini Double 2。
+//   Perfect Clear: +10 (消去自体の分に上乗せ)。
+//   コンボ: +max(0, combo - 1)。combo はエンジンの combo フィールド
+//   (消去後の連続消去回数。初回消去で 1)。よって初回 +0、2 連続目 +1、
+//   3 連続目 +2 …と線形に増える。
+// 注意: Tetris 99 の REN 表は階段式 (+1 が 2〜3 連続目、+2 が 4〜5
+// 連続目…)だが、本ラウンドのタスク指示「combo>=1 のとき +1 ずつ」
+// に従い線形とした。B 班はサーバー側再計算で同じ式を使うこと。
+// 変更する場合はエンジンとサーバーの両方を同時に変えること。
+const GARBAGE_BASE_NORMAL: readonly number[] = [0, 0, 1, 2, 4];
+const GARBAGE_BASE_TSPIN_MINI: readonly number[] = [0, 0, 1, 0];
+const GARBAGE_BASE_TSPIN_FULL: readonly number[] = [0, 2, 4, 6];
+
+/**
+ * LockEvent から相手に送るガベージ行数を計算する (純粋関数)。
+ * B 班のサーバー側も同じ関数・同じ表で再計算すること。
+ * @param ev 消去イベント。combo は消去後の連続消去回数 (初回 1)。
+ * @param prevBackToBack 消去前の backToBack 状態。true かつ今回の
+ *   消去が B2B 対象 (Tetris またはライン消去ありの T-Spin) のとき
+ *   +1。省略時は false (B2B ボーナスなし)。ev.backToBack は消去後
+ *   の状態のため、ここからは判定できない (初回 Tetris でも true に
+ *   なる) ので、エンジンが lock 時に計算した ev.garbage を使うか、
+ *   サーバー側で前回の ev.backToBack を渡すこと。
+ */
+export function garbageForClear(
+  ev: LockEvent,
+  prevBackToBack = false,
+): number {
+  const n = ev.linesCleared;
+  let base: number;
+  if (ev.tspin === "mini") {
+    base = GARBAGE_BASE_TSPIN_MINI[n] ?? 0;
+  } else if (ev.tspin === "full") {
+    base = GARBAGE_BASE_TSPIN_FULL[n] ?? 0;
+  } else {
+    base = GARBAGE_BASE_NORMAL[n] ?? 0;
+  }
+  // B2B 対象の消去かどうかは、スコア計算と同じ条件 (lockPiece 参照)。
+  const b2bEligible =
+    (n === 4 && ev.tspin === "none") || (ev.tspin !== "none" && n > 0);
+  if (b2bEligible && prevBackToBack) base += 1;
+  let garbage = base + Math.max(0, ev.combo - 1);
+  if (ev.perfectClear) garbage += PERFECT_CLEAR_GARBAGE;
+  return garbage;
+}
 
 export interface ActivePiece {
   kind: TetrominoKind;
@@ -59,6 +183,11 @@ export interface LockEvent {
   level: number;
   score: number;
   lines: number;
+  /** この消去で相手に送るガベージ行数 (garbageForClear で計算)。
+   * B2B 判定には消去前の backToBack 状態を使うため、エンジンが
+   * lock 時に計算して入れる。サーバー側で再計算する場合は
+   * garbageForClear(ev, prevBackToBack) を使うこと。 */
+  garbage: number;
 }
 
 export interface TetrisSnapshot {
@@ -268,6 +397,13 @@ export class TetrisEngine {
   private lockSince: number | null = null;
   private lockResets = 0;
   private lastNow = 0;
+  // ガベージ穴用の乱数。7-bag 用の rng とは別系統にし、ガベージの
+  // 受取量が違っても 7-bag の出目が変わらないようにする (対戦の公平性)。
+  // コンストラクタの seed から派生させるため、同じ seed なら穴位置も
+  // 同じガベージ行数までは決定的になる。
+  private garbageRng: () => number;
+  // 到着待ちガベージのキュー (tick 内で applyDueGarbage が処理する)。
+  private garbageQueue: PendingGarbage[] = [];
 
   constructor(seed?: number) {
     const s =
@@ -275,6 +411,7 @@ export class TetrisEngine {
         ? (Math.random() * 2147483646 + 1) | 0
         : seed;
     this.rng = createSeededRng(s);
+    this.garbageRng = createSeededRng((s ^ 0x9e3779b9) >>> 0);
     this.board = TetrisEngine.emptyBoard();
   }
 
@@ -305,6 +442,7 @@ export class TetrisEngine {
     this.combo = 0;
     this.backToBack = false;
     this.lastClear = null;
+    this.garbageQueue = [];
     this.lastRotate = false;
     this.lastKickIndex = -1;
     this.fallAt = null;
@@ -476,6 +614,10 @@ export class TetrisEngine {
   tick(nowMs: number): LockEvent | null {
     this.lastNow = nowMs;
     if (this.phase !== "playing" || !this.active) return null;
+    // 到着したガベージを盤面に落とす。天井到達で phase="over" になり
+    // active が消えるので、その場合はここで抜ける。
+    this.applyDueGarbage(nowMs);
+    if (this.phase !== "playing" || !this.active) return null;
     if (this.isGrounded()) {
       if (this.lockSince === null) {
         this.lockSince = nowMs;
@@ -642,7 +784,12 @@ export class TetrisEngine {
       level: this.level,
       score: this.score,
       lines: this.lines,
+      // B2B 判定には消去前の状態 (b2bActive) が要るためここで計算する。
+      // garbageForClear(ev) だけでは ev.backToBack が消去後の状態で
+      // 判定できない (初回 Tetris でも true になる)。
+      garbage: 0,
     };
+    ev.garbage = garbageForClear(ev, b2bActive);
     this.lastClear = ev;
 
     // ロックアウト: 固定したピースが完全に画面外 (隠し行のみ)。
@@ -654,6 +801,129 @@ export class TetrisEngine {
     this.canHoldFlag = true;
     this.spawnNext();
     return ev;
+  }
+
+  // ---- ガベージ (対戦) ----
+  // ガベージ行: 9 セルが "G"、1 セルが穴 (null)。穴の列は行ごとに
+  // garbageRng (seeded) で決める。挿入で既存行が上に押し出され、
+  // 上から押し出される行にブロックがあれば天井到達でゲームオーバー。
+  // 注意: 挿入時にアクティブピースの座標は変わらない。押し上げで
+  // ピースが固定ブロックと重なった場合、次の tick で接地判定により
+  // ロックディレイが進み、そのまま固定される (ガイドライン系の
+  // 多くの実装と同じ扱い)。
+
+  /** ガベージを指定行数だけ即座に盤面下部へ挿入する。 */
+  addGarbage(lines: number): void {
+    if (this.phase !== "playing") return;
+    const n = Math.min(Math.max(0, Math.floor(lines)), TOTAL_ROWS);
+    if (n === 0) return;
+    // 天井到達判定: 上から押し出される n 行にブロックがあれば over。
+    let topOut = false;
+    for (let y = 0; y < n; y++) {
+      if (this.board[y].some((c) => c !== null)) {
+        topOut = true;
+        break;
+      }
+    }
+    const garbageRows: CellValue[][] = [];
+    for (let i = 0; i < n; i++) {
+      const hole = Math.floor(this.garbageRng() * COLS);
+      const row: CellValue[] = Array<CellValue>(COLS).fill("G");
+      row[hole] = null;
+      garbageRows.push(row);
+    }
+    this.board = [...this.board.slice(n), ...garbageRows];
+    if (topOut) {
+      this.active = null;
+      this.phase = "over";
+    }
+  }
+
+  /**
+   * 相手からのガベージを受け取る。すぐには盤面に反映せず、
+   * GARBAGE_DELAY_MS 後に tick 内で applyDueGarbage が落とす。
+   * nowMs は tick(nowMs) と同じ時刻基準。lines <= 0 は無視する。
+   */
+  queueGarbage(lines: number, nowMs: number): void {
+    const n = Math.floor(lines);
+    if (n <= 0) return;
+    this.garbageQueue.push({ lines: n, arrivesAtMs: nowMs + GARBAGE_DELAY_MS });
+  }
+
+  /**
+   * 到着時刻を過ぎたガベージを盤面に落とす。tick(nowMs) 内から
+   * 自動で呼ばれる。A 班・B 班が任意のタイミングで呼ぶこともできる。
+   * 適用した行数を返す (0 なら未到着・なし・非 playing)。
+   * 適用中に天井到達でゲームオーバーになったら残りは落とさない。
+   */
+  applyDueGarbage(nowMs: number): number {
+    if (this.phase !== "playing" || this.garbageQueue.length === 0) return 0;
+    let applied = 0;
+    while (this.garbageQueue.length > 0) {
+      const head = this.garbageQueue[0];
+      if (head.arrivesAtMs > nowMs) break;
+      this.garbageQueue.shift();
+      this.addGarbage(head.lines);
+      applied += head.lines;
+      if (this.phase !== "playing") break;
+    }
+    return applied;
+  }
+
+  /** 到着待ちガベージをすべて破棄する (投了・リセット用)。 */
+  clearPendingGarbage(): void {
+    this.garbageQueue = [];
+  }
+
+  /**
+   * 到着待ちガベージの集計 (A 班の表示用)。null なら待ちなし。
+   * lines = 合計行数、arrivesAtMs = 最も早く到着する分の到着時刻。
+   */
+  get pendingGarbage(): PendingGarbage | null {
+    if (this.garbageQueue.length === 0) return null;
+    let lines = 0;
+    let arrivesAtMs = Infinity;
+    for (const g of this.garbageQueue) {
+      lines += g.lines;
+      if (g.arrivesAtMs < arrivesAtMs) arrivesAtMs = g.arrivesAtMs;
+    }
+    return { lines, arrivesAtMs };
+  }
+
+  /** 到着待ちガベージの合計行数。待ちがなければ 0。 */
+  pendingGarbageLines(): number {
+    let lines = 0;
+    for (const g of this.garbageQueue) lines += g.lines;
+    return lines;
+  }
+
+  /**
+   * 最も早く到着するガベージまでの残りミリ秒。待ちがなければ 0。
+   * 到着済み (tick 未処理) なら 0 を返す。A 班は
+   * `pendingGarbageMsUntil(nowMs)` を表示用のカウントダウンに使う。
+   */
+  pendingGarbageMsUntil(nowMs: number): number {
+    const p = this.pendingGarbage;
+    if (p === null) return 0;
+    return Math.max(0, p.arrivesAtMs - nowMs);
+  }
+
+  /** 対戦相手プレビュー用の軽量スナップショット。 */
+  toVersusSnapshot(): TetrisVersusSnapshot {
+    return {
+      board: versusBoardToStrings(this.board),
+      active: this.active ? { ...this.active } : null,
+      hold: this.holdKind,
+      canHold: this.canHoldFlag,
+      next: this.queue.slice(0, NEXT_COUNT),
+      score: this.score,
+      lines: this.lines,
+      level: this.level,
+      combo: this.combo,
+      backToBack: this.backToBack,
+      phase: this.phase,
+      pendingGarbage: this.pendingGarbageLines(),
+    };
   }
 
   getSnapshot(): TetrisSnapshot {

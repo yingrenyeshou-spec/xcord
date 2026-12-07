@@ -9,11 +9,16 @@ import { getUiModeSpec } from "@/lib/uiModeSpec";
 import { getSocket } from "@/lib/socket";
 import { useUnread, useNotificationCount } from "@/hooks/useUnread";
 import { useReadStates } from "@/hooks/useSharedData";
-import CreateServerModal from "@/components/CreateServerModal";
-import ServerInviteModal from "@/components/ServerInviteModal";
+import dynamic from "next/dynamic";
+
+// PERF-1207-A: サーバー作成・招待モーダルはクリックされるまで読まない。
+// 従来は静的 import のため (main) レイアウトの共有チャンクに入っていた。
+// チャンネル画面は既に ServerInviteModal を dynamic にしている (前例あり)。
+const CreateServerModal = dynamic(() => import("@/components/CreateServerModal"), { ssr: false });
+const ServerInviteModal = dynamic(() => import("@/components/ServerInviteModal"), { ssr: false });
 import Tooltip from "@/components/Tooltip";
 import { useSession } from "next-auth/react";
-import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
+import {isAllowedPostImageUrl, optimizedImageUrl} from "@/lib/imagekitUrl";
 
 const fetcher = async (url: string) => {
   const r = await fetch(url);
@@ -314,9 +319,11 @@ export default function ServerRail({ uiMode = "hybrid" }: { uiMode?: string }) {
         onContextMenu={(e) => { e.preventDefault(); setServerMenu({ x: e.clientX, y: e.clientY, server: s }); }}>
         <span className="server-rail-pill" />
         <Tooltip label={s.name} side="right">
+          {/* PERF-1207-A: prefetch は付けない (既定の自動プリフェッチ + 下の
+              hover/focus 時 prefetch で十分)。従来は prefetch 指定で全サーバー
+              分の RSC を初期表示時に取得していた。hover/focus 時の先読みは残す。 */}
           <Link
             href={href}
-            prefetch
             onMouseEnter={() => { try { router.prefetch(href); } catch {} }}
             onFocus={() => { try { router.prefetch(href); } catch {} }}
             onClick={() => setPendingServerId(s.id)}
@@ -326,7 +333,7 @@ export default function ServerRail({ uiMode = "hybrid" }: { uiMode?: string }) {
             aria-label={s.name}
           >
             {/* B1以前の任意ホストアイコンは描画せずイニシャルに落とす。 */}
-            {hasIcon ? <img loading="lazy" src={s.iconUrl} className="w-full h-full rounded-[inherit] object-cover" alt="" /> : s.name.slice(0, 2).toUpperCase()}
+            {hasIcon ? <img loading="lazy" src={optimizedImageUrl(s.iconUrl, 96)} className="w-full h-full rounded-[inherit] object-cover" alt="" /> : s.name.slice(0, 2).toUpperCase()}
             {mentionCount > 0 && (
               <span className="rail-mention-badge animate-scale-in">
                 {mentionCount > 99 ? "99+" : mentionCount}
@@ -387,7 +394,7 @@ export default function ServerRail({ uiMode = "hybrid" }: { uiMode?: string }) {
                       const span2 = miniIcons.length === 3 && i === 0 ? "col-span-2" : "";
                       const miniText = miniIcons.length === 1 ? "text-sm md:text-base" : miniIcons.length === 2 ? "text-[10px] md:text-xs" : "text-[8px] md:text-[10px]";
                       return hasMiniIcon ? (
-                        <img loading="lazy" key={s.id} src={s.iconUrl} className={`w-full h-full rounded-[3px] object-cover ${span2}`} alt="" />
+                        <img loading="lazy" key={s.id} src={optimizedImageUrl(s.iconUrl, 64)} className={`w-full h-full rounded-[3px] object-cover ${span2}`} alt="" />
                       ) : (
                         <span key={s.id} className={`w-full h-full rounded-[3px] ${serverColorClass(s.name || "")} text-white flex items-center justify-center ${miniText} font-bold ${span2}`}>
                           {s.name.slice(0, 1).toUpperCase()}
@@ -456,7 +463,7 @@ export default function ServerRail({ uiMode = "hybrid" }: { uiMode?: string }) {
                   {sec.items.map((s: any, i: number) => (
                     <div key={s.id} className="flex items-center gap-2 bg-tertiary rounded-xl px-2 py-1.5">
                       <span className="w-8 h-8 rounded-lg accent-bg text-white flex items-center justify-center text-xs font-bold shrink-0 overflow-hidden">
-                        {s.iconUrl && isAllowedPostImageUrl(s.iconUrl) ? <img loading="lazy" src={s.iconUrl} className="w-full h-full object-cover" alt="" /> : s.name.slice(0, 2).toUpperCase()}
+                        {s.iconUrl && isAllowedPostImageUrl(s.iconUrl) ? <img loading="lazy" src={optimizedImageUrl(s.iconUrl, 64)} className="w-full h-full object-cover" alt="" /> : s.name.slice(0, 2).toUpperCase()}
                       </span>
                       <span className="flex-1 min-w-0 text-sm font-medium truncate" title={s.name}>{s.name}</span>
                       <select

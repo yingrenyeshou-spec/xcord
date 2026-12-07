@@ -4,6 +4,7 @@ import type { Dispatch, SetStateAction } from "react";
 import { Paperclip, FileText, Mic, X } from "lucide-react";
 import { uploadAttachments, fileSignature } from "@/lib/upload";
 import { getAttachmentKind, getAttachmentFileName } from "@/lib/attachments";
+import { optimizedImageUrl } from "@/lib/imagekitUrl";
 
 // 画像・動画・音声・ドキュメントを扱うアップロードボタン。
 // (呼び出し側のprops名は images/setImages のままにして、既存の呼び出し箇所を変更せずに済むようにしている)
@@ -132,7 +133,7 @@ export default function ImageUploadButton({ images, setImages, max = 4, classNam
             const kind = getAttachmentKind(url);
             return (
               <div key={i} className="relative w-20 h-20">
-                {kind === "image" && <img src={url} className="w-full h-full object-cover rounded-lg" alt="" />}
+                {kind === "image" && <img src={optimizedImageUrl(url, 160)} className="w-full h-full object-cover rounded-lg" alt="" />}
                 {kind === "video" && <video src={url} className="w-full h-full object-cover rounded-lg bg-black" muted />}
                 {kind === "audio" && (
                   <div className="w-full h-full rounded-lg border border-app bg-tertiary/50 flex flex-col items-center justify-center gap-1 px-1">

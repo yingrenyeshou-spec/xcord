@@ -290,6 +290,9 @@ export default function FortniteMapOverlay({
               <span style={{ color: "#c026d3" }}>○</span> ストーム
             </span>
             <span>
+              <span style={{ color: "#d8d2c4" }}>━</span> 壁
+            </span>
+            <span>
               <span style={{ color: "#ffffff" }}>○</span> 次のサークル
             </span>
             <span>

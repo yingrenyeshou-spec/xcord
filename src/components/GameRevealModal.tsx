@@ -5,6 +5,7 @@
 // 終了済みゲームの全チェーンをローカルでめくる。
 "use client";
 import { useEffect, useMemo, useState } from "react";
+import { optimizedImageUrl } from "@/lib/imagekitUrl";
 import { X, ChevronLeft, ChevronRight, BookOpen, ArrowDown } from "lucide-react";
 import Avatar from "@/components/Avatar";
 
@@ -81,7 +82,7 @@ function AnimationStepImage({ step }: { step: StepView }) {
   return (
     <div>
       <img
-        src={src}
+        src={optimizedImageUrl(src, 1200)}
         alt={frames && frames.length > 1 ? `アニメーション ${frameIdx + 1}/${frames.length}コマ目` : "描かれた絵"}
         className="w-full rounded-2xl border border-black/10 bg-white"
       />
@@ -341,7 +342,7 @@ export default function GameRevealModal({
                         {mode === "animation" ? (
                           <AnimationStepImage step={step} />
                         ) : (
-                          <img src={step.imageUrl} alt="描かれた絵" className="w-full rounded-2xl border border-black/10 bg-white" />
+                          <img src={optimizedImageUrl(step.imageUrl, 1200)} alt="描かれた絵" className="w-full rounded-2xl border border-black/10 bg-white" />
                         )}
                         {/* G-03: 絵を PNG として保存する (imageUrl からのダウンロード)。 */}
                         <div className="text-right mt-2">

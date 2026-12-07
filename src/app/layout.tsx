@@ -51,6 +51,14 @@ export default async function RootLayout({ children }: { children: React.ReactNo
   const session = await getServerSession(authOptions);
   return (
     <html lang="ja" className="dark">
+      <head>
+        {/* B-2026-12-07 (性能B班): 初回描画に必ず要るラテンサブセットだけ preload。
+            inter-006 (Inter latin, 48KB) + noto-jp-123 (Noto Sans JP latin, 24KB)。
+            日本語サブセットは表示文字次第で変わるため preload しない
+            (preload しすぎると初回 JS と帯域を奪い合う)。 */}
+        <link rel="preload" href="/fonts/inter-006.woff2" as="font" type="font/woff2" crossOrigin="anonymous" />
+        <link rel="preload" href="/fonts/noto-jp-123.woff2" as="font" type="font/woff2" crossOrigin="anonymous" />
+      </head>
       <body>
         <Providers>
           {/* N-06: gg sans を base64 経由で FontFace API に登録（.woff2 は

@@ -247,7 +247,8 @@ export async function GET(req: Request) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   const me = session.user.id;
-  // INPUT #11: 一覧は最大 200 件＋追加クエリのため 30回/分。
+  // INPUT #11: 一覧は最大 50 件＋追加クエリのため 30回/分 (2026-12-07
+  // 軽量化C班: 既定 200→50 件)。
   // バッジ用 ?count=1 は 60 秒ポーリング (1回/分) なので余裕がある。
   if (isRateLimited(`notifications:${me}`, 30, 60_000)) {
     return NextResponse.json({ error: "取得回数が多すぎます。少し待ってください" }, { status: 429 });
@@ -262,7 +263,7 @@ export async function GET(req: Request) {
     : null;
 
   // 軽量カウント: バッジ表示のためだけに未読件数を返す (?count=1)。
-  // 一覧の全文取得（200件＋アクター include＋追加4クエリ）を使わない。
+  // 一覧の全文取得（50件＋アクター include＋追加4クエリ）を使わない。
   // 30 秒キャッシュ済み (countUnreadNotificationsCached)。
   if (searchParams.get("count") === "1") {
     const count = await countUnreadNotificationsCached(me);
@@ -273,13 +274,16 @@ export async function GET(req: Request) {
   // cursor が無ければ先頭ページ。comment 行は取得から除外する (#1)。
   // 2026-11-29 連続スイープ 0741 #13: ?limit= を読んで取得件数に反映する。
   // 従来は limit を黙って無視し、常に 200 件窓で取っていた（?limit=5 で
-  // 43 件返ることがライブで確認された）。指定が無ければ従来どおり 200 件。
+  // 43 件返ることがライブで確認された）。
+  // 2026-12-07 軽量化C班: 既定の窓を 200→50 件にする。通知一覧は
+  // カーソルページング＋「もっと見る」で続きが読めるため、初回は 50 件で
+  // 十分。従来は初回から 200 行を描画し、ペイロードと DOM が重かった。
   // 1〜50 にクランプする。返信グループの take も同じ窓に合わせる
   // （指定が無ければ従来どおり 50 件）。
   const rawLimit = Number(searchParams.get("limit"));
   const pageSize = Number.isFinite(rawLimit) && searchParams.get("limit") !== null
     ? Math.max(1, Math.min(Math.floor(rawLimit) || 5, 50))
-    : 200;
+    : 50;
   const cursorParam = searchParams.get("cursor");
   const cursorIdParam = searchParams.get("cursorId") || "";
   const cursorDate = cursorParam && !Number.isNaN(Date.parse(cursorParam)) ? new Date(cursorParam) : null;
