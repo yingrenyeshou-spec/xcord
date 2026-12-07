@@ -1,0 +1,125 @@
+// 投票 (2026-12-07 A班)。
+// POST   /api/tournaments/[id]/matches/[mid]/vote { candidateId }
+//        1人1対戦1票 (DB のユニーク制約で保証)。変更は設定の allowVoteChange に従う。
+//        締切後は 400。同じ候補への再投票はそのまま 200 (変更なし)。
+// DELETE /api/tournaments/[id]/matches/[mid]/vote
+//        取り消し。allowVoteChange=false のときは 400。
+// 勝敗は常にサーバー側で票数を数えて決める。firstTo 到達時は即確定する。
+import { NextResponse } from "next/server";
+import { getServerSession } from "next-auth";
+import { authOptions } from "@/lib/auth";
+import { prisma } from "@/lib/prisma";
+import { isRateLimited } from "@/lib/rateLimit";
+import { isJsonBodyTooLargeError, parseJsonBody } from "@/lib/safeJson";
+import {
+  emitTournament,
+  maybeDecideByFirstTo,
+  settleDueMatches,
+  settingsOf,
+  shapeMatch,
+} from "@/lib/tournamentServer";
+
+type Ctx = { params: Promise<{ id: string; mid: string }> };
+
+async function loadMatch(params: { id: string; mid: string }) {
+  const t = await prisma.tournament.findUnique({ where: { id: params.id } });
+  if (!t) return { error: "トーナメントが見つかりません", status: 404 } as const;
+  const m = await prisma.tournamentMatch.findFirst({ where: { id: params.mid, tournamentId: t.id } });
+  if (!m) return { error: "対戦が見つかりません", status: 404 } as const;
+  return { t, m };
+}
+
+async function matchResponse(t: any, m: any, meId: string) {
+  const settings = settingsOf(t);
+  const votes = await prisma.tournamentVote.findMany({ where: { matchId: m.id } });
+  const fresh = await prisma.tournamentMatch.findUnique({ where: { id: m.id } });
+  return shapeMatch(fresh ?? m, votes, {
+    myUserId: meId,
+    showLiveCounts: settings.showLiveCounts,
+    isCreator: t.creatorId === meId,
+    firstToVotes: settings.winMode === "firstTo" ? settings.firstToVotes : null,
+  });
+}
+
+export async function POST(req: Request, context: Ctx) {
+  const params = await context.params;
+  const session = await getServerSession(authOptions);
+  if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  const loaded = await loadMatch(params);
+  if ("error" in loaded) return NextResponse.json({ error: loaded.error }, { status: loaded.status });
+  const { t, m } = loaded;
+  // 遅延判定: この対戦の締切が過ぎていれば先に進める。
+  await settleDueMatches(t.id);
+  const fresh = await prisma.tournamentMatch.findUnique({ where: { id: m.id } });
+  if (!fresh) return NextResponse.json({ error: "対戦が見つかりません" }, { status: 404 });
+  if (isRateLimited(`tournament-vote:${session.user.id}`, 30, 60_000)) {
+    return NextResponse.json({ error: "投票が多すぎます。少し待ってください" }, { status: 429 });
+  }
+  let body: any;
+  try {
+    body = (await parseJsonBody(req)) ?? {};
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    throw e;
+  }
+  const candidateId = body.candidateId;
+  if (typeof candidateId !== "string" || (candidateId !== fresh.candidateAId && candidateId !== fresh.candidateBId)) {
+    return NextResponse.json({ error: "この対戦の候補ではありません" }, { status: 400 });
+  }
+  if (fresh.status !== "open") {
+    return NextResponse.json({ error: fresh.status === "decided" ? "この対戦は終了しました" : "まだ投票できません" }, { status: 400 });
+  }
+  if (fresh.deadlineAt && fresh.deadlineAt.getTime() <= Date.now()) {
+    return NextResponse.json({ error: "投票は締め切られました" }, { status: 400 });
+  }
+  const settings = settingsOf(t as any);
+  const existing = await prisma.tournamentVote.findUnique({
+    where: { userId_matchId: { userId: session.user.id, matchId: fresh.id } },
+  });
+  if (existing) {
+    if (existing.candidateId === candidateId) {
+      return NextResponse.json(await matchResponse(t, fresh, session.user.id));
+    }
+    if (!settings.allowVoteChange) {
+      return NextResponse.json({ error: "投票は変更できません" }, { status: 400 });
+    }
+  }
+  // 既存票の削除→新規作成を1トランザクションで。ユニーク制約が同時書き込みの二重投票を弾く。
+  try {
+    await prisma.$transaction(async (tx) => {
+      if (existing) await tx.tournamentVote.delete({ where: { id: existing.id } });
+      await tx.tournamentVote.create({ data: { matchId: fresh.id, userId: session.user.id, candidateId } });
+    });
+  } catch (err: any) {
+    if (err?.code === "P2002") return NextResponse.json({ error: "すでに投票しています" }, { status: 409 });
+    throw err;
+  }
+  const shaped = await matchResponse(t, fresh, session.user.id);
+  emitTournament(t.id, "tournament:vote", { matchId: fresh.id, votesA: shaped.votesA, votesB: shaped.votesB });
+  await maybeDecideByFirstTo(t as any, fresh.id);
+  return NextResponse.json(await matchResponse(t, fresh, session.user.id));
+}
+
+export async function DELETE(_req: Request, context: Ctx) {
+  const params = await context.params;
+  const session = await getServerSession(authOptions);
+  if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  const loaded = await loadMatch(params);
+  if ("error" in loaded) return NextResponse.json({ error: loaded.error }, { status: loaded.status });
+  const { t, m } = loaded;
+  const settings = settingsOf(t as any);
+  if (!settings.allowVoteChange) {
+    return NextResponse.json({ error: "このトーナメントでは投票の取り消しはできません" }, { status: 400 });
+  }
+  if (m.status !== "open") {
+    return NextResponse.json({ error: m.status === "decided" ? "この対戦は終了しました" : "まだ投票できません" }, { status: 400 });
+  }
+  const existing = await prisma.tournamentVote.findUnique({
+    where: { userId_matchId: { userId: session.user.id, matchId: m.id } },
+  });
+  if (!existing) return NextResponse.json({ error: "投票していません" }, { status: 404 });
+  await prisma.tournamentVote.delete({ where: { id: existing.id } });
+  const shaped = await matchResponse(t, m, session.user.id);
+  emitTournament(t.id, "tournament:vote", { matchId: m.id, votesA: shaped.votesA, votesB: shaped.votesB });
+  return NextResponse.json(shaped);
+}

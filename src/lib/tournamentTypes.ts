@@ -1,0 +1,722 @@
+// トーナメント機能（/tournaments）の共有型と純粋関数。
+// 2026-12-07 C班（共有・保存・候補受付）。
+// API 契約は A班実装に依存するため、ここは API の形だけを決める。
+// 実行時依存なし。node --experimental-strip-types で直接読めるよう
+// erasable な構文だけを使う（enum・parameter property 禁止）。
+
+export type TournamentStatus = "collecting" | "ready" | "running" | "finished";
+
+export type CandidateStatus = "pending" | "approved" | "rejected";
+
+export interface TournamentCreator {
+  id: string;
+  username: string;
+  displayName: string;
+  avatarUrl?: string | null;
+  isVerified?: boolean;
+}
+
+export interface Tournament {
+  id: string;
+  title: string;
+  description?: string | null;
+  status: TournamentStatus;
+  creatorId: string;
+  creator?: TournamentCreator | null;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface TournamentCandidate {
+  id: string;
+  tournamentId: string;
+  name: string;
+  className: string;
+  grade: string;
+  note?: string | null;
+  imageUrl?: string | null;
+  status: CandidateStatus;
+  recommendedById?: string | null;
+  recommendedByName?: string | null;
+  createdAt: string;
+}
+
+export interface CandidateInput {
+  name: string;
+  className: string;
+  grade: string;
+  note?: string;
+  imageUrl?: string;
+}
+
+export interface CandidateFilter {
+  className?: string;
+  grade?: string;
+  status?: CandidateStatus | "all";
+}
+
+export const TOURNAMENT_EXPORT_VERSION = 1;
+export const TOURNAMENT_EXPORT_KIND = "xcord-tournament";
+
+export interface TournamentExport {
+  version: number;
+  kind: string;
+  exportedAt: string;
+  tournament: {
+    title: string;
+    description?: string | null;
+    status: TournamentStatus;
+  };
+  candidates: Array<{
+    name: string;
+    className: string;
+    grade: string;
+    note?: string | null;
+    imageUrl?: string | null;
+    status: CandidateStatus;
+  }>;
+  // B班のブラケット（matches 等）が API の応答に含まれる場合、そのまま引き継ぐ。
+  // C班は中身を解釈しない。
+  matches?: unknown;
+}
+
+export const TOURNAMENT_STATUS_LABEL: Record<TournamentStatus, string> = {
+  collecting: "候補受付中",
+  ready: "開始待ち",
+  running: "開催中",
+  finished: "終了",
+};
+
+export const CANDIDATE_STATUS_LABEL: Record<CandidateStatus, string> = {
+  pending: "承認待ち",
+  approved: "承認済み",
+  rejected: "却下",
+};
+
+export function tournamentPath(id: string): string {
+  return `/tournaments/${id}`;
+}
+
+export function tournamentUrl(id: string, origin?: string): string {
+  const path = tournamentPath(id);
+  if (!origin) return path;
+  return origin.replace(/\/$/, "") + path;
+}
+
+export function isTournamentCreator(tournament: Pick<Tournament, "creatorId"> | null | undefined, userId: string | null | undefined): boolean {
+  if (!tournament || !userId) return false;
+  return tournament.creatorId === userId;
+}
+
+/** エクスポート／インポートは作成者のみ。UI 側の表示制御用（API 側でも権限チェックする）。 */
+export function canExportImport(tournament: Pick<Tournament, "creatorId"> | null | undefined, userId: string | null | undefined): boolean {
+  return isTournamentCreator(tournament, userId);
+}
+
+function isNonEmptyString(v: unknown): v is string {
+  return typeof v === "string" && v.trim().length > 0;
+}
+
+function isSafeImageUrl(v: string): boolean {
+  if (v.startsWith("/")) return true;
+  try {
+    const u = new URL(v);
+    return u.protocol === "https:" || u.protocol === "http:";
+  } catch {
+    return false;
+  }
+}
+
+export interface CandidateValidation {
+  ok: boolean;
+  errors: string[];
+  value: CandidateInput | null;
+}
+
+/** 推薦フォーム／作成者の直接追加の入力検証。名前・何組・学年は必須。 */
+export function validateCandidateInput(input: {
+  name?: unknown;
+  className?: unknown;
+  grade?: unknown;
+  note?: unknown;
+  imageUrl?: unknown;
+}): CandidateValidation {
+  const errors: string[] = [];
+  const name = typeof input.name === "string" ? input.name.trim() : "";
+  const className = typeof input.className === "string" ? input.className.trim() : "";
+  const grade = typeof input.grade === "string" ? input.grade.trim() : "";
+  const note = typeof input.note === "string" ? input.note.trim() : "";
+  const imageUrl = typeof input.imageUrl === "string" ? input.imageUrl.trim() : "";
+  if (!name) errors.push("名前を入力してください");
+  else if (name.length > 30) errors.push("名前は30文字以内で入力してください");
+  if (!className) errors.push("何組か入力してください");
+  else if (className.length > 10) errors.push("組は10文字以内で入力してください");
+  if (!grade) errors.push("学年を入力してください");
+  else if (grade.length > 10) errors.push("学年は10文字以内で入力してください");
+  if (note.length > 200) errors.push("一言メモは200文字以内で入力してください");
+  if (imageUrl && !isSafeImageUrl(imageUrl)) errors.push("画像のURLが正しくありません");
+  if (errors.length > 0) return { ok: false, errors, value: null };
+  return {
+    ok: true,
+    errors: [],
+    value: {
+      name,
+      className,
+      grade,
+      note: note || undefined,
+      imageUrl: imageUrl || undefined,
+    },
+  };
+}
+
+/** 候補一覧の絞り込み。className・grade は完全一致、status は承認状態。 */
+export function filterCandidates(candidates: TournamentCandidate[], filter: CandidateFilter): TournamentCandidate[] {
+  return candidates.filter((c) => {
+    if (filter.className && c.className !== filter.className) return false;
+    if (filter.grade && c.grade !== filter.grade) return false;
+    if (filter.status && filter.status !== "all" && c.status !== filter.status) return false;
+    return true;
+  });
+}
+
+/** 絞り込み用の選択肢（何組・学年）を一覧から抽出する。 */
+export function candidateFilterOptions(candidates: TournamentCandidate[]): { classNames: string[]; grades: string[] } {
+  const classNames = Array.from(new Set(candidates.map((c) => c.className))).sort();
+  const grades = Array.from(new Set(candidates.map((c) => c.grade))).sort();
+  return { classNames, grades };
+}
+
+/** ブラケットに入るのは承認済みの候補だけ。 */
+export function approvedCandidates(candidates: TournamentCandidate[]): TournamentCandidate[] {
+  return candidates.filter((c) => c.status === "approved");
+}
+
+/** エクスポート用 JSON を組み立てる。 */
+export function buildTournamentExport(
+  tournament: Pick<Tournament, "title" | "description" | "status">,
+  candidates: TournamentCandidate[],
+  extra?: { matches?: unknown },
+): TournamentExport {
+  return {
+    version: TOURNAMENT_EXPORT_VERSION,
+    kind: TOURNAMENT_EXPORT_KIND,
+    exportedAt: new Date().toISOString(),
+    tournament: {
+      title: tournament.title,
+      description: tournament.description ?? null,
+      status: tournament.status,
+    },
+    candidates: candidates.map((c) => ({
+      name: c.name,
+      className: c.className,
+      grade: c.grade,
+      note: c.note ?? null,
+      imageUrl: c.imageUrl ?? null,
+      status: c.status,
+    })),
+    ...(extra && "matches" in extra ? { matches: extra.matches } : {}),
+  };
+}
+
+export interface ImportParseResult {
+  ok: boolean;
+  error: string | null;
+  data: {
+    title: string;
+    description: string | null;
+    status: TournamentStatus;
+    candidates: CandidateInput[];
+    matches?: unknown;
+  } | null;
+}
+
+function isTournamentStatus(v: unknown): v is TournamentStatus {
+  return v === "collecting" || v === "ready" || v === "running" || v === "finished";
+}
+
+function isCandidateStatus(v: unknown): v is CandidateStatus {
+  return v === "pending" || v === "approved" || v === "rejected";
+}
+
+/**
+ * インポート用 JSON の検証と正規化。
+ * 不正な JSON・種別違い・必須項目なしは拒否する。
+ * 候補の status は引き継がず、復元時はすべて承認待ちとして扱う
+ * （復元先の作成者が改めて承認するため）。matches はそのまま引き継ぐ。
+ */
+export function parseTournamentImport(raw: unknown): ImportParseResult {
+  const fail = (error: string): ImportParseResult => ({ ok: false, error, data: null });
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return fail("JSON の形式が正しくありません");
+  }
+  const obj = raw as Record<string, unknown>;
+  if (obj.version !== TOURNAMENT_EXPORT_VERSION) {
+    return fail("対応していないエクスポート形式です");
+  }
+  if (obj.kind !== TOURNAMENT_EXPORT_KIND) {
+    return fail("トーナメントのエクスポートファイルではありません");
+  }
+  const t = obj.tournament;
+  if (!t || typeof t !== "object" || Array.isArray(t)) {
+    return fail("トーナメント情報がありません");
+  }
+  const title = (t as Record<string, unknown>).title;
+  if (!isNonEmptyString(title) || title.trim().length > 100) {
+    return fail("トーナメント名が正しくありません");
+  }
+  const statusRaw = (t as Record<string, unknown>).status;
+  // 復元は常に候補受付中から始める（進行中のものを上書きしない）。
+  const status: TournamentStatus = "collecting";
+  if (statusRaw !== undefined && !isTournamentStatus(statusRaw)) {
+    return fail("トーナメントの状態が正しくありません");
+  }
+  const descriptionRaw = (t as Record<string, unknown>).description;
+  const description =
+    descriptionRaw === undefined || descriptionRaw === null
+      ? null
+      : typeof descriptionRaw === "string"
+        ? descriptionRaw
+        : null;
+  if (descriptionRaw !== undefined && descriptionRaw !== null && typeof descriptionRaw !== "string") {
+    return fail("トーナメントの説明が正しくありません");
+  }
+  const rawCandidates = obj.candidates;
+  if (!Array.isArray(rawCandidates)) {
+    return fail("候補の一覧がありません");
+  }
+  const candidates: CandidateInput[] = [];
+  for (const rc of rawCandidates) {
+    if (!rc || typeof rc !== "object" || Array.isArray(rc)) {
+      return fail("候補の形式が正しくありません");
+    }
+    const r = rc as Record<string, unknown>;
+    if (r.status !== undefined && !isCandidateStatus(r.status)) {
+      return fail("候補の状態が正しくありません");
+    }
+    const v = validateCandidateInput({
+      name: r.name,
+      className: r.className,
+      grade: r.grade,
+      note: r.note,
+      imageUrl: r.imageUrl,
+    });
+    if (!v.ok || !v.value) {
+      return fail(`候補の入力が正しくありません: ${v.errors.join(" / ")}`);
+    }
+    candidates.push(v.value);
+  }
+  return {
+    ok: true,
+    error: null,
+    data: {
+      title: title.trim(),
+      description,
+      status,
+      candidates,
+      ...(obj.matches !== undefined ? { matches: obj.matches } : {}),
+    },
+  };
+}
+
+/** インポート先 URL（新規トーナメントとして復元する）。 */
+export function tournamentImportUrl(): string {
+  return "/api/tournaments/import";
+}
+
+export function tournamentExportUrl(id: string): string {
+  return `/api/tournaments/${id}/export`;
+}
+
+export function tournamentShareUrl(id: string): string {
+  return `/api/tournaments/${id}/share`;
+}
+
+export function tournamentCandidatesUrl(id: string): string {
+  return `/api/tournaments/${id}/candidates`;
+}
+
+export function tournamentCandidateApproveUrl(id: string, candidateId: string): string {
+  return `/api/tournaments/${id}/candidates/${candidateId}/approve`;
+}
+
+// ===========================================================================
+// B班 (2026-12-07): ブラケット表示・投票。C班の型の上に載せる。
+// A班の API 実装と並行して作るため、ここに載せる settings / matches の
+// 形は「API 契約の仮定」である。A班の実装後に差分があればこの区画と
+// tournamentApi.ts を合わせて直すこと。契約の全文はチームノート参照。
+// 実行時依存なし。node の型除去で直接読めるよう erasable な構文だけを使う。
+// ===========================================================================
+
+export const TOURNAMENT_SIZES = [4, 8, 16, 32] as const;
+export type TournamentSize = (typeof TOURNAMENT_SIZES)[number];
+
+export type SeedMode = "random" | "manual" | "class";
+export type WinMode = "majority" | "firstTo";
+export type MatchStatus = "upcoming" | "open" | "closed" | "decided";
+export type MatchKind = "main" | "third-place";
+
+export interface TournamentSettings {
+  size: TournamentSize;
+  seedMode: SeedMode;
+  /** ラウンド番号 (1=初戦) ごとの投票締切 (ラウンド開始からの分数。null/0=締切なし) */
+  roundDeadlineMinutes: Record<number, number | null>;
+  allowVoteChange: boolean;
+  showLiveCounts: boolean;
+  winMode: WinMode;
+  /** winMode=firstTo のときの到達票数 */
+  firstToVotes: number;
+  thirdPlace: boolean;
+  losersBracket: boolean;
+}
+
+export interface TournamentMatch {
+  id: string;
+  kind: MatchKind;
+  /** 1=初戦。3位決定戦は kind=third-place で round=0 */
+  round: number;
+  /** ラウンド内の位置 (1始まり) */
+  position: number;
+  candidateAId: string | null;
+  candidateBId: string | null;
+  votesA: number;
+  votesB: number;
+  /** 自分の投票先候補 id。未投票なら null */
+  myVoteCandidateId: string | null;
+  winnerId: string | null;
+  status: MatchStatus;
+  /** この対戦の投票締切 (ISO 8601)。null=締切なし */
+  deadlineAt: string | null;
+  /** winMode=firstTo のときの到達票数 (設定の firstToVotes を写したもの) */
+  firstToVotes: number | null;
+}
+
+/** 詳細 GET の応答形 (仮定)。settings / matches は A班の応答に含まれる想定。 */
+export interface TournamentDetail extends Tournament {
+  settings?: TournamentSettings | null;
+  candidates: TournamentCandidate[];
+  matches: TournamentMatch[];
+  championId?: string | null;
+  isOwner?: boolean;
+  canCreate?: boolean;
+}
+
+export interface CreateTournamentInput {
+  title: string;
+  description: string;
+  size: TournamentSize;
+  seedMode: SeedMode;
+  roundDeadlineMinutes: Record<number, number | null>;
+  allowVoteChange: boolean;
+  showLiveCounts: boolean;
+  winMode: WinMode;
+  firstToVotes: number;
+  thirdPlace: boolean;
+  losersBracket: boolean;
+}
+
+/** 作成 POST の送り形。A班がこの形で受け取る想定 (要結合確認)。 */
+export function buildCreateTournamentPayload(input: CreateTournamentInput): Record<string, unknown> {
+  return {
+    title: input.title.trim(),
+    description: input.description.trim(),
+    size: input.size,
+    seedMode: input.seedMode,
+    roundDeadlineMinutes: input.roundDeadlineMinutes,
+    allowVoteChange: input.allowVoteChange,
+    showLiveCounts: input.showLiveCounts,
+    winMode: input.winMode,
+    firstToVotes: input.winMode === "firstTo" ? input.firstToVotes : null,
+    thirdPlace: input.thirdPlace,
+    losersBracket: input.losersBracket,
+  };
+}
+
+export function roundCount(size: TournamentSize): number {
+  return Math.log2(size);
+}
+
+export function matchesPerRound(size: TournamentSize, round: number): number {
+  return size / 2 ** round;
+}
+
+/** ラウンド表示名。round は 1=初戦。 */
+export function roundLabel(size: TournamentSize, round: number, kind: MatchKind = "main"): string {
+  if (kind === "third-place") return "3位決定戦";
+  const total = roundCount(size);
+  if (round === total) return "決勝";
+  if (round === total - 1) return "準決勝";
+  if (round === total - 2) return "準々決勝";
+  return `${round}回戦`;
+}
+
+/** この対戦の勝者が進む先。決勝 (・3位決定戦) なら null。 */
+export function feedTarget(
+  size: TournamentSize,
+  round: number,
+  position: number,
+  kind: MatchKind = "main",
+): { round: number; position: number; slot: "A" | "B" } | null {
+  if (kind !== "main") return null;
+  if (round >= roundCount(size)) return null;
+  return { round: round + 1, position: Math.ceil(position / 2), slot: position % 2 === 1 ? "A" : "B" };
+}
+
+/** 対戦一覧をラウンドごとに並べる。3位決定戦は最後の列として分離する。 */
+export function groupMatchesByRound(
+  size: TournamentSize,
+  matches: TournamentMatch[],
+): { round: number; kind: MatchKind; label: string; matches: TournamentMatch[] }[] {
+  const total = roundCount(size);
+  const groups: { round: number; kind: MatchKind; label: string; matches: TournamentMatch[] }[] = [];
+  for (let r = 1; r <= total; r++) {
+    const ms = matches
+      .filter((m) => m.kind === "main" && m.round === r)
+      .sort((a, b) => a.position - b.position);
+    groups.push({ round: r, kind: "main", label: roundLabel(size, r), matches: ms });
+  }
+  const third = matches
+    .filter((m) => m.kind === "third-place")
+    .sort((a, b) => a.position - b.position);
+  if (third.length > 0) {
+    groups.push({ round: 0, kind: "third-place", label: "3位決定戦", matches: third });
+  }
+  return groups;
+}
+
+/** 優勝者 (決勝の勝者)。いなければ null。 */
+export function championOf(matches: TournamentMatch[]): string | null {
+  const maxRound = Math.max(0, ...matches.filter((m) => m.kind === "main").map((m) => m.round));
+  const f = matches.find((m) => m.kind === "main" && m.round === maxRound && m.winnerId);
+  return f?.winnerId ?? null;
+}
+
+/** 締切を過ぎているか。deadlineAt=null なら締切なし。 */
+export function isPastDeadline(deadlineAt: string | null, now: number = Date.now()): boolean {
+  if (!deadlineAt) return false;
+  const t = Date.parse(deadlineAt);
+  if (Number.isNaN(t)) return false;
+  return now >= t;
+}
+
+/** この対戦に今投票できるか */
+export function isVoteOpen(match: TournamentMatch, now: number = Date.now()): boolean {
+  if (match.status !== "open") return false;
+  if (!match.candidateAId || !match.candidateBId) return false;
+  if (isPastDeadline(match.deadlineAt, now)) return false;
+  return true;
+}
+
+/** 締切までの残りミリ秒。締切なしなら null、過ぎていれば 0 以下。 */
+export function remainingMs(deadlineAt: string | null, now: number = Date.now()): number | null {
+  if (!deadlineAt) return null;
+  const t = Date.parse(deadlineAt);
+  if (Number.isNaN(t)) return null;
+  return t - now;
+}
+
+/** 残り時間の表示。「残り2時間13分」「残り45秒」「締切」など。 */
+export function formatRemaining(ms: number | null): string {
+  if (ms === null) return "";
+  if (ms <= 0) return "締切";
+  const sec = Math.floor(ms / 1000);
+  if (sec < 60) return `残り${sec}秒`;
+  const min = Math.floor(sec / 60);
+  if (min < 60) return `残り${min}分`;
+  const h = Math.floor(min / 60);
+  if (h < 48) return `残り${h}時間${min % 60}分`;
+  const d = Math.floor(h / 24);
+  return `残り${d}日${h % 24}時間`;
+}
+
+export type VoteAction = "vote" | "unvote" | "blocked";
+
+export interface VoteDecision {
+  action: VoteAction;
+  /** blocked のときの理由 (画面にそのまま出す文言) */
+  reason?: string;
+}
+
+/**
+ * クリック1回に対する投票挙動の判定 (UI とプローブで共有)。
+ * - 未投票 → vote
+ * - 投票済みの候補をもう一度 → 変更可なら unvote (取り消し)、不可なら blocked
+ * - 別候補 → 変更可なら vote (移し替え)、不可なら blocked
+ * - 締切後・対戦が開いていない・候補が未定 → blocked
+ */
+export function resolveVoteAction(args: {
+  match: TournamentMatch;
+  candidateId: string;
+  allowVoteChange: boolean;
+  now?: number;
+}): VoteDecision {
+  const { match, candidateId, allowVoteChange } = args;
+  const now = args.now ?? Date.now();
+  if (match.status === "decided" || match.status === "closed") {
+    return { action: "blocked", reason: "この対戦は終了しました" };
+  }
+  if (match.status !== "open") return { action: "blocked", reason: "まだ投票できません" };
+  if (match.candidateAId !== candidateId && match.candidateBId !== candidateId) {
+    return { action: "blocked", reason: "この対戦の候補ではありません" };
+  }
+  if (isPastDeadline(match.deadlineAt, now)) {
+    return { action: "blocked", reason: "投票は締め切られました" };
+  }
+  const mine = match.myVoteCandidateId;
+  if (mine === candidateId) {
+    if (!allowVoteChange) return { action: "blocked", reason: "投票は変更できません" };
+    return { action: "unvote" };
+  }
+  if (mine !== null && !allowVoteChange) {
+    return { action: "blocked", reason: "投票は変更できません" };
+  }
+  return { action: "vote" };
+}
+
+/**
+ * 楽観更新: 投票アクションを対戦一覧へ即座に反映する。サーバー応答が
+ * 失敗したら、呼び出し元が更新前の配列に戻す (ロールバック)。
+ */
+export function applyVoteOptimistic(
+  matches: TournamentMatch[],
+  matchId: string,
+  action: "vote" | "unvote",
+  candidateId: string,
+): TournamentMatch[] {
+  return matches.map((m) => {
+    if (m.id !== matchId) return m;
+    const prev = m.myVoteCandidateId;
+    const next: TournamentMatch = {
+      ...m,
+      votesA: m.votesA - (prev === m.candidateAId ? 1 : 0) + (action === "vote" && candidateId === m.candidateAId ? 1 : 0),
+      votesB: m.votesB - (prev === m.candidateBId ? 1 : 0) + (action === "vote" && candidateId === m.candidateBId ? 1 : 0),
+      myVoteCandidateId: action === "vote" ? candidateId : null,
+    };
+    next.votesA = Math.max(0, next.votesA);
+    next.votesB = Math.max(0, next.votesB);
+    return next;
+  });
+}
+
+/** 票数の表示。showLiveCounts=false なら票数は出さない。 */
+export function voteCountText(votes: number, showLiveCounts: boolean): string {
+  return showLiveCounts ? `${votes}票` : "";
+}
+
+/** 対戦カードの勝敗表示用: 勝者側かどうか */
+export function isWinnerSlot(match: TournamentMatch, candidateId: string | null): boolean {
+  return !!match.winnerId && !!candidateId && match.winnerId === candidateId;
+}
+
+/** Fisher-Yates。rand を差し替えると決定的にできる (プローブ用)。 */
+export function shuffle<T>(arr: T[], rand: () => number = Math.random): T[] {
+  const a = [...arr];
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(rand() * (i + 1));
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a;
+}
+
+/**
+ * シード順の決定 (承認済み候補だけが対象)。
+ * - random: シャッフル
+ * - manual: manualOrder (候補 id の配列) の順。漏れた候補は末尾に受付順で足す
+ * - class: クラス (className) が偏らないようラウンドロビンで分散する
+ */
+export function seedCandidates(
+  candidates: TournamentCandidate[],
+  seedMode: SeedMode,
+  manualOrder?: string[],
+  rand: () => number = Math.random,
+): TournamentCandidate[] {
+  const approved = candidates.filter((c) => c.status === "approved");
+  if (seedMode === "manual" && manualOrder) {
+    const byId = new Map(approved.map((c) => [c.id, c]));
+    const ordered: TournamentCandidate[] = [];
+    for (const id of manualOrder) {
+      const c = byId.get(id);
+      if (c) {
+        ordered.push(c);
+        byId.delete(id);
+      }
+    }
+    for (const c of approved) if (byId.has(c.id)) ordered.push(c);
+    return ordered;
+  }
+  if (seedMode === "class") {
+    const groups = new Map<string, TournamentCandidate[]>();
+    for (const c of approved) {
+      const key = c.className || "";
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key)!.push(c);
+    }
+    const queues = [...groups.values()];
+    const out: TournamentCandidate[] = [];
+    let i = 0;
+    let added = true;
+    while (added) {
+      added = false;
+      for (const q of queues) {
+        if (i < q.length) {
+          out.push(q[i]);
+          added = true;
+        }
+      }
+      i++;
+    }
+    return out;
+  }
+  return shuffle(approved, rand);
+}
+
+/** 作成フォームの検証 */
+export function validateCreateForm(input: CreateTournamentInput): string[] {
+  const errors: string[] = [];
+  const title = input.title.trim();
+  if (!title) errors.push("タイトルを入力してください");
+  if (title.length > 100) errors.push("タイトルは100文字以内にしてください");
+  if (input.description.trim().length > 1000) errors.push("説明は1000文字以内にしてください");
+  if (!TOURNAMENT_SIZES.includes(input.size)) errors.push("参加人数を選択してください");
+  if (input.winMode === "firstTo") {
+    if (!Number.isInteger(input.firstToVotes) || input.firstToVotes < 1) {
+      errors.push("先に取る票数は1以上の整数にしてください");
+    }
+    if (input.firstToVotes > 10000) errors.push("先に取る票数は10000以下にしてください");
+  }
+  for (let r = 1; r <= roundCount(input.size); r++) {
+    const v = input.roundDeadlineMinutes[r];
+    if (v !== null && v !== undefined && (!Number.isInteger(v) || v < 0)) {
+      errors.push(`${roundLabel(input.size, r)}の締切は0以上の分数で入力してください`);
+    }
+  }
+  return errors;
+}
+
+/** 作成フォームの初期値 */
+export function defaultCreateForm(): CreateTournamentInput {
+  return {
+    title: "",
+    description: "",
+    size: 8,
+    seedMode: "random",
+    roundDeadlineMinutes: { 1: 1440, 2: 1440, 3: 1440 },
+    allowVoteChange: true,
+    showLiveCounts: true,
+    winMode: "majority",
+    firstToVotes: 10,
+    thirdPlace: false,
+    losersBracket: false,
+  };
+}
+
+/** 人数変更時にラウンドごとの締切の枠を作り直す (既存の入力は残す) */
+export function resizeRoundDeadlines(
+  prev: Record<number, number | null>,
+  size: TournamentSize,
+): Record<number, number | null> {
+  const next: Record<number, number | null> = {};
+  for (let r = 1; r <= roundCount(size); r++) {
+    next[r] = prev[r] ?? 1440;
+  }
+  return next;
+}
