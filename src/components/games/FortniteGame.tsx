@@ -5,6 +5,7 @@
 // three は動的 import のみ（トップレベル import 禁止）。/games を開くまで three を読まない。
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type TouchEvent as ReactTouchEvent } from "react";
 import { useFullscreen } from "@/lib/useFullscreen";
+import { BANNER_EVENTS } from "@/lib/bannerBus";
 import FullscreenButton from "@/components/FullscreenButton";
 import {
   createGame,
@@ -22,6 +23,8 @@ import {
   loadSavedStats,
   isFlying,
   resetEdit,
+  cycleStairShapeEdit,
+  selectedEditTiles,
   setFortniteMovementSettings,
   doorPromptFor,
   setAutoPickupWeapons,
@@ -82,7 +85,7 @@ import {
   sendOnlineInput,
   sendOnlineReady,
 } from "@/lib/fortniteOnlineNet";
-import { canPlacePiece, isBuildHeightLimited, pieceBlocksPoint, pieceEditTiles, pieceTarget } from "@/lib/fortniteBuild";
+import { canPlacePiece, isBuildHeightLimited, pieceBlocksPoint, pieceEditTiles, pieceTarget, placeBlockReason, placeWouldBePending, placementFacing, findStairFlipTarget, roofCorners, PLACE_BLOCK_REASON_LABELS, type PlaceBlockReason } from "@/lib/fortniteBuild";
 import { fovForWeapon, getWeapon, crosshairGapPx, compassHeadingDeg, compassLabel, shotBlipSizePx, isScopedWeapon, HEALS } from "@/lib/fortniteCombat";
 import { tFortnite } from "@/lib/fortniteI18n";
 import { buildFortniteFace, buildStrawHat, botSkinColor, faceParamsForBot, faceParamsForSkin, isStrawHatEnabled } from "@/lib/fortniteFace";
@@ -609,6 +612,16 @@ interface HudSnap {
   editing: boolean;
   /** エディット中に狙っているタイル（0702 #4。null = 狙っていない）。 */
   editingTile: number | null;
+  /** エディット中のピース種別（2026-12-07 Team C。エディットグリッド用）。null = エディット中でない。 */
+  editPieceType: BuildPieceType | null;
+  /** エディット中のピースで開いているタイル／屋根コーナー（2026-12-07 Team C）。 */
+  editOpenTiles: number[];
+  /** エディット中に選択しているタイル／屋根コーナー（2026-12-07 Team C）。 */
+  editSelectedTiles: number[];
+  /** 建築モードで置けない理由（2026-12-07 Team C。null = 置ける）。 */
+  buildBlockReason: PlaceBlockReason | null;
+  /** 建築モードで置くピースが黄色の未完成になるか（2026-12-07 Team C。障害物あり）。 */
+  buildPending: boolean;
   /** 近くのドア（0702 #8。Eキーの開閉プロンプト用）。null = 近くにない。 */
   nearDoor: { open: boolean } | null;
   /** 2.5m 以内に武器ルートがあるか（Eキー拾得の表示用。1502項目7）。 */
@@ -728,6 +741,11 @@ function emptySnap(): HudSnap {
     nearChest: false,
     editing: false,
     editingTile: null,
+    editPieceType: null,
+    editOpenTiles: [],
+    editSelectedTiles: [],
+    buildBlockReason: null,
+    buildPending: false,
     nearDoor: null,
     nearChestRare: false,
     nearChestSecret: false,
@@ -856,6 +874,11 @@ interface ThreeCtx {
   /** 宝箱 id -> グループ（本体＋蓋＋ビーコン。未開封だけ表示）。 */
   chestMeshes: Map<number, InstanceType<ThreeModule["Group"]>>;
   houseMeshes: InstanceType<ThreeModule["Mesh"]>[];
+  /**
+   * 建物ごとの内装グループ（2026-12-07 Team B：床・階段・家具だけ。
+   * 描画ループで近距離（150m以内）のものだけ表示する。外観は常時表示）。
+   */
+  interiorGroups: { group: InstanceType<ThreeModule["Group"]>; x: number; z: number }[];
   stormMesh: InstanceType<ThreeModule["Mesh"]>;
   busGroup: InstanceType<ThreeModule["Group"]>;
   propMeshes: InstanceType<ThreeModule["InstancedMesh"]>[];
@@ -1420,6 +1443,12 @@ export default function FortniteGame() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   /** タッチデバイスで遊んでいるか（1102 #1。初回タッチで true になり仮想ボタン等を出す）。 */
   const [touchMode, setTouchMode] = useState(false);
+  /**
+   * 最後に使った入力デバイス（A-24。エンジンの Automatic Actions のモバイル判定用）。
+   * ゲームループは useEffect(..., []) のため state ではなく ref で持つ。
+   * 初期値は "keyboard"（自動実行しない安全側）。
+   */
+  const lastInputDeviceRef = useRef<"touch" | "pad" | "keyboard">("keyboard");
   /** 仮想ジョイスティックのノブの表示位置（px。中心からのオフセット。1102 #1）。 */
   const [stickKnob, setStickKnob] = useState({ x: 0, y: 0 });
   /** コントローラー接続中か（1102 #2。HUD の表示用）。 */
@@ -2476,6 +2505,9 @@ export default function FortniteGame() {
       lootMeshes: [],
       chestMeshes: new Map(),
       houseMeshes,
+      // 内装グループ（2026-12-07 Team B：buildBuildings が建物ごとに返す
+      // 床・階段・家具のグループ。描画ループで近距離だけ表示する）。
+      interiorGroups: buildingsBuilt.interiors,
       stormMesh,
       busGroup,
       propMeshes,
@@ -2488,6 +2520,16 @@ export default function FortniteGame() {
           new THREE.MeshBasicMaterial({ color: 0x4fc3f7, transparent: true, opacity: 0.35, depthWrite: false }),
         );
         m.visible = false;
+        // 向きを示す目印（2026-12-07 Team C）：壁・階段の正面側に付ける
+        // 小さい板。ゴーストの回転と一緒に回るため、Rキーでの回転方向と
+        // 階段の上り方向が目で分かる。床・屋根のときは隠す。
+        const tick = new THREE.Mesh(
+          new THREE.BoxGeometry(1.2, 1.2, 0.25),
+          new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.6, depthWrite: false }),
+        );
+        tick.name = "ghostTick";
+        tick.position.set(0, 0, -2.05);
+        m.add(tick);
         scene.add(m);
         return m;
       })(),
@@ -3513,14 +3555,47 @@ export default function FortniteGame() {
             padCrouchHeldRef.current = b(1);
             padJump = b(0);
             padSprint = b(10);
-            if (b(2) && !prev[2]) pulsesRef.current.reload = true;
             if (settingsRef.current.toggleCrouch && b(1) && !prev[1]) pulsesRef.current.crouchToggle = true;
             if (b(3) && !prev[3]) pulsesRef.current.toggleBuild = true;
-            if (b(4) && !prev[4]) {
-              pulsesRef.current.slot = nextNonEmptyWeaponSlot(p.currentSlot, p.slots, -1) + 1;
+            // 建築モード中のパッド操作（2026-12-07 Team C。コントローラーでも
+            // 建築できるようにする。LB/RB は本家と同じくピース切替、X は
+            // エディット、右スティック押し込みは回転、十字キー左右は素材切替）。
+            // 建築モードでないときは従来通り X＝リロード・LB/RB＝武器切替。
+            if (p.buildMode && !p.editing) {
+              if (b(2) && !prev[2]) pulsesRef.current.toggleEdit = true;
+              if (b(11) && !prev[11]) pulsesRef.current.rotateBuild = true;
+              if (b(4) && !prev[4]) {
+                const i = PIECE_KEYS.indexOf(p.selectedPiece);
+                pulsesRef.current.buildPiece = PIECE_KEYS[(i + PIECE_KEYS.length - 1) % PIECE_KEYS.length];
+              }
+              if (b(5) && !prev[5]) {
+                const i = PIECE_KEYS.indexOf(p.selectedPiece);
+                pulsesRef.current.buildPiece = PIECE_KEYS[(i + 1) % PIECE_KEYS.length];
+              }
+              if (!emoteWheelOpenRef.current) {
+                if (b(14) && !prev[14]) {
+                  const i = MATERIAL_KEYS.indexOf(p.selectedMaterial ?? "wood");
+                  pulsesRef.current.buildMaterial = MATERIAL_KEYS[(i + MATERIAL_KEYS.length - 1) % MATERIAL_KEYS.length];
+                }
+                if (b(15) && !prev[15]) {
+                  const i = MATERIAL_KEYS.indexOf(p.selectedMaterial ?? "wood");
+                  pulsesRef.current.buildMaterial = MATERIAL_KEYS[(i + 1) % MATERIAL_KEYS.length];
+                }
+              }
+            } else {
+              if (b(2) && !prev[2]) pulsesRef.current.reload = true;
+              if (b(4) && !prev[4]) {
+                pulsesRef.current.slot = nextNonEmptyWeaponSlot(p.currentSlot, p.slots, -1) + 1;
+              }
+              if (b(5) && !prev[5]) {
+                pulsesRef.current.slot = nextNonEmptyWeaponSlot(p.currentSlot, p.slots, 1) + 1;
+              }
             }
-            if (b(5) && !prev[5]) {
-              pulsesRef.current.slot = nextNonEmptyWeaponSlot(p.currentSlot, p.slots, 1) + 1;
+            // エディット中のパッド操作（2026-12-07 Team C）：RT 立上りで確定、
+            // B でキャンセル（本家の RT 確定・B キャンセルと同じ役割）。
+            if (p.editing) {
+              if (b(7) && !prev[7]) pulsesRef.current.confirmEdit = true;
+              if (b(1) && !prev[1]) resetEdit(state, p);
             }
             if (b(8) && !prev[8]) autoRunRef.current = !autoRunRef.current;
             gamepadPrevRef.current = pad.buttons.map((x) => x.pressed);
@@ -3649,11 +3724,39 @@ export default function FortniteGame() {
         // B-1（2026-11-27 13巡）：建築モード中は aimingRef 自体を落とす
         // （RMB を押したまま Q で建築モードに入った場合の ADS 残り対策）。
         if (p.buildMode) aimingRef.current = false;
+        // A-24：入力デバイス（エンジンの Automatic Actions のモバイル判定用）。
+        // このティックのタッチ入力があれば "touch"、パッド入力があれば "pad"、
+        // キーボード／マウス入力があれば "keyboard"。何も無ければ前回の値を維持する
+        // （タッチプレイヤーが立ち止まっている間も前回の "touch" が残るため、
+        // 自動実行が途切れない）。パッドが刺さっているだけでは "pad" にならない
+        // （実際に入力があったティックだけ "pad" になる）。
+        {
+          const touchActive =
+            touchMoveRef.current.active ||
+            lookIdRef.current !== null ||
+            touchJumpRef.current ||
+            touchInteractHeldRef.current ||
+            touchCrouchHeldRef.current;
+          const padActive =
+            padMoveX0 !== 0 ||
+            padMoveZ0 !== 0 ||
+            padJump ||
+            padSprint ||
+            padFiringRef.current ||
+            padAimingRef.current;
+          const keyActive =
+            keys.size > 0 || firingRef.current || aimingRef.current;
+          if (touchActive) lastInputDeviceRef.current = "touch";
+          else if (padActive) lastInputDeviceRef.current = "pad";
+          else if (keyActive) lastInputDeviceRef.current = "keyboard";
+        }
         p.input = {
           moveX: moveFrozen ? 0 : Math.max(-1, Math.min(1, moveX * traversalMoveMult)),
           moveZ: moveFrozen ? 0 : Math.max(-1, Math.min(1, moveZ * traversalMoveMult)),
           yaw: yawRef.current,
           pitch: pitchRef.current,
+          // A-24：現在の入力デバイス（エンジンの Automatic Actions が読む）。
+          inputDevice: lastInputDeviceRef.current,
           firing: !actionFrozen && (firingRef.current || padFiringRef.current) && !p.buildMode,
           jump: !actionFrozen && (held("jump") || padJump || touchJumpRef.current),
           // ダッシュ（0702 #3）：常時ダッシュ（Sprint By Default）・
@@ -4919,10 +5022,19 @@ export default function FortniteGame() {
       for (const piece of state.pieces) {
         pieceIds.add(piece.id);
         // エディットで穴が開いた壁・床・屋根は、描き直しの対象（開きタイルが変わったら作り直す）。
+        // 2026-12-07 Team C：屋根はコーナー（roofCorners）で、階段は形状
+        // （stairShape）で描き直しを判定する。旧版は屋根のコーナー変更・
+        // 階段の形状変更で editKey が変わらず、描画が更新されなかった。
         const editKey =
-          piece.type === "wall" || piece.type === "floor" || piece.type === "roof"
+          piece.type === "wall" || piece.type === "floor"
             ? pieceEditTiles(piece).join(",")
-            : "";
+            : piece.type === "roof"
+              ? roofCorners(piece).length > 0
+                ? `r:${roofCorners(piece).join(",")}`
+                : ""
+              : piece.type === "stair"
+                ? `s:${piece.stairShape ?? "full"}`
+                : "";
         const prevEdited = ctx.pieceEdited.get(piece.id);
         let mesh = ctx.pieceMeshes.get(piece.id);
         if (mesh && prevEdited !== undefined && prevEdited !== editKey) {
@@ -4942,8 +5054,12 @@ export default function FortniteGame() {
         }
         if (!mesh) {
           const matColor = piece.material === "wood" ? 0x9c7a4a : piece.material === "brick" ? 0xa85b4a : 0x8a97a5;
-          const mat = new THREE.MeshLambertMaterial({ color: matColor, transparent: true, opacity: 0.92 });
-          if (editKey !== "") {
+          // 素材ごとの色ばらつき（2026-12-07 Team C）：ピース id から決定的に
+          // ±6% だけ明暗を振り、同じ素材の壁が並んでも板目の違いが見える。
+          const jitter = 0.94 + ((((piece.id * 2654435761) >>> 0) % 100) / 100) * 0.12;
+          const tintedColor = new THREE.Color(matColor).multiplyScalar(jitter).getHex();
+          const mat = new THREE.MeshLambertMaterial({ color: tintedColor, transparent: true, opacity: 0.92 });
+          if (editKey !== "" && piece.type !== "stair") {
             // エディットした壁・床・屋根の描画（0702 #4・2026-11-27 配線）。
             // タイル指定があるピースは 3x3 の残りタイルで描く（開けたタイルだけ穴）。
             // 旧 boolean のみの壁（editTiles 未設定・edited=true）は従来通り
@@ -4951,18 +5067,34 @@ export default function FortniteGame() {
             // 中央タイル（[4]）の穴として描く（床・屋根は旧版では編集不可だったため実質なし）。
             const group = new THREE.Group();
             if (piece.type === "floor" || piece.type === "roof") {
-              // 水平面のタイル（floorTileSegments）。屋根は底面に置くため
-              // dy を -1.85 にずらす（ピラミッドの代わりに平板で描く。穴が
-              // 見えるための妥協。ピラミッドに穴を開ける CSG は対象外）。
-              const segs =
-                piece.editTiles !== undefined
-                  ? floorTileSegments(pieceEditTiles(piece))
-                  : floorTileSegments([4]);
-              const dyShift = piece.type === "roof" ? -1.85 : 0;
-              for (const seg of segs) {
-                const sub = new THREE.Mesh(new THREE.BoxGeometry(seg.w, seg.h, seg.d), mat);
-                sub.position.set(seg.dx, seg.dy + dyShift, seg.dz);
-                group.add(sub);
+              // 屋根のコーナー編集（2026-12-07 Team C）：ピラミッドのまま描き、
+              // 上がったコーナーに小さいブロックを載せる。旧版は平板に
+              // 置き換えていたため、どのコーナーが上がったか分からなかった。
+              if (piece.type === "roof" && roofCorners(piece).length > 0) {
+                const pyr = new THREE.Mesh(createRoofPyramidGeometry(THREE), mat);
+                pyr.rotation.y = Math.PI / 4;
+                group.add(pyr);
+                for (const c of roofCorners(piece)) {
+                  const block = new THREE.Mesh(new THREE.BoxGeometry(1.8, 0.6, 1.8), mat);
+                  // コーナー番号 0=奥左・1=奥右・2=手前左・3=手前右。
+                  // グループのローカル +z は奥（facing の逆）になる。
+                  block.position.set(c % 2 === 1 ? 1 : -1, 0.9, c >= 2 ? -1 : 1);
+                  group.add(block);
+                }
+              } else {
+                // 水平面のタイル（floorTileSegments）。屋根は底面に置くため
+                // dy を -1.85 にずらす（ピラミッドの代わりに平板で描く。穴が
+                // 見えるための妥協。ピラミッドに穴を開ける CSG は対象外）。
+                const segs =
+                  piece.editTiles !== undefined
+                    ? floorTileSegments(pieceEditTiles(piece))
+                    : floorTileSegments([4]);
+                const dyShift = piece.type === "roof" ? -1.85 : 0;
+                for (const seg of segs) {
+                  const sub = new THREE.Mesh(new THREE.BoxGeometry(seg.w, seg.h, seg.d), mat);
+                  sub.position.set(seg.dx, seg.dy + dyShift, seg.dz);
+                  group.add(sub);
+                }
               }
             } else {
               const segs = piece.editTiles !== undefined ? wallTileSegments(pieceEditTiles(piece)) : wallHoleSegments();
@@ -4981,6 +5113,10 @@ export default function FortniteGame() {
             // （rotation.y = facing + π/2。Team C と共通の約束）。
             const wedge = new THREE.Mesh(createStairWedgeGeometry(THREE), mat);
             wedge.rotation.y = (piece.facing ?? 0) + Math.PI / 2;
+            // 階段の形状（D-8・2026-12-07 Team C）：half は半分の幅、
+            // angled は斜め 45°の階段。形状変更は editKey で描き直す。
+            if (piece.stairShape === "half") wedge.scale.x = 0.5;
+            else if (piece.stairShape === "angled") wedge.rotation.y += Math.PI / 4;
             mesh = wedge;
           } else if (piece.type === "roof") {
             // B-3：屋根は薄い平板ではなくピラミッドで描く。
@@ -5001,23 +5137,35 @@ export default function FortniteGame() {
           ctx.pieceMeshes.set(piece.id, mesh);
           ctx.pieceEdited.set(piece.id, editKey);
           // ひび割れ表示（マップ #27）用に素材の元の色を覚えておく。
-          (mesh as unknown as { userData: { baseColor: number } }).userData.baseColor = matColor;
+          (mesh as unknown as { userData: { baseColor: number } }).userData.baseColor = tintedColor;
         }
         // 建築ピースのHP連動のひび割れ表示（マップ #27・軽量版）。
         // 重いテクスチャは使わず、HPが減るほど色を暗くするだけにする
         // （学校PCの軽さを考慮。HP100%で1.0倍・HP0%で0.55倍）。
         // 模様（木＝板目・レンガ＝煉瓦・金属＝パネル）は次ラウンド送り。
+        // 2026-12-07 Team C：HP 0.05 刻み・黄色状態が変わったときだけ
+        // 塗り直す。旧版は毎フレーム全ピースを traverse していた。
         {
           const hpRatio = piece.maxHp > 0 ? Math.max(0, Math.min(1, piece.hp / piece.maxHp)) : 1;
-          const darken = 0.55 + 0.45 * hpRatio;
-          const base = (mesh as unknown as { userData?: { baseColor?: number } }).userData?.baseColor ?? 0x9c7a4a;
-          mesh.traverse((obj) => {
-            const m = obj as unknown as { material?: { color?: { setHex: (h: number) => void; multiplyScalar: (s: number) => void } } };
-            if (m.material?.color) {
-              m.material.color.setHex(base);
-              m.material.color.multiplyScalar(darken);
+          const hpStep = Math.round(hpRatio * 20);
+          const ud = mesh as unknown as { userData?: { baseColor?: number; hpStep?: number; hpPending?: boolean } };
+          const pendingNow = piece.pending === true;
+          if (ud.userData?.hpStep !== hpStep || ud.userData?.hpPending !== pendingNow) {
+            const darken = 0.55 + 0.45 * hpRatio;
+            // 黄色の未完成ピースは黄色で描く（D-27）。
+            const base = pendingNow ? 0xffd54f : (ud.userData?.baseColor ?? 0x9c7a4a);
+            mesh.traverse((obj) => {
+              const m = obj as unknown as { material?: { color?: { setHex: (h: number) => void; multiplyScalar: (s: number) => void } } };
+              if (m.material?.color) {
+                m.material.color.setHex(base);
+                m.material.color.multiplyScalar(darken);
+              }
+            });
+            if (ud.userData) {
+              ud.userData.hpStep = hpStep;
+              ud.userData.hpPending = pendingNow;
             }
-          });
+          }
         }
         mesh.position.set(
           piece.gx * 4,
@@ -5093,27 +5241,83 @@ export default function FortniteGame() {
         }
       }
 
+      // 建物の内装の近距離表示（2026-12-07 Team B）：床・階段・家具は
+      // プレイヤーから 150m 以内の建物のものだけ表示する。壁・屋根・窓の
+      // 外観は常時表示のため、遠くから建物が消えることはない。学校PCの
+      // ドローコール対策（内装は全棟で数百メッシュある）。
+      for (const entry of ctx.interiorGroups) {
+        const di = Math.hypot(entry.x - state.player.pos.x, entry.z - state.player.pos.z);
+        entry.group.visible = di < 150;
+      }
+
       // 建築ゴースト（1502項目11）：建築モードで配置先セルに半透明表示。
       // 置ける場所は水色（B-10。本家は Light Blue。旧 緑 0x4caf50）、
+      // 障害物があって黄色の未完成になる場所は黄色（D-27）、
       // 置けない場所（素材不足・重なり・範囲外）は赤。
+      // 2026-12-07 Team C：エディット中は隠す（配置プレビューと紛らわしい
+      // ため）。形状もピース種別に合わせる（壁・床＝箱、階段＝ウェッジ、
+      // 屋根＝ピラミッド）。壁・階段は facing 方向へ回転させ、向き目印
+      // （ghostTick）も一緒に回す。
       if (ctx.ghostMesh) {
         const gp = state.player;
         const showGhost =
-          gp.alive && gp.buildMode && state.mode !== "zeroBuild" &&
+          gp.alive && gp.buildMode && !gp.editing && state.mode !== "zeroBuild" &&
           (scr === "playing" || scr === "bus");
         ctx.ghostMesh.visible = showGhost;
         if (showGhost) {
           const target = pieceTarget(state, gp, gp.selectedPiece);
           const ok = canPlacePiece(state, gp, gp.selectedPiece);
-          const ghost = ctx.ghostMesh;
-          ghost.scale.set(1, gp.selectedPiece === "floor" || gp.selectedPiece === "roof" ? 0.3 / 4 : 1, 1);
+          // 黄色の未完成になるか（置けるときだけ判定する）。
+          const pending = ok && placeWouldBePending(state, gp, gp.selectedPiece);
+          const ghost = ctx.ghostMesh as unknown as InstanceType<ThreeModule["Mesh"]>;
+          // ゴーストの形状キャッシュ（Mesh の geometry と同じ型で持つ。
+          // ExtrudeGeometry／ConeGeometry はそのままでは代入できないため
+          // unknown 経由でキャストする）。
+          type GhostGeo = InstanceType<ThreeModule["Mesh"]>["geometry"];
+          const ud = ghost.userData as {
+            wedgeGeo?: GhostGeo;
+            pyramidGeo?: GhostGeo;
+            boxGeo?: GhostGeo;
+          };
+          if (!ud.boxGeo) ud.boxGeo = ghost.geometry;
+          if (!ud.wedgeGeo) ud.wedgeGeo = createStairWedgeGeometry(ctx.THREE) as unknown as GhostGeo;
+          if (!ud.pyramidGeo) ud.pyramidGeo = createRoofPyramidGeometry(ctx.THREE) as unknown as GhostGeo;
+          const tick = ghost.getObjectByName("ghostTick");
+          const facing = placementFacing(gp);
+          if (gp.selectedPiece === "stair") {
+            ghost.geometry = ud.wedgeGeo;
+            ghost.scale.set(1, 1, 1);
+            ghost.rotation.y = facing + Math.PI / 2;
+            if (tick) {
+              tick.visible = true;
+              tick.position.set(2.05, 0, 0);
+            }
+          } else if (gp.selectedPiece === "roof") {
+            ghost.geometry = ud.pyramidGeo;
+            ghost.scale.set(1, 1, 1);
+            ghost.rotation.y = Math.PI / 4;
+            if (tick) tick.visible = false;
+          } else if (gp.selectedPiece === "floor") {
+            ghost.geometry = ud.boxGeo;
+            ghost.scale.set(1, 0.3 / 4, 1);
+            ghost.rotation.y = 0;
+            if (tick) tick.visible = false;
+          } else {
+            ghost.geometry = ud.boxGeo;
+            ghost.scale.set(1, 1, 1);
+            ghost.rotation.y = facing;
+            if (tick) {
+              tick.visible = true;
+              tick.position.set(0, 0, -2.05);
+            }
+          }
           ghost.position.set(
             target.gx * 4,
             state.world.heightAt(target.gx * 4, target.gz * 4) + target.level * 4 + 2,
             target.gz * 4,
           );
-          const gm = (ghost as InstanceType<ThreeModule["Mesh"]>).material as InstanceType<ThreeModule["MeshBasicMaterial"]>;
-          gm.color.set(ok ? 0x4fc3f7 : 0xe53935);
+          const gm = ghost.material as InstanceType<ThreeModule["MeshBasicMaterial"]>;
+          gm.color.set(pending ? 0xffeb3b : ok ? 0x4fc3f7 : 0xe53935);
         }
       }
       // 壊れたプロップを消す（1502項目10）：hp=0 のプロップの
@@ -5850,6 +6054,30 @@ export default function FortniteGame() {
           nearChest: nearChest !== null,
           editing: state.player.editing ?? false,
           editingTile: state.player.editingTile ?? null,
+          // エディットグリッド表示用（2026-12-07 Team C）：編集中のピース
+          // 種別・開いているタイル／コーナー・選択中のタイル／コーナー。
+          editPieceType: (() => {
+            if (!state.player.editing) return null;
+            const piece = state.pieces.find((p) => p.id === state.player.editingPieceId);
+            return piece ? piece.type : null;
+          })(),
+          editOpenTiles: (() => {
+            if (!state.player.editing) return [];
+            const piece = state.pieces.find((p) => p.id === state.player.editingPieceId);
+            if (!piece) return [];
+            return piece.type === "roof" ? roofCorners(piece) : pieceEditTiles(piece);
+          })(),
+          editSelectedTiles: state.player.editing ? selectedEditTiles(state.player) : [],
+          // 建築ゴーストと同じ判定（2026-12-07 Team C）：置けない理由と
+          // 黄色の未完成になるか。建築モードでないときは null／false。
+          buildBlockReason:
+            state.player.buildMode && state.mode !== "zeroBuild"
+              ? placeBlockReason(state, state.player, state.player.selectedPiece)
+              : null,
+          buildPending:
+            state.player.buildMode && state.mode !== "zeroBuild"
+              ? placeWouldBePending(state, state.player, state.player.selectedPiece)
+              : false,
           nearDoor: (() => {
             const pr = doorPromptFor(state, state.player);
             return pr ? { open: pr.door.open } : null;
@@ -6192,9 +6420,19 @@ export default function FortniteGame() {
       if (isCreative && code === "Delete" && !repeat) pulses.deletePiece = true;
       // A-13：R は建築モード中はピースの回転（90°ずつ）、戦闘中はリロード。
       // 回転は押した瞬間だけ（repeat では回し続けない）。リロードは従来通り。
+      // 2026-12-07 Team C：建築モードで目の前に自分の階段があるときは、
+      // R で階段の形状を切り替える（full→half→angled。D-8 の形状切替に
+      // キーが無かったため）。それ以外のときは従来通り回転する。
       if (is("reload")) {
         if (stateRef.current?.player.buildMode && !isZeroBuild) {
-          if (!repeat) pulses.rotateBuild = true;
+          if (!repeat) {
+            const st = stateRef.current;
+            if (st && findStairFlipTarget(st, st.player)) {
+              cycleStairShapeEdit(st, st.player);
+            } else {
+              pulses.rotateBuild = true;
+            }
+          }
         } else {
           pulses.reload = true;
         }
@@ -6611,6 +6849,20 @@ export default function FortniteGame() {
       window.removeEventListener("resize", onResize);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // 2026-12-07 blitz I班 #13: DM通話の着信が来たらポインターロックを外す。
+  // ロック中は着信バナーが押せないため、応答できるよう自動で解除する
+  // （ロックが外れると上の onLockChange がポーズに入れる。応答後に再開する）。
+  // 変更はこのリスナーだけに限定する。
+  useEffect(() => {
+    const onIncomingCall = () => {
+      try {
+        if (document.pointerLockElement) document.exitPointerLock();
+      } catch {}
+    };
+    window.addEventListener(BANNER_EVENTS.callIncoming, onIncomingCall);
+    return () => window.removeEventListener(BANNER_EVENTS.callIncoming, onIncomingCall);
   }, []);
 
   // M キーのミュート切替で最新の muted を読むための小さな逃げ道
@@ -7707,7 +7959,44 @@ export default function FortniteGame() {
             <div data-testid="fortnite-build-mode" style={{ position: "absolute", left: "50%", bottom: 90, transform: "translateX(-50%)", background: "rgba(0,0,0,0.65)", color: "#fff", borderRadius: 10, padding: "6px 14px", fontSize: 14, fontWeight: 700, textAlign: "center" }}>
               建築： {PIECE_LABELS[hud.selectedPiece]}（{MATERIAL_LABELS[hud.selectedMaterial]}）
               {hud.heightLimited ? " ／ これ以上高く建てられません（上限40段）" : ""}
+              {hud.buildPending ? " ／ 障害物あり（未完成）" : ""}
+              {hud.buildBlockReason && hud.buildBlockReason !== "height" && !hud.editing
+                ? ` ／ ${PLACE_BLOCK_REASON_LABELS[hud.buildBlockReason]}`
+                : ""}
               {hud.editing ? " ／ エディット中" : ""}
+            </div>
+          )}
+
+          {/* エディットグリッド（2026-12-07 Team C）：編集中のピースの
+              3x3 タイル（屋根は 2x2 コーナー）を表示する。開いているタイルは
+              金色、選択中のタイルは水色、狙っているタイルは白枠。 */}
+          {hud.editing && hud.editPieceType && (
+            <div data-testid="fortnite-edit-grid" style={{ position: "absolute", left: "50%", bottom: 140, transform: "translateX(-50%)", display: "grid", gridTemplateColumns: `repeat(${hud.editPieceType === "roof" ? 2 : 3}, 34px)`, gap: 4, background: "rgba(0,0,0,0.55)", padding: 6, borderRadius: 8 }}>
+              {(hud.editPieceType === "roof" ? [0, 1, 2, 3] : [0, 1, 2, 3, 4, 5, 6, 7, 8]).map((tile) => {
+                const open = hud.editOpenTiles.includes(tile);
+                const selected = hud.editSelectedTiles.includes(tile);
+                const aimed = hud.editingTile === tile;
+                return (
+                  <div
+                    key={tile}
+                    data-testid={`fortnite-edit-grid-tile-${tile}`}
+                    data-open={open ? "1" : "0"}
+                    data-selected={selected ? "1" : "0"}
+                    data-aimed={aimed ? "1" : "0"}
+                    style={{
+                      width: 34,
+                      height: 34,
+                      borderRadius: 4,
+                      border: aimed ? "2px solid #fff" : selected ? "2px solid #4fc3f7" : "2px solid rgba(255,255,255,0.5)",
+                      background: selected
+                        ? "rgba(79,195,247,0.55)"
+                        : open
+                          ? "rgba(255,213,79,0.25)"
+                          : "rgba(255,255,255,0.08)",
+                    }}
+                  />
+                );
+              })}
             </div>
           )}
 
@@ -7823,12 +8112,14 @@ export default function FortniteGame() {
               }}
             />
           </div>
-          {/* 発射（長押し） */}
+          {/* 発射（長押し）。建築モード中は設置ボタンになる（2026-12-07 Team C：
+              旧版はタッチの発射が buildHeldRef を立てず、建築モードでは何も
+              置けなかった。ターボ建築は buildHeldRef を見るためここで立てる）。 */}
           <div
             data-testid="fortnite-touch-fire"
-            onTouchStart={(e) => { e.stopPropagation(); firingRef.current = true; }}
-            onTouchEnd={(e) => { e.stopPropagation(); firingRef.current = false; }}
-            onTouchCancel={(e) => { e.stopPropagation(); firingRef.current = false; }}
+            onTouchStart={(e) => { e.stopPropagation(); firingRef.current = true; if (stateRef.current?.player.buildMode) buildHeldRef.current = true; }}
+            onTouchEnd={(e) => { e.stopPropagation(); firingRef.current = false; buildHeldRef.current = false; }}
+            onTouchCancel={(e) => { e.stopPropagation(); firingRef.current = false; buildHeldRef.current = false; }}
             style={touchBtnStyle(76, 18, 196)}
           >
             発射
@@ -7892,6 +8183,75 @@ export default function FortniteGame() {
             >
               建築
             </div>
+          )}
+          {/* 建築モード中のタッチボタン列（2026-12-07 Team C。旧版は建築
+              モード切替ボタンだけで、ピース選択・素材切替・エディット・回転が
+              タッチから一切できなかった）。 */}
+          {hud.buildMode && (
+            <>
+              {PIECE_KEYS.map((k, i) => (
+                <div
+                  key={k}
+                  data-testid={`fortnite-touch-build-${k}`}
+                  onTouchStart={(e) => { e.stopPropagation(); pulsesRef.current.buildPiece = k; }}
+                  style={{
+                    ...touchBtnStyle(48, 18 + i * 56, 440),
+                    background: hud.selectedPiece === k ? "rgba(79,195,247,0.45)" : "rgba(255,255,255,0.18)",
+                  }}
+                >
+                  {PIECE_LABELS[k]}
+                </div>
+              ))}
+              <div
+                data-testid="fortnite-touch-build-material"
+                onTouchStart={(e) => {
+                  e.stopPropagation();
+                  const p = stateRef.current?.player;
+                  const idx = MATERIAL_KEYS.indexOf(p?.selectedMaterial ?? "wood");
+                  pulsesRef.current.buildMaterial = MATERIAL_KEYS[(idx + 1) % MATERIAL_KEYS.length];
+                }}
+                style={touchBtnStyle(48, 242, 440)}
+              >
+                素材
+              </div>
+              <div
+                data-testid="fortnite-touch-build-edit"
+                onTouchStart={(e) => { e.stopPropagation(); pulsesRef.current.toggleEdit = true; }}
+                style={touchBtnStyle(48, 298, 440)}
+              >
+                編集
+              </div>
+              <div
+                data-testid="fortnite-touch-build-rotate"
+                onTouchStart={(e) => { e.stopPropagation(); pulsesRef.current.rotateBuild = true; }}
+                style={touchBtnStyle(48, 354, 440)}
+              >
+                回転
+              </div>
+            </>
+          )}
+          {/* エディット中のタッチボタン（2026-12-07 Team C。確定・取消）。 */}
+          {hud.editing && (
+            <>
+              <div
+                data-testid="fortnite-touch-edit-confirm"
+                onTouchStart={(e) => { e.stopPropagation(); pulsesRef.current.confirmEdit = true; }}
+                style={touchBtnStyle(56, 18, 510)}
+              >
+                確定
+              </div>
+              <div
+                data-testid="fortnite-touch-edit-cancel"
+                onTouchStart={(e) => {
+                  e.stopPropagation();
+                  const st = stateRef.current;
+                  if (st) resetEdit(st, st.player);
+                }}
+                style={touchBtnStyle(56, 82, 510)}
+              >
+                取消
+              </div>
+            </>
           )}
         </div>
       )}

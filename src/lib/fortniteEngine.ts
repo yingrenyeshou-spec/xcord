@@ -63,6 +63,7 @@ import {
   placePiece,
   roofCornerAtRay,
   setEditTile,
+  stepPendingPieces,
   stepPieceHpRamp,
   tileIndexAtFloorPiece,
   tileIndexAtPiece,
@@ -87,6 +88,7 @@ import { getEmoteById } from "./fortniteEmotes";
  */
 import {
   applyDiagonalAngle,
+  getAutomaticActions,
   loadFortniteSettings,
 } from "./fortniteSettings";
 import {
@@ -186,6 +188,7 @@ import {
   type World,
   type WeaponInst,
   type WeaponKind,
+  type Zipline,
 } from "./fortniteTypes";
 /**
  * ビクトリークラウン（C-54・Infinite S1 v44.00）。fortniteCrown.ts は
@@ -193,6 +196,17 @@ import {
  * 拾得＝即全回復の消耗品。持ち越し・装備・ボーナス XP は廃止。
  */
 import { applyCrownPickup, CROWN_EXPIRE_SECONDS, CROWN_PICKUP_RADIUS } from "./fortniteCrown";
+/**
+ * 建物の内装レイアウト（2026-12-07 Team B）。fortniteWorld.ts は
+ * fortniteTypes しか import しないため循環 import は無い。描画と
+ * 歩行判定と宝箱配置で同じ階段・床スラブの寸法を使う。
+ */
+import {
+  BUILDING_FLOOR_H,
+  buildingFloorSlabRects,
+  buildingInteriorLayout,
+  localRectToWorldAABB,
+} from "./fortniteWorld";
 
 const STATS_KEY = "xcord:fortnite-stats";
 
@@ -740,6 +754,70 @@ export function setTapToSearch(v: boolean): void {
 /** プローブ用：遅延読込キャッシュを捨て、次回に保存済み設定を読み直す。 */
 export function resetTapToSearchCache(): void {
   tapToSearchCache = null;
+}
+// A-24：Automatic Actions 3本（2026-12-07 Team B）。
+// tapToSearchCache と同じ流儀：初回は A班の getAutomaticActions()
+// （＝loadAutomaticActions。保存キーはメイン設定とは別の
+// "xcord:fortnite:automaticActions"）から遅延読込し、設定画面での
+// 変更は FortniteSettings.tsx が setter で即反映する。
+// 3本とも既定オフ（本家の既定もオフ。未設定・旧セーブは false）。
+// A班との契約（2026-12-07 確認済み）：キー名は
+// autoOpenContainers／autoUseZiplines／autoRevive、型は
+// FortniteAutomaticActions、既定は DEFAULT_AUTOMATIC_ACTIONS（全オフ）。
+// B班の仮決め（FortniteSettings 直付け）は A班の別キー設計に合わせて撤回済み。
+let autoOpenContainersCache: boolean | null = null;
+function autoOpenContainersEnabled(): boolean {
+  if (autoOpenContainersCache == null) {
+    try {
+      autoOpenContainersCache = getAutomaticActions().autoOpenContainers === true;
+    } catch {
+      autoOpenContainersCache = false;
+    }
+  }
+  return autoOpenContainersCache;
+}
+export function setAutoOpenContainers(v: boolean): void {
+  autoOpenContainersCache = v;
+}
+/** プローブ用：遅延読込キャッシュを捨て、次回に保存済み設定を読み直す。 */
+export function resetAutoOpenContainersCache(): void {
+  autoOpenContainersCache = null;
+}
+let autoUseZiplinesCache: boolean | null = null;
+function autoUseZiplinesEnabled(): boolean {
+  if (autoUseZiplinesCache == null) {
+    try {
+      autoUseZiplinesCache = getAutomaticActions().autoUseZiplines === true;
+    } catch {
+      autoUseZiplinesCache = false;
+    }
+  }
+  return autoUseZiplinesCache;
+}
+export function setAutoUseZiplines(v: boolean): void {
+  autoUseZiplinesCache = v;
+}
+/** プローブ用：遅延読込キャッシュを捨て、次回に保存済み設定を読み直す。 */
+export function resetAutoUseZiplinesCache(): void {
+  autoUseZiplinesCache = null;
+}
+let autoReviveCache: boolean | null = null;
+function autoReviveEnabled(): boolean {
+  if (autoReviveCache == null) {
+    try {
+      autoReviveCache = getAutomaticActions().autoRevive === true;
+    } catch {
+      autoReviveCache = false;
+    }
+  }
+  return autoReviveCache;
+}
+export function setAutoRevive(v: boolean): void {
+  autoReviveCache = v;
+}
+/** プローブ用：遅延読込キャッシュを捨て、次回に保存済み設定を読み直す。 */
+export function resetAutoReviveCache(): void {
+  autoReviveCache = null;
 }
 // K-14：Reset Building Choice。既定オフ（＝現行挙動：前回のピース維持）。
 // 変数名は resetBuildingChoiceValue（resetBuildingChoiceCache は
@@ -1571,6 +1649,7 @@ function ensureFighterState(f: FighterState): void {
   if (f.lastLandAt === undefined) f.lastLandAt = -Infinity;
   if (f.lastFiredAt === undefined) f.lastFiredAt = -Infinity;
   if (f.vehicleId === undefined) f.vehicleId = null;
+  if (f.ziplineRide === undefined) f.ziplineRide = null;
   if (f.buildRotation === undefined) f.buildRotation = 0;
 }
 
@@ -2708,6 +2787,9 @@ export function createGame(
     rebootCards: [],
     rebootVans: [],
     launchPads: [],
+    // ジップライン／アセンダー（A-24）。ワールド生成での配置は未実装の
+    // ため空で初期化する（配置と描画はワールド／画面チームへの申し送り）。
+    ziplines: [],
     // ドア（0702 #8・Team C。createGame の直後で createDoorsForWorld が
     // 建物の doors から埋める。ここは必須フィールドの空の初期値）。
     doors: [],
@@ -4459,7 +4541,10 @@ export function mantleTopYAt(surf: MantleSurface, x: number, z: number): number 
     const cx = (surf.minX + surf.maxX) / 2;
     const cz = (surf.minZ + surf.maxZ) / 2;
     const u = (x - cx) * surf.slope.dirX + (z - cz) * surf.slope.dirZ;
-    return surf.slope.lowY + 2 + u;
+    // rise / halfRun 未設定時は建築階段の 4m 上昇・半走行 2m（従来通り）。
+    const rise = surf.slope.rise ?? 4;
+    const halfRun = surf.slope.halfRun ?? 2;
+    return surf.slope.lowY + (rise * (u + halfRun)) / (2 * halfRun);
   }
   if (surf.pyramid) {
     const cx = (surf.minX + surf.maxX) / 2;
@@ -4521,10 +4606,44 @@ function stairSurfaceUnderFeet(
 ): MantleSurface | null {
   for (const p of state.pieces) {
     if (p.type !== "stair") continue;
+    // 黄色の未完成ピースは足場にならない。
+    if (p.pending) continue;
     if (Math.abs(p.gx * 4 - f.pos.x) > 2 || Math.abs(p.gz * 4 - f.pos.z) > 2) {
       continue;
     }
     return pieceSurface(state, p);
+  }
+  return null;
+}
+
+/**
+ * ファイターの足元にある建物の室内階段の上面（2026-12-07 Team B）。
+ * 地上を歩いていて階段の低い端に差しかかったときの乗り上がり用。
+ * 建築ピースの stairSurfaceUnderFeet と同じ流儀で、stepMovement の
+ * 乗り上がりブロックから呼ぶ。足元に室内階段が無ければ null。
+ */
+function buildingStairSurfaceUnderFeet(
+  state: GameState,
+  f: FighterState,
+): MantleSurface | null {
+  for (const b of state.world.buildings) {
+    if (
+      Math.abs(b.x - f.pos.x) > (b.w + b.d) / 2 + 1 ||
+      Math.abs(b.z - f.pos.z) > (b.w + b.d) / 2 + 1
+    ) {
+      continue;
+    }
+    const surf = buildingStairSurface(state, b);
+    if (!surf) continue;
+    if (
+      f.pos.x < surf.minX ||
+      f.pos.x > surf.maxX ||
+      f.pos.z < surf.minZ ||
+      f.pos.z > surf.maxZ
+    ) {
+      continue;
+    }
+    return surf;
   }
   return null;
 }
@@ -4539,25 +4658,78 @@ function stairSurfaceUnderFeet(
 function buildingSurfaces(state: GameState, b: Building): MantleSurface[] {
   const surfaces = [buildingSurface(state, b)];
   const steps = b.steps ?? [];
-  if (steps.length === 0) return surfaces;
-  const cos = Math.cos(b.rotY);
-  const sin = Math.sin(b.rotY);
-  for (const st of steps) {
-    const wx = b.x + st.dx * cos - st.dz * sin;
-    const wz = b.z + st.dx * sin + st.dz * cos;
-    const c = Math.abs(cos);
-    const s = Math.abs(sin);
-    const hx = (st.w * c + st.d * s) / 2;
-    const hz = (st.w * s + st.d * c) / 2;
-    surfaces.push({
-      topY: state.world.heightAt(wx, wz) + st.h,
-      minX: wx - hx,
-      maxX: wx + hx,
-      minZ: wz - hz,
-      maxZ: wz + hz,
-    });
+  if (steps.length === 0) {
+    // 段差が無くても内装の床・階段は付ける（下記）。
+  } else {
+    const cos = Math.cos(b.rotY);
+    const sin = Math.sin(b.rotY);
+    for (const st of steps) {
+      const wx = b.x + st.dx * cos - st.dz * sin;
+      const wz = b.z + st.dx * sin + st.dz * cos;
+      const c = Math.abs(cos);
+      const s = Math.abs(sin);
+      const hx = (st.w * c + st.d * s) / 2;
+      const hz = (st.w * s + st.d * c) / 2;
+      surfaces.push({
+        topY: state.world.heightAt(wx, wz) + st.h,
+        minX: wx - hx,
+        maxX: wx + hx,
+        minZ: wz - hz,
+        maxZ: wz + hz,
+      });
+    }
   }
+  // ---- 内装の床・階段（2026-12-07 Team B：建物の中身の作り込み） ----
+  // 2階以上の床スラブと1階→2階の室内階段を歩行可能な上面にする。
+  // 寸法は fortniteWorld.ts の buildingInteriorLayout /
+  // buildingFloorSlabRects と同一（描画と判定の食い違いを防ぐため）。
+  // interior: true の面はマントルの対象にしない（findMantleLedge で
+  // 除外。壁越しに室内の床へマントルできないようにする）。
+  const baseY = state.world.heightAt(b.x, b.z);
+  for (let fi = 1; fi < b.floors; fi++) {
+    for (const r of buildingFloorSlabRects(b, fi)) {
+      const aabb = localRectToWorldAABB(b, r);
+      surfaces.push({
+        topY: baseY + fi * BUILDING_FLOOR_H,
+        minX: aabb.minX,
+        maxX: aabb.maxX,
+        minZ: aabb.minZ,
+        maxZ: aabb.maxZ,
+        interior: true,
+      });
+    }
+  }
+  const stair = buildingStairSurface(state, b);
+  if (stair) surfaces.push(stair);
   return surfaces;
+}
+
+/**
+ * 建物の室内階段の上面（2026-12-07 Team B）。1階→2階の登り1便。
+ * 寸法は fortniteWorld.ts の buildingInteriorLayout と同一。
+ * 上り方向はローカル -z（ワールド方向は (sin rotY, -cos rotY)）。
+ * 斜面の高さは mantleTopYAt（rise = 階高 3.2m・halfRun = 走行/2）。
+ */
+function buildingStairSurface(state: GameState, b: Building): MantleSurface | null {
+  const layout = buildingInteriorLayout(b);
+  if (!layout.stair || !layout.stairwell) return null;
+  const baseY = state.world.heightAt(b.x, b.z);
+  const aabb = localRectToWorldAABB(b, layout.stairwell);
+  return {
+    topY: baseY + BUILDING_FLOOR_H,
+    minX: aabb.minX,
+    maxX: aabb.maxX,
+    minZ: aabb.minZ,
+    maxZ: aabb.maxZ,
+    slope: {
+      dirX: Math.sin(b.rotY),
+      dirZ: -Math.cos(b.rotY),
+      lowY: baseY,
+      rise: BUILDING_FLOOR_H,
+      halfRun: layout.stair.run / 2,
+    },
+    interior: true,
+  };
 }
 
 /**
@@ -4609,6 +4781,9 @@ export function findMantleLedge(
         continue;
       }
       for (const surf of buildingSurfaces(state, b)) {
+        // 室内の床・階段はマントルの対象にしない（2026-12-07 Team B：
+        // 壁越しに室内の床へマントルできないようにする）。
+        if (surf.interior) continue;
         if (x < surf.minX || x > surf.maxX || z < surf.minZ || z > surf.maxZ) {
           continue;
         }
@@ -4616,6 +4791,8 @@ export function findMantleLedge(
       }
     }
     for (const p of state.pieces) {
+      // 黄色の未完成ピースは足場にならない。
+      if (p.pending) continue;
       if (Math.abs(p.gx * 4 - x) > 3 || Math.abs(p.gz * 4 - z) > 3) continue;
       const surf = pieceSurface(state, p);
       if (x < surf.minX || x > surf.maxX || z < surf.minZ || z > surf.maxZ) {
@@ -4671,6 +4848,8 @@ function landingSurface(
     }
   }
   for (const p of state.pieces) {
+    // 黄色の未完成ピースは足場にならない。
+    if (p.pending) continue;
     if (Math.abs(p.gx * 4 - f.pos.x) > 3 || Math.abs(p.gz * 4 - f.pos.z) > 3) {
       continue;
     }
@@ -4745,6 +4924,8 @@ function findWallInDir(
     }
     for (const p of state.pieces) {
       if (p.type !== "wall") continue;
+      // 黄色の未完成ピースは壁にならない。
+      if (p.pending) continue;
       if (Math.abs(p.gx * 4 - px) > 3 || Math.abs(p.gz * 4 - pz) > 3) continue;
       const surf = pieceSurface(state, p);
       if (surf.topY <= feetY + 0.5) continue;
@@ -4819,6 +5000,8 @@ function applyCh6Impulse(
  * 壁に40°以上で近づいていれば壁を蹴って跳ぶ。最大 WALL_KICK_MAX_COUNT 回
  * までで、回数を重ねるほど初速・押し出しが弱くなる。
  * 呼出側で jumpPressed・空中・プレイヤーであることを確認済み。
+ * M-36：本家で 2025-05-05 に Epic 製シューターモードで無効化されたため、
+ * 呼出側（ch6VaultedMovesAllowed）でクリエイティブ以外では呼ばれない。
  */
 function tryWallKick(state: GameState, f: FighterState): boolean {
   const count = wallKickCount.get(f) ?? 0;
@@ -4894,6 +5077,8 @@ function tryWallScramble(state: GameState, f: FighterState): boolean {
  * ジャンプキーを押した（受付窓内）か押しっぱなしにしていれば前転し、
  * スタミナを上限の約1/6回復する。落下ダメージはそのまま受ける（本家通り）。
  * 描画は既存のスライド姿勢を流用する（新規アセットなし）。
+ * M-36：本家で 2025-05-05 に Epic 製シューターモードで無効化されたため、
+ * 呼出側（ch6VaultedMovesAllowed）でクリエイティブ以外では呼ばれない。
  */
 function tryRollLanding(
   state: GameState,
@@ -4939,6 +5124,12 @@ function stepMovement(state: GameState, f: FighterState, dt: number): void {
   if (jumpPressed) jumpPressedAt.set(f, state.time);
   // Chapter 6 はプレイヤーのみ（ボットへの適用は不要）。
   const isCh6Player = f === state.player && !f.isBot && !f.downed;
+  // M-36（blitz 2026-12-07）：ウォールキック／ロールランディングは本家で
+  // 2025-05-05 に Epic 製シューターモード（BR・ゼロビルド・リロード）で
+  // 無効化された（FortniteStatus 公式発表）。xcord の対戦は BR／ゼロビルド／
+  // デュエル相当のため、クリエイティブでのみ有効とする。レッジジャンプと
+  // ウォールスクランブルは発表の対象外のため isCh6Player のまま残す。
+  const ch6VaultedMovesAllowed = state.mode === "creative";
   // このティック開始時の水平位置（スクランブル中の水平固定用）。
   const entryX = f.pos.x;
   const entryZ = f.pos.z;
@@ -5490,8 +5681,10 @@ function stepMovement(state: GameState, f: FighterState, dt: number): void {
     // その上面に乗り上がる。これがないと斜面の低い端から歩いて登れず、
     // 階段が「通り抜けられる箱」のままになる。床・屋根は対象外
     // （床 +2.15m は 1.2m を超えるため歩いては登れない＝従来通り）。
+    // 2026-12-07 Team B：建物の室内階段も同じ乗り上がりで登れるようにする。
     if (f.grounded && !standSurface.get(f)) {
-      const stairSurf = stairSurfaceUnderFeet(state, f);
+      const stairSurf =
+        stairSurfaceUnderFeet(state, f) ?? buildingStairSurfaceUnderFeet(state, f);
       if (stairSurf) {
         const stairTopY = mantleTopYAt(stairSurf, f.pos.x, f.pos.z);
         if (
@@ -5611,7 +5804,9 @@ function stepMovement(state: GameState, f: FighterState, dt: number): void {
       if (scr) {
         if (jumpPressed) {
           // スクランブル中のジャンプ → ウォールキック（本家通り）。
-          ch6Acted = tryWallKick(state, f);
+          // M-36：BR・ゼロビルド・デュエルでは無効化のため蹴らず、
+          // 蹴り失敗時と同じくスクランブルを抜ける。
+          ch6Acted = ch6VaultedMovesAllowed && tryWallKick(state, f);
           if (!ch6Acted) wallScramble.delete(f);
         } else if (
           state.time >= scr.until ||
@@ -5644,13 +5839,14 @@ function stepMovement(state: GameState, f: FighterState, dt: number): void {
         }
       } else if (jumpPressed && !f.gliding) {
         // 正面の壁ならスクランブル、側面の壁ならウォールキック。
+        // M-36：ウォールキックは BR・ゼロビルド・デュエルでは無効化。
         if (tryWallScramble(state, f)) {
           ch6Acted = true;
           ch6SkipGravity = true;
           f.pos.x = entryX;
           f.pos.z = entryZ;
         } else {
-          ch6Acted = tryWallKick(state, f);
+          ch6Acted = ch6VaultedMovesAllowed && tryWallKick(state, f);
         }
       }
     }
@@ -5746,7 +5942,8 @@ function stepMovement(state: GameState, f: FighterState, dt: number): void {
           peak !== undefined &&
           trySkidLanding(state, f, peak - landY, surf);
         // ロールランディング（Chapter 6）：着地直前のジャンプで前転する。
-        if (!skidded && peak !== undefined && isCh6Player) {
+        // M-36：BR・ゼロビルド・デュエルでは無効化（クリエイティブのみ）。
+        if (!skidded && peak !== undefined && isCh6Player && ch6VaultedMovesAllowed) {
           tryRollLanding(state, f, peak - landY);
         }
         // 着地音（1902 #4：落下が大きいほど大きい音量。24巡 N-15：0.3m以上で鳴る）。
@@ -5785,7 +5982,8 @@ function stepMovement(state: GameState, f: FighterState, dt: number): void {
         peak !== undefined &&
         trySkidLanding(state, f, peak - groundY, null);
       // ロールランディング（Chapter 6）：着地直前のジャンプで前転する。
-      if (!skidded && peak !== undefined && isCh6Player) {
+      // M-36：BR・ゼロビルド・デュエルでは無効化（クリエイティブのみ）。
+      if (!skidded && peak !== undefined && isCh6Player && ch6VaultedMovesAllowed) {
         tryRollLanding(state, f, peak - groundY);
       }
       // 着地音（1902 #4：落下が大きいほど大きい音量。24巡 N-15：0.3m以上で鳴る）。
@@ -6245,6 +6443,8 @@ export function footstepOcclusionFactor(
   const maxZ = Math.max(origin.z, target.z) + 3;
   for (const piece of state.pieces) {
     if (blockers >= 2) break;
+    // 黄色の未完成ピースは弾も足音も遮らない。
+    if (piece.pending) continue;
     const cx = piece.gx * 4;
     const cz = piece.gz * 4;
     if (cx < minX || cx > maxX || cz < minZ || cz > maxZ) continue;
@@ -6435,6 +6635,8 @@ function firePellet(
   let bestPieceT = Infinity;
   for (const piece of state.pieces) {
     if (isAllyOwnedPiece(state, shooter, piece)) continue;
+    // 黄色の未完成ピースは弾を遮らない。
+    if (piece.pending) continue;
     const hit = rayHitPiece(
       origin,
       dir,
@@ -6917,6 +7119,8 @@ function tryPickaxeAttack(state: GameState, f: FighterState): void {
   let bestPieceD = Infinity;
   for (const piece of state.pieces) {
     if (isAllyOwnedPiece(state, f, piece)) continue;
+    // 黄色の未完成ピースはつるはしで殴れない（まだ建っていないため）。
+    if (piece.pending) continue;
     const dx = piece.gx * 4 - f.pos.x;
     const dz = piece.gz * 4 - f.pos.z;
     const d = Math.hypot(dx, dz);
@@ -7010,6 +7214,8 @@ function stepProjectiles(state: GameState, dt: number): void {
       let bestPieceT = Infinity;
       for (const piece of state.pieces) {
         if (isAllyOwnedPiece(state, pr.shooter, piece)) continue;
+        // 黄色の未完成ピースは弾を遮らない。
+        if (piece.pending) continue;
         const hit = rayHitPiece(
           prev, dir, piece.gx, piece.gz, piece.level, 0,
           state.world.heightAt(piece.gx * 4, piece.gz * 4),
@@ -7042,6 +7248,8 @@ function stepProjectiles(state: GameState, dt: number): void {
           if (!blocked) {
             for (const piece of state.pieces) {
               if (isAllyOwnedPiece(state, pr.shooter, piece)) continue;
+              // 黄色の未完成ピースは弾を遮らない。
+              if (piece.pending) continue;
               const ph = rayHitPiece(
                 prev, dir, piece.gx, piece.gz, piece.level, 0,
                 state.world.heightAt(piece.gx * 4, piece.gz * 4),
@@ -7875,6 +8083,8 @@ export function findRepairTarget(
   let bestDist = Infinity;
   for (const piece of state.pieces) {
     if (piece.ownerId !== f.id) continue;
+    // 黄色の未完成ピースは修理対象にしない（まだ建っていないため）。
+    if (piece.pending) continue;
     if (piece.hp >= piece.maxHp) continue;
     // 形成中はランプで無料回復するため修理対象にしない。
     // 15巡 B-2：形成期間はピース種別ごとの初期HPで求める。
@@ -7984,6 +8194,352 @@ function stepDowned(state: GameState, dt: number): void {
       completeDown(state, f, null, "気力切れ");
       if (state.phase === "ended") return;
     }
+  }
+}
+
+// ============ Automatic Actions（A-24・2026-12-07 Team B） ============
+// 本家の Settings > Touch and Motion > Automatic Actions（モバイル専用）。
+// 構成要素は (1) コンテナ自動開閉 (2) ジップライン／アセンダー自動使用
+// (3) 自動蘇生。設定3本は A班の契約（fortniteSettings.ts の
+// FortniteAutomaticActions／DEFAULT_AUTOMATIC_ACTIONS／
+// getAutomaticActions。保存キーはメイン設定とは別の
+// "xcord:fortnite:automaticActions"。既定は全てオフ）。
+// 全て「設定オン＋タッチ操作（input.inputDevice === "touch"）」のとき
+// だけ自動実行する。PC・パッド操作では設定がオンでも自動実行しない。
+// 対象は人間のプレイヤーのみ（ボットには適用しない）。
+
+/**
+ * ジップライン／アセンダーの搭乗速度（m/s。設計値。本家の実測値は未確認）。
+ * 本家のジップラインは徒歩（5.48m/s）の約2〜3倍で進むため 12m/s とする。
+ * アセンダーも同じ速度で扱う（垂直でも同じ）。
+ */
+export const ZIPLINE_RIDE_SPEED = 12;
+/**
+ * ジップライン／アセンダーへの搭乗判定距離（m）。
+ * 既存のインタラクト可能距離 INTERACT_RANGE（2.5m）と同一にする。
+ */
+export const ZIPLINE_BOARD_RANGE = INTERACT_RANGE;
+
+/**
+ * タッチ操作（モバイル）か。input.inputDevice が "touch" のときだけ true。
+ * FortniteGame.tsx が毎ティック送る（パッチはチームノート参照。
+ * 未設定はキーボード扱い＝false で、自動実行しない安全側）。
+ * ボットの input には inputDevice が無いため常に false。
+ */
+export function isTouchInput(f: FighterState): boolean {
+  return f.input.inputDevice === "touch";
+}
+
+/**
+ * ボット戦か（A-24・自動蘇生のゲート用）。
+ * プレイヤー以外の全ファイターがボットなら true。現行の xcord は
+ * ローカル対ボットのみのため、実質すべての試合がボット戦になる。
+ * 将来オンラインの人間対戦が来て、人間のファイター（isBot=false）が
+ * 混ざれば false になる（その試合では自動蘇生が有効になる）。
+ *
+ * 設計判断（チームノートに明記）：0302のA-4副作用（ボット戦でDBNO・
+ * 蘇生・リブートが到達不能。親判断待ち）のため、ボット戦では自動蘇生を
+ * 有効化しない。手動の蘇生チャンネル（stepReviveInteract）は従来通り
+ * 動くが、ボット戦ではプレイヤーに味方がいない（player.teamId は常に 0
+ * で、ボットと決して同じチームにならない）ため到達しない。
+ * ボット同士の蘇生（味方ボットがダウンしたボットを蘇生する）は
+ * 自動蘇生の対象外（対象は人間のプレイヤーのみ）。
+ */
+export function isBotMatch(state: GameState): boolean {
+  return allFighters(state).every((f) => f === state.player || f.isBot);
+}
+
+/** 点 p から線分 a-b までの最短距離（m。3次元）。 */
+function distPointToSegment(p: Vec3, a: Vec3, b: Vec3): number {
+  const abx = b.x - a.x;
+  const aby = b.y - a.y;
+  const abz = b.z - a.z;
+  const len2 = abx * abx + aby * aby + abz * abz;
+  let t = 0;
+  if (len2 > 0) {
+    t = ((p.x - a.x) * abx + (p.y - a.y) * aby + (p.z - a.z) * abz) / len2;
+    t = Math.max(0, Math.min(1, t));
+  }
+  const cx = a.x + abx * t;
+  const cy = a.y + aby * t;
+  const cz = a.z + abz * t;
+  return Math.hypot(p.x - cx, p.y - cy, p.z - cz);
+}
+
+/**
+ * 指定ファイターから最も近いジップライン／アセンダー
+ * （線分までの距離が maxDist m 以内。無ければ null）。
+ */
+export function nearestZipline(
+  state: GameState,
+  f: FighterState,
+  maxDist: number,
+): Zipline | null {
+  let best: Zipline | null = null;
+  let bestD = maxDist;
+  for (const z of state.ziplines ?? []) {
+    const d = distPointToSegment(f.pos, z.a, z.b);
+    if (d <= bestD) {
+      bestD = d;
+      best = z;
+    }
+  }
+  return best;
+}
+
+/**
+ * 自動搭乗の再搭乗防止（A-24）。降りたジップラインの id。
+ * 終端に着いた・ジャンプで降りた直後に同じジップラインへ即再搭乗すると
+ * 行ったり来たりを繰り返してしまうため、降りたジップラインには
+ * 一度その範囲外（ZIPLINE_BOARD_RANGE より遠く）へ出るまで乗らない。
+ * 手動の搭乗（将来の Eキー搭乗）はこの制限を受けない
+ * （tryBoardZipline は見ない。stepAutoActions だけが見る）。
+ */
+const ziplineAutoRearm = new WeakMap<FighterState, number>();
+
+/**
+ * ジップライン／アセンダーへの搭乗（A-24）。
+ * 乗った側の端から反対の端へ進む（a 側から乗れば a→b、b 側から乗れば
+ * b→a。アセンダーは下端から乗ると上へ進む）。搭乗中は stepMovement を
+ * 飛ばし、stepZiplineRides が位置を進める。ジャンプで降りる・終端で降りる。
+ *
+ * 注意：xcord には既存の「乗る経路」が存在しない（ジップライン／
+ * アセンダー自体が未実装だった。src 全体で 0件）。そのため搭乗処理
+ * 自体をここで新設する。手動の Eキー搭乗も将来はこの関数を呼ぶこと
+ * （現行は自動使用のみ。ワールド生成での配置と描画は申し送り）。
+ */
+export function tryBoardZipline(
+  state: GameState,
+  f: FighterState,
+  z: Zipline,
+): boolean {
+  if (!f.alive || f.downed || f.gliding || f.skydiving) return false;
+  if (f.vehicleId != null) return false;
+  if (f.ziplineRide) return false;
+  const dA = Math.hypot(f.pos.x - z.a.x, f.pos.y - z.a.y, f.pos.z - z.a.z);
+  const dB = Math.hypot(f.pos.x - z.b.x, f.pos.y - z.b.y, f.pos.z - z.b.z);
+  const fromA = dA <= dB;
+  if (f.interact) cancelInteract(state, f);
+  f.ziplineRide = { ziplineId: z.id, t: fromA ? 0 : 1, dir: fromA ? 1 : -1 };
+  // 搭乗したら再搭乗ブロックを解除する（降りたジップラインの記録を消す）。
+  ziplineAutoRearm.delete(f);
+  f.grounded = false;
+  f.vy = 0;
+  f.sliding = false;
+  f.crouching = false;
+  return true;
+}
+
+/** ジップライン／アセンダーからの降車。 */
+export function dismountZipline(state: GameState, f: FighterState): void {
+  void state;
+  if (!f.ziplineRide) return;
+  // 自動搭乗の再搭乗防止：降りたジップラインを記録する。stepAutoActions が
+  // 範囲外へ出るまで同じジップラインへ乗らない（行ったり来たり防止）。
+  ziplineAutoRearm.set(f, f.ziplineRide.ziplineId);
+  f.ziplineRide = null;
+  // 降りた瞬間は空中にいる扱い（重力が付く）。終端が地面の高さなら
+  // 次ティックの stepMovement の着地判定が grounded を立て直す。
+  f.grounded = false;
+  f.vy = 0;
+}
+
+/**
+ * 搭乗中の移動（updateGame から毎ティック呼ぶ）。
+ * 線に沿って ZIPLINE_RIDE_SPEED で進む。終端に着いたら降りる。
+ * ジャンプ入力で降りる（本家：ジャンプでジップラインから降りられる。
+ * 降りるときに vy=4 の小さい跳びを付ける。設計値）。
+ */
+function stepZiplineRides(state: GameState, dt: number): void {
+  if ((state.ziplines ?? []).length === 0) return;
+  for (const f of allFighters(state)) {
+    const ride = f.ziplineRide;
+    if (!ride) continue;
+    const z = state.ziplines.find((x) => x.id === ride.ziplineId);
+    if (!z || !f.alive || f.downed) {
+      dismountZipline(state, f);
+      continue;
+    }
+    // 視点は入力のまま（stepMovement が飛ぶためここで追従させる）。
+    f.yaw = f.input.yaw;
+    if (f.input.jump) {
+      dismountZipline(state, f);
+      f.vy = 4;
+      continue;
+    }
+    const len = Math.hypot(z.b.x - z.a.x, z.b.y - z.a.y, z.b.z - z.a.z);
+    if (!(len > 0)) {
+      dismountZipline(state, f);
+      continue;
+    }
+    ride.t += (ride.dir * ZIPLINE_RIDE_SPEED * dt) / len;
+    if (ride.t >= 1) {
+      f.pos = { ...z.b };
+      dismountZipline(state, f);
+      continue;
+    }
+    if (ride.t <= 0) {
+      f.pos = { ...z.a };
+      dismountZipline(state, f);
+      continue;
+    }
+    f.pos = {
+      x: z.a.x + (z.b.x - z.a.x) * ride.t,
+      y: z.a.y + (z.b.y - z.a.y) * ride.t,
+      z: z.a.z + (z.b.z - z.a.z) * ride.t,
+    };
+  }
+}
+
+/** 開封対象（宝箱・コンテナ）の探索結果。stepChestInteract と共有。 */
+type OpenableTarget = {
+  kind: "chest" | "container";
+  pos: Vec3;
+  id: number;
+  d: number;
+};
+
+/**
+ * 最も近い未開封の宝箱・コンテナ（INTERACT_RANGE m 以内。無ければ null）。
+ * stepChestInteract の宝箱・コンテナ部分と同じ判定（同じヘルパー・同じ
+ * 距離）で、自動開閉の近接判定が手動と同一になることを保証する。
+ */
+function nearestOpenableTarget(
+  state: GameState,
+  p: FighterState,
+): OpenableTarget | null {
+  let target: OpenableTarget | null = null;
+  const consider = (t: OpenableTarget | null): void => {
+    if (!t) return;
+    if (!target || t.d < target.d) target = t;
+  };
+  const chest = nearestUnopenedChest(state, p, INTERACT_RANGE);
+  if (chest) {
+    consider({
+      kind: "chest",
+      pos: chest.pos,
+      id: chest.id,
+      d: Math.hypot(chest.pos.x - p.pos.x, chest.pos.z - p.pos.z),
+    });
+  }
+  const container = nearestUnopenedContainer(state, p, INTERACT_RANGE);
+  if (container) {
+    consider({
+      kind: "container",
+      pos: container.pos,
+      id: container.id,
+      d: Math.hypot(container.pos.x - p.pos.x, container.pos.z - p.pos.z),
+    });
+  }
+  return target;
+}
+
+/**
+ * Automatic Actions の毎ティック処理（A-24）。updateGame から呼ぶ。
+ * stepReviveInteract／stepRebootInteract／stepValidateDbnoInteract の後、
+ * stepDoors／stepChestInteract の前（自動で開始したチャンネルがその
+ * ティックの updateInteract で進むようにする）。
+ * 対象は人間のプレイヤーのみ（ボットには適用しない）。
+ * 優先順位は手動と同じ：蘇生 > コンテナ > ジップライン
+ * （手動も stepReviveInteract が stepChestInteract より先）。
+ *
+ * (1) コンテナ自動開閉：手動と同じ kind "chest"／"container"・
+ * 同じ CHEST_OPEN_TIME（1.0秒）・同じ完了コールバック（openChest／
+ * openContainer）で startInteract する。sticky: true で開始するため
+ * （Tap to Search と同じ sticky チャンネル）、E を押し続けなくても
+ * 進む。移動・攻撃・ジャンプ・範囲外では従来通りキャンセルされる。
+ * 「開閉」のうち「閉じる」は xcord には無い（開封は一方向のみ）。
+ * (2) ジップライン／アセンダー自動使用：線分までの距離が
+ * ZIPLINE_BOARD_RANGE（＝INTERACT_RANGE）以内のとき tryBoardZipline
+ * で乗り始める。搭乗そのものは stepZiplineRides が進める。
+ * (3) 自動蘇生：手動の stepReviveInteract と同じ kind "revive"・
+ * 同じ REVIVE_TIME（10秒）・同じ完了コールバック（reviveFighter で
+ * HP30＝REVIVE_HP で復帰）で startInteract する。ボット戦では
+ * 開始しない（isBotMatch）。チャンネル維持は下の held 合成で行う。
+ *
+ * held 合成について：updateInteract は非 sticky チャンネルを
+ * input.interactHeld が無いと次ティックで切る。自動蘇生は E を
+ * 押さずに始めるため、チャンネル実行中はエンジン側で
+ * p.input.interactHeld = true を補う。FortniteGame.tsx は毎ティック
+ * p.input を作り直すため、この合成はそのティック限りで、次ティックに
+ * 持ち越さない（ボットが updateBots で interactHeld を立てるのと同じ
+ * 流儀）。ドア（pickupWeapon パルス）・車両降車（運転者のみ）には
+ * interactHeld は使われないため漏れない。設定をオフにした・タッチで
+ * なくなった・ボット戦になったティックには合成が止まり、チャンネルは
+ * 従来通りキャンセルされる（E を手で押していれば手動として続く）。
+ */
+function stepAutoActions(state: GameState): void {
+  if (state.phase !== "playing") return;
+  const p = state.player;
+  if (!p.alive || p.downed || p.gliding || p.skydiving || !p.grounded) return;
+  if (p.vehicleId != null) return;
+  if (!isTouchInput(p)) return;
+  if (p.interact) {
+    // チャンネル実行中：自動蘇生のチャンネルなら E を押していなくても
+    // 進むよう interactHeld を補う。宝箱等の手動チャンネルは補わない。
+    if (p.interact.kind === "revive" && autoReviveEnabled() && !isBotMatch(state)) {
+      p.input.interactHeld = true;
+    }
+    return;
+  }
+  // (3) 自動蘇生（ボット戦では開始しない）。
+  if (autoReviveEnabled() && !isBotMatch(state)) {
+    const target = nearestDownedTeammate(state, p, INTERACT_RANGE);
+    if (target) {
+      const ok = startInteract(state, p, "revive", REVIVE_TIME, target.pos, () => {
+        if (target.downed === true && target.alive) {
+          reviveFighter(state, target);
+        }
+      });
+      if (ok) {
+        interactReviveTarget.set(p, target);
+        emitSound(state, "revive", { ...target.pos });
+        // 開始したそのティックから進むよう、E の代わりに held を補う。
+        p.input.interactHeld = true;
+        return;
+      }
+    }
+  }
+  // (1) コンテナ自動開閉（宝箱・コンテナ。手動と同じ対象・同じ距離）。
+  if (autoOpenContainersEnabled()) {
+    const target = nearestOpenableTarget(state, p);
+    if (target) {
+      if (target.kind === "chest") {
+        const c = state.chests.find((x) => x.id === target.id);
+        if (c) {
+          const ok = startInteract(
+            state, p, "chest", CHEST_OPEN_TIME, c.pos,
+            () => { openChest(state, c, p); },
+            c.id, INTERACT_RANGE, { sticky: true },
+          );
+          if (ok) return;
+        }
+      } else {
+        const c = state.containers.find((x) => x.id === target.id);
+        if (c) {
+          const ok = startInteract(
+            state, p, "container", CHEST_OPEN_TIME, c.pos,
+            () => { openContainer(state, c, p); },
+            c.id, INTERACT_RANGE, { sticky: true },
+          );
+          if (ok) return;
+        }
+      }
+    }
+  }
+  // (2) ジップライン／アセンダー自動使用。
+  if (autoUseZiplinesEnabled()) {
+    // 再アーム：降りたジップラインから範囲外へ出たら、再び乗れるようにする。
+    const blockedId = ziplineAutoRearm.get(p);
+    if (blockedId !== undefined) {
+      const bz = state.ziplines.find((x) => x.id === blockedId);
+      if (!bz || distPointToSegment(p.pos, bz.a, bz.b) > ZIPLINE_BOARD_RANGE) {
+        ziplineAutoRearm.delete(p);
+      }
+    }
+    const z = nearestZipline(state, p, ZIPLINE_BOARD_RANGE);
+    // 降りたばかりの同じジップラインには乗らない（行ったり来たり防止）。
+    if (z && ziplineAutoRearm.get(p) !== z.id) tryBoardZipline(state, p, z);
   }
 }
 
@@ -8627,24 +9183,9 @@ function stepChestInteract(state: GameState): void {
     if (!t) return;
     if (!target || t.d < target.d) target = t;
   };
-  const chest = nearestUnopenedChest(state, p, INTERACT_RANGE);
-  if (chest) {
-    consider({
-      kind: "chest",
-      pos: chest.pos,
-      id: chest.id,
-      d: Math.hypot(chest.pos.x - p.pos.x, chest.pos.z - p.pos.z),
-    });
-  }
-  const container = nearestUnopenedContainer(state, p, INTERACT_RANGE);
-  if (container) {
-    consider({
-      kind: "container",
-      pos: container.pos,
-      id: container.id,
-      d: Math.hypot(container.pos.x - p.pos.x, container.pos.z - p.pos.z),
-    });
-  }
+  // 宝箱・コンテナは stepAutoActions と同じヘルパーで探す
+  // （A-24：自動開閉の近接判定が手動と同一になる）。
+  consider(nearestOpenableTarget(state, p));
   for (const drop of state.supplyDrops) {
     if (!drop.landed || drop.opened) continue;
     const d = Math.hypot(drop.pos.x - p.pos.x, drop.pos.z - p.pos.z);
@@ -9514,6 +10055,8 @@ function resolvePieceCollision(
     let anyPushThisPass = false;
     for (const p of state.pieces) {
       if (p.type !== "wall" && p.type !== "stair") continue;
+      // 黄色の未完成ピースはすり抜け可能（押し出さない）。
+      if (p.pending) continue;
       const cx = p.gx * 4;
       const cz = p.gz * 4;
       if (
@@ -9837,6 +10380,16 @@ const editSeenTile = new WeakMap<FighterState, number | null>();
  * 屋根はコーナー番号（0..3）を同じ集合で持つ。
  */
 const editSelectedTiles = new WeakMap<FighterState, Set<number>>();
+
+/**
+ * エディット中に選択しているタイルの一覧（2026-12-07 Team C。HUD の
+ * エディットグリッド表示用）。選択がまだ無いときは空配列。
+ * 屋根のときはコーナー番号（0..3）を返す。
+ */
+export function selectedEditTiles(f: FighterState): number[] {
+  const sel = editSelectedTiles.get(f);
+  return sel ? [...sel].sort((a, b) => a - b) : [];
+}
 
 /**
  * デュエル限定のボット編集パルス用（K-2）：編集のために自分で buildMode に
@@ -11105,9 +11658,10 @@ export function updateGame(state: GameState, dt: number): void {
     if (f.alive && f.gliding) stepGliding(state, f, step);
   }
 
-  // 移動（歩行・ダッシュ・ジャンプ・重力。自由落下中・運転中は扱わない）。
+  // 移動（歩行・ダッシュ・ジャンプ・重力。自由落下中・運転中・
+  // ジップライン搭乗中は扱わない。搭乗中は stepZiplineRides が進める）。
   for (const f of allFighters(state)) {
-    if (f.alive && !f.gliding && !f.skydiving && f.vehicleId == null) {
+    if (f.alive && !f.gliding && !f.skydiving && f.vehicleId == null && f.ziplineRide == null) {
       stepMovement(state, f, step);
     }
   }
@@ -11116,6 +11670,10 @@ export function updateGame(state: GameState, dt: number): void {
   // ピースが 16HP/秒で固まる。形成期間内のピースだけが対象
   // （stepPieceHpRamp が期間で絞る）。毎ティック1回だけ呼ぶ。
   stepPieceHpRamp(state, step);
+
+  // 黄色の未完成ピースの完成チェック（D-27・2026-12-07 Team C）。
+  // 障害物が消えたピースはこのティックで完成する（HPランプは次ティックから）。
+  stepPendingPieces(state);
 
   // 宝箱のリフィル（D-3・2026-11-28 22巡）：開封から一定時間経過した
   // 宝箱を再抽選できるようにする。毎ティック1回だけ呼ぶ。
@@ -11126,6 +11684,9 @@ export function updateGame(state: GameState, dt: number): void {
 
   // ランチパッド（1102 #13。乗ると高く跳ぶ）。
   stepLaunchPads(state);
+
+  // ジップライン／アセンダーの搭乗中の移動（A-24）。
+  stepZiplineRides(state, step);
 
   // ラマの逃走・補給物資の落下・乗り物の運転（2026-11-26 Team B）。
   stepLlamas(state, step);
@@ -11148,6 +11709,11 @@ export function updateGame(state: GameState, dt: number): void {
   stepRebootInteract(state);
   // 進行中の蘇生・リブートのチャンネル継続条件を検証する（updateInteract より前）。
   stepValidateDbnoInteract(state);
+
+  // Automatic Actions（A-24・2026-12-07 Team B）。
+  // 自動で開始したチャンネルがそのティックの updateInteract で進むよう、
+  // stepDoors／stepChestInteract／updateInteract より前に呼ぶ。
+  stepAutoActions(state);
 
   // ドア（0702 #8）：Eキー開閉・自動開放。宝箱より先に呼ぶ
   // （Eタップでドアを開けたティックに武器拾得が走らないようにする）。

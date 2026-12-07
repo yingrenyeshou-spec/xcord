@@ -5282,9 +5282,17 @@ export function attackDefOf(f: FighterState, kind: AttackKind): AttackDef {
       // 無ため地上: 初段 F36-37・12% / 中段 F38-41・10% / 後段 F42-49・8%、総 77F。
       // フルチャージ地上: 発射 F4 + 判定 20F・30%・総 232F (F123-142 相当)。
       // 空中版: 無ため 10%/8%・総 84F、フル 20%・総 232F。
+      // C-2906-NEW318: KBG はため量で変わる (本家 Little Mac 本頁の更新履歴)。
+      // 未チャージ地上 KBG 70 → フル 77、空中 85 → 95。BKB は地上 50・空中 25 で一定。
+      // 中間の変化が線形か段階的かは出典がないため線形補間を設計判断として採用
+      // (UNVERIFIED)。フル分岐の値 (地上 68/9.31・空中 72/7.89) は検算すると
+      // すでに KBG 77/95 と整合するため書き換えない。
       const c = Math.min(1, f.attack?.charge ?? 0);
       const airL = !(f.attack?.grounded ?? f.grounded);
       if (c >= 1) {
+        // C-2906-NEW318: フル値は KBG 77/95 と整合するため変更なし (検算:
+        // 地上 growthKb = 7.555×(0.1+30/20)×0.77 = 9.31、baseKb =
+        // 5.65×(18×0.77+50) − 1.05×30×9.31 = 68。空中は 7.89/72 で同じく一致)。
         d.damage = airL ? 20 : 30;
         d.baseKb = airL ? 72 : 68; d.growthKb = airL ? 7.89 : 9.31; d.angleDeg = 361;
         d.startup = 4 / 60; d.startupF = 4;
@@ -5294,30 +5302,42 @@ export function attackDefOf(f: FighterState, kind: AttackKind): AttackDef {
       } else if (airL) {
         const dmg = 10 + 10 * c;
         d.damage = dmg;
-        // C-2906-NEW304: 部分ためでは各 hit の baseKb をダメージに応じて再計算する。
-        // 現行式は baseKb がダメージに依存する (baseKb = 5.65×(18×KBG/100+BKB)
-        // − 1.05×d×growthKb) ため、baseKb 固定のままだと KB が約 2 倍の傾きで伸びる。
-        // dk は無ためダメージからの増加分 (2 段目は dmg-2 のため同じ dk)。
-        const dk = dmg - 10;
+        // C-2906-NEW318 (C-2906-NEW304 の後継): KBG(c) = 85 + 10c (空中。BKB 25 一定)。
+        // 各 hit の growthKb/baseKb を換算式 (growthKb = 7.555×(0.1+d/20)×(KBG/100)、
+        // baseKb = 5.65×(18×KBG/100+BKB) − 1.05×d×growthKb) で KBG(c) から再計算する。
+        // KBG 固定なら NEW304 の dk 補正 (185 − 1.05×dk×3.63) と同じ値になる。
+        // 中間の線形補間は UNVERIFIED (出典なしの設計判断)。
+        const kbgC = 85 + 10 * c;
+        const lungeKbA = (dHit: number) => {
+          const g = 7.555 * (0.1 + dHit / 20) * (kbgC / 100);
+          return { baseKb: 5.65 * (18 * (kbgC / 100) + 25) - 1.05 * dHit * g, growthKb: g };
+        };
+        const ha1 = lungeKbA(dmg), ha2 = lungeKbA(dmg - 2);
         d.startup = 36 / 60; d.startupF = 36;
         d.active = 7 / 60; d.activeF = 7; // F36-42
         d.recovery = 41 / 60; d.recoveryF = 41; // 総 84F
         d.hits = [
-          { damage: dmg, startupF: 36, activeF: 4, baseKb: 185 - 1.05 * dk * 3.63, growthKb: 3.63, angleDeg: 35 },
-          { damage: dmg - 2, startupF: 40, activeF: 3, baseKb: 185 - 1.05 * dk * 3.63, growthKb: 3.63, angleDeg: 35 },
+          { damage: dmg, startupF: 36, activeF: 4, baseKb: ha1.baseKb, growthKb: ha1.growthKb, angleDeg: 35 },
+          { damage: dmg - 2, startupF: 40, activeF: 3, baseKb: ha2.baseKb, growthKb: ha2.growthKb, angleDeg: 35 },
         ];
       } else {
         const dmg = 12 + 16.6 * c;
         d.damage = dmg;
-        // C-2906-NEW304: 部分ためでは各 hit の baseKb をダメージに応じて再計算する。
-        // 現行式は baseKb がダメージに依存する (baseKb = 5.65×(18×KBG/100+BKB)
-        // − 1.05×d×growthKb) ため、baseKb 固定のままだと KB が約 2 倍の傾きで伸びる。
-        // dk は無ためダメージからの増加分 (2・3 段目は dmg-2・dmg-4 のため同じ dk)。
-        const dk = dmg - 12;
+        // C-2906-NEW318 (C-2906-NEW304 の後継): KBG(c) = 70 + 7c (地上。BKB 50 一定)。
+        // 各 hit の growthKb/baseKb を換算式 (growthKb = 7.555×(0.1+d/20)×(KBG/100)、
+        // baseKb = 5.65×(18×KBG/100+BKB) − 1.05×d×growthKb) で KBG(c) から再計算する。
+        // KBG 固定なら NEW304 の dk 補正 (305 − 1.05×dk×3.44 等) と同じ値になる。
+        // 中間の線形補間は UNVERIFIED (出典なしの設計判断)。
+        const kbgC = 70 + 7 * c;
+        const lungeKbG = (dHit: number) => {
+          const g = 7.555 * (0.1 + dHit / 20) * (kbgC / 100);
+          return { baseKb: 5.65 * (18 * (kbgC / 100) + 50) - 1.05 * dHit * g, growthKb: g };
+        };
+        const hg1 = lungeKbG(dmg), hg2 = lungeKbG(dmg - 2), hg3 = lungeKbG(dmg - 4);
         d.hits = [
-          { damage: dmg, startupF: 36, activeF: 2, baseKb: 305 - 1.05 * dk * 3.44, growthKb: 3.44, angleDeg: 35 },
-          { damage: dmg - 2, startupF: 38, activeF: 4, baseKb: 318 - 1.05 * dk * 2.95, growthKb: 2.95, angleDeg: 35 },
-          { damage: dmg - 4, startupF: 42, activeF: 8, baseKb: 328 - 1.05 * dk * 2.46, growthKb: 2.46, angleDeg: 35 },
+          { damage: dmg, startupF: 36, activeF: 2, baseKb: hg1.baseKb, growthKb: hg1.growthKb, angleDeg: 35 },
+          { damage: dmg - 2, startupF: 38, activeF: 4, baseKb: hg2.baseKb, growthKb: hg2.growthKb, angleDeg: 35 },
+          { damage: dmg - 4, startupF: 42, activeF: 8, baseKb: hg3.baseKb, growthKb: hg3.growthKb, angleDeg: 35 },
         ];
       }
     }
@@ -10286,7 +10306,7 @@ function updateGyroItems(state: MatchState): void {
     if (item.life <= 0) continue;
     // 拾う。拾い猶予 (armT) が残っている間は拾えない (被弾で落とした本人が
     // その場で拾い直すのを防ぐ)。誰でも拾える (本家と同じ)。
-    // 自分のジャイロを拾った場合も持つだけ (本家のドック戻し・再チャージは未実装)。
+    // 自分のジャイロを拾った場合はドックに戻して再チャージする (C-2906-NEW302)。
     if (item.armT > 0) continue;
     for (const f of state.fighters) {
       if (f.respawn > 0 || f.stocks <= 0 || f.ledge) continue;
@@ -12571,7 +12591,8 @@ function resolveClank(f: FighterState, d: AttackDef, center: Vec2, victim: Fight
   // フレアブレードは charge がフレーム数 (0..240) のため、ため倍率の対象外
   // (NEW14 付随の既存バグ修正: 旧は 1+0.4×240 = 97 倍で 999% になっていた)。
   const chargeOf = (beh: SpecialBehavior | null, atk: { charge?: number }, charId: CharacterId): number =>
-    (beh === "chargePunch" || beh === "flareBlade" || (beh === "dashHit" && charId === "pikachu") || (beh === "hammer" && charId === "kirby")) ? 1 : 1 + 0.4 * (atk.charge ?? 0);
+    // C-2906-NEW318: straightLunge は attackDefOf でダメージにため量を織り込み済みのため掛けない (二重計算になる)。
+    (beh === "chargePunch" || beh === "flareBlade" || beh === "straightLunge" || (beh === "dashHit" && charId === "pikachu") || (beh === "hammer" && charId === "kirby")) ? 1 : 1 + 0.4 * (atk.charge ?? 0);
   const dmgA = d.damage * chargeOf(behaviorOf(f, fAtk.kind), fAtk, f.charId) * (fAtk.dmgScale ?? 1);
   const dmgV = d2.damage * chargeOf(behaviorOf(victim, vAtk.kind), vAtk, victim.charId) * (vAtk.dmgScale ?? 1);
   const strongDmg = Math.max(dmgA, dmgV);
@@ -15420,11 +15441,15 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
         f.getupAttackEndF = ta.endF;
         f.getupAttackTotalF = ta.totalF;
         f.getupAttackHit = false;
-        // C-2906-NEW307: マックの転倒攻撃は 2 窓 (F18-19 / F22-23。def コメント)。
-        // 床起き上がり攻撃と同じ D-1 型分割 [[startF, startF+1], [endF-1, endF]]。
-        // クロムは単一窓「F20-31」のため適用しない。他キャラの 2 窓化は別途確認が必要
-        // (steve/kazuya も def コメントに 2 窓とあるが、本ラウンドではマックのみ)。
-        f.getupAttackWins = f.charId === "littlemac"
+        // C-2906-NEW307 / C-2906-NEW314: 転倒攻撃は 2 窓 (D-1 型分割 [[startF, startF+1],
+        // [endF-1, endF]])。マック F18-19/F22-23 (NEW307)、ロボット F20-21/F27-28・
+        // スティーブ F19-20/F31-32・カズヤ F19-20/F24-25 (C-2906-NEW314。いずれも def
+        // コメントの SmashWiki 値と D-1 分割が完全一致するため適用)。
+        // クロムは単一窓「F20-31」のため適用しない。他キャラは def コメントに
+        // 2 窓の明記がないため適用しない (link F19-29・DK F19-25・joker F19-32・
+        // krool F19-26・samus F19-36・marth F20-30 は単一範囲の記載のみ。
+        // sephiroth は startF=endF-1 のため D-1 分割が退化する)。
+        f.getupAttackWins = (f.charId === "littlemac" || f.charId === "rob" || f.charId === "steve" || f.charId === "kazuya")
           ? [[ta.startF, ta.startF + 1], [ta.endF - 1, ta.endF]]
           : [[ta.startF, ta.endF]];
         f.getupAttackHitMask = 0;
@@ -20373,7 +20398,8 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
               // パンチはダメージに織り込み済みのため掛けない。通常経路と同じ式)。
               // 地上回転斬りのためは spinCharge→dmgScale 経路のため atk.charge は
               // 立たず、二重計算にならない。
-              const mhChargeScale = (beh === "chargePunch" || beh === "flareBlade" || (beh === "dashHit" && f.charId === "pikachu")) ? 1 : 1 + 0.4 * (atk.charge ?? 0);
+              // C-2906-NEW318: straightLunge は attackDefOf でダメージにため量を織り込み済みのため掛けない (二重計算になる。フル 30% が 42% になっていた)。
+              const mhChargeScale = (beh === "chargePunch" || beh === "flareBlade" || beh === "straightLunge" || (beh === "dashHit" && f.charId === "pikachu")) ? 1 : 1 + 0.4 * (atk.charge ?? 0);
               const mhTip = mhIsTip ? h.tip * mhChargeScale * (atk.dmgScale ?? 1) : h.damage * mhChargeScale * (atk.dmgScale ?? 1);
               // チップ (C-M1): 多段のチップ段も baseKb/growthKb が上がる。
               const mhMult = mhIsTip ? tipperKbMult(f, atk.kind) : null;
@@ -20561,7 +20587,8 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
           // 肘は拳の 18/28 (地上)・15/25 (空中) 倍のダメージ (本家の比率。
           // 無ための肘は 6.4% / 6.0% 相当。ふっとびは拳と同じ近似)。
           const elbowScale = hitElbow ? ((atk.grounded ?? f.grounded) ? 18 / 28 : 15 / 25) : 1;
-          const chargeScale = (beh === "chargePunch" || beh === "flareBlade" || (beh === "dashHit" && f.charId === "pikachu") || (beh === "hammer" && f.charId === "kirby")) ? 1 : 1 + 0.4 * (atk.charge ?? 0);
+          // C-2906-NEW318: straightLunge は attackDefOf でダメージにため量を織り込み済みのため掛けない (二重計算になる。フル 30% が 42% になっていた)。
+          const chargeScale = (beh === "chargePunch" || beh === "flareBlade" || beh === "straightLunge" || (beh === "dashHit" && f.charId === "pikachu") || (beh === "hammer" && f.charId === "kirby")) ? 1 : 1 + 0.4 * (atk.charge ?? 0);
           // ショートホップ空中攻撃はダメージ 0.85 倍 (本家と同じ)
           // 下スマッシュの後ろ判定は専用ダメージ (C-MA9: マリオは後ろ 12%)。
           const baseDmg = hitBack ? (d.backDamage ?? d.damage) : d.damage;
@@ -20826,7 +20853,8 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
         } else {
           // スティーブの設置物に当たる (本家: ブロック・TNT・トロッコ・作業台は攻撃で壊せる)。
           // 設置物には 0.3 秒のヒット間隔があるため、1 振りで 1 回だけ当たる。
-          const chargeScale = (beh === "chargePunch" || beh === "flareBlade" || (beh === "dashHit" && f.charId === "pikachu") || (beh === "hammer" && f.charId === "kirby")) ? 1 : 1 + 0.4 * (atk.charge ?? 0);
+          // C-2906-NEW318: straightLunge は attackDefOf でダメージにため量を織り込み済みのため掛けない (二重計算になる)。
+          const chargeScale = (beh === "chargePunch" || beh === "flareBlade" || beh === "straightLunge" || (beh === "dashHit" && f.charId === "pikachu") || (beh === "hammer" && f.charId === "kirby")) ? 1 : 1 + 0.4 * (atk.charge ?? 0);
           damageSteveEntity(state, f, hitCenter.x, hitCenter.y, d.radius, d.damage * chargeScale * (atk.dmgScale ?? 1));
         }
         // セフィロス下スマの地面爆発 (b) (C-2106-NEW7): 剣が誰にも当たらなくても、
@@ -20858,7 +20886,8 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
         // 壁の円に重なればカウンターが発動し、攻撃は消費される (多段技の 2 段目
         // 以降・飛び道具の壁ヒットは未対応)。
         if (!hit && !clanked && inActive && !d.directProjectile) {
-          const wallDmg = d.damage * (1 + 0.4 * (atk.charge ?? 0)) * (atk.dmgScale ?? 1);
+          // C-2906-NEW318: straightLunge は attackDefOf でダメージにため量を織り込み済みのため掛けない (二重計算になる)。
+          const wallDmg = d.damage * (beh === "straightLunge" ? 1 : 1 + 0.4 * (atk.charge ?? 0)) * (atk.dmgScale ?? 1);
           for (const o of state.fighters) {
             if (o === f || o.respawn > 0 || o.stocks <= 0 || o.charId !== "sephiroth" ||
                 o.attack?.behavior !== "scintilla" || o.attack == null) continue;

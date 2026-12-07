@@ -31,6 +31,11 @@ const ServerInviteModal = dynamic(() => import("@/components/ServerInviteModal")
 const ServerSettingsModal = dynamic(() => import("@/components/ServerSettingsModal"), { ssr: false });
 // 伝言ゲームのパネルは開くときだけ読み込む (チャンネルページの初期表示には含めない)。
 const GamePanel = dynamic(() => import("@/components/GamePanel"), { ssr: false });
+// PERF-1207-A: 通報・転送・サーバー検索モーダルも開くときだけ読み込む
+// (いずれも条件付き描画のため、初期チャンクから外れる)。
+const ReportModal = dynamic(() => import("@/components/ReportModal"), { ssr: false });
+const ForwardMessageModal = dynamic(() => import("@/components/ForwardMessageModal"), { ssr: false });
+const ServerSearchModal = dynamic(() => import("@/components/ServerSearchModal"), { ssr: false });
 import ImageUploadButton from "@/components/ImageUploadButton";
 import VoiceMessageRecorder from "@/components/VoiceMessageRecorder";
 import AttachmentGrid from "@/components/AttachmentGrid";
@@ -40,10 +45,7 @@ import VoiceUserPanel from "@/components/VoiceUserPanel";
 import ReactionBar, { aggregateReactions } from "@/components/ReactionBar";
 import ServerEventsPanel from "@/components/ServerEventsPanel";
 import SoundboardPanel from "@/components/SoundboardPanel";
-import ReportModal from "@/components/ReportModal";
-import ForwardMessageModal from "@/components/ForwardMessageModal";
 import ChannelWelcome from "@/components/ChannelWelcome";
-import ServerSearchModal from "@/components/ServerSearchModal";
 import { recordEmojiUse } from "@/lib/recentEmojis";
 import { playUiSound } from "@/lib/uiSounds";
 import { ReplyComposerBanner, ReplyReference } from "@/components/ChatReply";
@@ -56,7 +58,7 @@ import VoiceCallEvents from "@/components/VoiceCallEvents";
 import { formatCallDuration } from "@/lib/voiceFormat";
 import { useMicLevel, speakingRingStyle } from "@/hooks/useVoiceActivity";
 import { runChatCommand } from "@/lib/chatCommands";
-import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
+import {isAllowedPostImageUrl, optimizedAvatarUrl, optimizedImageUrl} from "@/lib/imagekitUrl";
 import { recordChannelVisit } from "@/lib/recentChannels";
 
 // 通知レベル（グループDMの NOTIFY_OPTIONS と同じ文言）。
@@ -1696,7 +1698,7 @@ function ChannelRow({ channel, serverId, channelId, canManage, categories, onMut
                 } as React.CSSProperties) : undefined}
               >
                 {participant.avatarUrl ? (
-                  <img loading="lazy" src={participant.avatarUrl} className="w-full h-full object-cover" alt="" />
+                  <img loading="lazy" src={optimizedAvatarUrl(participant.avatarUrl, 64)} className="w-full h-full object-cover" alt="" />
                 ) : (
                   participant.displayName?.[0]?.toUpperCase() || participant.name?.[0]?.toUpperCase() || "?"
                 )}
@@ -2276,7 +2278,7 @@ function ServerProfileCard({
             {mutualServers.slice(0, 3).map((sv: any) => (
               <span key={sv.id} className="flex items-center gap-1.5 text-xs bg-tertiary rounded-full pl-0.5 pr-2 py-0.5" title={sv.name}>
                 {/* B1以前の任意ホストアイコンは描画せずイニシャルに落とす。 */}
-                {sv.iconUrl && isAllowedPostImageUrl(sv.iconUrl) ? <img loading="lazy" src={sv.iconUrl} alt="" className="w-5 h-5 rounded-full object-cover" /> : <span className="w-5 h-5 rounded-full bg-secondary flex items-center justify-center text-[10px] font-bold">{sv.name?.slice(0, 1)}</span>}
+                {sv.iconUrl && isAllowedPostImageUrl(sv.iconUrl) ? <img loading="lazy" src={optimizedImageUrl(sv.iconUrl, 64)} alt="" className="w-5 h-5 rounded-full object-cover" /> : <span className="w-5 h-5 rounded-full bg-secondary flex items-center justify-center text-[10px] font-bold">{sv.name?.slice(0, 1)}</span>}
                 <span className="max-w-[100px] truncate">{sv.name}</span>
               </span>
             ))}
@@ -2580,6 +2582,11 @@ function TextChannelPanel({
   );
   const iconRoleByUserId = new Map<string, any>(
     (members || []).map((m: any) => [m.userId, topIconRole(m.roles) || null])
+  );
+  // 2026-12-07 軽量化C班: 行ごとの members.find (O(メンバー数)) を
+  // Map 参照 O(1) にする。描画のたびに行数×メンバー数の走査が走っていた。
+  const memberByUserId = new Map<string, any>(
+    (members || []).map((m: any) => [m.userId, m])
   );
 
   const { data: searchResults } = useSWR(
@@ -3550,7 +3557,7 @@ function TextChannelPanel({
               ) : isWebhook ? (
                 <Avatar src={authorAvatarUrl} name={authorName} size={40} decoration={m.user.avatarDecoration} />
               ) : (
-                <MessageAuthorPopover user={m.user} member={members?.find((mm: any) => mm.userId === m.user.id)} colorRole={roleByUserId.get(m.user.id)} {...authorPopoverProps}>
+                <MessageAuthorPopover user={m.user} member={memberByUserId.get(m.user.id)} colorRole={roleByUserId.get(m.user.id)} {...authorPopoverProps}>
                   <Avatar src={authorAvatarUrl} name={authorName} size={40} decoration={m.user.avatarDecoration} />
                 </MessageAuthorPopover>
               )}
@@ -3563,7 +3570,7 @@ function TextChannelPanel({
                         <span className="text-[10px] font-bold bg-[#5865f2] text-white rounded px-1 py-px leading-none">BOT</span>
                       </span>
                     ) : (
-                    <MessageAuthorPopover user={m.user} member={members?.find((mm: any) => mm.userId === m.user.id)} colorRole={roleByUserId.get(m.user.id)} {...authorPopoverProps}>
+                    <MessageAuthorPopover user={m.user} member={memberByUserId.get(m.user.id)} colorRole={roleByUserId.get(m.user.id)} {...authorPopoverProps}>
                       <span className={`${isGradientRole(roleByUserId.get(m.user.id)) ? "role-gradient-text" : ""} font-medium hover:underline cursor-pointer inline-flex items-center gap-1`}
                         style={getRoleTextStyle(roleByUserId.get(m.user.id))}>
                         {authorName}
@@ -4141,7 +4148,7 @@ function VoiceChannelPanel({
               <div key={p.socketId || p.userId || p.displayName || p.name} className="relative aspect-video bg-tertiary rounded-lg overflow-hidden flex items-center justify-center">
                 <div className="w-16 h-16 rounded-full accent-bg flex items-center justify-center text-white text-xl font-bold overflow-hidden">
                   {p.avatarUrl ? (
-                    <img src={p.avatarUrl} className="w-full h-full object-cover rounded-full" alt="" />
+                    <img src={optimizedAvatarUrl(p.avatarUrl, 128)} className="w-full h-full object-cover rounded-full" alt="" />
                   ) : (
                     (p.displayName?.[0] || p.name?.[0] || "?").toUpperCase()
                   )}
@@ -4411,6 +4418,11 @@ function VoiceChatSidebar({
   );
   const iconRoleByUserId = new Map<string, any>(
     (members || []).map((m: any) => [m.userId, topIconRole(m.roles) || null])
+  );
+  // 2026-12-07 軽量化C班: 行ごとの members.find (O(メンバー数)) を
+  // Map 参照 O(1) にする (TextChannelPanel と同じ)。
+  const memberByUserId = new Map<string, any>(
+    (members || []).map((m: any) => [m.userId, m])
   );
 
   const { data: searchResults } = useSWR(
@@ -5117,7 +5129,7 @@ function VoiceChatSidebar({
               ) : isWebhook ? (
                 <Avatar src={authorAvatarUrl} name={authorName} size={28} decoration={m.user.avatarDecoration} />
               ) : (
-                <MessageAuthorPopover user={m.user} member={members?.find((mm: any) => mm.userId === m.user.id)} colorRole={roleByUserId.get(m.user.id)} {...authorPopoverProps}>
+                <MessageAuthorPopover user={m.user} member={memberByUserId.get(m.user.id)} colorRole={roleByUserId.get(m.user.id)} {...authorPopoverProps}>
                   <Avatar src={authorAvatarUrl} name={authorName} size={28} decoration={m.user.avatarDecoration} />
                 </MessageAuthorPopover>
               )}
@@ -5130,7 +5142,7 @@ function VoiceChatSidebar({
                         <span className="text-[10px] font-bold bg-[#5865f2] text-white rounded px-1 py-px leading-none">BOT</span>
                       </span>
                     ) : (
-                    <MessageAuthorPopover user={m.user} member={members?.find((mm: any) => mm.userId === m.user.id)} colorRole={roleByUserId.get(m.user.id)} {...authorPopoverProps}>
+                    <MessageAuthorPopover user={m.user} member={memberByUserId.get(m.user.id)} colorRole={roleByUserId.get(m.user.id)} {...authorPopoverProps}>
                       <span className={`${isGradientRole(roleByUserId.get(m.user.id)) ? "role-gradient-text" : ""} font-medium hover:underline cursor-pointer inline-flex items-center gap-1 text-sm`}
                         style={getRoleTextStyle(roleByUserId.get(m.user.id))}>
                         {authorName}
@@ -5472,7 +5484,7 @@ function PeerTile({ peer, deafened }: { peer: any; deafened?: boolean }) {
           } as React.CSSProperties) : undefined}
         >
           {peer.avatarUrl ? (
-            <img src={peer.avatarUrl} className="w-full h-full object-cover rounded-full" alt="" />
+            <img src={optimizedAvatarUrl(peer.avatarUrl, 128)} className="w-full h-full object-cover rounded-full" alt="" />
           ) : (
             (peer.displayName?.[0] || peer.name?.[0] || "?").toUpperCase()
           )}

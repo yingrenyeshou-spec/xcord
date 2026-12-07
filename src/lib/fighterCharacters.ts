@@ -965,7 +965,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
     // 床起き上がり攻撃 (Dragdown): 仰向け 7% F19-25・総 45F、うつ伏せ 7% F19-25・総 45F。
     getupAttack: { back: { damage: 7, startF: 19, endF: 25, totalF: 45 }, front: { damage: 7, startF: 19, endF: 25, totalF: 45 } },
     getupAttackKb: { baseKb: 489, growthKb: 1.63, angleDeg: 48 }, // C-2906-NEW235: 床起き上がり攻撃 7%・BKB80/KBG48 → 比率法 489/1.63・48°（リンク・DK・フォックスと共通の全キャラ共通値。旧エンジン既定 712/1.08・33.7° は誤り）
-    tripAttack: { damage: 5, startF: 19, endF: 32, totalF: 50 }, // C-2906-NEW236: 転倒攻撃 5.0%・Hit 1 F19-20・Hit 2 F31-32・Interruptible 50・361°・BK60/KS50 (SW技術頁。エンジン既定 {5,19,26,49} は誤り)
+    tripAttack: { damage: 5, startF: 19, endF: 32, totalF: 50 }, // C-2906-NEW236: 転倒攻撃 5.0%・Hit 1 F19-20・Hit 2 F31-32・Interruptible 50・361°・BK60/KS50 (SW技術頁。エンジン既定 {5,19,26,49} は誤り。C-2906-NEW314: エンジンで D-1 型 2 窓化 [[19,20],[31,32]])
     // 床起き上がりロールの無敵終了F (Dragdown): 仰向け 前転 21F・後転 22F、うつ伏せ 前転 19F・後転 24F。
     getupRollIntang: { back: { fwd: 21, back: 22 }, front: { fwd: 19, back: 24 } },
     colors: { main: "#3fa7d6", dark: "#2b6a8a", light: "#8ed0f0", accent: "#8b5a2b", skin: "#f0c08a" },
@@ -1036,7 +1036,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
     // 床起き上がり攻撃 (Dragdown): 仰向け 7% F19-25・総 45F、うつ伏せ 7% F19-25・総 45F。
     getupAttack: { back: { damage: 7, startF: 19, endF: 25, totalF: 45 }, front: { damage: 7, startF: 19, endF: 25, totalF: 45 } },
     getupAttackKb: { baseKb: 489, growthKb: 1.63, angleDeg: 48 }, // C-2906-NEW235: 床起き上がり攻撃 7%・BKB80/KBG48 → 比率法 489/1.63・48°（リンク・DK・フォックスと共通の全キャラ共通値。旧エンジン既定 712/1.08・33.7° は誤り）
-    tripAttack: { damage: 5, startF: 19, endF: 25, totalF: 50 }, // C-2906-NEW236: 転倒攻撃 5.0%・Hit 1 F19-20・Hit 2 F24-25・Interruptible 50・361°・BK60/KS50 (SW技術頁。エンジン既定 {5,19,26,49} は誤り)
+    tripAttack: { damage: 5, startF: 19, endF: 25, totalF: 50 }, // C-2906-NEW236: 転倒攻撃 5.0%・Hit 1 F19-20・Hit 2 F24-25・Interruptible 50・361°・BK60/KS50 (SW技術頁。エンジン既定 {5,19,26,49} は誤り。C-2906-NEW314: エンジンで D-1 型 2 窓化 [[19,20],[24,25]])
     // 床起き上がりロールの無敵終了F (Dragdown): 仰向け 前転 21F・後転 22F、うつ伏せ 前転 19F・後転 24F。
     getupRollIntang: { back: { fwd: 21, back: 22 }, front: { fwd: 19, back: 24 } },
     // 弱の連段 (S-M8。UFD §2c): 10連フラッシュパンチ。全段のダメージ・発生・総Fは UFD 通り。
@@ -2052,7 +2052,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
       jab: { damage: 1.5, baseKb: 166, growthKb: 0.33, angleDeg: 361, startup: fr(1), active: fr(1), recovery: fr(14), reach: 34, radius: 30 }, // TODO(未確認): reach/radius はパンチ射程の暫定値
       // ダッシュ攻撃: 風判定 F1-4 (0%・FKB 20) あり (NEW5)。本体 10% F7-9・総 33F。
       dash: { damage: 10, baseKb: 490, growthKb: 3.17, angleDeg: 60, startup: fr(7), active: fr(3), recovery: fr(23), reach: 46, radius: 34 }, // TODO(未確認): reach/radius は暫定値
-      // 横強: 2段。1段目 F4-5・4%、2段目 F12-13・8%・総 37F。反発無効 (相殺しない。エンジン未対応のため TODO)。
+      // 横強: 2段。1段目 F4-5・4%、2段目 F12-13・8%・総 37F。反発無効 (相殺しない。エンジンの clankEligibleAttack／resolveClank で実装済み。C-2906-NEW311)。
       // 検証 E5: 1段目の代表ペアは 60°/FKB 22 (KH の並行リスト。60°は FKB 22 と組む。40°なら 37)。
       ftilt: {
         damage: 8, baseKb: 317, growthKb: 4.91, angleDeg: 361, startup: fr(4), active: fr(10), recovery: fr(23), lift: 120, reach: 42, radius: 32,
@@ -2119,20 +2119,23 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
       // ため中は F1 からダメージ制アーマー (無ため 8% / 1v1 9.6% → フルチャージ 14% / 1v1 16.8%)。
       // シールドキャンセル可・反転可。ためは保持不可。部分ためはダメージ 12.0→28.6% に伸びる
       // (UFD。線形であることの直接の出典はなく UNVERIFIED — 検証班)。
-      // 無ため (地上): 初段 F36-37・12% / 中段 F38-41・10% / 後段 F42-49・8%、角度 35°、BKB 50、KBG 65、総 77F。
+      // 無ため (地上): 初段 F36-37・12% / 中段 F38-41・10% / 後段 F42-49・8%、角度 35°、BKB 50、KBG 70、総 77F。
       // 反転版 (地上): 初段 F40-41・10% / 中段 F42-45・8% / 後段 F46-53・6% (検証 E4: 後段は 6%。反転版の段別タイミングはエンジン TODO)。
       // フルチャージ (地上): F123-142・30% 一律・角度 361°・BKB 50・KBG 77 → 68/9.31、総 232F。
-      // 空中版: 無ため 10% (F36-39) / 後半 8% (F40-42)・BKB 25・KBG 80 → 185/3.63、総 84F。
+      // 空中版: 無ため 10% (F36-39) / 後半 8% (F40-42)・BKB 25・KBG 85 → 187/3.85、総 84F。
+      // C-2906-NEW318: KBG はため量で変わる (本家 Little Mac 本頁の更新履歴。未チャージ地上 70/空中 85、フル地上 77/空中 95。旧 def の 65/80 は誤り)。
+      // エンジンが部分ためで KBG(c) = 地上 70+7c / 空中 85+10c に線形補間して各 hit の baseKb/growthKb を再計算する (中間の線形は UNVERIFIED)。
+      // フル分岐の値 (地上 68/9.31・空中 72/7.89) は KBG 77/95 と整合するため変更なし。def の baseKb/growthKb は c=0 の値。
       // フルチャージ空中 20% (F122-132)・BKB 25・KBG 95 → 72/7.89、総 232F。反転版フル 18%。
       // 空中では威力・移動距離とも低下。崖つかみ不可 (技終了まで)。
       neutral: {
         name: "ストレートラッシュ", desc: "ためて放つ強烈なストレート。ためるほど威力と移動距離が増す",
-        behavior: "straightLunge", damage: 12, baseKb: 305, growthKb: 3.44, angleDeg: 35, lift: 140,
+        behavior: "straightLunge", damage: 12, baseKb: 307, growthKb: 3.7, angleDeg: 35, lift: 140,
         startup: fr(36), active: fr(14), recovery: fr(27), reach: 52, radius: 44,
         hits: [
-          { damage: 12, startupF: 36, activeF: 2, baseKb: 305, growthKb: 3.44, angleDeg: 35 },
-          { damage: 10, startupF: 38, activeF: 4, baseKb: 318, growthKb: 2.95, angleDeg: 35 },
-          { damage: 8, startupF: 42, activeF: 8, baseKb: 328, growthKb: 2.46, angleDeg: 35 },
+          { damage: 12, startupF: 36, activeF: 2, baseKb: 307, growthKb: 3.7, angleDeg: 35 },
+          { damage: 10, startupF: 38, activeF: 4, baseKb: 320, growthKb: 3.17, angleDeg: 35 },
+          { damage: 8, startupF: 42, activeF: 8, baseKb: 331, growthKb: 2.64, angleDeg: 35 },
         ],
       },
       // 横B ジョルトブロー (Jolt Haymaker): 14%・角度 361°・BKB 75・KBG 63 → 432/3.81。
@@ -2199,10 +2202,10 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
     grabReach: { stand: 84, dash: 84, pivot: 117 }, // 立ち 14.4u / ダッシュ 14.4u / ピボット 20.1u (SmashWiki「R.O.B. (SSBU)/Grab」最遠端 ×5.83px/u。NEW12。旧ピボット 84px は立ちと同じ誤値)
     // つかみ (SmashWiki R.O.B. (SSBU)/Grab のグラブボックス最遠端をマリオ 112px = 12.0u 基準で換算。
     // 立ち: Z 11.6 + 半径 2.8 = 14.4u、ダッシュ: Z 12.2 + 半径 2.2 = 14.4u、ピボット: Z 17.3 + 半径 2.8 = 20.1u)。
-    // 床起き上がり攻撃 (SmashWiki「R.O.B. (SSBU)/Floor attack (front)/(back)」: 7.0%・48°・BK 80/KS 48、Hit 1 F17-18・Hit 2 F22-23、Interruptible 46、無敵 F1-23。C-2906-NEW299。エンジンは単一窓 [startF, endF] のため F19-21 の隙間は潰れる。マックの転倒攻撃と同慣例。NEW307 参照)。
+    // 床起き上がり攻撃 (SmashWiki「R.O.B. (SSBU)/Floor attack (front)/(back)」: 7.0%・48°・BK 80/KS 48、Hit 1 F17-18・Hit 2 F22-23、Interruptible 46、無敵 F1-23。C-2906-NEW299。エンジンは D-1 型で 2窓 [[startF, startF+1], [endF-1, endF]] に分割するため [17,23] → [[17,18],[22,23]] となり SmashWiki 値と一致する。C-2906-NEW315)。
     getupAttack: { back: { damage: 7, startF: 17, endF: 23, totalF: 46 }, front: { damage: 7, startF: 17, endF: 23, totalF: 46 } },
     getupAttackKb: { baseKb: 489, growthKb: 1.63, angleDeg: 48 }, // C-2906-NEW298：床起き上がり攻撃の KB。UFD は画像のみで3キャラ分の個別値は未確認のため、他キャラ共通の採用値（BKB80/KBG48）を使用。なおロボット自身の BK 80/KS 48 は SmashWiki 技術頁で確認済み（NEW299 調査）
-    // 転倒攻撃 (SmashWiki「R.O.B. (SSBU)/Floor attack (trip)」: 5.0%・361°・BK 60/KS 50、Hit 1 F20-21・Hit 2 F27-28、Interruptible 50、無敵 F1-7。C-2906-NEW299。KB はエンジン固定 383/1.32・361° で BK 60/KS 50 と一致。単一窓のため F22-26 の隙間は潰れる。NEW307 参照)。
+    // 転倒攻撃 (SmashWiki「R.O.B. (SSBU)/Floor attack (trip)」: 5.0%・361°・BK 60/KS 50、Hit 1 F20-21・Hit 2 F27-28、Interruptible 50、無敵 F1-7。C-2906-NEW299。KB はエンジン固定 383/1.32・361° で BK 60/KS 50 と一致。C-2906-NEW314: エンジンで D-1 型 2 窓化 [[20,21],[27,28]] のため F22-26 の隙間が空く)。
     tripAttack: { damage: 5, startF: 20, endF: 28, totalF: 50 },
     // 弱の連段 (UFD/KH): 弱1 3.0% F3-4・総 20F (F11 から弱2へ)、弱2 3.0% F3-4・総 20F。
     jabChain: { stages: [{ damage: 3.0, startupF: 3, activeF: 2, recoveryF: 15, chainFromF: 11, baseKb: 111, growthKb: 0.28, angleDeg: 361 }, { damage: 3.0, startupF: 3, activeF: 2, recoveryF: 15, baseKb: 329, growthKb: 2.27, angleDeg: 361 }] },
