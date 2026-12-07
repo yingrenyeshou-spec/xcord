@@ -268,9 +268,13 @@ export default function ProfilePage() {
     // 「申請中」のままだった。通知ページ・DM画面と同じ app:notification 購読で、
     // follow 通知を受けたらユーザー情報とフレンド状態を再取得する
     // (canViewPosts が変わると投稿 SWR のキーも変わり投稿一覧も再取得される)。
+    // 2026-12-07 blitz C1 (2341 #6): フレンド申請の承認も同じく即時反映する。
+    // サーバーは承認時に type: "friend_accepted" の通知を申請者へ送る
+    // (friends/request/by-id/[id]) ため、申請者が相手のプロフィールを開いて
+    // いる最中に承認されてもフレンド表示が切り替わる。
     const onNotification = (e: Event) => {
       const detail = (e as CustomEvent<any>).detail;
-      if (detail?.type === "follow") {
+      if (detail?.type === "follow" || detail?.type === "friend_accepted") {
         mutate();
         mutateFriend();
       }

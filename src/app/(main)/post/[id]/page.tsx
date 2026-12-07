@@ -385,8 +385,11 @@ export default function PostThreadPage() {
       {post.ancestorsTruncated && (
         <p className="px-4 py-2 text-xs text-muted border-b border-app">これより上の返信は表示できません</p>
       )}
-      {/* 2026-12-06 日次 #19: 途中の祖先が非表示フィルタで消えたときも注記する。 */}
-      {hiddenAncestorCount > 0 && (
+      {/* 2026-12-06 日次 #19 + 2026-12-07 日次 #11: 途中の祖先が非表示
+          フィルタで消えたとき、または削除済みの祖先でチェーンが途切れた
+          (ancestorsGap) ときに注記する。両方が同時に立っても文言が同じ
+          ため 1 回だけ出す (重複表示しない)。12 段打ち切りは上の別文言のまま。 */}
+      {(hiddenAncestorCount > 0 || post.ancestorsGap) && (
         <p className="px-4 py-2 text-xs text-muted border-b border-app">表示できない返信があります</p>
       )}
 

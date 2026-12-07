@@ -204,6 +204,11 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
   const ancestors: any[] = [];
   // 2026-11-29 日次 #21: 祖先が 12 段で打ち切られたかどうか。
   let ancestorsTruncated = false;
+  // 2026-12-07 日次 #11: 削除済みの祖先 (Prisma 拡張で取得から除外される)
+  // でチェーンが途切れたかどうか。!anc は削除以外では起きない (parentId
+  // が指す投稿が存在しないのはソフトデリート済みのため)。canView で止まる
+  // 場合は見られない投稿への返信のため、ここでは立てない。
+  let ancestorsGap = false;
   // 子返信の追加読み込みでは祖先は不要（クライアントは既に持っている）。
   if (!isChildFetch) {
     let cursorParentId: string | null | undefined = post.parentId;
@@ -213,7 +218,12 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
         where: { id: cursorParentId },
         include: replyInclude,
       });
-      if (!anc) break;
+      if (!anc) {
+        // 2026-12-07 日次 #11: 削除済みの祖先で途切れた。ancestorsGap を
+        // 立て、詳細ページで注記を出す (黙って途切れさせない)。
+        ancestorsGap = true;
+        break;
+      }
       // 見られない祖先が現れたら、そこでチェーンを止める
       // （その先の投稿は見られない投稿への返信のため）
       if (!canView(anc)) break;
@@ -409,7 +419,7 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
     visibleTopLevelReplyCount === null
       ? shape(post)
       : { ...shape(post), _count: { ...(post as any)._count, replies: visibleTopLevelReplyCount } };
-  return NextResponse.json({ ...detailPost, ancestors: ancestors.map(shape), ancestorsTruncated, replies: shapedReplies, repliesNextCursor, repliesHasMore, cappedReplyIds });
+  return NextResponse.json({ ...detailPost, ancestors: ancestors.map(shape), ancestorsTruncated, ancestorsGap, replies: shapedReplies, repliesNextCursor, repliesHasMore, cappedReplyIds });
 }
 
 // P1-9: 投稿の編集 (本文・画像・公開範囲)。投稿者本人または管理者のみ。
@@ -633,7 +643,7 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   }
 
   // クライアントは編集後に一覧を再取得する前提。ここでは更新後の投稿をそのまま返す
-  // (reactions / quotePost / bookmarked は含まない。再取得側の shape で補う)。
+  // (quotePost / bookmarked は含まない。再取得側の shape で補う)。
   const responsePost = {
     ...updated,
     // 2026-11-23 1141 #2/#13: 引用先の投票も PollShape に整形する。
@@ -642,6 +652,14 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
       : null,
     poll: updated.poll ? shapePoll(updated.poll, session.user.id) : null,
   };
+  // 2026-12-07 blitz 1941 #1: responsePost に reactions が無く、限定→公開へ
+  // 広げた配信が likeCount 0 の行になっていた (PostCard は reactions が
+  // 非配列だと [] 扱い)。集計済み reactions を含め、liked も整える。
+  // 配信 (pushPost / pushPostToUsers) と PATCH 応答の両方で使われる。
+  await applyReactionSummaries([responsePost], session.user.id);
+  (responsePost as any).liked = ((responsePost as any).reactions || []).some(
+    (r: any) => r.emoji === "❤️" && (r.reacted ?? r.userId === session.user.id)
+  );
   // 19:41 #1: 編集を他のユーザーのタイムラインへ即時反映する。
   // 限定投稿 (フォロワー限定・親しい友達・自分だけ) は pushPostUpdated 側で
   // 弾く (公開トップレベル投稿のみ配信。作成時と同じ条件)。

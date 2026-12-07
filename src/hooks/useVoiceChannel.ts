@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { getSocket } from "@/lib/socket";
 import { getIceServers } from "@/lib/iceServers";
 import { captureScreen, captureGameCanvas } from "@/lib/screenCapture";
+import { acquireCallWakeLock, releaseCallWakeLock } from "@/lib/callWakeLock";
 import { playUiSound } from "@/lib/uiSounds";
 import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
 
@@ -122,6 +123,38 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
   // 2026-11-29 2141 #3: カメラ切替の実行中ガード。連打で getUserMedia が
   // 二重に走り映像トラックが2本になるのを防ぐ（1回目が落ち着くまで2回目を無視）。
   const togglingVideoRef = useRef(false);
+  // 2026-12-07 blitz I班 #5: ノイズ抑制切替の実行中ガード（togglingVideoRef と同型）。
+  const togglingNoiseSuppressionRef = useRef(false);
+  // 2026-12-07 blitz I班 #23: 画面共有の実行中ガード（togglingVideoRef と同型）。
+  const togglingScreenShareRef = useRef(false);
+  // 2026-12-07 blitz I班 #17: マイク／カメラ状態の最新値（onended・
+  // devicechange ハンドラから読むため ref で持つ。state だけだと
+  // クロージャが古い値を掴む）。
+  const audioEnabledRef = useRef(true);
+  const videoEnabledRef = useRef(false);
+  useEffect(() => { audioEnabledRef.current = audioEnabled; }, [audioEnabled]);
+  useEffect(() => { videoEnabledRef.current = videoEnabled; }, [videoEnabled]);
+  // 2026-12-07 blitz I班 #17: カメラ／マイクのデバイス切断検知。
+  // トラックが ended になったら state を OFF に倒して相手へ送り、トーストで知らせる。
+  // leave()・世代切れで止めたトラックの onended は無視する（gen 照合・
+  // ストリーム在籍チェックで弾く）。通常の OFF 操作は enabled 切替だけで
+  // ended にならないため誤発火しない。
+  const handleAudioTrackEnded = useCallback((track: MediaStreamTrack, gen: number) => {
+    if (gen !== joinGenRef.current) return;
+    if (!localStreamRef.current?.getAudioTracks().includes(track)) return;
+    if (!audioEnabledRef.current) return;
+    setAudioEnabled(false);
+    if (channelIdRef.current) getSocket().emit("voice:toggle-audio", { channelId: channelIdRef.current, audio: false });
+    window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "マイクが切断されました。マイクを接続し直してから、ミュートボタンでオンにし直してください", kind: "discord" } }));
+  }, []);
+  const handleVideoTrackEnded = useCallback((track: MediaStreamTrack, gen: number) => {
+    if (gen !== joinGenRef.current) return;
+    if (!localStreamRef.current?.getVideoTracks().includes(track)) return;
+    if (!videoEnabledRef.current) return;
+    setVideoEnabled(false);
+    if (channelIdRef.current) getSocket().emit("voice:toggle-video", { channelId: channelIdRef.current, video: false });
+    window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "カメラが切断されました。カメラを接続し直してから、カメラボタンでオンにし直してください", kind: "discord" } }));
+  }, []);
   // 2026-11-29 2141 #15: 参加判定の verdict（承諾／拒否／5秒タイムアウト）が
   // 解決済みかどうか。解決後に遅れて voice:join-denied が届いた場合だけ
   // app:voice-join-denied を送る（解決前は join() が throw してコンテキストの
@@ -131,6 +164,26 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
   // leave() で世代を進め、待機から戻った joinInner はストリームを即止めて
   // voice:join を送らない（許可ダイアログ表示中に抜けるとゴースト参加になる）。
   const joinGenRef = useRef(0);
+  // 2026-12-07 blitz I班 #17: デバイスの抜き差し検知（onended の補完）。
+  // onended が発火しなかった環境でも、devicechange 時に ended 済みトラックを
+  // 見つけて state を OFF に倒す。既に OFF ならハンドラ側で何もしない。
+  useEffect(() => {
+    const onDeviceChange = () => {
+      const stream = localStreamRef.current;
+      if (!stream) return;
+      const gen = joinGenRef.current;
+      stream.getAudioTracks().forEach((t) => { if (t.readyState === "ended") handleAudioTrackEnded(t, gen); });
+      stream.getVideoTracks().forEach((t) => { if (t.readyState === "ended") handleVideoTrackEnded(t, gen); });
+    };
+    try {
+      navigator.mediaDevices?.addEventListener("devicechange", onDeviceChange);
+    } catch {}
+    return () => {
+      try {
+        navigator.mediaDevices?.removeEventListener("devicechange", onDeviceChange);
+      } catch {}
+    };
+  }, [handleAudioTrackEnded, handleVideoTrackEnded]);
   const [joining, setJoining] = useState(false);
   const channelIdRef = useRef<string | null>(null);
   const userIdRef = useRef<string | null>(null);
@@ -198,6 +251,9 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
   }, []);
 
   const cleanup = useCallback(() => {
+    // 2026-12-07 blitz I班 #15: 通話終了時に WakeLock を解放する
+    // （未取得なら何もしない。参照カウントで多重解放を防ぐ）。
+    releaseCallWakeLock();
     detachListeners();
     stopGameShareWatch();
     iceRecoveryTimersRef.current.forEach((t) => window.clearTimeout(t));
@@ -209,6 +265,11 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
     setPeers([]);
     setJoined(false);
     setLocalScreenStream(null);
+    // 2026-12-07 blitz #1: 参加先を忘れる。残っていると、取得中の
+    // startScreenShareWithTrack が「参加中」と誤認して共有トラックを
+    // screenTrackRef に残し、次回参加時の createPC が無条件で載せる。
+    channelIdRef.current = null;
+    userIdRef.current = null;
   }, [detachListeners, stopGameShareWatch]);
 
   // A2 (2026-11-19): ICE 失敗時の再接続。restartIce() があれば呼び、
@@ -390,6 +451,10 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
     if (audioTrack) audioTrack.enabled = initialAudio;
     localStreamRef.current = stream;
     setLocalStream(stream);
+    // 2026-12-07 blitz I班 #17: カメラ／マイクのトラックに onended を付ける。
+    // デバイスを抜くとトラックが ended になり、state を OFF に倒してトーストを出す。
+    stream.getAudioTracks().forEach((t) => { t.onended = () => handleAudioTrackEnded(t, joinGen); });
+    stream.getVideoTracks().forEach((t) => { t.onended = () => handleVideoTrackEnded(t, joinGen); });
     setVideoEnabled(video);
     setJoined(true);
 
@@ -422,6 +487,13 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
 
     const onVoiceState = ({ channelId: cid, participants }: any) => {
       if (cid !== channelId) return;
+      // 2026-12-07 blitz I班 #24(a): 参加者一覧に無い socketId の PC は
+      // dropPeer する。voice:peer-left の取りこぼしで画面から消えた相手の
+      // PC が残り続け、マイク送信・受信を続けるのを防ぐ。
+      const liveIds = new Set(((participants as any[]) || []).map((p: any) => p?.socketId).filter(Boolean));
+      for (const sid of Array.from(pcsRef.current.keys())) {
+        if (!liveIds.has(sid)) dropPeer(sid);
+      }
       setPeers((prev) => {
         const selfSocketId = s.id;
         return participants
@@ -447,6 +519,18 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
       // voice:peer-joined は他参加者にだけ届く（自分には voice:state が来る）。
       pushCallEvent("join", displayName || name || "参加者");
       playUiSound("join");
+      // 2026-12-07 blitz I班 #4: 既存PCを閉じてから作り直す。
+      // voice:peer-joined の二重到着で孤児PCが残ると、古いマイク／カメラを
+      // 送り続ける（DM側 2026-11-27 1341 #11 と同型。ハンドラを先に外すのは
+      // 遅延 closed が新 PC を殺さないため）。
+      const existingPc = pcsRef.current.get(socketId);
+      if (existingPc) {
+        existingPc.onconnectionstatechange = null;
+        existingPc.close();
+        pcsRef.current.delete(socketId);
+        clearIceRecoveryTimer(socketId);
+        iceRestartAttemptsRef.current.delete(socketId);
+      }
       // #15: offer 作成・送信の失敗を握りつぶさない。未処理の rejected promise
       // になると無言で接続が止まるため、失敗時はピアを外してトーストを出す。
       try {
@@ -485,6 +569,10 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
             pc.close();
             pcsRef.current.delete(fromSocketId);
             pc = createPC(fromSocketId, channelId, stream, userId);
+            // 2026-12-07 blitz I班 #24(b): 作り直した PC は ICE 再試行回数を
+            // リセットする。引き継ぐと、2回失敗した直後の作り直しが次の一失敗で
+            // 即切断される。
+            iceRestartAttemptsRef.current.delete(fromSocketId);
           }
           await pc.setRemoteDescription(new RTCSessionDescription(signal.sdp));
           await flushPendingCandidates();
@@ -624,8 +712,21 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
       // onJoinDenied が既に cleanup＋理由トースト済み（登録順で先に走る）。
       throw new Error("voice-join-denied");
     }
+    // 2026-12-07 blitz I班 #21: 5秒待ちの間に leave() されていたら参加しない。
+    // verdict 解決後に世代を再確認し、変わっていれば取得済みストリームを止めて
+    // false を返す（join() が参加音を鳴らさず、VoiceCallContext も target を
+    // 確定しないため、「通話中」パネル・参加中バッジが復活しない）。
+    if (joinGen !== joinGenRef.current || channelIdRef.current !== channelId) {
+      stream.getTracks().forEach((t) => t.stop());
+      localStreamRef.current = null;
+      setLocalStream(null);
+      cleanup();
+      return false;
+    }
+    // 2026-12-07 blitz I班 #15: 通話中は画面スリープを防ぐ（参加が確定した時点で取得）。
+    acquireCallWakeLock();
     return true;
-  }, [createPC, audioEnabled, dropPeer, pushCallEvent]);
+  }, [createPC, audioEnabled, dropPeer, pushCallEvent, handleAudioTrackEnded, handleVideoTrackEnded, cleanup]);
 
   // 二重参加ガード付きの参加処理。連打・二重実行で getUserMedia と
   // ソケットハンドラが重複登録されるのを防ぐ。参加ボタン側は joining で無効化する。
@@ -701,6 +802,11 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
     if (togglingVideoRef.current) return;
     const stream = localStreamRef.current;
     if (!stream) return;
+    // 2026-12-07 blitz #1: この切替試行の世代を取る。getUserMedia の待機中に
+    // leave() されると世代が進むため、戻った時点で取得したカメラを即止めて抜ける
+    // (joinInner の joinGen と同じ方式)。ガード無しだと許可後に addTrack され、
+    // ブラウザのカメラ表示が残り続ける。
+    const toggleGen = joinGenRef.current;
     togglingVideoRef.current = true;
     try {
     const newState = !videoEnabled;
@@ -710,13 +816,29 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
       window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "ステージの聴衆はカメラを使えません", kind: "discord" } }));
       return;
     }
-    let track = stream.getVideoTracks()[0];
+    let track: MediaStreamTrack | undefined = stream.getVideoTracks()[0];
+
+    // 2026-12-07 blitz I班 #17: ended 済みのトラックはストリームに残ったまま
+    // なので、ON 時は再取得が走るよう外して止める（無ければ下の getUserMedia 経路へ）。
+    if (track && track.readyState === "ended") {
+      stream.removeTrack(track);
+      if (cameraTrackRef.current === track) cameraTrackRef.current = null;
+      try { track.stop(); } catch {}
+      track = undefined;
+    }
 
     // 音声のみで参加した場合、映像トラックがまだ無いのでカメラを新たに取得して追加する
     if (newState && !track) {
       try {
         const camStream = await navigator.mediaDevices.getUserMedia({ video: true });
+        // 2026-12-07 blitz #1: 待機中に抜けていたら、取得したカメラを即止めて抜ける。
+        if (toggleGen !== joinGenRef.current) {
+          camStream.getTracks().forEach((t) => t.stop());
+          return;
+        }
         track = camStream.getVideoTracks()[0];
+        // 2026-12-07 blitz I班 #17: 新しく取得したカメラにも onended を付ける。
+        if (track) track.onended = () => handleVideoTrackEnded(track as MediaStreamTrack, toggleGen);
         stream.addTrack(track);
         setLocalStream(new MediaStream(stream.getTracks()));
 
@@ -736,6 +858,15 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
             await pc.setLocalDescription(offer);
             getSocket().emit("voice:signal", { channelId, targetSocketId: socketId, signal: { type: "offer", sdp: offer } });
           }
+        }
+        // 2026-12-07 blitz #1: 再ネゴシエーションの待機中に抜けていたら、
+        // 追加したカメラを外して止める（leave() は stream 内のトラックを
+        // 止めるが、ここで videoEnabled を true にしてしまうのを防ぐ）。
+        if (toggleGen !== joinGenRef.current) {
+          stream.removeTrack(track);
+          track.stop();
+          setLocalStream(new MediaStream(stream.getTracks()));
+          return;
         }
       } catch {
         // #16: 再ネゴシエーション (createOffer 等) の失敗時は、追加済みの
@@ -781,18 +912,52 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
     } finally {
       togglingVideoRef.current = false;
     }
-  }, [videoEnabled]);
+  }, [videoEnabled, handleVideoTrackEnded]);
 
-  const toggleAudio = useCallback(() => {
+  const toggleAudio = useCallback(async () => {
     // PTT 中はボタン操作を無視し、Vキーだけがマイクを制御する。
     if (pttEnabledRef.current) return;
     const stream = localStreamRef.current;
     const nextAudioEnabled = !audioEnabled;
     const track = stream?.getAudioTracks()[0];
+    // 2026-12-07 blitz I班 #17: ended 済みマイクの ON は再取得する。
+    // OFF にするだけなら state だけ倒す（再取得しない）。
+    if (track && track.readyState === "ended") {
+      if (!nextAudioEnabled) {
+        setAudioEnabled(false);
+        if (channelIdRef.current) getSocket().emit("voice:toggle-audio", { channelId: channelIdRef.current, audio: false });
+        return;
+      }
+      try {
+        const newStream = await navigator.mediaDevices.getUserMedia({
+          audio: { echoCancellation: true, noiseSuppression: noiseSuppressionRef.current, autoGainControl: true },
+        });
+        const newTrack = newStream.getAudioTracks()[0];
+        if (!newTrack) {
+          newStream.getTracks().forEach((t) => t.stop());
+          return;
+        }
+        const gen = joinGenRef.current;
+        newTrack.onended = () => handleAudioTrackEnded(newTrack, gen);
+        for (const pc of pcsRef.current.values()) {
+          const sender = pc.getSenders().find((s) => s.track === track);
+          try { await sender?.replaceTrack(newTrack); } catch {}
+        }
+        stream.removeTrack(track);
+        try { track.stop(); } catch {}
+        stream.addTrack(newTrack);
+        setLocalStream(new MediaStream(stream.getTracks()));
+        setAudioEnabled(true);
+        if (channelIdRef.current) getSocket().emit("voice:toggle-audio", { channelId: channelIdRef.current, audio: true });
+      } catch {
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "マイクを取得できませんでした", kind: "discord" } }));
+      }
+      return;
+    }
     if (track) track.enabled = nextAudioEnabled;
     setAudioEnabled(nextAudioEnabled);
     if (channelIdRef.current) getSocket().emit("voice:toggle-audio", { channelId: channelIdRef.current, audio: nextAudioEnabled });
-  }, [audioEnabled]);
+  }, [audioEnabled, handleAudioTrackEnded]);
 
   // 画面共有: getDisplayMediaで取得したトラックに、送信中の映像トラックを差し替える(replaceTrack)
   const stopScreenShare = useCallback(async () => {
@@ -815,7 +980,9 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
     const camTrack = cameraTrackRef.current;
     for (const pc of pcsRef.current.values()) {
       const sender = pc.getSenders().find((s) => s.track?.kind === "video");
-      await sender?.replaceTrack(camTrack || null);
+      // 2026-12-07 blitz I班 #22: replaceTrack の例外で後続が止まらないよう
+      // try/catch で囲む。失敗しても setScreenSharing(false) と false 送信まで進める。
+      try { await sender?.replaceTrack(camTrack || null); } catch {}
     }
     setScreenSharing(false);
     if (channelId) getSocket().emit("voice:toggle-screenshare", { channelId, screenSharing: false });
@@ -832,6 +999,10 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
   ): Promise<boolean> => {
     const channelId = channelIdRef.current;
     if (!channelId) return false;
+    // 2026-12-07 blitz #1: この共有試行の世代を取る。replaceTrack／再ネゴの
+    // 待機中に leave() されると世代が進むため、確定前に取得したトラックを
+    // 止めて共有開始を取りやめる（toggleVideo と同じ方式）。
+    const shareGen = joinGenRef.current;
     screenTrackRef.current = screenTrack;
     // 2026-11-26 1341 #14 (Team C): onended はトラック取得直後に設定する。
     // 従来は再ネゴシエーション完了後 (:785) だったため、共有開始直後の短い
@@ -904,6 +1075,19 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
       setLocalScreenStream(null);
       return false;
     }
+    // 2026-12-07 blitz #1: 確定前に抜けていたら共有トラックを止めて
+    // 取りやめる。leave() は screenTrackRef を止めて null にするが、
+    // この関数は冒頭で ref に入れたトラックを掴んだまま進むため、ここで
+    // 止めないと screenTrackRef に生きたトラックが残り、次回参加時の
+    // createPC が共有していない画面を無条件で載せてしまう。
+    if (shareGen !== joinGenRef.current || channelIdRef.current !== channelId) {
+      screenTrack.stop();
+      screenTrackRef.current = null;
+      screenAudioTrack?.stop();
+      screenAudioTrackRef.current = null;
+      setLocalScreenStream(null);
+      return false;
+    }
     // 2026-11-26 1341 #14: onended は関数冒頭 (トラック取得直後) で設定済み。
     // ブラウザ標準の「共有を停止」ボタンが押された場合にも追従する
     setScreenSharing(true);
@@ -912,6 +1096,11 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
   }, [stopScreenShare]);
 
   const toggleScreenShare = useCallback(async () => {
+    // 2026-12-07 blitz I班 #23: 連打ガード（togglingVideoRef と同型）。
+    // ピッカーが2回開き、1枚目の共有トラックが漏れるのを防ぐ。
+    if (togglingScreenShareRef.current) return;
+    togglingScreenShareRef.current = true;
+    try {
     const channelId = channelIdRef.current;
     if (!channelId) return;
     // 2026-11-23 0541 #1: ステージの聴衆は画面共有を出せない。共有中
@@ -930,9 +1119,20 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
       // #12: システム音声も要求する。取れない環境では映像のみになる
       // （captureScreen がフォールバックする）。
       const { videoTrack: screenTrack, audioTrack: screenAudioTrack } = await captureScreen();
+      // 2026-12-07 blitz #1: ピッカー表示中に抜けていたら、取得した
+      // トラックを即止めて抜ける。startScreenShareWithTrack は参加中で
+      // なければ false を返すだけなので、ここで止めないと画面共有中表示が残る。
+      if (!channelIdRef.current) {
+        screenTrack.stop();
+        screenAudioTrack?.stop();
+        return;
+      }
       await startScreenShareWithTrack(screenTrack, screenAudioTrack);
     } catch {
       // 共有がキャンセルされた場合は何もしない
+    }
+    } finally {
+      togglingScreenShareRef.current = false;
     }
   }, [stopScreenShare, startScreenShareWithTrack]);
 
@@ -947,6 +1147,11 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
   //   toggleScreenShare（ピッカー）にフォールバックする。
   // - ゲームを離れるなどで canvas が消えたら 1秒以内の監視で共有を止める。
   const shareGameScreen = useCallback(async () => {
+    // 2026-12-07 blitz I班 #23: toggleScreenShare と同じガード。
+    // 連打でゲーム画面共有が2重に走るのを防ぐ。
+    if (togglingScreenShareRef.current) return;
+    togglingScreenShareRef.current = true;
+    try {
     const channelId = channelIdRef.current;
     if (!channelId) return;
     if (stageAudienceRef.current && !screenTrackRef.current) {
@@ -960,6 +1165,8 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
     const game = captureGameCanvas(30);
     if (!game) {
       // ゲーム画面が見つからない場合は従来の画面共有（ピッカー）に回す。
+      // ガードを外してから回す（外さないと toggleScreenShare 側のガードに弾かれる）。
+      togglingScreenShareRef.current = false;
       await toggleScreenShare();
       return;
     }
@@ -968,6 +1175,9 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
       startGameShareWatch(game.canvas);
     } else {
       game.stream.getTracks().forEach((t) => t.stop());
+    }
+    } finally {
+      togglingScreenShareRef.current = false;
     }
   }, [stopScreenShare, startScreenShareWithTrack, toggleScreenShare, startGameShareWatch]);
 
@@ -1046,6 +1256,12 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
   // ノイズ抑制の切替。通話中は音声トラックだけ取り直して差し替える
   // （replaceTrack。映像や接続はそのまま）。
   const toggleNoiseSuppression = useCallback(async () => {
+    // 2026-12-07 blitz I班 #5: 連打ガード（togglingVideoRef と同型）。
+    // 1回目の getUserMedia 待機中に2回目が走るとマイクが2本生き、
+    // ミュートボタンが送信中のマイクを制御しなくなる。
+    if (togglingNoiseSuppressionRef.current) return;
+    togglingNoiseSuppressionRef.current = true;
+    try {
     const next = !noiseSuppressionRef.current;
     noiseSuppressionRef.current = next;
     setNoiseSuppressionState(next);
@@ -1053,10 +1269,19 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
     const stream = localStreamRef.current;
     const oldTrack = stream?.getAudioTracks()[0];
     if (!stream || !oldTrack) return;
+    // 2026-12-07 blitz #1: この取直し試行の世代を取る。getUserMedia の待機中に
+    // leave() されると世代が進むため、戻った時点で取得した新マイクを即止めて抜ける。
+    const nsGen = joinGenRef.current;
     try {
       const newStream = await navigator.mediaDevices.getUserMedia({
         audio: { echoCancellation: true, noiseSuppression: next, autoGainControl: true },
       });
+      // 2026-12-07 blitz #1: 待機中に抜けていたら新マイクを即止める。
+      // そのまま replaceTrack／addTrack すると、誰にも止められないマイクが残る。
+      if (nsGen !== joinGenRef.current) {
+        newStream.getTracks().forEach((t) => t.stop());
+        return;
+      }
       const newTrack = newStream.getAudioTracks()[0];
       if (!newTrack) return;
       newTrack.enabled = oldTrack.enabled;
@@ -1075,6 +1300,9 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
       setLocalStream(new MediaStream(stream.getTracks()));
     } catch {
       // 取得に失敗した場合は元のトラックのまま（設定だけ次回参加時に反映）。
+    }
+    } finally {
+      togglingNoiseSuppressionRef.current = false;
     }
   }, []);
 

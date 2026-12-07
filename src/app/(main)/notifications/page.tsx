@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState } from "react";
 import useSWR from "swr";
 import Link from "next/link";
-import { Heart, Repeat2, UserPlus, MessageCircle, Mail, AtSign, Smile, Hash, Megaphone, Bell, Gamepad2, Shield, Users, Crown, Flag, ChevronDown } from "lucide-react";
+import { Heart, Repeat2, UserPlus, MessageCircle, Mail, AtSign, Smile, Hash, Megaphone, Bell, Gamepad2, Shield, Users, Crown, Flag, ChevronDown, Phone } from "lucide-react";
 import { timeAgo } from "@/lib/utils";
 import Avatar from "@/components/Avatar";
 import UserBadge from "@/components/UserBadge";
@@ -19,7 +19,9 @@ const TYPE_PARAMS: Record<string, string> = {
   mention: "mention",
   like: "like,reaction",
   comment: "comment",
-  follow: "follow,follow_request",
+  // 2026-12-07 blitz C1フォローアップ: friend_accepted もフォロー系
+  // （follow_request と同じく「フォロー」絞り込みに含める）。
+  follow: "follow,follow_request,friend_accepted",
 };
 // 2026-11-27 AI-UI第3波 3-4: タブは本家Xと同じ3つ（すべて／メンション／
 // 未読のみ）。残りの種類（いいね・返信・フォロー）は下の「種類」
@@ -63,7 +65,7 @@ export default function NotificationsPage() {
     : unreadParam
       ? `/api/notifications?${unreadParam}`
       : "/api/notifications";
-  const { data, error, mutate } = useSWR(swrKey, fetcher);
+  const { data, error, mutate } = useSWR(swrKey, fetcher, { shouldRetryOnError: false });
 
   // 2026-11-21 B2 (0741 #3): 一覧 API は {items, nextCursor, nextCursorId} を
   // 返す。旧形式 (配列) が返ってきた場合も読めるよう両対応する。
@@ -107,11 +109,27 @@ export default function NotificationsPage() {
     });
   }, [data, tab]);
 
+  // 2026-12-07 blitz C2 (2341 #3): 描画時に重複除去する。再取得で
+  // いいね／リアクショングループの id が変わると、旧 ID の行が
+  // extraItems に、新 ID の行が baseItems に残って同じ投稿が2行になる。
+  // いいね／リアクションは type:entityId で束ね（id が変わっても同じ
+  // グループとみなす）、他は rowKey で弾く。先勝ち（baseItems 優先）。
+  const dedupKey = (n: any) =>
+    (n.type === "like" || n.type === "reaction") && n.entityId ? `${n.type}:${n.entityId}` : rowKey(n);
+  const dedupList = (items: any[]) => {
+    const seen = new Set<string>();
+    return items.filter((n: any) => {
+      const k = dedupKey(n);
+      if (seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    });
+  };
   // 2026-11-21 B2 (daily #6): 「未読のみ」は unreadKeys だけでなく
   // n.read も見る。別タブで既読になった通知が残り続けないようにする。
   const list = tab === "unread"
-    ? [...baseItems, ...extraItems].filter((n: any) => !n.read && unreadKeys?.has(rowKey(n)))
-    : [...baseItems, ...extraItems];
+    ? dedupList([...baseItems, ...extraItems]).filter((n: any) => !n.read && unreadKeys?.has(rowKey(n)))
+    : dedupList([...baseItems, ...extraItems]);
 
   // 追加ページの読み込み。窓の境界で割れたいいね/リアクショングループは
   // 同じキー (type:entityId) で束ね直す。重複行は rowKey で弾く。
@@ -384,10 +402,13 @@ export default function NotificationsPage() {
                 {n.type === "mention" && n.contextLabel && (
                   <div className="notif-context">{n.contextLabel}</div>
                 )}
-                {(n.type === "group_invite" || n.type === "group_admin_promoted" || n.type === "group_admin_demoted" || n.type === "group_owner_transferred") && n.contextLabel && (
+                {(n.type === "group_invite" || n.type === "group_admin_promoted" || n.type === "group_admin_demoted" || n.type === "group_owner_transferred" || n.type === "group_call_started") && n.contextLabel && (
                   <div className="notif-context">{n.contextLabel}</div>
                 )}
-                {(n.type === "channel_message" || n.type === "dm" || n.type === "like" || n.type === "reaction" || n.type === "repost" || n.type === "comment" || n.type === "post" || n.type === "game_hosted" || n.type === "mention" || n.type === "group_admin_promoted" || n.type === "group_admin_demoted" || n.type === "group_owner_transferred" || n.type === "report_resolved") && n.preview && (
+                {/* 2026-12-07 blitz C2 (2341 #7・ページ側のみ): 全体通知も
+                    プレビュー表示対象にする。行への preview 保存は API 側
+                    (A班) が対応する。 */}
+                {(n.type === "channel_message" || n.type === "dm" || n.type === "like" || n.type === "reaction" || n.type === "repost" || n.type === "comment" || n.type === "post" || n.type === "game_hosted" || n.type === "mention" || n.type === "announcement" || n.type === "group_admin_promoted" || n.type === "group_admin_demoted" || n.type === "group_owner_transferred" || n.type === "group_call_started" || n.type === "report_resolved") && n.preview && (
                   <div className="notif-preview truncate">{n.preview}</div>
                 )}
                 <div className="notif-time">{timeAgo(n.createdAt)}</div>
@@ -431,6 +452,11 @@ function linkFor(n: any): string | null {
       return n.entityId ? `/post/${n.entityId}` : "/home";
     case "follow":
       return `/profile/${n.actor.username}`;
+    // 2026-12-07 blitz C1フォローアップ: フレンド申請の承認通知は
+    // 承認した相手のプロフィールへ。actor が無い場合（通常は無い）は
+    // フレンド画面へ逃がす。
+    case "friend_accepted":
+      return n.actor?.username ? `/profile/${n.actor.username}` : "/friends";
     // B5: フォロー申請の通知は設定画面のプライバシー（申請一覧）へ
     // 2026-11-27 AI-UI第3波 3-4 (D-U3): ?tab=privacy の受け取りは
     // settings 側を別班 (Team B) が実装する。
@@ -448,6 +474,8 @@ function linkFor(n: any): string | null {
     case "group_admin_demoted":
     // 2026-11-23 2141 #11: オーナー譲渡の行き先もグループ画面。
     case "group_owner_transferred":
+    // 2026-12-07 blitz J班 #20: グループ通話の開始通知もグループ画面へ。
+    case "group_call_started":
       return n.entityId ? `/groups/${n.entityId}` : "/home";
     // 2026-11-22 0741 #24: group_message の DB行は現在作られないが、
     // 将来永続化された場合に備えて行き先を用意する（hardening）。
@@ -472,6 +500,8 @@ function icon(type: string) {
     case "repost": return <Repeat2 className={cls} />;
     case "follow": return <UserPlus className={cls} />;
     case "follow_request": return <UserPlus className={cls} />;
+    // 2026-12-07 blitz C1フォローアップ: フレンド申請の承認通知。
+    case "friend_accepted": return <UserPlus className={cls} />;
     case "comment": return <MessageCircle className={cls} />;
     case "mention": return <AtSign className={cls} />;
     case "post": return <Bell className={cls} />;
@@ -484,6 +514,8 @@ function icon(type: string) {
     case "group_admin_demoted": return <Shield className={cls} />;
     // 2026-11-23 2141 #11: オーナー譲渡は王冠アイコン。
     case "group_owner_transferred": return <Crown className={cls} />;
+    // 2026-12-07 blitz J班 #20: グループ通話の開始は電話アイコン。
+    case "group_call_started": return <Phone className={cls} />;
     // 2026-11-22 0741 #24: group_message の表示対応（現在は到達不能の hardening）。
     case "group_message": return <Users className={cls} />;
     // 2026-11-26 日次 #7: 通報解決の通知アイコン。
@@ -502,6 +534,8 @@ function label(type: string, n?: any) {
     case "repost": return n?.isQuote ? " があなたの投稿を引用しました" : " があなたの投稿をリポストしました";
     case "follow": return " があなたをフォローしました";
     case "follow_request": return " がフォローを申請しました";
+    // 2026-12-07 blitz C1フォローアップ: フレンド申請の承認通知。
+    case "friend_accepted": return " があなたのフレンド申請を承認しました";
     case "comment": return " があなたの投稿に返信しました";
     case "mention": return " があなたをメンションしました";
     case "post": return " が新しい投稿をしました";
@@ -514,6 +548,8 @@ function label(type: string, n?: any) {
     case "group_admin_demoted": return " があなたのグループ管理人を解任しました";
     // 2026-11-23 2141 #11: オーナー譲渡の文言 (actor は退出した旧オーナー)。
     case "group_owner_transferred": return " がグループのオーナー権限をあなたに譲渡しました";
+    // 2026-12-07 blitz J班 #20: グループ通話の開始文言。
+    case "group_call_started": return " がグループ通話を開始しました";
     // 2026-11-22 0741 #24: group_message の表示対応（hardening）。
     case "group_message": return " がグループにメッセージを送信しました";
     // 2026-11-26 日次 #7: 通報解決の通知文言。

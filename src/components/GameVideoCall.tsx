@@ -89,11 +89,14 @@ const PeerVideoTile = memo(function PeerVideoTile({
       className={`relative aspect-video bg-tertiary rounded-lg overflow-hidden flex items-center justify-center animate-fade-up cursor-pointer ${focused ? "col-span-2 ring-2 ring-emerald-500" : ""}`}
       style={level > 0 ? speakingRingStyle(level) : undefined}
     >
+      {/* 2026-12-07 blitz I班 #2: 音声は常駐層（VoiceResidentAudio）が唯一の
+          再生口のため、タイル側の <video> は常に muted にする（二重再生防止）。
+          デフンも常駐側の muted で行う。 */}
       <video
         ref={videoRef}
         autoPlay
         playsInline
-        muted={!!myDeafened}
+        muted
         className="w-full h-full object-cover"
         style={{ display: showVideo ? "block" : "none" }}
       />

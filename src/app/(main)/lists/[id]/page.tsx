@@ -24,7 +24,9 @@ export default function ListTimelinePage() {
   // 2026-11-22 2341 #16: メンバーは既定 50 件まで表示し、多い場合は
   // 「他 N 人を表示」で全件 (最大 500 件) に広げる。
   const [membersLimit, setMembersLimit] = useState(50);
-  const { data: list, mutate: mutateList } = useSWR(id ? `/api/lists/${id}?membersLimit=${membersLimit}` : null, fetcher);
+  // 2026-12-07 blitz C2 (2341 #9): 429 時に無限リトライしないよう
+  // shouldRetryOnError: false を付ける (探索ページの検索キーと同じ方式)。
+  const { data: list, mutate: mutateList } = useSWR(id ? `/api/lists/${id}?membersLimit=${membersLimit}` : null, fetcher, { shouldRetryOnError: false });
   // 2026-12-06 連続スイープ 0741 #7: 429 時に無限リトライしないよう
   // shouldRetryOnError: false を付ける (探索ページの検索キーと同じ方式)。
   const { data: posts, error: postsError, mutate: mutatePosts } = useSWR(id ? `/api/lists/${id}/timeline` : null, fetcher, { shouldRetryOnError: false });

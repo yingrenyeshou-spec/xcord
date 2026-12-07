@@ -4,6 +4,7 @@ import { useSession } from "next-auth/react";
 import { useVoiceChannel, VoicePeer, VoiceCallEvent } from "@/hooks/useVoiceChannel";
 import { getSocket } from "@/lib/socket";
 import { setActivitySource } from "@/lib/activity";
+import { callMediaErrorMessage, isMediaError } from "@/lib/callMediaError";
 
 interface VoiceCallTarget {
   channelId: string;
@@ -273,9 +274,13 @@ export function VoiceCallProvider({ children }: { children: React.ReactNode }) {
       // 出さない。throw はそのまま伝え、GroupCallPanel は onClose() でパネルを
       // 閉じる（チャンネル画面・GameVideoCall も catch 済みのため安全）。
       if ((e as Error)?.message !== "voice-join-denied") {
-        // マイク／カメラの許可拒否などをトーストで知らせる（CallModal と同じ文言）。
+        // 2026-12-07 blitz I班 #14(a): マイク／カメラ取得の失敗はエラー種別
+        // ごとの文言＋設定案内にする（CallModal と同じ callMediaErrorMessage）。
+        const text = isMediaError(e)
+          ? callMediaErrorMessage(e)
+          : "マイク・カメラへのアクセス、または通信の確立に失敗しました";
         window.dispatchEvent(new CustomEvent("app:toast", {
-          detail: { text: "マイク・カメラへのアクセス、または通信の確立に失敗しました" },
+          detail: { text },
         }));
       }
       throw e;
@@ -366,6 +371,16 @@ export function VoiceCallProvider({ children }: { children: React.ReactNode }) {
     };
   }, [leave]);
 
+  // 2026-12-07 blitz I班 #9: デフン中の手動ミュート操作を覚えておく。
+  // 覚えないとデフン解除時にミュート前の状態へ戻され、手動ミュートが
+  // 勝手に解除される。ボタン経路（VoiceStatusBar・GroupCallPanel・
+  // チャンネル画面）はこのラッパーを通る。toggleDeafen 自身は生の
+  // voice.toggleAudio() を呼ぶため、デフン開始時の記録は上書きされない。
+  const toggleAudioWrapped = useCallback(() => {
+    if (deafenedRef.current) micWasOnBeforeDeafenRef.current = !voice.audioEnabled;
+    voice.toggleAudio();
+  }, [voice]);
+
   // Discordの「スピーカーをミュート」相当: 相手の音声再生を止めると同時に、
   // 自分のマイクも自動でミュートする(解除時はミュート前のマイク状態に戻す)。
   // D5: サーバーへも送り、他参加者の画面に赤ヘッドホンを出す。
@@ -406,7 +421,7 @@ export function VoiceCallProvider({ children }: { children: React.ReactNode }) {
         join,
         leave,
         toggleVideo: voice.toggleVideo,
-        toggleAudio: voice.toggleAudio,
+        toggleAudio: toggleAudioWrapped,
         toggleScreenShare: voice.toggleScreenShare,
         shareGameScreen: voice.shareGameScreen,
         toggleDeafen,

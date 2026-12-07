@@ -12,6 +12,7 @@ import { Crown, Gem, Medal, Star, Trophy, Users } from "lucide-react";
 import { GAME_KEYS, GAME_LABELS, LEADERBOARD_JUMP_STORAGE_KEY, MINESWEEPER_DIFFICULTIES, MINESWEEPER_DIFFICULTY_LABELS, isMinesweeperDifficulty, loadStats, type GameKey, type MinesweeperDifficulty } from "@/lib/gameStats";
 import { detectRankUp, loadPrevRanks, rankStorageKey, watchLeaderboardRank } from "@/lib/rankWatch";
 import { scoreGapText, tierForGame, tierScaleText, TIERS, TIER_ICONS, type TierInfo } from "@/lib/rankTiers";
+import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
 import { EmptyTrophy } from "./CraftBits";
 
 const fetcher = async (url: string) => {
@@ -158,7 +159,10 @@ function rankBadge(rank: number) {
 }
 
 function Avatar({ entry }: { entry: Entry }) {
-  if (entry.avatarUrl) {
+  // 2026-12-07 blitz 1741 #6: 許可外ホストのアバターを素通しで描画して
+  // いた (共通 <Avatar> は描画時に弾く)。API 側でも弾くが、表示側でも
+  // 同じチェックを通し、許可外は頭文字表示にする。
+  if (entry.avatarUrl && isAllowedPostImageUrl(entry.avatarUrl)) {
     return <img loading="lazy" src={entry.avatarUrl} alt="" className="w-8 h-8 rounded-full object-cover shrink-0" />;
   }
   return (

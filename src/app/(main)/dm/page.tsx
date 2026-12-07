@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import useSWR from "swr";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Users, Plus, X, Search, MessageSquareText, Pin, PinOff, CheckCheck, Bell, BellOff, Check, LogOut } from "lucide-react";
+import { Users, Plus, X, Search, MessageSquareText, Pin, PinOff, CheckCheck, Bell, BellOff, Check, LogOut, Phone } from "lucide-react";
 import { timeAgo } from "@/lib/utils";
 import { getAttachmentKind } from "@/lib/attachments";
 import Avatar from "@/components/Avatar";
@@ -88,6 +88,61 @@ export default function DMListPage() {
       window.removeEventListener("app:dm-call-log", onCallLog);
     };
   }, [mutate, mutateGroups]);
+
+  // 2026-12-07 連続スイープ 0541 #7: 通話中のグループ一覧。
+  // 初回は /api/groups/active-calls で取得し (ページを開いた時点で
+  // 既に始まっていた通話も拾う)、以後は group:call-started /
+  // group:call-ended (RealtimeConnector 経由の window イベント) で
+  // 即時更新する。終了イベントを取りこぼしても 30 秒ごとの再取得で
+  // バッジが消える (サーバー再起動などで通話が消えた場合の保険)。
+  const [activeGroupCalls, setActiveGroupCalls] = useState<Record<string, { participantCount: number; startedByName?: string | null }>>({});
+  useEffect(() => {
+    let timer: number | undefined;
+    const refresh = async () => {
+      try {
+        const r = await fetch("/api/groups/active-calls");
+        if (!r.ok) return;
+        const d = await r.json().catch(() => ({}));
+        const next: Record<string, { participantCount: number }> = {};
+        for (const c of d?.activeCalls || []) {
+          if (c?.groupId) next[c.groupId] = { participantCount: c.participantCount || 0 };
+        }
+        setActiveGroupCalls((prev) => {
+          // ソケットで知った開始者名は API 再取得で消さない。
+          const merged: Record<string, { participantCount: number; startedByName?: string | null }> = {};
+          for (const [gid, v] of Object.entries(next)) merged[gid] = { ...v, startedByName: prev[gid]?.startedByName ?? null };
+          return merged;
+        });
+      } catch {}
+    };
+    const onStarted = (e: Event) => {
+      const d = (e as CustomEvent<any>).detail || {};
+      if (!d.groupId) return;
+      setActiveGroupCalls((prev) => ({
+        ...prev,
+        [d.groupId]: { participantCount: d.participants?.length || 1, startedByName: d.startedByName || prev[d.groupId]?.startedByName || null },
+      }));
+    };
+    const onEnded = (e: Event) => {
+      const d = (e as CustomEvent<any>).detail || {};
+      if (!d.groupId) return;
+      setActiveGroupCalls((prev) => {
+        if (!(d.groupId in prev)) return prev;
+        const next = { ...prev };
+        delete next[d.groupId];
+        return next;
+      });
+    };
+    void refresh();
+    timer = window.setInterval(refresh, 30_000);
+    window.addEventListener("app:group-call-started", onStarted);
+    window.addEventListener("app:group-call-ended", onEnded);
+    return () => {
+      if (timer !== undefined) window.clearInterval(timer);
+      window.removeEventListener("app:group-call-started", onStarted);
+      window.removeEventListener("app:group-call-ended", onEnded);
+    };
+  }, []);
 
   // API エラー時 ({error}) は配列ではないため、そのまま .map すると
   // クラッシュする。セッション切れ後の再取得で全画面エラーにならないようガードする。
@@ -404,6 +459,14 @@ export default function DMListPage() {
                         <span className="font-semibold truncate flex items-center gap-1">
                           {item.isPinned && <Pin size={11} className="text-muted shrink-0" />}
                           {groupName}
+                          {activeGroupCalls[g.id] && (
+                            <span
+                              className="inline-flex items-center gap-1 rounded-full bg-green-500/15 px-1.5 py-0.5 text-[11px] font-bold text-green-500 shrink-0"
+                              title="通話中です。タップしてグループを開くと参加できます"
+                            >
+                              <Phone size={11} /> 通話中{activeGroupCalls[g.id].participantCount > 0 ? `・${activeGroupCalls[g.id].participantCount}人` : ""}
+                            </span>
+                          )}
                         </span>
                         <span className="text-[11px] text-muted shrink-0">{g.members?.length || 0}人</span>
                       </div>

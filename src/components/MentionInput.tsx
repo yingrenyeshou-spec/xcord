@@ -6,6 +6,7 @@ import { Hash } from "lucide-react";
 import { CHAT_COMMANDS, type ChatCommandMeta } from "@/lib/chatCommands";
 import { ALL_EMOJIS } from "./EmojiPicker";
 import { topColorRole } from "@/lib/permissions";
+import { getRecentHashtags, filterHashtagCandidates } from "@/lib/recentHashtags";
 import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
 import UserBadge from "./UserBadge";
 
@@ -156,6 +157,13 @@ function detectChannelTrigger(text: string, cursor: number) {
   };
 }
 
+// 2026-12-07 日次 #7: "#" ハッシュタグ補完のトリガー検出。
+// チャンネル補完と同じ位置・文字種で検出する (channels が渡されていない
+// 入力欄で使う。渡されている場合はチャンネル補完が優先される)。
+function detectHashtagTrigger(text: string, cursor: number) {
+  return detectChannelTrigger(text, cursor);
+}
+
 const MentionInput = forwardRef<MentionInputHandle, MentionInputProps>(function MentionInput(
   {
     value,
@@ -189,18 +197,29 @@ const MentionInput = forwardRef<MentionInputHandle, MentionInputProps>(function 
   // ないため、ネイティブの maxLength (生文字数で切る) は使わず、ここで
   // 切り詰める。超過分は末尾の非空白から削り、先頭・末尾の空白は残す。
   const composingRef = useRef(false);
+  // 2026-12-07 日次 #8: 切り捨てが発生したらトーストで知らせる (従来は無言で
+  // 削っていたため、貼り付けた長文の末尾が欠けたまま投稿されていた)。
+  // 連続入力で毎回鳴らないよう、前回から 3 秒以内の切り捨てでは鳴らさない。
+  const lastClampToastAtRef = useRef(0);
+  const notifyTruncated = () => {
+    const now = Date.now();
+    if (now - lastClampToastAtRef.current < 3000) return;
+    lastClampToastAtRef.current = now;
+    window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: `${maxLength}字を超えたため末尾を切りました`, kind: "discord" } }));
+  };
   const clampMaxLength = (text: string): string => {
     if (maxLength == null) return text;
     const trimmed = text.trim();
     if (trimmed.length <= maxLength) return text;
+    notifyTruncated();
     const excess = trimmed.length - maxLength;
     const lead = text.slice(0, text.length - text.trimStart().length);
     const trail = text.slice(text.trimEnd().length);
     return lead + trimmed.slice(0, trimmed.length - excess) + trail;
   };
 
-  // "mention" = @ユーザー検索, "emoji" = :カスタム絵文字, "command" = /ショートカットコマンド, "channel" = #チャンネル
-  const [mode, setMode] = useState<"mention" | "emoji" | "command" | "channel" | null>(null);
+  // "mention" = @ユーザー検索, "emoji" = :カスタム絵文字, "command" = /ショートカットコマンド, "channel" = #チャンネル, "hashtag" = #ハッシュタグ
+  const [mode, setMode] = useState<"mention" | "emoji" | "command" | "channel" | "hashtag" | null>(null);
   const [query, setQuery] = useState<string | null>(null);
   const [triggerStart, setTriggerStart] = useState(-1);
   const [results, setResults] = useState<Suggestion[]>([]);
@@ -254,12 +273,26 @@ const MentionInput = forwardRef<MentionInputHandle, MentionInputProps>(function 
 
     const channel = detectChannelTrigger(text, cursor);
     if (channel) {
-      const channelKey = `channel:${channel.start}:${channel.query}`;
-      if (activeMentionRef.current !== channelKey) {
-        activeMentionRef.current = channelKey;
+      // 2026-12-07 日次 #7: channels が渡されている入力欄 (サーバー内チャット)
+      // では # はチャンネル補完のまま。渡されていない入力欄 (コンポーザー等)
+      // では # をハッシュタグ補完にする (従来は無反応だった)。
+      if (channels?.length) {
+        const channelKey = `channel:${channel.start}:${channel.query}`;
+        if (activeMentionRef.current !== channelKey) {
+          activeMentionRef.current = channelKey;
+          setHighlight(0);
+        }
+        setMode("channel");
+        setTriggerStart(channel.start);
+        setQuery(channel.query);
+        return;
+      }
+      const hashtagKey = `hashtag:${channel.start}:${channel.query}`;
+      if (activeMentionRef.current !== hashtagKey) {
+        activeMentionRef.current = hashtagKey;
         setHighlight(0);
       }
-      setMode("channel");
+      setMode("hashtag");
       setTriggerStart(channel.start);
       setQuery(channel.query);
       return;
@@ -463,6 +496,31 @@ const MentionInput = forwardRef<MentionInputHandle, MentionInputProps>(function 
       .map((c: any) => ({ id: String(c?.id), name: String(c?.name || ""), type: c?.type }));
   }, [mode, query, channels]);
 
+  // 2026-12-07 日次 #7: # ハッシュタグ候補。
+  // 人気タグは /api/trending/hashtags、最近使ったタグはローカル保存から。
+  // どちらも取れなければ空になり、ドロップダウンは出ない (無害)。
+  type HashtagSuggestion = { tag: string; postCount?: number; recent?: boolean };
+  const { data: trendingHashtags } = useSWR<{ trending?: { tag: string; postCount: number }[] }>(
+    mode === "hashtag" ? "/api/trending/hashtags?limit=30" : null,
+    emojiFetcher
+  );
+  const hashtagResults = useMemo<HashtagSuggestion[]>(() => {
+    if (mode !== "hashtag" || query === null) return [];
+    const q = query.toLowerCase();
+    const recent = filterHashtagCandidates(getRecentHashtags(), q).map((tag) => ({ tag, recent: true }));
+    const trendingList = trendingHashtags?.trending ?? [];
+    const trending = filterHashtagCandidates(
+      trendingList.map((t) => t.tag),
+      q
+    )
+      .filter((tag) => !recent.some((r) => r.tag === tag))
+      .map((tag) => ({
+        tag,
+        postCount: trendingList.find((t) => t.tag === tag)?.postCount,
+      }));
+    return [...recent, ...trending].slice(0, 8);
+  }, [mode, query, trendingHashtags]);
+
   // :絵文字 候補: 既に取得済みのサーバー絵文字一覧をクライアント側で前方一致フィルタするだけなので即時表示できる
   const emojiResults = useMemo(() => {
     if (mode !== "emoji" || query === null || !allEmojis?.length) return [];
@@ -548,6 +606,11 @@ const MentionInput = forwardRef<MentionInputHandle, MentionInputProps>(function 
     replaceTriggerWithText(`#${channel.name} `);
   };
 
+  // 2026-12-07 日次 #7: # ハッシュタグも "#タグ名 " のテキスト挿入で完結する。
+  const selectHashtag = (tag: string) => {
+    replaceTriggerWithText(`#${tag} `);
+  };
+
   // 候補リスト全体を構築(特殊メンション → 実ユーザー の順)。
   // これを使って open 判定も行うので、特殊メンションのみが候補でも
   // ドロップダウンは表示される(ユーザーが @ を打った瞬間に候補を出したい)。
@@ -567,13 +630,17 @@ const MentionInput = forwardRef<MentionInputHandle, MentionInputProps>(function 
   const emojiOpen = mode === "emoji" && query !== null && (unicodeEmojiResults.length > 0 || emojiResults.length > 0);
   const channelOpen = mode === "channel" && query !== null && channelResults.length > 0;
   const commandOpen = mode === "command" && query !== null && commandResults.length > 0;
-  const open = mentionOpen || emojiOpen || channelOpen || commandOpen;
+  // 2026-12-07 日次 #7: 候補が無ければ開かない (無害に何も出さない)。
+  const hashtagOpen = mode === "hashtag" && query !== null && hashtagResults.length > 0;
+  const open = mentionOpen || emojiOpen || channelOpen || commandOpen || hashtagOpen;
   const activeCount = mentionOpen
     ? mergedMentions.length + roleResults.length
     : emojiOpen
     ? unicodeEmojiResults.length + emojiResults.length
     : channelOpen
     ? channelResults.length
+    : hashtagOpen
+    ? hashtagResults.length
     : commandResults.length;
 
   // グローバル index でハイライトを制御するための先頭オフセット
@@ -631,6 +698,10 @@ const MentionInput = forwardRef<MentionInputHandle, MentionInputProps>(function 
           else selectEmoji(emojiResults[highlight - emojiUnicodeCount]);
         }
         else if (channelOpen) selectChannel(channelResults[highlight]);
+        else if (hashtagOpen) {
+          const tag = hashtagResults[highlight];
+          if (tag) selectHashtag(tag.tag);
+        }
         else selectCommand(commandResults[highlight]);
         return;
       }
@@ -708,6 +779,8 @@ const MentionInput = forwardRef<MentionInputHandle, MentionInputProps>(function 
             : (emojiResults[highlight - emojiUnicodeCount] ? `${listboxId}-${emojiResults[highlight - emojiUnicodeCount].id}` : undefined)
           : channelOpen
           ? (channelResults[highlight] ? `${listboxId}-channel-${channelResults[highlight].id}` : undefined)
+          : hashtagOpen
+          ? (hashtagResults[highlight] ? `${listboxId}-hashtag-${hashtagResults[highlight].tag}` : undefined)
           : (commandResults[highlight] ? `${listboxId}-${commandResults[highlight].command}` : undefined)
         : undefined,
   };
@@ -942,6 +1015,44 @@ const MentionInput = forwardRef<MentionInputHandle, MentionInputProps>(function 
                 <div className="suggest-primary font-medium">#{channel.name}</div>
                 <div className="suggest-secondary">
                   {channel.type === "voice" ? "ボイスチャンネル" : "テキストチャンネル"}
+                </div>
+              </div>
+            </button>
+          ))}
+        </div>
+      )}
+      {hashtagOpen && (
+        <div
+          id={listboxId}
+          role="listbox"
+          className={`suggest-list absolute ${dropdownPositionClass} left-0 w-80 max-w-[92vw] dropdown-menu z-50`}
+        >
+          {hashtagResults.map((item, index) => (
+            <button
+              id={`${listboxId}-hashtag-${item.tag}`}
+              key={item.tag}
+              type="button"
+              role="option"
+              aria-selected={index === highlight}
+              onMouseDown={(event) => {
+                event.preventDefault();
+                selectHashtag(item.tag);
+              }}
+              onMouseEnter={() => setHighlight(index)}
+              className={`suggest-row w-full text-left text-sm transition-colors ${
+                index === highlight ? "bg-tertiary" : "hover:bg-tertiary/60"
+              }`}
+            >
+              <span
+                aria-hidden
+                className="w-6 h-6 rounded-full flex items-center justify-center text-[11px] font-bold shrink-0 bg-tertiary"
+              >
+                <Hash size={13} />
+              </span>
+              <div className="min-w-0 flex-1">
+                <div className="suggest-primary font-medium">#{item.tag}</div>
+                <div className="suggest-secondary">
+                  {item.recent ? "最近使ったタグ" : item.postCount != null ? `${item.postCount}件の投稿` : "ハッシュタグ"}
                 </div>
               </div>
             </button>

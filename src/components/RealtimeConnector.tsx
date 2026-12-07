@@ -177,9 +177,14 @@ export default function RealtimeConnector({
     }, IDLE_CHECK_MS);
 
     // いまその通知の行き先を開いていて、画面もアクティブなら、通知は不要(二重に出さない)
+    // 2026-12-07 blitz C2 (2341 #2): 比較前に href のクエリ (?...) と
+    // ハッシュ (#...) を除去する。従来は pathname と href をそのまま比較
+    // していたため、/settings?tab=privacy や ?game=... 付きの行き先では
+    // 閲覧中判定が常に false になりバナー・OS通知・効果音が鳴っていた。
     const isViewing = (href?: string) => {
       if (!href || typeof document === "undefined") return false;
-      return document.visibilityState === "visible" && document.hasFocus() && window.location.pathname === href;
+      const path = href.split("?")[0].split("#")[0];
+      return document.visibilityState === "visible" && document.hasFocus() && window.location.pathname === path;
     };
     // 通知ページを開いている最中は、通知系バナーは出さない（一覧自体が更新されるため）。
     // DM バナーは別画面の話なので出す。
@@ -229,10 +234,13 @@ export default function RealtimeConnector({
       // 同じタグの連続通知はバナー側で1枚にまとめて件数表示する。
       const bannerTypes = [
         "channel_message", "mention", "dm", "post", "group_message", "announcement",
-        "like", "reaction", "repost", "follow", "follow_request", "comment", "game_hosted",
+        "like", "reaction", "repost", "follow", "follow_request", "friend_accepted", "comment", "game_hosted",
         // 2026-11-22 2341 #11: グループ招待・管理人任命／解任もバナー対象にする。
         // 2026-11-23 2141 #11: オーナー譲渡もバナー対象にする。
         "group_invite", "group_admin_promoted", "group_admin_demoted", "group_owner_transferred",
+        // 2026-12-07 blitz J班 #20: グループ通話の開始もバナー対象にする
+        // (通知レベル "all" のメンバーにだけサーバーが送る)。
+        "group_call_started",
       ];
       // UI効果音（C提案）：見ている画面の通知・取り込み中は鳴らさない。
       // バナー対象の通知だけ鳴らす（バナーのON/OFFとは独立した設定）。
@@ -297,6 +305,20 @@ export default function RealtimeConnector({
           });
         }
       }
+    };
+
+    // 2026-12-07 連続スイープ 0541 #7: グループ通話の開始／終了を DM 一覧へ
+    // 転送する。サーバーは group:call-started を開始時に各メンバーの
+    // user:<id> 部屋へ送る (notifyLevel "mentions" にも届く。通知行は
+    // "all" のみに作られるため、このソケット経路だけが mentions への
+    // 唯一の到達手段)。終了は group:call-ended (同ラウンド #8 で追加)。
+    // DM一覧は app:group-call-started / app:group-call-ended を購読して
+    // 通話中バッジを出す／消す。
+    const onGroupCallStarted = (detail: any) => {
+      window.dispatchEvent(new CustomEvent("app:group-call-started", { detail }));
+    };
+    const onGroupCallEnded = (detail: any) => {
+      window.dispatchEvent(new CustomEvent("app:group-call-ended", { detail }));
     };
 
     // 2026-11-26 1341 #4: DM の既読を会話画面へ即時反映する。
@@ -365,6 +387,8 @@ export default function RealtimeConnector({
     s.on("dm:read", onDmRead);
     s.on("unread:changed", onUnreadChanged);
     s.on("auth:expired", onAuthExpired);
+    s.on("group:call-started", onGroupCallStarted);
+    s.on("group:call-ended", onGroupCallEnded);
     // N-BGM2: クイックプレイのマッチング成立を、ファイター画面の外でも知らせる。
     // ファイター画面を表示中のときは黙る (画面側が試合開始を処理するため)。
     // バナーは sticky (自動で消えない) で、タップでファイター画面へ行く。
@@ -424,6 +448,8 @@ export default function RealtimeConnector({
       s.off("dm:read", onDmRead);
       s.off("unread:changed", onUnreadChanged);
       s.off("auth:expired", onAuthExpired);
+      s.off("group:call-started", onGroupCallStarted);
+      s.off("group:call-ended", onGroupCallEnded);
       s.off("fighter:start", onFighterStart);
       window.removeEventListener("presence:visibility-changed", onVisibilityChanged as EventListener);
       window.removeEventListener("presence:status-changed", onStatusChanged as EventListener);
@@ -483,6 +509,8 @@ function toastMeta(n: any): { avatarUrl?: string | null; href: string } {
     case "group_admin_promoted":
     case "group_admin_demoted":
     case "group_owner_transferred":
+    // 2026-12-07 blitz J班 #20: グループ通話の開始通知もグループ画面へ。
+    case "group_call_started":
       return { avatarUrl: n.actor?.avatarUrl, href: n.entityId ? `/groups/${n.entityId}` : "/home" };
     case "like":
     case "reaction":
@@ -495,6 +523,10 @@ function toastMeta(n: any): { avatarUrl?: string | null; href: string } {
       // 2026-11-28 日次 #6: フォロー申請の行き先は設定のプライバシータブ
       // （申請一覧）。linkFor と同じ /settings?tab=privacy にする。
       return { avatarUrl: n.actor?.avatarUrl, href: "/settings?tab=privacy" };
+    // 2026-12-07 blitz C1フォローアップ: フレンド申請の承認通知は
+    // 承認者のプロフィールへ（通知一覧の linkFor と同じ行き先）。
+    case "friend_accepted":
+      return { avatarUrl: n.actor?.avatarUrl, href: n.actor?.username ? `/profile/${n.actor.username}` : "/friends" };
     // 2026-11-28 日次 #4: 通報解決に詳細ページは無い。OS通知をタップした
     // 場合は通知一覧（プレビュー文面がある場所）へ行く（/home にはしない）。
     case "report_resolved":
@@ -536,6 +568,9 @@ function bannerTitleText(n: any): { title: string; text: string } {
       return { title: who || "だれか", text: "あなたをフォローしました" };
     case "follow_request":
       return { title: who || "だれか", text: "フォロー申請が届きました" };
+    // 2026-12-07 blitz C1フォローアップ: フレンド申請の承認通知のバナー文言。
+    case "friend_accepted":
+      return { title: who || "だれか", text: "あなたのフレンド申請を承認しました" };
     case "comment": {
       const body = n.preview ? `: ${n.preview}` : "";
       return { title: who || "だれか", text: `あなたの投稿に返信しました${body}` };
@@ -563,6 +598,12 @@ function bannerTitleText(n: any): { title: string; text: string } {
       const where = n.contextLabel ? `【${n.contextLabel}】` : "";
       return { title: who || "だれか", text: `${where}グループのオーナーになりました` };
     }
+    // 2026-12-07 blitz J班 #20: グループ通話の開始バナー (タップでグループ画面へ。
+    // 開けば既存の group:call-state 購読で通話中バナー＋参加ボタンが出る)。
+    case "group_call_started": {
+      const where = n.contextLabel ? `【${n.contextLabel}】` : "";
+      return { title: who || "だれか", text: `${where}グループ通話が始まりました — 参加するにはタップ` };
+    }
     // 2026-11-26 日次 #7: 通報解決のバナー文言。
     case "report_resolved":
       return { title: who || "Xcord", text: n.preview || "あなたの通報に対応しました" };
@@ -584,6 +625,11 @@ function notifText(n: any) {
       return "新しいフォロワーがいます";
     case "follow_request":
       return "フォロー申請が届きました";
+    // 2026-12-07 blitz C1フォローアップ: フレンド申請の承認通知の OS 通知文言。
+    case "friend_accepted": {
+      const who = n.actor?.displayName || n.actor?.username || "だれか";
+      return `${who}さんがあなたのフレンド申請を承認しました`;
+    }
     case "announcement":
       return n.preview ? `管理アカウントからお知らせ: ${n.preview}` : "管理アカウントからお知らせが届きました";
     case "mention": {
@@ -644,6 +690,12 @@ function notifText(n: any) {
       const who = n.actor?.displayName || n.actor?.username || "だれか";
       const where = n.contextLabel ? `【${n.contextLabel}】` : "";
       return `${where}${who}さんがグループのオーナー権限をあなたに譲渡しました`;
+    }
+    // 2026-12-07 blitz J班 #20: グループ通話の開始の OS 通知文言。
+    case "group_call_started": {
+      const who = n.actor?.displayName || n.actor?.username || "だれか";
+      const where = n.contextLabel ? `【${n.contextLabel}】` : "";
+      return `${where}${who}さんがグループ通話を開始しました`;
     }
     // 2026-11-26 日次 #7: 通報解決の OS 通知文言。
     case "report_resolved":

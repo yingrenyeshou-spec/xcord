@@ -156,8 +156,8 @@ export default function ExplorePage() {
   // 2026-12-06 連続スイープ 0741 #7: 429 時に無限リトライしないよう
   // shouldRetryOnError: false を付ける (同ページの検索・フィードキーと同じ方式)。
   const { data: suggested, mutate: mutateSuggested } = useSWR(!q ? "/api/users/suggested?limit=5" : null, fetcher, { shouldRetryOnError: false });
-  const { data: trendingData } = useSWR(!q ? "/api/trending/hashtags?limit=8" : null, fetcher);
-  const { data: savedData, mutate: mutateSaved } = useSWR("/api/me/saved-searches", fetcher);
+  const { data: trendingData } = useSWR(!q ? "/api/trending/hashtags?limit=8" : null, fetcher, { shouldRetryOnError: false });
+  const { data: savedData, mutate: mutateSaved } = useSWR("/api/me/saved-searches", fetcher, { shouldRetryOnError: false });
   const savedSearches: any[] = savedData?.saved || [];
   // 2026-11-22 2341 #14: 保存済み判定も小文字で比較する。サーバーは保存時に
   // 小文字化するため、「IVE」と入力すると保存済みなのにボタンが残っていた。
@@ -184,10 +184,13 @@ export default function ExplorePage() {
       setSaveSearchBusy(false);
     }
   };
-  const deleteSaved = async (id: string) => {
+  const deleteSaved = async (id: string, query?: string) => {
     // 2026-11-28 0741 #12: busy ガードを付ける (従来は連打で
     // DELETE が二重送信されていた)。
     if (deleteSavedBusy) return;
+    // 2026-12-07 blitz C2 (2341 #15): 削除前に確認を入れる。従来は
+    // confirm なしで即 DELETE だった（リスト削除と同じ流儀）。
+    if (!confirm(query ? `保存済み検索「${query}」を削除しますか?` : "保存済み検索を削除しますか?")) return;
     setDeleteSavedBusy(id);
     try {
       const res = await fetch(`/api/me/saved-searches/${id}`, { method: "DELETE" });
@@ -398,7 +401,7 @@ export default function ExplorePage() {
             {savedSearches.map((sv: any) => (
               <span key={sv.id} className="inline-flex items-center gap-1 bg-tertiary rounded-full pl-3 pr-1 py-1 text-sm">
                 <button onClick={() => setQ(sv.query)} className="hover:underline">{sv.query}</button>
-                <button onClick={() => deleteSaved(sv.id)} disabled={deleteSavedBusy === sv.id} className="text-muted hover:text-primary p-0.5 disabled:opacity-50" title="保存を削除" aria-label="保存を削除"><X size={13} /></button>
+                <button onClick={() => deleteSaved(sv.id, sv.query)} disabled={deleteSavedBusy === sv.id} className="text-muted hover:text-primary p-0.5 disabled:opacity-50" title="保存を削除" aria-label="保存を削除"><X size={13} /></button>
               </span>
             ))}
           </div>

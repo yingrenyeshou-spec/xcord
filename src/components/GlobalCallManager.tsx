@@ -51,6 +51,13 @@ export default function GlobalCallManager() {
   const inGames = pathname?.startsWith("/games") ?? false;
   const [incoming, setIncoming] = useState<IncomingCallInfo | null>(null);
   const [activeCall, setActiveCall] = useState<{ callId: string; partnerUserId: string; partnerName: string; video: boolean; autoStart: boolean; isCaller: boolean } | null>(null);
+  // 2026-12-07 blitz I班 #3: DM通話の最小化状態。最小化中は CallModal を
+  // floating（ドラッグできる窓）で表示し、通話は継続する。全画面に戻す
+  // ボタンで復帰する。通話が終わる・変わるとリセットする。
+  const [dmMinimized, setDmMinimized] = useState(false);
+  useEffect(() => {
+    if (!activeCall) setDmMinimized(false);
+  }, [activeCall]);
   // onIncoming は meId 依存の effect 内で登録されるため、state を直接見ると
   // マウント時の古い値を掴む。最新の通話状態は ref 経由で見る。
   const incomingRef = useRef(incoming);
@@ -364,6 +371,12 @@ export default function GlobalCallManager() {
     try {
       if (typeof document !== "undefined" && document.fullscreenElement) await document.exitFullscreen();
     } catch {}
+    // 2026-12-07 blitz I班 #13: ポインターロック中（Fortnite 等）は
+    // 着信バナーが押せないため、応答時にロックも外す（FortniteGame 側でも
+    // 着信時に自動解除する。こちらはロック中の応答経路の保険）。
+    try {
+      if (typeof document !== "undefined" && document.pointerLockElement) document.exitPointerLock();
+    } catch {}
     try {
       await fetch(`/api/dm/${target.from}/call`, {
         method: "PATCH",
@@ -400,7 +413,9 @@ export default function GlobalCallManager() {
           video={activeCall.video}
           autoStart={activeCall.autoStart}
           isCaller={activeCall.isCaller}
-          floating={inGames}
+          floating={inGames || dmMinimized}
+          onMinimize={inGames ? undefined : () => setDmMinimized(true)}
+          onRestoreFullscreen={dmMinimized && !inGames ? () => setDmMinimized(false) : undefined}
           onEnd={() => setActiveCall(null)}
         />
       )}

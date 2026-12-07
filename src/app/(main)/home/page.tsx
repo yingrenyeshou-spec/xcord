@@ -98,6 +98,47 @@ export default function HomePage() {
   const requestIdRef = useRef(0);
   // 表示済み判定用の id 集合（返信・自分の投稿・重複は数えない）。
   const postIdsRef = useRef<Set<string>>(new Set());
+  // 2026-12-07 日次 #2: このタブで投稿した投稿のキー集合。PostComposer /
+  // モーダル / リポストの onPosted → prependPost で記録し、ソケットの
+  // post:new のエコー (別端末・別タブの自分の投稿はここに無い) と区別する。
+  // キーは postIdsRef と同じ形 (リポスト行は `rp-${repostId}`、素は id)。
+  // 500 件を超えたら古いものから捨てる (無限に増やさない)。
+  const ownPostedKeysRef = useRef<Set<string>>(new Set());
+  // 2026-12-07 日次 #3: アクティブなリストのメンバー id 集合。ピン留め
+  // リスト取得時にはメンバーを持たないため、リストタブに入ったときに
+  // /api/lists/[id]?membersLimit=500 で取得する (最大 500 人まで)。
+  // loaded が false の間はメンバー判定ができないため prependPost / onNew
+  // はリストタブで通さない (取得失敗時も同じ。refresh で一覧は出る)。
+  const listMemberIdsRef = useRef<Set<string>>(new Set());
+  const listMembersLoadedRef = useRef(false);
+  useEffect(() => {
+    if (!scope.startsWith("list:")) {
+      listMemberIdsRef.current = new Set();
+      listMembersLoadedRef.current = false;
+      return;
+    }
+    const listId = scope.slice(5);
+    listMemberIdsRef.current = new Set();
+    listMembersLoadedRef.current = false;
+    let cancelled = false;
+    fetcher(`/api/lists/${encodeURIComponent(listId)}?membersLimit=500`)
+      .then((data: any) => {
+        if (cancelled) return;
+        const ids = new Set<string>(
+          (Array.isArray(data?.members) ? data.members : [])
+            .map((m: any) => m?.user?.id || m?.userId)
+            .filter(Boolean)
+        );
+        listMemberIdsRef.current = ids;
+        listMembersLoadedRef.current = true;
+      })
+      .catch(() => {
+        // 取得失敗時は loaded のまま false (判定不能のため通さない)。
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [scope]);
   // 2026-11-24 19:41 #6: 初回読込中に post:new で数えた投稿のキー集合。
   // postIdsRef は posts の useEffect で同期されるため、読込完了時点では
   // まだ空 (古いタブの値) で照合に使えない。数えた時点でキーをここに
@@ -291,19 +332,51 @@ export default function HomePage() {
   const refresh = useCallback(async () => {
     if (refreshing) return;
     setRefreshing(true);
+    // 2026-12-07 blitz 1941 #4: loadFirstPage と同じく、この読込中に
+    // 数える分だけを照合するため、前の読込で残ったキーを捨てる。
+    pendingNewIdsRef.current.clear();
+    // 取得開始時点の一覧キーも控える。取得中に挿入された行は、post:new
+    // 経由でなくても (自分の投稿の onPosted 等) ここで拾える。
+    const postKey = (p: any) => (p.repostId ? `rp-${p.repostId}` : p.id);
+    const beforeKeys = new Set((postsRef.current || []).map(postKey));
     try {
       const requestId = ++requestIdRef.current;
       const list = await fetchFirstPage();
       // タブ切替で新しい読み込みが始まっていたら、この古い結果は破棄する。
       if (requestId !== requestIdRef.current) return;
       if (!list) throw new Error("Timeline refresh failed");
-      setPosts(list);
+      // 取得中にライブ挿入・カウントされた投稿のうち、先頭ページの
+      // スナップショットに含まれていない分を救済する (含まれている分は
+      // スナップショット側にあるため数えない)。挿入済みの行は先頭に戻し、
+      // スクロール中で件数だけ数えられた分はピルに残す。
+      // (従来は setPosts(list) で丸ごと置き換え、ピルも 0 にしていたため、
+      //  取得直前に届いた新着1件が手動更新するまで一覧に出なかった)。
+      const snapshotKeys = new Set(list.map(postKey));
+      const arrived = (postsRef.current || []).filter((p: any) => {
+        const k = postKey(p);
+        return !beforeKeys.has(k) && !snapshotKeys.has(k);
+      });
+      const arrivedKeys = new Set(arrived.map(postKey));
+      let countedOnly = 0;
+      pendingNewIdsRef.current.forEach((k) => {
+        if (!snapshotKeys.has(k) && !arrivedKeys.has(k)) countedOnly++;
+      });
+      pendingNewIdsRef.current.clear();
+      // リポスト行が届いた投稿の素の行は、スナップショット側にあっても
+      // リポスト行で置き換える (prependPost と同じ規則)。
+      const merged = [
+        ...arrived,
+        ...list.filter((p: any) => !arrived.some((a: any) => a.repostId && a.id === p.id)),
+      ];
+      setPosts(merged);
       loadedScopeRef.current = scope;
       setFeedError(false);
-      applyFirstPageMeta(list);
+      applyFirstPageMeta(merged);
       // 2026-11-23 日次 #5: 新着ピルは fetch 成功後にだけ消す。従来は成功前に
       // 0 にしていたため、通信失敗時にピルが消えたまま新着が反映されなかった。
-      setNewCount(0);
+      // 取得中に届いてスナップショットに無い分は残す (0 にすると再取得の
+      // 手がかりが消える。1941 #4)。
+      setNewCount(countedOnly);
     } catch {
       // 初回読み込み中に手動更新した場合も、スケルトンだけが残らないようにする。
       // 失敗時はピルを残し、後からタップで再試行できるようにする。
@@ -326,12 +399,31 @@ export default function HomePage() {
     // 2026-11-24 19:41 #2: 素の返信は先頭に出さないが、返信のリポスト行
     // (repostedBy 付き) はフィードの取得対象のため受け入れる。
     if (post.parentId && !post.repostedBy) return;
-    // 日次 11-16 #3: 固定リストのタブでは、リストに入っていない自分の投稿を
-    // 先頭に出さない (リストの内容と一致しないため)。
-    if (scope.startsWith("list:")) return;
+    // 2026-12-07 日次 #3: 固定リストのタブでは、メンバー判定をして通す。
+    // リスト TL はメンバーの投稿＋メンバーのリポスト行だけを返すため、
+    // 行の主体 (リポスト行は repostedBy、素は author) がメンバーでなければ
+    // 先頭に出さない。メンバー情報が未取得 (loaded=false) の間も通さない。
+    if (scope.startsWith("list:")) {
+      if (!listMembersLoadedRef.current) return;
+      const actorId = post.repostedBy?.id ?? post.author?.id;
+      if (!actorId || !listMemberIdsRef.current.has(actorId)) return;
+    }
     // 2026-11-29 19:41 #6: 親しい友達タブでは close 限定の投稿だけ先頭に出す
     // (onNew の close 判定と同じ条件。公開投稿が close タブに入るのを防ぐ)。
     if (scope === "close" && post.visibility !== "close") return;
+    // 2026-12-07 日次 #2: このタブで投稿した投稿のキーを記録する (ソケット
+    // の post:new エコーと区別するため。別端末・別タブの自分の投稿は
+    // ここに無いので onNew 側で通る)。素は author、リポスト行は
+    // repostedBy が自分のときだけ記録する (他人が自分の投稿をリポスト
+    // した行は別キーなので弾かれない)。
+    if (post.author?.id === session?.user?.id || post.repostedBy?.id === session?.user?.id) {
+      const ownKey = post.repostId ? `rp-${post.repostId}` : post.id;
+      ownPostedKeysRef.current.add(ownKey);
+      if (ownPostedKeysRef.current.size > 500) {
+        const first = ownPostedKeysRef.current.values().next().value;
+        if (first) ownPostedKeysRef.current.delete(first);
+      }
+    }
     // 2026-11-28 0341 #5: 深くスクロールしているときは挿入せず件数だけ数える
     // (onNew の deliver() と同じ規則。先頭への挿入で表示中の内容がずれるのを防ぐ)。
     // モーダルからの投稿もここを通る (app:post-created → prependPost)。
@@ -513,15 +605,26 @@ export default function HomePage() {
       // (repostedBy 付き) はフィードの取得対象のため受け入れる。
       if (!post?.id) return;
       if (post.parentId && !post.repostedBy) return;
-      // 2026-11-23 日次 #1: 自分の投稿は prependPost 経由で反映されるため
-      // 数えないが、他人が自分の投稿をリポストしたもの (repostedBy 付き) は
-      // その経路が無いため弾かず、タイムラインへライブ反映する。
-      if (!post.repostedBy && post.author?.id === session?.user?.id) return;
+      // 2026-12-07 日次 #2: このタブで投稿したもの (prependPost で記録済み)
+      // だけ弾く。別端末・別タブで投稿した自分の投稿はここに無いため通し、
+      // prependPost 側のキー重複除去で二重挿入を防ぐ。リポスト行
+      // (repostedBy 付き) は別キーのため、他人のリポストも自分のリポストの
+      // エコー以外は弾かれない。
+      if (!post.repostedBy && post.author?.id === session?.user?.id) {
+        if (ownPostedKeysRef.current.has(post.id)) return;
+      } else if (post.repostedBy?.id === session?.user?.id) {
+        const ownKey = post.repostId ? `rp-${post.repostId}` : post.id;
+        if (ownPostedKeysRef.current.has(ownKey)) return;
+      }
       const key = post.repostId ? `rp-${post.repostId}` : post.id;
       if (postIdsRef.current.has(key)) return;
-      // 2026-11-20 19:41 #11: 表示済みの素の投稿のリポストは新規として数えない。
-      // refresh すると mergeFeedPosts が既存行に潰すため一覧は増えない。
-      if (post.repostId && postIdsRef.current.has(post.id)) return;
+      // 2026-12-07 日次 #9: 表示済みの素の投稿のリポストは、スクロール中で
+      // 件数だけ数える場合にのみスキップする。先頭にいるときは deliver()
+      // → prependPost に渡し、素の行をリポスト行で置き換える (prependPost
+      // の `post.repostId && item.id === post.id` による除去が効く)。
+      if (post.repostId && postIdsRef.current.has(post.id)) {
+        if ((scrollRef.current?.scrollTop ?? 0) >= 40) return;
+      }
       // 03:41 #6: 届かない投稿は数えない。isHiddenPost と同じ判定
       // (ミュート/ブロック、feedHide、センシティブ非表示、ミュートワード)。
       // ピルをタップした refresh はフィルタ済みフィードを返すため、これらは
@@ -539,6 +642,12 @@ export default function HomePage() {
           setNewCount((c) => c + 1);
           return;
         }
+        // 2026-12-07 blitz 1941 #4: 一覧があるときもキーを残す。refresh()
+        // の取得中に挿入・カウントされた投稿を、完了時にスナップショットと
+        // 照合して救済するため (loadFirstPage と同じ pendingNewIdsRef)。
+        // loadFirstPage / refresh() が開始時に clear するため、ここに残る
+        // のは直近の読込中に届いた分だけになる。
+        pendingNewIdsRef.current.add(key);
         if ((scrollRef.current?.scrollTop ?? 0) < 40) {
           prependPost(post);
         } else {
@@ -547,24 +656,34 @@ export default function HomePage() {
       };
       const scopeNow = scopeRef.current;
       // スコープ外の投稿は数えない・挿入しない。
-      // - 固定リスト: 投稿がリストに入っているか判定できないため数えない
-      //   (prependPost もリストでは挿入しない)。タブ切替時の読み直しで反映される。
-      // - フォロー中: フォローしていない作者の投稿は refresh しても出て
-      //   こないため、ピルを出さない (出してもタップ後に何も増えない)。
-      //   フォロー状態は /api/users/:username の isFollowing で確認する
-      //   (onRepostRemoved と同じ経路)。確認できない場合は数える側に倒す。
-      if (scopeNow.startsWith("list:")) return;
+      // - 固定リスト: 行の主体 (リポスト行は repostedBy、素は author) が
+      //   アクティブなリストのメンバーでなければ数えない・挿入しない
+      //   (2026-12-07 日次 #3。メンバー情報が未取得の間も通さない)。
+      //   メンバーなら prependPost / deliver() を通す。
+      if (scopeNow.startsWith("list:")) {
+        if (!listMembersLoadedRef.current) return;
+        const actorId = post.repostedBy?.id ?? post.author?.id;
+        if (!actorId || !listMemberIdsRef.current.has(actorId)) return;
+      }
       // 2026-11-23 19:41 #3: 親しい友達投稿は close タブ (と、API が
       // 可視性で返す すべて・おすすめ・フォロー中タブ) にだけ出す。
       // close 以外のタブに close 投稿が入らず、close タブに公開投稿が
       // 入らないようにする (従来はタブに関係なく挿入されていた)。
       if (scopeNow === "close" && post.visibility !== "close") return;
-      if (post.visibility === "close" && scopeNow !== "close" && scopeNow !== "all" && scopeNow !== "recommended" && scopeNow !== "following") return;
+      if (post.visibility === "close" && scopeNow !== "close" && scopeNow !== "all" && scopeNow !== "recommended" && scopeNow !== "following" && !scopeNow.startsWith("list:")) return;
       // 2026-11-28 0341 #2: おすすめも、リポスト行はリポスターのフォロー確認をする
       // (REST の fetchFeedReposts はフォロー中＋自分のリポスターに限定しているため、
       // ライブ側も合わせないとフォロー外のリポストが表示されてリロードで消える)。
       // 素の投稿はおすすめの取得対象 (全公開投稿) のため確認しない。
       if (scopeNow === "following" || (scopeNow === "recommended" && post.repostedBy)) {
+        // 2026-12-07 日次 #2: 自分の素の投稿はフォロー確認をしない。
+        // /api/users/:username の isFollowing は自分自身だと常に false
+        // のため、確認すると別端末で投稿した自分の投稿がフォロー中タブに
+        // 永遠に出ない (自分のリポスト行は下の分岐が既に通している)。
+        if (!post.repostedBy && post.author?.id === session?.user?.id) {
+          deliver();
+          return;
+        }
         // 2026-11-23 19:41 #2: リポスト行は元作者ではなくリポスターで
         // フォロー確認する (サーバーはリポスターがフォロー中なら行を返す)。
         // 2026-11-25 0341 #2: 自分のリポストはフォロー確認をしない。
@@ -603,7 +722,10 @@ export default function HomePage() {
             // 2026-12-04 11:41 #8: 確認中に表示済みになった／ミュート・削除
             // された投稿を配信しないよう、配信直前に再確認する。
             if (postIdsRef.current.has(key)) return;
-            if (post.repostId && postIdsRef.current.has(post.id)) return;
+            // 2026-12-07 日次 #9: 表示済みの素の投稿のリポストは、スクロール
+            // 中 (件数だけ数える場合) にのみ配信しない。先頭にいるときは
+            // deliver() → prependPost で行を置き換える。
+            if (post.repostId && postIdsRef.current.has(post.id) && (scrollRef.current?.scrollTop ?? 0) >= 40) return;
             if (isHiddenPost(post)) return;
             if (following) deliver();
           })
@@ -832,6 +954,19 @@ export default function HomePage() {
     scrollRef.current?.scrollTo({ top: 0, behavior: "smooth" });
   }, [refresh]);
 
+  // 2026-12-07 日次 #10: 既にアクティブなタブを再タップしたら、先頭へ
+  // 戻して更新する (X と同じ)。別タブへの切替は従来通り setScope のみ。
+  // おすすめ／フォロー中／親しい友達／ピン留めリストの全タブで同じ挙動。
+  // 「すべて」スコープはホームにタブ UI が無いため対象外。
+  const handleScopeTab = useCallback((target: string) => {
+    if (scope === target) {
+      scrollRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+      void refresh();
+    } else {
+      setScope(target);
+    }
+  }, [scope, refresh]);
+
   return (
     <div className="flex-1 overflow-hidden flex justify-center bg-primary min-w-0">
       <div
@@ -849,8 +984,8 @@ export default function HomePage() {
       >
         <header className="sticky top-0 bg-primary/90 backdrop-blur-xl border-b border-app z-10">
           <div className="flex relative overflow-x-auto">
-            <TabBtn active={scope === "recommended"} onClick={() => setScope("recommended")}>おすすめ</TabBtn>
-            <TabBtn active={scope === "following"} onClick={() => setScope("following")}>フォロー中</TabBtn>
+            <TabBtn active={scope === "recommended"} onClick={() => handleScopeTab("recommended")}>おすすめ</TabBtn>
+            <TabBtn active={scope === "following"} onClick={() => handleScopeTab("following")}>フォロー中</TabBtn>
             {/* ショート動画フィードは専用ページ (/videos) の縦スワイプ表示のため、
                 タブはリンクにする。既存タブの scope 切替は変えない。 */}
             <Link
@@ -904,7 +1039,7 @@ export default function HomePage() {
                 <button
                   type="button"
                   aria-current={scope === "close" ? true : undefined}
-                  onClick={() => { setScope("close"); setListsMenuOpen(false); }}
+                  onClick={() => { handleScopeTab("close"); setListsMenuOpen(false); }}
                   className={`flex w-full items-center gap-2 px-3 py-2 text-left text-sm transition-colors hover:bg-secondary/50 ${scope === "close" ? "font-bold text-primary" : "text-primary"}`}
                 >
                   <Users size={14} className="shrink-0 opacity-70" />
@@ -916,7 +1051,7 @@ export default function HomePage() {
                     <button
                       type="button"
                       aria-current={scope === `list:${l.id}` ? true : undefined}
-                      onClick={() => { setScope(`list:${l.id}`); setListsMenuOpen(false); }}
+                      onClick={() => { handleScopeTab(`list:${l.id}`); setListsMenuOpen(false); }}
                       className={`flex min-w-0 flex-1 items-center gap-2 px-3 py-2 text-left text-sm transition-colors hover:bg-secondary/50 ${scope === `list:${l.id}` ? "font-bold text-primary" : "text-primary"}`}
                     >
                       <Pin size={14} className="shrink-0 opacity-70" />

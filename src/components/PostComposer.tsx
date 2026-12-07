@@ -26,6 +26,7 @@ import { uploadAttachments, fileSignature } from "@/lib/upload";
 // (src/lib/validation.ts:6) を import して使う。正規表現をコピーして別物に
 // しない (サーバーと判定がずれないようにするため)。
 import { forbiddenControlChars } from "@/lib/validation";
+import { recordRecentHashtags } from "@/lib/recentHashtags";
 import { type AttachmentMeta } from "@/lib/videoLimits";
 // 2026-11-26 アカウント同期 Team C: 投稿下書きを /api/account/draft にも繋ぐ
 // (loadDraft で開いた時に復元、saveDraft で入力時にデバウンス保存)。
@@ -268,12 +269,28 @@ export default function PostComposer({
   // useMemo で内容ごとに固定し、送信時にも改めて確認する (submit 参照)。
   const expandedContent = useMemo(() => runChatCommand(content) ?? content, [content]);
 
+  // 2026-12-07 日次 #1: スレッド追加分も展開後の文字数で判定する。
+  // 従来はメイン本文の展開後長さしか見ず、追加分の展開後 500 字超は
+  // メイン POST 成功後のループ内でしか検出されなかったため、メインだけ
+  // 投稿されてスレッドが切れていた。ランダム系コマンドは呼び出しごとに
+  // 結果が変わるため、メインと同じく useMemo で内容ごとに固定し、送信時
+  // にも改めて確認する (submit 参照)。
+  const expandedExtras = useMemo(
+    () => extras.map((ex) => runChatCommand(ex.content) ?? ex.content),
+    [extras]
+  );
+  // 展開後 500 字超の追加分の index。無ければ -1。
+  const extrasExpandedTooLongIndex = expandedExtras.findIndex((ex) => ex.trim().length > 500);
+
   // 2026-11-23 日次 #10: 投票の有効な選択肢が 2 つ未満のときは投稿ボタンを
   // 無効にする (従来は有効で、押して初めて alert だった)。
   // 2026-11-23 19:41 #17: 重複した選択肢は 1 つと数える (従来は重複でも
   // 通り、サーバー 400 のアラートになっていた)。
+  // 2026-12-07 日次 #6: サーバー (src/app/api/posts/route.ts:1762) は
+  // 小文字化して重複判定するため、クライアントも小文字化して数える
+  // (従来は「Yes」「yes」が 2 選択肢として通り、サーバー 400 になっていた)。
   const pollValidOptions = poll
-    ? new Set(poll.options.map((o) => o.trim()).filter(Boolean)).size
+    ? new Set(poll.options.map((o) => o.trim().toLowerCase()).filter(Boolean)).size
     : 0;
   const pollValid = !poll || pollValidOptions >= 2;
 
@@ -350,6 +367,11 @@ export default function PostComposer({
   // (+ ボタン自体も本文が空のとき無効化する。下のツールバー参照)。
   const submitBlockReason =
     controlCharError ??
+    // 2026-12-07 日次 #1: 追加分の展開後 500 字超もボタンを無効にする
+    // (有効に見えて押すと中止、にならないよう canSubmit と同じ判定)。
+    (extrasExpandedTooLongIndex >= 0
+      ? `スレッドの${extrasExpandedTooLongIndex + 2}件目の展開後の文字数が500字を超えています。`
+      : null) ??
     (!hasMainContent && extras.length > 0 && !resumeThreadId
       ? "1件目の本文が空のため投稿できません。本文を入力してください。"
       : null);
@@ -359,6 +381,9 @@ export default function PostComposer({
     // (サーバーは z.string().trim().max(500))。末尾の空白・改行が多い本文
     // (495字＋改行10個) はサーバーでは有効なため、クライアントでも通す。
     expandedContent.trim().length <= 500 &&
+    // 2026-12-07 日次 #1: 追加分の展開後長さも見る (メインだけでは
+    // スレッドが途中で切れるため)。
+    extrasExpandedTooLongIndex === -1 &&
     pollValid &&
     !controlCharError &&
     (content.trim().length > 0 || images.length > 0 || !!activeQuote || !!poll ||
@@ -685,6 +710,18 @@ export default function PostComposer({
         alert("展開後の文字数が500字を超えています。短くしてから投稿してください。");
         return;
       }
+      // 2026-12-07 日次 #1: 追加分の展開後 500 字超をメイン POST の前に
+      // 検証する。従来はメイン POST 成功後のループ内でしか検出されず、
+      // メインだけ投稿されてスレッドが切れていた。ランダム系コマンドは
+      // 描画時と送信時で展開結果が変わりうるため、ここでも改めて展開する。
+      // ループ内のチェックはそのまま残す (送信直前の再確認)。
+      for (let i = 0; i < extras.length; i++) {
+        const exContent = runChatCommand(extras[i].content) ?? extras[i].content;
+        if (exContent.trim().length > 500) {
+          alert(`スレッドの${i + 2}件目の展開後の文字数が500字を超えています。短くしてから投稿してください。`);
+          return;
+        }
+      }
       let pollPayload: any = null;
       if (poll) {
         const cleaned = poll.options.map((s) => s.trim()).filter(Boolean);
@@ -789,6 +826,14 @@ export default function PostComposer({
       // 2026-11-23 日次 #9: 途中で失敗したら最後の成功投稿 ID を保持し、
       // 再試行時に残りをその返信として送れるようにする。全て成功したら消す。
       setResumeThreadId(failedIndex === -1 ? null : threadParentId);
+      // 2026-12-07 日次 #7: 投稿に成功した分のハッシュタグを最近使った
+      // タグとして記録する (ハッシュタグ補完の候補元)。失敗した追加分の
+      // タグは投稿されていないため記録しない。
+      recordRecentHashtags(finalContent);
+      for (let i = 0; i < extras.length; i++) {
+        if (failedIndex !== -1 && i >= failedIndex) break;
+        recordRecentHashtags(extras[i].content);
+      }
       playUiSound("send");
       // 2026-12-04 1141 #11: スレッド再試行の成功時も onPosted を呼ぶ
       // (従来は呼ばず、ComposePostModal が閉じなかった)。

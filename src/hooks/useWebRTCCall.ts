@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { getSocket } from "@/lib/socket";
 import { getIceServers } from "@/lib/iceServers";
 import { captureScreen, captureGameCanvas } from "@/lib/screenCapture";
+import { acquireCallWakeLock, releaseCallWakeLock } from "@/lib/callWakeLock";
 
 // DM用 1対1 WebRTC通話フック
 // callId をルームキーとしてP2P接続を確立する(2人専用のシンプルなmesh)
@@ -131,13 +132,63 @@ export function useWebRTCCall() {
       setRemoteAudioEnabled(true);
     }
   }, []);
+  // 2026-12-07 blitz I班 #23: 画面共有の実行中ガード（togglingVideoRef と同型）。
+  const togglingScreenShareRef = useRef(false);
+  // 2026-12-07 blitz I班 #17: カメラ／マイクのデバイス切断検知。
+  // トラックが ended になったら state を OFF に倒して相手へ送り、トーストで知らせる。
+  // endCall・世代切れで止めたトラックの onended は無視する（gen 照合・
+  // ストリーム在籍チェックで弾く）。
+  const handleAudioTrackEnded = useCallback((track: MediaStreamTrack, gen: number) => {
+    if (gen !== callGenRef.current) return;
+    if (!localStreamRef.current?.getAudioTracks().includes(track)) return;
+    if (!audioEnabledRef.current) return;
+    setAudioEnabled(false);
+    audioEnabledRef.current = false;
+    if (callIdRef.current) getSocket().emit("call:audio", { callId: callIdRef.current, audio: false });
+    window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "マイクが切断されました。マイクを接続し直してから、ミュートボタンでオンにし直してください", kind: "discord" } }));
+  }, []);
+  const handleVideoTrackEnded = useCallback((track: MediaStreamTrack, gen: number) => {
+    if (gen !== callGenRef.current) return;
+    if (!localStreamRef.current?.getVideoTracks().includes(track)) return;
+    if (!videoEnabledRef.current) return;
+    setVideoEnabled(false);
+    videoEnabledRef.current = false;
+    if (callIdRef.current) getSocket().emit("call:video", { callId: callIdRef.current, video: false });
+    window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "カメラが切断されました。カメラを接続し直してから、カメラボタンでオンにし直してください", kind: "discord" } }));
+  }, []);
+  // 2026-12-07 blitz I班 #17: デバイスの抜き差し検知（onended の補完）。
+  useEffect(() => {
+    const onDeviceChange = () => {
+      const stream = localStreamRef.current;
+      if (!stream) return;
+      const gen = callGenRef.current;
+      stream.getAudioTracks().forEach((t) => { if (t.readyState === "ended") handleAudioTrackEnded(t, gen); });
+      stream.getVideoTracks().forEach((t) => { if (t.readyState === "ended") handleVideoTrackEnded(t, gen); });
+    };
+    try {
+      navigator.mediaDevices?.addEventListener("devicechange", onDeviceChange);
+    } catch {}
+    return () => {
+      try {
+        navigator.mediaDevices?.removeEventListener("devicechange", onDeviceChange);
+      } catch {}
+    };
+  }, [handleAudioTrackEnded, handleVideoTrackEnded]);
   // startCall で登録した call:* リスナーの解除関数。外さないと通話を繰り返す
   // たびに古いハンドラが残り、2回目以降の通話でシグナリングを二重処理する。
   const listenersCleanupRef = useRef<(() => void) | null>(null);
 
   const cleanup = useCallback(() => {
+    // 2026-12-07 blitz I班 #15: 通話終了時に WakeLock を解放する
+    // （未取得なら何もしない。参照カウントで多重解放を防ぐ）。
+    releaseCallWakeLock();
     // 2026-11-22 1341 #2: getUserMedia 待機中の開始試行を取り消す。
     callGenRef.current++;
+    // 2026-12-07 blitz #1: 通話先を忘れる。残っていると、取得中の
+    // startScreenShareWithTrack が「通話中」と誤認して共有トラックを
+    // screenTrackRef に残す（次回通話の createPeerConnection が載せる）。
+    callIdRef.current = null;
+    myUserIdRef.current = null;
     listenersCleanupRef.current?.();
     listenersCleanupRef.current = null;
     iceRecoveryTimersRef.current.forEach((t) => window.clearTimeout(t));
@@ -350,11 +401,13 @@ export function useWebRTCCall() {
     let stream: MediaStream;
     let actualVideo = video;
     try {
-      stream = await navigator.mediaDevices.getUserMedia({ video, audio: true });
+      // 2026-12-07 blitz I班 #6: エコーキャンセル・ノイズ抑制・自動ゲインを付ける
+      // （ボイスチャンネルと同じ constraints。素の audio: true だと自分の声が相手に返る）。
+      stream = await navigator.mediaDevices.getUserMedia({ video, audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
     } catch (e) {
       if (!video) throw e;
       try {
-        stream = await navigator.mediaDevices.getUserMedia({ video: false, audio: true });
+        stream = await navigator.mediaDevices.getUserMedia({ video: false, audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
       } catch {
         throw e;
       }
@@ -369,6 +422,11 @@ export function useWebRTCCall() {
     }
     localStreamRef.current = stream;
     setLocalStream(stream);
+    // 2026-12-07 blitz I班 #17: カメラ／マイクのトラックに onended を付ける。
+    stream.getAudioTracks().forEach((t) => { t.onended = () => handleAudioTrackEnded(t, callGen); });
+    stream.getVideoTracks().forEach((t) => { t.onended = () => handleVideoTrackEnded(t, callGen); });
+    // 2026-12-07 blitz I班 #15: 通話中は画面スリープを防ぐ。
+    acquireCallWakeLock();
     setVideoEnabled(actualVideo);
     videoEnabledRef.current = actualVideo;
     // 2026-11-29 2141 #16: 通話開始時のマイクは ON（getUserMedia audio:true）。
@@ -560,7 +618,7 @@ export function useWebRTCCall() {
     };
     listenersCleanupRef.current = off;
     return off;
-  }, [createPeerConnection, dropPeer]);
+  }, [createPeerConnection, dropPeer, handleAudioTrackEnded, handleVideoTrackEnded]);
 
   const endCall = useCallback(() => {
     if (callIdRef.current) getSocket().emit("call:leave", { callId: callIdRef.current });
@@ -574,16 +632,36 @@ export function useWebRTCCall() {
     if (togglingVideoRef.current) return;
     const stream = localStreamRef.current;
     if (!stream) return;
+    // 2026-12-07 blitz #1: この切替試行の世代を取る。getUserMedia の待機中に
+    // endCall されると世代が進むため、戻った時点で取得したカメラを即止めて抜ける
+    // (startCall の callGen と同じ方式)。
+    const toggleGen = callGenRef.current;
     togglingVideoRef.current = true;
     try {
     const newState = !videoEnabled;
-    let track = stream.getVideoTracks()[0];
+    let track: MediaStreamTrack | undefined = stream.getVideoTracks()[0];
+
+    // 2026-12-07 blitz I班 #17: ended 済みのトラックはストリームに残ったまま
+    // なので、ON 時は再取得が走るよう外して止める（無ければ下の getUserMedia 経路へ）。
+    if (track && track.readyState === "ended") {
+      stream.removeTrack(track);
+      if (cameraTrackRef.current === track) cameraTrackRef.current = null;
+      try { track.stop(); } catch {}
+      track = undefined;
+    }
 
     // 音声のみで発信/応答した場合、映像トラックがまだ無いのでカメラを新たに取得して追加する
     if (newState && !track) {
       try {
         const camStream = await navigator.mediaDevices.getUserMedia({ video: true });
+        // 2026-12-07 blitz #1: 待機中に切られていたら、取得したカメラを即止めて抜ける。
+        if (toggleGen !== callGenRef.current) {
+          camStream.getTracks().forEach((t) => t.stop());
+          return;
+        }
         track = camStream.getVideoTracks()[0];
+        // 2026-12-07 blitz I班 #17: 新しく取得したカメラにも onended を付ける。
+        if (track) track.onended = () => handleVideoTrackEnded(track as MediaStreamTrack, toggleGen);
         stream.addTrack(track);
         setLocalStream(new MediaStream(stream.getTracks()));
 
@@ -603,6 +681,15 @@ export function useWebRTCCall() {
             await pc.setLocalDescription(offer);
             getSocket().emit("call:signal", { callId, targetSocketId: socketId, userId, signal: { type: "offer", sdp: offer } });
           }
+        }
+        // 2026-12-07 blitz #1: 再ネゴシエーションの待機中に切られていたら、
+        // 追加したカメラを外して止める（endCall は stream 内のトラックを
+        // 止めるが、ここで videoEnabled を true にしてしまうのを防ぐ）。
+        if (toggleGen !== callGenRef.current) {
+          stream.removeTrack(track);
+          track.stop();
+          setLocalStream(new MediaStream(stream.getTracks()));
+          return;
         }
       } catch {
         // #16: 再ネゴシエーション (createOffer 等) の失敗時は、追加済みの
@@ -652,11 +739,47 @@ export function useWebRTCCall() {
     } finally {
       togglingVideoRef.current = false;
     }
-  }, [videoEnabled]);
+  }, [videoEnabled, handleVideoTrackEnded]);
 
-  const toggleAudio = useCallback(() => {
-    if (!localStream) return;
-    const track = localStream.getAudioTracks()[0];
+  const toggleAudio = useCallback(async () => {
+    const stream = localStreamRef.current ?? localStream;
+    if (!stream) return;
+    const track = stream.getAudioTracks()[0];
+    // 2026-12-07 blitz I班 #17: ended 済みマイクの ON は再取得する。
+    // OFF にするだけなら state だけ倒す（再取得しない）。
+    if (track && track.readyState === "ended") {
+      const nextOn = !audioEnabledRef.current;
+      if (!nextOn) {
+        setAudioEnabled(false);
+        audioEnabledRef.current = false;
+        if (callIdRef.current) getSocket().emit("call:audio", { callId: callIdRef.current, audio: false });
+        return;
+      }
+      try {
+        const newStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+        const newTrack = newStream.getAudioTracks()[0];
+        if (!newTrack) {
+          newStream.getTracks().forEach((t) => t.stop());
+          return;
+        }
+        const gen = callGenRef.current;
+        newTrack.onended = () => handleAudioTrackEnded(newTrack, gen);
+        for (const pc of pcsRef.current.values()) {
+          const sender = pc.getSenders().find((s) => s.track === track);
+          try { await sender?.replaceTrack(newTrack); } catch {}
+        }
+        stream.removeTrack(track);
+        try { track.stop(); } catch {}
+        stream.addTrack(newTrack);
+        setLocalStream(new MediaStream(stream.getTracks()));
+        setAudioEnabled(true);
+        audioEnabledRef.current = true;
+        if (callIdRef.current) getSocket().emit("call:audio", { callId: callIdRef.current, audio: true });
+      } catch {
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "マイクを取得できませんでした", kind: "discord" } }));
+      }
+      return;
+    }
     if (track) {
       track.enabled = !track.enabled;
       setAudioEnabled(track.enabled);
@@ -665,7 +788,7 @@ export function useWebRTCCall() {
       // サーバー側の中継（B班）は call:video と同じく通話部屋の在籍者へだけ送る。
       if (callIdRef.current) getSocket().emit("call:audio", { callId: callIdRef.current, audio: track.enabled });
     }
-  }, [localStream]);
+  }, [localStream, handleAudioTrackEnded]);
 
   // D5: 1:1通話の画面共有。ボイスチャンネル側の toggleScreenShare と同じ方式
   // （送信中の映像トラックを replaceTrack で差し替え、映像 sender が無い
@@ -688,7 +811,9 @@ export function useWebRTCCall() {
     const camTrack = cameraTrackRef.current;
     for (const pc of pcsRef.current.values()) {
       const sender = pc.getSenders().find((s) => s.track?.kind === "video");
-      await sender?.replaceTrack(camTrack || null);
+      // 2026-12-07 blitz I班 #22: replaceTrack の例外で後続が止まらないよう
+      // try/catch で囲む。失敗しても setScreenSharing(false) と false 送信まで進める。
+      try { await sender?.replaceTrack(camTrack || null); } catch {}
     }
     setScreenSharing(false);
     // 2026-11-24 0541 #13: 画面共有の終了を相手へ明示シグナルで送る
@@ -710,6 +835,10 @@ export function useWebRTCCall() {
     screenAudioTrack: MediaStreamTrack | null,
   ): Promise<boolean> => {
     if (!callIdRef.current) return false;
+    // 2026-12-07 blitz #1: この共有試行の世代を取る。replaceTrack／再ネゴの
+    // 待機中に endCall されると世代が進むため、確定前に取得したトラックを
+    // 止めて共有開始を取りやめる（toggleVideo と同じ方式）。
+    const shareGen = callGenRef.current;
     screenTrackRef.current = screenTrack;
     // 2026-11-26 1341 #14 (Team C): onended はトラック取得直後に設定する。
     // 従来は再ネゴシエーション完了後 (:661) だったため、共有開始直後の短い
@@ -770,6 +899,19 @@ export function useWebRTCCall() {
       setLocalScreenStream(null);
       return false;
     }
+    // 2026-12-07 blitz #1: 確定前に切られていたら共有トラックを止めて
+    // 取りやめる。cleanup() は screenTrackRef を止めて null にするが、
+    // この関数は冒頭で ref に入れたトラックを掴んだまま進むため、ここで
+    // 止めないと screenTrackRef に生きたトラックが残り、次回通話の
+    // createPeerConnection が共有していない画面を無条件で載せてしまう。
+    if (shareGen !== callGenRef.current || !callIdRef.current) {
+      screenTrack.stop();
+      screenTrackRef.current = null;
+      screenAudioTrack?.stop();
+      screenAudioTrackRef.current = null;
+      setLocalScreenStream(null);
+      return false;
+    }
     // 2026-11-26 1341 #14: onended は関数冒頭 (トラック取得直後) で設定済み。
     setScreenSharing(true);
     // 2026-11-22 05:41 #16: 画面共有の開始を相手へ明示シグナルで送る
@@ -779,6 +921,11 @@ export function useWebRTCCall() {
   }, [stopScreenShare]);
 
   const toggleScreenShare = useCallback(async () => {
+    // 2026-12-07 blitz I班 #23: 連打ガード（togglingVideoRef と同型）。
+    // ピッカーが2回開き、1枚目の共有トラックが漏れるのを防ぐ。
+    if (togglingScreenShareRef.current) return;
+    togglingScreenShareRef.current = true;
+    try {
     if (!callIdRef.current) return;
     if (screenTrackRef.current) {
       await stopScreenShare();
@@ -788,9 +935,20 @@ export function useWebRTCCall() {
       // #12: システム音声も要求する。取れない環境では映像のみになる
       // （captureScreen がフォールバックする）。
       const { videoTrack: screenTrack, audioTrack: screenAudioTrack } = await captureScreen();
+      // 2026-12-07 blitz #1: ピッカー表示中に切られていたら、取得した
+      // トラックを即止めて抜ける。startScreenShareWithTrack は通話中で
+      // なければ false を返すだけなので、ここで止めないと画面共有中表示が残る。
+      if (!callIdRef.current) {
+        screenTrack.stop();
+        screenAudioTrack?.stop();
+        return;
+      }
       await startScreenShareWithTrack(screenTrack, screenAudioTrack);
     } catch {
       // 共有がキャンセルされた場合は何もしない
+    }
+    } finally {
+      togglingScreenShareRef.current = false;
     }
   }, [stopScreenShare, startScreenShareWithTrack]);
 
@@ -802,6 +960,10 @@ export function useWebRTCCall() {
   // ゲーム canvas が無い場合は既存の toggleScreenShare（ピッカー）に
   // フォールバックする。canvas が消えたら 1秒以内の監視で共有を止める。
   const shareGameScreen = useCallback(async () => {
+    // 2026-12-07 blitz I班 #23: toggleScreenShare と同じガード。
+    if (togglingScreenShareRef.current) return;
+    togglingScreenShareRef.current = true;
+    try {
     if (!callIdRef.current) return;
     if (screenTrackRef.current) {
       await stopScreenShare();
@@ -809,6 +971,9 @@ export function useWebRTCCall() {
     }
     const game = captureGameCanvas(30);
     if (!game) {
+      // ガードを外してから toggleScreenShare へ回す（外さないと
+      // toggleScreenShare 側のガードに弾かれる）。
+      togglingScreenShareRef.current = false;
       await toggleScreenShare();
       return;
     }
@@ -817,6 +982,9 @@ export function useWebRTCCall() {
       startGameShareWatch(game.canvas);
     } else {
       game.stream.getTracks().forEach((t) => t.stop());
+    }
+    } finally {
+      togglingScreenShareRef.current = false;
     }
   }, [stopScreenShare, startScreenShareWithTrack, toggleScreenShare, startGameShareWatch]);
 

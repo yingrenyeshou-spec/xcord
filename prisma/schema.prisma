@@ -479,7 +479,16 @@ model DirectMessage {
   editedAt   DateTime?
   expiresAt  DateTime? // 消えるメッセージ: この時刻を過ぎたら一覧・会話から表示しない (定期クリーンアップで削除)
   replyToId  String?
-  replyTo    DirectMessage?  @relation("DMReplies", fields: [replyToId], references: [id], onDelete: SetNull)
+  // 2026-12-07 連続スイープ 0541 #10: 返信の墓石のため onDelete は NoAction。
+  // SetNull だと親削除で replyToId が null になり返信の痕跡が消える。
+  // NoAction だけだと Postgres が親削除を FK 違反で弾くため、DB 側の外部キー
+  // "DirectMessage_replyToId_fkey" 自体を migration
+  // 20261207060000_reply_tombstone_drop_reply_fk で DROP してある
+  // （「親行は消えるが返信側の replyToId は残る」状態を作るため）。
+  // 注意: `prisma migrate diff` はこの FK を再追加しようとするため、将来
+  // マイグレーションを生成した際は DROP を維持すること（Notification の
+  // 部分ユニークインデックスと同じ生 SQL 管理）。
+  replyTo    DirectMessage?  @relation("DMReplies", fields: [replyToId], references: [id], onDelete: NoAction)
   replies    DirectMessage[] @relation("DMReplies")
   reactions  DMReaction[]
   createdAt  DateTime        @default(now())
@@ -1171,7 +1180,16 @@ model GroupMessage {
   imageUrl       String?
   images         String[]          @default([])
   replyToId      String?
-  replyTo        GroupMessage?     @relation("GroupMessageReply", fields: [replyToId], references: [id], onDelete: SetNull)
+  // 2026-12-07 連続スイープ 0541 #10: 返信の墓石のため onDelete は NoAction。
+  // SetNull だと親削除で replyToId が null になり返信の痕跡が消える。
+  // NoAction だけだと Postgres が親削除を FK 違反で弾くため、DB 側の外部キー
+  // "GroupMessage_replyToId_fkey" 自体を migration
+  // 20261207060000_reply_tombstone_drop_reply_fk で DROP してある
+  // （「親行は消えるが返信側の replyToId は残る」状態を作るため）。
+  // 注意: `prisma migrate diff` はこの FK を再追加しようとするため、将来
+  // マイグレーションを生成した際は DROP を維持すること（Notification の
+  // 部分ユニークインデックスと同じ生 SQL 管理）。
+  replyTo        GroupMessage?     @relation("GroupMessageReply", fields: [replyToId], references: [id], onDelete: NoAction)
   replies        GroupMessage[]    @relation("GroupMessageReply")
   editedAt       DateTime?
   expiresAt      DateTime? // 消えるメッセージ: この時刻を過ぎたら会話から表示しない (定期クリーンアップで削除)
