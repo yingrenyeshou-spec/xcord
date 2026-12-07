@@ -49,12 +49,20 @@ import {
   detectKeyboardPreset,
   findKeyConflict,
   isReservedSlotKey,
+  isTouchDevice,
   keyLabel,
   keyLabelForBinding,
+  loadAutomaticActions,
   mouseButtonCode,
   pxPerFullTurn,
   resetFortniteSettings,
   resolveKeyConflict,
+  saveAutomaticActions,
+  AUTOMATIC_ACTION_LABELS,
+  AUTOMATIC_ACTION_IDS,
+  DEFAULT_AUTOMATIC_ACTIONS,
+  type FortniteAutomaticActionId,
+  type FortniteAutomaticActions,
   type FortniteActionId,
   type FortniteKeyBinding,
   type FortniteFpsLimit,
@@ -101,8 +109,29 @@ export default function FortniteSettingsPanel({
   }>(null);
   // 設定画面のタブ・検索（B-B5。本家の Video／Game／Game UI／
   // Mouse and Keyboard／Controller／Audio の節立てに合わせる）。
-  const [tab, setTab] = useState<"video" | "game" | "gameUi" | "mouseKeyboard" | "controller" | "audio">("video");
+  // A-24：タッチとモーション（Touch and Motion）タブを追加。
+  // モバイル（タッチデバイス）のときだけ表示する（下のタブ一覧を参照）。
+  const [tab, setTab] = useState<"video" | "game" | "gameUi" | "mouseKeyboard" | "controller" | "touch" | "audio">("video");
   const [query, setQuery] = useState("");
+  // タッチデバイスか（A-24）。設定画面を開いたときに判定する。
+  // モバイルのときだけ「タッチとモーション」タブを出す。
+  const [isTouch, setIsTouch] = useState(false);
+  // 自動アクション3本（A-24。モバイル専用。メイン設定とは別キーで保存）。
+  // 設定画面を開いたときに localStorage から読み込む。
+  const [automaticActions, setAutomaticActionsState] = useState<FortniteAutomaticActions>(
+    DEFAULT_AUTOMATIC_ACTIONS,
+  );
+  useEffect(() => {
+    if (!open) return;
+    setIsTouch(isTouchDevice());
+    setAutomaticActionsState(loadAutomaticActions());
+  }, [open ]);
+  /** 自動アクション1本を切り替えて保存する（A-24）。 */
+  const toggleAutomaticAction = (id: FortniteAutomaticActionId) => {
+    const next = { ...automaticActions, [id]: !automaticActions[id] };
+    setAutomaticActionsState(next);
+    saveAutomaticActions(next);
+  };
   /** 検索クエリにセクションのキーワードが含まれるか（空なら常に true）。 */
   const hit = (keywords: string): boolean => {
     const q = query.trim().toLowerCase();
@@ -302,9 +331,14 @@ export default function FortniteSettingsPanel({
               { id: "gameUi", key: "settings.tab.gameUi" },
               { id: "mouseKeyboard", key: "settings.tab.mouseKeyboard" },
               { id: "controller", key: "settings.tab.controller" },
+              // A-24：タッチとモーション（Touch and Motion）タブ。
+              // モバイル（タッチデバイス）のときだけ出す。PC・パッドでは出さない。
+              { id: "touch", key: "settings.tab.touch" },
               { id: "audio", key: "settings.tab.audio" },
             ] as const
-          ).map((t) => (
+          )
+            .filter((t) => t.id !== "touch" || isTouch)
+            .map((t) => (
             <button
               key={t.id}
               type="button"
@@ -633,6 +667,29 @@ export default function FortniteSettingsPanel({
               プリセット選択（Old School／Builder Pro 等）は今回は未対応です（次回以降）。
               パッドのボタン割り当てUIは今回は未対応です（次回以降）。
             </div>
+          </>
+        )}
+
+        {/* ---- タッチとモーション（A-24。本家の Settings > Touch and Motion） ---- */}
+        {/* モバイル（タッチデバイス）のときだけ出す。PC・パッドではタブ自体を出さない。
+            自動アクション3本（Automatic Actions）。ラベルだけで説明文は付けない。
+            エンジン側の自動実行は B班。配線はチームノートの「B班との契約」を参照。 */}
+        {isTouch && tab === "touch" && hit("タッチ モーション 自動アクション コンテナ ジップライン アセンダー 蘇生 touch motion automatic actions containers ziplines ascenders revive") && (
+          <>
+            <div style={{ fontSize: 17, fontWeight: 900, marginTop: 22, paddingTop: 14, borderTop: "1px solid rgba(255,255,255,0.2)" }}>タッチとモーション</div>
+            <div style={{ fontSize: 15, fontWeight: 700, marginTop: 14 }}>自動アクション</div>
+            {AUTOMATIC_ACTION_IDS.map((id) => (
+              <label key={id} style={{ display: "flex", alignItems: "center", gap: 10, marginTop: 8, fontSize: 15, cursor: "pointer" }}>
+                <input
+                  type="checkbox"
+                  style={{ width: 20, height: 20, accentColor: "#ffd54f", flexShrink: 0 }}
+                  data-testid={`fortnite-auto-${id === "autoOpenContainers" ? "open-containers" : id === "autoUseZiplines" ? "use-ziplines" : "revive"}`}
+                  checked={automaticActions[id]}
+                  onChange={() => toggleAutomaticAction(id)}
+                />
+                {AUTOMATIC_ACTION_LABELS[id]}
+              </label>
+            ))}
           </>
         )}
         {tab === "mouseKeyboard" && hit("マウス 感度 生入力 反転 mouse sensitivity") && (
@@ -1378,6 +1435,10 @@ export default function FortniteSettingsPanel({
               // 移動系の設定もエンジンへ即反映する（1702 #9）。
               setFortniteMovementSettings(d.forceJog, d.diagonalAngleDeg, d.sprintCancelsReloading);
               onChange(d);
+              // A-24：自動アクションも既定（全てオフ）に戻して保存する。
+              const a = { ...DEFAULT_AUTOMATIC_ACTIONS };
+              setAutomaticActionsState(a);
+              saveAutomaticActions(a);
             }}
             style={{ fontSize: 15, padding: "10px 22px", borderRadius: 999, border: "1px solid rgba(255,255,255,0.5)", background: "transparent", color: "#fff", cursor: "pointer" }}
           >

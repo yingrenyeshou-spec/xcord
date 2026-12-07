@@ -224,6 +224,52 @@ export default function HomePage() {
     return visiblePosts.filter((p: any) => !(p.isSensitive && p.author?.id !== myId));
   }, [visiblePosts, sensitiveVisibility, session?.user?.id]);
 
+  // 2026-12-07 軽量化C班: タイムラインの windowing (仮想化)。
+  // 従来は読み込んだ投稿を全件 DOM に載せていた (50件/ページの無限
+  // スクロールで際限なく増え、500件で PostCard 500枚＋画像・タイマー・
+  // ソケット購読が常駐)。ビューポート周辺 ±800px だけを描画し、前後は
+  // 高さだけのスペーサーで置き換える。行の高さは実測値を投稿キーごとに
+  // 覚え、未計測は推定 160px。並び・スクロール位置・追加読み込み・
+  // 新着ピル・ライブ表示は従来どおり (見た目・挙動は変えない)。
+  const rowHeightsRef = useRef(new Map<string, number>());
+  const [heightsVersion, setHeightsVersion] = useState(0);
+  const [timelineScrollTop, setTimelineScrollTop] = useState(0);
+  const scrollRafRef = useRef(0);
+  const measureRow = useCallback((key: string) => (el: HTMLDivElement | null) => {
+    if (!el) return;
+    const h = el.offsetHeight;
+    if (h > 0 && rowHeightsRef.current.get(key) !== h) {
+      rowHeightsRef.current.set(key, h);
+      setHeightsVersion((v) => v + 1);
+    }
+  }, []);
+  const timelineWindow = useMemo(() => {
+    const list = renderedPosts ?? [];
+    const EST_ROW_H = 160;
+    const OVERSCAN_PX = 800;
+    if (list.length === 0) return { start: 0, end: 0, topPad: 0, bottomPad: 0 };
+    const heights = rowHeightsRef.current;
+    const keyOf = (p: any) => (p.repostId ? `rp-${p.repostId}` : p.id);
+    const tops = new Array<number>(list.length + 1);
+    tops[0] = 0;
+    for (let i = 0; i < list.length; i++) tops[i + 1] = tops[i] + (heights.get(keyOf(list[i])) ?? EST_ROW_H);
+    const totalH = tops[list.length];
+    const viewH = scrollRef.current?.clientHeight ?? 800;
+    const viewTop = Math.max(0, timelineScrollTop - OVERSCAN_PX);
+    const viewBottom = timelineScrollTop + viewH + OVERSCAN_PX;
+    let start = 0;
+    while (start < list.length && tops[start + 1] <= viewTop) start++;
+    let end = start;
+    while (end < list.length && tops[end] < viewBottom) end++;
+    return { start, end, topPad: tops[start], bottomPad: Math.max(0, totalH - tops[end]) };
+  }, [renderedPosts, timelineScrollTop, heightsVersion]);
+  // ビューポート高さの変化 (ウィンドウのリサイズ等) で描画範囲を直す。
+  useEffect(() => {
+    const onResize = () => setHeightsVersion((v) => v + 1);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+
   useScrollMemory(scrollRef, `home:${scope}`, !!posts, posts?.length);
 
   // scope(タブ)ごとに最初のページを読み込む。以後は下端に到達するたびに
@@ -980,6 +1026,13 @@ export default function HomePage() {
           // refresh() が newCount を 0 にする。読込中は refresh が
           // 何もしないためピルは残り、後からタップで拾える。
           if ((scrollRef.current?.scrollTop ?? 0) < 40 && newCount > 0) refresh();
+          // 2026-12-07 軽量化C班: windowing 用のスクロール位置を
+          // rAF で間引いて追う (毎スクロールイベントの setState を避ける)。
+          if (scrollRafRef.current) return;
+          scrollRafRef.current = requestAnimationFrame(() => {
+            scrollRafRef.current = 0;
+            setTimelineScrollTop(scrollRef.current?.scrollTop ?? 0);
+          });
         }}
       >
         <header className="sticky top-0 bg-primary/90 backdrop-blur-xl border-b border-app z-10">
@@ -1130,14 +1183,22 @@ export default function HomePage() {
         {posts && posts.length > 0 && visiblePosts && (visiblePosts.length === 0 || renderedPosts?.length === 0) && (
           <div className="p-8 text-center text-muted animate-fade-in">非表示の投稿があります</div>
         )}
-        {renderedPosts?.map((p: any, i: number) => (
-          <div key={p.repostId ? `rp-${p.repostId}` : p.id} className={livePostId === p.id ? "post-live-in" : ""}>
-            {livePostId === p.id && p.author?.id === session?.user?.id && (
-              <div className="px-4 pt-2"><span className="live-post-badge">新しい投稿</span></div>
-            )}
-            <PostCard post={p} onDelete={() => handleDeletePost(p)} index={i} onNotInterested={handleNotInterested} onPosted={prependPost} />
-          </div>
-        ))}
+        {/* 2026-12-07 軽量化C班: windowing — ビューポート周辺だけ描画し、
+            前後は高さスペーサーで置き換える (並び・キーは従来どおり)。 */}
+        {timelineWindow.topPad > 0 && <div aria-hidden style={{ height: timelineWindow.topPad }} />}
+        {(renderedPosts ?? []).slice(timelineWindow.start, timelineWindow.end).map((p: any, j: number) => {
+          const i = timelineWindow.start + j;
+          const rowKey = p.repostId ? `rp-${p.repostId}` : p.id;
+          return (
+            <div key={rowKey} ref={measureRow(rowKey)} className={livePostId === p.id ? "post-live-in" : ""}>
+              {livePostId === p.id && p.author?.id === session?.user?.id && (
+                <div className="px-4 pt-2"><span className="live-post-badge">新しい投稿</span></div>
+              )}
+              <PostCard post={p} onDelete={() => handleDeletePost(p)} index={i} onNotInterested={handleNotInterested} onPosted={prependPost} />
+            </div>
+          );
+        })}
+        {timelineWindow.bottomPad > 0 && <div aria-hidden style={{ height: timelineWindow.bottomPad }} />}
 
         {posts && posts.length > 0 && (
           <div ref={sentinelRef} className="py-6 flex items-center justify-center" />

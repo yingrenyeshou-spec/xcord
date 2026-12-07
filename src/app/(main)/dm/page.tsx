@@ -74,16 +74,25 @@ export default function DMListPage() {
   const [showNewGroup, setShowNewGroup] = useState(false);
   const [pinBusy, setPinBusy] = useState<string | null>(null);
 
+  // 2026-12-07 軽量化C班: 通知バースト時の再取得を 500ms デバウンスする。
+  // 従来は通知1件ごとに mutate()＋mutateGroups() が即走り、連投で
+  // /api/dm・/api/groups を何度も叩いていた (通知ページと同じ方式)。
+  const dmMutateTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => {
     const handler = () => {
-      mutate();
-      mutateGroups();
+      if (dmMutateTimer.current) clearTimeout(dmMutateTimer.current);
+      dmMutateTimer.current = setTimeout(() => {
+        dmMutateTimer.current = null;
+        mutate();
+        mutateGroups();
+      }, 500);
     };
     // 不在着信などの通話ログが更新されたら、DM一覧の「最新メッセージ」欄をすぐに更新する
     const onCallLog = () => { mutate(); };
     window.addEventListener("app:notification", handler);
     window.addEventListener("app:dm-call-log", onCallLog);
     return () => {
+      if (dmMutateTimer.current) clearTimeout(dmMutateTimer.current);
       window.removeEventListener("app:notification", handler);
       window.removeEventListener("app:dm-call-log", onCallLog);
     };

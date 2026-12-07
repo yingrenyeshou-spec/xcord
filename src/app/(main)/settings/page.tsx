@@ -21,7 +21,7 @@ import Avatar from "@/components/Avatar";
 import { isValidAccentColor } from "@/lib/validation";
 import { isActivityHidden, setActivityHidden } from "@/lib/activity";
 import { getUiSoundPrefs, setUiSoundPrefs, playUiSound, type UiSoundPrefs } from "@/lib/uiSounds";
-import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
+import {isAllowedPostImageUrl, optimizedAvatarUrl} from "@/lib/imagekitUrl";
 
 const fetcher = async (url: string) => {
   const r = await fetch(url);
@@ -1037,7 +1037,7 @@ export default function SettingsPage() {
                 <div className="relative w-16 h-16 shrink-0">
                   {avatarDecoration && <span aria-hidden className={`avatar-deco avatar-deco-${avatarDecoration}`} />}
                   <div className="relative w-16 h-16 rounded-full accent-bg border-4 border-primary flex items-center justify-center text-white text-xl font-bold overflow-hidden">
-                    {avatarUrl && isAllowedPostImageUrl(avatarUrl) ? <img loading="lazy" src={avatarUrl} className="w-full h-full object-cover" alt="" /> : displayName?.[0] || me?.username?.[0]}
+                    {avatarUrl && isAllowedPostImageUrl(avatarUrl) ? <img loading="lazy" src={optimizedAvatarUrl(avatarUrl, 128)} className="w-full h-full object-cover" alt="" /> : displayName?.[0] || me?.username?.[0]}
                   </div>
                 </div>
                 <div className="pb-1">
@@ -1517,7 +1517,7 @@ export default function SettingsPage() {
                     >
                       <div className="w-11 h-11 rounded-full accent-bg overflow-hidden flex items-center justify-center text-white font-bold shrink-0">
                         {/* B1以前の任意ホストアバターは描画せずイニシャルに落とす。 */}
-                        {account.avatarUrl && isAllowedPostImageUrl(account.avatarUrl) ? <img loading="lazy" src={account.avatarUrl} alt="" className="w-full h-full object-cover" /> : account.displayName?.[0] || account.username[0]?.toUpperCase()}
+                        {account.avatarUrl && isAllowedPostImageUrl(account.avatarUrl) ? <img loading="lazy" src={optimizedAvatarUrl(account.avatarUrl, 96)} alt="" className="w-full h-full object-cover" /> : account.displayName?.[0] || account.username[0]?.toUpperCase()}
                       </div>
                       <div className="min-w-0">
                         <div className="font-medium truncate">{account.displayName || account.username}</div>

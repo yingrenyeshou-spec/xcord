@@ -26,9 +26,12 @@
 // 隠し行。アクティブピースの x/y は board と同じ座標系。
 
 import { useCallback, useEffect, useRef, useState} from "react";
+import dynamic from "next/dynamic";
 import {
 TetrisEngine,
 COLS,
+GARBAGE_COLOR,
+GARBAGE_DELAY_MS,
 HIDDEN_ROWS,
 TOTAL_ROWS,
 TETRIS_COLORS,
@@ -76,6 +79,41 @@ const MINI = 18; // ホールド / NEXT 欄の 1 マス
 const DAS_MS = 150; // キー長押し: 最初のリピートまでの遅延
 const ARR_MS = 33; // キー長押し: リピート間隔
 const FLASH_MS = 160; // ライン消去フラッシュの長さ
+// 対戦中のスナップショット送信間隔 (契約の 10Hz 上限に合わせる)。
+const VERSUS_SNAPSHOT_MS = 100;
+
+// オンライン対戦 (TetrisOnline.tsx) から埋め込むときのフック。
+// versus が無いときは従来のソロ動作 (変更なし)。
+export type TetrisVersusHooks = {
+  /** tetris:start の seed (両者の 7-bag を一致させる)。 */
+  seed: number | null;
+  /** 0 = 未開始。GO! で増えるたびに seed でエンジンを作り直して開始する。 */
+  startSignal: number;
+  /** at 時刻を過ぎたガベージ。tick が変わるたびに 1 回だけ反映する。
+   *  at はサーバーからの epoch ms (tetris:garbage-incoming の at)。 */
+  garbageSignal: { lines: number; tick: number; at: number } | null;
+  onLockEvent: (ev: LockEvent) => void;
+  onSnapshot: (snap: TetrisSnapshot) => void;
+  onPhaseChange: (phase: Phase) => void;
+};
+
+export type TetrisGameProps = {
+  /** モード選択の初期値 (未指定ならモード選択画面)。 */
+  initialMode?: "solo" | "online";
+  /** 招待リンク (?tetrisRoom=CODE) のコード。指定時はオンラインから始める。 */
+  initialRoomCode?: string | null;
+  /** オンライン対戦の埋め込み (TetrisOnline が渡す)。 */
+  versus?: TetrisVersusHooks;
+};
+
+// オンライン対戦画面は動的読み込み (TetrisOnline が TetrisGame を import
+// するため、静的 import だと循環になる)。
+const TetrisOnline = dynamic(() => import("./TetrisOnline"), {
+  ssr: false,
+  loading: () => (
+    <div className="py-16 text-center text-sm font-bold text-white/70">読み込み中…</div>
+  ),
+});
 
 type Phase = TetrisSnapshot["phase"];
 
@@ -158,7 +196,7 @@ if (!row) continue;
 for (let x = 0; x < COLS; x++) {
 const c = row[x];
 if (!c) continue;
-drawCell(ctx, x * CELL, (r - HIDDEN_ROWS) * CELL, CELL, TETRIS_COLORS[c]);
+drawCell(ctx, x * CELL, (r - HIDDEN_ROWS) * CELL, CELL, c === "G" ? GARBAGE_COLOR : TETRIS_COLORS[c]);
 }
 }
 // ゴーストピース (半透明。アクティブと重なる位置なら描かない)
@@ -288,7 +326,24 @@ function ControlsTable({ bindings }: { bindings: TetrisKeyMap }) {
   );
 }
 
-export default function TetrisGame() {
+export default function TetrisGame({ initialRoomCode, initialMode, versus }: TetrisGameProps = {}) {
+// 招待リンク (?tetrisRoom=CODE) から来たときの部屋コード。
+// オンライン対戦の配線 (A班) が tetrisNet.joinRoom(initialRoomCode) で使う受け口。
+// B班は受け口だけ用意し、参加処理自体は実装しない。
+const initialRoomCodeRef = useRef<string | null>(initialRoomCode ?? null);
+if (initialRoomCode && initialRoomCodeRef.current !== initialRoomCode) initialRoomCodeRef.current = initialRoomCode;
+// モード選択 (versus 埋め込み時はモード選択を出さず盤面だけを出す)。
+const [mode, setMode] = useState<"select" | "solo" | "online">(() =>
+  versus ? "solo" : initialRoomCode ? "online" : (initialMode ?? "select"),
+);
+const versusRef = useRef(versus);
+versusRef.current = versus;
+const modeRef = useRef(mode);
+modeRef.current = mode;
+// 対戦中のスナップショット送信の最終送信時刻。
+const lastVersusSentRef = useRef(0);
+// startSignal の適用済み値 (GO! での開始は 1 回だけ)。
+const appliedStartSignalRef = useRef(versus?.startSignal ?? 0);
 const boardRef = useRef<HTMLCanvasElement | null>(null);
 const holdRef = useRef<HTMLCanvasElement | null>(null);
 const nextRef = useRef<HTMLCanvasElement | null>(null);
@@ -393,6 +448,13 @@ combo: ev.combo,
 b2b: ev.backToBack,
 lastClear: text?? h.lastClear,
 }));
+// 対戦中: ロックを TetrisOnline へ渡す (ガベージ報告・スナップショット送信)。
+const v = versusRef.current;
+if (v) {
+v.onLockEvent(ev);
+const eng = engineRef.current;
+if (eng) v.onSnapshot(eng.getSnapshot());
+}
 }, []);
 
 const startGame = useCallback(() => {
@@ -428,14 +490,16 @@ startTetrisBgm(prevLevelRef.current);
 
 /** 途中での「最初から」: Snake と同じく、進行中のゲームの放棄は
 * 1 回だけ "lose" として報告する (スコアはランキングに入れない)。
-* まだ何もしていないゲームは未報告のままリセットする。 */
-const restart = useCallback(() => {
+* まだ何もしていないゲームは未報告のままリセットする。
+* 対戦中は放棄報告をしない (勝敗は tetris:result で決まる)。
+* seed 指定時はその seed でエンジンを作る (対戦の GO! 用)。 */
+const restart = useCallback((seed?: number) => {
 const p = phaseRef.current;
-if ((p === "playing" || p === "paused") &&!reportedRef.current && lastScoreRef.current > 0) {
+if (!versusRef.current && (p === "playing" || p === "paused") &&!reportedRef.current && lastScoreRef.current > 0) {
 reportedRef.current = true;
 reportGameResult("tetris", "lose");
 }
-const next = new TetrisEngine(makeSeed());
+const next = new TetrisEngine(seed ?? makeSeed());
 engineRef.current = next;
 reportedRef.current = false;
 prevLevelRef.current = 1;
@@ -452,6 +516,8 @@ startTetrisBgm(1);
 }, [setPhase]);
 
 const togglePause = useCallback(() => {
+// 対戦中に一時停止は無い (両者の進行がずれるため)。
+if (versusRef.current) return;
 const eng = engineRef.current;
 if (!eng) return;
 if (phaseRef.current === "playing") {
@@ -464,6 +530,39 @@ setPhase("playing");
 startTetrisBgm(prevLevelRef.current);
 }
 }, [setPhase]);
+
+// ---- 対戦用の外部シグナル ----
+// GO! (startSignal が増えた) ら seed でエンジンを作り直して開始する。
+const versusStartSignal = versus?.startSignal ?? 0;
+useEffect(() => {
+const v = versusRef.current;
+if (!v) return;
+if (versusStartSignal <= 0 || versusStartSignal === appliedStartSignalRef.current) return;
+appliedStartSignalRef.current = versusStartSignal;
+restart(v.seed ?? undefined);
+}, [versusStartSignal, restart]);
+
+// サーバーからのガベージ到着 (tick が変わるたびに 1 回だけ)。
+// C班 API queueGarbage があれば到着時刻つきでキューに入れ、
+// 無ければ addGarbage で即座に挿入する (C班着手前のフォールバック)。
+const versusGarbage = versus?.garbageSignal ?? null;
+useEffect(() => {
+if (!versusGarbage || versusGarbage.tick <= 0) return;
+const eng = engineRef.current as TetrisEngine & {
+queueGarbage?: (lines: number, nowMs: number) => void;
+addGarbage?: (lines: number) => void;
+};
+if (!eng) return;
+if (typeof eng.queueGarbage === "function") {
+// queueGarbage の時刻基準は tick(nowMs) と同じ performance.now() 系。
+// サーバーの at (epoch ms) に到着するよう換算する
+// (arrivesAtMs = nowMs + GARBAGE_DELAY_MS)。
+const delayMs = versusGarbage.at - Date.now();
+eng.queueGarbage(versusGarbage.lines, performance.now() + delayMs - GARBAGE_DELAY_MS);
+} else if (typeof eng.addGarbage === "function") {
+eng.addGarbage(versusGarbage.lines);
+}
+}, [versusGarbage]);
 
 // ---- 入力アクション (キーボード・タップボタン共通) ----
 const doMove = useCallback((dx: -1 | 1): boolean => {
@@ -558,7 +657,14 @@ const snap = eng.getSnapshot();
 if (snap.phase!== prevPhaseRef.current) {
 prevPhaseRef.current = snap.phase;
 setPhase(snap.phase);
-if (snap.phase === "over") reportGameOver();
+if (versusRef.current) versusRef.current.onPhaseChange(snap.phase);
+else if (snap.phase === "over") reportGameOver();
+}
+// 対戦中は自分のスナップショットを 100ms 間隔で送る (契約の 10Hz 上限)。
+const v = versusRef.current;
+if (v && phaseRef.current === "playing" && now - lastVersusSentRef.current >= VERSUS_SNAPSHOT_MS) {
+lastVersusSentRef.current = now;
+v.onSnapshot(snap);
 }
 // 描画: 署名が変わったフレーム＋フラッシュ中だけ描く。
 const sig = boardSig(snap);
@@ -595,6 +701,9 @@ const updateBindings = useCallback((next: TetrisKeyMap) => {
 // ---- キーボード (キー設定に従う) ----
 useEffect(() => {
 const onKeyDown = (e: KeyboardEvent) => {
+// モード選択・オンライン画面 (外側のインスタンス) ではゲーム操作を受け付けない。
+// 対戦中の盤面は versus 埋め込みの別インスタンスが受け持つ。
+if (!versusRef.current && modeRef.current !== "solo") return;
 const target = e.target as HTMLElement | null;
 if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT")) return;
 // キー設定のキャプチャ中: 押したキーをそのアクションに割り当てる。
@@ -650,11 +759,13 @@ else if (b.rotateCW.includes(e.code)) doRotate(1);
 else if (b.rotateCCW.includes(e.code)) doRotate(-1);
 else if (b.hardDrop.includes(e.code)) doHardDrop();
 else if (b.hold.includes(e.code)) doHold();
-else if (b.pause.includes(e.code)) togglePause();
+else if (b.pause.includes(e.code)) { if (!versusRef.current) togglePause(); }
 else if (e.code === "KeyR") {
+if (versusRef.current) return;
 if (phaseRef.current === "idle" || phaseRef.current === "over") startGame();
 else restart();
 } else if (e.code === "Enter") {
+if (versusRef.current) return;
 if (phaseRef.current === "idle" || phaseRef.current === "over") startGame();
 }
 };
@@ -743,6 +854,42 @@ useEffect(() => () => {
 
 const isNewBestLive = hud.score > 0 && hud.score > best;
 
+// モード選択画面 (ソロ / オンライン対戦)。
+if (!versus && mode === "select") {
+return (
+<div className="relative mx-auto w-full max-w-[560px] rounded-2xl bg-slate-900/80 p-4 text-white shadow-xl sm:p-5">
+<h2 className="text-lg font-black">🧱 テトリス</h2>
+{best > 0 && <p className="mt-1 text-xs text-white/75">ベスト: {best}</p>}
+<div className="mt-6 flex flex-col items-center gap-3 pb-4">
+<button
+type="button"
+onClick={() => setMode("solo")}
+className="w-full max-w-[320px] rounded-full bg-cyan-500 px-6 py-3 text-sm font-black text-white hover:bg-cyan-400"
+>
+ソロ
+</button>
+<button
+type="button"
+onClick={() => setMode("online")}
+className="w-full max-w-[320px] rounded-full bg-white/10 px-6 py-3 text-sm font-bold hover:bg-white/20"
+>
+オンライン対戦
+</button>
+</div>
+</div>
+);
+}
+
+// オンライン対戦画面 (モード選択から / 招待リンクから)。
+if (!versus && mode === "online") {
+return (
+<TetrisOnline
+initialRoomCode={initialRoomCodeRef.current}
+onExit={() => setMode("select")}
+/>
+);
+}
+
 return (
 <div className="relative mx-auto w-full max-w-[560px] rounded-2xl bg-slate-900/80 p-4 text-white shadow-xl sm:p-5">
 <div className="flex items-start justify-between gap-3">
@@ -750,7 +897,7 @@ return (
 <h2 className="text-lg font-black">🧱 テトリス</h2>
 </div>
 <div className="flex shrink-0 items-center gap-2">
-{isNewBestLive && (
+{!versus && isNewBestLive && (
 <span className="rounded-full bg-amber-400 px-2.5 py-1 text-xs font-black text-amber-950">
 NEW BEST!
 </span>
@@ -782,7 +929,7 @@ className="rounded-full bg-white/10 px-3 py-1 text-xs font-bold text-white/80 ho
 <button
 type="button"
 onClick={togglePause}
-disabled={phase!== "playing" && phase!== "paused"}
+disabled={!!versus || (phase!== "playing" && phase!== "paused")}
 aria-label={phase === "paused"? "つづける": "一時停止"}
 className="rounded-full bg-white/10 px-3 py-1 text-xs font-bold text-white/80 hover:bg-white/20 disabled:opacity-40"
 >
@@ -828,10 +975,10 @@ height={2 * MINI}
 className="mx-auto mt-1 block rounded-lg bg-black/30"
 aria-label="ホールド中のブロック"
 />
-{(phase === "playing" || phase === "paused") && (
+{!versus && (phase === "playing" || phase === "paused") && (
 <button
 type="button"
-onClick={restart}
+onClick={() => restart()}
 title="進行中のゲームをやめて最初から (放棄として1敗になります)"
 className="mt-3 rounded-full bg-white/10 px-3 py-1 text-xs font-bold text-white/80 hover:bg-white/20"
 >
@@ -847,7 +994,7 @@ height={BOARD_H}
 className="block rounded-xl border border-white/10"
 aria-label="テトリスの画面"
 />
-{phase === "idle" && (
+{phase === "idle" && !versus && (
 <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 rounded-xl bg-black/60">
 <div className="text-4xl">🧱</div>
 <p className="text-sm font-bold">ブロックをそろえて消そう！</p>
@@ -864,7 +1011,7 @@ className="rounded-full bg-cyan-500 px-6 py-2 text-sm font-black text-white hove
 </button>
 </div>
 )}
-{phase === "paused" && (
+{phase === "paused" && !versus && (
 <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 rounded-xl bg-black/60">
 <p className="text-lg font-black">一時停止中</p>
 <ControlsTable bindings={bindings} />
@@ -877,7 +1024,7 @@ className="rounded-full bg-cyan-500 px-6 py-2 text-sm font-black text-white hove
 </button>
 </div>
 )}
-{phase === "over" && (
+{phase === "over" && !versus && (
 <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 rounded-xl bg-black/70">
 <p className="text-lg font-black">ゲームオーバー</p>
 <p className="text-sm text-white/80">
@@ -1009,6 +1156,7 @@ className="col-span-2 flex h-12 touch-none select-none items-center justify-cent
 </button>
 </div>
 
+{!versus && (
 <div className="mt-3 flex items-center justify-center gap-2">
 {phase === "idle" || phase === "over"? (
 <button
@@ -1036,6 +1184,7 @@ className="rounded-full bg-cyan-500 px-5 py-2 text-sm font-black text-white hove
 </button>
 )}
 </div>
+)}
 
 {/* 設定パネル */}
 {settingsOpen && (

@@ -4,6 +4,12 @@
 // heightAt はハイトマップ（値ノイズ＋スムージング済みグリッド）の
 // バイリニア補間で滑らかに返す。マップ端は低くして海／崖扱い。
 import { mulberry32 } from "./fortniteTypes";
+/**
+ * ボス拠点・室内階段の配置（2026-12-07 Team B）。fortniteWorld.ts は
+ * fortniteTypes しか import しないため循環 import は無い。宝箱スポット
+ * の配置だけに使い、地形メッシュ・水・道路には触らない（A班の範囲）。
+ */
+import { BOSS_STRONGHOLDS, buildingInteriorLayout } from "./fortniteWorld";
 import type {
   BiomeKind,
   BridgeDef,
@@ -26,11 +32,13 @@ const HALF = 1000;
 const GRID_N = 129;
 const GRID_STEP = SIZE / (GRID_N - 1);
 
-/** 値ノイズのオクターブ: [セルサイズ(m), 重み]。 */
+/** 値ノイズのオクターブ: [セルサイズ(m), 重み]。
+ * 2026-12-07：60m の細かい起伏を足して、のっぺりした平地をなくす。 */
 const OCTAVES: [number, number][] = [
-  [500, 0.65],
-  [250, 0.25],
+  [500, 0.58],
+  [250, 0.24],
   [125, 0.1],
+  [60, 0.08],
 ];
 
 function clamp(v: number, lo: number, hi: number): number {
@@ -97,21 +105,46 @@ function smoothNoise1(x: number, seed: number): number {
 }
 
 /**
- * バイオーム判定（2330-map #9・Team B と同じ数値で実装する純粋関数）。
+ * バイオーム判定（2026-12-07・Barrier Bay 化。Fortnite Infinite: Season 1）。
  * 境界は直線ではなく決定的なうねり付き（2026-11-27・マップ地形改善。
  * 本家のバイオーム境界は直線ではなく自然な曲線のため）。うねりは
- * ±70m・波長約260m。判定の順番は従来通り（重なる場所は先のルールが勝つ。
- * 例：北東は snow）。
+ * ±70m・波長約260m。判定の順番は従来通り（重なる場所は先のルールが勝つ）。
  * fortniteWorld.ts の getBiome と数値・順番を完全に一致させること。
+ * BiomeKind の4種は型の都合で旧名のまま（fortniteAudio.ts も使うため
+ * 増やさない）。Barrier Bay での意味は次の通り：
+ *   snow＝北の雪山（Signal Summit）、cherry＝北東の青い森
+ *   （Weeping Waters。青い木）、desert＝南東の秋の森（Pitcher's Pit 周辺）、
+ *   grass＝それ以外（農地・海岸・中央の町）。
+ * しきい値は POI が確実に自分のバイオームに入るよう、うねり（±70m・
+ * ±60m）より十分内側に取ってある（Weeping Waters x=500 に対し
+ * cherry のしきい値の最大は 430、Pitcher's Pit x=430 に対し desert
+ * のしきい値の最大は 410）。
  */
 export function getBiome(x: number, z: number): BiomeKind {
   if (z < -500 + (smoothNoise1(x / 260, 11) - 0.5) * 140) return "snow";
-  if (x > 500 + (smoothNoise1(z / 260, 23) - 0.5) * 140) return "cherry";
-  if (z > 550 + (smoothNoise1(x / 260, 37) - 0.5) * 140) return "desert";
+  if (x > 360 + (smoothNoise1(z / 260, 23) - 0.5) * 140 && z < 50) return "cherry";
+  if (x > 350 + (smoothNoise1(z / 260, 29) - 0.5) * 120 && z > 480) return "desert";
   return "grass";
 }
 
-/** バイオームごとの木の種類（2330-map #9。雪＝松、桜＝桜の木、南＝ヤシ、それ以外＝樫）。 */
+/** 島の東端に立つ巨大な壁（2026-12-07・Barrier Bay 化。v44.00）。
+ * 壁は東の縁を北の雪から南東の雪まで曲がりながら走る。本家 Epic の
+ * 説明は「At its edge stands a giant wall, and what lies beyond it is
+ * a mystery. For now…」。壁の向こうへは行けない（見た目のみ。本ラウンド
+ * では移動の当たり判定は付けない。エンジン班への申し送り）。
+ * wallX(z) は壁の中心線の x 座標（うねり ±30m・波長約300m）。
+ * WALL_HEIGHT は壁の高さ（m）。fortniteWorld.ts の buildBarrierWall と
+ * fortniteMap.ts の壁描画がこの関数を使う（単一の出典）。
+ */
+export const WALL_HEIGHT = 70;
+export function getWallX(z: number): number {
+  return 930 + (smoothNoise1(z / 300, 77) - 0.5) * 60;
+}
+
+/** バイオームごとの木の種類（Barrier Bay 化。雪＝松、青い森＝青い木
+ * （cherry 型のまま色だけ青くする。fortniteScenery.ts 参照）、
+ * 秋の森＝樫（秋色はインスタンスカラーで付ける）、それ以外＝樫。
+ * 西海岸（x < -700）の木はヤシにする（placeProps 側で上書き）。 */
 function treeKindForBiome(biome: BiomeKind): TreeKind {
   switch (biome) {
     case "snow":
@@ -119,17 +152,21 @@ function treeKindForBiome(biome: BiomeKind): TreeKind {
     case "cherry":
       return "cherry";
     case "desert":
-      return "palm";
+      return "oak";
     default:
       return "oak";
   }
 }
 
 /**
- * POI定義（2330-map #1・#2・#3。現行シーズン「Treasure Hunters / Crossbones Isle」の12か所）。
- * 位置は固定座標（毎試合ランダムにしない）。2000×2000マップ内に分散し、
- * POI同士は250m以上離す（最短は約250m。プローブで全ペアを検証する）。
+ * POI定義（2026-12-07・Barrier Bay 化。Fortnite Infinite: Season 1
+ * v44.00 の14か所。位置は Epic のローンチマップ読み（outputlag
+ * 「Fortnite Barrier Bay Map: All 14 Locations & Bosses」2026-12-07
+ * 確認）に基づく。北が -Z・東が +X。POI同士は200m以上離す
+ * （最短は Wallside Watch〜Burdies の約253m。プローブで全ペア検証）。
  * kinds はそのPOIで使う建物テンプレートの候補（配置時にここから選ぶ）。
+ * 3ボス拠点：Peely's Point（Wall Warden Peely）、Pitcher's Pit
+ * （Wall Warden Brite Bomber）、Flaming Fields（Joey Caliente）。
  */
 const POI_DEFS: {
   name: string;
@@ -139,142 +176,217 @@ const POI_DEFS: {
   z: number;
   kinds: BuildingKind[];
 }[] = [
-  { name: "Rubber Resort", theme: "リゾート", accent: "#f39c12", x: -700, z: -650, kinds: ["house", "house", "shop"] },
-  { name: "The Chest", theme: "宝の山", accent: "#d4af37", x: -250, z: -700, kinds: ["warehouse", "house", "shop"] },
-  { name: "Loot Lagoon", theme: "ラグーン", accent: "#2f6fd0", x: 250, z: -650, kinds: ["house", "house", "shop"] },
-  { name: "Fortune's Fort", theme: "砦", accent: "#c0392b", x: 650, z: -550, kinds: ["tower", "house", "house"] },
-  { name: "Lantern Landing", theme: "提灯の集落", accent: "#ff7043", x: -650, z: -150, kinds: ["house", "shop", "shop"] },
-  { name: "Arlong Park", theme: "公園", accent: "#2e7d32", x: -100, z: -250, kinds: ["house", "house", "shop"] },
-  { name: "Cursed Cavern", theme: "呪いの洞窟", accent: "#8e44ad", x: 550, z: -100, kinds: ["tower", "house", "warehouse"] },
-  { name: "The $.$. Rocky", theme: "岩場", accent: "#7f8c8d", x: -600, z: 350, kinds: ["house", "house", "tower"] },
-  { name: "Windmill Village", theme: "風車の村", accent: "#f1c40f", x: 0, z: 150, kinds: ["house", "house", "shop"] },
-  { name: "Loguetown", theme: "港町", accent: "#16a085", x: 600, z: 300, kinds: ["house", "shop", "warehouse"] },
-  { name: "Plunder Port", theme: "略奪港", accent: "#2980b9", x: -250, z: 650, kinds: ["warehouse", "house", "shop"] },
-  { name: "Busy Bay", theme: "にぎやかな湾", accent: "#e91e63", x: 400, z: 700, kinds: ["house", "house", "shop"] },
+  { name: "Signal Summit", theme: "雪山の観測所", accent: "#b0bec5", x: -250, z: -830, kinds: ["tower", "house", "house"] },
+  { name: "Ripe Retreat", theme: "緑の丘", accent: "#7cb342", x: -550, z: -420, kinds: ["house", "house", "shop"] },
+  { name: "Biters Bay", theme: "北西の入り江", accent: "#26a69a", x: -800, z: -400, kinds: ["house", "house", "shop"] },
+  { name: "Weeping Waters", theme: "青い森の遺跡", accent: "#5b8fd6", x: 500, z: -350, kinds: ["tower", "house", "house"] },
+  { name: "Slurp Station", theme: "スラープの湖畔", accent: "#29b6f6", x: 880, z: -280, kinds: ["warehouse", "house", "shop"] },
+  { name: "Peely's Point", theme: "バナナの村", accent: "#fdd835", x: 150, z: -180, kinds: ["house", "house", "shop"] },
+  { name: "Ruins Reef", theme: "西海岸の岩礁", accent: "#4db6ac", x: -780, z: -120, kinds: ["house", "house", "shop"] },
+  { name: "Rifted Relics", theme: "川辺の遺跡", accent: "#8d6e63", x: 520, z: 60, kinds: ["tower", "house", "warehouse"] },
+  { name: "Wallside Watch", theme: "壁際の町", accent: "#90a4ae", x: 800, z: 180, kinds: ["house", "shop", "shop"] },
+  { name: "Flaming Fields", theme: "農地", accent: "#e53935", x: -620, z: 330, kinds: ["house", "house", "warehouse"] },
+  { name: "Hungry Heights", theme: "中央の大都市", accent: "#ff7043", x: 0, z: 120, kinds: ["house", "house", "shop"] },
+  { name: "Burdies", theme: "壁際の湖畔", accent: "#42a5f5", x: 720, z: 420, kinds: ["house", "house", "shop"] },
+  { name: "Pitcher's Pit", theme: "秋の森の球場", accent: "#fb8c00", x: 430, z: 620, kinds: ["house", "house", "tower"] },
+  { name: "Bluebell Bluffs", theme: "南の花畑", accent: "#7e57c2", x: -150, z: 820, kinds: ["house", "house", "shop"] },
 ];
 
-/** ランドマーク（2330-map #4。現行シーズンの無名ランドマーク5か所・固定位置）。 */
+/** ランドマーク（2026-12-07・Barrier Bay 化。現行シーズンの無名ランドマーク6か所・固定位置）。
+ * Infinite Ruins＝Hungry Heights と Rifted Relics の間のクレーター
+ * （Mjolnir が置かれている場所。v44.00）。Stone Face＝Weeping Waters
+ * の丘に彫られた巨大な石の顔。西海岸の島々は fortniteWorld.ts の
+ * buildWater が海上に描く（地形グリッドの外のため）。 */
 const LANDMARKS: LandmarkDef[] = [
-  { name: "Baratie", x: 140, z: -420, kind: "boat" },
-  { name: "Giant's Battlefield", x: 350, z: 450, kind: "field" },
-  { name: "The Salty Skull", x: -880, z: 0, kind: "skull" },
-  { name: "Henry", x: 750, z: 50, kind: "turtle" },
-  { name: "Boogie Boat", x: -80, z: 880, kind: "boat" },
+  { name: "Infinite Ruins", x: 300, z: 100, kind: "field" },
+  { name: "Stone Face", x: 520, z: -430, kind: "face" },
+  { name: "Biters Isles", x: -920, z: -480, kind: "boat" },
+  { name: "Reef Isle", x: -900, z: -140, kind: "boat" },
+  { name: "South Isle", x: -320, z: 930, kind: "boat" },
+  { name: "Pepper Silos", x: -560, z: 280, kind: "silos" },
 ];
 
 /**
- * 道路（2330-map #7。南北・東西の幹線道路3本のポリライン。描画は Team B）。
- * R1 南北（西側・湖Aを渡る）／R2 東西（中央・Windmill Village を通る）／
- * R3 南北〜東西（東側・湖Cを渡る）。
+ * 道路（2026-12-07・Barrier Bay 化。POI同士を結ぶ道路網5本。
+ * 描画は fortniteWorld.ts の buildRoadsAndBridges）。
+ * R1 西海岸（Biters Bay→Ruins Reef→Flaming Fields→Bluebell Bluffs）／
+ * R2 中央東西（Peely's Point→Hungry Heights→Rifted Relics→Wallside Watch）／
+ * R3 北（Ripe Retreat→Weeping Waters→Slurp Station）／
+ * R4 南（Flaming Fields→Hungry Heights→Pitcher's Pit→Burdies）／
+ * R5 壁沿い（Slurp Station→Wallside Watch）。
  */
 const ROADS: RoadDef[] = [
   {
     width: 8,
     path: [
-      { x: -250, z: -850 },
-      { x: -100, z: -500 },
-      { x: -100, z: 0 },
-      { x: -150, z: 400 },
-      { x: -250, z: 850 },
+      { x: -800, z: -400 },
+      { x: -790, z: -120 },
+      { x: -700, z: 150 },
+      { x: -620, z: 330 },
+      { x: -450, z: 600 },
+      { x: -150, z: 820 },
     ],
   },
   {
     width: 8,
     path: [
-      { x: -850, z: -150 },
-      { x: -400, z: -100 },
-      { x: 0, z: 150 },
-      { x: 400, z: 200 },
-      { x: 850, z: 300 },
+      { x: 150, z: -180 },
+      { x: 60, z: -20 },
+      { x: 0, z: 120 },
+      { x: 250, z: 100 },
+      { x: 520, z: 60 },
+      { x: 700, z: 120 },
+      { x: 800, z: 180 },
     ],
   },
   {
     width: 7,
     path: [
-      { x: 300, z: -850 },
-      { x: 400, z: -550 },
-      { x: 550, z: -300 },
-      { x: 820, z: -300 },
-      { x: 900, z: -100 },
+      { x: -550, z: -420 },
+      { x: -100, z: -450 },
+      { x: 500, z: -350 },
+      { x: 700, z: -320 },
+      { x: 880, z: -280 },
+    ],
+  },
+  {
+    width: 8,
+    path: [
+      { x: -620, z: 330 },
+      { x: -300, z: 250 },
+      { x: 0, z: 120 },
+      { x: 200, z: 350 },
+      { x: 430, z: 620 },
+      { x: 600, z: 550 },
+      { x: 720, z: 420 },
+    ],
+  },
+  {
+    width: 7,
+    path: [
+      { x: 880, z: -280 },
+      { x: 900, z: -50 },
+      { x: 880, z: 100 },
+      { x: 800, z: 180 },
     ],
   },
 ];
 
-/** 橋（2330-map #7。湖を渡る2か所。rotY=0 で長軸が Z 軸方向。描画は Team B）。 */
+/** 橋（2026-12-07・Barrier Bay 化。川を渡る2か所。rotY=0 で長軸が Z 軸方向。描画は Team B）。
+ * B1 は R4 が South Stream を渡る場所（道路の向きに合わせて rotY=0.7）、
+ * B2 は R3 が Weeping Waters の青い流れを渡る場所。 */
 const BRIDGES: BridgeDef[] = [
-  { x: -100, z: -500, rotY: 0, length: 170, width: 8 },
-  { x: 820, z: -300, rotY: Math.PI / 2, length: 200, width: 8 },
+  { x: 335, z: 515, rotY: 0.7, length: 60, width: 8 },
+  { x: 630, z: -331, rotY: Math.PI / 2, length: 60, width: 8 },
 ];
 
 /**
- * 湖（2330-map #5 関連・Team B との共有契約。3か所の固定位置）。
+ * 湖（2026-12-07・Barrier Bay 化。Team B との共有契約。2か所）。
+ * Slurp Lake＝北東の広大な湖（スラープに覆われた青い湖。v44.00 の
+ * 「a vast lake」。400×260m）。Burdies Lake＝壁際の湖畔の湖。
  * 地形高さは楕円の内側で約 0.5m まで下げる（buildHeightGrid）。
- * POI中心からは250m以上離す（POIの平坦化と干渉しないため）。
+ * POI中心からは200m以上離す（Burdies は湖畔の POI のため 201m と
+ * 近いが、POIの平坦化の高さが湖岸並みに低いため干渉は小さい。
+ * プローブで湖心の水没を確認する）。
  */
 const LAKES: Array<{ x: number; z: number; rx: number; rz: number }> = [
-  { x: 0, z: -500, rx: 100, rz: 70 },
-  { x: -350, z: 100, rx: 90, rz: 80 },
-  { x: 820, z: -300, rx: 80, rz: 70 },
+  { x: 650, z: -150, rx: 200, rz: 130 },
+  { x: 540, z: 330, rx: 85, rz: 65 },
 ];
 
 /**
- * 山（2026-11-27・マップ地形改善。本家 Ch.1 の山地を模した4つの山塊）。
+ * 山（2026-12-07・Barrier Bay 化。本家の山地を模した5つの山塊）。
  * 平頂ガウス型：半径の 55% までは頂上高さそのまま、外側 45% で
  * なだらかに裾へ落ちる（外縁の傾斜は最大で約 0.7＝崖に近い急斜面）。
- * 頂上は base 高さ＋h で約 50〜70m（本家の山は約 50〜100m）。
- * 位置は POI 中心から 200m 以上、湖・川・道路からも離してある。
+ * Signal Summit の頂上は base 高さ＋h で約 60〜75m（本家の山は約 50〜100m）。
+ * Signal Summit・Weeping Waters・Ripe Retreat の山は POI 自体の上にあり、
+ * POI平坦化で頂上が台地になる（意図的。山頂の POI）。
  */
 const MOUNTAINS: Array<{ x: number; z: number; r: number; h: number; name: string }> = [
-  { x: -850, z: 550, r: 160, h: 42, name: "Mt. West" },
-  { x: 850, z: -750, r: 150, h: 46, name: "Mt. East" },
-  { x: 150, z: 520, r: 170, h: 40, name: "Mt. South" },
-  { x: -450, z: -800, r: 120, h: 44, name: "Mt. North" },
+  { x: -250, z: -830, r: 180, h: 55, name: "Signal Peak" },
+  { x: 500, z: -350, r: 150, h: 28, name: "Weeping Hill" },
+  { x: -550, z: -420, r: 130, h: 22, name: "Ripe Hills" },
+  { x: 430, z: 620, r: 140, h: 18, name: "Autumn Hills" },
+  { x: 150, z: 520, r: 120, h: 15, name: "South Hills" },
 ];
 
 /**
- * 川（2026-11-27・マップ地形改善。本家 Ch.1 の水系を模した3本）。
- * 湖から海へ流れる：R1 は湖A→北の海、R2 は湖B→西の海、R3 は湖C→東の海。
+ * なだらかな丘（2026-12-07・地形の作り込み。のっぺりした平地をなくす
+ * ための小規模な起伏。山と同じ平頂ガウス型で h は 6〜9m。POI中心・
+ * 湖・川・道路から 120m 以上離してある。プローブで重なりを検証する）。
+ */
+const HILLS: Array<{ x: number; z: number; r: number; h: number }> = [
+  { x: -350, z: -350, r: 100, h: 8 },
+  { x: 300, z: -150, r: 90, h: 7 },
+  { x: -200, z: 450, r: 110, h: 9 },
+  { x: 250, z: 450, r: 100, h: 8 },
+  { x: -450, z: 700, r: 90, h: 7 },
+  { x: 700, z: 180, r: 80, h: 6 },
+  { x: -150, z: -550, r: 90, h: 7 },
+  { x: 250, z: 780, r: 100, h: 8 },
+  { x: 900, z: 60, r: 90, h: 7 },
+  { x: -850, z: 150, r: 80, h: 6 },
+];
+
+/**
+ * 川（2026-12-07・Barrier Bay 化。本家の水系を模した3本）。
+ * 本流は Slurp Lake の西端から西へ蛇行し、Peely's Point の北を通って
+ * 西海岸へ注ぐ（「a winding river through the middle」）。
+ * Weeping Stream は Weeping Waters の青い流れで Slurp Lake へ注ぐ。
+ * South Stream は Burdies Lake の東から南へ流れ、南海岸へ注ぐ。
  * 地形は川沿いを約 0.3m まで掘り下げ、Team B が水面を描く（buildWater）。
- * 道路・POI・山とは交わらない（最短：R1 と The Chest 267m、R2 と Lantern Landing 250m）。
+ * POI中心からは120m以上離す（POI平坦化の半径90mと干渉しないため）。
  */
 const RIVERS: RiverDef[] = [
   {
-    width: 12,
+    width: 16,
     path: [
-      { x: 0, z: -500 },
-      { x: 40, z: -650 },
-      { x: -30, z: -800 },
-      { x: 0, z: -1000 },
+      { x: 450, z: -150 },
+      { x: 300, z: -240 },
+      { x: 80, z: -300 },
+      { x: -150, z: -260 },
+      { x: -400, z: -200 },
+      { x: -650, z: -210 },
+      { x: -850, z: -230 },
+      { x: -1000, z: -240 },
     ],
   },
   {
-    width: 12,
+    width: 14,
     path: [
-      { x: -350, z: 100 },
-      { x: -550, z: 120 },
-      { x: -750, z: 80 },
-      { x: -1000, z: 100 },
+      { x: 620, z: -400 },
+      { x: 640, z: -280 },
+      { x: 650, z: -200 },
     ],
   },
   {
-    width: 10,
+    width: 14,
     path: [
-      { x: 820, z: -300 },
-      { x: 920, z: -320 },
-      { x: 1000, z: -300 },
+      { x: 450, z: 420 },
+      { x: 280, z: 560 },
+      { x: 80, z: 760 },
+      { x: -100, z: 1000 },
     ],
   },
 ];
 
 /**
- * POIの地形特徴（2026-11-27・マップ地形改善。POIごとに地形の個性を付ける）。
+ * POIの地形特徴（2026-12-07・Barrier Bay 化。POIごとに地形の個性を付ける）。
  * bump＝平頂の丘（山と同じ形）、dish＝窪み（h は負。中心で h m 下がる）。
- * 砦は丘の上、ラグーンは窪地、洞窟は小高い丘にある。
+ * Hungry Heights は台地の上の大都市、Pitcher's Pit は沈んだ球場
+ * （「sunken ballpark」）、Peely's Point は滝のそばの窪地、Flaming Fields は
+ * 平らな農地の段丘、Wallside Watch は壁際の段丘、Slurp Station と
+ * Burdies は湖畔の低地、Weeping Waters は遺跡の丘。
  */
 const POI_FEATURES: Array<{ x: number; z: number; r: number; h: number; kind: "bump" | "dish" }> = [
-  { x: 650, z: -550, r: 130, h: 9, kind: "bump" }, // Fortune's Fort の台地
-  { x: 250, z: -650, r: 150, h: -3, kind: "dish" }, // Loot Lagoon の窪地
-  { x: 550, z: -100, r: 110, h: 7, kind: "bump" }, // Cursed Cavern の丘
+  { x: 0, z: 120, r: 140, h: 8, kind: "bump" }, // Hungry Heights の台地
+  { x: 430, z: 620, r: 130, h: -4, kind: "dish" }, // Pitcher's Pit の沈んだ球場
+  { x: 150, z: -180, r: 120, h: -2.5, kind: "dish" }, // Peely's Point の窪地
+  { x: -620, z: 330, r: 150, h: 3, kind: "bump" }, // Flaming Fields の段丘
+  { x: 800, z: 180, r: 110, h: 4, kind: "bump" }, // Wallside Watch の段丘
+  { x: 880, z: -280, r: 100, h: -2, kind: "dish" }, // Slurp Station の湖畔低地
+  { x: 720, z: 420, r: 90, h: -1.5, kind: "dish" }, // Burdies の湖畔低地
+  { x: 500, z: -350, r: 130, h: 10, kind: "bump" }, // Weeping Waters の遺跡の丘
 ];
 
 /** 点 (x, z) からポリラインまでの最短距離（m）。 */
@@ -302,14 +414,16 @@ function distToPolyline(x: number, z: number, path: Array<{ x: number; z: number
  *    急な垂直の崖にはならない）。合計レンジは 2〜35m（2330-map #8。旧 2〜20m）。
  * 4) 湖の内側を約 0.5m まで下げる（縁は e=0.6〜1.3 の広い帯でなだらかに繋ぎ、
  *    湖岸の傾斜が急な崖にならないようにする）。
- * 5) マップ端（|x| or |z| が 650m 以遠）で高さを 1m へ緩やかに落とし、
- *    海／崖にする（落差が急にならないよう 350m かけて落とす）。
+ * 5) マップ端で高さを 1m へ緩やかに落とし、海／崖にする（2026-12-07・
+ *    Barrier Bay 化で非対称に。西・北・南は海へ落ちるが、東は壁の
+ *    位置（x≈930）より外側（x>960）でだけ落とし、壁の足元を陸地に残す。
+ *    西海岸はうねり付きで入り江状の海岸線になる）。
  * 6) 川沿いを約 0.3m まで掘り下げる（2026-11-27。幅の外側 36m でなだらかに繋ぐ）。
- * 7) 山・POIの地形特徴を載せる（2026-11-27。4つの山塊＋砦の台地＋
- *    ラグーンの窪地＋洞窟の丘。端の落とし込みの後に載せるため潰されない）。
+ * 7) 山・丘・POIの地形特徴を載せる（2026-11-27。5つの山塊＋10の丘＋
+ *    8つのPOI特徴。端の落とし込みの後に載せるため潰されない）。
  * 8) POI周辺を比較的平坦に保つ（POI中心から半径 50m は中心の高さに揃え、
  *    90m までなだらかに繋ぐ。移動・ボット経路を壊さないため）。
- * 9) 0〜80m にクランプする（2026-11-27。旧 0〜40m。山の頂上は約 50〜70m）。
+ * 9) 0〜80m にクランプする（2026-11-27。旧 0〜40m。山の頂上は約 60〜75m）。
  */
 function buildHeightGrid(seed: number): number[][] {
   const grid: number[][] = [];
@@ -398,13 +512,21 @@ function buildHeightGrid(seed: number): number[][] {
       }
     }
   }
-  // 端を低くする（海／崖）。
+  // 端を低くする（海／崖。2026-12-07・Barrier Bay 化）。
+  // 西・北・南は海へ落ちる（西海岸はうねり付きで入り江状の海岸線に
+  // する）。東は壁の向こうまで陸地が続くため、壁の位置（x≈930）より
+  // 外側（x>960）でだけ急に落とす。壁の足元が海に沈まないようにする。
   for (let j = 0; j < GRID_N; j++) {
     const z = -HALF + j * GRID_STEP;
     for (let i = 0; i < GRID_N; i++) {
       const x = -HALF + i * GRID_STEP;
-      const edge = Math.max(Math.abs(x), Math.abs(z)) / HALF;
-      const t = smoothstep((edge - 0.65) / 0.35);
+      // 西海岸のうねり（±80m・波長約200m。決定的）。
+      const westEdge = 650 + (smoothNoise1(z / 200, 51) - 0.5) * 160;
+      const tWest = smoothstep((-x - westEdge) / 350);
+      const tNorth = smoothstep((-z - 650) / 350);
+      const tSouth = smoothstep((z - 650) / 350);
+      const tEast = smoothstep((x - 960) / 40);
+      const t = Math.max(tWest, tNorth, tSouth, tEast);
       grid[j][i] = clamp(grid[j][i] * (1 - t) + 1 * t, 0, 80);
     }
   }
@@ -425,9 +547,10 @@ function buildHeightGrid(seed: number): number[][] {
       }
     }
   }
-  // 山・POIの地形特徴（2026-11-27・マップ地形改善）。端の落とし込みの
+  // 山・丘・POIの地形特徴（2026-11-27・マップ地形改善、2026-12-07・
+  // Barrier Bay 化で丘10か所を追加）。端の落とし込みの
   // 後に載せる（端で潰されないため）。POI平坦化の前に載せる
-  // （砦の台地の中心高さが平坦化の基準になる）。
+  // （台地の中心高さが平坦化の基準になる）。
   for (let j = 0; j < GRID_N; j++) {
     const z = -HALF + j * GRID_STEP;
     for (let i = 0; i < GRID_N; i++) {
@@ -437,6 +560,13 @@ function buildHeightGrid(seed: number): number[][] {
         if (d < m.r) {
           const t = smoothstep((d - m.r * 0.55) / (m.r * 0.45));
           grid[j][i] += m.h * (1 - t);
+        }
+      }
+      for (const hl of HILLS) {
+        const d = Math.hypot(x - hl.x, z - hl.z);
+        if (d < hl.r) {
+          const t = smoothstep((d - hl.r * 0.55) / (hl.r * 0.45));
+          grid[j][i] += hl.h * (1 - t);
         }
       }
       for (const f of POI_FEATURES) {
@@ -454,7 +584,8 @@ function buildHeightGrid(seed: number): number[][] {
     }
   }
   // POI周辺の平坦化（2330-map #8）：POI中心の高さに半径 50m まで揃え、
-  // 90m までなだらかに繋ぐ。湖とは250m以上離れているため干渉しない。
+  // 90m までなだらかに繋ぐ。湖とは200m以上離れているため干渉は小さい
+  // （Burdies・Slurp Station は湖畔の POI で、中心の高さ自体が湖岸並み）。
   for (const poi of POI_DEFS) {
     const ci = clamp(Math.round((poi.x + HALF) / GRID_STEP), 0, GRID_N - 1);
     const cj = clamp(Math.round((poi.z + HALF) / GRID_STEP), 0, GRID_N - 1);
@@ -553,7 +684,7 @@ export function createWorld(seed: number): World {
   const grid = buildHeightGrid(seed);
   const heightAt = makeHeightAt(grid);
 
-  // ---- POI（12か所。2330-map #1・#2。固定座標で毎試合同じ。ランダム配置はしない） ----
+  // ---- POI（14か所。Barrier Bay。固定座標で毎試合同じ。ランダム配置はしない） ----
   const pois: PoiDef[] = POI_DEFS.map((def) => ({
     name: def.name,
     x: def.x,
@@ -736,8 +867,12 @@ export function createWorld(seed: number): World {
         y: heightAt(x, z),
         scale,
         rotY: rng() * Math.PI * 2,
-        // 木の種類はバイオームで決める（2330-map #9。雪=pine／桜=cherry／南=palm／それ以外=oak）。
-        ...(kind === "tree" ? { treeKind: treeKindForBiome(getBiome(x, z)) } : {}),
+        // 木の種類はバイオームで決める（2330-map #9。雪=pine／青い森=cherry／
+        // 秋の森・それ以外=oak）。ただし西海岸（x < -700）の木はヤシにする
+        // （Biters Bay・Ruins Reef の浜辺のヤシ。2026-12-07・Barrier Bay 化）。
+        ...(kind === "tree"
+          ? { treeKind: x < -700 ? "palm" : treeKindForBiome(getBiome(x, z)) }
+          : {}),
         ...(harvestMaterial
           ? { harvestMaterial, harvestAmount: effHarvestAmount }
           : {}),
@@ -746,15 +881,66 @@ export function createWorld(seed: number): World {
       placed++;
     }
   };
-  // 合計 222 個（上限 250 個以下）。木 120 / 岩 40 / 車 12 / 低木 50。
+  // 合計 370 個（上限 500 個以下）。木 210 / 岩 64 / 車 16 / 低木 80。
+  // 2026-12-07・Barrier Bay 化で増量（旧：木120・岩40・車12・低木50＝222個）。
+  // 木・岩・車は InstancedMesh に集約されるため、ドローコールは増えない
+  // （学校PCの描画負荷に注意。プロップ1個あたりのメッシュ数は変わらない）。
   // プロップHP（1502項目10）：木150/300（大きさ別）・岩150・車200・ブッシュ50。収穫1ヒットで50減り、
   // 0になると壊れて消える（木=3ヒットで27（小）/48（大）・岩=3ヒットで30素材・
   // 車=4ヒットで28素材。1102 #6）。低木は収穫対象外のためHPなし。
-  placeProps("tree", 120, 0.8, 1.4, "wood", 10, 4);
+  placeProps("tree", 210, 0.8, 1.4, "wood", 10, 4);
   placeProps("rock", 40, 0.7, 1.6, "brick", 10, 4);
+  // 岩の山際クラスター（2026-12-07。山の裾野に岩を集めて山らしさを出す。
+  // 山の中心から半径の 90% 以内に決定的に置く。建物・POIとは重ならない
+  // 位置を選んである。HP・収穫量は通常の岩と同じ）。
+  for (const m of MOUNTAINS) {
+    for (let k = 0; k < 5; k++) {
+      const ang = (k / 5) * Math.PI * 2 + m.r * 0.01;
+      const rad = m.r * (0.55 + rng() * 0.35);
+      const x = m.x + Math.cos(ang) * rad;
+      const z = m.z + Math.sin(ang) * rad;
+      if (insideBuilding(x, z, 3)) continue;
+      const scale = 0.7 + rng() * 0.9;
+      props.push({
+        kind: "rock",
+        x,
+        z,
+        y: heightAt(x, z),
+        scale,
+        rotY: rng() * Math.PI * 2,
+        harvestMaterial: "brick",
+        harvestAmount: 10,
+        hp: 150,
+        maxHp: 150,
+      });
+    }
+  }
+  // 車は POI の近く（道路沿い）に多めに置くため、placeProps のランダム
+  // 配置のあと、道路沿いに 4台追加する（合計16台。旧12台）。
   placeProps("car", 12, 0.9, 1.1, "metal", 15, 6);
+  for (let k = 0; k < 4; k++) {
+    const road = ROADS[k % ROADS.length];
+    const seg = road.path[Math.floor(rng() * (road.path.length - 1))];
+    const nxt = road.path[road.path.indexOf(seg) + 1];
+    const t = rng();
+    const x = seg.x + (nxt.x - seg.x) * t + (rng() * 2 - 1) * 4;
+    const z = seg.z + (nxt.z - seg.z) * t + (rng() * 2 - 1) * 4;
+    if (insideBuilding(x, z, 3)) continue;
+    props.push({
+      kind: "car",
+      x: clamp(x, -950, 950),
+      z: clamp(z, -950, 950),
+      y: heightAt(x, z),
+      scale: 0.9 + rng() * 0.2,
+      rotY: Math.atan2(nxt.x - seg.x, nxt.z - seg.z) + (rng() - 0.5) * 0.4,
+      harvestMaterial: "metal",
+      harvestAmount: 7,
+      hp: 200,
+      maxHp: 200,
+    });
+  }
   // ブッシュは木材3/ヒット（仮置き・出典なし）・HP50で収穫できる（マップ #25）。
-  placeProps("bush", 50, 0.7, 1.3, "wood", 3, 2);
+  placeProps("bush", 80, 0.7, 1.3, "wood", 3, 2);
 
   // ---- ルート出現位置: 120点。建物の周り・内部寄りに多め、野外にも散らす ----
   // （プローブ実測：70点だと武器51個で100人中17%しか武装できず、着地地点によっては最寄り武器まで437mあったため増量。建物寄り84点で各建物に約9個）
@@ -779,10 +965,14 @@ export function createWorld(seed: number): World {
     lootSpots.push({ x, y: heightAt(x, z) + 0.5, z });
   }
 
-  // ---- 宝箱スポット：POIごとに6〜10個＋野外40個＋ランドマーク各2個＝約150か所 ----
+  // ---- 宝箱スポット：POIごとに6〜10個（ボス拠点は8〜12個＋主棟に2個追加）
+  // ＋2階建て以上の建物の2階（6割の棟に1個）＋野外40個＋ランドマーク各2個
+  // ＝約170か所 ----
   // （2330-map #17。旧：POIごとに4〜8個＋野外15個＝約39〜63か所。
+  // POIが12→14か所に増えたためスポット数も増える。
   // スポットごとの出現率50%はエンジン側の createGame で適用する。
-  // ここでは候補スポットの位置だけ決める。）
+  // ここでは候補スポットの位置だけ決める。2026-12-07 Team B：ボス拠点・
+  // 2階スポットを追加。2階スポットの y は 2階の床面（地面＋3.2m）の上。）
   const chestSpots: Vec3[] = [];
   const placeChestInBuilding = (b: Building): void => {
     // 建物内部（回転を考慮したローカル座標）
@@ -797,12 +987,38 @@ export function createWorld(seed: number): World {
   for (const poi of pois) {
     const poiBuildings = buildings.filter((b) => b.poi === poi.name);
     if (poiBuildings.length === 0) continue;
-    const count = 6 + Math.floor(rng() * 5); // 6..10
+    // ボス拠点は宝箱を多めにする（2026-12-07 Team B：8〜12個。
+    // 通常POIは 6〜10個のまま）。
+    const isBossPoi = BOSS_STRONGHOLDS[poi.name] !== undefined;
+    const count = (isBossPoi ? 8 : 6) + Math.floor(rng() * 5); // 6..10 / 8..12
     for (let i = 0; i < count; i++) {
       placeChestInBuilding(
         poiBuildings[Math.floor(rng() * poiBuildings.length)],
       );
     }
+    // ボス拠点の主棟（最大の建物）には宝箱を2個追加する（ボス部屋の報酬）。
+    if (isBossPoi) {
+      const biggest = poiBuildings.reduce((a, o) => (o.w * o.d > a.w * a.d ? o : a), poiBuildings[0]);
+      placeChestInBuilding(biggest);
+      placeChestInBuilding(biggest);
+    }
+  }
+  // 2階建て以上の建物の2階に宝箱スポットを置く（2026-12-07 Team B：
+  // 階段で上がれる2階に報酬を置く。6割の棟に1個。位置は階段の到着口の
+  // 東側で、2階の床スラブの上（y = 地面 + 3.2 + 0.5）。到着口から
+  // 約2.5mで、INTERACT_RANGE（2.5m＋余裕0.5m）に入る）。
+  for (const b of buildings) {
+    if (b.floors < 2) continue;
+    if (rng() >= 0.6) continue;
+    const layout = buildingInteriorLayout(b);
+    if (!layout.stair) continue;
+    const cos = Math.cos(b.rotY);
+    const sin = Math.sin(b.rotY);
+    const lx = layout.stair.lx + 2.2;
+    const lz = -layout.stair.run / 2 - 1.2;
+    const x = clamp(b.x + lx * cos - lz * sin, -950, 950);
+    const z = clamp(b.z + lx * sin + lz * cos, -950, 950);
+    chestSpots.push({ x, y: heightAt(b.x, b.z) + 3.2 + 0.5, z });
   }
   // ランドマーク各2個（ランドマーク周辺 ±10m）。
   for (const lm of LANDMARKS) {

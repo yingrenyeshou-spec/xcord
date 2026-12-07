@@ -209,6 +209,18 @@ export interface BuildPiece {
    * 階段以外では使わない。
    */
   stairShape?: StairShape;
+  /**
+   * 黄色の未完成状態（D-27・2026-12-07 Team C）。true = 障害物（建物の壁・
+   * 生きたプロップ）があって完成していないピース。本家 Wiki「Building」
+   * の黄色状態：すり抜け可能で、障害物が消えると完成する。未完成の間は
+   * 弾を遮らず、足場にならず、HPランプも進まない。未設定・false = 完成済み。
+   */
+  pending?: boolean;
+  /**
+   * 設置者のチーム（2026-12-07 Team C。分隊の建築の共有編集用）。
+   * 0・未設定 = チームなし（ソロ・デュエル・クリエ）。
+   */
+  teamId?: number;
 }
 
 /**
@@ -274,12 +286,21 @@ export interface MantleSurface {
   maxX: number;
   minZ: number;
   maxZ: number;
-  /** 階段の斜面（B-2）。dir = 上り方向の単位ベクトル（xz）。lowY = 低い端の高さ。 */
-  slope?: { dirX: number; dirZ: number; lowY: number };
+  /** 階段の斜面（B-2）。dir = 上り方向の単位ベクトル（xz）。lowY = 低い端の高さ。
+   * rise / halfRun（2026-12-07 Team B：建物内の階段用。未設定 = 建築階段の
+   * 4m 上昇・半走行 2m と同じ）。上面の高さ = lowY + rise*(u+halfRun)/(2*halfRun)
+   * （u = 位置の上り方向への射影。中心で lowY + rise/2）。 */
+  slope?: { dirX: number; dirZ: number; lowY: number; rise?: number; halfRun?: number };
   /** 屋根のピラミッド（B-3）。apexY = 頂点（中心）の高さ。 */
   pyramid?: { apexY: number };
-  /** 建築ピース由来の上面のときのピース id（B-6）。 */
+  /** 建物の上面のときのピース id（B-6）。 */
   pieceId?: number;
+  /**
+   * 建物内の上面（2026-12-07 Team B：2階の床・室内階段）。true の面は
+   * マントルの対象にしない（壁越しに室内の床へマントルできないようにする）。
+   * 着地・足場維持では通常の上面として扱う。
+   */
+  interior?: boolean;
 }
 
 export interface LootItem {
@@ -447,14 +468,15 @@ export interface PoiDef {
 
 /**
  * ランドマーク（名前なしPOI。2330-map #4・Team B との共有契約）。
- * kind: turtle=亀／village=集落／boat=船／skull=ドクロ／field=戦場／other=その他。
+ * kind: turtle=亀／village=集落／boat=船／skull=ドクロ／field=戦場／
+ * other=その他／face=石の顔（Weeping Waters）／silos=サイロ群（Flaming Fields）。
  * 描画とマップ表示は Team B が担当する。ここでは型と配置だけを持つ。
  */
 export interface LandmarkDef {
   name: string;
   x: number;
   z: number;
-  kind: "turtle" | "village" | "boat" | "skull" | "field" | "other";
+  kind: "turtle" | "village" | "boat" | "skull" | "field" | "other" | "face" | "silos";
 }
 
 /** 道路（2330-map #7・Team B との共有契約）。path はポリライン、width は幅(m)。描画は Team B。 */
@@ -606,10 +628,10 @@ export interface World {
   heightAt: (x: number, z: number) => number;
   props: Prop[];
   buildings: Building[];
-  /** POI（名前付きの場所。12か所。2026-11-26 2330-map #1・#2・#3。現行シーズン「Treasure Hunters / Crossbones Isle」の12名・固定座標）。 */
+  /** POI（名前付きの場所。14か所。2026-12-07 Barrier Bay 化。現行シーズン「Fortnite Infinite: Season 1 / Barrier Bay」の14名・固定座標）。 */
   pois: PoiDef[];
   /**
-   * ランドマーク（2330-map #4。現行シーズンの無名ランドマーク5か所。Team B が描画・マップ表示する）。
+   * ランドマーク（2330-map #4。現行シーズンの無名ランドマーク6か所。Team B が描画・マップ表示する）。
    * 未設定 = なし（旧ワールド互換）。
    */
   landmarks?: LandmarkDef[];
@@ -726,6 +748,17 @@ export interface Input {
    * 無視する。エンジン側で 0.8秒のクールダウンを掛ける）。
    */
   horn?: boolean;
+  /**
+   * 現在の入力デバイス（A-24・2026-12-07 Team B）。
+   * "touch"＝タッチ操作（モバイル）、"pad"＝ゲームパッド、
+   * "keyboard"＝キーボード＋マウス。FortniteGame.tsx が毎ティック
+   * 送る（パッチはチームノート参照。ゲームループは useEffect([]) のため
+   * state ではなく ref 経由で渡す）。未設定は "keyboard" 扱い
+   * （エンジンの isTouchInput が false を返す＝自動実行しない安全側）。
+   * 用途は Automatic Actions のモバイル判定のみ。ボットの input には
+   * 付けない（AI 入力のため常に非タッチ扱い）。
+   */
+  inputDevice?: "touch" | "pad" | "keyboard";
 }
 
 export interface FighterState {
@@ -919,6 +952,15 @@ export interface FighterState {
   lastFiredAt?: number;
   /** 運転中の乗り物の id（マップ #10。null / 未設定 = 運転していない）。 */
   vehicleId?: number | null;
+  /**
+   * ジップライン／アセンダー搭乗中（A-24・2026-12-07 Team B）。
+   * null / 未設定 = 搭乗していない。t は a→b の進行度（0..1）、
+   * dir は進行方向（1 = b へ、-1 = a へ）。乗った側の端が t の起点
+   * （a 側から乗れば t=0・dir=1、b 側から乗れば t=1・dir=-1）。
+   * 搭乗中は stepMovement を飛ばし、stepZiplineRides が位置を進める。
+   * 描画班はこの有無で搭乗ポーズを付けられる（未対応なら位置だけ動く）。
+   */
+  ziplineRide?: { ziplineId: number; t: number; dir: 1 | -1 } | null;
   /**
    * 建築ピースの回転（A-13・2026-11-26 Team A。0..3＝90°ずつ。
    * 建築モードで R を押すたびに +1（mod 4）。配置時の facing への
@@ -1312,6 +1354,23 @@ export interface RebootVan {
   cooldownUntil: number;
 }
 
+/**
+ * ジップライン／アセンダー（A-24・2026-12-07 Team B）。
+ * a・b は線の両端（3次元）。"zipline" は斜めの移動用ワイヤー、
+ * "ascender" は垂直方向の昇降用ワイヤー（本家は POI の壁面等にある
+ * 縦のジップライン）。エンジンは両方とも同じ搭乗処理で扱う
+ * （乗った側の端から反対の端へ進む。アセンダーは下端から乗ると上へ進む）。
+ * 進行速度 ZIPLINE_RIDE_SPEED は設計値（本家の実測値は未確認）。
+ */
+export interface Zipline {
+  id: number;
+  kind: "zipline" | "ascender";
+  /** 始端。 */
+  a: Vec3;
+  /** 終端。 */
+  b: Vec3;
+}
+
 export interface GameState {
   seed: number;
   /** ゲームモード（P8。createGame の opts.mode。デフォルト "br"）。 */
@@ -1360,6 +1419,16 @@ export interface GameState {
    * 車・バイク等の乗り物本体は未実装（報告書に理由と次の手順を記載）。
    */
   launchPads: Vec3[];
+  /**
+   * ジップライン／アセンダー（A-24・2026-12-07 Team B）。
+   * a・b は両端（アセンダーは a が下・b が上）。搭乗はエンジンの
+   * stepZiplineRides／tryBoardZipline が行う。自動使用は
+   * stepAutoActions（設定 autoUseZiplines＋タッチ操作のときだけ）。
+   * ワールド生成での配置は未実装（createGame は空で初期化する。
+   * 配置と描画はワールド／画面チームへの申し送り。プローブは合成の
+   * ジップラインを state.ziplines へ入れて検証する）。
+   */
+  ziplines: Zipline[];
   /**
    * ドアの状態（0702 #8・2026-11-26）。createGame が world.buildings の
    * doors から作る。閉じたドアは移動と視線（弾）を遮る。
@@ -1714,8 +1783,15 @@ export interface SoundEvent {
 //   export function gridSnap(v: number): number
 //   export function pieceCost(): number // = BUILD_COST
 //   export function canPlacePiece(state: GameState, owner: FighterState, type: BuildPieceType): boolean
+//   export function placeBlockReason(state: GameState, owner: FighterState, type: BuildPieceType): PlaceBlockReason | null // 置けない理由（2026-12-07 Team C）
 //   export function placePiece(state: GameState, owner: FighterState, type: BuildPieceType): BuildPiece | null
+//   export function pieceObstacleAt(state: GameState, gx: number, gz: number, level: number): boolean // 障害物（建物の壁・生きたプロップ）との重なり（D-27）
+//   export function placeWouldBePending(state: GameState, owner: FighterState, type: BuildPieceType): boolean // 黄色の未完成になるか
+//   export function stepPendingPieces(state: GameState): BuildPiece[] // 障害物が消えた黄色ピースを完成させる
+//   export function pieceLimitForMode(mode: GameMode): number // BR 1200・デュエル 300・クリエ 500・ゼロビルド 0（2026-12-07 Team C）
 //   export function damagePiece(state: GameState, pieceId: number, dmg: number): boolean // true=破壊
+//   export function applyEditPreset(piece: BuildPiece, preset: "window" | "door"): boolean // 窓 [1]・ドア [4,7] の開口プリセット（2026-12-07 Team C）
+//   export function canEditPiece(owner: FighterState, piece: BuildPiece): boolean // 自分・チームメイトのピースを編集可（2026-12-07 Team C）
 //   export const EDIT_RANGE: number // = 5（P1。エディット対象を探す距離）
 //   export function findEditTarget(state: GameState, owner: FighterState): BuildPiece | null
 //   export function togglePieceEdit(piece: BuildPiece): boolean // 穴の開閉を反転し、新しい edited を返す

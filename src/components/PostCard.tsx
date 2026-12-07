@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { MessageCircle, Repeat2, Heart, Trash2, Check, Pin, Share2, Quote, Megaphone, Lock, MoreHorizontal, Bookmark, Star, Globe, Users, EyeOff, Image as ImageIcon, Send, Eye, Pencil, VolumeX, Ban, Flag, BarChart3 } from "lucide-react";
@@ -56,7 +56,52 @@ const VISIBILITY_META: Record<string, { label: string; color: string; Icon: any 
   self:      { label: "自分だけ",     color: "#949BA4", Icon: EyeOff },
 };
 
-export default function PostCard({
+// 2026-12-07 軽量化C班: `post:counts` の購読を全 PostCard で1本の
+// ソケットリスナーに集約する。従来は PostCard 1枚ごとに `s.on` して
+// いたため、200枚表示で200本のリスナーが立ち、誰かのいいね1件の配信
+// で200回ハンドラが走っていた。挙動は同一: postId が一致するカード
+// のハンドラだけが呼ばれる (不一致は dispatch 時に弾く)。
+type CountsHandler = (payload: any) => void;
+const countsHandlers = new Map<string, Set<CountsHandler>>();
+function dispatchPostCounts(payload: any) {
+  if (!payload || typeof payload.postId !== "string") return;
+  const set = countsHandlers.get(payload.postId);
+  if (!set || set.size === 0) return;
+  set.forEach((fn) => {
+    try {
+      fn(payload);
+    } catch {
+      /* 1枚のハンドラ例外で他カードを巻き込まない */
+    }
+  });
+}
+let countsListenerAttached = false;
+function ensurePostCountsListener() {
+  if (countsListenerAttached) return;
+  countsListenerAttached = true;
+  try {
+    getSocket().on("post:counts", dispatchPostCounts);
+  } catch {
+    countsListenerAttached = false;
+  }
+}
+function subscribePostCounts(postId: string, fn: CountsHandler) {
+  let set = countsHandlers.get(postId);
+  if (!set) {
+    set = new Set();
+    countsHandlers.set(postId, set);
+  }
+  set.add(fn);
+  ensurePostCountsListener();
+}
+function unsubscribePostCounts(postId: string, fn: CountsHandler) {
+  const set = countsHandlers.get(postId);
+  if (!set) return;
+  set.delete(fn);
+  if (set.size === 0) countsHandlers.delete(postId);
+}
+
+function PostCard({
   post,
   onDelete,
   linkToThread = true,
@@ -332,8 +377,9 @@ export default function PostCard({
   // (自分の操作直後の楽観値と食い違う場合もサーバー値を優先)。
   // reacted / reposted フラグは触らないため楽観更新と衝突しない。
   // ホーム・詳細・ブックマーク等、PostCard を使う全画面で有効になる。
+  // 2026-12-07 軽量化C班: 購読はモジュール集約 (subscribePostCounts)
+  // 経由で1本のリスナーにまとめる。ここの postId 照合は二重の安全網。
   useEffect(() => {
-    const s = getSocket();
     const onCounts = (payload: any) => {
       if (!payload || payload.postId !== post.id) return;
       if (typeof payload.reposts === "number") setRpCount(payload.reposts);
@@ -371,9 +417,9 @@ export default function PostCard({
         });
       }
     };
-    s.on("post:counts", onCounts);
+    subscribePostCounts(post.id, onCounts);
     return () => {
-      s.off("post:counts", onCounts);
+      unsubscribePostCounts(post.id, onCounts);
     };
   }, [post.id]);
 
@@ -1438,3 +1484,30 @@ export default function PostCard({
     </>
   );
 }
+
+type PostCardProps = Parameters<typeof PostCard>[0];
+
+// 2026-12-07 軽量化C班: PostCard をメモ化する。ホーム等でソケット新着・
+// いいね等のたびに親が setPosts すると、従来は表示中の全カード
+// (50〜数百枚) が再レンダリングされていた。post オブジェクト参照が
+// 同じカードは再描画を飛ばす。比較から外すもの:
+// - index: 入場アニメーションの遅延 (--enter-delay) にしか使わず、
+//   マウント後に変わっても見た目は変わらない。
+// - コールバック類 (onDelete/onTogglePin/onNotInterested/
+//   onBookmarkChange/onPosted): 呼び出し側は安定した useCallback か
+//   `() => mutate()` / `() => handleX(p)` で、意味は post に紐づく。
+//   post 参照が変われば再描画するため、置き換わった post に対する
+//   新しいクロージャは必ず拾われる。session の変化は useSession 経由
+//   でカード内部が再描画するため比較対象外でよい。
+function arePostCardPropsEqual(prev: PostCardProps, next: PostCardProps): boolean {
+  return (
+    prev.post === next.post &&
+    prev.linkToThread === next.linkToThread &&
+    prev.pinned === next.pinned &&
+    prev.pinDisabled === next.pinDisabled &&
+    prev.size === next.size &&
+    prev.compact === next.compact
+  );
+}
+
+export default memo(PostCard, arePostCardPropsEqual);

@@ -10,7 +10,7 @@ import {
   Clock, MoreHorizontal, UserMinus,
 } from "lucide-react";
 import { compressImage } from "@/lib/upload";
-import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
+import {isAllowedPostImageUrl, optimizedImageUrl} from "@/lib/imagekitUrl";
 import { SERVER_PERMISSIONS, hasServerPermission, topRolePosition } from "@/lib/permissions";
 import { getRoleBadgeStyle, getRoleTextStyle, getRoleSwatchStyle, isGradientRole } from "@/lib/roleStyles";
 import { VERIFICATION_LEVELS } from "@/lib/serverSafety";
@@ -253,11 +253,11 @@ function GeneralTab({ server, allMembers, onSaved, isOwner, canEdit }: { server:
           （下のピッカーが編集用、ここは表示のみ。state が変われば連動して変わる）。 */}
       <div className="rounded-xl overflow-hidden border border-app">
         <div className="h-24 sm:h-28 bg-tertiary">
-          {bannerUrl ? <img src={bannerUrl} className="w-full h-full object-cover" alt="" /> : null}
+          {bannerUrl ? <img src={optimizedImageUrl(bannerUrl, 1200)} className="w-full h-full object-cover" alt="" /> : null}
         </div>
         <div className="flex items-center gap-3 px-4 py-3">
           {iconUrl ? (
-            <img src={iconUrl} className="w-14 h-14 rounded-2xl object-cover shrink-0" alt="" />
+            <img src={optimizedImageUrl(iconUrl, 128)} className="w-14 h-14 rounded-2xl object-cover shrink-0" alt="" />
           ) : (
             <div className="w-14 h-14 rounded-2xl accent-bg flex items-center justify-center text-white text-lg font-bold shrink-0">
               {name.slice(0, 2).toUpperCase()}
@@ -627,7 +627,7 @@ function EmojiTab({ serverId, canManage }: { serverId: string; canManage: boolea
             <div className="w-full aspect-square rounded-lg bg-tertiary flex items-center justify-center overflow-hidden relative" title={`:${e.name}:`}>
               {/* B1以前の任意ホスト絵文字は描画せず、削除できるよう :name: だけ出す。 */}
               {isAllowedPostImageUrl(e.imageUrl) ? (
-                <img loading="lazy" src={e.imageUrl} className="w-8 h-8 object-contain" alt={e.name} />
+                <img loading="lazy" src={optimizedImageUrl(e.imageUrl, 64)} className="w-8 h-8 object-contain" alt={e.name} />
               ) : (
                 <span className="text-[10px] font-bold text-muted px-1 text-center break-all">:{e.name}:</span>
               )}

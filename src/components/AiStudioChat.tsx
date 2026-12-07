@@ -1,5 +1,6 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
+import { optimizedImageUrl } from "@/lib/imagekitUrl";
 import { safeHref } from "@/lib/safeHref";
 import {
   Loader2,
@@ -1436,7 +1437,7 @@ export default function AiStudioChat() {
               >
                 {m.kind === "image" ? (
                   <div className="space-y-2">
-                    <img loading="lazy" src={m.content} alt={m.prompt || "生成画像"} className="rounded-lg max-w-full max-h-72 object-cover" />
+                    <img loading="lazy" src={optimizedImageUrl(m.content, 800)} alt={m.prompt || "生成画像"} className="rounded-lg max-w-full max-h-72 object-cover" />
                     <div className="flex flex-wrap gap-1.5">
                       <button
                         className="text-xs px-2 py-1 rounded-full bg-secondary/60 hover:bg-secondary text-primary transition-colors"
@@ -1523,7 +1524,7 @@ export default function AiStudioChat() {
                             className="flex items-center gap-1.5 bg-white/15 rounded-full pl-1.5 pr-2 py-1 text-xs max-w-[160px]"
                           >
                             {a.kind === "image" && a.thumbnail ? (
-                              <img loading="lazy" src={a.thumbnail} alt={a.name} className="w-5 h-5 rounded-full object-cover shrink-0" />
+                              <img loading="lazy" src={optimizedImageUrl(a.thumbnail, 48)} alt={a.name} className="w-5 h-5 rounded-full object-cover shrink-0" />
                             ) : (
                               <FileText size={13} className="shrink-0" />
                             )}
@@ -1585,7 +1586,7 @@ export default function AiStudioChat() {
             <div className="flex flex-wrap gap-2">
               {pendingAttachments.filter((a) => a.kind === "image").map((a) => (
                 <div key={a.id} className="relative rounded-2xl overflow-hidden border border-app bg-tertiary">
-                  {a.thumbnail && <img loading="lazy" src={a.thumbnail} alt={a.name} className="w-24 h-24 object-cover" />}
+                  {a.thumbnail && <img loading="lazy" src={optimizedImageUrl(a.thumbnail, 192)} alt={a.name} className="w-24 h-24 object-cover" />}
                   <button onClick={() => removeAttachment(a.id)} className="absolute top-1 right-1 w-6 h-6 rounded-full bg-black/65 text-white flex items-center justify-center" title="削除"><X size={12} /></button>
                 </div>
               ))}
@@ -1635,7 +1636,7 @@ export default function AiStudioChat() {
                   className="flex items-center gap-1.5 bg-tertiary rounded-full pl-1.5 pr-2 py-1 text-xs text-primary max-w-[180px]"
                 >
                   {a.kind === "image" && a.thumbnail ? (
-                    <img loading="lazy" src={a.thumbnail} alt={a.name} className="w-5 h-5 rounded-full object-cover shrink-0" />
+                    <img loading="lazy" src={optimizedImageUrl(a.thumbnail, 48)} alt={a.name} className="w-5 h-5 rounded-full object-cover shrink-0" />
                   ) : (
                     <FileText size={13} className="shrink-0 text-muted" />
                   )}

@@ -6,6 +6,7 @@
 // ロジックはそのままに、見た目だけを全面リニューアルしている。
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { optimizedImageUrl } from "@/lib/imagekitUrl";
 import { useSession } from "next-auth/react";
 import {
   X, Crown, Gamepad2, LogOut, Play, Eye, UserX,
@@ -197,7 +198,7 @@ function AnimationPlayer({
   return (
     <div className="mb-4">
       <img
-        src={frames[frameIdx]}
+        src={optimizedImageUrl(frames[frameIdx], 1200)}
         alt={`前の人が描いたアニメーション ${frameIdx + 1}/${frames.length}コマ目`}
         className="w-full rounded-2xl border-4 border-white shadow-lg bg-white"
       />
@@ -238,7 +239,7 @@ function SafeGameImage({ src, alt, className }: { src: string; alt: string; clas
       </div>
     );
   }
-  return <img key={reloadKey} src={src} alt={alt} className={className} onError={() => setFailed(true)} />;
+  return <img key={reloadKey} src={optimizedImageUrl(src, 1200)} alt={alt} className={className} onError={() => setFailed(true)} />;
 }
 
 function statusLabel(status: string): string {

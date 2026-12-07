@@ -1953,3 +1953,119 @@ export function mouseButtonOf(code: string): number | null {
   const m = /^Mouse([0-4])$/.exec(code);
   return m ? Number(m[1]) : null;
 }
+
+// ---- 自動アクション（A-24・2026-12-07 Team A） ----
+// 本家の Settings > Touch and Motion > Automatic Actions に相当する
+// モバイル専用の設定3本。PC・パッド操作には影響しない設計にするため、
+// メインの設定（FORTNITE_SETTINGS_KEY）とは別のキーに保存する。
+// エンジン側の自動実行は B班が担当する。B班は getAutomaticActions()
+// （＝loadAutomaticActions）で読むこと。FortniteGame.tsx の変更は
+// このラウンドでは行わない（配線は B班。仕様書はチームノート参照）。
+// アカウント同期はしない（localStorage のみ）。
+
+/** 自動アクションの保存キー（メイン設定とは別キー。3本まとめて1キー）。 */
+export const FORTNITE_AUTOMATIC_ACTIONS_KEY = "xcord:fortnite:automaticActions";
+
+/** 自動アクション3本の id。 */
+export type FortniteAutomaticActionId = "autoOpenContainers" | "autoUseZiplines" | "autoRevive";
+export const AUTOMATIC_ACTION_IDS: FortniteAutomaticActionId[] = [
+  "autoOpenContainers",
+  "autoUseZiplines",
+  "autoRevive",
+];
+
+/**
+ * 自動アクション3本（A-24。本家の Automatic Actions）。
+ * - autoOpenContainers：コンテナ自動開閉（近くで自動でコンテナを開ける）。
+ * - autoUseZiplines：ジップライン自動使用（ジップライン／アセンダーに自動で乗る）。
+ * - autoRevive：自動蘇生（ダウンした味方のそばで自動で蘇生を始める）。
+ * 既定は全てオフ（本家もオプトイン。v44.00 でランク・トーナメントでも
+ * 使えるようになったが、xcord にランク戦はないため解禁の側面は対象外）。
+ */
+export interface FortniteAutomaticActions {
+  autoOpenContainers: boolean;
+  autoUseZiplines: boolean;
+  autoRevive: boolean;
+}
+
+/** 自動アクションの既定値（全てオフ）。 */
+export const DEFAULT_AUTOMATIC_ACTIONS: FortniteAutomaticActions = {
+  autoOpenContainers: false,
+  autoUseZiplines: false,
+  autoRevive: false,
+};
+
+/** 自動アクション3本の表示ラベル（設定UI用。説明文は付けない）。 */
+export const AUTOMATIC_ACTION_LABELS: Record<FortniteAutomaticActionId, string> = {
+  autoOpenContainers: "コンテナ自動開閉",
+  autoUseZiplines: "ジップライン自動使用",
+  autoRevive: "自動蘇生",
+};
+
+/** 保存値（unknown）を正規化する純粋関数。欠けた項目・壊れた値は既定のオフになる。 */
+export function normalizeAutomaticActions(value: unknown): FortniteAutomaticActions {
+  const v = (value != null && typeof value === "object" ? value : {}) as Partial<
+    Record<FortniteAutomaticActionId, unknown>
+  >;
+  return {
+    autoOpenContainers: v.autoOpenContainers === true,
+    autoUseZiplines: v.autoUseZiplines === true,
+    autoRevive: v.autoRevive === true,
+  };
+}
+
+/** 保存された自動アクションを読み、欠けた項目は既定（オフ）で補って返す。壊れていれば既定。 */
+export function loadAutomaticActions(): FortniteAutomaticActions {
+  try {
+    if (typeof localStorage === "undefined") return { ...DEFAULT_AUTOMATIC_ACTIONS };
+    const raw = localStorage.getItem(FORTNITE_AUTOMATIC_ACTIONS_KEY);
+    if (!raw) return { ...DEFAULT_AUTOMATIC_ACTIONS };
+    return normalizeAutomaticActions(JSON.parse(raw) as unknown);
+  } catch {
+    return { ...DEFAULT_AUTOMATIC_ACTIONS };
+  }
+}
+
+/** 自動アクションを保存する。 */
+export function saveAutomaticActions(a: FortniteAutomaticActions): void {
+  try {
+    if (typeof localStorage === "undefined") return;
+    localStorage.setItem(FORTNITE_AUTOMATIC_ACTIONS_KEY, JSON.stringify(a));
+  } catch {
+    // 保存できなくても遊べる
+  }
+}
+
+/**
+ * 自動アクションの読み出し（B班向け getter。loadAutomaticActions と同じ）。
+ * エンジン（B班）は試合中にこれを呼んで、オンの自動アクションだけ
+ * 近接時に自動でインタラクトを開始すること。PC・パッド操作のときは
+ * 呼ばないこと（モバイル専用のため。タッチ操作中のときだけ有効にする）。
+ */
+export function getAutomaticActions(): FortniteAutomaticActions {
+  return loadAutomaticActions();
+}
+
+/**
+ * タッチ（モバイル）デバイスかどうかの判定（A-24。設定画面の
+ * 「タッチとモーション」タブの表示切替用）。
+ * - ブラウザ外（SSR 等）では false。
+ * - タッチポイントがある、ontouchstart がある、pointer: coarse の
+ *   いずれかで true。タッチ対応ノートPCでも true になるが、
+ *   その場合はタッチ操作を使う人向けに表示されるだけなので問題ない。
+ * - FortniteGame.tsx の touchMode（初回タッチで true）とは別物で、
+ *   こちらはタッチ前に設定画面を開いても判定できる静的な検出。
+ */
+export function isTouchDevice(): boolean {
+  if (typeof window === "undefined" || typeof navigator === "undefined") return false;
+  if (typeof navigator.maxTouchPoints === "number" && navigator.maxTouchPoints > 0) return true;
+  if ("ontouchstart" in window) return true;
+  try {
+    if (typeof window.matchMedia === "function") {
+      return window.matchMedia("(pointer: coarse)").matches;
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}

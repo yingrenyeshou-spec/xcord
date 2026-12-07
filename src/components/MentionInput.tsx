@@ -7,7 +7,7 @@ import { CHAT_COMMANDS, type ChatCommandMeta } from "@/lib/chatCommands";
 import { ALL_EMOJIS } from "./EmojiPicker";
 import { topColorRole } from "@/lib/permissions";
 import { getRecentHashtags, filterHashtagCandidates } from "@/lib/recentHashtags";
-import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
+import {isAllowedPostImageUrl, optimizedAvatarUrl, optimizedImageUrl} from "@/lib/imagekitUrl";
 import UserBadge from "./UserBadge";
 
 /** 親コンポーザーから呼ぶ imperative API（D1: カーソル位置への絵文字挿入用）。 */
@@ -858,7 +858,7 @@ const MentionInput = forwardRef<MentionInputHandle, MentionInputProps>(function 
               >
                 <div className="w-6 h-6 rounded-full accent-bg flex items-center justify-center text-white text-[10px] font-bold shrink-0 overflow-hidden">
                   {user.avatarUrl ? (
-                    <img loading="lazy" src={user.avatarUrl} className="w-full h-full object-cover" alt="" />
+                    <img loading="lazy" src={optimizedAvatarUrl(user.avatarUrl, 64)} className="w-full h-full object-cover" alt="" />
                   ) : (
                     user.displayName?.[0]
                   )}
@@ -968,7 +968,7 @@ const MentionInput = forwardRef<MentionInputHandle, MentionInputProps>(function 
             >
               {/* B1以前の任意ホスト絵文字は画像を描かず :name: だけ出す。 */}
               {isAllowedPostImageUrl(emoji.imageUrl) ? (
-                <img loading="lazy" src={emoji.imageUrl} className="w-6 h-6 object-contain shrink-0" alt={emoji.name} />
+                <img loading="lazy" src={optimizedImageUrl(emoji.imageUrl, 64)} className="w-6 h-6 object-contain shrink-0" alt={emoji.name} />
               ) : (
                 <span className="w-6 h-6 shrink-0 flex items-center justify-center text-xs font-bold bg-tertiary rounded">:</span>
               )}

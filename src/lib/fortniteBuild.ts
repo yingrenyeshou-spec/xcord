@@ -39,6 +39,55 @@ export const MAX_BUILD_LEVEL = 40;
 /** グリッドの半辺（セル数）。マップ半辺 1000m / 4m = 250。 */
 export const GRID_HALF = 250;
 
+/**
+ * 試合中の建築ピース数の上限（2026-12-07 Team C・設計値）。
+ * 本家 BR に公表されたピース上限はなく、ここは学校PCでの描画・判定の
+ * 重さを抑えるための xcord 独自の上限。クリエは既存の 500／島
+ * （CREATIVE_PIECE_LIMIT・fortniteCreative.ts）をそのまま使う。
+ * BR 1200・デュエル 300。上限に達したら置けなくなる（古いピースを
+ * 勝手に消すことはしない。本家も土台以外のピースを時間で消さないため）。
+ * 上限値は placeBlockReason の "limit" で HUD に出す。
+ */
+export const BR_PIECE_LIMIT = 1200;
+export const DUEL_PIECE_LIMIT = 300;
+
+/** モードごとのピース上限。zeroBuild は建築なしのため 0。 */
+export function pieceLimitForMode(mode: GameMode): number {
+  if (mode === "creative") return 500;
+  if (mode === "duel") return DUEL_PIECE_LIMIT;
+  if (mode === "zeroBuild") return 0;
+  return BR_PIECE_LIMIT;
+}
+
+/**
+ * 置けない理由（2026-12-07 Team C。ゴーストの赤表示・HUD の短い表示用）。
+ * "obstacle" はここに含めない：障害物がある場所は置けないのではなく
+ * 黄色の未完成（pending）で置けるため（D-27）。
+ */
+export type PlaceBlockReason =
+  | "not-build-mode"
+  | "editing"
+  | "dead"
+  | "material"
+  | "height"
+  | "duplicate"
+  | "rebuild-delay"
+  | "support"
+  | "limit";
+
+/** 置けない理由の短い表示（HUD 用。説明文ではなく状態だけを出す）。 */
+export const PLACE_BLOCK_REASON_LABELS: Record<PlaceBlockReason, string> = {
+  "not-build-mode": "建築モードではない",
+  editing: "エディット中",
+  dead: "ダウン中",
+  material: "素材が足りない",
+  height: "これ以上高く建てられません",
+  duplicate: "同じ場所にある",
+  "rebuild-delay": "少し待ってから",
+  support: "つながっていない",
+  limit: "ピース上限に達した",
+};
+
 /** 1セル=4m。4m 単位に丸める。 */
 export function gridSnap(v: number): number {
   const snapped = Math.round(v / CELL_SIZE) * CELL_SIZE;
@@ -313,6 +362,139 @@ export function pieceTarget(
   return { gx: tgx, gz: tgz, level: type === "roof" ? feet + 1 : feet };
 }
 
+/**
+ * 設置時の向き（2026-12-07 Team C。placePiece とゴースト描画で共有）。
+ * yaw に Rキーによる回転（buildRotation・0..3＝90°ずつ）を加えたもの。
+ */
+export function placementFacing(owner: FighterState): number {
+  return owner.yaw + (owner.buildRotation ?? 0) * (Math.PI / 2);
+}
+
+// ---- 障害物判定・黄色の未完成状態（D-27・2026-12-07 Team C） ----
+// 本家 Wiki「Building」：障害物があって建築できない場所に置いたピースは
+// 黄色の未完成状態になり、プレイヤーはすり抜け可能。障害物が消えると完成する。
+// 障害物は (1) 建物の壁（外周の壁面。部屋の中は障害物ではないため、建物
+// 全体を箱として扱わず壁面だけを見る。ドアの開口部も除く）(2) 生きた
+// プロップ（木・岩・車・家。hp<=0 で壊れたものは障害物ではない）。
+// 地形は障害物にしない：レベル0のピースは地形に載せるのが前提で、斜面での
+// 多少のめり込みはグリッド建築の仕様として許容する（terrainRiseInCell で
+// 計測し、報告書に残す）。
+
+/** プロップ種別ごとの障害物の半径・高さ（m。scale 倍。設計値）。 */
+const PROP_OBSTACLE: Record<string, { r: number; h: number }> = {
+  tree: { r: 1.0, h: 6 },
+  rock: { r: 1.3, h: 2 },
+  car: { r: 1.8, h: 1.5 },
+  house: { r: 2.5, h: 4 },
+};
+
+/**
+ * 指定セル・段のピース（4x4x4m の箱）が障害物と重なるか。
+ * baseY はピースのあるセルの地形高（pieceTarget・描画と同じ基準）。
+ */
+export function pieceObstacleAt(
+  state: GameState,
+  gx: number,
+  gz: number,
+  level: number,
+): boolean {
+  const cx = gx * 4;
+  const cz = gz * 4;
+  const baseY = state.world.heightAt(cx, cz);
+  const bottomY = baseY + level * 4;
+  const topY = bottomY + 4;
+  // (1) 建物の壁。建物ローカル座標で外周の4面の壁矩形と重なるかを見る。
+  // ピースの AABB を建物ローカルへ回転させ、その外接矩形で判定する
+  // （回転角がある建物では少し広めに判定する保守的な近似）。
+  for (const b of state.world.buildings) {
+    const bBaseY = state.world.heightAt(b.x, b.z);
+    const bTopY = bBaseY + b.floors * 3.2;
+    if (topY <= bBaseY || bottomY >= bTopY) continue;
+    const cos = Math.cos(b.rotY);
+    const sin = Math.sin(b.rotY);
+    // ピース中心を建物ローカルへ。
+    const dx = cx - b.x;
+    const dz = cz - b.z;
+    const lx = dx * cos + dz * sin;
+    const lz = -dx * sin + dz * cos;
+    // 回転した 4x4 矩形のローカル外接半辺（余裕 0.05m）。
+    const hx = 2 * Math.abs(cos) + 2 * Math.abs(sin) + 0.05;
+    const hz = 2 * Math.abs(sin) + 2 * Math.abs(cos) + 0.05;
+    const WALL_T = 0.35;
+    // 4面の壁矩形（ローカル座標。ドアは正面 +d/2 側の開口部として除く）。
+    const walls: Array<{ minLx: number; maxLx: number; minLz: number; maxLz: number }> = [
+      { minLx: -b.w / 2 - WALL_T, maxLx: -b.w / 2 + WALL_T, minLz: -b.d / 2, maxLz: b.d / 2 },
+      { minLx: b.w / 2 - WALL_T, maxLx: b.w / 2 + WALL_T, minLz: -b.d / 2, maxLz: b.d / 2 },
+      { minLx: -b.w / 2, maxLx: b.w / 2, minLz: -b.d / 2 - WALL_T, maxLz: -b.d / 2 + WALL_T },
+      { minLx: -b.w / 2, maxLx: b.w / 2, minLz: b.d / 2 - WALL_T, maxLz: b.d / 2 + WALL_T },
+    ];
+    for (let wi = 0; wi < walls.length; wi++) {
+      const w = walls[wi];
+      if (lx + hx < w.minLx || lx - hx > w.maxLx) continue;
+      if (lz + hz < w.minLz || lz - hz > w.maxLz) continue;
+      // 正面の壁（wi=3）はドアの開口部を除く（ドア幅 1.6m・中心 dx）。
+      if (wi === 3 && b.doors) {
+        let inDoorGap = false;
+        for (const door of b.doors) {
+          const half = (door.width ?? 1.6) / 2;
+          if (lx >= door.dx - half - hx && lx <= door.dx + half + hx) {
+            inDoorGap = true;
+            break;
+          }
+        }
+        if (inDoorGap) continue;
+      }
+      return true;
+    }
+  }
+  // (2) 生きたプロップ（円柱近似。壊れたものは障害物ではない）。
+  for (const prop of state.world.props) {
+    const def = PROP_OBSTACLE[prop.kind];
+    if (!def) continue;
+    if (prop.hp !== undefined && prop.hp <= 0) continue;
+    const r = def.r * (prop.scale || 1);
+    const propTopY = prop.y + def.h * (prop.scale || 1);
+    if (topY <= prop.y || bottomY >= propTopY) continue;
+    const qx = Math.max(cx - 2, Math.min(prop.x, cx + 2));
+    const qz = Math.max(cz - 2, Math.min(prop.z, cz + 2));
+    const d2 = (prop.x - qx) ** 2 + (prop.z - qz) ** 2;
+    if (d2 < r * r) return true;
+  }
+  return false;
+}
+
+/**
+ * セル内の地形の高低差（m。中心と四隅の heightAt の最大値−中心値）。
+ * 斜面でのピースの地形へのめり込み量の目安。置ける・置けないの判定には
+ * 使わない（計測・報告用）。
+ */
+export function terrainRiseInCell(state: GameState, gx: number, gz: number): number {
+  const cx = gx * 4;
+  const cz = gz * 4;
+  const center = state.world.heightAt(cx, cz);
+  let max = center;
+  for (const [ox, oz] of [[-2, -2], [2, -2], [-2, 2], [2, 2]] as const) {
+    const h = state.world.heightAt(cx + ox, cz + oz);
+    if (h > max) max = h;
+  }
+  return max - center;
+}
+
+/**
+ * 障害物のある場所に置いたピースが黄色（未完成・pending）になるか。
+ * 置けない理由が別にある場合は false（canPlacePiece が false の場所は
+ * 黄色にもならない）。ゴーストの黄色表示・HUD 用。
+ */
+export function placeWouldBePending(
+  state: GameState,
+  owner: FighterState,
+  type: BuildPieceType,
+): boolean {
+  if (!canPlacePiece(state, owner, type)) return false;
+  const target = pieceTarget(state, owner, type);
+  return pieceObstacleAt(state, target.gx, target.gz, target.level);
+}
+
 function inBounds(gx: number, gz: number, level: number, mode?: GameMode): boolean {
   // 高さ上限（2102 #5）：クリエ以外は level 0..MAX_BUILD_LEVEL-1 のみ。
   if (mode !== "creative" && level >= MAX_BUILD_LEVEL) return false;
@@ -404,10 +586,35 @@ function piecesConnect(a: BuildPiece, b: BuildPiece): boolean {
 /**
  * ピースが支持されているか。レベル0は地面に直置きのため常に支持あり。
  * それ以外は、接続グラフ上でレベル0のピースに到達できれば支持あり。
+ * 2026-12-07 Team C：BFS をセルキー付き隣接マップで書き直した（旧版は
+ * 毎回全ピースを走査する O(n^2) で、ゴースト表示の canPlacePiece が
+ * 毎フレーム呼ぶためピース数が増えると重くなっていた。新版は O(n)）。
  */
 export function isPieceSupported(state: GameState, piece: BuildPiece): boolean {
   if (piece.level <= 0) return true;
   const pieces = state.pieces;
+  // セルキー (gx,gz,level) → ピース。隣接セルは最大 5x3=15 キーだけ見る。
+  const byCell = new Map<string, BuildPiece[]>();
+  for (const p of pieces) {
+    const key = `${p.gx},${p.gz},${p.level}`;
+    const arr = byCell.get(key);
+    if (arr) arr.push(p);
+    else byCell.set(key, [p]);
+  }
+  const neighborsOf = (cur: BuildPiece): BuildPiece[] => {
+    const out: BuildPiece[] = [];
+    for (let dgx = -1; dgx <= 1; dgx++) {
+      for (let dgz = -1; dgz <= 1; dgz++) {
+        if (Math.abs(dgx) + Math.abs(dgz) > 1 && !(dgx === 0 && dgz === 0)) continue;
+        for (let dl = -1; dl <= 1; dl++) {
+          if (dgx === 0 && dgz === 0 && dl === 0) continue;
+          const arr = byCell.get(`${cur.gx + dgx},${cur.gz + dgz},${cur.level + dl}`);
+          if (arr) out.push(...arr);
+        }
+      }
+    }
+    return out;
+  };
   // BFS：レベル0のピースから到達できる集合を作る。
   const supported = new Set<number>();
   const queue: BuildPiece[] = [];
@@ -419,7 +626,7 @@ export function isPieceSupported(state: GameState, piece: BuildPiece): boolean {
   }
   while (queue.length > 0) {
     const cur = queue.pop()!;
-    for (const p of pieces) {
+    for (const p of neighborsOf(cur)) {
       if (supported.has(p.id)) continue;
       if (piecesConnect(cur, p)) {
         supported.add(p.id);
@@ -449,31 +656,41 @@ export function collapseUnsupportedPieces(state: GameState): BuildPiece[] {
   return collapsed;
 }
 
-export function canPlacePiece(
+/**
+ * 置けない理由を返す（2026-12-07 Team C）。置ける場合は null。
+ * canPlacePiece と同じ判定を同じ順序で行う（両方の判定がずれないよう、
+ * canPlacePiece はこの関数を呼ぶ）。障害物は理由にしない：障害物の
+ * ある場所は黄色の未完成（pending）で置けるため（D-27）。
+ */
+export function placeBlockReason(
   state: GameState,
   owner: FighterState,
   type: BuildPieceType,
-): boolean {
+): PlaceBlockReason | null {
   // 建築モード中でないと置けない。
   if (!owner.buildMode) {
-    return false;
+    return "not-build-mode";
   }
   // エディット中は置けない（本家仕様。エディット中は撃てないのと同じ扱い）。
   if (owner.editing) {
-    return false;
+    return "editing";
   }
   // 生きていないと置けない。
   if (!owner.alive) {
-    return false;
+    return "dead";
   }
   // 素材が足りないと置けない。
   const material = owner.selectedMaterial;
   if ((owner.materials[material] ?? 0) < BUILD_COST) {
-    return false;
+    return "material";
+  }
+  // ピース数の上限（2026-12-07 Team C。BR 1200・デュエル 300・クリエ 500）。
+  if (state.pieces.length >= pieceLimitForMode(state.mode)) {
+    return "limit";
   }
   const target = pieceTarget(state, owner, type);
   if (!inBounds(target.gx, target.gz, target.level, state.mode)) {
-    return false;
+    return "height";
   }
   // 同じセルに同種ピースがすでにあると置けない（異種との重なりは可）。
   const duplicate = state.pieces.some(
@@ -484,7 +701,7 @@ export function canPlacePiece(
       p.level === target.level,
   );
   if (duplicate) {
-    return false;
+    return "duplicate";
   }
   // 破壊直後の同じ場所への再設置は 0.15秒の遅延がある（B-9）。
   const destroyedAt = destroyedPieces
@@ -494,7 +711,7 @@ export function canPlacePiece(
     destroyedAt !== undefined &&
     state.time - destroyedAt < REBUILD_DELAY_SECONDS
   ) {
-    return false;
+    return "rebuild-delay";
   }
   // D-2・2026-11-28 22巡：接続条件。置く場所が何とも繋がっていない
   // （地面・既存ピースに支持されていない）場合は置けない。空中には
@@ -511,9 +728,17 @@ export function canPlacePiece(
     ownerId: owner.id,
   };
   if (!isPieceSupported({ ...state, pieces: [...state.pieces, candidate] }, candidate)) {
-    return false;
+    return "support";
   }
-  return true;
+  return null;
+}
+
+export function canPlacePiece(
+  state: GameState,
+  owner: FighterState,
+  type: BuildPieceType,
+): boolean {
+  return placeBlockReason(state, owner, type) === null;
 }
 
 /**
@@ -587,6 +812,8 @@ export const PIECE_HP_RAMP_PER_SEC = 16;
 export function stepPieceHpRamp(state: GameState, dt: number): void {
   if (!(dt > 0)) return;
   for (const p of state.pieces) {
+    // 黄色の未完成ピースは固まらない（障害物が消えて完成してからランプする）。
+    if (p.pending) continue;
     if (p.hp >= p.maxHp) continue;
     // 15巡 B-2：形成期間はピース種別ごとの初期HPで求める
     // （階段・床・屋根は壁より短い。木の階段 3.5秒 vs 木の壁 3.75秒）。
@@ -629,12 +856,32 @@ export function placePiece(
     maxHp,
     ownerId: owner.id,
     placedAt: state.time,
+    // D-27：障害物のある場所は黄色の未完成（すり抜け可・完成待ち）。
+    pending: pieceObstacleAt(state, target.gx, target.gz, target.level),
+    // 分隊の建築の共有編集用（teamId=0 のソロでは 0 のまま）。
+    teamId: owner.teamId ?? 0,
     // B-4：壁の向き。Rキーによる回転（buildRotation・0..3＝90°ずつ）を
     // yaw に加えたものが facing になる。階段の上り方向は facing 方向。
-    facing: owner.yaw + (owner.buildRotation ?? 0) * (Math.PI / 2),
+    facing: placementFacing(owner),
   };
   state.pieces.push(piece);
   return piece;
+}
+
+/**
+ * 黄色の未完成ピースの完成チェック（D-27・2026-12-07 Team C）。
+ * エンジンが毎ティック呼ぶ。障害物が消えたピースは pending を外して
+ * 完成させる（HPランプは次ティックから進む）。完成したピースを返す。
+ */
+export function stepPendingPieces(state: GameState): BuildPiece[] {
+  const completed: BuildPiece[] = [];
+  for (const p of state.pieces) {
+    if (!p.pending) continue;
+    if (pieceObstacleAt(state, p.gx, p.gz, p.level)) continue;
+    p.pending = false;
+    completed.push(p);
+  }
+  return completed;
 }
 
 /**
@@ -655,6 +902,8 @@ export function pieceBlocksPoint(
   y: number,
   z: number,
 ): boolean {
+  // 黄色の未完成ピースはすり抜け可能（カメラも遮らない）。
+  if (piece.pending) return false;
   const cx = piece.gx * 4;
   const cz = piece.gz * 4;
   const cy = baseY + piece.level * 4 + 2;
@@ -702,6 +951,19 @@ export function editRangeForDirection(angleRad: number): number {
  * （前方にあるもの）。他人のピースは編集できない（ソロでは自分のものだけ）。
  * B-8：到達距離は方向別の楕円判定（前方 10m・横 6.6m）。
  */
+/**
+ * エディットできるピースか（2026-12-07 Team C）。自分のピースのほか、
+ * チームメイトのピースも編集できる（本家は分隊の建築を共有で編集できる。
+ * ソロ・デュエル・クリエでは全員 teamId=0 のため自分のものだけ。敵の
+ * ピースは編集できない）。
+ */
+export function canEditPiece(owner: FighterState, piece: BuildPiece): boolean {
+  if (piece.ownerId === owner.id) return true;
+  const team = owner.teamId ?? 0;
+  if (team === 0) return false;
+  return (piece.teamId ?? 0) === team;
+}
+
 function findEditTargetOfTypes(
   state: GameState,
   owner: FighterState,
@@ -712,7 +974,7 @@ function findEditTargetOfTypes(
   let best: BuildPiece | null = null;
   let bestD = Infinity;
   for (const p of state.pieces) {
-    if (!types.has(p.type) || p.ownerId !== owner.id) continue;
+    if (!types.has(p.type) || !canEditPiece(owner, p)) continue;
     const dx = p.gx * 4 - owner.pos.x;
     const dz = p.gz * 4 - owner.pos.z;
     const d = Math.hypot(dx, dz);
@@ -1104,6 +1366,39 @@ export function setStairShape(piece: BuildPiece, shape: StairShape): boolean {
 export function togglePieceEdit(piece: BuildPiece): boolean {
   toggleEditTile(piece, 4);
   return piece.edited === true;
+}
+
+// ---- 窓・ドアの開口プリセット（2026-12-07 Team C） ----
+// 本家のエディットでよく使う開口を名前付きで持つ。タイル番号は行優先
+// （0=左上・1=上中央・2=右上・3=左中央・4=中央・5=右中央・
+// 6=左下・7=下中央・8=右下）。窓は上中央1枚、ドアは中央＋下中央2枚
+// （Simple Edit のプリセット [1]／[4,7] と同じ並び）。
+// 床も同じ 3x3 タイルで開口できる。屋根は 2x2 コーナー制のため対象外。
+
+/** 窓の開口（上中央1枚）。 */
+export const EDIT_PRESET_WINDOW: number[] = [1];
+/** ドアの開口（中央＋下中央2枚）。 */
+export const EDIT_PRESET_DOOR: number[] = [4, 7];
+/** 開口プリセットの一覧（名前付き）。 */
+export const EDIT_PRESETS: Record<"window" | "door", number[]> = {
+  window: EDIT_PRESET_WINDOW,
+  door: EDIT_PRESET_DOOR,
+};
+
+/**
+ * 指定した開口プリセットをピースに適用する（既存の開口は置き換える）。
+ * 屋根・階段には使えない（屋根はコーナー制、階段は形状切替のため false）。
+ * 適用したら true。
+ */
+export function applyEditPreset(
+  piece: BuildPiece,
+  preset: "window" | "door",
+): boolean {
+  if (piece.type === "roof" || piece.type === "stair") return false;
+  const tiles = EDIT_PRESETS[preset];
+  clearEditTiles(piece);
+  for (const t of tiles) setEditTile(piece, t, true);
+  return true;
 }
 
 /**
