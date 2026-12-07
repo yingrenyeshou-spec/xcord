@@ -160,10 +160,15 @@ export default function GroupChatPage() {
     const trimmed = searchQ.trim();
     const last = searchResults[searchResults.length - 1];
     if (!trimmed || !last || searching || searchLoadingMore || !searchHasMore) return;
+    // 2026-12-07 blitz #5: runSearch と同じ連番ガード。取得中に新しい
+    // クエリを打つと searchSeqRef が進むため、戻った時点で古いページング応答を破棄する。
+    const seq = searchSeqRef.current;
     setSearchLoadingMore(true);
     try {
       const res = await fetch(`/api/groups/${groupId}/messages/search?q=${encodeURIComponent(trimmed)}&before=${encodeURIComponent(last.createdAt)}&beforeId=${encodeURIComponent(last.id)}&limit=25`);
       const data = await res.json().catch(() => ({}));
+      // 最新のクエリ以外は破棄する (先行ページングの遅延応答)。
+      if (seq !== searchSeqRef.current) return;
       if (!res.ok) {
         setSearchError((data as any)?.error || "検索に失敗しました");
         return;
@@ -174,9 +179,10 @@ export default function GroupChatPage() {
       setSearchHasMore(!!(data as any)?.hasMore);
       setSearchWindowLimited(!!(data as any)?.windowLimited);
     } catch {
+      if (seq !== searchSeqRef.current) return;
       setSearchError("検索に失敗しました");
     } finally {
-      setSearchLoadingMore(false);
+      if (seq === searchSeqRef.current) setSearchLoadingMore(false);
     }
   };
   // 入力のたびに叩かないよう 300ms デバウンスする (DM 一覧の検索と同じ方式)。
@@ -659,8 +665,10 @@ export default function GroupChatPage() {
     };
     const onDeleted = ({ conversationId, id }: any) => {
       if (conversationId !== groupId || !id) return;
-      mutate((prev: any[] = []) => (Array.isArray(prev) ? prev.filter((m) => m.id !== id) : prev), { revalidate: false });
-      setOlderMessages((prev) => prev.filter((m) => m.id !== id));
+      // 2026-12-07 連続スイープ 0541 #10: 消す行だけでなく、その行を引用して
+      // いた返信の replyTo も墓石に差し替える（再取得まで古い引用が残らない）。
+      mutate((prev: any[] = []) => (Array.isArray(prev) ? applyReplyTombstone(prev.filter((m) => m.id !== id), id) : prev), { revalidate: false });
+      setOlderMessages((prev) => applyReplyTombstone(prev.filter((m) => m.id !== id), id));
     };
     // 自分がこのグループから削除されたら、部屋を抜けて案内を出す。
     // (サーバー側でもソケット部屋から外されるが、クライアント側でも確実に抜ける)
@@ -872,8 +880,10 @@ export default function GroupChatPage() {
     // 2026-11-24 1341 #9 (C班 API 対応分): 画像が残るメッセージは本文だけ
     // 消せるようになったため、images がある場合は空保存を許可する。
     // 画像も本文も無い状態になる編集は引き続き止める。
+    // 2026-12-07 連続スイープ 0541 #9: imageUrl だけのメッセージも画像扱い
+    // する (blitz #4 の描画フォールバックと同じ判定)。
     const editingMessage = displayMessages.find((m: any) => m.id === editingId);
-    const editingHasImages = (editingMessage?.images?.length ?? 0) > 0;
+    const editingHasImages = (editingMessage?.images?.length ?? 0) > 0 || !!editingMessage?.imageUrl;
     if (!editText.trim() && !editingHasImages) {
       window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "メッセージが空です", kind: "discord" } }));
       return;
@@ -904,6 +914,15 @@ export default function GroupChatPage() {
       notifyEditFailed();
     }
   };
+  // 2026-12-07 連続スイープ 0541 #10: ライブ削除で返信に墓石を付ける。
+  // 削除された行を引用していた返信の replyTo を { deleted: true } に
+  // 差し替える。onDeleted / deleteMessage の両方から使う（関数宣言のため
+  // コンポーネント内のどこからでも参照できる）。
+  function applyReplyTombstone(list: any[], deletedId: string) {
+    return Array.isArray(list)
+      ? list.map((m) => (m.replyTo?.id === deletedId ? { ...m, replyTo: { id: deletedId, deleted: true } } : m))
+      : list;
+  }
   const deleteMessage = async (msgId: string, skipConfirm = false) => {
     if (!skipConfirm && !confirm("このメッセージを削除しますか?")) return;
     const notifyDeleteFailed = () => {
@@ -912,11 +931,11 @@ export default function GroupChatPage() {
     try {
       const res = await fetch(`/api/groups/${groupId}/messages/${msgId}`, { method: "DELETE" });
       if (res.ok) {
-        mutate((prev: any[] = []) => prev.filter((m) => m.id !== msgId), { revalidate: false });
+        mutate((prev: any[] = []) => applyReplyTombstone(prev.filter((m) => m.id !== msgId), msgId), { revalidate: false });
         // 2026-11-27 2141 #1 [Low]: 古い履歴側も同じ削除で更新する
         // （onDeleted と同じ形。ソケット断中でも画面から消える。
         // DM版 2026-11-27 1341 #6 と同じ）。
-        setOlderMessages((prev) => prev.filter((m) => m.id !== msgId));
+        setOlderMessages((prev) => applyReplyTombstone(prev.filter((m) => m.id !== msgId), msgId));
       }
       else notifyDeleteFailed();
     } catch {
@@ -1238,14 +1257,16 @@ export default function GroupChatPage() {
                         <div className="flex items-center gap-1">
                           <input className="input" value={editText} onChange={(e) => setEditText(e.target.value)}
                             onKeyDown={(e) => { if (e.key === "Enter") saveEdit(); if (e.key === "Escape") setEditingId(null); }} autoFocus />
-                          {/* 2026-11-24 0541 #11: 空のまま保存できないよう、空のとき保存ボタンを無効化する (DM版と同じ)。1341 #9: 画像が残るメッセージは本文だけ消せるため、images がある場合は有効のままにする。 */}
-                          <button onClick={saveEdit} disabled={!editText.trim() && (m.images?.length ?? 0) === 0} title={editText.trim() || (m.images?.length ?? 0) > 0 ? "保存" : "メッセージが空です"} className="text-white disabled:opacity-40"><Check size={16} /></button>
+                          {/* 2026-11-24 0541 #11: 空のまま保存できないよう、空のとき保存ボタンを無効化する (DM版と同じ)。1341 #9: 画像が残るメッセージは本文だけ消せるため、images がある場合は有効のままにする。2026-12-07 連続スイープ 0541 #9: imageUrl だけのメッセージも画像扱いにする。 */}
+                          <button onClick={saveEdit} disabled={!editText.trim() && (m.images?.length ?? 0) === 0 && !m.imageUrl} title={editText.trim() || (m.images?.length ?? 0) > 0 || !!m.imageUrl ? "保存" : "メッセージが空です"} className="text-white disabled:opacity-40"><Check size={16} /></button>
                         </div>
                       ) : (
                         <>
-                          {m.replyTo && <ReplyReference message={m.replyTo} mine={isMine} onClick={() => jumpToReply(m.replyTo.id)} />}
+                          {/* 2026-12-07 連続スイープ 0541 #10: 墓石 (deleted / expired) のときはジャンプ先が無いため onClick を付けない。ReplyReference 側で文言表示になる。 */}
+                          {m.replyTo && <ReplyReference message={m.replyTo} mine={isMine} onClick={m.replyTo.deleted || m.replyTo.expired ? undefined : () => jumpToReply(m.replyTo.id)} />}
                           {m.content && <div className="message-content"><MentionText content={m.content} edited={!!m.editedAt} /></div>}
-                          <AttachmentGrid urls={m.images} maxSize={180} />
+                          {/* 2026-12-07 blitz #4: imageUrl 単体のメッセージ（API直叩き等）も描画する。DM画面と同じフォールバック。 */}
+                          <AttachmentGrid urls={m.images?.length ? m.images : m.imageUrl ? [m.imageUrl] : []} maxSize={180} />
                           <div className={`text-[10px] mt-1 ${isMine ? "text-white/70" : "text-muted"}`}>
                             {formatClockTime(m.createdAt)}
                           </div>
@@ -1261,8 +1282,9 @@ export default function GroupChatPage() {
                             PATCH が 400 で弾く」は 2026-11-24 1341 #9 で解消済み
                             (画像が残るメッセージへの空 content 編集を許可)。
                             画像の有無は saveEdit / 編集保存ボタンと同じ
-                            m.images?.length で判定する。 */}
-                        {isMine && (!!m.content || (m.images?.length ?? 0) > 0) && <button onClick={() => startEdit(m)} className="text-muted hover:text-primary p-1"><Pencil size={12} /></button>}
+                            m.images?.length で判定する。2026-12-07 連続スイープ
+                            0541 #9: imageUrl だけのメッセージも画像扱いにする。 */}
+                        {isMine && (!!m.content || (m.images?.length ?? 0) > 0 || !!m.imageUrl) && <button onClick={() => startEdit(m)} className="text-muted hover:text-primary p-1"><Pencil size={12} /></button>}
                         {isMine && <button onClick={(e) => deleteMessage(m.id, e.shiftKey)} className="text-muted hover:text-red-400 p-1" title="削除(Shift+クリックで確認なしで削除)"><Trash2 size={12} /></button>}
                       </div>
                     )}

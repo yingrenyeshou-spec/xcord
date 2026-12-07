@@ -673,8 +673,10 @@ export default function DMChatPage() {
     const onDeleted = ({ id, senderId, receiverId }: any) => {
       if (!id) return;
       if (!((senderId === meId && receiverId === otherId) || (senderId === otherId && receiverId === meId))) return;
-      mutate((prev: any[] = []) => (Array.isArray(prev) ? prev.filter((m) => m.id !== id) : prev), { revalidate: false });
-      setOlderMessages((prev) => prev.filter((m) => m.id !== id));
+      // 2026-12-07 連続スイープ 0541 #10: 消す行だけでなく、その行を引用して
+      // いた返信の replyTo も墓石に差し替える（再取得まで古い引用が残らない）。
+      mutate((prev: any[] = []) => (Array.isArray(prev) ? applyReplyTombstone(prev.filter((m) => m.id !== id), id) : prev), { revalidate: false });
+      setOlderMessages((prev) => applyReplyTombstone(prev.filter((m) => m.id !== id), id));
     };
     const onTyping = ({ from, active }: any) => {
       if (from === otherId) {
@@ -937,6 +939,15 @@ export default function DMChatPage() {
     }
   };
 
+  // 2026-12-07 連続スイープ 0541 #10: ライブ削除で返信に墓石を付ける。
+  // 削除された行を引用していた返信の replyTo を { deleted: true } に
+  // 差し替える。onDeleted / deleteMessage の両方から使う（関数宣言のため
+  // コンポーネント内のどこからでも参照できる）。
+  function applyReplyTombstone(list: any[], deletedId: string) {
+    return Array.isArray(list)
+      ? list.map((m) => (m.replyTo?.id === deletedId ? { ...m, replyTo: { id: deletedId, deleted: true } } : m))
+      : list;
+  }
   const deleteMessage = async (msgId: string, skipConfirm = false) => {
     if (!skipConfirm && !confirm("このメッセージを削除しますか?")) return;
     const notifyDeleteFailed = () => {
@@ -945,10 +956,10 @@ export default function DMChatPage() {
     try {
       const res = await fetch(`/api/dm/messages/${msgId}`, { method: "DELETE" });
       if (res.ok) {
-        mutate((prev: any[] = []) => prev.filter((m) => m.id !== msgId), { revalidate: false });
+        mutate((prev: any[] = []) => applyReplyTombstone(prev.filter((m) => m.id !== msgId), msgId), { revalidate: false });
         // 2026-11-27 1341 #6 (B班): 古い履歴側も同じ削除で更新する
         // （onDeleted と同じ形。ソケット断中でも画面から消える）。
-        setOlderMessages((prev) => prev.filter((m) => m.id !== msgId));
+        setOlderMessages((prev) => applyReplyTombstone(prev.filter((m) => m.id !== msgId), msgId));
       }
       else notifyDeleteFailed();
     } catch {
@@ -1544,7 +1555,8 @@ export default function DMChatPage() {
                           </div>
                         ) : (
                           <>
-                            {m.replyTo && <ReplyReference message={m.replyTo} mine={isMine} onClick={() => jumpToReply(m.replyTo.id)} />}
+                            {/* 2026-12-07 連続スイープ 0541 #10: 墓石 (deleted / expired) のときはジャンプ先が無いため onClick を付けない。ReplyReference 側で文言表示になる。 */}
+                            {m.replyTo && <ReplyReference message={m.replyTo} mine={isMine} onClick={m.replyTo.deleted || m.replyTo.expired ? undefined : () => jumpToReply(m.replyTo.id)} />}
                             {m.content && (
                               <div className="discord-message-text">
                                 <MentionText content={m.content} edited={!!m.editedAt} />

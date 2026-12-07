@@ -140,9 +140,19 @@ export default function PostCard({
   // 2026-11-17 11:41 #3: 引用の公開範囲。無指定だと全体公開になるため
   // モーダルで選べるようにする (ホームのコンポーザーと同じ)。
   const [quoteVisibility, setQuoteVisibility] = useState<Visibility>("public");
+  // 2026-12-07 日次 #4: 引用にも画像を付けられるようにする (通常投稿と同じ
+  // ImageUploadButton。4枚上限はボタンの既定 max=4。引用に投票は無いため
+  // 投票との相互排他は該当なし)。
+  const [quoteImages, setQuoteImages] = useState<string[]>([]);
+  const [quoteMeta, setQuoteMeta] = useState<AttachmentMeta[]>([]);
   // 「…」メニュー用のミュート/ブロック状態。投稿には含まれていないため、
   // メニューを開いたときにだけ /api/users/[username] から取得する。
   const [menuRelation, setMenuRelation] = useState<{ isMuted: boolean; isBlocked: boolean } | null>(null);
+  // 2026-12-07 日次 #13: 取得中はミュート／ブロック項目を無効化し
+  // 「読み込み中…」と出す。未取得のまま「ミュート」と出て、押すと
+  // 逆に解除になるのを防ぐ (ref は二重取得ガード用)。
+  const [menuRelationLoading, setMenuRelationLoading] = useState(false);
+  const menuRelationLoadingRef = useRef(false);
   // 2026-11-26 1141 #5: ミュート／ブロック成功時に /api/me/blocks を
   // 再検証する (ホームと SWR キーを共有しているため取得は増えない)。
   const { mutate } = useSWRConfig();
@@ -186,10 +196,10 @@ export default function PostCard({
   // editOverride 等だけを消し、editing/editContent/editImages 等が残ったまま
   // 別投稿へ遷移し、保存すると新投稿が旧内容で上書きされかねなかった。
   useEffect(() => {
-    setEditOverride(null); setMenuRelation(null); setSensitiveRevealed(false); setQuoteSensitiveRevealed(false);
+    setEditOverride(null); setMenuRelation(null); setMenuRelationLoading(false); menuRelationLoadingRef.current = false; setSensitiveRevealed(false); setQuoteSensitiveRevealed(false);
     setEditing(false); setEditContent(""); setEditImages([]); setEditMeta([]);
     setEditVisibility("public"); setEditReplyPolicy("everyone"); setEditIsSensitive(false); setEditError(null); setEditConflict(false);
-    setQuoteOpen(false); setQuoteText(""); setQuoteVisibility("public");
+    setQuoteOpen(false); setQuoteText(""); setQuoteVisibility("public"); setQuoteImages([]); setQuoteMeta([]);
   }, [post.id]);
   // 2026-11-23 0341 #13: 自分の編集のローカル上書き (editOverride) は、
   // サーバー側の editedAt が上書きより新しい＝他端末・他タブで再度編集された
@@ -481,7 +491,7 @@ export default function PostCard({
       const res = await fetch("/api/posts", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ content: expandedQuoteText, quotePostId: post.id, visibility: quoteVisibility }),
+        body: JSON.stringify({ content: expandedQuoteText, quotePostId: post.id, visibility: quoteVisibility, images: quoteImages, attachmentMeta: quoteMeta.filter((m) => quoteImages.includes(m.url)) }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
@@ -491,6 +501,8 @@ export default function PostCard({
       setQuoteOpen(false);
       setQuoteText("");
       setQuoteVisibility("public");
+      setQuoteImages([]);
+      setQuoteMeta([]);
       // 投稿の配信と通知は /api/posts 側で保存完了後に実施する。
       // 2026-11-23 0341 #10: 親へ通知し、自分のタイムラインへ即時反映する
       // (従来は通知が無く、手動更新まで引用が見えなかった)。
@@ -633,24 +645,44 @@ export default function PostCard({
   };
 
   // プロフィール画面の toggleMute / toggleBlock と同じ API を使う。
-  // メニューの表示は menuRelation が取れるまでは未設定扱い（=「する」表示）。
-  const loadMenuRelation = async () => {
-    if (menuRelation) return;
+  // 2026-12-07 日次 #13: 取得した関係を返す。取得中は二重で走らせず、
+  // 失敗時は null を返して呼び出し側で再取得・中断を決める (未取得の
+  // ままトグルすると反転が逆になるため、取得完了まで押させない)。
+  const loadMenuRelation = async (): Promise<{ isMuted: boolean; isBlocked: boolean } | null> => {
+    if (menuRelation) return menuRelation;
+    if (menuRelationLoadingRef.current) return null;
+    menuRelationLoadingRef.current = true;
+    setMenuRelationLoading(true);
     try {
       const res = await fetch(`/api/users/${post.author.username}`);
       const data = await res.json().catch(() => ({}));
-      if (res.ok) setMenuRelation({ isMuted: !!data.isMuted, isBlocked: !!data.isBlocked });
-    } catch {}
+      if (res.ok) {
+        const rel = { isMuted: !!data.isMuted, isBlocked: !!data.isBlocked };
+        setMenuRelation(rel);
+        return rel;
+      }
+      return null;
+    } catch { return null; } finally {
+      menuRelationLoadingRef.current = false;
+      setMenuRelationLoading(false);
+    }
   };
 
   const toggleMuteAuthor = async () => {
     if (menuBusyRef.current) return;
+    // 2026-12-07 日次 #13: 未取得なら先に取得し、取得できなければ
+    // 何もしない (取得前の既定値 false を反転すると意図と逆になる)。
+    let rel = menuRelation;
+    if (!rel) {
+      rel = await loadMenuRelation();
+      if (!rel) { alert("ミュート状態の取得に失敗しました"); return; }
+    }
     menuBusyRef.current = true;
     try {
       const res = await fetch(`/api/users/${post.author.username}/mute`, { method: "POST" });
       const data = await res.json().catch(() => ({}));
       if (res.ok) {
-        setMenuRelation((prev) => ({ isMuted: !(prev?.isMuted ?? false), isBlocked: prev?.isBlocked ?? false }));
+        setMenuRelation((prev) => ({ isMuted: !(prev?.isMuted ?? rel!.isMuted), isBlocked: prev?.isBlocked ?? false }));
         setShowMoreMenu(false);
         // 2026-11-26 1141 #5: 成功時だけ再検証する (失敗時は呼ばない)。
         mutate("/api/me/blocks");
@@ -663,8 +695,14 @@ export default function PostCard({
   };
 
   const toggleBlockAuthor = async () => {
+    // 2026-12-07 日次 #13: ミュートと同じく、未取得なら先に取得する。
+    let rel = menuRelation;
+    if (!rel) {
+      rel = await loadMenuRelation();
+      if (!rel) { alert("ブロック状態の取得に失敗しました"); return; }
+    }
     // ブロックは誤タップの影響が大きいので、ブロックするときだけ確認する。
-    if (!menuRelation?.isBlocked && !confirm(`@${post.author.username} をブロックしますか？`)) return;
+    if (!rel.isBlocked && !confirm(`@${post.author.username} をブロックしますか？`)) return;
     if (menuBusyRef.current) return;
     menuBusyRef.current = true;
     try {
@@ -692,8 +730,10 @@ export default function PostCard({
     // 遅らせる (最大 5 秒。それ以上は待たずに削除する)。
     // 2026-12-04 連続スイープ 1141 #21: 引用送信中も待つ (従来は対象外で、
     // 送信中の引用 POST が 404/400 になり失敗アラートが残った)。
+    // 2026-12-07 日次 #12: 編集の保存中も待つ (従来は対象外で、保存中の
+    // PATCH と DELETE が競合し、PATCH が 404 になって編集エラーが出た)。
     const deleteDeadline = Date.now() + 5000;
-    while ((likeBusyRef.current || repostBusyRef.current || bookmarkBusyRef.current || quoteLoadingRef.current) && Date.now() < deleteDeadline) {
+    while ((likeBusyRef.current || repostBusyRef.current || bookmarkBusyRef.current || quoteLoadingRef.current || editSavingRef.current) && Date.now() < deleteDeadline) {
       await new Promise((r) => setTimeout(r, 50));
     }
     try {
@@ -957,11 +997,11 @@ export default function PostCard({
                       <button onClick={(e) => { e.stopPropagation(); setShowMoreMenu(false); toggleSuperLike(); }} className="w-full text-left px-3 py-2 text-sm hover:bg-tertiary inline-flex items-center gap-2">
                         <Star size={15} className={isSuperLiked ? "text-amber-500" : ""} fill={isSuperLiked ? "currentColor" : "none"} /> {isSuperLiked ? "スーパーいいねを取り消す" : "スーパーいいね"}
                       </button>
-                      <button onClick={(e) => { e.stopPropagation(); toggleMuteAuthor(); }} className="w-full text-left px-3 py-2 text-sm hover:bg-tertiary inline-flex items-center gap-2">
-                        <VolumeX size={15} /> {menuRelation?.isMuted ? "ミュートを解除" : `@${post.author?.username} をミュート`}
+                      <button onClick={(e) => { e.stopPropagation(); toggleMuteAuthor(); }} disabled={menuRelationLoading} className="w-full text-left px-3 py-2 text-sm hover:bg-tertiary inline-flex items-center gap-2 disabled:opacity-50">
+                        <VolumeX size={15} /> {menuRelationLoading ? "読み込み中…" : menuRelation?.isMuted ? "ミュートを解除" : `@${post.author?.username} をミュート`}
                       </button>
-                      <button onClick={(e) => { e.stopPropagation(); toggleBlockAuthor(); }} className="w-full text-left px-3 py-2 text-sm hover:bg-tertiary inline-flex items-center gap-2 text-red-400">
-                        <Ban size={15} /> {menuRelation?.isBlocked ? "ブロックを解除" : `@${post.author?.username} をブロック`}
+                      <button onClick={(e) => { e.stopPropagation(); toggleBlockAuthor(); }} disabled={menuRelationLoading} className="w-full text-left px-3 py-2 text-sm hover:bg-tertiary inline-flex items-center gap-2 text-red-400 disabled:opacity-50">
+                        <Ban size={15} /> {menuRelationLoading ? "読み込み中…" : menuRelation?.isBlocked ? "ブロックを解除" : `@${post.author?.username} をブロック`}
                       </button>
                       <button onClick={(e) => { e.stopPropagation(); setShowMoreMenu(false); setShowReport(true); }} className="w-full text-left px-3 py-2 text-sm hover:bg-tertiary inline-flex items-center gap-2">
                         <Flag size={15} /> 投稿を通報する
@@ -1350,6 +1390,20 @@ export default function PostCard({
               maxLength={500}
               onSubmit={submitQuote}
             />
+            {/* 2026-12-07 日次 #4: 引用にも画像添付 (通常投稿と同じボタン・4枚上限)。 */}
+            <div className="mt-2">
+              <ImageUploadButton
+                images={quoteImages}
+                setImages={(updater) => {
+                  const next = typeof updater === "function" ? (updater as (prev: string[]) => string[])(quoteImages) : updater;
+                  setQuoteImages(next);
+                  // 外した画像のメタデータも一緒に落とす (編集モードと同じ流儀)。
+                  setQuoteMeta((m) => m.filter((x) => next.includes(x.url)));
+                }}
+                onMeta={(meta) => setQuoteMeta((prev) => [...prev, ...meta])}
+                disabled={quoteLoading}
+              />
+            </div>
             <div className="mt-3 rounded-2xl border border-app p-3 bg-tertiary/30">
               <div className="text-xs text-muted inline-flex items-center gap-1.5">
                 <span className="font-medium text-primary">{post.author.displayName}</span>
@@ -1357,6 +1411,9 @@ export default function PostCard({
                 <span>@{normalizeHandle(post.author.username)}</span>
               </div>
               <div className="mt-1 text-sm"><MentionText content={displayContent} /></div>
+              {/* 2026-12-07 日次 #5: プレビューにも画像・投票を出す (カード本体の引用枠と同じ構成)。 */}
+              {displayImages.length > 0 && <PostImages images={displayImages} rounded="rounded-xl" />}
+              {post.poll && <PollDisplay poll={post.poll} readOnly />}
             </div>
             <div className="flex items-center justify-between mt-3">
               <div className="flex items-center gap-2">
