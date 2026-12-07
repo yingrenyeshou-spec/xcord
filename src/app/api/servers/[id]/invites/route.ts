@@ -8,6 +8,7 @@ import { prisma } from "@/lib/prisma";
 import { logAudit } from "@/lib/auditLog";
 import { generateAvailableServerInviteCode } from "@/lib/server-invites";
 import { checkRateLimited } from "@/lib/rateLimitRedis";
+import { isRateLimited } from "@/lib/rateLimit";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 
 const inviteSelect = {
@@ -40,9 +41,16 @@ export async function GET(_: Request, context: { params: Promise<{ id: string }>
   const membership = await getMembership(params.id, session.user.id);
   if (!membership) return NextResponse.json({ error: "このサーバーのメンバーではありません" }, { status: 403 });
 
+  // 2026-12-07 blitz 1741 #4: 件数上限も回数制限も無く、期限切れ招待も
+  // 返し続けていた。take: 100・30回/分・期限切れ除外を付ける
+  // (expiresAt が null の無期限招待は残す)。
+  if (isRateLimited(`server-invites:${session.user.id}`, 30, 60_000)) {
+    return NextResponse.json({ error: "取得回数が多すぎます。少し待ってください" }, { status: 429 });
+  }
   const invites = await prisma.serverInvite.findMany({
-    where: { serverId: params.id },
+    where: { serverId: params.id, OR: [{ expiresAt: null }, { expiresAt: { gte: new Date() } }] },
     orderBy: { createdAt: "desc" },
+    take: 100,
     select: inviteSelect,
   });
   return NextResponse.json(invites);

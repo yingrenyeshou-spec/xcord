@@ -11,6 +11,86 @@ let audioCtx: AudioContext | null = null;
 let ringTimer: number | null = null;
 let ringingCallId: string | null = null;
 
+// 2026-12-07 blitz I班 #10: 複数タブで着信音が二重に鳴る問題の調停。
+// BroadcastChannel でタブ間のリーダー選出をする：着信ごとに各タブが
+// 自分のタブIDを claim し、最も小さいタブIDのタブだけが鳴らす。
+// チャンネルはモジュール読み込み時に開く（startRingtone の後から開くと、
+// 先に届いた他タブの claim を取りこぼして二重に鳴るため）。
+// 非対応ブラウザでは調停なし（従来通りそのタブが鳴らす）。
+const RING_CHANNEL_NAME = "xcord:ringtone-leader";
+const myTabId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+// callId -> その着信を鳴らすと主張したタブIDの集合
+const claimsByCall = new Map<string, Set<string>>();
+let ringChannel: BroadcastChannel | null = null;
+try {
+  if (typeof window !== "undefined" && typeof BroadcastChannel !== "undefined") {
+    ringChannel = new BroadcastChannel(RING_CHANNEL_NAME);
+    ringChannel.onmessage = (ev: MessageEvent) => {
+      const d = ev.data as { type?: string; callId?: string; tabId?: string } | null;
+      if (!d || typeof d !== "object") return;
+      if (d.type === "claim" && typeof d.callId === "string" && typeof d.tabId === "string") {
+        let set = claimsByCall.get(d.callId);
+        if (!set) {
+          set = new Set();
+          claimsByCall.set(d.callId, set);
+        }
+        set.add(d.tabId);
+        // 自分より小さいタブIDが主張してきたら、自分が鳴らしていたら譲る。
+        if (d.tabId < myTabId && ringingCallId === d.callId && ringTimer !== null) {
+          window.clearInterval(ringTimer);
+          ringTimer = null;
+        } else if (d.tabId > myTabId && ringingCallId === d.callId) {
+          // 後から来た大きいタブへ自分の主張を送り直す（取りこぼし対策）。
+          try {
+            ringChannel?.postMessage({ type: "claim", callId: d.callId, tabId: myTabId });
+          } catch {}
+        }
+      } else if (d.type === "release" && typeof d.callId === "string" && typeof d.tabId === "string") {
+        // リーダーがタブを閉じた：主張を消し、自分が次点なら鳴らし始める。
+        claimsByCall.get(d.callId)?.delete(d.tabId);
+        if (ringingCallId === d.callId && ringTimer === null && !isRingtoneMuted() && isLeader(d.callId)) {
+          startRingTimer();
+        }
+      } else if (d.type === "stop" && typeof d.callId === "string") {
+        // 他タブで着信が終わった：このタブでも止める（再送はしない）。
+        if (ringingCallId === d.callId) stopRingtoneLocal();
+      }
+    };
+    // リーダーのタブが閉じるとき、他タブへ譲る（close だけでは他タブは気づけない）。
+    window.addEventListener("pagehide", () => {
+      if (ringingCallId) {
+        try {
+          ringChannel?.postMessage({ type: "release", callId: ringingCallId, tabId: myTabId });
+        } catch {}
+      }
+    });
+  }
+} catch {
+  ringChannel = null;
+}
+
+/** このタブがその着信のリーダー（最も小さいタブID）かどうか。 */
+function isLeader(callId: string): boolean {
+  const set = claimsByCall.get(callId);
+  if (!set || set.size === 0) return true;
+  for (const id of set) {
+    if (id < myTabId) return false;
+  }
+  return true;
+}
+
+function broadcastClaim(callId: string): void {
+  let set = claimsByCall.get(callId);
+  if (!set) {
+    set = new Set();
+    claimsByCall.set(callId, set);
+  }
+  set.add(myTabId);
+  try {
+    ringChannel?.postMessage({ type: "claim", callId, tabId: myTabId });
+  } catch {}
+}
+
 export function isRingtoneMuted(): boolean {
   try {
     return localStorage.getItem(MUTE_KEY) === "1";
@@ -23,7 +103,19 @@ export function setRingtoneMuted(muted: boolean): void {
   try {
     localStorage.setItem(MUTE_KEY, muted ? "1" : "0");
   } catch {}
-  if (muted) stopRingtone();
+  if (muted) {
+    // 2026-12-07 blitz #3: 音だけ止め、着信中の callId は残す。
+    // stopRingtone() は ringingCallId も消すため、解除時の再開ができない。
+    if (ringTimer !== null) {
+      window.clearInterval(ringTimer);
+      ringTimer = null;
+    }
+    return;
+  }
+  // 2026-12-07 blitz #3: ミュート解除時に着信中なら、その着信の着信音を鳴らし直す。
+  // 従来は localStorage を変えるだけで、ミュート中に来た着信は無音のままだった。
+  // #10: リーダーでなければ鳴らさない（force で再評価する）。
+  if (ringingCallId) startRingtone(ringingCallId, { force: true });
 }
 
 function getCtx(): AudioContext | null {
@@ -72,13 +164,11 @@ function playCycle(ctx: AudioContext) {
   beep(ctx, 1174.66, t0 + 0.96, 0.3);
 }
 
-export function startRingtone(callId: string): void {
-  if (ringingCallId === callId && ringTimer !== null) return;
-  if (isRingtoneMuted()) return;
-  stopRingtone();
+/** タイマーを回して実際に鳴らし始める（リーダー判定・ミュート判定済みの前提）。 */
+function startRingTimer(): void {
   const ctx = getCtx();
-  if (!ctx) return;
-  ringingCallId = callId;
+  if (!ctx || !ringingCallId) return;
+  if (ringTimer !== null) return;
   armResumeOnGesture();
   playCycle(ctx);
   ringTimer = window.setInterval(() => {
@@ -89,10 +179,43 @@ export function startRingtone(callId: string): void {
   }, 2400);
 }
 
-export function stopRingtone(): void {
+/** 他タブへの再送なしでこのタブの着信音だけ止める（stop メッセージ受信時用）。 */
+function stopRingtoneLocal(): void {
   if (ringTimer !== null) {
     window.clearInterval(ringTimer);
     ringTimer = null;
   }
+  if (ringingCallId) claimsByCall.delete(ringingCallId);
   ringingCallId = null;
+}
+
+export function startRingtone(callId: string, opts?: { force?: boolean }): void {
+  // 同じ着信の再送（発信側の5秒おき再 invite・dm:call-log フォールバック）は
+  // 何もしない。ミュート解除からの force だけ再評価する。
+  if (ringingCallId === callId && !opts?.force) return;
+  // 別タブ・別着信への切替時は前の着信を止める（他タブへも stop を送る）。
+  if (ringingCallId && ringingCallId !== callId) stopRingtone();
+  // 2026-12-07 blitz #3: ミュート中でも着信中であることを記録する。
+  // 従来は早期 return で ringingCallId が立たず、バナーでミュート解除しても
+  // その着信は無音のままだった。記録だけ残し、音は鳴らさない。
+  ringingCallId = callId;
+  // #10: リーダー選出。自分の主張を送り、他タブより小さいタブIDが
+  // 既に主張していればこのタブは鳴らさない（主張は記録に残す）。
+  broadcastClaim(callId);
+  if (isRingtoneMuted()) return;
+  if (!isLeader(callId)) return;
+  startRingTimer();
+}
+
+export function stopRingtone(): void {
+  // 他タブへも止める（このタブが実際に鳴らしていた場合のみ送る）。
+  // 受信側は再送しないため、往復のループにはならない。
+  const wasRinging = ringTimer !== null;
+  const callId = ringingCallId;
+  stopRingtoneLocal();
+  if (wasRinging && callId) {
+    try {
+      ringChannel?.postMessage({ type: "stop", callId });
+    } catch {}
+  }
 }

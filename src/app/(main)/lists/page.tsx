@@ -22,7 +22,9 @@ const fetcher = async (url: string) => {
 // リストのトップ: 自分のリスト（作成・管理）と公開リストの発見。
 export default function ListsPage() {
   const router = useRouter();
-  const { data: publicLists, error: publicListsError, mutate: mutatePublicLists } = useSWR("/api/lists/public", fetcher);
+  // 2026-12-07 blitz C2 (2341 #9): 429 時に無限リトライしないよう
+  // shouldRetryOnError: false を付ける (探索ページの検索キーと同じ方式)。
+  const { data: publicLists, error: publicListsError, mutate: mutatePublicLists } = useSWR("/api/lists/public", fetcher, { shouldRetryOnError: false });
   // 2026-11-20 07:41 #20: 公開リストのページング。20 件ずつ「もっと見る」で
   // 追加する (複合カーソル)。
   const [extraLists, setExtraLists] = useState<any[]>([]);

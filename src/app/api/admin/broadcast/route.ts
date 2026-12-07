@@ -77,6 +77,9 @@ export async function POST(req: Request) {
         recipientId: u.id,
         actorId: session.user.id,
         entityId: post.id,
+        // 2026-12-07 blitz 2341 #7: 全体通知行にプレビューが無く、通知一覧に
+        // 本文が出なかった。pushNotification 側と同じ preview を保存する。
+        preview: content.slice(0, 140),
       })),
     });
     // 全ユーザー分を一括プッシュ。actor は post.author から使い回し、

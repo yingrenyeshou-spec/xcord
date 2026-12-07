@@ -23,9 +23,12 @@ const fetcher = async (url: string) => {
 export default function HashtagPage() {
   const params = useParams();
   const tag = ((params?.tag as string) || "").replace(/^#/, "");
+  // 2026-12-07 blitz C2 (2341 #9): 429 時に無限リトライしないよう
+  // shouldRetryOnError: false を付ける (探索ページの検索キーと同じ方式)。
   const { data: posts, error: postsError, mutate } = useSWR(
     tag ? `/api/posts?scope=hashtag&tag=${encodeURIComponent(tag)}` : null,
-    fetcher
+    fetcher,
+    { shouldRetryOnError: false }
   );
   // 2026-11-22 2341 #12: ハッシュタグ API は {items, hasMore, nextCursor, nextCursorId} を
   // 返す。旧形式 (配列) が返ってきた場合も読めるよう両対応する。

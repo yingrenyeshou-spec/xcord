@@ -100,7 +100,14 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
     data.replyPolicy = body.replyPolicy;
   }
 
-  if (body.isSensitive !== undefined) data.isSensitive = !!body.isSensitive;
+  // 2026-12-07 blitz 1941 #8: 真偽値以外は 400 にする (作成時と同じ)。
+  // 従来は `!!body.isSensitive` で文字列 "false" も真とみなしていた。
+  if (body.isSensitive !== undefined) {
+    if (typeof body.isSensitive !== "boolean") {
+      return NextResponse.json({ error: "isSensitive は真偽値で指定してください" }, { status: 400 });
+    }
+    data.isSensitive = body.isSensitive;
+  }
 
   if (body.quotePostId !== undefined) {
     // 引用先の差し替えは不可。別の引用への変更には作成時と同じ

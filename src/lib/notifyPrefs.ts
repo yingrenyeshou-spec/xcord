@@ -7,6 +7,9 @@ const PREF_FIELD: Record<string, "notifyLikes" | "notifyReposts" | "notifyReplie
   comment: "notifyReplies",
   mention: "notifyMentions",
   follow: "notifyFollows",
+  // 2026-12-07 blitz C1 (2341 #6): フレンド申請の承認通知はフォロー通知と
+  // 同じトグルで黙らせられる (専用トグル用の新カラムは作らない)。
+  friend_accepted: "notifyFollows",
   // 2026-11-20 日次スイープ #9: ゲーム開催通知の ON/OFF。
   game_hosted: "notifyGameHosted",
   // 2026-11-21 B2 日次スイープ #1: 管理者からの全体通知 (announcement) のオプトアウト。

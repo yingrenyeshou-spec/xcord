@@ -23,6 +23,12 @@ const userBrief = {
 export async function GET() {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  // 2026-12-07 blitz C1 (2341 #13): 兄弟ルートと同じユーザー単位
+  // 30回/分のバケットを付ける。POST の `close-friends:` バケットとは
+  // 別キーにする (GET の連打で追加の 30回/分枠を食い潰さないため)。
+  if (isRateLimited(`close-friends-get:${session.user.id}`, 30, 60_000)) {
+    return NextResponse.json({ error: "取得回数が多すぎます。少し待ってください" }, { status: 429 });
+  }
 
   const rows = await prisma.closeFriend.findMany({
     where: { ownerId: session.user.id },

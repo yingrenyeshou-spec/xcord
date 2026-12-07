@@ -82,6 +82,26 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   if (Object.keys(data).length === 0) {
     return NextResponse.json({ error: "変更する項目がありません" }, { status: 400 });
   }
+  // 2026-12-07 blitz 1941 #7: PATCH でも更新後の全項目が空なら 400 にする。
+  // POST は全空で 400「下書きが空です」なのに PATCH は空行を許し、
+  // DraftsMenu に「(本文なし)」のゴミ行が残っていた。判定は POST と同じ
+  // 項目 (本文・画像・引用・返信先・投票・スレッド追加分) で行う。
+  const mergedContent = data.content !== undefined ? data.content : draft.content;
+  const mergedImages = data.images !== undefined ? data.images : draft.images;
+  const mergedQuotePostId = data.quotePostId !== undefined ? data.quotePostId : draft.quotePostId;
+  const mergedReplyToId = data.replyToId !== undefined ? data.replyToId : draft.replyToId;
+  const mergedPollDraft = data.pollDraft !== undefined ? data.pollDraft : draft.pollDraft;
+  const mergedExtrasDraft = data.extrasDraft !== undefined ? data.extrasDraft : draft.extrasDraft;
+  if (
+    !(mergedContent || "").trim() &&
+    (mergedImages || []).length === 0 &&
+    !mergedQuotePostId &&
+    !mergedReplyToId &&
+    !mergedPollDraft &&
+    !mergedExtrasDraft
+  ) {
+    return NextResponse.json({ error: "下書きが空です" }, { status: 400 });
+  }
   const updated = await prisma.postDraft.update({ where: { id: params.id }, data });
   return NextResponse.json(updated);
 }

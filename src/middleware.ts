@@ -134,10 +134,14 @@ export const config = {
     /*
      * 以下を除く全パスに適用:
      * - _next (Next.jsの内部アセット)
+     * - fonts (セルフホストフォント Inter / Noto Sans JP。2026-12-07 の
+     *   フォントセルフホスト化で /fonts/*.woff2 に置いた。未認証で/loginに
+     *   リダイレクトされるとログイン画面のフォントが読めなくなるため除外する。
+     *   旧 next/font の /_next/static/media/*.woff2 と同じ扱い)
      * - favicon.ico / manifest.json / manus-routes.json / PWAアイコンなどの静的ファイル
      *   (これらが未認証で/loginにリダイレクトされると、ホーム画面追加時の
      *    manifest取得やアイコン表示が壊れるため除外する)
      */
-    "/((?!_next/static|_next/image|favicon.ico|manifest.json|manus-routes.json|icon.svg|icon-192.png|icon-512.png|apple-touch-icon.png).*)",
+    "/((?!_next/static|_next/image|fonts|favicon.ico|manifest.json|manus-routes.json|icon.svg|icon-192.png|icon-512.png|apple-touch-icon.png).*)",
   ],
 };

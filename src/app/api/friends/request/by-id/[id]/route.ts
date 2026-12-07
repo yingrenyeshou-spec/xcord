@@ -3,6 +3,8 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { pairIds } from "@/lib/friends";
+import { shouldNotify, getNotifyExcludedRecipientIds } from "@/lib/notifyPrefs";
+import { pushNotification } from "@/lib/realtimeNotify";
 
 // PATCH /api/friends/request/by-id/[id] → 申請に対する承認/却下
 // body.action = "accept" | "reject" | "cancel"
@@ -69,6 +71,23 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
         update: { status: "accepted", declinedAt: null },
       }),
     ]);
+    // 2026-12-07 blitz C1 (2341 #6): 承認を申請者へ通知する。従来は
+    // 通知行もプッシュも無く、申請者は承認されたことを知る手段が無かった。
+    // フォロー申請の承認 (follow-requests/[id]) と同形: ミュート・
+    // ブロック除外＋通知設定を見て、DB 行＋ソケットプッシュを送る。
+    // 種別は新規 "friend_accepted" (Notification.type は素の String のため
+    // スキーマ変更不要。通知設定は notifyFollows に紐付ける)。
+    // 表示側 (一覧の文言・アイコン・行き先、バナー・OS通知の文言) は
+    // RealtimeConnector・通知一覧が種別ごとに持つため、C2班の対応が
+    // 必要。未対応の間は一覧行の文言が空・アイコン無し・行き先 /home、
+    // バナー無し・OS通知は「新しい通知」になる (バッジ・未読数には出る)。
+    const acceptExcluded = await getNotifyExcludedRecipientIds(me, [fr.senderId]);
+    if (!acceptExcluded.has(fr.senderId) && (await shouldNotify(fr.senderId, "friend_accepted"))) {
+      await prisma.notification.create({
+        data: { type: "friend_accepted", recipientId: fr.senderId, actorId: me },
+      });
+      await pushNotification({ recipientId: fr.senderId, type: "friend_accepted", actorId: me });
+    }
     return NextResponse.json({ ok: true });
   }
   return NextResponse.json({ error: "action は accept | reject | cancel" }, { status: 400 });

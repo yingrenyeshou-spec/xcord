@@ -22,10 +22,15 @@ export default function FriendsPage() {
   // app:notification 購読で受けて mutate() する。DM画面の
   // dm_request_accepted と同じく、画面側トリガー専用の内部種別
   // (RealtimeConnector の SILENT_INTERNAL_TYPES 参照)。
+  // 2026-12-07 blitz C1 (2341 #6): 自分が出したフレンド申請の承認も即時反映する。
+  // サーバーは承認時に type: "friend_accepted" を申請者へ送る
+  // (friends/request/by-id/[id]) ため、送信中の申請が消えてフレンド欄に
+  // 増える。従来は friend_request (受信) しか購読せず、承認されても
+  // 再読込まで送信中表示のままだった。
   useEffect(() => {
     const onNotification = (e: Event) => {
       const detail = (e as CustomEvent<any>).detail;
-      if (detail?.type === "friend_request") mutate();
+      if (detail?.type === "friend_request" || detail?.type === "friend_accepted") mutate();
     };
     window.addEventListener("app:notification", onNotification);
     return () => window.removeEventListener("app:notification", onNotification);

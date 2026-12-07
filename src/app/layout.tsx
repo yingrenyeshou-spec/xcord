@@ -1,7 +1,7 @@
 import "./globals.css";
+import "./fonts.css";
 import "../styles/xcord-ultimate.css";
 import type { Metadata, Viewport } from "next";
-import { Inter, Noto_Sans_JP } from "next/font/google";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import Providers from "@/components/Providers";
@@ -12,26 +12,11 @@ import IllitBgmPlayer from "@/components/IllitBgmPlayer";
 import GlobalMusicMiniPlayerLazy from "@/components/GlobalMusicMiniPlayerLazy";
 import GgSansFontLoader from "@/components/GgSansFontLoader";
 
-// X寄りの英数字と、Discordで崩れにくい日本語本文の両方を安っぽく見せない構成にする。
-const appFont = Inter({
-  subsets: ["latin"],
-  weight: ["400", "500", "600", "700", "800", "900"],
-  variable: "--font-app",
-  display: "swap",
-});
-
-const jpFont = Noto_Sans_JP({
-  subsets: ["latin"],
-  // LIGHT-1 (2026-11-20): ウェイト指定を可変フォント (variable) に変更。
-  // 静的 4 ウェイト (400/500/700/900) だと @font-face が 496 件 (124 範囲 × 4)
-  // になるが、可変フォントなら 124 件 (各範囲 1 件、font-weight: 100 900) で済む。
-  // 400/500/700/900 の描画は可変フォントのインスタンスと同一。
-  // 600/800 (font-semibold / font-extrabold) は従来は 700/900 へのフォールバック
-  // だったが、可変フォントでは真の 600/800 で描かれる (意図した太さに近づく)。
-  weight: "variable",
-  variable: "--font-jp",
-  display: "swap",
-});
+// フォントは src/app/fonts.css のセルフホスト @font-face（Inter + Noto Sans JP）。
+// 2026-12-07 までは next/font/google を使っていたが、Render のクリーンビルドで
+// Google Fonts への fetch が断続的に失敗し（loader.js:122 null ext）、
+// デプロイが3回連続 build_failed になったため、ビルド時のネットワーク依存を断った。
+// --font-app / --font-jp は fonts.css の :root で定義する（描画は従来と同一）。
 
 export const metadata: Metadata = {
   title: "Xcord",
@@ -66,7 +51,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
   const session = await getServerSession(authOptions);
   return (
     <html lang="ja" className="dark">
-      <body className={`${appFont.variable} ${jpFont.variable}`}>
+      <body>
         <Providers>
           {/* N-06: gg sans を base64 経由で FontFace API に登録（.woff2 は
               push-files で送れないため。詳細は src/lib/ggSansFontLoader.ts）。 */}

@@ -9,6 +9,24 @@ import { dmCreateSchema } from "@/lib/validation";
 import { pushDmMessageDeleted, pushDmMessageEdited } from "@/lib/realtimeNotify";
 import { deleteImageKitAttachments } from "@/lib/imagekit-server";
 import { isRateLimited } from "@/lib/rateLimit";
+import { hasActiveTimeout } from "@/lib/timeout";
+import { declinedHiddenPartnerIds } from "@/lib/dmRequests";
+
+// 2026-12-07 連続スイープ 0541 #3: 却下済み（declined-hidden）の会話では
+// 編集・削除できない。履歴 GET と同じく、自分が相手をフォロー中なら申請
+// 不要のため除外する（dm/[userId]/route.ts の followsSender と同じ判定）。
+// declinedHiddenPartnerIds は両方向の却下行を見る。却下状態が漏れないよう
+// 404 で返す。メッセージの相手は sender（自分）側から見た receiverId。
+async function assertNotDeclinedHidden(me: string, partnerId: string) {
+  const [declinedHidden, followsSender] = await Promise.all([
+    declinedHiddenPartnerIds(me),
+    prisma.follow.findUnique({
+      where: { followerId_followingId: { followerId: me, followingId: partnerId } },
+      select: { followerId: true },
+    }),
+  ]);
+  return declinedHidden.includes(partnerId) && !followsSender;
+}
 
 export async function PATCH(req: Request, context: { params: Promise<{ msgId: string }> }) {
   const params = await context.params;
@@ -28,6 +46,12 @@ export async function PATCH(req: Request, context: { params: Promise<{ msgId: st
   const msg = await prisma.directMessage.findFirst({ where: { id: params.msgId, ...notExpiredWhere() } });
   if (!msg) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
   if (msg.senderId !== session.user.id) return NextResponse.json({ error: "権限がありません" }, { status: 403 });
+  // 2026-12-07 連続スイープ 0541 #2: タイムアウト中は編集もできない
+  // (グループ編集・DM送信と同じゲート。従来は送信だけブロックされ、編集は
+  // 素通りだった)。削除は自分の内容の整理なのでゲートを入れない。
+  if (await hasActiveTimeout(session.user.id)) {
+    return NextResponse.json({ error: "タイムアウト中はメッセージを編集できません" }, { status: 403 });
+  }
   // 2026-11-21 21:41 #1: ブロック関係がある相手のDMは編集できない。
   // DM送信 POST・リアクションと同じ双方向ブロック確認。編集を保存前に
   // 403 で止める方式を選んだ (pushDmMessageEdited 側のゲート追加では、
@@ -43,6 +67,10 @@ export async function PATCH(req: Request, context: { params: Promise<{ msgId: st
     select: { id: true },
   });
   if (block) return NextResponse.json({ error: "ブロック関係のため編集できません" }, { status: 403 });
+  // 2026-12-07 連続スイープ 0541 #3: 却下済みの会話では編集できない。
+  if (await assertNotDeclinedHidden(session.user.id, msg.receiverId)) {
+    return NextResponse.json({ error: "見つかりません" }, { status: 404 });
+  }
 
   let raw;
   try {
@@ -74,6 +102,13 @@ export async function DELETE(_: Request, context: { params: Promise<{ msgId: str
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
 
+  // 2026-12-07 連続スイープ 0541 #5: PATCH と同じ 10回/10秒を削除にも付ける。
+  // 従来は制限が無く、自分の DM 履歴をスクリプトで全速力で消せた（削除は
+  // 相手の履歴も消すハードデリートのため）。
+  if (isRateLimited(`dm-msg-delete:${session.user.id}`, 10, 10_000)) {
+    return NextResponse.json({ error: "メッセージの削除間隔が短すぎます" }, { status: 429 });
+  }
+
   // 2026-11-23 1341 #7: DELETE にも PATCH と同じ期限フィルタを付ける。
   // 従来は素の findUnique だったため、API 直叩きで期限切れ (画面上は既に
   // 消えている) メッセージを削除でき、dm:deleted が相手画面へ配信された。
@@ -95,6 +130,10 @@ export async function DELETE(_: Request, context: { params: Promise<{ msgId: str
     select: { id: true },
   });
   if (block) return NextResponse.json({ error: "ブロック関係のため削除できません" }, { status: 403 });
+  // 2026-12-07 連続スイープ 0541 #3: 却下済みの会話では削除できない。
+  if (await assertNotDeclinedHidden(session.user.id, msg.receiverId)) {
+    return NextResponse.json({ error: "見つかりません" }, { status: 404 });
+  }
 
   await prisma.directMessage.delete({ where: { id: params.msgId } });
   // 2026-11-26 1341 #1 (Team C): DB 行だけでなく ImageKit 側の添付

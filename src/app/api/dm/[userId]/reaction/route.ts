@@ -8,11 +8,19 @@ import { isRateLimited } from "@/lib/rateLimit";
 import { isValidReactionEmoji } from "@/lib/validation";
 import { isSuperEmoji, SUPER_DAILY_LIMIT } from "@/lib/superReaction";
 import { checkSuperDailyLimit } from "@/lib/superReactionServer";
+import { hasActiveTimeout } from "@/lib/timeout";
+import { declinedHiddenPartnerIds } from "@/lib/dmRequests";
 
 export async function POST(req: Request, context: { params: Promise<{ userId: string }> }) {
   const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  // 2026-12-07 連続スイープ 0541 #1: タイムアウト中はリアクションもできない
+  // (DM送信・グループリアクションと同じゲート。従来は送信だけブロックされ、
+  // リアクションは素通りだった)。
+  if (await hasActiveTimeout(session.user.id)) {
+    return NextResponse.json({ error: "タイムアウト中はリアクションできません" }, { status: 403 });
+  }
   if (isRateLimited(`dm-reaction:${session.user.id}`, 40, 30_000)) {
     return NextResponse.json({ error: "リアクションが多すぎます。少し待ってください" }, { status: 429 });
   }
@@ -50,6 +58,22 @@ export async function POST(req: Request, context: { params: Promise<{ userId: st
     select: { id: true },
   });
   if (incomingPending) return NextResponse.json({ error: "メッセージ申請の承認が必要です" }, { status: 403 });
+  // 2026-12-07 連続スイープ 0541 #3: 却下済み（declined-hidden）の会話では
+  // リアクションできない。履歴 GET と同じく、閲覧者（自分）が相手を
+  // フォロー中なら申請不要のため除外する（dm/[userId]/route.ts の
+  // followsSender と同じ判定）。declinedHiddenPartnerIds は両方向の却下行
+  // を見るため、自分が却下した相手・相手が自分を却下した場合の両方を扱う。
+  // 却下状態が漏れないよう 404 で返す。
+  const [declinedHidden, followsSender] = await Promise.all([
+    declinedHiddenPartnerIds(userId),
+    prisma.follow.findUnique({
+      where: { followerId_followingId: { followerId: userId, followingId: partnerId } },
+      select: { followerId: true },
+    }),
+  ]);
+  if (declinedHidden.includes(partnerId) && !followsSender) {
+    return NextResponse.json({ error: "メッセージが見つかりません" }, { status: 404 });
+  }
 
   const existing = await prisma.dMReaction.findUnique({ where: { userId_messageId_emoji: { userId, messageId, emoji } } });
 

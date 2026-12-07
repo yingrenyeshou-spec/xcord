@@ -5,6 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { requireAdminSession } from "@/lib/requireAdmin";
 import { pushPost, pushPostReply, pushPostToUsers } from "@/lib/realtimeNotify";
 import { shapePoll } from "@/lib/pollTypes";
+import { applyReactionSummaries } from "@/lib/reactionSummary";
 import { isRateLimited } from "@/lib/rateLimit";
 
 // ゴミ箱からの復元 (2026-11-21)。投稿者本人または管理者のみ。
@@ -77,6 +78,12 @@ export async function POST(_: Request, context: { params: Promise<{ id: string }
     poll: (restored as any).poll ? shapePoll((restored as any).poll, session.user.id) : null,
   };
 
+  // 2026-12-07 blitz 1941 #2: 復元のライブ配信が、リポストの日次#3修正に
+  // 取り残されていた。shaped に集計済み reactions を含め (無いと復元行の
+  // likeCount が 0 になる。1941 #1 と同型)、followers/close の targets に
+  // 作者本人を含め、self 分岐を追加する (リポスト側と同じ形)。
+  await applyReactionSummaries([shaped], session.user.id);
+
   // 復元をタイムラインへ即時反映する。公開投稿のみ送る
   // (pushPost / pushPostReply は鍵アカしかガードせず、限定投稿を
   // そのまま送ると timeline ルーム全員に漏れるため、ここで絞る。
@@ -92,10 +99,24 @@ export async function POST(_: Request, context: { params: Promise<{ id: string }
     // 2026-12-04 連続スイープ 1141 #2: フォロワー限定の復元もフォロワーの
     // `user:<id>` ルームへ個別配信する (返信の復元はホーム配信の対象外のため
     // 作成時と同じく送らない)。
+    // 2026-12-07 blitz 1941 #2: targets に作者本人を含める (従来は本人の
+    // ホームにリロードまで行が出なかった。リポストの日次#3と同じ)。
     const targets = await prisma.follow
       .findMany({ where: { followingId: restored.authorId }, select: { followerId: true } })
       .catch(() => [] as { followerId: string }[]);
-    await pushPostToUsers(shaped, targets.map((t) => t.followerId));
+    await pushPostToUsers(shaped, [...targets.map((t) => t.followerId), restored.authorId]);
+  } else if (restored.visibility === "close" && !restored.parentId) {
+    // 2026-12-07 blitz 1941 #2: close 限定の復元にも配信経路を作る
+    // (従来は無く、親しい友達もリロード必須だった)。送り先は親しい友達
+    // 対象＋作者本人 (リポストの close 分岐と同じ)。
+    const targets = await prisma.closeFriend
+      .findMany({ where: { ownerId: restored.authorId }, select: { targetId: true } })
+      .catch(() => [] as { targetId: string }[]);
+    await pushPostToUsers(shaped, [...targets.map((t) => t.targetId), restored.authorId]);
+  } else if (restored.visibility === "self" && !restored.parentId) {
+    // 2026-12-07 blitz 1941 #2: self 限定の復元は作者本人だけに送る
+    // (リポストの self 分岐と同じ)。
+    await pushPostToUsers(shaped, [restored.authorId]);
   }
   return NextResponse.json({ ok: true, post: shaped });
 }

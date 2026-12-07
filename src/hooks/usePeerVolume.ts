@@ -21,6 +21,11 @@ export function usePeerVolume(userId: string): [number, (v: number) => void] {
       map[userId] = clamped;
       localStorage.setItem("xcord.peerVolumes", JSON.stringify(map));
     } catch {}
+    // 2026-12-07 blitz I班 #2: 常駐音声層（VoiceResidentAudio）へ即時反映する。
+    // タイル側の <video> は muted のため、音量の実体は常駐 <audio> が持つ。
+    try {
+      window.dispatchEvent(new CustomEvent("xcord:peer-volume-changed", { detail: { userId, volume: clamped } }));
+    } catch {}
   }, [userId]);
   return [volume, setVolume];
 }

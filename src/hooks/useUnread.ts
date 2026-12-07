@@ -44,12 +44,15 @@ const notifFetcher = async (url: string) => {
 // いいね/リアクションのグループ化・返信グループの件数合計）なので、
 // SidebarNav のバッジと件数が一致する。
 export function useNotificationCount() {
+  // 2026-12-07 blitz C2 (2341 #8): 429 時に無限リトライしないよう
+  // shouldRetryOnError: false を付ける (探索ページの検索キーと同じ方式)。
   const { data } = useSWR<{ count: number }>("/api/notifications?count=1", notifFetcher, {
     // P0-10: 30秒→60秒に延ばす（useUnread と同じ理由）。
     refreshInterval: 60000,
     revalidateOnFocus: true,
     dedupingInterval: 1000,
     keepPreviousData: true,
+    shouldRetryOnError: false,
   });
   return data?.count ?? 0;
 }

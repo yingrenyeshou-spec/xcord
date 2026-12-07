@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { isRateLimited } from "@/lib/rateLimit";
 
 // 2026-11-29 連続スイープ 2341 #14: 端末一覧（1541 #4）と同じ方式の
 // カーソルページングを付ける。従来は take: 200 固定でカーソル／hasMore
@@ -12,6 +13,11 @@ const PAGE_SIZE = 200;
 export async function GET(req: Request) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  // 2026-12-07 blitz C1 (2341 #13): 兄弟ルートと同じユーザー単位
+  // 30回/分のバケットを付ける (設定画面を開くたびに走る軽量 GET)。
+  if (isRateLimited(`me-blocks:${session.user.id}`, 30, 60_000)) {
+    return NextResponse.json({ error: "取得回数が多すぎます。少し待ってください" }, { status: 429 });
+  }
   const { searchParams } = new URL(req.url);
   const cursorParam = searchParams.get("cursor");
   const cursorIdParam = searchParams.get("cursorId") || "";

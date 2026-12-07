@@ -29,6 +29,28 @@ function replyInclude() {
   };
 }
 
+// 2026-12-07 連続スイープ 0541 #10: 返信の墓石。replyToId が残っているのに
+// replyTo が解決できないメッセージへ { deleted: true } / { expired: true }
+// の墓石を付ける。replyTo 自己参照 FK は外してあるため（migration
+// 20261207060000_reply_tombstone_drop_reply_fk）、親のハードデリート後も
+// replyToId が残り、ここで検出できる。期限切れの返信先も notExpiredWhere()
+// で replyTo: null になるため墓石の対象に含め、文言で削除と区別する。
+// 判定は未解決の replyToId を1回の findMany でまとめて行う（行が無ければ
+// 削除済み、行があり expiresAt 切れなら期限切れ）。復号後に呼ぶこと。
+async function withReplyTombstones(messages: any[]): Promise<any[]> {
+  const unresolved = [...new Set(messages.filter((m) => m.replyToId && !m.replyTo).map((m) => m.replyToId as string))];
+  if (unresolved.length === 0) return messages;
+  const targets = await prisma.groupMessage.findMany({ where: { id: { in: unresolved } }, select: { id: true, expiresAt: true } });
+  const byId = new Map(targets.map((t) => [t.id, t]));
+  const now = new Date();
+  return messages.map((m) => {
+    if (!m.replyToId || m.replyTo) return m;
+    const target = byId.get(m.replyToId);
+    const expired = !!target && !!target.expiresAt && target.expiresAt <= now;
+    return { ...m, replyTo: { id: m.replyToId, ...(expired ? { expired: true } : { deleted: true }) } };
+  });
+}
+
 // 2026-11-26 0541 #9: リアクションにも閲覧者のブロック除外を付ける。
 // 本文は notBlockedSender で隠れるのに、ブロックした相手のリアクション
 // だけが履歴に残る不整合があったため (around・本体の両 include で使う)。
@@ -107,7 +129,7 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
       take: 12,
       include: aroundInclude,
     });
-    return NextResponse.json(decryptMessages([...older.reverse(), ...newer]));
+    return NextResponse.json(await withReplyTombstones(decryptMessages([...older.reverse(), ...newer])));
   }
 
   const messages = await prisma.groupMessage.findMany({
@@ -127,7 +149,7 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
     take: 50,
     include: { sender: { select: userSelect }, ...reactionsInclude(blockedIds), ...replyInclude() },
   });
-  return NextResponse.json(decryptMessages(messages.reverse()));
+  return NextResponse.json(await withReplyTombstones(decryptMessages(messages.reverse())));
 }
 
 export async function POST(req: Request, context: { params: Promise<{ id: string }> }) {
@@ -163,7 +185,10 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   const content = parsed.data.content;
   const images: string[] = parsed.data.images;
   const replyToId = parsed.data.replyToId ?? null;
-  if (!content && images.length === 0) return NextResponse.json({ error: "内容が空です" }, { status: 400 });
+  // 2026-12-07 blitz #4: DM送信と同じく imageUrl 単体も内容として認める。
+  // 従来は imageUrl を読まず、{ content: "", imageUrl } が 400 になり、
+  // { content, imageUrl } は画像だけ黙って捨てていた。
+  if (!content && images.length === 0 && !parsed.data.imageUrl) return NextResponse.json({ error: "内容が空です" }, { status: 400 });
 
   let safeReplyToId: string | null = null;
   if (replyToId) {
@@ -195,7 +220,9 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   const expiresAt = await getGroupExpiresAt(session.user.id, params.id);
   const storedContent = content ? encrypt(content) : content;
   const msg = await prisma.groupMessage.create({
-    data: { conversationId: params.id, senderId: session.user.id, content: storedContent, expiresAt, images, replyToId: safeReplyToId },
+    // 2026-12-07 blitz #4: DM送信と同じく imageUrl を保存する。
+    // images[0] があればそちらを優先し、無ければ単体の imageUrl を使う。
+    data: { conversationId: params.id, senderId: session.user.id, content: storedContent, expiresAt, imageUrl: images[0] || parsed.data.imageUrl || null, images, replyToId: safeReplyToId },
     include: { sender: { select: userSelect }, ...replyInclude() },
   });
 

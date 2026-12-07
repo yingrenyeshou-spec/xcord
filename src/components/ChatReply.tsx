@@ -17,6 +17,19 @@ function getPreview(message: any) {
 
 export function ReplyReference({ message, mine = false, className = "", onClick }: { message: any; mine?: boolean; className?: string; onClick?: () => void }) {
   if (!message) return null;
+  // 2026-12-07 連続スイープ 0541 #10: 返信の墓石。返信先が削除済み／期限切れで
+  // 解決できない場合、サーバーは { id, deleted: true } / { id, expired: true }
+  // を返す。ジャンプ先が無いためボタンにせず、文言だけの1行表示にする。
+  if (message.deleted || message.expired) {
+    return (
+      <div
+        className={`reply-ref mb-0.5 flex w-full min-w-0 items-center gap-1.5 text-xs ${mine ? "text-white/80" : "text-muted"} ${className}`}
+      >
+        <span className="reply-ref-elbow" aria-hidden />
+        <span className="truncate italic">{message.deleted ? "返信元のメッセージは削除されました" : "返信元のメッセージは期限切れです"}</span>
+      </div>
+    );
+  }
   const author = getAuthor(message);
   // Discord風の1行表示：エルボー線 + 16pxアバター + 名前 + 本文（2行カードだったものを変更）。
   return (

@@ -2,7 +2,8 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { areFriends, ensureMutualFollowFriendship } from "@/lib/friends";
+import { areFriends } from "@/lib/friends";
+import { isRateLimited } from "@/lib/rateLimit";
 
 // ある相手との関係(follow / friend / pending request)の状態を返す
 // プロフィールの「フレンド申請ボタン」のラベル/アクションを切替えるのに使う
@@ -13,6 +14,12 @@ export async function GET(_: Request, context: { params: Promise<{ username: str
     return NextResponse.json({ state: "self", isFollowing: false, isFriend: false, request: null });
   }
   const me = session.user.id;
+
+  // 2026-12-07 blitz C1 (2341 #13): 兄弟ルートと同じユーザー単位
+  // 30回/分のバケットを付ける (プロフィール表示のたびに走る軽量 GET)。
+  if (isRateLimited(`friend-status:${me}`, 30, 60_000)) {
+    return NextResponse.json({ error: "取得回数が多すぎます。少し待ってください" }, { status: 429 });
+  }
 
   const target = await prisma.user.findUnique({
     where: { username: params.username.toLowerCase() },
@@ -39,14 +46,17 @@ export async function GET(_: Request, context: { params: Promise<{ username: str
   const isFollowing = !!fwd;
   const theyFollowYou = !!rev;
   const mutual = isFollowing && theyFollowYou;
-  let isFriend = existingFriend;
+  // 2026-12-07 blitz C1 (2341 #1): GET から書き込みはしない。従来は
+  // 相互フォロー時に ensureMutualFollowFriendship を呼び、プロフィール
+  // を見るだけで Friendship 行の作成と保留フォロー申請の accepted 化が
+  // 起きていた。isFriend は areFriends (= isMutualFollow) が相互フォロー
+  // そのものから判定するため、行が無くても相互フォローなら true のまま。
+  // 同期 (行の作成・申請の承認) はフォロー成立・ログイン時だけが行う
+  // (呼び出し元: follow ルート・follow-requests 承認)。
+  // 保留中のフレンド申請は従来どおり表示上は隠す (state は friend-auto)。
+  const isFriend = existingFriend;
   let effectiveRequest = request;
-
-  if (mutual) {
-    const autoFriend = await ensureMutualFollowFriendship(me, target.id);
-    isFriend = !!autoFriend;
-    effectiveRequest = null;
-  }
+  if (mutual) effectiveRequest = null;
 
   const state = isFriend
     ? mutual

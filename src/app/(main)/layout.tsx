@@ -15,6 +15,7 @@ import TopBannerCenter from "@/components/TopBannerCenter";
 import UiModeApplier from "@/components/UiModeApplier";
 import DbDownBanner from "@/components/DbDownBanner";
 import VoiceStatusBar from "@/components/VoiceStatusBar";
+import VoiceResidentAudio from "@/components/VoiceResidentAudio";
 import QuickSwitcher from "@/components/QuickSwitcher";
 import ShortcutsHelp from "@/components/ShortcutsHelp";
 import GlobalShortcuts from "@/components/GlobalShortcuts";
@@ -76,6 +77,10 @@ export default async function MainLayout({ children }: { children: React.ReactNo
         {/* D4: 通知は上部バナーの1系統に統一。旧・左下トースト (DiscordToast) は廃止し、app:toast も TopBannerCenter が受け取る */}
         <TopBannerCenter placement="app" />
         <VoiceStatusBar />
+        {/* 2026-12-07 blitz I班 #2: ボイスチャンネル参加中の常駐・隠し音声層。
+            レイアウト層に置き、ページを移動しても相手の声が聞こえ続ける。
+            唯一の再生口（PeerTile 側の <video> は muted）。 */}
+        <VoiceResidentAudio />
         <QuickSwitcher />
         <ShortcutsHelp />
         <GlobalShortcuts />

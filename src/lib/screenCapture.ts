@@ -17,6 +17,13 @@ export async function captureScreen(): Promise<ScreenCapture> {
   } catch (e: any) {
     // キャンセルはそのまま失敗として返す（再プロンプトしない）。
     if (e?.name === "NotAllowedError" || e?.name === "AbortError") throw e;
+    // 2026-12-07 blitz I班 #19: 音声付き要求の失敗を無条件で映像のみ再試行
+    // すると、共有元が他アプリに掴まれている（NotReadableError）・画面が無い
+    // （NotFoundError）場合も新しいピッカーが開き、ユーザーは画面を2回
+    // 選ばされたうえ2回とも失敗する。再試行するのは音声の要求自体が通らない
+    // エラー（NotSupportedError／OverconstrainedError）だけに絞る。
+    // それ以外は即失敗にする（呼び出し側は catch で握りつぶしてトーストを出す）。
+    if (e?.name !== "NotSupportedError" && e?.name !== "OverconstrainedError") throw e;
     // 音声キャプチャに非対応のブラウザ等では映像のみで再試行する。
     stream = await navigator.mediaDevices.getDisplayMedia({ video: true });
   }

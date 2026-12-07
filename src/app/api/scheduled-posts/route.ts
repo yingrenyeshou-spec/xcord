@@ -156,7 +156,13 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "引用付きの投稿をさらに引用することはできません。元の投稿を直接引用してください" }, { status: 400 });
     }
   }
-  const isSensitive = !!body.isSensitive;
+  // 2026-12-07 blitz 1941 #8: 真偽値以外は 400 にする。従来は
+  // `!!body.isSensitive` で文字列 "false" も真とみなしていた
+  // (通常投稿は zod z.boolean()、下書き POST は真偽値以外で 400)。
+  if (body.isSensitive !== undefined && typeof body.isSensitive !== "boolean") {
+    return NextResponse.json({ error: "isSensitive は真偽値で指定してください" }, { status: 400 });
+  }
+  const isSensitive = body.isSensitive === true;
 
   // 2026-12-04 連続スイープ 1141 #13: 上限チェックを count + create と同じ
   // トランザクション内で行う (check-then-create の競合で 101 件以上になるのを防ぐ)。

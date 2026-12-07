@@ -15,7 +15,9 @@ const fetcher = async (url: string) => {
 // P2-3: 自分のプロフィールに出すリスト管理 (所有者のみ)。
 // 作成・一覧・削除だけをここに置き、タイムラインとメンバー編集は /lists/[id] で行う。
 export default function ListsSection({ hideForm = false }: { hideForm?: boolean } = {}) {
-  const { data: lists, error: listsError, mutate } = useSWR("/api/lists", fetcher);
+  // 2026-12-07 blitz C2 (2341 #9): 429 時に無限リトライしないよう
+  // shouldRetryOnError: false を付ける (探索ページの検索キーと同じ方式)。
+  const { data: lists, error: listsError, mutate } = useSWR("/api/lists", fetcher, { shouldRetryOnError: false });
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   // 2026-11-28 日次 #17: /lists と同じ公開チェック（サーバー既定は非公開）。

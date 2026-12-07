@@ -9,6 +9,12 @@ import { forbiddenControlChars } from "@/lib/validation";
 export async function GET() {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  // 2026-12-07 blitz C1 (2341 #13): 兄弟ルートと同じユーザー単位
+  // 30回/分のバケットを付ける。POST の `verification-request:` バケット
+  // (3回/日) とは別キーにする (状態確認の連打で申請枠を食い潰さないため)。
+  if (isRateLimited(`verification-request-get:${session.user.id}`, 30, 60_000)) {
+    return NextResponse.json({ error: "取得回数が多すぎます。少し待ってください" }, { status: 429 });
+  }
   const me = await prisma.user.findUnique({ where: { id: session.user.id }, select: { isVerified: true } });
   const latest = await prisma.verificationRequest.findFirst({
     where: { userId: session.user.id },

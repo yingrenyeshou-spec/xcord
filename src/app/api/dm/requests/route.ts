@@ -5,6 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { decrypt } from "@/lib/dmCrypto";
 import { notExpiredWhere } from "@/lib/dmPrivacy";
 import { pushNotification } from "@/lib/realtimeNotify";
+import { isRateLimited } from "@/lib/rateLimit";
 
 // GET /api/dm/requests → 自分宛てのメッセージ申請一覧（pending のみ）
 export async function GET() {
@@ -55,6 +56,12 @@ export async function POST(req: Request) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   const me = session.user.id;
+  // 2026-12-07 連続スイープ 0541 #6: 他の DM 設定系（ピン・通知・
+  // プライバシー）と同じユーザー単位 10回/分。承認／却下は1回ごとに DB
+  // 書き込みが走るため、連打で叩けないようにする。
+  if (isRateLimited(`dm-requests:${me}`, 10, 60_000)) {
+    return NextResponse.json({ error: "申請の承認／却下が多すぎます。しばらくしてからお試しください" }, { status: 429 });
+  }
   const body = await req.json().catch(() => ({}));
   const fromUserId = typeof body.fromUserId === "string" ? body.fromUserId : "";
   const action = body.action;

@@ -6,6 +6,7 @@ import { isRateLimited } from "@/lib/rateLimit";
 import { hasServerPermission } from "@/lib/permissions";
 import { getStageContext, buildStageState, broadcastStageSpeakers } from "@/lib/stage";
 import { isUserInVoiceChannel } from "@/lib/voiceRooms";
+import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 import { raiseHand, lowerHand } from "@/lib/stageHands";
 
 // 挙手する / 手を下げる。自分の挙手が対象。モデレーターは他人の挙手を下げられる。
@@ -21,7 +22,14 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   const ctx = await getStageContext(params.id, params.channelId, me);
   if ("error" in ctx) return NextResponse.json({ error: ctx.error }, { status: ctx.status });
 
-  const body = await req.json().catch(() => ({}));
+  // 2026-12-07 blitz #6: 生 req.json() を parseJsonBody に寄せる (1MB 上限・413)。
+  let body: any;
+  try {
+    body = (await parseJsonBody(req)) ?? {};
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    throw e;
+  }
   const action = body?.action === "lower" ? "lower" : "raise";
   const targetId = typeof body?.userId === "string" && body.userId ? body.userId : me;
   // 他人の挙手はモデレーターだけが下げられる。挙手自体は本人のみ。

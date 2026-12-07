@@ -1,6 +1,6 @@
 "use client";
 // サーバー内メッセージ検索モーダル（Discord の検索ボックス相当）。
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Search, X, Hash, Volume2 } from "lucide-react";
 import Avatar from "@/components/Avatar";
@@ -20,6 +20,10 @@ export default function ServerSearchModal({ serverId, initialQuery = "", onClose
   const [loading, setLoading] = useState(false);
   const [searched, setSearched] = useState(false);
   const [error, setError] = useState("");
+  // 2026-12-07 blitz C2 (2341 #4): 世代ガード。クエリ切替・「さらに
+  // 読み込む」で世代を進め、飛行中の旧クエリの応答は破棄する（探索・
+  // タグ・リスト詳細ページと同じ方式）。
+  const loadSeqRef = useRef(0);
 
   useEffect(() => {
     const t = window.setTimeout(() => setDebounced(query), 300);
@@ -27,8 +31,13 @@ export default function ServerSearchModal({ serverId, initialQuery = "", onClose
   }, [query]);
 
   const load = async (before?: string | null, beforeId?: string | null) => {
+    const seq = ++loadSeqRef.current;
     const q = debounced.trim();
     if (!q) { setResults([]); setHasMore(false); setSearched(false); setError(""); return; }
+    // 新しいクエリの検索開始時は旧結果を消す（読み込み中も旧結果が
+    // 残り続け、ローディング表示が出ないのを防ぐ）。「さらに読み込む」
+    // (before 付き) のときは残す。
+    if (!before) { setResults([]); setHasMore(false); }
     setLoading(true);
     setError("");
     try {
@@ -37,13 +46,15 @@ export default function ServerSearchModal({ serverId, initialQuery = "", onClose
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(String((data as any)?.error || "検索に失敗しました"));
       if ((data as any)?.error) throw new Error(String((data as any).error));
+      if (seq !== loadSeqRef.current) return;
       setResults((prev) => (before ? [...prev, ...(data.results || [])] : data.results || []));
       setHasMore(!!data.hasMore);
       setSearched(true);
     } catch {
+      if (seq !== loadSeqRef.current) return;
       setError("検索に失敗しました。通信環境を確認してもう一度お試しください。");
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) setLoading(false);
     }
   };
 
@@ -78,7 +89,10 @@ export default function ServerSearchModal({ serverId, initialQuery = "", onClose
         </div>
         <div className="max-h-[55vh] overflow-y-auto p-2">
           {loading && results.length === 0 && <div className="text-sm text-muted text-center py-6">検索中…</div>}
-          {!loading && error && results.length === 0 && (
+          {/* 2026-12-07 blitz C2 (2341 #14): 「さらに読み込む」の失敗も
+              表示する。従来は results.length === 0 のときだけ表示され、
+              追加読み込みの失敗は無言でボタンが無反応に見えた。 */}
+          {!loading && error && (
             <div className="text-sm text-red-400 text-center py-6">
               {error}
               <button className="underline ml-2" onClick={() => load(null)}>再試行</button>

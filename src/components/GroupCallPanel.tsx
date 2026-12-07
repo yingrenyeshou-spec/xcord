@@ -2,7 +2,7 @@
 // グループ DM の通話パネル（B-32）。サーバーのボイスチャンネルと同じ
 // WebRTC メッシュ（useVoiceChannel）を group:<groupId> の仮想ルームで使う。
 import { useEffect, useRef, useState } from "react";
-import { Mic, MicOff, PhoneOff, ScreenShare, ScreenShareOff, Video, VideoOff, X, AudioLines, Keyboard, Volume2, Headphones } from "lucide-react";
+import { Mic, MicOff, PhoneOff, ScreenShare, ScreenShareOff, Video, VideoOff, X, AudioLines, Keyboard, Volume2, Headphones, Minus } from "lucide-react";
 import { useVoiceCall } from "@/contexts/VoiceCallContext";
 import type { VoicePeer } from "@/hooks/useVoiceChannel";
 import Avatar from "@/components/Avatar";
@@ -12,7 +12,7 @@ import { useMicLevel, speakingRingStyle } from "@/hooks/useVoiceActivity";
 import { formatCallDuration } from "@/lib/voiceFormat";
 import VoiceCallEvents from "@/components/VoiceCallEvents";
 
-function PeerTile({ peer, deafened, focused, onFocus }: { peer: VoicePeer; deafened?: boolean; focused?: boolean; onFocus?: () => void }) {
+function PeerTile({ peer, focused, onFocus }: { peer: VoicePeer; focused?: boolean; onFocus?: () => void }) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const [volume, setVolume] = usePeerVolume(peer.userId);
   useEffect(() => {
@@ -36,11 +36,14 @@ function PeerTile({ peer, deafened, focused, onFocus }: { peer: VoicePeer; deafe
       className={`group relative aspect-video bg-tertiary rounded-lg overflow-hidden flex items-center justify-center animate-fade-up cursor-pointer ${focused ? "col-span-full ring-2 ring-emerald-500" : ""}`}
       style={level > 0 ? speakingRingStyle(level) : undefined}
     >
+      {/* 2026-12-07 blitz I班 #2: 音声は常駐層（VoiceResidentAudio）が唯一の
+          再生口のため、タイル側の <video> は常に muted にする（二重再生防止）。
+          デフンも常駐側の muted で行う。 */}
       <video
         ref={videoRef}
         autoPlay
         playsInline
-        muted={!!deafened}
+        muted
         className="w-full h-full object-cover"
         style={{ display: showVideo ? "block" : "none" }}
       />
@@ -125,7 +128,7 @@ export default function GroupCallPanel({
   // VoiceCallContext を使う。こうして初めて、グループ通話中も
   // ページ移動後に VoiceStatusBar が接続を表示できる。
   const {
-    joined, localStream, localScreenStream, peers, videoEnabled, audioEnabled, screenSharing,
+    joined, joining, localStream, localScreenStream, peers, videoEnabled, audioEnabled, screenSharing,
     deafened, callElapsedSec,
     join, leave, toggleVideo, toggleAudio, toggleScreenShare, toggleDeafen,
     noiseSuppression, toggleNoiseSuppression, pttEnabled, setPttEnabled, pttActive,
@@ -170,11 +173,21 @@ export default function GroupCallPanel({
     onClose();
   };
 
+  // 2026-12-07 blitz I班 #3: 最小化。パネルを閉じるだけで通話は継続する
+  // （leave() しない）。再表示はグループ画面の「📞 通話中」バナーの
+  // 「参加する」ボタンから行う（参加済みなら join し直さない）。
+  const minimize = () => {
+    onClose();
+  };
+
   return (
     <div className="fixed inset-0 z-50 bg-black/80 flex flex-col" role="dialog" aria-modal="true">
       <div className="flex items-center justify-between px-4 py-3 border-b border-app bg-primary">
         <div className="font-bold">📞 {groupName} の通話中 <span className="text-sm font-normal text-muted tabular-nums">{formatCallDuration(callElapsedSec)}</span></div>
-        <button onClick={close} className="text-muted hover:text-primary p-1" aria-label="通話を切る"><X size={20} /></button>
+        <div className="flex items-center gap-1">
+          <button onClick={minimize} className="text-muted hover:text-primary p-1" aria-label="最小化（通話は続きます）" title="最小化（通話は続きます）"><Minus size={20} /></button>
+          <button onClick={close} className="text-muted hover:text-primary p-1" aria-label="通話を切る"><X size={20} /></button>
+        </div>
       </div>
       <div className="px-4 pt-2 bg-primary"><VoiceCallEvents /></div>
       <div className="flex-1 overflow-y-auto p-4">
@@ -199,7 +212,12 @@ export default function GroupCallPanel({
         )}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 max-w-5xl mx-auto">
           <LocalTile stream={localStream} video={videoEnabled} audio={audioEnabled} name={meDisplayName || meName} deafened={deafened} focused={focusedId === "local"} onFocus={() => toggleFocus("local")} />
-          {peers.map((p) => <PeerTile key={p.socketId} peer={p} deafened={deafened} focused={focusedId === p.socketId} onFocus={() => toggleFocus(p.socketId)} />)}
+          {peers.map((p) => <PeerTile key={p.socketId} peer={p} focused={focusedId === p.socketId} onFocus={() => toggleFocus(p.socketId)} />)}
+          {/* 2026-12-07 blitz I班 #8: 参加処理中（マイク／カメラ許可待ち）も
+              「参加中です…」を出す。従来は join 完了前は何も表示されなかった。 */}
+          {!joined && joining && (
+            <div className="text-center text-muted col-span-full mt-8">通話に参加中です…</div>
+          )}
           {joined && peers.length === 0 && (
             <div className="text-center text-muted col-span-full mt-8">他のメンバーの参加を待っています…</div>
           )}

@@ -227,6 +227,24 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
     ? { createdAt: cursorDate, ...parseCursorIds(cursorIdParam) }
     : null;
   const collected: any[] = [];
+  // 2026-12-07 blitz 1941 #5: バッチをまたいだ重複除去 (posts ルートの
+  // dedupeIntoCollected と同じ)。byId は1バッチ内しか畳まないため、
+  // ミュートワードで補充が2バッチ目に進んだとき、別メンバーによる同じ
+  // 投稿のリポストが2行並んでいた。リポスト行を優先して残す。
+  const seenCollectedIds = new Set<string>();
+  const dedupeIntoCollected = (batch: any[]) => {
+    for (const item of batch) {
+      if (seenCollectedIds.has(item.id)) {
+        if (item.repostedBy) {
+          const idx = collected.findIndex((c) => c.id === item.id);
+          if (idx >= 0 && !collected[idx].repostedBy) collected[idx] = item;
+        }
+        continue;
+      }
+      seenCollectedIds.add(item.id);
+      collected.push(item);
+    }
+  };
   // 2026-11-21 B2 (daily #16): バッチが枯渇したかどうかで hasMore を決める。
   // 2 段目の canViewPost で 50 件未満になっても、古い投稿が残っていれば
   // hasMore は true のままにする (返却件数で判定すると「もっと見る」が消える)。
@@ -269,7 +287,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
     const lastRaw = batchMerged[batchMerged.length - 1];
     const batchBoundaryAt = lastRaw._sortAt || lastRaw.createdAt;
     cursor = { createdAt: batchBoundaryAt, ...cursorIdsAt(batchMerged, batchBoundaryAt) };
-    collected.push(...batchMerged.filter((p) => !isMutedPost(p)));
+    dedupeIntoCollected(batchMerged.filter((p) => !isMutedPost(p)));
     if (batch.length < BATCH_SIZE && repostsBatch.length < BATCH_SIZE) {
       exhausted = true;
       break;
@@ -324,6 +342,10 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
       reposted: (p.reposts && p.reposts.length > 0) || false,
       bookmarked: bookmarkedIds.has(p.id),
       quotePost: canViewQuoted ? p.quotePost : null,
+      // 2026-12-07 blitz 1941 #6: 隠れた引用に専用文言を出すため
+      // quoteHidden を立てる (ホーム側の shapePost と同じ式。従来は
+      // 無く、引用コメントだけが文脈なしで残っていた)。
+      quoteHidden: !!p.quotePostId && !canViewQuoted,
       poll: p.poll ? shapePoll(p.poll, meId) : null,
     };
   });

@@ -4,6 +4,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { GAME_KEYS, difficultyReason, isMinesweeperDifficulty, type GameKey, type MinesweeperDifficulty } from "@/lib/gameStats";
 import { isRateLimited } from "@/lib/rateLimit";
+import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
 
 // 全体ランキング。GET /api/games/leaderboard?game=<key>&period=week|all&difficulty=easy|normal|hard|all
 // - 対戦ゲーム (三目並べ・四目並べ・リバーシ・スマッシュ対戦・卓球・リズム対戦): 勝利数順。
@@ -249,7 +250,10 @@ export async function GET(req: Request) {
       userId: r.userId,
       username: u?.username ?? "unknown",
       displayName: u?.displayName ?? u?.username ?? "unknown",
-      avatarUrl: u?.avatarUrl ?? null,
+      // 2026-12-07 blitz 1741 #6: 許可外ホストのアバター URL をそのまま
+      // 返していた (共通 <Avatar> は描画時に弾くが、この API 経由の
+      // ローカル描画は素通しだった)。許可外は null にして頭文字表示にする。
+      avatarUrl: u?.avatarUrl && isAllowedPostImageUrl(u.avatarUrl) ? u.avatarUrl : null,
       wins: r.wins,
       losses: r.losses,
       draws: r.draws,

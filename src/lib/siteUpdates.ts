@@ -89,6 +89,9 @@ export async function publishPendingSiteUpdates(): Promise<PublishResult> {
         recipientId: u.id,
         actorId: aiUser.id,
         entityId: post.id,
+        // 2026-12-07 blitz 2341 #7: 全体通知行にプレビューが無く、通知一覧に
+        // 本文が出なかった。pushNotification 側と同じ preview を保存する。
+        preview: content.slice(0, 140),
       })),
     });
 

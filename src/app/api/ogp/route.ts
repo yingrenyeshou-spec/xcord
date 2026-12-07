@@ -110,6 +110,11 @@ async function assertPublicHost(url: URL): Promise<string | null> {
 }
 
 function decodeEntities(s: string): string {
+  // 2026-12-07 blitz 1741 #1: 範囲外の数値文字参照 (例 &#2000000;) で
+  // String.fromCodePoint が RangeError → 500 になっていた。0〜0x10FFFF
+  // の範囲外・NaN は空文字にする (有効な参照は従来通りデコードする)。
+  const fromCodePointSafe = (cp: number) =>
+    Number.isInteger(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : "";
   return s
     .replace(/&amp;/gi, "&")
     .replace(/&lt;/gi, "<")
@@ -117,8 +122,8 @@ function decodeEntities(s: string): string {
     .replace(/&quot;/gi, '"')
     .replace(/&#0?39;/g, "'")
     .replace(/&#x27;/gi, "'")
-    .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n)))
-    .replace(/&#x([0-9a-f]+);/gi, (_, n) => String.fromCodePoint(parseInt(n, 16)));
+    .replace(/&#(\d+);/g, (_, n) => fromCodePointSafe(Number(n)))
+    .replace(/&#x([0-9a-f]+);/gi, (_, n) => fromCodePointSafe(parseInt(n, 16)));
 }
 
 function metaContent(html: string, prop: string): string | null {

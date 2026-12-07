@@ -234,8 +234,11 @@ export async function POST(req: Request) {
                 // 2026-11-22 0741 #13: 1投稿のメンション通知は最大20人まで
                 // （通常投稿と同じ。PostMention 行は全員分作る）。
                 notifyTargets = notifyTargets.slice(0, 20);
+                // 2026-12-07 blitz 2341 #7: メンション通知行にプレビューが
+                // 無く、通知一覧に本文が出なかった。pushNotification 側と
+                // 同じ preview を保存する。
                 await tx.notification.createMany({
-                  data: notifyTargets.map((id) => ({ type: "mention", recipientId: id, actorId: sp.authorId, entityId: post.id })),
+                  data: notifyTargets.map((id) => ({ type: "mention", recipientId: id, actorId: sp.authorId, entityId: post.id, preview: sp.content ? sp.content.slice(0, 140) : null })),
                 });
                 notifyTargets.forEach((id) =>
                   pushNotification({ recipientId: id, type: "mention", actorId: sp.authorId, entityId: post.id, preview: sp.content.slice(0, 140) })
@@ -347,9 +350,12 @@ export async function POST(req: Request) {
           const targets = await prisma.closeFriend
             .findMany({ where: { ownerId: sp.authorId }, select: { targetId: true } })
             .catch(() => [] as { targetId: string }[]);
+          // 2026-12-07 blitz 1941 #3: targets に作者本人を含める。通常投稿は
+          // PostComposer の onPosted で即時反映されるため送り先に含めないが、
+          // 予約の公開時には onPosted が存在しない (従来は作者だけリロード必須だった)。
           await pushPostToUsers(
             { ...result, poll: null, reactions: [], liked: false, reposted: false, bookmarked: false },
-            targets.map((t) => t.targetId)
+            [...targets.map((t) => t.targetId), sp.authorId]
           );
         } else if (sp.visibility === "followers") {
           // 2026-12-04 連続スイープ 1141 #2: フォロワー限定の予約投稿も、
@@ -359,9 +365,10 @@ export async function POST(req: Request) {
           const targets = await prisma.follow
             .findMany({ where: { followingId: sp.authorId }, select: { followerId: true } })
             .catch(() => [] as { followerId: string }[]);
+          // 2026-12-07 blitz 1941 #3: targets に作者本人を含める (close 分岐と同じ理由)。
           await pushPostToUsers(
             { ...result, poll: null, reactions: [], liked: false, reposted: false, bookmarked: false },
-            targets.map((t) => t.followerId)
+            [...targets.map((t) => t.followerId), sp.authorId]
           );
         }
         publishedIds.push(result.id);

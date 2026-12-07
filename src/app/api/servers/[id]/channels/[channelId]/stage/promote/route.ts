@@ -6,6 +6,7 @@ import { isRateLimited } from "@/lib/rateLimit";
 import { canViewChannel } from "@/lib/permissions";
 import { isUserInVoiceChannel } from "@/lib/voiceRooms";
 import { getStageContext, buildStageState, broadcastStageSpeakers } from "@/lib/stage";
+import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 import { lowerHand } from "@/lib/stageHands";
 
 // スピーカーへ昇格（モデレーターのみ）。body: { userId }
@@ -22,7 +23,14 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   if ("error" in ctx) return NextResponse.json({ error: ctx.error }, { status: ctx.status });
   if (!ctx.isModerator) return NextResponse.json({ error: "権限がありません" }, { status: 403 });
 
-  const body = await req.json().catch(() => ({}));
+  // 2026-12-07 blitz #6: 生 req.json() を parseJsonBody に寄せる (1MB 上限・413)。
+  let body: any;
+  try {
+    body = (await parseJsonBody(req)) ?? {};
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    throw e;
+  }
   const targetId = typeof body?.userId === "string" ? body.userId : "";
   if (!targetId) return NextResponse.json({ error: "userId が必要です" }, { status: 400 });
   const targetMember = await prisma.serverMember.findUnique({

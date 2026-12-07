@@ -87,7 +87,11 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   // 2026-11-24 1341 #9: 本文だけ空にする編集は、元メッセージに画像が残る
   // 場合に許可する (POST は content 空＋images 可なのに PATCH は不可だった)。
   // 画像も本文も無い状態になる編集は引き続き 400。
-  const hasImages = (msg.images?.length ?? 0) > 0;
+  // 2026-12-07 連続スイープ 0541 #9: imageUrl だけのメッセージも画像扱い
+  // する。blitz #4 の送信・描画と同じ判定 (images が無ければ imageUrl を
+  // 見る)。従来は msg.images しか見ず、imageUrl 単体の本文を空にすると
+  // 400「内容が空です」になっていた。
+  const hasImages = (msg.images?.length ?? 0) > 0 || !!msg.imageUrl;
   if (!content.trim() && !hasImages) return NextResponse.json({ error: "内容が空です" }, { status: 400 });
   const newContent = content.trim() ? content : "";
 

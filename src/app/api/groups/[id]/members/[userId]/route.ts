@@ -148,7 +148,7 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
   // 行はもう開けないため一緒に消す（削除済みグループへのデッドリンク防止）。
   await prisma.notification.deleteMany({
     where: {
-      type: { in: ["group_invite", "group_admin_promoted", "group_admin_demoted", "group_owner_transferred"] },
+      type: { in: ["group_invite", "group_admin_promoted", "group_admin_demoted", "group_owner_transferred", "group_call_started"] },
       recipientId: params.userId,
       entityId: params.id,
     },
@@ -156,6 +156,11 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
   // キックされたメンバーのソケットを group 部屋から外す。外さないと
   // 開いたままの画面へ新着メッセージが復号済みで送られ続ける。
   // (内部で失敗してもキック自体は成功しているため、レスポンスは待たない)
-  pushGroupMemberRemoved(params.id, params.userId);
+  // 2026-12-07 連続スイープ 0541 #8: 追い出しで通話部屋が空になった場合、
+  // 終了通知を出す (pushGroupMemberRemoved は server.js の
+  // broadcastGroupCallState を通らないため、完了後に global 経由で判定する)。
+  void pushGroupMemberRemoved(params.id, params.userId)
+    .then(() => (global as any)._notifyGroupCallEndedIfEmpty?.(params.id))
+    .catch(() => {});
   return NextResponse.json({ ok: true });
 }

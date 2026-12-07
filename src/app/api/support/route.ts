@@ -4,6 +4,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { checkRateLimited } from "@/lib/rateLimitRedis";
+import { isRateLimited } from "@/lib/rateLimit";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 import { safeText } from "@/lib/validation";
 import { isSupportFormKind } from "@/lib/supportReport";
@@ -77,6 +78,11 @@ export async function GET() {
   // DB にも返さない (カラムは NULL 化済みで Prisma からは読めない)。
   const admin = await prisma.user.findUnique({ where: { id: session.user.id }, select: { isAdmin: true } });
   if (!admin?.isAdmin) return NextResponse.json({ error: "権限なし" }, { status: 403 });
-  const tickets = await prisma.supportTicket.findMany({ orderBy: { createdAt: "desc" } });
+  // 2026-12-07 blitz 1741 #3: 件数上限も回数制限も無かった。admin/reports
+  // と同じく take: 50 と 30回/分にする。
+  if (isRateLimited(`support:list:${session.user.id}`, 30, 60_000)) {
+    return NextResponse.json({ error: "取得回数が多すぎます。少し待ってください" }, { status: 429 });
+  }
+  const tickets = await prisma.supportTicket.findMany({ orderBy: { createdAt: "desc" }, take: 50 });
   return NextResponse.json(tickets);
 }

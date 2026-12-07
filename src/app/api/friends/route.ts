@@ -39,21 +39,30 @@ export async function GET() {
   });
   const blockedIds = blocks.map((b) => (b.blockerId === me ? b.blockedId : b.blockerId));
 
+  // 2026-12-07 blitz C1 (2341 #12): 3本とも take: 200 を付ける。従来は
+  // 無制限の全件返却で、フレンド・申請が多いユーザーで巨大レスポンスに
+  // なった。ブロック／ミュート一覧 (200件) と同じ上限。フレンド画面は
+  // 全件描画のため、200件超はこの上限で切られる (カーソルページング＋
+  // 「もっと見る」は別途クライアント側の対応が必要なため本ラウンドでは
+  // 上限のみ)。
   const [friendships, incomingRequests, outgoingRequests] = await Promise.all([
     prisma.friendship.findMany({
       where: { OR: [{ userAId: me }, { userBId: me }] },
       include: { userA: { select: userSelect }, userB: { select: userSelect } },
       orderBy: { createdAt: "desc" },
+      take: 200,
     }),
     prisma.friendRequest.findMany({
       where: { receiverId: me, status: "pending", senderId: { notIn: blockedIds } },
       include: { sender: { select: userSelect } },
       orderBy: { createdAt: "desc" },
+      take: 200,
     }),
     prisma.friendRequest.findMany({
       where: { senderId: me, status: "pending" },
       include: { receiver: { select: userSelect } },
       orderBy: { createdAt: "desc" },
+      take: 200,
     }),
   ]);
 

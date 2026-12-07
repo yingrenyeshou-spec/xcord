@@ -29,6 +29,29 @@ function replyInclude() {
   };
 }
 
+// 2026-12-07 連続スイープ 0541 #10: 返信の墓石。replyToId が残っているのに
+// replyTo が解決できないメッセージへ { deleted: true } / { expired: true }
+// の墓石を付ける。replyTo 自己参照 FK は外してあるため（migration
+// 20261207060000_reply_tombstone_drop_reply_fk）、親のハードデリート後も
+// replyToId が残り、ここで検出できる。期限切れの返信先も notExpiredWhere()
+// で replyTo: null になるため墓石の対象に含め、文言で削除と区別する。
+// 判定は未解決の replyToId を1回の findMany でまとめて行う（行が無ければ
+// 削除済み、行があり expiresAt 切れなら期限切れ）。復号後に呼ぶこと。
+// グループ版（groups/[id]/messages/route.ts）と同一の方式。
+async function withReplyTombstones(messages: any[]): Promise<any[]> {
+  const unresolved = [...new Set(messages.filter((m) => m.replyToId && !m.replyTo).map((m) => m.replyToId as string))];
+  if (unresolved.length === 0) return messages;
+  const targets = await prisma.directMessage.findMany({ where: { id: { in: unresolved } }, select: { id: true, expiresAt: true } });
+  const byId = new Map(targets.map((t) => [t.id, t]));
+  const now = new Date();
+  return messages.map((m) => {
+    if (!m.replyToId || m.replyTo) return m;
+    const target = byId.get(m.replyToId);
+    const expired = !!target && !!target.expiresAt && target.expiresAt <= now;
+    return { ...m, replyTo: { id: m.replyToId, ...(expired ? { expired: true } : { deleted: true }) } };
+  });
+}
+
 export async function GET(req: Request, context: { params: Promise<{ userId: string }> }) {
   const params = await context.params;
   const session = await getServerSession(authOptions);
@@ -155,7 +178,7 @@ export async function GET(req: Request, context: { params: Promise<{ userId: str
       take: 12,
       include: aroundInclude,
     });
-    return NextResponse.json(decryptMessages([...older.reverse(), ...newer]));
+    return NextResponse.json(await withReplyTombstones(decryptMessages([...older.reverse(), ...newer])));
   }
 
   const messages = await prisma.directMessage.findMany({
@@ -197,7 +220,7 @@ export async function GET(req: Request, context: { params: Promise<{ userId: str
   // (markRead は画面を開いた時・タブに戻った時・新着受信時に走るため、
   // 実際に見た場合の既読は従来通り付く。)
 
-  return NextResponse.json(decryptMessages(messages.reverse()));
+  return NextResponse.json(await withReplyTombstones(decryptMessages(messages.reverse())));
 }
 
 export async function POST(req: Request, context: { params: Promise<{ userId: string }> }) {

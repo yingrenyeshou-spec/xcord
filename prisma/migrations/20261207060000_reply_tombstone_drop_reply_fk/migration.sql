@@ -1,0 +1,34 @@
+-- 2026-12-07 連続スイープ 0541 #10: 返信の墓石のため、GroupMessage / DirectMessage
+-- の replyTo 自己参照 FK を外す（DROP CONSTRAINT）。
+--
+-- 目的の状態は「元メッセージの行は消えるが、返信側の replyToId は残る」。
+-- 3つの選択肢の検討結果：
+--   1. onDelete: SetNull（従来）— 親削除で replyToId が null になり、返信が
+--      「返信だった痕跡なし」の単独メッセージになる。墓石を作れないため却下。
+--   2. onDelete: NoAction / Restrict（制約を残す）— Postgres は参照する子行が
+--      ある親行の DELETE を FK 違反 (23503) で弾く。削除ハンドラはハード
+--      デリートのため、返信付きメッセージが一切削除できなくなる。却下。
+--      （ローカル DB が無いため実 DB での 23503 再現は未実施。Postgres の
+--      ON DELETE NO ACTION の仕様に基づく判断。詳細はチームノート参照。）
+--   3. FK 自体を DROP する（採用）— 親削除が通り、replyToId が孤立したまま残る。
+--      GET 側は replyToId があるのに replyTo が解決できない場合に
+--      { deleted: true } / { expired: true } の墓石を返す。
+--      schema.prisma の relation は onDelete: NoAction に変えてある
+--      （参照アクション無し、の宣言。DB 側に制約は存在しない）。
+--
+-- 既存行への影響：DROP のみでデータは触らない。過去に削除済みメッセージを
+-- 指していた replyToId は、旧 SetNull 制約で既に NULL 化されているため、
+-- それらの返信に墓石は付かない（削除当時に痕跡が失われている）。本マイグ
+-- レーション適用後の削除から墓石が付く。
+-- 孤立 replyToId の扱い：GET の include は解決できず replyTo: null になる
+-- ため、墓石ヘルパーが { deleted: true } を補う。POST の返信先チェックは
+-- 対象行を直接 findFirst するため、削除済み id への返信は従来通り 400。
+-- 期限切れクリーンアップ（server.js の deleteMany）も同じく replyToId を
+-- 残すため、期限切れの返信先は { expired: true } の墓石になる。
+--
+-- 注意（ドリフト）：`prisma migrate diff` は schema の NoAction からこの FK
+-- を再追加しようとする。将来マイグレーションを生成した際は、この DROP を
+-- 維持すること。再追加すると返信付きメッセージの削除が 23503 で失敗する。
+-- （Notification の部分ユニークインデックスと同じ生 SQL 管理の前例あり。）
+ALTER TABLE "GroupMessage" DROP CONSTRAINT IF EXISTS "GroupMessage_replyToId_fkey";
+ALTER TABLE "DirectMessage" DROP CONSTRAINT IF EXISTS "DirectMessage_replyToId_fkey";

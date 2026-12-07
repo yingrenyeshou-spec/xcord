@@ -4,6 +4,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
 import { getStageContext, buildStageState, broadcastStageSpeakers } from "@/lib/stage";
+import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 import { lowerHand } from "@/lib/stageHands";
 
 // スピーカーから降格。モデレーター、または本人の「降りる」。
@@ -20,7 +21,14 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   const ctx = await getStageContext(params.id, params.channelId, me);
   if ("error" in ctx) return NextResponse.json({ error: ctx.error }, { status: ctx.status });
 
-  const body = await req.json().catch(() => ({}));
+  // 2026-12-07 blitz #6: 生 req.json() を parseJsonBody に寄せる (1MB 上限・413)。
+  let body: any;
+  try {
+    body = (await parseJsonBody(req)) ?? {};
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    throw e;
+  }
   const targetId = typeof body?.userId === "string" ? body.userId : "";
   if (!targetId) return NextResponse.json({ error: "userId が必要です" }, { status: 400 });
   if (targetId !== me && !ctx.isModerator) {

@@ -50,13 +50,33 @@ export default function FloatingCallWindow({
   const onHeaderPointerMove = (e: React.PointerEvent) => {
     const d = dragRef.current;
     if (!d) return;
-    const nx = Math.min(Math.max(8, d.baseX + e.clientX - d.startX), window.innerWidth - 110);
+    // 2026-12-07 blitz #7: x の上限は窓幅 320px 分を引く。従来は
+    // innerWidth - 110 だったため、右端に寄せると最小化・閉じるボタンが
+    // 210px 分画面外に出た。狭い画面では 8px を下限にする。
+    const nx = Math.min(Math.max(8, d.baseX + e.clientX - d.startX), Math.max(8, window.innerWidth - 320));
     const ny = Math.min(Math.max(8, d.baseY + e.clientY - d.startY), window.innerHeight - 52);
     setPos({ x: nx, y: ny });
   };
   const onHeaderPointerUp = () => {
     dragRef.current = null;
   };
+
+  // 2026-12-07 blitz I班 #7: ブラウザウィンドウのリサイズでも窓を画面内に
+  // 収め直す。従来はドラッグ中のクランプだけで、ウィンドウを小さくすると
+  // 窓が画面外に取り残された。ドラッグ時と同じ式で再クランプする。
+  useEffect(() => {
+    const onResize = () => {
+      setPos((p) => {
+        if (!p) return p;
+        return {
+          x: Math.min(Math.max(8, p.x), Math.max(8, window.innerWidth - 320)),
+          y: Math.min(Math.max(8, p.y), window.innerHeight - 52),
+        };
+      });
+    };
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
 
   if (!pos) return null;
 
