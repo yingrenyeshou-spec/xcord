@@ -52,7 +52,9 @@ export default function ProfilePage() {
   const { data: session } = useSession();
   const meId = (session?.user as any)?.id;
   const meName = session?.user?.name || "";
-  const { data: user, error: userError, mutate } = useSWR(`/api/users/${username}`, fetcher);
+  // 2026-12-08 連続スイープ 0741 #2: 429 時に無限リトライしないよう
+  // shouldRetryOnError: false を付ける（探索・リスト画面と同じ方式）。
+  const { data: user, error: userError, mutate } = useSWR(`/api/users/${username}`, fetcher, { shouldRetryOnError: false });
   const [tab, setTab] = useState<"posts" | "replies" | "likes" | "media">("posts");
   const [following, setFollowing] = useState<boolean | null>(null);
   // B5: 鍵アカウントへのフォロー申請中かどうか
@@ -92,16 +94,19 @@ export default function ProfilePage() {
   const pinnedIds: string[] = canViewPosts ? user?.pinnedPostIds || [] : [];
   const { data: posts, error: postsError, mutate: mutatePosts } = useSWR(
     user && canViewPosts && tab !== "media" ? `/api/posts?scope=${tab === "likes" ? "likes" : tab === "replies" ? "replies" : "user"}&userId=${user.id}` : null,
-    fetcher
+    fetcher,
+    { shouldRetryOnError: false }
   );
   // P1-13: メディアタブ用 (画像付きの投稿だけ。グリッド表示)。
   const { data: mediaPosts, error: mediaError, mutate: mutateMedia } = useSWR(
     user && canViewPosts && tab === "media" ? `/api/posts?scope=media&userId=${user.id}` : null,
-    fetcher
+    fetcher,
+    { shouldRetryOnError: false }
   );
   const { data: pinnedPosts, mutate: mutatePinned } = useSWR(
     tab === "posts" && canViewPosts && pinnedIds.length > 0 ? `/api/posts?scope=ids&ids=${pinnedIds.join(",")}` : null,
-    fetcher
+    fetcher,
+    { shouldRetryOnError: false }
   );
   // プロフィールタブのページング: 各タブは最新 50 件だけを SWR で取り、
   // 「もっと見る」で複合カーソル (createdAt, id) の次ページを追加する
@@ -196,7 +201,8 @@ export default function ProfilePage() {
     }
   };
   const { data: friendStatus, mutate: mutateFriend } = useSWR(
-    user && meId !== user.id ? `/api/friends/status/${username}` : null, fetcher
+    user && meId !== user.id ? `/api/friends/status/${username}` : null, fetcher,
+    { shouldRetryOnError: false }
   );
   const presence = usePresence(user?.id ? [user.id] : []);
   // Discord風アクティビティ表示: このユーザーが今していること。
@@ -507,7 +513,7 @@ export default function ProfilePage() {
             <div className="relative h-[88px] w-[88px] shrink-0 md:h-[132px] md:w-[132px]">
               {user.avatarDecoration && <span aria-hidden className={`avatar-deco avatar-deco-${user.avatarDecoration}`} />}
               <div className="profile-avatar h-full w-full rounded-full accent-bg flex items-center justify-center text-white text-3xl font-bold overflow-hidden relative md:text-4xl">
-                {user.avatarUrl && isAllowedPostImageUrl(user.avatarUrl) ? <img loading="lazy" src={optimizedImageUrl(user.avatarUrl, 256)} className="w-full h-full rounded-full object-cover" alt="" /> : user.displayName?.[0]}
+                {user.avatarUrl && isAllowedPostImageUrl(user.avatarUrl) ? <img loading="lazy" src={optimizedImageUrl(user.avatarUrl, 256)} className="w-full h-full rounded-full object-cover" alt="" /> : (user.displayName ?? "")[0] ?? ""}
                 {!isMe && isFriend && <span className={`absolute right-1 bottom-1 w-4 h-4 rounded-full border-2 border-primary ${online ? "bg-emerald-400" : "bg-slate-500"}`} />}
               </div>
             </div>
@@ -820,6 +826,18 @@ export default function ProfilePage() {
                   compact
                   onTogglePin={isMe && tab === "posts" ? () => togglePin(p.id) : undefined}
                   pinDisabled={pinLoading}
+                  // 2026-12-08 1141 #4: 「いいね」タブでいいねを外したら行を外す
+                  // (ブックマークタブの onBookmarkChange と同型。他タブでは渡さない)。
+                  onLikeChange={tab === "likes" ? (next, target) => {
+                    if (!next) {
+                      setExtraPosts((prev) => prev.filter((x: any) => x.id !== target.id));
+                      mutatePosts((current: any) => {
+                        if (Array.isArray(current)) return current.filter((x: any) => x.id !== target.id);
+                        if (current && Array.isArray(current.posts)) return { ...current, posts: current.posts.filter((x: any) => x.id !== target.id) };
+                        return current;
+                      }, false);
+                    }
+                  } : undefined}
                 />
               ))}
             {postsList && showMorePosts && (

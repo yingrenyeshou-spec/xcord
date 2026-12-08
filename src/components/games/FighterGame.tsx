@@ -3954,19 +3954,15 @@ function fighterFrameFor(f: MatchState["fighters"][number]): FighterFrameImage |
     const pc = getFighterFrame(f.charId, "neutralB", 19);
     if (pc) return pc;
   }
-  // V-FR5: 投げ (つかみ・投げ・つかみ攻撃の絵)。throwAnim.t をゲームFに換算し、
-  // 解放F (throwAnim.releaseF。UFD の投げ表。エンジンの実行値) まではつかみ
-  // (相手を抱えたまま振りかぶる)、解放Fから投げの姿勢を出す。投げの絵がない
-  // 方向 (ピカチュウ/ヨッシーの後・上・下投げ) はつかみの姿勢で代用する。
-  if (f.throwAnim) {
-    const gameFrame = Math.floor(f.throwAnim.t * 60) + 1;
-    if (gameFrame < f.throwAnim.releaseF) return getFighterFrame(f.charId, "grab", 1) ?? idleFrame(f.charId);
-    const dir = f.throwAnim.dir;
-    const kind = dir === "f" ? "fthrow" : dir === "b" ? "bthrow" : dir === "u" ? "uthrow" : "dthrow";
-    const img = getFighterFrame(f.charId, kind, gameFrame);
-    if (img) return img;
-    return getFighterFrame(f.charId, "grab", 1) ?? idleFrame(f.charId);
-  }
+  // V-FR5: 投げ (Team F 2026-12-08): 投げモーション中は絵を出さず、ベクターの
+  // 投げポーズ (drawFighter の interpThrowPose キーフレーム) で描く。
+  // 投げフォルダは被害者混じりのため投げ手として使えない (実測: mario/fthrow
+  // F13・uthrow F18 はクッパ単体、fox/fthrow F1 は投げ手＋被害者の2人分、
+  // krool/fthrow F1 は投げ手＋被害者)。出すと別キャラ・2人分が表示される。
+  // 投げフォルダの再抽出 (投げ手のみ) が済んだら throwAnim の絵を復帰すること。
+  // 被害者はエンジンの投げ弧 (grabbedBy 経路) の位置にしゃがみ絵で描かれる。
+  // null を返すと 2D はベクター、3D は待機絵のフォールバックになる。
+  if (f.throwAnim) return null;
   // V-FR5: つかみ中 (相手を掴んでいる)。パンメル直後はつかみ攻撃の姿勢、
   // それ以外はつかみの姿勢。つかみの発生 (grabStartup)・持続 (grabActive)
   // 中もつかみの姿勢 (腕を伸ばす)。空振り後隙 (grabWhiff) は腕が戻るため
@@ -4119,6 +4115,10 @@ function fighterFramePoseFor(f: MatchState["fighters"][number]): string | null {
     return dir === "f" ? "fthrow" : dir === "b" ? "bthrow" : dir === "u" ? "uthrow" : "dthrow";
   }
   if (f.grabbing != null) return "grab";
+  // 掴まれている側 (Team F 2026-12-08): fighterFrameFor がしゃがみ絵を返すので
+  // 高さ係数も "crouch" (キャラ別 0.6 前後) に合わせる。旧はここを素通りして
+  // 末尾の "idle" (1.0) になり、丸まった被害者が立ちと同じ高さで描かれていた。
+  if (f.grabbedBy != null) return "crouch";
   if (f.grabStartup > 0 || f.grabActive > 0) return "grab";
   if (f.ledge) return "ledge";
   // V-2409-NEW1: 崖上がり中は前半だけ "ledge" (ぶら下がり絵の高さ係数) を返す。
@@ -4174,9 +4174,15 @@ function fighterFramePoseFor(f: MatchState["fighters"][number]): string | null {
 // キャラ選択の確定時点でも呼ぶ (FighterGame の select 時 effect、
 // FighterOnline の selectOnlineChar)。試合開始時の 3.2 秒カウントダウン
 // だけでは全技の先頭コマを読み切れないため。
+// G-LOAD (2026-12-08 Team G): 基本状態 (idle/walk/run/dash 等) とスマッシュを先に読む。
+// 試合開始直後に要る絵が、攻撃技 35 個の manifest + 先頭 6 コマの後ろに並んで遅れるのを
+// 防ぐ (読む総量は同じ。順序だけ変えるため描画・挙動は変わらない)。
 const FRAME_PRELOAD_MOVES: string[] = [
-  ...Object.values(FRAME_MOVE_NAME),
   ...Object.values(FRAME_STATE_NAME),
+  "fsmash",
+  "usmash",
+  "dsmash",
+  ...Object.values(FRAME_MOVE_NAME),
 ].filter((v, i, a): v is string => typeof v === "string" && a.indexOf(v) === i);
 function preloadFighterFrames(charId: CharacterId): void {
   framePinChar(charId);
@@ -12180,6 +12186,14 @@ export default function FighterGame({ initialMode, onBackToTitle, demo }: Fighte
   const renderer3dRef = useRef<FighterRenderer3D | null>(null);
   const matchRef = useRef<MatchState>(createMatch({ stageId: STAGES[0].id }));
   const keysRef = useRef<Set<string>>(new Set());
+  // E-INPUT1 (2026-12-08 Team E): rAF の読み取り間隔より短いキー入力の
+  // エッジ記録。オンライン (FighterOnline.tsx の edgeRef) と同じ設計。
+  // ローカルは従来 keysRef のレベル読みだけだったため、重い環境で rAF が
+  // 落ちると、はじき (方向の押下+離脱) やシールド/つかみの短タップが
+  // 2 回の読み取りの間に始まって終わり、エンジンに一切届かなかった
+  // (ためスマッシュ不発・シールド不出・つかみ不発の主因)。
+  // keydown (非リピート) で記録し、readInputs が 1 回の読み取りで消費する。
+  const edgeRef = useRef<Set<string>>(new Set());
   const touchRef = useRef<FighterInput>({ ...EMPTY_INPUT });
   const rafRef = useRef<number | null>(null);
   const lastRef = useRef(0);
@@ -12858,9 +12872,14 @@ export default function FighterGame({ initialMode, onBackToTitle, demo }: Fighte
       const all = allFighterKeyCodes(keyConfigRef.current);
       if (all.includes(e.code)) e.preventDefault();
       keysRef.current.add(e.code);
+      // E-INPUT1: 押下エッジを記録する (リピートは除く。対戦中のみ。
+      // 選択画面等での押下が試合開始時に誤爆しないよう fight 限定)。
+      // keyup では消さない (オンラインと同じく、離すまでの短タップも
+      // 次の読み取りで 1 回だけ拾うため)。
+      if (!e.repeat && phaseRef.current === "fight") edgeRef.current.add(e.code);
     };
     const up = (e: KeyboardEvent) => keysRef.current.delete(e.code);
-    const blur = () => keysRef.current.clear();
+    const blur = () => { keysRef.current.clear(); edgeRef.current.clear(); };
     window.addEventListener("keydown", down);
     window.addEventListener("keyup", up);
     window.addEventListener("blur", blur);
@@ -12873,6 +12892,11 @@ export default function FighterGame({ initialMode, onBackToTitle, demo }: Fighte
 
   const readInputs = useCallback((): FighterInput[] => {
     const keys = keysRef.current;
+    // E-INPUT1: この読み取りでエッジを消費する (次の読み取りでは残さない。
+    // デモの早期 return より前で消費するため、デモ中に溜まらない)。
+    const edges = edgeRef.current;
+    edgeRef.current = new Set();
+    const has = (code: string) => keys.has(code) || edges.has(code);
     const t = touchRef.current;
     const cfg = keyConfigRef.current;
     const mode = modeRef.current;
@@ -12881,25 +12905,27 @@ export default function FighterGame({ initialMode, onBackToTitle, demo }: Fighte
     // コントローラー (未接続なら常に無入力。1台目を P1 に重ねる)。
     const pad = padCacheRef.current ?? readPadInput(padMappingRef.current);
     const p1: FighterInput = {
-      left: keys.has(KM.left) || t.left || pad.input.left,
-      right: keys.has(KM.right) || t.right || pad.input.right,
-      jump: keys.has(KM.jump) || t.jump || pad.input.jump,
-      up: keys.has(KM.up) || t.up || pad.input.up,
-      attack: keys.has(KM.attack) || t.attack || pad.input.attack,
-      special: keys.has(KM.special) || t.special || pad.input.special,
-      grab: keys.has(KM.grab) || t.grab || pad.input.grab,
-      taunt: keys.has(KM.taunt) || t.taunt || pad.input.taunt,
-      down: keys.has(KM.down) || t.down || pad.input.down,
-      shield: keys.has(KM.shield) || t.shield || pad.input.shield,
+      left: has(KM.left) || t.left || pad.input.left,
+      right: has(KM.right) || t.right || pad.input.right,
+      jump: has(KM.jump) || t.jump || pad.input.jump,
+      up: has(KM.up) || t.up || pad.input.up,
+      attack: has(KM.attack) || t.attack || pad.input.attack,
+      special: has(KM.special) || t.special || pad.input.special,
+      grab: has(KM.grab) || t.grab || pad.input.grab,
+      taunt: has(KM.taunt) || t.taunt || pad.input.taunt,
+      down: has(KM.down) || t.down || pad.input.down,
+      shield: has(KM.shield) || t.shield || pad.input.shield,
       // S-2106-24: すり抜け降りの感度用。ゲームパッドの stickY (D-pad = ±1、
       // スティック = 生値)。キーボードは undefined (フル傾き扱い)。
       stickY: pad.input.stickY,
       // S-2106-18: カズヤの挑発方向 (横だけデモンズラース)。上・下キーで
       // 方向を決め、どちらも押していなければ横扱い。
-      tauntDir: (keys.has(KM.up) || t.up || pad.input.up) ? "up" : (keys.has(KM.down) || t.down || pad.input.down) ? "down" : "side",
+      tauntDir: (has(KM.up) || t.up || pad.input.up) ? "up" : (has(KM.down) || t.down || pad.input.down) ? "down" : "side",
     };
     // S-NEW26: Cスティック (1P のみ。2P には Cスティック相当のキーはない)。
-    applyCStickInput(p1, keys, cfg.cstick, cstickRef.current, tRef.current);
+    // E-INPUT1: Cスティックの短タップもエッジで拾う (エッジがあるときだけ合成する)。
+    const keysForCStick = edges.size > 0 ? new Set([...keys, ...edges]) : keys;
+    applyCStickInput(p1, keysForCStick, cfg.cstick, cstickRef.current, tRef.current);
     // C-CTL-PAD: パッドの Cスティック (右スティック) も同じモード・同じ受付で重ねる。
     applyCStickDir(p1, pad.cstickDir, cfg.cstick, padCstickRef.current, tRef.current);
     const m = matchRef.current;
@@ -12916,34 +12942,34 @@ export default function FighterGame({ initialMode, onBackToTitle, demo }: Fighte
       out.push(trainingCpuInput(m, m.fighters[1], trainingBehaviorRef.current, tRef.current, trainingCpuLevelRef.current));
     } else if (mode === "two") {
       out.push({
-        left: keys.has(cfg.p2.left),
-        right: keys.has(cfg.p2.right),
-        jump: keys.has(cfg.p2.jump),
-        up: keys.has(cfg.p2.up),
-        attack: keys.has(cfg.p2.attack),
-        special: keys.has(cfg.p2.special),
-        grab: keys.has(cfg.p2.grab),
-        taunt: keys.has(cfg.p2.taunt),
+        left: has(cfg.p2.left),
+        right: has(cfg.p2.right),
+        jump: has(cfg.p2.jump),
+        up: has(cfg.p2.up),
+        attack: has(cfg.p2.attack),
+        special: has(cfg.p2.special),
+        grab: has(cfg.p2.grab),
+        taunt: has(cfg.p2.taunt),
         // S-2106-18: カズヤの挑発方向 (横だけデモンズラース)。
-        tauntDir: keys.has(cfg.p2.up) ? "up" : keys.has(cfg.p2.down) ? "down" : "side",
-        down: keys.has(cfg.p2.down),
-        shield: keys.has(cfg.p2.shield),
+        tauntDir: has(cfg.p2.up) ? "up" : has(cfg.p2.down) ? "down" : "side",
+        down: has(cfg.p2.down),
+        shield: has(cfg.p2.shield),
       });
     } else if (mode === "ffa") {
       // S-NEW24: 3〜4人乱闘は P1・P2 が人間 (同じキーボード)、P3・P4 は CPU。
       out.push({
-        left: keys.has(cfg.p2.left),
-        right: keys.has(cfg.p2.right),
-        jump: keys.has(cfg.p2.jump),
-        up: keys.has(cfg.p2.up),
-        attack: keys.has(cfg.p2.attack),
-        special: keys.has(cfg.p2.special),
-        grab: keys.has(cfg.p2.grab),
-        taunt: keys.has(cfg.p2.taunt),
+        left: has(cfg.p2.left),
+        right: has(cfg.p2.right),
+        jump: has(cfg.p2.jump),
+        up: has(cfg.p2.up),
+        attack: has(cfg.p2.attack),
+        special: has(cfg.p2.special),
+        grab: has(cfg.p2.grab),
+        taunt: has(cfg.p2.taunt),
         // S-2106-18: カズヤの挑発方向 (横だけデモンズラース)。
-        tauntDir: keys.has(cfg.p2.up) ? "up" : keys.has(cfg.p2.down) ? "down" : "side",
-        down: keys.has(cfg.p2.down),
-        shield: keys.has(cfg.p2.shield),
+        tauntDir: has(cfg.p2.up) ? "up" : has(cfg.p2.down) ? "down" : "side",
+        down: has(cfg.p2.down),
+        shield: has(cfg.p2.shield),
       });
       for (let i = 2; i < m.fighters.length; i++) {
         out.push(cpuInputByLevel(m, m.fighters[i], cpuLevelRef.current, tRef.current));

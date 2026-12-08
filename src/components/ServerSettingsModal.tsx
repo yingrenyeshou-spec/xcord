@@ -253,10 +253,10 @@ function GeneralTab({ server, allMembers, onSaved, isOwner, canEdit }: { server:
           （下のピッカーが編集用、ここは表示のみ。state が変われば連動して変わる）。 */}
       <div className="rounded-xl overflow-hidden border border-app">
         <div className="h-24 sm:h-28 bg-tertiary">
-          {bannerUrl ? <img src={optimizedImageUrl(bannerUrl, 1200)} className="w-full h-full object-cover" alt="" /> : null}
+          {bannerUrl && isAllowedPostImageUrl(bannerUrl) ? <img src={optimizedImageUrl(bannerUrl, 1200)} className="w-full h-full object-cover" alt="" /> : null}
         </div>
         <div className="flex items-center gap-3 px-4 py-3">
-          {iconUrl ? (
+          {iconUrl && isAllowedPostImageUrl(iconUrl) ? (
             <img src={optimizedImageUrl(iconUrl, 128)} className="w-14 h-14 rounded-2xl object-cover shrink-0" alt="" />
           ) : (
             <div className="w-14 h-14 rounded-2xl accent-bg flex items-center justify-center text-white text-lg font-bold shrink-0">
@@ -637,7 +637,7 @@ function EmojiTab({ serverId, canManage }: { serverId: string; canManage: boolea
             </div>
             {canManage && (
               <button onClick={() => remove(e.id)}
-                className="emoji-delete-btn absolute -top-1.5 -right-1.5 bg-red-500 rounded-full p-0.5 text-white opacity-0 group-hover:opacity-100 transition-opacity">
+                className="emoji-delete-btn absolute -top-1.5 -right-1.5 bg-red-500 rounded-full p-0.5 text-white opacity-0 group-hover:opacity-100 focus-visible:opacity-100 [@media(pointer:coarse)]:opacity-100 transition-opacity">
                 <Trash2 size={10} />
               </button>
             )}
@@ -712,7 +712,7 @@ function ServerImagePicker({
         onClick={() => inputRef.current?.click()}
         className={`group relative overflow-hidden border border-app bg-tertiary/40 transition active:scale-[0.99] disabled:opacity-50 ${rounded} ${wide ? "w-full h-24" : square ? "w-24 h-24" : "w-16 h-16"}`}
       >
-        {preview ? (
+        {preview && isAllowedPostImageUrl(preview) ? (
           <img src={preview} className="w-full h-full object-cover" alt="" />
         ) : wide ? (
           <div className="w-full h-full bg-tertiary" />

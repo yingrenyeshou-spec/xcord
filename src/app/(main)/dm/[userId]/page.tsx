@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useParams } from "next/navigation";
 import { useSession } from "next-auth/react";
 import useSWR from "swr";
-import { Send, Phone, Video, Pencil, Trash2, Check, CheckCheck, X, CornerUpLeft, PhoneMissed, PhoneOff, PhoneCall, PhoneIncoming, Bell, BellOff, Shield, ShieldCheck, Timer, ChevronDown } from "lucide-react";
+import { Send, Phone, Video, Pencil, Trash2, Check, CheckCheck, X, CornerUpLeft, PhoneMissed, PhoneOff, PhoneCall, PhoneIncoming, Bell, BellOff, Shield, ShieldCheck, Timer, ChevronDown, Search } from "lucide-react";
 import { getSocket } from "@/lib/socket";
 import { formatClockTime } from "@/lib/utils";
 import Link from "next/link";
@@ -29,6 +29,11 @@ const fetcher = async (url: string) => {
   if (!r.ok) {
     const err: any = new Error(`読み込みに失敗しました (${r.status})`);
     err.status = r.status;
+    // 2026-12-07 連続スイープ 2141 #3: サーバー側の error 文言も付ける。
+    // ブロック 403 と却下 403 を画面で区別するため (fetcher が本文を捨てると
+    // どちらも「ブロック中のため表示できません」になってしまう)。
+    const data = await r.json().catch(() => ({}));
+    if (typeof (data as any)?.error === "string") err.serverError = (data as any).error;
     throw err;
   }
   return r.json();
@@ -85,6 +90,19 @@ export default function DMChatPage() {
   // 自体にブロック確認が無い（daily 2026-11-25 #8 の API 角度）ため、画面側
   // で抑制する。403 以外の失敗（通信障害等）では隠さない。
   const messagesBlocked = !!messagesError || (messagesLoadError as any)?.status === 403;
+  // 2026-12-07 連続スイープ 2141 #3: 403 の理由で却下とブロックを分ける。
+  // 却下 403 は「メッセージ申請が却下されたため表示できません」、
+  // ブロック 403 は「ブロック関係のため表示できません」、
+  // 承認待ち 403 は「メッセージ申請の承認が必要です」。
+  // どれも履歴は読めないため messagesBlocked はそのまま使う。
+  const messagesErrorText = messagesError || (messagesLoadError as any)?.serverError || "";
+  const messagesDeclined = messagesErrorText.includes("却下");
+  const messagesPendingApproval = messagesErrorText.includes("承認が必要");
+  const blockedDisplayText = messagesDeclined
+    ? "メッセージ申請が却下されたため表示できません"
+    : messagesPendingApproval
+      ? "メッセージ申請の承認が必要です"
+      : "ブロック中のため表示できません";
   // 2026-11-29 2141 #12 [Low] 画面側: 存在しないユーザー ID の DM は履歴 GET が
   // 404 { error: "ユーザーが見つかりません" } を返す（D班・サーバー側）。
   // fetcher が !ok で throw するため SWR の error になる。404 時は汎用の
@@ -246,6 +264,8 @@ export default function DMChatPage() {
   const messagesViewportRef = useRef<HTMLDivElement>(null);
   // リアクション連打ガード: 同じメッセージ+絵文字への送信中は2回目を送らない。
   const reactingRef = useRef<Set<string>>(new Set());
+  // 2026-12-08 0541 #6: 削除の二重送信ガード (reactingRef と同型)。
+  const deletingRef = useRef<Set<string>>(new Set());
   // 送信中ガード: Enter 連打で同じメッセージを 2 通送らない (投稿コンポーザーと同じ方式)。
   const sendingRef = useRef(false);
   // 2026-11-24 1341 #5: 送信世代カウンタ。送信成功で進め、録音開始時の世代と
@@ -950,12 +970,17 @@ export default function DMChatPage() {
   }
   const deleteMessage = async (msgId: string, skipConfirm = false) => {
     if (!skipConfirm && !confirm("このメッセージを削除しますか?")) return;
+    // 2026-12-08 0541 #6: Shift+クリック連打で2通目が 404 になり失敗
+    // トーストが誤表示されるため、メッセージID単位で二重送信を防ぐ。
+    if (deletingRef.current.has(msgId)) return;
+    deletingRef.current.add(msgId);
     const notifyDeleteFailed = () => {
       window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "メッセージの削除に失敗しました", kind: "discord" } }));
     };
     try {
       const res = await fetch(`/api/dm/messages/${msgId}`, { method: "DELETE" });
-      if (res.ok) {
+      // 404 は既に削除済み (二重送信の2通目) のため成功扱いにする。
+      if (res.ok || res.status === 404) {
         mutate((prev: any[] = []) => applyReplyTombstone(prev.filter((m) => m.id !== msgId), msgId), { revalidate: false });
         // 2026-11-27 1341 #6 (B班): 古い履歴側も同じ削除で更新する
         // （onDeleted と同じ形。ソケット断中でも画面から消える）。
@@ -964,6 +989,8 @@ export default function DMChatPage() {
       else notifyDeleteFailed();
     } catch {
       notifyDeleteFailed();
+    } finally {
+      deletingRef.current.delete(msgId);
     }
   };
 
@@ -1071,6 +1098,50 @@ export default function DMChatPage() {
     bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
     markRead();
   };
+
+  // 2026-12-07 連続スイープ 2141 #11: 会話内検索 (グループ検索と同じくくり。
+  // API は直近 500 件を復号して絞るため、それより古いものは対象外)。
+  // 結果タップで jumpToReply (around 窓で読み込んでスクロール) する。
+  const [showSearch, setShowSearch] = useState(false);
+  const [searchQ, setSearchQ] = useState("");
+  const [searchResults, setSearchResults] = useState<any[]>([]);
+  const [searching, setSearching] = useState(false);
+  const [searchError, setSearchError] = useState<string | null>(null);
+  const searchSeqRef = useRef(0);
+  const runSearch = useCallback(async (query: string) => {
+    const trimmed = query.trim();
+    const seq = ++searchSeqRef.current;
+    if (!trimmed) {
+      setSearchResults([]);
+      setSearchError(null);
+      setSearching(false);
+      return;
+    }
+    setSearching(true);
+    setSearchError(null);
+    try {
+      const res = await fetch(`/api/dm/${otherId}?q=${encodeURIComponent(trimmed)}`);
+      const data = await res.json().catch(() => ({}));
+      if (seq !== searchSeqRef.current) return;
+      if (!res.ok) {
+        setSearchError((data as any)?.error || "検索に失敗しました");
+        setSearchResults([]);
+        return;
+      }
+      setSearchResults(Array.isArray((data as any)?.results) ? (data as any).results : []);
+    } catch {
+      if (seq !== searchSeqRef.current) return;
+      setSearchError("検索に失敗しました");
+      setSearchResults([]);
+    } finally {
+      if (seq === searchSeqRef.current) setSearching(false);
+    }
+  }, [otherId]);
+  useEffect(() => {
+    if (!showSearch) return;
+    const t = window.setTimeout(() => { void runSearch(searchQ); }, 300);
+    return () => window.clearTimeout(t);
+  }, [searchQ, showSearch, runSearch]);
 
   const call = async (video: boolean) => {
     // 2026-11-29 2141 #12: 存在しない相手への発信はしない（ヘッダーの通話ボタン
@@ -1290,10 +1361,11 @@ export default function DMChatPage() {
           </div>
         )}
         <div className="flex items-center gap-1">
-          <button onClick={() => call(false)} disabled={callDisabled || userNotFound || messagesBlocked} className="discord-chat-header-btn disabled:opacity-40 disabled:cursor-not-allowed" title={userNotFound ? "ユーザーが見つかりません" : messagesBlocked ? "ブロック中のため表示できません" : (callDisabled ? "フレンド同士のみ通話できます" : "音声通話")}><Phone size={18} /></button>
-          <button onClick={() => call(true)} disabled={callDisabled || userNotFound || messagesBlocked} className="discord-chat-header-btn disabled:opacity-40 disabled:cursor-not-allowed" title={userNotFound ? "ユーザーが見つかりません" : messagesBlocked ? "ブロック中のため表示できません" : (callDisabled ? "フレンド同士のみ通話できます" : "ビデオ通話")}><Video size={18} /></button>
+          <button onClick={() => setShowSearch((v) => !v)} disabled={userNotFound || messagesBlocked} className="discord-chat-header-btn disabled:opacity-40 disabled:cursor-not-allowed" title={userNotFound ? "ユーザーが見つかりません" : messagesBlocked ? blockedDisplayText : "会話内を検索"}><Search size={18} /></button>
+          <button onClick={() => call(false)} disabled={callDisabled || userNotFound || messagesBlocked} className="discord-chat-header-btn disabled:opacity-40 disabled:cursor-not-allowed" title={userNotFound ? "ユーザーが見つかりません" : messagesBlocked ? blockedDisplayText : (callDisabled ? "フレンド同士のみ通話できます" : "音声通話")}><Phone size={18} /></button>
+          <button onClick={() => call(true)} disabled={callDisabled || userNotFound || messagesBlocked} className="discord-chat-header-btn disabled:opacity-40 disabled:cursor-not-allowed" title={userNotFound ? "ユーザーが見つかりません" : messagesBlocked ? blockedDisplayText : (callDisabled ? "フレンド同士のみ通話できます" : "ビデオ通話")}><Video size={18} /></button>
           <div className="relative">
-            <button onClick={() => setShowNotifMenu((v) => !v)} disabled={userNotFound || messagesBlocked} className={`discord-chat-header-btn ${showNotifMenu ? "is-active" : ""} disabled:opacity-40 disabled:cursor-not-allowed`} title={userNotFound ? "ユーザーが見つかりません" : messagesBlocked ? "ブロック中のため表示できません" : "通知設定"}>
+            <button onClick={() => setShowNotifMenu((v) => !v)} disabled={userNotFound || messagesBlocked} className={`discord-chat-header-btn ${showNotifMenu ? "is-active" : ""} disabled:opacity-40 disabled:cursor-not-allowed`} title={userNotFound ? "ユーザーが見つかりません" : messagesBlocked ? blockedDisplayText : "通知設定"}>
               {notifyLevel === "none" ? <BellOff size={18} /> : <Bell size={18} />}
             </button>
             {showNotifMenu && (
@@ -1359,6 +1431,41 @@ export default function DMChatPage() {
         </div>
       </header>
 
+      {showSearch && !messagesBlocked && !userNotFound && (
+        <div className="px-4 py-2 border-b border-app bg-tertiary/40">
+          <div className="flex items-center gap-2">
+            <Search size={16} className="text-muted shrink-0" />
+            <input
+              className="input flex-1"
+              placeholder="会話内を検索"
+              value={searchQ}
+              onChange={(e) => setSearchQ(e.target.value)}
+              autoFocus
+            />
+            <button onClick={() => { setShowSearch(false); setSearchQ(""); setSearchResults([]); }} className="text-muted hover:text-primary p-1" title="検索を閉じる"><X size={16} /></button>
+          </div>
+          {searching && <div className="text-xs text-muted mt-2">検索中…</div>}
+          {searchError && <div className="text-xs text-red-400 mt-2">{searchError}</div>}
+          {!searching && !searchError && searchQ.trim() && searchResults.length === 0 && (
+            <div className="text-xs text-muted mt-2">「{searchQ.trim()}」に一致するメッセージが見つかりませんでした</div>
+          )}
+          {searchResults.length > 0 && (
+            <div className="mt-2 max-h-64 overflow-y-auto space-y-1">
+              {searchResults.map((r: any) => (
+                <button
+                  key={r.id}
+                  onClick={() => { setShowSearch(false); void jumpToReply(r.id); }}
+                  className="w-full text-left px-2 py-1.5 rounded-lg hover:bg-tertiary"
+                >
+                  <span className="block text-xs text-muted">{r.sender?.displayName || r.sender?.username || ""}・{r.createdAt ? new Date(r.createdAt).toLocaleString() : ""}</span>
+                  <span className="block text-sm truncate">{r.content || (r.images?.length ? "画像" : "")}</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
       {screenshotProtection && (
         <div className="px-4 py-2 border-b border-app bg-tertiary/40 text-xs text-muted flex items-center gap-2">
           <Shield size={13} className="shrink-0" />
@@ -1396,7 +1503,8 @@ export default function DMChatPage() {
             ) : messagesBlocked ? (
               // 2026-12-06 日次 #4: ブロック中の 403 は通信障害ではなく
               // ブロックのため表示できない。汎用エラー＋再試行は出さない。
-              <div className="text-sm text-muted">ブロック中のため表示できません</div>
+              // 2026-12-07 2141 #3: 却下 403 は却下の文言で出す。
+              <div className="text-sm text-muted">{blockedDisplayText}</div>
             ) : (
               <>
                 <div className="text-sm text-muted">メッセージの読み込みに失敗しました</div>
@@ -1614,7 +1722,8 @@ export default function DMChatPage() {
         ) : messagesBlocked ? (
           // 2026-12-06 日次 #4: ブロック中はコンポーザーを出さず、送れない
           // 入力欄で失敗を繰り返させない（userNotFound と同列の扱い）。
-          <div className="px-4 py-3 text-center text-sm text-muted">ブロック中のため表示できません</div>
+          // 2026-12-07 2141 #3: 却下 403 は却下の文言で出す。
+          <div className="px-4 py-3 text-center text-sm text-muted">{blockedDisplayText}</div>
         ) : otherId === meId ? (
           // 2026-12-04 1341 #5: 自分宛ての DM は送信できない (検索 API 側で
           // 自分を除外済みだが、直 URL で開けた場合の死にコンポーザー対策)。

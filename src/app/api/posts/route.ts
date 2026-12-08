@@ -6,7 +6,7 @@ import { prisma } from "@/lib/prisma";
 import { extractMentions } from "@/lib/mentions";
 import { isPostRateLimited, isRateLimited, POST_RATE_LIMITS } from "@/lib/rateLimit";
 import { filterNotifiable, shouldNotify } from "@/lib/notifyPrefs";
-import { pushNotification, pushPost, pushPostCounts, pushPostReply, pushPostToUsers } from "@/lib/realtimeNotify";
+import { pushNotification, pushPost, pushPostCounts, pushPostReply, pushPostReplyCount, pushPostToUsers } from "@/lib/realtimeNotify";
 import {
   buildVisibilityWhere,
   canViewPost,
@@ -237,14 +237,24 @@ const postInclude = {
 // 実行するため（TS の型注釈は eval できない）。
 function extractQuotedPhrases(input) {
   const phrases = [];
-  const rest = input.replace(/"([^"]+)"/g, (_m, p) => {
+  // 2026-12-07 連続スイープ 2341 #21: シングルクォート '...' もフレーズ
+  // 扱いにする。単語内のアポストロフィ (don't) と区別するため、開きの '
+  // は行頭・空白直後、閉じの ' は空白直前・行末のものだけを対象にする。
+  let rest = input.replace(/"([^"]+)"/g, (_m, p) => {
     // 2026-11-29 連続スイープ 2341 S4: 空白だけのフレーズは落とす。
     // 従来は `" "` がそのままフレーズになり、`content contains " "` が
     // ほぼ全投稿に当たっていた。
     if (p.trim()) phrases.push(p);
     return " ";
   });
-  return { phrases, rest, unmatchedQuote: rest.includes('"') };
+  rest = rest.replace(/(^|\s)'([^']+?)'(?=\s|$)/g, (_m, _sp, p) => {
+    if (p.trim()) phrases.push(p);
+    return " ";
+  });
+  const unmatchedDouble = rest.includes('"');
+  // 閉じていないシングルクォート（行頭・空白直後の ' で始まり閉じがないもの）。
+  const unmatchedSingle = /(^|\s)'\S/.test(rest);
+  return { phrases, rest, unmatchedQuote: unmatchedDouble || unmatchedSingle };
 }
 
 export async function GET(req: Request) {
@@ -554,7 +564,7 @@ export async function GET(req: Request) {
     // 閉じていない引用符は未対応演算子と同じく 400 で知らせる。
     const { phrases, rest, unmatchedQuote } = extractQuotedPhrases(searchText);
     if (unmatchedQuote) {
-      return NextResponse.json({ error: "引用符 \"...\" は閉じて入力してください（例: \"hello world\"）" }, { status: 400 });
+      return NextResponse.json({ error: "引用符 \"...\" または '...' は閉じて入力してください（例: \"hello world\"）" }, { status: 400 });
     }
     searchText = rest;
     const tokens = searchText.split(/\s+/).filter(Boolean);
@@ -595,9 +605,9 @@ export async function GET(req: Request) {
       const sm = t.match(/^since:(\d{4}-\d{2}-\d{2})$/);
       // 2026-11-21 B2: 日付境界は JST (+09:00) で解釈する。UTC だと
       // since: は当日 0〜9 時の投稿を拾わず、until: は翌日 9 時まで含みすぎる。
-      if (sm) { const d = parseJstDate(sm[1], false); if (!d) return NextResponse.json({ error: `日付が正しくありません: ${sm[1]}` }, { status: 400 }); since = d; continue; }
+      if (sm) { if (since !== null) return NextResponse.json({ error: `since: は1つまで指定できます: ${t}` }, { status: 400 }); const d = parseJstDate(sm[1], false); if (!d) return NextResponse.json({ error: `日付が正しくありません: ${sm[1]}` }, { status: 400 }); since = d; continue; }
       const um = t.match(/^until:(\d{4}-\d{2}-\d{2})$/);
-      if (um) { const d = parseJstDate(um[1], true); if (!d) return NextResponse.json({ error: `日付が正しくありません: ${um[1]}` }, { status: 400 }); until = d; continue; }
+      if (um) { if (until !== null) return NextResponse.json({ error: `until: は1つまで指定できます: ${t}` }, { status: 400 }); const d = parseJstDate(um[1], true); if (!d) return NextResponse.json({ error: `日付が正しくありません: ${um[1]}` }, { status: 400 }); until = d; continue; }
       // 2026-11-23 設定班 0741 #9: 0埋めなしの日付 (since:2026-1-5 等) は
       // 従来は正規表現に合わずリテラル検索に落ちていた。日付形式が
       // 崩れている since:/until: は 400 で知らせる。
@@ -624,6 +634,23 @@ export async function GET(req: Request) {
         { status: 400 }
       );
     }
+    // 2026-12-07 連続スイープ 2341 #18: 逆転した日付範囲は 400 で知らせる。
+    // 従来は不可能な範囲が無言で 0件になっていた。
+    if (since && until && since > until) {
+      return NextResponse.json({ error: "since: が until: より後の日付になっています" }, { status: 400 });
+    }
+    // 2026-12-07 連続スイープ 2341 #19: from: に存在しないユーザーを
+    // 指定したら 400 で知らせる。従来は無言で空になり、タイプミスが
+    // 「該当投稿ゼロ」に見えていた。
+    if (from) {
+      const fromUser = await prisma.user.findFirst({
+        where: { OR: [{ username: { equals: from, mode: "insensitive" } }, { displayName: { equals: from, mode: "insensitive" } }] },
+        select: { id: true },
+      });
+      if (!fromUser) {
+        return NextResponse.json({ error: `ユーザーが見つかりません: ${from}` }, { status: 400 });
+      }
+    }
     // visibleRootFilter は非管理者向けに AND を含むため、タグ条件と合成する。
     const rootAnd: any[] = Array.isArray((visibleRootFilter as any).AND) ? [...(visibleRootFilter as any).AND] : [];
     // 2026-11-20 07:41 #19: 複数語は各トークンを AND で contains 検索する。
@@ -641,7 +668,7 @@ export async function GET(req: Request) {
     });
     // 2026-11-22 0741 #27: タグ条件は半角 # と全角 ＃ の両方にヒットさせる
     // （＃IVE で書いた投稿も #IVE の検索で拾う）。
-    const and: any[] = [...rootAnd, ...tags.map((tag) => ({ OR: [{ content: { contains: `#${tag}`, mode: "insensitive" } }, { content: { contains: `＃${tag}`, mode: "insensitive" } }] })), ...text.map(textCond)];
+    const and: any[] = [...rootAnd, ...tags.map((tag) => ({ OR: [{ content: { contains: `#${tag}`, mode: "insensitive" } }, { content: { contains: `＃${tag}`, mode: "insensitive" } }, { quotePost: { content: { contains: `#${tag}`, mode: "insensitive" } } }, { quotePost: { content: { contains: `＃${tag}`, mode: "insensitive" } } }] })), ...text.map(textCond)];
     // 複合カーソル (createdAt, id) + 50 件集まるまで繰り返し取得。
     // has:image/video/link は添付の拡張子・本文の URL で判定するため JS で
     // 後処理する。1 バッチでは 50 件に届かないことがあるので、生の取得位置
@@ -690,7 +717,12 @@ export async function GET(req: Request) {
       .filter((t) => /^[\p{L}\p{N}_]+$/u.test(t))
       // 2026-11-22 0741 #27: 全角 ＃ のタグも境界付きで判定する。
       .map((t) => new RegExp(`[#＃]${t}(?![\\p{L}\\p{N}_])`, "iu"));
-    const tagOk = (p: any) => tagRes.every((re) => re.test(p.content || ""));
+    const tagOk = (p: any) => {
+      // 2026-12-07 連続スイープ 2341 #20: 引用先の本文の #タグも見る。
+      // 従来は本文だけで、引用した投稿が #タグ検索から漏れていた。
+      const haystack = `${p.content || ""}\n${p.quotePost?.content || ""}`;
+      return tagRes.every((re) => re.test(haystack));
+    };
     // has:image/video/link は添付の拡張子・本文の URL で判定するため JS で後処理する。
     // 2026-11-22 0741 #29: has: は複数指定可（AND）。has:media は image|video。
     const URL_RE = /https?:\/\/\S+/;
@@ -737,6 +769,9 @@ export async function GET(req: Request) {
     const page = collected.slice(0, PAGE_SIZE);
     await applyReactionSummaries(page, meId);
     await loadBookmarksFor(page);
+    // 2026-12-08 連続スイープ 0741 #6: 返信件数を可視件数に寄せる
+    // （フィード末尾と同じ。ブロック／ミュート／鍵アカ・公開範囲で絞る）。
+    await applyVisibleReplyCounts(page, meId, isAdmin, allowedAuthorIds, closeFriendOwnerIds, shapeExcludedIds);
     // 2026-11-22 2341 #12 追加修正: hasMore は収集済みの余りも見る。
     // BATCH_SIZE(100) > PAGE_SIZE(50) のため、1 バッチで 60 件集まって
     // 生枯渇したとき、返却 50 件の余り 10 件が hasMore=false で到達不能に
@@ -759,7 +794,9 @@ export async function GET(req: Request) {
   }
 
   if (scope === "hashtag") {
-    const tag = (searchParams.get("tag") || "").trim().replace(/^[#＃]/, "").toLowerCase();
+    // 2026-12-08 連続スイープ 0741 #7: tag も 50 字で切り詰める
+    // （無制限の contains: #${tag} を DB に投げない）。
+    const tag = (searchParams.get("tag") || "").trim().slice(0, 50).replace(/^[#＃]/, "").toLowerCase();
     if (!tag) return NextResponse.json({ items: [], hasMore: false, nextCursor: null, nextCursorId: null });
     // ReDoS 対策: tag を正規表現に補間するため、文字種を限定する。
     // 2026-11-28 日次 #13: 不正なタグ文字は空結果ではなく 400 で知らせる。
@@ -826,6 +863,9 @@ export async function GET(req: Request) {
     const filtered = collected.slice(0, PAGE_SIZE);
     await applyReactionSummaries(filtered, meId);
     await loadBookmarksFor(filtered);
+    // 2026-12-08 連続スイープ 0741 #6: 返信件数を可視件数に寄せる
+    // （フィード末尾と同じ。ブロック／ミュート／鍵アカ・公開範囲で絞る）。
+    await applyVisibleReplyCounts(filtered, meId, isAdmin, allowedAuthorIds, closeFriendOwnerIds, shapeExcludedIds);
     // 2026-11-22 2341 #12 追加修正: 検索スコープと同じく、収集済みの余りも
     // hasMore に含め、余りがあるときのカーソルはページ末尾の収集済みアイテム
     // にする (生カーソルだと、フィルタで弾かれた分と合わせて余り分が消える)。
@@ -878,6 +918,8 @@ export async function GET(req: Request) {
       ordered = ordered.filter((p: any) => !hiddenPostIds.has(p.id) && !hiddenAuthorIds.has(p.authorId));
     }
     await applyReactionSummaries(ordered, meId);
+    // 2026-12-08 0341 #1: 返信件数を可視件数に寄せる (おすすめ分岐と同型)。
+    await applyVisibleReplyCounts(ordered, meId, isAdmin, allowedAuthorIds, closeFriendOwnerIds, shapeExcludedIds);
     await loadBookmarksFor(ordered);
     return NextResponse.json(ordered.map(shape));
   }
@@ -936,6 +978,8 @@ export async function GET(req: Request) {
     // 11:41 #2: ミュートワードに当たる返信を除く (補充ループで 50 件まで集める)。
     const visibleReplies = collected.slice(0, PAGE_SIZE);
     await applyReactionSummaries(visibleReplies, meId);
+    // 2026-12-08 0341 #1: 返信件数を可視件数に寄せる (おすすめ分岐と同型)。
+    await applyVisibleReplyCounts(visibleReplies, meId, isAdmin, allowedAuthorIds, closeFriendOwnerIds, shapeExcludedIds);
     await loadBookmarksFor(visibleReplies);
     const shaped = visibleReplies.map((p: any) => ({
       ...shape(p),
@@ -948,7 +992,7 @@ export async function GET(req: Request) {
     if (!meId) return NextResponse.json({ error: "未認証" }, { status: 401 });
     // P1-13: フォルダ (folder=未指定/All なら全フォルダ) と本文検索 (q) での絞り込み。
     const folderParam = (searchParams.get("folder") || "").trim();
-    const q = (searchParams.get("q") || "").trim();
+    const q = (searchParams.get("q") || "").trim().slice(0, 200);
     // 複合カーソルはブックマーク自体 (createdAt, id)。可視性フィルタで弾かれる分を
     // 補うため、投稿 50 件集まるまで繰り返し取得する (生の取得位置でカーソルを進める)。
     const PAGE_SIZE = 50;
@@ -1007,6 +1051,8 @@ export async function GET(req: Request) {
     const pairs = kept.slice(0, PAGE_SIZE);
     const posts = pairs.map((x) => x.post);
     await applyReactionSummaries(posts, meId);
+    // 2026-12-08 0341 #1: 返信件数を可視件数に寄せる (おすすめ分岐と同型)。
+    await applyVisibleReplyCounts(posts, meId, isAdmin, allowedAuthorIds, closeFriendOwnerIds, shapeExcludedIds);
     // ブックマーク一覧の投稿はすべて自分が保存済みのため、全件取得なしでフラグを立てる
     bookmarkedIds = new Set(posts.map((p: any) => p.id));
     // P1-13: フォルダ移動 UI 用に、各投稿のフォルダも返す
@@ -1114,6 +1160,8 @@ export async function GET(req: Request) {
         : likeCursor;
     const posts = page.map((r) => r.post);
     await applyReactionSummaries(posts, meId);
+    // 2026-12-08 0341 #1: 返信件数を可視件数に寄せる (おすすめ分岐と同型)。
+    await applyVisibleReplyCounts(posts, meId, isAdmin, allowedAuthorIds, closeFriendOwnerIds, shapeExcludedIds);
     await loadBookmarksFor(posts);
     // カーソル用に「いいねした日時」とリアクション id を付ける
     // (PostReaction は (userId, postId, emoji) が unique のため 1 投稿 1 件)。
@@ -1189,6 +1237,8 @@ export async function GET(req: Request) {
     // 11:41 #2: ミュートワードに当たる投稿を除く (補充ループで 50 件まで集める)。
     const visibleMedia = collected.slice(0, PAGE_SIZE);
     await applyReactionSummaries(visibleMedia, meId);
+    // 2026-12-08 0341 #1: 返信件数を可視件数に寄せる (おすすめ分岐と同型)。
+    await applyVisibleReplyCounts(visibleMedia, meId, isAdmin, allowedAuthorIds, closeFriendOwnerIds, shapeExcludedIds);
     await loadBookmarksFor(visibleMedia);
     return NextResponse.json({ posts: visibleMedia.map(shape), hasMore: collected.length > PAGE_SIZE });
   }
@@ -1256,6 +1306,8 @@ export async function GET(req: Request) {
     }
     const page = collected.slice(0, PAGE_SIZE);
     await applyReactionSummaries(page, meId);
+    // 2026-12-08 0341 #1: 返信件数を可視件数に寄せる (おすすめ分岐と同型)。
+    await applyVisibleReplyCounts(page, meId, isAdmin, allowedAuthorIds, closeFriendOwnerIds, shapeExcludedIds);
     await loadBookmarksFor(page);
     const videoHasMore = collected.length > PAGE_SIZE || !videoExhausted;
     // 余りがあるときの次カーソルはページ末尾の収集済みアイテム。
@@ -1372,6 +1424,9 @@ export async function GET(req: Request) {
     // 11:41 #2: ミュートワードに当たる投稿を除く (補充ループで 50 件まで集める)。
     const page = [...visibleBoosted, ...collected].slice(0, PAGE_SIZE);
     await applyReactionSummaries(page, meId);
+    // 2026-12-08 0341 #1: おすすめ分岐にも可視返信件数の置き換えを適用する
+    // (1941 #9 の修正が汎用テールにしか無く、既定タブは生件数のままだった)。
+    await applyVisibleReplyCounts(page, meId, isAdmin, allowedAuthorIds, closeFriendOwnerIds, shapeExcludedIds);
     await loadBookmarksFor(page);
     // 2026-12-06 日次 #18: scope=all と同じ {items, hasMore, nextCursor,
     // nextCursorId} を返す。51 件目があれば次ページあり。
@@ -1527,6 +1582,8 @@ export async function GET(req: Request) {
 
     const merged = collected.slice(0, PAGE_SIZE);
     await applyReactionSummaries(merged, meId);
+    // 2026-12-08 0341 #1: 返信件数を可視件数に寄せる (おすすめ分岐と同型)。
+    await applyVisibleReplyCounts(merged, meId, isAdmin, allowedAuthorIds, closeFriendOwnerIds, shapeExcludedIds);
     await loadBookmarksFor(merged);
 
     return NextResponse.json({ posts: merged.map(shape), hasMore: collected.length > PAGE_SIZE });
@@ -1776,6 +1833,12 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "内容が空です" }, { status: 400 });
   }
 
+  // 2026-12-08 0341 #4: 本文・画像なしの引用だけの投稿も 400 にする
+  // (クライアントの submitQuote と同じ条件。API 直叩き経由の空の引用を防ぐ)。
+  if (quotePostId && !content.trim() && !aiAnswer && images.length === 0) {
+    return NextResponse.json({ error: "引用にはコメントまたは画像が必要です" }, { status: 400 });
+  }
+
   const [followingIdsForWrite, closeFriendOwnerIdsForWrite] = await Promise.all([
     getFollowingIds(session.user.id),
     getCloseFriendOwnerIds(session.user.id),
@@ -1836,6 +1899,12 @@ export async function POST(req: Request) {
         if (!mentioned) return NextResponse.json({ error: "この投稿への返信は、メンションされたアカウントのみ可能です" }, { status: 403 });
       }
     }
+  }
+
+  // 2026-12-08 1141 #7: 返信が自分の返信先と同じ投稿を引用できないようにする
+  // (親投稿が引用枠として二重表示され、quotedBy 件数も +1 されていた)。
+  if (body.parentId && quotePostId && body.parentId === quotePostId) {
+    return NextResponse.json({ error: "返信先の投稿を引用することはできません" }, { status: 400 });
   }
 
   if (quotePostId) {
@@ -2257,6 +2326,19 @@ export async function POST(req: Request) {
   // ルーム全員へ送らないため)。quotePost は #3 と同じく guard で
   // 非公開引用を除去したものになる。
   if (body.parentId) pushPostReply(result);
+  // 2026-12-08 0341 #6: 限定返信の作成時も親の返信件数だけ配信する。
+  // pushPostReply は public 以外を返さないため、本文を含まない件数版
+  // (post:counts { replies }) を送る。PostCard が件数 state を更新する。
+  if (body.parentId && visibility !== "public") {
+    void (async () => {
+      try {
+        const replies = await prisma.post.count({ where: { parentId: body.parentId } });
+        pushPostReplyCount(body.parentId, replies);
+      } catch (err) {
+        console.error("[post.create limited reply counts] failed", err);
+      }
+    })();
+  }
   return NextResponse.json({
     ...result,
     _notif: notifySubscriberIds.length

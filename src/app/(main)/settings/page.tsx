@@ -90,8 +90,13 @@ export default function SettingsPage() {
   // window.location.search を読む。
   useEffect(() => {
     const t = new URLSearchParams(window.location.search).get("tab");
-    if (t === "trash") setTab("trash");
-    else if (t === "privacy") setTab("privacy");
+    // 2026-12-08 連続スイープ 0741 #14: 全タブを受け付ける。従来は
+    // trash／privacy だけ処理し、devices 等は無言でプロフィールタブに
+    // 戻っていた。未知値は既定の profile のままにする。
+    const validTabs = ["profile", "appearance", "uimode", "password", "privacy", "notifications", "devices", "accounts", "ai", "support", "trash"] as const;
+    if (t && (validTabs as readonly string[]).includes(t)) {
+      setTab(t as (typeof validTabs)[number]);
+    }
   }, []);
   const [msg, setMsg] = useState("");
   const [savingProfile, setSavingProfile] = useState(false);
@@ -198,6 +203,11 @@ export default function SettingsPage() {
   const [showCurrentPassword, setShowCurrentPassword] = useState(false);
   const [showNewPassword, setShowNewPassword] = useState(false);
   const [showNewPassword2, setShowNewPassword2] = useState(false);
+  // 2026-12-07 連続スイープ 1541 #12: パスワードタブ以外 (プロフィールタブの
+  // 現在のパスワード・アカウントタブの切替パスワード) の表示切替も付ける。
+  // パスワードタブの state とは別にする (タブを跨いで連動しないため)。
+  const [showProfileCurrentPassword, setShowProfileCurrentPassword] = useState(false);
+  const [showSwitchPassword, setShowSwitchPassword] = useState(false);
   const [notifyPrefs, setNotifyPrefs] = useState({
     notifyLikes: true,
     notifyReposts: true,
@@ -1116,7 +1126,17 @@ export default function SettingsPage() {
           </div>
           <div>
             <label className="text-sm text-muted">現在のパスワード (ユーザー名変更時に必要)</label>
-            <input type="password" className="input" value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} placeholder="ユーザー名を変えない場合は空でOK" />
+            <div className="relative">
+              <input type={showProfileCurrentPassword ? "text" : "password"} className="input pr-10" value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} placeholder="ユーザー名を変えない場合は空でOK" autoComplete="current-password" />
+              <button
+                type="button"
+                onClick={() => setShowProfileCurrentPassword((v) => !v)}
+                aria-label={showProfileCurrentPassword ? "パスワードを隠す" : "パスワードを表示"}
+                className="absolute right-2 top-1/2 -translate-y-1/2 text-muted hover:text-primary p-1"
+              >
+                {showProfileCurrentPassword ? <EyeOff size={18} /> : <Eye size={18} />}
+              </button>
+            </div>
           </div>
           <div>
             <label className="text-sm text-muted">カスタムステータス</label>
@@ -1297,7 +1317,7 @@ export default function SettingsPage() {
           <div>
             <label className="text-sm text-muted">新しいパスワード</label>
             <div className="relative">
-              <input type={showNewPassword ? "text" : "password"} className="input pr-10" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} autoComplete="new-password" />
+              <input type={showNewPassword ? "text" : "password"} className="input pr-10" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} autoComplete="new-password" maxLength={128} />
               <button
                 type="button"
                 onClick={() => setShowNewPassword((v) => !v)}
@@ -1311,7 +1331,7 @@ export default function SettingsPage() {
           <div>
             <label className="text-sm text-muted">新しいパスワード (確認)</label>
             <div className="relative">
-              <input type={showNewPassword2 ? "text" : "password"} className="input pr-10" value={newPassword2} onChange={(e) => setNewPassword2(e.target.value)} autoComplete="new-password" />
+              <input type={showNewPassword2 ? "text" : "password"} className="input pr-10" value={newPassword2} onChange={(e) => setNewPassword2(e.target.value)} autoComplete="new-password" maxLength={128} />
               <button
                 type="button"
                 onClick={() => setShowNewPassword2((v) => !v)}
@@ -1363,7 +1383,7 @@ export default function SettingsPage() {
             <NotifyToggle label="フォロー申請" checked={notifyPrefs.notifyFollowRequests} onChange={() => toggleNotifyPref("notifyFollowRequests")} />
             <NotifyToggle label="引用" checked={notifyPrefs.notifyQuotes} onChange={() => toggleNotifyPref("notifyQuotes")} />
             <NotifyToggle label="投稿通知（購読中）" checked={notifyPrefs.notifyPosts} onChange={() => toggleNotifyPref("notifyPosts")} />
-            <NotifyToggle label="グループの招待・管理人" checked={notifyPrefs.notifyGroups} onChange={() => toggleNotifyPref("notifyGroups")} />
+            <NotifyToggle label="グループの招待・管理人・通話開始" checked={notifyPrefs.notifyGroups} onChange={() => toggleNotifyPref("notifyGroups")} />
             <NotifyToggle label="伝言ゲームの開催" checked={notifyPrefs.notifyGameHosted} onChange={() => toggleNotifyPref("notifyGameHosted")} />
             <NotifyToggle label="全体通知（管理者からのお知らせ）" checked={notifyPrefs.notifyAnnouncement} onChange={() => toggleNotifyPref("notifyAnnouncement")} />
           </div>
@@ -1491,7 +1511,17 @@ export default function SettingsPage() {
               </div>
               <div>
                 <label className="text-sm text-muted">パスワード</label>
-                <input type="password" className="input" value={switchPassword} onChange={(e) => setSwitchPassword(e.target.value)} placeholder="パスワード" />
+                <div className="relative">
+                  <input type={showSwitchPassword ? "text" : "password"} className="input pr-10" value={switchPassword} onChange={(e) => setSwitchPassword(e.target.value)} placeholder="パスワード" autoComplete="current-password" />
+                  <button
+                    type="button"
+                    onClick={() => setShowSwitchPassword((v) => !v)}
+                    aria-label={showSwitchPassword ? "パスワードを隠す" : "パスワードを表示"}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-muted hover:text-primary p-1"
+                  >
+                    {showSwitchPassword ? <EyeOff size={18} /> : <Eye size={18} />}
+                  </button>
+                </div>
               </div>
             </div>
             <button className="btn" onClick={switchAccount} disabled={switchLoading}>{switchLoading ? "切り替え中..." : "このアカウントに切り替え"}</button>
@@ -1718,6 +1748,9 @@ function DeleteAccountCard({ username, meLoaded }: { username?: string | null; m
   // Cookie を鍵に復旧するため、Cookie を消すと復旧できなくなる)。
   const router = useRouter();
   const [password, setPassword] = useState("");
+  // 2026-12-07 連続スイープ 1541 #12: 削除カードのパスワード欄にも
+  // 表示切替を付ける (autoComplete="current-password" は既存)。
+  const [showDeletePassword, setShowDeletePassword] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState("");
   const [done, setDone] = useState(false);
@@ -1785,7 +1818,17 @@ function DeleteAccountCard({ username, meLoaded }: { username?: string | null; m
       </div>
       <div>
         <label className="text-sm text-muted">現在のパスワード（確認用）</label>
-        <input type="password" className="input" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="パスワード" autoComplete="current-password" />
+        <div className="relative">
+          <input type={showDeletePassword ? "text" : "password"} className="input pr-10" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="パスワード" autoComplete="current-password" />
+          <button
+            type="button"
+            onClick={() => setShowDeletePassword((v) => !v)}
+            aria-label={showDeletePassword ? "パスワードを隠す" : "パスワードを表示"}
+            className="absolute right-2 top-1/2 -translate-y-1/2 text-muted hover:text-primary p-1"
+          >
+            {showDeletePassword ? <EyeOff size={18} /> : <Eye size={18} />}
+          </button>
+        </div>
       </div>
       {error && <div className="text-sm text-red-400">{error}</div>}
       <button className="btn-ghost border border-red-500/50 text-red-400" onClick={remove} disabled={deleting || !meLoaded}>{deleting ? "削除中..." : "アカウントを削除する"}</button>

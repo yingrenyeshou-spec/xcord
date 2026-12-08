@@ -69,7 +69,9 @@ const NOTIFY_OPTIONS: { value: "all" | "mentions" | "none"; label: string }[] = 
 ];
 
 // D2: メンバー一覧の開閉の既定値。ユーザーの明示的な開閉を localStorage に
-// 覚え、未設定ならデスクトップ幅 (md以上) では開く (Discord と同じ既定)。
+// 覚え、未設定なら閉じる (2026-12-08 サポートチケット cmxe0hm0n002jwus7wskmqll4:
+// サーバーを開くたびにメンバー一覧が自動で開いて邪魔、という報告のため
+// デスクトップ既定オープン (window.innerWidth >= 768) をやめた)。
 const MEMBERS_OPEN_KEY = "xcord:members-open";
 function defaultMembersOpen(): boolean {
   if (typeof window === "undefined") return false;
@@ -78,7 +80,7 @@ function defaultMembersOpen(): boolean {
     if (saved === "1") return true;
     if (saved === "0") return false;
   } catch {}
-  return window.innerWidth >= 768;
+  return false;
 }
 import { usePresenceStatus } from "@/hooks/usePresenceStatus";
 import { useActivity } from "@/hooks/useActivity";
@@ -511,7 +513,16 @@ export default function ChannelPage() {
   // B-52: チャンネルごとの権限上書きを反映した送信・管理可否。
   // チャンネルが見つからない（削除済み等）場合は送信不可にする。true にフォールバックすると
   // ゴースト表示のまま送信できてしまうため、undefined のときは false。
-  const channelCanSend = currentChannel ? canSendInChannel(currentChannel, { isOwner, roles: me?.roles || [], serverMemberId: me?.id }) : false;
+  // 2026-12-08 日次 #1: お知らせチャンネルはオーナー／MANAGE_MESSAGES 保持者
+  // のみ送信可（サーバー側 POST と同じ条件）。canSendInChannel だけだと一般
+  // メンバーにもコンポーザーが出て送信時に 403 になる。
+  const canPostAnnouncement = isOwner || hasServerPermission("MANAGE_MESSAGES", { isOwner: false, roles: me?.roles || [] });
+  const channelAnnouncementReadOnly = !!(currentChannel?.isAnnouncement && !canPostAnnouncement);
+  const channelCanSend = currentChannel ? canSendInChannel(currentChannel, { isOwner, roles: me?.roles || [], serverMemberId: me?.id }) && !channelAnnouncementReadOnly : false;
+  // 2026-12-08 日次 #10: @everyone/@here はサーバー側 canUseSpecialMention
+  // と同じ条件（オーナー／MANAGE_MESSAGES／MANAGE_CHANNELS／MANAGE_SERVER）の
+  // 人だけ候補に出す。スローモードの迂回も MANAGE_MESSAGES と同じ条件。
+  const canSpecialMention = canPostAnnouncement || hasServerPermission("MANAGE_CHANNELS", { isOwner: false, roles: me?.roles || [] }) || hasServerPermission("MANAGE_SERVER", { isOwner: false, roles: me?.roles || [] });
   const channelCanManageMessages = currentChannel ? canManageMessagesInChannel(currentChannel, { isOwner, roles: me?.roles || [], serverMemberId: me?.id }) : false;
   const canKick = isOwner || hasServerPermission("KICK_MEMBERS", { isOwner: false, roles: me?.roles || [] });
   const canBan = isOwner || hasServerPermission("BAN_MEMBERS", { isOwner: false, roles: me?.roles || [] });
@@ -755,13 +766,17 @@ export default function ChannelPage() {
     };
   }, [server?.channels]);
 
+  // チャンネル切替時はモバイルのチャンネル一覧ドロワーだけ閉じる。
+  // メンバー一覧はここでリセットしない (2026-12-08 サポートチケット
+  // cmxe0hm0n002jwus7wskmqll4: 切替のたびに既定値へ戻ると、閉じたはずの
+  // メンバー一覧が何度も開き直して邪魔になるため)。開閉はユーザーの
+  // 明示的な操作と localStorage の保存値だけが決める。
   useEffect(() => {
     setShowChannels(false);
-    setShowMembers(defaultMembersOpen());
   }, [channelId]);
 
   // D2: メンバー一覧の開閉はユーザーの明示的な操作として覚える。
-  // チャンネル切替時のリセットは defaultMembersOpen() 経由でこの値を読む。
+  // 初回マウント時の useState(defaultMembersOpen) だけがこの値を読む。
   useEffect(() => {
     try {
       window.localStorage.setItem(MEMBERS_OPEN_KEY, showMembers ? "1" : "0");
@@ -1008,14 +1023,14 @@ export default function ChannelPage() {
         <ForumPanel serverId={serverId} channelId={channelId} channelName={currentChannel?.name || ""} channel={currentChannel} />
       ) : isVoice ? (
         <VoiceChannelPanel channelId={channelId} channelName={currentChannel.name} channel={currentChannel} channelNotifyLevel={channelNotifyLevel} onChannelNotify={setChannelNotifyLevel} serverId={serverId} meId={meId} meName={meName} setShowChannels={setShowChannels} meDisplayName={meData?.displayName || meName} meAvatarUrl={meData?.avatarUrl || (session?.user as any)?.image || null} mutateReadStates={mutateReadStates} memberPresence={memberPresence} memberActivities={memberActivities} voiceParticipants={voiceParticipantsByChannelWithSelf[channelId] || []}
-          members={allMembers} channels={server.channels} canManageMessages={channelCanManageMessages} canSendMessages={channelCanSend}
+          members={allMembers} channels={server.channels} canManageMessages={channelCanManageMessages} canSendMessages={channelCanSend} canBypassSlowmode={canPostAnnouncement} canSpecialMention={canSpecialMention}
           serverRoles={server.roles} ownerId={server.ownerId} friendIds={friendIds} blockedUserIds={blockedUserIds}
           canKick={canKick} canBan={canBan} canTimeout={canTimeout} canManageRoles={canManageRoles} myTopRolePosition={myTopRolePosition}
           kickMember={kickMember} banMember={banMember} timeoutMember={timeoutMember} clearTimeout={clearTimeout_}
           assignRole={assignRole} unassignRole={unassignRole} />
       ) : (
         <TextChannelPanel initialReadAt={readStates?.channels?.find((c: any) => c.channelId === channelId)?.lastReadAt || null} channelId={channelId} channelName={currentChannel?.name} channel={currentChannel} channelNotifyLevel={channelNotifyLevel} onChannelNotify={setChannelNotifyLevel} showMembers={showMembers} setShowMembers={setShowMembers} setShowChannels={setShowChannels} canManageChannels={canManageChannels}
-          serverId={serverId} members={allMembers} channels={server.channels} canManageMessages={channelCanManageMessages} canSendMessages={channelCanSend}
+          serverId={serverId} members={allMembers} channels={server.channels} canManageMessages={channelCanManageMessages} canSendMessages={channelCanSend} announcementReadOnly={channelAnnouncementReadOnly} canBypassSlowmode={canPostAnnouncement} canSpecialMention={canSpecialMention}
           onOpenGame={(gameId: string | null) => setGamePanel({ open: true, gameId })}
           onSeen={() => mutateReadStates()}
           mutateReadStates={mutateReadStates}
@@ -2413,7 +2428,7 @@ function applyChannelReaction(list: any[], data: any): any[] {
 }
 
 function TextChannelPanel({
-  initialReadAt = null, channelId, channelName, channel, channelNotifyLevel, onChannelNotify, showMembers, setShowMembers, setShowChannels, serverId, members, channels, canManageMessages, canSendMessages, canManageChannels, onSeen, mutateReadStates, mutateServer, memberPresence, memberActivities, blockedUserIds,
+  initialReadAt = null, channelId, channelName, channel, channelNotifyLevel, onChannelNotify, showMembers, setShowMembers, setShowChannels, serverId, members, channels, canManageMessages, canSendMessages, announcementReadOnly, canBypassSlowmode, canSpecialMention, canManageChannels, onSeen, mutateReadStates, mutateServer, memberPresence, memberActivities, blockedUserIds,
   serverRoles, ownerId, friendIds, canKick, canBan, canTimeout, canManageRoles, myTopRolePosition,
   kickMember, banMember, timeoutMember, clearTimeout: clearTimeoutProp, assignRole, unassignRole,
   onOpenGame,
@@ -2491,7 +2506,14 @@ function TextChannelPanel({
   const composerRef = useRef<MentionInputHandle>(null);
   const stageFiles = (files: File[]) => {
     const room = 4 - images.length - pendingFiles.length;
-    if (room <= 0) return;
+    // 2026-12-08 日次 #12: 上限を超えた分は無言で捨てない。何件落としたか知らせる。
+    if (room <= 0) {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "画像は4枚までです", kind: "discord" } }));
+      return;
+    }
+    if (files.length > room) {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: `画像は4枚までです。${files.length - room}件は追加しませんでした`, kind: "discord" } }));
+    }
     const staged = files.slice(0, room).map((file) => ({
       file,
       url: URL.createObjectURL(file),
@@ -2543,6 +2565,8 @@ function TextChannelPanel({
   // さらに古い50件を olderMessages にためる。SWR の再検証（15秒）は最新50件
   // だけを返すため、olderMessages を分離しておかないと読み込んだ過去分が消える。
   const [olderMessages, setOlderMessages] = useState<any[]>([]);
+  // 2026-12-08 日次 #5: スローモード残り秒数（コンポーザー表示・送信ボタン無効化用）。
+  const slowmodeRemaining = useSlowmodeRemaining(channel, messages, olderMessages, meId, !!canBypassSlowmode);
   const [showNotifMenu, setShowNotifMenu] = useState(false);
   // ブロックしたユーザーのメッセージのうち、表示するを選んだもの。
   const [revealedBlockedIds, setRevealedBlockedIds] = useState<Set<string>>(new Set());
@@ -2560,9 +2584,11 @@ function TextChannelPanel({
   const jumpedToMessageRef = useRef(false);
   // around 取得の進行中・失敗（存在しない/見られない対象は再取得しない）。
   const jumpFetchingRef = useRef(false);
-  const jumpFailedRef = useRef(false);
+  // 2026-12-08 日次 #19: ?message= ジャンプの失敗時刻（ms）。30 秒経てば再試行する。
+  const jumpFailedRef = useRef(0);
   // 返信ジャンプの around 取得で見つからなかった id (再取得しない)。
-  const replyJumpFailedRef = useRef<Set<string>>(new Set());
+  // 2026-12-08 日次 #19: 返信ジャンプで失敗した id → 失敗時刻。30 秒経てば再試行する。
+  const replyJumpFailedRef = useRef<Map<string, number>>(new Map());
   // 2026-11-24 日次 #9: ジャンプ失敗は無言にしない（削除済み返信元が典型）。
   const toastJumpFailed = () => {
     window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "メッセージが見つかりませんでした", kind: "discord" } }));
@@ -2600,10 +2626,15 @@ function TextChannelPanel({
   const [searchExtra, setSearchExtra] = useState<any[]>([]);
   const [searchExtraHasMore, setSearchExtraHasMore] = useState<boolean | null>(null);
   const [searchLoadingMore, setSearchLoadingMore] = useState(false);
+  // 2026-12-08 連続スイープ 0741 #5: 「さらに表示」の世代ガード。
+  // クエリ切替で世代を進め、飛行中の旧クエリ応答は破棄する
+  // （ServerSearchModal・探索ページと同じ方式）。
+  const searchLoadMoreSeqRef = useRef(0);
   useEffect(() => {
     setSearchExtra([]);
     setSearchExtraHasMore(null);
     setSearchLoadingMore(false);
+    searchLoadMoreSeqRef.current++;
   }, [debouncedSearchQuery]);
   const searchFirstPage: any[] = Array.isArray(searchResults) ? searchResults : (searchResults?.results ?? []);
   const searchFirstHasMore = Array.isArray(searchResults) ? searchFirstPage.length >= 50 : !!searchResults?.hasMore;
@@ -2619,11 +2650,15 @@ function TextChannelPanel({
   const loadMoreSearch = async () => {
     if (searchLoadingMore || !searchHasMore || !searchList.length) return;
     const last = searchList[searchList.length - 1];
+    // 2026-12-08 連続スイープ 0741 #5: 世代を進め、応答時に世代が
+    // 変わっていれば旧クエリへの混入として破棄する。
+    const seq = ++searchLoadMoreSeqRef.current;
     setSearchLoadingMore(true);
     try {
       const res = await fetch(`/api/channels/${channelId}/messages?q=${encodeURIComponent(debouncedSearchQuery)}&before=${encodeURIComponent(last.createdAt)}&beforeId=${encodeURIComponent(last.id)}`);
       const page = await res.json().catch(() => ({}));
       if (!res.ok || (page as any)?.error) throw new Error(String((page as any)?.error || "検索に失敗しました"));
+      if (seq !== searchLoadMoreSeqRef.current) return;
       const items: any[] = Array.isArray(page) ? page : (page?.results ?? []);
       const hasMore = Array.isArray(page) ? items.length >= 50 : !!page?.hasMore;
       setSearchExtra((prev) => {
@@ -2695,7 +2730,7 @@ function TextChannelPanel({
     suppressAutoMarkRef.current = false;
     jumpedToMessageRef.current = false;
     jumpFetchingRef.current = false;
-    jumpFailedRef.current = false;
+    jumpFailedRef.current = 0;
     replyJumpFailedRef.current.clear();
     // 2026-11-22 日次 #1: チャンネル切替時にコンポーザーの下書き・返信先・
     // 添付・編集中・検索もリセットする（残すと別チャンネルへ誤送信したり、
@@ -3054,6 +3089,11 @@ function TextChannelPanel({
   useEffect(() => () => { stopTyping(); }, [channelId]);
 
   const send = async (opts?: { text?: string; images?: string[]; keepDraft?: boolean }) => {
+    // 2026-12-08 日次 #5: スローモード中は送信しない（サーバーの 429 より先に止める）。
+    if (slowmodeRemaining > 0) {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: `スローモード中です。あと${slowmodeRemaining}秒待ってください`, kind: "discord" } }));
+      return;
+    }
     const content = opts?.text ?? text;
     const baseImages = opts?.images ?? images;
     if (!content.trim() && baseImages.length === 0 && pendingFiles.length === 0) return;
@@ -3063,7 +3103,11 @@ function TextChannelPanel({
     let finalImages = baseImages;
     if (pendingFiles.length > 0 && !opts?.images) {
       try {
-        const { urls, errors } = await uploadAttachments(pendingFiles.map((p) => p.file), "channels", Math.max(0, 4 - baseImages.length));
+        const { urls, errors, dropped } = await uploadAttachments(pendingFiles.map((p) => p.file), "channels", Math.max(0, 4 - baseImages.length));
+        // 2026-12-08 日次 #12: 上限で落とした添付があれば知らせる（upload.ts が返す dropped）。
+        if (dropped > 0) {
+          window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: `画像は4枚までです。${dropped}件は追加しませんでした`, kind: "discord" } }));
+        }
         if (errors.length > 0) {
           window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: errors[0], kind: "discord" } }));
           sendingRef.current = false;
@@ -3268,15 +3312,16 @@ function TextChannelPanel({
     };
     if (messagesViewportRef.current?.querySelector(`[data-message-id="${replyId}"]`)) { scrollToReply(); return; }
     // 未読込メッセージは ?message= ジャンプと同じ around 取得で読み込んでからスクロールする。
-    if (jumpFetchingRef.current || replyJumpFailedRef.current.has(replyId)) return;
+    const replyFailedAt = replyJumpFailedRef.current.get(replyId);
+    if (jumpFetchingRef.current || (replyFailedAt !== undefined && Date.now() - replyFailedAt < 30_000)) return;
     jumpFetchingRef.current = true;
     void (async () => {
       try {
         const res = await fetch(`/api/channels/${channelId}/messages?around=${encodeURIComponent(replyId)}`);
-        if (!res.ok) { replyJumpFailedRef.current.add(replyId); toastJumpFailed(); return; }
+        if (!res.ok) { replyJumpFailedRef.current.set(replyId, Date.now()); toastJumpFailed(); return; }
         const around = await res.json().catch(() => []);
         if (!Array.isArray(around) || around.length === 0 || !around.some((m: any) => m.id === replyId)) {
-          replyJumpFailedRef.current.add(replyId);
+          replyJumpFailedRef.current.set(replyId, Date.now());
           toastJumpFailed();
           return;
         }
@@ -3289,9 +3334,10 @@ function TextChannelPanel({
           });
           return all;
         });
+        replyJumpFailedRef.current.delete(replyId);
         requestAnimationFrame(() => { requestAnimationFrame(scrollToReply); });
       } catch {
-        replyJumpFailedRef.current.add(replyId);
+        replyJumpFailedRef.current.set(replyId, Date.now());
         toastJumpFailed();
       } finally {
         jumpFetchingRef.current = false;
@@ -3304,7 +3350,7 @@ function TextChannelPanel({
   // around で読み込んでからジャンプする。olderMessages に足すので SWR の
   // 再検証（15 秒）でも消えない。
   useEffect(() => {
-    if (!messages?.length || jumpedToMessageRef.current || jumpFailedRef.current) return;
+    if (!messages?.length || jumpedToMessageRef.current || (jumpFailedRef.current && Date.now() - jumpFailedRef.current < 30_000)) return;
     let targetId: string | null = null;
     try { targetId = new URLSearchParams(window.location.search).get("message"); } catch {}
     if (!targetId) return;
@@ -3319,10 +3365,10 @@ function TextChannelPanel({
     void (async () => {
       try {
         const res = await fetch(`/api/channels/${channelId}/messages?around=${encodeURIComponent(targetId)}`);
-        if (!res.ok) { jumpFailedRef.current = true; toastJumpFailed(); return; }
+        if (!res.ok) { jumpFailedRef.current = Date.now(); toastJumpFailed(); return; }
         const around = await res.json().catch(() => []);
         if (!Array.isArray(around) || around.length === 0 || !around.some((m: any) => m.id === targetId)) {
-          jumpFailedRef.current = true;
+          jumpFailedRef.current = Date.now();
           toastJumpFailed();
           return;
         }
@@ -3336,7 +3382,7 @@ function TextChannelPanel({
           return all;
         });
       } catch {
-        jumpFailedRef.current = true;
+        jumpFailedRef.current = Date.now();
         toastJumpFailed();
       } finally {
         jumpFetchingRef.current = false;
@@ -3609,8 +3655,8 @@ function TextChannelPanel({
                 )}
                 {isEditing ? (
                   <div className="flex gap-2 mt-1">
-                    <input className="input flex-1" value={editText} onChange={(e) => setEditText(e.target.value)}
-                      onKeyDown={(e) => { if (e.key === "Enter") saveEdit(); if (e.key === "Escape") setEditingId(null); }} autoFocus data-editing-message />
+                    <textarea className="input flex-1" rows={Math.min(8, Math.max(1, editText.split("\n").length))} value={editText} onChange={(e) => setEditText(e.target.value)}
+                      onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); saveEdit(); } if (e.key === "Escape") setEditingId(null); }} autoFocus data-editing-message />
                     <button className="btn text-sm" onClick={saveEdit}>保存</button>
                     <button className="btn-ghost text-sm" onClick={() => setEditingId(null)}>キャンセル</button>
                   </div>
@@ -3809,9 +3855,15 @@ function TextChannelPanel({
           )}
         </div>
       ) : canSendMessages === false ? (
-        <div className="border-t border-app p-4 text-center text-sm text-muted">このチャンネルではメッセージを送信できません</div>
+        <div className="border-t border-app p-4 text-center text-sm text-muted">{announcementReadOnly ? "お知らせチャンネルには管理者のみ投稿できます" : "このチャンネルではメッセージを送信できません"}</div>
       ) : (
       <div className="chat-composer relative mobile-composer-shell channel-composer">
+        {(slowmodeRemaining > 0 || text.trim().length > 0) && (
+          <div className="flex items-center justify-between px-3 pt-1.5 text-[11px] text-muted">
+            <span>{slowmodeRemaining > 0 ? `スローモード中です。あと${slowmodeRemaining}秒待ってください` : ""}</span>
+            <span>{text.trim().length > 0 ? `${text.trim().length} / 2000` : ""}</span>
+          </div>
+        )}
         {showEmoji && <EmojiPicker open={showEmoji} onClose={() => setShowEmoji(false)} onSelect={insertEmoji} />}
         {showGif && <GifPicker onSelect={addGif} onClose={() => setShowGif(false)} />}
         {replyTo && (
@@ -3864,7 +3916,8 @@ function TextChannelPanel({
             onSubmit={send}
             onFocus={() => { if (text.trim()) startTyping(); }}
             onBlur={() => { setTimeout(() => { if (!text.trim()) stopTyping(); }, 120); }}
-            allowSpecialMentions
+            allowSpecialMentions={canSpecialMention}
+            maxLength={2000}
             mobileEnterCreatesNewLine
             submitOnEnter
             multiline
@@ -3880,12 +3933,12 @@ function TextChannelPanel({
           <button onClick={() => setShowGif((v) => !v)} className="chat-composer-icon-btn" title="GIF" aria-label="GIF">
             <span className="text-[11px] font-extrabold leading-none">GIF</span>
           </button>
-          <VoiceMessageRecorder folder="channels" disabled={images.length >= 4} onRecorded={(url) => setImages((current) => [...current, url].slice(0, 4))} />
-                    <button className="chat-composer-send shrink-0" onClick={() => send()} disabled={!text.trim() && images.length === 0 && pendingFiles.length === 0} aria-label="送信"><Send size={16} /></button>
+          <VoiceMessageRecorder folder="channels" disabled={images.length + pendingFiles.length >= 4} onRecorded={(url) => setImages((current) => [...current, url].slice(0, 4))} />
+                    <button className="chat-composer-send shrink-0" onClick={() => send()} disabled={(!text.trim() && images.length === 0 && pendingFiles.length === 0) || slowmodeRemaining > 0} aria-label="送信"><Send size={16} /></button>
         </div>
       </div>
       )}
-      {showPinned && <PinnedMessagesModal channelId={channelId} onClose={() => setShowPinned(false)} />}
+      {showPinned && <PinnedMessagesModal channelId={channelId} onClose={() => setShowPinned(false)} onJump={(id) => { setShowPinned(false); jumpToReply(id); }} onUnpin={(m) => togglePin(m)} />}
     </section>
   );
 }
@@ -3946,8 +3999,36 @@ function MessageAuthorPopover({
   );
 }
 
-function PinnedMessagesModal({ channelId, onClose }: { channelId: string; onClose: () => void }) {
-  const { data: pinned } = useSWR(`/api/channels/${channelId}/messages/pinned`, fetcher);
+// 2026-12-08 日次 #5: スローモード残り時間。自分の最新送信時刻（読み込み済み
+// の最新 50 件＋過去分）から残り秒数を出す。迂回権限者・未設定時は 0。
+// 残りがある間だけ 1 秒ごとに刻む。
+function useSlowmodeRemaining(channel: any, messages: any, olderMessages: any[], meId: string | undefined, canBypass: boolean): number {
+  const slowmodeSeconds = channel?.slowmodeSeconds || 0;
+  const [now, setNow] = useState(() => Date.now());
+  const lastOwnSentAt = useMemo(() => {
+    let latest = 0;
+    const all = [...(olderMessages || []), ...(Array.isArray(messages) ? messages : [])];
+    for (const m of all) {
+      if (m?.userId === meId && m?.createdAt) {
+        const t = new Date(m.createdAt).getTime();
+        if (Number.isFinite(t) && t > latest) latest = t;
+      }
+    }
+    return latest;
+  }, [messages, olderMessages, meId]);
+  const remaining = !slowmodeSeconds || canBypass || !lastOwnSentAt ? 0 : Math.max(0, Math.ceil(slowmodeSeconds - (now - lastOwnSentAt) / 1000));
+  const active = remaining > 0;
+  useEffect(() => {
+    if (!active) return;
+    const t = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(t);
+  }, [active]);
+  return remaining;
+}
+
+// 2026-12-08 日次 #11: 行クリックで該当メッセージへジャンプし、ピン外しボタンも付ける。
+function PinnedMessagesModal({ channelId, onClose, onJump, onUnpin }: { channelId: string; onClose: () => void; onJump?: (messageId: string) => void; onUnpin?: (message: any) => Promise<void> | void }) {
+  const { data: pinned, mutate } = useSWR(`/api/channels/${channelId}/messages/pinned`, fetcher);
   const pinnedError = !Array.isArray(pinned) && (pinned as any)?.error ? String((pinned as any).error) : null;
   return (
     <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50" onClick={onClose}>
@@ -3960,13 +4041,16 @@ function PinnedMessagesModal({ channelId, onClose }: { channelId: string; onClos
           {pinnedError && <div className="text-sm text-red-400">{pinnedError}</div>}
           {!pinnedError && pinned?.length === 0 && <div className="text-sm text-muted">ピン留めされたメッセージはありません</div>}
           {Array.isArray(pinned) && pinned.map((m: any) => (
-            <div key={m.id} className="flex gap-2">
+            <div key={m.id} className="flex gap-2 rounded-lg p-1 cursor-pointer hover:bg-tertiary" onClick={() => onJump?.(m.id)}>
               <Avatar src={m.user.avatarUrl} name={m.user.displayName} size={28} />
-              <div className="min-w-0">
+              <div className="min-w-0 flex-1">
                 <div className="text-sm font-medium">{m.user.displayName} <span className="text-xs text-muted font-normal" title={new Date(m.createdAt).toLocaleString("ja-JP")}>{formatFullTime(new Date(m.createdAt))}</span></div>
                 {m.replyTo && <ReplyReference message={m.replyTo} className="mb-2" />}
                 <div className="text-sm break-words">{m.content}</div>
               </div>
+              <button type="button" title="ピン留めを外す" aria-label="ピン留めを外す" className="shrink-0 self-start text-muted hover:text-primary p-1" onClick={async (e) => { e.stopPropagation(); await onUnpin?.(m); void mutate(); }}>
+                <X size={14} />
+              </button>
             </div>
           ))}
         </div>
@@ -3976,7 +4060,7 @@ function PinnedMessagesModal({ channelId, onClose }: { channelId: string; onClos
 }
 function VoiceChannelPanel({
   channelId, channelName, channel, channelNotifyLevel, onChannelNotify, serverId, meId, meName, meDisplayName, meAvatarUrl, setShowChannels, memberPresence, memberActivities, voiceParticipants = [],
-  members, channels, canManageMessages, canSendMessages, serverRoles, ownerId, friendIds, blockedUserIds,
+  members, channels, canManageMessages, canSendMessages, canBypassSlowmode, canSpecialMention, serverRoles, ownerId, friendIds, blockedUserIds,
   canKick, canBan, canTimeout, canManageRoles, myTopRolePosition, mutateReadStates,
   kickMember, banMember, timeoutMember, clearTimeout: clearTimeoutProp, assignRole, unassignRole,
 }: any) {
@@ -4228,7 +4312,7 @@ function VoiceChannelPanel({
       {showChat && (
         <VoiceChatSidebar
           channelId={channelId} channelName={channelName} channel={channel} serverId={serverId} onClose={() => setShowChat(false)} mutateReadStates={mutateReadStates} blockedUserIds={blockedUserIds} memberPresence={memberPresence} memberActivities={memberActivities}
-          members={members} channels={channels} canManageMessages={canManageMessages} canSendMessages={canSendMessages}
+          members={members} channels={channels} canManageMessages={canManageMessages} canSendMessages={canSendMessages} canBypassSlowmode={canBypassSlowmode} canSpecialMention={canSpecialMention}
           serverRoles={serverRoles} ownerId={ownerId} friendIds={friendIds}
           canKick={canKick} canBan={canBan} canTimeout={canTimeout} canManageRoles={canManageRoles} myTopRolePosition={myTopRolePosition}
           kickMember={kickMember} banMember={banMember} timeoutMember={timeoutMember} clearTimeout={clearTimeoutProp}
@@ -4243,7 +4327,7 @@ function VoiceChannelPanel({
 // テキストチャンネルのチャット機能(送信・編集・削除・返信・リアクション・画像添付・メンション)を
 // そのまま踏襲しつつ、常設サイドバーとして使えるようピン留め・検索・タイピング表示は省いた軽量版。
 function VoiceChatSidebar({
-  channelId, channelName, channel, serverId, onClose, members, channels, canManageMessages, canSendMessages, mutateReadStates, blockedUserIds, memberPresence, memberActivities,
+  channelId, channelName, channel, serverId, onClose, members, channels, canManageMessages, canSendMessages, canBypassSlowmode, canSpecialMention, mutateReadStates, blockedUserIds, memberPresence, memberActivities,
   serverRoles, ownerId, friendIds, canKick, canBan, canTimeout, canManageRoles, myTopRolePosition,
   kickMember, banMember, timeoutMember, clearTimeout: clearTimeoutProp, assignRole, unassignRole,
 }: any) {
@@ -4287,7 +4371,14 @@ function VoiceChatSidebar({
   const composerRef = useRef<MentionInputHandle>(null);
   const stageFiles = (files: File[]) => {
     const room = 4 - images.length - pendingFiles.length;
-    if (room <= 0) return;
+    // 2026-12-08 日次 #12: 上限を超えた分は無言で捨てない。何件落としたか知らせる。
+    if (room <= 0) {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "画像は4枚までです", kind: "discord" } }));
+      return;
+    }
+    if (files.length > room) {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: `画像は4枚までです。${files.length - room}件は追加しませんでした`, kind: "discord" } }));
+    }
     const staged = files.slice(0, room).map((file) => ({
       file,
       url: URL.createObjectURL(file),
@@ -4338,14 +4429,18 @@ function VoiceChatSidebar({
   // B-54: 過去メッセージ読み込み（テキスト側と同じ仕組み。SWR の再検証は
   // 最新 50 件だけを返すため、過去分は olderMessages に分離する）。
   const [olderMessages, setOlderMessages] = useState<any[]>([]);
+  // 2026-12-08 日次 #5: スローモード残り秒数（コンポーザー表示・送信ボタン無効化用）。
+  const slowmodeRemaining = useSlowmodeRemaining(channel, messages, olderMessages, meId, !!canBypassSlowmode);
   const [hasMoreHistory, setHasMoreHistory] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   // ?message=<id> 付きリンクで開いた時のジャンプ（一度だけ）。
   const jumpedToMessageRef = useRef(false);
   const jumpFetchingRef = useRef(false);
-  const jumpFailedRef = useRef(false);
+  // 2026-12-08 日次 #19: ?message= ジャンプの失敗時刻（ms）。30 秒経てば再試行する。
+  const jumpFailedRef = useRef(0);
   // 返信ジャンプの around 取得で見つからなかった id (再取得しない)。
-  const replyJumpFailedRef = useRef<Set<string>>(new Set());
+  // 2026-12-08 日次 #19: 返信ジャンプで失敗した id → 失敗時刻。30 秒経てば再試行する。
+  const replyJumpFailedRef = useRef<Map<string, number>>(new Map());
   // 2026-11-24 日次 #9: ジャンプ失敗は無言にしない（削除済み返信元が典型）。
   const toastJumpFailed = () => {
     window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "メッセージが見つかりませんでした", kind: "discord" } }));
@@ -4390,7 +4485,7 @@ function VoiceChatSidebar({
     setLoadingMore(false);
     jumpedToMessageRef.current = false;
     jumpFetchingRef.current = false;
-    jumpFailedRef.current = false;
+    jumpFailedRef.current = 0;
     replyJumpFailedRef.current.clear();
     setNewMessageCount(0);
     setIsNearBottom(true);
@@ -4436,10 +4531,14 @@ function VoiceChatSidebar({
   const [searchExtra, setSearchExtra] = useState<any[]>([]);
   const [searchExtraHasMore, setSearchExtraHasMore] = useState<boolean | null>(null);
   const [searchLoadingMore, setSearchLoadingMore] = useState(false);
+  // 2026-12-08 連続スイープ 0741 #5: 「さらに表示」の世代ガード
+  // （テキスト側と同じ。クエリ切替で世代を進め、飛行中の旧クエリ応答は破棄する）。
+  const searchLoadMoreSeqRef = useRef(0);
   useEffect(() => {
     setSearchExtra([]);
     setSearchExtraHasMore(null);
     setSearchLoadingMore(false);
+    searchLoadMoreSeqRef.current++;
   }, [debouncedSearchQuery]);
   const searchFirstPage: any[] = Array.isArray(searchResults) ? searchResults : (searchResults?.results ?? []);
   const searchFirstHasMore = Array.isArray(searchResults) ? searchFirstPage.length >= 50 : !!searchResults?.hasMore;
@@ -4455,11 +4554,15 @@ function VoiceChatSidebar({
   const loadMoreSearch = async () => {
     if (searchLoadingMore || !searchHasMore || !searchList.length) return;
     const last = searchList[searchList.length - 1];
+    // 2026-12-08 連続スイープ 0741 #5: 世代を進め、応答時に世代が
+    // 変わっていれば旧クエリへの混入として破棄する。
+    const seq = ++searchLoadMoreSeqRef.current;
     setSearchLoadingMore(true);
     try {
       const res = await fetch(`/api/channels/${channelId}/messages?q=${encodeURIComponent(debouncedSearchQuery)}&before=${encodeURIComponent(last.createdAt)}&beforeId=${encodeURIComponent(last.id)}`);
       const page = await res.json().catch(() => ({}));
       if (!res.ok || (page as any)?.error) throw new Error(String((page as any)?.error || "検索に失敗しました"));
+      if (seq !== searchLoadMoreSeqRef.current) return;
       const items: any[] = Array.isArray(page) ? page : (page?.results ?? []);
       const hasMore = Array.isArray(page) ? items.length >= 50 : !!page?.hasMore;
       setSearchExtra((prev) => {
@@ -4700,15 +4803,16 @@ function VoiceChatSidebar({
     };
     if (messagesViewportRef.current?.querySelector(`[data-message-id="${replyId}"]`)) { scrollToReply(); return; }
     // 未読込メッセージは ?message= ジャンプと同じ around 取得で読み込んでからスクロールする。
-    if (jumpFetchingRef.current || replyJumpFailedRef.current.has(replyId)) return;
+    const replyFailedAt = replyJumpFailedRef.current.get(replyId);
+    if (jumpFetchingRef.current || (replyFailedAt !== undefined && Date.now() - replyFailedAt < 30_000)) return;
     jumpFetchingRef.current = true;
     void (async () => {
       try {
         const res = await fetch(`/api/channels/${channelId}/messages?around=${encodeURIComponent(replyId)}`);
-        if (!res.ok) { replyJumpFailedRef.current.add(replyId); toastJumpFailed(); return; }
+        if (!res.ok) { replyJumpFailedRef.current.set(replyId, Date.now()); toastJumpFailed(); return; }
         const around = await res.json().catch(() => []);
         if (!Array.isArray(around) || around.length === 0 || !around.some((m: any) => m.id === replyId)) {
-          replyJumpFailedRef.current.add(replyId);
+          replyJumpFailedRef.current.set(replyId, Date.now());
           toastJumpFailed();
           return;
         }
@@ -4721,9 +4825,10 @@ function VoiceChatSidebar({
           });
           return all;
         });
+        replyJumpFailedRef.current.delete(replyId);
         requestAnimationFrame(() => { requestAnimationFrame(scrollToReply); });
       } catch {
-        replyJumpFailedRef.current.add(replyId);
+        replyJumpFailedRef.current.set(replyId, Date.now());
         toastJumpFailed();
       } finally {
         jumpFetchingRef.current = false;
@@ -4735,7 +4840,7 @@ function VoiceChatSidebar({
   // そのメッセージへジャンプする。対象が最新 50 件に無い場合は around で
   // 読み込んでからジャンプする（テキスト側と同じ仕組み）。
   useEffect(() => {
-    if (!messages?.length || jumpedToMessageRef.current || jumpFailedRef.current) return;
+    if (!messages?.length || jumpedToMessageRef.current || (jumpFailedRef.current && Date.now() - jumpFailedRef.current < 30_000)) return;
     let targetId: string | null = null;
     try { targetId = new URLSearchParams(window.location.search).get("message"); } catch {}
     if (!targetId) return;
@@ -4750,10 +4855,10 @@ function VoiceChatSidebar({
     void (async () => {
       try {
         const res = await fetch(`/api/channels/${channelId}/messages?around=${encodeURIComponent(targetId)}`);
-        if (!res.ok) { jumpFailedRef.current = true; toastJumpFailed(); return; }
+        if (!res.ok) { jumpFailedRef.current = Date.now(); toastJumpFailed(); return; }
         const around = await res.json().catch(() => []);
         if (!Array.isArray(around) || around.length === 0 || !around.some((m: any) => m.id === targetId)) {
-          jumpFailedRef.current = true;
+          jumpFailedRef.current = Date.now();
           toastJumpFailed();
           return;
         }
@@ -4767,7 +4872,7 @@ function VoiceChatSidebar({
           return all;
         });
       } catch {
-        jumpFailedRef.current = true;
+        jumpFailedRef.current = Date.now();
         toastJumpFailed();
       } finally {
         jumpFetchingRef.current = false;
@@ -4793,6 +4898,11 @@ function VoiceChatSidebar({
   const sendingRef = useRef(false);
   const [sending, setSending] = useState(false);
   const send = async (opts?: { text?: string; images?: string[]; keepDraft?: boolean }) => {
+    // 2026-12-08 日次 #5: スローモード中は送信しない（サーバーの 429 より先に止める）。
+    if (slowmodeRemaining > 0) {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: `スローモード中です。あと${slowmodeRemaining}秒待ってください`, kind: "discord" } }));
+      return;
+    }
     const content = opts?.text ?? text;
     const baseImages = opts?.images ?? images;
     if (!content.trim() && baseImages.length === 0 && pendingFiles.length === 0) return;
@@ -4803,7 +4913,11 @@ function VoiceChatSidebar({
     let finalImages = baseImages;
     if (pendingFiles.length > 0 && !opts?.images) {
       try {
-        const { urls, errors } = await uploadAttachments(pendingFiles.map((p) => p.file), "channels", Math.max(0, 4 - baseImages.length));
+        const { urls, errors, dropped } = await uploadAttachments(pendingFiles.map((p) => p.file), "channels", Math.max(0, 4 - baseImages.length));
+        // 2026-12-08 日次 #12: 上限で落とした添付があれば知らせる（upload.ts が返す dropped）。
+        if (dropped > 0) {
+          window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: `画像は4枚までです。${dropped}件は追加しませんでした`, kind: "discord" } }));
+        }
         if (errors.length > 0) {
           window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: errors[0], kind: "discord" } }));
           sendingRef.current = false;
@@ -5172,8 +5286,8 @@ function VoiceChatSidebar({
                 )}
                 {isEditing ? (
                   <div className="flex gap-1.5 mt-1">
-                    <input className="input flex-1 text-sm" value={editText} onChange={(e) => setEditText(e.target.value)}
-                      onKeyDown={(e) => { if (e.key === "Enter") saveEdit(); if (e.key === "Escape") setEditingId(null); }} autoFocus data-editing-message />
+                    <textarea className="input flex-1 text-sm" rows={Math.min(8, Math.max(1, editText.split("\n").length))} value={editText} onChange={(e) => setEditText(e.target.value)}
+                      onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); saveEdit(); } if (e.key === "Escape") setEditingId(null); }} autoFocus data-editing-message />
                     <button className="btn text-xs" onClick={saveEdit}>保存</button>
                     <button className="btn-ghost text-xs" onClick={() => setEditingId(null)}>キャンセル</button>
                   </div>
@@ -5364,6 +5478,12 @@ function VoiceChatSidebar({
         <div className="border-t border-app p-4 text-center text-sm text-muted">このチャンネルではメッセージを送信できません</div>
       ) : (
       <div className="chat-composer relative mobile-composer-shell channel-composer">
+        {(slowmodeRemaining > 0 || text.trim().length > 0) && (
+          <div className="flex items-center justify-between px-3 pt-1.5 text-[11px] text-muted">
+            <span>{slowmodeRemaining > 0 ? `スローモード中です。あと${slowmodeRemaining}秒待ってください` : ""}</span>
+            <span>{text.trim().length > 0 ? `${text.trim().length} / 2000` : ""}</span>
+          </div>
+        )}
         {showEmoji && <EmojiPicker open={showEmoji} onClose={() => setShowEmoji(false)} onSelect={insertEmoji} />}
         {showGif && <GifPicker onSelect={addGif} onClose={() => setShowGif(false)} />}
         {replyTo && (
@@ -5411,7 +5531,8 @@ function VoiceChatSidebar({
             value={text}
             onChange={handleTextChange}
             onSubmit={send}
-            allowSpecialMentions
+            allowSpecialMentions={canSpecialMention}
+            maxLength={2000}
             mobileEnterCreatesNewLine
             multiline
             onFiles={stageFiles}
@@ -5426,12 +5547,12 @@ function VoiceChatSidebar({
           <button onClick={() => setShowGif((v) => !v)} className="chat-composer-icon-btn" title="GIF" aria-label="GIF">
             <span className="text-[11px] font-extrabold leading-none">GIF</span>
           </button>
-          <VoiceMessageRecorder folder="channels" disabled={images.length >= 4} onRecorded={(url) => setImages((current) => [...current, url].slice(0, 4))} />
-                    <button className="chat-composer-send shrink-0" onClick={() => send()} disabled={(!text.trim() && images.length === 0 && pendingFiles.length === 0) || sending} aria-label="送信"><Send size={14} /></button>
+          <VoiceMessageRecorder folder="channels" disabled={images.length + pendingFiles.length >= 4} onRecorded={(url) => setImages((current) => [...current, url].slice(0, 4))} />
+                    <button className="chat-composer-send shrink-0" onClick={() => send()} disabled={(!text.trim() && images.length === 0 && pendingFiles.length === 0) || sending || slowmodeRemaining > 0} aria-label="送信"><Send size={14} /></button>
         </div>
       </div>
       )}
-      {showPinned && <PinnedMessagesModal channelId={channelId} onClose={() => setShowPinned(false)} />}
+      {showPinned && <PinnedMessagesModal channelId={channelId} onClose={() => setShowPinned(false)} onJump={(id) => { setShowPinned(false); jumpToReply(id); }} onUnpin={(m) => togglePin(m)} />}
     </aside>
   );
 }

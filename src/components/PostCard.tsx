@@ -117,6 +117,9 @@ function PostCard({
   // 11:41 #13: ブックマークの付け外しを親へ通知する (任意)。
   // ブックマークページでは解除時に一覧から外すために使う。
   onBookmarkChange,
+  // 2026-12-08 1141 #4: いいねの付け外しを親へ通知する (任意)。
+  // プロフィールの「いいね」タブでは解除時に一覧から外すために使う。
+  onLikeChange,
   // 2026-11-27 プロフィール密度 Team B: プロフィール専用のコンパクト表示。
   // true のときだけ上下パディングとアクション行の余白を詰める。既定 false
   // では従来の見た目と完全同一 (他ページへの影響ゼロ)。呼び出し側の配線
@@ -137,6 +140,7 @@ function PostCard({
   size?: "default" | "large";
   onNotInterested?: (kind: "post" | "author", post: any) => void;
   onBookmarkChange?: (bookmarked: boolean, post: any) => void;
+  onLikeChange?: (liked: boolean, post: any) => void;
   /** プロフィール専用のコンパクト表示 (既定 false = 従来どおり)。true のときだけ上下パディング等を詰める。 */
   compact?: boolean;
   onPosted?: (post: any) => void;
@@ -147,6 +151,9 @@ function PostCard({
 
   const [reposted, setReposted] = useState<boolean>(!!post.reposted);
   const [rpCount, setRpCount] = useState<number>(post._count?.reposts || 0);
+  // 2026-12-08 0341 #6: 返信件数も post:counts でライブ更新できるよう state 化する
+  // (従来は post._count?.replies を直接読むだけで、限定返信の件数配信を受けられなかった)。
+  const [replyCount, setReplyCount] = useState<number>(post._count?.replies || 0);
   // 2026-11-28 0341 #13: 引用件数も post:counts でライブ更新する
   // (従来は post._count?.quotedBy を読むだけで、引用されても件数が変わらなかった)。
   const [quoteCount, setQuoteCount] = useState<number>(post._count?.quotedBy ?? 0);
@@ -252,11 +259,16 @@ function PostCard({
   useEffect(() => {
     setEditOverride((prev) => {
       if (!prev) return prev;
+      // 2026-12-08 1141 #3: 公開範囲・返信制限・センシティブだけの他タブ編集は
+      // editedAt が変わらないため、値の変化でも上書きを捨てる。
+      if (post.visibility !== prev.visibility || post.replyPolicy !== prev.replyPolicy || post.isSensitive !== prev.isSensitive) return null;
       if (!post.editedAt || !prev.editedAt) return prev;
-      if (new Date(post.editedAt).getTime() > new Date(prev.editedAt).getTime() && post.content !== prev.content) return null;
+      // 2026-12-08 1141 #2: 画像だけの他タブ編集も拾うため、本文の変化は
+      // 要求しない (editedAt が新しければ捨てる)。
+      if (new Date(post.editedAt).getTime() > new Date(prev.editedAt).getTime()) return null;
       return prev;
     });
-  }, [post.editedAt, post.content]);
+  }, [post.editedAt, post.content, post.visibility, post.replyPolicy, post.isSensitive]);
   const displayContent = editOverride?.content ?? post.content;
   const displayImages = editOverride?.images ?? images;
   const displayVisibility = editOverride?.visibility ?? post.visibility;
@@ -364,8 +376,9 @@ function PostCard({
     if (repostBusyRef.current) return;
     setReposted(!!post.reposted);
     setRpCount(post._count?.reposts || 0);
+    setReplyCount(post._count?.replies || 0);
     setQuoteCount(post._count?.quotedBy ?? 0);
-  }, [post.id, post.reposted, post._count?.reposts, post._count?.quotedBy]);
+  }, [post.id, post.reposted, post._count?.reposts, post._count?.replies, post._count?.quotedBy]);
 
   // 11:41 #10: いいね/リポスト件数のライブ更新。
   // サーバー側 (reaction / repost ルート) が `post:counts`
@@ -383,6 +396,8 @@ function PostCard({
     const onCounts = (payload: any) => {
       if (!payload || payload.postId !== post.id) return;
       if (typeof payload.reposts === "number") setRpCount(payload.reposts);
+      // 2026-12-08 0341 #6: 限定返信の件数だけの配信 (post:counts { replies }) を受ける。
+      if (typeof payload.replies === "number") setReplyCount(payload.replies);
       // 2026-11-28 0341 #13: 引用件数も post:counts で更新する
       // (サーバーは引用作成時に quotes を配信する)。
       if (typeof payload.quotes === "number") setQuoteCount(payload.quotes);
@@ -520,7 +535,9 @@ function PostCard({
       alert(`制御文字${bad ? ` (${bad})` : ""} が含まれているため投稿できません。見えない文字を削除してから再度お試しください。`);
       return;
     }
-    if (!quoteText.trim() && !post.id) return;
+    // 2026-12-08 0341 #4: 本文・画像なしの「空の引用」を作れないようにする
+    // (従来の `!post.id` は常に偽のデッドコードで、引用件数だけ +1 されていた)。
+    if (!quoteText.trim() && quoteImages.length === 0) return;
     // 2026-12-06 日次 #9: 引用でもチャットコマンドを展開する
     // (メインのコンポーザー PostComposer.tsx:676 と同じ流儀。
     // 従来は /tableflip 等が文字通り投稿されていた)。
@@ -591,6 +608,8 @@ function PostCard({
         throw err;
       }
       playUiSound("react");
+      // 2026-12-08 1141 #4: 成功したときだけ親へ通知する (失敗時はローカルを戻すだけ)。
+      onLikeChange?.(!wasLiked, post);
       // 通知は /api/posts/[id]/reaction 側(サーバー)で保存 + プッシュ済み
     } catch (e: any) {
       // 2026-11-22 日次 #9: 失敗時に無言で戻さない。
@@ -1335,11 +1354,11 @@ function PostCard({
             <div className={`post-actions ${compact ? "mt-2" : "mt-3"} text-muted text-sm`} data-no-thread-link onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
               {linkToThread && !replyBlocked ? (
                 <Link href={`/post/${post.id}?reply=1`} className="icon-action hover:text-[var(--action-reply)]" style={{ "--hover-bg": "var(--action-reply-bg)" } as React.CSSProperties}>
-                  <MessageCircle size={actionIconSize} /> {size !== "large" && (<span key={post._count?.replies} className="count-bump tabular-nums">{formatCount(post._count?.replies || 0)}</span>)}
+                  <MessageCircle size={actionIconSize} /> {size !== "large" && (<span key={replyCount} className="count-bump tabular-nums">{formatCount(replyCount)}</span>)}
                 </Link>
               ) : (
                 <span className={`icon-action ${replyBlocked ? "opacity-40" : ""}`} title={replyBlocked ? "メンションされたアカウントのみ返信できます" : undefined} aria-disabled={replyBlocked ? true : undefined}>
-                  <MessageCircle size={actionIconSize} /> {size !== "large" && (<span className="tabular-nums">{formatCount(post._count?.replies || 0)}</span>)}
+                  <MessageCircle size={actionIconSize} /> {size !== "large" && (<span className="tabular-nums">{formatCount(replyCount)}</span>)}
                 </span>
               )}
               <div className={`relative ${showRepostMenu ? "z-30" : ""}`}>
@@ -1468,7 +1487,7 @@ function PostCard({
               </div>
               <div className="flex gap-2">
                 <button className="btn-ghost" onClick={() => setQuoteOpen(false)}>キャンセル</button>
-                <button className="btn" onClick={submitQuote} disabled={quoteLoading || quoteText.length > 500}>{quoteLoading ? "送信中..." : "投稿"}</button>
+                <button className="btn" onClick={submitQuote} disabled={quoteLoading || quoteText.length > 500 || (!quoteText.trim() && quoteImages.length === 0)}>{quoteLoading ? "送信中..." : "投稿"}</button>
               </div>
             </div>
           </div>

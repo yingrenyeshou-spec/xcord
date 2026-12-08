@@ -112,7 +112,15 @@ export type HealKind =
   | "corn"
   | "pepper"
   | "mushroom"
-  | "slurpmushroom";
+  | "slurpmushroom"
+  // D-34（52巡・時限性が解消し Infinite S1 の生きた乖離）／D-64／D-65
+  // （2026-12-08 A班）：投擲式スプラッシュ系。Infinite S1 v44.00 の復帰組。
+  // chugsplash＝チャグスプラッシュ（レア・20効果HP）、
+  // chilichugsplash＝チリチャグスプラッシュ（エキゾチック・20効果HP＋
+  // 60秒速度ブースト）、shieldkeg＝シールドケグ（レア・樽設置型の持続回復）。
+  | "chugsplash"
+  | "chilichugsplash"
+  | "shieldkeg";
 export interface HealDef {
   id: HealKind;
   name: string;
@@ -127,6 +135,13 @@ export interface HealDef {
   maxStack: number;
   /** 移動しながら使えるか（スラープジュースのみ true。D-9）。 */
   canUseWhileMoving?: boolean;
+  // D-34／D-64／D-65（2026-12-08 A班）：投擲系の回復の届け方。
+  // "channel"（既定）＝その場で使う従来型。"splash"＝投げて着弾で
+  // 半径内の味方全員に即時効果（チャグ／チリチャグスプラッシュ）。
+  // "keg"＝投げて着弾で樽プロップを設置し持続回復（シールドケグ）。
+  // 投擲系は startHeal の満タン判定を素通りし、チャンネル完了時は
+  // updateHeal が pendingSplashKind を立て、エンジンが効果を適用する。
+  delivery?: "channel" | "splash" | "keg";
 }
 
 export type BuildMaterial = "wood" | "brick" | "metal";
@@ -342,6 +357,27 @@ export interface ThrownHeal {
   kind: HealKind;
   amount: number;
   owner: FighterState;
+}
+
+/**
+ * 設置されたシールドケグ（D-64・2026-12-08 A班）。
+ * 本家（Fortnite Wiki「Shield Keg」）：投げると樽が設置され、1タイル
+ * 半径内の味方へ 2シールド／ティック・4シールド／秒で 30秒間
+ * （合計 120シールド）。樽は体力 100 の破壊可能なプロップ。
+ * ThrownHeal と同じく GameState には載せず、エンジン内の WeakMap で
+ * 持つ（シリアライズ対象外にするため）。描画班は getShieldKegs で
+ * 一覧を取り、味方マーカー表示に使う。
+ */
+export interface ShieldKeg {
+  id: number;
+  pos: Vec3;
+  /** 樽の残り体力（初期値 SHIELD_KEG_HP = 100。0 以下で破壊）。 */
+  hp: number;
+  owner: FighterState;
+  /** 設置からの経過秒。SHIELD_KEG_DURATION_SECONDS（30秒）で消える。 */
+  elapsed: number;
+  /** 適用済みティック数（0.5秒ごと・SHIELD_KEG_TICK_AMOUNT ずつ）。 */
+  ticked: number;
 }
 
 export type PropKind = "tree" | "rock" | "car" | "house" | "bush";
@@ -849,6 +885,22 @@ export interface FighterState {
    * 残り時間 > 0 の間、stepMovement が移動速度に ×1.4（設計値）を掛ける。
    */
   pepperBoostLeft?: number;
+  /**
+   * チリチャグスプラッシュの速度ブーストの残り時間（秒。D-65・
+   * 2026-12-08 A班）。スプラッシュを受けたときに 60秒を入れ、
+   * updateHeal が減らす。残り時間 > 0 の間、stepMovement が移動速度に
+   * ×CHILI_SPEED_MULT（暫定 1.4・未確認）を掛ける。ペッパーと同時の
+   * 場合は倍率の大きい方だけを掛ける（二重掛けしない）。
+   */
+  chiliBoostLeft?: number;
+  /**
+   * 投擲スプラッシュ系のチャンネルが完了し、エンジンによる着弾効果の
+   * 適用待ちの種別（D-34／D-64／D-65・2026-12-08 A班）。
+   * updateHeal がチャンネル完了時に立て、エンジンの stepHeal が
+   * 範囲回復（splash）／樽設置（keg）を適用して消す。
+   * null / 未設定 = 適用待ちなし。
+   */
+  pendingSplashKind?: HealKind | null;
   /**
    * 装備時間の終了時刻（ゲーム内秒。1102 #3）。
    * 武器を切り替えた直後はこの時刻まで発射できない（ダブルポンプ封じ）。

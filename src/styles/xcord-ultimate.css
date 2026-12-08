@@ -1740,11 +1740,35 @@ html[data-ui-mode="hybrid"] .profile-banner {
   border: 0 !important;
   background-size: cover !important;
 }
+/* 2026-12-08 サポートチケット cmxdxhj1j000swus7qiwliw3b「プロフィール画面が
+   小さくて変」: 従来 margin-top: -56px が page.tsx のヘッダー行 -mt-12 /
+   md:-mt-[68px] と二重にかかり、デスクトップでは 132px アバターのうち
+   124px がバナー上に乗り (下に 8px しか出ない)、モバイルではアバターが
+   バナー内に 100% 収まっていた。ヘッダー行の負マージンだけを残し、
+   Xと同じくアバターがバナー境界を半分ずつまたぐ形に戻す。 */
 html[data-ui-mode="discord"] .profile-inner,
 html[data-ui-mode="hybrid"] .profile-inner {
-  width: min(600px, calc(100% - 32px)) !important;
-  margin: -56px auto 0 !important;
+  width: min(900px, calc(100% - 32px)) !important;
+  margin: 0 auto !important;
   padding: 0 16px !important;
+}
+/* 同チケット「小さい」: 既定の hybrid/discord ではタイムラインが 900px
+   なのにプロフィールだけ 600px で、画面中央の狭い島に見えていた。
+   本文・タブ・投稿一覧・ヘッダー・ハイライト/リスト欄をタイムラインと
+   同じ 900px に揃える。Xモードは本家X準拠の 600px のまま変えない。 */
+html[data-ui-mode="discord"] .profile-tabs,
+html[data-ui-mode="hybrid"] .profile-tabs,
+html[data-ui-mode="discord"] .profile-posts,
+html[data-ui-mode="hybrid"] .profile-posts,
+html[data-ui-mode="discord"] .profile-shell > section,
+html[data-ui-mode="hybrid"] .profile-shell > section {
+  width: min(900px, calc(100% - 32px)) !important;
+  margin-left: auto !important;
+  margin-right: auto !important;
+}
+html[data-ui-mode="discord"] .profile-shell > header,
+html[data-ui-mode="hybrid"] .profile-shell > header {
+  max-width: 900px !important;
 }
 html[data-ui-mode="discord"] .profile-header-row,
 html[data-ui-mode="hybrid"] .profile-header-row {
@@ -1984,7 +2008,10 @@ html[data-ui-mode="hybrid"] *::-webkit-scrollbar-thumb:hover {
   }
   html[data-ui-mode="discord"] .profile-inner,
   html[data-ui-mode="hybrid"] .profile-inner {
-    width: min(600px, calc(100% - 24px)) !important;
+    /* 2026-12-08 チケット cmxdxhj1j000swus7qiwliw3b: タブ・投稿一覧と同じ
+       100%-32px に統一 (従来 -24px で本文だけ 8px 広くずれていた)。
+       900px はデスクトップ用の上限で、767px 以下では 100%-32px が効く。 */
+    width: min(900px, calc(100% - 32px)) !important;
   }
   html[data-ui-mode="discord"] .xc-follow-wrap,
   html[data-ui-mode="hybrid"] .xc-follow-wrap,

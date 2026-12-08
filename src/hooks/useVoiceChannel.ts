@@ -642,7 +642,9 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
         ? "このボイスチャンネルは満員です"
         : reason === "timeout"
           ? "タイムアウト中はボイスチャンネルに参加できません"
-          : "ボイスチャンネルに参加できませんでした";
+          : reason === "channel-deleted"
+            ? "チャンネルが削除されたため、通話を終了しました"
+            : "ボイスチャンネルに参加できませんでした";
       window.dispatchEvent(new CustomEvent("app:toast", { detail: { text } }));
     };
 
@@ -1022,24 +1024,56 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
     // (m-line の追加には再ネゴシエーションが必要)。addTrack した PC は
     // 覚えておき、後で再 offer する (toggleVideo と同じ方式)。
     const renegotiateTargets: string[] = [];
+    // 2026-12-08 0541 #4: replaceTrack／addTrack は1台ずつ try/catch する。
+    // 失敗 (相手の切断と重なった等) を握りつぶすと、共有トラックだけ生き残って
+    // ブラウザの「画面を共有中」表示が残る。失敗したら共有自体を取りやめる。
+    const addedVideoSenders: { pc: RTCPeerConnection; sender: RTCRtpSender }[] = [];
+    let shareFailed = false;
     for (const [socketId, pc] of pcsRef.current.entries()) {
-      const sender = pc.getSenders().find((s) => s.track?.kind === "video");
-      if (sender) await sender.replaceTrack(screenTrack);
-      // #1(a): ストリーム無しで addTrack すると受信側の ontrack で
-      // e.streams が空になり、既存ストリーム (音声含む) が undefined で
-      // 上書きされて共有者の声が止まる。ローカルストリームを渡すことで
-      // 受信側は音声＋画面の入ったストリームを受け取る。
-      else {
-        pc.addTrack(screenTrack, localStreamRef.current ?? new MediaStream([screenTrack]));
-        renegotiateTargets.push(socketId);
+      try {
+        const sender = pc.getSenders().find((s) => s.track?.kind === "video");
+        if (sender) await sender.replaceTrack(screenTrack);
+        // #1(a): ストリーム無しで addTrack すると受信側の ontrack で
+        // e.streams が空になり、既存ストリーム (音声含む) が undefined で
+        // 上書きされて共有者の声が止まる。ローカルストリームを渡すことで
+        // 受信側は音声＋画面の入ったストリームを受け取る。
+        else {
+          const added = pc.addTrack(screenTrack, localStreamRef.current ?? new MediaStream([screenTrack]));
+          addedVideoSenders.push({ pc, sender: added });
+          renegotiateTargets.push(socketId);
+        }
+        // #12: システム音声はマイクとは別の音声トラックとして送る
+        // （マイクの sender を replaceTrack すると自分の声が消えるため）。
+        // addTrack は新しい m-line になるので再ネゴシエーションが必要。
+        if (screenAudioTrack && screenAudioTrack.readyState === "live") {
+          pc.addTrack(screenAudioTrack, new MediaStream([screenAudioTrack]));
+          if (!renegotiateTargets.includes(socketId)) renegotiateTargets.push(socketId);
+        }
+      } catch {
+        shareFailed = true;
+        break;
       }
-      // #12: システム音声はマイクとは別の音声トラックとして送る
-      // （マイクの sender を replaceTrack すると自分の声が消えるため）。
-      // addTrack は新しい m-line になるので再ネゴシエーションが必要。
-      if (screenAudioTrack && screenAudioTrack.readyState === "live") {
-        pc.addTrack(screenAudioTrack, new MediaStream([screenAudioTrack]));
-        if (!renegotiateTargets.includes(socketId)) renegotiateTargets.push(socketId);
+    }
+    if (shareFailed) {
+      // 追加しただけの sender は外し、差し替え済みの sender はカメラへ戻す。
+      // 戻せなくても共有トラックは下で止めるため黒画面は残らない。
+      for (const { pc, sender } of addedVideoSenders) { try { pc.removeTrack(sender); } catch {} }
+      const cameraTrack = cameraTrackRef.current;
+      for (const pc of pcsRef.current.values()) {
+        const sender = pc.getSenders().find((s) => s.track === screenTrack);
+        if (sender) { try { await sender.replaceTrack(cameraTrack ?? null); } catch {} }
+        if (screenAudioTrack) {
+          const audioSender = pc.getSenders().find((s) => s.track === screenAudioTrack);
+          if (audioSender) { try { pc.removeTrack(audioSender); } catch {} }
+        }
       }
+      screenTrack.stop();
+      screenTrackRef.current = null;
+      screenAudioTrack?.stop();
+      screenAudioTrackRef.current = null;
+      setLocalScreenStream(null);
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "画面共有を開始できませんでした" } }));
+      return false;
     }
     // 再ネゴシエーション (addTrack した PC だけ)。失敗した PC は追加した
     // トラックを外すだけにし、ピアは外さない（D-13 と同じ方針。画面共有の
@@ -1285,9 +1319,28 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
       const newTrack = newStream.getAudioTracks()[0];
       if (!newTrack) return;
       newTrack.enabled = oldTrack.enabled;
+      // 2026-12-08 0541 #9: replaceTrack は1台ずつ try/catch する
+      // (toggleAudio の再取得と同じ方式)。失敗した PC があるまま進むと
+      // 新マイクが誰にも止められず残る。全台失敗なら新マイクを止めて
+      // 旧トラックのままにし、表示も元に戻す。
+      let replaced = 0;
+      let attempted = 0;
+      // 2026-12-08 日次 #25: 「最初の音声 sender」ではなく、交換対象の旧マイク
+      // トラックそのものを指定する。画面共有中はシステム音声が 2 本目の音声
+      // sender として存在し、kind 判定だと並び次第でシステム音声をマイクに
+      // 置き換えてしまう（toggleAudio の再取得経路と同じ方式）。
       for (const pc of pcsRef.current.values()) {
-        const sender = pc.getSenders().find((s) => s.track?.kind === "audio");
-        await sender?.replaceTrack(newTrack);
+        const sender = pc.getSenders().find((s) => s.track === oldTrack);
+        if (!sender) continue;
+        attempted += 1;
+        try { await sender.replaceTrack(newTrack); replaced += 1; } catch {}
+      }
+      if (attempted > 0 && replaced === 0) {
+        newTrack.stop();
+        noiseSuppressionRef.current = !next;
+        setNoiseSuppressionState(!next);
+        try { localStorage.setItem("xcord.voice.noiseSuppression", !next ? "1" : "0"); } catch {}
+        return;
       }
       oldTrack.stop();
       stream.removeTrack(oldTrack);

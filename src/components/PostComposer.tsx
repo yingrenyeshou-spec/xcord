@@ -124,6 +124,8 @@ export default function PostComposer({
   const [isSensitive, setIsSensitive] = useState(false);
   const [showSchedule, setShowSchedule] = useState(false);
   const [showGif, setShowGif] = useState(false);
+  // 2026-12-08 1141 #10: スレッド追加分の GIF ピッカーを開いている追加分の index (null = 閉)。
+  const [extraGifIndex, setExtraGifIndex] = useState<number | null>(null);
   // 2026-11-27 AI-UI 第3波 B-C08: 予約日時は日付と時刻を分けて入力する。
   // scheduledAt は導出値（"YYYY-MM-DDTHH:mm"、どちらか空なら ""）。
   // カスタムカレンダーピッカーは作らない（別ラウンド）。
@@ -391,7 +393,8 @@ export default function PostComposer({
       (extras.some((ex) => ex.content.trim() || ex.images.length > 0) && !!resumeThreadId));
 
   // GIF ピッカーで選んだ GIF を画像添付として追加する（最大4件）。
-  const addGif = (gif: { url: string; title: string }) => {
+  // 2026-12-08 1141 #10: target.index 付きならスレッド追加分へ付ける。
+  const addGif = (gif: { url: string; title: string }, target?: { index: number }) => {
     // 日次 11-16 #4: 投票と画像は同時に付けられない。
     // 2026-11-24 1941 #12: 投票がある状態で GIF を選んでも投票を無言で
     // 消さない (トーストで断る)。投票ボタン側でピッカーを閉じるのが主対策で、
@@ -399,18 +402,33 @@ export default function PostComposer({
     if (poll) {
       window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "投票付きの投稿にGIFは付けられません", kind: "discord" } }));
       setShowGif(false);
+      setExtraGifIndex(null);
       return;
     }
     // 2026-11-23 1141 #11: 同じ GIF を 2 回選んでも重複して添付しない。
     // 2026-11-23 0341 #19: 4 件の状態で選んでも無言で消えないよう知らせる。
-    if (images.includes(gif.url)) {
+    const targetImages = target ? extras[target.index]?.images ?? [] : images;
+    if (targetImages.includes(gif.url)) {
       window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "このGIFは既に追加されています", kind: "discord" } }));
       setShowGif(false);
+      setExtraGifIndex(null);
       return;
     }
-    if (images.length >= 4) {
+    if (targetImages.length >= 4) {
       window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "画像は4枚までです", kind: "discord" } }));
       setShowGif(false);
+      setExtraGifIndex(null);
+      return;
+    }
+    if (target) {
+      setExtras((prev) =>
+        prev.map((ex, j) => {
+          if (j !== target.index) return ex;
+          if (ex.images.includes(gif.url) || ex.images.length >= 4) return ex;
+          return { ...ex, images: [...ex.images, gif.url] };
+        })
+      );
+      setExtraGifIndex(null);
       return;
     }
     setImages((prev) => (prev.length >= 4 ? prev : [...prev, gif.url]));
@@ -1092,7 +1110,9 @@ export default function PostComposer({
             <div className="flex items-center justify-between mb-1">
               <span className="text-xs text-muted">{i + 2}件目</span>
               <button type="button" onClick={() => {
-                // 2026-11-26 1141 #4: 追加分が空になったら resumeThreadId を
+                // 2026-12-08 1141 #10: 追加分を消すときは GIF ピッカーも閉じる
+                // (index がずれて別の追加分に付くのを防ぐ)。
+                setExtraGifIndex(null);
                 // 消す (残っていると次が古いスレッドへの返信になる)。
                 // 2026-11-26 1141 #8: .mov 動画が無くなったら警告も消す。
                 // prev ベースで判定する (直前のペースト完了と競合しないよう)。
@@ -1157,6 +1177,20 @@ export default function PostComposer({
                 onMeta={(meta) => updateExtraWith(i, (ex) => ({ ...ex, attachmentMeta: [...(ex.attachmentMeta || []), ...meta] }))}
                 onVideoWarning={(w) => setVideoWarning(w)}
               />
+            </div>
+            {/* 2026-12-08 1141 #10: 追加分にも GIF ピッカーを付ける (メインと同型)。 */}
+            <div className="mt-2 relative">
+              <button
+                type="button"
+                onClick={() => setExtraGifIndex(extraGifIndex === i ? null : i)}
+                disabled={ex.images.length >= 4}
+                className="x-tool-btn"
+                title={ex.images.length >= 4 ? "画像は4枚までです" : "GIFを追加"}
+                aria-label="GIFを追加"
+              >
+                <span className="text-[11px] font-extrabold leading-none">GIF</span>
+              </button>
+              {extraGifIndex === i && <GifPicker onSelect={(gif) => addGif(gif, { index: i })} onClose={() => setExtraGifIndex(null)} />}
             </div>
             {/* 2026-11-17 19:41 連続スイープ #3: 追加分の alt 入力 (メインと同じ)。
                 2026-11-29 連続スイープ 1941 #14: 動画にも出す (メインと同じ)。 */}
@@ -1303,6 +1337,10 @@ export default function PostComposer({
                       <button className="px-3 py-1.5 text-sm rounded hover:bg-tertiary" onClick={() => setShowSchedule(false)}>キャンセル</button>
                       <button className="px-3 py-1.5 text-sm rounded accent-bg text-white disabled:opacity-50" disabled={!scheduleInRange || loading || !!poll || extras.length > 0 || (!content.trim() && images.length === 0 && !activeQuote)} onClick={schedulePost}>予約する</button>
                     </div>
+                    {/* 2026-12-08 1141 #8: 範囲外のときは理由を表示する (従来はボタンが無言で無効だった)。 */}
+                    {(scheduleDate || scheduleTime) && !scheduleInRange && (
+                      <div className="text-xs text-red-400">現在より後の日時を選んでください (1分後〜30日後の範囲)。</div>
+                    )}
                   </div>
                 )}
               </div>

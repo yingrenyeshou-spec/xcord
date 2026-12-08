@@ -13,6 +13,7 @@ import {
   EMOTICONS,
   TOYS,
   getEquippedSkin,
+  isOnePieceSaleActive,
   type ContrailDef,
   type FortniteSkin,
   type GliderDef,
@@ -101,7 +102,7 @@ export interface FortniteLobbyProps {
   onOpenSettings?: () => void;
 }
 
-type LobbyTab = "play" | "locker" | "shop" | "battlepass" | "quests" | "compete";
+type LobbyTab = "play" | "locker" | "shop" | "battlepass" | "quests" | "compete" | "career";
 
 /** 最後に選んだモードの保存先（2302 #10：本家は直前のモードを表示する）。 */
 export const LAST_MODE_KEY = "xcord:fortnite:lastMode";
@@ -169,6 +170,7 @@ const TABS: { id: LobbyTab; label: string }[] = [
   { id: "battlepass", label: "バトルパス" },
   { id: "quests", label: "クエスト" },
   { id: "compete", label: "Compete" },
+  { id: "career", label: "Career" },
 ];
 
 const QUALITY_LABELS: Record<FortniteLobbyProps["quality"], string> = {
@@ -614,12 +616,14 @@ const LOBBY_BACKGROUND_BY_SEASON: Record<string, string> = {
   スカイパイレーツ: "linear-gradient(160deg, #1b6b8f 0%, #0b2233 50%, #ff9a3d 130%)",
 };
 
-/** ワンピースコラボが開催中か（コラボバナーの表示と連動。現在は開催中のため true）。
- * コラボ終了時は false にするとシーズンごとの背景になる。 */
-export const FORTNITE_ONEPIECE_COLLAB_ACTIVE = true;
+/** ワンピースコラボが開催中か（L-46・2026-12-08 D班：ハードコード true を廃止。
+ * ショップ側と同じ isOnePieceSaleActive()（fortniteCosmetics.ts。
+ * 販売終了 2026-12-05 23:59 UTC）で判定するため、終了時刻の二重管理にならない。
+ * 2026-12-08 時点では販売終了済みのため false。 */
+export const FORTNITE_ONEPIECE_COLLAB_ACTIVE = isOnePieceSaleActive();
 
 /** シーズン名・コラボ開催状況からロビー背景のグラデーションを決める。 */
-export function getLobbyBackgroundGradient(seasonName: string, collabActive = FORTNITE_ONEPIECE_COLLAB_ACTIVE): string {
+export function getLobbyBackgroundGradient(seasonName: string, collabActive = isOnePieceSaleActive()): string {
   if (collabActive) return LOBBY_BACKGROUND_ONEPIECE;
   return LOBBY_BACKGROUND_BY_SEASON[seasonName] ?? LOBBY_BACKGROUND_DEFAULT;
 }
@@ -632,6 +636,9 @@ export default function FortniteLobby({
   onOpenSettings,
 }: FortniteLobbyProps): React.JSX.Element {
   const [tab, setTab] = useState<LobbyTab>("play");
+  /** L-47：Equip A Sprite で開くスプライト選択画面の開閉。スプライト系統自体が
+   * xcord にまだ無いため、一覧は空（所有スプライト 0件の表示のみ）。本格実装は別ラウンド。 */
+  const [spritePanelOpen, setSpritePanelOpen] = useState(false);
   const [skin, setSkin] = useState<FortniteSkin>(() => loadEquippedSkin());
   /** L-35 サイドキック：装備中の相棒（Team A の getEquippedSidekick を読む。未装備＝null）。 */
   const [sidekick, setSidekick] = useState<SidekickDef | null>(null);
@@ -1175,6 +1182,7 @@ export default function FortniteLobby({
 
       {/* ===== ワンピースコラボ（チケット2）：本家 Treasure Hunters
           （2026-11-01〜）ではゴーイングメリー号がバトルバスになる。 ===== */}
+      {isOnePieceSaleActive() && (
       <div
         data-testid="fortnite-lobby-onepiece"
         style={{
@@ -1196,6 +1204,7 @@ export default function FortniteLobby({
           バトルバスはゴーイングメリー号に！ルフィたちのスキンはショップをチェック
         </span>
       </div>
+      )}
 
       {/* ===== タブ ===== */}
       <div style={{ display: "flex", gap: 6, padding: "12px 18px 0", flexWrap: "wrap" }}>
@@ -1381,6 +1390,48 @@ export default function FortniteLobby({
                     );
                   })}
                 </div>
+                {/* L-47：Equip A Sprite（モード選択の下。本家はスプライト装備の入口）。
+                    スプライト系統自体が xcord に無いため、開くのは所有スプライト一覧
+                    （現状は空）の最小限の画面。本格実装は別ラウンド。 */}
+                <button
+                  type="button"
+                  data-testid="fortnite-equip-sprite"
+                  onClick={() => setSpritePanelOpen(true)}
+                  style={{
+                    marginTop: 8,
+                    padding: "10px 16px",
+                    borderRadius: 10,
+                    border: "1px solid rgba(255,255,255,0.4)",
+                    background: "rgba(255,255,255,0.12)",
+                    color: "#fff",
+                    fontSize: 15,
+                    fontWeight: 700,
+                    cursor: "pointer",
+                    textAlign: "left",
+                    width: "100%",
+                  }}
+                >
+                  🧚 Equip A Sprite
+                </button>
+                {spritePanelOpen && (
+                  <div
+                    data-testid="fortnite-sprite-panel"
+                    style={{ marginTop: 8, display: "flex", flexDirection: "column", gap: 8, background: "rgba(255,255,255,0.08)", borderRadius: 10, padding: "12px" }}
+                  >
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                      <span style={{ fontSize: 14, fontWeight: 700 }}>スプライト</span>
+                      <button
+                        type="button"
+                        data-testid="fortnite-sprite-panel-close"
+                        onClick={() => setSpritePanelOpen(false)}
+                        style={{ padding: "4px 12px", borderRadius: 999, border: "1px solid rgba(255,255,255,0.4)", background: "transparent", color: "#fff", cursor: "pointer", fontSize: 13 }}
+                      >
+                        閉じる
+                      </button>
+                    </div>
+                    <div style={{ fontSize: 13, opacity: 0.8 }}>スプライトはまだありません</div>
+                  </div>
+                )}
                 {/* チーム人数（Plan A・味方ボット。br / zeroBuild 選択時のみ表示）。 */}
                 {(selectedMode === "br" || selectedMode === "zeroBuild") && (
                   <div data-testid="fortnite-team-size" style={{ marginTop: 8, display: "flex", flexDirection: "column", gap: 8, background: "rgba(255,255,255,0.08)", borderRadius: 10, padding: "10px 12px" }}>
@@ -1647,6 +1698,28 @@ export default function FortniteLobby({
         {tab === "battlepass" && <FortniteBattlePass />}
         {tab === "quests" && <FortniteQuests />}
         {tab === "compete" && <FortniteCompete />}
+        {tab === "career" && (
+          <div data-testid="fortnite-career" style={{ display: "flex", flexDirection: "column", gap: 12, maxWidth: 560 }}>
+            <div style={{ fontSize: 20, fontWeight: 800 }}>Career</div>
+            {savedStats.matches === 0 ? (
+              <div style={{ fontSize: 14, background: "rgba(255,255,255,0.12)", borderRadius: 10, padding: "12px 18px" }}>
+                まだ戦績がありません
+              </div>
+            ) : (
+              <div
+                data-testid="fortnite-career-stats"
+                style={{ fontSize: 14, background: "rgba(255,255,255,0.12)", borderRadius: 10, padding: "12px 18px", lineHeight: 1.8 }}
+              >
+                <div>試合数： {savedStats.matches}</div>
+                <div>勝利数： {savedStats.wins}</div>
+                <div>勝率： {savedStats.matches > 0 ? `${((savedStats.wins / savedStats.matches) * 100).toFixed(1)}%` : "—"}</div>
+                <div>キル： {savedStats.kills}</div>
+                <div>1試合あたりのキル： {savedStats.matches > 0 ? (savedStats.kills / savedStats.matches).toFixed(2) : "—"}</div>
+                <div>最高順位： {savedStats.bestPlacement > 0 ? `#${savedStats.bestPlacement}` : "—"}</div>
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* エモートホイール（0902 #1）。Bキーで開く。8枠＋お気に入り＋エモーティコン。

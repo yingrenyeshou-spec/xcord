@@ -44,6 +44,16 @@ export type FortniteActionId =
   | "spray"
   | "pause"
   | "mute"
+  /**
+   * カーソルモード（M-39・2026-12-08 Team B。本家の「Cursor Mode」。
+   * Settings > Keyboard Controls > Misc。既定は Left Alt）。
+   * ポインターロックを一時的に解き、マウスカーソルを出して HUD 等を
+   * クリックできる状態にする（ポーズを開かずにカーソルだけ出す）。
+   * Esc によるポーズとは別系統。もう一度押すか画面（キャンバス）を
+   * クリックするとポインターロックを取り直す。モバイル・パッド操作には
+   * 影響しない（キーボード専用アクション）。
+   */
+  | "cursorMode"
   /** マップを開く（B-B7。旧注記では「マップUIがまだ無い」とされていたが
    * FortniteMapOverlay.tsx で実装済みのため、今回からバインド化する）。 */
   | "openMap"
@@ -704,6 +714,12 @@ export const FORTNITE_ACTIONS: FortniteActionDef[] = [
     note: "K-15・2026-11-28 25巡。本家は F キーで修理／アップグレード（Fortnite Wiki「Controls」）。xcord は F をつるはし／収穫に使っているため、F の役割整理が親判断待ちの間は既定は未割り当て（設定で割り当て可）。エンジン側は input.repairHeld で修理チャンネルが動く（fortniteEngine.ts の stepRepairInteract）。Game 側の held(\"repair\") 配線は 3人目班への申し送り。",
   },
   { id: "pause", label: "ポーズ", category: "その他" },
+  {
+    id: "cursorMode",
+    label: "カーソルモード",
+    category: "その他",
+    note: "左Alt（本家の既定。M-39）。ポインターロックを一時的に解き、マウスカーソルを出して HUD をクリックできます。ポーズとは別で、もう一度押すか画面をクリックすると視点に戻ります。キーボード専用でモバイル・パッドには影響しません。",
+  },
   { id: "mute", label: "ミュート切替", category: "その他" },
   {
     id: "openMap",
@@ -864,6 +880,9 @@ export const DEFAULT_FORTNITE_SETTINGS: FortniteSettings = {
     joinDance: keyBinding("KeyT"),
     spray: keyBinding("KeyY"),
     pause: keyBinding("Escape"),
+    // M-39（2026-12-08 Team B）：カーソルモード。既定は Left Alt
+    // （Wiki「Controls」・Wiki「Settings」・現行ガイドが一致）。
+    cursorMode: keyBinding("AltLeft"),
     mute: keyBinding("KeyO"),
     openMap: keyBinding("KeyM"),
     slot1: keyBinding("Digit1"),

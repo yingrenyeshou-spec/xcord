@@ -498,6 +498,10 @@ export function useWebRTCCall() {
         existingPc.close();
         pcsRef.current.delete(socketId);
         clearIceRecoveryTimer(socketId);
+        // 2026-12-08 0541 #8: 作り直した PC は ICE 再試行回数をリセットする
+        // (ボイス側 blitz #24(b) と同じ。引き継ぐと新しい PC なのに次の
+        // 一失敗で即切断される)。
+        iceRestartAttemptsRef.current.delete(socketId);
       }
       try {
         const pc = createPeerConnection(socketId, callId, stream);
@@ -528,6 +532,9 @@ export function useWebRTCCall() {
             pc.close();
             pcsRef.current.delete(fromSocketId);
             pc = createPeerConnection(fromSocketId, callId, stream);
+            // 2026-12-08 0541 #8: 作り直した PC は ICE 再試行回数をリセットする
+            // (ボイス側 blitz #24(b) と同じ)。
+            iceRestartAttemptsRef.current.delete(fromSocketId);
           }
           await pc.setRemoteDescription(new RTCSessionDescription(signal.sdp));
           const pending = pendingCandidatesRef.current.get(fromSocketId) || [];
@@ -852,20 +859,52 @@ export function useWebRTCCall() {
     // システム音声トラックが取れたら覚えておく（停止時に使う）。
     screenAudioTrackRef.current = screenAudioTrack;
     const renegotiateTargets: string[] = [];
+    // 2026-12-08 0541 #4: replaceTrack／addTrack は1台ずつ try/catch する。
+    // 失敗 (相手の切断と重なった等) を握りつぶすと、共有トラックだけ生き残って
+    // ブラウザの「画面を共有中」表示が残る。失敗したら共有自体を取りやめる。
+    const addedVideoSenders: { pc: RTCPeerConnection; sender: RTCRtpSender }[] = [];
+    let shareFailed = false;
     for (const [socketId, pc] of pcsRef.current.entries()) {
-      const sender = pc.getSenders().find((s) => s.track?.kind === "video");
-      if (sender) await sender.replaceTrack(screenTrack);
-      else {
-        pc.addTrack(screenTrack, localStreamRef.current ?? new MediaStream([screenTrack]));
-        renegotiateTargets.push(socketId);
+      try {
+        const sender = pc.getSenders().find((s) => s.track?.kind === "video");
+        if (sender) await sender.replaceTrack(screenTrack);
+        else {
+          const added = pc.addTrack(screenTrack, localStreamRef.current ?? new MediaStream([screenTrack]));
+          addedVideoSenders.push({ pc, sender: added });
+          renegotiateTargets.push(socketId);
+        }
+        // #12: システム音声はマイクとは別の音声トラックとして送る
+        // （マイクの sender を replaceTrack すると自分の声が消えるため）。
+        // addTrack は新しい m-line になるので再ネゴシエーションが必要。
+        if (screenAudioTrack && screenAudioTrack.readyState === "live") {
+          pc.addTrack(screenAudioTrack, new MediaStream([screenAudioTrack]));
+          if (!renegotiateTargets.includes(socketId)) renegotiateTargets.push(socketId);
+        }
+      } catch {
+        shareFailed = true;
+        break;
       }
-      // #12: システム音声はマイクとは別の音声トラックとして送る
-      // （マイクの sender を replaceTrack すると自分の声が消えるため）。
-      // addTrack は新しい m-line になるので再ネゴシエーションが必要。
-      if (screenAudioTrack && screenAudioTrack.readyState === "live") {
-        pc.addTrack(screenAudioTrack, new MediaStream([screenAudioTrack]));
-        if (!renegotiateTargets.includes(socketId)) renegotiateTargets.push(socketId);
+    }
+    if (shareFailed) {
+      // 追加しただけの sender は外し、差し替え済みの sender はカメラへ戻す。
+      // 戻せなくても共有トラックは下で止めるため黒画面は残らない。
+      for (const { pc, sender } of addedVideoSenders) { try { pc.removeTrack(sender); } catch {} }
+      const cameraTrack = cameraTrackRef.current;
+      for (const pc of pcsRef.current.values()) {
+        const sender = pc.getSenders().find((s) => s.track === screenTrack);
+        if (sender) { try { await sender.replaceTrack(cameraTrack ?? null); } catch {} }
+        if (screenAudioTrack) {
+          const audioSender = pc.getSenders().find((s) => s.track === screenAudioTrack);
+          if (audioSender) { try { pc.removeTrack(audioSender); } catch {} }
+        }
       }
+      screenTrack.stop();
+      screenTrackRef.current = null;
+      screenAudioTrack?.stop();
+      screenAudioTrackRef.current = null;
+      setLocalScreenStream(null);
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "画面共有を開始できませんでした" } }));
+      return false;
     }
     let renegotiated = 0;
     for (const socketId of renegotiateTargets) {

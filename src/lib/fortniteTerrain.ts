@@ -1036,11 +1036,16 @@ export function createWorld(seed: number): World {
   }
 
   // ---- バス経路: マップの一端から対端への直線。ランダムな角度 ----
+  // 2026-12-08 チケット cmxdxq5ea000vwus7sxt8xha3：端点は移動可能範囲
+  // （fortniteEngine.ts の MAP_BOUND = 990）に合わせる。旧 1050 では
+  // バスがマップ外を飛び、開始直後に降りたプレイヤーの座標が ±990 で
+  // クランプされて狙った着地点からずれていた。990 でも対端まで
+  // 1980m を横切るため、バスの横断自体は変わらない。
   const busAngle = rng() * Math.PI * 2;
   const bx = Math.cos(busAngle);
   const bz = Math.sin(busAngle);
-  const busFrom: Vec3 = { x: -bx * 1050, y: 0, z: -bz * 1050 };
-  const busTo: Vec3 = { x: bx * 1050, y: 0, z: bz * 1050 };
+  const busFrom: Vec3 = { x: -bx * 990, y: 0, z: -bz * 990 };
+  const busTo: Vec3 = { x: bx * 990, y: 0, z: bz * 990 };
 
   return {
     seed,

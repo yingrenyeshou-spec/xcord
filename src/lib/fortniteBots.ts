@@ -109,16 +109,22 @@ function usableHealKind(bot: FighterState): boolean {
 /**
  * 着地直後の猶予判定（2026-11-27 開始直後の死亡対応）。
  * プレイヤーが着地してから LANDING_GRACE_SECONDS 秒以内で、
- * 武器を1つも持たず、着地後に攻撃もしていない場合に true。
+ * 着地後に攻撃（発射）もしていない場合に true。
  * true のあいだ、ボットの敵走査はプレイヤーを標的・脅威から外す。
- * 武器を拾うか攻撃するか、時間が過ぎれば猶予は終わる。
- * ボット同士には適用しない（プレイヤー限定）。
+ * 攻撃するか時間が過ぎれば猶予は終わる。ボット同士には適用しない
+ * （プレイヤー限定）。
+ * 2026-12-08 チケット cmxdxq5ea000vwus7sxt8xha3：旧式は「武器を1つも
+ * 持たない」ことも条件にしていたため、着地して武器を拾った瞬間に
+ * 猶予が切れ、拾った直後に先に降りたボットに撃たれて即死していた。
+ * 武器拾得では猶予を切らない（拾うこと自体が猶予の目的のため）。
+ * 発射したら猶予終了のままなので、無敵のまま撃つことはできない。
+ * エンジン側の被弾防止（fortniteEngine.ts の isPlayerInLandingGrace）
+ * と同義にすること。
  */
 function isPlayerInLandingGrace(state: GameState, f: FighterState): boolean {
   if (f !== state.player) return false;
   const landAt = f.lastLandAt ?? -Infinity;
   if (!(state.time - landAt < LANDING_GRACE_SECONDS)) return false;
-  if (f.slots.some((sl) => sl !== null)) return false;
   if ((f.lastFiredAt ?? -Infinity) > landAt) return false;
   return true;
 }
@@ -145,7 +151,11 @@ function nearestEnemyTo(
     let best: FighterState | null = null;
     let bestD = maxDist;
     for (const f of all) {
-      if (f === bot || !f.alive || f.gliding) continue;
+      // 2026-12-08 チケット cmxdxq5ea000vwus7sxt8xha3：スカイダイビング中
+      // もグライダー中と同じく狙わない。空中に無防備で晒されている
+      // 降下中のプレイヤーを、先に降りて武器を拾ったボットが撃てる
+      // 状態だった（開始直後の即死の一因）。
+      if (f === bot || !f.alive || f.gliding || f.skydiving) continue;
       if (excludeTeam && isTeammate(bot, f)) continue;
       if (isPlayerInLandingGrace(state, f)) continue;
       const d = dist2(x, z, f.pos.x, f.pos.z);
@@ -158,7 +168,9 @@ function nearestEnemyTo(
   }
   const cands: { f: FighterState; d: number }[] = [];
   for (const f of all) {
-    if (f === bot || !f.alive || f.gliding) continue;
+    // 2026-12-08 チケット cmxdxq5ea000vwus7sxt8xha3：スカイダイビング中
+    // も狙わない（上の requireLos=false 分岐と同じ理由）。
+    if (f === bot || !f.alive || f.gliding || f.skydiving) continue;
     if (excludeTeam && isTeammate(bot, f)) continue;
     if (isPlayerInLandingGrace(state, f)) continue;
     const d = dist2(x, z, f.pos.x, f.pos.z);
@@ -476,7 +488,9 @@ function nearestLiveEnemy(
   let best: FighterState | null = null;
   let bestD = maxDist;
   for (const f of all) {
-    if (f === bot || !f.alive || f.gliding || f.downed === true) continue;
+    // 2026-12-08 チケット cmxdxq5ea000vwus7sxt8xha3：スカイダイビング中
+    // も狙わない（nearestEnemyTo と同じ理由）。
+    if (f === bot || !f.alive || f.gliding || f.skydiving || f.downed === true) continue;
     if (excludeTeam && isTeammate(bot, f)) continue;
     if (isPlayerInLandingGrace(state, f)) continue;
     const d = dist2(bot.pos.x, bot.pos.z, f.pos.x, f.pos.z);

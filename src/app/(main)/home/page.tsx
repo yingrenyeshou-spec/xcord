@@ -206,12 +206,20 @@ export default function HomePage() {
     if (muted.size === 0 && blocked.size === 0) return;
     setPosts((prev) => {
       if (!prev || prev.length === 0) return prev;
-      const next = prev.filter((p: any) => {
-        if (muted.has(p.author?.id) || blocked.has(p.author?.id)) return false;
-        if (p.repostedBy?.id && (muted.has(p.repostedBy.id) || blocked.has(p.repostedBy.id))) return false;
-        return true;
+      let changed = false;
+      const next = prev.flatMap((p: any) => {
+        if (muted.has(p.author?.id) || blocked.has(p.author?.id)) { changed = true; return []; }
+        if (p.repostedBy?.id && (muted.has(p.repostedBy.id) || blocked.has(p.repostedBy.id))) { changed = true; return []; }
+        // 2026-12-08 0341 #5: ミュート／ブロックした作者を引用した行は、
+        // 行は残して引用枠だけ隠す (REST の shapePost と同じ表示)。
+        const qAuthorId = p.quotePost?.author?.id || p.quotePost?.authorId;
+        if (qAuthorId && (muted.has(qAuthorId) || blocked.has(qAuthorId))) {
+          changed = true;
+          return [{ ...p, quotePost: null, quoteHidden: true }];
+        }
+        return [p];
       });
-      return next.length === prev.length ? prev : next;
+      return changed ? next : prev;
     });
   }, [blocksData]);
   // 03:41 #7: センシティブ「表示しない」設定で PostCard が null を返す投稿を
@@ -526,16 +534,20 @@ export default function HomePage() {
       { revalidate: true }
     );
     setPosts((prev) =>
-      (prev || []).filter((p: any) => {
-        if (kind === "post") return p.id !== post.id;
+      (prev || []).flatMap((p: any) => {
+        if (kind === "post") return p.id !== post.id ? [p] : [];
         // 2026-11-24 19:41 #4: 作者単位の「興味なし」では、作者本人の投稿
         // だけでなくその作者のリポスト行も外す (サーバー側の
         // getReposterExcludeIds と同じ。リポスターが隠した作者なら行を外す)。
         // 新規到着は isHiddenPost が repostedBy を見るため既に弾かれる。
         const hiddenAuthorId = post.author?.id;
-        if (p.author?.id === hiddenAuthorId) return false;
-        if (hiddenAuthorId && p.repostedBy?.id === hiddenAuthorId) return false;
-        return true;
+        if (p.author?.id === hiddenAuthorId) return [];
+        if (hiddenAuthorId && p.repostedBy?.id === hiddenAuthorId) return [];
+        // 2026-12-08 0341 #5: その作者を引用した行は、行は残して引用枠だけ隠す。
+        if (hiddenAuthorId && (p.quotePost?.author?.id === hiddenAuthorId || p.quotePost?.authorId === hiddenAuthorId)) {
+          return [{ ...p, quotePost: null, quoteHidden: true }];
+        }
+        return [p];
       })
     );
   }, [mutateFeedHide]);
@@ -640,6 +652,19 @@ export default function HomePage() {
       }
       return false;
     };
+    // 2026-12-08 0341 #5: 引用先の作者がミュート／ブロック／「興味なし」
+    // 対象なら、行自体は残して引用ブロックだけ隠す (REST の shapePost と同じ表示)。
+    // isHiddenPost は行全体の判定のため、こちらは引用枠だけを落とす。
+    const stripHiddenQuote = (p: any) => {
+      const q = p?.quotePost;
+      if (!q) return p;
+      const f = newPostFilterRef.current;
+      const qAuthorId = q.author?.id || q.authorId;
+      if (f.hiddenPostIds.has(q.id) || (qAuthorId && (f.mutedAuthorIds.has(qAuthorId) || f.blockedAuthorIds.has(qAuthorId) || f.hiddenAuthorIds.has(qAuthorId)))) {
+        return { ...p, quotePost: null, quoteHidden: true };
+      }
+      return p;
+    };
     const onNew = (post: any) => {
       // 2026-11-23 リアルタイム投稿 (X 風):
       // 先頭にいるときはその場で先頭へ挿入し、スクロール中は件数だけ
@@ -650,6 +675,9 @@ export default function HomePage() {
       // 2026-11-24 19:41 #2: 素の返信は数えないが、返信のリポスト行
       // (repostedBy 付き) はフィードの取得対象のため受け入れる。
       if (!post?.id) return;
+      // 2026-12-08 0341 #5: ミュート／ブロックした作者の引用は、行を残して
+      // 引用枠だけ隠す (deliver・フォロー確認の両経路に効かせるため先頭で処理)。
+      post = stripHiddenQuote(post);
       if (post.parentId && !post.repostedBy) return;
       // 2026-12-07 日次 #2: このタブで投稿したもの (prependPost で記録済み)
       // だけ弾く。別端末・別タブで投稿した自分の投稿はここに無いため通し、
@@ -903,7 +931,9 @@ export default function HomePage() {
     const onVisibilityNarrowed = async (payload: any) => {
       const narrowedId = payload?.postId;
       if (!narrowedId) return;
-      if (payload?.authorId && payload.authorId === session?.user?.id) return;
+      // 2026-12-08 1141 #3: 作者本人も早期 return しない。公開→限定へ
+      // 狭めた本人の他タブは、scope=ids で再取得して行を残したまま最新値へ
+      // 更新する (従来は return し、何も届かなかった)。
       // 2026-11-23 日次 #2: 公開→限定への編集でも、まだ見られる範囲
       // (公開→フォロワー限定でフォロワー等) なら行を残す。無条件で外していた
       // ため、見られるはずのフォロワー一覧からも消えていた。
@@ -939,6 +969,12 @@ export default function HomePage() {
             const merged = {
               ...p,
               ...updated,
+              // 2026-12-08 0341 #2: 編集配信は _count.replies を載せない
+              // (生件数のため)。配信に replies が無いときは手元の可視件数を
+              // 残す。返信削除時の親件数更新は replies 付きで届くため上書きする。
+              _count: updated._count
+                ? { ...updated._count, replies: updated._count.replies ?? p._count?.replies }
+                : p._count,
               // 配信に含まれない集計値は手元のものを残す (reactions 等)。
               reactions: updated.reactions ?? p.reactions,
               liked: updated.liked ?? p.liked,
@@ -949,15 +985,25 @@ export default function HomePage() {
             // (onNew と同じ isHiddenPost 判定。本文・引用・投票文が対象)。
             // 逆にミュートワードが消えた投稿を再表示はしない (除去のみ)。
             if (isHiddenPost(merged)) return [];
-            return [merged];
+            // 2026-12-08 0341 #5: 引用先作者がミュート／ブロック対象なら引用枠だけ隠す。
+            return [stripHiddenQuote(merged)];
           }
           // 03:41 #3: 引用先の編集は引用ブロックにも反映する。
           if (p.quotePost?.id === updated.id) {
-            const mergedQuote = { ...p.quotePost, ...updated };
+            const mergedQuote = {
+              ...p.quotePost,
+              ...updated,
+              // 2026-12-08 0341 #2: 編集配信は _count.replies を載せないため、
+              // 無いときは引用元の手元の可視件数を残す (上と同じ)。
+              _count: updated._count
+                ? { ...updated._count, replies: updated._count.replies ?? p.quotePost?._count?.replies }
+                : p.quotePost?._count,
+            };
             // 11:41 #23: 引用先の編集で引用文がミュートワード等を含む
             // ようになった場合も、その引用を含む行を外す。
             if (isHiddenPost({ ...p, quotePost: mergedQuote })) return [];
-            return [{ ...p, quotePost: mergedQuote }];
+            // 2026-12-08 0341 #5: 引用先作者がミュート／ブロック対象なら引用枠だけ隠す。
+            return [stripHiddenQuote({ ...p, quotePost: mergedQuote })];
           }
           return [p];
         });

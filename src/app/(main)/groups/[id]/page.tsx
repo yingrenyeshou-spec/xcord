@@ -130,6 +130,11 @@ export default function GroupChatPage() {
     }
     setSearching(true);
     setSearchError(null);
+    // 2026-12-07 連続スイープ 1541 #8: 新クエリの開始時に旧結果を消す。
+    // 従来は読み込み中に前クエリの結果が表示され続け、速くタップすると
+    // 別クエリのメッセージを開けた (ServerSearchModal と同じ方式)。
+    setSearchResults([]);
+    setSearchHasMore(false);
     try {
       const res = await fetch(`/api/groups/${groupId}/messages/search?q=${encodeURIComponent(trimmed)}`);
       const data = await res.json().catch(() => ({}));
@@ -279,6 +284,8 @@ export default function GroupChatPage() {
   const messagesViewportRef = useRef<HTMLDivElement>(null);
   // リアクション連打ガード: 同じメッセージ+絵文字への送信中は2回目を送らない。
   const reactingRef = useRef<Set<string>>(new Set());
+  // 2026-12-07 連続スイープ 2141 #9: 削除の送信中ガード用 (reactingRef と同じ)。
+  const deletingRef = useRef<Set<string>>(new Set());
   // 送信中ガード: Enter 連打で同じメッセージを 2 通送らない (投稿コンポーザーと同じ方式)。
   const sendingRef = useRef(false);
 
@@ -925,12 +932,18 @@ export default function GroupChatPage() {
   }
   const deleteMessage = async (msgId: string, skipConfirm = false) => {
     if (!skipConfirm && !confirm("このメッセージを削除しますか?")) return;
+    // 2026-12-07 連続スイープ 2141 #9: メッセージID単位の送信中ガード
+    // (react の reactingRef と同じ方式)。Shift+クリック連打で2通目が 404 に
+    // なり、削除成功なのに失敗トーストが出るのを防ぐ。
+    if (deletingRef.current.has(msgId)) return;
+    deletingRef.current.add(msgId);
     const notifyDeleteFailed = () => {
       window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "メッセージの削除に失敗しました", kind: "discord" } }));
     };
     try {
       const res = await fetch(`/api/groups/${groupId}/messages/${msgId}`, { method: "DELETE" });
-      if (res.ok) {
+      // 404 は既に削除済み (他端末・連打の2通目) のため成功扱いにする。
+      if (res.ok || res.status === 404) {
         mutate((prev: any[] = []) => applyReplyTombstone(prev.filter((m) => m.id !== msgId), msgId), { revalidate: false });
         // 2026-11-27 2141 #1 [Low]: 古い履歴側も同じ削除で更新する
         // （onDeleted と同じ形。ソケット断中でも画面から消える。
@@ -940,6 +953,8 @@ export default function GroupChatPage() {
       else notifyDeleteFailed();
     } catch {
       notifyDeleteFailed();
+    } finally {
+      deletingRef.current.delete(msgId);
     }
   };
 
@@ -1142,7 +1157,7 @@ export default function GroupChatPage() {
               <Search size={16} className="text-muted shrink-0" />
               <input
                 className="input flex-1"
-                placeholder="メッセージを検索（from:名前 でも絞れます）"
+                placeholder="メッセージを検索（from:名前 / has:画像 / since:日付 でも絞れます）"
                 value={searchQ}
                 onChange={(e) => setSearchQ(e.target.value)}
                 autoFocus
@@ -1395,6 +1410,8 @@ export default function GroupChatPage() {
           meAvatarUrl={group?.members?.find((m: any) => m.user.id === meId)?.user?.avatarUrl || (session?.user as any)?.image || null}
           video={callVideo}
           onClose={() => setCallVideo(null)}
+          screenshotProtection={screenshotProtection}
+          windowHidden={windowHidden}
         />
       )}
     </div>

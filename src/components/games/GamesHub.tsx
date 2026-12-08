@@ -465,7 +465,15 @@ export default function GamesHub() {
   // ゲームを開いているときは一覧の代わりにゲーム本体を表示する。
   if (active) {
     return (
-      <div ref={hubGameRef} className="space-y-4">
+      // フルスクリーン時 (hubFullscreen): スマッシュ (.fg-wrap:fullscreen)・
+      // リズム (isFullscreen 分岐) と同じく背景・縦スクロール・余白を付ける。
+      // 無いと画面の高さに収まらないゲーム (テトリス: ヘッダ+HUD+480px盤面
+      // +ボタンで約700px) の下部が全画面ではスクロールできず切れたままになる。
+      // 非フルスクリーン時は従来通り (クラスは付けない)。
+      <div
+        ref={hubGameRef}
+        className={`space-y-4${hubFullscreen ? " min-h-full overflow-y-auto bg-[#0b1020] p-3 sm:p-4" : ""}`}
+      >
         <button type="button" onClick={closeGame} className="rounded-full border border-app bg-white/5 px-4 py-2 text-sm font-bold inline-flex items-center gap-1.5 hover:border-accent hover:bg-accent/10 hover:-translate-x-0.5 active:scale-[0.97] transition-all shadow-sm">
           <ArrowLeft size={16} /> 一覧に戻る
         </button>
