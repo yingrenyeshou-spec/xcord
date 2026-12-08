@@ -115,6 +115,10 @@ export type FighterLobbyInfo = {
 export type FighterArenaRules = {
   stocks: number;
   timeLimit: number;
+  /** S-2911-NEW154: タイム戦 (本家 Time)。true のとき無限ストック・ポイント制。
+   * ローカルと同じ既定 (制限時間の指定がなければ 2:30)。サーバーは
+   * fighter:create / fighter:arena-rules で読む。 */
+  timeBattle?: boolean;
   stageMode: FighterStageMode;
   firstTo?: number;
   handicaps?: number[];
@@ -1114,7 +1118,9 @@ export type FighterReplayConfig = {
   players: { name: string; charId: CharacterId; team?: number; isCpu?: boolean; cpuLevel?: number }[];
   stocks: number;
   timeLimit: number;
-  /** S-2911-NEW125: タイム戦 (オンライン未配線。サーバー側の移植待ち)。 */
+  /** S-2911-NEW125: タイム戦 (本家 Time)。true のとき無限ストック・ポイント制。
+   * S-2911-NEW154: オンラインも fighter:create 経由で送れるようになった
+   * (createMatch / createArena / updateArenaRules)。 */
   timeBattle?: boolean;
   staminaHp: number;
   fsMeterOn: boolean;
@@ -1701,14 +1707,16 @@ function bindListeners() {
  * アイテム・チーム戦・作成者のチームも送る (チーム戦は 4 人部屋のときだけ有効)。
  * S-2211-02/03-B: opts でふっとび率 (launchRate 0.5〜2.0・既定 1.0) とハザード
  * (hazardsOn 既定 true) も送る。サーバーが未対応なら無視される。 */
-export async function createMatch(stageId?: string, charId?: CharacterId, stocks?: number, timeLimit?: number, stageWishes?: string[], color?: number, staminaHp?: number, ctl?: { tapJump?: boolean; stickSensitivity?: number; abSmash?: boolean }, maxPlayers?: number, opts?: { stageMode?: FighterStageMode; fsMeterOn?: boolean; itemsOn?: boolean; teamMode?: boolean; team?: number; teamAttack?: boolean; launchRate?: number; hazardsOn?: boolean; coopCharId?: CharacterId; pausing?: boolean; handicaps?: number[]; underdogBoost?: boolean; firstTo?: number }): Promise<FighterAck> {
+export async function createMatch(stageId?: string, charId?: CharacterId, stocks?: number, timeLimit?: number, stageWishes?: string[], color?: number, staminaHp?: number, ctl?: { tapJump?: boolean; stickSensitivity?: number; abSmash?: boolean }, maxPlayers?: number, opts?: { stageMode?: FighterStageMode; fsMeterOn?: boolean; itemsOn?: boolean; teamMode?: boolean; team?: number; teamAttack?: boolean; launchRate?: number; hazardsOn?: boolean; coopCharId?: CharacterId; pausing?: boolean; handicaps?: number[]; underdogBoost?: boolean; firstTo?: number; timeBattle?: boolean }): Promise<FighterAck> {
   bindListeners();
-  const payload: { stageId?: string; charId?: CharacterId; stocks?: number; timeLimit?: number; stageWishes?: string[]; color?: number; staminaHp?: number; tapJump?: boolean; stickSensitivity?: number; abSmash?: boolean; maxPlayers?: number; stageMode?: FighterStageMode; fsMeterOn?: boolean; itemsOn?: boolean; teamMode?: boolean; team?: number; teamAttack?: boolean; launchRate?: number; hazardsOn?: boolean; coopCharId?: CharacterId; pausing?: boolean; handicaps?: number[]; underdogBoost?: boolean; firstTo?: number; protocolVersion?: number } = {};
+  const payload: { stageId?: string; charId?: CharacterId; stocks?: number; timeLimit?: number; stageWishes?: string[]; color?: number; staminaHp?: number; tapJump?: boolean; stickSensitivity?: number; abSmash?: boolean; maxPlayers?: number; stageMode?: FighterStageMode; fsMeterOn?: boolean; itemsOn?: boolean; teamMode?: boolean; team?: number; teamAttack?: boolean; launchRate?: number; hazardsOn?: boolean; coopCharId?: CharacterId; pausing?: boolean; handicaps?: number[]; underdogBoost?: boolean; firstTo?: number; timeBattle?: boolean; protocolVersion?: number } = {};
   if (stageId) payload.stageId = stageId;
   if (charId) payload.charId = charId;
   if (typeof color === "number") payload.color = Math.max(0, Math.min(7, Math.floor(color)));
   if (typeof stocks === "number") payload.stocks = stocks;
   if (typeof timeLimit === "number") payload.timeLimit = timeLimit;
+  // S-2911-NEW154: タイム戦 (本家 Time)。true のときだけ送る (送らなければ
+  // サーバー既定のストック戦。ローカルの既定 2:30 はサーバー側で付ける)。
   // O-HP: 体力制 (100/150/200/250/300)。0 = % 制 (送らない)。それ以外は送らない
   // (サーバーが 0 に寄せるが、無効な値はクライアント側で落とす)。
   if (typeof staminaHp === "number" && [100, 150, 200, 250, 300].includes(Math.floor(staminaHp))) payload.staminaHp = Math.floor(staminaHp);
@@ -1751,6 +1759,8 @@ export async function createMatch(stageId?: string, charId?: CharacterId, stocks
   if (Array.isArray(opts?.handicaps) && opts.handicaps.length > 0) payload.handicaps = opts.handicaps.slice(0, 8).map((h) => Math.max(0, Math.min(300, Math.floor(h || 0))));
   if (opts?.underdogBoost === true) payload.underdogBoost = true;
   if (opts?.firstTo === 2 || opts?.firstTo === 3 || opts?.firstTo === 5) payload.firstTo = opts.firstTo;
+  // S-2911-NEW154: タイム戦 (true のときだけ送る。サーバー既定はストック戦)。
+  if (opts?.timeBattle === true) payload.timeBattle = true;
   payload.protocolVersion = FIGHTER_PROTOCOL_VERSION;
   const res = await emitWithAck("fighter:create", payload);
   if (res.ok && res.matchId) {
@@ -2185,6 +2195,8 @@ export async function createArena(
     ...(rules.firstTo === 2 || rules.firstTo === 3 || rules.firstTo === 5 ? { firstTo: rules.firstTo } : {}),
     ...(Array.isArray(rules.handicaps) && rules.handicaps.length > 0 ? { handicaps: rules.handicaps.slice(0, 8).map((h) => Math.max(0, Math.min(300, Math.floor(h || 0)))) } : {}),
     ...(rules.underdogBoost === true ? { underdogBoost: true } : {}),
+    // S-2911-NEW154: タイム戦 (true のときだけ送る。サーバー既定はストック戦)。
+    ...(rules.timeBattle === true ? { timeBattle: true } : {}),
     protocolVersion: FIGHTER_PROTOCOL_VERSION,
   };
   if (rules.arenaPassword && /^\d{1,8}$/.test(rules.arenaPassword)) payload.arenaPassword = rules.arenaPassword;
@@ -2312,6 +2324,8 @@ export type FighterArenaListEntry = {
   hasPassword: boolean;
   stocks: number;
   timeLimit: number;
+  /** S-2911-NEW154: タイム戦 (true のとき無限ストック・ポイント制)。 */
+  timeBattle?: boolean;
   stageMode: FighterStageMode;
   teamMode: boolean;
   isPublic: boolean;
@@ -2372,7 +2386,7 @@ export async function startArenaMatch(): Promise<FighterAck> {
  * ローテーション・タイプ・部屋BGM (N-0706-NEW6)・ボイス可否
  * (N-0706-NEW7)。最大人数は変更できない (サーバーが弾く)。 */
 export async function updateArenaRules(
-  patch: Partial<Pick<FighterArenaRules, "stocks" | "timeLimit" | "stageMode" | "maxSpectators" | "rotation" | "arenaType" | "bgm" | "voiceEnabled" | "firstTo" | "handicaps" | "underdogBoost">>,
+  patch: Partial<Pick<FighterArenaRules, "stocks" | "timeLimit" | "timeBattle" | "stageMode" | "maxSpectators" | "rotation" | "arenaType" | "bgm" | "voiceEnabled" | "firstTo" | "handicaps" | "underdogBoost">>,
 ): Promise<FighterAck> {
   bindListeners();
   if (!matchId) return { ok: false, error: "failed" };

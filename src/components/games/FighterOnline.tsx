@@ -6656,8 +6656,11 @@ type FighterHudPlayer = {
   name: string; damage: number; hp: number; stocks: number;
   steve: SteveHud | null; wing: WingHud | null; rob: RobHud | null; mac: MacHud | null; joker: JokerHud | null;
   charId: CharacterId; kos: number; koCount: number; dealt: number; taken: number; sd: number;
+  /** S-2911-NEW154: タイム戦のポイント (KO数 − 自滅数。ローカルと同じ式。
+      HUD のポイント表示・結果画面で使う)。 */
+  points: number;
   attacksThrown: number; attacksHit: number; maxHitDealt: number; groundTime: number; airTime: number;
-  rage: boolean; eyeGlow: boolean; nearHud: boolean;
+  rage: boolean; eyeGlow: boolean; /** V-2911-NEW218: パリィ成功時のポートレート目輝き (parryFlash > 0)。 */ parryGlint: boolean; nearHud: boolean;
   /** N-QP-FSITEM: FSメーター (0〜100%。fsMeterOn のときだけ表示)。 */
   fsMeter: number;
   /** N-FS-TRIGGER: 切りふだ発動直後の演出残り時間 (秒。>0 の間は発動中)。 */
@@ -6694,6 +6697,9 @@ type FighterHud = {
   fsMeterOn: boolean;
   /** N-QP-TEAM: チーム戦か。 */
   teamMode: boolean;
+  /** S-2911-NEW154: タイム戦か (サーバー state 経由。true のとき HUD は
+      ストックの代わりにポイントを表示する。ローカルと同じ)。 */
+  timeBattle: boolean;
   /** V-2911-NEW196: ジョーカーの切りふだ直行 (B班のサーバー対応後に state に載る。無ければ false で通常表示)。 */
   jokerFsDirect: boolean;
   staminaHp: number; time: number; fightTime: number; over: boolean; timeoutWin: boolean;
@@ -10348,6 +10354,9 @@ function drawFighterConditionFront(ctx: Ctx, f: MatchState["fighters"][number], 
 
   // レイジの視覚表現 [V-R1]: 100% から体が赤く点滅し湯気を出す。150% で最大。
   // カズヤのレイジドライブ (上のブロック) とは別で、全キャラ共通。
+  // V-2911-NEW216 (訂正): 100% からの赤点滅＋湯気は全キャラ共通で本家通り
+  // (SmashWiki「Rage」頁 L7-9)。「赤オーラはカズヤ限定」は誤り (カズヤ限定なのは
+  // 別の engulfing red aura＋名前の赤光)。100% 開始・150% で最大を維持する。
   if (f.damage >= 100 && f.stocks > 0 && f.respawn <= 0) {
     const rageP = Math.min(1, (f.damage - 100) / 50); // 100%→0、150%→1
     const pulse = 0.5 + 0.5 * Math.sin(t * (8 + rageP * 6));
@@ -10632,6 +10641,16 @@ function drawFighter(
   ctx.shadowColor = "rgba(0,0,0,0.65)";
   ctx.shadowBlur = 14;
   ctx.shadowOffsetY = 5;
+  // V-2911-NEW218: パリィ成功時の共通ポーズ身ぶり (本家は固有ポーズだがキャラ別
+  // フレームがないため、parryFlash の 0.4 秒間だけ足元を軸に上体をわずかに反らす
+  // 共通の姿勢変化で近似。フラッシュの色 (白か)・継続時間・画面暗転は未確認のため、
+  // 色は現行の黄色系を維持し、時間は parryFlash 0.4 秒に合わせる)。
+  if (f.parryFlash > 0) {
+    const parryP = f.parryFlash / 0.4;
+    ctx.translate(cx + hitShx, cy + hitShy + f.h / 2);
+    ctx.rotate(-drawFacing * 0.05 * parryP);
+    ctx.translate(-(cx + hitShx), -(cy + hitShy + f.h / 2));
+  }
   if (buried) {
     // 埋まっている: 地面のライン (足元) より下を切り取り、頭と肩と腕だけ見せる。
     ctx.save();
@@ -11846,12 +11865,17 @@ function drawFighter(
   ctx.restore();
 }
 
-// V-H27: タイマーはセンチ秒付き (本家は H:MM:SS.cs。xcord の制限時間は最大 12 分のため時なしで M:SS.cs)。
+// V-2911-NEW217: タイマーは 1時間以上のときだけ H:MM:SS.cs、1時間未満は M:SS.cs
+// (SmashWiki「Match timer」L12-15 の H:MM:SS.cs 形式＋頁頭画像の目視: 1時間未満は
+// 「2:30.00」(時の桁なし)、1時間以上は「1:36:56.96」。本家は1時間未満は時の桁なし)。
+// 1時間以上のとき分は2桁ゼロ埋め、秒・センチ秒も2桁を維持。
 function formatTime(sec: number) {
   const clamped = Math.max(0, sec);
-  const m = Math.floor(clamped / 60);
+  const h = Math.floor(clamped / 3600);
+  const m = Math.floor((clamped % 3600) / 60);
   const s = Math.floor(clamped % 60);
   const cs = Math.floor((clamped * 100) % 100);
+  if (h > 0) return `${h}:${m.toString().padStart(2, "0")}:${s.toString().padStart(2, "0")}.${cs.toString().padStart(2, "0")}`;
   return `${m}:${s.toString().padStart(2, "0")}.${cs.toString().padStart(2, "0")}`;
 }
 
@@ -12556,6 +12580,10 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
   const [hoverChar, setHoverChar] = useState<CharacterId | null>(null); // 手カーソルの追従先 (P1-7)
   // ルール選択 (138 P0): オンラインもストック・制限時間を選べる (既定 3ストック・7分)。
   const [onlineStocks, setOnlineStocks] = useState(3);
+  // S-2911-NEW154: タイム戦 (本家 Time)。ローカルと同じ既定 (ストック戦。
+  // タイム戦にすると制限時間の指定がなければ 2:30)。サーバーは
+  // fighter:create で読む (fighterNet.ts の createMatch 経由)。
+  const [onlineTimeBattle, setOnlineTimeBattle] = useState(false);
   const [onlineDetailRulesOpen, setOnlineDetailRulesOpen] = useState(false); // C班 2026-12-07: コード対戦の詳細設定は既定で折りたたむ。
   // O-NEW84: オンライン対戦ではポーズ不可。既定 OFF で固定し、トグルは無効化する
   // (本家スマブラSP のオンライン対戦にポーズはない。V-2417-NEW1 の ON 既定は廃止)。
@@ -12613,6 +12641,10 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
   // N-ARENA: 専用部屋の作成フォーム (ストック1〜9・時間0〜720秒・
   // ステージ種別・対戦人数2/4人・観戦上限0〜8人・パスワード任意)。
   const [arenaStocks, setArenaStocks] = useState(3);
+  // S-2911-NEW154: タイム戦 (本家 Time)。ローカルと同じ既定 (ストック戦。
+  // タイム戦にすると制限時間の指定がなければ 2:30)。作成時は
+  // fighter:create、変更時は fighter:arena-rules でサーバーへ送る。
+  const [arenaTimeBattle, setArenaTimeBattle] = useState(false);
   const [arenaTimeLimit, setArenaTimeLimit] = useState(420);
   const [arenaStageMode, setArenaStageMode] = useState<FighterStageMode>("random");
   const [arenaMaxPlayers, setArenaMaxPlayers] = useState(2);
@@ -13539,8 +13571,10 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
       name: sf.name, damage: sf.pct, hp: 0, stocks: sf.stocks,
       steve: null, wing: null, rob: null, mac: null, joker: null,
       charId: validChar(sf.charId), kos: 0, koCount: 0, dealt: 0, taken: 0, sd: 0,
+      // S-2911-NEW154: spec-state に KO数・自滅数が無いためポイントは算出不可 (0 のまま)。
+      points: 0,
       attacksThrown: 0, attacksHit: 0, maxHitDealt: 0, groundTime: 0, airTime: 0,
-      rage: false, eyeGlow: false, nearHud: false,
+      rage: false, eyeGlow: false, parryGlint: false, nearHud: false,
       fsMeter: 0, fsTriggerT: 0, fsStandby: false, fsUsed: 0, swimTime: 0, itemsGrabbed: 0, transformTime: 0, teamAttacks: 0, team: -1,
       totalHeal: 0, peakDamage: sf.pct, maxLaunchDist: 0, longestNoAttack: 0, lastAttackAt: 0,
       everDamaged: sf.pct > 0,
@@ -13548,7 +13582,10 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
     const players = snap.fighters.map(mkHudPlayer);
     setHud({
       p1: players[0], p2: players[1] ?? players[0], players,
-      fsMeterOn: false, teamMode: false, jokerFsDirect: false, staminaHp: 0,
+      fsMeterOn: false, teamMode: false,
+      // S-2911-NEW154: タイム戦 (部屋のルール経由。spec-state には載らない)。
+      timeBattle: rules?.timeBattle ?? false,
+      jokerFsDirect: false, staminaHp: 0,
       time: snap.timeLeft, fightTime: 0, over: snap.over, timeoutWin: false,
       lastKoDamage: 0, lastKoSlot: -1, ko: null,
     });
@@ -13918,7 +13955,7 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
       const mkHudPlayer = (i: number): FighterHudPlayer => {
         const f = state.fighters[i];
         const side = i % 2 === 0 ? "left" : "right";
-        return { name: f.name, damage: f.damage, hp: f.hp ?? 0, stocks: f.stocks, steve: steveHudData(f), wing: wingHudData(f), rob: robHudData(f), mac: macHudData(f), joker: jokerHudData(f), charId: f.charId, kos: f.kos, koCount: f.koCount, dealt: f.dealt, taken: f.taken, sd: ex.sds[i] ?? 0, attacksThrown: f.attacksThrown, attacksHit: f.attacksHit, maxHitDealt: f.maxHitDealt, groundTime: f.groundTime, airTime: f.airTime, rage: isRaging(f), eyeGlow: eyeGlowFor(f), nearHud: state.fighters.some((g) => fighterBehindMeter(g, camRef.current, side)), fsMeter: f.fsMeter ?? 0, fsTriggerT: f.fsTriggerT ?? 0, fsStandby: (f as unknown as { fsStandby?: boolean }).fsStandby ?? false, fsUsed: f.fsUsed ?? 0, swimTime: f.swimTime ?? 0, itemsGrabbed: f.itemsGrabbed ?? 0, transformTime: f.transformTime ?? 0, teamAttacks: f.teamAttacks ?? 0, team: f.team ?? -1, totalHeal: f.totalHeal ?? 0, peakDamage: f.peakDamage ?? 0, maxLaunchDist: f.maxLaunchDist ?? 0, longestNoAttack: f.longestNoAttack ?? 0, lastAttackAt: f.lastAttackAt ?? 0, everDamaged: f.everDamaged ?? false };
+        return { name: f.name, damage: f.damage, hp: f.hp ?? 0, stocks: f.stocks, steve: steveHudData(f), wing: wingHudData(f), rob: robHudData(f), mac: macHudData(f), joker: jokerHudData(f), charId: f.charId, kos: f.kos, koCount: f.koCount, dealt: f.dealt, taken: f.taken, sd: ex.sds[i] ?? 0, points: f.kos - (ex.sds[i] ?? 0), attacksThrown: f.attacksThrown, attacksHit: f.attacksHit, maxHitDealt: f.maxHitDealt, groundTime: f.groundTime, airTime: f.airTime, rage: isRaging(f), eyeGlow: eyeGlowFor(f), parryGlint: f.parryFlash > 0, nearHud: state.fighters.some((g) => fighterBehindMeter(g, camRef.current, side)), fsMeter: f.fsMeter ?? 0, fsTriggerT: f.fsTriggerT ?? 0, fsStandby: (f as unknown as { fsStandby?: boolean }).fsStandby ?? false, fsUsed: f.fsUsed ?? 0, swimTime: f.swimTime ?? 0, itemsGrabbed: f.itemsGrabbed ?? 0, transformTime: f.transformTime ?? 0, teamAttacks: f.teamAttacks ?? 0, team: f.team ?? -1, totalHeal: f.totalHeal ?? 0, peakDamage: f.peakDamage ?? 0, maxLaunchDist: f.maxLaunchDist ?? 0, longestNoAttack: f.longestNoAttack ?? 0, lastAttackAt: f.lastAttackAt ?? 0, everDamaged: f.everDamaged ?? false };
       };
       const players = state.fighters.map((_, i) => mkHudPlayer(i));
       setHud((prev) => {
@@ -13934,6 +13971,8 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
           players,
           fsMeterOn: state.fsMeterOn ?? false,
           teamMode: state.teamMode ?? false,
+          // S-2911-NEW154: タイム戦 (サーバー state 経由。HUD のポイント表示用)。
+          timeBattle: state.timeBattle ?? false,
           // V-2911-NEW196: 切りふだ直行フラグ (サーバー state 経由。B班の契約)。
           jokerFsDirect: (state as unknown as { jokerFsDirect?: boolean }).jokerFsDirect ?? false,
 
@@ -13949,7 +13988,7 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
           a.name === b.name && a.charId === b.charId && a.damage === b.damage && a.hp === b.hp && a.stocks === b.stocks
           && a.kos === b.kos && a.koCount === b.koCount && a.sd === b.sd && a.dealt === b.dealt && a.taken === b.taken
           && a.attacksThrown === b.attacksThrown && a.attacksHit === b.attacksHit && a.maxHitDealt === b.maxHitDealt
-          && a.groundTime === b.groundTime && a.airTime === b.airTime && a.rage === b.rage && a.eyeGlow === b.eyeGlow
+          && a.groundTime === b.groundTime && a.airTime === b.airTime && a.rage === b.rage && a.eyeGlow === b.eyeGlow && a.parryGlint === b.parryGlint
           && a.nearHud === b.nearHud && a.fsMeter === b.fsMeter && a.fsTriggerT === b.fsTriggerT && a.team === b.team
           && a.totalHeal === b.totalHeal && a.peakDamage === b.peakDamage && a.maxLaunchDist === b.maxLaunchDist
           && a.longestNoAttack === b.longestNoAttack && a.lastAttackAt === b.lastAttackAt && a.everDamaged === b.everDamaged
@@ -16374,7 +16413,7 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
     // O-COOP-2: コード対戦でも協力プレイ (4人チーム戦のときだけ。2人目は
     // onlineCoop + coopCharId の状態をそのまま使う)。
     // V-2417-NEW1: 部屋主のポーズルール (既定 ON) も送る。
-    const res = await createMatch(stageId, charId, onlineStocks, onlineTimeLimit, stageWishes, myColor, onlineStaminaHp, ctlSettings, onlinePlayerCount, { stageMode: onlineStageMode, fsMeterOn: onlineFsMeterOn, itemsOn: onlineItemsOn, teamMode: onlineTeamMode, team: joinTeam, teamAttack: onlineTeamMode && onlineTeamAttack, launchRate: onlineLaunchRate, hazardsOn: onlineHazardsOn, coopCharId: onlineCoop && onlineTeamMode && onlinePlayerCount === 4 ? coopCharId : undefined, pausing: onlinePausing, handicaps: onlineHandicaps, underdogBoost: onlineUnderdogBoost });
+    const res = await createMatch(stageId, charId, onlineStocks, onlineTimeLimit, stageWishes, myColor, onlineStaminaHp, ctlSettings, onlinePlayerCount, { stageMode: onlineStageMode, fsMeterOn: onlineFsMeterOn, itemsOn: onlineItemsOn, teamMode: onlineTeamMode, team: joinTeam, teamAttack: onlineTeamMode && onlineTeamAttack, launchRate: onlineLaunchRate, hazardsOn: onlineHazardsOn, coopCharId: onlineCoop && onlineTeamMode && onlinePlayerCount === 4 ? coopCharId : undefined, pausing: onlinePausing, handicaps: onlineHandicaps, underdogBoost: onlineUnderdogBoost, timeBattle: onlineTimeBattle }); // S-2911-NEW154: タイム戦をサーバーへ送る。
     setBusy(false);
     applyPenaltyAck(res);
     if (res.ok && res.matchId) {
@@ -16423,6 +16462,8 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
   const applyRulesetToArena = (r: FighterRuleset) => {
     setArenaStocks(Math.max(1, Math.min(99, r.stocks)));
     setArenaTimeLimit(r.timeLimit);
+    // S-2911-NEW154: 保存したルールセットのタイム戦も復元する。
+    if (typeof r.timeBattle === "boolean") setArenaTimeBattle(r.timeBattle);
     if (r.stageMode) setArenaStageMode(r.stageMode);
     if (typeof r.firstTo === "number") setArenaFirstTo(r.firstTo);
     if (Array.isArray(r.handicaps)) setArenaHandicaps([...r.handicaps, 0, 0, 0, 0].slice(0, 4));
@@ -16431,6 +16472,8 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
   const applyRulesetToCode = (r: FighterRuleset) => {
     setOnlineStocks(Math.max(1, Math.min(99, r.stocks)));
     setOnlineTimeLimit(r.timeLimit);
+    // S-2911-NEW154: 保存したルールセットのタイム戦も復元する。
+    if (typeof r.timeBattle === "boolean") setOnlineTimeBattle(r.timeBattle);
     setOnlineStaminaHp(r.staminaHp);
     if (typeof r.fsMeterOn === "boolean") setOnlineFsMeterOn(r.fsMeterOn);
     if (typeof r.launchRate === "number") setOnlineLaunchRate(r.launchRate);
@@ -16448,6 +16491,8 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
     setBusy(true);
     const rules: FighterArenaRules = {
       stocks: arenaStocks, timeLimit: arenaTimeLimit, stageMode: arenaStageMode,
+      // S-2911-NEW154: タイム戦 (作成時に fighter:create で送る)。
+      timeBattle: arenaTimeBattle,
       firstTo: arenaFirstTo, handicaps: arenaHandicaps, underdogBoost: arenaUnderdogBoost,
       maxPlayers: arenaMaxPlayers, maxSpectators: arenaMaxSpectators,
       rotation: arenaRotation, arenaType,
@@ -16542,7 +16587,7 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
         {e.hasPassword && (<span className="rounded-full bg-white/10 px-2 py-0.5 text-xs">パスワードあり</span>)}
       </div>
       <div className="mt-0.5 text-xs text-white/70">
-        {e.playerCount}/{e.maxPlayers}人・観戦 {e.spectatorCount}/{e.maxSpectators}人・{e.stocks}ストック・{e.timeLimit === 0 ? "時間なし" : `${e.timeLimit / 60}分`}{e.teamMode ? "・チーム戦" : ""}{e.status ? `・${e.status}` : ""}
+        {e.playerCount}/{e.maxPlayers}人・観戦 {e.spectatorCount}/{e.maxSpectators}人・{e.timeBattle ? "タイム戦" : `${e.stocks}ストック`}・{e.timeLimit === 0 ? "時間なし" : `${e.timeLimit / 60}分`}{e.teamMode ? "・チーム戦" : ""}{e.status ? `・${e.status}` : ""}
       </div>
       <div className="mt-2 flex flex-wrap gap-2">
         {e.hasPassword && (
@@ -16700,6 +16745,8 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
     setBusy(true);
     const res = await updateArenaRules({
       stocks: arenaStocks, timeLimit: arenaTimeLimit, stageMode: arenaStageMode,
+      // S-2911-NEW154: タイム戦 (ルール変更で fighter:arena-rules へ送る)。
+      timeBattle: arenaTimeBattle,
       firstTo: arenaFirstTo, handicaps: arenaHandicaps, underdogBoost: arenaUnderdogBoost,
       maxSpectators: arenaMaxSpectators, rotation: arenaRotation, arenaType,
       // N-0706-NEW6/NEW7: 部屋BGM・ボイス可否もルール変更で送る。
@@ -17548,12 +17595,35 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
               V-2417-NEW1: ポーズ (Pausing) も部屋主のルール。既定 ON (本家既定は未確認のため ON と決めた)。 */}
           <div className="rounded-2xl bg-white/5 p-3">
             <div className="text-base font-black text-white">ルール</div>
+            {/* S-2911-NEW154: 対戦形式 (本家 Time)。ローカル (FighterGame.tsx)
+                と同じ文言・同じ挙動。タイム戦は無限ストックで、時間切れの勝敗は
+                ポイント (KO数 − 自滅数) の単一スコアで決まり、同点はサドンデス。
+                既定は 2:30 (制限時間の指定がなければサーバー側で 150秒)。 */}
+            <div className="mt-2 flex flex-wrap items-center gap-1.5">
+              <span className="text-sm font-bold text-white/85">対戦形式</span>
+              <button
+                type="button"
+                aria-pressed={!onlineTimeBattle} onClick={() => setOnlineTimeBattle(false)}
+                className={`px-2.5 py-1 rounded-full font-bold ${!onlineTimeBattle ? "bg-white text-slate-900 ring-2 ring-amber-300" : "bg-white/10 text-white hover:bg-white/20"}`}
+              >
+                ストック戦
+              </button>
+              <button
+                type="button"
+                aria-pressed={onlineTimeBattle} onClick={() => { if (!onlineTimeBattle && onlineTimeLimit === 0) setOnlineTimeLimit(150); setOnlineTimeBattle(true); }}
+                className={`px-2.5 py-1 rounded-full font-bold ${onlineTimeBattle ? "bg-white text-slate-900 ring-2 ring-amber-300" : "bg-white/10 text-white hover:bg-white/20"}`}
+              >
+                タイム戦
+              </button>
+              <span className="text-sm leading-relaxed text-white/90">{onlineTimeBattle ? "無限ストック。時間切れはポイント（KO数 − 自滅数）で決まり、同点はサドンデス。" : "ストックがなくなった負け。制限時間つきは時間切れでストック→蓄積%で決まる。"}</span>
+            </div>
             <div className="mt-2 flex flex-wrap items-center gap-1.5">
               <span className="text-sm font-bold text-white/85">ストック</span>
               {/* R-1906-NEW9: 1〜99 (本家通り)。99個のボタンは崩れるためセレクトにする。 */}
-              <select value={onlineStocks} onChange={(e) => setOnlineStocks(Number(e.target.value))} className="rounded-full bg-white/10 px-3 py-1.5 text-sm font-bold text-white outline-none" aria-label="ストック数">
+              <select value={onlineStocks} onChange={(e) => setOnlineStocks(Number(e.target.value))} disabled={onlineTimeBattle} className="rounded-full bg-white/10 px-3 py-1.5 text-sm font-bold text-white outline-none disabled:opacity-40" aria-label="ストック数">
                 {Array.from({ length: 99 }, (_, i) => i + 1).map((n) => (<option key={n} value={n} className="text-slate-900">{n}</option>))}
               </select>
+              {onlineTimeBattle && (<span className="text-sm leading-relaxed text-white/90">タイム戦では使いません（無限ストック）。</span>)}
             </div>
             <div className="mt-2 flex flex-wrap items-center gap-1.5">
               <span className="text-sm font-bold text-white/85">制限時間</span>
@@ -18281,7 +18351,7 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
                 <span className="text-white/50"> ・ </span>
                 <span>{getStageCached(stageId).name}</span>
                 <span className="text-white/50"> ・ </span>
-                <span>{onlinePlayerCount}人・{onlineStocks}ストック・{onlineTimeLimit === 0 ? "時間なし" : `${onlineTimeLimit / 60}分`}</span>
+                <span>{onlinePlayerCount}人・{onlineTimeBattle ? "タイム戦" : `${onlineStocks}ストック`}・{onlineTimeLimit === 0 ? "時間なし" : `${onlineTimeLimit / 60}分`}</span>
               </div>
               <button
                 type="button"
@@ -18315,9 +18385,19 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
             <div className="text-base font-black text-amber-200">専用部屋（バトルアリーナ）</div>
             <p className="mt-0.5 text-sm leading-relaxed text-white/85">ホストがルールを決めて部屋を作り、コードで参加・観戦できます。観戦は試合に入らず、試合をそのまま見られます。</p>
             <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3">
+              {/* S-2911-NEW154: 対戦形式 (本家 Time)。ローカルと同じ文言・同じ挙動。
+                  タイム戦は無限ストックで、時間切れの勝敗はポイント (KO数 − 自滅数)
+                  の単一スコアで決まり、同点はサドンデス。既定は 2:30。 */}
+              <label className="block text-sm font-bold text-white">
+                対戦形式
+                <select value={arenaTimeBattle ? "time" : "stock"} onChange={(e) => { const v = e.target.value === "time"; if (v && arenaTimeLimit === 0) setArenaTimeLimit(150); setArenaTimeBattle(v); }} className="mt-1 w-full rounded-xl border border-white/20 bg-white/10 px-3 py-2 text-sm text-white">
+                  <option value="stock" className="text-slate-900">ストック戦</option>
+                  <option value="time" className="text-slate-900">タイム戦</option>
+                </select>
+              </label>
               <label className="block text-sm font-bold text-white">
                 ストック
-                <select value={arenaStocks} onChange={(e) => setArenaStocks(Number(e.target.value))} className="mt-1 w-full rounded-xl border border-white/20 bg-white/10 px-3 py-2 text-sm text-white">
+                <select value={arenaStocks} onChange={(e) => setArenaStocks(Number(e.target.value))} disabled={arenaTimeBattle} className="mt-1 w-full rounded-xl border border-white/20 bg-white/10 px-3 py-2 text-sm text-white disabled:opacity-40">
                   {Array.from({ length: 99 }, (_, i) => i + 1).map((n) => (<option key={n} value={n} className="text-slate-900">{n}本</option>))}
                 </select>
               </label>
@@ -18645,7 +18725,7 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
             </p>
             {/* V-2417-NEW1: この部屋のルール (ポーズの on/off を参加者にも見せる)。 */}
             <p className="mt-1 text-xs text-white/70">
-              ルール：{onlineStocks}ストック・{onlineTimeLimit === 0 ? "時間なし" : `${onlineTimeLimit / 60}分`}・ポーズ{onlinePausing ? "ON" : "OFF"}
+              ルール：{onlineTimeBattle ? "タイム戦" : `${onlineStocks}ストック`}・{onlineTimeLimit === 0 ? "時間なし" : `${onlineTimeLimit / 60}分`}・ポーズ{onlinePausing ? "ON" : "OFF"}
             </p>
             {/* N-FFA-UI: ロビーの参加者一覧 (fighter:lobby で更新)。 */}
             {lobbyPlayers && (
@@ -18696,7 +18776,7 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
                 {/* N-ARENA: 部屋のルール表示。 */}
                 {arenaRules && (
                   <div className="mt-2 text-xs text-white/70">
-                    ルール：{arenaRules.stocks}ストック・{arenaRules.timeLimit === 0 ? "時間なし" : `${arenaRules.timeLimit / 60}分`}・ステージ：{STAGE_MODE_LABEL[arenaRules.stageMode] ?? "ランダム"}・{arenaRules.maxPlayers}人{arenaRules.firstTo ? `・先に${arenaRules.firstTo}勝` : ""}・観戦上限{arenaRules.maxSpectators}人
+                    ルール：{arenaRules.timeBattle ? "タイム戦" : `${arenaRules.stocks}ストック`}・{arenaRules.timeLimit === 0 ? "時間なし" : `${arenaRules.timeLimit / 60}分`}・ステージ：{STAGE_MODE_LABEL[arenaRules.stageMode] ?? "ランダム"}・{arenaRules.maxPlayers}人{arenaRules.firstTo ? `・先に${arenaRules.firstTo}勝` : ""}・観戦上限{arenaRules.maxSpectators}人
                     ・ローテーション：{ARENA_ROTATION_LABELS[arenaRules.rotation ?? "bottom-one-leaves"]}・タイプ：{ARENA_TYPE_LABELS[arenaRules.arenaType ?? "open"]}
                     {arenaRules.bgm ? `・ロビー曲：${arenaBgmLabel(arenaRules.bgm)}` : ""}
                     {arenaRules.voiceEnabled ? "・ボイスチャット：オン" : ""}
@@ -18790,9 +18870,18 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
               <div className="mt-3 rounded-xl bg-white/5 p-3 text-left">
                 <div className="text-sm font-bold text-white">ルール変更（ホストのみ）</div>
                 <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-3">
+                  {/* S-2911-NEW154: 対戦形式 (本家 Time)。作成フォームと同じ。
+                      変更は次の試合から適用される (待機中は即反映)。 */}
+                  <label className="block text-sm font-bold text-white">
+                    対戦形式
+                    <select value={arenaTimeBattle ? "time" : "stock"} onChange={(e) => { const v = e.target.value === "time"; if (v && arenaTimeLimit === 0) setArenaTimeLimit(150); setArenaTimeBattle(v); }} className="mt-1 w-full rounded-xl border border-white/20 bg-white/10 px-3 py-2 text-sm text-white">
+                      <option value="stock" className="text-slate-900">ストック戦</option>
+                      <option value="time" className="text-slate-900">タイム戦</option>
+                    </select>
+                  </label>
                   <label className="block text-sm font-bold text-white">
                     ストック
-                    <select value={arenaStocks} onChange={(e) => setArenaStocks(Number(e.target.value))} className="mt-1 w-full rounded-xl border border-white/20 bg-white/10 px-3 py-2 text-sm text-white">
+                    <select value={arenaStocks} onChange={(e) => setArenaStocks(Number(e.target.value))} disabled={arenaTimeBattle} className="mt-1 w-full rounded-xl border border-white/20 bg-white/10 px-3 py-2 text-sm text-white disabled:opacity-40">
                       {Array.from({ length: 99 }, (_, i) => i + 1).map((n) => (<option key={n} value={n} className="text-slate-900">{n}本</option>))}
                     </select>
                   </label>
@@ -19425,7 +19514,7 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
               </>
             )}
             {/* V-H24: ストック数ポップアップ (1v1・ストック制でストックを失った直後に残りストック数を表示。本家は "foowish" 効果音付きだが、専用音がないため表示のみ)。 */}
-            {phase === "fight" && hud?.ko && hud.ko.age < 1.2 && (hud.staminaHp ?? 0) === 0 && ((hud.players[hud.ko.loser - 1]?.stocks ?? 0) >= 1) && (
+            {phase === "fight" && hud?.ko && hud.ko.age < 1.2 && !hud.timeBattle && (hud.staminaHp ?? 0) === 0 && ((hud.players[hud.ko.loser - 1]?.stocks ?? 0) >= 1) && (
               <div className="pointer-events-none absolute inset-x-0 top-1/3 z-10 flex justify-center">
                 <div key={hud.ko.seq} className="fg-stock-count-pop fg-font rounded-2xl bg-slate-900/80 px-5 py-2 text-center text-white ring-1 ring-white/20">
                   <div className="text-xs font-bold text-white/70">{hud.players[hud.ko.loser - 1]?.name ?? ""} の残りストック</div>
@@ -19557,6 +19646,10 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
                     <span className={`ml-1 rounded-full px-1.5 py-0.5 text-[10px] font-bold ${teamBadge(hud.p1.team).bg} ${teamBadge(hud.p1.team).text}`}>{teamBadge(hud.p1.team).label}</span>
                   )}
                 </div>
+                {hud?.timeBattle ? (
+                  // S-2911-NEW154: タイム戦はストックの代わりにポイント (KO数 − 自滅数) を出す (ローカルと同じ)。
+                  <span className="fg-font text-sm font-black text-white">ポイント {(hud.p1.points ?? 0) > 0 ? `+${hud.p1.points}` : `${hud.p1.points ?? 0}`}</span>
+                ) : (
                 <span className="flex items-center gap-0.5">
                   {(hud?.p1.stocks ?? 0) > 5 ? (
                     // V-H17: ストック6個以上は本家通りアイコン1個＋「×N」。
@@ -19588,14 +19681,43 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
                     })
                   )}
                 </span>
+                )}
               </div>
               <div className="flex items-end gap-2">
                 {/* V-H19: ％の横に斜めポートレート (本家は angled portrait)。 */}
                 {hud?.p1.charId && CHARACTER_LIST.some((c) => c.id === hud.p1.charId) ? (
-                  <span className="mb-0.5 shrink-0 max-[479px]:scale-[0.8] max-[479px]:origin-bottom-left">
-                    <span className={`block overflow-hidden rounded-lg${hud?.p1.eyeGlow ? " fg-eye-glow" : ""}`} style={{ transform: "skewX(-8deg)" }}>
+                  <span className="relative mb-0.5 shrink-0 max-[479px]:scale-[0.8] max-[479px]:origin-bottom-left">
+                    <span className={`relative block overflow-hidden rounded-lg${hud?.p1.eyeGlow ? " fg-eye-glow" : ""}`} style={{ transform: "skewX(-8deg)" }}>
                       <FighterRenderThumb charId={hud.p1.charId} size={40} face />
+                      {hud?.p1.parryGlint ? (
+                        // V-2911-NEW218: パリィ成功時のポートレートの目輝き (本家: 試合前スプラッシュの
+                        // 目の輝きが一瞬表示される。Perfect shield 頁 L241-242)。色・継続時間は未確認のため
+                        // 現行の黄色系 (白〜淡黄の星形グリント) で描く。
+                        <span className="pointer-events-none absolute inset-0 z-10" aria-hidden="true">
+                          <svg className="absolute inset-0 h-full w-full" viewBox="0 0 44 44" fill="none" style={{ filter: "drop-shadow(0 0 3px rgba(255,214,10,0.95))" }} aria-hidden="true">
+                            <path d="M15 9l1.6 4.4L21 15l-4.4 1.6L15 21l-1.6-4.4L9 15l4.4-1.6z" fill="#ffffff" />
+                            <path d="M29 9l1.6 4.4L35 15l-4.4 1.6L29 21l-1.6-4.4L23 15l4.4-1.6z" fill="#fff7ae" />
+                          </svg>
+                        </span>
+                      ) : null}
                     </span>
+                    {/* V-2911-NEW216: 120% 超でダメージメーターの肖像から煙が出る (本家: SSBU頁 L302)。
+                        頭上の湯気とは別に肖像から出す。120% 境界は未確認 (SSBU頁は more than 120%、
+                        Damage meter頁抜粋は 120% or above) のためしきい値は damage > 120。 */}
+                    {!dmg1.stamina && dmg1.value > 120 && [0, 1, 2].map((k) => (
+                      <span
+                        key={k}
+                        className="fg-meter-smoke"
+                        style={{
+                          left: `${12 + k * 26}%`,
+                          bottom: 30,
+                          width: 13 + (k % 2) * 5,
+                          height: 13 + (k % 2) * 5,
+                          animationDuration: `${Math.max(0.7, 1.5 - dmg1.value / 300)}s`,
+                          animationDelay: `${k * 0.25}s`,
+                        }}
+                      />
+                    ))}
                   </span>
                 ) : null}
                 <span className="fg-font text-3xl font-black tabular-nums whitespace-nowrap fg-dmg-outline" style={{ color: dmg1.color }}>
@@ -19664,6 +19786,10 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
                 />
               ))}
               <div className="flex items-center justify-between gap-2">
+                {hud?.timeBattle ? (
+                  // S-2911-NEW154: タイム戦はストックの代わりにポイント (KO数 − 自滅数) を出す (ローカルと同じ)。
+                  <span className="fg-font text-sm font-black text-white">ポイント {(hud.p2.points ?? 0) > 0 ? `+${hud.p2.points}` : `${hud.p2.points ?? 0}`}</span>
+                ) : (
                 <span className="flex items-center gap-0.5">
                   {(hud?.p2.stocks ?? 0) > 5 ? (
                     // V-H17: ストック6個以上は本家通りアイコン1個＋「×N」。
@@ -19695,6 +19821,7 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
                     })
                   )}
                 </span>
+                )}
                 <div className={`truncate text-xs font-bold${hud?.p2.rage ? " fg-rage-blink" : ""}`} style={{ color: COLORS[1] }}>
                   {hud?.p2.name || "プレイヤー2"}{mySlot === 2 ? " (あなた)" : ""}
                   {hud?.teamMode && (hud.p2.team ?? -1) >= 0 && (
@@ -19718,8 +19845,37 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
                 </span>
                 {/* V-H19: ％の横に斜めポートレート (本家は angled portrait。P2 は右側)。 */}
                 {hud?.p2.charId && CHARACTER_LIST.some((c) => c.id === hud.p2.charId) ? (
-                  <span className={`mb-0.5 shrink-0 overflow-hidden rounded-lg${hud?.p2.eyeGlow ? " fg-eye-glow" : ""}`} style={{ transform: "skewX(8deg)" }}>
-                    <FighterRenderThumb charId={hud.p2.charId} size={40} face />
+                  <span className="relative mb-0.5 shrink-0 max-[479px]:scale-[0.8] max-[479px]:origin-bottom-right">
+                    <span className={`relative block overflow-hidden rounded-lg${hud?.p2.eyeGlow ? " fg-eye-glow" : ""}`} style={{ transform: "skewX(8deg)" }}>
+                      <FighterRenderThumb charId={hud.p2.charId} size={40} face />
+                      {hud?.p2.parryGlint ? (
+                        // V-2911-NEW218: パリィ成功時のポートレートの目輝き (P1 と同じ。Perfect shield 頁 L241-242)。
+                        <span className="pointer-events-none absolute inset-0 z-10" aria-hidden="true">
+                          <svg className="absolute inset-0 h-full w-full" viewBox="0 0 44 44" fill="none" style={{ filter: "drop-shadow(0 0 3px rgba(255,214,10,0.95))" }} aria-hidden="true">
+                            <path d="M15 9l1.6 4.4L21 15l-4.4 1.6L15 21l-1.6-4.4L9 15l4.4-1.6z" fill="#ffffff" />
+                            <path d="M29 9l1.6 4.4L35 15l-4.4 1.6L29 21l-1.6-4.4L23 15l4.4-1.6z" fill="#fff7ae" />
+                          </svg>
+                        </span>
+                      ) : null}
+                    </span>
+                    {/* V-2911-NEW216: 120% 超でダメージメーターの肖像から煙が出る (P1 と同じ。SSBU頁 L302)。
+                        120% 境界は未確認 (SSBU頁は more than 120%、Damage meter頁抜粋は 120% or above)
+                        のためしきい値は damage > 120。P2 肖像は外側ラッパーがなかったため P1 と同じ
+                        構造に揃えた (煙が overflow-hidden で切れないようにする)。 */}
+                    {!dmg2.stamina && dmg2.value > 120 && [0, 1, 2].map((k) => (
+                      <span
+                        key={k}
+                        className="fg-meter-smoke"
+                        style={{
+                          left: `${12 + k * 26}%`,
+                          bottom: 30,
+                          width: 13 + (k % 2) * 5,
+                          height: 13 + (k % 2) * 5,
+                          animationDuration: `${Math.max(0.7, 1.5 - dmg2.value / 300)}s`,
+                          animationDelay: `${k * 0.25}s`,
+                        }}
+                      />
+                    ))}
                   </span>
                 ) : null}
               </div>
