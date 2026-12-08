@@ -989,8 +989,8 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
       // STEVE_TOOL_DAMAGE で切り替える。ここの値は §18 の回帰ガード用の代表値)。
       // 弱・横強・空Nの表は 138 で UFD 通りに訂正 ([3.4, 3.7, 4.0, 4.5, 2.7, 3.4]。
       // 旧 [2.7, 3.4, 3.7, 4.0, 2.72, 3.4] は木・石・鉄・ダイヤが 1 段弱かった)。
-      jab: { damage: 3.4, baseKb: 240, growthKb: 2.73, angleDeg: 57, startup: fr(4), active: fr(3), recovery: fr(9), reach: 40, radius: 32 },
-      ftilt: { damage: 3.4, startup: fr(4), active: fr(3), recovery: fr(9), baseKb: 236, growthKb: 2.74, angleDeg: 57, lift: 120, reach: 46, radius: 32 }, // 本家(木): 3.4%・BKB 20（対地）・KBG 134 → 比率法 236/2.74。対空は BKB 27・角度 45°（単発経路に地上/空中分割がないため未実装。C-2906-NEW238）。素材別ダメージは STEVE_TOOL_DAMAGE 参照
+      jab: { damage: 3.4, baseKb: 240, growthKb: 2.73, angleDeg: 57, startup: fr(4), active: fr(3), recovery: fr(9), reach: 40, radius: 32 }, // C-2906-NEW363: 弱・横強・空Nは同一技 (UFD「Identical to Jab」)。対地 57°・240 / 対空 45°・279 は被害者の接地で分離 (エンジン側)。BKB/KBG は未確認値 (STEVE_SPEC 由来。2026-12-09 調査班)
+      ftilt: { damage: 3.4, startup: fr(4), active: fr(3), recovery: fr(9), baseKb: 236, growthKb: 2.74, angleDeg: 57, lift: 120, reach: 46, radius: 32 }, // 本家(木): 3.4%・BKB 20（対地）・KBG 134 → 比率法 236/2.74。対空は BKB 27・角度 45°・279 (C-2906-NEW363 でエンジン側の被害者接地による分割を実装し、NEW238 を解決)。BKB 20/27・KBG 134 は STEVE_SPEC 由来の未確認値 (Dragdown Frame_Data 頁 404・UFD は GIF 内のため現存ソースで裏取りできず。2026-12-09 調査班)。素材別ダメージは STEVE_TOOL_DAMAGE 参照
       utilt: { damage: 6.5, startup: fr(6), active: fr(4), recovery: fr(6), baseKb: 230, growthKb: 2.7, angleDeg: 86, lift: 220, reach: 32, radius: 36 }, // C-2906-NEW248: 木 tier 6.5% に揃えた（旧 7.15 は石 tier）。C-2906-NEW258: 上強 早 86°（遅 98° は段別角度の仕組みがないため未実装）
       dtilt: { damage: 7.2, startup: fr(12), active: fr(28), recovery: fr(12), baseKb: 210, growthKb: 2.5, angleDeg: 54, lift: 80, reach: 42, radius: 30, hits: [{ damage: 0.8, startupF: 12, activeF: 3, indirect: true, angleDeg: 366 }, { damage: 6.4, startupF: 36, activeF: 4, indirect: true, angleDeg: 54, shieldBonus: -3 }] }, // 下強は間接・非飛び道具 (S-PR2b)。138: 最終段 F36-39 (本家は多段 F12-35 リヒット 6F 毎・最終 F36-39。リヒット構造はエンジン未対応のため単発のまま)。C-2906-NEW258: 再ヒット 366°・最終段 54°。総 52F (UFD。196C: 旧 active 11F/recovery 29F)
       dash: {shieldBonus: 1, damage: 10.4, angleDeg: 50, baseKb: 427, growthKb: 3.09, startup: fr(8), active: fr(6), recovery: fr(17), lift: 140, reach: 46, radius: 34, hits: [{ damage: 10.4, startupF: 8, activeF: 3, angleDeg: 50, baseKb: 427, growthKb: 3.09 }, { damage: 8.4, startupF: 11, activeF: 3, angleDeg: 50, baseKb: 408, growthKb: 2.28 }] }, // 前半/後半 (木 10.4/8.4%。素材別は STEVE_TOOL_DAMAGE[_LATE] で切替。S-M7)。196Z3 5-3: 角度 50°/50°・BKB68/KBG66・BKB66/KBG58 → 比率法 427/3.09・408/2.28
@@ -998,7 +998,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
       usmash: { damage: 15.4, baseKb: 277, growthKb: 5.44, angleDeg: 80, lift: 270, startup: fr(8), active: fr(43), recovery: fr(25), hits: [ { damage: 1.0, startupF: 8, activeF: 3, indirect: true, fixedKb: 90, angleDeg: 105, lift: 0, carry: true },  { damage: 0.4, startupF: 14, activeF: 3, indirect: true, fixedKb: 60, angleDeg: 113, lift: 0, carry: true }, { shieldBonus: 1, damage: 14.0, startupF: 49, activeF: 2, indirect: true, baseKb: 277, growthKb: 5.44, angleDeg: 80 }] }, // 全段間接 (S-PR2: パリィ時 +2F)。138: 最終段 F49-50 (本家はマグマ F8-48 リヒット・最終 F49-50。リヒット構造はエンジン未対応のため単発のまま)。196Z3 3-1: 初段・マグマ段に固定 KB (本家 FKB 90/60) + carry (リンク上スマ方式) を入れ、相手をその場に留めて〆まで届かせる (旧は初段が吹っ飛ばし実質 1% だった)。総 76F (UFD。196C: 旧 active 15F/recovery 53F)
       dsmash: { damage: 14.6, baseKb: 341, growthKb: 3.75, angleDeg: 27, startup: fr(8), active: fr(10), recovery: fr(33), backDamage: 14, backFrame: 30, hits: [{ damage: 0.6, startupF: 8, activeF: 4, indirect: true, fixedKb: 55 }, { damage: 14.0, startupF: 12, activeF: 6, indirect: true, baseKb: 341, growthKb: 3.75, angleDeg: 27 }, { damage: 0.6, startupF: 26, activeF: 4, indirect: true, hitDir: "back", fixedKb: 55 }, { damage: 14.0, startupF: 30, activeF: 6, indirect: true, hitDir: "back", baseKb: 341, growthKb: 3.75, angleDeg: 27 }] }, // 下スマは間接・非飛び道具 (S-PR2b)。前: 多段 F8-11・最終 F12-17。後ろ: 多段 F26-29・最終 F30-35 (196Z3 3-2: hitDir "back" の段を追加。旧は後ろ側 0% だった。backDamage/backFrame は単発 dsmash 用で多段では読まれないため残置)。総 51F (UFD。196C: 旧 active 9F/recovery 34F・最終段 F14-16)
       // 空中攻撃: ツルハシの振り回し。空下は下向きの振り (メテオではない)。
-      nair: { damage: 3.4, baseKb: 279, growthKb: 2.73, angleDeg: 45, startup: fr(4), active: fr(3), recovery: fr(10), landingLagF: 11 }, // 判定 F4-6・総 17F (UFD。196C: 旧 active 8F/recovery 5F)
+      nair: { damage: 3.4, baseKb: 279, growthKb: 2.73, angleDeg: 45, startup: fr(4), active: fr(3), recovery: fr(10), landingLagF: 11 }, // 判定 F4-6・総 17F (UFD。196C: 旧 active 8F/recovery 5F)。C-2906-NEW363: 弱と同一技 (UFD「Identical to Jab」)。def の 279/45° は対空版で、対地は 57°・240 にエンジン側で分離 (Dragdown 4表で Ground 57°/Aerial 45° を確認)。総Fは UFD 17 vs Dragdown 16 で 1F不一致のため UFD を維持
       // 空前: 遅い判定 (10-11F) がメテオ 270°。エンジンに判定窓の仕組みが
       // ないため全判定に spike (近似)。
       fair: { damage: 10.5, baseKb: 348, growthKb: 2.97, angleDeg: 361, meteorFrames: [8, 11], tip: 12, tipBaseKb: 162, tipGrowthKb: 3.07, tipFrames: [8, 11], kbFalloff: [{ fromF: 9, baseKb: 293, growthKb: 3.33 }], startup: fr(8), active: fr(5), recovery: fr(18), landingLagF: 12, autocancel: [[1, 2], [20, Infinity]], reach: 48, spike: true, meteorAngleDeg: 275 }, // AC 1-2/20+ (S-M12。本家)。判定 F8 (桜井) / F9-12: 先端スパイク 12%・275°・BKB 25/KBG 58 → 162/3.07 (tipFrames/meteorFrames [8,11] zoneFrame) + 根元桜井 (F10-12 は BKB 48/KBG 63 → 293/3.33、kbFalloff fromF 9)。C-2806-NEW3: スパイク窓を F9・F10-12 に拡張し、後段の桜井同時判定を追加。F9 の根元は本家にない桜井ヒット (F9 はスパイク ID2 のみ) のため近似。剣版 (45°/57°)・素手版 (60°) は未確認のため未実装。meteorDamage/meteorBaseKb/meteorGrowthKb は tip 設定後は到達しない死に値のため除去。C-2806-NEW10: STEVE_TOOL_DAMAGE.fair は Late。Early = Late × 0.875 を attackDefOf で計算して素材別・Early (実F8-9) / Late (実F10-12) に置き換える (tip も同じ Early/Late)。木 10.5/12.0・素手 8.4/9.6 は SW 確認済み、石・鉄・ダイヤ・金の Early は推認 (直接未確認)。素手は spike 無効 (桜井のみ)。(Early テーブルは作らない。assemble.py の EXPORT_MAP に新規 export を追加しないため)総 31F / 着地隙 12F (UFD。196C: 旧 active 4F/recovery 19F) C-2706-NEW13: 非メテオ窓 361° (Dragdown)。
@@ -1086,6 +1086,22 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
       // BKB/KBG/角度は UFD に記載なしのため比率法で推定 (未確認。BKB 40/KBG 75/角度 50°)。
       // 「強い斜めの角度で飛ばす」ため角度 50° とした (推測)。実機での目視・撃墜%は未確認。
       btilt: {shieldBonus: 2, damage: 15, startup: fr(11), active: fr(3), recovery: fr(20), baseKb: 227, growthKb: 4.82, angleDeg: 50, lift: 120, reach: 46, radius: 32, moveScale: 0.2, intangible: [{ part: "body", frames: [6, 12] }, { part: "legs", frames: [6, 12] }] },
+      // 斜め上後ろ強 ジャンプサイドキック (C-2906-NEW362。UFD・SmashWiki・Dragdown): 13.5%・発生 14F・
+      // 判定 F14-17・総 39F。両脚 intangible F7-21 (zoneFrame [6,20]。Dragdown: 前脚 F7-17・後脚 F7-21
+      // の合併。エンジンは部位＋1窓しか持てないため統合窓で表現。C-2906-NEW362 コーディネーター裁定)。
+      // わずかに後退する。立ち状態で斜め上後ろ＋攻撃。
+      // 角度 48° は Dragdown の確認値 (「UBTilt 13.5% 14-17 39 48°」)。BKB/KBG は UFD・SmashWiki 技術頁に
+      // 記載なしのため比率法で推定 (未確認。BKB 40/KBG 60 → 237/3.51。btilt と同じ BKB 40、
+      // KBG は btilt 75・dbtilt 30 の中間で、対空の間合い取り・押し返し用の技で KO 技ではないため
+      // btilt より伸びを弱めにした。推測)。リーチ・半径・リフトは btilt と同じ値で置く (推測)。
+      // シールド削りは Shield damage 表に値がないため付けない (SmashWiki「Attacks with extra shield
+      // damage」に上後ろ強の頁はなく、btilt/dbtilt の +2 のような記載なし)。
+      // 後退移動は moveScale 0.2 で再現する (上＋後ろを押し続ける入力で後方へゆっくり滑る。推測。
+      // moveScale に負値は使えない。移動ブロックは moveScale > 0 のときだけ走るため)。
+      // なお Dragdown は脚無敵を前脚 F7-17・後脚 F7-21 とし、本 def はその合併窓 F7-21 ([6,20]) を
+      // 採用する (C-2906-NEW362 コーディネーター裁定。エンジンは部位＋1窓しか持てないため前脚・後脚の
+      // 両立は不可。UFD には ubtilt の無敵注記なし)。
+      ubtilt: { damage: 13.5, startup: fr(14), active: fr(4), recovery: fr(21), baseKb: 237, growthKb: 3.51, angleDeg: 48, lift: 120, reach: 46, radius: 32, moveScale: 0.2, intangible: [{ part: "legs", frames: [6, 20] }] },
       utilt: {shieldBonus: 1, damage: 6, startup: fr(9), active: fr(4), recovery: fr(16), baseKb: 405, growthKb: 0.15, angleDeg: 88, lift: 220, reach: 32, radius: 36, hits: [{ damage: 6.0, startupF: 9, activeF: 2, hitstunMod: 1, angleDeg: 88, baseKb: 405, growthKb: 0.15 }, { damage: 10.0, startupF: 14, activeF: 3, requiresPress: true, pressStage: 1, angleDeg: 81, baseKb: 494, growthKb: 3.08 }] }, // 本家は2段 (1段目 6.0% F9-10・総 29F / 2段目 10.0% F14-16・総 52F。UFD)。2段目は再押しで出る。1段目 BKB 71/KBG 5/角度 88°→比率法 405/0.15、2段目 BKB 81/KBG 68/角度 81°→494/3.08 (Dragdown 2026-11-18。196Z3 追加1)。1段目のヒットストゥン補正 +1 (地上。空中 +3 は表現なし)。
       // 斜め上強 ラウンドハウス→トリプルスピンキックス (UFD): 6.0/3.0/3.0/10.5%、
       // F14-16/30-31/50-51/68-70、総 42/64/81/101、角度 0/65/75/53° (地上)。
@@ -1968,9 +1984,20 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
       // 発生 5F・持続 F5-12・総 41F・着地隙 8F・AC F1-2・F38〜。
       uair: { effect: "slash", damage: 7.6, baseKb: 320, growthKb: 3.99, angleDeg: 80, lift: 240, startup: fr(5), active: fr(8), recovery: fr(28), landingLagF: 8, autocancel: [[1, 2], [38, Infinity]], reach: 34, radius: 38 }, // TODO(未確認): reach/radius はマルス流用
       // 空下 (メテオドロップ): 甘 14.25% (メテオ 270°・BKB 20/KBG 90 → 比率法 194/5.53)、
-      // 酸 11.875% (80°)。発生 16F・持続 F16-17・総 51F・着地隙 14F・AC F1-2・F52〜。
-      // TODO: 酸スポット (11.875%・80°) はゾーン分割が必要で単一モデルでは未再現。
-      dair: { effect: "slash", damage: 11.875, baseKb: 194, growthKb: 5.53, spike: true, meteorFrames: [16, 17], meteorDamage: 14.25, angleDeg: 80, lift: 60, startup: fr(16), active: fr(2), recovery: fr(33), landingLagF: 14, autocancel: [[1, 2], [52, Infinity]], reach: 34, radius: 38 }, // TODO(未確認): reach/radius はマルス流用 (C-NEW-34: 酸っぱい 11.875% (F16) / 甘いメテオ 14.25% (F17)。F17=甘いの仮定は UFD・SmashWiki とも未確認。逆の場合は値を入れ替えること)
+      // 酸 11.875% (80°・BKB 20/KBG 90 → 比率法 194/4.72)。両判定とも F16-17 に
+      // 同時存在し、空間で分ける (甘＝先端・メテオ／酸＝それ以外。C-2906-NEW361)。
+      // 発生 16F・持続 F16-17・総 51F・着地隙 14F・AC F1-2・F52〜。
+      // 総Fは UFD 51 を採用。Dragdown の 52 は FAF 数え (SW「Interruptible 52」と一致)。
+      // 甘の 14.25% は SW 生パラメータ表 (ID 0/1)・Dragdown と一致。UFD の 14.2 は
+      // 小数第1位への切り捨て表示 (4.75→4.7・12.35→12.3 と同じ)。甘・酸とも
+      // BKB 20/KBG 90 が同一のため baseKb は両ゾーン 194。growthKb のみ
+      // ダメージ依存で甘 5.53／酸 4.72 (R.O.B.式 7.555×(0.1+d/20)×KBG/100)。
+      // 甘は空中相手のみ 270°・地上相手は 80° (SW ID 0/ID 1。エンジンの
+      // メテオバウンドで近似)。先端／根元の境界は tip 既定 (reach + radius/2 = 53px)。
+      // SW のヒットボックス座標 (甘: 半径 4.4・offset -0.7〜-2.5／酸: 半径 5.4・
+      // offset -6.8〜-1.0、骨 top 基準) から xcord の中心間距離への換算は
+      // できないため推定。プローブで両ゾーン到達を確認 (C-2906-NEW361)。
+      dair: { effect: "slash", damage: 11.875, baseKb: 194, growthKb: 4.72, spike: true, angleDeg: 80, angleTip: 270, tip: 14.25, tipBaseKb: 194, tipGrowthKb: 5.53, hitDir: "down", lift: 60, startup: fr(16), active: fr(2), recovery: fr(33), landingLagF: 14, autocancel: [[1, 2], [52, Infinity]], reach: 34, radius: 38 }, // TODO(未確認): reach/radius はマルス流用
     },
     specials: {
       // 通常必殺: フレアブレード。B 長押しでため、離すと斬撃。ため中は向きを変えられる。
@@ -1985,6 +2012,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
       // (甘)、36%・361°・BKB 50/KBG 70 (酸)、持続 F10-14。
       neutral: { effect: "slash", name: "フレアブレード", desc: "ためて放つ衝撃波の斬撃。フルチャージは一撃必殺だが自傷する", behavior: "flareBlade", damage: 8, baseKb: 320, growthKb: 4.16, angleDeg: 49, lift: 120, startup: fr(10), active: fr(4), recovery: fr(20), reach: 52, radius: 34 },
       // 横必殺: ダブルエッジダンス。4 段の入力チェーン (マルスのダンシングブレイドと同型)。
+      // S-2911-NEW152: 段別シールド削り (Shield damage 表: 3段目 +1・4段目上 +1・4段目無角度 +5・4段目下 +1。マルスと同一の値)。
       // 1段目: 2.85%・361°・BKB 25/KBG 30 → 比率法 163/0.55。発生 9F・持続 F9-11・
       // 総 39F (地上) / 29F (空中)。移行受付は 12F〜 (終了Fは未確認。マルス流用で 30F)。
       side: {
@@ -1998,17 +2026,17 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
           },
           // 3 段目 (移行受付 中立 7F〜 / 上・下 8F〜)。
           {
-            neutral: { effect: "slash", name: "ダブルエッジダンス 3 段目", desc: "中立", behavior: "dancingBlade", damage: 3.8, baseKb: 318, growthKb: 0.55, angleDeg: 50, lift: 60, startup: fr(4), active: fr(3), recovery: fr(36), reach: 56, radius: 34 },
-            up: { effect: "slash", name: "ダブルエッジダンス 3 段目 (上)", desc: "上", behavior: "dancingBlade", damage: 3.8, baseKb: 323, growthKb: 0.66, angleDeg: 65, spike: true, lift: 60, startup: fr(5), active: fr(3), recovery: fr(35), reach: 56, radius: 34 }, // 3段目・上はメテオ (NEW13。空中の相手は 270°、地上の相手はエンジンのメテオバウンドで上に跳ねる。角度・KB の数値は未確認のため現行値のまま)
-            down: { effect: "slash", name: "ダブルエッジダンス 3 段目 (下)", desc: "下", behavior: "dancingBlade", damage: 3.8, baseKb: 243, growthKb: 0.66, angleDeg: 52, lift: 60, startup: fr(5), active: fr(3), recovery: fr(35), reach: 56, radius: 34 },
+            neutral: {shieldBonus: 1, effect: "slash", name: "ダブルエッジダンス 3 段目", desc: "中立", behavior: "dancingBlade", damage: 3.8, baseKb: 318, growthKb: 0.55, angleDeg: 50, lift: 60, startup: fr(4), active: fr(3), recovery: fr(36), reach: 56, radius: 34 },
+            up: {shieldBonus: 1, effect: "slash", name: "ダブルエッジダンス 3 段目 (上)", desc: "上", behavior: "dancingBlade", damage: 3.8, baseKb: 323, growthKb: 0.66, angleDeg: 65, spike: true, lift: 60, startup: fr(5), active: fr(3), recovery: fr(35), reach: 56, radius: 34 }, // 3段目・上はメテオ (NEW13。空中の相手は 270°、地上の相手はエンジンのメテオバウンドで上に跳ねる。角度・KB の数値は未確認のため現行値のまま)
+            down: {shieldBonus: 1, effect: "slash", name: "ダブルエッジダンス 3 段目 (下)", desc: "下", behavior: "dancingBlade", damage: 3.8, baseKb: 243, growthKb: 0.66, angleDeg: 52, lift: 60, startup: fr(5), active: fr(3), recovery: fr(35), reach: 56, radius: 34 },
             chainWindow: [7, 24], // TODO(未確認): 終了Fはマルス流用
           },
           // 4 段目 (最終段)。中立 5.225%・発生 7F・総 58F、上 6.46%・発生 6F・総 44F、
           // 下は多段 2%×4 + 最終 4.275%・発生 7F・総 71F。
           {
-            neutral: { effect: "slash", name: "ダブルエッジダンス 4 段目", desc: "中立", behavior: "dancingBlade", damage: 5.225, baseKb: 507, growthKb: 3.0, angleDeg: 361, lift: 80, startup: fr(7), active: fr(3), recovery: fr(48), reach: 56, radius: 34 },
-            up: { effect: "slash", name: "ダブルエッジダンス 4 段目 (上)", desc: "上", behavior: "dancingBlade", damage: 6.46, baseKb: 463, growthKb: 1.18, angleDeg: 79, lift: 80, startup: fr(6), active: fr(5), recovery: fr(33), reach: 56, radius: 34 },
-            down: { effect: "slash", name: "ダブルエッジダンス 4 段目 (下)", desc: "下", behavior: "dancingBlade", damage: 2, baseKb: 30, growthKb: 0.3, angleDeg: 80, lift: 60, startup: fr(7), active: fr(15), recovery: fr(49), reach: 56, radius: 34, hits: [
+            neutral: {shieldBonus: 5, effect: "slash", name: "ダブルエッジダンス 4 段目", desc: "中立", behavior: "dancingBlade", damage: 5.225, baseKb: 507, growthKb: 3.0, angleDeg: 361, lift: 80, startup: fr(7), active: fr(3), recovery: fr(48), reach: 56, radius: 34 },
+            up: {shieldBonus: 1, effect: "slash", name: "ダブルエッジダンス 4 段目 (上)", desc: "上", behavior: "dancingBlade", damage: 6.46, baseKb: 463, growthKb: 1.18, angleDeg: 79, lift: 80, startup: fr(6), active: fr(5), recovery: fr(33), reach: 56, radius: 34 },
+            down: {shieldBonus: 1, effect: "slash", name: "ダブルエッジダンス 4 段目 (下)", desc: "下", behavior: "dancingBlade", damage: 2, baseKb: 30, growthKb: 0.3, angleDeg: 80, lift: 60, startup: fr(7), active: fr(15), recovery: fr(49), reach: 56, radius: 34, hits: [
               { damage: 2, startupF: 7, activeF: 1, baseKb: 30, growthKb: 0.3, angleDeg: 80, carry: true },
               { damage: 2, startupF: 10, activeF: 1, baseKb: 30, growthKb: 0.3, angleDeg: 80, carry: true },
               { damage: 2, startupF: 13, activeF: 1, baseKb: 30, growthKb: 0.3, angleDeg: 80, carry: true },
@@ -2277,10 +2305,23 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
       // 前スマッシュ: 近 15% / 遠 11.5% / 最遠 6%・41°・BKB 32/KBG 105/110/110。
       // 発生 16F・判定 F16-17・総 54F (FAF 55)。ため保持は F6。最遠 6% は tip 機構で表現できないため未再現 (TODO)。
       fsmash: { damage: 11.5, tip: 6, rootDamage: 15, rootBaseKb: 272, rootGrowthKb: 6.75, rootFrom: 72, tipFrom: 84, startup: fr(16), active: fr(2), recovery: fr(36), baseKb: 277, growthKb: 5.61, tipBaseKb: 277, tipGrowthKb: 3.33, angleDeg: 41, lift: 200, reach: 56, radius: 36 }, // 根元 15% / 中間 11.5% / 先端 6% (NEW18 3ゾーン。境界は較正値: rootFrom 72 / tipFrom 84。先端の KB は 6%・BKB 32/KBG 110 → R.O.B.式 277/3.33 (C-2906-NEW308。旧 5.61 は中間段の流用)
-      // 上スマッシュ: すくい上げ F10-11 3%・111°・固定KB 135 (地上のみ・リバウンド不可) +
+      // 上スマッシュ: すくい上げ F10-11 3%・111°・固定KB 135 (地上のみ) +
       // 〆 F14-18 14%・80°・BKB 40/KBG 98。総 48F (FAF 49)。ため保持は F7。
-      // TODO (エンジン): すくい上げの「地上のみ・リバウンド不可」属性。
-      usmash: { damage: 14, startup: fr(10), active: fr(9), recovery: fr(29), baseKb: 308, growthKb: 5.93, angleDeg: 80, lift: 280, hits: [{ damage: 3, startupF: 10, activeF: 2, fixedKb: 135, angleDeg: 111 }, { damage: 14, startupF: 14, activeF: 5, baseKb: 308, growthKb: 5.93, angleDeg: 80 }] },
+      // C-2906-NEW360: すくい上げ段に groundOnly: true (エンジン MultiHit.groundOnly で
+      // 空中の相手に当たらない)。出典は日本語版 SmashWiki「ロボット (3DS/Wii U)」
+      // 上スマ節「発生 10F-11F (対地限定)」「1段目は空中の相手にはヒットしない」
+      // (スマブラfor版の記述。SP 版での直接の記述は未発見だが、1段目 3%・F10-11 は
+      // SP でも同一のため採用)。「リバウンド不可」は KH R.O.B. 頁に
+      // 「Grounded Only, Cannot Rebound」と明記あり (R-NEW117、2026-12-09 確認。
+      // UFD・英 SmashWiki には記述なし)。すくい上げ段に noRebound: true を付与。
+      // 「Cannot Rebound」の意味は「相殺されない」ではなくトランプル: 9%以内の
+      // 相殺では両判定は消えるが、R.O.B. はリバウンド硬直に入らず 2 段目へ続行する
+      // (SmashWiki「Priority」頁。2026-12-09 調査班で訂正)。なおエンジンの相殺
+      // (S-CLANK) は多段技を対象外とし、多段経路には相殺判定自体がないため
+      // (resolveClank の呼出は単発経路のみ。clankEligibleAttack は d.hits != null
+      // で false)、noRebound は現状では属性の記録に留まり、挙動への追加効果は
+      // ない (将来、多段経路に相殺判定が入る場合のトランプル対応の備え)。
+      usmash: { damage: 14, startup: fr(10), active: fr(9), recovery: fr(29), baseKb: 308, growthKb: 5.93, angleDeg: 80, lift: 280, hits: [{ damage: 3, startupF: 10, activeF: 2, fixedKb: 135, angleDeg: 111, groundOnly: true, noRebound: true }, { damage: 14, startupF: 14, activeF: 5, baseKb: 308, growthKb: 5.93, angleDeg: 80 }] },
       // 下スマッシュ: 3段 (F7-8 3.5%・F11-12 3%・170°・BKB 20/KBG 20、F16 5%・33°・BKB 37/KBG 160)。
       // 回転斬りのため前後同時に当たる (TODO: エンジンの backDamage は別窓のみ対応のため、
       // ここでは〆のみ backFrames [15, 16] で後ろ判定を付けた。F7-8/F11-12 の後ろ同時ヒットは未再現)。

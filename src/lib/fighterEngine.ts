@@ -485,6 +485,8 @@ export type AttackKind =
   // C-2906-NEW356/NEW357: カズヤの立ち後ろ系チルト。
   // btilt = 後ろ強 (フラッシュトルネード)、dbtilt = 下後ろ強 (スタチュアスマッシュ)。
   | "btilt" | "dbtilt"
+  // C-2906-NEW362: カズヤの斜め上後ろ強 (ジャンプサイドキック)。
+  | "ubtilt"
   // カズヤのコマンド入力ワザ (本家 §14-9)。ATTACKS に定義を持ち、攻撃開始時に
   // 入力履歴 (cmdHistory) から検出して出す。ボタン版の通常ワザも残る (二段構え)。
   | "wgf" | "ewgf" | "dragonUppercut" | "demonGodFist" | "gatesOfHell" | "rageDrive"
@@ -542,6 +544,31 @@ export type MultiHit = {
       地上にいるときだけメテオにせずこの角度で吹っ飛ばす (リンク空下クリーン 60°)。
       空中の被害者は従来通りメテオ。未指定時は従来通り (地上もメテオのバウンド) */
   spikeGroundAngleDeg?: number;
+  /** 地上限定 (C-2906-NEW360): true の段は地上の相手にしか当たらない (空中の
+      相手は多段ヒット経路の選出から外す)。R.O.B. 上スマすくい上げ 3% 用。
+      出典は日本語版 SmashWiki「ロボット (3DS/Wii U)」上スマ節「発生 10F-11F
+      (対地限定)」「1段目は空中の相手にはヒットしない」(スマブラfor版の記述。
+      SP 版での直接の記述は未発見だが、1段目 3%・F10-11 は SP でも同一で、
+      SP での変更はアーム判定の追加のため同属性を採用)。「リバウンド不可」は
+      別途 noRebound 欄で扱う (KH R.O.B. 頁で確認済み。R-NEW117)。 */
+  groundOnly?: boolean;
+  /** リバウンド不可=トランプル (C-2906-NEW360 残り): true の段は本家で「Cannot Rebound」。
+      R.O.B. 上スマすくい上げ 3% 用。出典は KH R.O.B. 頁
+      「Grounded Only, Cannot Rebound」(R-NEW117、2026-12-09 確認)。
+      意味の訂正 (2026-12-09 調査班。SmashWiki「Priority」頁): 「相殺されない」
+      ではない。相殺範囲内 (9%以内) では両ヒットボックスは打ち消されるが、
+      cannot rebound の技はリバウンド硬直に入らずアニメーションを継続する
+      (トランプル)。現状では属性の記録に留まる: エンジンの相殺 (S-CLANK) は
+      多段技を対象外とし、多段経路には相殺判定自体がないため
+      (clankEligibleAttack は d.hits != null で false、resolveClank の呼出は
+      単発経路のみ)、多段技の段に付けても挙動は変わらない。将来、多段経路に
+      相殺判定が入る場合、noRebound の段は相手の判定を打ち消しつつ自らは
+      リバウンド硬直に入らない (トランプル) 扱いとするための備えとして
+      型・def に保持する。リトル・マックの強攻撃の「Cannot Rebound」は
+      別途 clankEligibleAttack / resolveClank 側で charId・kind により
+      除外している (C-2906-NEW311。あちらは相殺自体を除外する近似で、
+      トランプル本来の「相手の判定は消える」までは再現していない)。 */
+  noRebound?: boolean;
   /** 地上/空中別角度・KB (C-2806-NEW7/NEW8): 被害者が地上にいるときは ground*、
       空中にいるときは air* を使う。tip 付きの段では先端 (tip) だけに適用し、
       根元は angleDeg/baseKb/growthKb のまま。tip なしの段では段全体に適用する。
@@ -905,6 +932,12 @@ export const ATTACKS: Record<AttackKind, AttackDef> = {
   // 常に転倒させる (本家。tripChance 1)。BKB/KBG/角度は UFD に記載なしのため
   // 比率法で推定 (未確認。BKB 30/KBG 30/角度 30°)。
   dbtilt: mkDef("dbtilt", 13, 3, 23, { damage: 9, baseKb: 189, growthKb: 1.25, angleDeg: 30, lift: 80, reach: 40, radius: 30, moveScale: 0.2, shieldBonus: 2, tripChance: 1, intangible: [{ part: "legs", frames: [12, 14] }] }),
+  // 斜め上後ろ強・ジャンプサイドキック (C-2906-NEW362。UFD): 13.5%・発生 14F・判定 F14-17・
+  // 総 39F。両脚 intangible F7-21 (zoneFrame [6,20]。Dragdown: 前脚 F7-17・後脚 F7-21
+  // の合併。エンジンは部位＋1窓しか持てないため統合窓で表現。C-2906-NEW362 コーディネーター裁定)。
+  // 角度 48° は Dragdown 確認値。BKB/KBG は UFD に記載なしのため比率法で推定
+  // (未確認。BKB 40/KBG 60 → 237/3.51)。シールド削りは表に値がないためなし。
+  ubtilt: mkDef("ubtilt", 14, 4, 21, { damage: 13.5, baseKb: 237, growthKb: 3.51, angleDeg: 48, lift: 120, reach: 46, radius: 32, moveScale: 0.2, intangible: [{ part: "legs", frames: [6, 20] }] }),
   // 空中攻撃: 発生 6-12f + 着地隙 (本家と同じく空中攻撃は着地で隙をさらす)。
   // それぞれ判定の方向が違う: 空中ニュートラルは全方位 (セックスキックで判定が長く残る)、
   // 前空中は前方、後ろ空中は後方、上空中は上方、下空中は下方。
@@ -1493,6 +1526,19 @@ export type FighterState = {
   shieldHeld: number;
   /** 通常シールドで受けた後にパリィを禁止する残り時間 (秒)。シールドストゥン + 3F */
   parryLockout: number;
+  /** S-2911-NEW153: 今回のシールドドロップでのパリィ回数 (本家:
+      DrakRoar continue_just_shield_count = 5。1ドロップで最大 5 回まで。
+      ドロップ開始時に 0 に戻る) */
+  parryCountDrop: number;
+  /** S-2911-NEW153: 今回のシールドドロップで既にパリィした攻撃者の id 一覧
+      (本家: 3.0.0 以降、同一ドロップでは 1 プレイヤーの攻撃は 1 回まで。
+      ドロップ開始時に空に戻る) */
+  parryAttackersDrop: number[];
+  /** S-2911-NEW153: シールド解除入力のバッファ残り時間 (秒。本家:
+      just_shield_precede_extension = 20。基本バッファ 9F + 20F = 実質 29F。
+      シールドストゥン中やシールド保持 3F 未満で離した入力を覚えておき、
+      解除可能になったフレームで解除を実行する) */
+  parryReleaseBuffer: number;
   /** シールドストゥンの残り時間 (秒。S-SH1)。シールド分岐で hitstun と同じ値を
       入れる。0 より大きい間はシールドを張ったままにし (解除はストゥン明けに
       持ち越し)、シールド回復を止める。hitstun と並行して減らす */
@@ -2891,6 +2937,22 @@ const SHIELD_DAMAGE_SCALE = 2.38;
     マリオ上スマッシュ中央撃墜の通過速度は 250% で 1273px/s、300% で 2492px/s。
     閾値はその間の 2000px/s (本家の公開値はないため実測の近似値)。 */
 const FAST_KO_SPEED = 2000;
+/** メテオブラストラインの速度しきい値 (S-2911-NEW151 / 本家 SmashWiki「Blast line」・
+    「Meteor smash」・DrakRoar パラメータ集 dead_down_damage_speed)。
+    本家 Ultimate: 全ステージに下側「メテオブラストライン」があり、カメラの下限から
+    25 単位下に位置する。下向きのふっとばし速度が 3 単位/F 以上のファイターは、
+    下ブラストラインより手前で KO される。換算は launchSpeedNow 参照
+    (1 単位 = 322.5px/s)。しきい値は DrakRoar の datamined 値 3 と Meteor smash /
+    Stage spike 頁の「3 units per frame or higher」に拠る。Blast line 頁の現行文面は
+    「3.1」だが、同頁の旧版と GameMall ミラーは「3」であり 3.1 は後からの編集のため
+    3 を採用する (食い違いは round-fix-fighter-spec151-2026-12-08-team-151-notes.md に記録)。 */
+const METEOR_BLAST_MIN_SPEED = 967.5; // 3 単位/F × 322.5px/s
+/** メテオブラストラインの位置: カメラ下端から 25 単位下 (DrakRoar
+    dead_down_damage_speed 注記「the "meteor smash blast zone" is located 25 units
+    below the bottom camera boundary」)。1 単位 = 5.375px のため 25 単位 = 134.375px。
+    カメラ式は虫眼鏡ダメージ (CAMERA §33) と同じライブカメラ式を使う (カメラ下限
+    固定値との読み分けは未確認のため notes に記録)。 */
+const METEOR_BLAST_BELOW_CAMERA = 134.375; // 25 単位 × 5.375px
 /** シールドの減少速度。式は `X * 60 * STEP` / ティック = X*60 / 秒。
     本家は 0.15/F (9/秒・体力 50) = 18/秒 (体力 100) なので X = 0.3 */
 const SHIELD_DRAIN = 0.3;
@@ -3007,6 +3069,9 @@ export function createFighter(id: number, name: string, spawn: Vec2, facing: 1 |
     parryFlash: 0,
     shieldHeld: 0,
     parryLockout: 0,
+    parryCountDrop: 0,
+    parryAttackersDrop: [],
+    parryReleaseBuffer: 0,
     shieldStunT: 0,
     shieldHitCount: 0,
     prevShielding: false,
@@ -5962,6 +6027,8 @@ export function attackDefOf(f: FighterState, kind: AttackKind): AttackDef {
   // サムスの Zエア (C-SA1): 2.5% (F8–15) + 4.0% (F16–19)、総 59F、着地隙 8F。
   // 空中つかみで出す汎用 "air" 攻撃をサムス専用の Zエア定義で上書きする。
   // (hits があるため hasMelee は false になり、多段ヒット経路で 2 段が出る)。
+  // C-2906-NEW336: 両段に shieldBonus +1 (本家 Shield damage 表: つかみ空中 +1)。
+  // 多段経路は h.shieldBonus ?? d.shieldBonus (20994行目) のため段別に付ける。
   if (f.charId === "samus" && kind === "air") {
     d.damage = 2.5;
     d.startup = 8 / 60; d.startupF = 8;
@@ -5970,7 +6037,7 @@ export function attackDefOf(f: FighterState, kind: AttackKind): AttackDef {
     d.landingLagF = 8;
     d.reach = 70; // グラップルビームの長いリーチ (近似値)
     d.radius = 22;
-    d.hits = [{ damage: 2.5, startupF: 8, activeF: 8 }, { damage: 4.0, startupF: 16, activeF: 4 }];
+    d.hits = [{ damage: 2.5, startupF: 8, activeF: 8, shieldBonus: 1 }, { damage: 4.0, startupF: 16, activeF: 4, shieldBonus: 1 }];
   }
   // クルール下強は地上 8% + 埋め / 空中 13% で埋めなし (本家: 地上版は埋める)。
   // 地上かどうかは attack.grounded (未指定なら現在の grounded) で判定する。
@@ -9048,7 +9115,13 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
   // S-2106-20(a): パリィはフルシールド半径で判定する (本家: パリィ半径はフルシールド固定)。
   // 攻撃円がフルバブルに重ならなければパリィにならない (シールドが小さい状態での
   // ポーク攻撃がパリィになる場合を除く)。radius 未指定時は従来通り (判定不能のため許可)。
-  if (victim.parryWindow > 0 && !o.unblockable && (o.radius == null || parryBubbleHit(victim, o.x, o.y, o.radius))) {
+  // S-2911-NEW153: 同一ドロップでのパリィ回数制限 (本家: DrakRoar
+  // continue_just_shield_count = 5。同一ドロップでは 1 プレイヤーの攻撃は
+  // 1 回まで、合計 5 回まで。3.0.0 の「一度のシールド解除で複数回パリィ
+  // しない」変更)。制限到達・同一攻撃者の 2 回目はパリィにならない
+  // (シールドは下りているため通常ヒット扱いになる)。
+  if (victim.parryWindow > 0 && !o.unblockable && (o.radius == null || parryBubbleHit(victim, o.x, o.y, o.radius))
+    && victim.parryCountDrop < 5 && !victim.parryAttackersDrop.includes(attacker.id)) {
     // パリィ成立 (本家: SmashWiki「Perfect shield」): シールドダメージ・押し出しなし、
     // シールド解除の 11F も無くなるため即反撃できる。直接・非飛び道具は攻撃側 +14F・
     // 防御側 +11F、間接・非飛び道具は攻撃側 +14F・防御側 +2F の追加ヒットラグ (S-PR2)。
@@ -9095,7 +9168,12 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
     // (旧 3F はヒットラグ中に消費され、行動可能時には切れていた)。
     victim.invuln = Math.max(victim.invuln, victim.hitlag + 3 / 60);
     victim.shieldDrop = 0;
-    victim.parryWindow = 0;
+    // S-2911-NEW153: パリィ回数を数える。窓はここでは閉じない (本家: 窓は
+    // ドロップ開始から 5F あり、パリィ成立で閉じるのではなく回数制限で
+    // 抑える。別プレイヤーの攻撃なら同じ窓でもう一度パリィできる。
+    // 同一攻撃者の 2 回目は上のゲートで弾かれる)。
+    victim.parryCountDrop += 1;
+    victim.parryAttackersDrop.push(attacker.id);
     victim.parryFlash = 0.4; // パリィ演出 (白い衝撃波リング。UI が読む)
     state.hitEvents.push({
       attacker: attacker.id, victim: victim.id, damage: 0, x: o.x, y: o.y, kb: 0, heavy: false, parry: true,
@@ -9667,7 +9745,7 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
     victim.ledgeInvulnAmt = 0;
     victim.ledgeAnimT = 0;
   }
-  // 被弾後の崖つかみ不可 (仕様編 S-B1: SmashWiki「Edge」。被弾すると 55F の間、
+  // 被弾後の崖つかみ不可 (仕様編 S-B1: SmashWiki「Edge」。被弾すると 30F の間、
   // 崖をつかめない。崖上がり等の 0.6 秒より長いため Math.max で上書きする)。
   victim.ledgeCooldown = Math.max(victim.ledgeCooldown, 30 / 60); // L-2: 被弾後の崖つかみ不可は 30F (本家 damage_cliff_no_catch_frame。旧 55F はスマブラ4の値)
   victim.pendingAerial = null;
@@ -14096,6 +14174,18 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
     }
   }
 
+  // S-2911-NEW151: メテオブラストラインの基準となるカメラ下端 (虫眼鏡ダメージと
+  // 同じカメラ式: 生きている全員の重心・距離ズーム・クランプ)。メテオラインは
+  // カメラ下端 + 25 単位 (METEOR_BLAST_BELOW_CAMERA)。ティック開始時の位置で
+  // 1 回だけ計算する。
+  const meteorLive = state.fighters.filter((o) => o.stocks > 0 && !o.eliminated);
+  const meteorMidY = meteorLive.reduce((s, o) => s + o.y + o.h / 2, 0) / Math.max(1, meteorLive.length);
+  let meteorDist = 0;
+  for (let i = 0; i < meteorLive.length; i++) for (let j = i + 1; j < meteorLive.length; j++)
+    meteorDist = Math.max(meteorDist, Math.hypot(meteorLive[i].x - meteorLive[j].x, (meteorLive[i].y - meteorLive[j].y) * 0.7));
+  const meteorScale = Math.min(1.45, Math.max(0.95, 1.38 - meteorDist * 0.0004));
+  const meteorBlastY = Math.min(460, Math.max(280, meteorMidY)) + 360 / meteorScale + METEOR_BLAST_BELOW_CAMERA;
+
   for (const f of state.fighters) {
     // S-NEW24: 脱落したファイターはシミュレーションしない (3〜4人乱闘)。
     if (f.eliminated) continue;
@@ -14206,6 +14296,8 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
     f.ledgeCooldown = Math.max(0, f.ledgeCooldown - STEP);
     f.shieldDrop = Math.max(0, f.shieldDrop - STEP);
     f.parryWindow = Math.max(0, f.parryWindow - STEP);
+    // S-2911-NEW153: シールド解除入力のバッファも減らす (29F で切れる)。
+    f.parryReleaseBuffer = Math.max(0, f.parryReleaseBuffer - STEP);
     // V-2811-NEW1: 気絶終了後の回復アニメ (FuraFuraEnd 33F) の残り時間。
     // S-2811-NEW2: 気絶明けの再気絶なしタイマーも減らす。回復アニメが
     // 終わった瞬間に 70F を立てる (本家 SmashWiki「Stun」: 気絶から抜けた後
@@ -14561,7 +14653,16 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
       // 0.5 秒より古い履歴は捨てる。
       while (f.cmdHistory.length > 0 && state.fightTime - f.cmdHistory[0].t > 0.5) f.cmdHistory.shift();
       // 怒り (本家 §14-9): 100% 以上で発動 (1 ストックに 1 回)。全ダメージ ×1.1。
-      if (!f.rage && !f.rageUsed && f.damage >= 100) {
+      // S-2911-NEW155: 体力制では残り体力が最大 HP の 1/4 以下で発動 (SmashWiki
+      // 「Rage (Kazuya)」: "Rage automatically activates once Kazuya reaches 100%
+      // damage or 1/4 of his maximum HP during a battle.")。f.hp は前ティック末の
+      // 残り体力 (セフィロスの翼の体力制分岐と同じ前例)。体力制での怒り終了式の
+      // 係数 (1v1 の 17.6 か多人数の 11.22 か) は未確認のため % 制と同じ 17.6
+      // を維持する (下の終了式)。
+      const rageActivate = state.staminaHp > 0
+        ? (f.hp / state.staminaHp) * 100 <= 25
+        : f.damage >= 100;
+      if (!f.rage && !f.rageUsed && rageActivate) {
         f.rage = true;
         f.rageTaken = 0;
         f.rageMissed = 0;
@@ -14819,6 +14920,13 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
         // S-NEW11: シールドを押した時点で 40F の受け身ロックアウトを開始する
         // (本家: 成功・失敗を問わず押下から 40F は受け身不可)。
         f.techLockout = 40 / 60;
+      }
+      // S-2911-NEW153: ヒットストップ中に離したシールド解除入力もバッファする。
+      // この分岐は syncEdges でエッジを消費して continue するため、シールド節
+      // では解除エッジが見えなくなる。シールド中に受けたヒット (シールド
+      // ストゥン中) の解除だけここでバッファを立てる (パリィ: 実質 29F)。
+      if (!input.shield && f.prevShield && f.shielding && f.shieldStunT > 0) {
+        f.parryReleaseBuffer = 29 / 60;
       }
       syncEdges(f, input);
       continue;
@@ -15789,13 +15897,46 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
     // ストゥン中はシールドを解除できない。解除はストゥン明けのフレームに持ち越す)。
     // S-SH8: 初速ダッシュ中はシールドを張れない (本家: 走行からは出せるが
     // 初速ダッシュからは出せない)。走行中 (dashing が切れた後) は出せる。
-    const shielding = (canActBase || inShieldStun) && !busy && (inShieldStun || input.shield) && f.shield > 0 && f.grounded && !attacking && !f.smashCharge && f.shieldDrop <= 0 && !f.dashing;
+    let shielding = (canActBase || inShieldStun) && !busy && (inShieldStun || input.shield) && f.shield > 0 && f.grounded && !attacking && !f.smashCharge && f.shieldDrop <= 0 && !f.dashing;
+    // S-2911-NEW153: シールド解除入力のバッファ延長 (本家:
+    // just_shield_precede_extension = 20。基本バッファ 9F + 20F = 実質 29F)。
+    // 解除できないタイミング (シールドストゥン中・保持 3F 未満) で離した入力を
+    // 29F まで覚えておき、解除可能になったフレームで解除を実行する。離したまま
+    // なら従来通りストゥン明けに解除されるため、バッファが意味を持つのは
+    // 離してから押し直した場合。
+    const shieldReleaseEdge = f.prevShield && !input.shield;
+    if (shieldReleaseEdge && f.prevShielding && (inShieldStun || f.shieldHeld < 3 / 60 - 1e-6)) {
+      f.parryReleaseBuffer = 29 / 60;
+    }
+    // 保持 3F 未満での解除は即座に落とさず、3F までシールドを張ったままにする
+    // (本家: 最低 3F 張らないと離せない。解除入力はバッファされ 3F 目に実行される)。
+    // エッジではなくバッファで判定する: エッジの翌ティックには prevShield が
+    // 既に false になっており、エッジ条件だけでは次のティックに通常の解除
+    // 分岐が発火して 3F 未満で落としてしまうため。
+    if (f.parryReleaseBuffer > 0 && f.prevShielding && !inShieldStun && f.shieldHeld < 3 / 60 - 1e-6) {
+      shielding = true;
+    }
+    // バッファされた解除入力を実行する (ストゥン明け・3F 保持達成のフレーム)。
+    // 押し直していても解除されるのがバッファの意味。パリィ窓は従来通り
+    // ロックアウト (ストゥン終了 +3F) の条件を満たす場合にのみ開く。
+    // prevShielding は条件に入れない: shieldStunT はヒットラグ中も減るため
+    // hitstun より先に 0 になり、その間 shielding が一度 false になる
+    // (S-SH1 の残存のずれ。別途要対応)。バッファが立った時点でシールドを
+    // 張っていたことは設定側で保証済みのため、ここでは「今シールドが
+    // 張られていること」だけを見る。
+    const bufferedParryDrop = f.parryReleaseBuffer > 0 && !inShieldStun
+      && shielding && f.shieldHeld >= 3 / 60 - 1e-6;
+    if (bufferedParryDrop) shielding = false;
     // シールドを「自分で離した」瞬間にパリィ受付 (5F) とシールド解除硬直 (11F) が始まる。
     // 被弾やブレイクでシールドが外れた場合は付かない (input.shield が押されたままのため)。
     // 本家: シールドは最低 3F 張らないと離してもパリィにならない (最速で張ってから 4F 目)。
     // 通常シールドで受けた後はシールドストゥン終了 +3F までパリィ禁止 (多段技の各段パリィ防止)。
-    if (f.prevShielding && !shielding && !input.shield) {
+    if ((f.prevShielding && !shielding && !input.shield) || bufferedParryDrop) {
       f.shieldDrop = 11 / 60;
+      f.parryReleaseBuffer = 0;
+      // S-2911-NEW153: 新しいドロップでパリィ回数計数をリセットする。
+      f.parryCountDrop = 0;
+      f.parryAttackersDrop = [];
       // 3F ちょうどの保持で浮動小数点誤差 (6tick の加算で 0.049999… になる) が出るため 1e-6 の余裕を見る。
       if (f.shieldHeld >= 3 / 60 - 1e-6 && f.parryLockout <= 0) f.parryWindow = 5 / 60;
     }
@@ -17701,10 +17842,9 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
           // 下前=トゥームストーン、下後ろ=スピンキック、下のみ=ジャブ。
           // 上前=斜め上強 (4 段)。下前 (立ち) =ツナミキック (C-NEW-23)。
           // 下後ろ (立ち) =スタチュアスマッシュ (C-2906-NEW356)、後ろ (立ち) =
-          // フラッシュトルネード (C-2906-NEW357)。斜め上後ろ (ジャンプサイド
-          // キック) だけ未実装で、現行の基本チルトにフォールバックする
-          // (上+後ろ→上強)。なお本家では斜め入力の強攻撃は弾き入力でもスマッシュ
-          // より優先して出るが、xcord の弾き分岐はこの前にあり未対応 (未確認)。
+          // フラッシュトルネード (C-2906-NEW357)、斜め上後ろ (立ち) =ジャンプ
+          // サイドキック (C-2906-NEW362)。なお本家では斜め入力の強攻撃は弾き入力でも
+          // スマッシュより優先して出るが、xcord の弾き分岐はこの前にあり未対応 (未確認)。
           let kKind: AttackKind | null = null;
           if (f.charId === "kazuya") {
             // C-2906-NEW356/NEW357: 前/後ろは、直近の振り向き (移動ブロックの
@@ -17737,6 +17877,10 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
               // C-2906-NEW356: スタチュアスマッシュ (下後ろ強)。立ち状態の
               // 下+後ろ+攻撃。6F 以上しゃがんでいると上の分岐でスピンキックになる。
               kKind = "dbtilt";
+            } else if (input.up && back) {
+              // C-2906-NEW362: ジャンプサイドキック (斜め上後ろ強)。立ち状態の
+              // 上+後ろ+攻撃。btilt 分岐より前に置く (上＋後ろは back にもマッチするため)。
+              kKind = "ubtilt";
             } else if (back) {
               // C-2906-NEW357: フラッシュトルネード (後ろ強)。立ち状態の
               // 後ろ+攻撃 (上・下なし)。
@@ -20743,7 +20887,9 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
             // C-NEW-15: 同一ヒット ID (group) の段は、同じ相手には 2 回当たらない
             // (本家: ファイナルカッター上昇 1・2 段目は同一ヒット ID)。group に当たった
             // 相手はこの段の判定対象から外す。窓が過ぎれば次段へ進む。別の相手には当たる。
-            let victim = state.fighters.find((o) => o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0 && !(h.group != null && atk.hitGroups?.[h.group] === o.id) && (attackHitboxHits(f, segDir != null ? { ...d, hitDir: segDir } : d, o) || parryBubbleHit(o, center.x, center.y, d.radius)));
+            // C-2906-NEW360: groundOnly の段は地上の相手にしか当たらない
+            // (空中の相手は選出から外す。窓の後半で着地した相手には当たる)。
+            let victim = state.fighters.find((o) => o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0 && !(h.groundOnly && !o.grounded) && !(h.group != null && atk.hitGroups?.[h.group] === o.id) && (attackHitboxHits(f, segDir != null ? { ...d, hitDir: segDir } : d, o) || parryBubbleHit(o, center.x, center.y, d.radius)));
             // C-NEW-38: 同窓ペア段 (ピカチュウ・カービィ下スマの回転多段)。前段が
             // 外したとき、同じ窓・逆方向の次段も同じティックで試す。逐次ループの
             // ままでは前段が窓いっぱいまで残り、後ろ段の窓が同時に終わって当たら
@@ -20754,7 +20900,7 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
               if (h2 != null && h2.startupF === h.startupF && h2.activeF === h.activeF && (h2.hitDir ?? d.hitDir) !== segDir) {
                 const segDir2 = h2.hitDir ?? d.hitDir;
                 const center2 = hitboxCenter(f, segDir2 != null ? { ...d, hitDir: segDir2 } : d);
-                const victim2 = state.fighters.find((o) => o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0 && !(h2.group != null && atk.hitGroups?.[h2.group] === o.id) && (attackHitboxHits(f, segDir2 != null ? { ...d, hitDir: segDir2 } : d, o) || parryBubbleHit(o, center2.x, center2.y, d.radius)));
+                const victim2 = state.fighters.find((o) => o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0 && !(h2.groundOnly && !o.grounded) && !(h2.group != null && atk.hitGroups?.[h2.group] === o.id) && (attackHitboxHits(f, segDir2 != null ? { ...d, hitDir: segDir2 } : d, o) || parryBubbleHit(o, center2.x, center2.y, d.radius)));
                 if (victim2) { h = h2; idx = idx + 1; segDir = segDir2; center = center2; victim = victim2; }
               }
             }
@@ -20767,7 +20913,7 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
               if (h3 != null && h3.startupF === h.startupF && h3.activeF === h.activeF && (h3.hitDir ?? d.hitDir) !== segDir && (h3.hitDir ?? d.hitDir) !== ((multiHits[idx + 1]?.hitDir) ?? d.hitDir)) {
                 const segDir3 = h3.hitDir ?? d.hitDir;
                 const center3 = hitboxCenter(f, segDir3 != null ? { ...d, hitDir: segDir3 } : d);
-                const victim3 = state.fighters.find((o) => o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0 && !(h3.group != null && atk.hitGroups?.[h3.group] === o.id) && (attackHitboxHits(f, segDir3 != null ? { ...d, hitDir: segDir3 } : d, o) || parryBubbleHit(o, center3.x, center3.y, d.radius)));
+                const victim3 = state.fighters.find((o) => o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0 && !(h3.groundOnly && !o.grounded) && !(h3.group != null && atk.hitGroups?.[h3.group] === o.id) && (attackHitboxHits(f, segDir3 != null ? { ...d, hitDir: segDir3 } : d, o) || parryBubbleHit(o, center3.x, center3.y, d.radius)));
                 if (victim3) { h = h3; idx = idx + 2; segDir = segDir3; center = center3; victim = victim3; }
               }
             }
@@ -21065,6 +21211,31 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
               zone.growthKb = 3.57;
             }
             zone.angleDeg = 48;
+          }
+          // C-2906-NEW363: スティーブ弱・横強・空Nの対地/対空分割 (本家は同一技で
+          // 相手が地上か空中かで値が変わる。UFD 空N「Identical to Jab」、
+          // SmashWiki 横強「Same as neutral attack and neutral aerial」、
+          // Dragdown 弱・空N・剣空前・剣空後の 4 表すべてで Ground 57°/Aerial 45° を確認。
+          // 対地: 57°・BKB 20 相当 (弱 240・横強 236・空N 240)、対空: 45°・BKB 27 相当
+          // (3 技とも 279)。成長率は対地/対空とも同じ (KBG 134 → 2.73・横強 2.74)。
+          // BKB 20/27・KBG 134 は STEVE_SPEC 2026-11-15 由来で、Dragdown Frame_Data 頁が
+          // 404・UFD はヒットボックス GIF 内のため現存ソースでは裏取りできていない
+          // 未確認値 (2026-12-09 調査班)。ただし def の既存値が比率法で BKB 20/27・
+          // KBG 134 と整合するため (240↔BKB 20、279↔BKB 27)、現行値を対地/対空に
+          // 振り分けるだけで新規の値推定はしない。素材はダメージのみ変わり KB は
+          // def 値のまま (attackDefOf) のためこの分割は全素材共通。C-2906-NEW238
+          // (横強の対空未実装) も同時に解決。被害者の接地で見るのは既存規約
+          // (多段 ground*/air* と同じ)。
+          if (f.charId === "steve" && (atk.kind === "jab" || atk.kind === "ftilt" || atk.kind === "nair")) {
+            if (victim.grounded) {
+              zone.baseKb = atk.kind === "ftilt" ? 236 : 240;
+              zone.growthKb = atk.kind === "ftilt" ? 2.74 : 2.73;
+              zone.angleDeg = 57;
+            } else {
+              zone.baseKb = 279;
+              zone.growthKb = atk.kind === "ftilt" ? 2.74 : 2.73;
+              zone.angleDeg = 45;
+            }
           }
           // 0506 NEW10: サムス空Nの後ろ遅れ KB (実F16〜・zoneFrame 15〜:
           // 8%・BKB 10/KBG 98 → 125/3.70)。後ろ判定のときだけ適用する。
@@ -22394,7 +22565,12 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
       f.attack.kind === "nair" || f.attack.kind === "fair" || f.attack.kind === "bair" ||
       f.attack.kind === "uair" || f.attack.kind === "dair" || f.attack.kind === "air"
     );
-    if (!f.grounded && !f.ledge && f.ledgeCooldown <= 0 && f.respawn <= 0 && f.hitstun <= 0 && f.crumple <= 0 && !f.eggRoll && !input.down && !dodgeBlocksLedge && !specialBlocksLedge && !aerialAttackBlocksLedge) {
+    // S-2911-NEW156: ヒットストゥン中でも崖をつかめる (本家 SmashWiki「Edge」:
+    // 被弾後の崖つかみ不可は damage_cliff_no_catch_frame の 30F ロックアウト
+    // (ledgeCooldown) のみで、ヒットストゥン自体が崖つかみを禁じる記述はない。
+    // 旧条件 f.hitstun <= 0 は 30F を超える長いヒットストゥンでも崖をつかめ
+    // なくする二重制限だったため外す。実機での直接確認は未了)。
+    if (!f.grounded && !f.ledge && f.ledgeCooldown <= 0 && f.respawn <= 0 && f.crumple <= 0 && !f.eggRoll && !input.down && !dodgeBlocksLedge && !specialBlocksLedge && !aerialAttackBlocksLedge) {
       const main = mainPlatform(state);
       const cx = f.x + f.w / 2;
       const topY = main.y;
@@ -22527,12 +22703,17 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
     const br = bcx + (b.right - bcx) * bs;
     const bt = bcy + (b.top - bcy) * bs;
     const bb = bcy + (b.bottom - bcy) * bs;
+    // S-2911-NEW151: メテオブラストライン (下ブラストより手前の早期 KO)。
+    // ふっとばし中 (tumble / ヒットストゥン) で下向き速度が 3 単位/F (967.5px/s)
+    // 以上のとき、メテオラインを越えた時点で KO。横・上方向には影響しない
+    // (下向き速度の条件があるため)。通常速度の落下は従来通り下ブラストで KO。
+    const crossedMeteorLine = f.y > meteorBlastY && (f.tumble || f.hitstun > 0) && f.vy >= METEOR_BLAST_MIN_SPEED;
     // §42 GAME SET ガード: 決着 (finishing 1 秒) 中は場外 KO を無効にする。
     // 決着が付いた勝者がブラスト外に飛んでいてもストックは減らない
     // (本家: GAME SET で画面が止まればその後の場外は無効)。
     // 同じティックの同時 KO だけは本家通りサドンデスへ移行する。
     if (state.finishing > 0 && state.finishingFrame === state.frame && f.stocks <= 1 && !state.over
-      && (f.x + f.w < bl || f.x > br || f.y > bb || f.y + f.h < bt)) {
+      && (f.x + f.w < bl || f.x > br || f.y > bb || crossedMeteorLine || f.y + f.h < bt)) {
       if (state.suddenDeath) {
         // サドンデス中の同時 KO (S-SD4 / S-2911-NEW150): 本家は KO数 → 与ダメージ
         // → ランダムの順で勝者を決める (SmashWiki「Sudden Death」+ MarioWiki。
@@ -22565,7 +22746,7 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
     // ファクトがあった (F9 前の §21 上スマ「復帰あり」境界 76% はその産物)。
     // 横・下ブラストは状態を問わず撃墜 (本家と同じ)。
     const launchedUp = f.tumble || f.hitstun > 0;
-    if (!state.over && state.finishing <= 0 && (f.x + f.w < bl || f.x > br || f.y > bb || (f.y + f.h < bt && launchedUp))) {
+    if (!state.over && state.finishing <= 0 && (f.x + f.w < bl || f.x > br || f.y > bb || crossedMeteorLine || (f.y + f.h < bt && launchedUp))) {
       // S-2911-NEW125: タイム戦は無限ストック (本家 Time: 撃墜されても
       // 復活し、勝敗はポイントで決まる)。サドンデス中は 1 ストック勝負の
       // ため減算する (サドンデス開始時に stocks = 1 にされる)。
