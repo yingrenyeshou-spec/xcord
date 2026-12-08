@@ -659,7 +659,7 @@ export type AttackDef = {
   /** 部位 intangible (C-2906-NEW5/NEW8。本家: クッパ空上 頭無敵 F3-13・
       空下 四肢無敵 F14-60 など)。この技を出している間、指定した部位は
       攻撃判定を受けない (頭 = ハートボックス上部 25%、体 = 中部 50%、
-      四肢・脚 = 下部 25%)。全身無敵ではない。体への攻撃は通る。
+      四肢・脚 = 下部 25%、腕 = 上部から 25〜50% (肩〜上胴))。全身無敵ではない。
       "legs" は脚だけの intangible を表すための別名で、帯は "limbs" と
       同じ下部 25% を使う (C-2906-NEW354: ジョルトブロー脚 intangible・
       カズヤ下後ろ強/後ろ強の脚 intangible。ハートボックスが胴体ひとつの
@@ -667,8 +667,13 @@ export type AttackDef = {
       "body" は頭・脚を除いた胴体 (C-2906-NEW357: フラッシュトルネードの
       身体 intangible)。frames は zoneFrame [実F-1, 実F-1]。
       attackDefOf が SpecialDef からも伝播させる。
-      クロム上スマの腕無敵 (C-2511-NEW10) など他の部位無敵にも流用可。 */
-  intangible?: { part: "head" | "limbs" | "legs" | "body"; frames: [number, number] }[];
+      "arm" (C-2906-NEW321): 頭帯 (0〜25%)・四肢帯 (75〜100%) と重ならない
+      上部 25〜50% を腕帯とする。ハートボックスが胴体ひとつの矩形のため
+      腕を細かくは切り分けられず、肩〜上胴を腕の近似とする (本家の腕無敵が
+      腕全体か前腕のみかは未確認。C-2906-NEW310)。体帯 (25〜75%) とは
+      重なるため、"body" と "arm" の併用時は帯が合併する点に注意。
+      クロム上スマの腕無敵 (C-2906-NEW310) など他の部位無敵にも流用可。 */
+  intangible?: { part: "head" | "limbs" | "legs" | "body" | "arm"; frames: [number, number] }[];
   /** チップ判定 (NEW_CHARS N1、マルスの剣先・ファルコンのニーなど):
       先端ヒット時のダメージ (根元は damage)。距離は攻撃者の中心から
       相手の中心までを判定方向に測る (上・下は垂直、それ以外は水平)。 */
@@ -1669,6 +1674,9 @@ export type FighterState = {
       と有効残り時間 (秒。1–44F が有効) (NEW_CHARS N4) */
   djArmor: number;
   djArmorT: number;
+  /** 二段ジャンプを開始した時刻 (state.fightTime。秒)。-1 = 二段ジャンプ未使用。
+      カズヤの2段ジャンプキャンセル (C-2906-NEW323) の窓判定に使う。 */
+  djAt: number;
   /** ヨッシー: タマゴ転がし中 (NEW_CHARS N5)。t = 経過秒、speed = 速度 (単位/F)、
       jumps = 残りジャンプ回数 (1)、hitAt = 被害者ごとの次ヒット可能時刻 */
   eggRoll: { t: number; speed: number; jumps: number; hitAt: Record<number, number> } | null;
@@ -1978,6 +1986,14 @@ export type FighterState = {
       L512-513: 反転ダッシュは加速開始まで 3F、通常ダッシュは 1F。窓終了で
       ダッシュ速度に即達した後、この時間だけ runSpd への加速を保留する。 */
   turnaroundAccelT: number;
+  /** C-2906-NEW356/NEW357: 地上移動ブロックの facing 反転の直前の向き (1 | -1)。
+      後ろ+攻撃のチルト判定は反転前の向きで評価するため、反転が起きたときに
+      反転前の向きを覚えておく。preTurnFacingAt と対で使う。 */
+  preTurnFacing: 1 | -1;
+  /** C-2906-NEW356/NEW357: 直近の facing 反転が起きた時刻 (state.fightTime)。
+      -1 = まだ反転していない。反転から 0.1 秒 (6F) 以内だけ有効で、それより
+      古い反転は「向きが定まった後」とみなして現在の向きで判定する。 */
+  preTurnFacingAt: number;
   /** S-NEW25: 練習モードのダミー (CPU)。ダメージ固定・無限ストックの対象。 */
   dummy: boolean;
   /** S-0306-NEW16: CPU かどうか (createMatch の players[].isCpu から入る。
@@ -2599,6 +2615,11 @@ export type MatchState = {
   fightTime: number;
   /** 制限時間 (秒)。0 = なし */
   timeLimit: number;
+  /** S-2911-NEW125: タイム戦 (本家 Time)。true のときストックは減らず、
+      撃墜されても復活し、時間切れの勝敗はポイント (KO数 − 自滅数) の
+      単一スコアで決まる。同点ならサドンデス。与ダメージのタイブレークなし。
+      自滅は −1 点固定 (ポイント式に含まれる)。 */
+  timeBattle: boolean;
   /** 開始ストック数 (1人あたり。ルール設定値。S-2706-NEW4: お情け切りふだの
       ストック戦条件「6ストック以上」で使う。練習モードは 99 になるが、ここは
       設定値のまま (練習では gate が通らず付与されない)。 */
@@ -2747,7 +2768,8 @@ const SKULL_CHARGE_FRAMES = 80;
     5.375 px/u 基準 (0.087×5.375×3600)。旧値 1826 は 5.83 px/u 基準で、
     ジャンプ高さが本家より ~8% 高かった (N-2706-NEW4)。キャラ別は
     char.gravity (本家/0.087) を掛ける。ジャンプ速度も同じ比率で
-    ×0.9219 に再調整済み (高さは 5.375 基準に統一、頂点タイミングは不変)。 */
+    ×0.9219 に再調整済み (高さは 5.375 基準に統一、頂点タイミングは不変)。
+    def 側の各キャラの jumpVel コメントにも同旨を注記 (C-2906-NEW320)。 */
 const GRAVITY = 1683;
 /** 最大落下速度 (px/s)。マリオの本家落下速度 1.5 単位/F = 484px/s
     (1.5×5.375×60) を基準にし、キャラ別 fallSpeed を掛ける (本家 §7 と
@@ -3063,6 +3085,7 @@ export function createFighter(id: number, name: string, spawn: Vec2, facing: 1 |
     rebelsGuardHitAt: -1,
     djArmor: 0,
     djArmorT: 0,
+    djAt: -1,
     eggRoll: null,
     eggHops: 0,
     helpless: false,
@@ -3179,6 +3202,8 @@ export function createFighter(id: number, name: string, spawn: Vec2, facing: 1 |
     turnaroundDir: 0,
     turnaroundWindow: 6 / 60,
     turnaroundAccelT: 0,
+    preTurnFacing: 1,
+    preTurnFacingAt: -1,
     dummy: false,
     isCpu: false,
     runMemoryUntil: -1,
@@ -3299,6 +3324,10 @@ export function createMatch(opts: {
   p1Char?: CharacterId;
   p2Char?: CharacterId;
   timeLimit?: number;
+  /** S-2911-NEW125: タイム戦 (本家 Time)。true のとき無限ストックで、
+      時間切れの勝敗はポイント (KO数 − 自滅数) で決まる。未指定の
+      制限時間は既定 2:30 (150秒) になる。 */
+  timeBattle?: boolean;
   /** 試合シード (S-NEW28/29。決定論的)。指定時はその値を使い、未指定時は
       設定 (stageId・キャラ・プレイヤー名・ストック・制限時間・体力) から導出する。
       オンライン両端で同じ値になる。リプレイの決定性を保つ。 */
@@ -3361,6 +3390,9 @@ export function createMatch(opts: {
 }): MatchState {
   const stage = getStage(opts.stageId);
   const stocks = Math.max(1, Math.min(99, opts.stocks ?? 3)); // P1-10: ストック 1〜99 (R-1906-NEW9。本家 1〜99)
+  // S-2911-NEW125: タイム戦フラグ。タイム戦で制限時間の指定がなければ
+  // 既定 2:30 (150秒。本家 Time の既定)。0 を明示したときは無限。
+  const timeBattle = opts.timeBattle ?? false;
   const staminaHp = [10, 50, 100, 150, 200, 250, 300, 500, 999].includes(opts.staminaHp ?? 0) ? (opts.staminaHp ?? 0) : 0;
   const training = opts.training ?? false;
   // S-NEW24 / N-FFA-58-S3: 3〜8人乱闘のスポーン (P3/P4 は主足場の中央 ±90、
@@ -3445,6 +3477,9 @@ export function createMatch(opts: {
     ...fighters.map((f) => f.name),
     String(stocks),
     String(opts.timeLimit ?? 0),
+    // S-2911-NEW125: タイム戦のときだけ識別子を追加する (ストック戦の
+    // シードを変えないため。既存リプレイ・オンラインの決定性を維持)。
+    ...(timeBattle ? ["timeBattle"] : []),
     String(staminaHp),
   ]);
   return {
@@ -3503,7 +3538,8 @@ export function createMatch(opts: {
     // R-1706-NEW2: 観客の反応の帳簿 (drainEvents が使う)。
     crowd: { goCheered: false, lastCrowdAt: -1e9, ledgePrev: [], launched: [], prevDamage: [], highDmgAt: [], behind: [], behindAt: [] },
     fightTime: 0,
-    timeLimit: Math.max(0, Math.min(5940, opts.timeLimit ?? 0)), // P1-10: 0〜5940秒 (99分。R-1906-NEW9。本家 1:00〜99:00)
+    timeLimit: Math.max(0, Math.min(5940, opts.timeLimit ?? (timeBattle ? 150 : 0))), // P1-10: 0〜5940秒 (99分。R-1906-NEW9。本家 1:00〜99:00)。S-2911-NEW125: タイム戦の既定は 2:30 (150秒)
+    timeBattle,
     startStocks: stocks, // S-2706-NEW4: お情け切りふだのストック戦 gate 用 (開始ストック数)。
     startFighterCount: fighters.length, // S-2911-NEW126: 1v1倍率は開始時人数で判定する。
     staminaHp,
@@ -4474,7 +4510,8 @@ function circleHitsRect(cx: number, cy: number, r: number, left: number, top: nu
 }
 
 /** 被害者が現在出している攻撃の部位 intangible 帯 (C-2906-NEW5/NEW8)。
-    頭 = ハートボックス上部 25%、体 = 中部 50%、四肢・脚 = 下部 25%。
+    頭 = ハートボックス上部 25%、体 = 中部 50%、四肢・脚 = 下部 25%、
+    腕 = 上部から 25〜50% (C-2906-NEW321。頭・四肢帯と重ならない位置)。
     窓は zoneFrame (実F-1) で見る。攻撃中でない・def に指定がない・窓外なら空配列。 */
 function intangibleBands(victim: FighterState): { top: number; bottom: number }[] {
   const atk = victim.attack;
@@ -4490,6 +4527,7 @@ function intangibleBands(victim: FighterState): { top: number; bottom: number }[
     if (frame < b.frames[0] || frame > b.frames[1]) continue;
     if (b.part === "head") out.push({ top: box.top, bottom: box.top + h * 0.25 });
     else if (b.part === "body") out.push({ top: box.top + h * 0.25, bottom: box.bottom - h * 0.25 });
+    else if (b.part === "arm") out.push({ top: box.top + h * 0.25, bottom: box.top + h * 0.5 });
     else out.push({ top: box.bottom - h * 0.25, bottom: box.bottom }); // "limbs" / "legs" は下部 25%
   }
   return out;
@@ -6099,7 +6137,9 @@ const HITLAG_PLAYERS_MULT = [1, 1, 1, 0.925, 0.862, 0.8116, 0.77464, 0.752464, 0
 /** ヒットラグ (本家式: ⌊⌊⌊(d×0.65+6)×h×e×s⌋×p⌋×c⌋、上限 30F)。
     h = 技ごとの倍率 (既定 1.0。カズヤは 0.2〜0.6 倍)、e = 電気 1.5 倍、
     s = シールド 0.67 倍、p = 人数倍率 (S-NEW30: 2P=1、3P=0.925、4P=0.862、
-    5P=0.8116、6P=0.77464、7P=0.752464、8P=0.75)、
+    5P=0.8116、6P=0.77464、7P=0.752464、8P=0.75。
+    S-2911-NEW119: p は漸進式で、prior hitlag≦10Fは p=1、11〜29Fは
+    1−(H−10)/20×(1−pc)、30Fで表の値 pc になる)、
     c = しゃがみキャンセル 0.67 倍 (本家では両者にかかる)。
     旧仕様は上限 0.35 秒 (21F) で h・c がなく、強いワザのヒットストップが短かった。
     実装上の注意: 本家の内側の floor は (d×0.65+6)×h×e×s 全体にかかるが、
@@ -6107,13 +6147,21 @@ const HITLAG_PLAYERS_MULT = [1, 1, 1, 0.925, 0.862, 0.8116, 0.77464, 0.752464, 0
     差は最大 1F。シールド時は h<1 を無視する (0 のままなら 0)。0 ダメージは 0F。
     カービィのストーンの ×1.2 (上限後・最大 36F) は applyHit 側で掛ける。
     players は試合の人数 (呼出側で state.fighters.length を渡す)。既定 2 (1v1)。 */
-function hitlagSeconds(damage: number, electric: boolean, onShield: boolean, h = 1, crouch = false, players = 2): number {
+function hitlagSeconds(damage: number, electric: boolean, onShield: boolean, h = 1, crouch = false, players = 2, priorHitlagF?: number): number {
   if (damage <= 0) return 0;
   if (onShield && h > 0 && h < 1) h = 1;
   const base = Math.floor(damage * 0.65 + 6);
   let frames = Math.floor(base * h * (electric ? 1.5 : 1) * (onShield ? 0.67 : 1));
   // S-NEW30: 人数倍率 p を掛けて再度 floor する (本家式 ⌊⌊(d×0.65+6)×h×e×s⌋×p⌋)。
-  frames = Math.floor(frames * (HITLAG_PLAYERS_MULT[Math.max(2, Math.min(8, Math.floor(players)))] ?? 1));
+  // S-2911-NEW119: 人数補正の漸進式 (Hitlag頁: 1−(H−10)/20×(1−pc))。
+  // H = 人数補正前のヒットラグ (prior hitlag。30Fで頭打ち)。H≦10Fは不適用
+  // (p=1)、11〜29Fは漸進式、30Fで表の値 pc になる。priorHitlagF を渡せば
+  // それを使い、未指定時はここで計算した補正前フレーム数 (frames) を使う
+  // (定義上それが prior hitlag のため、呼出側での再計算は不要)。
+  const pc = HITLAG_PLAYERS_MULT[Math.max(2, Math.min(8, Math.floor(players)))] ?? 1;
+  const priorF = Math.min(30, Math.max(0, priorHitlagF ?? frames));
+  const p = priorF <= 10 ? 1 : 1 - ((priorF - 10) / 20) * (1 - pc);
+  frames = Math.floor(frames * p);
   // F11: ヒットラグ上限 30F はしゃがみ軽減の前に適用する。本家はしゃがみ時の
   // 最大が floor(30x0.67) = 20F。旧コードは軽減後に 30F で頭打ちしていた。
   frames = Math.min(30, frames);
@@ -8667,7 +8715,12 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
       if (gKb > 0) victim.hitstun = Math.max(victim.hitstun, hitstunSeconds(gKb) * 1.1);
       // ヒットラグ ×1.5 (被害者側だけ。攻撃側は通常)。
       const gHitlag = hitlagSeconds(gRawDmg, !!o.electric, false, o.hitlagMult ?? 1, !!o.crouch, state.fighters.length);
-      victim.hitlag = Math.max(victim.hitlag, gHitlag * 1.5);
+      // S-2911-NEW120: 飛び道具で受けた側は人数補正なし。被害者側だけ
+      // players=2 で計算し直す (攻撃側の値は従来通り)。
+      const gVictimHitlag = o.fromProjectile
+        ? hitlagSeconds(gRawDmg, !!o.electric, false, o.hitlagMult ?? 1, !!o.crouch, 2)
+        : gHitlag;
+      victim.hitlag = Math.max(victim.hitlag, gVictimHitlag * 1.5);
       attacker.hitlag = Math.max(attacker.hitlag, o.noAttackerHitlag ? 0 : gHitlag);
       // 反撃は既存の counterPending 経路で出す (2.4%・固定KB 82・50°・lift 100)。
       const gDir = (attacker.x + attacker.w / 2) >= (victim.x + victim.w / 2) ? 1 : -1;
@@ -8970,7 +9023,9 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
     // 防御側にもヒットラグ (196Z3 5-1。本家: シールドで受けた側も止まる。
     // 弱 4F・横強 6F・空N 7F・空前 10F・ファイアボール 6F。攻撃側と同じ値。
     // 飛び道具でも防御側は止まる (攻撃側だけヒットラグなし)。
-    victim.hitlag = Math.max(victim.hitlag, hitlagSeconds(d, !!o.electric, true, o.hitlagMult ?? 1, !!o.crouch, state.fighters.length));
+    // S-2911-NEW120: 飛び道具で受けた側は人数補正なし (Hitlag頁 "Does not
+    // affect fighters hit with projectiles") のため players=2 (p=1) で計算する。
+    victim.hitlag = Math.max(victim.hitlag, hitlagSeconds(d, !!o.electric, true, o.hitlagMult ?? 1, !!o.crouch, o.fromProjectile ? 2 : state.fighters.length));
     // デビルフィストのシールドヒット時後隙 (K-NEW-11。本家: シールドに当てると
     // 後隙 38-45F (密着ほど短い)。通常の後隙 23F より長いため totalOverride で
     // 総Fを伸ばす。距離は中心間 px、60px 以下で 38F、200px 以上で 45F)。
@@ -9023,7 +9078,9 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
     victim.vx = o.dir * parryPushUnits * 540 * 0.15;
     victim.vy = 0;
     if (!o.fromProjectile) attacker.vx = -o.dir * (d * 0.04 + 0.025) * 540;
-    const parryBase = hitlagSeconds(d, !!o.electric, false, o.hitlagMult ?? 1, !!o.crouch, state.fighters.length);
+    // S-2911-NEW120: parryBase は飛び道具のとき被害者側だけに使うため、
+    // その場合は人数補正なし (players=2) で計算する。非飛び道具のときは従来通り。
+    const parryBase = hitlagSeconds(d, !!o.electric, false, o.hitlagMult ?? 1, !!o.crouch, o.fromProjectile ? 2 : state.fighters.length);
     if (o.fromProjectile) {
       victim.hitlag = Math.max(victim.hitlag, o.directProjectile ? parryBase + 8 / 60 : Math.max(0, parryBase - 1 / 60));
     } else if (o.indirect) {
@@ -9277,13 +9334,19 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
   // ヒットラグとヒットイベントだけ出す。
   const absorbHit = () => {
     const hitlag = hitlagSeconds(dmg, !!o.electric, false, o.hitlagMult ?? 1, !!o.crouch, state.fighters.length);
-    victim.hitlag = Math.max(victim.hitlag, hitlag);
+    // S-2911-NEW120: 飛び道具で受けた側は人数補正なし。被害者側だけ
+    // players=2 で計算し直す (攻撃側の値は従来通り)。
+    const victimHitlag = o.fromProjectile
+      ? hitlagSeconds(dmg, !!o.electric, false, o.hitlagMult ?? 1, !!o.crouch, 2)
+      : hitlag;
+    victim.hitlag = Math.max(victim.hitlag, victimHitlag);
     // デビルフィスト (S-M10): 攻撃側だけヒットラグを受けない。
     attacker.hitlag = Math.max(attacker.hitlag, o.noAttackerHitlag ? 0 : hitlag);
-    if (hitlag > 0) {
+    if (victimHitlag > 0) {
       victim.hitShake = Math.max(victim.hitShake, Math.min(1.5, 0.75 + dmg * 0.02));
       // V-2811-NEW2: 震えの持続 = hitlag×0.75+4F (本家 DrakRoar 頁)。
-      victim.hitShakeT = Math.max(victim.hitShakeT, hitlag * 0.75 + 4 / 60);
+      // 被害者の震えは被害者側のヒットラグ (S-2911-NEW120) を基準にする。
+      victim.hitShakeT = Math.max(victim.hitShakeT, victimHitlag * 0.75 + 4 / 60);
       attacker.hitShake = Math.max(attacker.hitShake, 0.35);
     }
     state.hitEvents.push({
@@ -9708,8 +9771,17 @@ function applyHit(state: MatchState, attacker: FighterState, victim: FighterStat
   // 電気属性は 1.5 倍 (hitlagSeconds 内で計算済み。本家 B-2)。
   // カービィのストーンは上限の後に ×1.2 (最大 36F。本家 §1)。
   let hitlag = hitlagSeconds(dmg, !!o.electric, false, o.hitlagMult ?? 1, !!o.crouch, state.fighters.length);
-  if (o.staleKind === "downB" && attacker.charId === "kirby") hitlag = Math.min(36 / 60, hitlag * 1.2);
-  victim.hitlag = Math.max(victim.hitlag, hitlag);
+  // S-2911-NEW120: 飛び道具で受けた側は人数補正なし (Hitlag頁 "Does not
+  // affect fighters hit with projectiles")。被害者側だけ players=2 で
+  // 計算し直す (攻撃側の値は従来通り)。
+  let victimHitlag = o.fromProjectile
+    ? hitlagSeconds(dmg, !!o.electric, false, o.hitlagMult ?? 1, !!o.crouch, 2)
+    : hitlag;
+  if (o.staleKind === "downB" && attacker.charId === "kirby") {
+    hitlag = Math.min(36 / 60, hitlag * 1.2);
+    victimHitlag = Math.min(36 / 60, victimHitlag * 1.2);
+  }
+  victim.hitlag = Math.max(victim.hitlag, victimHitlag);
   // デビルフィスト (S-M10): 攻撃側だけヒットラグを受けない (被弾側は通常通り)。
   attacker.hitlag = Math.max(attacker.hitlag, o.noAttackerHitlag ? 0 : hitlag);
   // DI / SDI の予約 (本家 §9): タンブルする吹っ飛ばしのみ、ヒットストップの
@@ -14239,7 +14311,8 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
     f.grabBuffer = Math.max(0, f.grabBuffer - STEP);
     f.specialBuffer = Math.max(0, f.specialBuffer - STEP);
     // 壁スプラット (本家 §1 / P1): スプラットが終わったら反射速度で跳ね返る。
-    // 残りヒットストゥンは ×0.8 (地上メテオには適用されないが、壁・天井は対象)。
+    // S-2911-NEW124: ヒットストゥンは減らさない (Knockback頁。バウンドは
+    // 被弾の後に起きるため、ヒットストゥンは対応して減らない)。旧 ×0.8 は除去。
     // バウンド後 18F は空中回避不可 (受け身は可)。
     if (f.wallSplatT > 0) {
       f.wallSplatT = Math.max(0, f.wallSplatT - STEP);
@@ -14248,7 +14321,6 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
         f.vy = f.bounceVy;
         f.bounceVx = 0;
         f.bounceVy = 0;
-        f.hitstun *= 0.8;
         f.bounceLockT = 18 / 60;
       }
     }
@@ -16206,7 +16278,16 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
         // 向きは地上でしか変わらない (本家と同じ)。空中で方向キーを押しても
         // 向きはジャンプしたときのままなので、後ろ+攻撃で空後が出る。
         // しゃがみ中は向きも変わらない (仕様編 S-A2)。
-        if (!attacking && f.grounded && !input.down) f.facing = dir > 0 ? 1 : -1;
+        if (!attacking && f.grounded && !input.down) {
+          // C-2906-NEW356/NEW357: 反転が起きたら反転前の向きと時刻を覚える。
+          // 後ろ+攻撃のチルト判定で使う (反転直後の攻撃は反転前の向きで出る)。
+          const nf = dir > 0 ? 1 : -1;
+          if (nf !== f.facing) {
+            f.preTurnFacing = f.facing;
+            f.preTurnFacingAt = state.fightTime;
+          }
+          f.facing = nf;
+        }
       } else if (f.grounded) {
         // S-NEW22: ターンアラウンド中に方向を離したら振り向きをやめる。
         f.turnaroundT = -1;
@@ -16469,6 +16550,10 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
             ? char.doubleJumpVels[Math.min(idx, char.doubleJumpVels.length - 1)]
             : char.doubleJumpVel;
           f.vy = vel;
+          // C-2906-NEW323: 二段ジャンプ開始時刻を記録 (カズヤの2段ジャンプ
+          // キャンセルの窓判定用)。カズヤの2段ジャンプ開始時の「少し沈む」
+          // 挙動は xcord にはない (残課題。開始直後に沈むのではなく即上昇する)。
+          f.djAt = state.fightTime;
           // S-2911-NEW109: 二段ジャンプに初速ブーストはかからない (本家はフルホップのみ)。
           f.jumpsLeft -= 1;
           // 二段ジャンプで短ジャンプの印は消える (C-2106-NEW13)。
@@ -17622,8 +17707,23 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
           // より優先して出るが、xcord の弾き分岐はこの前にあり未対応 (未確認)。
           let kKind: AttackKind | null = null;
           if (f.charId === "kazuya") {
-            const fwd = (input.right && f.facing === 1) || (input.left && f.facing === -1);
-            const back = (input.left && f.facing === 1) || (input.right && f.facing === -1);
+            // C-2906-NEW356/NEW357: 前/後ろは、直近の振り向き (移動ブロックの
+            // facing 反転) があった場合は反転前の向きで判定する。反転から 0.1 秒
+            // (6F) 以内だけ有効で、それより古い反転は「向きが定まった後」とみなして
+            // 現在の向きで判定する。移動ブロックが同ティックで facing を反転させる
+            // ため、反転後の f.facing で判定すると後ろ入力が前入力に化けて
+            // btilt/dbtilt が出ない (立ち状態で後ろ+攻撃を押しても横強になっていた)。
+            // 着地隙・攻撃後隙の明けに攻撃を押す場合、反転と攻撃の間に数ティックの
+            // 間が空く (攻撃後隙は attackCooldown 約 4 tick) ため、反転前の向きを
+            // 短い窓付きで記憶しておく。ティック開始時のスナップショットだけでは
+            // この間が空くフローに届かない。
+            // しゃがみ中 (下入力) は移動ブロックが向きを変えないため、従来通りでも同じ結果になる。
+            // (preTurnFacingAt が未設定の古い状態では現在の向きにフォールバックする。)
+            const turnFresh =
+              (f.preTurnFacingAt ?? -1) >= 0 && state.fightTime - (f.preTurnFacingAt ?? -1) <= 0.1;
+            const baseFacing = turnFresh ? (f.preTurnFacing ?? f.facing) : f.facing;
+            const fwd = (input.right && baseFacing === 1) || (input.left && baseFacing === -1);
+            const back = (input.left && baseFacing === 1) || (input.right && baseFacing === -1);
             if (input.down && (f.crouchT >= 6 / 60 || f.landCrouchT >= 3 / 60)) {
               if (fwd) kKind = "crouchDftilt";
               else if (back) kKind = "crouchSpinKick";
@@ -18150,6 +18250,26 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
       // ---- 2026-11-15 新キャラの必殺ワザ (NEW_CHARS_2026-11-15.md) ----
       // 攻撃を出すとヨッシーの二段ジャンプアーマーは消える (本家 §4.5)。
       if (atk.t <= STEP + 1e-9) f.djArmorT = 0;
+      // C-2906-NEW323: カズヤの2段ジャンプキャンセル (DJC。Dragdown Kazuya 頁・
+      // SmashWiki「Double jump cancel」)。カズヤの2段ジャンプは最初に少し沈む
+      // (遅延2段ジャンプ) が非常に高い。何かでキャンセルすると運動量が消え、
+      // 高さは出なくなる代わりに速く動ける。空中攻撃でのキャンセルは上昇運動量
+      // の一部だけが残り (高さは大きく減り、頂点へ早く達する)、必殺ワザでの
+      // キャンセルは上昇運動量が完全に止まる (SmashWiki DJC 頁の Kazuya 節)。
+      // 対象は空中攻撃 (nair/fair/bair/uair/dair) と必殺ワザ (neutralB/sideB/
+      // upB/downB + カズヤのコマンド技)。空中回避は対象外 (出典未確認)。
+      // 条件は2段ジャンプ開始から 40F 以内・上昇中 (vy<0)・攻撃開始ティック。
+      // 開始時の「少し沈む」挙動自体は xcord にない (残課題)。
+      // 0.3 は出典に数値がないためのモデル値 (「一部が残る」の定量化。UNVERIFIED)。
+      if (f.charId === "kazuya" && !f.grounded && f.vy < 0 && f.djAt >= 0 &&
+          state.fightTime - f.djAt <= 40 / 60 && atk.t <= STEP + 1e-9) {
+        const isAerial = atk.kind === "nair" || atk.kind === "fair" || atk.kind === "bair" || atk.kind === "uair" || atk.kind === "dair";
+        const isSpecial = atk.kind === "neutralB" || atk.kind === "sideB" || atk.kind === "upB" || atk.kind === "downB" ||
+          atk.kind === "ewgf" || atk.kind === "wgf" || atk.kind === "dragonUppercut" || atk.kind === "rageDrive" ||
+          atk.kind === "demonGodFist" || atk.kind === "spinningDemon" || atk.kind === "gatesOfHell";
+        if (isAerial) f.vy *= 0.3;
+        else if (isSpecial) f.vy = 0;
+      }
       // マルス ダンシングブレイド (N3): 移行受付窓中に必殺ボタンを押すと次の段へ。
       // 段が進むと atk.t を 0 に戻し、新しい段の発生から数え直す。
       // 分岐は入力方向で決める (上 / 下 / 無方向 = 中立)。2 段目に下段はなく、
@@ -18190,6 +18310,26 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
       if (atk.kind === "jab") {
         const jabStages = getCharacter(f.charId).jabChain?.stages;
         const cur = jabStages?.[f.jabStage - 1];
+        // C-2906-NEW322: ジャブキャンセル (本家 SmashWiki「Jab cancel」:
+        // 多段弱の途中、最終段の前にしゃがみ・シールド・振り向きで連段を中断し、
+        // 他の行動へ移れる。Ultimate で確実にできるのはマックと Mr. ゲーム&
+        // ウォッチの弱だけ (SmashWiki Little Mac 本頁。update 3.1.0 で弱1/2段の
+        // 後隙が減り、弱1/2 → ライジングアッパーカットの確定コンボが成立する)。
+        // xcord ロースターではマックのみ対象。弱1/2段の移行窓 (F5〜。UFD の
+        // 「Transitions to jab 2/3 as early as frame 5」と同じ窓) で下 (しゃがみ)
+        // の新規押しまたはシールドを押すと弱を即中断し、jabStage を 0 に戻す。
+        // 後隙 16F を待たずに次の行動 (チルト・つかみ・必殺ワザ等) が出る。
+        // 振り向きキャンセルは xcord に入力の枠がなく未実装。最終段 (弱3段・
+        // 百裂ループ) は対象外。ジャブロック (最大2回) とは別物。)
+        if (f.charId === "littlemac" && (f.jabStage === 1 || f.jabStage === 2)) {
+          const cancelFromF = (cur?.chainFromF ?? 5) - 1;
+          const downEdge = input.down && !f.prevDown;
+          const shieldEdge = f.shieldBuffer > 0 || (input.shield && !f.prevShield);
+          if (frame >= cancelFromF && (downEdge || shieldEdge)) {
+            f.attack = null;
+            f.jabStage = 0;
+          }
+        }
         // loop 段 (ピカチュウの単発ループ型ジャブ): 最終段でも自分自身へ繋がる。
         // カズヤ 10段目は 10連の〆で終端 (11段目の遅延〆へは 2段目からのみ分岐)。
         const canChain = !!jabStages && f.jabStage >= 1 && (f.jabStage < jabStages.length || cur?.loop === true) && !(f.charId === "kazuya" && f.jabStage === 10);
@@ -20708,7 +20848,10 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
                 bubbleOnly: !attackHitboxHits(f, segDir != null ? { ...d, hitDir: segDir } : d, victim),
                 crouch: victim.grounded && !!vInput.down,
                 // 段別ヒットラグ (C-L5: リンク空中回転斬り最終段 2.0 倍)。
-                hitlagMult: h.hitlagMult ?? d.hitlagMult ?? 1,
+                // S-2911-NEW121: マルスのチップ段は先端 1.25倍・非先端 0.7倍
+                // (Hitlag頁)。mhIsTip は上の段別チップ判定 (段の tip で判定)。
+                // チップのない段・マルス以外は従来通り。
+                hitlagMult: f.charId === "marth" && h.tip != null ? (mhIsTip ? 1.25 : 0.7) : (h.hitlagMult ?? d.hitlagMult ?? 1),
                 noAttackerHitlag: d.noAttackerHitlag ?? false,
                 spike: spikeNow,
                 // メテオ角度 (P10: カズヤ下スマ 277°。未指定時は従来比)。
@@ -20936,6 +21079,13 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
           // (SB のズーム条件は「シールドブレイク時」。既に気絶中の相手への
           // ヒットでは出さない)。
           const shieldBreakBefore = victim.shieldBreak;
+          // S-2911-NEW121: マルスのチップ判定 (Hitlag頁: 先端 1.25倍・非先端 0.7倍)。
+          // resolveZoneHit と同じ述語 (tip + tipFrames窓 + isTipDistance) で
+          // 先端かを見る。tip のない技 (上B・カウンター等) は対象外で既定 1.0。
+          // カズヤのキャラ既定 0.4倍はマルス以外のため影響なし。
+          const marthTip = f.charId === "marth" && zoneDef.tip != null
+            && (zoneDef.tipFrames == null || (zoneFrame >= zoneDef.tipFrames[0] && zoneFrame <= zoneDef.tipFrames[1]))
+            && isTipDistance(f, victim, zoneDef);
           applyHit(state, f, victim, {
             damage: zone.damage, baseKb: (hitBack ? (backFallBaseKb ?? d.backBaseKb ?? zone.baseKb ?? d.baseKb) : (zone.baseKb ?? d.baseKb)) * kbScale, growthKb: hitBack ? (backFallGrowthKb ?? d.backGrowthKb ?? zone.growthKb ?? d.growthKb) : (zone.growthKb ?? d.growthKb), lift: d.lift,
             dir: hitDirSign, x: hitCenter.x, y: hitCenter.y,
@@ -20948,7 +21098,9 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
             bubbleOnly: hitElbow ? !circleHitsBody(hitCenter.x, hitCenter.y, 30, victim) : hitBack ? !circleHitsBody(hitCenter.x, hitCenter.y, d.radius, victim) : !attackHitboxHits(f, d, victim),
             heavy: d.baseKb * kbScale > 420 || atk.kind === "special" || atk.kind === "fsmash" || atk.kind === "usmash" || atk.kind === "dsmash",
             crouch: victim.grounded && !!vInput.down,
-            hitlagMult: d.hitlagMult ?? 1,
+            // S-2911-NEW121: マルスのチップ段は先端 1.25倍・非先端 0.7倍
+            // (上の marthTip)。チップのない技・マルス以外は従来通り。
+            hitlagMult: f.charId === "marth" && zoneDef.tip != null ? (marthTip ? 1.25 : 0.7) : (d.hitlagMult ?? 1),
             // デビルフィスト (S-M10): 攻撃側だけヒットラグを受けない。
             noAttackerHitlag: d.noAttackerHitlag ?? false,
             // ガード不能 (K-NEW-6: カズヤ弱10段目。attackDefOf から写した値)。
@@ -21694,7 +21846,8 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
       }
       // 壁・天井バウンド (本家 §1 / P1): 受け身が入らなかった吹っ飛ばし中の
       // 壁・天井接触は、スプラット (ヒットストゥン×0.15F、2〜20F) の後に
-      // 速度 ×0.95 で反射する。残りヒットストゥンは ×0.8 (スプラット終了時)。
+      // 速度 ×0.95 で反射する。ヒットストゥンは減らさない (S-2911-NEW124。
+      // Knockback頁。旧「残りヒットストゥン ×0.8」は除去)。
       // バウンド後 18F は空中回避不可 (受け身は可)。受け身が成立した場合は
       // 上の受け身ブロックで運動量が吸収され、ここには来ない。
       if ((f.hitstun > 0 || f.tumble) && f.wallSplatT <= 0) {
@@ -21842,12 +21995,16 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
       f.landCrouchT = 0;
       // 地面バウンド (本家 §1 / P1): 受け身が成立すればバウンドしない。
       // タンブル中に下方向の打ち出し速度 (launchVy) が 800px/s 以上で地面に
-      // 当たると、床 ×0.9、地上メテオ ×0.8 で跳ね返る。BOUNCE_FTILT_SHIELD の
-      // 「最小下方向初速 0.8」は吹っ飛びの初速 (下方向の打ち出し速度) であって
-      // 落下速度ではない。落下速度で判定すると重力で加速した上向き・横向きの
-      // 吹っ飛びまで跳ね返ってダウンしなくなるため、被弾時に記録した launchVy
-      // (打ち出し時の vy) をしきい値に使う。跳ね返りの速度は着地時の実速度
-      // (landVy) を ×0.9 / ×0.8 する。
+      // 当たると跳ね返る。S-2911-NEW124: バウンドのふっとび減少は Ultimate
+      // では 5% (Knockback頁)。打ち出し速度はふっとび (KB) に比例するため、
+      // 着地時の実速度 (landVy) に ×0.95 を掛けるのが KB ×0.95 相当
+      // (壁・天井バウンドも同じく速度 ×0.95)。旧 床 ×0.9・地上メテオ ×0.8
+      // は本家の約 2倍・4倍の減衰だった。地上メテオの着地もバウンドとして
+      // 同じ 5% 減 (Knockback頁: 地上メテオの着地はバウンドに数える)。
+      // BOUNCE_FTILT_SHIELD の「最小下方向初速 0.8」は吹っ飛びの初速
+      // (下方向の打ち出し速度) であって落下速度ではない。落下速度で判定すると
+      // 重力で加速した上向き・横向きの吹っ飛びまで跳ね返ってダウンしなくなる
+      // ため、被弾時に記録した launchVy (打ち出し時の vy) をしきい値に使う。
       // D-3: タンブル中の下方向ふっとばし速度 0.8 以上で床に当たると跳ね返る
       // (本家 damage_fly_reflect_d_speed = 0.8)。ヒットストゥン終了後の
       // タンブル中も跳ね返る (旧「ヒットストゥン中のみ」は近似だった)。
@@ -21858,11 +22015,13 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
       const teched = tryGroundTech(f, state, input);
       let bounced = false;
       if (!teched && f.tumble && f.launchVy >= 258) {
-        f.vy = -landVy * (f.meteorSlam ? 0.8 : 0.9);
+        // S-2911-NEW124: 跳ね返り速度は ×0.95 (床・地上メテオとも)。
+        // ヒットストゥンは減らさない (Knockback頁: "Because the bounce
+        // occurs after the hit, the amount of hitstun suffered is not
+        // reduced a corresponding amount")。旧 hitstun ×0.8 は逆方向のため除去。
+        f.vy = -landVy * 0.95;
         f.grounded = false;
         f.groundPlatform = -1;
-        // 地上メテオ以外は残りヒットストゥン ×0.8 (本家。地上メテオには適用されない)。
-        if (!f.meteorSlam) f.hitstun *= 0.8;
         f.bounceLockT = 18 / 60;
         f.meteorSlam = false;
         // バウンドで打ち出し速度は消化される (2 回目の着地は落下扱いで跳ね返らない)。
@@ -22407,7 +22566,10 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
     // 横・下ブラストは状態を問わず撃墜 (本家と同じ)。
     const launchedUp = f.tumble || f.hitstun > 0;
     if (!state.over && state.finishing <= 0 && (f.x + f.w < bl || f.x > br || f.y > bb || (f.y + f.h < bt && launchedUp))) {
-      f.stocks = Math.max(0, f.stocks - 1);
+      // S-2911-NEW125: タイム戦は無限ストック (本家 Time: 撃墜されても
+      // 復活し、勝敗はポイントで決まる)。サドンデス中は 1 ストック勝負の
+      // ため減算する (サドンデス開始時に stocks = 1 にされる)。
+      if (!state.timeBattle || state.suddenDeath) f.stocks = Math.max(0, f.stocks - 1);
       f.koCount += 1;
       // ONL-NEW-8: 最終撃墜時の被害者の蓄積% (結果画面用。撃墜が決まる
       // たびに上書きし、試合終了時の値が最終撃墜のものになる)。
@@ -22864,7 +23026,38 @@ function tickOnce(state: MatchState, inputs: FighterInput[]) {
     let leader: FighterState | null = null;
     // N-2606-NEW4: FFA でサドンデスになるときの同点 1 位一覧。チーム戦では null のまま。
     let sdTied: FighterState[] | null = null;
-    if (state.teamMode) {
+    if (state.timeBattle) {
+      // S-2911-NEW125: タイム戦の時間切れはポイント (KO数 − 自滅数) の
+      // 単一スコアで決まる (本家 SmashWiki「Time」/R-NEW79)。与ダメージに
+      // よるタイブレークはなし (「KO数 → 自滅数 → 与ダメージ」の段階規則は
+      // 本家にないため作らない)。同点なら即サドンデス (同点 1 位だけ参加)。
+      // 自滅は −1 点固定 (ポイント式に含まれる)。
+      const pts = (g: FighterState) => g.kos - (state.sds[state.fighters.indexOf(g)] ?? 0);
+      if (state.teamMode) {
+        const teamPts = new Map<number, number>();
+        for (const o of state.fighters) {
+          if (o.team < 0) continue;
+          teamPts.set(o.team, (teamPts.get(o.team) ?? 0) + pts(o));
+        }
+        if (teamPts.size > 0) {
+          const maxPts = Math.max(...teamPts.values());
+          const topTeams = [...teamPts.entries()].filter(([, p]) => p === maxPts).map(([team]) => team);
+          if (topTeams.length === 1) {
+            const members = state.fighters.filter((o) => o.team === topTeams[0]);
+            // 勝チーム内の代表 (勝者表示用。試合の勝敗はチームポイントで決済み)。
+            // チーム内の並びだけポイント → KO数 → 蓄積% で見る。
+            if (members.length > 0) leader = members.reduce((best, o) => (pts(o) > pts(best) || (pts(o) === pts(best) && (o.kos > best.kos || (o.kos === best.kos && o.damage < best.damage))) ? o : best), members[0]);
+          } else {
+            sdTied = state.fighters.filter((o) => topTeams.includes(o.team));
+          }
+        }
+      } else {
+        const maxPts = Math.max(...state.fighters.map(pts));
+        const leaders = state.fighters.filter((o) => pts(o) === maxPts);
+        leader = leaders.length === 1 ? leaders[0] : null;
+        if (leader == null) sdTied = leaders;
+      }
+    } else if (state.teamMode) {
       const teamTotals = new Map<number, number>();
       const teamDamage = new Map<number, number>();
       for (const o of state.fighters) {

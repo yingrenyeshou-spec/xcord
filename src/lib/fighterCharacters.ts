@@ -336,6 +336,7 @@ export type CharacterDef = {
 export const CHARACTERS: Record<CharacterId, CharacterDef> = {
   mario: {
     id: "mario", name: "マリオ", nameEn: "Mario", desc: "バランス型のオールラウンダー。ファイアボールで牽制し、スーパージャンプパンチで復帰。",
+    // jumpVel/doubleJumpVel は較正済み式値 (def÷0.9219 ≒ -874/-874) に ×0.9219 を掛けて調整済み (C-2906-NEW320。GRAVITY=1683 への 5.375 基準統一に伴う再調整。def 値は 1826 式の式値そのものではない)。
     weight: 98, walkSpeed: 1.0, runSpeed: 1.5, dashSpeed: 1.65, traction: 1973, airSpeed: 1.03, airAccel: 1548, dashFrames: 10, fallSpeed: 1.0, jumpVel: -806, doubleJumpVel: -806, gravity: 1.0, jumps: 1,
     canWallJump: true,
     dodges: { spot: [20, 3, 17], rollFwd: [29, 4, 15], rollBack: [34, 5, 16], air: [52, 3, 29] },
@@ -396,6 +397,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
   },
   link: {
     id: "link", name: "リンク", nameEn: "Link", desc: "剣のリーチが長い重装戦士。弓・ブーメラン・爆弾の3つの飛び道具を持つ。",
+    // jumpVel/doubleJumpVel は較正済み式値 (def÷0.9219 ≒ -802/-819) に ×0.9219 を掛けて調整済み (C-2906-NEW320。GRAVITY=1683 への 5.375 基準統一に伴う再調整。def 値は 1826 式の式値そのものではない)。
     weight: 104, walkSpeed: 1.06, runSpeed: 1.31, dashSpeed: 1.69, traction: 1411, fastFallMult: 1.9, airSpeed: 0.788, airAccel: 967, dashFrames: 12, fallSpeed: 1.067, jumpVel: -739, doubleJumpVel: -755, gravity: 1.1, jumps: 1,
     canWallJump: false,
     dodges: { spot: [21, 3, 17], rollFwd: [30, 4, 15], rollBack: [35, 5, 16], air: [49, 3, 30] },
@@ -457,6 +459,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
   },
   pikachu: {
     id: "pikachu", name: "ピカチュウ", nameEn: "Pikachu", desc: "素早く軽い電気ネズミ。でんきショックで牽制し、そらをとぶで自在に復帰。",
+    // jumpVel/doubleJumpVel は較正済み式値 (def÷0.9219 ≒ -902/-902) に ×0.9219 を掛けて調整済み (C-2906-NEW320。GRAVITY=1683 への 5.375 基準統一に伴う再調整。def 値は 1826 式の式値そのものではない)。
     weight: 79, walkSpeed: 1.11, runSpeed: 1.74, dashSpeed: 1.69, traction: 2130, airSpeed: 0.816, airAccel: 1742, dashFrames: 13, crawlFwd: 0.7, crawlBwd: 0.5, fallSpeed: 1.033, jumpVel: -832, doubleJumpVel: -832, gravity: 1.09, jumps: 1,
     canWallJump: true,
     dodges: { spot: [19, 3, 16], rollFwd: [28, 4, 14], rollBack: [33, 4, 15], air: [50, 2, 26] },
@@ -516,6 +519,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
   },
   kirby: {
     id: "kirby", name: "カービィ", nameEn: "Kirby", desc: "5回ジャンプできる浮遊ファイター。吸い込んで星にして吐き出す。",
+    // jumpVel/doubleJumpVel は較正済み式値 (def÷0.9219 ≒ -628/-573) に ×0.9219 を掛けて調整済み (C-2906-NEW320。GRAVITY=1683 への 5.375 基準統一に伴う再調整。def 値は 1826 式の式値そのものではない)。
     weight: 79, walkSpeed: 0.83, runSpeed: 1.47, dashSpeed: 1.62, traction: 2240, airSpeed: 0.716, airAccel: 1838, dashFrames: 12, fallSpeed: 0.82, jumpVel: -579, doubleJumpVel: -528,
     // 空中ジャンプは本家通り (回を追うごとに低くなる)。以前は上ブラストが
     // 低かったため ×0.9 に弱めていたが、天井を上げたので本家の速度に戻す。
@@ -566,6 +570,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
   },
   donkeyKong: {
     id: "donkeyKong", name: "ドンキーコング", nameEn: "Donkey Kong", desc: "最重量級のパワーファイター。ためパンチは溜めるほど強烈。",
+    // jumpVel/doubleJumpVel は較正済み式値 (def÷0.9219 ≒ -837/-855) に ×0.9219 を掛けて調整済み (C-2906-NEW320。GRAVITY=1683 への 5.375 基準統一に伴う再調整。def 値は 1826 式の式値そのものではない)。
     weight: 127, walkSpeed: 1.16, runSpeed: 1.6, dashSpeed: 1.78, traction: 2379, airSpeed: 1.03, airAccel: 1161, dashFrames: 15, fallSpeed: 1.087, jumpVel: -772, doubleJumpVel: -788, shortJumpMult: 0.713, gravity: 0.98, jumps: 1,
     canWallJump: false,
     dodges: { spot: [21, 3, 17], rollFwd: [30, 4, 15], rollBack: [35, 5, 16], air: [48, 4, 32] },
@@ -620,7 +625,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
       // 横必殺: D1 (本家): 発生 20F / 総 62F。ダッシュの惰性で素通りしないよう
       // エンジン側で開始時に横速度を止める (fighterEngine.ts の headbutt 開始処理)。
       // 総 F は 62F (20+8+34)。旧 8F 発生はダッシュの惰性対策の暫定だった。
-      side: { name: "ヘッドバット", desc: "当てると相手を地面に埋める", behavior: "headbutt", damage: 10, angleDeg: 270, baseKb: 248, growthKb: 1.81, lift: 100, startup: fr(20), active: fr(2), recovery: fr(40), reach: 48, radius: 40 }, // D9 一部対応: 角度 270° を設定 (スイートスポット・弧の底。C-2906-NEW191)。サワースポット 70° は単一角度欄では未表現 (位置分けの仕組みなし)。spike フラグは付けない (付けるとサワー側もメテオ扱いになるため)。地上の相手は埋めのため角度は無関係。判定 F20-21・総 62F (UFD)。DK-NEW-8: 地上版 10%・BKB 40/KBG 40 → 比率法 248/1.81。
+      side: { name: "ヘッドバット", desc: "当てると相手を地面に埋める", behavior: "headbutt", damage: 10, shieldBonus: 25, angleDeg: 270, baseKb: 248, growthKb: 1.81, lift: 100, startup: fr(20), active: fr(2), recovery: fr(40), reach: 48, radius: 40 }, // S-2911-NEW122: シールド削り +25 (Shield damage 表)。(10+25)×2.38=83.3。近接ヒット経路が zone.shieldBonus を渡すため def 追加だけで効く。 // D9 一部対応: 角度 270° を設定 (スイートスポット・弧の底。C-2906-NEW191)。サワースポット 70° は単一角度欄では未表現 (位置分けの仕組みなし)。spike フラグは付けない (付けるとサワー側もメテオ扱いになるため)。地上の相手は埋めのため角度は無関係。判定 F20-21・総 62F (UFD)。DK-NEW-8: 地上版 10%・BKB 40/KBG 40 → 比率法 248/1.81。
       up: { name: "スピニングコング", desc: "回転しながら上昇する", behavior: "spinningKong", damage: 15.5, baseKb: 300, growthKb: 3.4, lift: 300, startup: fr(6), active: fr(59), recovery: fr(39), landingLagF: 38, reach: 34, radius: 50, hits: [{ damage: 5.0, startupF: 19, activeF: 1, fixedKb: 90, angleDeg: 95, group: "dkSpin1", shieldBonus: 1 }, { damage: 5.0, startupF: 19, activeF: 1, fixedKb: 90, angleDeg: 95, group: "dkSpin1", hitDir: "back", shieldBonus: 1 }, { damage: 1.3, startupF: 25, activeF: 3, fixedKb: 90, angleDeg: 367, group: "dkSpin2" }, { damage: 3.5, startupF: 25, activeF: 3, baseKb: 292, growthKb: 2.08, angleDeg: 60, group: "dkSpin2", hitDir: "back" }, { damage: 1.3, startupF: 32, activeF: 2, fixedKb: 80, angleDeg: 367, group: "dkSpin3" }, { damage: 3.5, startupF: 32, activeF: 2, baseKb: 292, growthKb: 2.08, angleDeg: 60, group: "dkSpin3", hitDir: "back" }, { damage: 1.3, startupF: 40, activeF: 3, fixedKb: 90, angleDeg: 367, group: "dkSpin4" }, { damage: 3.5, startupF: 40, activeF: 3, baseKb: 292, growthKb: 2.08, angleDeg: 60, group: "dkSpin4", hitDir: "back" }, { damage: 1.3, startupF: 49, activeF: 2, fixedKb: 90, angleDeg: 367, group: "dkSpin5" }, { damage: 3.5, startupF: 49, activeF: 2, baseKb: 292, growthKb: 2.08, angleDeg: 60, group: "dkSpin5", hitDir: "back" }, { damage: 1.3, startupF: 55, activeF: 4, fixedKb: 90, angleDeg: 367, group: "dkSpin6" }, { damage: 3.5, startupF: 55, activeF: 4, baseKb: 292, growthKb: 2.08, angleDeg: 60, group: "dkSpin6", hitDir: "back" }, { damage: 4.0, startupF: 62, activeF: 1, baseKb: 484, growthKb: 3.56, angleDeg: 361, lift: 0, group: "dkSpin7" }, { damage: 4.0, startupF: 62, activeF: 1, baseKb: 484, growthKb: 3.56, angleDeg: 361, lift: 0, group: "dkSpin7", hitDir: "back" }] }, // P1-8: 各段に後ろ段を追加 (C-NEW-38 の同窓ペア段。前後で同じ group)。DK-NEW-9: 初段 5%・95°・固定 90 (C-2906-NEW198。旧 30 は KS 30 の誤用) / 回転 1.3%・367°・固定 90 (Hit 3 前段のみ固定 80。C-2906-NEW200) / 後ろ回転 3.5%・60°・BKB 35/KBG 100 → 292/2.08 (C-2906-NEW199。同窓ペア段で同時判定を再現) / 〆 4%・361°・BKB 60/KBG 157 → 484/3.56。旧「〆 70°・クルールと同じ」は誤り (本家 DK 〆は桜井角度)。旧「3.5% の窓は出典に記載なし」は陳腐化 (2106 で技術頁取得。1.4% 段と同一タイミングの同時判定)
       // D2: 地上版 9%→14% (本家)。空中版は 5%/6% の2段構造 (初段 5% F19-21 / 2段目 6% F28-30 メテオ。attackDefOf + 進行側の窓表。C-2906-NEW187。旧「5.5% に上書き」は単発平均の旧仕様)。C-2906-NEW183: top-level の spike: true は死に値のため除去 (メテオは窓表の空中版 2段目のみ。汎用経路は handSlap 除外のため読まれない)。
       // D3: メテオは空中版の 2 段目だけ。エンジンの単発ショックウェーブは空中版を
@@ -630,6 +635,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
   },
   fox: {
     id: "fox", name: "フォックス", nameEn: "Fox", desc: "最速クラスのスピードファイター。ブラスターで削り、ファイアフォックスで復帰。",
+    // jumpVel/doubleJumpVel は較正済み式値 (def÷0.9219 ≒ -1394/-1433) に ×0.9219 を掛けて調整済み (C-2906-NEW320。GRAVITY=1683 への 5.375 基準統一に伴う再調整。def 値は 1826 式の式値そのものではない)。
     weight: 77, walkSpeed: 1.3, runSpeed: 2.05, dashSpeed: 1.78, traction: 2222, airSpeed: 0.947, airAccel: 1742, dashFrames: 10, fallSpeed: 1.4, jumpVel: -1285, doubleJumpVel: -1321, shortJumpMult: 0.685, gravity: 2.64, jumps: 1,
     canWallJump: true,
     dodges: { spot: [18, 3, 14], rollFwd: [26, 4, 12], rollBack: [32, 4, 14], air: [38, 2, 26] },
@@ -692,6 +698,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
     traction: 2514, airSpeed: 0.91, airAccel: 1548,
     // TODO(未確認): ダッシュ持続フレーム (dashFrames)。出典に記載なしのため省略 (既定 10F)。
     fallSpeed: 1.09, fastFallMult: 1.9,
+    // jumpVel/doubleJumpVel は較正済み式値 (def÷0.9219 ≒ -1006/-1028) に ×0.9219 を掛けて調整済み (C-2906-NEW320。GRAVITY=1683 への 5.375 基準統一に伴う再調整。def 値は 1826 式の式値そのものではない)。
     jumpVel: -927, doubleJumpVel: -948, shortJumpMult: 0.66, gravity: 1.46, jumps: 1,
     jumpSquatF: 3, canWallJump: true,
     // 回避 (UFD): その場 総 20F (無敵 3-17)、前転 総 29F (無敵 4-15)、
@@ -870,6 +877,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
     // engine 換算は既存キャラと同じ式 (walk = 本家/1.76、run = 本家×0.852、
     // airSpeed = 本家/1.208、fallSpeed = 本家/1.5、gravity = 本家/0.087、
     // jumpVel = √(2×2600×gravity×(単位×5.83)))。
+    // jumpVel/doubleJumpVel は較正済み式値 (def÷0.9219 ≒ -916/-910) に ×0.9219 を掛けて調整済み (C-2906-NEW320。GRAVITY=1683 への 5.375 基準統一に伴う再調整。def 値は 1826 式の式値そのものではない)。
     weight: 133, walkSpeed: 0.77, runSpeed: 1.267, dashSpeed: 1.652, traction: 2213, airSpeed: 0.83, airAccel: 967, dashFrames: 10, fallSpeed: 1.133, jumpVel: -844, doubleJumpVel: -839, shortJumpMult: 0.64, gravity: 1.207, jumps: 1,
     canWallJump: false,
     // 回避 (本家 UFD 準拠): その場 23F (無敵 3-18)、前転 32F (4-16)、後転 37F (5-17)、空中 46F (4-30)。
@@ -957,6 +965,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
     id: "steve", name: "スティーブ", nameEn: "Steve", desc: "マイクラの冒険者。ツルハシとトロッコ、エリトラ。",
     // 本家数値 (SmashWiki / UFD): 体重 92、走行 1.53、歩行 0.97、空中速度 1.09、
     // 落下速度 1.55、重力 0.09、フルジャンプ 35.4。engine 換算は既存キャラと同じ式。
+    // jumpVel/doubleJumpVel は較正済み式値 (def÷0.9219 ≒ -529/-617) に ×0.9219 を掛けて調整済み (C-2906-NEW320。GRAVITY=1683 への 5.375 基準統一に伴う再調整。def 値は 1826 式の式値そのものではない)。
     weight: 92, walkSpeed: 0.725, runSpeed: 1.237, dashSpeed: 1.237, traction: 2028, airSpeed: 0.756, airAccel: 967, dashFrames: 10, crawlFwd: 0.3, crawlBwd: 0.3, fallSpeed: 0.946, jumpVel: -488, doubleJumpVel: -569, shortJumpMult: 0.779, gravity: 0.805, jumps: 1,
     canWallJump: false,
     dodges: { spot: [20, 3, 17], rollFwd: [29, 4, 15], rollBack: [34, 5, 16], air: [54, 3, 30] },
@@ -1026,6 +1035,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
     // 840 はガノンの値 (Max 0.045) だったため訂正。旧は未設定で既定値 1500 ≈ 2 倍
     // になり、空中でふわふわと速く動けた。C-KAZ2)。
     // engine 換算は既存キャラと同じ式 (速度 ×0.85、ジャンプは v^2/(2・2600・重力) で単位換算)。
+    // jumpVel/doubleJumpVel は較正済み式値 (def÷0.9219 ≒ -691/-1140) に ×0.9219 を掛けて調整済み (C-2906-NEW320。GRAVITY=1683 への 5.375 基準統一に伴う再調整。def 値は 1826 式の式値そのものではない)。
     weight: 113, walkSpeed: 0.563, runSpeed: 1.32, dashSpeed: 1.34, traction: 2120, airSpeed: 0.783, airAccel: 691, dashFrames: 10, fallSpeed: 1.133, jumpVel: -637, doubleJumpVel: -1051, shortJumpMult: 0.816, gravity: 1.26, jumps: 1,
     // ジャンプスクワット 7F (UFD。カズヤだけ全キャラ中最遅) / ヒットラグ 0.4 倍 (本家 §1)。
     jumpSquatF: 7, hitlagMult: 0.4,
@@ -1155,6 +1165,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
     id: "bowser", name: "クッパ", nameEn: "Bowser", desc: "最重量級の大魔王。甲羅の回転上昇とクッパボムの衝撃波を持つ。",
     // 本家数値 (SmashWiki / UFD): 体重 135 (クルールと並び最重)、走行 1.971、歩行 0.901、
     // 空中速度 1.155、落下速度 1.77、重力 0.125、フルジャンプ 33。engine 換算は既存キャラと同じ式。
+    // jumpVel/doubleJumpVel は較正済み式値 (def÷0.9219 ≒ -999/-994) に ×0.9219 を掛けて調整済み (C-2906-NEW320。GRAVITY=1683 への 5.375 基準統一に伴う再調整。def 値は 1826 式の式値そのものではない)。
     weight: 135, walkSpeed: 0.77, runSpeed: 1.68, dashSpeed: 1.92, traction: 2397, airSpeed: 1.009, airAccel: 967, dashFrames: 13, crawlFwd: 0.7, crawlBwd: 0.5, fallSpeed: 1.179, jumpVel: -921, doubleJumpVel: -916, gravity: 1.437, jumps: 1,
     canWallJump: false,
     // 回避 (本家 UFD 準拠)。
@@ -1220,6 +1231,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
     // 本家数値 (SmashWiki / UFD): 体重 118 (旧 135 は誤り。クッパ 135・クルール 133 より軽い)、走行 1.34、
     // 歩行 0.767、空中速度 0.83、落下速度 1.65、重力 0.108、フルジャンプ 25.49。
     // engine 換算は既存キャラと同じ式。
+    // jumpVel/doubleJumpVel は較正済み式値 (def÷0.9219 ≒ -816/-824) に ×0.9219 を掛けて調整済み (C-2906-NEW320。GRAVITY=1683 への 5.375 基準統一に伴う再調整。def 値は 1826 式の式値そのものではない)。
     weight: 118, walkSpeed: 0.65, runSpeed: 1.14, dashSpeed: 1.59, traction: 2766, airSpeed: 0.706, airAccel: 774, dashFrames: 15, fallSpeed: 1.099, jumpVel: -752, doubleJumpVel: -760, gravity: 1.241, jumps: 1,
     canWallJump: false,
     dodges: { spot: [23, 3, 18], rollFwd: [32, 4, 16], rollBack: [37, 5, 17], air: [46, 4, 32] },
@@ -1277,6 +1289,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
     // 本家数値 (SmashWiki / UFD): 体重 104、走行 2.552、歩行 0.987、初速 1.98、
     // 空中速度 1.22、落下速度 1.87、重力 0.12、フルジャンプ 37.31、2段ジャンプ 37.31
     // (C-2106-NEW2。旧コメントの 33.65 は誤った manifest-119 値)。
+    // jumpVel/doubleJumpVel は較正済み式値 (def÷0.9219 ≒ -1041/-1041) に ×0.9219 を掛けて調整済み (C-2906-NEW320。GRAVITY=1683 への 5.375 基準統一に伴う再調整。def 値は 1826 式の式値そのものではない)。
     weight: 104, walkSpeed: 0.84, runSpeed: 2.17, dashSpeed: 1.68, traction: 2323, airSpeed: 1.04, airAccel: 1451, dashFrames: 15, fallSpeed: 1.24, jumpVel: -960, doubleJumpVel: -960, gravity: 1.38, jumps: 1,
     canWallJump: true,
     dodges: { spot: [21, 3, 17], rollFwd: [30, 4, 15], rollBack: [35, 5, 16], air: [42, 3, 30] },
@@ -1335,6 +1348,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
     // 本家数値 (SmashWiki / UFD): 体重 108、走行 1.654、歩行 1.121、初速 1.85、
     // 空中速度 1.103、落下速度 1.33、重力 0.075、フルジャンプ 37.00、2段ジャンプ 37.00
     // (SmashWiki「Jump」Ultimate表。旧 28.44/27.92 は manifest-119 の誤り。2026-11-25 0506 NEW8)。
+    // jumpVel/doubleJumpVel は較正済み式値 (def÷0.9219 ≒ -819/-819) に ×0.9219 を掛けて調整済み (C-2906-NEW320。GRAVITY=1683 への 5.375 基準統一に伴う再調整。def 値は 1826 式の式値そのものではない)。
     weight: 108, walkSpeed: 0.95, runSpeed: 1.41, dashSpeed: 1.59, traction: 1816, airSpeed: 0.937, airAccel: 1742, dashFrames: 10, fallSpeed: 0.89, jumpVel: -755, doubleJumpVel: -755, gravity: 0.86, jumps: 1,
     canWallJump: true,
     dodges: { spot: [21, 3, 17], rollFwd: [34, 4, 18], rollBack: [39, 5, 20], air: [56, 3, 29] },
@@ -1393,6 +1407,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
     id: "yoshi", name: "ヨッシー", nameEn: "Yoshi", desc: "二段ジャンプアーマーとタマゴの万能ファイター。",
     // 本家数値 (SmashWiki / UFD): 体重 104、走行 2.046、歩行 1.208、初速 1.98、
     // 空中速度 1.344、落下速度 1.29、重力 0.08、フルジャンプ 29.43、2段ジャンプ 33.52。
+    // jumpVel/doubleJumpVel は較正済み式値 (def÷0.9219 ≒ -836/-999) に ×0.9219 を掛けて調整済み (C-2906-NEW320。GRAVITY=1683 への 5.375 基準統一に伴う再調整。def 値は 1826 式の式値そのものではない)。
     weight: 104, walkSpeed: 1.03, runSpeed: 1.74, dashSpeed: 1.68, traction: 2102, airSpeed: 1.143, airAccel: 1896, dashFrames: 14, crawlFwd: 0.7, crawlBwd: 0.5, fallSpeed: 0.86, jumpVel: -771, doubleJumpVel: -921, shortJumpMult: 0.632, gravity: 0.92, jumps: 1,
     canWallJump: false,
     dodges: { spot: [21, 3, 17], rollFwd: [30, 4, 15], rollBack: [35, 5, 16], air: [58, 3, 30] },
@@ -1456,6 +1471,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
     // 空中速度 1.08、落下速度 1.58、重力 0.075、フルジャンプ 33.66、2段ジャンプ 33.66
     // (旧コメントの 28.5 は誤った manifest-119 値。コード値 -780 は 1826 式で
     // -1.3% とほぼ正しいため変更なし。2106 決着)。
+    // jumpVel/doubleJumpVel は較正済み式値 (def÷0.9219 ≒ -780/-780) に ×0.9219 を掛けて調整済み (C-2906-NEW320。GRAVITY=1683 への 5.375 基準統一に伴う再調整。def 値は 1826 式の式値そのものではない)。
     weight: 90, walkSpeed: 1.34, runSpeed: 1.67, dashSpeed: 1.92, traction: 2526, airSpeed: 0.917, airAccel: 1548, dashFrames: 10, fallSpeed: 1.05, jumpVel: -719, doubleJumpVel: -719, gravity: 0.86, jumps: 1,
     canWallJump: false,
     dodges: { spot: [20, 3, 17], rollFwd: [29, 4, 15], rollBack: [34, 5, 16], air: [52, 3, 29] },
@@ -1562,6 +1578,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
     airSpeed: 0.79, airAccel: 1383,
     // TODO (未確認): ダッシュ持続F。UFD stats に記載なし。仮置き 12F。
     dashFrames: 12,
+    // jumpVel/doubleJumpVel は較正済み式値 (def÷0.9219 ≒ -891/-942) に ×0.9219 を掛けて調整済み (C-2906-NEW320。GRAVITY=1683 への 5.375 基準統一に伴う再調整。def 値は 1826 式の式値そのものではない)。
     fallSpeed: 1.23, jumpVel: -821, doubleJumpVel: -868,
     // 短ジャンプ倍率 = √(短 10u / フル 30.5u) = 0.57 (JUMP_HEIGHTS §2)。
     shortJumpMult: 0.57, gravity: 1.24, jumps: 1, jumpSquatF: 3,
@@ -1860,6 +1877,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
     // と約 +1.4〜1.6% 高かったため、√(真値/実測) で -923/-877 に補正。
     // C-2106-NEW1。旧 -1109/-1055 は陳腐化した 2600 式の値)。
     weight: 95, walkSpeed: 1.03, runSpeed: 1.83, dashSpeed: 1.88, traction: 2072,
+    // jumpVel/doubleJumpVel は較正済み式値 (def÷0.9219 ≒ -923/-878) に ×0.9219 を掛けて調整済み (C-2906-NEW320。GRAVITY=1683 への 5.375 基準統一に伴う再調整。def 値は 1826 式の式値そのものではない)。
     airSpeed: 1.08, airAccel: 1548, fallSpeed: 1.2, jumpVel: -851, doubleJumpVel: -809,
     shortJumpMult: 0.65, gravity: 1.31, jumps: 1,
     canWallJump: false,
@@ -1917,9 +1935,12 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
       fsmash: { effect: "slash", damage: 18.0, baseKb: 393, growthKb: 5.67, angleDeg: 361, lift: 200, startup: fr(13), active: fr(2), recovery: fr(38), reach: 58, radius: 36 }, // TODO(未確認): reach/radius はマルス流用
       // 上スマ (ウインドミル): すくい 1% (F12) + 遅れ 2% (F13) + 多段 2%×3 (F15/17/19)
       // + 最終 10% (F22-23)。最終段のみ通常ふっとび (BKB 70/KBG 90 → 比率法 461/4.08・90°)。
-      // すくい・多段は固定ふっとび (FKB 120/150・85/55)。腕無敵 F10-23 はエンジン未対応 (TODO)。
+      // すくい・多段は固定ふっとび (FKB 120/150・85/55)。腕 intangible F10-23
+      // (zoneFrame [9,22]。Dragdown Chrom 頁。C-2906-NEW310・NEW321)。
+      // 腕帯はハートボックス上部から 25〜50% (肩〜上胴) の近似。本家の腕無敵が
+      // 腕全体か前腕のみかは未確認のため、帯の取り方は要実機確認。
       // 発生 12F・総 58F。ため保持は 4F 目から (UFD)。
-      usmash: { effect: "slash", damage: 10, baseKb: 461, growthKb: 4.08, angleDeg: 90, lift: 280, startup: fr(12), active: fr(12), recovery: fr(34), hits: [
+      usmash: { effect: "slash", damage: 10, baseKb: 461, growthKb: 4.08, angleDeg: 90, lift: 280, startup: fr(12), active: fr(12), recovery: fr(34), intangible: [{ part: "arm", frames: [9, 22] }], hits: [
         { damage: 1, startupF: 12, activeF: 1, fixedKb: 120, angleDeg: 118, indirect: true },
         { damage: 2, startupF: 13, activeF: 1, fixedKb: 85, angleDeg: 98 },
         { damage: 2, startupF: 15, activeF: 1, fixedKb: 85, angleDeg: 98 },
@@ -2040,6 +2061,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
     // UFD 採用 (検証班の慣例確認。技・投げは KH、回避のみ UFD)。
     weight: 87, walkSpeed: 1.18, runSpeed: 2.10, dashSpeed: 2.02, dashFrames: 15,
     traction: 2245, airSpeed: 1.03, airAccel: 774, fallSpeed: 1.30,
+    // jumpVel/doubleJumpVel は較正済み式値 (def÷0.9219 ≒ -750/-750) に ×0.9219 を掛けて調整済み (C-2906-NEW320。GRAVITY=1683 への 5.375 基準統一に伴う再調整。def 値は 1826 式の式値そのものではない)。
     jumpVel: -691, doubleJumpVel: -691, shortJumpMult: 0.69, gravity: 1.03, jumps: 1,
     canWallJump: true, jumpSquatF: 3,
     // 回避 (UFD。KH の FAF と 1F 食い違う箇所あり。回避のみ UFD 採用の慣例)。
@@ -2212,6 +2234,7 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
     // ジャンプが本家より約 46% 高かった)。較正 (2026-11-25 プローブ): 式値の
     // ままでは実測 38.45u と +1.2% 高かったため、√(真値/実測) で -908/-908
     // に補正。
+    // jumpVel/doubleJumpVel は較正済み式値 (def÷0.9219 ≒ -908/-908) に ×0.9219 を掛けて調整済み (C-2906-NEW320。GRAVITY=1683 への 5.375 基準統一に伴う再調整。def 値は 1826 式の式値そのものではない)。
     weight: 106, walkSpeed: 1.0, runSpeed: 1.47, dashSpeed: 1.71, traction: 1742, airSpeed: 0.96, airAccel: 1645, dashFrames: 10, fallSpeed: 1.07, jumpVel: -837, doubleJumpVel: -837, shortJumpMult: 0.695, gravity: 1.03, jumps: 1,
     canWallJump: false, // KH: Wall Jump No。
     dodges: { spot: [20, 3, 17], rollFwd: [29, 4, 15], rollBack: [34, 5, 16], air: [50, 3, 29] }, // S-2806-NEW1: 空中回避無敵 3-29 (0706 §2.2。wiki＋DrakRoar 一致。旧 [50, 3, 27] は終了 2F 短かった)。
