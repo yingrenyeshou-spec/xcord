@@ -85,7 +85,7 @@ import {
   sendOnlineInput,
   sendOnlineReady,
 } from "@/lib/fortniteOnlineNet";
-import { canPlacePiece, isBuildHeightLimited, pieceBlocksPoint, pieceEditTiles, pieceTarget, placeBlockReason, placeWouldBePending, placementFacing, findStairFlipTarget, roofCorners, PLACE_BLOCK_REASON_LABELS, type PlaceBlockReason } from "@/lib/fortniteBuild";
+import { canPlacePiece, isBuildHeightLimited, pieceBlocksPoint, pieceEditTiles, pieceTarget, placeBlockReason, placeWouldBePending, placementFacing, findEditTargetAny, findStairFlipTarget, roofCorners, PLACE_BLOCK_REASON_LABELS, type PlaceBlockReason } from "@/lib/fortniteBuild";
 import { fovForWeapon, getWeapon, crosshairGapPx, compassHeadingDeg, compassLabel, shotBlipSizePx, isScopedWeapon, HEALS } from "@/lib/fortniteCombat";
 import { tFortnite } from "@/lib/fortniteI18n";
 import { buildFortniteFace, buildStrawHat, botSkinColor, faceParamsForBot, faceParamsForSkin, isStrawHatEnabled } from "@/lib/fortniteFace";
@@ -94,6 +94,8 @@ import { buildScenery } from "@/lib/fortniteScenery";
 import FortniteMapOverlay, { type FortniteMapData } from "@/components/games/FortniteMapOverlay";
 import FortniteControlsHint from "@/components/games/FortniteControlsHint";
 import {
+  canToggleCursorMode,
+  isCursorModeKey,
   resolveRelockHintVisible,
   shouldAutoShowHint,
 } from "@/lib/fortniteControlsHint";
@@ -195,6 +197,7 @@ import {
   getEquippedPickaxe,
   getEquippedSkin,
   getEquippedSpray,
+  isOnePieceSaleActive,
   getEquippedEmoticon,
   getEquippedToy,
   sprayGroundPoint,
@@ -1082,7 +1085,7 @@ function controlsText(s: FortniteSettings, mode?: GameMode): string {
     `${keyLabelForBinding(k.reload)} リロード / ${keyLabelForBinding(k.sprint)} ダッシュ / ${keyLabelForBinding(k.autoRun)} オートラン / ` +
     `${keyLabelForBinding(k.crouch)} しゃがみ / Space ジャンプ・降下 / ${keyLabelForBinding(k.heal)} 回復 / ${keyLabelForBinding(k.harvest)} つるはし / ` +
     `${keyLabelForBinding(k.interact)} 宝箱を開ける（長押し）・武器を拾う（タップ） / ${keyLabelForBinding(k.dropWeapon)} 今の武器を落とす / Tab・I インベントリ / ジャンプパッドに乗ると高く跳ぶ / ` +
-    `${keyLabelForBinding(k.mute)} ミュート / Esc ポーズ / 設定はロビー・ポーズ画面から`
+    `${keyLabelForBinding(k.cursorMode)} カーソルモード / ${keyLabelForBinding(k.mute)} ミュート / Esc ポーズ / 設定はロビー・ポーズ画面から`
   );
 }
 
@@ -1100,7 +1103,7 @@ function controlsTextShort(s: FortniteSettings, mode?: GameMode): string {
     `クリック 発射 / 右クリック 照準 / ホイール 武器切替 / ` +
     buildPart +
     `${keyLabelForBinding(k.reload)} リロード / Space ジャンプ / ${keyLabelForBinding(k.heal)} 回復 / ` +
-    `${keyLabelForBinding(k.interact)} 使う / Esc ポーズ`
+    `${keyLabelForBinding(k.interact)} 使う / ${keyLabelForBinding(k.cursorMode)} カーソル / Esc ポーズ`
   );
 }
 
@@ -1161,6 +1164,63 @@ export default function FortniteGame() {
   const lookIdRef = useRef<number | null>(null);
   /** 視点スワイプの前回位置（1102 #1）。 */
   const lookLastRef = useRef({ x: 0, y: 0 });
+  // ---- K-13 プリエディット（置く前のブループリント編集。2026-12-08 D班） ----
+  // 建築モードで G（設置済みピースが目の前に無いとき）を押すとゴースト用の
+  // 3x3 グリッドが開き、選んだタイルを preEditTiles としてエンジンへ送る。
+  // エンジン側の受け口（fortniteTypes.ts:699・fortniteEngine.ts:5197-5198・
+  // :11815）と Disable Pre-Edit 設定は既存のため、ここは入力パスだけを付ける。
+  // G2回目・確定ボタン・左クリックで確定（1ティックだけ送る。エンジンが
+  // 次の設置まで pendingPreEdit に保持する）。取消ボタン・右クリック・
+  // ピース変更・建築モード終了では送らずに捨てる。
+  const [preEditOpen, setPreEditOpen] = useState(false);
+  const [preEditTiles, setPreEditTiles] = useState<number[]>([]);
+  const preEditOpenRef = useRef(false);
+  const preEditTilesRef = useRef<Set<number>>(new Set());
+  const preEditPieceRef = useRef<BuildPieceType | null>(null);
+  const preEditCursorRef = useRef(4);
+  const preEditConfirmRef = useRef(false);
+  const syncPreEditState = () => {
+    setPreEditOpen(preEditOpenRef.current);
+    setPreEditTiles([...preEditTilesRef.current].sort((a, b) => a - b));
+  };
+  const closePreEdit = () => {
+    preEditOpenRef.current = false;
+    preEditTilesRef.current.clear();
+    preEditPieceRef.current = null;
+    syncPreEditState();
+  };
+  const openPreEdit = (): boolean => {
+    const st = stateRef.current;
+    const pl = st?.player;
+    if (!st || !pl || !pl.buildMode || pl.editing || st.mode === "zeroBuild") return false;
+    // Disable Pre-Edit オン時は入口を出さない（エンジン側でも弾くが UI 側でも）。
+    if (settingsRef.current.disablePreEdit) return false;
+    // 目の前に設置済みピースがあるときは従来の設置済み編集（G＝toggleEdit）を優先する。
+    if (findEditTargetAny(st, pl) || findStairFlipTarget(st, pl)) return false;
+    preEditOpenRef.current = true;
+    preEditPieceRef.current = pl.selectedPiece;
+    preEditCursorRef.current = 4;
+    syncPreEditState();
+    return true;
+  };
+  const togglePreEditTile = (tile: number) => {
+    if (!preEditOpenRef.current) return;
+    const tiles = preEditTilesRef.current;
+    if (tiles.has(tile)) tiles.delete(tile);
+    else tiles.add(tile);
+    preEditCursorRef.current = tile;
+    syncPreEditState();
+  };
+  const confirmPreEdit = (): boolean => {
+    if (!preEditOpenRef.current) return false;
+    // 送るのは次の入力組立の1ティックだけ。tiles は組立で消費してから消す。
+    if (preEditTilesRef.current.size > 0) preEditConfirmRef.current = true;
+    preEditOpenRef.current = false;
+    preEditPieceRef.current = null;
+    setPreEditOpen(false);
+    setPreEditTiles([]);
+    return true;
+  };
   const pulsesRef = useRef({
     reload: false,
     toggleBuild: false,
@@ -1408,6 +1468,16 @@ export default function FortniteGame() {
     notice: string | null;
   }>({ active: false, peerName: null, code: null, waiting: false, notice: null });
   const [pointerLocked, setPointerLocked] = useState(false);
+  /**
+   * カーソルモード（M-39・2026-12-08 Team B。本家の「Cursor Mode」。
+   * 既定キー Left Alt）。ポインターロックを一時的に解き、マウスカーソルを
+   * 出して HUD 等をクリックできる状態。ポーズ（Esc）とは別系統で、ポーズに
+   * は入らない。ref が真実の値（onKeyDown／onLockChange は [] 依存のため
+   * ref 経由で読む）、state は HUD チップ表示用。モバイル・パッド操作には
+   * 影響しない（キーボード経路だけで切り替わる）。
+   */
+  const [cursorModeOpen, setCursorModeOpen] = useState(false);
+  const cursorModeRef = useRef(false);
   /** ポインターロックが外れた時刻（performance.now()。A-17 (3)用）。 */
   const pointerUnlockedAtRef = useRef(0);
   /** フルスクリーン（Fキーはつるはし KeyF と衝突するため無効・ボタンだけ）。 */
@@ -1443,6 +1513,8 @@ export default function FortniteGame() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   /** タッチデバイスで遊んでいるか（1102 #1。初回タッチで true になり仮想ボタン等を出す）。 */
   const [touchMode, setTouchMode] = useState(false);
+  /** M-39：touchMode の ref 版（onKeyDown は [] 依存のため ref 経由で読む）。 */
+  const touchModeRef = useRef(false);
   /**
    * 最後に使った入力デバイス（A-24。エンジンの Automatic Actions のモバイル判定用）。
    * ゲームループは useEffect(..., []) のため state ではなく ref で持つ。
@@ -1470,6 +1542,10 @@ export default function FortniteGame() {
     setInventoryOpen(next);
     setInventorySelected(null);
     if (next) {
+      // M-39：インベントリを開くときはカーソルモードを抜ける
+      // （インベントリ側がロック解除を自分のために使うため）。
+      cursorModeRef.current = false;
+      setCursorModeOpen(false);
       if (document.pointerLockElement) document.exitPointerLock();
     } else {
       const el = mountRef.current;
@@ -2144,6 +2220,10 @@ export default function FortniteGame() {
     setEmoteWheelOpenState(true);
     emoteWheelPageRef.current = 0;
     setEmoteWheelPageState(0);
+    // M-39：ホイールを開くときはカーソルモードを抜ける
+    // （ホイール側がロック解除を自分のために使うため）。
+    cursorModeRef.current = false;
+    setCursorModeOpen(false);
     if (document.pointerLockElement) document.exitPointerLock();
   }, []);
 
@@ -2405,7 +2485,11 @@ export default function FortniteGame() {
     stormMesh.position.set(0, 110, 0);
     scene.add(stormMesh);
 
-    // バス：ワンピースコラボ「Treasure Hunters」（2026-11-01〜、本家）では
+    // バス（L-46補足・2026-12-08 D班）：ワンピース販売期間中だけ
+    // バトルバスがゴーイングメリー号に置き換わる（本家 Treasure Hunters）。
+    // 販売終了後（isOnePieceSaleActive() が false）は標準の青いバトルバスに戻る。
+    const onePieceBus = isOnePieceSaleActive();
+    // ワンピースコラボ「Treasure Hunters」（2026-11-01〜、本家）では
     // バトルバスがゴーイングメリー号に置き換わる。木の船体＋羊の船首像＋
     // マスト・帆・麦わら海賊旗＋上空の気球（本家は「バルーンの下に吊られた
     // ゴーイングメリー号」）。船はバス位置そのものに置く（旧実装は乗客の
@@ -2434,6 +2518,7 @@ export default function FortniteGame() {
       busGroup.add(mesh);
       return mesh;
     };
+    if (onePieceBus) {
     // 船体（床＋側壁＋船首・船尾。甲板は y=0＝乗客の足元）。
     busBox(5, 0.4, 16, woodDarkMat, 0, 0.2, 0); // 甲板
     busBox(0.4, 2.5, 16, woodMat, -2.5, 1.25, 0); // 左舷
@@ -2484,6 +2569,32 @@ export default function FortniteGame() {
       rope.rotation.z = rx > 0 ? -0.16 : 0.16;
       rope.rotation.x = rz > 0 ? 0.16 : -0.16;
       busGroup.add(rope);
+    }
+    } else {
+      // 標準のバトルバス（青い車体＋黄色い屋根＋気球）。ワンピース販売終了後の姿。
+      const busBlueMat = new THREE.MeshLambertMaterial({ color: 0x2f6fd0 });
+      const busYellowMat = new THREE.MeshLambertMaterial({ color: 0xffd54f });
+      const busDarkMat = new THREE.MeshLambertMaterial({ color: 0x1a2a44 });
+      busBox(5, 3, 14, busBlueMat, 0, 1.5, 0); // 車体
+      busBox(5.2, 0.8, 14.2, busYellowMat, 0, 3.4, 0); // 屋根
+      busBox(5.2, 1.0, 12, busDarkMat, 0, 2.2, 0); // 窓帯
+      const balloonStd = new THREE.Mesh(
+        new THREE.SphereGeometry(6, 14, 10),
+        balloonMat,
+      );
+      balloonStd.scale.y = 0.85;
+      balloonStd.position.y = 17;
+      busGroup.add(balloonStd);
+      for (const [rx, rz] of [[-2, -6], [2, -6], [-2, 6], [2, 6]] as const) {
+        const ropeStd = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.06, 0.06, 12, 4),
+          new THREE.MeshLambertMaterial({ color: 0xcccccc }),
+        );
+        ropeStd.position.set(rx, 10.5, rz);
+        ropeStd.rotation.z = rx > 0 ? -0.16 : 0.16;
+        ropeStd.rotation.x = rz > 0 ? 0.16 : -0.16;
+        busGroup.add(ropeStd);
+      }
     }
     busGroup.visible = false;
     scene.add(busGroup);
@@ -3562,7 +3673,38 @@ export default function FortniteGame() {
             // エディット、右スティック押し込みは回転、十字キー左右は素材切替）。
             // 建築モードでないときは従来通り X＝リロード・LB/RB＝武器切替。
             if (p.buildMode && !p.editing) {
-              if (b(2) && !prev[2]) pulsesRef.current.toggleEdit = true;
+              // K-13 プリエディット（パッド）：開いている間は X＝確定・B＝取消・
+              // 十字キーでカーソル移動・A でタイル選択。閉じている間の X は、
+              // 目の前に設置済みピースが無く Disable Pre-Edit がオフなら
+              // プリエディットを開き、あるなら従来の設置済み編集。
+              if (preEditOpenRef.current) {
+                const cols = p.selectedPiece === "roof" ? 2 : 3;
+                const count = cols === 2 ? 4 : 9;
+                const cur = preEditCursorRef.current;
+                const movePreEditCursor = (dRow: number, dCol: number) => {
+                  const r = Math.floor(cur / cols) + dRow;
+                  const c = (cur % cols) + dCol;
+                  if (r < 0 || c < 0 || r >= count / cols || c >= cols) return;
+                  preEditCursorRef.current = r * cols + c;
+                };
+                if (b(12) && !prev[12]) movePreEditCursor(-1, 0);
+                if (b(13) && !prev[13]) movePreEditCursor(1, 0);
+                if (b(14) && !prev[14]) movePreEditCursor(0, -1);
+                if (b(15) && !prev[15]) movePreEditCursor(0, 1);
+                if (b(0) && !prev[0]) togglePreEditTile(preEditCursorRef.current);
+                if (b(2) && !prev[2]) confirmPreEdit();
+                if (b(1) && !prev[1]) closePreEdit();
+                padJump = false;
+              } else if (b(2) && !prev[2]) {
+                if (
+                  !settingsRef.current.disablePreEdit &&
+                  !findEditTargetAny(state, p) && !findStairFlipTarget(state, p)
+                ) {
+                  openPreEdit();
+                } else {
+                  pulsesRef.current.toggleEdit = true;
+                }
+              }
               if (b(11) && !prev[11]) pulsesRef.current.rotateBuild = true;
               if (b(4) && !prev[4]) {
                 const i = PIECE_KEYS.indexOf(p.selectedPiece);
@@ -3572,7 +3714,7 @@ export default function FortniteGame() {
                 const i = PIECE_KEYS.indexOf(p.selectedPiece);
                 pulsesRef.current.buildPiece = PIECE_KEYS[(i + 1) % PIECE_KEYS.length];
               }
-              if (!emoteWheelOpenRef.current) {
+              if (!emoteWheelOpenRef.current && !preEditOpenRef.current) {
                 if (b(14) && !prev[14]) {
                   const i = MATERIAL_KEYS.indexOf(p.selectedMaterial ?? "wood");
                   pulsesRef.current.buildMaterial = MATERIAL_KEYS[(i + MATERIAL_KEYS.length - 1) % MATERIAL_KEYS.length];
@@ -3750,6 +3892,8 @@ export default function FortniteGame() {
           else if (padActive) lastInputDeviceRef.current = "pad";
           else if (keyActive) lastInputDeviceRef.current = "keyboard";
         }
+        // K-13：建築モードを抜けた・ピースを変えたらプリエディットは捨てる（送らない）。
+        if (preEditOpenRef.current && (!p.buildMode || p.selectedPiece !== preEditPieceRef.current)) closePreEdit();
         p.input = {
           moveX: moveFrozen ? 0 : Math.max(-1, Math.min(1, moveX * traversalMoveMult)),
           moveZ: moveFrozen ? 0 : Math.max(-1, Math.min(1, moveZ * traversalMoveMult)),
@@ -3808,6 +3952,12 @@ export default function FortniteGame() {
           interactHeld: held("interact") || touchInteractHeldRef.current,
           // Gキー＝建築エディット切替パルス（P1）。
           toggleEdit: pulses.toggleEdit,
+          // K-13 プリエディット：確定したティックだけ送る（空選択では送らない）。
+          // エンジンが次の設置まで保持し、置いたピースに反映する。
+          preEditTiles:
+            preEditConfirmRef.current && preEditTilesRef.current.size > 0
+              ? [...preEditTilesRef.current]
+              : undefined,
           // 左クリック＝建築エディット確定パルス（0702 #4a）。
           confirmEdit: pulses.confirmEdit,
           // クリエ：Space二回押しのフライ切替パルス。
@@ -3836,6 +3986,12 @@ export default function FortniteGame() {
         pulses.horn = false;
         pulses.crouchToggle = false;
         pulses.toggleEdit = false;
+        // K-13：preEditTiles を送ったティックで消費する（次ティック以降は送らない）。
+        if (preEditConfirmRef.current) {
+          preEditConfirmRef.current = false;
+          preEditTilesRef.current.clear();
+          preEditPieceRef.current = null;
+        }
         pulses.confirmEdit = false;
         pulses.flyToggle = false;
         pulses.deletePiece = false;
@@ -6444,7 +6600,24 @@ export default function FortniteGame() {
         if (pl && prev != null && prev !== pl.currentSlot) pulses.slot = prev + 1;
       }
       if (is("buildMode") && !repeat) { if (!isZeroBuild) pulses.toggleBuild = true; }
-      if (is("editBuild") && !repeat && !isZeroBuild) pulses.toggleEdit = true;
+      // K-13：Gキー。プリエディット中は G＝確定。建築モードで目の前に設置済み
+      // ピースが無く Disable Pre-Edit がオフならプリエディットを開く。
+      // それ以外は従来通り設置済み編集の切替（toggleEdit）。
+      if (is("editBuild") && !repeat && !isZeroBuild) {
+        const st = stateRef.current;
+        const pl = st?.player;
+        if (preEditOpenRef.current) {
+          confirmPreEdit();
+        } else if (
+          st && pl?.buildMode && !pl.editing &&
+          !settingsRef.current.disablePreEdit &&
+          !findEditTargetAny(st, pl) && !findStairFlipTarget(st, pl)
+        ) {
+          openPreEdit();
+        } else {
+          pulses.toggleEdit = true;
+        }
+      }
       if (is("heal") && !repeat) pulses.useHeal = true;
       // 車のホーン（B-2・2026-11-27 Team B。Kキー。運転中だけエンジンが読む）。
       if (is("horn") && !repeat) pulses.horn = true;
@@ -6470,6 +6643,16 @@ export default function FortniteGame() {
       // オフ時は長押し方式のため何もしない。
       if (is("sprint") && !repeat && settingsRef.current.toggleSprint) {
         sprintToggleRef.current = !sprintToggleRef.current;
+      }
+      // K-13：プリエディット中は Digit1〜9（屋根は 1〜4）がタイル選択。
+      // ピース切替・武器スロットにはならない。
+      if (preEditOpenRef.current && code.startsWith("Digit") && !repeat) {
+        const n = Number(code.slice(5));
+        const maxTile = stateRef.current?.player.selectedPiece === "roof" ? 4 : 9;
+        if (n >= 1 && n <= maxTile) {
+          togglePreEditTile(n - 1);
+          return;
+        }
       }
       // 武器スロット切替：Digit1〜6 の既定に加え、スロットアクションへ
       // 再割り当てされたキー（A-14）でも同じ n 番として扱う。
@@ -6554,6 +6737,49 @@ export default function FortniteGame() {
       // インベントリが開いている間の Esc はインベントリを閉じる（1502項目8）。
       if (e.code === "Escape" && inventoryOpenRef.current) {
         toggleInventory();
+        return;
+      }
+      // M-39：カーソルモード中の Esc はポーズに入る（本家と同じく Esc＝ポーズ）。
+      // カーソルモードではロックが既に外れているため pointerlockchange は
+      // 発火せず、ここで明示的にポーズへ移す。カーソルモード自体は抜ける。
+      if (e.code === "Escape" && cursorModeRef.current) {
+        cursorModeRef.current = false;
+        setCursorModeOpen(false);
+        firingRef.current = false;
+        aimingRef.current = false;
+        buildHeldRef.current = false;
+        editMouseHeldRef.current = false;
+        pausedFromRef.current = screenRef.current as "playing" | "bus";
+        setScreen("paused");
+        return;
+      }
+      // M-39：カーソルモードの切替（既定 Left Alt。設定で変更可）。
+      // ロック中ならロックを外してカーソルモードに入り、カーソルモード中なら
+      // ロックを取り直して抜ける（ロック成功時に onLockChange が ref を倒す。
+      // 取得失敗時はカーソルモードのまま残り、再試行できる）。
+      // 視点はロックが外れている間は動かない（onMouseMove がロック中しか
+      // 視点を動かさないため、カーソルモード中の視点固定は自動で満たされる）。
+      // keysRef／pressCode には入れない（Alt が移動・発射等の held 判定に
+      // 漏れないようにする）。モバイル・パッドには影響しない。
+      if (
+        !e.repeat &&
+        isCursorModeKey(e.code, settingsRef.current.keys.cursorMode) &&
+        canToggleCursorMode({
+          screen: scr,
+          emoteWheelOpen: emoteWheelOpenRef.current,
+          inventoryOpen: inventoryOpenRef.current,
+          fullMapOpen: fullMapOpenRef.current,
+          touchMode: touchModeRef.current,
+        })
+      ) {
+        e.preventDefault();
+        if (cursorModeRef.current) {
+          requestGamePointerLock(mountRef.current, settingsRef.current.rawInput);
+        } else {
+          cursorModeRef.current = true;
+          setCursorModeOpen(true);
+          if (document.pointerLockElement) document.exitPointerLock();
+        }
         return;
       }
       // Esc はブラウザがポインターロック解除に使う。ポーズは pointerlockchange で拾う。
@@ -6644,6 +6870,19 @@ export default function FortniteGame() {
       // エモートホイールが開いている間はゲームへのクリックを無効化する
       // （ホイールのボタン操作を優先する）。
       if (emoteWheelOpenRef.current) return;
+      // M-39：カーソルモード中のクリックは HUD 操作を優先する。HUD 要素
+      // （ボタン・パネル等）へのクリックではロックを取り直さない（取ると
+      // HUD が押せなくなる）。キャンバス／マウント自身へのクリックだけ
+      // ロックを取り直す（再ロック時に onLockChange がカーソルモードを抜ける）。
+      if (cursorModeRef.current && document.pointerLockElement !== mountRef.current) {
+        if (e.button === 0) {
+          const t = e.target as HTMLElement | null;
+          if (t && (t === mountRef.current || t.tagName === "CANVAS")) {
+            requestGamePointerLock(mountRef.current, settingsRef.current.rawInput);
+          }
+        }
+        return;
+      }
       if (document.pointerLockElement !== mountRef.current) {
         if (e.button === 0) requestGamePointerLock(mountRef.current, settingsRef.current.rawInput);
         return;
@@ -6671,6 +6910,11 @@ export default function FortniteGame() {
       if (isAimButton) {
         const st = stateRef.current;
         const p = st?.player;
+        // K-13：プリエディット中は右クリック＝取消（送らずに閉じる）。
+        if (preEditOpenRef.current) {
+          closePreEdit();
+          return;
+        }
         if (st && p?.editing && resetEdit(st, p)) return;
         // B-1（2026-11-27 13巡）：建築モード中は ADS にせず素材切替
         // （Nキーと同じ buildMaterial パルス。木→石→鉄→木）。
@@ -6689,6 +6933,12 @@ export default function FortniteGame() {
       // 発射／建築設置ボタン：エディット中は確定（0702 #4a）。建築・発射にはならない。
       if (isFireButton || isPlaceButton) {
         const p = stateRef.current?.player;
+        // K-13：プリエディット中は左クリック＝確定（このクリックでは置かない。
+        // 次のクリックで、保留された編集付きでピースを置く）。
+        if (preEditOpenRef.current) {
+          confirmPreEdit();
+          return;
+        }
         if (p?.editing) {
           const cfg = settingsRef.current;
           if (cfg.autoConfirmEdits) return; // 自動確定が面倒を見る
@@ -6783,6 +7033,10 @@ export default function FortniteGame() {
         // A-6：マウス位置の基準をリセット（次の1イベントを捨てる）。
         mouseBaselineResetRef.current = true;
         setLockFailed(false);
+        // M-39：ロックを取り直したらカーソルモードを抜ける（視点は
+        // yawRef／pitchRef が保持されているため継続する）。
+        cursorModeRef.current = false;
+        setCursorModeOpen(false);
       } else {
         // ロックが外れた時刻を記録（A-17 (3)。再ロック案内を短時間だけ出す用）。
         pointerUnlockedAtRef.current = performance.now();
@@ -6791,6 +7045,8 @@ export default function FortniteGame() {
       // エモートホイールを開くためのロック解除ではポーズしない
       // （ホイールを閉じるときにロックを取り直す）。インベントリも同じ扱い
       // （1502項目8。開くときにロックを外し、閉じるときに取り直す）。
+      // M-39：カーソルモードに入るためのロック解除でもポーズしない
+      // （ポーズを開かずにカーソルだけ出すのがカーソルモードの仕様）。
       // オンライン 1v1 ではポーズしない（サーバーは回り続けるため、
       // ローカルだけ止めるとスナップショットがたまってズレる。Esc で
       // ロックが外れたらクリックで取り直す）。
@@ -6799,6 +7055,7 @@ export default function FortniteGame() {
         (screenRef.current === "playing" || screenRef.current === "bus") &&
         !emoteWheelOpenRef.current &&
         !inventoryOpenRef.current &&
+        !cursorModeRef.current &&
         onlineSessionRef.current === null
       ) {
         firingRef.current = false;
@@ -7191,6 +7448,7 @@ export default function FortniteGame() {
   // ため、ここに来るのは空き領域のタッチだけ。
   const onMountTouchStart = (e: ReactTouchEvent<HTMLDivElement>) => {
     setTouchMode(true);
+    touchModeRef.current = true;
     if (screenRef.current !== "playing" && screenRef.current !== "bus") return;
     const rect = mountRef.current?.getBoundingClientRect();
     if (!rect) return;
@@ -7964,6 +8222,7 @@ export default function FortniteGame() {
                 ? ` ／ ${PLACE_BLOCK_REASON_LABELS[hud.buildBlockReason]}`
                 : ""}
               {hud.editing ? " ／ エディット中" : ""}
+              {preEditOpen ? " ／ プリエディット中" : ""}
             </div>
           )}
 
@@ -8000,6 +8259,41 @@ export default function FortniteGame() {
             </div>
           )}
 
+          {/* K-13 プリエディットグリッド：置く前のブループリントの 3x3 タイル
+              （屋根は 2x2 コーナー）。タイルをクリック／Digit1〜9で選択し、
+              確定ボタン・Gキー・左クリックでエンジンへ送る。取消は送らない。 */}
+          {hud.buildMode && preEditOpen && !hud.editing && (
+            <div data-testid="fortnite-preedit-grid" style={{ position: "absolute", left: "50%", bottom: 140, transform: "translateX(-50%)", display: "flex", flexDirection: "column", alignItems: "center", gap: 6, background: "rgba(0,0,0,0.55)", padding: 8, borderRadius: 8 }}>
+              <div style={{ fontSize: 13, fontWeight: 800, color: "#fff" }}>プリエディット：{PIECE_LABELS[hud.selectedPiece]}</div>
+              <div style={{ display: "grid", gridTemplateColumns: `repeat(${hud.selectedPiece === "roof" ? 2 : 3}, 34px)`, gap: 4 }}>
+                {(hud.selectedPiece === "roof" ? [0, 1, 2, 3] : [0, 1, 2, 3, 4, 5, 6, 7, 8]).map((tile) => {
+                  const selected = preEditTiles.includes(tile);
+                  return (
+                    <div
+                      key={tile}
+                      data-testid={`fortnite-preedit-grid-tile-${tile}`}
+                      data-selected={selected ? "1" : "0"}
+                      onMouseDown={(e) => e.stopPropagation()}
+                      onClick={(e) => { e.stopPropagation(); togglePreEditTile(tile); }}
+                      style={{
+                        width: 34,
+                        height: 34,
+                        borderRadius: 4,
+                        border: selected ? "2px solid #4fc3f7" : "2px solid rgba(255,255,255,0.5)",
+                        background: selected ? "rgba(79,195,247,0.55)" : "rgba(255,255,255,0.08)",
+                        cursor: "pointer",
+                      }}
+                    />
+                  );
+                })}
+              </div>
+              <div style={{ display: "flex", gap: 6 }}>
+                <button type="button" data-testid="fortnite-preedit-confirm" onClick={() => confirmPreEdit()} style={{ padding: "4px 14px", borderRadius: 999, border: "none", background: "#4fc3f7", color: "#222", fontSize: 13, fontWeight: 800, cursor: "pointer" }}>確定</button>
+                <button type="button" data-testid="fortnite-preedit-cancel" onClick={() => closePreEdit()} style={{ padding: "4px 14px", borderRadius: 999, border: "1px solid rgba(255,255,255,0.5)", background: "transparent", color: "#fff", fontSize: 13, fontWeight: 700, cursor: "pointer" }}>取消</button>
+              </div>
+            </div>
+          )}
+
           {/* ビクトリークラウンが近くに落ちている（C-54・v44.00。拾得は自動・2.5m以内・即全回復）。 */}
           {hud.nearCrown && (
             <div data-testid="fortnite-crown-near" style={{ position: "absolute", left: "50%", bottom: 130, transform: "translateX(-50%)", background: "rgba(120,85,0,0.85)", color: "#ffd54f", borderRadius: 10, padding: "8px 16px", fontSize: 14, fontWeight: 700, textAlign: "center" }}>
@@ -8026,11 +8320,20 @@ export default function FortniteGame() {
             onHideHint={() => setHintVisible(false)}
           />
 
-          {/* バス降下中の表示（ワンピースコラボ：バトルバスはゴーイングメリー号） */}
+          {/* バス降下中の表示（L-46補足：ワンピース販売終了後は標準バス表示。
+              ゴーイングメリー号の文言は販売期間中だけ）。 */}
           {screen === "bus" && (
             <div data-testid="fortnite-bus-screen" style={{ position: "absolute", left: "50%", top: "38%", transform: "translateX(-50%)", background: "rgba(0,0,0,0.65)", color: "#fff", borderRadius: 12, padding: "14px 26px", fontSize: 20, fontWeight: 800, textAlign: "center" }}>
-              🏴‍☠️ ゴーイングメリー号 飛行中…<br />
-              <span style={{ fontSize: 13, fontWeight: 700, color: "#ffd54f" }}>ワンピースコラボ：バトルバスがゴーイングメリー号に！</span><br />
+              {isOnePieceSaleActive() ? (
+                <>
+                  🏴‍☠️ ゴーイングメリー号 飛行中…<br />
+                  <span style={{ fontSize: 13, fontWeight: 700, color: "#ffd54f" }}>ワンピースコラボ：バトルバスがゴーイングメリー号に！</span><br />
+                </>
+              ) : (
+                <>
+                  🚌 バトルバス 飛行中…<br />
+                </>
+              )}
               <span style={{ fontSize: 15, fontWeight: 600 }}>{keyLabelForBinding(settings.keys.jump)}キーで降下（グライダー展開）</span><br />
               <span style={{ fontSize: 13, fontWeight: 600, color: "#ffd54f" }}>{keyLabelForBinding(settings.keys.emote)}キーでドライバーに感謝（1回だけ）</span>
               {busThanks && (
@@ -8075,6 +8378,7 @@ export default function FortniteGame() {
             emoteWheelOpen,
             inventoryOpen,
             msSinceUnlock: performance.now() - pointerUnlockedAtRef.current,
+            cursorMode: cursorModeOpen,
           }) && (
             <div
               data-testid="fortnite-relock-hint"
@@ -8083,6 +8387,17 @@ export default function FortniteGame() {
               {lockFailed
                 ? "マウス視点の取得に失敗しました。少し待ってから画面をクリックしてください"
                 : "画面をクリックするとマウス視点になります"}
+            </div>
+          )}
+          {/* M-39：カーソルモード中の案内チップ。視点は固定されており、
+              左Altをもう一度押すか画面（キャンバス）をクリックすると
+              視点に戻る。pointerEvents:none で HUD のクリックを邪魔しない。 */}
+          {cursorModeOpen && (screen === "playing" || screen === "bus") && (
+            <div
+              data-testid="fortnite-cursor-mode-hint"
+              style={{ position: "absolute", left: "50%", top: "18%", transform: "translateX(-50%)", background: "rgba(0,0,0,0.55)", color: "#fff", borderRadius: 8, padding: "6px 12px", fontSize: 13, fontWeight: 600, textAlign: "center", pointerEvents: "none" }}
+            >
+              カーソルモード中 — {keyLabelForBinding(settings.keys.cursorMode)}でもう一度押すか画面をクリックすると視点に戻ります
             </div>
           )}
         </div>
@@ -8221,6 +8536,19 @@ export default function FortniteGame() {
               >
                 編集
               </div>
+              {!settings.disablePreEdit && (
+                <div
+                  data-testid="fortnite-touch-preedit"
+                  onTouchStart={(e) => {
+                    e.stopPropagation();
+                    if (preEditOpenRef.current) confirmPreEdit();
+                    else openPreEdit();
+                  }}
+                  style={touchBtnStyle(48, 354, 496)}
+                >
+                  {preEditOpen ? "確定" : "プリ編"}
+                </div>
+              )}
               <div
                 data-testid="fortnite-touch-build-rotate"
                 onTouchStart={(e) => { e.stopPropagation(); pulsesRef.current.rotateBuild = true; }}

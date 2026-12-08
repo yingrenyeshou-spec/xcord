@@ -52,12 +52,33 @@ export async function GET(_: Request, context: { params: Promise<{ code: string 
   }
 
   const resolved = await resolveInvite(params.code);
-  if (!resolved) {
+  // 2026-12-08 日次 #8: 期限切れ・回数切れでも、既存メンバーならプレビュー＋
+  // 「サーバーを開く」を返す（resolve 失敗を先に 404 にすると、参加済みの人
+  // が古い招待リンクから自分のサーバーへ行けない）。メンバーでなければ従来通り 404。
+  let inviteExpired = false;
+  let effectiveResolved = resolved;
+  if (!effectiveResolved) {
+    const loose = await prisma.serverInvite.findUnique({
+      where: { code: params.code },
+      select: { serverId: true },
+    });
+    if (loose) {
+      const membership = await prisma.serverMember.findUnique({
+        where: { userId_serverId: { userId: session.user.id, serverId: loose.serverId } },
+        select: { id: true },
+      });
+      if (membership) {
+        effectiveResolved = { serverId: loose.serverId, inviteId: null, expiresAt: null, maxUses: null, uses: 0 };
+        inviteExpired = true;
+      }
+    }
+  }
+  if (!effectiveResolved) {
     return NextResponse.json({ error: "招待リンクが無効か、有効期限が切れています" }, { status: 404 });
   }
 
   const server = await prisma.server.findUnique({
-    where: { id: resolved.serverId },
+    where: { id: effectiveResolved.serverId },
     select: {
       id: true,
       name: true,
@@ -80,11 +101,12 @@ export async function GET(_: Request, context: { params: Promise<{ code: string 
   return NextResponse.json({
     ...preview,
     alreadyMember: members.length > 0,
+    ...(inviteExpired ? { inviteExpired: true } : {}),
     // 期限付き招待の場合のみ有効期限・残り回数を返す
-    ...(resolved.inviteId
+    ...(effectiveResolved.inviteId
       ? {
-          inviteExpiresAt: resolved.expiresAt,
-          inviteUsesLeft: resolved.maxUses === null ? null : Math.max(0, resolved.maxUses - resolved.uses),
+          inviteExpiresAt: effectiveResolved.expiresAt,
+          inviteUsesLeft: effectiveResolved.maxUses === null ? null : Math.max(0, effectiveResolved.maxUses - effectiveResolved.uses),
         }
       : {}),
   });
