@@ -28,20 +28,29 @@ import {
 import {
   HEALS,
   WEAPONS,
+  applyEffectiveHeal,
   applyHit,
   createWeaponInstance,
   damageAtDistance,
   BLOOM_DECAY_PER_SEC,
   BLOOM_PER_SHOT,
+  CHILI_BOOST_SECONDS,
+  CHILI_SPEED_MULT,
   FIRST_SHOT_ACCURACY_DELAY,
   effectiveSpread,
   getWeapon,
   getHealDef,
   healUseSoundForKind,
   isScopedWeapon,
+  isThrownHealKind,
   MAX_HP,
   MAX_SHIELD,
   PEPPER_SPEED_MULT,
+  SHIELD_KEG_DURATION_SECONDS,
+  SHIELD_KEG_HP,
+  SHIELD_KEG_TICK_AMOUNT,
+  SHIELD_KEG_TICK_SECONDS,
+  SPLASH_RADIUS_METERS,
   startHeal,
   updateHeal,
 } from "./fortniteCombat";
@@ -71,7 +80,7 @@ import {
   toggleEditTile,
   toggleRoofCorner,
 } from "./fortniteBuild";
-import { createBots, updateBots } from "./fortniteBots";
+import { createBots, LANDING_GRACE_SECONDS, updateBots } from "./fortniteBots";
 /**
  * A-6（2026-11-27 1502 Team B）：トラバーサルエモート判定に使う。
  * fortniteEmotes は fortniteCosmetics（型のみ）しか import しないため、
@@ -177,6 +186,7 @@ import {
   type SavedStats,
   type SoundEvent,
   type SoundName,
+  type ShieldKeg,
   type StormPhase,
   type SupplyDrop,
   type ThrownHeal,
@@ -2031,8 +2041,17 @@ const HEAL_AMOUNTS: Record<HealKind, number> = {
   // D-9（2026-11-28 27巡）：チャグジャグはスタック1、スラープジュースは
   // スタック3（本家仕様）。宝箱・床ルート・補給物資・ラマの回復抽選に
   // この個数で入る。
+  // D-63（2026-12-08 A班・Infinite S1）：チャグジャグは抽選リストから
+  // 外れたが、定義は残すため個数も残す（アンボルト時の復帰用）。
   chugjug: 1,
   slurp: 3,
+  // D-34／D-64／D-65（2026-12-08 A班）：投擲スプラッシュ系の1回の
+  // ドロップ個数。チャグスプラッシュは本家「Drops in stacks of 2」
+  // （v9.30 パッチノート）。チリは同じ 2 を設計値で使う。シールドケグは
+  // 1個（設計値。最大スタック 2）。
+  chugsplash: 2,
+  chilichugsplash: 2,
+  shieldkeg: 1,
   // D-11（2026-11-28 27巡）：野菜・果物は野菜ボックスから2種×各2個
   // （本家 Wiki「Produce Box」）。床ルート・宝箱等の一般抽選には
   // 入れない（野菜ボックス専用）。
@@ -2145,7 +2164,11 @@ function makeLootForSpot(
     // D-9（2026-11-28 27巡）：チャグジャグ・スラープジュースを床ルートの
     // 回復抽選に入れる。既存の抽選は均等抽選のため、レア度による重み付けは
     // しない（従来通り）。
-    const kinds: HealKind[] = ["bandage", "medkit", "shield", "minis", "chugjug", "slurp"];
+    // D-63（2026-12-08 A班・Infinite S1）：チャグジャグは Infinite S1 の
+    // ローンチ時ルートプールに無いため除外（定義は残す）。
+    // D-34／D-64（2026-12-08 A班）：チャグスプラッシュ・シールドケグを
+    // 床ルートに入れる。チリ（エキゾチック）は宝箱・補給物資のみ。
+    const kinds: HealKind[] = ["bandage", "medkit", "shield", "minis", "slurp", "chugsplash", "shieldkeg"];
     const healKind = kinds[Math.floor(rng() * kinds.length)];
     return {
       id,
@@ -2256,7 +2279,11 @@ export function makeChestContents(state: GameState, chest: Chest): LootItem[] {
   // D-9（2026-11-28 27巡）：チャグジャグ・スラープジュースを宝箱の
   // 回復抽選に入れる。既存の抽選は均等抽選のため、レア度による重み付けは
   // しない（従来通り）。
-  const healKinds: HealKind[] = ["bandage", "medkit", "shield", "minis", "chugjug", "slurp"];
+  // D-63（2026-12-08 A班・Infinite S1）：チャグジャグは Infinite S1 の
+  // ローンチ時ルートプールに無いため除外（定義は残す）。
+  // D-34／D-64／D-65（2026-12-08 A班）：チャグスプラッシュ・シールドケグ・
+  // チリチャグスプラッシュ（エキゾチック）を宝箱に入れる。
+  const healKinds: HealKind[] = ["bandage", "medkit", "shield", "minis", "slurp", "chugsplash", "shieldkeg", "chilichugsplash"];
   // D-4・2026-11-28 22巡：回復は常に1個（レア宝箱も5点構成）。
   // 旧式はレア宝箱で2個出していた（マップ #20。出典はアーカイブ版
   // Wikiのみ）。本家は5点・回復1個のため、Wiki＋chesttally を優先した。
@@ -2463,7 +2490,11 @@ export function makeSupplyDropContents(
   // D-9（2026-11-28 27巡）：チャグジャグ・スラープジュースを補給物資の
   // 回復抽選に入れる。既存の抽選は均等抽選のため、レア度による重み付けは
   // しない（従来通り）。
-  const healKinds: HealKind[] = ["bandage", "medkit", "shield", "minis", "chugjug", "slurp"];
+  // D-63（2026-12-08 A班・Infinite S1）：チャグジャグは Infinite S1 の
+  // ローンチ時ルートプールに無いため除外（定義は残す）。
+  // D-34／D-64／D-65（2026-12-08 A班）：チャグスプラッシュ・シールドケグ・
+  // チリチャグスプラッシュ（エキゾチック）を補給物資に入れる。
+  const healKinds: HealKind[] = ["bandage", "medkit", "shield", "minis", "slurp", "chugsplash", "shieldkeg", "chilichugsplash"];
   for (let i = 0; i < 2; i++) {
     const healKind = healKinds[Math.floor(rng() * healKinds.length)];
     items.push({
@@ -2567,13 +2598,18 @@ export function makeLlamaDrops(state: GameState, llama: Llama): LootItem[] {
   // 旧式は4種全部出していた。本家は回復1種のみ。
   // D-9・2026-11-28 27巡：チャグジャグ・スラープジュースをラマの
   // 回復抽選に入れる（6種からランダムで1種）。
+  // D-63（2026-12-08 A班・Infinite S1）：チャグジャグは Infinite S1 の
+  // ローンチ時ルートプールに無いため除外（定義は残す）。
+  // D-34／D-64（2026-12-08 A班）：チャグスプラッシュ・シールドケグを
+  // ラマに入れる。チリ（エキゾチック）は宝箱・補給物資のみ。
   const heals: Array<[HealKind, number]> = [
     ["bandage", 5],
     ["medkit", 1],
     ["minis", 3],
     ["shield", 1],
-    ["chugjug", 1],
     ["slurp", 3],
+    ["chugsplash", 2],
+    ["shieldkeg", 1],
   ];
   const [healKind, amount] = heals[Math.floor(Math.random() * heals.length)];
   items.push({
@@ -5263,9 +5299,17 @@ function stepMovement(state: GameState, f: FighterState, dt: number): void {
     return;
   }
 
-  // 照準（ADS）：input.aiming を反映する。ただし A-6：スコープ武器の
-  // リロード中（reloadingUntil > state.time）は ADS できない（本家仕様）。
-  // リロード開始時に ADS が解除されるのもこの判定でカバーする。
+  // 照準（ADS）：input.aiming を反映する。M-38（2026-12-08 Team B）：
+  // A-6「スコープ武器のリロード中は ADS できない」は本家仕様として覆った
+  // ため、このゲートは撤廃する。本家ではスコープ武器でも ADS 中にリロードを
+  // 開始でき、ADS は維持される（gamer.org「Reloading no longer blocks ADS
+  // either」、beebom Deadeye 記述「Players can even reload the weapon while
+  // aiming down the scope」、Wiki「Burst Pulse Rifle」「can be aimed down
+  // sights while reloading」）。リロード中の ADS 開始と維持の両方を許す。
+  // 補足：Wiki「Modular Striker AR」には逆の記述（リロード中は ADS 不可）が
+  // あり武器依存の可能性は排除できないが、Modular Striker AR 自体は xcord
+  // の武器プールにないため、スコープ武器一般のこの挙動を既定とする。
+  // Deadeye 自体も xcord の武器プールにないため Deadeye 固有の話ではない。
   // 0702 #1（2026-11-27 Team A）：空中では ADS できない（本家 Wiki
   // 「Movement」状態表：Jumping / Falling の Aim 欄は ✖）。接地中だけ
   // ADS になる。f.grounded は前ティックの値のため、ジャンプした
@@ -5273,18 +5317,12 @@ function stepMovement(state: GameState, f: FighterState, dt: number): void {
   // 復帰する（押し直し不要。本家の押し直し要否は未確認）。
   // 照準中はダッシュ不可（isSprinting が false を返す）ため、照準開始で
   // ダッシュが解除される。
-  const aimWeapon = currentWeapon(f);
-  const reloadingScoped =
-    aimWeapon !== null &&
-    isScopedWeapon(aimWeapon.def) &&
-    aimWeapon.inst.reloadingUntil > state.time;
   // 1102 #4：回復中は ADS できない（本家仕様：回復中は武器をしまい
   // 回復アイテムを持っているため照準はできない。Aim は #6 の投擲アークに使う）。
   f.aiming =
     !!input.aiming &&
     f.grounded &&
     !jumpPressed &&
-    !reloadingScoped &&
     f.healingLeft <= 0;
 
   // ADS のフォーリー音（B-7・2026-11-27 1502 Team B。Season 8 Epic AMA
@@ -5548,9 +5586,16 @@ function stepMovement(state: GameState, f: FighterState, dt: number): void {
   }
   // D-11（2026-11-28 27巡）：ペッパーの速度ブースト（+40%・20秒、設計値）。
   // 回復完了時に pepperBoostLeft に残り秒数を入れ、updateHeal が減らす。
+  // D-65（2026-12-08 A班）：チリチャグスプラッシュの速度ブースト（60秒・
+  // 倍率は暫定 1.4・未確認）も同じ枠で扱う。両方が残っている場合は
+  // 倍率の大きい方だけを掛ける（二重掛けすると 1.4×1.4 になるため）。
   // 歩行・ダッシュに掛ける（スライド中・ダウン中は対象外）。
-  if (!f.sliding && !f.downed && (f.pepperBoostLeft ?? 0) > 0) {
-    speed *= PEPPER_SPEED_MULT;
+  if (!f.sliding && !f.downed) {
+    const boostMult = Math.max(
+      (f.pepperBoostLeft ?? 0) > 0 ? PEPPER_SPEED_MULT : 1,
+      (f.chiliBoostLeft ?? 0) > 0 ? CHILI_SPEED_MULT : 1,
+    );
+    speed *= boostMult;
   }
   // A-6（2026-11-27 1502 Team B）：トラバーサルエモート中はジョグ速度
   // （JOG_SPEED = 2 m/s）で頭打ちにする（Wiki「Movement」状態表：エモート可の
@@ -6593,6 +6638,23 @@ export function maybeEmitWhizBy(
   emitSound(state, "whiz", point);
 }
 
+/**
+ * 着地猶予中のプレイヤーか（2026-12-08 チケット cmxdxq5ea000vwus7sxt8xha3）。
+ * fortniteBots.ts の isPlayerInLandingGrace と同義（武器拾得では切れず、
+ * 着地後 LANDING_GRACE_SECONDS 秒以内・未発射のあいだ true）。
+ * ボット側の標的選定だけでは防げない被弾（ヒットスキャンの流れ弾・
+ * つるはし・スナイパー弾）を、エンジン側の命中判定でも弾くための述語。
+ * bots.ts はエンジンを import しないため、述語はここに置き、秒数だけ
+ * bots.ts から import する（循環 import を作らない）。
+ */
+function isPlayerInLandingGrace(state: GameState, f: FighterState): boolean {
+  if (f !== state.player) return false;
+  const landAt = f.lastLandAt ?? -Infinity;
+  if (!(state.time - landAt < LANDING_GRACE_SECONDS)) return false;
+  if ((f.lastFiredAt ?? -Infinity) > landAt) return false;
+  return true;
+}
+
 /** 1 ペレット分の発射：最も近い敵かピースに当てる。spread は実効拡散
  *  （照準 ×0.6・しゃがみ ×0.85 を effectiveSpread で反映済みの値）。
  *  Plan A：味方（isTeammate）と味方所有の建築ピースは標的から外す。
@@ -6618,6 +6680,9 @@ function firePellet(
   for (const target of allFighters(state)) {
     if (target === shooter || !target.alive) continue;
     if (isTeammate(shooter, target)) continue;
+    // 2026-12-08 チケット cmxdxq5ea000vwus7sxt8xha3：着地猶予中の
+    // プレイヤーは流れ弾でも当たらない（標的選定だけでなく被弾も防ぐ）。
+    if (isPlayerInLandingGrace(state, target)) continue;
     // DBNO：この1発で既にダウンした標的は残りペレットの対象外
     // （ポンプ1発で即・完全ダウンになるのを防ぐ。とどめは別の一撃が必要）。
     if (skipDowned?.has(target)) continue;
@@ -6907,6 +6972,142 @@ function dropThrownHealAsLoot(state: GameState, th: ThrownHeal): void {
 }
 
 /**
+ * 投擲スプラッシュの着弾効果（D-34／D-65・2026-12-08 A班）。
+ * 中心から SPLASH_RADIUS_METERS（1タイル＝4m）以内の投げた本人＋味方に
+ * 20効果HP（体力→シールド順）を即時で与える。チリはさらに 60秒の
+ * 速度ブーストを付ける（倍率は暫定 1.4・未確認）。
+ * 本家は敵にも当たり、ダウン中の味方の蘇生時間を延ばすが、xcord の
+ * 投げ回復は味方限定のため味方だけにする（grantThrownHeal と同じ扱い）。
+ * 投げた本人が死んでいても、既に飛んだ分は効果が出る。
+ */
+function applySplashHeal(
+  state: GameState,
+  owner: FighterState,
+  kind: HealKind,
+  center: Vec3,
+): void {
+  if (kind !== "chugsplash" && kind !== "chilichugsplash") return;
+  const def = getHealDef(kind);
+  for (const other of allFighters(state)) {
+    if (!other.alive || other.downed) continue;
+    if (other !== owner && !isTeammate(owner, other)) continue;
+    const dx = other.pos.x - center.x;
+    const dy = other.pos.y + 1.0 - center.y;
+    const dz = other.pos.z - center.z;
+    if (
+      dx * dx + dy * dy + dz * dz >
+      SPLASH_RADIUS_METERS * SPLASH_RADIUS_METERS
+    )
+      continue;
+    applyEffectiveHeal(other, def.amount);
+    if (kind === "chilichugsplash") {
+      other.chiliBoostLeft = Math.max(
+        other.chiliBoostLeft ?? 0,
+        CHILI_BOOST_SECONDS,
+      );
+    }
+  }
+  emitSound(state, "heal", center);
+}
+
+/** 設置中のシールドケグ（D-64。ThrownHeal と同じく WeakMap で持つ）。 */
+const shieldKegs = new WeakMap<GameState, ShieldKeg[]>();
+
+/**
+ * 設置中のシールドケグの一覧（描画班用。getThrownHeals と同じ扱い）。
+ * コピーした配列を返す。味方マーカー表示（樽の位置・残り体力）に使う。
+ */
+export function getShieldKegs(state: GameState): ShieldKeg[] {
+  return [...(shieldKegs.get(state) ?? [])];
+}
+
+/**
+ * シールドケグを設置する（D-64・2026-12-08 A班）。
+ * 樽は体力 SHIELD_KEG_HP（100）の破壊可能なプロップ。
+ * 設置者を覚え、その味方だけが回復対象になる。
+ */
+export function placeShieldKeg(
+  state: GameState,
+  owner: FighterState,
+  pos: Vec3,
+): ShieldKeg {
+  const keg: ShieldKeg = {
+    id: state.nextId++,
+    pos: { ...pos },
+    hp: SHIELD_KEG_HP,
+    owner,
+    elapsed: 0,
+    ticked: 0,
+  };
+  const list = shieldKegs.get(state) ?? [];
+  list.push(keg);
+  shieldKegs.set(state, list);
+  emitSound(state, "shield", { ...pos });
+  return keg;
+}
+
+/**
+ * シールドケグにダメージを与える（D-64）。樽の体力が 0 以下になったら
+ * 取り除き true を返す。武器・つるはしの命中判定から樽を狙う配線は
+ * 未実施のため、現状はこの関数が破壊の入口（次ラウンド以降）。
+ */
+export function damageShieldKeg(
+  state: GameState,
+  kegId: number,
+  dmg: number,
+): boolean {
+  const list = shieldKegs.get(state) ?? [];
+  const keg = list.find((k) => k.id === kegId);
+  if (!keg) return false;
+  keg.hp -= dmg;
+  if (keg.hp > 0) return false;
+  shieldKegs.set(
+    state,
+    list.filter((k) => k.id !== kegId),
+  );
+  return true;
+}
+
+/**
+ * 設置中のシールドケグを進める（D-64・2026-12-08 A班）。
+ * 0.5秒ごとに、半径 1タイル（SPLASH_RADIUS_METERS）内の設置者＋味方へ
+ * 2シールド。30秒で 60ティック＝合計 120シールド。30秒経過または
+ * 体力 0 で消える。設置者が死んでも樽は残る（本家のプロップ扱い）。
+ */
+function stepShieldKegs(state: GameState, dt: number): void {
+  const list = shieldKegs.get(state);
+  if (!list || list.length === 0) return;
+  const kept: ShieldKeg[] = [];
+  for (const keg of list) {
+    if (keg.hp <= 0) continue;
+    keg.elapsed += dt;
+    const due = Math.min(
+      SHIELD_KEG_DURATION_SECONDS / SHIELD_KEG_TICK_SECONDS,
+      Math.floor(keg.elapsed / SHIELD_KEG_TICK_SECONDS + 1e-9),
+    );
+    if (due > keg.ticked) {
+      const amount = SHIELD_KEG_TICK_AMOUNT * (due - keg.ticked);
+      for (const other of allFighters(state)) {
+        if (!other.alive || other.downed) continue;
+        if (other !== keg.owner && !isTeammate(keg.owner, other)) continue;
+        const dx = other.pos.x - keg.pos.x;
+        const dy = other.pos.y + 1.0 - keg.pos.y;
+        const dz = other.pos.z - keg.pos.z;
+        if (
+          dx * dx + dy * dy + dz * dz >
+          SPLASH_RADIUS_METERS * SPLASH_RADIUS_METERS
+        )
+          continue;
+        other.shield = Math.min(MAX_SHIELD, other.shield + amount);
+      }
+      keg.ticked = due;
+    }
+    if (keg.elapsed < SHIELD_KEG_DURATION_SECONDS) kept.push(keg);
+  }
+  shieldKegs.set(state, kept);
+}
+
+/**
  * 飛翔中の投げた回復アイテムを進める（1102 #6。stepProjectiles と同じ
  * 2m刻みのサブステップ）。味方に当たれば直接付与、地面に着けばルートになる。
  * 投げた本人が死んだら、その場に落としてルートにする。建物との衝突は
@@ -6942,14 +7143,30 @@ function stepThrownHeals(state: GameState, dt: number): void {
           dx * dx + dy * dy + dz * dz <=
           THROWN_HEAL_GRANT_RADIUS * THROWN_HEAL_GRANT_RADIUS
         ) {
-          if (grantThrownHeal(state, th, other)) done = true;
+          // D-34／D-64／D-65（2026-12-08 A班）：投擲スプラッシュ系は
+          // 味方に当たった時点でその場で効果が出る（在庫に入れるのではない）。
+          if (th.kind === "shieldkeg") {
+            placeShieldKeg(state, th.owner, { ...th.pos });
+            done = true;
+          } else if (isThrownHealKind(th.kind)) {
+            applySplashHeal(state, th.owner, th.kind, { ...th.pos });
+            done = true;
+          } else if (grantThrownHeal(state, th, other)) {
+            done = true;
+          }
           break;
         }
       }
       if (done) break;
-      // 地面に着いたらルートになる。
+      // 地面に着いたらルートになる（投擲スプラッシュ系は着弾で効果が出る）。
       if (th.pos.y <= state.world.heightAt(th.pos.x, th.pos.z)) {
-        dropThrownHealAsLoot(state, th);
+        if (th.kind === "shieldkeg") {
+          placeShieldKeg(state, th.owner, { ...th.pos });
+        } else if (isThrownHealKind(th.kind)) {
+          applySplashHeal(state, th.owner, th.kind, { ...th.pos });
+        } else {
+          dropThrownHealAsLoot(state, th);
+        }
         done = true;
       }
     }
@@ -7091,6 +7308,9 @@ function tryPickaxeAttack(state: GameState, f: FighterState): void {
   for (const target of allFighters(state)) {
     if (target === f || !target.alive) continue;
     if (isTeammate(f, target)) continue;
+    // 2026-12-08 チケット cmxdxq5ea000vwus7sxt8xha3：着地猶予中の
+    // プレイヤーはつるはしでも殴れない（firePellet と同じ理由）。
+    if (isPlayerInLandingGrace(state, target)) continue;
     const dx = target.pos.x - f.pos.x;
     const dz = target.pos.z - f.pos.z;
     const d = Math.hypot(dx, dz);
@@ -7202,6 +7422,9 @@ function stepProjectiles(state: GameState, dt: number): void {
       for (const target of allFighters(state)) {
         if (target === pr.shooter || !target.alive) continue;
         if (isTeammate(pr.shooter, target)) continue;
+        // 2026-12-08 チケット cmxdxq5ea000vwus7sxt8xha3：着地猶予中の
+        // プレイヤーはスナイパー弾でも当たらない（firePellet と同じ理由）。
+        if (isPlayerInLandingGrace(state, target)) continue;
         const hit = rayHitFighter(prev, dir, target, 0);
         if (hit && hit.t <= len && hit.t < bestT) {
           bestTarget = target;
@@ -7743,7 +7966,7 @@ function tryHarvest(state: GameState, f: FighterState): void {
 }
 
 /** 回復アイテムの選択：体力優先、無ければシールド。 */
-function pickHealKind(f: FighterState): HealKind | null {
+function pickHealKind(state: GameState, f: FighterState): HealKind | null {
   if (f.hp < 100) {
     if ((f.heals.medkit ?? 0) > 0) return "medkit";
     // D-9：チャグジャグは体力もシールドも全快するため、メドキットの次に使う。
@@ -7758,6 +7981,11 @@ function pickHealKind(f: FighterState): HealKind | null {
     // D-9：スラープジュースは効果HP 80を20秒かけて回復する。体力が
     // 減っているときは野菜・果物の次に使う。
     if ((f.heals.slurp ?? 0) > 0) return "slurp";
+    // D-34／D-65（2026-12-08 A班）：チャグスプラッシュ系は即時 20効果HP。
+    // 投げずにチャンネルを終えれば自分の足元で効果が出るため、ボットも
+    // 自己回復として使える。スラープジュースの次に使う。
+    if ((f.heals.chugsplash ?? 0) > 0) return "chugsplash";
+    if ((f.heals.chilichugsplash ?? 0) > 0) return "chilichugsplash";
   }
   if (f.shield < 100) {
     if ((f.heals.shield ?? 0) > 0) return "shield";
@@ -7768,6 +7996,34 @@ function pickHealKind(f: FighterState): HealKind | null {
     if ((f.heals.mushroom ?? 0) > 0) return "mushroom";
     if ((f.heals.slurpmushroom ?? 0) > 0) return "slurpmushroom";
     if ((f.heals.slurp ?? 0) > 0) return "slurp";
+    // D-64／D-34／D-65（2026-12-08 A班）：シールドケグは 30秒で最大
+    // 120シールドのため、スラープジュースの次に使う。チャグ系は即時 20
+    // 効果HPのため最後に使う。
+    if ((f.heals.shieldkeg ?? 0) > 0) return "shieldkeg";
+    if ((f.heals.chugsplash ?? 0) > 0) return "chugsplash";
+    if ((f.heals.chilichugsplash ?? 0) > 0) return "chilichugsplash";
+  }
+  // D-34／D-64／D-65（2026-12-08 A班）：自分が満タンでも、半径内に
+  // 傷ついた味方がいれば投擲系を使う（味方のために投げる物だから）。
+  // 投げずにチャンネルを終えれば自分の足元で効果が出るため、半径内の
+  // 味方に届く場合だけ選ぶ（届かなければ無駄になるため選ばない）。
+  // ソロ（teamId 0）は isTeammate が常に false のため従来通り null。
+  for (const other of allFighters(state)) {
+    if (other === f || !other.alive || other.downed) continue;
+    if (!isTeammate(f, other)) continue;
+    if (other.hp >= MAX_HP && other.shield >= MAX_SHIELD) continue;
+    const dx = other.pos.x - f.pos.x;
+    const dy = other.pos.y - f.pos.y;
+    const dz = other.pos.z - f.pos.z;
+    if (
+      dx * dx + dy * dy + dz * dz >
+      SPLASH_RADIUS_METERS * SPLASH_RADIUS_METERS
+    )
+      continue;
+    if ((f.heals.chugsplash ?? 0) > 0) return "chugsplash";
+    if ((f.heals.chilichugsplash ?? 0) > 0) return "chilichugsplash";
+    if ((f.heals.shieldkeg ?? 0) > 0) return "shieldkeg";
+    break;
   }
   return null;
 }
@@ -7803,7 +8059,7 @@ function stepHeal(state: GameState, f: FighterState, dt: number): void {
     f.healApplied = 0;
   }
   if (f.input.useHeal && f.healingLeft <= 0) {
-    const kind = pickHealKind(f);
+    const kind = pickHealKind(state, f);
     // 回復の使用音（0502 #9）：startHeal は state を受け取らないため
     // （fortniteCombat.ts は型のみ import・循環 import を避ける）、
     // 唯一の呼出元であるここで開始時に排出する。位置付き・全ファイター。
@@ -7816,6 +8072,18 @@ function stepHeal(state: GameState, f: FighterState, dt: number): void {
   }
   const healingKind = f.healingKind;
   updateHeal(f, dt);
+  // D-34／D-64／D-65（2026-12-08 A班）：投擲系のチャンネルが投げずに
+  // 完了したら、自分の足元で効果を出す（updateHeal が立てた
+  // pendingSplashKind をここで適用して消す）。
+  if (f.pendingSplashKind) {
+    const kind = f.pendingSplashKind;
+    f.pendingSplashKind = null;
+    if (kind === "shieldkeg") {
+      placeShieldKeg(state, f, { ...f.pos });
+    } else {
+      applySplashHeal(state, f, kind, { ...f.pos });
+    }
+  }
   // チャンネル中の繰り返し音（0502 #9）：開始音だけだと長い回復
   // （medkit 10秒）の途中で無音になるため、2秒ごとに種類別の音を鳴らす
   // （1502 #6：healingKind から音を選ぶ。開始音と同じ音）。
@@ -11751,6 +12019,9 @@ export function updateGame(state: GameState, dt: number): void {
 
   // 投げた回復アイテムを進める（1102 #6）。
   stepThrownHeals(state, step);
+
+  // シールドケグのティック回復を進める（D-64・2026-12-08 A班）。
+  stepShieldKegs(state, step);
 
   // A-10：実際の移動量を記録する（tryFire・updateSpreadNow が読む）。
   // 発射ループの直前（移動の後）に毎ティック1回だけ更新する。

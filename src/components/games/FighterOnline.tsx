@@ -7243,19 +7243,15 @@ function fighterFrameFor(f: MatchState["fighters"][number]): FighterFrameImage |
     const pc = getFighterFrame(f.charId, "neutralB", 19);
     if (pc) return pc;
   }
-  // V-FR5: 投げ (つかみ・投げ・つかみ攻撃の絵)。throwAnim.t をゲームFに換算し、
-  // 解放F (throwAnim.releaseF。UFD の投げ表。エンジンの実行値) まではつかみ
-  // (相手を抱えたまま振りかぶる)、解放Fから投げの姿勢を出す。投げの絵がない
-  // 方向 (ピカチュウ/ヨッシーの後・上・下投げ) はつかみの姿勢で代用する。
-  if (f.throwAnim) {
-    const gameFrame = Math.floor(f.throwAnim.t * 60) + 1;
-    if (gameFrame < f.throwAnim.releaseF) return getFighterFrame(f.charId, "grab", 1) ?? idleFrame(f.charId);
-    const dir = f.throwAnim.dir;
-    const kind = dir === "f" ? "fthrow" : dir === "b" ? "bthrow" : dir === "u" ? "uthrow" : "dthrow";
-    const img = getFighterFrame(f.charId, kind, gameFrame);
-    if (img) return img;
-    return getFighterFrame(f.charId, "grab", 1) ?? idleFrame(f.charId);
-  }
+  // V-FR5: 投げ (Team F 2026-12-08): 投げモーション中は絵を出さず、ベクターの
+  // 投げポーズ (drawFighter の interpThrowPose キーフレーム) で描く。
+  // 投げフォルダは被害者混じりのため投げ手として使えない (実測: mario/fthrow
+  // F13・uthrow F18 はクッパ単体、fox/fthrow F1 は投げ手＋被害者の2人分、
+  // krool/fthrow F1 は投げ手＋被害者)。出すと別キャラ・2人分が表示される。
+  // 投げフォルダの再抽出 (投げ手のみ) が済んだら throwAnim の絵を復帰すること。
+  // 被害者はエンジンの投げ弧 (grabbedBy 経路) の位置にしゃがみ絵で描かれる。
+  // null を返すと 2D はベクター、3D は待機絵のフォールバックになる。
+  if (f.throwAnim) return null;
   // V-FR5: つかみ中 (相手を掴んでいる)。パンメル直後はつかみ攻撃の姿勢、
   // それ以外はつかみの姿勢。つかみの発生 (grabStartup)・持続 (grabActive)
   // 中もつかみの姿勢 (腕を伸ばす)。空振り後隙 (grabWhiff) は腕が戻るため
@@ -7408,6 +7404,10 @@ function fighterFramePoseFor(f: MatchState["fighters"][number]): string | null {
     return dir === "f" ? "fthrow" : dir === "b" ? "bthrow" : dir === "u" ? "uthrow" : "dthrow";
   }
   if (f.grabbing != null) return "grab";
+  // 掴まれている側 (Team F 2026-12-08): fighterFrameFor がしゃがみ絵を返すので
+  // 高さ係数も "crouch" (キャラ別 0.6 前後) に合わせる。旧はここを素通りして
+  // 末尾の "idle" (1.0) になり、丸まった被害者が立ちと同じ高さで描かれていた。
+  if (f.grabbedBy != null) return "crouch";
   if (f.grabStartup > 0 || f.grabActive > 0) return "grab";
   if (f.ledge) return "ledge";
   // V-2409-NEW1: 崖上がり中は前半だけ "ledge" (ぶら下がり絵の高さ係数) を返す。
@@ -7463,9 +7463,15 @@ function fighterFramePoseFor(f: MatchState["fighters"][number]): string | null {
 // キャラ選択の確定時点でも呼ぶ (FighterGame の select 時 effect、
 // FighterOnline の selectOnlineChar)。試合開始時の 3.2 秒カウントダウン
 // だけでは全技の先頭コマを読み切れないため。
+// G-LOAD (2026-12-08 Team G): 基本状態 (idle/walk/run/dash 等) とスマッシュを先に読む。
+// 試合開始直後に要る絵が、攻撃技 35 個の manifest + 先頭 6 コマの後ろに並んで遅れるのを
+// 防ぐ (読む総量は同じ。順序だけ変えるため描画・挙動は変わらない)。
 const FRAME_PRELOAD_MOVES: string[] = [
-  ...Object.values(FRAME_MOVE_NAME),
   ...Object.values(FRAME_STATE_NAME),
+  "fsmash",
+  "usmash",
+  "dsmash",
+  ...Object.values(FRAME_MOVE_NAME),
 ].filter((v, i, a): v is string => typeof v === "string" && a.indexOf(v) === i);
 function preloadFighterFrames(charId: CharacterId): void {
   framePinChar(charId);
@@ -12891,9 +12897,14 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
   const prevPlatformTRef = useRef<{ [id: number]: number }>({});
   const lastRenderRef = useRef<number | null>(null);
   // PERF (重さ対策 2026-12-07): 描画解像度の FPS 連動 自動スケール。
-  // 手動の軽量モードは FighterGame のポーズメニューで設定し、localStorage 経由で
-  // オンラインでも同じ設定で始まる (オンライン側にポーズメニューは無い)。
+  // G-LOWPOWER (2026-12-08 Team G): 手動の軽量モードはローカル・オンライン共通
+  // (localStorage キー xcord-fighter-low-power)。オンラインのポーズメニューにも
+  // トグルを置き、対戦中でも切り替えられる (旧: FighterGame のポーズメニューでしか
+  // 設定できず、オンライン専用プレイヤーには設定手段が無かった)。
   const qualityRef = useRef<FighterQualityScaler | null>(null);
+  const [lowPower, setLowPower] = useState<boolean>(() => loadFighterLowPower());
+  const lowPowerRef = useRef(lowPower);
+  useEffect(() => { lowPowerRef.current = lowPower; qualityRef.current?.setForcedLow(lowPower); }, [lowPower]);
   // パリィスロー (C13): サーバは slowmoT を立てないため、表示を 0.25 秒凍結する。
   const displayRef = useRef<MatchState | null>(null);
   // O-FPS1: スナップショット間補間 (30Hz → 60fps相当)。前回・今回の
@@ -14434,7 +14445,7 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
     // (FighterQualityScaler。Game と同じ)。初期値は端末 DPR (上限 2)。
     if (!qualityRef.current) qualityRef.current = new FighterQualityScaler(
       Math.min(2, window.devicePixelRatio || 1),
-      loadFighterLowPower(),
+      lowPowerRef.current,
     );
     const quality = qualityRef.current;
     canvas.width = Math.round(STAGE_W * quality.scale);
@@ -19252,6 +19263,10 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
                   </button>
                   <button type="button" onClick={() => setShowHelp(true)} className="game-btn-ghost w-full px-5 py-2.5 rounded-xl font-bold text-sm">
                     コントローラー接続{padName ? `：${padName}` : "（未接続）"}
+                  </button>
+                  {/* G-LOWPOWER (2026-12-08 Team G): 軽量モード (ローカルと共通設定。対戦中でも切替可)。 */}
+                  <button type="button" aria-pressed={lowPower} onClick={() => { const v = !lowPower; setLowPower(v); saveFighterLowPower(v); }} className="game-btn-ghost w-full px-5 py-2.5 rounded-xl font-bold text-sm">
+                    軽量モード：{lowPower ? "オン" : "オフ"}（重いとき解像度を下げて軽くします）
                   </button>
                   <button
                     type="button"

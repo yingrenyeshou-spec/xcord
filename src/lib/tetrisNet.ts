@@ -8,6 +8,7 @@
 import { getSocket } from "@/lib/socket";
 import { reportGameResult } from "@/lib/gameStats";
 import type { Socket } from "socket.io-client";
+import type { RotationState, TetrominoKind } from "@/lib/tetrisEngine";
 
 /** 通信仕様のバージョン。サーバー側 TETRIS_PROTOCOL_VERSION と一致させること。 */
 export const TETRIS_PROTOCOL_VERSION = 1;
@@ -28,6 +29,10 @@ export type TetrisNetState = {
   /** 連続消去回数 (LockEvent.combo と同じ。0 = 消去なしの直後)。 */
   combo: number;
   garbagePending: number;
+  /** 落下中のピース (board は固定ブロックのみのため、これが無いと
+   *  相手ボードは固定されるまで何も見えない)。board 座標系
+   *  (x: 0〜9、y: 0〜21・上2行は隠し行)。null = ピースなし。 */
+  active: { kind: TetrominoKind; rot: RotationState; x: number; y: number } | null;
   /** false = トップアウト済み (KO 検証に使う)。 */
   alive: boolean;
 };
