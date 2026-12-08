@@ -2173,6 +2173,7 @@ app.prepare().then(() => {
   const FIGHTER_CHARACTERS = {
       mario: {
           id: "mario", name: "マリオ", nameEn: "Mario", desc: "バランス型のオールラウンダー。ファイアボールで牽制し、スーパージャンプパンチで復帰。",
+          // jumpVel/doubleJumpVel は較正済み式値 (def÷0.9219 ≒ -874/-874) に ×0.9219 を掛けて調整済み (C-2906-NEW320。FIGHTER_GRAVITY=1683 への 5.375 基準統一に伴う再調整。def 値は 1826 式の式値そのものではない)。
           weight: 98, walkSpeed: 1.0, runSpeed: 1.5, dashSpeed: 1.65, traction: 1973, airSpeed: 1.03, airAccel: 1548, dashFrames: 10, fallSpeed: 1.0, jumpVel: -806, doubleJumpVel: -806, gravity: 1.0, jumps: 1,
           canWallJump: true,
           dodges: { spot: [20, 3, 17], rollFwd: [29, 4, 15], rollBack: [34, 5, 16], air: [52, 3, 29] },
@@ -2233,6 +2234,7 @@ app.prepare().then(() => {
       },
       link: {
           id: "link", name: "リンク", nameEn: "Link", desc: "剣のリーチが長い重装戦士。弓・ブーメラン・爆弾の3つの飛び道具を持つ。",
+          // jumpVel/doubleJumpVel は較正済み式値 (def÷0.9219 ≒ -802/-819) に ×0.9219 を掛けて調整済み (C-2906-NEW320。FIGHTER_GRAVITY=1683 への 5.375 基準統一に伴う再調整。def 値は 1826 式の式値そのものではない)。
           weight: 104, walkSpeed: 1.06, runSpeed: 1.31, dashSpeed: 1.69, traction: 1411, fastFallMult: 1.9, airSpeed: 0.788, airAccel: 967, dashFrames: 12, fallSpeed: 1.067, jumpVel: -739, doubleJumpVel: -755, gravity: 1.1, jumps: 1,
           canWallJump: false,
           dodges: { spot: [21, 3, 17], rollFwd: [30, 4, 15], rollBack: [35, 5, 16], air: [49, 3, 30] },
@@ -2294,6 +2296,7 @@ app.prepare().then(() => {
       },
       pikachu: {
           id: "pikachu", name: "ピカチュウ", nameEn: "Pikachu", desc: "素早く軽い電気ネズミ。でんきショックで牽制し、そらをとぶで自在に復帰。",
+          // jumpVel/doubleJumpVel は較正済み式値 (def÷0.9219 ≒ -902/-902) に ×0.9219 を掛けて調整済み (C-2906-NEW320。FIGHTER_GRAVITY=1683 への 5.375 基準統一に伴う再調整。def 値は 1826 式の式値そのものではない)。
           weight: 79, walkSpeed: 1.11, runSpeed: 1.74, dashSpeed: 1.69, traction: 2130, airSpeed: 0.816, airAccel: 1742, dashFrames: 13, crawlFwd: 0.7, crawlBwd: 0.5, fallSpeed: 1.033, jumpVel: -832, doubleJumpVel: -832, gravity: 1.09, jumps: 1,
           canWallJump: true,
           dodges: { spot: [19, 3, 16], rollFwd: [28, 4, 14], rollBack: [33, 4, 15], air: [50, 2, 26] },
@@ -2353,6 +2356,7 @@ app.prepare().then(() => {
       },
       kirby: {
           id: "kirby", name: "カービィ", nameEn: "Kirby", desc: "5回ジャンプできる浮遊ファイター。吸い込んで星にして吐き出す。",
+          // jumpVel/doubleJumpVel は較正済み式値 (def÷0.9219 ≒ -628/-573) に ×0.9219 を掛けて調整済み (C-2906-NEW320。FIGHTER_GRAVITY=1683 への 5.375 基準統一に伴う再調整。def 値は 1826 式の式値そのものではない)。
           weight: 79, walkSpeed: 0.83, runSpeed: 1.47, dashSpeed: 1.62, traction: 2240, airSpeed: 0.716, airAccel: 1838, dashFrames: 12, fallSpeed: 0.82, jumpVel: -579, doubleJumpVel: -528,
           // 空中ジャンプは本家通り (回を追うごとに低くなる)。以前は上ブラストが
           // 低かったため ×0.9 に弱めていたが、天井を上げたので本家の速度に戻す。
@@ -2403,6 +2407,7 @@ app.prepare().then(() => {
       },
       donkeyKong: {
           id: "donkeyKong", name: "ドンキーコング", nameEn: "Donkey Kong", desc: "最重量級のパワーファイター。ためパンチは溜めるほど強烈。",
+          // jumpVel/doubleJumpVel は較正済み式値 (def÷0.9219 ≒ -837/-855) に ×0.9219 を掛けて調整済み (C-2906-NEW320。FIGHTER_GRAVITY=1683 への 5.375 基準統一に伴う再調整。def 値は 1826 式の式値そのものではない)。
           weight: 127, walkSpeed: 1.16, runSpeed: 1.6, dashSpeed: 1.78, traction: 2379, airSpeed: 1.03, airAccel: 1161, dashFrames: 15, fallSpeed: 1.087, jumpVel: -772, doubleJumpVel: -788, shortJumpMult: 0.713, gravity: 0.98, jumps: 1,
           canWallJump: false,
           dodges: { spot: [21, 3, 17], rollFwd: [30, 4, 15], rollBack: [35, 5, 16], air: [48, 4, 32] },
@@ -2457,7 +2462,7 @@ app.prepare().then(() => {
               // 横必殺: D1 (本家): 発生 20F / 総 62F。ダッシュの惰性で素通りしないよう
               // エンジン側で開始時に横速度を止める (fighterEngine.ts の headbutt 開始処理)。
               // 総 F は 62F (20+8+34)。旧 8F 発生はダッシュの惰性対策の暫定だった。
-              side: { name: "ヘッドバット", desc: "当てると相手を地面に埋める", behavior: "headbutt", damage: 10, angleDeg: 270, baseKb: 248, growthKb: 1.81, lift: 100, startup: fighterFr(20), active: fighterFr(2), recovery: fighterFr(40), reach: 48, radius: 40 }, // D9 一部対応: 角度 270° を設定 (スイートスポット・弧の底。C-2906-NEW191)。サワースポット 70° は単一角度欄では未表現 (位置分けの仕組みなし)。spike フラグは付けない (付けるとサワー側もメテオ扱いになるため)。地上の相手は埋めのため角度は無関係。判定 F20-21・総 62F (UFD)。DK-NEW-8: 地上版 10%・BKB 40/KBG 40 → 比率法 248/1.81。
+              side: { name: "ヘッドバット", desc: "当てると相手を地面に埋める", behavior: "headbutt", damage: 10, shieldBonus: 25, angleDeg: 270, baseKb: 248, growthKb: 1.81, lift: 100, startup: fighterFr(20), active: fighterFr(2), recovery: fighterFr(40), reach: 48, radius: 40 }, // S-2911-NEW122: シールド削り +25 (Shield damage 表)。(10+25)×2.38=83.3。近接ヒット経路が zone.shieldBonus を渡すため def 追加だけで効く。 // D9 一部対応: 角度 270° を設定 (スイートスポット・弧の底。C-2906-NEW191)。サワースポット 70° は単一角度欄では未表現 (位置分けの仕組みなし)。spike フラグは付けない (付けるとサワー側もメテオ扱いになるため)。地上の相手は埋めのため角度は無関係。判定 F20-21・総 62F (UFD)。DK-NEW-8: 地上版 10%・BKB 40/KBG 40 → 比率法 248/1.81。
               up: { name: "スピニングコング", desc: "回転しながら上昇する", behavior: "spinningKong", damage: 15.5, baseKb: 300, growthKb: 3.4, lift: 300, startup: fighterFr(6), active: fighterFr(59), recovery: fighterFr(39), landingLagF: 38, reach: 34, radius: 50, hits: [{ damage: 5.0, startupF: 19, activeF: 1, fixedKb: 90, angleDeg: 95, group: "dkSpin1", shieldBonus: 1 }, { damage: 5.0, startupF: 19, activeF: 1, fixedKb: 90, angleDeg: 95, group: "dkSpin1", hitDir: "back", shieldBonus: 1 }, { damage: 1.3, startupF: 25, activeF: 3, fixedKb: 90, angleDeg: 367, group: "dkSpin2" }, { damage: 3.5, startupF: 25, activeF: 3, baseKb: 292, growthKb: 2.08, angleDeg: 60, group: "dkSpin2", hitDir: "back" }, { damage: 1.3, startupF: 32, activeF: 2, fixedKb: 80, angleDeg: 367, group: "dkSpin3" }, { damage: 3.5, startupF: 32, activeF: 2, baseKb: 292, growthKb: 2.08, angleDeg: 60, group: "dkSpin3", hitDir: "back" }, { damage: 1.3, startupF: 40, activeF: 3, fixedKb: 90, angleDeg: 367, group: "dkSpin4" }, { damage: 3.5, startupF: 40, activeF: 3, baseKb: 292, growthKb: 2.08, angleDeg: 60, group: "dkSpin4", hitDir: "back" }, { damage: 1.3, startupF: 49, activeF: 2, fixedKb: 90, angleDeg: 367, group: "dkSpin5" }, { damage: 3.5, startupF: 49, activeF: 2, baseKb: 292, growthKb: 2.08, angleDeg: 60, group: "dkSpin5", hitDir: "back" }, { damage: 1.3, startupF: 55, activeF: 4, fixedKb: 90, angleDeg: 367, group: "dkSpin6" }, { damage: 3.5, startupF: 55, activeF: 4, baseKb: 292, growthKb: 2.08, angleDeg: 60, group: "dkSpin6", hitDir: "back" }, { damage: 4.0, startupF: 62, activeF: 1, baseKb: 484, growthKb: 3.56, angleDeg: 361, lift: 0, group: "dkSpin7" }, { damage: 4.0, startupF: 62, activeF: 1, baseKb: 484, growthKb: 3.56, angleDeg: 361, lift: 0, group: "dkSpin7", hitDir: "back" }] }, // P1-8: 各段に後ろ段を追加 (C-NEW-38 の同窓ペア段。前後で同じ group)。DK-NEW-9: 初段 5%・95°・固定 90 (C-2906-NEW198。旧 30 は KS 30 の誤用) / 回転 1.3%・367°・固定 90 (Hit 3 前段のみ固定 80。C-2906-NEW200) / 後ろ回転 3.5%・60°・BKB 35/KBG 100 → 292/2.08 (C-2906-NEW199。同窓ペア段で同時判定を再現) / 〆 4%・361°・BKB 60/KBG 157 → 484/3.56。旧「〆 70°・クルールと同じ」は誤り (本家 DK 〆は桜井角度)。旧「3.5% の窓は出典に記載なし」は陳腐化 (2106 で技術頁取得。1.4% 段と同一タイミングの同時判定)
               // D2: 地上版 9%→14% (本家)。空中版は 5%/6% の2段構造 (初段 5% F19-21 / 2段目 6% F28-30 メテオ。fighterAttackDefOf + 進行側の窓表。C-2906-NEW187。旧「5.5% に上書き」は単発平均の旧仕様)。C-2906-NEW183: top-level の spike: true は死に値のため除去 (メテオは窓表の空中版 2段目のみ。汎用経路は handSlap 除外のため読まれない)。
               // D3: メテオは空中版の 2 段目だけ。エンジンの単発ショックウェーブは空中版を
@@ -2467,6 +2472,7 @@ app.prepare().then(() => {
       },
       fox: {
           id: "fox", name: "フォックス", nameEn: "Fox", desc: "最速クラスのスピードファイター。ブラスターで削り、ファイアフォックスで復帰。",
+          // jumpVel/doubleJumpVel は較正済み式値 (def÷0.9219 ≒ -1394/-1433) に ×0.9219 を掛けて調整済み (C-2906-NEW320。FIGHTER_GRAVITY=1683 への 5.375 基準統一に伴う再調整。def 値は 1826 式の式値そのものではない)。
           weight: 77, walkSpeed: 1.3, runSpeed: 2.05, dashSpeed: 1.78, traction: 2222, airSpeed: 0.947, airAccel: 1742, dashFrames: 10, fallSpeed: 1.4, jumpVel: -1285, doubleJumpVel: -1321, shortJumpMult: 0.685, gravity: 2.64, jumps: 1,
           canWallJump: true,
           dodges: { spot: [18, 3, 14], rollFwd: [26, 4, 12], rollBack: [32, 4, 14], air: [38, 2, 26] },
@@ -2529,6 +2535,7 @@ app.prepare().then(() => {
           traction: 2514, airSpeed: 0.91, airAccel: 1548,
           // TODO(未確認): ダッシュ持続フレーム (dashFrames)。出典に記載なしのため省略 (既定 10F)。
           fallSpeed: 1.09, fastFallMult: 1.9,
+          // jumpVel/doubleJumpVel は較正済み式値 (def÷0.9219 ≒ -1006/-1028) に ×0.9219 を掛けて調整済み (C-2906-NEW320。FIGHTER_GRAVITY=1683 への 5.375 基準統一に伴う再調整。def 値は 1826 式の式値そのものではない)。
           jumpVel: -927, doubleJumpVel: -948, shortJumpMult: 0.66, gravity: 1.46, jumps: 1,
           jumpSquatF: 3, canWallJump: true,
           // 回避 (UFD): その場 総 20F (無敵 3-17)、前転 総 29F (無敵 4-15)、
@@ -2707,6 +2714,7 @@ app.prepare().then(() => {
           // engine 換算は既存キャラと同じ式 (walk = 本家/1.76、run = 本家×0.852、
           // airSpeed = 本家/1.208、fallSpeed = 本家/1.5、gravity = 本家/0.087、
           // jumpVel = √(2×2600×gravity×(単位×5.83)))。
+          // jumpVel/doubleJumpVel は較正済み式値 (def÷0.9219 ≒ -916/-910) に ×0.9219 を掛けて調整済み (C-2906-NEW320。FIGHTER_GRAVITY=1683 への 5.375 基準統一に伴う再調整。def 値は 1826 式の式値そのものではない)。
           weight: 133, walkSpeed: 0.77, runSpeed: 1.267, dashSpeed: 1.652, traction: 2213, airSpeed: 0.83, airAccel: 967, dashFrames: 10, fallSpeed: 1.133, jumpVel: -844, doubleJumpVel: -839, shortJumpMult: 0.64, gravity: 1.207, jumps: 1,
           canWallJump: false,
           // 回避 (本家 UFD 準拠): その場 23F (無敵 3-18)、前転 32F (4-16)、後転 37F (5-17)、空中 46F (4-30)。
@@ -2794,6 +2802,7 @@ app.prepare().then(() => {
           id: "steve", name: "スティーブ", nameEn: "Steve", desc: "マイクラの冒険者。ツルハシとトロッコ、エリトラ。",
           // 本家数値 (SmashWiki / UFD): 体重 92、走行 1.53、歩行 0.97、空中速度 1.09、
           // 落下速度 1.55、重力 0.09、フルジャンプ 35.4。engine 換算は既存キャラと同じ式。
+          // jumpVel/doubleJumpVel は較正済み式値 (def÷0.9219 ≒ -529/-617) に ×0.9219 を掛けて調整済み (C-2906-NEW320。FIGHTER_GRAVITY=1683 への 5.375 基準統一に伴う再調整。def 値は 1826 式の式値そのものではない)。
           weight: 92, walkSpeed: 0.725, runSpeed: 1.237, dashSpeed: 1.237, traction: 2028, airSpeed: 0.756, airAccel: 967, dashFrames: 10, crawlFwd: 0.3, crawlBwd: 0.3, fallSpeed: 0.946, jumpVel: -488, doubleJumpVel: -569, shortJumpMult: 0.779, gravity: 0.805, jumps: 1,
           canWallJump: false,
           dodges: { spot: [20, 3, 17], rollFwd: [29, 4, 15], rollBack: [34, 5, 16], air: [54, 3, 30] },
@@ -2863,6 +2872,7 @@ app.prepare().then(() => {
           // 840 はガノンの値 (Max 0.045) だったため訂正。旧は未設定で既定値 1500 ≈ 2 倍
           // になり、空中でふわふわと速く動けた。C-KAZ2)。
           // engine 換算は既存キャラと同じ式 (速度 ×0.85、ジャンプは v^2/(2・2600・重力) で単位換算)。
+          // jumpVel/doubleJumpVel は較正済み式値 (def÷0.9219 ≒ -691/-1140) に ×0.9219 を掛けて調整済み (C-2906-NEW320。FIGHTER_GRAVITY=1683 への 5.375 基準統一に伴う再調整。def 値は 1826 式の式値そのものではない)。
           weight: 113, walkSpeed: 0.563, runSpeed: 1.32, dashSpeed: 1.34, traction: 2120, airSpeed: 0.783, airAccel: 691, dashFrames: 10, fallSpeed: 1.133, jumpVel: -637, doubleJumpVel: -1051, shortJumpMult: 0.816, gravity: 1.26, jumps: 1,
           // ジャンプスクワット 7F (UFD。カズヤだけ全キャラ中最遅) / ヒットラグ 0.4 倍 (本家 §1)。
           jumpSquatF: 7, hitlagMult: 0.4,
@@ -2992,6 +3002,7 @@ app.prepare().then(() => {
           id: "bowser", name: "クッパ", nameEn: "Bowser", desc: "最重量級の大魔王。甲羅の回転上昇とクッパボムの衝撃波を持つ。",
           // 本家数値 (SmashWiki / UFD): 体重 135 (クルールと並び最重)、走行 1.971、歩行 0.901、
           // 空中速度 1.155、落下速度 1.77、重力 0.125、フルジャンプ 33。engine 換算は既存キャラと同じ式。
+          // jumpVel/doubleJumpVel は較正済み式値 (def÷0.9219 ≒ -999/-994) に ×0.9219 を掛けて調整済み (C-2906-NEW320。FIGHTER_GRAVITY=1683 への 5.375 基準統一に伴う再調整。def 値は 1826 式の式値そのものではない)。
           weight: 135, walkSpeed: 0.77, runSpeed: 1.68, dashSpeed: 1.92, traction: 2397, airSpeed: 1.009, airAccel: 967, dashFrames: 13, crawlFwd: 0.7, crawlBwd: 0.5, fallSpeed: 1.179, jumpVel: -921, doubleJumpVel: -916, gravity: 1.437, jumps: 1,
           canWallJump: false,
           // 回避 (本家 UFD 準拠)。
@@ -3057,6 +3068,7 @@ app.prepare().then(() => {
           // 本家数値 (SmashWiki / UFD): 体重 118 (旧 135 は誤り。クッパ 135・クルール 133 より軽い)、走行 1.34、
           // 歩行 0.767、空中速度 0.83、落下速度 1.65、重力 0.108、フルジャンプ 25.49。
           // engine 換算は既存キャラと同じ式。
+          // jumpVel/doubleJumpVel は較正済み式値 (def÷0.9219 ≒ -816/-824) に ×0.9219 を掛けて調整済み (C-2906-NEW320。FIGHTER_GRAVITY=1683 への 5.375 基準統一に伴う再調整。def 値は 1826 式の式値そのものではない)。
           weight: 118, walkSpeed: 0.65, runSpeed: 1.14, dashSpeed: 1.59, traction: 2766, airSpeed: 0.706, airAccel: 774, dashFrames: 15, fallSpeed: 1.099, jumpVel: -752, doubleJumpVel: -760, gravity: 1.241, jumps: 1,
           canWallJump: false,
           dodges: { spot: [23, 3, 18], rollFwd: [32, 4, 16], rollBack: [37, 5, 17], air: [46, 4, 32] },
@@ -3114,6 +3126,7 @@ app.prepare().then(() => {
           // 本家数値 (SmashWiki / UFD): 体重 104、走行 2.552、歩行 0.987、初速 1.98、
           // 空中速度 1.22、落下速度 1.87、重力 0.12、フルジャンプ 37.31、2段ジャンプ 37.31
           // (C-2106-NEW2。旧コメントの 33.65 は誤った manifest-119 値)。
+          // jumpVel/doubleJumpVel は較正済み式値 (def÷0.9219 ≒ -1041/-1041) に ×0.9219 を掛けて調整済み (C-2906-NEW320。FIGHTER_GRAVITY=1683 への 5.375 基準統一に伴う再調整。def 値は 1826 式の式値そのものではない)。
           weight: 104, walkSpeed: 0.84, runSpeed: 2.17, dashSpeed: 1.68, traction: 2323, airSpeed: 1.04, airAccel: 1451, dashFrames: 15, fallSpeed: 1.24, jumpVel: -960, doubleJumpVel: -960, gravity: 1.38, jumps: 1,
           canWallJump: true,
           dodges: { spot: [21, 3, 17], rollFwd: [30, 4, 15], rollBack: [35, 5, 16], air: [42, 3, 30] },
@@ -3172,6 +3185,7 @@ app.prepare().then(() => {
           // 本家数値 (SmashWiki / UFD): 体重 108、走行 1.654、歩行 1.121、初速 1.85、
           // 空中速度 1.103、落下速度 1.33、重力 0.075、フルジャンプ 37.00、2段ジャンプ 37.00
           // (SmashWiki「Jump」Ultimate表。旧 28.44/27.92 は manifest-119 の誤り。2026-11-25 0506 NEW8)。
+          // jumpVel/doubleJumpVel は較正済み式値 (def÷0.9219 ≒ -819/-819) に ×0.9219 を掛けて調整済み (C-2906-NEW320。FIGHTER_GRAVITY=1683 への 5.375 基準統一に伴う再調整。def 値は 1826 式の式値そのものではない)。
           weight: 108, walkSpeed: 0.95, runSpeed: 1.41, dashSpeed: 1.59, traction: 1816, airSpeed: 0.937, airAccel: 1742, dashFrames: 10, fallSpeed: 0.89, jumpVel: -755, doubleJumpVel: -755, gravity: 0.86, jumps: 1,
           canWallJump: true,
           dodges: { spot: [21, 3, 17], rollFwd: [34, 4, 18], rollBack: [39, 5, 20], air: [56, 3, 29] },
@@ -3230,6 +3244,7 @@ app.prepare().then(() => {
           id: "yoshi", name: "ヨッシー", nameEn: "Yoshi", desc: "二段ジャンプアーマーとタマゴの万能ファイター。",
           // 本家数値 (SmashWiki / UFD): 体重 104、走行 2.046、歩行 1.208、初速 1.98、
           // 空中速度 1.344、落下速度 1.29、重力 0.08、フルジャンプ 29.43、2段ジャンプ 33.52。
+          // jumpVel/doubleJumpVel は較正済み式値 (def÷0.9219 ≒ -836/-999) に ×0.9219 を掛けて調整済み (C-2906-NEW320。FIGHTER_GRAVITY=1683 への 5.375 基準統一に伴う再調整。def 値は 1826 式の式値そのものではない)。
           weight: 104, walkSpeed: 1.03, runSpeed: 1.74, dashSpeed: 1.68, traction: 2102, airSpeed: 1.143, airAccel: 1896, dashFrames: 14, crawlFwd: 0.7, crawlBwd: 0.5, fallSpeed: 0.86, jumpVel: -771, doubleJumpVel: -921, shortJumpMult: 0.632, gravity: 0.92, jumps: 1,
           canWallJump: false,
           dodges: { spot: [21, 3, 17], rollFwd: [30, 4, 15], rollBack: [35, 5, 16], air: [58, 3, 30] },
@@ -3293,6 +3308,7 @@ app.prepare().then(() => {
           // 空中速度 1.08、落下速度 1.58、重力 0.075、フルジャンプ 33.66、2段ジャンプ 33.66
           // (旧コメントの 28.5 は誤った manifest-119 値。コード値 -780 は 1826 式で
           // -1.3% とほぼ正しいため変更なし。2106 決着)。
+          // jumpVel/doubleJumpVel は較正済み式値 (def÷0.9219 ≒ -780/-780) に ×0.9219 を掛けて調整済み (C-2906-NEW320。FIGHTER_GRAVITY=1683 への 5.375 基準統一に伴う再調整。def 値は 1826 式の式値そのものではない)。
           weight: 90, walkSpeed: 1.34, runSpeed: 1.67, dashSpeed: 1.92, traction: 2526, airSpeed: 0.917, airAccel: 1548, dashFrames: 10, fallSpeed: 1.05, jumpVel: -719, doubleJumpVel: -719, gravity: 0.86, jumps: 1,
           canWallJump: false,
           dodges: { spot: [20, 3, 17], rollFwd: [29, 4, 15], rollBack: [34, 5, 16], air: [52, 3, 29] },
@@ -3399,6 +3415,7 @@ app.prepare().then(() => {
           airSpeed: 0.79, airAccel: 1383,
           // TODO (未確認): ダッシュ持続F。UFD stats に記載なし。仮置き 12F。
           dashFrames: 12,
+          // jumpVel/doubleJumpVel は較正済み式値 (def÷0.9219 ≒ -891/-942) に ×0.9219 を掛けて調整済み (C-2906-NEW320。FIGHTER_GRAVITY=1683 への 5.375 基準統一に伴う再調整。def 値は 1826 式の式値そのものではない)。
           fallSpeed: 1.23, jumpVel: -821, doubleJumpVel: -868,
           // 短ジャンプ倍率 = √(短 10u / フル 30.5u) = 0.57 (JUMP_HEIGHTS §2)。
           shortJumpMult: 0.57, gravity: 1.24, jumps: 1, jumpSquatF: 3,
@@ -3697,6 +3714,7 @@ app.prepare().then(() => {
           // と約 +1.4〜1.6% 高かったため、√(真値/実測) で -923/-877 に補正。
           // C-2106-NEW1。旧 -1109/-1055 は陳腐化した 2600 式の値)。
           weight: 95, walkSpeed: 1.03, runSpeed: 1.83, dashSpeed: 1.88, traction: 2072,
+          // jumpVel/doubleJumpVel は較正済み式値 (def÷0.9219 ≒ -923/-878) に ×0.9219 を掛けて調整済み (C-2906-NEW320。FIGHTER_GRAVITY=1683 への 5.375 基準統一に伴う再調整。def 値は 1826 式の式値そのものではない)。
           airSpeed: 1.08, airAccel: 1548, fallSpeed: 1.2, jumpVel: -851, doubleJumpVel: -809,
           shortJumpMult: 0.65, gravity: 1.31, jumps: 1,
           canWallJump: false,
@@ -3754,9 +3772,12 @@ app.prepare().then(() => {
               fsmash: { effect: "slash", damage: 18.0, baseKb: 393, growthKb: 5.67, angleDeg: 361, lift: 200, startup: fighterFr(13), active: fighterFr(2), recovery: fighterFr(38), reach: 58, radius: 36 }, // TODO(未確認): reach/radius はマルス流用
               // 上スマ (ウインドミル): すくい 1% (F12) + 遅れ 2% (F13) + 多段 2%×3 (F15/17/19)
               // + 最終 10% (F22-23)。最終段のみ通常ふっとび (BKB 70/KBG 90 → 比率法 461/4.08・90°)。
-              // すくい・多段は固定ふっとび (FKB 120/150・85/55)。腕無敵 F10-23 はエンジン未対応 (TODO)。
+              // すくい・多段は固定ふっとび (FKB 120/150・85/55)。腕 intangible F10-23
+              // (zoneFrame [9,22]。Dragdown Chrom 頁。C-2906-NEW310・NEW321)。
+              // 腕帯はハートボックス上部から 25〜50% (肩〜上胴) の近似。本家の腕無敵が
+              // 腕全体か前腕のみかは未確認のため、帯の取り方は要実機確認。
               // 発生 12F・総 58F。ため保持は 4F 目から (UFD)。
-              usmash: { effect: "slash", damage: 10, baseKb: 461, growthKb: 4.08, angleDeg: 90, lift: 280, startup: fighterFr(12), active: fighterFr(12), recovery: fighterFr(34), hits: [
+              usmash: { effect: "slash", damage: 10, baseKb: 461, growthKb: 4.08, angleDeg: 90, lift: 280, startup: fighterFr(12), active: fighterFr(12), recovery: fighterFr(34), intangible: [{ part: "arm", frames: [9, 22] }], hits: [
                       { damage: 1, startupF: 12, activeF: 1, fixedKb: 120, angleDeg: 118, indirect: true },
                       { damage: 2, startupF: 13, activeF: 1, fixedKb: 85, angleDeg: 98 },
                       { damage: 2, startupF: 15, activeF: 1, fixedKb: 85, angleDeg: 98 },
@@ -3877,6 +3898,7 @@ app.prepare().then(() => {
           // UFD 採用 (検証班の慣例確認。技・投げは KH、回避のみ UFD)。
           weight: 87, walkSpeed: 1.18, runSpeed: 2.10, dashSpeed: 2.02, dashFrames: 15,
           traction: 2245, airSpeed: 1.03, airAccel: 774, fallSpeed: 1.30,
+          // jumpVel/doubleJumpVel は較正済み式値 (def÷0.9219 ≒ -750/-750) に ×0.9219 を掛けて調整済み (C-2906-NEW320。FIGHTER_GRAVITY=1683 への 5.375 基準統一に伴う再調整。def 値は 1826 式の式値そのものではない)。
           jumpVel: -691, doubleJumpVel: -691, shortJumpMult: 0.69, gravity: 1.03, jumps: 1,
           canWallJump: true, jumpSquatF: 3,
           // 回避 (UFD。KH の FAF と 1F 食い違う箇所あり。回避のみ UFD 採用の慣例)。
@@ -4049,6 +4071,7 @@ app.prepare().then(() => {
           // ジャンプが本家より約 46% 高かった)。較正 (2026-11-25 プローブ): 式値の
           // ままでは実測 38.45u と +1.2% 高かったため、√(真値/実測) で -908/-908
           // に補正。
+          // jumpVel/doubleJumpVel は較正済み式値 (def÷0.9219 ≒ -908/-908) に ×0.9219 を掛けて調整済み (C-2906-NEW320。FIGHTER_GRAVITY=1683 への 5.375 基準統一に伴う再調整。def 値は 1826 式の式値そのものではない)。
           weight: 106, walkSpeed: 1.0, runSpeed: 1.47, dashSpeed: 1.71, traction: 1742, airSpeed: 0.96, airAccel: 1645, dashFrames: 10, fallSpeed: 1.07, jumpVel: -837, doubleJumpVel: -837, shortJumpMult: 0.695, gravity: 1.03, jumps: 1,
           canWallJump: false, // KH: Wall Jump No。
           dodges: { spot: [20, 3, 17], rollFwd: [29, 4, 15], rollBack: [34, 5, 16], air: [50, 3, 29] }, // S-2806-NEW1: 空中回避無敵 3-29 (0706 §2.2。wiki＋DrakRoar 一致。旧 [50, 3, 27] は終了 2F 短かった)。
@@ -4780,7 +4803,8 @@ app.prepare().then(() => {
       5.375 px/u 基準 (0.087×5.375×3600)。旧値 1826 は 5.83 px/u 基準で、
       ジャンプ高さが本家より ~8% 高かった (N-2706-NEW4)。キャラ別は
       char.gravity (本家/0.087) を掛ける。ジャンプ速度も同じ比率で
-      ×0.9219 に再調整済み (高さは 5.375 基準に統一、頂点タイミングは不変)。 */
+      ×0.9219 に再調整済み (高さは 5.375 基準に統一、頂点タイミングは不変)。
+      def 側の各キャラの jumpVel コメントにも同旨を注記 (C-2906-NEW320)。 */
   const FIGHTER_GRAVITY = 1683;
   /** 最大落下速度 (px/s)。マリオの本家落下速度 1.5 単位/F = 484px/s
       (1.5×5.375×60) を基準にし、キャラ別 fallSpeed を掛ける (本家 §7 と
@@ -5095,6 +5119,7 @@ app.prepare().then(() => {
           rebelsGuardHitAt: -1,
           djArmor: 0,
           djArmorT: 0,
+          djAt: -1,
           eggRoll: null,
           eggHops: 0,
           helpless: false,
@@ -5211,6 +5236,8 @@ app.prepare().then(() => {
           turnaroundDir: 0,
           turnaroundWindow: 6 / 60,
           turnaroundAccelT: 0,
+          preTurnFacing: 1,
+          preTurnFacingAt: -1,
           dummy: false,
           isCpu: false,
           runMemoryUntil: -1,
@@ -5325,6 +5352,9 @@ app.prepare().then(() => {
   function fighterCreateMatchState(opts) {
       const stage = fighterGetStage(opts.stageId);
       const stocks = Math.max(1, Math.min(99, opts.stocks ?? 3)); // P1-10: ストック 1〜99 (R-1906-NEW9。本家 1〜99)
+      // S-2911-NEW125: タイム戦フラグ。タイム戦で制限時間の指定がなければ
+      // 既定 2:30 (150秒。本家 Time の既定)。0 を明示したときは無限。
+      const timeBattle = opts.timeBattle ?? false;
       const staminaHp = [10, 50, 100, 150, 200, 250, 300, 500, 999].includes(opts.staminaHp ?? 0) ? (opts.staminaHp ?? 0) : 0;
       const training = opts.training ?? false;
       // S-NEW24 / N-FFA-58-S3: 3〜8人乱闘のスポーン (P3/P4 は主足場の中央 ±90、
@@ -5410,6 +5440,9 @@ app.prepare().then(() => {
           ...fighters.map((f) => f.name),
           String(stocks),
           String(opts.timeLimit ?? 0),
+          // S-2911-NEW125: タイム戦のときだけ識別子を追加する (ストック戦の
+          // シードを変えないため。既存リプレイ・オンラインの決定性を維持)。
+          ...(timeBattle ? ["timeBattle"] : []),
           String(staminaHp),
       ]);
       return {
@@ -5468,7 +5501,8 @@ app.prepare().then(() => {
           // R-1706-NEW2: 観客の反応の帳簿 (fighterDrainEvents が使う)。
           crowd: { goCheered: false, lastCrowdAt: -1e9, ledgePrev: [], launched: [], prevDamage: [], highDmgAt: [], behind: [], behindAt: [] },
           fightTime: 0,
-          timeLimit: Math.max(0, Math.min(5940, opts.timeLimit ?? 0)), // P1-10: 0〜5940秒 (99分。R-1906-NEW9。本家 1:00〜99:00)
+          timeLimit: Math.max(0, Math.min(5940, opts.timeLimit ?? (timeBattle ? 150 : 0))), // P1-10: 0〜5940秒 (99分。R-1906-NEW9。本家 1:00〜99:00)。S-2911-NEW125: タイム戦の既定は 2:30 (150秒)
+          timeBattle,
           startStocks: stocks, // S-2706-NEW4: お情け切りふだのストック戦 gate 用 (開始ストック数)。
           startFighterCount: fighters.length, // S-2911-NEW126: 1v1倍率は開始時人数で判定する。
           staminaHp,
@@ -6553,7 +6587,8 @@ app.prepare().then(() => {
       return dx * dx + dy * dy <= r * r;
   }
   /** 被害者が現在出している攻撃の部位 intangible 帯 (C-2906-NEW5/NEW8)。
-      頭 = ハートボックス上部 25%、体 = 中部 50%、四肢・脚 = 下部 25%。
+      頭 = ハートボックス上部 25%、体 = 中部 50%、四肢・脚 = 下部 25%、
+      腕 = 上部から 25〜50% (C-2906-NEW321。頭・四肢帯と重ならない位置)。
       窓は zoneFrame (実F-1) で見る。攻撃中でない・def に指定がない・窓外なら空配列。 */
   function fighterIntangibleBands(victim) {
       const atk = victim.attack;
@@ -6574,6 +6609,8 @@ app.prepare().then(() => {
               out.push({ top: box.top, bottom: box.top + h * 0.25 });
           else if (b.part === "body")
               out.push({ top: box.top + h * 0.25, bottom: box.bottom - h * 0.25 });
+          else if (b.part === "arm")
+              out.push({ top: box.top + h * 0.25, bottom: box.top + h * 0.5 });
           else
               out.push({ top: box.bottom - h * 0.25, bottom: box.bottom }); // "limbs" / "legs" は下部 25%
       }
@@ -8437,7 +8474,9 @@ app.prepare().then(() => {
   /** ヒットラグ (本家式: ⌊⌊⌊(d×0.65+6)×h×e×s⌋×p⌋×c⌋、上限 30F)。
       h = 技ごとの倍率 (既定 1.0。カズヤは 0.2〜0.6 倍)、e = 電気 1.5 倍、
       s = シールド 0.67 倍、p = 人数倍率 (S-NEW30: 2P=1、3P=0.925、4P=0.862、
-      5P=0.8116、6P=0.77464、7P=0.752464、8P=0.75)、
+      5P=0.8116、6P=0.77464、7P=0.752464、8P=0.75。
+      S-2911-NEW119: p は漸進式で、prior hitlag≦10Fは p=1、11〜29Fは
+      1−(H−10)/20×(1−pc)、30Fで表の値 pc になる)、
       c = しゃがみキャンセル 0.67 倍 (本家では両者にかかる)。
       旧仕様は上限 0.35 秒 (21F) で h・c がなく、強いワザのヒットストップが短かった。
       実装上の注意: 本家の内側の floor は (d×0.65+6)×h×e×s 全体にかかるが、
@@ -8445,7 +8484,7 @@ app.prepare().then(() => {
       差は最大 1F。シールド時は h<1 を無視する (0 のままなら 0)。0 ダメージは 0F。
       カービィのストーンの ×1.2 (上限後・最大 36F) は fighterApplyHit 側で掛ける。
       players は試合の人数 (呼出側で state.fighters.length を渡す)。既定 2 (1v1)。 */
-  function fighterHitlagSeconds(damage, electric, onShield, h = 1, crouch = false, players = 2) {
+  function fighterHitlagSeconds(damage, electric, onShield, h = 1, crouch = false, players = 2, priorHitlagF) {
       if (damage <= 0)
           return 0;
       if (onShield && h > 0 && h < 1)
@@ -8453,7 +8492,15 @@ app.prepare().then(() => {
       const base = Math.floor(damage * 0.65 + 6);
       let frames = Math.floor(base * h * (electric ? 1.5 : 1) * (onShield ? 0.67 : 1));
       // S-NEW30: 人数倍率 p を掛けて再度 floor する (本家式 ⌊⌊(d×0.65+6)×h×e×s⌋×p⌋)。
-      frames = Math.floor(frames * (HITLAG_PLAYERS_MULT[Math.max(2, Math.min(8, Math.floor(players)))] ?? 1));
+      // S-2911-NEW119: 人数補正の漸進式 (Hitlag頁: 1−(H−10)/20×(1−pc))。
+      // H = 人数補正前のヒットラグ (prior hitlag。30Fで頭打ち)。H≦10Fは不適用
+      // (p=1)、11〜29Fは漸進式、30Fで表の値 pc になる。priorHitlagF を渡せば
+      // それを使い、未指定時はここで計算した補正前フレーム数 (frames) を使う
+      // (定義上それが prior hitlag のため、呼出側での再計算は不要)。
+      const pc = HITLAG_PLAYERS_MULT[Math.max(2, Math.min(8, Math.floor(players)))] ?? 1;
+      const priorF = Math.min(30, Math.max(0, priorHitlagF ?? frames));
+      const p = priorF <= 10 ? 1 : 1 - ((priorF - 10) / 20) * (1 - pc);
+      frames = Math.floor(frames * p);
       // F11: ヒットラグ上限 30F はしゃがみ軽減の前に適用する。本家はしゃがみ時の
       // 最大が floor(30x0.67) = 20F。旧コードは軽減後に 30F で頭打ちしていた。
       frames = Math.min(30, frames);
@@ -11132,7 +11179,12 @@ app.prepare().then(() => {
                   victim.hitstun = Math.max(victim.hitstun, fighterHitstunSeconds(gKb) * 1.1);
               // ヒットラグ ×1.5 (被害者側だけ。攻撃側は通常)。
               const gHitlag = fighterHitlagSeconds(gRawDmg, !!o.electric, false, o.hitlagMult ?? 1, !!o.crouch, state.fighters.length);
-              victim.hitlag = Math.max(victim.hitlag, gHitlag * 1.5);
+              // S-2911-NEW120: 飛び道具で受けた側は人数補正なし。被害者側だけ
+              // players=2 で計算し直す (攻撃側の値は従来通り)。
+              const gVictimHitlag = o.fromProjectile
+                  ? fighterHitlagSeconds(gRawDmg, !!o.electric, false, o.hitlagMult ?? 1, !!o.crouch, 2)
+                  : gHitlag;
+              victim.hitlag = Math.max(victim.hitlag, gVictimHitlag * 1.5);
               attacker.hitlag = Math.max(attacker.hitlag, o.noAttackerHitlag ? 0 : gHitlag);
               // 反撃は既存の counterPending 経路で出す (2.4%・固定KB 82・50°・lift 100)。
               const gDir = (attacker.x + attacker.w / 2) >= (victim.x + victim.w / 2) ? 1 : -1;
@@ -11456,7 +11508,9 @@ app.prepare().then(() => {
           // 防御側にもヒットラグ (196Z3 5-1。本家: シールドで受けた側も止まる。
           // 弱 4F・横強 6F・空N 7F・空前 10F・ファイアボール 6F。攻撃側と同じ値。
           // 飛び道具でも防御側は止まる (攻撃側だけヒットラグなし)。
-          victim.hitlag = Math.max(victim.hitlag, fighterHitlagSeconds(d, !!o.electric, true, o.hitlagMult ?? 1, !!o.crouch, state.fighters.length));
+          // S-2911-NEW120: 飛び道具で受けた側は人数補正なし (Hitlag頁 "Does not
+          // affect fighters hit with projectiles") のため players=2 (p=1) で計算する。
+          victim.hitlag = Math.max(victim.hitlag, fighterHitlagSeconds(d, !!o.electric, true, o.hitlagMult ?? 1, !!o.crouch, o.fromProjectile ? 2 : state.fighters.length));
           // デビルフィストのシールドヒット時後隙 (K-NEW-11。本家: シールドに当てると
           // 後隙 38-45F (密着ほど短い)。通常の後隙 23F より長いため totalOverride で
           // 総Fを伸ばす。距離は中心間 px、60px 以下で 38F、200px 以上で 45F)。
@@ -11514,7 +11568,9 @@ app.prepare().then(() => {
           victim.vy = 0;
           if (!o.fromProjectile)
               attacker.vx = -o.dir * (d * 0.04 + 0.025) * 540;
-          const parryBase = fighterHitlagSeconds(d, !!o.electric, false, o.hitlagMult ?? 1, !!o.crouch, state.fighters.length);
+          // S-2911-NEW120: parryBase は飛び道具のとき被害者側だけに使うため、
+          // その場合は人数補正なし (players=2) で計算する。非飛び道具のときは従来通り。
+          const parryBase = fighterHitlagSeconds(d, !!o.electric, false, o.hitlagMult ?? 1, !!o.crouch, o.fromProjectile ? 2 : state.fighters.length);
           if (o.fromProjectile) {
               victim.hitlag = Math.max(victim.hitlag, o.directProjectile ? parryBase + 8 / 60 : Math.max(0, parryBase - 1 / 60));
           }
@@ -11799,13 +11855,19 @@ app.prepare().then(() => {
       // ヒットラグとヒットイベントだけ出す。
       const absorbHit = () => {
           const hitlag = fighterHitlagSeconds(dmg, !!o.electric, false, o.hitlagMult ?? 1, !!o.crouch, state.fighters.length);
-          victim.hitlag = Math.max(victim.hitlag, hitlag);
+          // S-2911-NEW120: 飛び道具で受けた側は人数補正なし。被害者側だけ
+          // players=2 で計算し直す (攻撃側の値は従来通り)。
+          const victimHitlag = o.fromProjectile
+              ? fighterHitlagSeconds(dmg, !!o.electric, false, o.hitlagMult ?? 1, !!o.crouch, 2)
+              : hitlag;
+          victim.hitlag = Math.max(victim.hitlag, victimHitlag);
           // デビルフィスト (S-M10): 攻撃側だけヒットラグを受けない。
           attacker.hitlag = Math.max(attacker.hitlag, o.noAttackerHitlag ? 0 : hitlag);
-          if (hitlag > 0) {
+          if (victimHitlag > 0) {
               victim.hitShake = Math.max(victim.hitShake, Math.min(1.5, 0.75 + dmg * 0.02));
               // V-2811-NEW2: 震えの持続 = hitlag×0.75+4F (本家 DrakRoar 頁)。
-              victim.hitShakeT = Math.max(victim.hitShakeT, hitlag * 0.75 + 4 / 60);
+              // 被害者の震えは被害者側のヒットラグ (S-2911-NEW120) を基準にする。
+              victim.hitShakeT = Math.max(victim.hitShakeT, victimHitlag * 0.75 + 4 / 60);
               attacker.hitShake = Math.max(attacker.hitShake, 0.35);
           }
           state.hitEvents.push({
@@ -12276,9 +12338,17 @@ app.prepare().then(() => {
       // 電気属性は 1.5 倍 (fighterHitlagSeconds 内で計算済み。本家 B-2)。
       // カービィのストーンは上限の後に ×1.2 (最大 36F。本家 §1)。
       let hitlag = fighterHitlagSeconds(dmg, !!o.electric, false, o.hitlagMult ?? 1, !!o.crouch, state.fighters.length);
-      if (o.staleKind === "downB" && attacker.charId === "kirby")
+      // S-2911-NEW120: 飛び道具で受けた側は人数補正なし (Hitlag頁 "Does not
+      // affect fighters hit with projectiles")。被害者側だけ players=2 で
+      // 計算し直す (攻撃側の値は従来通り)。
+      let victimHitlag = o.fromProjectile
+          ? fighterHitlagSeconds(dmg, !!o.electric, false, o.hitlagMult ?? 1, !!o.crouch, 2)
+          : hitlag;
+      if (o.staleKind === "downB" && attacker.charId === "kirby") {
           hitlag = Math.min(36 / 60, hitlag * 1.2);
-      victim.hitlag = Math.max(victim.hitlag, hitlag);
+          victimHitlag = Math.min(36 / 60, victimHitlag * 1.2);
+      }
+      victim.hitlag = Math.max(victim.hitlag, victimHitlag);
       // デビルフィスト (S-M10): 攻撃側だけヒットラグを受けない (被弾側は通常通り)。
       attacker.hitlag = Math.max(attacker.hitlag, o.noAttackerHitlag ? 0 : hitlag);
       // DI / SDI の予約 (本家 §9): タンブルする吹っ飛ばしのみ、ヒットストップの
@@ -17206,7 +17276,8 @@ app.prepare().then(() => {
           f.grabBuffer = Math.max(0, f.grabBuffer - FIGHTER_STEP);
           f.specialBuffer = Math.max(0, f.specialBuffer - FIGHTER_STEP);
           // 壁スプラット (本家 §1 / P1): スプラットが終わったら反射速度で跳ね返る。
-          // 残りヒットストゥンは ×0.8 (地上メテオには適用されないが、壁・天井は対象)。
+          // S-2911-NEW124: ヒットストゥンは減らさない (Knockback頁。バウンドは
+          // 被弾の後に起きるため、ヒットストゥンは対応して減らない)。旧 ×0.8 は除去。
           // バウンド後 18F は空中回避不可 (受け身は可)。
           if (f.wallSplatT > 0) {
               f.wallSplatT = Math.max(0, f.wallSplatT - FIGHTER_STEP);
@@ -17215,7 +17286,6 @@ app.prepare().then(() => {
                   f.vy = f.bounceVy;
                   f.bounceVx = 0;
                   f.bounceVy = 0;
-                  f.hitstun *= 0.8;
                   f.bounceLockT = 18 / 60;
               }
           }
@@ -19326,8 +19396,16 @@ app.prepare().then(() => {
                   // 向きは地上でしか変わらない (本家と同じ)。空中で方向キーを押しても
                   // 向きはジャンプしたときのままなので、後ろ+攻撃で空後が出る。
                   // しゃがみ中は向きも変わらない (仕様編 S-A2)。
-                  if (!attacking && f.grounded && !input.down)
-                      f.facing = dir > 0 ? 1 : -1;
+                  if (!attacking && f.grounded && !input.down) {
+                      // C-2906-NEW356/NEW357: 反転が起きたら反転前の向きと時刻を覚える。
+                      // 後ろ+攻撃のチルト判定で使う (反転直後の攻撃は反転前の向きで出る)。
+                      const nf = dir > 0 ? 1 : -1;
+                      if (nf !== f.facing) {
+                          f.preTurnFacing = f.facing;
+                          f.preTurnFacingAt = state.fightTime;
+                      }
+                      f.facing = nf;
+                  }
               }
               else if (f.grounded) {
                   // S-NEW22: ターンアラウンド中に方向を離したら振り向きをやめる。
@@ -19613,6 +19691,10 @@ app.prepare().then(() => {
                           ? char.doubleJumpVels[Math.min(idx, char.doubleJumpVels.length - 1)]
                           : char.doubleJumpVel;
                       f.vy = vel;
+                      // C-2906-NEW323: 二段ジャンプ開始時刻を記録 (カズヤの2段ジャンプ
+                      // キャンセルの窓判定用)。カズヤの2段ジャンプ開始時の「少し沈む」
+                      // 挙動は xcord にはない (残課題。開始直後に沈むのではなく即上昇する)。
+                      f.djAt = state.fightTime;
                       // S-2911-NEW109: 二段ジャンプに初速ブーストはかからない (本家はフルホップのみ)。
                       f.jumpsLeft -= 1;
                       // 二段ジャンプで短ジャンプの印は消える (C-2106-NEW13)。
@@ -20829,8 +20911,22 @@ app.prepare().then(() => {
                       // より優先して出るが、xcord の弾き分岐はこの前にあり未対応 (未確認)。
                       let kKind = null;
                       if (f.charId === "kazuya") {
-                          const fwd = (input.right && f.facing === 1) || (input.left && f.facing === -1);
-                          const back = (input.left && f.facing === 1) || (input.right && f.facing === -1);
+                          // C-2906-NEW356/NEW357: 前/後ろは、直近の振り向き (移動ブロックの
+                          // facing 反転) があった場合は反転前の向きで判定する。反転から 0.1 秒
+                          // (6F) 以内だけ有効で、それより古い反転は「向きが定まった後」とみなして
+                          // 現在の向きで判定する。移動ブロックが同ティックで facing を反転させる
+                          // ため、反転後の f.facing で判定すると後ろ入力が前入力に化けて
+                          // btilt/dbtilt が出ない (立ち状態で後ろ+攻撃を押しても横強になっていた)。
+                          // 着地隙・攻撃後隙の明けに攻撃を押す場合、反転と攻撃の間に数ティックの
+                          // 間が空く (攻撃後隙は attackCooldown 約 4 tick) ため、反転前の向きを
+                          // 短い窓付きで記憶しておく。ティック開始時のスナップショットだけでは
+                          // この間が空くフローに届かない。
+                          // しゃがみ中 (下入力) は移動ブロックが向きを変えないため、従来通りでも同じ結果になる。
+                          // (preTurnFacingAt が未設定の古い状態では現在の向きにフォールバックする。)
+                          const turnFresh = (f.preTurnFacingAt ?? -1) >= 0 && state.fightTime - (f.preTurnFacingAt ?? -1) <= 0.1;
+                          const baseFacing = turnFresh ? (f.preTurnFacing ?? f.facing) : f.facing;
+                          const fwd = (input.right && baseFacing === 1) || (input.left && baseFacing === -1);
+                          const back = (input.left && baseFacing === 1) || (input.right && baseFacing === -1);
                           if (input.down && (f.crouchT >= 6 / 60 || f.landCrouchT >= 3 / 60)) {
                               if (fwd)
                                   kKind = "crouchDftilt";
@@ -21423,6 +21519,28 @@ app.prepare().then(() => {
               // 攻撃を出すとヨッシーの二段ジャンプアーマーは消える (本家 §4.5)。
               if (atk.t <= FIGHTER_STEP + 1e-9)
                   f.djArmorT = 0;
+              // C-2906-NEW323: カズヤの2段ジャンプキャンセル (DJC。Dragdown Kazuya 頁・
+              // SmashWiki「Double jump cancel」)。カズヤの2段ジャンプは最初に少し沈む
+              // (遅延2段ジャンプ) が非常に高い。何かでキャンセルすると運動量が消え、
+              // 高さは出なくなる代わりに速く動ける。空中攻撃でのキャンセルは上昇運動量
+              // の一部だけが残り (高さは大きく減り、頂点へ早く達する)、必殺ワザでの
+              // キャンセルは上昇運動量が完全に止まる (SmashWiki DJC 頁の Kazuya 節)。
+              // 対象は空中攻撃 (nair/fair/bair/uair/dair) と必殺ワザ (neutralB/sideB/
+              // upB/downB + カズヤのコマンド技)。空中回避は対象外 (出典未確認)。
+              // 条件は2段ジャンプ開始から 40F 以内・上昇中 (vy<0)・攻撃開始ティック。
+              // 開始時の「少し沈む」挙動自体は xcord にない (残課題)。
+              // 0.3 は出典に数値がないためのモデル値 (「一部が残る」の定量化。UNVERIFIED)。
+              if (f.charId === "kazuya" && !f.grounded && f.vy < 0 && f.djAt >= 0 &&
+                  state.fightTime - f.djAt <= 40 / 60 && atk.t <= FIGHTER_STEP + 1e-9) {
+                  const isAerial = atk.kind === "nair" || atk.kind === "fair" || atk.kind === "bair" || atk.kind === "uair" || atk.kind === "dair";
+                  const isSpecial = atk.kind === "neutralB" || atk.kind === "sideB" || atk.kind === "upB" || atk.kind === "downB" ||
+                      atk.kind === "ewgf" || atk.kind === "wgf" || atk.kind === "dragonUppercut" || atk.kind === "rageDrive" ||
+                      atk.kind === "demonGodFist" || atk.kind === "spinningDemon" || atk.kind === "gatesOfHell";
+                  if (isAerial)
+                      f.vy *= 0.3;
+                  else if (isSpecial)
+                      f.vy = 0;
+              }
               // マルス ダンシングブレイド (N3): 移行受付窓中に必殺ボタンを押すと次の段へ。
               // 段が進むと atk.t を 0 に戻し、新しい段の発生から数え直す。
               // 分岐は入力方向で決める (上 / 下 / 無方向 = 中立)。2 段目に下段はなく、
@@ -21465,6 +21583,26 @@ app.prepare().then(() => {
               if (atk.kind === "jab") {
                   const jabStages = (0, fighterGetCharacter)(f.charId).jabChain?.stages;
                   const cur = jabStages?.[f.jabStage - 1];
+                  // C-2906-NEW322: ジャブキャンセル (本家 SmashWiki「Jab cancel」:
+                  // 多段弱の途中、最終段の前にしゃがみ・シールド・振り向きで連段を中断し、
+                  // 他の行動へ移れる。Ultimate で確実にできるのはマックと Mr. ゲーム&
+                  // ウォッチの弱だけ (SmashWiki Little Mac 本頁。update 3.1.0 で弱1/2段の
+                  // 後隙が減り、弱1/2 → ライジングアッパーカットの確定コンボが成立する)。
+                  // xcord ロースターではマックのみ対象。弱1/2段の移行窓 (F5〜。UFD の
+                  // 「Transitions to jab 2/3 as early as frame 5」と同じ窓) で下 (しゃがみ)
+                  // の新規押しまたはシールドを押すと弱を即中断し、jabStage を 0 に戻す。
+                  // 後隙 16F を待たずに次の行動 (チルト・つかみ・必殺ワザ等) が出る。
+                  // 振り向きキャンセルは xcord に入力の枠がなく未実装。最終段 (弱3段・
+                  // 百裂ループ) は対象外。ジャブロック (最大2回) とは別物。)
+                  if (f.charId === "littlemac" && (f.jabStage === 1 || f.jabStage === 2)) {
+                      const cancelFromF = (cur?.chainFromF ?? 5) - 1;
+                      const downEdge = input.down && !f.prevDown;
+                      const shieldEdge = f.shieldBuffer > 0 || (input.shield && !f.prevShield);
+                      if (frame >= cancelFromF && (downEdge || shieldEdge)) {
+                          f.attack = null;
+                          f.jabStage = 0;
+                      }
+                  }
                   // loop 段 (ピカチュウの単発ループ型ジャブ): 最終段でも自分自身へ繋がる。
                   // カズヤ 10段目は 10連の〆で終端 (11段目の遅延〆へは 2段目からのみ分岐)。
                   const canChain = !!jabStages && f.jabStage >= 1 && (f.jabStage < jabStages.length || cur?.loop === true) && !(f.charId === "kazuya" && f.jabStage === 10);
@@ -24155,7 +24293,10 @@ app.prepare().then(() => {
                                   bubbleOnly: !fighterAttackHitboxHits(f, segDir != null ? { ...d, hitDir: segDir } : d, victim),
                                   crouch: victim.grounded && !!vInput.down,
                                   // 段別ヒットラグ (C-L5: リンク空中回転斬り最終段 2.0 倍)。
-                                  hitlagMult: h.hitlagMult ?? d.hitlagMult ?? 1,
+                                  // S-2911-NEW121: マルスのチップ段は先端 1.25倍・非先端 0.7倍
+                                  // (Hitlag頁)。mhIsTip は上の段別チップ判定 (段の tip で判定)。
+                                  // チップのない段・マルス以外は従来通り。
+                                  hitlagMult: f.charId === "marth" && h.tip != null ? (mhIsTip ? 1.25 : 0.7) : (h.hitlagMult ?? d.hitlagMult ?? 1),
                                   noAttackerHitlag: d.noAttackerHitlag ?? false,
                                   spike: spikeNow,
                                   // メテオ角度 (P10: カズヤ下スマ 277°。未指定時は従来比)。
@@ -24415,6 +24556,13 @@ app.prepare().then(() => {
                           // (SB のズーム条件は「シールドブレイク時」。既に気絶中の相手への
                           // ヒットでは出さない)。
                           const shieldBreakBefore = victim.shieldBreak;
+                          // S-2911-NEW121: マルスのチップ判定 (Hitlag頁: 先端 1.25倍・非先端 0.7倍)。
+                          // fighterResolveZoneHit と同じ述語 (tip + tipFrames窓 + fighterIsTipDistance) で
+                          // 先端かを見る。tip のない技 (上B・カウンター等) は対象外で既定 1.0。
+                          // カズヤのキャラ既定 0.4倍はマルス以外のため影響なし。
+                          const marthTip = f.charId === "marth" && zoneDef.tip != null
+                              && (zoneDef.tipFrames == null || (zoneFrame >= zoneDef.tipFrames[0] && zoneFrame <= zoneDef.tipFrames[1]))
+                              && fighterIsTipDistance(f, victim, zoneDef);
                           fighterApplyHit(state, f, victim, {
                               damage: zone.damage, baseKb: (hitBack ? (backFallBaseKb ?? d.backBaseKb ?? zone.baseKb ?? d.baseKb) : (zone.baseKb ?? d.baseKb)) * kbScale, growthKb: hitBack ? (backFallGrowthKb ?? d.backGrowthKb ?? zone.growthKb ?? d.growthKb) : (zone.growthKb ?? d.growthKb), lift: d.lift,
                               dir: hitDirSign, x: hitCenter.x, y: hitCenter.y,
@@ -24427,7 +24575,9 @@ app.prepare().then(() => {
                               bubbleOnly: hitElbow ? !fighterCircleHitsBody(hitCenter.x, hitCenter.y, 30, victim) : hitBack ? !fighterCircleHitsBody(hitCenter.x, hitCenter.y, d.radius, victim) : !fighterAttackHitboxHits(f, d, victim),
                               heavy: d.baseKb * kbScale > 420 || atk.kind === "special" || atk.kind === "fsmash" || atk.kind === "usmash" || atk.kind === "dsmash",
                               crouch: victim.grounded && !!vInput.down,
-                              hitlagMult: d.hitlagMult ?? 1,
+                              // S-2911-NEW121: マルスのチップ段は先端 1.25倍・非先端 0.7倍
+                              // (上の marthTip)。チップのない技・マルス以外は従来通り。
+                              hitlagMult: f.charId === "marth" && zoneDef.tip != null ? (marthTip ? 1.25 : 0.7) : (d.hitlagMult ?? 1),
                               // デビルフィスト (S-M10): 攻撃側だけヒットラグを受けない。
                               noAttackerHitlag: d.noAttackerHitlag ?? false,
                               // ガード不能 (K-NEW-6: カズヤ弱10段目。fighterAttackDefOf から写した値)。
@@ -25247,7 +25397,8 @@ app.prepare().then(() => {
               }
               // 壁・天井バウンド (本家 §1 / P1): 受け身が入らなかった吹っ飛ばし中の
               // 壁・天井接触は、スプラット (ヒットストゥン×0.15F、2〜20F) の後に
-              // 速度 ×0.95 で反射する。残りヒットストゥンは ×0.8 (スプラット終了時)。
+              // 速度 ×0.95 で反射する。ヒットストゥンは減らさない (S-2911-NEW124。
+              // Knockback頁。旧「残りヒットストゥン ×0.8」は除去)。
               // バウンド後 18F は空中回避不可 (受け身は可)。受け身が成立した場合は
               // 上の受け身ブロックで運動量が吸収され、ここには来ない。
               if ((f.hitstun > 0 || f.tumble) && f.wallSplatT <= 0) {
@@ -25402,12 +25553,16 @@ app.prepare().then(() => {
               f.landCrouchT = 0;
               // 地面バウンド (本家 §1 / P1): 受け身が成立すればバウンドしない。
               // タンブル中に下方向の打ち出し速度 (launchVy) が 800px/s 以上で地面に
-              // 当たると、床 ×0.9、地上メテオ ×0.8 で跳ね返る。BOUNCE_FTILT_SHIELD の
-              // 「最小下方向初速 0.8」は吹っ飛びの初速 (下方向の打ち出し速度) であって
-              // 落下速度ではない。落下速度で判定すると重力で加速した上向き・横向きの
-              // 吹っ飛びまで跳ね返ってダウンしなくなるため、被弾時に記録した launchVy
-              // (打ち出し時の vy) をしきい値に使う。跳ね返りの速度は着地時の実速度
-              // (landVy) を ×0.9 / ×0.8 する。
+              // 当たると跳ね返る。S-2911-NEW124: バウンドのふっとび減少は Ultimate
+              // では 5% (Knockback頁)。打ち出し速度はふっとび (KB) に比例するため、
+              // 着地時の実速度 (landVy) に ×0.95 を掛けるのが KB ×0.95 相当
+              // (壁・天井バウンドも同じく速度 ×0.95)。旧 床 ×0.9・地上メテオ ×0.8
+              // は本家の約 2倍・4倍の減衰だった。地上メテオの着地もバウンドとして
+              // 同じ 5% 減 (Knockback頁: 地上メテオの着地はバウンドに数える)。
+              // BOUNCE_FTILT_SHIELD の「最小下方向初速 0.8」は吹っ飛びの初速
+              // (下方向の打ち出し速度) であって落下速度ではない。落下速度で判定すると
+              // 重力で加速した上向き・横向きの吹っ飛びまで跳ね返ってダウンしなくなる
+              // ため、被弾時に記録した launchVy (打ち出し時の vy) をしきい値に使う。
               // D-3: タンブル中の下方向ふっとばし速度 0.8 以上で床に当たると跳ね返る
               // (本家 damage_fly_reflect_d_speed = 0.8)。ヒットストゥン終了後の
               // タンブル中も跳ね返る (旧「ヒットストゥン中のみ」は近似だった)。
@@ -25418,12 +25573,13 @@ app.prepare().then(() => {
               const teched = fighterTryGroundTech(f, state, input);
               let bounced = false;
               if (!teched && f.tumble && f.launchVy >= 258) {
-                  f.vy = -landVy * (f.meteorSlam ? 0.8 : 0.9);
+                  // S-2911-NEW124: 跳ね返り速度は ×0.95 (床・地上メテオとも)。
+                  // ヒットストゥンは減らさない (Knockback頁: "Because the bounce
+                  // occurs after the hit, the amount of hitstun suffered is not
+                  // reduced a corresponding amount")。旧 hitstun ×0.8 は逆方向のため除去。
+                  f.vy = -landVy * 0.95;
                   f.grounded = false;
                   f.groundPlatform = -1;
-                  // 地上メテオ以外は残りヒットストゥン ×0.8 (本家。地上メテオには適用されない)。
-                  if (!f.meteorSlam)
-                      f.hitstun *= 0.8;
                   f.bounceLockT = 18 / 60;
                   f.meteorSlam = false;
                   // バウンドで打ち出し速度は消化される (2 回目の着地は落下扱いで跳ね返らない)。
@@ -25983,7 +26139,11 @@ app.prepare().then(() => {
           // 横・下ブラストは状態を問わず撃墜 (本家と同じ)。
           const launchedUp = f.tumble || f.hitstun > 0;
           if (!state.over && state.finishing <= 0 && (f.x + f.w < bl || f.x > br || f.y > bb || (f.y + f.h < bt && launchedUp))) {
-              f.stocks = Math.max(0, f.stocks - 1);
+              // S-2911-NEW125: タイム戦は無限ストック (本家 Time: 撃墜されても
+              // 復活し、勝敗はポイントで決まる)。サドンデス中は 1 ストック勝負の
+              // ため減算する (サドンデス開始時に stocks = 1 にされる)。
+              if (!state.timeBattle || state.suddenDeath)
+                  f.stocks = Math.max(0, f.stocks - 1);
               f.koCount += 1;
               // ONL-NEW-8: 最終撃墜時の被害者の蓄積% (結果画面用。撃墜が決まる
               // たびに上書きし、試合終了時の値が最終撃墜のものになる)。
@@ -26486,7 +26646,44 @@ app.prepare().then(() => {
           let leader = null;
           // N-2606-NEW4: FFA でサドンデスになるときの同点 1 位一覧。チーム戦では null のまま。
           let sdTied = null;
-          if (state.teamMode) {
+          if (state.timeBattle) {
+              // S-2911-NEW125: タイム戦の時間切れはポイント (KO数 − 自滅数) の
+              // 単一スコアで決まる (本家 SmashWiki「Time」/R-NEW79)。与ダメージに
+              // よるタイブレークはなし (「KO数 → 自滅数 → 与ダメージ」の段階規則は
+              // 本家にないため作らない)。同点なら即サドンデス (同点 1 位だけ参加)。
+              // 自滅は −1 点固定 (ポイント式に含まれる)。
+              const pts = (g) => g.kos - (state.sds[state.fighters.indexOf(g)] ?? 0);
+              if (state.teamMode) {
+                  const teamPts = new Map();
+                  for (const o of state.fighters) {
+                      if (o.team < 0)
+                          continue;
+                      teamPts.set(o.team, (teamPts.get(o.team) ?? 0) + pts(o));
+                  }
+                  if (teamPts.size > 0) {
+                      const maxPts = Math.max(...teamPts.values());
+                      const topTeams = [...teamPts.entries()].filter(([, p]) => p === maxPts).map(([team]) => team);
+                      if (topTeams.length === 1) {
+                          const members = state.fighters.filter((o) => o.team === topTeams[0]);
+                          // 勝チーム内の代表 (勝者表示用。試合の勝敗はチームポイントで決済み)。
+                          // チーム内の並びだけポイント → KO数 → 蓄積% で見る。
+                          if (members.length > 0)
+                              leader = members.reduce((best, o) => (pts(o) > pts(best) || (pts(o) === pts(best) && (o.kos > best.kos || (o.kos === best.kos && o.damage < best.damage))) ? o : best), members[0]);
+                      }
+                      else {
+                          sdTied = state.fighters.filter((o) => topTeams.includes(o.team));
+                      }
+                  }
+              }
+              else {
+                  const maxPts = Math.max(...state.fighters.map(pts));
+                  const leaders = state.fighters.filter((o) => pts(o) === maxPts);
+                  leader = leaders.length === 1 ? leaders[0] : null;
+                  if (leader == null)
+                      sdTied = leaders;
+              }
+          }
+          else if (state.teamMode) {
               const teamTotals = new Map();
               const teamDamage = new Map();
               for (const o of state.fighters) {
@@ -30511,7 +30708,11 @@ app.prepare().then(() => {
         // O-NEW86: CPU 代打がいても凍結しない (13.0.3 以降。N-2306-NEW8 の
         // 凍結は廃止)。代打に勝った人間は通常の Elo 計算で上がり、代打スロット
         // (切断者) は上で score 0 にして敗北として下げる。
-        const freeze = reason === "disconnect-both";
+        // O-NEW96: 協力プレイのクイックプレイでは戦闘力・勝敗数を動かさない
+        // (本家 Game8: 2人でのクイックプレイでは GSP は上がらない。確度: 中)。
+        // freeze 扱いにすると DB 書き込みなし・before==after・勝敗数不変になり、
+        // fighterEndMatch のエリート出入り判定も before==after で動かない。
+        const freeze = reason === "disconnect-both" || match.coop === true;
         const after = freeze ? before[i] : Math.round(before[i] + FIGHTER_RATING_K * (score - expected));
         // O-NEW86: 凍結時 (両者切断のみ) は勝敗数も動かさない (従来は score から
         // 計算して返り値の winsAfter / lossesAfter だけが増えていた)。
@@ -30567,6 +30768,14 @@ app.prepare().then(() => {
     return Math.min(600, 200 + 100 * Math.floor(waitSec / 30));
   }
 
+  // O-NEW97: タイム制の制限時間を 120/150/180 のいずれかに寄せる (不正値は 180)。
+  function fighterSnapQpTimeModeTime(v) {
+    if (typeof v !== "number" || !Number.isFinite(v)) return 180;
+    let best = 180, bestDiff = Math.abs(v - 180);
+    for (const c of [120, 150]) { const d = Math.abs(v - c); if (d < bestDiff) { best = c; bestDiff = d; } }
+    return best;
+  }
+
   // O-RULEMATCH: ルール (ストック・制限時間・体力制) の近さ。0 = 同じルール。
   // スコア = ストック差×60 + 制限時間差(秒)/4 + 体力制の違い (両方体力制で
   // HP が違う: 150、片方だけ体力制: 300)。許容値は待機時間で緩和する
@@ -30599,7 +30808,14 @@ app.prepare().then(() => {
     // R-1906-NEW3/NEW4: ハンデ・ブーストの希望の不一致もソフトな減点 (+20 ずつ)。
     if (!!a.underdogBoost !== !!b.underdogBoost) optionScore += 20;
     if (JSON.stringify(a.handicaps ?? []) !== JSON.stringify(b.handicaps ?? [])) optionScore += 20;
-    return stockDiff * 60 + timeDiff / 4 + staminaScore + formScore + optionScore;
+    // O-NEW97: タイム制とストック制は別モード (本家 Quickplay: タイム制は
+    // 2:00/2:30/3:00・ストックなし、ストック制は 1〜3本・3:00〜7:00)。
+    // モード違いは +1000 (許容値の最大 300 を超えるため絶対に当たらない)。
+    // ruleAny の側は fighterRulesCompatible が先に true を返すため影響なし。
+    const modeA = a.qpMode === "time" ? "time" : "stock";
+    const modeB = b.qpMode === "time" ? "time" : "stock";
+    const modeScore = modeA !== modeB ? 1000 : 0;
+    return stockDiff * 60 + timeDiff / 4 + staminaScore + formScore + optionScore + modeScore;
   }
   function fighterRuleAllowedDiff(entry, now) {
     const waitSec = Math.max(0, Math.floor((now - entry.joinedAt) / 1000));
@@ -30668,10 +30884,10 @@ app.prepare().then(() => {
     }
     fighterQuickplayQueue.delete(entryA.userId);
     fighterQuickplayQueue.delete(entryB.userId);
-    // P1-3: 両者のステージ希望でステージを決める。両方希望なし (旧クライアント)
-    // の場合は全ステージからランダム (現行通り)。
-    const resolvedStage = fighterResolveStageWishes(entryA.stageWishes, entryB.stageWishes);
-    let stageId = resolvedStage || FIGHTER_STAGES[Math.floor(Math.random() * FIGHTER_STAGES.length)].id;
+    // O-NEW94: クイックプレイのステージは特定ステージの希望を使わない
+    // (本家は形式希望のみ)。全ステージからランダムに決める。旧形式の
+    // 希望がキューに残っていても無視する。
+    let stageId = FIGHTER_STAGES[Math.floor(Math.random() * FIGHTER_STAGES.length)].id;
     // N-STAGEFORM: 両者の形式希望を解決する (P1-3 と同じルール)。
     const stageForm = fighterResolveStageForm(entryA.stageForm, entryB.stageForm);
     // N-STAGEFORM-SB: 形式が小戦場ならステージ自体を小戦場にする
@@ -30681,7 +30897,14 @@ app.prepare().then(() => {
     // (時間なし=0 は最も長い扱い。両方なしなら 0)。
     // O-QOFF: ルールおまかせの側は相手のルールをそのまま採用する。
     // 両方おまかせなら既定の 3ストック・7分 (O-RULE: 本家の範囲に時間なしは無い)。
-    const stocks = entryA.ruleAny ? (entryB.ruleAny ? 3 : entryB.stocks) : entryB.ruleAny ? entryA.stocks : Math.min(entryA.stocks, entryB.stocks);
+    // O-NEW97: タイム制の試合はストック 99 本 (エンジン上限。実質無制限。
+    // エンジンに真のタイム制 (KO数勝負) がないため、制限時間内に 99 本は
+    // 使い切れず、時間切れ判定は残りストック数 = 被KO数の少なさで決まる。
+    // 1v1 では KO数勝負と等価。HUD はストック 5 本超で「×N」表示のため破綻しない)。
+    // モード違い同士は fighterRuleScore (+1000) で当たらないため、
+    // おまかせ以外が両方タイム制のときだけタイム制になる。
+    const qpMode = (!entryA.ruleAny && entryA.qpMode === "time") || (!entryB.ruleAny && entryB.qpMode === "time") ? "time" : "stock";
+    const stocks = qpMode === "time" ? 99 : (entryA.ruleAny ? (entryB.ruleAny ? 3 : entryB.stocks) : entryB.ruleAny ? entryA.stocks : Math.min(entryA.stocks, entryB.stocks));
     const timeLimit = entryA.ruleAny
       ? (entryB.ruleAny ? 420 : entryB.timeLimit)
       : entryB.ruleAny
@@ -30727,7 +30950,8 @@ app.prepare().then(() => {
       qpStageForms: [entryA.stageForm, entryB.stageForm],
       // R-P1-1: 最初に選んだルール (リマッチはこの値で再戦する。
       // state.fighters[].stocks は試合中に減る「残りストック」のため使わない)。
-      stocks, timeLimit, staminaHp, fsMeterOn, itemsOn, launchRate, hazardsOn, handicaps, underdogBoost, pausing: false, // O-NEW84: オンライン対戦ではポーズ不可。
+      // O-NEW97: qpMode も残す (タイム制のリマッチは再び 99 本で作り直すため)。
+      qpMode, stocks, timeLimit, staminaHp, fsMeterOn, itemsOn, launchRate, hazardsOn, handicaps, underdogBoost, pausing: false, // O-NEW84: オンライン対戦ではポーズ不可。
       // V-2417-NEW1: ポーズの状態 (クイックプレイも部屋主ルールと同じ扱い)。
       pauseCount: [0, 0], pauseTick: -1, pauseTimer: null, pauseUntilMs: 0,
       state: fighterCreateMatchState({ stageId, p1Name: nameA, p2Name: nameB, p1Char: entryA.charId, p2Char: entryB.charId, stocks, timeLimit, staminaHp, fsMeterOn, itemsOn, launchRate, hazardsOn, handicaps, underdogBoost }),
@@ -30758,8 +30982,8 @@ app.prepare().then(() => {
     sb.data.fighterMatchId = id;
     sa.join("fighter:" + id);
     sb.join("fighter:" + id);
-    io.to(sa.id).emit("fighter:start", { matchId: id, stageId, stageForm, you: 1, opponentName: nameB, opponentId: entryB.userId, quickplay: true, elite, colors: match.colors, fsMeterOn, itemsOn, launchRate, hazardsOn, pausing: false });
-    io.to(sb.id).emit("fighter:start", { matchId: id, stageId, stageForm, you: 2, opponentName: nameA, opponentId: entryA.userId, quickplay: true, elite, colors: match.colors, fsMeterOn, itemsOn, launchRate, hazardsOn, pausing: false });
+    io.to(sa.id).emit("fighter:start", { matchId: id, stageId, stageForm, you: 1, opponentName: nameB, opponentId: entryB.userId, quickplay: true, qpMode, elite, colors: match.colors, fsMeterOn, itemsOn, launchRate, hazardsOn, pausing: false });
+    io.to(sb.id).emit("fighter:start", { matchId: id, stageId, stageForm, you: 2, opponentName: nameA, opponentId: entryA.userId, quickplay: true, qpMode, elite, colors: match.colors, fsMeterOn, itemsOn, launchRate, hazardsOn, pausing: false });
     // 2026-11-27: カウントダウン同期のためレディアップゲートを付ける
     // (fighterSetReadyGate: クイックプレイ 10秒・ready-wait 無し)。
     fighterSetReadyGate(match);
@@ -30789,13 +31013,16 @@ app.prepare().then(() => {
     }
     fighterQuickplayQueue.delete(entryA.userId);
     fighterQuickplayQueue.delete(entryB.userId);
-    const resolvedStage = fighterResolveStageWishesN([entryA.stageWishes, entryB.stageWishes]);
-    let stageId = resolvedStage || FIGHTER_STAGES[Math.floor(Math.random() * FIGHTER_STAGES.length)].id;
+    // O-NEW94: クイックプレイのステージは特定ステージの希望を使わない
+    // (本家は形式希望のみ)。全ステージからランダムに決める。
+    let stageId = FIGHTER_STAGES[Math.floor(Math.random() * FIGHTER_STAGES.length)].id;
     let stageForm = "random";
     for (const e of [entryA, entryB]) stageForm = fighterResolveStageForm(stageForm, e.stageForm);
     if (stageForm === "smallbattle") stageId = "smallbattle";
     const fixed = [entryA, entryB].filter((e) => !e.ruleAny);
-    const stocks = fixed.length > 0 ? Math.min(...fixed.map((e) => e.stocks)) : 3;
+    // O-NEW97: タイム制はストック 99 本 (1v1 版と同じ理由)。
+    const qpMode = fixed.length > 0 && fixed.every((e) => e.qpMode === "time") ? "time" : "stock";
+    const stocks = qpMode === "time" ? 99 : (fixed.length > 0 ? Math.min(...fixed.map((e) => e.stocks)) : 3);
     const nonZeroTimes = fixed.map((e) => e.timeLimit).filter((t) => t > 0);
     const timeLimit = fixed.length === 0 ? 420 : nonZeroTimes.length > 0 ? Math.min(...nonZeroTimes) : 0;
     const hpVals = [entryA, entryB].map((e) => e.staminaHp || 0).filter((h) => h > 0);
@@ -30825,7 +31052,7 @@ app.prepare().then(() => {
     const slotCharIds = [entryA.charId, entryA.coopCharId, entryB.charId, entryB.coopCharId];
     const match = {
       id, status: "fighting", stageId, stageForm, quickplay: true, elite,
-      maxPlayers: 4, coop: true,
+      maxPlayers: 4, coop: true, qpMode,
       rematchAllowed: false,
       stocks, timeLimit, staminaHp, fsMeterOn, itemsOn, teamMode, launchRate, hazardsOn, handicaps, underdogBoost, teams, pausing: false, // O-NEW84: オンライン対戦ではポーズ不可 (従来は pausing 未設定でポーズ可だった)。
       state: fighterCreateMatchState({ stageId, players: slotCharIds.map((charId, i) => ({ name: names[i < 2 ? 0 : 1], charId, team: teams[i] })), stocks, timeLimit, staminaHp, fsMeterOn, itemsOn, teamMode, launchRate, hazardsOn, handicaps, underdogBoost }),
@@ -30858,7 +31085,7 @@ app.prepare().then(() => {
         const slotEntry = slotEntries[j];
         opponents.push({ name: names[j < 2 ? 0 : 1], userId: slotEntry.userId, slot: j + 1 });
       }
-      io.to(sockets[i].id).emit("fighter:start", { matchId: id, stageId, stageForm, you, opponentName: opponents[0] ? opponents[0].name : "対戦相手", opponentId: opponents[0] ? opponents[0].userId : null, opponents, playerCount: 4, quickplay: true, elite, colors: match.colors, fsMeterOn, itemsOn, teamMode, launchRate, hazardsOn, teams, coop: true, coopSlot: i === 0 ? 2 : 4, pausing: false });
+      io.to(sockets[i].id).emit("fighter:start", { matchId: id, stageId, stageForm, you, opponentName: opponents[0] ? opponents[0].name : "対戦相手", opponentId: opponents[0] ? opponents[0].userId : null, opponents, playerCount: 4, quickplay: true, qpMode, elite, colors: match.colors, fsMeterOn, itemsOn, teamMode, launchRate, hazardsOn, teams, coop: true, coopSlot: i === 0 ? 2 : 4, pausing: false });
     }
     // 2026-11-27: カウントダウン同期のためレディアップゲートを付ける
     // (fighterSetReadyGate: クイックプレイ 10秒・ready-wait 無し)。
@@ -30888,9 +31115,9 @@ app.prepare().then(() => {
       return false;
     }
     for (const e of entries) fighterQuickplayQueue.delete(e.userId);
-    // P1-3: 全員のステージ希望でステージを決める。希望なしなら全ステージからランダム。
-    const resolvedStage = fighterResolveStageWishesN(entries.map((e) => e.stageWishes));
-    let stageId = resolvedStage || FIGHTER_STAGES[Math.floor(Math.random() * FIGHTER_STAGES.length)].id;
+    // O-NEW94: クイックプレイのステージは特定ステージの希望を使わない
+    // (本家は形式希望のみ)。全ステージからランダムに決める。
+    let stageId = FIGHTER_STAGES[Math.floor(Math.random() * FIGHTER_STAGES.length)].id;
     // N-STAGEFORM: 形式は全員の希望を畳み込む (2 人版の解決を連鎖)。
     let stageForm = "random";
     for (const e of entries) stageForm = fighterResolveStageForm(stageForm, e.stageForm);
@@ -30899,7 +31126,9 @@ app.prepare().then(() => {
     // ルール: おまかせ以外の中でストックの少ない方・時間の短い方に合わせる
     // (時間なし=0 は最も長い扱い。両方なしなら 0。全部おまかせなら既定)。
     const fixed = entries.filter((e) => !e.ruleAny);
-    const stocks = fixed.length > 0 ? Math.min(...fixed.map((e) => e.stocks)) : 3;
+    // O-NEW97: タイム制はストック 99 本 (1v1 版と同じ理由)。
+    const qpMode = fixed.length > 0 && fixed.every((e) => e.qpMode === "time") ? "time" : "stock";
+    const stocks = qpMode === "time" ? 99 : (fixed.length > 0 ? Math.min(...fixed.map((e) => e.stocks)) : 3);
     const nonZeroTimes = fixed.map((e) => e.timeLimit).filter((t) => t > 0);
     const timeLimit = fixed.length === 0 ? 420 : nonZeroTimes.length > 0 ? Math.min(...nonZeroTimes) : 0;
     // O-HP: 体力制の折衷。体力制希望があれば HP の小さい方、なければ % 制。
@@ -30939,7 +31168,7 @@ app.prepare().then(() => {
     const elite = entries.every((e) => !!e.elite);
     const match = {
       id, status: "fighting", stageId, stageForm, quickplay: true, elite,
-      maxPlayers: entries.length,
+      maxPlayers: entries.length, qpMode,
       rematchAllowed: !elite,
       // N-0706-NEW2: リマッチ時のステージ再抽選用に全員の優先ルールを残す。
       qpStageWishes: entries.map((e) => e.stageWishes),
@@ -30972,7 +31201,7 @@ app.prepare().then(() => {
         if (j === i) continue;
         opponents.push({ name: names[j], userId: entries[j].userId, slot: j + 1 });
       }
-      io.to(sockets[i].id).emit("fighter:start", { matchId: id, stageId, stageForm, you: i + 1, opponentName: opponents[0] ? opponents[0].name : "対戦相手", opponentId: opponents[0] ? opponents[0].userId : null, opponents, playerCount: entries.length, quickplay: true, elite, colors: match.colors, fsMeterOn, itemsOn, teamMode, launchRate, hazardsOn, teams, pausing: false });
+      io.to(sockets[i].id).emit("fighter:start", { matchId: id, stageId, stageForm, you: i + 1, opponentName: opponents[0] ? opponents[0].name : "対戦相手", opponentId: opponents[0] ? opponents[0].userId : null, opponents, playerCount: entries.length, quickplay: true, qpMode, elite, colors: match.colors, fsMeterOn, itemsOn, teamMode, launchRate, hazardsOn, teams, pausing: false });
     }
     // 2026-11-27: カウントダウン同期のためレディアップゲートを付ける
     // (fighterSetReadyGate: クイックプレイ 10秒・ready-wait 無し)。
@@ -31305,18 +31534,20 @@ app.prepare().then(() => {
 
 
   // V-2417-NEW1 / FS-NEW5: 切り札 (Final Smash) の発動中かどうか。
-  // 実在するエンジン状態だけを読む: fsTriggerT (発動直後の 1.0 秒ウィンドウ) と
-  // state.fsActive (将来の発動フラグ)。旧版は存在しないフィールド fsT・
-  // finalSmashT と存在しない behavior "allOutAttack"・"gigaslash" を読んでいたため
-  // 常に false だった。"gigaslash" はヒーローの切りふだで、ヒーローは xcord の
-  // 20 キャラにいないため参照を除去。なお fsStandby (メーター満タンの待機中) は
-  // 発動中ではないためポーズを妨げない。クライアント側の isFinalSmashActive と同じ判定。
+  // V-2911-NEW204: ポーズを禁じるのはオールアウトアタック（ジョーカー）と
+  // スーパーノヴァ（セフィロス。xcord 内のIDは "supernova"。本家のギガスラッシュ
+  // 相当で、"gigaslash" はヒーローの切りふだで xcord の20キャラにいない）の
+  // 2技の発動中のみ。それ以外の切りふだではポーズ可（禁じられるのはポーズ中の
+  // カメラ操作だけ。クライアント側の isPauseBlockingFinalSmashActive と同じ判定）。
+  // 旧版は fsTriggerT > 0 で全切りふだを弾いていたため本家より広かった。
+  // fsStandby（メーター満タンの待機中）は発動中ではないため妨げない。
+  // s.fsActive === true（将来の発動フラグ）はIDが付かないため2技か判定できず、
+  // 現状サーバーがこのフラグを立てる箇所もないため見ない。
   function fighterIsFinalSmashActive(match) {
     const s = match.state;
     if (!s) return false;
-    if (s.fsActive === true) return true;
     for (const f of s.fighters ?? []) {
-      if (typeof f.fsTriggerT === "number" && f.fsTriggerT > 0) return true;
+      if (f.fsActive === "allOutAttack" || f.fsActive === "supernova") return true;
     }
     return false;
   }
@@ -31783,37 +32014,20 @@ app.prepare().then(() => {
     return out;
   }
 
-  // P1-3: 両者のステージ希望を解決する。重なりがあればその中からランダム、
-  // 無ければ両者の和集合からランダム、両方空なら null (全ステージからランダムの合図)。
-  // クライアント (fighterNet.ts) の resolveStageWishes と同じロジック。
-  function fighterResolveStageWishes(creator, joiner) {
-    const a = fighterSanitizeStageWishes(creator);
-    const b = fighterSanitizeStageWishes(joiner);
-    if (a.length === 0 && b.length === 0) return null;
-    const overlap = a.filter((s) => b.includes(s));
-    const pool = overlap.length > 0 ? overlap : [...new Set([...a, ...b])];
-    return pool[Math.floor(Math.random() * pool.length)];
-  }
-  // N-FFA-ONLINE: 3〜4人乱闘用のステージ希望解決。全員の共通部分があれば
-  // そこから、なければ和集合からランダムに選ぶ。全員希望なしなら null。
-  function fighterResolveStageWishesN(lists) {
-    const sanitized = lists.map((l) => fighterSanitizeStageWishes(l));
-    const nonEmpty = sanitized.filter((l) => l.length > 0);
-    if (nonEmpty.length === 0) return null;
-    let overlap = nonEmpty[0].slice();
-    for (let i = 1; i < nonEmpty.length; i++) overlap = overlap.filter((s) => nonEmpty[i].includes(s));
-    const pool = overlap.length > 0 ? overlap : [...new Set(nonEmpty.flat())];
-    return pool[Math.floor(Math.random() * pool.length)];
-  }
+  // O-NEW94: 特定ステージの希望による解決 (旧 P1-3 の fighterResolveStageWishes /
+  // fighterResolveStageWishesN) は廃止。クイックプレイのステージは形式希望
+  // (fighterResolveStageForm) だけで決め、全ステージからランダムに選ぶ。
+  // 旧形式の希望が送られてきても無視する。fighterSanitizeStageWishes は
+  // コード対戦の作成時 (fighter:create) で使うため残す。
   // N-0706-NEW2: クイックプレイのリマッチ用ステージ再抽選 (本家は優先ルールに
-  // 従って選び直す)。保存しておいた各プレイヤーのステージ希望・形式希望から
-  // 初戦と同じ解決ルールで決め直す。希望が無ければ全ステージからランダム。
+  // 従って選び直す)。保存しておいた各プレイヤーの形式希望から初戦と
+  // 同じ解決ルールで決め直す。ステージは全ステージからランダム。
   // 形式が小戦場ならステージ自体を小戦場にする (初戦と同じ)。
   // 再抽選の結果として前試合と同じステージになることもある (偶然)。
   function fighterPickQuickplayRematchStage(match) {
-    const wishes = Array.isArray(match.qpStageWishes) ? match.qpStageWishes : [];
-    const resolved = fighterResolveStageWishesN(wishes);
-    let stageId = resolved || FIGHTER_STAGES[Math.floor(Math.random() * FIGHTER_STAGES.length)].id;
+    // O-NEW94: リマッチも特定ステージの希望を使わない (本家は形式希望のみ)。
+    // 保存済みの旧形式の希望 (qpStageWishes) があっても無視する。
+    let stageId = FIGHTER_STAGES[Math.floor(Math.random() * FIGHTER_STAGES.length)].id;
     let stageForm = "random";
     const forms = Array.isArray(match.qpStageForms) ? match.qpStageForms : [];
     for (const f of forms) stageForm = fighterResolveStageForm(stageForm, f);
@@ -34075,16 +34289,13 @@ setInterval(() => {
             if (match.state.fighters[coopSlot]) match.state.fighters[coopSlot].team = match.teams[coopSlot];
           }
         }
-        // P1-3: 両者のステージ希望でステージを決め直す。決まったステージが
-        // 作成者の仮ステージと違う場合は、試合状態をそのステージで作り直す
-        // (キャラ・ストック・制限時間は引き継ぐ)。両方希望なし (旧クライアント)
-        // の場合は null が返り、作成者のステージのままにする。
+        // O-NEW94: ステージの決め直しはしない (作成時のステージのまま)。
+        // 旧 P1-3 の両者の希望による決め直しは廃止 (本家は形式希望のみ)。
         // N-HOSTSTAGE: コード対戦 (アリーナ相当) は本家通りホストのステージ
         // 決め打ちをしない。参加者の stageId は stagePicks に記録し、開始時に
-        // 種別で決める (下記)。クイックプレイは従来通り両者の希望で解決する。
-        const resolvedStage = match.quickplay
-          ? fighterResolveStageWishes(match.stageWishes, payload?.stageWishes)
-          : null;
+        // 種別で決める (下記)。O-NEW94: クイックプレイも特定ステージの希望で
+        // 決め直さない (作成時に形式希望だけで決めたステージのままにする)。
+        const resolvedStage = null;
         if (resolvedStage && resolvedStage !== match.stageId) {
           const stocks = match.state.fighters[0] ? match.state.fighters[0].stocks : 3;
           const timeLimit = match.state.timeLimit ?? 0;
@@ -34223,14 +34434,18 @@ setInterval(() => {
         const charId = typeof payload?.charId === "string" && FIGHTER_CHARACTERS[payload.charId] ? payload.charId : "mario";
         // O-COOP: 協力プレイの相方キャラ (生の値。teamMode・playerCount 判明後に有効化する)。
         const coopCharIdRaw = typeof payload?.coopCharId === "string" && FIGHTER_CHARACTERS[payload.coopCharId] ? payload.coopCharId : null;
-        // O-RULE: クイックプレイのルールは本家の範囲 (ストック 1〜3本・制限時間 2:00〜7:00)。
-        // N-QP-TIME230: 2:00/2:30 を追加 (本家は 2:00〜7:00)。なし=0 は最も長い
-        // 7:00 に、1分以下は 2:00 に、9〜12分は 7:00 に寄せる。
+        // O-NEW97: クイックプレイのルールはタイム制／ストック制の2系統
+        // (本家 SmashWiki「Quickplay」: タイム制は 2:00/2:30/3:00・ストックなし、
+        // ストック制は 1〜3本・3:00〜7:00)。旧クライアントや保存済みの無効な
+        // 組み合わせ (ストック戦 2:00 等) はここで正規化する (ストック制 3:00)。
         // コード招待戦 (fighter:create) は従来の広い範囲のまま。
-        const stocks = typeof payload?.stocks === "number" ? Math.max(1, Math.min(3, Math.floor(payload.stocks))) : 3;
-        const timeLimit = typeof payload?.timeLimit === "number"
-          ? (Math.floor(payload.timeLimit) === 0 ? 420 : Math.max(120, Math.min(420, Math.floor(payload.timeLimit))))
-          : 420;
+        const qpMode = payload?.qpMode === "time" ? "time" : "stock";
+        const stocks = qpMode === "time" ? 3 : (typeof payload?.stocks === "number" ? Math.max(1, Math.min(3, Math.floor(payload.stocks))) : 3);
+        const timeLimit = qpMode === "time"
+          ? fighterSnapQpTimeModeTime(payload?.timeLimit)
+          : (typeof payload?.timeLimit === "number"
+            ? (Math.floor(payload.timeLimit) === 0 ? 420 : Math.max(180, Math.min(420, Math.floor(payload.timeLimit))))
+            : 420);
         // O-HP: 体力制の希望 (0 = % 制、100/150/200/250/300)。それ以外は 0 に寄せる。
         const staminaHp = [100, 150, 200, 250, 300].includes(Math.floor(payload?.staminaHp ?? 0)) ? Math.floor(payload.staminaHp) : 0;
         // §3.3.4: 入場時の RTT を測る。300ms超・計測不能なら入れない。
@@ -34246,8 +34461,10 @@ setInterval(() => {
         const region = fighterRegionFromTimeZone(payload?.timeZone);
         // P1-4: このキャラでエリートかどうかをキュー入り時に判定して持つ。
         const elite = fighterIsElite(charId, ratingRow.rating, ratingRow.wins, ratingRow.losses);
-        // P1-3: ステージ希望 (第1〜第3希望) をキュー項目に保存する。
-        const stageWishes = fighterSanitizeStageWishes(payload?.stageWishes);
+        // O-NEW94: クイックプレイは特定ステージの希望を受け付けない
+        // (本家は形式希望のみ)。旧形式の希望が送られてきても無視し、
+        // エラーにはしない。stageForm だけをキュー項目に保存する。
+        const stageWishes = [];
         // N-STAGEFORM: ステージ形式の希望もキュー項目に保存する。
         const stageForm = fighterSanitizeStageForm(payload?.stageForm);
         // N-FFA-ONLINE / N-FFA-58-S3: 乱闘の希望人数 (3〜8。それ以外は 1v1)。
@@ -34275,7 +34492,7 @@ setInterval(() => {
         // O-QOFF: ルールおまかせのときは相手のルールを採用する
         // (下記 fighterStartQuickplayMatch。ルールは送られてこない)。
         const ruleAny = payload?.ruleAny === true;
-        const entry = { userId, socketId: socket.id, charId, stocks, timeLimit, staminaHp, rating, elite, stageWishes, stageForm, ruleAny, playerCount, fsMeterOn, itemsOn, teamMode, launchRate, hazardsOn, handicaps, underdogBoost, coopCharId, coopRating, region, blockedIds, joinedAt: Date.now(), rttMs: rtt, lastPingAt: Date.now(), color: fighterColorOf(payload) };
+        const entry = { userId, socketId: socket.id, charId, stocks, timeLimit, qpMode, staminaHp, rating, elite, stageWishes, stageForm, ruleAny, playerCount, fsMeterOn, itemsOn, teamMode, launchRate, hazardsOn, handicaps, underdogBoost, coopCharId, coopRating, region, blockedIds, joinedAt: Date.now(), rttMs: rtt, lastPingAt: Date.now(), color: fighterColorOf(payload) };
         fighterQuickplayQueue.set(userId, entry);
         fighterQuickplayTryMatch();
         if (!fighterQuickplayQueue.has(userId)) {

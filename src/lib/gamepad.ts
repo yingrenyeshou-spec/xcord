@@ -175,3 +175,12 @@ export function firstPressedPadButton(pad: Gamepad | null): number {
   if (!pad) return -1;
   return pad.buttons.findIndex((b) => b?.pressed);
 }
+
+// ---- キーボード Cスティック (O-NEW92) ----
+// FighterGame.tsx の applyCStickInput と同一の挙動: キー→方向の算出だけ
+// ここで行い、モード別の挙動は applyCStickDir に集約する。方向の優先順は
+// ローカルと同じ上→下→左→右。FighterOnline の 60Hz 入力ループから呼ぶ。
+export function applyKeyboardCStickInput(p1: FighterInput, keys: Set<string>, cs: CStickConfig, st: CStickState, nowS: number): void {
+  const dir = keys.has(cs.up) ? -2 : keys.has(cs.down) ? 2 : keys.has(cs.left) ? -1 : keys.has(cs.right) ? 1 : 0;
+  applyCStickDir(p1, dir, cs, st, nowS);
+}

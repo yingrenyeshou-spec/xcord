@@ -1,6 +1,7 @@
 // VS画面 (Team B・2026-11-27)。オンライン (FighterOnline.tsx) と
 // ローカル (FighterGame.tsx・Team A) で同じ見た目・構成にするための共有部品。
-// 本家スマブラSPのVS画面にならい、左右にキャラ、中央に VS、下に進捗の数字だけを出す。
+// 本家スマブラSPのVS画面にならい、左右にキャラ、中央に VS を出す。
+// 読み込み待ちはスピナーだけにする (V-2911-NEW207: 本家のVS画面に進捗の数字は出ない)。
 // 説明文・ヒント文・「〜しています」系の文言は出さない (AIっぽいUIにしないため)。
 // ポートレートは /fighter-renders/<char>.png.b64 から読む (FighterOnline の
 // loadFighterRender と同じ URL 形式。ドンキーコングだけ dk.png.b64)。
@@ -165,14 +166,15 @@ function VsPlayerPanel({ player, ready }: { player: FighterVsPlayer; ready: bool
 export function FighterVsScreen({
   players,
   stageName,
-  progress,
   myReady,
   oppReady,
   onLeave,
 }: {
   players: FighterVsPlayer[];
   stageName: string;
-  /** 両プレイヤーの読み込み進捗 (NEW24)。 */
+  /** 両プレイヤーの読み込み進捗 (NEW24)。表示には使わない (V-2911-NEW207)。
+      呼び出し側の型を変えないため引数としては残す。待ち判定自体は呼び出し側が
+      progress / myReady / oppReady で行う。 */
   progress: FighterVsLoadProgress;
   /** 自分の読み込み完了。 */
   myReady: boolean;
@@ -180,10 +182,6 @@ export function FighterVsScreen({
   oppReady: boolean | null;
   onLeave: () => void;
 }) {
-  const loaded = progress.myLoaded + progress.oppLoaded;
-  const total = progress.myTotal + progress.oppTotal;
-  const missing = progress.myMissing + progress.oppMissing;
-  const pct = total > 0 ? Math.min(100, Math.round((loaded / total) * 100)) : 0;
   const two = players.length === 2;
   return (
     <div className="relative overflow-hidden rounded-2xl border border-white/10 bg-gradient-to-b from-slate-950 via-slate-900 to-black px-3 py-6 sm:px-8 sm:py-8">
@@ -212,45 +210,13 @@ export function FighterVsScreen({
           </div>
         </div>
       )}
-      <div className="mx-auto mt-6 max-w-md">
-        <div className="text-center tabular-nums">
-          <span className="fg-font text-2xl font-black text-white sm:text-3xl">{loaded}</span>
-          <span className="fg-font mx-1 text-lg font-black text-white/75">/</span>
-          <span className="fg-font text-2xl font-black text-white/85 sm:text-3xl">
-            {total > 0 ? total : "…"}
-          </span>
-          {total > 0 ? (
-            <span className="ml-2 text-sm font-bold text-white/60">欠け {missing}</span>
-          ) : null}
-        </div>
-        <div className="mt-2 h-2 overflow-hidden rounded-full bg-white/10">
-          <div
-            className="h-full rounded-full bg-gradient-to-r from-red-500 via-amber-400 to-emerald-400 transition-[width] duration-200"
-            style={{ width: `${pct}%` }}
-          />
-        </div>
-        <div className="mt-2 flex items-center justify-center gap-4 text-sm font-bold tabular-nums text-white/85">
-          <span>
-            自分{" "}
-            {progress.myLoaded}
-            <span className="text-white/60">/</span>
-            {progress.myTotal > 0 ? progress.myTotal : "…"}
-            {progress.myMissing > 0 ? <span className="text-white/60"> (欠け {progress.myMissing})</span> : null}
-          </span>
-          <span>
-            相手{" "}
-            {progress.oppKnown ? (
-              <>
-                {progress.oppLoaded}
-                <span className="text-white/60">/</span>
-                {progress.oppTotal > 0 ? progress.oppTotal : "…"}
-                {progress.oppMissing > 0 ? <span className="text-white/60"> (欠け {progress.oppMissing})</span> : null}
-              </>
-            ) : (
-              "?"
-            )}
-          </span>
-        </div>
+      {/* V-2911-NEW207: 本家のVS画面には読み込み進捗の数字が出ないため、合計の
+          数字・欠け数・プログレスバー・自分／相手の内訳の表示を消し、読み込み待ちは
+          スピナーだけにする。読み込み状態の判定自体 (呼び出し側の progress /
+          myReady / oppReady による待機) は残し、表示だけを消す。
+          本家のVS画面が読み込み中に何を表示するかは未確認のため、スピナーだけにする判断。 */}
+      <div className="mt-6 flex justify-center">
+        <span className="fg-spin inline-block h-8 w-8 rounded-full border-4 border-white/40 border-t-white" aria-label="読み込み中" />
       </div>
       <div className="mt-5 text-center">
         <button

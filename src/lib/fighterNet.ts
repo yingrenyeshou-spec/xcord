@@ -152,6 +152,8 @@ export type FighterRuleset = {
   mode?: string;
   stocks: number;
   timeLimit: number;
+  /** S-2911-NEW125: タイム戦 (本家 Time)。true のとき無限ストック・ポイント制。 */
+  timeBattle?: boolean;
   staminaHp: number;
   fsMeterOn: boolean;
   itemsOn?: boolean;
@@ -590,7 +592,9 @@ export type FighterQuickplayRemovedInfo = {
  * - 両者とも希望が無ければ全ステージからランダム (現行と同じ)。
  * 解決はサーバー側が試合開始時に行う (部屋作成時には参加者がまだいないため、
  * 作成者の希望だけでは決められない)。以下の純粋関数はその仕様で、
- * サーバー側は同じロジックを持つこと。クライアントはプレビュー・検証用。 */
+ * サーバー側は同じロジックを持つこと。クライアントはプレビュー・検証用。
+ * O-NEW94: クイックプレイでは特定ステージの希望は使わない (本家は形式希望
+ * のみ)。以下の関数はコード対戦の作成・参加 (buildStageWishes 経由) 用に残す。 */
 export type FighterStageWishes = string[];
 
 /** P1-3: ステージ希望を正規化する (最大3件・重複除去・不正IDを落とす)。
@@ -613,7 +617,9 @@ export function buildStageWishes(first: string, extra: string[]): string[] {
 }
 
 /** P1-3: 両者のステージ希望から使うステージを決める (純粋関数)。
- * 両方空なら null を返す (全ステージからランダムにする合図)。 */
+ * 両方空なら null を返す (全ステージからランダムにする合図)。
+ * O-NEW94: クイックプレイでは使わない (本家は形式希望のみ)。サーバー側の
+ * 対応関数も廃止済み。コード対戦の作成・参加では buildStageWishes を使う。 */
 export function resolveStageWishes(creatorWishes: string[], joinerWishes: string[]): string | null {
   const c = [...new Set(creatorWishes)];
   const j = [...new Set(joinerWishes)];
@@ -902,7 +908,7 @@ let matchQuickplay = false;
 // 再接続時にキューから外れている (サーバーが古い socketId の項目を掃除する)
 // ため、connect 時に同じ条件で入り直す。
 let qpQueued = false;
-let qpLastOpts: { charId?: CharacterId; stocks?: number; timeLimit?: number; stageWishes?: string[]; ruleAny?: boolean; staminaHp?: number; stageForm?: FighterStageForm; playerCount?: number; fsMeterOn?: boolean; itemsOn?: boolean; teamMode?: boolean; coopCharId?: CharacterId } = {};
+let qpLastOpts: { charId?: CharacterId; stocks?: number; timeLimit?: number; qpMode?: "stock" | "time"; stageWishes?: string[]; ruleAny?: boolean; staminaHp?: number; stageForm?: FighterStageForm; playerCount?: number; fsMeterOn?: boolean; itemsOn?: boolean; teamMode?: boolean; coopCharId?: CharacterId } = {};
 let latestState: MatchState | null = null;
 let inputTimer: ReturnType<typeof setInterval> | null = null;
 let seq = 0;
@@ -1108,6 +1114,8 @@ export type FighterReplayConfig = {
   players: { name: string; charId: CharacterId; team?: number; isCpu?: boolean; cpuLevel?: number }[];
   stocks: number;
   timeLimit: number;
+  /** S-2911-NEW125: タイム戦 (オンライン未配線。サーバー側の移植待ち)。 */
+  timeBattle?: boolean;
   staminaHp: number;
   fsMeterOn: boolean;
   itemsOn: boolean;
@@ -1809,8 +1817,9 @@ export async function recoverMatch(): Promise<FighterAck> {
  * 入れない (error: "unstable")。入れたら { ok: true, queued: true }、
  * 入った瞬間にマッチしたら { ok: true, matched: true } が返る。
  * 切断ペナルティの警告は FighterAck の warning に載る。
- * P1-3: stageWishes (第1〜第3希望) も送る。サーバーがマッチ時に両者の
- * 希望を解決する (未対応ならランダム)。
+ * O-NEW94: クイックプレイは特定ステージの希望を送らない (本家は形式希望
+ * のみ。stageForm で送る)。stageWishes 引数は互換のため残すが、送っても
+ * サーバーが無視する (クライアントは [] を渡すこと)。
  * O-QOFF: ruleAny が true のときはストック・制限時間を送らない
  * (サーバーは既定値で受け、相手のルールを採用する)。
  * N-FFA-ONLINE: playerCount (3/4) で乱闘を希望できる。サーバーが
@@ -1819,14 +1828,17 @@ export async function recoverMatch(): Promise<FighterAck> {
  * アイテム・チーム戦を希望できる (チーム戦は 4 人のときだけ有効)。
  * S-2211-02/03-B: launchRate / hazardsOn でふっとび率・ハザードも希望できる。
  * ruleAny のときは送らない (相手のルールを採用する)。 */
-export async function joinQuickplay(charId?: CharacterId, stocks?: number, timeLimit?: number, stageWishes?: string[], ruleAny?: boolean, color?: number, staminaHp?: number, stageForm?: FighterStageForm, playerCount?: number, fsMeterOn?: boolean, itemsOn?: boolean, teamMode?: boolean, coopCharId?: CharacterId, launchRate?: number, hazardsOn?: boolean, handicaps?: number[], underdogBoost?: boolean): Promise<FighterAck> {
+export async function joinQuickplay(charId?: CharacterId, stocks?: number, timeLimit?: number, stageWishes?: string[], ruleAny?: boolean, color?: number, staminaHp?: number, stageForm?: FighterStageForm, playerCount?: number, fsMeterOn?: boolean, itemsOn?: boolean, teamMode?: boolean, coopCharId?: CharacterId, launchRate?: number, hazardsOn?: boolean, handicaps?: number[], underdogBoost?: boolean, qpMode?: "stock" | "time"): Promise<FighterAck> {
   bindListeners();
-  const payload: { charId?: CharacterId; stocks?: number; timeLimit?: number; stageWishes?: string[]; ruleAny?: boolean; timeZone?: string; color?: number; staminaHp?: number; stageForm?: FighterStageForm; playerCount?: number; fsMeterOn?: boolean; itemsOn?: boolean; teamMode?: boolean; coopCharId?: CharacterId; launchRate?: number; hazardsOn?: boolean; handicaps?: number[]; underdogBoost?: boolean; protocolVersion?: number } = {};
+  const payload: { charId?: CharacterId; stocks?: number; timeLimit?: number; qpMode?: "stock" | "time"; stageWishes?: string[]; ruleAny?: boolean; timeZone?: string; color?: number; staminaHp?: number; stageForm?: FighterStageForm; playerCount?: number; fsMeterOn?: boolean; itemsOn?: boolean; teamMode?: boolean; coopCharId?: CharacterId; launchRate?: number; hazardsOn?: boolean; handicaps?: number[]; underdogBoost?: boolean; protocolVersion?: number } = {};
   if (charId) payload.charId = charId;
   if (typeof color === "number") payload.color = Math.max(0, Math.min(7, Math.floor(color)));
   if (ruleAny === true) payload.ruleAny = true;
   else {
-    if (typeof stocks === "number") payload.stocks = stocks;
+    // O-NEW97: タイム制はストックなし (サーバーが 99 本で試合を作る)。
+    // ストック制のときだけ stocks を送る。
+    if (qpMode === "time") payload.qpMode = "time";
+    else if (typeof stocks === "number") payload.stocks = stocks;
     if (typeof timeLimit === "number") payload.timeLimit = timeLimit;
     // O-HP: 体力制 (100/150/200/250/300)。0 = % 制 (送らない)。ruleAny の
     // ときは送らない (相手のルールを採用する。サーバーが 0 を「希望なし」と扱う)。
