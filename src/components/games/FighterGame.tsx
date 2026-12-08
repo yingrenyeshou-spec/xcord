@@ -10359,6 +10359,9 @@ function drawFighterConditionFront(ctx: Ctx, f: MatchState["fighters"][number], 
 
   // レイジの視覚表現 [V-R1]: 100% から体が赤く点滅し湯気を出す。150% で最大。
   // カズヤのレイジドライブ (上のブロック) とは別で、全キャラ共通。
+  // V-2911-NEW216 (訂正): 100% からの赤点滅＋湯気は全キャラ共通で本家通り
+  // (SmashWiki「Rage」頁 L7-9)。「赤オーラはカズヤ限定」は誤り (カズヤ限定なのは
+  // 別の engulfing red aura＋名前の赤光)。100% 開始・150% で最大を維持する。
   if (f.damage >= 100 && f.stocks > 0 && f.respawn <= 0) {
     const rageP = Math.min(1, (f.damage - 100) / 50); // 100%→0、150%→1
     const pulse = 0.5 + 0.5 * Math.sin(t * (8 + rageP * 6));
@@ -10675,6 +10678,16 @@ function drawFighter(ctx: Ctx, f: MatchState["fighters"][number], t: number, pla
   ctx.shadowColor = "rgba(0,0,0,0.65)";
   ctx.shadowBlur = 14;
   ctx.shadowOffsetY = 5;
+  // V-2911-NEW218: パリィ成功時の共通ポーズ身ぶり (本家は固有ポーズだがキャラ別
+  // フレームがないため、parryFlash の 0.4 秒間だけ足元を軸に上体をわずかに反らす
+  // 共通の姿勢変化で近似。フラッシュの色 (白か)・継続時間・画面暗転は未確認のため、
+  // 色は現行の黄色系を維持し、時間は parryFlash 0.4 秒に合わせる)。
+  if (f.parryFlash > 0) {
+    const parryP = f.parryFlash / 0.4;
+    ctx.translate(cx + hitShx, cy + hitShy + f.h / 2);
+    ctx.rotate(-drawFacing * 0.05 * parryP);
+    ctx.translate(-(cx + hitShx), -(cy + hitShy + f.h / 2));
+  }
   if (buried) {
     // 埋まっている: 地面のライン (足元) より下を切り取り、頭と肩と腕だけ見せる。
     ctx.save();
@@ -11957,12 +11970,17 @@ function PortraitCanvas({ charId, size = 72, face = false, full = false, filter 
   return <canvas ref={ref} style={{ width: size, height: size, filter: filter || undefined }} />;
 }
 
-// V-H27: タイマーはセンチ秒付き (本家は H:MM:SS.cs。xcord の制限時間は最大 12 分のため時なしで M:SS.cs)。
+// V-2911-NEW217: タイマーは 1時間以上のときだけ H:MM:SS.cs、1時間未満は M:SS.cs
+// (SmashWiki「Match timer」L12-15 の H:MM:SS.cs 形式＋頁頭画像の目視: 1時間未満は
+// 「2:30.00」(時の桁なし)、1時間以上は「1:36:56.96」。本家は1時間未満は時の桁なし)。
+// 1時間以上のとき分は2桁ゼロ埋め、秒・センチ秒も2桁を維持。
 function fmtTime(sec: number): string {
   const clamped = Math.max(0, sec);
-  const m = Math.floor(clamped / 60);
+  const h = Math.floor(clamped / 3600);
+  const m = Math.floor((clamped % 3600) / 60);
   const s = Math.floor(clamped % 60);
   const cs = Math.floor((clamped * 100) % 100);
+  if (h > 0) return `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}.${String(cs).padStart(2, "0")}`;
   return `${m}:${String(s).padStart(2, "0")}.${String(cs).padStart(2, "0")}`;
 }
 
@@ -12638,11 +12656,11 @@ export default function FighterGame({ initialMode, onBackToTitle, demo }: Fighte
     return {
       // O-HP: 体力制の残り HP (hp) とルールの staminaHp。% 制では hp = 0・staminaHp = 0。
       // V-H25/V-H26/V-H21: レイジ・目の発光・メーター裏判定を HUD に載せる。
-      p1: { name: m.fighters[0].name, damage: m.fighters[0].damage, hp: m.fighters[0].hp ?? 0, stocks: m.fighters[0].stocks, charId: m.fighters[0].charId, steve: steveHudData(m.fighters[0]), wing: wingHudData(m.fighters[0]), rob: robHudData(m.fighters[0]), mac: macHudData(m.fighters[0]), joker: jokerHudData(m.fighters[0]), rage: isRaging(m.fighters[0]), eyeGlow: eyeGlowFor(m.fighters[0]), nearHud: fighterBehindMeter(m.fighters[0], camRef.current, "left") || fighterBehindMeter(m.fighters[1], camRef.current, "left"), fsMeter: m.fighters[0].fsMeter ?? 0, fsTriggerT: m.fighters[0].fsTriggerT ?? 0, fsStandby: m.fighters[0].fsStandby ?? false, team: m.fighters[0].team ?? -1, everDamaged: m.fighters[0].everDamaged ?? false, totalHeal: m.fighters[0].totalHeal ?? 0, peakDamage: m.fighters[0].peakDamage ?? 0, maxLaunchDist: m.fighters[0].maxLaunchDist ?? 0, longestNoAttack: m.fighters[0].longestNoAttack ?? 0, lastAttackAt: m.fighters[0].lastAttackAt ?? 0 },
-      p2: { name: m.fighters[1].name, damage: m.fighters[1].damage, hp: m.fighters[1].hp ?? 0, stocks: m.fighters[1].stocks, charId: m.fighters[1].charId, steve: steveHudData(m.fighters[1]), wing: wingHudData(m.fighters[1]), rob: robHudData(m.fighters[1]), mac: macHudData(m.fighters[1]), joker: jokerHudData(m.fighters[1]), rage: isRaging(m.fighters[1]), eyeGlow: eyeGlowFor(m.fighters[1]), nearHud: fighterBehindMeter(m.fighters[0], camRef.current, "right") || fighterBehindMeter(m.fighters[1], camRef.current, "right"), fsMeter: m.fighters[1].fsMeter ?? 0, fsTriggerT: m.fighters[1].fsTriggerT ?? 0, fsStandby: m.fighters[1].fsStandby ?? false, team: m.fighters[1].team ?? -1, everDamaged: m.fighters[1].everDamaged ?? false, totalHeal: m.fighters[1].totalHeal ?? 0, peakDamage: m.fighters[1].peakDamage ?? 0, maxLaunchDist: m.fighters[1].maxLaunchDist ?? 0, longestNoAttack: m.fighters[1].longestNoAttack ?? 0, lastAttackAt: m.fighters[1].lastAttackAt ?? 0 },
+      p1: { name: m.fighters[0].name, damage: m.fighters[0].damage, hp: m.fighters[0].hp ?? 0, stocks: m.fighters[0].stocks, charId: m.fighters[0].charId, steve: steveHudData(m.fighters[0]), wing: wingHudData(m.fighters[0]), rob: robHudData(m.fighters[0]), mac: macHudData(m.fighters[0]), joker: jokerHudData(m.fighters[0]), rage: isRaging(m.fighters[0]), eyeGlow: eyeGlowFor(m.fighters[0]), parryGlint: m.fighters[0].parryFlash > 0, nearHud: fighterBehindMeter(m.fighters[0], camRef.current, "left") || fighterBehindMeter(m.fighters[1], camRef.current, "left"), fsMeter: m.fighters[0].fsMeter ?? 0, fsTriggerT: m.fighters[0].fsTriggerT ?? 0, fsStandby: m.fighters[0].fsStandby ?? false, team: m.fighters[0].team ?? -1, everDamaged: m.fighters[0].everDamaged ?? false, totalHeal: m.fighters[0].totalHeal ?? 0, peakDamage: m.fighters[0].peakDamage ?? 0, maxLaunchDist: m.fighters[0].maxLaunchDist ?? 0, longestNoAttack: m.fighters[0].longestNoAttack ?? 0, lastAttackAt: m.fighters[0].lastAttackAt ?? 0 },
+      p2: { name: m.fighters[1].name, damage: m.fighters[1].damage, hp: m.fighters[1].hp ?? 0, stocks: m.fighters[1].stocks, charId: m.fighters[1].charId, steve: steveHudData(m.fighters[1]), wing: wingHudData(m.fighters[1]), rob: robHudData(m.fighters[1]), mac: macHudData(m.fighters[1]), joker: jokerHudData(m.fighters[1]), rage: isRaging(m.fighters[1]), eyeGlow: eyeGlowFor(m.fighters[1]), parryGlint: m.fighters[1].parryFlash > 0, nearHud: fighterBehindMeter(m.fighters[0], camRef.current, "right") || fighterBehindMeter(m.fighters[1], camRef.current, "right"), fsMeter: m.fighters[1].fsMeter ?? 0, fsTriggerT: m.fighters[1].fsTriggerT ?? 0, fsStandby: m.fighters[1].fsStandby ?? false, team: m.fighters[1].team ?? -1, everDamaged: m.fighters[1].everDamaged ?? false, totalHeal: m.fighters[1].totalHeal ?? 0, peakDamage: m.fighters[1].peakDamage ?? 0, maxLaunchDist: m.fighters[1].maxLaunchDist ?? 0, longestNoAttack: m.fighters[1].longestNoAttack ?? 0, lastAttackAt: m.fighters[1].lastAttackAt ?? 0 },
       // S-NEW24: 3〜4人乱闘の HUD 用に全員分も載せる (p1/p2 は従来の互換用)。
       // nearHud は偶数番が左メーター・奇数番が右メーターの裏にいるかで見る。
-      players: m.fighters.map((f, i) => ({ name: f.name, damage: f.damage, hp: f.hp ?? 0, stocks: f.stocks, kos: f.kos, dealt: f.dealt, points: f.kos - (m.sds?.[i] ?? 0), charId: f.charId, steve: steveHudData(f), wing: wingHudData(f), rob: robHudData(f), mac: macHudData(f), joker: jokerHudData(f), rage: isRaging(f), eyeGlow: eyeGlowFor(f), nearHud: m.fighters.some((o) => fighterBehindMeter(o, camRef.current, i % 2 === 0 ? "left" : "right")), fsMeter: f.fsMeter ?? 0, fsTriggerT: f.fsTriggerT ?? 0, fsStandby: f.fsStandby ?? false, team: f.team ?? -1, everDamaged: f.everDamaged ?? false, totalHeal: f.totalHeal ?? 0, peakDamage: f.peakDamage ?? 0, maxLaunchDist: f.maxLaunchDist ?? 0, longestNoAttack: f.longestNoAttack ?? 0, lastAttackAt: f.lastAttackAt ?? 0 })),
+      players: m.fighters.map((f, i) => ({ name: f.name, damage: f.damage, hp: f.hp ?? 0, stocks: f.stocks, kos: f.kos, dealt: f.dealt, points: f.kos - (m.sds?.[i] ?? 0), charId: f.charId, steve: steveHudData(f), wing: wingHudData(f), rob: robHudData(f), mac: macHudData(f), joker: jokerHudData(f), rage: isRaging(f), eyeGlow: eyeGlowFor(f), parryGlint: f.parryFlash > 0, nearHud: m.fighters.some((o) => fighterBehindMeter(o, camRef.current, i % 2 === 0 ? "left" : "right")), fsMeter: f.fsMeter ?? 0, fsTriggerT: f.fsTriggerT ?? 0, fsStandby: f.fsStandby ?? false, team: f.team ?? -1, everDamaged: f.everDamaged ?? false, totalHeal: f.totalHeal ?? 0, peakDamage: f.peakDamage ?? 0, maxLaunchDist: f.maxLaunchDist ?? 0, longestNoAttack: f.longestNoAttack ?? 0, lastAttackAt: f.lastAttackAt ?? 0 })),
       staminaHp: m.staminaHp ?? 0,
       fsMeterOn: m.fsMeterOn ?? false,
       // S-2511-NEW3 (1106): チーム戦か (HUD のチームバッジ表示に使う)。
@@ -14228,13 +14246,14 @@ export default function FighterGame({ initialMode, onBackToTitle, demo }: Fighte
             (prev.ko ? prev.ko.age < 1.2 : false) === (s.ko ? s.ko.age < 1.2 : false) &&
             prev.p1.rage === s.p1.rage && prev.p2.rage === s.p2.rage &&
             prev.p1.eyeGlow === s.p1.eyeGlow && prev.p2.eyeGlow === s.p2.eyeGlow &&
+            prev.p1.parryGlint === s.p1.parryGlint && prev.p2.parryGlint === s.p2.parryGlint &&
             prev.p1.nearHud === s.p1.nearHud && prev.p2.nearHud === s.p2.nearHud &&
             // V-2417-NEW5: 3〜4人乱闘では players[2..] の nearHud も見る (p1/p2 だけだと
             // P3/P4 メーターの半透明化がこのチェックに弾かれて表示に反映されない)。
             prev.p1.fsMeter === s.p1.fsMeter && prev.p2.fsMeter === s.p2.fsMeter &&
             prev.p1.fsTriggerT === s.p1.fsTriggerT && prev.p2.fsTriggerT === s.p2.fsTriggerT &&
             prev.players.length === s.players.length &&
-            prev.players.every((pp, pi) => pp.nearHud === s.players[pi].nearHud && (pp.fsTriggerT ?? 0) === (s.players[pi].fsTriggerT ?? 0)
+            prev.players.every((pp, pi) => pp.nearHud === s.players[pi].nearHud && pp.parryGlint === s.players[pi].parryGlint && (pp.fsTriggerT ?? 0) === (s.players[pi].fsTriggerT ?? 0)
               && sameHudData(pp.steve ?? null, s.players[pi].steve ?? null)
               && sameHudData(pp.wing ?? null, s.players[pi].wing ?? null)
               && sameHudData(pp.rob ?? null, s.players[pi].rob ?? null)
@@ -16515,10 +16534,40 @@ export default function FighterGame({ initialMode, onBackToTitle, demo }: Fighte
               </div>
               <div className="flex items-end gap-2">
                 {/* V-H19: ％の横に斜めポートレート (本家は angled portrait)。 */}
-                <span className="mb-0.5 shrink-0 max-[479px]:scale-[0.8] max-[479px]:origin-bottom-left">
-                  <span className={`block overflow-hidden rounded-lg${s.data.eyeGlow ? " fg-eye-glow" : ""}`} style={{ transform: "skewX(-8deg)" }}>
+                <span className="relative mb-0.5 shrink-0 max-[479px]:scale-[0.8] max-[479px]:origin-bottom-left">
+                  <span className={`relative block overflow-hidden rounded-lg${s.data.eyeGlow ? " fg-eye-glow" : ""}`} style={{ transform: "skewX(-8deg)" }}>
                     <PortraitCanvas charId={s.data.charId} size={44} face filter={colorFilterFor(s.data.charId, i === 0 ? colP1 : i === 1 ? colP2 : 0)} />
+                    {s.data.parryGlint ? (
+                      // V-2911-NEW218: パリィ成功時のポートレートの目輝き (本家: 試合前スプラッシュの
+                      // 目の輝きが一瞬表示される。Perfect shield 頁 L241-242)。HUD は約 10fps 更新の
+                      // ため parryFlash 0.4 秒の間 3〜4 回表示される。色・継続時間は未確認のため
+                      // 現行の黄色系 (白〜淡黄の星形グリント) で描く。
+                      <span className="pointer-events-none absolute inset-0 z-10" aria-hidden="true">
+                        <svg className="absolute inset-0 h-full w-full" viewBox="0 0 44 44" fill="none" style={{ filter: "drop-shadow(0 0 3px rgba(255,214,10,0.95))" }} aria-hidden="true">
+                          <path d="M15 9l1.6 4.4L21 15l-4.4 1.6L15 21l-1.6-4.4L9 15l4.4-1.6z" fill="#ffffff" />
+                          <path d="M29 9l1.6 4.4L35 15l-4.4 1.6L29 21l-1.6-4.4L23 15l4.4-1.6z" fill="#fff7ae" />
+                        </svg>
+                      </span>
+                    ) : null}
                   </span>
+                  {/* V-2911-NEW216: 120% 超でダメージメーターの肖像から煙が出る (本家: SSBU頁 L302
+                      「more than 120% damage, smoke will constantly come out of their damage meter」)。
+                      頭上の湯気 (Rage頁の steam) とは別に肖像から出す。120% 境界は未確認 (SSBU頁は
+                      more than 120%、Damage meter頁抜粋は 120% or above) のためしきい値は damage > 120。 */}
+                  {s.data.damage > 120 && (hud.staminaHp ?? 0) === 0 && [0, 1, 2].map((k) => (
+                    <span
+                      key={k}
+                      className="fg-meter-smoke"
+                      style={{
+                        left: `${12 + k * 26}%`,
+                        bottom: 34,
+                        width: 13 + (k % 2) * 5,
+                        height: 13 + (k % 2) * 5,
+                        animationDuration: `${Math.max(0.7, 1.5 - s.data.damage / 300)}s`,
+                        animationDelay: `${k * 0.25}s`,
+                      }}
+                    />
+                  ))}
                 </span>
                 {/* O-HP: 体力制では残り HP (HP 123) を出す。色は受けたダメージで決める。 */}
                 {/* D-09: 狭幅では％表示を少し縮小する (text-4xl → 480px未満は text-3xl)。 */}
