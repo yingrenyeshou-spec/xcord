@@ -3,25 +3,7 @@
  "fps": 60,
  "threshold": 14,
  "target_h": 192,
- "frames": [
-  {
-   "f": 15,
-   "file": "f0015.webp.b64",
-   "webp_bytes": 11064,
-   "b64_bytes": 14752,
-   "bbox": [
-    881,
-    2,
-    1297,
-    577
-   ],
-   "size": [
-    139,
-    192
-   ],
-   "feet_offset_y": 96
-  }
- ],
- "total_b64_bytes": 14752,
- "n_frames": 1
+ "frames": [],
+ "total_b64_bytes": 0,
+ "n_frames": 0
 }

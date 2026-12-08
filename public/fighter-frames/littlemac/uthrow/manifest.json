@@ -20,44 +20,10 @@
     192
    ],
    "feet_offset_y": 96
-  },
-  {
-   "f": 59,
-   "file": "f0059.webp.b64",
-   "webp_bytes": 8694,
-   "b64_bytes": 11592,
-   "bbox": [
-    257,
-    86,
-    451,
-    245
-   ],
-   "size": [
-    234,
-    192
-   ],
-   "feet_offset_y": 95
-  },
-  {
-   "f": 73,
-   "file": "f0073.webp.b64",
-   "webp_bytes": 3886,
-   "b64_bytes": 5184,
-   "bbox": [
-    308,
-    43,
-    375,
-    256
-   ],
-   "size": [
-    61,
-    192
-   ],
-   "feet_offset_y": 95
   }
  ],
- "n_frames": 3,
- "total_b64_bytes": 29372,
+ "n_frames": 1,
+ "total_b64_bytes": 12596,
  "t_start": 881.537,
  "seek_used": 881.536,
  "pick": "leftmost",

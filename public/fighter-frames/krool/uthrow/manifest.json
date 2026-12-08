@@ -1,44 +1,90 @@
 {
- "source": "dragdown",
+ "source": "oddjosh_krool.mp4",
  "fps": 60,
- "threshold": 14,
+ "threshold": "rembg-u2net_human_seg",
  "target_h": 192,
  "frames": [
   {
-   "f": 67,
-   "file": "f0067.webp.b64",
-   "webp_bytes": 9936,
-   "b64_bytes": 13248,
+   "f": 15,
+   "file": "f0015.webp.b64",
+   "webp_bytes": 9822,
+   "b64_bytes": 13096,
    "bbox": [
-    1,
-    0,
-    435,
-    863
+    422,
+    134,
+    565,
+    270
    ],
    "size": [
-    97,
+    202,
     192
    ],
-   "feet_offset_y": 96
+   "feet_offset_y": 95
   },
   {
-   "f": 69,
-   "file": "f0069.webp.b64",
-   "webp_bytes": 16320,
-   "b64_bytes": 21760,
+   "f": 16,
+   "file": "f0016.webp.b64",
+   "webp_bytes": 9822,
+   "b64_bytes": 13096,
    "bbox": [
-    0,
-    14,
-    762,
-    825
+    422,
+    134,
+    565,
+    270
    ],
    "size": [
-    180,
+    202,
     192
    ],
-   "feet_offset_y": 96
+   "feet_offset_y": 95
+  },
+  {
+   "f": 17,
+   "file": "f0017.webp.b64",
+   "webp_bytes": 8446,
+   "b64_bytes": 11264,
+   "bbox": [
+    231,
+    102,
+    415,
+    269
+   ],
+   "size": [
+    211,
+    192
+   ],
+   "feet_offset_y": 95
+  },
+  {
+   "f": 18,
+   "file": "f0018.webp.b64",
+   "webp_bytes": 8446,
+   "b64_bytes": 11264,
+   "bbox": [
+    231,
+    102,
+    415,
+    269
+   ],
+   "size": [
+    211,
+    192
+   ],
+   "feet_offset_y": 95
   }
  ],
- "total_b64_bytes": 35008,
- "n_frames": 2
+ "total_b64_bytes": 48720,
+ "n_frames": 4,
+ "t_start": 258.033,
+ "seek_used": 258.032,
+ "pick": "leftmost",
+ "warm": null,
+ "big_frac": null,
+ "min_w": 80,
+ "min_h": 120,
+ "bottom_trim": 10,
+ "hud_frac": 0.15,
+ "previous_sources": [
+  "dragdown"
+ ]
 }

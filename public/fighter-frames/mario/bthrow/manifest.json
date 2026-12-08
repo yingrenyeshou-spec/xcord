@@ -3,42 +3,7 @@
  "fps": 60,
  "threshold": 14,
  "target_h": 192,
- "frames": [
-  {
-   "f": 44,
-   "file": "f0044.webp.b64",
-   "webp_bytes": 29656,
-   "b64_bytes": 39544,
-   "bbox": [
-    1,
-    1,
-    814,
-    414
-   ],
-   "size": [
-    378,
-    192
-   ],
-   "feet_offset_y": 96
-  },
-  {
-   "f": 46,
-   "file": "f0046.webp.b64",
-   "webp_bytes": 12674,
-   "b64_bytes": 16900,
-   "bbox": [
-    0,
-    1,
-    358,
-    408
-   ],
-   "size": [
-    169,
-    192
-   ],
-   "feet_offset_y": 96
-  }
- ],
- "total_b64_bytes": 56444,
- "n_frames": 2
+ "frames": [],
+ "total_b64_bytes": 0,
+ "n_frames": 0
 }

@@ -64,27 +64,10 @@
     192
    ],
    "feet_offset_y": 95
-  },
-  {
-   "f": 11,
-   "file": "f0011.webp.b64",
-   "webp_bytes": 9866,
-   "b64_bytes": 13156,
-   "bbox": [
-    166,
-    125,
-    373,
-    274
-   ],
-   "size": [
-    266,
-    192
-   ],
-   "feet_offset_y": 95
   }
  ],
- "total_b64_bytes": 40600,
- "n_frames": 4,
+ "total_b64_bytes": 27444,
+ "n_frames": 3,
  "curated": true,
  "curated_kept": [
   1,

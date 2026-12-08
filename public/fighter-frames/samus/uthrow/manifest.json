@@ -1,27 +1,51 @@
 {
- "source": "dragdown",
+ "source": "smashboy_hKL6nu2g6_Q.mp4",
  "fps": 60,
- "threshold": 14,
+ "src_fps": 30,
+ "threshold": "rembg-u2net_human_seg",
  "target_h": 192,
+ "t_start": 85.95,
+ "seek_used": 85.949,
+ "pick": "leftmost",
+ "warm": null,
+ "big_frac": 0.5,
+ "min_w": 60,
+ "min_h": 90,
+ "bottom_trim": 10,
+ "hud_frac": 0.15,
  "frames": [
   {
-   "f": 16,
-   "file": "f0016.webp.b64",
-   "webp_bytes": 14254,
-   "b64_bytes": 19008,
+   "f": 17,
+   "file": "f0017.webp.b64",
+   "webp_bytes": 7828,
+   "b64_bytes": 10440,
    "bbox": [
-    0,
-    0,
-    551,
-    958
+    101,
+    194,
+    236,
+    334
    ],
    "size": [
-    111,
+    185,
     192
    ],
-   "feet_offset_y": 96
+   "feet_offset_y": 95
   }
  ],
- "total_b64_bytes": 19008,
- "n_frames": 1
+ "total_b64_bytes": 10440,
+ "n_frames": 1,
+ "curated": true,
+ "curated_kept": [
+  17,
+  19,
+  25,
+  27,
+  29,
+  31,
+  33,
+  35,
+  37,
+  39
+ ],
+ "curated_dropped": []
 }

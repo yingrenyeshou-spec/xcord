@@ -5,40 +5,6 @@
  "target_h": 192,
  "frames": [
   {
-   "f": 42,
-   "file": "f0042.webp.b64",
-   "webp_bytes": 17240,
-   "b64_bytes": 22988,
-   "bbox": [
-    95,
-    6,
-    786,
-    706
-   ],
-   "size": [
-    190,
-    192
-   ],
-   "feet_offset_y": 96
-  },
-  {
-   "f": 44,
-   "file": "f0044.webp.b64",
-   "webp_bytes": 15562,
-   "b64_bytes": 20752,
-   "bbox": [
-    122,
-    7,
-    813,
-    803
-   ],
-   "size": [
-    167,
-    192
-   ],
-   "feet_offset_y": 96
-  },
-  {
    "f": 46,
    "file": "f0046.webp.b64",
    "webp_bytes": 17306,
@@ -56,6 +22,6 @@
    "feet_offset_y": 96
   }
  ],
- "total_b64_bytes": 66816,
- "n_frames": 3
+ "total_b64_bytes": 23076,
+ "n_frames": 1
 }

@@ -1,0 +1,9 @@
+{
+ "source": "dragdown",
+ "fps": 60,
+ "threshold": "dragdown",
+ "target_h": 192,
+ "frames": [],
+ "total_b64_bytes": 0,
+ "n_frames": 0
+}
