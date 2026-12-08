@@ -36,10 +36,13 @@ export async function GET(_req: Request, context: { params: Promise<{ userId: st
     where: { fromUserId: other, toUserId: me, status: "pending" },
     select: { status: true, fromUserId: true },
   });
+  // 2026-12-08 0541 #3: フォールバックにも orderBy を付ける。無いと古い
+  // 却下行が返り、生きている承認待ちのバナーが消えることがある。
   const request =
     incomingPending ??
     (await prisma.dMRequest.findFirst({
       where: { OR: [{ fromUserId: me, toUserId: other }, { fromUserId: other, toUserId: me }] },
+      orderBy: { createdAt: "desc" },
       select: { status: true, fromUserId: true },
     }));
   if (!request) return NextResponse.json({ status: null, direction: null });

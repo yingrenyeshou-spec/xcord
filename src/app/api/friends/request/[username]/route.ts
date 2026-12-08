@@ -62,6 +62,14 @@ export async function POST(req: Request, context: { params: Promise<{ username: 
   });
   if (existingReq) return NextResponse.json({ ok: true, state: "request-sent", requestId: existingReq.id });
 
+  // 2026-12-07 連続スイープ 2341 #6: 逆方向の pending があれば新規作成
+  // しない。相手からの申請を受け取っている状態を返す（profile 画面は
+  // "request-received" を承認・拒否ボタン付きで表示する）。
+  const reverseReq = await prisma.friendRequest.findFirst({
+    where: { senderId: target.id, receiverId: me, status: "pending" },
+  });
+  if (reverseReq) return NextResponse.json({ ok: true, state: "request-received", requestId: reverseReq.id });
+
   // 拒否された直後の再送は 24 時間クールダウン (拒否時に resolvedAt が記録される)。
   const recentRejected = await prisma.friendRequest.findFirst({
     where: { senderId: me, receiverId: target.id, status: "rejected", resolvedAt: { gt: new Date(Date.now() - 24 * 60 * 60_000) } },

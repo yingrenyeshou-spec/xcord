@@ -52,17 +52,22 @@ export async function getStageSpeakers(
   channelId: string,
   ownerId: string,
 ): Promise<StageSpeakerUser[]> {
-  const [rows, members] = await Promise.all([
+  // 2026-12-08 日次 #15: モデレーター判定のためだけに全メンバー＋全ロールを
+  // 読まない。MANAGE_CHANNELS を持つロールだけを絞り、そのロールのメンバーだけを取る。
+  const [rows, moderatorRoleIds] = await Promise.all([
     prisma.stageSpeaker.findMany({ where: { channelId }, orderBy: { createdAt: "asc" } }),
-    prisma.serverMember.findMany({
-      where: { serverId },
-      include: { roles: { include: { role: true } } },
-    }),
+    prisma.role.findMany({
+      where: { serverId, permissions: { has: "MANAGE_CHANNELS" } },
+      select: { id: true },
+    }).then((roles) => roles.map((r) => r.id)),
   ]);
   const moderatorIds = new Set<string>();
-  for (const m of members) {
-    const roles = m.roles.map((r) => r.role);
-    if (hasServerPermission("MANAGE_CHANNELS", { isOwner: false, roles })) moderatorIds.add(m.userId);
+  if (moderatorRoleIds.length > 0) {
+    const moderatorMembers = await prisma.serverMemberRole.findMany({
+      where: { roleId: { in: moderatorRoleIds } },
+      select: { member: { select: { userId: true } } },
+    });
+    for (const m of moderatorMembers) moderatorIds.add(m.member.userId);
   }
   const ids = new Set<string>([ownerId, ...moderatorIds]);
   for (const r of rows) ids.add(r.userId);
@@ -117,7 +122,8 @@ export async function buildStageState(
   // 下げておく (次回以降の取得にも残らない)。leave／切断／グループ
   // キックはいずれも voiceRooms から外す経路のため、在籍フィルタ1か所で
   // 3経路をまとめて覆える。isUserInVoiceChannel は global._voiceRooms が
-  // 無い環境では true を返す (fail-open) ため、その場合は何も落とさない。
+  // 無い環境では false を返す (fail-closed。2026-12-08 日次 #27) ため、
+  // その場合は挙手が表示から外れる（次回以降の取得にも残らない）。
   // なお server.js (素の node 起動・ts-node 無し) から TS の lowerHand を
   // require できないため、server.js 側への呼び出し追加は行わない。
   const presentHands: typeof hands = [];
@@ -161,6 +167,14 @@ export async function broadcastStageSpeakers(serverId: string, channelId: string
     if (!io) return;
     const speakers = await getStageSpeakers(serverId, channelId, ownerId);
     io.to(`voice:${channelId}`).emit("stage:speakers", {
+      channelId,
+      speakers: speakers.map((s) => s.id),
+    });
+    // 2026-12-07 連続スイープ 2141 #10: ボイス未参加のチャンネル閲覧者にも
+    // 届ける。broadcastVoiceState と同じく voice-list:<channelId> 購読者へも
+    // 送る (StagePanel は voice-list 経由で購読しているため、無いと 30秒の
+    // SWR ポーリング頼みで挙手・昇格が最大30秒遅れる)。
+    io.to(`voice-list:${channelId}`).emit("stage:speakers", {
       channelId,
       speakers: speakers.map((s) => s.id),
     });

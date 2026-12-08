@@ -62,6 +62,10 @@ export default function CloseFriendsSettingsPage() {
     // 解決時に無条件で setResults し、遅い先行クエリが新しい結果を上書きした。
     const seq = ++searchSeq.current;
     searchTimer.current = setTimeout(async () => {
+      // 2026-12-08 連続スイープ 0741 #8: 新クエリの検索開始時に旧結果を
+      // 消す（ServerSearchModal と同じ方式）。従来は読み込み中も旧結果が
+      // 表示され続け、速くタップすると別人に「追加」を押しかねなかった。
+      setResults([]);
       setSearching(true);
       setSearchError("");
       try {

@@ -22,6 +22,10 @@ const TYPE_PARAMS: Record<string, string> = {
   // 2026-12-07 blitz C1フォローアップ: friend_accepted もフォロー系
   // （follow_request と同じく「フォロー」絞り込みに含める）。
   follow: "follow,follow_request,friend_accepted",
+  // 2026-12-08 連続スイープ 0741 #12: グループ通知とお知らせ・その他
+  // の絞り込み（TYPE_FILTERS の新項目用）。
+  group: "group_invite,group_admin_promoted,group_admin_demoted,group_owner_transferred,group_call_started",
+  other: "announcement,game_hosted,report_resolved",
 };
 // 2026-11-27 AI-UI第3波 3-4: タブは本家Xと同じ3つ（すべて／メンション／
 // 未読のみ）。残りの種類（いいね・返信・フォロー）は下の「種類」
@@ -36,6 +40,10 @@ const TYPE_FILTERS = [
   { id: "like", label: "いいね" },
   { id: "comment", label: "返信" },
   { id: "follow", label: "フォロー" },
+  // 2026-12-08 連続スイープ 0741 #12: 従来は上記4つだけで、グループ・
+  // 全体通知・ゲーム開催に絞れなかった。
+  { id: "group", label: "グループ" },
+  { id: "other", label: "お知らせ・その他" },
 ] as const;
 
 // 一覧の行を一意に識別するキー（描画の key と同じ考え方。返信グループは

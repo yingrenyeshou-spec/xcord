@@ -2,13 +2,22 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { isRateLimited } from "@/lib/rateLimit";
+import { getClientIp } from "@/lib/clientIp";
 import { isMutualFollow } from "@/lib/friends";
 import { requireAdminSession } from "@/lib/requireAdmin";
 
-export async function GET(_: Request, context: { params: Promise<{ username: string }> }) {
+export async function GET(req: Request, context: { params: Promise<{ username: string }> }) {
   const params = await context.params;
   const session = await getServerSession(authOptions);
   const meId = session?.user?.id;
+
+  // 2026-12-07 連続スイープ 1541 #2: follows と同じ 30回/分に制限する。
+  // 従来は制限が無く、未ログインでもユーザー名を順に叩いて存在確認・
+  // プロフィール収集ができた。未ログイン時は IP 単位バケット。
+  if (isRateLimited(`user-profile:${meId ?? `ip:${getClientIp(req.headers)}`}`, 30, 60_000)) {
+    return NextResponse.json({ error: "取得回数が多すぎます。少し待ってください" }, { status: 429 });
+  }
 
   const user = await prisma.user.findUnique({
     where: { username: params.username.toLowerCase() },

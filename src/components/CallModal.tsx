@@ -192,7 +192,12 @@ export default function CallModal({ callId, myUserId, partnerName, video, onEnd,
   useEffect(() => {
     if (autoStart && !started.current) {
       started.current = true;
-      answeredRef.current = true;
+      // 2026-12-07 連続スイープ 2141 #4: answeredRef は発信側のときだけ
+      // ここで立てる。着信側は GlobalCallManager の acceptCall が answer
+      // PATCH を送るが、失敗時の保険として接続時の PATCH (下の effect) を
+      // 生かすため、着信側はここでは立てない。従来は無条件に立てていたため
+      // 接続時 PATCH がデッドコードになっていた。
+      if (isCaller) answeredRef.current = true;
       startCall(callId, myUserId, video)
         .then((off) => { callListenersCleanupRef.current = off; })
         .catch((e) => { handleStartCallError(e); });
@@ -475,11 +480,14 @@ export default function CallModal({ callId, myUserId, partnerName, video, onEnd,
             {/* D5: 自分が共有中は自分の画面をメインに、相手が共有中は相手の映像
                 （共有画面そのもの）がそのままメインに出る。 */}
             {screenSharing && localScreenStream ? (
-              <video ref={localScreenVideoRef} autoPlay playsInline muted className="w-full h-full object-cover" />
+              // 2026-12-07 連続スイープ 2141 #2: 画面共有は object-contain
+              // (object-cover だと縦長・ウルトラワイド画面の端が切れる。
+              // ScreenShareView と同じ)。
+              <video ref={localScreenVideoRef} autoPlay playsInline muted className="w-full h-full object-contain" />
             ) : showRemoteVideo ? (
               // #1: 音声は常駐 <audio> が再生するため、表示側の <video> は常に muted
               // （二重再生防止。デフンは <audio> 側の muted で行う）。
-              <video ref={remoteVideoRef} autoPlay playsInline muted className="w-full h-full object-cover" />
+              <video ref={remoteVideoRef} autoPlay playsInline muted className={remoteScreenSharing ? "w-full h-full object-contain" : "w-full h-full object-cover"} />
             ) : (
               <div className="w-full h-full flex flex-col items-center justify-center text-white">
                 <div className="w-14 h-14 rounded-full accent-bg flex items-center justify-center text-xl font-bold mb-2">
@@ -571,11 +579,13 @@ export default function CallModal({ callId, myUserId, partnerName, video, onEnd,
         )}
         {/* D5: 自分が共有中は自分の画面をメインに表示する。 */}
         {screenSharing && localScreenStream ? (
-          <video ref={localScreenVideoRef} autoPlay playsInline muted className="w-full h-full object-cover" />
+          // 2026-12-07 連続スイープ 2141 #2: 画面共有は object-contain
+          // (object-cover だと縦長・ウルトラワイド画面の端が切れる)。
+          <video ref={localScreenVideoRef} autoPlay playsInline muted className="w-full h-full object-contain" />
         ) : showRemoteVideo ? (
           // #1: 音声は常駐 <audio> が再生するため、表示側の <video> は常に muted
           // （二重再生防止。デフンは <audio> 側の muted で行う）。
-          <video ref={remoteVideoRef} autoPlay playsInline muted className="w-full h-full object-cover" />
+          <video ref={remoteVideoRef} autoPlay playsInline muted className={remoteScreenSharing ? "w-full h-full object-contain" : "w-full h-full object-cover"} />
         ) : (
           <div className="w-full h-full flex flex-col items-center justify-center text-white">
             <div className="w-20 h-20 rounded-full accent-bg flex items-center justify-center text-2xl font-bold mb-3">

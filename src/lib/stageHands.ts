@@ -57,3 +57,8 @@ export function hasRaisedHand(channelId: string, userId: string): boolean {
   prune(channelId);
   return handsByChannel.get(channelId)?.has(userId) ?? false;
 }
+
+// 2026-12-08 日次 #2: チャンネル削除時に残った挙手をまとめて消す。
+export function clearHands(channelId: string): void {
+  handsByChannel.delete(channelId);
+}

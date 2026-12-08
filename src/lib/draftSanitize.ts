@@ -1,8 +1,26 @@
 // 下書きの pollDraft / extrasDraft の正規化ヘルパ。
-import { forbiddenControlChars, imageUrlSchema } from "./validation";
+import { attachmentMetaSchema, forbiddenControlChars, imageUrlSchema } from "./validation";
 // 2026-11-23 0341 #14: POST (src/app/api/drafts/route.ts) と PATCH
 // (src/app/api/drafts/[id]/route.ts) で同じ検証を通すため、POST 側に
 // あったローカル関数をここへ移した共有モジュール。POST の挙動は変えない。
+// 2026-12-08 連続スイープ 0141 #2: attachmentMeta を posts と同じ
+// attachmentMetaSchema で1件ずつパースし、既知フィールドだけに再構築する。
+// zod は未知キーを除去するため、余分なキーに仕込んだ深いネストはここで
+// 落ち、Prisma の Json 直列化で RangeError にならない。url が添付画像に
+// 無いもの・スキーマに合わないものは落とす (従来のフィルタと同じ)。
+// 4件まで。無ければ null。
+export function sanitizeAttachmentMeta(input: any, images: string[]): any[] | null {
+  if (!Array.isArray(input)) return null;
+  const cleaned: any[] = [];
+  for (const m of input) {
+    if (!m || typeof m !== "object" || typeof m.url !== "string" || !images.includes(m.url)) continue;
+    const parsed = attachmentMetaSchema.safeParse([m]);
+    if (parsed.success && parsed.data && parsed.data.length > 0) cleaned.push(parsed.data[0]);
+    if (cleaned.length >= 4) break;
+  }
+  return cleaned.length > 0 ? cleaned : null;
+}
+
 export function sanitizePollDraft(input: any): any | null {
   if (!input || typeof input !== "object" || Array.isArray(input)) return null;
   // 2026-11-27 連続スイープ #14: 投票の質問・選択肢にも制御文字チェックを付ける。
@@ -39,8 +57,8 @@ export function sanitizeExtrasDraft(input: any): any[] | null {
         ? ex.images.filter((u: any) => typeof u === "string" && imageUrlSchema.safeParse(u).success).slice(0, 4)
         : [];
       const attachmentMeta = Array.isArray(ex.attachmentMeta)
-        ? ex.attachmentMeta.filter((m: any) => m && typeof m.url === "string" && images.includes(m.url)).slice(0, 4)
-        : [];
+        ? sanitizeAttachmentMeta(ex.attachmentMeta, images)
+        : null;
       const altByUrl =
         ex.altByUrl && typeof ex.altByUrl === "object" && !Array.isArray(ex.altByUrl)
           ? Object.fromEntries(

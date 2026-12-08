@@ -7,7 +7,8 @@ export type AuditAction =
   | "category.create" | "category.update" | "category.delete"
   | "server.update"
   | "member.kick" | "member.timeout" | "member.untimeout" | "member.ban" | "member.unban"
-  | "invite.create" | "invite.delete";
+  | "invite.create" | "invite.delete"
+  | "thread.archive" | "thread.unarchive";
 
 export const AUDIT_ACTION_LABELS: Record<AuditAction, string> = {
   "role.create": "ロールを作成",
@@ -27,4 +28,6 @@ export const AUDIT_ACTION_LABELS: Record<AuditAction, string> = {
   "member.unban": "BANを解除",
   "invite.create": "招待を作成",
   "invite.delete": "招待を削除",
+  "thread.archive": "スレッドをアーカイブ",
+  "thread.unarchive": "スレッドのアーカイブを解除",
 };

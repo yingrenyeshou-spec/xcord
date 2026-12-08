@@ -87,11 +87,15 @@ export function normalizeTournamentSettings(
 
   const rawDeadlines = pick("roundDeadlineMinutes");
   const roundDeadlineMinutes: Record<number, number | null> = {};
+  // 2026-12-07 連続スイープ 1741 #5: 締切分数に上限 525600分 (365日) を付ける。
+  // 上限なしだと 1e12 分で new Date() が Invalid Date になり、開始時に
+  // tournamentMatch.create が例外を投げて POST /start が 500 になる。
+  const MAX_DEADLINE_MINUTES = 60 * 24 * 365;
   for (let r = 1; r <= MAX_TOURNAMENT_ROUNDS; r++) {
     const v = rawDeadlines && typeof rawDeadlines === "object" ? rawDeadlines[r] ?? rawDeadlines[String(r)] : undefined;
     if (v === null || v === undefined) roundDeadlineMinutes[r] = 1440;
-    else if (Number.isInteger(v) && v >= 0) roundDeadlineMinutes[r] = v;
-    else errors.push(`${r}回戦の締切は0以上の分数で入力してください`);
+    else if (Number.isInteger(v) && v >= 0 && v <= MAX_DEADLINE_MINUTES) roundDeadlineMinutes[r] = v;
+    else errors.push(`${r}回戦の締切は0〜${MAX_DEADLINE_MINUTES}分の範囲で入力してください`);
   }
 
   let seedMode = pick("seedMode") ?? pick("seeding") ?? "approval";

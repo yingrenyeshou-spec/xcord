@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
+import { getExcludedAuthorIds } from "@/lib/postAccess";
 
 // GET /api/lists/public — 公開リストの一覧（発見用）。
 // ブロック関係にある所有者のリストは出さない。
@@ -30,6 +31,10 @@ export async function GET(req: Request) {
     select: { blockerId: true, blockedId: true },
   });
   const hiddenOwnerIds = new Set(blocks.flatMap((b) => [b.blockerId, b.blockedId]));
+  // 2026-12-07 連続スイープ 2341 #32: ミュートした所有者のリストも出さない
+  // （タイムライン／詳細と同じ除外条件。getExcludedAuthorIds は
+  // ミュート＋双方向ブロックを返す）。
+  for (const id of await getExcludedAuthorIds(me)) hiddenOwnerIds.add(id);
   // 2026-11-22 1541b: ブロック関係には自分自身も含まれるため、me を弾かない
   // と誰か1人でもブロックした途端に自分の公開リストが一覧に出なくなる。
   hiddenOwnerIds.delete(me);
@@ -38,18 +43,21 @@ export async function GET(req: Request) {
       isPublic: true,
       ownerId: { notIn: [...hiddenOwnerIds] },
       // 2026-11-20 07:41 #20: 20 件で打ち切らず、複合カーソルで続きを読めるようにする。
+      // 2026-12-07 連続スイープ 2341 #32: 並び順を updatedAt から createdAt
+      // に変える。PATCH が updatedAt を上げるため、ページング中に編集された
+      // リストがカーソルの前に移動して丸ごとスキップされていた。
       ...(cursorDate
         ? {
             OR: cursorIdParam
               ? [
-                  { updatedAt: { lt: cursorDate } },
-                  { updatedAt: cursorDate, id: { lt: cursorIdParam } },
+                  { createdAt: { lt: cursorDate } },
+                  { createdAt: cursorDate, id: { lt: cursorIdParam } },
                 ]
-              : [{ updatedAt: { lt: cursorDate } }],
+              : [{ createdAt: { lt: cursorDate } }],
           }
         : {}),
     },
-    orderBy: [{ updatedAt: "desc" }, { id: "desc" }],
+    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
     // 2026-11-22 1541 #18: 21 件取って hasMore を決める。ちょうど 20 件で
     // 「もっと見る」が空振りするのを防ぐ。
     take: 21,
@@ -63,7 +71,7 @@ export async function GET(req: Request) {
   return NextResponse.json({
     items: page,
     hasMore: lists.length > 20,
-    nextCursor: last ? new Date(last.updatedAt).toISOString() : null,
+    nextCursor: last ? new Date(last.createdAt).toISOString() : null,
     nextCursorId: last ? last.id : null,
   });
 }

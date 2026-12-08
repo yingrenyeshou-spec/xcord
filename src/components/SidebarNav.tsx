@@ -63,6 +63,9 @@ export default function SidebarNav({ uiMode = "hybrid" }: { uiMode?: string }) {
   // C-U1: 最後に開いたサーバーが一覧に含まれていればそこへ飛ぶ。
   // 含まれない（抜けた・削除された等）場合は先頭サーバー、サーバーが無ければ発見ページ。
   const serverIds = new Set((servers ?? []).map((s: any) => s.id));
+  // 2026-12-08 日次 #24: サーバー一覧の読み込み前は行き先が未確定のため、
+  // リンクを無効化する（従来は読み込み完了前だけ /servers/discover へ飛んでいた）。
+  const serversLoading = servers === undefined;
   const serverHref = lastServerId && serverIds.has(lastServerId)
     ? `/servers/${lastServerId}`
     : servers?.[0]?.id ? `/servers/${servers[0].id}` : "/servers/discover";
@@ -104,7 +107,7 @@ export default function SidebarNav({ uiMode = "hybrid" }: { uiMode?: string }) {
             compact={isX}
           />
           {isX && (
-            <NavItem href={serverHref} icon={<Hash size={22} />} label="サーバー" active={pathname?.startsWith("/servers")} compact={isX} />
+            <NavItem href={serverHref} icon={<Hash size={22} />} label="サーバー" active={pathname?.startsWith("/servers")} compact={isX} disabled={serversLoading} />
           )}
           {!isDiscord && (
             <>
@@ -162,26 +165,17 @@ type NavItemProps = {
   active: boolean;
   badge?: number;
   compact?: boolean;
+  // 2026-12-08 日次 #24: 行き先が未確定の間はリンクを無効化する。
+  disabled?: boolean;
 };
 
-function NavItem({ href, icon, label, active, badge = 0, compact = false }: NavItemProps) {
+function NavItem({ href, icon, label, active, badge = 0, compact = false, disabled = false }: NavItemProps) {
   const accessibleLabel = badge > 0
     ? `${label}、未読 ${badge > 99 ? "99件以上" : `${badge}件`}`
     : label;
 
-  return (
-    <Link
-      href={href}
-      aria-current={active ? "page" : undefined}
-      aria-label={compact ? accessibleLabel : undefined}
-      title={compact ? label : undefined}
-      className={`nav-item relative flex items-center gap-3 px-3 py-2.5 rounded-2xl text-base transition-all
-        ${compact ? "justify-center xl:justify-start" : ""}
-        ${active
-          ? "bg-accent/10 text-primary font-bold"
-          : "text-muted font-normal hover:bg-tertiary hover:text-primary"
-        }`}
-    >
+  const inner = (
+    <>
       {/* アクティブ左インジケーター(Discordスタイル) */}
       {active && !compact && (
         <span className="absolute left-0 top-2 bottom-2 w-[3px] rounded-full accent-bg animate-scale-in" aria-hidden="true" />
@@ -197,6 +191,33 @@ function NavItem({ href, icon, label, active, badge = 0, compact = false }: NavI
       {badge > 0 && compact && (
         <span className="xl:hidden absolute top-1 right-1 w-2 h-2 rounded-full bg-red-500" aria-hidden="true" />
       )}
+    </>
+  );
+
+  const className = `nav-item relative flex items-center gap-3 px-3 py-2.5 rounded-2xl text-base transition-all
+        ${compact ? "justify-center xl:justify-start" : ""}
+        ${active
+          ? "bg-accent/10 text-primary font-bold"
+          : "text-muted font-normal hover:bg-tertiary hover:text-primary"
+        }${disabled ? " opacity-50 cursor-wait" : ""}`;
+
+  if (disabled) {
+    return (
+      <span aria-disabled="true" aria-label={compact ? `${accessibleLabel}（読み込み中）` : undefined} title={compact ? `${label}（読み込み中）` : undefined} className={className}>
+        {inner}
+      </span>
+    );
+  }
+
+  return (
+    <Link
+      href={href}
+      aria-current={active ? "page" : undefined}
+      aria-label={compact ? accessibleLabel : undefined}
+      title={compact ? label : undefined}
+      className={className}
+    >
+      {inner}
     </Link>
   );
 }

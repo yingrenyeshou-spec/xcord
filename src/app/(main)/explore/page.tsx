@@ -157,11 +157,13 @@ export default function ExplorePage() {
   // shouldRetryOnError: false を付ける (同ページの検索・フィードキーと同じ方式)。
   const { data: suggested, mutate: mutateSuggested } = useSWR(!q ? "/api/users/suggested?limit=5" : null, fetcher, { shouldRetryOnError: false });
   const { data: trendingData } = useSWR(!q ? "/api/trending/hashtags?limit=8" : null, fetcher, { shouldRetryOnError: false });
-  const { data: savedData, mutate: mutateSaved } = useSWR("/api/me/saved-searches", fetcher, { shouldRetryOnError: false });
+  const { data: savedData, mutate: mutateSaved } = useSWR(isLoggedIn ? "/api/me/saved-searches" : null, fetcher, { shouldRetryOnError: false });
   const savedSearches: any[] = savedData?.saved || [];
-  // 2026-11-22 2341 #14: 保存済み判定も小文字で比較する。サーバーは保存時に
-  // 小文字化するため、「IVE」と入力すると保存済みなのにボタンが残っていた。
-  const isSaved = q.trim() ? savedSearches.some((sv: any) => String(sv.query || "").toLowerCase() === q.trim().toLowerCase()) : false;
+  // 2026-12-07 連続スイープ 2341 #23: 保存済み判定は内部の空白も潰して
+  // 比較する（"a  b" と "a b"・全角スペース違いを同一視する。サーバー側と
+  // 同じ正規化。\s には全角スペース U+3000 も含まれる）。
+  const normalizeQuery = (s: string) => s.trim().toLowerCase().replace(/\s+/g, " ");
+  const isSaved = q.trim() ? savedSearches.some((sv: any) => normalizeQuery(String(sv.query || "")) === normalizeQuery(q)) : false;
   const trending = trendingData?.trending || [];
   const scrollRef = useRef<HTMLDivElement>(null);
   useScrollMemory(scrollRef, "explore", !!posts);
@@ -400,7 +402,7 @@ export default function ExplorePage() {
           <div className="flex flex-wrap gap-1.5">
             {savedSearches.map((sv: any) => (
               <span key={sv.id} className="inline-flex items-center gap-1 bg-tertiary rounded-full pl-3 pr-1 py-1 text-sm">
-                <button onClick={() => setQ(sv.query)} className="hover:underline">{sv.query}</button>
+                <button onClick={() => { setQ(sv.query); setAiMode(false); setAiQueried(false); }} className="hover:underline">{sv.query}</button>
                 <button onClick={() => deleteSaved(sv.id, sv.query)} disabled={deleteSavedBusy === sv.id} className="text-muted hover:text-primary p-0.5 disabled:opacity-50" title="保存を削除" aria-label="保存を削除"><X size={13} /></button>
               </span>
             ))}

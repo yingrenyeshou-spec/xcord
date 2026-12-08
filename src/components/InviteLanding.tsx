@@ -58,6 +58,12 @@ export default function InviteLanding({
 
   const join = async () => {
     if (!code || !data?.id) return;
+    // 2026-12-08 日次 #8: 参加済みなら POST せずに開く（期限切れ招待の POST は
+    // 404 になるため、参加済みメンバーの「サーバーを開く」が失敗していた）。
+    if (data.alreadyMember) {
+      router.push(`/servers/${data.id}`);
+      return;
+    }
     setJoining(true);
     setError("");
 
@@ -122,13 +128,23 @@ export default function InviteLanding({
         </div>
 
         {error && <div className="text-sm text-red-400 mb-3 text-center">{error}</div>}
+        {data.inviteExpired && (
+          <div className="text-sm text-amber-400 mb-3 text-center">この招待リンクは期限切れですが、すでに参加しているためサーバーを開けます</div>
+        )}
+        {(data.inviteExpiresAt || data.inviteUsesLeft != null) && (
+          <div className="text-xs text-muted text-center mb-3">
+            {data.inviteExpiresAt ? `有効期限：${new Date(data.inviteExpiresAt as string).toLocaleString("ja-JP")}` : ""}
+            {data.inviteExpiresAt && data.inviteUsesLeft != null ? " ・ " : ""}
+            {data.inviteUsesLeft != null ? `残り${data.inviteUsesLeft}回` : ""}
+          </div>
+        )}
         {isLoggedIn ? (
           <button className="btn w-full flex items-center justify-center gap-2" onClick={join} disabled={joining}>
             {joining ? "参加中..." : data.alreadyMember ? "サーバーを開く" : "招待を受けて参加する"}
             {!joining && <ArrowRight size={16} />}
           </button>
         ) : (
-          <button className="btn w-full flex items-center justify-center gap-2" onClick={() => router.push("/login")}>
+          <button className="btn w-full flex items-center justify-center gap-2" onClick={() => router.push(`/login?callbackUrl=${encodeURIComponent(`/invite/${code}`)}`)}>
             ログインして参加する
             <ArrowRight size={16} />
           </button>

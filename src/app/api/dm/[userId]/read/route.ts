@@ -4,6 +4,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { pushDmRead, pushUnreadChanged } from "@/lib/realtimeNotify";
 import { notExpiredWhere } from "@/lib/dmPrivacy";
+import { declinedHiddenPartnerIds } from "@/lib/dmRequests";
 import { isRateLimited } from "@/lib/rateLimit";
 
 // POST /api/dm/[userId]/read → その相手とのDM(と不在着信)を既読にする。
@@ -38,6 +39,17 @@ export async function POST(_: Request, context: { params: Promise<{ userId: stri
     select: { id: true },
   });
   if (block) return NextResponse.json({ ok: true });
+  // 2026-12-08 0541 #2: 却下済みの会話は既読化もしない (履歴 GET と同じ
+  // declinedHidden＋followsSender 例外。承認待ち・ブロックは止まるのに
+  // 却下だけ漏れていたため、再承認後に嘘の「既読」が付いていた)。
+  const [declinedHidden, followsSender] = await Promise.all([
+    declinedHiddenPartnerIds(me),
+    prisma.follow.findUnique({
+      where: { followerId_followingId: { followerId: me, followingId: params.userId } },
+      select: { followerId: true },
+    }),
+  ]);
+  if (declinedHidden.includes(params.userId) && !followsSender) return NextResponse.json({ ok: true });
   await Promise.all([
     // 期限切れのメッセージは既読化しない (表示されないため)
     prisma.directMessage.updateMany({ where: { senderId: params.userId, receiverId: me, read: false, AND: [notExpiredWhere()] }, data: { read: true } }),

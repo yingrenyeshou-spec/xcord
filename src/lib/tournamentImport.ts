@@ -21,10 +21,14 @@ export async function importTournamentFromExport(raw: unknown, ownerId: string) 
   // export 時は未来だった開始時刻が import 時には過去になっているのが普通。
   // 過去時刻は votingOpen=true になるので、復元直後から投票可)。
   // 不正な形式の voteStartAt は normalize が null に落とす (復元は続ける)。
-  const { settings } = normalizeTournamentSettings(
+  // 2026-12-07 連続スイープ 1741 #3: 設定のエラーは黙殺せず 400 で返す。
+  // 従来は { settings } だけを取り出してエラーを捨てていたため、例えば
+  // firstToVotes: 10^15 + winMode: "firstTo" がエラーにもかかわらず保存された。
+  const { settings, errors: settingsErrors } = normalizeTournamentSettings(
     rawSettings && typeof rawSettings === "object" ? { settings: rawSettings } : {},
     { allowPastVoteStartAt: true },
   );
+  if (settingsErrors.length > 0) return { error: settingsErrors.join(" / ") } as const;
   const created = await prisma.$transaction(async (tx) => {
     const t = await tx.tournament.create({
       data: {

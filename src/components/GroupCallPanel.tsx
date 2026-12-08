@@ -114,6 +114,8 @@ export default function GroupCallPanel({
   meAvatarUrl,
   video: initialVideo,
   onClose,
+  screenshotProtection,
+  windowHidden,
 }: {
   groupId: string;
   groupName: string;
@@ -123,6 +125,10 @@ export default function GroupCallPanel({
   meAvatarUrl?: string | null;
   video: boolean;
   onClose: () => void;
+  // 2026-12-07 連続スイープ 2141 #7: スクショ防止オン＋ウィンドウ非表示のとき、
+  // 全画面の通話パネルもメッセージ欄と同じく隠す。
+  screenshotProtection?: boolean;
+  windowHidden?: boolean;
 }) {
   // B-41: 独自の useVoiceChannel ではなくレイアウト全体で共有する
   // VoiceCallContext を使う。こうして初めて、グループ通話中も
@@ -180,8 +186,10 @@ export default function GroupCallPanel({
     onClose();
   };
 
+  const hidden = !!screenshotProtection && !!windowHidden;
   return (
     <div className="fixed inset-0 z-50 bg-black/80 flex flex-col" role="dialog" aria-modal="true">
+      <div className="flex flex-col flex-1 min-h-0" style={hidden ? { filter: "blur(10px)" } : undefined}>
       <div className="flex items-center justify-between px-4 py-3 border-b border-app bg-primary">
         <div className="font-bold">📞 {groupName} の通話中 <span className="text-sm font-normal text-muted tabular-nums">{formatCallDuration(callElapsedSec)}</span></div>
         <div className="flex items-center gap-1">
@@ -246,6 +254,12 @@ export default function GroupCallPanel({
           <PhoneOff size={18} />
         </button>
       </div>
+      </div>
+      {hidden && (
+        <div className="absolute inset-0 z-10 flex items-center justify-center bg-black/70 pointer-events-none">
+          <span className="text-white/90 text-sm font-bold px-4 py-2 rounded-full bg-black/50">非表示にしています</span>
+        </div>
+      )}
     </div>
   );
 }

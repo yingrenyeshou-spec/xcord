@@ -82,6 +82,17 @@ export async function POST(req: Request, context: { params: Promise<{ username: 
       ],
     },
   });
+  // 2026-12-07 連続スイープ 2341 #8: ブロック時は両方向の親しい友達行も
+  // 消す。残すとブロック解除後に再追加なしで close ストーリーの閲覧権限が
+  // 黙って復活する（フォロー解除と同じ箇所）。
+  await prisma.closeFriend.deleteMany({
+    where: {
+      OR: [
+        { ownerId: session.user.id, targetId: target.id },
+        { ownerId: target.id, targetId: session.user.id },
+      ],
+    },
+  });
   // 2026-11-20 07:41 #2: ブロック時は投稿通知の購読も両方向とも消す。
   // 残すと、ブロック後に購読経由で投稿の本文プレビューが届き続ける
   // (配信側のフィルタが二重の防壁になる)。
@@ -154,7 +165,7 @@ export async function POST(req: Request, context: { params: Promise<{ username: 
     where: {
       recipientId: session.user.id,
       actorId: target.id,
-      type: { in: ["like", "reaction", "repost", "mention", "follow", "game_hosted", "group_invite", "group_admin_promoted", "group_admin_demoted", "group_owner_transferred"] },
+      type: { in: ["like", "reaction", "repost", "mention", "follow", "game_hosted", "group_invite", "group_admin_promoted", "group_admin_demoted", "group_owner_transferred", "group_call_started", "friend_accepted"] },
     },
   });
   return NextResponse.json({ blocked: true });

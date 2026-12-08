@@ -19,6 +19,52 @@ function normalizeIso(input: unknown, fallback: string): string {
   return Number.isNaN(+d) ? fallback : d.toISOString();
 }
 
+// 2026-12-08 連続スイープ 0141 #1: 任意の深さの値を深さ 6・配列 50件・
+// 文字列 8000字で切り詰めて複製する。深くネストした junk をそのまま
+// 通すと JSON.stringify / Prisma の Json 直列化で RangeError になる。
+function cloneJsonSafe(value: any, depth = 0): any {
+  if (depth > 6) return undefined;
+  if (Array.isArray(value)) {
+    return value.slice(0, 50).map((v) => cloneJsonSafe(v, depth + 1)).filter((v) => v !== undefined);
+  }
+  if (value && typeof value === "object") {
+    const out: Record<string, any> = {};
+    for (const [k, v] of Object.entries(value).slice(0, 50)) {
+      const cleaned = cloneJsonSafe(v, depth + 1);
+      if (cleaned !== undefined) out[String(k).slice(0, 100)] = cleaned;
+    }
+    return out;
+  }
+  if (typeof value === "string") return value.slice(0, MAX_MESSAGE_CONTENT);
+  if (typeof value === "number") return Number.isFinite(value) ? value : 0;
+  if (typeof value === "boolean" || value === null) return value;
+  return undefined;
+}
+
+// メッセージは StudioMessage (src/lib/aiStudioSessions.ts) の既知フィールド
+// だけに再構築する。{...m} の素通しだと余分なキーに仕込んだ深いネストが
+// そのまま DB の Json 列へ届き、直列化で RangeError になっていた。
+function sanitizeMessage(m: any) {
+  if (!m || typeof m !== "object" || Array.isArray(m)) return null;
+  const msg: Record<string, any> = {};
+  if (typeof m.id === "string" && m.id) msg.id = m.id.slice(0, 100);
+  msg.role = m.role === "user" || m.role === "assistant" ? m.role : "user";
+  msg.kind = m.kind === "image" ? "image" : "text";
+  msg.content = typeof m.content === "string" ? m.content.slice(0, MAX_MESSAGE_CONTENT) : "";
+  if (typeof m.prompt === "string" && m.prompt) msg.prompt = m.prompt.slice(0, MAX_MESSAGE_CONTENT);
+  if (typeof m.error === "boolean") msg.error = m.error;
+  if (typeof m.answered === "boolean") msg.answered = m.answered;
+  if (typeof m.answerToken === "string" && m.answerToken) msg.answerToken = m.answerToken.slice(0, 200);
+  if (typeof m.displayText === "string" && m.displayText) msg.displayText = m.displayText.slice(0, MAX_MESSAGE_CONTENT);
+  if (Array.isArray(m.steps)) msg.steps = cloneJsonSafe(m.steps.slice(0, 50), 1);
+  if (Array.isArray(m.tasks)) msg.tasks = cloneJsonSafe(m.tasks.slice(0, 50), 1);
+  if (Array.isArray(m.questions)) msg.questions = cloneJsonSafe(m.questions.slice(0, 20), 1);
+  if (Array.isArray(m.attachments)) msg.attachments = cloneJsonSafe(m.attachments.slice(0, 20), 1);
+  return msg;
+}
+
+// 2026-12-08 連続スイープ 0141 #1 の編集中に欠落した関数ヘッダを復旧
+// （本体は残存、POST から sanitizeSession(body?.session) で呼ばれる）。
 function sanitizeSession(raw: any) {
   const now = new Date().toISOString();
   const id = typeof raw?.id === "string" && raw.id.trim() ? raw.id.trim().slice(0, 100) : null;
@@ -33,12 +79,9 @@ function sanitizeSession(raw: any) {
   for (const m of rawMessages) {
     if (m && typeof m === "object" && typeof m.content === "string" && !forbiddenControlChars.test(m.content)) return null;
   }
-  const messages = rawMessages.map((m: any) => {
-    if (m && typeof m === "object" && typeof m.content === "string" && m.content.length > MAX_MESSAGE_CONTENT) {
-      return { ...m, content: m.content.slice(0, MAX_MESSAGE_CONTENT) };
-    }
-    return m;
-  });
+  // 2026-12-08 連続スイープ 0141 #1: 既知フィールドだけに再構築する
+  // (素通しだと深いネストの junk が Prisma の Json 直列化で RangeError)。
+  const messages = rawMessages.map((m: any) => sanitizeMessage(m)).filter((m): m is Record<string, any> => !!m);
   return {
     id,
     title,
@@ -85,7 +128,16 @@ export async function POST(req: Request) {
   const body = await req.json().catch(() => ({}));
   const payload = sanitizeSession(body?.session);
   if (!payload) return NextResponse.json({ error: "不正な会話データです" }, { status: 400 });
-  if (JSON.stringify(payload).length > MAX_PAYLOAD_BYTES) {
+  // 2026-12-08 連続スイープ 0141 #1: 深いネストで JSON.stringify が
+  // RangeError を投げても 500 にせず 400 にする (accountSyncServer の
+  // jsonByteSize と同じ扱い)。
+  let payloadSize: number;
+  try {
+    payloadSize = JSON.stringify(payload).length;
+  } catch {
+    return NextResponse.json({ error: "会話データが大きすぎます" }, { status: 400 });
+  }
+  if (payloadSize > MAX_PAYLOAD_BYTES) {
     return NextResponse.json({ error: "会話データが大きすぎます" }, { status: 400 });
   }
 

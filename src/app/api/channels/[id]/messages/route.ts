@@ -13,6 +13,8 @@ import { getChannelAudience, canUseSpecialMention } from "@/lib/channelAudience"
 import { hasServerPermission } from "@/lib/permissions";
 import { dmCreateSchema } from "@/lib/validation";
 import { checkVerificationLevel, findBlockedWord } from "@/lib/serverSafety";
+import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
+import { getAttachmentKind } from "@/lib/attachments";
 
 const forwardedFromInclude = {
   forwardedFrom: {
@@ -73,7 +75,9 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
   if (!access.ok) return NextResponse.json({ error: "このチャンネルへのアクセス権がありません" }, { status: 403 });
 
   const { searchParams } = new URL(req.url);
-  const q = searchParams.get("q")?.trim();
+  // 2026-12-08 連続スイープ 0741 #7: 投稿検索と同じく 200 字で切り詰める
+  // （巨大な LIKE パターンを DB に投げない）。
+  const q = searchParams.get("q")?.trim().slice(0, 200);
   // P0-7: カーソルページング。`before` は ISO 時刻で、その時刻より前の
   // メッセージを新しい順に 50 件取る。検索（q）時は従来通り新しい順 50 件。
   // 画面は時系列（古い→新しい）で表示するため、サーバー側で反転して返す。
@@ -87,23 +91,72 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
   const beforeDate =
     beforeParam && !Number.isNaN(Date.parse(beforeParam)) ? new Date(beforeParam) : null;
   const beforeIdParam = searchParams.get("beforeId");
+  // 2026-12-08 連続スイープ 0941 #1: 解析不能な before / before なしの孤立した
+  // beforeId は 400 にする (従来は黙って 1 ページ目を返し直していた)。
+  if (beforeParam && Number.isNaN(Date.parse(beforeParam))) {
+    return NextResponse.json({ error: "カーソルが不正です" }, { status: 400 });
+  }
+  if (!beforeParam && beforeIdParam) {
+    return NextResponse.json({ error: "カーソルが不正です" }, { status: 400 });
+  }
 
   if (q) {
+    // 2026-12-07 連続スイープ 2341 #4: チャンネル検索にも 30回/分の
+    // レート制限を付ける。サーバー・グループ・投稿の検索は全て 30回/分。
+    if (isRateLimited(`channel-msg-search:${session.user.id}`, 30, 60_000)) {
+      return NextResponse.json({ error: "検索が多すぎます。少し待ってください" }, { status: 429 });
+    }
     // サーバー横断検索と同じく、ブロックしたユーザーのメッセージは除外する。
     const blocks = await prisma.block.findMany({ where: { blockerId: session.user.id }, select: { blockedId: true } });
     const blockedIds = blocks.map((b) => b.blockedId);
-    // I4 (2026-11-19 軽量化): user select は表示に必要な 8 項目に絞る。
-    // 従来の 13 項目 (bio・bannerUrl・customStatus・accentColor・createdAt を
-    // 含む) はメッセージ表示のどこからも読まれていなかった（メンバー一覧の
-    // customStatus は別 API のデータ）。50 件×30 秒ごとに運ぶ量を減らす。
-    // 2026-12-06 日次 #5: 検索にも通常履歴と同じ before／beforeId カーソルを
-    // 受け付ける。従来は take: 50 で打ち切られ、50 件より古い一致に届かなかった。
-    // 51 件取って 50 件だけ返し、余りがあれば hasMore: true にする（サーバー
-    // 横断検索と同型の { results, hasMore } 形）。
+    // 2026-12-07 連続スイープ 2341 #15: from:/has: 演算子に対応する。
+    // 従来は content contains のリテラル検索だけで、from:alice は本文検索
+    // になり、本文が空の画像だけのメッセージは絶対にヒットしなかった。
+    // サーバー検索と同じ演算子セットのうち、チャンネルで意味のある
+    // from: と has: だけを抜き出す（未知の演算子は従来どおりリテラル扱い）。
+    let searchText: string | null = q;
+    let fromName: string | null = null;
+    let hasKind: string | null = null;
+    {
+      const fromQuoted = q.match(/from:"([^"]+)"/i) || q.match(/from:'([^']+)'/i);
+      let rest = q;
+      if (fromQuoted) {
+        fromName = fromQuoted[1].trim().replace(/^@/, "") || null;
+        rest = rest.replace(fromQuoted[0], " ");
+      }
+      const textParts: string[] = [];
+      for (const t of rest.split(/\s+/).filter(Boolean)) {
+        const fm = t.match(/^from:(.+)$/i);
+        if (fm && !fromName) { fromName = fm[1].replace(/^@/, ""); continue; }
+        const hm = t.match(/^has:(image|video|file|link)$/i);
+        if (hm) { hasKind = hm[1].toLowerCase(); continue; }
+        // 2026-12-08 日次 #20: 「画像」「動画」「ファイル」だけの検索語も
+        // has: 演算子と同じ扱いにし、本文のない添付だけのメッセージに届くようにする。
+        if (/^(画像|写真|添付|イメージ|images?|photos?|pics?)$/i.test(t) && !hasKind) { hasKind = "image"; continue; }
+        if (/^(動画|ビデオ|videos?)$/i.test(t) && !hasKind) { hasKind = "video"; continue; }
+        if (/^(ファイル|files?)$/i.test(t) && !hasKind) { hasKind = "file"; continue; }
+        textParts.push(t);
+      }
+      searchText = textParts.join(" ") || null;
+    }
+    const URL_RE = /https?:\/\/\S+/;
+    const hasFilter = (m: any) => {
+      if (!hasKind) return true;
+      const urls = [...(m.images || []), ...(m.imageUrl ? [m.imageUrl] : [])];
+      if (hasKind === "image") return urls.some((u) => getAttachmentKind(u) === "image");
+      if (hasKind === "video") return urls.some((u) => getAttachmentKind(u) === "video");
+      if (hasKind === "file") return urls.some((u) => getAttachmentKind(u) === "file");
+      if (hasKind === "link") return URL_RE.test(m.content || "");
+      return true;
+    };
+    // has: は添付の種類で判定するため JS で後処理する。その分だけ広めに取る。
     const messages = await prisma.channelMessage.findMany({
       where: {
         channelId: params.id,
-        content: { contains: q, mode: "insensitive" },
+        ...(searchText ? { content: { contains: searchText, mode: "insensitive" } } : {}),
+        ...(fromName
+          ? { user: { OR: [{ username: { contains: fromName, mode: "insensitive" } }, { displayName: { contains: fromName, mode: "insensitive" } }] } }
+          : {}),
         userId: { notIn: blockedIds },
         ...(beforeDate
           ? beforeIdParam
@@ -112,15 +165,18 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
           : {}),
       },
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-      take: 51,
+      take: hasKind ? 200 : 51,
       include: {
         user: { select: { id: true, username: true, displayName: true, avatarUrl: true, avatarDecoration: true, badges: true, isAdmin: true, isBot: true } },
-        reactions: { select: { userId: true, emoji: true } },
+        // 2026-12-07 連続スイープ 2341 #16: ブロックしたユーザーの
+        // リアクションを検索結果から除外する（グループ検索と同じ方式）。
+        reactions: { ...(blockedIds.length > 0 ? { where: { userId: { notIn: blockedIds } } } : {}), select: { userId: true, emoji: true } },
         ...replyInclude,
         ...forwardedFromInclude,
       },
     });
-    return NextResponse.json({ results: messages.slice(0, 50), hasMore: messages.length > 50 });
+    const filtered = hasKind ? messages.filter(hasFilter) : messages;
+    return NextResponse.json({ results: filtered.slice(0, 50), hasMore: filtered.length > 50 });
   }
 
   // B-36: around — 指定メッセージを含む前後 12 件＋対象（計 25 件）。
@@ -251,7 +307,15 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     }
   }
 
-  const parsed = dmCreateSchema.safeParse(await req.json().catch(() => null));
+  // 2026-12-08 日次 #26: 巨大ボディをそのまま読まない（1MB 上限・413）。
+  let rawBody: unknown = null;
+  try {
+    rawBody = await parseJsonBody(req);
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    throw e;
+  }
+  const parsed = dmCreateSchema.safeParse(rawBody);
   if (!parsed.success) return NextResponse.json({ error: "入力内容が不正です" }, { status: 400 });
   const body = parsed.data;
   const content = body.content;

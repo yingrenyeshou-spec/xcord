@@ -21,7 +21,12 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
 
   if (action === "cancel") {
     if (fr.senderId !== me) return NextResponse.json({ error: "申請者のみキャンセル可能" }, { status: 403 });
-    await prisma.friendRequest.update({ where: { id: fr.id }, data: { status: "rejected", resolvedAt: new Date() } });
+    // 2026-12-07 連続スイープ 1541 #3: 自己キャンセルは "cancelled" にする。
+    // 従来は "rejected" にしていたため、送信側の 24 時間クールダウン
+    // (request/[username]/route.ts) に引っかかり、自分で取り消しただけ
+    // なのに 24 時間再送できなかった。status は素の String のため
+    // スキーマ変更は不要。
+    await prisma.friendRequest.update({ where: { id: fr.id }, data: { status: "cancelled", resolvedAt: new Date() } });
     return NextResponse.json({ ok: true });
   }
   if (action === "reject") {
@@ -54,6 +59,11 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
         create: { userAId, userBId, source: "manual" },
       }),
       prisma.friendRequest.update({ where: { id: fr.id }, data: { status: "accepted", resolvedAt: new Date() } }),
+      // 2026-12-07 連続スイープ 2341 #6: 逆方向の pending が残っている
+      // と承認後も受信一覧に幽霊申請が残るため、承認時に一緒に消す。
+      prisma.friendRequest.deleteMany({
+        where: { senderId: me, receiverId: fr.senderId, status: "pending" },
+      }),
       // 2026-12-06 日次スイープ #16: 友達承認で DM を解錠する。DM 可否は
       // フォロー基準のため、Friendship だけでは DM 承認バナーが出続けた。
       // 両方向 accepted を立てる（片方向だけだと逆方向の初回送信が

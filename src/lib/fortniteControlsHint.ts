@@ -70,10 +70,60 @@ export function shouldAutoShowHint(
 }
 
 /**
+ * カーソルモード（M-39・2026-12-08 Team B。本家の「Cursor Mode」。
+ * 既定キー Left Alt）。ポインターロックを一時的に解き、マウスカーソルを
+ * 出して HUD 等をクリックできる状態にする。Esc によるポーズとは別系統。
+ * カーソルモード中は視点が固定される（FortniteGame.tsx の onMouseMove は
+ * ロック中しか視点を動かさないため、ロックが外れている間はマウス移動で
+ * 視点が動かない）。再ロック時は視点が継続する（yawRef／pitchRef は
+ * カーソルモード中も保持され、再ロック直後の暴走防止だけが働く）。
+ * モバイル・パッド操作には影響しない（キーボード専用）。
+ */
+
+/** カーソルモードの既定キー（e.code）。 */
+export const CURSOR_MODE_DEFAULT_CODE = "AltLeft";
+
+/**
+ * code がカーソルモードのバインドに当たるかを返す。
+ * binding には settings.keys.cursorMode を渡す。
+ */
+export function isCursorModeKey(
+  code: string,
+  binding: { primary: string; secondary: string | null },
+): boolean {
+  return code === binding.primary || (binding.secondary != null && code === binding.secondary);
+}
+
+/**
+ * カーソルモードの切替（Left Alt 押下）を受け付けてよいかを返す。
+ * - playing／bus のときだけ（ロビー・ポーズ・勝敗画面では不可）。
+ * - エモートホイール／インベントリ／全体マップが開いている間は不可
+ *   （それらの画面がロック解除を自分のために使っているため）。
+ * - タッチモードでは Alt キー自体が存在しないため、Game 側のキーボード
+ *   経路にしか来ないが、念のため touchMode でも false を返す。
+ * ポーズ（Esc）との衝突：カーソルモード中の Esc はポーズに入る
+ * （Game 側の onKeyDown が別途処理する）。この関数は Alt 押下だけを見る。
+ */
+export function canToggleCursorMode(opts: {
+  screen: ControlsHintScreen;
+  emoteWheelOpen: boolean;
+  inventoryOpen: boolean;
+  fullMapOpen: boolean;
+  touchMode: boolean;
+}): boolean {
+  if (opts.screen !== "playing" && opts.screen !== "bus") return false;
+  if (opts.emoteWheelOpen || opts.inventoryOpen || opts.fullMapOpen) return false;
+  if (opts.touchMode) return false;
+  return true;
+}
+
+/**
  * 再ロック案内を出すべきかを返す（A-17 (3)）。
  * playing 中にロックが外れてから CONTROLS_HINT_RELOCK_MS 以内だけ出す。
  * エモートホイール／インベントリを開いている間は意図的に外しているので出さない。
  * lockFailed（再取得失敗）のときも同じ時間だけ出す（従来は失敗時にずっと出ていた）。
+ * M-39：カーソルモード中は意図的にロックを外しているので出さない
+ * （カーソルモード中は専用の案内チップを出す。Game 側参照）。
  */
 export function resolveRelockHintVisible(opts: {
   screen: ControlsHintScreen;
@@ -83,9 +133,12 @@ export function resolveRelockHintVisible(opts: {
   inventoryOpen: boolean;
   /** ロックが外れてからの経過ミリ秒。 */
   msSinceUnlock: number;
+  /** M-39：カーソルモード中か（意図的なロック解除のため案内を出さない）。 */
+  cursorMode?: boolean;
 }): boolean {
   if (opts.screen !== "playing") return false;
   if (opts.pointerLocked || opts.touchMode || opts.emoteWheelOpen || opts.inventoryOpen) return false;
+  if (opts.cursorMode) return false;
   return opts.msSinceUnlock < CONTROLS_HINT_RELOCK_MS;
 }
 

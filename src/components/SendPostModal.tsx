@@ -12,11 +12,16 @@ type SendTarget = {
   key: string; // "dm:<userId>" | "group:<conversationId>" | "channel:<channelId>"
   kind: "dm" | "group" | "channel";
   targetId: string;
+  serverId?: string;
   label: string;
   sub?: string;
   avatarLabel: string;
   avatarUrl?: string | null;
 };
+
+// 2026-12-08 1141 #11: 送信先を開く導線用 (DM / グループDM / サーバーチャンネル)。
+const targetHref = (t: SendTarget) =>
+  t.kind === "dm" ? `/dm/${t.targetId}` : t.kind === "group" ? `/groups/${t.targetId}` : t.serverId ? `/servers/${t.serverId}/channels/${t.targetId}` : "/home";
 
 export default function SendPostModal({
   postUrl,
@@ -36,6 +41,8 @@ export default function SendPostModal({
   const [sending, setSending] = useState(false);
   const [done, setDone] = useState(false);
   const [failCount, setFailCount] = useState(0);
+  // 2026-12-08 1141 #11: 送信成功後に開く導線を出すための送信先一覧。
+  const [sentTargets, setSentTargets] = useState<SendTarget[]>([]);
 
   const { data: dmList } = useSWR("/api/dm", fetcher);
   const { data: groupList } = useSWR("/api/groups", fetcher);
@@ -100,10 +107,13 @@ export default function SendPostModal({
     for (const server of serverList || []) {
       for (const ch of server.channels || []) {
         if (ch.type !== "text") continue;
+        // 2026-12-08 1141 #6: アーカイブ済みスレッドは送信できないため一覧に出さない。
+        if (ch.archivedAt) continue;
         list.push({
           key: `channel:${ch.id}`,
           kind: "channel" as const,
           targetId: ch.id,
+          serverId: server.id,
           label: `#${ch.name}`,
           sub: server.name,
           avatarLabel: server.name,
@@ -125,10 +135,28 @@ export default function SendPostModal({
     trimmedQuery && filteredDm.length === 0 && filteredGroups.length === 0 && filteredChannels.length === 0;
 
   const toggle = (t: SendTarget) => {
+    if (selected.has(t.key)) {
+      setSelected((prev) => {
+        const next = new Map(prev);
+        next.delete(t.key);
+        return next;
+      });
+      return;
+    }
+    // 2026-12-08 1141 #5: 宛先上限 (合計10件・チャンネル8件)。
+    // レート制限 (DM 10回・チャンネル 8回・グループ 10回／10秒) を超えると
+    // 超過分が 429 で部分失敗するため、選ぶ時点で断る。
+    if (selected.size >= 10) {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "一度に送れるのは10件までです", kind: "discord" } }));
+      return;
+    }
+    if (t.kind === "channel" && Array.from(selected.values()).filter((x) => x.kind === "channel").length >= 8) {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "チャンネルは一度に8件までです", kind: "discord" } }));
+      return;
+    }
     setSelected((prev) => {
       const next = new Map(prev);
-      if (next.has(t.key)) next.delete(t.key);
-      else next.set(t.key, t);
+      next.set(t.key, t);
       return next;
     });
   };
@@ -174,7 +202,8 @@ export default function SendPostModal({
 
     if (fails === 0) {
       setDone(true);
-      window.setTimeout(onClose, 900);
+      // 2026-12-08 1141 #11: 成功後は自動クローズせず、送信先への導線を出す。
+      setSentTargets(Array.from(selected.values()));
     } else {
       setFailCount(fails);
     }
@@ -287,14 +316,25 @@ export default function SendPostModal({
           {failCount > 0 && (
             <div className="text-xs text-red-400 mb-2">{failCount}件の送信に失敗しました。もう一度お試しください。</div>
           )}
+          {done && sentTargets.length > 0 && (
+            <div className="mb-2 space-y-1">
+              <div className="text-xs text-muted">送信しました。送信先を開く:</div>
+              {sentTargets.map((t) => (
+                <a key={t.key} href={targetHref(t)} className="flex items-center justify-between gap-2 text-sm px-2 py-1 rounded-lg hover:bg-tertiary">
+                  <span className="truncate">{t.kind === "channel" ? `#${t.label.replace(/^#/, "")}` : t.label}</span>
+                  <span className="text-xs text-muted shrink-0">開く →</span>
+                </a>
+              ))}
+            </div>
+          )}
           <button
             className="btn w-full flex items-center justify-center gap-2"
-            onClick={send}
-            disabled={selected.size === 0 || sending || done}
+            onClick={done ? onClose : send}
+            disabled={sending || (!done && selected.size === 0)}
           >
             {done ? (
               <>
-                <Check size={16} /> 送信しました
+                <Check size={16} /> 送信しました (閉じる)
               </>
             ) : sending ? (
               "送信中..."

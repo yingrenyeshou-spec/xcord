@@ -42,31 +42,39 @@ const rootMessageSelect = {
   user: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
 } as const;
 
-export async function GET(_: Request, context: { params: Promise<{ id: string; channelId: string }> }) {
+export async function GET(req: Request, context: { params: Promise<{ id: string; channelId: string }> }) {
   const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   const parent = await getParent(params.id, params.channelId, session.user.id);
   if ("error" in parent) return NextResponse.json({ error: parent.error }, { status: parent.status });
+  // 2026-12-08 日次 #16: ページングなしで全件返していた。50 件ずつ＋ hasMore。
+  const offsetRaw = Number(new URL(req.url).searchParams.get("offset") || "0");
+  const offset = Number.isFinite(offsetRaw) && offsetRaw > 0 ? Math.floor(offsetRaw) : 0;
   const threads = await prisma.channel.findMany({
     where: { serverId: params.id, threadOfId: params.channelId },
     orderBy: [{ archivedAt: "asc" }, { createdAt: "desc" }],
+    skip: offset,
+    take: 51,
     include: {
       rootMessage: { select: rootMessageSelect },
       _count: { select: { messages: true } },
       messages: { orderBy: { createdAt: "desc" }, take: 1, select: { createdAt: true } },
     },
   });
-  return NextResponse.json(threads.map((t) => ({
-    id: t.id,
-    name: t.name,
-    createdAt: t.createdAt,
-    archivedAt: t.archivedAt,
-    createdById: t.createdById,
-    rootMessage: t.rootMessage,
-    messageCount: t._count.messages,
-    lastMessageAt: t.messages[0]?.createdAt || null,
-  })));
+  return NextResponse.json({
+    threads: threads.slice(0, 50).map((t) => ({
+      id: t.id,
+      name: t.name,
+      createdAt: t.createdAt,
+      archivedAt: t.archivedAt,
+      createdById: t.createdById,
+      rootMessage: t.rootMessage,
+      messageCount: t._count.messages,
+      lastMessageAt: t.messages[0]?.createdAt || null,
+    })),
+    hasMore: threads.length > 50,
+  });
 }
 
 export async function POST(req: Request, context: { params: Promise<{ id: string; channelId: string }> }) {

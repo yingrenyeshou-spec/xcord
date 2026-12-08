@@ -19,7 +19,7 @@ import {
   type TetrisNetState,
   type TetrisPlayerInfo,
 } from "@/lib/tetrisNet";
-import { GARBAGE_COLOR, TETRIS_COLORS } from "@/lib/tetrisEngine";
+import { GARBAGE_COLOR, HIDDEN_ROWS, SRS_SHAPES, TETRIS_COLORS } from "@/lib/tetrisEngine";
 import type { LockEvent, TetrisSnapshot } from "@/lib/tetrisEngine";
 import { reportGameResult, updateScoreRecord } from "@/lib/gameStats";
 import TetrisGame, { type TetrisVersusHooks } from "./TetrisGame";
@@ -62,6 +62,28 @@ function OpponentBoard({ state }: { state: TetrisNetState | null }) {
         ctx.fillRect(x * OPP_CELL + 1, r * OPP_CELL + 1, OPP_CELL - 2, OPP_CELL - 2);
         ctx.fillStyle = "rgba(255,255,255,0.28)";
         ctx.fillRect(x * OPP_CELL + 1, r * OPP_CELL + 1, OPP_CELL - 2, 3);
+      }
+    }
+    // 落下中のピース。board は固定ブロックのみのため、これを描かないと
+    // 相手ボードはピースが固定されるまで何も見えず止まって見える。
+    // active の x/y は board 座標系 (上 HIDDEN_ROWS 行は隠し行) のため、
+    // 自分の盤面 (TetrisGame drawPiece) と同じく HIDDEN_ROWS を引く。
+    const active = state.active ?? null;
+    if (active) {
+      const kind = active.kind as keyof typeof TETRIS_COLORS;
+      const color = TETRIS_COLORS[kind];
+      const shapes = SRS_SHAPES[kind];
+      const cells = shapes?.[active.rot] ?? shapes?.[0] ?? [];
+      if (color) {
+        for (const [cx, cy] of cells) {
+          const bx = active.x + cx;
+          const vy = active.y + cy - HIDDEN_ROWS;
+          if (bx < 0 || bx >= 10 || vy < 0 || vy >= 20) continue;
+          ctx.fillStyle = color;
+          ctx.fillRect(bx * OPP_CELL + 1, vy * OPP_CELL + 1, OPP_CELL - 2, OPP_CELL - 2);
+          ctx.fillStyle = "rgba(255,255,255,0.28)";
+          ctx.fillRect(bx * OPP_CELL + 1, vy * OPP_CELL + 1, OPP_CELL - 2, 3);
+        }
       }
     }
   }, [state]);

@@ -41,8 +41,11 @@ export default function QuickSwitcher() {
   type HistoryEntry = { id: string; label: string; sub?: string; href: string; kind: SwitcherKind; avatarUrl?: string | null };
   const [history, setHistory] = useState<HistoryEntry[]>([]);
 
-  const { data: servers } = useSWR(open ? "/api/servers" : null, fetcher);
-  const { data: conversations } = useSWR(open ? "/api/dm" : null, fetcher);
+  // 2026-12-07 連続スイープ 1541 #11: 500/401 時に開いている間ずっと
+  // 無限リトライしないよう shouldRetryOnError: false を付ける
+  // (2341 #9 の blitz C2 修正と同じ方式)。
+  const { data: servers } = useSWR(open ? "/api/servers" : null, fetcher, { shouldRetryOnError: false });
+  const { data: conversations } = useSWR(open ? "/api/dm" : null, fetcher, { shouldRetryOnError: false });
 
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
@@ -74,15 +77,39 @@ export default function QuickSwitcher() {
   }, [open ]);
 
   // D3: 開くたびに履歴を読み直す。
+  // 2026-12-07 連続スイープ 2341 #26: 読み直し時に href の無い死んだ行を
+  // 落とす（#25 の修正前に保存された { href: undefined } の残り）。
   useEffect(() => {
     if (!open) return;
     try {
       const parsed = JSON.parse(localStorage.getItem(HISTORY_KEY) || "[]");
-      setHistory(Array.isArray(parsed) ? parsed : []);
+      setHistory(Array.isArray(parsed) ? parsed.filter((h: any) => h && typeof h.href === "string" && h.href) : []);
     } catch {
       setHistory([]);
     }
   }, [open ]);
+
+  // 2026-12-07 連続スイープ 2341 #26: サーバー／DM 一覧が読めたら履歴を
+  // 現在のものと突き合わせて絞り、退出・削除したサーバー／チャンネルや
+  // DM相手の死んだ行を消す（localStorage 側も書き戻す）。読込前は絞らない。
+  useEffect(() => {
+    if (!open || servers === undefined || conversations === undefined) return;
+    const validIds = new Set<string>([
+      ...(Array.isArray(servers) ? servers : []).flatMap((s: any) => [`server-${s.id}`, ...(s.channels || []).map((c: any) => `channel-${c.id}`)]),
+      ...(Array.isArray(conversations) ? conversations : []).map((c: any) => `dm-${c.partner.id}`),
+    ]);
+    setHistory((prev) => {
+      const next = prev.filter((h) => {
+        if (!h.href) return false;
+        if (h.kind === "server" || h.kind === "channel" || h.kind === "voice" || h.kind === "dm") return validIds.has(h.id);
+        return true;
+      });
+      if (next.length !== prev.length) {
+        try { localStorage.setItem(HISTORY_KEY, JSON.stringify(next)); } catch {}
+      }
+      return next;
+    });
+  }, [open, servers, conversations]);
 
   // D3: プレフィックス絞り込み（Discord）。# チャンネル / @ ユーザー・DM / ! ボイス / * サーバー。
   const rawQuery = query.trim();
@@ -230,24 +257,30 @@ export default function QuickSwitcher() {
   // D3: 履歴はクエリが空のときだけ「最近」に出す。
   const historyItems: SwitcherItem[] =
     !rawQuery && history.length > 0
-      ? history.map((h) => ({
-          id: h.id,
-          label: h.label,
-          sub: h.sub,
-          href: h.href,
-          avatarUrl: h.avatarUrl,
-          kind: h.kind,
-          icon:
-            h.kind === "channel"
-              ? <Hash size={16} />
-              : h.kind === "voice"
-                ? <Volume2 size={16} />
-                : h.kind === "server"
-                  ? <Compass size={16} />
-                  : h.kind === "nav"
-                    ? staticItems.find((s) => s.id === h.id)?.icon
-                    : undefined,
-        }))
+      ? history.map((h) => {
+          // 2026-12-07 連続スイープ 2341 #26: 表示時に現在の項目と突き
+          // 合わせ、改名後の最新ラベルを使う（存在しない行は上の effect で
+          // 履歴自体から消えている。読込前は保存時のラベルのまま）。
+          const current = [...serverItems, ...channelItems, ...dmItems, ...staticItems].find((i) => i.id === h.id);
+          return {
+            id: h.id,
+            label: current?.label ?? h.label,
+            sub: current?.sub ?? h.sub,
+            href: h.href,
+            avatarUrl: h.avatarUrl,
+            kind: h.kind,
+            icon:
+              h.kind === "channel"
+                ? <Hash size={16} />
+                : h.kind === "voice"
+                  ? <Volume2 size={16} />
+                  : h.kind === "server"
+                    ? <Compass size={16} />
+                    : h.kind === "nav"
+                      ? staticItems.find((s) => s.id === h.id)?.icon
+                      : undefined,
+          };
+        })
       : [];
 
   const sections = [

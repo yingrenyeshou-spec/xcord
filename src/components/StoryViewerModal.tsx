@@ -88,10 +88,10 @@ export default function StoryViewerModal({
     }
   }, [itemIndex, groupIndex, groups]);
 
-  // 既読登録(GET呼び出しで自動的に記録される)
+  // 既読登録(GET呼び出しで自動的に記録される。?markViewed=1 付きの明示的な読み込みのみ)
   useEffect(() => {
     if (!item) return;
-    fetch(`/api/stories/${item.id}`)
+    fetch(`/api/stories/${item.id}?markViewed=1`)
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
         if (data?.isMine && Array.isArray(data.viewers)) setViewers(data.viewers);

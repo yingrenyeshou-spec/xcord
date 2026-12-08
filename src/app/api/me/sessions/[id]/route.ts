@@ -18,6 +18,13 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
   if (!target || target.userId !== session.user.id) {
     return NextResponse.json({ error: "見つかりません" }, { status: 404 });
   }
+  // 2026-12-07 連続スイープ 2341 #9: 現在のセッションは消せない。
+  // UI は現在端末のログアウトボタンを出さないが、API 側にガードが無く
+  // 直接叩くと自分の JWT が次回 401 になり即ログアウトした。
+  const currentSid = (session.user as any).sid as string | undefined;
+  if (currentSid && params.id === currentSid) {
+    return NextResponse.json({ error: "現在のセッションは削除できません" }, { status: 400 });
+  }
 
   await prisma.loginSession.delete({ where: { id: params.id } });
   return NextResponse.json({ ok: true });

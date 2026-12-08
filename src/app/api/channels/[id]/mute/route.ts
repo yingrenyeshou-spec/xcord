@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { canViewChannel } from "@/lib/permissions";
+import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 
 const LEVELS = new Set(["all", "mentions", "none"]);
 
@@ -24,7 +25,15 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   if (!member) return NextResponse.json({ error: "このサーバーのメンバーではありません" }, { status: 403 });
   const canView = canViewChannel(channel, { isOwner: channel.server.ownerId === me, roles: member.roles.map((r) => r.role), serverMemberId: member.id });
   if (!canView) return NextResponse.json({ error: "このチャンネルへのアクセス権がありません" }, { status: 403 });
-  const body = await req.json().catch(() => ({}));
+  // 2026-12-08 日次 #26: 巨大ボディをそのまま読まない（1MB 上限・413）。
+  let rawBody: unknown = null;
+  try {
+    rawBody = await parseJsonBody(req);
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    throw e;
+  }
+  const body = (rawBody && typeof rawBody === "object" && !Array.isArray(rawBody) ? rawBody : {}) as Record<string, unknown>;
   const data: any = {};
   if (typeof body.notifyLevel === "string" && LEVELS.has(body.notifyLevel)) data.notifyLevel = body.notifyLevel;
   if (typeof body.muted === "boolean") data.muted = body.muted;
@@ -35,7 +44,10 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   const updated = await prisma.channelReadState.upsert({
     where: { userId_channelId: { userId: me, channelId: params.id } },
     update: data,
-    create: { userId: me, channelId: params.id, lastReadAt: new Date(), muted: data.muted ?? false, notifyLevel: data.notifyLevel ?? null },
+    // 2026-12-08 日次 #7: 初回ミュートで lastReadAt を現在時刻にすると、
+    // ミュート中の新着が解除後に既読扱いになる。行が無い＝未読のため、未読位置は
+    // エポックにし、ミュート操作では lastReadAt を一切更新しない。
+    create: { userId: me, channelId: params.id, lastReadAt: new Date(0), muted: data.muted ?? false, notifyLevel: data.notifyLevel ?? null },
     select: { muted: true, notifyLevel: true },
   });
   return NextResponse.json({ channelId: params.id, ...updated });

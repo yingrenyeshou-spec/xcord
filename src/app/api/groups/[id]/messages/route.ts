@@ -88,6 +88,14 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
   const beforeDate =
     beforeParam && !Number.isNaN(Date.parse(beforeParam)) ? new Date(beforeParam) : null;
   const beforeIdParam = searchParams.get("beforeId");
+  // 2026-12-08 連続スイープ 0941 #1: 解析不能な before / before なしの孤立した
+  // beforeId は 400 にする (従来は黙って 1 ページ目を返し直していた)。
+  if (beforeParam && Number.isNaN(Date.parse(beforeParam))) {
+    return NextResponse.json({ error: "カーソルが不正です" }, { status: 400 });
+  }
+  if (!beforeParam && beforeIdParam) {
+    return NextResponse.json({ error: "カーソルが不正です" }, { status: 400 });
+  }
 
   // 2026-11-17 13:41 #2: around — 指定メッセージを含む前後 12 件＋対象（計 25 件）。
   // 返信ジャンプで、最新 50 件に無い古いメッセージへ飛ぶため (チャンネルと同じ仕組み)。

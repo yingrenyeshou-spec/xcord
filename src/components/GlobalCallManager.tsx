@@ -383,13 +383,23 @@ export default function GlobalCallManager() {
     try {
       if (typeof document !== "undefined" && document.pointerLockElement) document.exitPointerLock();
     } catch {}
-    try {
-      await fetch(`/api/dm/${target.from}/call`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ callId: target.callId, action: "answer" }),
-      });
-    } catch {}
+    // 2026-12-07 連続スイープ 2141 #4: answer PATCH は握りつぶさない。
+    // 失敗したまま通話を始めると、終了時に未応答として missed へ変換され、
+    // 実際に通話したのに「不在着信 0:00」になる。最大3回まで1秒間隔で再送し、
+    // それでも失敗したら CallModal の接続時 PATCH (発信側以外は answeredRef
+    // 未設定のため接続時に送られる) に任せる。
+    let answered = false;
+    for (let attempt = 0; attempt < 3 && !answered; attempt++) {
+      if (attempt > 0) await new Promise((r) => setTimeout(r, 1000));
+      try {
+        const res = await fetch(`/api/dm/${target.from}/call`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ callId: target.callId, action: "answer" }),
+        });
+        answered = res.ok;
+      } catch {}
+    }
     setActiveCall({ callId: target.callId, partnerUserId: target.from, partnerName: target.fromName, video: target.video, autoStart: true, isCaller: false });
     clearIncoming(target.callId);
   };

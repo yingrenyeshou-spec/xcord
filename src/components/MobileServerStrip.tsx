@@ -85,7 +85,8 @@ export default function MobileServerStrip({ uiMode = "hybrid" }: { uiMode?: stri
               key={s.id}
               ref={isActive ? activeItemRef : undefined}
               href={href}
-              prefetch
+              onMouseEnter={() => { try { router.prefetch(href); } catch {} }}
+              onFocus={() => { try { router.prefetch(href); } catch {} }}
               aria-current={isActive ? "page" : undefined}
               className={`mobile-server-item ${isActive ? "is-active" : ""}`}
               title={s.name}

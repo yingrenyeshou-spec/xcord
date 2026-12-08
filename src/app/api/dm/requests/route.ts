@@ -12,10 +12,16 @@ export async function GET() {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   const me = session.user.id;
+  // 2026-12-08 0541 #7: 他の GET と同じ 30回/分。無いと申請スパムを受けた
+  // ユーザーの一覧取得がポーリングと合わさって DB 負荷になる。
+  if (isRateLimited(`dm-requests-list:${me}`, 30, 60_000)) {
+    return NextResponse.json({ error: "申請一覧の取得が多すぎます。しばらくしてからお試しください" }, { status: 429 });
+  }
 
   const reqs = await prisma.dMRequest.findMany({
     where: { toUserId: me, status: "pending" },
     orderBy: { createdAt: "desc" },
+    take: 100,
     include: { fromUser: { select: { id: true, username: true, displayName: true, avatarUrl: true } } },
   });
   // 2026-11-21 21:41 #10: ブロック関係のある送信者の申請行は一覧から除外する
@@ -89,15 +95,28 @@ export async function POST(req: Request) {
     if (block) return NextResponse.json({ error: "ブロック関係のため承認できません" }, { status: 403 });
   }
 
-  const updated = await prisma.dMRequest.update({
-    where: { id: request.id },
-    // 2026-12-06 日次スイープ #2: 却下時刻を記録する（却下後24hの再申請
-    // クールダウン用）。承認時は却下時刻を消す。
-    data: {
-      status: action === "accept" ? "accepted" : "declined",
-      declinedAt: action === "accept" ? null : new Date(),
-    },
-    select: { status: true },
+  // 2026-12-07 連続スイープ 2141 #1: 承認時は逆方向の pending 行も同じ
+  // トランザクションで accepted にする (フォロー承認時の両方向 accepted 化と
+  // 同型)。片方だけだと、逆方向の pending が残って相手の履歴 GET が 403 の
+  // ままになり、会話が片方向だけ開いた半開き状態になる。
+  const updated = await prisma.$transaction(async (tx) => {
+    const self = await tx.dMRequest.update({
+      where: { id: request.id },
+      // 2026-12-06 日次スイープ #2: 却下時刻を記録する（却下後24hの再申請
+      // クールダウン用）。承認時は却下時刻を消す。
+      data: {
+        status: action === "accept" ? "accepted" : "declined",
+        declinedAt: action === "accept" ? null : new Date(),
+      },
+      select: { status: true },
+    });
+    if (action === "accept") {
+      await tx.dMRequest.updateMany({
+        where: { fromUserId: me, toUserId: fromUserId, status: "pending" },
+        data: { status: "accepted", declinedAt: null },
+      });
+    }
+    return self;
   });
   // 2026-11-24 1341 #3: 承認を送信者へソケットで即時通知する。送信者側の
   // DM画面は dmRequest 用 SWR に refreshInterval が無く、通知が無いと

@@ -55,7 +55,9 @@ export default function PollComposer({
   // 2026-11-23 19:41 #17: 重複した選択肢があればインラインで警告する
   // (投稿ボタン側でも重複を 1 つと数えて無効化する)。
   const trimmedOptions = local.options.map((o) => o.trim()).filter(Boolean);
-  const hasDuplicateOptions = new Set(trimmedOptions).size !== trimmedOptions.length;
+  // 2026-12-08 0341 #7: 重複判定もサーバーと同じく小文字化する
+  // (従来は大文字小文字を区別し、「Yes」「yes」で警告なしに投稿ボタンだけ無効になっていた)。
+  const hasDuplicateOptions = new Set(trimmedOptions.map((o) => o.toLowerCase())).size !== trimmedOptions.length;
   // 2026-11-23 19:41 #19: 下書き復元でプリセット外の期間 (例: 48時間)
   // だとセレクトが空白になるため、現在の値を option として追加する。
   const durationIsPreset = DURATION_PRESETS.some((d) => d.hours === local.durationHours);

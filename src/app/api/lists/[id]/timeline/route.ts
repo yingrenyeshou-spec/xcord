@@ -14,6 +14,88 @@ import { getExcludedAuthorIds } from "@/lib/postAccess";
 import { applyReactionSummaries } from "@/lib/reactionSummary";
 import { requireAdminSession } from "@/lib/requireAdmin";
 
+// 2026-12-08 連続スイープ 0741 #6: 返信件数を可視件数に寄せるための
+// 局所コピー（posts route の applyVisibleReplyCounts と同じ数え方。
+// posts route 側はプローブが関数を抜き出すため、共有 lib への移動は
+// せずここに複製する）。1ページ分の投稿の直接の返信だけを1クエリで
+// 取り、鍵アカ・公開範囲・ミュート／ブロック除外で絞って数える。
+const VISIBLE_REPLY_COUNT_CAP = 2000;
+function canViewPrivateAccount({
+  meId,
+  isAdmin,
+  authorId,
+  authorPrivate,
+  allowedAuthorIds,
+}: {
+  meId?: string;
+  isAdmin?: boolean;
+  authorId: string;
+  authorPrivate?: boolean | null;
+  allowedAuthorIds: Set<string>;
+}) {
+  if (isAdmin) return true;
+  if (!authorPrivate) return true;
+  if (meId && meId === authorId) return true;
+  return allowedAuthorIds.has(authorId);
+}
+async function applyVisibleReplyCounts(
+  posts: any[],
+  meId: string | undefined,
+  isAdmin: boolean | undefined,
+  allowedAuthorIds: Set<string>,
+  closeFriendOwnerIds: Set<string>,
+  excludedIds: Set<string>
+): Promise<void> {
+  const ids = [...new Set(posts.map((p) => p.id).filter(Boolean))];
+  if (ids.length === 0) return;
+  const replies = await prisma.post
+    .findMany({
+      where: { parentId: { in: ids } },
+      select: {
+        parentId: true,
+        authorId: true,
+        visibility: true,
+        author: { select: { isPrivate: true } },
+      },
+      take: VISIBLE_REPLY_COUNT_CAP,
+    })
+    .catch(() => [] as any[]);
+  if (replies.length >= VISIBLE_REPLY_COUNT_CAP) return;
+  const counts = new Map<string, number>();
+  for (const r of replies) {
+    if (!r.parentId) continue;
+    if (excludedIds.has(r.authorId)) continue;
+    if (
+      !canViewPrivateAccount({
+        meId,
+        isAdmin,
+        authorId: r.authorId,
+        authorPrivate: r.author?.isPrivate,
+        allowedAuthorIds,
+      })
+    ) {
+      continue;
+    }
+    if (
+      !canViewPost({
+        meId,
+        isAdmin,
+        authorId: r.authorId,
+        visibility: r.visibility,
+        followingIds: allowedAuthorIds,
+        closeFriendOwnerIds,
+      })
+    ) {
+      continue;
+    }
+    counts.set(r.parentId, (counts.get(r.parentId) || 0) + 1);
+  }
+  for (const p of posts) {
+    if (!p._count) continue;
+    p._count = { ...p._count, replies: counts.get(p.id) ?? 0 };
+  }
+}
+
 // P2-3: リストのタイムライン (メンバーの投稿だけを時系列で)。
 // 所有者のみ閲覧できる。メンバーの投稿でも、閲覧者に見られないもの
 // (鍵アカウント・followers/close/self 限定・ミュート/ブロック対象) は出さない
@@ -237,7 +319,13 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
       if (seenCollectedIds.has(item.id)) {
         if (item.repostedBy) {
           const idx = collected.findIndex((c) => c.id === item.id);
-          if (idx >= 0 && !collected[idx].repostedBy) collected[idx] = item;
+          if (idx >= 0 && !collected[idx].repostedBy) {
+            collected[idx] = item;
+            // 2026-12-07 連続スイープ 2341 #31: 置き換え後に _sortAt 降順へ
+            // 並べ直す。従来は先頭側の位置のまま古い _sortAt の行が残り、
+            // 新しいリポストの時刻で並んだまま古いリポストを表示していた。
+            collected.sort((a, b) => new Date(b._sortAt ?? b.createdAt).getTime() - new Date(a._sortAt ?? a.createdAt).getTime());
+          }
         }
         continue;
       }
@@ -310,6 +398,9 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
   );
 
   await applyReactionSummaries(visible, meId);
+  // 2026-12-08 連続スイープ 0741 #6: 返信件数を可視件数に寄せる
+  // （フィード末尾と同じ。ブロック／ミュート／鍵アカ・公開範囲で絞る）。
+  await applyVisibleReplyCounts(visible, meId, isAdmin, followingIds, closeFriendOwnerIds, excludedIds);
   const bookmarks = await prisma.bookmark.findMany({
     where: { userId: meId, postId: { in: visible.map((p) => p.id) } },
     select: { postId: true },

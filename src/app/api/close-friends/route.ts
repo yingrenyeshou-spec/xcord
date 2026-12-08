@@ -30,12 +30,19 @@ export async function GET() {
     return NextResponse.json({ error: "取得回数が多すぎます。少し待ってください" }, { status: 429 });
   }
 
+  // 2026-12-07 連続スイープ 2341 #8: ブロック関係の相手は一覧に出さない
+  // （ブロック時に行は消すが、競合で残った行の二重の防壁）。
+  const blocks = await prisma.block.findMany({
+    where: { OR: [{ blockerId: session.user.id }, { blockedId: session.user.id }] },
+    select: { blockerId: true, blockedId: true },
+  });
+  const blockedIds = new Set(blocks.map((b) => (b.blockerId === session.user.id ? b.blockedId : b.blockerId)));
   const rows = await prisma.closeFriend.findMany({
     where: { ownerId: session.user.id },
     orderBy: { createdAt: "desc" },
     include: { target: { select: userBrief } },
   });
-  return NextResponse.json(rows.map((r) => ({ id: r.id, createdAt: r.createdAt, user: r.target })));
+  return NextResponse.json(rows.filter((r) => !blockedIds.has(r.targetId)).map((r) => ({ id: r.id, createdAt: r.createdAt, user: r.target })));
 }
 
 export async function POST(req: Request) {

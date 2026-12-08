@@ -153,7 +153,10 @@ export default function ServerRail({ uiMode = "hybrid" }: { uiMode?: string }) {
     try {
       const detail = await fetcher(`/api/servers/${server.id}`);
       const myMember = (detail?.members || []).find((m: any) => m.userId === meId);
-      if (!myMember) return;
+      if (!myMember) {
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "サーバーからの退出に失敗しました。", kind: "discord" } }));
+        return;
+      }
       const res = await fetch(`/api/servers/${server.id}/members/${myMember.id}`, { method: "DELETE" });
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
@@ -162,7 +165,9 @@ export default function ServerRail({ uiMode = "hybrid" }: { uiMode?: string }) {
       }
       await mutate();
       if (pathname?.startsWith(`/servers/${server.id}`)) router.replace("/dm");
-    } catch {}
+    } catch {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "サーバーからの退出に失敗しました。通信環境を確認してください", kind: "discord" } }));
+    }
   };
 
   useEffect(() => {

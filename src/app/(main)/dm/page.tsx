@@ -85,6 +85,9 @@ export default function DMListPage() {
         dmMutateTimer.current = null;
         mutate();
         mutateGroups();
+        // 2026-12-07 連続スイープ 2341 #1: dm_request を受けたとき申請
+        // 一覧も即時更新する（60秒ポーリング待ちにしない）。
+        mutateRequests();
       }, 500);
     };
     // 不在着信などの通話ログが更新されたら、DM一覧の「最新メッセージ」欄をすぐに更新する
@@ -96,7 +99,7 @@ export default function DMListPage() {
       window.removeEventListener("app:notification", handler);
       window.removeEventListener("app:dm-call-log", onCallLog);
     };
-  }, [mutate, mutateGroups]);
+  }, [mutate, mutateGroups, mutateRequests]);
 
   // 2026-12-07 連続スイープ 0541 #7: 通話中のグループ一覧。
   // 初回は /api/groups/active-calls で取得し (ページを開いた時点で

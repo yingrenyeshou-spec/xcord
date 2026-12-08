@@ -26,6 +26,10 @@ const PREF_FIELD: Record<string, "notifyLikes" | "notifyReposts" | "notifyReplie
   group_admin_demoted: "notifyGroups",
   // 2026-11-23 2141 #11: オーナー自動譲渡の通知も同じグループ通知の括り。
   group_owner_transferred: "notifyGroups",
+  // 2026-12-08 連続スイープ 0741 #3: グループ通話の開始通知も同じ
+  // グループ通知の括り。従来は項目がなく、グループ通知をOFFにしても
+  // 通話開始だけ出続けた。
+  group_call_started: "notifyGroups",
 };
 
 // 通知タイプごとのON/OFF設定を見て、送るべきかどうかを判定する。

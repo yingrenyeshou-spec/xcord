@@ -5,6 +5,23 @@
  "target_h": 192,
  "frames": [
   {
+   "f": 3,
+   "file": "f0003.webp.b64",
+   "webp_bytes": 7596,
+   "b64_bytes": 10128,
+   "bbox": [
+    221,
+    113,
+    282,
+    188
+   ],
+   "size": [
+    157,
+    192
+   ],
+   "feet_offset_y": 94
+  },
+  {
    "f": 6,
    "file": "f0006.webp.b64",
    "webp_bytes": 19176,
@@ -20,8 +37,94 @@
     192
    ],
    "feet_offset_y": 96
+  },
+  {
+   "f": 25,
+   "file": "f0025.webp.b64",
+   "webp_bytes": 7866,
+   "b64_bytes": 10488,
+   "bbox": [
+    221,
+    133,
+    275,
+    202
+   ],
+   "size": [
+    151,
+    192
+   ],
+   "feet_offset_y": 94
+  },
+  {
+   "f": 27,
+   "file": "f0027.webp.b64",
+   "webp_bytes": 7316,
+   "b64_bytes": 9756,
+   "bbox": [
+    233,
+    138,
+    284,
+    203
+   ],
+   "size": [
+    151,
+    192
+   ],
+   "feet_offset_y": 94
+  },
+  {
+   "f": 29,
+   "file": "f0029.webp.b64",
+   "webp_bytes": 6414,
+   "b64_bytes": 8552,
+   "bbox": [
+    239,
+    138,
+    282,
+    204
+   ],
+   "size": [
+    126,
+    192
+   ],
+   "feet_offset_y": 94
+  },
+  {
+   "f": 31,
+   "file": "f0031.webp.b64",
+   "webp_bytes": 6792,
+   "b64_bytes": 9056,
+   "bbox": [
+    236,
+    137,
+    289,
+    206
+   ],
+   "size": [
+    148,
+    192
+   ],
+   "feet_offset_y": 94
   }
  ],
- "total_b64_bytes": 25568,
- "n_frames": 1
+ "total_b64_bytes": 73548,
+ "n_frames": 6,
+ "traceM": {
+  "source": "c4a_mario.mp4",
+  "promoted_f": [
+   3,
+   5,
+   7,
+   9,
+   11,
+   13,
+   15,
+   23,
+   25,
+   27,
+   29,
+   31
+  ],
+  "date": "2026-11-26"
+ }
 }

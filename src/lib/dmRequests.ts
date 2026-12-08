@@ -54,11 +54,26 @@ export async function ensureDMRequest(fromUserId: string, toUserId: string) {
       return existing;
     }
   }
-  return prisma.dMRequest.upsert({
+  const isNewPending = !existing || existing.status === "declined";
+  const row = await prisma.dMRequest.upsert({
     where: { fromUserId_toUserId: { fromUserId, toUserId } },
     create: { fromUserId, toUserId, status: "pending" },
     update: { status: "pending", declinedAt: null },
   });
+  // 2026-12-07 連続スイープ 2341 #1: 新規 pending 作成時に受信者へ
+  // dm_request を送る（friend_request と同じ silent-internal 扱い。
+  // DB 行なし・本文なし）。承認前の本文が漏れない。既存 pending の
+  // 再送では送らない。realtimeNotify はこちらを import しているため
+  // 静的 import すると循環になる。動的 import で遅らせる。
+  if (isNewPending) {
+    try {
+      const { pushNotification } = await import("./realtimeNotify");
+      await pushNotification({ recipientId: toUserId, type: "dm_request", actorId: fromUserId, entityId: fromUserId });
+    } catch (err) {
+      console.error("[ensureDMRequest] dm_request push failed", err);
+    }
+  }
+  return row;
 }
 
 // 自分宛ての pending 申請を送ってきたユーザー ID 一覧（DM 一覧・未読バッジから隠すため）。

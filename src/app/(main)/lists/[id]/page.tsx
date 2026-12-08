@@ -13,7 +13,11 @@ import Avatar from "@/components/Avatar";
   // TL取得失敗時に「メンバーの投稿はまだありません」と誤表示された。
 const fetcher = async (url: string) => {
   const r = await fetch(url);
-  if (!r.ok) throw new Error(`読み込みに失敗しました (${r.status})`);
+  if (!r.ok) {
+    const err: any = new Error(`読み込みに失敗しました (${r.status})`);
+    err.status = r.status;
+    throw err;
+  }
   return r.json();
 };
 
@@ -27,7 +31,7 @@ export default function ListTimelinePage() {
   const [membersLimit, setMembersLimit] = useState(50);
   // 2026-12-07 blitz C2 (2341 #9): 429 時に無限リトライしないよう
   // shouldRetryOnError: false を付ける (探索ページの検索キーと同じ方式)。
-  const { data: list, mutate: mutateList } = useSWR(id ? `/api/lists/${id}?membersLimit=${membersLimit}` : null, fetcher, { shouldRetryOnError: false });
+  const { data: list, error: listError, mutate: mutateList } = useSWR(id ? `/api/lists/${id}?membersLimit=${membersLimit}` : null, fetcher, { shouldRetryOnError: false });
   // 2026-12-06 連続スイープ 0741 #7: 429 時に無限リトライしないよう
   // shouldRetryOnError: false を付ける (探索ページの検索キーと同じ方式)。
   const { data: posts, error: postsError, mutate: mutatePosts } = useSWR(id ? `/api/lists/${id}/timeline` : null, fetcher, { shouldRetryOnError: false });
@@ -110,7 +114,12 @@ export default function ListTimelinePage() {
   // shouldRetryOnError: false を付ける (タイムラインキーと同じ方式)。
   const { data: pinnedLists, mutate: mutatePinned } = useSWR("/api/me/lists/pinned", fetcher, { shouldRetryOnError: false });
   const isPinned = (Array.isArray(pinnedLists) ? pinnedLists : []).some((l: any) => l.id === id);
+  // 2026-12-07 連続スイープ 2341 #33: ピン留めトグルの二重送信ガード。
+  // addMember と同じ busy パターン（送信中はボタンを無効化）。
+  const [pinBusy, setPinBusy] = useState(false);
   const togglePin = useCallback(async () => {
+    if (pinBusy) return;
+    setPinBusy(true);
     // 2026-11-29 連続スイープ 1541 #42: try/catch を付け、通信失敗を
     // 未処理 reject にせず setError で表示する。
     try {
@@ -127,10 +136,15 @@ export default function ListTimelinePage() {
       }
     } catch {
       setError("通信に失敗しました。もう一度お試しください");
+    } finally {
+      setPinBusy(false);
     }
-  }, [id, isPinned, mutatePinned]);
+  }, [id, isPinned, mutatePinned, pinBusy]);
   const [username, setUsername] = useState("");
   const [busy, setBusy] = useState(false);
+  // 2026-12-08 連続スイープ 0741 #13: 公開切替の二重送信ガード
+  // （addMember の busy と同じ方式）。
+  const [publicBusy, setPublicBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // 2026-11-28 日次 #16: 既存メンバーの再追加を知らせる表示（エラーではない）。
   const [notice, setNotice] = useState<string | null>(null);
@@ -229,6 +243,12 @@ export default function ListTimelinePage() {
       setUsername("");
       await mutateList();
       await mutatePosts();
+      // 2026-12-07 連続スイープ 2341 #29: 追加ページをクリアする。
+      // 従来は1ページ目だけ再取得し、既に読んだ追加ページに新メンバーの
+      // 古い投稿が出ないまま残っていた。
+      setExtraPosts([]);
+      setHasMore(true);
+      setTimelineNext(null);
     } catch {
       setError("追加に失敗しました。通信を確認してもう一度お試しください");
     } finally {
@@ -247,6 +267,12 @@ export default function ListTimelinePage() {
       if (res.ok) {
         await mutateList();
         await mutatePosts();
+        // 2026-12-07 連続スイープ 2341 #29: 追加ページをクリアする。
+        // 従来は1ページ目だけ再取得し、既に読んだ追加ページに外した
+        // メンバーの投稿が残り続けていた。
+        setExtraPosts([]);
+        setHasMore(true);
+        setTimelineNext(null);
       } else {
         const data = await res.json().catch(() => ({}));
         setError(data.error || "削除に失敗しました");
@@ -257,7 +283,8 @@ export default function ListTimelinePage() {
   }, [id, mutateList, mutatePosts]);
 
   const togglePublic = useCallback(async () => {
-    if (!list) return;
+    if (!list || publicBusy) return;
+    setPublicBusy(true);
     // 2026-11-29 連続スイープ 1541 #42: try/catch を付け、通信失敗を
     // 未処理 reject にせず setError で表示する。
     try {
@@ -273,8 +300,10 @@ export default function ListTimelinePage() {
       }
     } catch {
       setError("通信に失敗しました。もう一度お試しください");
+    } finally {
+      setPublicBusy(false);
     }
-  }, [id, list, mutateList]);
+  }, [id, list, mutateList, publicBusy]);
 
   const pickBanner = useCallback(async (file: File) => {
     try {
@@ -313,11 +342,16 @@ export default function ListTimelinePage() {
     }
   }, [id, mutateList]);
 
-  if (list?.error) {
+  // 2026-12-07 連続スイープ 2341 #5: fetcher は !r.ok で throw するため
+  // list?.error 分岐は死コードだった。SWR の error を見て 404／429 等の
+  // エラー表示を出す（削除・非公開化されたリストで再試行ループにならない）。
+  if (listError) {
+    const status = (listError as any)?.status;
     return (
       <div className="flex-1 overflow-y-auto p-6 max-w-2xl mx-auto w-full">
         <Link href="/home" className="text-muted hover:text-primary inline-flex items-center gap-1 text-sm"><ArrowLeft size={16} /> ホームに戻る</Link>
-        <div className="mt-6 text-muted">{list.error}</div>
+        <div className="mt-6 text-muted">{status === 404 ? "リストが見つかりません。削除されたか、非公開にされた可能性があります。" : "リストの読み込みに失敗しました"}</div>
+        <button onClick={() => mutateList()} className="mt-2 text-sm text-[var(--accent)] hover:underline">再試行する</button>
       </div>
     );
   }
@@ -341,7 +375,8 @@ export default function ListTimelinePage() {
           </div>
           <button
             onClick={togglePin}
-            className="text-muted hover:text-primary p-1.5 shrink-0"
+            disabled={pinBusy}
+            className="text-muted hover:text-primary p-1.5 shrink-0 disabled:opacity-50"
             title={isPinned ? "ホームの固定を外す" : "ホームに固定する"}
             aria-label={isPinned ? "ホームの固定を外す" : "ホームに固定する"}
           >
@@ -359,7 +394,8 @@ export default function ListTimelinePage() {
             <button
               type="button"
               onClick={togglePublic}
-              className="inline-flex items-center gap-1.5 text-sm px-3 py-1.5 rounded-full bg-tertiary hover:bg-tertiary/70"
+              disabled={publicBusy}
+              className="inline-flex items-center gap-1.5 text-sm px-3 py-1.5 rounded-full bg-tertiary hover:bg-tertiary/70 disabled:opacity-50"
               title={list.isPublic ? "非公開にする" : "公開する"}
             >
               {list.isPublic ? <Globe size={14} /> : <Lock size={14} />}

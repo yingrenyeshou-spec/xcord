@@ -271,11 +271,13 @@ export function parseTournamentImport(raw: unknown): ImportParseResult {
     return fail("トーナメントの状態が正しくありません");
   }
   const descriptionRaw = (t as Record<string, unknown>).description;
+  // 2026-12-07 連続スイープ 1741 #3: 説明は作成時と同じ 1000字上限で切り詰める
+  // (カラムは無制限 TEXT のため、約1MBの説明が素通りで保存されていた)。
   const description =
     descriptionRaw === undefined || descriptionRaw === null
       ? null
       : typeof descriptionRaw === "string"
-        ? descriptionRaw
+        ? descriptionRaw.slice(0, 1000)
         : null;
   if (descriptionRaw !== undefined && descriptionRaw !== null && typeof descriptionRaw !== "string") {
     return fail("トーナメントの説明が正しくありません");
@@ -283,6 +285,11 @@ export function parseTournamentImport(raw: unknown): ImportParseResult {
   const rawCandidates = obj.candidates;
   if (!Array.isArray(rawCandidates)) {
     return fail("候補の一覧がありません");
+  }
+  // 2026-12-07 連続スイープ 1741 #3: 候補は 500件まで。1MBボディで
+  // 数千〜1万候補を1回で作れたのを塞ぐ。
+  if (rawCandidates.length > 500) {
+    return fail("候補は500人までです");
   }
   const candidates: CandidateInput[] = [];
   for (const rc of rawCandidates) {
@@ -807,8 +814,9 @@ export function validateCreateForm(input: CreateTournamentInput): string[] {
   }
   for (let r = 1; r <= MAX_TOURNAMENT_ROUNDS; r++) {
     const v = input.roundDeadlineMinutes[r];
-    if (v !== null && v !== undefined && (!Number.isInteger(v) || v < 0)) {
-      errors.push(`${roundLabelForTotalRounds(MAX_TOURNAMENT_ROUNDS, r)}の締切は0以上の分数で入力してください`);
+    // 2026-12-07 連続スイープ 1741 #5: 作成フォーム側も同じ上限 (525600分=365日)。
+    if (v !== null && v !== undefined && (!Number.isInteger(v) || v < 0 || v > 60 * 24 * 365)) {
+      errors.push(`${roundLabelForTotalRounds(MAX_TOURNAMENT_ROUNDS, r)}の締切は0〜${60 * 24 * 365}分の範囲で入力してください`);
     }
   }
   return errors;

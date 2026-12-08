@@ -15,7 +15,7 @@ import { normalizeVisibility, isValidVisibility } from "@/lib/visibility";
 import { isRateLimited } from "@/lib/rateLimit";
 // 2026-11-23 0341 #14: 正規化は src/lib/draftSanitize.ts の共有ヘルパを使う
 // (PATCH 側と同一の検証にするため、ローカル定義を移した)。
-import { sanitizeExtrasDraft, sanitizePollDraft } from "@/lib/draftSanitize";
+import { sanitizeAttachmentMeta, sanitizeExtrasDraft, sanitizePollDraft } from "@/lib/draftSanitize";
 
 const DRAFT_MAX_PER_USER = 30;
 
@@ -25,7 +25,10 @@ function isSameDraft(
   a: any,
   b: { content: string; images: string[]; visibility: string; quotePostId: string | null; quoteMode: string; replyToId: string | null; pollDraft: any; attachmentMeta: any; altByUrl: any; replyPolicy: string; isSensitive: boolean; extrasDraft: any }
 ): boolean {
-  return (
+  // 2026-12-08 連続スイープ 0141 #2: 修正前に保存された深いネストの
+  // 行で JSON.stringify が RangeError になっても 500 にせず、別内容扱いにする。
+  try {
+    return (
     a.content === b.content &&
     JSON.stringify(a.images || []) === JSON.stringify(b.images || []) &&
     a.visibility === b.visibility &&
@@ -42,7 +45,10 @@ function isSameDraft(
     // 2026-11-19 03:41 連続スイープ D4: スレッド追加分も同一判定に入れる
     // (追加分だけ違う下書きが「同じ内容」と見なされないように)。
     JSON.stringify(a.extrasDraft ?? null) === JSON.stringify(b.extrasDraft ?? null)
-  );
+    );
+  } catch {
+    return false;
+  }
 }
 
 export async function GET() {
@@ -111,9 +117,9 @@ export async function POST(req: Request) {
   const isAuto = body.isAuto === true;
   // 日次 11-16 #1: 動画メタデータ (ポスター等) と画像の alt テキストも下書きに残す。
   // 復元時に動画メタ・alt が失われていた問題の対応。添付 URL のものだけに絞る。
-  const attachmentMeta = Array.isArray(body.attachmentMeta)
-    ? body.attachmentMeta.filter((m: any) => m && typeof m.url === "string" && images.includes(m.url)).slice(0, 4)
-    : null;
+  // 2026-12-08 連続スイープ 0141 #2: attachmentMetaSchema で既知フィールド
+  // だけに再構築する (素通しだと深いネストが Prisma の Json 直列化で RangeError)。
+  const attachmentMeta = sanitizeAttachmentMeta(body.attachmentMeta, images);
   const altByUrl: Record<string, string> | null =
     body.altByUrl && typeof body.altByUrl === "object" && !Array.isArray(body.altByUrl)
       ? Object.fromEntries(
@@ -241,7 +247,9 @@ export async function DELETE(req: Request) {
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   const { searchParams } = new URL(req.url);
   const idsParam = searchParams.get("ids") || "";
-  const ids = idsParam.split(",").map((s) => s.trim()).filter(Boolean);
+  // 2026-12-08 連続スイープ 0141 #12: in: 配列は 100件で切る (兄弟は
+  // users/badges 50件・posts scope=ids 100件・presence/activity 200件)。
+  const ids = idsParam.split(",").map((s) => s.trim()).filter(Boolean).slice(0, 100);
   if (ids.length === 0) return NextResponse.json({ ok: true, deleted: 0 });
   const res = await prisma.postDraft.deleteMany({
     where: { id: { in: ids }, userId: session.user.id },

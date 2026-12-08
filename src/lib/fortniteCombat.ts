@@ -680,6 +680,10 @@ export const HEALS: HealDef[] = [
   // 出典：Fortnite Wiki「Chug Jug」「Slurp Juice」。
   // チャグジャグ：レジェンド、使用15秒、体力100＋シールド100を全快、
   // スタック1。target "both" は両方に全量入る。
+  // D-63（2026-12-08 A班・Infinite S1）：チャグジャグは Infinite S1 の
+  // ローンチ時ルートプールに無いため、抽選リストからは外す。定義自体は
+  // 残す（シーズン中のアンボルトに備える。抽選に戻すだけで復帰できる）。
+  // スラープジュースは復帰組のため残す。
   // スラープジュース：エピック、使用2秒、20秒かけて効果HP 80回復
   // （0.5秒ごとに2効果HP×40ティック。現行 v37.00〜版。旧版の
   // 75HP・37.5秒ではない）。移動しながら使える（canUseWhileMoving）。
@@ -720,6 +724,22 @@ export const HEALS: HealDef[] = [
   { id: "pepper", name: "ペッパー", amount: 5, useTime: 1, target: "hp", maxStack: 15 },
   { id: "mushroom", name: "キノコ", amount: 5, useTime: 1, target: "shield", maxStack: 15 },
   { id: "slurpmushroom", name: "スラープキノコ", amount: 10, useTime: 1, target: "effective", maxStack: 15 },
+  // ---- D-34／D-64／D-65（2026-12-08 A班）：投擲式スプラッシュ系 ----
+  // Infinite S1 v44.00 の復帰組。出典：Epic v44.00 ノートの復帰リスト
+  // ＋ Fortnite Wiki「Chug Splash」「Chili Chug Splash」「Shield Keg」。
+  // いずれも投擲式：Hキーでチャンネル（投げの構え・1秒の設計値）を
+  // 始め、チャンネル中に投げると投擲物になり、着弾で効果が出る。
+  // チャンネルを投げずに終えた場合は自分の足元で効果が出る
+  // （pendingSplashKind 経由でエンジンが適用する）。
+  // チャグスプラッシュ：レア、20効果HP（体力→シールド順）、最大スタック 6。
+  // チリチャグスプラッシュ：エキゾチック、20効果HP＋60秒の速度ブースト、
+  // 最大スタック 6（Wiki「Chili Chug Splash」Stats 表）。
+  // シールドケグ：レア、樽を設置して 30秒間 4シールド／秒（合計 120）、
+  // 最大スタック 2（Wiki「Shield Keg」）。
+  // amount はシールドケグだけ合計値（120）。チャグ系は着弾時の即時 20。
+  { id: "chugsplash", name: "チャグスプラッシュ", amount: 20, useTime: 1, target: "effective", maxStack: 6, delivery: "splash" },
+  { id: "chilichugsplash", name: "チリチャグスプラッシュ", amount: 20, useTime: 1, target: "effective", maxStack: 6, delivery: "splash" },
+  { id: "shieldkeg", name: "シールドケグ", amount: 120, useTime: 1, target: "shield", maxStack: 2, delivery: "keg" },
 ];
 
 // ---- D-9：スラープジュースの持続回復（2026-11-28 27巡） ----
@@ -733,6 +753,39 @@ export const SLURP_TICK_AMOUNT = 2;
 // Wiki に明文がなく設計値：+40%・20秒）。
 export const PEPPER_SPEED_MULT = 1.4;
 export const PEPPER_BOOST_SECONDS = 20;
+
+// ---- D-34／D-64／D-65：投擲スプラッシュ系の効果値（2026-12-08 A班） ----
+// 出典：Fortnite Wiki「Chug Splash」（1タイル幅のスプラッシュ・
+// 20 Effective Health）・「Chili Chug Splash」（20 Effective Health・
+// Speed Boost 60s）・「Shield Keg」（2シールド／ティック・4シールド／秒・
+// 30秒・合計 120シールド・樽の体力 100）。
+// スプラッシュ半径は xcord の1タイル＝CELL_SIZE 4m（fortniteBuild.ts）。
+export const SPLASH_RADIUS_METERS = 4;
+// チリの速度ブースト倍率は未確認・暫定：ペッパーの前例 PEPPER_SPEED_MULT
+// （1.4）と同じ値を暫定で使う。倍率が判明したらここだけ直すこと。
+export const CHILI_SPEED_MULT = 1.4;
+export const CHILI_BOOST_SECONDS = 60;
+export const SHIELD_KEG_DURATION_SECONDS = 30;
+export const SHIELD_KEG_TICK_SECONDS = 0.5;
+export const SHIELD_KEG_TICK_AMOUNT = 2;
+export const SHIELD_KEG_HP = 100;
+
+/** 投擲式スプラッシュ系（delivery "splash"／"keg"）の回復種別か。 */
+export function isThrownHealKind(kind: HealKind): boolean {
+  const delivery = getHealDef(kind).delivery;
+  return delivery === "splash" || delivery === "keg";
+}
+
+/**
+ * 効果HP（体力→シールドの順に合計量を配る）を適用する（D-34／D-65）。
+ * updateHeal の "effective" 分岐と同じ配分。スプラッシュの範囲回復
+ * （エンジン側）から使う。
+ */
+export function applyEffectiveHeal(f: FighterState, amount: number): void {
+  const hpHeal = Math.min(amount, MAX_HP - f.hp);
+  f.hp = Math.min(MAX_HP, f.hp + hpHeal);
+  f.shield = Math.min(MAX_SHIELD, f.shield + Math.max(0, amount - hpHeal));
+}
 
 export function getHealDef(kind: HealKind): HealDef {
   const def = HEALS.find((h) => h.id === kind);
@@ -765,6 +818,12 @@ export function healUseSoundForKind(kind: HealKind): SoundName {
     case "pepper":
     case "mushroom":
     case "slurpmushroom":
+    // D-34／D-64／D-65（2026-12-08 A班）：投擲系の使用音も飲む音で代用する
+    // （投擲専用の音が xcord に無いため。着弾時の範囲回復はエンジン側で
+    // "heal" を鳴らす）。
+    case "chugsplash":
+    case "chilichugsplash":
+    case "shieldkeg":
       return "heal-drink";
   }
 }
@@ -788,16 +847,21 @@ export function startHeal(f: FighterState, kind: HealKind): boolean {
   const def = getHealDef(kind);
   const count = f.heals[kind] ?? 0;
   if (count <= 0) return false;
-  // 体力／シールドの上限チェック。
-  if (def.target === "hp" && f.hp >= MAX_HP) return false;
-  if (def.target === "shield" && f.shield >= MAX_SHIELD) return false;
-  // D-9：両方・効果HP系は両方が満タンのときだけ使えない。
-  if (
-    (def.target === "both" || def.target === "effective") &&
-    f.hp >= MAX_HP &&
-    f.shield >= MAX_SHIELD
-  )
-    return false;
+  // D-34／D-64／D-65（2026-12-08 A班）：投擲系は味方のために投げる物で、
+  // 自分が満タンでも開始できる（満タン判定を素通りする）。効果は着弾時
+  // （投げた場合）またはチャンネル完了時（自分の足元）に範囲で出る。
+  if (def.delivery !== "splash" && def.delivery !== "keg") {
+    // 体力／シールドの上限チェック。
+    if (def.target === "hp" && f.hp >= MAX_HP) return false;
+    if (def.target === "shield" && f.shield >= MAX_SHIELD) return false;
+    // D-9：両方・効果HP系は両方が満タンのときだけ使えない。
+    if (
+      (def.target === "both" || def.target === "effective") &&
+      f.hp >= MAX_HP &&
+      f.shield >= MAX_SHIELD
+    )
+      return false;
+  }
   // C-55（2026-12-06・v44.00 Infinite S1）：ミニシールドの上限 50 は撤廃。
   // 本家 v44.00 パッチノート「Small Shield Potions are no longer capped
   // at 50 Shield」。シールド 100 まで使える。満タン時は上の MAX_SHIELD
@@ -875,6 +939,12 @@ export function updateHeal(f: FighterState, dt: number): void {
   if ((f.pepperBoostLeft ?? 0) > 0) {
     f.pepperBoostLeft = Math.max(0, (f.pepperBoostLeft ?? 0) - dt);
   }
+  // D-65（2026-12-08 A班）：チリチャグスプラッシュの速度ブースト（60秒）
+  // の残り時間を減らす。ペッパーとは別枠で持ち、倍率は大きい方だけを使う
+  // （stepMovement 側で max を取るため二重掛けしない）。
+  if ((f.chiliBoostLeft ?? 0) > 0) {
+    f.chiliBoostLeft = Math.max(0, (f.chiliBoostLeft ?? 0) - dt);
+  }
   if (f.healingLeft <= 0 || f.healingKind === null) return;
   const kind = f.healingKind;
   const def = getHealDef(kind);
@@ -944,6 +1014,13 @@ export function updateHeal(f: FighterState, dt: number): void {
     // D-9：スラープジュースは飲み終わってから持続回復が始まる。
     f.slurpLeft = SLURP_DURATION_SECONDS;
     f.slurpTicked = 0;
+  } else if (def.delivery === "splash" || def.delivery === "keg") {
+    // D-34／D-64／D-65（2026-12-08 A班）：投擲系はチャンネル完了時に
+    // 自分の足元で効果を出す。updateHeal は味方一覧を持たないため、
+    // ここでは pendingSplashKind を立てるだけにし、エンジンの stepHeal
+    // が範囲回復（splash）／樽設置（keg）を適用して消す。投げた場合は
+    // throwHeal 経由で着弾時に同じ効果が出るため、ここには来ない。
+    f.pendingSplashKind = kind;
   } else if (kind === "pepper") {
     // D-11：ペッパーは 5HP 回復に加え、速度ブースト +40%・20秒（設計値）。
     f.hp = Math.min(MAX_HP, f.hp + def.amount);

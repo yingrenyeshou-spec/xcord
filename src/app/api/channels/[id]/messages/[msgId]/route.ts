@@ -7,6 +7,7 @@ import { dmSchema } from "@/lib/validation";
 import { pushChannelMessageEdited, pushChannelMessageDeleted } from "@/lib/realtimeNotify";
 import { notifyChannelMentions, removeChannelMessageMentions, resolveChannelMentionRecipientIds } from "@/lib/channelMentions";
 import { isRateLimited } from "@/lib/rateLimit";
+import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 
 async function getContext(msgId: string) {
   const msg = await prisma.channelMessage.findUnique({
@@ -62,7 +63,14 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   const msg = await getContext(params.msgId);
   if (!msg) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
 
-  const body = await req.json().catch(() => null);
+  // 2026-12-08 日次 #26: 巨大ボディをそのまま読まない（1MB 上限・413）。
+  let body: any = null;
+  try {
+    body = await parseJsonBody(req);
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    throw e;
+  }
   if (!body || typeof body !== "object") return NextResponse.json({ error: "入力内容が不正です" }, { status: 400 });
 
   if (typeof body.pinned === "boolean") {

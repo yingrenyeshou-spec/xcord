@@ -191,6 +191,18 @@ export async function pushPostReply(post: any): Promise<void> {
   }
 }
 
+// 2026-12-08 0341 #6: 限定返信の件数だけを親へ配信する (本文を含まない)。
+// pushPostReply は public 以外を返さないため、post:counts { replies } で送る。
+export function pushPostReplyCount(parentId: string, replies: number): void {
+  try {
+    const io = (global as any)._io;
+    if (!io) return;
+    io.to("timeline").emit("post:counts", { postId: parentId, replies });
+  } catch (err) {
+    console.error("[pushPostReplyCount] failed", err);
+  }
+}
+
 export function pushChannelMessage(message: any, channelId: string) {
   try {
     const io = (global as any)._io;
@@ -461,12 +473,38 @@ export async function pushDmReaction(senderId: string, receiverId: string, data:
  * 既存メンバーへの再招待は API 側で alreadyMember として弾かれるため、
  * 二重トーストにはならない。
  */
+/**
+ * グループの変更をメンバー全員の user:<id> 部屋へも送る。
+ * group:<id> 部屋だけでは、グループ画面を開いていないメンバー
+ * (DM一覧の RealtimeConnector) に届かないため。
+ * 2026-12-07 連続スイープ 2141 #6: DM一覧のグループ名・アイコン・人数を
+ * 最大60秒のポーリング待ちなしに更新する。
+ * 注意: group:member-removed には使わないこと。VoiceCallContext の受信処理は
+ * userId を見ず、通話中のグループと一致すれば leave() するため、残り全員へ
+ * 送ると通話中の全員が通話から抜けてしまう。
+ */
+function emitToGroupMembers(conversationId: string, event: string, payload: Record<string, unknown>) {
+  prisma.groupMember
+    .findMany({ where: { conversationId }, select: { userId: true } })
+    .then((members) => {
+      const io = (global as any)._io;
+      if (!io) return;
+      for (const m of members) {
+        try {
+          io.to(`user:${m.userId}`).emit(event, payload);
+        } catch {}
+      }
+    })
+    .catch(() => {});
+}
+
 export function pushGroupMemberAdded(conversationId: string, userId: string) {
   try {
     const io = (global as any)._io;
     if (!io || !conversationId || !userId) return;
     io.to(`group:${conversationId}`).emit("group:member-added", { groupId: conversationId, userId });
     io.to(`user:${userId}`).emit("group:member-added", { groupId: conversationId, userId });
+    emitToGroupMembers(conversationId, "group:member-added", { groupId: conversationId, userId });
   } catch (err) {
     console.error("[pushGroupMemberAdded] failed", err);
   }
@@ -483,6 +521,8 @@ export function pushGroupUpdated(conversationId: string) {
     const io = (global as any)._io;
     if (!io || !conversationId) return;
     io.to(`group:${conversationId}`).emit("group:updated", { groupId: conversationId });
+    // 2026-12-07 連続スイープ 2141 #6: DM一覧の RealtimeConnector にも届ける。
+    emitToGroupMembers(conversationId, "group:updated", { groupId: conversationId });
   } catch (err) {
     console.error("[pushGroupUpdated] failed", err);
   }
@@ -666,8 +706,12 @@ export async function pushGroupMemberRemoved(conversationId: string, userId: str
   // 通話中の全員が通話から抜けてしまう (同ファイルは本ラウンドの編集対象外)。
   // group:updated はページ側の onGroupUpdated が mutateGroup() するだけの
   // 安全な経路で、目的 (残りメンバーの一覧更新) を満たす。
+  // 2026-12-07 連続スイープ 2141 #6: DM一覧の RealtimeConnector にも届ける
+  // (member-removed 自体は残りメンバーへ送らない。VoiceCallContext の受信処理が
+  // userId を見ずに leave() するため)。
   try {
     io.to(`group:${conversationId}`).emit("group:updated", { groupId: conversationId });
+    emitToGroupMembers(conversationId, "group:updated", { groupId: conversationId });
   } catch (err) {
     console.error("[pushGroupMemberRemoved] group update failed", err);
   }

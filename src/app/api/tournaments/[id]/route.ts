@@ -6,6 +6,8 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { getClientIp } from "@/lib/clientIp";
+import { isRateLimited } from "@/lib/rateLimit";
 import { isJsonBodyTooLargeError, parseJsonBody } from "@/lib/safeJson";
 import {
   normalizeTournamentSettings,
@@ -23,13 +25,24 @@ async function loadTournament(id: string) {
   });
 }
 
-export async function GET(_req: Request, context: Ctx) {
+export async function GET(req: Request, context: Ctx) {
   const params = await context.params;
+  // 2026-12-07 連続スイープ 1741 #2: 公開 GET に 30回/分 (ログイン中は
+  // ユーザー単位、未ログインは IP 単位)。締切判定の書き込みは 60秒ごとの
+  // 内部 cron (internal/tournament-deadlines) が主経路で、ここの
+  // settleDueMatches はその補完として残す (即時反映のため)。
+  const preSession = await getServerSession(authOptions);
+  const rlKey = preSession?.user?.id
+    ? `tournament-detail:${preSession.user.id}`
+    : `tournament-detail-guest:${getClientIp(req.headers)}`;
+  if (isRateLimited(rlKey, 30, 60_000)) {
+    return NextResponse.json({ error: "取得回数が多すぎます。少し待ってください" }, { status: 429 });
+  }
   const t = await loadTournament(params.id);
   if (!t) return NextResponse.json({ error: "トーナメントが見つかりません" }, { status: 404 });
   // 遅延判定: 締切を過ぎた対戦があればここで進める (定期処理の補完)。
   await settleDueMatches(t.id);
-  const session = await getServerSession(authOptions);
+  const session = preSession;
   const detail: any = await shapeTournamentDetail(t as any, session?.user?.id ?? null);
   if (session?.user?.id) {
     const me = await prisma.user.findUnique({ where: { id: session.user.id }, select: { isVerified: true } });

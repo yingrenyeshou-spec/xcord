@@ -10,12 +10,16 @@ import { pushStoryUpdate } from "@/lib/realtimeNotify";
 import { requireAdminSession } from "@/lib/requireAdmin";
 import { isValidReactionEmoji } from "@/lib/validation";
 
-// GET: ストーリー1件を取得し、閲覧権限があれば既読を記録する。
+// GET: ストーリー1件を取得する。既読の記録は ?markViewed=1 付きの明示的な
+// 読み込みのときだけ行う (2026-12-08 連続スイープ 0141 #4。従来は GET の
+// たびに無条件で storyView.upsert しており、他サイトからのトップレベル
+// 遷移で見ていないストーリーを「見た」ことにできた)。
 // 本人が見た場合は、既読者(視聴履歴)一覧もあわせて返す。
 export async function GET(req: Request, context: { params: Promise<{ id: string }> }) {
   const params = await context.params;
   const session = await getServerSession(authOptions);
   const meId = session?.user?.id;
+  const markViewed = new URL(req.url).searchParams.get("markViewed") === "1";
 
   const story = await prisma.story.findUnique({
     where: { id: params.id },
@@ -44,7 +48,7 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
       return NextResponse.json({ error: "閲覧権限がありません" }, { status: 403 });
     }
 
-    if (meId) {
+    if (meId && markViewed) {
       await prisma.storyView.upsert({
         where: { storyId_viewerId: { storyId: story.id, viewerId: meId } },
         create: { storyId: story.id, viewerId: meId },

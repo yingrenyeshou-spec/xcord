@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { isRateLimited } from "@/lib/rateLimit";
 import { userListPatchSchema } from "@/lib/validation";
 import { prismaErrorResponse } from "@/lib/apiErrors";
 import { getExcludedAuthorIds } from "@/lib/postAccess";
@@ -10,6 +11,11 @@ import { getExcludedAuthorIds } from "@/lib/postAccess";
 export async function GET(req: Request, { params }: { params: Promise<{ id: string }> }) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  // 2026-12-07 連続スイープ 1541 #9: 兄弟のリスト GET と同じ 30回/分に制限する。
+  // 従来はこの詳細 GET だけ制限が無かった (membersLimit 切替のたびに再取得する)。
+  if (isRateLimited(`list-detail:${session.user.id}`, 30, 60_000)) {
+    return NextResponse.json({ error: "取得回数が多すぎます。少し待ってください" }, { status: 429 });
+  }
   const { id } = await params;
   // 2026-11-22 2341 #16: メンバーは既定 50 件まで＋総件数を返す。
   // 従来は最大 500 人を無制限で返し、開くたびに重いレスポンス＋
@@ -97,6 +103,10 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
 export async function PATCH(req: Request, { params }: { params: Promise<{ id: string }> }) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  // 2026-12-07 連続スイープ 2341 #28: PATCH に 30回/分のレート制限を付ける。
+  if (isRateLimited(`list-patch:${session.user.id}`, 30, 60_000)) {
+    return NextResponse.json({ error: "操作が多すぎます。少し待ってください" }, { status: 429 });
+  }
   const { id } = await params;
   const parsed = userListPatchSchema.safeParse(await req.json().catch(() => null));
   if (!parsed.success) return NextResponse.json({ error: "入力内容が不正です" }, { status: 400 });
@@ -123,6 +133,10 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
 export async function DELETE(_req: Request, { params }: { params: Promise<{ id: string }> }) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  // 2026-12-07 連続スイープ 2341 #28: DELETE に 10回/分のレート制限を付ける。
+  if (isRateLimited(`list-delete:${session.user.id}`, 10, 60_000)) {
+    return NextResponse.json({ error: "操作が多すぎます。少し待ってください" }, { status: 429 });
+  }
   const { id } = await params;
   const list = await prisma.userList.findUnique({ where: { id }, select: { ownerId: true } });
   if (!list || list.ownerId !== session.user.id) {
@@ -140,7 +154,9 @@ export async function DELETE(_req: Request, { params }: { params: Promise<{ id: 
     where: { pinnedListIds: { has: id } },
     select: { id: true },
   });
-  await Promise.all(
+  // 2026-12-07 連続スイープ 2341 #30: ピン掃除の1件の失敗で 500 を返さない。
+  // リスト自体は削除済みのため、掃除は allSettled で握りつぶし、常に ok を返す。
+  await Promise.allSettled(
     pinners.map((u) =>
       prisma.$transaction(async (tx) => {
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${"user-pins:" + u.id}))`;

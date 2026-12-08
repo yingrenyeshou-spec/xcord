@@ -65,7 +65,14 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   const updated = await prisma.groupMember.update({
     where: { conversationId_userId: { conversationId: params.id, userId: params.userId } },
     data: { isAdmin: body.isAdmin },
+  }).catch((e: any) => {
+    // 2026-12-07 連続スイープ 2141 #8: loadContext と書き込みの間に対象が
+    // 退出すると P2025 が未処理の 500 になる。リアクションと同じく捕捉し、
+    // 任命は 404 として返す。
+    if (e?.code === "P2025") return null;
+    throw e;
   });
+  if (!updated) return NextResponse.json({ error: "このユーザーはグループのメンバーではありません" }, { status: 404 });
   // 2026-11-21 21:41 #6: 管理人の任命／解任をグループ部屋の全員へ即時反映し、
   // 対象者へ通知を送る (任命／解任で文言・type を分ける)。
   // 招待経路 (members/route.ts) と同じく pushNotification はソケット配信のみで、
@@ -103,7 +110,10 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
       preview: body.isAdmin ? "管理人に任命されました" : "管理人を解任されました",
     }).catch(() => {});
   }
-  return NextResponse.json(updated);
+  // 2026-12-08 0541 #1: 対象メンバーの個人設定 (notifyLevel・
+  // disappearSeconds・screenshotProtection・lastReadAt 等) を丸ごと返さない。
+  // 呼び出し側は res.ok しか見ないため最小限の3項目に絞る。
+  return NextResponse.json({ conversationId: params.id, userId: params.userId, isAdmin: updated.isAdmin });
 }
 
 // メンバーをグループから削除(キック)
@@ -138,8 +148,14 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
     return NextResponse.json({ error: "他の管理人をキックできるのはオーナーのみです" }, { status: 403 });
   }
 
+  // 2026-12-07 連続スイープ 2141 #8: loadContext と書き込みの間に対象が
+  // 退出すると P2025 が未処理の 500 になる。リアクションと同じく捕捉し、
+  // 対象が既にいない場合は削除済みとして後片付けだけ行い ok:true を返す。
   await prisma.groupMember.delete({
     where: { conversationId_userId: { conversationId: params.id, userId: params.userId } },
+  }).catch((e: any) => {
+    if (e?.code === "P2025") return null;
+    throw e;
   });
   // 2026-11-24 0541 #5: キックされた本人の pinnedGroupIds から当該 ID を
   // 除去する。残すと死んだ ID がピン上限 20 件のカウントに含まれ続ける。

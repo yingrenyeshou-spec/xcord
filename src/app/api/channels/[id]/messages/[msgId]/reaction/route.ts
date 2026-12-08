@@ -6,6 +6,7 @@ import { pushChannelReaction } from "@/lib/realtimeNotify";
 import { canViewChannel } from "@/lib/permissions";
 import { isRateLimited } from "@/lib/rateLimit";
 import { isValidReactionEmoji } from "@/lib/validation";
+import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 import { isSuperEmoji, SUPER_DAILY_LIMIT } from "@/lib/superReaction";
 import { checkSuperDailyLimit } from "@/lib/superReactionServer";
 
@@ -16,7 +17,15 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   if (isRateLimited(`channel-reaction:${session.user.id}`, 40, 30_000)) {
     return NextResponse.json({ error: "リアクションが多すぎます。少し待ってください" }, { status: 429 });
   }
-  const body = await req.json().catch(() => ({}));
+  // 2026-12-08 日次 #26: 巨大ボディをそのまま読まない（1MB 上限・413）。
+  let rawBody: unknown = null;
+  try {
+    rawBody = await parseJsonBody(req);
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    throw e;
+  }
+  const body = (rawBody && typeof rawBody === "object" && !Array.isArray(rawBody) ? rawBody : {}) as Record<string, unknown>;
   const emoji = String(body.emoji || "").trim().slice(0, 16);
   if (!emoji) return NextResponse.json({ error: "emoji必須" }, { status: 400 });
   // 17:41 11-15 #3: 任意の16文字テキストはリアクションにできない。絵文字1文字か :name: 形式だけ。

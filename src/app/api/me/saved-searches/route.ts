@@ -32,7 +32,10 @@ export async function POST(req: Request) {
   // 全文が保存されたと思い込んでいた。
   const rawQuery = typeof body.query === "string" ? body.query.trim() : "";
   if (rawQuery.length > 200) return NextResponse.json({ error: "保存できる検索は200文字までです" }, { status: 400 });
-  const query = rawQuery.toLowerCase();
+  // 2026-12-07 連続スイープ 2341 #23: 内部の空白も1つの半角スペースに
+  // 潰してから保存する（"a  b" と "a b"・全角スペース違いの二重保存を
+  // 防ぐ。\s には全角スペース U+3000 も含まれる）。
+  const query = rawQuery.toLowerCase().replace(/\s+/g, " ");
   if (!query) return NextResponse.json({ error: "検索語が必要です" }, { status: 400 });
   // 2026-11-27 連続スイープ #30: query に safeText(200) を適用する (既存の長さ上限 200 に合わせる)。
   if (!safeText(200).safeParse(query).success) {

@@ -2,6 +2,8 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { isRateLimited } from "@/lib/rateLimit";
+import { getClientIp } from "@/lib/clientIp";
 import { getCloseFriendOwnerIds, getFollowingIds } from "@/lib/visibility";
 import { getExcludedAuthorIds } from "@/lib/postAccess";
 import { canViewStoryItem } from "@/lib/storyVisibility";
@@ -21,6 +23,11 @@ export async function GET(req: Request) {
   const { searchParams } = new URL(req.url);
   const userId = (searchParams.get("userId") || "").trim() || meId;
   if (!userId) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  // 2026-12-07 連続スイープ 1541 #10: 兄弟と同じ 30回/分に制限する。
+  // 未ログイン時は IP 単位バケット。
+  if (isRateLimited(`highlights:${meId ?? `ip:${getClientIp(req.headers)}`}`, 30, 60_000)) {
+    return NextResponse.json({ error: "取得回数が多すぎます。少し待ってください" }, { status: 429 });
+  }
   const isOwner = meId === userId;
 
   const [followingIds, closeFriendOwnerIds, excludedAuthorIds] = await Promise.all([
@@ -90,30 +97,43 @@ export async function POST(req: Request) {
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   const parsed = highlightCreateSchema.safeParse(await req.json().catch(() => null));
   if (!parsed.success) return NextResponse.json({ error: "入力内容が不正です" }, { status: 400 });
-  const count = await prisma.storyHighlight.count({ where: { ownerId: session.user.id } });
-  if (count >= 50) {
-    return NextResponse.json({ error: "ハイライトは 50 個までです" }, { status: 400 });
+  // 2026-12-07 連続スイープ 2341 #7: POST に 30回/分のレート制限を付ける。
+  if (isRateLimited(`highlight-create:${session.user.id}`, 30, 60_000)) {
+    return NextResponse.json({ error: "操作が多すぎます。少し待ってください" }, { status: 429 });
   }
-  // 自分のストーリーだけを入れられる (他人のストーリー id を混ぜても無視される)。
-  const ownStories = await prisma.story.findMany({
-    where: { id: { in: parsed.data.storyIds }, authorId: session.user.id },
-    select: { id: true },
-  });
-  if (ownStories.length === 0) {
-    return NextResponse.json({ error: "追加できる自分のストーリーがありません" }, { status: 400 });
-  }
+  // 2026-12-07 連続スイープ 2341 #7: 件数確認→作成のレースで 50個上限を
+  // 超えられないよう、ユーザー単位のアドバイザリロックで直列化してから
+  // 件数を数え直す（muted-words / saved-searches と同じ方式）。
+  let highlight;
   try {
-    const highlight = await prisma.storyHighlight.create({
-      data: {
-        ownerId: session.user.id,
-        title: parsed.data.title,
-        coverStoryId: ownStories[0].id,
-        items: { create: ownStories.map((s) => ({ storyId: s.id })) },
-      },
-      include: { items: { include: { story: true } } },
+    highlight = await prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${"highlights:" + session.user.id}))`;
+      const count = await tx.storyHighlight.count({ where: { ownerId: session.user.id } });
+      if (count >= 50) throw new Error("HIGHLIGHT_LIMIT");
+      // 自分のストーリーだけを入れられる (他人のストーリー id を混ぜても無視される)。
+      const ownStories = await tx.story.findMany({
+        where: { id: { in: parsed.data.storyIds }, authorId: session.user.id },
+        select: { id: true },
+      });
+      if (ownStories.length === 0) throw new Error("HIGHLIGHT_NO_STORY");
+      return tx.storyHighlight.create({
+        data: {
+          ownerId: session.user.id,
+          title: parsed.data.title,
+          coverStoryId: ownStories[0].id,
+          items: { create: ownStories.map((s) => ({ storyId: s.id })) },
+        },
+        include: { items: { include: { story: true } } },
+      });
     });
-    return NextResponse.json(highlight, { status: 201 });
-  } catch (err) {
+  } catch (err: any) {
+    if (err?.message === "HIGHLIGHT_LIMIT") {
+      return NextResponse.json({ error: "ハイライトは 50 個までです" }, { status: 400 });
+    }
+    if (err?.message === "HIGHLIGHT_NO_STORY") {
+      return NextResponse.json({ error: "追加できる自分のストーリーがありません" }, { status: 400 });
+    }
     return prismaErrorResponse(err, "POST /api/highlights");
   }
+  return NextResponse.json(highlight, { status: 201 });
 }

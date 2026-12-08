@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { hasServerPermission } from "@/lib/permissions";
+import { isRateLimited } from "@/lib/rateLimit";
 
 export async function DELETE(_: Request, context: { params: Promise<{ id: string; webhookId: string }> }) {
   const params = await context.params;
@@ -22,6 +23,11 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
   const webhook = await prisma.webhook.findUnique({ where: { id: params.webhookId } });
   if (!webhook || webhook.serverId !== params.id) {
     return NextResponse.json({ error: "見つかりません" }, { status: 404 });
+  }
+  // 2026-12-08 連続スイープ 0141 #11: 作成→削除→作成のループを防ぐため、
+  // 削除もユーザー単位 10回/分で制限する (作成側と同じバケット流儀)。
+  if (isRateLimited(`webhook:delete:${session.user.id}`, 10, 60_000)) {
+    return NextResponse.json({ error: "Webhook の削除回数が多すぎます。少し待ってください" }, { status: 429 });
   }
   // 過去の投稿は残す（ChannelMessage.webhookId は SetNull）。
   await prisma.webhook.delete({ where: { id: params.webhookId } });

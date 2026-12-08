@@ -1,4 +1,3 @@
-import { getClientIp } from "@/lib/clientIp";
 import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -15,7 +14,6 @@ import { requireAdminSession } from "@/lib/requireAdmin";
 import { extractMentions } from "@/lib/mentions";
 import { runChatCommand } from "@/lib/chatCommands";
 import { isJsonBodyTooLargeError, parseJsonBody } from "@/lib/safeJson";
-import { shouldCountView } from "@/lib/viewCount";
 
 const authorSelect = {
   id: true,
@@ -186,18 +184,11 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
   const repliesParentId = (replyParams.get("repliesParentId") || "").trim();
   const isChildFetch = repliesParentId.length > 0;
 
-  // P1-13: 閲覧数。canView を通った (表示が許可された) 閲覧だけを数える。
-  // 見られない投稿の閲覧が件数に漏れることはない。同一閲覧者の連打・再読み込みは
-  // shouldCountView (同一ユーザー/同一日は 1 回) で弾く。
-  // 2026-11-29 日次 #18: 自分の投稿の閲覧は数えない (X と同じ)。
-  const viewerKey = meId || `ip:${getClientIp(req.headers)}`;
-  if (!isChildFetch && meId !== post.authorId && shouldCountView(viewerKey, params.id)) {
-    await prisma.post.update({
-      where: { id: params.id },
-      data: { viewCount: { increment: 1 } },
-    }).catch(() => {});
-    (post as any).viewCount = (post.viewCount ?? 0) + 1;
-  }
+  // P1-13: 閲覧数。2026-12-08 連続スイープ 0141 #5: GET での加算はやめた
+  // (GET はミドルウェアの Origin チェック対象外のため、他サイトからの
+  // トップレベル遷移で閲覧数を水増しできた)。加算は POST /api/posts/[id]/view
+  // が行う。詳細ページは表示後にその POST を呼ぶ。同一閲覧者・同一日の
+  // 重複排除 (shouldCountView) と自分の投稿を数えない扱いは POST 側と同じ。
 
   // 祖先スレッド(この投稿が返信している元投稿を、遡れるところまで遡って取得)
   // タイムライン上で「何に対する返信か」がひと目で分かるよう、本文付きで返す。
@@ -293,7 +284,19 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
     // 2026-11-20 11:41 #7: 次階層の親集合はフィルタ前の全件にする。
     // 可視でない返信の下に付いた可視の孫返信まで落としてしまうため。
     // 表示だけ canView で絞る（allReplies には可視のものだけ入る）。
-    parentIds = level.map((p) => p.id);
+    // 2026-12-08 1141 #1: 削除済み返信の子孫も取得する。上の level は
+    // Prisma 拡張で deletedAt: null が付いた取得結果だけのため、途中の
+    // 返信が削除されるとその下の枝全体が詳細ページから消えていた。削除済み
+    // 返信自体は表示しないが、その id は親集合に入れて子だけ拾う。
+    // where に deletedAt を明示すると拡張の自動条件は付かない (prisma.ts)。
+    const deletedChildIds = await prisma.post
+      .findMany({
+        where: { parentId: { in: parentIds }, deletedAt: { not: null } },
+        select: { id: true },
+        take: REPLY_LEVEL_TAKE,
+      })
+      .catch(() => [] as { id: string }[]);
+    parentIds = [...level.map((p) => p.id), ...deletedChildIds.map((p) => p.id)];
   }
   allReplies.sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
 
@@ -657,6 +660,14 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   // 非配列だと [] 扱い)。集計済み reactions を含め、liked も整える。
   // 配信 (pushPost / pushPostToUsers) と PATCH 応答の両方で使われる。
   await applyReactionSummaries([responsePost], session.user.id);
+  // 2026-12-08 0341 #2: 編集の更新配信 (post:updated) には生の _count.replies を
+  // 載せない。受信者ごとの可視件数は配信側では分からず、フィードの可視件数が
+  // 生件数に跳ね上がっていた。replies を省くとホームの onUpdated が手元の
+  // 可視件数を残す。返信削除時の親件数更新は _count.replies 付きの
+  // pushPostUpdated を送るため、そちらは従来通り届く。限定→公開の新規配信
+  // (pushPost) は初見の受信者向けのため responsePost のままにする。
+  const updatedBroadcast = { ...responsePost, _count: { ...((responsePost as any)._count || {}) } };
+  delete (updatedBroadcast as any)._count.replies;
   (responsePost as any).liked = ((responsePost as any).reactions || []).some(
     (r: any) => r.emoji === "❤️" && (r.reacted ?? r.userId === session.user.id)
   );
@@ -681,7 +692,7 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   } else if (newRank < oldRank) {
     if (visibility === "public") {
       pushPost(responsePost);
-      await pushPostUpdated(responsePost);
+      await pushPostUpdated(updatedBroadcast);
     } else {
       // 返信の広げはホーム配信の対象外 (作成時と同じく送らない) が、
       // narrowed は送る (詳細ページも購読しており、見られなくなった人の行を外すため)。
@@ -701,7 +712,7 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
       }
     }
   } else {
-    await pushPostUpdated(responsePost);
+    await pushPostUpdated(updatedBroadcast);
   }
   return NextResponse.json(responsePost);
 }

@@ -371,6 +371,22 @@ export function VoiceCallProvider({ children }: { children: React.ReactNode }) {
     };
   }, [leave]);
 
+  // 2026-12-08 日次 #2: 参加中のボイス／ステージチャンネルが削除されたら抜ける。
+  // チャンネル DELETE は server:channel-update (action=deleted) を送る。
+  // サーバー側の voice:join-denied (channel-deleted) でも抜けるが、常駐の通話
+  // バーはこちらで確実に落とす。
+  useEffect(() => {
+    const s = getSocket();
+    const onChannelUpdate = (payload: any) => {
+      if (payload?.action !== "deleted") return;
+      if (targetRef.current?.channelId === payload?.channelId) leave();
+    };
+    s.on("server:channel-update", onChannelUpdate);
+    return () => {
+      s.off("server:channel-update", onChannelUpdate);
+    };
+  }, [leave]);
+
   // 2026-12-07 blitz I班 #9: デフン中の手動ミュート操作を覚えておく。
   // 覚えないとデフン解除時にミュート前の状態へ戻され、手動ミュートが
   // 勝手に解除される。ボタン経路（VoiceStatusBar・GroupCallPanel・

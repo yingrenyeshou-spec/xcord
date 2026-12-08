@@ -57,7 +57,10 @@ export default function PostAiTools({
       setTranslating(true);
       setTranslateError("");
       try {
-        const res = await fetch(`/api/posts/${postId}/translate?lang=ja`);
+        // 2026-12-08 連続スイープ 0141 #3: 翻訳の実行は POST (GET は
+        // キャッシュ専用。GET での Gemini 呼び出しは他サイトからの遷移で
+        // 翻訳枠を消費されるため)。
+        const res = await fetch(`/api/posts/${postId}/translate?lang=ja`, { method: "POST" });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || "翻訳に失敗しました");
         if (!cancelled) setTranslation(data.translation);

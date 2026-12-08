@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { isRateLimited } from "@/lib/rateLimit";
 
 // 2026-12-07 連続スイープ 0541 #7: 現在通話中のグループ一覧。
 // DM一覧の通話中バッジ用。server.js の voiceRooms (global._voiceRooms)
@@ -12,6 +13,11 @@ import { prisma } from "@/lib/prisma";
 export async function GET() {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  // 2026-12-07 連続スイープ 1741 #9: 30秒ポーリング前提のエンドポイントにも
+  // 兄弟 GET と同じユーザー単位 30回/分を付ける。
+  if (isRateLimited(`group-active-calls:${session.user.id}`, 30, 60_000)) {
+    return NextResponse.json({ error: "取得回数が多すぎます。少し待ってください" }, { status: 429 });
+  }
   const voiceRooms = (global as any)._voiceRooms as Map<string, Map<string, any>> | undefined;
   if (!voiceRooms) return NextResponse.json({ activeCalls: [] });
   const myGroupIds = new Set(

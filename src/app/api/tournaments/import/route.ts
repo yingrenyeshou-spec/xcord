@@ -5,6 +5,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { isJsonBodyTooLargeError, parseJsonBody } from "@/lib/safeJson";
+import { isRateLimited } from "@/lib/rateLimit";
 import { importTournamentFromExport } from "@/lib/tournamentImport";
 
 export async function POST(req: Request) {
@@ -12,6 +13,10 @@ export async function POST(req: Request) {
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   const me = await prisma.user.findUnique({ where: { id: session.user.id }, select: { isVerified: true } });
   if (!me?.isVerified) return NextResponse.json({ error: "トーナメントを作成できるのは認証マークを持っているアカウントのみです" }, { status: 403 });
+  // 2026-12-07 連続スイープ 1741 #3: インポートにも作成と同じ 10回/時。
+  if (isRateLimited(`tournament-import:${session.user.id}`, 10, 60 * 60_000)) {
+    return NextResponse.json({ error: "インポート回数が多すぎます。少し待ってください" }, { status: 429 });
+  }
   let body: any = null;
   try {
     body = await parseJsonBody(req);

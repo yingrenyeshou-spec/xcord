@@ -1,9 +1,10 @@
 "use client";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import useSWR from "swr";
 import { X, MessagesSquare, Archive, ArchiveRestore } from "lucide-react";
 import { formatClockTime } from "@/lib/utils";
 import { useModalDialog } from "@/hooks/useModalDialog";
+import { getSocket } from "@/lib/socket";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
 
@@ -18,12 +19,21 @@ export default function ThreadListModal({ serverId, channelId, channelName, meId
   onOpen: (threadId: string) => void;
   onClose: () => void;
 }) {
-  const { data, mutate } = useSWR<any[]>(`/api/servers/${serverId}/channels/${channelId}/threads`, fetcher);
-  const threads = Array.isArray(data) ? data : [];
+  const { data, mutate } = useSWR<any>(`/api/servers/${serverId}/channels/${channelId}/threads`, fetcher);
+  // 2026-12-08 日次 #16: サーバーは { threads, hasMore } を返す（旧形の配列にも対応）。
+  const pageThreads = Array.isArray(data) ? data : Array.isArray(data?.threads) ? data.threads : [];
+  const [extraThreads, setExtraThreads] = useState<any[]>([]);
+  const [hasMore, setHasMore] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const threads = [...pageThreads, ...extraThreads];
   // ピン留めモーダル（11-17 #41）と同じ形：fetcher は r.ok を見ないため
   // {error} が返る。失敗時は空表示にせずエラー表示を出す。
-  const threadsError = !Array.isArray(data) && (data as any)?.error ? String((data as any).error) : null;
+  const threadsError = !Array.isArray(data) && !data?.threads && (data as any)?.error ? String((data as any).error) : null;
   const loadingThreads = !data && !threadsError;
+  useEffect(() => {
+    setHasMore(!Array.isArray(data) && !!data?.hasMore);
+    setExtraThreads([]);
+  }, [data]);
   const [busyId, setBusyId] = useState<string | null>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   // D4: Esc閉じ・フォーカストラップ・フォーカス復帰を共通フックへ統一。
@@ -31,6 +41,40 @@ export default function ThreadListModal({ serverId, channelId, channelName, meId
 
   const toast = (text: string) => {
     window.dispatchEvent(new CustomEvent("app:toast", { detail: { text, kind: "discord" } }));
+  };
+
+  // 2026-12-08 日次 #17: 他クライアントでのアーカイブ／復活・作成・削除を
+  // server:channel-update で受けて一覧を更新する。
+  useEffect(() => {
+    const s = getSocket();
+    const onChannelUpdate = (payload: any) => {
+      if (payload?.channel?.threadOfId === channelId || payload?.channelId === channelId) void mutate();
+    };
+    s.on("server:channel-update", onChannelUpdate);
+    return () => {
+      s.off("server:channel-update", onChannelUpdate);
+    };
+  }, [channelId, mutate]);
+
+  // 2026-12-08 日次 #16: 50 件ずつ追加で読む。
+  const loadMore = async () => {
+    if (loadingMore) return;
+    setLoadingMore(true);
+    try {
+      const res = await fetch(`/api/servers/${serverId}/channels/${channelId}/threads?offset=${threads.length}`);
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        toast((json as any)?.error || "スレッド一覧の読み込みに失敗しました。");
+        return;
+      }
+      const next = Array.isArray(json) ? json : json.threads || [];
+      setExtraThreads((prev) => [...prev, ...next]);
+      setHasMore(!Array.isArray(json) && !!json.hasMore);
+    } catch {
+      toast("スレッド一覧の読み込みに失敗しました。");
+    } finally {
+      setLoadingMore(false);
+    }
   };
 
   const toggleArchive = async (t: any) => {
@@ -118,6 +162,11 @@ export default function ThreadListModal({ serverId, channelId, channelName, meId
                 </div>
               </div>
             ))}
+            {hasMore && (
+              <button type="button" className="load-more-history" onClick={() => void loadMore()} disabled={loadingMore}>
+                {loadingMore ? "読み込み中…" : "さらに表示"}
+              </button>
+            )}
           </div>
         )}
       </div>

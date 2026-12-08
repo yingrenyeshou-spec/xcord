@@ -9,6 +9,8 @@ import { canViewPost, getFollowingIds, getCloseFriendOwnerIds } from "@/lib/visi
 // 未読バッジ用の軽量カウント。GET の一覧と同じ数え方にするため、
 // 2026-11-22 1541 #4: 対象は未読の最新 200 件に限る。従来は最新 200 件
 // の窓しか見ず、最新 200 件が全て既読だと古い未読があっても 0 と数えた。
+// (2026-12-07 1541 #6: 窓が満杯のときは count() で窓外分を補うため、
+// 合計は 200 を超えうる。)
 // 陳腐化した通知（削除された投稿への
 // いいね/リアクション/リポスト、取り消されたいいね等）を除外し、
 // いいね/リアクションは (type, entityId) ごとに1グループとして数え、
@@ -209,6 +211,18 @@ async function countUnreadNotifications(me: string): Promise<number> {
     }
     count += 1;
   }
+  // 2026-12-07 連続スイープ 1541 #6: 窓 (最新 200 件) が満杯のとき、
+  // それより古い未読行は数えられずバッジが 200 で頭打ちになっていた
+  // (一覧は「もっと見る」で 200 件超も読める)。窓外の未読行数を
+  // count() で補い、バッジと一覧の件数を一致させる。窓外の行は
+  // 陳腐化チェックを通していないため、幽霊行が混ざれば数件の
+  // 過大評価になりうるが、200 での頭打ちより一覧に近い。
+  if (recent.length >= 200) {
+    const rawTotal = await prisma.notification.count({
+      where: { recipientId: me, type: { not: "comment" }, read: false },
+    });
+    if (rawTotal > 200) count += rawTotal - 200;
+  }
   // 2026-11-23 設定班 2341 #7: 返信グループは一覧に先頭 50 件しか出ない
   // (「もっと見る」でも返信グループは返さない) のに、バッジは全件数えて
   // いたため、51 件目以降は見られないのに数だけ増える不整合があった。
@@ -247,28 +261,39 @@ export async function GET(req: Request) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   const me = session.user.id;
+  const { searchParams } = new URL(req.url);
+  // 2026-12-07 連続スイープ 1541 #1: バッジ用 ?count=1 は一覧と別バケット
+  // (notifications-count: 60回/分) にする。従来は一覧と同じ 30回/分
+  // バケットを共有し、レート制限チェックが 30 秒キャッシュの参照より先に
+  // 走ったため、キャッシュヒットでも枠を消費し、通知バースト時にバッジが
+  // 固まって一覧まで 429 になっていた。キャッシュヒット時は制限チェック
+  // 自体を素通りし、枠を消費しない。
+  // 軽量カウント: バッジ表示のためだけに未読件数を返す (?count=1)。
+  // 一覧の全文取得（50件＋アクター include＋追加4クエリ）を使わない。
+  // 30 秒キャッシュ済み (countUnreadNotificationsCached)。
+  if (searchParams.get("count") === "1") {
+    const hit = countCache.get(me);
+    if (hit && Date.now() - hit.at < COUNT_CACHE_TTL_MS) {
+      return NextResponse.json({ count: hit.count });
+    }
+    if (isRateLimited(`notifications-count:${me}`, 60, 60_000)) {
+      return NextResponse.json({ error: "取得回数が多すぎます。少し待ってください" }, { status: 429 });
+    }
+    const count = await countUnreadNotificationsCached(me);
+    return NextResponse.json({ count });
+  }
   // INPUT #11: 一覧は最大 50 件＋追加クエリのため 30回/分 (2026-12-07
   // 軽量化C班: 既定 200→50 件)。
-  // バッジ用 ?count=1 は 60 秒ポーリング (1回/分) なので余裕がある。
   if (isRateLimited(`notifications:${me}`, 30, 60_000)) {
     return NextResponse.json({ error: "取得回数が多すぎます。少し待ってください" }, { status: 429 });
   }
   // 絞り込み: ?type=mention,like のようにカンマ区切りで種類を指定、
   // ?unread=1 で未読のみ。グループ化・並び替えの後に適用する。
-  const { searchParams } = new URL(req.url);
   const typeParam = searchParams.get("type");
   const unreadOnly = searchParams.get("unread") === "1";
   const types = typeParam
     ? new Set(typeParam.split(",").map((t) => t.trim()).filter(Boolean))
     : null;
-
-  // 軽量カウント: バッジ表示のためだけに未読件数を返す (?count=1)。
-  // 一覧の全文取得（50件＋アクター include＋追加4クエリ）を使わない。
-  // 30 秒キャッシュ済み (countUnreadNotificationsCached)。
-  if (searchParams.get("count") === "1") {
-    const count = await countUnreadNotificationsCached(me);
-    return NextResponse.json({ count });
-  }
 
   // 2026-11-21 B2 (0741 #3): 複合カーソル (createdAt, id) でページングする。
   // cursor が無ければ先頭ページ。comment 行は取得から除外する (#1)。
@@ -543,13 +568,17 @@ export async function GET(req: Request) {
   }
 
   // 2026-11-21 B2 (0741 #3): 返信グループは別テーブルでカーソルを持てないため
-  // 先頭ページにだけ載せる。2 ページ目以降は通知行だけを返す。
+  // 先頭ページにだけ載せていたが、2026-12-07 2341 #10 で2ページ目以降も
+  // lastSeenAt カーソルで返すようにした（下の where の cursorDate 条件）。
   // 2026-11-22 1541 #16: 返信グループも 50 件で打ち切る。従来は無制限で、
   // 返信の多いユーザーの初回ページが重かった。
-  const replyGroups = !cursorDate
-    ? await prisma.postReplyNotifState.findMany({
-    // 2026-11-28 日次 #2: unread=1 のとき返信グループも DB 側で未読だけにする。
-    where: { userId: me, ...(unreadOnly ? { read: false } : {}) },
+  // 2026-12-07 連続スイープ 2341 #10: 2ページ目以降も返信グループを返す。
+  // カーソル（通知行と同じ cursor 日時）より古い lastSeenAt の行だけを
+  // 取る。type=comment 絞り込み時は通知行が死にコードのため nextCursor
+  // も返信グループ側から作る（下の lastRow フォールバック）。
+  const replyGroups = await prisma.postReplyNotifState.findMany({
+    // 2026-11-28 日次 #2: unread=1 のとき返信グループも DB 側で未読だけにする.
+    where: { userId: me, ...(unreadOnly ? { read: false } : {}), ...(cursorDate ? { lastSeenAt: { lt: cursorDate } } : {}) },
     orderBy: { lastSeenAt: "desc" },
     take: Math.min(50, pageSize),
     include: {
@@ -574,8 +603,7 @@ export async function GET(req: Request) {
         },
       },
     },
-  })
-    : [];
+  });
 
   // postReplyNotifState は lastActorName (文字列)しか持っておらず、これまで
   // 通知一覧では最後にリプライしたユーザーのアイコン・認証マークが表示できていなかった
@@ -701,10 +729,15 @@ export async function GET(req: Request) {
   // 窓内に収まるため、途中で切って取りこぼす心配がない)。
   // 2026-11-29 0741 #13: 窓の大きさは pageSize（?limit= 指定時はその値）。
   const lastRow = notifs.length >= pageSize ? notifs[notifs.length - 1] : null;
+  // 2026-12-07 連続スイープ 2341 #10: 通知行の窓が埋まらなかった（特に
+  // type=comment 絞り込み時は comment 行が死にコードで out が返信グループ
+  // だけになる）場合、返信グループ側の末尾からも nextCursor を作る。
+  // 返信グループが take 分埋まっているときだけ続きがあるとみなす。
+  const lastReply = !lastRow && replyGroups.length >= Math.min(50, pageSize) ? replyGroups[replyGroups.length - 1] : null;
   return NextResponse.json({
     items: out,
-    nextCursor: lastRow ? lastRow.createdAt.toISOString() : null,
-    nextCursorId: lastRow ? lastRow.id : null,
+    nextCursor: lastRow ? lastRow.createdAt.toISOString() : lastReply ? lastReply.lastSeenAt.toISOString() : null,
+    nextCursorId: lastRow ? lastRow.id : lastReply ? lastReply.postId : null,
   });
 }
 

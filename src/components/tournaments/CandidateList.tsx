@@ -13,6 +13,7 @@ import {
   type CandidateStatus,
   type TournamentCandidate,
 } from "@/lib/tournamentTypes";
+import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
 
 function toast(text: string) {
   window.dispatchEvent(new CustomEvent("app:toast", { detail: { text, kind: "discord" } }));
@@ -103,7 +104,12 @@ export default function CandidateList({
         <ul className="mt-3 space-y-2">
           {shown.map((c) => (
             <li key={c.id} className="flex items-center gap-3 rounded-xl border border-app bg-secondary px-3 py-2">
-              {c.imageUrl ? (
+              {c.imageUrl && isAllowedPostImageUrl(c.imageUrl) ? (
+                // 2026-12-07 連続スイープ 1741 #4: 任意ホストの画像 URL を
+                // そのまま <img> すると候補一覧がトラッキングピクセルになる
+                // ため、ImageKit / Giphy 以外は描画しない (Leaderboard と同じ
+                // 描画時ガード。validateCandidateInput の isSafeImageUrl は
+                // スキーム検査のみのため、ここで止める)。
                 // eslint-disable-next-line @next/next/no-img-element
                 <img src={c.imageUrl} alt="" className="h-10 w-10 shrink-0 rounded-full object-cover bg-tertiary" />
               ) : (

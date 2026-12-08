@@ -6,6 +6,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { logAudit } from "@/lib/auditLog";
 import { hasServerPermission, isChannelOverridablePermission } from "@/lib/permissions";
+import { clearHands } from "@/lib/stageHands";
 
 async function ensureCanManage(serverId: string, userId: string) {
   const server = await prisma.server.findUnique({ where: { id: serverId } });
@@ -208,6 +209,13 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
     if (remaining <= 1) return NextResponse.json({ error: "最後の1つのチャンネルは削除できません" }, { status: 400 });
   }
   await prisma.channel.delete({ where: { id: params.channelId } });
+  // 2026-12-08 日次 #2: 削除したボイス／ステージチャンネルで通話中の参加者を
+  // 追い出し、ステージのスピーカー行・挙手を掃除する（残すと存在しない部屋で
+  // 通話が続くゴースト通話になる。StageSpeaker にリレーションが無くカスケード
+  // しないため明示的に消す）。
+  (global as any)._evictVoiceChannel?.(params.channelId);
+  await prisma.stageSpeaker.deleteMany({ where: { channelId: params.channelId } }).catch(() => null);
+  clearHands(params.channelId);
   // 2026-11-21 B2 (daily #5): 削除したチャンネルへのメンション通知は残さない。
   await prisma.notification.deleteMany({
     where: { type: "mention", entityId: params.channelId },

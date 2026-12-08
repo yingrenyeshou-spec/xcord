@@ -5,6 +5,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { hasServerPermission } from "@/lib/permissions";
 import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
+import { isRateLimited } from "@/lib/rateLimit";
 import { safeText } from "@/lib/validation";
 
 // Webhook の管理（B-12）。作成・一覧・削除はサーバーオーナーまたは
@@ -59,6 +60,11 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   const check = await ensureCanManage(params.id, session.user.id);
   if (!check.ok) return NextResponse.json({ error: check.error }, { status: check.status });
+  // 2026-12-08 連続スイープ 0141 #11: 作成→削除→作成のループで DB 行の
+  // 作成・削除を回せた。カテゴリ作成と同じユーザー単位 10回/分で制限する。
+  if (isRateLimited(`webhook:create:${session.user.id}`, 10, 60_000)) {
+    return NextResponse.json({ error: "Webhook の作成回数が多すぎます。少し待ってください" }, { status: 429 });
+  }
   const body = await req.json().catch(() => ({}));
   const name = String(body.name || "").trim().slice(0, 80);
   const channelId = String(body.channelId || "");

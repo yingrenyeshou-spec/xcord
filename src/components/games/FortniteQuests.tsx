@@ -1,6 +1,6 @@
 "use client";
 // フォートナイトのクエスト画面（D班）。
-// デイリー 3件・ウィークリー 3件の一覧と進捗を表示し、
+// デイリー 3件・ウィークリー 8件の一覧と進捗を表示し、
 // 達成済み・未受取の報酬を受け取れる。課金はなし。
 import { useCallback, useEffect, useState } from "react";
 import {
@@ -8,10 +8,13 @@ import {
   formatResetCountdown,
   getActiveQuests,
   getAllWeeklyQuests,
+  getDailyFirstBonus,
   getPartyAssistQuestId,
   getQuestResetInfo,
+  getWeeklyBonusGoals,
   setPartyAssistQuestId,
   type QuestDef,
+  type WeeklyBonusGoalState,
 } from "@/lib/fortniteQuests";
 // シーズン表示（1902 #1）：クエスト画面のシーズン文にも名前・テーマを付ける。
 import { getSeasonDisplay, type FortniteSeasonDisplay } from "@/lib/fortniteSeason";
@@ -166,13 +169,27 @@ export default function FortniteQuests(): React.JSX.Element {
   const [assistId, setAssistId] = useState<string | null>(() =>
     getPartyAssistQuestId(),
   );
+  /** BP-43：その日の初回デイリー完了ボーナスの状態。 */
+  const [dailyBonus, setDailyBonus] = useState(() => getDailyFirstBonus());
+  /** BP-49：週ごとのウィークリー・ボーナスゴールの状態（週キー → 状態）。 */
+  const [weeklyBonus, setWeeklyBonus] = useState<
+    Record<number, { completedCount: number; goals: WeeklyBonusGoalState[] }>
+  >({});
 
   const refresh = useCallback(() => {
     setQuests(getActiveQuests());
     setResetInfo(getQuestResetInfo());
-    setWeeklyWeeks(getAllWeeklyQuests());
+    const weeks = getAllWeeklyQuests();
+    setWeeklyWeeks(weeks);
     setSeason(getSeasonDisplay());
     setAssistId(getPartyAssistQuestId());
+    setDailyBonus(getDailyFirstBonus());
+    const bonus: Record<
+      number,
+      { completedCount: number; goals: WeeklyBonusGoalState[] }
+    > = {};
+    for (const w of weeks) bonus[w.weekKey] = getWeeklyBonusGoals(w.weekKey);
+    setWeeklyBonus(bonus);
   }, []);
 
   useEffect(() => {
@@ -267,6 +284,15 @@ export default function FortniteQuests(): React.JSX.Element {
       ) : null}
 
       <h3 style={{ margin: "0 0 8px", fontSize: 17 }}>デイリークエスト</h3>
+      {/* BP-43（Infinite S1）：その日の初回デイリー完了で ＋20,000 XP。 */}
+      <p
+        data-testid="fortnite-daily-bonus"
+        style={{ margin: "0 0 8px", color: "#ffd54f", fontSize: 13 }}
+      >
+        初回完了ボーナス：その日最初のデイリー完了で＋
+        {dailyBonus.xp.toLocaleString()} XP
+        {dailyBonus.grantedToday ? "（本日受取済み）" : "（本日まだ未受取）"}
+      </p>
       <div
         style={{
           display: "grid",
@@ -293,6 +319,37 @@ export default function FortniteQuests(): React.JSX.Element {
           <div style={{ fontSize: 14, fontWeight: 700, color: "#ffd54f", marginBottom: 6 }}>
             {week.isCurrentWeek ? `今週（${week.weekLabel}）` : `過去の週（${week.weekLabel}）`}
           </div>
+          {/* BP-49（Infinite S1）：ウィークリー・ボーナスゴール。
+              1件目・3件目完了で各＋20,000 XP、5件目完了でアイテム。 */}
+          {weeklyBonus[week.weekKey] ? (
+            <div
+              data-testid={`fortnite-weekly-bonus-${week.weekKey}`}
+              style={{
+                display: "flex",
+                flexWrap: "wrap",
+                gap: 8,
+                marginBottom: 8,
+                fontSize: 13,
+              }}
+            >
+              <span style={{ color: "#b9c0d0" }}>
+                ボーナスゴール（{weeklyBonus[week.weekKey].completedCount}/
+                {week.quests.length}件完了）：
+              </span>
+              {weeklyBonus[week.weekKey].goals.map((g) => (
+                <span
+                  key={g.milestone}
+                  style={{
+                    color: g.reached ? "#4caf50" : "#b9c0d0",
+                    fontWeight: g.reached ? 700 : 400,
+                  }}
+                >
+                  {g.reached ? "✓ " : "○ "}
+                  {g.label}
+                </span>
+              ))}
+            </div>
+          ) : null}
           <div
             style={{
               display: "grid",

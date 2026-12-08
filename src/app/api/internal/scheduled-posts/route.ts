@@ -370,6 +370,14 @@ export async function POST(req: Request) {
             { ...result, poll: null, reactions: [], liked: false, reposted: false, bookmarked: false },
             [...targets.map((t) => t.followerId), sp.authorId]
           );
+        } else if (sp.visibility === "self") {
+          // 2026-12-08 0341 #3: 自分のみの予約投稿も作者本人の `user:<id>`
+          // ルームへライブ配信する (従来は self 分岐が無く、公開時刻に
+          // なっても作者のホームにはリロードまで出なかった)。
+          await pushPostToUsers(
+            { ...result, poll: null, reactions: [], liked: false, reposted: false, bookmarked: false },
+            [sp.authorId]
+          );
         }
         publishedIds.push(result.id);
       } catch (err) {

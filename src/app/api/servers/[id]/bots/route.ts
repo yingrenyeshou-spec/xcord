@@ -5,6 +5,7 @@ import bcrypt from "bcryptjs";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { hasServerPermission } from "@/lib/permissions";
+import { isRateLimited } from "@/lib/rateLimit";
 import { safeText } from "@/lib/validation";
 
 // Bot 管理 API（B-53）。サーバーごとに Bot を作る。Bot は専用の User 行
@@ -50,6 +51,12 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   const check = await ensureCanManage(params.id, session.user.id);
   if (!check.ok) return NextResponse.json({ error: check.error }, { status: check.status });
+  // 2026-12-08 連続スイープ 0141 #11: Bot 作成は毎回 bcrypt.hash を走らせる
+  // ため、作成→削除→作成のループで CPU を燃やせた。カテゴリ作成と同じ
+  // ユーザー単位 10回/分で制限する (bcrypt の前に弾く)。
+  if (isRateLimited(`bot:create:${session.user.id}`, 10, 60_000)) {
+    return NextResponse.json({ error: "Bot の作成回数が多すぎます。少し待ってください" }, { status: 429 });
+  }
   const body = await req.json().catch(() => ({}));
   const name = String(body.name || "").trim().slice(0, 80);
   if (!name) return NextResponse.json({ error: "Bot の名前は必須です" }, { status: 400 });

@@ -7,7 +7,7 @@ const fetcher = (url: string) => fetch(url).then((r) => r.json());
 
 // 招待リンクの表示/コピー/再生成、および(オーナーのみ)公開・非公開の切り替えを行うモーダル。
 export default function ServerInviteModal({ serverId, onClose }: { serverId: string; onClose: () => void }) {
-  const { data, mutate } = useSWR(`/api/servers/${serverId}/invite`, fetcher);
+  const { data, error, mutate } = useSWR(`/api/servers/${serverId}/invite`, fetcher);
   const [copied, setCopied] = useState(false);
   const [regenerating, setRegenerating] = useState(false);
   const [togglingPublic, setTogglingPublic] = useState(false);
@@ -68,7 +68,13 @@ export default function ServerInviteModal({ serverId, onClose }: { serverId: str
       <div className="modal-panel card w-96" onClick={(e) => e.stopPropagation()}>
         <h3 className="font-bold mb-3 flex items-center gap-2"><Link2 size={18} /> 友達を招待</h3>
 
-        {!data && <div className="text-muted text-sm">読み込み中...</div>}
+        {!data && !error && <div className="text-muted text-sm">読み込み中...</div>}
+        {error && !data && (
+          <div className="text-sm text-red-400">
+            招待リンクの読み込みに失敗しました
+            <button className="underline ml-2" onClick={() => void mutate()}>再試行</button>
+          </div>
+        )}
         {data?.error && <div className="text-muted text-sm">{data.error}</div>}
         {actionError && <div className="text-sm text-red-400 mb-3">{actionError}</div>}
 

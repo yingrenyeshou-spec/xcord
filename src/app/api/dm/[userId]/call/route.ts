@@ -176,6 +176,14 @@ export async function GET(req: Request, context: { params: Promise<{ userId: str
   const beforeDate =
     beforeParam && !Number.isNaN(Date.parse(beforeParam)) ? new Date(beforeParam) : null;
   const beforeIdParam = searchParams.get("beforeId");
+  // 2026-12-08 連続スイープ 0941 #1: 解析不能な before / before なしの孤立した
+  // beforeId は 400 にする (従来は黙って 1 ページ目を返し直していた)。
+  if (beforeParam && Number.isNaN(Date.parse(beforeParam))) {
+    return NextResponse.json({ error: "カーソルが不正です" }, { status: 400 });
+  }
+  if (!beforeParam && beforeIdParam) {
+    return NextResponse.json({ error: "カーソルが不正です" }, { status: 400 });
+  }
   const logs = await prisma.dMCallLog.findMany({
     where: {
       AND: [

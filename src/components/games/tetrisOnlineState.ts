@@ -341,6 +341,8 @@ export function countdownNumber(startsAt: number, nowMs: number): 3 | 2 | 1 | 0 
 /** 自分のスナップショットを契約 §3 の TetrisNetState に変換する。
  *  board は可視 20 行のみ (上 2 行の隠し行は送らない)。各行は 10 文字。
  *  ガベージ行のセルは "G" (C班の CellValue)。
+ *  active (落下中のピース) も送る。board は固定ブロックのみのため、
+ *  active が無いと相手ボードは固定されるまで何も見えない。
  *  matchId / seq は TetrisNetClient が付けるためここでは含めない。
  *  garbagePending は A班が持つ pending 行数 (到着待ちの合計)。 */
 export function netStateFromSnapshot(
@@ -359,6 +361,9 @@ export function netStateFromSnapshot(
   }
   return {
     board,
+    active: snap.active
+      ? { kind: snap.active.kind, rot: snap.active.rot, x: snap.active.x, y: snap.active.y }
+      : null,
     score: snap.score,
     lines: snap.lines,
     level: snap.level,

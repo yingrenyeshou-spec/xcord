@@ -55,6 +55,11 @@ export async function GET(req: Request) {
   const exactUsers = await prisma.user.findMany({
     where: exactWhere,
     select: USER_SELECT,
+    // 2026-12-07 連続スイープ 2341 #3: 前方一致クエリに orderBy を付ける。
+    // 従来は順序不定の take: 20 のため、同じ prefix が21人以上いると
+    // 完全一致のユーザーが切り捨てられることがあった。username asc なら
+    // 完全一致（"alice" < "alice1"）が必ず先頭に来る。
+    orderBy: [{ username: "asc" }],
     take: 20,
   });
   const exactIds = new Set(exactUsers.map((u) => u.id));
@@ -67,6 +72,7 @@ export async function GET(req: Request) {
       id: { notIn: [...Array.from(excludedIds), ...Array.from(exactIds)] },
     },
     select: USER_SELECT,
+    orderBy: [{ username: "asc" }],
     take: 50,
   });
   // 前方一致を先頭に置いたうえで、従来通り compareByTextMatch で並べ替える。

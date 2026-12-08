@@ -245,7 +245,10 @@ export default function RealtimeConnector({
       // UI効果音（C提案）：見ている画面の通知・取り込み中は鳴らさない。
       // バナー対象の通知だけ鳴らす（バナーのON/OFFとは独立した設定）。
       // 2026-11-28 日次 #3: 内部連携だけの通知は効果音も鳴らさない。
-      if (!viewing && !muted() && bannerTypes.includes(n?.type) && !SILENT_INTERNAL_TYPES.has(n?.type)) {
+      // 2026-12-07 連続スイープ 1541 #5: 通知ページ滞在中はバナー・OS通知と
+      // 同じく効果音も出さない (メッセージ系を除く)。一覧自体がライブ更新
+      // されるのに新着のたびに音が鳴っていた。
+      if (!viewing && !muted() && bannerTypes.includes(n?.type) && !SILENT_INTERNAL_TYPES.has(n?.type) && !(onNotificationsPage() && !isMessageLike)) {
         playUiSound(isMessageLike ? "receive" : "notify");
       }
       // notifyBanner が OFF の時はバナーを出さない（赤バッジ・未読・通知一覧は
@@ -389,6 +392,15 @@ export default function RealtimeConnector({
     s.on("auth:expired", onAuthExpired);
     s.on("group:call-started", onGroupCallStarted);
     s.on("group:call-ended", onGroupCallEnded);
+    // 2026-12-07 連続スイープ 2141 #6: グループ名・アイコン・人数の変更を
+    // DM一覧へ即時反映する。pushGroupUpdated / pushGroupMemberAdded /
+    // pushGroupMemberRemoved がメンバー全員の user:<id> 部屋へも送るため、
+    // group 部屋に入っていないここでも受け取れる。refreshUnreadSoon() は
+    // /api/groups も再取得するため、最大60秒のポーリング待ちがなくなる。
+    const onGroupChanged = () => refreshUnreadSoon();
+    s.on("group:updated", onGroupChanged);
+    s.on("group:member-added", onGroupChanged);
+    s.on("group:member-removed", onGroupChanged);
     // N-BGM2: クイックプレイのマッチング成立を、ファイター画面の外でも知らせる。
     // ファイター画面を表示中のときは黙る (画面側が試合開始を処理するため)。
     // バナーは sticky (自動で消えない) で、タップでファイター画面へ行く。
@@ -450,6 +462,9 @@ export default function RealtimeConnector({
       s.off("auth:expired", onAuthExpired);
       s.off("group:call-started", onGroupCallStarted);
       s.off("group:call-ended", onGroupCallEnded);
+      s.off("group:updated", onGroupChanged);
+      s.off("group:member-added", onGroupChanged);
+      s.off("group:member-removed", onGroupChanged);
       s.off("fighter:start", onFighterStart);
       window.removeEventListener("presence:visibility-changed", onVisibilityChanged as EventListener);
       window.removeEventListener("presence:status-changed", onStatusChanged as EventListener);
@@ -485,7 +500,7 @@ function toastTag(n: any): string {
 // 2026-12-06 連続スイープ 0741 #6: friend_request も同じく、フレンド画面の
 // 一覧再取得トリガー専用 (申請作成時に受信者へ送る)。DB の Notification 行は
 // 作らないため、通知一覧・バッジには出ない。
-const SILENT_INTERNAL_TYPES = new Set(["dm_request_accepted", "friend_request"]);
+const SILENT_INTERNAL_TYPES = new Set(["dm_request_accepted", "friend_request", "dm_request"]);
 
 // バナー(トースト)をクリックした時の遷移先と、表示するアバター画像を組み立てる。
 // /notifications 一覧の linkFor と同じルールに合わせている。
@@ -629,6 +644,14 @@ function notifText(n: any) {
     case "friend_accepted": {
       const who = n.actor?.displayName || n.actor?.username || "だれか";
       return `${who}さんがあなたのフレンド申請を承認しました`;
+    }
+    // 2026-12-07 連続スイープ 1541 #4: 返信の OS 通知文言。従来は case が
+    // 無く default の「新しい通知」に落ちていた。バナー側 (bannerTitleText
+    // の comment case) と同形で、誰が何と返したか出す。
+    case "comment": {
+      const who = n.actor?.displayName || n.actor?.username || "だれか";
+      const body = n.preview ? `: ${n.preview}` : "";
+      return `${who}さんがあなたの投稿に返信しました${body}`;
     }
     case "announcement":
       return n.preview ? `管理アカウントからお知らせ: ${n.preview}` : "管理アカウントからお知らせが届きました";

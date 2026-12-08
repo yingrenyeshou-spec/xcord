@@ -1,7 +1,7 @@
 "use client";
 import { useEffect, useRef } from "react";
 import { useReadStatesCached } from "@/hooks/useSharedData";
-import { useUnread } from "@/hooks/useUnread";
+import { useNotificationCount, useUnread } from "@/hooks/useUnread";
 
 const BASE_ICON = "/icon-192.png";
 
@@ -13,6 +13,10 @@ const BASE_ICON = "/icon-192.png";
 export default function TabTitleNotifier() {
   const { data: rs } = useReadStatesCached();
   const { unread } = useUnread();
+  // 2026-12-08 連続スイープ 0741 #4: 通知ベルと同じ件数もタブ表示に
+  // 反映する。従来はメンション＋DM未読だけで、いいね・フォロー・返信が
+  // 届いてもタブタイトル／ファビコンに出なかった。
+  const notifCount = useNotificationCount();
   const baseTitleRef = useRef<string | null>(null);
   const baseIconRef = useRef<string | null>(null);
   const iconImgRef = useRef<HTMLImageElement | null>(null);
@@ -22,11 +26,13 @@ export default function TabTitleNotifier() {
   const mentions =
     (rs?.servers || []).reduce((s: number, v: any) => s + (v.mentions || 0), 0) +
     (unread?.dmTotal || 0) +
-    (unread?.groupTotal || 0);
+    (unread?.groupTotal || 0) +
+    notifCount;
   const unreadTotal =
     (rs?.servers || []).reduce((s: number, v: any) => s + (v.count || 0), 0) +
     (unread?.dmTotal || 0) +
-    (unread?.groupTotal || 0);
+    (unread?.groupTotal || 0) +
+    notifCount;
 
   useEffect(() => {
     if (typeof document === "undefined") return;

@@ -5,6 +5,7 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { getClientIp } from "@/lib/clientIp";
 import { isRateLimited } from "@/lib/rateLimit";
 import { isJsonBodyTooLargeError, parseJsonBody } from "@/lib/safeJson";
 import { normalizeTournamentSettings, settingsOf } from "@/lib/tournamentServer";
@@ -34,7 +35,16 @@ export async function GET(req: Request) {
   const status = url.searchParams.get("status");
   const creatorId = url.searchParams.get("creatorId");
   const limit = Math.min(Math.max(parseInt(url.searchParams.get("limit") || "20", 10) || 20, 1), 100);
-  const offset = Math.max(parseInt(url.searchParams.get("offset") || "0", 10) || 0, 0);
+  // 2026-12-07 連続スイープ 1741 #7: offset は 10,000 でクランプし、公開 GET に
+  // 30回/分 (lists/public と同じ)。深い offset 走査による DB 走査を防ぐ。
+  const offset = Math.min(Math.max(parseInt(url.searchParams.get("offset") || "0", 10) || 0, 0), 10_000);
+  const preSession = await getServerSession(authOptions);
+  const rlKey = preSession?.user?.id
+    ? `tournament-list:${preSession.user.id}`
+    : `tournament-list-guest:${getClientIp(req.headers)}`;
+  if (isRateLimited(rlKey, 30, 60_000)) {
+    return NextResponse.json({ error: "取得回数が多すぎます。少し待ってください" }, { status: 429 });
+  }
   const where: Record<string, unknown> = {};
   if (status && ["collecting", "ready", "running", "finished"].includes(status)) where.status = status;
   if (creatorId) where.creatorId = creatorId;

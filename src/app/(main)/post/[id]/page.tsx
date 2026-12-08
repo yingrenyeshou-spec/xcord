@@ -29,6 +29,16 @@ export default function PostThreadPage() {
   const postId = params?.id as string;
   const { data: session } = useSession();
   const { data: post, error: postError, mutate } = useSWR(postId ? `/api/posts/${postId}` : null, fetcher);
+  // 2026-12-08 連続スイープ 0141 #5: 閲覧数は GET ではなく POST /api/posts/[id]/view で
+  // 数える (GET での加算は他サイトからの遷移で水増しできた)。表示が成功した
+  // 投稿だけ1回呼び、返ってきた最新の閲覧数を表示に反映する。自分の投稿・
+  // 同一日の重複はサーバー側 (shouldCountView) が弾く。
+  useEffect(() => {
+    if (!post?.id) return;
+    fetch(`/api/posts/${post.id}/view`, { method: "POST" })
+      .then(() => mutate())
+      .catch(() => {});
+  }, [post?.id]);
   // 2026-11-21 B8 #1: ライブ返信の表示可否判定に使う設定
   // （ホームの newPostFilterRef と同じ SWR キー。キャッシュは共有されるため取得は増えない）。
   const { data: blocksData } = useSWR("/api/me/blocks", fetcher);

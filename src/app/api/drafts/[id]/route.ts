@@ -6,7 +6,7 @@ import { prisma } from "@/lib/prisma";
 import { isValidVisibility } from "@/lib/visibility";
 import { forbiddenControlChars, imageUrlSchema } from "@/lib/validation";
 import { isRateLimited } from "@/lib/rateLimit";
-import { sanitizeExtrasDraft, sanitizePollDraft } from "@/lib/draftSanitize";
+import { sanitizeAttachmentMeta, sanitizeExtrasDraft, sanitizePollDraft } from "@/lib/draftSanitize";
 
 export async function GET(_req: Request, context: { params: Promise<{ id: string }> }) {
   const params = await context.params;
@@ -62,7 +62,9 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   // POST と同じく添付メタ・alt・返信ポリシー・センシティブ・スレッド追加分も正規化して通す。
   if (Array.isArray(body.attachmentMeta)) {
     const imgs: string[] = data.images ?? draft.images ?? [];
-    data.attachmentMeta = body.attachmentMeta.filter((m: any) => m && typeof m.url === "string" && imgs.includes(m.url)).slice(0, 4) as any;
+    // 2026-12-08 連続スイープ 0141 #2: POST と同じく attachmentMetaSchema
+    // で既知フィールドだけに再構築する (深いネストの RangeError 対策)。
+    data.attachmentMeta = sanitizeAttachmentMeta(body.attachmentMeta, imgs) as any;
   }
   if (body.altByUrl && typeof body.altByUrl === "object" && !Array.isArray(body.altByUrl)) {
     const imgs: string[] = data.images ?? draft.images ?? [];
@@ -76,6 +78,9 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
     data.replyPolicy = body.replyPolicy;
   }
   if (typeof body.isSensitive === "boolean") data.isSensitive = body.isSensitive;
+  // 2026-12-08 0341 #8: 手動保存 (saveManualDraft) は isAuto: false を送るため、
+  // PATCH で受けて自動下書き表示から外す (従来は無視され isAuto のままだった)。
+  if (typeof body.isAuto === "boolean") data.isAuto = body.isAuto;
   if (body.extrasDraft !== undefined) data.extrasDraft = sanitizeExtrasDraft(body.extrasDraft) as any;
   // 2026-11-23 19:41 #18: 認識できる項目が無いと Prisma の update に
   // 空の data が渡る。scheduled-posts PATCH と同じく空ボディは 400 にする。

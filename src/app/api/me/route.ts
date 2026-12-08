@@ -31,6 +31,11 @@ function normalizeSocialHandleServer(value: string): string {
 export async function GET() {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  // 2026-12-07 連続スイープ 1541 #10: PATCH (30回/分) と同じく GET にも
+  // 30回/分の制限を付ける。従来は GET だけ無制限だった。
+  if (isRateLimited(`me-get:${session.user.id}`, 30, 60_000)) {
+    return NextResponse.json({ error: "取得回数が多すぎます。少し待ってください" }, { status: 429 });
+  }
   // 相互フォロー同期はここでは行わない（30秒ポーリングの GET が毎回書き込むため）。
   // 同期はログイン時（auth.ts の jwt コールバック）とフォロー成立時（follow ルート）で行う。
   const user = await prisma.user.findUnique({
@@ -109,9 +114,13 @@ export async function PATCH(req: Request) {
   }
   const data: any = {};
   if (typeof body.displayName === "string") {
+    // 2026-12-08 連続スイープ 0741 #1: 他項目と同じく trim し、trim 後
+    // 空文字は 400 にする。従来は生値のまま保存され、空白だけの表示名が
+    // 通ってプロフィール名とアバターのイニシャルが空白になった。
     // 2026-11-29 連続スイープ 1541 #25: 上限超過は 400 にする（従来は黙って切り捨て）。
-    if (body.displayName.length > 30) return NextResponse.json({ error: "表示名は30文字までです" }, { status: 400 });
-    const v = body.displayName;
+    const v = body.displayName.trim();
+    if (v.length === 0) return NextResponse.json({ error: "表示名を入力してください" }, { status: 400 });
+    if (v.length > 30) return NextResponse.json({ error: "表示名は30文字までです" }, { status: 400 });
     if (!forbiddenControlChars.test(v)) return NextResponse.json({ error: "表示名に制御文字は使用できません" }, { status: 400 });
     data.displayName = v;
   }

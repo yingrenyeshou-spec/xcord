@@ -7,7 +7,10 @@ import { isRateLimited } from "@/lib/rateLimit";
 import { canInteractWithPost } from "@/lib/postAccess";
 
 // 外国語投稿の自動翻訳。
-// GET /api/posts/[id]/translate?lang=ja
+// GET /api/posts/[id]/translate?lang=ja — キャッシュ済みの翻訳だけ返す。
+// POST /api/posts/[id]/translate?lang=ja — 未キャッシュの翻訳を実行して
+// キャッシュする (GET での Gemini 呼び出し＋書き込みは、他サイトからの
+// トップレベル遷移で翻訳枠・Gemini 利用量を消費されるため POST へ移した)。
 // 「翻訳表示 / 原文表示」切替のため、原文は常にクライアント側(post.content)を使い、
 // ここでは訳文とオリジナルの言語判定結果だけを返す。同じ(投稿,言語)への再翻訳は
 // PostTranslation テーブルにキャッシュして節約する。
@@ -29,6 +32,51 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
 
   // V-H5: canViewPost だけでは鍵アカウントの public 投稿が通るため、
   // preview / engagements と同じ canInteractWithPost でゲートする。
+  const allowed = await canInteractWithPost({
+    meId,
+    isAdmin,
+    authorId: post.authorId,
+    visibility: post.visibility,
+    authorPrivate: post.author?.isPrivate,
+  });
+  if (!allowed) return NextResponse.json({ error: "この投稿は閲覧できません" }, { status: 403 });
+
+  const cached = await prisma.postTranslation.findUnique({
+    where: { postId_lang: { postId: post.id, lang: targetLang } },
+  });
+  if (cached) {
+    return NextResponse.json({ translation: cached.content, detectedLang: post.detectedLang, cached: true });
+  }
+
+  // 2026-12-08 連続スイープ 0141 #3: GET はキャッシュ済みの翻訳だけ返す。
+  // 未キャッシュの場合は 202 を返し、Gemini 呼び出し＋書き込みはしない。
+  // (GET はミドルウェアの Origin チェック対象外のため、他サイトからの
+  // トップレベル遷移で翻訳枠・Gemini 利用量を消費される穴があった。
+  // 実行は下の POST を使うこと。)
+  return NextResponse.json(
+    { translation: null, detectedLang: post.detectedLang, cached: false },
+    { status: 202 }
+  );
+}
+
+// POST: 翻訳を実行してキャッシュする。GET と同じ認証・可視性ゲート＋
+// 20回/分の制限を通す。キャッシュ済みなら Gemini を呼ばずに返す。
+export async function POST(req: Request, context: { params: Promise<{ id: string }> }) {
+  const params = await context.params;
+  const session = await getServerSession(authOptions);
+  const meId = session?.user?.id;
+  const isAdmin = !!session?.user?.isAdmin;
+
+  const { searchParams } = new URL(req.url);
+  const targetLang = (searchParams.get("lang") || "ja").slice(0, 10);
+
+  const post = await prisma.post.findUnique({
+    where: { id: params.id },
+    select: { id: true, content: true, visibility: true, authorId: true, detectedLang: true, author: { select: { isPrivate: true } } },
+  });
+  if (!post) return NextResponse.json({ error: "投稿が見つかりません" }, { status: 404 });
+  if (!post.content?.trim()) return NextResponse.json({ error: "翻訳できるテキストがありません" }, { status: 400 });
+
   const allowed = await canInteractWithPost({
     meId,
     isAdmin,

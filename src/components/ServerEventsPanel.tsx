@@ -64,8 +64,17 @@ export default function ServerEventsPanel({ serverId, voiceChannels, canCreate }
 
   const remove = async (eventId: string) => {
     if (!confirm("このイベントを削除しますか？")) return;
-    await fetch(`/api/servers/${serverId}/events/${eventId}`, { method: "DELETE" });
-    mutate();
+    try {
+      const res = await fetch(`/api/servers/${serverId}/events/${eventId}`, { method: "DELETE" });
+      if (!res.ok) {
+        const json = await res.json().catch(() => ({}));
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: json.error || "イベントの削除に失敗しました。", kind: "discord" } }));
+        return;
+      }
+      mutate();
+    } catch {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "イベントの削除に失敗しました。通信環境を確認してください", kind: "discord" } }));
+    }
   };
 
   return (

@@ -45,15 +45,18 @@ export async function GET() {
   // 全件描画のため、200件超はこの上限で切られる (カーソルページング＋
   // 「もっと見る」は別途クライアント側の対応が必要なため本ラウンドでは
   // 上限のみ)。
-  const [friendships, incomingRequests, outgoingRequests] = await Promise.all([
-    prisma.friendship.findMany({
-      where: { OR: [{ userAId: me }, { userBId: me }] },
-      include: { userA: { select: userSelect }, userB: { select: userSelect } },
-      orderBy: { createdAt: "desc" },
-      take: 200,
-    }),
+  const friendships = await prisma.friendship.findMany({
+    where: { OR: [{ userAId: me }, { userBId: me }] },
+    include: { userA: { select: userSelect }, userB: { select: userSelect } },
+    orderBy: { createdAt: "desc" },
+    take: 200,
+  });
+  const friendIds = new Set(friendships.map((f) => (f.userAId === me ? f.userBId : f.userAId)));
+  const [incomingRequests, outgoingRequests] = await Promise.all([
     prisma.friendRequest.findMany({
-      where: { receiverId: me, status: "pending", senderId: { notIn: blockedIds } },
+      // 2026-12-07 連続スイープ 2341 #6: フレンド成立済みの相手からの
+      // 幽霊申請（逆方向 pending の残り）は受信一覧に出さない。
+      where: { receiverId: me, status: "pending", senderId: { notIn: [...blockedIds, ...friendIds] } },
       include: { sender: { select: userSelect } },
       orderBy: { createdAt: "desc" },
       take: 200,

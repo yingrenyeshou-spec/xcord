@@ -121,6 +121,45 @@ export async function GET(req: Request, context: { params: Promise<{ userId: str
   const beforeDate =
     beforeParam && !Number.isNaN(Date.parse(beforeParam)) ? new Date(beforeParam) : null;
   const beforeIdParam = searchParams.get("beforeId");
+  // 2026-12-08 連続スイープ 0941 #1: 解析不能な before / before なしの孤立した
+  // beforeId は 400 にする (従来は黙って 1 ページ目を返し直していた)。
+  if (beforeParam && Number.isNaN(Date.parse(beforeParam))) {
+    return NextResponse.json({ error: "カーソルが不正です" }, { status: 400 });
+  }
+  if (!beforeParam && beforeIdParam) {
+    return NextResponse.json({ error: "カーソルが不正です" }, { status: 400 });
+  }
+
+  // 2026-12-07 連続スイープ 2141 #11: 会話内検索 (?q=)。グループ検索と同じく
+  // 直近 500 件を復号してから JS で絞る (DM本文は暗号化のため DB 側の
+  // contains 検索はできない)。ブロック／承認待ち／却下の 403 ゲートは上で
+  // 済ませてある。結果は新しい順に最大 50 件。
+  const qParam = (searchParams.get("q") || "").trim().slice(0, 200);
+  if (qParam) {
+    if (isRateLimited(`dm-msg-search:${me}`, 30, 60_000)) {
+      return NextResponse.json({ error: "検索回数が多すぎます。少し待ってください" }, { status: 429 });
+    }
+    const pairWhere = {
+      OR: [
+        { senderId: me, receiverId: other },
+        { senderId: other, receiverId: me },
+      ],
+    };
+    const window_ = await prisma.directMessage.findMany({
+      where: { AND: [pairWhere, notExpiredWhere()] },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      take: 500,
+      include: {
+        sender: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
+        reactions: { select: { userId: true, emoji: true } },
+        ...replyInclude(),
+      },
+    });
+    const needle = qParam.toLowerCase();
+    const matched = decryptMessages(window_).filter((m: any) => (m.content || "").toLowerCase().includes(needle));
+    const results = await withReplyTombstones(matched.slice(0, 50));
+    return NextResponse.json({ results, hasMore: matched.length > 50, windowLimited: window_.length >= 500, searched: window_.length });
+  }
 
   // 2026-11-17 13:41 #2: around — 指定メッセージを含む前後 12 件＋対象（計 25 件）。
   // 返信ジャンプで、最新 50 件に無い古いメッセージへ飛ぶため (チャンネルと同じ仕組み)。

@@ -242,9 +242,13 @@ export default function ScheduledPage() {
               </div>
             )}
             {editError && <div className="text-sm text-red-400">{editError}</div>}
+            {/* 2026-12-08 0341 #9: 日時が空でも保存できる (日時は変更されない)。従来はボタンが無言で無効だった。 */}
+            {!editScheduledAt && (
+              <div className="text-xs text-muted">日時が空の場合は日時は変更されず、本文などだけ保存されます。</div>
+            )}
             <div className="flex justify-end gap-2">
               <button className="btn-ghost border border-app text-sm" onClick={() => setEditing(null)} disabled={saving}>キャンセル</button>
-              <button className="px-3 py-1.5 text-sm rounded accent-bg text-white disabled:opacity-50" onClick={saveEdit} disabled={saving || !editScheduledAt}>保存する</button>
+              <button className="px-3 py-1.5 text-sm rounded accent-bg text-white disabled:opacity-50" onClick={saveEdit} disabled={saving}>保存する</button>
             </div>
           </div>
         </div>

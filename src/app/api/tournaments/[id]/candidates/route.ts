@@ -24,6 +24,15 @@ function normalizeCandidateKeyPart(v: string): string {
 
 export async function GET(req: Request, context: Ctx) {
   const params = await context.params;
+  // 2026-12-07 連続スイープ 1741 #1: 公開 GET の全件取得に 30回/分と take:200。
+  // ログイン中はユーザー単位、未ログインは IP 単位。
+  const session = await getServerSession(authOptions);
+  const rlKey = session?.user?.id
+    ? `tournament-candidates:${session.user.id}`
+    : `tournament-candidates-guest:${getClientIp(req.headers)}`;
+  if (isRateLimited(rlKey, 30, 60_000)) {
+    return NextResponse.json({ error: "取得回数が多すぎます。少し待ってください" }, { status: 429 });
+  }
   const t = await prisma.tournament.findUnique({ where: { id: params.id }, select: { id: true } });
   if (!t) return NextResponse.json({ error: "トーナメントが見つかりません" }, { status: 404 });
   const url = new URL(req.url);
@@ -34,7 +43,7 @@ export async function GET(req: Request, context: Ctx) {
   if (className) where.className = className;
   if (grade) where.grade = grade;
   if (status && ["pending", "approved", "rejected"].includes(status)) where.status = status;
-  const candidates = await prisma.tournamentCandidate.findMany({ where, orderBy: { createdAt: "asc" } });
+  const candidates = await prisma.tournamentCandidate.findMany({ where, orderBy: { createdAt: "asc" }, take: 200 });
   const nominatorIds = [...new Set(candidates.map((c) => c.nominatorId).filter((x): x is string => !!x))];
   const nominators = new Map<string, { id: string; username: string; displayName: string }>();
   if (nominatorIds.length > 0) {
