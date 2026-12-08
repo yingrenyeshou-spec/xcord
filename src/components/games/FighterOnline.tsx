@@ -4684,6 +4684,10 @@ function drawRadar(ctx: CanvasRenderingContext2D, m: MatchState, scale: number, 
   ctx.clip();
   m.fighters.forEach((f, i) => {
     if (f.stocks <= 0) return;
+    // V-2911-NEW215: 画面KO中のキャラのダイヤは出さない (本家 Star KO 頁:
+    // レーダーはスターKO中のキャラを追跡するが、画面KO中のキャラは追跡しない)。
+    // スターKO (koKind === "star") は本家通り表示を残す。
+    if (f.koKind === "screen" && f.respawn > 0) return;
     ctx.fillStyle = colors[i];
     const dx = mx(f.x + f.w / 2), dy = my(f.y + f.h / 2);
     ctx.beginPath();
@@ -12456,8 +12460,8 @@ function ArenaVoiceAudio({ stream }: { stream: MediaStream }) {
 }
 
 /** V-2417-NEW1 / FS-NEW5: 切り札 (Final Smash) の発動中かどうか。
- * 実在するエンジン状態だけを読む: fsTriggerT (発動直後の 1.0 秒ウィンドウ) と
- * state.fsActive (将来の発動フラグ)。旧版は存在しないフィールド fsT・
+ * 実在するエンジン状態だけを読む: ファイター単位の fsActive / fsKind /
+ * fsTriggerT と state.fsActive (将来の発動フラグ)。旧版は存在しないフィールド fsT・
  * finalSmashT と存在しない behavior "allOutAttack"・"gigaslash" を読んでいたため
  * 常に false だった。"gigaslash" はヒーローの切りふだで、ヒーローは xcord の
  * 20 キャラにいないため参照を除去。なお fsStandby (メーター満タンの待機中) は
@@ -12466,14 +12470,20 @@ function ArenaVoiceAudio({ stream }: { stream: MediaStream }) {
  * S-2511-NEW1 (1106) 注: 「切りふだ！」バッジの表示条件は fsTriggerT > 0
  * または fsStandby だが、この関数はポーズ可否の判定のため待機中を含めない。
  * 待機中にポーズを禁じると、メーター満タン (最大 20 秒の待機) の間ずっと
- * ポーズできなくなり本家と違う。バッジ側だけが OR 条件を使う。 */
+ * ポーズできなくなり本家と違う。バッジ側だけが OR 条件を使う。
+ * V-2911-NEW214: fsTriggerT だけでは発動の全期間を覆えない (Team D の
+ * 発動窓は 2 秒だがスーパーノヴァ/総攻撃は 2.1 秒・ファイナルブラスターは
+ * 2.6 秒まで fsActive が残り、DK はフィニッシュで fsDur が延びて fsKind が
+ * 残る。プローブ実測の乖離: カズヤ 0.6 秒・DK 0.3 秒・セフィロス/
+ * ジョーカー 0.1 秒)。ローカルの isAnyFinalSmashActive (FighterGame.tsx)
+ * およびエンジンの Special Zoom 抑止条件と同じ判定にする。 */
 function isFinalSmashActive(state: MatchState | null): boolean {
   if (!state) return false;
   const s = state as unknown as Record<string, unknown>;
   if (s.fsActive === true) return true;
   for (const f of state.fighters ?? []) {
     const ff = f as unknown as Record<string, unknown>;
-    if (typeof ff.fsTriggerT === "number" && ff.fsTriggerT > 0) return true;
+    if (ff.fsActive != null || ff.fsKind != null || (typeof ff.fsTriggerT === "number" && ff.fsTriggerT > 0)) return true;
   }
   return false;
 }
@@ -12753,6 +12763,10 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
   const resultConfettiIdRef = useRef(0);
   const [countdownNum, setCountdownNum] = useState<string | null>(null);
   const [goFlash, setGoFlash] = useState(false);
+  // V-2911-NEW213: サドンデス開始バナー「SUDDEN DEATH」(本家 SmashWiki
+  // 「Sudden Death」。ローカルと同じくバナー 1.6 秒 → GO! 0.8 秒)。
+  const [sdBanner, setSdBanner] = useState(false);
+  const [sdGoFlash, setSdGoFlash] = useState(false);
   const [joinCode, setJoinCode] = useState("");
   const [mySlot, setMySlot] = useState<number | null>(null);
   const [opponentName, setOpponentName] = useState("");
@@ -13038,6 +13052,19 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
   // カウントダウン / GO の音用の前回表示 (onState で見る)。
   const prevCountdownRef = useRef<string | null>(null);
   const prevGoRef = useRef(false);
+  // V-2911-NEW213: サドンデス開始の立ち上がり検出 + バナー用タイマー。
+  const prevSuddenDeathRef = useRef(false);
+  const sdBannerTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const sdGoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // V-2911-NEW213: サドンデスバナーを消し、タイマーを止める (試合リセット・
+  // ロビー復帰・リプレイ開始時の共通処理)。
+  const clearSuddenDeathBanner = () => {
+    if (sdBannerTimerRef.current) { clearTimeout(sdBannerTimerRef.current); sdBannerTimerRef.current = null; }
+    if (sdGoTimerRef.current) { clearTimeout(sdGoTimerRef.current); sdGoTimerRef.current = null; }
+    prevSuddenDeathRef.current = false;
+    setSdBanner(false);
+    setSdGoFlash(false);
+  };
   // R-1706-NEW2: 観客の反応の帳簿 (onState のスナップショット差分で見る。
   // エンジンの drainEvents と同じ条件。サドンデス中は無音)。
   const crowdOnlineRef = useRef({
@@ -13166,6 +13193,7 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
     setHud(null);
     setCountdownNum(null);
     setGoFlash(false);
+    clearSuddenDeathBanner();
     stateRef.current = null;
     // O-FPS1: 補間用のスナップショットも捨てる。
     prevSnapRef.current = null;
@@ -13506,6 +13534,7 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
     }
     setCountdownNum(null);
     setGoFlash(false);
+    clearSuddenDeathBanner();
     const mkHudPlayer = (sf: FighterSpectatorFighter): FighterHudPlayer => ({
       name: sf.name, damage: sf.pct, hp: 0, stocks: sf.stocks,
       steve: null, wing: null, rob: null, mac: null, joker: null,
@@ -13705,6 +13734,24 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
         if (!state.suddenDeath) playOnlineSfx("crowd-cheer");
       }
       prevGoRef.current = go;
+      // V-2911-NEW213: サドンデス開始バナー (本家 SmashWiki「Sudden Death」:
+      // "Sudden Death" の文字が画面に出てアナウンスが入った後、"GO!" が出る。
+      // Ultimate では全て大文字の炎の赤文字)。エンジンはサドンデス開始時に
+      // countdown をリセットしないため、ここで立ち上がりを検出する。バナー
+      // 1.6 秒の後に GO! 0.8 秒 + "go" の音 (ローカルと同じ順序)。
+      if (state.suddenDeath && !prevSuddenDeathRef.current) {
+        if (sdBannerTimerRef.current) clearTimeout(sdBannerTimerRef.current);
+        if (sdGoTimerRef.current) clearTimeout(sdGoTimerRef.current);
+        setSdBanner(true);
+        setSdGoFlash(false);
+        sdBannerTimerRef.current = setTimeout(() => {
+          setSdBanner(false);
+          setSdGoFlash(true);
+          playOnlineSfx("go");
+          sdGoTimerRef.current = setTimeout(() => setSdGoFlash(false), 800);
+        }, 1600);
+      }
+      prevSuddenDeathRef.current = state.suddenDeath;
       // R-1706-NEW2: 観客の反応 (スナップショット差分で見る。エンジンの
       // drainEvents と同じ条件。サドンデス中は無音。KO 時の歓声は試合終了時の
       // 既存処理のまま)。
@@ -14021,6 +14068,7 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
       maxStocksRef.current = 3;
       stocksInitRef.current = false;
       setGoFlash(false);
+      clearSuddenDeathBanner();
       // P1-1: クイックプレイで組んだ試合なら待機表示を消す。
       setQpStatus(null);
       tauntMsgIdxRef.current += 1; // V-2106-11: 試合ごとにアピール定型文 (試合開始時) を回転。
@@ -14100,6 +14148,7 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
       setHud(null);
       setCountdownNum(null);
       setGoFlash(false);
+      clearSuddenDeathBanner();
       setEndInfo(null);
       setSyncStalled(false);
       setRematchState("idle");
@@ -16085,6 +16134,7 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
     displayRef.current = null;
     setCountdownNum(null);
     setGoFlash(false);
+    clearSuddenDeathBanner();
     setInputReplayUi({ tick: 0, totalTicks: player.totalTicks, playing: true, speed: 1, error: data.version === "online-input-v1" ? "設定が無い古い形式のため、再現が近似になる場合があります。" : null, title });
     // N-2306-NEW6: リプレイ開始時はカメラを初期状態に戻す。
     updateReplayCam(resetReplayCamera());
@@ -19343,27 +19393,35 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
             {/* V-0106-3: カウントダウンはローカルと統一 (120px・上部 21%・
                 均一な炎のオレンジ赤 #ff6a1a (V-0106-NEW10)。旧: 96px・上端寄せ・
                 amber→orange→red)。 */}
-            {phase === "fight" && (countdownNum || goFlash) && (
+            {/* V-2911-NEW213: サドンデス開始バナー「SUDDEN DEATH」(本家
+                SmashWiki「Sudden Death」。Ultimate では全て大文字の炎の赤文字)。
+                1 行で出すため狭い画面ではみ出さないよう clamp で縮小する。
+                曲名・アピール定型文は試合開始のカウントダウン時のみ出す。 */}
+            {phase === "fight" && (countdownNum || goFlash || sdBanner || sdGoFlash) && (
               <>
                 <div className="pointer-events-none absolute inset-x-0 top-[21%] z-10 flex justify-center">
-                  <span key={goFlash ? "GO" : countdownNum} className="fg-cd-pop fg-font text-[120px] font-black leading-none text-[#ff6a1a] drop-shadow-[0_2px_16px_rgba(0,0,0,0.9)]">{goFlash ? "GO!" : countdownNum}</span>
+                  <span key={sdBanner ? "SD" : goFlash || sdGoFlash ? "GO" : countdownNum} className={sdBanner ? "fg-cd-pop fg-font text-[clamp(44px,8.5vw,110px)] font-black leading-none text-[#ff6a1a] drop-shadow-[0_2px_16px_rgba(0,0,0,0.9)]" : "fg-cd-pop fg-font text-[120px] font-black leading-none text-[#ff6a1a] drop-shadow-[0_2px_16px_rgba(0,0,0,0.9)]"}>{sdBanner ? "SUDDEN DEATH" : goFlash || sdGoFlash ? "GO!" : countdownNum}</span>
                 </div>
-                {/* V-2106-2: カウントダウン中の曲名 (左上。本家「Match timer」)。 */}
-                {(() => {
-                  const label = currentTrackLabel();
-                  return label ? (
-                    <div className="pointer-events-none absolute left-4 top-4 z-10 rounded-full bg-black/55 px-3 py-1 text-sm font-bold text-white">
-                      {label}
+                {(countdownNum || goFlash) && (
+                  <>
+                    {/* V-2106-2: カウントダウン中の曲名 (左上。本家「Match timer」)。 */}
+                    {(() => {
+                      const label = currentTrackLabel();
+                      return label ? (
+                        <div className="pointer-events-none absolute left-4 top-4 z-10 rounded-full bg-black/55 px-3 py-1 text-sm font-bold text-white">
+                          {label}
+                        </div>
+                      ) : null;
+                    })()}
+                    {/* V-2106-11: アピールの定型文 (試合開始時。自分は左下・相手は右下)。 */}
+                    <div className="pointer-events-none absolute bottom-4 left-4 z-10 text-sm font-bold text-white/90">
+                      {TAUNT_MESSAGES_START[tauntMsgIdxRef.current % TAUNT_MESSAGES_START.length]}
                     </div>
-                  ) : null;
-                })()}
-                {/* V-2106-11: アピールの定型文 (試合開始時。自分は左下・相手は右下)。 */}
-                <div className="pointer-events-none absolute bottom-4 left-4 z-10 text-sm font-bold text-white/90">
-                  {TAUNT_MESSAGES_START[tauntMsgIdxRef.current % TAUNT_MESSAGES_START.length]}
-                </div>
-                <div className="pointer-events-none absolute bottom-4 right-4 z-10 text-sm font-bold text-white/90">
-                  {TAUNT_MESSAGES_START[(tauntMsgIdxRef.current + 1) % TAUNT_MESSAGES_START.length]}
-                </div>
+                    <div className="pointer-events-none absolute bottom-4 right-4 z-10 text-sm font-bold text-white/90">
+                      {TAUNT_MESSAGES_START[(tauntMsgIdxRef.current + 1) % TAUNT_MESSAGES_START.length]}
+                    </div>
+                  </>
+                )}
               </>
             )}
             {/* V-H24: ストック数ポップアップ (1v1・ストック制でストックを失った直後に残りストック数を表示。本家は "foowish" 効果音付きだが、専用音がないため表示のみ)。 */}

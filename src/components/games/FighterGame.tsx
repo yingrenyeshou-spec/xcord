@@ -4394,7 +4394,11 @@ type SfxFighterPrev = {
   footstoolT: number; respawn: number;
   ledge: boolean; shieldBreak: number; flyWhistleT: number;
 };
-type SfxPrev = { fighters: SfxFighterPrev[]; countdown: string | null; suddenDeath: boolean };
+// V-2911-NEW213: サドンデス開始バナー「SUDDEN DEATH」の表示秒数。本家は
+// バナーの後に GO! が出る (SmashWiki「Sudden Death」)。正確な表示秒数は
+// 未確認のため、アナウンス "Sudden Death!" の長さに合わせた概算。
+const SUDDEN_DEATH_BANNER_S = 1.6;
+type SfxPrev = { fighters: SfxFighterPrev[]; countdown: string | null; suddenDeath: boolean; sdGoPlayed: boolean };
 function freshSfxFighterPrev(f: MatchState["fighters"][number]): SfxFighterPrev {
   return {
     grounded: f.grounded, vy: f.vy, jumpsLeft: f.jumpsLeft, jumpSquat: f.jumpSquat,
@@ -4404,7 +4408,7 @@ function freshSfxFighterPrev(f: MatchState["fighters"][number]): SfxFighterPrev 
   };
 }
 function freshSfxPrev(m: MatchState): SfxPrev {
-  return { fighters: m.fighters.map(freshSfxFighterPrev), countdown: null, suddenDeath: false };
+  return { fighters: m.fighters.map(freshSfxFighterPrev), countdown: null, suddenDeath: false, sdGoPlayed: false };
 }
 
 // 試合イベント → サウンド (ローカル対戦・リプレイ再生で共通。FighterOnline.tsx と同じ判定)。
@@ -4509,8 +4513,15 @@ function handleMatchSfx(
     else if (cd === "GO!") playSfx("go");
     prev.countdown = cd;
   }
-  // サドンデス再開の GO。
-  if (m.suddenDeath && !prev.suddenDeath) playSfx("go");
+  // サドンデス再開の GO (V-2911-NEW213: バナー表示後に GO! が出る本家の
+  // 順序に合わせ、"go" の音もバナー終了時 (suddenDeathT >= 1.6 秒) に鳴らす。
+  // 開始直後の旧処理はバナー表示中に "Go!" が鳴ってしまうためやめる。
+  // "Sudden Death!" のアナウンス音源はないため、バナー開始時は無音)。
+  if (m.suddenDeath && !prev.sdGoPlayed && m.suddenDeathT >= SUDDEN_DEATH_BANNER_S) {
+    playSfx("go");
+    prev.sdGoPlayed = true;
+  }
+  if (!m.suddenDeath) prev.sdGoPlayed = false;
   prev.suddenDeath = m.suddenDeath;
 }
 // 順位: 残ストック → KO数 → 与ダメージの順 (本家の厳密な規則は未確認のため暫定)。
@@ -9021,6 +9032,10 @@ function drawRadar(ctx: CanvasRenderingContext2D, m: MatchState, scale: number, 
   ctx.clip();
   m.fighters.forEach((f, i) => {
     if (f.stocks <= 0) return;
+    // V-2911-NEW215: 画面KO中のキャラのダイヤは出さない (本家 Star KO 頁:
+    // レーダーはスターKO中のキャラを追跡するが、画面KO中のキャラは追跡しない)。
+    // スターKO (koKind === "star") は本家通り表示を残す。
+    if (f.koKind === "screen" && f.respawn > 0) return;
     ctx.fillStyle = colors[i];
     const dx = mx(f.x + f.w / 2), dy = my(f.y + f.h / 2);
     ctx.beginPath();
@@ -12306,7 +12321,10 @@ export default function FighterGame({ initialMode, onBackToTitle, demo }: Fighte
   // サウンド用の前フレームの状態 (ジャンプ・着地・回避・つかみ等のエッジ検出)。
   const sfxPrevRef = useRef<SfxPrev>(freshSfxPrev(matchRef.current));
   const koBurstRef = useRef<{ loser: number; seq: number; at: number } | null>(null);
-  // サドンデス再開時の GO! (138: エンジンが countdown をリセットしない場合のフォールバック)。
+  // サドンデス再開時のバナー + GO! (V-2911-NEW213: エンジンが countdown を
+  // リセットしないため、サドンデス開始の立ち上がりでバナー 1.6 秒を出し、
+  // その後に GO! フォールバック 0.8 秒を出す)。
+  const sdBannerRef = useRef(0);
   const sdGoRef = useRef(0);
   const prevSuddenDeathRef = useRef(false);
   // リプレイ v1 (138): 再生中の試合と再生位置 (ref で持ち、UI 表示は replayUi)。
@@ -13995,13 +14013,25 @@ export default function FighterGame({ initialMode, onBackToTitle, demo }: Fighte
         ctx.fillText(TAUNT_MESSAGES_START[(ti + 1) % TAUNT_MESSAGES_START.length], STAGE_W - 24, STAGE_H - 24);
         ctx.restore();
       }
-      // サドンデス再開時の GO! (138: エンジンが countdown をリセットしない場合の
-      // フォールバック。エンジンがリセットすれば上の countdown 表示が出るため重ならない)。
-      if (m.suddenDeath && !prevSuddenDeathRef.current) sdGoRef.current = 0.8;
+      // サドンデス開始バナー (V-2911-NEW213: 本家 SmashWiki「Sudden Death」。
+      // "Sudden Death" の文字が画面に出てアナウンスが入った後、"GO!" が出る。
+      // Ultimate では全て大文字の炎の赤文字。drawBigText はカウントダウンと
+      // 同じ 120px・#ff6a1a・画面中央上部。バナー 1.6 秒の後に GO! 0.8 秒を
+      // 出し、重ならないよう GO! はバナー終了時にだけ立てる。決着後 (m.over)
+      // は結果画面に被らないよう出さない)。
+      if (m.suddenDeath && !prevSuddenDeathRef.current) sdBannerRef.current = SUDDEN_DEATH_BANNER_S;
       prevSuddenDeathRef.current = m.suddenDeath;
+      if (sdBannerRef.current > 0 && m.suddenDeath) {
+        sdBannerRef.current = Math.max(0, sdBannerRef.current - dtS);
+        if (sdBannerRef.current === 0) sdGoRef.current = 0.8;
+        else if (!cd && !m.over) {
+          const p = Math.min(1, (SUDDEN_DEATH_BANNER_S - sdBannerRef.current) / 0.3);
+          drawBigText("SUDDEN DEATH", undefined, 1 + 0.55 * Math.pow(1 - p, 2));
+        }
+      }
       if (sdGoRef.current > 0) {
         sdGoRef.current = Math.max(0, sdGoRef.current - dtS);
-        if (!cd) drawBigText("GO!", undefined, 1 + 0.35 * Math.min(1, sdGoRef.current));
+        if (!cd && !m.over) drawBigText("GO!", undefined, 1 + 0.35 * Math.min(1, sdGoRef.current));
       }
       // サドンデス: ブラスト縮小に比例して画面の四辺が閉じていく + バナー (画面固定)。
       drawSuddenDeathVignette(ctx, m.suddenDeath, m.blastScale, m.over, m.time);
