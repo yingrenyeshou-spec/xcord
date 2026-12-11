@@ -1,6 +1,6 @@
 "use client";
-import { useEffect, useRef, useState } from "react";
-import { useRouter } from "next/navigation";
+import { Suspense, useEffect, useRef, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import useSWR from "swr";
 import Link from "next/link";
 import { MessageSquare, Rss, LayoutGrid, Monitor, Smartphone, LogOut, Lock, LockKeyhole, ImageIcon, Eye, EyeOff, Upload, AtSign, BellRing, UserPlus, Trash2, Activity } from "lucide-react";
@@ -52,15 +52,44 @@ const UI_MODES = [
   { id: "hybrid", name: "ハイブリッドモード(推奨)", desc: "サーバーレール・タイムライン・DM全てを1画面に統合", icon: LayoutGrid },
 ];
 
+// 2026-12-10 連続スイープ 0741 #4: ?tab= の同期専用コンポーネント。
+// useSearchParams は Suspense 境界が要るため SettingsPage 本体ではなく
+// 別コンポーネントにし、<Suspense> で包んで使う。searchParams の変化に
+// 反応する effect なので、設定画面にいるまま通知等から
+// /settings?tab=privacy へクライアント遷移してもタブが切り替わる。
+// （従来はマウント時に window.location.search を読むだけだったため、
+// 既に /settings にいると再マウントされずタブが変わらなかった。）
+// 2026-12-08 連続スイープ 0741 #14: 全タブを受け付ける。未知値は既定の
+// profile のままにする。
+const SETTINGS_TABS = ["profile", "appearance", "uimode", "password", "privacy", "notifications", "devices", "accounts", "ai", "support", "trash"] as const;
+type SettingsTabId = (typeof SETTINGS_TABS)[number];
+
+function SettingsTabSync({ onTab }: { onTab: (t: SettingsTabId) => void }) {
+  const searchParams = useSearchParams();
+  const tabParam = searchParams.get("tab");
+  useEffect(() => {
+    if (tabParam && (SETTINGS_TABS as readonly string[]).includes(tabParam)) {
+      onTab(tabParam as SettingsTabId);
+    } else if (!tabParam) {
+      // 2026-12-10 連続スイープ 1541 #6: ?tab= が無い URL は既定タブ。
+      // 戻るボタンで素の /settings に戻ったときもプロフィールに戻す。
+      // 無いと URL（?tab= なし）とタブ（直前のタブ）が食い違う。
+      // 未知の ?tab= 値は従来どおり現タブのままとする。
+      onTab("profile");
+    }
+  }, [tabParam, onTab]);
+  return null;
+}
+
 export default function SettingsPage() {
   // 2026-11-22 1541 #2: /api/me は strictFetcher にする。従来の fetcher は
   // 失敗時に undefined を返し、読込前に「保存」を押すと空のプロフィールで
   // 全項目が上書きされた。失敗時は error を表示する。
-  const { data: me, error: meError, mutate } = useSWR("/api/me", strictFetcher);
+  const { data: me, error: meError, mutate } = useSWR("/api/me", strictFetcher, { shouldRetryOnError: false });
   // 2026-11-26 日次 #3: 鍵解除時の確認ダイアログで使う保留中のフォロー申請数。
   // FollowRequestsSection と同じキーなので SWR が共有し、追加のリクエストは出ない。
-  const { data: followRequests } = useSWR("/api/follow-requests", strictFetcher);
-  const [tab, setTab] = useState<"profile" | "appearance" | "uimode" | "password" | "privacy" | "notifications" | "devices" | "accounts" | "ai" | "support" | "trash">("profile");
+  const { data: followRequests } = useSWR("/api/follow-requests", strictFetcher, { shouldRetryOnError: false });
+  const [tab, setTab] = useState<SettingsTabId>("profile");
   const mainScrollRef = useRef<HTMLElement>(null);
   // D4: Esc で設定を閉じる（閉じるボタンの ESC 表示どおり。/home へ戻る）。
   // 入力欄での Esc はブラウザ既定のままにするため、入力要素に
@@ -82,22 +111,27 @@ export default function SettingsPage() {
   useEffect(() => {
     mainScrollRef.current?.scrollTo({ top: 0 });
   }, [tab]);
+  // 2026-12-10 連続スイープ 1541 #6: タブ切替を URL の ?tab= にも書く。
+  // router.push を使う。スイープの修正案は replace だが、replace は履歴を
+  // 置き換えるため戻るボタンでタブを辿れない。影響に「戻るボタンも効かない」
+  // が含まれるため、履歴に残る push を採用する（タブ切替のたびに履歴が
+  // 1件増えるが、それが戻るボタンでタブを辿れる条件）。同じタブの再
+  // クリックでは履歴を増やさない。SettingsTabSync は ?tab= の変化で同じ
+  // 値を setTab するだけのため、push とのループは起きない。
+  const goTab = (t: SettingsTabId) => {
+    if (t === tab) return;
+    setTab(t);
+    router.push(`/settings?tab=${t}`, { scroll: false });
+  };
+  // 2026-12-10 連続スイープ 0741 #4: ?tab= の同期は SettingsTabSync
+  //（このファイルのモジュールレベル関数。JSX 先頭で <Suspense> に包んで
+  // 描画）に移した。useSearchParams＋effect で searchParams の変化に
+  // 反応するため、設定画面にいるままのクライアント遷移でもタブが変わる。
+  // （従来はマウント時に window.location.search を読むだけで、既に
+  // /settings にいると再マウントされずタブが変わらなかった。）
   // 2026-11-21: ?tab=trash でゴミ箱タブを直接開ける (プロフィール画面の
   // 「ゴミ箱」リンク用)。2026-11-27 AI-UI第3波 3-4 (D-U3): ?tab=privacy
-  // でもプライバシータブを直接開ける (通知のフォロー申請リンク用。
-  // リンク側は別班が /settings?tab=privacy に変更する)。
-  // useSearchParams は Suspense 境界が要るため、マウント時に
-  // window.location.search を読む。
-  useEffect(() => {
-    const t = new URLSearchParams(window.location.search).get("tab");
-    // 2026-12-08 連続スイープ 0741 #14: 全タブを受け付ける。従来は
-    // trash／privacy だけ処理し、devices 等は無言でプロフィールタブに
-    // 戻っていた。未知値は既定の profile のままにする。
-    const validTabs = ["profile", "appearance", "uimode", "password", "privacy", "notifications", "devices", "accounts", "ai", "support", "trash"] as const;
-    if (t && (validTabs as readonly string[]).includes(t)) {
-      setTab(t as (typeof validTabs)[number]);
-    }
-  }, []);
+  // でもプライバシータブを直接開ける (通知のフォロー申請リンク用)。
   const [msg, setMsg] = useState("");
   const [savingProfile, setSavingProfile] = useState(false);
   // B3 (2026-11-18 23:41): パスワード変更の連打ガード (saveProfile の
@@ -193,9 +227,16 @@ export default function SettingsPage() {
   const [uiMode, setUiMode] = useState("hybrid");
   const [isPrivate, setIsPrivate] = useState(false);
   const [hideOnlineStatus, setHideOnlineStatus] = useState(false);
-  // Discord風アクティビティ表示の公開設定 (localStorageのみ。DB変更なし)。
+  // Discord風アクティビティ表示の公開設定。
+  // 2026-12-10 連続スイープ 1541 #1: サーバー側 (User.hideActivity) が正。
+  // localStorage はこの端末の送信ゲート用キャッシュで、me 読込時に
+  // サーバー値で上書きする (旧来の端末ローカル設定はサーバーへ移行する)。
   const [hideActivity, setHideActivity] = useState(false);
-  const [currentPassword, setCurrentPassword] = useState("");
+  // 2026-12-10 連続スイープ 0741 #9: プロフィールタブの改名用と
+  // パスワードタブで state を分ける。従来は1つの state を共用し、
+  // 改名用に打ったパスワードがパスワードタブに残った（逆も同様）。
+  const [profileCurrentPassword, setProfileCurrentPassword] = useState("");
+  const [passwordCurrentPassword, setPasswordCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [newPassword2, setNewPassword2] = useState("");
   // 2026-12-07 blitz C1 (2341 #11): パスワードタブの表示切替。LoginForm と
@@ -291,6 +332,22 @@ export default function SettingsPage() {
         setUiMode(me.uiMode || "hybrid");
         setIsPrivate(!!me.isPrivate);
         setHideOnlineStatus(!!me.hideOnlineStatus);
+        // 2026-12-10 連続スイープ 1541 #1: hideActivity はサーバー値を正とする。
+        // サーバーが非公開ならこの端末の送信ゲート (localStorage) も同期する。
+        // 逆に旧来の端末ローカル設定だけが残っている場合はサーバーへ移行する
+        // (以後はアカウント全体に効く)。
+        setHideActivity(!!me.hideActivity);
+        if (me.hideActivity) {
+          setActivityHidden(true);
+        } else if (isActivityHidden()) {
+          // トグル表示も移行後の値（非公開）に合わせておく。
+          setHideActivity(true);
+          fetch("/api/me", {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ hideActivity: true }),
+          }).catch(() => {});
+        }
         setNotifyPrefs({
           notifyLikes: me.notifyLikes !== false,
           notifyReposts: me.notifyReposts !== false,
@@ -320,6 +377,27 @@ export default function SettingsPage() {
       setSavedAccounts(readSavedAccounts());
     }
   }, [me]);
+
+  // 2026-12-10 連続スイープ 0741 #12: 保存成功時にレスポンスの user
+  // （サーバーで trim 済みの正規値）でフォーム state を同期する。従来は
+  // mutate() 後の再取得が formInitializedRef に阻まれ、末尾スペース付きの
+  // 表示名がフォームに残ったままになった。サーバーが正規化しない項目は
+  // 同じ値が返るため、そのまま代入してよい。
+  const syncProfileFormFromUser = (u: any) => {
+    if (!u) return;
+    if (typeof u.displayName === "string") setDisplayName(u.displayName);
+    if (typeof u.bio === "string") setBio(u.bio);
+    if (u.bio === null) setBio("");
+    if (typeof u.location === "string") setProfileLocation(u.location);
+    if (u.location === null) setProfileLocation("");
+    if (typeof u.website === "string") setWebsite(u.website);
+    if (u.website === null) setWebsite("");
+    if (typeof u.xHandle === "string") setXHandle(normalizeSocialHandle(u.xHandle));
+    if (u.xHandle === null) setXHandle("");
+    if (typeof u.instagramHandle === "string") setInstagramHandle(normalizeSocialHandle(u.instagramHandle));
+    if (u.instagramHandle === null) setInstagramHandle("");
+    if (typeof u.username === "string") setUsername(u.username);
+  };
 
   const saveProfile = async () => {
     if (savingProfile) return;
@@ -351,7 +429,7 @@ export default function SettingsPage() {
         setMsg("ユーザー名は3〜20文字で入力してください");
         return;
       }
-      if (!currentPassword.trim()) {
+      if (!profileCurrentPassword.trim()) {
         setMsg("ユーザー名を変更するには現在のパスワードを入力してください");
         return;
       }
@@ -368,6 +446,7 @@ export default function SettingsPage() {
       return;
     }
     if (!wantsRename) {
+      syncProfileFormFromUser(data.user);
       setMsg("プロフィールを保存しました");
       mutate();
       return;
@@ -377,7 +456,7 @@ export default function SettingsPage() {
     const res2 = await fetch("/api/me", {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ username: newUsername, currentPassword }),
+      body: JSON.stringify({ username: newUsername, currentPassword: profileCurrentPassword }),
     });
     const data2 = await res2.json().catch(() => ({}));
     if (!res2.ok) {
@@ -387,6 +466,7 @@ export default function SettingsPage() {
       // 再取得した me からの再初期化を防ぐため、失敗した改名を黙って
       // 再試行する形になっていた。
       setUsername(me.username);
+      syncProfileFormFromUser(data.user);
       mutate();
       return;
     }
@@ -394,7 +474,8 @@ export default function SettingsPage() {
     const oldUsername = me.username;
     renameSavedAccount(oldUsername, newUsername);
     setSavedAccounts(readSavedAccounts());
-    setCurrentPassword("");
+    syncProfileFormFromUser(data2.user);
+    setProfileCurrentPassword("");
     setMsg("プロフィールを保存しました。ユーザー名変更後は再ログイン推奨です");
     mutate();
     } catch {
@@ -691,7 +772,7 @@ export default function SettingsPage() {
     }
   };
 
-  const patchPrivacy = async (patch: { isPrivate?: boolean; hideOnlineStatus?: boolean }, successMessage: string) => {
+  const patchPrivacy = async (patch: { isPrivate?: boolean; hideOnlineStatus?: boolean; hideActivity?: boolean }, successMessage: string) => {
     // 2026-11-29 連続スイープ 1541 #9: 連打ガード。togglePrivate からの
     // fire-and-forget 連打でも PATCH は1本だけにする。
     if (privacySavingRef.current) return;
@@ -708,6 +789,12 @@ export default function SettingsPage() {
         if (typeof patch.hideOnlineStatus === "boolean") {
           setHideOnlineStatus(patch.hideOnlineStatus);
           window.dispatchEvent(new CustomEvent("presence:visibility-changed", { detail: { hidden: patch.hideOnlineStatus } }));
+        }
+        if (typeof patch.hideActivity === "boolean") {
+          // 2026-12-10 連続スイープ 1541 #1: サーバー保存と同時にこの端末の
+          // 送信ゲートも切り替える (ON なら即 [] を送って表示を消す)。
+          setHideActivity(patch.hideActivity);
+          setActivityHidden(patch.hideActivity);
         }
         setMsg(successMessage);
         mutate();
@@ -737,7 +824,7 @@ export default function SettingsPage() {
       await patchPrivacy({ isPrivate: true }, "鍵アカウントを有効化しました");
       return;
     }
-    let pending = Array.isArray(followRequests) ? followRequests.length : -1;
+    let pending = typeof (followRequests as any)?.total === "number" ? (followRequests as any).total : Array.isArray(followRequests) ? followRequests.length : -1;
     if (pending < 0) {
       // 2026-11-28 0741 #2: 申請数が確定できないときは解除を中断する
       // (フェイルクローズ)。従来は pending=0 として無言で確認を
@@ -749,11 +836,14 @@ export default function SettingsPage() {
           return;
         }
         const d = await r.json().catch(() => null);
-        if (!Array.isArray(d)) {
+        // 2026-12-09 連続スイープ 1541 #5: API は {items, total} を返す。
+        // total が無ければ旧配列の length で代用する。
+        if (typeof d?.total === "number") pending = d.total;
+        else if (Array.isArray(d)) pending = d.length;
+        else {
           setMsg("フォロー申請の件数を確認できませんでした。通信状態を確認してからもう一度お試しください");
           return;
         }
-        pending = d.length;
       } catch {
         setMsg("フォロー申請の件数を確認できませんでした。通信状態を確認してからもう一度お試しください");
         return;
@@ -767,6 +857,13 @@ export default function SettingsPage() {
   };
 
   const changePassword = async () => {
+    // 2026-12-10 連続スイープ 0741 #8: 現在のパスワードが空のまま送ると
+    // サーバーは bcrypt.compare("", hash) → false で「現在のパスワードが
+    // 違います」を返し、何が悪いか分からなかった。送る前に検査する。
+    if (!passwordCurrentPassword.trim()) {
+      setMsg("現在のパスワードを入力してください");
+      return;
+    }
     if (newPassword !== newPassword2) {
       setMsg("新パスワードが一致しません");
       return;
@@ -779,19 +876,26 @@ export default function SettingsPage() {
       setMsg("8文字以上必要です");
       return;
     }
+    // 2026-12-10 日次 #4: 現在のパスワードと同じ新パスワードは送らない。
+    // サーバー側でも 400 にする（/api/me）。通ると実質無変更なのに
+    // 他端末が全てログアウトし、変更枠も1回消費する。
+    if (newPassword === passwordCurrentPassword) {
+      setMsg("新しいパスワードが現在のものと同じです");
+      return;
+    }
     if (changingPassword) return;
     setChangingPassword(true);
     try {
       const res = await fetch("/api/me", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ currentPassword, newPassword }),
+        body: JSON.stringify({ currentPassword: passwordCurrentPassword, newPassword }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) setMsg(data.error || "変更失敗");
       else {
         setMsg("パスワードを変更しました");
-        setCurrentPassword("");
+        setPasswordCurrentPassword("");
         setNewPassword("");
         setNewPassword2("");
       }
@@ -848,6 +952,12 @@ export default function SettingsPage() {
       if (!res.ok) {
         setNotifyBanner(prev);
         setMsg("通知設定の変更に失敗しました");
+      } else {
+        // 2026-12-09 連続スイープ 1541 #8: サーバーコンポーネント経由の
+        // RealtimeConnector の notifyBanner prop を更新するため、レイアウトを
+        // 再取得する。従来は PATCH だけで、既にマウント済みの
+        // RealtimeConnector は古い値のままで、切替がリロードまで反映されなかった。
+        router.refresh();
       }
     } catch {
       setNotifyBanner(prev);
@@ -976,24 +1086,30 @@ export default function SettingsPage() {
 
   return (
     <div className="settings-page-shell">
+      {/* 2026-12-10 連続スイープ 0741 #4: ?tab= 同期（SettingsTabSync）。
+          設定画面にいるまま /settings?tab=privacy 等へクライアント遷移
+          してもタブが切り替わる。useSearchParams のため Suspense で包む。 */}
+      <Suspense fallback={null}>
+        <SettingsTabSync onTab={setTab} />
+      </Suspense>
       <aside className="settings-page-sidebar">
         <div className="settings-page-sidebar-title">ユーザー設定</div>
         <div className="settings-page-sidebar-group">
           <div className="settings-page-sidebar-label">アカウント</div>
-          <TabBtn active={tab === "profile"} onClick={() => setTab("profile")}>プロフィール</TabBtn>
-          <TabBtn active={tab === "appearance"} onClick={() => setTab("appearance")}>外観・テーマ</TabBtn>
-          <TabBtn active={tab === "uimode"} onClick={() => setTab("uimode")}>UIモード</TabBtn>
-          <TabBtn active={tab === "password"} onClick={() => setTab("password")}>パスワード</TabBtn>
-          <TabBtn active={tab === "trash"} onClick={() => setTab("trash")}>ゴミ箱</TabBtn>
+          <TabBtn active={tab === "profile"} onClick={() => goTab("profile")}>プロフィール</TabBtn>
+          <TabBtn active={tab === "appearance"} onClick={() => goTab("appearance")}>外観・テーマ</TabBtn>
+          <TabBtn active={tab === "uimode"} onClick={() => goTab("uimode")}>UIモード</TabBtn>
+          <TabBtn active={tab === "password"} onClick={() => goTab("password")}>パスワード</TabBtn>
+          <TabBtn active={tab === "trash"} onClick={() => goTab("trash")}>ゴミ箱</TabBtn>
         </div>
         <div className="settings-page-sidebar-group">
           <div className="settings-page-sidebar-label">アプリ設定</div>
-          <TabBtn active={tab === "notifications"} onClick={() => setTab("notifications")}>通知</TabBtn>
-          <TabBtn active={tab === "privacy"} onClick={() => setTab("privacy")}>プライバシー</TabBtn>
-          <TabBtn active={tab === "devices"} onClick={() => setTab("devices")}>端末</TabBtn>
-          <TabBtn active={tab === "accounts"} onClick={() => setTab("accounts")}>アカウント管理</TabBtn>
-          <TabBtn active={tab === "ai"} onClick={() => setTab("ai")}>AIデータ</TabBtn>
-          <TabBtn active={tab === "support"} onClick={() => setTab("support")}>サポート</TabBtn>
+          <TabBtn active={tab === "notifications"} onClick={() => goTab("notifications")}>通知</TabBtn>
+          <TabBtn active={tab === "privacy"} onClick={() => goTab("privacy")}>プライバシー</TabBtn>
+          <TabBtn active={tab === "devices"} onClick={() => goTab("devices")}>端末</TabBtn>
+          <TabBtn active={tab === "accounts"} onClick={() => goTab("accounts")}>アカウント管理</TabBtn>
+          <TabBtn active={tab === "ai"} onClick={() => goTab("ai")}>AIデータ</TabBtn>
+          <TabBtn active={tab === "support"} onClick={() => goTab("support")}>サポート</TabBtn>
         </div>
       </aside>
       <section ref={mainScrollRef} className="settings-page-main">
@@ -1013,17 +1129,17 @@ export default function SettingsPage() {
   .settings-mobile-tabs.settings-mobile-tabs-vertical .settings-tab.is-active { border-left-color: var(--accent); }
 }`}</style>
           <nav className="settings-mobile-tabs settings-mobile-tabs-vertical" aria-label="設定タブ">
-            <TabBtn active={tab === "profile"} onClick={() => setTab("profile")}>プロフィール</TabBtn>
-            <TabBtn active={tab === "appearance"} onClick={() => setTab("appearance")}>外観・テーマ</TabBtn>
-            <TabBtn active={tab === "uimode"} onClick={() => setTab("uimode")}>UIモード</TabBtn>
-            <TabBtn active={tab === "password"} onClick={() => setTab("password")}>パスワード</TabBtn>
-            <TabBtn active={tab === "trash"} onClick={() => setTab("trash")}>ゴミ箱</TabBtn>
-            <TabBtn active={tab === "notifications"} onClick={() => setTab("notifications")}>通知</TabBtn>
-            <TabBtn active={tab === "privacy"} onClick={() => setTab("privacy")}>プライバシー</TabBtn>
-            <TabBtn active={tab === "devices"} onClick={() => setTab("devices")}>端末</TabBtn>
-            <TabBtn active={tab === "accounts"} onClick={() => setTab("accounts")}>アカウント管理</TabBtn>
-            <TabBtn active={tab === "ai"} onClick={() => setTab("ai")}>AIデータ</TabBtn>
-            <TabBtn active={tab === "support"} onClick={() => setTab("support")}>サポート</TabBtn>
+            <TabBtn active={tab === "profile"} onClick={() => goTab("profile")}>プロフィール</TabBtn>
+            <TabBtn active={tab === "appearance"} onClick={() => goTab("appearance")}>外観・テーマ</TabBtn>
+            <TabBtn active={tab === "uimode"} onClick={() => goTab("uimode")}>UIモード</TabBtn>
+            <TabBtn active={tab === "password"} onClick={() => goTab("password")}>パスワード</TabBtn>
+            <TabBtn active={tab === "trash"} onClick={() => goTab("trash")}>ゴミ箱</TabBtn>
+            <TabBtn active={tab === "notifications"} onClick={() => goTab("notifications")}>通知</TabBtn>
+            <TabBtn active={tab === "privacy"} onClick={() => goTab("privacy")}>プライバシー</TabBtn>
+            <TabBtn active={tab === "devices"} onClick={() => goTab("devices")}>端末</TabBtn>
+            <TabBtn active={tab === "accounts"} onClick={() => goTab("accounts")}>アカウント管理</TabBtn>
+            <TabBtn active={tab === "ai"} onClick={() => goTab("ai")}>AIデータ</TabBtn>
+            <TabBtn active={tab === "support"} onClick={() => goTab("support")}>サポート</TabBtn>
           </nav>
           <div className="settings-page-title-row">
             <div>
@@ -1035,7 +1151,11 @@ export default function SettingsPage() {
               <span>×</span>
             </Link>
           </div>
-          {msg && <div className="settings-toast mb-4">{msg}</div>}
+          {/* 2026-12-10 日次 #11: トーストは sticky にする。従来はタブ内容の
+              先頭に1回だけ描かれ、フォーム下部から保存すると画面外に出て
+              8秒で消える前に見えなかった。スクロール可能な
+              .settings-page-main の中で sticky top-0 にして常に表示する。 */}
+          {msg && <div className="settings-toast mb-4 sticky top-0 z-10">{msg}</div>}
 
           {tab === "profile" && (
         <div className="card space-y-4">
@@ -1127,7 +1247,7 @@ export default function SettingsPage() {
           <div>
             <label className="text-sm text-muted">現在のパスワード (ユーザー名変更時に必要)</label>
             <div className="relative">
-              <input type={showProfileCurrentPassword ? "text" : "password"} className="input pr-10" value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} placeholder="ユーザー名を変えない場合は空でOK" autoComplete="current-password" />
+              <input type={showProfileCurrentPassword ? "text" : "password"} className="input pr-10" value={profileCurrentPassword} onChange={(e) => setProfileCurrentPassword(e.target.value)} placeholder="ユーザー名を変えない場合は空でOK" autoComplete="current-password" />
               <button
                 type="button"
                 onClick={() => setShowProfileCurrentPassword((v) => !v)}
@@ -1163,11 +1283,11 @@ export default function SettingsPage() {
           </div>
           <div>
             <label className="text-sm text-muted">アバター画像</label>
-            <ProfileImagePicker preview={avatarUrl} fallbackText={displayName?.[0] || me?.username?.[0] || "?"} onFileSelect={handleAvatarFile} rounded="rounded-full" buttonLabel="アバターを選択" helperText="タップして画像を選択" />
+            <ProfileImagePicker preview={avatarUrl} fallbackText={displayName?.[0] || me?.username?.[0] || "?"} onFileSelect={handleAvatarFile} onRemove={() => setAvatarUrl("")} removeLabel="アバターを削除" rounded="rounded-full" buttonLabel="アバターを選択" helperText="タップして画像を選択" />
           </div>
           <div>
             <label className="text-sm text-muted">プロフィールヘッダー画像</label>
-            <ProfileImagePicker preview={bannerUrl} fallbackText="ヘッダー未設定" onFileSelect={handleBannerFile} rounded="rounded-2xl" buttonLabel="ヘッダーを選択" helperText="白いファイル選択UIは表示しません" wide />
+            <ProfileImagePicker preview={bannerUrl} fallbackText="ヘッダー未設定" onFileSelect={handleBannerFile} onRemove={() => setBannerUrl("")} removeLabel="ヘッダーを削除" rounded="rounded-2xl" buttonLabel="ヘッダーを選択" helperText="白いファイル選択UIは表示しません" wide />
           </div>
           <div className="rounded-2xl border border-app p-4 space-y-3 bg-tertiary/20">
             <div>
@@ -1303,7 +1423,7 @@ export default function SettingsPage() {
           <div>
             <label className="text-sm text-muted">現在のパスワード</label>
             <div className="relative">
-              <input type={showCurrentPassword ? "text" : "password"} className="input pr-10" value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} autoComplete="current-password" />
+              <input type={showCurrentPassword ? "text" : "password"} className="input pr-10" value={passwordCurrentPassword} onChange={(e) => setPasswordCurrentPassword(e.target.value)} autoComplete="current-password" />
               <button
                 type="button"
                 onClick={() => setShowCurrentPassword((v) => !v)}
@@ -1385,7 +1505,7 @@ export default function SettingsPage() {
             <NotifyToggle label="投稿通知（購読中）" checked={notifyPrefs.notifyPosts} onChange={() => toggleNotifyPref("notifyPosts")} />
             <NotifyToggle label="グループの招待・管理人・通話開始" checked={notifyPrefs.notifyGroups} onChange={() => toggleNotifyPref("notifyGroups")} />
             <NotifyToggle label="伝言ゲームの開催" checked={notifyPrefs.notifyGameHosted} onChange={() => toggleNotifyPref("notifyGameHosted")} />
-            <NotifyToggle label="全体通知（管理者からのお知らせ）" checked={notifyPrefs.notifyAnnouncement} onChange={() => toggleNotifyPref("notifyAnnouncement")} />
+            <NotifyToggle label="全体通知・通報の対応結果" checked={notifyPrefs.notifyAnnouncement} onChange={() => toggleNotifyPref("notifyAnnouncement")} />
           </div>
           <div className="card space-y-1">
             <div className="font-bold">センシティブな投稿</div>
@@ -1477,7 +1597,7 @@ export default function SettingsPage() {
               <div className="font-medium inline-flex items-center gap-2"><Activity size={16} /> アクティビティを公開しない</div>
               <div className="text-sm text-muted mt-1">アクティビティを他のユーザーに表示しない</div>
             </div>
-            <button type="button" role="switch" aria-checked={hideActivity} onClick={() => { const next = !hideActivity; setHideActivity(next); setActivityHidden(next); }} className={`w-11 h-6 rounded-full relative transition-colors shrink-0 ${hideActivity ? "accent-bg" : "bg-tertiary"}`}>
+            <button type="button" role="switch" aria-checked={hideActivity} disabled={privacySaving} onClick={() => patchPrivacy({ hideActivity: !hideActivity }, !hideActivity ? "アクティビティを非公開にしました" : "アクティビティを公開しました")} className={`w-11 h-6 rounded-full relative transition-colors shrink-0 ${hideActivity ? "accent-bg" : "bg-tertiary"}`}>
               <span className={`absolute top-0.5 left-0.5 w-5 h-5 bg-white rounded-full transition-transform ${hideActivity ? "translate-x-5" : ""}`} />
             </button>
           </div>
@@ -1629,6 +1749,8 @@ function ProfileImagePicker({
   preview,
   fallbackText,
   onFileSelect,
+  onRemove,
+  removeLabel,
   rounded,
   buttonLabel,
   helperText,
@@ -1637,6 +1759,8 @@ function ProfileImagePicker({
   preview: string;
   fallbackText: string;
   onFileSelect: (file: File) => void | Promise<void>;
+  onRemove?: () => void;
+  removeLabel?: string;
   rounded: string;
   buttonLabel: string;
   helperText?: string;
@@ -1679,6 +1803,16 @@ function ProfileImagePicker({
           <Upload size={14} /> {buttonLabel}
         </div>
       </button>
+      {/* 2026-12-10 日次 #9: 画像の削除ボタンを付ける。従来は選択ボタン
+          しかなく、一度設定した画像を外せなかった。押すと空文字になり、
+          「保存」で空文字が送られてサーバーが null にする
+          （/api/me は "" を null 化する。ファイル選択と同じく保存まで
+          確定しない）。画像が無いときは出さない。 */}
+      {onRemove && preview && (
+        <button type="button" onClick={onRemove} className="text-sm text-red-400 hover:underline self-start">
+          {removeLabel || "画像を削除"}
+        </button>
+      )}
       {helperText && <div className="text-xs text-muted">{helperText}</div>}
     </div>
   );
@@ -1838,7 +1972,40 @@ function DeleteAccountCard({ username, meLoaded }: { username?: string | null; m
 
 function FollowRequestsSection() {
   // B5: 鍵アカウントへのフォロー申請一覧。承認すると初めて Follow が作られる。
-  const { data: requests, error: requestsError, mutate, isLoading } = useSWR("/api/follow-requests", strictFetcher);
+  const { data: requests, error: requestsError, mutate, isLoading } = useSWR("/api/follow-requests", strictFetcher, { shouldRetryOnError: false });
+  // 2026-12-09 連続スイープ 1541 #5: API は {items, hasMore,
+  // nextCursor, nextCursorId, total} を返す。旧形式 (配列) も読める。
+  const requestItems: any[] = Array.isArray(requests) ? requests : (requests?.items ?? []);
+  const [extraRequests, setExtraRequests] = useState<any[]>([]);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [hasMore, setHasMore] = useState(false);
+  const [moreError, setMoreError] = useState<string | null>(null);
+  useEffect(() => {
+    if (requests) setHasMore(Array.isArray(requests) ? false : !!requests.hasMore);
+  }, [requests]);
+  const loadMore = async () => {
+    if (loadingMore || !hasMore) return;
+    const all = [...requestItems, ...extraRequests];
+    const last = all[all.length - 1];
+    if (!last?.createdAt) return;
+    setLoadingMore(true);
+    setMoreError(null);
+    try {
+      const res = await fetch(`/api/follow-requests?cursor=${encodeURIComponent(last.createdAt)}&cursorId=${encodeURIComponent(last.id)}`);
+      if (!res.ok) throw new Error(`読み込みに失敗しました (${res.status})`);
+      const data = await res.json();
+      const list = Array.isArray(data) ? data : (data?.items ?? []);
+      setExtraRequests((prev) => {
+        const existing = new Set([...requestItems, ...prev].map((r: any) => r.id));
+        return [...prev, ...list.filter((r: any) => !existing.has(r.id))];
+      });
+      setHasMore(Array.isArray(data) ? false : !!data.hasMore);
+    } catch {
+      setMoreError("追加の読み込みに失敗しました");
+    } finally {
+      setLoadingMore(false);
+    }
+  };
   const [busyId, setBusyId] = useState<string | null>(null);
 
   const decide = async (id: string, action: "approve" | "reject") => {
@@ -1852,7 +2019,12 @@ function FollowRequestsSection() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action }),
       });
-      if (res.ok) mutate();
+      if (res.ok) {
+        // 承認・拒否で一覧が変わるため、追加ページをクリアして先頭から読み直す。
+        setExtraRequests([]);
+        setHasMore(false);
+        mutate();
+      }
       else alert((await res.json().catch(() => ({}))).error || "処理に失敗しました");
     } catch {
       alert("通信に失敗しました。もう一度お試しください");
@@ -1871,10 +2043,10 @@ function FollowRequestsSection() {
       {/* 2026-11-30 連続スイープ 2341 #7: 読込中は空メッセージを出さない。
           従来は data が undefined の間も「承認待ちの申請はありません」と出た。 */}
       {isLoading && <div className="text-sm text-muted">読み込み中…</div>}
-      {!requestsError && !isLoading && (!Array.isArray(requests) || requests.length === 0) && <div className="text-sm text-muted">承認待ちの申請はありません</div>}
+      {!requestsError && !isLoading && requestItems.length === 0 && extraRequests.length === 0 && <div className="text-sm text-muted">承認待ちの申請はありません</div>}
       <div className="space-y-2">
         {/* 2026-11-29 連続スイープ 1541 #18: 非配列の成功ペイロードで描画が落ちないようガードする。 */}
-        {(Array.isArray(requests) ? requests : []).map((r: any) => (
+        {[...requestItems, ...extraRequests.filter((r: any) => !requestItems.some((q: any) => q.id === r.id))].map((r: any) => (
           <div key={r.id} className="flex items-center gap-3 rounded-2xl bg-tertiary/40 p-3">
             <Link href={`/profile/${r.requester.username}`} className="flex items-center gap-3 min-w-0 flex-1">
               {/* 2026-11-26 日次 #14: B1以前の任意ホストアバターを生<img>で描画していたため、
@@ -1890,12 +2062,18 @@ function FollowRequestsSection() {
           </div>
         ))}
       </div>
+      {moreError && <div className="text-sm text-red-400">{moreError}</div>}
+      {!requestsError && hasMore && (
+        <button onClick={loadMore} disabled={loadingMore} className="w-full py-2 text-sm text-muted hover:text-primary disabled:opacity-50">
+          {loadingMore ? "読み込み中…" : "もっと見る"}
+        </button>
+      )}
     </div>
   );
 }
 
 function PostNotifySubscriptionsCard() {
-  const { data: subs, error: subsError, mutate, isLoading } = useSWR("/api/me/notify-subscriptions", strictFetcher);
+  const { data: subs, error: subsError, mutate, isLoading } = useSWR("/api/me/notify-subscriptions", strictFetcher, { shouldRetryOnError: false });
   // B4 (2026-11-18 23:41): 解除 API はトグル式のため、連打で解除→再購読と
   // 反転する。解除ボタンごとに送信中ガードを付け、完了まで disabled にする。
   const [unsubscribing, setUnsubscribing] = useState<string | null>(null);
@@ -1950,7 +2128,7 @@ function PostNotifySubscriptionsCard() {
 function DevicesTab() {
   // 2026-11-21 B2 (0741 #9): 失敗時に throw する strictFetcher を使う。
   // 従来の fetcher は !r.ok 時に undefined を返し、無言の空白になっていた。
-  const { data, error: sessionsError, mutate, isLoading } = useSWR("/api/me/sessions", strictFetcher);
+  const { data, error: sessionsError, mutate, isLoading } = useSWR("/api/me/sessions", strictFetcher, { shouldRetryOnError: false });
   // 2026-11-29 連続スイープ 1541 #4: 端末一覧はカーソルページング付きの
   // { sessions, hasMore, nextCursor, nextCursorId } になった。旧配列の
   // キャッシュが残っていても描画できるよう両形に対応する。
@@ -1994,6 +2172,32 @@ function DevicesTab() {
   };
 
   const [loggingOutId, setLoggingOutId] = useState<string | null>(null);
+  // 2026-12-10 日次 #16: 他のすべての端末をログアウトする一括操作。
+  const [loggingOutAll, setLoggingOutAll] = useState(false);
+  const [logoutAllError, setLogoutAllError] = useState("");
+
+  const logoutAll = async () => {
+    if (loggingOutAll) return;
+    if (!confirm("他の端末をすべてログアウトしますか?この端末はログアウトされません。")) return;
+    setLoggingOutAll(true);
+    setLogoutAllError("");
+    try {
+      const res = await fetch("/api/me/sessions", { method: "DELETE" });
+      if (res.ok) {
+        setExtraSessions([]);
+        nextCursorRef.current = null;
+        setExtraHasMore(null);
+        mutate();
+      } else {
+        const d = await res.json().catch(() => ({}));
+        setLogoutAllError(d.error || "他の端末のログアウトに失敗しました");
+      }
+    } catch {
+      setLogoutAllError("他の端末のログアウトに失敗しました。通信を確認してもう一度お試しください");
+    } finally {
+      setLoggingOutAll(false);
+    }
+  };
 
   const logout = async (id: string) => {
     // 2026-11-23 設定班 0741 #18: 送信中の端末 id で二重送信を防ぐ。
@@ -2044,6 +2248,14 @@ function DevicesTab() {
           従来は data が undefined の間も「ログイン中の端末はありません」と出た。 */}
       {isLoading && <div className="text-sm text-muted">読み込み中…</div>}
       {!sessionsError && !isLoading && allSessions.length === 0 && <div className="text-sm text-muted">ログイン中の端末はありません</div>}
+      {/* 2026-12-10 日次 #16: 他の端末が1台でもあれば一括ログアウトを出す。
+          現セッション（この端末）は残る。行ごとのログアウトと同型の confirm 付き。 */}
+      {!sessionsError && !isLoading && allSessions.some((s: any) => !s.isCurrent) && (
+        <button onClick={logoutAll} disabled={loggingOutAll || !!loggingOutId} className="text-sm text-red-400 hover:underline self-start disabled:opacity-50">
+          {loggingOutAll ? "ログアウト中…" : "他の端末をすべてログアウト"}
+        </button>
+      )}
+      {logoutAllError && <div className="text-sm text-red-400">{logoutAllError}</div>}
       {/* 2026-11-29 連続スイープ 1541 #18: 非配列の成功ペイロードで描画が落ちないようガードする。 */}
       {allSessions.map((s: any) => (
         <div key={s.id} className="flex items-center gap-3 p-2 rounded-lg bg-tertiary/40">

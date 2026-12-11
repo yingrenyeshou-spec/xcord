@@ -3314,6 +3314,10 @@ export function dropPlayer(state: GameState): void {
  * 本家（BR v41.20）は13フェーズ・合計22分38秒（1358秒）・初期半径1500m。
  * xcordのマップは本家より小さい（2000×2000m・半辺990m）ため、
  * 移動距離だけ本家×0.66に縮小した（99/79/79/32/44m）。
+ * ST-17（12月10日バランスホットフィックス）：フェーズ4に 132m（200m×0.66）、
+ * フェーズ7を 112m（170m×0.66）に変更。いずれも beebom 単独報道の候補値
+ * （要二次確認）。フェーズ5・6は基準値の食い違いのため未反映（getStormPhases
+ * 内の注記を参照）。
  * 待機・縮小時間・半径・ダメージ%は本家通り（フェーズ0は縮小なし）。
  */
 export const INITIAL_STORM_RADIUS = 1500;
@@ -3348,20 +3352,31 @@ const FIGHTER_MAX_HP = 100;
 
 export function getStormPhases(): StormPhase[] {
   // 本家（Fortnite Wiki「The Storm」v41.20表・BR）通り。13フェーズ。
-  // 待機合計488秒＋縮小合計870秒＝1358秒（22分38秒）。
+  // 待機合計483秒＋縮小合計870秒＝1353秒（22分33秒）。
+  // ST-17（12月10日バランスホットフィックス）でフェーズ7の待機が 35→30秒に
+  // なったため、待機合計は 488→483秒。フェーズ5・6の待機（beebom 報道では
+  // 50→40秒）は基準値が Reload 表（50秒）と BR 表（30／35秒）で食い違うため
+  // 未確定として未反映。二次確認が取れたら差し替えること。
   // 半径はフェーズ0の縮小なし（1500mのまま）から 950→725→500→400→
   // 225→120→60→40→20→13.5→10→0m（radiusFactor は 1500 に対する倍率。
   // 6桁で持つ。4桁だと 950→949.95m・20→19.95m と最大0.05mずれる）。
   // 移動距離だけ本家×0.66に縮小（150→99、120→79、48→32、66→44m）。
+  // ST-17（12月10日バランスホットフィックス。beebom 単独報道の候補値・要二次確認）：
+  // フェーズ4の移動距離は 0→200m（×0.66で132m）、フェーズ7は 150→170m
+  // （×0.66で112m）。フェーズ5・6の移動距離（beebom 報道では 265→280m・
+  // 200→225m）は基準値が Reload 表と BR 表（0m）で食い違うため未確定として
+  // 未反映。なお beebom の「変更前」値 7件は Reload 表と 7/7 一致し、BR 表とは
+  // 3/7 しか一致しない（2026-12-11 確認）。Infinite S1 の発売時ストーム表が
+  // Reload 表かどうかが確定したら、フェーズ5・6 を含め表全体を見直すこと。
   return [
     { waitTime: 60, shrinkTime: 0, damagePct: 0, radiusFactor: 1, moveDistance: 0 },
     { waitTime: 110, shrinkTime: 85, damagePct: 1, radiusFactor: 0.633333, moveDistance: 0 },
     { waitTime: 60, shrinkTime: 90, damagePct: 1, radiusFactor: 0.483333, moveDistance: 0 },
     { waitTime: 70, shrinkTime: 110, damagePct: 1, radiusFactor: 0.333333, moveDistance: 0 },
-    { waitTime: 50, shrinkTime: 80, damagePct: 1, radiusFactor: 0.266667, moveDistance: 0 },
+    { waitTime: 50, shrinkTime: 80, damagePct: 1, radiusFactor: 0.266667, moveDistance: 132 },
     { waitTime: 30, shrinkTime: 65, damagePct: 1, radiusFactor: 0.15, moveDistance: 0 },
     { waitTime: 35, shrinkTime: 70, damagePct: 2, radiusFactor: 0.08, moveDistance: 0 },
-    { waitTime: 35, shrinkTime: 70, damagePct: 5, radiusFactor: 0.04, moveDistance: 99 },
+    { waitTime: 30, shrinkTime: 70, damagePct: 5, radiusFactor: 0.04, moveDistance: 112 },
     { waitTime: 25, shrinkTime: 60, damagePct: 8, radiusFactor: 0.026667, moveDistance: 79 },
     { waitTime: 10, shrinkTime: 60, damagePct: 10, radiusFactor: 0.013333, moveDistance: 79 },
     { waitTime: 1, shrinkTime: 50, damagePct: 10, radiusFactor: 0.009, moveDistance: 32 },

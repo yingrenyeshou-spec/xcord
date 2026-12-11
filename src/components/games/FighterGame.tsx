@@ -10360,8 +10360,9 @@ function drawFighterConditionFront(ctx: Ctx, f: MatchState["fighters"][number], 
   // レイジの視覚表現 [V-R1]: 100% から体が赤く点滅し湯気を出す。150% で最大。
   // カズヤのレイジドライブ (上のブロック) とは別で、全キャラ共通。
   // V-2911-NEW216 (訂正): 100% からの赤点滅＋湯気は全キャラ共通で本家通り
-  // (SmashWiki「Rage」頁 L7-9)。「赤オーラはカズヤ限定」は誤り (カズヤ限定なのは
-  // 別の engulfing red aura＋名前の赤光)。100% 開始・150% で最大を維持する。
+  // (SmashWiki「Rage」頁: 100% で赤く光り steam を発する)。カズヤ限定なのは
+  // engulfing red aura＋名前の赤光 (「Rage (Kazuya)」頁 L8-9・L13-14)。旧引用の
+  // 「Rage」頁 L7-9 はカズヤ頁の記述で根拠にならない。100% 開始・150% で最大を維持する。
   if (f.damage >= 100 && f.stocks > 0 && f.respawn <= 0) {
     const rageP = Math.min(1, (f.damage - 100) / 50); // 100%→0、150%→1
     const pulse = 0.5 + 0.5 * Math.sin(t * (8 + rageP * 6));
@@ -14299,6 +14300,19 @@ export default function FighterGame({ initialMode, onBackToTitle, demo }: Fighte
   // R-1906-NEW7: セット戦の継続・新規を決めてから試合を作る。
   // セット進行中 (誰も先に N 勝していない) なら次の試合へ (キャラ固定)。
   // セット決着後・セットなしなら勝敗をリセットして新しいセット (または単発) を始める。
+  // #15 (2026-12-11 日次スイープ): ポーズメニューからの離脱・リスタートで
+  // CPU 戦の敗北を無記録で逃れられないようにする。CPU モードで対戦中かつ
+  // 未報告なら、離脱前に lose を 1 回だけ報告する (自然終了パスと同じ条件)。
+  // 「試合終了」「投了」は No Contest として記録しない設計 (V-2409-NEW2 /
+  // V-2911-NEW195) のため対象外。オンライン離脱はサーバーが不戦敗扱いするため対象外。
+  const reportCpuLossOnLeave = () => {
+    if (modeRef.current !== "cpu") return;
+    const m = matchRef.current;
+    if (!m || m.over || reportedRef.current) return;
+    reportedRef.current = true;
+    reportGameResult("fighter", "lose");
+  };
+
   const start = () => {
     const wins = setWinsRef.current;
     const total = wins.reduce((a, b) => a + b, 0);
@@ -16310,12 +16324,13 @@ export default function FighterGame({ initialMode, onBackToTitle, demo }: Fighte
               <button type="button" onClick={() => setShowPauseKeys((v) => !v)} title="現在のキー設定の一覧を表示" className="game-btn-ghost px-5 py-2.5 rounded-xl font-bold text-sm">
                 コントローラー
               </button>
-              <button type="button" onClick={start} className="game-btn-ghost px-5 py-2.5 rounded-xl font-bold text-sm">
+              <button type="button" onClick={() => { reportCpuLossOnLeave(); start(); }} className="game-btn-ghost px-5 py-2.5 rounded-xl font-bold text-sm">
                 リスタート
               </button>
               <button
                 type="button"
                 onClick={() => {
+                  reportCpuLossOnLeave();
                   setPaused(false);
                   setSelStep("chars");
                   setPhase("select");
@@ -16330,7 +16345,7 @@ export default function FighterGame({ initialMode, onBackToTitle, demo }: Fighte
               {onBackToTitle && (
                 <button
                   type="button"
-                  onClick={() => { playSfx("back"); setPaused(false); onBackToTitle(); }}
+                  onClick={() => { reportCpuLossOnLeave(); playSfx("back"); setPaused(false); onBackToTitle(); }}
                   className="game-btn-ghost px-5 py-2.5 rounded-xl font-bold text-sm"
                 >
                   タイトルに戻る
@@ -16550,7 +16565,7 @@ export default function FighterGame({ initialMode, onBackToTitle, demo }: Fighte
                       </span>
                     ) : null}
                   </span>
-                  {/* V-2911-NEW216: 120% 超でダメージメーターの肖像から煙が出る (本家: SSBU頁 L302
+                  {/* V-2911-NEW216: 120% 超でダメージメーターの肖像から煙が出る (本家: SSBU頁 L1050
                       「more than 120% damage, smoke will constantly come out of their damage meter」)。
                       頭上の湯気 (Rage頁の steam) とは別に肖像から出す。120% 境界は未確認 (SSBU頁は
                       more than 120%、Damage meter頁抜粋は 120% or above) のためしきい値は damage > 120。 */}
@@ -16614,12 +16629,6 @@ export default function FighterGame({ initialMode, onBackToTitle, demo }: Fighte
                   ))}
                 </span>
               )}
-              <div className="h-2 rounded-full mt-1 overflow-hidden bg-black/30">
-                <div
-                  className="h-full rounded-full transition-all"
-                  style={{ width: `${(hud.staminaHp ?? 0) > 0 ? Math.max(0, Math.min(100, ((s.data.hp ?? 0) / (hud.staminaHp ?? 1)) * 100)) : Math.min(100, s.data.damage / 2)}%`, background: s.color }}
-                />
-              </div>
               {s.data.charId === "steve" && s.data.steve ? <SteveHudRow data={s.data.steve} /> : null}
               {s.data.charId === "sephiroth" && s.data.wing ? <WingHudRow data={s.data.wing} /> : null}
               {s.data.charId === "rob" && s.data.rob ? <RobHudRow data={s.data.rob} /> : null}

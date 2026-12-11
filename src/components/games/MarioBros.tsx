@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
-import { reportGameResult } from "@/lib/gameStats";
+import { reportGameResult, updateScoreRecord } from "@/lib/gameStats";
 // サイトの工夫ラウンド B班 (2026-11-26 再開): タイトル文字ポップ・クリア時の紙吹雪・スコアのカウントアップ。
 import { Confetti, CountUp } from "./CraftBits";
 import { useFullscreen } from "@/lib/useFullscreen";
@@ -6769,6 +6769,9 @@ export default function MarioBros({
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const { isFullscreen, isSupported, toggle: toggleFullscreen } = useFullscreen(wrapRef);
   const worldRef = useRef<World | null>(null);
+  // #13 (2026-12-11 日次スイープ): 1 ランで勝敗を 1 回だけ報告するためのガード。
+  // startGame / continueGame でリセットする。
+  const reportedRef = useRef(false);
   const phaseRef = useRef<Phase>("title");
   const [phase, setPhaseState] = useState<Phase>("title");
   const [hud, setHud] = useState({
@@ -6945,6 +6948,8 @@ export default function MarioBros({
 
   const startGame = useCallback(
     (stageIdx: number) => {
+      // #13: 新しいランなので勝敗報告フラグをリセットする。
+      reportedRef.current = false;
       // タイトル画面の BGM 試聴を止め、ゲームの BGM に切り替える (196U)。
       titleBgmActive = false;
       setTitleBgm(null);
@@ -7021,6 +7026,8 @@ export default function MarioBros({
 
   /** コンティニュー: 現在のワールドの 1 面から再開 (スコアは引き継ぎ、残機は 5 = START_LIVES)。本家通り。 */
   const continueGame = useCallback(() => {
+    // #13: コンティニューは新しい報告単位なのでフラグをリセットする。
+    reportedRef.current = false;
     titleBgmActive = false;
     setTitleBgm(null);
     const w = worldRef.current;
@@ -7411,10 +7418,18 @@ export default function MarioBros({
                 }
               }
               setClearInfo({ ...info, total, last: lastStage, trueClear });
-              if (!cur.coop && total > 0) {
-                reportGameResult("mario", "win", {
-                  record: { key: "mario:score", value: total, lowerIsBetter: false },
-                });
+              // #13 (2026-12-11 日次スイープ): スコア記録は毎クリア時に同期するが、
+              // 「win」は最終面クリア時のみ 1 ラン 1 回だけ報告する。以前は全ステージで
+              // win (+30 XP) が付き、コンティニュー後のゲームオーバーで lose も付いて
+              // 1 ランで 8 勝 + 1 敗になりえた。協力プレイは従来どおり報告しない。
+              if (!cur.coop) {
+                updateScoreRecord("mario:score", total);
+                if (lastStage && total > 0 && !reportedRef.current) {
+                  reportedRef.current = true;
+                  reportGameResult("mario", "win", {
+                    record: { key: "mario:score", value: total, lowerIsBetter: false },
+                  });
+                }
               }
               changePhase("clear");
             },
@@ -7422,7 +7437,8 @@ export default function MarioBros({
               // 死亡アニメ終了
               cur.lives -= 1;
               if (cur.lives <= 0) {
-                if (!cur.coop && cur.score > 0) {
+                if (!cur.coop && cur.score > 0 && !reportedRef.current) {
+                  reportedRef.current = true;
                   reportGameResult("mario", "lose", {
                     record: { key: "mario:score", value: cur.score, lowerIsBetter: false },
                   });

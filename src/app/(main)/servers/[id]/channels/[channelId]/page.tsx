@@ -42,6 +42,7 @@ import AttachmentGrid from "@/components/AttachmentGrid";
 import Avatar from "@/components/Avatar";
 import FloatingPanel from "@/components/FloatingPanel";
 import VoiceUserPanel from "@/components/VoiceUserPanel";
+import CallDeviceSettings from "@/components/CallDeviceSettings";
 import ReactionBar, { aggregateReactions } from "@/components/ReactionBar";
 import ServerEventsPanel from "@/components/ServerEventsPanel";
 import SoundboardPanel from "@/components/SoundboardPanel";
@@ -1712,7 +1713,7 @@ function ChannelRow({ channel, serverId, channelId, canManage, categories, onMut
                   "--speaking-level": participant.speakingLevel,
                 } as React.CSSProperties) : undefined}
               >
-                {participant.avatarUrl ? (
+                {participant.avatarUrl && isAllowedPostImageUrl(participant.avatarUrl) ? (
                   <img loading="lazy" src={optimizedAvatarUrl(participant.avatarUrl, 64)} className="w-full h-full object-cover" alt="" />
                 ) : (
                   participant.displayName?.[0]?.toUpperCase() || participant.name?.[0]?.toUpperCase() || "?"
@@ -2444,7 +2445,11 @@ function TextChannelPanel({
   );
   const threadByRootId = useMemo(() => {
     const map = new Map<string, any>();
-    for (const t of channelThreads || []) if (t.rootMessage?.id) map.set(t.rootMessage.id, t);
+    // 2026-12-08 日次 #16: API は { threads, hasMore } を返す（旧形の配列にも対応）。
+    // fetcher は r.ok を見ないため {error} が返ることもある。非配列は空扱いにする
+    // （for-of に非イテラブルを渡すとページ全体が落ちる）。
+    const list = Array.isArray(channelThreads) ? channelThreads : (channelThreads?.threads ?? []);
+    for (const t of list) if (t.rootMessage?.id) map.set(t.rootMessage.id, t);
     return map;
   }, [channelThreads]);
   const createThreadRef = useRef(false);
@@ -4069,6 +4074,7 @@ function VoiceChannelPanel({
     videoEnabled, audioEnabled, screenSharing, deafened, callElapsedSec,
     join, leave, toggleVideo, toggleAudio, toggleScreenShare, toggleDeafen,
     noiseSuppression, toggleNoiseSuppression, pttEnabled, setPttEnabled, pttActive,
+    switchAudioInput, switchVideoInput,
     joining, stageAudience,
   } = useVoiceCall();
   const localVideoRef = useRef<HTMLVideoElement>(null);
@@ -4231,7 +4237,7 @@ function VoiceChannelPanel({
             {!isThisChannel && (voiceParticipants || []).map((p: any) => (
               <div key={p.socketId || p.userId || p.displayName || p.name} className="relative aspect-video bg-tertiary rounded-lg overflow-hidden flex items-center justify-center">
                 <div className="w-16 h-16 rounded-full accent-bg flex items-center justify-center text-white text-xl font-bold overflow-hidden">
-                  {p.avatarUrl ? (
+                  {p.avatarUrl && isAllowedPostImageUrl(p.avatarUrl) ? (
                     <img src={optimizedAvatarUrl(p.avatarUrl, 128)} className="w-full h-full object-cover rounded-full" alt="" />
                   ) : (
                     (p.displayName?.[0] || p.name?.[0] || "?").toUpperCase()
@@ -4284,6 +4290,8 @@ function VoiceChannelPanel({
               <button onClick={toggleDeafen} className={`w-11 h-11 rounded-full flex items-center justify-center ${deafened ? "bg-red-500 text-white" : "bg-secondary"}`} title={deafened ? "スピーカーミュートを解除" : "スピーカーをミュート"}>
                 <Headphones size={18} className={deafened ? "opacity-70" : ""} />
               </button>
+              {/* 2026-12-10 連続スイープ 1341 通話 #9: デバイス選択。 */}
+              <CallDeviceSettings onSwitchAudio={switchAudioInput} onSwitchVideo={switchVideoInput} />
               {/* 2026-11-23 0541 #1: ステージの聴衆にはカメラ・画面共有ボタン
                   を出さない (Discord と同じく聴衆は映像を出せない。ボタンを隠す
                   だけでなく useVoiceChannel・サーバー側でもガードしている)。
@@ -5001,7 +5009,9 @@ function VoiceChatSidebar({
   const startEdit = (m: any) => { setEditingId(m.id); setEditText(m.content); };
   const editLastOwnMessage = () => {
     if (text.trim() || images.length > 0 || pendingFiles.length > 0) return;
-    const mine = [...(messages || [])].reverse().find((m: any) => m.user?.id === meId && !m.isSystem);
+    // messages は fetcher が {error} を返すことがあるため、非配列は空扱いにする
+    // （[...(messages || [])] は非イテラブルで落ちる。テキスト側は mergedMessages 経由で安全）。
+    const mine = [...(Array.isArray(messages) ? messages : [])].reverse().find((m: any) => m.user?.id === meId && !m.isSystem);
     if (mine) startEdit(mine);
   };
   const saveEdit = async () => {
@@ -5604,7 +5614,7 @@ function PeerTile({ peer, deafened }: { peer: any; deafened?: boolean }) {
             boxShadow: `0 0 0 ${ringThickness}px rgba(35,165,90,${ringAlpha}), 0 0 ${12 + level * 22}px rgba(35,165,90,${ringAlpha * 0.6})`,
           } as React.CSSProperties) : undefined}
         >
-          {peer.avatarUrl ? (
+          {peer.avatarUrl && isAllowedPostImageUrl(peer.avatarUrl) ? (
             <img src={optimizedAvatarUrl(peer.avatarUrl, 128)} className="w-full h-full object-cover rounded-full" alt="" />
           ) : (
             (peer.displayName?.[0] || peer.name?.[0] || "?").toUpperCase()

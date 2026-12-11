@@ -393,8 +393,15 @@ export async function GET(req: Request) {
   // 既に取得済みなら追加クエリは走らない。未取得のスコープ (返信・
   // メディア等) でも、ここで一度だけ解決して引用チェックに使う。
   let shapeExcludedIds: Set<string> = new Set<string>();
-  const shape = (p: any) => shapePost(p, meId, isAdmin, allowedAuthorIds, closeFriendOwnerIds, bookmarkedIds, shapeExcludedIds);
+  // 2026-12-10 連続スイープ 1141 #1: shapePost の引用判定には feedHide
+  // (「興味なし」) の作者も含める。getReposterExcludeIds() はミュート／
+  // ブロックに feedHide 作者を加えた集合 (リポスト側の除外と同じ取得方法)。
+  // 返信件数の置き換え (applyVisibleReplyCounts) は従来どおりミュート／
+  // ブロックだけの shapeExcludedIds を使うため、引用判定専用の集合を別に持つ。
+  let shapeQuoteExcludedIds: Set<string> = new Set<string>();
+  const shape = (p: any) => shapePost(p, meId, isAdmin, allowedAuthorIds, closeFriendOwnerIds, bookmarkedIds, shapeQuoteExcludedIds);
   shapeExcludedIds = await getExcludeIds();
+  shapeQuoteExcludedIds = await getReposterExcludeIds();
 
   // 11:41 #2: ミュートワードはホームだけでなく、フィード API を通る全スコープで
   // 適用する (検索・ハッシュタグ・プロフィール・ブックマーク・リスト・詳細返信)。
@@ -535,6 +542,16 @@ export async function GET(req: Request) {
       seenIds.add(item.id);
       collected.push(item);
     }
+    // 2026-12-10 連続スイープ 1941 #8: 置き換えたリポスト行の _sortAt
+    // (リポスト時刻) は素の投稿時刻より新しく、置き換え位置より上にある行
+    // より新しい場合があるため、その場置き換えのままではページ内の並び順が
+    // 崩れる。バッチごとに _sortAt (無ければ createdAt) 降順へ並べ直す。
+    // カーソルは生バッチの split カーソルから進めるため並べ直しと矛盾しない。
+    // 末尾行は並べ直し後の最古行になり、nextCursorId (last.repostId || last.id、
+    // 1141 #6) の意味も変わらない。
+    collected.sort(
+      (a, b) => new Date(b._sortAt || b.createdAt).getTime() - new Date(a._sortAt || a.createdAt).getTime()
+    );
   };
 
   if (scope === "search") {
@@ -817,6 +834,11 @@ export async function GET(req: Request) {
       OR: [
         { content: { contains: `#${tag}`, mode: "insensitive" } },
         { content: { contains: `＃${tag}`, mode: "insensitive" } },
+        // 2026-12-09 連続スイープ 1541 #9: 引用先の本文の #タグも見る
+        // （検索スコープの 2341 #20 と同形）。従来は本文だけで、#タグを
+        // 含む投稿を引用した投稿がタグページから漏れていた。
+        { quotePost: { content: { contains: `#${tag}`, mode: "insensitive" } } },
+        { quotePost: { content: { contains: `＃${tag}`, mode: "insensitive" } } },
       ],
       ...visibleRootFilter,
       ...(hashtagNotAuthors.length > 0 ? { authorId: { notIn: hashtagNotAuthors } } : {}),
@@ -854,7 +876,9 @@ export async function GET(req: Request) {
         break;
       }
       cursor = { createdAt: found[found.length - 1].createdAt, id: found[found.length - 1].id };
-      collected.push(...found.filter((p) => tagRe.test(p.content) && !isMutedPost(p)));
+      // 2026-12-09 連続スイープ 1541 #9: 引用先の本文の #タグも見る
+      // （検索スコープの tagOk と同形）。
+      collected.push(...found.filter((p) => tagRe.test(`${p.content || ""}\n${p.quotePost?.content || ""}`) && !isMutedPost(p)));
       if (found.length < BATCH_SIZE) {
         exhausted = true;
         break;
@@ -1086,6 +1110,12 @@ export async function GET(req: Request) {
     if (!canViewPrivateAccount({ meId, isAdmin, authorId: userId, authorPrivate: likeTarget.isPrivate, allowedAuthorIds })) {
       return NextResponse.json({ posts: [], hasMore: false });
     }
+    // B4: ミュート/ブロックした相手のいいね一覧は返さない (user/replies/media と同じ)。
+    // 2026-12-10 連続スイープ 0741 #1: 従来は鍵チェックのみで、ブロックした
+    // 相手のいいねタブがブロックされた閲覧者に見えていた。
+    if (userId !== meId && (await getExcludeIds()).has(userId)) {
+      return NextResponse.json({ posts: [], hasMore: false });
+    }
     // 複合カーソル (createdAt, id)。並びは「いいねした日時」順のため、
     // カーソルはリアクションの createdAt / id を使う (投稿の日時ではない)。
     const likeBaseWhere: any = { userId, emoji: "❤️" };
@@ -1120,6 +1150,11 @@ export async function GET(req: Request) {
       if (likeHiddenAuthorIds.length > 0) postAnd.push({ authorId: { notIn: likeHiddenAuthorIds } });
       if (likeHiddenPostIds.length > 0) postAnd.push({ id: { notIn: likeHiddenPostIds } });
     }
+    // 2026-12-11 連続スイープ 1541 #1: ゴミ箱投稿をいいねタブから除く。
+    // postAnd に deletedAt: null が無く、ネスト include には Prisma 拡張が
+    // 効かないため、ゴミ箱行きの投稿が「いいね」タブに残っていた
+    // (0741 #1 の投稿タブ・リポスト漏れと同型)。
+    postAnd.push({ deletedAt: null });
     if (postAnd.length > 0) likeBaseWhere.post = { is: { AND: postAnd } };
     // 2026-11-23 0341 #5: ミュートワードで弾かれる分を補うため、他スコープと
     // 同じ 5 バッチの補充ループにする (従来は 1 回の取得だけで、ミュートが多いと
@@ -1400,6 +1435,10 @@ export async function GET(req: Request) {
     const MAX_BATCHES = 5;
     const collected: any[] = [];
     const seenCollectedIds = new Set<string>();
+    // 2026-12-09 連続スイープ 1941 #1: バッチが枯渇したかどうかで hasMore を決める
+    // (検索・ハッシュタグと同じ方式)。5 バッチ打ち切りで返却件数だけ見ると、
+    // ミュートワードで弾かれた分だけ「もっと見る」が消えて奥の投稿に到達できなくなる。
+    let exhausted = false;
     for (let b = 0; b < MAX_BATCHES && collected.length < PAGE_SIZE + 1 - visibleBoosted.length; b++) {
       const batchWhere: any = { ...where, ...cursorWhereFor(postCursor, firstBatch) };
       const [posts, reposts] = await Promise.all([
@@ -1413,13 +1452,19 @@ export async function GET(req: Request) {
         fetchFeedReposts(repostCursor, BATCH_SIZE, repostExtraPostAnd, firstBatch),
       ]);
       firstBatch = false;
-      if (posts.length === 0 && reposts.length === 0) break;
+      if (posts.length === 0 && reposts.length === 0) {
+        exhausted = true;
+        break;
+      }
       const batchMerged = mergeFeedPosts(posts, reposts);
       const split = advanceSplitCursors(posts, reposts);
       if (split.post) postCursor = split.post;
       if (split.repost) repostCursor = split.repost;
       dedupeIntoCollected(collected, seenCollectedIds, notMuted(batchMerged));
-      if (posts.length < BATCH_SIZE && reposts.length < BATCH_SIZE) break;
+      if (posts.length < BATCH_SIZE && reposts.length < BATCH_SIZE) {
+        exhausted = true;
+        break;
+      }
     }
     // 11:41 #2: ミュートワードに当たる投稿を除く (補充ループで 50 件まで集める)。
     const page = [...visibleBoosted, ...collected].slice(0, PAGE_SIZE);
@@ -1433,9 +1478,14 @@ export async function GET(req: Request) {
     const last = page[page.length - 1];
     return NextResponse.json({
       items: page.map((p) => shape(p)),
-      hasMore: [...visibleBoosted, ...collected].length > PAGE_SIZE,
+      // 2026-12-09 連続スイープ 1941 #1: 5 バッチで打ち切られても未枯渇なら
+      // hasMore を true にする (検索・ハッシュタグと同じ形。0 件のときは false)。
+      hasMore: page.length > 0 && ([...visibleBoosted, ...collected].length > PAGE_SIZE || !exhausted),
       nextCursor: last ? new Date(last._sortAt || last.createdAt).toISOString() : null,
-      nextCursorId: last ? last.id : null,
+      // 2026-12-10 連続スイープ 1141 #6: 末尾行がリポスト行のときは投稿 id
+      // ではなくリポスト id を返す (mergeFeedPosts が付けた repostId)。
+      // 素の投稿行には repostId が無いため従来どおり投稿 id になる。
+      nextCursorId: last ? last.repostId || last.id : null,
     });
   }
 
@@ -1521,6 +1571,11 @@ export async function GET(req: Request) {
       if (Object.keys(visibilityWhere).length > 0) repostPostAnd.push(visibilityWhere);
     }
     if (excludeIds.size > 0) repostPostAnd.push({ authorId: { notIn: Array.from(excludeIds) } });
+    // 2026-12-11 連続スイープ 0741 #1: ゴミ箱の投稿のリポストは
+    // プロフィール投稿タブにも出さない (fetchFeedReposts と同じ)。
+    // 従来は deletedAt の条件が無く、削除した投稿をリポストしていた
+    // 場合は本文がタブに残り続けた。
+    repostPostAnd.push({ deletedAt: null });
     // 2026-11-21 B8 #3: feedHide（興味なし）の投稿単位フィルタを適用する
     // （recommended/ids と同じ）。作者単位は付けない（本人のプロフィール
     // の投稿タブのため）。リポスト行の投稿にも同じく当てる。
@@ -1547,6 +1602,11 @@ export async function GET(req: Request) {
     const collected: any[] = [];
     const seenCollectedIds = new Set<string>();
     const reposter = await prisma.user.findUnique({ where: { id: userId }, select: authorSelect });
+    // 2026-12-09 連続スイープ 1941 #1 の残り (プロフィール投稿タブ):
+    // バッチが枯渇したかどうかで hasMore を決める (おすすめ分岐と同じ形)。
+    // 5 バッチ打ち切りで返却件数だけ見ると、ミュートワードで弾かれた分だけ
+    // hasMore が消えて奥の投稿に到達できなくなる。
+    let userExhausted = false;
     // 2026-11-28 0341 #18: take+1 (51 件) まで集めてサーバー主導の hasMore を返す
     // (ちょうど 50 件で「もっと見る」が空振りするのを防ぐ)。
     for (let b = 0; b < MAX_BATCHES && collected.length < PAGE_SIZE + 1; b++) {
@@ -1564,7 +1624,10 @@ export async function GET(req: Request) {
         }),
       ]);
       firstBatch = false;
-      if (authored.length === 0 && reposts.length === 0) break;
+      if (authored.length === 0 && reposts.length === 0) {
+        userExhausted = true;
+        break;
+      }
       // _sortAt は残す: リポストはリポスト日時で並ぶため、クライアントが
       // 次ページのカーソルを作るのに投稿の createdAt では足りない。
       const batchMerged = [
@@ -1577,7 +1640,10 @@ export async function GET(req: Request) {
       if (split.post) postCursor = split.post;
       if (split.repost) repostCursor = split.repost;
       dedupeIntoCollected(collected, seenCollectedIds, notMuted(batchMerged));
-      if (authored.length < BATCH_SIZE && reposts.length < BATCH_SIZE) break;
+      if (authored.length < BATCH_SIZE && reposts.length < BATCH_SIZE) {
+        userExhausted = true;
+        break;
+      }
     }
 
     const merged = collected.slice(0, PAGE_SIZE);
@@ -1586,7 +1652,12 @@ export async function GET(req: Request) {
     await applyVisibleReplyCounts(merged, meId, isAdmin, allowedAuthorIds, closeFriendOwnerIds, shapeExcludedIds);
     await loadBookmarksFor(merged);
 
-    return NextResponse.json({ posts: merged.map(shape), hasMore: collected.length > PAGE_SIZE });
+    return NextResponse.json({
+      posts: merged.map(shape),
+      // 2026-12-09 連続スイープ 1941 #1 の残り: 5 バッチで打ち切られても未枯渇なら
+      // hasMore を true にする (おすすめ分岐と同じ形。0 件のときは false)。
+      hasMore: merged.length > 0 && (collected.length > PAGE_SIZE || !userExhausted),
+    });
   }
 
   const PAGE_SIZE = 50;
@@ -1614,6 +1685,11 @@ export async function GET(req: Request) {
     select: { id: true },
   });
   const boostedAnnouncementIds = boostedAnnouncements.map((a) => a.id);
+  // 2026-12-09 連続スイープ 1941 #1: 汎用テールにも検索・ハッシュタグと同じ
+  // exhausted フラグを付ける (下のカーソル分岐・初回分岐の両ループで立てる)。
+  // 5 バッチ打ち切りで返却件数だけ見ると、ミュートワードで弾かれた分だけ
+  // hasMore が消えて奥の投稿に到達できなくなる。
+  let genericExhausted = false;
   if (cursorDate) {
     // P0-9: 2ページ目以降は純粋な時系列（createdAt < cursor）で取る。
     // 従来の「120件取ってJSで管理者アナウンスを先頭に並べ替えて50件に切る」は、
@@ -1662,13 +1738,19 @@ export async function GET(req: Request) {
           : Promise.resolve([]),
       ]);
       firstBatch = false;
-      if (found.length === 0 && foundReposts.length === 0) break;
+      if (found.length === 0 && foundReposts.length === 0) {
+        genericExhausted = true;
+        break;
+      }
       const batchMerged = foundReposts.length > 0 ? mergeFeedPosts(found, foundReposts) : found;
       const split = advanceSplitCursors(found, foundReposts);
       if (split.post) postCursor = split.post;
       if (split.repost) repostCursor = split.repost;
       dedupeIntoCollected(collected, seenCollectedIds, notMuted(batchMerged));
-      if (found.length < BATCH_SIZE && foundReposts.length < BATCH_SIZE) break;
+      if (found.length < BATCH_SIZE && foundReposts.length < BATCH_SIZE) {
+        genericExhausted = true;
+        break;
+      }
     }
     posts = collected;
   } else {
@@ -1710,7 +1792,13 @@ export async function GET(req: Request) {
           // カーソル分岐が純粋な時系列で取るため、そちらでも出る。
           where: {
             ...where,
-            ...(announcements.length > 0 ? { id: { notIn: announcements.map((a) => a.id) } } : {}),
+            // 2026-12-10 連続スイープ 1941 #5: アナウンス除外と where.id の
+            // notIn (投稿単位の「興味なし」) を合成する。従来は丸ごと上書き
+            // していたため、アナウンスがある間 1 ページ目で投稿単位の非表示が
+            // 効かなかった。2 ページ目以降のカーソル分岐・おすすめ分岐と同じ形。
+            ...(announcements.length > 0 || (where as any).id?.notIn
+              ? { id: { notIn: [...((where as any).id?.notIn ?? []), ...announcements.map((a) => a.id)] } }
+              : {}),
             ...cursorWhereFor(postCursor),
           },
           orderBy: [{ createdAt: "desc" }, { id: "desc" }],
@@ -1719,13 +1807,19 @@ export async function GET(req: Request) {
         }),
         withReposts ? fetchFeedReposts(repostCursor, BATCH_SIZE, [...repostExtraPostAnd, ...genericRepostExtraPostAnd]) : Promise.resolve([]),
       ]);
-      if (fill.length === 0 && foundReposts.length === 0) break;
+      if (fill.length === 0 && foundReposts.length === 0) {
+        genericExhausted = true;
+        break;
+      }
       const batchMerged = foundReposts.length > 0 ? mergeFeedPosts(fill, foundReposts) : fill;
       const split = advanceSplitCursors(fill, foundReposts);
       if (split.post) postCursor = split.post;
       if (split.repost) repostCursor = split.repost;
       dedupeIntoCollected(collected, seenCollectedIds, notMuted(batchMerged));
-      if (fill.length < BATCH_SIZE && foundReposts.length < BATCH_SIZE) break;
+      if (fill.length < BATCH_SIZE && foundReposts.length < BATCH_SIZE) {
+        genericExhausted = true;
+        break;
+      }
     }
     posts = [...visibleAnnouncements, ...collected];
   }
@@ -1740,13 +1834,22 @@ export async function GET(req: Request) {
   // nextCursorId} を返す (検索・ハッシュタグと同じ形)。51 件目があれば次ページあり。
   // 2026-12-06 日次 #18: following も同じ形を返す (おすすめは専用ブランチで
   // 同じ形)。他スコープは従来通り配列のまま。
-  if (scope === "all" || scope === "following") {
+  // 2026-12-10 連続スイープ 0341 #7 (1941 #1 の close 残件): close も同じ
+  // オブジェクト形を返す (従来は素の配列で hasMore が無く、5 バッチ打ち切りで
+  // 奥の投稿へ到達できなかった)。クライアントは両対応済みのため
+  // フォールバックはそのまま残してよい。
+  if (scope === "all" || scope === "following" || scope === "close") {
     const last = page[page.length - 1];
     return NextResponse.json({
       items: page.map(shape),
-      hasMore: posts.length > PAGE_SIZE,
+      // 2026-12-09 連続スイープ 1941 #1: 5 バッチで打ち切られても未枯渇なら
+      // hasMore を true にする (おすすめ分岐・検索・ハッシュタグと同じ形)。
+      hasMore: page.length > 0 && (posts.length > PAGE_SIZE || !genericExhausted),
       nextCursor: last ? new Date(last._sortAt || last.createdAt).toISOString() : null,
-      nextCursorId: last ? last.id : null,
+      // 2026-12-10 連続スイープ 1141 #6: 末尾行がリポスト行のときは投稿 id
+      // ではなくリポスト id を返す (mergeFeedPosts が付けた repostId。
+      // all/close はリポストを混ぜないため素の投稿行では投稿 id のまま)。
+      nextCursorId: last ? last.repostId || last.id : null,
     });
   }
   return NextResponse.json(page.map(shape));
@@ -2088,6 +2191,8 @@ export async function POST(req: Request) {
         type: "comment",
         actorId: session.user.id,
         entityId: post.id,
+        // 2026-12-10 連続スイープ 2341 #5: 親投稿IDも載せる（閲覧中判定用）。
+        parentId: body.parentId,
         preview: recipientCanView ? (content ? content.slice(0, 140) : null) : null,
       });
       await prisma.postReplyNotifState.upsert({
@@ -2277,19 +2382,40 @@ export async function POST(req: Request) {
   // タイムラインに載る新規投稿は、保存完了時点で全端末へ配信する。
   // 返信はスレッド専用なので、ホームの再読み込みを不要に発生させない。
   if (!body.parentId && visibility === "public") pushPost(result);
+  // 2026-12-10 連続スイープ 1141 #2: 鍵アカの公開投稿は pushPost では
+  // guardTimelinePost が落とすため、フォロワーへ targeted 配信する。
+  // フォロー関係は DB で確認し、非フォロワーへは送らない。
+  // 2026-12-11 連続スイープ 0341 #6: 自分も送り先に含める。作成したタブは
+  // PostComposer の onPosted 経由で即時反映され ownPostedKeysRef で重複除去
+  // されるが、別タブ・別端末の自分の画面には従来届かなかったため。
+  if (!body.parentId && visibility === "public" && authorIsPrivate) {
+    void (async () => {
+      const targets = await prisma.follow
+        .findMany({ where: { followingId: session.user.id }, select: { followerId: true } })
+        .catch(() => [] as { followerId: string }[]);
+      await pushPostToUsers(result, [...targets.map((t) => t.followerId), session.user.id], { allowPrivateAuthor: true });
+    })();
+  }
   // 2026-11-28 0341 #13: 引用作成時に引用元へ最新の件数を配信する
   // (詳細ページの「件の引用」がライブ更新されるように)。
-  // 件数は _count と同じ数え方 (❤️ の PostReaction 行数、Repost 行数、
-  // 引用は quotePostId が一致する投稿数)。_count.quotedBy と同じく
-  // 削除済み引用も数えるため deletedAt では絞らない。
+  // 2026-12-10 連続スイープ 1941 #12: quotes は画面の件数源
+  // (_count.quotedBy。PostCard はこれを読む) と同じ数え方にする。
+  // _count は Prisma のリレーションカウントでソフト削除済みも数えるが、
+  // prisma.post.count は拡張 (src/lib/prisma.ts) が deletedAt: null を
+  // 足すため削除済み引用を数えず、従来のコメント「_count と同じく削除済み
+  // 引用も数える」は誤りだった (削除済み引用があるとライブ値が画面より
+  // 1 件少なく届いた)。削除済み分を deletedAt: { not: null } で別に数えて
+  // 足す (where に deletedAt を書くと拡張の除外が外れる抜け道を使う)。
   if (quotePostId) {
     void (async () => {
       try {
-        const [likes, reposts, quotes] = await Promise.all([
+        const [likes, reposts, liveQuotes, deletedQuotes] = await Promise.all([
           prisma.postReaction.count({ where: { postId: quotePostId, emoji: "❤️" } }),
           prisma.repost.count({ where: { postId: quotePostId } }),
           prisma.post.count({ where: { quotePostId } }),
+          prisma.post.count({ where: { quotePostId, deletedAt: { not: null } } }),
         ]);
+        const quotes = liveQuotes + deletedQuotes;
         pushPostCounts(quotePostId, likes, reposts, quotes);
       } catch (err) {
         console.error("[post.create quote counts] failed", err);
@@ -2298,26 +2424,35 @@ export async function POST(req: Request) {
   }
   // 2026-11-23 19:41 #3: 親しい友達投稿は timeline ルームへ流せない
   // (全員に本文が届く) ため、投稿者が親しい友達に指定した人だけの
-  // `user:<id>` ルームへ送る。自分の端末は PostComposer の onPosted
-  // 経由で即時反映されるため送り先に含めない。
+  // `user:<id>` ルームへ送る。
+  // 2026-12-11 連続スイープ 0341 #6: 自分も送り先に含める (作成タブは
+  // ownPostedKeysRef で重複除去される。別タブ・別端末の自分の画面に届けるため)。
   if (!body.parentId && visibility === "close") {
     void (async () => {
       const targets = await prisma.closeFriend
         .findMany({ where: { ownerId: session.user.id }, select: { targetId: true } })
         .catch(() => [] as { targetId: string }[]);
-      await pushPostToUsers(result, targets.map((t) => t.targetId));
+      // 2026-12-10 連続スイープ 1941 #2: 鍵アカ作者の close 投稿も
+      // followers 分岐と同じく allowPrivateAuthor を付ける。無いと
+      // guardTimelinePost が鍵アカを一律に落とし、親しい友達の誰にも
+      // ライブで届かない (1141 #2 で public / followers だけ付いていた)。
+      await pushPostToUsers(result, [...targets.map((t) => t.targetId), session.user.id], { allowPrivateAuthor: true });
     })();
   }
   // 2026-12-04 連続スイープ 1141 #2: フォロワー限定の投稿も close と同じ方式で
   // フォロワーの `user:<id>` ルームへ個別配信する (従来は public・close の
   // 分岐しかなく、フォロワー限定だけどの経路でもライブで届かなかった)。
-  // 自分の端末は PostComposer の onPosted 経由で即時反映されるため送り先に含めない。
+  // 2026-12-11 連続スイープ 0341 #6: 自分も送り先に含める (作成タブは
+  // ownPostedKeysRef で重複除去される。別タブ・別端末の自分の画面に届けるため)。
   if (!body.parentId && visibility === "followers") {
     void (async () => {
       const targets = await prisma.follow
         .findMany({ where: { followingId: session.user.id }, select: { followerId: true } })
         .catch(() => [] as { followerId: string }[]);
-      await pushPostToUsers(result, targets.map((t) => t.followerId));
+      // 2026-12-10 連続スイープ 1141 #2: 送り先は DB のフォロワーで検証済み
+      // のため、鍵アカ作者のフォロワー限定投稿も落とさず送る (従来は
+      // guardTimelinePost が鍵アカを一律に落としていた)。
+      await pushPostToUsers(result, [...targets.map((t) => t.followerId), session.user.id], { allowPrivateAuthor: true });
     })();
   }
   // 2026-11-20 11:41 #2: 返信作成時も post:reply を配信する
@@ -2332,8 +2467,45 @@ export async function POST(req: Request) {
   if (body.parentId && visibility !== "public") {
     void (async () => {
       try {
-        const replies = await prisma.post.count({ where: { parentId: body.parentId } });
-        pushPostReplyCount(body.parentId, replies);
+        // 2026-12-10 連続スイープ 1941 #11: 限定返信の件数配信も可視件数で
+        // 数える。従来の生件数 (prisma.post.count) はミュート／ブロック・
+        // 鍵アカ・限定範囲で見えない返信まで含み、親カードの件数が跳ね上がった。
+        // 配信は timeline ルーム全体への 1 つの数値のため閲覧者ごとの可視件数
+        // にはできず、親投稿の作者から見た可視件数を送る (詳細 GET が作者に
+        // 見せる値・フィードの applyVisibleReplyCounts と同じ数え方)。
+        // 親作者が見られない限定返信 (親しい友達限定など) なら件数は増えず、
+        // 見られない人のカードも跳ね上がらない。見られる人の undercount は
+        // 次回取得で直る (公開返信はもともとライブで件数を上げないのと同じ)。
+        // PostCard 側は変更しない (0341 #6 の購読をそのまま使う)。
+        const parent = await prisma.post
+          .findUnique({
+            where: { id: body.parentId },
+            select: { authorId: true, author: { select: { isAdmin: true } } },
+          })
+          .catch(() => null);
+        const rawReplies = await prisma.post.count({ where: { parentId: body.parentId } });
+        if (!parent) {
+          pushPostReplyCount(body.parentId, rawReplies);
+          return;
+        }
+        const [followingIds, closeOwnerIds, excludedIds] = await Promise.all([
+          getFollowingIds(parent.authorId),
+          getCloseFriendOwnerIds(parent.authorId),
+          getExcludedAuthorIds(parent.authorId),
+        ]);
+        // 上限 (2000 件) で頭打ちのとき applyVisibleReplyCounts は置き換えず
+        // 生件数のままにする (詳細 GET のフォールバックと同じ) ため、初期値を
+        // 生件数にしておく。
+        const stub: any = { id: body.parentId, _count: { replies: rawReplies } };
+        await applyVisibleReplyCounts(
+          [stub],
+          parent.authorId,
+          parent.author?.isAdmin ?? false,
+          followingIds,
+          closeOwnerIds,
+          excludedIds
+        );
+        pushPostReplyCount(body.parentId, stub._count.replies);
       } catch (err) {
         console.error("[post.create limited reply counts] failed", err);
       }

@@ -1,7 +1,9 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
-import { reportGameResult } from "@/lib/gameStats";
+import { reportGameResult, updateScoreRecord } from "@/lib/gameStats";
+import { useFullscreen } from "@/lib/useFullscreen";
+import FullscreenButton from "@/components/FullscreenButton";
 import {
   TILE,
   LEVEL_ROWS,
@@ -6570,7 +6572,14 @@ function TouchBtn({
 
 export default function MarioBros3() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  // #21 (2026-12-11 日次スイープ): フルスクリーン (マリオと同じ共有フック)。
+  // Fキー切り替えはフック内蔵。KeyF はマリオ3の操作キーと衝突しない。
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+  const { isFullscreen, isSupported, toggle: toggleFullscreen } = useFullscreen(wrapRef);
   const worldRef = useRef<World | null>(null);
+  // #13 (2026-12-11 日次スイープ): 1 ランで勝敗を 1 回だけ報告するためのガード。
+  // startGame / continueGame でリセットする。
+  const reportedRef = useRef(false);
   const phaseRef = useRef<Phase>("title");
   const [phase, setPhaseState] = useState<Phase>("title");
   const [hud, setHud] = useState({
@@ -6687,6 +6696,8 @@ export default function MarioBros3() {
 
   const startGame = useCallback(
     (stageIdx: number) => {
+      // #13: 新しいランなので勝敗報告フラグをリセットする。
+      reportedRef.current = false;
       // タイトル画面の BGM 試聴を止め、ゲームの BGM に切り替える (196U)。
       titleBgmActive = false;
       setTitleBgm(null);
@@ -6749,6 +6760,8 @@ export default function MarioBros3() {
 
   /** コンティニュー: 現在のワールドの 1 面から再開 (スコアは引き継ぎ、残機は 5 = START_LIVES)。本家通り。 */
   const continueGame = useCallback(() => {
+    // #13: コンティニューは新しい報告単位なのでフラグをリセットする。
+    reportedRef.current = false;
     titleBgmActive = false;
     setTitleBgm(null);
     const w = worldRef.current;
@@ -6954,7 +6967,13 @@ export default function MarioBros3() {
                 setSave(loadMarioSave());
               }
               setClearInfo({ ...info, total, last: lastStage, card: cur.goalCard, cardBonus: cur.cardBonus });
-              if (total > 0) {
+              // #13 (2026-12-11 日次スイープ): スコア記録は毎クリア時に同期するが、
+              // 「win」は最終面クリア時のみ 1 ラン 1 回だけ報告する。以前は全ステージで
+              // win (+30 XP) が付き、コンティニュー後のゲームオーバーで lose も付いて
+              // 1 ランで 8 勝 + 1 敗になりえた。
+              updateScoreRecord("mario3:score", total);
+              if (lastStage && total > 0 && !reportedRef.current) {
+                reportedRef.current = true;
                 reportGameResult("mario3", "win", {
                   record: { key: "mario3:score", value: total, lowerIsBetter: false },
                 });
@@ -6965,7 +6984,8 @@ export default function MarioBros3() {
               // 死亡アニメ終了
               cur.lives -= 1;
               if (cur.lives <= 0) {
-                if (cur.score > 0) {
+                if (cur.score > 0 && !reportedRef.current) {
+                  reportedRef.current = true;
                   reportGameResult("mario3", "lose", {
                     record: { key: "mario3:score", value: cur.score, lowerIsBetter: false },
                   });
@@ -7250,7 +7270,7 @@ export default function MarioBros3() {
   };
 
   return (
-    <div className="mx-auto w-full max-w-3xl">
+    <div ref={wrapRef} className="mx-auto w-full max-w-3xl">
       <div className="rounded-2xl border border-white/10 bg-slate-900/80 p-3 text-white shadow-lg">
         {/* HUD (数値は幅を固定して、増減してもレイアウトが動かない) */}
         <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-sm">
@@ -7330,6 +7350,8 @@ export default function MarioBros3() {
             >
               タイトル
             </button>
+            {/* #21 (2026-12-11 日次スイープ): フルスクリーン (マリオと同じ。HUD 右端)。 */}
+            <FullscreenButton isFullscreen={isFullscreen} isSupported={isSupported} onToggle={toggleFullscreen} />
           </div>
         </div>
 
