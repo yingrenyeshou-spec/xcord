@@ -34,6 +34,7 @@ model User {
   uiMode             String    @default("hybrid") // "discord" | "x" | "hybrid"
   isPrivate          Boolean   @default(false)
   hideOnlineStatus   Boolean   @default(false)
+  hideActivity       Boolean   @default(false)
   status             String    @default("online")
   customStatus       String?
   avatarDecoration   String?
@@ -183,6 +184,11 @@ model User {
   serverFolders   ServerFolder[]
   aiUsageEvents   AiUsageEvent[]   @relation("AiUsageUser")
   feedHides       FeedHide[]
+
+  // Wiki (2026-12-09 Team A)。
+  wikiPages       WikiPage[]     @relation("WikiAuthor")
+  wikiPagesEdited WikiPage[]     @relation("WikiLastEditor")
+  wikiRevisions   WikiRevision[] @relation("WikiRevisionEditor")
 }
 
 // 1対1通話 (DM) の履歴。両側から見えるように相互に記録する。
@@ -1197,6 +1203,13 @@ model GroupMessage {
   replyTo        GroupMessage?          @relation("GroupMessageReply", fields: [replyToId], references: [id], onDelete: NoAction)
   replies        GroupMessage[]         @relation("GroupMessageReply")
   editedAt       DateTime?
+  // 2026-12-09 日次 #5: システムメッセージ行 (ChannelMessage.isSystem と同型)。
+  // 加入・退出・キック・名前変更・オーナー譲渡を履歴に残す。true の行は本文が
+  // システム文言で、履歴では中央寄せのグレー行として表示する。
+  isSystem       Boolean                @default(false)
+  // 2026-12-11 連続スイープ 1341 #9: メッセージのピン留め
+  // (ChannelMessage.pinned と同型。チャンネルと同じく 1グループ 50 件まで)。
+  pinned         Boolean                @default(false)
   expiresAt      DateTime? // 消えるメッセージ: この時刻を過ぎたら会話から表示しない (定期クリーンアップで削除)
   conversation   GroupConversation      @relation(fields: [conversationId], references: [id], onDelete: Cascade)
   sender         User                   @relation(fields: [senderId], references: [id], onDelete: Cascade)
@@ -1207,10 +1220,13 @@ model GroupMessage {
 }
 
 // サーバーの監査ログ（管理操作の記録）。
+// 2026-12-10 日次 #1: サイト管理者の操作（バッジ審査・通報解決・
+// パスワードリセット・全体通知・AI設定変更など）も残せるよう、
+// serverId を nullable にした (serverId が NULL = サイト単位の記録)。
 model AuditLog {
   id         String   @id @default(cuid())
-  serverId   String
-  server     Server   @relation(fields: [serverId], references: [id], onDelete: Cascade)
+  serverId   String?
+  server     Server?  @relation(fields: [serverId], references: [id], onDelete: Cascade)
   actorId    String
   actor      User     @relation(fields: [actorId], references: [id], onDelete: Cascade)
   action     String
@@ -1536,6 +1552,11 @@ model SiteUpdateNote {
   content   String
   createdAt DateTime  @default(now())
   postedAt  DateTime?
+  // 2026-12-10 日次 #12: 公開処理中の確保マーカー。publishPendingSiteUpdates()
+  // が生成前に立て、投稿完了時に postedAt と一緒に消す。同時実行した側は
+  // この値が自分の claim 時刻と違うため同じノートを二重公開しない。
+  // 10分以上古いマーカーはクラッシュ時の取り残しとみなし再取得可。
+  postingAt DateTime?
   postId    String?
 
   @@index([postedAt])
@@ -1891,4 +1912,46 @@ model TournamentVote {
 
   @@unique([userId, matchId])
   @@index([matchId, candidateId])
+}
+
+// Wiki (MediaWiki 風・誰でも編集可。2026-12-09 Team A)。
+// status: "published" | "draft" (AI 下書きは draft)。
+// 編集者スコア = 正の charsAdded 合計 + 50 × 編集回数。
+// 記事スコア = viewCount + charCount/100 (charCount = content の文字数)。
+model WikiPage {
+  id          String   @id @default(cuid())
+  slug        String   @unique
+  title       String
+  content     String
+  summary     String?
+  status      String   @default("published")
+  createdById String
+  author      User     @relation("WikiAuthor", fields: [createdById], references: [id], onDelete: Cascade)
+  updatedById String?
+  lastEditor  User?    @relation("WikiLastEditor", fields: [updatedById], references: [id], onDelete: SetNull)
+  viewCount   Int      @default(0)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  revisions WikiRevision[]
+
+  @@index([status, updatedAt])
+  @@index([createdById])
+  @@index([viewCount])
+}
+
+model WikiRevision {
+  id          String   @id @default(cuid())
+  pageId      String
+  page        WikiPage @relation(fields: [pageId], references: [id], onDelete: Cascade)
+  content     String
+  summary     String?
+  editSummary String?
+  editorId    String
+  editor      User     @relation("WikiRevisionEditor", fields: [editorId], references: [id], onDelete: Cascade)
+  charsAdded  Int
+  createdAt   DateTime @default(now())
+
+  @@index([pageId, createdAt])
+  @@index([editorId, createdAt])
 }

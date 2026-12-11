@@ -7,11 +7,16 @@ import { prisma } from "@/lib/prisma";
 import { shouldNotify, getNotifyExcludedRecipientIds } from "@/lib/notifyPrefs";
 import { pushNotification } from "@/lib/realtimeNotify";
 import { ensureMutualFollowFriendship } from "@/lib/friends";
+import { isRateLimited } from "@/lib/rateLimit";
 
 export async function PATCH(req: Request, context: { params: Promise<{ id: string }> }) {
   const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  // 2026-12-11 連続スイープ 0141 #6: フォロー申請の承認・却下は 30回/分まで (申請送信側と同じ)
+  if (isRateLimited(`follow-request-resolve:${session.user.id}`, 30, 60_000)) {
+    return NextResponse.json({ error: "操作が多すぎます。少し待ってください" }, { status: 429 });
+  }
 
   const body = await req.json().catch(() => ({}));
   const action = String(body.action || "");

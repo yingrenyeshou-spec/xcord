@@ -3,6 +3,10 @@ import { prisma } from "@/lib/prisma";
 import { requireAdminSession } from "@/lib/requireAdmin";
 import { forbiddenControlChars } from "@/lib/validation";
 import { isJsonBodyTooLargeError, parseJsonBody } from "@/lib/safeJson";
+import { pushNotification } from "@/lib/realtimeNotify";
+import { shouldNotify, getNotifyExcludedRecipientIds } from "@/lib/notifyPrefs";
+import { logAudit } from "@/lib/auditLog";
+import { isRateLimited } from "@/lib/rateLimit";
 
 // 管理者用：認証バッジ申請の審査。承認すると User.isVerified を付与する。
 export async function POST(req: Request, context: { params: Promise<{ id: string }> }) {
@@ -10,6 +14,10 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   // C5: JWT クレームではなく DB の isAdmin を再確認する (降格したら即座に権限を失う)。
   const session = await requireAdminSession();
   if (!session) return NextResponse.json({ error: "管理者専用です" }, { status: 403 });
+  // 2026-12-11 連続スイープ 0141 #5: バッジ審査は 10回/分まで (管理者セッション奪取時の連打を防ぐ)
+  if (isRateLimited(`admin-verification-review:${session.user.id}`, 10, 60_000)) {
+    return NextResponse.json({ error: "操作が多すぎます。少し待ってください" }, { status: 429 });
+  }
   // 2026-11-27 連続スイープ #10: 生 req.json() を parseJsonBody に寄せる (1MB 上限・413)。
   let body: any;
   try {
@@ -56,5 +64,45 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     ops.push(prisma.user.update({ where: { id: request.userId }, data: { isVerified: true } }));
   }
   const [updated] = await prisma.$transaction(ops);
+  // 2026-12-10 日次 #1: サイト管理者の操作を監査ログに残す (serverId は NULL)。
+  const applicant = await prisma.user.findUnique({ where: { id: request.userId }, select: { username: true } }).catch(() => null);
+  await logAudit({
+    actorId: session.user.id,
+    action: action === "approve" ? "admin.verification.approve" : "admin.verification.reject",
+    targetType: "verification_request",
+    targetId: request.id,
+    targetName: applicant ? `@${applicant.username}` : null,
+    details: { userId: request.userId },
+  });
+  // 2026-12-10 日次 #5: 承認／却下を申請者へ通知する (report_resolved と同型の
+  // 通知行＋プッシュ。申請者が審査者をミュート／ブロックしている場合は送らない。
+  // 通知の作成に失敗しても審査自体は成功しているため握りつぶして 500 にしない)。
+  try {
+    const preview =
+      action === "approve"
+        ? "認証バッジの申請が承認されました"
+        : `認証バッジの申請が却下されました${note ? `（${note.slice(0, 100)}）` : ""}`;
+    const excluded = await getNotifyExcludedRecipientIds(session.user.id, [request.userId]);
+    if (!excluded.has(request.userId) && (await shouldNotify(request.userId, "verification_reviewed"))) {
+      await prisma.notification.create({
+        data: {
+          type: "verification_reviewed",
+          recipientId: request.userId,
+          actorId: session.user.id,
+          entityId: request.id,
+          preview: preview.slice(0, 140),
+        },
+      });
+      await pushNotification({
+        recipientId: request.userId,
+        type: "verification_reviewed",
+        actorId: session.user.id,
+        entityId: request.id,
+        preview: preview.slice(0, 140),
+      });
+    }
+  } catch (e) {
+    console.error("[verification/review] failed to notify applicant", e);
+  }
   return NextResponse.json(updated);
 }

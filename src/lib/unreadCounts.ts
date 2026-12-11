@@ -51,6 +51,9 @@ async function countUnreadByKey({
               ON s.ord = k.ord
             WHERE m."senderId" <> ${me}
               AND m."createdAt" > s."since"
+              -- 2026-12-11 連続スイープ 1341 #7: システムメッセージ行は未読に
+              -- 数えない (画面の「ここから新着」区切りも !m.isSystem で対象外)。
+              AND NOT m."isSystem"
               -- 消えるメッセージ: 期限切れ (expiresAt <= now) は未読に数えない。
               -- GroupMessage にのみ expiresAt がある (ChannelMessage には無い)。
               AND (m."expiresAt" IS NULL OR m."expiresAt" > NOW())
@@ -85,6 +88,9 @@ async function countUnreadByKey({
             where: {
               conversationId: t.key,
               createdAt: { gt: t.since },
+              // 2026-12-11 連続スイープ 1341 #7: 集計 SQL 分岐と同じく、
+              // システムメッセージ行は未読に数えない。
+              isSystem: false,
               senderId: { not: me, ...(blockedIds.length > 0 ? { notIn: blockedIds } : {}) },
               ...notExpiredWhere(),
             },

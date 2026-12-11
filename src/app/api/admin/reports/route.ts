@@ -1,21 +1,41 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { requireAdminSession } from "@/lib/requireAdmin";
+import { isRateLimited } from "@/lib/rateLimit";
 
 // GET /api/admin/reports → 対応中の通報一覧（管理者のみ）。対象の概要も付ける。
 export async function GET(req: Request) {
   // C5: JWT クレームではなく DB の isAdmin を再確認する (降格したら即座に権限を失う)。
-  if (!(await requireAdminSession())) return NextResponse.json({ error: "管理者のみ利用できます" }, { status: 403 });
+  const session = await requireAdminSession();
+  if (!session) return NextResponse.json({ error: "管理者のみ利用できます" }, { status: 403 });
+
+  // 2026-12-10 日次 #13: 兄弟の /api/support GET と同じく 30回/分にする。
+  if (isRateLimited(`admin-reports:${session.user.id}`, 30, 60_000)) {
+    return NextResponse.json({ error: "取得回数が多すぎます。少し待ってください" }, { status: 429 });
+  }
 
   const { searchParams } = new URL(req.url);
   const status = searchParams.get("status") || "open";
   const where = status === "all" ? {} : { status };
+  const cursor = searchParams.get("cursor") || undefined;
 
-  const reports = await prisma.report.findMany({
-    where,
-    orderBy: { createdAt: "asc" },
-    include: { reporter: { select: { id: true, username: true, displayName: true, avatarUrl: true } } },
-  });
+  // 2026-12-10 日次 #13: take なしの全件取得をやめ、更新ノートと同じ
+  // カーソル式ページングにする (管理画面の「もっと見る」で辿る)。
+  let reports;
+  try {
+    reports = await prisma.report.findMany({
+      where,
+      orderBy: { createdAt: "asc" },
+      take: 50,
+      ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
+      include: { reporter: { select: { id: true, username: true, displayName: true, avatarUrl: true } } },
+    });
+  } catch (e: any) {
+    if (e?.code === "P2025") return NextResponse.json({ error: "指定されたカーソルが見つかりません" }, { status: 400 });
+    throw e;
+  }
+  const nextCursor = reports.length === 50 ? reports[reports.length - 1].id : null;
+  const total = await prisma.report.count({ where });
 
   // 対象の概要をまとめて取得する。
   const postIds = reports.filter((r) => r.targetType === "post").map((r) => r.targetId);
@@ -42,5 +62,7 @@ export async function GET(req: Request) {
       reporter: r.reporter,
       target: r.targetType === "post" ? postById.get(r.targetId) || null : r.targetType === "user" ? userById.get(r.targetId) || null : messageById.get(r.targetId) || null,
     })),
+    nextCursor,
+    total,
   });
 }

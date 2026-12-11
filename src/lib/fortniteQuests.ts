@@ -1,4 +1,4 @@
-// フォートナイトのクエスト（デイリー 3件・ウィークリー 8件・シーズン限定クエスト）。
+// フォートナイトのクエスト（デイリー 3件・ウィークリー 週ごと・シーズン限定クエスト）。
 // D班（バトルパス／クエスト／試合報酬）が管理する。
 // クエスト内容は日付・週で決定的にローテーションする（同じ日は同じクエスト）。
 // mulberry32（fortniteTypes.ts）で日付・週を seed にしたシャッフルを行う。
@@ -30,7 +30,7 @@ import { mulberry32 } from "./fortniteTypes";
 import { addBattlePassXP, addSuperchargePool } from "./fortniteBattlePass";
 import { addVCoins } from "./fortniteCurrency";
 import { unlockEmote } from "./fortniteEmotes";
-import { SPRAYS, unlockSpray } from "./fortniteCosmetics";
+import { GADGETS, unlockGadget, unlockSpray } from "./fortniteCosmetics";
 
 export type QuestKind =
   | "damage"
@@ -187,25 +187,104 @@ export const DAILY_QUEST_COUNT = 3;
  * BP-49（2026-12-08 C班・Infinite S1）：6→8 に増やした。本家は週8件。
  * 週8件なら 5週×7件（連鎖を除く週スコープ分）＋連鎖3件＝38件で24件に届く。
  * 増やす前の週のスナップショットは getWeeklyQuestsForWeek が補う。
+ * BP-52（2026-12-11 181巡）：Infinite S1 は週ごとに件数が違う。
+ * Week 1＝8件、Week 2＝5件（本家）。Week 2 は getWeeklyQuestCount が 5 を
+ * 返す。WEEKLY_QUEST_COUNT は Week 1・Week 3 以降の既定値（8件）。
  */
 export const WEEKLY_QUEST_COUNT = 8;
 /**
  * BP-49（2026-12-08 C班・Infinite S1）：ウィークリークエスト1件＝10,000 XP。
  * Treasure Hunters 時代は 20,000 XP だったが、Infinite S1 で半減した。
- * 週合計は 8件×10,000 XP＋ボーナスゴール 20,000 XP×2＝120,000 XP（＝1.5レベル）。
+ * 週合計は Week 1：8件×10,000 XP＋ボーナスゴール 20,000 XP×2＝120,000 XP（＝1.5レベル）。
+ * Week 2：5件×10,000 XP＋ボーナス 40,000 XP＝90,000 XP（getWeeklyPoolXpTotal 参照）。
  */
 export const WEEKLY_QUEST_XP = 10000;
-/** BP-49：ウィークリー・ボーナスゴールの XP（1件目・3件目完了で各＋20,000 XP）。 */
+/** BP-49：ウィークリー・ボーナスゴールの XP（Week 1 の 1・3件目完了で各＋20,000 XP）。 */
 export const WEEKLY_BONUS_GOAL_XP = 20000;
-/** BP-49：ウィークリー・ボーナスゴールの XP 付与しきい値（その週の完了件数）。 */
+/**
+ * BP-49：ウィークリー・ボーナスゴールの XP 付与しきい値（その週の完了件数）。
+ * Week 1（既定値）の 1・3件目。Week 2 は [1, 2] になる
+ * （getWeeklyBonusMilestones・BP-51 参照）。
+ */
 export const WEEKLY_BONUS_GOAL_XP_MILESTONES: readonly number[] = [1, 3];
-/** BP-49：ウィークリー・ボーナスゴールのアイテム付与しきい値（その週の5件目完了）。 */
+/**
+ * BP-49：ウィークリー・ボーナスゴールのアイテム付与しきい値（その週の完了件数）。
+ * Week 1（既定値）の 5件目。Week 2 は 3件目になる
+ * （getWeeklyBonusMilestones・BP-51 参照）。
+ */
 export const WEEKLY_BONUS_GOAL_ITEM_MILESTONE = 5;
 /**
- * BP-49：5件目完了でもらえるアイテム。本家は「アイテム」とのみ報じられて
- * いて具体的な中身は未特定のため、既存スプレー「ゴールデンスター」で代用する。
+ * BP-52（2026-12-11 181巡）：Infinite S1 のシーズン開始週（2026-12-07）
+ * からの経過週数。Infinite S1 のシーズンでなければ null を返す。
+ * BP-51 の getWeeklyBonusMilestones から週判定を切り出した共通ヘルパー
+ * （判定ロジックは BP-51 と同一）。
  */
-export const WEEKLY_BONUS_GOAL_ITEM_SPRAY_ID = "spray-star";
+function infiniteS1WeeksSinceStart(
+  key: number,
+  date: Date = new Date(),
+): number | null {
+  const save = loadSave(date);
+  const seasonStart =
+    parseDateStr(save.seasonStart) ?? weekKeyToDate(weekKey(date));
+  if (dateStr(seasonStart) !== POST_FIXED_SEASON_START_ISO) return null;
+  const startKey = weekKey(firstMondayOnOrAfter(seasonStart));
+  return Math.round(
+    (weekKeyToDate(key).getTime() - weekKeyToDate(startKey).getTime()) /
+      (7 * 24 * 60 * 60 * 1000),
+  );
+}
+
+/**
+ * BP-51（2026-12-11 178巡）：週ごとのウィークリー・ボーナスゴールの
+ * しきい値（その週の完了件数）。
+ * 本家 Infinite S1：Week 1 は 1件目・3件目で各 ＋20,000 XP、5件目で
+ * Portable Extractor（1・3・5件目説）。Week 2 は 1件目・2件目で各
+ * ＋20,000 XP、3件目で Portable Extractor（1・2・3件目説。
+ * fninfinite.com 2026-12-11「Week 2 lowers the Portable Extractor
+ * threshold from 5 quests (Week 1) to 3 quests」）。
+ * Week 3 以降は未発表のため Week 1 と同じ 1・3・5件目を既定値とする（暫定）。
+ * 週の判定は Infinite S1 のシーズン開始週（2026-12-07）からの経過週数で行う。
+ */
+export function getWeeklyBonusMilestones(
+  key: number,
+  date: Date = new Date(),
+): { xp: readonly number[]; item: number } {
+  // Infinite S1（2026-12-07 開始）の Week 2（20261214 週）だけ 1・2・3件目。
+  if (infiniteS1WeeksSinceStart(key, date) === 1) {
+    return { xp: [1, 2], item: 3 };
+  }
+  return { xp: WEEKLY_BONUS_GOAL_XP_MILESTONES, item: WEEKLY_BONUS_GOAL_ITEM_MILESTONE };
+}
+
+/**
+ * BP-52（2026-12-11 181巡）：その週に出すウィークリークエスト数。
+ * 本家 Infinite S1：Week 1＝8件（dexerto・games.gg・theclick.gg の3媒体一致）、
+ * Week 2＝5件（fninfinite.com「five 10,000 XP challenges」）。
+ * Week 3 以降は未発表のため Week 1 と同じ 8件を既定値とする（暫定。
+ * BP-51 のボーナスゴール既定値と同じ方針。出典が得られたら別ラウンドで対応）。
+ * Week 1＝8件がシーズン初週のフルセット、Week 2＝5件が減った週という
+ * 本家の週ごとの仕様に合わせる。既定値を 8件にする理由：BP-51 と同じく
+ * Week 1 を基準にすること、シーズン通算のキャプテンX（24件）到達計算が
+ * 週8件前提で組まれていること（BP-49 の 5週×7件＋連鎖3件＝38件）。
+ */
+export function getWeeklyQuestCount(
+  key: number,
+  date: Date = new Date(),
+): number {
+  // Infinite S1（2026-12-07 開始）の Week 2（20261214 週）だけ 5件。
+  if (infiniteS1WeeksSinceStart(key, date) === 1) {
+    return 5;
+  }
+  return WEEKLY_QUEST_COUNT;
+}
+/**
+ * BP-50（2026-12-10 171巡）：週のボーナスゴールでもらえるギズモ。本家は
+ * Portable Extractor（games.gg・dexerto・gamesnews.gg で確定）。
+ * BP-49 実装時は中身が未特定で既存スプレー「ゴールデンスター」で
+ * 代用していたが、本巡で確定したため付け替える。
+ * BP-51：付与されるのは Week 1 は 5件目完了、Week 2 は 3件目完了。
+ */
+export const WEEKLY_BONUS_GOAL_ITEM_GADGET_ID = "gadget-portable-extractor";
 /**
  * BP-43（2026-12-08 C班・Infinite S1）：その日の初回デイリー完了で ＋20,000 XP。
  * Treasure Hunters 時代の「25,000 XP×3段階」とは構造が違う。
@@ -489,9 +568,10 @@ export function getDailyQuests(date: Date = new Date()): QuestDef[] {
 }
 
 /**
- * 指定した週キー（月曜の YYYYMMDD）のウィークリークエスト 8件。
- * 8件のうち1件は段階連鎖「レジェンドへの道」の現在の段階（2302 #2）、
- * 残り7件はプールからの決定的な抽選（0902 #9：週キーで seed）。
+ * 指定した週キー（月曜の YYYYMMDD）のウィークリークエスト（週ごとの件数。
+ * BP-52：Week 1＝8件、Week 2＝5件、Week 3 以降は既定値 8件）。
+ * そのうち1件は段階連鎖「レジェンドへの道」の現在の段階（2302 #2）、
+ * 残りはプールからの決定的な抽選（0902 #9：週キーで seed）。
  * 今週分は毎回ライブに計算し直す（連鎖の段階が進むため）。過去週分は
  * weeklyHistory のスナップショットを優先し、なければ決定的に再計算する
  * （この機能の導入前に過ぎた週のフォールバック。連鎖の段階は当時のものが
@@ -507,19 +587,23 @@ export function getDailyQuests(date: Date = new Date()): QuestDef[] {
  * 補完ありのシーズン通算は 5週×7件＋連鎖3件＝38件で、キャプテンX
  * （24件）には補完なし（6件スナップショットのまま：5週×5件＋連鎖3件
  * ＝28件）でも届く。マイルストーン自体は変更なし。
+ * BP-52（2026-12-11 181巡）：件数は週ごとに変わる（Week 2＝5件）。
+ * 修正前に生成された Week 2 のスナップショットが 8件ある場合は先頭 5件に
+ * 絞る（付与済みの XP・ボーナスは取り消さない）。
  */
 export function getWeeklyQuestsForWeek(
   key: number,
   date: Date = new Date(),
 ): QuestDef[] {
   const save = loadSave(date);
+  const count = getWeeklyQuestCount(key, date);
   const history = save.weeklyHistory[String(key)];
   if (history && key !== weekKey(date)) {
-    if (history.length >= WEEKLY_QUEST_COUNT) return [...history];
+    if (history.length >= count) return [...history].slice(0, count);
     const used = new Set(history.map((q) => `${q.kind}-${q.target}`));
     const extra = pickQuests(
       WEEKLY_POOL.filter((t) => !used.has(`${t.kind}-${t.target}`)),
-      WEEKLY_QUEST_COUNT - history.length,
+      count - history.length,
       key + 7919,
       "weekly",
       key,
@@ -536,7 +620,7 @@ export function getWeeklyQuestsForWeek(
   const chained = chain ? [getChainCurrentStage(chain, save)] : [];
   const defs = [
     ...chained,
-    ...pickQuests(WEEKLY_POOL, WEEKLY_QUEST_COUNT - chained.length, key, "weekly"),
+    ...pickQuests(WEEKLY_POOL, count - chained.length, key, "weekly"),
   ];
   // 今週分のスナップショットを更新する（過去週として振り返るときに使う）。
   if (key === weekKey(date)) {
@@ -549,9 +633,10 @@ export function getWeeklyQuestsForWeek(
   return defs;
 }
 
-/** 指定日を含む週のウィークリークエスト 8件（決定的ローテーション）。
- * 8件のうち1件は段階連鎖「レジェンドへの道」の現在の段階（2302 #2）、
- * 残り7件はプールからのランダム抽選。 */
+/** 指定日を含む週のウィークリークエスト（週ごとの件数。BP-52：Week 1＝8件・
+ * Week 2＝5件。決定的ローテーション）。
+ * そのうち1件は段階連鎖「レジェンドへの道」の現在の段階（2302 #2）、
+ * 残りはプールからのランダム抽選。 */
 export function getWeeklyQuests(date: Date = new Date()): QuestDef[] {
   return getWeeklyQuestsForWeek(weekKey(date), date);
 }
@@ -660,7 +745,7 @@ export function getDailyFirstBonus(date: Date = new Date()): {
 
 /** ウィークリー・ボーナスゴールの1件分（BP-49。画面表示用）。 */
 export interface WeeklyBonusGoalState {
-  /** その週の完了件数のしきい値（1・3・5）。 */
+  /** その週の完了件数のしきい値（週により 1・3・5 または 1・2・3。BP-51）。 */
   milestone: number;
   kind: "xp" | "item";
   /** kind が "xp" のときの XP 量。 */
@@ -672,7 +757,10 @@ export interface WeeklyBonusGoalState {
 /**
  * BP-49（2026-12-08 C班・Infinite S1）：指定した週のウィークリー・
  * ボーナスゴールの状態（画面表示用）。
- * 1件目・3件目完了で各 ＋20,000 XP、5件目完了でアイテム（スプレー）。
+ * Week 1 は 1件目・3件目完了で各 ＋20,000 XP、5件目完了でギズモ
+ * 「ポータブルエクストラクター」（BP-50）。
+ * BP-51：Week 2 は 1件目・2件目完了で各 ＋20,000 XP、3件目完了で
+ * ギズモ「ポータブルエクストラクター」。
  */
 export function getWeeklyBonusGoals(
   key: number,
@@ -681,32 +769,26 @@ export function getWeeklyBonusGoals(
   const save = loadSave(date);
   const entry = save.weeklyBonus[String(key)];
   const count = entry?.count ?? 0;
-  const sprayName =
-    SPRAYS.find((s) => s.id === WEEKLY_BONUS_GOAL_ITEM_SPRAY_ID)?.name ??
-    "スプレー";
+  const milestones = getWeeklyBonusMilestones(key, date);
+  const gadgetName =
+    GADGETS.find((g) => g.id === WEEKLY_BONUS_GOAL_ITEM_GADGET_ID)?.name ??
+    "ギズモ";
   return {
     completedCount: count,
     goals: [
-      {
-        milestone: 1,
-        kind: "xp",
+      ...milestones.xp.map((m) => ({
+        milestone: m,
+        kind: "xp" as const,
         xp: WEEKLY_BONUS_GOAL_XP,
-        label: `1件完了：＋${WEEKLY_BONUS_GOAL_XP.toLocaleString()} XP`,
-        reached: count >= 1,
-      },
+        label: `${m}件完了：＋${WEEKLY_BONUS_GOAL_XP.toLocaleString()} XP`,
+        reached: count >= m,
+      })),
       {
-        milestone: 3,
-        kind: "xp",
-        xp: WEEKLY_BONUS_GOAL_XP,
-        label: `3件完了：＋${WEEKLY_BONUS_GOAL_XP.toLocaleString()} XP`,
-        reached: count >= 3,
-      },
-      {
-        milestone: WEEKLY_BONUS_GOAL_ITEM_MILESTONE,
-        kind: "item",
+        milestone: milestones.item,
+        kind: "item" as const,
         xp: 0,
-        label: `5件完了：スプレー「${sprayName}」`,
-        reached: count >= WEEKLY_BONUS_GOAL_ITEM_MILESTONE,
+        label: `${milestones.item}件完了：ギズモ「${gadgetName}」`,
+        reached: count >= milestones.item,
       },
     ],
   };
@@ -714,15 +796,21 @@ export function getWeeklyBonusGoals(
 
 /**
  * BP-49：その週のウィークリークエスト＋ボーナスゴールの合計 XP
- * （連鎖ステージを除くプール分 7件×10,000 XP＋ボーナス 20,000 XP×2）。
+ * （連鎖ステージを除くプール分（件数−1）×10,000 XP＋ボーナス 20,000 XP×2）。
  * 連鎖ステージ「レジェンドへの道」の XP（段階により 10,000／15,000／
  * 20,000 XP）は xcord 独自の段階制のため別枠。段階1なら週合計は
- * 110,000＋10,000＝120,000 XP で本家と一致する。
+ * Week 1：110,000＋10,000＝120,000 XP、Week 2：80,000＋10,000＝90,000 XP
+ * で本家と一致する（BP-52）。
+ * 引数なしの呼び出しは今週の値（従来の既定動作と同じ）。
  */
-export function getWeeklyPoolXpTotal(): number {
+export function getWeeklyPoolXpTotal(
+  key: number = weekKey(new Date()),
+  date: Date = new Date(),
+): number {
+  const milestones = getWeeklyBonusMilestones(key, date);
   return (
-    (WEEKLY_QUEST_COUNT - 1) * WEEKLY_QUEST_XP +
-    WEEKLY_BONUS_GOAL_XP_MILESTONES.length * WEEKLY_BONUS_GOAL_XP
+    (getWeeklyQuestCount(key, date) - 1) * WEEKLY_QUEST_XP +
+    milestones.xp.length * WEEKLY_BONUS_GOAL_XP
   );
 }
 
@@ -1104,12 +1192,15 @@ interface QuestSave {
   /**
    * BP-49（2026-12-08 C班・Infinite S1）：週ごとのウィークリー・
    * ボーナスゴールの進捗（週キー → その週の完了件数と各ゴールの付与済み）。
-   * 1件目・3件目完了で ＋20,000 XP、5件目完了でアイテムを付与する。
+   * Week 1 は 1件目・3件目完了で ＋20,000 XP、5件目完了でアイテム。
+   * BP-51：Week 2 は 1件目・2件目完了で ＋20,000 XP、3件目完了でアイテム。
    * シーズン切替時にリセットする。
+   * `item5` の名前は 5件目時代の名残（Week 2 では 3件目での付与を表す）。
+   * 旧保存データとの互換のため名前は変えない。
    */
   weeklyBonus: Record<
     string,
-    { count: number; xp1: boolean; xp3: boolean; item5: boolean }
+    { count: number; xp1: boolean; xp2?: boolean; xp3: boolean; item5: boolean }
   >;
 }
 
@@ -1229,6 +1320,7 @@ function loadSave(today: Date): QuestSave {
                   const o = v as {
                     count: number;
                     xp1?: unknown;
+                    xp2?: unknown;
                     xp3?: unknown;
                     item5?: unknown;
                   };
@@ -1237,6 +1329,7 @@ function loadSave(today: Date): QuestSave {
                     {
                       count: Math.max(0, Math.floor(o.count)),
                       xp1: !!o.xp1,
+                      xp2: !!o.xp2,
                       xp3: !!o.xp3,
                       item5: !!o.item5,
                     },
@@ -1445,8 +1538,9 @@ function deltaFor(kind: QuestKind, stats: QuestMatchStats): number {
  * 付与したら save.claimed に入れる（呼び出し側で saveSave すること）。
  * ボーナスゴール（BP-43・BP-49）もここでまとめて付与する：
  * - デイリー：その日初めてデイリークエストを完了したとき ＋20,000 XP。
- * - ウィークリー：その週の 1件目・3件目完了で各 ＋20,000 XP、
- *   5件目完了でアイテム（スプレー）を付与する。週はクエスト id の
+ * - ウィークリー：Week 1 はその週の 1件目・3件目完了で各 ＋20,000 XP、
+ *   5件目完了でアイテムを付与する。BP-51：Week 2 は 1件目・2件目完了で
+ *   各 ＋20,000 XP、3件目完了でアイテムを付与する。週はクエスト id の
  *   週キーで判定し、連鎖ステージ（週スコープなし id）は完了した週に数える。
  */
 function grantQuestReward(
@@ -1469,30 +1563,37 @@ function grantQuestReward(
       save.dailyFirstBonusDate = todayStr;
     }
   } else if (def.period === "weekly") {
-    // BP-49（Infinite S1）：週ごとのボーナスゴール。1件目・3件目完了で
-    // 各 ＋20,000 XP、5件目完了でアイテムを付与する。
+    // BP-49（Infinite S1）：週ごとのボーナスゴール。BP-51：しきい値は
+    // 週ごとに違う（Week 1 は 1・3件目で XP・5件目でアイテム、
+    // Week 2 は 1・2件目で XP・3件目でアイテム）。
     const weekMatch = /^weekly-(\d{8})-/.exec(def.id);
     const key = weekMatch ? Number(weekMatch[1]) : weekKey(date);
+    const milestones = getWeeklyBonusMilestones(key, date);
     const entry = save.weeklyBonus[String(key)] ?? {
       count: 0,
       xp1: false,
+      xp2: false,
       xp3: false,
       item5: false,
     };
     entry.count += 1;
-    if (entry.count === 1 && !entry.xp1) {
+    if (milestones.xp.includes(1) && entry.count === 1 && !entry.xp1) {
       addBattlePassXP(WEEKLY_BONUS_GOAL_XP);
       entry.xp1 = true;
     }
-    if (entry.count === 3 && !entry.xp3) {
+    if (milestones.xp.includes(2) && entry.count === 2 && !entry.xp2) {
+      addBattlePassXP(WEEKLY_BONUS_GOAL_XP);
+      entry.xp2 = true;
+    }
+    if (milestones.xp.includes(3) && entry.count === 3 && !entry.xp3) {
       addBattlePassXP(WEEKLY_BONUS_GOAL_XP);
       entry.xp3 = true;
     }
-    if (
-      entry.count === WEEKLY_BONUS_GOAL_ITEM_MILESTONE &&
-      !entry.item5
-    ) {
-      unlockSpray(WEEKLY_BONUS_GOAL_ITEM_SPRAY_ID);
+    // アイテムは >= で判定する。BP-51 適用前に Week 2 で 3件を超えて
+    // 進んでいた場合も、次の完了で取りこぼさず付与するため。
+    // item5 フラグが二重付与を防ぐ。
+    if (entry.count >= milestones.item && !entry.item5) {
+      unlockGadget(WEEKLY_BONUS_GOAL_ITEM_GADGET_ID);
       entry.item5 = true;
     }
     save.weeklyBonus[String(key)] = entry;

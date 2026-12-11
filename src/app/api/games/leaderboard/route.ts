@@ -132,7 +132,9 @@ function rowsFromAgg(agg: Map<string, Agg>, versus: boolean): Row[] {
   });
   if (versus) {
     rows = rows.filter((r) => r.played >= MIN_GAMES_FOR_VERSUS);
-    rows.sort((a, b) => b.wins - a.wins || b.winRate - a.winRate || b.played - a.played);
+    // 2026-12-11 日次スイープ #3: 対戦ソートにも userId 順の最終キーを付ける
+    // (ソロ側と同じ)。無ければ同点の順位がリクエストごとに揺れる。
+    rows.sort((a, b) => b.wins - a.wins || b.winRate - a.winRate || b.played - a.played || (a.userId < b.userId ? -1 : a.userId > b.userId ? 1 : 0));
   } else {
     rows = rows.filter((r) => r.bestScore !== null);
     // #21 (2026-11-27): ソロのタイブレークは played 降順をやめ勝利数順にする。

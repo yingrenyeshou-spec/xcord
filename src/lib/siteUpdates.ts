@@ -21,31 +21,65 @@ export interface PublishResult {
 }
 
 export async function publishPendingSiteUpdates(): Promise<PublishResult> {
-  const pending = await prisma.siteUpdateNote.findMany({
-    where: { postedAt: null },
-    orderBy: { createdAt: "asc" },
-    take: 30,
+  // 2026-12-10 日次 #12: 生成前に postingAt マーカーでノートを確保する
+  // (1トランザクション化)。日次スケジューラ (24:00) と管理画面の手動
+  // 「今すぐお知らせを投稿」が同時に走っても、同じノートを二重公開しない。
+  // 確保は findMany → updateMany → 再読の3段で、同時実行した側は
+  // postingAt が自分の claim 時刻と違うため確保分が 0 件になる。
+  // 10分以上古いマーカーは前回クラッシュ時の取り残しとみなし再取得可。
+  const claimAt = new Date();
+  const staleBefore = new Date(claimAt.getTime() - 10 * 60_000);
+  const pending = await prisma.$transaction(async (tx) => {
+    const found = await tx.siteUpdateNote.findMany({
+      where: { postedAt: null, OR: [{ postingAt: null }, { postingAt: { lt: staleBefore } }] },
+      orderBy: { createdAt: "asc" },
+      take: 30,
+    });
+    if (found.length === 0) return [];
+    await tx.siteUpdateNote.updateMany({
+      where: { id: { in: found.map((n) => n.id) }, OR: [{ postingAt: null }, { postingAt: { lt: staleBefore } }] },
+      data: { postingAt: claimAt },
+    });
+    return tx.siteUpdateNote.findMany({
+      where: { id: { in: found.map((n) => n.id) }, postingAt: claimAt },
+      orderBy: { createdAt: "asc" },
+    });
   });
   if (pending.length === 0) return { posted: false, noteCount: 0 };
+
+  // 生成・投稿に失敗した場合は確保を解放し、次回 (手動・翌日) に再取得できるようにする。
+  const releaseClaim = () =>
+    prisma.siteUpdateNote
+      .updateMany({ where: { id: { in: pending.map((n) => n.id) }, postingAt: claimAt }, data: { postingAt: null } })
+      .catch(() => null);
 
   const aiUser = await getAiUser();
 
   const content = await generateAnnouncementText(pending.map((n) => n.content));
-  if (!content) return { posted: false, noteCount: pending.length };
+  if (!content) {
+    await releaseClaim();
+    return { posted: false, noteCount: pending.length };
+  }
 
-  const post = await prisma.post.create({
-    data: { authorId: aiUser.id, content, isAnnouncement: true },
-    include: {
-      author: {
-        select: { id: true, username: true, displayName: true, avatarUrl: true, isPrivate: true, isVerified: true, isAdmin: true },
+  let post;
+  try {
+    post = await prisma.post.create({
+      data: { authorId: aiUser.id, content, isAnnouncement: true },
+      include: {
+        author: {
+          select: { id: true, username: true, displayName: true, avatarUrl: true, isPrivate: true, isVerified: true, isAdmin: true },
+        },
+        _count: { select: { reposts: true, replies: true } },
       },
-      _count: { select: { reposts: true, replies: true } },
-    },
-  });
+    });
+  } catch (e) {
+    await releaseClaim();
+    throw e;
+  }
 
   await prisma.siteUpdateNote.updateMany({
-    where: { id: { in: pending.map((n) => n.id) } },
-    data: { postedAt: new Date(), postId: post.id },
+    where: { id: { in: pending.map((n) => n.id) }, postingAt: claimAt },
+    data: { postedAt: new Date(), postId: post.id, postingAt: null },
   });
 
   pushAiPost({ ...post, reactions: [], liked: false, reposted: false, bookmarked: false });

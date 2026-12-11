@@ -16,7 +16,7 @@ import { canViewPost, getFollowingIds, getCloseFriendOwnerIds } from "@/lib/visi
 // いいね/リアクションは (type, entityId) ごとに1グループとして数え、
 // 返信グループは件数合計を加える。アクター情報や投稿本文などの
 // 重い include は一切取得しない（純粋な読み取り。陳腐化した通知の
-// 削除は一覧を開いたときに行われる）。
+// 削除は PATCH（すべて既読）側で行われる）。
 async function countUnreadNotifications(me: string): Promise<number> {
   const recent = await prisma.notification.findMany({
     // 2026-11-21 B2 (0741 #1): comment 行は作られなくなったが、
@@ -223,17 +223,16 @@ async function countUnreadNotifications(me: string): Promise<number> {
     });
     if (rawTotal > 200) count += rawTotal - 200;
   }
-  // 2026-11-23 設定班 2341 #7: 返信グループは一覧に先頭 50 件しか出ない
-  // (「もっと見る」でも返信グループは返さない) のに、バッジは全件数えて
-  // いたため、51 件目以降は見られないのに数だけ増える不整合があった。
-  // 一覧と同じ先頭 50 グループ (lastSeenAt 降順) だけを合算する。
-  const replyStates = await prisma.postReplyNotifState.findMany({
+  // 2026-11-23 設定班 2341 #7: (旧) 返信グループは一覧に先頭 50 件しか出ない
+  // のにバッジは全件数えていたため、51 件目以降は見られないのに数だけ増える
+  // 不整合があった。一覧と同じ先頭 50 グループ (lastSeenAt 降順) だけを合算していた。
+  // 2026-12-10 連続スイープ 0741 #14: 一覧が返信グループ専用カーソルで
+  // 全件ページングできるようになったため、バッジも未読の全グループを合算する。
+  const replySum = await prisma.postReplyNotifState.aggregate({
     where: { userId: me, read: false },
-    orderBy: { lastSeenAt: "desc" },
-    take: 50,
-    select: { count: true },
+    _sum: { count: true },
   });
-  count += replyStates.reduce((a, r) => a + (r.count || 0), 0);
+  count += replySum._sum.count ?? 0;
   return count;
 }
 
@@ -255,6 +254,87 @@ async function countUnreadNotificationsCached(me: string): Promise<number> {
   }
   countCache.set(me, { at: Date.now(), count });
   return count;
+}
+
+// 2026-12-10 連続スイープ 0941 #1: 陳腐化した通知行の掃除 (PATCH 専用)。
+// 判定は GET 一覧の stale 判定のうち DB 存在確認だけを抜き出したもの
+// (取り消されたいいね/リアクション/リポスト・削除された投稿・終了した
+// ゲーム・削除されたグループ)。鍵アカ化・可視性の判定は一覧側の表示
+// フィルタに任せ、ここでは消さない。最新 500 件の窓だけを見る。
+async function cleanupStaleNotifications(me: string): Promise<void> {
+  const recent = await prisma.notification.findMany({
+    where: { recipientId: me, type: { not: "comment" } },
+    orderBy: { createdAt: "desc" },
+    take: 500,
+    select: { id: true, type: true, entityId: true, actorId: true, serverId: true },
+  });
+  if (recent.length === 0) return;
+  const POST_LINKED = new Set(["like", "reaction", "repost", "mention", "post"]);
+  const GROUP_TYPES = new Set(["group_invite", "group_admin_promoted", "group_admin_demoted", "group_owner_transferred"]);
+  const isPostLinked = (n: { type: string; entityId: string | null; serverId: string | null }) =>
+    POST_LINKED.has(n.type) && !!n.entityId && !(n.type === "mention" && n.serverId);
+  const postIds = Array.from(new Set(recent.filter(isPostLinked).map((n) => n.entityId as string)));
+  const gameIds = Array.from(new Set(recent.filter((n) => n.type === "game_hosted" && n.entityId).map((n) => n.entityId as string)));
+  const groupIds = Array.from(new Set(recent.filter((n) => GROUP_TYPES.has(n.type) && n.entityId).map((n) => n.entityId as string)));
+  const likeReactionNotifs = recent.filter((n) => (n.type === "like" || n.type === "reaction") && n.actorId && n.entityId);
+  const repostNotifs = recent.filter((n) => n.type === "repost" && n.actorId && n.entityId);
+  const [posts, games, groups, reactionRows, repostRows] = await Promise.all([
+    postIds.length
+      ? prisma.post.findMany({ where: { id: { in: postIds } }, select: { id: true, authorId: true, quotePostId: true } })
+      : [],
+    gameIds.length
+      ? prisma.game.findMany({ where: { id: { in: gameIds } }, select: { id: true, status: true } })
+      : [],
+    groupIds.length
+      ? prisma.groupConversation.findMany({ where: { id: { in: groupIds } }, select: { id: true } })
+      : [],
+    likeReactionNotifs.length
+      ? prisma.postReaction.findMany({
+          where: {
+            postId: { in: Array.from(new Set(likeReactionNotifs.map((n) => n.entityId as string))) },
+            userId: { in: Array.from(new Set(likeReactionNotifs.map((n) => n.actorId as string))) },
+          },
+          select: { userId: true, postId: true, emoji: true },
+        })
+      : [],
+    repostNotifs.length
+      ? prisma.repost.findMany({
+          where: {
+            postId: { in: Array.from(new Set(repostNotifs.map((n) => n.entityId as string))) },
+            userId: { in: Array.from(new Set(repostNotifs.map((n) => n.actorId as string))) },
+          },
+          select: { userId: true, postId: true },
+        })
+      : [],
+  ]);
+  const postById = new Map(posts.map((p) => [p.id, p] as [string, typeof p]));
+  const gameById = new Map(games.map((g) => [g.id, g] as [string, typeof g]));
+  const groupIdSet = new Set(groups.map((g) => g.id));
+  const heartSet = new Set(reactionRows.filter((r) => r.emoji === "❤️").map((r) => `${r.userId}:${r.postId}`));
+  const otherReactionSet = new Set(reactionRows.filter((r) => r.emoji !== "❤️").map((r) => `${r.userId}:${r.postId}`));
+  const repostSet = new Set(repostRows.map((r) => `${r.userId}:${r.postId}`));
+  const staleIds = recent
+    .filter((n) => {
+      if (GROUP_TYPES.has(n.type) && n.entityId) return !groupIdSet.has(n.entityId);
+      if (n.type === "game_hosted" && n.entityId) {
+        const g = gameById.get(n.entityId);
+        return !g || g.status === "finished" || g.status === "cancelled";
+      }
+      if (!isPostLinked(n)) return false;
+      const post = postById.get(n.entityId as string);
+      if (!post) return true;
+      if (n.type === "like" && n.actorId && !heartSet.has(`${n.actorId}:${n.entityId}`)) return true;
+      if (n.type === "reaction" && n.actorId && !otherReactionSet.has(`${n.actorId}:${n.entityId}`)) return true;
+      if (n.type === "repost" && n.actorId) {
+        const isQuotePost = post.authorId === n.actorId && !!post.quotePostId;
+        if (!repostSet.has(`${n.actorId}:${n.entityId}`) && !isQuotePost) return true;
+      }
+      return false;
+    })
+    .map((n) => n.id);
+  if (staleIds.length > 0) {
+    await prisma.notification.deleteMany({ where: { id: { in: staleIds } } }).catch(() => {});
+  }
 }
 
 export async function GET(req: Request) {
@@ -317,13 +397,43 @@ export async function GET(req: Request) {
   if (cursorParam && Number.isNaN(Date.parse(cursorParam))) {
     return NextResponse.json({ error: "カーソルが不正です" }, { status: 400 });
   }
+  // 2026-12-10 連続スイープ 0741 #14: 返信グループ専用カーソル
+  // (?replyCursor=ISO日時・?replyCursorId=postId)。通知行のカーソルとは
+  // 独立に進む。空文字で送られた場合はクライアントがその側を読み切った
+  // 合図。cursor と同じく解析不能な日時や replyCursorId だけの指定は 400。
+  const replyCursorParam = searchParams.get("replyCursor");
+  const replyCursorIdParam = searchParams.get("replyCursorId") || "";
+  const hasReplyCursorParam = searchParams.has("replyCursor");
+  const replyCursorDate =
+    replyCursorParam && !Number.isNaN(Date.parse(replyCursorParam)) ? new Date(replyCursorParam) : null;
+  if (replyCursorParam && Number.isNaN(Date.parse(replyCursorParam))) {
+    return NextResponse.json({ error: "カーソルが不正です" }, { status: 400 });
+  }
+  if (!replyCursorParam && replyCursorIdParam) {
+    return NextResponse.json({ error: "カーソルが不正です" }, { status: 400 });
+  }
+  // 通知行のカーソルが空文字で送られた場合は、クライアントが通知行を
+  // 読み切った合図のため通知行は返さない (返信グループだけ進める)。
+  // ?cursor= なし (先頭ページ) とは別扱い。
+  const rowsCursorExhausted = searchParams.has("cursor") && !cursorParam;
+  // 返信グループのカーソルが空文字で送られた場合は、クライアントが
+  // 返信グループを読み切った合図のため返信グループは返さない。
+  const replyCursorExhausted = hasReplyCursorParam && !replyCursorParam;
   // 2026-11-22 1541 #9: 種別タブ (?type=) は DB 側で絞る。従来は 200 件窓を
   // 取ってから JS で絞っていたため、窓外にしか該当行がないと「まだありません」
   // と誤表示された。返信グループは別テーブルから付けるため、type=comment
   // でも返信グループはそのまま付く (JS 側のフィルタは安全網として残す)。
+  // 2026-12-09 連続スイープ 0741 #1: この findMany は select が無く
+  // include: { actor } のみのため、messageId を含む全スカラー列が返る。
+  // linkFor が ?message= を付けるのに使う。select を付ける場合は
+  // messageId を必ず含めること (countUnreadNotifications 側の select
+  // だけでは一覧に出ない)。
   const notifs = await prisma.notification.findMany({
     where: {
       recipientId: me,
+      // 2026-12-10 0741 #14: 通知行を読み切った合図 (cursor 空文字) の
+      // ときは通知行を返さない (返信グループだけ進める)。
+      ...(rowsCursorExhausted ? { id: { in: [] } } : {}),
       type: types ? { in: Array.from(types) } : { not: "comment" },
       // 2026-11-28 日次 #2: unread=1 のとき DB 側で read:false を絞る。
       // 従来は 200 件取ってから JS で絞っていたため、窓の外にしか未読が
@@ -355,9 +465,10 @@ export async function GET(req: Request) {
       },
     },
   });
-  // 既存のデッド comment 行を掃除する (一覧・集計では表示されない行)。
-  // 取得から除外しただけでは DB に残り続けるため、開くたびに消す。
-  prisma.notification.deleteMany({ where: { recipientId: me, type: "comment" } }).catch(() => {});
+  // 2026-12-10 連続スイープ 0941 #1: デッド comment 行の掃除は GET から
+  // 削除した (状態変更 GET は CSRF に晒される。middleware の Origin
+  // チェックは GET を除外するため、他サイトの <img> 読み込みでも
+  // 自分の通知行が消えてしまう)。掃除は PATCH (すべて既読) 側で行う。
 
   // 投稿系の通知は、元ツイート削除 or いいね/リポスト取り消し済みなら除外する
   // (チャンネル@メンションは entityId がチャンネルIDのため対象外)。
@@ -563,9 +674,9 @@ export async function GET(req: Request) {
     return true;
   });
 
-  if (staleIds.length > 0) {
-    prisma.notification.deleteMany({ where: { id: { in: staleIds } } }).catch(() => {});
-  }
+  // 2026-12-10 連続スイープ 0941 #1: 陳腐化した行の削除は GET から削除した
+  // (状態変更 GET は CSRF に晒される)。一覧では表示から弾くだけにし、
+  // 実際の削除は PATCH (すべて既読) 側の掃除で行う。
 
   // 2026-11-21 B2 (0741 #3): 返信グループは別テーブルでカーソルを持てないため
   // 先頭ページにだけ載せていたが、2026-12-07 2341 #10 で2ページ目以降も
@@ -576,11 +687,38 @@ export async function GET(req: Request) {
   // カーソル（通知行と同じ cursor 日時）より古い lastSeenAt の行だけを
   // 取る。type=comment 絞り込み時は通知行が死にコードのため nextCursor
   // も返信グループ側から作る（下の lastRow フォールバック）。
-  const replyGroups = await prisma.postReplyNotifState.findMany({
+  // 2026-12-10 連続スイープ 0741 #14: 返信グループ専用の複合カーソル
+  // (lastSeenAt, postId) でページングし、通知行のカーソルと分離する。
+  // 従来は通知行と同じ cursor 日時で lastSeenAt < cursorDate だけを見て
+  // いたため、通知行の窓が満杯のときに 51 件目以降の返信グループが
+  // 1ページ目 (take 50 の打ち切り) にも 2ページ目以降 (< cursorDate)
+  // にも入らず到達不能になっていた。replyCursor 空文字はクライアントが
+  // 返信グループを読み切った合図のため空を返す。replyCursor 未指定＋
+  // cursor 付きは旧クライアント互換 (通知行カーソルでの lastSeenAt <
+  // cursorDate)。同ミリ秒の境界は postId の tiebreak で拾う
+  // (orderBy にも postId desc を足す)。
+  const replyTake = Math.min(50, pageSize);
+  const replyCursorWhere: any = replyCursorExhausted
+    ? { id: { in: [] } }
+    : hasReplyCursorParam && replyCursorDate
+      ? replyCursorIdParam
+        ? { OR: [{ lastSeenAt: { lt: replyCursorDate } }, { lastSeenAt: replyCursorDate, postId: { lt: replyCursorIdParam } }] }
+        : { lastSeenAt: { lt: replyCursorDate } }
+      : !hasReplyCursorParam && cursorDate
+        ? { lastSeenAt: { lt: cursorDate } }
+        : {};
+  // 2026-12-11 連続スイープ 0741 #6: 種類フィルターで comment を含まない
+  // ときは返信グループを取得しない。従来は out から落とすのに
+  // nextReplyCursor だけ返し続け、「もっと見る」を押しても何も増えない
+  // 空ページが続いた。取得しないことで lastReply/lastReplyGroup も
+  // null になり、nextCursor の返信グループ由来のフォールバックも消える。
+  const includeReplyGroups = !types || types.has("comment");
+  const replyGroups = includeReplyGroups
+    ? await prisma.postReplyNotifState.findMany({
     // 2026-11-28 日次 #2: unread=1 のとき返信グループも DB 側で未読だけにする.
-    where: { userId: me, ...(unreadOnly ? { read: false } : {}), ...(cursorDate ? { lastSeenAt: { lt: cursorDate } } : {}) },
-    orderBy: { lastSeenAt: "desc" },
-    take: Math.min(50, pageSize),
+    where: { userId: me, ...(unreadOnly ? { read: false } : {}), ...replyCursorWhere },
+    orderBy: [{ lastSeenAt: "desc" }, { postId: "desc" }],
+    take: replyTake,
     include: {
       post: {
         select: {
@@ -603,7 +741,8 @@ export async function GET(req: Request) {
         },
       },
     },
-  });
+  })
+    : [];
 
   // postReplyNotifState は lastActorName (文字列)しか持っておらず、これまで
   // 通知一覧では最後にリプライしたユーザーのアイコン・認証マークが表示できていなかった
@@ -629,29 +768,40 @@ export async function GET(req: Request) {
   const replyActorById = new Map(replyActors.map((a) => [a.id, a]));
 
   // 2026-12-06 日次 #6: 返信グループのプレビューは返信先の自分の投稿文ではなく
-  // 最新の返信文にする。各グループの最新返信（parentId = 対象投稿）の createdAt
-  // の最大値を groupBy で取り、その時刻の返信本文を 1 本だけ引く。
+  // 最新の返信文にする。各グループの最新返信（parentId = 対象投稿）を
+  // createdAt desc で取り、グループごとに最初の 1 本だけ使う。
+  // 2026-12-10 連続スイープ 2341 #4: プレビューはグループ作成・加算と
+  // 同じブロック/ミュート除外を通す。従来は最新返信を作者フィルタなしで
+  // 取っていたため、ミュートした相手が再返信すると通知は増えないのに
+  // 一覧のプレビューだけその相手の文面に差し替わっていた。削除済み返信も
+  // 弾く（無ければ親投稿文へのフォールバックが走る）。除外対象ばかりで
+  // 500 件に収まらないグループは親投稿文にフォールバックする。
   const latestReplyByPost = new Map<string, string>();
   if (replyGroups.length) {
     const postIds = replyGroups.map((r) => r.postId);
-    const latest = await prisma.post.groupBy({
-      by: ["parentId"],
-      where: { parentId: { in: postIds } },
-      _max: { createdAt: true },
+    const [blockedByMe, blockedMe, mutedByMe] = await Promise.all([
+      prisma.block.findMany({ where: { blockerId: me }, select: { blockedId: true } }),
+      prisma.block.findMany({ where: { blockedId: me }, select: { blockerId: true } }),
+      prisma.mute.findMany({ where: { muterId: me }, select: { mutedId: true } }),
+    ]);
+    const excludedReplyAuthorIds = new Set([
+      ...blockedByMe.map((b) => b.blockedId),
+      ...blockedMe.map((b) => b.blockerId),
+      ...mutedByMe.map((m) => m.mutedId),
+    ]);
+    const replies = await prisma.post.findMany({
+      where: {
+        parentId: { in: postIds },
+        deletedAt: null,
+        authorId: { notIn: Array.from(excludedReplyAuthorIds) },
+      },
+      select: { parentId: true, content: true, createdAt: true },
+      orderBy: { createdAt: "desc" },
+      take: 500,
     });
-    const maxDates = latest.map((l) => l._max.createdAt).filter((d): d is Date => !!d);
-    if (maxDates.length) {
-      const replies = await prisma.post.findMany({
-        where: { parentId: { in: postIds }, createdAt: { in: maxDates } },
-        select: { parentId: true, content: true, createdAt: true },
-      });
-      for (const l of latest) {
-        if (!l.parentId || !l._max.createdAt) continue;
-        const hit = replies.find(
-          (r) => r.parentId === l.parentId && r.createdAt.getTime() === l._max.createdAt!.getTime()
-        );
-        if (hit?.content) latestReplyByPost.set(l.parentId, hit.content);
-      }
+    for (const r of replies) {
+      if (!r.parentId || latestReplyByPost.has(r.parentId)) continue;
+      if (r.content) latestReplyByPost.set(r.parentId, r.content);
     }
   }
 
@@ -733,11 +883,19 @@ export async function GET(req: Request) {
   // type=comment 絞り込み時は comment 行が死にコードで out が返信グループ
   // だけになる）場合、返信グループ側の末尾からも nextCursor を作る。
   // 返信グループが take 分埋まっているときだけ続きがあるとみなす。
-  const lastReply = !lastRow && replyGroups.length >= Math.min(50, pageSize) ? replyGroups[replyGroups.length - 1] : null;
+  const lastReply = !lastRow && replyGroups.length >= replyTake ? replyGroups[replyGroups.length - 1] : null;
+  // 2026-12-10 連続スイープ 0741 #14: 返信グループ専用カーソル
+  // (nextReplyCursor=lastSeenAt・nextReplyCursorId=postId)。通知行の
+  // nextCursor とは独立に進む。返信グループの窓が埋まっているときだけ
+  // 次ページあり。lastReply フォールバック (nextCursorId に postId) は
+  // 旧クライアント互換のため残す (新クライアントは nextReplyCursor を使う)。
+  const lastReplyGroup = replyGroups.length >= replyTake ? replyGroups[replyGroups.length - 1] : null;
   return NextResponse.json({
     items: out,
     nextCursor: lastRow ? lastRow.createdAt.toISOString() : lastReply ? lastReply.lastSeenAt.toISOString() : null,
     nextCursorId: lastRow ? lastRow.id : lastReply ? lastReply.postId : null,
+    nextReplyCursor: lastReplyGroup ? lastReplyGroup.lastSeenAt.toISOString() : null,
+    nextReplyCursorId: lastReplyGroup ? lastReplyGroup.postId : null,
   });
 }
 
@@ -782,6 +940,15 @@ export async function PATCH() {
     where: { toId: session.user.id, status: "missed", calleeSeenAt: null },
     data: { calleeSeenAt: new Date() },
   });
+  // 2026-12-10 連続スイープ 0941 #1: GET から移した掃除。GET 内の
+  // deleteMany は他サイトの <img> 読み込みでも自分の通知行を消せて
+  // しまう (middleware の CSRF チェックは GET を除外するため)。
+  // PATCH はユーザー操作かつ Origin チェック対象のため、ここで掃除する。
+  // (a) 作成されなくなったデッド comment 行 (2026-11-21 B2 以降は作られない)。
+  await prisma.notification.deleteMany({ where: { recipientId: session.user.id, type: "comment" } }).catch(() => {});
+  // (b) 陳腐化した行 (最新 500 件の窓で判定。一覧・バッジ側は表示から
+  // 弾いているため、ここで消えなくても見た目は変わらない)。
+  await cleanupStaleNotifications(session.user.id);
   // 自分の全端末へ即時反映させる (バッジが最大 60 秒残るのを防ぐ)。
   pushUnreadChanged([session.user.id], { kind: "notifications" });
   return NextResponse.json({ ok: true });

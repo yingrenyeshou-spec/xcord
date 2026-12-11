@@ -29,7 +29,11 @@ export function activityText(item: ActivityItem): string {
   return `${activityIcon(item.type)} ${item.label}${verb}${item.detail ? ` — ${item.detail}` : ""}`;
 }
 
-// ---- プライバシー (localStorage。DB変更なし。設定画面のトグルと連動) ----
+// ---- プライバシー ----
+// 2026-12-10 連続スイープ 1541 #1: サーバー側 (User.hideActivity) が正で、
+// localStorage はこの端末の送信ゲート用キャッシュ。設定画面が me 読込時に
+// サーバー値で同期する。POST /api/presence/activity もサーバー側で破棄するため、
+// 他端末のハートビート投稿も hideActivity 設定中は配信されない。
 export function isActivityHidden(): boolean {
   if (typeof window === "undefined") return false;
   try {

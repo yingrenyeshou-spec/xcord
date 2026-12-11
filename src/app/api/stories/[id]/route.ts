@@ -9,6 +9,7 @@ import { prismaErrorResponse } from "@/lib/apiErrors";
 import { pushStoryUpdate } from "@/lib/realtimeNotify";
 import { requireAdminSession } from "@/lib/requireAdmin";
 import { isValidReactionEmoji } from "@/lib/validation";
+import { isRateLimited } from "@/lib/rateLimit";
 
 // GET: ストーリー1件を取得する。既読の記録は ?markViewed=1 付きの明示的な
 // 読み込みのときだけ行う (2026-12-08 連続スイープ 0141 #4。従来は GET の
@@ -59,10 +60,13 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
 
   let viewers: any[] | undefined;
   if (isOwner) {
+    // 2026-12-11 連続スイープ 1741 #9: 視聴者一覧に take を付ける
+    // (従来は無制限で、バズったストーリーだと数千行＋ユーザー join を返した)。
     const views = await prisma.storyView.findMany({
       where: { storyId: story.id },
       include: { viewer: { select: { id: true, username: true, displayName: true, avatarUrl: true } } },
       orderBy: { viewedAt: "desc" },
+      take: 100,
     });
     viewers = views.map((v) => ({ ...v.viewer, reaction: v.reaction, viewedAt: v.viewedAt }));
   }
@@ -74,6 +78,10 @@ export async function DELETE(req: Request, context: { params: Promise<{ id: stri
   const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  // 2026-12-11 連続スイープ 0941 #8: ストーリー削除は 10回/分まで (作成 POST には 20回/10分あり)。
+  if (isRateLimited(`story:delete:${session.user.id}`, 10, 60_000)) {
+    return NextResponse.json({ error: "操作が多すぎます。少し待ってください" }, { status: 429 });
+  }
 
   const story = await prisma.story.findUnique({ where: { id: params.id } });
   if (!story) return NextResponse.json({ error: "ストーリーが見つかりません" }, { status: 404 });
@@ -97,6 +105,10 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  // 2026-12-11 連続スイープ 0941 #8: リアクション往復は 30回/分まで。
+  if (isRateLimited(`story:react:${session.user.id}`, 30, 60_000)) {
+    return NextResponse.json({ error: "操作が多すぎます。少し待ってください" }, { status: 429 });
+  }
 
   let body: any;
   try {

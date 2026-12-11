@@ -1,7 +1,7 @@
 "use client";
 import { useSession } from "next-auth/react";
 import useSWR from "swr";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Megaphone, Search, Sparkles, Trash2, Flag, BadgeCheck } from "lucide-react";
 import Avatar from "@/components/Avatar";
 import UserBadge from "@/components/UserBadge";
@@ -23,7 +23,29 @@ const fetcher = async (url: string) => {
 
 export default function AdminPage() {
   const { data: session, status } = useSession();
-  const { data: tickets, error: ticketsError, mutate } = useSWR("/api/support", fetcher);
+  const { data: ticketsData, error: ticketsError, mutate } = useSWR("/api/support", fetcher);
+  const [extraTickets, setExtraTickets] = useState<any[]>([]);
+  const [ticketsNextCursor, setTicketsNextCursor] = useState<string | null | undefined>(undefined);
+  const [loadingMoreTickets, setLoadingMoreTickets] = useState(false);
+  // 2026-12-10 日次 #6: GET は { tickets, nextCursor } を返す。50 件を超えた分は
+  // 「もっと見る」でカーソルを辿って読む (更新ノートの extraNotes と同じ流儀)。
+  const ticketList: any[] = [...(ticketsData?.tickets || []), ...extraTickets];
+  const ticketsNextCursorValue = ticketsNextCursor !== undefined ? ticketsNextCursor : ticketsData?.nextCursor ?? null;
+  const loadMoreTickets = async () => {
+    if (!ticketsNextCursorValue || loadingMoreTickets) return;
+    setLoadingMoreTickets(true);
+    try {
+      const r = await fetch(`/api/support?cursor=${encodeURIComponent(ticketsNextCursorValue)}`);
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(data.error || "読み込みに失敗しました");
+      setExtraTickets((prev) => [...prev, ...(data.tickets || [])]);
+      setTicketsNextCursor(data.nextCursor ?? null);
+    } catch (e) {
+      setMsg(e instanceof Error ? e.message : "読み込みに失敗しました");
+    } finally {
+      setLoadingMoreTickets(false);
+    }
+  };
   const [expanded, setExpanded] = useState<string | null>(null);
   // 2026-11-26 日次 #10: 一時パスワードはチケット ID ごとに持つ (単一 state
   // では別チケットを開いたときにも入力値が残り、誤ったチケットでリセットする恐れがある)。
@@ -39,12 +61,58 @@ export default function AdminPage() {
   const [rejectNote, setRejectNote] = useState("");
   const [msg, setMsg] = useState("");
   const [q, setQ] = useState("");
-  const { data: users, error: usersError, mutate: mutateUsers } = useSWR(`/api/admin/users${q ? `?q=${encodeURIComponent(q)}` : ""}`, fetcher);
+  const { data: usersData, error: usersError, mutate: mutateUsers } = useSWR(`/api/admin/users${q ? `?q=${encodeURIComponent(q)}` : ""}`, fetcher);
+  // 2026-12-10 日次 #6・#13: チケット／ユーザー／通報の「もっと見る」用追加分
+  // (更新ノートの extraNotes と同じ流儀。検索 q が変わったらユーザー追加分を捨てる)。
+  const [extraUsers, setExtraUsers] = useState<any[]>([]);
+  const [usersNextCursor, setUsersNextCursor] = useState<string | null | undefined>(undefined);
+  const [loadingMoreUsers, setLoadingMoreUsers] = useState(false);
+  const [extraReports, setExtraReports] = useState<any[]>([]);
+  const [reportsNextCursor, setReportsNextCursor] = useState<string | null | undefined>(undefined);
+  const [loadingMoreReports, setLoadingMoreReports] = useState(false);
+  useEffect(() => {
+    setExtraUsers([]);
+    setUsersNextCursor(undefined);
+  }, [q]);
+  const allUsers: any[] = [...(usersData?.users || []), ...extraUsers];
+  const usersNextCursorValue = usersNextCursor !== undefined ? usersNextCursor : usersData?.nextCursor ?? null;
+  const loadMoreUsers = async () => {
+    if (!usersNextCursorValue || loadingMoreUsers) return;
+    setLoadingMoreUsers(true);
+    try {
+      const r = await fetch(`/api/admin/users?${q ? `q=${encodeURIComponent(q)}&` : ""}cursor=${encodeURIComponent(usersNextCursorValue)}`);
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(data.error || "読み込みに失敗しました");
+      setExtraUsers((prev) => [...prev, ...(data.users || [])]);
+      setUsersNextCursor(data.nextCursor ?? null);
+    } catch (e) {
+      setMsg(e instanceof Error ? e.message : "読み込みに失敗しました");
+    } finally {
+      setLoadingMoreUsers(false);
+    }
+  };
   const [broadcastText, setBroadcastText] = useState("");
   const [broadcasting, setBroadcasting] = useState(false);
   const { data: updateNotes, error: updateNotesError, mutate: mutateUpdateNotes } = useSWR("/api/admin/update-notes", fetcher);
   const { data: reportsData, error: reportsError, mutate: mutateReports } = useSWR("/api/admin/reports", fetcher);
-  const openReports: any[] = reportsData?.reports || [];
+  // 2026-12-10 日次 #13: GET は { reports, nextCursor, total } を返す。
+  const openReports: any[] = [...(reportsData?.reports || []), ...extraReports];
+  const reportsNextCursorValue = reportsNextCursor !== undefined ? reportsNextCursor : reportsData?.nextCursor ?? null;
+  const loadMoreReports = async () => {
+    if (!reportsNextCursorValue || loadingMoreReports) return;
+    setLoadingMoreReports(true);
+    try {
+      const r = await fetch(`/api/admin/reports?cursor=${encodeURIComponent(reportsNextCursorValue)}`);
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(data.error || "読み込みに失敗しました");
+      setExtraReports((prev) => [...prev, ...(data.reports || [])]);
+      setReportsNextCursor(data.nextCursor ?? null);
+    } catch (e) {
+      setMsg(e instanceof Error ? e.message : "読み込みに失敗しました");
+    } finally {
+      setLoadingMoreReports(false);
+    }
+  };
   const { data: verificationRequests, error: verificationError, mutate: mutateVerification } = useSWR("/api/admin/verification-requests", fetcher);
   const pendingVerification: any[] = (verificationRequests || []).filter((r: any) => r.status === "pending");
   const reviewedVerification: any[] = (verificationRequests || []).filter((r: any) => r.status !== "pending");
@@ -78,6 +146,8 @@ export default function AdminPage() {
       const data = await res.json().catch(() => ({}));
       if (res.ok) {
         setMsg(action === "remove" ? "通報対象を削除しました。" : "通報を対応済みにしました。");
+        setExtraReports([]);
+        setReportsNextCursor(undefined);
         mutateReports();
       } else setMsg(data.error || "対応に失敗しました");
     } finally {
@@ -95,7 +165,7 @@ export default function AdminPage() {
   // セッション読込中や API 読込中はゲートを出さず、読込中表示にする
   // (本物の管理者に一瞬「管理者専用ページです」を見せない)。
   const usersDenied = (usersError as any)?.status === 403;
-  const adminConfirmed = Array.isArray(users);
+  const adminConfirmed = Array.isArray(usersData?.users);
   const loadError = usersError || ticketsError || updateNotesError || reportsError || verificationError;
   const retryAll = () => {
     mutate();
@@ -126,6 +196,8 @@ export default function AdminPage() {
       setMsg("6文字以上");
       return;
     }
+    // 2026-12-10 日次 #7: 誤タップで全セッションから追い出す事故を防ぐため確認を挟む。
+    if (!confirm("パスワードをリセットしますか？対象ユーザーは全ての端末からログアウトされます。")) return;
     const res = await fetch(`/api/support/${id}/resolve`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -141,6 +213,8 @@ export default function AdminPage() {
         delete next[id];
         return next;
       });
+      setExtraTickets([]);
+      setTicketsNextCursor(undefined);
       mutate();
     } else setMsg(data.error);
   };
@@ -151,6 +225,8 @@ export default function AdminPage() {
     const data = await res.json().catch(() => ({}));
     if (res.ok) {
       setMsg("チケットを対応済みにしました。");
+      setExtraTickets([]);
+      setTicketsNextCursor(undefined);
       mutate();
     } else setMsg(data.error || "対応に失敗しました");
   };
@@ -267,7 +343,7 @@ export default function AdminPage() {
       <AiUsagePanel />
 
       <section className="card space-y-3">
-        <div className="flex items-center gap-2 font-bold"><Flag size={18} className="text-red-400" /> 通報 ({openReports.length}件)</div>
+        <div className="flex items-center gap-2 font-bold"><Flag size={18} className="text-red-400" /> 通報 ({reportsData?.total ?? openReports.length}件)</div>
         {openReports.length === 0 ? (
           <div className="text-sm text-muted">対応中の通報はありません。</div>
         ) : (
@@ -289,6 +365,13 @@ export default function AdminPage() {
               </div>
             </div>
           ))
+        )}
+        {reportsNextCursorValue && (
+          <div className="flex justify-center">
+            <button className="btn-ghost border border-app text-sm" disabled={loadingMoreReports} onClick={loadMoreReports}>
+              {loadingMoreReports ? "読み込み中..." : "もっと見る（古い通報を表示）"}
+            </button>
+          </div>
         )}
       </section>
 
@@ -443,7 +526,7 @@ export default function AdminPage() {
           <input className="input pl-9" value={q} onChange={(e) => setQ(e.target.value)} placeholder="ユーザー名または表示名で検索" />
         </div>
         <div className="space-y-2">
-          {users?.map((u: any) => (
+          {allUsers.map((u: any) => (
             <div key={u.id} className="flex items-center gap-3 p-3 rounded-2xl bg-tertiary/40">
               <Avatar src={u.avatarUrl} name={u.displayName} size={44} />
               <div className="flex-1 min-w-0">
@@ -463,14 +546,21 @@ export default function AdminPage() {
               )}
             </div>
           ))}
-          {users?.length === 0 && <div className="text-sm text-muted">一致するユーザーはいません</div>}
+          {allUsers.length === 0 && <div className="text-sm text-muted">一致するユーザーはいません</div>}
         </div>
+        {usersNextCursorValue && (
+          <div className="flex justify-center">
+            <button className="btn-ghost border border-app text-sm" disabled={loadingMoreUsers} onClick={loadMoreUsers}>
+              {loadingMoreUsers ? "読み込み中..." : "もっと見る"}
+            </button>
+          </div>
+        )}
       </section>
 
       <section className="space-y-3">
         <h2 className="text-xl font-bold">パスワード復旧チケット</h2>
-        {tickets?.length === 0 && <div className="text-muted">チケットはありません</div>}
-        {tickets?.map((t: any) => (
+        {ticketList.length === 0 && <div className="text-muted">チケットはありません</div>}
+        {ticketList.map((t: any) => (
           <div key={t.id} className="card">
             <div className="flex justify-between items-start gap-3">
               <div className="flex-1">
@@ -523,6 +613,13 @@ export default function AdminPage() {
             )}
           </div>
         ))}
+        {ticketsNextCursorValue && (
+          <div className="flex justify-center">
+            <button className="btn-ghost border border-app text-sm" disabled={loadingMoreTickets} onClick={loadMoreTickets}>
+              {loadingMoreTickets ? "読み込み中..." : "もっと見る（古いチケットを表示）"}
+            </button>
+          </div>
+        )}
       </section>
     </div>
   );

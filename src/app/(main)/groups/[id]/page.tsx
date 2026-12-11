@@ -2,9 +2,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { useSession } from "next-auth/react";
+import dynamic from "next/dynamic";
 import useSWR from "swr";
 import Link from "next/link";
-import { Send, Users, Pencil, Trash2, LogOut, UserPlus, CornerUpLeft, Bell, BellOff, Check, Crown, Shield, ShieldCheck, Timer, MoreVertical, UserMinus, Settings, Lock, Phone, Video, Search, X } from "lucide-react";
+import { Send, Users, Pencil, Pin, Trash2, LogOut, UserPlus, CornerUpLeft, Bell, BellOff, Check, Crown, Shield, ShieldCheck, Timer, MoreVertical, UserMinus, Settings, Lock, Phone, Video, Search, X, Forward } from "lucide-react";
 import { getSocket } from "@/lib/socket";
 import { usePresenceStatus } from "@/hooks/usePresenceStatus";
 import { useActivity } from "@/hooks/useActivity";
@@ -21,6 +22,8 @@ import { ReplyComposerBanner, ReplyReference } from "@/components/ChatReply";
 import Avatar from "@/components/Avatar";
 import GroupSettingsModal from "@/components/GroupSettingsModal";
 import GroupCallPanel from "@/components/GroupCallPanel";
+// 2026-12-09 日次 #7: 転送モーダル (チャンネル画面と同じ dynamic 読み込み)。
+const ForwardMessageModal = dynamic(() => import("@/components/ForwardMessageModal"), { ssr: false });
 import { useVoiceCall } from "@/contexts/VoiceCallContext";
 import { runChatCommand } from "@/lib/chatCommands";
 import { playUiSound } from "@/lib/uiSounds";
@@ -68,6 +71,51 @@ function applyGroupReaction(list: any[], data: any): any[] {
   });
 }
 
+// 2026-12-10 連続スイープ 1341 #7 [Low]: 会話内検索の結果ラベル。
+// #voice 付き添付はボイスメッセージ（従来は添付つき結果を一律「画像」と
+// 表示していたため、ボイスがヒットしても「画像」と出ていた）。
+// DM版 2026-12-10 0541 #9 と同じ。
+function searchResultAttachmentLabel(r: any): string {
+  const urls: any[] = [...(Array.isArray(r?.images) ? r.images : []), ...(r?.imageUrl ? [r.imageUrl] : [])];
+  if (urls.some((u) => typeof u === "string" && u.includes("#voice"))) return "ボイスメッセージ";
+  return "画像を送信しました";
+}
+
+// 2026-12-11 連続スイープ 1341 #9: ピン留めされたメッセージの一覧
+// (チャンネル画面の PinnedMessagesModal と同型)。行クリックで該当メッセージへ
+// ジャンプし、×ボタンでピン留めを外す。
+function PinnedMessagesModal({ groupId, onClose, onJump, onUnpin }: { groupId: string; onClose: () => void; onJump?: (messageId: string) => void; onUnpin?: (message: any) => Promise<void> | void }) {
+  const { data: pinned, mutate } = useSWR(`/api/groups/${groupId}/messages/pinned`, fetcher);
+  const pinnedError = !Array.isArray(pinned) && (pinned as any)?.error ? String((pinned as any).error) : null;
+  return (
+    <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50" onClick={onClose}>
+      <div className="card w-[420px] max-h-[70vh] flex flex-col" onClick={(e) => e.stopPropagation()}>
+        <div className="flex items-center justify-between mb-3">
+          <h3 className="font-bold flex items-center gap-2"><Pin size={16} /> ピン留めされたメッセージ</h3>
+          <button onClick={onClose} className="text-muted hover:text-primary"><X size={18} /></button>
+        </div>
+        <div className="overflow-y-auto flex-1 space-y-3">
+          {pinnedError && <div className="text-sm text-red-400">{pinnedError}</div>}
+          {!pinnedError && pinned?.length === 0 && <div className="text-sm text-muted">ピン留めされたメッセージはありません</div>}
+          {Array.isArray(pinned) && pinned.map((m: any) => (
+            <div key={m.id} className="flex gap-2 rounded-lg p-1 cursor-pointer hover:bg-tertiary" onClick={() => onJump?.(m.id)}>
+              <Avatar src={m.sender.avatarUrl} name={m.sender.displayName} size={28} />
+              <div className="min-w-0 flex-1">
+                <div className="text-sm font-medium">{m.sender.displayName} <span className="text-xs text-muted font-normal" title={new Date(m.createdAt).toLocaleString("ja-JP")}>{formatClockTime(m.createdAt)}</span></div>
+                {m.replyTo && <ReplyReference message={m.replyTo} className="mb-2" />}
+                <div className="text-sm break-words">{m.content}</div>
+              </div>
+              <button type="button" title="ピン留めを外す" aria-label="ピン留めを外す" className="shrink-0 self-start text-muted hover:text-primary p-1" onClick={async (e) => { e.stopPropagation(); await onUnpin?.(m); void mutate(); }}>
+                <X size={14} />
+              </button>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export default function GroupChatPage() {
   const params = useParams();
   const router = useRouter();
@@ -77,7 +125,7 @@ export default function GroupChatPage() {
   const meName = session?.user?.name || "";
 
   const { data: group, mutate: mutateGroup } = useSWR(groupId ? `/api/groups/${groupId}` : null, fetcher);
-  const { data: messages, error: messagesLoadError, mutate } = useSWR(groupId ? `/api/groups/${groupId}/messages` : null, fetcher, { refreshInterval: 30000 });
+  const { data: messages, error: messagesLoadError, mutate, isValidating } = useSWR(groupId ? `/api/groups/${groupId}/messages` : null, fetcher, { refreshInterval: 30000 });
   // 2026-11-22 05:41 #1 (DM と同じ問題がグループにもあるため同様に修正):
   // 消えるメッセージは開いたままの画面でも期限で消す。サーバーは取得時にしか
   // 期限切れを除外しないため、描画側で expiresAt を見て除外し、1秒刻みで掃引する。
@@ -90,6 +138,11 @@ export default function GroupChatPage() {
   // 403 等で {error} が返った場合（非メンバー）は一覧を空にして案内を出す。
   const safeMessages = Array.isArray(messages) ? messages : [];
   const messagesError = !Array.isArray(messages) && (messages as any)?.error ? String((messages as any).error) : null;
+  // 2026-12-10 連続スイープ 1341 #6 [Low]: fetcher は !ok で throw するため
+  // 403 のとき SWR の data は undefined のままで messagesError には入らない。
+  // キックされて開き直した場合は汎用の読み込み失敗＋再試行ではなく、
+  // 削除された旨と DM への導線を出す (再試しても同じ 403 になるため) 。
+  const messagesForbidden = (messagesLoadError as any)?.status === 403;
   const { data: notifData, mutate: mutateNotif } = useSWR(groupId ? `/api/groups/${groupId}/notifications` : null, fetcher);
   const [text, setText] = useState("");
   const [images, setImages] = useState<string[]>([]);
@@ -101,11 +154,26 @@ export default function GroupChatPage() {
     setShowGif(false);
   };
   const [showMembers, setShowMembers] = useState(false);
+  // 2026-12-11 連続スイープ 1341 #11: メンバー一覧の絞り込み入力
+  // (表示名・ユーザー名で部分一致。空のときは全員表示)。
+  const [memberFilter, setMemberFilter] = useState("");
+  const filteredMembers = useMemo(() => {
+    const q = memberFilter.trim().toLowerCase();
+    if (!q) return group?.members || [];
+    return (group?.members || []).filter((m: any) =>
+      (m.user?.displayName || "").toLowerCase().includes(q) ||
+      (m.user?.username || "").toLowerCase().includes(q)
+    );
+  }, [group?.members, memberFilter]);
   const [showSettings, setShowSettings] = useState(false);
+  // 2026-12-09 日次 #7: 転送モーダルに渡すメッセージ (null で閉じる)。
+  const [forwardMessage, setForwardMessage] = useState<any>(null);
   const [showNotifMenu, setShowNotifMenu] = useState(false);
   // 2026-11-23 2141 #12: グループ内のメッセージ検索 (チャンネル検索と同じ
   // くくり。API は直近 500 件を復号して絞るため、それより古いものは対象外)。
   const [showSearch, setShowSearch] = useState(false);
+  // 2026-12-11 連続スイープ 1341 #9: ピン留めされたメッセージの一覧モーダル。
+  const [showPinned, setShowPinned] = useState(false);
   const [searchQ, setSearchQ] = useState("");
   const [searchResults, setSearchResults] = useState<any[]>([]);
   const [searching, setSearching] = useState(false);
@@ -206,6 +274,10 @@ export default function GroupChatPage() {
   const olderMessagesRef = useRef<any[]>([]);
   const safeMessagesRef = useRef<any[]>([]);
   const lastOlderRefreshRef = useRef(0);
+  // 2026-12-10 連続スイープ 1341 #3: SWR 再取得で窓が滑ったことの検出用
+  // (DM版 2026-12-10 0541 #1 と同じ)。窓の最古が変わらなければ
+  // ギャップは生え得ない。
+  const lastWindowOldestIdRef = useRef<string | null>(null);
   useEffect(() => { olderMessagesRef.current = olderMessages; }, [olderMessages]);
   useEffect(() => { safeMessagesRef.current = safeMessages; }, [safeMessages]);
   // 返信ジャンプ時の一時ハイライト対象 (DM 画面と同じ)。
@@ -419,13 +491,85 @@ export default function GroupChatPage() {
   const myMembership = group?.members?.find((m: any) => m.user.id === meId);
   const isGroupAdmin = isOwner || !!myMembership?.isAdmin;
 
+  // 2026-12-10 連続スイープ 0541 #4 (DM版 2026-11-27 1341 #5 と同じ方式):
+  // markRead の送信集約・再送用。既読 API は 10回/分のため、活発なグループで
+  // 新着のたびに即送ると 429 で黙って捨てられ、開いているのに未読バッジが
+  // 残った。1 秒に 1 回へ集約し、429 なら pending に残して 61 秒後に送り直す。
+  const markReadTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const markReadRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const markReadPendingRef = useRef<string | null>(null);
+
+  // 2026-12-10 連続スイープ 0541 #8: 「ここから新着」の境界。画面を開いた
+  // 時点で未読だった最初のメッセージを覚えておく。サーバー確定の最初の
+  // レスポンスでのみ判定する (キャッシュの古い既読状態では判定しない)。
+  const [firstUnreadId, setFirstUnreadId] = useState<string | null>(null);
+  const unreadCapturedFor = useRef<string | null>(null);
+
   // このグループの未読を既読にする(開いた時・開いたまま新着を受けた時・タブに戻った時)。
   // 以前はグループ画面から既読APIが一度も呼ばれず、赤バッジが消えなかった。
+  const sendMarkRead = useCallback(async (targetId: string) => {
+    try {
+      const res = await fetch(`/api/groups/${targetId}/read`, { method: "POST" });
+      if (res.status === 429) {
+        markReadPendingRef.current = targetId;
+        if (markReadRetryTimerRef.current) window.clearTimeout(markReadRetryTimerRef.current);
+        markReadRetryTimerRef.current = setTimeout(() => {
+          markReadRetryTimerRef.current = null;
+          if (markReadPendingRef.current === targetId) {
+            markReadPendingRef.current = null;
+            void sendMarkRead(targetId);
+          }
+        }, 61_000);
+      }
+    } catch {
+      // 通信失敗は pending に残さず、次回 markRead() で送り直す。
+    }
+  }, []);
+
   const markRead = useCallback(() => {
     if (!groupId || typeof document === "undefined" || document.visibilityState !== "visible") return;
-    fetch(`/api/groups/${groupId}/read`, { method: "POST" }).catch(() => {});
+    // 2026-12-10 連続スイープ 0541 #8: 既読化したら読み込み済みの履歴側も
+    // read:true に楽観更新する。最新 50 件は SWR キャッシュ側もここで更新
+    // する (DM版 2026-11-26 0541 #6 の stale 問題と同じ罠。SWR 再取得任せ
+    // だけだと古いコピーの read:false が残り、区切り補正 effect が「まだ
+    // 未読」と誤認して区切りを復活させてしまう)。
+    setOlderMessages((prev) => (prev.some((m: any) => m.senderId !== meId && !m.read) ? prev.map((m: any) => (m.senderId !== meId ? { ...m, read: true } : m)) : prev));
+    mutate((prev: any) => (Array.isArray(prev) ? prev.map((m: any) => (m.senderId !== meId && !m.read ? { ...m, read: true } : m)) : prev), false);
+    // 既読化したら「新着メッセージ」区切りも即消す。
+    setFirstUnreadId(null);
     window.dispatchEvent(new CustomEvent("app:toast-dismiss", { detail: { tag: `grp-${groupId}` } }));
-  }, [groupId]);
+    // 送信は 1 秒に 1 回へ集約する。タイマー動作中の呼び出しは pending に
+    // まとめて 1 秒後に 1 回だけ送る。429 で残った pending は次回フォーカス／
+    // 次新着の markRead() か 61 秒後の自動リトライで送り直す。
+    markReadPendingRef.current = groupId;
+    if (markReadTimerRef.current) return;
+    markReadTimerRef.current = setTimeout(() => {
+      markReadTimerRef.current = null;
+      const target = markReadPendingRef.current;
+      markReadPendingRef.current = null;
+      if (target) void sendMarkRead(target);
+    }, 1000);
+  }, [groupId, meId, mutate, sendMarkRead]);
+
+  // 2026-12-10 連続スイープ 0541 #4 (DM版と同じ): グループ切替・離脱時に
+  // 未送信の既読化があれば即送る。タイマーを残したままだと古いグループへの
+  // 既読化が遅れる・消える。制限窓の最中なら即送も 429 になるが、その場合は
+  // pending が残り 61 秒後の自動リトライで届く。
+  useEffect(() => {
+    return () => {
+      if (markReadTimerRef.current) {
+        window.clearTimeout(markReadTimerRef.current);
+        markReadTimerRef.current = null;
+      }
+      if (markReadRetryTimerRef.current) {
+        window.clearTimeout(markReadRetryTimerRef.current);
+        markReadRetryTimerRef.current = null;
+      }
+      const pending = markReadPendingRef.current;
+      markReadPendingRef.current = null;
+      if (pending) void sendMarkRead(pending);
+    };
+  }, [groupId, sendMarkRead]);
 
   // 2026-11-24 1341 #7: フォーカス／タブ復帰時の既読化も、0541 #6 の
   // onNew 経路と同じ nearBottom (<160px) 判定でゲートする。過去ログを
@@ -463,12 +607,25 @@ export default function GroupChatPage() {
     setImages([]);
     setTypingUsers([]);
     setCallParticipants([]);
+    // 2026-12-10 連続スイープ 0541 #8: 新着区切りも前のグループのものは捨てる。
+    unreadCapturedFor.current = null;
+    setFirstUnreadId(null);
   }, [groupId]);
 
   // 最初の取得が 50 件未満なら、それ以上古いメッセージは無い。
   useEffect(() => {
     if (Array.isArray(messages) && messages.length < 50) setHasMoreHistory(false);
   }, [messages]);
+
+  // 2026-12-10 連続スイープ 0541 #8: 新着区切りの最初の取得。サーバー確定の
+  // 最初のレスポンスでのみ、最新 50 件から最初の未読 (自分以外・read:false)
+  // を取る。システムメッセージ行は区切りの対象外。
+  useEffect(() => {
+    if (!groupId || !Array.isArray(messages) || isValidating || unreadCapturedFor.current === groupId) return;
+    unreadCapturedFor.current = groupId;
+    const first = messages.find((m: any) => m.senderId !== meId && !m.read && !m.isSystem);
+    setFirstUnreadId(first?.id ?? null);
+  }, [messages, groupId, isValidating, meId]);
 
   // さらに古いメッセージを読み込む。追加した分だけスクロール位置を補正して、
   // 読んでいた場所が飛ばないようにする（チャンネル画面と同じ仕組み）。
@@ -580,6 +737,27 @@ export default function GroupChatPage() {
     return out;
   }, [olderMessages, safeMessages, isExpired]);
 
+  // 2026-12-10 連続スイープ 0541 #8 (DM版 2026-11-26 0541 #6 と同じ補正):
+  // 未読 50 件超のとき区切りがずれる問題。loadMoreHistory／jumpToReply で
+  // 古い履歴が増えたら、displayMessages 全体から最古の未読を取り直し、
+  // より古い未読が見つかったときだけ区切りを上に動かす (新しい方へは
+  // 動かさない。markRead が read:true に楽観更新するため、既読済みのコピーを
+  // 未読と誤認しない)。未読 0 件のときは区切りを消す。
+  useEffect(() => {
+    if (!groupId || unreadCapturedFor.current !== groupId) return;
+    const idx = displayMessages.findIndex((m: any) => m.senderId !== meId && !m.read && !m.isSystem);
+    if (idx === -1) {
+      if (firstUnreadId !== null) setFirstUnreadId(null);
+      return;
+    }
+    if (firstUnreadId === null) {
+      setFirstUnreadId(displayMessages[idx].id);
+      return;
+    }
+    const curIdx = displayMessages.findIndex((m: any) => m.id === firstUnreadId);
+    if (curIdx === -1 || idx < curIdx) setFirstUnreadId(displayMessages[idx].id);
+  }, [displayMessages, groupId, firstUnreadId, meId]);
+
   // 2026-11-27 1341 #8 [Low]: 読み込み済みの古い履歴の再検証。SWR の 30 秒
   // リフレッシュは最新 50 件だけを再取得し、olderMessages はソケット断中の
   // 編集・削除・リアクションを拾わない。ソケット再接続／ウィンドウフォーカス
@@ -589,11 +767,13 @@ export default function GroupChatPage() {
   // 30 秒のスロットル付き。失敗時は無言で次回に譲る（バックグラウンドの再
   // 検証のためトーストは出さない）。DM版 2026-11-26 0541 #8 と同じ方式で、
   // 取得先だけグループの /api/groups/${groupId}/messages に変えている。
-  const refreshOlderMessages = useCallback(async () => {
+  const refreshOlderMessages = useCallback(async (opts?: { force?: boolean }) => {
     const older = olderMessagesRef.current;
     const latest = safeMessagesRef.current;
     if (!groupId || older.length === 0 || latest.length === 0) return;
-    if (Date.now() - lastOlderRefreshRef.current < 30000) return;
+    // 2026-12-10 連続スイープ 1341 #3: force は SWR 再取得での窓スライド
+    // 検出からの呼び出し用で、30 秒スロットルを迦回する (DM版 0541 #1 と同じ) 。
+    if (!opts?.force && Date.now() - lastOlderRefreshRef.current < 30000) return;
     lastOlderRefreshRef.current = Date.now();
     const latestOldest = latest[0];
     const knownIds = new Set<string>(older.map((m: any) => m.id));
@@ -639,6 +819,20 @@ export default function GroupChatPage() {
       return all;
     });
   }, [groupId]);
+
+  // 2026-12-10 連続スイープ 1341 #3 [Med-Low]: SWR 再取得で最新 50 件の窓が前へ
+  // 滑ったときだけ refreshOlderMessages を走らせる。窓の最古が変わらな
+  // ければギャップは生え得ないため、ソケットの差分更新や変化のない再
+  // 検証では走らない。古い履歴を読んでいる最中の新着で、読み込み済み
+  // の古い履歴と最新 50 件のあいだにできた境界メッセージを補完する
+  // (DM版 2026-12-10 0541 #1 と同じ方式) 。
+  useEffect(() => {
+    if (!Array.isArray(messages) || messages.length === 0) return;
+    const oldestId = (messages as any[])[0]?.id;
+    if (!oldestId || oldestId === lastWindowOldestIdRef.current) return;
+    lastWindowOldestIdRef.current = oldestId;
+    void refreshOlderMessages({ force: true });
+  }, [messages, refreshOlderMessages]);
 
   useEffect(() => {
     if (!groupId) return;
@@ -838,6 +1032,14 @@ export default function GroupChatPage() {
     if (sendingRef.current) return;
     sendingRef.current = true;
     const finalText = runChatCommand(text) ?? text;
+    // 2026-12-09 連続スイープ 2141 #2 [Low]: コマンド展開後の長さも送信前に確認する。
+    // MentionInput の maxLength は入力時の長さで切るが、展開で膨らむ分はここでしか見られない。
+    // 超過時はサーバーの汎用400ではなく理由を出して送らない (DM版 日次 #6 と同じ)。
+    if (finalText.trim().length > 2000) {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "2000字を超えています。短くしてから送信してください", kind: "discord" } }));
+      sendingRef.current = false;
+      return;
+    }
     // 2026-11-27 1341 #9 [Low]: 429 以外の失敗もサーバーの理由を出す。
     // 従来は固定文だけで、タイムアウト中・ブロック直後の失敗で原因が分からな
     // かった。429 分岐・saveEdit と同じく msg.error を渡す。msg.error が無
@@ -879,6 +1081,28 @@ export default function GroupChatPage() {
   // 非制御になり React 警告が出るため)。saveEdit は画像が残る場合の
   // 空 content 保存に対応済み (2026-11-24 1341 #9)。
   const startEdit = (m: any) => { setEditingId(m.id); setEditText(m.content ?? ""); };
+  // 2026-12-11 連続スイープ 1341 #9: ピン留めの切り替え (チャンネル画面の
+  // togglePin と同型)。権限は送信者本人または管理人・オーナー (API 側で判定)。
+  const togglePin = async (m: any) => {
+    try {
+      const res = await fetch(`/api/groups/${groupId}/messages/${m.id}/pin`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pinned: !m.pinned }),
+      });
+      if (res.ok) {
+        // 全件再取得せず、ピン留め結果を局所更新する (channel:edit エコーも同じ置換)。
+        const updated = await res.json().catch(() => null);
+        if ((updated as any)?.id) {
+          mutate((prev: any[] = []) => (Array.isArray(prev) ? prev.map((msg) => (msg.id === (updated as any).id ? { ...msg, ...updated } : msg)) : prev), { revalidate: false });
+          setOlderMessages((prev: any[]) => prev.map((msg) => (msg.id === (updated as any).id ? { ...msg, ...updated } : msg)));
+        } else { mutate(); }
+      } else {
+        const data = await res.json().catch(() => ({}));
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: (data as any)?.error || "ピン留めの変更に失敗しました", kind: "discord" } }));
+      }
+    } catch {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "ピン留めの変更に失敗しました", kind: "discord" } }));
+    }
+  };
   const saveEdit = async () => {
     if (!editingId) return;
     // 2026-11-24 0541 #11: 空のまま保存すると API が 400「内容が空です」で
@@ -893,6 +1117,11 @@ export default function GroupChatPage() {
     const editingHasImages = (editingMessage?.images?.length ?? 0) > 0 || !!editingMessage?.imageUrl;
     if (!editText.trim() && !editingHasImages) {
       window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "メッセージが空です", kind: "discord" } }));
+      return;
+    }
+    // 2026-12-09 連続スイープ 2141 #2 [Low]: 編集も送信前に 2000 字を確認する (DM版 日次 #6 と同じ)。
+    if (editText.trim().length > 2000) {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "2000字を超えています。短くしてから保存してください", kind: "discord" } }));
       return;
     }
     const notifyEditFailed = (message?: string) => {
@@ -1045,7 +1274,10 @@ export default function GroupChatPage() {
     }
   };
 
-  const groupName = group?.name || group?.members?.map((m: any) => m.user.displayName).join(", ") || "グループ";
+  // 2026-12-09 日次 #14: 名前未設定グループの表示名は自分を除く
+  // (Discord と同じ。自分入りだと誰とのグループか分かりにくい)。
+  // 全員が自分だけの場合は "グループ" にフォールバックする。
+  const groupName = group?.name || group?.members?.filter((m: any) => m.user.id !== meId).map((m: any) => m.user.displayName).join(", ") || "グループ";
 
   return (
     <div className="flex-1 flex overflow-hidden">
@@ -1081,6 +1313,7 @@ export default function GroupChatPage() {
             </div>
           )}
           <button onClick={() => setShowSearch((v) => !v)} className="text-muted hover:text-primary p-2" title="メッセージを検索"><Search size={18} /></button>
+          <button onClick={() => setShowPinned((v) => !v)} className="text-muted hover:text-primary p-2" title="ピン留めされたメッセージ"><Pin size={18} /></button>
           {/* 2026-11-26 1341 #11: DM通話中はグループ通話に入れない (join() 側でも
               throw してパネルを閉じる)。ボタン側でも無効化し、押せないことを示す。 */}
           <button onClick={() => setCallVideo(false)} disabled={voiceCall.dmCallActive} className="text-muted hover:text-primary p-2 disabled:opacity-40 disabled:cursor-not-allowed" title={voiceCall.dmCallActive ? "DM通話中です" : "音声通話を開始"}><Phone size={18} /></button>
@@ -1157,7 +1390,7 @@ export default function GroupChatPage() {
               <Search size={16} className="text-muted shrink-0" />
               <input
                 className="input flex-1"
-                placeholder="メッセージを検索（from:名前 / has:画像 / since:日付 でも絞れます）"
+                placeholder="メッセージを検索（from:名前 / has:画像・ボイス / since:日付 でも絞れます）"
                 value={searchQ}
                 onChange={(e) => setSearchQ(e.target.value)}
                 autoFocus
@@ -1178,7 +1411,7 @@ export default function GroupChatPage() {
                     className="w-full text-left px-2 py-1.5 rounded hover:bg-tertiary"
                   >
                     <div className="text-xs text-muted">{r.sender?.displayName} · {formatClockTime(r.createdAt)}</div>
-                    <div className="text-sm truncate">{r.content || (r.images?.length ? "画像を送信しました" : "メッセージ")}</div>
+                    <div className="text-sm truncate">{r.content || (r.images?.length || r.imageUrl ? searchResultAttachmentLabel(r) : "メッセージ")}</div>
                   </button>
                 ))}
                 {searchHasMore && (
@@ -1218,7 +1451,13 @@ export default function GroupChatPage() {
           {/* 2026-11-23 1341 #11: 通信障害時は空表示にせず、エラー表示＋
               再試行ボタンを出す (SWR の error。{error} JSON の messagesError
               とは別経路。DM 会話画面と同じ方式)。 */}
-          {messagesLoadError && !messagesError && (
+          {messagesLoadError && !messagesError && messagesForbidden && (
+            <div className="px-4 py-6 text-center">
+              <div className="text-sm text-muted">このグループから削除されました</div>
+              <Link href="/dm" className="btn text-sm mt-3 inline-block">DM一覧へ戻る</Link>
+            </div>
+          )}
+          {messagesLoadError && !messagesError && !messagesForbidden && (
             <div className="px-4 py-6 text-center">
               <div className="text-sm text-muted">メッセージの読み込みに失敗しました</div>
               <button type="button" className="btn text-sm mt-3" onClick={() => mutate()}>再試行する</button>
@@ -1234,10 +1473,31 @@ export default function GroupChatPage() {
             const isMine = m.senderId === meId;
             const isEditing = editingId === m.id;
             const prevMsg = displayMessages[idx - 1];
-            const grouped = !!prevMsg && prevMsg.senderId === m.senderId &&
+            // 2026-12-09 日次 #5: システムメッセージ行はグルーピングの対象外
+            // (直前の通常メッセージと同一送信者でもアバター省略にしない)。
+            const grouped = !!prevMsg && !prevMsg.isSystem && !m.isSystem && prevMsg.senderId === m.senderId &&
               new Date(m.createdAt).getTime() - new Date(prevMsg.createdAt).getTime() < 5 * 60 * 1000;
+            // 2026-12-09 日次 #5: システムメッセージ行は吹き出しにせず、
+            // 中央寄せのグレー行で表示する (Discord のシステムメッセージと同型)。
+            if (m.isSystem) {
+              return (
+                <div key={m.id} className="flex justify-center mt-2">
+                  <div className="text-xs text-muted bg-tertiary/50 rounded-full px-3 py-1 text-center max-w-full">
+                    {m.content}
+                    <span className="ml-2 opacity-70">{formatClockTime(m.createdAt)}</span>
+                  </div>
+                </div>
+              );
+            }
             return (
               <div key={m.id}>
+                {/* 2026-12-10 連続スイープ 0541 #8: 「新着メッセージ」区切り
+                    (DM版 2026-11-26 0541 #5 と同じ表示)。 */}
+                {firstUnreadId === m.id && (
+                  <div className="discord-new-divider" role="separator" aria-label="ここから新着メッセージ">
+                    <span>新着メッセージ</span>
+                  </div>
+                )}
                 {/* 2026-11-27 2141 #2: ギャップが残っているとき（自動埋めの失敗・
                     上限到達時）は、ギャップ境界（最新 50 件の最古）の直上に手動の
                     読み込みボタンを出す。自動埋めが成功すれば historyGap が消え、
@@ -1269,11 +1529,29 @@ export default function GroupChatPage() {
                   <div className={`flex items-center gap-1 ${isMine ? "flex-row-reverse" : ""}`}>
                     <div className={`px-3 py-2 rounded-2xl ${isMine ? "accent-bg text-white" : "bg-secondary"}`}>
                       {isEditing ? (
-                        <div className="flex items-center gap-1">
-                          <input className="input" value={editText} onChange={(e) => setEditText(e.target.value)}
-                            onKeyDown={(e) => { if (e.key === "Enter") saveEdit(); if (e.key === "Escape") setEditingId(null); }} autoFocus />
-                          {/* 2026-11-24 0541 #11: 空のまま保存できないよう、空のとき保存ボタンを無効化する (DM版と同じ)。1341 #9: 画像が残るメッセージは本文だけ消せるため、images がある場合は有効のままにする。2026-12-07 連続スイープ 0541 #9: imageUrl だけのメッセージも画像扱いにする。 */}
-                          <button onClick={saveEdit} disabled={!editText.trim() && (m.images?.length ?? 0) === 0 && !m.imageUrl} title={editText.trim() || (m.images?.length ?? 0) > 0 || !!m.imageUrl ? "保存" : "メッセージが空です"} className="text-white disabled:opacity-40"><Check size={16} /></button>
+                        <div className="flex flex-col gap-1">
+                          {/* 2026-12-09 連続スイープ 2141 #1 [Med-Low]: 編集UIを単行 input から textarea に替える。
+                              従来は <input type=text> が改行を除去し、改行入りグループメッセージの編集で
+                              全体が1行につながった。Enter＝保存・Shift+Enter＝改行 (DM版 日次 #3 と同じ)。 */}
+                          <textarea
+                            className="input flex-1 w-full resize-none"
+                            rows={3}
+                            value={editText}
+                            onChange={(e) => setEditText(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); saveEdit(); }
+                              if (e.key === "Escape") setEditingId(null);
+                            }}
+                            autoFocus
+                          />
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="text-[11px] text-white/60">{editText.trim().length > 0 ? `${editText.trim().length}/2000字` : "Enterで保存・Shift+Enterで改行"}</span>
+                            <span className="flex items-center gap-1">
+                              {/* 2026-11-24 0541 #11: 空のまま保存できないよう、空のとき保存ボタンを無効化する (DM版と同じ)。1341 #9: 画像が残るメッセージは本文だけ消せるため、images がある場合は有効のままにする。2026-12-07 連続スイープ 0541 #9: imageUrl だけのメッセージも画像扱いにする。 */}
+                              <button onClick={saveEdit} disabled={!editText.trim() && (m.images?.length ?? 0) === 0 && !m.imageUrl} title={editText.trim() || (m.images?.length ?? 0) > 0 || !!m.imageUrl ? "保存" : "メッセージが空です"} className="text-white disabled:opacity-40"><Check size={16} /></button>
+                              <button onClick={() => setEditingId(null)} className="text-white/80"><X size={16} /></button>
+                            </span>
+                          </div>
                         </div>
                       ) : (
                         <>
@@ -1292,6 +1570,11 @@ export default function GroupChatPage() {
                     {!isEditing && (
                       <div className="hidden group-hover:flex items-center gap-1">
                         <button onClick={() => beginReply(m)} className="text-muted hover:text-primary p-1" title="返信"><CornerUpLeft size={12} /></button>
+                        {/* 2026-12-09 日次 #7: 転送 (チャンネル画面のコンテキストメニューと同型)。 */}
+                        <button onClick={() => setForwardMessage(m)} className="text-muted hover:text-primary p-1" title="転送する"><Forward size={12} /></button>
+                        {/* 2026-12-11 連続スイープ 1341 #9: ピン留め (チャンネル画面と同型)。
+                            送信者本人または管理人・オーナーが付け外しできる。システム行は対象外。 */}
+                        {!m.isSystem && (isMine || isGroupAdmin) && <button onClick={() => togglePin(m)} className="text-muted hover:text-primary p-1" title={m.pinned ? "ピン留めを外す" : "ピン留めする"}><Pin size={12} /></button>}
                         {/* 2026-11-29 2141 #9: 画像を持つ自分のメッセージにも
                             編集ボタンを出す。旧コメントの「空 content の編集は
                             PATCH が 400 で弾く」は 2026-11-24 1341 #9 で解消済み
@@ -1340,8 +1623,17 @@ export default function GroupChatPage() {
           {replyTo && <ReplyComposerBanner message={replyTo} onClear={() => setReplyTo(null)} />}
           <ImageUploadButton images={images} setImages={setImages} />
           {showGif && <GifPicker onSelect={addGif} onClose={() => setShowGif(false)} />}
+          {/* 2026-12-09 日次 #6: 残り字数カウンター (チャンネル画面と同じ書式)。 */}
+          {text.trim().length > 0 && (
+            <div className="flex items-center justify-end text-[11px] text-muted">
+              <span>{`${text.trim().length} / 2000`}</span>
+            </div>
+          )}
           <div className="flex gap-2">
-            <MentionInput className="input flex-1" placeholder="メッセージを入力... (@でメンション)" value={text} onChange={handleGroupTextChange} onSubmit={send} />
+            {/* 2026-12-09 日次 #2/#6: multiline 化 (Enter＝送信・Shift+Enter＝改行。
+                multiline だけだと Enter は改行になり送信できなくなるため、
+                チャンネル画面と同じく submitOnEnter も渡す)＋2000字上限。 */}
+            <MentionInput className="input flex-1" placeholder="メッセージを入力... (@でメンション)" value={text} onChange={handleGroupTextChange} onSubmit={send} multiline submitOnEnter mobileEnterCreatesNewLine maxLength={2000} />
             <button type="button" onClick={() => setShowGif((v) => !v)} className="btn" title="GIF" aria-label="GIF">
               <span className="text-[11px] font-extrabold leading-none">GIF</span>
             </button>
@@ -1364,7 +1656,23 @@ export default function GroupChatPage() {
       {showMembers && (
         <aside className="w-64 bg-secondary border-l border-app p-3 overflow-y-auto">
           <div className="text-xs text-muted uppercase mb-2">メンバー — {group?.members?.length || 0}</div>
-          {group?.members?.map((m: any) => (
+          <div className="relative mb-2">
+            <Search size={14} className="absolute left-2 top-1/2 -translate-y-1/2 text-muted pointer-events-none" />
+            <input
+              className="input w-full text-sm"
+              style={{ paddingLeft: "1.75rem", paddingRight: memberFilter ? "1.75rem" : undefined }}
+              value={memberFilter}
+              onChange={(e) => setMemberFilter(e.target.value)}
+              placeholder="メンバーを検索"
+              aria-label="メンバーを検索"
+            />
+            {memberFilter && (
+              <button onClick={() => setMemberFilter("")} className="absolute right-1.5 top-1/2 -translate-y-1/2 text-muted hover:text-primary p-0.5" title="検索をクリア"><X size={14} /></button>
+            )}
+          </div>
+          {filteredMembers.length === 0 && memberFilter.trim() ? (
+            <div className="text-sm text-muted py-2">該当するメンバーがいません</div>
+          ) : filteredMembers.map((m: any) => (
             <GroupMemberRow
               key={m.id}
               member={m}
@@ -1400,6 +1708,15 @@ export default function GroupChatPage() {
         />
       )}
 
+      {showPinned && (
+        <PinnedMessagesModal
+          groupId={groupId}
+          onClose={() => setShowPinned(false)}
+          onJump={(messageId) => { setShowPinned(false); void jumpToReply(messageId); }}
+          onUnpin={(m) => togglePin(m)}
+        />
+      )}
+
       {callVideo !== null && (
         <GroupCallPanel
           groupId={groupId}
@@ -1412,6 +1729,19 @@ export default function GroupChatPage() {
           onClose={() => setCallVideo(null)}
           screenshotProtection={screenshotProtection}
           windowHidden={windowHidden}
+        />
+      )}
+
+      {/* 2026-12-09 日次 #7: 転送モーダル (チャンネル画面のマウントと同型)。
+          モーダル本体は別班が sourceType/sourceId 対応に拡張済みで、
+          グループ画面は { sourceType: "group", sourceId: 会話ID } を渡す
+          (モーダル本体のコメント参照)。serverId はグループには無いため渡さない。 */}
+      {forwardMessage && (
+        <ForwardMessageModal
+          sourceType="group"
+          sourceId={groupId}
+          message={forwardMessage}
+          onClose={() => setForwardMessage(null)}
         />
       )}
     </div>

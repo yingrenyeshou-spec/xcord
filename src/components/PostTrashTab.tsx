@@ -1,5 +1,5 @@
 "use client";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import useSWR from "swr";
 import { Trash2, Undo2 } from "lucide-react";
 
@@ -28,7 +28,44 @@ function formatDate(value: string | null): string {
 }
 
 export default function PostTrashTab() {
-  const { data: trashed, error, mutate } = useSWR<any[]>("/api/posts/trash", fetcher);
+  const { data, error, mutate } = useSWR<any>("/api/posts/trash", fetcher, { shouldRetryOnError: false });
+  // 2026-12-09 連続スイープ 1541 #4: ゴミ箱 API は {items, hasMore,
+  // nextCursor, nextCursorId} を返す。旧形式 (配列) も読める。
+  const trashed: any[] = Array.isArray(data) ? data : (data?.items ?? []);
+  const [extraTrashed, setExtraTrashed] = useState<any[]>([]);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [hasMore, setHasMore] = useState(false);
+  const [moreError, setMoreError] = useState<string | null>(null);
+  useEffect(() => {
+    if (data) setHasMore(Array.isArray(data) ? false : !!data.hasMore);
+  }, [data]);
+  const loadMore = async () => {
+    if (loadingMore || !hasMore) return;
+    const all = [...trashed, ...extraTrashed];
+    const last = all[all.length - 1];
+    if (!last?.deletedAt) return;
+    setLoadingMore(true);
+    setMoreError(null);
+    try {
+      const res = await fetcher(`/api/posts/trash?cursor=${encodeURIComponent(last.deletedAt)}&cursorId=${encodeURIComponent(last.id)}`);
+      const list = Array.isArray(res) ? res : (res?.items ?? []);
+      setExtraTrashed((prev) => {
+        const existing = new Set([...trashed, ...prev].map((p: any) => p.id));
+        return [...prev, ...list.filter((p: any) => !existing.has(p.id))];
+      });
+      setHasMore(Array.isArray(res) ? false : !!res.hasMore);
+    } catch {
+      setMoreError("追加の読み込みに失敗しました");
+    } finally {
+      setLoadingMore(false);
+    }
+  };
+  // 復元・完全削除の後は追加ページをクリアして先頭から読み直す。
+  const refreshAfterChange = async () => {
+    setExtraTrashed([]);
+    setHasMore(false);
+    await mutate();
+  };
   const [busyId, setBusyId] = useState<string | null>(null);
   const [msg, setMsg] = useState("");
 
@@ -43,7 +80,7 @@ export default function PostTrashTab() {
         return;
       }
       setMsg("投稿を復元しました");
-      await mutate();
+      await refreshAfterChange();
     } catch {
       setMsg("復元に失敗しました");
     } finally {
@@ -63,7 +100,7 @@ export default function PostTrashTab() {
         return;
       }
       setMsg("投稿を完全に削除しました");
-      await mutate();
+      await refreshAfterChange();
     } catch {
       setMsg("完全削除に失敗しました");
     } finally {
@@ -90,7 +127,7 @@ export default function PostTrashTab() {
       )}
       {!error && trashed && trashed.length > 0 && (
         <ul className="space-y-3">
-          {trashed.map((p: any) => (
+          {[...trashed, ...extraTrashed.filter((p: any) => !trashed.some((q: any) => q.id === p.id))].map((p: any) => (
             <li key={p.id} className="border border-app rounded-2xl p-3 space-y-2">
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0">
@@ -123,6 +160,12 @@ export default function PostTrashTab() {
             </li>
           ))}
         </ul>
+      )}
+      {moreError && <div className="text-sm text-red-400">{moreError}</div>}
+      {!error && trashed && trashed.length > 0 && hasMore && (
+        <button onClick={loadMore} disabled={loadingMore} className="w-full py-2 text-sm text-muted hover:text-primary disabled:opacity-50">
+          {loadingMore ? "読み込み中…" : "もっと見る"}
+        </button>
       )}
     </div>
   );

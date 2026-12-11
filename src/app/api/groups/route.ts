@@ -11,10 +11,36 @@ import { computeGroupMemberHash } from "@/lib/groupMemberHash";
 
 const userSelect = { id: true, username: true, displayName: true, avatarUrl: true } as const;
 
+// 2026-12-11 連続スイープ 1341 #10: メンバー一覧はオーナー→管理人→参加順。
+// creatorId は親 (GroupConversation) の列のため Prisma の orderBy だけでは
+// 表現できず、取得後にサーバー側で並べ替える (API の返却順を正とし、
+// クライアント側でのソートはしない)。
+function sortGroupMembers<T extends { userId: string; isAdmin: boolean; joinedAt: Date | string }>(
+  members: T[],
+  creatorId: string
+): T[] {
+  return [...members].sort((a, b) => {
+    const aOwner = a.userId === creatorId ? 0 : 1;
+    const bOwner = b.userId === creatorId ? 0 : 1;
+    if (aOwner !== bOwner) return aOwner - bOwner;
+    if (a.isAdmin !== b.isAdmin) return a.isAdmin ? -1 : 1;
+    return new Date(a.joinedAt).getTime() - new Date(b.joinedAt).getTime();
+  });
+}
+
+
 // 自分が参加しているグループDMの一覧
 export async function GET() {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+
+  // 2026-12-09 日次 #1: 一覧の最新メッセージ取得にも履歴GETと同じ
+  // ブロック送信者の除外を付ける。無いとブロックした相手のメッセージ本文が
+  // 一覧プレビューで読めてしまった (履歴・未読集計は除外済み)。
+  // memberships の include 内で使うため、ブロック一覧を先に取る。
+  const blocks = await prisma.block.findMany({ where: { blockerId: session.user.id }, select: { blockedId: true } });
+  const blockedIds = blocks.map((b) => b.blockedId);
+  const notBlockedSender = blockedIds.length > 0 ? { senderId: { notIn: blockedIds } } : {};
 
   const [memberships, me] = await Promise.all([
     prisma.groupMember.findMany({
@@ -28,7 +54,7 @@ export async function GET() {
             // 返っていた。画面は自分の設定を別エンドポイントから取るため不要。
             members: { select: { userId: true, isAdmin: true, joinedAt: true, user: { select: userSelect } } },
             // 消えるメッセージ: 期限切れのものは最新メッセージとして表示しない
-            messages: { where: notExpiredWhere(), orderBy: { createdAt: "desc" }, take: 1, include: { sender: { select: userSelect } } },
+            messages: { where: { ...notExpiredWhere(), ...notBlockedSender }, orderBy: { createdAt: "desc" }, take: 1, include: { sender: { select: userSelect } } },
           },
         },
       },
@@ -51,6 +77,7 @@ export async function GET() {
   const groups = memberships
     .map((m) => ({
       ...m.conversation,
+      members: sortGroupMembers(m.conversation.members, m.conversation.creatorId),
       // 最新メッセージの本文は復号して返す (暗号文をクライアントに返さない)
       messages: m.conversation.messages.map((msg: any) => decryptMessage(msg)),
       isPinned: pinnedGroupIds.includes(m.conversation.id),
@@ -160,7 +187,7 @@ export async function POST(req: Request) {
     });
   }
   const existingGroup = await findExistingGroup();
-  if (existingGroup) return NextResponse.json({ ...existingGroup, existing: true });
+  if (existingGroup) return NextResponse.json({ ...existingGroup, members: sortGroupMembers(existingGroup.members, existingGroup.creatorId), existing: true });
   // 2026-11-24 0541 #8: 同時 POST のレース対策。上の検索と create の間が
   // 空いているため、同時リクエストは両方とも「既存なし」を読んで両方作成
   // できた。memberHash (メンバー集合の SHA-256) に一意制約を付け、
@@ -183,10 +210,10 @@ export async function POST(req: Request) {
   } catch (e: any) {
     if (e?.code === "P2002") {
       const raced = await findExistingGroup();
-      if (raced) return NextResponse.json({ ...raced, existing: true });
+      if (raced) return NextResponse.json({ ...raced, members: sortGroupMembers(raced.members, raced.creatorId), existing: true });
       return NextResponse.json({ error: "同じメンバーのグループが既に作成されています" }, { status: 409 });
     }
     throw e;
   }
-  return NextResponse.json(group);
+  return NextResponse.json({ ...group, members: sortGroupMembers(group.members, group.creatorId) });
 }

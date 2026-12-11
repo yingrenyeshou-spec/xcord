@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState } from "react";
 import useSWR from "swr";
 import Link from "next/link";
-import { Heart, Repeat2, UserPlus, MessageCircle, Mail, AtSign, Smile, Hash, Megaphone, Bell, Gamepad2, Shield, Users, Crown, Flag, ChevronDown, Phone } from "lucide-react";
+import { Heart, Repeat2, UserPlus, MessageCircle, Mail, AtSign, Smile, Hash, Megaphone, Bell, Gamepad2, Shield, Users, Crown, Flag, ChevronDown, Phone, BadgeCheck, KeyRound, Trash2 } from "lucide-react";
 import { timeAgo } from "@/lib/utils";
 import Avatar from "@/components/Avatar";
 import UserBadge from "@/components/UserBadge";
@@ -24,8 +24,8 @@ const TYPE_PARAMS: Record<string, string> = {
   follow: "follow,follow_request,friend_accepted",
   // 2026-12-08 連続スイープ 0741 #12: グループ通知とお知らせ・その他
   // の絞り込み（TYPE_FILTERS の新項目用）。
-  group: "group_invite,group_admin_promoted,group_admin_demoted,group_owner_transferred,group_call_started",
-  other: "announcement,game_hosted,report_resolved",
+  group: "group_invite,group_admin_promoted,group_admin_demoted,group_owner_transferred,group_call_started,group_call_ended",
+  other: "announcement,game_hosted,report_resolved,verification_reviewed,report_removed,password_reset",
 };
 // 2026-11-27 AI-UI第3波 3-4: タブは本家Xと同じ3つ（すべて／メンション／
 // 未読のみ）。残りの種類（いいね・返信・フォロー）は下の「種類」
@@ -77,11 +77,15 @@ export default function NotificationsPage() {
 
   // 2026-11-21 B2 (0741 #3): 一覧 API は {items, nextCursor, nextCursorId} を
   // 返す。旧形式 (配列) が返ってきた場合も読めるよう両対応する。
+  // 2026-12-10 連続スイープ 0741 #14: 返信グループ専用カーソル
+  // (nextReplyCursor/nextReplyCursorId) も返す。通知行のカーソルとは独立。
   const baseItems: any[] = Array.isArray(data) ? data : (data?.items ?? []);
   const [extraItems, setExtraItems] = useState<any[]>([]);
   const [loadingMore, setLoadingMore] = useState(false);
   const [hasMore, setHasMore] = useState(false);
-  const nextCursorRef = useRef<{ cursor: string | null; cursorId: string | null }>({ cursor: null, cursorId: null });
+  // 2026-12-10 連続スイープ 0741 #14: 返信グループ専用カーソルも保持する。
+  // 通知行のカーソルとは独立に進み、どちらか一方が残っていれば「もっと見る」を出す。
+  const nextCursorRef = useRef<{ cursor: string | null; cursorId: string | null; replyCursor: string | null; replyCursorId: string | null }>({ cursor: null, cursorId: null, replyCursor: null, replyCursorId: null });
   // タブ切替時は追加分を捨てる。
   useEffect(() => {
     setExtraItems([]);
@@ -92,12 +96,18 @@ export default function NotificationsPage() {
   // 限定する。従来は [data] 依存で再検証のたびに先頭ページのカーソルへ戻り、
   // loadMore が進めたカーソルが消えて同じページを再取得していた。
   const cursorSyncedKeyRef = useRef<string | null>(null);
+  // 2026-12-10 連続スイープ 1541 #8: loadMore の世代ガード用に最新の swrKey
+  // を ref で保持する (タブ／種類切替時に飛行中の fetch の結果を捨てるため)。
+  const swrKeyRef = useRef(swrKey);
+  useEffect(() => {
+    swrKeyRef.current = swrKey;
+  }, [swrKey]);
   useEffect(() => {
     if (!data) return;
     if (cursorSyncedKeyRef.current === swrKey) return;
     cursorSyncedKeyRef.current = swrKey;
-    setHasMore(!!(data as any)?.nextCursor);
-    nextCursorRef.current = { cursor: (data as any)?.nextCursor ?? null, cursorId: (data as any)?.nextCursorId ?? null };
+    setHasMore(!!((data as any)?.nextCursor || (data as any)?.nextReplyCursor));
+    nextCursorRef.current = { cursor: (data as any)?.nextCursor ?? null, cursorId: (data as any)?.nextCursorId ?? null, replyCursor: (data as any)?.nextReplyCursor ?? null, replyCursorId: (data as any)?.nextReplyCursorId ?? null };
   }, [data, swrKey]);
 
   // 「未読のみ」は、取得した一覧から未読のキーを覚えておき、その場で絞る。
@@ -143,15 +153,27 @@ export default function NotificationsPage() {
   // 同じキー (type:entityId) で束ね直す。重複行は rowKey で弾く。
   const loadMore = async () => {
     if (loadingMore || !hasMore) return;
-    const { cursor, cursorId } = nextCursorRef.current;
-    if (!cursor) return;
+    // 2026-12-10 連続スイープ 1541 #8: 開始時の swrKey を捕捉し、取得中に
+    // タブ／種類が切り替わっていたら結果を捨てる (旧タブの行・カーソルが
+    // 新タブへ混ざるのを防ぐ)。
+    const keyAtStart = swrKey;
+    const { cursor, cursorId, replyCursor, replyCursorId } = nextCursorRef.current;
+    if (!cursor && !replyCursor) return;
     setLoadingMore(true);
     try {
       const typeQ = typeParam ? `&type=${encodeURIComponent(typeParam)}` : "";
       const unreadQ = tab === "unread" ? "&unread=1" : "";
-      const res = await fetch(`/api/notifications?cursor=${encodeURIComponent(cursor)}${cursorId ? `&cursorId=${encodeURIComponent(cursorId)}` : ""}${typeQ}${unreadQ}`);
+      // 2026-12-10 0741 #14: 通知行・返信グループの両カーソルを送る。
+      // 読み切った側は空文字で送り (サーバーはその側を返さない)、
+      // 片方だけ残っている場合も「もっと見る」で続きが読める。
+      const res = await fetch(`/api/notifications?cursor=${encodeURIComponent(cursor ?? "")}${cursorId ? `&cursorId=${encodeURIComponent(cursorId)}` : ""}&replyCursor=${encodeURIComponent(replyCursor ?? "")}${replyCursorId ? `&replyCursorId=${encodeURIComponent(replyCursorId)}` : ""}${typeQ}${unreadQ}`);
       if (!res.ok) throw new Error("load more failed");
       const page = await res.json();
+      // 2026-12-10 連続スイープ 1541 #8: 切替後の解決は捨てる。
+      // swrKey 変化時の effect が extraItems を空にしているため、ここで
+      // 適用すると旧タブの行が新タブへ再追加され、カーソルも旧タブの
+      // ものに置き換わってしまう。
+      if (swrKeyRef.current !== keyAtStart) return;
       const items: any[] = Array.isArray(page) ? page : (page?.items ?? []);
       setExtraItems((prev) => {
         const all = [...baseItems, ...prev];
@@ -186,8 +208,8 @@ export default function NotificationsPage() {
         items.filter((n: any) => !n.read).forEach((n: any) => next.add(rowKey(n)));
         return next;
       });
-      nextCursorRef.current = { cursor: page?.nextCursor ?? null, cursorId: page?.nextCursorId ?? null };
-      setHasMore(!!page?.nextCursor);
+      nextCursorRef.current = { cursor: page?.nextCursor ?? null, cursorId: page?.nextCursorId ?? null, replyCursor: page?.nextReplyCursor ?? null, replyCursorId: page?.nextReplyCursorId ?? null };
+      setHasMore(!!(page?.nextCursor || page?.nextReplyCursor));
     } catch {
       // 失敗時は hasMore を残し、再試行できるようにする。
     } finally {
@@ -270,7 +292,7 @@ export default function NotificationsPage() {
           type="button"
           onClick={markAllRead}
           disabled={markingRead || !data}
-          className="shrink-0 rounded-full px-3 py-1.5 text-sm font-bold text-muted transition-colors hover:bg-secondary/50 hover:text-primary disabled:opacity-50"
+          className="shrink-0 rounded-full px-3 py-1.5 text-sm font-bold text-accent transition-colors hover:bg-secondary/50 disabled:opacity-50"
         >
           {markingRead ? "既読にしています…" : "すべて既読"}
         </button>
@@ -360,7 +382,7 @@ export default function NotificationsPage() {
       {data && list.length === 0 && (
         <div className="py-16 px-8 text-center animate-fade-in">
           <Bell size={40} className="mx-auto mb-3 text-muted opacity-50" />
-          <div className="font-bold text-lg mb-1">{tab === "unread" ? "未読の通知はありません" : "まだ通知はありません"}</div>
+          <div className="font-bold text-lg mb-1">{tab === "unread" ? "未読の通知はありません" : tab === "mention" ? "メンションはありません" : typeFilter !== "all" ? "この種類の通知はありません" : "まだ通知はありません"}</div>
         </div>
       )}
       {list.map((n: any, i: number) => {
@@ -410,13 +432,13 @@ export default function NotificationsPage() {
                 {n.type === "mention" && n.contextLabel && (
                   <div className="notif-context">{n.contextLabel}</div>
                 )}
-                {(n.type === "group_invite" || n.type === "group_admin_promoted" || n.type === "group_admin_demoted" || n.type === "group_owner_transferred" || n.type === "group_call_started") && n.contextLabel && (
+                {(n.type === "group_invite" || n.type === "group_admin_promoted" || n.type === "group_admin_demoted" || n.type === "group_owner_transferred" || n.type === "group_call_started" || n.type === "group_call_ended") && n.contextLabel && (
                   <div className="notif-context">{n.contextLabel}</div>
                 )}
                 {/* 2026-12-07 blitz C2 (2341 #7・ページ側のみ): 全体通知も
                     プレビュー表示対象にする。行への preview 保存は API 側
                     (A班) が対応する。 */}
-                {(n.type === "channel_message" || n.type === "dm" || n.type === "like" || n.type === "reaction" || n.type === "repost" || n.type === "comment" || n.type === "post" || n.type === "game_hosted" || n.type === "mention" || n.type === "announcement" || n.type === "group_admin_promoted" || n.type === "group_admin_demoted" || n.type === "group_owner_transferred" || n.type === "group_call_started" || n.type === "report_resolved") && n.preview && (
+                {(n.type === "channel_message" || n.type === "dm" || n.type === "like" || n.type === "reaction" || n.type === "repost" || n.type === "comment" || n.type === "post" || n.type === "game_hosted" || n.type === "mention" || n.type === "announcement" || n.type === "group_admin_promoted" || n.type === "group_admin_demoted" || n.type === "group_owner_transferred" || n.type === "group_call_started" || n.type === "group_call_ended" || n.type === "report_resolved" || n.type === "verification_reviewed" || n.type === "report_removed" || n.type === "password_reset") && n.preview && (
                   <div className="notif-preview truncate">{n.preview}</div>
                 )}
                 <div className="notif-time">{timeAgo(n.createdAt)}</div>
@@ -447,9 +469,27 @@ function linkFor(n: any): string | null {
     case "dm":
       return `/dm/${n.actor.id}`;
     case "channel_message":
-      return n.serverId && n.entityId ? `/servers/${n.serverId}/channels/${n.entityId}` : "/home";
+      // 2026-12-09 連続スイープ 2341 #1 (1541 #1 の残り): mention 分岐
+      // と同じく、messageId がある平文メッセージは該当メッセージへ
+      // ?message= で直行する。messageId が無い古い行は従来どおり
+      // チャンネル先頭へ。バナー側 (toastMeta) は 1541 #1 で直っているが
+      // 一覧側の linkFor だけ漏れていた。
+      return n.serverId && n.entityId
+        ? n.messageId
+          ? `/servers/${n.serverId}/channels/${n.entityId}?message=${n.messageId}`
+          : `/servers/${n.serverId}/channels/${n.entityId}`
+        : "/home";
     case "mention":
-      if (n.serverId && n.entityId) return `/servers/${n.serverId}/channels/${n.entityId}`;
+      // 2026-12-09 連続スイープ 0741 #1: messageId があるチャンネル
+      // メンションは該当メッセージへ ?message= で直行する (チャンネル
+      // ページ側は ?message= ジャンプ対応済み)。messageId が無い古い行は
+      // 従来どおりチャンネル先頭へ。投稿メンション (messageId 無し) は
+      // 従来どおり /post/${entityId} のまま。
+      if (n.serverId && n.entityId) {
+        return n.messageId
+          ? `/servers/${n.serverId}/channels/${n.entityId}?message=${n.messageId}`
+          : `/servers/${n.serverId}/channels/${n.entityId}`;
+      }
       return n.entityId ? `/post/${n.entityId}` : "/home";
     case "announcement":
     case "like":
@@ -483,6 +523,9 @@ function linkFor(n: any): string | null {
     // 2026-11-23 2141 #11: オーナー譲渡の行き先もグループ画面。
     case "group_owner_transferred":
     // 2026-12-07 blitz J班 #20: グループ通話の開始通知もグループ画面へ。
+    // 2026-12-10 連続スイープ 1541 #4: 終了通知もグループ画面へ (グループ自体は
+    // 残っているため。バナー側は一覧へ遷移させる)。
+    case "group_call_ended":
     case "group_call_started":
       return n.entityId ? `/groups/${n.entityId}` : "/home";
     // 2026-11-22 0741 #24: group_message の DB行は現在作られないが、
@@ -493,6 +536,12 @@ function linkFor(n: any): string | null {
     // 通報詳細ページは未実装）。null を返して行をリンクにせず、プレビュー
     // 文面だけで完結させる。詳細ページの新設は申し送り。
     case "report_resolved":
+      return null;
+    // 2026-12-10 日次 #5・#7・#8: 認証審査結果・通報による削除・パスワード
+    // リセットの通知にも行き先ページは無い (report_resolved と同じく null)。
+    case "verification_reviewed":
+    case "report_removed":
+    case "password_reset":
       return null;
     default:
       return "/home";
@@ -524,10 +573,17 @@ function icon(type: string) {
     case "group_owner_transferred": return <Crown className={cls} />;
     // 2026-12-07 blitz J班 #20: グループ通話の開始は電話アイコン。
     case "group_call_started": return <Phone className={cls} />;
+    // 2026-12-10 連続スイープ 1541 #4: 終了も電話アイコン (開始と同じ)。
+    case "group_call_ended": return <Phone className={cls} />;
     // 2026-11-22 0741 #24: group_message の表示対応（現在は到達不能の hardening）。
     case "group_message": return <Users className={cls} />;
     // 2026-11-26 日次 #7: 通報解決の通知アイコン。
     case "report_resolved": return <Flag className={cls} />;
+    // 2026-12-10 日次 #5・#7・#8: 認証審査結果・通報による削除・
+    // パスワードリセットの通知アイコン。
+    case "verification_reviewed": return <BadgeCheck className={cls} />;
+    case "report_removed": return <Trash2 className={cls} />;
+    case "password_reset": return <KeyRound className={cls} />;
     default: return null;
   }
 }
@@ -558,10 +614,18 @@ function label(type: string, n?: any) {
     case "group_owner_transferred": return " がグループのオーナー権限をあなたに譲渡しました";
     // 2026-12-07 blitz J班 #20: グループ通話の開始文言。
     case "group_call_started": return " がグループ通話を開始しました";
+    // 2026-12-10 連続スイープ 1541 #4: 終了文言。終了は部屋が空になった
+    // 時点で起きるため、開始者が「終了した」とは限らない書き方にする。
+    case "group_call_ended": return " が開始したグループ通話が終了しました";
     // 2026-11-22 0741 #24: group_message の表示対応（hardening）。
     case "group_message": return " がグループにメッセージを送信しました";
     // 2026-11-26 日次 #7: 通報解決の通知文言。
     case "report_resolved": return " があなたの通報に対応しました";
+    // 2026-12-10 日次 #5・#7・#8: 認証審査結果・通報による削除・
+    // パスワードリセットの通知文言。
+    case "verification_reviewed": return " があなたの認証申請を審査しました";
+    case "report_removed": return " があなたの投稿／メッセージを削除しました";
+    case "password_reset": return " があなたのパスワードをリセットしました";
     default: return "";
   }
 }

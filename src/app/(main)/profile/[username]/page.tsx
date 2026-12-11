@@ -108,6 +108,15 @@ export default function ProfilePage() {
     fetcher,
     { shouldRetryOnError: false }
   );
+  // 2026-12-10 日次 #10: 連続投稿日数はサーバー側（日付だけの軽量 API）
+  // で計算する。従来は読み込んだ先頭50件だけで数え、1日50件超の投稿で
+  // streak が1日になった。投稿タブのときだけ取り、失敗時は StreakBadge
+  // が従来の posts 計算にフォールバックする。
+  const { data: streakData } = useSWR(
+    user && canViewPosts && tab === "posts" ? `/api/users/${username}/streak` : null,
+    fetcher,
+    { shouldRetryOnError: false }
+  );
   // プロフィールタブのページング: 各タブは最新 50 件だけを SWR で取り、
   // 「もっと見る」で複合カーソル (createdAt, id) の次ページを追加する
   // (ホームと同じ方式。投稿タブは _sortAt、いいねタブは likedAt をカーソルにする)。
@@ -151,6 +160,32 @@ export default function ProfilePage() {
   // 2026-11-22 1541 #17: メディアタブは { posts, hasMore } を返す
   // (サーバー駆動の hasMore)。旧形式の配列のまま返る場合も両対応する。
   const mediaItems: any[] = Array.isArray(mediaPosts) ? mediaPosts : (mediaPosts?.posts ?? []);
+
+  // 2026-12-09 連続スイープ 1941 #16: onDeleted / onUpdated の絞り込み用。
+  // ソケットハンドラは useEffect([]) で登録されるため、表示中の一覧の投稿 ID と
+  // プロフィール作者 ID を ref 経由で読む (一覧 ID にはリポスト行の repostId も入れる)。
+  const profileUserIdRef = useRef<string | null>(null);
+  const profilePostIdsRef = useRef(new Set<string>());
+  useEffect(() => {
+    profileUserIdRef.current = user?.id ?? null;
+  }, [user?.id]);
+  useEffect(() => {
+    const ids = new Set<string>();
+    const add = (p: any) => {
+      if (!p?.id) return;
+      ids.add(p.id);
+      if (p.repostId) ids.add(p.repostId);
+      // 2026-12-11 連続スイープ 0341 #9: 引用先の編集もライブ反映するため
+      // quotePost.id も入れる (詳細ページの addPost と同型。従来は引用先の編集が
+      // relevant=false で再取得されず、引用枠が古いままだった)。
+      if (p.quotePost?.id) ids.add(p.quotePost.id);
+    };
+    [...(postsList || []), ...extraPosts].forEach(add);
+    (pinnedPosts || []).forEach(add);
+    [...mediaItems, ...extraMedia].forEach(add);
+    (pinnedIds || []).forEach((id: string) => ids.add(id));
+    profilePostIdsRef.current = ids;
+  }, [posts, extraPosts, pinnedPosts, mediaPosts, extraMedia, pinnedIds]);
 
   const loadMorePosts = async () => {
     if (!user || loadingMore || !hasMorePosts) return;
@@ -245,10 +280,15 @@ export default function ProfilePage() {
     const onDeleted = (payload: any) => {
       const deletedId = typeof payload === "string" ? payload : payload?.postId;
       if (!deletedId) return;
+      // 2026-12-09 連続スイープ 1941 #16: 削除イベントのペイロードは { postId } のみ
+      // (pushPostDeleted) で作者は入らないため、表示中の一覧に含まれる投稿かで絞る。
+      // 無関係な投稿の削除では 4 系統の再取得をしない (ローカルの追加分の絞り込みだけ行う)。
+      const relevant = profilePostIdsRef.current.has(deletedId);
       setExtraPosts((prev) => prev.filter((p: any) => p.id !== deletedId && p.repostId !== deletedId));
       // 2026-11-23 1141 #17: メディアタブの追加分も絞り、再取得する
       // (従来は投稿タブだけで、メディアタブに削除済み投稿が残り続けた)。
       setExtraMedia((prev) => prev.filter((p: any) => p.id !== deletedId));
+      if (!relevant) return;
       mutatePosts();
       mutatePinned();
       mutateMedia();
@@ -257,7 +297,17 @@ export default function ProfilePage() {
       // 件数が 1 件多いままになった。
       mutate();
     };
-    const onUpdated = () => {
+    // 2026-12-09 連続スイープ 1941 #16: onUpdated はペイロード (更新済み投稿全文) を
+    // 受け取るようにし、表示中の一覧に含まれる投稿か、このプロフィールの作者の
+    // 投稿のときだけ再取得する (従来は引数すら受け取らず毎回 4 系統を再取得した)。
+    const onUpdated = (updated: any) => {
+      const updatedId = typeof updated === "string" ? updated : updated?.id;
+      if (!updatedId) return;
+      const authorId = typeof updated === "object" ? updated?.authorId || updated?.author?.id : null;
+      const relevant =
+        profilePostIdsRef.current.has(updatedId) ||
+        (!!authorId && !!profileUserIdRef.current && authorId === profileUserIdRef.current);
+      if (!relevant) return;
       mutatePosts();
       mutatePinned();
       // 2026-11-23 1141 #17: メディアタブも再取得する。
@@ -407,6 +457,13 @@ export default function ProfilePage() {
       const data = await res.json().catch(() => ({}));
       if (res.ok) {
         mutate();
+        // 2026-12-11 連続スイープ 1541 #4: ブロック／ミュート直後に投稿一覧も
+        // 再取得する。従来は mutate() (ユーザー情報) だけで、サーバー側は
+        // scope=user で除外済みユーザーの投稿を [] で返すのに、投稿 SWR の
+        // キーが変わらず再取得が走らなかった (togglePin にはある双子漏れ)。
+        mutatePosts();
+        mutateMedia();
+        mutatePinned();
         // 2026-11-29 連続スイープ 1541 #6: ブロック API はフォロー行と
         // 投稿通知購読を削除するため、ローカルの 3 状態もクリアする。
         // 従来は mutate() だけで、ブロック解除後に「フォロー中」・
@@ -428,6 +485,12 @@ export default function ProfilePage() {
       const data = await res.json().catch(() => ({}));
       if (res.ok) {
         mutate();
+        // 2026-12-11 連続スイープ 1541 #4: ミュート直後に投稿一覧も再取得する
+        // (toggleBlock と同型。サーバー側は scope=user で除外済みユーザーの
+        // 投稿を [] で返すのに、投稿 SWR のキーが変わらず再取得が走らなかった)。
+        mutatePosts();
+        mutateMedia();
+        mutatePinned();
         setMenuOpen(false);
       } else alert(data.error || "ミュートの変更に失敗しました");
     } finally {
@@ -436,10 +499,13 @@ export default function ProfilePage() {
   };
 
   // 2026-11-20 07:41 #5: ユーザー取得の失敗は LoadingScreen のままにしない。
+  // 2026-12-10 日次 #20: 失敗画面に再読み込みボタン（mutate）を付ける。
+  // 従来は文言だけで再試行がなく、投稿／メディアのエラー分岐にはあった。
   if (userError) {
     return (
       <div className="flex-1 flex items-center justify-center text-muted">
         {userError?.status === 404 ? "ユーザーが見つかりませんでした" : "読み込みに失敗しました"}
+        <button className="underline ml-2" onClick={() => mutate()}>再読み込み</button>
       </div>
     );
   }
@@ -587,8 +653,10 @@ export default function ProfilePage() {
             )}
           </div>
           <div className="text-muted">@{normalizeHandle(user.username)}</div>
-          {/* Discord風アクティビティ表示: 今していることを全件出す (最大3件)。 */}
-          {user?.id && (activities[user.id] || []).length > 0 && (
+          {/* Discord風アクティビティ表示: 今していることを全件出す (最大3件)。
+              2026-12-10 連続スイープ 1541 #2: ブロックされた相手・鍵アカの
+              非フォロワーには表示しない (API 側でもゲート済みの二重ガード)。 */}
+          {user?.id && !user.blockedByThem && canViewPosts && (activities[user.id] || []).length > 0 && (
             <div className="mt-1 space-y-0.5">
               {activities[user.id].map((a, i) => (
                 <div key={i} className="text-sm" title={activityText(a)}>{activityText(a)}</div>
@@ -616,7 +684,10 @@ export default function ProfilePage() {
                       <Link2 size={14} /> {user.website.replace(/^https?:\/\//, "")}
                     </a>
                   )}
-                  {user.birthday && <span className="inline-flex items-center gap-1"><Cake size={14} /> 誕生日: {new Date(user.birthday).getMonth() + 1}月{new Date(user.birthday).getDate()}日</span>}
+                  {/* 2026-12-10 日次 #19: 誕生日は UTC で表示する。API は UTC 午前0時の
+                      ISO 文字列を返すため、ローカル時刻（getMonth/getDate）では
+                      UTC マイナス圏で前日になった。同じページに他の誕生日表示はない。 */}
+                  {user.birthday && <span className="inline-flex items-center gap-1"><Cake size={14} /> 誕生日: {new Date(user.birthday).getUTCMonth() + 1}月{new Date(user.birthday).getUTCDate()}日</span>}
                 </div>
               )}
             </>
@@ -639,10 +710,11 @@ export default function ProfilePage() {
             <span><strong>{user._count.posts}</strong> <span className="text-muted">投稿</span></span>
           </div>
           {/* サイトの工夫 2026-11-26 Team A: 連続投稿日数バッジ。
-              投稿タブの取得済み投稿から計算する（いいね・返信タブでは出さない）。 */}
+              2026-12-10 日次 #10: サーバー計算の日数（streak API）を優先し、
+              API が取れないときだけ取得済み投稿からの計算にフォールバックする。 */}
           {tab === "posts" && (
             <div className="mt-3">
-              <StreakBadge posts={[...(postsList || []), ...extraPosts]} />
+              <StreakBadge days={streakData?.days} posts={[...(postsList || []), ...extraPosts]} />
             </div>
           )}
         </div>
@@ -685,11 +757,19 @@ export default function ProfilePage() {
           (従来は一覧全体が .profile-tabs 内で、sticky が実質働かなかった) */}
       <div className="profile-posts">
         {!canViewPosts ? (
-          <EmptyState
-            art="🔒"
-            title="このアカウントの投稿は非公開です"
-            sub="フォローが承認されると、ここに投稿が並びます。"
-          />
+          user.blockedByThem ? (
+            <EmptyState
+              art="🚫"
+              title="このユーザーからブロックされています"
+              sub="ブロックされているため、このアカウントの投稿を表示できません。"
+            />
+          ) : (
+            <EmptyState
+              art="🔒"
+              title="このアカウントの投稿は非公開です"
+              sub="フォローが承認されると、ここに投稿が並びます。"
+            />
+          )
         ) : tab === "media" ? (
           <div key="media" className="animate-fade-in p-1.5">
             {!mediaPosts && !mediaError && (

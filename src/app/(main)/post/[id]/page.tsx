@@ -21,6 +21,24 @@ const fetcher = async (url: string) => {
   return r.json();
 };
 
+// 2026-12-09 連続スイープ 1941 #10: ホームの stripHiddenQuote と同型。
+// ライブで届いた返信の引用先作者がミュート／ブロック／「興味なし」対象なら、
+// 行自体は残して引用枠だけ隠す (REST は詳細 GET の canView で隠すため
+// リロードで直るが、ライブ追加分は REST を通らないためここで落とす)。
+// 判定に使う ID 集合は詳細ページ側の replyFilter (/api/me/blocks・/api/feed/hide) と同じ。
+const stripHiddenQuote = (
+  reply: any,
+  f: { hiddenPostIds: Set<string>; mutedAuthorIds: Set<string>; blockedAuthorIds: Set<string>; hiddenAuthorIds: Set<string> }
+) => {
+  const q = reply?.quotePost;
+  if (!q) return reply;
+  const qAuthorId = q.author?.id || q.authorId;
+  if (f.hiddenPostIds.has(q.id) || (qAuthorId && (f.mutedAuthorIds.has(qAuthorId) || f.blockedAuthorIds.has(qAuthorId) || f.hiddenAuthorIds.has(qAuthorId)))) {
+    return { ...reply, quotePost: null, quoteHidden: true };
+  }
+  return reply;
+};
+
 // 投稿詳細 + スレッド(返信)表示ページ
 export default function PostThreadPage() {
   const params = useParams();
@@ -36,7 +54,19 @@ export default function PostThreadPage() {
   useEffect(() => {
     if (!post?.id) return;
     fetch(`/api/posts/${post.id}/view`, { method: "POST" })
-      .then(() => mutate())
+      // 2026-12-09 連続スイープ 1941 #17: カウントされなかった閲覧でも無条件に
+      // 詳細全体を再取得していた (mutate() は祖先＋返信 BFS 付きの重い GET)。
+      // レスポンスは { ok, counted, viewCount } を返すため、viewCount が
+      // 返ってきたらローカルに反映するだけにし、viewCount が無い場合に
+      // 限って counted のときだけ mutate() する。
+      .then((r) => r.json().catch(() => ({})))
+      .then((d: any) => {
+        if (typeof d?.viewCount === "number") {
+          mutate((cur: any) => (cur ? { ...cur, viewCount: d.viewCount } : cur), false);
+        } else if (d?.counted) {
+          mutate();
+        }
+      })
       .catch(() => {});
   }, [post?.id]);
   // 2026-11-21 B8 #1: ライブ返信の表示可否判定に使う設定
@@ -125,6 +155,10 @@ export default function PostThreadPage() {
         router.push("/home");
         return;
       }
+      // 2026-12-10 連続スイープ 1141 #10: 表示中のスレッド外の投稿の
+      // 削除では再取得しない (onUpdated と同じガード。threadPostIdsRef は
+      // 表示中の投稿・祖先・返信・引用先の id 集合)。
+      if (!threadPostIdsRef.current.has(deletedId)) return;
       setExtraReplies((prev) => prev.filter((x: any) => x.id !== deletedId));
       mutate();
     };
@@ -134,6 +168,36 @@ export default function PostThreadPage() {
       const updatedId = typeof updated === "string" ? updated : updated?.id;
       if (!updatedId) return;
       if (updatedId === postId || threadPostIdsRef.current.has(updatedId)) mutate();
+      // 2026-12-10 連続スイープ 0341 #1: 先頭 100 件超の返信は post.replies
+      // ではなく extraReplies にあるため、mutate() の再取得だけでは古いまま残る。
+      // 編集された返信が extraReplies にある場合はその場で置き換える
+      // (post.replies 側は再取得で更新される)。ホームの onUpdated と同じく
+      // 閲覧者別の値 (liked 等) と _count.replies は手元のものを残す。
+      // 配信が文字列 (id のみ) のときはマージできないため再取得に任せる。
+      if (typeof updated === "object" && updated) {
+        setExtraReplies((prev) => {
+          if (!prev.some((x: any) => x.id === updatedId)) return prev;
+          return prev.map((x: any) => {
+            if (x.id !== updatedId) return x;
+            const merged = {
+              ...x,
+              ...updated,
+              _count: updated._count
+                ? { ...updated._count, replies: updated._count.replies ?? x._count?.replies }
+                : x._count,
+              reactions: updated.reactions ?? x.reactions,
+              liked: updated.liked ?? x.liked,
+              reposted: updated.reposted ?? x.reposted,
+              bookmarked: updated.bookmarked ?? x.bookmarked,
+              poll: updated.poll
+                ? { ...updated.poll, myVotes: x.poll?.myVotes ?? updated.poll.myVotes }
+                : x.poll,
+              replyToUsername: (updated as any).replyToUsername ?? x.replyToUsername,
+            };
+            return stripHiddenQuote(merged, replyFilterRef.current);
+          });
+        });
+      }
     };
     // 11:41 #2: 他人の新規返信をライブで届ける。サーバー側が
     // 返信作成時に `post:reply` ({ post, rootPostId }、post は整形済み返信投稿で
@@ -148,20 +212,32 @@ export default function PostThreadPage() {
       const isDirect = reply.parentId === postId;
       // 2026-11-21 B8 #5: ネストした返信（返信への返信）は rootPostId で判定する。
       const isNested = !isDirect && payload?.rootPostId === postId;
-      if (!isDirect && !isNested) return;
+      // 2026-12-10 連続スイープ 1941 #4: 表示中の投稿が返信 (X) のとき、X の
+      // 子孫への新規返信は rootPostId が真のルートのため従来は破棄されて
+      // いた。pushPostReply が載せる祖先チェーン (ancestorIds) に postId が
+      // 含まれれば受け取る (無関係なスレッドの返信はチェーンに含まれない)。
+      const isDescendant =
+        !isDirect &&
+        !isNested &&
+        Array.isArray(payload?.ancestorIds) &&
+        payload.ancestorIds.includes(postId);
+      if (!isDirect && !isNested && !isDescendant) return;
       mutate();
       // 2026-11-20 19:41 #3: 101件目以降の返信は先頭ページ (100件) に入らないため
       // mutate() の再取得だけでは表示されない。ライブで届いた返信は extraReplies
       // へ追加する (allReplies の重複排除で、再取得後に先頭ページに入った分は
       // 二重表示にならない)。ネスト返信は replyToUsername を現在の
       // スレッドから引く（無ければ付けない）。
-      const withReplyTo = isNested
+      const withReplyTo = isNested || isDescendant
         ? (() => {
             const parentAuthor = threadAuthorByIdRef.current.get(reply.parentId);
             return parentAuthor?.username ? { ...reply, replyToUsername: parentAuthor.username } : reply;
           })()
         : reply;
-      setExtraReplies((prev) => (prev.some((x: any) => x.id === reply.id) ? prev : [...prev, withReplyTo]));
+      // 2026-12-09 連続スイープ 1941 #10: 引用先作者が除外対象なら引用枠だけ隠す
+      // (ホームの stripHiddenQuote と同型。REST 再取得分はサーバー側で既に隠れている)。
+      const stripped = stripHiddenQuote(withReplyTo, replyFilterRef.current);
+      setExtraReplies((prev) => (prev.some((x: any) => x.id === reply.id) ? prev : [...prev, stripped]));
     };
     // 11:41 #14: 公開範囲を狭められた投稿の即時反映 (ホームの
     // onVisibilityNarrowed と同じペイロード { postId, authorId }、
@@ -172,6 +248,9 @@ export default function PostThreadPage() {
       const narrowedId = payload?.postId;
       if (!narrowedId) return;
       if (payload?.authorId && payload.authorId === session?.user?.id) return;
+      // 2026-12-10 連続スイープ 1141 #10: 表示中のスレッド外の投稿の
+      // 公開範囲変更では再取得しない (onUpdated・onDeleted と同じガード)。
+      if (narrowedId !== postId && !threadPostIdsRef.current.has(narrowedId)) return;
       if (narrowedId !== postId) {
         setExtraReplies((prev) => prev.filter((x: any) => x.id !== narrowedId));
       }
@@ -191,12 +270,21 @@ export default function PostThreadPage() {
   }, [postId, session?.user?.id]);
   // 2026-11-29 連続スイープ 1941 #20: post:counts を詳細ページ側でも購読し、
   // 返信へのいいね直後に「話題の順」の並びへ反映させる (SWR 再取得を待たない)。
-  // ペイロードは { postId, likes, reposts, quotes? } (replies は含まないため
-  // 返信件数は SWR 値のまま)。
+  // ペイロードは { postId, likes, reposts, quotes? }。replies は限定返信の作成時に
+  // だけ送られ (posts/route.ts:2382-2392)、そのときは下で mutate() する
+  // (2026-12-10 連続スイープ 0341 #2)。
   useEffect(() => {
     const s = getSocket();
     const onCounts = (payload: any) => {
       if (!payload?.postId) return;
+      // 2026-12-10 連続スイープ 0341 #2: 限定返信の作成時は本文を含まない
+      // post:counts { postId, replies } だけが送られる (posts/route.ts:2382-2392)。
+      // 表示中の投稿への返信件数なら詳細 SWR を再取得し、限定返信を表示に
+      // 反映させる (内容は送られてこないため漏洩はない)。件数以外の
+      // post:counts では再取得しない。replies があるときだけ mutate() する。
+      if (payload.postId === postId && typeof payload.replies === "number") {
+        mutate();
+      }
       setLiveCounts((prev) => {
         const next = { ...(prev[payload.postId] || {}) };
         if (typeof payload.likes === "number") next.likes = payload.likes;
@@ -208,7 +296,8 @@ export default function PostThreadPage() {
     return () => {
       s.off("post:counts", onCounts);
     };
-  }, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [postId]);
   const nextRepliesCursor = extraCursor === undefined ? (post?.repliesNextCursor ?? null) : extraCursor;
   const loadMoreReplies = async () => {
     if (!nextRepliesCursor || loadingMoreReplies) return;
@@ -235,7 +324,7 @@ export default function PostThreadPage() {
   // ミュートワード／「興味なし」対象の返信が先頭 100 件には素通りしていた。
   const allReplies = useMemo(() => {
     const seen = new Set<string>();
-    return [...(post?.replies || []).filter((r: any) => !isHiddenReply(r, replyFilter)), ...extraReplies.filter((r: any) => !isHiddenReply(r, replyFilter))].filter((r: any) => {
+    return [...(post?.replies || []).filter((r: any) => !isHiddenReply(r, replyFilter)).map((r: any) => stripHiddenQuote(r, replyFilter)), ...extraReplies.filter((r: any) => !isHiddenReply(r, replyFilter)).map((r: any) => stripHiddenQuote(r, replyFilter))].filter((r: any) => {
       if (seen.has(r.id)) return false;
       seen.add(r.id);
       return true;

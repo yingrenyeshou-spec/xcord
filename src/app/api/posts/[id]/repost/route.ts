@@ -14,6 +14,93 @@ import { shapePoll } from "@/lib/pollTypes";
 // pushPostCounts は realtimeNotify.ts に集約 (2026-11-20 バックエンド小修正)。
 // 別班がホーム／詳細ページ側で `post:counts`（{ postId, likes, reposts }）を購読する。
 
+// 2026-12-10 連続スイープ 1141 #5: リポスターを含むリストの「所有者」
+// (リストタブの閲覧者) のうち、元投稿を見られる人だけを返す。
+// リストTLの REST はリポスト行を userId in feedVisibleMemberIds +
+// visibilityWhere (+鍵アカはフォロー) で返すため、それと同じ条件で絞る。
+// 配信先はリストのメンバー全員ではなく所有者 (ホームのリストタブは所有者の
+// もの。公開リストの所有者以外への閲覧は配信先が特定できないため対象外)。
+// ミュート／ブロック／feedHide した所有者へは送らない (REST でも出ない)。
+// 取得に失敗したときは [] を返し、漏らすより届かない方を選ぶ。
+async function getListOwnerTargets(params: {
+  reposterId: string;
+  authorId: string;
+  authorIsPrivate: boolean;
+  visibility: string;
+  postId: string;
+}): Promise<string[]> {
+  try {
+    const { reposterId, authorId, authorIsPrivate, visibility, postId } = params;
+    const lists = await prisma.userList
+      .findMany({ where: { members: { some: { userId: reposterId } } }, select: { ownerId: true } })
+      .catch(() => [] as { ownerId: string }[]);
+    const ownerIds = [...new Set(lists.map((l) => l.ownerId))].filter((id) => id !== reposterId);
+    if (ownerIds.length === 0) return [];
+    // 元投稿の閲覧可否 (リストTLの visibilityWhere + 鍵アカ条件と同じ)。
+    // followers: 所有者が作者をフォロー (または作者本人・管理者)。
+    // close: 所有者が作者の親しい友達で、作者が鍵アカならフォローも必要
+    // (または作者本人・管理者)。
+    const admins = await prisma.user
+      .findMany({ where: { id: { in: ownerIds }, isAdmin: true }, select: { id: true } })
+      .catch(() => [] as { id: string }[]);
+    const viewable = new Set<string>(admins.map((a) => a.id));
+    if (ownerIds.includes(authorId)) viewable.add(authorId);
+    if (visibility === "followers") {
+      const follows = await prisma.follow
+        .findMany({ where: { followerId: { in: ownerIds }, followingId: authorId }, select: { followerId: true } })
+        .catch(() => [] as { followerId: string }[]);
+      for (const f of follows) viewable.add(f.followerId);
+    } else if (visibility === "close") {
+      const [closeFriends, follows] = await Promise.all([
+        prisma.closeFriend
+          .findMany({ where: { ownerId: authorId, targetId: { in: ownerIds } }, select: { targetId: true } })
+          .catch(() => [] as { targetId: string }[]),
+        authorIsPrivate
+          ? prisma.follow
+              .findMany({ where: { followerId: { in: ownerIds }, followingId: authorId }, select: { followerId: true } })
+              .catch(() => [] as { followerId: string }[])
+          : Promise.resolve([] as { followerId: string }[]),
+      ]);
+      const followerIds = new Set(follows.map((f) => f.followerId));
+      for (const cf of closeFriends) {
+        if (!authorIsPrivate || followerIds.has(cf.targetId)) viewable.add(cf.targetId);
+      }
+    } else {
+      return [];
+    }
+    if (viewable.size === 0) return [];
+    const viewableIds = [...viewable];
+    // リストTLと同じ除外: 所有者がリポスター／作者をミュート・ブロック
+    // (双方向) した、または「興味なし」にした場合は送らない。
+    const [mutes, blocksOut, blocksIn, hides] = await Promise.all([
+      prisma.mute
+        .findMany({ where: { muterId: { in: viewableIds }, mutedId: { in: [reposterId, authorId] } }, select: { muterId: true } })
+        .catch(() => [] as { muterId: string }[]),
+      prisma.block
+        .findMany({ where: { blockerId: { in: viewableIds }, blockedId: { in: [reposterId, authorId] } }, select: { blockerId: true } })
+        .catch(() => [] as { blockerId: string }[]),
+      prisma.block
+        .findMany({ where: { blockerId: { in: [reposterId, authorId] }, blockedId: { in: viewableIds } }, select: { blockedId: true } })
+        .catch(() => [] as { blockedId: string }[]),
+      prisma.feedHide
+        .findMany({
+          where: { userId: { in: viewableIds }, OR: [{ authorId: { in: [reposterId, authorId] } }, { postId }] },
+          select: { userId: true },
+        })
+        .catch(() => [] as { userId: string }[]),
+    ]);
+    const excluded = new Set<string>([
+      ...mutes.map((m) => m.muterId),
+      ...blocksOut.map((b) => b.blockerId),
+      ...blocksIn.map((b) => b.blockedId),
+      ...hides.map((h) => h.userId),
+    ]);
+    return viewableIds.filter((id) => !excluded.has(id));
+  } catch {
+    return [];
+  }
+}
+
 // 件数は既存の _count と同じ数え方：いいねは ❤️ の PostReaction 行数、
 // リポストは Repost 行数。
 async function getPostCounts(postId: string) {
@@ -163,6 +250,19 @@ export async function POST(_: Request, context: { params: Promise<{ id: string }
   if (post.visibility === "public") {
     pushPost(repostPayload);
   }
+  // 2026-12-10 連続スイープ 1941 #7: 鍵アカのリポスト (公開投稿) も
+  // フォロワーへ targeted 配信する。pushPost は guardTimelinePost が
+  // repostedBy.isPrivate で落とすため、鍵アカのリポスト行は誰にもライブで
+  // 届かなかった。REST の fetchFeedReposts はリポスターの鍵アカを除外しない
+  // ためリロードすると出る、という食い違いがあった。送り先は DB のフォロワー
+  // (＋行為者本人。followers 分岐の 2026-12-06 日次 #3 と同じ) で検証済みの
+  // ため allowPrivateAuthor を付ける。公開投稿のため元投稿の可視性での絞り込みは不要。
+  if (post.visibility === "public" && (reposter as any)?.isPrivate) {
+    const targets = await prisma.follow
+      .findMany({ where: { followingId: userId }, select: { followerId: true } })
+      .catch(() => [] as { followerId: string }[]);
+    pushPostToUsers(repostPayload, [...targets.map((t) => t.followerId), userId], { allowPrivateAuthor: true });
+  }
   // 2026-12-04 連続スイープ 1141 #2: フォロワー限定のリポストもライブ配信する。
   // 送り先はリポストした人のフォロワーのうち、元投稿も見られる人
   // (元投稿の作者のフォロワー) だけに絞る。リポストした人のフォロワー全員へ
@@ -179,7 +279,19 @@ export async function POST(_: Request, context: { params: Promise<{ id: string }
     ]);
     const authorFollowerIds = new Set(authorFollowers.map((f) => f.followerId));
     const targets = reposterFollowers.filter((f) => authorFollowerIds.has(f.followerId)).map((f) => f.followerId);
-    pushPostToUsers(repostPayload, [...targets, userId]);
+    // 2026-12-10 連続スイープ 1141 #5: リポスターをフォローしていない
+    // リスト所有者 (元投稿を見られる人) にもライブで届ける。送り先は
+    // getListOwnerTargets で閲覧権限・除外まで検証済み。
+    // 2026-12-10 連続スイープ 1141 #2: 送り先が検証済みのため、鍵アカの
+    // 作者／リポスターでも落とさず送る。
+    const listTargets = await getListOwnerTargets({
+      reposterId: userId,
+      authorId: post.authorId,
+      authorIsPrivate: post.author?.isPrivate ?? false,
+      visibility: "followers",
+      postId,
+    });
+    pushPostToUsers(repostPayload, [...targets, userId, ...listTargets], { allowPrivateAuthor: true });
   }
   // 2026-12-06 日次 #3: close / self 限定のリポストにも配信経路を作る
   // (従来は無く、リロード時の REST 取得にしか出なかった)。
@@ -192,11 +304,20 @@ export async function POST(_: Request, context: { params: Promise<{ id: string }
     ]);
     const authorCloseFriendIds = new Set(authorCloseFriends.map((f) => f.targetId));
     const targets = reposterFollowers.filter((f) => authorCloseFriendIds.has(f.followerId)).map((f) => f.followerId);
-    pushPostToUsers(repostPayload, [...targets, userId]);
+    // 2026-12-10 連続スイープ 1141 #5: followers 分岐と同じく、リポスターを
+    // フォローしていないリスト所有者 (元投稿を見られる人) にも届ける。
+    const listTargets = await getListOwnerTargets({
+      reposterId: userId,
+      authorId: post.authorId,
+      authorIsPrivate: post.author?.isPrivate ?? false,
+      visibility: "close",
+      postId,
+    });
+    pushPostToUsers(repostPayload, [...targets, userId, ...listTargets], { allowPrivateAuthor: true });
   }
   // self は行為者本人しか見られないため、本人だけに送る。
   if (post.visibility === "self") {
-    pushPostToUsers(repostPayload, [userId]);
+    pushPostToUsers(repostPayload, [userId], { allowPrivateAuthor: true });
   }
   // 2026-11-20 11:41 #10: リポスト作成でも最新の件数を配信する。
   const createdCounts = await getPostCounts(postId);

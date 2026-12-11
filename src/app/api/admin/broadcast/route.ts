@@ -5,6 +5,7 @@ import { pushNotification } from "@/lib/realtimeNotify";
 import { requireAdminSession } from "@/lib/requireAdmin";
 import { getNotifyExcludedRecipientIds } from "@/lib/notifyPrefs";
 import { forbiddenControlChars } from "@/lib/validation";
+import { logAudit } from "@/lib/auditLog";
 
 export async function POST(req: Request) {
   // C5: JWT クレームではなく DB の isAdmin を再確認する
@@ -102,6 +103,16 @@ export async function POST(req: Request) {
       )
     );
   }
+
+  // 2026-12-10 日次 #1: サイト管理者の操作を監査ログに残す (serverId は NULL)。
+  await logAudit({
+    actorId: session.user.id,
+    action: "admin.broadcast",
+    targetType: "post",
+    targetId: post.id,
+    targetName: content.slice(0, 50),
+    details: { recipientCount: recipients.length },
+  });
 
   return NextResponse.json({ ...post, reactions: [], liked: false, reposted: false });
 }

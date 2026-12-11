@@ -9,8 +9,11 @@ import { prismaErrorResponse } from "@/lib/apiErrors";
 import { pushDmMessage } from "@/lib/realtimeNotify";
 import { hasActiveTimeout } from "@/lib/timeout";
 import { declinedHiddenPartnerIds, ensureDMRequest } from "@/lib/dmRequests";
+import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 import { encrypt } from "@/lib/dmCrypto";
 import { decryptMessage, decryptMessages, getDmExpiresAt, notExpiredWhere } from "@/lib/dmPrivacy";
+import { parseQuery } from "@/lib/messageSearchQuery";
+import { getAttachmentKind } from "@/lib/attachments";
 
 // 引用元 (replyTo) にも期限切れフィルタを付ける (V-M5)。notExpiredWhere() は
 // 呼び出し時の時刻で評価する必要があるため、include は関数化する。
@@ -139,14 +142,57 @@ export async function GET(req: Request, context: { params: Promise<{ userId: str
     if (isRateLimited(`dm-msg-search:${me}`, 30, 60_000)) {
       return NextResponse.json({ error: "検索回数が多すぎます。少し待ってください" }, { status: 429 });
     }
+    // 2026-12-11 連続スイープ 1341 #6: グループ検索と同じ parseQuery
+    // (has:/from:/since:/until: 演算子。誤用は 400 で知らせる)。
+    // 従来はクエリ全体を小文字化して部分一致するだけで、演算子は無言で
+    // 0 件になっていた。
+    const parsed = parseQuery(qParam);
+    if (parsed.error) return NextResponse.json({ error: parsed.error }, { status: 400 });
+    const { text, from, since, until, has } = parsed;
+    if (!text && !from && !since && !until && !has) return NextResponse.json({ results: [], hasMore: false });
+    // グループ検索と同じく、from: のユーザーが存在しないときは 400。
+    // 1:1 の会話のため、存在するが会話の相手でない from: は
+    // フィルタで 0 件になる (誤用ではないため 400 にしない)。
+    if (from) {
+      const fromExists = await prisma.user.findFirst({
+        where: {
+          OR: [
+            { username: { contains: from, mode: "insensitive" } },
+            { displayName: { contains: from, mode: "insensitive" } },
+          ],
+        },
+        select: { id: true },
+      });
+      if (!fromExists) return NextResponse.json({ error: `from: に指定したユーザーが見つかりません: ${from}` }, { status: 400 });
+    }
     const pairWhere = {
       OR: [
         { senderId: me, receiverId: other },
         { senderId: other, receiverId: me },
       ],
     };
+    // 2026-12-09 日次 #4: ?q= にも before／beforeId カーソルを付ける。
+    // 従来は常に直近 500 件の窓だけを見て最大 50 件で打ち切り、続きを取る
+    // 手段が無かった。カーソルがあれば窓を古い方へずらして次の 500 件を見る。
+    // before の 400 判定は上の共通処理で済ませてある。
     const window_ = await prisma.directMessage.findMany({
-      where: { AND: [pairWhere, notExpiredWhere()] },
+      where: {
+        AND: [
+          pairWhere,
+          ...(beforeDate
+            ? [
+                beforeIdParam
+                  ? { OR: [{ createdAt: { lt: beforeDate } }, { createdAt: beforeDate, id: { lt: beforeIdParam } }] }
+                  : { createdAt: { lt: beforeDate } },
+              ]
+            : []),
+          notExpiredWhere(),
+          // since:/until: はグループ検索と同じく DB 側で日付絞り込みする。
+          ...(since || until
+            ? [{ createdAt: { ...(since ? { gte: since } : {}), ...(until ? { lte: until } : {}) } }]
+            : []),
+        ],
+      },
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       take: 500,
       include: {
@@ -155,10 +201,61 @@ export async function GET(req: Request, context: { params: Promise<{ userId: str
         ...replyInclude(),
       },
     });
-    const needle = qParam.toLowerCase();
-    const matched = decryptMessages(window_).filter((m: any) => (m.content || "").toLowerCase().includes(needle));
+    const needle = text ? text.toLowerCase() : null;
+    // 2026-12-09 日次 #13: 「画像」「写真」「添付」等の検索語は添付あり
+    // メッセージにもヒットさせる（チャンネル検索 2026-12-08 #20 と同型）。
+    // 従来は本文のみの includes 判定で、本文が空の画像・GIF・ボイスだけの
+    // メッセージは一致し得なかった。
+    const wantsAttachment = !!needle && /^(画像|写真|添付|イメージ|images?|photos?|pics?|動画|ビデオ|videos?|ファイル|files?)$/i.test(needle);
+    const hasAttachment = (m: any) => (Array.isArray(m.images) && m.images.length > 0) || !!m.imageUrl;
+    // 2026-12-10 連続スイープ 0541 #9 [Low]: 「ボイス」「音声」等の検索語は
+    // ボイスメッセージにもヒットさせる。ボイスは本文空＋#voice 付き URL で
+    // 保存されるため本文検索では一致し得ない（日次 #13 の残り）。
+    // 添付全般ではなく #voice 付きのものだけを対象にする（「ボイス」で
+    // 画像までヒットしないようにする）。
+    const wantsVoice = !!needle && /^(ボイス|音声|voice|audio)$/i.test(needle);
+    const hasVoice = (m: any) =>
+      [...(Array.isArray(m.images) ? m.images : []), ...(m.imageUrl ? [m.imageUrl] : [])].some(
+        (u: any) => typeof u === "string" && u.includes("#voice")
+      );
+    // 「画像」等の添付検索はボイスだけのメッセージにヒットさせない
+    // （ボイスも images に URL を持つため、区別しないと「画像」でボイス
+    // まで返ってしまう。ボイスは上の wantsVoice 側の語で探す）。
+    const hasNonVoiceAttachment = (m: any) =>
+      [...(Array.isArray(m.images) ? m.images : []), ...(m.imageUrl ? [m.imageUrl] : [])].some(
+        (u: any) => typeof u === "string" && !u.includes("#voice")
+      );
+    // 演算子のみの検索 (text なし) では本文フィルタを掛けず、from:/has:
+    // だけで絞る。「画像」「ボイス」等の単語の特別扱いは残す。
+    const fromNeedle = from ? from.toLowerCase() : null;
+    const matched = decryptMessages(window_).filter((m: any) => {
+      if (fromNeedle) {
+        const name = `${m.sender?.username || ""} ${m.sender?.displayName || ""}`.toLowerCase();
+        if (!name.includes(fromNeedle)) return false;
+      }
+      if (needle) {
+        const contentHit = (m.content || "").toLowerCase().includes(needle);
+        const attachmentHit = wantsAttachment && hasAttachment(m) && hasNonVoiceAttachment(m);
+        const voiceHit = wantsVoice && hasVoice(m);
+        if (!contentHit && !attachmentHit && !voiceHit) return false;
+      }
+      // 2026-12-07 連続スイープ 2141 #5 と同型の has: 判定
+      // (グループ検索・チャンネル検索と同じ getAttachmentKind)。
+      if (has) {
+        const urls = [...(Array.isArray(m.images) ? m.images : []), ...(m.imageUrl ? [m.imageUrl] : [])];
+        if (has === "image" && !urls.some((u) => getAttachmentKind(u) === "image")) return false;
+        if (has === "video" && !urls.some((u) => getAttachmentKind(u) === "video")) return false;
+        if (has === "file" && !urls.some((u) => getAttachmentKind(u) === "file")) return false;
+        if (has === "link" && !/https?:\/\/\S+/.test(m.content || "")) return false;
+        if (has === "voice" && !urls.some((u: any) => typeof u === "string" && u.includes("#voice"))) return false;
+      }
+      return true;
+    });
     const results = await withReplyTombstones(matched.slice(0, 50));
-    return NextResponse.json({ results, hasMore: matched.length > 50, windowLimited: window_.length >= 500, searched: window_.length });
+    // hasMore: 51件目以降がある場合に加え、窓が満杯（500件）で一致が
+    // 残っている場合も true にする（窓より古い一致がまだある可能性がある。
+    // チャンネル検索 2026-12-09 連続スイープ 0741 #6 と同型）。
+    return NextResponse.json({ results, hasMore: matched.length > 50 || (window_.length >= 500 && matched.length > 0), windowLimited: window_.length >= 500, searched: window_.length });
   }
 
   // 2026-11-17 13:41 #2: around — 指定メッセージを含む前後 12 件＋対象（計 25 件）。
@@ -296,7 +393,16 @@ export async function POST(req: Request, context: { params: Promise<{ userId: st
     return NextResponse.json({ error: "メッセージの送信間隔が短すぎます" }, { status: 429 });
   }
 
-  const parsed = dmCreateSchema.safeParse(await req.json().catch(() => null));
+  // 2026-12-09 日次 #12: 生 req.json() を parseJsonBody に寄せる (1MB 上限・413)。
+  // DM編集ルートと同じ方式。
+  let rawBody: unknown;
+  try {
+    rawBody = await parseJsonBody(req);
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    throw e;
+  }
+  const parsed = dmCreateSchema.safeParse(rawBody ?? null);
   if (!parsed.success) return NextResponse.json({ error: "入力内容が不正です" }, { status: 400 });
   const body = parsed.data;
   const content = body.content;

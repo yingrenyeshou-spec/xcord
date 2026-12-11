@@ -45,14 +45,21 @@ export default function HashtagPage() {
   // 2026-11-29 連続スイープ 2341 #5: 「もっと見る」の世代ガード。タグ
   // 切替で世代を進め、飛行中の旧タグの応答は破棄する。
   const loadMoreSeqRef = useRef(0);
+  // 2026-12-09 連続スイープ 1541 #10: 読み切りフラグ。loadMore で hasMore
+  // が false になった後、ページ1の再取得（mutate・フォーカス再検証）で
+  // hasMore が true に戻らないよう、別 state で保持する。
+  const exhaustedRef = useRef(false);
   useEffect(() => {
     setExtraPosts([]);
     setHasMore(true);
     setMoreError(false);
+    exhaustedRef.current = false;
     loadMoreSeqRef.current++;
   }, [tag]);
   useEffect(() => {
-    if (posts) setHasMore(postsHasMore);
+    // 2026-12-09 連続スイープ 1541 #10: 読み切り後はページ1の再取得で
+    // hasMore を true に戻さない（exhaustedRef が立っている間は false のまま）。
+    if (posts) setHasMore(exhaustedRef.current ? false : postsHasMore);
   }, [posts]);
   // 2026-11-23 0341 #12: 削除後の再取得で先頭ページが詰まると、旧追加分の
   // 先頭が両方に残って二重表示になるため、描画時に id で dedup する
@@ -77,6 +84,9 @@ export default function HashtagPage() {
         return [...prev, ...list.filter((p: any) => !existing.has(p.id))];
       });
       setHasMore(data?.hasMore ?? list.length >= 50);
+      // 2026-12-09 連続スイープ 1541 #10: 読み切ったら exhausted を立て、
+      // ページ1の再取得で hasMore が復活しないようにする。
+      if ((data?.hasMore ?? list.length >= 50) === false) exhaustedRef.current = true;
     } catch {
       setMoreError(true);
     } finally {

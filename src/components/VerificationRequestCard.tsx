@@ -13,13 +13,23 @@ const fetcher = async (url: string) => {
 
 // 認証バッジの申請カード（B-48）。設定ページのプライバシータブに置く。
 export default function VerificationRequestCard() {
-  const { data, error: loadError, mutate } = useSWR<any>("/api/me/verification-request", fetcher);
+  const { data, error: loadError, mutate } = useSWR<any>("/api/me/verification-request", fetcher, { shouldRetryOnError: false });
   const [reason, setReason] = useState("");
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
   const isVerified = !!data?.isVerified;
   const request = data?.request;
+  // 2026-12-09 連続スイープ 1541 #6: 却下から7日間は再申請できない
+  // （サーバーは 400）。reviewedAt（無ければ createdAt）から残日数を
+  // 計算し、期間中はフォームを出さず「○日後に再申請できます」と出す。
+  const rejectedAtMs = request?.status === "rejected"
+    ? new Date(request.reviewedAt ?? request.createdAt ?? 0).getTime()
+    : NaN;
+  const reapplyInDays = Number.isNaN(rejectedAtMs)
+    ? 0
+    : Math.ceil((rejectedAtMs + 7 * 24 * 60 * 60 * 1000 - Date.now()) / (24 * 60 * 60 * 1000));
+  const reapplyBlocked = request?.status === "rejected" && reapplyInDays > 0;
 
   const submit = async () => {
     if (!reason.trim()) return;
@@ -76,21 +86,27 @@ export default function VerificationRequestCard() {
             <div className="flex items-start gap-2 text-sm">
               <XCircle size={16} className="text-red-400 shrink-0 mt-0.5" />
               <div>
-                前回の申請は却下されました{request.adminNote ? `（${request.adminNote}）` : ""}。内容を見直して再度申請できます。
+                前回の申請は却下されました{request.adminNote ? `（${request.adminNote}）` : ""}。{reapplyBlocked ? `あと${reapplyInDays}日で再申請できます。` : "内容を見直して再度申請できます。"}
               </div>
             </div>
           )}
-          <textarea
-            className="input min-h-[80px] w-full"
-            maxLength={500}
-            placeholder="なぜ認証が必要か、活動内容や公式サイトなどがあれば書いてください"
-            value={reason}
-            onChange={(e) => setReason(e.target.value)}
-          />
-          {error && <div className="text-sm text-red-400">{error}</div>}
-          <button className="btn" onClick={submit} disabled={submitting || !reason.trim()}>
-            {submitting ? "申請中…" : "認証バッジを申請する"}
-          </button>
+          {reapplyBlocked ? (
+            <div className="text-sm text-muted">再申請は{reapplyInDays}日後にできるようになります。</div>
+          ) : (
+            <>
+              <textarea
+                className="input min-h-[80px] w-full"
+                maxLength={500}
+                placeholder="なぜ認証が必要か、活動内容や公式サイトなどがあれば書いてください"
+                value={reason}
+                onChange={(e) => setReason(e.target.value)}
+              />
+              {error && <div className="text-sm text-red-400">{error}</div>}
+              <button className="btn" onClick={submit} disabled={submitting || !reason.trim()}>
+                {submitting ? "申請中…" : "認証バッジを申請する"}
+              </button>
+            </>
+          )}
         </div>
       )}
     </div>

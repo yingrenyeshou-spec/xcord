@@ -165,8 +165,70 @@ export async function POST(req: Request, context: { params: Promise<{ username: 
     where: {
       recipientId: session.user.id,
       actorId: target.id,
-      type: { in: ["like", "reaction", "repost", "mention", "follow", "game_hosted", "group_invite", "group_admin_promoted", "group_admin_demoted", "group_owner_transferred", "group_call_started", "friend_accepted"] },
+      type: { in: ["like", "reaction", "repost", "mention", "follow", "game_hosted", "group_invite", "group_admin_promoted", "group_admin_demoted", "group_owner_transferred", "group_call_started", "group_call_ended", "friend_accepted"]},
     },
   });
+  // 2026-12-11 連続スイープ 0741 #2: ブロックしても返信グループ
+  // (PostReplyNotifState) が残り、ブロック相手の名前と「返信N件」が
+  // 通知一覧・バッジに残る。ブロック相手の自分の投稿への返信分だけ
+  // 各グループの count を減らす（グループの count を超えないよう
+  // 切り詰める）。最後の返信者がブロック相手なら、最新の非除外
+  // リプライ者（ブロック／ミュート相手を除く）に更新する。0件に
+  // なった行は消す。返信が通知グループを作らなかった場合（通知設定
+  // OFF 等）もあり得るため、減算はライブの返信数からの近似とする。
+  const myReplyGroups = await prisma.postReplyNotifState.findMany({
+    where: { userId: session.user.id },
+    select: { postId: true, count: true, lastActorId: true },
+  });
+  if (myReplyGroups.length > 0) {
+    const groupPostIds = myReplyGroups.map((g) => g.postId);
+    const blockedReplyCounts = await prisma.post
+      .groupBy({
+        by: ["parentId"],
+        where: { parentId: { in: groupPostIds }, authorId: target.id, deletedAt: null },
+        _count: { _all: true },
+      })
+      .catch(() => [] as { parentId: string | null; _count: { _all: number } }[]);
+    const blockedByPost = new Map<string, number>();
+    for (const r of blockedReplyCounts) {
+      if (r.parentId) blockedByPost.set(r.parentId, r._count._all);
+    }
+    const groupsToFix = myReplyGroups.filter((g) => (blockedByPost.get(g.postId) ?? 0) > 0);
+    if (groupsToFix.length > 0) {
+      const [blockedByMe, blockedMe, mutedByMe] = await Promise.all([
+        prisma.block.findMany({ where: { blockerId: session.user.id }, select: { blockedId: true } }),
+        prisma.block.findMany({ where: { blockedId: session.user.id }, select: { blockerId: true } }),
+        prisma.mute.findMany({ where: { muterId: session.user.id }, select: { mutedId: true } }),
+      ]);
+      const excludedAuthorIds = new Set([
+        ...blockedByMe.map((b) => b.blockedId),
+        ...blockedMe.map((b) => b.blockerId),
+        ...mutedByMe.map((m) => m.mutedId),
+      ]);
+      for (const g of groupsToFix) {
+        const dec = Math.min(blockedByPost.get(g.postId) ?? 0, g.count);
+        const newCount = g.count - dec;
+        if (newCount <= 0) {
+          await prisma.postReplyNotifState.deleteMany({ where: { userId: session.user.id, postId: g.postId } });
+          continue;
+        }
+        let lastActorPatch: { lastActorId?: string | null; lastActorName?: string | null } = {};
+        if (g.lastActorId === target.id) {
+          const latest = await prisma.post.findFirst({
+            where: { parentId: g.postId, deletedAt: null, authorId: { notIn: Array.from(excludedAuthorIds) } },
+            orderBy: { createdAt: "desc" },
+            select: { authorId: true, author: { select: { displayName: true } } },
+          });
+          lastActorPatch = latest
+            ? { lastActorId: latest.authorId, lastActorName: latest.author.displayName }
+            : { lastActorId: null, lastActorName: null };
+        }
+        await prisma.postReplyNotifState.updateMany({
+          where: { userId: session.user.id, postId: g.postId },
+          data: { count: newCount, ...lastActorPatch },
+        });
+      }
+    }
+  }
   return NextResponse.json({ blocked: true });
 }

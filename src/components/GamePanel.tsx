@@ -332,6 +332,8 @@ export default function GamePanel({
   const spectatingRef = useRef(false);
   useEffect(() => { spectatingRef.current = spectating; }, [spectating]);
   const gameRef = useRef<any | null>(null);
+  // #6 (2026-12-11 日次スイープ): fetchState の順序ガード用シーケンス。
+  const fetchStateSeqRef = useRef(0);
   gameRef.current = game;
   // G-01 (2026-11-25): REST で取得したゲームの mode。server.js の game:state は
   // 新モードを "normal" に寄せてしまうことがあるため、ソケットの state で
@@ -389,6 +391,9 @@ export default function GamePanel({
   }, [gameId]);
 
   const fetchState = useCallback(async (id: string, quiet = false) => {
+    // #6 (2026-12-11 日次スイープ): 単調増加のリクエスト ID で順序ガード。
+    // 古い応答が後から届いて新しい状態を上書きしないようにする。
+    const seq = (fetchStateSeqRef.current += 1);
     try {
       const res = await fetch(`/api/games/${id}`);
       // 2026-11-20 日次スイープ #11: レスポンスの Date ヘッダーから
@@ -399,6 +404,8 @@ export default function GamePanel({
         if (!Number.isNaN(serverMs)) serverClockOffsetRef.current = serverMs - Date.now();
       }
       const data = await res.json().catch(() => ({}));
+      // 新しいリクエストが出ている場合、この応答は陳腐化しているので捨てる。
+      if (seq !== fetchStateSeqRef.current) return null;
       if (!res.ok) throw new Error(data.error || "ゲームの取得に失敗しました");
       setLoadFailed(false);
       setGame(data.game);
@@ -410,6 +417,7 @@ export default function GamePanel({
       }
       return data.game;
     } catch (e) {
+      if (seq !== fetchStateSeqRef.current) return null;
       if (!quiet) {
         setError(e instanceof Error ? e.message : "ゲームの取得に失敗しました");
         // #29: 読み込み失敗はスピナーで固まらせず、リトライ表示にする。
@@ -469,7 +477,8 @@ export default function GamePanel({
       // "normal" に寄せてしまうため。REST の値が未取得の間だけソケットの値を使う)。
       setGame((cur: any) => (cur ? { ...cur, ...state, mode: restModeRef.current ?? state.mode ?? cur.mode, chains: cur.chains, myAssignment: cur.myAssignment } : state));
       if (!prev || prev.status !== state.status || prev.currentStep !== state.currentStep) {
-        fetchState(gameId);
+        // #7: バックグラウンド更新は quiet (失敗時のエラー表示は初回読込/retryLoad だけ)。
+        fetchState(gameId, true);
       }
     };
     // ホストが開始ボタンを押した合図。自分以外のメンバーにも「開始中…」を見せる。
@@ -504,13 +513,13 @@ export default function GamePanel({
           if (socket.connected) {
             socket.emit("game:next", { gameId }, (res: any) => {
               done();
-              if (res?.finished) fetchState(gameId).catch(() => {});
+              if (res?.finished) fetchState(gameId, true).catch(() => {});
             });
           } else {
             fetchWithTimeout(`/api/games/${gameId}/next`, { method: "POST" }, 30000)
               .then(async (r) => {
                 const d = await r.json().catch(() => ({}));
-                if (d.finished) fetchState(gameId).catch(() => {});
+                if (d.finished) fetchState(gameId, true).catch(() => {});
               })
               .catch(() => {})
               .finally(done);
@@ -525,13 +534,13 @@ export default function GamePanel({
       if (payload?.gameId !== gameId) return;
       setRemoteStarting(false);
       setRevealOpen(false);
-      fetchState(gameId);
+      fetchState(gameId, true);
     };
     const onKicked = (payload: any) => {
       if (payload?.gameId === gameId) {
         setNotice("ホストにキックされました");
         setKicked(true);
-        fetchState(gameId);
+        fetchState(gameId, true);
       }
     };
     // 再接続したらルームへ入り直して最新状態を取り直す (切断中は
@@ -543,7 +552,7 @@ export default function GamePanel({
     const onReconnect = () => {
       socket.emit("game:sync", { gameId });
       if (spectatingRef.current) socket.emit("game:watch", { gameId });
-      fetchState(gameId);
+      fetchState(gameId, true);
     };
     socket.on("game:state", onState);
     socket.on("game:starting", onStarting);
@@ -553,7 +562,7 @@ export default function GamePanel({
     socket.on("game:kicked", onKicked);
     socket.on("connect", onReconnect);
     socket.emit("game:sync", { gameId });
-    fetchState(gameId);
+    fetchState(gameId, true);
     return () => {
       socket.off("game:state", onState);
       socket.off("game:starting", onStarting);
@@ -674,7 +683,7 @@ export default function GamePanel({
       }
       // 状態の再取得は裏で (ソケット参加が通っていれば game:state 配信で
       // 一覧は即更新される)。ボタンはここで解放する。
-      fetchState(gameId).catch(() => {});
+      fetchState(gameId, true).catch(() => {});
     } catch {
       setError("参加に失敗しました。もう一度お試しください");
     } finally {
@@ -739,7 +748,7 @@ export default function GamePanel({
         return true;
       }
       if (code === "not-host") { setError("ホストだけが開始できます"); return true; }
-      if (code === "already-started") { setError(null); fetchState(gameId).catch(() => {}); return true; }
+      if (code === "already-started") { setError(null); fetchState(gameId, true).catch(() => {}); return true; }
       return false;
     };
     // REST 開始 (POST /api/games/[id]/start)。done=true は開始できた
@@ -748,7 +757,7 @@ export default function GamePanel({
       try {
         const restRes = await fetchWithTimeout(`/api/games/${gameId}/start`, { method: "POST" }, 30000);
         const restData = await restRes.json().catch(() => ({}));
-        if (restRes.ok) { setError(null); fetchState(gameId).catch(() => {}); return { done: true }; }
+        if (restRes.ok) { setError(null); fetchState(gameId, true).catch(() => {}); return { done: true }; }
         if (showKnownError(restData.error)) return { done: true };
         return { done: false, code: restData.error || "failed" };
       } catch {
@@ -773,7 +782,7 @@ export default function GamePanel({
       const socket = getSocket();
       if (socket.connected) {
         const res = await emitWithAck("game:start", { gameId }, 30000);
-        if (res?.ok) { fetchState(gameId).catch(() => {}); return; }
+        if (res?.ok) { fetchState(gameId, true).catch(() => {}); return; }
         if (showKnownError(res?.error)) return;
         sockCode = res?.error as string | undefined;
       }
@@ -799,7 +808,7 @@ export default function GamePanel({
     const socket = getSocket();
     if (socket.connected) {
       const res = await emitWithAck("game:kick", { gameId, userId });
-      if (res?.ok) { await fetchState(gameId); return; }
+      if (res?.ok) { await fetchState(gameId, true); return; }
       if (res?.error && res.error !== "timeout" && res.error !== "failed" && res.error !== "no-ack") {
         setError("キックできませんでした");
         return;
@@ -807,7 +816,7 @@ export default function GamePanel({
     }
     try {
       const restRes = await fetchWithTimeout(`/api/games/${gameId}/kick`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ userId }) }, 30000);
-      if (restRes.ok) { await fetchState(gameId); return; }
+      if (restRes.ok) { await fetchState(gameId, true); return; }
       setError("キックできませんでした");
     } catch {
       setError("キックできませんでした");
@@ -816,6 +825,13 @@ export default function GamePanel({
 
   const submitText = async (event: "game:submit-prompt" | "game:submit-guess") => {
     if (!gameId) return;
+    // #12 (2026-12-11 日次スイープ): テキスト提出にも描画と同じ締切チェックを付ける
+    // (サーバー時計補正付き。締切を過ぎた提出はサーバーが拒否するだけだった)。
+    const g = gameRef.current;
+    if (g?.stepEndsAt && new Date(g.stepEndsAt).getTime() <= Date.now() + serverClockOffsetRef.current) {
+      setError("時間切れです");
+      return;
+    }
     const value = text.trim();
     if (!value || value.length > GAME_TEXT_MAX) return;
     setSubmitting(true);
@@ -835,7 +851,8 @@ export default function GamePanel({
       if (event === "game:submit-prompt" && isGoldenPrompt(value)) {
         setNotice(GARTIC_GOLDEN_TOAST);
       }
-      await fetchState(gameId);
+      // #7: 提出後の再取得は裏で (失敗しても提出自体は済んでいる)。
+      await fetchState(gameId, true);
     };
     try {
       const socket = getSocket();
@@ -881,7 +898,7 @@ export default function GamePanel({
   };
   const markDrawingSubmitted = async () => {
     setAssignment((a: any) => (a ? { ...a, submitted: true } : a));
-    if (gameId) await fetchState(gameId);
+    if (gameId) await fetchState(gameId, true);
   };
 
   const submitDrawing = async (blob: Blob) => {
@@ -956,7 +973,7 @@ export default function GamePanel({
     if (socket.connected) {
       const res = await emitWithAck("game:next", { gameId });
       if (res?.ok) {
-        if (res.finished) await fetchState(gameId);
+        if (res.finished) await fetchState(gameId, true);
         return;
       }
       if (res?.error && res.error !== "timeout" && res.error !== "failed" && res.error !== "no-ack") {
@@ -968,7 +985,7 @@ export default function GamePanel({
       const restRes = await fetchWithTimeout(`/api/games/${gameId}/next`, { method: "POST" }, 30000);
       const restData = await restRes.json().catch(() => ({}));
       if (restRes.ok) {
-        if (restData.finished) { await fetchState(gameId); return; }
+        if (restData.finished) { await fetchState(gameId, true); return; }
         // REST では game:reveal が自分のソケットには届かないため、
         // 手元の chains から進んだ発表を自分で表示する。
         if (typeof restData.index === "number" && reveal?.chains?.length) {
@@ -1001,13 +1018,26 @@ export default function GamePanel({
     }
   };
 
-  const openResults = () => {
-    // 終了済みゲームの結果は REST の chains からローカルでめくる。
-    if (game?.chains?.length) {
-      setReveal({ index: 0, total: game.chains.length, chain: game.chains[0], chains: game.chains, scores: (game as any)?.scores ?? null });
-      setLocalReveal(true);
-      setRevealOpen(true);
+  const openResults = async () => {
+    // #10 (2026-12-11 日次スイープ): 終了済みゲームの結果は REST の chains から
+    // ローカルでめくる。openReveal と同じく、まず最新状態を取り直す
+    // (ソケット切断中に終わったゲームでは手元の chains が空のままのため)。
+    // 失敗時はエラー表示を出し、ボタンから再試行できる。
+    if (!game?.chains?.length) {
+      const fresh = gameId ? await fetchState(gameId, true) : null;
+      const chains = (fresh as any)?.chains ?? gameRef.current?.chains;
+      if (chains?.length) {
+        setReveal({ index: 0, total: chains.length, chain: chains[0], chains, scores: (fresh as any)?.scores ?? (gameRef.current as any)?.scores ?? null });
+        setLocalReveal(true);
+        setRevealOpen(true);
+      } else {
+        setError("結果を読み込めませんでした。もう一度お試しください");
+      }
+      return;
     }
+    setReveal({ index: 0, total: game.chains.length, chain: game.chains[0], chains: game.chains, scores: (game as any)?.scores ?? null });
+    setLocalReveal(true);
+    setRevealOpen(true);
   };
 
   // 196V: 終了画面から作成フォームへ戻る (人数・秒数の設定はそのまま)。
@@ -1441,7 +1471,7 @@ export default function GamePanel({
                         <div className="text-xs text-gray-400">{text.length}/{GAME_TEXT_MAX}</div>
                       </div>
                       <div className="mt-1 text-xs text-gray-400">{GARTIC_SECRET_HINT}</div>
-                      <button onClick={() => submitText("game:submit-prompt")} disabled={!text.trim() || submitting} className="game-btn-primary w-full py-3.5 rounded-2xl font-black text-lg mt-2">
+                      <button onClick={() => submitText("game:submit-prompt")} disabled={!text.trim() || submitting || remainingSec === 0} className="game-btn-primary w-full py-3.5 rounded-2xl font-black text-lg mt-2">
                         {submitting ? "送信中…" : "お題を提出する"}
                       </button>
                     </div>
@@ -1466,7 +1496,7 @@ export default function GamePanel({
                           前の人の提出がありませんでした。自由に描いてください。
                         </div>
                       )}
-                      <DrawingCanvas onSubmit={submitDrawing} onSubmitFrames={submitDrawingFrames} animationMode={gameMode === "animation"} submitting={uploadingDrawing} />
+                      <DrawingCanvas onSubmit={submitDrawing} onSubmitFrames={submitDrawingFrames} animationMode={gameMode === "animation"} submitting={uploadingDrawing} onError={setError} />
                     </div>
                   )}
 
@@ -1495,7 +1525,7 @@ export default function GamePanel({
                         autoFocus
                       />
                       <div className="text-xs text-gray-400 text-right mt-1">{text.length}/{GAME_TEXT_MAX}</div>
-                      <button onClick={() => submitText("game:submit-guess")} disabled={!text.trim() || submitting} className="game-btn-primary w-full py-3.5 rounded-2xl font-black text-lg mt-2">
+                      <button onClick={() => submitText("game:submit-guess")} disabled={!text.trim() || submitting || remainingSec === 0} className="game-btn-primary w-full py-3.5 rounded-2xl font-black text-lg mt-2">
                         {submitting ? "送信中…" : "推測を提出する"}
                       </button>
                     </div>
@@ -1590,10 +1620,10 @@ export default function GamePanel({
               <div className="text-4xl">📖</div>
               <h2 className="text-2xl font-black">ゲーム終了！</h2>
               <p className="text-gray-500 text-sm">伝言アルバムができました。もう一度ゆっくり見返せます。</p>
-              <button onClick={openResults} disabled={!game.chains?.length} className="game-btn-primary w-full py-4 rounded-2xl font-black text-lg inline-flex items-center justify-center gap-2">
+              <button onClick={openResults} className="game-btn-primary w-full py-4 rounded-2xl font-black text-lg inline-flex items-center justify-center gap-2">
                 <Eye size={20} /> アルバムを見る
               </button>
-              {!game.chains?.length && <p className="text-sm text-gray-400">結果を読み込めませんでした。画面を開き直してください。</p>}
+              {!game.chains?.length && <p className="text-sm text-gray-400">結果がまだ読み込めていません。上のボタンで読み込み直せます。</p>}
               <button onClick={playAgain} className="w-full py-3.5 rounded-2xl font-black bg-gray-100 hover:bg-gray-200 text-gray-700 inline-flex items-center justify-center gap-2">
                 <Play size={18} /> もう一度遊ぶ
               </button>

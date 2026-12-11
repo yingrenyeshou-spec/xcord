@@ -3,18 +3,74 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
-import { pushGroupMemberRemoved, pushGroupUpdated, pushNotification } from "@/lib/realtimeNotify";
+import { pushGroupMemberRemoved, pushGroupMessage, pushGroupUpdated, pushNotification, pushUnreadChanged } from "@/lib/realtimeNotify";
+import { encrypt } from "@/lib/dmCrypto";
+import { decryptMessage } from "@/lib/dmPrivacy";
 import { isRateLimited } from "@/lib/rateLimit";
 import { getNotifyExcludedRecipientIds, shouldNotify } from "@/lib/notifyPrefs";
 import { groupNameSchema } from "@/lib/validation";
 import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
 import { removePinnedGroupId, removePinnedGroupIdForAll } from "@/lib/groupPins";
+import { refreshGroupMemberHash } from "@/lib/groupMemberHash";
 
 const userSelect = { id: true, username: true, displayName: true, avatarUrl: true } as const;
+
+// 2026-12-11 連続スイープ 1341 #10: メンバー一覧はオーナー→管理人→参加順。
+// creatorId は親 (GroupConversation) の列のため Prisma の orderBy だけでは
+// 表現できず、取得後にサーバー側で並べ替える (API の返却順を正とし、
+// クライアント側でのソートはしない)。
+function sortGroupMembers<T extends { userId: string; isAdmin: boolean; joinedAt: Date | string }>(
+  members: T[],
+  creatorId: string
+): T[] {
+  return [...members].sort((a, b) => {
+    const aOwner = a.userId === creatorId ? 0 : 1;
+    const bOwner = b.userId === creatorId ? 0 : 1;
+    if (aOwner !== bOwner) return aOwner - bOwner;
+    if (a.isAdmin !== b.isAdmin) return a.isAdmin ? -1 : 1;
+    return new Date(a.joinedAt).getTime() - new Date(b.joinedAt).getTime();
+  });
+}
 
 async function ensureMember(conversationId: string, userId: string) {
   const member = await prisma.groupMember.findUnique({ where: { conversationId_userId: { conversationId, userId } } });
   return !!member;
+}
+
+// 2026-12-09 日次 #5: システムメッセージ行を作る (ChannelMessage.isSystem と同型)。
+// 加入・退出・キック・名前変更・オーナー譲渡を履歴に残す。通常メッセージと同じく
+// 本文は暗号化して保存し、復号して配信する。expiresAt は付けない (履歴として残す)。
+// 配信・未読はブロック関係のあるメンバーを除く (通常メッセージ送信時と同じ除外)。
+// 失敗しても本体の操作は成功しているため、内部で握りつぶして throw しない。
+async function createGroupSystemMessage(conversationId: string, actorId: string, text: string) {
+  try {
+    const msg = await prisma.groupMessage.create({
+      data: { conversationId, senderId: actorId, content: encrypt(text), isSystem: true },
+      include: { sender: { select: userSelect } },
+    });
+    const view = decryptMessage(msg);
+    const members = await prisma.groupMember.findMany({ where: { conversationId }, select: { userId: true } });
+    const recipientIds = members.map((m) => m.userId).filter((id) => id !== actorId);
+    let audienceIds = recipientIds;
+    if (recipientIds.length > 0) {
+      const blocks = await prisma.block.findMany({
+        where: {
+          OR: [
+            { blockerId: actorId, blockedId: { in: recipientIds } },
+            { blockerId: { in: recipientIds }, blockedId: actorId },
+          ],
+        },
+        select: { blockerId: true, blockedId: true },
+      });
+      const blocked = new Set<string>();
+      for (const b of blocks) blocked.add(b.blockerId === actorId ? b.blockedId : b.blockerId);
+      audienceIds = recipientIds.filter((id) => !blocked.has(id));
+    }
+    pushGroupMessage(conversationId, view, [actorId, ...audienceIds]);
+    pushUnreadChanged(audienceIds, { kind: "group", conversationId });
+  } catch (e) {
+    console.error("[createGroupSystemMessage] failed", e);
+  }
 }
 
 export async function GET(_: Request, context: { params: Promise<{ id: string }> }) {
@@ -32,7 +88,7 @@ export async function GET(_: Request, context: { params: Promise<{ id: string }>
     include: { members: { select: { userId: true, isAdmin: true, joinedAt: true, user: { select: userSelect } } } },
   });
   if (!group) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
-  return NextResponse.json(group);
+  return NextResponse.json({ ...group, members: sortGroupMembers(group.members, group.creatorId) });
 }
 
 // onlyAdminsInvite の変更はオーナーのみ
@@ -111,7 +167,57 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   if (Object.keys(data).length === 0) {
     return NextResponse.json({ error: "変更する項目がありません" }, { status: 400 });
   }
+  // 2026-12-09 日次 #5: 名前変更を履歴に残すため、変更前の名前を
+  // update の前に取る (update 後の読み直しでは旧名が取れない)。
+  // 2026-12-10 連続スイープ 0541 #10: アイコン・招待制限の変更も
+  // 履歴に残すため、変更前の値も一緒に取る。
+  const oldValues =
+    "name" in data || "iconUrl" in data || "onlyAdminsInvite" in data
+      ? await prisma.groupConversation.findUnique({
+          where: { id: params.id },
+          select: { name: true, iconUrl: true, onlyAdminsInvite: true },
+        })
+      : null;
+  const oldName = "name" in data ? oldValues?.name ?? null : undefined;
   const group = await prisma.groupConversation.update({ where: { id: params.id }, data });
+  // 2026-12-09 日次 #5: 名前変更を履歴に残す (実際に変わったときのみ)。
+  if (oldName !== undefined && oldName !== group.name) {
+    const actor = await prisma.user.findUnique({ where: { id: session.user.id }, select: { displayName: true } });
+    const actorName = actor?.displayName || "誰か";
+    await createGroupSystemMessage(
+      params.id,
+      session.user.id,
+      oldName && group.name
+        ? `${actorName}さんがグループ名を「${oldName}」から「${group.name}」に変更しました`
+        : group.name
+          ? `${actorName}さんがグループ名を「${group.name}」に設定しました`
+          : `${actorName}さんがグループ名を削除しました`
+    );
+  }
+  // 2026-12-10 連続スイープ 0541 #10: アイコン変更・招待制限の変更も
+  // 名前変更と同じく履歴に残す (実際に変わったときのみ)。無いと後から
+  // 入った人やオフラインの人が変更に気づけない。
+  const actorForProfileChange = "iconUrl" in data || "onlyAdminsInvite" in data
+    ? (await prisma.user.findUnique({ where: { id: session.user.id }, select: { displayName: true } }))?.displayName || "誰か"
+    : null;
+  if (actorForProfileChange && "iconUrl" in data && (oldValues?.iconUrl ?? null) !== group.iconUrl) {
+    await createGroupSystemMessage(
+      params.id,
+      session.user.id,
+      group.iconUrl
+        ? `${actorForProfileChange}さんがグループアイコンを変更しました`
+        : `${actorForProfileChange}さんがグループアイコンを削除しました`
+    );
+  }
+  if (actorForProfileChange && "onlyAdminsInvite" in data && oldValues?.onlyAdminsInvite !== group.onlyAdminsInvite) {
+    await createGroupSystemMessage(
+      params.id,
+      session.user.id,
+      group.onlyAdminsInvite
+        ? `${actorForProfileChange}さんがメンバーの招待を管理人のみに制限しました`
+        : `${actorForProfileChange}さんがメンバーの招待の制限を解除しました`
+    );
+  }
   // 2026-11-19 13:41 #12: 名前・アイコン・onlyAdminsInvite の変更を
   // 他のメンバーが見ている画面へ即時反映する (group:updated → mutateGroup())。
   pushGroupUpdated(params.id);
@@ -123,6 +229,11 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
   const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  // 2026-12-10 連続スイープ 1741 #7: 退出 DELETE に 10回/分のレート制限を付ける
+  // (PATCH の group-settings と同じ 10回/分。退出トランザクション自体は変更なし)。
+  if (isRateLimited(`group-leave:${session.user.id}`, 10, 60_000)) {
+    return NextResponse.json({ error: "操作が多すぎます。少し待ってください" }, { status: 429 });
+  }
   const conversation = await prisma.groupConversation.findUnique({
     where: { id: params.id },
     select: { id: true, creatorId: true, name: true },
@@ -143,12 +254,13 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
     if (remaining === 0) {
       await tx.groupConversation.deleteMany({ where: { id: params.id } });
       return { notMember: false, deletedGroup: true, successorId: null as string | null };
-    } else if (conversation.creatorId === session.user.id) {
+    }
+    let successorId: string | null = null;
+    if (conversation.creatorId === session.user.id) {
       // オーナー退出時: 管理人を優先し、次に最古参の残りメンバーへ creatorId を自動譲渡する。
       // 譲渡しないと管理人の任命・招待制限の変更が誰にもできなくなりグループが管理不能になる。
       // 後継者がまだメンバーであることを update の条件に含め、並走する退出で
       // 譲渡が空振りしたら次の後継者を選び直す (最大で残り人数分まで試す)。
-      let successorId: string | null = null;
       for (let attempt = 0; attempt < remaining; attempt++) {
         const successor = await tx.groupMember.findFirst({
           where: { conversationId: params.id },
@@ -167,9 +279,13 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
         // 空振り = 後継者がこのトランザクションの直前に退出した。
         // 次のループで findFirst が最新の残りメンバーを拾い直す。
       }
-      return { notMember: false, deletedGroup: false, successorId };
     }
-    return { notMember: false, deletedGroup: false, successorId: null as string | null };
+    // 2026-12-10 連続スイープ 0541 #2: 退出と同じトランザクション内で
+    // memberHash を現メンバー集合から再計算する。更新しないと、退出で
+    // 減った集合のハッシュが作成時のまま残り、後から元の集合での新規
+    // 作成が P2002 → 409 で弾かれる。
+    await refreshGroupMemberHash(tx, params.id);
+    return { notMember: false, deletedGroup: false, successorId };
   });
   if (result.notMember) {
     return NextResponse.json({ error: "このグループのメンバーではありません" }, { status: 403 });
@@ -187,7 +303,7 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
   // 同種の行を消す（削除済みグループへのデッドリンク防止）。
   await prisma.notification.deleteMany({
     where: {
-      type: { in: ["group_invite", "group_admin_promoted", "group_admin_demoted", "group_owner_transferred", "group_call_started"] },
+      type: { in: ["group_invite", "group_admin_promoted", "group_admin_demoted", "group_owner_transferred", "group_call_started", "group_call_ended"]},
       entityId: params.id,
       ...(result.deletedGroup ? {} : { recipientId: session.user.id }),
     },
@@ -222,6 +338,25 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
   }
   // 退出した本人のソケットを group 部屋から外し、退出を通知する (キックと同じ経路)。
   // (内部で失敗しても退出自体は成功しているため、レスポンスは待たない)
+  // 2026-12-09 日次 #5: 退出・オーナー自動譲渡を履歴に残す (グループが
+  // 残る場合のみ。最後の1人の退出でグループ自体が消えた場合は不要)。
+  if (!result.deletedGroup) {
+    const [leaveActor, successorUser] = await Promise.all([
+      prisma.user.findUnique({ where: { id: session.user.id }, select: { displayName: true } }),
+      result.successorId
+        ? prisma.user.findUnique({ where: { id: result.successorId }, select: { displayName: true } })
+        : Promise.resolve(null),
+    ]);
+    const actorName = leaveActor?.displayName || "誰か";
+    await createGroupSystemMessage(params.id, session.user.id, `${actorName}さんがグループを退出しました`);
+    if (result.successorId) {
+      await createGroupSystemMessage(
+        params.id,
+        session.user.id,
+        `${actorName}さんがグループのオーナーを${successorUser?.displayName || "誰か"}さんに譲渡しました`
+      );
+    }
+  }
   // 2026-12-07 連続スイープ 0541 #8: 退出で通話部屋が空になった場合、
   // 終了通知を出す (キックと同じく pushGroupMemberRemoved の完了後に判定)。
   void pushGroupMemberRemoved(params.id, session.user.id)

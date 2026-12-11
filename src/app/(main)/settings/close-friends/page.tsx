@@ -17,10 +17,10 @@ const fetcher = async (url: string) => {
 };
 
 export default function CloseFriendsSettingsPage() {
-  const { data, error, mutate, isLoading } = useSWR("/api/close-friends", fetcher);
+  const { data, error, mutate, isLoading } = useSWR("/api/close-friends", fetcher, { shouldRetryOnError: false });
   // 2026-11-30 連続スイープ 2341 #27: 検索結果から自分を除外するための
   // 現在のユーザー名（API 側は依頼者を除外しない）。
-  const { data: me } = useSWR("/api/me", fetcher);
+  const { data: me, error: meError, isLoading: meLoading } = useSWR("/api/me", fetcher, { shouldRetryOnError: false });
   const [q, setQ] = useState("");
   const [results, setResults] = useState<any[]>([]);
   const [searching, setSearching] = useState(false);
@@ -42,7 +42,12 @@ export default function CloseFriendsSettingsPage() {
   const closeIds = new Set(list.map((c) => c.user.id));
   // 2026-11-30 連続スイープ 2341 #27: 検索結果から自分を除外する。
   // 従来は自分にも「追加」ボタンが出て、押すとサーバーの 400 になった。
-  const visibleResults = results.filter((u) => u.username !== me?.username);
+  // 2026-12-10 連続スイープ 0741 #11: /api/me の読み込みが終わるまで
+  // 検索結果を表示しない。読み込み中は me が null のため自己フィルタが
+  // 効かず、自分の行に「追加」ボタンが出ていた。me の読み込み失敗時は
+  // 検索自体は使えるようフィルタ無しで表示する。
+  const meReady = !!me || !!meError;
+  const visibleResults = meReady ? results.filter((u) => u.username !== me?.username) : [];
 
   const search = async (value: string) => {
     setQ(value);
@@ -178,6 +183,7 @@ export default function CloseFriendsSettingsPage() {
           onChange={(e) => search(e.target.value)}
         />
         {searching && <div className="text-xs text-muted mt-2">検索中…</div>}
+        {!meReady && results.length > 0 && !searching && <div className="text-xs text-muted mt-2">読み込み中…</div>}
         {searchError && <div className="text-xs text-red-500 mt-2">{searchError}</div>}
         {addError && <div className="text-xs text-red-500 mt-2">{addError}</div>}
         {visibleResults.length > 0 && (

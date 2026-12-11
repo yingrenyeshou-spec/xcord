@@ -36,6 +36,11 @@ let activeCallIdForGuard: string | null = null;
 // DM通話中であること・相手名を読むためのモジュール変数（id と対で同期）。
 let activeCallNameForGuard: string | null = null;
 
+// 2026-12-09 日次 #17: DM通話のミュート状態・通話時間（CallModal が持つ値を
+// フルスクリーン内バーへ届けるためのモジュール変数。activeCallIdForGuard と同じ流儀）。
+let activeCallAudioEnabledForGuard: boolean = true;
+let activeCallElapsedForGuard: number = 0;
+
 /** 現在 DM通話中かどうか (発信ガード用)。 */
 export function isCallActive(): boolean {
   return !!activeCallIdForGuard;
@@ -43,9 +48,20 @@ export function isCallActive(): boolean {
 
 /** 現在の DM通話の情報（フルスクリーン内バー用）。state を持たないため
  * マウント時に取りこぼした着信・通話も読める。 */
-export function getDmCallInfo(): { active: boolean; partnerName?: string; callId?: string } {
+export function getDmCallInfo(): { active: boolean; partnerName?: string; callId?: string; audioEnabled?: boolean; elapsed?: number } {
   if (!activeCallIdForGuard) return { active: false };
-  return { active: true, partnerName: activeCallNameForGuard ?? undefined, callId: activeCallIdForGuard };
+  return { active: true, partnerName: activeCallNameForGuard ?? undefined, callId: activeCallIdForGuard, audioEnabled: activeCallAudioEnabledForGuard, elapsed: activeCallElapsedForGuard };
+}
+
+/** DM通話のミュート状態・通話時間を設定し、app:dm-call-state を送り直す
+ * （CallModal 用。toggleAudio 時など audioEnabled／elapsed が変わるたびに呼ぶ）。 */
+export function setDmCallAudioState(audioEnabled: boolean, elapsed: number) {
+  activeCallAudioEnabledForGuard = audioEnabled;
+  activeCallElapsedForGuard = elapsed;
+  if (!activeCallIdForGuard) return;
+  window.dispatchEvent(new CustomEvent("app:dm-call-state", {
+    detail: { active: true, partnerName: activeCallNameForGuard ?? undefined, callId: activeCallIdForGuard, audioEnabled, elapsed },
+  }));
 }
 
 export default function GlobalCallManager() {
@@ -297,7 +313,8 @@ export default function GlobalCallManager() {
   // のため、DM通話中は無効化して DM通話のマイクが止まらないようにする。
   useEffect(() => {
     // 2026-11-24 calls-persist A: フルスクリーン内バーへ相手名・callId も送る。
-    window.dispatchEvent(new CustomEvent("app:dm-call-state", { detail: { active: !!activeCall, partnerName: activeCall?.partnerName, callId: activeCall?.callId } }));
+    // 2026-12-09 日次 #17: ミュート状態・通話時間も載せる（ボイス欄と同型）。
+    window.dispatchEvent(new CustomEvent("app:dm-call-state", { detail: { active: !!activeCall, partnerName: activeCall?.partnerName, callId: activeCall?.callId, audioEnabled: activeCallAudioEnabledForGuard, elapsed: activeCallElapsedForGuard } }));
     // 2026-11-22 05:41 #12: 二重発信ガード用のモジュール変数も同期する。
     activeCallIdForGuard = activeCall?.callId ?? null;
     activeCallNameForGuard = activeCall?.partnerName ?? null;
@@ -364,6 +381,28 @@ export default function GlobalCallManager() {
     return () => window.clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [incoming]);
+
+  // 2026-12-11 連続スイープ 1341 通話 #4: 着信中に受信側がタブを閉じる／
+  // リロードすると、発信側へ何も伝わらず60秒間「呼び出し中…」が続く。
+  // CallModal の発信側 call:cancel（beforeunload／pagehide）と対称に、
+  // 着信表示中だけ call:decline を送る。着信中でないときは何も送らない
+  // （incomingRef で最新状態を見る）。PATCH end は送らない（リロード時の
+  // 誤記録になるため。CallModal の sendCancel と同じ）。
+  // ソケットの emit はページ破棄時に届かない場合があるベストエフォート
+  // （CallModal の sendCancel と同じ）。
+  useEffect(() => {
+    const sendDecline = () => {
+      const target = incomingRef.current;
+      if (!target) return;
+      try { getSocket().emit("call:decline", { to: target.from, callId: target.callId }); } catch {}
+    };
+    window.addEventListener("beforeunload", sendDecline);
+    window.addEventListener("pagehide", sendDecline);
+    return () => {
+      window.removeEventListener("beforeunload", sendDecline);
+      window.removeEventListener("pagehide", sendDecline);
+    };
+  }, []);
 
   const acceptCall = async () => {
     const target = incomingRef.current;

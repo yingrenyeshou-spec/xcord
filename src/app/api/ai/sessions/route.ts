@@ -4,6 +4,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
 import { forbiddenControlChars, safeText } from "@/lib/validation";
+import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 
 export const runtime = "nodejs";
 
@@ -125,7 +126,19 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "保存回数が多すぎます。少し待ってください" }, { status: 429 });
   }
 
-  const body = await req.json().catch(() => ({}));
+  // 2026-12-11 連続スイープ 1741 #1: 生 req.json() ではボディ上限がなく、
+  // /api/ai/ はミドルウェアの 2MB 上限からも除外されているため、巨大 JSON
+  // 1発で OOM する。parseJsonBody (1MB 上限) に寄せる (ペイロード自体は
+  // 下でさらに 200KB で弾く)。
+  let body: any;
+  try {
+    body = (await parseJsonBody(req)) ?? {};
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) {
+      return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    }
+    body = {};
+  }
   const payload = sanitizeSession(body?.session);
   if (!payload) return NextResponse.json({ error: "不正な会話データです" }, { status: 400 });
   // 2026-12-08 連続スイープ 0141 #1: 深いネストで JSON.stringify が

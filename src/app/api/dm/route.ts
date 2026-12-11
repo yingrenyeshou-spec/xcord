@@ -4,6 +4,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { declinedHiddenPartnerIds, pendingRequestSenderIds } from "@/lib/dmRequests";
 import { decryptMessage, notExpiredWhere } from "@/lib/dmPrivacy";
+import { isRateLimited } from "@/lib/rateLimit";
 
 // 通話ログをDM一覧の「最新メッセージ」欄に表示するためのプレビュー文言
 // (不在着信をDM欄で見逃さないようにするための表示。詳細なアイコンはDM画面側で描画する)
@@ -25,11 +26,17 @@ export async function GET() {
 
   const uid = session.user.id;
 
+  // 2026-12-11 連続スイープ 1741 #2: 1回あたり約15クエリ (最大2000行)
+  // の重い一覧 GET にレート制限を付ける (通常利用は 1〜2回/分)。
+  if (isRateLimited(`dm-list:${uid}`, 30, 60_000)) {
+    return NextResponse.json({ error: "操作が多すぎます。少し待ってください" }, { status: 429 });
+  }
+
   // P0-7 (F2): 従来は DM 全履歴を無制限に取得して JS で相手ごとに重複除去していた。
   // 会話相手を groupBy で列挙し、相手ごとに最新 1 件だけを取る（履歴の件数に比例しない）。
   // 未読件数も groupBy 集計で取る。レスポンスの形は従来通り
   // [{ partner, lastMessage, unreadCount, isPinned }]。
-  const [sentPartners, receivedPartners, unreadGroups, callFrom, callTo, me, mutedSettings, mutes, blocks] = await Promise.all([
+  const [sentPartners, receivedPartners, unreadGroups, callFrom, callTo, me, mutedSettings, mutes, blocks, follows] = await Promise.all([
     prisma.directMessage.groupBy({
       by: ["receiverId"],
       where: { senderId: uid },
@@ -68,6 +75,9 @@ export async function GET() {
       where: { OR: [{ blockerId: uid }, { blockedId: uid }] },
       select: { blockerId: true, blockedId: true },
     }),
+    // 2026-12-11 連続スイープ 1341 #2: フォロー中の送信者は履歴 GET
+    // (dm/[userId]/route.ts) と同じく申請中・却下済みの除外から外す。
+    prisma.follow.findMany({ where: { followerId: uid }, select: { followingId: true } }),
   ]);
   // 2026-11-23 2141 #7: groupBy で得た相手ごとの最新通話時刻から、その
   // 通話行だけを取る (同ミリ秒の並走が 2 行返る場合があるが、下のループが
@@ -125,7 +135,10 @@ export async function GET() {
   // が除外するため、ここでは却下だけが残っている相手だけが弾かれる）。
   const declinedHidden = await declinedHiddenPartnerIds(uid);
   const declinedHiddenSet = new Set(declinedHidden);
-  const visiblePartnerIds = partnerIds.filter((id) => !pendingSenders.includes(id) && !declinedHiddenSet.has(id));
+  const followedPartnerIds = new Set((follows as any[]).map((f: any) => f.followingId));
+  const visiblePartnerIds = partnerIds.filter(
+    (id) => followedPartnerIds.has(id) || (!pendingSenders.includes(id) && !declinedHiddenSet.has(id))
+  );
   // P0-1 (2026-11-19 軽量化): 従来は相手ごとに findFirst を 1 回ずつ発行する
   // N+1 だった。1 回の findMany（新しい順・相手数×20件の窓）で全相手分を
   // 取得し、JS で相手ごとに最新 1 件へ振り分ける。DM一覧は 30 秒ポーリング
@@ -219,7 +232,7 @@ export async function GET() {
     // フォロー外フレンドからの不在着信だけで、未承認・ブロック中の相手が
     // DM一覧に出てしまうのを防ぐ（却下後に通話しても再表示されない）。
     // 2026-12-06 日次スイープ #2: 却下済みの相手の通話も同じく弾く。
-    if (pendingSenderSet.has(partnerId) || declinedHiddenSet.has(partnerId) || blockedPartnerIds.has(partnerId)) continue;
+    if ((!followedPartnerIds.has(partnerId) && (pendingSenderSet.has(partnerId) || declinedHiddenSet.has(partnerId))) || blockedPartnerIds.has(partnerId)) continue;
     const activityAt = c.endedAt || c.startedAt;
     const existing = map.get(partnerId);
     if (existing && new Date(existing.lastMessage.createdAt) >= new Date(activityAt)) continue;

@@ -6,6 +6,8 @@ import { callOpenRouter } from "@/lib/ai";
 import { isRateLimited } from "@/lib/rateLimit";
 import { checkAiUserCap, AiCapExceededError } from "@/lib/aiProviderRouter";
 import { checkAiAnonCap, recordAiAnonUsage, AI_ANON_DAILY_LIMIT, AI_ANON_MONTHLY_LIMIT } from "@/lib/aiAnonCap";
+import { logger } from "@/lib/logger";
+import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 import { getCloseFriendOwnerIds, getFollowingIds, canViewPost } from "@/lib/visibility";
 import { getExcludedAuthorIds } from "@/lib/postAccess";
 import { getClientIp } from "@/lib/clientIp";
@@ -47,7 +49,19 @@ export async function POST(req: Request) {
   // 2026-11-29 連続スイープ 2341 S5: body パース／空クエリの 400 を
   // レート制限より前に移す。従来は空送信でも 10回/分の枠を消費していた。
   // 認証チェックの順序は変えない。
-  const body = await req.json().catch(() => ({}));
+  // 2026-12-11 連続スイープ 1741 #1: 生 req.json() ではボディ上限がなく、
+  // /api/ai/ はミドルウェアの 2MB 上限からも除外されているため、巨大 JSON
+  // 1発で OOM する。parseJsonBody (1MB 上限) に寄せる。パースをレート制限
+  // より前に置く順序は 2341 S5 の決定 (空送信で枠を消費させない) のため維持。
+  let body: any;
+  try {
+    body = (await parseJsonBody(req)) ?? {};
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) {
+      return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    }
+    body = {};
+  }
   const query = String(body.query || "").trim().slice(0, 200);
   if (!query) return NextResponse.json({ error: "検索キーワードを入力してください" }, { status: 400 });
 
@@ -227,9 +241,9 @@ export async function POST(req: Request) {
     if (err instanceof AiCapExceededError) {
       return NextResponse.json({ error: err.message }, { status: 429 });
     }
-    return NextResponse.json(
-      { error: err instanceof Error ? err.message : "AI検索に失敗しました" },
-      { status: 502 }
-    );
+    // 2026-12-11 連続スイープ 1741 #8: 上流 LLM のエラー文言をそのまま
+    // 返さない (兄弟の ai/chat・ai/title と同じ固定文言にする)。
+    logger.error("AI search failed", { message: err instanceof Error ? err.message : String(err) });
+    return NextResponse.json({ error: "AI検索に失敗しました" }, { status: 502 });
   }
 }

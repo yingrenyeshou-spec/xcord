@@ -17,6 +17,7 @@ import { buildAiStudioSelfContext } from "@/lib/aiRichContext";
 import { isRateLimited } from "@/lib/rateLimit";
 import { checkAiUserCap, AiCapExceededError } from "@/lib/aiProviderRouter";
 import { logger } from "@/lib/logger";
+import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 import { signAiAnswer } from "@/lib/aiAnswerToken";
 
 export const runtime = "nodejs";
@@ -301,7 +302,19 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: new AiCapExceededError(cap).message }, { status: 429 });
   }
 
-  const body = await req.json().catch(() => ({}));
+  // 2026-12-11 連続スイープ 1741 #1: 生 req.json() ではボディ上限がなく、
+  // /api/ai/ はミドルウェアの 2MB 上限からも除外されているため、巨大 JSON
+  // 1発で OOM する。parseJsonBody に寄せる。添付画像は 1枚あたり最大
+  // 7,000,000 文字 (約 7MB) × 2枚まで正規に受け付けるため、上限は 16MB。
+  let body: any;
+  try {
+    body = (await parseJsonBody(req, 16 * 1024 * 1024)) ?? {};
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) {
+      return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    }
+    body = {};
+  }
   const rawMessages = Array.isArray(body.messages) ? body.messages : [];
   const modelOption = findChatModelOption(typeof body.model === "string" ? body.model : undefined);
   const systemPrompt = modelOption.coding ? CODING_SYSTEM_PROMPT : BASE_SYSTEM_PROMPT;

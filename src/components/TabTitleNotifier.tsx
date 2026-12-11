@@ -21,10 +21,17 @@ export default function TabTitleNotifier() {
   const baseIconRef = useRef<string | null>(null);
   const iconImgRef = useRef<HTMLImageElement | null>(null);
 
-  // メンション数 = サーバー内メンション + DM/グループDMの未読
-  // (DM の未読は一覧で赤バッジになるためメンション扱い)。
+  // メンション数 = DM/グループDMの未読 + 通知ベル件数。
+  // 2026-12-10 連続スイープ 0741 #13: 従来はサーバー内メンション
+  // (rs.servers[].mentions) も足していたが、チャンネルメンションは
+  // Notification 行 (type: "mention"・serverId 付き) としても作られ
+  // notifCount に含まれるため、1件が2件になっていた。生成時は通知行と
+  // MentionReadState が同一宛先にペアで作られ、既読化も両方向で同期
+  // されているため、notifCount 経由で漏れなく1回だけ数えられる。
+  // ベルバッジ・通知一覧・サーバーレールと一致させるため、チャンネル
+  // メンションは notifCount 側で1回だけ数える (notifCount から除くと
+  // ベルが一覧の未読行と食い違うため、こちら側を削る)。
   const mentions =
-    (rs?.servers || []).reduce((s: number, v: any) => s + (v.mentions || 0), 0) +
     (unread?.dmTotal || 0) +
     (unread?.groupTotal || 0) +
     notifCount;

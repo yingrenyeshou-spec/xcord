@@ -5,7 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { canManageMessagesInChannel } from "@/lib/permissions";
 import { dmSchema } from "@/lib/validation";
 import { pushChannelMessageEdited, pushChannelMessageDeleted } from "@/lib/realtimeNotify";
-import { notifyChannelMentions, removeChannelMessageMentions, resolveChannelMentionRecipientIds } from "@/lib/channelMentions";
+import { notifyChannelMentions, removeChannelMessageMentions, resolveChannelMentionRecipientIds, updateChannelMessageMentionPreviews } from "@/lib/channelMentions";
 import { isRateLimited } from "@/lib/rateLimit";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 
@@ -132,6 +132,12 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
     if (added.length > 0) {
       await notifyChannelMentions({ ...base, content, recipientIds: added }).catch(() => null);
     }
+    // 2026-12-10 連続スイープ 1541 #9: 宛先が変わらない受信者の既存行の
+    // preview も新しい文面に書き換える (増減だけでは古い文面が残る)。
+    const unchanged = oldIds.filter((id) => newSet.has(id));
+    if (unchanged.length > 0) {
+      await updateChannelMessageMentionPreviews({ ...base, content, recipientIds: unchanged }).catch(() => null);
+    }
   } catch {
     // メンション差分の失敗で編集自体を失敗させない。
   }
@@ -145,6 +151,10 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
   const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  // 2026-12-11 連続スイープ 0941 #3: PATCH と同じ 8回/10秒のバケット (編集・削除の往復をまとめて制限)。
+  if (isRateLimited(`channel-msg-edit:${session.user.id}`, 8, 10_000)) {
+    return NextResponse.json({ error: "操作が多すぎます。少し待ってください" }, { status: 429 });
+  }
 
   const msg = await getContext(params.msgId);
   if (!msg) return NextResponse.json({ error: "見つかりません" }, { status: 404 });

@@ -57,6 +57,11 @@ export async function PATCH(req: Request, context: Ctx) {
   const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  // 2026-12-10 連続スイープ 0941 #3: PATCH に 30回/分のレート制限を付ける
+  // (lists/[id] と同じ。GET には既にあるが PATCH には無かった)。
+  if (isRateLimited(`tournament-patch:${session.user.id}`, 30, 60_000)) {
+    return NextResponse.json({ error: "操作が多すぎます。少し待ってください" }, { status: 429 });
+  }
   const t = await loadTournament(params.id);
   if (!t) return NextResponse.json({ error: "トーナメントが見つかりません" }, { status: 404 });
   if (t.creatorId !== session.user.id) return NextResponse.json({ error: "作成者のみ編集できます" }, { status: 403 });
@@ -115,6 +120,11 @@ export async function DELETE(_req: Request, context: Ctx) {
   const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  // 2026-12-10 連続スイープ 0941 #3: DELETE に 10回/分のレート制限を付ける
+  // (lists/[id] DELETE と同じ。GET には既にあるが DELETE には無かった)。
+  if (isRateLimited(`tournament-delete:${session.user.id}`, 10, 60_000)) {
+    return NextResponse.json({ error: "操作が多すぎます。少し待ってください" }, { status: 429 });
+  }
   const t = await prisma.tournament.findUnique({ where: { id: params.id }, select: { id: true, creatorId: true } });
   if (!t) return NextResponse.json({ error: "トーナメントが見つかりません" }, { status: 404 });
   if (t.creatorId !== session.user.id) return NextResponse.json({ error: "作成者のみ削除できます" }, { status: 403 });

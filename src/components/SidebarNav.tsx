@@ -3,7 +3,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { usePathname } from "next/navigation";
 import { useSession } from "next-auth/react";
 import Link from "next/link";
-import { Home, Users, Bell, Mail, Settings, Compass, User, Hash, Bookmark, Plus, Sparkles, Feather, CalendarClock, List, Gamepad2, Music, Trophy } from "lucide-react";
+import { Home, Users, Bell, Mail, Settings, Compass, User, Hash, Bookmark, Plus, Sparkles, Feather, CalendarClock, List, Gamepad2, Music, Trophy, BookOpen } from "lucide-react";
 import useSWR from "swr";
 import AccountSwitcher from "./AccountSwitcher";
 import { LogoMark } from "./Logo";
@@ -117,6 +117,7 @@ export default function SidebarNav({ uiMode = "hybrid" }: { uiMode?: string }) {
               <NavItem href="/games" icon={<Gamepad2 size={22} />} label="ゲーム" active={pathname?.startsWith("/games")} compact={isX} />
               <NavItem href="/tournaments" icon={<Trophy size={22} />} label="トーナメント" active={pathname?.startsWith("/tournaments")} compact={isX} />
               <NavItem href="/music" icon={<Music size={22} />} label="ミュージック" active={pathname?.startsWith("/music")} compact={isX} />
+              <NavItem href="/wiki" icon={<BookOpen size={22} />} label="Wiki" active={pathname?.startsWith("/wiki")} compact={isX} />
             </>
           )}
           <NavItem href="/studio" icon={<Sparkles size={22} />} label="AI Studio" active={pathname?.startsWith("/studio")} compact={isX} />
@@ -252,6 +253,7 @@ function MobileNav({ pathname, profileHref, serverHref, notificationCount, messa
         <MobileNavItem href="/explore" active={pathname.startsWith("/explore")} icon={<Compass size={23} />} label="検索" />
         <MobileNavItem href="/notifications" active={pathname.startsWith("/notifications")} icon={<Bell size={23} />} label="通知" badge={notificationCount} />
         <MobileNavItem href="/dm" active={pathname.startsWith("/dm") || pathname.startsWith("/groups")} icon={<Mail size={23} />} label="DM" badge={messageCount} />
+        <MobileNavItem href="/wiki" active={pathname.startsWith("/wiki")} icon={<BookOpen size={23} />} label="Wiki" />
         <MobileNavItem href={profileHref} active={pathname.startsWith("/profile") || pathname.startsWith("/settings")} icon={<User size={23} />} label="自分" />
       </nav>
     </>

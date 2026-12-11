@@ -7,6 +7,9 @@ import { getSocket } from "@/lib/socket";
 import FloatingCallWindow from "@/components/FloatingCallWindow";
 import { usePeerVolume } from "@/hooks/usePeerVolume";
 import { callMediaErrorMessage } from "@/lib/callMediaError";
+import { setDmCallAudioState } from "@/components/GlobalCallManager";
+import CallDeviceSettings from "@/components/CallDeviceSettings";
+import { applyCallSpeaker, CALL_DEVICE_CHANGED_EVENT } from "@/lib/callDevices";
 
 interface CallModalProps {
   callId: string;
@@ -51,6 +54,14 @@ function RemoteAudio({ stream, volume, deafened }: { stream: MediaStream | null;
   useEffect(() => {
     if (ref.current) ref.current.muted = deafened;
   }, [deafened]);
+  // 2026-12-10 連続スイープ 0541 通話 #15: 選択した出力先を付ける。
+  // setSinkId 非対応ブラウザでは何もしない（OS 既定のまま）。
+  useEffect(() => {
+    const apply = () => { if (ref.current) void applyCallSpeaker(ref.current); };
+    void apply();
+    window.addEventListener(CALL_DEVICE_CHANGED_EVENT, apply);
+    return () => window.removeEventListener(CALL_DEVICE_CHANGED_EVENT, apply);
+  }, [stream]);
   return <audio ref={ref} autoPlay playsInline className="hidden" aria-hidden="true" />;
 }
 
@@ -63,7 +74,7 @@ function formatDuration(sec: number) {
 
 // 1:1 通話モーダル。通話時間の表示 / 切断時の DB ログ保存 / 「不在着信」「何分電話したか」の記録を行う
 export default function CallModal({ callId, myUserId, partnerName, video, onEnd, autoStart, partnerUserId, isCaller, floating, onMinimize, onRestoreFullscreen }: CallModalProps) {
-  const { localStream, remotePeers, connected, videoEnabled, audioEnabled, screenSharing, localScreenStream, remoteScreenSharing, remoteVideoEnabled, remoteAudioEnabled, startCall, endCall, toggleVideo, toggleAudio, toggleScreenShare } = useWebRTCCall();
+  const { localStream, remotePeers, connected, videoEnabled, audioEnabled, screenSharing, localScreenStream, remoteScreenSharing, remoteVideoEnabled, remoteAudioEnabled, startCall, endCall, toggleVideo, toggleAudio, toggleScreenShare, switchAudioInput, switchVideoInput } = useWebRTCCall();
   // 2026-11-24 0541 #13: 相手映像の表示条件。ストリームの有無だけでは
   // 足りない（音声のみ通話では映像トラックが無く、カメラOFFではトラックが
   // muted、画面共有終了では ended になる。いずれも黒画面・最終フレームに
@@ -119,12 +130,19 @@ export default function CallModal({ callId, myUserId, partnerName, video, onEnd,
       toggleAudio();
     }
   };
-  // 2026-12-07 blitz I班 #9: デフン中の手動ミュート操作を覚えておく。
-  // 覚えないとデフン解除時にミュート前の状態へ戻され、手動ミュートが
-  // 勝手に解除される。ボタン経路だけがここを通る（toggleDeafen 自身は
-  // 生の toggleAudio を呼ぶため、デフン開始時の記録は上書きされない）。
+  // 2026-12-07 blitz I班 #9 → 2026-12-10 連続スイープ 1341 通話 #8:
+  // デフン中はマイクボタンが無効化され、ここでも弾くため、デフン中の
+  // 手動ミュート操作は発生しない。デフン解除時の復帰はデフン開始時に
+  // toggleDeafen が記録した値を使う (calls-hunt #9)。toggleDeafen 自身は
+  // 生の toggleAudio を呼ぶため、デフン開始時の記録は上書きされない。
   const handleToggleAudio = () => {
-    if (deafened) micWasOnBeforeDeafenRef.current = !audioEnabled;
+    // 2026-12-10 連続スイープ 1341 通話 #8: デフン中はマイクボタンを
+    // 無効化する (上の2ボタンに disabled={deafened}) が、フルスクリーン内
+    // バーからの app:call-toggle-mute-request はボタンを経由しないため
+    // ここでも弾く。記録はしない: デフン解除時の復帰はデフン開始時に
+    // 記録した値を使う (calls-hunt #9)。toggleDeafen 自身は生の
+    // toggleAudio を呼ぶため、デフン開始時の記録は上書きされない。
+    if (deafened) return;
     toggleAudio();
   };
   const started = useRef(false);
@@ -321,6 +339,16 @@ export default function CallModal({ callId, myUserId, partnerName, video, onEnd,
           joinRetryTimersRef.current.push(t);
         };
         scheduleNext(0);
+      } else if (reason === "voice-active") {
+        // 2026-12-11 連続スイープ 0541 通話 #5: ボイスチャンネルに参加中の
+        // ため DM通話への参加をサーバーが拒否した。理由を伝えて閉じる。
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "ボイスチャンネルに参加中のため、DM通話には参加できません。ボイスチャンネルから抜けてから応答してください" } }));
+        void handleEndRef.current("failed");
+      } else if (reason === "dm-call-active") {
+        // 2026-12-11 連続スイープ 0541 通話 #5: 別の DM通話に参加中の
+        // ためサーバーが拒否した。理由を伝えて閉じる。
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "他のDM通話に参加中のため、この通話には参加できません" } }));
+        void handleEndRef.current("failed");
       } else {
         window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "通話に参加できませんでした" } }));
         void handleEndRef.current("failed");
@@ -396,15 +424,26 @@ export default function CallModal({ callId, myUserId, partnerName, video, onEnd,
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [connected]);
 
-  // 2026-11-24 calls-persist A: フルスクリーン内バーからのマイク切替要求。
+  // 2026-12-10 連続スイープ 0541 通話 #7: フルスクリーン内バーからの
+  // ミュート切替も handleToggleAudio 経由にする。素の toggleAudio()
+  // だとデフン中の手動ミュートが記録されず、デフン解除時にマイクが
+  // 勝手にONへ戻る（calls-hunt #9 と同じ症状の別経路）。
   useEffect(() => {
     const onMuteReq = () => {
       if (endingRef.current) return;
-      toggleAudio();
+      handleToggleAudio();
     };
     window.addEventListener("app:call-toggle-mute-request", onMuteReq);
     return () => window.removeEventListener("app:call-toggle-mute-request", onMuteReq);
-  }, [toggleAudio]);
+  }, [handleToggleAudio]);
+
+  // 2026-12-09 日次 #17: ミュート状態・通話時間を GlobalCallManager 経由で
+  // フルスクリーン内バー（FullscreenCallBar）へ送る。toggleAudio 時の変化は
+  // もちろん、デフン連動・バーからの切替要求による変化も audioEnabled の
+  // 変化としてここで拾う（ボタン経路だけを追うと漏れるため effect で送る）。
+  useEffect(() => {
+    setDmCallAudioState(audioEnabled, elapsed);
+  }, [audioEnabled, elapsed]);
 
   // 2026-12-07 blitz I班 #12: 呼び出し中に発信側がタブを閉じる／リロードすると
   // 相手の着信バナーが70秒残る。beforeunload／pagehide で call:cancel を送る。
@@ -514,7 +553,7 @@ export default function CallModal({ callId, myUserId, partnerName, video, onEnd,
             )}
           </div>
           <div className="flex gap-3 justify-center">
-            <button onClick={handleToggleAudio} className={`w-10 h-10 rounded-full flex items-center justify-center ${audioEnabled ? "bg-secondary text-white" : "bg-red-500 text-white"}`} title={audioEnabled ? "ミュート" : "ミュート解除"}>
+            <button onClick={handleToggleAudio} disabled={deafened} className={`w-10 h-10 rounded-full flex items-center justify-center disabled:opacity-60 ${audioEnabled ? "bg-secondary text-white" : "bg-red-500 text-white"}`} title={audioEnabled ? "ミュート" : "ミュート解除"}>
               {audioEnabled ? <Mic size={17} /> : <MicOff size={17} />}
             </button>
             <button onClick={toggleVideo} className={`w-10 h-10 rounded-full flex items-center justify-center ${videoEnabled ? "bg-secondary text-white" : "bg-red-500 text-white"}`} title={videoEnabled ? "カメラOFF" : "カメラON"}>
@@ -526,6 +565,8 @@ export default function CallModal({ callId, myUserId, partnerName, video, onEnd,
             <button onClick={toggleDeafen} className={`w-10 h-10 rounded-full flex items-center justify-center ${deafened ? "bg-red-500 text-white" : "bg-secondary text-white"}`} title={deafened ? "スピーカーミュートを解除" : "スピーカーをミュート"}>
               <Headphones size={17} className={deafened ? "opacity-70" : ""} />
             </button>
+            {/* 2026-12-10 連続スイープ 0541 通話 #15: デバイス選択。 */}
+            <CallDeviceSettings onSwitchAudio={switchAudioInput} onSwitchVideo={switchVideoInput} />
             {/* #3: 最小化した通話を全画面に戻す（ゲーム中は出さない）。 */}
             {onRestoreFullscreen && (
               <button onClick={onRestoreFullscreen} className="w-10 h-10 rounded-full flex items-center justify-center bg-secondary text-white" title="全画面に戻す">
@@ -600,7 +641,7 @@ export default function CallModal({ callId, myUserId, partnerName, video, onEnd,
         )}
       </div>
       <div className="flex gap-4 mt-6 items-center">
-        <button onClick={handleToggleAudio} className={`w-12 h-12 rounded-full flex items-center justify-center ${audioEnabled ? "bg-secondary text-white" : "bg-red-500 text-white"}`} title={audioEnabled ? "ミュート" : "ミュート解除"}>
+        <button onClick={handleToggleAudio} disabled={deafened} className={`w-12 h-12 rounded-full flex items-center justify-center disabled:opacity-60 ${audioEnabled ? "bg-secondary text-white" : "bg-red-500 text-white"}`} title={audioEnabled ? "ミュート" : "ミュート解除"}>
           {audioEnabled ? <Mic size={20} /> : <MicOff size={20} />}
         </button>
         <button onClick={toggleVideo} className={`w-12 h-12 rounded-full flex items-center justify-center ${videoEnabled ? "bg-secondary text-white" : "bg-red-500 text-white"}`} title={videoEnabled ? "カメラOFF" : "カメラON"}>
@@ -612,6 +653,8 @@ export default function CallModal({ callId, myUserId, partnerName, video, onEnd,
         <button onClick={toggleDeafen} className={`w-12 h-12 rounded-full flex items-center justify-center ${deafened ? "bg-red-500 text-white" : "bg-secondary text-white"}`} title={deafened ? "スピーカーミュートを解除" : "スピーカーをミュート"}>
           <Headphones size={20} className={deafened ? "opacity-70" : ""} />
         </button>
+        {/* 2026-12-10 連続スイープ 0541 通話 #15: デバイス選択。 */}
+        <CallDeviceSettings onSwitchAudio={switchAudioInput} onSwitchVideo={switchVideoInput} />
         {/* #11: 相手の音量（ボイスチャンネルと同じ usePeerVolume）。 */}
         <div className="flex items-center gap-1.5" title="相手の音量">
           <Volume2 size={18} className="text-white/70 shrink-0" />

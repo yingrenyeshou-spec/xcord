@@ -5,6 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { logAudit } from "@/lib/auditLog";
 import { pushServerEvent, pushUserEvent } from "@/lib/realtimeNotify";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
+import { isRateLimited } from "@/lib/rateLimit";
 
 // オーナー譲渡 (オーナーのみ実行可)。譲渡先はそのサーバーのメンバーであること。
 // 譲渡時に server.ownerId を譲渡先に変更し、旧オーナーの membership の role を member に落とす。
@@ -12,6 +13,10 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  // 2026-12-11 連続スイープ 0141 #2: オーナー譲渡は 5回/時まで (譲渡の往復による監査ログ・fan-out 増殖を防ぐ)
+  if (isRateLimited(`server-transfer:${session.user.id}`, 5, 60 * 60_000)) {
+    return NextResponse.json({ error: "操作が多すぎます。少し待ってください" }, { status: 429 });
+  }
 
   const server = await prisma.server.findUnique({ where: { id: params.id } });
   if (!server) return NextResponse.json({ error: "見つかりません" }, { status: 404 });

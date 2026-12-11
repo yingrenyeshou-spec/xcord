@@ -5,6 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { canViewChannel } from "@/lib/permissions";
 import { pushUnreadChanged } from "@/lib/realtimeNotify";
 import { countChannelUnread } from "@/lib/unreadCounts";
+import { isRateLimited } from "@/lib/rateLimit";
 
 // GET /api/read-states → 現在のサーバー/チャンネル/メンション/返信通知の未読集約を返す
 // SidebarNav / ServerRail / チャンネルリストで使う「新着あり」「赤丸数字」のソース
@@ -19,6 +20,14 @@ export async function GET() {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   const me = session.user.id;
+
+  // 2026-12-11 連続スイープ 1741 #4: GET にも 30回/分のレート制限を付ける
+  // (兄弟 POST は 0141 #1 で 30回/分済み)。POST とは別バケットにする:
+  // チャンネルを開くたびに POST が走るため、同じバケットを共有すると
+  // 正規利用でバッジ更新 (GET) が 429 になる。
+  if (isRateLimited(`read-states-get:${me}`, 30, 60_000)) {
+    return NextResponse.json({ error: "操作が多すぎます。少し待ってください" }, { status: 429 });
+  }
 
   const [serverStates, channelStates, mentionStates, replyStates, memberships] = await Promise.all([
     prisma.serverReadState.findMany({ where: { userId: me }, select: { serverId: true, lastReadAt: true } }),
@@ -141,6 +150,11 @@ export async function POST(req: Request) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   const me = session.user.id;
+  // 2026-12-10 連続スイープ 1741 #1: POST に 30回/分のレート制限を付ける
+  // (チャンネルを開くたびに走る多段書き込みのため。GET には付けない)。
+  if (isRateLimited(`read-states:${me}`, 30, 60_000)) {
+    return NextResponse.json({ error: "操作が多すぎます。少し待ってください" }, { status: 429 });
+  }
   const body = await req.json().catch(() => ({}));
   const now = new Date();
   const requestedAt = typeof body.lastReadAt === "string" && !Number.isNaN(Date.parse(body.lastReadAt)) ? new Date(body.lastReadAt) : null;
@@ -245,9 +259,12 @@ export async function POST(req: Request) {
       }
     }
   }
+  // 2026-12-10 連続スイープ 0941 #5: postIds は最大 100 件に切る。
+  // 従来は長さ上限なしで `in:` に渡し、巨大配列で PG のパラメータ上限
+  // (約65k) に当たって 500 になっていた。
   if (Array.isArray(body.postIds) && body.postIds.length > 0) {
     ops.push(prisma.postReplyNotifState.updateMany({
-      where: { userId: me, postId: { in: body.postIds }, read: false },
+      where: { userId: me, postId: { in: body.postIds.slice(0, 100) }, read: false },
       // 2026-11-29 連続スイープ 2341 N1: read と一緒に count も 0 にする
       // （1541 #38 の MentionReadState 側と同じ形）。
       data: { read: true, count: 0 },

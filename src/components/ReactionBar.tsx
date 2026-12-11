@@ -51,7 +51,7 @@ function ReactionDetails({ emoji, postId, channelMessageId, dmMessageId, childre
             {(data?.users || []).slice(0, 12).map((u: any) => (
               <div key={u.id} className="flex items-center gap-2">
                 <span className="w-6 h-6 rounded-full bg-tertiary flex items-center justify-center text-[10px] font-bold overflow-hidden">
-                  {u.avatarUrl ? <img loading="lazy" src={optimizedAvatarUrl(u.avatarUrl, 64)} alt="" className="w-full h-full object-cover" /> : u.displayName?.[0]}
+                  {u.avatarUrl && isAllowedPostImageUrl(u.avatarUrl) ? <img loading="lazy" src={optimizedAvatarUrl(u.avatarUrl, 64)} alt="" className="w-full h-full object-cover" /> : u.displayName?.[0]}
                 </span>
                 <div className="flex-1 min-w-0 truncate">
                   <div className="font-medium inline-flex items-center gap-1">

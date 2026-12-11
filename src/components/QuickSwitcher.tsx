@@ -34,6 +34,10 @@ export default function QuickSwitcher() {
   const [query, setQuery] = useState("");
   const [highlight, setHighlight] = useState(0);
   const [userResults, setUserResults] = useState<SwitcherItem[]>([]);
+  // 2026-12-10 連続スイープ 2341 #6: ユーザー検索の失敗表示。
+  // 従来は !res.ok で結果を空にするだけで、429 時も「見つかりませんでした」
+  // になり制限か不一致か区別できなかった（1541 #12 と同クラス）。
+  const [userSearchError, setUserSearchError] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const itemRefs = useRef(new Map<string, HTMLButtonElement>());
   // D3: 直近の移動履歴（localStorage、最大8件）。クエリが空のときに「最近」として出す。
@@ -111,6 +115,94 @@ export default function QuickSwitcher() {
     });
   }, [open, servers, conversations]);
 
+  // 2026-12-09 連続スイープ 0741 #8: ユーザー行も開くときに現在値で検証する。
+  // user 行の id は `user-<ユーザーID>`、href は保存時の `/profile/<ユーザー名>`。
+  // 既存の GET /api/users/id/[id] で現在のユーザー名・表示名を引き、改名して
+  // いれば href・ラベルを張り替える。404（削除済み）の行だけ落とす。
+  // 429 等の一時的な失敗では行を残す（誤って消さない）。履歴は最大8件のため
+  // 1回の開示で最大8リクエスト（30回/分のバケット内）。
+  // id にユーザーIDが無い古い行は href のユーザー名で /api/users/[username]
+  // に問い合わせ、404 なら落とす。ユーザー検索のデバウンス effect とは
+  // 別系統（history を読むだけ）で干渉しない。
+  const userHistoryValidatedRef = useRef("");
+  useEffect(() => {
+    if (!open) {
+      userHistoryValidatedRef.current = "";
+      return;
+    }
+    const userRows = history.filter((h) => h.kind === "user" && h.href);
+    if (userRows.length === 0) return;
+    const key = JSON.stringify(userRows.map((h) => [h.id, h.href]));
+    if (userHistoryValidatedRef.current === key) return;
+    let cancelled = false;
+    (async () => {
+      const results = await Promise.all(
+        userRows.map(async (h) => {
+          const idMatch = h.id.match(/^user-(.+)$/);
+          try {
+            if (idMatch) {
+              const res = await fetch(`/api/users/id/${encodeURIComponent(idMatch[1])}`);
+              if (res.status === 404) return { h, drop: true as const };
+              if (!res.ok) return { h, keep: true as const };
+              const u = await res.json();
+              if (!u?.username) return { h, keep: true as const };
+              return { h, user: u as { username: string; displayName: string; avatarUrl?: string | null } };
+            }
+            const nameMatch = h.href.match(/^\/profile\/([^/?#]+)$/);
+            if (!nameMatch) return { h, keep: true as const };
+            const res = await fetch(`/api/users/${encodeURIComponent(decodeURIComponent(nameMatch[1]))}`);
+            if (res.status === 404) return { h, drop: true as const };
+            return { h, keep: true as const };
+          } catch {
+            return { h, keep: true as const };
+          }
+        })
+      );
+      if (cancelled) return;
+      // 検証後の user 行キー（再 fetch 防止用。反映後の history と一致する想定）。
+      const rewritten = userRows.flatMap((h) => {
+        const r = results.find((x) => x.h === h);
+        if (!r) return [h];
+        if ("drop" in r) return [];
+        if ("user" in r) {
+          return [{ ...h, href: `/profile/${r.user.username}`, label: r.user.displayName || h.label, sub: `@${r.user.username}`, avatarUrl: r.user.avatarUrl ?? h.avatarUrl }];
+        }
+        return [h];
+      });
+      userHistoryValidatedRef.current = JSON.stringify(rewritten.map((h) => [h.id, h.href]));
+      setHistory((prev) => {
+        let changed = false;
+        const next = prev.flatMap((h) => {
+          const r = results.find((x) => x.h === h);
+          if (!r) return [h];
+          if ("drop" in r) {
+            changed = true;
+            return [];
+          }
+          if ("user" in r) {
+            const newHref = `/profile/${r.user.username}`;
+            const newSub = `@${r.user.username}`;
+            if (newHref !== h.href || r.user.displayName !== h.label || newSub !== h.sub) {
+              changed = true;
+              return [{ ...h, href: newHref, label: r.user.displayName || h.label, sub: newSub, avatarUrl: r.user.avatarUrl ?? h.avatarUrl }];
+            }
+          }
+          return [h];
+        });
+        if (changed) {
+          try {
+            localStorage.setItem(HISTORY_KEY, JSON.stringify(next));
+          } catch {}
+          return next;
+        }
+        return prev;
+      });
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [open, history]);
+
   // D3: プレフィックス絞り込み（Discord）。# チャンネル / @ ユーザー・DM / ! ボイス / * サーバー。
   const rawQuery = query.trim();
   const prefixMode = rawQuery[0] === "#" || rawQuery[0] === "@" || rawQuery[0] === "!" || rawQuery[0] === "*"
@@ -132,17 +224,29 @@ export default function QuickSwitcher() {
       setUserResults([]);
       return;
     }
+    // 2026-12-11 連続スイープ 0741 #11: #/!/ * の絞り込み中はユーザー検索を
+    // 叩かない。表示側はユーザー欄を空にするため、叩いても結果は捨てられ、
+    // 共有の user-search 枠 (30回/分) だけを消費していた。
+    if (prefixMode && prefixMode !== "@") {
+      setUserResults([]);
+      setUserSearchError(null);
+      return;
+    }
     const controller = new AbortController();
     const timer = window.setTimeout(async () => {
       // 2026-11-28 日次 #11: 新しい検索の開始時に古い結果を消す。
       // 429 等で失敗しても前のクエリの結果が残らないようにする。
       setUserResults([]);
+      setUserSearchError(null);
       try {
         const res = await fetch(`/api/users/search?q=${encodeURIComponent(searchTerm)}`, { signal: controller.signal });
         if (!res.ok) {
           setUserResults([]);
+          // 2026-12-10 連続スイープ 2341 #6: 429 等は無言にせず一行出す。
+          setUserSearchError("検索が混み合っています。少し待ってください");
           return;
         }
+        setUserSearchError(null);
         const data = await res.json();
         setUserResults(
           Array.isArray(data)
@@ -156,15 +260,21 @@ export default function QuickSwitcher() {
               }))
             : []
         );
-      } catch {
+      } catch (err) {
         // AbortError は無視(入力中の中間リクエストのキャンセル)
+        // 2026-12-11 連続スイープ 0741 #8: Abort 以外の通信失敗は無言にせず
+        // エラー行を出す。従来は素の catch {} で握りつぶされ、オフライン時に
+        // 「見つかりませんでした」と誤表示された。
+        if ((err as any)?.name !== "AbortError") {
+          setUserSearchError("検索できませんでした。通信を確認してください");
+        }
       }
     }, 150);
     return () => {
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [open, searchTerm]);
+  }, [open, searchTerm, prefixMode]);
 
   const staticItems: SwitcherItem[] = useMemo(
     () => [
@@ -371,7 +481,10 @@ export default function QuickSwitcher() {
           <kbd className="text-[10px] text-muted border border-app rounded px-1.5 py-0.5 shrink-0">Esc</kbd>
         </div>
         <div className="max-h-[50vh] overflow-y-auto py-1">
-          {flatItems.length === 0 && <div className="px-4 py-6 text-center text-sm text-muted">見つかりませんでした</div>}
+          {userSearchError && searchTerm && (
+            <div className="px-4 py-3 text-center text-sm text-red-400">{userSearchError}</div>
+          )}
+          {flatItems.length === 0 && !userSearchError && <div className="px-4 py-6 text-center text-sm text-muted">見つかりませんでした</div>}
           {sections.map((section) => (
             <div key={section.title}>
               <div className="px-4 pt-2 pb-1 text-[11px] font-bold text-muted uppercase tracking-wide">{section.title}</div>

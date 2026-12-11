@@ -1,5 +1,5 @@
 "use client";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import useSWR from "swr";
 import Link from "next/link";
 import Avatar from "@/components/Avatar";
@@ -16,32 +16,83 @@ const fetcher = async (url: string) => {
 // ミュート中のユーザー一覧。ブロック一覧 (settings/blocked) と同じ
 // /api/me/blocks を使い、ミュート側だけを表示する。
 export default function MutedPage() {
-  const { data, error, mutate, isLoading } = useSWR("/api/me/blocks", fetcher);
+  // 2026-12-09 連続スイープ 0741 #5: 429 時に無限リトライしないよう
+  // shouldRetryOnError: false を付ける (lists/page.tsx と同じ方式)。
+  const { data, error, mutate, isLoading } = useSWR("/api/me/blocks", fetcher, { shouldRetryOnError: false });
   // B2 (2026-11-18 23:41): ミュート API はトグル式のため、解除の連打で
   // 解除→再ミュートと反転する。送信中のユーザー名を保持しガードする。
   const [busyUser, setBusyUser] = useState<string | null>(null);
+  // 2026-12-10 日次 #17: 解除失敗は window.alert() ではなく、親しい友達
+  // ページの removeError と同じくインラインのエラー行＋再試行ボタンにする。
+  const [unmuteError, setUnmuteError] = useState<{ username: string; message: string } | null>(null);
+
+  // 2026-12-09 連続スイープ 0741 #2: ミュート側にカーソル式「もっと見る」
+  // を付ける (DevicesTab・settings/blocked と同じ方式)。
+  // 注意: /api/me/blocks はユーザー情報だけを返し、ミュート行の
+  // createdAt を含まないため、カーソルは items から作らず
+  // サーバー返却の muteNextCursor／muteNextCursorId を使う。
+  const [extraMuted, setExtraMuted] = useState<any[]>([]);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [moreError, setMoreError] = useState(false);
+  const [extraHasMore, setExtraHasMore] = useState<boolean | null>(null);
+  const muteCursorRef = useRef<{ cursor: string | null; cursorId: string | null } | null>(null);
+
+  const muted: any[] = data?.muted ?? [];
+  const allMuted = [...muted, ...extraMuted.filter((u: any) => !muted.some((q: any) => q.id === u.id))];
+  const muteHasMore = extraHasMore ?? !!data?.muteHasMore;
+  const muteCursor = muteCursorRef.current?.cursor ?? data?.muteNextCursor ?? null;
+  const muteCursorId = muteCursorRef.current?.cursorId ?? data?.muteNextCursorId ?? null;
+
+  const loadMoreMuted = async () => {
+    if (loadingMore || !muteHasMore || !muteCursor) return;
+    setLoadingMore(true);
+    setMoreError(false);
+    try {
+      const q = new URLSearchParams({ muteCursor, ...(muteCursorId ? { muteCursorId } : {}) });
+      const page = await fetcher(`/api/me/blocks?${q.toString()}`);
+      const list = Array.isArray(page?.muted) ? page.muted : [];
+      setExtraMuted((prev) => {
+        const existing = new Set([...muted, ...prev].map((u: any) => u.id));
+        return [...prev, ...list.filter((u: any) => !existing.has(u.id))];
+      });
+      if (page?.muteHasMore && page?.muteNextCursor) {
+        muteCursorRef.current = { cursor: page.muteNextCursor, cursorId: page.muteNextCursorId ?? null };
+        setExtraHasMore(true);
+      } else {
+        muteCursorRef.current = null;
+        setExtraHasMore(false);
+      }
+    } catch {
+      setMoreError(true);
+    } finally {
+      setLoadingMore(false);
+    }
+  };
 
   const unmute = async (username: string) => {
     if (busyUser === username) return;
     setBusyUser(username);
+    setUnmuteError(null);
     try {
-      // 2026-11-26 日次 #15: 解除は解除専用 action で送る（トグルではない）。
-      // 送信前に一覧を再取得し、既に解除済みなら送らずに一覧だけ更新する。
-      // 一覧が古いままトグルを送ると解除のつもりが再ミュートになるため。
-      const fresh = await fetch("/api/me/blocks").then((r) => r.json()).catch(() => null);
-      if (fresh && Array.isArray(fresh.muted) && !fresh.muted.some((u: any) => u.username === username)) {
-        mutate();
-        return;
-      }
+      // 2026-12-09 連続スイープ 0741 #2: 送信前の fresh チェックをやめる。
+      // action:"unmute" は解除専用で冪等 (既に解除済みなら何もしない) のため
+      // トグル誤爆の心配がない。従来のチェックは先頭 200 件しか見ないため、
+      // 2 ページ目以降のユーザーの解除を誤ってスキップしていた。
       const res = await fetch(`/api/users/${username}/mute`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "unmute" }) });
       const data = await res.json().catch(() => ({}));
-      if (res.ok) mutate();
-      else alert(data.error || "ミュートの変更に失敗しました");
-      // 2026-11-29 連続スイープ 1541 #13: close-friends add と同じ形で
-      // catch + alert を付ける。従来は POST の fetch throw 時に busy が
-      // 戻るだけで、無言失敗し行も残った。
+      if (res.ok) {
+        // DevicesTab の logout と同じく追加ページも取り直す
+        // (解除済み行が追加ページに残らないよう)。
+        setExtraMuted([]);
+        muteCursorRef.current = null;
+        setExtraHasMore(null);
+        mutate();
+      }
+      else setUnmuteError({ username, message: data.error || "ミュートの変更に失敗しました" });
+      // 2026-12-10 日次 #17: catch 時も alert ではなくインライン表示にする。
+      // 従来は POST の fetch throw 時に busy が戻るだけで、無言失敗し行も残った。
     } catch {
-      alert("ミュートの解除に失敗しました。通信を確認してもう一度お試しください");
+      setUnmuteError({ username, message: "ミュートの解除に失敗しました。通信を確認してもう一度お試しください" });
     } finally {
       setBusyUser(null);
     }
@@ -63,8 +114,8 @@ export default function MutedPage() {
           {/* 2026-11-29 連続スイープ 1541 #32: 読込中は「読み込み中…」を出す
               (blocked ページと同じ。従来は空のカードだけだった)。 */}
           {isLoading && <div className="text-muted text-sm py-2">読み込み中…</div>}
-          {data?.muted?.length === 0 && <div className="text-muted text-sm py-2">なし</div>}
-          {data?.muted?.map((u: any) => (
+          {!isLoading && allMuted.length === 0 && <div className="text-muted text-sm py-2">なし</div>}
+          {allMuted.map((u: any) => (
             <div key={u.id} className="flex items-center justify-between py-2">
               <Link href={`/profile/${u.username}`} className="flex items-center gap-2">
                 <Avatar src={u.avatarUrl} name={u.displayName} size={32} />
@@ -73,6 +124,13 @@ export default function MutedPage() {
               <button onClick={() => unmute(u.username)} disabled={busyUser === u.username} className="btn-ghost text-sm border border-app disabled:opacity-50">解除</button>
             </div>
           ))}
+          {moreError && <div className="text-sm text-red-400 py-2">追加の読み込みに失敗しました<button onClick={() => loadMoreMuted()} className="underline ml-2">再試行</button></div>}
+          {unmuteError && <div className="text-sm text-red-400 py-2">{unmuteError.message}<button onClick={() => unmute(unmuteError.username)} className="underline ml-2">再試行</button></div>}
+          {muteHasMore && (
+            <button onClick={() => loadMoreMuted()} disabled={loadingMore} className="text-sm accent disabled:opacity-50 py-2">
+              {loadingMore ? "読み込み中…" : "もっと見る"}
+            </button>
+          )}
         </div>
       </div>
     </div>

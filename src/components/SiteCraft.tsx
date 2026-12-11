@@ -15,7 +15,7 @@ export function pickLoadingQuip(_seed?: number): string {
  * 未来の日付は無視し、時刻ではなく日付単位で判定する。
  */
 export function computeStreakDayCount(
-  posts: Array<{ createdAt: string | Date }> | undefined | null,
+  posts: Array<{ createdAt: string | Date; _sortAt?: string | Date }> | undefined | null,
   now: Date = new Date()
 ): number {
   if (!posts || posts.length === 0) return 0;
@@ -23,7 +23,11 @@ export function computeStreakDayCount(
     `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
   const days = new Set<string>();
   for (const p of posts) {
-    const d = p.createdAt instanceof Date ? p.createdAt : new Date(p.createdAt);
+    // 2026-12-10 連続スイープ 0741 #6: リポスト行は _sortAt（リポスト日時）
+    // で数える。従来は createdAt（元投稿の日付）だけで、今日のリポストが
+    // 今日分として数えられなかった。_sortAt が無い行は createdAt を使う。
+    const raw = p._sortAt ?? p.createdAt;
+    const d = raw instanceof Date ? raw : new Date(raw);
     if (Number.isNaN(d.getTime())) continue;
     if (d.getTime() > now.getTime() + 86_400_000) continue;
     days.add(dayKey(d));
@@ -72,11 +76,13 @@ export function EmptyState({
 
 /**
  * 連続投稿日数バッジ。
- * 注意: 渡された投稿一覧（プロフィールは最大50件＋追加分）から計算するため、
- * 50件を超える古い投稿は材料に入らない。表示はあくまで「読み込めた範囲」。
+ * 注意: 従来は渡された投稿一覧（プロフィールは最大50件＋追加分）から
+ * 計算していたため、50件を超える古い投稿は材料に入らなかった。
+ * 2026-12-10 日次 #10: days（サーバー計算・/api/users/[username]/streak）
+ * が渡されたらそれを優先する。posts は days が無いときのフォールバック。
  */
-export function StreakBadge({ posts }: { posts: Array<{ createdAt: string | Date }> | undefined | null }) {
-  const days = computeStreakDayCount(posts);
+export function StreakBadge({ posts, days: daysProp }: { posts: Array<{ createdAt: string | Date; _sortAt?: string | Date }> | undefined | null; days?: number }) {
+  const days = daysProp ?? computeStreakDayCount(posts);
   if (days <= 0) {
     return null;
   }

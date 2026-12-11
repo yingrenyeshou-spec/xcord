@@ -60,7 +60,9 @@ export async function GET(request: Request, context: { params: Promise<{ usernam
 
   const profileUser = await prisma.user.findUnique({
     where: { username: params.username.toLowerCase() },
-    select: { id: true, username: true, displayName: true, isPrivate: true },
+    // 2026-12-10 連続スイープ 0741 #2: ヘッダー件数表示用に _count を返す。
+    // 従来は無く、ProfileFollowListPage の followerCount/followingCount が常に 0 だった。
+    select: { id: true, username: true, displayName: true, isPrivate: true, _count: { select: { followers: true, following: true } } },
   });
 
   if (!profileUser) {

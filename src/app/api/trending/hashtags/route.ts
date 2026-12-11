@@ -68,7 +68,7 @@ async function computeTrending(now: number): Promise<TrendingInternal[]> {
           visibility: "public",
           author: { isPrivate: false },
         },
-        select: { content: true, authorId: true, createdAt: true },
+        select: { content: true, authorId: true, createdAt: true, quotePost: { select: { content: true, deletedAt: true, visibility: true, author: { select: { isPrivate: true } } } } },
         orderBy: { createdAt: "desc" },
         take: 1000,
       })
@@ -82,7 +82,19 @@ async function computeTrending(now: number): Promise<TrendingInternal[]> {
     const ageHours = (now - new Date(p.createdAt).getTime()) / (60 * 60 * 1000);
     const bucket = BUCKETS.findIndex((b) => ageHours < b.hours);
     if (bucket < 0) continue;
-    const tags = extractHashtags(p.content || "");
+    const tags = Array.from(
+      new Set([
+        ...extractHashtags(p.content || ""),
+        // 2026-12-11 連続スイープ 1541 #8: 引用先の本文の #タグも集計する
+        // （検索スコープの 2341 #20・ハッシュタグスコープの 1541 #9 と同形）。
+        // ゴミ箱行き・非公開・鍵アカの引用先は対象外（公開投稿のみ集計の原則）。
+        ...(() => {
+          const qp = (p as any).quotePost;
+          if (!qp || qp.deletedAt || qp.visibility !== "public" || qp.author?.isPrivate) return [] as string[];
+          return extractHashtags(qp.content || "");
+        })(),
+      ])
+    );
     for (const tag of tags) {
       let authors = counts.get(tag);
       if (!authors) {

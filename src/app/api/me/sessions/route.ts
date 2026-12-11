@@ -75,3 +75,42 @@ export async function GET(request: Request) {
     nextCursorId: hasMore && last ? last.id : null,
   });
 }
+
+// 2026-12-10 日次 #16: 他のすべての端末をログアウトする一括 DELETE。
+// 現セッションは残す（単一 DELETE の「現在のセッションは削除できない」
+// ガードと同型）。乗っ取り疑いのときに1台ずつ落とす手間をなくす。
+export async function DELETE() {
+  const session = await getServerSession(authOptions);
+  if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  // 単一ログアウトと同じ 1分10回ではなく、一括操作は 1分5回までにする。
+  if (isRateLimited(`session-logout-all:${session.user.id}`, 5, 60_000)) {
+    return NextResponse.json({ error: "ログアウトの回数が多すぎます。少し待ってください" }, { status: 429 });
+  }
+  const currentSid = (session.user as any).sid as string | undefined;
+  // 2026-12-10 連続スイープ 1541 #3: 削除対象の deviceId を先に読む
+  // (deleteMany は行を返さない)。ログアウトした全端末の切替トークンも
+  // 一緒に削除する (auth/logout と同形)。現セッションは残すため、
+  // 現端末の deviceId は対象外にする。deviceId が無い行は端末を
+  // 特定できないためトークンは残す (切替トークンの発行・有効期間は変えない)。
+  const doomed = await prisma.loginSession.findMany({
+    where: currentSid ? { userId: session.user.id, id: { not: currentSid } } : { userId: session.user.id },
+    select: { deviceId: true },
+  });
+  let currentDeviceId: string | null = null;
+  if (currentSid) {
+    const cur = await prisma.loginSession.findUnique({ where: { id: currentSid }, select: { deviceId: true } }).catch(() => null);
+    currentDeviceId = cur?.deviceId ?? null;
+  }
+  const deviceIds = [...new Set(doomed.map((d) => d.deviceId).filter((d): d is string => !!d && d !== currentDeviceId))];
+  const res = await prisma.loginSession.deleteMany({
+    where: currentSid ? { userId: session.user.id, id: { not: currentSid } } : { userId: session.user.id },
+  });
+  let tokensRevoked = 0;
+  if (deviceIds.length > 0) {
+    const r = await prisma.accountSwitchToken
+      .deleteMany({ where: { userId: session.user.id, deviceId: { in: deviceIds } } })
+      .catch(() => ({ count: 0 }));
+    tokensRevoked = r.count;
+  }
+  return NextResponse.json({ ok: true, loggedOut: res.count, tokensRevoked });
+}

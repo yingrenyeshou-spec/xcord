@@ -1,6 +1,6 @@
 "use client";
 // フォートナイトのクエスト画面（D班）。
-// デイリー 3件・ウィークリー 8件の一覧と進捗を表示し、
+// デイリー 3件・ウィークリー 週ごと（Week 1＝8件・Week 2＝5件）の一覧と進捗を表示し、
 // 達成済み・未受取の報酬を受け取れる。課金はなし。
 import { useCallback, useEffect, useState } from "react";
 import {
@@ -320,7 +320,8 @@ export default function FortniteQuests(): React.JSX.Element {
             {week.isCurrentWeek ? `今週（${week.weekLabel}）` : `過去の週（${week.weekLabel}）`}
           </div>
           {/* BP-49（Infinite S1）：ウィークリー・ボーナスゴール。
-              1件目・3件目完了で各＋20,000 XP、5件目完了でアイテム。 */}
+              1件目・3件目完了で各＋20,000 XP、5件目完了でアイテム。
+              BP-51：Week 2 は 1・2件目で XP、3件目でアイテム。 */}
           {weeklyBonus[week.weekKey] ? (
             <div
               data-testid={`fortnite-weekly-bonus-${week.weekKey}`}

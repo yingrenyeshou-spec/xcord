@@ -43,7 +43,7 @@ export default function ProfileFollowListPage({ type }: { type: FollowListType }
   // SWR キーが変わっても前データを保つ。従来はキー変化のたびに data が
   // undefined になり `if (!data) return <LoadingScreen />` でページ全体
   // （検索 input を含む）がアンマウントされ、1文字打つたびにフォーカスが外れた。
-  const { data, error, mutate } = useSWR(username ? `/api/users/${username}/follows?type=${type}${qParam}` : null, fetcher, { keepPreviousData: true });
+  const { data, error, mutate } = useSWR(username ? `/api/users/${username}/follows?type=${type}${qParam}` : null, fetcher, { keepPreviousData: true, shouldRetryOnError: false });
   // 2026-11-22 1541 #10: サーバー駆動のページング (50 件ずつ)。
   const [extraItems, setExtraItems] = useState<any[]>([]);
   const [loadingMore, setLoadingMore] = useState(false);

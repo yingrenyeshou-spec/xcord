@@ -8,6 +8,7 @@ import { attachmentMetaSchema, contentSchema, imageUrlSchema } from "@/lib/valid
 import { hasActiveTimeout } from "@/lib/timeout";
 import { requireAdminSession } from "@/lib/requireAdmin";
 import { runChatCommand } from "@/lib/chatCommands";
+import { isJsonBodyTooLargeError, parseJsonBody } from "@/lib/safeJson";
 
 const MAX_SCHEDULE_DAYS = 30;
 const MAX_ACTIVE = 100;
@@ -55,7 +56,15 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "予約の回数が多すぎます。しばらく待ってください" }, { status: 429 });
   }
 
-  const body = await req.json().catch(() => ({}));
+  // 2026-12-09 連続スイープ 1941 #8: 生 req.json() を parseJsonBody に寄せる
+  // (1MB 上限・413。投稿作成・下書き POST と同じ)。
+  let body: any;
+  try {
+    body = (await parseJsonBody(req)) ?? {};
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    throw e;
+  }
   // 2026-11-20 19:41 #13: 500 字超は無言で切り詰めず 400 にする
   // (通常投稿の postCreateSchema と同じ)。切り詰めると末尾が欠けた
   // 本文で予約・公開されてしまい投稿者が気づかないため。
@@ -78,15 +87,20 @@ export async function POST(req: Request) {
   // postCreateSchema を通さず直接 prisma.post.create するため、外部 URL が
   // そのまま公開投稿になっていた。400 にはせず不許可 URL だけ除去する。
   const images = Array.isArray(body.images) ? body.images.filter((u: any) => typeof u === "string" && imageUrlSchema.safeParse(u).success).slice(0, 4) : [];
-  // 2026-11-23 0341 #17: 引用のみの投稿も予約できる (通常投稿は引用のみ可なのに
-  // 予約だけ quotePostId を見ていなかった)。quotePostId の存在検証は下で行う。
+  // 2026-12-09 連続スイープ 1941 #4: 引用のみの予約はできない
+  // (通常投稿の 0341 #4 と同じ。引用にはコメントまたは画像が必要)。
+  // 旧コメント「引用のみの投稿も予約できる」は 0341 #4 以前の記述で陳腐化していた。
   const quotePostIdEarly = typeof body.quotePostId === "string" && body.quotePostId ? body.quotePostId : null;
   if (!content && images.length === 0 && !quotePostIdEarly) return NextResponse.json({ error: "投稿内容を入力してください" }, { status: 400 });
+  if (quotePostIdEarly && !content && images.length === 0) return NextResponse.json({ error: "引用にはコメントまたは画像が必要です" }, { status: 400 });
 
   const scheduledAt = new Date(body.scheduledAt);
   if (Number.isNaN(scheduledAt.getTime())) return NextResponse.json({ error: "予約日時が不正です" }, { status: 400 });
   const now = Date.now();
-  if (scheduledAt.getTime() <= now) return NextResponse.json({ error: "予約日時は現在より後にしてください" }, { status: 400 });
+  // 2026-12-09 連続スイープ 1941 #18: 最小リードタイム 60 秒を要求する
+  // (クライアント PostComposer と同条件。数秒先の予約はワーカーの 60 秒周期で
+  // 公開が遅れるため、サーバー側でも弾く)。
+  if (scheduledAt.getTime() < now + 60_000) return NextResponse.json({ error: "予約日時は現在から1分以上先にしてください" }, { status: 400 });
   if (scheduledAt.getTime() > now + MAX_SCHEDULE_DAYS * 24 * 60 * 60 * 1000) {
     return NextResponse.json({ error: `予約できるのは${MAX_SCHEDULE_DAYS}日先までです` }, { status: 400 });
   }
@@ -109,6 +123,11 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "公開範囲が不正です" }, { status: 400 });
   }
   const visibility = normalizeVisibility(body.visibility);
+  // 2026-12-10 連続スイープ 1141 #9: 無効な replyPolicy は黙って
+  // "everyone" 化せず 400 にする (PATCH 側と同じ。未指定は従来通り "everyone")。
+  if (body.replyPolicy !== undefined && !["everyone", "following", "mentioned"].includes(body.replyPolicy)) {
+    return NextResponse.json({ error: "返信設定が不正です" }, { status: 400 });
+  }
   const replyPolicy = ["everyone", "following", "mentioned"].includes(body.replyPolicy) ? body.replyPolicy : "everyone";
   // 2026-11-19 03:41 連続スイープ D1: 引用・センシティブ指定も予約に含める。
   // quotePostId は存在する投稿 ID か検証する (無い ID を黙って予約しない)。

@@ -274,3 +274,30 @@ export const highlightPatchSchema = z.object({
   title: z.string().trim().min(1).max(30).regex(forbiddenControlChars).optional(),
   coverStoryId: z.string().cuid().optional().nullable(),
 });
+
+// ---- Wiki (2026-12-09 Team A) ----
+// slug は URL 用の英数・ハイフン小文字 (例: "smash-bros")。
+export const wikiSlugSchema = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .min(1)
+  .max(100)
+  .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, "slug は英小文字・数字・ハイフンのみで指定してください");
+
+export const wikiPageCreateSchema = z.object({
+  title: z.string().trim().min(1).max(100).regex(forbiddenControlChars, "制御文字は使用できません"),
+  slug: wikiSlugSchema.optional(),
+  content: z.string().trim().min(1).max(50000).regex(forbiddenControlChars, "制御文字は使用できません"),
+  summary: z.string().trim().max(200).regex(forbiddenControlChars, "制御文字は使用できません").optional().nullable(),
+});
+
+export const wikiPageUpdateSchema = z.object({
+  content: z.string().trim().min(1).max(50000).regex(forbiddenControlChars, "制御文字は使用できません"),
+  summary: z.string().trim().max(200).regex(forbiddenControlChars, "制御文字は使用できません").optional().nullable(),
+  editSummary: z.string().trim().max(200).regex(forbiddenControlChars, "制御文字は使用できません").optional().nullable(),
+});
+
+export const wikiRevertSchema = z.object({
+  revisionId: z.string().cuid(),
+});

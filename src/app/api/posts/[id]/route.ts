@@ -9,7 +9,7 @@ import { postEditSchema } from "@/lib/validation";
 import { hasActiveTimeout } from "@/lib/timeout";
 import { shapePoll } from "@/lib/pollTypes";
 import { isRateLimited } from "@/lib/rateLimit";
-import { pushPost, pushPostCounts, pushPostDeleted, pushPostUpdated, pushPostToUsers, pushPostVisibilityNarrowed } from "@/lib/realtimeNotify";
+import { postAudienceUserIds, pushPost, pushPostCounts, pushPostDeleted, pushPostUpdated, pushPostToUsers, pushPostUpdatedToUsers, pushPostVisibilityNarrowed } from "@/lib/realtimeNotify";
 import { requireAdminSession } from "@/lib/requireAdmin";
 import { extractMentions } from "@/lib/mentions";
 import { runChatCommand } from "@/lib/chatCommands";
@@ -197,8 +197,10 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
   let ancestorsTruncated = false;
   // 2026-12-07 日次 #11: 削除済みの祖先 (Prisma 拡張で取得から除外される)
   // でチェーンが途切れたかどうか。!anc は削除以外では起きない (parentId
-  // が指す投稿が存在しないのはソフトデリート済みのため)。canView で止まる
-  // 場合は見られない投稿への返信のため、ここでは立てない。
+  // が指す投稿が存在しないのはソフトデリート済みのため)。
+  // 2026-12-09 連続スイープ 1941 #9: canView で止まる場合も同じく立てる。
+  // 従来は立てず、ミュート／ブロックした作者が途中の祖先だとスレッドが
+  // 注記なしで途切れていた (削除済みと同じ注記を出す)。
   let ancestorsGap = false;
   // 子返信の追加読み込みでは祖先は不要（クライアントは既に持っている）。
   if (!isChildFetch) {
@@ -216,8 +218,13 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
         break;
       }
       // 見られない祖先が現れたら、そこでチェーンを止める
-      // （その先の投稿は見られない投稿への返信のため）
-      if (!canView(anc)) break;
+      // （その先の投稿は見られない投稿への返信のため）。
+      // 2026-12-09 連続スイープ 1941 #9: 削除済みと同じく ancestorsGap を
+      // 立て、詳細ページで注記を出す (黙って途切れさせない)。
+      if (!canView(anc)) {
+        ancestorsGap = true;
+        break;
+      }
       ancestors.unshift(anc);
       cursorParentId = anc.parentId;
       guard += 1;
@@ -254,6 +261,9 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
   // 2026-11-21 B8 #6: 上限に達した階層の親ごとの取得件数を記録する。
   // 後で groupBy と突き合わせて「子が上限超で頭打ちの親」を出す。
   const levelStats: { parentIds: string[]; fetchedByParent: Map<string, number>; take: number }[] = [];
+  const deletedLevelStats: { parentIds: string[]; fetchedDeletedByParent: Map<string, number> }[] = [];
+  // 2026-12-10 連続スイープ 1941 #13: 階層ごとの削除済み子の取得実績。
+  // 後で groupBy と突き合わせて「削除済み子が上限超で頭打ちの親」を出す。
   for (let depth = 0; depth < MAX_DEPTH && parentIds.length > 0; depth += 1) {
     const take = depth === 0 ? firstLevelTake : REPLY_LEVEL_TAKE;
     const level = await prisma.post.findMany({
@@ -289,13 +299,23 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
     // 返信が削除されるとその下の枝全体が詳細ページから消えていた。削除済み
     // 返信自体は表示しないが、その id は親集合に入れて子だけ拾う。
     // where に deletedAt を明示すると拡張の自動条件は付かない (prisma.ts)。
+    // 2026-12-10 連続スイープ 1941 #13: 削除済み子の取得にも level と同じ
+    // (createdAt, id) の orderBy を付ける (従来は順序不定で、100 件超のとき
+    // どの 100 件が次階層の親集合に入るか決まっていなかった)。
     const deletedChildIds = await prisma.post
       .findMany({
         where: { parentId: { in: parentIds }, deletedAt: { not: null } },
-        select: { id: true },
+        select: { id: true, parentId: true },
+        orderBy: [{ createdAt: "asc" }, { id: "asc" }],
         take: REPLY_LEVEL_TAKE,
       })
-      .catch(() => [] as { id: string }[]);
+      .catch(() => [] as { id: string; parentId: string | null }[]);
+    const fetchedDeletedByParent = new Map<string, number>();
+    for (const row of deletedChildIds) {
+      if (!row.parentId) continue;
+      fetchedDeletedByParent.set(row.parentId, (fetchedDeletedByParent.get(row.parentId) || 0) + 1);
+    }
+    deletedLevelStats.push({ parentIds: [...parentIds], fetchedDeletedByParent });
     parentIds = [...level.map((p) => p.id), ...deletedChildIds.map((p) => p.id)];
   }
   allReplies.sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
@@ -315,6 +335,62 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
     for (const t of totals) {
       if (!t.parentId) continue;
       if ((t._count?._all ?? 0) > (stat.fetchedByParent.get(t.parentId) || 0)) cappedParentIds.add(t.parentId);
+    }
+  }
+  // 2026-12-10 連続スイープ 1941 #13: 削除済み子の頭打ちも capped に入れる。
+  // 上の levelStats 判定は groupBy が deletedAt: null 付きで数えるため削除済み
+  // は見えず、1 階層に削除済み返信が 100 件を超えても capped にならなかった。
+  // 削除済みは非削除の合計に混ぜず別途検出する (両方の取得にそれぞれ
+  // take: 100 が掛かるため、混ぜると非削除 60 件 + 削除済み 60 件のような
+  // 全件取得できている親まで誤って capped にしてしまう)。階層ごとに削除済み
+  // の総数を groupBy で数え (where に deletedAt を明示すると拡張の自動条件は
+  // 付かない)、実際に取れた件数より多ければその親を capped に入れる。
+  // capped の親は「返信をもっと見る」が出て、子取得 (?repliesParentId=) の
+  // BFS で削除済み子経由の可視の孫を拾い直せる。
+  for (const stat of deletedLevelStats) {
+    // 削除済み子が 1 件も取れなかった階層は groupBy 不要 (取れた件数が 0
+    // なら削除済み子自体が存在しない。take: 100 で 1 件でもあれば取れる)。
+    const fetchedDeletedTotal = Array.from(stat.fetchedDeletedByParent.values()).reduce((a, b) => a + b, 0);
+    if (fetchedDeletedTotal === 0) continue;
+    const deletedTotals = await prisma.post.groupBy({
+      by: ["parentId"],
+      where: { parentId: { in: stat.parentIds }, deletedAt: { not: null } },
+      _count: { _all: true },
+    }).catch(() => [] as { parentId: string | null; _count: { _all: number } }[]);
+    for (const d of deletedTotals) {
+      if (!d.parentId) continue;
+      if ((d._count?._all ?? 0) > (stat.fetchedDeletedByParent.get(d.parentId) || 0)) cappedParentIds.add(d.parentId);
+    }
+  }
+  // 2026-12-10 連続スイープ 0341 #5: BFS が MAX_DEPTH (12) で打ち切られた
+  // とき、最終階層の親 (深さ 12 の返信) の子 (深さ 13) は未取得のままに
+  // なるが、上の take 頭打ち判定だけでは capped に入らなかった。
+  // levelStats が 12 階層分そろっている = 深さで打ち切られた、という条件で、
+  // 打ち切り時点の parentIds のうち実際に子を持つものを capped に加える。
+  // 子が無い親は入れない (「返信をもっと見る」の空振りを防ぐ)。
+  // ?repliesParentId=<親ID> の子取得は親の子を直接返すため深さ制限に
+  // かからず、13 段目も「もっと見る」で読み込める。
+  // 削除済みの子しかない親も capped に入れる (削除済み返信の下の可視の孫は
+  // 子取得の BFS が deletedChildIds 経由で拾うため)。
+  if (levelStats.length >= MAX_DEPTH && parentIds.length > 0) {
+    const deepTotals = await prisma.post.groupBy({
+      by: ["parentId"],
+      where: { parentId: { in: parentIds } },
+      _count: { _all: true },
+    }).catch(() => [] as { parentId: string | null; _count: { _all: number } }[]);
+    for (const t of deepTotals) {
+      if (!t.parentId) continue;
+      if ((t._count?._all ?? 0) > 0) cappedParentIds.add(t.parentId);
+    }
+    const deepDeletedChildIds = await prisma.post
+      .findMany({
+        where: { parentId: { in: parentIds }, deletedAt: { not: null } },
+        select: { parentId: true },
+        take: REPLY_LEVEL_TAKE,
+      })
+      .catch(() => [] as { parentId: string | null }[]);
+    for (const row of deepDeletedChildIds) {
+      if (row.parentId) cappedParentIds.add(row.parentId);
     }
   }
   const cappedReplyIds = Array.from(cappedParentIds);
@@ -372,6 +448,30 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
     ...(childParent ? [[childParent.id, childParent] as const] : []),
     ...allReplies.map((r) => [r.id, r] as const),
   ]);
+  // 2026-12-10 連続スイープ 1141 #11: 見えない親 (canView で落ちた返信)
+  // の下のネスト返信は allReplies に入るが親が byId に無いため
+  // replyToUsername が付かなかった。byId に無い parentId の author 行を
+  // 1 回の findMany (username だけの軽量 select) で取って足す。
+  // 削除済みの親は Prisma 拡張が自動で除外するため author が取れず、
+  // ラベルは付かない (ゴミ箱の作者は通常の取得から見えない設計を維持)。
+  const missingParentIds = Array.from(
+    new Set(
+      allReplies
+        .map((r) => r.parentId)
+        .filter((pid: any): pid is string => typeof pid === "string" && !!pid && pid !== params.id && !byId.has(pid))
+    )
+  );
+  if (missingParentIds.length > 0) {
+    const missingParents = await prisma.post
+      .findMany({
+        where: { id: { in: missingParentIds } },
+        select: { id: true, author: { select: { username: true } } },
+      })
+      .catch(() => [] as { id: string; author: { username: string | null } | null }[]);
+    for (const mp of missingParents) {
+      if (mp?.id && mp.author?.username) byId.set(mp.id, mp);
+    }
+  }
   // 2026-11-21 B8 #7: 返信カードの _count.replies は不可視の返信も数えるため、
   // 可視の子返信数に置き換える。頭打ちの親（子が上限超で全件が分からない
   // もの）は元の件数のままにする（19:41 #3 と同じ扱い）。
@@ -623,6 +723,21 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
     },
   });
 
+  // 2026-12-10 連続スイープ 1541 #9: 本文が変わったら、投稿に紐づく通知行
+  // (いいね/リアクション/リポスト/メンション/購読) の preview も新しい文面に
+  // 書き換える (作成時と同じ slice(0, 140))。preview が null の行 (可視性
+  // ゲートで本文を付けなかった受信者) は触らない。comment 行は DB に作られ
+  // ない (PostReplyNotifState に一本化) ため対象外。失敗しても編集自体は
+  // 成功させる。
+  if (contentChanged) {
+    await prisma.notification
+      .updateMany({
+        where: { entityId: params.id, type: { in: ["like", "reaction", "repost", "mention", "post", "announcement"] }, preview: { not: null } },
+        data: { preview: content ? content.slice(0, 140) : null },
+      })
+      .catch(() => {});
+  }
+
   // 本文が変わったら PostMention 行を作り直す (作成時と同じ抽出ロジック)。
   // これがないと編集でメンションを追加/削除しても「メンション限定」の返信
   // 判定 (POST /api/posts の replyPolicy チェック) が古い行のままになり、
@@ -631,11 +746,13 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   if (contentChanged) {
     await prisma.postMention.deleteMany({ where: { postId: params.id } });
     const mentionedUsernames = extractMentions(content, { specialMentionsEnabled: true });
+    let newMentionedIds: string[] = [];
     if (mentionedUsernames.length > 0) {
       const mentionedUsers = await prisma.user.findMany({
         where: { username: { in: mentionedUsernames }, id: { not: post.authorId } },
         select: { id: true },
       });
+      newMentionedIds = mentionedUsers.map((u) => u.id);
       if (mentionedUsers.length > 0) {
         await prisma.postMention.createMany({
           data: mentionedUsers.map((u) => ({ postId: params.id, userId: u.id })),
@@ -643,6 +760,23 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
         });
       }
     }
+    // 2026-12-11 連続スイープ 1541 #3: メンションを外された相手の mention
+    // 通知行を消す。従来は PostMention だけ作り直し、通知行が残り続け、
+    // プレビューは新文面に更新されてタップ先と食い違っていた。entityId・
+    // actorId・serverId: null で投稿メンション行だけを対象にする
+    // (チャンネルメンションは messageId 付きで entityId が別)。
+    // 失敗しても編集自体は成功させる。
+    await prisma.notification
+      .deleteMany({
+        where: {
+          entityId: params.id,
+          type: "mention",
+          actorId: post.authorId,
+          serverId: null,
+          ...(newMentionedIds.length > 0 ? { recipientId: { notIn: newMentionedIds } } : {}),
+        },
+      })
+      .catch(() => {});
   }
 
   // クライアントは編集後に一覧を再取得する前提。ここでは更新後の投稿をそのまま返す
@@ -663,11 +797,19 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   // 2026-12-08 0341 #2: 編集の更新配信 (post:updated) には生の _count.replies を
   // 載せない。受信者ごとの可視件数は配信側では分からず、フィードの可視件数が
   // 生件数に跳ね上がっていた。replies を省くとホームの onUpdated が手元の
-  // 可視件数を残す。返信削除時の親件数更新は _count.replies 付きの
-  // pushPostUpdated を送るため、そちらは従来通り届く。限定→公開の新規配信
-  // (pushPost) は初見の受信者向けのため responsePost のままにする。
+  // 可視件数を残す。返信削除時の親配信も 2026-12-11 連続スイープ 0341 #4 で
+  // replies を載せなくなった。限定→公開の新規配信 (pushPost) は
+  // widenBroadcast (reactions / liked 除き。0341 #1) を使う。
   const updatedBroadcast = { ...responsePost, _count: { ...((responsePost as any)._count || {}) } };
   delete (updatedBroadcast as any)._count.replies;
+  // 2026-12-10 連続スイープ 1941 #1: 編集配信 (post:updated) から編集者の
+  // reactions / liked を除く。applyReactionSummaries は編集者 meId で
+  // reacted を作るため、載せたまま配信すると閲覧者のいいね表示が編集者の
+  // 状態 (通常は未反応) で上書きされる。PATCH 応答 (responsePost) 側は
+  // 編集者本人の表示に必要なため残す。受信側もホームの onUpdated で手元の
+  // reactions / liked を温存する (0341 #5 の poll.myVotes と同型の両面修正)。
+  delete (updatedBroadcast as any).reactions;
+  delete (updatedBroadcast as any).liked;
   (responsePost as any).liked = ((responsePost as any).reactions || []).some(
     (r: any) => r.emoji === "❤️" && (r.reacted ?? r.userId === session.user.id)
   );
@@ -685,14 +827,34 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   // (従来は非公開→public だけ)。受信側は narrowed を受けて scope=ids で
   // 再取得し、まだ見られる行は残すため、close→followers のような
   // 一部が狭まる広げ方でも narrowed を併せて送ってよい。
+  // 2026-12-11 連続スイープ 0341 #1: 広げ配信 (pushPost / pushPostToUsers) も
+  // 編集者の reactions / liked を除く。1941 #1 の修正は updatedBroadcast
+  // (post:updated 経路) だけに効き、広げ分岐は responsePost のまま送っていたため、
+  // 受け取った人のいいね表示が編集者の状態で上書きされていた。_count は残す
+  // (初見の受信者の行に件数が無いと 0 件表示になるため)。
+  const widenBroadcast = { ...responsePost };
+  delete (widenBroadcast as any).reactions;
+  delete (widenBroadcast as any).liked;
   const oldRank = POST_VISIBILITIES.indexOf(post.visibility as PostVisibility);
   const newRank = POST_VISIBILITIES.indexOf(visibility);
   if (newRank > oldRank) {
     await pushPostVisibilityNarrowed(params.id, session.user.id, visibility);
   } else if (newRank < oldRank) {
     if (visibility === "public") {
-      pushPost(responsePost);
+      pushPost(widenBroadcast);
       await pushPostUpdated(updatedBroadcast);
+      // 2026-12-11 連続スイープ 0341 #2: 鍵アカ作者の公開への広げは
+      // pushPost / pushPostUpdated とも guardTimelinePost に落とされるため、
+      // フォロワーへ targeted 配信する (POST 作成時の 1141 #2 と同型)。
+      // 自分も含め、別タブの自分の画面にも届ける (0341 #6 と同型)。
+      if (post.author?.isPrivate) {
+        const targets = await prisma.follow
+          .findMany({ where: { followingId: session.user.id }, select: { followerId: true } })
+          .catch(() => [] as { followerId: string }[]);
+        const ids = [...targets.map((t) => t.followerId), session.user.id];
+        await pushPostToUsers(widenBroadcast, ids, { allowPrivateAuthor: true });
+        await pushPostUpdatedToUsers(updatedBroadcast, ids, { allowPrivateAuthor: true });
+      }
     } else {
       // 返信の広げはホーム配信の対象外 (作成時と同じく送らない) が、
       // narrowed は送る (詳細ページも購読しており、見られなくなった人の行を外すため)。
@@ -702,17 +864,28 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
           const targets = await prisma.follow
             .findMany({ where: { followingId: session.user.id }, select: { followerId: true } })
             .catch(() => [] as { followerId: string }[]);
-          await pushPostToUsers(responsePost, targets.map((t) => t.followerId));
+          // 2026-12-11 連続スイープ 0341 #2: 鍵アカ作者の広げも落とさず送る
+          // (POST 作成時と同じく allowPrivateAuthor を付ける)。自分も含める
+          // (0341 #6 と同型。別タブの自分の画面にも届ける)。
+          await pushPostToUsers(widenBroadcast, [...targets.map((t) => t.followerId), session.user.id], { allowPrivateAuthor: true });
         } else if (visibility === "close") {
           const targets = await prisma.closeFriend
             .findMany({ where: { ownerId: session.user.id }, select: { targetId: true } })
             .catch(() => [] as { targetId: string }[]);
-          await pushPostToUsers(responsePost, targets.map((t) => t.targetId));
+          await pushPostToUsers(widenBroadcast, [...targets.map((t) => t.targetId), session.user.id], { allowPrivateAuthor: true });
         }
       }
     }
   } else {
     await pushPostUpdated(updatedBroadcast);
+    // 2026-12-11 連続スイープ 0341 #8: 同じ公開範囲での限定返信の編集も、
+    // 閲覧可の層へ targeted 配信する。pushPostUpdated は public しか送らないため、
+    // 限定返信の編集が開いている詳細ページへ届かなかった。トップレベル限定投稿の
+    // 編集は従来通り送らない (残件)。
+    if (responsePost.parentId && visibility !== "public") {
+      const audience = await postAudienceUserIds(session.user.id, visibility).catch(() => [session.user.id]);
+      await pushPostUpdatedToUsers(updatedBroadcast, audience, { allowPrivateAuthor: true });
+    }
   }
   return NextResponse.json(responsePost);
 }
@@ -734,6 +907,12 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
     return NextResponse.json({ error: "権限がありません" }, { status: 403 });
   }
   await prisma.post.update({ where: { id: params.id }, data: { deletedAt: new Date() } });
+  // 2026-12-10 日次 #3: ピン留め中の投稿をゴミ箱に入れたら作者の
+  // pinnedPostIds から外す。外さないと上限5件のカウントに残り続け、
+  // 表示4件なのに新規ピン留めが400になる。array_remove はピン留めの
+  // CAS と競合しない原子操作。復元時にピンは戻さない（本ラウンドでは
+  // 復元時の復旧は作らない）。
+  await prisma.$executeRaw`UPDATE "User" SET "pinnedPostIds" = array_remove("pinnedPostIds", ${params.id}) WHERE id = ${post.authorId}`.catch(() => {});
   // ゴミ箱に入った投稿に紐づく通知(いいね/リアクション/リポスト/メンションなど)も消す
   // (復元しても通知は戻らない。投稿自体は完全に復元される)。
   await prisma.notification.deleteMany({ where: { entityId: params.id } });
@@ -759,31 +938,35 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
   await pushPostDeleted(params.id);
   // 2026-11-29 連続スイープ1941 #5: 削除した投稿が返信・引用なら、親／引用先へ
   // 最新の件数を配信する (repost/route.ts:65 と同じ pushPostCounts パターン)。
-  // post.count は Prisma 拡張が deletedAt:null を足すため、削除した分だけ減る
-  // (作成時の posts/route.ts:2080-2092 と同じ数え方)。
+  // 2026-12-10 連続スイープ 1941 #12: quotes は画面の件数源
+  // (_count.quotedBy。PostCard はこれを読む) と同じ数え方にする。
+  // _count はソフト削除済みも数えるが、prisma.post.count は拡張が
+  // deletedAt: null を足すため削除済み引用を数えない。作成時と同じく削除済み分を
+  // 別に数えて足す (削除直後にライブ値だけ 1 件少なくなり、リロードで戻る
+  // 逆向きのずれがあった)。返信数は生件数のため数え直さない (0341 #4)。
   // 引用件数は PostCard の post:counts 購読 (setQuoteCount) が拾う。
   // 返信件数は PostCard が post._count.replies を prop から直接描くため
-  // post:counts では届かず、親投稿を post:updated としても送り、ホームの
-  // onUpdated のマージで _count.replies を更新する (詳細ページも onUpdated で
-  // mutate する)。_count 自体はソフト削除済みも数えるため、返信数・引用数は
-  // post.count で数え直して上書きする。pushPostUpdated は公開トップレベル投稿
-  // だけ配信するため、限定・ネストした親の返信件数はこの経路では届かず、
-  // 次回取得で直る。配信の失敗は削除自体を失敗させない (try/catch)。
+  // post:counts では届かず、親投稿を post:updated としても送るが、_count.replies
+  // は載せない (0341 #4。生件数のため)。ホーム／詳細の onUpdated が手元の
+  // 可視件数を残す。pushPostUpdated は公開トップレベル投稿だけ配信するため、
+  // 限定・ネストした親の返信件数はこの経路では届かず、次回取得で直る。
+  // 配信の失敗は削除自体を失敗させない (try/catch)。
   if (post.parentId || post.quotePostId) {
     try {
       const countTargets = [...new Set([post.parentId, post.quotePostId].filter((v): v is string => !!v))];
       const countsById = new Map<string, { likes: number; reposts: number; quotes: number }>();
       for (const targetId of countTargets) {
-        const [likes, reposts, quotes] = await Promise.all([
+        const [likes, reposts, liveQuotes, deletedQuotes] = await Promise.all([
           prisma.postReaction.count({ where: { postId: targetId, emoji: "❤️" } }),
           prisma.repost.count({ where: { postId: targetId } }),
           prisma.post.count({ where: { quotePostId: targetId } }),
+          prisma.post.count({ where: { quotePostId: targetId, deletedAt: { not: null } } }),
         ]);
+        const quotes = liveQuotes + deletedQuotes;
         countsById.set(targetId, { likes, reposts, quotes });
         pushPostCounts(targetId, likes, reposts, quotes);
       }
       if (post.parentId) {
-        const liveReplies = await prisma.post.count({ where: { parentId: post.parentId } });
         const parentRow = await prisma.post.findUnique({
           where: { id: post.parentId },
           include: {
@@ -793,11 +976,14 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
         });
         if (parentRow) {
           const parentCounts = countsById.get(post.parentId);
+          // 2026-12-11 連続スイープ 0341 #4: 親の返信件数は生件数で送らない。
+          // prisma.post.count は可視性／ミュート／ブロックを無視するため、削除直後に
+          // 受信者の表示件数が生件数に跳ね上がっていた (0341 #2 の PATCH 修正と同型)。
+          // replies を省くと受信側が手元の可視件数を残す (1 件多いまま次回取得で直る)。
           await pushPostUpdated({
             ...parentRow,
             _count: {
-              ...parentRow._count,
-              replies: liveReplies,
+              reposts: parentRow._count.reposts,
               quotedBy: parentCounts ? parentCounts.quotes : parentRow._count.quotedBy,
             },
           });

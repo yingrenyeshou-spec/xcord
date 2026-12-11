@@ -153,6 +153,9 @@ export async function maybeGenerateAiPostReply(post: {
       type: "comment",
       actorId: aiUser.id,
       entityId: created.id,
+      // 2026-12-10 連続スイープ 2341 #5: 親投稿IDも載せる（閲覧中判定用）。
+      // post は返信先（親投稿）。
+      parentId: post.id,
       preview: replyText ? replyText.slice(0, 140) : null,
     });
     await prisma.postReplyNotifState.upsert({

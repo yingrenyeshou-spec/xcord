@@ -5,6 +5,8 @@ import { pushNotification } from "@/lib/realtimeNotify";
 import { removeChannelMessageMentions } from "@/lib/channelMentions";
 import { shouldNotify, getNotifyExcludedRecipientIds } from "@/lib/notifyPrefs";
 import { isJsonBodyTooLargeError, parseJsonBody } from "@/lib/safeJson";
+import { logAudit } from "@/lib/auditLog";
+import { isRateLimited } from "@/lib/rateLimit";
 
 // POST /api/admin/reports/[id]/resolve  body: { action: "dismiss" | "remove" }
 // "dismiss" = 問題なしとして閉じる。"remove" = 通報対象の投稿/メッセージを削除する。
@@ -13,6 +15,10 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   // C5: JWT クレームではなく DB の isAdmin を再確認する (降格したら即座に権限を失う)。
   const session = await requireAdminSession();
   if (!session) return NextResponse.json({ error: "管理者のみ利用できます" }, { status: 403 });
+  // 2026-12-11 連続スイープ 0141 #5: 通報の解決は 10回/分まで (管理者セッション奪取時の連打を防ぐ)
+  if (isRateLimited(`admin-report-resolve:${session.user.id}`, 10, 60_000)) {
+    return NextResponse.json({ error: "操作が多すぎます。少し待ってください" }, { status: 429 });
+  }
 
   // 2026-11-27 連続スイープ #10: 生 req.json() を parseJsonBody に寄せる (1MB 上限・413)。
   let body: any;
@@ -29,14 +35,39 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   if (!report) return NextResponse.json({ error: "通報が見つかりません" }, { status: 404 });
   if (report.status !== "open") return NextResponse.json({ error: "既に対応済みです" }, { status: 400 });
 
+  // 2026-12-10 日次 #8: 削除された投稿／メッセージの作者。通報者への通知とは
+  // 別に、作者にも削除と復元の可否を知らせる。
+  let targetAuthorId: string | null = null;
   if (action === "remove") {
     if (report.targetType === "post") {
       // 2026-11-21: 通報対応の削除もゴミ箱行きにする (完全削除ではなく、
       // 誤って消した場合に投稿者・管理者が復元できるように)。
       // deleteMany は拡張の対象外のため、updateMany で deletedAt を付ける。
+      const targetPost = await prisma.post.findUnique({ where: { id: report.targetId }, select: { authorId: true, parentId: true } });
+      if (targetPost) targetAuthorId = targetPost.authorId;
       await prisma.post.updateMany({ where: { id: report.targetId }, data: { deletedAt: new Date() } });
+      // 2026-12-10 日次 #3 (C班): 通報解決のソフト削除でも pinnedPostIds から外す。
+      // 投稿一覧のピン留め上限 5 件に、削除済み投稿が数え続けるのを防ぐ。
+      if (targetPost) {
+        await prisma.$executeRaw`UPDATE "User" SET "pinnedPostIds" = array_remove("pinnedPostIds", ${report.targetId}) WHERE id = ${targetPost.authorId}`.catch(() => {});
+      }
       await prisma.notification.deleteMany({ where: { entityId: report.targetId } });
       await prisma.postReplyNotifState.deleteMany({ where: { postId: report.targetId } });
+      // 2026-12-11 連続スイープ 0741 #5: 通報で消した投稿が返信なら、親投稿の
+      // 返信グループの件数も 1 減らす（通常 DELETE と同じ）。従来は減らず、
+      // 親投稿の「返信N件」とバッジが永久に膨らんだ。0件になった行は消す。
+      if (targetPost?.parentId) {
+        const parent = await prisma.post.findUnique({ where: { id: targetPost.parentId }, select: { authorId: true } });
+        if (parent) {
+          await prisma.postReplyNotifState.updateMany({
+            where: { userId: parent.authorId, postId: targetPost.parentId, count: { gt: 0 } },
+            data: { count: { decrement: 1 } },
+          });
+          await prisma.postReplyNotifState.deleteMany({
+            where: { userId: parent.authorId, postId: targetPost.parentId, count: { lte: 0 } },
+          });
+        }
+      }
     } else if (report.targetType === "channel_message") {
       // 2026-12-06 連続スイープ 0741 #5: 削除前にメッセージを取得し、
       // メンション通知も掃除する (通常削除と同じ removeChannelMessageMentions)。
@@ -54,6 +85,7 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
       });
       await prisma.channelMessage.deleteMany({ where: { id: report.targetId } });
       if (targetMsg) {
+        targetAuthorId = targetMsg.userId;
         await removeChannelMessageMentions({
           channelId: targetMsg.channelId,
           serverId: targetMsg.channel.serverId,
@@ -101,5 +133,45 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   } catch (e) {
     console.error("[reports/resolve] failed to notify reporter", e);
   }
+  // 2026-12-10 日次 #8: 作者にも通報結果を知らせる。投稿はゴミ箱行きのため
+  // 復元できる旨を、チャンネルメッセージは完全削除のため復元できない旨を
+  // それぞれ案内する。自己通報 (作者＝通報者) の場合は通報者通知と重なるため送らない。
+  if (action === "remove" && targetAuthorId && targetAuthorId !== report.reporterId) {
+    try {
+      const preview =
+        report.targetType === "post"
+          ? "あなたの投稿が通報への対応で削除されました。ゴミ箱から復元できます。"
+          : "あなたのメッセージが通報への対応で削除されました。チャンネルメッセージは復元できません。";
+      const excluded = await getNotifyExcludedRecipientIds(session.user.id, [targetAuthorId]);
+      if (!excluded.has(targetAuthorId) && (await shouldNotify(targetAuthorId, "report_removed"))) {
+        await prisma.notification.create({
+          data: {
+            type: "report_removed",
+            recipientId: targetAuthorId,
+            actorId: session.user.id,
+            entityId: report.id,
+            preview,
+          },
+        });
+        await pushNotification({
+          recipientId: targetAuthorId,
+          type: "report_removed",
+          actorId: session.user.id,
+          entityId: report.id,
+          preview,
+        });
+      }
+    } catch (e) {
+      console.error("[reports/resolve] failed to notify author", e);
+    }
+  }
+  // 2026-12-10 日次 #1: サイト管理者の操作を監査ログに残す (serverId は NULL)。
+  await logAudit({
+    actorId: session.user.id,
+    action: action === "remove" ? "admin.report.remove" : "admin.report.dismiss",
+    targetType: report.targetType,
+    targetId: report.targetId,
+    details: { reportId: report.id },
+  });
   return NextResponse.json({ ok: true, ...updated });
 }

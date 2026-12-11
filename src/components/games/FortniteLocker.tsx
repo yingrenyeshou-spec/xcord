@@ -1,8 +1,8 @@
 "use client";
 // フォートナイトのロッカー画面（B班：スキン／ロッカー＋2026-11-25 コスメ班）。
 // 自己完結：props 不要。スキン・サイドキック・グライダー・ツルハシ・
-// コントレイル・スプレー・エモート・ロビー音楽の 10タブで装備切替と、
-// 未所持品の Vコイン購入ができる。
+// コントレイル・スプレー・エモート・ロビー音楽・ギズモの 11タブで装備切替と、
+// 未所持品の Vコイン購入ができる。ギズモは所持の表示だけ（BP-50）。
 // 購入は Vコイン（ゲーム内通貨）のみ。課金はなし。
 import { useState } from "react";
 import {
@@ -15,6 +15,7 @@ import {
   DEFAULT_SPRAY_ID,
   DEFAULT_TOY_ID,
   EMOTICONS,
+  GADGETS,
   GLIDERS,
   PICKAXES,
   SIDEKICKS,
@@ -31,6 +32,7 @@ import {
   getEquippedToyId,
   getOwnedContrailIds,
   getOwnedEmoticonIds,
+  getOwnedGadgetIds,
   getOwnedGliderIds,
   getOwnedPickaxeIds,
   getOwnedSidekickIds,
@@ -62,6 +64,7 @@ import {
   type ContrailDef,
   type CosmeticsArchivableKind,
   type EmoticonDef,
+  type GadgetDef,
   type FortniteSkin,
   type GliderDef,
   type PickaxeDef,
@@ -108,7 +111,7 @@ import { RARITY_COLORS, RARITY_LABELS } from "@/lib/fortniteTypes";
  * どちらも関数宣言のみで、使うのは描画時だけのため問題ない。 */
 import { SkinPreview3D } from "./FortniteLobby";
 
-type LockerTab = "skin" | "sidekick" | "glider" | "pickaxe" | "contrail" | "spray" | "emoticon" | "toy" | "emote" | "music";
+type LockerTab = "skin" | "sidekick" | "glider" | "pickaxe" | "contrail" | "spray" | "emoticon" | "toy" | "gadget" | "emote" | "music";
 
 const TABS: { id: LockerTab; label: string }[] = [
   { id: "skin", label: "スキン" },
@@ -119,6 +122,7 @@ const TABS: { id: LockerTab; label: string }[] = [
   { id: "spray", label: "スプレー" },
   { id: "emoticon", label: "エモーティコン" },
   { id: "toy", label: "トイ" },
+  { id: "gadget", label: "ギズモ" },
   { id: "emote", label: "エモート" },
   { id: "music", label: "ロビー音楽" },
 ];
@@ -319,6 +323,25 @@ function EmoticonPreview({ emoticon }: { emoticon: EmoticonDef }) {
   );
 }
 
+/** ギズモの見本（BP-50。絵文字）。 */
+function GadgetPreview({ gadget }: { gadget: GadgetDef }) {
+  return (
+    <div
+      aria-hidden
+      style={{
+        width: 72,
+        height: 72,
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+        fontSize: 40,
+      }}
+    >
+      {gadget.icon}
+    </div>
+  );
+}
+
 /** トイの見本（2330 #6。絵文字。次ラウンドで投げる物の見た目に使う）。 */
 function ToyPreview({ toy }: { toy: ToyDef }) {
   return (
@@ -421,6 +444,8 @@ export default function FortniteLocker() {
   const [ownedEmoticonIds, setOwnedEmoticonIds] = useState<string[]>(() => getOwnedEmoticonIds());
   const [equippedToyId, setEquippedToyId] = useState<string>(() => getEquippedToyId());
   const [ownedToyIds, setOwnedToyIds] = useState<string[]>(() => getOwnedToyIds());
+  /** 所持中のギズモ（BP-50。装備の概念はなく所持だけ）。 */
+  const [ownedGadgetIds, setOwnedGadgetIds] = useState<string[]>(() => getOwnedGadgetIds());
   const [equippedEmoteId, setEquippedEmoteId] = useState<string>(() => getEquippedEmoteId());
   const [ownedEmoteIds, setOwnedEmoteIds] = useState<string[]>(() => getOwnedEmoteIds());
   /** ホイールのカスタマイズ枠（6枠）の内容。 */
@@ -501,6 +526,7 @@ export default function FortniteLocker() {
     setOwnedSprayIds(getOwnedSprayIds());
     setOwnedEmoticonIds(getOwnedEmoticonIds());
     setOwnedToyIds(getOwnedToyIds());
+    setOwnedGadgetIds(getOwnedGadgetIds());
     setOwnedEmoteIds(getOwnedEmoteIds());
     setBgmOwnedIds(getOwnedLobbyBgmTrackIds());
     setWheelSlots(getEmoteWheelSlots());
@@ -1740,6 +1766,43 @@ export default function FortniteLocker() {
                     </button>
                   )}
                   {owned && archiveButton("toy", toy.id, toy.name, toy.id === DEFAULT_TOY_ID)}
+                </div>
+              );
+            })}
+          </div>
+        </>
+      )}
+
+      {/* ===== ギズモ（BP-50） ===== */}
+      {tab === "gadget" && (
+        <>
+          <div
+            style={{
+              padding: 12,
+              marginBottom: 16,
+              background: "#1a2436",
+              borderRadius: 10,
+              fontSize: 13,
+              color: "#9fb0c3",
+              lineHeight: 1.6,
+            }}
+          >
+            ギズモは使い切りのアイテムです。使う挙動（スプライトの抽出）はスプライト系統（D-58）の対応待ちのため、ここでは所持の表示だけです。
+          </div>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(140px, 1fr))", gap: 12 }}>
+            {GADGETS.map((gadget) => {
+              const owned = ownedGadgetIds.includes(gadget.id);
+              return (
+                <div key={gadget.id} data-testid={`fortnite-gadget-${gadget.id}`} style={cardStyle(false, gadget.rarity, owned)}>
+                  <GadgetPreview gadget={gadget} />
+                  <div style={{ fontSize: 14, fontWeight: 700, textAlign: "center" }}>{gadget.name}</div>
+                  <div style={{ fontSize: 12, color: RARITY_COLORS[gadget.rarity] }}>
+                    {RARITY_LABELS[gadget.rarity]}
+                  </div>
+                  <div style={{ fontSize: 12, color: "#9fb0c3", textAlign: "center" }}>{gadget.description}</div>
+                  <div style={{ fontSize: 13, fontWeight: 700, color: owned ? "#7ee2a8" : "#9fb0c3" }}>
+                    {owned ? "所持中" : "未所持"}
+                  </div>
                 </div>
               );
             })}

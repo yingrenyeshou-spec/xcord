@@ -1,8 +1,10 @@
 import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
+import { prisma } from "@/lib/prisma";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 import { isRateLimited } from "@/lib/rateLimit";
+import { requireAdminSession } from "@/lib/requireAdmin";
 import { getUserActivities, sanitizeActivities, setUserActivities } from "@/lib/activityStore";
 import { pushActivityUpdate } from "@/lib/realtimeNotify";
 
@@ -10,17 +12,68 @@ import { pushActivityUpdate } from "@/lib/realtimeNotify";
 // server.js の presence:{online,status} には activity 欄がないため (server.js は
 // 別班が編集中で触れない)、この API 経由でアクティビティを共有する。DBは使わない。
 // 在席情報と同じく揮発性でよく、TTL 90秒で自然に消える。
+//
+// 2026-12-10 連続スイープ 1541 #2: GET はプロフィール／streak API と同じ
+// canViewPosts 相当でゲートする。ブロックした相手（blockedByThem）・鍵アカの
+// 非フォロワーには空を返す。従来はログイン検査のみで、ブロックした相手や
+// 鍵アカの非フォロワーにも今何をしているかが丸見えだった。
 
 export async function GET(req: Request) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  const meId = session.user.id as string;
   const idsParam = new URL(req.url).searchParams.get("ids") || "";
   const ids = idsParam
     .split(",")
     .map((s) => s.trim())
     .filter(Boolean)
     .slice(0, 200);
-  return NextResponse.json({ activities: getUserActivities(ids) });
+  const raw = getUserActivities(ids);
+  const targetIds = Object.keys(raw);
+  if (targetIds.length === 0) return NextResponse.json({ activities: {} });
+
+  // 自分・管理者は常に閲覧可。それ以外は対象ユーザーの isPrivate・
+  // フォロー関係・ブロック関係で絞る（streak API と同じゲート）。
+  const isLiveAdmin = session?.user?.isAdmin ? !!(await requireAdminSession()) : false;
+  const targets = await prisma.user.findMany({
+    where: { id: { in: targetIds } },
+    select: { id: true, isPrivate: true, hideActivity: true },
+  });
+  const byId = new Map(targets.map((u) => [u.id, u]));
+  const others = targetIds.filter((id) => id !== meId);
+  const [follows, blockedBy] = await Promise.all([
+    others.length > 0
+      ? prisma.follow.findMany({
+          where: { followerId: meId, followingId: { in: others } },
+          select: { followingId: true },
+        })
+      : Promise.resolve([] as { followingId: string }[]),
+    others.length > 0
+      ? prisma.block.findMany({
+          where: { blockerId: { in: others }, blockedId: meId },
+          select: { blockerId: true },
+        })
+      : Promise.resolve([] as { blockerId: string }[]),
+  ]);
+  const following = new Set(follows.map((f) => f.followingId));
+  const blockedByThem = new Set(blockedBy.map((b) => b.blockerId));
+
+  const out: Record<string, (typeof raw)[string]> = {};
+  for (const id of targetIds) {
+    const u = byId.get(id);
+    if (!u) continue;
+    // 2026-12-10 連続スイープ 1541 #1: hideActivity 設定中は配信しない
+    // （POST 側で破棄するが、設定直前の残存エントリもここで落とす）。
+    if (u.hideActivity) continue;
+    if (id === meId || isLiveAdmin) {
+      out[id] = raw[id];
+      continue;
+    }
+    if (blockedByThem.has(id)) continue;
+    if (u.isPrivate && !following.has(id)) continue;
+    out[id] = raw[id];
+  }
+  return NextResponse.json({ activities: out });
 }
 
 export async function POST(req: Request) {
@@ -40,10 +93,25 @@ export async function POST(req: Request) {
   }
   const items = sanitizeActivities((body as { activities?: unknown } | null)?.activities);
   if (items === null) return NextResponse.json({ error: "bad_activities" }, { status: 400 });
+  // 2026-12-10 連続スイープ 1541 #1: hideActivity 設定中は投稿を破棄する。
+  // クライアントは localStorage でも送信を止めるが、他端末（設定を知らない
+  // 端末）のハートビート投稿もここで止める。残存エントリも消す。
+  const me = await prisma.user
+    .findUnique({ where: { id: userId }, select: { hideActivity: true } })
+    .catch(() => null);
+  if (me?.hideActivity) {
+    setUserActivities(userId, []);
+    // 2026-12-11 連続スイープ 0741 #4: ストアを消すだけでなく、開いて
+    // いる他人の画面の表示も消す合図を送る。従来はここで return する
+    // だけで、受信側はフォーカス復帰まで古い表示のままだった。
+    // hideActivity 時の配信ガードを越えるため force=true で送る。
+    void pushActivityUpdate(userId, [], true);
+    return NextResponse.json({ ok: true, hidden: true });
+  }
   setUserActivities(userId, items);
   // 2026-11-23 RT-P1-1: メモリ保持だけでなくソケットでも即配信する。
   // 受信側 (useActivity) は activity:update を購読して即時更新する。
   // 失敗しても POST 自体は成功させる (push 側で握りつぶされる)。
-  pushActivityUpdate(userId, items);
+  void pushActivityUpdate(userId, items);
   return NextResponse.json({ ok: true });
 }

@@ -14,7 +14,9 @@ import { GAME_KEYS, difficultyReason, isMinesweeperDifficulty, parseDifficultyRe
 // "difficulty:<値>" として保存し、ランキング側で難易度別に絞れるようにする
 // (スキーマ変更なし。難易度なしの古い行は reason が null のまま残る)。
 
-const RESULT_VALUES = ["win", "loss", "draw"] as const;
+// 2026-12-11 日次スイープ #2/#19: "score" はベストスコアだけを運ぶ行。
+// played には数えない (集計は win/loss/draw だけ)。
+const RESULT_VALUES = ["win", "loss", "draw", "score"] as const;
 
 // ゲームごとの score 絶対値の上限 (これを超える申告は不正とみなす)。
 // 2048 は 4x4 盤の理論最大が約 393 万点。タイム系は秒数 (負値) なので 1 日分で十分。
@@ -28,7 +30,13 @@ const MAX_SCORE_ABS: Record<string, number> = {
   snake: 10_000_000,
   mario: 100_000_000,
   mario3: 100_000_000,
-  tetris: 10_000_000,
+  // tetris は 100_000_000 (2026-12-09 変更。旧 10_000_000 では正規の
+  // マラソン記録が弾かれていた。B2B テトリス中心のゲームは 816 ライン
+  // (Lv82) で 1000 万点を越え、報告者の 4,786,015 点 (Lv57 相当) の
+  // ゲームから少し長いだけでも上限に達する。Lv100 純テトリス換算で
+  // 約 1512 万点のため 1 億点あれば十分な余裕がある。server.js の
+  // TETRIS_MAX_SCORE と同じ値にすること)。
+  tetris: 100_000_000,
 };
 
 export async function POST(req: Request) {
@@ -51,7 +59,7 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "game が不正です" }, { status: 400 });
   }
   if (typeof result !== "string" || !(RESULT_VALUES as readonly string[]).includes(result)) {
-    return NextResponse.json({ error: "result が不正です (win / loss / draw)" }, { status: 400 });
+    return NextResponse.json({ error: "result が不正です (win / loss / draw / score)" }, { status: 400 });
   }
   // 難易度別ランキング (2026-11-26): マインスイーパーのみ difficulty を受け付け、
   // GameResult.reason 列に "difficulty:<値>" として保存する (スキーマ変更なし)。
@@ -118,6 +126,16 @@ export async function POST(req: Request) {
     }
     opponentId = body.opponentId;
   }
+  // 2026-12-11 日次スイープ #2/#19: score 行はスコア必須・opponentId 禁止。
+  // スコア無しでは bestScore に寄与せず、対戦相手付きでは勝敗行と紛れる。
+  if (result === "score") {
+    if (score === null) {
+      return NextResponse.json({ error: "score 行には score が必要です" }, { status: 400 });
+    }
+    if (opponentId !== null) {
+      return NextResponse.json({ error: "score 行に opponentId は指定できません" }, { status: 400 });
+    }
+  }
   // #17 (2026-11-20): 対戦ゲームで opponentId が付いている場合、相手が実際に
   // 同じ対戦を記録しているか確認する (相補的な結果・15 分以内・相手側の
   // opponentId が自分)。相手の記録が無ければ、存在するユーザーIDを
@@ -128,7 +146,9 @@ export async function POST(req: Request) {
   // 送るクライアントを増やす場合は、先に投稿した側が弾かれる点に注意し、
   // リトライかサーバー側ペアリングを入れること。
   if (opponentId) {
-    const VERSUS_GAMES = ["tictactoe", "connectfour", "reversi", "fighter"];
+    // 2026-12-11 日次スイープ #4: rhythm-versus / tabletennis は対戦ゲーム
+// (leaderboard / my-ranks の VERSUS_GAMES には既に入っている)。
+    const VERSUS_GAMES = ["tictactoe", "connectfour", "reversi", "fighter", "rhythm-versus", "tabletennis"];
     if (!VERSUS_GAMES.includes(game)) {
       return NextResponse.json({ error: "opponentId は対戦ゲームでのみ指定できます" }, { status: 400 });
     }

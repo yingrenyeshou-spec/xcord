@@ -9,6 +9,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { shapePoll } from "@/lib/pollTypes";
+import { postAudienceUserIds, pushPollUpdatedToUsers } from "@/lib/realtimeNotify";
 import { isRateLimited } from "@/lib/rateLimit";
 import { canInteractWithPost } from "@/lib/postAccess";
 import { hasActiveTimeout } from "@/lib/timeout";
@@ -133,5 +134,39 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
       votes: { where: { userId: session.user.id }, select: { optionId: true, userId: true } },
     },
   });
-  return NextResponse.json(shapePoll(updated, session.user.id));
+  const shaped = shapePoll(updated, session.user.id);
+  // 2026-12-10 連続スイープ 0341 #4: 投票合計をライブ配信する。
+  // pushPostCounts と同形の小さな emit (global._io を取り、timeline ルームへ
+  // "poll:updated" を送る。失敗時は握りつぶす)。realtimeNotify.ts へ hoist
+  // する場合は別ラウンドで (同ファイルは他班が編集中のためここでは触らない)。
+  // 配信は紐づく投稿が public のときに限る。限定投稿 (followers/close/self)
+  // の途中経過は poll GET が canInteractWithPost で 403 にする設計のため、
+  // timeline 全体への配信は読めない人に途中経過を漏らす。
+  // 2026-12-11 連続スイープ 0341 #7: 限定投稿の投票合計は閲覧可の層へ
+  // targeted 配信する (下の else if)。public 版と同じく myVotes は空にする。
+  // ペイロードの poll は POST が返す shapePoll と同じ整形済み投票だが、
+  // myVotes だけ空にする。投票者の myVotes をそのまま送ると、受け取った
+  // 全員の PollDisplay が「自分が投票した」と誤認して結果表示＋選択済み
+  // マークになってしまうため。受け取り側は自分の myVotes を温存して
+  // マージする (PostCard / PollDisplay 参照)。
+  if (shaped && post.visibility === "public") {
+    try {
+      const io = (global as any)._io;
+      if (io) io.to("timeline").emit("poll:updated", { postId: post.id, poll: { ...shaped, myVotes: [] } });
+    } catch {
+      /* ソケットが無い環境 (next dev 単体起動時など) では何もしない */
+    }
+  } else if (shaped && post.visibility !== "public") {
+    // 2026-12-11 連続スイープ 0341 #7: 限定投稿の投票合計も閲覧可の層へ
+    // targeted 配信する (フォロワー／親しい友達＋作者本人)。timeline ルーム全体へ
+    // 送ると読めない人に途中経過が漏れるため送れない。従来は投票者本人の
+    // POST レスポンスだけが更新され、投票者以外はずっと古い合計のままだった。
+    try {
+      const audience = await postAudienceUserIds(post.authorId, post.visibility);
+      pushPollUpdatedToUsers(post.id, { ...shaped, myVotes: [] }, audience);
+    } catch {
+      /* ソケットが無い環境では何もしない */
+    }
+  }
+  return NextResponse.json(shaped);
 }

@@ -71,7 +71,7 @@ export async function POST(req: Request) {
 }
 
 // 管理者用: チケット一覧
-export async function GET() {
+export async function GET(req: Request) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "権限なし" }, { status: 403 });
   // C5: JWT クレームではなく DB の isAdmin を再確認する。C1: 平文パスワードは
@@ -83,6 +83,22 @@ export async function GET() {
   if (isRateLimited(`support:list:${session.user.id}`, 30, 60_000)) {
     return NextResponse.json({ error: "取得回数が多すぎます。少し待ってください" }, { status: 429 });
   }
-  const tickets = await prisma.supportTicket.findMany({ orderBy: { createdAt: "desc" }, take: 50 });
-  return NextResponse.json(tickets);
+  // 2026-12-10 日次 #6: take: 50 の無言打ち切りをやめ、更新ノートと同じ
+  // カーソル式ページングにする (管理画面の「もっと見る」で辿る)。
+  const cursor = new URL(req.url).searchParams.get("cursor") || undefined;
+  // 2026-11-27 連続スイープ #18 と同じく、存在しない cursor は P2025 を
+  // 400 に変換する (更新ノート GET と同型)。
+  let tickets;
+  try {
+    tickets = await prisma.supportTicket.findMany({
+      orderBy: { createdAt: "desc" },
+      take: 50,
+      ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
+    });
+  } catch (e: any) {
+    if (e?.code === "P2025") return NextResponse.json({ error: "指定されたカーソルが見つかりません" }, { status: 400 });
+    throw e;
+  }
+  const nextCursor = tickets.length === 50 ? tickets[tickets.length - 1].id : null;
+  return NextResponse.json({ tickets, nextCursor });
 }

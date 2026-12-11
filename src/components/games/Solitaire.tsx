@@ -310,6 +310,8 @@ export default function Solitaire() {
   const dragSelRef = useRef<Selection | null>(null);
   // タイマーの開始時刻 (実経過で計測するため Date.now() を保持する)。
   const startedAtRef = useRef<number | null>(null);
+  // #22 (2026-12-11 日次スイープ): タブを隠していた時刻 (復帰時の時計ずらし用)。
+  const hiddenAtRef = useRef<number | null>(null);
   // ダブルクリック／ダブルタップの組札自動送りの重複実行防止
   // (click×2 + dblclick の両方が発火しても 1 回にする)。
   const autoSentRef = useRef<{ key: string; at: number } | null>(null);
@@ -393,6 +395,22 @@ export default function Solitaire() {
     }, 250);
     return () => clearInterval(id);
   }, [started, phase]);
+
+  // #22 (2026-12-11 日次スイープ): タブを隠している間は時計を止める。
+  // 復帰時に startedAt を隠れていた分だけ後ろへずらす。
+  useEffect(() => {
+    const onVisibility = () => {
+      if (document.hidden) {
+        hiddenAtRef.current = Date.now();
+      } else if (hiddenAtRef.current !== null) {
+        const hiddenMs = Date.now() - hiddenAtRef.current;
+        hiddenAtRef.current = null;
+        if (startedAtRef.current != null) startedAtRef.current += hiddenMs;
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => document.removeEventListener("visibilitychange", onVisibility);
+  }, []);
 
   // お知らせは数秒で消す
   useEffect(() => {

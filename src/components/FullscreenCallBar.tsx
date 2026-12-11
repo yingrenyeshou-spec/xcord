@@ -13,8 +13,8 @@ import { formatCallDuration } from "@/lib/voiceFormat";
 //   デフン／カメラ／切断をこの場で操作できる（VoiceStatusBar の
 //   フルスクリーン版。レイアウト層の VoiceStatusBar はフルスクリーン
 //   要素の外にあるため表示されない）。
-// - DM 1:1 通話中: GlobalCallManager が送る app:dm-call-state で相手名を
-//   受け取り、ミュート切替・終了は CallModal / GlobalCallManager へ
+// - DM 1:1 通話中: GlobalCallManager が送る app:dm-call-state で相手名・
+//   ミュート状態・通話時間を受け取り、ミュート切替・終了は CallModal / GlobalCallManager へ
 //   イベント経由で依頼する（WebRTC の実体はあちらにあるため）。
 //   「通話画面」ボタンはフルスクリーンを抜けてフローティングの CallModal
 //   を見えるようにする。通話の接続自体はレイアウト層で維持されるため、
@@ -24,15 +24,24 @@ export default function FullscreenCallBar() {
   const voice = useVoiceCall();
   const hostRef = useRef<HTMLDivElement>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
-  const [dmCall, setDmCall] = useState<{ active: boolean; partnerName?: string; callId?: string }>(() => getDmCallInfo());
+  const [dmCall, setDmCall] = useState<{ active: boolean; partnerName?: string; callId?: string; audioEnabled?: boolean; elapsed?: number }>(() => getDmCallInfo());
 
   useEffect(() => {
     const updateFs = () => setIsFullscreen(!!document.fullscreenElement);
     updateFs();
     document.addEventListener("fullscreenchange", updateFs);
     const onDmState = (e: Event) => {
-      const d = (e as CustomEvent<{ active?: boolean; partnerName?: string; callId?: string }>).detail;
-      setDmCall({ active: !!d?.active, partnerName: d?.partnerName, callId: d?.callId });
+      const d = (e as CustomEvent<{ active?: boolean; partnerName?: string; callId?: string; audioEnabled?: boolean; elapsed?: number }>).detail;
+      // 2026-12-09 日次 #17: audioEnabled／elapsed が無いイベント
+      // （通話の開始・終了時）では直前の値を残す。丸ごと置き換えると
+      // ミュート表示が初期値に戻ってしまう。
+      setDmCall((prev) => ({
+        active: !!d?.active,
+        partnerName: d?.partnerName,
+        callId: d?.callId,
+        audioEnabled: d?.audioEnabled ?? prev.audioEnabled ?? true,
+        elapsed: d?.elapsed ?? prev.elapsed ?? 0,
+      }));
     };
     window.addEventListener("app:dm-call-state", onDmState);
     return () => {
@@ -63,7 +72,7 @@ export default function FullscreenCallBar() {
               <button
                 type="button"
                 onClick={voice.toggleAudio}
-                disabled={voice.pttEnabled}
+                disabled={voice.deafened || voice.pttEnabled}
                 className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 disabled:opacity-60 ${voice.audioEnabled ? "bg-white/10" : "bg-red-500 text-white"}`}
                 title={voice.audioEnabled ? "ミュート" : "ミュート解除"}
               >
@@ -100,16 +109,18 @@ export default function FullscreenCallBar() {
           {showDm && (
             <div className="flex items-center gap-2 rounded-2xl bg-neutral-900/95 text-white shadow-2xl ring-1 ring-white/10 px-3 py-2 max-w-[calc(100vw-1.5rem)]">
               <div className="min-w-0 pr-1">
-                <div className="text-[10px] text-white/60 leading-none">DM通話中</div>
+                {/* 2026-12-09 日次 #17: ボイス欄と同型に通話時間を表示する。 */}
+                <div className="text-[10px] text-white/60 leading-none">DM通話中{(dmCall.elapsed ?? 0) > 0 ? `・${formatCallDuration(dmCall.elapsed ?? 0)}` : ""}</div>
                 <div className="text-sm font-medium truncate max-w-[120px]">{dmCall.partnerName || "通話相手"}</div>
               </div>
+              {/* 2026-12-09 日次 #17: ミュート時は MicOff＋赤背景にする（ボイス欄と同型）。 */}
               <button
                 type="button"
                 onClick={() => window.dispatchEvent(new CustomEvent("app:call-toggle-mute-request"))}
-                className="w-8 h-8 rounded-full bg-white/10 flex items-center justify-center shrink-0"
-                title="マイクのミュート切替"
+                className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 ${dmCall.audioEnabled === false ? "bg-red-500 text-white" : "bg-white/10"}`}
+                title={dmCall.audioEnabled === false ? "ミュート解除" : "マイクのミュート切替"}
               >
-                <Mic size={14} />
+                {dmCall.audioEnabled === false ? <MicOff size={14} /> : <Mic size={14} />}
               </button>
               <button
                 type="button"

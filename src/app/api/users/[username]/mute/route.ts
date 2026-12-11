@@ -60,5 +60,88 @@ export async function POST(req: Request, context: { params: Promise<{ username: 
     if (e?.code === "P2002") return NextResponse.json({ muted: true });
     throw e;
   }
+  // 2026-12-11 連続スイープ 1541 #2: ミュートしても既存の通知行・返信
+  // グループが残るのを防ぐ。ブロック時 (block/route.ts) と同じ掃除を
+  // 自分宛ての相手 actor 行だけに行う (0741 N1 のミュート版双子)。
+  // 新規通知は isNotifyExcluded で止まるが、既存分は対象外だった。
+  // 掃除に失敗してもミュート自体は成功させる。
+  try {
+    await prisma.notification.deleteMany({
+      where: {
+        type: "follow_request",
+        recipientId: session.user.id,
+        actorId: target.id,
+      },
+    });
+    await prisma.notification.deleteMany({
+      where: { type: "announcement", recipientId: session.user.id, actorId: target.id, read: false },
+    });
+    await prisma.notification.deleteMany({
+      where: { type: "post", recipientId: session.user.id, actorId: target.id, read: false },
+    });
+    await prisma.notification.deleteMany({
+      where: {
+        recipientId: session.user.id,
+        actorId: target.id,
+        type: { in: ["like", "reaction", "repost", "mention", "follow", "game_hosted", "group_invite", "group_admin_promoted", "group_admin_demoted", "group_owner_transferred", "group_call_started", "group_call_ended", "friend_accepted"] },
+      },
+    });
+    const myReplyGroups = await prisma.postReplyNotifState.findMany({
+      where: { userId: session.user.id },
+      select: { postId: true, count: true, lastActorId: true },
+    });
+    if (myReplyGroups.length > 0) {
+      const groupPostIds = myReplyGroups.map((g) => g.postId);
+      const mutedReplyCounts = await prisma.post
+        .groupBy({
+          by: ["parentId"],
+          where: { parentId: { in: groupPostIds }, authorId: target.id, deletedAt: null },
+          _count: { _all: true },
+        })
+        .catch(() => [] as { parentId: string | null; _count: { _all: number } }[]);
+      const mutedByPost = new Map<string, number>();
+      for (const r of mutedReplyCounts) {
+        if (r.parentId) mutedByPost.set(r.parentId, r._count._all);
+      }
+      const groupsToFix = myReplyGroups.filter((g) => (mutedByPost.get(g.postId) ?? 0) > 0);
+      if (groupsToFix.length > 0) {
+        const [blockedByMe, blockedMe, mutedByMe] = await Promise.all([
+          prisma.block.findMany({ where: { blockerId: session.user.id }, select: { blockedId: true } }),
+          prisma.block.findMany({ where: { blockedId: session.user.id }, select: { blockerId: true } }),
+          prisma.mute.findMany({ where: { muterId: session.user.id }, select: { mutedId: true } }),
+        ]);
+        const excludedAuthorIds = new Set([
+          ...blockedByMe.map((b) => b.blockedId),
+          ...blockedMe.map((b) => b.blockerId),
+          ...mutedByMe.map((m) => m.mutedId),
+        ]);
+        for (const g of groupsToFix) {
+          const dec = Math.min(mutedByPost.get(g.postId) ?? 0, g.count);
+          const newCount = g.count - dec;
+          if (newCount <= 0) {
+            await prisma.postReplyNotifState.deleteMany({ where: { userId: session.user.id, postId: g.postId } });
+            continue;
+          }
+          let lastActorPatch: { lastActorId?: string | null; lastActorName?: string | null } = {};
+          if (g.lastActorId === target.id) {
+            const latest = await prisma.post.findFirst({
+              where: { parentId: g.postId, deletedAt: null, authorId: { notIn: Array.from(excludedAuthorIds) } },
+              orderBy: { createdAt: "desc" },
+              select: { authorId: true, author: { select: { displayName: true } } },
+            });
+            lastActorPatch = latest
+              ? { lastActorId: latest.authorId, lastActorName: latest.author.displayName }
+              : { lastActorId: null, lastActorName: null };
+          }
+          await prisma.postReplyNotifState.updateMany({
+            where: { userId: session.user.id, postId: g.postId },
+            data: { count: newCount, ...lastActorPatch },
+          });
+        }
+      }
+    }
+  } catch (e) {
+    console.error("[mute] notification cleanup failed", e);
+  }
   return NextResponse.json({ muted: true });
 }

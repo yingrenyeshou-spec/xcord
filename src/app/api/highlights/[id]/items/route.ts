@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { prismaErrorResponse } from "@/lib/apiErrors";
+import { isRateLimited } from "@/lib/rateLimit";
 
 // P2-3: ハイライトへのストーリー追加・削除。すべて所有者のみ。
 // POST { storyId } — 自分のストーリーだけ追加できる (期限切れでも可)。
@@ -10,6 +11,10 @@ import { prismaErrorResponse } from "@/lib/apiErrors";
 export async function POST(req: Request, { params }: { params: Promise<{ id: string }> }) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  // 2026-12-11 連続スイープ 0941 #7: 追加・削除の往復をまとめて 30回/分まで。
+  if (isRateLimited(`highlight-items:${session.user.id}`, 30, 60_000)) {
+    return NextResponse.json({ error: "操作が多すぎます。少し待ってください" }, { status: 429 });
+  }
   const { id } = await params;
   let body: any = null;
   try {
@@ -54,6 +59,10 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
 export async function DELETE(req: Request, { params }: { params: Promise<{ id: string }> }) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  // 2026-12-11 連続スイープ 0941 #7: 追加・削除の往復をまとめて 30回/分まで。
+  if (isRateLimited(`highlight-items:${session.user.id}`, 30, 60_000)) {
+    return NextResponse.json({ error: "操作が多すぎます。少し待ってください" }, { status: 429 });
+  }
   const { id } = await params;
   const { searchParams } = new URL(req.url);
   const storyId = (searchParams.get("storyId") || "").trim();

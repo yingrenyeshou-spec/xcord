@@ -66,6 +66,7 @@ export default function DrawingCanvas({
   animationMode,
   submitting,
   disabled,
+  onError,
 }: {
   onSubmit: (blob: Blob) => void;
   /** G-05 Animation: 3コマ分の提出 (animationMode 時のみ使う)。 */
@@ -74,9 +75,15 @@ export default function DrawingCanvas({
   animationMode?: boolean;
   submitting: boolean;
   disabled?: boolean;
+  /** #11 (2026-12-11 日次スイープ): キャンバス/Blob 生成の失敗を親へ伝える。 */
+  onError?: (message: string) => void;
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const fillLayerRef = useRef<HTMLCanvasElement | null>(null);
+  // #8 (2026-12-11 日次スイープ): 塗りレイヤー復元の世代カウンタ。
+  // img.onload は非同期のため、高速な undo / コマ切替で古い塗りが
+  // 新しい状態に上書きされないよう、復元ごとに世代を進める。
+  const fillGenRef = useRef(0);
   const strokesRef = useRef<Stroke[]>([]);
   /** 裏技 G2 用：このターンで★スタンプを押したか（1ターン1回まで。描画ステップごとに再マウントされるため自然にリセットされる）。 */
   const stampUsedRef = useRef(false);
@@ -235,13 +242,18 @@ export default function DrawingCanvas({
     const fctx = fillLayer.getContext("2d");
     fctx?.clearRect(0, 0, CANVAS_W, CANVAS_H);
     if (entry.fillSnapshot) {
+      // #8: 世代を捕捉し、陳腐化した onload は無視する。
+      const gen = (fillGenRef.current += 1);
       const img = new Image();
       img.onload = () => {
+        if (gen !== fillGenRef.current) return;
         fctx?.drawImage(img, 0, 0);
         redraw();
       };
       img.src = entry.fillSnapshot;
     } else {
+      // 塗り無しの復元でも世代を進め、前の復元の onload を無効化する。
+      fillGenRef.current += 1;
       redraw();
     }
   }, [redraw]);
@@ -285,6 +297,10 @@ export default function DrawingCanvas({
   // 1コマ目のミスが2コマ目を見た後にもう戻せなくなっていた)。
   const switchFrame = useCallback((next: number) => {
     if (!animationMode || next === activeFrame || next < 0 || next >= ANIMATION_FRAMES) return;
+    // #9 (2026-12-11 日次スイープ): 描画ストロークの途中でコマを切り替えると
+    // 描きかけの線が別コマに移るため、描画中は切替を無視する
+    // (タブ・キーボード 1〜3 の両方の呼出に効く)。
+    if (currentRef.current !== null) return;
     const cur = framesRef.current[activeFrame];
     if (cur) {
       cur.strokes = [...strokesRef.current];
@@ -303,12 +319,18 @@ export default function DrawingCanvas({
     const fctx = fillLayer.getContext("2d");
     fctx?.clearRect(0, 0, CANVAS_W, CANVAS_H);
     if (entry?.fillSnapshot) {
+      // #8: 世代ガード (restoreHistory と共有)。
+      const gen = (fillGenRef.current += 1);
       const img = new Image();
       img.onload = () => {
+        if (gen !== fillGenRef.current) return;
         fctx?.drawImage(img, 0, 0);
         redraw();
       };
       img.src = entry.fillSnapshot;
+    } else {
+      // 塗り無しのコマへ移るときも世代を進め、前の onload を無効化する。
+      fillGenRef.current += 1;
     }
     setCanUndo(historyRef.current.length > 0);
     setCanRedo(redoRef.current.length > 0);
@@ -580,10 +602,16 @@ export default function DrawingCanvas({
   }, [compositeImage]);
 
   const submit = () => {
+    // #11 (2026-12-11 日次スイープ): キャンバス/Blob 生成の失敗を無言で
+    // 捨てない。親 (GamePanel) へエラー表示を出す。
     const out = compositeImage();
-    if (!out) return;
+    if (!out) {
+      onError?.("絵を作れませんでした。もう一度お試しください");
+      return;
+    }
     out.toBlob((blob) => {
       if (blob) onSubmit(blob);
+      else onError?.("絵を作れませんでした。もう一度お試しください");
     }, "image/png");
   };
 
@@ -598,9 +626,15 @@ export default function DrawingCanvas({
     const blobs: Blob[] = [];
     for (let i = 0; i < ANIMATION_FRAMES; i++) {
       const out = await compositeFrame(i);
-      if (!out) return;
+      if (!out) {
+        onError?.("絵を作れませんでした。もう一度お試しください");
+        return;
+      }
       const blob = await new Promise<Blob | null>((resolve) => out.toBlob(resolve, "image/png"));
-      if (!blob) return;
+      if (!blob) {
+        onError?.("絵を作れませんでした。もう一度お試しください");
+        return;
+      }
       blobs.push(blob);
     }
     onSubmitFrames(blobs);

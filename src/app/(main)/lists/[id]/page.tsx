@@ -1,6 +1,6 @@
 "use client";
 import { useParams } from "next/navigation";
-import { optimizedImageUrl } from "@/lib/imagekitUrl";
+import { optimizedImageUrl, isAllowedPostImageUrl } from "@/lib/imagekitUrl";
 import useSWR from "swr";
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
@@ -50,11 +50,16 @@ export default function ListTimelinePage() {
   // 世代を進め、飛行中の旧リストの応答は破棄する（AbortController なしの
   // 世代チェックのみ。探索・タグページと同じ方式）。
   const loadMoreSeqRef = useRef(0);
+  // 2026-12-09 連続スイープ 1541 #10: 読み切りフラグ。loadMore で hasMore
+  // が false になった後、ページ1の再取得（mutate・フォーカス再検証）で
+  // hasMore が true に戻らないよう、別 state で保持する。
+  const exhaustedRef = useRef(false);
   useEffect(() => {
     setExtraPosts([]);
     setHasMore(true);
     setTimelineNext(null);
     setMoreError(null);
+    exhaustedRef.current = false;
     loadMoreSeqRef.current++;
     // 2026-12-06 連続スイープ 0741 #8: リスト切替時に前リストの状態を
     // 引き継がない。従来はメンバー上限・追加ボックス・編集フォームが残り、
@@ -64,26 +69,54 @@ export default function ListTimelinePage() {
     setUsername("");
     setMemberSuggestions([]);
     setMemberSuggestOpen(false);
+    setMemberSuggestError(null);
     setEditOpen(false);
     setEditName("");
     setEditDesc("");
   }, [id]);
   useEffect(() => {
     if (posts) {
-      setHasMore(Array.isArray(posts) ? posts.length >= 50 : !!posts.hasMore);
-      if (!Array.isArray(posts)) setTimelineNext({ cursor: posts.nextCursor ?? null, cursorId: posts.nextCursorId ?? null });
+      // 2026-12-09 連続スイープ 1541 #10: 読み切り後はページ1の再取得で
+      // hasMore を true に戻さない（exhaustedRef が立っている間は false のまま）。
+      setHasMore(exhaustedRef.current ? false : Array.isArray(posts) ? posts.length >= 50 : !!posts.hasMore);
+      // 2026-12-09 連続スイープ 1541 #3: サーバー返却のカーソルは
+      // 追加ページを読んだ後に上書きしない（先頭ページの再取得で
+      // 1ページ目のカーソルに戻り、2ページ目以降が空振り・重複する）。
+      // 追加ページが無いときだけページ1のカーソルを採用する。
+      if (!Array.isArray(posts) && extraPosts.length === 0) setTimelineNext({ cursor: posts.nextCursor ?? null, cursorId: posts.nextCursorId ?? null });
     }
-  }, [posts]);
+  }, [posts, extraPosts]);
   const loadMore = async () => {
     if (!id || loadingMore || !hasMore) return;
     const all = [...timelinePosts, ...extraPosts];
     const last = all[all.length - 1];
-    // 2026-11-29 連続スイープ 2341 #2: カーソルは表示中の最終アイテムから
-    // 作る（探索・タグと同じ方式）。timelineNext は先頭ページの再取得で
-    // 1ページ目に戻るため使わない。従来は timelineNext のカーソルが優先され、
-    // 2ページ目以降を読んだ後の「もっと見る」がほぼ空振りした。
-    const cursor = last?.createdAt;
-    const cursorId = last?.id;
+    // 2026-12-09 連続スイープ 1541 #3: カーソルは表示順の基準である
+    // _sortAt（リポスト行はリポスト時刻）で作る。従来は last.createdAt
+    //（元投稿の作成時刻）だったため、ページ末尾が古い投稿のリポスト行だと
+    // 次ページのカーソルが1か月前に戻り、その間の投稿が丸ごと消えた。
+    // 追加ページを読んだ後はサーバー返却の nextCursor／nextCursorId を
+    // 使う（境界時刻の tie-break まで含む正しいカーソル）。
+    // cursorId はサーバーと同じ "p:<投稿id>|r:<リポストid>" 符号化。
+    // 2026-12-10 連続スイープ 1541 #10: 表示行が 0 件のときはサーバー返却
+    // のカーソルを使う。従来は表示行の末尾から作るため last が undefined
+    // になり if (!cursor) return で無言リターンし、「もっと見る」が死んで
+    // いた。1ページ目の可視投稿が 0 件でも hasMore が true なら
+    // timelineNext にはページ1応答の nextCursor が入っている（サーバーは
+    // hasMore が true のとき nextCursor を必ず返す）。
+    const cursor =
+      all.length === 0
+        ? timelineNext?.cursor ?? undefined
+        : extraPosts.length > 0 && timelineNext?.cursor
+          ? timelineNext.cursor
+          : last?._sortAt || last?.createdAt;
+    const cursorId =
+      all.length === 0
+        ? timelineNext?.cursorId ?? undefined
+        : extraPosts.length > 0 && timelineNext?.cursorId
+          ? timelineNext.cursorId
+          : last
+            ? `p:${last.id}|r:${last.repostId || ""}`
+            : undefined;
     if (!cursor) return;
     // 2026-11-29 連続スイープ 2341 #5: 世代を進め、応答時に世代が
     // 変わっていれば旧リストへの混入として破棄する。
@@ -99,6 +132,9 @@ export default function ListTimelinePage() {
         return [...prev, ...list.filter((p: any) => !existing.has(p.id))];
       });
       setHasMore(Array.isArray(data) ? list.length >= 50 : !!data.hasMore);
+      // 2026-12-09 連続スイープ 1541 #10: 読み切ったら exhausted を立て、
+      // ページ1の再取得で hasMore が復活しないようにする。
+      if (Array.isArray(data) ? list.length < 50 : !data.hasMore) exhaustedRef.current = true;
       if (!Array.isArray(data)) setTimelineNext({ cursor: data.nextCursor ?? null, cursorId: data.nextCursorId ?? null });
       // 2026-11-29 連続スイープ 1541 #44: catch でエラー state を立てる。
       // 従来は try/finally のみで、追加読込の失敗が無言だった (探索・
@@ -153,23 +189,44 @@ export default function ListTimelinePage() {
   // 従来は完全一致の手入力だけで、綴りを間違えると 404 になっていた。
   const [memberSuggestions, setMemberSuggestions] = useState<any[]>([]);
   const [memberSuggestOpen, setMemberSuggestOpen] = useState(false);
+  // 2026-12-10 連続スイープ 1541 #12: サジェスト取得の失敗表示用。
+  // 従来は !res.ok を握りつぶし、429 時に候補が無言で消えていた。
+  const [memberSuggestError, setMemberSuggestError] = useState<string | null>(null);
   useEffect(() => {
     const term = username.trim().replace(/^@/, "");
     if (!term) {
       setMemberSuggestions([]);
       setMemberSuggestOpen(false);
+      setMemberSuggestError(null);
       return;
     }
     const controller = new AbortController();
     const timer = window.setTimeout(async () => {
       try {
+        setMemberSuggestError(null);
         const res = await fetch(`/api/users/search?q=${encodeURIComponent(term)}`, { signal: controller.signal });
-        if (!res.ok) return;
+        if (!res.ok) {
+          // 2026-12-10 連続スイープ 1541 #12: 失敗を握りつぶさない。
+          // 探索のユーザー検索と user-search バケット（30回/分）を共有
+          // するため 429 が起きうる。候補が無言で消えると「一致する人が
+          // いない」と誤解されるため、小さな表示を出す。
+          setMemberSuggestions([]);
+          setMemberSuggestOpen(false);
+          setMemberSuggestError(res.status === 429 ? "検索が混み合っています。少し待ってください" : "検索できませんでした。少し待ってください");
+          return;
+        }
         const data = await res.json();
         setMemberSuggestions(Array.isArray(data) ? data.slice(0, 5) : []);
         setMemberSuggestOpen(true);
-      } catch {
+      } catch (err) {
+        // 2026-12-11 連続スイープ 1541 #6: 通信失敗を握りつぶさない。
         // AbortError は無視（入力中の中間リクエストのキャンセル）。
+        // QuickSwitcher の 0741 #8 と同形。
+        if ((err as any)?.name !== "AbortError") {
+          setMemberSuggestions([]);
+          setMemberSuggestOpen(false);
+          setMemberSuggestError("検索できませんでした。通信を確認してください");
+        }
       }
     }, 150);
     return () => {
@@ -248,6 +305,9 @@ export default function ListTimelinePage() {
       // 古い投稿が出ないまま残っていた。
       setExtraPosts([]);
       setHasMore(true);
+      // 2026-12-09 連続スイープ 1541 #10: 追加ページをクリアしたら
+      // 読み切りフラグも戻す（新メンバーの投稿でまた読めるようになる）。
+      exhaustedRef.current = false;
       setTimelineNext(null);
     } catch {
       setError("追加に失敗しました。通信を確認してもう一度お試しください");
@@ -272,6 +332,9 @@ export default function ListTimelinePage() {
         // メンバーの投稿が残り続けていた。
         setExtraPosts([]);
         setHasMore(true);
+        // 2026-12-09 連続スイープ 1541 #10: 追加ページをクリアしたら
+        // 読み切りフラグも戻す。
+        exhaustedRef.current = false;
         setTimelineNext(null);
       } else {
         const data = await res.json().catch(() => ({}));
@@ -384,7 +447,7 @@ export default function ListTimelinePage() {
           </button>
         </header>
 
-        {list?.bannerUrl && (
+        {list?.bannerUrl && isAllowedPostImageUrl(list.bannerUrl) && (
           <div className="relative h-32 md:h-40 overflow-hidden border-b border-app">
             <img loading="lazy" src={optimizedImageUrl(list.bannerUrl, 1200)} className="w-full h-full object-cover" alt="" />
           </div>
@@ -490,6 +553,7 @@ export default function ListTimelinePage() {
                 </button>
               </div>
             )}
+            {memberSuggestError && <div className="text-xs text-muted mb-2">{memberSuggestError}</div>}
             {error && <div className="text-sm text-red-400 mb-2">{error}</div>}
             {notice && <div className="text-sm text-muted mb-2">{notice}</div>}
             <div className="flex flex-wrap gap-2">
@@ -527,7 +591,7 @@ export default function ListTimelinePage() {
             <button onClick={() => mutatePosts()} className="block mx-auto mt-2 text-sm text-[var(--accent)] hover:underline">再試行する</button>
           </div>
         )}
-        {posts && !postsError && timelinePosts.length === 0 && extraPosts.length === 0 && <div className="p-8 text-center text-muted">メンバーの投稿はまだありません</div>}
+        {posts && !postsError && timelinePosts.length === 0 && extraPosts.length === 0 && !hasMore && <div className="p-8 text-center text-muted">メンバーの投稿はまだありません</div>}
         {/* 2026-11-29 連続スイープ 1541 #43: 描画時に id で dedup する。
             探索・タグページと同じ形。従来は素通しで、1ページ目の投稿削除後に
             mutatePosts() で詰まった分が追加分と重複表示された。 */}

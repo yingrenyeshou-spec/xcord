@@ -7,6 +7,11 @@ import { prisma } from "@/lib/prisma";
 import { logAudit } from "@/lib/auditLog";
 import { hasServerPermission, isChannelOverridablePermission } from "@/lib/permissions";
 import { clearHands } from "@/lib/stageHands";
+import { isRateLimited } from "@/lib/rateLimit";
+
+// 2026-12-10 連続スイープ 0941 #6: 許可リストの上限 (作成ルート
+// servers/[id]/channels/route.ts の MAX_ALLOWED_IDS と同じ 100 件)。
+const MAX_ALLOWED_IDS = 100;
 
 async function ensureCanManage(serverId: string, userId: string) {
   const server = await prisma.server.findUnique({ where: { id: serverId } });
@@ -29,6 +34,11 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   const check = await ensureCanManage(params.id, session.user.id);
   if (!check.ok) return NextResponse.json({ error: check.error }, { status: check.status });
+  // 2026-12-10 連続スイープ 1741 #3: PATCH に 30回/分のレート制限を付ける
+  // (tournaments/[id] PATCH と同じ。作成 POST は 10回/分済み)。
+  if (isRateLimited(`channel-patch:${session.user.id}`, 30, 60_000)) {
+    return NextResponse.json({ error: "操作が多すぎます。少し待ってください" }, { status: 429 });
+  }
 
   const body = await req.json().catch(() => null);
   if (!body || typeof body !== "object") return NextResponse.json({ error: "入力内容が不正です" }, { status: 400 });
@@ -80,6 +90,18 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   const hasMemberOverrides = Array.isArray(body.memberOverrides);
   const roleOverrides = parseOverrides(body.roleOverrides);
   const memberOverrides = parseOverrides(body.memberOverrides);
+  // 2026-12-10 連続スイープ 0941 #6: 許可リストにも作成ルートと同じ 100 件上限を付ける
+  // (無制限だと巨大な in: クエリになる)。上書きは配列 [{ roleId/serverMemberId, allow, deny }]
+  // 形式のため、重複を除いた件数 (parseOverrides が返す Map のサイズ) で数える。
+  // エラーメッセージは作成ルートと同じ。
+  if (
+    allowedRoleIds.length > MAX_ALLOWED_IDS ||
+    allowedMemberIds.length > MAX_ALLOWED_IDS ||
+    roleOverrides.size > MAX_ALLOWED_IDS ||
+    memberOverrides.size > MAX_ALLOWED_IDS
+  ) {
+    return NextResponse.json({ error: "許可するロール・メンバーはそれぞれ 100 件までです" }, { status: 400 });
+  }
 
   // #17: カテゴリ・ロール・メンバーが同一サーバー所属か確認する。
   // （上書きのキーに指定されたロール／メンバーも同じく確認する）
@@ -199,6 +221,11 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   const check = await ensureCanManage(params.id, session.user.id);
   if (!check.ok) return NextResponse.json({ error: check.error }, { status: check.status });
+  // 2026-12-10 連続スイープ 1741 #3: DELETE に 10回/分のレート制限を付ける
+  // (tournaments/[id] DELETE と同じ)。
+  if (isRateLimited(`channel-delete:${session.user.id}`, 10, 60_000)) {
+    return NextResponse.json({ error: "操作が多すぎます。少し待ってください" }, { status: 429 });
+  }
 
   const deletedChannel = await prisma.channel.findUnique({ where: { id: params.channelId }, select: { name: true, serverId: true, threadOfId: true } });
   if (!deletedChannel || deletedChannel.serverId !== params.id) return NextResponse.json({ error: "見つかりません" }, { status: 404 });

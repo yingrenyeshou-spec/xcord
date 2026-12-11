@@ -25,8 +25,14 @@ const EXTENSIONS_BY_MIME: Record<string, string[]> = {
  * 先頭バイト (マジックナンバー) が申告 MIME と一致するか確認する。
  * MIME・拡張子はクライアント申告のため、HTML 等の中身を .png と偽って
  * 通すことができた (INPUT #8)。対象は画像・動画コンテナのみ
- * (PNG/JPEG/GIF/WebP/MP4/WebM)。音声・文書は既存チェックのみ。
+ * (PNG/JPEG/GIF/WebP/MP4/WebM) だったが、2026-12-10 連続スイープ 0941 #9 で
+ * MP3・PDF・ZIP のマジックチェックも追加した。2026-12-10 連続スイープ 1741 #8 で
+ * m4a・ogg・wav のマジックチェックも追加した。txt はマジックがないため未対応
+ * (対象外のまま)。
  * MP4 は ftyp ボックスが先頭 (offset 4、稀に wide ボックスの後の 8) にある。
+ * MP3 は ID3 タグ付き (先頭 "ID3") か MPEG Layer III フレーム同期
+ * (0xFF 0xFB / 0xF3 / 0xF2)。PDF は先頭 "%PDF"。ZIP は "PK\x03\x04" のみ
+ * (空 ZIP の "PK\x05\x06" はアップロードされる ZIP として想定しない)。
  */
 async function matchesMagicBytes(file: File | Blob, mimeType: string): Promise<boolean> {
   let head: Uint8Array;
@@ -49,10 +55,37 @@ async function matchesMagicBytes(file: File | Blob, mimeType: string): Promise<b
       return head.length >= 12 && ascii(0, 4) === "RIFF" && ascii(8, 4) === "WEBP";
     case "video/mp4":
       return head.length >= 8 && (ascii(4, 4) === "ftyp" || ascii(8, 4) === "ftyp");
+    case "video/quicktime":
+      // 2026-12-11 連続スイープ 0141 #11: .mov は MP4 と同じ QuickTime
+      // コンテナ (ftyp ボックスが offset 4、稀に wide の後の 8)。従来は
+      // default: return true に落ち、HTML を .mov に改名した偽装が素通りした。
+      return head.length >= 8 && (ascii(4, 4) === "ftyp" || ascii(8, 4) === "ftyp");
     case "video/webm":
     case "audio/webm":
       // WebM は EBML ヘッダ (録音の音声 webm も同じコンテナ)。
       return head.length >= 4 && starts([0x1a, 0x45, 0xdf, 0xa3]);
+    case "audio/mpeg":
+      // MP3: ID3 タグ付きか、MPEG Layer III フレーム同期。
+      // 0xFF 0xFB = MPEG1 L3、0xFF 0xF3 = MPEG2 L3、0xFF 0xF2 = MPEG2.5 L3。
+      // L1/L2 の同期 (0xFF 0xF9 / 0xFA) は mp3 として認めない。
+      return (
+        head.length >= 3 &&
+        (ascii(0, 3) === "ID3" ||
+          (head[0] === 0xff && (head[1] === 0xfb || head[1] === 0xf3 || head[1] === 0xf2)))
+      );
+    case "application/pdf":
+      return head.length >= 5 && ascii(0, 5) === "%PDF-";
+    case "application/zip":
+      return head.length >= 4 && starts([0x50, 0x4b, 0x03, 0x04]);
+    case "audio/mp4":
+      // m4a は MP4 コンテナ (ftyp ボックスが offset 4、稀に wide の後の 8)。
+      return head.length >= 8 && (ascii(4, 4) === "ftyp" || ascii(8, 4) === "ftyp");
+    case "audio/ogg":
+      // OggS キャプチャパターンが先頭。
+      return head.length >= 4 && ascii(0, 4) === "OggS";
+    case "audio/wav":
+      // RIFF ヘッダ + offset 8 の WAVE フォームタイプ。
+      return head.length >= 12 && ascii(0, 4) === "RIFF" && ascii(8, 4) === "WAVE";
     default:
       return true;
   }

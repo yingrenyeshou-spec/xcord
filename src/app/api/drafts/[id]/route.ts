@@ -7,6 +7,7 @@ import { isValidVisibility } from "@/lib/visibility";
 import { forbiddenControlChars, imageUrlSchema } from "@/lib/validation";
 import { isRateLimited } from "@/lib/rateLimit";
 import { sanitizeAttachmentMeta, sanitizeExtrasDraft, sanitizePollDraft } from "@/lib/draftSanitize";
+import { isJsonBodyTooLargeError, parseJsonBody } from "@/lib/safeJson";
 
 export async function GET(_req: Request, context: { params: Promise<{ id: string }> }) {
   const params = await context.params;
@@ -32,7 +33,15 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   if (isRateLimited(`draft-save:${session.user.id}`, 60, 60_000)) {
     return NextResponse.json({ error: "下書きの保存が多すぎます。少し待ってください" }, { status: 429 });
   }
-  const body = await req.json().catch(() => ({}));
+  // 2026-12-09 連続スイープ 1941 #8: 生 req.json() を parseJsonBody に寄せる
+  // (1MB 上限・413。下書き POST と同じ)。
+  let body: any;
+  try {
+    body = (await parseJsonBody(req)) ?? {};
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    throw e;
+  }
   const data: any = {};
   if (typeof body.content === "string") {
     // 2026-11-29 日次 #19: POST と同じく制御文字を 400 にする
@@ -74,10 +83,20 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
         .map(([k, v]) => [k, (v as string).slice(0, 200)])
     ) as any;
   }
-  if (typeof body.replyPolicy === "string" && ["everyone", "following", "mentioned"].includes(body.replyPolicy)) {
+  // 2026-12-10 連続スイープ 1941 #9: 無効な replyPolicy・非真偽値の
+  // isSensitive は黙って無視せず 400 にする (下書き POST・予約 PATCH と同じ)。
+  if (body.replyPolicy !== undefined) {
+    if (!["everyone", "following", "mentioned"].includes(body.replyPolicy)) {
+      return NextResponse.json({ error: "返信設定が不正です" }, { status: 400 });
+    }
     data.replyPolicy = body.replyPolicy;
   }
-  if (typeof body.isSensitive === "boolean") data.isSensitive = body.isSensitive;
+  if (body.isSensitive !== undefined) {
+    if (typeof body.isSensitive !== "boolean") {
+      return NextResponse.json({ error: "isSensitive は真偽値で指定してください" }, { status: 400 });
+    }
+    data.isSensitive = body.isSensitive;
+  }
   // 2026-12-08 0341 #8: 手動保存 (saveManualDraft) は isAuto: false を送るため、
   // PATCH で受けて自動下書き表示から外す (従来は無視され isAuto のままだった)。
   if (typeof body.isAuto === "boolean") data.isAuto = body.isAuto;
@@ -115,6 +134,11 @@ export async function DELETE(_req: Request, context: { params: Promise<{ id: str
   const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  // 2026-12-10 連続スイープ 0941 #4: DELETE に 10回/分のレート制限を付ける
+  // (lists/[id] DELETE と同じ。同ファイル PATCH には 60回/分があるが DELETE には無かった)。
+  if (isRateLimited(`draft-delete:${session.user.id}`, 10, 60_000)) {
+    return NextResponse.json({ error: "操作が多すぎます。少し待ってください" }, { status: 429 });
+  }
   const draft = await prisma.postDraft.findUnique({ where: { id: params.id } });
   if (!draft || draft.userId !== session.user.id) {
     return NextResponse.json({ ok: true });

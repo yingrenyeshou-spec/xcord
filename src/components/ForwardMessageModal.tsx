@@ -1,26 +1,57 @@
 "use client";
-// メッセージ転送モーダル（同じサーバー内のチャンネルへ転送する）。
+// メッセージ転送モーダル（チャンネル／DM／グループDMへ転送する）。
+// 2026-12-09 日次 #7: 送信元・送信先にグループDMを追加した。
+// 既存のチャンネル画面は従来どおり { serverId, message } だけ渡す（後方互換）。
+// DM画面は { sourceType: "dm", sourceId: 相手ID }、グループ画面は
+// { sourceType: "group", sourceId: 会話ID } を渡す。
 import { useRef, useState } from "react";
 import useSWR from "swr";
+import { useSession } from "next-auth/react";
 import { Hash, Volume2, X, Forward } from "lucide-react";
 import Avatar from "@/components/Avatar";
 import { useModalDialog } from "@/hooks/useModalDialog";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
 
+export type ForwardSourceType = "channel" | "dm" | "group";
+
 type Props = {
-  serverId: string;
+  serverId?: string;
   message: any;
   onClose: () => void;
+  sourceType?: ForwardSourceType;
+  sourceId?: string;
 };
 
-export default function ForwardMessageModal({ serverId, message, onClose }: Props) {
-  const { data: server } = useSWR(`/api/servers/${serverId}`, fetcher);
+export default function ForwardMessageModal({ serverId, message, onClose, sourceType, sourceId }: Props) {
+  const resolvedSourceType: ForwardSourceType = sourceType ?? "channel";
+  const resolvedSourceId: string = sourceId ?? message.channelId ?? "";
+  const { data: session } = useSession();
+  const meId = (session?.user as any)?.id as string | undefined;
+  const { data: server } = useSWR(serverId ? `/api/servers/${serverId}` : null, fetcher);
+  const { data: dmConversations } = useSWR("/api/dm", fetcher);
+  const { data: groups } = useSWR("/api/groups", fetcher);
   const channels: any[] = (server?.channels || []).filter((c: any) => c.type === "text" || c.type === "voice");
   // スレッドはサーバー詳細 API が別キー threads で返す。転送 API は同一
   // サーバー内の任意チャンネル（スレッド含む）を認めるため選択肢に入れる。
   // アーカイブ済みスレッドは転送先にできないので除く。
   const threads: any[] = (server?.threads || []).filter((t: any) => !t.archivedAt);
+  // DM転送先：会話中の相手一覧。送信元と同じ DM へは転送しない。
+  const dmTargets: any[] = (Array.isArray(dmConversations) ? dmConversations : [])
+    .map((c: any) => c.partner)
+    .filter((p: any) => p?.id && !(resolvedSourceType === "dm" && p.id === resolvedSourceId));
+  // グループ転送先：参加中のグループ一覧。送信元と同じグループへは転送しない。
+  const groupTargets: any[] = (Array.isArray(groups) ? groups : []).filter(
+    (g: any) => g?.id && !(resolvedSourceType === "group" && g.id === resolvedSourceId)
+  );
+  const groupDisplayName = (g: any) => {
+    if (g.name) return g.name;
+    const others = (g.members || [])
+      .filter((m: any) => m.userId !== meId)
+      .map((m: any) => m.user?.displayName || m.user?.username)
+      .filter(Boolean);
+    return others.length > 0 ? others.join("、") : "グループDM";
+  };
   const [targetId, setTargetId] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -28,14 +59,28 @@ export default function ForwardMessageModal({ serverId, message, onClose }: Prop
   // D4: Esc閉じ・フォーカストラップ・フォーカス復帰を共通フックへ統一。
   useModalDialog({ onClose, panelRef });
 
+  // DM／グループのメッセージは送信者が sender に入る（チャンネルは user）。
+  const author = message.user ?? message.sender ?? {};
+  const previewText =
+    message.content || (message.images?.length ? `添付ファイル ${message.images.length}件` : message.imageUrl ? "画像" : "（内容なし）");
+
   const forward = async () => {
     if (!targetId || saving) return;
     setSaving(true);
     setError("");
-    const res = await fetch(`/api/channels/${message.channelId}/messages/${message.id}/forward`, {
+    const [kind, id] = targetId.split(":");
+    const body =
+      kind === "channel" ? { channelId: id } : kind === "dm" ? { userId: id } : { groupId: id };
+    const endpoint =
+      resolvedSourceType === "channel"
+        ? `/api/channels/${resolvedSourceId}/messages/${message.id}/forward`
+        : resolvedSourceType === "dm"
+          ? `/api/dm/${resolvedSourceId}/messages/${message.id}/forward`
+          : `/api/groups/${resolvedSourceId}/messages/${message.id}/forward`;
+    const res = await fetch(endpoint, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ channelId: targetId }),
+      body: JSON.stringify(body),
     });
     const data = await res.json().catch(() => ({}));
     setSaving(false);
@@ -57,23 +102,37 @@ export default function ForwardMessageModal({ serverId, message, onClose }: Prop
         </div>
         <div className="p-3 space-y-3">
           <div className="flex items-start gap-2 border border-app rounded-lg p-2 bg-tertiary/40">
-            <Avatar src={message.user?.avatarUrl} name={message.user?.displayName || message.user?.username} size={32} className="shrink-0" />
+            <Avatar src={author?.avatarUrl} name={author?.displayName || author?.username} size={32} className="shrink-0" />
             <div className="min-w-0">
-              <div className="text-sm font-semibold truncate">{message.user?.displayName || message.user?.username}</div>
-              <div className="text-sm text-muted break-words line-clamp-2">{message.content || (message.images?.length ? `添付ファイル ${message.images.length}件` : "（内容なし）")}</div>
+              <div className="text-sm font-semibold truncate">{author?.displayName || author?.username}</div>
+              <div className="text-sm text-muted break-words line-clamp-2">{previewText}</div>
             </div>
           </div>
           <div>
-            <label className="text-sm text-muted">転送先のチャンネル</label>
+            <label className="text-sm text-muted">転送先</label>
             <select className="input mt-1" value={targetId} onChange={(e) => setTargetId(e.target.value)}>
-              <option value="">チャンネルを選択</option>
-              {channels.map((c: any) => (
-                <option key={c.id} value={c.id}>{c.type === "voice" ? "🔊 " : "# "}{c.name}</option>
-              ))}
-              {threads.length > 0 && (
-                <optgroup label="スレッド">
+              <option value="">転送先を選択</option>
+              {channels.length > 0 && (
+                <optgroup label="チャンネル">
+                  {channels.map((c: any) => (
+                    <option key={c.id} value={`channel:${c.id}`}>{c.type === "voice" ? "🔊 " : "# "}{c.name}</option>
+                  ))}
                   {threads.map((t: any) => (
-                    <option key={t.id} value={t.id}>🧵 {t.name}</option>
+                    <option key={t.id} value={`channel:${t.id}`}>🧵 {t.name}</option>
+                  ))}
+                </optgroup>
+              )}
+              {dmTargets.length > 0 && (
+                <optgroup label="ダイレクトメッセージ">
+                  {dmTargets.map((p: any) => (
+                    <option key={p.id} value={`dm:${p.id}`}>{p.displayName || p.username}</option>
+                  ))}
+                </optgroup>
+              )}
+              {groupTargets.length > 0 && (
+                <optgroup label="グループDM">
+                  {groupTargets.map((g: any) => (
+                    <option key={g.id} value={`group:${g.id}`}>{groupDisplayName(g)}</option>
                   ))}
                 </optgroup>
               )}

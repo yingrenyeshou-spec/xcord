@@ -17,7 +17,7 @@ import { getMusicSong } from "@/lib/musicLibrary";
 import { setActivitySource } from "@/lib/activity";
 import { useFullscreen } from "@/lib/useFullscreen";
 import FullscreenButton from "@/components/FullscreenButton";
-import { formatResumeAge, listResumes, type ResumeSummary } from "@/lib/gameResume";
+import { formatResumeAge, listResumes, RESUME_KEY_PREFIX, type ResumeSummary } from "@/lib/gameResume";
 import { bestPeekLabel } from "@/lib/gameCraft";
 // D-07 (2026-11-26 UI監査): スマッシュ対戦カードのキービジュアル (既存の公式レンダー3キャラを遅延読み込み)。
 import { FighterSmashEmblem } from "./FighterKeyVisual";
@@ -152,6 +152,12 @@ function setHash(value: string, push = false) {
 // が古い深さで戻りすぎるのを防ぐ)。setHash より先に宣言すること
 // (モジュール直下の関数宣言は巻き上げられるが ref は巻き上げられない)。
 const pushedDepthRef = { current: 0 };
+// #1 (2026-12-11 日次スイープ): 初期エントリ自体がゲーム画面だったか
+// (深リンク直開き)。closeGame の go(-n) 先がゲーム画面になるため区別する。
+const initialDeepLinkRef = { current: false };
+// #1: closeGame の go(-n) で初期エントリに戻るとき、hashchange ハンドラに
+// タイトル画面の復元をさせないためのフラグ (次の hashchange で消費)。
+const ignoreInitialGameHashRef = { current: false };
 
 type Toast = { id: number; text: string; tone: "xp" | "achievement" | "level" | "daily" };
 
@@ -198,6 +204,8 @@ export default function GamesHub() {
     // 2026-12-06 日次 #7: 初期ロード時は push した履歴はない。
     pushedDepthRef.current = 0;
     const { tab: t, game, online, rhythmSongId: rs, fighterTitle: ft } = parseHash();
+    // #1: 初期エントリ自体がゲーム画面 (深リンク直開き) かどうかを記録する。
+    initialDeepLinkRef.current = game !== null;
     setTab(t);
     setActiveId(game);
     setFighterOnline(online);
@@ -225,6 +233,26 @@ export default function GamesHub() {
       // push した深さを 0 に戻す (closeGame の go(-n) が古い深さで戻りすぎないように)。
       pushedDepthRef.current = 0;
       const p = parseHash();
+      // #1 (2026-12-11 日次スイープ): 深リンク直開きで「一覧に戻る」を押した場合、
+      // go(-n) で初期エントリ (#fighter) に戻るとこのハンドラがタイトル画面を
+      // 復元してしまう。closeGame が立てたフラグがある間はゲーム画面を復元せず、
+      // 一覧のまま URL だけ整える (replaceState のため再発火しない)。
+      if (ignoreInitialGameHashRef.current && p.game) {
+        ignoreInitialGameHashRef.current = false;
+        setHash("");
+        setTab("play");
+        setActiveId(null);
+        setFighterOnline(false);
+        setFighterTitle(false);
+        setFighterDemo(false);
+        setFighterInitialMode(null);
+        setMarioCoop(false);
+        setRhythmSongId(null);
+        setTetrisRoomCode(null);
+        setResumeRequest(null);
+        return;
+      }
+      ignoreInitialGameHashRef.current = false;
       setTab(p.tab);
       setActiveId(p.game);
       setFighterOnline(p.online);
@@ -249,6 +277,18 @@ export default function GamesHub() {
   // 一覧に戻るたびに途中保存の一覧を読み直す (7日以上前のものは表示しない)。
   useEffect(() => {
     if (!activeId) setResumes(listResumes());
+  }, [activeId]);
+
+  // #5 (2026-12-11 日次スイープ): 別タブで保存された「つづきから」も拾う。
+  // storage イベントは同一タブでは発火しないため、自分の保存は上の
+  // useEffect (activeId 変化時) と closeGame 側の再読込でまかなう。
+  useEffect(() => {
+    if (activeId) return;
+    const onStorage = (e: StorageEvent) => {
+      if (!e.key || e.key.startsWith(RESUME_KEY_PREFIX)) setResumes(listResumes());
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
   }, [activeId]);
 
   // Discord風アクティビティ表示: 開いているゲームを「🎮 ○○をプレイ中」として公開する。
@@ -347,6 +387,16 @@ export default function GamesHub() {
     if (typeof window !== "undefined" && pushedDepthRef.current > 0) {
       const n = pushedDepthRef.current;
       pushedDepthRef.current = 0;
+      if (initialDeepLinkRef.current) {
+        // #1 (2026-12-11 日次スイープ): 初期エントリ自体がゲーム画面の深リンク直開き
+        // では、go(-n) で戻ると初期エントリ (#fighter) の hashchange がタイトル画面を
+        // 復元してしまう。フラグを立ててから戻り、ハンドラ側で一覧のままにする。
+        // (2 秒の安全弁: 万一 hashchange が来なくてもフラグが残らないように。)
+        ignoreInitialGameHashRef.current = true;
+        window.setTimeout(() => {
+          ignoreInitialGameHashRef.current = false;
+        }, 2000);
+      }
       try {
         window.history.go(-n);
       } catch {

@@ -241,6 +241,9 @@ export default function RealtimeConnector({
         // 2026-12-07 blitz J班 #20: グループ通話の開始もバナー対象にする
         // (通知レベル "all" のメンバーにだけサーバーが送る)。
         "group_call_started",
+        // 2026-12-10 連続スイープ 1541 #4: 終了通知もバナー対象にする
+        // (開始と同じく通知レベル "all" のメンバーにだけサーバーが送る)。
+        "group_call_ended",
       ];
       // UI効果音（C提案）：見ている画面の通知・取り込み中は鳴らさない。
       // バナー対象の通知だけ鳴らす（バナーのON/OFFとは独立した設定）。
@@ -324,6 +327,15 @@ export default function RealtimeConnector({
       window.dispatchEvent(new CustomEvent("app:group-call-ended", { detail }));
     };
 
+    // 2026-12-11 連続スイープ 1341 #5: DM の編集・削除を DM 一覧へ即時
+    // 反映する。dm:edited / dm:deleted を受け取るのは開いている会話画面
+    // だけで、一覧は 60 秒ポーリングまで編集前の文言が残っていた。
+    // 会話画面側の既存ハンドラはそのまま残し、ここでは window イベント
+    // (app:dm-message-changed) へ転送するだけにする。
+    const onDmMessageChanged = (detail: any) => {
+      window.dispatchEvent(new CustomEvent("app:dm-message-changed", { detail }));
+    };
+
     // 2026-11-26 1341 #4: DM の既読を会話画面へ即時反映する。
     // dm:call-log と同じく window イベントへ転送し、DM画面が自分の送信分の
     // read:true を楽観更新する（30 秒ポーリングを待たない）。
@@ -388,6 +400,8 @@ export default function RealtimeConnector({
     s.on("notification:new", handler);
     s.on("dm:call-log", onCallLog);
     s.on("dm:read", onDmRead);
+    s.on("dm:edited", onDmMessageChanged);
+    s.on("dm:deleted", onDmMessageChanged);
     s.on("unread:changed", onUnreadChanged);
     s.on("auth:expired", onAuthExpired);
     s.on("group:call-started", onGroupCallStarted);
@@ -458,6 +472,8 @@ export default function RealtimeConnector({
       s.off("notification:new", handler);
       s.off("dm:call-log", onCallLog);
       s.off("dm:read", onDmRead);
+      s.off("dm:edited", onDmMessageChanged);
+      s.off("dm:deleted", onDmMessageChanged);
       s.off("unread:changed", onUnreadChanged);
       s.off("auth:expired", onAuthExpired);
       s.off("group:call-started", onGroupCallStarted);
@@ -513,10 +529,29 @@ function toastMeta(n: any): { avatarUrl?: string | null; href: string } {
     case "announcement":
       return { avatarUrl: n.actor?.avatarUrl, href: n.entityId ? `/post/${n.entityId}` : "/home" };
     case "mention":
-      if (n.serverId && n.entityId) return { avatarUrl: n.actor?.avatarUrl, href: `/servers/${n.serverId}/channels/${n.entityId}` };
+      // 2026-12-09 連続スイープ 0741 #1: linkFor と同じく、messageId
+      // があるチャンネルメンションは該当メッセージへ ?message= で直行。
+      // 無い古い行・投稿メンションは従来どおり。
+      if (n.serverId && n.entityId)
+        return {
+          avatarUrl: n.actor?.avatarUrl,
+          href: n.messageId
+            ? `/servers/${n.serverId}/channels/${n.entityId}?message=${n.messageId}`
+            : `/servers/${n.serverId}/channels/${n.entityId}`,
+        };
       return { avatarUrl: n.actor?.avatarUrl, href: n.entityId ? `/post/${n.entityId}` : "/home" };
     case "channel_message":
-      return { avatarUrl: n.actor?.avatarUrl, href: n.serverId && n.entityId ? `/servers/${n.serverId}/channels/${n.entityId}` : "/home" };
+      // 2026-12-09 連続スイープ 1541 #1: mention 分岐と同じく、
+      // messageId がある平文メッセージは該当メッセージへ ?message= で直行。
+      return {
+        avatarUrl: n.actor?.avatarUrl,
+        href:
+          n.serverId && n.entityId
+            ? n.messageId
+              ? `/servers/${n.serverId}/channels/${n.entityId}?message=${n.messageId}`
+              : `/servers/${n.serverId}/channels/${n.entityId}`
+            : "/home",
+      };
     case "group_message":
       return { avatarUrl: n.actor?.avatarUrl, href: n.entityId ? `/groups/${n.entityId}` : "/home" };
     // 2026-11-22 2341 #11: グループ招待・管理人任命／解任の行き先はグループ画面。
@@ -525,13 +560,25 @@ function toastMeta(n: any): { avatarUrl?: string | null; href: string } {
     case "group_admin_demoted":
     case "group_owner_transferred":
     // 2026-12-07 blitz J班 #20: グループ通話の開始通知もグループ画面へ。
+    // 2026-12-10 連続スイープ 1541 #4: 終了通知のタップ先は通知一覧。
+    // 終わった通話への参加誘導 (グループ画面) にはしない。
+    case "group_call_ended":
+      return { avatarUrl: n.actor?.avatarUrl, href: "/notifications" };
     case "group_call_started":
       return { avatarUrl: n.actor?.avatarUrl, href: n.entityId ? `/groups/${n.entityId}` : "/home" };
     case "like":
     case "reaction":
     case "repost":
-    case "comment":
       return { avatarUrl: n.actor?.avatarUrl, href: n.entityId ? `/post/${n.entityId}` : "/home" };
+    case "comment":
+      // 2026-12-10 連続スイープ 2341 #5: 返信通知は親スレッドへ。
+      // entityId は返信自身の投稿IDのため、親を開いていても閲覧中判定
+      // (isViewing) が外れてバナー・OS通知・効果音が鳴っていた。
+      // parentId が無い古いペイロードは従来どおり返信自身へ。
+      return {
+        avatarUrl: n.actor?.avatarUrl,
+        href: n.parentId ? `/post/${n.parentId}` : n.entityId ? `/post/${n.entityId}` : "/home",
+      };
     case "follow":
       return { avatarUrl: n.actor?.avatarUrl, href: n.actor?.username ? `/profile/${n.actor.username}` : "/home" };
     case "follow_request":
@@ -545,6 +592,12 @@ function toastMeta(n: any): { avatarUrl?: string | null; href: string } {
     // 2026-11-28 日次 #4: 通報解決に詳細ページは無い。OS通知をタップした
     // 場合は通知一覧（プレビュー文面がある場所）へ行く（/home にはしない）。
     case "report_resolved":
+      return { avatarUrl: n.actor?.avatarUrl, href: "/notifications" };
+    // 2026-12-10 日次 #5・#7・#8: 認証審査結果・通報による削除・
+    // パスワードリセットも通知一覧へ (report_resolved と同じ)。
+    case "verification_reviewed":
+    case "report_removed":
+    case "password_reset":
       return { avatarUrl: n.actor?.avatarUrl, href: "/notifications" };
     // 伝言ゲームの開催通知: チャンネルを開いてゲームパネルを直接開く
     // (?game= 付き。チャンネルページ側で読んで自動オープンする)。
@@ -615,6 +668,11 @@ function bannerTitleText(n: any): { title: string; text: string } {
     }
     // 2026-12-07 blitz J班 #20: グループ通話の開始バナー (タップでグループ画面へ。
     // 開けば既存の group:call-state 購読で通話中バナー＋参加ボタンが出る)。
+    // 2026-12-10 連続スイープ 1541 #4: 終了バナーは参加誘導なし。
+    case "group_call_ended": {
+      const where = n.contextLabel ? `【${n.contextLabel}】` : "";
+      return { title: who || "だれか", text: `${where}グループ通話が終了しました` };
+    }
     case "group_call_started": {
       const where = n.contextLabel ? `【${n.contextLabel}】` : "";
       return { title: who || "だれか", text: `${where}グループ通話が始まりました — 参加するにはタップ` };
@@ -622,6 +680,14 @@ function bannerTitleText(n: any): { title: string; text: string } {
     // 2026-11-26 日次 #7: 通報解決のバナー文言。
     case "report_resolved":
       return { title: who || "Xcord", text: n.preview || "あなたの通報に対応しました" };
+    // 2026-12-10 日次 #5・#7・#8: 認証審査結果・通報による削除・
+    // パスワードリセットのバナー文言 (preview が文面そのもの)。
+    case "verification_reviewed":
+      return { title: who || "Xcord", text: n.preview || "認証バッジの申請が審査されました" };
+    case "report_removed":
+      return { title: who || "Xcord", text: n.preview || "あなたの投稿が通報への対応で削除されました" };
+    case "password_reset":
+      return { title: who || "Xcord", text: n.preview || "パスワードがリセットされました" };
     default:
       return { title: who || "Xcord", text: notifText(n) };
   }
@@ -715,6 +781,12 @@ function notifText(n: any) {
       return `${where}${who}さんがグループのオーナー権限をあなたに譲渡しました`;
     }
     // 2026-12-07 blitz J班 #20: グループ通話の開始の OS 通知文言。
+    // 2026-12-10 連続スイープ 1541 #4: 終了の OS 通知文言。
+    case "group_call_ended": {
+      const who = n.actor?.displayName || n.actor?.username || "だれか";
+      const where = n.contextLabel ? `【${n.contextLabel}】` : "";
+      return `${where}${who}さんが開始したグループ通話が終了しました`;
+    }
     case "group_call_started": {
       const who = n.actor?.displayName || n.actor?.username || "だれか";
       const where = n.contextLabel ? `【${n.contextLabel}】` : "";
@@ -723,6 +795,14 @@ function notifText(n: any) {
     // 2026-11-26 日次 #7: 通報解決の OS 通知文言。
     case "report_resolved":
       return n.preview || "あなたの通報に対応しました";
+    // 2026-12-10 日次 #5・#7・#8: 認証審査結果・通報による削除・
+    // パスワードリセットの OS 通知文言。
+    case "verification_reviewed":
+      return n.preview || "認証バッジの申請が審査されました";
+    case "report_removed":
+      return n.preview || "あなたの投稿が通報への対応で削除されました";
+    case "password_reset":
+      return n.preview || "パスワードがリセットされました";
     default:
       return "新しい通知";
   }

@@ -275,6 +275,11 @@ export function onlineReducer(
         result: toResult(true, "ko", a.myScore, a.oppScore),
       };
     case "serverResult": {
+      // #17 (2026-12-11 日次スイープ): 報告済みのローカル・フォールバック結果を
+      // 遅れて届いたサーバー結果で上書きしない (localKoWin / localKoLose /
+      // opponentLeftTimeout と同じガード)。
+      if (s.result) return s;
+      if (s.stage !== "playing" && s.stage !== "countdown") return s;
       const win = winFromServerResult(a.info, s.opponentId);
       const myScore =
         a.info.winnerScore !== undefined

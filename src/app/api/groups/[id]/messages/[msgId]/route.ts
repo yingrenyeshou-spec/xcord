@@ -62,6 +62,10 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   if (!msg || msg.conversationId !== params.id) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
   if (!(await ensureMember(params.id, session.user.id))) return NextResponse.json({ error: "このグループのメンバーではありません" }, { status: 403 });
   if (msg.senderId !== session.user.id) return NextResponse.json({ error: "権限がありません" }, { status: 403 });
+  // 2026-12-09 連続スイープ 2141 #3 [Low]: システムメッセージ（加入・退出・キック・
+  // 名前変更・譲渡の履歴行）は編集できない。画面側はボタンを出さないが、API 直叩きで
+  // 履歴を書き換えられないようサーバー側でも止める。
+  if (msg.isSystem) return NextResponse.json({ error: "システムメッセージは編集できません" }, { status: 403 });
   // 2026-12-06 1341 #2: タイムアウト中は編集もできない (送信 POST と同じ
   // ゲート。従来は送信だけブロックされ、編集は素通りだった)。
   // 削除は自分の内容を消すだけなのでゲートを入れない。
@@ -128,12 +132,19 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
   const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  // 2026-12-11 連続スイープ 0941 #4: PATCH と同じ 10回/10秒のバケット (編集・削除の往復をまとめて制限)。
+  if (isRateLimited(`group-msg-edit:${session.user.id}`, 10, 10_000)) {
+    return NextResponse.json({ error: "操作が多すぎます。少し待ってください" }, { status: 429 });
+  }
 
   // 2026-11-22 1341 #15: 期限切れメッセージは削除できない（PATCH と同じ方式）。
   const msg = await prisma.groupMessage.findFirst({ where: { id: params.msgId, ...notExpiredWhere() } });
   if (!msg || msg.conversationId !== params.id) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
   if (!(await ensureMember(params.id, session.user.id))) return NextResponse.json({ error: "このグループのメンバーではありません" }, { status: 403 });
-  if (msg.senderId !== session.user.id) return NextResponse.json({ error: "権限がありません" }, { status: 403 });
+  // 2026-12-09 連続スイープ 2141 #3 [Low]: システムメッセージ（加入・退出・キック・
+  // 名前変更・譲渡の履歴行）は削除できない。画面側はボタンを出さないが、API 直叩きで
+  // 履歴を消せないようサーバー側でも止める。
+  if (msg.isSystem) return NextResponse.json({ error: "システムメッセージは削除できません" }, { status: 403 });
   // 2026-11-29 2141 #1: ブロック関係があっても削除は許可する。削除の
   // socket emit は msgId のみで内容を含まないため、ブロック相手へ編集
   // 内容が漏れる心配はない。

@@ -3,12 +3,21 @@ import bcrypt from "bcryptjs";
 import { prisma } from "@/lib/prisma";
 import { requireAdminSession } from "@/lib/requireAdmin";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
+import { pushNotification } from "@/lib/realtimeNotify";
+import { shouldNotify, getNotifyExcludedRecipientIds } from "@/lib/notifyPrefs";
+import { logAudit } from "@/lib/auditLog";
+import { isRateLimited } from "@/lib/rateLimit";
 
 // 管理者: パスワードリセット実行
 export async function POST(req: Request, context: { params: Promise<{ id: string }> }) {
   const params = await context.params;
   // C5: JWT クレームではなく DB の isAdmin を再確認する
-  if (!(await requireAdminSession())) return NextResponse.json({ error: "権限なし" }, { status: 403 });
+  const session = await requireAdminSession();
+  if (!session) return NextResponse.json({ error: "権限なし" }, { status: 403 });
+  // 2026-12-11 連続スイープ 0141 #1: パスワードリセット＋全セッション失効は 5回/時まで (管理者セッション奪取時の締め出し連打を防ぐ)
+  if (isRateLimited(`support-resolve:${session.user.id}`, 5, 60 * 60_000)) {
+    return NextResponse.json({ error: "操作が多すぎます。少し待ってください" }, { status: 429 });
+  }
   let body: any;
   try {
     body = await parseJsonBody(req);
@@ -55,5 +64,43 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
       data: { status: "resolved", resolvedAt: new Date() },
     }),
   ]);
+  // 2026-12-10 日次 #1: サイト管理者の操作を監査ログに残す (serverId は NULL)。
+  await logAudit({
+    actorId: session.user.id,
+    action: "admin.support.password_reset",
+    targetType: "user",
+    targetId: user.id,
+    targetName: `@${user.username}`,
+    details: { ticketId: ticket.id },
+  });
+  // 2026-12-10 日次 #7: 対象ユーザーへリセット実施をアプリ内通知する
+  // (report_resolved と同型の通知行＋プッシュ。対象者が管理者をミュート／
+  // ブロックしている場合は送らない。一時パスワード自体は通知に含めない
+  // (C1: 平文パスワードは DB に保存しない)。通知の作成に失敗しても
+  // リセット自体は成功しているため握りつぶして 500 にしない)。
+  try {
+    const preview = "管理者によりパスワードがリセットされました。一時パスワードはサポートの連絡先へお伝えします。";
+    const excluded = await getNotifyExcludedRecipientIds(session.user.id, [user.id]);
+    if (!excluded.has(user.id) && (await shouldNotify(user.id, "password_reset"))) {
+      await prisma.notification.create({
+        data: {
+          type: "password_reset",
+          recipientId: user.id,
+          actorId: session.user.id,
+          entityId: ticket.id,
+          preview,
+        },
+      });
+      await pushNotification({
+        recipientId: user.id,
+        type: "password_reset",
+        actorId: session.user.id,
+        entityId: ticket.id,
+        preview,
+      });
+    }
+  } catch (e) {
+    console.error("[support/resolve] failed to notify user", e);
+  }
   return NextResponse.json({ ok: true });
 }

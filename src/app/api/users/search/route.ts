@@ -73,10 +73,58 @@ export async function GET(req: Request) {
     },
     select: USER_SELECT,
     orderBy: [{ username: "asc" }],
-    take: 50,
+    // 2026-12-10 連続スイープ 2341 #8: 50 → 100 に広げる。
+    // それだけでは短いクエリで後ろのフォロー中ユーザーが漏れるため、
+    // 下のフォロー中ユーザー別クエリと併用する。
+    take: 100,
   });
+  // 2026-12-10 連続スイープ 2341 #8: フォロー中の一致ユーザーは別クエリで
+  // 必ず拾う。従来は contains クエリの take: 50＋username asc だけで切って
+  // いたため、短いクエリ（「a」「た」等）でユーザー名が後ろのフォロー中
+  // ユーザーが取得されず、最終ランキングのフォローブーストが届かなかった。
+  let followedMatches: typeof users = [];
+  if (meId) {
+    const alreadyIds = new Set([
+      ...Array.from(excludedIds),
+      ...exactIds,
+      ...users.map((u) => u.id),
+    ]);
+    followedMatches = await prisma.user.findMany({
+      where: {
+        OR: [
+          { username: { contains: normalizedQuery } },
+          { displayName: { contains: q, mode: "insensitive" } },
+        ],
+        id: { notIn: Array.from(alreadyIds) },
+        followers: { some: { followerId: meId } },
+      },
+      select: USER_SELECT,
+      take: 50,
+    });
+  }
+  // 2026-12-11 連続スイープ 1541 #7: 表示名前方一致のユーザーは別クエリで
+  // 必ず拾う。exactUsers は username asc・take: 20 のため、ユーザー名が後ろの
+  // 表示名前方一致ユーザーが切られ、contains クエリ (take: 100・同じく
+  // username asc) でも漏れうる。フォロー中ユーザー救済 (2341 #8) と同形。
+  let displayNameMatches: typeof users = [];
+  {
+    const alreadyIds = new Set([
+      ...Array.from(excludedIds),
+      ...exactIds,
+      ...users.map((u) => u.id),
+      ...followedMatches.map((u) => u.id),
+    ]);
+    displayNameMatches = await prisma.user.findMany({
+      where: {
+        displayName: { startsWith: q, mode: "insensitive" as const },
+        id: { notIn: Array.from(alreadyIds) },
+      },
+      select: USER_SELECT,
+      take: 50,
+    });
+  }
   // 前方一致を先頭に置いたうえで、従来通り compareByTextMatch で並べ替える。
-  const allUsers = [...exactUsers, ...users];
+  const allUsers = [...exactUsers, ...users, ...followedMatches, ...displayNameMatches];
 
   // 除外は上の where で済んでいるため、ここではそのまま使う。
   const visibleUsers = allUsers;

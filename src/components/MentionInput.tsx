@@ -857,7 +857,7 @@ const MentionInput = forwardRef<MentionInputHandle, MentionInputProps>(function 
                 }`}
               >
                 <div className="w-6 h-6 rounded-full accent-bg flex items-center justify-center text-white text-[10px] font-bold shrink-0 overflow-hidden">
-                  {user.avatarUrl ? (
+                  {user.avatarUrl && isAllowedPostImageUrl(user.avatarUrl) ? (
                     <img loading="lazy" src={optimizedAvatarUrl(user.avatarUrl, 64)} className="w-full h-full object-cover" alt="" />
                   ) : (
                     user.displayName?.[0]

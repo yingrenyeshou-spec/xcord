@@ -130,12 +130,39 @@ export async function notifyChannelMentions(ctx: MentionCtx & { recipientIds?: s
         actor,
         entityId: ctx.channelId,
         serverId: ctx.serverId,
+        // 2026-12-09 連続スイープ 1541 #2: バナー／OS通知タップでも
+        // 該当メッセージへ直行できるよう、DB 行と同じ messageId を
+        // ペイロードに載せる（通常送信の 0741 #1 と同じ形）。ctx に
+        // messageId が無い古い呼び出しは従来どおり null。
+        messageId: ctx.messageId ?? null,
         contextLabel,
         preview,
       })
     )
   );
   return targets;
+}
+
+// 2026-12-10 連続スイープ 1541 #9: 編集でメンション宛先が変わらない受信者
+// の既存行の preview を新しい文面に書き換える (作成時と同じ
+// MENTION_PREVIEW_LEN=80 切り詰め)。preview が null の行は触らない。
+// messageId が無い古い呼び出しでは何もしない。
+export async function updateChannelMessageMentionPreviews(ctx: MentionCtx & { recipientIds?: string[] }): Promise<void> {
+  if (!ctx.messageId) return;
+  const preview = ctx.content.slice(0, MENTION_PREVIEW_LEN);
+  await prisma.notification
+    .updateMany({
+      where: {
+        type: "mention",
+        entityId: ctx.channelId,
+        serverId: ctx.serverId,
+        messageId: ctx.messageId,
+        preview: { not: null },
+        ...(ctx.recipientIds ? { recipientId: { in: ctx.recipientIds } } : {}),
+      },
+      data: { preview: preview || null },
+    })
+    .catch(() => null);
 }
 
 // メッセージ削除・編集でメンションが無くなった受信者の通知を掃除する。

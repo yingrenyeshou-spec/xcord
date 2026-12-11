@@ -1,0 +1,206 @@
+// 2026-12-09 日次 #7: メッセージ転送の送信先共通処理（DM・グループDM宛て）。
+// 転送元は DM／グループ／チャンネルの各 forward ルートで読み、復号済みの
+// 本文・添付をここへ渡す。チャンネル宛ては既存の
+// /api/channels/[id]/messages/[msgId]/forward が通常送信と同じゲート
+// （認証レベル・ブロックワード・スローモード等）を通すため、ここでは扱わない。
+// DM・グループ宛ては通常送信と同じゲート（ブロック・タイムアウト・送信間隔・
+// 2000字・画像4枚）を通す。DirectMessage／GroupMessage に forwardedFromId
+// が無いため、転送元へのリンクは残さず本文・添付の複写だけを行う
+// （リンクを残すにはスキーマ変更＋マイグレーションが要るため別途）。
+import { prisma } from "@/lib/prisma";
+import { dmCreateSchema } from "@/lib/validation";
+import { encrypt } from "@/lib/dmCrypto";
+import { decryptMessages, getDmExpiresAt, getGroupExpiresAt } from "@/lib/dmPrivacy";
+import { ensureDMRequest } from "@/lib/dmRequests";
+import { isRateLimited } from "@/lib/rateLimit";
+import { hasActiveTimeout } from "@/lib/timeout";
+import { pushDmMessage, pushGroupMessage, pushNotification, pushUnreadChanged } from "@/lib/realtimeNotify";
+import { extractMentions } from "@/lib/mentions";
+
+// 転送前に制御文字を除去する（チャンネル転送 2026-11-17 #22 と同じ文字種）。
+export function stripForwardControlChars(content: string): string {
+  return content.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, "");
+}
+
+export type ForwardResult = { ok: true; message: any } | { ok: false; status: number; error: string };
+
+// 検証結果だけの型（ForwardResult とは別型にする。validateForwardBody の
+// 成功形は content/images を持ち、ForwardResult の成功形は message を持つ
+// ため、1つの合併型に混ぜると絞り込みが効かない）。
+type ValidatedForwardBody =
+  | { ok: true; content: string; images: string[]; imageUrl: string | null }
+  | { ok: false; status: number; error: string };
+
+function validateForwardBody(content: string, images: string[], imageUrl?: string | null): ValidatedForwardBody {
+  const parsed = dmCreateSchema.safeParse({ content, images, imageUrl: imageUrl ?? null });
+  if (!parsed.success) return { ok: false, status: 400, error: "転送元のメッセージが長すぎます（2000字まで）" };
+  if (!parsed.data.content.trim() && parsed.data.images.length === 0 && !parsed.data.imageUrl) {
+    return { ok: false, status: 400, error: "内容が空です" };
+  }
+  return { ok: true, content: parsed.data.content, images: parsed.data.images, imageUrl: parsed.data.imageUrl ?? null };
+}
+
+// DM宛てに転送する（通常の DM 送信と同じゲート）。
+// 2026-12-11 連続スイープ 1341 #3: 転送先の期限は min(元の残り時間,
+// 転送者の設定)。元の期限が既に切れている (残り時間 <= 0) 場合は
+// 転送を断る。元のメッセージに期限がない (sourceExpiresAt が null)
+// 場合は従来通り転送者の設定のみを用いる。
+function resolveForwardExpiresAt(
+  ownExpiresAt: Date | null,
+  sourceExpiresAt?: Date | null
+): { ok: true; expiresAt: Date | null } | { ok: false; status: number; error: string } {
+  if (!sourceExpiresAt) return { ok: true, expiresAt: ownExpiresAt };
+  const remainingMs = sourceExpiresAt.getTime() - Date.now();
+  if (remainingMs <= 0) return { ok: false, status: 400, error: "元のメッセージの期限が切れているため転送できません" };
+  const sourceCap = new Date(Date.now() + remainingMs);
+  return { ok: true, expiresAt: !ownExpiresAt || sourceCap < ownExpiresAt ? sourceCap : ownExpiresAt };
+}
+
+// DM宛てに転送する（通常の DM 送信と同じゲート）。
+export async function forwardToDm(
+  me: string,
+  targetUserId: string,
+  content: string,
+  images: string[],
+  imageUrl?: string | null,
+  sourceExpiresAt?: Date | null
+): Promise<ForwardResult> {
+  if (targetUserId === me) return { ok: false, status: 400, error: "自分自身にはDMを送信できません" };
+  const recipient = await prisma.user.findUnique({ where: { id: targetUserId }, select: { id: true } });
+  if (!recipient) return { ok: false, status: 404, error: "送信先ユーザーが見つかりません" };
+  const block = await prisma.block.findFirst({
+    where: {
+      OR: [
+        { blockerId: me, blockedId: targetUserId },
+        { blockerId: targetUserId, blockedId: me },
+      ],
+    },
+    select: { id: true },
+  });
+  if (block) return { ok: false, status: 403, error: "ブロック関係のためDMを送信できません" };
+  if (await hasActiveTimeout(me)) {
+    return { ok: false, status: 403, error: "タイムアウト中はメッセージを送信できません" };
+  }
+  if (isRateLimited(`dm:user:${me}`, 10, 10_000)) {
+    return { ok: false, status: 429, error: "メッセージの送信間隔が短すぎます" };
+  }
+  const validated = validateForwardBody(content, images, imageUrl);
+  if (validated.ok === false) return validated;
+  const forwardExpires = resolveForwardExpiresAt(await getDmExpiresAt(me, targetUserId), sourceExpiresAt);
+  if (forwardExpires.ok === false) return forwardExpires;
+  const expiresAt = forwardExpires.expiresAt;
+  const dm = await prisma.directMessage.create({
+    data: {
+      senderId: me,
+      receiverId: targetUserId,
+      content: validated.content ? encrypt(validated.content) : validated.content,
+      expiresAt,
+      imageUrl: validated.images[0] || validated.imageUrl || null,
+      images: validated.images,
+    },
+    include: {
+      sender: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
+    },
+  });
+  const view = decryptMessages([{ ...dm, reactions: [] }])[0];
+  try {
+    await ensureDMRequest(me, targetUserId);
+    await pushDmMessage(view);
+  } catch (deliveryError) {
+    console.error("[forwardToDm] delivery failed, message already saved", deliveryError);
+  }
+  return { ok: true, message: view };
+}
+
+// グループDM宛てに転送する（通常のグループ送信と同じゲート）。
+export async function forwardToGroup(
+  me: string,
+  conversationId: string,
+  content: string,
+  images: string[],
+  imageUrl?: string | null,
+  sourceExpiresAt?: Date | null
+): Promise<ForwardResult> {
+  const member = await prisma.groupMember.findUnique({
+    where: { conversationId_userId: { conversationId, userId: me } },
+    select: { userId: true },
+  });
+  if (!member) return { ok: false, status: 403, error: "このグループのメンバーではありません" };
+  if (await hasActiveTimeout(me)) {
+    return { ok: false, status: 403, error: "タイムアウト中はメッセージを送信できません" };
+  }
+  if (isRateLimited(`group-msg:${me}`, 10, 10_000)) {
+    return { ok: false, status: 429, error: "メッセージの送信間隔が短すぎます" };
+  }
+  const validated = validateForwardBody(content, images, imageUrl);
+  if (validated.ok === false) return validated;
+  const forwardExpires = resolveForwardExpiresAt(await getGroupExpiresAt(me, conversationId), sourceExpiresAt);
+  if (forwardExpires.ok === false) return forwardExpires;
+  const expiresAt = forwardExpires.expiresAt;
+  const msg = await prisma.groupMessage.create({
+    data: {
+      conversationId,
+      senderId: me,
+      content: validated.content ? encrypt(validated.content) : validated.content,
+      expiresAt,
+      imageUrl: validated.images[0] || validated.imageUrl || null,
+      images: validated.images,
+    },
+    include: { sender: { select: { id: true, username: true, displayName: true, avatarUrl: true } } },
+  });
+  const view = decryptMessages([msg])[0];
+
+  // グループ通常送信と同じ通知・未読処理（簡易版：メンション抽出で
+  // notifyLevel "mentions" の対象を絞る）。
+  const conversation = await prisma.groupConversation.findUnique({
+    where: { id: conversationId },
+    select: {
+      name: true,
+      members: { select: { userId: true, notifyLevel: true, user: { select: { username: true } } } },
+    },
+  });
+  const recipients = (conversation?.members || []).filter((m) => m.userId !== me);
+  const recipientIds = recipients.map((m) => m.userId);
+  const blockedUserIds = new Set<string>();
+  const mutedUserIds = new Set<string>();
+  if (recipientIds.length > 0) {
+    const blocks = await prisma.block.findMany({
+      where: {
+        OR: [
+          { blockerId: me, blockedId: { in: recipientIds } },
+          { blockerId: { in: recipientIds }, blockedId: me },
+        ],
+      },
+      select: { blockerId: true, blockedId: true },
+    });
+    for (const b of blocks) blockedUserIds.add(b.blockerId === me ? b.blockedId : b.blockerId);
+    const mutes = await prisma.mute.findMany({
+      where: { muterId: { in: recipientIds }, mutedId: me },
+      select: { muterId: true },
+    });
+    for (const m of mutes) mutedUserIds.add(m.muterId);
+  }
+  const mentionedUsernames = new Set(extractMentions(validated.content, { specialMentionsEnabled: true }));
+  const notifyTargets = recipients.filter((m) => {
+    if (blockedUserIds.has(m.userId) || mutedUserIds.has(m.userId)) return false;
+    if (m.notifyLevel === "none") return false;
+    if (m.notifyLevel === "mentions") return mentionedUsernames.has(m.user.username.toLowerCase());
+    return true;
+  });
+  const unreadTargets = recipients.filter((m) => !blockedUserIds.has(m.userId));
+  await Promise.all(
+    notifyTargets.map((m) =>
+      pushNotification({
+        recipientId: m.userId,
+        type: "group_message",
+        actorId: me,
+        entityId: conversationId,
+        contextLabel: conversation?.name || "グループ",
+        preview: validated.content ? validated.content.slice(0, 140) : null,
+      })
+    )
+  );
+  pushGroupMessage(conversationId, view, [me, ...unreadTargets.map((m) => m.userId)]);
+  pushUnreadChanged(unreadTargets.map((m) => m.userId), { kind: "group", conversationId });
+  return { ok: true, message: view };
+}

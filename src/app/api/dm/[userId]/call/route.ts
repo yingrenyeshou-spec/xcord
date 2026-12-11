@@ -87,48 +87,15 @@ export async function POST(req: Request, context: { params: Promise<{ userId: st
   // 枠を消費しない。返した callId はクライアントがそのまま使い、
   // GlobalCallManager が同一 callId の着信を弾くため着信モーダルも
   // 二重にならない。
-  const ringingCutoff = new Date(Date.now() - 90 * 1000);
-  const existingRinging = await prisma.dMCallLog.findFirst({
-    where: {
-      status: "ringing",
-      startedAt: { gt: ringingCutoff },
-      OR: [
-        { fromId: session.user.id, toId: target.id },
-        { fromId: target.id, toId: session.user.id },
-      ],
-    },
-    orderBy: { startedAt: "desc" },
-    select: { id: true, video: true },
-  });
-  if (existingRinging) {
-    return NextResponse.json({ ok: true, video: existingRinging.video, callId: existingRinging.id, alreadyRinging: true });
-  }
-  // 2026-11-23 1341 #1 [Med]: 通話中の二重発信ガード (サーバー側)。
-  // クライアント側のガードはタブ単位のため、別タブなら2通話に同時参加できた。
-  // 発信者が別相手との通話中 (ringing 90秒以内／未終了の completed) なら 409。
-  // 同じ相手との通話は上の重複チェックが先に通すため、ここでは別相手だけ見る。
-  // completed＋endedAt 未設定がクラッシュ等で残ると永久に弾いてしまうため、
-  // 応答から 24時間以内のものだけ見る。
-  const activeCutoff = new Date(Date.now() - 24 * 60 * 60 * 1000);
-  const otherActiveCall = await prisma.dMCallLog.findFirst({
-    where: {
-      OR: [
-        { fromId: session.user.id, toId: { not: target.id }, status: "ringing", startedAt: { gt: ringingCutoff } },
-        { fromId: { not: target.id }, toId: session.user.id, status: "ringing", startedAt: { gt: ringingCutoff } },
-        { fromId: session.user.id, toId: { not: target.id }, status: "completed", endedAt: null, answeredAt: { gt: activeCutoff } },
-        { fromId: { not: target.id }, toId: session.user.id, status: "completed", endedAt: null, answeredAt: { gt: activeCutoff } },
-      ],
-    },
-    select: { id: true },
-  });
-  if (otherActiveCall) {
-    return NextResponse.json({ error: "通話中です。現在の通話を終了してから発信してください" }, { status: 409 });
-  }
-  // 通話開始の連打で相手の着信モーダルを埋めたり DMCallLog を増やしたり
-  // できないよう、発信者ごとに 5 回/分に制限する。
-  if (await isRateLimited(`dm-call:${session.user.id}`, 5, 60_000)) {
-    return NextResponse.json({ error: "通話の開始が多すぎます。少し待ってください" }, { status: 429 });
-  }
+  // 2026-12-10 連続スイープ 0541 #3 [Low]: 2タブ同時発信の二重作成レース。
+  // 従来は existingRinging の findFirst → create が read-then-create で、
+  // 同時 POST が両方とも「無し」を見て ringing ログを 2 件作れた。
+  // ペア単位＋発信者単位のアドバイザリロックで直列化し、重複チェック・
+  // 通話中チェック・レート制限・作成を1トランザクションで行う
+  // （close-friends の上限チェックと同型）。@@unique は付けない：
+  // (fromId, toId, status) の一意制約では逆向きの発信を防げず、
+  // completed 等の既存ログとも衝突するため。body はトランザクションの
+  // 前に読む（parseJsonBody は1回しか読めない）。
   // 2026-11-27 連続スイープ #10: 生 req.json() を parseJsonBody に寄せる (1MB 上限・413)。
   let body: any;
   try {
@@ -138,20 +105,78 @@ export async function POST(req: Request, context: { params: Promise<{ userId: st
     throw e;
   }
   const video = !!body.video;
-  // クライアント側の startOutgoingCall は callId を自前で生成して Socket.IO に乗せるため、
-  // その callId を DB の DMCallLog.id として事前作成しておく。これにより後の PATCH (answer / end) で
-  // 確実に対象レコードを upsert できる。start("ringing") で作り、answer/end で更新する二段構え。
-  // 以前は start 時点で status "missed" にしており、呼び出し中に相手の DM へ即座に
-  // 「不在着信」が表示されてしまっていた（本当の不在着信は end 時に決まる）。
-  const log = await prisma.dMCallLog.create({
-    data: {
-      fromId: session.user.id,
-      toId: target.id,
-      video,
-      status: "ringing",
-    },
-    select: { id: true },
+  const ringingCutoff = new Date(Date.now() - 90 * 1000);
+  const pairKey = [session.user.id, target.id].sort().join(":");
+  const created = await prisma.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${"dm-call-pair:" + pairKey}))`;
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${"dm-call-caller:" + session.user.id}))`;
+    const existingRinging = await tx.dMCallLog.findFirst({
+      where: {
+        status: "ringing",
+        startedAt: { gt: ringingCutoff },
+        OR: [
+          { fromId: session.user.id, toId: target.id },
+          { fromId: target.id, toId: session.user.id },
+        ],
+      },
+      orderBy: { startedAt: "desc" },
+      select: { id: true, video: true },
+    });
+    if (existingRinging) {
+      return { kind: "existing" as const, video: existingRinging.video, callId: existingRinging.id };
+    }
+    // 2026-11-23 1341 #1 [Med]: 通話中の二重発信ガード (サーバー側)。
+    // クライアント側のガードはタブ単位のため、別タブなら2通話に同時参加できた。
+    // 発信者が別相手との通話中 (ringing 90秒以内／未終了の completed) なら 409。
+    // 同じ相手との通話は上の重複チェックが先に通すため、ここでは別相手だけ見る。
+    // completed＋endedAt 未設定がクラッシュ等で残ると永久に弾いてしまうため、
+    // 応答から 24時間以内のものだけ見る。
+    const activeCutoff = new Date(Date.now() - 24 * 60 * 60 * 1000);
+    const otherActiveCall = await tx.dMCallLog.findFirst({
+      where: {
+        OR: [
+          { fromId: session.user.id, toId: { not: target.id }, status: "ringing", startedAt: { gt: ringingCutoff } },
+          { fromId: { not: target.id }, toId: session.user.id, status: "ringing", startedAt: { gt: ringingCutoff } },
+          { fromId: session.user.id, toId: { not: target.id }, status: "completed", endedAt: null, answeredAt: { gt: activeCutoff } },
+          { fromId: { not: target.id }, toId: session.user.id, status: "completed", endedAt: null, answeredAt: { gt: activeCutoff } },
+        ],
+      },
+      select: { id: true },
+    });
+    if (otherActiveCall) {
+      return { kind: "busy" as const };
+    }
+    // 通話開始の連打で相手の着信モーダルを埋めたり DMCallLog を増やしたり
+    // できないよう、発信者ごとに 5 回/分に制限する。
+    if (await isRateLimited(`dm-call:${session.user.id}`, 5, 60_000)) {
+      return { kind: "rateLimited" as const };
+    }
+    // クライアント側の startOutgoingCall は callId を自前で生成して Socket.IO に乗せるため、
+    // その callId を DB の DMCallLog.id として事前作成しておく。これにより後の PATCH (answer / end) で
+    // 確実に対象レコードを upsert できる。start("ringing") で作り、answer/end で更新する二段構え。
+    // 以前は start 時点で status "missed" にしており、呼び出し中に相手の DM へ即座に
+    // 「不在着信」が表示されてしまっていた（本当の不在着信は end 時に決まる）。
+    const log = await tx.dMCallLog.create({
+      data: {
+        fromId: session.user.id,
+        toId: target.id,
+        video,
+        status: "ringing",
+      },
+      select: { id: true },
+    });
+    return { kind: "created" as const, callId: log.id };
   });
+  if (created.kind === "existing") {
+    return NextResponse.json({ ok: true, video: created.video, callId: created.callId, alreadyRinging: true });
+  }
+  if (created.kind === "busy") {
+    return NextResponse.json({ error: "通話中です。現在の通話を終了してから発信してください" }, { status: 409 });
+  }
+  if (created.kind === "rateLimited") {
+    return NextResponse.json({ error: "通話の開始が多すぎます。少し待ってください" }, { status: 429 });
+  }
+  const log = { id: created.callId };
   // DM一覧・DM画面に即座に反映(発信直後にも「呼び出し中」の履歴が両者の画面に出るように)
   // 2026-11-19: fromName も載せる。着信側は dm:call-log (start) を
   // call:incoming のフォールバック経路でバナー表示するため、名前が無いと
@@ -171,6 +196,11 @@ export async function GET(req: Request, context: { params: Promise<{ userId: str
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   const me = session.user.id;
   const other = params.userId;
+  // 2026-12-10 連続スイープ 1341 #13 [Low]: GET にも他ルートと同じ
+  // 30回/分。無いと通話ログ一覧を API 直叩きで連打できた (POST は 5回/分)。
+  if (isRateLimited(`dm-call-log:${me}`, 30, 60_000)) {
+    return NextResponse.json({ error: "通話ログの取得が多すぎます。しばらくしてからお試しください" }, { status: 429 });
+  }
   const { searchParams } = new URL(req.url);
   const beforeParam = searchParams.get("before");
   const beforeDate =
@@ -215,6 +245,12 @@ export async function PATCH(req: Request, context: { params: Promise<{ userId: s
   const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+
+  // 2026-12-10 連続スイープ 1341 #13 [Low]: PATCH (answer／end) にも
+  // 他ルートと同じ 30回/分。end の 409 ゲートだけでは DB 往復を防げない。
+  if (isRateLimited(`dm-call-update:${session.user.id}`, 30, 60_000)) {
+    return NextResponse.json({ error: "通話状態の更新が多すぎます。しばらくしてからお試しください" }, { status: 429 });
+  }
 
   // 2026-11-27 連続スイープ #10: 生 req.json() を parseJsonBody に寄せる (1MB 上限・413)。
   let body: any;

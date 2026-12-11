@@ -68,6 +68,17 @@ async function ensureMember(conversationId: string, userId: string) {
   return !!member;
 }
 
+// 2026-12-10 連続スイープ 0541 #8: 各メッセージに自分の既読状態を付ける。
+// グループの未読は GroupMember.lastReadAt からの派生 (DM の DirectMessage.read
+// 列のような行単位の既読は無い) のため、senderId === 自分 or createdAt <=
+// lastReadAt を既読とする。未読集計 (countGroupUnread) と同じ定義で、画面の
+// 「新着メッセージ」区切り (firstUnreadId) の判定に使う。
+function withRead(messages: any[], meId: string, lastReadAt: Date | null): any[] {
+  if (!lastReadAt) return messages.map((m) => ({ ...m, read: m.senderId === meId }));
+  const t = lastReadAt.getTime();
+  return messages.map((m) => ({ ...m, read: m.senderId === meId || new Date(m.createdAt).getTime() <= t }));
+}
+
 export async function GET(req: Request, context: { params: Promise<{ id: string }> }) {
   const params = await context.params;
   const session = await getServerSession(authOptions);
@@ -75,6 +86,13 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
   if (!(await ensureMember(params.id, session.user.id))) {
     return NextResponse.json({ error: "このグループのメンバーではありません" }, { status: 403 });
   }
+  // 2026-12-10 連続スイープ 0541 #8: 自分の既読位置 (lastReadAt) を取る。
+  // メッセージごとの read 判定に使う。
+  const meMember = await prisma.groupMember.findUnique({
+    where: { conversationId_userId: { conversationId: params.id, userId: session.user.id } },
+    select: { lastReadAt: true },
+  });
+  const myLastReadAt = meMember?.lastReadAt ?? null;
   // 2026-11-24 1341 #6: 自分がブロックした送信者のメッセージは一覧に出さない
   // (検索ルートと同じ片方向除外。around の対象・前後も同じ条件)。
   const blocks = await prisma.block.findMany({ where: { blockerId: session.user.id }, select: { blockedId: true } });
@@ -137,7 +155,7 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
       take: 12,
       include: aroundInclude,
     });
-    return NextResponse.json(await withReplyTombstones(decryptMessages([...older.reverse(), ...newer])));
+    return NextResponse.json(withRead(await withReplyTombstones(decryptMessages([...older.reverse(), ...newer])), session.user.id, myLastReadAt));
   }
 
   const messages = await prisma.groupMessage.findMany({
@@ -157,7 +175,7 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
     take: 50,
     include: { sender: { select: userSelect }, ...reactionsInclude(blockedIds), ...replyInclude() },
   });
-  return NextResponse.json(await withReplyTombstones(decryptMessages(messages.reverse())));
+  return NextResponse.json(withRead(await withReplyTombstones(decryptMessages(messages.reverse())), session.user.id, myLastReadAt));
 }
 
 export async function POST(req: Request, context: { params: Promise<{ id: string }> }) {

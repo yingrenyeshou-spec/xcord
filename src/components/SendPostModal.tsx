@@ -1,12 +1,23 @@
 "use client";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import useSWR from "swr";
 import { useSession } from "next-auth/react";
 import { X, Search, Users, Hash, Send, Check } from "lucide-react";
 import Avatar from "./Avatar";
 import { getSocket } from "@/lib/socket";
+import { forbiddenControlChars } from "@/lib/validation";
 
-const fetcher = (url: string) => fetch(url).then((r) => r.json());
+// 2026-12-10 連続スイープ 1141 #3: 非 OK (429 等) や非配列の応答を [] にする。
+// 旧 fetcher は res.ok を見ず r.json() をそのまま返したため、429 の { error }
+// が searchResults になり (searchResults || []).filter が throw して
+// モーダルがクラッシュした。dmList / groupList / serverList も
+// 同じ fetcher を通るため、マウント時の一覧の .map も一緒に守られる。
+const fetcher = async (url: string): Promise<any[]> => {
+  const r = await fetch(url);
+  if (!r.ok) return [];
+  const data = await r.json();
+  return Array.isArray(data) ? data : [];
+};
 
 type SendTarget = {
   key: string; // "dm:<userId>" | "group:<conversationId>" | "channel:<channelId>"
@@ -23,6 +34,34 @@ type SendTarget = {
 const targetHref = (t: SendTarget) =>
   t.kind === "dm" ? `/dm/${t.targetId}` : t.kind === "group" ? `/groups/${t.targetId}` : t.serverId ? `/servers/${t.serverId}/channels/${t.targetId}` : "/home";
 
+// 2026-12-10 連続スイープ 1141 #8: PostComposer の findControlChar /
+// describeControlChar と同じ判定 (forbiddenControlChars を 1文字ずつ当てる)。
+// dmCreateSchema は同じ正規表現で弾くため、コメントの制御文字を
+// 送信前に検出し、該当文字を明示して止める。
+const CONTROL_CHAR_LABELS: Record<number, string> = {
+  0x202a: "\u5de6\u304b\u3089\u53f3\u3078\u306e\u57cb\u3081\u8fbc\u307f",
+  0x202b: "\u53f3\u304b\u3089\u5de6\u3078\u306e\u57cb\u3081\u8fbc\u307f",
+  0x202c: "\u65b9\u5411\u5236\u5fa1\u306e\u7d42\u4e86",
+  0x202d: "\u5de6\u304b\u3089\u53f3\u3078\u306e\u4e0a\u66f8\u304d",
+  0x202e: "\u53f3\u304b\u3089\u5de6\u3078\u306e\u4e0a\u66f8\u304d",
+  0x2066: "\u5de6\u304b\u3089\u53f3\u3078\u306e\u5206\u96e2",
+  0x2067: "\u53f3\u304b\u3089\u5de6\u3078\u306e\u5206\u96e2",
+  0x2068: "\u6700\u521d\u306e\u5f37\u3044\u6587\u5b57\u306b\u3088\u308b\u5206\u96e2",
+  0x2069: "\u5206\u96e2\u306e\u7d42\u4e86",
+};
+const describeControlChar = (ch: string): string => {
+  const cp = ch.codePointAt(0) ?? 0;
+  const hex = `U+${cp.toString(16).toUpperCase().padStart(4, "0")}`;
+  const label = CONTROL_CHAR_LABELS[cp];
+  return label ? `${hex}\uFF08${label}\uFF09` : `${hex}\u306e\u5236\u5fa1\u6587\u5b57`;
+};
+const findControlChar = (s: string): string | null => {
+  for (const ch of s) {
+    if (!forbiddenControlChars.test(ch)) return ch;
+  }
+  return null;
+};
+
 export default function SendPostModal({
   postUrl,
   postAuthorName,
@@ -36,11 +75,23 @@ export default function SendPostModal({
   const meId = session?.user?.id;
 
   const [query, setQuery] = useState("");
+  const [debouncedQuery, setDebouncedQuery] = useState("");
+  // 2026-12-10 連続スイープ 1141 #3: キー入力のたびに
+  // /api/users/search を発行すると 30回/分の制限に当たるため
+  // 約 300ms デバウンスする (ローカル一覧の絞り込みは生入力のまま即時に行う)。
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedQuery(query.trim()), 300);
+    return () => clearTimeout(t);
+  }, [query]);
   const [selected, setSelected] = useState<Map<string, SendTarget>>(new Map());
   const [comment, setComment] = useState("");
   const [sending, setSending] = useState(false);
   const [done, setDone] = useState(false);
   const [failCount, setFailCount] = useState(0);
+  // 2026-12-10 連続スイープ 1141 #4: 部分失敗時に成功済みの件数 (リトライ表示用)。
+  const [sentCount, setSentCount] = useState(0);
+  // 2026-12-10 連続スイープ 1141 #8: コメントの制御文字エラー。
+  const [commentError, setCommentError] = useState<string | null>(null);
   // 2026-12-08 1141 #11: 送信成功後に開く導線を出すための送信先一覧。
   const [sentTargets, setSentTargets] = useState<SendTarget[]>([]);
 
@@ -48,8 +99,9 @@ export default function SendPostModal({
   const { data: groupList } = useSWR("/api/groups", fetcher);
   const { data: serverList } = useSWR("/api/servers", fetcher);
   const trimmedQuery = query.trim();
+  const debouncedTrimmedQuery = debouncedQuery.trim();
   const { data: searchResults } = useSWR(
-    trimmedQuery ? `/api/users/search?q=${encodeURIComponent(trimmedQuery)}` : null,
+    debouncedTrimmedQuery ? `/api/users/search?q=${encodeURIComponent(debouncedTrimmedQuery)}` : null,
     fetcher
   );
 
@@ -163,8 +215,18 @@ export default function SendPostModal({
 
   const send = async () => {
     if (selected.size === 0 || sending) return;
+    // 2026-12-10 連続スイープ 1141 #8: 送信前にコメントの
+    // 制御文字を検査し、該当文字を明示して止める
+    // (dmCreateSchema で全宛先が 400 になるのを防ぐ)。
+    const badChar = findControlChar(comment);
+    if (badChar) {
+      setCommentError(`コメントに${describeControlChar(badChar)}が含まれています。見えない文字を削除してから送信してください。`);
+      return;
+    }
+    setCommentError(null);
     setSending(true);
     setFailCount(0);
+    setSentCount(0);
     const content = comment.trim() ? `${comment.trim()}\n${postUrl}` : postUrl;
 
     const jobs = Array.from(selected.values()).map(async (t) => {
@@ -194,10 +256,14 @@ export default function SendPostModal({
         await res.json();
         // チャンネルメッセージはAPIの保存成功時にサーバーから配信される。
       }
+      return t;
     });
 
     const results = await Promise.allSettled(jobs);
-    const fails = results.filter((r) => r.status === "rejected").length;
+    const succeeded = results
+      .filter((r): r is PromiseFulfilledResult<SendTarget> => r.status === "fulfilled")
+      .map((r) => r.value);
+    const fails = results.length - succeeded.length;
     setSending(false);
 
     if (fails === 0) {
@@ -206,6 +272,16 @@ export default function SendPostModal({
       setSentTargets(Array.from(selected.values()));
     } else {
       setFailCount(fails);
+      setSentCount(succeeded.length);
+      // 2026-12-10 連続スイープ 1141 #4: 成功した宛先を選択から外す。
+      // そのままではリトライが成功済みへも再送信し、重複メッセージになった。
+      if (succeeded.length > 0) {
+        setSelected((prev) => {
+          const next = new Map(prev);
+          for (const t of succeeded) next.delete(t.key);
+          return next;
+        });
+      }
     }
   };
 
@@ -310,11 +386,18 @@ export default function SendPostModal({
             className="input mb-2"
             placeholder="コメントを追加(任意)"
             value={comment}
-            onChange={(e) => setComment(e.target.value)}
+            onChange={(e) => { setComment(e.target.value); if (commentError) setCommentError(null); }}
             maxLength={300}
           />
+          {commentError && (
+            <div className="text-xs text-red-400 mb-2">{commentError}</div>
+          )}
           {failCount > 0 && (
-            <div className="text-xs text-red-400 mb-2">{failCount}件の送信に失敗しました。もう一度お試しください。</div>
+            <div className="text-xs text-red-400 mb-2">
+              {sentCount > 0
+                ? `${sentCount}件送信済みです。残り${failCount}件を再送できます。`
+                : `${failCount}件の送信に失敗しました。もう一度お試しください。`}
+            </div>
           )}
           {done && sentTargets.length > 0 && (
             <div className="mb-2 space-y-1">

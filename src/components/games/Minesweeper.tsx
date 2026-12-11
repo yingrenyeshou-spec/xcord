@@ -150,6 +150,8 @@ export default function Minesweeper({ resumeFromSave = false }: { resumeFromSave
   const [overlayHidden, setOverlayHidden] = useState(false);
   const [newBest, setNewBest] = useState(false);
   const startedAt = useRef<number | null>(null);
+  // #22 (2026-12-11 日次スイープ): タブを隠していた時刻 (復帰時の時計ずらし用)。
+  const hiddenAtRef = useRef<number | null>(null);
   const reported = useRef(false);
   const pressTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const popTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -229,6 +231,22 @@ export default function Minesweeper({ resumeFromSave = false }: { resumeFromSave
     }, 250);
     return () => clearInterval(t);
   }, [phase]);
+
+  // #22 (2026-12-11 日次スイープ): タブを隠している間は時計を止める。
+  // 復帰時に startedAt を隠れていた分だけ後ろへずらす。
+  useEffect(() => {
+    const onVisibility = () => {
+      if (document.hidden) {
+        hiddenAtRef.current = Date.now();
+      } else if (hiddenAtRef.current !== null) {
+        const hiddenMs = Date.now() - hiddenAtRef.current;
+        hiddenAtRef.current = null;
+        if (startedAt.current) startedAt.current += hiddenMs;
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => document.removeEventListener("visibilitychange", onVisibility);
+  }, []);
 
   useEffect(() => {
     return () => {

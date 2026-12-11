@@ -1,5 +1,5 @@
 import { prisma } from "./prisma";
-import { decrypt } from "./dmCrypto";
+import { decryptForDisplay } from "./dmCrypto";
 import { dmRequestNeeded } from "./dmRequests";
 
 /**
@@ -23,9 +23,19 @@ export async function pushNotification(params: {
   // (ソケット配信のペイロードにだけ載せる)。
   channelId?: string | null;
   contextLabel?: string | null;
+  // 2026-12-09 連続スイープ 0741 #1: チャンネルメンション通知の
+  // 遷移先に該当メッセージへの ?message= を付けるため、対象
+  // メッセージ ID をペイロードに載せる (DB 行の messageId と同じ値)。
+  // 投稿メンションでは未使用 (entityId=投稿ID のまま /post/ へ)。
+  messageId?: string | null;
   // 2026-11-22 0741 #15: 引用の repost 行はバナーで「引用しました」と
   // 表示するため、引用かどうかをペイロードに載せる。
   isQuote?: boolean;
+  // 2026-12-10 連続スイープ 2341 #5: 返信 (comment) の親投稿ID。
+  // entityId は返信自身の投稿IDのため、親スレッドを開いていても
+  // 閲覧中判定が外れてバナー・OS通知・効果音が鳴っていた。親投稿IDを
+  // ペイロードに載せ、クライアントは親スレッドURLで判定する。
+  parentId?: string | null;
   actor?: { id: string; username: string; displayName: string; avatarUrl: string | null; isVerified?: boolean | null; isAdmin?: boolean | null } | null;
 }) {
   try {
@@ -50,8 +60,10 @@ export async function pushNotification(params: {
       preview: params.preview || null,
       serverId: params.serverId || null,
       channelId: params.channelId || null,
+      messageId: params.messageId || null,
       contextLabel: params.contextLabel || null,
       isQuote: params.isQuote || false,
+      parentId: params.parentId || null,
       createdAt: new Date().toISOString(),
       read: false,
     });
@@ -69,19 +81,27 @@ export async function pushNotification(params: {
  * - 鍵アカウント (isPrivate) の投稿は、REST 側では非フォロワーに見えないのに
  *   ソケットだけ本文ごと全員へ届いてしまっていたため、配信対象から外す。
  *   (リポストは reposter 側が鍵アカウントでも同様に外す)
- * - 投票の myVotes は「配信元ユーザー本人の投票先」なので、他人へは空にして送る。
+ * - 投票の myVotes は「配信元ユーザー本人の投票先」なので、他人へは空にして送る
+ *   (トップの投票だけでなく引用先の投票も同様)。
  * 鍵かどうか判別できない場合 (author に isPrivate が無い) は DB で確認し、
  * 確認できなければ安全側 (配信しない) に倒す。
  * 戻り値が null のときは配信しない。
  */
-async function guardTimelinePost(post: any): Promise<any | null> {
+// 2026-12-10 連続スイープ 1141 #2/#5: targeted 配信 (pushPostToUsers) では
+// 呼び出し側が DB のフォロー関係・親しい友達・リスト所有者で配信先を検証済み
+// のため、鍵アカ作者／鍵アカのリポスターでも落とさない。timeline ルーム全体へ
+// 流す pushPost は従来どおり鍵アカを落とす (非フォロワーへ漏らさないため)。
+// 引用の非公開除去・myVotes 空化は targeted でもそのまま行う。
+async function guardTimelinePost(post: any, opts?: { allowPrivateAuthor?: boolean }): Promise<any | null> {
   if (!post) return null;
-  if (post.author?.isPrivate === true || post.repostedBy?.isPrivate === true) return null;
-  if (post.author?.isPrivate === undefined) {
-    const authorId = post.authorId || post.author?.id;
-    if (!authorId) return null;
-    const row = await prisma.user.findUnique({ where: { id: authorId }, select: { isPrivate: true } }).catch(() => null);
-    if (!row || row.isPrivate) return null;
+  if (!opts?.allowPrivateAuthor) {
+    if (post.author?.isPrivate === true || post.repostedBy?.isPrivate === true) return null;
+    if (post.author?.isPrivate === undefined) {
+      const authorId = post.authorId || post.author?.id;
+      if (!authorId) return null;
+      const row = await prisma.user.findUnique({ where: { id: authorId }, select: { isPrivate: true } }).catch(() => null);
+      if (!row || row.isPrivate) return null;
+    }
   }
   // 2026-11-20 11:41 #3: 引用先の visibility が public でない引用と、
   // 引用元の作者が鍵アカウントの引用は配信ペイロードから除去する。
@@ -97,10 +117,17 @@ async function guardTimelinePost(post: any): Promise<any | null> {
     // だけが残る (REST の shapePost は立てるためリロードすると注記が出る)。
     safePost = { ...post, quotePost: null, quoteHidden: true };
   }
-  if (safePost.poll && Array.isArray(safePost.poll.myVotes) && safePost.poll.myVotes.length > 0) {
-    return { ...safePost, poll: { ...safePost.poll, myVotes: [] } };
+  // 2026-12-09 連続スイープ 1941 #2: 引用先の投票の myVotes も空にする。
+  // トップだけ空にしても、引用枠の PollDisplay (readOnly) が引用者の票に
+  // ✓ を付けて他人の画面に漏れる (REST は閲覧者別に整形するためリロードで直る)。
+  let next = safePost;
+  if (next.poll && Array.isArray(next.poll.myVotes) && next.poll.myVotes.length > 0) {
+    next = { ...next, poll: { ...next.poll, myVotes: [] } };
   }
-  return safePost;
+  if (next.quotePost?.poll && Array.isArray(next.quotePost.poll.myVotes) && next.quotePost.poll.myVotes.length > 0) {
+    next = { ...next, quotePost: { ...next.quotePost, poll: { ...next.quotePost.poll, myVotes: [] } } };
+  }
+  return next;
 }
 
 export async function pushPost(post: any): Promise<void> {
@@ -120,11 +147,11 @@ export async function pushPost(post: any): Promise<void> {
 // (投稿者が親しい友達に指定した人) の `user:<id>` ルームへ個別に送る。
 // guardTimelinePost は鍵アカ・非公開引用の除去だけ行い、close 自体は
 // 弾かない (送信先が閲覧可の対象者に限られるため)。
-export async function pushPostToUsers(post: any, userIds: string[]): Promise<void> {
+export async function pushPostToUsers(post: any, userIds: string[], opts?: { allowPrivateAuthor?: boolean }): Promise<void> {
   try {
     const io = (global as any)._io;
     if (!io || !userIds || userIds.length === 0) return;
-    const safe = await guardTimelinePost(post);
+    const safe = await guardTimelinePost(post, opts);
     if (!safe) return;
     for (const id of new Set(userIds)) {
       io.to(`user:${id}`).emit("post:new", safe);
@@ -175,17 +202,54 @@ export async function pushPostReply(post: any): Promise<void> {
     if (!safe) return;
     // 2026-11-21 B8 #5: ネストした返信（返信への返信）も詳細ページへ
     // ライブで届けるため、ルート投稿（スレッドの最上位）の ID を載せる。
-    // 親チェーンを最大 12 段まで辿る（詳細 GET の MAX_DEPTH と同じ）。
+    // 2026-12-10 連続スイープ 1141 #12: 親チェーンを最大 50 段まで辿る
+    // (従来は 12 段で、13 段以上の深い返信が真のルートに届かなかった)。
+    // 訪問済み集合で parentId の循環による無限ループも防ぐ。
     // 途中で親が見つからなければ直近の親をルートとする。
     let rootPostId: string = safe.parentId;
     let cursorParentId: string | null | undefined = safe.parentId;
-    for (let guard = 0; guard < 12 && cursorParentId; guard += 1) {
-      const parent = await prisma.post.findUnique({ where: { id: cursorParentId }, select: { id: true, parentId: true } }).catch(() => null);
+    const visitedParentIds = new Set<string>();
+    for (let guard = 0; guard < 50 && cursorParentId; guard += 1) {
+      if (visitedParentIds.has(cursorParentId)) break;
+      visitedParentIds.add(cursorParentId);
+      let parent = await prisma.post.findUnique({ where: { id: cursorParentId }, select: { id: true, parentId: true } }).catch(() => null);
+      if (!parent) {
+        // 2026-12-10 連続スイープ 0341 #3: 途中の祖先が削除済みだと
+        // findUnique は Prisma 拡張 (src/lib/prisma.ts) により null を返すため、
+        // ウォークが生き残っている最深の祖先で止まり、rootPostId が誤判定になる。
+        // 削除済み行として再取得してウォークを続ける (deletedAt を明示すると
+        // 拡張の除外が外れる。internal/scheduled-posts/route.ts と同じ抜け道)。
+        // 削除済み祖先の parentId が取れなければ直近の生存祖先をルートとする
+        // (従来通り)。削除済み祖先を経由して辿れた場合、rootPostId は真の
+        // スレッドルートになる。
+        parent = await prisma.post.findFirst({ where: { id: cursorParentId, deletedAt: { not: null } }, select: { id: true, parentId: true } }).catch(() => null);
+      }
       if (!parent) break;
       rootPostId = parent.id;
       cursorParentId = parent.parentId;
     }
-    io.to("timeline").emit("post:reply", { post: safe, rootPostId });
+    // 2026-12-10 連続スイープ 1941 #4: 祖先チェーンも載せる。rootPostId は
+    // スレッドの真のルートだけを見るため、表示中の投稿が返信 (X) のとき
+    // X の子孫への新規返信が詳細ページで破棄されていた。visitedParentIds は
+    // 上の 50 段ウォークが実際に辿った祖先 (直接の親→…→ルート) そのもの
+    // なので、チェーンはウォークと整合する (50 段を超える祖先は従来通り
+    // 届かない。削除済み祖先は再取得で辿れており、行が見つからなかった
+    // 祖先 ID も論理的な祖先としてチェーンに入るが、削除済み投稿の詳細
+    // ページは開けないため受信側で誤って採用されることはない)。
+    // 2026-12-11 連続スイープ 0341 #11: ネスト返信の「@X への返信」ラベル用に、
+    // 直接の親の作者名をペイロードへ載せる。クライアントは threadAuthorByIdRef
+    // に無い親 (101件目以降への返信など) だとラベルを付けられず、REST 再取得分
+    // と食い違うため。親が見つからなければ付けない (従来通り)。
+    let replyPost = safe;
+    try {
+      const directParent = await prisma.post
+        .findUnique({ where: { id: safe.parentId }, select: { author: { select: { username: true } } } })
+        .catch(() => null);
+      if (directParent?.author?.username) replyPost = { ...safe, replyToUsername: directParent.author.username };
+    } catch {
+      /* 付けられなければ従来通り */
+    }
+    io.to("timeline").emit("post:reply", { post: replyPost, rootPostId, ancestorIds: Array.from(visitedParentIds) });
   } catch (err) {
     console.error("[pushPostReply] failed", err);
   }
@@ -359,8 +423,8 @@ export async function pushDmMessage(message: any) {
   // (decrypt は平文をそのまま返すので、呼び出し側で復号済みでも安全)。
   const view = {
     ...message,
-    content: decrypt(message.content ?? ""),
-    replyTo: message.replyTo ? { ...message.replyTo, content: decrypt(message.replyTo.content ?? "") } : message.replyTo,
+    content: decryptForDisplay(message.content ?? ""),
+    replyTo: message.replyTo ? { ...message.replyTo, content: decryptForDisplay(message.replyTo.content ?? "") } : message.replyTo,
   };
   let needsRequest = true;
   let muted = false;
@@ -542,8 +606,8 @@ export function pushGroupMessage(conversationId: string, message: any, audienceU
   const view = message
     ? {
         ...message,
-        content: decrypt(message.content ?? ""),
-        replyTo: message.replyTo ? { ...message.replyTo, content: decrypt(message.replyTo.content ?? "") } : message.replyTo,
+        content: decryptForDisplay(message.content ?? ""),
+        replyTo: message.replyTo ? { ...message.replyTo, content: decryptForDisplay(message.replyTo.content ?? "") } : message.replyTo,
       }
     : message;
   try {
@@ -571,8 +635,8 @@ export async function pushDmMessageEdited(message: any) {
   if (!io || !message?.senderId || !message?.receiverId || !message?.id) return;
   const view = {
     ...message,
-    content: decrypt(message.content ?? ""),
-    replyTo: message.replyTo ? { ...message.replyTo, content: decrypt(message.replyTo.content ?? "") } : message.replyTo,
+    content: decryptForDisplay(message.content ?? ""),
+    replyTo: message.replyTo ? { ...message.replyTo, content: decryptForDisplay(message.replyTo.content ?? "") } : message.replyTo,
   };
   let needsRequest = true;
   try {
@@ -612,8 +676,8 @@ export function pushGroupMessageEdited(conversationId: string, message: any) {
   const view = message
     ? {
         ...message,
-        content: decrypt(message.content ?? ""),
-        replyTo: message.replyTo ? { ...message.replyTo, content: decrypt(message.replyTo.content ?? "") } : message.replyTo,
+        content: decryptForDisplay(message.content ?? ""),
+        replyTo: message.replyTo ? { ...message.replyTo, content: decryptForDisplay(message.replyTo.content ?? "") } : message.replyTo,
       }
     : message;
   (global as any)._io?.to(`group:${conversationId}`).emit("group:edited", { conversationId, message: view });
@@ -750,9 +814,16 @@ export async function pushPostRepostRemoved(repostId: string): Promise<void> {
 
 export async function pushPostUpdated(post: any): Promise<void> {
   // 19:41 #1: フォロワー限定・親しい友達・自分だけの投稿の編集内容が
-  // timeline ルーム全体へ漏れないよう、作成時と同じ条件
-  // (公開トップレベル投稿のみ) で配信する。
-  if (!post || post.parentId || post.visibility !== "public") return;
+  // timeline ルーム全体へ漏れないよう、visibility が public のものだけ配信する。
+  // 2026-12-10 連続スイープ 0341 #1: 返信 (parentId 付き) の編集も配信する。
+  // 従来は parentId があると早期 return し、返信の編集が開いている詳細ページへ
+  // ライブで届かなかった。PATCH ルートは返信の編集でもここを呼んでいるため、
+  // このガードを外すだけで届く。ホームの onUpdated はフィード行 (トップレベル)
+  // か引用先に一致したときだけマージするため、返信行がフィードへ誤挿入される
+  // ことはない (引用先として含まれる場合は引用ブロックが更新される)。
+  // 限定返信の編集は visibility ガードで弾かれる (残件: 可視性ゲート付きの
+  // 個別配信は PATCH ルート側の分岐が必要なため次回ラウンドの課題)。
+  if (!post || post.visibility !== "public") return;
   try {
     const io = (global as any)._io;
     if (!io) return;
@@ -761,6 +832,71 @@ export async function pushPostUpdated(post: any): Promise<void> {
     io.to("timeline").emit("post:updated", safe);
   } catch (err) {
     console.error("[pushPostUpdated] failed", err);
+  }
+}
+
+/**
+ * 限定投稿の閲覧可の層 (配信先ユーザー ID) を返す (2026-12-11 連続スイープ 0341 #7/#8)。
+ * followers → 作者のフォロワー、close → 作者の親しい友達、self → 作者のみ。
+ * 作者本人を常に含める (別タブの自分の画面にも届ける。0341 #6 と同型)。
+ * DB 取得に失敗した場合は作者本人のみ (fail-closed: 漏らすより届かない方を選ぶ)。
+ */
+export async function postAudienceUserIds(authorId: string, visibility: string): Promise<string[]> {
+  try {
+    if (visibility === "followers") {
+      const rows = await prisma.follow
+        .findMany({ where: { followingId: authorId }, select: { followerId: true } })
+        .catch(() => [] as { followerId: string }[]);
+      return [...new Set([...rows.map((r) => r.followerId), authorId])];
+    }
+    if (visibility === "close") {
+      const rows = await prisma.closeFriend
+        .findMany({ where: { ownerId: authorId }, select: { targetId: true } })
+        .catch(() => [] as { targetId: string }[]);
+      return [...new Set([...rows.map((r) => r.targetId), authorId])];
+    }
+    return [authorId];
+  } catch {
+    return [authorId];
+  }
+}
+
+/**
+ * 限定投稿の編集を閲覧可の層へ個別配信する (2026-12-11 連続スイープ 0341 #8)。
+ * pushPostUpdated は public のものだけ timeline ルームへ送るため、限定返信の
+ * 編集は開いている詳細ページへ届かなかった。呼び出し側が DB で配信先を検証済み
+ * (フォロワー／親しい友達) のため、guardTimelinePost は鍵アカ・非公開引用の
+ * 除去だけ行う (pushPostToUsers と同じ条件)。
+ */
+export async function pushPostUpdatedToUsers(post: any, userIds: string[], opts?: { allowPrivateAuthor?: boolean }): Promise<void> {
+  try {
+    const io = (global as any)._io;
+    if (!io || !userIds || userIds.length === 0) return;
+    const safe = await guardTimelinePost(post, opts);
+    if (!safe) return;
+    for (const id of new Set(userIds)) {
+      io.to(`user:${id}`).emit("post:updated", safe);
+    }
+  } catch (err) {
+    console.error("[pushPostUpdatedToUsers] failed", err);
+  }
+}
+
+/**
+ * 限定投稿の投票合計を閲覧可の層へ個別配信する (2026-12-11 連続スイープ 0341 #7)。
+ * public 投稿は timeline ルームへ "poll:updated" を送るが、限定投稿は読めない人へ
+ * 途中経過が漏れるため送れない。呼び出し側が DB で配信先を検証済み。
+ * ペイロードは public 版と同じく myVotes を空にする (受け取り側が自分の票を温存する)。
+ */
+export function pushPollUpdatedToUsers(postId: string, poll: any, userIds: string[]): void {
+  try {
+    const io = (global as any)._io;
+    if (!io || !userIds || userIds.length === 0) return;
+    for (const id of new Set(userIds)) {
+      io.to(`user:${id}`).emit("poll:updated", { postId, poll });
+    }
+  } catch (err) {
+    console.error("[pushPollUpdatedToUsers] failed", err);
   }
 }
 
@@ -863,17 +999,59 @@ export async function pushStoryUpdate(authorId: string, story: any | null) {
 /**
  * アクティビティ（音楽・ゲーム・通話中）のソケット配信 (2026-11-23 RT-P1-1)。
  * POST /api/presence/activity がメモリ保持した直後に呼ぶ。送信は変化時のみ＋
- * 45秒ハートビートのため頻度は低い。購読対象を絞る仕組みがないため
- * io.emit 全体へ送り、受信側 (useActivity) が表示中のIDだけを拾う。
- * ペイロードは { userId, activities }。activities が空配列のときは表示を消す合図。
+ * 45秒ハートビートのため頻度は低い。ペイロードは { userId, activities }。
+ * activities が空配列のときは表示を消す合図。
  * 追加位置: ファイル末尾・pushStoryUpdate の直後 (B班。A班も同ファイルへ
  * 関数を追加するため、マージ時はこの位置を基準にすること)。
+ *
+ * 2026-12-10 連続スイープ 1541 #2: GET と同じ canViewPosts 相当で
+ * ファンアウトを絞る。従来は io.emit 全体へ送り、ブロックした相手や
+ * 鍵アカの非フォロワーのソケットにも届いていた。
+ * - 鍵アカ: フォロワー＋本人の user: ルームだけへ送る。
+ * - 公開アカ: 作者にブロックされた相手の user: ルームを io.except で除く。
+ * - hideActivity 設定中 (#1): 配信しない (POST 側でも破棄する二重ガード)。
+ * - 配信先の決定に失敗したら本人にだけ送る (fail-closed)。
+ * 2026-12-11 連続スイープ 0741 #4: force=true のときは hideActivity の
+ * ガードを越えて空配列の消去合図を送る。「アクティビティを公開しない」
+ * を ON にした直後の消去だけがこの経路で、通常の配信は従来どおり
+ * hideActivity 時に送らない。
  */
-export function pushActivityUpdate(userId: string, activities: import("./activity").ActivityItem[]) {
+export async function pushActivityUpdate(userId: string, activities: import("./activity").ActivityItem[], force = false) {
   try {
     const io = (global as any)._io;
     if (!io || !userId) return;
-    io.emit("activity:update", { userId, activities: activities ?? [] });
+    const payload = { userId, activities: activities ?? [] };
+    let author: { isPrivate: boolean; hideActivity: boolean } | null = null;
+    try {
+      author = await prisma.user.findUnique({
+        where: { id: userId },
+        select: { isPrivate: true, hideActivity: true },
+      });
+    } catch {
+      author = null;
+    }
+    if (!author) {
+      // 配信先の決定に失敗したら本人にだけ送る (fail-closed)。
+      io.to(`user:${userId}`).emit("activity:update", payload);
+      return;
+    }
+    if (author.hideActivity && !force) return;
+    if (author.isPrivate) {
+      const rows = await prisma.follow
+        .findMany({ where: { followingId: userId }, select: { followerId: true } })
+        .catch(() => []);
+      const rooms = [userId, ...rows.map((r) => r.followerId)].map((id) => `user:${id}`);
+      io.to(rooms).emit("activity:update", payload);
+      return;
+    }
+    const blocked = await prisma.block
+      .findMany({ where: { blockerId: userId }, select: { blockedId: true } })
+      .catch(() => []);
+    if (blocked.length === 0) {
+      io.emit("activity:update", payload);
+      return;
+    }
+    io.except(blocked.map((b) => `user:${b.blockedId}`)).emit("activity:update", payload);
   } catch (err) {
     console.error("[pushActivityUpdate] failed", err);
   }

@@ -6,6 +6,7 @@ import { getImageKit } from "@/lib/imagekit-server";
 import { isRateLimited } from "@/lib/rateLimit";
 import { logger } from "@/lib/logger";
 import { fetchTrustedImage } from "@/lib/safeRemoteImage";
+import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 
 export const runtime = "nodejs";
 
@@ -121,7 +122,19 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "画像処理の回数が多すぎます。少し待ってからお試しください" }, { status: 429 });
   }
 
-  const body = await req.json().catch(() => ({}));
+  // 2026-12-11 連続スイープ 1741 #1: 生 req.json() ではボディ上限がなく、
+  // /api/ai/ はミドルウェアの 2MB 上限からも除外されているため、巨大 JSON
+  // 1発で OOM する。parseJsonBody に寄せる。編集元画像の base64 は最大
+  // 8.5MB まで正規に受け付けるため、上限は 10MB。
+  let body: any;
+  try {
+    body = (await parseJsonBody(req, 10 * 1024 * 1024)) ?? {};
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) {
+      return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    }
+    body = {};
+  }
   const prompt = String(body.prompt || "").trim().slice(0, 1800);
   const template = typeof body.template === "string" && TEMPLATE_PRESETS[body.template] ? body.template : "icon";
   const editImage = typeof body.editImage === "string" ? body.editImage : "";

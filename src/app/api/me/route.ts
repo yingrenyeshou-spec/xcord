@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { Prisma } from "@prisma/client";
-import { pushPresenceSettings } from "@/lib/realtimeNotify";
+import { pushActivityUpdate, pushPresenceSettings } from "@/lib/realtimeNotify";
+import { setUserActivities } from "@/lib/activityStore";
 import bcrypt from "bcryptjs";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -58,6 +59,7 @@ export async function GET() {
       uiMode: true,
       isPrivate: true,
       hideOnlineStatus: true,
+      hideActivity: true,
       status: true,
       customStatus: true,
       avatarDecoration: true,
@@ -271,6 +273,10 @@ export async function PATCH(req: Request) {
   }
   if (typeof body.isPrivate === "boolean") data.isPrivate = body.isPrivate;
   if (typeof body.hideOnlineStatus === "boolean") data.hideOnlineStatus = body.hideOnlineStatus;
+  // 2026-12-10 連続スイープ 1541 #1: 「アクティビティを公開しない」を
+  // サーバー側 (User.hideActivity) で持つ。従来は端末ローカルのみで、
+  // 他端末からはアクティビティが配信され続けた。hideOnlineStatus と同形。
+  if (typeof body.hideActivity === "boolean") data.hideActivity = body.hideActivity;
   if (typeof body.status === "string") {
     if (!["online", "idle", "dnd"].includes(body.status)) return NextResponse.json({ error: "ステータスが不正です" }, { status: 400 });
     data.status = body.status;
@@ -355,6 +361,14 @@ export async function PATCH(req: Request) {
     if (!passwordSchema.safeParse(body.newPassword).success) {
       return NextResponse.json({ error: "パスワードは8文字以上128文字以内で入力してください" }, { status: 400 });
     }
+    // 2026-12-10 日次 #4: 現在のパスワードと同じ新パスワードは 400 にする。
+    // 従来は通って「変更した」表示が出るのに実質無変更で、他端末が全て
+    // ログアウトし変更枠も1回消費した。現パスワードの照合は上で済んで
+    // いるため、この比較は推測オラクルにならない（照合前に置くと現在の
+    // パスワードを知らない攻撃者の推測オラクルになるため置かない）。
+    if (await bcrypt.compare(body.newPassword, me.passwordHash)) {
+      return NextResponse.json({ error: "新しいパスワードが現在のものと同じです" }, { status: 400 });
+    }
     data.passwordHash = await bcrypt.hash(body.newPassword, 10);
   }
 
@@ -381,6 +395,14 @@ export async function PATCH(req: Request) {
       return NextResponse.json({ error: "そのユーザー名は既に使われています" }, { status: 409 });
     }
     throw err;
+  }
+  // 2026-12-11 連続スイープ 0741 #4: hideActivity を ON にしたら、開いて
+  // いる他人の画面に残っているアクティビティを消す合図を送る。ストアを
+  // 消すだけだと受信側はフォーカス復帰まで古い表示のままだった。
+  // hideActivity 時の配信ガードを越えるため force=true で送る。
+  if (data.hideActivity === true) {
+    setUserActivities(session.user.id, []);
+    void pushActivityUpdate(session.user.id, [], true);
   }
   // 2026-11-22 2341 #1: ユーザー名変更時は未使用の復旧コード行の username も
   // 更新する。更新しないと、発行済みコードが restore 側の username 照合で
@@ -448,12 +470,22 @@ export async function PATCH(req: Request) {
         }
       }
       // 保存済み検索は最大 25 件のため 1 回の一括 UPDATE で十分。
+      // 2026-12-10 連続スイープ 1541 #5: 裸の `@旧名` も新名へ置換する。
+      // コメントの主張どおり `@旧名` / `from:旧名` の両方を書き換える
+      // (従来は from: のみで、保存済み検索 `@旧名` が改名後に 0 件になった)。
+      // 後続文字ガードは投稿本文の mentionPattern と同じ
+      // (`@旧名2`・`@adam` への誤置換を防ぐ)。
+      const atPattern = `@${escapeRegExp(oldName)}([^a-zA-Z0-9_]|$)`;
       try {
         const searchPattern = `from:${escapeRegExp(oldName)}([^a-zA-Z0-9_]|$)`;
         await prisma.$executeRaw`
           UPDATE "SavedSearch"
           SET query = regexp_replace(query, ${searchPattern}, ${`from:${newName}\\1`}, 'gi')
           WHERE "userId" = ${session.user.id} AND query ~* ${searchPattern}`;
+        await prisma.$executeRaw`
+          UPDATE "SavedSearch"
+          SET query = regexp_replace(query, ${atPattern}, ${`@${newName}\\1`}, 'gi')
+          WHERE "userId" = ${session.user.id} AND query ~* ${atPattern}`;
       } catch {
         extraFailed += 1;
       }

@@ -10,20 +10,35 @@ import { extractMentions } from "@/lib/mentions";
 import { filterNotifiable, getNotifyExcludedRecipientIds } from "@/lib/notifyPrefs";
 import { getChannelNotifyLevels, canPushMention, canPushPlain } from "@/lib/channelNotify";
 import { checkVerificationLevel, findBlockedWord } from "@/lib/serverSafety";
+import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
+import { forwardToDm, forwardToGroup } from "@/lib/messageForward";
 
-// POST /api/channels/[id]/messages/[msgId]/forward  body: { channelId }
+// POST /api/channels/[id]/messages/[msgId]/forward  body: { channelId } | { userId } | { groupId }
 // メッセージを同じサーバー内の別チャンネルへ転送する（本文・添付を複写し、
 // 転送元へのリンクを forwardedFromId に残す）。転送先のチャンネルでも
 // 認証レベル・ブロックワード・送信間隔の制限がかかる（通常の送信と同じ）。
+// 2026-12-09 日次 #7: DM・グループDM宛ても受け付ける（DM／グループ宛ては
+// messageForward.ts の共通処理で通常送信と同じゲートを通す）。
 export async function POST(req: Request, context: { params: Promise<{ id: string; msgId: string }> }) {
   const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   const me = session.user.id;
 
-  const body = await req.json().catch(() => ({}));
+  // 2026-12-09 日次 #7: 生 req.json() を parseJsonBody に寄せる (1MB 上限・413)。
+  let body: any;
+  try {
+    body = (await parseJsonBody(req)) ?? {};
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    throw e;
+  }
   const targetChannelId = typeof body.channelId === "string" ? body.channelId : "";
-  if (!targetChannelId) return NextResponse.json({ error: "転送先が必要です" }, { status: 400 });
+  const targetUserId = typeof body.userId === "string" ? body.userId : "";
+  const targetGroupId = typeof body.groupId === "string" ? body.groupId : "";
+  if ((targetChannelId ? 1 : 0) + (targetUserId ? 1 : 0) + (targetGroupId ? 1 : 0) !== 1) {
+    return NextResponse.json({ error: "転送先が必要です" }, { status: 400 });
+  }
 
   const source = await prisma.channelMessage.findUnique({
     where: { id: params.msgId },
@@ -31,6 +46,39 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   });
   if (!source || source.channelId !== params.id) return NextResponse.json({ error: "メッセージが見つかりません" }, { status: 404 });
   if (source.isSystem) return NextResponse.json({ error: "システムメッセージは転送できません" }, { status: 400 });
+
+  // 2026-12-09 日次 #7: DM・グループDM宛ての転送。チャンネル宛ての
+  // 転送先チェックの前に処理し、送信元チャンネルの閲覧確認だけここで行う
+  // （チャンネル宛てと同じ canViewChannel の確認）。
+  if (targetUserId || targetGroupId) {
+    const srcChannel = await prisma.channel.findUnique({
+      where: { id: params.id },
+      select: { isPrivate: true, allowedRoles: true, allowedMembers: true, serverId: true },
+    });
+    const srcMember = await prisma.serverMember.findUnique({
+      where: { userId_serverId: { userId: me, serverId: source.channel.serverId } },
+      include: { roles: { include: { role: true } } },
+    });
+    const srcServer = await prisma.server.findUnique({
+      where: { id: source.channel.serverId },
+      select: { ownerId: true },
+    });
+    const srcRoles = (srcMember?.roles || []).map((r) => r.role);
+    if (
+      !srcChannel ||
+      !srcMember ||
+      !srcServer ||
+      !canViewChannel(srcChannel, { isOwner: srcServer.ownerId === me, roles: srcRoles, serverMemberId: srcMember.id })
+    ) {
+      return NextResponse.json({ error: "このチャンネルへのアクセス権がありません" }, { status: 403 });
+    }
+    const content = source.content.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, "");
+    const result = targetUserId
+      ? await forwardToDm(me, targetUserId, content, source.images, source.imageUrl)
+      : await forwardToGroup(me, targetGroupId, content, source.images, source.imageUrl);
+    if (result.ok === false) return NextResponse.json({ error: result.error }, { status: result.status });
+    return NextResponse.json(result.message);
+  }
 
   const target = await prisma.channel.findUnique({
     where: { id: targetChannelId },
@@ -237,6 +285,10 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
           actor,
           entityId: targetChannelId,
           serverId: target.serverId,
+          // 2026-12-09 連続スイープ 1541 #2: バナー／OS通知タップでも
+          // 該当メッセージへ直行できるよう、DB 行と同じ messageId を
+          // ペイロードに載せる（通常送信の 0741 #1 と同じ形）。
+          messageId: msg.id,
           contextLabel,
           preview,
         })
@@ -264,6 +316,9 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
           actor,
           entityId: targetChannelId,
           serverId: target.serverId,
+          // 2026-12-09 連続スイープ 1541 #1: 通常送信と同じく
+          // messageId を載せ、バナー／OS通知タップで該当メッセージへ直行させる。
+          messageId: msg.id,
           contextLabel,
           preview,
         })

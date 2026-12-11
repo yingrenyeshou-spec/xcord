@@ -1369,6 +1369,31 @@ export const TOYS: ToyDef[] = [
   { id: "toy-bowling", name: "ボウリングボール", rarity: "epic", price: 800, kind: "ball", icon: "🎳", description: "重くてまっすぐ転がるボール。" },
 ];
 
+/** ギズモ（BP-50：今は Portable Extractor のみ）。本家では Portable
+ * Extractor／Port-a-Crate／Infinite Anchor／Sprite Locator の4種。
+ * ギズモは使い切りのユーティリティ道具で、スプライト抽出まわりの
+ * 効果を持つ。使う挙動はスプライト系統（D-58）の対応待ちのため、
+ * ここではカタログと所持の管理だけ。 */
+export interface GadgetDef {
+  id: string;
+  name: string;
+  rarity: Rarity;
+  /** Vコイン価格。クエスト報酬のみの入手のため 0（ショップでは売らない）。 */
+  price: number;
+  /** ロッカー表示用の絵文字。 */
+  icon: string;
+  description: string;
+}
+
+export const GADGETS: GadgetDef[] = [
+  // BP-50（2026-12-10 171巡）：ウィークリー5件目完了の報酬。本家は
+  // Portable Extractor（games.gg・dexerto・gamesnews.gg で確定）。
+  // レアリティはレジェンダリー（Fortnite Wiki 経由の timesaver.gg）。
+  // 効果：装備中のスプライトを島のどこからでも抽出できる（1個のみ・
+  // 使い切り。使用時間5秒・クールダウン15秒）。使う挙動は D-58 待ち。
+  { id: "gadget-portable-extractor", name: "ポータブルエクストラクター", rarity: "legendary", price: 0, icon: "🧲", description: "装備中のスプライトを、島のどこからでも抽出できるギズモ。1個のスプライトだけ抽出できる（使い切り）。" },
+];
+
 interface CosmeticsSave {
   owned: string[];
   equipped: string;
@@ -1386,6 +1411,11 @@ interface CosmeticsSave {
   equippedEmoticon?: string;
   ownedToys?: string[];
   equippedToy?: string;
+  /**
+   * ギズモ（BP-50）。旧セーブには無いため optional。装備の概念はなく
+   * 所持だけを管理する（ギズモは使い切りの消耗品のため）。
+   */
+  ownedGadgets?: string[];
   /**
    * サイドキック（2026-12-04 L-35）。旧セーブには無いため optional。
    * 無い場合は未所持・未装備扱い。装備は「1体のみ・なし可」のため
@@ -1411,6 +1441,7 @@ function loadSave(): CosmeticsSave {
     equippedEmoticon: DEFAULT_EMOTICON_ID,
     ownedToys: [DEFAULT_TOY_ID],
     equippedToy: DEFAULT_TOY_ID,
+    ownedGadgets: [],
     ownedSidekicks: [],
     equippedSidekick: null,
   };
@@ -1527,6 +1558,14 @@ function loadSave(): CosmeticsSave {
       ownedSidekicks.includes(parsed.equippedSidekick)
         ? parsed.equippedSidekick
         : null;
+    // ギズモ（BP-50）：旧セーブには無いので未所持扱い。
+    // カタログに無い id は捨てる（将来の削除・改名に備える）。
+    const ownedGadgets = Array.isArray(parsed.ownedGadgets)
+      ? parsed.ownedGadgets.filter(
+          (id): id is string =>
+            typeof id === "string" && GADGETS.some((g) => g.id === id),
+        )
+      : [];
     return {
       owned: ownedSkins.length > 0 ? ownedSkins : [DEFAULT_SKIN_ID],
       equipped,
@@ -1544,6 +1583,7 @@ function loadSave(): CosmeticsSave {
       equippedToy,
       ownedSidekicks,
       equippedSidekick,
+      ownedGadgets,
     };
   } catch {
     return fallback;
@@ -2018,6 +2058,37 @@ export function setEquippedToy(id: string): boolean {
   if (!isToyOwned(id) || !getToyById(id)) return false;
   const save = loadSave();
   save.equippedToy = id;
+  saveSave(save);
+  return true;
+}
+
+/** ギズモを id で取得する（BP-50）。 */
+export function getGadgetById(id: string): GadgetDef | undefined {
+  return GADGETS.find((g) => g.id === id);
+}
+
+/** 所持中のギズモ id 一覧（常にコピーを返す。BP-50）。 */
+export function getOwnedGadgetIds(): string[] {
+  return [...(loadSave().ownedGadgets ?? [])];
+}
+
+/** ギズモを所持しているか（BP-50）。 */
+export function isGadgetOwned(id: string): boolean {
+  return getOwnedGadgetIds().includes(id);
+}
+
+/**
+ * ギズモを解放する。未所持のものだけ追加し true を返す。
+ * 既に所持・存在しない id は何もせず false。装備の概念はない
+ * （ギズモは使い切りのため。使う挙動は D-58 の対応待ち）。
+ */
+export function unlockGadget(id: string): boolean {
+  if (!getGadgetById(id)) return false;
+  const save = loadSave();
+  const owned = save.ownedGadgets ?? [];
+  if (owned.includes(id)) return false;
+  owned.push(id);
+  save.ownedGadgets = owned;
   saveSave(save);
   return true;
 }

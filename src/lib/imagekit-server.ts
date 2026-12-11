@@ -4,6 +4,7 @@
 // Next.jsのAPI Route(サーバー側)からのみ使用する。
 import ImageKit from "imagekit";
 import { logger } from "@/lib/logger";
+import { prisma } from "@/lib/prisma";
 
 // ここで即座に `new ImageKit(...)` すると、環境変数が無いときに
 // ImageKit SDK 自体が例外を投げ、Next.js のビルド(ページデータ収集)時に
@@ -40,6 +41,43 @@ export function getImageKit(): ImageKit {
 // 新規アップロードについては /api/upload が fileId も返すようになり、
 // 将来 fileId 列が追加されればこの逆引きを迂回できる。
 // ---------------------------------------------------------------------------
+
+
+// ---------------------------------------------------------------------------
+// 2026-12-10 連続スイープ 1341 #1: 転送で共有された添付 URL の参照確認。
+// 背景: 転送は URL を再アップロードせずそのまま複写する
+// (src/lib/messageForward.ts・チャンネル転送ルート) のに、削除は
+// 参照確認なしに ImageKit からファイルを消していたため、転送先コピーの
+// 画像・ボイスが壊れた。消えるメッセージの転送先も期限切れ掃除で壊れた。
+// そのため削除の前に、他の DirectMessage／GroupMessage／ChannelMessage
+// 行が同じ URL を参照していないか確認し、参照が残っていれば消さない。
+// 呼び出し側は DB 行の削除後に呼ぶ前提 (削除済みの行は残っていないため、
+// 残る参照はすべて生きた行)。転送と削除の間の TOCTOU (参照確認後に
+// 転送される) までは防げない点に注意。
+// ---------------------------------------------------------------------------
+
+/** URL の #fragment・クエリを除いた同一ファイル判定用の正規化形。 */
+function normalizeAttachmentUrl(url: string): string {
+  return url.split("#")[0].split("?")[0];
+}
+
+/**
+ * 添付 URL が他のメッセージ行から参照されているか。ボイス URL は
+ * "#voice" 付きで保存されるため、生 URL・正規化形・正規化形+"#voice"
+ * の 3 バリアントで imageUrl／images[] を見る。
+ */
+export async function isAttachmentUrlReferenced(url: string): Promise<boolean> {
+  if (!url) return false;
+  const clean = normalizeAttachmentUrl(url);
+  const variants = [...new Set([url, clean, `${clean}#voice`])];
+  const where = { OR: [{ imageUrl: { in: variants } }, { images: { hasSome: variants } }] };
+  const [dm, gm, cm] = await Promise.all([
+    prisma.directMessage.findFirst({ where, select: { id: true } }),
+    prisma.groupMessage.findFirst({ where, select: { id: true } }),
+    prisma.channelMessage.findFirst({ where, select: { id: true } }),
+  ]);
+  return !!(dm || gm || cm);
+}
 
 /** 公開 CDN URL から ImageKit 内の filePath (例: "/dm/abc-123.jpg") を抜く。 */
 /** 自分の ImageKit エンドポイント配下でない URL・不正な URL は null。 */
@@ -95,18 +133,35 @@ export async function deleteImageKitFileByUrl(url: string): Promise<boolean> {
 
 /**
  * メッセージの添付 URL 群 (imageUrl + images[]) をまとめて削除する。
- * 1 件でも失敗しても他は続行し、最後に件数を返す。throw しないため
- * 呼び出し側 (メッセージ削除 API・期限切れ掃除) は DB 削除を止めない。
+ * 他のメッセージ行から参照されている URL は消さず skipped に数える
+ * (2026-12-10 連続スイープ 1341 #1)。1 件でも失敗しても他は続行し、
+ * 最後に件数を返す。throw しないため呼び出し側 (メッセージ削除 API・
+ * 期限切れ掃除) は DB 削除を止めない。
  */
 export async function deleteImageKitAttachments(
   urls: (string | null | undefined)[]
-): Promise<{ deleted: number; failed: number }> {
+): Promise<{ deleted: number; failed: number; skipped: number }> {
   const targets = [...new Set(urls.filter((u): u is string => typeof u === "string" && u.length > 0))];
   let deleted = 0;
   let failed = 0;
+  let skipped = 0;
   for (const url of targets) {
+    // 2026-12-10 連続スイープ 1341 #1: 他のメッセージ行 (転送先コピー
+    // など) が同じ URL を参照している間は ImageKit から消さない。
+    // 参照確認は throw しない (失敗時は安全側＝消さずに skipped にする)。
+    let referenced = false;
+    try {
+      referenced = await isAttachmentUrlReferenced(url);
+    } catch (err) {
+      logger.warn("ImageKit delete: reference check failed, skipping delete", { url, message: err instanceof Error ? err.message : String(err) });
+      referenced = true;
+    }
+    if (referenced) {
+      skipped += 1;
+      continue;
+    }
     if (await deleteImageKitFileByUrl(url)) deleted += 1;
     else failed += 1;
   }
-  return { deleted, failed };
+  return { deleted, failed, skipped };
 }

@@ -28,6 +28,22 @@ export default function ListsSection({ hideForm = false }: { hideForm?: boolean 
   // 2026-11-28 日次 #21: 削除中の二重送信ガード。
   const [deletingId, setDeletingId] = useState<string | null>(null);
 
+  // 2026-12-10 連続スイープ 2341 #3: フォームを閉じるときは入力中の
+  // 名前・説明・公開チェックもリセットする。従来は setShowForm のみで、
+  // 作成せずに閉じると下書きが残り、次回開くと前回の入力が表示された。
+  // 2026-12-11 連続スイープ 0741 #10: エラーも一緒に消す。エラー表示は
+  // フォームの外に描かれるため、従来は作成失敗後に閉じても古いエラーが
+  // 残り、次回開いたときも表示された（HighlightsSection は実施済み）。
+  const toggleForm = () => {
+    if (showForm) {
+      setName("");
+      setDescription("");
+      setIsPublic(false);
+      setError(null);
+    }
+    setShowForm((v) => !v);
+  };
+
   const createList = async () => {
     const trimmed = name.trim();
     if (!trimmed || busy) return;
@@ -85,7 +101,7 @@ export default function ListsSection({ hideForm = false }: { hideForm?: boolean 
       <div className="flex items-center justify-between px-1 mb-2">
         <h2 className="font-bold flex items-center gap-2"><ListPlus size={18} /> リスト</h2>
         {!hideForm && (
-          <button onClick={() => setShowForm((v) => !v)} className="text-sm text-[var(--accent)] hover:underline">
+          <button onClick={toggleForm} className="text-sm text-[var(--accent)] hover:underline">
             {showForm ? "閉じる" : "+ 新しいリスト"}
           </button>
         )}

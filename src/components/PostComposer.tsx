@@ -362,17 +362,31 @@ export default function PostComposer({
     return null;
   };
   const controlCharError = findControlCharProblem();
-  // 1件目の投稿として送れる内容があるか (本文・画像・引用・投票のいずれか)。
-  const hasMainContent = content.trim().length > 0 || images.length > 0 || !!activeQuote || !!poll;
+  // 1件目の投稿として送れる内容があるか (本文・画像・投票のいずれか)。
+  // 2026-12-10 連続スイープ 1141 #7: 引用だけはサーバーが 400 にするため
+  // 内容扱いしない (引用プレビュー表示自体は残す。下の activeQuote 描画は変更なし)。
+  const hasMainContent = content.trim().length > 0 || images.length > 0 || !!poll;
   // 2026-11-29 連続スイープ 1941 #11: 本文が空のまま追加分だけ作った状態では
   // 投稿ボタンが理由無しに無効になるため、理由を投稿ボタン横に出す
   // (+ ボタン自体も本文が空のとき無効化する。下のツールバー参照)。
   const submitBlockReason =
     controlCharError ??
+    // 2026-12-09 連続スイープ 1941 #11: 投票の選択肢が 2 つ未満でも
+    // pollValid でボタンが無効になるのに理由が出なかった (重複警告は
+    // PollComposer 側にあるが、未入力の選択肢には何も出ない)。
+    // 投稿ボタン横に表示される (下のツールバー参照)。
+    (poll && pollValidOptions < 2
+      ? "投票には選択肢が 2 つ以上必要です"
+      : null) ??
     // 2026-12-07 日次 #1: 追加分の展開後 500 字超もボタンを無効にする
     // (有効に見えて押すと中止、にならないよう canSubmit と同じ判定)。
     (extrasExpandedTooLongIndex >= 0
       ? `スレッドの${extrasExpandedTooLongIndex + 2}件目の展開後の文字数が500字を超えています。`
+      : null) ??
+    // 2026-12-10 連続スイープ 1141 #7: 引用だけはサーバーが 400
+    // (「引用にはコメントまたは画像が必要です」) のため、理由を出して無効化する。
+    (!!activeQuote && !content.trim() && images.length === 0 && !poll
+      ? "引用にはコメントまたは画像が必要です"
       : null) ??
     (!hasMainContent && extras.length > 0 && !resumeThreadId
       ? "1件目の本文が空のため投稿できません。本文を入力してください。"
@@ -388,7 +402,7 @@ export default function PostComposer({
     extrasExpandedTooLongIndex === -1 &&
     pollValid &&
     !controlCharError &&
-    (content.trim().length > 0 || images.length > 0 || !!activeQuote || !!poll ||
+    (content.trim().length > 0 || images.length > 0 || !!poll ||
       // 2026-11-23 日次 #9: スレッド追加の再試行 (本文なし・追加分のみ) も送れるようにする。
       (extras.some((ex) => ex.content.trim() || ex.images.length > 0) && !!resumeThreadId));
 
@@ -397,9 +411,11 @@ export default function PostComposer({
   const addGif = (gif: { url: string; title: string }, target?: { index: number }) => {
     // 日次 11-16 #4: 投票と画像は同時に付けられない。
     // 2026-11-24 1941 #12: 投票がある状態で GIF を選んでも投票を無言で
-    // 消さない (トーストで断る)。投票ボタン側でピッカーを閉じるのが主対策で、
-    // こちらはどの経路から来ても作りかけの投票が消えないためのガード。
-    if (poll) {
+    // 消さない (トーストで断る)。
+    // 2026-12-09 連続スイープ 1941 #13: 投票ガードはメインへの添付だけに限定する。
+    // 追加分は投票のない別投稿として送られるため、ペースト経路 (handlePastedFiles
+    // の `if (poll && !target)`) と同型にする。target なし (メイン) は従来通り断る。
+    if (poll && !target) {
       window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "投票付きの投稿にGIFは付けられません", kind: "discord" } }));
       setShowGif(false);
       setExtraGifIndex(null);
@@ -670,6 +686,18 @@ export default function PostComposer({
     setQuoteMode(d.quoteMode === "image-only" ? "image-only" : "normal");
     setPoll(d.pollDraft && d.pollDraft.options ? d.pollDraft as PollComposerValue : null);
     setConsumeDraftId(d.id);
+    // 2026-12-09 連続スイープ 1941 #15: 復元した下書きと無関係なスレッド再試行 ID
+    // (resumeThreadId) を残さない。復元は DraftsMenu からの明示操作のみで、
+    // スレッド部分失敗の再試行フローからは呼ばれないため、本文ありの下書きを
+    // 復元したら消してよい。ただし追加分だけの下書きは本文なしでは新規投稿に
+    // ならず、再試行 ID が無いと送れないため残す (自動下書きが失敗直後の
+    // 残り追加分を復元する経路を壊さないため)。
+    const draftHasMainContent =
+      (d.content || "").trim().length > 0 ||
+      (d.images || []).length > 0 ||
+      !!(d as any).quotePostId ||
+      !!(d as any).pollDraft;
+    if (draftHasMainContent) setResumeThreadId(null);
     if (d.quotePostId) {
       try {
         const res = await fetch(`/api/posts?scope=ids&ids=${encodeURIComponent(d.quotePostId)}`);
@@ -1302,7 +1330,7 @@ export default function PostComposer({
                 <button
                   type="button"
                   onClick={() => setShowSchedule((v) => !v)}
-                  disabled={(!content.trim() && images.length === 0 && !activeQuote) || !!poll || extras.length > 0}
+                  disabled={(!content.trim() && images.length === 0) || !!poll || extras.length > 0}
                   className="x-tool-btn"
                   title={poll ? "投票付きの投稿は予約できません" : extras.length > 0 ? "スレッド追加中は予約できません" : "予約投稿"}
                 >
@@ -1335,11 +1363,15 @@ export default function PostComposer({
                     </div>
                     <div className="flex justify-end gap-2">
                       <button className="px-3 py-1.5 text-sm rounded hover:bg-tertiary" onClick={() => setShowSchedule(false)}>キャンセル</button>
-                      <button className="px-3 py-1.5 text-sm rounded accent-bg text-white disabled:opacity-50" disabled={!scheduleInRange || loading || !!poll || extras.length > 0 || (!content.trim() && images.length === 0 && !activeQuote)} onClick={schedulePost}>予約する</button>
+                      <button className="px-3 py-1.5 text-sm rounded accent-bg text-white disabled:opacity-50" disabled={!scheduleInRange || loading || !!poll || extras.length > 0 || (!content.trim() && images.length === 0)} onClick={schedulePost}>予約する</button>
                     </div>
                     {/* 2026-12-08 1141 #8: 範囲外のときは理由を表示する (従来はボタンが無言で無効だった)。 */}
                     {(scheduleDate || scheduleTime) && !scheduleInRange && (
                       <div className="text-xs text-red-400">現在より後の日時を選んでください (1分後〜30日後の範囲)。</div>
+                    )}
+                    {/* 2026-12-10 連続スイープ 1141 #7: 引用だけでは予約ボタンが無効になるため理由を出す。 */}
+                    {!!activeQuote && !content.trim() && images.length === 0 && !poll && (
+                      <div className="text-xs text-red-400">引用にはコメントまたは画像が必要です</div>
                     )}
                   </div>
                 )}

@@ -410,14 +410,18 @@ reportedRef.current = true;
 stopTetrisBgm();
 const s = lastScoreRef.current;
 playTetrisSfx("gameover");
+// #18 (2026-12-11 日次スイープ): ゲームオーバー時は常に報告する
+// (10000 点以上のみ win、それ以外は lose)。以前は s > 0 のゲートで
+// 0 点のゲームオーバーがどこにも記録されず、10000 点未満はすべて
+// draw 扱いだった。s > 0 の条件はベスト記録の同期だけに残す。
 if (s > 0) {
 // ベスト記録の更新 (ベスト更新時のみサーバーへも送られる)。
 updateScoreRecord("tetris:score", s);
-reportGameResult("tetris", s >= WIN_SCORE? "win": "draw", {
-record: { key: "tetris:score", value: s},
-});
 setBest((b) => Math.max(b, s));
 }
+reportGameResult("tetris", s >= WIN_SCORE ? "win" : "lose", {
+record: { key: "tetris:score", value: s },
+});
 }, []);
 
 /** LockEvent (固定・ライン消去) の共通処理: 音・フラッシュ・HUD。 */

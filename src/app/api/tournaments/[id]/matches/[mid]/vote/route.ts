@@ -113,6 +113,10 @@ export async function DELETE(_req: Request, context: Ctx) {
   const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  // 2026-12-11 連続スイープ 0941 #12: POST と同じ 30回/分のバケット (投票・取り消しの往復をまとめて制限)。
+  if (isRateLimited(`tournament-vote:${session.user.id}`, 30, 60_000)) {
+    return NextResponse.json({ error: "操作が多すぎます。少し待ってください" }, { status: 429 });
+  }
   const loaded = await loadMatch(params);
   if ("error" in loaded) return NextResponse.json({ error: loaded.error }, { status: loaded.status });
   const { t, m } = loaded;

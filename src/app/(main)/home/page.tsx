@@ -2,7 +2,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import useSWR from "swr";
 import Link from "next/link";
-import { Sparkles, RefreshCw, Pin, TrendingUp, Hash, Clapperboard, MoreHorizontal, Users, X } from "lucide-react";
+import { Sparkles, RefreshCw, Pin, TrendingUp, Hash, Clapperboard, MoreHorizontal, Users, X, BookOpen } from "lucide-react";
 import PostComposer from "@/components/PostComposer";
 import PostCard from "@/components/PostCard";
 import StoriesBar from "@/components/StoriesBar";
@@ -18,6 +18,25 @@ import { useSession } from "next-auth/react";
 // 03:41 #1: フィード取得の失敗は undefined で返し、呼び出し側で既存の
 // 一覧を維持する (空配列にするとタイムラインが丸ごと消える)。
 const fetcher = (url: string) => fetch(url).then((r) => (r.ok ? r.json() : undefined));
+
+// 2026-12-11 連続スイープ 0341 #5: scope=ids での 1 件再取得。戻り値 null は
+// 通信失敗・429・5xx 等の一時的な失敗 (呼び出し側は fail-open で行を残す)。
+// 403/404・空配列は「見えなくなった」として扱う (visible: false)。
+async function refetchSinglePost(postId: string): Promise<{ visible: boolean; post?: any } | null> {
+  let res: Response;
+  try {
+    res = await fetch(`/api/posts?scope=ids&ids=${encodeURIComponent(postId)}`);
+  } catch {
+    return null;
+  }
+  if (!res.ok) {
+    if (res.status === 403 || res.status === 404) return { visible: false };
+    return null;
+  }
+  const data = await res.json().catch(() => undefined);
+  if (!Array.isArray(data)) return null;
+  return data.length > 0 ? { visible: true, post: data[0] } : { visible: false };
+}
 const PAGE_SIZE = 50;
 
 export default function HomePage() {
@@ -111,34 +130,79 @@ export default function HomePage() {
   // はリストタブで通さない (取得失敗時も同じ。refresh で一覧は出る)。
   const listMemberIdsRef = useRef<Set<string>>(new Set());
   const listMembersLoadedRef = useRef(false);
+  // 2026-12-09 19:41 #3: メンバー取得の再試行タイマー。取得失敗時に
+  // 数秒後の再試行を予約する。スコープ切替時に解除する。
+  const listMembersRetryRef = useRef<number | null>(null);
+  // 2026-12-09 19:41 #3: 今どのリストのメンバーを取得中か。別リストへ
+  // 移ったあとに古い取得が返っても、集合を上書きしないための識別子。
+  const listMembersListIdRef = useRef<string | null>(null);
+  // 2026-12-09 19:41 #3: メンバー総数が 500 件超の場合、API の上限で
+  // 501 人目以降は取得できない (memberCount で分かる)。その場合は
+  // 501 人目以降のメンバーの新着はライブで届かない (REST の一覧表示は
+  // 出る)。ライブ判定を緩めると非メンバーの投稿が入るため、緩めない。
+  const listMembersTruncatedRef = useRef(false);
+  // 2026-12-09 19:41 #3: リストのメンバー一覧を取得する。fetcher は
+  // HTTP エラー時に reject せず undefined を返すため、undefined /
+  // members 非配列は取得失敗として扱い、空集合で loaded=true にしない
+  // (429 時に空集合で loaded になり、そのタブ滞在中ライブ更新が
+  // 止まっていた)。失敗時は 5 秒後に再試行する (最大 5 回)。
+  const fetchListMembers = useCallback((listId: string, attempt = 0) => {
+    if (listMembersRetryRef.current !== null) {
+      window.clearTimeout(listMembersRetryRef.current);
+      listMembersRetryRef.current = null;
+    }
+    fetcher(`/api/lists/${encodeURIComponent(listId)}?membersLimit=500`)
+      .then((data: any) => {
+        if (listMembersListIdRef.current !== listId) return;
+        if (!data || !Array.isArray(data.members)) {
+          if (attempt < 5) {
+            listMembersRetryRef.current = window.setTimeout(
+              () => fetchListMembers(listId, attempt + 1),
+              5000
+            );
+          }
+          return;
+        }
+        const ids = new Set<string>(
+          data.members.map((m: any) => m?.user?.id || m?.userId).filter(Boolean)
+        );
+        listMemberIdsRef.current = ids;
+        listMembersTruncatedRef.current =
+          typeof data.memberCount === "number" && data.memberCount > ids.size;
+        listMembersLoadedRef.current = true;
+      })
+      .catch(() => {
+        if (listMembersListIdRef.current !== listId) return;
+        if (attempt < 5) {
+          listMembersRetryRef.current = window.setTimeout(
+            () => fetchListMembers(listId, attempt + 1),
+            5000
+          );
+        }
+      });
+  }, []);
   useEffect(() => {
     if (!scope.startsWith("list:")) {
       listMemberIdsRef.current = new Set();
       listMembersLoadedRef.current = false;
+      listMembersTruncatedRef.current = false;
+      listMembersListIdRef.current = null;
       return;
     }
     const listId = scope.slice(5);
     listMemberIdsRef.current = new Set();
     listMembersLoadedRef.current = false;
-    let cancelled = false;
-    fetcher(`/api/lists/${encodeURIComponent(listId)}?membersLimit=500`)
-      .then((data: any) => {
-        if (cancelled) return;
-        const ids = new Set<string>(
-          (Array.isArray(data?.members) ? data.members : [])
-            .map((m: any) => m?.user?.id || m?.userId)
-            .filter(Boolean)
-        );
-        listMemberIdsRef.current = ids;
-        listMembersLoadedRef.current = true;
-      })
-      .catch(() => {
-        // 取得失敗時は loaded のまま false (判定不能のため通さない)。
-      });
+    listMembersTruncatedRef.current = false;
+    listMembersListIdRef.current = listId;
+    fetchListMembers(listId);
     return () => {
-      cancelled = true;
+      listMembersListIdRef.current = null;
+      if (listMembersRetryRef.current !== null) {
+        window.clearTimeout(listMembersRetryRef.current);
+        listMembersRetryRef.current = null;
+      }
     };
-  }, [scope]);
+  }, [scope, fetchListMembers]);
   // 2026-11-24 19:41 #6: 初回読込中に post:new で数えた投稿のキー集合。
   // postIdsRef は posts の useEffect で同期されるため、読込完了時点では
   // まだ空 (古いタブの値) で照合に使えない。数えた時点でキーをここに
@@ -181,8 +245,12 @@ export default function HomePage() {
   }, [scope]);
   // フォロー中タブの作者チェック結果キャッシュ (authorId → フォロー中か)。
   // /api/users/:username の isFollowing と同じ経路 (onRepostRemoved と同じ)。
-  // 2026-11-23 日次 #3: TTL 60 秒付きにする。従来は無期限で、一度 false が
+  // 2026-11-23 日次 #3: TTL 付きにする。従来は無期限で、一度 false が
   // 入った作者をその後フォローしても false のまま新着ピルが出なかった。
+  // 2026-12-09 19:41 #6: TTL 60 秒→10 秒。ホーム内にフォロー／解除操作が
+  // 無く (フォローボタンはプロフィール画面等にあり、PostCard には無い)、
+  // 成功時のキャッシュ無効化を入れる場所が無いため、TTL 短縮で代替する。
+  // フォロー直後の新着を取りこぼす窓を 60 秒から 10 秒に縮める。
   const followCheckCacheRef = useRef(new Map<string, { value: boolean; at: number }>());
   useEffect(() => {
     newPostFilterRef.current = {
@@ -383,8 +451,8 @@ export default function HomePage() {
 
   // 手動更新 (今の一覧を消さずに読み直す)。
   const [refreshing, setRefreshing] = useState(false);
-  const refresh = useCallback(async () => {
-    if (refreshing) return;
+  const refresh = useCallback(async (): Promise<boolean> => {
+    if (refreshing) return false;
     setRefreshing(true);
     // 2026-12-07 blitz 1941 #4: loadFirstPage と同じく、この読込中に
     // 数える分だけを照合するため、前の読込で残ったキーを捨てる。
@@ -397,7 +465,7 @@ export default function HomePage() {
       const requestId = ++requestIdRef.current;
       const list = await fetchFirstPage();
       // タブ切替で新しい読み込みが始まっていたら、この古い結果は破棄する。
-      if (requestId !== requestIdRef.current) return;
+      if (requestId !== requestIdRef.current) return false;
       if (!list) throw new Error("Timeline refresh failed");
       // 取得中にライブ挿入・カウントされた投稿のうち、先頭ページの
       // スナップショットに含まれていない分を救済する (含まれている分は
@@ -431,17 +499,25 @@ export default function HomePage() {
       // 取得中に届いてスナップショットに無い分は残す (0 にすると再取得の
       // 手がかりが消える。1941 #4)。
       setNewCount(countedOnly);
+      // 2026-12-09 19:41 #3: メンバー取得に失敗したままのリストタブでは、
+      // 手動更新の成功を機にメンバーも取り直す (再試行タイマーだけでは
+      // 回復しない場合の回復経路)。
+      if (scope.startsWith("list:") && !listMembersLoadedRef.current) {
+        fetchListMembers(scope.slice(5));
+      }
+      return true;
     } catch {
       // 初回読み込み中に手動更新した場合も、スケルトンだけが残らないようにする。
       // 失敗時はピルを残し、後からタップで再試行できるようにする。
       setPosts((current) => current ?? []);
       setFeedError(true);
+      return false;
     } finally {
       // refreshing は常に解除する (loadFirstPage はこのフラグを使わないため、
       // 古い refresh の finally が新しい読み込みを邪魔することはない)。
       setRefreshing(false);
     }
-  }, [fetchFirstPage, refreshing, scope, applyFirstPageMeta]);
+  }, [fetchFirstPage, refreshing, scope, applyFirstPageMeta, fetchListMembers]);
 
   useEffect(() => {
     loadFirstPage();
@@ -775,7 +851,7 @@ export default function HomePage() {
           return;
         }
         const cached = followCheckCacheRef.current.get(authorId);
-        const cachedFresh = cached && Date.now() - cached.at < 60_000 ? cached.value : undefined;
+        const cachedFresh = cached && Date.now() - cached.at < 10_000 ? cached.value : undefined;
         if (cachedFresh === true) {
           deliver();
           return;
@@ -861,6 +937,20 @@ export default function HomePage() {
         });
       });
     };
+    // 2026-11-29 19:41 #9: _sortAt (無ければ createdAt) の降順に並べ直す。
+    // リポスト解除で素の行に戻したとき、リポスト時刻の位置に残らないようにする。
+    // 2026-12-09 19:41 #7: onVisibilityNarrowed でも使うため、onRepostRemoved
+    // の中からここへ引き上げた。
+    const sortFeedRows = (list: any[]) =>
+      [...list].sort((a, b) => {
+        const ka = a._sortAt || a.createdAt || "";
+        const kb = b._sortAt || b.createdAt || "";
+        return kb > ka ? 1 : kb < ka ? -1 : 0;
+      });
+    const toPlainRow = (p: any) => {
+      const { repostedBy, repostId, ...rest } = p;
+      return { ...rest, _sortAt: p.createdAt };
+    };
     // 2026-11-17 19:41 連続スイープ #2: リポストの解除を即時反映する。
     // リポスト行は repostId 付きで一覧に入っているため、該当行だけ外す。
     // 03:41 #2: ただし作者をフォローしている場合は素の投稿が一覧に残るはず
@@ -876,18 +966,8 @@ export default function HomePage() {
         });
         return;
       }
-      const toPlainRow = (p: any) => {
-        const { repostedBy, repostId, ...rest } = p;
-        return { ...rest, _sortAt: p.createdAt };
-      };
-      // 2026-11-29 19:41 #9: _sortAt (無ければ createdAt) の降順に並べ直す。
-      // リポスト解除で素の行に戻したとき、リポスト時刻の位置に残らないようにする。
-      const sortFeedRows = (list: any[]) =>
-        [...list].sort((a, b) => {
-          const ka = a._sortAt || a.createdAt || "";
-          const kb = b._sortAt || b.createdAt || "";
-          return kb > ka ? 1 : kb < ka ? -1 : 0;
-        });
+      // (toPlainRow / sortFeedRows は onVisibilityNarrowed でも使うため、
+      //  2026-12-09 19:41 #7 でこの useEffect の先頭側へ引き上げた)
       const removeRow = () =>
         setPosts((prev) => {
           if (!prev) return prev;
@@ -903,21 +983,39 @@ export default function HomePage() {
         keepAsPlain();
         return;
       }
-      // フォロー状態が分かる場合はそれで判定する。
-      const username = row.author?.username;
-      if (username) {
-        const userData = await fetcher(`/api/users/${encodeURIComponent(username)}`).catch(() => undefined);
-        if (userData && typeof userData.isFollowing === "boolean") {
-          if (userData.isFollowing) keepAsPlain();
-          else removeRow();
-          return;
+      // 2026-12-10 連続スイープ 1941 #6: おすすめ／すべてタブは公開投稿を
+      // フォロー有無に関係なく返すため、リポスト解除でも素の行は残す
+      // (フォロー中タブだけがフォロー判定で決まる)。scope は ref 経由で
+      // 読む (ソケットハンドラは登録時の値を閉じ込めるため)。
+      const scopeNow = scopeRef.current;
+      if (scopeNow === "recommended" || scopeNow === "all") {
+        keepAsPlain();
+        return;
+      }
+      // 親しい友達タブはフォロー有無では決まらないため、フォロー判定を
+      // 飛ばして下の scope=ids 再取得で判定する (返ってくれば残し、
+      // 返ってこなければ外す)。
+      if (scopeNow !== "close") {
+        // フォロー状態が分かる場合はそれで判定する。
+        const username = row.author?.username;
+        if (username) {
+          const userData = await fetcher(`/api/users/${encodeURIComponent(username)}`).catch(() => undefined);
+          if (userData && typeof userData.isFollowing === "boolean") {
+            if (userData.isFollowing) keepAsPlain();
+            else removeRow();
+            return;
+          }
         }
       }
       // フォロー状態が取れない場合のフォールバック: 投稿1件を再取得し、
       // 返ってくれば素の行として残し、返ってこなければ外す。
-      const refetched = await fetcher(`/api/posts?scope=ids&ids=${encodeURIComponent(row.id)}`).catch(() => undefined);
-      if (Array.isArray(refetched) && refetched.length > 0) {
-        const plain = refetched[0];
+      // 2026-12-11 連続スイープ 0341 #5: 再取得の一時的な失敗時は素の行を残す
+      // (fail-open)。従来は失敗時に removeRow() し、まだ見られるはずの行を消していた。
+      const refetched = await refetchSinglePost(row.id);
+      if (refetched === null) {
+        keepAsPlain();
+      } else if (refetched.visible) {
+        const plain = refetched.post;
         setPosts((prev) => {
           if (!prev) return prev;
           return sortFeedRows(prev.map((p: any) => (p.repostId === removedId ? plain : p)));
@@ -940,14 +1038,28 @@ export default function HomePage() {
       // scope=ids は可視性で弾かれる投稿を返さないため、返ってくれば残し、
       // 返ってこなければ外す (フォロー／親しい友達の判定をクライアントで
       // 持つ必要がない)。
-      const refetched = await fetcher(`/api/posts?scope=ids&ids=${encodeURIComponent(narrowedId)}`).catch(() => undefined);
-      const stillVisible = Array.isArray(refetched) && refetched.length > 0;
-      const freshPost = stillVisible ? refetched[0] : null;
+      // 2026-12-11 連続スイープ 0341 #5: 再取得の一時的な失敗時 (429 等) は
+      // 行を残す (fail-open)。従来は失敗を「見えなくなった」と扱い、まだ見られる
+      // はずの行を手動更新まで消していた。
+      const refetched = await refetchSinglePost(narrowedId);
+      if (refetched === null) return;
+      const stillVisible = refetched.visible;
+      const freshPost = stillVisible ? refetched.post : null;
       setPosts((prev) => {
         // 2026-11-29 19:41 #1: 読込中 (posts: null) は null のまま返す。
         if (!prev) return prev;
-        return prev.flatMap((p: any) => {
-          if (p.id === narrowedId) return stillVisible ? [freshPost] : [];
+        // 2026-12-09 19:41 #7: 置き換え後に _sortAt 降順へ並べ直す。
+        return sortFeedRows(prev.flatMap((p: any) => {
+          if (p.id === narrowedId) {
+            if (!stillVisible) return [];
+            // リポスト行だった場合はリポスト情報を引き継ぐ (素の投稿に
+            // 化けてリポスト時刻の位置に残るのを防ぐ。_sortAt は
+            // リポスト時刻のままなので位置も変わらない)。
+            if (p.repostId) {
+              return [{ ...freshPost, repostedBy: p.repostedBy, repostId: p.repostId, _sortAt: p._sortAt }];
+            }
+            return [freshPost];
+          }
           // 03:41 #3: 引用先の限定化は、見られなくなった引用ブロックだけ隠す。
           // 見られる場合は引用ブロックを最新化する。
           // 2026-11-24 19:41 #3: 見られなくなった場合は quoteHidden: true
@@ -956,7 +1068,7 @@ export default function HomePage() {
             return stillVisible ? [{ ...p, quotePost: freshPost }] : [{ ...p, quotePost: null, quoteHidden: true }];
           }
           return [p];
-        });
+        }));
       });
     };
     const onUpdated = (updated: any) => {
@@ -971,15 +1083,26 @@ export default function HomePage() {
               ...updated,
               // 2026-12-08 0341 #2: 編集配信は _count.replies を載せない
               // (生件数のため)。配信に replies が無いときは手元の可視件数を
-              // 残す。返信削除時の親件数更新は replies 付きで届くため上書きする。
+              // 残す。返信削除時も 2026-12-11 連続スイープ 0341 #4 で replies を
+              // 載せなくなったため、削除直後は手元の件数のまま次回取得で直る。
               _count: updated._count
                 ? { ...updated._count, replies: updated._count.replies ?? p._count?.replies }
                 : p._count,
-              // 配信に含まれない集計値は手元のものを残す (reactions 等)。
-              reactions: updated.reactions ?? p.reactions,
-              liked: updated.liked ?? p.liked,
+              // 2026-12-10 連続スイープ 1941 #1: 編集配信の reactions /
+              // liked は編集者のもので、閲覧者の reacted を上書きしては
+              // いけない。編集でリアクションは変わらないため手元のものを
+              // 常に残す (0341 #5 の poll.myVotes 温存と同型。配信側でも
+              // 除去済みだが、他経路の pushPostUpdated に備えた両面修正)。
+              reactions: p.reactions,
+              liked: p.liked,
               reposted: updated.reposted ?? p.reposted,
               bookmarked: updated.bookmarked ?? p.bookmarked,
+              // 2026-12-09 19:41 #5: 配信される poll は配信側で myVotes が
+              // 空にされているため、手元の自分の票を残す (丸ごと上書きすると
+              // 投票済みの閲覧者の票表示が消え、投票フォームに戻ってしまう)。
+              poll: updated.poll
+                ? { ...updated.poll, myVotes: p.poll?.myVotes ?? updated.poll.myVotes }
+                : p.poll,
             };
             // 11:41 #23: 編集でミュートワード等を含むようになったら行を外す
             // (onNew と同じ isHiddenPost 判定。本文・引用・投票文が対象)。
@@ -993,11 +1116,20 @@ export default function HomePage() {
             const mergedQuote = {
               ...p.quotePost,
               ...updated,
+              // 2026-12-10 連続スイープ 1941 #1: 引用先の編集配信もトップと
+              // 同じく編集者の reactions / liked を含むため、手元のものを残す。
+              reactions: p.quotePost?.reactions,
+              liked: p.quotePost?.liked,
               // 2026-12-08 0341 #2: 編集配信は _count.replies を載せないため、
               // 無いときは引用元の手元の可視件数を残す (上と同じ)。
               _count: updated._count
                 ? { ...updated._count, replies: updated._count.replies ?? p.quotePost?._count?.replies }
                 : p.quotePost?._count,
+              // 2026-12-09 19:41 #5: 引用先の投票もトップと同じく手元の
+              // 自分の票を残す (配信側で myVotes が空にされているため)。
+              poll: updated.poll
+                ? { ...updated.poll, myVotes: p.quotePost?.poll?.myVotes ?? updated.poll.myVotes }
+                : p.quotePost?.poll,
             };
             // 11:41 #23: 引用先の編集で引用文がミュートワード等を含む
             // ようになった場合も、その引用を含む行を外す。
@@ -1042,8 +1174,10 @@ export default function HomePage() {
   // ピルをタップしたときだけ新着を先頭へ反映し、最上部へスクロールする。
   const showNewPosts = useCallback(async () => {
     // 2026-11-23 日次 #5: ピルは refresh の成功時に消える (失敗時は残す)。
-    await refresh();
-    scrollRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+    // 2026-12-09 19:41 #12: refresh の失敗時はスクロールしない (失敗した
+    // のに古い一覧の先頭へ飛ぶとスクロール位置を失う。ピルは残るため再試行できる)。
+    const ok = await refresh();
+    if (ok) scrollRef.current?.scrollTo({ top: 0, behavior: "smooth" });
   }, [refresh]);
 
   // 2026-12-07 日次 #10: 既にアクティブなタブを再タップしたら、先頭へ
@@ -1212,7 +1346,9 @@ export default function HomePage() {
         {!posts && <TimelineSkeleton />}
         {/* 2026-11-23 1141 #6: 投稿はあるが全件ミュートワード等で弾かれた
             ときは、下の注記だけを出し「まだ投稿がありません」は出さない。 */}
-        {visiblePosts?.length === 0 && !feedError && (!posts || posts.length === 0) && (
+        {/* 2026-12-09 19:41 #14: hasMore が true のときは空表示を出さず、
+            下のセンチネルで続きを読み込む (1 ページ目が 0 件でも奥に投稿がある)。 */}
+        {visiblePosts?.length === 0 && !feedError && (!posts || posts.length === 0) && !hasMore && (
           <EmptyState
             art="🐳"
             title="まだ投稿がありません"
@@ -1246,7 +1382,10 @@ export default function HomePage() {
         })}
         {timelineWindow.bottomPad > 0 && <div aria-hidden style={{ height: timelineWindow.bottomPad }} />}
 
-        {posts && posts.length > 0 && (
+        {/* 2026-12-09 19:41 #14: 1 ページ目が 0 件でも hasMore が true なら
+            センチネルを出す (0 件＋hasMore のまま「まだ投稿がありません」
+            だけが出て「もっと見る」の手段が無くなっていた)。 */}
+        {posts && (posts.length > 0 || hasMore) && (
           <div ref={sentinelRef} className="py-6 flex items-center justify-center" />
         )}
       </div>
@@ -1303,6 +1442,9 @@ const RightSidebar = memo(function RightSidebar() {
   // B-45: ホーム右レールにもトレンド（話題の検索ページと同じ API）。
   const { data: trendingData } = useSWR("/api/trending/hashtags?limit=8", fetcher);
   const trending = trendingData?.trending || [];
+  // Wiki ピックアップ: Team A の /api/wiki/top (記事スコア順)。
+  const { data: wikiTopData } = useSWR("/api/wiki/top?limit=5", fetcher);
+  const wikiTop = wikiTopData?.articles || [];
 
   return (
     <aside className="right-rail hidden xl:block w-[360px] p-4 space-y-3 overflow-y-auto">
@@ -1365,6 +1507,29 @@ const RightSidebar = memo(function RightSidebar() {
                   </div>
                   <div className="text-muted text-xs">{t.postCount}件の投稿</div>
                 </div>
+              </Link>
+            ))}
+          </div>
+        </div>
+      )}
+      {wikiTop.length > 0 && (
+        <div className="card right-rail-card">
+          <div className="font-bold mb-2 flex items-center gap-1.5">
+            <BookOpen size={16} className="text-accent" />
+            <Link href="/wiki" className="hover:underline">
+              Wikiピックアップ
+            </Link>
+          </div>
+          <div className="space-y-0.5">
+            {wikiTop.map((a: any) => (
+              <Link
+                key={a.slug}
+                href={`/wiki/${encodeURIComponent(a.slug)}`}
+                className="block p-2 rounded hover:bg-tertiary transition-colors"
+              >
+                <div className="font-medium truncate text-sm">{a.title}</div>
+                {a.summary && <div className="text-muted text-xs truncate">{a.summary}</div>}
+                <div className="text-muted text-xs tabular-nums">{Number(a.viewCount || 0).toLocaleString()}回表示</div>
               </Link>
             ))}
           </div>

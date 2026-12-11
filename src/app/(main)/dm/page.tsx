@@ -36,6 +36,18 @@ function previewText(lastMessage: any): string {
   return "メッセージ";
 }
 
+// 2026-12-09 日次 #14: 名前未設定グループの表示名は自分を除く
+// (Discord と同じ。自分入りだと誰とのグループか分かりにくい)。
+// 自分しか残らない場合は "グループ" にする。
+function groupDisplayName(g: any, meId?: string): string {
+  if (g?.name) return g.name;
+  const names = (g?.members || [])
+    .filter((m: any) => m.user.id !== meId)
+    .map((m: any) => m.user.displayName)
+    .filter(Boolean);
+  return names.join(", ") || "グループ";
+}
+
 export default function DMListPage() {
   // DM一覧・グループ・申請はソケット (RealtimeConnector の refreshUnreadSoon)
   // で即時更新されるため、ポーリングは取りこぼし対策の保険のみ (10秒→30秒→60秒)。
@@ -46,6 +58,37 @@ export default function DMListPage() {
   const meId = meData?.id;
   const { data: requestsData, mutate: mutateRequests } = useSWR("/api/dm/requests", fetcher, { refreshInterval: 60000 });
   const requests: any[] = requestsData?.requests || [];
+  // 2026-12-10 連続スイープ 0541 #12 [Low]: 申請 101 件目以降。
+  // 「さらに表示」で before カーソル付きで次の 100 件を取り、末尾へ足す。
+  // SWR の1ページ目と重なった行は fromUser.id で除去する（承認で1ページ目
+  // が詰まって次ページの行が上がってきた場合の重複対策）。
+  const [extraRequests, setExtraRequests] = useState<any[]>([]);
+  const [extraRequestsHasMore, setExtraRequestsHasMore] = useState(false);
+  const [loadingMoreRequests, setLoadingMoreRequests] = useState(false);
+  const allRequests = useMemo(() => {
+    const seen = new Set(requests.map((r: any) => r.fromUser.id));
+    return [...requests, ...extraRequests.filter((r: any) => !seen.has(r.fromUser.id))];
+  }, [requests, extraRequests]);
+  const requestsHasMore = (requestsData?.hasMore ?? false) || extraRequestsHasMore;
+  const loadMoreRequests = async () => {
+    const last = allRequests[allRequests.length - 1];
+    if (!last || loadingMoreRequests || !requestsHasMore) return;
+    setLoadingMoreRequests(true);
+    try {
+      const r = await fetch(`/api/dm/requests?before=${encodeURIComponent(last.createdAt)}&beforeId=${encodeURIComponent(last.id)}`);
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok || !Array.isArray(d?.requests)) {
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "申請の読み込みに失敗しました", kind: "discord" } }));
+        return;
+      }
+      setExtraRequests((prev) => [...prev, ...d.requests]);
+      setExtraRequestsHasMore(!!d.hasMore);
+    } catch {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "申請の読み込みに失敗しました", kind: "discord" } }));
+    } finally {
+      setLoadingMoreRequests(false);
+    }
+  };
   const respondRequest = async (fromUserId: string, action: "accept" | "decline") => {
     // 2026-11-17 13:41 #3: 失敗時に無言にしない (05:41 #4 と同じトースト方式)。
     const notifyFailed = () => {
@@ -58,6 +101,10 @@ export default function DMListPage() {
         body: JSON.stringify({ fromUserId, action }),
       });
       if (res.ok) {
+        // 2026-12-10 連続スイープ 0541 #12: 処理済みの行が「さらに表示」
+        // で読んだ古いページに残っていたらそこからも消す（SWR の1ページ目
+        // だけ再取得しても古いページは残るため）。
+        setExtraRequests((prev) => prev.filter((r: any) => r.fromUser.id !== fromUserId));
         mutateRequests();
         mutate();
       } else {
@@ -92,12 +139,18 @@ export default function DMListPage() {
     };
     // 不在着信などの通話ログが更新されたら、DM一覧の「最新メッセージ」欄をすぐに更新する
     const onCallLog = () => { mutate(); };
+    // 2026-12-11 連続スイープ 1341 #5: 相手が最新メッセージを編集・削除
+    // したら一覧も即時更新する (RealtimeConnector が dm:edited /
+    // dm:deleted を app:dm-message-changed へ転送する)。
+    const onDmMessageChanged = () => { mutate(); };
     window.addEventListener("app:notification", handler);
     window.addEventListener("app:dm-call-log", onCallLog);
+    window.addEventListener("app:dm-message-changed", onDmMessageChanged);
     return () => {
       if (dmMutateTimer.current) clearTimeout(dmMutateTimer.current);
       window.removeEventListener("app:notification", handler);
       window.removeEventListener("app:dm-call-log", onCallLog);
+      window.removeEventListener("app:dm-message-changed", onDmMessageChanged);
     };
   }, [mutate, mutateGroups, mutateRequests]);
 
@@ -314,6 +367,10 @@ export default function DMListPage() {
   };
 
   const toggleDmMute = async (item: any) => {
+    // 2026-12-09 日次 #10: ミュート状態の取得前は無操作にする (ボタン側でも
+    // 無効化済み。取得前の "all" 決め打ちだと、ミュート済みの早押しが
+    // 状態を変えずにラベルだけ変わる)。
+    if (!menuDmLevelCache.current.has(item.id) && menuDmLevel === null) return;
     const current = menuDmLevelCache.current.get(item.id) ?? menuDmLevel ?? "all";
     const next = current === "none" ? "all" : "none";
     // 2026-11-17 13:41 #3: 失敗時に無言にしない (05:41 #4 と同じトースト方式)。
@@ -381,7 +438,7 @@ export default function DMListPage() {
   const menuTitle = menuItem
     ? menuItem.kind === "dm"
       ? menuItem.data.partner.displayName
-      : menuItem.data.name || menuItem.data.members?.map((m: any) => m.user.displayName).join(", ")
+      : groupDisplayName(menuItem.data, meId)
     : "";
   const menuGroupLevel = menuItem?.kind === "group" ? (menuItem.data.notifyLevel || "all") : null;
   const menuDmMuted = menuDmLevel === "none";
@@ -422,10 +479,10 @@ export default function DMListPage() {
           </Link>
         </div>
 
-        {requests.length > 0 && (
+        {allRequests.length > 0 && (
           <section className="discord-dm-section">
-            <div className="px-3 py-1.5 text-xs font-bold text-muted uppercase">メッセージ申請 ({requests.length})</div>
-            {requests.map((r: any) => (
+            <div className="px-3 py-1.5 text-xs font-bold text-muted uppercase">メッセージ申請 ({allRequests.length})</div>
+            {allRequests.map((r: any) => (
               <div key={r.fromUser.id} className="discord-dm-item">
                 <Avatar src={r.fromUser.avatarUrl} name={r.fromUser.displayName} size={40} className="shrink-0" />
                 <div className="min-w-0 flex-1">
@@ -441,6 +498,15 @@ export default function DMListPage() {
                 </div>
               </div>
             ))}
+            {/* 2026-12-10 連続スイープ 0541 #12: 100 件で打ち切られることを伝え、
+                「さらに表示」で古い申請へ辿る（API は before カーソル付き）。 */}
+            {requestsHasMore && (
+              <div className="px-2 pt-1">
+                <button type="button" className="btn-ghost border border-app text-xs w-full py-1.5 rounded-lg" onClick={() => void loadMoreRequests()} disabled={loadingMoreRequests}>
+                  {loadingMoreRequests ? "読み込み中…" : "さらに表示"}
+                </button>
+              </div>
+            )}
           </section>
         )}
 
@@ -449,7 +515,7 @@ export default function DMListPage() {
             filteredItems.map((item) => {
               if (item.kind === "group") {
                 const g = item.data;
-                const groupName = g.name || g.members?.map((m: any) => m.user.displayName).join(", ");
+                const groupName = groupDisplayName(g, meId);
                 const preview = g.messages?.[0] ? previewText(g.messages[0]) : "グループDM";
                 return (
                   <Link key={item.key} href={`/groups/${g.id}`} className="discord-dm-item group/dmitem relative"
@@ -480,7 +546,10 @@ export default function DMListPage() {
                             </span>
                           )}
                         </span>
-                        <span className="text-[11px] text-muted shrink-0">{g.members?.length || 0}人</span>
+                        {/* 2026-12-09 日次 #15: グループ行にも最終メッセージ時刻を
+                            表示する (DM行と同型)。メンバー数はツールチップへ移す。
+                            メッセージが無いグループは作成時刻を使う。 */}
+                        <span className="text-[11px] text-muted shrink-0" title={`${g.members?.length || 0}人のメンバー${g.messages?.[0] ? `・${new Date(g.messages[0].createdAt).toLocaleString("ja-JP")}` : ""}`}>{timeAgo(g.messages?.[0]?.createdAt ?? g.createdAt)}</span>
                       </div>
                       <div className={`text-sm truncate ${g.unreadCount > 0 ? "text-primary font-medium" : "text-muted"}`}>{preview}</div>
                     </div>
@@ -525,7 +594,11 @@ export default function DMListPage() {
                       </span>
                       <span className="text-[11px] text-muted shrink-0" title={new Date(c.lastMessage.createdAt).toLocaleString("ja-JP")}>{timeAgo(c.lastMessage.createdAt)}</span>
                     </div>
-                    <div className={`text-sm truncate ${dmActivity ? "text-muted" : c.lastMessage.isCall && c.lastMessage.callStatus === "missed" ? "discord-dm-preview-missed" : "text-muted"}`} title={dmActivity ? activityText(dmActivity) : undefined}>
+                    {/* 2026-12-10 連続スイープ 0541 #11 [Low]: 未読のときプレビューを
+                        太字・primary 色にする（グループ行と同型。従来は常に text-muted
+                        で、未読の合図が数字バッジだけだった）。不在着信の赤表示より
+                        未読を優先する。アクティビティ表示中は従来通り text-muted。 */}
+                    <div className={`text-sm truncate ${dmActivity ? "text-muted" : c.unreadCount > 0 ? "text-primary font-medium" : c.lastMessage.isCall && c.lastMessage.callStatus === "missed" ? "discord-dm-preview-missed" : "text-muted"}`} title={dmActivity ? activityText(dmActivity) : undefined}>
                       {/* 2026-11-22 1341 #11: imageUrl 単体のDMも「画像を送信しました」と表示する。 */}
                       {dmActivity
                         ? activityText(dmActivity)
@@ -589,8 +662,11 @@ export default function DMListPage() {
               {menuItem.isPinned ? <PinOff size={14} /> : <Pin size={14} />} {menuItem.isPinned ? "ピン留めを解除" : "ピン留めする"}
             </button>
             {menuItem.kind === "dm" ? (
-              <button className="w-full text-left px-3 py-1.5 hover:bg-tertiary flex items-center gap-2" onClick={() => { void toggleDmMute(menuItem); setMenu(null); }}>
-                {menuDmMuted ? <Bell size={14} /> : <BellOff size={14} />} {menuDmMuted ? "ミュートを解除" : "ミュートする"}
+              // 2026-12-09 日次 #10: ミュート状態の取得完了まで無効化し
+              // 「読み込み中…」と表示する。取得前は menuDmLevel が null で
+              // 常に「ミュートする」と出て、ミュート済みの早押しが無操作に見えた。
+              <button className="w-full text-left px-3 py-1.5 hover:bg-tertiary flex items-center gap-2 disabled:opacity-40 disabled:cursor-wait" disabled={menuDmLevel === null} onClick={() => { void toggleDmMute(menuItem); setMenu(null); }}>
+                {menuDmLevel === null ? null : menuDmMuted ? <Bell size={14} /> : <BellOff size={14} />} {menuDmLevel === null ? "読み込み中…" : menuDmMuted ? "ミュートを解除" : "ミュートする"}
               </button>
             ) : (
               <>

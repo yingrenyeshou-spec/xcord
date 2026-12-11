@@ -451,7 +451,11 @@ export function updateScoreRecord(key: string, value: number) {
     // クリッカーの累計は 2.1B をすぐに超え、ランキングが上限に張り付いていた)。
     const syncGame = SCORE_SYNC_GAMES[key];
     if (syncGame) {
-      syncResultToServer(syncGame, "draw", {
+      // 2026-12-11 日次スイープ #2/#19: ベストスコアの同期は「score」行で送る。
+      // 以前の "draw" 行は reportGameResult の win/loss 行と別行になり、
+      // played が 2 回数えられていた。score 行は集計で played に数えず、
+      // _max.score にだけ寄与する (leaderboard / my-ranks 側で対応済み)。
+      syncResultToServer(syncGame, "score", {
         record: { key, value: Math.min(value, 1e300) },
       });
     }
@@ -497,26 +501,88 @@ const RESULT_EVENT = "xcord:gameresult";
 //   比較できない。精度 (0〜10000 = 0.00〜100.00%) に正規化して送る。
 //   サーバーはリズムの旧 raw スコア行 (>10000) を集計から除く。
 // - クライアント側の "lose" はサーバー側の "loss" に読み替える。
-function syncResultToServer(game: GameKey, result: GameResult, options: RecordOptions) {
+// ---- スコア専用行と送信キュー (2026-12-11 日次スイープ #2/#19/#23) ----
+// "score" はベストスコアだけを運ぶ行。GameResult の win/lose/draw とは別で、
+// ローカルの XP・実績には一切関わらない (recordGameResult を通らない)。
+// 集計側は win/loss/draw だけを played に数え、_max.score は全行から取る。
+type ServerResult = GameResult | "score";
+
+const RESULT_QUEUE_KEY = "xcord:game-result-queue-v1";
+
+type QueuedResult = { game: GameKey; result: string; score?: number; opponentId?: string; difficulty?: string };
+
+function loadResultQueue(): QueuedResult[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = window.localStorage.getItem(RESULT_QUEUE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? parsed.filter((e) => e && typeof e.game === "string" && typeof e.result === "string")
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveResultQueue(queue: QueuedResult[]) {
+  if (typeof window === "undefined") return;
+  try {
+    if (queue.length === 0) window.localStorage.removeItem(RESULT_QUEUE_KEY);
+    else window.localStorage.setItem(RESULT_QUEUE_KEY, JSON.stringify(queue.slice(-50)));
+  } catch {
+    /* キュー保存に失敗してもローカル戦績には影響しない */
+  }
+}
+
+// #23: 送信結果を確認する。失敗時は 1 回だけ 3 秒後に再試行し、
+// それでもダメなら localStorage にキューして次回送信時に送り直す。
+// (以前は fire-and-forget で 429/401/500 を黙って捨てていた。)
+function postGameResult(body: QueuedResult, attempt = 0): void {
+  if (typeof window === "undefined" || typeof fetch !== "function") return;
+  const onFailure = () => {
+    if (attempt === 0) {
+      setTimeout(() => postGameResult(body, 1), 3000);
+    } else {
+      saveResultQueue([...loadResultQueue(), body]);
+    }
+  };
+  try {
+    fetch("/api/games/results", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    })
+      .then((res) => {
+        if (!res.ok) onFailure();
+      })
+      .catch(onFailure);
+  } catch {
+    onFailure();
+  }
+}
+
+function flushResultQueue(): void {
+  const queue = loadResultQueue();
+  if (queue.length === 0) return;
+  saveResultQueue([]);
+  for (const body of queue) postGameResult(body);
+}
+
+function syncResultToServer(game: GameKey, result: ServerResult, options: RecordOptions) {
   if (typeof window === "undefined" || typeof fetch !== "function") return;
   const resultForServer = result === "lose" ? "loss" : result;
   const post = (score: number | undefined) => {
-    try {
-      fetch("/api/games/results", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          game,
-          result: resultForServer,
-          ...(score !== undefined ? { score } : {}),
-          // 難易度は minesweeper のときだけ送る (他ゲームの行に reason を付けない)。
-          ...(game === "minesweeper" && options.difficulty ? { difficulty: options.difficulty } : {}),
-          ...(options.opponentId ? { opponentId: options.opponentId } : {}),
-        }),
-      }).catch(() => {});
-    } catch {
-      /* 送信できなくてもローカル戦績には影響しない */
-    }
+    // 溜まっている失敗分を先に送り直す。
+    flushResultQueue();
+    postGameResult({
+      game,
+      result: resultForServer,
+      ...(score !== undefined ? { score } : {}),
+      // 難易度は minesweeper のときだけ送る (他ゲームの行に reason を付けない)。
+      ...(game === "minesweeper" && options.difficulty ? { difficulty: options.difficulty } : {}),
+      ...(options.opponentId ? { opponentId: options.opponentId } : {}),
+    });
   };
   let score: number | undefined;
   const rec = options.record;

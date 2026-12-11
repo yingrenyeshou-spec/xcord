@@ -5,6 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { pushDmReaction } from "@/lib/realtimeNotify";
 import { notExpiredWhere } from "@/lib/dmPrivacy";
 import { isRateLimited } from "@/lib/rateLimit";
+import { isJsonBodyTooLargeError, parseJsonBody } from "@/lib/safeJson";
 import { isValidReactionEmoji } from "@/lib/validation";
 import { isSuperEmoji, SUPER_DAILY_LIMIT } from "@/lib/superReaction";
 import { checkSuperDailyLimit } from "@/lib/superReactionServer";
@@ -24,7 +25,15 @@ export async function POST(req: Request, context: { params: Promise<{ userId: st
   if (isRateLimited(`dm-reaction:${session.user.id}`, 40, 30_000)) {
     return NextResponse.json({ error: "リアクションが多すぎます。少し待ってください" }, { status: 429 });
   }
-  const body = await req.json().catch(() => ({}));
+  // 2026-12-09 日次 #12: 生 req.json() を parseJsonBody に寄せる (1MB 上限・413)。
+  // DM編集ルートと同じ方式。パース失敗時は {} 扱いで下のパラメータ不足 400 に流す。
+  let body: any;
+  try {
+    body = (await parseJsonBody(req)) ?? {};
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    throw e;
+  }
   const emoji = String(body.emoji || "").trim().slice(0, 16);
   const messageId = String(body.messageId || "");
   if (!emoji || !messageId) return NextResponse.json({ error: "パラメータ不足" }, { status: 400 });

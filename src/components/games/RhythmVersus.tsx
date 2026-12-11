@@ -194,6 +194,9 @@ export default function RhythmVersus() {
   const [sabotagePending, setSabotagePending] = useState(false);
   // 自分の結果 (onRes のクロージャから読む用)。
   const myResultRef = useRef<RhythmVersusResult | null>(null);
+  // #14 (2026-12-11 日次スイープ): 試合単位の報告ガード。onRes はソケットの
+  // 再送・遅延で複数回届くことがあり、handleMyFinish (没収時) とも重なる。
+  const reportedRef = useRef(false);
   // 没収が先に届いたときの待ち (自分の finish で勝ちが決まる)。
   const pendingForfeitRef = useRef<{ winner: 1 | 2 | 0 | null; slot: number; reason: string } | null>(null);
   const vphaseRef = useRef<VPhase>("lobby");
@@ -223,6 +226,8 @@ export default function RhythmVersus() {
     setMyResult(null);
     setOppResult(null);
     setFinalResult(null);
+    // #14: 再戦・ロビー戻りで報告フラグをリセットする (新しい試合単位)。
+    reportedRef.current = false;
     setIWantRematch(false);
     setOppWantRematch(false);
     setPeerLeft(false);
@@ -309,6 +314,9 @@ export default function RhythmVersus() {
       forfeit?: { slot: number; reason: string } | null;
     }) => {
       if (!r || r.roomId !== getRoomId()) return;
+      // #14 (2026-12-11 日次スイープ): 報告は 1 試合 1 回だけ。遅れて届いた古い結果
+      // (再送) が再戦を途中で終わらせないよう、報告済みなら何もしない。
+      if (reportedRef.current) return;
       const slot = mySlotRef.current;
       const myLocal = myResultRef.current;
       const mine = slot === 1 ? (r.host ?? myLocal) : (r.guest ?? myLocal);
@@ -327,6 +335,10 @@ export default function RhythmVersus() {
         setPeerLeft(true);
         return;
       }
+      // #14: 没収以外は両者揃ってから送られる (server.js rhythmVersusEmitResult)。
+      // 自分の結果がまだ無い時点の非没収結果は前試合の古いものとして無視する
+      // (再戦中に結果画面へ飛ばされないように。setFinalResult より前に弾く)。
+      if (!r.forfeit && !myLocal) return;
       setFinalResult({
         host: slot === 1 ? mine : r.host,
         guest: slot === 2 ? mine : r.guest,
@@ -337,6 +349,8 @@ export default function RhythmVersus() {
       setForfeitPending(false);
       pendingForfeitRef.current = null;
       if (!mine) return;
+      // #14: この試合の報告はここで 1 回だけ。
+      reportedRef.current = true;
       // 勝敗はサーバーの winner を使う (同点は "draw")。winner が無い
       // 古い結果だけフォールバックでスコア比較する (同点は draw)。
       if (winnerSlot === 0) {
@@ -537,7 +551,11 @@ export default function RhythmVersus() {
         forfeit: { slot: fin.slot, reason: fin.reason },
       });
       setVphase("result");
-      reportGameResult("rhythm-versus", winnerSlot === null || winnerSlot === slot ? "win" : "lose");
+      // #14: 没収時の報告も 1 試合 1 回だけ (onRes との重複防止)。
+      if (!reportedRef.current) {
+        reportedRef.current = true;
+        reportGameResult("rhythm-versus", winnerSlot === null || winnerSlot === slot ? "win" : "lose");
+      }
     }
   }, []);
   const handleQuit = useCallback(() => {

@@ -99,6 +99,10 @@ export async function POST(req: Request) {
 export async function DELETE() {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  // 2026-12-11 連続スイープ 0941 #10: ノート全削除は 10回/分まで (作成 POST には 10回/10分あり)。
+  if (isRateLimited(`note:delete-all:${session.user.id}`, 10, 60_000)) {
+    return NextResponse.json({ error: "操作が多すぎます。少し待ってください" }, { status: 429 });
+  }
 
   try {
     await prisma.note.deleteMany({ where: { authorId: session.user.id } });

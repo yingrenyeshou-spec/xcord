@@ -80,7 +80,11 @@ export async function GET(req: Request, context: { params: Promise<{ username: s
   // JWT の isAdmin クレームは降格後も最大 30 日残るため、鍵アカウントの閲覧可否に
   // 使う管理者判定は DB で再確認する (クレームが管理者のときだけ照会)。
   const isLiveAdmin = session?.user?.isAdmin ? !!(await requireAdminSession()) : false;
-  const canViewPosts = !user.isPrivate || isLiveAdmin || meId === user.id || isFollowing;
+  // 2026-12-10 連続スイープ 0741 #5: ブロックされた閲覧者は投稿を見られない。
+  // 従来は blockedByThem を見ず、公開アカウントだと canViewPosts が true に
+  // なり、ヘッダーは「N件の投稿」なのに一覧 API はサーバー側除外で [] を
+  // 返す自己矛盾になっていた（鍵アカウントと同じ扱いにする）。
+  const canViewPosts = (!user.isPrivate || isLiveAdmin || meId === user.id || isFollowing) && !blockedByThem;
 
   // 2026-11-26 日次 Team C #4: ブロックされた相手にはプロフィール上部
   // (bio・誕生日・SNS・場所) を返さない。投稿だけ隠れても bio 等が丸見えでは
@@ -118,8 +122,20 @@ export async function GET(req: Request, context: { params: Promise<{ username: s
       })()
     : null;
 
+  // 2026-12-10 日次 #18: ヘッダーの投稿数にはリポストも含める。
+  // 投稿タブ（scope=user）は自作投稿＋リポストを混ぜて返すため、
+  // 自作投稿だけの _count.posts では件数と行数が食い違った。
+  // 削除された元投稿のリポストはタブにも出ないため数えない。
+  // 2026-12-11 連続スイープ 0741 #3: 自分の投稿のリポストも数えない。
+  // タブ側は dedupeIntoCollected が投稿 id で重複除去し、自作投稿＋
+  // そのリポストを1行に畳むため、数えるとヘッダーだけ2件増える。
+  // ブロックされた閲覧者への表示は変えない（0741 #5 の canViewPosts・
+  // visibleUser のゲートはそのまま）。
+  const repostCount = await prisma.repost.count({ where: { userId: user.id, post: { deletedAt: null, authorId: { not: user.id } } } });
+
   return NextResponse.json({
     ...visibleUser,
+    _count: { ...visibleUser._count, posts: visibleUser._count.posts + repostCount },
     birthday: visibleBirthday,
     isFollowing,
     followRequested,

@@ -6,6 +6,7 @@ import { hasServerPermission } from "@/lib/permissions";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 import { safeHref } from "@/lib/safeHref";
 import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
+import { isRateLimited } from "@/lib/rateLimit";
 
 // Nitro相当の絵文字枠拡張を全員に無料開放(30→50)
 const MAX_EMOJI_PER_SERVER = 50;
@@ -50,6 +51,10 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  // 2026-12-11 連続スイープ 0141 #3: 絵文字の追加は 10回/分まで (作成系の兄弟ルートと同じ)
+  if (isRateLimited(`server-emoji-create:${session.user.id}`, 10, 60_000)) {
+    return NextResponse.json({ error: "操作が多すぎます。少し待ってください" }, { status: 429 });
+  }
 
   const check = await ensureCanManageEmojis(params.id, session.user.id);
   if (!check.ok) return NextResponse.json({ error: check.error }, { status: check.status });

@@ -156,5 +156,11 @@ export function applyOnlineSnapshot(
         : snap.winnerSlot === mySlot
           ? state.player.id
           : (state.bots[0]?.id ?? null);
+    // #20 (2026-12-11 日次スイープ): 対決終了時の順位を入れる。以前は placement が
+    // 書かれず、FortniteGame.tsx のフォールバック (aliveCount) で両者 #1 になっていた。
+    // winnerSlot が無い場合 (引き分け等) は触らず、従来のフォールバックに任せる。
+    if (typeof snap.winnerSlot === "number") {
+      state.stats.placement = snap.winnerSlot === mySlot ? 1 : 2;
+    }
   }
 }

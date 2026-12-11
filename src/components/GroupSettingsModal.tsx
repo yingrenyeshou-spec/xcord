@@ -1,6 +1,6 @@
 "use client";
 import { useRef, useState } from "react";
-import { X, Camera, Lock, Users } from "lucide-react";
+import { X, Camera, Lock, Users, Crown } from "lucide-react";
 import { compressImage } from "@/lib/upload";
 import Avatar from "./Avatar";
 
@@ -26,6 +26,10 @@ export default function GroupSettingsModal({
   const [saving, setSaving] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState("");
+  // 2026-12-11 連続スイープ 1341 #8: オーナー譲渡 (オーナーのみ)。
+  const [transferUserId, setTransferUserId] = useState("");
+  const [transferring, setTransferring] = useState(false);
+  const [transferError, setTransferError] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
 
   const memberCount = group.members?.length || 0;
@@ -46,6 +50,31 @@ export default function GroupSettingsModal({
   // 2026-11-23 2141 #10: 一般メンバーは名前・アイコンも招待制限も変更
   // できず、送る body が {} になって API が 400 になる。変更できる項目が
   // 無いのに保存ボタンだけ生きていたため、送らずに閉じる (ボタンも無効化)。
+  const transferCandidates = (group.members || []).filter((m: any) => m.user?.id && m.user.id !== group.creatorId);
+  const transferOwner = async () => {
+    const target = transferCandidates.find((m: any) => m.user.id === transferUserId);
+    if (!target) return;
+    const label = target.user.displayName || target.user.username || target.user.id;
+    if (!window.confirm(`${label} にグループのオーナーを譲渡しますか？あなたは管理人として残ります。`)) return;
+    setTransferring(true);
+    setTransferError("");
+    try {
+      const res = await fetch(`/api/groups/${group.id}/transfer`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ userId: transferUserId }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "譲渡に失敗しました");
+      onSaved(data);
+      onClose();
+    } catch (e) {
+      setTransferError(e instanceof Error ? e.message : "譲渡に失敗しました");
+    } finally {
+      setTransferring(false);
+    }
+  };
+
   const nothingEditable = !canEditProfile && !isOwner;
   const save = async () => {
     if (nothingEditable) {
@@ -160,6 +189,42 @@ export default function GroupSettingsModal({
             </button>
           </div>
         </div>
+
+        {isOwner && (
+          <div className="border-t border-app pt-3">
+            <div className="text-sm font-medium flex items-center gap-1.5">
+              <Crown size={13} className="text-amber-400" /> オーナーを譲渡する
+            </div>
+            <div className="text-xs text-muted mt-0.5 mb-2">
+              オーナーを他のメンバーに譲渡します。あなたは管理人として残ります。
+            </div>
+            <div className="flex gap-2">
+              <select
+                className="input flex-1 min-w-0"
+                value={transferUserId}
+                onChange={(e) => setTransferUserId(e.target.value)}
+                disabled={transferring}
+              >
+                <option value="">譲渡先を選択</option>
+                {transferCandidates.map((m: any) => (
+                  <option key={m.user.id} value={m.user.id}>
+                    {m.user.displayName || m.user.username}
+                    {m.isAdmin ? "（管理人）" : ""}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={transferOwner}
+                disabled={!transferUserId || transferring}
+                className="btn text-sm shrink-0 disabled:opacity-50"
+              >
+                {transferring ? "譲渡中..." : "譲渡する"}
+              </button>
+            </div>
+            {transferError && <div className="text-sm text-red-400 mt-2">{transferError}</div>}
+          </div>
+        )}
 
         {error && <div className="text-sm text-red-400">{error}</div>}
         {nothingEditable && (

@@ -11,6 +11,7 @@ import { usePeerVolume } from "@/hooks/usePeerVolume";
 import { useMicLevel, speakingRingStyle } from "@/hooks/useVoiceActivity";
 import { formatCallDuration } from "@/lib/voiceFormat";
 import VoiceCallEvents from "@/components/VoiceCallEvents";
+import CallDeviceSettings from "@/components/CallDeviceSettings";
 
 function PeerTile({ peer, focused, onFocus }: { peer: VoicePeer; focused?: boolean; onFocus?: () => void }) {
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -138,6 +139,7 @@ export default function GroupCallPanel({
     deafened, callElapsedSec,
     join, leave, toggleVideo, toggleAudio, toggleScreenShare, toggleDeafen,
     noiseSuppression, toggleNoiseSuppression, pttEnabled, setPttEnabled, pttActive,
+    switchAudioInput, switchVideoInput,
     channelId: activeChannelId,
   } = useVoiceCall();
   // D5: タイルのフォーカス切替（Discord同様、タイルをクリックで大きく表示）。
@@ -232,7 +234,7 @@ export default function GroupCallPanel({
         </div>
       </div>
       <div className="p-4 border-t border-app bg-primary flex items-center justify-center gap-3">
-        <button onClick={toggleAudio} disabled={pttEnabled} className={`w-11 h-11 rounded-full flex items-center justify-center disabled:opacity-60 ${pttEnabled ? (pttActive ? "bg-emerald-500 text-white" : "bg-red-500 text-white") : (audioEnabled ? "bg-secondary" : "bg-red-500 text-white")}`} title={pttEnabled ? "プッシュトゥトーク中（Vキーで話す）" : (audioEnabled ? "マイクをミュート" : "ミュート解除")}>
+        <button onClick={toggleAudio} disabled={deafened || pttEnabled} className={`w-11 h-11 rounded-full flex items-center justify-center disabled:opacity-60 ${pttEnabled ? (pttActive ? "bg-emerald-500 text-white" : "bg-red-500 text-white") : (audioEnabled ? "bg-secondary" : "bg-red-500 text-white")}`} title={pttEnabled ? "プッシュトゥトーク中（Vキーで話す）" : (audioEnabled ? "マイクをミュート" : "ミュート解除")}>
           {pttEnabled ? (pttActive ? <Mic size={18} /> : <MicOff size={18} />) : (audioEnabled ? <Mic size={18} /> : <MicOff size={18} />)}
         </button>
         <button onClick={() => void toggleNoiseSuppression()} className={`w-11 h-11 rounded-full flex items-center justify-center ${noiseSuppression ? "bg-secondary" : "bg-tertiary text-muted"}`} title={noiseSuppression ? "ノイズ抑制：オン" : "ノイズ抑制：オフ"}>
@@ -244,6 +246,8 @@ export default function GroupCallPanel({
         <button onClick={() => setPttEnabled(!pttEnabled)} className={`w-11 h-11 rounded-full flex items-center justify-center ${pttEnabled ? "accent-bg text-white" : "bg-secondary"}`} title="プッシュトゥトーク（Vキーを押している間だけ話す）">
           <Keyboard size={18} />
         </button>
+        {/* 2026-12-10 連続スイープ 0541 通話 #15: デバイス選択。 */}
+        <CallDeviceSettings onSwitchAudio={switchAudioInput} onSwitchVideo={switchVideoInput} />
         <button onClick={toggleVideo} className={`w-11 h-11 rounded-full flex items-center justify-center ${videoEnabled ? "bg-secondary" : "bg-tertiary text-muted"}`} title={videoEnabled ? "カメラをオフ" : "カメラをオン"}>
           {videoEnabled ? <Video size={18} /> : <VideoOff size={18} />}
         </button>

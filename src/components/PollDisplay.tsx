@@ -33,7 +33,17 @@ export default function PollDisplay({ poll: initial, readOnly = false }: { poll:
   // changingVote は投票が切り替わったときだけ戻す (再取得で編集中に
   // 結果表示へ戻されるのを防ぐ)。
   useEffect(() => {
-    setPoll(initial);
+    // 2026-12-10 連続スイープ 0341 #4: poll:updated 配信の poll は
+    // myVotes が空 (投票者の myVotes を全員へ送ると全員が投票済み扱いに
+    // なるためサーバー側で空にしてある)。そのまま setPoll(initial) すると、
+    // このカードで投票した直後の自分の myVotes が消えて投票フォームに
+    // 戻ってしまう。initial.myVotes に値があるときはサーバー値を優先し、
+    // 空のときだけローカルの myVotes (自分の投票) を温存する。
+    // (投票の変更は submit が先に setPoll するため、温存されるのは新しい方)。
+    setPoll((prev) => ({
+      ...initial,
+      myVotes: initial.myVotes.length > 0 ? initial.myVotes : prev.myVotes,
+    }));
     if (prevPollIdRef.current !== initial.id) {
       prevPollIdRef.current = initial.id;
       setChangingVote(false);

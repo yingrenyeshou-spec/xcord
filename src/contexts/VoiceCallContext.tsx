@@ -49,7 +49,7 @@ interface VoiceCallContextValue {
     name: string,
     video: boolean,
     extras?: { displayName?: string; avatarUrl?: string }
-  ) => Promise<void>;
+  ) => Promise<boolean>;
   leave: () => void;
   toggleVideo: () => void;
   toggleAudio: () => void;
@@ -58,6 +58,10 @@ interface VoiceCallContextValue {
    * ゲームが無い場合は toggleScreenShare＝ピッカーにフォールバック）。 */
   shareGameScreen: () => void;
   toggleDeafen: () => void;
+  /** 2026-12-10 連続スイープ 0541 通話 #15: 通話中のマイク／カメラ切替
+   * （replaceTrack で差し替え。失敗しても通話は続く）。 */
+  switchAudioInput: (deviceId: string) => Promise<boolean>;
+  switchVideoInput: (deviceId: string) => Promise<boolean>;
 }
 
 const VoiceCallContext = createContext<VoiceCallContextValue | null>(null);
@@ -72,6 +76,10 @@ export function VoiceCallProvider({ children }: { children: React.ReactNode }) {
   const meId = (session?.user as any)?.id as string | undefined;
   const [target, setTarget] = useState<VoiceCallTarget | null>(null);
   const targetRef = useRef<VoiceCallTarget | null>(null);
+  // 2026-12-10 連続スイープ 1341 通話 #12: 参加処理中の参加先。
+  // voice.joining は state のため反映が遅れることがあるので、参加処理の
+  // 実行中はここに同期的に先を記録しておく (join() の二重参加ガード用)。
+  const pendingJoinRef = useRef<string | null>(null);
   // D5: toggleDeafen・再接続時の再送から最新のデフン状態を読むための ref。
   const deafenedRef = useRef(false);
   // D5: 通話の経過時間。参加した瞬間を起点に1秒刻みで進める。
@@ -242,20 +250,33 @@ export function VoiceCallProvider({ children }: { children: React.ReactNode }) {
       throw new Error("dm-call-active");
     }
     // 参加処理の実行中は二重参加を防ぐため何もしない（対象チャンネルの上書きもしない）。
-    if (voice.joining) return;
+    // 2026-12-10 連続スイープ 1341 通話 #12: 別チャンネルへの参加処理中に
+    // GroupCallPanel を開くと、従来の無言 return ではパネルが閉じず、別
+    // チャンネルの参加者がグループ名で表示された。別チャンネルへの参加
+    // 処理中は throw し、GroupCallPanel の .catch が onClose() する。
+    // 同じチャンネルへの参加処理中 (StrictMode の二重 effect 等) は
+    // false を返し、パネルは開いたまま完了を待つ。voice.joining は state
+    // のため反映が遅れることがあるので、同期的に立つ pendingJoinRef も見る。
+    if (voice.joining || pendingJoinRef.current) {
+      if (pendingJoinRef.current && pendingJoinRef.current !== nextTarget.channelId) {
+        throw new Error("voice-joining-other");
+      }
+      return false;
+    }
     // チャンネルが変わるのでスピーカー状態の変化検出をリセットする。
     prevSpeakerRef.current = null;
     // 既に別のボイスチャンネルに参加中の場合は、そちらを離脱してから新しいチャンネルに参加する
     if (voice.joined && targetRef.current && targetRef.current.channelId !== nextTarget.channelId) {
       voice.leave();
     }
+    pendingJoinRef.current = nextTarget.channelId;
     try {
       // 2026-12-04 1341 #10: voice.join() が false (別の参加処理が実行中)
       // を返したら対象を書き換えずに帰る。従来は join の前に targetRef／
       // setTarget を書き換えていたため、実際は A に残ったまま表示だけ B
       // になる二重参加が起きた。target の確定は参加成功の後で行う。
       const ok = await voice.join(nextTarget.channelId, userId, name, video, extras);
-      if (!ok) return;
+      if (!ok) return false;
       targetRef.current = nextTarget;
       setTarget(nextTarget);
       lastJoinRef.current = { userId, name, video, extras };
@@ -264,6 +285,7 @@ export function VoiceCallProvider({ children }: { children: React.ReactNode }) {
       if (deafenedRef.current) {
         getSocket().emit("voice:toggle-deafen", { channelId: nextTarget.channelId, deafened: true });
       }
+      return true;
     } catch (e) {
       // 参加に失敗したら対象を戻す（VoiceStatusBar 等に残らないようにする）。
       targetRef.current = null;
@@ -284,6 +306,11 @@ export function VoiceCallProvider({ children }: { children: React.ReactNode }) {
         }));
       }
       throw e;
+    } finally {
+      // 2026-12-10 連続スイープ 1341 通話 #12: 参加処理の終了 (成功・
+      // 失敗・false のいずれでも) で参加先の記録を消す。消さないと次の
+      // 参加が別チャンネル扱いで throw され続ける。
+      pendingJoinRef.current = null;
     }
   }, [voice]);
 
@@ -387,13 +414,18 @@ export function VoiceCallProvider({ children }: { children: React.ReactNode }) {
     };
   }, [leave]);
 
-  // 2026-12-07 blitz I班 #9: デフン中の手動ミュート操作を覚えておく。
-  // 覚えないとデフン解除時にミュート前の状態へ戻され、手動ミュートが
-  // 勝手に解除される。ボタン経路（VoiceStatusBar・GroupCallPanel・
-  // チャンネル画面）はこのラッパーを通る。toggleDeafen 自身は生の
+  // 2026-12-07 blitz I班 #9 → 2026-12-10 連続スイープ 1341 通話 #8:
+  // デフン中はマイクボタンが無効化され、ラッパーでも弾くため、デフン中の
+  // 手動ミュート操作は発生しない。デフン解除時の復帰はデフン開始時に
+  // toggleDeafen が記録した値を使う (calls-hunt #9)。toggleDeafen 自身は生の
   // voice.toggleAudio() を呼ぶため、デフン開始時の記録は上書きされない。
   const toggleAudioWrapped = useCallback(() => {
-    if (deafenedRef.current) micWasOnBeforeDeafenRef.current = !voice.audioEnabled;
+    // 2026-12-10 連続スイープ 1341 通話 #8: デフン中はマイクボタンを
+    // 無効化する (各画面に disabled={deafened}) が、キーボードやイベント
+    // 経由の呼び出しに備えてここでも弾く。記録はしない: デフン解除時の
+    // 復帰はデフン開始時に記録した値を使う (calls-hunt #9)。toggleDeafen
+    // 自身は生の voice.toggleAudio() を呼ぶため影響を受けない。
+    if (deafenedRef.current) return;
     voice.toggleAudio();
   }, [voice]);
 
@@ -438,6 +470,8 @@ export function VoiceCallProvider({ children }: { children: React.ReactNode }) {
         leave,
         toggleVideo: voice.toggleVideo,
         toggleAudio: toggleAudioWrapped,
+        switchAudioInput: voice.switchAudioInput,
+        switchVideoInput: voice.switchVideoInput,
         toggleScreenShare: voice.toggleScreenShare,
         shareGameScreen: voice.shareGameScreen,
         toggleDeafen,

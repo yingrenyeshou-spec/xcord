@@ -2,11 +2,10 @@
 // A班がこれを使って UI (TetrisGame.tsx) から対戦する。
 // 契約: ~/workspace/xcord-impl/tetris-online-contract.md (暫定 v1)。
 // サーバーは server.js の tetris:* ハンドラ (インメモリ管理)。
-// 対戦結果の保存は既存の reportGameResult("tetris", ...) 経由
-// (/api/games/results・GameResult 流用。マイグレーションなし)。
+// 対戦結果の保存は TetrisOnline.tsx 側で行う (二重計上を防ぐため、
+// この net 層では reportGameResult を呼ばない。2026-12-11 日次 #24)。
 "use client";
 import { getSocket } from "@/lib/socket";
-import { reportGameResult } from "@/lib/gameStats";
 import type { Socket } from "socket.io-client";
 import type { RotationState, TetrominoKind } from "@/lib/tetrisEngine";
 
@@ -162,10 +161,8 @@ export class TetrisNetClient {
   private listeners = new Map<string, Set<(payload: never) => void>>();
   private boundHandlers = new Map<string, (payload: never) => void>();
   private matchId: string | null = null;
-  private myUserId: string | null = null;
   private stateSeq = 0;
   private garbageSeq = 0;
-  private resultReported = false;
   /** 直近の tetris:matched (queueTetris の戻り値用)。 */
   private lastMatched: TetrisMatchedInfo | null = null;
   private errorListeners = new Set<(message: string) => void>();
@@ -181,7 +178,6 @@ export class TetrisNetClient {
         opponent: info.opponent ?? null,
       };
       this.matchId = info.matchId;
-      this.resultReported = false;
     });
     // 再接続時の復帰: 試合中なら tetris:recover で同じ試合に戻る。
     this.socket.on("connect", () => {
@@ -255,8 +251,6 @@ export class TetrisNetClient {
             /* 1つの購読者の例外で他を止めない */
           }
         }
-        // tetris:result は対戦結果の保存もここで行う (既存 GameResult 流用)。
-        if (event === "tetris:result") this.handleResult(payload as unknown as TetrisMatchResult);
       };
       this.boundHandlers.set(event, handler);
       this.onSocket(event, handler);
@@ -301,7 +295,6 @@ export class TetrisNetClient {
     const res = await emitAck(this.socket, "tetris:create-room", {});
     if (res.ok && typeof res.matchId === "string") {
       this.matchId = res.matchId;
-      this.resultReported = false;
     }
     return res;
   }
@@ -311,7 +304,6 @@ export class TetrisNetClient {
     const res = await emitAck(this.socket, "tetris:join-room", { code: code.trim().toUpperCase() });
     if (res.ok && typeof res.matchId === "string") {
       this.matchId = res.matchId;
-      this.resultReported = false;
     }
     return res;
   }
@@ -362,7 +354,6 @@ export class TetrisNetClient {
   async answerRematch(accept: boolean): Promise<TetrisAck> {
     if (!this.matchId) return { ok: false, error: "no-match" };
     const res = await emitAck(this.socket, "tetris:rematch", { matchId: this.matchId, accept });
-    if (res.ok && accept) this.resultReported = false;
     return res;
   }
 
@@ -385,38 +376,21 @@ export class TetrisNetClient {
     const res = await emitAck(this.socket, "tetris:recover", { matchId: id });
     if (res.ok) {
       this.matchId = id;
-      this.resultReported = false;
     }
     return res;
   }
 
   /** 試合開始時に呼ぶ (A班が tetris:start / tetris:matched で設定してもよい)。 */
-  setMatch(matchId: string, myUserId?: string): void {
+  setMatch(matchId: string): void {
     this.matchId = matchId;
     this.stateSeq = 0;
     this.garbageSeq = 0;
-    this.resultReported = false;
-    if (myUserId) this.myUserId = myUserId;
   }
 
-  /** tetris:result を受けたときの結果保存 (既存 GameResult 流用)。 */
-  private handleResult(result: TetrisMatchResult): void {
-    if (this.resultReported) return;
-    this.resultReported = true;
-    try {
-      if (!this.myUserId) return;
-      const won = result.winnerUserId === this.myUserId;
-      const opponentId = won ? result.loserUserId : result.winnerUserId;
-      reportGameResult("tetris", won ? "win" : "lose", { opponentId });
-    } catch {
-      /* 保存失敗は対戦結果の表示に影響させない */
-    }
-  }
-
-  /** 自分の userId を教える (tetris:result の勝敗判定に使う。任意)。 */
-  setMyUserId(userId: string): void {
-    this.myUserId = userId;
-  }
+  // #24 (2026-12-11 日次スイープ): 旧 handleResult / setMyUserId を削除。
+  // tetris:result を受けるたびに reportGameResult する設計だったが、
+  // ユーザーIDが未設定のため未発火なだけで、配線された瞬間に TetrisOnline.tsx
+  // と二重報告になる。報告は TetrisOnline 側に一本化する。
 }
 
 // ============================================================================

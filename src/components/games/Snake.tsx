@@ -448,6 +448,23 @@ export default function Snake({ resumeFromSave = false }: { resumeFromSave?: boo
     }
   }, []);
 
+  // #16 (2026-12-11 日次スイープ): タブを隠す・ウィンドウからフォーカスが外れたら
+  // プレイ中なら自動ポーズする (見ていない間に死なないように。リズムは対応済み)。
+  useEffect(() => {
+    const autoPause = () => {
+      if (phaseRef.current === "playing") togglePause();
+    };
+    const onVisibility = () => {
+      if (document.hidden) autoPause();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("blur", autoPause);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("blur", autoPause);
+    };
+  }, [togglePause]);
+
   // キーボード操作
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {

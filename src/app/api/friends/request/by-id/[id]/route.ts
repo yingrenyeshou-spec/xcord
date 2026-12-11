@@ -5,6 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { pairIds } from "@/lib/friends";
 import { shouldNotify, getNotifyExcludedRecipientIds } from "@/lib/notifyPrefs";
 import { pushNotification } from "@/lib/realtimeNotify";
+import { isRateLimited } from "@/lib/rateLimit";
 
 // PATCH /api/friends/request/by-id/[id] → 申請に対する承認/却下
 // body.action = "accept" | "reject" | "cancel"
@@ -13,6 +14,10 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   const me = session.user.id;
+  // 2026-12-11 連続スイープ 0141 #6: フレンド申請の承認・却下・取消は 30回/分まで (申請送信側と同じ)
+  if (isRateLimited(`friend-request-resolve:${me}`, 30, 60_000)) {
+    return NextResponse.json({ error: "操作が多すぎます。少し待ってください" }, { status: 429 });
+  }
 
   const body = await req.json().catch(() => ({}));
   const action = String(body.action || "");

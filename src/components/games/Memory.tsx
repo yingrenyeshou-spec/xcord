@@ -129,6 +129,8 @@ export default function Memory({ resumeFromSave = false }: { resumeFromSave?: bo
   const [overlayHidden, setOverlayHidden] = useState(false);
   const [cardBack, setCardBack] = useState<CardBack>(loadCardBack);
   const startedAt = useRef<number | null>(null);
+  // #22 (2026-12-11 日次スイープ): タブを隠していた時刻 (復帰時の時計ずらし用)。
+  const hiddenAtRef = useRef<number | null>(null);
   // reset() は useCallback([]) のため state を直接読むと古くなる。
   // 開始済み・クリア済みの判定は ref 経由で行う (#51)。
   const startedRef = useRef(started);
@@ -160,6 +162,22 @@ export default function Memory({ resumeFromSave = false }: { resumeFromSave?: bo
     }, 250);
     return () => clearInterval(t);
   }, [started, done]);
+
+  // #22 (2026-12-11 日次スイープ): タブを隠している間は時計を止める。
+  // 復帰時に startedAt を隠れていた分だけ後ろへずらす。
+  useEffect(() => {
+    const onVisibility = () => {
+      if (document.hidden) {
+        hiddenAtRef.current = Date.now();
+      } else if (hiddenAtRef.current !== null) {
+        const hiddenMs = Date.now() - hiddenAtRef.current;
+        hiddenAtRef.current = null;
+        if (startedAt.current) startedAt.current += hiddenMs;
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => document.removeEventListener("visibilitychange", onVisibility);
+  }, []);
 
   // 途中再開: タイマーの起点を保存された経過秒数から復元する。
   useEffect(() => {

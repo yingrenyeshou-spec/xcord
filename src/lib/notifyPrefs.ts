@@ -30,6 +30,18 @@ const PREF_FIELD: Record<string, "notifyLikes" | "notifyReposts" | "notifyReplie
   // グループ通知の括り。従来は項目がなく、グループ通知をOFFにしても
   // 通話開始だけ出続けた。
   group_call_started: "notifyGroups",
+ // 2026-12-10 連続スイープ 1541 #4: 終了通知も開始と同じグループ通知の括り。
+ group_call_ended: "notifyGroups",
+  // 2026-12-09 連続スイープ 0741 #4: 通報解決の通知も全体通知
+  // (notifyAnnouncement) の括り。従来は項目がなく、全体通知をOFFに
+  // しても通報解決だけ出続けた。新カラムは作らない (既存カラム再利用)。
+  report_resolved: "notifyAnnouncement",
+  // 2026-12-10 日次 #5・#7・#8: 認証審査の結果・通報による削除の作者通知・
+  // パスワードリセットの通知も同じ括り (report_resolved と同じ流儀で
+  // 新カラムは作らない)。
+  verification_reviewed: "notifyAnnouncement",
+  report_removed: "notifyAnnouncement",
+  password_reset: "notifyAnnouncement",
 };
 
 // 通知タイプごとのON/OFF設定を見て、送るべきかどうかを判定する。

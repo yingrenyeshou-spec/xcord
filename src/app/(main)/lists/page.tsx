@@ -3,7 +3,7 @@ import useSWR from "swr";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { ArrowLeft, Globe, ListPlus } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import ListsSection from "@/components/ListsSection";
 import Avatar from "@/components/Avatar";
 
@@ -31,6 +31,25 @@ export default function ListsPage() {
   const [loadingMoreLists, setLoadingMoreLists] = useState(false);
   const [loadMoreListsError, setLoadMoreListsError] = useState(false);
   const [hasMoreLists, setHasMoreLists] = useState(true);
+  // 2026-12-09 連続スイープ 0741 #3: サーバー返却の nextCursor／
+  // nextCursorId を ref に保持して使う (DevicesTab と同じ方式)。
+  // 従来は末尾行の updatedAt をカーソルに送っていたが、API は
+  // createdAt 順のため、編集で updatedAt が進んだリストがあると
+  // 重複再取得で「もっと見る」が空振りした。items に createdAt は
+  // 含まれるが、サーバーが ordering から直接算出したカーソルを使う
+  // 方が、将来の並び順・項目形状の変化にも影響されないため堅い。
+  // 旧形式の配列レスポンス (nextCursor なし) のときだけ末尾行の
+  // createdAt にフォールバックする。
+  const listCursorRef = useRef<{ cursor: string | null; cursorId: string | null } | null>(null);
+  // 2026-12-10 連続スイープ 0741 #15: 読み切りフラグ。loadMore で hasMore
+  // が false になった後、ページ1の再取得（mutate・フォーカス再検証）で
+  // hasMore が true に戻らないよう、探索ページと同じ exhaustedRef で保持する。
+  const exhaustedListsRef = useRef(false);
+  // 先頭リストの id。公開リストの先頭が変わったときだけ読み切りを解除する
+  // （新しい公開リストが増えた場合。編集だけでは先頭 id は変わらない）。
+  const firstListIdRef = useRef<string | null>(null);
+  const serverListCursor = Array.isArray(publicLists) ? null : (publicLists?.nextCursor ?? null);
+  const serverListCursorId = Array.isArray(publicLists) ? null : (publicLists?.nextCursorId ?? null);
   // 2026-11-22 1541 #18: /api/lists/public は { items, hasMore } を返す
   // (サーバー駆動の hasMore)。旧形式の配列のまま返る場合も両対応する。
   const publicListItems: any[] = Array.isArray(publicLists) ? publicLists : (publicLists?.items ?? []);
@@ -39,16 +58,34 @@ export default function ListsPage() {
   // 動くと重複行・重複 key になった。
   const allPublicLists = [...publicListItems, ...extraLists.filter((l: any) => !publicListItems.some((q: any) => q.id === l.id))];
   useEffect(() => {
-    if (publicLists) setHasMoreLists(!Array.isArray(publicLists) ? !!publicLists.hasMore : publicLists.length >= 20);
+    if (publicLists) {
+      // 2026-12-10 連続スイープ 0741 #15: 読み切り後はページ1の再取得で
+      // hasMore を true に戻さない（exhaustedListsRef が立っている間は false のまま）。
+      setHasMoreLists(exhaustedListsRef.current ? false : !Array.isArray(publicLists) ? !!publicLists.hasMore : publicLists.length >= 20);
+      // 先頭リストが変わった＝公開リストの集合が変わったので読み切りを解除する。
+      // カーソルと追加ページも陳腐化しているため一緒に捨てる。
+      const firstId = publicListItems[0]?.id ?? null;
+      if (firstListIdRef.current !== null && firstId !== firstListIdRef.current) {
+        exhaustedListsRef.current = false;
+        listCursorRef.current = null;
+        setExtraLists([]);
+        setHasMoreLists(!Array.isArray(publicLists) ? !!publicLists.hasMore : publicLists.length >= 20);
+      }
+      firstListIdRef.current = firstId;
+    }
   }, [publicLists]);
   const loadMoreLists = async () => {
     if (loadingMoreLists || !hasMoreLists) return;
     const last = allPublicLists[allPublicLists.length - 1];
-    if (!last?.updatedAt) return;
+    // 2026-12-09 連続スイープ 0741 #3: updatedAt ではなくサーバー返却の
+    // nextCursor (＝末尾行の createdAt) を使う。API は createdAt 順。
+    const cursor = listCursorRef.current?.cursor ?? serverListCursor ?? last?.createdAt;
+    const cursorId = listCursorRef.current?.cursorId ?? serverListCursorId ?? last?.id;
+    if (!cursor) return;
     setLoadingMoreLists(true);
     setLoadMoreListsError(false);
     try {
-      const data = await fetcher(`/api/lists/public?cursor=${encodeURIComponent(last.updatedAt)}&cursorId=${encodeURIComponent(last.id)}`);
+      const data = await fetcher(`/api/lists/public?cursor=${encodeURIComponent(cursor)}&cursorId=${encodeURIComponent(cursorId)}`);
       const list = Array.isArray(data) ? data : (data?.items ?? []);
       setExtraLists((prev) => {
         const existing = new Set([...publicListItems, ...prev].map((l: any) => l.id));
@@ -56,6 +93,14 @@ export default function ListsPage() {
       });
       // 2026-11-22 1541 #18: サーバー返却の hasMore を使う。
       setHasMoreLists(data && !Array.isArray(data) ? !!data.hasMore : list.length >= 20);
+      // 2026-12-10 連続スイープ 0741 #15: 読み切ったら exhausted を立て、
+      // ページ1の再取得で hasMore が復活しないようにする。
+      if (Array.isArray(data) ? list.length < 20 : !data.hasMore) exhaustedListsRef.current = true;
+      if (data && !Array.isArray(data) && data.hasMore && data.nextCursor) {
+        listCursorRef.current = { cursor: data.nextCursor, cursorId: data.nextCursorId ?? null };
+      } else {
+        listCursorRef.current = null;
+      }
     } catch {
       // 2026-11-23 設定班 2341 #11: 「もっと見る」の失敗も無言で終わらせない。
       setLoadMoreListsError(true);

@@ -153,3 +153,23 @@ export function decrypt(b64: string): string {
   // 鍵違い・破損などで復号できない場合は暗号文のまま返す (画面を落とさない)。
   return b64;
 }
+
+/** 画面表示用の復号プレースホルダ (2026-12-10 連続スイープ 1341 #5)。 */
+export const DM_DECRYPT_FAILED_PLACEHOLDER = "復号できませんでした";
+
+/**
+ * 画面表示用の復号。暗号文の形 (dm1:/dm2: 始まり) なのにどの鍵でも
+ * 復号できない場合は暗号文をそのまま返さずプレースホルダにする。
+ * 鍵ローテーション失敗時に Base64 暗号文が一覧・会話・検索結果に
+ * 漏れるのを防ぐ。平文・復号成功時は decrypt と同じ結果を返す。
+ * 注意: 平文メッセージが dm1:/dm2: で始まる場合 (実質あり得ないが)、
+ * 復号できなければプレースホルダになる。
+ */
+export function decryptForDisplay(text: string): string {
+  if (!text) return text;
+  const out = decrypt(text);
+  if (out === text && (text.startsWith(PREFIX_V2) || text.startsWith(PREFIX))) {
+    return DM_DECRYPT_FAILED_PLACEHOLDER;
+  }
+  return out;
+}

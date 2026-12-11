@@ -1,5 +1,5 @@
 "use client";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import useSWR from "swr";
 import { Plus, Trash2, Play } from "lucide-react";
 import StoryViewerModal from "@/components/StoryViewerModal";
@@ -21,7 +21,8 @@ const fetcher = async (url: string) => {
 export default function HighlightsSection({ user, isMe }: { user: any; isMe: boolean }) {
   const { data: highlights, error: highlightsError, mutate } = useSWR(
     user?.id ? `/api/highlights?userId=${user.id}` : null,
-    fetcher
+    fetcher,
+    { shouldRetryOnError: false }
   );
   const [viewing, setViewing] = useState<any | null>(null);
   const [showForm, setShowForm] = useState(false);
@@ -31,7 +32,55 @@ export default function HighlightsSection({ user, isMe }: { user: any; isMe: boo
   // 2026-11-29 連続スイープ 1541 #33: 削除中のハイライト id (連打ガード)。
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const { data: mine, error: mineError, mutate: mutateMine } = useSWR(showForm && isMe ? "/api/stories/mine" : null, fetcher);
+  const { data: mineData, error: mineError, mutate: mutateMine } = useSWR(showForm && isMe ? "/api/stories/mine" : null, fetcher, { shouldRetryOnError: false });
+  // 2026-12-09 連続スイープ 1541 #7: /api/stories/mine は {items, hasMore,
+  // nextCursor, nextCursorId} を返す。旧形式 (配列) も読める。
+  const mine: any[] = Array.isArray(mineData) ? mineData : (mineData?.items ?? []);
+  const [extraMine, setExtraMine] = useState<any[]>([]);
+  const [loadingMoreMine, setLoadingMoreMine] = useState(false);
+  const [hasMoreMine, setHasMoreMine] = useState(false);
+  const [moreMineError, setMoreMineError] = useState<string | null>(null);
+  useEffect(() => {
+    if (mineData) setHasMoreMine(Array.isArray(mineData) ? false : !!mineData.hasMore);
+  }, [mineData]);
+  const loadMoreMine = async () => {
+    if (loadingMoreMine || !hasMoreMine) return;
+    const all = [...mine, ...extraMine];
+    const last = all[all.length - 1];
+    if (!last?.createdAt) return;
+    setLoadingMoreMine(true);
+    setMoreMineError(null);
+    try {
+      const data = await fetcher(`/api/stories/mine?cursor=${encodeURIComponent(last.createdAt)}&cursorId=${encodeURIComponent(last.id)}`);
+      const list = Array.isArray(data) ? data : (data?.items ?? []);
+      setExtraMine((prev) => {
+        const existing = new Set([...mine, ...prev].map((s: any) => s.id));
+        return [...prev, ...list.filter((s: any) => !existing.has(s.id))];
+      });
+      setHasMoreMine(Array.isArray(data) ? false : !!data.hasMore);
+    } catch {
+      setMoreMineError("追加の読み込みに失敗しました");
+    } finally {
+      setLoadingMoreMine(false);
+    }
+  };
+
+  // 2026-12-10 連続スイープ 0741 #7: フォームを閉じるときにタイトル・
+  // 選択・エラーもリセットする。従来は開閉だけで、閉じて再度開くと
+  // 前回の選択（最大50件）が残ったままになり、意図しないストーリー
+  // 入りのハイライトを誤作成する恐れがあった。
+  // 2026-12-10 連続スイープ 1541 #7: 追加ページ分のストーリーもリセットする。
+  // 従来は extraMine / hasMoreMine が残り、再度開くと前回の追加ページが並んだ。
+  const toggleForm = () => {
+    if (showForm) {
+      setTitle("");
+      setSelected(new Set());
+      setError(null);
+      setExtraMine([]);
+      setHasMoreMine(false);
+    }
+    setShowForm((v) => !v);
+  };
 
   const toggleSelect = (id: string) => {
     // 2026-11-30 連続スイープ 2341 #22: 50 件上限（highlightCreateSchema
@@ -75,6 +124,11 @@ export default function HighlightsSection({ user, isMe }: { user: any; isMe: boo
       setTitle("");
       setSelected(new Set());
       setShowForm(false);
+      // 2026-12-10 連続スイープ 2341 #2: 作成成功時も追加ページ分を
+      // リセットする。従来は toggleForm の閉じる操作にしかリセットが
+      // 無く、作成成功で閉じた場合は次回開いたときに古い追加ページが並んだ。
+      setExtraMine([]);
+      setHasMoreMine(false);
       await mutate();
     } catch {
       setError("通信に失敗しました。もう一度お試しください");
@@ -120,7 +174,7 @@ export default function HighlightsSection({ user, isMe }: { user: any; isMe: boo
       <div className="flex items-center justify-between px-1 mb-3">
         <h2 className="font-bold">ハイライト</h2>
         {isMe && (
-          <button onClick={() => setShowForm((v) => !v)} className="text-sm text-[var(--accent)] hover:underline">
+          <button onClick={toggleForm} className="text-sm text-[var(--accent)] hover:underline">
             {showForm ? "閉じる" : "+ 新しいハイライト"}
           </button>
         )}
@@ -137,11 +191,11 @@ export default function HighlightsSection({ user, isMe }: { user: any; isMe: boo
             maxLength={30}
             onChange={(e) => setTitle(e.target.value)}
           />
-          {!mine && !mineError && <div className="text-sm text-muted">ストーリーを読み込んでいます...</div>}
+          {!mineData && !mineError && <div className="text-sm text-muted">ストーリーを読み込んでいます...</div>}
           {mineError && <div className="text-sm text-red-400">ストーリーの読み込みに失敗しました<button className="underline ml-2" onClick={() => mutateMine()}>再読み込み</button></div>}
-          {mine?.length === 0 && <div className="text-sm text-muted">ストーリーがまだありません</div>}
+          {mine?.length === 0 && extraMine.length === 0 && <div className="text-sm text-muted">ストーリーがまだありません</div>}
           <div className="flex gap-2 overflow-x-auto pb-1">
-            {mine?.map((s: any) => {
+            {[...mine, ...extraMine.filter((s: any) => !mine.some((q: any) => q.id === s.id))].map((s: any) => {
               const isSelected = selected.has(s.id);
               return (
                 <button
@@ -165,6 +219,12 @@ export default function HighlightsSection({ user, isMe }: { user: any; isMe: boo
               );
             })}
           </div>
+          {moreMineError && <div className="text-sm text-red-400">{moreMineError}</div>}
+          {hasMoreMine && (
+            <button onClick={loadMoreMine} disabled={loadingMoreMine} className="text-sm text-muted hover:text-primary disabled:opacity-50">
+              {loadingMoreMine ? "読み込み中…" : "古いストーリーをもっと見る"}
+            </button>
+          )}
           {error && <div className="text-sm text-red-400">{error}</div>}
           {/* 2026-11-30 連続スイープ 2341 #22: 上限到達時はその旨を表示する。 */}
           {selected.size >= 50 && <div className="text-xs text-muted">50件までです。これ以上は選択できません</div>}

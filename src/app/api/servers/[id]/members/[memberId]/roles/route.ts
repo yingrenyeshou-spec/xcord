@@ -75,6 +75,10 @@ export async function DELETE(req: Request, context: { params: Promise<{ id: stri
   const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  // 2026-12-11 連続スイープ 0941 #6: POST と同じ 10回/分のバケット (付与・外しの往復をまとめて制限)。
+  if (isRateLimited(`member:role-assign:${session.user.id}`, 10, 60_000)) {
+    return NextResponse.json({ error: "操作が多すぎます。少し待ってください" }, { status: 429 });
+  }
 
   const { searchParams } = new URL(req.url);
   const roleId = searchParams.get("roleId") || "";

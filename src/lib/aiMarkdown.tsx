@@ -11,6 +11,12 @@ import React from "react";
 
 // ---------- インライン ----------
 
+// 引用の再帰の深さ上限 (2026-12-09 1741 #1)。
+// ">" を1行に数千字並べた入力は、再帰1回で1文字しか剥がれず
+// 深さ数千の再帰になり RangeError (Maximum call stack size exceeded)
+// で描画が死ぬ。10段で打ち切り、それより深い引用は平文で描く。
+const MAX_QUOTE_DEPTH = 10;
+
 type InlineNode =
   | { kind: "text"; text: string }
   | { kind: "bold"; children: InlineNode[] }
@@ -19,9 +25,31 @@ type InlineNode =
   | { kind: "code"; text: string }
   | { kind: "link"; text: string; href: string };
 
+// リストのネスト深さ上限 (2026-12-11 連続スイープ 1741 #6)。
+// parseList はインデントが深くなるたび再帰するため、深いネストの箇条書きで
+// RangeError (Maximum call stack size exceeded) になり記事全体が描画不能に
+// なる。引用の MAX_QUOTE_DEPTH と同じ 10段で打ち切り、それより深い項目は
+// 親の項目へ平文で追記する。
+const MAX_LIST_DEPTH = 10;
+
+const MAX_LINK_LENGTH = 2048;
+
 function isSafeLink(href: string): boolean {
   const h = href.trim();
-  if (/^https?:\/\//i.test(h)) return true;
+  if (!h || h.length > MAX_LINK_LENGTH) return false;
+  // 2026-12-11 連続スイープ 1741 #5: https://xcord.com@evil.example/ の
+  // ような userinfo 付き URL を弾く (safeHref と同じ判定)。表示テキストと
+  // 実際のホストが食い違うフィッシングを防ぐ。
+  if (/^https?:\/\//i.test(h)) {
+    try {
+      const url = new URL(h);
+      if (url.username || url.password) return false;
+      if (!url.hostname) return false;
+      return true;
+    } catch {
+      return false;
+    }
+  }
   if (h.startsWith("/") && !h.startsWith("//")) return true;
   if (h.startsWith("#")) return true;
   return false;
@@ -122,12 +150,14 @@ function parseInline(text: string): InlineNode[] {
       }
     }
     // 素のURL(末尾の句読点・閉じ括弧は含めない)
+    // 2026-12-11 連続スイープ 1741 #5: userinfo 付き URL もここで弾く
+    // (Markdown リンクと同じ isSafeLink 判定。弾かれたものは平文になる)。
     if (text.startsWith("http://", i) || text.startsWith("https://", i)) {
       const m = /^https?:\/\/[^\s<>"')\]]+/.exec(text.slice(i));
       if (m) {
         let url = m[0].replace(/[.,;:!?」』）]+$/, "");
         if (!url.includes("(")) url = url.replace(/\)+$/, "");
-        if (url.length > 10) {
+        if (url.length > 10 && isSafeLink(url)) {
           flush();
           nodes.push({ kind: "link", text: url, href: url });
           i += url.length;
@@ -314,7 +344,8 @@ function parseList(
   start: number,
   baseIndent: number,
   ordered: boolean,
-  keyPrefix: string
+  keyPrefix: string,
+  depth = 0
 ): { node: ReactNode; next: number } {
   const items: ListItem[] = [];
   let i = start;
@@ -339,7 +370,14 @@ function parseList(
     if (indent > baseIndent) {
       // ネストしたリストは直前の項目の子にする
       if (items.length === 0) break;
-      const nested = parseList(lines, i, indent, isOrdered, `${keyPrefix}-n${key++}`);
+      // 2026-12-11 連続スイープ 1741 #6: 深さ上限を超えたネストは子リストに
+      // せず、行テキストを直前の項目へ平文で追記する (再帰が深くならない)。
+      if (depth + 1 >= MAX_LIST_DEPTH) {
+        items[items.length - 1].text += " " + m[3];
+        i++;
+        continue;
+      }
+      const nested = parseList(lines, i, indent, isOrdered, `${keyPrefix}-n${key++}`, depth + 1);
       items[items.length - 1].nested = nested.node;
       i = nested.next;
       continue;
@@ -365,7 +403,8 @@ function parseList(
 }
 
 // AI回答のMarkdown文字列をReact要素に変換する。
-export function renderAiMarkdown(content: string): ReactNode {
+// depth は引用の再帰深さ (外部からは指定しない。既定 0)。
+export function renderAiMarkdown(content: string, depth = 0): ReactNode {
   const lines = content
     .replace(/\r\n?/g, "\n")
     .split("\n")
@@ -439,19 +478,27 @@ export function renderAiMarkdown(content: string): ReactNode {
         continue;
       }
     }
-    // 引用
+    // 引用 (深さ制限あり: 2026-12-09 1741 #1。MAX_QUOTE_DEPTH を超えた
+    // 深さは再帰せず、">" を剥がした残りを段落として平文で描く)。
     if (/^\s*>/.test(line)) {
       const buf: string[] = [];
       while (i < lines.length && /^\s*>/.test(lines[i])) {
         buf.push(lines[i].replace(/^\s*>\s?/, ""));
         i++;
       }
+      const inner = buf.join("\n");
       blocks.push(
         <blockquote
           key={nextKey()}
           className="border-l-2 border-accent/60 pl-3 my-1.5 text-muted"
         >
-          {renderAiMarkdown(buf.join("\n"))}
+          {depth + 1 >= MAX_QUOTE_DEPTH ? (
+            <p className="my-1.5 leading-7 break-words">
+              {renderInlineNodes(parseInline(inner.replace(/\n/g, " ")), nextKey())}
+            </p>
+          ) : (
+            renderAiMarkdown(inner, depth + 1)
+          )}
         </blockquote>
       );
       continue;

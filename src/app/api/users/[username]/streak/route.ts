@@ -1,0 +1,83 @@
+import { NextResponse } from "next/server";
+import { Prisma } from "@prisma/client";
+import { getServerSession } from "next-auth";
+import { authOptions } from "@/lib/auth";
+import { prisma } from "@/lib/prisma";
+import { isRateLimited } from "@/lib/rateLimit";
+import { getClientIp } from "@/lib/clientIp";
+import { requireAdminSession } from "@/lib/requireAdmin";
+
+// 2026-12-10 日次 #10: 連続投稿日数をサーバー側で計算する軽量 API。
+// 従来はプロフィール画面が読み込んだ先頭50件だけで数えており、
+// 1日50件超の投稿で streak が1日になった。日付だけを DISTINCT で
+// 取るため、投稿が何万件あっても1日1行の軽いクエリになる。
+// リポストは 0741 #6 と同じくリポスト日時（_sortAt）で数える。
+// 削除済み投稿・削除された元投稿のリポストは数えない。
+// 日付の境界は JST（Asia/Tokyo）で切る。
+export async function GET(req: Request, context: { params: Promise<{ username: string }> }) {
+  const params = await context.params;
+  const session = await getServerSession(authOptions);
+  const meId = session?.user?.id;
+
+  // users ルートと同じ 30回/分の制限。未ログイン時は IP 単位バケット。
+  if (isRateLimited(`user-streak:${meId ?? `ip:${getClientIp(req.headers)}`}`, 30, 60_000)) {
+    return NextResponse.json({ error: "取得回数が多すぎます。少し待ってください" }, { status: 429 });
+  }
+
+  const user = await prisma.user.findUnique({
+    where: { username: params.username.toLowerCase() },
+    select: { id: true, isPrivate: true },
+  });
+  if (!user) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
+
+  // 鍵アカの非フォロワー・ブロックされた閲覧者には 0 を返す
+  // （users ルートの canViewPosts と同じゲート）。
+  // 2026-12-10 連続スイープ 2341 #1: 公開アカウントはフォロー不要。
+  // 従来は上の canView をフォロー必須で上書きしていたため、ログイン済み
+  // 非フォロワーだけ streak が 0 になっていた。フォロー要求は鍵アカの
+  // ときだけ。ブロックされた閲覧者は公開・鍵とも 0。
+  let canView = !user.isPrivate || meId === user.id;
+  if (canView && meId && meId !== user.id) {
+    const isLiveAdmin = session?.user?.isAdmin ? !!(await requireAdminSession()) : false;
+    if (!isLiveAdmin) {
+      const [f, bb] = await Promise.all([
+        prisma.follow.findUnique({ where: { followerId_followingId: { followerId: meId, followingId: user.id } } }),
+        prisma.block.findUnique({ where: { blockerId_blockedId: { blockerId: user.id, blockedId: meId } } }),
+      ]);
+      canView = (!user.isPrivate || !!f) && !bb;
+    }
+  }
+  if (!canView) return NextResponse.json({ days: 0 });
+
+  // JST の日付だけを DISTINCT で取る（自作投稿＋リポスト）。
+  const rows = await prisma.$queryRaw<Array<{ d: Date | string }>>(Prisma.sql`
+    SELECT DISTINCT ("createdAt" AT TIME ZONE 'Asia/Tokyo')::date AS d
+    FROM "Post" WHERE "authorId" = ${user.id} AND "deletedAt" IS NULL
+    UNION
+    SELECT DISTINCT (r."createdAt" AT TIME ZONE 'Asia/Tokyo')::date AS d
+    FROM "Repost" r JOIN "Post" p ON p."id" = r."postId"
+    WHERE r."userId" = ${user.id} AND p."deletedAt" IS NULL
+    ORDER BY d DESC LIMIT 4000
+  `);
+  const daySet = new Set(
+    rows.map((r) => {
+      const d = r.d instanceof Date ? r.d : new Date(r.d);
+      return d.toISOString().slice(0, 10);
+    })
+  );
+  if (daySet.size === 0) return NextResponse.json({ days: 0 });
+
+  // computeStreakDayCount と同じ数え方：今日に投稿が無ければ昨日から
+  // 数え始め、昨日も無ければ 0。JST の今日を基準にする。
+  const toKey = (d: Date) => d.toISOString().slice(0, 10);
+  const nowJst = new Date(Date.now() + 9 * 60 * 60 * 1000);
+  let cursor = new Date(`${toKey(nowJst)}T00:00:00.000Z`);
+  if (!daySet.has(toKey(cursor))) cursor = new Date(cursor.getTime() - 86_400_000);
+  if (!daySet.has(toKey(cursor))) return NextResponse.json({ days: 0 });
+  let days = 0;
+  while (daySet.has(toKey(cursor))) {
+    days++;
+    cursor = new Date(cursor.getTime() - 86_400_000);
+  }
+  return NextResponse.json({ days });
+}

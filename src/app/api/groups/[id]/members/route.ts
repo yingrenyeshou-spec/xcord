@@ -3,9 +3,50 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
-import { pushGroupMemberAdded, pushNotification } from "@/lib/realtimeNotify";
+import { pushGroupMemberAdded, pushGroupMessage, pushNotification, pushUnreadChanged } from "@/lib/realtimeNotify";
+import { encrypt } from "@/lib/dmCrypto";
+import { decryptMessage } from "@/lib/dmPrivacy";
 import { getNotifyExcludedRecipientIds, shouldNotify } from "@/lib/notifyPrefs";
 import { isRateLimited } from "@/lib/rateLimit";
+import { refreshGroupMemberHash } from "@/lib/groupMemberHash";
+
+const userSelect = { id: true, username: true, displayName: true, avatarUrl: true } as const;
+
+// 2026-12-09 日次 #5: システムメッセージ行を作る (ChannelMessage.isSystem と同型)。
+// 加入・退出・キック・名前変更・オーナー譲渡を履歴に残す。通常メッセージと同じく
+// 本文は暗号化して保存し、復号して配信する。expiresAt は付けない (履歴として残す)。
+// 配信・未読はブロック関係のあるメンバーを除く (通常メッセージ送信時と同じ除外)。
+// 失敗しても本体の操作は成功しているため、内部で握りつぶして throw しない。
+async function createGroupSystemMessage(conversationId: string, actorId: string, text: string) {
+  try {
+    const msg = await prisma.groupMessage.create({
+      data: { conversationId, senderId: actorId, content: encrypt(text), isSystem: true },
+      include: { sender: { select: userSelect } },
+    });
+    const view = decryptMessage(msg);
+    const members = await prisma.groupMember.findMany({ where: { conversationId }, select: { userId: true } });
+    const recipientIds = members.map((m) => m.userId).filter((id) => id !== actorId);
+    let audienceIds = recipientIds;
+    if (recipientIds.length > 0) {
+      const blocks = await prisma.block.findMany({
+        where: {
+          OR: [
+            { blockerId: actorId, blockedId: { in: recipientIds } },
+            { blockerId: { in: recipientIds }, blockedId: actorId },
+          ],
+        },
+        select: { blockerId: true, blockedId: true },
+      });
+      const blocked = new Set<string>();
+      for (const b of blocks) blocked.add(b.blockerId === actorId ? b.blockedId : b.blockerId);
+      audienceIds = recipientIds.filter((id) => !blocked.has(id));
+    }
+    pushGroupMessage(conversationId, view, [actorId, ...audienceIds]);
+    pushUnreadChanged(audienceIds, { kind: "group", conversationId });
+  } catch (e) {
+    console.error("[createGroupSystemMessage] failed", e);
+  }
+}
 
 // メンバー招待は既定で全員可能。onlyAdminsInvite が有効な場合はオーナー/管理人のみ。
 export async function POST(req: Request, context: { params: Promise<{ id: string }> }) {
@@ -60,7 +101,7 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
 
   // 存在しない userId の招待は upsert が FK 違反 (P2003) で 500 になるため、
   // 事前に存在確認して 404 を返す。
-  const targetUser = await prisma.user.findUnique({ where: { id: userId }, select: { id: true } });
+  const targetUser = await prisma.user.findUnique({ where: { id: userId }, select: { id: true, displayName: true } });
   if (!targetUser) return NextResponse.json({ error: "ユーザーが見つかりません" }, { status: 404 });
 
   // 2026-11-19 13:41 #14: 招待前に既存メンバーか確認する。
@@ -75,32 +116,47 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     return NextResponse.json({ ok: true, alreadyMember: true });
   }
 
-  // 2026-11-23 1341 #12: 人数確認＋upsert をトランザクションに包む。
+  // 2026-11-23 1341 #12: 人数確認＋招待をトランザクションに包む。
   // 別々だった頃は、99人の状態で2件の同時招待が両方とも上限チェックを通過
   // して 101人になりえた。Read Committed だけだと両方が count=99 を読んで
   // しまうため Serializable＋P2034 リトライ (最大3回) で直列化する。
-  // (同じユーザーの同時招待は upsert が冪等なため、そもそも増えない。)
-  let joined = false;
+  // 2026-12-11 連続スイープ 0541 グループ #4: upsert は冪等なため同時招待の
+  // 両方が成功に見え、トランザクション外の通知・システムメッセージ作成が
+  // 両方走って二重になっていた。トランザクション内で既存確認→挿入したか
+  // どうかを返し、既存だった場合は通知・システムメッセージを送らない。
+  // 同時挿入の競合は P2002／P2034 でリトライし、再試行で既存を確認する。
+  let inviteResult: "inserted" | "existed" | "full" = "full";
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
-      joined = await prisma.$transaction(async (tx) => {
-        const memberCount = await tx.groupMember.count({ where: { conversationId: params.id } });
-        if (memberCount >= 100) return false;
-        await tx.groupMember.upsert({
+      inviteResult = await prisma.$transaction(async (tx) => {
+        const already = await tx.groupMember.findUnique({
           where: { conversationId_userId: { conversationId: params.id, userId } },
-          update: {},
-          create: { conversationId: params.id, userId },
+          select: { userId: true },
         });
-        return true;
+        if (already) return "existed" as const;
+        const memberCount = await tx.groupMember.count({ where: { conversationId: params.id } });
+        if (memberCount >= 100) return "full" as const;
+        await tx.groupMember.create({
+          data: { conversationId: params.id, userId },
+        });
+        // 2026-12-10 連続スイープ 0541 #2: 招待と同じトランザクション内で
+        // memberHash を現メンバー集合から再計算する。更新しないと、招待で
+        // 増えた集合のハッシュが作成時のまま残り、後から同じ集合での新規
+        // 作成が P2002 → 409 で弾かれる。
+        await refreshGroupMemberHash(tx, params.id);
+        return "inserted" as const;
       }, { isolationLevel: "Serializable" });
       break;
     } catch (e: any) {
-      if (e?.code === "P2034" && attempt < 2) continue;
+      if ((e?.code === "P2034" || e?.code === "P2002") && attempt < 2) continue;
       throw e;
     }
   }
-  if (!joined) {
+  if (inviteResult === "full") {
     return NextResponse.json({ error: "このグループはメンバー上限（100人）に達しています" }, { status: 400 });
+  }
+  if (inviteResult === "existed") {
+    return NextResponse.json({ ok: true, alreadyMember: true });
   }
   // 2026-11-22 0741 #7: 招待者をミュートした相手・グループ通知を OFF に
   // した相手には招待の DB行＋プッシュを送らない（招待自体は成立する）。
@@ -126,6 +182,13 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   // pushNotification (user:<id> 部屋) が必要。失敗しても招待自体は
   // 成功しているため、レスポンスは待たずに返す。
   pushGroupMemberAdded(params.id, userId);
+  // 2026-12-09 日次 #5: 招待を履歴に残す (システムメッセージ行)。
+  const actor = await prisma.user.findUnique({ where: { id: session.user.id }, select: { displayName: true } });
+  await createGroupSystemMessage(
+    params.id,
+    session.user.id,
+    `${actor?.displayName || "誰か"}さんが${targetUser.displayName || "誰か"}さんをグループに追加しました`
+  );
   if (inviteNotifiable) {
     pushNotification({
       recipientId: userId,

@@ -19,7 +19,7 @@ import UserBadge from "./UserBadge";
 import MentionInput from "./MentionInput";
 import PostImages from "./PostImages";
 import ImageUploadButton from "./ImageUploadButton";
-import { optimizedAvatarUrl } from "@/lib/imagekitUrl";
+import { isAllowedPostImageUrl, optimizedAvatarUrl } from "@/lib/imagekitUrl";
 import { type AttachmentMeta } from "@/lib/videoLimits";
 import CharCountRing from "./CharCountRing";
 import VisibilityPicker, { type Visibility } from "./VisibilityPicker";
@@ -101,6 +101,49 @@ function unsubscribePostCounts(postId: string, fn: CountsHandler) {
   if (set.size === 0) countsHandlers.delete(postId);
 }
 
+// 2026-12-10 連続スイープ 0341 #4: `poll:updated` の購読も post:counts と
+// 同じ流儀で全 PostCard で1本のソケットリスナーに集約する。ペイロードは
+// { postId, poll } (poll は shapePoll 形。myVotes はサーバー側で空にしてある)。
+type PollUpdatedHandler = (payload: any) => void;
+const pollUpdatedHandlers = new Map<string, Set<PollUpdatedHandler>>();
+function dispatchPollUpdated(payload: any) {
+  if (!payload || typeof payload.postId !== "string") return;
+  const set = pollUpdatedHandlers.get(payload.postId);
+  if (!set || set.size === 0) return;
+  set.forEach((fn) => {
+    try {
+      fn(payload);
+    } catch {
+      /* 1枚のハンドラ例外で他カードを巻き込まない */
+    }
+  });
+}
+let pollUpdatedListenerAttached = false;
+function ensurePollUpdatedListener() {
+  if (pollUpdatedListenerAttached) return;
+  pollUpdatedListenerAttached = true;
+  try {
+    getSocket().on("poll:updated", dispatchPollUpdated);
+  } catch {
+    pollUpdatedListenerAttached = false;
+  }
+}
+function subscribePollUpdated(postId: string, fn: PollUpdatedHandler) {
+  let set = pollUpdatedHandlers.get(postId);
+  if (!set) {
+    set = new Set();
+    pollUpdatedHandlers.set(postId, set);
+  }
+  set.add(fn);
+  ensurePollUpdatedListener();
+}
+function unsubscribePollUpdated(postId: string, fn: PollUpdatedHandler) {
+  const set = pollUpdatedHandlers.get(postId);
+  if (!set) return;
+  set.delete(fn);
+  if (set.size === 0) pollUpdatedHandlers.delete(postId);
+}
+
 function PostCard({
   post,
   onDelete,
@@ -157,6 +200,15 @@ function PostCard({
   // 2026-11-28 0341 #13: 引用件数も post:counts でライブ更新する
   // (従来は post._count?.quotedBy を読むだけで、引用されても件数が変わらなかった)。
   const [quoteCount, setQuoteCount] = useState<number>(post._count?.quotedBy ?? 0);
+  // 2026-12-10 連続スイープ 0341 #4: 投票合計のライブ更新用。PollDisplay は
+  // PostCard から poll を prop で受けるため、ここで state 化して
+  // poll:updated をマージすれば PollDisplay が再描画される。
+  // 引用枠の投票 (post.quotePost.poll) は別ポストの投票のため対象外。
+  const [livePoll, setLivePoll] = useState<any>(post.poll ?? null);
+  // 2026-12-10 連続スイープ 1941 #10: 引用枠の投票合計のライブ更新用。
+  // 引用先への投票は引用先の postId で配信されるため、主投稿の livePoll とは
+  // 別 state で持つ (引用枠は readOnly のため投票はできない)。
+  const [liveQuotePoll, setLiveQuotePoll] = useState<any>(post.quotePost?.poll ?? null);
   const [bookmarked, setBookmarked] = useState<boolean>(!!post.bookmarked);
   const [justBookmarked, setJustBookmarked] = useState(false);
   const [reactions, setReactions] = useState<ReactionItem[]>(() => toReactionItems(post.reactions, meId));
@@ -380,6 +432,19 @@ function PostCard({
     setQuoteCount(post._count?.quotedBy ?? 0);
   }, [post.id, post.reposted, post._count?.reposts, post._count?.replies, post._count?.quotedBy]);
 
+  // 2026-12-10 連続スイープ 0341 #4: 親の SWR 再取得などで post.poll が
+  // 差し替わったら livePoll も追従する (サーバー整形の myVotes を含むため、
+  // ここでの置き換えでは自分の投票は消えない)。
+  useEffect(() => {
+    setLivePoll(post.poll ?? null);
+  }, [post.id, post.poll]);
+
+  // 2026-12-10 連続スイープ 1941 #10: 引用枠の投票も同じく、親の再取得などで
+  // post.quotePost.poll が差し替わったら追従する。
+  useEffect(() => {
+    setLiveQuotePoll(post.quotePost?.poll ?? null);
+  }, [post.id, post.quotePost?.id, post.quotePost?.poll]);
+
   // 11:41 #10: いいね/リポスト件数のライブ更新。
   // サーバー側 (reaction / repost ルート) が `post:counts`
   // ({ postId, likes, reposts }) を timeline ルームへ配信する。
@@ -437,6 +502,40 @@ function PostCard({
       unsubscribePostCounts(post.id, onCounts);
     };
   }, [post.id]);
+
+  // 2026-12-10 連続スイープ 0341 #4: 投票合計のライブ更新。
+  // サーバー (poll vote ルート) が public 投稿の投票時に `poll:updated`
+  // ({ postId, poll }) を timeline ルームへ配信する。自分の myVotes は
+  // 配信 poll のもの (空) で上書きしない。自分がこのカードで投票した直後
+  // は livePoll の myVotes がまだ空のため、PollDisplay 側でも自分の
+  // myVotes を温存する (PollDisplay の同期 effect 参照)。
+  useEffect(() => {
+    const onPollUpdated = (payload: any) => {
+      if (!payload || payload.postId !== post.id || !payload.poll) return;
+      setLivePoll((prev: any) => {
+        const myVotes = prev?.myVotes?.length ? prev.myVotes : payload.poll.myVotes ?? [];
+        return { ...payload.poll, myVotes };
+      });
+    };
+    subscribePollUpdated(post.id, onPollUpdated);
+    // 2026-12-10 連続スイープ 1941 #10: 引用枠の投票も購読する。引用先への
+    // 投票は引用先の postId で配信されるため、自分の post.id だけでは届か
+    // ない。引用枠は readOnly だが、引用先に自分が投票済みの場合の myVotes は
+    // 主投稿と同じく手元のものを温存する (配信 poll は myVotes: [] 化済み)。
+    const quotePostId = post.quotePost?.id;
+    const onQuotePollUpdated = (payload: any) => {
+      if (!payload || payload.postId !== quotePostId || !payload.poll) return;
+      setLiveQuotePoll((prev: any) => {
+        const myVotes = prev?.myVotes?.length ? prev.myVotes : payload.poll.myVotes ?? [];
+        return { ...payload.poll, myVotes };
+      });
+    };
+    if (quotePostId) subscribePollUpdated(quotePostId, onQuotePollUpdated);
+    return () => {
+      unsubscribePollUpdated(post.id, onPollUpdated);
+      if (quotePostId) unsubscribePollUpdated(quotePostId, onQuotePollUpdated);
+    };
+  }, [post.id, post.quotePost?.id]);
 
   useEffect(() => {
     if (bookmarkBusyRef.current) return;
@@ -961,7 +1060,7 @@ function PostCard({
         <div className="flex gap-3">
           <Link href={`/profile/${post.author.username}`} className="press-scale shrink-0">
             <div className={`${size === "large" ? "w-14 h-14 text-lg" : "w-10 h-10"} rounded-full accent-bg flex items-center justify-center text-white font-bold overflow-hidden`}>
-              {post.author.avatarUrl ? <img loading="lazy" src={optimizedAvatarUrl(post.author.avatarUrl, size === "large" ? 56 : 40)} className="w-full h-full object-cover" alt="" /> : post.author.displayName?.[0]}
+              {post.author.avatarUrl && isAllowedPostImageUrl(post.author.avatarUrl) ? <img loading="lazy" src={optimizedAvatarUrl(post.author.avatarUrl, size === "large" ? 56 : 40)} className="w-full h-full object-cover" alt="" /> : post.author.displayName?.[0]}
             </div>
           </Link>
           <div className="flex-1 min-w-0">
@@ -1161,7 +1260,7 @@ function PostCard({
                       {quotedImages.length > 0 && <PostImages images={quotedImages} rounded="rounded-xl" />}
                       {/* 2026-11-23 1141 #13: 引用先の投票は結果表示のみで出す
                           (引用枠からは投票できない)。 */}
-                      {post.quotePost.poll && <PollDisplay poll={post.quotePost.poll} readOnly />}
+                      {liveQuotePoll && <PollDisplay poll={liveQuotePoll} readOnly />}
                     </div>
                     {quoteSensitiveBlurred && (
                       <button
@@ -1228,7 +1327,7 @@ function PostCard({
                 <span> の引用：引用先の画像は削除されました</span>
               </div>
             )}
-            {post.poll && <PollDisplay poll={post.poll} />}
+            {livePoll && <PollDisplay poll={livePoll} />}
             {displayImages.length > 0 && <PostImages images={displayImages} meta={displayMeta} />}
             {/* P1-9: 編集中は画像の追加/削除と公開範囲の変更、保存/キャンセルをここに出す */}
             {editing && (
@@ -1478,7 +1577,7 @@ function PostCard({
               <div className="mt-1 text-sm"><MentionText content={displayContent} /></div>
               {/* 2026-12-07 日次 #5: プレビューにも画像・投票を出す (カード本体の引用枠と同じ構成)。 */}
               {displayImages.length > 0 && <PostImages images={displayImages} rounded="rounded-xl" />}
-              {post.poll && <PollDisplay poll={post.poll} readOnly />}
+              {livePoll && <PollDisplay poll={livePoll} readOnly />}
             </div>
             <div className="flex items-center justify-between mt-3">
               <div className="flex items-center gap-2">

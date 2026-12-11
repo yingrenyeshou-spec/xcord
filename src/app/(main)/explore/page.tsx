@@ -67,14 +67,22 @@ export default function ExplorePage() {
   // 切替で世代を進め、飛行中の旧クエリの応答は破棄する。検索・最新投稿で別世代。
   const loadMoreSearchSeqRef = useRef(0);
   const loadMorePostsSeqRef = useRef(0);
+  // 2026-12-09 連続スイープ 1541 #10: 読み切りフラグ。loadMore で hasMore
+  // が false になった後、ページ1の再取得（mutate・フォーカス再検証）で
+  // hasMore が true に戻らないよう、検索・最新投稿で別々に保持する。
+  const exhaustedSearchRef = useRef(false);
+  const exhaustedPostsRef = useRef(false);
   useEffect(() => {
     setExtraSearchPosts([]);
     setHasMoreSearch(true);
     setMoreSearchError(false);
+    exhaustedSearchRef.current = false;
     loadMoreSearchSeqRef.current++;
   }, [debouncedQ]);
   useEffect(() => {
-    if (searchPosts) setHasMoreSearch(searchHasMore);
+    // 2026-12-09 連続スイープ 1541 #10: 読み切り後はページ1の再取得で
+    // hasMore を true に戻さない（exhaustedRef が立っている間は false のまま）。
+    if (searchPosts) setHasMoreSearch(exhaustedSearchRef.current ? false : searchHasMore);
   }, [searchPosts]);
 
   const loadMoreSearch = async () => {
@@ -96,6 +104,9 @@ export default function ExplorePage() {
         return [...prev, ...list.filter((p: any) => !existing.has(p.id))];
       });
       setHasMoreSearch(data?.hasMore ?? list.length >= 50);
+      // 2026-12-09 連続スイープ 1541 #10: 読み切ったら exhausted を立て、
+      // ページ1の再取得で hasMore が復活しないようにする。
+      if ((data?.hasMore ?? list.length >= 50) === false) exhaustedSearchRef.current = true;
     } catch {
       setMoreSearchError(true);
     } finally {
@@ -116,13 +127,16 @@ export default function ExplorePage() {
     setExtraPosts([]);
     setHasMorePosts(true);
     setMorePostsError(false);
+    exhaustedPostsRef.current = false;
     loadMorePostsSeqRef.current++;
   }, [q]);
   // 2026-11-22 1541 #18: scope=all は { items, hasMore } を返す
   // (サーバー駆動の hasMore)。旧形式の配列のまま返る場合も両対応する。
   const postItems: any[] = Array.isArray(posts) ? posts : (posts?.items ?? []);
   useEffect(() => {
-    if (posts) setHasMorePosts(!Array.isArray(posts) ? !!posts.hasMore : posts.length >= 50);
+    // 2026-12-09 連続スイープ 1541 #10: 読み切り後はページ1の再取得で
+    // hasMore を true に戻さない（exhaustedRef が立っている間は false のまま）。
+    if (posts) setHasMorePosts(exhaustedPostsRef.current ? false : !Array.isArray(posts) ? !!posts.hasMore : posts.length >= 50);
   }, [posts]);
   // 削除後の mutate() で先頭 50 件が再取得されたとき、追加分と重複する
   // 投稿を描画時に除く (検索側と同じく key の重複・二重表示を防ぐ)。
@@ -147,6 +161,9 @@ export default function ExplorePage() {
       });
       // 2026-11-22 1541 #18: scope=all はサーバー返却の hasMore を使う。
       setHasMorePosts(data && !Array.isArray(data) ? !!data.hasMore : list.length >= 50);
+      // 2026-12-09 連続スイープ 1541 #10: 読み切ったら exhausted を立て、
+      // ページ1の再取得で hasMore が復活しないようにする。
+      if ((data && !Array.isArray(data) ? !!data.hasMore : list.length >= 50) === false) exhaustedPostsRef.current = true;
     } catch {
       setMorePostsError(true);
     } finally {
@@ -155,8 +172,11 @@ export default function ExplorePage() {
   };
   // 2026-12-06 連続スイープ 0741 #7: 429 時に無限リトライしないよう
   // shouldRetryOnError: false を付ける (同ページの検索・フィードキーと同じ方式)。
-  const { data: suggested, mutate: mutateSuggested } = useSWR(!q ? "/api/users/suggested?limit=5" : null, fetcher, { shouldRetryOnError: false });
-  const { data: trendingData } = useSWR(!q ? "/api/trending/hashtags?limit=8" : null, fetcher, { shouldRetryOnError: false });
+  // 2026-12-11 連続スイープ 0741 #9: 429 等のエラー時は無言でセクションを
+  // 消さず、ユーザー欄・投稿欄と同形でエラー文言＋再試行を出す。従来は
+  // error を読んでおらず、制限中に「おすすめ／トレンドが無い」と誤解された。
+  const { data: suggested, error: suggestedError, mutate: mutateSuggested } = useSWR(!q ? "/api/users/suggested?limit=5" : null, fetcher, { shouldRetryOnError: false });
+  const { data: trendingData, error: trendingError, mutate: mutateTrending } = useSWR(!q ? "/api/trending/hashtags?limit=8" : null, fetcher, { shouldRetryOnError: false });
   const { data: savedData, mutate: mutateSaved } = useSWR(isLoggedIn ? "/api/me/saved-searches" : null, fetcher, { shouldRetryOnError: false });
   const savedSearches: any[] = savedData?.saved || [];
   // 2026-12-07 連続スイープ 2341 #23: 保存済み判定は内部の空白も潰して
@@ -212,13 +232,54 @@ export default function ExplorePage() {
   const [followBusy, setFollowBusy] = useState<string | null>(null);
   const [saveSearchBusy, setSaveSearchBusy] = useState(false);
   const [deleteSavedBusy, setDeleteSavedBusy] = useState<string | null>(null);
-  const follow = async (username: string) => {
+  const follow = async (username: string, wasRequested = false) => {
     if (followBusy) return;
     setFollowBusy(username);
     try {
+      // 2026-12-10 連続スイープ 1541 #11: 送信直前にフォロー状態を確認する。
+      // おすすめ一覧はフォロー済みを除外して作られるが、SWR キャッシュが
+      // 陳腐化していると（プロフィール画面や別タブでフォロー済みの相手に）
+      // 「フォロー」と表示されたままになる。フォロー API はトグルのため、
+      // 確認なしに送ると意図せずフォロー解除になる。解除時は自動フレンド
+      // シップ行と投稿通知（ベル）の購読も消え、再フォローしてもベルは
+      // 戻らないため、誤解除そのものを防ぐ。既にフォロー中／申請中なら
+      // 送らず、一覧を再取得して表示を直す。wasRequested が true の行は
+      // 「申請中 (タップで取消)」の意図的な取消のため、申請中の確認は
+      // 飛ばして POST する。
+      const checkRes = await fetch(`/api/users/${username}`);
+      if (checkRes.ok) {
+        const checked = await checkRes.json().catch(() => ({}));
+        if (checked.isFollowing) {
+          await mutateSuggested();
+          alert("すでにフォローしています");
+          return;
+        }
+        if (checked.followRequested && !wasRequested) {
+          await mutateSuggested();
+          alert("フォロー申請中です");
+          return;
+        }
+      } else {
+        // 2026-12-10 連続スイープ 2341 #7: 事前確認の失敗時はトグルを
+        // 送らない。従来はフォールスルーして確認なしに送っていたため、
+        // 429・通信エラー時に 1541 #11 の誤解除ガードが消えていた。
+        // 確認できないまま送ると、フォロー解除＋ベルの購読消失になる。
+        alert("確認できませんでした。少し待ってください");
+        return;
+      }
       const res = await fetch(`/api/users/${username}/follow`, { method: "POST" });
-      if (res.ok) mutateSuggested();
-      else {
+      if (res.ok) {
+        const data = await res.json().catch(() => ({}));
+        await mutateSuggested();
+        // 直前確認と送信の間に別経路でフォローされた競合では、トグルが
+        // 解除側に倒れる。応答の following を見て、解除になった場合は
+        // 無言にせず明確に知らせる（ベルの購読も消えているため）。
+        if (data.requested) {
+          alert("フォロー申請を送りました");
+        } else if (data.following === false) {
+          alert(wasRequested ? "フォロー申請を取り消しました" : "フォローを外しました");
+        }
+      } else {
         const data = await res.json().catch(() => ({}));
         if (data.error) alert(data.error);
       }
@@ -238,6 +299,12 @@ export default function ExplorePage() {
     if (!q.trim()) return;
     setAiLoading(true);
     setAiError("");
+    // 2026-12-09 連続スイープ 0741 #7: 新しい検索の開始時に前回の回答・
+    // 参照投稿を消す。消さないと再検索が失敗したときに古い回答がエラーと
+    // 一緒に表示された。描画条件は `aiAnswer` / `aiPosts.length > 0` のため、
+    // 空文字・空配列では「回答なし」表示は出ず、何も表示されない。
+    setAiAnswer("");
+    setAiPosts([]);
     setAiQueried(true);
     try {
       const res = await fetch("/api/ai/search", {
@@ -410,6 +477,13 @@ export default function ExplorePage() {
         </div>
       )}
 
+      {!q.trim() && trendingError && (
+        <div className="card modal-panel">
+          <div className="text-sm text-red-400 p-2">
+            トレンドの読み込みに失敗しました <button onClick={() => mutateTrending()} className="underline">再試行</button>
+          </div>
+        </div>
+      )}
       {!q.trim() && trending.length > 0 && (
         <div className="card modal-panel">
           <div className="font-bold mb-2 flex items-center gap-1.5">
@@ -437,6 +511,13 @@ export default function ExplorePage() {
         </div>
       )}
 
+      {!q.trim() && suggestedError && (
+        <div className="card modal-panel">
+          <div className="text-sm text-red-400 p-2">
+            おすすめユーザーの読み込みに失敗しました <button onClick={() => mutateSuggested()} className="underline">再試行</button>
+          </div>
+        </div>
+      )}
       {!q.trim() && suggested && suggested.length > 0 && (
         <div className="card modal-panel">
           <div className="font-bold mb-2">おすすめユーザー</div>
@@ -453,7 +534,7 @@ export default function ExplorePage() {
                     <div className="text-muted text-xs truncate">@{u.username}</div>
                   </div>
                 </Link>
-                <button onClick={() => follow(u.username)} disabled={followBusy === u.username} className="btn-ghost border border-app text-xs shrink-0 disabled:opacity-50" title={u.followRequested ? "タップで申請を取り消します" : undefined}>{u.followRequested ? "申請中 (タップで取消)" : "フォロー"}</button>
+                <button onClick={() => follow(u.username, u.followRequested)} disabled={followBusy === u.username} className="btn-ghost border border-app text-xs shrink-0 disabled:opacity-50" title={u.followRequested ? "タップで申請を取り消します" : undefined}>{u.followRequested ? "申請中 (タップで取消)" : "フォロー"}</button>
               </div>
             ))}
           </div>

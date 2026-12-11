@@ -129,6 +129,12 @@ export async function POST(req: Request) {
         )
       : null;
   // 19:41 #4: 返信ポリシーとセンシティブ設定も下書きに残す。
+  // 2026-12-10 連続スイープ 1141 #9: 無効な replyPolicy は黙って
+  // "everyone" 化せず 400 にする (予約 POST・予約 PATCH と同じ。
+  // 未指定は従来通り "everyone")。
+  if (body.replyPolicy !== undefined && !["everyone", "following", "mentioned"].includes(body.replyPolicy)) {
+    return NextResponse.json({ error: "返信設定が不正です" }, { status: 400 });
+  }
   const replyPolicy = ["everyone", "following", "mentioned"].includes(body.replyPolicy) ? body.replyPolicy : "everyone";
   if (body.isSensitive !== undefined && typeof body.isSensitive !== "boolean") {
     return NextResponse.json({ error: "isSensitive は真偽値で指定してください" }, { status: 400 });
@@ -196,18 +202,11 @@ export async function POST(req: Request) {
     }
     return NextResponse.json(created);
   } else {
-    // 手動保存は上限を超えたら古い順に削除
-    const count = await prisma.postDraft.count({ where: { userId: session.user.id, isAuto: false } });
-    if (count >= DRAFT_MAX_PER_USER) {
-      const oldest = await prisma.postDraft.findFirst({
-        where: { userId: session.user.id, isAuto: false },
-        orderBy: { updatedAt: "asc" },
-        select: { id: true },
-      });
-      if (oldest) await prisma.postDraft.delete({ where: { id: oldest.id } });
-    }
     // 日次 11-16 #2: 連打で同じ内容の下書きが増えないよう、直近の手動下書きと
     // 内容が同一なら新規作成せず既存行を更新する。
+    // 2026-12-11 連続スイープ 0341 #3: 同一判定を上限削除より先に行う。従来は
+    // 上限いっぱいのときに先に最古の 1 件を消してから同一判定で更新だけして
+    // いたため、行は増えていないのに古い下書きが 1 件ずつ消えていた。
     const latest = await prisma.postDraft.findFirst({
       where: { userId: session.user.id, isAuto: false },
       orderBy: { updatedAt: "desc" },
@@ -218,6 +217,16 @@ export async function POST(req: Request) {
         data: { content, images, visibility, quotePostId, quoteMode, replyToId, pollDraft: pollDraft as any, attachmentMeta: attachmentMeta as any, altByUrl: altByUrl as any, replyPolicy, isSensitive, extrasDraft: extrasDraft as any },
       });
       return NextResponse.json(updated);
+    }
+    // 手動保存は上限を超えたら古い順に削除
+    const count = await prisma.postDraft.count({ where: { userId: session.user.id, isAuto: false } });
+    if (count >= DRAFT_MAX_PER_USER) {
+      const oldest = await prisma.postDraft.findFirst({
+        where: { userId: session.user.id, isAuto: false },
+        orderBy: { updatedAt: "asc" },
+        select: { id: true },
+      });
+      if (oldest) await prisma.postDraft.delete({ where: { id: oldest.id } });
     }
   }
 
@@ -245,6 +254,11 @@ export async function POST(req: Request) {
 export async function DELETE(req: Request) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  // 2026-12-10 連続スイープ 1741 #6: 一括 DELETE に 10回/分のレート制限を付ける
+  // (単体 DELETE drafts/[id] と同じ。POST の draft-save とは別キー)。
+  if (isRateLimited(`draft-bulk-delete:${session.user.id}`, 10, 60_000)) {
+    return NextResponse.json({ error: "操作が多すぎます。少し待ってください" }, { status: 429 });
+  }
   const { searchParams } = new URL(req.url);
   const idsParam = searchParams.get("ids") || "";
   // 2026-12-08 連続スイープ 0141 #12: in: 配列は 100件で切る (兄弟は

@@ -7,6 +7,7 @@ import { POST_VISIBILITIES } from "@/lib/visibility";
 import { isRateLimited } from "@/lib/rateLimit";
 import { hasActiveTimeout } from "@/lib/timeout";
 import { runChatCommand } from "@/lib/chatCommands";
+import { isJsonBodyTooLargeError, parseJsonBody } from "@/lib/safeJson";
 
 const MAX_SCHEDULE_DAYS = 30;
 
@@ -15,6 +16,11 @@ export async function DELETE(_req: Request, context: { params: Promise<{ id: str
   const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  // 2026-12-10 連続スイープ 0941 #4: DELETE に 10回/分のレート制限を付ける
+  // (lists/[id] DELETE と同じ。同ファイル PATCH には 30回/分があるが DELETE には無かった)。
+  if (isRateLimited(`schedule-delete:${session.user.id}`, 10, 60_000)) {
+    return NextResponse.json({ error: "操作が多すぎます。少し待ってください" }, { status: 429 });
+  }
   const deleted = await prisma.scheduledPost.deleteMany({ where: { id: params.id, authorId: session.user.id } });
   if (deleted.count === 0) return NextResponse.json({ error: "予約投稿が見つかりません" }, { status: 404 });
   return NextResponse.json({ ok: true });
@@ -49,7 +55,15 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
     return NextResponse.json({ error: "予約の編集が多すぎます。少し待ってください" }, { status: 429 });
   }
 
-  const body = await req.json().catch(() => ({}));
+  // 2026-12-09 連続スイープ 1941 #8: 生 req.json() を parseJsonBody に寄せる
+  // (1MB 上限・413。投稿作成・下書き POST と同じ)。
+  let body: any;
+  try {
+    body = (await parseJsonBody(req)) ?? {};
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    throw e;
+  }
   const data: any = {};
 
   if (body.content !== undefined) {
@@ -64,11 +78,16 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
     if (content && !contentSchema.safeParse(content).success) {
       return NextResponse.json({ error: "制御文字は使用できません" }, { status: 400 });
     }
-    // 2026-11-23 1141 #9: 引用付き予約の本文を空にできる (引用のみ可)。
+    // 2026-12-09 連続スイープ 1941 #4: 引用付き予約の本文を空にできるのは
+    // 画像がある場合のみ (通常投稿の 0341 #4 と同じ。旧コメントの
+    // 「引用のみ可」は 0341 #4 以前の記述で陳腐化していた)。
     // 同じ PATCH で引用を外す場合は引用なしとして判定する。
     const effectiveQuotePostId = body.quotePostId === null ? null : existing.quotePostId;
     if (!content && existing.images.length === 0 && !effectiveQuotePostId) {
       return NextResponse.json({ error: "投稿内容を入力してください" }, { status: 400 });
+    }
+    if (effectiveQuotePostId && !content && existing.images.length === 0) {
+      return NextResponse.json({ error: "引用にはコメントまたは画像が必要です" }, { status: 400 });
     }
     data.content = content;
   }
@@ -77,7 +96,9 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
     const scheduledAt = new Date(body.scheduledAt);
     if (Number.isNaN(scheduledAt.getTime())) return NextResponse.json({ error: "予約日時が不正です" }, { status: 400 });
     const now = Date.now();
-    if (scheduledAt.getTime() <= now) return NextResponse.json({ error: "予約日時は現在より後にしてください" }, { status: 400 });
+    // 2026-12-09 連続スイープ 1941 #18: 最小リードタイム 60 秒を要求する
+    // (作成時・クライアント PostComposer と同条件)。
+    if (scheduledAt.getTime() < now + 60_000) return NextResponse.json({ error: "予約日時は現在から1分以上先にしてください" }, { status: 400 });
     if (scheduledAt.getTime() > now + MAX_SCHEDULE_DAYS * 24 * 60 * 60 * 1000) {
       return NextResponse.json({ error: `予約できるのは${MAX_SCHEDULE_DAYS}日先までです` }, { status: 400 });
     }

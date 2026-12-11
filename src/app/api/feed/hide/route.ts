@@ -57,6 +57,10 @@ export async function DELETE(req: Request) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   const meId = session.user.id;
+  // 2026-12-11 連続スイープ 0941 #11: POST と同じ 30回/分のバケット (非表示・解除の往復をまとめて制限)。
+  if (isRateLimited(`feed-hide:${meId}`, 30, 60_000)) {
+    return NextResponse.json({ error: "操作が多すぎます。少し待ってください" }, { status: 429 });
+  }
   const { searchParams } = new URL(req.url);
   const postId = (searchParams.get("postId") || "").trim();
   const authorId = (searchParams.get("authorId") || "").trim();

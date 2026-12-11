@@ -176,7 +176,12 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
       },
     });
     const filtered = hasKind ? messages.filter(hasFilter) : messages;
-    return NextResponse.json({ results: filtered.slice(0, 50), hasMore: filtered.length > 50 });
+    // 2026-12-09 連続スイープ 0741 #6: グループ検索（2341 #27）と同じく、
+    // 窓いっぱいの 200件の中にちょうど 50件の一致があると、窓より古い一致が
+    // まだある可能性があるのに hasMore が false になった。窓が満杯かつ一致が
+    // 50件以上なら続きがあるとみなす。has: 無し時は take: 51 のため
+    // messages.length >= 200 は常に false で従来式と等価。
+    return NextResponse.json({ results: filtered.slice(0, 50), hasMore: filtered.length > 50 || (messages.length >= 200 && filtered.length >= 50) });
   }
 
   // B-36: around — 指定メッセージを含む前後 12 件＋対象（計 25 件）。
@@ -468,6 +473,10 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
           actor,
           entityId: params.id,
           serverId: access.serverId,
+          // 2026-12-09 連続スイープ 0741 #1: バナー／OS通知タップでも
+          // 該当メッセージへ ?message= で直行できるよう、DB 行と同じ
+          // messageId をペイロードに載せる。
+          messageId: msg.id,
           contextLabel,
           preview,
         })
@@ -510,6 +519,10 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
           actor,
           entityId: params.id,
           serverId: access.serverId,
+          // 2026-12-09 連続スイープ 1541 #1: バナー／OS通知タップでも
+          // 該当メッセージへ ?message= で直行できるよう、メンションと
+          // 同じく messageId をペイロードに載せる。
+          messageId: msg.id,
           contextLabel,
           preview,
         })

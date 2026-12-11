@@ -18,6 +18,7 @@ import { Loader2, Mic, MicOff, Phone, PhoneOff, ScreenShare, ScreenShareOff, Use
 import { useVoiceCall } from "@/contexts/VoiceCallContext";
 import { startOutgoingCall } from "@/components/GlobalCallManager";
 import Avatar from "@/components/Avatar";
+import CallDeviceSettings from "@/components/CallDeviceSettings";
 import dynamic from "next/dynamic";
 
 // PERF-1207-A: 通話ウィンドウ・画面共有・通話イベント表示は、ビデオ通話の
@@ -200,23 +201,24 @@ export default function GameVideoCall() {
     }
   }, [voice.dmCallActive]);
 
-  const joinChannel = async (ch: { id: string; name: string; serverId: string }) => {
+  // 2026-12-09 日次 #18: 音声のみ参加とビデオ付き参加を選べる。
+  // 従来は常に video: true で、声だけのつもりでもカメラ許可が出た。
+  // チャンネル画面の handleJoin(false)／handleJoin(true) と同じ2択。
+  const joinChannel = async (ch: { id: string; name: string; serverId: string }, withVideo: boolean) => {
     if (!meId || joiningChannel || voice.joining) return;
     setError("");
     setJoiningChannel(ch.id);
     try {
-      // カメラ付きで参加する。既に別のチャンネルにいれば VoiceCallContext が
-      // そちらを抜けてから参加する。
       await voice.join(
         { channelId: ch.id, channelName: ch.name, serverId: ch.serverId },
         meId,
         meName,
-        true,
+        withVideo,
         { displayName: meDisplayName, avatarUrl: meAvatarUrl },
       );
       setSwitching(false);
     } catch {
-      setError("参加できませんでした。マイク・カメラの許可を確認してください");
+      setError(withVideo ? "参加できませんでした。マイク・カメラの許可を確認してください" : "参加できませんでした。マイクの許可を確認してください");
     } finally {
       setJoiningChannel(null);
     }
@@ -237,12 +239,9 @@ export default function GameVideoCall() {
         </div>
       ) : (
         voiceChannels.map((ch) => (
-          <button
+          <div
             key={ch.id}
-            type="button"
-            disabled={voice.dmCallActive || voice.joining}
-            onClick={() => void joinChannel(ch)}
-            className="w-full flex items-center gap-2 px-3 py-2 rounded-xl hover:bg-secondary text-left disabled:opacity-50"
+            className="w-full flex items-center gap-2 px-3 py-2 rounded-xl hover:bg-secondary text-left"
           >
             <Video size={15} className="text-muted shrink-0" />
             <span className="flex-1 min-w-0">
@@ -254,9 +253,28 @@ export default function GameVideoCall() {
             ) : voice.channelId === ch.id ? (
               <span className="text-xs font-bold text-emerald-400 shrink-0">参加中</span>
             ) : (
-              <span className="text-xs font-bold accent shrink-0">参加</span>
+              <>
+                <button
+                  type="button"
+                  disabled={voice.dmCallActive || voice.joining}
+                  onClick={() => void joinChannel(ch, false)}
+                  className="text-xs font-bold shrink-0 inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-secondary hover:bg-tertiary disabled:opacity-50"
+                  title="カメラなし・音声のみで参加"
+                >
+                  <Headphones size={13} /> 音声のみ
+                </button>
+                <button
+                  type="button"
+                  disabled={voice.dmCallActive || voice.joining}
+                  onClick={() => void joinChannel(ch, true)}
+                  className="text-xs font-bold accent shrink-0 inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-secondary hover:bg-tertiary disabled:opacity-50"
+                  title="カメラ付きで参加"
+                >
+                  <Video size={13} /> ビデオ
+                </button>
+              </>
             )}
-          </button>
+          </div>
         ))
       )}
     </div>
@@ -309,12 +327,16 @@ export default function GameVideoCall() {
 
   return (
     <>
-      {/* フローティング入口ボタン。通話中は緑の点＋「通話中」を出す。 */}
+      {/* フローティング入口ボタン。通話中は緑の点＋「通話中」を出す。
+          2026-12-09 日次 #9: 通話中は VoiceStatusBar（デスクトップでは
+          md:bottom-4）の右端＝切断ボタンをこのボタン（z-60）が覆うため、
+          通話中は md 幅で上にずらす（bottom-20）。モバイルはバーが
+          bottom-20 のためずらさない（bottom-3 のまま重ならない）。 */}
       {!open && showEntryButton && (
         <button
           type="button"
           onClick={() => setOpen(true)}
-          className="fixed right-3 bottom-3 z-[60] w-12 h-12 rounded-full accent-bg text-white shadow-xl flex items-center justify-center hover:scale-105 active:scale-95 transition-transform"
+          className={`fixed right-3 bottom-3 ${inCall ? "md:bottom-20" : ""} z-[60] w-12 h-12 rounded-full accent-bg text-white shadow-xl flex items-center justify-center hover:scale-105 active:scale-95 transition-transform`}
           title={voice.dmCallActive ? "DM通話中" : inCall ? `通話中：${voice.channelName ?? ""}` : "ビデオ通話"}
           aria-label="ビデオ通話を開く"
         >
@@ -388,7 +410,7 @@ export default function GameVideoCall() {
                 <button
                   type="button"
                   onClick={voice.toggleAudio}
-                  disabled={voice.pttEnabled}
+                  disabled={voice.deafened || voice.pttEnabled}
                   className={`w-10 h-10 rounded-full flex items-center justify-center disabled:opacity-60 ${voice.pttEnabled ? (voice.pttActive ? "bg-emerald-500 text-white" : "bg-red-500 text-white") : (voice.audioEnabled ? "bg-secondary" : "bg-red-500 text-white")}`}
                   title={voice.pttEnabled ? "プッシュトゥトーク中（Vキーで話す）" : (voice.audioEnabled ? "マイクをミュート" : "ミュート解除")}
                   aria-label={voice.pttEnabled ? "プッシュトゥトーク中（Vキーで話す）" : (voice.audioEnabled ? "マイクをミュート" : "ミュート解除")}
@@ -431,6 +453,8 @@ export default function GameVideoCall() {
                 >
                   <Headphones size={17} className={voice.deafened ? "opacity-70" : ""} />
                 </button>
+                {/* 2026-12-10 連続スイープ 1341 通話 #9: デバイス選択。 */}
+                <CallDeviceSettings onSwitchAudio={voice.switchAudioInput} onSwitchVideo={voice.switchVideoInput} />
                 {/* 2026-11-27 1341 #13 (D班): PTT の状態表示＋切替。GroupCallPanel
                     と同じ Keyboard ボタン。オン中はアクセント色で分かる。 */}
                 <button

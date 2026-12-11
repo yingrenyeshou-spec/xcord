@@ -14,42 +14,62 @@ const fetcher = async (url: string) => {
 };
 
 export default function MutedWordsManager() {
-  const { data, error: loadError, mutate } = useSWR("/api/me/muted-words", fetcher);
+  const { data, error: loadError, mutate } = useSWR("/api/me/muted-words", fetcher, { shouldRetryOnError: false });
   const [word, setWord] = useState("");
   const [error, setError] = useState("");
+  // 2026-12-10 連続スイープ 0741 #10: 追加・削除中の連打ガード。
+  const [busy, setBusy] = useState(false);
+  const [removingId, setRemovingId] = useState<string | null>(null);
   const words: any[] = data?.words || [];
 
   const add = async () => {
     const w = word.trim();
-    if (!w) return;
+    if (!w || busy) return;
     setError("");
-    const res = await fetch("/api/me/muted-words", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ word: w }),
-    });
-    if (!res.ok) {
-      const data = await res.json().catch(() => ({}));
-      setError(data.error || "ミュートワードの追加に失敗しました");
-      return; // 入力は残したまま (失敗時に消さない)
+    setBusy(true);
+    try {
+      const res = await fetch("/api/me/muted-words", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ word: w }),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        setError(data.error || "ミュートワードの追加に失敗しました");
+        return; // 入力は残したまま (失敗時に消さない)
+      }
+      setWord("");
+      mutate();
+    } catch {
+      // 2026-12-10 連続スイープ 0741 #10: オフライン時など fetch 自体が
+      // 失敗しても無言にしない（従来は未処理 rejection）。
+      setError("通信に失敗しました。もう一度お試しください");
+    } finally {
+      setBusy(false);
     }
-    setWord("");
-    mutate();
   };
 
   const remove = async (id: string) => {
+    if (removingId) return;
     setError("");
-    const res = await fetch("/api/me/muted-words", {
-      method: "DELETE",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ id }),
-    });
-    if (!res.ok) {
-      const data = await res.json().catch(() => ({}));
-      setError(data.error || "ミュートワードの削除に失敗しました");
-      return;
+    setRemovingId(id);
+    try {
+      const res = await fetch("/api/me/muted-words", {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id }),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        setError(data.error || "ミュートワードの削除に失敗しました");
+        return;
+      }
+      mutate();
+    } catch {
+      setError("通信に失敗しました。もう一度お試しください");
+    } finally {
+      setRemovingId(null);
     }
-    mutate();
   };
 
   return (
@@ -63,18 +83,20 @@ export default function MutedWordsManager() {
           onChange={(e) => setWord(e.target.value)}
           maxLength={100}
           placeholder="ミュートする単語"
+          disabled={busy}
           onKeyDown={(e) => { if (e.key === "Enter") add(); }}
         />
-        <button className="btn" onClick={add}>追加</button>
+        <button className="btn disabled:opacity-50" onClick={add} disabled={busy || !word.trim()}>{busy ? "追加中…" : "追加"}</button>
       </div>
       {error && <div className="text-xs text-red-500 mt-2">{error}</div>}
       {loadError && <div className="text-xs text-red-500 mt-2">ミュートワードの読み込みに失敗しました<button className="underline ml-2" onClick={() => mutate()}>再読み込み</button></div>}
+      {!data && !loadError && <div className="text-xs text-muted mt-2">読み込み中…</div>}
       {!loadError && words.length > 0 && (
         <div className="flex flex-wrap gap-2 mt-3">
           {words.map((w) => (
             <span key={w.id} className="inline-flex items-center gap-1 px-2 py-1 rounded-full bg-tertiary text-sm">
               {w.word}
-              <button onClick={() => remove(w.id)} aria-label={`${w.word} を削除`} className="text-muted hover:text-primary">
+              <button onClick={() => remove(w.id)} disabled={removingId === w.id} aria-label={`${w.word} を削除`} className="text-muted hover:text-primary disabled:opacity-50">
                 <X size={13} />
               </button>
             </span>
