@@ -1138,6 +1138,9 @@ export default function PostComposer({
             <div className="flex items-center justify-between mb-1">
               <span className="text-xs text-muted">{i + 2}件目</span>
               <button type="button" onClick={() => {
+                // O-7: 書きかけがある追加分は確認なしに消さない (空の追加分は
+                // 失うものがないためそのまま消す)。
+                if ((ex.content.trim() || ex.images.length > 0) && !window.confirm("この投稿を削除しますか？書いた内容は消えます。")) return;
                 // 2026-12-08 1141 #10: 追加分を消すときは GIF ピッカーも閉じる
                 // (index がずれて別の追加分に付くのを防ぐ)。
                 setExtraGifIndex(null);
@@ -1152,7 +1155,7 @@ export default function PostComposer({
                   return next;
                 });
                 reindexExtraSignatureMaps(i);
-              }} className="text-muted hover:text-primary" title="この投稿を削除">
+              }} className="text-muted hover:text-primary flex min-h-[44px] min-w-[44px] items-center justify-center rounded-full" title="この投稿を削除" aria-label="この投稿を削除">
                 <X size={14} />
               </button>
             </div>

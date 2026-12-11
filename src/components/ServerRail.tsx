@@ -77,6 +77,24 @@ export default function ServerRail({ uiMode = "hybrid" }: { uiMode?: string }) {
   // サーバーアイコンの右クリックメニュー（Discord式）と招待モーダル。
   const [serverMenu, setServerMenu] = useState<{ x: number; y: number; server: any } | null>(null);
   const [inviteServerId, setInviteServerId] = useState<string | null>(null);
+  // U-10: DM 一覧と同型の長押し (500ms) でサーバーメニューを開く。
+  // タッチ端末には右クリックが無いため、長押しが唯一の入口になる。
+  const longPressTimer = useRef<any>(null);
+  const suppressClickUntilRef = useRef(0);
+  const cancelLongPress = () => {
+    if (longPressTimer.current) { window.clearTimeout(longPressTimer.current); longPressTimer.current = null; }
+  };
+  const startLongPress = (e: React.TouchEvent, server: any) => {
+    const touch = e.touches[0];
+    if (!touch) return;
+    const { clientX: x, clientY: y } = touch;
+    cancelLongPress();
+    longPressTimer.current = window.setTimeout(() => {
+      // 長押し後に発生する合成クリックでサーバーが開かないようにする
+      suppressClickUntilRef.current = Date.now() + 700;
+      setServerMenu({ x, y, server });
+    }, 500);
+  };
   // 折りたたんだフォルダ (Discord式のフォルダアイコン)。localStorage に保存する。
   const [collapsedFolders, setCollapsedFolders] = useState<Set<string>>(() => {
     try {
@@ -321,7 +339,11 @@ export default function ServerRail({ uiMode = "hybrid" }: { uiMode?: string }) {
         : `${serverColorClass(s.name || "")} text-white hover:accent-bg hover:text-white hover:rounded-2xl`;
     return (
       <div key={s.id} className={`server-rail-item relative group ${isActive ? "is-active" : ""} ${hasUnread && !isActive ? "is-unread" : ""}`}
-        onContextMenu={(e) => { e.preventDefault(); setServerMenu({ x: e.clientX, y: e.clientY, server: s }); }}>
+        onContextMenu={(e) => { e.preventDefault(); setServerMenu({ x: e.clientX, y: e.clientY, server: s }); }}
+        onTouchStart={(e) => startLongPress(e, s)}
+        onTouchMove={cancelLongPress}
+        onTouchEnd={cancelLongPress}
+        onTouchCancel={cancelLongPress}>
         <span className="server-rail-pill" />
         <Tooltip label={s.name} side="right">
           {/* PERF-1207-A: prefetch は付けない (既定の自動プリフェッチ + 下の
@@ -331,7 +353,7 @@ export default function ServerRail({ uiMode = "hybrid" }: { uiMode?: string }) {
             href={href}
             onMouseEnter={() => { try { router.prefetch(href); } catch {} }}
             onFocus={() => { try { router.prefetch(href); } catch {} }}
-            onClick={() => setPendingServerId(s.id)}
+            onClick={(e) => { if (Date.now() < suppressClickUntilRef.current) { e.preventDefault(); return; } setPendingServerId(s.id); }}
             aria-current={isActive ? "page" : undefined}
             data-unread={hasUnread ? "true" : "false"}
             className={`relative w-11 h-11 md:w-12 md:h-12 rounded-full flex items-center justify-center font-bold cursor-pointer transition-all text-[11px] md:text-base ${iconBgClass} ${isMuted ? "opacity-50 grayscale" : ""}`}

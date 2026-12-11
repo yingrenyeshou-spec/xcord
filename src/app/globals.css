@@ -887,8 +887,9 @@ html[data-ui-mode="x"] textarea.input {
   bottom: 0;
   z-index: 45;
   display: grid;
-  /* Xの実タブ数(5)に合わせてスリム化。サーバー/設定は上部のMobileServerStripへ移動 */
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  /* 下部ナビは6項目(ホーム・検索・通知・DM・もっと見る・自分)のため6列にする (U-01)。
+     5列のままだと6番目のタブが2段目に折り返す。 */
+  grid-template-columns: repeat(6, minmax(0, 1fr));
   border-top: 1px solid color-mix(in srgb, var(--text-primary) 8%, transparent);
   background: color-mix(in srgb, var(--bg-floating) 92%, transparent); /* F-06: 直書き黒をテーマ変数化 */
   backdrop-filter: blur(8px); /* F-05: blur弱体化 */
@@ -2588,6 +2589,22 @@ html[data-ui-mode="discord"] .member-row:hover {
 }
 .discord-dm-sidebar {
   background: linear-gradient(180deg, rgba(43,45,49,.98), rgba(35,36,40,.98));
+}
+/* 2026-12-11 使いやすさ第1波 V-3: DM 一覧サイドバーは背景が全テーマで暗色固定
+   (#2b2d31 系) なのに文字色だけテーマ変数だったため、ライトテーマで暗背景に
+   暗文字になっていた。設定サイドバー (2026-11-27 修正) と同型に、暗色固定の背景には
+   固定の明色の文字を当てる (背景と文字色をセットで固定する方式)。
+   --bg-tertiary も暗色に寄せ、「新規DM」ボタンの hover:bg-tertiary がライト時の
+   明色にならないようにする。右側の空状態 (.discord-dm-stage) も背景が暗色固定の
+   ため同じ扱いにする。 */
+.discord-dm-sidebar,
+.discord-dm-stage {
+  --text-primary: #f2f3f5;
+  --text-muted: #b5bac1;
+  color: #f2f3f5;
+}
+.discord-dm-sidebar {
+  --bg-tertiary: #232428;
 }
 .discord-dm-sidebar-top {
   position: sticky;
@@ -4301,6 +4318,63 @@ html.light[data-ui-mode="discord"] .discord-msg-row:hover {
 }
 html.light .notif-header {
   background: color-mix(in srgb, var(--text-primary) 92%, transparent);
+}
+
+/* 2026-12-11 使いやすさ第1波 V-1: ライトテーマで DM 会話の本文が読めない問題。
+   会話面はライト+discord/X で白になるのに、本文・時刻・通話ログの色が暗背景前提の
+   直書き色 (#dbdee1 / #949ba4) のままだったため、会話面が白になるモードでは
+   テーマ文字色に寄せる (背景と文字色をセットで上書きする方式)。
+   hybrid は会話面が #313338 の暗色のため本文はそのまま。ただし作成者名はテーマ変数
+   (ライト時は #060607) のためライト+hybrid では暗背景に暗文字になるので、こちらは
+   明色に寄せる。編集時のヒント・保存/取消ボタン (text-white 系) と編集欄 (.input)
+   も会話面の明暗に合わせて寄せる。 */
+html.light[data-ui-mode="discord"] .discord-message-text,
+html.light[data-ui-mode="x"] .discord-message-text {
+  color: var(--text-primary);
+}
+html.light[data-ui-mode="discord"] .discord-message-meta,
+html.light[data-ui-mode="x"] .discord-message-meta,
+html.light[data-ui-mode="discord"] .discord-message-foot,
+html.light[data-ui-mode="x"] .discord-message-foot {
+  color: var(--text-muted);
+}
+html.light[data-ui-mode="discord"] .dm-call-surface:not(.is-missed),
+html.light[data-ui-mode="x"] .dm-call-surface:not(.is-missed) {
+  color: var(--text-primary);
+}
+html.light[data-ui-mode="hybrid"] .discord-message-author {
+  color: #f2f3f5;
+}
+html.light[data-ui-mode="discord"] .discord-message-surface .text-white,
+html.light[data-ui-mode="x"] .discord-message-surface .text-white,
+html.light[data-ui-mode="discord"] .discord-message-surface .text-white\/80,
+html.light[data-ui-mode="x"] .discord-message-surface .text-white\/80 {
+  color: var(--text-primary);
+}
+html.light[data-ui-mode="discord"] .discord-message-surface .text-white\/60,
+html.light[data-ui-mode="x"] .discord-message-surface .text-white\/60 {
+  color: var(--text-muted);
+}
+html.light[data-ui-mode="discord"] .discord-message-surface .input,
+html.light[data-ui-mode="hybrid"] .discord-message-surface .input {
+  --text-primary: #f2f3f5;
+}
+
+/* 2026-12-11 使いやすさ第1波 V-2: ライトテーマでサーバーのチャンネルサイドバーが
+   読めない問題。サイドバー背景だけ #f2f3f5 に明色化され、文字色は .discord-surface の
+   暗背景前提の明色 (#f2f3f5 / #b5bac1) のままだったため、チャンネル一覧の内側だけ
+   文字色もライト用に上書きする (背景と文字色をセットで上書きする方式。V-1 と同型)。
+   ヘッダー (.channel-sidebar-header) は .channel-sidebar の外にあり背景が暗色のまま
+   のため対象外とし、サーバー名は明色のまま読める。カテゴリ追加欄の .input は背景が
+   暗色固定のため、文字色だけ明色に戻す。 */
+html.light[data-ui-mode="discord"] .channel-sidebar,
+html.light[data-ui-mode="hybrid"] .channel-sidebar {
+  --text-primary: #060607;
+  --text-muted: #4e5058;
+}
+html.light[data-ui-mode="discord"] .channel-sidebar .input,
+html.light[data-ui-mode="hybrid"] .channel-sidebar .input {
+  --text-primary: #f2f3f5;
 }
 
 /* ------- ページトランジション ------- */

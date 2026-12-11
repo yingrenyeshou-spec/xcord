@@ -794,6 +794,35 @@ export default function ChannelPage() {
   const edgeSwipe = useSwipeFromEdge(() => setShowChannels(true));
   const closeSwipe = useSwipeToClose(() => setShowChannels(false));
 
+  // memberQueryTrimmed は下の自動読み込み effect が使うため、早期 return より
+  // 前で定義する（effect と同じくフックより前に置く必要がある）。
+  const memberQueryTrimmed = memberQuery.trim();
+  // 2026-12-11 React #310 修正：この effect は早期 return より前で呼ぶこと。
+  // 以前は return の後ろにあり、server 未取得の初回描画では呼ばれず、
+  // server 取得後の描画で初めて呼ばれるため「Rendered more hooks than
+  // during the previous render」で落ちていた。effect 本体は未取得時も
+  // ガードで即 return するため、前に移しても挙動は変わらない。
+  // AI-UI修正 第3波 3-3 (2026-11-27, C-U6): 「もっと見る」が画面内に入ったら
+  // IntersectionObserver で次の50件を自動読み込みする。ボタンは読み込み中表示と
+  // フォールバックとして残す。検索中は自動読み込みしない。取得中は追加しない。
+  useEffect(() => {
+    if (memberQueryTrimmed) return;
+    if (!(membersTotal > (server?.members?.length ?? 0))) return;
+    const el = membersLoadMoreRef.current;
+    if (!el || typeof IntersectionObserver === "undefined") return;
+    const io = new IntersectionObserver((entries) => {
+      if (!entries.some((e) => e.isIntersecting)) return;
+      if (isValidatingServer) return;
+      const loaded = server?.members?.length ?? 0;
+      const prev = membersAutoLoadRef.current;
+      if (loaded <= prev.count && membersLimit >= prev.limit) return;
+      membersAutoLoadRef.current = { limit: membersLimit + 50, count: loaded };
+      setMembersLimit((v) => v + 50);
+    }, { rootMargin: "200px" });
+    io.observe(el);
+    return () => io.disconnect();
+  }, [memberQueryTrimmed, membersTotal, server?.members?.length, membersLimit, isValidatingServer]);
+
   if (!server) return <LoadingScreen className="flex-1" />;
 
   // サーバーが開けない場合や、開いているチャンネルが無くなった場合は描画せず
@@ -817,7 +846,6 @@ export default function ChannelPage() {
       (m.user?.username || "").toLowerCase().includes(q)
     );
   };
-  const memberQueryTrimmed = memberQuery.trim();
   const memberSearchMatchCount = memberQueryTrimmed ? allMembers.filter(matchesMemberQuery).length : 0;
   // 検索ボックスの表示条件: 虫眼鏡で開いたか、検索語が入っている間。
   const memberSearchOpen = showMemberSearch || !!memberQueryTrimmed;
@@ -837,26 +865,6 @@ export default function ChannelPage() {
   const onlineShownMembers = onlineMembers.filter((m: any) => memberGroupKey(m, server.ownerId) !== "none");
   const offlineShownMembers = offlineMembers.filter((m: any) => memberGroupKey(m, server.ownerId) !== "none");
 
-  // AI-UI修正 第3波 3-3 (2026-11-27, C-U6): 「もっと見る」が画面内に入ったら
-  // IntersectionObserver で次の50件を自動読み込みする。ボタンは読み込み中表示と
-  // フォールバックとして残す。検索中は自動読み込みしない。取得中は追加しない。
-  useEffect(() => {
-    if (memberQueryTrimmed) return;
-    if (!(membersTotal > (server?.members?.length ?? 0))) return;
-    const el = membersLoadMoreRef.current;
-    if (!el || typeof IntersectionObserver === "undefined") return;
-    const io = new IntersectionObserver((entries) => {
-      if (!entries.some((e) => e.isIntersecting)) return;
-      if (isValidatingServer) return;
-      const loaded = server?.members?.length ?? 0;
-      const prev = membersAutoLoadRef.current;
-      if (loaded <= prev.count && membersLimit >= prev.limit) return;
-      membersAutoLoadRef.current = { limit: membersLimit + 50, count: loaded };
-      setMembersLimit((v) => v + 50);
-    }, { rootMargin: "200px" });
-    io.observe(el);
-    return () => io.disconnect();
-  }, [memberQueryTrimmed, membersTotal, server?.members?.length, membersLimit, isValidatingServer]);
 
   return (
     <div className="discord-surface flex-1 flex overflow-hidden" onTouchStart={edgeSwipe.onTouchStart} onTouchMove={edgeSwipe.onTouchMove} onTouchEnd={edgeSwipe.onTouchEnd}>
@@ -955,7 +963,7 @@ export default function ChannelPage() {
           }}
         >
           <UncategorizedChannels channels={uncategorized} serverId={serverId} channelId={channelId}
-            canManage={canManageChannels} categories={categories} onMutate={mutateServer} unreadByChannel={unreadByChannel}
+            canManage={canManageChannels} categories={categories} onMutate={mutateServer} onAdd={() => { setNewChannelType("text"); setNewChannelCategory(null); setShowNewChannel(true); }} unreadByChannel={unreadByChannel}
             mentionsByChannel={mentionsByChannel}
             onMoveChannel={moveChannelTo} voiceParticipantsByChannel={voiceParticipantsByChannelWithSelf}
             serverRoles={server.roles} serverMembers={allMembers}
@@ -1208,12 +1216,33 @@ export default function ChannelPage() {
         <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50" onClick={() => { setShowNewChannel(false); setNewChannelPrivate(false); }}>
           <div className="card w-96" onClick={(e) => e.stopPropagation()}>
             <h3 className="font-bold mb-3">新しい{newChannelType === "voice" ? "ボイス" : newChannelType === "forum" ? "フォーラム" : newChannelType === "stage" ? "ステージ" : "テキスト"}チャンネルを作成</h3>
+            {/* U-13: チャンネル種類の選択。作成 API は従来の createChannel を
+                そのまま流用する (newChannelType を送るだけ)。 */}
+            <div className="grid grid-cols-2 gap-2 mb-3" role="group" aria-label="チャンネルの種類">
+              {([["text", "テキスト", Hash], ["voice", "ボイス", Volume2], ["forum", "フォーラム", MessagesSquare], ["stage", "ステージ", Megaphone]] as const).map(([value, label, Icon]) => (
+                <button
+                  key={value}
+                  type="button"
+                  onClick={() => { setNewChannelType(value); setNewChannelName((n) => normalizeChannelName(n, value === "voice" ? "voice" : "text")); }}
+                  aria-pressed={newChannelType === value}
+                  className={`flex items-center gap-2 px-3 py-2 rounded-lg text-sm font-medium ${newChannelType === value ? "accent-bg text-white" : "bg-tertiary text-primary hover:bg-tertiary/70"}`}
+                >
+                  <Icon size={15} /> {label}
+                </button>
+              ))}
+            </div>
             <div className="relative mb-3">
-              {newChannelType === "text" && (
+              {newChannelType === "text" ? (
                 <Hash size={15} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-muted pointer-events-none" />
+              ) : newChannelType === "voice" ? (
+                <Volume2 size={15} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-muted pointer-events-none" />
+              ) : newChannelType === "forum" ? (
+                <MessagesSquare size={15} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-muted pointer-events-none" />
+              ) : (
+                <Megaphone size={15} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-muted pointer-events-none" />
               )}
               <input
-                className={`input ${newChannelType === "text" ? "pl-8" : ""}`}
+                className="input pl-8"
                 placeholder="チャンネル名"
                 value={newChannelName}
                 onChange={(e) => setNewChannelName(normalizeChannelName(e.target.value, newChannelType === "voice" ? "voice" : "text"))}
@@ -1293,9 +1322,9 @@ function ConfirmModal({ title, message, confirmLabel = "削除", onConfirm, onCa
   );
 }
 
-function UncategorizedChannels({ channels, serverId, channelId, canManage, categories, onMutate, unreadByChannel, mentionsByChannel, onMoveChannel, voiceParticipantsByChannel, serverRoles, serverMembers, notifyLevelByChannel, onMarkChannelRead, onSetChannelNotify }: any) {
+function UncategorizedChannels({ channels, serverId, channelId, canManage, categories, onMutate, onAdd, unreadByChannel, mentionsByChannel, onMoveChannel, voiceParticipantsByChannel, serverRoles, serverMembers, notifyLevelByChannel, onMarkChannelRead, onSetChannelNotify }: any) {
   const [dragOver, setDragOver] = useState(false);
-  if (channels.length === 0) return null;
+  if (channels.length === 0 && !canManage) return null;
   return (
     <div
       className={`rounded transition-colors ${dragOver ? "bg-tertiary/40" : ""}`}
@@ -1311,6 +1340,14 @@ function UncategorizedChannels({ channels, serverId, channelId, canManage, categ
         onMoveChannel(data.id, null, maxPos + 1);
       }}
     >
+      {/* U-13: 未分類欄にも＋ボタンを置く（管理権限者のみ。右クリック以外で
+          未分類チャンネルを作れるようにする）。 */}
+      {canManage && (
+        <div className="channel-category-heading group">
+          <span className="truncate">未分類</span>
+          <button onClick={(e) => { e.stopPropagation(); onAdd(); }} className="hover:text-primary shrink-0" title="チャンネル追加" aria-label="未分類にチャンネルを追加"><Plus size={14} /></button>
+        </div>
+      )}
       {channels.map((c: any, i: number) => (
         <ChannelRow key={c.id} channel={c} serverId={serverId} channelId={channelId} canManage={canManage} categories={categories} onMutate={onMutate} index={i} siblings={channels} unread={unreadByChannel.get(c.id) || 0} mentions={mentionsByChannel?.get(c.id) || 0} onMoveChannel={onMoveChannel} voiceParticipants={voiceParticipantsByChannel?.[c.id] || []} serverRoles={serverRoles} serverMembers={serverMembers} notifyLevel={notifyLevelByChannel?.get(c.id) || "all"} onMarkChannelRead={onMarkChannelRead} onSetChannelNotify={onSetChannelNotify} />
       ))}

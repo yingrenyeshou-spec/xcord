@@ -125,6 +125,10 @@ export async function POST(req: Request) {
       ? Object.fromEntries(
           Object.entries(body.altByUrl)
             .filter(([k, v]) => typeof k === "string" && typeof v === "string" && images.includes(k))
+            // 2026-12-11 連続スイープ 1941 #7: 追加分の alt と同じく
+            // 制御文字入りの alt を落とす (従来は検査なしで保存でき、
+            // 復元→投稿時に postCreateSchema で 400 になっていた)。
+            .filter(([, v]) => forbiddenControlChars.test(v as string))
             .map(([k, v]) => [k, (v as string).slice(0, 200)])
         )
       : null;

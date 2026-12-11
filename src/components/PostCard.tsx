@@ -1455,10 +1455,19 @@ function PostCard({
                 <Link href={`/post/${post.id}?reply=1`} className="icon-action hover:text-[var(--action-reply)]" style={{ "--hover-bg": "var(--action-reply-bg)" } as React.CSSProperties}>
                   <MessageCircle size={actionIconSize} /> {size !== "large" && (<span key={replyCount} className="count-bump tabular-nums">{formatCount(replyCount)}</span>)}
                 </Link>
-              ) : (
-                <span className={`icon-action ${replyBlocked ? "opacity-40" : ""}`} title={replyBlocked ? "メンションされたアカウントのみ返信できます" : undefined} aria-disabled={replyBlocked ? true : undefined}>
+              ) : replyBlocked ? (
+                <span className="icon-action opacity-40" title="メンションされたアカウントのみ返信できます" aria-disabled={true}>
                   <MessageCircle size={actionIconSize} /> {size !== "large" && (<span className="tabular-nums">{formatCount(replyCount)}</span>)}
                 </span>
+              ) : (
+                // 2026-12-11 連続スイープ 1941 #12: linkToThread が false の
+                // 詳細ページ主カードでも、返信アイコンは ?reply=1 へのリンクにする。
+                // 従来は onClick のない素の <span> で、押せる見た目のまま無反応だった。
+                // 詳細ページ上では同じ URL への遷移になり、autoFocusReply で
+                // 返信コンポーザーへフォーカスする。
+                <Link href={`/post/${post.id}?reply=1`} className="icon-action hover:text-[var(--action-reply)]" style={{ "--hover-bg": "var(--action-reply-bg)" } as React.CSSProperties}>
+                  <MessageCircle size={actionIconSize} /> {size !== "large" && (<span className="tabular-nums">{formatCount(replyCount)}</span>)}
+                </Link>
               )}
               <div className={`relative ${showRepostMenu ? "z-30" : ""}`}>
                 <button type="button" onClick={(e) => { e.stopPropagation(); const next = !showRepostMenu; if (next) setRepostMenuPlacement(computeMenuPlacement(e.currentTarget)); setShowRepostMenu(next); setShowShareMenu(false); setShowMoreMenu(false); }} className={`repost-btn icon-action hover:text-[var(--action-repost)] ${reposted ? "text-[var(--action-repost)]" : ""} ${justReposted ? "just-reposted" : ""}`} style={{ "--hover-bg": "var(--action-repost-bg)" } as React.CSSProperties}>

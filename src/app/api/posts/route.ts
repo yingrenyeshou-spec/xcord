@@ -1666,8 +1666,10 @@ export async function GET(req: Request) {
   // 2026-11-22 1541 #18: scope=all (探索の「最新の投稿」) だけ 51 件集めて
   // hasMore を決める。ちょうど 50 件で「もっと見る」が空振りするのを防ぐ。
   // 2026-12-06 日次 #18: following も同じく 51 件集める (おすすめは専用
-  // ブランチで同じ方式)。close は従来通り 50 件まで。
-  const COLLECT_TARGET = scope === "all" || scope === "following" ? PAGE_SIZE + 1 : PAGE_SIZE;
+  // ブランチで同じ方式)。2026-12-11 連続スイープ 1941 #3: close も
+  // 51 件集める (従来は 50 件までで、ちょうど 50 件のとき「もっと見る」が
+  // 1 回空振りしていた)。
+  const COLLECT_TARGET = scope === "all" || scope === "following" || scope === "close" ? PAGE_SIZE + 1 : PAGE_SIZE;
   // フォロー中タブだけ、フォロー中 + 自分のリポスト行も混ぜる (03:41 #1)。
   // おすすめタブは専用ブランチで同じ処理をしている。「すべて」「親しい友達」は従来通り。
   const withReposts = scope === "following" && !!meId;

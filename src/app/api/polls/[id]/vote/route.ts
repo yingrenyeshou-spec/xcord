@@ -105,8 +105,11 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     return NextResponse.json({ error: "この投票は締め切られています" }, { status: 400 });
   }
 
+  // 2026-12-11 連続スイープ 1941 #8: 長さ検査の前に重複を除く。
+  // 同じ選択肢を 2 回送っても実質 1 択なのに、従来は単一選択の 400
+  // になっていた (保存側は skipDuplicates で無害化できる)。
   const validIds = new Set(poll.options.map((o) => o.id));
-  const requested = optionIds.filter((id) => validIds.has(id));
+  const requested = [...new Set(optionIds.filter((id) => validIds.has(id)))];
   if (requested.length === 0) {
     return NextResponse.json({ error: "有効な選択肢がありません" }, { status: 400 });
   }

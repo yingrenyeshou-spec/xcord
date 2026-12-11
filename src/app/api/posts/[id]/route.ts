@@ -512,7 +512,11 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
   // (全件取得できた) ときはフィルタ後の件数が正確。上限に達したときは
   // 生の件数 (_count.replies) にフォールバックする (不可視の返信を含む
   // 可能性があるが、100で止まるよりは真の件数に近い)。
-  const firstLevelCapped = firstLevelFetched.length >= REPLY_LEVEL_TAKE;
+  // 2026-12-11 連続スイープ 1941 #10: 頭打ち判定は repliesHasMore を使う。
+  // 従来の `firstLevelFetched.length >= 100` は、ちょうど 100 件のときも
+  // true になり、生の _count.replies (ミュート／ブロック／不可視込み) に
+  // フォールバックしていた。take+1 取得で溢れたかどうかが真の判定。
+  const firstLevelCapped = repliesHasMore;
   const visibleTopLevelReplyCount = hasCursor
     ? null
     : firstLevelCapped
@@ -880,9 +884,10 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
     await pushPostUpdated(updatedBroadcast);
     // 2026-12-11 連続スイープ 0341 #8: 同じ公開範囲での限定返信の編集も、
     // 閲覧可の層へ targeted 配信する。pushPostUpdated は public しか送らないため、
-    // 限定返信の編集が開いている詳細ページへ届かなかった。トップレベル限定投稿の
-    // 編集は従来通り送らない (残件)。
-    if (responsePost.parentId && visibility !== "public") {
+    // 限定返信の編集が開いている詳細ページへ届かなかった。
+    // 2026-12-11 連続スイープ 1941 #11: トップレベル限定投稿も同じく
+    // targeted 配信する (従来は返信のみで、トップレベルは残件だった)。
+    if (visibility !== "public") {
       const audience = await postAudienceUserIds(session.user.id, visibility).catch(() => [session.user.id]);
       await pushPostUpdatedToUsers(updatedBroadcast, audience, { allowPrivateAuthor: true });
     }

@@ -538,6 +538,11 @@ export default function HomePage() {
       const actorId = post.repostedBy?.id ?? post.author?.id;
       if (!actorId || !listMemberIdsRef.current.has(actorId)) return;
     }
+    // 2026-12-11 連続スイープ 1941 #1: 「すべて」／「親しい友達」タブは
+    // REST がリポスト行を混ぜないため、ライブのリポスト行も弾く
+    // (通すと表示されてリロードで消える)。フォロー中・おすすめ・リストは
+    // REST がリポスト行を返すため通す。
+    if ((scope === 'all' || scope === 'close') && post.repostedBy) return;
     // 2026-11-29 19:41 #6: 親しい友達タブでは close 限定の投稿だけ先頭に出す
     // (onNew の close 判定と同じ条件。公開投稿が close タブに入るのを防ぐ)。
     if (scope === "close" && post.visibility !== "close") return;
@@ -805,6 +810,10 @@ export default function HomePage() {
         }
       };
       const scopeNow = scopeRef.current;
+      // 2026-12-11 連続スイープ 1941 #1: 「すべて」／「親しい友達」タブは
+      // REST がリポスト行を混ぜないため、ライブのリポスト行も数えない・挿入しない
+      // (通すと表示されてリロードで消える。prependPost 側にも同じゲートあり)。
+      if ((scopeNow === 'all' || scopeNow === 'close') && post.repostedBy) return;
       // スコープ外の投稿は数えない・挿入しない。
       // - 固定リスト: 行の主体 (リポスト行は repostedBy、素は author) が
       //   アクティブなリストのメンバーでなければ数えない・挿入しない
@@ -995,7 +1004,10 @@ export default function HomePage() {
       // 親しい友達タブはフォロー有無では決まらないため、フォロー判定を
       // 飛ばして下の scope=ids 再取得で判定する (返ってくれば残し、
       // 返ってこなければ外す)。
-      if (scopeNow !== "close") {
+      // 2026-12-11 連続スイープ 1941 #2: リストタブも同じ。リスト TL は
+      // フォロー有無に関係なくメンバー投稿を返すため、フォロー判定を飛ばし、
+      // 下の scope=ids 再取得で判定する。
+      if (scopeNow !== "close" && !scopeNow.startsWith("list:")) {
         // フォロー状態が分かる場合はそれで判定する。
         const username = row.author?.username;
         if (username) {
@@ -1439,11 +1451,32 @@ const RightSidebar = memo(function RightSidebar() {
     return () => window.clearTimeout(t);
   }, [q]);
   const { data } = useSWR(debouncedQ.length > 0 ? `/api/users/search?q=${encodeURIComponent(debouncedQ)}` : null, fetcher);
+  // L-4: 右レールは xl (1280px) 以上でしか表示されないため、それ未満の幅では
+  // 右レール用の取得を走らせない。幅の判定は MentionInput と同じ matchMedia の
+  // やり方に揃える。初回は投稿の表示を優先し、ブラウザが空いてから取得を始める。
+  const [isWideRail, setIsWideRail] = useState(false);
+  const [railReady, setRailReady] = useState(false);
+  useEffect(() => {
+    const query = window.matchMedia("(min-width: 1280px)");
+    const update = () => setIsWideRail(query.matches);
+    update();
+    query.addEventListener("change", update);
+    return () => query.removeEventListener("change", update);
+  }, []);
+  useEffect(() => {
+    if (typeof window.requestIdleCallback === "function") {
+      const id = window.requestIdleCallback(() => setRailReady(true), { timeout: 2000 });
+      return () => window.cancelIdleCallback(id);
+    }
+    const t = window.setTimeout(() => setRailReady(true), 500);
+    return () => window.clearTimeout(t);
+  }, []);
+  const railEnabled = isWideRail && railReady;
   // B-45: ホーム右レールにもトレンド（話題の検索ページと同じ API）。
-  const { data: trendingData } = useSWR("/api/trending/hashtags?limit=8", fetcher);
+  const { data: trendingData } = useSWR(railEnabled ? "/api/trending/hashtags?limit=8" : null, fetcher);
   const trending = trendingData?.trending || [];
   // Wiki ピックアップ: Team A の /api/wiki/top (記事スコア順)。
-  const { data: wikiTopData } = useSWR("/api/wiki/top?limit=5", fetcher);
+  const { data: wikiTopData } = useSWR(railEnabled ? "/api/wiki/top?limit=5" : null, fetcher);
   const wikiTop = wikiTopData?.articles || [];
 
   return (

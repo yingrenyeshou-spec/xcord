@@ -146,7 +146,14 @@ export default function ScheduledPage() {
                 {new Date(p.scheduledAt).toLocaleString("ja-JP", { month: "numeric", day: "numeric", weekday: "short", hour: "2-digit", minute: "2-digit" })}
               </div>
               {new Date(p.scheduledAt).getTime() < Date.now() && (
-                <div className="text-xs text-amber-400">公開が遅れています。引用元が見られなくなった場合、24時間後に引用を外して公開されます。</div>
+                // 2026-12-11 連続スイープ 1941 #9: 24 時間の文言は引用付きの行だけに出す。
+                // 引用なしの遅れ (本文・画像なしの永久スキップやタイムアウト中の延期) は
+                // 24 時間の引用クロックに載らないため、編集・取消を促す文言にする。
+                <div className="text-xs text-amber-400">
+                  {p.quotePostId
+                    ? "公開が遅れています。引用元が見られなくなった場合、24時間後に引用を外して公開されます。"
+                    : "公開が遅れています。編集するか、予約を取り消してください。"}
+                </div>
               )}
               <div className="text-sm whitespace-pre-wrap break-words">{p.content}</div>
               {p.images?.length > 0 && <div className="text-xs text-muted">画像 {p.images.length}枚</div>}

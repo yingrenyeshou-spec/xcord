@@ -46,10 +46,14 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   if (typeof body.content === "string") {
     // 2026-11-29 日次 #19: POST と同じく制御文字を 400 にする
     // (PATCH 経由で素通りしていた穴を塞ぐ)。
-    if (body.content && !forbiddenControlChars.test(body.content)) {
+    // 2026-12-11 連続スイープ 1941 #6: 500 字に切ってから検査する
+    // (POST と同じ。従来は切る前に検査していたため、500 字を超えた先の
+    // 制御文字でも PATCH だけ 400 になっていた)。
+    const slicedContent = body.content.slice(0, 500);
+    if (slicedContent && !forbiddenControlChars.test(slicedContent)) {
       return NextResponse.json({ error: "下書きに制御文字は使用できません" }, { status: 400 });
     }
-    data.content = body.content.slice(0, 500);
+    data.content = slicedContent;
   }
   if (Array.isArray(body.images)) {
     data.images = body.images.filter((u: any) => typeof u === "string" && imageUrlSchema.safeParse(u).success).slice(0, 4);
@@ -80,6 +84,9 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
     data.altByUrl = Object.fromEntries(
       Object.entries(body.altByUrl)
         .filter(([k, v]) => typeof k === "string" && typeof v === "string" && imgs.includes(k))
+        // 2026-12-11 連続スイープ 1941 #7: 追加分の alt と同じく
+        // 制御文字入りの alt を落とす (POST 側と同じ)。
+        .filter(([, v]) => forbiddenControlChars.test(v as string))
         .map(([k, v]) => [k, (v as string).slice(0, 200)])
     ) as any;
   }

@@ -158,11 +158,10 @@ export default function DMListPage() {
   // 初回は /api/groups/active-calls で取得し (ページを開いた時点で
   // 既に始まっていた通話も拾う)、以後は group:call-started /
   // group:call-ended (RealtimeConnector 経由の window イベント) で
-  // 即時更新する。終了イベントを取りこぼしても 30 秒ごとの再取得で
-  // バッジが消える (サーバー再起動などで通話が消えた場合の保険)。
+  // 即時更新する。L-1: 30 秒ごとの再取得ポーリングはやめ、タブへ戻った
+  // ときの 1 回取得で取りこぼしを拾う (表示中の画面はソケットが担う)。
   const [activeGroupCalls, setActiveGroupCalls] = useState<Record<string, { participantCount: number; startedByName?: string | null }>>({});
   useEffect(() => {
-    let timer: number | undefined;
     const refresh = async () => {
       try {
         const r = await fetch("/api/groups/active-calls");
@@ -199,11 +198,14 @@ export default function DMListPage() {
       });
     };
     void refresh();
-    timer = window.setInterval(refresh, 30_000);
+    // タブへ戻ったときだけ 1 回取り直す (隠れている間に終わった通話の
+    // 終了イベントを取りこぼした場合の保険。ポーリングはしない)。
+    const onVisible = () => { if (document.visibilityState === "visible") void refresh(); };
+    document.addEventListener("visibilitychange", onVisible);
     window.addEventListener("app:group-call-started", onStarted);
     window.addEventListener("app:group-call-ended", onEnded);
     return () => {
-      if (timer !== undefined) window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisible);
       window.removeEventListener("app:group-call-started", onStarted);
       window.removeEventListener("app:group-call-ended", onEnded);
     };

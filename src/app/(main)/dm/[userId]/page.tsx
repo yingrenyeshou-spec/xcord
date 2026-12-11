@@ -84,15 +84,15 @@ export default function DMChatPage() {
   const { data: messages, error: messagesLoadError, mutate, isValidating } = useSWR(otherId ? `/api/dm/${otherId}` : null, fetcher, { refreshInterval: 30000 });
   // 2026-11-22 05:41 #1: 消えるメッセージは開いたままの画面でも期限で消す。
   // サーバーは取得時にしか期限切れを除外しない (notExpiredWhere) ため、
-  // 描画側で expiresAt を見て除外し、1秒刻みで掃引する。10秒タイマーでも
-  // 最大1秒の遅れで消える。SWR の refreshInterval も 30秒にし、削除・編集の
+  // 描画側で expiresAt を見て除外し、次に期限が来る時刻までの setTimeout
+  // 1 本で nowMs を進める (L-2: 1秒ごとの全体再描画はやめる)。期限が来たら
+  // その時刻ちょうどに消える。SWR の refreshInterval も 30秒にし、削除・編集の
   // 取りこぼしも拾う。
   const [nowMs, setNowMs] = useState(() => Date.now());
-  useEffect(() => {
-    const t = window.setInterval(() => setNowMs(Date.now()), 1000);
-    return () => window.clearInterval(t);
-  }, []);
   const isExpired = useCallback((m: any) => !!m?.expiresAt && new Date(m.expiresAt).getTime() <= nowMs, [nowMs]);
+  // I-2: タッチ端末ではホバーが無いため、タップした行だけ操作バーを出す
+  // (チャンネル画面の activeActionsId / actions-tapped と同型)。
+  const [activeActionsId, setActiveActionsId] = useState<string | null>(null);
   // 403 等で {error} が返った場合（ブロック関係）は一覧を空にして案内を出す。
   const safeMessages = Array.isArray(messages) ? messages : [];
   const messagesError = !Array.isArray(messages) && (messages as any)?.error ? String((messages as any).error) : null;
@@ -336,6 +336,22 @@ export default function DMChatPage() {
   // さらに古い50件を olderMessages にためる。SWR の再検証は最新50件だけを
   // 返すため、olderMessages を分離しておかないと読み込んだ過去分が消える。
   const [olderMessages, setOlderMessages] = useState<any[]>([]);
+  // L-2: 次に期限が来る時刻までの setTimeout 1 本だけを張る。期限付き
+  // メッセージが無ければタイマーは走らない。期限が来たら nowMs を進め、
+  // isExpired がその行だけ描画から外し、次の期限へ張り直す。
+  const nextExpiryMs = useMemo(() => {
+    let next = Infinity;
+    for (const m of [...safeMessages, ...olderMessages]) {
+      const t = m?.expiresAt ? new Date(m.expiresAt).getTime() : NaN;
+      if (Number.isFinite(t) && t > nowMs && t < next) next = t;
+    }
+    return next === Infinity ? null : next;
+  }, [safeMessages, olderMessages, nowMs]);
+  useEffect(() => {
+    if (nextExpiryMs == null) return;
+    const t = window.setTimeout(() => setNowMs(Date.now()), Math.max(0, nextExpiryMs - Date.now()));
+    return () => window.clearTimeout(t);
+  }, [nextExpiryMs]);
   const [hasMoreHistory, setHasMoreHistory] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   // 2026-11-26 1341 #5: 通話履歴のページング用。最新 30 件は SWR の
@@ -1853,7 +1869,7 @@ export default function DMChatPage() {
                   </div>
                 )}
 
-                <div data-message-id={m.id} className={`message-row discord-message-row ${startsBlock ? "is-spaced" : "is-compact"} ${replyHighlightId === m.id ? "is-reply-highlight" : ""}`}>
+                <div data-message-id={m.id} className={`message-row discord-message-row ${startsBlock ? "is-spaced" : "is-compact"} ${replyHighlightId === m.id ? "is-reply-highlight" : ""} ${activeActionsId === m.id ? "actions-tapped" : ""}`} onClick={(e) => { if ((e.target as HTMLElement).closest("button, a, input, textarea, select")) return; if (typeof window !== "undefined" && window.matchMedia("(hover: none)").matches) { setActiveActionsId((prev) => (prev === m.id ? null : m.id)); } }}>
                   <div className="discord-message-avatar-slot">
                     {startsBlock ? <Avatar src={authorAvatar} name={authorName} size={40} /> : <div className="w-10 h-10" />}
                   </div>

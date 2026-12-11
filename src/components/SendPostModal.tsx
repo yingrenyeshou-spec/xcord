@@ -123,18 +123,23 @@ export default function SendPostModal({
 
   const searchTargets: SendTarget[] = useMemo(
     () =>
-      (searchResults || [])
-        .filter((u: any) => u.id !== meId && !knownPartnerIds.has(u.id))
-        .map((u: any) => ({
-          key: `dm:${u.id}`,
-          kind: "dm" as const,
-          targetId: u.id,
-          label: u.displayName,
-          sub: `@${u.username}`,
-          avatarLabel: u.displayName,
-          avatarUrl: u.avatarUrl,
-        })),
-    [searchResults, knownPartnerIds, meId]
+      // 2026-12-11 連続スイープ 1941 #5: クエリが空のときは検索結果を出さない。
+      // SWR キーが null だと searchResults は直前の配列を保持するため、
+      // そのまま使うと検索欄を消しても古い検索ユーザーが DM 欄に残り続ける。
+      !debouncedTrimmedQuery
+        ? []
+        : (searchResults || [])
+            .filter((u: any) => u.id !== meId && !knownPartnerIds.has(u.id))
+            .map((u: any) => ({
+              key: `dm:${u.id}`,
+              kind: "dm" as const,
+              targetId: u.id,
+              label: u.displayName,
+              sub: `@${u.username}`,
+              avatarLabel: u.displayName,
+              avatarUrl: u.avatarUrl,
+            })),
+    [searchResults, knownPartnerIds, meId, debouncedTrimmedQuery]
   );
 
   const groupTargets: SendTarget[] = useMemo(

@@ -3,7 +3,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { usePathname } from "next/navigation";
 import { useSession } from "next-auth/react";
 import Link from "next/link";
-import { Home, Users, Bell, Mail, Settings, Compass, User, Hash, Bookmark, Plus, Sparkles, Feather, CalendarClock, List, Gamepad2, Music, Trophy, BookOpen } from "lucide-react";
+import { Home, Users, Bell, Mail, Settings, Compass, User, Hash, Bookmark, Plus, Sparkles, Feather, CalendarClock, List, Gamepad2, Music, Trophy, BookOpen, Search, MoreHorizontal } from "lucide-react";
 import useSWR from "swr";
 import AccountSwitcher from "./AccountSwitcher";
 import { LogoMark } from "./Logo";
@@ -11,6 +11,7 @@ import { ensureSwitchToken } from "@/lib/savedAccounts";
 import { getUiModeSpec } from "@/lib/uiModeSpec";
 import { useUnread, useNotificationCount } from "@/hooks/useUnread";
 import { useMe } from "@/hooks/useSharedData";
+import { registerEsc } from "@/lib/escStack";
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
 
@@ -106,6 +107,15 @@ export default function SidebarNav({ uiMode = "hybrid" }: { uiMode?: string }) {
             badge={msgUnread.messageTotal}
             compact={isX}
           />
+          {/* O-1/I-1: クイック切替 (Ctrl+K) の画面上の入口。QuickSwitcher.tsx の
+              コメントにも「サイドバーの検索ボタンで開く」とあるがボタン自体が無かった。 */}
+          <NavItem
+            onClick={() => window.dispatchEvent(new CustomEvent("app:quickswitcher-open"))}
+            icon={<Search size={22} />}
+            label="検索"
+            active={false}
+            compact={isX}
+          />
           {isX && (
             <NavItem href={serverHref} icon={<Hash size={22} />} label="サーバー" active={pathname?.startsWith("/servers")} compact={isX} disabled={serversLoading} />
           )}
@@ -160,7 +170,9 @@ export default function SidebarNav({ uiMode = "hybrid" }: { uiMode?: string }) {
 }
 
 type NavItemProps = {
-  href: string;
+  href?: string;
+  // O-1/I-1: 遷移ではなく操作 (クイック切替を開く等) のときはボタンとして描画する。
+  onClick?: () => void;
   icon: ReactNode;
   label: string;
   active: boolean;
@@ -170,7 +182,7 @@ type NavItemProps = {
   disabled?: boolean;
 };
 
-function NavItem({ href, icon, label, active, badge = 0, compact = false, disabled = false }: NavItemProps) {
+function NavItem({ href, onClick, icon, label, active, badge = 0, compact = false, disabled = false }: NavItemProps) {
   const accessibleLabel = badge > 0
     ? `${label}、未読 ${badge > 99 ? "99件以上" : `${badge}件`}`
     : label;
@@ -210,9 +222,23 @@ function NavItem({ href, icon, label, active, badge = 0, compact = false, disabl
     );
   }
 
+  if (onClick) {
+    return (
+      <button
+        type="button"
+        onClick={onClick}
+        aria-label={compact ? accessibleLabel : undefined}
+        title={compact ? label : undefined}
+        className={className}
+      >
+        {inner}
+      </button>
+    );
+  }
+
   return (
     <Link
-      href={href}
+      href={href!}
       aria-current={active ? "page" : undefined}
       aria-label={compact ? accessibleLabel : undefined}
       title={compact ? label : undefined}
@@ -223,6 +249,18 @@ function NavItem({ href, icon, label, active, badge = 0, compact = false, disabl
   );
 }
 
+// U-02: モバイル用「もっと見る」メニューに集約する行き先。
+// 下部ナビは 6 項目のまま (U-01 の 6 列と衝突させないため増やさない)。
+// Wiki は下部ナビのタブからここへ移設する。
+const MORE_MENU_LINKS = [
+  { href: "/games", label: "ゲーム", icon: <Gamepad2 size={18} /> },
+  { href: "/music", label: "ミュージック", icon: <Music size={18} /> },
+  { href: "/tournaments", label: "トーナメント", icon: <Trophy size={18} /> },
+  { href: "/bookmarks", label: "ブックマーク", icon: <Bookmark size={18} /> },
+  { href: "/scheduled", label: "予約投稿", icon: <CalendarClock size={18} /> },
+  { href: "/wiki", label: "Wiki", icon: <BookOpen size={18} /> },
+];
+
 function MobileNav({ pathname, profileHref, serverHref, notificationCount, messageCount = 0 }: {
   pathname: string;
   profileHref: string;
@@ -230,33 +268,106 @@ function MobileNav({ pathname, profileHref, serverHref, notificationCount, messa
   notificationCount: number;
   messageCount?: number;
 }) {
+  // U-02/O-1: X の「もっと見る」に相当するモバイル用メニュー。
+  const [moreOpen, setMoreOpen] = useState(false);
+  useEffect(() => {
+    if (!moreOpen) return;
+    return registerEsc({
+      id: "mobile-more-menu",
+      priority: 60,
+      close: () => {
+        setMoreOpen(false);
+        return true;
+      },
+    });
+  }, [moreOpen]);
+
   const inChannelDetail = /^\/servers\/[^/]+\/channels\//.test(pathname);
   const inDmOrGroupChat = /^\/dm\/[^/]+$/.test(pathname) || /^\/groups\/[^/]+$/.test(pathname);
   if (inChannelDetail || inDmOrGroupChat) return null;
 
-  const showComposeFab = pathname === "/home" || pathname.startsWith("/explore");
+  // U-02: メニュー行き先のいずれかにいるとき「もっと見る」タブをアクティブ表示にする。
+  const moreActive = MORE_MENU_LINKS.some((item) => pathname.startsWith(item.href));
 
   return (
     <>
-      {showComposeFab && (
-        <button
-          type="button"
-          onClick={() => window.dispatchEvent(new CustomEvent("app:compose-open"))}
-          className="mobile-compose-fab md:hidden press-scale"
-          aria-label="投稿する"
-        >
-          <Plus size={24} strokeWidth={2.5} />
-        </button>
-      )}
+      {/* U-03: X と同じく MobileNav が描画される全ページで常駐させる。
+          チャンネル詳細・DM/グループ個別画面では MobileNav 自体が上で null を
+          返すため FAB も出ず、チャット入力欄と重ならない。 */}
+      <button
+        type="button"
+        onClick={() => window.dispatchEvent(new CustomEvent("app:compose-open"))}
+        className="mobile-compose-fab md:hidden press-scale"
+        aria-label="投稿する"
+      >
+        <Plus size={24} strokeWidth={2.5} />
+      </button>
       <nav className="mobile-nav md:hidden" aria-label="モバイルナビゲーション">
         <MobileNavItem href="/home" active={pathname === "/home"} icon={<Home size={23} />} label="ホーム" />
         <MobileNavItem href="/explore" active={pathname.startsWith("/explore")} icon={<Compass size={23} />} label="検索" />
         <MobileNavItem href="/notifications" active={pathname.startsWith("/notifications")} icon={<Bell size={23} />} label="通知" badge={notificationCount} />
         <MobileNavItem href="/dm" active={pathname.startsWith("/dm") || pathname.startsWith("/groups")} icon={<Mail size={23} />} label="DM" badge={messageCount} />
-        <MobileNavItem href="/wiki" active={pathname.startsWith("/wiki")} icon={<BookOpen size={23} />} label="Wiki" />
+        <MobileNavButton
+          active={moreActive}
+          icon={<MoreHorizontal size={23} />}
+          label="もっと見る"
+          ariaExpanded={moreOpen}
+          onClick={() => setMoreOpen((o) => !o)}
+        />
         <MobileNavItem href={profileHref} active={pathname.startsWith("/profile") || pathname.startsWith("/settings")} icon={<User size={23} />} label="自分" />
       </nav>
+      {moreOpen && (
+        <div className="fixed inset-0 z-[70] md:hidden" role="dialog" aria-modal="true" aria-label="もっと見る">
+          <div className="modal-overlay absolute inset-0" onClick={() => setMoreOpen(false)} aria-hidden="true" />
+          <div className="dropdown-menu absolute inset-x-3 bottom-3">
+            {/* O-1/I-1: クイック切替 (Ctrl+K) の画面上の入口。 */}
+            <button
+              type="button"
+              onClick={() => {
+                setMoreOpen(false);
+                window.dispatchEvent(new CustomEvent("app:quickswitcher-open"));
+              }}
+            >
+              <Search size={18} />
+              <span>検索</span>
+              <kbd className="ml-auto text-[11px] text-muted border border-app rounded px-1.5 py-0.5">Ctrl K</kbd>
+            </button>
+            {MORE_MENU_LINKS.map((item) => (
+              <Link key={item.href} href={item.href} onClick={() => setMoreOpen(false)}>
+                {item.icon}
+                <span>{item.label}</span>
+              </Link>
+            ))}
+          </div>
+        </div>
+      )}
     </>
+  );
+}
+
+type MobileNavButtonProps = {
+  icon: ReactNode;
+  label: string;
+  active: boolean;
+  ariaExpanded: boolean;
+  onClick: () => void;
+};
+
+// 下部ナビのボタン版 (MobileNavItem と同じ見た目・タップ領域)。
+function MobileNavButton({ icon, label, active, ariaExpanded, onClick }: MobileNavButtonProps) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-expanded={ariaExpanded}
+      aria-haspopup="dialog"
+      aria-label={label}
+      className={`mobile-nav-item ${active ? "is-active" : ""}`}
+    >
+      <span className="mobile-nav-item-pill" aria-hidden="true" />
+      <span className="relative inline-flex" aria-hidden="true">{icon}</span>
+      <span className="text-[11px] leading-none font-medium">{label}</span>
+    </button>
   );
 }
 

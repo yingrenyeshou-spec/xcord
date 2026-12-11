@@ -128,13 +128,13 @@ export default function GroupChatPage() {
   const { data: messages, error: messagesLoadError, mutate, isValidating } = useSWR(groupId ? `/api/groups/${groupId}/messages` : null, fetcher, { refreshInterval: 30000 });
   // 2026-11-22 05:41 #1 (DM と同じ問題がグループにもあるため同様に修正):
   // 消えるメッセージは開いたままの画面でも期限で消す。サーバーは取得時にしか
-  // 期限切れを除外しないため、描画側で expiresAt を見て除外し、1秒刻みで掃引する。
+  // 期限切れを除外しないため、描画側で expiresAt を見て除外し、次に期限が来る
+  // 時刻までの setTimeout 1 本で nowMs を進める (L-2: 1秒ごとの全体再描画はやめる)。
   const [nowMs, setNowMs] = useState(() => Date.now());
-  useEffect(() => {
-    const t = window.setInterval(() => setNowMs(Date.now()), 1000);
-    return () => window.clearInterval(t);
-  }, []);
   const isExpired = useCallback((m: any) => !!m?.expiresAt && new Date(m.expiresAt).getTime() <= nowMs, [nowMs]);
+  // I-2: タッチ端末ではホバーが無いため、タップした行だけ操作バーを出す
+  // (チャンネル画面の activeActionsId / actions-tapped と同型)。
+  const [activeActionsId, setActiveActionsId] = useState<string | null>(null);
   // 403 等で {error} が返った場合（非メンバー）は一覧を空にして案内を出す。
   const safeMessages = Array.isArray(messages) ? messages : [];
   const messagesError = !Array.isArray(messages) && (messages as any)?.error ? String((messages as any).error) : null;
@@ -269,6 +269,22 @@ export default function GroupChatPage() {
   // さらに古い50件を olderMessages にためる。SWR の再検証は最新50件だけを
   // 返すため、olderMessages を分離しておかないと読み込んだ過去分が消える。
   const [olderMessages, setOlderMessages] = useState<any[]>([]);
+  // L-2: 次に期限が来る時刻までの setTimeout 1 本だけを張る。期限付き
+  // メッセージが無ければタイマーは走らない。期限が来たら nowMs を進め、
+  // isExpired がその行だけ描画から外し、次の期限へ張り直す。
+  const nextExpiryMs = useMemo(() => {
+    let next = Infinity;
+    for (const m of [...safeMessages, ...olderMessages]) {
+      const t = m?.expiresAt ? new Date(m.expiresAt).getTime() : NaN;
+      if (Number.isFinite(t) && t > nowMs && t < next) next = t;
+    }
+    return next === Infinity ? null : next;
+  }, [safeMessages, olderMessages, nowMs]);
+  useEffect(() => {
+    if (nextExpiryMs == null) return;
+    const t = window.setTimeout(() => setNowMs(Date.now()), Math.max(0, nextExpiryMs - Date.now()));
+    return () => window.clearTimeout(t);
+  }, [nextExpiryMs]);
   // 2026-11-27 1341 #8: refreshOlderMessages から最新のコピーを読むための
   // ref（useCallback の依存を groupId だけにするため）。下の effect で同期する。
   const olderMessagesRef = useRef<any[]>([]);
@@ -1512,7 +1528,7 @@ export default function GroupChatPage() {
                     {fillingGap ? "読み込み中…" : "間のメッセージを読み込む"}
                   </button>
                 )}
-                <div data-message-id={m.id} className={`group-message-row flex gap-2 group ${isMine ? "justify-end" : "justify-start"} ${grouped ? "mt-0.5" : "mt-2"} ${replyHighlightId === m.id ? "is-reply-highlight" : ""}`}>
+                <div data-message-id={m.id} className={`group-message-row flex gap-2 group ${isMine ? "justify-end" : "justify-start"} ${grouped ? "mt-0.5" : "mt-2"} ${replyHighlightId === m.id ? "is-reply-highlight" : ""} ${activeActionsId === m.id ? "actions-tapped" : ""}`} onClick={(e) => { if ((e.target as HTMLElement).closest("button, a, input, textarea, select")) return; if (typeof window !== "undefined" && window.matchMedia("(hover: none)").matches) { setActiveActionsId((prev) => (prev === m.id ? null : m.id)); } }}>
                 {!isMine && (
                   grouped ? (
                     <div className="w-7 shrink-0 flex items-end justify-center">
@@ -1568,7 +1584,7 @@ export default function GroupChatPage() {
                       )}
                     </div>
                     {!isEditing && (
-                      <div className="hidden group-hover:flex items-center gap-1">
+                      <div className={activeActionsId === m.id ? "flex items-center gap-1" : "hidden group-hover:flex items-center gap-1"}>
                         <button onClick={() => beginReply(m)} className="text-muted hover:text-primary p-1" title="返信"><CornerUpLeft size={12} /></button>
                         {/* 2026-12-09 日次 #7: 転送 (チャンネル画面のコンテキストメニューと同型)。 */}
                         <button onClick={() => setForwardMessage(m)} className="text-muted hover:text-primary p-1" title="転送する"><Forward size={12} /></button>
