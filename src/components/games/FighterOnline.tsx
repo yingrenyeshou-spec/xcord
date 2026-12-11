@@ -6703,6 +6703,10 @@ type FighterHud = {
   /** V-2911-NEW196: ジョーカーの切りふだ直行 (B班のサーバー対応後に state に載る。無ければ false で通常表示)。 */
   jokerFsDirect: boolean;
   staminaHp: number; time: number; fightTime: number; over: boolean; timeoutWin: boolean;
+  /** V-2911-NEW219: 残り時間 (制限時間なしは null)。ローカルの hud.timeLeft と同じ。 */
+  timeLeft: number | null;
+  /** V-2911-NEW219: サドンデス中か。ローカルと同じくタイマー欄に "SD" を出す。 */
+  suddenDeath: boolean;
   lastKoDamage: number; lastKoSlot: number; ko: { loser: number; seq: number; age: number } | null;
 };
 
@@ -10355,8 +10359,9 @@ function drawFighterConditionFront(ctx: Ctx, f: MatchState["fighters"][number], 
   // レイジの視覚表現 [V-R1]: 100% から体が赤く点滅し湯気を出す。150% で最大。
   // カズヤのレイジドライブ (上のブロック) とは別で、全キャラ共通。
   // V-2911-NEW216 (訂正): 100% からの赤点滅＋湯気は全キャラ共通で本家通り
-  // (SmashWiki「Rage」頁 L7-9)。「赤オーラはカズヤ限定」は誤り (カズヤ限定なのは
-  // 別の engulfing red aura＋名前の赤光)。100% 開始・150% で最大を維持する。
+  // (SmashWiki「Rage」頁: 100% で赤く光り steam を発する)。カズヤ限定なのは
+  // engulfing red aura＋名前の赤光 (「Rage (Kazuya)」頁 L8-9・L13-14)。旧引用の
+  // 「Rage」頁 L7-9 はカズヤ頁の記述で根拠にならない。100% 開始・150% で最大を維持する。
   if (f.damage >= 100 && f.stocks > 0 && f.respawn <= 0) {
     const rageP = Math.min(1, (f.damage - 100) / 50); // 100%→0、150%→1
     const pulse = 0.5 + 0.5 * Math.sin(t * (8 + rageP * 6));
@@ -13586,7 +13591,11 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
       // S-2911-NEW154: タイム戦 (部屋のルール経由。spec-state には載らない)。
       timeBattle: rules?.timeBattle ?? false,
       jokerFsDirect: false, staminaHp: 0,
-      time: snap.timeLeft, fightTime: 0, over: snap.over, timeoutWin: false,
+      time: snap.timeLeft, fightTime: 0,
+      // V-2911-NEW219: 観戦も残り時間で統一 (サーバーは制限時間なしで null を送る)。
+      // snap にサドンデス情報はないため false (観戦者の "SD" 表示は未対応)。
+      timeLeft: snap.timeLeft ?? null, suddenDeath: false,
+      over: snap.over, timeoutWin: false,
       lastKoDamage: 0, lastKoSlot: -1, ko: null,
     });
     // N-ARENA: 試合終了・リマッチ後の遷移。N-2506-NEW-A (0706) の修正で
@@ -13977,7 +13986,12 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
           jokerFsDirect: (state as unknown as { jokerFsDirect?: boolean }).jokerFsDirect ?? false,
 
           staminaHp: state.staminaHp ?? 0,
-          time: state.time, fightTime: state.fightTime, over: state.over, timeoutWin: state.timeoutWin, lastKoDamage: state.lastKoDamage ?? 0, lastKoSlot: state.lastKoSlot ?? -1,
+          time: state.time, fightTime: state.fightTime,
+          // V-2911-NEW219: 残り時間 (制限時間なしは null)。本家は制限時間なしで "--:--"。
+          // 旧は経過時間 (state.time) を表示していた。サドンデスは "SD" 表示用。
+          timeLeft: state.timeLimit > 0 ? Math.max(0, state.timeLimit - state.fightTime) : null,
+          suddenDeath: state.suddenDeath ?? false,
+          over: state.over, timeoutWin: state.timeoutWin, lastKoDamage: state.lastKoDamage ?? 0, lastKoSlot: state.lastKoSlot ?? -1,
           // 直近の KO (HUD の % バースト / 勝者の炎用。age は秒)。
           ko: koBurstRef.current
             ? { loser: koBurstRef.current.loser, seq: koBurstRef.current.seq, age: state.time - koBurstRef.current.at }
@@ -19345,7 +19359,7 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
               D-04 (2026-11-26 UI監査): flex-wrap で狭幅では2段に折り返す。 */}
           <div className="flex flex-nowrap items-center justify-end gap-2 overflow-x-auto">
             <div className="flex shrink-0 items-center gap-2 rounded-xl bg-white/10 px-4 py-1.5">
-              <span className="fg-font text-xl font-black text-white">{phase === "input-replay" && inputReplayUi ? formatTime(inputReplayUi.tick / 120) : hud ? formatTime(hud.time) : "0:00.00"}</span>
+              <span className={`fg-font text-xl font-black tabular-nums ${hud?.suddenDeath ? "text-rose-400" : hud?.timeLeft != null && hud.timeLeft <= 10 ? "text-rose-400 animate-pulse" : "text-white"}`}>{phase === "input-replay" && inputReplayUi ? formatTime(inputReplayUi.tick / 120) : hud ? (hud.suddenDeath ? "SD" : hud.timeLeft == null ? "--:--.--" : formatTime(hud.timeLeft)) : "0:00.00"}</span>
               <span className="text-[11px] text-white/60">{getStageCached(stateRef.current?.stageId || stageId).name}</span>
             </div>
             {phase === "fight" && (
@@ -19701,7 +19715,7 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
                         </span>
                       ) : null}
                     </span>
-                    {/* V-2911-NEW216: 120% 超でダメージメーターの肖像から煙が出る (本家: SSBU頁 L302)。
+                    {/* V-2911-NEW216: 120% 超でダメージメーターの肖像から煙が出る (本家: SSBU頁 L1050)。
                         頭上の湯気とは別に肖像から出す。120% 境界は未確認 (SSBU頁は more than 120%、
                         Damage meter頁抜粋は 120% or above) のためしきい値は damage > 120。 */}
                     {!dmg1.stamina && dmg1.value > 120 && [0, 1, 2].map((k) => (
@@ -19858,7 +19872,7 @@ export default function FighterOnline({ onBackToTitle }: { onBackToTitle?: () =>
                         </span>
                       ) : null}
                     </span>
-                    {/* V-2911-NEW216: 120% 超でダメージメーターの肖像から煙が出る (P1 と同じ。SSBU頁 L302)。
+                    {/* V-2911-NEW216: 120% 超でダメージメーターの肖像から煙が出る (P1 と同じ。SSBU頁 L1050)。
                         120% 境界は未確認 (SSBU頁は more than 120%、Damage meter頁抜粋は 120% or above)
                         のためしきい値は damage > 120。P2 肖像は外側ラッパーがなかったため P1 と同じ
                         構造に揃えた (煙が overflow-hidden で切れないようにする)。 */}
