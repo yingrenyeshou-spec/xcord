@@ -55,6 +55,11 @@ const GROUP_VOICE_USER_LIMIT = 25;
 // 発火時に callRooms に部屋が無ければ通話は正常終了済みのため送らない。
 const CALL_PEER_LEFT_GRACE_MS = 8000;
 const callPeerLeftTimers = new Map();
+// 2026-12-09 日次 #8: ボイス切断の猶予タイマー (キー `${channelId}:${userId}`)。
+// DM通話の callPeerLeftTimers と同型。切断時に即 voice:peer-left を送らず
+// 8 秒待ち、その間に同じユーザーが voice:join で戻ってくれば解除する。
+// タイマーは発火・解除のいずれかで必ず Map から消す (リーク防止)。
+const voicePeerLeftTimers = new Map();
 const onlineUsers = new Map();
 const visibleUsers = new Map();
 // 在席状況(online/idle/dnd)。「オフラインとして表示」は visibleUsers 側で扱う。
@@ -261,15 +266,41 @@ async function deleteExpiredImageKitFileByUrl(url) {
 // メッセージの添付 URL 群 (imageUrl + images[]) をまとめて削除する。
 // 1 件でも失敗しても他は続行し、最後に件数を返す。throw しないため
 // 呼び出し側は DB 削除・掃除の残りを止めない。
+// 2026-12-10 連続スイープ 1341 #1: 転送で共有された添付 URL の参照確認
+// (src/lib/imagekit-server.ts の isAttachmentUrlReferenced と同型)。
+// ボイス URL は "#voice" 付きで保存されるため 3 バリアントで照合する。
+async function isExpiredAttachmentUrlReferenced(url) {
+  if (!url) return false;
+  const clean = url.split("#")[0].split("?")[0];
+  const variants = [...new Set([url, clean, `${clean}#voice`])];
+  const where = { OR: [{ imageUrl: { in: variants } }, { images: { hasSome: variants } }] };
+  const [dm, gm, cm] = await Promise.all([
+    prisma.directMessage.findFirst({ where, select: { id: true } }),
+    prisma.groupMessage.findFirst({ where, select: { id: true } }),
+    prisma.channelMessage.findFirst({ where, select: { id: true } }),
+  ]);
+  return !!(dm || gm || cm);
+}
+
 async function deleteExpiredImageKitAttachments(urls) {
   const targets = [...new Set(urls.filter((u) => typeof u === "string" && u.length > 0))];
   let deleted = 0;
   let failed = 0;
+  let skipped = 0;
   for (const url of targets) {
+    // 他のメッセージ行 (転送先コピーなど) が参照している間は消さない。
+    // 参照確認が失敗したら安全側 (消さない) に倒す。
+    let referenced = true;
+    try {
+      referenced = await isExpiredAttachmentUrlReferenced(url);
+    } catch (err) {
+      process.stderr.write(`[warn] expired cleanup: reference check failed, skipping delete for ${url}: ${err instanceof Error ? err.message : String(err)}\n`);
+    }
+    if (referenced) { skipped += 1; continue; }
     if (await deleteExpiredImageKitFileByUrl(url)) deleted += 1;
     else failed += 1;
   }
-  return { deleted, failed };
+  return { deleted, failed, skipped };
 }
 
 // --- 消えるメッセージの定期削除 ---
@@ -304,9 +335,9 @@ async function cleanupExpiredDmMessages() {
     // missed 化) は止めない。
     const attachmentUrls = [...expiredDm, ...expiredGm].flatMap((m) => [m.imageUrl, ...(m.images || [])]);
     if (attachmentUrls.some((u) => typeof u === "string" && u.length > 0)) {
-      const ikResult = await deleteExpiredImageKitAttachments(attachmentUrls).catch(() => ({ deleted: 0, failed: 0 }));
-      if (ikResult.deleted > 0 || ikResult.failed > 0) {
-        process.stdout.write(`[info] expired DM cleanup: ImageKit attachments deleted=${ikResult.deleted} failed=${ikResult.failed}\n`);
+      const ikResult = await deleteExpiredImageKitAttachments(attachmentUrls).catch(() => ({ deleted: 0, failed: 0, skipped: 0 }));
+      if (ikResult.deleted > 0 || ikResult.failed > 0 || ikResult.skipped > 0) {
+        process.stdout.write(`[info] expired DM cleanup: ImageKit attachments deleted=${ikResult.deleted} failed=${ikResult.failed} skipped=${ikResult.skipped}\n`);
       }
     }
     // E5 (196S P1 C-P1-1 残り): 陳腐化した ringing 通話ログの掃除。
@@ -695,20 +726,25 @@ app.prepare().then(() => {
         ensureGroupCallInProgress(groupId, starter);
         return;
       }
-      groupCallStartNotifiedAt.set(groupId, now);
       // 2026-12-07 連続スイープ 0541 #8: 進行中の通話として記録する
       // (終了時に参加しなかったメンバーを特定するため)。
       ensureGroupCallInProgress(groupId, starter);
-      if (groupCallStartNotifiedAt.size > 1000) {
-        for (const [gid, t] of groupCallStartNotifiedAt) {
-          if (now - t >= 60 * 1000) groupCallStartNotifiedAt.delete(gid);
-        }
-      }
       const conversation = await prisma.groupConversation.findUnique({
         where: { id: groupId },
         select: { id: true, name: true, members: { select: { userId: true, notifyLevel: true } } },
       }).catch(() => null);
       if (!conversation) return;
+      // 2026-12-11 連続スイープ 0541 グループ #8: スロットル時刻は会話の
+      // 存在確認の後に設定する。従来は DB 取得より先に設定していたため、
+      // 取得失敗／会話なしで return してもスロットルが残り、60秒以内の
+      // 再参加で開始通知が出なかった。通知ループの前（＝存在確認の直後）
+      // に置くことで、連発防止の役割は保つ。
+      groupCallStartNotifiedAt.set(groupId, now);
+      if (groupCallStartNotifiedAt.size > 1000) {
+        for (const [gid, t] of groupCallStartNotifiedAt) {
+          if (now - t >= 60 * 1000) groupCallStartNotifiedAt.delete(gid);
+        }
+      }
       const groupName = conversation.name || "グループ";
       const starterName = starter.displayName || starter.name || "だれか";
       // 2026-12-08 連続スイープ 0741 #3: グループ通知をOFFにしている
@@ -722,6 +758,20 @@ app.prepare().then(() => {
         select: { id: true, notifyGroups: true },
       }).catch(() => []);
       const groupsOff = new Set(prefRows.filter((u) => u.notifyGroups === false).map((u) => u.id));
+      // 2026-12-09 連続スイープ 2141 #4 [Low]: 開始者とブロック関係にある
+      // メンバーには通話開始の通知も開始イベントも送らない（グループ送信
+      // POST と同じ双方向ブロック確認。ブロックの趣旨は相手の存在を意識
+      // させないことのため、通知行だけでなくイベント自体も送らない）。
+      const callBlocks = await prisma.block.findMany({
+        where: {
+          OR: [
+            { blockerId: starter.userId, blockedId: { in: (conversation.members || []).map((m) => m.userId) } },
+            { blockerId: { in: (conversation.members || []).map((m) => m.userId) }, blockedId: starter.userId },
+          ],
+        },
+        select: { blockerId: true, blockedId: true },
+      }).catch(() => []);
+      const blockedByStarter = new Set(callBlocks.map((b) => (b.blockerId === starter.userId ? b.blockedId : b.blockerId)));
       const room = voiceRooms.get(channelId);
       const participants = room
         ? Array.from(room.values()).map((p) => ({ userId: p.userId, displayName: p.displayName, avatarUrl: p.avatarUrl }))
@@ -729,6 +779,8 @@ app.prepare().then(() => {
       const preview = `${starterName}さんがグループ通話を開始しました`;
       for (const member of conversation.members || []) {
         if (!member.userId || member.userId === starter.userId) continue;
+        // 2026-12-09 連続スイープ 2141 #4: 開始者とブロック関係のメンバーは除外。
+        if (blockedByStarter.has(member.userId)) continue;
         // "none" はミュート: 通知行も開始イベントも送らない。
         if (member.notifyLevel === "none") continue;
         // 開始イベントは通知レベルに関わらず送る (将来の受信側が
@@ -825,6 +877,11 @@ app.prepare().then(() => {
     if (!entry) return;
     // 先に消す (二重発火防止。通知作成に失敗しても再送しない)。
     groupCallInProgress.delete(groupId);
+    // 2026-12-10 連続スイープ 1341 通話 #10: 終了処理の開始時刻。
+    // 再参加があった場合、deleteMany の対象はこの時刻以前に作られた
+    // 開始行だけにする (新通話の開始行を消さないための第2の防壁。
+    // 第1は下の世代チェック: 再参加で新エントリができたら終了通知自体を出さない)。
+    const endedAtMs = Date.now();
     try {
       const conversation = await prisma.groupConversation.findUnique({
         where: { id: groupId },
@@ -834,22 +891,71 @@ app.prepare().then(() => {
       const groupName = conversation.name || "グループ";
       const starterName = entry.starterName || "だれか";
       const endedAt = new Date().toISOString();
+      // 2026-12-10 連続スイープ 1341 通話 #10: 再参加チェック (世代トークン)。
+      // 終了処理の await の隙間に誰かが入り直すと ensureGroupCallInProgress
+      // が新エントリを作る。そのまま進むと新通話の開始行を deleteMany で
+      // 消し、新参加者へ「終了しました」行を誤送する。新エントリがある
+      // 場合は旧通話の終了通知を出さない (新通話の終了は新エントリ側の
+      // 処理が担う)。
+      if (groupCallInProgress.has(groupId)) return;
+      // 2026-12-09 連続スイープ 2141 #4 [Low]: 開始者とブロック関係にある
+      // メンバーには通話終了の通知も終了イベントも送らない（開始と同じ）。
+      // starterId が無い場合はブロック確認をせず全員に送る（従来通り）。
+      const endBlocks = entry.starterId
+        ? await prisma.block.findMany({
+            where: {
+              OR: [
+                { blockerId: entry.starterId, blockedId: { in: (conversation.members || []).map((m) => m.userId) } },
+                { blockerId: { in: (conversation.members || []).map((m) => m.userId) }, blockedId: entry.starterId },
+              ],
+            },
+            select: { blockerId: true, blockedId: true },
+          }).catch(() => [])
+        : [];
+      const blockedByStarter = new Set(endBlocks.map((b) => (b.blockerId === entry.starterId ? b.blockedId : b.blockerId)));
+      // 2026-12-10 連続スイープ 1341 通話 #10: 再参加チェック (世代トークン。上と同じ)。
+      if (groupCallInProgress.has(groupId)) return;
+      // 2026-12-10 連続スイープ 0741 #3: グループ通知をOFFにしている
+      // メンバーには通話終了の通知行を作らない（開始側と同形。終了側は
+      // 開始時の未読行を先に削除してから作り直すため、チェックが無いと
+      // OFFの人にも終了のたびに新しい行＋ notification:new ＋バッジが
+      // 出てしまう。server.js からは TS の shouldNotify を require
+      // できないため、notifyGroups を直読みする）。
+      const endPrefRows = await prisma.user.findMany({
+        where: { id: { in: (conversation.members || []).map((m) => m.userId) } },
+        select: { id: true, notifyGroups: true },
+      }).catch(() => []);
+      const groupsOff = new Set(endPrefRows.filter((u) => u.notifyGroups === false).map((u) => u.id));
+      // 2026-12-10 連続スイープ 1341 通話 #10: 再参加チェック (世代トークン。上と同じ)。
+      // ここが deleteMany 直前の最後の関門。ここを抜けた後は同期的に
+      // deleteMany を呼ぶため、再参加が割り込む余地はない。
+      if (groupCallInProgress.has(groupId)) return;
       // 2026-12-07 連続スイープ 2341 #11: 通話終了時に、開始時の未読
       // group_call_started 行を削除する（game_hosted の終了時削除と同形）。
       // 残すと終わった通話の「開始しました」行がバッジに残り続ける。
       // 終了を知らせる行は下のループで参加しなかった人にだけ作り直す。
       await prisma.notification.deleteMany({
-        where: { type: "group_call_started", entityId: groupId, read: false },
+        where: { type: "group_call_started", entityId: groupId, read: false, createdAt: { lte: new Date(endedAtMs) } },
       }).catch(() => {});
       // 削除した分のバッジを即更新する（参加した人には新規行が無いため）。
       for (const member of conversation.members || []) {
         if (member.userId) io.to(`user:${member.userId}`).emit("unread:changed", { kind: "notifications" });
       }
+      // 2026-12-10 連続スイープ 1541 #4: 終了は専用型 group_call_ended
+      // で送る (従来は group_call_started を使い回し、一覧・バナー・OS通知
+      // が全て「開始しました」と表示されていた)。開始時の未読行の deleteMany
+      // (上) は group_call_started のまま (過去の開始行を消すため)。
       const preview = `${starterName}さんが開始したグループ通話が終了しました`;
       for (const member of conversation.members || []) {
         if (!member.userId) continue;
+        // 2026-12-09 連続スイープ 2141 #4: 開始者とブロック関係のメンバーは除外。
+        if (blockedByStarter.has(member.userId)) continue;
         // "none" は完全ミュート: 終了イベントも送らない (開始と同じ)。
         if (member.notifyLevel === "none") continue;
+        // 2026-12-10 連続スイープ 1341 通話 #10: ループ中の再参加チェック。
+        // 作成ループは await を挟むため、途中で入り直した人の分だけでも
+        // 誤送しないよう、1人ごとに新エントリの有無を見てから送る。
+        if (groupCallInProgress.has(groupId)) return;
         // 終了イベントは通知レベルに関わらず送る (開始と同じく、DM一覧の
         // 通話中バッジを消すためのライブ状態。通知行とは別経路)。
         // これが無いと "mentions" のメンバーのバッジが残り続ける。
@@ -859,9 +965,14 @@ app.prepare().then(() => {
         // 人には不要なため除く。
         if (member.notifyLevel !== "all") continue;
         if (entry.participants.has(member.userId)) continue;
+        // 2026-12-10 連続スイープ 0741 #3: グループ通知OFFのメンバーには
+        // 終了の通知行を作らない（開始側と同形）。group:call-ended
+        // イベントは上の方で既に送っているため、通話中バッジの消去は
+        // 従来通り行われる。
+        if (groupsOff.has(member.userId)) continue;
         await prisma.notification.create({
           data: {
-            type: "group_call_started",
+            type: "group_call_ended",
             recipientId: member.userId,
             actorId: entry.starterId || null,
             entityId: groupId,
@@ -870,7 +981,7 @@ app.prepare().then(() => {
           },
         }).catch(() => {});
         io.to(`user:${member.userId}`).emit("notification:new", {
-          type: "group_call_started",
+          type: "group_call_ended",
           actorId: entry.starterId || null,
           actor: { id: entry.starterId || null, username: null, displayName: starterName, avatarUrl: null },
           entityId: groupId,
@@ -2033,6 +2144,11 @@ app.prepare().then(() => {
     clearGameTimer(gameId);
     gameRevealIndex.delete(gameId);
     gameSpectators.delete(gameId); // P2-7: 終了したら観戦登録も消す
+    // 2026-12-11 連続スイープ 1541 #5: 終了したゲームの開催通知も消す。
+    // キャンセル時 (gameApi.ts の cancelEmptyLobby / cancelGame) と同じ。
+    // 従来は finishGame に deleteMany が無く、終了済みゲームの game_hosted 行が
+    // 先頭ページを埋め、「まだ通知はありません」と「もっと見る」が同時に出た。
+    await prisma.notification.deleteMany({ where: { type: "game_hosted", entityId: gameId } }).catch(() => null);
     const fresh = await loadGameFull(gameId);
     if (fresh) {
       emitGameState(fresh);
@@ -2835,7 +2951,7 @@ app.prepare().then(() => {
               usmash: { damage: 15.4, baseKb: 277, growthKb: 5.44, angleDeg: 80, lift: 270, startup: fighterFr(8), active: fighterFr(43), recovery: fighterFr(25), hits: [{ damage: 1.0, startupF: 8, activeF: 3, indirect: true, fixedKb: 90, angleDeg: 105, lift: 0, carry: true }, { damage: 0.4, startupF: 14, activeF: 3, indirect: true, fixedKb: 60, angleDeg: 113, lift: 0, carry: true }, { shieldBonus: 1, damage: 14.0, startupF: 49, activeF: 2, indirect: true, baseKb: 277, growthKb: 5.44, angleDeg: 80 }] }, // 全段間接 (S-PR2: パリィ時 +2F)。138: 最終段 F49-50 (本家はマグマ F8-48 リヒット・最終 F49-50。リヒット構造はエンジン未対応のため単発のまま)。196Z3 3-1: 初段・マグマ段に固定 KB (本家 FKB 90/60) + carry (リンク上スマ方式) を入れ、相手をその場に留めて〆まで届かせる (旧は初段が吹っ飛ばし実質 1% だった)。総 76F (UFD。196C: 旧 active 15F/recovery 53F)
               dsmash: { damage: 14.6, baseKb: 341, growthKb: 3.75, angleDeg: 27, startup: fighterFr(8), active: fighterFr(10), recovery: fighterFr(33), backDamage: 14, backFrame: 30, hits: [{ damage: 0.6, startupF: 8, activeF: 4, indirect: true, fixedKb: 55 }, { damage: 14.0, startupF: 12, activeF: 6, indirect: true, baseKb: 341, growthKb: 3.75, angleDeg: 27 }, { damage: 0.6, startupF: 26, activeF: 4, indirect: true, hitDir: "back", fixedKb: 55 }, { damage: 14.0, startupF: 30, activeF: 6, indirect: true, hitDir: "back", baseKb: 341, growthKb: 3.75, angleDeg: 27 }] }, // 下スマは間接・非飛び道具 (S-PR2b)。前: 多段 F8-11・最終 F12-17。後ろ: 多段 F26-29・最終 F30-35 (196Z3 3-2: hitDir "back" の段を追加。旧は後ろ側 0% だった。backDamage/backFrame は単発 dsmash 用で多段では読まれないため残置)。総 51F (UFD。196C: 旧 active 9F/recovery 34F・最終段 F14-16)
               // 空中攻撃: ツルハシの振り回し。空下は下向きの振り (メテオではない)。
-              nair: { damage: 3.4, baseKb: 279, growthKb: 2.73, angleDeg: 45, startup: fighterFr(4), active: fighterFr(3), recovery: fighterFr(10), landingLagF: 11 }, // 判定 F4-6・総 17F (UFD。196C: 旧 active 8F/recovery 5F)。C-2906-NEW363: 弱と同一技 (UFD「Identical to Jab」)。def の 279/45° は対空版で、対地は 57°・240 にエンジン側で分離 (Dragdown 4表で Ground 57°/Aerial 45° を確認)。総Fは UFD 17 vs Dragdown 16 で 1F不一致のため UFD を維持
+              nair: { damage: 3.4, baseKb: 279, growthKb: 2.73, angleDeg: 45, startup: fighterFr(4), active: fighterFr(3), recovery: fighterFr(10), landingLagF: 11 }, // 判定 F4-6・総 17F (UFD。196C: 旧 active 8F/recovery 5F)。C-2906-NEW363: 弱と同一技 (UFD「Identical to Jab」)。def の 279/45° は対空版で、対地は 57°・240 にエンジン側で分離 (分割の本家出典は未確認。Dragdown Steve 頁は 404 のため裏取り不可。R-NEW160)。総Fは UFD 17 vs Dragdown 16 で 1F不一致のため UFD を維持
               // 空前: 遅い判定 (10-11F) がメテオ 270°。エンジンに判定窓の仕組みが
               // ないため全判定に spike (近似)。
               fair: { damage: 10.5, baseKb: 348, growthKb: 2.97, angleDeg: 361, meteorFrames: [8, 11], tip: 12, tipBaseKb: 162, tipGrowthKb: 3.07, tipFrames: [8, 11], kbFalloff: [{ fromF: 9, baseKb: 293, growthKb: 3.33 }], startup: fighterFr(8), active: fighterFr(5), recovery: fighterFr(18), landingLagF: 12, autocancel: [[1, 2], [20, Infinity]], reach: 48, spike: true, meteorAngleDeg: 275 }, // AC 1-2/20+ (S-M12。本家)。判定 F8 (桜井) / F9-12: 先端スパイク 12%・275°・BKB 25/KBG 58 → 162/3.07 (tipFrames/meteorFrames [8,11] zoneFrame) + 根元桜井 (F10-12 は BKB 48/KBG 63 → 293/3.33、kbFalloff fromF 9)。C-2806-NEW3: スパイク窓を F9・F10-12 に拡張し、後段の桜井同時判定を追加。F9 の根元は本家にない桜井ヒット (F9 はスパイク ID2 のみ) のため近似。剣版 (45°/57°)・素手版 (60°) は未確認のため未実装。meteorDamage/meteorBaseKb/meteorGrowthKb は tip 設定後は到達しない死に値のため除去。C-2806-NEW10: STEVE_TOOL_DAMAGE.fair は Late。Early = Late × 0.875 を fighterAttackDefOf で計算して素材別・Early (実F8-9) / Late (実F10-12) に置き換える (tip も同じ Early/Late)。木 10.5/12.0・素手 8.4/9.6 は SW 確認済み、石・鉄・ダイヤ・金の Early は推認 (直接未確認)。素手は spike 無効 (桜井のみ)。(Early テーブルは作らない。assemble.py の EXPORT_MAP に新規 export を追加しないため)総 31F / 着地隙 12F (UFD。196C: 旧 active 4F/recovery 19F) C-2706-NEW13: 非メテオ窓 361° (Dragdown)。
@@ -2974,7 +3090,7 @@ app.prepare().then(() => {
               // F26-28 は部分無敵のためエンジンでは再現しない。2段目のシールド削り +13
               // (S-2911-NEW131。Shield damage 表「Down-Forward tilt 13 (hit 2)」。表に
               // fast/slow の区別はなく、xcord の 2段目は単一タイミングのため 2段目に付与。
-              // 「遅いバリアントのみ」の条件は未確認)。総Fは 2段目ありの
+              // 「遅いバリアントのみ」の条件は R-NEW109 で決着済み (表は hit 2 全体に +13)。総Fは 2段目ありの
               // 54F (1段目のみは engine 側 totalOverride で 36F)。
               dftilt: { damage: 10.5, startup: fighterFr(10), active: fighterFr(32), recovery: fighterFr(12), baseKb: 480, growthKb: 3.0, angleDeg: 50, lift: 120, reach: 46, radius: 34, moveScale: 0.2, hits: [{ damage: 7.0, startupF: 10, activeF: 2, fixedKb: 61, angleDeg: 90 }, { damage: 10.5, startupF: 39, activeF: 3, baseKb: 480, growthKb: 3.0, angleDeg: 50, requiresPress: true, pressStage: 1, shieldBonus: 13 }] },
               dtilt: { shieldBonus: 4, damage: 15, startup: fighterFr(16), active: fighterFr(3), recovery: fighterFr(26), baseKb: 480, growthKb: 0.96, angleDeg: 85, lift: 80, reach: 42, radius: 30, hitstunMod: 17 }, // 本家: 15.0%・BKB 85/KBG 15/角度 85°→比率法 480/0.96 (Dragdown 2026-11-18。196Z3 追加1)。下強のヒットストゥン補正 +17F (S-HM1。本家 Hitstun 表)
@@ -3031,6 +3147,7 @@ app.prepare().then(() => {
           grabReach: { stand: 117, dash: 125, pivot: 163 },
           // 床起き上がり攻撃 (Dragdown): 仰向け 7% F19-23・総 45F、うつ伏せ 7% F19-23・総 45F。
           getupAttack: { back: { damage: 7, startF: 19, endF: 23, totalF: 45 }, front: { damage: 7, startF: 19, endF: 23, totalF: 45 } },
+          tripAttack: { damage: 5, startF: 19, endF: 24, totalF: 50 }, // C-2906-NEW368: 転倒攻撃 5% (SmashWiki Bowser (SSBU) 頁「Floor attack (trip) | 5%」で再確認)。F19-24・総 50F は Dragdown 単独出典・未確認。
           // 床起き上がりロールの無敵終了F (Dragdown): 仰向け 前転 19F・後転 27F、うつ伏せ 前転 27F・後転 19F。
           getupRollIntang: { back: { fwd: 19, back: 27 }, front: { fwd: 27, back: 19 } },
           // 弱の連段 (S-M8。UFD): 弱1 4.0% F7-8・総 25F (F10 から弱2へ。腕無敵 F7-8)、弱2 7.0% F9-11・総 25F (腕無敵 F9-11)。
@@ -3046,8 +3163,8 @@ app.prepare().then(() => {
               utilt: { damage: 11, startup: fighterFr(11), active: fighterFr(6), recovery: fighterFr(23), baseKb: 387, growthKb: 4.81, angleDeg: 100, lift: 230, reach: 36, radius: 40 }, // 本家: 11%・100°。KB 換算 (C-B13。比率 3.60 → 387/4.81)。タフガイ 4% F8-10 は engine 側。判定 F11-16・総 40F (UFD)。
               dtilt: { damage: 15, startup: fighterFr(10), active: fighterFr(8), recovery: fighterFr(27), baseKb: 240, growthKb: 2.8, angleDeg: 361, lift: 90, reach: 48, radius: 32, hits: [{ damage: 7.0, startupF: 10, activeF: 3, fixedKb: 50 }, { damage: 8.0, startupF: 15, activeF: 3, baseKb: 190.7, growthKb: 4.19, angleDeg: 361 }] }, // 本家は 7.0%/8.0% の2段。第1ヒットは固定KB 50 (C-B13。本家 50/30 FKB の代表値)。角度 361° (C-2906-NEW266。第1ヒット内側の 130° は段別角度なしのため未反映)。第2ヒット 8.0%・桜井角度・BKB 20/KBG 111 → 現行式 190.7/4.19 (C-2906-NEW287)。タフガイ 4% F7-9 は engine 側。
               dash: { shieldBonus: 1, damage: 12, startup: fighterFr(11), active: fighterFr(10), recovery: fighterFr(34), baseKb: 621, growthKb: 1.87, angleDeg: 80, lift: 150, reach: 52, radius: 38, hits: [{ damage: 12, startupF: 11, activeF: 4 }, { damage: 10, startupF: 15, activeF: 6, baseKb: 451, growthKb: 1.36 }] }, // 前半 12% F11-14 / 後半 10% F15-20 (S-M7。本家)。KB 換算 (C-B13。前半 621/1.87・後半 451/1.36。後半の growthKb は前半値の流用だった。C-2906-NEW286)。角度 80° (C-B14)。総 55F 維持。
-              fsmash: { damage: 23, baseKb: 226, growthKb: 9.36, angleDeg: 361, reach: 58, radius: 40, startup: fighterFr(22), active: fighterFr(4), recovery: fighterFr(43), hits: [{ damage: 20, tip: 23, startupF: 22, activeF: 2 }, { damage: 14, tip: 17, startupF: 24, activeF: 4, baseKb: 138, growthKb: 7.40 }] }, // 本家は前半 23.0/20.0% (遠/近) F22-23、後半 17.0/14.0% F24-27。角度 361° (C-B9)。KB 換算 (C-B13。前半 226/9.36・後半 138/7.40)。タフガイ 10% F17-19 は engine 側。
-              usmash: { damage: 22, baseKb: 207, growthKb: 8.25, angleDeg: 90, lift: 280, startup: fighterFr(16), active: fighterFr(8), recovery: fighterFr(33), hits: [{ damage: 16, tip: 22, startupF: 16, activeF: 8, baseKb: 117.4, growthKb: 6.80, tipBaseKb: 207, tipGrowthKb: 8.25 }, { damage: 12, startupF: 37, activeF: 1, baseKb: 228, growthKb: 3.70 }] }, // 本家は強 22.0% / 弱 16.0% F16-23 (90/85°) + 着地 12.0% F37 (70°)。着地ヒットの角度 70° は段別角度なしのため 90° で近似 (C-B10)。KB 換算 (C-B13。207/8.25)。弱 16% は現行式 117.4/6.80 を段別で追加 (C-2906-NEW271。強 22% は tipBaseKb 207/tipGrowthKb 8.25 で維持)。着地ヒットは BKB30/KBG70 → 228/3.70。タフガイ 8% F11-13/28-31 は engine 側。
+              fsmash: { damage: 23, baseKb: 226, growthKb: 9.36, angleDeg: 361, reach: 58, radius: 40, startup: fighterFr(22), active: fighterFr(4), recovery: fighterFr(43), hits: [{ damage: 20, tip: 23, startupF: 22, activeF: 2 }, { damage: 14, tip: 17, startupF: 24, activeF: 4, baseKb: 138, growthKb: 7.40 }] }, // 本家は前半 23.0/20.0% (遠/近) F22-23、後半 17.0/14.0% F24-27。角度 361° (C-B9)。KB 換算 (C-B13。前半 226/9.36・後半 138/7.40)。タフガイ 10% F17-21 は engine 側。
+              usmash: { damage: 22, baseKb: 207, growthKb: 8.25, angleDeg: 90, lift: 280, startup: fighterFr(16), active: fighterFr(8), recovery: fighterFr(33), hits: [{ damage: 16, tip: 22, startupF: 16, activeF: 8, baseKb: 117.4, growthKb: 6.80, tipBaseKb: 207, tipGrowthKb: 8.25 }, { damage: 12, startupF: 37, activeF: 1, baseKb: 228, growthKb: 3.70 }] }, // 本家は強 22.0% / 弱 16.0% F16-23 (90/85°) + 着地 12.0% F37 (70°)。着地ヒットの角度 70° は段別角度なしのため 90° で近似 (C-B10)。KB 換算 (C-B13。207/8.25)。弱 16% は現行式 117.4/6.80 を段別で追加 (C-2906-NEW271。強 22% は tipBaseKb 207/tipGrowthKb 8.25 で維持)。着地ヒットは BKB30/KBG70 → 228/3.70。タフガイ 8% F11-15 (単一窓) は engine 側。
               dsmash: { damage: 16, baseKb: 403, growthKb: 5.91, angleDeg: 40, startup: fighterFr(12), active: fighterFr(3), recovery: fighterFr(57), backDamage: 15, backFrames: [27, 29], backBaseKb: 339.5, backGrowthKb: 5.91 }, // 本家は前 16.0% F12-14 / 後 15.0% F28-30。角度は両方 40° (C-B11・C-B14)。KB 換算 (C-B13。403/5.91)。後ろヒットは現行式 339.5/5.91 を採用 (C-2906-NEW270。R.O.B. 式は 409.2/5.91 で未決着だが、前ヒット用 403/5.91 の流用よりは現行式値がまし、という判断)。タフガイ 8% F5-11 は engine 側。backFrames は zoneFrame [実F-1, 実F-1]。
               // 空中攻撃: 空Nは甲羅スピン 6.0%×3、空下は前半メテオ 275°。威力は最大級だが発生が遅い。
               nair: { damage: 18, startup: fighterFr(8), active: fighterFr(22), recovery: fighterFr(17), landingLagF: 15, autocancel: [[1, 3], [41, Infinity]], angleDeg: 75, hits: [{ damage: 6.0, startupF: 8, activeF: 22, baseKb: 155, growthKb: 1.53 }, { damage: 6.0, startupF: 14, activeF: 16, baseKb: 196, growthKb: 3.02 }, { damage: 6.0, startupF: 18, activeF: 12, baseKb: 415, growthKb: 2.72 }] }, // 本家は 6.0%×3 (ヒット 8/14/18F。各 F29 まで持続)。判定 F8-29・総 47F (UFD)。角度 75° (C-B14)。KB 換算 (C-B13。1段目 155/1.53・2段目 196/3.02・3段目 415/2.72。C-2906-NEW3: 2段目は中期 BK20/KS100 相当、3段目は growthKb 2.72 (baseKb 415 と比率法が一致するのは 2.72)。部位別 KS 3段階 (50→100→90) の完全再現には段の細分化が要るため、2段目の Part 1 (KS100) と 3段目の Part 2/3 (KS90) の区別は未実装。レポート参照)。AC 1-3/41+。
@@ -3057,7 +3174,7 @@ app.prepare().then(() => {
               // 空下: クリーンヒット 16% F17-24 がメテオ 275°、遅いヒット 16% F25-49 が角度 56°。
               // C-2906-NEW6: meteorFrames [16,24]→[16,23] (zoneFrame。実F25 は後半 56°。旧は実F25 までメテオだった)。C-2906-NEW7: メテオ角度 275° (meteorAngleDeg)。C-2906-NEW8: 四肢 intangible F14-60 (zoneFrame [13,59]。hurtbox 下部 25%)。着地隙は def 34F (UFD 値。SW 35F との食い違いは未決着のため今回は変えない。レポート参照)。stall-then-fall の落下速度制御はエンジンに未確認 (レポート参照)。
               // meteorFrames でメテオ窓を限定 (C-B7)。着地ヒット 2.0%。総 77F 維持 (17+33+27)。
-              dair: { damage: 16, baseKb: 157, growthKb: 6.80, startup: fighterFr(17), active: fighterFr(33), recovery: fighterFr(27), landingLagF: 34, spike: true, meteorFrames: [16, 23], meteorAngleDeg: 275, meteorBaseKb: 157, meteorGrowthKb: 6.80, angleDeg: 56, intangible: [{ part: "limbs", frames: [13, 59] }], autocancel: [[1, 13], [70, Infinity]], landingHit: { damage: 2.0, radius: 60, baseKb: 369, growthKb: 0.45, angleDeg: 20 } }, // AC 1-13/70+。着地ヒットの持続は UFD 1-6F / Dragdown 1-3F で未検証。
+              dair: { damage: 16, baseKb: 157, growthKb: 6.80, startup: fighterFr(17), active: fighterFr(33), recovery: fighterFr(27), landingLagF: 34, spike: true, meteorFrames: [16, 23], meteorAngleDeg: 275, meteorBaseKb: 157, meteorGrowthKb: 6.80, angleDeg: 56, intangible: [{ part: "limbs", frames: [13, 59] }], autocancel: [[1, 13], [70, Infinity]], landingHit: { damage: 2.0, radius: 60, baseKb: 369, growthKb: 0.45, angleDeg: 20, durationF: 6 } }, // AC 1-13/70+。着地ヒット F1-6 (C-2906-NEW367。KH・SmashWiki・UFD の3出典一致。Dragdown F1-3 は外れ値)。持続は landingHit.durationF: 6 で実装。
           },
           specials: {
               // 通常必殺: ファイアブレス。炎の流れはエンジンに仕組みがないため、近距離
@@ -5109,6 +5226,7 @@ app.prepare().then(() => {
           parryReleaseBuffer: 0,
           shieldStunT: 0,
           shieldHitCount: 0,
+          shieldWasHit: false,
           prevShielding: false,
           grabbedBy: null,
           grabTimer: 0,
@@ -5157,6 +5275,10 @@ app.prepare().then(() => {
           linkBowCharging: false,
           linkBowPreChargeT: 0,
           breathHeat: 0,
+          landingHitT: 0,
+          landingHitDef: null,
+          landingHitKind: null,
+          landingHitVictims: [],
           samusBallT: 0,
           danceStage: 1,
           danceBranch: null,
@@ -5221,6 +5343,7 @@ app.prepare().then(() => {
           rageUsed: false,
           rageTaken: 0,
           rageMissed: 0,
+          rageStartT: -1,
           winged: false,
           wingedActivationPct: 0,
           wingPoints: 0,
@@ -8305,9 +8428,13 @@ app.prepare().then(() => {
               }
           }
           else if (kind === "nair") {
-              // 本家は背後の別判定のみ追加だが、エンジンに背後判定の枠がないため
-              // 技全体を強化する近似 (正面も強くなる点は本家と違う。TODO)。
-              // C-2906-NEW254(b): 1306 班で再確認。背後だけを強化する仕組みはなく未着手。
+              // 本家は背後の別判定のみ追加だが、現状は技全体を強化する近似
+              // (正面も強くなる点は本家と違う。TODO)。
+              // C-2906-NEW254(b): 背後判定の枠はエンジンにある (backDamage/backFrames。
+              // エンジンの後ろ判定は nair も対象で、サムス空N def の backDamage: 9,
+              // backFrames: [13, 21] が実績)。旧コメントの「枠がない」「仕組みはなく
+              // 未着手」は誤りのため訂正 (C-2906-NEW364〜368 ラウンド)。残りは
+              // アルセーヌ空Nへの背後限定の適用 (未着手)。
               // +4.0 (401/3.15/46°、合計 11.0%)。
               d.damage += 4.0;
               d.baseKb = 401;
@@ -8423,8 +8550,10 @@ app.prepare().then(() => {
       // C-2906-NEW255: カズヤ・ツナミキック 1 段目の空中版 (本家: 空中 FKV 21・70°。
       // 地上は FKV 61・90°)。段別 ground*/air* 機構 (C-2806-NEW7/NEW8) で分離する
       // (ground/air は被害者の接地で見る既存規約)。2 段目シールド削り +13 は
-      // 「遅いバリアントのみ」のため 1 段にまとめられず未実装。しゃがみジャブの
-      // ダウン中のみ当たる別判定 (60 FKB/270°) はエンジンにダウン相手限定ヒットの
+      // Down-Forward tilt hit 2 全体に付く (R-NEW109 で決着。表に fast/slow の区別は
+      // なく、xcord の 2段目は単一タイミングのため def の hits[1] に shieldBonus: 13
+      // として実装済み。旧コメントの「遅いバリアントのみのため未実装」は陳腐化のため訂正)。
+      // しゃがみジャブのダウン中のみ当たる別判定 (60 FKB/270°) はエンジンにダウン相手限定ヒットの
       // 仕組みがないため未実装。
       if (f.charId === "kazuya" && kind === "dftilt" && d.hits && d.hits[0]?.startupF === 10) {
           d.hits = d.hits.map((h) => ({ ...h }));
@@ -9071,8 +9200,8 @@ app.prepare().then(() => {
       }
       if (c === "bowser") {
           // タフガイ (技中ダメージ基準アーマー。C-B2。本家 UFD: 発生前の窓)。
-          // 横強 4% F7-9 / 上強 4% F8-10 / 下強 4% F7-9 / 横スマ 10% F17-19 /
-          // 上スマ 8% F11-13 + 第2窓 F28-31 / 下スマ 8% F5-11。
+          // 横強 4% F7-9 / 上強 4% F8-10 / 下強 4% F7-9 / 横スマ 10% F17-21 /
+          // 上スマ 8% F11-15 (単一窓) / 下スマ 8% F5-11。
           if (kind === "ftilt")
               return { damageThreshold: 4, activeF: 7, endF: 10 };
           if (kind === "utilt")
@@ -9080,9 +9209,9 @@ app.prepare().then(() => {
           if (kind === "dtilt")
               return { damageThreshold: 4, activeF: 7, endF: 10 };
           if (kind === "fsmash")
-              return { damageThreshold: 10, activeF: 17, endF: 20 };
+              return { damageThreshold: 10, activeF: 17, endF: 22 };
           if (kind === "usmash")
-              return { damageThreshold: 8, activeF: 11, endF: 14, windows: [[11, 14], [28, 32]] };
+              return { damageThreshold: 8, activeF: 11, endF: 16 };
           if (kind === "dsmash")
               return { damageThreshold: 8, activeF: 5, endF: 12 };
       }
@@ -9172,7 +9301,7 @@ app.prepare().then(() => {
       const spec = fighterArmorFor(f, f.attack.kind, def, f.attack.grounded ?? f.grounded);
       if (!spec)
           return null;
-      // 複数窓 (C-B2: クッパ上スマの第2窓) がある技は、どれかの窓に入っていれば有効。
+      // 複数窓 (C-B2: リトル・マック下スマの第2窓など) がある技は、どれかの窓に入っていれば有効。
       // SYS-1: fighterArmorAt の frame も連続値で、>= A は実F A+1 で初めて真になる。
       // 窓 [a, b) は実フレーム [a, b-1] の意図なので両端を 1F 早める。
       if (spec.windows)
@@ -9213,8 +9342,7 @@ app.prepare().then(() => {
       fighterAddRebelGauge(attacker, victim, half, false, state.fighters.length);
       attacker.maxHitDealt = Math.max(attacker.maxHitDealt, half);
       victim.taken += half;
-      if (victim.charId === "kazuya" && victim.rage)
-          victim.rageTaken += half;
+      fighterAddRageTaken(state, victim, half);
       victim.flashing = Math.max(victim.flashing, 0.1);
       // 腹ヒットは攻撃者に最低 16F のヒットラグ (本家)。
       attacker.hitlag = Math.max(attacker.hitlag, 16 / 60);
@@ -9397,8 +9525,7 @@ app.prepare().then(() => {
           victim.taken += total;
           // N-FS-ROUTES: コマンド投げのダメージも FSメーターに溜まる (fighterReleaseThrow と同型)。
           fighterAddFsMeterGain(state, f, victim, total);
-          if (victim.charId === "kazuya" && victim.rage)
-              victim.rageTaken += total;
+          fighterAddRageTaken(state, victim, total);
           // コマンド投げのふっとびにもレイジと体重係数を掛ける (S-RG3 / S-TH1)。
           // skipKbMult: 速度が既に KB 式 (体重・レイジ込み) の場合は二重に掛けない (196Z3 追加1)。
           const tm = skipKbMult ? 1 : fighterThrowKbMult(f, victim);
@@ -9556,6 +9683,7 @@ app.prepare().then(() => {
           f.rageUsed = true;
           f.rageTaken = 0;
           f.rageMissed = 0;
+          f.rageStartT = -1;
       }
       else if (kind === "gatesOfHell") {
           // 地獄門: 〆の 1% + 後ろへ大きく吹っ飛ばす (深いセミスパイク)。
@@ -9848,6 +9976,8 @@ app.prepare().then(() => {
       victim.shield = 0;
       // S-2911-NEW130: シールドブレイクでブロックストリング終了。連続ヒット数を戻す。
       victim.shieldHitCount = 0;
+      // S-2911-NEW158: ブレイクでシールドは終わるため被弾フラグも消す。
+      victim.shieldWasHit = false;
       // シールドブレイクの硬直は 400 - 蓄積% F (本家 furafura_frame。
       // 0% で 400F = 6.67 秒、100% で 300F、150% で 250F。下限 90F)。
       victim.shieldBreak = Math.max(90, 400 - victim.damage) / 60;
@@ -10102,6 +10232,20 @@ app.prepare().then(() => {
       const fsRate = state.fighters.length <= 2 ? 1 : state.fighters.length === 3 ? 0.94 : state.fighters.length === 4 ? 0.9 : state.fighters.length === 5 ? 0.8 : state.fighters.length === 6 ? 0.74 : state.fighters.length === 7 ? 0.66 : 0.6;
       attacker.fsMeter = Math.min(100, (attacker.fsMeter ?? 0) + dealtDmg * 0.15 * fsRate);
       victim.fsMeter = Math.min(100, (victim.fsMeter ?? 0) + dealtDmg * 0.45 * fsRate);
+  }
+  // S-2911-NEW159: カズヤ怒りの被ダメージ加算 (本家 DrakRoar rage_before_end_frame
+  // = 240F: 「Period before Rage can be lost by damage taken」)。発動後 240F (4 秒) は
+  // 被ダメージによる怒り終了が起きないため、その間の加算はしない。
+  // 終了判定そのものは止めない: パラメータ名は "by damage taken" のため、レイジドライブを
+  // 外した場合の終了 (rageMissed 側) には猶予が掛からないと読む (ミス側は猶予外。
+  // 明示的な記述はないため未確認として記録)。加算が止まっている間は rageTaken が 0 の
+  // ままのため、終了式はミス側だけで発火しうる。
+  function fighterAddRageTaken(state, victim, dmg) {
+      if (victim.charId !== "kazuya" || !victim.rage)
+          return;
+      if (victim.rageStartT >= 0 && state.fightTime - victim.rageStartT < 240 / 60)
+          return;
+      victim.rageTaken += dmg;
   }
   /** FS-TEAM-D: 切りふだ共通 — 捕獲対象の敵一覧 (復活中・脱落・味方
       (チーム戦・味方攻撃オフ) を除く)。本家のカットシーン系切りふだは
@@ -11225,8 +11369,7 @@ app.prepare().then(() => {
               attacker.dealtRaw += o.damage * 0.4;
               attacker.maxHitDealt = Math.max(attacker.maxHitDealt, gDmg);
               victim.taken += gDmg;
-              if (victim.charId === "kazuya" && victim.rage)
-                  victim.rageTaken += gDmg;
+              fighterAddRageTaken(state, victim, gDmg);
               fighterAddKoGauge(attacker, victim, gDmg, !!o.isItem);
               // ゲージは素ダメージ (×0.4 前) を基準に 6.7368 倍で溜まる。
               fighterAddRebelGauge(attacker, victim, o.damage * gStaleMult * gRageMult * gV1Mult, !!o.isItem, state.fighters.length, true);
@@ -11347,8 +11490,7 @@ app.prepare().then(() => {
               attacker.dealtRaw += o.damage;
               attacker.maxHitDealt = Math.max(attacker.maxHitDealt, dmg);
               victim.taken += dmg;
-              if (victim.charId === "kazuya" && victim.rage)
-                  victim.rageTaken += dmg;
+              fighterAddRageTaken(state, victim, dmg);
               fighterAddKoGauge(attacker, victim, dmg, !!o.isItem);
               fighterAddRebelGauge(attacker, victim, dmg, !!o.isItem, state.fighters.length);
               // N-FS-ROUTES: ひるみなし (ブラスター等) のダメージも FSメーターに溜まる
@@ -11437,8 +11579,7 @@ app.prepare().then(() => {
                   attacker.dealtRaw += o.damage;
                   attacker.maxHitDealt = Math.max(attacker.maxHitDealt, dmg);
                   victim.taken += dmg;
-                  if (victim.charId === "kazuya" && victim.rage)
-                      victim.rageTaken += dmg;
+                  fighterAddRageTaken(state, victim, dmg);
                   fighterAddKoGauge(attacker, victim, dmg, !!o.isItem);
                   fighterAddRebelGauge(attacker, victim, dmg, !!o.isItem, state.fighters.length);
                   state.hitEvents.push({
@@ -11480,8 +11621,7 @@ app.prepare().then(() => {
           attacker.dealtRaw += o.damage;
           attacker.maxHitDealt = Math.max(attacker.maxHitDealt, dmg);
           victim.taken += dmg;
-          if (victim.charId === "kazuya" && victim.rage)
-              victim.rageTaken += dmg;
+          fighterAddRageTaken(state, victim, dmg);
           fighterAddKoGauge(attacker, victim, dmg, !!o.isItem);
           fighterAddRebelGauge(attacker, victim, dmg, !!o.isItem, state.fighters.length);
           victim.flashing = 0.1;
@@ -11541,6 +11681,8 @@ app.prepare().then(() => {
           // S-2911-NEW130: ブロックストリングのヒット数を数える (10ヒットで
           // シールドスタンキャンセル可)。スタンが切れたら 0 に戻る (減衰側で処理)。
           victim.shieldHitCount += 1;
+          // S-2911-NEW158: 今のシールドで被弾したことを記録する (シールドつかみ +4F の条件)。
+          victim.shieldWasHit = true;
           // S-SH5: シールド押し出し (本家式: (シールドストゥン + 1) × 0.09 × shield、
           // 上限 1.3 単位/F)。shield は残りシールドの割合。1 単位 ≒ 540px/s (エンジンの
           // ステージ幅に合わせた換算。スマッシュ級で約 700px/s)。弱い技ほど押し出しが小さい。
@@ -11697,8 +11839,7 @@ app.prepare().then(() => {
           fighterAddRebelGauge(attacker, victim, buryDmg, !!o.isItem, state.fighters.length);
           attacker.maxHitDealt = Math.max(attacker.maxHitDealt, buryDmg);
           victim.taken += buryDmg;
-          if (victim.charId === "kazuya" && victim.rage)
-              victim.rageTaken += buryDmg;
+          fighterAddRageTaken(state, victim, buryDmg);
           // 埋まり時間は本家式 55+1.5k+0.5p F (k = スマッシュのノックバック、p = 蓄積%)。
           // k は体重 100 固定で計算する (本家)。エンジンの kb は本家 KB × 5.4 で統一
           // されているため、エンジン kb / 5.4 が本家 KB (旧 /11.7 は他箇所と不一致で
@@ -11748,8 +11889,7 @@ app.prepare().then(() => {
               fighterAddKoGauge(attacker, victim, crumpleDmg, !!o.isItem);
               fighterAddRebelGauge(attacker, victim, crumpleDmg, !!o.isItem, state.fighters.length);
               victim.taken += crumpleDmg;
-              if (victim.charId === "kazuya" && victim.rage)
-                  victim.rageTaken += crumpleDmg;
+              fighterAddRageTaken(state, victim, crumpleDmg);
               // クランプル 61F (本家)。ヒットストップ中はタイマーを減らさないため
               // 実質 30F ヒットラグ + 61F クランプル = FAF 92 (本家通り)。
               victim.crumple = 61 / 60;
@@ -11845,8 +11985,7 @@ app.prepare().then(() => {
       if (!o.isItem)
           fighterAddFsMeterGain(state, attacker, victim, dealtDmg);
       // カズヤの怒り (本家 §14-9): 怒り中に受けたダメージは怒りの終了条件に加算する。
-      if (victim.charId === "kazuya" && victim.rage)
-          victim.rageTaken += dealtDmg;
+      fighterAddRageTaken(state, victim, dealtDmg);
       // サムスのチャージショット (NEW_CHARS N10): チャージ中に被弾すると
       // 溜めたチャージはすべて失われる。ためていない保持中のチャージは残る
       // (仕様書 §2.1)。マルスのシールドブレイカーはためが止まるだけで量は残る。
@@ -13833,6 +13972,7 @@ app.prepare().then(() => {
                   // ファイアボール: クリーン -2.5 / 遅 (250px 以降) -2。境界はダメージ減衰の
                   // 250px と同じと仮定 (未確認)。
                   // ブーメラン: クリーン -4 / 後半 -3 / 戻り -1.5。段はダメージ段 (fighterBoomerangPhase) と同じ。
+                  // 王冠: クリーン -4.5 / 遅 (戻り) -3.5 (C-2906-NEW350)。
                   // でんきショック: 地上 クリーン -2.5 / 中 -2 / 遅 -1.5 / 最遅 -1、空中 -1.9。
                   // 地上段の境界はダメージ段 (275/550px) に 825px を追加した仮置き (未確認)。
                   const projShieldBonus = p.kind === "fireball"
@@ -13843,7 +13983,9 @@ app.prepare().then(() => {
                               ? (p.airFired === true ? -1.9 : joltDist < 275 ? (p.shieldBonus ?? -2.5) : joltDist < 550 ? -2 : joltDist < 825 ? -1.5 : -1)
                               : p.kind === "bullet"
                                   ? bulletShieldBonus // S-2911-NEW136: 銃は距離帯別 (上で算出)
-                                  : p.shieldBonus;
+                                  : p.kind === "crown"
+                                      ? (p.returning ? -3.5 : (p.shieldBonus ?? -4.5)) // C-2906-NEW350: 王冠 クリーン -4.5 / 遅 (戻り) -3.5 (本家 Shield damage 表)。遅い方＝復路 (復路はダメージも 7% に下がる既存の区別と同型)。
+                                      : p.shieldBonus;
                   // C-NEW-11: かみなりの自己ヒットは本家 0% (ダメージなし)。fighterApplyHit を呼ばず、
                   // 総F短縮 (86F→74F) と F34 衝撃波・無敵の予約だけ行い、弾は当たったものとして消す。
                   // 自己ヒット込みの総F (本家) のため、空中版 (既に総 74F) でも無条件設定で無害。
@@ -15241,8 +15383,7 @@ app.prepare().then(() => {
       // N-FS-ROUTES: 投げのダメージも FSメーターに溜まる (本家: 与えた・受けた
       // ダメージ全般)。fighterApplyHit を通らないためここで直接溜める。
       fighterAddFsMeterGain(state, grabber, victim, total);
-      if (victim.charId === "kazuya" && victim.rage)
-          victim.rageTaken += total;
+      fighterAddRageTaken(state, victim, total);
       if (bury) {
           // 埋め投げ (クルール下投げ 5% / R.O.B. 下投げ 5%): 投げ前の%で埋める (本家)。
           // クルール (60+0.75p)/60 秒、R.O.B. (30+0.4p)/60 秒。
@@ -17351,6 +17492,46 @@ app.prepare().then(() => {
               }
           }
           f.landingLag = Math.max(0, f.landingLag - FIGHTER_STEP);
+          // C-2906-NEW367: 着地ヒットの持続窓 (クッパ空下 F1-6)。着地ティック (F1)
+          // の直後から残りフレームの間、範囲に入った相手に 1 回だけ当てる
+          // (当て済みの相手には当てない)。地上にいる間だけ有効。durationF が
+          // 未指定の技 (他キャラ) は従来通り着地ティックのみ。
+          if (f.landingHitT > 0 && f.landingHitDef) {
+              f.landingHitT = Math.max(0, f.landingHitT - FIGHTER_STEP);
+              if (f.landingHitT > 0 && f.grounded) {
+                  const lh = f.landingHitDef;
+                  const lhDef = f.landingHitKind ? fighterAttackDefOf(f, f.landingHitKind) : null;
+                  for (const o of state.fighters) {
+                      if (o === f || o.respawn > 0 || o.invuln > 0 || o.stocks <= 0)
+                          continue;
+                      if (f.landingHitVictims.includes(o.id))
+                          continue;
+                      const dx = o.x + o.w / 2 - (f.x + f.w / 2);
+                      if (Math.abs(dx) < (lh.radius ?? 60) && Math.abs(o.y - f.y) < 80) {
+                          f.landingHitVictims.push(o.id);
+                          fighterApplyHit(state, f, o, {
+                              damage: lh.damage, baseKb: lh.baseKb ?? lhDef?.baseKb, growthKb: lh.growthKb ?? lhDef?.growthKb, lift: lh.lift ?? lhDef?.lift,
+                              fixedKb: lh.fixedKb,
+                              angleDeg: lh.angleDeg ?? lhDef?.angleDeg ?? (lhDef?.kind === "fair" && f.charId === "fox" ? 60 : undefined),
+                              dir: dx >= 0 ? 1 : -1, x: f.x + f.w / 2, y: f.y, heavy: false, staleKind: f.landingHitKind ?? "dair", landingHit: true,
+                              radius: lh.radius ?? 60,
+                          });
+                          if (lh.second) {
+                              fighterApplyHit(state, f, o, {
+                                  damage: lh.second.damage, baseKb: lh.second.baseKb ?? lhDef?.baseKb, growthKb: lh.second.growthKb ?? lhDef?.growthKb, lift: lh.lift ?? lhDef?.lift,
+                                  angleDeg: lh.second.angleDeg ?? lh.angleDeg ?? lhDef?.angleDeg,
+                                  dir: dx >= 0 ? 1 : -1, x: f.x + f.w / 2, y: f.y, heavy: false, staleKind: f.landingHitKind ?? "dair", landingHit: true,
+                                  radius: lh.radius ?? 60,
+                              });
+                          }
+                      }
+                  }
+              }
+              if (f.landingHitT <= 0) {
+                  f.landingHitDef = null;
+                  f.landingHitVictims = [];
+              }
+          }
           f.dropThrough = Math.max(0, f.dropThrough - FIGHTER_STEP);
           // §38 T-1: ヒットストップ中は受け身バッファが減らない (本家: ヒットストップ中
           // に押した受け身は、ヒットストップが明けてからの 11F の窓として残る)。
@@ -17649,9 +17830,7 @@ app.prepare().then(() => {
               // S-2911-NEW155: 体力制では残り体力が最大 HP の 1/4 以下で発動 (SmashWiki
               // 「Rage (Kazuya)」: "Rage automatically activates once Kazuya reaches 100%
               // damage or 1/4 of his maximum HP during a battle.")。f.hp は前ティック末の
-              // 残り体力 (セフィロスの翼の体力制分岐と同じ前例)。体力制での怒り終了式の
-              // 係数 (1v1 の 17.6 か多人数の 11.22 か) は未確認のため % 制と同じ 17.6
-              // を維持する (下の終了式)。
+              // 残り体力 (セフィロスの翼の体力制分岐と同じ前例)。
               const rageActivate = state.staminaHp > 0
                   ? (f.hp / state.staminaHp) * 100 <= 25
                   : f.damage >= 100;
@@ -17659,14 +17838,22 @@ app.prepare().then(() => {
                   f.rage = true;
                   f.rageTaken = 0;
                   f.rageMissed = 0;
+                  // S-2911-NEW159: 発動時刻を記録する (発動後 240F の猶予の起点。fighterAddRageTaken が参照)。
+                  f.rageStartT = state.fightTime;
               }
-              // 怒りの終了 (本家式): (外したレイジドライブ数×110) + (怒り中の被ダメージ×17.6) ≥ 650。
-              // 17.6 は 1v1 の値 (旧 11.22 はダブルス用で誤り)。0 回外しなら 36.93% の被ダメージで終わる。
-              if (f.rage && (f.rageMissed * 110) + (f.rageTaken * 17.6) >= 650) {
+              // 怒りの終了 (本家式): (外したレイジドライブ数×110) + (怒り中の被ダメージ×m) ≥ 650。
+              // m は 1v1 で 17.6、多人数戦で 11.22 (DrakRoar rage_damage: 1v1 17.6・多人数 11.2。
+              // Rage 頁の表 36.93% / 57.93% から精密値は 11.22。R-NEW157 で決着。係数を分けるのは
+              // プレイヤー数であって %制/体力制ではない。旧コメントの「11.22 はダブルス用で誤り」は誤解のため訂正)。
+              // 0 回外しなら 1v1 で 36.93%・多人数で 57.93% の被ダメージで終わる。
+              // S-2911-NEW155 の残り (多人数係数の未実装) をここで実装する。
+              const rageEndCoef = state.fighters.length > 2 ? 11.22 : 17.6;
+              if (f.rage && (f.rageMissed * 110) + (f.rageTaken * rageEndCoef) >= 650) {
                   f.rage = false;
                   f.rageUsed = true;
                   f.rageTaken = 0;
                   f.rageMissed = 0;
+                  f.rageStartT = -1;
               }
           }
           // ---- 片翼の天使 (本家): セフィロス専用の変身。
@@ -18466,8 +18653,7 @@ app.prepare().then(() => {
                               victim.taken += tDmg;
                               // N-FS-ROUTES: 投げの多段ヒットのダメージも FSメーターに溜まる。
                               fighterAddFsMeterGain(state, f, victim, tDmg);
-                              if (victim.charId === "kazuya" && victim.rage)
-                                  victim.rageTaken += tDmg;
+                              fighterAddRageTaken(state, victim, tDmg);
                               victim.hitlag = Math.max(victim.hitlag, 0.05);
                               f.hitlag = Math.max(f.hitlag, 0.03);
                               victim.hitShake = Math.max(victim.hitShake, 0.8);
@@ -19020,6 +19206,13 @@ app.prepare().then(() => {
           f.shieldHeld = shielding ? f.shieldHeld + FIGHTER_STEP : 0;
           f.prevShielding = shielding;
           f.shielding = shielding;
+          // S-2911-NEW158: シールドを張っていない間は被弾フラグを消す (次のシールドは
+          // 未被弾から始まる)。ただしシールドストゥン中は消さない: shieldStunT はヒット
+          // ラグ中も減るため hitstun より先に 0 になり、その間 shielding が一度 false に
+          // なる (S-SH1 の残存のずれ)。その瞬間に消すと、ストゥン明けのつかみで +4F が
+          // 付かなくなる。hitstun/shieldStunT が残っている間はシールド継続中とみなす。
+          if (!shielding && f.hitstun <= 0 && f.shieldStunT <= 0)
+              f.shieldWasHit = false;
           // S-2106-12: シールドアングリング (本家: スティックを軽く傾けてシールドをずらす)。
           // 保持中のスティック方向からチルトを設定する (最大で現バブル半径の 0.35 倍。
           // 近似値)。シールドストゥン中はチルトを凍結する (更新しない)。シールド中で
@@ -19172,8 +19365,7 @@ app.prepare().then(() => {
                           victim.taken += pummelDmg;
                           // N-FS-ROUTES: パンメルのダメージも FSメーターに溜まる。
                           fighterAddFsMeterGain(state, f, victim, pummelDmg);
-                          if (victim.charId === "kazuya" && victim.rage)
-                              victim.rageTaken += pummelDmg;
+                          fighterAddRageTaken(state, victim, pummelDmg);
                           victim.hitlag = Math.max(victim.hitlag, 0.05);
                           f.hitlag = Math.max(f.hitlag, 0.03);
                           victim.hitShake = Math.max(victim.hitShake, 0.8);
@@ -19236,8 +19428,7 @@ app.prepare().then(() => {
                       victim.taken += pummelDmg;
                       // N-FS-ROUTES: パンメルのダメージも FSメーターに溜まる。
                       fighterAddFsMeterGain(state, f, victim, pummelDmg);
-                      if (victim.charId === "kazuya" && victim.rage)
-                          victim.rageTaken += pummelDmg;
+                      fighterAddRageTaken(state, victim, pummelDmg);
                       victim.hitlag = Math.max(victim.hitlag, 0.05);
                       f.hitlag = Math.max(f.hitlag, 0.03);
                       // パンメルも小さなヒットストップ + 非対称の揺れ。
@@ -19710,9 +19901,14 @@ app.prepare().then(() => {
                       canAct = f.shieldDrop <= 0;
                   }
               }
-              else if (f.attackBuffer > 0 && !f.pendingAerial) {
+              else if (f.attackBuffer > 0 && !f.pendingAerial && !(input.up && !f.prevUp)) {
                   // スクワット中の攻撃は「空中攻撃を出す」という予約だけする。
                   // 種類は離陸時の入力で決め直す (Space→W→J でも空上が出る)。
+                  // S-2911-NEW157: ただし上を今ティック押した場合は消費しない。はじき記録
+                  // ブロックはこの判定より後で走るため、このティックでは flickPressDir が
+                  // まだ立っておらず JC 判定が通らない。ここで食べてしまうと次ティックの
+                  // JC 判定 (flickPressDir === "up") が発火せず、JC 上スマが小ジャンプ空上に
+                  // なってしまう (旧からの既存バグ)。消費を保留すれば次ティックに JC が発火する。
                   f.pendingAerial = fighterAerialKindFromInput(f, input);
                   f.attackBuffer = 0;
                   f.holdUsedAttack = true;
@@ -20455,7 +20651,31 @@ app.prepare().then(() => {
           }
           // ---- つかみ開始 (つかみボタン or シールド中に攻撃) ----
           // シールドつかみは 10F (本家: シールド解除 4F + 発生 6F。C-M14)。10F 後に判定し、相手が離れていれば空振りになる。
-          const grabEdge = f.grabBuffer > 0 || (f.attackBuffer > 0 && f.shielding);
+          // S-2911-NEW157: シールドからの上スマ直接発動の判定 (本家 SmashWiki「Out of shield」:
+          // Ultimate では上スマ・上Bはシールドを解除せず直接出せ、11F の解除硬直も途中で
+          // キャンセルできる)。対象は上スマになる入力だけ (上強は本家でも直接出せない)。
+          // はじき入力の記録は後続ブロックのため、ここでは生入力で判定する: 上を今押した、
+          // 上はじきが窓内 (押下から縦 4F・感度加算)、はじき完了が窓内、A+B スマッシュ (上)。
+          // シールドストゥン中は出せない (本家: ストゥン中は OoS 行動不可)。ジャンプスクワット中は
+          // 既存のジャンプキャンセル経路に任せる。走行記憶あり (flickWasRunning・runMemoryFull) は
+          // ダッシュ攻撃・ランキャンセルに化けるため除外する (従来通り 11F 遅れ。走行直後 0.15 秒
+          // の窓だけの既知の制限)。カズヤのコマンド技・魔神拳が先に発火する場合は除外する
+          // (攻撃ブロック内の優先順位をそのまま守る)。
+          const oosUpSmash = canActBase && f.grounded && f.jumpSquat <= 0 && f.shieldStunT <= 0 && !f.flickWasRunning &&
+              f.attackBuffer > 0 && f.attackCooldown <= 0 &&
+              !(state.fightTime <= f.runMemoryUntil && (f.runMemoryFull ?? false)) &&
+              (!f.abSmashQueued || (f.abSmashDir ?? "neutral") === "up") &&
+              ((input.up && !f.prevUp) ||
+                  (input.up && f.flickPressAt >= 0 && f.flickPressDir === "up" &&
+                      state.fightTime >= f.flickPressAt &&
+                      state.fightTime - f.flickPressAt <= (4 + ((state.stickSensitivity ?? 1) - 1) * 2) / 60) ||
+                  (state.fightTime <= f.flickReadyUntil && f.flickDir === "up") ||
+                  (f.abSmashQueued && (f.abSmashDir ?? "neutral") === "up")) &&
+              !(f.charId === "kazuya" && (fighterMatchCmdSubsequence(f, 12 / 60, state.fightTime) ||
+                  (f.uncrouchAt >= 0 && state.fightTime - f.uncrouchAt <= 19 / 60 && !input.down && !input.left && !input.right)));
+          // 上スマ入力はつかみより優先する (本家: OoS 上スマは直接出せる)。シールド中の攻撃は
+          // そのままではシールドつかみになるため、ここでつかみ側のエッジを落とす。
+          const grabEdge = (f.grabBuffer > 0 || (f.attackBuffer > 0 && f.shielding)) && !oosUpSmash;
           // 地獄門はしゃがみダッシュ中でも出せる (196Z3 追加2)。323 の入力自体が
           // 風神ステップ (crouchDashT) を出すため、canActBase (crouchDashT <= 0 を含む)
           // だけだと 323+つかみが常に弾かれる。しゃがみダッシュ中は hitstun だけ別に確認する
@@ -20480,9 +20700,24 @@ app.prepare().then(() => {
               f.holdUsedAttack = true;
               if (f.shielding) {
                   // シールドつかみ (S-M10。本家: シールド解除 4F + つかみ発生)。
-                  // 発生はキャラ別 (GRAB_STARTUP_F)。マリオ 6+4=10F・サムス 15+4=19F・
-                  // ヨッシー 14+4=18F・スティーブ 13+4=17F。旧 10F 固定は誤り。
-                  f.grabStartup = ((GRAB_STARTUP_F[f.charId] ?? 6) + 4) / 60;
+                  // 発生はキャラ別 (GRAB_STARTUP_F)。マリオ 6F・サムス 15F・
+                  // ヨッシー 14F・スティーブ 13F。旧 10F 固定は誤り。
+                  // S-2911-NEW158: +4F は今のシールドで攻撃を受けた場合だけ付く (本家 SmashWiki
+                  // 「Out of shield」L129-131: 攻撃をブロックした後のシールドつかみは発生 +4F。
+                  // L76-77: シールドが直前に攻撃を受けた場合、シールドドロップのフレームデータに
+                  // 4F を加える)。受けていないシールドつかみは +0F。
+                  // 条件は shieldWasHit (今のシールドでの被弾。シールドを離したら消える)。
+                  // shieldHitCount では代用できない: あちらはシールドストゥン終了で 0 に戻るが、
+                  // shieldStunT はヒットラグ中も減るため hitstun より先に 0 になり、つかみが
+                  // 発火できる (hitstun 明け・canActBase) 時点では既に 0 になる。shieldHitCount 条件では
+                  // 実プレイで +4F が一切付かなくなる (診断: 実攻撃後のつかみが 6F になった。旧は 10F)。
+                  // 「ブロック後 (ストゥン明け後もシールドを張り続けている場合) にも +4F が付くか」は
+                  // 頁の文面だけでは断定できない (L120-121 の機構は「ストゥン中の入力」だが、xcord では
+                  // つかみはストゥン中に発火できないため、ストゥン中限定の条件は実質的に死ぬ。L129-131 の
+                  // "after blocking an attack" と UFD の post-Shieldstun 定義はストゥン明け後も含むと読める)。
+                  // ここでは「今のシールドでの被弾」を条件とし、厳密な区別は未確認として記録する。
+                  const shieldGrabBonus = f.shieldWasHit ? 4 : 0;
+                  f.grabStartup = ((GRAB_STARTUP_F[f.charId] ?? 6) + shieldGrabBonus) / 60;
                   f.grabKind = "stand";
                   // tempo P1-7: つかみ発生中の前進 (立ちつかみ。発生中に計 12px 前へ)。
                   f.grabStepLeft = 12;
@@ -20825,9 +21060,21 @@ app.prepare().then(() => {
               }
           }
           // S-SP1: その場回避の攻撃用FAF からは攻撃が出せる (busyAttack)。
-          if ((canAct || tumbleAerialCancel) && !busyAttack && f.attackBuffer > 0 && f.attackCooldown <= 0 && !attacking && !shielding && !f.smashCharge && !(f.charId === "kirby" && f.swallowing != null)) {
+          if (((canAct || oosUpSmash) || tumbleAerialCancel) && !busyAttack && f.attackBuffer > 0 && f.attackCooldown <= 0 && !attacking && (!shielding || oosUpSmash) && !f.smashCharge && !(f.charId === "kirby" && f.swallowing != null)) {
               f.attackBuffer = 0;
               f.holdUsedAttack = true;
+              // S-2911-NEW157: シールドから直接出した上スマはシールドを解く (解除硬直・
+              // パリィ窓・解除バッファも消す。本家: 出した時点でシールドは下りているため、
+              // 解除硬直中にパリィが成立することはない。prevShielding を残すと次ティックに
+              // 解除硬直が再設定されるため一緒に落とす)。
+              if (oosUpSmash && (shielding || f.shieldDrop > 0)) {
+                  shielding = false;
+                  f.shielding = false;
+                  f.shieldDrop = 0;
+                  f.prevShielding = false;
+                  f.parryWindow = 0;
+                  f.parryReleaseBuffer = 0;
+              }
               // ダブルダッシュアタック (K-NEW-3。UFD: 66A。直近の方向履歴が 66
               // (2 回の前入力) ならカズヤはダッシュ攻撃の代わりに 66A を出す。
               // 通常の 1 回の前入力からのダッシュ攻撃はそのまま)。
@@ -21139,7 +21386,15 @@ app.prepare().then(() => {
           // (未実装キャラ) を返したときだけ通常の必殺に進む。
           // FS-A (N-FS-TRIGGER 正式実装): 待機中 (f.fsStandby) の必殺は切りふだへ。
           // fighterFinalSmashStart が false (未実装キャラ) のときだけ通常必殺に進む。
-          if (canAct && !busyAttack && f.specialBuffer > 0 && !attacking && !shielding && !f.smashCharge && !(f.charId === "kirby" && f.swallowing != null)) {
+          // S-2911-NEW157: シールドからの上B直接発動 (上スマと同じ本家根拠)。方向はブロック内の決定と
+          // 同じ式 (現在入力 → はじき → 必殺ラッチ) で先読みし、上になるときだけ許可する。
+          // FS待機中は切りふだが必殺より優先されるため除外する (本家での OoS 切りふだの
+          // 可否は未確認のため、従来通りシールド解除を要する)。
+          const oosUpBDir = input.down ? "down" : input.up ? "up" : input.left || input.right ? "side" :
+              (state.fightTime <= f.flickReadyUntil && f.flickDir !== null ? f.flickDir :
+                  state.fightTime <= f.specialFlickUntil && f.specialFlickDir !== null ? f.specialFlickDir : null) ?? "neutral";
+          const oosUpSpecial = canActBase && f.grounded && f.jumpSquat <= 0 && f.shieldStunT <= 0 && !f.fsStandby && f.specialBuffer > 0 && oosUpBDir === "up";
+          if ((canAct || oosUpSpecial) && !busyAttack && f.specialBuffer > 0 && !attacking && (!shielding || oosUpSpecial) && !f.smashCharge && !(f.charId === "kirby" && f.swallowing != null)) {
               if (f.fsStandby && fighterFinalSmashStart(state, f)) {
                   // 切りふだ発動済み (メーター消費・fsUsed++ は fighterFinalSmashStart 内)。
               }
@@ -21147,6 +21402,15 @@ app.prepare().then(() => {
                   // バッファを消費する (発火した入力はボタンを離すまで立て直さない)。
                   f.specialBuffer = 0;
                   f.holdUsedSpecial = true;
+                  // S-2911-NEW157: シールドから直接出した上Bはシールドを解く (上スマと同じ理由)。
+                  if (oosUpSpecial && (shielding || f.shieldDrop > 0)) {
+                      shielding = false;
+                      f.shielding = false;
+                      f.shieldDrop = 0;
+                      f.prevShielding = false;
+                      f.parryWindow = 0;
+                      f.parryReleaseBuffer = 0;
+                  }
                   // 方向は現在の入力で決める。ただし入力がない場合、直前のはじき
                   // (flick) が残っていればその方向を使う (C-SA9: はじき+必殺で
                   // スーパーミサイル。はじきは方向を離した後に必殺を押すため、
@@ -22199,6 +22463,7 @@ app.prepare().then(() => {
                               damage: 5, baseKb: 460, growthKb: 1.48, lift: 120,
                               dir: f.facing, x: hookCx, y: hookCy, heavy: false,
                               angleDeg: 55, staleKind: "upB",
+                              shieldBonus: 1, // C-2906-NEW328: グラップリングフック空中 +1 (本家 Shield damage 表: Grappling Hook 1 (air)。地上は投げのため対象外)。
                           });
                       }
                   }
@@ -23429,7 +23694,8 @@ app.prepare().then(() => {
                           damage: spec.damage, baseKb: spec.baseKb, growthKb: spec.growthKb, lift: spec.lift, angleDeg: spec.angleDeg,
                           radius: 40, life: 1.2, gravity: 0, hitsOwner: true, electric: true, reflectable: true, // S-RF2: 本家は反射可能 (SmashWiki「Reflection」)。
                           // S-SH6: サンダーの落雷のシールド削りは +1 (本家 Shield damage 表)。
-                          // 放電 (相手に当たった後の雷) の +2 は別経路のため未配線 (要調査)。
+                          // 放電 (相手に当たった後の雷) の +2 は衝撃波経路で配線済み
+                          // (shockwaveShieldBonus: 2。旧コメントの「別経路のため未配線」は陳腐化のため訂正)。
                           staleKind: "downB", shieldBonus: 1, cloudY: f.y - 612, // §4: 雲の位置を記録 (雲の判定はメテオ)。C-2706-NEW11: 105u=612px。
                       });
                   }
@@ -24163,31 +24429,39 @@ app.prepare().then(() => {
               }
               // 多段ヒット (上昇系・トルネード): 0.09 秒ごとに小ダメージ
               // ファイアブレス (C-B15。本家): 炎は 7F ごとに 1.8%。旧 0.09秒 (5.4F)・
-              // 3% は本家の約半分の間隔で 2倍近いダメージだった。劣化で最大半分になる。
+              // 3% は本家の約半分の間隔で 2倍近いダメージだった。ダメージは劣化しても 1.8% 固定 (C-2906-NEW366)。
               if (isMulti && inActive) {
                   const last = atk.lastHitAt ?? -1;
                   const tickInterval = beh === "tornado" && f.charId === "bowser" ? 7 / 60 : 0.09;
                   if (atk.t - last >= tickInterval) {
-                      const center = fighterHitboxCenter(f, d);
+                      // C-2906-NEW366: 火炎ブレスのサイズ減衰 (本家 Parameters: 最強 1.7→最弱 0.2)。
+                      // def の radius/reach は最強時の値として正規化し、breathHeat 0→1 で
+                      // 1.7→0.2 (比 0.2/1.7) まで縮む。速度倍率 1.2→0.15・弾速 4→3.5 は
+                      // 飛び道具実体がないため直接の対応物がなく、到達距離の減衰は reach の
+                      // サイズ倍率で表現する (弾速の概念自体は未再現として記録)。
+                      const breathSizeScale = beh === "tornado" && f.charId === "bowser" ? 1 - (1 - 0.2 / 1.7) * (f.breathHeat ?? 0) : 1;
+                      const breathD = { ...d, radius: d.radius * breathSizeScale, reach: d.reach * breathSizeScale };
+                      const center = fighterHitboxCenter(f, breathD);
                       // ファイアブレスの角度 (本家 §14-10: 上 50° / 下 40°)。スティック上下で
                       // 炎の向きとふっとばし角度が変わる。トルネード以外の多段ヒットには影響しない。
                       const tiltUp = beh === "tornado" && input.up;
                       const tiltDown = beh === "tornado" && input.down;
-                      const hx = tiltUp ? center.x + f.facing * d.reach * 0.36 : tiltDown ? center.x + f.facing * d.reach * 0.42 : center.x;
-                      const hy = tiltUp ? center.y - d.reach * 0.77 : tiltDown ? center.y + d.reach * 0.64 : center.y;
+                      const hx = tiltUp ? center.x + f.facing * breathD.reach * 0.36 : tiltDown ? center.x + f.facing * breathD.reach * 0.42 : center.x;
+                      const hy = tiltUp ? center.y - breathD.reach * 0.77 : tiltDown ? center.y + breathD.reach * 0.64 : center.y;
                       // S-2106-20(a): パリィ窓中はフルシールドバブル越しのヒットも検出する (上の find の fighterParryBubbleHit)。
                       // N-FFA-HIT: 判定に当たる相手を全員から探す (旧: 先頭の1人だけを判定し、
                       // その人が範囲外だと他の相手にも当たらなかった。3〜4人乱闘で技が空振りする)。
-                      const victim = state.fighters.find((o) => o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0 && (fighterCircleHitsBody(hx, hy, d.radius, o) || fighterParryBubbleHit(o, hx, hy, d.radius)));
+                      const victim = state.fighters.find((o) => o !== f && o.respawn <= 0 && o.stocks > 0 && o.invuln <= 0 && (fighterCircleHitsBody(hx, hy, breathD.radius, o) || fighterParryBubbleHit(o, hx, hy, breathD.radius)));
                       if (victim) {
                           atk.lastHitAt = atk.t;
                           fighterApplyHit(state, f, victim, {
                               // C-2906-NEW250: 天上天下の 5% チックは到達不能 (def up は hits[] の
                               // ため isMulti=false になり hits[] 経路が減衰を処理する)。isMulti 共有
                               // コードのため除去しない (他の上昇系・トルネードが使う)。
-                              // ファイアブレス (C-B15。本家): 7F ごとに 1.8%。劣化 (breathHeat) で
-                              // 最大半分になる (劣化後のダメージは報告書に無いため 0.5倍で近似)。
-                              damage: beh === "devilWings" ? 5 : beh === "tornado" && f.charId === "bowser" ? 1.8 * (1 - 0.5 * (f.breathHeat ?? 0)) : 3, baseKb: 120, growthKb: 1.2,
+                              // ファイアブレス (C-B15。本家): 7F ごとに 1.8%。ダメージは劣化しても
+                              // 1.8% 固定 (C-2906-NEW366。本家はクリーン/遅れとも 1.8%。旧は劣化で
+                              // 0.5倍に減っていた)。弱体化はサイズ (上の breathSizeScale) に出る。
+                              damage: beh === "devilWings" ? 5 : beh === "tornado" && f.charId === "bowser" ? 1.8 : 3, baseKb: 120, growthKb: 1.2,
                               lift: tiltUp ? 140 : tiltDown ? 0 : 60,
                               dir: f.facing, x: hx, y: hy, heavy: false, noInterrupt: true,
                               // F9: 傾きは angleDeg で表現する (上 50° / 下 40°。本家 §14-10)。
@@ -24689,20 +24963,21 @@ app.prepare().then(() => {
                               }
                               zone.angleDeg = 48;
                           }
-                          // C-2906-NEW363: スティーブ弱・横強・空Nの対地/対空分割 (本家は同一技で
-                          // 相手が地上か空中かで値が変わる。UFD 空N「Identical to Jab」、
-                          // SmashWiki 横強「Same as neutral attack and neutral aerial」、
-                          // Dragdown 弱・空N・剣空前・剣空後の 4 表すべてで Ground 57°/Aerial 45° を確認。
+                          // C-2906-NEW363: スティーブ弱・横強・空Nの対地/対空分割。弱＝横強＝空N は
+                          // 同一技 (UFD 空N「Identical to Jab」、SmashWiki 横強「Same as neutral
+                          // attack and neutral aerial」。R-NEW160 で 2 出典確認)。
+                          // ただし分割自体の本家出典は未確認: Dragdown Steve 頁は 404 で、UFD は
+                          // 弱／横強／空Nを単一の判定としてしか載せておらず 2つ目のバリアントが
+                          // ない (R-NEW160)。旧コメントの「Dragdown 4表で確認」は 404 と矛盾する
+                          // ため訂正 (C-2906-NEW364〜368 ラウンド)。
                           // 対地: 57°・BKB 20 相当 (弱 240・横強 236・空N 240)、対空: 45°・BKB 27 相当
                           // (3 技とも 279)。成長率は対地/対空とも同じ (KBG 134 → 2.73・横強 2.74)。
-                          // BKB 20/27・KBG 134 は STEVE_SPEC 2026-11-15 由来で、Dragdown Frame_Data 頁が
-                          // 404・UFD はヒットボックス GIF 内のため現存ソースでは裏取りできていない
-                          // 未確認値 (2026-12-09 調査班)。ただし def の既存値が比率法で BKB 20/27・
-                          // KBG 134 と整合するため (240↔BKB 20、279↔BKB 27)、現行値を対地/対空に
-                          // 振り分けるだけで新規の値推定はしない。素材はダメージのみ変わり KB は
-                          // def 値のまま (fighterAttackDefOf) のためこの分割は全素材共通。C-2906-NEW238
-                          // (横強の対空未実装) も同時に解決。被害者の接地で見るのは既存規約
-                          // (多段 ground*/air* と同じ)。
+                          // BKB 20/27・KBG 134 は STEVE_SPEC 2026-11-15 由来の未確認値。def の既存値が
+                          // 比率法で BKB 20/27・KBG 134 と整合するため (240↔BKB 20、279↔BKB 27)、
+                          // 現行値を対地/対空に振り分けるだけで新規の値推定はしない。素材はダメージのみ
+                          // 変わり KB は def 値のまま (fighterAttackDefOf) のためこの分割は全素材共通。
+                          // C-2906-NEW238 (横強の対空未実装) も同時に解決。被害者の接地で見るのは
+                          // 既存規約 (多段 ground*/air* と同じ)。
                           if (f.charId === "steve" && (atk.kind === "jab" || atk.kind === "ftilt" || atk.kind === "nair")) {
                               if (victim.grounded) {
                                   zone.baseKb = atk.kind === "ftilt" ? 236 : 240;
@@ -25925,6 +26200,7 @@ app.prepare().then(() => {
                       // 着地ヒット (本家 §14-2): マリオ空下・フォックス空前の着地時に周囲へダメージ。
                       // 金床の失敗モーション (C-A6: 鉄なし) は金床が出ていないため着地ヒットも出ない。
                       if (def.landingHit && !f.attack.fail) {
+                          const lhHitIds = [];
                           for (const o of state.fighters) {
                               if (o === f || o.respawn > 0 || o.invuln > 0 || o.stocks <= 0)
                                   continue;
@@ -25952,7 +26228,19 @@ app.prepare().then(() => {
                                           radius: def.landingHit.radius ?? 60,
                                       });
                                   }
+                                  lhHitIds.push(o.id);
                               }
+                          }
+                          // C-2906-NEW367: 着地ヒットの持続窓 (クッパ空下 F1-6)。着地ティック
+                          // (F1) の直後から残りフレームの間、範囲に入った相手に 1 回だけ当てる。
+                          // 1F = 2ティックで、F2〜F6 は 2*(durationF-1) = 10ティック。減算後に 0 に
+                          // なる 11個目のティックまで判定が残るよう (2*durationF-1)/120 秒にする
+                          // (F6 の後半ティックまでカバーし、F7 の前半ティックでは 0 になって止まる)。
+                          if (def.landingHit.durationF != null && def.landingHit.durationF > 1) {
+                              f.landingHitT = (def.landingHit.durationF * 2 - 1) / 120;
+                              f.landingHitDef = def.landingHit;
+                              f.landingHitKind = f.attack.kind;
+                              f.landingHitVictims = lhHitIds;
                           }
                       }
                       // マルス・クロムの空後 (C-M15): 着地でキャンセルされても振り向く。
@@ -26293,10 +26581,11 @@ app.prepare().then(() => {
               if (state.suddenDeath) {
                   // サドンデス中の同時 KO (S-SD4 / S-2911-NEW150): 本家は KO数 → 与ダメージ
                   // → ランダムの順で勝者を決める (SmashWiki「Sudden Death」+ MarioWiki。
-                  // 2026-11-21 15:06 の「与ダメージ最多のみ」決着は、R-NEW80 の順序付き
-                  // 基準の確定により覆す。なお「most KOs during the match」の "the match"
-                  // がサドンデス中を指すことの厳密な出典は未確認のため、KO数第1基準の
-                  // 適用範囲はサドンデス中の KO (sdKos) とする)。
+                  // 旧コメントの「R-NEW80 の順序付き基準の確定により覆す」は参照の取り違え
+                  // (R-NEW80 は受け身無敵の件) のため訂正。順序付き基準の根拠は MarioWiki
+                  // 「Sudden Death」の "most KOs during the match" (R-NEW156 で出典間の
+                  // 食い違いとして整理)。なお "the match" がサドンデス中を指すことの厳密な
+                  // 出典は未確認のため、KO数第1基準の適用範囲はサドンデス中の KO (sdKos) とする)。
                   // サドンデスは再発火しない (旧コードは fighterStartSuddenDeathFromSimultaneousKO を
                   // 呼んでサドンデスに戻していた)。finishing / finishingFrame / slowmoT は
                   // このティックの KO 処理で既にセット済み (同じ値) のため、勝者だけ上書きする。
@@ -26637,6 +26926,7 @@ app.prepare().then(() => {
                   f.rageUsed = false;
                   f.rageTaken = 0;
                   f.rageMissed = 0;
+                  f.rageStartT = -1;
                   // スティーブ (本家 §4 / STEVE_BENCH (b)-4): KO されても素材は保持する。
                   // 鉄だけ 3 未満なら 3 に補充する。ツールは木に戻り、採掘の進行位置は
                   // リセットされる (本家通り)。トロッコ・エリトラ・捕獲も解除する。
@@ -33225,7 +33515,7 @@ const TETRIS_GARBAGE_DELAY_MS = 600; // ガベージ到着までの遅延 (契�
 const TETRIS_DISCONNECT_GRACE_MS = 3000; // 切断時の再接続猶予 (契約 §8)
 const TETRIS_STATE_MIN_INTERVAL_MS = 100; // スナップショット中継は 10Hz 上限
 const TETRIS_GARBAGE_MIN_INTERVAL_MS = 120; // ガベージ受理の最小間隔
-const TETRIS_MAX_SCORE = 10_000_000; // /api/games/results の tetris 上限と同じ
+const TETRIS_MAX_SCORE = 100_000_000; // /api/games/results の tetris 上限と同じ (2026-12-09: 旧 10_000_000 では正規のマラソン記録が弾かれていたため引き上げ)
 const TETRIS_FINISHED_TTL_MS = 10 * 60 * 1000; // 終了済み試合の保持 (再戦用)
 const TETRIS_WAITING_TTL_MS = 60 * 60 * 1000; // 誰も来ない部屋の保持
 
@@ -33514,12 +33804,20 @@ setInterval(() => {
 
     socket.on("presence:visibility", (payload) => {
       if (!socket.data.userId || typeof payload?.hidden !== "boolean") return;
+      // 2026-12-10 連続スイープ 1741 #5: presence:subscribe と同じ 10回/分。
+      // 従来は無制限で、1通ごとに全ウォッチャーへ presence:update が fan-out された。
+      // 手動切替は稀なため通常の変更は引っかからない (表示挙動は変えない)。
+      if (gameRateLimited("presence:visibility:" + socket.data.userId, 10, 60 * 1000)) return;
       setUserHidden(socket.data.userId, payload.hidden);
     });
 
     // オンライン/退席中/取り込み中の切り替え(Discord風のステータスピッカーから送信)
     socket.on("presence:set-status", (payload) => {
       if (!socket.data.userId || typeof payload?.status !== "string") return;
+      // 2026-12-10 連続スイープ 1741 #5: presence:subscribe と同じ 10回/分。
+      // 従来は無制限で、1通ごとに全ウォッチャーへ presence:update が fan-out された。
+      // 手動切替・自動idleは稀なため通常の変更は引っかからない (表示挙動は変えない)。
+      if (gameRateLimited("presence:set-status:" + socket.data.userId, 10, 60 * 1000)) return;
       setUserStatus(socket.data.userId, payload.status);
     });
 
@@ -33556,6 +33854,10 @@ setInterval(() => {
       // 方式で 10回/分)。従来は無制限で、1回あたり canDmTypeBetween の
       // 最大3クエリ (block＋follow＋DMRequest) が走った。
       if (gameRateLimited(`join:dm:${socket.data.userId}`, 10, 60 * 1000)) return;
+      // 2026-12-10 連続スイープ 1741 #9: join:channel / join:server / join:group と同じ
+      // 128字ガード (cuid/UUID は短い)。長さ無制限のまま canDmTypeBetween の
+      // DB クエリ＋肥大した部屋名キーに渡せた。既存の 10回/分 RL はそのまま残す。
+      if (typeof a !== "string" || a.length > 128 || typeof b !== "string" || b.length > 128) return;
       if (a && b && [a, b].includes(socket.data.userId)) {
         // 2026-11-22 05:41 #5: ソケット部屋の参加にもブロック＋申請のゲートを付ける。
         // 従来はペアの一方であることしか確認せず、ブロックされた相手が dm: ルームに
@@ -33582,6 +33884,13 @@ setInterval(() => {
         reply({ ok: false, error: "denied" });
         return;
       }
+      // 2026-12-10 連続スイープ 0541 通話 #13: join:channel にも join:dm と
+      // 同じ 10回/分を付ける (canJoinChannel は毎回 DB を引くため)。
+      // クライアントは ack の ok だけを見るため rate-limited でも安全。
+      if (gameRateLimited(`join:channel:${socket.data.userId}`, 10, 60 * 1000)) {
+        reply({ ok: false, error: "rate-limited" });
+        return;
+      }
       if (await canJoinChannel(socket.data.userId, channelId)) {
         socket.join(`channel:${channelId}`);
         reply({ ok: true });
@@ -33594,11 +33903,28 @@ setInterval(() => {
       if (channelId) socket.leave(`channel:${channelId}`);
     });
 
-    socket.on("join:timeline", () => socket.join("timeline"));
+    socket.on("join:timeline", () => {
+      // 2026-12-11 連続スイープ 1741 #10: 兄弟 join:dm / join:channel /
+      // join:server / join:group と同じく、トークン再確認＋10回/分の
+      // レート制限を付ける。認証の欠けではない (io.use が JWT 必須) が、
+      // 兄弟だけ制限がある parity 欠けを埋める。
+      if (!isSocketTokenValid(socket)) return;
+      if (gameRateLimited(`join:timeline:${socket.data.userId}`, 10, 60 * 1000)) return;
+      socket.join("timeline");
+    });
     socket.on("join:server", async (serverId, acknowledge) => {
       const reply = typeof acknowledge === "function" ? acknowledge : () => {};
       try {
         if (!serverId || !isSocketTokenValid(socket)) return reply({ ok: false, error: "unauthorized" });
+        // 2026-12-10 連続スイープ 0941 #7: join:channel / join:group と同じ
+        // 128字ガード＋10回/分のレート制限 (長さ無制限のまま DB を引けた)。
+        if (typeof serverId !== "string" || serverId.length > 128) {
+          socket.emit("room:denied", { type: "server", id: typeof serverId === "string" ? serverId.slice(0, 128) : "" });
+          return reply({ ok: false, error: "denied" });
+        }
+        if (gameRateLimited("join:server:" + socket.data.userId, 10, 60 * 1000)) {
+          return reply({ ok: false, error: "rate-limited" });
+        }
         const member = await prisma.serverMember.findUnique({
           where: { userId_serverId: { userId: socket.data.userId, serverId } },
           select: { id: true },
@@ -33616,6 +33942,9 @@ setInterval(() => {
 
     socket.on("join:group", async (conversationId) => {
       if (!isSocketTokenValid(socket) || !conversationId) return;
+      // 2026-12-10 連続スイープ 0541 通話 #13: join:dm と同じ 10回/分
+      // (canJoinGroup は毎回 DB へのメンバー確認を行うため)。
+      if (gameRateLimited(`join:group:${socket.data.userId}`, 10, 60 * 1000)) return;
       // 2026-11-27 入力処理 #25: ルーム ID は 128字以内 (join:channel と同じ)。
       if (typeof conversationId !== "string" || conversationId.length > 128) {
         socket.emit("room:denied", { type: "group", id: typeof conversationId === "string" ? conversationId.slice(0, 128) : "" });
@@ -34945,6 +35274,10 @@ setInterval(() => {
       const reply = typeof acknowledge === "function" ? acknowledge : () => {};
       try {
         if (!isSocketTokenValid(socket)) return reply({ ok: false, error: "unauthorized" });
+        // 2026-12-11 連続スイープ 0141 #9: replay-list / replay-get /
+        // replay-delete と同じ 10回/分 (無制限だと最大 5000 フレームの
+        // 再シリアライズをソケット速度でポーリングできた)。
+        if (gameRateLimited("fighter:replay:" + socket.data.userId, 10, 60 * 1000)) return reply({ ok: false, error: "rate-limited" });
         const match = fighterMatchOf(socket);
         if (!match || !match.state || !Array.isArray(match.state.replayFrames)) return reply({ ok: false, error: "no-replay" });
         const frames = match.state.replayFrames;
@@ -35161,6 +35494,9 @@ setInterval(() => {
       const reply = typeof acknowledge === "function" ? acknowledge : () => {};
       try {
         if (!isSocketTokenValid(socket)) return reply({ ok: false, error: "unauthorized" });
+        // 2026-12-10 連続スイープ 0941 #8: fighter:replay-get と同じ 10回/分
+        // (従来は無制限にポーリングできた。クエリ自体は take: 50 で bounded)。
+        if (gameRateLimited("fighter:replay-list:" + socket.data.userId, 10, 60 * 1000)) return reply({ ok: false, error: "rate-limited" });
         const rows = await prisma.fighterReplay.findMany({ orderBy: { createdAt: "desc" }, take: 50, select: { id: true, title: true, stageId: true, playerCount: true, createdAt: true, userId: true } });
         return reply({ ok: true, entries: rows.map((r) => ({ id: r.id, title: r.title, stageId: r.stageId, playerCount: r.playerCount, createdAt: r.createdAt.getTime(), owner: r.userId === socket.data.userId })) });
       } catch { return reply({ ok: false, error: "failed" }); }
@@ -35185,7 +35521,10 @@ setInterval(() => {
       const reply = typeof acknowledge === "function" ? acknowledge : () => {};
       try {
         if (!isSocketTokenValid(socket)) return reply({ ok: false, error: "unauthorized" });
-        if (!payload || typeof payload.id !== "string" || !payload.id) return reply({ ok: false, error: "failed" });
+        // 2026-12-10 連続スイープ 1741 #4: fighter:replay-list / replay-get と同じ
+        // 10回/分＋id 64字上限 (replayId は cuid/UUID の短い形)。
+        if (gameRateLimited("fighter:replay-delete:" + socket.data.userId, 10, 60 * 1000)) return reply({ ok: false, error: "rate-limited" });
+        if (!payload || typeof payload.id !== "string" || !payload.id || payload.id.length > 64) return reply({ ok: false, error: "failed" });
         const row = await prisma.fighterReplay.findUnique({ where: { id: payload.id }, select: { userId: true } });
         if (!row) return reply({ ok: false, error: "not-found" });
         if (row.userId !== socket.data.userId) return reply({ ok: false, error: "forbidden" });
@@ -35263,6 +35602,8 @@ setInterval(() => {
       const reply = typeof acknowledge === "function" ? acknowledge : () => {};
       try {
         if (!isSocketTokenValid(socket)) return reply({ ok: false, error: "unauthorized" });
+        // 2026-12-11 連続スイープ 0941 #13: 兄弟 spec-predict と同じ 30回/分 (こちらだけ制限が無かった)。
+        if (gameRateLimited("fighter:spec-finish:" + socket.data.userId, 30, 60 * 1000)) return reply({ ok: false, error: "rate-limited" });
         const replayId = typeof payload?.replayId === "string" ? payload.replayId : "";
         const winner = payload?.winner;
         // 2026-11-27 入力処理 #9: spec-predict と同じく 64字以内。
@@ -35575,6 +35916,10 @@ setInterval(() => {
       const reply = typeof acknowledge === "function" ? acknowledge : () => {};
       try {
         if (!isSocketTokenValid(socket)) return reply({ ok: false, error: "unauthorized" });
+        // 2026-12-09 1741 #5: 兄弟のアリーナ系と同じ 10回/分で制限する。
+        // 従来は無制限で、敵対的ホストが再参加してくる観戦者・待機列
+        // メンバーを繰り返しキックしてアリーナ全員への配信を洪水にできた。
+        if (gameRateLimited("fighter:arena-kick:" + socket.data.userId, 10, 60 * 1000)) return reply({ ok: false, error: "rate-limited" });
         const code = (typeof payload?.matchId === "string" ? payload.matchId : "").trim().toUpperCase();
         const match = fighterMatches.get(code);
         if (!match) return reply({ ok: false, error: "not-found" });
@@ -37263,12 +37608,37 @@ setInterval(() => {
       // フォールバック callId も `a-b-時刻` の短い形)。長さ無制限のまま
       // 相手へ中継すると巨大な文字列を送りつけられる。
       if (typeof callId !== "string" || callId.length > 128) return;
+      // 2026-12-09 1741 #4: callId と同じく to も型・長さガード。
+      // 従来は truthy チェックだけで、巨大な to が Prisma クエリ・
+      // 部屋名・失敗時のエコーに流れていた。
+      if (typeof to !== "string" || to.length > 128) return;
       const caller = socket.data.userId;
       // ソケットは直接叩けるため REST と同じ発信ゲートを掛ける。DMCallLog の有無だけでは
       // 不十分 (startOutgoingCall は POST 失敗時にクライアント生成の callId で
       // フォールバック発信するため、ログが無くても正規の通話がありうる)。そのため
       // フレンド関係＋ブロック無しで判定する (REST の areFriends と同条件＋ブロック)。
       if (!(await canCallBetween(caller, to))) return;
+      // 2026-12-09 連続スイープ 2141 #5 [Low]: 受信者が発信者をミュートして
+      // いる、または DM通知を「なし」にしているときは着信を鳴らさない
+      // (REST の POST と同型。直叩き経路は REST のゲートを通らないため
+      // ここでも確認する)。該当時は invite を捨てて不在着信ログだけ残す。
+      // 60秒以内の同一ペアの不在着信ログがあれば作り直さない。
+      const [calleeMutedCaller, calleeNotifySetting] = await Promise.all([
+        prisma.mute.findFirst({ where: { muterId: to, mutedId: caller }, select: { id: true } }).catch(() => null),
+        prisma.dMNotifySetting.findUnique({ where: { userId_partnerId: { userId: to, partnerId: caller } }, select: { level: true } }).catch(() => null),
+      ]);
+      if (calleeMutedCaller || calleeNotifySetting?.level === "none") {
+        const recentMissed = await prisma.dMCallLog.findFirst({
+          where: { fromId: caller, toId: to, status: "missed", startedAt: { gt: new Date(Date.now() - 60 * 1000) } },
+          select: { id: true },
+        }).catch(() => null);
+        if (!recentMissed) {
+          await prisma.dMCallLog.create({
+            data: { fromId: caller, toId: to, video: !!video, status: "missed", endedAt: new Date() },
+          }).catch(() => {});
+        }
+        return;
+      }
       // 2026-11-23 1341 #1 [Med]: 通話中の二重発信ガード (サーバー側)。
       // クライアント側のガード (GlobalCallManager の activeCallIdForGuard)
       // はタブ単位のため、別タブなら2通話に同時参加できた。発信者が別相手
@@ -37318,6 +37688,8 @@ setInterval(() => {
       if (!isSocketTokenValid(socket) || !to || !callId) return;
       // 2026-11-27 入力処理 #24: callId は 128字以内 (invite と同じ)。
       if (typeof callId !== "string" || callId.length > 128) return;
+      // 2026-12-09 1741 #4: callId と同じく to も型・長さガード (invite と同じ)。
+      if (typeof to !== "string" || to.length > 128) return;
       const me = socket.data.userId;
       // 2026-12-04 1341 #13: call:invite／call:join と同じ 5回/分で制限する。
       // 従来は無制限で、連打のたびに DB 照会＋相手への call:cancelled 送信が走った。
@@ -37341,6 +37713,8 @@ setInterval(() => {
       if (!isSocketTokenValid(socket) || !to || !callId) return;
       // 2026-11-27 入力処理 #24: callId は 128字以内 (invite と同じ)。
       if (typeof callId !== "string" || callId.length > 128) return;
+      // 2026-12-09 1741 #4: callId と同じく to も型・長さガード (invite と同じ)。
+      if (typeof to !== "string" || to.length > 128) return;
       const me = socket.data.userId;
       // 2026-12-04 1341 #13: call:cancel と同じく 5回/分で制限する。
       if (gameRateLimited(`call:decline:${me}`, 5, 60 * 1000)) return;
@@ -37412,6 +37786,30 @@ setInterval(() => {
         if (!(await canCallBetween(userId, other))) {
           socket.emit("call:join-denied", { callId, reason: "denied" });
           return;
+        }
+      }
+      // 2026-12-11 連続スイープ 0541 通話 #5: 別タブでボイスチャンネルに
+      // 入ったまま DM通話に応答すると両方のマイクが生きる。voice:join の
+      // DM通話中ガード（callRooms 走査）の逆方向。参加者がいずれかの
+      // ボイス部屋（voiceRooms）か、別の DM通話（この callId 以外の
+      // callRooms）にいれば拒否する。同じ callId への再 join・置き換えは
+      // 下の既存処理が扱うため対象外。findActiveDmCall は使わない
+      // （別件の着信中リングも拾ってしまい、応答自体を弾くため）。
+      for (const room of voiceRooms.values()) {
+        for (const participant of room.values()) {
+          if (participant.userId === userId) {
+            socket.emit("call:join-denied", { callId, reason: "voice-active" });
+            return;
+          }
+        }
+      }
+      for (const [otherCallId, room] of callRooms.entries()) {
+        if (otherCallId === callId) continue;
+        for (const uid of room.values()) {
+          if (uid === userId) {
+            socket.emit("call:join-denied", { callId, reason: "dm-call-active" });
+            return;
+          }
         }
       }
       // 2026-11-21-2141-server #3 (DM通話側): 同じユーザーが同じ通話に
@@ -37777,6 +38175,17 @@ setInterval(() => {
       const roomBeforeInsert = voiceRooms.get(channelId);
       const wasEmptyBeforeJoin = !roomBeforeInsert
         || new Set(Array.from(roomBeforeInsert.values()).map((p) => p.userId)).size === 0;
+      // 2026-12-09 日次 #8: 猶予内の再 voice:join で切断タイマーを取り消す
+      // (DM通話の call:join 側の解除と同型。タイマー発火前に戻れば
+      // voice:peer-left は送られず、他参加者には何も見えない)。
+      {
+        const pendingTimerKey = `${channelId}:${userId}`;
+        const pendingTimer = voicePeerLeftTimers.get(pendingTimerKey);
+        if (pendingTimer) {
+          clearTimeout(pendingTimer);
+          voicePeerLeftTimers.delete(pendingTimerKey);
+        }
+      }
       voiceRooms.get(channelId).set(socket.id, {
         socketId: socket.id,
         userId,
@@ -37836,13 +38245,21 @@ setInterval(() => {
     socket.on("voice:toggle-video", async ({ channelId, video } = {}) => {
       const room = voiceRooms.get(channelId);
       if (room?.has(socket.id)) {
-        // 2026-11-23 0541 #1: ステージの聴衆はカメラを出せない (音声の強制
-        // ミュートと同じ方式で canSpeak を fresh に確認する。join 時の
-        // キャッシュは昇格・降格で古くなるためここでは使わない)。OFF にする
-        // 分は通す (降格時に残った映像を消せるように)。
-        const canSpeak = await canSpeakInVoiceChannel(socket.data.userId, channelId);
-        socket.data.voiceCanSpeak = canSpeak;
         const participant = room.get(socket.id);
+        // 2026-12-11 連続スイープ 0141 #10: 200ms スロットルに弾かれる分は
+        // canSpeak の DB 検索をしない (連打が DB クエリ連打になっていた)。
+        // 前回確認した canSpeak (socket.data.voiceCanSpeak) を使い、最新値は
+        // participant に書き戻すため trailing 送信で流れる。通る分は従来通り
+        // fresh に確認する (join 時のキャッシュは昇格・降格で古くなるため
+        // ここでは使わない、という 0541 #1 の方針を維持)。
+        // 2026-11-23 0541 #1: ステージの聴衆はカメラを出せない。OFF にする
+        // 分は通す (降格時に残った映像を消せるように)。
+        const now = Date.now();
+        const throttled = now - (participant._lastToggleVideoAt || 0) < 200;
+        const canSpeak = throttled
+          ? socket.data.voiceCanSpeak !== false
+          : await canSpeakInVoiceChannel(socket.data.userId, channelId);
+        socket.data.voiceCanSpeak = canSpeak;
         participant.video = !!video && canSpeak;
         // B1 (2026-11-21 01:41 #13): 連打で全状態ブロードキャストが洪水に
         // なるため 200ms 窓で間引く。最新値は participant に書き戻し済みの
@@ -37850,8 +38267,7 @@ setInterval(() => {
         // 2026-11-24 0541 #14: 弾いた分は捨てっぱなしにしない。200ms 後の
         // trailing broadcastVoiceState を1回だけ送る (チャンネルごとに
         // タイマーは1つ。無音の部屋では次の送信が無いため古い表示が残る)。
-        const now = Date.now();
-        if (now - (participant._lastToggleVideoAt || 0) < 200) {
+        if (throttled) {
           scheduleTrailingBroadcastVoiceState(channelId);
           return;
         }
@@ -37863,21 +38279,43 @@ setInterval(() => {
     socket.on("voice:toggle-audio", async ({ channelId, audio } = {}) => {
       const room = voiceRooms.get(channelId);
       if (room?.has(socket.id)) {
+        const participant = room.get(socket.id);
+        // 2026-12-11 連続スイープ 0141 #10: toggle-video と同じく、200ms
+        // スロットルに弾かれる分は canSpeak の DB 検索をしない。前回確認した
+        // canSpeak (socket.data.voiceCanSpeak) を使う。通る分は従来通り
+        // fresh に確認する (昇格・降格の反映を遅らせない)。
         // 日次 2026-11-18 #1: ステージの聴衆はサーバー側でミュートを強制する。
         // クライアント側の強制ミュートは PTT (Vキー) 経路では audioEnabled が
         // 変わらないため発火せず、すり抜けていた。強制した結果はそのまま
         // 全員へ配信し、クライアントの表示もミュートに揃える。
-        const canSpeak = await canSpeakInVoiceChannel(socket.data.userId, channelId);
+        const now = Date.now();
+        const throttled = now - (participant._lastToggleAudioAt || 0) < 200;
+        const canSpeak = throttled
+          ? socket.data.voiceCanSpeak !== false
+          : await canSpeakInVoiceChannel(socket.data.userId, channelId);
         socket.data.voiceCanSpeak = canSpeak;
         const nextAudio = !!audio && canSpeak;
-        room.get(socket.id).audio = nextAudio;
+        participant.audio = nextAudio;
         if (!nextAudio) {
           // 2026-11-23 2141 #3: ミュートした人の speakingLevel が room に
           // 残ったままだと、voice:audio-level が audio=false で早期 return
           // するため 0 に戻らず、後から参加した人に発言リングが付いたまま
           // 見える。ここで 0 にして即送る (解除時は次の audio-level で更新される)。
-          const participant = room.get(socket.id);
           participant.speakingLevel = 0;
+        }
+        // 2026-12-10 連続スイープ 1341 通話 #11: toggle-video／
+        // toggle-screenshare／toggle-deafen と同じく 200ms 窓で間引く。
+        // 最新値は participant に書き戻し済みのため、次の broadcastVoiceState
+        // で流れる。弾いた分は 200ms 後の trailing 送信を1回だけ送る。
+        // (間引かれた分の voice:audio-changed も trailing の voice:state で
+        // 補完される。ミュート時の level 0 送出も同じく trailing まで遅れる。)
+        if (throttled) {
+          scheduleTrailingBroadcastVoiceState(channelId);
+          return;
+        }
+        participant._lastToggleAudioAt = now;
+        cancelTrailingBroadcastVoiceState(channelId);
+        if (!nextAudio) {
           io.to(`voice:${channelId}`).emit("voice:audio-level", { socketId: socket.id, userId: participant.userId, level: 0 });
           io.to(`voice-list:${channelId}`).emit("voice:audio-level", { socketId: socket.id, userId: participant.userId, level: 0 });
         }
@@ -37961,16 +38399,23 @@ setInterval(() => {
     socket.on("voice:toggle-screenshare", async ({ channelId, screenSharing } = {}) => {
       const room = voiceRooms.get(channelId);
       if (room?.has(socket.id)) {
+        const participant = room.get(socket.id);
+        // 2026-12-11 連続スイープ 0141 #10: toggle-video と同じく、200ms
+        // スロットルに弾かれる分は canSpeak の DB 検索をしない。前回確認した
+        // canSpeak (socket.data.voiceCanSpeak) を使う。通る分は従来通り
+        // fresh に確認する (昇格・降格の反映を遅らせない)。
         // 2026-11-23 0541 #1: ステージの聴衆は画面共有も出せない
         // (toggle-video と同じ方式。OFF にする分は通す)。
-        const canSpeak = await canSpeakInVoiceChannel(socket.data.userId, channelId);
+        const now = Date.now();
+        const throttled = now - (participant._lastToggleScreenshareAt || 0) < 200;
+        const canSpeak = throttled
+          ? socket.data.voiceCanSpeak !== false
+          : await canSpeakInVoiceChannel(socket.data.userId, channelId);
         socket.data.voiceCanSpeak = canSpeak;
-        const participant = room.get(socket.id);
         participant.screenSharing = !!screenSharing && canSpeak;
         // B1 (2026-11-21 01:41 #13): toggle-video と同じく 200ms 窓で間引く。
         // 2026-11-24 0541 #14: 弾いた分は 200ms 後の trailing 送信を1回だけ送る。
-        const now = Date.now();
-        if (now - (participant._lastToggleScreenshareAt || 0) < 200) {
+        if (throttled) {
           scheduleTrailingBroadcastVoiceState(channelId);
           return;
         }
@@ -38567,13 +39012,38 @@ setInterval(() => {
           }
         }
         const room = voiceRooms.get(vc);
-        if (room) {
-          room.delete(socket.id);
-          if (room.size === 0) voiceRooms.delete(vc);
+        if (room?.has(socket.id)) {
+          // 2026-12-09 日次 #8: 一瞬の回線フラップで即 voice:peer-left を
+          // 送らない。DM通話 (callPeerLeftTimers) と同じ 8 秒の猶予を設け、
+          // その間に同じユーザーが voice:join で戻ってくればタイマーを解除する。
+          // 猶予中は部屋に残したままにし、他参加者には退出が見えない。
+          // 部屋に自分しかいない場合は知らせる相手がいないため即掃除する。
+          if (room.size <= 1) {
+            room.delete(socket.id);
+            voiceRooms.delete(vc);
+          } else {
+            const voiceTimerKey = `${vc}:${socket.data.userId}`;
+            const prevVoiceTimer = voicePeerLeftTimers.get(voiceTimerKey);
+            if (prevVoiceTimer) clearTimeout(prevVoiceTimer);
+            const leftSocketId = socket.id;
+            const timer = setTimeout(() => {
+              voicePeerLeftTimers.delete(voiceTimerKey);
+              const r = voiceRooms.get(vc);
+              // その間に明示の voice:leave・チャンネル移動・置き換えで
+              // 抜けていれば、peer-left は送り済みのため送らない。
+              if (!r || !r.has(leftSocketId)) return;
+              r.delete(leftSocketId);
+              if (r.size === 0) voiceRooms.delete(vc);
+              // 切断済みソケットからは送れないため io 経由で部屋全体へ送る
+              // (DM通話の call:peer-left と同じ)。
+              io.to(`voice:${vc}`).emit("voice:peer-left", { socketId: leftSocketId });
+              broadcastVoiceState(vc);
+              broadcastGroupCallState(vc);
+            }, CALL_PEER_LEFT_GRACE_MS);
+            if (timer.unref) timer.unref();
+            voicePeerLeftTimers.set(voiceTimerKey, timer);
+          }
         }
-        socket.to(`voice:${vc}`).emit("voice:peer-left", { socketId: socket.id });
-        broadcastVoiceState(vc);
-        broadcastGroupCallState(vc);
       }
       // 2026-12-07 blitz J班 #16: DM通話の保留中 trailing 再送を取り消す
       // (切断後に遅れて状態が届くのを防ぐ。タイマー側の部屋在籍チェックが
