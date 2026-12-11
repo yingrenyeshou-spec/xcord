@@ -8,7 +8,14 @@ export type AuditAction =
   | "server.update"
   | "member.kick" | "member.timeout" | "member.untimeout" | "member.ban" | "member.unban"
   | "invite.create" | "invite.delete"
-  | "thread.archive" | "thread.unarchive";
+  | "thread.archive" | "thread.unarchive"
+  // 2026-12-10 日次 #1: サイト管理者の操作 (serverId が NULL の監査ログ)。
+  | "admin.verification.approve" | "admin.verification.reject"
+  | "admin.report.dismiss" | "admin.report.remove"
+  | "admin.support.password_reset"
+  | "admin.broadcast"
+  | "admin.update_notes.publish"
+  | "admin.ai.settings" | "admin.ai.autopost";
 
 export const AUDIT_ACTION_LABELS: Record<AuditAction, string> = {
   "role.create": "ロールを作成",
@@ -30,4 +37,14 @@ export const AUDIT_ACTION_LABELS: Record<AuditAction, string> = {
   "invite.delete": "招待を削除",
   "thread.archive": "スレッドをアーカイブ",
   "thread.unarchive": "スレッドのアーカイブを解除",
+  // 2026-12-10 日次 #1: サイト管理者の操作。
+  "admin.verification.approve": "認証バッジの申請を承認",
+  "admin.verification.reject": "認証バッジの申請を却下",
+  "admin.report.dismiss": "通報を問題なしとして閉じた",
+  "admin.report.remove": "通報対象を削除",
+  "admin.support.password_reset": "パスワードをリセット",
+  "admin.broadcast": "全体通知を送信",
+  "admin.update_notes.publish": "更新ノートのお知らせを公開",
+  "admin.ai.settings": "AI設定を変更",
+  "admin.ai.autopost": "AI自動投稿を今すぐ実行",
 };

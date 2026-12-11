@@ -5,6 +5,7 @@ import { callOpenRouter } from "@/lib/ai";
 import { isRateLimited } from "@/lib/rateLimit";
 import { checkAiUserCap, AiCapExceededError } from "@/lib/aiProviderRouter";
 import { logger } from "@/lib/logger";
+import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 
 export const runtime = "nodejs";
 
@@ -32,7 +33,18 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: new AiCapExceededError(cap).message }, { status: 429 });
   }
 
-  const body = await req.json().catch(() => ({}));
+  // 2026-12-11 連続スイープ 1741 #1: 生 req.json() ではボディ上限がなく、
+  // /api/ai/ はミドルウェアの 2MB 上限からも除外されているため、巨大 JSON
+  // 1発で OOM する。parseJsonBody (1MB 上限) に寄せる。
+  let body: any;
+  try {
+    body = (await parseJsonBody(req)) ?? {};
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) {
+      return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    }
+    body = {};
+  }
   const userText = typeof body.userText === "string" ? body.userText.trim().slice(0, MAX_INPUT_LENGTH) : "";
   const assistantText = typeof body.assistantText === "string" ? body.assistantText.trim().slice(0, MAX_INPUT_LENGTH) : "";
 

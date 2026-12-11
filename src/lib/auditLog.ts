@@ -7,8 +7,9 @@ export { AUDIT_ACTION_LABELS };
 export type { AuditAction };
 
 // 監査ログの書き込みは管理操作の成功を妨げてはいけないため、失敗は握りつぶす。
+// 2026-12-10 日次 #1: serverId は任意になった (NULL = サイト単位の管理操作)。
 export async function logAudit(params: {
-  serverId: string;
+  serverId?: string | null;
   actorId: string;
   action: AuditAction;
   targetType?: string | null;
@@ -19,7 +20,7 @@ export async function logAudit(params: {
   try {
     await prisma.auditLog.create({
       data: {
-        serverId: params.serverId,
+        serverId: params.serverId ?? null,
         actorId: params.actorId,
         action: params.action,
         targetType: params.targetType || null,

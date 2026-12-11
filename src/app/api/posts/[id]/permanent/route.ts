@@ -32,6 +32,10 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
   }
 
   await prisma.post.delete({ where: { id: params.id } });
+  // 2026-12-10 日次 #3: 完全削除時も作者の pinnedPostIds から外す。
+  // ゴミ箱化時点で既に外れているはずだが、本修正より前にゴミ箱へ
+  // 入ったピン留め投稿が残っている場合に備えてここでも外す。
+  await prisma.$executeRaw`UPDATE "User" SET "pinnedPostIds" = array_remove("pinnedPostIds", ${params.id}) WHERE id = ${post.authorId}`.catch(() => {});
   await prisma.notification.deleteMany({ where: { entityId: params.id } });
   // 2026-11-22 1541 #3: 削除した投稿が返信なら、親投稿の返信グループの
   // 件数も 1 減らす (ゴミ箱化と同じ)。0 件になったグループ行は消す。

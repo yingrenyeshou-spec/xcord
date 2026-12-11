@@ -1,5 +1,5 @@
 import { prisma } from "@/lib/prisma";
-import { decrypt } from "@/lib/dmCrypto";
+import { decryptForDisplay } from "@/lib/dmCrypto";
 
 /** クライアントが提示する消去タイマーの選択肢 (秒)。0 = 消えない。 */
 export const DISAPPEAR_SECONDS_OPTIONS = [0, 10, 60, 3600, 86400, 604800] as const;
@@ -16,9 +16,9 @@ export function decryptMessage<T extends { content?: string | null; replyTo?: { 
   if (!message) return message;
   const replyTo =
     message.replyTo && typeof message.replyTo === "object"
-      ? { ...message.replyTo, content: decrypt(message.replyTo.content ?? "") }
+      ? { ...message.replyTo, content: decryptForDisplay(message.replyTo.content ?? "") }
       : message.replyTo;
-  return { ...message, content: decrypt(message.content ?? ""), replyTo };
+  return { ...message, content: decryptForDisplay(message.content ?? ""), replyTo };
 }
 
 /** メッセージ配列をまとめて復号する。 */

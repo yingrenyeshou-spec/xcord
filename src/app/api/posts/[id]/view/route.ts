@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { getClientIp } from "@/lib/clientIp";
+import { isRateLimited } from "@/lib/rateLimit";
 import { shouldCountView } from "@/lib/viewCount";
 import { canViewPost, getCloseFriendOwnerIds, getFollowingIds } from "@/lib/visibility";
 import { getExcludedAuthorIds } from "@/lib/postAccess";
@@ -19,6 +20,14 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   const params = await context.params;
   const session = await getServerSession(authOptions);
   const meId = session?.user?.id;
+  // 2026-12-11 連続スイープ 0341 #10: view POST にもレート制限を付ける
+  // (同一ユーザー／IP で 60回/分)。従来は未ログインでも呼べるのに制限が無く、
+  // 連打で投稿取得＋3系統の DB 問い合わせが走った。件数の水増し自体は
+  // shouldCountView の日次 dedup で防がれているため影響はクエリ負荷のみ。
+  const rateKey = meId ? `post-view:user:${meId}` : `post-view:ip:${getClientIp(req.headers)}`;
+  if (isRateLimited(rateKey, 60, 60_000)) {
+    return NextResponse.json({ error: "操作が多すぎます。少し待ってください" }, { status: 429 });
+  }
   const post = await prisma.post.findUnique({
     where: { id: params.id },
     select: {

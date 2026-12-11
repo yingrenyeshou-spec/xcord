@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { prismaErrorResponse } from "@/lib/apiErrors";
+import { isRateLimited } from "@/lib/rateLimit";
 
 // P2-4: サーバーレールの並び替え。
 // PATCH { order: string[] } — 参加中のサーバー id を希望の順番で渡す。
@@ -15,6 +16,10 @@ import { prismaErrorResponse } from "@/lib/apiErrors";
 export async function PATCH(req: Request) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  // 2026-12-11 連続スイープ 0141 #7: サーバーレールの並び替えは 30回/分まで
+  if (isRateLimited(`server-order:${session.user.id}`, 30, 60_000)) {
+    return NextResponse.json({ error: "操作が多すぎます。少し待ってください" }, { status: 429 });
+  }
   const meId = session.user.id;
   let body: any = null;
   try {

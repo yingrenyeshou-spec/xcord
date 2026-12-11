@@ -9,6 +9,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { isJsonBodyTooLargeError, parseJsonBody } from "@/lib/safeJson";
 import { createBracketInTx, emitTournament, settingsOf } from "@/lib/tournamentServer";
+import { isRateLimited } from "@/lib/rateLimit";
 
 type Ctx = { params: Promise<{ id: string }> };
 
@@ -16,6 +17,10 @@ export async function POST(req: Request, context: Ctx) {
   const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  // 2026-12-11 連続スイープ 0141 #4: トーナメントの開始は 30回/分まで (兄弟ルートと同じ)
+  if (isRateLimited(`tournament-start:${session.user.id}`, 30, 60_000)) {
+    return NextResponse.json({ error: "操作が多すぎます。少し待ってください" }, { status: 429 });
+  }
   const t = await prisma.tournament.findUnique({ where: { id: params.id } });
   if (!t) return NextResponse.json({ error: "トーナメントが見つかりません" }, { status: 404 });
   if (t.creatorId !== session.user.id) return NextResponse.json({ error: "作成者のみ開始できます" }, { status: 403 });

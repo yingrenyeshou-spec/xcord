@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useRef } from "react";
 import { useVoiceCall } from "@/contexts/VoiceCallContext";
+import { applyCallSpeaker, CALL_DEVICE_CHANGED_EVENT } from "@/lib/callDevices";
 
 // 2026-12-07 blitz I班 #2: ボイスチャンネル参加中の常駐・隠し音声層。
 // VoiceCallProvider（(main) レイアウト層）に置き、ページを移動しても
@@ -32,6 +33,13 @@ function PeerAudio({ userId, stream, deafened }: { userId: string; stream: Media
     el.muted = deafened;
     if (stream) void el.play().catch(() => {});
   }, [stream, userId, deafened]);
+  // 2026-12-10 連続スイープ 0541 通話 #15: 選択した出力先を付ける。
+  useEffect(() => {
+    const apply = () => { if (audioRef.current) void applyCallSpeaker(audioRef.current); };
+    void apply();
+    window.addEventListener(CALL_DEVICE_CHANGED_EVENT, apply);
+    return () => window.removeEventListener(CALL_DEVICE_CHANGED_EVENT, apply);
+  }, [stream]);
   // PeerTile のスライダー操作を即時反映する（usePeerVolume が送るイベント）。
   useEffect(() => {
     const onVolume = (e: Event) => {

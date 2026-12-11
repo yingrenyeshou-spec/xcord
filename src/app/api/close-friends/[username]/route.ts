@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { isRateLimited } from "@/lib/rateLimit";
 
 export async function GET(_req: Request, context: { params: Promise<{ username: string }> }) {
   const params = await context.params;
@@ -21,6 +22,10 @@ export async function DELETE(_req: Request, context: { params: Promise<{ usernam
   const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  // 2026-12-11 連続スイープ 0141 #6: 親しい友達の解除は 30回/分まで
+  if (isRateLimited(`close-friend-remove:${session.user.id}`, 30, 60_000)) {
+    return NextResponse.json({ error: "操作が多すぎます。少し待ってください" }, { status: 429 });
+  }
   const target = await prisma.user.findUnique({ where: { username: params.username.toLowerCase() }, select: { id: true } });
   if (!target) return NextResponse.json({ ok: true });
   await prisma.closeFriend.deleteMany({

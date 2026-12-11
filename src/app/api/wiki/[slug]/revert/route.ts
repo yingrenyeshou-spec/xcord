@@ -1,0 +1,105 @@
+// xcord Wiki: 版への差し戻し (2026-12-09 Team A)。
+// ログイン必須。指定版の content で新しい revision を作る。
+// editSummary は自動で「{版の日時}の版へ差し戻し」。
+// 権限は PATCH と同じ (draft は作成者本人・管理者のみ、
+// published はログインユーザー全員可)。レート制限も PATCH と共通の
+// wiki:edit バケット (20回/10分) を使う。
+import { NextResponse } from "next/server";
+import { getServerSession } from "next-auth";
+import { authOptions } from "@/lib/auth";
+import { prisma } from "@/lib/prisma";
+import { isRateLimited } from "@/lib/rateLimit";
+import { isJsonBodyTooLargeError, parseJsonBody } from "@/lib/safeJson";
+import { prismaErrorResponse } from "@/lib/apiErrors";
+import { wikiRevertSchema } from "@/lib/validation";
+import { canEditWikiPage, getWikiViewer, wikiAuthorSelect } from "@/lib/wiki";
+
+const revertDateFormat = new Intl.DateTimeFormat("ja-JP", {
+  timeZone: "Asia/Tokyo",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+});
+
+export async function POST(req: Request, { params }: { params: Promise<{ slug: string }> }) {
+  const session = await getServerSession(authOptions);
+  if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  const meId = session.user.id;
+
+  if (isRateLimited(`wiki:edit:${meId}`, 20, 10 * 60_000)) {
+    return NextResponse.json({ error: "編集回数が多すぎます。しばらくしてから再度お試しください" }, { status: 429 });
+  }
+
+  let body: unknown;
+  try {
+    body = await parseJsonBody(req);
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    throw e;
+  }
+
+  const parsed = wikiRevertSchema.safeParse(body);
+  if (!parsed.success) {
+    const msg = parsed.error.issues[0]?.message;
+    return NextResponse.json({ error: msg || "入力内容を確認してください" }, { status: 400 });
+  }
+
+  const { slug } = await params;
+  const page = await prisma.wikiPage.findUnique({ where: { slug } });
+  if (!page) return NextResponse.json({ error: "ページが見つかりません" }, { status: 404 });
+
+  const viewer = await getWikiViewer();
+  if (!canEditWikiPage(page, viewer)) {
+    return NextResponse.json({ error: "このページを編集する権限がありません" }, { status: 403 });
+  }
+
+  const revision = await prisma.wikiRevision.findFirst({
+    where: { id: parsed.data.revisionId, pageId: page.id },
+  });
+  if (!revision) return NextResponse.json({ error: "版が見つかりません" }, { status: 404 });
+
+  const charsAdded = revision.content.length - page.content.length;
+  const editSummary = `${revertDateFormat.format(revision.createdAt)}の版へ差し戻し`;
+
+  try {
+    const updated = await prisma.$transaction(async (tx) => {
+      await tx.wikiRevision.create({
+        data: {
+          pageId: page.id,
+          content: revision.content,
+          summary: revision.summary,
+          editSummary,
+          editorId: meId,
+          charsAdded,
+        },
+      });
+      return tx.wikiPage.update({
+        where: { id: page.id },
+        data: {
+          content: revision.content,
+          summary: revision.summary,
+          updatedById: meId,
+        },
+        include: {
+          author: { select: wikiAuthorSelect },
+          lastEditor: { select: wikiAuthorSelect },
+        },
+      });
+    });
+    return NextResponse.json({
+      slug: updated.slug,
+      title: updated.title,
+      content: updated.content,
+      summary: updated.summary,
+      status: updated.status,
+      viewCount: updated.viewCount,
+      updatedAt: updated.updatedAt,
+      author: updated.author,
+      lastEditor: updated.lastEditor,
+    });
+  } catch (err) {
+    return prismaErrorResponse(err, "POST /api/wiki/[slug]/revert");
+  }
+}

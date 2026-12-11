@@ -4,6 +4,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { prismaErrorResponse } from "@/lib/apiErrors";
 import { safeText } from "@/lib/validation";
+import { isRateLimited } from "@/lib/rateLimit";
 
 // P2-4: サーバーフォルダ (ユーザー単位)。
 // GET: 自分のフォルダ一覧 (作成順)。POST { name }: 作成 (同名は 400)。
@@ -21,6 +22,10 @@ export async function GET() {
 export async function POST(req: Request) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  // 2026-12-11 連続スイープ 0141 #7: サーバーフォルダの作成は 30回/分まで
+  if (isRateLimited(`server-folder-create:${session.user.id}`, 30, 60_000)) {
+    return NextResponse.json({ error: "操作が多すぎます。少し待ってください" }, { status: 429 });
+  }
   let body: any = null;
   try {
     body = await req.json();

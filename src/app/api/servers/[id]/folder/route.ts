@@ -4,12 +4,17 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { prismaErrorResponse } from "@/lib/apiErrors";
 import { nextServerPosition } from "@/lib/serverPosition";
+import { isRateLimited } from "@/lib/rateLimit";
 
 // P2-4: サーバー 1 件のフォルダ割り当て (自分の membership だけ)。
 // PATCH { folderId: string | null } — null で未分類に戻す。
 export async function PATCH(req: Request, { params }: { params: Promise<{ id: string }> }) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  // 2026-12-11 連続スイープ 0141 #7: サーバーのフォルダ割り当ては 30回/分まで
+  if (isRateLimited(`server-folder-assign:${session.user.id}`, 30, 60_000)) {
+    return NextResponse.json({ error: "操作が多すぎます。少し待ってください" }, { status: 429 });
+  }
   const { id: serverId } = await params;
   let body: any = null;
   try {

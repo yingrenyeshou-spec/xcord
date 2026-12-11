@@ -12,7 +12,17 @@ async function main() {
   const prisma = new PrismaClient();
   try {
     const cutoff = new Date(Date.now() - TRASH_RETENTION_DAYS * 24 * 60 * 60 * 1000);
+    // 2026-12-10 日次 #3: 完全削除する投稿がピン留めに残っていると
+    // 上限5件のカウントに残り続ける。削除前に対象の id・作者を読み、
+    // 削除後に作者の pinnedPostIds から外す（src/lib/postTrash.ts と同型）。
+    const targets = await prisma.post.findMany({
+      where: { deletedAt: { lt: cutoff } },
+      select: { id: true, authorId: true },
+    });
     const res = await prisma.post.deleteMany({ where: { deletedAt: { lt: cutoff } } });
+    for (const t of targets) {
+      await prisma.$executeRaw`UPDATE "User" SET "pinnedPostIds" = array_remove("pinnedPostIds", ${t.id}) WHERE id = ${t.authorId}`.catch(() => {});
+    }
     console.log(`[purgeTrashedPosts] purged ${res.count} posts older than ${cutoff.toISOString()}`);
   } finally {
     await prisma.$disconnect();

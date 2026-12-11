@@ -6,16 +6,19 @@ import { Code2, Eye, EyeOff, Download } from "lucide-react";
 // 「プレビュー」: サンドボックス化した iframe に srcdoc で流し込んで安全に描画する
 //   (allow-same-origin を付けないことで、埋め込まれたスクリプトが親ページの
 //    Cookie やDOMにアクセスできないようにしている)
-// 「ダウンロード」: 内容を .html ファイルとして書き出す
+// 「ダウンロード」: 内容を .txt ファイルとして書き出す
+// (2026-12-11 連続スイープ 1741 #7: 従来は .html で書き出していたため、
+// 保存して開くと file:// オリジンで攻撃者 HTML が動き、偽ログインフォーム
+// 等が出せた。テキストとして保存すれば実行されない)
 export default function HtmlSnippetCard({ code }: { code: string }) {
   const [previewOpen, setPreviewOpen] = useState(false);
 
   const download = () => {
-    const blob = new Blob([code], { type: "text/html;charset=utf-8" });
+    const blob = new Blob([code], { type: "text/plain;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = "snippet.html";
+    a.download = "snippet.txt";
     document.body.appendChild(a);
     a.click();
     a.remove();

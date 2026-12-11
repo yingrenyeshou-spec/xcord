@@ -38,8 +38,21 @@ export async function GET(_req: Request, context: { params: Promise<{ userId: st
   });
   // 2026-12-08 0541 #3: フォールバックにも orderBy を付ける。無いと古い
   // 却下行が返り、生きている承認待ちのバナーが消えることがある。
+  // 2026-12-11 連続スイープ 0541 DM #3: フォールバックでも pending を
+  // 優先する。両方向に行があると、却下済みの新しい行が生きている pending
+  // を隠し、「承認待ち」バナーと取り消しボタンが消える。pending が
+  // どちら向きにも無いときだけ最新の行を返す。
+  const pendingEither = await prisma.dMRequest.findFirst({
+    where: {
+      OR: [{ fromUserId: me, toUserId: other }, { fromUserId: other, toUserId: me }],
+      status: "pending",
+    },
+    orderBy: { createdAt: "desc" },
+    select: { status: true, fromUserId: true },
+  });
   const request =
     incomingPending ??
+    pendingEither ??
     (await prisma.dMRequest.findFirst({
       where: { OR: [{ fromUserId: me, toUserId: other }, { fromUserId: other, toUserId: me }] },
       orderBy: { createdAt: "desc" },

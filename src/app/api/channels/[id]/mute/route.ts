@@ -4,6 +4,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { canViewChannel } from "@/lib/permissions";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
+import { isRateLimited } from "@/lib/rateLimit";
 
 const LEVELS = new Set(["all", "mentions", "none"]);
 
@@ -13,6 +14,10 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   const me = session.user.id;
+  // 2026-12-11 連続スイープ 0141 #7: チャンネルのミュート変更は 30回/分まで
+  if (isRateLimited(`channel-mute:${me}`, 30, 60_000)) {
+    return NextResponse.json({ error: "操作が多すぎます。少し待ってください" }, { status: 429 });
+  }
   const channel = await prisma.channel.findUnique({
     where: { id: params.id },
     select: { id: true, serverId: true, isPrivate: true, allowedRoles: true, allowedMembers: true, server: { select: { ownerId: true } } },

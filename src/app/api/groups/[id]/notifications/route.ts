@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { isJsonBodyTooLargeError, parseJsonBody } from "@/lib/safeJson";
+import { isRateLimited } from "@/lib/rateLimit";
 
 const VALID_LEVELS = new Set(["all", "mentions", "none"]);
 
@@ -25,6 +26,13 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+
+  // 2026-12-10 連続スイープ 0541 #14: 兄弟ルート (プライバシー POST・
+  // グループ設定 PATCH・ピン POST) と同じく 10回/分まで。無いと通知レベル
+  // の連打で DB 書き込みを繰り返せた。
+  if (isRateLimited(`group-notify:${session.user.id}`, 10, 60_000)) {
+    return NextResponse.json({ error: "通知設定の変更が多すぎます。しばらくしてからお試しください" }, { status: 429 });
+  }
 
   // 2026-11-29 連続スイープ 2141 #10: 生 req.json() を parseJsonBody に寄せる (1MB 上限・413)。
   let body: any;
