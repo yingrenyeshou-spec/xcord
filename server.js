@@ -55,6 +55,19 @@ const GROUP_VOICE_USER_LIMIT = 25;
 // 発火時に callRooms に部屋が無ければ通話は正常終了済みのため送らない。
 const CALL_PEER_LEFT_GRACE_MS = 8000;
 const callPeerLeftTimers = new Map();
+// 2026-12-11 連続スイープ 2141 通話 #12: 呼び出し中 (ringing) の DM通話の
+// 発信者→受信者の記録 (callId -> { from, to, createdAt })。call:invite 時に
+// 作り、応答 (2人目の call:join)・call:cancel / call:decline・発信者の
+// call:leave・切断救済の発火で消す。発信者がクラッシュ等で切断すると
+// beforeunload の call:cancel が届かず、受信者はまだ通話部屋に入って
+// いないため call:peer-left も届かない。切断ハンドラがこの記録から受信者へ
+// call:cancelled を送る。フォールバック callId (DB ログ無し) でも救済できる
+// よう DB ではなくメモリで持つ。エントリは最大 90 秒 (呼び出し上限 60 秒＋
+// 受信者側 70 秒バックストップ＋余裕) で陳腐化する。
+const pendingDmCallInvites = new Map();
+// 呼び出しキャンセル救済の猶予タイマー (キー callId)。猶予中に誰かが
+// call:join で戻ってきたら解除する (callPeerLeftTimers と同型)。
+const callCancelledTimers = new Map();
 // 2026-12-09 日次 #8: ボイス切断の猶予タイマー (キー `${channelId}:${userId}`)。
 // DM通話の callPeerLeftTimers と同型。切断時に即 voice:peer-left を送らず
 // 8 秒待ち、その間に同じユーザーが voice:join で戻ってくれば解除する。
@@ -297,6 +310,16 @@ async function deleteExpiredImageKitAttachments(urls) {
       process.stderr.write(`[warn] expired cleanup: reference check failed, skipping delete for ${url}: ${err instanceof Error ? err.message : String(err)}\n`);
     }
     if (referenced) { skipped += 1; continue; }
+    // 2026-12-11 連続スイープ 2141 通話 #13: 削除直前にもう一度参照確認をする。
+    // 最初の確認から削除までのあいだに転送が同じ URL を参照する行を作ると、
+    // 転送先コピーの添付が壊れる。確認が失敗したら安全側（消さない）に倒す。
+    let referencedAgain = true;
+    try {
+      referencedAgain = await isExpiredAttachmentUrlReferenced(url);
+    } catch (err) {
+      process.stderr.write(`[warn] expired cleanup: re-check failed, skipping delete for ${url}: ${err instanceof Error ? err.message : String(err)}\n`);
+    }
+    if (referencedAgain) { skipped += 1; continue; }
     if (await deleteExpiredImageKitFileByUrl(url)) deleted += 1;
     else failed += 1;
   }
@@ -494,6 +517,33 @@ function scheduleTrashPurge() {
   if (typeof timer.unref === "function") timer.unref();
   // 起動直後にも1回掃除しておく (スリープ中に期限を迎えたものを遅れず消す)
   purgeTrashedPosts().catch(() => {});
+}
+
+// --- 通話の Web Push 橋渡し (2026-12-12 連続スイープ 1541 #5) ---
+// グループ通話開始・DM 着信はタブを閉じていると socket だけでは
+// 気づけないため、内部 API (/api/internal/call-push) 経由で
+// src/lib/webPush.ts の sendWebPushToUser を呼ぶ (daily-digest 等と
+// 同じ方式)。fire-and-forget: 成否は通話処理を止めない。
+// オンライン中・DND 等の抑制は送信側 (webPush.ts) の責務。
+function postCallPush(userIds, payload) {
+  if (!Array.isArray(userIds) || userIds.length === 0) return;
+  fetch(`http://127.0.0.1:${port}/api/internal/call-push`, {
+    method: "POST",
+    headers: {
+      "x-internal-secret": process.env.INTERNAL_API_SECRET,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({ userIds, ...payload }),
+  })
+    .then(async (res) => {
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        process.stderr.write(`[error] postCallPush: internal API returned ${res.status} ${JSON.stringify(body)}\n`);
+      }
+    })
+    .catch((err) => {
+      process.stderr.write(`[error] postCallPush failed: ${err instanceof Error ? err.message : String(err)}\n`);
+    });
 }
 
 app.prepare().then(() => {
@@ -720,14 +770,15 @@ app.prepare().then(() => {
     try {
       const groupId = channelId.slice(6);
       const now = Date.now();
-      if (now - (groupCallStartNotifiedAt.get(groupId) || 0) < 60 * 1000) {
-        // 2026-12-07 連続スイープ 0541 #8: 開始通知は送らないが、終了時の
-        // 参加者判定のため進行中の記録だけは残す。
-        ensureGroupCallInProgress(groupId, starter);
-        return;
-      }
-      // 2026-12-07 連続スイープ 0541 #8: 進行中の通話として記録する
-      // (終了時に参加しなかったメンバーを特定するため)。
+      // 2026-12-12 連続スイープ 0541 通話 #10: 60秒スロットル中も
+      // group:call-started のイベント自体は送り続ける。抑えるのは通知行
+      // （＋ notification:new）の作成だけ。従来の早期 return だと通話再開
+      // 時の開始イベントが出ず、DM一覧の通話中バッジの復活が active-calls
+      // の30秒ポーリングまで遅れた。スロットル時刻は通知を出したときだけ
+      // 進める（抑制中に進めると通知の間隔が延びる）。
+      const throttled = now - (groupCallStartNotifiedAt.get(groupId) || 0) < 60 * 1000;
+      // 2026-12-07 連続スイープ 0541 #8: 終了時の参加者判定のため進行中の
+      // 記録だけは残す（スロットル中もここは走らせる）。
       ensureGroupCallInProgress(groupId, starter);
       const conversation = await prisma.groupConversation.findUnique({
         where: { id: groupId },
@@ -739,10 +790,13 @@ app.prepare().then(() => {
       // 取得失敗／会話なしで return してもスロットルが残り、60秒以内の
       // 再参加で開始通知が出なかった。通知ループの前（＝存在確認の直後）
       // に置くことで、連発防止の役割は保つ。
-      groupCallStartNotifiedAt.set(groupId, now);
-      if (groupCallStartNotifiedAt.size > 1000) {
-        for (const [gid, t] of groupCallStartNotifiedAt) {
-          if (now - t >= 60 * 1000) groupCallStartNotifiedAt.delete(gid);
+      // スロットル中は時刻を進めない（通知の60秒間隔は最後の通知起点で測る）。
+      if (!throttled) {
+        groupCallStartNotifiedAt.set(groupId, now);
+        if (groupCallStartNotifiedAt.size > 1000) {
+          for (const [gid, t] of groupCallStartNotifiedAt) {
+            if (now - t >= 60 * 1000) groupCallStartNotifiedAt.delete(gid);
+          }
         }
       }
       const groupName = conversation.name || "グループ";
@@ -772,11 +826,24 @@ app.prepare().then(() => {
         select: { blockerId: true, blockedId: true },
       }).catch(() => []);
       const blockedByStarter = new Set(callBlocks.map((b) => (b.blockerId === starter.userId ? b.blockedId : b.blockerId)));
+      // 2026-12-12 連続スイープ 2341 #33: 開始者をミュートしている
+      // メンバーには通話開始の通知行・バナー・Web Push を送らない
+      // (グループメッセージ通知と同じ扱い。group:call-started の
+      // ライブ状態イベント自体は従来通り送る)。
+      const callMutes = await prisma.mute.findMany({
+        where: { muterId: { in: (conversation.members || []).map((m) => m.userId) }, mutedId: starter.userId },
+        select: { muterId: true },
+      }).catch(() => []);
+      const mutedStarter = new Set(callMutes.map((m) => m.muterId));
       const room = voiceRooms.get(channelId);
       const participants = room
         ? Array.from(room.values()).map((p) => ({ userId: p.userId, displayName: p.displayName, avatarUrl: p.avatarUrl }))
         : [];
       const preview = `${starterName}さんがグループ通話を開始しました`;
+      // 2026-12-12 連続スイープ 1541 #5: Web Push の宛先は通知行と
+      // 同じ範囲 (スロットル・通知レベル・グループ通知OFF・ブロックを
+      // 通過したメンバー) にし、ループ後にまとめて送る。
+      const callPushUserIds = [];
       for (const member of conversation.members || []) {
         if (!member.userId || member.userId === starter.userId) continue;
         // 2026-12-09 連続スイープ 2141 #4: 開始者とブロック関係のメンバーは除外。
@@ -793,11 +860,17 @@ app.prepare().then(() => {
           startedByAvatarUrl: starter.avatarUrl || null,
           participants,
         });
+        // 2026-12-12 連続スイープ 0541 通話 #10: スロットル中は通知行を
+        // 作らない（開始イベント自体は上で送り済み）。
+        if (throttled) continue;
         // "mentions" は通話開始では通知しない (メンションではないため)。
         if (member.notifyLevel === "mentions") continue;
         // 2026-12-08 連続スイープ 0741 #3: グループ通知OFFのメンバーには
         // 通知行を作らない（上の groupsOff 参照）。
         if (groupsOff.has(member.userId)) continue;
+        // 2026-12-12 連続スイープ 2341 #33: 開始者をミュート中の
+        // メンバーにも通知行を作らない（上の mutedStarter 参照）。
+        if (mutedStarter.has(member.userId)) continue;
         // "all": 通知行を作り、既存の notification:new 経路で届ける
         // (pushNotification と同じペイロード形。server.js からは
         // realtimeNotify.ts を require できないため直書きする)。
@@ -811,6 +884,7 @@ app.prepare().then(() => {
             preview,
           },
         }).catch(() => {});
+        callPushUserIds.push(member.userId);
         io.to(`user:${member.userId}`).emit("notification:new", {
           type: "group_call_started",
           actorId: starter.userId,
@@ -822,6 +896,12 @@ app.prepare().then(() => {
           read: false,
         });
       }
+      postCallPush(callPushUserIds, {
+        title: starterName,
+        body: preview,
+        url: `/groups/${groupId}`,
+        tag: `call-group-${groupId}`,
+      });
     } catch (err) {
       process.stderr.write(`[error] notifyGroupCallStarted failed: ${err instanceof Error ? err.message : String(err)}\n`);
     }
@@ -926,6 +1006,17 @@ app.prepare().then(() => {
         select: { id: true, notifyGroups: true },
       }).catch(() => []);
       const groupsOff = new Set(endPrefRows.filter((u) => u.notifyGroups === false).map((u) => u.id));
+      // 2026-12-12 連続スイープ 2341 #33: 開始者をミュートしている
+      // メンバーには通話終了の通知行・バナーも送らない (開始側と
+      // 同形。group:call-ended のライブ状態イベントは従来通り)。
+      // starterId が無い場合はミュート確認をせず全員に送る。
+      const endMutes = entry.starterId
+        ? await prisma.mute.findMany({
+            where: { muterId: { in: (conversation.members || []).map((m) => m.userId) }, mutedId: entry.starterId },
+            select: { muterId: true },
+          }).catch(() => [])
+        : [];
+      const mutedStarter = new Set(endMutes.map((m) => m.muterId));
       // 2026-12-10 連続スイープ 1341 通話 #10: 再参加チェック (世代トークン。上と同じ)。
       // ここが deleteMany 直前の最後の関門。ここを抜けた後は同期的に
       // deleteMany を呼ぶため、再参加が割り込む余地はない。
@@ -970,6 +1061,9 @@ app.prepare().then(() => {
         // イベントは上の方で既に送っているため、通話中バッジの消去は
         // 従来通り行われる。
         if (groupsOff.has(member.userId)) continue;
+        // 2026-12-12 連続スイープ 2341 #33: 開始者をミュート中の
+        // メンバーにも終了の通知行を作らない（上の mutedStarter 参照）。
+        if (mutedStarter.has(member.userId)) continue;
         await prisma.notification.create({
           data: {
             type: "group_call_ended",
@@ -1134,20 +1228,29 @@ app.prepare().then(() => {
   // 更新はスナップショットで補う (挙動の劣化は一時的)。
   const presenceWatchers = new Map(); // userId -> Set(socketId)
   function addPresenceWatching(socket, userIds) {
-    const ids = [...new Set((userIds || []).filter((id) => typeof id === "string" && id))].slice(0, 2000);
+    // 2026-12-12 連続スイープ 1741 #3: ID は join:channel と同じ 128字上限。
+    // 上限 2000件は Map 挿入前に判定する。従来は全件 Map へ入れてから保持リスト
+    // だけ slice(0, 2000) していたため、溢れた分が切断時クリーンアップ
+    // (removePresenceWatching は保持リストしか辿らない) で消えず永久に残った。
+    const ids = [...new Set((userIds || []).filter((id) => typeof id === "string" && id && id.length <= 128))].slice(0, 2000);
     const current = new Set(socket.data.presenceWatching || []);
     for (const id of ids) {
       if (current.has(id)) continue;
+      if (current.size >= 2000) break;
       current.add(id);
       let set = presenceWatchers.get(id);
       if (!set) { set = new Set(); presenceWatchers.set(id, set); }
       set.add(socket.id);
     }
-    socket.data.presenceWatching = [...current].slice(0, 2000);
+    // slice しない: current と presenceWatchers の中身を一致させ、保持リストに
+    // 載っていない購読が Map に残る状態を作らない (新規追加は上の break で上限済み)。
+    socket.data.presenceWatching = [...current];
   }
   function removePresenceWatching(socket, userIds) {
     const prev = socket.data.presenceWatching || [];
-    const remove = userIds && userIds.length > 0 ? new Set(userIds.filter((id) => typeof id === "string" && id)) : null;
+    // 2026-12-12 連続スイープ 1741 #6: ハンドラ側でも切るが、ここでも
+    // slice(0, 2000) + 128字上限で防御する (切断時の全解除 = userIds なしは対象外)。
+    const remove = userIds && userIds.length > 0 ? new Set(userIds.slice(0, 2000).filter((id) => typeof id === "string" && id && id.length <= 128)) : null;
     const next = remove ? prev.filter((id) => !remove.has(id)) : [];
     // remove 指定がない場合 (切断時など) は全解除
     for (const id of prev) {
@@ -33828,7 +33931,7 @@ setInterval(() => {
       // 繰り返し生成できた。購読は冪等で、次の画面表示・再接続で送り直される。
       if (gameRateLimited("presence:subscribe:" + socket.data.userId, 10, 60 * 1000)) return;
       const ids = Array.isArray(payload?.userIds)
-        ? [...new Set(payload.userIds.filter((id) => typeof id === "string" && id))].slice(0, 2000)
+        ? [...new Set(payload.userIds.filter((id) => typeof id === "string" && id && id.length <= 128))].slice(0, 2000)
         : [];
       // P1-7: 購読関係を記録する。emitPresence はこの集合 + 本人の部屋だけに送る。
       // 複数のフックが同じソケットを共有するため、購読は和集合で追加する
@@ -33845,7 +33948,12 @@ setInterval(() => {
     // P1-7: 従来は no-op だった。購読解除時は emitPresence の送付先から外す。
     // フックは unmount 時に { userIds } を付けて送る。
     socket.on("presence:unsubscribe", (payload) => {
-      removePresenceWatching(socket, Array.isArray(payload?.userIds) ? payload.userIds : undefined);
+      // 2026-12-12 連続スイープ 1741 #6: subscribe と同じトークン再確認＋
+      // 10回/分 RL＋配列上限 2000件。従来は無制限で、最大約5MBの配列から
+      // Set を構築できた (removePresenceWatching 側にも同じ防御あり)。
+      if (!isSocketTokenValid(socket)) return;
+      if (gameRateLimited("presence:unsubscribe:" + socket.data.userId, 10, 60 * 1000)) return;
+      removePresenceWatching(socket, Array.isArray(payload?.userIds) ? payload.userIds.slice(0, 2000) : undefined);
     });
 
     socket.on("join:dm", async ({ a, b } = {}) => {
@@ -36440,6 +36548,9 @@ setInterval(() => {
       const reply = typeof acknowledge === "function" ? acknowledge : () => {};
       try {
         if (!isSocketTokenValid(socket)) return reply({ ok: false, error: "unauthorized" });
+        // 2026-12-12 連続スイープ 0941 #4: 兄弟 fighter:arena-info と同じ
+        // 10回/分のレート制限を付ける。
+        if (gameRateLimited("fighter:debug-stats:" + socket.data.userId, 10, 60 * 1000)) return reply({ ok: false, error: "rate-limited" });
         const code = (typeof payload?.matchId === "string" ? payload.matchId : "").trim().toUpperCase();
         const match = fighterMatches.get(code);
         if (!match) return reply({ ok: false, error: "not-found" });
@@ -37675,14 +37786,40 @@ setInterval(() => {
       // 旧: 5回/分を全送信に掛けていたため、発信側の5秒おき再送が15秒で
       // 止まり、相手が15秒以降に再接続しても着信が届かなかった。
       const inviteSeenKey = `${caller}:${callId}`;
+      // 2026-12-12 連続スイープ 1541 #5: Web Push は初回 invite の
+      // ときだけ送る (発信側は 5 秒おきに再送するため、再送のたびに
+      // 鳴らすと着信プッシュが連発する)。
+      let isFirstCallInvite = false;
       if (!seenCallInviteIds.has(inviteSeenKey)) {
         if (gameRateLimited(`call:invite:${caller}`, 5, 60 * 1000)) return;
+        isFirstCallInvite = true;
         seenCallInviteIds.add(inviteSeenKey);
         const t = setTimeout(() => seenCallInviteIds.delete(inviteSeenKey), 90 * 1000);
         if (t.unref) t.unref();
       }
+      // 2026-12-11 連続スイープ 2141 通話 #12: 呼び出し中の発信者→受信者を
+      // メモリに記録する。発信者のクラッシュ時に切断ハンドラが受信者へ
+      // call:cancelled を送るため。5秒おきの再送では初回の時刻を残す。
+      if (!pendingDmCallInvites.has(callId)) {
+        pendingDmCallInvites.set(callId, { from: caller, to, createdAt: Date.now() });
+        if (pendingDmCallInvites.size > 1000) {
+          const oldestKey = pendingDmCallInvites.keys().next().value;
+          if (oldestKey) pendingDmCallInvites.delete(oldestKey);
+        }
+      }
       // P1-7: 表示名は接続時のキャッシュを使う (イベントごとの DB クエリをやめる)。
       io.to(`user:${to}`).emit("call:incoming", { from: caller, fromName: socket.data.displayName || "通話", callId, video: !!video });
+      // 2026-12-12 連続スイープ 1541 #5: タブを閉じていても気づける
+      // よう Web Push でも知らせる。ミュート・DM通知なし・ブロックは
+      // 上のゲートで既に弾いているため、ここでは相手へそのまま送る。
+      if (isFirstCallInvite) {
+        postCallPush([to], {
+          title: socket.data.displayName || "通話",
+          body: video ? "ビデオ通話で着信中" : "通話で着信中",
+          url: `/dm/${caller}`,
+          tag: `call-dm-${caller}`,
+        });
+      }
     });
     socket.on("call:cancel", async ({ to, callId } = {}) => {
       if (!isSocketTokenValid(socket) || !to || !callId) return;
@@ -37694,6 +37831,8 @@ setInterval(() => {
       // 2026-12-04 1341 #13: call:invite／call:join と同じ 5回/分で制限する。
       // 従来は無制限で、連打のたびに DB 照会＋相手への call:cancelled 送信が走った。
       if (gameRateLimited(`call:cancel:${me}`, 5, 60 * 1000)) return;
+      // 2026-12-11 連続スイープ 2141 通話 #12: 呼び出しが終わったので記録を消す。
+      pendingDmCallInvites.delete(callId);
       const record = await prisma.dMCallLog.findFirst({ where: { id: callId, fromId: me, toId: to }, select: { id: true } }).catch(() => null);
       // 日次 2026-11-18 #19: ログが無い通話は startOutgoingCall のフォールバック
       // callId の場合のみで、call:join と同じ検証 (ペアの一方が自分でもう一方が
@@ -37718,6 +37857,8 @@ setInterval(() => {
       const me = socket.data.userId;
       // 2026-12-04 1341 #13: call:cancel と同じく 5回/分で制限する。
       if (gameRateLimited(`call:decline:${me}`, 5, 60 * 1000)) return;
+      // 2026-12-11 連続スイープ 2141 通話 #12: 呼び出しが終わったので記録を消す。
+      pendingDmCallInvites.delete(callId);
       const record = await prisma.dMCallLog.findFirst({ where: { id: callId, fromId: to, toId: me }, select: { id: true } }).catch(() => null);
       // 日次 2026-11-18 #19: call:cancel と同じくフォールバック通話も中継する。
       // 2026-11-24 calls-persist C-1: 検証に通らず捨てる場合は発信者へ
@@ -37843,6 +37984,15 @@ setInterval(() => {
         clearTimeout(pendingPeerLeftTimer);
         callPeerLeftTimers.delete(pendingPeerLeftKey);
       }
+      // 2026-12-11 連続スイープ 2141 通話 #12: 誰かが（再）参加したら、
+      // 切断救済の call:cancelled 猶予タイマーを解除する（callPeerLeftTimers と同型）。
+      const pendingCancelledTimer = callCancelledTimers.get(callId);
+      if (pendingCancelledTimer) {
+        clearTimeout(pendingCancelledTimer);
+        callCancelledTimers.delete(callId);
+      }
+      // 応答済み（2人目が参加）なら呼び出し記録は不要になる。
+      if (callRooms.get(callId) && new Set(callRooms.get(callId).values()).size >= 2) pendingDmCallInvites.delete(callId);
       socket.to(`call:${callId}`).emit("call:peer-joined", { socketId: socket.id, userId });
     });
     socket.on("call:signal", ({ callId, targetSocketId, signal } = {}) => {
@@ -37939,7 +38089,14 @@ setInterval(() => {
       const wasInRoom = !!room?.has(socket.id);
       if (room) {
         room.delete(socket.id);
-        if (room.size === 0) callRooms.delete(callId);
+        if (room.size === 0) {
+          callRooms.delete(callId);
+          // 2026-12-11 連続スイープ 2141 通話 #12: 発信者が呼び出し中に
+          // 抜けた場合、呼び出し記録も消す（切断救済の誤発火防止）。
+          // call:cancel 経路では既に消えているため、ここは保険。
+          const pendingInvite = pendingDmCallInvites.get(callId);
+          if (pendingInvite?.from === socket.data.userId) pendingDmCallInvites.delete(callId);
+        }
       }
       if (!wasInRoom) return;
       // C-P0-1: 以前は socketId だけを送っており、CallModal が読む callId が
@@ -39060,6 +39217,29 @@ setInterval(() => {
           room.delete(socket.id);
           if (room.size === 0) {
             callRooms.delete(callId);
+            // 2026-12-11 連続スイープ 2141 通話 #12: 呼び出し中 (ringing) に
+            // 発信者がクラッシュ／強制終了すると、beforeunload の call:cancel が
+            // 届かず受信者の着信バナーが 70 秒鳴り続ける。受信者はまだ通話部屋に
+            // 入っていないため call:peer-left も届かない。呼び出し記録が残って
+            // いれば 8 秒の猶予後に受信者の user:<to> へ call:cancelled を送る。
+            // 猶予中に発信者が再接続して call:join で戻ればタイマーは解除される。
+            const pendingInvite = pendingDmCallInvites.get(callId);
+            if (pendingInvite && pendingInvite.from === peerUserId && Date.now() - pendingInvite.createdAt <= 90 * 1000) {
+              const prevCancelledTimer = callCancelledTimers.get(callId);
+              if (prevCancelledTimer) clearTimeout(prevCancelledTimer);
+              const cancelTimer = setTimeout(() => {
+                callCancelledTimers.delete(callId);
+                pendingDmCallInvites.delete(callId);
+                // その間に通話が復活していれば（発信者の再 join 等）送らない。
+                if (callRooms.has(callId)) return;
+                io.to(`user:${pendingInvite.to}`).emit("call:cancelled", { callId });
+              }, CALL_PEER_LEFT_GRACE_MS);
+              if (cancelTimer.unref) cancelTimer.unref();
+              callCancelledTimers.set(callId, cancelTimer);
+            } else if (pendingInvite) {
+              // 陳腐化した記録（90 秒超）や別人の記録は残さない。
+              pendingDmCallInvites.delete(callId);
+            }
             continue;
           }
           const timerKey = `${callId}:${peerUserId}`;
@@ -39173,6 +39353,36 @@ function scheduleTournamentDeadlineCheck() {
   if (typeof first.unref === "function") first.unref();
 }
 
+// 2026-12-12 連続スイープ 0941 #3: tournament:join のトークン再確認＋
+// レート制限。isSocketTokenValid / gameRateLimited は app.prepare().then()
+// 内のスコープのため、ここ (module scope) からは参照できない。同じ形の
+// モジュールスコープ版をここに置く (トークン判定は isSocketTokenValid と
+// 同じ条件: 期限切れ・失効済み・userId なし)。
+const tournamentJoinRateBuckets = new Map();
+function tournamentJoinRateLimited(key, limit, windowMs) {
+  const now = Date.now();
+  const stamps = (tournamentJoinRateBuckets.get(key) || []).filter((t) => now - t < windowMs);
+  if (stamps.length >= limit) { tournamentJoinRateBuckets.set(key, stamps); return true; }
+  stamps.push(now);
+  tournamentJoinRateBuckets.set(key, stamps);
+  if (tournamentJoinRateBuckets.size > 1000) {
+    for (const [k, v] of tournamentJoinRateBuckets) {
+      if (!v.length || now - v[v.length - 1] >= windowMs) tournamentJoinRateBuckets.delete(k);
+    }
+  }
+  return false;
+}
+function isTournamentSocketTokenValid(socket) {
+  const exp = socket.data.tokenExpiresAt;
+  if (exp && exp <= Date.now()) {
+    try { socket.emit("auth:expired"); } catch {}
+    try { socket.disconnect(true); } catch {}
+    return false;
+  }
+  if (socket.data.sessionRevoked) return false;
+  return !!socket.data.userId;
+}
+
 let _tournamentIoAttached = false;
 function attachTournamentSocketHandlers() {
   if (_tournamentIoAttached) return;
@@ -39185,6 +39395,10 @@ function attachTournamentSocketHandlers() {
       if (!tournamentId) return;
       // 2026-12-07 連続スイープ 1741 #11: 部屋名は 128字まで (join:channel と同じ)。
       if (tournamentId.length > 128) return;
+      // 2026-12-12 連続スイープ 0941 #3: 兄弟の join:timeline / join:dm /
+      // join:channel と同じくトークン再確認＋10回/分のレート制限を付ける。
+      if (!isTournamentSocketTokenValid(socket)) return;
+      if (tournamentJoinRateLimited("tournament:join:" + socket.data.userId, 10, 60 * 1000)) return;
       socket.join(`tournament:${tournamentId}`);
     });
     socket.on("tournament:leave", (payload) => {

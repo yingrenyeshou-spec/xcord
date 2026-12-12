@@ -1032,14 +1032,14 @@ export default function ChannelPage() {
         <ForumPanel serverId={serverId} channelId={channelId} channelName={currentChannel?.name || ""} channel={currentChannel} />
       ) : isVoice ? (
         <VoiceChannelPanel channelId={channelId} channelName={currentChannel.name} channel={currentChannel} channelNotifyLevel={channelNotifyLevel} onChannelNotify={setChannelNotifyLevel} serverId={serverId} meId={meId} meName={meName} setShowChannels={setShowChannels} meDisplayName={meData?.displayName || meName} meAvatarUrl={meData?.avatarUrl || (session?.user as any)?.image || null} mutateReadStates={mutateReadStates} memberPresence={memberPresence} memberActivities={memberActivities} voiceParticipants={voiceParticipantsByChannelWithSelf[channelId] || []}
-          members={allMembers} channels={server.channels} canManageMessages={channelCanManageMessages} canSendMessages={channelCanSend} canBypassSlowmode={canPostAnnouncement} canSpecialMention={canSpecialMention}
+          members={allMembers} membersTotal={membersTotal} channels={server.channels} canManageMessages={channelCanManageMessages} canSendMessages={channelCanSend} canBypassSlowmode={canPostAnnouncement} canSpecialMention={canSpecialMention}
           serverRoles={server.roles} ownerId={server.ownerId} friendIds={friendIds} blockedUserIds={blockedUserIds}
           canKick={canKick} canBan={canBan} canTimeout={canTimeout} canManageRoles={canManageRoles} myTopRolePosition={myTopRolePosition}
           kickMember={kickMember} banMember={banMember} timeoutMember={timeoutMember} clearTimeout={clearTimeout_}
           assignRole={assignRole} unassignRole={unassignRole} />
       ) : (
         <TextChannelPanel initialReadAt={readStates?.channels?.find((c: any) => c.channelId === channelId)?.lastReadAt || null} channelId={channelId} channelName={currentChannel?.name} channel={currentChannel} channelNotifyLevel={channelNotifyLevel} onChannelNotify={setChannelNotifyLevel} showMembers={showMembers} setShowMembers={setShowMembers} setShowChannels={setShowChannels} canManageChannels={canManageChannels}
-          serverId={serverId} members={allMembers} channels={server.channels} canManageMessages={channelCanManageMessages} canSendMessages={channelCanSend} announcementReadOnly={channelAnnouncementReadOnly} canBypassSlowmode={canPostAnnouncement} canSpecialMention={canSpecialMention}
+          serverId={serverId} members={allMembers} membersTotal={membersTotal} channels={server.channels} canManageMessages={channelCanManageMessages} canSendMessages={channelCanSend} announcementReadOnly={channelAnnouncementReadOnly} canBypassSlowmode={canPostAnnouncement} canSpecialMention={canSpecialMention}
           onOpenGame={(gameId: string | null) => setGamePanel({ open: true, gameId })}
           onSeen={() => mutateReadStates()}
           mutateReadStates={mutateReadStates}
@@ -2466,7 +2466,7 @@ function applyChannelReaction(list: any[], data: any): any[] {
 }
 
 function TextChannelPanel({
-  initialReadAt = null, channelId, channelName, channel, channelNotifyLevel, onChannelNotify, showMembers, setShowMembers, setShowChannels, serverId, members, channels, canManageMessages, canSendMessages, announcementReadOnly, canBypassSlowmode, canSpecialMention, canManageChannels, onSeen, mutateReadStates, mutateServer, memberPresence, memberActivities, blockedUserIds,
+  initialReadAt = null, channelId, channelName, channel, channelNotifyLevel, onChannelNotify, showMembers, setShowMembers, setShowChannels, serverId, members, membersTotal, channels, canManageMessages, canSendMessages, announcementReadOnly, canBypassSlowmode, canSpecialMention, canManageChannels, onSeen, mutateReadStates, mutateServer, memberPresence, memberActivities, blockedUserIds,
   serverRoles, ownerId, friendIds, canKick, canBan, canTimeout, canManageRoles, myTopRolePosition,
   kickMember, banMember, timeoutMember, clearTimeout: clearTimeoutProp, assignRole, unassignRole,
   onOpenGame,
@@ -2602,6 +2602,9 @@ function TextChannelPanel({
   const typingActiveRef = useRef(false);
   // 送信中ガード: Enter 連打で同じメッセージを 2 通送らない (DM・グループと同じ方式)。
   const sendingRef = useRef(false);
+  // 2026-12-12 連続スイープ 0541 グループ #7: ピン留めの送信中ガード用
+  // (グループ画面の pinningRef と同型。メッセージID単位)。
+  const pinningRef = useRef<Set<string>>(new Set());
   const [newMessageCount, setNewMessageCount] = useState(0);
   // 過去メッセージの読み込み（D-2）: 初回は最新50件だけ取り、ボタンを押すたびに
   // さらに古い50件を olderMessages にためる。SWR の再検証（15秒）は最新50件
@@ -3317,6 +3320,8 @@ function TextChannelPanel({
     mutateReadStates?.();
   };
   const togglePin = async (m: any) => {
+    if (pinningRef.current.has(m.id)) return;
+    pinningRef.current.add(m.id);
     try {
       const res = await fetch(`/api/channels/${channelId}/messages/${m.id}`, {
         method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pinned: !m.pinned }),
@@ -3336,6 +3341,8 @@ function TextChannelPanel({
       }
     } catch {
       window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "ピン留めの変更に失敗しました。", kind: "discord" } }));
+    } finally {
+      pinningRef.current.delete(m.id);
     }
   };
 
@@ -3537,7 +3544,7 @@ function TextChannelPanel({
             <button type="button" role="tab" aria-selected={searchScope === "channel"} onClick={() => setSearchScope("channel")} className={`px-2 py-1 rounded text-xs ${searchScope === "channel" ? "bg-secondary text-primary font-medium shadow-sm" : "text-muted hover:text-primary"}`}>このチャンネル</button>
             <button type="button" role="tab" aria-selected={searchScope === "server"} onClick={() => { setSearchScope("server"); setShowServerSearch(true); }} className={`px-2 py-1 rounded text-xs ${searchScope === "server" ? "bg-secondary text-primary font-medium shadow-sm" : "text-muted hover:text-primary"}`}>サーバー全体</button>
           </div>
-          <input autoFocus className="input flex-1 min-w-0" placeholder="このチャンネル内を検索..." value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} />
+          <input autoFocus className="input flex-1 min-w-0" placeholder="このチャンネル内を検索（from:名前 / has:画像・ボイス / since:日付 でも絞れます）" value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} />
           <button onClick={() => { setShowSearch(false); setSearchQuery(""); setSearchScope("channel"); }} className="text-muted hover:text-primary"><X size={16} /></button>
         </div>
       )}
@@ -3944,6 +3951,14 @@ function TextChannelPanel({
               )}
           </div>
         )}
+        {/* 2026-12-12 日次 #2 (通知班): @everyone/@here 入力時に到達人数を送信前に警告する。
+            @everyone は権限チェック済みの全体送信で上限なしのため、誤爆防止の表示。 */}
+        {canSpecialMention && /(^|[^a-z0-9_])@everyone(?![a-z0-9_])/i.test(text) && (
+          <div className="text-xs text-muted px-1 pb-1">全体メンション：このサーバーのメンバー {(membersTotal || members.length)} 人全員に通知が届きます（このチャンネルを見られるメンバーのみ）。</div>
+        )}
+        {canSpecialMention && !/(^|[^a-z0-9_])@everyone(?![a-z0-9_])/i.test(text) && /(^|[^a-z0-9_])@here(?![a-z0-9_])/i.test(text) && (
+          <div className="text-xs text-muted px-1 pb-1">全体メンション：オンライン中のメンバー全員に通知が届きます。</div>
+        )}
         <div className="chat-composer-row">
           {images.length === 0 && <ImageUploadButton images={images} setImages={setImages} folder="channels" deferUpload onFilesSelected={stageFiles} />}
           {/* AI-UI修正 第2波 (2026-11-27): 伝言ゲームはヘッダーから入力欄の左へ移動。
@@ -4102,7 +4117,7 @@ function PinnedMessagesModal({ channelId, onClose, onJump, onUnpin }: { channelI
 }
 function VoiceChannelPanel({
   channelId, channelName, channel, channelNotifyLevel, onChannelNotify, serverId, meId, meName, meDisplayName, meAvatarUrl, setShowChannels, memberPresence, memberActivities, voiceParticipants = [],
-  members, channels, canManageMessages, canSendMessages, canBypassSlowmode, canSpecialMention, serverRoles, ownerId, friendIds, blockedUserIds,
+  members, membersTotal, channels, canManageMessages, canSendMessages, canBypassSlowmode, canSpecialMention, serverRoles, ownerId, friendIds, blockedUserIds,
   canKick, canBan, canTimeout, canManageRoles, myTopRolePosition, mutateReadStates,
   kickMember, banMember, timeoutMember, clearTimeout: clearTimeoutProp, assignRole, unassignRole,
 }: any) {
@@ -4357,7 +4372,7 @@ function VoiceChannelPanel({
       {showChat && (
         <VoiceChatSidebar
           channelId={channelId} channelName={channelName} channel={channel} serverId={serverId} onClose={() => setShowChat(false)} mutateReadStates={mutateReadStates} blockedUserIds={blockedUserIds} memberPresence={memberPresence} memberActivities={memberActivities}
-          members={members} channels={channels} canManageMessages={canManageMessages} canSendMessages={canSendMessages} canBypassSlowmode={canBypassSlowmode} canSpecialMention={canSpecialMention}
+          members={members} membersTotal={membersTotal} channels={channels} canManageMessages={canManageMessages} canSendMessages={canSendMessages} canBypassSlowmode={canBypassSlowmode} canSpecialMention={canSpecialMention}
           serverRoles={serverRoles} ownerId={ownerId} friendIds={friendIds}
           canKick={canKick} canBan={canBan} canTimeout={canTimeout} canManageRoles={canManageRoles} myTopRolePosition={myTopRolePosition}
           kickMember={kickMember} banMember={banMember} timeoutMember={timeoutMember} clearTimeout={clearTimeoutProp}
@@ -4372,7 +4387,7 @@ function VoiceChannelPanel({
 // テキストチャンネルのチャット機能(送信・編集・削除・返信・リアクション・画像添付・メンション)を
 // そのまま踏襲しつつ、常設サイドバーとして使えるようピン留め・検索・タイピング表示は省いた軽量版。
 function VoiceChatSidebar({
-  channelId, channelName, channel, serverId, onClose, members, channels, canManageMessages, canSendMessages, canBypassSlowmode, canSpecialMention, mutateReadStates, blockedUserIds, memberPresence, memberActivities,
+  channelId, channelName, channel, serverId, onClose, members, membersTotal, channels, canManageMessages, canSendMessages, canBypassSlowmode, canSpecialMention, mutateReadStates, blockedUserIds, memberPresence, memberActivities,
   serverRoles, ownerId, friendIds, canKick, canBan, canTimeout, canManageRoles, myTopRolePosition,
   kickMember, banMember, timeoutMember, clearTimeout: clearTimeoutProp, assignRole, unassignRole,
 }: any) {
@@ -4941,6 +4956,9 @@ function VoiceChatSidebar({
   };
 
   const sendingRef = useRef(false);
+  // 2026-12-12 連続スイープ 0541 グループ #7: ピン留めの送信中ガード用
+  // (グループ画面の pinningRef と同型。メッセージID単位)。
+  const pinningRef = useRef<Set<string>>(new Set());
   const [sending, setSending] = useState(false);
   const send = async (opts?: { text?: string; images?: string[]; keepDraft?: boolean }) => {
     // 2026-12-08 日次 #5: スローモード中は送信しない（サーバーの 429 より先に止める）。
@@ -5133,6 +5151,8 @@ function VoiceChatSidebar({
     mutateReadStates?.();
   };
   const togglePin = async (m: any) => {
+    if (pinningRef.current.has(m.id)) return;
+    pinningRef.current.add(m.id);
     try {
       const res = await fetch(`/api/channels/${channelId}/messages/${m.id}`, {
         method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pinned: !m.pinned }),
@@ -5152,6 +5172,8 @@ function VoiceChatSidebar({
       }
     } catch {
       window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "ピン留めの変更に失敗しました。", kind: "discord" } }));
+    } finally {
+      pinningRef.current.delete(m.id);
     }
   };
   const beginReply = (m: any) => { setReplyTo(m); setEditingId(null); };
@@ -5204,7 +5226,7 @@ function VoiceChatSidebar({
             <button type="button" role="tab" aria-selected={searchScope === "server"} onClick={() => { setSearchScope("server"); setShowServerSearch(true); }} className={`px-2 py-1 rounded text-xs ${searchScope === "server" ? "bg-secondary text-primary font-medium shadow-sm" : "text-muted hover:text-primary"}`}>サーバー全体</button>
           </div>
           <div className="flex items-center gap-2">
-            <input autoFocus className="input flex-1 min-w-0 text-sm" placeholder="このチャンネル内を検索..." value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} />
+            <input autoFocus className="input flex-1 min-w-0 text-sm" placeholder="このチャンネル内を検索（from:名前 / has:画像・ボイス / since:日付 でも絞れます）" value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} />
             <button onClick={() => { setShowSearch(false); setSearchQuery(""); setSearchScope("channel"); }} className="text-muted hover:text-primary"><X size={14} /></button>
           </div>
         </div>
@@ -5568,6 +5590,14 @@ function VoiceChatSidebar({
                 </div>
               )}
           </div>
+        )}
+        {/* 2026-12-12 日次 #2 (通知班): @everyone/@here 入力時に到達人数を送信前に警告する。
+            @everyone は権限チェック済みの全体送信で上限なしのため、誤爆防止の表示。 */}
+        {canSpecialMention && /(^|[^a-z0-9_])@everyone(?![a-z0-9_])/i.test(text) && (
+          <div className="text-xs text-muted px-1 pb-1">全体メンション：このサーバーのメンバー {(membersTotal || members.length)} 人全員に通知が届きます（このチャンネルを見られるメンバーのみ）。</div>
+        )}
+        {canSpecialMention && !/(^|[^a-z0-9_])@everyone(?![a-z0-9_])/i.test(text) && /(^|[^a-z0-9_])@here(?![a-z0-9_])/i.test(text) && (
+          <div className="text-xs text-muted px-1 pb-1">全体メンション：オンライン中のメンバー全員に通知が届きます。</div>
         )}
         <div className="chat-composer-row">
           {images.length === 0 && <ImageUploadButton images={images} setImages={setImages} folder="channels" deferUpload onFilesSelected={stageFiles} />}
