@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { createHash } from "crypto";
 import { isRateLimited } from "@/lib/rateLimit";
+import { getClientIp } from "@/lib/clientIp";
 import { pushChannelMessage, pushUnreadChanged } from "@/lib/realtimeNotify";
 import { getChannelAudience } from "@/lib/channelAudience";
 import { secretsEqual } from "@/lib/internalAuth";
@@ -17,6 +18,16 @@ import { notifyChannelMentions } from "@/lib/channelMentions";
 // 人だけが投稿できる（Discord の Webhook と同じ考え方）。
 export async function POST(req: Request, context: { params: Promise<{ id: string; token: string }> }) {
   const params = await context.params;
+  // 2026-12-12 連続スイープ 1741 #5: DB 照会前に長さ上限＋IP単位RL。
+  // 実トークンは randomBytes(24).hex = 48字、id は cuid のため上限で正常系は壊れない。
+  // 従来は認証成功後にしか RL が無く、トークン不一致の連打で DB 照会が無制限だった。
+  // IP 上限 60回/分は認証後の webhook 単位 5回/10秒 (=30回/分) より上に置く。
+  if (params.id.length > 128 || params.token.length > 256) {
+    return NextResponse.json({ error: "Webhook が見つかりません" }, { status: 404 });
+  }
+  if (isRateLimited(`webhook:ip:${getClientIp(req.headers)}`, 60, 60_000)) {
+    return NextResponse.json({ error: "送信が多すぎます。少し待ってください" }, { status: 429 });
+  }
   const webhook = await prisma.webhook.findUnique({
     where: { id: params.id },
     include: { channel: { select: { id: true, serverId: true, name: true, type: true, server: { select: { blockedWords: true } } } } },

@@ -77,18 +77,32 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   const canPin = msg.senderId === session.user.id || !!member?.isAdmin || conversation?.creatorId === session.user.id;
   if (!canPin) return NextResponse.json({ error: "権限がありません" }, { status: 403 });
 
+  // 2026-12-11 連続スイープ 2141 グループ #8: 上限チェックと更新が非アトミックだった。
+  // 49件の状態で 2件の同時ピン留めが両方ともチェックを通過して 51件になりえた。
+  // members/route.ts と同じく Serializable＋P2034 リトライ (最大3回) で直列化する。
   // 既にピン留め済みのメッセージの再設定は件数に含めない。
-  if (body.pinned && !msg.pinned) {
-    const pinnedCount = await prisma.groupMessage.count({ where: { conversationId: params.id, pinned: true } });
-    if (pinnedCount >= 50) {
-      return NextResponse.json({ error: "ピン留めは1グループにつき50件までです" }, { status: 400 });
+  let updated: any;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      updated = await prisma.$transaction(async (tx) => {
+        if (body.pinned && !msg.pinned) {
+          const pinnedCount = await tx.groupMessage.count({ where: { conversationId: params.id, pinned: true } });
+          if (pinnedCount >= 50) throw new Error("PIN_LIMIT");
+        }
+        return tx.groupMessage.update({
+          where: { id: params.msgId },
+          data: { pinned: body.pinned },
+        });
+      }, { isolationLevel: "Serializable" });
+      break;
+    } catch (e: any) {
+      if (e?.message === "PIN_LIMIT") {
+        return NextResponse.json({ error: "ピン留めは1グループにつき50件までです" }, { status: 400 });
+      }
+      if (e?.code === "P2034" && attempt < 2) continue;
+      throw e;
     }
   }
-
-  const updated = await prisma.groupMessage.update({
-    where: { id: params.msgId },
-    data: { pinned: body.pinned },
-  });
   const view = { ...updated, content: decrypt(updated.content) };
   // 編集と同じく、ブロック関係がある場合は送信者＋ブロック関係の無い
   // メンバー各人の user:<id> 部屋へ送る。ブロック相手がいなければ

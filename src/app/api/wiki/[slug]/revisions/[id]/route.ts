@@ -6,8 +6,8 @@ import { canViewWikiPage, getWikiViewer, wikiAuthorSelect } from "@/lib/wiki";
 
 export async function GET(_req: Request, { params }: { params: Promise<{ slug: string; id: string }> }) {
   const { slug, id } = await params;
-  const page = await prisma.wikiPage.findUnique({ where: { slug }, select: { id: true, status: true, createdById: true } });
-  if (!page) return NextResponse.json({ error: "ページが見つかりません" }, { status: 404 });
+  const page = await prisma.wikiPage.findUnique({ where: { slug }, select: { id: true, status: true, createdById: true, deletedAt: true } });
+  if (!page || page.deletedAt) return NextResponse.json({ error: "ページが見つかりません" }, { status: 404 });
 
   const viewer = await getWikiViewer();
   if (!canViewWikiPage(page, viewer)) {

@@ -22,6 +22,12 @@ export async function GET(req: Request) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   const meId = session.user.id as string;
+  // 2026-12-12 連続スイープ 2341 #13: 取得系にも制限を付ける。
+  // useActivity は表示コンポーネントごとに初回＋フォーカス復帰で
+  // 取得するため、他 GET の 30回/分より緩い 60回/分にする。
+  if (isRateLimited(`presence-activity-get:${meId}`, 60, 60_000)) {
+    return NextResponse.json({ error: "取得回数が多すぎます。少し待ってください" }, { status: 429 });
+  }
   const idsParam = new URL(req.url).searchParams.get("ids") || "";
   const ids = idsParam
     .split(",")

@@ -4,6 +4,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
 import { forbiddenControlChars } from "@/lib/validation";
+import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 
 // GET /api/me/muted-words → 自分のミュートワード一覧
 export async function GET() {
@@ -11,7 +12,9 @@ export async function GET() {
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   // 2026-12-06 連続スイープ 0741 #12: POST と同じ 30回/分のユーザー単位
   // バケットを GET にも付ける (リスト取得の連打で制限を食い潰さないため)。
-  if (isRateLimited(`muted-words:${session.user.id}`, 30, 60_000)) {
+  // 2026-12-12 連続スイープ 2341 #24: GET と POST でバケットを分ける
+  // (取得の連打で追加枠を食い潰さないため)。
+  if (isRateLimited(`muted-words-get:${session.user.id}`, 30, 60_000)) {
     return NextResponse.json({ error: "取得回数が多すぎます。少し待ってください" }, { status: 429 });
   }
   const words = await prisma.mutedWord.findMany({
@@ -30,7 +33,14 @@ export async function POST(req: Request) {
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   // 2026-11-29 連続スイープ 1541 #23: 空・制御文字チェックをレート制限より先に行う。
   // 従来は空送信でも枠を消費していた。
-  const body = await req.json().catch(() => ({}));
+  // 2026-12-12 連続スイープ 2341 #14: parseJsonBody (1MB 上限・413)。
+  let body: any;
+  try {
+    body = (await parseJsonBody(req)) ?? {};
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    throw e;
+  }
   // 2026-11-29 連続スイープ 2341 #33: 上限を超える入力は 400 にする。
   // 従来は slice(0, 100) で黙って切り捨てて保存していたため、ユーザーは
   // 全文が保存されたと思い込んでいた。
@@ -86,7 +96,18 @@ export async function POST(req: Request) {
 export async function DELETE(req: Request) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
-  const body = await req.json().catch(() => ({}));
+  // 2026-12-12 連続スイープ 2341 #14/#24: parseJsonBody 化＋DELETE
+  // にも 30回/分の制限 (従来は無制限)。
+  if (isRateLimited(`muted-words-delete:${session.user.id}`, 30, 60_000)) {
+    return NextResponse.json({ error: "操作が多すぎます。少し待ってください" }, { status: 429 });
+  }
+  let body: any;
+  try {
+    body = (await parseJsonBody(req)) ?? {};
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    throw e;
+  }
   if (typeof body.id !== "string") return NextResponse.json({ error: "指定が不正です" }, { status: 400 });
   await prisma.mutedWord.deleteMany({ where: { id: body.id, userId: session.user.id } });
   return NextResponse.json({ ok: true });

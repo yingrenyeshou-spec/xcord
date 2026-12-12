@@ -35,6 +35,12 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     throw e;
   }
   const folderRaw = typeof body?.folder === "string" ? body.folder.trim().slice(0, 30) : "";
+  // 2026-12-12 連続スイープ 1541 #9: "all" は一覧側で「全フォルダ」の
+  // 予約名 (folder=all) のため、同名フォルダを作るとそのフォルダだけ
+  // 表示できない。大小違い・前後空白 (trim 済み) 含めて拒否する。
+  if (folderRaw.toLowerCase() === "all") {
+    return NextResponse.json({ error: "「all」というフォルダ名は使用できません" }, { status: 400 });
+  }
   // 17:41 11-16 #4: フォルダ名にも制御文字チェックを通す（空なら default）。
   let folder = "default";
   if (folderRaw) {
@@ -81,11 +87,36 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   });
   if (!allowed) return NextResponse.json({ error: "この投稿は表示できません" }, { status: 403 });
 
-  // 17:41 11-16 #1: 並行 POST でも P2002 で 500 にならないよう upsert する。
-  await prisma.bookmark.upsert({
-    where: { userId_postId: { userId, postId } },
-    update: {},
-    create: { userId, postId, folder },
-  });
+  // 2026-12-12 連続スイープ 2341 #36: ブックマーク総数に上限を付ける。
+  // 従来は無制限で、フォルダ件数 API の全件走査も無制限に重くなった。
+  // 上限チェック→作成のレースを防ぐためユーザー単位のアドバイザリ
+  // ロックで直列化し、ロック内で既存確認と件数を数え直す
+  // (リスト作成と同じ方式)。解除・フォルダ移動は上限の対象外
+  // (上の existing 分岐で処理済み)。
+  const BOOKMARK_LIMIT = 10000;
+  try {
+    await prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${"bookmark-create:" + userId}))`;
+      const already = await tx.bookmark.findUnique({
+        where: { userId_postId: { userId, postId } },
+        select: { id: true },
+      });
+      if (!already) {
+        const count = await tx.bookmark.count({ where: { userId } });
+        if (count >= BOOKMARK_LIMIT) throw new Error("BOOKMARK_LIMIT");
+      }
+      // 17:41 11-16 #1: 並行 POST でも P2002 で 500 にならないよう upsert する。
+      await tx.bookmark.upsert({
+        where: { userId_postId: { userId, postId } },
+        update: {},
+        create: { userId, postId, folder },
+      });
+    });
+  } catch (err: any) {
+    if (err?.message === "BOOKMARK_LIMIT") {
+      return NextResponse.json({ error: "ブックマークは 10,000 件までです" }, { status: 400 });
+    }
+    throw err;
+  }
   return NextResponse.json({ bookmarked: true, folder });
 }

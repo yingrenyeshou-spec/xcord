@@ -48,27 +48,41 @@ export function isAllowedPostImageUrl(url: string): boolean {
 // B1 (2026-11-21 01:41 #9): ImageKit の許可判定をホスト一致から、自サイトの
 // IMAGEKIT_URL_ENDPOINT のパス前方一致に変える。ホスト一致だけだと攻撃者自身の
 // 無料 ImageKit アカウントの画像 (https://ik.imagekit.io/<攻撃者のID>/track.png)
-// も通ってしまう。エンドポイント未設定 (ローカル開発・ブラウザ側では env が
-// 見えない) の場合は従来のホスト一致にフォールバックする。
+// も通ってしまう。
+// 2026-12-12 連続スイープ 1741 #4: ブラウザでは非 NEXT_PUBLIC_ の env が
+// 見えず、従来はホスト一致フォールバックに落ちて他アカウントが通っていた。
+// NEXT_PUBLIC_IMAGEKIT_URL_ENDPOINT (画像 URL 自体に含まれる公開情報。
+// Render に IMAGEKIT_URL_ENDPOINT と同じ値を設定しビルド時に埋め込む) を
+// 優先し、サーバー側では従来の IMAGEKIT_URL_ENDPOINT も使う。どちらも
+// 未設定なら自アカウントを特定できないため許可しない (fail-closed)。
+// 注意: NEXT_PUBLIC_ 未設定のままデプロイするとクライアント側で正規の
+// ImageKit 画像 (アバター・投稿画像等) も表示されなくなるため、デプロイ前に
+// Render へ設定すること (Giphy は影響なし)。
 function isOwnImageKitUrl(u: URL): boolean {
-  const endpoint = typeof process !== "undefined" ? process.env?.IMAGEKIT_URL_ENDPOINT : undefined;
-  if (endpoint) {
-    try {
-      const base = new URL(String(endpoint).replace(/\/$/, ""));
-      if (base.protocol !== "https:") return false;
-      const host = u.hostname.toLowerCase().replace(/\.$/, "");
-      if (host !== base.hostname.toLowerCase().replace(/\.$/, "")) return false;
-      // ポートは既定 (443) のみ。:8443 等の別ポートは弾く。
-      if (u.port && u.port !== "443") return false;
-      const basePath = base.pathname.replace(/\/$/, "");
-      if (!basePath) return true; // パス無しエンドポイントはホスト一致まで
-      return u.pathname === basePath || u.pathname.startsWith(basePath + "/");
-    } catch {
-      return false;
+  // NEXT_PUBLIC_ はリテラル参照でないと Next.js がビルド時に埋め込まない。
+  const endpoint =
+    typeof process !== "undefined"
+      ? process.env.NEXT_PUBLIC_IMAGEKIT_URL_ENDPOINT || process.env.IMAGEKIT_URL_ENDPOINT
+      : undefined;
+  if (!endpoint) return false;
+  try {
+    const base = new URL(String(endpoint).replace(/\/$/, ""));
+    if (base.protocol !== "https:") return false;
+    const host = u.hostname.toLowerCase().replace(/\.$/, "");
+    const baseHost = base.hostname.toLowerCase().replace(/\.$/, "");
+    if (host !== baseHost) return false;
+    // ポートは既定 (443) のみ。:8443 等の別ポートは弾く。
+    if (u.port && u.port !== "443") return false;
+    const basePath = base.pathname.replace(/\/$/, "");
+    if (!basePath) {
+      // パス無しエンドポイント: カスタムドメインならホスト一致で自アカウントと
+      // 特定できるが、ik.imagekit.io 等の共有ホストでは特定できないため弾く。
+      return baseHost !== IMAGEKIT_HOST && !baseHost.endsWith(IMAGEKIT_HOST_SUFFIX);
     }
+    return u.pathname === basePath || u.pathname.startsWith(basePath + "/");
+  } catch {
+    return false;
   }
-  const host = u.hostname.toLowerCase().replace(/\.$/, "");
-  return host === IMAGEKIT_HOST || host.endsWith(IMAGEKIT_HOST_SUFFIX);
 }
 
 function isImageKitUrl(url: string): boolean {

@@ -1,7 +1,8 @@
 // POST /api/account/migrate { progress: { [game]: data }, draft?: string }
 // → 一度だけの取り込み。
-// - サーバー側に既に GameProgress 行がある、または
-//   User.progressMigratedAt が設定済みの場合は取り込まず { ok, skipped: true }。
+// - User.progressMigratedAt が設定済みの場合のみ取り込まず
+//   { ok, skipped: true } (2026-12-12 2341 #22 で既存行ありの
+//   全体スキップを廃止し、不足分だけ取り込むようにした)。
 // - 取り込みは各 gameKey につきサーバー側に既存行が無いものだけ入れる (上書きしない)。
 // - 取り込み成功時に progressMigratedAt を設定する
 //   (カラム未着地の間はベストエフォートで、設定できなくても取り込み自体は成功とする)。
@@ -13,15 +14,14 @@ import { isRateLimited } from "@/lib/rateLimit";
 import { forbiddenControlChars } from "@/lib/validation";
 import {
   err,
-  findAccountDraft,
-  getProgressMigratedAt,
   isValidGameKey,
   jsonByteSize,
   MAX_DATA_BYTES,
   MAX_DRAFT_CHARS,
+  MAX_PROGRESS_KEYS,
+  MAX_PROGRESS_TOTAL_BYTES,
   readJsonBody,
   requireUserId,
-  setProgressMigratedAt,
   unauth,
 } from "@/lib/accountSyncServer";
 
@@ -80,39 +80,68 @@ export async function POST(req: Request) {
     return err(400, "draft に制御文字は使用できません");
   }
 
-  // 二重取り込み防止: フラグ設定済み、または既存行ありならスキップ。
-  const migratedAt = await getProgressMigratedAt(userId);
-  const existingCount = await prisma.gameProgress.count({ where: { userId } });
-  if (migratedAt || existingCount > 0) {
-    return NextResponse.json({ ok: true, skipped: true });
-  }
-
-  // 既存行が無いものだけ入れる (競合時は skipDuplicates で二重挿入を防ぐ)。
+  // 2026-12-12 連続スイープ 2341 #22: アドバイザリロック＋単一 Tx で
+  // 取り込む。従来は「既存行が1件でもあれば全体スキップ」＋非原子的で、
+  // 部分失敗 (進捗だけ入って下書きが入らない等) の後は既存行があるため
+  // 再送しても永久に取り込まれなかった。フラグ設定済みのときだけ
+  // スキップし、既存キーは上書きせず不足分だけ入れる。フラグ設定も
+  // 同じ Tx 内で行い、途中失敗時は全部ロールバックして再送できる。
   const entries = Object.entries(progress);
-  let imported = 0;
-  if (entries.length > 0) {
-    const result = await prisma.gameProgress.createMany({
-      data: entries.map(([game, data]) => ({
-        userId,
-        game,
-        data: data as never,
-      })),
-      skipDuplicates: true,
-    });
-    imported = result.count;
-  }
-
-  let draftImported = false;
-  if (typeof draft === "string" && draft !== "") {
-    const existingDraft = await findAccountDraft(userId);
-    if (!existingDraft) {
-      await prisma.postDraft.create({
-        data: { userId, content: draft, isAuto: true },
-      });
-      draftImported = true;
+  const result = await prisma.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${"account-migrate:" + userId}))`;
+    let migratedAt: Date | null = null;
+    try {
+      const rows = await tx.$queryRaw<Array<{ progressMigratedAt: Date | null }>>`
+        SELECT "progressMigratedAt" FROM "User" WHERE id = ${userId}`;
+      migratedAt = rows[0]?.progressMigratedAt ?? null;
+    } catch {
+      migratedAt = null;
     }
-  }
+    if (migratedAt) return { skipped: true, imported: 0, draftImported: false, flagSet: true };
 
-  const flagSet = await setProgressMigratedAt(userId);
-  return NextResponse.json({ ok: true, skipped: false, imported, draftImported, flagSet });
+    const existingRows = await tx.$queryRaw<Array<{ game: string; bytes: number }>>`
+      SELECT game, octet_length(data::text) AS bytes FROM "GameProgress" WHERE "userId" = ${userId}`;
+    const existingGames = new Set(existingRows.map((r) => r.game));
+    let totalBytes = existingRows.reduce((sum, r) => sum + Number(r.bytes || 0), 0);
+    let keyCount = existingRows.length;
+    // 2341 #11: キー数・総量の上限を超える分は取り込まない。
+    const toImport: { userId: string; game: string; data: never }[] = [];
+    for (const [game, data] of entries) {
+      if (existingGames.has(game)) continue;
+      const bytes = jsonByteSize(data);
+      if (keyCount >= MAX_PROGRESS_KEYS) break;
+      if (totalBytes + bytes > MAX_PROGRESS_TOTAL_BYTES) continue;
+      toImport.push({ userId, game, data: data as never });
+      existingGames.add(game);
+      keyCount += 1;
+      totalBytes += bytes;
+    }
+    let imported = 0;
+    if (toImport.length > 0) {
+      const created = await tx.gameProgress.createMany({ data: toImport, skipDuplicates: true });
+      imported = created.count;
+    }
+
+    let draftImported = false;
+    if (typeof draft === "string" && draft !== "") {
+      const existingDraft = await tx.postDraft.findFirst({
+        where: { userId, isAuto: true },
+        select: { id: true },
+      });
+      if (!existingDraft) {
+        await tx.postDraft.create({ data: { userId, content: draft, isAuto: true } });
+        draftImported = true;
+      }
+    }
+
+    let flagSet = false;
+    try {
+      await tx.$executeRaw`UPDATE "User" SET "progressMigratedAt" = NOW() WHERE id = ${userId}`;
+      flagSet = true;
+    } catch {
+      flagSet = false;
+    }
+    return { skipped: false, imported, draftImported, flagSet };
+  });
+  return NextResponse.json({ ok: true, ...result });
 }

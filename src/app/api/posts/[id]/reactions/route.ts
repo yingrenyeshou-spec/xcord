@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { canInteractWithPost } from "@/lib/postAccess";
+import { requireAdminSession } from "@/lib/requireAdmin";
 
 export async function GET(req: Request, context: { params: Promise<{ id: string }> }) {
   const params = await context.params;
@@ -22,7 +23,8 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
   // 従来は誰でも最大 100 人のリアクター一覧が読めていた。
   const allowed = await canInteractWithPost({
     meId: session.user.id,
-    isAdmin: !!session.user.isAdmin,
+    // 2026-12-12 連続スイープ 1941 #4: JWT クレームは降格後も残るため DB 再確認。
+    isAdmin: session.user.isAdmin ? !!(await requireAdminSession()) : false,
     authorId: post.authorId,
     visibility: post.visibility,
     authorPrivate: post.author?.isPrivate,

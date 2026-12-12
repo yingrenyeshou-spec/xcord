@@ -7,6 +7,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
+import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 
 const MAX_CLOSE_FRIENDS = 100;
 
@@ -49,7 +50,14 @@ export async function POST(req: Request) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
 
-  const body = await req.json().catch(() => ({}));
+  // 2026-12-12 連続スイープ 2341 #14: parseJsonBody (1MB 上限・413)。
+  let body: any;
+  try {
+    body = (await parseJsonBody(req)) ?? {};
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    throw e;
+  }
   const username = String(body.username || "").trim().toLowerCase();
   const userId = typeof body.userId === "string" ? body.userId : null;
   if (!username && !userId) return NextResponse.json({ error: "username か userId が必要です" }, { status: 400 });

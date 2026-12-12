@@ -62,24 +62,27 @@ export async function POST(req: Request, context: { params: Promise<{ userId: st
   // 承認前の DM は受信者側のリアクションを送らない。受信者がリアクションすると
   // 申請者にやり取りの気配が伝わってしまうため (送信者本人のリアクションは
   // 履歴 GET と同じく許可する)。
-  const incomingPending = await prisma.dMRequest.findFirst({
-    where: { fromUserId: partnerId, toUserId: userId, status: "pending" },
-    select: { id: true },
-  });
-  if (incomingPending) return NextResponse.json({ error: "メッセージ申請の承認が必要です" }, { status: 403 });
+  // 2026-12-12 連続スイープ 0541 DM #4: 履歴 GET と同じく、受信者が
+  // 送信者をフォロー中なら pending 行が残っていても申請不要のため
+  // リアクションを止めない（従来は pending の有無だけで止めていた）。
+  const [incomingPending, followsSender] = await Promise.all([
+    prisma.dMRequest.findFirst({
+      where: { fromUserId: partnerId, toUserId: userId, status: "pending" },
+      select: { id: true },
+    }),
+    prisma.follow.findUnique({
+      where: { followerId_followingId: { followerId: userId, followingId: partnerId } },
+      select: { followerId: true },
+    }),
+  ]);
+  if (incomingPending && !followsSender) return NextResponse.json({ error: "メッセージ申請の承認が必要です" }, { status: 403 });
   // 2026-12-07 連続スイープ 0541 #3: 却下済み（declined-hidden）の会話では
   // リアクションできない。履歴 GET と同じく、閲覧者（自分）が相手を
   // フォロー中なら申請不要のため除外する（dm/[userId]/route.ts の
   // followsSender と同じ判定）。declinedHiddenPartnerIds は両方向の却下行
   // を見るため、自分が却下した相手・相手が自分を却下した場合の両方を扱う。
   // 却下状態が漏れないよう 404 で返す。
-  const [declinedHidden, followsSender] = await Promise.all([
-    declinedHiddenPartnerIds(userId),
-    prisma.follow.findUnique({
-      where: { followerId_followingId: { followerId: userId, followingId: partnerId } },
-      select: { followerId: true },
-    }),
-  ]);
+  const declinedHidden = await declinedHiddenPartnerIds(userId);
   if (declinedHidden.includes(partnerId) && !followsSender) {
     return NextResponse.json({ error: "メッセージが見つかりません" }, { status: 404 });
   }

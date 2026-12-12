@@ -48,17 +48,43 @@ export async function PUT(req: Request) {
   if (!forbiddenControlChars.test(body.content)) {
     return err(400, "content に制御文字は使用できません");
   }
+  const content: string = body.content;
 
-  const existing = await findAccountDraft(userId);
-  if (existing) {
-    await prisma.postDraft.update({
-      where: { id: existing.id },
-      data: { content: body.content },
-    });
-  } else {
-    await prisma.postDraft.create({
-      data: { userId, content: body.content, isAuto: true },
-    });
+  // 2026-12-12 連続スイープ 1941 #6: 空文字は自動下書きの削除として扱う。
+  // 従来は content だけ空にして行を残す／空行を新規作成していたため、
+  // 投稿のたびに「(本文なし)」の自動下書きが残り、消した添付・投票・
+  // 追加分 (images/pollDraft/extrasDraft) が復元できてしまっていた。
+  // 対象は isAuto=true の自動下書き行のみで、手動下書き (isAuto=false) は
+  // 消さない。重複した自動行があっても残らないよう deleteMany で消す。
+  if (body.content === "") {
+    await prisma.postDraft.deleteMany({ where: { userId, isAuto: true } });
+    return NextResponse.json({ ok: true });
   }
+
+  // 2026-12-12 連続スイープ 2341 #22: find→create の競合で自動下書きが
+  // 複数行できていた (userId+isAuto に unique が無い)。ユーザー単位の
+  // アドバイザリロックで直列化した Tx 内で読み直してから書く。
+  // 既に重複行がある場合は最新行を更新し、他は消して1件に戻す。
+  await prisma.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${"account-draft:" + userId}))`;
+    const rows = await tx.postDraft.findMany({
+      where: { userId, isAuto: true },
+      orderBy: { updatedAt: "desc" },
+      select: { id: true },
+    });
+    if (rows.length > 0) {
+      await tx.postDraft.update({
+        where: { id: rows[0].id },
+        data: { content },
+      });
+      if (rows.length > 1) {
+        await tx.postDraft.deleteMany({ where: { id: { in: rows.slice(1).map((r) => r.id) } } });
+      }
+    } else {
+      await tx.postDraft.create({
+        data: { userId, content, isAuto: true },
+      });
+    }
+  });
   return NextResponse.json({ ok: true });
 }

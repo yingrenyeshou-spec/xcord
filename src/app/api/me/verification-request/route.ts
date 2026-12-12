@@ -4,6 +4,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
 import { forbiddenControlChars } from "@/lib/validation";
+import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 
 // 認証バッジの申請（B-48）。自分の申請状態の確認と新規申請。
 export async function GET() {
@@ -44,7 +45,14 @@ export async function POST(req: Request) {
   // 2026-11-29 連続スイープ 0741 #8: reason の必須・制御文字チェックは
   // レート制限より先に行う。従来は空の申請でも 400 になる前に枠を消費し、
   // 空送信 3 回で当日は正しい申請もできなくなっていた。
-  const body = await req.json().catch(() => ({}));
+  // 2026-12-12 連続スイープ 2341 #14: parseJsonBody (1MB 上限・413)。
+  let body: any;
+  try {
+    body = (await parseJsonBody(req)) ?? {};
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    throw e;
+  }
   // 2026-11-29 連続スイープ 1541 #24: reason は文字列を要求する。従来は
   // String() 強制で reason: 12345 が "12345"、{} が "[object Object]" として正規の申請
   // として保存されていた。空文字・配列は従来どおり 400。

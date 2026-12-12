@@ -19,7 +19,8 @@ export default function MutedWordsManager() {
   const [error, setError] = useState("");
   // 2026-12-10 連続スイープ 0741 #10: 追加・削除中の連打ガード。
   const [busy, setBusy] = useState(false);
-  const [removingId, setRemovingId] = useState<string | null>(null);
+  // 2026-12-12 連続スイープ 2341 #24: 行単位の集合にする。
+  const [removingIds, setRemovingIds] = useState<Set<string>>(new Set());
   const words: any[] = data?.words || [];
 
   const add = async () => {
@@ -50,9 +51,9 @@ export default function MutedWordsManager() {
   };
 
   const remove = async (id: string) => {
-    if (removingId) return;
+    if (removingIds.has(id)) return;
     setError("");
-    setRemovingId(id);
+    setRemovingIds((prev) => new Set(prev).add(id));
     try {
       const res = await fetch("/api/me/muted-words", {
         method: "DELETE",
@@ -68,7 +69,7 @@ export default function MutedWordsManager() {
     } catch {
       setError("通信に失敗しました。もう一度お試しください");
     } finally {
-      setRemovingId(null);
+      setRemovingIds((prev) => { const next = new Set(prev); next.delete(id); return next; });
     }
   };
 
@@ -84,7 +85,7 @@ export default function MutedWordsManager() {
           maxLength={100}
           placeholder="ミュートする単語"
           disabled={busy}
-          onKeyDown={(e) => { if (e.key === "Enter") add(); }}
+          onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) add(); }}
         />
         <button className="btn disabled:opacity-50" onClick={add} disabled={busy || !word.trim()}>{busy ? "追加中…" : "追加"}</button>
       </div>
@@ -96,7 +97,7 @@ export default function MutedWordsManager() {
           {words.map((w) => (
             <span key={w.id} className="inline-flex items-center gap-1 px-2 py-1 rounded-full bg-tertiary text-sm">
               {w.word}
-              <button onClick={() => remove(w.id)} disabled={removingId === w.id} aria-label={`${w.word} を削除`} className="text-muted hover:text-primary disabled:opacity-50">
+              <button onClick={() => remove(w.id)} disabled={removingIds.has(w.id)} aria-label={`${w.word} を削除`} className="text-muted hover:text-primary disabled:opacity-50">
                 <X size={13} />
               </button>
             </span>

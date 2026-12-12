@@ -3,7 +3,7 @@
 import { useState } from "react";
 import Link from "next/link";
 import useSWR from "swr";
-import { BookOpen, Eye, Plus, Search } from "lucide-react";
+import { BookOpen, Eye, Plus, Search, Trophy } from "lucide-react";
 import { useMe } from "@/hooks/useSharedData";
 import WikiAiDraftButton from "@/components/WikiAiDraftButton";
 import { formatWikiDate, wikiFetcher, type WikiPageSummary } from "./wikiTypes";
@@ -33,13 +33,15 @@ export default function WikiListPage() {
   const [extraPages, setExtraPages] = useState<WikiPageSummary[]>([]);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
+  const [loadMoreError, setLoadMoreError] = useState(false);
 
-  const { data, error } = useSWR(
+  const { data, error, mutate } = useSWR(
     buildUrl(q, sort),
     async (url: string) => {
       const res = await wikiFetcher(url);
       setExtraPages([]);
       setNextCursor(res?.nextCursor ?? null);
+      setLoadMoreError(false);
       return res;
     },
   );
@@ -52,13 +54,14 @@ export default function WikiListPage() {
   async function loadMore() {
     if (!nextCursor || loadingMore) return;
     setLoadingMore(true);
+    setLoadMoreError(false);
     try {
       const res = await wikiFetcher(buildUrl(q, sort, nextCursor));
       const more: WikiPageSummary[] = Array.isArray(res?.pages) ? res.pages : [];
       setExtraPages((prev) => [...prev, ...more]);
       setNextCursor(res?.nextCursor ?? null);
     } catch {
-      // 失敗時はそのまま（「もっと見る」を押し直せる）
+      setLoadMoreError(true);
     } finally {
       setLoadingMore(false);
     }
@@ -70,10 +73,17 @@ export default function WikiListPage() {
         <BookOpen size={20} />
         <h1 className="text-xl font-bold">Wiki</h1>
         <span className="flex-1" />
+        <Link
+          href="/wiki/editors"
+          className="inline-flex items-center gap-1 rounded-full border border-app px-3 py-2.5 text-sm font-bold hover:bg-tertiary"
+        >
+          <Trophy size={14} />
+          編集者ランキング
+        </Link>
         {me && (
           <Link
             href="/wiki/new"
-            className="inline-flex items-center gap-1 rounded-full bg-accent text-white text-sm font-bold px-3 py-1.5"
+            className="btn-accent inline-flex items-center gap-1 rounded-full text-sm font-bold px-3 py-2.5"
           >
             <Plus size={15} />
             新規作成
@@ -97,13 +107,13 @@ export default function WikiListPage() {
             value={qInput}
             onChange={(e) => setQInput(e.target.value)}
             placeholder="記事を検索"
-            className="w-full bg-transparent py-2 text-sm outline-none"
+            className="w-full bg-transparent py-2.5 text-sm outline-none"
           />
         </div>
         <select
           value={sort}
           onChange={(e) => setSort(e.target.value as SortKey)}
-          className="rounded-full border border-app bg-secondary px-3 py-2 text-sm outline-none"
+          className="rounded-full border border-app bg-secondary px-3 py-2.5 text-sm outline-none"
           aria-label="並び替え"
         >
           {(Object.keys(SORT_LABEL) as SortKey[]).map((k) => (
@@ -114,8 +124,21 @@ export default function WikiListPage() {
         </select>
       </form>
 
+      {data && !error && (
+        <p className="mt-3 text-xs text-muted">{pages.length}件表示中</p>
+      )}
+
       {error ? (
-        <p className="mt-4 text-sm text-muted">読み込みに失敗しました</p>
+        <div className="mt-4">
+          <p className="text-sm text-error">読み込みに失敗しました</p>
+          <button
+            type="button"
+            onClick={() => void mutate()}
+            className="mt-2 rounded-full border border-app px-4 py-2.5 text-sm font-bold hover:bg-tertiary"
+          >
+            もう一度試す
+          </button>
+        </div>
       ) : !data ? (
         <p className="mt-4 text-sm text-muted">読み込み中…</p>
       ) : pages.length === 0 ? (
@@ -148,12 +171,15 @@ export default function WikiListPage() {
               </li>
             ))}
           </ul>
+          {loadMoreError && (
+            <p className="mt-4 text-sm text-error">読み込みに失敗しました。もう一度お試しください</p>
+          )}
           {nextCursor && (
             <button
               type="button"
               onClick={loadMore}
               disabled={loadingMore}
-              className="mt-4 w-full rounded-full border border-app py-2 text-sm font-bold hover:bg-tertiary disabled:opacity-50"
+              className="mt-4 w-full rounded-full border border-app py-2.5 text-sm font-bold hover:bg-tertiary disabled:opacity-50"
             >
               {loadingMore ? "読み込み中…" : "もっと見る"}
             </button>

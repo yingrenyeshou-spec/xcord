@@ -26,6 +26,8 @@ export type WikiPageDetail = {
   updatedAt: string;
   author: WikiAuthor;
   lastEditor?: WikiAuthor | null;
+  isProtected?: boolean;
+  canProtect?: boolean;
 };
 
 export type WikiRevision = {
@@ -42,6 +44,12 @@ export type WikiRevisionDetail = {
   editSummary?: string | null;
   editor: WikiAuthor;
   createdAt: string;
+};
+
+export type WikiRevisionsResponse = {
+  revisions: WikiRevision[];
+  nextCursor?: string | null;
+  totalCount?: number;
 };
 
 export const wikiFetcher = async (url: string) => {

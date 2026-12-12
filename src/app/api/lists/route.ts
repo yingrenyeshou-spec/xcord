@@ -5,6 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
 import { userListCreateSchema } from "@/lib/validation";
 import { prismaErrorResponse } from "@/lib/apiErrors";
+import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 
 // P2-3: ユーザーリスト (X のリスト相当)。
 // リストもメンバーも所有者だけが見られる (公開リストは作らない)。
@@ -40,7 +41,16 @@ export async function POST(req: Request) {
   if (isRateLimited(`list:create:${session.user.id}`, 10, 60_000)) {
     return NextResponse.json({ error: "作成回数が多すぎます。少し待ってください" }, { status: 429 });
   }
-  const parsed = userListCreateSchema.safeParse(await req.json().catch(() => null));
+  // 2026-12-12 日次 #13: 生 req.json() を parseJsonBody に寄せる (1MB 上限・413)。
+  // DM ルートと同じ方式。
+  let rawBody: unknown;
+  try {
+    rawBody = await parseJsonBody(req);
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    throw e;
+  }
+  const parsed = userListCreateSchema.safeParse(rawBody ?? null);
   if (!parsed.success) return NextResponse.json({ error: "入力内容が不正です" }, { status: 400 });
   // 2026-11-21 B2 (0741 #8): 50 件上限のチェック→作成のレースを防ぐため、
   // ユーザー単位のアドバイザリロックで直列化してから件数を数え直す

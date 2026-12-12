@@ -33,7 +33,7 @@ export async function GET(req: Request) {
     SELECT "slug", "title", "summary", "viewCount",
       LENGTH("content") AS "charCount", "updatedAt"
     FROM "WikiPage"
-    WHERE "status" = 'published'
+    WHERE "status" = 'published' AND "deletedAt" IS NULL
     ORDER BY ("viewCount" + LENGTH("content") / 100.0) DESC, "id" DESC
     LIMIT ${limit}
   `);

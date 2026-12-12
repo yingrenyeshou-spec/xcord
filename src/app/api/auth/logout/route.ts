@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { isSameOriginRequest } from "@/lib/sameOrigin";
+import { isJsonBodyTooLargeError, parseJsonBody } from "@/lib/safeJson";
 
 // POST /api/auth/logout — 現在のセッション (LoginSession 行) を無効化する。
 // JWT 自体はクライアントの Cookie 削除だけでは失効せず、maxAge (30日) まで
@@ -28,6 +29,27 @@ export async function POST(req: NextRequest) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ ok: true });
   const userId = session.user.id;
+  // 2026-12-12 連続スイープ 1541 #1: クライアントが切り離したこの端末の
+  // プッシュ購読 endpoint が渡されたら、サーバー行も削除する
+  // (クライアント側 DELETE が失敗した場合の手当て)。自分の行のみ。
+  // body 無し・不正 JSON は従来どおり無視する。
+  // 2026-12-12 連続スイープ 1741 #7: 生 req.json() はチャンク転送で
+  // ミドルウェアの Content-Length 上限を回避でき無制限に読めてしまうため、
+  // parseJsonBody の小さい上限 (8KiB。pushEndpoint は最大2048字) で読む。
+  // 上限超過 (JsonBodyTooLargeError)・パース失敗 (null) は無視して
+  // ログアウト自体は続行する。
+  try {
+    const body = (await parseJsonBody(req, 8192).catch((e) => {
+      if (isJsonBodyTooLargeError(e)) return null;
+      throw e;
+    })) as { pushEndpoint?: unknown } | null;
+    const pushEndpoint = typeof body?.pushEndpoint === "string" ? body.pushEndpoint.trim() : "";
+    if (pushEndpoint && pushEndpoint.length <= 2048) {
+      await prisma.pushSubscription
+        .deleteMany({ where: { userId, endpoint: pushEndpoint } })
+        .catch(() => {});
+    }
+  } catch {}
   const sid = (session.user as any).sid as string | undefined;
   let deviceId: string | null | undefined;
   if (sid) {

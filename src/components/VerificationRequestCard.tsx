@@ -13,7 +13,7 @@ const fetcher = async (url: string) => {
 
 // 認証バッジの申請カード（B-48）。設定ページのプライバシータブに置く。
 export default function VerificationRequestCard() {
-  const { data, error: loadError, mutate } = useSWR<any>("/api/me/verification-request", fetcher, { shouldRetryOnError: false });
+  const { data, error: loadError, mutate, isLoading } = useSWR<any>("/api/me/verification-request", fetcher, { shouldRetryOnError: false });
   const [reason, setReason] = useState("");
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -32,7 +32,9 @@ export default function VerificationRequestCard() {
   const reapplyBlocked = request?.status === "rejected" && reapplyInDays > 0;
 
   const submit = async () => {
-    if (!reason.trim()) return;
+    // 2026-12-12 連続スイープ 2341 #24: 状態読込前・送信中は送らない
+    // (審査中かどうか分からないまま二重申請しない)。
+    if (!reason.trim() || submitting || !data) return;
     setError("");
     setSubmitting(true);
     // 2026-11-30 連続スイープ 2341 #6: try/finally 化する。従来は素の
@@ -74,6 +76,10 @@ export default function VerificationRequestCard() {
           </div>
           <div className="text-sm text-muted whitespace-pre-wrap break-words">申請理由：{request.reason}</div>
         </div>
+      ) : isLoading || !data ? (
+        // 2026-12-12 連続スイープ 2341 #24: 読込中は「未申請」フォームを
+        // 出さない。従来は読込中も申請フォームが出て二重申請できた。
+        <div className="text-sm text-muted">読み込み中…</div>
       ) : loadError ? null : (
         // 2026-11-30 連続スイープ 2341 #25: 読込失敗時はフォームを出さない。
         // 従来は data が undefined のため申請フォームの分岐に落ち、審査中か

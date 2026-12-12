@@ -23,6 +23,13 @@ import { isJsonBodyTooLargeError, parseJsonBody } from "./safeJson";
 export const GAME_KEY_RE = /^[a-z0-9-_]{1,64}$/;
 // data JSON 1件あたりの上限 (バイト)。
 export const MAX_DATA_BYTES = 256 * 1024;
+// 2026-12-12 連続スイープ 2341 #11: 1ユーザーあたりの進捗キー数・
+// 総量の上限。クライアントの正規キーは 11 件 (accountSync.ts の
+// GameKey) で各セーブは数KB程度のため、100件・合計4MBあれば通常
+// 利用は壊れない。従来はキー任意・無制限で約150MB/時の DB 肥大化が
+// 可能だった。
+export const MAX_PROGRESS_KEYS = 100;
+export const MAX_PROGRESS_TOTAL_BYTES = 4 * 1024 * 1024;
 // 下書き content の上限 (文字数)。投稿の500字制限はユーザー決定で撤廃方針の
 // ため、ここでは 5000字まで受け付ける (500字制限はかけない)。
 export const MAX_DRAFT_CHARS = 5000;

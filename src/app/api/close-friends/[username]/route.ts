@@ -9,6 +9,11 @@ export async function GET(_req: Request, context: { params: Promise<{ username: 
   const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ isClose: false });
+  // 2026-12-12 連続スイープ 2341 #13: 状態確認にも 30回/分の制限
+  // (解除側と同じ値、別バケット)。
+  if (isRateLimited(`close-friend-get:${session.user.id}`, 30, 60_000)) {
+    return NextResponse.json({ error: "取得回数が多すぎます。少し待ってください" }, { status: 429 });
+  }
   const target = await prisma.user.findUnique({ where: { username: params.username.toLowerCase() }, select: { id: true } });
   if (!target) return NextResponse.json({ isClose: false });
   const rel = await prisma.closeFriend.findUnique({

@@ -92,7 +92,9 @@ export async function POST(req: Request) {
           type: "announcement",
           actorId: session.user.id,
           entityId: post.id,
-          preview: content,
+          // 2026-12-12 連続スイープ 0741 #5: DB行と同じ140字に切る。
+          // 従来は全文で、バナー／OS通知だけ全文が出ていた。
+          preview: content.slice(0, 140),
           actor: {
             id: post.author.id,
             username: post.author.username,

@@ -15,6 +15,12 @@ export async function GET(_req: Request, context: { params: Promise<{ userId: st
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   const me = session.user.id;
+  // 2026-12-12 連続スイープ 2141 DM #13: グループ版 GET と同じく
+  // ユーザー単位 30回/分。従来は無制限だった。キーは POST の
+  // dm-privacy (10回/分) と分け、取得で変更枠を食わないようにする。
+  if (isRateLimited(`dm-privacy-get:${me}`, 30, 60_000)) {
+    return NextResponse.json({ error: "取得回数が多すぎます。少し待ってください" }, { status: 429 });
+  }
   const partner = await prisma.user.findUnique({ where: { id: params.userId }, select: { id: true } });
   if (!partner) return NextResponse.json({ error: "ユーザーが見つかりません" }, { status: 404 });
   const setting = await prisma.dMNotifySetting.findUnique({

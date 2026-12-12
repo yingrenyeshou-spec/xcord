@@ -44,17 +44,21 @@ export function canViewWikiPage(
 
 /**
  * ページを編集できるかどうか。draft は作成者本人・管理者のみ、
- * published はログインユーザー全員可。
+ * published はログインユーザー全員可。ただし 2026-12-11 Wiki 改善
+ * 第1波から、published かつ isProtected のページは管理者のみ編集可。
  * 荒らし対策は将来の版管理・差し戻しで対応する (現状は全 revision を
  * 残すため、悪意ある編集もいつでも差し戻せる)。
  */
 export function canEditWikiPage(
-  page: { status: string; createdById: string },
+  page: { status: string; createdById: string; isProtected?: boolean },
   viewer: WikiViewer,
 ): boolean {
   if (!viewer.userId) return false;
   if (page.status === "draft") {
     return viewer.isAdmin || page.createdById === viewer.userId;
+  }
+  if (page.isProtected) {
+    return viewer.isAdmin;
   }
   return true;
 }

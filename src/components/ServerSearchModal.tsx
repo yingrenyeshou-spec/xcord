@@ -50,9 +50,14 @@ export default function ServerSearchModal({ serverId, initialQuery = "", onClose
       setResults((prev) => (before ? [...prev, ...(data.results || [])] : data.results || []));
       setHasMore(!!data.hasMore);
       setSearched(true);
-    } catch {
+    } catch (err) {
       if (seq !== loadSeqRef.current) return;
-      setError("検索に失敗しました。通信環境を確認してもう一度お試しください。");
+      // 2026-12-12 日次 検索 #6: API の 400 文言（from: のタイプミス・
+      // 未対応演算子・不正日付）をそのまま出す。従来は固定文言に置き換えて
+      // いたため、入力ミスが通信障害に見えた（探索ページの fetcher と同型）。
+      // 通信障害時（err.message が空・Failed to fetch 等）は従来の文言に落とす。
+      const msg = err instanceof Error ? err.message : "";
+      setError(msg && !/failed to fetch/i.test(msg) && !/^network ?error/i.test(msg) ? msg : "検索に失敗しました。通信環境を確認してもう一度お試しください。");
     } finally {
       if (seq === loadSeqRef.current) setLoading(false);
     }
@@ -77,7 +82,7 @@ export default function ServerSearchModal({ serverId, initialQuery = "", onClose
           <input
             autoFocus
             className="input flex-1"
-            placeholder="サーバー内を検索...（from:名前 has:image before:2026-01-01）"
+            placeholder="サーバー内を検索...（from:名前 has:image / voice since:2026-01-01）"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => { if (e.key === "Escape") onClose(); }}
@@ -85,7 +90,7 @@ export default function ServerSearchModal({ serverId, initialQuery = "", onClose
           <button onClick={onClose} className="text-muted hover:text-primary" aria-label="閉じる"><X size={18} /></button>
         </div>
         <div className="px-4 py-2 text-xs text-muted border-b border-app">
-          演算子: <code>from:ユーザー名</code> <code>has:image / video / file / link</code> <code>before:YYYY-MM-DD</code> <code>after:YYYY-MM-DD</code>
+          演算子: <code>from:ユーザー名</code> <code>has:image / video / file / link / voice</code> <code>before:YYYY-MM-DD</code> <code>after:YYYY-MM-DD</code> <code>since:YYYY-MM-DD</code> <code>until:YYYY-MM-DD</code>
         </div>
         <div className="max-h-[55vh] overflow-y-auto p-2">
           {loading && results.length === 0 && <div className="text-sm text-muted text-center py-6">検索中…</div>}

@@ -4,11 +4,16 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
 import { safeText } from "@/lib/validation";
+import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 
 // GET /api/me/saved-searches → 保存した検索一覧（新しい順）
 export async function GET() {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  // 2026-12-12 連続スイープ 2341 #24: GET にも 30回/分の制限。
+  if (isRateLimited(`saved-search:get:${session.user.id}`, 30, 60_000)) {
+    return NextResponse.json({ error: "取得回数が多すぎます。少し待ってください" }, { status: 429 });
+  }
   const saved = await prisma.savedSearch.findMany({
     where: { userId: session.user.id },
     orderBy: { createdAt: "desc" },
@@ -23,7 +28,14 @@ export async function POST(req: Request) {
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   // 2026-11-29 連続スイープ 1541 #23: 空・制御文字チェックをレート制限より先に行う。
   // 従来は空送信でも枠を消費していた（10回/分のため空送信 10 回で正規の保存が 1 分間できなくなった）。
-  const body = await req.json().catch(() => ({}));
+  // 2026-12-12 連続スイープ 2341 #14: parseJsonBody (1MB 上限・413)。
+  let body: any;
+  try {
+    body = (await parseJsonBody(req)) ?? {};
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    throw e;
+  }
   // 2026-11-21 B2 (0741 #6): 検索自体が大文字小文字を区別しないため、
   // 保存時も小文字に正規化する ("IVE" と "ive" の二重保存を防ぐ)。
   // 既存の混在表記の行も拾えるよう、重複判定は insensitive で行う。

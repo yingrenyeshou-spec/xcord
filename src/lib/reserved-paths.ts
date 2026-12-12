@@ -33,6 +33,31 @@ export function isReservedTopLevelPath(segment: string): boolean {
   return RESERVED_TOP_LEVEL_PATHS.includes(segment.toLowerCase());
 }
 
+// 2026-12-12 連続スイープ 2341 #23: username として使えない予約語。
+// トップレベルルートと衝突する名前 (admin / support 等) に加え、
+// 特殊メンション・システム系の名前を弾く。登録・改名の両方で使う。
+export const RESERVED_USERNAMES = [
+  ...RESERVED_TOP_LEVEL_PATHS,
+  "everyone",
+  "here",
+  "system",
+  "official",
+  "xcord",
+  "help",
+  "moderator",
+  "staff",
+  "root",
+  "null",
+  "undefined",
+  "anonymous",
+  "deleted",
+  "user",
+];
+
+export function isReservedUsername(username: string): boolean {
+  return RESERVED_USERNAMES.includes(username.toLowerCase());
+}
+
 // 招待リンクの OGP 用: クローラ (X / Discord / LINE) は Cookie を持たないため、
 // 未認証のままだと middleware の /login リダイレクトでプレビューが出ない。
 // 認証なしで通してよいのは招待の着地ページだけ:

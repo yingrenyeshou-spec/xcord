@@ -5,7 +5,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { generateAvailableInviteCode } from "@/lib/server-invites";
 import { checkRateLimited } from "@/lib/rateLimitRedis";
-import { canViewChannel } from "@/lib/permissions";
+import { canViewChannel, canSendInChannel, hasServerPermission } from "@/lib/permissions";
 import { pushServerEvent, pushUserEvent } from "@/lib/realtimeNotify";
 import { nextServerPosition } from "@/lib/serverPosition";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
@@ -34,7 +34,21 @@ export async function GET() {
     memberships.map((m) => {
       const isOwner = m.server.ownerId === session.user.id;
       const roles = m.roles.map((r) => r.role);
-      const channels = m.server.channels.filter((c) => canViewChannel(c, { isOwner, roles, serverMemberId: m.id }));
+      // 2026-12-12 連続スイープ 0341 #5: 送信モーダルが送信できないチャンネル
+      // (お知らせ／SEND_MESSAGES 拒否) を出さないための canSend フラグ。
+      // 判定は src/app/api/channels/[id]/messages/route.ts の POST の 403 条件
+      // と同型 (SEND_MESSAGES 上書き拒否＋お知らせは MANAGE_MESSAGES 保持者のみ)。
+      // タイムアウト／スローモード／認証レベルは一時的な条件のため含めない。
+      const channels = m.server.channels
+        .filter((c) => canViewChannel(c, { isOwner, roles, serverMemberId: m.id }))
+        .map((c) => ({
+          ...c,
+          canSend:
+            canSendInChannel(
+              { allowedRoles: c.allowedRoles, allowedMembers: c.allowedMembers },
+              { isOwner, roles, serverMemberId: m.id }
+            ) && (!c.isAnnouncement || hasServerPermission("MANAGE_MESSAGES", { isOwner, roles })),
+        }));
       // P2-4: レールの並び替え・フォルダ表示用に membership の情報も返す。
       return { ...m.server, channels, role: m.role, folderId: m.folderId, position: m.position };
     })

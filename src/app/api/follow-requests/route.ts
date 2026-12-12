@@ -38,10 +38,16 @@ export async function GET(req: Request) {
   const blockedIds = Array.from(
     new Set(blocks.map((b) => (b.blockerId === meId ? b.blockedId : b.blockerId)))
   );
+  // 2026-12-12 連続スイープ 2341 #20: ミュートした相手の申請も一覧に
+  // 出さない (ブロックのみ除外されていた)。
+  const mutes = await prisma.mute
+    .findMany({ where: { muterId: meId }, select: { mutedId: true } })
+    .catch(() => [] as { mutedId: string }[]);
+  const excludedIds = Array.from(new Set([...blockedIds, ...mutes.map((m) => m.mutedId)]));
   const where: any = {
     targetId: meId,
     status: "pending",
-    ...(blockedIds.length > 0 ? { requesterId: { notIn: blockedIds } } : {}),
+    ...(excludedIds.length > 0 ? { requesterId: { notIn: excludedIds } } : {}),
   };
   const total = await prisma.followRequest.count({ where });
   const cursorWhere = cursorDate

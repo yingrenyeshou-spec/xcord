@@ -56,8 +56,17 @@ export async function POST(req: Request, context: { params: Promise<{ userId: st
     select: { id: true },
   });
   if (block) return NextResponse.json({ error: "ブロック関係のため転送できません" }, { status: 403 });
-  const declinedHidden = await declinedHiddenPartnerIds(me);
-  if (declinedHidden.includes(other)) return NextResponse.json({ error: "メッセージが見つかりません" }, { status: 404 });
+  // 2026-12-12 連続スイープ 2141 DM #11: 履歴・既読・リアクション・
+  // 編集・削除と同じく、自分が相手をフォロー中なら申請不要のため除外
+  // する（読める会話なのに転送だけ 404 になっていた）。
+  const [declinedHidden, followsSender] = await Promise.all([
+    declinedHiddenPartnerIds(me),
+    prisma.follow.findUnique({
+      where: { followerId_followingId: { followerId: me, followingId: other } },
+      select: { followerId: true },
+    }),
+  ]);
+  if (declinedHidden.includes(other) && !followsSender) return NextResponse.json({ error: "メッセージが見つかりません" }, { status: 404 });
 
   const decrypted = decrypt(source.content ?? "");
   // 2026-12-11 連続スイープ 0541 DM #2: 復号できない暗号文は転送しない。

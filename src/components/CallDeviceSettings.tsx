@@ -66,13 +66,19 @@ export default function CallDeviceSettings({
     deviceId: string,
     apply?: (id: string) => Promise<boolean>,
   ) => {
-    if (switching) return;
+    // 2026-12-12 連続スイープ 2341 #24: スピーカー選択は保存＋付け直し
+    // だけなので、マイク／カメラ切替中でも捨てない。従来は switching
+    // ガードで無言で捨てられ、表示も保存もされなかった。
+    if (switching && kind !== "audiooutput") return;
     setSwitchError("");
     setCallDeviceId(kind, deviceId || null);
     if (kind === "audioinput") setMicId(deviceId);
     if (kind === "videoinput") setCamId(deviceId);
     if (kind === "audiooutput") setSpkId(deviceId);
-    if (apply && deviceId) {
+    // 2026-12-12 連続スイープ 通話 #8: 既定デバイス（deviceId=""）へ
+    // 戻す選択も通話中の今のトラックへ反映する。フック側は空文字を
+    // 保存削除として扱い、制約なし（既定デバイス）で取り直す。
+    if (apply) {
       setSwitching(true);
       try {
         const ok = await apply(deviceId);

@@ -1,8 +1,10 @@
 // 2026-12-11 連続スイープ 1341 #6: メッセージ検索のクエリパーサー
-// (has:/from:/since:/until: 演算子)。元はグループ検索
+// (has:/from:/since:/until:/before:/after: 演算子)。元はグループ検索
 // (src/app/api/groups/[id]/messages/search/route.ts) のローカル関数で、
 // DM検索 (src/app/api/dm/[userId]/route.ts) と共通化するため切り出した。
 // 挙動は切り出し前と同一 (JST 解釈の日付・重複演算子は 400)。
+// 2026-12-12 日次 検索 #5: before:/after: はサーバー横断検索と同じく
+// until:/since: の別名として受け付ける (戻り値の since/until に畳む)。
 export type ParsedMessageSearchQuery = {
   text: string | null;
   from: string | null;
@@ -84,7 +86,26 @@ export function parseQuery(q: string): ParsedMessageSearchQuery {
       until = d;
       continue;
     }
-    if (/^since:/i.test(t) || /^until:/i.test(t)) {
+    // 2026-12-12 日次 検索 #5: before:/after: はサーバー横断検索と
+    // 同じく until:/since: の別名 (重複は until:/since: と合算で 400)。
+    // 従来は本文のリテラル検索に落ちて実質 0 件になっていた。
+    const bm = t.match(/^before:(\d{4}-\d{2}-\d{2})$/);
+    if (bm) {
+      if (until !== null) return { text: null, from: null, since: null, until: null, error: `before: / until: は1つまで指定できます: ${t}` };
+      const d = parseJstDate(bm[1], true);
+      if (!d) return { text: null, from: null, since: null, until: null, error: `日付が正しくありません: ${bm[1]}` };
+      until = d;
+      continue;
+    }
+    const am = t.match(/^after:(\d{4}-\d{2}-\d{2})$/);
+    if (am) {
+      if (since !== null) return { text: null, from: null, since: null, until: null, error: `after: / since: は1つまで指定できます: ${t}` };
+      const d = parseJstDate(am[1], false);
+      if (!d) return { text: null, from: null, since: null, until: null, error: `日付が正しくありません: ${am[1]}` };
+      since = d;
+      continue;
+    }
+    if (/^since:/i.test(t) || /^until:/i.test(t) || /^before:/i.test(t) || /^after:/i.test(t)) {
       return { text: null, from: null, since: null, until: null, error: `日付は YYYY-MM-DD 形式で入力してください: ${t}（例: since:2026-01-05）` };
     }
     text.push(t);

@@ -21,11 +21,20 @@ export async function POST(_: Request, context: { params: Promise<{ userId: stri
   }
   // 承認前の会話は受信者に内容を見せないため、既読化もしない。
   // (見ていないのに既読にすると、送信者側に嘘の「既読」が表示されてしまう)
-  const incomingPending = await prisma.dMRequest.findFirst({
-    where: { fromUserId: params.userId, toUserId: me, status: "pending" },
-    select: { id: true },
-  });
-  if (incomingPending) return NextResponse.json({ ok: true });
+  // 2026-12-12 連続スイープ 0541 DM #4: 履歴 GET と同じく、受信者が
+  // 送信者をフォロー中なら pending 行が残っていても申請不要のため
+  // 既読化を止めない（従来は pending の有無だけで止めていた）。
+  const [incomingPending, followsSender] = await Promise.all([
+    prisma.dMRequest.findFirst({
+      where: { fromUserId: params.userId, toUserId: me, status: "pending" },
+      select: { id: true },
+    }),
+    prisma.follow.findUnique({
+      where: { followerId_followingId: { followerId: me, followingId: params.userId } },
+      select: { followerId: true },
+    }),
+  ]);
+  if (incomingPending && !followsSender) return NextResponse.json({ ok: true });
   // ブロック関係では既読化もしない。履歴 GET と同じ双方向ブロック確認。
   // (見ていないのに既読にすると、送信者側に嘘の「既読」が表示されてしまう。
   // DM画面を開いただけで markRead が走るため、GET の 403 だけでは防げない)
@@ -42,13 +51,7 @@ export async function POST(_: Request, context: { params: Promise<{ userId: stri
   // 2026-12-08 0541 #2: 却下済みの会話は既読化もしない (履歴 GET と同じ
   // declinedHidden＋followsSender 例外。承認待ち・ブロックは止まるのに
   // 却下だけ漏れていたため、再承認後に嘘の「既読」が付いていた)。
-  const [declinedHidden, followsSender] = await Promise.all([
-    declinedHiddenPartnerIds(me),
-    prisma.follow.findUnique({
-      where: { followerId_followingId: { followerId: me, followingId: params.userId } },
-      select: { followerId: true },
-    }),
-  ]);
+  const declinedHidden = await declinedHiddenPartnerIds(me);
   if (declinedHidden.includes(params.userId) && !followsSender) return NextResponse.json({ ok: true });
   await Promise.all([
     // 期限切れのメッセージは既読化しない (表示されないため)

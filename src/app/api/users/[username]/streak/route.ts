@@ -36,7 +36,11 @@ export async function GET(req: Request, context: { params: Promise<{ username: s
   // 従来は上の canView をフォロー必須で上書きしていたため、ログイン済み
   // 非フォロワーだけ streak が 0 になっていた。フォロー要求は鍵アカの
   // ときだけ。ブロックされた閲覧者は公開・鍵とも 0。
-  let canView = !user.isPrivate || meId === user.id;
+  // 2026-12-12 連続スイープ 2341 #18: 初期値を true にする。従来は
+  // 鍵アカだと初期値 false で後段のフォロワー/管理者判定に到達せず、
+  // フォロワー・管理者にも常に 0 を返していた。未ログイン時は
+  // 公開アカウントのみ、ログイン時は後段判定で確定させる。
+  let canView = meId ? true : !user.isPrivate;
   if (canView && meId && meId !== user.id) {
     const isLiveAdmin = session?.user?.isAdmin ? !!(await requireAdminSession()) : false;
     if (!isLiveAdmin) {

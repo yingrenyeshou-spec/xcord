@@ -21,6 +21,10 @@ export async function getChannelAudience(channelId: string): Promise<{
         select: {
           ownerId: true,
           members: {
+            // 2026-12-12 日次 #2 (通知班): @everyone の上限解除に伴い
+            // 参加順で決定的にする (orderBy 無しでは順序未規定のため、
+            // 上限を外しても誰に届くかが不定になる)。
+            orderBy: { joinedAt: "asc" },
             select: {
               id: true,
               userId: true,

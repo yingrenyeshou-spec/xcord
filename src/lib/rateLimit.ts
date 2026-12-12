@@ -3,17 +3,23 @@
 const buckets = new Map<string, number[]>();
 
 // 一定時間ごとに古いバケットを掃除(メモリリーク防止)
+// 2026-12-12 連続スイープ 2341 #2: 保持期間は最長ウィンドウに合わせる。
+// 呼び出し側の最長は認証申請 3回/日 (24時間。me/verification-request)
+// で、次点がパスワード変更・アカウント削除等の 5回/時。従来の 5分保持
+// では 5分超のウィンドウが掃除のたびに実質リセットされ、5回/時が
+// 約60回/時、3回/日が 1日数百回まで通っていた。
+const RETENTION_MS = 24 * 60 * 60_000;
 setInterval(() => {
   const now = Date.now();
   for (const [key, timestamps] of buckets.entries()) {
-    const fresh = timestamps.filter((t) => now - t < 5 * 60 * 1000);
+    const fresh = timestamps.filter((t) => now - t < RETENTION_MS);
     if (fresh.length === 0) buckets.delete(key);
     else buckets.set(key, fresh);
   }
 }, 5 * 60 * 1000).unref?.();
 
 // バケット総数の上限。IP などをキーにしているため、キーを毎回変えて大量に送られると
-// 5 分ごとの掃除までメモリが増え続ける。上限を超えたら古い順に捨てる (Map は挿入順)。
+// 掃除までメモリが増え続ける。上限を超えたら古い順に捨てる (Map は挿入順)。
 const MAX_BUCKETS = 50_000;
 
 /**

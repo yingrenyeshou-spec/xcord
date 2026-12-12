@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { isRateLimited } from "@/lib/rateLimit";
 
 // GET /api/dm/[userId]/request → 自分と相手の間のメッセージ申請の状態。
 // { status: "pending" | "accepted" | "declined" | null, direction: "incoming" | "outgoing" | null }
@@ -11,6 +12,12 @@ export async function GET(_req: Request, context: { params: Promise<{ userId: st
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   const me = session.user.id;
   const other = params.userId;
+
+  // 2026-12-11 連続スイープ 2141 #6: 申請状態 GET にも他の DM GET と同じ
+  // 30回/分を付ける（履歴 GET・/api/dm 一覧・requests 一覧と同型）。
+  if (isRateLimited(`dm-request-state:${me}`, 30, 60_000)) {
+    return NextResponse.json({ error: "申請状態の取得が多すぎます。少し待ってください" }, { status: 429 });
+  }
 
   // 2026-11-22 1341 #9: ブロック関係では申請の有無・状態・方向が読めないようにする。
   // 承認 POST 側は 11-21 #7 で修正済みだったが、GET 側に確認が無く、ブロックした側・

@@ -39,8 +39,9 @@ export async function GET(_: Request, context: { params: Promise<{ id: string }>
       visibility: true,
       authorId: true,
       author: { select: authorSelect },
-      _count: { select: { replies: true, reposts: true } },
-      reactions: { where: { emoji: "❤️" }, select: { id: true } },
+      // 2026-12-12 連続スイープ 1941 #24: いいね件数は _count で数える
+      // (従来は ❤️ の全リアクション行を取得して length を数えていた)。
+      _count: { select: { replies: true, reposts: true, reactions: { where: { emoji: "❤️" } } } },
     },
   });
   if (!post) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
@@ -57,9 +58,9 @@ export async function GET(_: Request, context: { params: Promise<{ id: string }>
   });
   if (!allowed) return NextResponse.json({ error: "この投稿は表示できません" }, { status: 403 });
 
-  const { reactions, _count, ...rest } = post;
+  const { _count, ...rest } = post;
   return NextResponse.json({
     ...rest,
-    counts: { replies: _count.replies, reposts: _count.reposts, likes: reactions.length },
+    counts: { replies: _count.replies, reposts: _count.reposts, likes: _count.reactions },
   });
 }

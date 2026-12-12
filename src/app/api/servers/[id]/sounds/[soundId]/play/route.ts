@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
+import { getStageSpeakers } from "@/lib/stage";
 
 // サウンドボードの再生: サーバー全体で3秒に1回まで (連打スパム防止)。
 const PLAY_COOLDOWN_MS = 3000;
@@ -36,15 +37,19 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   if (!io) return NextResponse.json({ error: "ボイスサーバーが利用できません" }, { status: 503 });
 
   // このサーバーのボイスチャンネル一覧 (hint があればそのチャンネルだけ調べる)。
+  // 2026-12-12 連続スイープ 2141 通話 #18: ステージチャンネルも対象にする。
+  // 画面は voice/stage 共通パネルでサウンドボードを表示するため、voice 型
+  // だけ検索するとステージでは常に 403 になっていた。
   const voiceChannels = await prisma.channel.findMany({
-    where: { serverId: params.id, type: "voice" },
-    select: { id: true },
+    where: { serverId: params.id, type: { in: ["voice", "stage"] } },
+    select: { id: true, type: true },
   });
   const channelsToCheck = hintChannelId
     ? voiceChannels.filter((c) => c.id === hintChannelId)
     : voiceChannels;
 
   let joinedChannelId: string | null = null;
+  let joinedChannelType: string | null = null;
   for (const ch of channelsToCheck) {
     const room: Set<string> | undefined = io.sockets?.adapter?.rooms?.get(`voice:${ch.id}`);
     if (!room) continue;
@@ -52,6 +57,7 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
       const sock = io.sockets?.sockets?.get(socketId);
       if (sock?.data?.userId === me) {
         joinedChannelId = ch.id;
+        joinedChannelType = ch.type;
         break;
       }
     }
@@ -59,6 +65,18 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   }
   if (!joinedChannelId) {
     return NextResponse.json({ error: "ボイスチャンネルに参加していません" }, { status: 403 });
+  }
+
+  // 2026-12-12 連続スイープ 2141 通話 #18: ステージの聴衆は鳴らせない。
+  // ステージ仕様は「聴衆は聞くだけ・スピーカーだけが話せる」
+  // (StagePanel) で、サウンドボードは全員に聞こえる音声出力のため
+  // 発言と同等に扱う。スピーカー判定はオーナー／モデレーター
+  // (MANAGE_CHANNELS) の暗黙スピーカー＋昇格行 (getStageSpeakers)。
+  if (joinedChannelType === "stage") {
+    const speakers = await getStageSpeakers(params.id, joinedChannelId, server.ownerId);
+    if (!speakers.some((s) => s.id === me)) {
+      return NextResponse.json({ error: "ステージの聴衆はサウンドボードを使えません" }, { status: 403 });
+    }
   }
 
   if (isRateLimited(`soundboard:${params.id}`, 1, PLAY_COOLDOWN_MS)) {

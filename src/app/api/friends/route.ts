@@ -38,6 +38,13 @@ export async function GET() {
     select: { blockerId: true, blockedId: true },
   });
   const blockedIds = blocks.map((b) => (b.blockerId === me ? b.blockedId : b.blockerId));
+  // 2026-12-12 連続スイープ 2341 #20: ミュートした相手からの受信申請も
+  // 一覧に出さない (ブロックのみ除外されていた)。
+  const mutes = await prisma.mute.findMany({
+    where: { muterId: me },
+    select: { mutedId: true },
+  });
+  const mutedIds = mutes.map((m) => m.mutedId);
 
   // 2026-12-07 blitz C1 (2341 #12): 3本とも take: 200 を付ける。従来は
   // 無制限の全件返却で、フレンド・申請が多いユーザーで巨大レスポンスに
@@ -56,7 +63,7 @@ export async function GET() {
     prisma.friendRequest.findMany({
       // 2026-12-07 連続スイープ 2341 #6: フレンド成立済みの相手からの
       // 幽霊申請（逆方向 pending の残り）は受信一覧に出さない。
-      where: { receiverId: me, status: "pending", senderId: { notIn: [...blockedIds, ...friendIds] } },
+      where: { receiverId: me, status: "pending", senderId: { notIn: [...blockedIds, ...mutedIds, ...friendIds] } },
       include: { sender: { select: userSelect } },
       orderBy: { createdAt: "desc" },
       take: 200,
@@ -89,7 +96,14 @@ export async function DELETE(req: Request) {
   }
   if (!body) return NextResponse.json({ error: "リクエストの形式が不正です" }, { status: 400 });
   const { otherId } = body;
-  if (!otherId) return NextResponse.json({ error: "otherId が必要です" }, { status: 400 });
+  // 2026-12-12 連続スイープ 2341 #13: otherId の型未検証で数値・
+  // オブジェクトを渡すと Prisma が throw して 500 になっていた。
+  if (typeof otherId !== "string" || !otherId) {
+    return NextResponse.json({ error: "otherId が必要です" }, { status: 400 });
+  }
+  if (isRateLimited(`friends-remove:${session.user.id}`, 30, 60_000)) {
+    return NextResponse.json({ error: "操作が多すぎます。少し待ってください" }, { status: 429 });
+  }
   const res = await removeFriendshipIfAllowed(session.user.id, otherId);
   if ("reason" in res) return NextResponse.json({ error: res.reason }, { status: 400 });
   return NextResponse.json({ ok: true });

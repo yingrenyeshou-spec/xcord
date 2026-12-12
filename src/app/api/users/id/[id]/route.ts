@@ -15,5 +15,20 @@ export async function GET(_: Request, context: { params: Promise<{ id: string }>
   const { id } = await context.params;
   const user = await prisma.user.findUnique({ where: { id }, select: { id: true, username: true, displayName: true, avatarUrl: true, bio: true, isVerified: true } });
   if (!user) return NextResponse.json({ error: "ユーザーが見つかりません" }, { status: 404 });
+  // 2026-12-12 連続スイープ 2341 #19: 双方向どちらかでブロック関係が
+  // あれば bio を返さない。users/[username] はブロックされた閲覧者に
+  // bio を null 化するのに、こちらは判定なしで返し迂回路になっていた。
+  if (user.id !== session.user.id) {
+    const blocked = await prisma.block.findFirst({
+      where: {
+        OR: [
+          { blockerId: session.user.id, blockedId: user.id },
+          { blockerId: user.id, blockedId: session.user.id },
+        ],
+      },
+      select: { id: true },
+    });
+    if (blocked) return NextResponse.json({ ...user, bio: null });
+  }
   return NextResponse.json(user);
 }

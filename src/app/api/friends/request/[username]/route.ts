@@ -79,9 +79,28 @@ export async function POST(req: Request, context: { params: Promise<{ username: 
     return NextResponse.json({ error: "拒否されたばかりの相手には24時間経たないと再度申請できません" }, { status: 429 });
   }
 
-  const created = await prisma.friendRequest.create({
-    data: { senderId: me, receiverId: target.id, status: "pending", message: greet || null },
+  // 2026-12-12 連続スイープ 2341 #1: 解決済み行 (accepted / rejected /
+  // cancelled) を消してから作る。@@unique([senderId,receiverId,status])
+  // のため、残したまま再申請→再承認/再却下/再取消すると P2002 で 500
+  // になり pending のまま詰まった。却下クールダウン判定は上で済んでいる。
+  await prisma.friendRequest.deleteMany({
+    where: { senderId: me, receiverId: target.id, status: { not: "pending" } },
   });
+  let created;
+  try {
+    created = await prisma.friendRequest.create({
+      data: { senderId: me, receiverId: target.id, status: "pending", message: greet || null },
+    });
+  } catch (e: any) {
+    // 並走した申請が先に作っていた場合は既存の pending を返す。
+    if (e?.code !== "P2002") throw e;
+    const raced = await prisma.friendRequest.findFirst({
+      where: { senderId: me, receiverId: target.id, status: "pending" },
+      select: { id: true },
+    });
+    if (raced) return NextResponse.json({ ok: true, state: "request-sent", requestId: raced.id });
+    throw e;
+  }
   // 2026-12-06 連続スイープ 0741 #6: 申請の到着を受信者のフレンド画面へ
   // 即時反映する。従来は Notification 行もソケットプッシュも無く、
   // 受信側が購読しても届くものが無かった。DB 行は作らずソケット配信だけ

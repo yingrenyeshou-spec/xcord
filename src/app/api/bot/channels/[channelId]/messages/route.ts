@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { createHash } from "crypto";
 import { isRateLimited } from "@/lib/rateLimit";
+import { getClientIp } from "@/lib/clientIp";
 import { pushChannelMessage, pushUnreadChanged } from "@/lib/realtimeNotify";
 import { getChannelAudience } from "@/lib/channelAudience";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
@@ -18,6 +19,16 @@ export async function POST(req: Request, context: { params: Promise<{ channelId:
   const auth = req.headers.get("authorization") || "";
   const token = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
   if (!token) return NextResponse.json({ error: "トークンが必要です" }, { status: 401 });
+  // 2026-12-12 連続スイープ 1741 #5: DB 照会前に長さ上限＋IP単位RL。
+  // 実トークンは randomBytes(24).hex = 48字、channelId は cuid のため上限で正常系は壊れない。
+  // 従来は認証成功後にしか RL が無く、トークン不一致の連打で DB 照会が無制限だった。
+  // IP 上限 60回/分は認証後の bot 単位 5回/10秒 (=30回/分) より上に置く。
+  if (params.channelId.length > 128 || token.length > 256) {
+    return NextResponse.json({ error: "Bot が見つかりません" }, { status: 404 });
+  }
+  if (isRateLimited(`bot:ip:${getClientIp(req.headers)}`, 60, 60_000)) {
+    return NextResponse.json({ error: "送信が多すぎます。少し待ってください" }, { status: 429 });
+  }
   // トークンは SHA-256 ハッシュで照合する (DB にはハッシュだけ保存)。
   const tokenHash = createHash("sha256").update(token).digest("hex");
   const bot = await prisma.botToken.findUnique({

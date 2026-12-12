@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
+import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 
 // POST /api/lists/[id]/pin — リストをホームに固定する/外す（C-11 の残り）。
 // 自分のリストも、見られる公開リストも固定できる。固定は最大5つまで。
@@ -11,27 +12,42 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   const meId = session.user.id;
   const { id } = await params;
-  const body = await req.json().catch(() => ({}));
+  // 2026-12-12 日次 #13: 生 req.json() を parseJsonBody に寄せる (1MB 上限・413)。
+  // DM リアクションルートと同じ方式。パース失敗時は {} 扱いで下の
+  // pinned 不足 400 に流す (従来の .catch(() => ({})) と同じ)。
+  let body: any = {};
+  try {
+    body = (await parseJsonBody(req)) ?? {};
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    throw e;
+  }
   const pinned = body?.pinned;
   if (typeof pinned !== "boolean") {
     return NextResponse.json({ error: "pinned が必要です" }, { status: 400 });
   }
 
-  const list = await prisma.userList.findUnique({ where: { id } });
-  if (!list) return NextResponse.json({ error: "リストが見つかりません" }, { status: 404 });
-  if (list.ownerId !== meId && !list.isPublic) {
-    return NextResponse.json({ error: "リストが見つかりません" }, { status: 404 });
-  }
-  if (list.ownerId !== meId) {
-    const blocked = await prisma.block.findFirst({
-      where: {
-        OR: [
-          { blockerId: list.ownerId, blockedId: meId },
-          { blockerId: meId, blockedId: list.ownerId },
-        ],
-      },
-    });
-    if (blocked) return NextResponse.json({ error: "リストが見つかりません" }, { status: 404 });
+  // 2026-12-12 連続スイープ 1541 #10: 解除 (pinned:false) は自分の
+  // pinnedListIds から外すだけなので可視性チェックを飛ばす。従来は
+  // ピン後に所有者をブロック (または非公開化・削除) すると 404 で
+  // 外せず、固定枠を消費し続けた。リスト自体は変更しない。
+  if (pinned) {
+    const list = await prisma.userList.findUnique({ where: { id } });
+    if (!list) return NextResponse.json({ error: "リストが見つかりません" }, { status: 404 });
+    if (list.ownerId !== meId && !list.isPublic) {
+      return NextResponse.json({ error: "リストが見つかりません" }, { status: 404 });
+    }
+    if (list.ownerId !== meId) {
+      const blocked = await prisma.block.findFirst({
+        where: {
+          OR: [
+            { blockerId: list.ownerId, blockedId: meId },
+            { blockerId: meId, blockedId: list.ownerId },
+          ],
+        },
+      });
+      if (blocked) return NextResponse.json({ error: "リストが見つかりません" }, { status: 404 });
+    }
   }
 
   // 2026-11-21 B2 (daily #17): ピン切替の連打を防ぐ (10回/分)。

@@ -15,7 +15,9 @@ export type AuditAction =
   | "admin.support.password_reset"
   | "admin.broadcast"
   | "admin.update_notes.publish"
-  | "admin.ai.settings" | "admin.ai.autopost";
+  | "admin.ai.settings" | "admin.ai.autopost"
+  // 2026-12-11 Wiki 改善第1波: Wiki ページの論理削除。
+  | "wiki.delete";
 
 export const AUDIT_ACTION_LABELS: Record<AuditAction, string> = {
   "role.create": "ロールを作成",
@@ -47,4 +49,6 @@ export const AUDIT_ACTION_LABELS: Record<AuditAction, string> = {
   "admin.update_notes.publish": "更新ノートのお知らせを公開",
   "admin.ai.settings": "AI設定を変更",
   "admin.ai.autopost": "AI自動投稿を今すぐ実行",
+  // 2026-12-11 Wiki 改善第1波。
+  "wiki.delete": "Wiki ページを削除",
 };

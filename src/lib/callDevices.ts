@@ -87,6 +87,31 @@ export async function getUserMediaWithSavedMicFallback<T>(fn: () => Promise<T>):
   }
 }
 
+// 2026-12-11 連続スイープ 2141 通話 #3: 保存済みカメラ（Bluetooth／USB
+// カメラ等）が抜去されると callVideoConstraints() の
+// deviceId: { exact } が OverconstrainedError になり、カメラON・
+// デバイス切替が無言で失敗する。マイク側の getUserMediaWithSavedMicFallback
+// と同型：fn を試し、OverconstrainedError なら保存IDを消して既定カメラで
+// 1回だけ取り直す（fn は呼ぶたびに制約を作り直すこと）。
+// 取り直しも失敗したら保存IDを元に戻してそのエラーを投げる（失敗の原因が
+// カメラ以外だった場合に選択を消さないため）。取り直しは1回だけ。
+export async function getUserMediaWithSavedVideoFallback<T>(fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch (e) {
+    if (!isOverconstrainedError(e)) throw e;
+    const savedId = getCallDeviceId("videoinput");
+    if (!savedId) throw e;
+    setCallDeviceId("videoinput", null);
+    try {
+      return await fn();
+    } catch (e2) {
+      setCallDeviceId("videoinput", savedId);
+      throw e2;
+    }
+  }
+}
+
 /** 保存済みカメラを付けた映像制約。video=false のときは false を返す
  * （getUserMedia({ video: false }) と同じ意味になる）。 */
 export function callVideoConstraints(video: boolean): boolean | MediaTrackConstraints {

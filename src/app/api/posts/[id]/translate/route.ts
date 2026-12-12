@@ -5,6 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { callGemini } from "@/lib/ai";
 import { isRateLimited } from "@/lib/rateLimit";
 import { canInteractWithPost } from "@/lib/postAccess";
+import { requireAdminSession } from "@/lib/requireAdmin";
 
 // 外国語投稿の自動翻訳。
 // GET /api/posts/[id]/translate?lang=ja — キャッシュ済みの翻訳だけ返す。
@@ -18,7 +19,9 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
   const params = await context.params;
   const session = await getServerSession(authOptions);
   const meId = session?.user?.id;
-  const isAdmin = !!session?.user?.isAdmin;
+  // 2026-12-12 連続スイープ 1941 #4: JWT の isAdmin クレームは降格後も
+  // 最大 30 日残るため、true のときだけ DB で再確認する (他ルートと同じ定型)。
+  const isAdmin = session?.user?.isAdmin ? !!(await requireAdminSession()) : false;
 
   const { searchParams } = new URL(req.url);
   const targetLang = (searchParams.get("lang") || "ja").slice(0, 10);
@@ -65,7 +68,9 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   const params = await context.params;
   const session = await getServerSession(authOptions);
   const meId = session?.user?.id;
-  const isAdmin = !!session?.user?.isAdmin;
+  // 2026-12-12 連続スイープ 1941 #4: JWT の isAdmin クレームは降格後も
+  // 最大 30 日残るため、true のときだけ DB で再確認する (他ルートと同じ定型)。
+  const isAdmin = session?.user?.isAdmin ? !!(await requireAdminSession()) : false;
 
   const { searchParams } = new URL(req.url);
   const targetLang = (searchParams.get("lang") || "ja").slice(0, 10);

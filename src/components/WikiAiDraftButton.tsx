@@ -41,10 +41,13 @@ export default function WikiAiDraftButton() {
 
   return (
     <div className="space-y-2">
+      <label htmlFor="wiki-ai-draft-topic" className="block text-sm font-bold">
+        話題
+      </label>
       <div className="flex items-center gap-2">
         <input
-          className="input flex-1 min-w-0"
-          aria-label="話題"
+          id="wiki-ai-draft-topic"
+          className="input flex-1 min-w-0 !py-2.5"
           placeholder="話題を入力（空欄でトレンドから選ぶ）"
           value={topic}
           maxLength={100}
@@ -58,13 +61,16 @@ export default function WikiAiDraftButton() {
           type="button"
           onClick={() => void createDraft()}
           disabled={loading}
-          className="shrink-0 inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-sm font-bold accent-bg text-white disabled:opacity-50 hover:opacity-90 transition-opacity"
+          className="btn-accent shrink-0 inline-flex items-center gap-1.5 rounded-full px-4 py-2.5 text-sm font-bold disabled:opacity-50 hover:opacity-90 transition-opacity"
         >
           <Sparkles size={15} />
           {loading ? "作成中…" : "AIで下書きを作る"}
         </button>
       </div>
-      {error && <p className="text-sm text-red-400">{error}</p>}
+      {loading && (
+        <p className="text-sm text-muted">AIが下書きを作成しています（数十秒かかる場合があります）</p>
+      )}
+      {error && <p className="text-sm text-error">{error}</p>}
     </div>
   );
 }

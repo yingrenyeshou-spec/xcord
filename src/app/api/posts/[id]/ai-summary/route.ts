@@ -5,6 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { callGemini } from "@/lib/ai";
 import { isRateLimited } from "@/lib/rateLimit";
 import { canInteractWithPost } from "@/lib/postAccess";
+import { requireAdminSession } from "@/lib/requireAdmin";
 
 // ツイート詳細の「AI要約」ボタン。本文・返信数・添付有無をまとめてGeminiに投げて要約する。
 // 同じ投稿への2回目以降のリクエストはDBキャッシュ(PostAiSummary)を返すだけにして、
@@ -13,7 +14,9 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   const params = await context.params;
   const session = await getServerSession(authOptions);
   const meId = session?.user?.id;
-  const isAdmin = !!session?.user?.isAdmin;
+  // 2026-12-12 連続スイープ 1941 #4: JWT の isAdmin クレームは降格後も
+  // 最大 30 日残るため、true のときだけ DB で再確認する (他ルートと同じ定型)。
+  const isAdmin = session?.user?.isAdmin ? !!(await requireAdminSession()) : false;
 
   const post = await prisma.post.findUnique({
     where: { id: params.id },

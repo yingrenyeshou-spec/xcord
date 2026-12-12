@@ -10,6 +10,9 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import crypto from "node:crypto";
 import { checkRateLimited } from "@/lib/rateLimitRedis";
+import bcrypt from "bcryptjs";
+import { isRateLimited } from "@/lib/rateLimit";
+import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 import { isSameOriginRequest } from "@/lib/sameOrigin";
 
 const CODE_TTL_MS = 7 * 24 * 60 * 60_000;
@@ -29,11 +32,32 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "発行回数が多すぎます。しばらくしてからお試しください" }, { status: 429 });
   }
 
+  // 2026-12-12 連続スイープ 2341 #5: 発行時に現在パスワードの再認証を
+  // 必須にする (PATCH /api/me のパスワード変更・改名と同じ方式・同じ
+  // 5回/時の再認証バケット)。従来はセッションのみで発行でき、盗んだ
+  // セッションで発行したコードがパスワード変更後も残った。
+  // 設定画面 (settings/page.tsx RecoveryCodeCard) はパスワード入力欄から
+  // currentPassword を送る。
+  let body: any;
+  try {
+    body = (await parseJsonBody(req)) ?? {};
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    throw e;
+  }
+  if (typeof body.currentPassword !== "string" || !body.currentPassword) {
+    return NextResponse.json({ error: "現在のパスワードが必要です" }, { status: 400 });
+  }
+  if (isRateLimited(`password-change:${session.user.id}`, 5, 60 * 60_000)) {
+    return NextResponse.json({ error: "試行回数が多すぎます。しばらくしてからお試しください" }, { status: 429 });
+  }
   const user = await prisma.user.findUnique({
     where: { id: session.user.id },
-    select: { id: true, username: true },
+    select: { id: true, username: true, passwordHash: true },
   });
   if (!user) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
+  const ok = await bcrypt.compare(body.currentPassword, user.passwordHash);
+  if (!ok) return NextResponse.json({ error: "現在のパスワードが違います" }, { status: 400 });
 
   // 既存の未使用コードは無効化してから新しいものを発行する (有効なコードは常に 1 本)。
   await prisma.accountRecoveryToken

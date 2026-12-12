@@ -4,7 +4,9 @@ import bcrypt from "bcryptjs";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
-import { forbiddenControlChars, usernameSchema, passwordSchema } from "@/lib/validation";
+import { bioSchema, forbiddenControlChars, parseSocialHandle, usernameSchema, passwordSchema } from "@/lib/validation";
+import { isReservedUsername } from "@/lib/reserved-paths";
+import { isUsernameReservedForOther } from "@/lib/usernameReservation";
 import { prismaErrorResponse } from "@/lib/apiErrors";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 
@@ -13,10 +15,13 @@ const schema = z.object({
   password: passwordSchema,
   // 2026-11-27 0941 #2: PATCH /api/me と同じく制御文字を弾く。
   // 登録経路だけチェック無しだと未認証で制御文字入りの表示名・自己紹介を作れる迂回路になる。
-  displayName: z.string().min(1).max(30).regex(forbiddenControlChars, "制御文字は使用できません").optional(),
-  bio: z.string().max(300).regex(forbiddenControlChars, "制御文字は使用できません").optional(),
-  xHandle: z.string().max(50).regex(forbiddenControlChars, "制御文字は使用できません").optional(),
-  instagramHandle: z.string().max(50).regex(forbiddenControlChars, "制御文字は使用できません").optional(),
+  // 2026-12-12 連続スイープ 2341 #21: PATCH /api/me と同じ検証に揃える。
+  // displayName は trim 後 1〜30字 (空白のみ不可)、bio は 160字
+  // (bioSchema)、SNS ハンドルは下で正規化＋文字種検証する。
+  displayName: z.string().trim().min(1).max(30).regex(forbiddenControlChars, "制御文字は使用できません").optional(),
+  bio: bioSchema,
+  xHandle: z.string().max(200).regex(forbiddenControlChars, "制御文字は使用できません").optional(),
+  instagramHandle: z.string().max(200).regex(forbiddenControlChars, "制御文字は使用できません").optional(),
 });
 
 export async function POST(req: Request) {
@@ -38,9 +43,24 @@ export async function POST(req: Request) {
     }
     const { username, password, displayName, bio, xHandle, instagramHandle } = parsed.data;
     const uname = username.toLowerCase();
+    // 2026-12-12 連続スイープ 2341 #23: 予約語・旧名予約中は登録不可。
+    if (isReservedUsername(uname)) {
+      return NextResponse.json({ error: "このユーザー名は使用できません" }, { status: 400 });
+    }
+    const parsedXHandle = parseSocialHandle(xHandle);
+    if (parsedXHandle === undefined) {
+      return NextResponse.json({ error: "Xハンドルは英数字と _ のみ使用できます" }, { status: 400 });
+    }
+    const parsedInstagramHandle = parseSocialHandle(instagramHandle);
+    if (parsedInstagramHandle === undefined) {
+      return NextResponse.json({ error: "Instagramハンドルは英数字と _ のみ使用できます" }, { status: 400 });
+    }
 
     const exists = await prisma.user.findUnique({ where: { username: uname } });
     if (exists) return NextResponse.json({ error: "このユーザー名は既に使用されています" }, { status: 409 });
+    if (await isUsernameReservedForOther(uname)) {
+      return NextResponse.json({ error: "このユーザー名はしばらく使用できません" }, { status: 409 });
+    }
 
     const passwordHash = await bcrypt.hash(password, 10);
     const user = await prisma.user.create({
@@ -48,8 +68,8 @@ export async function POST(req: Request) {
         username: uname,
         displayName: displayName || username,
         bio: bio?.trim() || null,
-        xHandle: xHandle?.trim().replace(/^@+/, "") || null,
-        instagramHandle: instagramHandle?.trim().replace(/^@+/, "") || null,
+        xHandle: parsedXHandle,
+        instagramHandle: parsedInstagramHandle,
         onboardingDone: true,
         passwordHash,
       },

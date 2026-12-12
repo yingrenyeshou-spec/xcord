@@ -1,9 +1,10 @@
-// xcord Wiki: 版への差し戻し (2026-12-09 Team A)。
+// xcord Wiki: 版への差し戻し (2026-12-09 Team A、2026-12-11 改善第1波)。
 // ログイン必須。指定版の content で新しい revision を作る。
 // editSummary は自動で「{版の日時}の版へ差し戻し」。
 // 権限は PATCH と同じ (draft は作成者本人・管理者のみ、
-// published はログインユーザー全員可)。レート制限も PATCH と共通の
-// wiki:edit バケット (20回/10分) を使う。
+// published はログインユーザー全員可。isProtected は管理者のみ)。
+// レート制限は PATCH とは別の wiki:revert バケット (20回/10分)。
+// 削除済みページは 404。
 import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -28,7 +29,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ slug: s
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   const meId = session.user.id;
 
-  if (isRateLimited(`wiki:edit:${meId}`, 20, 10 * 60_000)) {
+  if (isRateLimited(`wiki:revert:${meId}`, 20, 10 * 60_000)) {
     return NextResponse.json({ error: "編集回数が多すぎます。しばらくしてから再度お試しください" }, { status: 429 });
   }
 
@@ -48,7 +49,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ slug: s
 
   const { slug } = await params;
   const page = await prisma.wikiPage.findUnique({ where: { slug } });
-  if (!page) return NextResponse.json({ error: "ページが見つかりません" }, { status: 404 });
+  if (!page || page.deletedAt) return NextResponse.json({ error: "ページが見つかりません" }, { status: 404 });
 
   const viewer = await getWikiViewer();
   if (!canEditWikiPage(page, viewer)) {

@@ -18,7 +18,10 @@ export async function GET(req: Request) {
   // 2026-11-29 連続スイープ 0741 #16: limit に下限を付ける。従来は
   // Math.min のみで、?limit=-1 が take: -1 になり Prisma が末尾から
   // 1 件（フォロワー最少のユーザー）を返していた。
-  const limit = Math.max(1, Math.min(Number(searchParams.get("limit")) || 5, 20));
+  // 2026-12-12 連続スイープ 2341 #24: 小数は整数化する。従来は
+  // ?limit=2.5 が take: 2.5 になり Prisma が例外を投げて 500 だった。
+  const parsedLimit = Number(searchParams.get("limit"));
+  const limit = Math.max(1, Math.min(Number.isFinite(parsedLimit) && parsedLimit !== 0 ? Math.floor(parsedLimit) : 5, 20));
 
   let excludeIds: string[] = meId ? [meId] : [];
   if (meId) {
@@ -49,7 +52,10 @@ export async function GET(req: Request) {
       isAdmin: true,
       _count: { select: { followers: true } },
     },
-    orderBy: { followers: { _count: "desc" } },
+    // 2026-12-12 連続スイープ 0741 #9: 同点タイブレークに id asc を足す。
+    // 従来はフォロワー数だけのため、0人のユーザーが多数いると上位5人が
+    // 取得ごとに変わりうる。
+    orderBy: [{ followers: { _count: "desc" } }, { id: "asc" }],
     take: limit,
   });
 

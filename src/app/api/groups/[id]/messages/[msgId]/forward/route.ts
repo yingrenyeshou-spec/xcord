@@ -45,6 +45,23 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   // 2026-12-09 連続スイープ 2141 #3 [Low]: システムメッセージは転送できない。
   // 履歴行を別会話へ持ち込むと偽の履歴に見えるため。
   if (source.isSystem) return NextResponse.json({ error: "システムメッセージは転送できません" }, { status: 403 });
+  // 2026-12-12 連続スイープ 2141 #16: 元送信者とブロック関係がある
+  // メッセージは転送できない。履歴・検索・ピンでは除外され、返信・
+  // リアクション・DM転送も弾くのに、グループ転送だけ素通りで、
+  // ブロックした相手の本文・添付を別会話へ持ち出せた。DM転送と同じ
+  // 双方向確認・同じ文言にする (自分のメッセージは対象外)。
+  if (source.senderId !== me) {
+    const block = await prisma.block.findFirst({
+      where: {
+        OR: [
+          { blockerId: me, blockedId: source.senderId },
+          { blockerId: source.senderId, blockedId: me },
+        ],
+      },
+      select: { id: true },
+    });
+    if (block) return NextResponse.json({ error: "ブロック関係のため転送できません" }, { status: 403 });
+  }
 
   const decrypted = decrypt(source.content ?? "");
   // 2026-12-11 連続スイープ 0541 DM #2: 復号できない暗号文は転送しない

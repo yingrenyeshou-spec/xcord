@@ -37,20 +37,12 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
   // 入ったピン留め投稿が残っている場合に備えてここでも外す。
   await prisma.$executeRaw`UPDATE "User" SET "pinnedPostIds" = array_remove("pinnedPostIds", ${params.id}) WHERE id = ${post.authorId}`.catch(() => {});
   await prisma.notification.deleteMany({ where: { entityId: params.id } });
-  // 2026-11-22 1541 #3: 削除した投稿が返信なら、親投稿の返信グループの
-  // 件数も 1 減らす (ゴミ箱化と同じ)。0 件になったグループ行は消す。
+  // 2026-12-12 連続スイープ 1941 #9: 親の返信通知カウントはゴミ箱化
+  // (DELETE /api/posts/[id]) の時点で既に 1 減らしてある。ここはゴミ箱に
+  // 入っている投稿にしか使えない (上の findFirst が deletedAt 必須) ため、
+  // 完全削除で再度減らすと二重減算になり、他の未読返信があるのに
+  // グループ行ごと消えていた。ゴミ箱を経由しない直接完全削除の経路は
+  // 無い (期限切れパージもゴミ箱投稿のみ) ので、ここでは減らさない。
   // 自身への返信グループ行は Post の onDelete: Cascade で消える。
-  if (post.parentId) {
-    const parent = await prisma.post.findUnique({ where: { id: post.parentId }, select: { authorId: true } });
-    if (parent) {
-      await prisma.postReplyNotifState.updateMany({
-        where: { userId: parent.authorId, postId: post.parentId, count: { gt: 0 } },
-        data: { count: { decrement: 1 } },
-      });
-      await prisma.postReplyNotifState.deleteMany({
-        where: { userId: parent.authorId, postId: post.parentId, count: { lte: 0 } },
-      });
-    }
-  }
   return NextResponse.json({ ok: true, permanentlyDeleted: true });
 }
