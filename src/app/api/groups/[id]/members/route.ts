@@ -125,10 +125,29 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   // 両方走って二重になっていた。トランザクション内で既存確認→挿入したか
   // どうかを返し、既存だった場合は通知・システムメッセージを送らない。
   // 同時挿入の競合は P2002／P2034 でリトライし、再試行で既存を確認する。
-  let inviteResult: "inserted" | "existed" | "full" = "full";
+  let inviteResult: "inserted" | "existed" | "full" | "forbidden" = "full";
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
       inviteResult = await prisma.$transaction(async (tx) => {
+        // 2026-12-12 連続スイープ 2141 #14: 権限確認 (トランザクション前の
+        // 読み取り) と挿入が原子的でなく、確認後にキック・解任されたり
+        // onlyAdminsInvite が有効化されても招待が通っていた。
+        // Serializable トランザクション内で読み直して再確認する
+        // (並走する権限変更と競合すれば P2034 でリトライされ、
+        // 再試行時に新しい状態で判定される)。
+        const [meNow, conversationNow] = await Promise.all([
+          tx.groupMember.findUnique({
+            where: { conversationId_userId: { conversationId: params.id, userId: session.user.id } },
+            select: { isAdmin: true },
+          }),
+          tx.groupConversation.findUnique({
+            where: { id: params.id },
+            select: { creatorId: true, onlyAdminsInvite: true },
+          }),
+        ]);
+        if (!meNow || !conversationNow) return "forbidden" as const;
+        const isAdminNow = conversationNow.creatorId === session.user.id || meNow.isAdmin;
+        if (conversationNow.onlyAdminsInvite && !isAdminNow) return "forbidden" as const;
         const already = await tx.groupMember.findUnique({
           where: { conversationId_userId: { conversationId: params.id, userId } },
           select: { userId: true },
@@ -151,6 +170,9 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
       if ((e?.code === "P2034" || e?.code === "P2002") && attempt < 2) continue;
       throw e;
     }
+  }
+  if (inviteResult === "forbidden") {
+    return NextResponse.json({ error: "このグループではメンバーの招待は管理人のみ行えます" }, { status: 403 });
   }
   if (inviteResult === "full") {
     return NextResponse.json({ error: "このグループはメンバー上限（100人）に達しています" }, { status: 400 });

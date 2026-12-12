@@ -73,7 +73,7 @@ export async function GET(req: Request) {
         ],
       }
     : {};
-  const where = { AND: [visibilityWhere, searchWhere] };
+  const where = { AND: [visibilityWhere, searchWhere, { deletedAt: null }] };
 
   const take = limit + 1;
 
@@ -109,6 +109,7 @@ export async function GET(req: Request) {
             ? Prisma.sql`(p."status" = 'published' OR p."createdById" = ${viewer.userId})`
             : Prisma.sql`p."status" = 'published'`
       }
+      AND p."deletedAt" IS NULL
       ${
         q
           ? Prisma.sql`AND (p."title" ILIKE ${`%${escapeLike(q)}%`} ESCAPE '\' OR p."slug" ILIKE ${`%${escapeLike(q)}%`} ESCAPE '\' OR p."content" ILIKE ${`%${escapeLike(q)}%`} ESCAPE '\')`

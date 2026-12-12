@@ -1,5 +1,5 @@
 "use client";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { Dispatch, SetStateAction } from "react";
 import { Paperclip, FileText, Mic, X } from "lucide-react";
 import { uploadAttachments, fileSignature } from "@/lib/upload";
@@ -13,7 +13,7 @@ import { optimizedImageUrl } from "@/lib/imagekitUrl";
 // 動画の事前チェック結果 (メタデータ/警告) は onMeta / onVideoWarning で呼び出し側へ返す。
 import { type AttachmentMeta } from "@/lib/videoLimits";
 
-export default function ImageUploadButton({ images, setImages, max = 4, className = "", folder = "posts", videoLimits, onMeta, onVideoWarning, deferUpload, onFilesSelected, disabled = false, title, showPreview = true, signatureMap: sharedSignatureMap }: { images: string[]; setImages: Dispatch<SetStateAction<string[]>>; max?: number; className?: string; folder?: "posts" | "avatars" | "dm" | "channels" | "emojis" | "stories" | "servers"; videoLimits?: { maxSeconds: number; maxBytes: number }; onMeta?: (meta: AttachmentMeta[]) => void; onVideoWarning?: (warning: string) => void; /** D1: true のとき選んだ瞬間にアップロードせず、ファイルを呼び出し側へ渡すだけ（送信時にまとめて上げる）。 */ deferUpload?: boolean; onFilesSelected?: (files: File[]) => void; /** 2026-11-22 日次 #8: 投票作成中など、呼び出し側の都合で添付を禁じる。 */ disabled?: boolean; title?: string; /** 2026-11-23 日次 #7: false のときサムネイル列を描かない (PostComposer 本体が大きなプレビューを持つため 2 重表示になる)。 */ showPreview?: boolean; /** 2026-11-24 1941 #14: 呼び出し側と共有する署名→URL の対応表。渡されなければ内部のものを使う。同じファイルを2回選ぶ重複添付を弾く。 */ signatureMap?: Map<string, string> | null }) {
+export default function ImageUploadButton({ images, setImages, max = 4, className = "", folder = "posts", videoLimits, onMeta, onVideoWarning, deferUpload, onFilesSelected, disabled = false, title, showPreview = true, signatureMap: sharedSignatureMap, onUploadingChange }: { images: string[]; setImages: Dispatch<SetStateAction<string[]>>; max?: number; className?: string; folder?: "posts" | "avatars" | "dm" | "channels" | "emojis" | "stories" | "servers"; videoLimits?: { maxSeconds: number; maxBytes: number }; onMeta?: (meta: AttachmentMeta[]) => void; onVideoWarning?: (warning: string) => void; /** D1: true のとき選んだ瞬間にアップロードせず、ファイルを呼び出し側へ渡すだけ（送信時にまとめて上げる）。 */ deferUpload?: boolean; onFilesSelected?: (files: File[]) => void; /** 2026-11-22 日次 #8: 投票作成中など、呼び出し側の都合で添付を禁じる。 */ disabled?: boolean; title?: string; /** 2026-11-23 日次 #7: false のときサムネイル列を描かない (PostComposer 本体が大きなプレビューを持つため 2 重表示になる)。 */ showPreview?: boolean; /** 2026-11-24 1941 #14: 呼び出し側と共有する署名→URL の対応表。渡されなければ内部のものを使う。同じファイルを2回選ぶ重複添付を弾く。 */ signatureMap?: Map<string, string> | null; /** 2026-12-12 連続スイープ 1941 #5: アップロード進行中を呼び出し側へ知らせる (送信・予約の無効化用)。 */ onUploadingChange?: (uploading: boolean) => void }) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -23,6 +23,12 @@ export default function ImageUploadButton({ images, setImages, max = 4, classNam
   // なければボタン単体で重複を弾く。
   const internalSignatureMapRef = useRef<Map<string, string>>(new Map());
   const signatureMap = sharedSignatureMap ?? internalSignatureMapRef.current;
+  // 2026-12-12 連続スイープ 1941 #10: 完了時の残り枠を最新状態から計算する
+  // ため、現在の添付一覧を ref で追う (開始時の images は古いクロージャ)。
+  const imagesRef = useRef(images);
+  useEffect(() => {
+    imagesRef.current = images;
+  }, [images]);
   // 添付を外した URL の署名を対応表から消す (外してから選び直せるように)。
   const forgetUrls = (urls: string[]) => {
     for (const [sig, url] of Array.from(signatureMap.entries())) {
@@ -77,14 +83,27 @@ export default function ImageUploadButton({ images, setImages, max = 4, classNam
     }
     uploadingRef.current = true;
     setLoading(true);
+    onUploadingChange?.(true);
     setError(null);
     try {
       const { urls: uploaded, errors, meta, warnings, succeededFiles, dropped } = await uploadAttachments(picked, folder, max - images.length, videoLimits || {});
       if (warnings.length > 0) onVideoWarning?.(warnings[0]);
-      if (meta.length > 0) onMeta?.(meta);
+      // 2026-12-12 連続スイープ 1941 #10: 完了時の残り枠は ref の最新状態から
+      // 計算する (ペースト／GIF 経路で先に枠が埋まっていた分を考慮する)。
+      // 実際に残る URL だけを付け、メタ・署名登録も残った分だけにする。
+      // 切り捨てられた URL の署名を登録しないため、同じファイルを選び直しても
+      // 「既に追加されています」と誤って弾かれない (ペースト経路と同型)。
+      const room = Math.max(0, max - imagesRef.current.length);
+      const keptUrls = uploaded.slice(0, room);
+      const keptMeta = meta.slice(0, room);
+      const overflow = uploaded.length - keptUrls.length;
+      if (keptMeta.length > 0) onMeta?.(keptMeta);
       // 2026-11-29 連続スイープ 1941 #10: 上限で切り捨てた分をトーストで知らせる。
       if (dropped > 0) {
         window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: `画像は${max}枚までです。${dropped}件は追加しませんでした`, kind: "discord" } }));
+      }
+      if (overflow > 0) {
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: `画像は${max}枚までです。${overflow}件は追加しませんでした`, kind: "discord" } }));
       }
       if (errors.length > 0) {
         // 実際のサーバー側エラー理由(ファイル形式不一致・サイズ超過・アップロード設定不備など)を
@@ -93,15 +112,15 @@ export default function ImageUploadButton({ images, setImages, max = 4, classNam
       } else if (uploaded.length === 0 && picked.length > 0) {
         setError("アップロードできませんでした(サイズやファイル形式を確認してください)");
       }
-      if (uploaded.length > 0) {
-        // 成功したファイルだけ署名を登録する (失敗したものは選び直せる)。
-        succeededFiles.forEach((f, i) => {
-          const url = uploaded[i];
+      if (keptUrls.length > 0) {
+        // 成功して実際に残ったファイルだけ署名を登録する (失敗・切り捨て分は選び直せる)。
+        succeededFiles.slice(0, keptUrls.length).forEach((f, i) => {
+          const url = keptUrls[i];
           if (url) signatureMap.set(fileSignature(f), url);
         });
-        setImages((current) => [...current, ...uploaded].slice(0, max));
+        setImages((current) => [...current, ...keptUrls].slice(0, max));
       }
-      if (dupCount > 0 && uploaded.length > 0) {
+      if (dupCount > 0 && keptUrls.length > 0) {
         setError("重複するファイルは追加しませんでした");
       }
     } catch (err) {
@@ -109,6 +128,7 @@ export default function ImageUploadButton({ images, setImages, max = 4, classNam
     } finally {
       uploadingRef.current = false;
       setLoading(false);
+      onUploadingChange?.(false);
       if (inputRef.current) inputRef.current.value = "";
     }
   };

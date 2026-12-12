@@ -25,11 +25,13 @@ export default function CloseFriendsSettingsPage() {
   const [results, setResults] = useState<any[]>([]);
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState("");
-  const [adding, setAdding] = useState<string | null>(null);
+  // 2026-12-12 連続スイープ 2341 #24: 行単位の集合にする (単一値共有
+  // だと他行の完了が実行中行のガードを外す)。
+  const [adding, setAdding] = useState<Set<string>>(new Set());
   const [addError, setAddError] = useState("");
   const [removeError, setRemoveError] = useState("");
   // 2026-11-29 連続スイープ 1541 #31: 解除中のユーザー名 (二重送信ガード)。
-  const [removing, setRemoving] = useState<string | null>(null);
+  const [removing, setRemoving] = useState<Set<string>>(new Set());
   const searchTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   // 2026-11-29 連続スイープ 1541 #30: 検索の連番。遅れて届いた先行クエリの
   // 応答は現在のクエリと一致しないため破棄する。
@@ -94,8 +96,9 @@ export default function CloseFriendsSettingsPage() {
     // 2026-11-30 連続スイープ 2341 #26: remove と同じ形の二重送信ガード。
     // 従来は adding のチェックなしに setAdding し、再描画前のダブル
     // クリックで POST が2発飛んだ。
-    if (adding === username) return;
-    setAdding(username);
+    if (adding.has(username)) return;
+    const seqAtStart = searchSeq.current;
+    setAdding((prev) => new Set(prev).add(username));
     setAddError("");
     try {
       const res = await fetch("/api/close-friends", {
@@ -109,14 +112,23 @@ export default function CloseFriendsSettingsPage() {
         return;
       }
       mutate();
-      setQ("");
-      setResults([]);
+      // 2026-12-12 連続スイープ 2341 #24: 保留中の検索タイマーを止め、
+      // 飛行中の検索も無効化する。従来は追加成功で消した検索結果が
+      // タイマー発火で復活した。追加中に新たに入力していた場合
+      // (連番が進んでいる) はその入力・検索を消さない。
+      if (searchSeq.current === seqAtStart) {
+        if (searchTimer.current) clearTimeout(searchTimer.current);
+        ++searchSeq.current;
+        setSearching(false);
+        setQ("");
+        setResults([]);
+      }
     } catch {
       // 2026-11-29 連続スイープ 0741 #9（1541 巡で対応）: 従来は try/finally のみで
       // fetch throw 時に未処理 reject になり、addError も表示されなかった。
       setAddError("追加に失敗しました");
     } finally {
-      setAdding(null);
+      setAdding((prev) => { const next = new Set(prev); next.delete(username); return next; });
     }
   };
 
@@ -124,8 +136,8 @@ export default function CloseFriendsSettingsPage() {
     // 2026-11-29 連続スイープ 1541 #31: 解除中のユーザー名で二重送信を
     // ガードする (add の adding と同じ形)。従来は busy state がなく、
     // ダブルクリックで DELETE が2発飛び、2発目の 404 で removeError が立った。
-    if (removing === username) return;
-    setRemoving(username);
+    if (removing.has(username)) return;
+    setRemoving((prev) => new Set(prev).add(username));
     setRemoveError("");
     try {
       const res = await fetch(`/api/close-friends/${username}`, { method: "DELETE" });
@@ -138,7 +150,7 @@ export default function CloseFriendsSettingsPage() {
     } catch {
       setRemoveError("解除に失敗しました。通信を確認してもう一度お試しください");
     } finally {
-      setRemoving(null);
+      setRemoving((prev) => { const next = new Set(prev); next.delete(username); return next; });
     }
   };
 
@@ -202,7 +214,7 @@ export default function CloseFriendsSettingsPage() {
                   ) : (
                     <button
                       onClick={() => add(u.username)}
-                      disabled={adding === u.username}
+                      disabled={adding.has(u.username)}
                       className="btn py-1 px-3 text-xs inline-flex items-center gap-1"
                     >
                       <Star size={12} /> 追加
@@ -251,7 +263,7 @@ export default function CloseFriendsSettingsPage() {
               </div>
               <button
                 onClick={() => remove(c.user.username)}
-                disabled={removing === c.user.username}
+                disabled={removing.has(c.user.username)}
                 className="icon-action icon-action-round text-muted hover:text-red-400 disabled:opacity-50"
                 title="親しい友達から解除"
               >

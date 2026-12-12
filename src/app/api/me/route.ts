@@ -11,6 +11,29 @@ import { isRateLimited } from "@/lib/rateLimit";
 import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 import { bioSchema, forbiddenControlChars, isValidAccentColor, isValidThemeId, passwordSchema } from "@/lib/validation";
+import { isReservedUsername } from "@/lib/reserved-paths";
+import { isUsernameReservedForOther, reserveOldUsername } from "@/lib/usernameReservation";
+import { deleteImageKitAttachments } from "@/lib/imagekit-server";
+
+// 2026-12-12 連続スイープ 2341 #24: アバター/バナーに DM添付・動画・
+// PDF 等の ImageKit URL を設定できていた。許可ホスト判定に加え、
+// 画像拡張子 (アップロード検証で許可される jpeg/png/gif/webp) で
+// あることと、DM フォルダ配下でないことを要求する。Giphy は GIF
+// ピッカー由来のため従来どおり許可する。
+function isValidProfileImageUrl(v: string): boolean {
+  if (!isAllowedPostImageUrl(v)) return false;
+  try {
+    const u = new URL(v);
+    const host = u.hostname.toLowerCase();
+    if (host === "giphy.com" || host.endsWith(".giphy.com")) return true;
+    const segments = u.pathname.toLowerCase().split("/").filter(Boolean);
+    if (segments.includes("dm")) return false;
+    const last = segments[segments.length - 1] || "";
+    return /\.(jpe?g|png|gif|webp)$/.test(last);
+  } catch {
+    return false;
+  }
+}
 
 const USERNAME_RE = /^[a-z0-9_]{3,20}$/;
 
@@ -214,7 +237,7 @@ export async function PATCH(req: Request) {
       const cur = await getCurrentUrls();
       if (cur && cur.avatarUrl === v) {
         // 未変更の既存値は通す（書き換えないので data には入れない）。
-      } else if (!isAllowedPostImageUrl(v)) return NextResponse.json({ error: "アバター画像はアップロードした画像を指定してください" }, { status: 400 });
+      } else if (!isValidProfileImageUrl(v)) return NextResponse.json({ error: "アバター画像はアップロードした画像を指定してください" }, { status: 400 });
       else data.avatarUrl = v;
     }
   }
@@ -231,7 +254,7 @@ export async function PATCH(req: Request) {
       const cur = await getCurrentUrls();
       if (cur && cur.bannerUrl === v) {
         // 未変更の既存値は通す（書き換えないので data には入れない）。
-      } else if (!isAllowedPostImageUrl(v)) return NextResponse.json({ error: "バナー画像はアップロードした画像を指定してください" }, { status: 400 });
+      } else if (!isValidProfileImageUrl(v)) return NextResponse.json({ error: "バナー画像はアップロードした画像を指定してください" }, { status: 400 });
       else data.bannerUrl = v;
     }
   }
@@ -329,7 +352,10 @@ export async function PATCH(req: Request) {
   }
 
   // パスワード変更は currentPassword の総当たりを防ぐため、1時間に5回まで。
-  if (wantsPasswordChange && isRateLimited(`password-change:${session.user.id}`, 5, 60 * 60_000)) {
+  // 2026-12-12 連続スイープ 2341 #3: username 変更時の照合にも同じ
+  // 再認証バケットを適用する。従来は改名経路が PATCH 全体の 30回/分
+  // だけで、セッション奪取者が推測パスワードを 1,800回/時試行できた。
+  if ((wantsPasswordChange || wantsUsernameChange) && isRateLimited(`password-change:${session.user.id}`, 5, 60 * 60_000)) {
     return NextResponse.json({ error: "パスワード変更の試行回数が多すぎます。しばらくしてからお試しください" }, { status: 429 });
   }
 
@@ -346,9 +372,17 @@ export async function PATCH(req: Request) {
     if (!USERNAME_RE.test(requestedUsername)) {
       return NextResponse.json({ error: "ユーザー名は英小文字・数字・_ の3〜20文字で入力してください" }, { status: 400 });
     }
+    // 2026-12-12 連続スイープ 2341 #23: 予約語 (admin/support/everyone
+    // 等) と、他ユーザーの旧名予約中 (30日) の名前は使えない。
+    if (isReservedUsername(requestedUsername)) {
+      return NextResponse.json({ error: "そのユーザー名は使用できません" }, { status: 400 });
+    }
     const exists = await prisma.user.findUnique({ where: { username: requestedUsername }, select: { id: true } });
     if (exists && exists.id !== session.user.id) {
       return NextResponse.json({ error: "そのユーザー名は既に使われています" }, { status: 400 });
+    }
+    if (await isUsernameReservedForOther(requestedUsername, session.user.id)) {
+      return NextResponse.json({ error: "そのユーザー名はしばらく使用できません" }, { status: 400 });
     }
     data.username = requestedUsername;
   }
@@ -386,9 +420,70 @@ export async function PATCH(req: Request) {
     return NextResponse.json({ error: "変更する項目がありません" }, { status: 400 });
   }
 
+  // 2026-12-12 連続スイープ 2341 #24: 差し替え/削除で旧アバター・
+  // バナーを消すため、更新前の URL を控える。
+  const previousUrls =
+    "avatarUrl" in data || "bannerUrl" in data ? await getCurrentUrls() : null;
+
+  // 2026-12-12 連続スイープ 2341 #6: user.update・公開化時の一括承認・
+  // パスワード変更時のセッション失効を単一トランザクションにする。
+  // 従来は先に user.update してから後段処理を行う非原子構成で、失効に
+  // 失敗すると「500 なのにパスワード変更済み・攻撃者セッション残留」、
+  // 公開化の承認に失敗すると再送しても申請が永久に承認されなかった。
   let updated: any;
   try {
-    updated = await prisma.user.update({ where: { id: session.user.id }, data });
+    updated = await prisma.$transaction(async (tx) => {
+      const user = await tx.user.update({ where: { id: session.user.id }, data });
+      // 2026-11-20 07:41 #4: 鍵解除 (公開化) したら、残っている
+      // フォロー申請を全て承認する (Follow 化して申請行を消す)。
+      // 通知は送らない (公開化という本人の操作による一括承認のため)。
+      if (body.isPrivate === false && wasPrivate) {
+        const pendings = await tx.followRequest.findMany({
+          where: { targetId: session.user.id, status: "pending" },
+          select: { id: true, requesterId: true },
+        });
+        if (pendings.length > 0) {
+          await tx.follow.createMany({
+            data: pendings.map((pend) => ({ followerId: pend.requesterId, followingId: session.user.id })),
+            skipDuplicates: true,
+          });
+          await tx.followRequest.deleteMany({ where: { id: { in: pendings.map((pend) => pend.id) } } });
+          // 承認済みになった申請の follow_request 通知行も消す。
+          await tx.notification.deleteMany({
+            where: {
+              type: "follow_request",
+              recipientId: session.user.id,
+              actorId: { in: pendings.map((pend) => pend.requesterId) },
+            },
+          });
+        }
+      }
+      if (body.newPassword) {
+        // パスワード変更時は、他の端末のログインセッションとアカウント
+        // 切替トークンをすべて無効化する。現在のセッションだけは残す。
+        const currentSid = (session.user as any).sid as string | undefined;
+        await tx.loginSession.deleteMany({
+          where: currentSid
+            ? { userId: session.user.id, id: { not: currentSid } }
+            : { userId: session.user.id },
+        });
+        await tx.accountSwitchToken.deleteMany({ where: { userId: session.user.id } });
+        // 2026-12-12 連続スイープ 2341 #5: 未使用の復旧コードも失効
+        // させる。残すと盗んだセッションで発行したコードがパスワード
+        // 変更後も 7 日有効なままになる。
+        await tx.accountRecoveryToken.deleteMany({
+          where: { userId: session.user.id, usedAt: null },
+        });
+      } else if (data.username) {
+        // 2026-11-22 2341 #1: ユーザー名変更時は未使用の復旧コード行の
+        // username も更新する (改名後の復旧を可能にするため)。
+        await tx.accountRecoveryToken.updateMany({
+          where: { userId: session.user.id, usedAt: null },
+          data: { username: data.username },
+        });
+      }
+      return user;
+    });
   } catch (err: any) {
     // 並走する PATCH が先に同じユーザー名を取った場合 (P2002) は 409 にする (500 にしない)。
     if (err?.code === "P2002") {
@@ -397,20 +492,45 @@ export async function PATCH(req: Request) {
     throw err;
   }
   // 2026-12-11 連続スイープ 0741 #4: hideActivity を ON にしたら、開いて
-  // いる他人の画面に残っているアクティビティを消す合図を送る。ストアを
-  // 消すだけだと受信側はフォーカス復帰まで古い表示のままだった。
-  // hideActivity 時の配信ガードを越えるため force=true で送る。
+  // いる他人の画面に残っているアクティビティを消す合図を送る。
   if (data.hideActivity === true) {
     setUserActivities(session.user.id, []);
     void pushActivityUpdate(session.user.id, [], true);
   }
-  // 2026-11-22 2341 #1: ユーザー名変更時は未使用の復旧コード行の username も
-  // 更新する。更新しないと、発行済みコードが restore 側の username 照合で
-  // 401 になり、改名後の復旧ができなくなる。
-  if (data.username) {
-    await prisma.accountRecoveryToken
-      .updateMany({ where: { userId: session.user.id, usedAt: null }, data: { username: data.username } })
-      .catch(() => {});
+  // 2026-12-12 連続スイープ 2341 #23: 手放した旧 username を 30日間
+  // 予約する (第三者の即時再利用によるなりすまし防止)。
+  if (data.username && me?.username && me.username !== data.username) {
+    await reserveOldUsername(String(me.username), session.user.id);
+  }
+  // 2026-12-12 連続スイープ 2341 #24: 差し替え/削除された旧アバター・
+  // バナーを ImageKit から消す (既存の deleteImageKitAttachments を
+  // 接続。メッセージ添付としての参照は同関数が確認する)。他の
+  // ユーザーのプロフィールや投稿から参照されている URL は消さない。
+  if (previousUrls) {
+    const staleUrls = Array.from(
+      new Set(
+        [previousUrls.avatarUrl, previousUrls.bannerUrl].filter(
+          (u): u is string => !!u && u !== updated.avatarUrl && u !== updated.bannerUrl
+        )
+      )
+    );
+    for (const staleUrl of staleUrls) {
+      try {
+        const [userRef, postRef] = await Promise.all([
+          prisma.user.findFirst({
+            where: { OR: [{ avatarUrl: staleUrl }, { bannerUrl: staleUrl }] },
+            select: { id: true },
+          }),
+          prisma.post.findFirst({
+            where: { OR: [{ imageUrl: staleUrl }, { images: { has: staleUrl } }] },
+            select: { id: true },
+          }),
+        ]);
+        if (!userRef && !postRef) await deleteImageKitAttachments([staleUrl]);
+      } catch {
+        // 旧画像の削除失敗でプロフィール更新自体は失敗させない。
+      }
+    }
   }
   // 2026-11-22 0741 #3: 改名時に自分の bio・自分へのメンションがある投稿本文・
   // 自分の保存済み検索の `@旧名` / `from:旧名` を新名へ置換する。
@@ -493,56 +613,6 @@ export async function PATCH(req: Request) {
       // postMention の読み取り失敗時は attempted のまま failed に回る。
     }
     mentionRewrite = { attempted, succeeded, failed: attempted - succeeded + extraFailed };
-  }
-  // 2026-11-20 07:41 #4: 鍵解除 (公開化) したら、残っているフォロー申請を
-  // 全て承認する (Follow 化して申請行を消す)。公開後に「申請中」が残ると、
-  // 申請者・オーナー双方に stale な表示が残り、承認操作が無意味な
-  // 「フォローが承認された」通知を生む。通知は送らない
-  // (公開化という本人の操作による一括承認のため)。
-  if (body.isPrivate === false && wasPrivate) {
-    // 2026-11-22 2341 #5: pending の読み取りも同じトランザクション内で
-    // 行い、deleteMany はフォロー化した ID のみに限定する。従来は
-    // findMany (トランザクション外) と deleteMany (その時点の全件) の
-    // 間に届いた申請が、フォロー化されずに消えていた。
-    await prisma.$transaction(async (tx) => {
-      const pendings = await tx.followRequest.findMany({
-        where: { targetId: session.user.id, status: "pending" },
-        select: { id: true, requesterId: true },
-      });
-      if (pendings.length === 0) return;
-      await tx.follow.createMany({
-        data: pendings.map((p) => ({ followerId: p.requesterId, followingId: session.user.id })),
-        skipDuplicates: true,
-      });
-      await tx.followRequest.deleteMany({ where: { id: { in: pendings.map((p) => p.id) } } });
-      // 2026-12-06 連続スイープ 0741 #4: 承認済みになった申請の
-      // follow_request 通知行も同じトランザクション内で消す。残すと
-      // 通知一覧に幽霊行が残り、未読バッジにも数え続けられる
-      // (承認・却下・取消では既に消している)。
-      await tx.notification.deleteMany({
-        where: {
-          type: "follow_request",
-          recipientId: session.user.id,
-          actorId: { in: pendings.map((p) => p.requesterId) },
-        },
-      });
-    });
-  }
-  // パスワード変更時は、他の端末のログインセッションとアカウント切替トークンを
-  // すべて無効化する (乗っ取りに気づいて変えても攻撃者のセッションが生き続ける
-  // のを防ぐ)。現在のセッションだけは残し、変更直後にログアウトさせない。
-  // JWT 自体は 30 日有効だが、session コールバックが LoginSession の存在を
-  // 毎回確認するため、削除されたセッションの JWT は API で 401 になる。
-  if (body.newPassword) {
-    const currentSid = (session.user as any).sid as string | undefined;
-    await prisma.$transaction([
-      prisma.loginSession.deleteMany({
-        where: currentSid
-          ? { userId: session.user.id, id: { not: currentSid } }
-          : { userId: session.user.id },
-      }),
-      prisma.accountSwitchToken.deleteMany({ where: { userId: session.user.id } }),
-    ]);
   }
   // 在席情報はAPI(DB)を正として、Socket.IOサーバー側へ直接反映する
   if (typeof data.hideOnlineStatus === "boolean" || typeof data.status === "string") {
@@ -644,6 +714,10 @@ export async function DELETE(req: Request) {
       // アカウントを再作成するため。消すと復旧が不可能になる。
       await tx.gameResult.deleteMany({ where: { userId: myId } });
       await tx.gameProgress.deleteMany({ where: { userId: myId } });
+      // 2026-12-12 連続スイープ 2341 #12: FighterReplay は User への
+      // FK が無く (userId 文字列のみ) カスケードしないため明示削除する。
+      // 残すと削除後も共有リプレイ (最大20件×2MB) が取得できてしまう。
+      await tx.fighterReplay.deleteMany({ where: { userId: myId } });
       await tx.fighterRating.deleteMany({ where: { userId: myId } });
       await tx.stageSpeaker.deleteMany({ where: { userId: myId } });
       await tx.postMention.deleteMany({ where: { userId: myId } });

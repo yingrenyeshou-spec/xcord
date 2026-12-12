@@ -166,6 +166,11 @@ export default function SendPostModal({
         if (ch.type !== "text") continue;
         // 2026-12-08 1141 #6: アーカイブ済みスレッドは送信できないため一覧に出さない。
         if (ch.archivedAt) continue;
+        // 2026-12-12 連続スイープ 0341 #5: 送信できないチャンネル
+        // (お知らせの非管理者／SEND_MESSAGES 拒否) は一覧に出さない。
+        // canSend は /api/servers が messages ルートの 403 条件と同型で付ける。
+        // canSend が無い古い応答では従来どおり出す (=== false のときだけ除外)。
+        if (ch.canSend === false) continue;
         list.push({
           key: `channel:${ch.id}`,
           kind: "channel" as const,
@@ -192,6 +197,10 @@ export default function SendPostModal({
     trimmedQuery && filteredDm.length === 0 && filteredGroups.length === 0 && filteredChannels.length === 0;
 
   const toggle = (t: SendTarget) => {
+    // 2026-12-12 連続スイープ 1941 #13: 送信中 (および送信完了後) は宛先を
+    // 変更できない。send は開始時点の selected でジョブを作るため、送信中に
+    // 追加した宛先は未送信なのに「送信しました」表示になっていた。
+    if (sending || done) return;
     if (selected.has(t.key)) {
       setSelected((prev) => {
         const next = new Map(prev);
@@ -271,10 +280,19 @@ export default function SendPostModal({
     const fails = results.length - succeeded.length;
     setSending(false);
 
+    // 2026-12-12 連続スイープ 0341 #6: 成功分を sentTargets に和集合で蓄積する。
+    // 従来は成功時の置き換えだけで、部分失敗→再送の成功時に最初の成功分が
+    // 「送信先を開く」から漏れていた。キーで重複を除く。
+    if (succeeded.length > 0) {
+      setSentTargets((prev) => {
+        const seen = new Set(prev.map((t) => t.key));
+        return [...prev, ...succeeded.filter((t) => !seen.has(t.key))];
+      });
+    }
+
     if (fails === 0) {
       setDone(true);
       // 2026-12-08 1141 #11: 成功後は自動クローズせず、送信先への導線を出す。
-      setSentTargets(Array.from(selected.values()));
     } else {
       setFailCount(fails);
       setSentCount(succeeded.length);
@@ -296,7 +314,8 @@ export default function SendPostModal({
       <button
         type="button"
         onClick={() => toggle(t)}
-        className={`w-full flex items-center gap-2.5 p-2 rounded-xl text-left transition-colors ${
+        disabled={sending || done}
+        className={`w-full flex items-center gap-2.5 p-2 rounded-xl text-left transition-colors disabled:opacity-60 ${
           isSelected ? "bg-tertiary" : "hover:bg-tertiary/60"
         }`}
       >
@@ -380,7 +399,7 @@ export default function SendPostModal({
               {Array.from(selected.values()).map((t) => (
                 <span key={t.key} className="text-xs bg-tertiary px-2 py-1 rounded-full flex items-center gap-1">
                   {t.kind === "channel" ? `#${t.label.replace(/^#/, "")}` : t.label}
-                  <button onClick={() => toggle(t)}>
+                  <button onClick={() => toggle(t)} disabled={sending || done} className="disabled:opacity-40">
                     <X size={11} />
                   </button>
                 </span>
@@ -390,6 +409,7 @@ export default function SendPostModal({
           <input
             className="input mb-2"
             placeholder="コメントを追加(任意)"
+            disabled={sending || done}
             value={comment}
             onChange={(e) => { setComment(e.target.value); if (commentError) setCommentError(null); }}
             maxLength={300}

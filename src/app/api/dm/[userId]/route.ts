@@ -62,6 +62,13 @@ export async function GET(req: Request, context: { params: Promise<{ userId: str
   const me = session.user.id;
   const other = params.userId;
 
+  // 2026-12-11 連続スイープ 2141 #6: 履歴 GET にも他の DM GET と同じ
+  // 30回/分を付ける（/api/dm 一覧・requests 一覧・検索 q 経路・通話ログ
+  // GET と同型。従来は履歴 GET と申請状態 GET だけ制限が無かった）。
+  if (isRateLimited(`dm-history:${me}`, 30, 60_000)) {
+    return NextResponse.json({ error: "履歴の取得が多すぎます。少し待ってください" }, { status: 429 });
+  }
+
   // 2026-11-29 連続スイープ 2141 #12: 存在しないユーザー ID の履歴 GET は
   // 404 を返す（POST と同じ）。無いと画面が「会話を始めよう」の空表示＋
   // 生きたコンポーザーを出し、送信して初めて POST の 404 が出る。
@@ -149,7 +156,7 @@ export async function GET(req: Request, context: { params: Promise<{ userId: str
     const parsed = parseQuery(qParam);
     if (parsed.error) return NextResponse.json({ error: parsed.error }, { status: 400 });
     const { text, from, since, until, has } = parsed;
-    if (!text && !from && !since && !until && !has) return NextResponse.json({ results: [], hasMore: false });
+    if (!text && !from && !since && !until && !has) return NextResponse.json({ results: [], hasMore: false, nextCursorCreatedAt: null, nextCursorId: null });
     // グループ検索と同じく、from: のユーザーが存在しないときは 400。
     // 1:1 の会話のため、存在するが会話の相手でない from: は
     // フィルタで 0 件になる (誤用ではないため 400 にしない)。
@@ -252,10 +259,26 @@ export async function GET(req: Request, context: { params: Promise<{ userId: str
       return true;
     });
     const results = await withReplyTombstones(matched.slice(0, 50));
-    // hasMore: 51件目以降がある場合に加え、窓が満杯（500件）で一致が
-    // 残っている場合も true にする（窓より古い一致がまだある可能性がある。
-    // チャンネル検索 2026-12-09 連続スイープ 0741 #6 と同型）。
-    return NextResponse.json({ results, hasMore: matched.length > 50 || (window_.length >= 500 && matched.length > 0), windowLimited: window_.length >= 500, searched: window_.length });
+    // hasMore: 51件目以降がある場合に加え、窓が満杯（500件）なら一致0件
+    // でも true にする（窓より古い一致がまだある可能性がある。
+    // チャンネル検索 2026-12-09 連続スイープ 0741 #6 と同型。
+    // 2026-12-11 連続スイープ 2141 #2: 旧条件は window_.length >= 500
+    // かつ matched.length > 0 で、0件の窓で行き止まりになっていた）。
+    // 2026-12-12 連続スイープ 0541 DM #2: 次窓のカーソルをサーバーが返す。
+    // 従来はクライアントが表示済み最古一致（0件時は読み込み済み履歴の最古）
+    // をカーソルにしていたため、新規一致0件の窓ではカーソルが進まず同じ
+    // 窓を繰り返し要求した。一致が50件を超える場合は51件目以降を取りこぼ
+    // さないよう50件目の一致を、それ以下（窓内の一致を全て返した場合）は
+    // 窓末尾（最古の行）を次カーソルにする。窓が空なら null。
+    const nextCursorRow = matched.length > 50 ? results[results.length - 1] : window_[window_.length - 1];
+    return NextResponse.json({
+      results,
+      hasMore: matched.length > 50 || window_.length >= 500,
+      windowLimited: window_.length >= 500,
+      searched: window_.length,
+      nextCursorCreatedAt: nextCursorRow ? new Date(nextCursorRow.createdAt).toISOString() : null,
+      nextCursorId: nextCursorRow ? nextCursorRow.id : null,
+    });
   }
 
   // 2026-11-17 13:41 #2: around — 指定メッセージを含む前後 12 件＋対象（計 25 件）。

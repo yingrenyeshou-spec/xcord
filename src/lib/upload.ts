@@ -76,6 +76,9 @@ import {
 // 30秒で Abort し、タイムアウト／通信エラーなら1回だけ再試行する。
 // HTTP エラー (4xx/5xx) はサーバーの判断なので再試行しない。
 export const UPLOAD_TIMEOUT_MS = 30000;
+// 2026-12-12 連続スイープ 1941 #16: 動画 (最大40MB) 用の長めの上限。
+// 通常の30秒では遅い回線で正当なアップロードまで切れてしまうため5分にする。
+export const VIDEO_UPLOAD_TIMEOUT_MS = 5 * 60 * 1000;
 const UPLOAD_MAX_ATTEMPTS = 2; // 初回 + 再試行1回
 
 // タイムアウトであることが呼び出し側から分かるようにする (code / retryable)。
@@ -84,8 +87,8 @@ const UPLOAD_MAX_ATTEMPTS = 2; // 初回 + 再試行1回
 export class UploadTimeoutError extends Error {
   code = "upload-timeout";
   retryable = true;
-  constructor() {
-    super("アップロードがタイムアウトしました（30秒）。もう一度お試しください");
+  constructor(ms: number = UPLOAD_TIMEOUT_MS) {
+    super(`アップロードがタイムアウトしました（${Math.round(ms / 1000)}秒）。もう一度お試しください`);
     this.name = "UploadTimeoutError";
   }
 }
@@ -200,7 +203,19 @@ async function uploadRawFileWithPoster(
   const form = new FormData();
   form.append("file", file, file.name || "file");
   form.append("folder", folder);
-  const res = await fetch("/api/upload", { method: "POST", body: form });
+  // 2026-12-12 連続スイープ 1941 #16: 動画経路だけ素の fetch でタイムアウトが
+  // 無く、応答が止まると進行中ロックが解除されず添付が永久に固まっていた。
+  // 動画サイズに合わせて長めの上限で fetchWithTimeout を使う (再試行はしない:
+  // 大容量の再送はコストが高いため、エラー表示で選び直してもらう)。
+  let res: Response;
+  try {
+    res = await fetchWithTimeout("/api/upload", { method: "POST", body: form }, VIDEO_UPLOAD_TIMEOUT_MS);
+  } catch (e) {
+    if (e instanceof DOMException && e.name === "AbortError") {
+      throw new UploadTimeoutError(VIDEO_UPLOAD_TIMEOUT_MS);
+    }
+    throw e;
+  }
   if (!res.ok) {
     const data = await res.json().catch(() => ({}));
     throw new Error(data.error || "アップロードに失敗しました");

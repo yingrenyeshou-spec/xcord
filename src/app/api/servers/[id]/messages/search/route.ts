@@ -8,7 +8,7 @@ import { isRateLimited } from "@/lib/rateLimit";
 
 // GET /api/servers/[id]/messages/search?q=<検索語>&before=<ISO>&beforeId=<id>
 // サーバー内のメッセージを検索する（Discord の検索ボックス相当）。
-// 演算子: from:ユーザー名 / has:image|video|file|link / before:YYYY-MM-DD / after:YYYY-MM-DD / since:YYYY-MM-DD / until:YYYY-MM-DD
+// 演算子: from:ユーザー名 / has:image|video|file|link|voice / before:YYYY-MM-DD / after:YYYY-MM-DD / since:YYYY-MM-DD / until:YYYY-MM-DD
 // (日付は投稿検索と同じ JST 解釈。引用符付き from:"山田 太郎" 対応。未知の演算子・不正な日付は 400)
 // 閲覧できるチャンネルのみ対象。ブロックしたユーザーのメッセージは除外する。
 const URL_RE = /https?:\/\/\S+/;
@@ -48,10 +48,10 @@ function parseQuery(q: string): { text: string | null; from: string | null; has:
       from = m[1].replace(/^@/, "");
       continue;
     }
-    const hm = t.match(/^has:(image|video|file|link)$/i);
+    const hm = t.match(/^has:(image|video|file|link|voice)$/i);
     if (hm) { has = hm[1].toLowerCase(); continue; }
     const hum = t.match(/^has:(.+)$/i);
-    if (hum) return { text: null, from: null, has: null, before: null, after: null, error: `対応していない has: 演算子です: ${t}（使えるのは has:image / has:video / has:file / has:link）` };
+    if (hum) return { text: null, from: null, has: null, before: null, after: null, error: `対応していない has: 演算子です: ${t}（使えるのは has:image / has:video / has:file / has:link / has:voice）` };
     const bm = t.match(/^before:(\d{4}-\d{2}-\d{2})$/);
     if (bm) {
       const d = parseJstDate(bm[1], true);
@@ -95,7 +95,7 @@ function parseQuery(q: string): { text: string | null; from: string | null; has:
     // 未対応の演算子 (has:audio 等) は黙ってリテラル検索にせず 400 で知らせる。
     // URL (https://...) と時刻 (12:30 等) は演算子ではないため対象外。
     if (/^[a-zA-Z][a-zA-Z0-9_]*:/.test(t) && !t.includes("://")) {
-      return { text: null, from: null, has: null, before: null, after: null, error: `対応していない検索演算子です: ${t}（使えるのは from: / has:image / has:video / has:file / has:link / before:YYYY-MM-DD / after:YYYY-MM-DD / since:YYYY-MM-DD / until:YYYY-MM-DD）` };
+      return { text: null, from: null, has: null, before: null, after: null, error: `対応していない検索演算子です: ${t}（使えるのは from: / has:image / has:video / has:file / has:link / has:voice / before:YYYY-MM-DD / after:YYYY-MM-DD / since:YYYY-MM-DD / until:YYYY-MM-DD）` };
     }
     text.push(t);
   }
@@ -221,6 +221,9 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
     if (has === "video") return urls.some((u) => getAttachmentKind(u) === "video");
     if (has === "file") return urls.some((u) => getAttachmentKind(u) === "file");
     if (has === "link") return URL_RE.test(m.content);
+    // 2026-12-12 日次 検索 #7: has:voice は DM・グループと同型に
+    // #voice 付き URL で判定する（ボイスは本文空＋#voice 付き URL で保存される）。
+    if (has === "voice") return urls.some((u) => typeof u === "string" && u.includes("#voice"));
     return true;
   });
   const results = filtered.slice(0, limit);

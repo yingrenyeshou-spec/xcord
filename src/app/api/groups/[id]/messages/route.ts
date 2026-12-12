@@ -83,6 +83,12 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
   const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  // 2026-12-12 連続スイープ 0541 グループ #5: 履歴 GET にも他の GET と
+  // 同じ 30回/分を付ける (DM履歴 2141 #6・グループ一覧・グループ検索と
+  // 同型。従来は POST にだけ制限があり、履歴 GET は無制限だった)。
+  if (isRateLimited(`group-history:${session.user.id}`, 30, 60_000)) {
+    return NextResponse.json({ error: "履歴の取得が多すぎます。少し待ってください" }, { status: 429 });
+  }
   if (!(await ensureMember(params.id, session.user.id))) {
     return NextResponse.json({ error: "このグループのメンバーではありません" }, { status: 403 });
   }
@@ -298,14 +304,20 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   const notifyTargets = recipients.filter((m) => !blockedUserIds.has(m.userId) && !mutedUserIds.has(m.userId));
   // 未読バッジ更新・ソケット配信の対象: ブロックだけ除外 (ミュートは含める)。
   const unreadTargets = recipients.filter((m) => !blockedUserIds.has(m.userId));
-  await Promise.all(
-    notifyTargets
-      .filter((m) => {
-        if (m.notifyLevel === "none") return false;
-        if (m.notifyLevel === "mentions") return mentionedUsernames.has(m.user.username.toLowerCase());
-        return true; // "all"(デフォルト)
-      })
-      .map((m) =>
+  // 2026-12-12 連続スイープ 2341 #25: 平文ファンアウトを 100 件ずつ
+  // チャンク化する (上限なし Promise.all の瞬間負荷を抑える。宛先
+  // 自体は削らない)。Web Push は realtimeNotify 側で group_message
+  // を対象外にするが、本文でメンションされたメンバーだけは
+  // forceWebPush で従来通り届ける (メンション通知の維持)。
+  const groupNotifyList = notifyTargets.filter((m) => {
+    if (m.notifyLevel === "none") return false;
+    if (m.notifyLevel === "mentions") return mentionedUsernames.has(m.user.username.toLowerCase());
+    return true; // "all"(デフォルト)
+  });
+  for (let ci = 0; ci < groupNotifyList.length; ci += 100) {
+    const chunk = groupNotifyList.slice(ci, ci + 100);
+    await Promise.all(
+      chunk.map((m) =>
         pushNotification({
           recipientId: m.userId,
           type: "group_message",
@@ -313,9 +325,11 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
           entityId: params.id,
           contextLabel: conversation?.name || "グループ",
           preview: content ? content.slice(0, 140) : null,
+          forceWebPush: mentionedUsernames.has(m.user.username.toLowerCase()),
         })
       )
-  );
+    );
+  }
 
   // レスポンスとソケット配信は復号したものを使う (暗号文をクライアントに返さない)。
   const view = decryptMessages([msg])[0];

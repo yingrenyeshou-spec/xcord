@@ -58,6 +58,9 @@ export async function POST(_: Request, context: { params: Promise<{ id: string }
           isAnnouncement: true,
           visibility: true,
           isSensitive: true,
+          // 2026-12-12 連続スイープ 1941 #3: guardTimelinePost の除去判定用。
+          // 無いとゴミ箱の引用先本文が復元配信でそのまま漏れる。
+          deletedAt: true,
           author: { select: { id: true, username: true, displayName: true, avatarUrl: true, isPrivate: true, isVerified: true, isAdmin: true } },
           poll: {
             include: {
@@ -83,6 +86,17 @@ export async function POST(_: Request, context: { params: Promise<{ id: string }
   // likeCount が 0 になる。1941 #1 と同型)、followers/close の targets に
   // 作者本人を含め、self 分岐を追加する (リポスト側と同じ形)。
   await applyReactionSummaries([shaped], session.user.id);
+  // 2026-12-12 連続スイープ 1941 #2: 配信は閲覧者中立にする。shaped の
+  // reactions は復元者本人の reacted を含むため、そのまま全員へ送ると
+  // 他人の画面でも復元者が付けたリアクションが「自分の反応」表示になる。
+  // レスポンス (復元者本人) は shaped のまま、配信だけ件数のみにする。
+  const broadcast = {
+    ...shaped,
+    reactions: ((shaped as any).reactions || []).map((r: any) => ({ ...r, reacted: false })),
+    liked: false,
+    reposted: false,
+    bookmarked: false,
+  };
 
   // 復元をタイムラインへ即時反映する。公開投稿のみ送る
   // (pushPost / pushPostReply は鍵アカしかガードせず、限定投稿を
@@ -91,9 +105,9 @@ export async function POST(_: Request, context: { params: Promise<{ id: string }
   // 返信の復元は詳細ページの購読に合わせ post:reply を送る。
   if (restored.visibility === "public") {
     if (restored.parentId) {
-      await pushPostReply(shaped);
+      await pushPostReply(broadcast);
     } else {
-      await pushPost(shaped);
+      await pushPost(broadcast);
     }
   } else if (restored.visibility === "followers" && !restored.parentId) {
     // 2026-12-04 連続スイープ 1141 #2: フォロワー限定の復元もフォロワーの
@@ -104,7 +118,7 @@ export async function POST(_: Request, context: { params: Promise<{ id: string }
     const targets = await prisma.follow
       .findMany({ where: { followingId: restored.authorId }, select: { followerId: true } })
       .catch(() => [] as { followerId: string }[]);
-    await pushPostToUsers(shaped, [...targets.map((t) => t.followerId), restored.authorId]);
+    await pushPostToUsers(broadcast, [...targets.map((t) => t.followerId), restored.authorId]);
   } else if (restored.visibility === "close" && !restored.parentId) {
     // 2026-12-07 blitz 1941 #2: close 限定の復元にも配信経路を作る
     // (従来は無く、親しい友達もリロード必須だった)。送り先は親しい友達
@@ -112,11 +126,11 @@ export async function POST(_: Request, context: { params: Promise<{ id: string }
     const targets = await prisma.closeFriend
       .findMany({ where: { ownerId: restored.authorId }, select: { targetId: true } })
       .catch(() => [] as { targetId: string }[]);
-    await pushPostToUsers(shaped, [...targets.map((t) => t.targetId), restored.authorId]);
+    await pushPostToUsers(broadcast, [...targets.map((t) => t.targetId), restored.authorId]);
   } else if (restored.visibility === "self" && !restored.parentId) {
     // 2026-12-07 blitz 1941 #2: self 限定の復元は作者本人だけに送る
     // (リポストの self 分岐と同じ)。
-    await pushPostToUsers(shaped, [restored.authorId]);
+    await pushPostToUsers(broadcast, [restored.authorId]);
   }
   return NextResponse.json({ ok: true, post: shaped });
 }

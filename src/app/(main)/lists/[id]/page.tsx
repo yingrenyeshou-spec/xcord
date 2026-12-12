@@ -38,6 +38,20 @@ export default function ListTimelinePage() {
   // 2026-11-21 B2 (daily #16): タイムラインは {items, hasMore,
   // nextCursor, nextCursorId} を返す。旧形式 (配列) も読める。
   const timelinePosts: any[] = Array.isArray(posts) ? posts : (posts?.items ?? []);
+  // 2026-12-12 日次 #15: 空の理由に応じた文言。旧形式 (配列・
+  // emptyReason 無し) のときは従来の文言にフォールバックする。
+  // no_members は所有者にメンバー追加導線の文言を出す。
+  const emptyReason: string | undefined = Array.isArray(posts) ? undefined : posts?.emptyReason;
+  const emptyTimelineMessage =
+    emptyReason === "no_members"
+      ? list?.isMine
+        ? "メンバーがまだいません。上の入力欄からメンバーを追加すると、その人の投稿がここに表示されます。"
+        : "メンバーがまだいません"
+      : emptyReason === "all_excluded"
+        ? "メンバーの投稿は、ブロックまたはミュートしているため表示できません。"
+        : emptyReason === "all_hidden"
+          ? "メンバーの投稿は、「興味なし」に設定しているため表示できません。"
+          : "メンバーの投稿はまだありません";
   const [timelineNext, setTimelineNext] = useState<{ cursor: string | null; cursorId: string | null } | null>(null);
   // 2026-11-20 07:41 #9: タイムラインのページング。50 件ずつ「もっと見る」で
   // 追加する (複合カーソル。サーバー側は補充ループ付き)。
@@ -345,8 +359,36 @@ export default function ListTimelinePage() {
     }
   }, [id, mutateList, mutatePosts]);
 
+  // 2026-12-12 日次 #15: all_hidden 時の「興味なし」解除導線。
+  // feedHide の DELETE ?authorId= を表示中のメンバー全員分呼ぶ
+  // (membersLimit 分まで。解除後に TL を取り直す)。
+  const [unhiding, setUnhiding] = useState(false);
+  const unhideAllMembers = useCallback(async () => {
+    const ids = (list?.members ?? []).map((m: any) => m.userId).filter(Boolean);
+    if (ids.length === 0 || unhiding) return;
+    setUnhiding(true);
+    try {
+      await Promise.allSettled(
+        ids.map((uid: string) => fetch(`/api/feed/hide?authorId=${encodeURIComponent(uid)}`, { method: "DELETE" }))
+      );
+      await mutatePosts();
+      setExtraPosts([]);
+      setHasMore(true);
+      exhaustedRef.current = false;
+      setTimelineNext(null);
+    } finally {
+      setUnhiding(false);
+    }
+  }, [list, mutatePosts, unhiding]);
+
   const togglePublic = useCallback(async () => {
     if (!list || publicBusy) return;
+    // 2026-12-12 日次 #14: 公開→非公開にするとピンしている人のホームから
+    // 外れるため、ピンしている人数を出して確認する。ピン側への通知は作らない
+    // (通知種別の新設を避けるため)。
+    if (list.isPublic && (list.pinCount ?? 0) > 0) {
+      if (!confirm(`${list.pinCount}人がこのリストをピンしています。非公開にすると、ピンしている人のホームから外れます。非公開にしますか?`)) return;
+    }
     setPublicBusy(true);
     // 2026-11-29 連続スイープ 1541 #42: try/catch を付け、通信失敗を
     // 未処理 reject にせず setError で表示する。
@@ -464,6 +506,11 @@ export default function ListTimelinePage() {
               {list.isPublic ? <Globe size={14} /> : <Lock size={14} />}
               {list.isPublic ? "公開リスト" : "非公開リスト"}
             </button>
+            {/* 2026-12-12 日次 #14: 公開リストをピンしている人数を
+                所有者に表示する (非公開化の影響が見えるように)。 */}
+            {list.isPublic && (list.pinCount ?? 0) > 0 && (
+              <span className="text-xs text-muted">{list.pinCount}人がこのリストをピンしています</span>
+            )}
             <button
               type="button"
               onClick={() => setEditOpen((v) => !v)}
@@ -591,7 +638,16 @@ export default function ListTimelinePage() {
             <button onClick={() => mutatePosts()} className="block mx-auto mt-2 text-sm text-[var(--accent)] hover:underline">再試行する</button>
           </div>
         )}
-        {posts && !postsError && timelinePosts.length === 0 && extraPosts.length === 0 && !hasMore && <div className="p-8 text-center text-muted">メンバーの投稿はまだありません</div>}
+        {posts && !postsError && timelinePosts.length === 0 && extraPosts.length === 0 && !hasMore && (
+          <div className="p-8 text-center text-muted">
+            <div>{emptyTimelineMessage}</div>
+            {emptyReason === "all_hidden" && (
+              <button onClick={unhideAllMembers} disabled={unhiding} className="mt-3 text-sm text-[var(--accent)] hover:underline disabled:opacity-50">
+                {unhiding ? "解除中…" : "「興味なし」を解除して表示する"}
+              </button>
+            )}
+          </div>
+        )}
         {/* 2026-11-29 連続スイープ 1541 #43: 描画時に id で dedup する。
             探索・タグページと同じ形。従来は素通しで、1ページ目の投稿削除後に
             mutatePosts() で詰まった分が追加分と重複表示された。 */}

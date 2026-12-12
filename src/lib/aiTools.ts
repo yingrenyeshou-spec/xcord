@@ -10,6 +10,7 @@ import { logger } from "./logger";
 import { getCloseFriendOwnerIds, getFollowingIds, canViewPost } from "./visibility";
 import { checkPromptInjection, chatComplete } from "./ai";
 import { fetchPinnedText, readCappedBody } from "./safeRemoteImage";
+import { extractTitleInner, stripHtmlToText } from "./htmlText";
 
 export interface ToolDef {
   type: "function";
@@ -327,23 +328,12 @@ async function toolFetchUrl(rawUrl: string): Promise<string> {
   }
 
   const html = fetched.text;
-  const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
-  const title = titleMatch ? titleMatch[1].replace(/\s+/g, " ").trim() : "";
+  // 線形スキャナ版 (htmlText)。従来の正規表現版は未閉鎖 script 等の
+  // 繰り返しで二次式に爆発した (2026-12-12 スイープ 17:41 #2)。
+  const titleInner = extractTitleInner(html);
+  const title = titleInner ? titleInner.replace(/\s+/g, " ").trim() : "";
 
-  const text = html
-    .replace(/<script[\s\S]*?<\/script>/gi, " ")
-    .replace(/<style[\s\S]*?<\/style>/gi, " ")
-    .replace(/<!--[\s\S]*?-->/g, " ")
-    .replace(/<[^>]+>/g, " ")
-    .replace(/&nbsp;/g, " ")
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/[ \t]+/g, " ")
-    .replace(/\n\s*\n+/g, "\n")
-    .trim();
+  const text = stripHtmlToText(html, { comments: true, quotEntities: true, preserveNewlines: true });
 
   const body = truncate(`タイトル: ${title || "(不明)"}\nURL: ${url.toString()}\n\n${text}`);
 

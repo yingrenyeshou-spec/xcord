@@ -78,7 +78,7 @@ function EditorRow({ entry, rank, isMe }: { entry: EditorEntry; rank: number; is
         <span className="block text-[15px] font-bold truncate leading-snug">
           {entry.user.displayName}
           {isMe && (
-            <span className="ml-1.5 text-[11px] font-bold px-1.5 py-0.5 rounded-full bg-accent/20 text-accent">あなた</span>
+            <span className="ml-1.5 text-[11px] font-bold px-1.5 py-0.5 rounded-full badge-you">あなた</span>
           )}
         </span>
         <span className="block text-xs text-muted truncate">
@@ -106,7 +106,7 @@ export default function WikiEditorsPage() {
   const visibleEditors = showAll ? editors : editors.slice(0, 10);
 
   return (
-    <div className="space-y-4">
+    <div className="mx-auto max-w-2xl px-4 py-4 space-y-4">
       <div>
         <Link href="/wiki" className="inline-flex items-center gap-1 text-sm text-muted hover:text-primary">
           <ArrowLeft size={15} />
@@ -116,6 +116,7 @@ export default function WikiEditorsPage() {
           <PenLine size={20} className="text-accent" />
           編集者ランキング
         </h1>
+        <p className="mt-1 text-xs text-muted">スコア ＝ 追加した文字数 ＋ 50 × 編集回数</p>
       </div>
 
       {me && meRank !== undefined && (
@@ -125,7 +126,7 @@ export default function WikiEditorsPage() {
             <Avatar src={me.user.avatarUrl} name={me.user.displayName} size={32} />
             <span className="min-w-0 flex-1 truncate text-sm font-bold">
               {me.user.displayName}
-              <span className="ml-1.5 text-[11px] font-bold px-1.5 py-0.5 rounded-full bg-accent/20 text-accent">あなた</span>
+              <span className="ml-1.5 text-[11px] font-bold px-1.5 py-0.5 rounded-full badge-you">あなた</span>
             </span>
             <span className="text-right shrink-0">
               <span className="block text-lg font-black tabular-nums">{me.score.toLocaleString()}</span>
@@ -139,7 +140,7 @@ export default function WikiEditorsPage() {
 
       {isLoading && <div className="py-16 text-center text-sm text-muted animate-pulse">読み込み中…</div>}
       {error && (
-        <div className="card text-sm text-red-400 flex items-center justify-between gap-3">
+        <div className="card text-sm text-error flex items-center justify-between gap-3">
           <span>ランキングを読み込めませんでした。しばらくしてからもう一度お試しください。</span>
           <button
             type="button"

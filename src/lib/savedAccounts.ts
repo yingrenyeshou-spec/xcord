@@ -1,4 +1,5 @@
 import { signIn } from "next-auth/react";
+import { transferPushToCurrentUser } from "@/lib/pushClient";
 import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
 
 export type SavedAccount = {
@@ -173,6 +174,11 @@ export function renameSavedAccount(oldUsername: string, newUsername: string): vo
 export async function removeSavedAccount(username: string): Promise<boolean> {
   const trimmed = username.trim();
   if (!trimmed) return false;
+  // 2026-12-12 連続スイープ 2341 #15: ローカル削除前に切替トークンを
+  // 控え、revoke へ提示する。現在ログイン中でないアカウントでも
+  // サーバー側トークンを失効できる (従来は本人のセッションでないと
+  // 403 になり、14日有効なトークンが残った)。
+  const switchToken = readSavedAccounts().find((item) => item.username === trimmed)?.switchToken || "";
   // 2026-11-29 連続スイープ 1541 #7: ローカル書き込みの成否を返す。
   // 呼び出し元が削除の成否（行の残留）を検出できるようにする。
   const written = writeSavedAccounts(readSavedAccounts().filter((item) => item.username !== trimmed));
@@ -184,7 +190,7 @@ export async function removeSavedAccount(username: string): Promise<boolean> {
         "Content-Type": "application/json",
         "x-xcord-device-id": ensureDeviceId(),
       },
-      body: JSON.stringify({ username: trimmed }),
+      body: JSON.stringify(switchToken ? { username: trimmed, switchToken } : { username: trimmed }),
     }).catch(() => null);
   } catch {
     // サーバー側の無効化に失敗してもローカル削除は維持する。
@@ -341,6 +347,11 @@ export async function activateSavedAccount(username: string): Promise<ActivateRe
       return { ok: false, status: res.status, kind: "failed", error: data.error || "切り替えに失敗しました。もう一度お試しください" };
     }
     const data = await res.json().catch(() => ({}));
+    // 2026-12-12 連続スイープ 1541 #1: 切替先のセッション Cookie が
+    // 設定された後なので、この端末のプッシュ購読を切替先ユーザーへ
+    // 付け替える。残すと旧アカウントの通知が届き続ける。失敗しても
+    // 切替自体は成功扱い (設定画面の stale 表示から再登録できる)。
+    await transferPushToCurrentUser().catch(() => false);
     const nextToken = typeof data.switchToken === "string" && data.switchToken ? data.switchToken : account.switchToken;
     // ローテーション済みトークンの保存は activate の成功と分離して扱う。
     // 保存に失敗しても切り替え自体は成功として扱い、最大 3 回リトライする。
@@ -396,6 +407,9 @@ export async function switchAccountWithPassword(username: string, password: stri
       return { ok: false, error: "アカウント切り替えに失敗しました" };
     }
     await cacheCurrentSessionToken({ username: name });
+    // 2026-12-12 連続スイープ 1541 #1: パスワード切替でもこの端末の
+    // プッシュ購読を切替先ユーザーへ付け替える (activate と同じ扱い)。
+    await transferPushToCurrentUser().catch(() => false);
   } catch {
     return { ok: false, error: "通信に失敗しました" };
   }

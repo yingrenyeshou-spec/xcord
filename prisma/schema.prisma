@@ -1336,6 +1336,9 @@ model ScheduledPost {
   isSensitive    Boolean  @default(false)
   scheduledAt    DateTime
   createdAt      DateTime @default(now())
+  // 2026-12-12 連続スイープ 1941 #15: 予約編集と公開ワーカーの競合検出用
+  // の版。ワーカーは読んだ版と一致する行だけを claim 削除して公開する。
+  updatedAt      DateTime @updatedAt
 
   @@index([scheduledAt])
   @@index([authorId, scheduledAt])
@@ -1467,6 +1470,21 @@ model AccountRecoveryToken {
 
   @@index([userId])
   @@index([tokenHash])
+}
+
+// 2026-12-12 連続スイープ 2341 #23: 改名で手放した旧 username の
+// 30日間予約。第三者の即時再利用 (なりすまし) を防ぐ。本人は
+// 期限内でも旧名に戻せる。コード側は生 SQL + ベストエフォート
+// (src/lib/usernameReservation.ts) のため、マイグレーション未適用
+// でも登録・改名は止まらない。
+model UsernameReservation {
+  username  String   @id
+  userId    String
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+  @@index([expiresAt])
 }
 
 model LoginSession {
@@ -1925,6 +1943,8 @@ model WikiPage {
   content     String
   summary     String?
   status      String   @default("published")
+  isProtected Boolean  @default(false)
+  deletedAt   DateTime?
   createdById String
   author      User     @relation("WikiAuthor", fields: [createdById], references: [id], onDelete: Cascade)
   updatedById String?

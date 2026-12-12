@@ -7,6 +7,7 @@ import { MessageSquare, Rss, LayoutGrid, Monitor, Smartphone, LogOut, Lock, Lock
 import { compressImage } from "@/lib/upload";
 import UserBadge from "@/components/UserBadge";
 import MutedWordsManager from "@/components/MutedWordsManager";
+import NotificationPermissionSettings from "@/components/NotificationPermissionSettings";
 import PostTrashTab from "@/components/PostTrashTab";
 import SupportForm from "@/components/SupportForm";
 import VerificationRequestCard from "@/components/VerificationRequestCard";
@@ -308,9 +309,20 @@ export default function SettingsPage() {
   // (mutate) で未保存の編集中内容が消えた。テーマ適用・端末キャッシュ等の
   // 副作用は毎回行う。
   const formInitializedRef = useRef(false);
+  // 2026-12-12 連続スイープ 2341 #10: 直前の me を保持し、再取得時に
+  // 「ローカルで編集中か」を判定する。即時保存系 state は、ローカル値が
+  // 直前のサーバー値と一致する (= 未編集) ときだけ新しいサーバー値へ
+  // 同期する。従来は初回初期化のみで、他端末／他タブの変更が古い
+  // ローカル値の自動 PATCH で巻き戻った。
+  const prevMeRef = useRef<any>(null);
+  // 2026-12-12 連続スイープ 2341 #24: 保存中に編集した内容が完了時同期で
+  // 消えないよう、最新フォーム値を ref で読む。
+  const profileFieldsRef = useRef<any>({});
+  const appearanceRef = useRef({ theme: "dark", accentColor: "#5865F2" });
   useEffect(() => {
     if (me) {
       meRef.current = me;
+      const prevMe = prevMeRef.current;
       if (!formInitializedRef.current) {
         formInitializedRef.current = true;
         setDisplayName(me.displayName || "");
@@ -363,10 +375,48 @@ export default function SettingsPage() {
         });
         setNotifyBanner(me.notifyBanner !== false);
         setSensitiveVisibility(["show", "blur", "hide"].includes(me.sensitiveVisibility) ? me.sensitiveVisibility : "blur");
+      } else if (prevMe) {
+        // 2341 #10: 即時保存系だけ、未編集の項目を新しいサーバー値へ同期する。
+        // プロフィール本文系は編集中の入力を消さないため同期せず、
+        // saveProfile の差分送信で他端末の変更を巻き戻さない。
+        const syncImmediate = (local: any, prevVal: any, nextVal: any, setter: (v: any) => void) => {
+          if (local === prevVal && nextVal !== prevVal) setter(nextVal);
+        };
+        syncImmediate(theme, prevMe.theme || "dark", me.theme || "dark", setTheme);
+        syncImmediate(accentColor, prevMe.accentColor || "#5865F2", me.accentColor || "#5865F2", setAccentColor);
+        syncImmediate(uiMode, prevMe.uiMode || "hybrid", me.uiMode || "hybrid", setUiMode);
+        syncImmediate(isPrivate, !!prevMe.isPrivate, !!me.isPrivate, setIsPrivate);
+        syncImmediate(hideOnlineStatus, !!prevMe.hideOnlineStatus, !!me.hideOnlineStatus, setHideOnlineStatus);
+        if (hideActivity === !!prevMe.hideActivity && !!me.hideActivity !== !!prevMe.hideActivity) {
+          setHideActivity(!!me.hideActivity);
+          setActivityHidden(!!me.hideActivity);
+        }
+        syncImmediate(notifyBanner, prevMe.notifyBanner !== false, me.notifyBanner !== false, setNotifyBanner);
+        const prevSensitive = ["show", "blur", "hide"].includes(prevMe.sensitiveVisibility) ? prevMe.sensitiveVisibility : "blur";
+        const nextSensitive = ["show", "blur", "hide"].includes(me.sensitiveVisibility) ? me.sensitiveVisibility : "blur";
+        syncImmediate(sensitiveVisibility, prevSensitive, nextSensitive, setSensitiveVisibility);
+        const notifyKeys = Object.keys(notifyPrefs) as (keyof typeof notifyPrefs)[];
+        const mergedNotify = { ...notifyPrefs };
+        let notifyChanged = false;
+        for (const key of notifyKeys) {
+          const prevVal = (prevMe as any)[key] !== false;
+          const nextVal = (me as any)[key] !== false;
+          if (notifyPrefs[key] === prevVal && nextVal !== prevVal) {
+            mergedNotify[key] = nextVal;
+            notifyChanged = true;
+          }
+        }
+        if (notifyChanged) setNotifyPrefs(mergedNotify);
       }
-      document.documentElement.className = me.theme || "dark";
+      prevMeRef.current = me;
+      // 2341 #10: ローカルで編集中 (直前のサーバー値と不一致) のテーマ／
+      // 色はプレビューを維持し、再取得で旧サーバー値へ戻さない。
+      const themeDiverged = !!prevMe && theme !== (prevMe.theme || "dark");
+      const accentDiverged = !!prevMe && accentColor !== (prevMe.accentColor || "#5865F2");
+      document.documentElement.className = themeDiverged ? theme : me.theme || "dark";
       // 既存の不正な accentColor は --accent に入れない (無効な CSS 変数になるため)。
-      document.documentElement.style.setProperty("--accent", isValidAccentColor(me.accentColor) ? me.accentColor : "#5865F2");
+      const appliedAccent = accentDiverged ? accentColor : me.accentColor;
+      document.documentElement.style.setProperty("--accent", isValidAccentColor(appliedAccent) ? appliedAccent : "#5865F2");
       // 2026-11-29 連続スイープ 1541 #21: refetch のたびに lastUsedAt を
       // 書き換えないよう、切替時フラグなし（= 既存の lastUsedAt を維持）で保存する。
       // 実際の切替時は activate/パスワード切替経路が lastUsedAt を更新する。
@@ -383,20 +433,38 @@ export default function SettingsPage() {
   // mutate() 後の再取得が formInitializedRef に阻まれ、末尾スペース付きの
   // 表示名がフォームに残ったままになった。サーバーが正規化しない項目は
   // 同じ値が返るため、そのまま代入してよい。
-  const syncProfileFormFromUser = (u: any) => {
+  // 2026-12-12 連続スイープ 2341 #24: 保存開始時の送信値 (sent) と現在の
+  // 入力が一致する項目だけ同期する。保存中に編集した項目は上書きしない。
+  profileFieldsRef.current = { displayName, bio, profileLocation, website, xHandle, instagramHandle, username };
+  appearanceRef.current = { theme, accentColor };
+  const syncProfileFormFromUser = (u: any, sent?: any) => {
     if (!u) return;
-    if (typeof u.displayName === "string") setDisplayName(u.displayName);
-    if (typeof u.bio === "string") setBio(u.bio);
-    if (u.bio === null) setBio("");
-    if (typeof u.location === "string") setProfileLocation(u.location);
-    if (u.location === null) setProfileLocation("");
-    if (typeof u.website === "string") setWebsite(u.website);
-    if (u.website === null) setWebsite("");
-    if (typeof u.xHandle === "string") setXHandle(normalizeSocialHandle(u.xHandle));
-    if (u.xHandle === null) setXHandle("");
-    if (typeof u.instagramHandle === "string") setInstagramHandle(normalizeSocialHandle(u.instagramHandle));
-    if (u.instagramHandle === null) setInstagramHandle("");
-    if (typeof u.username === "string") setUsername(u.username);
+    const cur = profileFieldsRef.current;
+    const untouched = (field: string) => !sent || cur[field] === sent[field];
+    if (untouched("displayName")) {
+      if (typeof u.displayName === "string") setDisplayName(u.displayName);
+    }
+    if (untouched("bio")) {
+      if (typeof u.bio === "string") setBio(u.bio);
+      if (u.bio === null) setBio("");
+    }
+    if (untouched("profileLocation")) {
+      if (typeof u.location === "string") setProfileLocation(u.location);
+      if (u.location === null) setProfileLocation("");
+    }
+    if (untouched("website")) {
+      if (typeof u.website === "string") setWebsite(u.website);
+      if (u.website === null) setWebsite("");
+    }
+    if (untouched("xHandle")) {
+      if (typeof u.xHandle === "string") setXHandle(normalizeSocialHandle(u.xHandle));
+      if (u.xHandle === null) setXHandle("");
+    }
+    if (untouched("instagramHandle")) {
+      if (typeof u.instagramHandle === "string") setInstagramHandle(normalizeSocialHandle(u.instagramHandle));
+      if (u.instagramHandle === null) setInstagramHandle("");
+    }
+    if (untouched("username") && typeof u.username === "string") setUsername(u.username);
   };
 
   const saveProfile = async () => {
@@ -412,7 +480,23 @@ export default function SettingsPage() {
     // 2026-11-26 日次 #2: avatarUrl / bannerUrl は me から変わったときだけ送る。
     // B1以前の任意ホストURLを持つユーザーが、表示名だけの変更でもサーバーの
     // allowlist 400 で弾かれるのを防ぐ（サーバー側でも未変更値は 400 対象外）。
-    const payload: any = { displayName, bio, location: profileLocation, website, birthday: birthday || null, xHandle: normalizeSocialHandle(xHandle), instagramHandle: normalizeSocialHandle(instagramHandle), customStatus, aiPersonaNotes, avatarDecoration, badges: equippedBadges };
+    // 2026-12-12 連続スイープ 2341 #10: 差分項目だけ送る。従来は全項目
+    // 一括送信で、開いたままの設定画面から保存すると他端末／他タブの
+    // 変更を古い値で巻き戻した。
+    const sent = { displayName, bio, profileLocation, website, xHandle, instagramHandle, username };
+    const payload: any = {};
+    if (displayName !== (me.displayName || "")) payload.displayName = displayName;
+    if (bio !== (me.bio || "")) payload.bio = bio;
+    if (profileLocation !== (me.location || "")) payload.location = profileLocation;
+    if (website !== (me.website || "")) payload.website = website;
+    const meBirthday = me.birthday ? new Date(me.birthday).toISOString().slice(0, 10) : "";
+    if (birthday !== meBirthday) payload.birthday = birthday || null;
+    if (normalizeSocialHandle(xHandle) !== normalizeSocialHandle(me.xHandle)) payload.xHandle = normalizeSocialHandle(xHandle);
+    if (normalizeSocialHandle(instagramHandle) !== normalizeSocialHandle(me.instagramHandle)) payload.instagramHandle = normalizeSocialHandle(instagramHandle);
+    if (customStatus !== (me.customStatus || "")) payload.customStatus = customStatus;
+    if (aiPersonaNotes !== (me.aiPersonaNotes || "")) payload.aiPersonaNotes = aiPersonaNotes;
+    if (avatarDecoration !== (me.avatarDecoration || null)) payload.avatarDecoration = avatarDecoration;
+    if (JSON.stringify(equippedBadges) !== JSON.stringify(me.badges || [])) payload.badges = equippedBadges;
     if (avatarUrl !== (me.avatarUrl || "")) payload.avatarUrl = avatarUrl;
     if (bannerUrl !== (me.bannerUrl || "")) payload.bannerUrl = bannerUrl;
     // 2026-11-26 日次 #17: ユーザー名変更はプロフィール保存と別リクエストにする。
@@ -435,20 +519,25 @@ export default function SettingsPage() {
       }
     }
 
-    const res = await fetch("/api/me", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      setMsg(`${data.error || "プロフィールの保存に失敗しました"}（ユーザー名の変更は行われていません）`);
-      return;
+    // 2341 #10: 差分が無ければ PATCH 自体を送らない (改名のみの場合は
+    // 下の改名 PATCH だけ送る)。
+    let data: any = { user: me };
+    if (Object.keys(payload).length > 0) {
+      const res = await fetch("/api/me", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setMsg(`${data.error || "プロフィールの保存に失敗しました"}（ユーザー名の変更は行われていません）`);
+        return;
+      }
     }
     if (!wantsRename) {
-      syncProfileFormFromUser(data.user);
-      setMsg("プロフィールを保存しました");
-      mutate();
+      syncProfileFormFromUser(data.user, sent);
+      setMsg(Object.keys(payload).length > 0 ? "プロフィールを保存しました" : "変更はありません");
+      if (Object.keys(payload).length > 0) mutate();
       return;
     }
     // ユーザー名変更だけ別PATCH。失敗してもプロフィール側は保存済みで、
@@ -465,8 +554,9 @@ export default function SettingsPage() {
       // ユーザー名に戻す。従来は失敗した新名が残り、formInitializedRef が
       // 再取得した me からの再初期化を防ぐため、失敗した改名を黙って
       // 再試行する形になっていた。
-      setUsername(me.username);
-      syncProfileFormFromUser(data.user);
+      // 2341 #24: 保存中にユーザー名を再編集していたら上書きしない。
+      if (profileFieldsRef.current.username === username) setUsername(me.username);
+      syncProfileFormFromUser(data.user, sent);
       mutate();
       return;
     }
@@ -474,7 +564,7 @@ export default function SettingsPage() {
     const oldUsername = me.username;
     renameSavedAccount(oldUsername, newUsername);
     setSavedAccounts(readSavedAccounts());
-    syncProfileFormFromUser(data2.user);
+    syncProfileFormFromUser(data2.user, sent);
     setProfileCurrentPassword("");
     setMsg("プロフィールを保存しました。ユーザー名変更後は再ログイン推奨です");
     mutate();
@@ -636,7 +726,9 @@ export default function SettingsPage() {
     const serverTheme = meRef.current?.theme || "dark";
     const serverAccent = meRef.current?.accentColor || "#5865F2";
     setTheme(serverTheme);
-    setAccentColor(serverAccent);
+    // 2026-12-12 連続スイープ 2341 #4: 入力途中の不正な色は消さない
+    // (テーマ保存失敗で打ちかけの hex が巻き戻らないようにする)。
+    if (isValidAccentColor(appearanceRef.current.accentColor)) setAccentColor(serverAccent);
     document.documentElement.className = serverTheme;
     if (isValidAccentColor(serverAccent)) {
       document.documentElement.style.setProperty("--accent", serverAccent);
@@ -660,6 +752,10 @@ export default function SettingsPage() {
     // 従来は不正な値だとサーバーが 400 を返し、テーマ変更ごと失われていた。
     // 不正な場合はテーマだけ保存し、その旨を伝える。
     const accentOk = isValidAccentColor(nextAccent);
+    // 2026-12-12 連続スイープ 2341 #4: 不正な色だけでテーマもサーバー値と
+    // 同じなら PATCH を送らない。従来はテーマだけの PATCH → mutate 再取得
+    // → effect 再実行の循環で約30回送り続け 429 になった。
+    if (!accentOk && nextTheme === (meRef.current?.theme || "dark")) return;
     try {
       const res = await fetch("/api/me", {
         method: "PATCH",
@@ -695,7 +791,12 @@ export default function SettingsPage() {
   // (saveProfile の me ガードと同じ理由)。サーバー値と同一の場合は送らない。
   useEffect(() => {
     if (!formInitializedRef.current || !me) return;
-    if (theme === (me.theme || "dark") && accentColor === (me.accentColor || "#5865F2")) return;
+    // 2026-12-12 連続スイープ 2341 #4: 不正なアクセント色は自動保存の
+    // 対象から外す。有効な色の差分、またはテーマの差分があるときだけ
+    // 保存する (不正な色のまま止まっても再取得→再PATCH が循環しない)。
+    const themeDiff = theme !== (me.theme || "dark");
+    const accentDiff = isValidAccentColor(accentColor) && accentColor !== (me.accentColor || "#5865F2");
+    if (!themeDiff && !accentDiff) return;
     if (appearanceSaveTimerRef.current) clearTimeout(appearanceSaveTimerRef.current);
     appearancePendingRef.current = { theme, accent: accentColor };
     appearanceSaveTimerRef.current = setTimeout(() => {
@@ -730,7 +831,8 @@ export default function SettingsPage() {
       if (pending && formInitializedRef.current && meRef.current) {
         const serverTheme = meRef.current.theme || "dark";
         const serverAccent = meRef.current.accentColor || "#5865F2";
-        if (pending.theme !== serverTheme || pending.accent !== serverAccent) {
+        // 2341 #4: 不正な色だけの差分ではフラッシュしない (effect と同じ)。
+        if (pending.theme !== serverTheme || (isValidAccentColor(pending.accent) && pending.accent !== serverAccent)) {
           void persistAppearance(pending.theme, pending.accent);
         }
       }
@@ -1283,11 +1385,11 @@ export default function SettingsPage() {
           </div>
           <div>
             <label className="text-sm text-muted">アバター画像</label>
-            <ProfileImagePicker preview={avatarUrl} fallbackText={displayName?.[0] || me?.username?.[0] || "?"} onFileSelect={handleAvatarFile} onRemove={() => setAvatarUrl("")} removeLabel="アバターを削除" rounded="rounded-full" buttonLabel="アバターを選択" helperText="タップして画像を選択" />
+            <ProfileImagePicker preview={avatarUrl} fallbackText={displayName?.[0] || me?.username?.[0] || "?"} onFileSelect={handleAvatarFile} onRemove={() => { avatarUploadGenRef.current++; setUploadingAvatar(false); setAvatarUrl(""); }} removeLabel="アバターを削除" rounded="rounded-full" buttonLabel="アバターを選択" helperText="タップして画像を選択" />
           </div>
           <div>
             <label className="text-sm text-muted">プロフィールヘッダー画像</label>
-            <ProfileImagePicker preview={bannerUrl} fallbackText="ヘッダー未設定" onFileSelect={handleBannerFile} onRemove={() => setBannerUrl("")} removeLabel="ヘッダーを削除" rounded="rounded-2xl" buttonLabel="ヘッダーを選択" helperText="白いファイル選択UIは表示しません" wide />
+            <ProfileImagePicker preview={bannerUrl} fallbackText="ヘッダー未設定" onFileSelect={handleBannerFile} onRemove={() => { bannerUploadGenRef.current++; setUploadingBanner(false); setBannerUrl(""); }} removeLabel="ヘッダーを削除" rounded="rounded-2xl" buttonLabel="ヘッダーを選択" helperText="白いファイル選択UIは表示しません" wide />
           </div>
           <div className="rounded-2xl border border-app p-4 space-y-3 bg-tertiary/20">
             <div>
@@ -1468,6 +1570,10 @@ export default function SettingsPage() {
 
       {tab === "notifications" && (
         <div className="space-y-4">
+          {/* 2026-12-12 日次 #1・#4 (通知班): OS通知の許可状態と
+              Web Push (ブラウザを閉じていても届く通知) の設定。
+              通知タブの先頭 (「通知バナー」カードの上) に置く。 */}
+          <NotificationPermissionSettings />
           <div className="card space-y-1">
             <div className="font-bold">通知バナー</div>
             <NotifyToggle label="通知バナーを表示する" checked={notifyBanner} onChange={() => toggleNotifyBanner()} />
@@ -1827,17 +1933,26 @@ function RecoveryCodeCard({ code, expiresAt, onIssued }: { code: string | null; 
   const [issuing, setIssuing] = useState(false);
   const [error, setError] = useState("");
   const [copied, setCopied] = useState(false);
+  // 2026-12-12 連続スイープ 2341 #5: 発行時に現在パスワードの再認証が
+  // 必須になったため、入力欄を持ち currentPassword を送る。
+  const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
 
   const issue = async () => {
     if (!confirm("新しい復旧コードを発行しますか?以前のコードは使えなくなります。")) return;
     setIssuing(true);
     setError("");
     try {
-      const res = await fetch("/api/account-recovery/token", { method: "POST" });
+      const res = await fetch("/api/account-recovery/token", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ currentPassword: password }),
+      });
       const d = await res.json();
       if (!res.ok) throw new Error(d.error || "発行に失敗しました");
       onIssued(d.recoveryCode, d.expiresAt);
       setCopied(false);
+      setPassword("");
     } catch (e) {
       setError(e instanceof Error ? e.message : "発行に失敗しました");
     } finally {
@@ -1870,7 +1985,18 @@ function RecoveryCodeCard({ code, expiresAt, onIssued }: { code: string | null; 
         </div>
       )}
       {error && <div className="text-sm text-red-400">{error}</div>}
-      <button className="btn" onClick={issue} disabled={issuing}>{issuing ? "発行中..." : "復旧コードを発行"}</button>
+      <div className="relative">
+        <input type={showPassword ? "text" : "password"} className="input pr-10" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="現在のパスワード" autoComplete="current-password" />
+        <button
+          type="button"
+          onClick={() => setShowPassword((v) => !v)}
+          aria-label={showPassword ? "パスワードを隠す" : "パスワードを表示"}
+          className="absolute right-2 top-1/2 -translate-y-1/2 text-muted hover:text-primary p-1"
+        >
+          {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
+        </button>
+      </div>
+      <button className="btn" onClick={issue} disabled={issuing || !password}>{issuing ? "発行中..." : "復旧コードを発行"}</button>
     </div>
   );
 }
@@ -1891,10 +2017,16 @@ function DeleteAccountCard({ username, meLoaded }: { username?: string | null; m
   // 2026-11-29 連続スイープ 1541 #22: リダイレクトタイマーを保持し、
   // アンマウント時にクリアする（離脱後の意図しない遷移を防ぐ）。
   const redirectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const deletedRef = useRef(false);
   useEffect(() => {
     return () => {
       if (redirectTimerRef.current) clearTimeout(redirectTimerRef.current);
+      // 2026-12-12 連続スイープ 2341 #24: 削除直後のタブ切替でこの
+      // カードがアンマウントされても復旧ページへ遷移する。従来は
+      // タイマーだけ消えて遷移しなかった。
+      if (deletedRef.current) router.replace("/recover");
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const remove = async () => {
@@ -1927,6 +2059,7 @@ function DeleteAccountCard({ username, meLoaded }: { username?: string | null; m
       // await なしで、遷移で revoke fetch が切られうる構造だった。
       if (username) await removeSavedAccount(username);
       setDone(true);
+      deletedRef.current = true;
       redirectTimerRef.current = setTimeout(() => router.replace("/recover"), 1200);
     } catch (e) {
       setError(e instanceof Error ? e.message : "削除に失敗しました");
@@ -1980,11 +2113,16 @@ function FollowRequestsSection() {
   const [loadingMore, setLoadingMore] = useState(false);
   const [hasMore, setHasMore] = useState(false);
   const [moreError, setMoreError] = useState<string | null>(null);
+  // 2026-12-12 連続スイープ 2341 #16: 世代トークン。承認／拒否で一覧を
+  // 読み直す前に飛行していた「もっと見る」の応答が、処理済み行を
+  // 復活させないようにする。
+  const loadGenRef = useRef(0);
   useEffect(() => {
     if (requests) setHasMore(Array.isArray(requests) ? false : !!requests.hasMore);
   }, [requests]);
   const loadMore = async () => {
     if (loadingMore || !hasMore) return;
+    const gen = loadGenRef.current;
     const all = [...requestItems, ...extraRequests];
     const last = all[all.length - 1];
     if (!last?.createdAt) return;
@@ -1994,6 +2132,7 @@ function FollowRequestsSection() {
       const res = await fetch(`/api/follow-requests?cursor=${encodeURIComponent(last.createdAt)}&cursorId=${encodeURIComponent(last.id)}`);
       if (!res.ok) throw new Error(`読み込みに失敗しました (${res.status})`);
       const data = await res.json();
+      if (gen !== loadGenRef.current) return;
       const list = Array.isArray(data) ? data : (data?.items ?? []);
       setExtraRequests((prev) => {
         const existing = new Set([...requestItems, ...prev].map((r: any) => r.id));
@@ -2001,18 +2140,21 @@ function FollowRequestsSection() {
       });
       setHasMore(Array.isArray(data) ? false : !!data.hasMore);
     } catch {
-      setMoreError("追加の読み込みに失敗しました");
+      if (gen === loadGenRef.current) setMoreError("追加の読み込みに失敗しました");
     } finally {
-      setLoadingMore(false);
+      if (gen === loadGenRef.current) setLoadingMore(false);
     }
   };
-  const [busyId, setBusyId] = useState<string | null>(null);
+  // 2026-12-12 連続スイープ 2341 #24: 単一 busyId の共有をやめ行単位の
+  // 集合にする。他行の完了が実行中行のガードを外さない。
+  const [busyIds, setBusyIds] = useState<Set<string>>(new Set());
 
   const decide = async (id: string, action: "approve" | "reject") => {
     // 2026-11-23 設定班 0741 #15 / 2341 #2 (同一原因のため1件として修正):
-    // try/finally 化し、通信失敗でも busyId が戻るようにする。従来は
+    // try/finally 化し、通信失敗でも busy が戻るようにする。従来は
     // fetch が reject すると該当行の承認/拒否ボタンが再読込まで押せなかった。
-    setBusyId(id);
+    if (busyIds.has(id)) return;
+    setBusyIds((prev) => new Set(prev).add(id));
     try {
       const res = await fetch(`/api/follow-requests/${id}`, {
         method: "PATCH",
@@ -2021,15 +2163,18 @@ function FollowRequestsSection() {
       });
       if (res.ok) {
         // 承認・拒否で一覧が変わるため、追加ページをクリアして先頭から読み直す。
+        // 2341 #16: 世代を進め、飛行中の「もっと見る」応答を破棄する。
+        loadGenRef.current++;
         setExtraRequests([]);
         setHasMore(false);
+        setLoadingMore(false);
         mutate();
       }
       else alert((await res.json().catch(() => ({}))).error || "処理に失敗しました");
     } catch {
       alert("通信に失敗しました。もう一度お試しください");
     } finally {
-      setBusyId(null);
+      setBusyIds((prev) => { const next = new Set(prev); next.delete(id); return next; });
     }
   };
 
@@ -2046,7 +2191,9 @@ function FollowRequestsSection() {
       {!requestsError && !isLoading && requestItems.length === 0 && extraRequests.length === 0 && <div className="text-sm text-muted">承認待ちの申請はありません</div>}
       <div className="space-y-2">
         {/* 2026-11-29 連続スイープ 1541 #18: 非配列の成功ペイロードで描画が落ちないようガードする。 */}
-        {[...requestItems, ...extraRequests.filter((r: any) => !requestItems.some((q: any) => q.id === r.id))].map((r: any) => (
+        {/* 2026-12-12 連続スイープ 2341 #16: 境界ずれで先頭ページと
+            追加ページが重なっても描画時に id で dedup する。 */}
+        {(() => { const seen = new Set<string>(); return [...requestItems, ...extraRequests].filter((r: any) => !seen.has(r.id) && (seen.add(r.id), true)); })().map((r: any) => (
           <div key={r.id} className="flex items-center gap-3 rounded-2xl bg-tertiary/40 p-3">
             <Link href={`/profile/${r.requester.username}`} className="flex items-center gap-3 min-w-0 flex-1">
               {/* 2026-11-26 日次 #14: B1以前の任意ホストアバターを生<img>で描画していたため、
@@ -2057,8 +2204,8 @@ function FollowRequestsSection() {
                 <div className="text-xs text-muted truncate">@{r.requester.username}</div>
               </div>
             </Link>
-            <button className="btn text-sm shrink-0" disabled={busyId === r.id} onClick={() => decide(r.id, "approve")}>承認</button>
-            <button className="btn-ghost border border-app text-sm shrink-0" disabled={busyId === r.id} onClick={() => decide(r.id, "reject")}>拒否</button>
+            <button className="btn text-sm shrink-0" disabled={busyIds.has(r.id)} onClick={() => decide(r.id, "approve")}>承認</button>
+            <button className="btn-ghost border border-app text-sm shrink-0" disabled={busyIds.has(r.id)} onClick={() => decide(r.id, "reject")}>拒否</button>
           </div>
         ))}
       </div>
@@ -2076,11 +2223,13 @@ function PostNotifySubscriptionsCard() {
   const { data: subs, error: subsError, mutate, isLoading } = useSWR("/api/me/notify-subscriptions", strictFetcher, { shouldRetryOnError: false });
   // B4 (2026-11-18 23:41): 解除 API はトグル式のため、連打で解除→再購読と
   // 反転する。解除ボタンごとに送信中ガードを付け、完了まで disabled にする。
-  const [unsubscribing, setUnsubscribing] = useState<string | null>(null);
+  // 2026-12-12 連続スイープ 2341 #24: 行単位の集合にする (単一値共有だと
+  // 他行の完了が実行中行のガードを外す)。
+  const [unsubscribing, setUnsubscribing] = useState<Set<string>>(new Set());
 
   const unsubscribe = async (username: string) => {
-    if (unsubscribing === username) return;
-    setUnsubscribing(username);
+    if (unsubscribing.has(username)) return;
+    setUnsubscribing((prev) => new Set(prev).add(username));
     try {
       const res = await fetch(`/api/users/${username}/notify-posts`, { method: "POST" });
       if (res.ok) mutate();
@@ -2090,7 +2239,7 @@ function PostNotifySubscriptionsCard() {
       // 未処理 reject になっていた。
       alert("通知の解除に失敗しました");
     } finally {
-      setUnsubscribing(null);
+      setUnsubscribing((prev) => { const next = new Set(prev); next.delete(username); return next; });
     }
   };
 
@@ -2117,7 +2266,7 @@ function PostNotifySubscriptionsCard() {
                 <div className="text-xs text-muted truncate">@{u.username}</div>
               </div>
             </Link>
-            <button type="button" onClick={() => unsubscribe(u.username)} disabled={unsubscribing === u.username} className="text-xs text-muted hover:text-red-400 shrink-0 disabled:opacity-50">通知を解除</button>
+            <button type="button" onClick={() => unsubscribe(u.username)} disabled={unsubscribing.has(u.username)} className="text-xs text-muted hover:text-red-400 shrink-0 disabled:opacity-50">通知を解除</button>
           </div>
         ))}
       </div>
@@ -2141,7 +2290,10 @@ function DevicesTab() {
   const [moreError, setMoreError] = useState("");
   const [extraHasMore, setExtraHasMore] = useState<boolean | null>(null);
   const nextCursorRef = useRef<{ cursor: string | null; cursorId: string | null } | null>(null);
-  const allSessions = [...sessions, ...extraSessions.filter((s: any) => !sessions.some((q: any) => q.id === s.id))];
+  // 2026-12-12 連続スイープ 2341 #16: ログアウトで読み直す前に飛行して
+  // いた「もっと見る」の応答が削除済み行を復活させない世代トークン。
+  const loadGenRef = useRef(0);
+  const allSessions = (() => { const seen = new Set<string>(); return [...sessions, ...extraSessions].filter((s: any) => !seen.has(s.id) && (seen.add(s.id), true)); })();
   // 2026-11-29 連続スイープ 1541 #4: 2 ページ目以降のカーソルは ref に保持する。
   const effectiveCursor = nextCursorRef.current?.cursor ?? nextCursor;
   const effectiveCursorId = nextCursorRef.current?.cursorId ?? nextCursorId;
@@ -2149,6 +2301,7 @@ function DevicesTab() {
 
   const loadMore = async () => {
     if (!effectiveCursor || loadingMore) return;
+    const gen = loadGenRef.current;
     setLoadingMore(true);
     setMoreError("");
     try {
@@ -2156,7 +2309,11 @@ function DevicesTab() {
       const res = await fetch(`/api/me/sessions?${q.toString()}`);
       if (!res.ok) throw new Error("failed");
       const page = await res.json();
-      setExtraSessions((prev) => [...prev, ...((page?.sessions as any[]) || [])]);
+      if (gen !== loadGenRef.current) return;
+      setExtraSessions((prev) => {
+        const existing = new Set([...sessions, ...prev].map((s: any) => s.id));
+        return [...prev, ...(((page?.sessions as any[]) || []).filter((s: any) => !existing.has(s.id)))];
+      });
       if (page?.hasMore && page?.nextCursor) {
         nextCursorRef.current = { cursor: page.nextCursor, cursorId: page.nextCursorId ?? null };
         setExtraHasMore(true);
@@ -2165,9 +2322,9 @@ function DevicesTab() {
         setExtraHasMore(false);
       }
     } catch {
-      setMoreError("追加の読み込みに失敗しました");
+      if (gen === loadGenRef.current) setMoreError("追加の読み込みに失敗しました");
     } finally {
-      setLoadingMore(false);
+      if (gen === loadGenRef.current) setLoadingMore(false);
     }
   };
 
@@ -2184,9 +2341,11 @@ function DevicesTab() {
     try {
       const res = await fetch("/api/me/sessions", { method: "DELETE" });
       if (res.ok) {
+        loadGenRef.current++;
         setExtraSessions([]);
         nextCursorRef.current = null;
         setExtraHasMore(null);
+        setLoadingMore(false);
         mutate();
       } else {
         const d = await res.json().catch(() => ({}));
@@ -2204,16 +2363,18 @@ function DevicesTab() {
     // 従来は連打ガードが無く、2本の DELETE が並走して2本目が404になり
     // 「端末のログアウトに失敗しました」と誤表示されていた (実際は成功済み)。
     // 404 も成功扱いにする (既にログアウト済みの端末)。
-    if (loggingOutId) return;
+    if (loggingOutId || loggingOutAll) return;
     if (!confirm("この端末をログアウトさせますか?")) return;
     setLoggingOutId(id);
     try {
       const res = await fetch(`/api/me/sessions/${id}`, { method: "DELETE" });
       if (res.ok || res.status === 404) {
         // 2026-11-29 連続スイープ 1541 #4: 追加ページも取り直す（削除済み行が残らないよう）。
+        loadGenRef.current++;
         setExtraSessions([]);
         nextCursorRef.current = null;
         setExtraHasMore(null);
+        setLoadingMore(false);
         mutate();
       }
       else alert((await res.json().catch(() => ({}))).error || "端末のログアウトに失敗しました");
@@ -2271,7 +2432,7 @@ function DevicesTab() {
               全行のログアウトボタンを無効化する。従来は実行中の行だけ無効で、
               他行は押しても無言で何も起きないデッドクリックになった。 */}
           {!s.isCurrent && (
-            <button onClick={() => logout(s.id)} disabled={!!loggingOutId} className="text-muted hover:text-red-400 shrink-0 disabled:opacity-50" title="ログアウト">
+            <button onClick={() => logout(s.id)} disabled={!!loggingOutId || loggingOutAll} className="text-muted hover:text-red-400 shrink-0 disabled:opacity-50" title="ログアウト">
               <LogOut size={16} />
             </button>
           )}

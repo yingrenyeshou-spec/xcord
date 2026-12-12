@@ -95,6 +95,30 @@ export async function POST(_: Request, context: { params: Promise<{ username: st
       });
       return NextResponse.json({ following: false, requested: false });
     }
+    // 2026-12-12 連続スイープ 2341 #20: 却下後 24 時間は再申請できない
+    // (フレンド申請・DM申請と同じクールダウン。resolvedAt で判定)。
+    const recentRejected = await prisma.followRequest.findFirst({
+      where: {
+        requesterId: session.user.id,
+        targetId: target.id,
+        status: "rejected",
+        resolvedAt: { gt: new Date(Date.now() - 24 * 60 * 60_000) },
+      },
+      select: { id: true },
+    });
+    if (recentRejected) {
+      return NextResponse.json(
+        { error: "却下されたばかりの相手には24時間経たないと再度申請できません" },
+        { status: 429 }
+      );
+    }
+    // 2026-12-12 連続スイープ 2341 #1: 解決済み行 (approved / rejected /
+    // accepted 等) を消してから作る。@@unique([requesterId,targetId,
+    // status]) のため、残したまま再申請→再承認/再却下すると updateMany
+    // が P2002 で 500 になり pending のまま詰まった。
+    await prisma.followRequest.deleteMany({
+      where: { requesterId: session.user.id, targetId: target.id, status: { not: "pending" } },
+    });
     try {
       await prisma.followRequest.create({
         data: { requesterId: session.user.id, targetId: target.id, status: "pending" },

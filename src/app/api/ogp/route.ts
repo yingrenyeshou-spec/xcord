@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { isRateLimited } from "@/lib/rateLimit";
 import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
+import { extractPlainTitle, parseMetaContents } from "@/lib/htmlText";
 import dns from "node:dns";
 
 // GET /api/ogp?url= — リンク先の OGP メタデータを取得してカード表示に使う。
@@ -126,17 +127,9 @@ function decodeEntities(s: string): string {
     .replace(/&#x([0-9a-f]+);/gi, (_, n) => fromCodePointSafe(parseInt(n, 16)));
 }
 
-function metaContent(html: string, prop: string): string | null {
-  const patterns = [
-    new RegExp(`<meta[^>]+(?:property|name)=["']${prop}["'][^>]*content=["']([^"']*)["']`, "i"),
-    new RegExp(`<meta[^>]+content=["']([^"']*)["'][^>]*?(?:property|name)=["']${prop}["']`, "i"),
-  ];
-  for (const re of patterns) {
-    const m = html.match(re);
-    if (m?.[1]) return decodeEntities(m[1].trim());
-  }
-  return null;
-}
+// メタ抽出は線形スキャナ (htmlText.parseMetaContents) で行う。
+// 従来の <meta[^>]+...content=... 正規表現は閉じ ">" の無い細工ページで
+// 二次式に爆発した (2026-12-12 スイープ 17:41 #1)。探索は先頭 64KB まで。
 
 export async function GET(req: Request) {
   const session = await getServerSession(authOptions);
@@ -227,12 +220,14 @@ export async function GET(req: Request) {
     return NextResponse.json({ error: "ページを取得できませんでした" }, { status: 502 });
   }
 
-  const title =
-    metaContent(html, "og:title") ||
-    html.match(/<title[^>]*>([^<]*)<\/title>/i)?.[1]?.trim() ||
-    null;
-  const description = metaContent(html, "og:description") || metaContent(html, "description");
-  const rawImage = metaContent(html, "og:image");
+  const metas = parseMetaContents(html);
+  const metaContent = (prop: string): string | null => {
+    const value = metas.get(prop);
+    return value ? decodeEntities(value.trim()) || null : null;
+  };
+  const title = metaContent("og:title") || extractPlainTitle(html) || null;
+  const description = metaContent("og:description") || metaContent("description");
+  const rawImage = metaContent("og:image");
   let image: string | null = null;
   if (rawImage) {
     try {
@@ -245,7 +240,7 @@ export async function GET(req: Request) {
       image = null;
     }
   }
-  const siteName = metaContent(html, "og:site_name") || current.hostname;
+  const siteName = metaContent("og:site_name") || current.hostname;
   const data = { title, description, image, siteName, url: current.href };
   if (cache.size > 500) {
     const oldest = cache.keys().next().value;

@@ -90,11 +90,16 @@ export default function StagePanel({
   // 聴衆の発言を止める（toggleAudio は PTT 中 return するため、この同期がないと
   // V キーで抜けられてしまう）。state 未読込時は聴衆扱い（安全側に倒す）。
   // ただし取得失敗時は聴衆扱いにしない（失敗しただけで強制ミュートされる
-  // のを防ぐ）。再実行時のクリーンアップがフラグを false に戻す。
+  // のを防ぐ）。
+  // 2026-12-12 連続スイープ 2141 通話 #1: クリーンアップでフラグを false に
+  // 戻さない。戻すと別画面へ移動しただけで聴衆フラグが消え、常駐バーの
+  // マイクボタンで聴衆が話せてしまう。フラグは参加中保持し、退出時
+  // (useVoiceChannel の cleanup) と次回参加開始時 (joinInner) に落とす。
+  // 昇格／降格はこの effect の再実行と VoiceCallContext の stage:speakers
+  // 購読が反映する。取得失敗へ遷移した場合は直前の値を保持する（安全側）。
   useEffect(() => {
     if (!isThisChannel || stageError) return;
     setStageAudience(!isSpeaker);
-    return () => setStageAudience(false);
   }, [isThisChannel, isSpeaker, stageError, setStageAudience]);
 
   const call = async (path: string, body: Record<string, unknown>) => {

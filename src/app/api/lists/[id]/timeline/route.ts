@@ -146,7 +146,11 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
     if (blocked) return NextResponse.json({ error: "リストが見つかりません" }, { status: 404 });
   }
   const memberIds = list.members.map((m) => m.userId);
-  if (memberIds.length === 0) return NextResponse.json({ items: [], hasMore: false, nextCursor: null, nextCursorId: null });
+  // 2026-12-12 日次 #15: 空の理由を emptyReason で区別して返す。
+  // no_members: メンバー0人 / all_excluded: 全員ブロック・ミュートで除外 /
+  // all_hidden: 全員「興味なし」(feedHide 作者単位) で除外。
+  // フィールド追加のみで、既存の呼び出し元は無しでも壊れない。
+  if (memberIds.length === 0) return NextResponse.json({ items: [], hasMore: false, nextCursor: null, nextCursorId: null, emptyReason: "no_members" });
 
   // 2026-11-20 07:41 #5: posts route と同じミュートワード・feedHide フィルタ。
   const [followingIds, closeFriendOwnerIds, excludedIds, mutedWordRows, hides] = await Promise.all([
@@ -159,19 +163,37 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
     prisma.feedHide.findMany({ where: { userId: meId }, select: { postId: true, authorId: true } }),
   ]);
   const visibleMemberIds = memberIds.filter((uid) => !excludedIds.has(uid));
-  if (visibleMemberIds.length === 0) return NextResponse.json({ items: [], hasMore: false, nextCursor: null, nextCursorId: null });
+  if (visibleMemberIds.length === 0) return NextResponse.json({ items: [], hasMore: false, nextCursor: null, nextCursorId: null, emptyReason: "all_excluded" });
   const hiddenAuthorIds = new Set(hides.map((h) => h.authorId).filter((x): x is string => !!x));
   const hiddenPostIds = new Set(hides.map((h) => h.postId).filter((x): x is string => !!x));
   const feedVisibleMemberIds = visibleMemberIds.filter((uid) => !hiddenAuthorIds.has(uid));
-  if (feedVisibleMemberIds.length === 0) return NextResponse.json({ items: [], hasMore: false, nextCursor: null, nextCursorId: null });
+  if (feedVisibleMemberIds.length === 0) return NextResponse.json({ items: [], hasMore: false, nextCursor: null, nextCursorId: null, emptyReason: "all_hidden" });
 
   const mutedWords = mutedWordRows.map((w) => w.word.toLowerCase()).filter(Boolean);
+  // 2026-12-12 連続スイープ 2341 #34: 引用先が見られるかの判定を
+  // ミュートワード判定と表示 (shaped) で共通化する。見られない引用先の
+  // 本文をミュート判定に含めると存在オラクルになる (posts route と同じ)。
+  const canViewQuote = (p: any): boolean =>
+    !!p.quotePost &&
+    !p.quotePost.deletedAt &&
+    !excludedIds.has(p.quotePost.authorId) &&
+    !hiddenAuthorIds.has(p.quotePost.authorId) &&
+    (!p.quotePost.author?.isPrivate || p.quotePost.authorId === meId || isAdmin || followingIds.has(p.quotePost.authorId)) &&
+    canViewPost({
+      meId,
+      isAdmin,
+      authorId: p.quotePost.authorId,
+      visibility: p.quotePost.visibility,
+      followingIds,
+      closeFriendOwnerIds,
+    });
   const isMutedPost = (p: any): boolean => {
     if (mutedWords.length === 0) return false;
     const pollText = p.poll
       ? `${p.poll.question || ""} ${(p.poll.options || []).map((o: any) => o.label || "").join(" ")}`
       : "";
-    const text = `${p.content || ""} ${p.quotePost?.content || ""} ${pollText}`.toLowerCase();
+    const quoteText = canViewQuote(p) ? p.quotePost?.content || "" : "";
+    const text = `${p.content || ""} ${quoteText} ${pollText}`.toLowerCase();
     return mutedWords.some((w) => w && text.includes(w));
   };
   // ミュートで弾かれる分を補うため、ミュートワードがあるときは多めに取得する。
@@ -408,25 +430,12 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
   const bookmarkedIds = new Set(bookmarks.map((b) => b.postId));
 
   const shaped = visible.map((p: any) => {
-    const canViewQuoted =
-      p.quotePost &&
-      // 2026-11-21: ゴミ箱の引用先は表示しない (引用元の本文が漏れるため)。
-      !p.quotePost.deletedAt &&
-      // 2026-11-29 連続スイープ 1541 #41: 引用先の作者がミュート／ブロック
-      // 対象 (excludedIds) や「興味なし」(hiddenAuthorIds) でも、従来は
-      // 鍵アカ＋公開範囲だけを見て引用本文を出していた。投稿本体は DB 条件
-      // で除外されるのに引用枠だけ抜けるため、ここでも弾く。
-      !excludedIds.has(p.quotePost.authorId) &&
-      !hiddenAuthorIds.has(p.quotePost.authorId) &&
-      (!p.quotePost.author?.isPrivate || p.quotePost.authorId === meId || isAdmin || followingIds.has(p.quotePost.authorId)) &&
-      canViewPost({
-        meId,
-        isAdmin,
-        authorId: p.quotePost.authorId,
-        visibility: p.quotePost.visibility,
-        followingIds,
-        closeFriendOwnerIds,
-      });
+    // 2026-11-21: ゴミ箱の引用先は表示しない (引用元の本文が漏れるため)。
+    // 2026-11-29 連続スイープ 1541 #41: 引用先の作者がミュート／ブロック
+    // 対象 (excludedIds) や「興味なし」(hiddenAuthorIds) でも弾く。
+    // 2026-12-12 連続スイープ 2341 #34: 判定は canViewQuote に共通化
+    // (ミュートワード判定と同じ判定を使う)。
+    const canViewQuoted = canViewQuote(p);
     return {
       ...p,
       liked: (p.reactions || []).some((r: any) => r.emoji === "❤️" && (r.reacted ?? r.userId === meId)),
@@ -451,10 +460,23 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
   const pageCursor: TlCursor | null = boundary
     ? { createdAt: boundaryAt, ...cursorIdsAt(posts, boundaryAt) }
     : cursor;
+  // 2026-12-12 日次 #15: 第4の空ケース (投稿はあるが可視性・
+  // ミュートワード・feedHide 投稿単位で全滅) は、初回ページ・空のときだけ
+  // count クエリを1回追加して no_visible_posts と区別する。投稿が本当に
+  // 0 件なら emptyReason は null (現行文言のまま)。カーソル付きページの
+  // 空には理由を付けない (読み切りのため)。
+  let emptyReason: string | null = null;
+  if (shaped.length === 0 && !hasMore && !cursorDate) {
+    const rawCount = await prisma.post.count({
+      where: { authorId: { in: feedVisibleMemberIds }, parentId: null },
+    });
+    if (rawCount > 0) emptyReason = "no_visible_posts";
+  }
   return NextResponse.json({
     items: shaped,
     hasMore,
     nextCursor: hasMore && pageCursor ? pageCursor.createdAt.toISOString() : null,
     nextCursorId: hasMore && pageCursor ? encodeCursorId(pageCursor) : null,
+    emptyReason,
   });
 }

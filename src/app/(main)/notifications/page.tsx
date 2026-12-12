@@ -248,6 +248,31 @@ export default function NotificationsPage() {
     }
   };
 
+  // 2026-12-12 日次 #3 (通知班): 行タップ時にその行だけ既読化する
+  // (PATCH /api/notifications/[id])。返信グループは reply:<postId> で
+  // PostReplyNotifState の該当行だけ既読化する。遷移先へ行く前に
+  // keepalive 付きで送る (遷移で fetch が中断されないように)。
+  // 楽観的に未読キーから外し、バッジも即更新する。
+  const markOneRead = async (n: any) => {
+    if (n.read) return;
+    const id = n._kind === "reply-group" ? `reply:${n.entityId}` : n.id;
+    if (!id) return;
+    setUnreadKeys((prev) => {
+      if (!prev) return prev;
+      const next = new Set(prev);
+      next.delete(rowKey(n));
+      return next;
+    });
+    try {
+      await fetch(`/api/notifications/${encodeURIComponent(id)}`, { method: "PATCH", keepalive: true });
+      refreshUnreadSoon();
+      // 行き先の無い行 (div 描画) は遷移しないため一覧を取り直す。
+      if (!linkFor(n)) await mutate();
+    } catch {
+      // 既読化の失敗は遷移を止めない (次回の一覧取得で直る)。
+    }
+  };
+
   // ソケット駆動の再検証は 500ms デバウンスする。バースト時に即 mutate すると
   // 30回/分制限を食い潰して 429 になる。
   const mutateTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -450,9 +475,9 @@ export default function NotificationsPage() {
         // div で描画する（タップしても /home へ飛ばない）。
         const href = linkFor(n);
         return href ? (
-          <Link key={n.id || `${n.type}-${i}`} href={href}>{content}</Link>
+          <Link key={n.id || `${n.type}-${i}`} href={href} onClick={() => markOneRead(n)}>{content}</Link>
         ) : (
-          <div key={n.id || `${n.type}-${i}`}>{content}</div>
+          <div key={n.id || `${n.type}-${i}`} onClick={() => markOneRead(n)}>{content}</div>
         );
       })}
       {data && hasMore && (

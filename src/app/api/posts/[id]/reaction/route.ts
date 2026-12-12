@@ -65,15 +65,29 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     // 解除は自分の既存データを消すだけで情報を漏らさないため、ゲートなしで許可する
     await prisma.postReaction.delete({ where: { id: existing.id } });
     reacted = false;
-    // リアクションを取り消したら、それによって届いていた通知(いいね/リアクション)も消す
-    await prisma.notification.deleteMany({
+    // リアクションを取り消したら、それによって届いていた通知(いいね/リアクション)も消す。
+    // 2026-12-12 連続スイープ 2341 #31: 通知は種別単位 (like /
+    // reaction) で 1 件に集約されているため、同じ種別の他絵文字が
+    // 残っている間は消さない (従来は 1 種類外しただけで、残りの
+    // 絵文字分まで通知が消えていた)。like は ❤️ のみ、reaction は
+    // ❤️ 以外すべて (super:❤️ を含む) が同種別。
+    const remainingSameType = await prisma.postReaction.count({
       where: {
-        type: emoji === "❤️" ? "like" : "reaction",
-        recipientId: post.authorId,
-        actorId: userId,
-        entityId: postId,
+        userId,
+        postId,
+        emoji: emoji === "❤️" ? "❤️" : { not: "❤️" },
       },
     });
+    if (remainingSameType === 0) {
+      await prisma.notification.deleteMany({
+        where: {
+          type: emoji === "❤️" ? "like" : "reaction",
+          recipientId: post.authorId,
+          actorId: userId,
+          entityId: postId,
+        },
+      });
+    }
   } else {
     // F3: タイムアウト中はリアクションできない (解除は自分の既存データの
     // 削除なのでゲートなしで許可する。上記の if (existing) 分岐を参照)。

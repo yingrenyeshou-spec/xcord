@@ -24,14 +24,14 @@ export default function FullscreenCallBar() {
   const voice = useVoiceCall();
   const hostRef = useRef<HTMLDivElement>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
-  const [dmCall, setDmCall] = useState<{ active: boolean; partnerName?: string; callId?: string; audioEnabled?: boolean; elapsed?: number }>(() => getDmCallInfo());
+  const [dmCall, setDmCall] = useState<{ active: boolean; partnerName?: string; callId?: string; audioEnabled?: boolean; elapsed?: number; deafened?: boolean }>(() => getDmCallInfo());
 
   useEffect(() => {
     const updateFs = () => setIsFullscreen(!!document.fullscreenElement);
     updateFs();
     document.addEventListener("fullscreenchange", updateFs);
     const onDmState = (e: Event) => {
-      const d = (e as CustomEvent<{ active?: boolean; partnerName?: string; callId?: string; audioEnabled?: boolean; elapsed?: number }>).detail;
+      const d = (e as CustomEvent<{ active?: boolean; partnerName?: string; callId?: string; audioEnabled?: boolean; elapsed?: number; deafened?: boolean }>).detail;
       // 2026-12-09 日次 #17: audioEnabled／elapsed が無いイベント
       // （通話の開始・終了時）では直前の値を残す。丸ごと置き換えると
       // ミュート表示が初期値に戻ってしまう。
@@ -41,6 +41,7 @@ export default function FullscreenCallBar() {
         callId: d?.callId,
         audioEnabled: d?.audioEnabled ?? prev.audioEnabled ?? true,
         elapsed: d?.elapsed ?? prev.elapsed ?? 0,
+        deafened: d?.deafened ?? prev.deafened ?? false,
       }));
     };
     window.addEventListener("app:dm-call-state", onDmState);
@@ -72,9 +73,9 @@ export default function FullscreenCallBar() {
               <button
                 type="button"
                 onClick={voice.toggleAudio}
-                disabled={voice.deafened || voice.pttEnabled}
+                disabled={voice.deafened || voice.pttEnabled || voice.stageAudience}
                 className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 disabled:opacity-60 ${voice.audioEnabled ? "bg-white/10" : "bg-red-500 text-white"}`}
-                title={voice.audioEnabled ? "ミュート" : "ミュート解除"}
+                title={voice.stageAudience ? "ステージの聴衆はマイクを使えません" : voice.audioEnabled ? "ミュート" : "ミュート解除"}
               >
                 {voice.audioEnabled ? <Mic size={14} /> : <MicOff size={14} />}
               </button>
@@ -114,13 +115,26 @@ export default function FullscreenCallBar() {
                 <div className="text-sm font-medium truncate max-w-[120px]">{dmCall.partnerName || "通話相手"}</div>
               </div>
               {/* 2026-12-09 日次 #17: ミュート時は MicOff＋赤背景にする（ボイス欄と同型）。 */}
+              {/* 2026-12-11 連続スイープ 2141 通話 #11: デフン中はミュートボタンが
+                  handleToggleAudio で弾かれるため、ボイス欄と同型に無効化する。 */}
               <button
                 type="button"
                 onClick={() => window.dispatchEvent(new CustomEvent("app:call-toggle-mute-request"))}
-                className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 ${dmCall.audioEnabled === false ? "bg-red-500 text-white" : "bg-white/10"}`}
-                title={dmCall.audioEnabled === false ? "ミュート解除" : "マイクのミュート切替"}
+                disabled={dmCall.deafened === true}
+                className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 disabled:opacity-60 ${dmCall.audioEnabled === false ? "bg-red-500 text-white" : "bg-white/10"}`}
+                title={dmCall.deafened ? "デフン中です。ヘッドホンボタンで解除してください" : dmCall.audioEnabled === false ? "ミュート解除" : "マイクのミュート切替"}
               >
                 {dmCall.audioEnabled === false ? <MicOff size={14} /> : <Mic size={14} />}
+              </button>
+              {/* 2026-12-11 連続スイープ 2141 通話 #11: デフン切替ボタン（ボイス欄と同型）。
+                  デフン中はここで解除する（ミュートボタンは無効化されているため）。 */}
+              <button
+                type="button"
+                onClick={() => window.dispatchEvent(new CustomEvent("app:call-toggle-deafen-request"))}
+                className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 ${dmCall.deafened ? "bg-red-500 text-white" : "bg-white/10"}`}
+                title={dmCall.deafened ? "スピーカーミュートを解除" : "スピーカーをミュート"}
+              >
+                <Headphones size={14} className={dmCall.deafened ? "opacity-70" : ""} />
               </button>
               <button
                 type="button"

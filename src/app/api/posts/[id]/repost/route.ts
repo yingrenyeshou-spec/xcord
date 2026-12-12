@@ -9,6 +9,7 @@ import { isRateLimited } from "@/lib/rateLimit";
 import { hasActiveTimeout } from "@/lib/timeout";
 import { requireAdminSession } from "@/lib/requireAdmin";
 import { shapePoll } from "@/lib/pollTypes";
+import { applyReactionSummaries } from "@/lib/reactionSummary";
 
 // 2026-11-20 11:41 #10: いいね/リポスト件数のライブ更新。
 // pushPostCounts は realtimeNotify.ts に集約 (2026-11-20 バックエンド小修正)。
@@ -165,12 +166,36 @@ export async function POST(_: Request, context: { params: Promise<{ id: string }
     where: { id: postId },
     include: {
       author: { select: authorSelect },
-      _count: { select: { reposts: true, replies: true } },
+      _count: { select: { reposts: true, replies: true, quotedBy: true } },
       // 03:41 #1: リポスト配信 (post:new + repostedBy) 用に投票も含める。
       poll: {
         include: {
           options: { include: { _count: { select: { votes: true } } } },
           votes: { where: { userId }, select: { optionId: true, userId: true } },
+        },
+      },
+      // 2026-12-12 連続スイープ 1941 #2: 引用枠も含める (従来は include が
+      // 無く、ライブで届いたリポスト行だけ引用ブロックが消えていた)。
+      // deletedAt は guardTimelinePost の除去判定用 (#3)。
+      quotePost: {
+        select: {
+          id: true,
+          content: true,
+          images: true,
+          imageUrl: true,
+          createdAt: true,
+          authorId: true,
+          isAnnouncement: true,
+          visibility: true,
+          isSensitive: true,
+          deletedAt: true,
+          author: { select: authorSelect },
+          poll: {
+            include: {
+              options: { include: { _count: { select: { votes: true } } } },
+              votes: { where: { userId }, select: { optionId: true, userId: true } },
+            },
+          },
         },
       },
     },
@@ -188,18 +213,31 @@ export async function POST(_: Request, context: { params: Promise<{ id: string }
   });
   if (!allowed) return NextResponse.json({ error: "この投稿は表示できません" }, { status: 403 });
 
-  // 17:41 11-16 #1: 並行 POST でも P2002 で 500 にならないよう upsert する。
-  const repost = await prisma.repost.upsert({
-    where: { userId_postId: { userId, postId } },
-    update: {},
-    create: { userId, postId },
-  });
+  // 2026-12-12 連続スイープ 2341 #32: 並行 POST の両方が通知を
+  // 作らないよう、upsert ではなく create で「作成できた側」を
+  // 特定する。P2002 (並行側が先に作成) の場合は既存行を取り直し、
+  // 通知は作らない (500 にはしない。17:41 11-16 #1 の趣旨は維持)。
+  let repost: { id: string };
+  let repostCreated = true;
+  try {
+    repost = await prisma.repost.create({ data: { userId, postId } });
+  } catch (e: any) {
+    if (e?.code !== "P2002") throw e;
+    repostCreated = false;
+    const raced = await prisma.repost.findUnique({
+      where: { userId_postId: { userId, postId } },
+      select: { id: true },
+    });
+    if (!raced) throw e;
+    repost = raced;
+  }
 
   // 2026-11-22 0741 #5: 受信者（投稿者）が行為者をミュートしている場合も
   // 通知を送らない（いいね／リアクションと同じ。ブロックは上の
   // canInteractWithPost で既に弾かれている）。
   const repostNotifyExcluded = await getNotifyExcludedRecipientIds(userId, [post.authorId]);
-  if (post.authorId !== userId && !repostNotifyExcluded.has(post.authorId) && (await shouldNotify(post.authorId, "repost"))) {
+  // 2026-12-12 連続スイープ 2341 #32: 通知は作成できた側だけが送る。
+  if (repostCreated && post.authorId !== userId && !repostNotifyExcluded.has(post.authorId) && (await shouldNotify(post.authorId, "repost"))) {
     // 2026-11-20 11:41 #18: いいね側と同じく、同じ actor・投稿・type の
     // 未読通知が既にある場合は新規作成もプッシュも抑制する（連打スパム防止）。
     // 解除で未読行が消えるので、解除→再度のリポストは正規に再通知される。
@@ -237,16 +275,31 @@ export async function POST(_: Request, context: { params: Promise<{ id: string }
   // 2026-12-06 日次 #3: reposter は全 visibility で使うため 1 回だけ取る
   // (従来は public / followers で別々に取っていた)。
   const reposter = await prisma.user.findUnique({ where: { id: userId }, select: authorSelect });
-  const repostPayload = {
+  // 2026-12-12 連続スイープ 1941 #2: 配信ペイロードは閲覧者中立にする。
+  // 従来は reposted: true・reactions: [] のまま全員へ届き、他人の画面でも
+  // 「自分がリポスト済み」表示＋いいね件数 0 になっていた (押すとサーバーは
+  // 新規作成し表示だけ反転する逆操作)。reposted/liked/bookmarked は false、
+  // reactions は件数のみ (reacted は全員分 false)、投票 myVotes も空にする
+  // (guardTimelinePost でも空化されるが、ここでも中立にしておく)。
+  // 行為者本人はレスポンス (repostId/repostedBy) 経由のローカル挿入
+  // (PostCard onPosted) が reposted: true の行を入れるため表示は壊れない。
+  // 別タブの行為者本人・既存行置換時の liked/bookmarked 温存は受信側
+  // (home prependPost) の正規化が別途必要 (残件)。
+  const repostPayload: any = {
     ...post,
-    poll: post.poll ? shapePoll(post.poll, userId) : null,
+    quotePost: (post as any).quotePost
+      ? { ...(post as any).quotePost, poll: (post as any).quotePost.poll ? shapePoll((post as any).quotePost.poll) : null }
+      : null,
+    quoteHidden: !!(post as any).quotePostId && !(post as any).quotePost,
+    poll: post.poll ? shapePoll(post.poll) : null,
     reactions: [],
     liked: false,
-    reposted: true,
+    reposted: false,
     bookmarked: false,
     repostedBy: reposter,
     repostId: repost.id,
   };
+  await applyReactionSummaries([repostPayload]);
   if (post.visibility === "public") {
     pushPost(repostPayload);
   }

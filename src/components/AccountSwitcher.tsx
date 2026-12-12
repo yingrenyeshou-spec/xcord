@@ -5,6 +5,7 @@ import Link from "next/link";
 import { Check, LogOut, Plus, UserPlus, MoreHorizontal, Keyboard } from "lucide-react";
 import Avatar from "./Avatar";
 import UserBadge from "./UserBadge";
+import { detachPushForLogout } from "@/lib/pushClient";
 import {
   SavedAccount,
   activateSavedAccount,
@@ -116,8 +117,17 @@ export default function AccountSwitcher({
   // API が失敗してもログアウトは続ける。
   const logout = async () => {
     setOpen(false);
+    // 2026-12-12 連続スイープ 1541 #1: セッションが有効なうちにこの端末の
+    // プッシュ購読を切り離す (サーバー行削除 + ローカル解除)。残すと
+    // ログアウト後も旧アカウントの DM 本文などが OS 通知で届き続ける。
+    const pushEndpoint = await detachPushForLogout().catch(() => null);
     if (currentUsername) await removeSavedAccount(currentUsername).catch(() => {});
-    await fetch("/api/auth/logout", { method: "POST" }).catch(() => {});
+    await fetch("/api/auth/logout", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      // サーバー側でも購読行の削除を試みるための二重の手当て。
+      body: JSON.stringify(pushEndpoint ? { pushEndpoint } : {}),
+    }).catch(() => {});
     signOut({ callbackUrl: "/login" });
   };
 

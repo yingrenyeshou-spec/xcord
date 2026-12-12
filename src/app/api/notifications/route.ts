@@ -3,6 +3,11 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
+import {
+  countUnreadNotificationsCached,
+  getCachedNotificationCount,
+  invalidateNotificationCountCache,
+} from "@/lib/notificationCountCache";
 import { pushUnreadChanged } from "@/lib/realtimeNotify";
 import { canViewPost, getFollowingIds, getCloseFriendOwnerIds } from "@/lib/visibility";
 
@@ -236,26 +241,9 @@ async function countUnreadNotifications(me: string): Promise<number> {
   return count;
 }
 
-// P1-2 (2026-11-19 軽量化): バッジ用カウントの 30 秒インメモリキャッシュ
-// （トレンドと同じ方式）。バッジは 60 秒ポーリングのため、30 秒キャッシュで
-// クエリ数を約半分にしつつ、新着の反映遅れは最大 30 秒に収まる。
-// ユーザーごとに保持する。既読化(PATCH)時は即座に破棄して、バッジが
-// 残り続けないようにする。エントリが増えすぎないよう上限を設ける。
-const COUNT_CACHE_TTL_MS = 30_000;
-const COUNT_CACHE_MAX_ENTRIES = 5000;
-const countCache = new Map<string, { at: number; count: number }>();
-async function countUnreadNotificationsCached(me: string): Promise<number> {
-  const hit = countCache.get(me);
-  if (hit && Date.now() - hit.at < COUNT_CACHE_TTL_MS) return hit.count;
-  const count = await countUnreadNotifications(me);
-  if (countCache.size >= COUNT_CACHE_MAX_ENTRIES) {
-    const oldest = countCache.keys().next().value;
-    if (oldest !== undefined) countCache.delete(oldest);
-  }
-  countCache.set(me, { at: Date.now(), count });
-  return count;
-}
-
+// P1-2 (2026-11-19 軽量化): バッジ用カウントの 30 秒インメモリキャッシュは
+// src/lib/notificationCountCache.ts に分離した (Route は任意の export を
+// 許可しないため。2026-12-12 日次 #3)。
 // 2026-12-10 連続スイープ 0941 #1: 陳腐化した通知行の掃除 (PATCH 専用)。
 // 判定は GET 一覧の stale 判定のうち DB 存在確認だけを抜き出したもの
 // (取り消されたいいね/リアクション/リポスト・削除された投稿・終了した
@@ -352,14 +340,14 @@ export async function GET(req: Request) {
   // 一覧の全文取得（50件＋アクター include＋追加4クエリ）を使わない。
   // 30 秒キャッシュ済み (countUnreadNotificationsCached)。
   if (searchParams.get("count") === "1") {
-    const hit = countCache.get(me);
-    if (hit && Date.now() - hit.at < COUNT_CACHE_TTL_MS) {
-      return NextResponse.json({ count: hit.count });
+    const cached = getCachedNotificationCount(me);
+    if (cached !== null) {
+      return NextResponse.json({ count: cached });
     }
     if (isRateLimited(`notifications-count:${me}`, 60, 60_000)) {
       return NextResponse.json({ error: "取得回数が多すぎます。少し待ってください" }, { status: 429 });
     }
-    const count = await countUnreadNotificationsCached(me);
+    const count = await countUnreadNotificationsCached(me, () => countUnreadNotifications(me));
     return NextResponse.json({ count });
   }
   // INPUT #11: 一覧は最大 50 件＋追加クエリのため 30回/分 (2026-12-07
@@ -428,468 +416,506 @@ export async function GET(req: Request) {
   // linkFor が ?message= を付けるのに使う。select を付ける場合は
   // messageId を必ず含めること (countUnreadNotifications 側の select
   // だけでは一覧に出ない)。
-  const notifs = await prisma.notification.findMany({
-    where: {
-      recipientId: me,
-      // 2026-12-10 0741 #14: 通知行を読み切った合図 (cursor 空文字) の
-      // ときは通知行を返さない (返信グループだけ進める)。
-      ...(rowsCursorExhausted ? { id: { in: [] } } : {}),
-      type: types ? { in: Array.from(types) } : { not: "comment" },
-      // 2026-11-28 日次 #2: unread=1 のとき DB 側で read:false を絞る。
-      // 従来は 200 件取ってから JS で絞っていたため、窓の外にしか未読が
-      // 無いと「未読の通知はありません」と誤表示された（JS 側の
-      // フィルタは安全網として残す）。
-      ...(unreadOnly ? { read: false } : {}),
-      ...(cursorDate
-        ? {
-            OR: [
-              { createdAt: { lt: cursorDate } },
-              ...(cursorIdParam ? [{ createdAt: cursorDate, id: { lt: cursorIdParam } }] : []),
-            ],
-          }
-        : {}),
-    },
-    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-    take: pageSize,
-    include: {
-      actor: {
-        select: {
-          id: true,
-          username: true,
-          displayName: true,
-          avatarUrl: true,
-          isPrivate: true,
-          isVerified: true,
-          isAdmin: true,
+  // 2026-12-12 連続スイープ 0741 #3: 1窓分の取得＋陳腐化フィルタ＋
+  // グループ組み立てをヘルパーに切り出し、窓が陳腐化行だけで埋まった
+  // ときは次窓も取って out が埋まるまで進める (下のループ・最大5窓)。
+  // カーソルは最後に調べた生の行から作る (フィルタ後の末尾行をカーソル
+  // にすると、全行陳腐化の窓で続きが読めなくなるため)。
+  // 返信グループのカーソル条件 (replyCursorWhere) は元の cursorDate の
+  // ままにし、リトライで返信グループが飛ばないようにする。
+  // rowsCursorExhausted (cursor 空文字＝読み切り合図) は初回呼び出し
+  // だけに適用する (&& !cDate)。
+  async function loadPage(cDate: Date | null, cId: string) {
+    const notifs = await prisma.notification.findMany({
+      where: {
+        recipientId: me,
+        // 2026-12-10 0741 #14: 通知行を読み切った合図 (cursor 空文字) の
+        // ときは通知行を返さない (返信グループだけ進める)。
+        ...(rowsCursorExhausted && !cDate ? { id: { in: [] } } : {}),
+        type: types ? { in: Array.from(types) } : { not: "comment" },
+        // 2026-11-28 日次 #2: unread=1 のとき DB 側で read:false を絞る。
+        // 従来は 200 件取ってから JS で絞っていたため、窓の外にしか未読が
+        // 無いと「未読の通知はありません」と誤表示された（JS 側の
+        // フィルタは安全網として残す）。
+        ...(unreadOnly ? { read: false } : {}),
+        ...(cDate
+          ? {
+              OR: [
+                { createdAt: { lt: cDate } },
+                ...(cId ? [{ createdAt: cDate, id: { lt: cId } }] : []),
+              ],
+            }
+          : {}),
+      },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      take: pageSize,
+      include: {
+        actor: {
+          select: {
+            id: true,
+            username: true,
+            displayName: true,
+            avatarUrl: true,
+            isPrivate: true,
+            isVerified: true,
+            isAdmin: true,
+          },
         },
       },
-    },
-  });
-  // 2026-12-10 連続スイープ 0941 #1: デッド comment 行の掃除は GET から
-  // 削除した (状態変更 GET は CSRF に晒される。middleware の Origin
-  // チェックは GET を除外するため、他サイトの <img> 読み込みでも
-  // 自分の通知行が消えてしまう)。掃除は PATCH (すべて既読) 側で行う。
-
-  // 投稿系の通知は、元ツイート削除 or いいね/リポスト取り消し済みなら除外する
-  // (チャンネル@メンションは entityId がチャンネルIDのため対象外)。
-  const POST_LINKED_TYPES = new Set(["like", "reaction", "repost", "mention", "post"]);
-  const isPostLinked = (n: { type: string; entityId: string | null; serverId?: string | null }) =>
-    POST_LINKED_TYPES.has(n.type) && !!n.entityId && !(n.type === "mention" && n.serverId);
-  const postLinked = notifs.filter(isPostLinked);
-  const entityIds = Array.from(new Set(postLinked.map((n) => n.entityId as string)));
-
-  type NotificationPost = { id: string; authorId: string; quotePostId: string | null; visibility: string; author?: { isPrivate: boolean } | null };
-  const existingPosts: NotificationPost[] = entityIds.length
-    ? await prisma.post.findMany({
-        where: { id: { in: entityIds } },
-        select: { id: true, authorId: true, quotePostId: true, visibility: true, author: { select: { isPrivate: true } } },
-      })
-    : [];
-  const postById = new Map<string, NotificationPost>(existingPosts.map((p) => [p.id, p]));
-
-  // 2026-11-22 0741 #9: 削除済みグループへの招待／任命／解任行は一覧で
-  // 陳腐化として消す（削除・キック・退出時の掃除で残った分も拾う）。
-  const groupNotifs = notifs.filter(
-    (n) => (n.type === "group_invite" || n.type === "group_admin_promoted" || n.type === "group_admin_demoted" || n.type === "group_owner_transferred") && n.entityId
-  );
-  const groupIds = Array.from(new Set(groupNotifs.map((n) => n.entityId as string)));
-  const existingGroups = groupIds.length
-    ? await prisma.groupConversation.findMany({ where: { id: { in: groupIds } }, select: { id: true } })
-    : [];
-  const existingGroupIds = new Set(existingGroups.map((g) => g.id));
-
-  // 2026-11-22 0741 #16: 鍵アカ化＋フォロー解除で見られなくなった投稿への
-  // メンション行は一覧で陳腐化として消す。
-  // 2026-11-23 設定班 0741 #1: post 型 (購読通知) にも同じチェックを広げる。
-  const mentionPostNotifs = postLinked.filter((n) => (n.type === "mention" || n.type === "post") && !n.serverId);
-  const privateMentionAuthorIds = Array.from(
-    new Set(
-      mentionPostNotifs
-        .map((n) => postById.get(n.entityId as string))
-        .filter((p) => p?.author?.isPrivate && p.authorId !== me)
-        .map((p) => p!.authorId)
-    )
-  );
-  const followedMentionAuthors = new Set<string>();
-  if (privateMentionAuthorIds.length > 0) {
-    const follows = await prisma.follow.findMany({
-      where: { followerId: me, followingId: { in: privateMentionAuthorIds } },
-      select: { followingId: true },
     });
-    for (const f of follows) followedMentionAuthors.add(f.followingId);
-  }
+    // 2026-12-10 連続スイープ 0941 #1: デッド comment 行の掃除は GET から
+    // 削除した (状態変更 GET は CSRF に晒される。middleware の Origin
+    // チェックは GET を除外するため、他サイトの <img> 読み込みでも
+    // 自分の通知行が消えてしまう)。掃除は PATCH (すべて既読) 側で行う。
 
-  // 2026-11-28 0741 #9: 公開→フォロワー限定への編集で見られなくなった
-  // 投稿への mention/post 行は陳腐化として消す (カウント側と同じ判定)。
-  // visibility が public の投稿は判定不要のため、非 public の行がある
-  // ときだけフォロー関係を取得する。
-  let unviewablePostIds = new Set<string>();
-  {
-    const needVisibilityCheck = mentionPostNotifs.some((n) => {
-      const p = postById.get(n.entityId as string);
-      return !!p && p.visibility && p.visibility !== "public";
-    });
-    if (needVisibilityCheck) {
-      const [followingIds, closeFriendOwnerIds, meRow] = await Promise.all([
-        getFollowingIds(me),
-        getCloseFriendOwnerIds(me),
-        prisma.user.findUnique({ where: { id: me }, select: { isAdmin: true } }),
-      ]);
-      for (const n of mentionPostNotifs) {
+    // 投稿系の通知は、元ツイート削除 or いいね/リポスト取り消し済みなら除外する
+    // (チャンネル@メンションは entityId がチャンネルIDのため対象外)。
+    const POST_LINKED_TYPES = new Set(["like", "reaction", "repost", "mention", "post"]);
+    const isPostLinked = (n: { type: string; entityId: string | null; serverId?: string | null }) =>
+      POST_LINKED_TYPES.has(n.type) && !!n.entityId && !(n.type === "mention" && n.serverId);
+    const postLinked = notifs.filter(isPostLinked);
+    const entityIds = Array.from(new Set(postLinked.map((n) => n.entityId as string)));
+
+    type NotificationPost = { id: string; authorId: string; quotePostId: string | null; visibility: string; author?: { isPrivate: boolean } | null };
+    const existingPosts: NotificationPost[] = entityIds.length
+      ? await prisma.post.findMany({
+          where: { id: { in: entityIds } },
+          select: { id: true, authorId: true, quotePostId: true, visibility: true, author: { select: { isPrivate: true } } },
+        })
+      : [];
+    const postById = new Map<string, NotificationPost>(existingPosts.map((p) => [p.id, p]));
+
+    // 2026-11-22 0741 #9: 削除済みグループへの招待／任命／解任行は一覧で
+    // 陳腐化として消す（削除・キック・退出時の掃除で残った分も拾う）。
+    const groupNotifs = notifs.filter(
+      (n) => (n.type === "group_invite" || n.type === "group_admin_promoted" || n.type === "group_admin_demoted" || n.type === "group_owner_transferred") && n.entityId
+    );
+    const groupIds = Array.from(new Set(groupNotifs.map((n) => n.entityId as string)));
+    const existingGroups = groupIds.length
+      ? await prisma.groupConversation.findMany({ where: { id: { in: groupIds } }, select: { id: true } })
+      : [];
+    const existingGroupIds = new Set(existingGroups.map((g) => g.id));
+
+    // 2026-11-22 0741 #16: 鍵アカ化＋フォロー解除で見られなくなった投稿への
+    // メンション行は一覧で陳腐化として消す。
+    // 2026-11-23 設定班 0741 #1: post 型 (購読通知) にも同じチェックを広げる。
+    const mentionPostNotifs = postLinked.filter((n) => (n.type === "mention" || n.type === "post") && !n.serverId);
+    const privateMentionAuthorIds = Array.from(
+      new Set(
+        mentionPostNotifs
+          .map((n) => postById.get(n.entityId as string))
+          .filter((p) => p?.author?.isPrivate && p.authorId !== me)
+          .map((p) => p!.authorId)
+      )
+    );
+    const followedMentionAuthors = new Set<string>();
+    if (privateMentionAuthorIds.length > 0) {
+      const follows = await prisma.follow.findMany({
+        where: { followerId: me, followingId: { in: privateMentionAuthorIds } },
+        select: { followingId: true },
+      });
+      for (const f of follows) followedMentionAuthors.add(f.followingId);
+    }
+
+    // 2026-11-28 0741 #9: 公開→フォロワー限定への編集で見られなくなった
+    // 投稿への mention/post 行は陳腐化として消す (カウント側と同じ判定)。
+    // visibility が public の投稿は判定不要のため、非 public の行がある
+    // ときだけフォロー関係を取得する。
+    let unviewablePostIds = new Set<string>();
+    {
+      const needVisibilityCheck = mentionPostNotifs.some((n) => {
         const p = postById.get(n.entityId as string);
-        if (!p) continue;
-        if (!canViewPost({ meId: me, isAdmin: !!meRow?.isAdmin, authorId: p.authorId, visibility: p.visibility, followingIds, closeFriendOwnerIds })) {
-          unviewablePostIds.add(n.entityId as string);
+        return !!p && p.visibility && p.visibility !== "public";
+      });
+      if (needVisibilityCheck) {
+        const [followingIds, closeFriendOwnerIds, meRow] = await Promise.all([
+          getFollowingIds(me),
+          getCloseFriendOwnerIds(me),
+          prisma.user.findUnique({ where: { id: me }, select: { isAdmin: true } }),
+        ]);
+        for (const n of mentionPostNotifs) {
+          const p = postById.get(n.entityId as string);
+          if (!p) continue;
+          if (!canViewPost({ meId: me, isAdmin: !!meRow?.isAdmin, authorId: p.authorId, visibility: p.visibility, followingIds, closeFriendOwnerIds })) {
+            unviewablePostIds.add(n.entityId as string);
+          }
         }
       }
     }
-  }
 
-  const likeReactionNotifs = postLinked.filter((n) => (n.type === "like" || n.type === "reaction") && n.actorId);
-  const reactionRows = likeReactionNotifs.length
-    ? await prisma.postReaction.findMany({
-        where: {
-          postId: { in: Array.from(new Set(likeReactionNotifs.map((n) => n.entityId as string))) },
-          userId: { in: Array.from(new Set(likeReactionNotifs.map((n) => n.actorId as string))) },
-        },
-        select: { userId: true, postId: true, emoji: true },
-      })
-    : [];
-  const heartSet = new Set(reactionRows.filter((r) => r.emoji === "❤️").map((r) => `${r.userId}:${r.postId}`));
-  const otherReactionSet = new Set(reactionRows.filter((r) => r.emoji !== "❤️").map((r) => `${r.userId}:${r.postId}`));
+    const likeReactionNotifs = postLinked.filter((n) => (n.type === "like" || n.type === "reaction") && n.actorId);
+    const reactionRows = likeReactionNotifs.length
+      ? await prisma.postReaction.findMany({
+          where: {
+            postId: { in: Array.from(new Set(likeReactionNotifs.map((n) => n.entityId as string))) },
+            userId: { in: Array.from(new Set(likeReactionNotifs.map((n) => n.actorId as string))) },
+          },
+          select: { userId: true, postId: true, emoji: true },
+        })
+      : [];
+    const heartSet = new Set(reactionRows.filter((r) => r.emoji === "❤️").map((r) => `${r.userId}:${r.postId}`));
+    const otherReactionSet = new Set(reactionRows.filter((r) => r.emoji !== "❤️").map((r) => `${r.userId}:${r.postId}`));
 
-  const repostNotifs = postLinked.filter((n) => n.type === "repost" && n.actorId);
-  const repostRows = repostNotifs.length
-    ? await prisma.repost.findMany({
-        where: {
-          postId: { in: Array.from(new Set(repostNotifs.map((n) => n.entityId as string))) },
-          userId: { in: Array.from(new Set(repostNotifs.map((n) => n.actorId as string))) },
-        },
-        select: { userId: true, postId: true },
-      })
-    : [];
-  const repostSet = new Set(repostRows.map((r) => `${r.userId}:${r.postId}`));
+    const repostNotifs = postLinked.filter((n) => n.type === "repost" && n.actorId);
+    const repostRows = repostNotifs.length
+      ? await prisma.repost.findMany({
+          where: {
+            postId: { in: Array.from(new Set(repostNotifs.map((n) => n.entityId as string))) },
+            userId: { in: Array.from(new Set(repostNotifs.map((n) => n.actorId as string))) },
+          },
+          select: { userId: true, postId: true },
+        })
+      : [];
+    const repostSet = new Set(repostRows.map((r) => `${r.userId}:${r.postId}`));
 
-  // 伝言ゲームの開催通知 (game_hosted): DB 行には channelId が無いため、
-  // 遷移先 (?game= 付きチャンネル URL) のために Game から一括で補完する。
-  const hostedNotifs = notifs.filter((n) => n.type === "game_hosted" && n.entityId);
-  const hostedGameIds = Array.from(new Set(hostedNotifs.map((n) => n.entityId as string)));
-  const hostedGames = hostedGameIds.length
-    ? await prisma.game.findMany({
-        where: { id: { in: hostedGameIds } },
-        select: { id: true, channelId: true, status: true },
-      })
-    : [];
-  const hostedChannelByGameId = new Map(hostedGames.map((g) => [g.id, g.channelId]));
-  const hostedGameById = new Map(hostedGames.map((g) => [g.id, g]));
+    // 伝言ゲームの開催通知 (game_hosted): DB 行には channelId が無いため、
+    // 遷移先 (?game= 付きチャンネル URL) のために Game から一括で補完する。
+    const hostedNotifs = notifs.filter((n) => n.type === "game_hosted" && n.entityId);
+    const hostedGameIds = Array.from(new Set(hostedNotifs.map((n) => n.entityId as string)));
+    const hostedGames = hostedGameIds.length
+      ? await prisma.game.findMany({
+          where: { id: { in: hostedGameIds } },
+          select: { id: true, channelId: true, status: true },
+        })
+      : [];
+    const hostedChannelByGameId = new Map(hostedGames.map((g) => [g.id, g.channelId]));
+    const hostedGameById = new Map(hostedGames.map((g) => [g.id, g]));
 
-  // 2026-11-21 B2 (daily #5): サーバー退出/キック/チャンネル削除後も残る
-  // チャンネルメンション通知を弾く (メンバーシップ＋チャンネル存在を確認)。
-  const channelMentionNotifs = notifs.filter((n) => n.type === "mention" && n.serverId && n.entityId);
-  const mentionServerIds = Array.from(new Set(channelMentionNotifs.map((n) => n.serverId as string)));
-  const mentionChannelIds = Array.from(new Set(channelMentionNotifs.map((n) => n.entityId as string)));
-  const [myMemberships, existingChannels] = await Promise.all([
-    mentionServerIds.length
-      ? prisma.serverMember.findMany({ where: { userId: me, serverId: { in: mentionServerIds } }, select: { serverId: true } })
-      : [],
-    mentionChannelIds.length
-      ? prisma.channel.findMany({ where: { id: { in: mentionChannelIds } }, select: { id: true } })
-      : [],
-  ]);
-  const memberServerIds = new Set(myMemberships.map((m) => m.serverId));
-  const existingChannelIds = new Set(existingChannels.map((c) => c.id));
+    // 2026-11-21 B2 (daily #5): サーバー退出/キック/チャンネル削除後も残る
+    // チャンネルメンション通知を弾く (メンバーシップ＋チャンネル存在を確認)。
+    const channelMentionNotifs = notifs.filter((n) => n.type === "mention" && n.serverId && n.entityId);
+    const mentionServerIds = Array.from(new Set(channelMentionNotifs.map((n) => n.serverId as string)));
+    const mentionChannelIds = Array.from(new Set(channelMentionNotifs.map((n) => n.entityId as string)));
+    const [myMemberships, existingChannels] = await Promise.all([
+      mentionServerIds.length
+        ? prisma.serverMember.findMany({ where: { userId: me, serverId: { in: mentionServerIds } }, select: { serverId: true } })
+        : [],
+      mentionChannelIds.length
+        ? prisma.channel.findMany({ where: { id: { in: mentionChannelIds } }, select: { id: true } })
+        : [],
+    ]);
+    const memberServerIds = new Set(myMemberships.map((m) => m.serverId));
+    const existingChannelIds = new Set(existingChannels.map((c) => c.id));
 
-  const staleIds: string[] = [];
-  const liveNotifs = notifs.filter((n) => {
-    // 2026-11-22 0741 #9: 削除済みグループへの招待／任命／解任行は陳腐化として消す。
-    if (
-      (n.type === "group_invite" || n.type === "group_admin_promoted" || n.type === "group_admin_demoted" || n.type === "group_owner_transferred") &&
-      n.entityId &&
-      !existingGroupIds.has(n.entityId)
-    ) {
-      staleIds.push(n.id);
-      return false;
-    }
-    // 2026-11-21 B2 (daily #4): 終了・キャンセル済み (または削除済み) の
-    // ゲームの開催通知は陳腐化として消す.
-    if (n.type === "game_hosted" && n.entityId) {
-      const g = hostedGameById.get(n.entityId);
-      if (!g || g.status === "finished" || g.status === "cancelled") {
+    const staleIds: string[] = [];
+    const liveNotifs = notifs.filter((n) => {
+      // 2026-11-22 0741 #9: 削除済みグループへの招待／任命／解任行は陳腐化として消す。
+      if (
+        (n.type === "group_invite" || n.type === "group_admin_promoted" || n.type === "group_admin_demoted" || n.type === "group_owner_transferred") &&
+        n.entityId &&
+        !existingGroupIds.has(n.entityId)
+      ) {
         staleIds.push(n.id);
         return false;
       }
-    }
-    if (!POST_LINKED_TYPES.has(n.type) || !n.entityId) return true;
-    // チャンネル@メンション (serverId 付き) は entityId がチャンネルIDのため
-    // 投稿存在チェックの対象外。対象にすると一覧を開いた瞬間に DB から消える。
-    if (n.type === "mention" && n.serverId) {
-      // メンバーでなくなったサーバー・削除されたチャンネルへの
-      // メンションは陳腐化として消す (daily #5)。
-      if (n.entityId && (!memberServerIds.has(n.serverId) || !existingChannelIds.has(n.entityId))) {
+      // 2026-11-21 B2 (daily #4): 終了・キャンセル済み (または削除済み) の
+      // ゲームの開催通知は陳腐化として消す.
+      if (n.type === "game_hosted" && n.entityId) {
+        const g = hostedGameById.get(n.entityId);
+        if (!g || g.status === "finished" || g.status === "cancelled") {
+          staleIds.push(n.id);
+          return false;
+        }
+      }
+      if (!POST_LINKED_TYPES.has(n.type) || !n.entityId) return true;
+      // チャンネル@メンション (serverId 付き) は entityId がチャンネルIDのため
+      // 投稿存在チェックの対象外。対象にすると一覧を開いた瞬間に DB から消える。
+      if (n.type === "mention" && n.serverId) {
+        // メンバーでなくなったサーバー・削除されたチャンネルへの
+        // メンションは陳腐化として消す (daily #5)。
+        if (n.entityId && (!memberServerIds.has(n.serverId) || !existingChannelIds.has(n.entityId))) {
+          staleIds.push(n.id);
+          return false;
+        }
+        return true;
+      }
+      const post = postById.get(n.entityId);
+      if (!post) {
+        staleIds.push(n.id); // ツイートが削除されている
+        return false;
+      }
+      // 2026-11-22 0741 #16: 投稿者が鍵アカ化し、受信者がフォロー解除した
+      // 投稿へのメンション行は開けないため陳腐化として消す。
+      // 2026-11-23 設定班 0741 #1: post 型 (購読通知) も同じく消す。
+      if (
+        (n.type === "mention" || n.type === "post") &&
+        !n.serverId &&
+        post.author?.isPrivate &&
+        post.authorId !== me &&
+        !followedMentionAuthors.has(post.authorId)
+      ) {
         staleIds.push(n.id);
         return false;
+      }
+      // 2026-11-28 0741 #9: 公開→フォロワー限定への編集で見られなく
+      // なった投稿への mention/post 行は陳腐化として消す。
+      if ((n.type === "mention" || n.type === "post") && !n.serverId && unviewablePostIds.has(n.entityId as string)) {
+        staleIds.push(n.id);
+        return false;
+      }
+      if (n.type === "like" && n.actorId && !heartSet.has(`${n.actorId}:${n.entityId}`)) {
+        staleIds.push(n.id); // いいねが取り消されている
+        return false;
+      }
+      if (n.type === "reaction" && n.actorId && !otherReactionSet.has(`${n.actorId}:${n.entityId}`)) {
+        staleIds.push(n.id); // リアクションが取り消されている
+        return false;
+      }
+      if (n.type === "repost" && n.actorId) {
+        const reposted = repostSet.has(`${n.actorId}:${n.entityId}`);
+        const isQuotePost = post.authorId === n.actorId && !!post.quotePostId; // 引用リポストは投稿自体が生きていればOK
+        if (!reposted && !isQuotePost) {
+          staleIds.push(n.id); // リポストが取り消されている
+          return false;
+        }
       }
       return true;
-    }
-    const post = postById.get(n.entityId);
-    if (!post) {
-      staleIds.push(n.id); // ツイートが削除されている
-      return false;
-    }
-    // 2026-11-22 0741 #16: 投稿者が鍵アカ化し、受信者がフォロー解除した
-    // 投稿へのメンション行は開けないため陳腐化として消す。
-    // 2026-11-23 設定班 0741 #1: post 型 (購読通知) も同じく消す。
-    if (
-      (n.type === "mention" || n.type === "post") &&
-      !n.serverId &&
-      post.author?.isPrivate &&
-      post.authorId !== me &&
-      !followedMentionAuthors.has(post.authorId)
-    ) {
-      staleIds.push(n.id);
-      return false;
-    }
-    // 2026-11-28 0741 #9: 公開→フォロワー限定への編集で見られなく
-    // なった投稿への mention/post 行は陳腐化として消す。
-    if ((n.type === "mention" || n.type === "post") && !n.serverId && unviewablePostIds.has(n.entityId as string)) {
-      staleIds.push(n.id);
-      return false;
-    }
-    if (n.type === "like" && n.actorId && !heartSet.has(`${n.actorId}:${n.entityId}`)) {
-      staleIds.push(n.id); // いいねが取り消されている
-      return false;
-    }
-    if (n.type === "reaction" && n.actorId && !otherReactionSet.has(`${n.actorId}:${n.entityId}`)) {
-      staleIds.push(n.id); // リアクションが取り消されている
-      return false;
-    }
-    if (n.type === "repost" && n.actorId) {
-      const reposted = repostSet.has(`${n.actorId}:${n.entityId}`);
-      const isQuotePost = post.authorId === n.actorId && !!post.quotePostId; // 引用リポストは投稿自体が生きていればOK
-      if (!reposted && !isQuotePost) {
-        staleIds.push(n.id); // リポストが取り消されている
-        return false;
-      }
-    }
-    return true;
-  });
+    });
 
-  // 2026-12-10 連続スイープ 0941 #1: 陳腐化した行の削除は GET から削除した
-  // (状態変更 GET は CSRF に晒される)。一覧では表示から弾くだけにし、
-  // 実際の削除は PATCH (すべて既読) 側の掃除で行う。
+    // 2026-12-10 連続スイープ 0941 #1: 陳腐化した行の削除は GET から削除した
+    // (状態変更 GET は CSRF に晒される)。一覧では表示から弾くだけにし、
+    // 実際の削除は PATCH (すべて既読) 側の掃除で行う。
 
-  // 2026-11-21 B2 (0741 #3): 返信グループは別テーブルでカーソルを持てないため
-  // 先頭ページにだけ載せていたが、2026-12-07 2341 #10 で2ページ目以降も
-  // lastSeenAt カーソルで返すようにした（下の where の cursorDate 条件）。
-  // 2026-11-22 1541 #16: 返信グループも 50 件で打ち切る。従来は無制限で、
-  // 返信の多いユーザーの初回ページが重かった。
-  // 2026-12-07 連続スイープ 2341 #10: 2ページ目以降も返信グループを返す。
-  // カーソル（通知行と同じ cursor 日時）より古い lastSeenAt の行だけを
-  // 取る。type=comment 絞り込み時は通知行が死にコードのため nextCursor
-  // も返信グループ側から作る（下の lastRow フォールバック）。
-  // 2026-12-10 連続スイープ 0741 #14: 返信グループ専用の複合カーソル
-  // (lastSeenAt, postId) でページングし、通知行のカーソルと分離する。
-  // 従来は通知行と同じ cursor 日時で lastSeenAt < cursorDate だけを見て
-  // いたため、通知行の窓が満杯のときに 51 件目以降の返信グループが
-  // 1ページ目 (take 50 の打ち切り) にも 2ページ目以降 (< cursorDate)
-  // にも入らず到達不能になっていた。replyCursor 空文字はクライアントが
-  // 返信グループを読み切った合図のため空を返す。replyCursor 未指定＋
-  // cursor 付きは旧クライアント互換 (通知行カーソルでの lastSeenAt <
-  // cursorDate)。同ミリ秒の境界は postId の tiebreak で拾う
-  // (orderBy にも postId desc を足す)。
-  const replyTake = Math.min(50, pageSize);
-  const replyCursorWhere: any = replyCursorExhausted
-    ? { id: { in: [] } }
-    : hasReplyCursorParam && replyCursorDate
-      ? replyCursorIdParam
-        ? { OR: [{ lastSeenAt: { lt: replyCursorDate } }, { lastSeenAt: replyCursorDate, postId: { lt: replyCursorIdParam } }] }
-        : { lastSeenAt: { lt: replyCursorDate } }
-      : !hasReplyCursorParam && cursorDate
-        ? { lastSeenAt: { lt: cursorDate } }
-        : {};
-  // 2026-12-11 連続スイープ 0741 #6: 種類フィルターで comment を含まない
-  // ときは返信グループを取得しない。従来は out から落とすのに
-  // nextReplyCursor だけ返し続け、「もっと見る」を押しても何も増えない
-  // 空ページが続いた。取得しないことで lastReply/lastReplyGroup も
-  // null になり、nextCursor の返信グループ由来のフォールバックも消える。
-  const includeReplyGroups = !types || types.has("comment");
-  const replyGroups = includeReplyGroups
-    ? await prisma.postReplyNotifState.findMany({
-    // 2026-11-28 日次 #2: unread=1 のとき返信グループも DB 側で未読だけにする.
-    where: { userId: me, ...(unreadOnly ? { read: false } : {}), ...replyCursorWhere },
-    orderBy: [{ lastSeenAt: "desc" }, { postId: "desc" }],
-    take: replyTake,
-    include: {
-      post: {
-        select: {
-          id: true,
-          content: true,
-          createdAt: true,
-          // 2026-11-21: ゴミ箱の投稿への返信グループを弾くため。
-          deletedAt: true,
-          author: {
-            select: {
-              id: true,
-              username: true,
-              displayName: true,
-              avatarUrl: true,
-              isPrivate: true,
-              isVerified: true,
-              isAdmin: true,
+    // 2026-11-21 B2 (0741 #3): 返信グループは別テーブルでカーソルを持てないため
+    // 先頭ページにだけ載せていたが、2026-12-07 2341 #10 で2ページ目以降も
+    // lastSeenAt カーソルで返すようにした（下の where の cursorDate 条件）。
+    // 2026-11-22 1541 #16: 返信グループも 50 件で打ち切る。従来は無制限で、
+    // 返信の多いユーザーの初回ページが重かった。
+    // 2026-12-07 連続スイープ 2341 #10: 2ページ目以降も返信グループを返す。
+    // カーソル（通知行と同じ cursor 日時）より古い lastSeenAt の行だけを
+    // 取る。type=comment 絞り込み時は通知行が死にコードのため nextCursor
+    // も返信グループ側から作る（下の lastRow フォールバック）。
+    // 2026-12-10 連続スイープ 0741 #14: 返信グループ専用の複合カーソル
+    // (lastSeenAt, postId) でページングし、通知行のカーソルと分離する。
+    // 従来は通知行と同じ cursor 日時で lastSeenAt < cursorDate だけを見て
+    // いたため、通知行の窓が満杯のときに 51 件目以降の返信グループが
+    // 1ページ目 (take 50 の打ち切り) にも 2ページ目以降 (< cursorDate)
+    // にも入らず到達不能になっていた。replyCursor 空文字はクライアントが
+    // 返信グループを読み切った合図のため空を返す。replyCursor 未指定＋
+    // cursor 付きは旧クライアント互換 (通知行カーソルでの lastSeenAt <
+    // cursorDate)。同ミリ秒の境界は postId の tiebreak で拾う
+    // (orderBy にも postId desc を足す)。
+    const replyTake = Math.min(50, pageSize);
+    const replyCursorWhere: any = replyCursorExhausted
+      ? { id: { in: [] } }
+      : hasReplyCursorParam && replyCursorDate
+        ? replyCursorIdParam
+          ? { OR: [{ lastSeenAt: { lt: replyCursorDate } }, { lastSeenAt: replyCursorDate, postId: { lt: replyCursorIdParam } }] }
+          : { lastSeenAt: { lt: replyCursorDate } }
+        : !hasReplyCursorParam && cursorDate
+          ? { lastSeenAt: { lt: cursorDate } }
+          : {};
+    // 2026-12-11 連続スイープ 0741 #6: 種類フィルターで comment を含まない
+    // ときは返信グループを取得しない。従来は out から落とすのに
+    // nextReplyCursor だけ返し続け、「もっと見る」を押しても何も増えない
+    // 空ページが続いた。取得しないことで lastReply/lastReplyGroup も
+    // null になり、nextCursor の返信グループ由来のフォールバックも消える。
+    const includeReplyGroups = !types || types.has("comment");
+    const replyGroups = includeReplyGroups
+      ? await prisma.postReplyNotifState.findMany({
+      // 2026-11-28 日次 #2: unread=1 のとき返信グループも DB 側で未読だけにする.
+      where: { userId: me, ...(unreadOnly ? { read: false } : {}), ...replyCursorWhere },
+      orderBy: [{ lastSeenAt: "desc" }, { postId: "desc" }],
+      take: replyTake,
+      include: {
+        post: {
+          select: {
+            id: true,
+            content: true,
+            createdAt: true,
+            // 2026-11-21: ゴミ箱の投稿への返信グループを弾くため。
+            deletedAt: true,
+            author: {
+              select: {
+                id: true,
+                username: true,
+                displayName: true,
+                avatarUrl: true,
+                isPrivate: true,
+                isVerified: true,
+                isAdmin: true,
+              },
             },
           },
         },
       },
-    },
-  })
-    : [];
+    })
+      : [];
 
-  // postReplyNotifState は lastActorName (文字列)しか持っておらず、これまで
-  // 通知一覧では最後にリプライしたユーザーのアイコン・認証マークが表示できていなかった
-  // (Xcordアカウントの返信通知でアイコン・認証マークが出ない不具合の原因)。
-  // lastActorId から実際のユーザー情報をまとめて引いて補完する。
-  const replyActorIds = Array.from(
-    new Set(replyGroups.map((r) => r.lastActorId).filter((id): id is string => !!id))
-  );
-  const replyActors = replyActorIds.length
-    ? await prisma.user.findMany({
-        where: { id: { in: replyActorIds } },
-        select: {
-          id: true,
-          username: true,
-          displayName: true,
-          avatarUrl: true,
-          isPrivate: true,
-          isVerified: true,
-          isAdmin: true,
+    // postReplyNotifState は lastActorName (文字列)しか持っておらず、これまで
+    // 通知一覧では最後にリプライしたユーザーのアイコン・認証マークが表示できていなかった
+    // (Xcordアカウントの返信通知でアイコン・認証マークが出ない不具合の原因)。
+    // lastActorId から実際のユーザー情報をまとめて引いて補完する。
+    const replyActorIds = Array.from(
+      new Set(replyGroups.map((r) => r.lastActorId).filter((id): id is string => !!id))
+    );
+    const replyActors = replyActorIds.length
+      ? await prisma.user.findMany({
+          where: { id: { in: replyActorIds } },
+          select: {
+            id: true,
+            username: true,
+            displayName: true,
+            avatarUrl: true,
+            isPrivate: true,
+            isVerified: true,
+            isAdmin: true,
+          },
+        })
+      : [];
+    const replyActorById = new Map(replyActors.map((a) => [a.id, a]));
+
+    // 2026-12-06 日次 #6: 返信グループのプレビューは返信先の自分の投稿文ではなく
+    // 最新の返信文にする。各グループの最新返信（parentId = 対象投稿）を
+    // createdAt desc で取り、グループごとに最初の 1 本だけ使う。
+    // 2026-12-10 連続スイープ 2341 #4: プレビューはグループ作成・加算と
+    // 同じブロック/ミュート除外を通す。従来は最新返信を作者フィルタなしで
+    // 取っていたため、ミュートした相手が再返信すると通知は増えないのに
+    // 一覧のプレビューだけその相手の文面に差し替わっていた。削除済み返信も
+    // 弾く（無ければ親投稿文へのフォールバックが走る）。除外対象ばかりで
+    // 500 件に収まらないグループは親投稿文にフォールバックする。
+    const latestReplyByPost = new Map<string, string>();
+    if (replyGroups.length) {
+      const postIds = replyGroups.map((r) => r.postId);
+      const [blockedByMe, blockedMe, mutedByMe] = await Promise.all([
+        prisma.block.findMany({ where: { blockerId: me }, select: { blockedId: true } }),
+        prisma.block.findMany({ where: { blockedId: me }, select: { blockerId: true } }),
+        prisma.mute.findMany({ where: { muterId: me }, select: { mutedId: true } }),
+      ]);
+      const excludedReplyAuthorIds = new Set([
+        ...blockedByMe.map((b) => b.blockedId),
+        ...blockedMe.map((b) => b.blockerId),
+        ...mutedByMe.map((m) => m.mutedId),
+      ]);
+      const replies = await prisma.post.findMany({
+        where: {
+          parentId: { in: postIds },
+          deletedAt: null,
+          authorId: { notIn: Array.from(excludedReplyAuthorIds) },
         },
-      })
-    : [];
-  const replyActorById = new Map(replyActors.map((a) => [a.id, a]));
+        select: { parentId: true, content: true, createdAt: true },
+        orderBy: { createdAt: "desc" },
+        take: 500,
+      });
+      for (const r of replies) {
+        if (!r.parentId || latestReplyByPost.has(r.parentId)) continue;
+        if (r.content) latestReplyByPost.set(r.parentId, r.content);
+      }
+    }
 
-  // 2026-12-06 日次 #6: 返信グループのプレビューは返信先の自分の投稿文ではなく
-  // 最新の返信文にする。各グループの最新返信（parentId = 対象投稿）を
-  // createdAt desc で取り、グループごとに最初の 1 本だけ使う。
-  // 2026-12-10 連続スイープ 2341 #4: プレビューはグループ作成・加算と
-  // 同じブロック/ミュート除外を通す。従来は最新返信を作者フィルタなしで
-  // 取っていたため、ミュートした相手が再返信すると通知は増えないのに
-  // 一覧のプレビューだけその相手の文面に差し替わっていた。削除済み返信も
-  // 弾く（無ければ親投稿文へのフォールバックが走る）。除外対象ばかりで
-  // 500 件に収まらないグループは親投稿文にフォールバックする。
-  const latestReplyByPost = new Map<string, string>();
-  if (replyGroups.length) {
-    const postIds = replyGroups.map((r) => r.postId);
-    const [blockedByMe, blockedMe, mutedByMe] = await Promise.all([
-      prisma.block.findMany({ where: { blockerId: me }, select: { blockedId: true } }),
-      prisma.block.findMany({ where: { blockedId: me }, select: { blockerId: true } }),
-      prisma.mute.findMany({ where: { muterId: me }, select: { mutedId: true } }),
-    ]);
-    const excludedReplyAuthorIds = new Set([
-      ...blockedByMe.map((b) => b.blockedId),
-      ...blockedMe.map((b) => b.blockerId),
-      ...mutedByMe.map((m) => m.mutedId),
-    ]);
-    const replies = await prisma.post.findMany({
-      where: {
-        parentId: { in: postIds },
-        deletedAt: null,
-        authorId: { notIn: Array.from(excludedReplyAuthorIds) },
-      },
-      select: { parentId: true, content: true, createdAt: true },
-      orderBy: { createdAt: "desc" },
-      take: 500,
+    const groups: any[] = [];
+    const groupIndex = new Map<string, number>();
+
+    for (const n of liveNotifs) {
+      const groupable = n.type === "like" || n.type === "reaction";
+      if (n.type === "comment") continue;
+      const key = groupable ? `${n.type}:${n.entityId}` : null;
+      if (key && groupIndex.has(key)) {
+        const g = groups[groupIndex.get(key)!];
+        g.actors.push(n.actor);
+        g.count += 1;
+        if (!n.read) g.read = false;
+        continue;
+      }
+      const g = {
+        ...n,
+        // game_hosted のみ Game から補完した channelId を付ける (遷移先用)。
+        ...(n.type === "game_hosted" ? { channelId: hostedChannelByGameId.get(n.entityId as string) ?? null } : {}),
+        // 2026-11-22 0741 #15: 引用の repost 行は「引用しました」と表示する
+        // ため、引用かどうかをクライアントへ渡す（引用元＝自分の投稿を
+        // actor 自身が quotePostId 付きで投稿した場合）。
+        ...(n.type === "repost" && n.entityId
+          ? {
+              isQuote: (() => {
+                const p = postById.get(n.entityId as string);
+                return !!p && p.authorId === n.actorId && !!p.quotePostId;
+              })(),
+            }
+          : {}),
+        actors: [n.actor],
+        count: 1,
+        _kind: n.type === "mention" ? "mention" : n.type,
+      };
+      groups.push(g);
+      if (key) groupIndex.set(key, groups.length - 1);
+    }
+
+    for (const r of replyGroups) {
+      // 2026-11-21: ゴミ箱の投稿への返信グループは表示しない
+      // (投稿本文のプレビューが通知一覧に漏れるため)。
+      if (!r.post || (r.post as any).deletedAt) continue;
+      const fullActor = r.lastActorId ? replyActorById.get(r.lastActorId) : null;
+      const actor = fullActor || (r.lastActorName ? { displayName: r.lastActorName } : null);
+      groups.push({
+        _kind: "reply-group",
+        type: "comment",
+        recipientId: me,
+        entityId: r.postId,
+        post: r.post,
+        // 2026-12-06 日次 #6: プレビューは最新の返信文。返信が残っていない
+        // （削除済み等）ときだけ従来どおり自分の投稿文にフォールバックする。
+        preview: latestReplyByPost.get(r.postId)?.slice(0, 140) ?? (r.post?.content ? r.post.content.slice(0, 140) : null),
+        actors: actor ? [actor] : [],
+        count: r.count,
+        lastSeenAt: r.lastSeenAt,
+        read: r.read,
+        createdAt: r.lastSeenAt,
+      });
+    }
+
+    groups.sort((a, b) => {
+      const ta = new Date(a.lastSeenAt || a.createdAt).getTime();
+      const tb = new Date(b.lastSeenAt || b.createdAt).getTime();
+      return tb - ta;
     });
-    for (const r of replies) {
-      if (!r.parentId || latestReplyByPost.has(r.parentId)) continue;
-      if (r.content) latestReplyByPost.set(r.parentId, r.content);
-    }
-  }
 
-  const groups: any[] = [];
-  const groupIndex = new Map<string, number>();
-
-  for (const n of liveNotifs) {
-    const groupable = n.type === "like" || n.type === "reaction";
-    if (n.type === "comment") continue;
-    const key = groupable ? `${n.type}:${n.entityId}` : null;
-    if (key && groupIndex.has(key)) {
-      const g = groups[groupIndex.get(key)!];
-      g.actors.push(n.actor);
-      g.count += 1;
-      if (!n.read) g.read = false;
-      continue;
-    }
-    const g = {
-      ...n,
-      // game_hosted のみ Game から補完した channelId を付ける (遷移先用)。
-      ...(n.type === "game_hosted" ? { channelId: hostedChannelByGameId.get(n.entityId as string) ?? null } : {}),
-      // 2026-11-22 0741 #15: 引用の repost 行は「引用しました」と表示する
-      // ため、引用かどうかをクライアントへ渡す（引用元＝自分の投稿を
-      // actor 自身が quotePostId 付きで投稿した場合）。
-      ...(n.type === "repost" && n.entityId
-        ? {
-            isQuote: (() => {
-              const p = postById.get(n.entityId as string);
-              return !!p && p.authorId === n.actorId && !!p.quotePostId;
-            })(),
-          }
-        : {}),
-      actors: [n.actor],
-      count: 1,
-      _kind: n.type === "mention" ? "mention" : n.type,
+    let out = groups;
+    if (types) out = out.filter((g: any) => types.has(g.type));
+    if (unreadOnly) out = out.filter((g: any) => !g.read);
+    // 2026-11-21 B2 (0741 #3): 窓が満杯なら続きがある。
+    // 次ページのカーソルは窓の最後の行にする (返したグループはすべて
+    // 窓内に収まるため、途中で切って取りこぼす心配がない)。
+    // 2026-11-29 0741 #13: 窓の大きさは pageSize（?limit= 指定時はその値）。
+    const lastRow = notifs.length >= pageSize ? notifs[notifs.length - 1] : null;
+    // 2026-12-07 連続スイープ 2341 #10: 通知行の窓が埋まらなかった（特に
+    // type=comment 絞り込み時は comment 行が死にコードで out が返信グループ
+    // だけになる）場合、返信グループ側の末尾からも nextCursor を作る。
+    // 返信グループが take 分埋まっているときだけ続きがあるとみなす。
+    const lastReply = !lastRow && replyGroups.length >= replyTake ? replyGroups[replyGroups.length - 1] : null;
+    // 2026-12-10 連続スイープ 0741 #14: 返信グループ専用カーソル
+    // (nextReplyCursor=lastSeenAt・nextReplyCursorId=postId)。通知行の
+    // nextCursor とは独立に進む。返信グループの窓が埋まっているときだけ
+    // 次ページあり。lastReply フォールバック (nextCursorId に postId) は
+    // 旧クライアント互換のため残す (新クライアントは nextReplyCursor を使う)。
+    const lastReplyGroup = replyGroups.length >= replyTake ? replyGroups[replyGroups.length - 1] : null;
+    return {
+      out,
+      lastRow,
+      lastReply,
+      lastReplyGroup,
+      windowFull: notifs.length >= pageSize,
     };
-    groups.push(g);
-    if (key) groupIndex.set(key, groups.length - 1);
   }
 
-  for (const r of replyGroups) {
-    // 2026-11-21: ゴミ箱の投稿への返信グループは表示しない
-    // (投稿本文のプレビューが通知一覧に漏れるため)。
-    if (!r.post || (r.post as any).deletedAt) continue;
-    const fullActor = r.lastActorId ? replyActorById.get(r.lastActorId) : null;
-    const actor = fullActor || (r.lastActorName ? { displayName: r.lastActorName } : null);
-    groups.push({
-      _kind: "reply-group",
-      type: "comment",
-      recipientId: me,
-      entityId: r.postId,
-      post: r.post,
-      // 2026-12-06 日次 #6: プレビューは最新の返信文。返信が残っていない
-      // （削除済み等）ときだけ従来どおり自分の投稿文にフォールバックする。
-      preview: latestReplyByPost.get(r.postId)?.slice(0, 140) ?? (r.post?.content ? r.post.content.slice(0, 140) : null),
-      actors: actor ? [actor] : [],
-      count: r.count,
-      lastSeenAt: r.lastSeenAt,
-      read: r.read,
-      createdAt: r.lastSeenAt,
-    });
+  // 2026-12-12 連続スイープ 0741 #3: 窓が陳腐化行だけで埋まったら
+  // 次窓も取って out が埋まるまで進める (最大5窓)。
+  let out: any[] = [];
+  let lastRow: any = null;
+  let lastReply: any = null;
+  let lastReplyGroup: any = null;
+  let cDate: Date | null = cursorDate;
+  let cId = cursorIdParam;
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const page = await loadPage(cDate, cId);
+    out = page.out;
+    lastRow = page.lastRow;
+    lastReply = page.lastReply;
+    lastReplyGroup = page.lastReplyGroup;
+    if (out.length > 0 || !page.windowFull) break;
+    if (!page.lastRow) break;
+    cDate = new Date(page.lastRow.createdAt);
+    cId = page.lastRow.id;
   }
-
-  groups.sort((a, b) => {
-    const ta = new Date(a.lastSeenAt || a.createdAt).getTime();
-    const tb = new Date(b.lastSeenAt || b.createdAt).getTime();
-    return tb - ta;
-  });
-
-  let out = groups;
-  if (types) out = out.filter((g: any) => types.has(g.type));
-  if (unreadOnly) out = out.filter((g: any) => !g.read);
-  // 2026-11-21 B2 (0741 #3): 窓が満杯なら続きがある。
-  // 次ページのカーソルは窓の最後の行にする (返したグループはすべて
-  // 窓内に収まるため、途中で切って取りこぼす心配がない)。
-  // 2026-11-29 0741 #13: 窓の大きさは pageSize（?limit= 指定時はその値）。
-  const lastRow = notifs.length >= pageSize ? notifs[notifs.length - 1] : null;
-  // 2026-12-07 連続スイープ 2341 #10: 通知行の窓が埋まらなかった（特に
-  // type=comment 絞り込み時は comment 行が死にコードで out が返信グループ
-  // だけになる）場合、返信グループ側の末尾からも nextCursor を作る。
-  // 返信グループが take 分埋まっているときだけ続きがあるとみなす。
-  const lastReply = !lastRow && replyGroups.length >= replyTake ? replyGroups[replyGroups.length - 1] : null;
-  // 2026-12-10 連続スイープ 0741 #14: 返信グループ専用カーソル
-  // (nextReplyCursor=lastSeenAt・nextReplyCursorId=postId)。通知行の
-  // nextCursor とは独立に進む。返信グループの窓が埋まっているときだけ
-  // 次ページあり。lastReply フォールバック (nextCursorId に postId) は
-  // 旧クライアント互換のため残す (新クライアントは nextReplyCursor を使う)。
-  const lastReplyGroup = replyGroups.length >= replyTake ? replyGroups[replyGroups.length - 1] : null;
   return NextResponse.json({
     items: out,
     nextCursor: lastRow ? lastRow.createdAt.toISOString() : lastReply ? lastReply.lastSeenAt.toISOString() : null,
@@ -908,7 +934,7 @@ export async function PATCH() {
     return NextResponse.json({ error: "取得回数が多すぎます。少し待ってください" }, { status: 429 });
   }
   // 既読化したらバッジキャッシュを即破棄する（最大 30 秒残り続けるのを防ぐ）。
-  countCache.delete(session.user.id);
+  invalidateNotificationCountCache(session.user.id);
   await prisma.notification.updateMany({
     where: { recipientId: session.user.id, read: false },
     data: { read: true },

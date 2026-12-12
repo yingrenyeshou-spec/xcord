@@ -4,7 +4,7 @@ import { getSocket } from "@/lib/socket";
 import { getIceServers } from "@/lib/iceServers";
 import { captureScreen, captureGameCanvas } from "@/lib/screenCapture";
 import { acquireCallWakeLock, releaseCallWakeLock } from "@/lib/callWakeLock";
-import { callAudioConstraints, callVideoConstraints, getUserMediaWithSavedMicFallback, setCallDeviceId } from "@/lib/callDevices";
+import { callAudioConstraints, callVideoConstraints, getUserMediaWithSavedMicFallback, getUserMediaWithSavedVideoFallback, setCallDeviceId } from "@/lib/callDevices";
 
 // DM用 1対1 WebRTC通話フック
 // callId をルームキーとしてP2P接続を確立する(2人専用のシンプルなmesh)
@@ -48,6 +48,14 @@ export function useWebRTCCall() {
   // 再取得するため、連打で2回とも再取得経路に入ると2本目のトラックが
   // localStream に残る。1回目が落ち着くまで2回目を無視する。
   const togglingAudioRef = useRef(false);
+  // 2026-12-12 連続スイープ 2141 通話 #5: ended マイク再取得中の
+  // ミュート／デフン押下の意図。再取得中は togglingAudioRef で2回目を
+  // 弾くため、そのままでは「再取得中にミュートしたのに新マイクが開く」。
+  // 押下のたびに反転し、確定時に最新意図で enabled／state を決める
+  // (null=再取得中でない)。デフンは CallModal 側の状態でこのフックには
+  // 届かないため、再取得開始時に audioEnabled を楽観的に true にし、
+  // デフン開始時の toggleAudio() 呼び出しを意図反転として受ける。
+  const pendingAudioIntentRef = useRef<boolean | null>(null);
   // 2026-11-29 2141 #16: 相手のミュート状態。相手からの call:audio で更新する。
   // 初期値は true（未対応の古いクライアント相手はシグナルが来ないため。
   // remoteVideoEnabled と同じ考え方）。
@@ -235,6 +243,9 @@ export function useWebRTCCall() {
     setRemoteAudioEnabled(true);
     audioEnabledRef.current = true;
     videoEnabledRef.current = true;
+    // 2026-12-12 連続スイープ 2141 通話 #20: 接続前ミュートの意図は
+    // 通話ごとにリセットする (state も ref と揃える)。
+    setAudioEnabled(true);
   }, [stopGameShareWatch]);
 
   // A2 (2026-11-19): ICE 失敗時の再接続。restartIce() があれば呼び、
@@ -431,6 +442,11 @@ export function useWebRTCCall() {
     }
     localStreamRef.current = stream;
     setLocalStream(stream);
+    // 2026-12-12 連続スイープ 2141 通話 #20: 接続前 (getUserMedia 待機中) に
+    // 押されたミュート／デフンの意図 (audioEnabledRef) を取得トラックへ
+    // 適用する。従来は無条件に ON で開始し、接続前の操作が効かなかった。
+    const initialAudio = audioEnabledRef.current;
+    stream.getAudioTracks().forEach((t) => { t.enabled = initialAudio; });
     // 2026-12-07 blitz I班 #17: カメラ／マイクのトラックに onended を付ける。
     stream.getAudioTracks().forEach((t) => { t.onended = () => handleAudioTrackEnded(t, callGen); });
     stream.getVideoTracks().forEach((t) => { t.onended = () => handleVideoTrackEnded(t, callGen); });
@@ -438,8 +454,10 @@ export function useWebRTCCall() {
     acquireCallWakeLock();
     setVideoEnabled(actualVideo);
     videoEnabledRef.current = actualVideo;
-    // 2026-11-29 2141 #16: 通話開始時のマイクは ON（getUserMedia audio:true）。
-    audioEnabledRef.current = true;
+    // 2026-12-12 連続スイープ 2141 通話 #20: 開始時のマイク状態は
+    // 接続前の意図どおり (既定は ON。接続前にミュートしていれば OFF)。
+    setAudioEnabled(initialAudio);
+    audioEnabledRef.current = initialAudio;
 
     const s = getSocket();
     s.emit("call:join", { callId, userId: myUserId });
@@ -449,7 +467,7 @@ export function useWebRTCCall() {
     // 2026-12-04 1341 #11: 音声のみフォールバック時は actualVideo=false を送る。
     s.emit("call:video", { callId, video: actualVideo });
     // 2026-11-29 2141 #16: 自分のミュート状態も相手へ明示する（call:video と同じ方式）。
-    s.emit("call:audio", { callId, audio: true });
+    s.emit("call:audio", { callId, audio: initialAudio });
 
     // #2: ソケットの一瞬の切断で通話が即終了しないよう、再接続時に
     // call:join を再送してルームへ復帰させる。サーバー側は disconnect 時に
@@ -669,7 +687,9 @@ export function useWebRTCCall() {
     // 音声のみで発信/応答した場合、映像トラックがまだ無いのでカメラを新たに取得して追加する
     if (newState && !track) {
       try {
-        const camStream = await navigator.mediaDevices.getUserMedia({ video: callVideoConstraints(true) });
+        // 2026-12-11 連続スイープ 2141 通話 #3: 保存済みカメラ抜去時の
+        // OverconstrainedError は既定カメラで取り直す（マイクと同型）。
+        const camStream = await getUserMediaWithSavedVideoFallback(() => navigator.mediaDevices.getUserMedia({ video: callVideoConstraints(true) }));
         // 2026-12-07 blitz #1: 待機中に切られていたら、取得したカメラを即止めて抜ける。
         if (toggleGen !== callGenRef.current) {
           camStream.getTracks().forEach((t) => t.stop());
@@ -708,6 +728,13 @@ export function useWebRTCCall() {
           return;
         }
       } catch {
+        // 2026-12-11 連続スイープ 2141 通話 #3: カメラ取得そのものの失敗
+        // （保存カメラの抜去・拒否等）はここまで無言だった。track が無ければ
+        // getUserMedia が失敗したということなのでトーストで知らせる。
+        // 再ネゴシエーションの失敗時（track あり）は従来どおり無言で戻す。
+        if (!track) {
+          window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "カメラを取得できませんでした", kind: "discord" } }));
+        }
         // #16: 再ネゴシエーション (createOffer 等) の失敗時は、追加済みの
         // トラックを戻さないとカメラが付いたまま UI だけ OFF 表示になる。
         // 取得済みのトラックを各 PC・ローカルストリームから外して止める。
@@ -762,9 +789,22 @@ export function useWebRTCCall() {
     // (toggleVideo の togglingVideoRef と同型)。1回目の getUserMedia
     // 待機中に2回目が走ると両方とも再取得経路に入り、2本目のトラックが
     // localStream に残る。1回目が落ち着くまで2回目は無視する。
-    if (togglingAudioRef.current) return;
+    if (togglingAudioRef.current) {
+      // 2026-12-12 連続スイープ 2141 通話 #5: 再取得中の押下は無視せず
+      // 意図として反転記録する (確定時に反映)。
+      if (pendingAudioIntentRef.current !== null) pendingAudioIntentRef.current = !pendingAudioIntentRef.current;
+      return;
+    }
     const stream = localStreamRef.current ?? localStream;
-    if (!stream) return;
+    if (!stream) {
+      // 2026-12-12 連続スイープ 2141 通話 #20: 接続前 (ストリーム未取得) の
+      // ミュート／デフンは意図として保持し、startCall の確定時に適用する。
+      // 従来は無言 return で、接続前に押しても ON で始まってしまった。
+      const next = !audioEnabledRef.current;
+      audioEnabledRef.current = next;
+      setAudioEnabled(next);
+      return;
+    }
     togglingAudioRef.current = true;
     try {
       const track = stream.getAudioTracks()[0];
@@ -778,27 +818,64 @@ export function useWebRTCCall() {
           if (callIdRef.current) getSocket().emit("call:audio", { callId: callIdRef.current, audio: false });
           return;
         }
+        pendingAudioIntentRef.current = true;
+        // 2026-12-12 連続スイープ 2141 通話 #5: 再取得中は表示を ON にし、
+        // この間のミュート／デフン開始 (CallModal が audioEnabled を見て
+        // toggleAudio を呼ぶ) を意図反転として受けられるようにする。
+        setAudioEnabled(true);
+        audioEnabledRef.current = true;
         try {
+          // 2026-12-11 連続スイープ 2141 通話 #1: この再取得試行の世代を取る。
+          // getUserMedia の待機中に endCall されると世代が進むため、戻った時点で
+          // 取得したマイクを即止めて抜ける（toggleVideo と同じ方式）。
+          const reGen = callGenRef.current;
           const newStream = await getUserMediaWithSavedMicFallback(() => navigator.mediaDevices.getUserMedia({ audio: callAudioConstraints() }));
+          // 2026-12-11 連続スイープ 2141 通話 #1: 待機中に切られていたら、
+          // 取得したマイクを即止めて抜ける。
+          if (reGen !== callGenRef.current) {
+            newStream.getTracks().forEach((t) => t.stop());
+            return;
+          }
           const newTrack = newStream.getAudioTracks()[0];
           if (!newTrack) {
             newStream.getTracks().forEach((t) => t.stop());
+            // 楽観的に ON にした表示を戻す (旧マイクは ended のまま)。
+            setAudioEnabled(false);
+            audioEnabledRef.current = false;
             return;
           }
           const gen = callGenRef.current;
           newTrack.onended = () => handleAudioTrackEnded(newTrack, gen);
+          // 2026-12-12 連続スイープ 2141 通話 #5: 確定までは無効にしておく
+          // (旧マイクは ended で元々無音。replaceTrack 待機中にミュート／
+          // デフンされても漏れない)。
+          newTrack.enabled = false;
           for (const pc of pcsRef.current.values()) {
             const sender = pc.getSenders().find((s) => s.track === track);
             try { await sender?.replaceTrack(newTrack); } catch {}
+          }
+          // 2026-12-11 連続スイープ 2141 通話 #1: replaceTrack の待機中に
+          // 切られていたら、新マイクを止めて抜ける（toggleVideo の2回目照合と同型）。
+          if (reGen !== callGenRef.current) {
+            newTrack.stop();
+            return;
           }
           stream.removeTrack(track);
           try { track.stop(); } catch {}
           stream.addTrack(newTrack);
           setLocalStream(new MediaStream(stream.getTracks()));
-          setAudioEnabled(true);
-          audioEnabledRef.current = true;
-          if (callIdRef.current) getSocket().emit("call:audio", { callId: callIdRef.current, audio: true });
+          // 2026-12-12 連続スイープ 2141 通話 #5: 無条件に開けない。
+          // 再取得中のミュート／デフン押下 (pendingAudioIntentRef) を
+          // 確定時点で反映する。
+          const desiredAudio = pendingAudioIntentRef.current ?? true;
+          newTrack.enabled = desiredAudio;
+          setAudioEnabled(desiredAudio);
+          audioEnabledRef.current = desiredAudio;
+          if (callIdRef.current) getSocket().emit("call:audio", { callId: callIdRef.current, audio: desiredAudio });
         } catch {
+          // 楽観的に ON にした表示を戻す (旧マイクは ended のまま)。
+          setAudioEnabled(false);
+          audioEnabledRef.current = false;
           window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "マイクを取得できませんでした", kind: "discord" } }));
         }
         return;
@@ -813,6 +890,7 @@ export function useWebRTCCall() {
       }
     } finally {
       togglingAudioRef.current = false;
+      pendingAudioIntentRef.current = null;
     }
   }, [localStream, handleAudioTrackEnded]);
 
@@ -830,8 +908,18 @@ export function useWebRTCCall() {
     if (!stream) return true;
     switchingDeviceRef.current = true;
     const oldTrack = stream.getAudioTracks()[0];
+    // 2026-12-11 連続スイープ 2141 通話 #1: この切替試行の世代を取る。
+    // getUserMedia の待機中に endCall されると世代が進むため、戻った時点で
+    // 取得したマイクを即止めて抜ける（toggleVideo と同じ方式）。
+    const switchGen = callGenRef.current;
     try {
       const newStream = await getUserMediaWithSavedMicFallback(() => navigator.mediaDevices.getUserMedia({ audio: callAudioConstraints() }));
+      // 2026-12-11 連続スイープ 2141 通話 #1: 待機中に切られていたら、
+      // 取得したマイクを即止めて抜ける。
+      if (switchGen !== callGenRef.current) {
+        newStream.getTracks().forEach((t) => t.stop());
+        return false;
+      }
       const newTrack = newStream.getAudioTracks()[0];
       if (!newTrack) {
         newStream.getTracks().forEach((t) => t.stop());
@@ -861,8 +949,31 @@ export function useWebRTCCall() {
             getSocket().emit("call:signal", { callId, targetSocketId: socketId, userId, signal: { type: "offer", sdp: offer } });
           }
         }
+        // 2026-12-11 連続スイープ 2141 通話 #1: 再ネゴシエーションの待機中に
+        // 切られていたら、追加したマイクを外して止める（toggleVideo の2回目
+        // 照合と同型）。true を返すと UI が生きているように見えるため false を返す。
+        if (switchGen !== callGenRef.current) {
+          stream.removeTrack(newTrack);
+          newTrack.stop();
+          setLocalStream(new MediaStream(stream.getTracks()));
+          return false;
+        }
+        // 2026-12-12 連続スイープ 2141 通話 #5: 再ネゴ待機中のミュート等も
+        // 確定直前に反映する (旧トラック無し経路)。
+        newTrack.enabled = audioEnabledRef.current;
         return true;
       }
+      // 2026-12-11 連続スイープ 2141 通話 #1: replaceTrack の待機中に
+      // 切られていたら、新マイクを止めて抜ける。addTrack する前なので
+      // ストリームから外す必要はない。
+      if (switchGen !== callGenRef.current) {
+        newTrack.stop();
+        return false;
+      }
+      // 2026-12-12 連続スイープ 2141 通話 #5: 差し替え待機中のミュート／
+      // デフン (toggleAudio 経由で audioEnabledRef に反映) を確定直前に
+      // 新マイクへ反映する (取得時のコピーだけだと新マイクが開いたまま)。
+      newTrack.enabled = audioEnabledRef.current;
       stream.addTrack(newTrack);
       setLocalStream(new MediaStream(stream.getTracks()));
       return true;
@@ -880,13 +991,26 @@ export function useWebRTCCall() {
     setCallDeviceId("videoinput", deviceId);
     const stream = localStreamRef.current;
     if (!stream) return true;
-    // 画面共有中は映像 sender が画面トラックのため差し替えない。
-    if (screenTrackRef.current && screenTrackRef.current.readyState === "live") return true;
+    // 2026-12-12 連続スイープ 0541 通話 #4: 画面共有中もここでは return
+    // しない。共有中は sender を触らず、ローカルだけ新カメラに差し替えて
+    // cameraTrackRef に覚える（共有終了時に stopScreenShare が復帰させる）。
     const oldTrack = stream.getVideoTracks()[0];
     if (!oldTrack) return true; // カメラOFF中は次回ON時から使う
     switchingDeviceRef.current = true;
+    // 2026-12-11 連続スイープ 2141 通話 #1: この切替試行の世代を取る。
+    // getUserMedia の待機中に endCall されると世代が進むため、戻った時点で
+    // 取得したカメラを即止めて抜ける（toggleVideo と同じ方式）。
+    const switchGen = callGenRef.current;
     try {
-      const camStream = await navigator.mediaDevices.getUserMedia({ video: callVideoConstraints(true) });
+      // 2026-12-11 連続スイープ 2141 通話 #3: 保存済みカメラ抜去時の
+      // OverconstrainedError は既定カメラで取り直す（マイクと同型）。
+      const camStream = await getUserMediaWithSavedVideoFallback(() => navigator.mediaDevices.getUserMedia({ video: callVideoConstraints(true) }));
+      // 2026-12-11 連続スイープ 2141 通話 #1: 待機中に切られていたら、
+      // 取得したカメラを即止めて抜ける。
+      if (switchGen !== callGenRef.current) {
+        camStream.getTracks().forEach((t) => t.stop());
+        return false;
+      }
       const newTrack = camStream.getVideoTracks()[0];
       if (!newTrack) {
         camStream.getTracks().forEach((t) => t.stop());
@@ -895,12 +1019,32 @@ export function useWebRTCCall() {
       const gen = callGenRef.current;
       newTrack.onended = () => handleVideoTrackEnded(newTrack, gen);
       newTrack.enabled = videoEnabledRef.current;
-      for (const pc of pcsRef.current.values()) {
-        const sender = pc.getSenders().find((s) => s.track === oldTrack);
-        try { await sender?.replaceTrack(newTrack); } catch {}
+      // 2026-12-12 連続スイープ 0541 通話 #4: 画面共有中は映像 sender が
+      // 画面トラックで塞がっているため replaceTrack しない。ローカル
+      // ストリームだけ差し替え、共有終了時の復帰用（cameraTrackRef）に
+      // 新カメラを覚える（stopScreenShare が cameraTrackRef を sender へ
+      // 戻す）。共有は取得の待機中に始まる／終わることがあるため、判定は
+      // 取得後に行う。
+      const sharingScreen = !!screenTrackRef.current && screenTrackRef.current.readyState === "live";
+      if (sharingScreen) {
+        cameraTrackRef.current = newTrack;
+      } else {
+        for (const pc of pcsRef.current.values()) {
+          const sender = pc.getSenders().find((s) => s.track === oldTrack);
+          try { await sender?.replaceTrack(newTrack); } catch {}
+        }
+        // 2026-12-11 連続スイープ 2141 通話 #1: replaceTrack の待機中に
+        // 切られていたら、新カメラを止めて抜ける。
+        if (switchGen !== callGenRef.current) {
+          newTrack.stop();
+          return false;
+        }
       }
+      // 2026-12-12 連続スイープ 2141 通話 #5: 差し替え待機中のカメラOFFを
+      // 確定直前に反映する (取得時のコピーだけだと新カメラが開いたまま)。
+      newTrack.enabled = videoEnabledRef.current;
       stream.removeTrack(oldTrack);
-      if (cameraTrackRef.current === oldTrack) cameraTrackRef.current = newTrack;
+      if (!sharingScreen && cameraTrackRef.current === oldTrack) cameraTrackRef.current = newTrack;
       try { oldTrack.stop(); } catch {}
       stream.addTrack(newTrack);
       setLocalStream(new MediaStream(stream.getTracks()));
@@ -1058,12 +1202,27 @@ export function useWebRTCCall() {
     // この関数は冒頭で ref に入れたトラックを掴んだまま進むため、ここで
     // 止めないと screenTrackRef に生きたトラックが残り、次回通話の
     // createPeerConnection が共有していない画面を無条件で載せてしまう。
-    if (shareGen !== callGenRef.current || !callIdRef.current) {
+    // 2026-12-12 連続スイープ 2141 通話 #19: 開始処理中 (replaceTrack／
+    // 再ネゴ待機中) にブラウザ側で共有停止されると onended →
+    // stopScreenShare が走るが、この関数はそのまま進んで「共有中」表示と
+    // 開始シグナルだけが残っていた。確定前に ref 一致と live を確認し、
+    // 止まっていたら sender をカメラへ戻して取りやめる。
+    const stoppedDuringStart = screenTrackRef.current !== screenTrack || screenTrack.readyState !== "live";
+    if (shareGen !== callGenRef.current || !callIdRef.current || stoppedDuringStart) {
+      for (const pc of pcsRef.current.values()) {
+        const sender = pc.getSenders().find((s) => s.track === screenTrack);
+        if (sender) { try { await sender.replaceTrack(cameraTrackRef.current ?? null); } catch {} }
+        if (screenAudioTrack) {
+          const audioSender = pc.getSenders().find((s) => s.track === screenAudioTrack);
+          if (audioSender) { try { pc.removeTrack(audioSender); } catch {} }
+        }
+      }
       screenTrack.stop();
-      screenTrackRef.current = null;
+      if (screenTrackRef.current === screenTrack) screenTrackRef.current = null;
       screenAudioTrack?.stop();
-      screenAudioTrackRef.current = null;
-      setLocalScreenStream(null);
+      if (screenAudioTrack && screenAudioTrackRef.current === screenAudioTrack) screenAudioTrackRef.current = null;
+      if (!screenTrackRef.current) setLocalScreenStream(null);
+      setScreenSharing(false);
       return false;
     }
     // 2026-11-26 1341 #14: onended は関数冒頭 (トラック取得直後) で設定済み。

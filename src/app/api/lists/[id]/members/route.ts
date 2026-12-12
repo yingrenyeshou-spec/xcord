@@ -4,6 +4,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { prismaErrorResponse } from "@/lib/apiErrors";
 import { isRateLimited } from "@/lib/rateLimit";
+import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 
 // P2-3: リストへのメンバー追加・削除。すべて所有者のみ。
 // POST { username } — username で指定して追加 (自分自身も追加できる)。
@@ -12,12 +13,17 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
   const { id } = await params;
+  // 2026-12-12 日次 #13: 生 req.json() を parseJsonBody に寄せる (1MB 上限・413)。
+  // DM ルートと同じ方式。不正 JSON・空ボディは parseJsonBody が null を返すため、
+  // 従来と同じ「リクエストの形式が不正です」400 にする。
   let body: any = null;
   try {
-    body = await req.json();
-  } catch {
-    return NextResponse.json({ error: "リクエストの形式が不正です" }, { status: 400 });
+    body = await parseJsonBody(req);
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    throw e;
   }
+  if (!body) return NextResponse.json({ error: "リクエストの形式が不正です" }, { status: 400 });
   // 2026-11-20 07:41 #17: ユーザー名は小文字で保存されているため、入力も
   // 小文字化して照合する (@Alice でも見つかる)。
   const username = String(body?.username || "").trim().replace(/^@/, "").toLowerCase();
@@ -51,7 +57,10 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     },
     select: { id: true },
   });
-  if (blocked) return NextResponse.json({ error: "ブロック関係のため追加できません" }, { status: 403 });
+  // 2026-12-12 連続スイープ 2341 #39: ブロック関係を明示エラーで
+  // 返すと、存在しないユーザーの 404 と区別できて存在確認になる。
+  // 不存在と同じ 404・同じ文言に寄せる (追加できないこと自体は同じ)。
+  if (blocked) return NextResponse.json({ error: "ユーザーが見つかりません" }, { status: 404 });
   // 2026-11-28 日次 #16: 500 件上限のチェックは新規追加のときだけ行う。
   // 従来はリスト取得直後の早期チェックで、既存メンバーの再追加も弾いていた。
   // トランザクション内の数え直しがレース対策の本丸で、ここは高速化の目安。

@@ -40,6 +40,9 @@ let activeCallNameForGuard: string | null = null;
 // フルスクリーン内バーへ届けるためのモジュール変数。activeCallIdForGuard と同じ流儀）。
 let activeCallAudioEnabledForGuard: boolean = true;
 let activeCallElapsedForGuard: number = 0;
+// 2026-12-11 連続スイープ 2141 通話 #11: DM通話のデフン状態もモジュール変数へ
+// 同期する（CallModal のローカル state だけではフルスクリーン内バーに届かない）。
+let activeCallDeafenedForGuard: boolean = false;
 
 /** 現在 DM通話中かどうか (発信ガード用)。 */
 export function isCallActive(): boolean {
@@ -48,9 +51,9 @@ export function isCallActive(): boolean {
 
 /** 現在の DM通話の情報（フルスクリーン内バー用）。state を持たないため
  * マウント時に取りこぼした着信・通話も読める。 */
-export function getDmCallInfo(): { active: boolean; partnerName?: string; callId?: string; audioEnabled?: boolean; elapsed?: number } {
+export function getDmCallInfo(): { active: boolean; partnerName?: string; callId?: string; audioEnabled?: boolean; elapsed?: number; deafened?: boolean } {
   if (!activeCallIdForGuard) return { active: false };
-  return { active: true, partnerName: activeCallNameForGuard ?? undefined, callId: activeCallIdForGuard, audioEnabled: activeCallAudioEnabledForGuard, elapsed: activeCallElapsedForGuard };
+  return { active: true, partnerName: activeCallNameForGuard ?? undefined, callId: activeCallIdForGuard, audioEnabled: activeCallAudioEnabledForGuard, elapsed: activeCallElapsedForGuard, deafened: activeCallDeafenedForGuard };
 }
 
 /** DM通話のミュート状態・通話時間を設定し、app:dm-call-state を送り直す
@@ -60,7 +63,17 @@ export function setDmCallAudioState(audioEnabled: boolean, elapsed: number) {
   activeCallElapsedForGuard = elapsed;
   if (!activeCallIdForGuard) return;
   window.dispatchEvent(new CustomEvent("app:dm-call-state", {
-    detail: { active: true, partnerName: activeCallNameForGuard ?? undefined, callId: activeCallIdForGuard, audioEnabled, elapsed },
+    detail: { active: true, partnerName: activeCallNameForGuard ?? undefined, callId: activeCallIdForGuard, audioEnabled, elapsed, deafened: activeCallDeafenedForGuard },
+  }));
+}
+
+/** DM通話のデフン状態を設定し、app:dm-call-state を送り直す
+ * （CallModal 用。setDmCallAudioState と対で使う）。 */
+export function setDmCallDeafenedState(deafened: boolean) {
+  activeCallDeafenedForGuard = deafened;
+  if (!activeCallIdForGuard) return;
+  window.dispatchEvent(new CustomEvent("app:dm-call-state", {
+    detail: { active: true, partnerName: activeCallNameForGuard ?? undefined, callId: activeCallIdForGuard, audioEnabled: activeCallAudioEnabledForGuard, elapsed: activeCallElapsedForGuard, deafened },
   }));
 }
 
@@ -88,6 +101,11 @@ export default function GlobalCallManager() {
   useEffect(() => { activeCallRef.current = activeCall; }, [activeCall]);
   // busy 自動拒否の PATCH は1通話につき1回だけ（発信側が5秒おきに再送してくるため）
   const busyDeclinedRef = useRef<Set<string>>(new Set());
+  // 2026-12-12 連続スイープ 2141 通話 #4: 応答／拒否の実行中ガード。
+  // acceptCall は answer PATCH のリトライで最大数秒かかるため、その間の
+  // 二重応答・応答後の拒否・拒否後の応答をここで一元管理する。
+  // 拒否だけは応答実行中でも割り込める (拒否が勝つ。下記 declineCall)。
+  const respondingRef = useRef<{ callId: string; action: "accept" | "decline" } | null>(null);
   // 2026-11-22 05:41 #17: busyDeclinedRef が無制限に増えないよう、追加から
   // 90秒後にエントリを消す (発信側の再送は5秒間隔・呼び出し上限60秒のため、
   // 90秒あれば重複 PATCH 防止の役目は果たす)。サイズ上限 1000 件も付け、
@@ -112,6 +130,10 @@ export default function GlobalCallManager() {
     // 2026-11-24 calls-persist N-3: 着信バナーと一緒に OS ネイティブ通知も閉じる。
     if (current?.callId) closeOsNotification(`call-${current.callId}`);
     if (callId) closeOsNotification(`call-${callId}`);
+    // 2026-12-12 連続スイープ 2141 通話 #4: ref も同期的に落とす。
+    // state→ref の effect 同期だけだと、キャンセル直後に完了した
+    // acceptCall の再確認が古い着信を見て通話を復活させてしまう。
+    incomingRef.current = null;
     setIncoming(null);
     clearIncomingCall(callId);
     stopRingtone();
@@ -314,7 +336,10 @@ export default function GlobalCallManager() {
   useEffect(() => {
     // 2026-11-24 calls-persist A: フルスクリーン内バーへ相手名・callId も送る。
     // 2026-12-09 日次 #17: ミュート状態・通話時間も載せる（ボイス欄と同型）。
-    window.dispatchEvent(new CustomEvent("app:dm-call-state", { detail: { active: !!activeCall, partnerName: activeCall?.partnerName, callId: activeCall?.callId, audioEnabled: activeCallAudioEnabledForGuard, elapsed: activeCallElapsedForGuard } }));
+    // 2026-12-11 連続スイープ 2141 通話 #11: 通話が終わったらデフン状態も
+    // 初期値へ戻す（次回通話のバーに前回のデフンが残らないように）。
+    if (!activeCall) activeCallDeafenedForGuard = false;
+    window.dispatchEvent(new CustomEvent("app:dm-call-state", { detail: { active: !!activeCall, partnerName: activeCall?.partnerName, callId: activeCall?.callId, audioEnabled: activeCallAudioEnabledForGuard, elapsed: activeCallElapsedForGuard, deafened: activeCallDeafenedForGuard } }));
     // 2026-11-22 05:41 #12: 二重発信ガード用のモジュール変数も同期する。
     activeCallIdForGuard = activeCall?.callId ?? null;
     activeCallNameForGuard = activeCall?.partnerName ?? null;
@@ -407,6 +432,12 @@ export default function GlobalCallManager() {
   const acceptCall = async () => {
     const target = incomingRef.current;
     if (!target) return;
+    // 2026-12-12 連続スイープ 2141 通話 #4: 応答／拒否の実行中は二重に
+    // 走らせない (バナーの連打・応答と拒否の同時押し対策)。
+    // 別通話の拒否 PATCH が残っているだけなら、この着信の応答は通す。
+    if (respondingRef.current && (respondingRef.current.callId === target.callId || respondingRef.current.action === "accept")) return;
+    respondingRef.current = { callId: target.callId, action: "accept" };
+    try {
     // 2026-11-22 1341 #1: ボイスチャンネル参加中のまま DM通話に応答すると
     // 両方のマイクが生きる。応答前にボイス側へ退出要求を送る
     // （VoiceCallContext が app:voice-leave を受けて leave() する）。
@@ -428,32 +459,69 @@ export default function GlobalCallManager() {
     // それでも失敗したら CallModal の接続時 PATCH (発信側以外は answeredRef
     // 未設定のため接続時に送られる) に任せる。
     let answered = false;
+    let callGone = false;
     for (let attempt = 0; attempt < 3 && !answered; attempt++) {
+      // 2026-12-12 連続スイープ 2141 通話 #4: 待機中にキャンセル／拒否
+      // されたら (incomingRef が消えた／別通話になったら) リトライも
+      // 通話開始もしない。
+      if (incomingRef.current?.callId !== target.callId) { callGone = true; break; }
       if (attempt > 0) await new Promise((r) => setTimeout(r, 1000));
+      if (incomingRef.current?.callId !== target.callId) { callGone = true; break; }
       try {
         const res = await fetch(`/api/dm/${target.from}/call`, {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ callId: target.callId, action: "answer" }),
         });
+        // 409 = 通話ログが既に終了 (キャンセル／拒否／不在) していて
+        // 応答できない。リトライしても復活しないため即座に諦める。
+        // 通信失敗・5xx は従来どおりリトライし、最終失敗時は CallModal の
+        // 接続時 PATCH に任せて通話を始める。
+        if (res.status === 409) { callGone = true; break; }
         answered = res.ok;
       } catch {}
     }
+    // 2026-12-12 連続スイープ 2141 通話 #4: 完了時に着信がまだ同じ
+    // callId で存続しているか再確認する。キャンセル／拒否済みなら
+    // setActiveCall しない (通話の復活防止)。新しい着信が来ている
+    // 場合はそちらのバナーを消さない。
+    if (callGone || incomingRef.current?.callId !== target.callId) {
+      if (incomingRef.current?.callId === target.callId) clearIncoming(target.callId);
+      return;
+    }
     setActiveCall({ callId: target.callId, partnerUserId: target.from, partnerName: target.fromName, video: target.video, autoStart: true, isCaller: false });
     clearIncoming(target.callId);
+    } finally {
+      if (respondingRef.current?.callId === target.callId && respondingRef.current.action === "accept") {
+        respondingRef.current = null;
+      }
+    }
   };
   const declineCall = async () => {
     const target = incomingRef.current;
     if (!target) return;
-    getSocket().emit("call:decline", { to: target.from, callId: target.callId });
+    // 2026-12-12 連続スイープ 2141 通話 #4: 拒否の二重実行は弾く。
+    // ただし応答実行中 (answer PATCH 待機中) の拒否は割り込ませる:
+    // 先に着信を消すことで acceptCall 側の完了時再確認が通話開始を
+    // 取りやめる (拒否が勝つ)。応答 PATCH が先に成功していた場合も、
+    // こちらの end PATCH (declined) と call:decline で相手側は終了する。
+    if (respondingRef.current?.action === "decline" && respondingRef.current.callId === target.callId) return;
+    respondingRef.current = { callId: target.callId, action: "decline" };
     try {
-      await fetch(`/api/dm/${target.from}/call`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ callId: target.callId, action: "end", status: "declined" }),
-      });
-    } catch {}
-    clearIncoming(target.callId);
+      getSocket().emit("call:decline", { to: target.from, callId: target.callId });
+      clearIncoming(target.callId);
+      try {
+        await fetch(`/api/dm/${target.from}/call`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ callId: target.callId, action: "end", status: "declined" }),
+        });
+      } catch {}
+    } finally {
+      if (respondingRef.current?.callId === target.callId && respondingRef.current.action === "decline") {
+        respondingRef.current = null;
+      }
+    }
   };
 
   return (

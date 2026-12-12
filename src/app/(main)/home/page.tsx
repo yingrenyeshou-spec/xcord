@@ -107,6 +107,14 @@ export default function HomePage() {
   const [livePostId, setLivePostId] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const sentinelRef = useRef<HTMLDivElement>(null);
+  // 2026-12-12 連続スイープ 1941 #7: loadMore 失敗後の再試行抑止期限と
+  // 期限後の再試行タイマー。失敗時はカーソルが進まず loadingMore が
+  // 戻るため、observer の張り直しで即再発火してトースト/API を連打
+  // していた。10秒抑止し、期限後にセンチネルがまだ近ければ1回だけ
+  // 再試行する (スクロールし直さなくても復旧できるように)。
+  const loadMoreRetryAfterRef = useRef(0);
+  const loadMoreRetryTimerRef = useRef<number | null>(null);
+  const loadMoreRef = useRef<(() => Promise<void>) | null>(null);
   // 新着ポストのお知らせピル：post:new で来た未表示の投稿の件数。
   const [newCount, setNewCount] = useState(0);
   // 先頭ページ読み込みの通し番号。タブ切替で先頭ページを読み直すたびに
@@ -585,7 +593,30 @@ export default function HomePage() {
         if (post.repostId && item.id === post.id) return false;
         return true;
       });
-      return [post, ...withoutDuplicate];
+      // 2026-12-12 連続スイープ 1941 #2: 配信ペイロードは閲覧者中立
+      // (reposted:false / reacted:false / myVotes空) のため、受信側で
+      // 自分のリポスト行だけ true にし、既存行置換時は手元の
+      // liked/bookmarked/reacted/myVotes を温存する。
+      const existing = prev.find((item: any) => item.id === post.id);
+      const incoming = { ...post };
+      if (post.repostedBy?.id && post.repostedBy.id === session?.user?.id) incoming.reposted = true;
+      if (existing) {
+        if (existing.reposted) incoming.reposted = true;
+        if (existing.bookmarked != null) incoming.bookmarked = existing.bookmarked;
+        if (existing.liked != null) incoming.liked = existing.liked;
+        if (Array.isArray(incoming.reactions) && incoming.reactions.length > 0 && Array.isArray(existing.reactions)) {
+          incoming.reactions = incoming.reactions.map((r: any) => {
+            const mine = existing.reactions.find((e: any) => e.emoji === r.emoji);
+            return mine ? { ...r, reacted: !!mine.reacted } : r;
+          });
+        } else if (Array.isArray(existing.reactions) && existing.reactions.length > 0) {
+          incoming.reactions = existing.reactions;
+        }
+        if (incoming.poll && existing.poll?.myVotes?.length) {
+          incoming.poll = { ...incoming.poll, myVotes: existing.poll.myVotes };
+        }
+      }
+      return [incoming, ...withoutDuplicate];
     });
   }, [session?.user?.id, scope]);
   // P2-1: 「興味なし」を送り、表示からも即座に外す (解除は /api/feed/hide の
@@ -640,8 +671,91 @@ export default function HomePage() {
     setPosts((prev) => (prev || []).filter((p: any) => p.id !== post.id));
   }, []);
 
+  // 2026-12-12 連続スイープ 1941 #1: windowing で画面外に出たカードは
+  // アンマウントされ、再マウント時に親 posts の古い値で初期化されて
+  // いいね/ブックマーク/投票/リポストが巻き戻り、次の一押しがサーバー
+  // 側トグルで逆操作になっていた。操作成功時に同じ投稿 id の全行
+  // (素の行+リポスト行) を更新し、再マウントでも巻き戻らないようにする。
+  const handleReactionChange = useCallback(
+    (emoji: string, reacted: boolean, post: any) => {
+      const meId = session?.user?.id;
+      setPosts((prev) => {
+        if (!prev) return prev;
+        return prev.map((p: any) => {
+          if (p.id !== post.id) return p;
+          const raw = Array.isArray(p.reactions) ? p.reactions : [];
+          // 集計形式 [{emoji,count,reacted}] (通常) と旧形式
+          // [{userId,emoji}] の両対応 (toReactionItems と同じ判定)。
+          if (raw.length === 0 || typeof raw[0]?.count === "number") {
+            const idx = raw.findIndex((r: any) => r.emoji === emoji);
+            if (idx < 0) {
+              if (!reacted) return p;
+              return { ...p, reactions: [...raw, { emoji, count: 1, reacted: true }] };
+            }
+            if (!!raw[idx].reacted === reacted) return p;
+            const reactions = [...raw];
+            reactions[idx] = {
+              ...reactions[idx],
+              count: Math.max(0, (reactions[idx].count || 0) + (reacted ? 1 : -1)),
+              reacted,
+            };
+            return { ...p, reactions };
+          }
+          if (!meId) return p;
+          const has = raw.some((r: any) => r.emoji === emoji && r.userId === meId);
+          if (has === reacted) return p;
+          return {
+            ...p,
+            reactions: reacted
+              ? [...raw, { userId: meId, emoji }]
+              : raw.filter((r: any) => !(r.emoji === emoji && r.userId === meId)),
+          };
+        });
+      });
+    },
+    [session?.user?.id]
+  );
+  const handleBookmarkChange = useCallback((bookmarked: boolean, post: any) => {
+    setPosts((prev) =>
+      prev ? prev.map((p: any) => (p.id === post.id ? { ...p, bookmarked } : p)) : prev
+    );
+  }, []);
+  const handleRepostChange = useCallback((reposted: boolean, post: any) => {
+    setPosts((prev) => {
+      if (!prev) return prev;
+      return prev.map((p: any) => {
+        if (p.id !== post.id) return p;
+        // onPosted で挿入済みの自分のリポスト行は reposted/count とも
+        // 更新済みのため、既に同じ値の行は件数を二重に動かさない。
+        if (!!p.reposted === reposted) return p;
+        return {
+          ...p,
+          reposted,
+          _count: {
+            ...(p._count || {}),
+            reposts: Math.max(0, (p._count?.reposts || 0) + (reposted ? 1 : -1)),
+          },
+        };
+      });
+    });
+  }, []);
+  const handlePollChange = useCallback((poll: any, post: any) => {
+    setPosts((prev) => {
+      if (!prev) return prev;
+      return prev.map((p: any) => {
+        if (p.id === post.id) return { ...p, poll };
+        // 同じ投稿を引用した行の投票枠 (readOnly) も myVotes を追従させる。
+        if (p.quotePost?.id === post.id) {
+          return { ...p, quotePost: { ...p.quotePost, poll } };
+        }
+        return p;
+      });
+    });
+  }, []);
+
   const loadMore = useCallback(async () => {
     if (loadingMore || !hasMore) return;
+    if (Date.now() < loadMoreRetryAfterRef.current) return;
     setLoadingMore(true);
     // 番号は増やさない (先頭ページの読み込みを無効化してはいけない) が、
     // タブ切替で先頭ページが読み直されたらこの古い追加分は破棄する。
@@ -690,11 +804,40 @@ export default function HomePage() {
       setCursorId(list.length > 0 ? list[list.length - 1].repostId || list[list.length - 1].id : cursorId);
       setHasMore(!Array.isArray(data) ? !!data.hasMore : list.length >= PAGE_SIZE);
     } catch {
+      loadMoreRetryAfterRef.current = Date.now() + 10_000;
+      if (loadMoreRetryTimerRef.current !== null) window.clearTimeout(loadMoreRetryTimerRef.current);
+      loadMoreRetryTimerRef.current = window.setTimeout(() => {
+        loadMoreRetryTimerRef.current = null;
+        const el = sentinelRef.current;
+        const root = scrollRef.current;
+        if (!el || !root) return;
+        const r = el.getBoundingClientRect();
+        const rr = root.getBoundingClientRect();
+        if (r.bottom >= rr.top - 800 && r.top <= rr.bottom + 800) loadMoreRef.current?.();
+      }, 10_000);
       window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "続きの投稿を読み込めませんでした。もう一度お試しください", kind: "discord" } }));
     } finally {
       setLoadingMore(false);
     }
   }, [scope, cursor, cursorId, hasMore, loadingMore]);
+
+  useEffect(() => {
+    loadMoreRef.current = loadMore;
+  }, [loadMore]);
+  useEffect(() => {
+    // タブ切替で前タブの失敗抑止・再試行タイマーを持ち越さない。
+    loadMoreRetryAfterRef.current = 0;
+    if (loadMoreRetryTimerRef.current !== null) {
+      window.clearTimeout(loadMoreRetryTimerRef.current);
+      loadMoreRetryTimerRef.current = null;
+    }
+  }, [scope]);
+  useEffect(
+    () => () => {
+      if (loadMoreRetryTimerRef.current !== null) window.clearTimeout(loadMoreRetryTimerRef.current);
+    },
+    []
+  );
 
   useEffect(() => {
     const el = sentinelRef.current;
@@ -703,7 +846,10 @@ export default function HomePage() {
       (entries) => {
         if (entries[0].isIntersecting) loadMore();
       },
-      { rootMargin: "800px" }
+      // 2026-12-12 連続スイープ 1941 #19: センチネルは overflow-y-auto の
+      // スクロール容器内にあるため、root 未指定 (ビューポート基準) では
+      // 容器でクリップされ rootMargin 800px の先読みが効かなかった。
+      { root: scrollRef.current, rootMargin: "800px" }
     );
     observer.observe(el);
     return () => observer.disconnect();
@@ -950,15 +1096,29 @@ export default function HomePage() {
     // リポスト解除で素の行に戻したとき、リポスト時刻の位置に残らないようにする。
     // 2026-12-09 19:41 #7: onVisibilityNarrowed でも使うため、onRepostRemoved
     // の中からここへ引き上げた。
-    const sortFeedRows = (list: any[]) =>
-      [...list].sort((a, b) => {
+    const sortFeedRows = (list: any[]) => {
+      // 2026-12-12 連続スイープ 1941 #18: 先頭のブースト済みアナウンス
+      // (サーバーが作成時刻より前に置く。_sortAt は持たない) は再ソート
+      // 対象から外して先頭ブロックのまま残す。全体を時系列で並べ直すと
+      // アナウンスが時系列位置へ落ちていた。先頭でないアナウンス
+      // (6件目以降など) は通常どおり時系列で並ぶ。
+      let head = 0;
+      while (head < list.length && list[head].isAnnouncement && !list[head].repostedBy) head++;
+      const rest = list.slice(head).sort((a, b) => {
         const ka = a._sortAt || a.createdAt || "";
         const kb = b._sortAt || b.createdAt || "";
         return kb > ka ? 1 : kb < ka ? -1 : 0;
       });
+      return [...list.slice(0, head), ...rest];
+    };
     const toPlainRow = (p: any) => {
       const { repostedBy, repostId, ...rest } = p;
-      return { ...rest, _sortAt: p.createdAt };
+      // 2026-12-12 連続スイープ 0341 #1: reposted も false にする。
+      // ...rest には reposted: true が残るため、行キーが rp-… から素の
+      // id に変わって PostCard が再マウントされると useState(!!post.reposted)
+      // が true で初期化され「リポスト済み」表示に戻り、次の一押しが
+      // 逆操作 (再リポスト) になっていた。
+      return { ...rest, reposted: false, _sortAt: p.createdAt };
     };
     // 2026-11-17 19:41 連続スイープ #2: リポストの解除を即時反映する。
     // リポスト行は repostId 付きで一覧に入っているため、該当行だけ外す。
@@ -987,6 +1147,23 @@ export default function HomePage() {
           if (!prev) return prev;
           return sortFeedRows(prev.map((p: any) => (p.repostId === removedId ? toPlainRow(p) : p)));
         });
+      // 2026-12-12 連続スイープ 1941 #17: リストタブでは素の投稿は
+      // メンバー作者のものだけが残る (リスト TL REST と同じ)。非メンバー
+      // 作者の投稿はメンバーのリポスト行としてだけ入るため、解除後は
+      // scope=ids 再取得 (可視性しか見ない) に頼らず行を外す。自分の
+      // 投稿でも自分が非メンバーなら同じ。メンバー一覧が未取得/500件超
+      // で切り捨てられている間は判定できないため fail-open で従来経路へ。
+      const scopeNow = scopeRef.current;
+      if (
+        scopeNow.startsWith("list:") &&
+        listMembersLoadedRef.current &&
+        !listMembersTruncatedRef.current &&
+        row.author?.id &&
+        !listMemberIdsRef.current.has(row.author.id)
+      ) {
+        removeRow();
+        return;
+      }
       // 自分の投稿はフォロー関係なく一覧に残る。
       if (row.author?.id && row.author.id === session?.user?.id) {
         keepAsPlain();
@@ -995,8 +1172,8 @@ export default function HomePage() {
       // 2026-12-10 連続スイープ 1941 #6: おすすめ／すべてタブは公開投稿を
       // フォロー有無に関係なく返すため、リポスト解除でも素の行は残す
       // (フォロー中タブだけがフォロー判定で決まる)。scope は ref 経由で
-      // 読む (ソケットハンドラは登録時の値を閉じ込めるため)。
-      const scopeNow = scopeRef.current;
+      // 読む (ソケットハンドラは登録時の値を閉じ込めるため。scopeNow は
+      // 上の 1941 #17 判定で取得済み)。
       if (scopeNow === "recommended" || scopeNow === "all") {
         keepAsPlain();
         return;
@@ -1107,8 +1284,9 @@ export default function HomePage() {
               // 除去済みだが、他経路の pushPostUpdated に備えた両面修正)。
               reactions: p.reactions,
               liked: p.liked,
-              reposted: updated.reposted ?? p.reposted,
-              bookmarked: updated.bookmarked ?? p.bookmarked,
+              // 1941 #2: 配信は閲覧者中立 (false) のため手元の値を優先する。
+              reposted: p.reposted ?? updated.reposted,
+              bookmarked: p.bookmarked ?? updated.bookmarked,
               // 2026-12-09 19:41 #5: 配信される poll は配信側で myVotes が
               // 空にされているため、手元の自分の票を残す (丸ごと上書きすると
               // 投票済みの閲覧者の票表示が消え、投票フォームに戻ってしまう)。
@@ -1388,7 +1566,7 @@ export default function HomePage() {
               {livePostId === p.id && p.author?.id === session?.user?.id && (
                 <div className="px-4 pt-2"><span className="live-post-badge">新しい投稿</span></div>
               )}
-              <PostCard post={p} onDelete={() => handleDeletePost(p)} index={i} onNotInterested={handleNotInterested} onPosted={prependPost} />
+              <PostCard post={p} onDelete={() => handleDeletePost(p)} index={i} onNotInterested={handleNotInterested} onPosted={prependPost} onReactionChange={handleReactionChange} onBookmarkChange={handleBookmarkChange} onRepostChange={handleRepostChange} onPollChange={handlePollChange} />
             </div>
           );
         })}

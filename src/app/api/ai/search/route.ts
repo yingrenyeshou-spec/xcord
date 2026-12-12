@@ -8,7 +8,7 @@ import { checkAiUserCap, AiCapExceededError } from "@/lib/aiProviderRouter";
 import { checkAiAnonCap, recordAiAnonUsage, AI_ANON_DAILY_LIMIT, AI_ANON_MONTHLY_LIMIT } from "@/lib/aiAnonCap";
 import { logger } from "@/lib/logger";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
-import { getCloseFriendOwnerIds, getFollowingIds, canViewPost } from "@/lib/visibility";
+import { buildVisibilityWhere, getCloseFriendOwnerIds, getFollowingIds, canViewPost } from "@/lib/visibility";
 import { getExcludedAuthorIds } from "@/lib/postAccess";
 import { getClientIp } from "@/lib/clientIp";
 import { requireAdminSession } from "@/lib/requireAdmin";
@@ -117,6 +117,36 @@ export async function POST(req: Request) {
   const mutedWords = mutedWordRows.map((w) => w.word.toLowerCase()).filter(Boolean);
   const hiddenAuthorIds = new Set(hides.map((h) => h.authorId).filter((x): x is string => !!x));
   const hiddenPostIds = new Set(hides.map((h) => h.postId).filter((x): x is string => !!x));
+  // 2026-12-12 連続スイープ 1541 #3: 見られない引用先の本文で一致した
+  // 投稿を候補に残すと、「参照した投稿」の有無で引用先本文の存在が
+  // 分かる (存在オラクル。通常検索と同じ対策)。引用先で一致させる分は
+  // DB 条件で「引用先が見られる場合だけ」に絞り、後段でも同じ判定を
+  // 重ねる。除外集合はブロック/ミュート + 「興味なし」作者
+  // (表示側 quoteHidden の判定と揃える)。
+  const quoteExcludedIds = new Set<string>([...excludedIds, ...hiddenAuthorIds]);
+  const quotePrivateFilter = isAdmin
+    ? {}
+    : {
+        OR: [
+          { author: { isPrivate: false } },
+          ...(meId ? [{ authorId: meId }] : []),
+          ...(followingIds.size > 0 ? [{ authorId: { in: Array.from(followingIds) } }] : []),
+        ],
+      };
+  const quoteVisibleAnd: any[] = [
+    { deletedAt: null },
+    ...(quoteExcludedIds.size > 0 ? [{ authorId: { notIn: Array.from(quoteExcludedIds) } }] : []),
+    ...[quotePrivateFilter, buildVisibilityWhere({ meId, isAdmin, followingIds, closeFriendOwnerIds })].filter(
+      (o) => Object.keys(o).length > 0
+    ),
+  ];
+  const quoteMatchWhere = (cond: any) => ({ quotePost: { is: { AND: [cond, ...quoteVisibleAnd] } } });
+  const canViewQuote = (p: any): boolean => {
+    const q = p.quotePost;
+    if (!q || q.deletedAt || quoteExcludedIds.has(q.authorId)) return false;
+    if (q.author?.isPrivate && !isAdmin && q.authorId !== meId && !followingIds.has(q.authorId)) return false;
+    return canViewPost({ meId, isAdmin, authorId: q.authorId, visibility: q.visibility, followingIds, closeFriendOwnerIds });
+  };
   // 2026-11-23 設定班 0741 #7 / 2341 #9 (同一原因のため1件として修正):
   // ミュートワード判定を本文だけでなく引用文・投票文にも広げる。
   // 従来は content だけを見て quotePost・poll を select すらしておらず、
@@ -134,7 +164,11 @@ export async function POST(req: Request) {
     const pollText = p.poll
       ? `${p.poll.question || ""} ${(p.poll.options || []).map((o: any) => o.label || "").join(" ")}`
       : "";
-    const text = `${p.content || ""} ${p.quotePost?.content || ""} ${pollText}`.toLowerCase();
+    // 2026-12-12 連続スイープ 2341 #34: 見られない引用先の本文を
+    // ミュート判定に含めると存在オラクルになるため、引用文は
+    // canViewQuote が真のときだけ判定する。
+    const quoteText = canViewQuote(p) ? p.quotePost?.content || "" : "";
+    const text = `${p.content || ""} ${quoteText} ${pollText}`.toLowerCase();
     return mutedWords.some((w) => w && text.includes(w));
   };
   const isVisibleCandidate = (p: {
@@ -144,6 +178,18 @@ export async function POST(req: Request) {
   }) => {
     if (p.author.isPrivate && !isAdmin && p.authorId !== meId && !followingIds.has(p.authorId)) return false;
     return isAdmin || canViewPost({ meId, isAdmin, authorId: p.authorId, visibility: p.visibility, followingIds, closeFriendOwnerIds });
+  };
+  // 検索語は本文・投票・「見られる引用先」のどれかで一致した場合だけ残す。
+  const quoteMatchOk = (p: any): boolean => {
+    const own = (p.content || "").toLowerCase();
+    const pollText = p.poll
+      ? `${p.poll.question || ""} ${(p.poll.options || []).map((o: any) => o.label || "").join(" ")}`.toLowerCase()
+      : "";
+    const quote = canViewQuote(p) ? (p.quotePost?.content || "").toLowerCase() : "";
+    return searchTerms.some((term) => {
+      const needle = term.toLowerCase();
+      return own.includes(needle) || pollText.includes(needle) || quote.includes(needle);
+    });
   };
   // 可視性フィルタで弾かれる分を補うため、10 件集まるまでカーソルで
   // 取り直す (最新 20 件で打ち切ると、見られる投稿があっても空振りする)。
@@ -159,7 +205,7 @@ export async function POST(req: Request) {
           {
             OR: searchTerms.flatMap((term) => [
               { content: { contains: term, mode: "insensitive" as const } },
-              { quotePost: { content: { contains: term, mode: "insensitive" as const } } },
+              quoteMatchWhere({ content: { contains: term, mode: "insensitive" as const } }),
               { poll: { question: { contains: term, mode: "insensitive" as const } } },
               { poll: { options: { some: { label: { contains: term, mode: "insensitive" as const } } } } },
             ]),
@@ -188,14 +234,24 @@ export async function POST(req: Request) {
         author: { select: { username: true, displayName: true, isPrivate: true } },
         // 2026-11-23 設定班 0741 #7 / 2341 #9: ミュート判定のため引用文・
         // 投票文も取得する (検索条件自体は既に引用・投票も対象)。
-        quotePost: { select: { content: true } },
+        // 2026-12-12 連続スイープ 1541 #3: 引用先の可視性判定用に
+        // authorId / visibility / deletedAt / author.isPrivate も取る。
+        quotePost: {
+          select: {
+            content: true,
+            authorId: true,
+            visibility: true,
+            deletedAt: true,
+            author: { select: { isPrivate: true } },
+          },
+        },
         poll: { select: { question: true, options: { select: { label: true } } } },
         _count: { select: { replies: true, reposts: true } },
       },
     });
     if (batch.length === 0) break;
     searchCursor = { createdAt: batch[batch.length - 1].createdAt, id: batch[batch.length - 1].id };
-    collected.push(...batch.filter(isVisibleCandidate).filter((p) => !isMutedPost(p)));
+    collected.push(...batch.filter(isVisibleCandidate).filter((p) => !isMutedPost(p)).filter(quoteMatchOk));
     if (batch.length < CANDIDATE_BATCH_SIZE) break;
   }
   const visible = collected.slice(0, MAX_CONTEXT_POSTS);
@@ -204,8 +260,50 @@ export async function POST(req: Request) {
     return NextResponse.json({ answer: "関連する投稿が見つかりませんでした。別のキーワードでお試しください。", posts: [] });
   }
 
+  // 2026-12-12 連続スイープ 2341 #40: 返信数は未フィルタの生カウント
+  // (_count.replies) ではなく、閲覧者に見える返信だけを数える
+  // (フィードの applyVisibleReplyCounts と同じ数え方。上限 2000 件に
+  // 達したら全件が分からないため生の件数のままにする)。
+  const visibleReplyCounts = new Map<string, number>();
+  {
+    const replies = await prisma.post
+      .findMany({
+        where: { parentId: { in: visible.map((p) => p.id) } },
+        select: {
+          parentId: true,
+          authorId: true,
+          visibility: true,
+          author: { select: { isPrivate: true } },
+        },
+        take: 2000,
+      })
+      .catch(() => [] as any[]);
+    if (replies.length < 2000) {
+      for (const p of visible) visibleReplyCounts.set(p.id, 0);
+      for (const r of replies) {
+        if (!r.parentId || excludedIds.has(r.authorId)) continue;
+        if (r.author?.isPrivate && !isAdmin && r.authorId !== meId && !followingIds.has(r.authorId)) continue;
+        if (!canViewPost({ meId, isAdmin, authorId: r.authorId, visibility: r.visibility, followingIds, closeFriendOwnerIds })) continue;
+        visibleReplyCounts.set(r.parentId, (visibleReplyCounts.get(r.parentId) ?? 0) + 1);
+      }
+    }
+  }
+
+  // 2026-12-12 連続スイープ 2341 #40: 検索一致は投票文・引用文でも
+  // 起きるのに LLM 文脈は本文だけだったため、一致した投票文と
+  // 「見られる引用文」も文脈に入れる (#34 の可視判定と整合)。
   const contextBlock = visible
-    .map((p, i) => `[${i + 1}] @${p.author.username}: ${p.content.slice(0, 300)}`)
+    .map((p, i) => {
+      const parts = [`[${i + 1}] @${p.author.username}: ${(p.content || "").slice(0, 300)}`];
+      const pollText = p.poll
+        ? `${p.poll.question || ""} ${(p.poll.options || []).map((o: any) => o.label || "").join(" / ")}`.trim()
+        : "";
+      if (pollText) parts.push(`投票: ${pollText.slice(0, 300)}`);
+      if (canViewQuote(p) && p.quotePost?.content) {
+        parts.push(`引用: ${p.quotePost.content.slice(0, 300)}`);
+      }
+      return parts.join("\n");
+    })
     .join("\n");
 
   const prompt = [
@@ -233,7 +331,7 @@ export async function POST(req: Request) {
         content: p.content,
         author: p.author,
         createdAt: p.createdAt,
-        replies: p._count.replies,
+        replies: visibleReplyCounts.get(p.id) ?? p._count.replies,
         reposts: p._count.reposts,
       })),
     });

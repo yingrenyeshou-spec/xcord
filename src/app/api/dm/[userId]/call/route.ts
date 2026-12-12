@@ -293,45 +293,70 @@ export async function PATCH(req: Request, context: { params: Promise<{ userId: s
     // 終了済み・missed／declined／failed／cancelled を後から「応答済み」
     // (completed) に書き換えられないようにする。
     if (record.status !== "ringing") return NextResponse.json({ error: "この通話はもう応答できません" }, { status: 409 });
-    await prisma.dMCallLog.update({
-      where: { id: record.id },
+    // 2026-12-12 連続スイープ 2141 DM #17: 確認と更新の間に end が
+    // 並走すると、終了済みログを completed へ上書きできた。ringing
+    // 条件付き更新にし、0件なら 409（プッシュも送らない）。
+    const answered = await prisma.dMCallLog.updateMany({
+      where: { id: record.id, status: "ringing" },
       data: { answeredAt: new Date(), status: "completed" },
     });
+    if (answered.count === 0) return NextResponse.json({ error: "この通話はもう応答できません" }, { status: 409 });
   } else if (action === "end") {
     // 2026-11-23 0541 #2: 終了済み (endedAt あり) や missed／declined／
     // failed／cancelled を後から書き換えられないようにする。end を受け付
     // けるのは ringing か、未終了の completed (通話中) のみ。両者がほぼ
     // 同時に end を送った場合、2通目は 409 になる (1通目で endedAt が立つ)。
-    const endable = record.status === "ringing" || (record.status === "completed" && !record.endedAt);
-    if (!endable) return NextResponse.json({ error: "この通話は既に終了しています" }, { status: 409 });
-    // 2026-11-22 1341 #4: 着信側が一度も応答していないまま通話が終わった場合は
-    // 「不在着信」として残す。従来は発信者 (from) が PATCH したときだけ変換し、
-    // 着信側が call:peer-left で handleEnd("completed") した場合は completed の
-    // ままだった（発信側がタブを閉じると着信側に不在着信バッジが付かない）。
-    // declined / failed はそのまま残す。
-    if (!record.answeredAt && (finalStatus === "completed" || finalStatus === "cancelled")) {
-      resolvedStatus = "missed";
+    // 2026-12-12 連続スイープ 2141 DM #17: 確認と更新の間に相手の
+    // answer／end が並走すると無条件 update で上書きできた。読んだ時点の
+    // status／answeredAt／endedAt を条件にした updateMany (CAS) にする。
+    // answer が先に勝った場合は読み直して通話中として終了し直し
+    // （未応答扱いの missed で上書きしない）、end が先に勝った場合は
+    // 読み直しても終了済みなので 409 にする。
+    let current = record;
+    let ended = false;
+    for (let attempt = 0; attempt < 2 && !ended; attempt++) {
+      const endable = current.status === "ringing" || (current.status === "completed" && !current.endedAt);
+      if (!endable) return NextResponse.json({ error: "この通話は既に終了しています" }, { status: 409 });
+      resolvedStatus = finalStatus;
+      // 2026-11-22 1341 #4: 着信側が一度も応答していないまま通話が終わった場合は
+      // 「不在着信」として残す。従来は発信者 (from) が PATCH したときだけ変換し、
+      // 着信側が call:peer-left で handleEnd("completed") した場合は completed の
+      // ままだった（発信側がタブを閉じると着信側に不在着信バッジが付かない）。
+      // declined / failed はそのまま残す。
+      if (!current.answeredAt && (finalStatus === "completed" || finalStatus === "cancelled")) {
+        resolvedStatus = "missed";
+      }
+      // durationSec はクライアント申告を信用しない。サーバー側で answeredAt
+      // からの実測値を算出し、24時間でクランプする。未応答 (不在着信) は
+      // 通話時間 0 のまま。既に記録済みの値は上書きしない (遅れて届いた
+      // もう一方の end PATCH で通話時間が伸びないように)。
+      const endedAt = new Date();
+      const updateData: { status: string; endedAt: Date; durationSec?: number } = {
+        status: resolvedStatus,
+        endedAt,
+      };
+      if (current.answeredAt && !current.durationSec) {
+        const serverDurationSec = Math.min(
+          86_400,
+          Math.max(0, Math.floor((endedAt.getTime() - current.answeredAt.getTime()) / 1000))
+        );
+        if (serverDurationSec > 0) updateData.durationSec = serverDurationSec;
+      }
+      const updated = await prisma.dMCallLog.updateMany({
+        where: { id: current.id, status: current.status, answeredAt: current.answeredAt, endedAt: current.endedAt },
+        data: updateData,
+      });
+      if (updated.count > 0) {
+        ended = true;
+        break;
+      }
+      const fresh = await prisma.dMCallLog.findFirst({
+        where: { id: callId, OR: [{ fromId: meId, toId: otherId }, { fromId: otherId, toId: meId }] },
+      });
+      if (!fresh) return NextResponse.json({ error: "この通話は既に終了しています" }, { status: 409 });
+      current = fresh;
     }
-    // durationSec はクライアント申告を信用しない。サーバー側で answeredAt
-    // からの実測値を算出し、24時間でクランプする。未応答 (不在着信) は
-    // 通話時間 0 のまま。既に記録済みの値は上書きしない (遅れて届いた
-    // もう一方の end PATCH で通話時間が伸びないように)。
-    const endedAt = new Date();
-    const updateData: { status: string; endedAt: Date; durationSec?: number } = {
-      status: resolvedStatus,
-      endedAt,
-    };
-    if (record.answeredAt && !record.durationSec) {
-      const serverDurationSec = Math.min(
-        86_400,
-        Math.max(0, Math.floor((endedAt.getTime() - record.answeredAt.getTime()) / 1000))
-      );
-      if (serverDurationSec > 0) updateData.durationSec = serverDurationSec;
-    }
-    await prisma.dMCallLog.update({
-      where: { id: record.id },
-      data: updateData,
-    });
+    if (!ended) return NextResponse.json({ error: "この通話は既に終了しています" }, { status: 409 });
   }
   // 応答/終了のたびに両者へ即時プッシュ。「不在着信」がすぐDMに反映されない問題の対策。
   // 不在着信は着信側に通知トースト+赤バッジを出すため、発信者名と最終状態も一緒に送る。

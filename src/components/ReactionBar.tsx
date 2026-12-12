@@ -136,6 +136,7 @@ export default function ReactionBar({
                 onPointerDown={(e) => { if (superCapable) { pressTargetRef.current = r.emoji; lp.start(e); } }}
                 onPointerUp={lp.cancel}
                 onPointerLeave={lp.cancel}
+                onPointerCancel={lp.cancel}
                 onContextMenu={(e) => { if (superCapable) e.preventDefault(); }}
                 title={isSuper ? "スーパーリアクション（長押しで解除）" : superCapable ? "長押しでスーパーリアクション" : undefined}
                 className={`flex items-center gap-1 text-xs px-2 py-0.5 rounded-md border transition-all press-scale select-none

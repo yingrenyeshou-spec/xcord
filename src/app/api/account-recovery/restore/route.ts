@@ -7,10 +7,12 @@ import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
 import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
-import { bioSchema, forbiddenControlChars } from "@/lib/validation";
+import { bioSchema, forbiddenControlChars, parseSocialHandle, passwordSchema } from "@/lib/validation";
 
 const bodySchema = z.object({
-  password: z.string().min(6).max(200),
+  // 2026-12-12 連続スイープ 2341 #21: 設定時と同じ 8〜128字
+  // (passwordSchema)。従来は 6〜200字で検証を迂回できた。
+  password: passwordSchema,
   // C4: 使い捨ての復旧コード (設定画面でログイン中に発行したもの)。必須。
   recoveryCode: z.string().trim().min(10).max(200),
   displayName: z.string().trim().min(1).max(30).regex(forbiddenControlChars, "制御文字は使用できません").optional(),
@@ -20,8 +22,8 @@ const bodySchema = z.object({
   avatarUrl: z.string().url().max(2000).optional().nullable(),
   // 2026-11-28 0141 連続スイープ #1: PATCH /api/me・register と同じく
   // ハンドルにも制御文字チェックを付ける (復旧経路だけ漏れていた迂回路)。
-  xHandle: z.string().trim().max(50).regex(forbiddenControlChars, "制御文字は使用できません").optional().nullable(),
-  instagramHandle: z.string().trim().max(50).regex(forbiddenControlChars, "制御文字は使用できません").optional().nullable(),
+  xHandle: z.string().trim().max(200).regex(forbiddenControlChars, "制御文字は使用できません").optional().nullable(),
+  instagramHandle: z.string().trim().max(200).regex(forbiddenControlChars, "制御文字は使用できません").optional().nullable(),
 });
 
 export async function POST(req: NextRequest) {
@@ -48,6 +50,16 @@ export async function POST(req: NextRequest) {
   // 2026-11-22 2341 #2: アバターも PATCH /api/me と同じホスト限定
   // (ImageKit/Giphy)。任意ホストを許すと、復旧経由で設定した
   // トラッキングピクセル付きアバターが全プロフィール閲覧者に表示される。
+  // 2026-12-12 連続スイープ 2341 #21: SNS ハンドルも PATCH /api/me と
+  // 同じ正規化＋文字種検証を通す。
+  const parsedXHandle = parseSocialHandle(parsed.data.xHandle);
+  if (parsedXHandle === undefined) {
+    return NextResponse.json({ error: "Xハンドルは英数字と _ のみ使用できます" }, { status: 400 });
+  }
+  const parsedInstagramHandle = parseSocialHandle(parsed.data.instagramHandle);
+  if (parsedInstagramHandle === undefined) {
+    return NextResponse.json({ error: "Instagramハンドルは英数字と _ のみ使用できます" }, { status: 400 });
+  }
   if (parsed.data.avatarUrl && !isAllowedPostImageUrl(parsed.data.avatarUrl)) {
     return NextResponse.json({ error: "アバター画像はアップロードした画像を指定してください" }, { status: 400 });
   }
@@ -109,8 +121,8 @@ export async function POST(req: NextRequest) {
         displayName: parsed.data.displayName || restoredUsername,
         bio: parsed.data.bio?.trim() || null,
         avatarUrl: restoredImage,
-        xHandle: parsed.data.xHandle?.trim().replace(/^@+/, "") || null,
-        instagramHandle: parsed.data.instagramHandle?.trim().replace(/^@+/, "") || null,
+        xHandle: parsedXHandle,
+        instagramHandle: parsedInstagramHandle,
         passwordHash,
         onboardingDone: true,
         // 古い署名済みCookieからの復旧で権限を勝手に昇格させないのが既定値。

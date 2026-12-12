@@ -3,6 +3,7 @@ import { callGeminiParts, callGroqTranscription, safeAiCall } from "./ai";
 import { extractMentions } from "./mentions";
 import { toolXcordTrending } from "./aiTools";
 import { fetchPinnedBuffer, fetchPinnedText } from "./safeRemoteImage";
+import { extractTitleInner, stripHtmlToText } from "./htmlText";
 
 const URL_RE = /https?:\/\/[^\s<>"']+/gi;
 const MAX_URLS = 2;
@@ -20,18 +21,10 @@ function truncate(text: string, max = 500): string {
   return s.length > max ? `${s.slice(0, max)}…` : s;
 }
 
+// 線形スキャナ版 (htmlText.stripHtmlToText)。従来の正規表現版は未閉鎖
+// script 等の繰り返しで二次式に爆発した (2026-12-12 スイープ 17:41 #2)。
 function stripHtml(html: string): string {
-  return html
-    .replace(/<script[\s\S]*?<\/script>/gi, " ")
-    .replace(/<style[\s\S]*?<\/style>/gi, " ")
-    .replace(/<noscript[\s\S]*?<\/noscript>/gi, " ")
-    .replace(/<[^>]+>/g, " ")
-    .replace(/&nbsp;/gi, " ")
-    .replace(/&amp;/gi, "&")
-    .replace(/&lt;/gi, "<")
-    .replace(/&gt;/gi, ">")
-    .replace(/\s+/g, " ")
-    .trim();
+  return stripHtmlToText(html, { noscript: true, caseInsensitiveEntities: true });
 }
 
 export function extractUrls(text: string): string[] {
@@ -57,8 +50,7 @@ async function fetchUrlContext(url: string): Promise<string | null> {
       return `- ${url}: テキストとして読めない形式 (${type || "unknown"})`;
     }
 
-    const titleMatch = text.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
-    const title = truncate(stripHtml(titleMatch?.[1] || ""), 120);
+    const title = truncate(stripHtml(extractTitleInner(text) || ""), 120);
     const body = truncate(stripHtml(text), 1200);
     return `- ${finalUrl}\n  title: ${title || "(なし)"}\n  excerpt: ${body || "(本文なし)"}`;
   } catch (err) {

@@ -45,6 +45,9 @@ export default function HashtagPage() {
   // 2026-11-29 連続スイープ 2341 #5: 「もっと見る」の世代ガード。タグ
   // 切替で世代を進め、飛行中の旧タグの応答は破棄する。
   const loadMoreSeqRef = useRef(0);
+  // 2026-12-12 連続スイープ 2341 #35: サーバー返却の生カーソルを
+  // 保持して使う (探索ページと同じ。表示末尾行からの再走査を防ぐ)。
+  const cursorRef = useRef<{ cursor: string | null; cursorId: string | null } | null>(null);
   // 2026-12-09 連続スイープ 1541 #10: 読み切りフラグ。loadMore で hasMore
   // が false になった後、ページ1の再取得（mutate・フォーカス再検証）で
   // hasMore が true に戻らないよう、別 state で保持する。
@@ -55,12 +58,23 @@ export default function HashtagPage() {
     setMoreError(false);
     exhaustedRef.current = false;
     loadMoreSeqRef.current++;
+    cursorRef.current = null;
   }, [tag]);
   useEffect(() => {
     // 2026-12-09 連続スイープ 1541 #10: 読み切り後はページ1の再取得で
     // hasMore を true に戻さない（exhaustedRef が立っている間は false のまま）。
-    if (posts) setHasMore(exhaustedRef.current ? false : postsHasMore);
-  }, [posts]);
+    if (posts) {
+      setHasMore(exhaustedRef.current ? false : postsHasMore);
+      // 2026-12-12 連続スイープ 2341 #35: 追加ページが無い間は
+      // 1ページ目応答の生カーソルを保持する。
+      if (extraPosts.length === 0 && !Array.isArray(posts)) {
+        cursorRef.current = posts.nextCursor
+          ? { cursor: posts.nextCursor, cursorId: posts.nextCursorId ?? null }
+          : null;
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [posts, extraPosts.length]);
   // 2026-11-23 0341 #12: 削除後の再取得で先頭ページが詰まると、旧追加分の
   // 先頭が両方に残って二重表示になるため、描画時に id で dedup する
   // (探索「最新の投稿」と同じ方式)。
@@ -69,15 +83,22 @@ export default function HashtagPage() {
   const loadMore = async () => {
     if (loadingMore || !hasMore) return;
     const last = allPosts[allPosts.length - 1];
-    if (!last?.createdAt) return;
+    // 2026-12-12 連続スイープ 2341 #35: サーバー返却カーソルを優先。
+    const cursor = cursorRef.current?.cursor ?? last?.createdAt;
+    const cursorId = cursorRef.current?.cursorId ?? last?.id;
+    if (!cursor) return;
     // 2026-11-29 連続スイープ 2341 #5: 世代を進め、応答時に世代が
     // 変わっていれば旧タグへの混入として破棄する。
     const seq = ++loadMoreSeqRef.current;
     setLoadingMore(true);
     setMoreError(false);
     try {
-      const data = await fetcher(`/api/posts?scope=hashtag&tag=${encodeURIComponent(tag)}&cursor=${encodeURIComponent(last.createdAt)}&cursorId=${encodeURIComponent(last.id)}`);
+      const data = await fetcher(`/api/posts?scope=hashtag&tag=${encodeURIComponent(tag)}&cursor=${encodeURIComponent(cursor)}${cursorId ? `&cursorId=${encodeURIComponent(cursorId)}` : ""}`);
       if (seq !== loadMoreSeqRef.current) return;
+      cursorRef.current =
+        data && !Array.isArray(data) && data.hasMore && data.nextCursor
+          ? { cursor: data.nextCursor, cursorId: data.nextCursorId ?? null }
+          : null;
       const list = Array.isArray(data) ? data : (data?.items ?? []);
       setExtraPosts((prev) => {
         const existing = new Set([...postItems, ...prev].map((p: any) => p.id));
@@ -88,9 +109,9 @@ export default function HashtagPage() {
       // ページ1の再取得で hasMore が復活しないようにする。
       if ((data?.hasMore ?? list.length >= 50) === false) exhaustedRef.current = true;
     } catch {
-      setMoreError(true);
+      if (seq === loadMoreSeqRef.current) setMoreError(true);
     } finally {
-      setLoadingMore(false);
+      if (seq === loadMoreSeqRef.current) setLoadingMore(false);
     }
   };
 
@@ -139,7 +160,7 @@ export default function HashtagPage() {
             ))}
           </div>
         )}
-        {posts && postItems.length === 0 && (
+        {posts && postItems.length === 0 && extraPosts.length === 0 && !hasMore && (
           <div className="text-muted text-sm p-6 text-center">
             #{tag} を含む投稿はまだありません
           </div>

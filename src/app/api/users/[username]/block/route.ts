@@ -4,6 +4,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
+import { decrementMentionBadgesForActor } from "@/lib/mentionBadgeCleanup";
 
 export async function POST(req: Request, context: { params: Promise<{ username: string }> }) {
   const params = await context.params;
@@ -128,6 +129,21 @@ export async function POST(req: Request, context: { params: Promise<{ username: 
       ],
     },
   });
+  // 2026-12-12 連続スイープ 1541 #7: ブロック時は両方向の pending
+  // DM申請 (DMRequest) も消す。従来は一覧側でブロック中のみ除外して
+  // いたため、解除すると古い申請が復活した (フォロー申請・フレンド
+  // 申請と同じ抜け)。declined 行はクールダウン判定のため残す。
+  // 2026-12-12 連続スイープ 2341 #8: accepted も消す。残すとブロック
+  // 解除後にフォロー無しで DM が解錠されたまま復活する。
+  await prisma.dMRequest.deleteMany({
+    where: {
+      status: { in: ["pending", "accepted"] },
+      OR: [
+        { fromUserId: session.user.id, toUserId: target.id },
+        { fromUserId: target.id, toUserId: session.user.id },
+      ],
+    },
+  });
   await prisma.notification.deleteMany({
     where: {
       type: "follow_request",
@@ -161,6 +177,9 @@ export async function POST(req: Request, context: { params: Promise<{ username: 
   // 2026-11-23 設定班 0741 #4 / 2341 #6 (同一原因のため1件として修正):
   // グループ招待・管理人任命／解任の3種も同じく消す。招待者・オーナーが
   // ブロック相手の行が一覧・バッジに残っていた。
+  // 2026-12-12 連続スイープ 2341 #26: mention 行を消す前に、未読
+  // チャンネルメンション分だけ MentionReadState (赤バッジ) を減算する。
+  await decrementMentionBadgesForActor(session.user.id, target.id);
   await prisma.notification.deleteMany({
     where: {
       recipientId: session.user.id,

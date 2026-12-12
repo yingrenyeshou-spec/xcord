@@ -1,17 +1,46 @@
 // Wiki 記事編集。PATCH /api/wiki/[slug]。
 "use client";
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import useSWR from "swr";
-import { BookOpen, Eye, Pencil } from "lucide-react";
+import { BookOpen, Eye, Pencil, Trash2, X } from "lucide-react";
 import { renderAiMarkdown } from "@/lib/aiMarkdown";
+import { useMe } from "@/hooks/useSharedData";
 import { wikiFetcher, type WikiPageDetail } from "../../wikiTypes";
 
 const inputCls =
   "w-full rounded-lg border border-app bg-secondary px-3 py-2 text-sm outline-none focus:border-[var(--accent)]";
 
+const SUMMARY_MAX = 200;
+const CONTENT_MAX = 50000;
+const EDIT_SUMMARY_MAX = 200;
+
 type Tab = "edit" | "preview";
+
+type EditDraft = {
+  summary: string;
+  content: string;
+  editSummary: string;
+  savedAt: number;
+};
+
+function CharCounter({ value, max }: { value: number; max: number }) {
+  const remain = max - value;
+  return (
+    <p className={`mt-1 text-right text-xs ${remain <= 10 ? "text-warn" : "text-muted"}`}>
+      {value} / {max}文字
+    </p>
+  );
+}
+
+function MarkdownHelp() {
+  return (
+    <p className="text-xs text-muted">
+      見出し・太字・リンク・表・画像・タスクリスト・脚注に対応しています（例：# 見出し、**太字**、[文字](URL)、![説明](画像URL)）。
+    </p>
+  );
+}
 
 export default function WikiEditPage() {
   const params = useParams();
@@ -21,22 +50,107 @@ export default function WikiEditPage() {
     slug ? `/api/wiki/${encodeURIComponent(slug)}` : null,
     wikiFetcher,
   );
+  const { data: me } = useMe();
 
   const [summary, setSummary] = useState("");
   const [content, setContent] = useState("");
   const [editSummary, setEditSummary] = useState("");
+  const [isProtected, setIsProtected] = useState(false);
   const [tab, setTab] = useState<Tab>("edit");
   const [initialized, setInitialized] = useState(false);
   const [errors, setErrors] = useState<string[]>([]);
   const [submitting, setSubmitting] = useState(false);
+  const [publishing, setPublishing] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
+  const [draftSavedAt, setDraftSavedAt] = useState<string | null>(null);
+  const [pendingDraft, setPendingDraft] = useState<EditDraft | null>(null);
+  const initialRef = useRef({ summary: "", content: "", editSummary: "" });
+  const dirtyRef = useRef(false);
+
+  const draftKey = `wiki:edit-draft:${slug}`;
 
   useEffect(() => {
     if (data && !initialized) {
-      setSummary(data.summary ?? "");
+      const s = data.summary ?? "";
+      setSummary(s);
       setContent(data.content);
+      setIsProtected(data.isProtected ?? false);
+      initialRef.current = { summary: s, content: data.content, editSummary: "" };
       setInitialized(true);
     }
   }, [data, initialized]);
+
+  // 下書きの読み込み（復元するかはバナーで確認する）。
+  useEffect(() => {
+    if (!slug) return;
+    try {
+      const raw = localStorage.getItem(draftKey);
+      if (!raw) return;
+      const d = JSON.parse(raw) as EditDraft;
+      if (d.summary || d.content || d.editSummary) setPendingDraft(d);
+    } catch {
+      // 壊れた下書きは無視する。
+    }
+  }, [slug, draftKey]);
+
+  // 入力から 500ms 後に localStorage へ自動保存する。
+  useEffect(() => {
+    if (!me || !initialized) return;
+    const init = initialRef.current;
+    const dirty =
+      summary !== init.summary || content !== init.content || editSummary !== init.editSummary;
+    dirtyRef.current = dirty;
+    if (!dirty) return;
+    const t = setTimeout(() => {
+      try {
+        localStorage.setItem(
+          draftKey,
+          JSON.stringify({ summary, content, editSummary, savedAt: Date.now() }),
+        );
+        setDraftSavedAt(
+          new Date().toLocaleTimeString("ja-JP", { hour: "2-digit", minute: "2-digit" }),
+        );
+      } catch {
+        // 保存できない環境では黙って諦める。
+      }
+    }, 500);
+    return () => clearTimeout(t);
+  }, [summary, content, editSummary, me, initialized, draftKey]);
+
+  // 未保存の変更がある場合のみ離脱警告を出す。
+  useEffect(() => {
+    const handler = (e: BeforeUnloadEvent) => {
+      if (dirtyRef.current) e.preventDefault();
+    };
+    window.addEventListener("beforeunload", handler);
+    return () => window.removeEventListener("beforeunload", handler);
+  }, []);
+
+  function restoreDraft() {
+    if (!pendingDraft) return;
+    setSummary(pendingDraft.summary ?? "");
+    setContent(pendingDraft.content ?? "");
+    setEditSummary(pendingDraft.editSummary ?? "");
+    setPendingDraft(null);
+  }
+
+  function discardDraft() {
+    try {
+      localStorage.removeItem(draftKey);
+    } catch {
+      // 無視する。
+    }
+    setPendingDraft(null);
+  }
+
+  function clearDraft() {
+    try {
+      localStorage.removeItem(draftKey);
+    } catch {
+      // 無視する。
+    }
+  }
 
   async function submit(e: FormEvent) {
     e.preventDefault();
@@ -55,6 +169,8 @@ export default function WikiEditPage() {
           content,
           summary: summary.trim() || undefined,
           editSummary: editSummary.trim() || undefined,
+          baseUpdatedAt: data?.updatedAt,
+          ...(data?.canProtect ? { isProtected } : {}),
         }),
       });
       const res = await r.json().catch(() => null);
@@ -62,6 +178,8 @@ export default function WikiEditPage() {
         setErrors([res?.error || res?.message || `保存できませんでした (${r.status})`]);
         return;
       }
+      clearDraft();
+      dirtyRef.current = false;
       router.push(`/wiki/${encodeURIComponent(slug)}`);
     } catch {
       setErrors(["保存できませんでした"]);
@@ -69,6 +187,57 @@ export default function WikiEditPage() {
       setSubmitting(false);
     }
   }
+
+  async function publish() {
+    if (publishing || !data) return;
+    setErrors([]);
+    setPublishing(true);
+    try {
+      const r = await fetch(`/api/wiki/${encodeURIComponent(slug)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          status: "published",
+          baseUpdatedAt: data.updatedAt,
+          ...(data.canProtect ? { isProtected } : {}),
+        }),
+      });
+      const res = await r.json().catch(() => null);
+      if (!r.ok) {
+        setErrors([res?.error || res?.message || `公開できませんでした (${r.status})`]);
+        return;
+      }
+      router.push(`/wiki/${encodeURIComponent(slug)}?published=1`);
+    } catch {
+      setErrors(["公開できませんでした"]);
+    } finally {
+      setPublishing(false);
+    }
+  }
+
+  async function removePage() {
+    if (deleting) return;
+    setErrors([]);
+    setDeleting(true);
+    try {
+      const r = await fetch(`/api/wiki/${encodeURIComponent(slug)}`, { method: "DELETE" });
+      const res = await r.json().catch(() => null);
+      if (!r.ok) {
+        setErrors([res?.error || res?.message || `削除できませんでした (${r.status})`]);
+        return;
+      }
+      clearDraft();
+      dirtyRef.current = false;
+      router.push("/wiki");
+    } catch {
+      setErrors(["削除できませんでした"]);
+    } finally {
+      setDeleting(false);
+      setShowDeleteConfirm(false);
+    }
+  }
+
+  const canDelete = Boolean(data && me && (me.id === data.author.id || data.canProtect));
 
   return (
     <div className="flex-1 overflow-y-auto">
@@ -78,24 +247,70 @@ export default function WikiEditPage() {
       </div>
 
       <div className="p-4 sm:p-6 w-full max-w-2xl mx-auto">
-        {error ? (
+        {!me ? (
+          <div className="rounded-2xl border border-app bg-secondary p-4">
+            <p className="font-bold">ログインが必要です</p>
+            <p className="mt-1 text-sm text-secondary">記事を編集するにはログインしてください。</p>
+            <div className="mt-3 flex gap-4">
+              <Link href="/login" className="text-sm font-bold text-accent">
+                ログインする
+              </Link>
+              <Link href="/wiki" className="text-sm font-bold text-accent">
+                一覧へ戻る
+              </Link>
+            </div>
+          </div>
+        ) : error ? (
           <p className="text-sm text-muted">読み込みに失敗しました</p>
         ) : !data || !initialized ? (
           <p className="text-sm text-muted">読み込み中…</p>
         ) : (
           <form onSubmit={submit} className="space-y-5">
+            {pendingDraft && (
+              <div className="rounded-xl border border-app bg-secondary px-4 py-3">
+                <p className="text-sm font-bold">保存された下書きがあります</p>
+                <p className="mt-0.5 text-xs text-muted">
+                  {pendingDraft.savedAt
+                    ? `${new Date(pendingDraft.savedAt).toLocaleString("ja-JP", { timeZone: "Asia/Tokyo" })} に保存された内容があります。`
+                    : "前回入力した内容があります。"}
+                </p>
+                <div className="mt-2 flex gap-2">
+                  <button
+                    type="button"
+                    onClick={restoreDraft}
+                    className="rounded-full border border-app px-4 py-2.5 text-sm font-bold hover:bg-tertiary"
+                  >
+                    復元する
+                  </button>
+                  <button
+                    type="button"
+                    onClick={discardDraft}
+                    className="rounded-full border border-app px-4 py-2.5 text-sm font-bold hover:bg-tertiary"
+                  >
+                    破棄する
+                  </button>
+                </div>
+              </div>
+            )}
+
             <p className="text-sm font-bold">{data.title}</p>
+            {data.status === "draft" && (
+              <p className="text-xs text-muted">
+                この記事はまだ下書きです。「公開する」を押すとみんなが見られるようになります。
+              </p>
+            )}
 
             <div>
               <label className="block text-sm font-bold mb-1">概要</label>
               <textarea
                 value={summary}
                 onChange={(e) => setSummary(e.target.value)}
-                maxLength={500}
+                maxLength={SUMMARY_MAX}
                 rows={2}
                 placeholder="記事の概要"
                 className={`${inputCls} resize-y`}
               />
+              <CharCounter value={summary.length} max={SUMMARY_MAX} />
             </div>
 
             <div>
@@ -107,7 +322,7 @@ export default function WikiEditPage() {
                     type="button"
                     onClick={() => setTab("edit")}
                     aria-pressed={tab === "edit"}
-                    className={`px-3 py-1 ${tab === "edit" ? "bg-accent text-white" : ""}`}
+                    className={`px-4 py-2.5 ${tab === "edit" ? "bg-[var(--accent-btn)] text-white" : ""}`}
                   >
                     <span className="inline-flex items-center gap-1">
                       <Pencil size={12} />
@@ -118,7 +333,7 @@ export default function WikiEditPage() {
                     type="button"
                     onClick={() => setTab("preview")}
                     aria-pressed={tab === "preview"}
-                    className={`px-3 py-1 ${tab === "preview" ? "bg-accent text-white" : ""}`}
+                    className={`px-4 py-2.5 ${tab === "preview" ? "bg-[var(--accent-btn)] text-white" : ""}`}
                   >
                     <span className="inline-flex items-center gap-1">
                       <Eye size={12} />
@@ -131,15 +346,22 @@ export default function WikiEditPage() {
                 <textarea
                   value={content}
                   onChange={(e) => setContent(e.target.value)}
+                  maxLength={CONTENT_MAX}
                   rows={16}
                   placeholder="本文を Markdown で書く"
                   className={`${inputCls} resize-y font-mono`}
                 />
               ) : (
                 <div className="min-h-[300px] rounded-lg border border-app bg-secondary px-3 py-2 text-sm leading-relaxed break-words">
-                  {content.trim() ? renderAiMarkdown(content) : <span className="text-muted">プレビューする内容がありません</span>}
+                  {content.trim() ? (
+                    renderAiMarkdown(content)
+                  ) : (
+                    <span className="text-muted">プレビューする内容がありません</span>
+                  )}
                 </div>
               )}
+              <CharCounter value={content.length} max={CONTENT_MAX} />
+              <MarkdownHelp />
             </div>
 
             <div>
@@ -147,14 +369,36 @@ export default function WikiEditPage() {
               <input
                 value={editSummary}
                 onChange={(e) => setEditSummary(e.target.value)}
-                maxLength={200}
+                maxLength={EDIT_SUMMARY_MAX}
                 placeholder="何を変更したか（任意）"
                 className={inputCls}
               />
+              <CharCounter value={editSummary.length} max={EDIT_SUMMARY_MAX} />
             </div>
 
+            {draftSavedAt && (
+              <p className="text-xs text-muted">下書きを保存しました {draftSavedAt}</p>
+            )}
+
+            {data.canProtect && (
+              <label className="flex items-start gap-2 rounded-xl border border-app bg-secondary px-4 py-3 text-sm">
+                <input
+                  type="checkbox"
+                  checked={isProtected}
+                  onChange={(e) => setIsProtected(e.target.checked)}
+                  className="mt-0.5 h-5 w-5 shrink-0 accent-[var(--accent-btn)]"
+                />
+                <span>
+                  <span className="font-bold">この記事を保護する</span>
+                  <span className="block text-xs text-muted">
+                    保護中は管理者だけが編集できます。荒らしから記事を守るときに使います。
+                  </span>
+                </span>
+              </label>
+            )}
+
             {errors.length > 0 && (
-              <ul className="text-sm text-red-400">
+              <ul className="text-sm text-error">
                 {errors.map((e) => (
                   <li key={e}>{e}</li>
                 ))}
@@ -171,14 +415,75 @@ export default function WikiEditPage() {
               <button
                 type="submit"
                 disabled={submitting}
-                className="flex-1 rounded-full bg-accent text-white font-bold py-3 disabled:opacity-50"
+                className="btn-accent flex-1 rounded-full font-bold py-3 disabled:opacity-50"
               >
                 {submitting ? "保存中…" : "保存する"}
               </button>
             </div>
+
+            {data.status === "draft" && (
+              <button
+                type="button"
+                onClick={() => void publish()}
+                disabled={publishing}
+                className="btn-accent w-full rounded-full font-bold py-3 disabled:opacity-50"
+              >
+                {publishing ? "公開中…" : "公開する"}
+              </button>
+            )}
+
+            {canDelete && (
+              <button
+                type="button"
+                onClick={() => setShowDeleteConfirm(true)}
+                className="inline-flex items-center gap-1 rounded-full border border-app px-4 py-2.5 text-sm font-bold text-error hover:bg-tertiary"
+              >
+                <Trash2 size={14} />
+                削除する
+              </button>
+            )}
           </form>
         )}
       </div>
+
+      {showDeleteConfirm && data && (
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 p-4">
+          <div className="w-full max-w-md rounded-2xl bg-primary border border-app p-4">
+            <div className="flex items-center gap-2">
+              <span className="text-base font-bold">記事を削除しますか？</span>
+              <span className="flex-1" />
+              <button
+                type="button"
+                onClick={() => setShowDeleteConfirm(false)}
+                aria-label="閉じる"
+                className="rounded-full p-2.5 hover:bg-tertiary"
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <p className="mt-2 text-sm text-secondary">
+              「{data.title}」を削除すると一覧から見えなくなります。履歴は残ります。
+            </p>
+            <div className="mt-4 flex gap-2">
+              <button
+                type="button"
+                onClick={() => setShowDeleteConfirm(false)}
+                className="flex-1 rounded-full border border-app px-4 py-2.5 text-sm font-bold hover:bg-tertiary"
+              >
+                キャンセル
+              </button>
+              <button
+                type="button"
+                onClick={() => void removePage()}
+                disabled={deleting}
+                className="flex-1 rounded-full bg-red-600 text-white px-4 py-2.5 text-sm font-bold disabled:opacity-50"
+              >
+                {deleting ? "削除中…" : "削除する"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

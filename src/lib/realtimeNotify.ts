@@ -1,6 +1,86 @@
 import { prisma } from "./prisma";
 import { decryptForDisplay } from "./dmCrypto";
 import { dmRequestNeeded } from "./dmRequests";
+import { sendWebPushToUser } from "./webPush";
+import { invalidateNotificationCountCache } from "./notificationCountCache";
+
+// 2026-12-12 連続スイープ 2341 #25: 平文メッセージ通知の種別。
+// チャンネル／グループの全員へ届くため、オフライン者全員への
+// Web Push 増幅 (500 人サーバーで 1 メッセージ最大約 500 件) を
+// 防ぐべく Web Push 対象外にする (ソケットのバナー・OS通知・
+// 効果音は従来通り)。メンションは type: "mention" で別経路のため
+// Web Push は維持される。グループ内メンションは type が
+// group_message のままのため、呼び出し側が forceWebPush で明示する。
+const PLAIN_MESSAGE_TYPES = new Set(["channel_message", "group_message"]);
+// 2026-12-12 連続スイープ 2341 #30: バッジ件数に影響しない種別。
+// これらでは生成時のキャッシュ無効化をしない (平文ファンアウトで
+// 全員のキャッシュを毎回捨てると 30 秒キャッシュが無意味になる)。
+// 無音内部種別 (dm_request 等) も通知行を作らないため対象外。
+const COUNT_NEUTRAL_TYPES = new Set([
+  "channel_message",
+  "group_message",
+  "dm_request",
+  "dm_request_accepted",
+  "dm_request_cancelled",
+  "friend_request",
+]);
+
+// 2026-12-12 日次 #1 (通知班): Web Push 通知タップ時の遷移先。
+// 通知一覧ページの linkFor と同じ行き先にする (messageId 付きは該当
+// メッセージへ直行)。分からなければ通知一覧へ逃がす。
+function webPushUrlFor(params: {
+  type: string;
+  entityId?: string | null;
+  serverId?: string | null;
+  channelId?: string | null;
+  messageId?: string | null;
+  actorId?: string | null;
+  actor?: { username?: string | null } | null;
+}): string {
+  const { type, entityId, serverId, channelId, messageId } = params;
+  if (type === "dm") return params.actorId ? `/dm/${params.actorId}` : "/notifications";
+  if ((type === "mention" || type === "channel_message") && serverId && entityId) {
+    return messageId
+      ? `/servers/${serverId}/channels/${entityId}?message=${messageId}`
+      : `/servers/${serverId}/channels/${entityId}`;
+  }
+  if (type === "like" || type === "reaction" || type === "repost" || type === "comment" || type === "post" || type === "mention") {
+    return entityId ? `/post/${entityId}` : "/notifications";
+  }
+  if (type === "follow" || type === "friend_accepted") {
+    return params.actor?.username ? `/profile/${params.actor.username}` : "/notifications";
+  }
+  if (type === "follow_request") return "/settings?tab=privacy";
+  if (type === "game_hosted") {
+    return serverId && channelId && entityId
+      ? `/servers/${serverId}/channels/${channelId}?game=${entityId}`
+      : "/notifications";
+  }
+  if (type.startsWith("group_") && entityId) return `/groups/${entityId}`;
+  return "/notifications";
+}
+
+// 2026-12-12 連続スイープ 1541 #12: Web Push のタグ。バナー側
+// toastTag (RealtimeConnector) と同じ粒度 (DM=相手、グループ=会話、
+// チャンネル=チャンネル、それ以外=種別+対象/相手) にし、ページ側
+// OS 通知と衝突しないよう notif- 接頭辞を付ける。
+function webPushTagFor(params: {
+  type: string;
+  entityId?: string | null;
+  actorId?: string | null;
+}): string {
+  switch (params.type) {
+    case "dm":
+      return `notif-dm-${params.actorId || ""}`;
+    case "group_message":
+      return `notif-grp-${params.entityId || ""}`;
+    case "channel_message":
+    case "mention":
+      return `notif-ch-${params.entityId || params.actorId || ""}`;
+    default:
+      return `notif-${params.type}-${params.entityId || params.actorId || ""}`;
+  }
+}
 
 /**
  * これまで like / reaction / repost / follow / comment(返信) / mention(投稿本文でのメンション)
@@ -31,6 +111,10 @@ export async function pushNotification(params: {
   // 2026-11-22 0741 #15: 引用の repost 行はバナーで「引用しました」と
   // 表示するため、引用かどうかをペイロードに載せる。
   isQuote?: boolean;
+  // 2026-12-12 連続スイープ 2341 #25: 平文種別 (channel_message /
+  // group_message) でも Web Push する明示指定。グループ内メンション
+  // のように種別が平文と同一でもメンション相当の宛先だけに使う。
+  forceWebPush?: boolean;
   // 2026-12-10 連続スイープ 2341 #5: 返信 (comment) の親投稿ID。
   // entityId は返信自身の投稿IDのため、親スレッドを開いていても
   // 閲覧中判定が外れてバナー・OS通知・効果音が鳴っていた。親投稿IDを
@@ -39,9 +123,6 @@ export async function pushNotification(params: {
   actor?: { id: string; username: string; displayName: string; avatarUrl: string | null; isVerified?: boolean | null; isAdmin?: boolean | null } | null;
 }) {
   try {
-    const io = (global as any)._io;
-    if (!io) return; // ローカルの `next dev` 単体起動時など、Socket.IOが無い環境では何もしない
-
     // actor をあらかじめ持っている場合(例: 一斉配信で同じ送信者を何百人にも送る場合)は
     // 呼び出し側から渡してもらい、受信者ごとにDB問い合わせが走らないようにする
     let actor = params.actor ?? null;
@@ -51,6 +132,35 @@ export async function pushNotification(params: {
         select: { id: true, username: true, displayName: true, avatarUrl: true, isVerified: true, isAdmin: true },
       });
     }
+    // 2026-12-12 連続スイープ 2341 #30: 通知生成時に受信者の
+    // バッジ件数キャッシュを無効化する。従来は既読化側でしか
+    // 無効化されず、新着が最大 30 秒バッジに反映されなかった。
+    // 件数に影響しない平文・無音内部種別では捨てない。
+    if (!COUNT_NEUTRAL_TYPES.has(params.type)) {
+      invalidateNotificationCountCache(params.recipientId);
+    }
+    // 2026-12-12 日次 #1 (通知班): Web Push (タブを閉じていても届く)。
+    // ソケットが無い環境でも送る。VAPID 未設定・購読無しの環境では
+    // 送信側でスキップする。成否は本来の通知処理を止めない (await しない)。
+    // actor 解決の後で行い、タイトルに表示名を載せる。
+    // 2026-12-12 連続スイープ 2341 #25: 平文チャンネル／グループ
+    // メッセージは全員ファンアウトのため Web Push 対象外
+    // (forceWebPush 明示時のみ送る。メンション種別は対象のまま)。
+    if (!PLAIN_MESSAGE_TYPES.has(params.type) || params.forceWebPush) {
+      void sendWebPushToUser(params.recipientId, {
+        title: actor?.displayName || "xcord",
+        body: params.preview || params.contextLabel || "新しい通知があります",
+        url: webPushUrlFor({ ...params, actor }),
+        // 2026-12-12 連続スイープ 1541 #4: 無音内部種別の判定用に種別を渡す。
+        type: params.type,
+        // 2026-12-12 連続スイープ 1541 #12: タグは種別単位ではなく
+        // 相手/チャンネル/会話単位にする (バナー側 toastTag と同じ粒度)。
+        // 種別単位だと別相手・別チャンネルの通知が上書きで消えていた。
+        tag: webPushTagFor(params),
+      }).catch(() => {});
+    }
+    const io = (global as any)._io;
+    if (!io) return; // ローカルの `next dev` 単体起動時など、Socket.IOが無い環境では何もしない
 
     io.to(`user:${params.recipientId}`).emit("notification:new", {
       type: params.type,
@@ -111,7 +221,10 @@ async function guardTimelinePost(post: any, opts?: { allowPrivateAuthor?: boolea
   // かどうかを区別できないため、鍵アカの引用は全員分を除去する
   // (安全側)。公開引用・引用なしは従来通り送る。
   let safePost = post;
-  if (post.quotePost && (post.quotePost.visibility !== "public" || post.quotePost.author?.isPrivate === true)) {
+  // 2026-12-12 連続スイープ 1941 #3: ゴミ箱 (deletedAt 付き) の引用先も除去する。
+  // REST の shape は削除済み引用を null + quoteHidden にするのに、ライブ配信
+  // (復元・編集・リポスト) だけ削除済み引用の本文・画像・投票が漏れていた。
+  if (post.quotePost && (post.quotePost.visibility !== "public" || post.quotePost.author?.isPrivate === true || post.quotePost.deletedAt)) {
     // 2026-12-04 連続スイープ 1141 #7: 引用を除去するとき quoteHidden も立てる。
     // 立てないと PostCard は引用枠も「表示できません」注記も出さず、引用コメント
     // だけが残る (REST の shapePost は立てるためリロードすると注記が出る)。
@@ -417,8 +530,8 @@ export function pushDmRead(readerId: string, partnerId: string) {
 }
 
 export async function pushDmMessage(message: any) {
+  if (!message?.senderId || !message?.receiverId) return;
   const io = (global as any)._io;
-  if (!io || !message?.senderId || !message?.receiverId) return;
   // 本文は保存時に暗号化されているため、ソケット配信では復号したものを送る
   // (decrypt は平文をそのまま返すので、呼び出し側で復号済みでも安全)。
   const view = {
@@ -450,13 +563,31 @@ export async function pushDmMessage(message: any) {
   }
   if (!needsRequest) {
     const room = [message.senderId, message.receiverId].sort().join(":");
-    io.to(`dm:${room}`).emit("dm:new", view);
+    if (io) io.to(`dm:${room}`).emit("dm:new", view);
     if (!muted) {
-      io.to(`user:${message.receiverId}`).emit("notification:new", { type: "dm", from: message.senderId, message: view });
+      if (io) io.to(`user:${message.receiverId}`).emit("notification:new", { type: "dm", from: message.senderId, message: view });
+      // 2026-12-12 日次 #1 (通知班): DM も Web Push で届ける
+      // (ミュート/通知なしの相手には送らない。成否は処理を止めない)。
+      void (async () => {
+        const sender = await prisma.user.findUnique({
+          where: { id: message.senderId },
+          select: { displayName: true },
+        }).catch(() => null);
+        await sendWebPushToUser(message.receiverId, {
+          title: sender?.displayName || "xcord",
+          body: (view.content || "").slice(0, 140) || "新しいメッセージが届きました",
+          url: `/dm/${message.senderId}`,
+          // 2026-12-12 連続スイープ 1541 #4/#12: 種別を渡し (dnd 抑制は
+          // 送信側で判定)、タグは相手単位にする (別相手の DM が
+          // 上書きで消えないように)。
+          type: "dm",
+          tag: `notif-dm-${message.senderId}`,
+        });
+      })().catch(() => {});
     }
   } else {
     // 承認前は受信者に届けないが、送信者本人の全端末へは即時反映させる
-    io.to(`user:${message.senderId}`).emit("dm:new", view);
+    if (io) io.to(`user:${message.senderId}`).emit("dm:new", view);
   }
   // 未読バッジは /api/unread・/api/dm 側が申請中／DM通知なし／ミュートを
   // 除外して集計するため、ここは送ってよい (内容は含まず、再取得した数が
@@ -465,7 +596,7 @@ export async function pushDmMessage(message: any) {
   // バッジ側が行うと主張していたが、実際は /api/unread・/api/dm が
   // prisma.mute を参照しておらず主張は誤りだった。本修正で両 API に
   // ミュート除外を追加し、コメントの主張どおりにした。
-  io.to(`user:${message.receiverId}`).emit("unread:changed", { kind: "dm", partnerId: message.senderId });
+  if (io) io.to(`user:${message.receiverId}`).emit("unread:changed", { kind: "dm", partnerId: message.senderId });
 }
 
 /**

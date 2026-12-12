@@ -76,6 +76,18 @@ export async function ensureMutualFollowFriendship(userId: string, otherId: stri
   // targetId を使う。フレンド申請 (FriendRequest, senderId / receiverId) は
   // 受信者の手動承認が必須の別機能のため、ここで承認済みにしてはいけない
   // (旧コードは誤って FriendRequest を承認済みにしていた)。
+  // 2026-12-12 連続スイープ 2341 #1: 同ペアの解決済み行が残っていると
+  // pending→accepted の更新が @@unique([requesterId,targetId,status])
+  // 違反 (P2002) になるため、pending 以外を先に消す。
+  await prisma.followRequest.deleteMany({
+    where: {
+      OR: [
+        { requesterId: userId, targetId: otherId },
+        { requesterId: otherId, targetId: userId },
+      ],
+      status: { not: "pending" },
+    },
+  });
   await prisma.followRequest.updateMany({
     where: {
       OR: [
@@ -130,5 +142,19 @@ export async function removeFriendshipIfAllowed(userId: string, otherId: string)
     }
   }
   await prisma.friendship.delete({ where: { id: f.id } });
+  // 2026-12-12 連続スイープ 2341 #8: フレンド解除時は両方向の DM申請
+  // accepted も消す。残すとフォロー関係が無くても DM が解錠されたまま
+  // になり、フレンド解除の意味が半減する (ブロック時と同じ掃除)。
+  // ただし相手をフォローしている方向はフォロー基準で DM 可のため、
+  // 消しても通常の DM 可否は変わらない。
+  await prisma.dMRequest.deleteMany({
+    where: {
+      status: "accepted",
+      OR: [
+        { fromUserId: userId, toUserId: otherId },
+        { fromUserId: otherId, toUserId: userId },
+      ],
+    },
+  }).catch(() => {});
   return { ok: true };
 }

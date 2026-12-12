@@ -48,10 +48,10 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
   // 2026-12-08 連続スイープ 0741 #7: 投稿検索と同じく 200 字で切り詰める
   // （巨大な LIKE パターンを DB に投げない）。
   const q = (searchParams.get("q") || "").trim().slice(0, 200);
-  if (!q) return NextResponse.json({ results: [], hasMore: false });
+  if (!q) return NextResponse.json({ results: [], hasMore: false, nextCursorCreatedAt: null, nextCursorId: null });
   const { text, from, since, until, has, error } = parseQuery(q);
   if (error) return NextResponse.json({ error }, { status: 400 });
-  if (!text && !from && !since && !until && !has) return NextResponse.json({ results: [], hasMore: false });
+  if (!text && !from && !since && !until && !has) return NextResponse.json({ results: [], hasMore: false, nextCursorCreatedAt: null, nextCursorId: null });
 
   // チャンネル検索と同じく重い検索 (500 件取得＋復号＋JS フィルタ) に 30回/分。
   if (isRateLimited(`group-msg-search:${me}`, 30, 60_000)) {
@@ -149,15 +149,25 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
     return true;
   });
   const results = filtered.slice(0, limit);
+  // 2026-12-12 連続スイープ 0541 グループ #2: 次窓のカーソルをサーバーが
+  // 返す (DM検索 0541 #2 と同型・同フィールド名)。従来はクライアントが
+  // 表示済み最古一致 (0件時は読み込み済み履歴の最古) をカーソルにしていた
+  // ため、新規一致0件の窓ではカーソルが進まず同じ窓を繰り返し要求した。
+  // 一致が limit を超える場合は取りこぼしを防ぐため最後に返した一致を、
+  // それ以下 (窓内の一致を全て返した場合) は窓末尾 (最古の行) を次カーソル
+  // にする。窓が空なら null。
+  const nextCursorRow = filtered.length > limit ? results[results.length - 1] : window_[window_.length - 1];
   return NextResponse.json({
     results,
-    // 2026-12-07 連続スイープ 2341 #27: 窓いっぱいの 500件の中にちょうど
-    // limit 件の一致があると、窓より古い一致がまだある可能性があるのに
-    // hasMore が false になった。窓が満杯かつ一致が limit 件以上なら
-    // 続きがあるとみなす。
-    hasMore: filtered.length > limit || (window_.length >= SEARCH_WINDOW && filtered.length >= limit),
+    // 2026-12-12 連続スイープ 0541 グループ #2: 窓が満杯なら一致 0 件
+    // でも hasMore: true にする (DM検索 2141 #2・チャンネル検索と同型。
+    // 旧条件は窓満杯かつ一致 limit 件以上で、0 件の窓で行き止まりになり
+    // 500 件より古い一致に辿り着けなかった)。
+    hasMore: filtered.length > limit || window_.length >= SEARCH_WINDOW,
     // 検索窓が 500 件で切れた場合は、それより古いメッセージは対象外。
     windowLimited: window_.length >= SEARCH_WINDOW,
     searched: window_.length,
+    nextCursorCreatedAt: nextCursorRow ? new Date(nextCursorRow.createdAt).toISOString() : null,
+    nextCursorId: nextCursorRow ? nextCursorRow.id : null,
   });
 }

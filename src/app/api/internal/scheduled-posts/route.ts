@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { secretsEqual } from "@/lib/internalAuth";
+import { isRateLimited } from "@/lib/rateLimit";
 import { logger } from "@/lib/logger";
 import { extractMentions } from "@/lib/mentions";
 import { filterNotifiable, shouldNotify } from "@/lib/notifyPrefs";
@@ -67,6 +68,12 @@ export async function POST(req: Request) {
   const provided = req.headers.get("x-internal-secret");
   if (!secretsEqual(provided, expected)) {
     return NextResponse.json({ error: "権限がありません" }, { status: 403 });
+  }
+  // 2026-12-12 連続スイープ 1741 #8: 全体RL (60回/分)。シークレット検証の
+  // 後に置く: 検証前だと未認証者が枠を枯渇させて正規の server.js 呼び出しを
+  // 止められてしまう。シークレット漏洩・server.js 側バグ時の増幅を頭打ちにする。
+  if (isRateLimited("internal:scheduled-posts", 60, 60_000)) {
+    return NextResponse.json({ error: "リクエストが多すぎます" }, { status: 429 });
   }
 
   try {
@@ -201,6 +208,30 @@ export async function POST(req: Request) {
             continue;
           }
           const result = await prisma.$transaction(async (tx) => {
+            // 2026-12-12 連続スイープ 1941 #15: 公開前に予約行を「claim」する。
+            // 読んだ版 (updatedAt＋編集可能な全項目) と一致する行だけを削除
+            // できたら公開に進む。読んでからここまでの間に編集 (本文・日時・
+            // 公開範囲など) や取消が入っていたら0件になり、古い内容での
+            // 公開や編集の無言消失を防いで次回実行に回す (日時を未来へ
+            // 変更した場合は次回も対象外になる)。claim 削除を先に行うため、
+            // 公開トランザクション中に来た編集／取消は行ロックで待ち、
+            // コミット後に0件 (404) になる。途中で失敗すればロールバックで
+            // 予約行は戻るため、投稿の二重公開・消失は起きない。
+            const claimed = await tx.scheduledPost.deleteMany({
+              where: {
+                id: sp.id,
+                authorId: sp.authorId,
+                updatedAt: sp.updatedAt,
+                content: sp.content,
+                scheduledAt: sp.scheduledAt,
+                visibility: sp.visibility,
+                replyPolicy: sp.replyPolicy,
+                quotePostId: sp.quotePostId,
+                quoteMode: sp.quoteMode,
+                isSensitive: sp.isSensitive,
+              },
+            });
+            if (claimed.count === 0) return null;
             const post = await tx.post.create({
               data: {
                 content: sp.content,
@@ -281,9 +312,12 @@ export async function POST(req: Request) {
               }
             }
 
-            await tx.scheduledPost.delete({ where: { id: sp.id } });
             return post;
           });
+          if (!result) {
+            logger.warn("scheduled-post publish deferred: edited or cancelled concurrently", { scheduledPostId: sp.id });
+            continue;
+          }
 
           // 2026-11-20 03:41 #14: 予約経由の引用でも、通常投稿
           // (posts/route.ts:1214-1231) と同じく引用元へ type "repost" の通知を送る

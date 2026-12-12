@@ -163,6 +163,13 @@ function PostCard({
   // 2026-12-08 1141 #4: いいねの付け外しを親へ通知する (任意)。
   // プロフィールの「いいね」タブでは解除時に一覧から外すために使う。
   onLikeChange,
+  // 2026-12-12 連続スイープ 1941 #1: windowing で画面外に出たカードは
+  // アンマウントされ、再マウント時に親の古い post で初期化されて
+  // いいね/ブックマーク/投票/リポストが巻き戻っていた。操作成功時に
+  // 親へ通知し、親の posts 該当行を更新してもらう (任意コールバック)。
+  onReactionChange,
+  onRepostChange,
+  onPollChange,
   // 2026-11-27 プロフィール密度 Team B: プロフィール専用のコンパクト表示。
   // true のときだけ上下パディングとアクション行の余白を詰める。既定 false
   // では従来の見た目と完全同一 (他ページへの影響ゼロ)。呼び出し側の配線
@@ -184,6 +191,9 @@ function PostCard({
   onNotInterested?: (kind: "post" | "author", post: any) => void;
   onBookmarkChange?: (bookmarked: boolean, post: any) => void;
   onLikeChange?: (liked: boolean, post: any) => void;
+  onReactionChange?: (emoji: string, reacted: boolean, post: any) => void;
+  onRepostChange?: (reposted: boolean, post: any) => void;
+  onPollChange?: (poll: any, post: any) => void;
   /** プロフィール専用のコンパクト表示 (既定 false = 従来どおり)。true のときだけ上下パディング等を詰める。 */
   compact?: boolean;
   onPosted?: (post: any) => void;
@@ -476,8 +486,13 @@ function PostCard({
             updated[idx] = { ...updated[idx], count: likes };
             return updated;
           }
-          if (likes <= 0) return prev;
-          return [...prev, { emoji: "❤️", count: likes, reacted: false }];
+          // 2026-12-12 連続スイープ 0341 #2: ❤️行が無いときは likes だけでは
+          // 新規追加しない。別タブ／スマホで付けた自分のいいねが reacted: false
+          // の行として追加されると、このカードで❤️を押したときにサーバーは
+          // トグルで削除してしまう (reaction API は DB の存在有無で反転する)
+          // のに楽観表示が残り、表示とサーバーが逆転する。件数の更新は
+          // post.reactions の再取得に任せる (既存の❤️行の件数更新は上の分岐で継続)。
+          return prev;
         });
       }
       // 2026-12-04 連続スイープ 1141 #15: スーパーいいね件数も post:counts で
@@ -492,8 +507,11 @@ function PostCard({
             updated[idx] = { ...updated[idx], count: superLikes };
             return updated;
           }
-          if (superLikes <= 0) return prev;
-          return [...prev, { emoji: "super:❤️", count: superLikes, reacted: false }];
+          // 2026-12-12 連続スイープ 1941 #20: ❤️ (0341 #2) と同じく
+          // superLikes だけでは行を新規追加しない。別タブで付けた自分の
+          // スーパーいいねが reacted: false の行として追加されると、
+          // 長押しでサーバー側トグル削除になり表示と逆転する。
+          return prev;
         });
       }
     };
@@ -611,6 +629,8 @@ function PostCard({
     } finally {
       repostBusyRef.current = false;
     }
+    // 2026-12-12 連続スイープ 1941 #1: 成功時のみ親の posts を更新する。
+    onRepostChange?.(!prev, post);
     // 通知は /api/posts/[id]/repost 側(サーバー)で保存 + プッシュ済み。
     // 以前はここでも emit しており、二重に通知が届くことがあった。
   };
@@ -709,6 +729,7 @@ function PostCard({
       playUiSound("react");
       // 2026-12-08 1141 #4: 成功したときだけ親へ通知する (失敗時はローカルを戻すだけ)。
       onLikeChange?.(!wasLiked, post);
+      onReactionChange?.("❤️", !wasLiked, post);
       // 通知は /api/posts/[id]/reaction 側(サーバー)で保存 + プッシュ済み
     } catch (e: any) {
       // 2026-11-22 日次 #9: 失敗時に無言で戻さない。
@@ -758,6 +779,7 @@ function PostCard({
         throw err;
       }
       playUiSound("react");
+      onReactionChange?.("super:❤️", !wasSuper, post);
     } catch (e: any) {
       // 2026-11-29 連続スイープ 1941 #17: toggleLike と同じく、投稿が
       // 削除済み (404) のときはアラートを出さず表示だけ元に戻す。
@@ -1327,7 +1349,15 @@ function PostCard({
                 <span> の引用：引用先の画像は削除されました</span>
               </div>
             )}
-            {livePoll && <PollDisplay poll={livePoll} />}
+            {livePoll && (
+              <PollDisplay
+                poll={livePoll}
+                onVote={(poll) => {
+                  setLivePoll(poll);
+                  onPollChange?.(poll, post);
+                }}
+              />
+            )}
             {displayImages.length > 0 && <PostImages images={displayImages} meta={displayMeta} />}
             {/* P1-9: 編集中は画像の追加/削除と公開範囲の変更、保存/キャンセルをここに出す */}
             {editing && (
@@ -1422,6 +1452,16 @@ function PostCard({
                   {detailDateTime}
                 </div>
                 <div className="mt-3 py-3 border-y border-app flex flex-wrap items-center gap-x-5 gap-y-1 text-[15px]">
+                  {/* 2026-12-12 連続スイープ 0341 #9: large の件数行に返信件数を出す
+                      (X と同じく返信を先頭に)。replyCount は post._count.replies 由来の
+                      state で、post:counts の replies 配信でも更新される。0 件のときは出さない。
+                      返信一覧は下に並ぶため件数は数値のみ (一覧モーダルは付けない)。 */}
+                  {replyCount > 0 && (
+                    <span className="inline-flex items-baseline gap-1">
+                      <span className="font-bold text-primary tabular-nums">{formatCount(replyCount)}</span>
+                      <span className="text-muted">件の返信</span>
+                    </span>
+                  )}
                   <span className="inline-flex items-baseline gap-1">
                     <PostEngagementDetails postId={post.id} initialTab="reposts" count={rpCount} className="font-bold text-primary" />
                     <span className="text-muted">件のリポスト</span>
@@ -1493,6 +1533,7 @@ function PostCard({
                 onPointerDown={(e) => lpLike.start(e)}
                 onPointerUp={lpLike.cancel}
                 onPointerLeave={lpLike.cancel}
+                onPointerCancel={lpLike.cancel}
                 onContextMenu={(e) => e.preventDefault()}
                 title={isSuperLiked ? "スーパーいいね済み（長押しで解除）" : "長押しでスーパーいいね"}
                 className={`like-btn icon-action hover:text-[var(--action-like)] ${isSuperLiked ? "text-amber-500 super-liked" : isLiked ? "text-[var(--action-like)]" : ""} ${justLiked ? "just-liked" : ""} ${lpLike.pressing ? "scale-125" : ""}`} style={{ "--hover-bg": "var(--action-like-bg)", "--like-color": "var(--action-like)" } as React.CSSProperties}>
@@ -1621,7 +1662,8 @@ type PostCardProps = Parameters<typeof PostCard>[0];
 // - index: 入場アニメーションの遅延 (--enter-delay) にしか使わず、
 //   マウント後に変わっても見た目は変わらない。
 // - コールバック類 (onDelete/onTogglePin/onNotInterested/
-//   onBookmarkChange/onPosted): 呼び出し側は安定した useCallback か
+//   onBookmarkChange/onLikeChange/onReactionChange/onRepostChange/
+//   onPollChange/onPosted): 呼び出し側は安定した useCallback か
 //   `() => mutate()` / `() => handleX(p)` で、意味は post に紐づく。
 //   post 参照が変われば再描画するため、置き換わった post に対する
 //   新しいクロージャは必ず拾われる。session の変化は useSession 経由

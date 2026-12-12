@@ -4,10 +4,12 @@
 // 「**」がそのまま見えていた。ここで描画する。
 // dangerouslySetInnerHTML は使わない(React要素だけを返すため、AI出力中の
 // <script> や javascript: リンクが実行される心配がない)。
-// 対応: 見出し(#-###)・太字・斜体・打ち消し・インラインコード・リンク・
-// 箇条書き・番号付きリスト(ネスト可)・引用・水平線・表・段落内改行。
+// 対応: 見出し(#-######)・太字・斜体・打ち消し・インラインコード・リンク・
+// 画像・脚注・タスクリスト・箇条書き・番号付きリスト(ネスト可)・引用・
+// 水平線・表・段落内改行。
 import type { ReactNode } from "react";
 import React from "react";
+import { isAllowedPostImageUrl } from "./imagekitUrl";
 
 // ---------- インライン ----------
 
@@ -23,7 +25,9 @@ type InlineNode =
   | { kind: "italic"; children: InlineNode[] }
   | { kind: "strike"; children: InlineNode[] }
   | { kind: "code"; text: string }
-  | { kind: "link"; text: string; href: string };
+  | { kind: "link"; text: string; href: string }
+  | { kind: "image"; alt: string; src: string }
+  | { kind: "footnoteRef"; label: string };
 
 // リストのネスト深さ上限 (2026-12-11 連続スイープ 1741 #6)。
 // parseList はインデントが深くなるたび再帰するため、深いネストの箇条書きで
@@ -31,6 +35,87 @@ type InlineNode =
 // なる。引用の MAX_QUOTE_DEPTH と同じ 10段で打ち切り、それより深い項目は
 // 親の項目へ平文で追記する。
 const MAX_LIST_DEPTH = 10;
+
+// ---------- 記事単位の描画状態 (2026-12-11 wiki改善第1波 レンダラ班) ----------
+// renderAiMarkdown は同期的に1記事分を描き切るため、トップレベル呼び出し
+// (depth === 0) で初期化し、引用の再帰呼び出しでは共有する。
+// 画像は1記事20枚まで (それ以上はリンク扱いにする)。
+const MAX_IMAGES_PER_ARTICLE = 20;
+let articleImageCount = 0;
+let articleFootnoteDefs = new Map<string, string>();
+let articleHeadingState: { used: Map<string, number>; seq: number } = {
+  used: new Map(),
+  seq: 0,
+};
+
+// 脚注定義 `[^n]: テキスト` を行から抜き出す。フェンス内は対象外。
+// 重複定義は最初のものを採用し、定義行自体は本文から除く。
+function extractFootnoteDefs(lines: string[]): { lines: string[]; defs: Map<string, string> } {
+  const defs = new Map<string, string>();
+  const kept: string[] = [];
+  let inFence = false;
+  for (const line of lines) {
+    if (/^```/.test(line)) inFence = !inFence;
+    if (!inFence) {
+      const m = /^\[\^([^\]]+)\]:\s*(.*)$/.exec(line);
+      if (m) {
+        if (!defs.has(m[1])) defs.set(m[1], m[2]);
+        continue;
+      }
+    }
+    kept.push(line);
+  }
+  return { lines: kept, defs };
+}
+
+// 見出しテキストを slug 化する (英小文字・数字・ハイフンのみ)。
+// 日本語のみ等で空になる場合は "" を返す (呼び出し側が h-<連番> にする)。
+function slugifyHeadingText(plain: string): string {
+  return plain
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/-{2,}/g, "-")
+    .replace(/^-+|-+$/g, "");
+}
+
+// 見出し id を採番する。同一記事内の重複には -2・-3 を付ける。
+function nextHeadingId(
+  plain: string,
+  state: { used: Map<string, number>; seq: number }
+): string {
+  state.seq += 1;
+  // slug に英字が1つも無い場合 (日本語のみ・数字のみ等) は h-<連番> にする。
+  // 数字だけの id ("1" 等) は意味が無く、CSSセレクタでも扱いづらいため。
+  const slug = slugifyHeadingText(plain);
+  const base = slug && /[a-z]/.test(slug) ? slug : `h-${state.seq}`;
+  const count = (state.used.get(base) ?? 0) + 1;
+  state.used.set(base, count);
+  return count === 1 ? base : `${base}-${count}`;
+}
+
+// 目次用: Markdown文字列から見出し一覧を抜き出す (wiki改善第1波)。
+// renderAiMarkdown と同じ slug 化・重複採番規則を使うため、返る id は
+// 描画される見出しの id と一致する (引用内・フェンス内の見出しを除く)。
+// 見出しテキストはインライン記法を除去した素テキストにする。
+export function extractMarkdownHeadings(
+  content: string
+): { level: number; text: string; id: string }[] {
+  const state = { used: new Map<string, number>(), seq: 0 };
+  const out: { level: number; text: string; id: string }[] = [];
+  let inFence = false;
+  for (const line of content.replace(/\r\n?/g, "\n").split("\n")) {
+    if (/^```/.test(line)) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence) continue;
+    const m = /^(#{1,6})\s+(.+?)\s*#*\s*$/.exec(line);
+    if (!m) continue;
+    const text = stripAiMarkdown(m[2]);
+    out.push({ level: m[1].length, text, id: nextHeadingId(text, state) });
+  }
+  return out;
+}
 
 const MAX_LINK_LENGTH = 2048;
 
@@ -108,6 +193,51 @@ function parseInline(text: string): InlineNode[] {
         nodes.push({ kind: "code", text: text.slice(i + 1, end) });
         i = end + 1;
         continue;
+      }
+    }
+    // 画像 ![alt](url) (2026-12-11 wiki改善第1波)。
+    // URL判定は isSafeLink と同じ (https/httpのみ・userinfo付きは弾く・
+    // //始まりは弾く・相対パス許可)。data: URL は isSafeLink が false を
+    // 返すため描画しない。1記事20枚を超えた分はリンク扱いにする。
+    // 2026-12-12 連続スイープ 0941 #1: isSafeLink は任意の https ホストを
+    // 通すため、allowlist 外のホストはトラッキングピクセルになる。
+    // 画像として描画するのは isAllowedPostImageUrl (ImageKit＋Giphy) を
+    // 通った URL だけにし、通らない URL は20枚超と同じくリンク扱いに
+    // 落とす。相対パス画像もリンク扱いに落ちるが、Wiki・AI回答の正規の
+    // 画像は ImageKit 絶対 URL のため影響なし。
+    if (text.startsWith("![", i)) {
+      const closeBracket = text.indexOf("]", i + 2);
+      if (closeBracket >= i + 2 && text[closeBracket + 1] === "(") {
+        const closeParen = text.indexOf(")", closeBracket + 2);
+        if (closeParen > closeBracket + 2) {
+          const src = text.slice(closeBracket + 2, closeParen).trim();
+          const alt = text.slice(i + 2, closeBracket);
+          if (isSafeLink(src)) {
+            flush();
+            if (isAllowedPostImageUrl(src) && articleImageCount < MAX_IMAGES_PER_ARTICLE) {
+              articleImageCount++;
+              nodes.push({ kind: "image", alt, src });
+            } else {
+              nodes.push({ kind: "link", text: alt || src, href: src });
+            }
+            i = closeParen + 1;
+            continue;
+          }
+        }
+      }
+    }
+    // 脚注参照 [^n] (2026-12-11 wiki改善第1波)。
+    // 定義があるものだけ上付きリンクにし、定義のない参照は素テキストのまま残す。
+    if (text.startsWith("[^", i)) {
+      const closeBracket = text.indexOf("]", i + 2);
+      if (closeBracket > i + 2) {
+        const label = text.slice(i + 2, closeBracket);
+        if (!/[\s\]]/.test(label) && articleFootnoteDefs.has(label)) {
+          flush();
+          nodes.push({ kind: "footnoteRef", label });
+          i = closeBracket + 1;
+          continue;
+        }
       }
     }
     // リンク [text](url)
@@ -201,6 +331,24 @@ function renderInlineNodes(nodes: InlineNode[], keyPrefix: string): ReactNode[] 
             {n.text}
           </code>
         );
+      case "image":
+        return (
+          <img
+            key={key}
+            src={n.src}
+            alt={n.alt}
+            loading="lazy"
+            className="my-2 max-w-full rounded-lg border border-app"
+          />
+        );
+      case "footnoteRef":
+        return (
+          <sup key={key}>
+            <a href={`#fn-${n.label}`} className="text-accent text-xs">
+              {n.label}
+            </a>
+          </sup>
+        );
       case "link": {
         const external = /^https?:\/\//i.test(n.href);
         return (
@@ -236,7 +384,7 @@ export function stripAiMarkdown(text: string): string {
     // 斜体 _..._ (前後が空白・括弧・文頭/文末のものだけ。snake_case は残す)
     .replace(/(^|[\s(「『（])_([^_\n]+)_(?=$|[\s)。.！？!?,。、」』）])/g, "$1$2")
     .replace(/`([^`]*)`/g, "$1")
-    .replace(/^#{1,3}\s+/gm, "")
+    .replace(/^#{1,6}\s+/gm, "")
     .replace(/^\s*>\s?/gm, "")
     .replace(/^\s*([-*+]|\d+[.)])\s+/gm, "")
     .replace(/^\s*(-{3,}|\*{3,}|_{3,})\s*$/gm, "")
@@ -248,7 +396,7 @@ export function stripAiMarkdown(text: string): string {
 // ---------- ブロック ----------
 
 function isBlockStart(line: string, nextLine?: string): boolean {
-  if (/^(#{1,3})\s+\S/.test(line)) return true;
+  if (/^(#{1,6})\s+\S/.test(line)) return true;
   if (/^\s*(-{3,}|\*{3,}|_{3,})\s*$/.test(line)) return true;
   if (/^```/.test(line)) return true;
   if (/^\s*>/.test(line)) return true;
@@ -337,6 +485,9 @@ function parseTable(lines: string[], start: number, key: string): ParsedTable | 
 interface ListItem {
   text: string;
   nested?: ReactNode;
+  // タスクリスト項目の場合のみ設定 (2026-12-11 wiki改善第1波)。
+  // undefined = 通常の項目、true/false = [x]/[ ] のチェック状態。
+  taskChecked?: boolean;
 }
 
 function parseList(
@@ -382,7 +533,13 @@ function parseList(
       i = nested.next;
       continue;
     }
-    items.push({ text: m[3] });
+    // タスクリスト `- [ ]` / `- [x]` / `- [X]` (2026-12-11 wiki改善第1波)。
+    const taskMatch = /^\[([ xX])\]\s+(.*)$/.exec(m[3]);
+    if (taskMatch) {
+      items.push({ text: taskMatch[2], taskChecked: taskMatch[1] !== " " });
+    } else {
+      items.push({ text: m[3] });
+    }
     i++;
   }
   const ListTag = ordered ? "ol" : "ul";
@@ -391,7 +548,21 @@ function parseList(
     node: (
       <ListTag key={keyPrefix} className={listClass}>
         {items.map((item, idx) => (
-          <li key={idx} className="leading-7 break-words">
+          <li
+            key={idx}
+            className="leading-6 break-words"
+            style={item.taskChecked !== undefined ? { listStyleType: "none" } : undefined}
+          >
+            {item.taskChecked !== undefined && (
+              <input
+                type="checkbox"
+                disabled
+                readOnly
+                checked={item.taskChecked}
+                className="checkbox-custom"
+                style={{ marginRight: 6, verticalAlign: "middle" }}
+              />
+            )}
             {renderInlineNodes(parseInline(item.text), `${keyPrefix}-i${idx}`)}
             {item.nested}
           </li>
@@ -405,10 +576,21 @@ function parseList(
 // AI回答のMarkdown文字列をReact要素に変換する。
 // depth は引用の再帰深さ (外部からは指定しない。既定 0)。
 export function renderAiMarkdown(content: string, depth = 0): ReactNode {
-  const lines = content
+  const rawLines = content
     .replace(/\r\n?/g, "\n")
     .split("\n")
     .map((l) => l.replace(/^\t/, "  "));
+  // 記事単位の状態はトップレベル呼び出しで初期化する (2026-12-11 wiki改善第1波)。
+  // 脚注定義行はここで抜き出し、本文の段落として描画しない。
+  let lines = rawLines;
+  if (depth === 0) {
+    articleImageCount = 0;
+    articleFootnoteDefs = new Map();
+    articleHeadingState = { used: new Map(), seq: 0 };
+    const extracted = extractFootnoteDefs(rawLines);
+    lines = extracted.lines;
+    articleFootnoteDefs = extracted.defs;
+  }
   const blocks: ReactNode[] = [];
   let i = 0;
   let key = 0;
@@ -419,27 +601,56 @@ export function renderAiMarkdown(content: string, depth = 0): ReactNode {
       i++;
       continue;
     }
-    const heading = /^(#{1,3})\s+(.+?)\s*#*\s*$/.exec(line);
+    const heading = /^(#{1,6})\s+(.+?)\s*#*\s*$/.exec(line);
     if (heading) {
       const level = heading[1].length;
+      // 見出し id は extractMarkdownHeadings と同じ規則で採番する
+      // (2026-12-11 wiki改善第1波: 目次用)。
+      const id = nextHeadingId(stripAiMarkdown(heading[2]), articleHeadingState);
       const children = renderInlineNodes(parseInline(heading[2]), nextKey());
       if (level === 1) {
         blocks.push(
-          <h1 key={nextKey()} className="text-lg font-bold mt-3 mb-1.5 leading-7">
+          <h1 key={nextKey()} id={id} className="text-xl font-bold mt-3 mb-1.5 leading-6">
             {children}
           </h1>
         );
       } else if (level === 2) {
         blocks.push(
-          <h2 key={nextKey()} className="text-base font-bold mt-3 mb-1 leading-7">
+          <h2
+            key={nextKey()}
+            id={id}
+            className="text-lg font-bold mt-3 mb-1 leading-6 border-b border-app pb-1"
+          >
             {children}
           </h2>
         );
-      } else {
+      } else if (level === 3) {
         blocks.push(
-          <h3 key={nextKey()} className="text-sm font-bold mt-2 mb-1 leading-6">
+          <h3 key={nextKey()} id={id} className="text-base font-bold mt-2 mb-1 leading-6">
             {children}
           </h3>
+        );
+      } else if (level === 4) {
+        blocks.push(
+          <h4 key={nextKey()} id={id} className="text-sm font-bold mt-2 mb-1 leading-6">
+            {children}
+          </h4>
+        );
+      } else if (level === 5) {
+        blocks.push(
+          <h5 key={nextKey()} id={id} className="text-sm font-semibold mt-2 mb-1 leading-6">
+            {children}
+          </h5>
+        );
+      } else {
+        blocks.push(
+          <h6
+            key={nextKey()}
+            id={id}
+            className="text-xs font-bold mt-2 mb-1 leading-6 text-secondary"
+          >
+            {children}
+          </h6>
         );
       }
       i++;
@@ -493,7 +704,7 @@ export function renderAiMarkdown(content: string, depth = 0): ReactNode {
           className="border-l-2 border-accent/60 pl-3 my-1.5 text-muted"
         >
           {depth + 1 >= MAX_QUOTE_DEPTH ? (
-            <p className="my-1.5 leading-7 break-words">
+            <p className="my-1.5 leading-6 break-words">
               {renderInlineNodes(parseInline(inner.replace(/\n/g, " ")), nextKey())}
             </p>
           ) : (
@@ -523,7 +734,7 @@ export function renderAiMarkdown(content: string, depth = 0): ReactNode {
       i++;
     }
     blocks.push(
-      <p key={nextKey()} className="my-1.5 leading-7 break-words">
+      <p key={nextKey()} className="my-1.5 leading-6 break-words">
         {buf.map((l, li) => (
           <React.Fragment key={li}>
             {li > 0 && <br />}
@@ -531,6 +742,21 @@ export function renderAiMarkdown(content: string, depth = 0): ReactNode {
           </React.Fragment>
         ))}
       </p>
+    );
+  }
+  // 脚注一覧 (2026-12-11 wiki改善第1波)。定義順に記事末尾へ集める。
+  if (depth === 0 && articleFootnoteDefs.size > 0) {
+    blocks.push(
+      <div key={nextKey()} className="mt-4 border-t border-app pt-2 text-xs">
+        <ol className="list-none space-y-1">
+          {[...articleFootnoteDefs.entries()].map(([label, defText]) => (
+            <li key={label} id={`fn-${label}`} className="break-words">
+              <span className="font-bold">[{label}] </span>
+              {renderInlineNodes(parseInline(defText), `${nextKey()}-fn-${label}`)}
+            </li>
+          ))}
+        </ol>
+      </div>
     );
   }
   return <>{blocks}</>;

@@ -161,6 +161,22 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     }
   }
 
+  // 2026-12-12 日次 #2 (通知班): @everyone/@here の転送も通常送信と
+  // 同じレート制限 (サーバー・送信者ごとに 10 分に 5 回まで)。
+  // 転送メッセージ作成前に弾く。
+  {
+    const rlLower = content.toLowerCase();
+    const rlUsesSpecial =
+      /(^|[^a-z0-9_])@everyone(?![a-z0-9_])/.test(rlLower) || /(^|[^a-z0-9_])@here(?![a-z0-9_])/.test(rlLower);
+    if (
+      rlUsesSpecial &&
+      (await canUseSpecialMention(target.serverId, me, target.server.ownerId)) &&
+      isRateLimited(`special-mention:${target.serverId}:${me}`, 5, 10 * 60_000)
+    ) {
+      return NextResponse.json({ error: "全体メンションは10分に5回までです。少し待ってください" }, { status: 429 });
+    }
+  }
+
   const msg = await prisma.channelMessage.create({
     data: {
       content,
@@ -221,7 +237,11 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     }
   }
   // @everyone / @here は権限のある人のみ。@here はオンライン中のメンバーだけが対象
+  // 2026-12-12 日次 #2 (通知班): 権限チェック済みの全体送信は後段の
+  // 20 人上限を外す (isSpecialMention)。ロール・個別メンションは 20 人のまま。
+  let isSpecialMention = false;
   if ((usesEveryone || usesHere) && audience && (await canUseSpecialMention(target.serverId, me, audience.ownerId))) {
+    isSpecialMention = true;
     const isOnline = (id: string) => !!(global as any)._presenceControl?.isOnline?.(id);
     for (const id of audienceIds) if (usesEveryone || isOnline(id)) candidateIds.add(id);
   }
@@ -254,7 +274,8 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   if (mentionedTargets.length > 0) {
     // 2026-11-22 0741 #13: 1件の転送のメンション通知は最大20人まで
     // （通常送信・投稿と同じ）。
-    mentionedTargets = mentionedTargets.slice(0, 20);
+    // 2026-12-12 日次 #2 (通知班): @everyone/@here だけ上限を外す。
+    if (!isSpecialMention) mentionedTargets = mentionedTargets.slice(0, 20);
     await prisma.notification.createMany({
       data: mentionedTargets.map((u) => ({
         type: "mention",
@@ -267,33 +288,42 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
         preview,
       })),
     });
-    await Promise.all(
-      mentionedTargets.map((u) =>
-        prisma.mentionReadState.upsert({
-          where: { userId_channelId: { userId: u.id, channelId: targetChannelId } },
-          update: { count: { increment: 1 }, read: false, lastSeenAt: new Date(), serverId: target.serverId },
-          create: { userId: u.id, channelId: targetChannelId, serverId: target.serverId, count: 1, read: false, lastSeenAt: new Date() },
-        })
-      )
-    );
-    await Promise.all(
-      mentionedTargets.map((u) =>
-        pushNotification({
-          recipientId: u.id,
-          type: "mention",
-          actorId: me,
-          actor,
-          entityId: targetChannelId,
-          serverId: target.serverId,
-          // 2026-12-09 連続スイープ 1541 #2: バナー／OS通知タップでも
-          // 該当メッセージへ直行できるよう、DB 行と同じ messageId を
-          // ペイロードに載せる（通常送信の 0741 #1 と同じ形）。
-          messageId: msg.id,
-          contextLabel,
-          preview,
-        })
-      )
-    );
+    // 2026-12-12 日次 #2 (通知班): @everyone の 500 件ファンアウトを
+    // 100 件ずつチャンク化 (一斉発行の瞬間負荷を抑える)。
+    for (let ci = 0; ci < mentionedTargets.length; ci += 100) {
+      const chunk = mentionedTargets.slice(ci, ci + 100);
+      await Promise.all(
+        chunk.map((u) =>
+          prisma.mentionReadState.upsert({
+            where: { userId_channelId: { userId: u.id, channelId: targetChannelId } },
+            update: { count: { increment: 1 }, read: false, lastSeenAt: new Date(), serverId: target.serverId },
+            create: { userId: u.id, channelId: targetChannelId, serverId: target.serverId, count: 1, read: false, lastSeenAt: new Date() },
+          })
+        )
+      );
+    }
+    // 2026-12-12 日次 #2 (通知班): 100 件ずつチャンク化。
+    for (let ci = 0; ci < mentionedTargets.length; ci += 100) {
+      const chunk = mentionedTargets.slice(ci, ci + 100);
+      await Promise.all(
+        chunk.map((u) =>
+          pushNotification({
+            recipientId: u.id,
+            type: "mention",
+            actorId: me,
+            actor,
+            entityId: targetChannelId,
+            serverId: target.serverId,
+            // 2026-12-09 連続スイープ 1541 #2: バナー／OS通知タップでも
+            // 該当メッセージへ直行できるよう、DB 行と同じ messageId を
+            // ペイロードに載せる（通常送信の 0741 #1 と同じ形）。
+            messageId: msg.id,
+            contextLabel,
+            preview,
+          })
+        )
+      );
+    }
   }
   // 2026-11-28 0741 #8: 転送にも平文のバナー通知を送る (通常送信と同じ)。
   // メンション対象者は除外し、ブロック/ミュート・チャンネル/サーバーの

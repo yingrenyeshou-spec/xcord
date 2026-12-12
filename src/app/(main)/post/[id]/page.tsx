@@ -68,6 +68,15 @@ export default function PostThreadPage() {
         }
       })
       .catch(() => {});
+    // 2026-12-12 連続スイープ 0741 #1: 親投稿を開いたら、その投稿への
+    // 返信グループも既読化する。read-states の postIds 分岐はあったが
+    // 呼び出し元がどこにも無く、返信を読んでも未読バッジが残り続けた。
+    // 自分の投稿でなければ対象行が無いため何も起きない。
+    fetch("/api/read-states", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ postIds: [post.id] }),
+    }).catch(() => {});
   }, [post?.id]);
   // 2026-11-21 B8 #1: ライブ返信の表示可否判定に使う設定
   // （ホームの newPostFilterRef と同じ SWR キー。キャッシュは共有されるため取得は増えない）。
@@ -122,6 +131,10 @@ export default function PostThreadPage() {
   // onReply の replyToUsername 解決と onUpdated の対象判定に使う。
   const threadPostIdsRef = useRef(new Set<string>());
   const threadAuthorByIdRef = useRef(new Map<string, any>());
+  // 2026-12-12 連続スイープ 0341 #7: onRepostRemoved のガード用。
+  // 詳細 GET は repostId を返さないため、スレッド内に自分がリポストした
+  // 行があるかどうかだけを覚える (下の useEffect で更新)。
+  const threadHasRepostedRef = useRef(false);
   useEffect(() => {
     const ids = new Set<string>();
     const authors = new Map<string, any>();
@@ -137,6 +150,15 @@ export default function PostThreadPage() {
     for (const r of extraReplies) addPost(r);
     threadPostIdsRef.current = ids;
     threadAuthorByIdRef.current = authors;
+    // 2026-12-12 連続スイープ 0341 #7: スレッド内のいずれかの行を自分が
+    // リポストしているかどうか (onRepostRemoved は repostId しか載らず、
+    // 詳細 GET は repostId を返さないため、該当行の特定はできない。
+    // 自分のリポスト行が無ければ無関係な解除のため再取得しない)。
+    threadHasRepostedRef.current =
+      !!post?.reposted ||
+      (post?.ancestors || []).some((a: any) => a.reposted) ||
+      (post?.replies || []).some((r: any) => r.reposted) ||
+      extraReplies.some((r: any) => r.reposted);
   }, [post, extraReplies]);
   // 2026-11-21 B8 #6: 深い階層の返信の追加ページング用。
   // childCursors[親ID] = 次ページのカーソル（`ISO|id`）。null は読み切り。
@@ -256,15 +278,34 @@ export default function PostThreadPage() {
       }
       mutate();
     };
+    // 2026-12-12 連続スイープ 0341 #7: 他タブでのリポスト解除を反映する。
+    // ペイロードは { repostId } のみで、詳細 GET は repostId を返さないため
+    // 該当行を特定できない。スレッド内に自分がリポストした行があるときだけ
+    // SWR を再取得する (reposted が false に戻り、PostCard の同期 effect で
+    // 主投稿・祖先・先頭 100 件の返信の表示が落ちる)。自分のリポスト行が
+    // 無ければ無関係な解除のため何もしない (全解除イベントで重い詳細 GET を
+    // 叩かないようにする)。リポスト解除は削除より先に DB 反映されてから配信
+    // されるため、再取得では新しい reposted が返る。
+    // 注意: 先頭 100 件超の返信 (extraReplies) は mutate() では更新されない
+    // ため、その中の自分のリポスト行だけは再読込まで残る (repostId が無い
+    // ため該当行を特定できない)。
+    const onRepostRemoved = (payload: any) => {
+      const removedId = typeof payload === "string" ? payload : payload?.repostId;
+      if (!removedId) return;
+      if (!threadHasRepostedRef.current) return;
+      mutate();
+    };
     s.on("post:deleted", onDeleted);
     s.on("post:updated", onUpdated);
     s.on("post:reply", onReply);
     s.on("post:visibility-narrowed", onVisibilityNarrowed);
+    s.on("post:repost-removed", onRepostRemoved);
     return () => {
       s.off("post:deleted", onDeleted);
       s.off("post:updated", onUpdated);
       s.off("post:reply", onReply);
       s.off("post:visibility-narrowed", onVisibilityNarrowed);
+      s.off("post:repost-removed", onRepostRemoved);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [postId, session?.user?.id]);

@@ -19,6 +19,7 @@ import LoadingScreen from "@/components/LoadingScreen";
 import ProfileSocialLinks from "@/components/ProfileSocialLinks";
 import { EmptyState, StreakBadge, pickLoadingQuip } from "@/components/SiteCraft";
 import ListsSection from "@/components/ListsSection";
+import PublicListsSection from "@/components/PublicListsSection";
 import HighlightsSection from "@/components/HighlightsSection";
 import { optimizedImageUrl, isAllowedPostImageUrl } from "@/lib/imagekitUrl";
 import { getAttachmentKind } from "@/lib/attachments";
@@ -125,9 +126,15 @@ export default function ProfilePage() {
   const [loadingMore, setLoadingMore] = useState(false);
   const [hasMorePosts, setHasMorePosts] = useState(true);
   const [hasMoreMedia, setHasMoreMedia] = useState(true);
+  // 2026-12-12 連続スイープ 2341 #9: 「もっと見る」の世代トークン
+  // (ProfileFollowListPage と同じ方式)。飛行中にタブ／ユーザーが
+  // 変わったら旧一覧の応答を破棄する。
+  const loadGenRef = useRef(0);
   useEffect(() => {
+    loadGenRef.current++;
     setExtraPosts([]);
     setExtraMedia([]);
+    setLoadingMore(false);
     setHasMorePosts(true);
     setHasMoreMedia(true);
   }, [tab, username]);
@@ -135,8 +142,10 @@ export default function ProfilePage() {
   // setTab の前に消す。useEffect（描画後）での消去だけだと、切替直後の
   // 1レンダーだけ前タブの「もっと見る」分が新タブの下にチラついた。
   const switchTab = (next: "posts" | "replies" | "likes" | "media") => {
+    loadGenRef.current++;
     setExtraPosts([]);
     setExtraMedia([]);
+    setLoadingMore(false);
     setTab(next);
   };
   useEffect(() => {
@@ -157,15 +166,44 @@ export default function ProfilePage() {
   // API エラー時 ({ error }) は空配列にし、スプレッドで落ちないようにする。
   const postsList: any[] = Array.isArray(posts) ? posts : (posts?.posts ?? []);
   const showMorePosts = !!postsList && postsList.length > 0 && hasMorePosts;
+  // 2026-12-12 連続スイープ 2341 #16: 境界ずれで先頭ページと追加ページが
+  // 重なっても描画時に dedup する (リポスト行は repostId 単位)。
+  const visiblePosts: any[] = (() => {
+    const seen = new Set<string>();
+    return [...(postsList || []), ...extraPosts].filter((p: any) => {
+      const key = p.repostId ? `rp-${p.repostId}` : p.id;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+  })();
   // 2026-11-22 1541 #17: メディアタブは { posts, hasMore } を返す
   // (サーバー駆動の hasMore)。旧形式の配列のまま返る場合も両対応する。
   const mediaItems: any[] = Array.isArray(mediaPosts) ? mediaPosts : (mediaPosts?.posts ?? []);
+  // 2341 #16: メディアも描画時 dedup (投稿と同じ)。
+  const visibleMedia: any[] = (() => {
+    const seen = new Set<string>();
+    return [...mediaItems, ...extraMedia].filter((p: any) => {
+      if (seen.has(p.id)) return false;
+      seen.add(p.id);
+      return true;
+    });
+  })();
 
   // 2026-12-09 連続スイープ 1941 #16: onDeleted / onUpdated の絞り込み用。
   // ソケットハンドラは useEffect([]) で登録されるため、表示中の一覧の投稿 ID と
   // プロフィール作者 ID を ref 経由で読む (一覧 ID にはリポスト行の repostId も入れる)。
   const profileUserIdRef = useRef<string | null>(null);
   const profilePostIdsRef = useRef(new Set<string>());
+  // 2026-12-12 連続スイープ 0341 #8: onNew のタブ／作者判定用。
+  // ソケットハンドラは useEffect([]) で登録されるため、現在のタブと
+  // プロフィールの username を ref 経由で読む。
+  const tabRef = useRef(tab);
+  tabRef.current = tab;
+  const profileUsernameRef = useRef(username);
+  // 2026-12-12 連続スイープ 2341 #17: 遷移直後の描画で即座に更新し、
+  // 飛行中だった旧ユーザー向け応答の適用判定に使う。
+  profileUsernameRef.current = username;
   useEffect(() => {
     profileUserIdRef.current = user?.id ?? null;
   }, [user?.id]);
@@ -195,10 +233,12 @@ export default function ProfilePage() {
     const cursor = tab === "posts" ? last._sortAt || last.createdAt : tab === "likes" ? last.likedAt || last.createdAt : last.createdAt;
     const cursorId = tab === "posts" ? last.repostId || last.id : tab === "likes" ? last.likeReactionId || last.id : last.id;
     if (!cursor) return;
+    const gen = loadGenRef.current;
     setLoadingMore(true);
     try {
       const scope = tab === "likes" ? "likes" : tab === "replies" ? "replies" : "user";
       const data = await fetcher(`/api/posts?scope=${scope}&userId=${user.id}&cursor=${encodeURIComponent(cursor)}${cursorId ? `&cursorId=${encodeURIComponent(cursorId)}` : ""}`);
+      if (gen !== loadGenRef.current) return;
       const list = Array.isArray(data) ? data : (data?.posts ?? []);
       setExtraPosts((prev) => {
         const existing = new Set([...(postsList || []), ...prev].map((p: any) => (p.repostId ? `rp-${p.repostId}` : p.id)));
@@ -210,7 +250,7 @@ export default function ProfilePage() {
       // 2026-11-20 07:41 #5: 追加読み込みの失敗時は hasMore を変えず、
       // 「もっと見る」を残して再試行できるようにする。
     } finally {
-      setLoadingMore(false);
+      if (gen === loadGenRef.current) setLoadingMore(false);
     }
   };
 
@@ -219,9 +259,11 @@ export default function ProfilePage() {
     const all = [...mediaItems, ...extraMedia];
     const last = all[all.length - 1];
     if (!last?.createdAt) return;
+    const gen = loadGenRef.current;
     setLoadingMore(true);
     try {
       const data = await fetcher(`/api/posts?scope=media&userId=${user.id}&cursor=${encodeURIComponent(last.createdAt)}&cursorId=${encodeURIComponent(last.id)}`);
+      if (gen !== loadGenRef.current) return;
       const list = Array.isArray(data) ? data : (data?.posts ?? []);
       setExtraMedia((prev) => {
         const existing = new Set([...mediaItems, ...prev].map((p: any) => p.id));
@@ -232,7 +274,7 @@ export default function ProfilePage() {
     } catch {
       // 2026-11-20 07:41 #5: loadMorePosts と同じく、失敗時は再試行可能にする。
     } finally {
-      setLoadingMore(false);
+      if (gen === loadGenRef.current) setLoadingMore(false);
     }
   };
   const { data: friendStatus, mutate: mutateFriend } = useSWR(
@@ -248,10 +290,13 @@ export default function ProfilePage() {
   // ページ再読込まで押せなくなった (同ファイルの他トグルは try/finally 済み)。
   const togglePin = async (postId: string) => {
     if (pinLoading) return;
+    // 2026-12-12 連続スイープ 2341 #17: 応答適用前に遷移していないか確認する。
+    const targetUsername = username;
     setPinLoading(true);
     try {
       const res = await fetch(`/api/posts/${postId}/pin`, { method: "POST" });
       const data = await res.json().catch(() => ({}));
+      if (profileUsernameRef.current !== targetUsername) return;
       if (res.ok) {
         mutate();
         mutatePinned();
@@ -263,7 +308,7 @@ export default function ProfilePage() {
         alert(data.error);
       }
     } catch {
-      alert("ピン留めに失敗しました。通信を確認してもう一度お試しください");
+      if (profileUsernameRef.current === targetUsername) alert("ピン留めに失敗しました。通信を確認してもう一度お試しください");
     } finally {
       setPinLoading(false);
     }
@@ -316,8 +361,92 @@ export default function ProfilePage() {
       // ヘッダーの投稿件数も更新する。
       mutate();
     };
+    // 2026-12-12 連続スイープ 0341 #8: 他タブ／他端末での自分の新規投稿を
+    // ライブで反映する (ホームの onNew と同型だが、プロフィール一覧は SWR
+    // 駆動のため再取得で先頭へ入れる)。作者一致はプロフィールの username
+    // で判定する。表示中のタブに合うものだけ再取得する (いいねタブは対象外)。
+    const onNew = (post: any) => {
+      if (!post?.id) return;
+      const profileUsername = profileUsernameRef.current;
+      const isOwnPost = post.author?.username === profileUsername;
+      const isOwnRepost = post.repostedBy?.username === profileUsername;
+      if (!isOwnPost && !isOwnRepost) return;
+      const tabNow = tabRef.current;
+      // いいねタブは他人の投稿の集合のため、自分の新規投稿は入らない。
+      if (tabNow === "likes") return;
+      if (tabNow === "replies") {
+        // 返信タブは素の返信だけ (自分のリポスト行は投稿タブの対象)。
+        if (!post.parentId || post.repostedBy) return;
+        mutatePosts();
+        mutate();
+        return;
+      }
+      if (tabNow === "media") {
+        // メディアタブは画像付きだけ (scope=media と同じ条件)。
+        const hasMedia = (Array.isArray(post.images) && post.images.length > 0) || !!post.imageUrl;
+        if (!hasMedia) return;
+        mutateMedia();
+        mutate();
+        return;
+      }
+      // 投稿タブ: 素の投稿と自分のリポスト行だけ (素の返信は返信タブの対象)。
+      if (post.parentId && !post.repostedBy) return;
+      mutatePosts();
+      mutate();
+    };
+    // 2026-12-12 連続スイープ 0341 #8: 公開範囲を狭められた投稿を即時反映する
+    // (ホームの onVisibilityNarrowed と同型)。表示中の一覧に含まれる投稿だけ
+    // 対象にし、単一取得でまだ見られるか確認する。見られなければ追加読込分
+    // からも外し、見られるなら一覧の再取得で最新化する。取得失敗時は
+    // fail-open で一覧の再取得だけ行う (0341 #5 と同じ流儀)。
+    const onVisibilityNarrowed = async (payload: any) => {
+      const narrowedId = payload?.postId;
+      if (!narrowedId) return;
+      if (!profilePostIdsRef.current.has(narrowedId)) return;
+      // 2026-12-12 連続スイープ 1941 #8: fetcher は !ok で throw するため
+      // 旧 `fresh.error` 分岐は到達不能で、追加読込分が残っていた。
+      // 403/404 (見えなくなった) のときだけ行を外し、それ以外 (429/5xx/
+      // 通信失敗) は fail-open で残す (ホームの refetchSinglePost と同型)。
+      await fetcher(`/api/posts/${encodeURIComponent(narrowedId)}`).catch((err: any) => {
+        if (err?.status === 403 || err?.status === 404) {
+          setExtraPosts((prev) => prev.filter((p: any) => p.id !== narrowedId));
+          setExtraMedia((prev) => prev.filter((p: any) => p.id !== narrowedId));
+        }
+        return null;
+      });
+      mutatePosts();
+      mutatePinned();
+      mutateMedia();
+    };
+    // 2026-12-12 連続スイープ 0341 #8: 他タブでのリポスト解除を即時反映する
+    // (ホームの onRepostRemoved と同型)。一覧にリポスト行として載っている
+    // ものだけ対象にする。自分の投稿のリポスト行は素の行に戻し (reposted は
+    // false にする)、それ以外のリポスト行は外す。先頭ページは再取得、
+    // 追加読込分はその場で直す。
+    const onRepostRemoved = (payload: any) => {
+      const removedId = typeof payload === "string" ? payload : payload?.repostId;
+      if (!removedId) return;
+      if (!profilePostIdsRef.current.has(removedId)) return;
+      setExtraPosts((prev) =>
+        prev.flatMap((p: any) => {
+          if (p.repostId !== removedId) return [p];
+          if (p.author?.id === profileUserIdRef.current) {
+            const { repostedBy, repostId, ...rest } = p;
+            return [{ ...rest, reposted: false }];
+          }
+          return [];
+        })
+      );
+      setExtraMedia((prev) => prev.filter((p: any) => p.repostId !== removedId));
+      mutatePosts();
+      mutatePinned();
+      mutateMedia();
+    };
     s.on("post:deleted", onDeleted);
     s.on("post:updated", onUpdated);
+    s.on("post:new", onNew);
+    s.on("post:visibility-narrowed", onVisibilityNarrowed);
+    s.on("post:repost-removed", onRepostRemoved);
     // 2026-12-06 連続スイープ 0741 #6: フォロー申請の承認も即時反映する。
     // サーバーは承認時に type: "follow" の通知を送る (follow-requests/[id]) が、
     // 従来は post:deleted／post:updated しか購読せず、開いているプロフィールは
@@ -339,6 +468,9 @@ export default function ProfilePage() {
     return () => {
       s.off("post:deleted", onDeleted);
       s.off("post:updated", onUpdated);
+      s.off("post:new", onNew);
+      s.off("post:visibility-narrowed", onVisibilityNarrowed);
+      s.off("post:repost-removed", onRepostRemoved);
       window.removeEventListener("app:notification", onNotification);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -362,12 +494,15 @@ export default function ProfilePage() {
 
   const toggleFollow = async () => {
     if (followBusy) return;
+    const targetUsername = username;
     setFollowBusy(true);
     try {
-      const res = await fetch(`/api/users/${username}/follow`, { method: "POST" });
+      const res = await fetch(`/api/users/${targetUsername}/follow`, { method: "POST" });
       // 2026-11-23 19:41 #12: 非 JSON の 500 でも alert を出さず未処理の
       // reject になっていた (togglePin と同じ .catch 付きにする)。
       const data = await res.json().catch(() => ({}));
+      // 2341 #17: 遷移後の新ユーザーに旧応答を適用しない。
+      if (profileUsernameRef.current !== targetUsername) return;
       if (res.ok) {
         setFollowing(data.following);
         // サイトの工夫 2026-11-26 Team A: フォローした瞬間だけポップする。
@@ -382,7 +517,7 @@ export default function ProfilePage() {
         mutateFriend();
       } else alert(data.error || "フォローに失敗しました");
     } catch {
-      alert("フォローに失敗しました。通信を確認してもう一度お試しください");
+      if (profileUsernameRef.current === targetUsername) alert("フォローに失敗しました。通信を確認してもう一度お試しください");
     } finally {
       setFollowBusy(false);
     }
@@ -392,16 +527,18 @@ export default function ProfilePage() {
     // 19:41 #6 (追加): 通知ベルは購読の有無で反転するトグル式のため、
     // 連打すると購読→解除と反転して終わる。送信中は再入不可にする。
     if (notifyBusy) return;
+    const targetUsername = username;
     setNotifyBusy(true);
     try {
-      const res = await fetch(`/api/users/${username}/notify-posts`, { method: "POST" });
+      const res = await fetch(`/api/users/${targetUsername}/notify-posts`, { method: "POST" });
       // 2026-11-23 19:41 #12: 非 JSON の 500 でも alert を出さず未処理の
       // reject になっていた (togglePin と同じ .catch 付きにする)。
       const data = await res.json().catch(() => ({}));
+      if (profileUsernameRef.current !== targetUsername) return;
       if (res.ok) setPostNotifySubscribed(data.subscribed);
       else alert(data.error || "通知設定に失敗しました");
     } catch {
-      alert("通知設定の変更に失敗しました。通信を確認してもう一度お試しください");
+      if (profileUsernameRef.current === targetUsername) alert("通知設定の変更に失敗しました。通信を確認してもう一度お試しください");
     } finally {
       setNotifyBusy(false);
     }
@@ -411,17 +548,19 @@ export default function ProfilePage() {
     // 2026-11-23 設定班 0741 #14 / 2341 #2 (同一原因のため1件として修正):
     // try/finally 化し、通信失敗でも friendBusy が戻るようにする。
     if (friendBusy) return;
+    const targetUsername = username;
     setFriendBusy(true);
     try {
-      const res = await fetch(`/api/friends/request/${username}`, {
+      const res = await fetch(`/api/friends/request/${targetUsername}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ message: "" }),
       });
+      if (profileUsernameRef.current !== targetUsername) return;
       if (res.ok) mutateFriend();
       else alert((await res.json().catch(() => ({}))).error || "送信に失敗しました");
     } catch {
-      alert("通信に失敗しました。もう一度お試しください");
+      if (profileUsernameRef.current === targetUsername) alert("通信に失敗しました。もう一度お試しください");
     } finally {
       setFriendBusy(false);
     }
@@ -432,18 +571,21 @@ export default function ProfilePage() {
     // try/finally 化し、通信失敗でも friendBusy が戻るようにする。
     if (friendBusy) return;
     if (!confirm("フレンドを解除しますか?")) return;
+    const targetUsername = username;
+    const targetId = user.id;
     setFriendBusy(true);
     try {
       const res = await fetch("/api/friends", {
         method: "DELETE",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ otherId: user.id }),
+        body: JSON.stringify({ otherId: targetId }),
       });
       const data = await res.json().catch(() => ({}));
+      if (profileUsernameRef.current !== targetUsername) return;
       if (!res.ok) alert(data.error || "解除に失敗しました");
       else mutateFriend();
     } catch {
-      alert("通信に失敗しました。もう一度お試しください");
+      if (profileUsernameRef.current === targetUsername) alert("通信に失敗しました。もう一度お試しください");
     } finally {
       setFriendBusy(false);
     }
@@ -451,10 +593,12 @@ export default function ProfilePage() {
 
   const toggleBlock = async () => {
     if (blockBusy) return;
+    const targetUsername = username;
     setBlockBusy(true);
     try {
-      const res = await fetch(`/api/users/${username}/block`, { method: "POST" });
+      const res = await fetch(`/api/users/${targetUsername}/block`, { method: "POST" });
       const data = await res.json().catch(() => ({}));
+      if (profileUsernameRef.current !== targetUsername) return;
       if (res.ok) {
         mutate();
         // 2026-12-11 連続スイープ 1541 #4: ブロック／ミュート直後に投稿一覧も
@@ -473,16 +617,23 @@ export default function ProfilePage() {
         setPostNotifySubscribed(null);
         setMenuOpen(false);
       } else alert(data.error || "ブロックの変更に失敗しました");
+    } catch {
+      // 2026-12-12 連続スイープ 1541 #16: 通信失敗が無言だった
+      // (toggleFollow と同じ文面パターン)。楽観更新はしていないため
+      // 戻す状態はない。
+      if (profileUsernameRef.current === targetUsername) alert("ブロックの変更に失敗しました。通信を確認してもう一度お試しください");
     } finally {
       setBlockBusy(false);
     }
   };
   const toggleMute = async () => {
     if (muteBusy) return;
+    const targetUsername = username;
     setMuteBusy(true);
     try {
-      const res = await fetch(`/api/users/${username}/mute`, { method: "POST" });
+      const res = await fetch(`/api/users/${targetUsername}/mute`, { method: "POST" });
       const data = await res.json().catch(() => ({}));
+      if (profileUsernameRef.current !== targetUsername) return;
       if (res.ok) {
         mutate();
         // 2026-12-11 連続スイープ 1541 #4: ミュート直後に投稿一覧も再取得する
@@ -493,6 +644,10 @@ export default function ProfilePage() {
         mutatePinned();
         setMenuOpen(false);
       } else alert(data.error || "ミュートの変更に失敗しました");
+    } catch {
+      // 2026-12-12 連続スイープ 1541 #16: toggleBlock と同じく
+      // 通信失敗を alert で知らせる (楽観更新なし)。
+      if (profileUsernameRef.current === targetUsername) alert("ミュートの変更に失敗しました。通信を確認してもう一度お試しください");
     } finally {
       setMuteBusy(false);
     }
@@ -722,7 +877,11 @@ export default function ProfilePage() {
       {/* P2-3: ハイライトは誰のプロフィールでも表示する (中身は閲覧者の可視性で
           フィルタ済み)。リスト管理は自分のプロフィールだけに出す。 */}
       <HighlightsSection user={user} isMe={isMe} />
-      {isMe && <ListsSection />}
+      {/* 2026-12-12 日次 #12: 自分は管理付きの ListsSection、他人は
+          公開リストのみの PublicListsSection。他人欄はプロフィールの
+          投稿可視性 (canViewPosts: 鍵アカ非フォロワー・ブロックされた
+          閲覧者は false) と同じゲートで出す。 */}
+      {isMe ? <ListsSection /> : canViewPosts && <PublicListsSection username={user.username} />}
       {/* 2026-11-27 Team A: タブまでの間隔を mt-5 (20px) → mt-3 (12px) に詰めた。
           タブの下線は従来の全幅 border-b-2 ではなく、ホームの TabBtn と同じ
           X式の中央ピル (h-[3px] w-16 accent-bg) にした。アクティブは太字。
@@ -756,12 +915,27 @@ export default function ProfilePage() {
           .profile-tabs はボタン行で閉じ、投稿一覧は外の .profile-posts に出す。
           (従来は一覧全体が .profile-tabs 内で、sticky が実質働かなかった) */}
       <div className="profile-posts">
-        {!canViewPosts ? (
+        {!canViewPosts || user.isBlocked || user.isMuted ? (
           user.blockedByThem ? (
             <EmptyState
               art="🚫"
               title="このユーザーからブロックされています"
               sub="ブロックされているため、このアカウントの投稿を表示できません。"
+            />
+          ) : user.isBlocked ? (
+            // 2026-12-12 連続スイープ 2341 #24: 自分がブロック／ミュート
+            // した相手は投稿 API が空を返すため、従来は「まだ投稿が
+            // ありません」と誤表示された。理由を明示する。
+            <EmptyState
+              art="🚫"
+              title="このユーザーをブロック中です"
+              sub="ブロック中はこのアカウントの投稿を表示しません。上のメニューから解除できます。"
+            />
+          ) : user.isMuted ? (
+            <EmptyState
+              art="🔇"
+              title="このユーザーをミュート中です"
+              sub="ミュート中はこのアカウントの投稿を表示しません。上のメニューから解除できます。"
             />
           ) : (
             <EmptyState
@@ -797,7 +971,7 @@ export default function ProfilePage() {
             )}
             {/* 2026-11-23 1141 #18: 取得したメディアが全件外部ホスト弾きで
                 グリッドが無言の空白になるとき、表示できるものが無いと出す。 */}
-            {!mediaError && mediaItems.length > 0 && [...mediaItems, ...extraMedia].every((p: any) => {
+            {!mediaError && mediaItems.length > 0 && visibleMedia.every((p: any) => {
               const src = p.images?.[0] || p.imageUrl;
               return !src || !isAllowedPostImageUrl(src);
             }) && (
@@ -805,7 +979,7 @@ export default function ProfilePage() {
             )}
             {mediaItems.length > 0 && (
               <div className="grid grid-cols-3 gap-1.5">
-                {[...mediaItems, ...extraMedia].map((p: any) => {
+                {visibleMedia.map((p: any) => {
                   const src = p.images?.[0] || p.imageUrl;
                   // C1 (2026-11-19): 修正前に保存された外部ホストの画像・動画は表示しない
                   // (生 URL を <img>/<video> に入れると閲覧者の IP・UA が漏れる)。
@@ -895,7 +1069,7 @@ export default function ProfilePage() {
                 sub={tab === "likes" ? "気に入った投稿にハートを付けると、ここにコレクションができます。" : tab === "replies" ? "誰かの投稿に返信すると、ここに会話が並びます。" : "最初の投稿は、なにを書いても大歓迎。ここから始まります。"}
               />
             )}
-            {[...(postsList || []), ...extraPosts]
+            {visiblePosts
               .filter((p: any) => tab !== "posts" || !pinnedIds.includes(p.id))
               .map((p: any, i: number) => (
                 <PostCard

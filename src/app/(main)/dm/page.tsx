@@ -63,13 +63,16 @@ export default function DMListPage() {
   // SWR の1ページ目と重なった行は fromUser.id で除去する（承認で1ページ目
   // が詰まって次ページの行が上がってきた場合の重複対策）。
   const [extraRequests, setExtraRequests] = useState<any[]>([]);
-  const [extraRequestsHasMore, setExtraRequestsHasMore] = useState(false);
+  // 2026-12-12 連続スイープ 2141 DM #8: 追加取得前は null。取得済みなら
+  // 追加分の hasMore が正（1ページ目の hasMore と OR すると、読み切った
+  // 後も「さらに表示」が消えず空ページを無限に取得できた）。
+  const [extraRequestsHasMore, setExtraRequestsHasMore] = useState<boolean | null>(null);
   const [loadingMoreRequests, setLoadingMoreRequests] = useState(false);
   const allRequests = useMemo(() => {
     const seen = new Set(requests.map((r: any) => r.fromUser.id));
     return [...requests, ...extraRequests.filter((r: any) => !seen.has(r.fromUser.id))];
   }, [requests, extraRequests]);
-  const requestsHasMore = (requestsData?.hasMore ?? false) || extraRequestsHasMore;
+  const requestsHasMore = extraRequestsHasMore ?? (requestsData?.hasMore ?? false);
   const loadMoreRequests = async () => {
     const last = allRequests[allRequests.length - 1];
     if (!last || loadingMoreRequests || !requestsHasMore) return;
@@ -295,6 +298,11 @@ export default function DMListPage() {
   const [menu, setMenu] = useState<{ x: number; y: number; item: any } | null>(null);
   const [menuDmLevel, setMenuDmLevel] = useState<string | null>(null);
   const menuDmLevelCache = useRef(new Map<string, string>());
+  // 2026-12-11 連続スイープ 2141 グループ #10: 退出の送信中ガード (ID単位の Set)。
+  // ガードが無いとダブルクリックで 2回目の DELETE が 403 になり、退出成功なのに
+  // 「退出に失敗しました」トーストが出た。メニューはクリックで閉じるため
+  // 2回目のクリックはこのガードで止める (ボタン自体はメニューと共に消える)。
+  const leavingGroupRef = useRef<Set<string>>(new Set());
   // 2026-11-29 2141 #14 [Low]: 現在開いているメニューの item.id を ref で
   // 追う。fetch の .then は openMenu 呼び出し時の menu state をキャプチャ
   // するため、state だけでは別会話の遅延結果を弾けない。
@@ -423,6 +431,8 @@ export default function DMListPage() {
     if (!window.confirm(isOwner
       ? "あなたはこのグループのオーナーです。退出すると、オーナー権限は最古参のメンバーに自動で譲渡されます。退出しますか?"
       : "このグループを退出しますか?")) return;
+    if (leavingGroupRef.current.has(item.id)) return;
+    leavingGroupRef.current.add(item.id);
     // 2026-11-17 13:41 #3: 失敗時に無言にしない (05:41 #4 と同じトースト方式)。
     const notifyFailed = () => {
       window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "グループの退出に失敗しました", kind: "discord" } }));
@@ -433,6 +443,8 @@ export default function DMListPage() {
       else notifyFailed();
     } catch {
       notifyFailed();
+    } finally {
+      leavingGroupRef.current.delete(item.id);
     }
   };
 
@@ -770,13 +782,16 @@ function NewGroupModal({ onClose, onCreated }: { onClose: () => void; onCreated:
   const create = async () => {
     if (selected.length < 2) return;
     setCreating(true);
+    // 2026-12-12 連続スイープ 0541 DM #10: fetch が reject すると
+    // setCreating(false) に到達せず「作成中...」のまま固まっていた。
+    // try/catch/finally で必ず解除し、通信失敗もトーストで知らせる。
+    try {
     const res = await fetch("/api/groups", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ name: name.trim() || undefined, memberIds: selected.map((s) => s.id) }),
     });
     const data = await res.json().catch(() => ({}));
-    setCreating(false);
     if (res.ok) {
       // 2026-11-23 2141 #9: 同じメンバーのグループが既にあった場合は
       // 新規作成せず既存のものを開く (API が existing: true を返す)。
@@ -789,6 +804,11 @@ function NewGroupModal({ onClose, onCreated }: { onClose: () => void; onCreated:
     } else {
       // 失敗時は無言にしない (セッション切れ等に気づけるようにする)。
       window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: (data as any)?.error || "グループの作成に失敗しました", kind: "discord" } }));
+    }
+    } catch {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "グループの作成に失敗しました", kind: "discord" } }));
+    } finally {
+      setCreating(false);
     }
   };
 

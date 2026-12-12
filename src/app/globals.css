@@ -21,7 +21,16 @@
   --text-secondary: color-mix(in srgb, var(--text-primary) 70%, var(--text-muted));
   --text-faint: color-mix(in srgb, var(--text-muted) 70%, transparent);
   --accent: #7c89ff;
+  --accent-btn: #5a67e0;
   --accent-soft: rgba(124,137,255,.18);
+  --accent-you: #8995ff;
+  --text-error: #f87171;
+  --text-ok: #4ade80;
+  --text-warn: #fbbf24;
+  /* 2026-12-11 wiki改善第1波: --accent-btn は白文字ボタン用 (--accent は
+     リンク・テキスト用のまま)。--accent-you は「あなた」バッジ文字色。
+     --text-error/ok/warn は全テーマで bg-primary/bg-secondary 上 4.5:1 以上
+     (WCAG実測済み)。値は各テーマブロックで上書きする。
   --accent-gold: #c7a96b;
   --discord-blurple: #7c89ff;
   --discord-green: #23A55A;
@@ -168,8 +177,13 @@ html.light {
   --panel-strong: rgba(6, 6, 7, 0.18);
   --text-primary: #060607;
   --text-muted: #4E5058;
-  --accent: #5865F2;
-  --accent-soft: rgba(88, 101, 242, 0.12);
+  --accent: #4b56ce;
+  --accent-btn: #4b56ce;
+  --accent-soft: rgba(75, 86, 206, 0.12);
+  --accent-you: #4651c2;
+  --text-error: #c81e1e;
+  --text-ok: #157347;
+  --text-warn: #8a5a00;
   --accent-gold: #8f7332;
   --discord-blurple: #5865F2;
   --discord-green: #1C8A46;
@@ -202,7 +216,12 @@ html.midnight {
   --text-primary: #FFFFFF;
   --text-muted: #7A7A7A;
   --accent: #7c89ff;
+  --accent-btn: #5a67e0;
   --accent-soft: rgba(124, 137, 255, 0.16);
+  --accent-you: #8995ff;
+  --text-error: #f87171;
+  --text-ok: #4ade80;
+  --text-warn: #fbbf24;
   --accent-gold: #c7a96b;
   --discord-blurple: #7c89ff;
   --discord-green: #23A55A;
@@ -235,7 +254,12 @@ html.ocean {
   --text-primary: #E0EAFF;
   --text-muted: #7A90B8;
   --accent: #00B0FF;
+  --accent-btn: #0077b6;
   --accent-soft: rgba(0, 176, 255, 0.16);
+  --accent-you: #1ab8ff;
+  --text-error: #f87171;
+  --text-ok: #4ade80;
+  --text-warn: #fbbf24;
   --accent-gold: #c7a96b;
   --discord-blurple: #00B0FF;
   --discord-green: #23A55A;
@@ -268,7 +292,12 @@ html.forest {
   --text-primary: #E4F0E8;
   --text-muted: #7FA090;
   --accent: #4CAF50;
+  --accent-btn: #2e7d32;
   --accent-soft: rgba(76, 175, 80, 0.16);
+  --accent-you: #70bf73;
+  --text-error: #f87171;
+  --text-ok: #4ade80;
+  --text-warn: #fbbf24;
   --accent-gold: #d1b878;
   --discord-blurple: #4CAF50;
   --discord-green: #23A55A;
@@ -300,8 +329,13 @@ html.rose {
   --panel-strong: rgba(255, 220, 235, 0.18);
   --text-primary: #FFE4EE;
   --text-muted: #B88090;
-  --accent: #E91E63;
-  --accent-soft: rgba(233, 30, 99, 0.16);
+  --accent: #f06292;
+  --accent-btn: #ad1457;
+  --accent-soft: rgba(240, 98, 146, 0.16);
+  --accent-you: #f48eb1;
+  --text-error: #f87171;
+  --text-ok: #4ade80;
+  --text-warn: #fbbf24;
   --accent-gold: #d19b78;
   --discord-blurple: #E91E63;
   --discord-green: #23A55A;
@@ -336,7 +370,18 @@ html.rose {
 .text-secondary { color: var(--text-secondary); }
 .text-faint     { color: var(--text-faint); }
 .accent       { color: var(--accent); }
-.accent-bg    { background-color: var(--accent); }
+.accent-bg    { background-color: var(--accent-btn); }
+/* 2026-12-11 wiki改善第1波: コントラスト対応の状態色・ボタン・バッジ。
+   .text-error/.text-ok/.text-warn は全テーマで bg-primary/bg-secondary 上
+   4.5:1 以上 (WCAG実測済み)。UI班が wiki 画面の text-red-400 /
+   text-green-500 / text-amber-500 と置き換える。
+   .btn-accent は白文字プライマリボタン、.badge-you は編集者ランキングの
+   「あなた」バッジ用。色はテーマ変数から引くためテーマ切替に追従する。 */
+.text-error { color: var(--text-error); }
+.text-ok { color: var(--text-ok); }
+.text-warn { color: var(--text-warn); }
+.btn-accent { background: var(--accent-btn); color: #fff; }
+.badge-you { background: var(--accent-soft); color: var(--accent-you); }
 /* =========================================================
    AI-UI第2波 2-1フォローアップ (2026-11-27):
    tertiary / secondary / accent / primary は Tailwind の
@@ -525,7 +570,8 @@ html.rose {
 .btn {
   @apply px-4 py-2 rounded-md font-semibold transition-colors inline-flex items-center justify-center;
   /* 2026-11-27 AI-UI第2波 Team A (§1-1): グラデーション＋大影をやめ、フラットな単色＋弱い影に。 */
-  background: var(--accent);
+  /* 2026-12-11 wiki改善第1波: 白文字ボタンは --accent-btn (全テーマで白文字比 4.5:1 以上)。 */
+  background: var(--accent-btn);
   color: white;
   border: 1px solid color-mix(in srgb, var(--text-primary) 8%, transparent);
   box-shadow: 0 1px 2px rgba(0,0,0,.18);
@@ -799,6 +845,12 @@ html[data-ui-mode="x"] {
   --text-primary: #e7e9ea;
   --text-muted: #71767b;
   --accent: #1d9bf0;
+  --accent-btn: #0b6cb0;
+  --accent-soft: rgba(29, 155, 240, 0.16);
+  --accent-you: #34a5f2;
+  --text-error: #f87171;
+  --text-ok: #4ade80;
+  --text-warn: #fbbf24;
 
   /* X本家の投稿アクション配色(返信=青/RT=緑/いいね=ピンク/共有=青) */
   --action-reply: #1d9bf0;
@@ -3734,7 +3786,8 @@ main .font-bold, main .font-semibold, main .font-medium {
   align-items: center;
   justify-content: center;
   gap: 10px;
-  background: var(--accent);
+  /* 2026-12-11 wiki改善第1波: 白文字ボタンは --accent-btn (4.5:1 以上)。 */
+  background: var(--accent-btn);
   color: #fff;
   font-weight: 700;
   font-size: 15px;
@@ -4220,7 +4273,8 @@ html[data-ui-mode="hybrid"] .member-list {
   font-weight: 600;
   padding: 6px 14px;
   border-radius: 9999px;
-  background: var(--accent);
+  /* 2026-12-11 wiki改善第1波: 白文字ボタンは --accent-btn (4.5:1 以上)。 */
+  background: var(--accent-btn);
   color: #fff;
   box-shadow: 0 4px 16px rgba(0,0,0,0.32);
   margin: 8px auto;

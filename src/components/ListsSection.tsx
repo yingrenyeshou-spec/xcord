@@ -26,7 +26,8 @@ export default function ListsSection({ hideForm = false }: { hideForm?: boolean 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // 2026-11-28 日次 #21: 削除中の二重送信ガード。
-  const [deletingId, setDeletingId] = useState<string | null>(null);
+  // 2026-12-12 連続スイープ 2341 #24: 行単位の集合にする。
+  const [deletingIds, setDeletingIds] = useState<Set<string>>(new Set());
 
   // 2026-12-10 連続スイープ 2341 #3: フォームを閉じるときは入力中の
   // 名前・説明・公開チェックもリセットする。従来は setShowForm のみで、
@@ -77,9 +78,9 @@ export default function ListsSection({ hideForm = false }: { hideForm?: boolean 
   const deleteList = async (id: string, listName: string) => {
     // 2026-11-28 日次 #21: 削除中の二重送信を防ぐ。従来は 2 回目の
     // DELETE が 404 になり「リストが見つかりません」と出ていた。
-    if (deletingId) return;
+    if (deletingIds.has(id)) return;
     if (!confirm(`リスト「${listName}」を削除しますか?`)) return;
-    setDeletingId(id);
+    setDeletingIds((prev) => new Set(prev).add(id));
     // 2026-11-29 連続スイープ 2341 S1: catch を付け、通信失敗時も setError
     // で表示する。従来は try/finally のみで失敗が無言だった。
     try {
@@ -92,7 +93,7 @@ export default function ListsSection({ hideForm = false }: { hideForm?: boolean 
     } catch {
       setError("削除に失敗しました。通信を確認してもう一度お試しください");
     } finally {
-      setDeletingId(null);
+      setDeletingIds((prev) => { const next = new Set(prev); next.delete(id); return next; });
     }
   };
 
@@ -115,7 +116,7 @@ export default function ListsSection({ hideForm = false }: { hideForm?: boolean 
               value={name}
               maxLength={50}
               onChange={(e) => setName(e.target.value)}
-              onKeyDown={(e) => { if (e.key === "Enter") createList(); }}
+              onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) createList(); }}
             />
             <label className="inline-flex items-center gap-1.5 text-sm shrink-0 cursor-pointer">
               <input type="checkbox" checked={isPublic} onChange={(e) => setIsPublic(e.target.checked)} />
@@ -160,7 +161,7 @@ export default function ListsSection({ hideForm = false }: { hideForm?: boolean 
                 {(l._count?.members ?? 0) > (l.members?.length ?? 0) && ` 他${(l._count?.members ?? 0) - (l.members?.length ?? 0)}人`}
               </div>
             </Link>
-            <button onClick={() => deleteList(l.id, l.name)} disabled={deletingId === l.id} className="text-muted hover:text-red-400 p-1 disabled:opacity-50" title="リストを削除" aria-label="リストを削除">
+            <button onClick={() => deleteList(l.id, l.name)} disabled={deletingIds.has(l.id)} className="text-muted hover:text-red-400 p-1 disabled:opacity-50" title="リストを削除" aria-label="リストを削除">
               <Trash2 size={16} />
             </button>
           </div>

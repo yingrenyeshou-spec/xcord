@@ -69,6 +69,35 @@ type ExtraPost = {
   altByUrl: Record<string, string>;
 };
 
+// 2026-12-12 連続スイープ 1941 #12: 送信時の attachmentMeta を組み立てる。
+// 既存メタには alt を混ぜ、メタの無い URL (GIF・メタなし復元画像) で alt が
+// 入力されているものには { url, kind, alt } のメタを合成する。従来は既存
+// メタへ混ぜるだけだったため、GIF の alt が無言で落ちていた。
+const buildAttachmentMetaWithAlt = (
+  imgs: string[],
+  metas: AttachmentMeta[],
+  altMap: Record<string, string>
+): AttachmentMeta[] => {
+  const byUrl = new Map<string, AttachmentMeta>();
+  for (const m of metas) {
+    if (!imgs.includes(m.url) || byUrl.has(m.url)) continue;
+    byUrl.set(m.url, altMap[m.url] ? { ...m, alt: altMap[m.url] } : m);
+  }
+  for (const url of imgs) {
+    const alt = altMap[url];
+    if (!alt || byUrl.has(url)) continue;
+    const kind = getAttachmentKind(url);
+    if (kind !== "image" && kind !== "video") continue;
+    byUrl.set(url, { url, kind, alt });
+  }
+  const result: AttachmentMeta[] = [];
+  for (const url of imgs) {
+    const m = byUrl.get(url);
+    if (m) result.push(m);
+  }
+  return result;
+};
+
 export default function PostComposer({
   onPosted,
   parentId,
@@ -199,6 +228,21 @@ export default function PostComposer({
   // 最後に成功した投稿 ID を保持する (次の送信で残りの追加分はここへの返信になる)。
   const [resumeThreadId, setResumeThreadId] = useState<string | null>(null);
   const submittingRef = useRef(false);
+  // 2026-12-12 連続スイープ 1941 #5/#10: 全経路 (ボタン／ペースト／ドロップ、
+  // メイン・追加分) で共有するアップロード進行中カウンタ。進行中は投稿・
+  // 予約を無効化し (canSubmit／schedulePost)、別経路の添付開始も断る。
+  // mainUploadingCount は投票との排他判定用 (追加分のアップロード中は
+  // メインへ投票を付けても排他は崩れないため分ける)。
+  const [uploadingCount, setUploadingCount] = useState(0);
+  const [mainUploadingCount, setMainUploadingCount] = useState(0);
+  const uploadingCountRef = useRef(0);
+  const changeUploading = (isMain: boolean, delta: number) => {
+    uploadingCountRef.current = Math.max(0, uploadingCountRef.current + delta);
+    setUploadingCount((c) => Math.max(0, c + delta));
+    if (isMain) setMainUploadingCount((c) => Math.max(0, c + delta));
+  };
+  const handleMainUploadingChange = (uploading: boolean) => changeUploading(true, uploading ? 1 : -1);
+  const handleExtraUploadingChange = (uploading: boolean) => changeUploading(false, uploading ? 1 : -1);
   // 2026-11-20 11:41 連続スイープ #15: 予約送信の二重送信ガード用 ref。
   // loading は state のため再描画前の連打を防げないので、submit と同じく ref でロックする。
   const scheduleRef = useRef(false);
@@ -229,6 +273,13 @@ export default function PostComposer({
   useEffect(() => {
     extrasRef.current = extras;
   }, [extras]);
+
+  // 2026-12-12 連続スイープ 0341 #4: メイン添付の最新状態を ref で追う
+  // (handlePastedFiles のアップロード完了時に、残り枠を最新状態から計算するため)。
+  const imagesRef = useRef<string[]>([]);
+  useEffect(() => {
+    imagesRef.current = images;
+  }, [images]);
 
   // 2026-11-26 アカウント同期 Team C: 開いた時にサーバーの下書きを復元する。
   // トップレベル投稿のみ。入力が空のときだけ復元し、既存の /api/drafts 経由の
@@ -371,6 +422,9 @@ export default function PostComposer({
   // (+ ボタン自体も本文が空のとき無効化する。下のツールバー参照)。
   const submitBlockReason =
     controlCharError ??
+    // 2026-12-12 連続スイープ 1941 #5: アップロード中は投稿ボタンを無効に
+    // する理由を出す (完了前に投稿すると添付が次の入力欄に残っていた)。
+    (uploadingCount > 0 ? "画像をアップロード中です。完了後に投稿できます" : null) ??
     // 2026-12-09 連続スイープ 1941 #11: 投票の選択肢が 2 つ未満でも
     // pollValid でボタンが無効になるのに理由が出なかった (重複警告は
     // PollComposer 側にあるが、未入力の選択肢には何も出ない)。
@@ -393,6 +447,8 @@ export default function PostComposer({
       : null);
   const canSubmit =
     !loading &&
+    // 2026-12-12 連続スイープ 1941 #5: アップロード進行中は投稿できない。
+    uploadingCount === 0 &&
     // 2026-11-29 連続スイープ 1941 #7: 文字数はトリム後の長さで判定する
     // (サーバーは z.string().trim().max(500))。末尾の空白・改行が多い本文
     // (495字＋改行10個) はサーバーでは有効なため、クライアントでも通す。
@@ -409,6 +465,15 @@ export default function PostComposer({
   // GIF ピッカーで選んだ GIF を画像添付として追加する（最大4件）。
   // 2026-12-08 1141 #10: target.index 付きならスレッド追加分へ付ける。
   const addGif = (gif: { url: string; title: string }, target?: { index: number }) => {
+    // 2026-12-12 連続スイープ 1941 #10: アップロード中は GIF 追加を断る
+    // (先に枠を埋めるとアップロード完了分が切り捨てられるため。ボタン側の
+    // 完了時残り枠チェックと二重に守る)。
+    if (uploadingCountRef.current > 0) {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "画像をアップロード中です。完了後に再度お試しください", kind: "discord" } }));
+      setShowGif(false);
+      setExtraGifIndex(null);
+      return;
+    }
     // 日次 11-16 #4: 投票と画像は同時に付けられない。
     // 2026-11-24 1941 #12: 投票がある状態で GIF を選んでも投票を無言で
     // 消さない (トーストで断る)。
@@ -454,6 +519,16 @@ export default function PostComposer({
   // 2026-11-23 日次 #8: 画像ペースト／ドラッグ＆ドロップで添付する
   // (MentionInput の onFiles から呼ばれる。ImageUploadButton と同じ経路)。
   const handlePastedFiles = async (files: File[], target?: { index: number } | null) => {
+    // 2026-12-12 連続スイープ 0341 #4: アップロード中のペースト／ドロップは
+    // 断る (ImageUploadButton の uploadingRef／loading disabled と同型)。
+    // 2回目が1回目と同じ古い images を見て各4枚まで上げ、完了時の
+    // slice(0, 4) で無言で捨てられるのを防ぐ。
+    // 2026-12-12 連続スイープ 1941 #10: ボタン経路のアップロード中も断る
+    // (共有カウンタで経路間競合を防ぐ)。
+    if (uploadingCountRef.current > 0) {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "画像をアップロード中です。完了後に再度お試しください", kind: "discord" } }));
+      return;
+    }
     // 2026-11-23 19:41 #14: 投票チェックはメインへの添付だけに限定する。
     // 追加分は投票のない別投稿 (返信) として送られるため、ボタン経由では
     // 添付できていたのにペーストだけ弾かれていた。
@@ -490,53 +565,75 @@ export default function PostComposer({
     if (dupCount > 0) {
       window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "重複するファイルは追加しませんでした", kind: "discord" } }));
     }
-    const { urls, errors, meta, warnings, succeededFiles, dropped } = await uploadAttachments(newFiles, "posts", slots);
-    if (warnings.length > 0) setVideoWarning(warnings[0]);
-    // 2026-11-29 連続スイープ 1941 #10: 上限で切り捨てた分をトーストで知らせる。
-    if (dropped > 0) {
-      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: `画像は4枚までです。${dropped}件は追加しませんでした`, kind: "discord" } }));
-    }
-    if (errors.length > 0) {
-      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: errors[0], kind: "discord" } }));
-    }
-    if (urls.length > 0) {
-      // 2026-11-28 0341 #8: アップロード中に対象の追加分が削除されていたら、
-      // 画像を無言で捨てずに知らせる (updateExtraWith は存在しない追加分に
-      // 対して何もしないため、従来はアップロード済みの画像が消えていた)。
-      // 追加分の削除時は署名表も一緒に消える (reindexExtraSignatureMaps)
-      // ため、署名表の有無で対象の追加分の存否が分かる。手前の追加分が
-      // 削除されて index がずれていても、署名表は追従するため正しい
-      // 追加分に付く。extrasRef でも存在を二重確認する (送信済みで
-      // 追加分が空になった場合など、署名表だけでは分からないため)。
-      let targetIndex = target ? target.index : -1;
-      if (target) {
-        const found = Array.from(extraSignatureMapsRef.current.entries()).find(([, m]) => m === sigMap);
-        if (!found || !extrasRef.current[found[0]]) {
-          window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "追加分が削除されたため画像を添付できませんでした", kind: "discord" } }));
-          return;
+    // 2026-12-12 連続スイープ 0341 #4: 完了マージまでロックを保持する。
+    // uploadAttachments の throw・途中 return でも finally で解除する。
+    changeUploading(!target, 1);
+    try {
+      const { urls, errors, meta, warnings, succeededFiles, dropped } = await uploadAttachments(newFiles, "posts", slots);
+      if (warnings.length > 0) setVideoWarning(warnings[0]);
+      // 2026-11-29 連続スイープ 1941 #10: 上限で切り捨てた分をトーストで知らせる。
+      if (dropped > 0) {
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: `画像は4枚までです。${dropped}件は追加しませんでした`, kind: "discord" } }));
+      }
+      if (errors.length > 0) {
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: errors[0], kind: "discord" } }));
+      }
+      if (urls.length > 0) {
+        // 2026-11-28 0341 #8: アップロード中に対象の追加分が削除されていたら、
+        // 画像を無言で捨てずに知らせる (updateExtraWith は存在しない追加分に
+        // 対して何もしないため、従来はアップロード済みの画像が消えていた)。
+        // 追加分の削除時は署名表も一緒に消える (reindexExtraSignatureMaps)
+        // ため、署名表の有無で対象の追加分の存否が分かる。手前の追加分が
+        // 削除されて index がずれていても、署名表は追従するため正しい
+        // 追加分に付く。extrasRef でも存在を二重確認する (送信済みで
+        // 追加分が空になった場合など、署名表だけでは分からないため)。
+        let targetIndex = target ? target.index : -1;
+        if (target) {
+          const found = Array.from(extraSignatureMapsRef.current.entries()).find(([, m]) => m === sigMap);
+          if (!found || !extrasRef.current[found[0]]) {
+            window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "追加分が削除されたため画像を添付できませんでした", kind: "discord" } }));
+            return;
+          }
+          targetIndex = found[0];
         }
-        targetIndex = found[0];
+        // 2026-12-12 連続スイープ 0341 #4: 完了時の残り枠は ref の最新状態から
+        // 計算する (開始時の slots は古いクロージャのため、GIF・ボタン経路で
+        // 増えた分を考慮できない)。実際に残る URL だけを付け、署名登録も
+        // 残った分だけにする。切り捨てられた URL の署名を登録しないため、
+        // 同じファイルを選び直しても「既に追加されています」と誤って弾かれない。
+        const currentCount = target
+          ? (extrasRef.current[targetIndex]?.images.length ?? 0)
+          : imagesRef.current.length;
+        const room = Math.max(0, 4 - currentCount);
+        const keptUrls = urls.slice(0, room);
+        const keptMeta = meta.slice(0, room);
+        if (keptUrls.length < urls.length) {
+          window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: `画像は4枚までです。${urls.length - keptUrls.length}件は追加しませんでした`, kind: "discord" } }));
+        }
+        // 2026-11-24 1941 #14: 成功したファイルだけ署名を登録する
+        // (失敗したものは選び直せる)。urls と succeededFiles は同順。
+        // 2026-12-12 0341 #4: 残った URL に対応する分だけ登録する。
+        succeededFiles.slice(0, keptUrls.length).forEach((f, i) => {
+          const url = keptUrls[i];
+          if (url) sigMap.set(fileSignature(f), url);
+        });
+        if (target) {
+          const i = targetIndex;
+          // 2026-11-26 1141 #3: 呼び出し時のクロージャの extras[i] から
+          // パッチを作ると、アップロード中に2回ペーストしたときに後勝ちで
+          // 先の画像・メタが消える。最新の prev から合成する。
+          updateExtraWith(i, (ex) => ({
+            ...ex,
+            images: [...ex.images, ...keptUrls].slice(0, 4),
+            attachmentMeta: [...(ex.attachmentMeta ?? []), ...keptMeta],
+          }));
+        } else {
+          setImages((prev) => [...prev, ...keptUrls].slice(0, 4));
+          setAttachmentMeta((prev) => [...prev, ...keptMeta]);
+        }
       }
-      // 2026-11-24 1941 #14: 成功したファイルだけ署名を登録する
-      // (失敗したものは選び直せる)。urls と succeededFiles は同順。
-      succeededFiles.forEach((f, i) => {
-        const url = urls[i];
-        if (url) sigMap.set(fileSignature(f), url);
-      });
-      if (target) {
-        const i = targetIndex;
-        // 2026-11-26 1141 #3: 呼び出し時のクロージャの extras[i] から
-        // パッチを作ると、アップロード中に2回ペーストしたときに後勝ちで
-        // 先の画像・メタが消える。最新の prev から合成する。
-        updateExtraWith(i, (ex) => ({
-          ...ex,
-          images: [...ex.images, ...urls].slice(0, 4),
-          attachmentMeta: [...(ex.attachmentMeta ?? []), ...meta],
-        }));
-      } else {
-        setImages((prev) => [...prev, ...urls].slice(0, 4));
-        setAttachmentMeta((prev) => [...prev, ...meta]);
-      }
+    } finally {
+      changeUploading(!target, -1);
     }
   };
 
@@ -733,7 +830,7 @@ export default function PostComposer({
 
   const submit = async () => {
     // React stateの反映前に連打されても二重投稿しないようrefでもロックする。
-    if (!canSubmit || submittingRef.current) return;
+    if (!canSubmit || submittingRef.current || uploadingCountRef.current > 0) return;
     submittingRef.current = true;
     setLoading(true);
     try {
@@ -787,7 +884,7 @@ export default function PostComposer({
         const res = await fetch("/api/posts", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ content: finalContent, images, visibility: effectiveVisibility, replyPolicy, isSensitive, parentId: parentId || null, quotePostId: activeQuote?.id || null, quoteMode: activeQuote ? quoteMode : "none", poll: pollPayload, consumeDraftId: consumeDraftId || autoDraftIdRef.current, attachmentMeta: attachmentMeta.filter((m) => images.includes(m.url)).map((m) => (altByUrl[m.url] ? { ...m, alt: altByUrl[m.url] } : m)) }),
+          body: JSON.stringify({ content: finalContent, images, visibility: effectiveVisibility, replyPolicy, isSensitive, parentId: parentId || null, quotePostId: activeQuote?.id || null, quoteMode: activeQuote ? quoteMode : "none", poll: pollPayload, consumeDraftId: consumeDraftId || autoDraftIdRef.current, attachmentMeta: buildAttachmentMetaWithAlt(images, attachmentMeta, altByUrl) }),
         });
         data = await res.json().catch(() => ({}));
         if (!res.ok) {
@@ -843,7 +940,7 @@ export default function PostComposer({
             headers: { "Content-Type": "application/json" },
             // 2026-11-17 19:41 連続スイープ #3: 追加分にもセンシティブと
             // 添付メタ (alt 混ぜ済み) を送る。メイン送信と同じ形。
-            body: JSON.stringify({ content: exContent, images: ex.images, visibility: effectiveVisibility, replyPolicy, isSensitive, parentId: threadParentId, attachmentMeta: (ex.attachmentMeta || []).filter((m) => ex.images.includes(m.url)).map((m) => (ex.altByUrl?.[m.url] ? { ...m, alt: ex.altByUrl[m.url] } : m)) }),
+            body: JSON.stringify({ content: exContent, images: ex.images, visibility: effectiveVisibility, replyPolicy, isSensitive, parentId: threadParentId, attachmentMeta: buildAttachmentMetaWithAlt(ex.images, ex.attachmentMeta || [], ex.altByUrl || {}) }),
           });
           const d = await r.json().catch(() => ({}));
           if (!r.ok) {
@@ -907,6 +1004,12 @@ export default function PostComposer({
   const schedulePost = async () => {
     // 2026-11-20 11:41 連続スイープ #15: submit と同じく ref ロックで二重送信を防ぐ
     // (loading は state のため再描画前の連打を防げない)。成功・失敗いずれも finally で解除する。
+    // 2026-12-12 連続スイープ 1941 #5: アップロード中は予約しない
+    // (完了前に予約すると添付が予約に入らず入力欄に残っていた)。
+    if (uploadingCountRef.current > 0) {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "画像をアップロード中です。完了後に予約してください", kind: "discord" } }));
+      return;
+    }
     if (!scheduledAt || loading || scheduleRef.current) return;
     // 2026-11-20 11:41 連続スイープ #16: 投票・スレッド追加は予約に含まれないため、
     // それらがある状態では予約しない (UI でも「予約する」ボタンを disabled にしている)。
@@ -936,7 +1039,7 @@ export default function PostComposer({
       const res = await fetch("/api/scheduled-posts", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ content: finalContent, images, visibility: effectiveVisibility, replyPolicy, isSensitive, quotePostId: activeQuote?.id || null, quoteMode: activeQuote ? quoteMode : "none", scheduledAt: new Date(scheduledAt).toISOString(), attachmentMeta: attachmentMeta.filter((m) => images.includes(m.url)).map((m) => (altByUrl[m.url] ? { ...m, alt: altByUrl[m.url] } : m)) }),
+        body: JSON.stringify({ content: finalContent, images, visibility: effectiveVisibility, replyPolicy, isSensitive, quotePostId: activeQuote?.id || null, quoteMode: activeQuote ? quoteMode : "none", scheduledAt: new Date(scheduledAt).toISOString(), attachmentMeta: buildAttachmentMetaWithAlt(images, attachmentMeta, altByUrl) }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
@@ -1205,6 +1308,8 @@ export default function PostComposer({
                   );
                 }}
                 signatureMap={getExtraSignatureMap(i)}
+                disabled={uploadingCount > 0}
+                onUploadingChange={handleExtraUploadingChange}
                 onMeta={(meta) => updateExtraWith(i, (ex) => ({ ...ex, attachmentMeta: [...(ex.attachmentMeta || []), ...meta] }))}
                 onVideoWarning={(w) => setVideoWarning(w)}
               />
@@ -1214,7 +1319,7 @@ export default function PostComposer({
               <button
                 type="button"
                 onClick={() => setExtraGifIndex(extraGifIndex === i ? null : i)}
-                disabled={ex.images.length >= 4}
+                disabled={ex.images.length >= 4 || uploadingCount > 0}
                 className="x-tool-btn"
                 title={ex.images.length >= 4 ? "画像は4枚までです" : "GIFを追加"}
                 aria-label="GIFを追加"
@@ -1268,7 +1373,8 @@ export default function PostComposer({
               // 2026-11-23 日次 #7: 本体の大きなプレビューと 2 重になるため、
               // ツールバー側の 80px サムネイル列は出さない。
               showPreview={false}
-              disabled={!!poll}
+              disabled={!!poll || uploadingCount > 0}
+              onUploadingChange={handleMainUploadingChange}
               title={poll ? "投票付きの投稿に画像は付けられません" : undefined}
               onMeta={(meta) => setAttachmentMeta((prev) => [...prev, ...meta])}
               onVideoWarning={(w) => setVideoWarning(w)}
@@ -1280,7 +1386,7 @@ export default function PostComposer({
               <button
                 type="button"
                 onClick={() => setShowGif((v) => !v)}
-                disabled={!!poll || images.length >= 4}
+                disabled={!!poll || images.length >= 4 || uploadingCount > 0}
                 className="x-tool-btn"
                 title={poll ? "投票付きの投稿にGIFは付けられません" : images.length >= 4 ? "画像は4枚までです" : "GIFを追加"}
                 aria-label="GIFを追加"
@@ -1299,9 +1405,9 @@ export default function PostComposer({
                 // GIF ボタンは投票があると disabled なので、閉じておけば addGif に
                 // 投票付きで到達する経路は残らない。addGif 側のトースト拒否はガード。
                 onClick={() => { setShowGif(false); setPoll(poll ? null : { ...DEFAULT_POLL }); }}
-                disabled={images.length > 0}
+                disabled={images.length > 0 || mainUploadingCount > 0}
                 className={`x-tool-btn x-tool-poll ${poll ? "active" : ""}`}
-                title={images.length > 0 ? "画像付きの投稿に投票は付けられません" : poll ? "投票を削除" : "投票を追加"}
+                title={mainUploadingCount > 0 ? "アップロード中は投票を追加できません" : images.length > 0 ? "画像付きの投稿に投票は付けられません" : poll ? "投票を削除" : "投票を追加"}
               >
                 {poll ? <X size={18} /> : <Vote size={18} />}
               </button>
@@ -1333,7 +1439,7 @@ export default function PostComposer({
                 <button
                   type="button"
                   onClick={() => setShowSchedule((v) => !v)}
-                  disabled={(!content.trim() && images.length === 0) || !!poll || extras.length > 0}
+                  disabled={(!content.trim() && images.length === 0) || !!poll || extras.length > 0 || uploadingCount > 0}
                   className="x-tool-btn"
                   title={poll ? "投票付きの投稿は予約できません" : extras.length > 0 ? "スレッド追加中は予約できません" : "予約投稿"}
                 >
@@ -1366,7 +1472,7 @@ export default function PostComposer({
                     </div>
                     <div className="flex justify-end gap-2">
                       <button className="px-3 py-1.5 text-sm rounded hover:bg-tertiary" onClick={() => setShowSchedule(false)}>キャンセル</button>
-                      <button className="px-3 py-1.5 text-sm rounded accent-bg text-white disabled:opacity-50" disabled={!scheduleInRange || loading || !!poll || extras.length > 0 || (!content.trim() && images.length === 0)} onClick={schedulePost}>予約する</button>
+                      <button className="px-3 py-1.5 text-sm rounded accent-bg text-white disabled:opacity-50" disabled={!scheduleInRange || loading || !!poll || extras.length > 0 || uploadingCount > 0 || (!content.trim() && images.length === 0)} onClick={schedulePost}>予約する</button>
                     </div>
                     {/* 2026-12-08 1141 #8: 範囲外のときは理由を表示する (従来はボタンが無言で無効だった)。 */}
                     {(scheduleDate || scheduleTime) && !scheduleInRange && (
@@ -1402,7 +1508,7 @@ export default function PostComposer({
               // globals.css は別班の担当のため、コンポーネント側のインライン指定で寄せる。
               style={{ padding: "10px 24px", fontSize: 15 }}
             >
-              {loading ? "送信中…" : parentId ? "返信" : extras.length > 0 ? `すべて投稿（${extras.length + 1}件）` : "投稿する"}
+              {loading ? "送信中…" : uploadingCount > 0 ? "アップロード中…" : parentId ? "返信" : extras.length > 0 ? `すべて投稿（${extras.length + 1}件）` : "投稿する"}
             </button>
           </div>
         </div>

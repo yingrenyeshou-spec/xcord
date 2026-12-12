@@ -160,6 +160,22 @@ export async function deleteImageKitAttachments(
       skipped += 1;
       continue;
     }
+    // 2026-12-11 連続スイープ 2141 #13: deleteFile 直前に参照確認を
+    // もう一度行う。最初の確認と削除の間に転送が同じ URL を参照する行を
+    // 作ると、転送先コピーの添付が壊れる（確認〜deleteFile の TOCTOU）。
+    // 再確認で参照が見つかれば消さずに skipped にする。確認自体が失敗
+    // した場合は安全側＝消さない。
+    let referencedAgain = false;
+    try {
+      referencedAgain = await isAttachmentUrlReferenced(url);
+    } catch (err) {
+      logger.warn("ImageKit delete: re-check failed, skipping delete", { url, message: err instanceof Error ? err.message : String(err) });
+      referencedAgain = true;
+    }
+    if (referencedAgain) {
+      skipped += 1;
+      continue;
+    }
     if (await deleteImageKitFileByUrl(url)) deleted += 1;
     else failed += 1;
   }

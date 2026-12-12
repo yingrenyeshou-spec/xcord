@@ -449,15 +449,10 @@ export default function RealtimeConnector({
     window.addEventListener("touchstart", onUserActivity);
     window.addEventListener("storage", onStorageActivity);
 
-    // 通知許可は、ページ読み込み直後ではなく最初のユーザー操作の時にお願いする
-    // (読み込み直後の自動リクエストはブラウザにブロックされやすく、一度拒否されると戻せない)
-    const askPermissionOnce = () => {
-      if (typeof window !== "undefined" && "Notification" in window && Notification.permission === "default") {
-        Notification.requestPermission().catch(() => {});
-      }
-      window.removeEventListener("pointerdown", askPermissionOnce);
-    };
-    window.addEventListener("pointerdown", askPermissionOnce, { once: true });
+    // 2026-12-12 日次 #4 (通知班): 初回 pointerdown 時の自動許可要求は
+    // 廃止した。最初のクリックのタイミングで誤って拒否すると、サイト内
+    // から二度と有効化できなかったため。許可要求は設定画面の通知タブ
+    // (OS通知 / プッシュ通知) からのみ行う。
 
     return () => {
       stopRecoverTimer();
@@ -488,7 +483,6 @@ export default function RealtimeConnector({
       window.removeEventListener("app:toast-dismiss", onBannerDismiss);
       document.removeEventListener("visibilitychange", onVisible);
       window.removeEventListener("focus", onFocus);
-      window.removeEventListener("pointerdown", askPermissionOnce);
     };
   }, [userId, uiMode, initialStatus, notifyBanner]);
 
@@ -516,7 +510,9 @@ function toastTag(n: any): string {
 // 2026-12-06 連続スイープ 0741 #6: friend_request も同じく、フレンド画面の
 // 一覧再取得トリガー専用 (申請作成時に受信者へ送る)。DB の Notification 行は
 // 作らないため、通知一覧・バッジには出ない。
-const SILENT_INTERNAL_TYPES = new Set(["dm_request_accepted", "friend_request", "dm_request"]);
+// 2026-12-12 連続スイープ 1541 #4: dm_request_cancelled も同じく
+// DM画面の再取得トリガー専用のため追加 (Web Push 側と集合を揃える)。
+const SILENT_INTERNAL_TYPES = new Set(["dm_request_accepted", "dm_request_cancelled", "friend_request", "dm_request"]);
 
 // バナー(トースト)をクリックした時の遷移先と、表示するアバター画像を組み立てる。
 // /notifications 一覧の linkFor と同じルールに合わせている。

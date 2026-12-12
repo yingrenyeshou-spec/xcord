@@ -28,22 +28,71 @@ export const DM_DECLINE_COOLDOWN_MS = 24 * 60 * 60 * 1000;
 
 export async function ensureDMRequest(fromUserId: string, toUserId: string) {
   if (!(await dmRequestNeeded(fromUserId, toUserId))) return null;
+  const where = { fromUserId_toUserId: { fromUserId, toUserId } };
   const [existing, reverse] = await Promise.all([
-    prisma.dMRequest.findUnique({
-      where: { fromUserId_toUserId: { fromUserId, toUserId } },
-    }),
+    prisma.dMRequest.findUnique({ where }),
     prisma.dMRequest.findUnique({
       where: { fromUserId_toUserId: { fromUserId: toUserId, toUserId: fromUserId } },
       select: { status: true },
     }),
   ]);
-  if (reverse?.status === "accepted") {
-    return prisma.dMRequest.upsert({
-      where: { fromUserId_toUserId: { fromUserId, toUserId } },
-      create: { fromUserId, toUserId, status: "accepted" },
-      update: { status: "accepted", declinedAt: null },
+  // 2026-12-12 連続スイープ 2141 DM #2: 状態確認後の無条件 upsert をやめる。
+  // 確認と書き込みの間に承認／却下が並走すると、accepted を pending へ
+  // 戻したり、却下直後の行をクールダウン無視で pending へ復活させたり
+  // できた。更新は読んだ時点の状態を条件にした updateMany (CAS) にし、
+  // 0件なら現在状態を読み直してそのまま返す（上書きしない）。
+  // 呼び出し側 (DM送信・転送) は戻り値を使わないが、競合時も
+  // 承認済み／却下済みの現在状態を返す。
+  const reread = () => prisma.dMRequest.findUnique({ where });
+  // 読んだ時点の行を target へ遷移させる。declined から遷移させる場合は
+  // declinedAt も条件に入れ、再却下 (新しい declinedAt) を上書きしない。
+  const transition = async (row: NonNullable<typeof existing>, target: string) => {
+    const updated = await prisma.dMRequest.updateMany({
+      where: {
+        id: row.id,
+        status: row.status,
+        ...(row.status === "declined" ? { declinedAt: row.declinedAt } : {}),
+      },
+      data: { status: target, declinedAt: null },
     });
+    return { row: await reread(), changed: updated.count > 0 };
+  };
+  const create = async (status: string) => {
+    try {
+      return { row: await prisma.dMRequest.create({ data: { fromUserId, toUserId, status } }), created: true };
+    } catch (e: any) {
+      // 同時送信で先に作られた場合は現在状態を尊重する。
+      if (e?.code !== "P2002") throw e;
+      return { row: await reread(), created: false };
+    }
+  };
+  // 2026-12-07 連続スイープ 2341 #1: 新規 pending 作成時に受信者へ
+  // dm_request を送る（friend_request と同じ silent-internal 扱い。
+  // DB 行なし・本文なし）。承認前の本文が漏れない。既存 pending の
+  // 再送では送らない。realtimeNotify はこちらを import しているため
+  // 静的 import すると循環になる。動的 import で遅らせる。
+  const notifyNewPending = async () => {
+    try {
+      const { pushNotification } = await import("./realtimeNotify");
+      await pushNotification({ recipientId: toUserId, type: "dm_request", actorId: fromUserId, entityId: fromUserId });
+    } catch (err) {
+      console.error("[ensureDMRequest] dm_request push failed", err);
+    }
+  };
+
+  if (reverse?.status === "accepted") {
+    if (!existing) {
+      const { row, created } = await create("accepted");
+      // 競合で pending が先に作られた場合だけ accepted へ寄せる。
+      // declined は却下直後として尊重し上書きしない。
+      if (created || !row || row.status !== "pending") return row;
+      return (await transition(row, "accepted")).row;
+    }
+    if (existing.status === "accepted") return existing;
+    return (await transition(existing, "accepted")).row;
   }
+  // 確認後に承認された行を pending へ戻さない。
+  if (existing?.status === "accepted") return existing;
   // 却下済み行: 却下から24h以内は pending へ復活させない（行は declined
   // のまま残し、送信者へのライブ配信も dmRequestNeeded が止める）。
   // declinedAt が無い旧行は作成時刻を却下時刻とみなす（作成から24h超なら
@@ -51,28 +100,17 @@ export async function ensureDMRequest(fromUserId: string, toUserId: string) {
   if (existing?.status === "declined") {
     const declinedAt = existing.declinedAt ?? existing.createdAt;
     if (Date.now() - declinedAt.getTime() < DM_DECLINE_COOLDOWN_MS) {
-      return existing;
+      return reread();
     }
+    const { row, changed } = await transition(existing, "pending");
+    if (changed) await notifyNewPending();
+    return row;
   }
-  const isNewPending = !existing || existing.status === "declined";
-  const row = await prisma.dMRequest.upsert({
-    where: { fromUserId_toUserId: { fromUserId, toUserId } },
-    create: { fromUserId, toUserId, status: "pending" },
-    update: { status: "pending", declinedAt: null },
-  });
-  // 2026-12-07 連続スイープ 2341 #1: 新規 pending 作成時に受信者へ
-  // dm_request を送る（friend_request と同じ silent-internal 扱い。
-  // DB 行なし・本文なし）。承認前の本文が漏れない。既存 pending の
-  // 再送では送らない。realtimeNotify はこちらを import しているため
-  // 静的 import すると循環になる。動的 import で遅らせる。
-  if (isNewPending) {
-    try {
-      const { pushNotification } = await import("./realtimeNotify");
-      await pushNotification({ recipientId: toUserId, type: "dm_request", actorId: fromUserId, entityId: fromUserId });
-    } catch (err) {
-      console.error("[ensureDMRequest] dm_request push failed", err);
-    }
-  }
+  // 既存 pending は書き換え不要（無条件 upsert だと並走した承認／却下を
+  // 上書きした）。現在状態を読み直して返す。再送で通知もしない。
+  if (existing) return reread();
+  const { row, created } = await create("pending");
+  if (created) await notifyNewPending();
   return row;
 }
 

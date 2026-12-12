@@ -57,6 +57,39 @@ function canViewPrivateAccount({
   return allowedAuthorIds.has(authorId);
 }
 
+// 2026-12-12 連続スイープ 1541 #3: 引用先が見られるかの判定を表示
+// (shapePost) と検索の一致条件で共通化する。鍵アカウント・公開範囲・
+// ミュート/ブロック/「興味なし」(excludedIds)・ゴミ箱 (deletedAt) の
+// どれかで見られない引用先は false。
+function canViewQuotedPost(
+  p: any,
+  meId: string | undefined,
+  isAdmin: boolean | undefined,
+  allowedAuthorIds: Set<string>,
+  closeFriendOwnerIds: Set<string>,
+  excludedIds: Set<string>
+) {
+  if (!p.quotePost || p.quotePost.deletedAt) return false;
+  return (
+    canViewPrivateAccount({
+      meId,
+      isAdmin,
+      authorId: p.quotePost.authorId,
+      authorPrivate: p.quotePost.author?.isPrivate,
+      allowedAuthorIds,
+    }) &&
+    canViewPost({
+      meId,
+      isAdmin,
+      authorId: p.quotePost.authorId,
+      visibility: p.quotePost.visibility,
+      followingIds: allowedAuthorIds,
+      closeFriendOwnerIds,
+    }) &&
+    !excludedIds.has(p.quotePost.authorId)
+  );
+}
+
 function shapePost(
   p: any,
   meId: string | undefined,
@@ -69,34 +102,12 @@ function shapePost(
   // 呼び出し元では空集合になり、従来どおり表示される (安全側の既定値)。
   excludedIds: Set<string> = new Set<string>()
 ) {
-  const canViewQuotedByAccount = p.quotePost
-    ? canViewPrivateAccount({
-        meId,
-        isAdmin,
-        authorId: p.quotePost.authorId,
-        authorPrivate: p.quotePost.author?.isPrivate,
-        allowedAuthorIds,
-      })
-    : false;
-
-  const canViewQuotedByVisibility = p.quotePost
-    ? canViewPost({
-        meId,
-        isAdmin,
-        authorId: p.quotePost.authorId,
-        visibility: p.quotePost.visibility,
-        followingIds: allowedAuthorIds,
-        closeFriendOwnerIds,
-      })
-    : false;
-
   // 2026-11-29 連続スイープ 1541 #41: 引用先の作者がミュート／ブロック
   // 対象でも、従来は鍵アカ＋公開範囲だけを見て引用本文を出していた。
   // 投稿本体は DB 条件で除外されるのに引用枠だけ抜けるため、ここでも弾く。
-  const canViewQuoted =
-    canViewQuotedByAccount &&
-    canViewQuotedByVisibility &&
-    (!p.quotePost || !excludedIds.has(p.quotePost.authorId));
+  // 2026-12-12 連続スイープ 1541 #3: 判定は canViewQuotedPost に共通化
+  // (deletedAt 込み。検索の一致条件でも同じ判定を使う)。
+  const canViewQuoted = canViewQuotedPost(p, meId, isAdmin, allowedAuthorIds, closeFriendOwnerIds, excludedIds);
 
   return {
     ...p,
@@ -109,10 +120,10 @@ function shapePost(
     // PollShape を期待するため、生の Prisma 投票を渡すと件数が NaN になる)。
     // 2026-11-23 日次 #17: 見られない・削除済みの引用先は quotePost を
     // null にする代わり quoteHidden を立て、クライアントが専用文言を出せるようにする。
-    quotePost: canViewQuoted && !p.quotePost.deletedAt
+    quotePost: canViewQuoted
       ? { ...p.quotePost, poll: p.quotePost.poll ? shapePoll(p.quotePost.poll, meId) : null }
       : null,
-    quoteHidden: !!p.quotePostId && !(canViewQuoted && p.quotePost && !p.quotePost.deletedAt),
+    quoteHidden: !!p.quotePostId && !canViewQuoted,
     poll: p.poll ? shapePoll(p.poll, meId) : null,
   };
 }
@@ -403,6 +414,23 @@ export async function GET(req: Request) {
   shapeExcludedIds = await getExcludeIds();
   shapeQuoteExcludedIds = await getReposterExcludeIds();
 
+  // 2026-12-12 連続スイープ 1541 #3: 見られない引用先の本文が検索・
+  // ハッシュタグの一致条件になると、表示は quoteHidden なのに検索結果の
+  // 有無で引用先本文の存在が分かる (存在オラクル)。引用先で一致させる
+  // 分は DB 条件の時点で「引用先が見られる場合だけ」に絞る
+  // (privateAccountFilter / visibilityWhere は引用先の authorId・
+  // visibility・author.isPrivate にもそのまま当たる)。後段の JS 判定
+  // (タグ境界・has:・本文一致) でも canViewQuote で同じ判定を重ねる。
+  // バッチ補充ループ (最大5バッチ) は従来どおりで、弾かれた分は補充される。
+  const canViewQuote = (p: any) =>
+    canViewQuotedPost(p, meId, isAdmin, allowedAuthorIds, closeFriendOwnerIds, shapeQuoteExcludedIds);
+  const quoteVisibleAnd: any[] = [
+    { deletedAt: null },
+    ...(shapeQuoteExcludedIds.size > 0 ? [{ authorId: { notIn: Array.from(shapeQuoteExcludedIds) } }] : []),
+    ...[privateAccountFilter, visibilityWhere].filter((o) => Object.keys(o).length > 0),
+  ];
+  const quoteMatchWhere = (cond: any) => ({ quotePost: { is: { AND: [cond, ...quoteVisibleAnd] } } });
+
   // 11:41 #2: ミュートワードはホームだけでなく、フィード API を通る全スコープで
   // 適用する (検索・ハッシュタグ・プロフィール・ブックマーク・リスト・詳細返信)。
   // ホームの visiblePosts と同じ意味論 (本文・引用文・投票文への部分一致)。
@@ -420,7 +448,12 @@ export async function GET(req: Request) {
     const pollText = p.poll
       ? `${p.poll.question || ""} ${(p.poll.options || []).map((o: any) => o.label || "").join(" ")}`
       : "";
-    const text = `${p.content || ""} ${p.quotePost?.content || ""} ${pollText}`.toLowerCase();
+    // 2026-12-12 連続スイープ 2341 #34: 見られない引用先の本文を
+    // ミュートワード判定に含めると、推測語を登録して公開投稿が消えるかで
+    // 隠れた引用本文の有無が分かる (存在オラクル)。引用文は
+    // canViewQuote が真のときだけ判定する (検索一致条件と同じ)。
+    const quoteText = canViewQuote(p) ? p.quotePost?.content || "" : "";
+    const text = `${p.content || ""} ${quoteText} ${pollText}`.toLowerCase();
     return mutedWords.some((w) => w && text.includes(w));
   };
   const notMuted = (list: any[]) => (mutedWords.length === 0 ? list : list.filter((p) => !isMutedPost(p)));
@@ -585,6 +618,17 @@ export async function GET(req: Request) {
     }
     searchText = rest;
     const tokens = searchText.split(/\s+/).filter(Boolean);
+    // 2026-12-12 連続スイープ 2341 #37: 検索条件の総数に上限を付ける。
+    // 従来は 200 字で最大約100トークン×4箇所の contains 条件を
+    // 未ログインでも投げられた。演算子 (from:/has:/since:/#タグ)・
+    // 引用符フレーズ・from:"表示名" も1件と数え、合計10件まで。
+    const searchConditionCount = tokens.length + phrases.length + (fromQuoted ? 1 : 0);
+    if (searchConditionCount > 10) {
+      return NextResponse.json(
+        { error: `検索条件は10件までです（現在${searchConditionCount}件）。条件を減らしてください` },
+        { status: 400 }
+      );
+    }
     const text: string[] = [];
     // 2026-11-22 0741 #29: has: は複数指定可（AND で絞る）。has:media は
     // image|video と同義。未対応の has: は黙ってリテラル検索にせず
@@ -639,7 +683,15 @@ export async function GET(req: Request) {
         return NextResponse.json({ error: `対応していない検索演算子です: ${t}（使えるのは from: / has:image / has:video / has:media / has:link / has:poll / since:YYYY-MM-DD / until:YYYY-MM-DD / #タグ）` }, { status: 400 });
       }
       // 2026-11-22 0741 #27: 全角 ＃ (U+FF03) もハッシュタグとして扱う。
-      if ((t.startsWith("#") || t.startsWith("＃")) && t.length > 1) { tags.push(t.slice(1)); continue; }
+      if ((t.startsWith("#") || t.startsWith("＃")) && t.length > 1) {
+        // 2026-12-12 連続スイープ 2341 #42: 51文字以上はタグとして
+        // 扱わない (抽出・トレンド・タグページの上限50文字と統一)。
+        if (t.length - 1 > 50) {
+          return NextResponse.json({ error: "ハッシュタグは50文字までです（51文字以上はタグとして扱われません）" }, { status: 400 });
+        }
+        tags.push(t.slice(1));
+        continue;
+      }
       text.push(t);
     }
     // 2026-11-28 日次 #9: 引用符フレーズは 1 つの contains 条件にする
@@ -659,13 +711,39 @@ export async function GET(req: Request) {
     // 2026-12-07 連続スイープ 2341 #19: from: に存在しないユーザーを
     // 指定したら 400 で知らせる。従来は無言で空になり、タイプミスが
     // 「該当投稿ゼロ」に見えていた。
+    // 2026-12-12 日次 検索 #8: 完全一致があれば完全一致を優先し、無ければ
+    // 部分一致にフォールバックする（ハイブリッド）。23:41 #4 の意図
+    // （フルネーム入力時に同姓の他人を混ぜない）を維持しつつ、
+    // from:山田 のような部分名も 400 にせず救済する。部分一致で複数人
+    // に当たる場合は全員の投稿を返す（1 人絞り・400 は却下。メッセージ
+    // 検索側と同型）。存在確認と検索条件は同じ述語を使うこと。
+    // 2026-12-12 連続スイープ 2341 #39: 存在確認にも除外集合
+    // (ミュート/双方向ブロック) を当てる。従来は除外対象でも存在すれば
+    // 200 (0件)・不存在なら 400 で区別でき、存在確認に使えた。
+    // 除外対象だけに当たる場合は不存在と同じ 400 にする。
+    let fromMatchMode: "exact" | "contains" | null = null;
     if (from) {
-      const fromUser = await prisma.user.findFirst({
-        where: { OR: [{ username: { equals: from, mode: "insensitive" } }, { displayName: { equals: from, mode: "insensitive" } }] },
+      const exactUser = await prisma.user.findFirst({
+        where: {
+          ...(excludeIds.length > 0 ? { id: { notIn: excludeIds } } : {}),
+          OR: [{ username: { equals: from, mode: "insensitive" } }, { displayName: { equals: from, mode: "insensitive" } }],
+        },
         select: { id: true },
       });
-      if (!fromUser) {
-        return NextResponse.json({ error: `ユーザーが見つかりません: ${from}` }, { status: 400 });
+      if (exactUser) {
+        fromMatchMode = "exact";
+      } else {
+        const partialUser = await prisma.user.findFirst({
+          where: {
+            ...(excludeIds.length > 0 ? { id: { notIn: excludeIds } } : {}),
+            OR: [{ username: { contains: from, mode: "insensitive" } }, { displayName: { contains: from, mode: "insensitive" } }],
+          },
+          select: { id: true },
+        });
+        if (!partialUser) {
+          return NextResponse.json({ error: `ユーザーが見つかりません: ${from}` }, { status: 400 });
+        }
+        fromMatchMode = "contains";
       }
     }
     // visibleRootFilter は非管理者向けに AND を含むため、タグ条件と合成する。
@@ -678,14 +756,14 @@ export async function GET(req: Request) {
     const textCond = (t: string) => ({
       OR: [
         { content: { contains: t, mode: "insensitive" } },
-        { quotePost: { content: { contains: t, mode: "insensitive" } } },
+        quoteMatchWhere({ content: { contains: t, mode: "insensitive" } }),
         { poll: { question: { contains: t, mode: "insensitive" } } },
         { poll: { options: { some: { label: { contains: t, mode: "insensitive" } } } } },
       ],
     });
     // 2026-11-22 0741 #27: タグ条件は半角 # と全角 ＃ の両方にヒットさせる
     // （＃IVE で書いた投稿も #IVE の検索で拾う）。
-    const and: any[] = [...rootAnd, ...tags.map((tag) => ({ OR: [{ content: { contains: `#${tag}`, mode: "insensitive" } }, { content: { contains: `＃${tag}`, mode: "insensitive" } }, { quotePost: { content: { contains: `#${tag}`, mode: "insensitive" } } }, { quotePost: { content: { contains: `＃${tag}`, mode: "insensitive" } } }] })), ...text.map(textCond)];
+    const and: any[] = [...rootAnd, ...tags.map((tag) => ({ OR: [{ content: { contains: `#${tag}`, mode: "insensitive" } }, { content: { contains: `＃${tag}`, mode: "insensitive" } }, quoteMatchWhere({ content: { contains: `#${tag}`, mode: "insensitive" } }), quoteMatchWhere({ content: { contains: `＃${tag}`, mode: "insensitive" } })] })), ...text.map(textCond)];
     // 複合カーソル (createdAt, id) + 50 件集まるまで繰り返し取得。
     // has:image/video/link は添付の拡張子・本文の URL で判定するため JS で
     // 後処理する。1 バッチでは 50 件に届かないことがあるので、生の取得位置
@@ -697,11 +775,19 @@ export async function GET(req: Request) {
         ...(from
           ? {
               author: {
-                // 23:41 #4: from: は完全一致にする (部分一致だと同姓の他人が混ざる)。
-                OR: [
-                  { username: { equals: from, mode: "insensitive" } },
-                  { displayName: { equals: from, mode: "insensitive" } },
-                ],
+                // 2026-12-12 日次 検索 #8: 存在確認と同じ述語を使う
+                // （完全一致があれば equals、無ければ contains）。
+                // contains のとき複数人に当たれば全員の投稿が対象になる。
+                OR:
+                  fromMatchMode === "exact"
+                    ? [
+                        { username: { equals: from, mode: "insensitive" } },
+                        { displayName: { equals: from, mode: "insensitive" } },
+                      ]
+                    : [
+                        { username: { contains: from, mode: "insensitive" } },
+                        { displayName: { contains: from, mode: "insensitive" } },
+                      ],
               },
             }
           : {}),
@@ -737,8 +823,29 @@ export async function GET(req: Request) {
     const tagOk = (p: any) => {
       // 2026-12-07 連続スイープ 2341 #20: 引用先の本文の #タグも見る。
       // 従来は本文だけで、引用した投稿が #タグ検索から漏れていた。
-      const haystack = `${p.content || ""}\n${p.quotePost?.content || ""}`;
-      return tagRes.every((re) => re.test(haystack));
+      // 2026-12-12 連続スイープ 1541 #3: ただし見られない引用先の
+      // #タグでは一致させない (本文側の #cats 等の前方一致で DB を
+      // 通った投稿が、隠れた引用先の #cat で境界判定を通るのを防ぐ)。
+      const quoteVisible = canViewQuote(p);
+      return tagRes.every(
+        (re) => re.test(p.content || "") || (quoteVisible && re.test(p.quotePost?.content || ""))
+      );
+    };
+    // 2026-12-12 連続スイープ 1541 #3: 各検索語は本文・投票・
+    // 「見られる引用先」のどれかで一致した場合だけ残す (DB 条件の
+    // quoteMatchWhere と二重に判定する)。本文自体で一致した投稿は従来どおり。
+    const textOk = (p: any) => {
+      if (text.length === 0) return true;
+      const quoteVisible = canViewQuote(p);
+      const own = (p.content || "").toLowerCase();
+      const pollText = p.poll
+        ? `${p.poll.question || ""} ${(p.poll.options || []).map((o: any) => o.label || "").join(" ")}`.toLowerCase()
+        : "";
+      const quote = quoteVisible ? (p.quotePost?.content || "").toLowerCase() : "";
+      return text.every((t) => {
+        const needle = t.toLowerCase();
+        return own.includes(needle) || pollText.includes(needle) || quote.includes(needle);
+      });
     };
     // has:image/video/link は添付の拡張子・本文の URL で判定するため JS で後処理する。
     // 2026-11-22 0741 #29: has: は複数指定可（AND）。has:media は image|video。
@@ -747,18 +854,21 @@ export async function GET(req: Request) {
       if (hasSet.size === 0 || (hasSet.size === 1 && hasSet.has("poll"))) return true;
       // 2026-11-22 2341 #17: 引用先のリンク・画像も判定対象にする。
       // リンクが引用先にしかない投稿が has:link から漏れていた。
+      // 2026-12-12 連続スイープ 1541 #3: 見られない引用先の添付・
+      // リンクでも has: を一致させない (引用本文と同じ存在オラクル)。
+      const quoteVisible = canViewQuote(p);
       const urls = [
         ...(p.images || []),
         ...(p.imageUrl ? [p.imageUrl] : []),
-        ...((p.quotePost?.images) || []),
-        ...(p.quotePost?.imageUrl ? [p.quotePost.imageUrl] : []),
+        ...(quoteVisible ? p.quotePost?.images || [] : []),
+        ...(quoteVisible && p.quotePost?.imageUrl ? [p.quotePost.imageUrl] : []),
       ];
       const isImage = urls.some((u) => getAttachmentKind(u) === "image");
       const isVideo = urls.some((u) => getAttachmentKind(u) === "video");
       if (hasSet.has("image") && !isImage) return false;
       if (hasSet.has("video") && !isVideo) return false;
       if (hasSet.has("media") && !isImage && !isVideo) return false;
-      if (hasSet.has("link") && !(URL_RE.test(p.content) || URL_RE.test(p.quotePost?.content || ""))) return false;
+      if (hasSet.has("link") && !(URL_RE.test(p.content) || (quoteVisible && URL_RE.test(p.quotePost?.content || "")))) return false;
       return true;
     };
     // 2026-11-22 2341 #12: バッチが枯渇したかどうかで hasMore を決める
@@ -777,7 +887,7 @@ export async function GET(req: Request) {
         break;
       }
       cursor = { createdAt: found[found.length - 1].createdAt, id: found[found.length - 1].id };
-      collected.push(...found.filter((p) => hasFilter(p) && !isMutedPost(p) && tagOk(p)));
+      collected.push(...found.filter((p) => hasFilter(p) && !isMutedPost(p) && tagOk(p) && textOk(p)));
       if (found.length < BATCH_SIZE) {
         exhausted = true;
         break;
@@ -794,10 +904,12 @@ export async function GET(req: Request) {
     // 生枯渇したとき、返却 50 件の余り 10 件が hasMore=false で到達不能に
     // なっていた。余りがあるときのカーソルはページ末尾の収集済みアイテム
     // (生カーソルだと余り分がスキップされる)。余りが無ければ生カーソル。
-    // 2026-11-28 0741 #13: 0 件のときは hasMore を false にする。
-    // 従来は 5 バッチ全てがフィルタで落ちても hasMore=true になり、
-    // 「もっと見る」が何もしないボタンとして残っていた。
-    const hasMore = page.length > 0 && (collected.length > PAGE_SIZE || !exhausted);
+    // 2026-11-28 0741 #13: 0 件のときは hasMore を false にしていたが、
+    // 2026-12-12 連続スイープ 2341 #35 でクライアントがサーバー返却の
+    // 生カーソル (nextCursor) を保持して使うようになったため、0 件でも
+    // 未枯渇なら hasMore=true＋生カーソルを返し、次回で確実に前進させる
+    // (非表示行が 250 件超並ぶと古い一致に到達できなかった)。
+    const hasMore = collected.length > PAGE_SIZE || !exhausted;
     const pageCursor =
       collected.length > PAGE_SIZE
         ? { createdAt: page[PAGE_SIZE - 1].createdAt, id: page[PAGE_SIZE - 1].id }
@@ -811,10 +923,12 @@ export async function GET(req: Request) {
   }
 
   if (scope === "hashtag") {
-    // 2026-12-08 連続スイープ 0741 #7: tag も 50 字で切り詰める
-    // （無制限の contains: #${tag} を DB に投げない）。
-    const tag = (searchParams.get("tag") || "").trim().slice(0, 50).replace(/^[#＃]/, "").toLowerCase();
-    if (!tag) return NextResponse.json({ items: [], hasMore: false, nextCursor: null, nextCursorId: null });
+    // 2026-12-12 連続スイープ 2341 #42: 51文字以上はタグとして扱わない
+    // (抽出・トレンドの上限50文字と統一)。従来は 50 字で切り詰めていた
+    // ため、51文字タグのページが別の50文字タグの投稿を返しえた。
+    // 切り詰めず、空結果を返す (無制限の contains も投げない)。
+    const tag = (searchParams.get("tag") || "").trim().replace(/^[#＃]/, "").toLowerCase();
+    if (!tag || tag.length > 50) return NextResponse.json({ items: [], hasMore: false, nextCursor: null, nextCursorId: null });
     // ReDoS 対策: tag を正規表現に補間するため、文字種を限定する。
     // 2026-11-28 日次 #13: 不正なタグ文字は空結果ではなく 400 で知らせる。
     // 従来は [] を返していたため、タグページが「まだありません」と誤表示した。
@@ -837,8 +951,8 @@ export async function GET(req: Request) {
         // 2026-12-09 連続スイープ 1541 #9: 引用先の本文の #タグも見る
         // （検索スコープの 2341 #20 と同形）。従来は本文だけで、#タグを
         // 含む投稿を引用した投稿がタグページから漏れていた。
-        { quotePost: { content: { contains: `#${tag}`, mode: "insensitive" } } },
-        { quotePost: { content: { contains: `＃${tag}`, mode: "insensitive" } } },
+        quoteMatchWhere({ content: { contains: `#${tag}`, mode: "insensitive" } }),
+        quoteMatchWhere({ content: { contains: `＃${tag}`, mode: "insensitive" } }),
       ],
       ...visibleRootFilter,
       ...(hashtagNotAuthors.length > 0 ? { authorId: { notIn: hashtagNotAuthors } } : {}),
@@ -878,7 +992,15 @@ export async function GET(req: Request) {
       cursor = { createdAt: found[found.length - 1].createdAt, id: found[found.length - 1].id };
       // 2026-12-09 連続スイープ 1541 #9: 引用先の本文の #タグも見る
       // （検索スコープの tagOk と同形）。
-      collected.push(...found.filter((p) => tagRe.test(`${p.content || ""}\n${p.quotePost?.content || ""}`) && !isMutedPost(p)));
+      // 2026-12-12 連続スイープ 1541 #3: 見られない引用先の #タグでは
+      // 一致させない (検索スコープの tagOk と同形)。
+      collected.push(
+        ...found.filter(
+          (p) =>
+            (tagRe.test(p.content || "") || (canViewQuote(p) && tagRe.test(p.quotePost?.content || ""))) &&
+            !isMutedPost(p)
+        )
+      );
       if (found.length < BATCH_SIZE) {
         exhausted = true;
         break;
@@ -893,9 +1015,10 @@ export async function GET(req: Request) {
     // 2026-11-22 2341 #12 追加修正: 検索スコープと同じく、収集済みの余りも
     // hasMore に含め、余りがあるときのカーソルはページ末尾の収集済みアイテム
     // にする (生カーソルだと、フィルタで弾かれた分と合わせて余り分が消える)。
-    // 2026-11-28 0741 #13: 0 件のときは hasMore を false にする
-    // (検索スコープと同じ。従来は全てフィルタで落ちても true だった)。
-    const hasMore = filtered.length > 0 && (collected.length > PAGE_SIZE || !exhausted);
+    // 2026-12-12 連続スイープ 2341 #35: 検索スコープと同じく、0 件でも
+    // 未枯渇なら hasMore=true＋生カーソルを返す (クライアントが
+    // nextCursor を保持して前進する)。
+    const hasMore = collected.length > PAGE_SIZE || !exhausted;
     const pageCursor =
       collected.length > PAGE_SIZE
         ? { createdAt: filtered[PAGE_SIZE - 1].createdAt, id: filtered[PAGE_SIZE - 1].id }
@@ -1058,6 +1181,10 @@ export async function GET(req: Request) {
       for (const bm of batch) {
         if (!bm.post) continue;
         const p: any = bm.post;
+        // 2026-12-12 連続スイープ 0741 #2: ゴミ箱行きの投稿を弾く。
+        // 従来は deletedAt を見ず、ゴミ箱へ送った投稿が本文付きで残った
+        // （1541 #1 いいねタブの双子漏れ）。
+        if (p.deletedAt) continue;
         if (!canViewPrivateAccount({ meId, isAdmin, authorId: p.authorId, authorPrivate: p.author?.isPrivate, allowedAuthorIds })) continue;
         if (!canViewPost({ meId, isAdmin, authorId: p.authorId, visibility: p.visibility, followingIds: allowedAuthorIds, closeFriendOwnerIds })) continue;
         if (bookmarkExcludeIds.has(p.authorId)) continue;
@@ -1409,9 +1536,14 @@ export async function GET(req: Request) {
     // 先頭ブースト (1時間以内・5件まで) を適用する。初回ページのみ
     // (2ページ目以降はカーソルと矛盾するため時系列のまま)。
     // ブーストしたアナウンスは fill とリポスト側から除外する (二重表示防止)。
+    // 2026-12-12 連続スイープ 0341 #3: ブースト済みアナウンスの除外は
+    // カーソル有無に関係なく行う (汎用テールと同型)。従来は初回ページの
+    // if (!cursorDate) の中だけで、2ページ目以降はブースト済みアナウンスが
+    // 素の投稿・リポスト行として再取得され、1ページ目の素の行と重複表示
+    // されることがあった。先頭へのブースト挿入自体は初回ページのみのまま。
+    const announcementBoostCutoff = new Date(Date.now() - 60 * 60 * 1000);
     let boostedAnnouncements: any[] = [];
     if (!cursorDate) {
-      const announcementBoostCutoff = new Date(Date.now() - 60 * 60 * 1000);
       boostedAnnouncements = await prisma.post.findMany({
         where: { ...where, isAnnouncement: true, createdAt: { gte: announcementBoostCutoff } },
         orderBy: { createdAt: "desc" },
@@ -1419,6 +1551,20 @@ export async function GET(req: Request) {
         include: includeWithMe,
       });
       const boostedIds = boostedAnnouncements.map((a) => a.id);
+      if (boostedIds.length > 0) {
+        where.id = { notIn: [...((where as any).id?.notIn ?? []), ...boostedIds] };
+        repostExtraPostAnd.push({ id: { notIn: boostedIds } });
+      }
+    } else {
+      // 2ページ目以降: 表示ブーストはしないが、除外だけは同じ集合で行う
+      // (汎用テールの select id だけの取得と同じ。初回ページの挙動は不変)。
+      const boosted = await prisma.post.findMany({
+        where: { ...where, isAnnouncement: true, createdAt: { gte: announcementBoostCutoff } },
+        orderBy: { createdAt: "desc" },
+        take: 5,
+        select: { id: true },
+      });
+      const boostedIds = boosted.map((a) => a.id);
       if (boostedIds.length > 0) {
         where.id = { notIn: [...((where as any).id?.notIn ?? []), ...boostedIds] };
         repostExtraPostAnd.push({ id: { notIn: boostedIds } });
@@ -1940,8 +2086,11 @@ export async function POST(req: Request) {
 
   // 2026-12-08 0341 #4: 本文・画像なしの引用だけの投稿も 400 にする
   // (クライアントの submitQuote と同じ条件。API 直叩き経由の空の引用を防ぐ)。
-  if (quotePostId && !content.trim() && !aiAnswer && images.length === 0) {
-    return NextResponse.json({ error: "引用にはコメントまたは画像が必要です" }, { status: 400 });
+  // 2026-12-12 連続スイープ 1941 #11: 投票 (pollCreate) は内容として認める。
+  // クライアントは投票を内容として数えて投稿ボタンを有効にするため、
+  // 引用＋投票だけの投稿がここで 400 になっていた。
+  if (quotePostId && !content.trim() && !aiAnswer && images.length === 0 && !pollCreate) {
+    return NextResponse.json({ error: "引用にはコメント、画像または投票が必要です" }, { status: 400 });
   }
 
   const [followingIdsForWrite, closeFriendOwnerIdsForWrite] = await Promise.all([
@@ -2161,11 +2310,20 @@ export async function POST(req: Request) {
     return !!(blockedByRecipient || blockedByAuthor || mutedByRecipient);
   };
 
+  // 2026-12-12 連続スイープ 2341 #28: 同一投稿で受信者が重なると
+  // 引用・返信・購読者・メンションの通知が二重・三重に届いていた。
+  // 投稿単位で通知済み集合を持ち、既存の送信順 (引用→返信→購読者→
+  // メンション) を優先順位として1人1件にする。ゲート (通知設定・
+  // ブロック/ミュート) で送らなかった相手は集合に入れないため、
+  // 後段の種別で送れる場合はそちらで届く。PostMention 行は
+  // 返信制限の判定用なので従来どおり全員分作る。
+  const notifiedRecipientIds = new Set<string>();
+
   if (quotePostId) {
     const quoted = await prisma.post.findUnique({ where: { id: quotePostId }, select: { authorId: true } });
     // 2026-11-22 0741 #15: 引用は専用の notifyQuotes でゲートする
     // （従来は repost トグルを共有していた）。
-    if (quoted && quoted.authorId !== session.user.id && (await shouldNotify(quoted.authorId, "quote")) && !(await isNotifyExcluded(quoted.authorId))) {
+    if (quoted && quoted.authorId !== session.user.id && !notifiedRecipientIds.has(quoted.authorId) && (await shouldNotify(quoted.authorId, "quote")) && !(await isNotifyExcluded(quoted.authorId))) {
       const recipientCanView = await recipientCanViewNewPost(quoted.authorId);
       await prisma.notification.create({
         data: { type: "repost", recipientId: quoted.authorId, actorId: session.user.id, entityId: post.id },
@@ -2178,12 +2336,13 @@ export async function POST(req: Request) {
         preview: recipientCanView ? (content ? content.slice(0, 140) : null) : null,
         isQuote: true,
       });
+      notifiedRecipientIds.add(quoted.authorId);
     }
   }
 
   if (body.parentId) {
     const parent = await prisma.post.findUnique({ where: { id: body.parentId }, select: { authorId: true, content: true } });
-    if (parent && parent.authorId !== session.user.id && (await shouldNotify(parent.authorId, "comment")) && !(await isNotifyExcluded(parent.authorId))) {
+    if (parent && parent.authorId !== session.user.id && !notifiedRecipientIds.has(parent.authorId) && (await shouldNotify(parent.authorId, "comment")) && !(await isNotifyExcluded(parent.authorId))) {
       const recipientCanView = await recipientCanViewNewPost(parent.authorId);
       // 2026-11-21 B2 (0741 #1): comment 行は一覧・集計で表示されない
       // デッド行のため作らない。返信通知は下の PostReplyNotifState に
@@ -2216,6 +2375,7 @@ export async function POST(req: Request) {
           lastSeenAt: new Date(),
         },
       });
+      notifiedRecipientIds.add(parent.authorId);
     }
   }
 
@@ -2252,6 +2412,8 @@ export async function POST(req: Request) {
       }
       // 2026-11-22 0741 #14: 投稿通知を全体 OFF にしている購読者には送らない。
       if (subIds.length > 0) subIds = await filterNotifiable(subIds, "post");
+      // 2026-12-12 連続スイープ 2341 #28: 引用・返信で通知済みの購読者は除く。
+      if (subIds.length > 0) subIds = subIds.filter((id) => !notifiedRecipientIds.has(id));
       if (subIds.length > 0) {
         await prisma.notification.createMany({
           data: subIds.map((id) => ({
@@ -2263,6 +2425,7 @@ export async function POST(req: Request) {
           })),
         });
         notifySubscriberIds = subIds;
+        for (const id of subIds) notifiedRecipientIds.add(id);
         await Promise.all(
           notifySubscriberIds.map((id) =>
             pushNotification({
@@ -2324,6 +2487,9 @@ export async function POST(req: Request) {
         notifyTargets = [];
       }
     }
+    // 2026-12-12 連続スイープ 2341 #28: 引用・返信・購読者で通知済みの
+    // 相手は除く (20人上限は実際に通知する人数に当てる)。
+    notifyTargets = notifyTargets.filter((id) => !notifiedRecipientIds.has(id));
     if (notifyTargets.length > 0) {
       // 2026-11-22 0741 #13: 1投稿のメンション通知は最大20人まで。
       // 上限なしだと約100人へファンアウトでき、通知一覧・バッジ・バナーを

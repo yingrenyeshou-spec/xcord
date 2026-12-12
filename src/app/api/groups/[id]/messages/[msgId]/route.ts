@@ -140,11 +140,31 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
   // 2026-11-22 1341 #15: 期限切れメッセージは削除できない（PATCH と同じ方式）。
   const msg = await prisma.groupMessage.findFirst({ where: { id: params.msgId, ...notExpiredWhere() } });
   if (!msg || msg.conversationId !== params.id) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
-  if (!(await ensureMember(params.id, session.user.id))) return NextResponse.json({ error: "このグループのメンバーではありません" }, { status: 403 });
+  const member = await prisma.groupMember.findUnique({
+    where: { conversationId_userId: { conversationId: params.id, userId: session.user.id } },
+    select: { isAdmin: true },
+  });
+  if (!member) return NextResponse.json({ error: "このグループのメンバーではありません" }, { status: 403 });
   // 2026-12-09 連続スイープ 2141 #3 [Low]: システムメッセージ（加入・退出・キック・
   // 名前変更・譲渡の履歴行）は削除できない。画面側はボタンを出さないが、API 直叩きで
   // 履歴を消せないようサーバー側でも止める。
   if (msg.isSystem) return NextResponse.json({ error: "システムメッセージは削除できません" }, { status: 403 });
+  // 2026-12-12 連続スイープ 0541 グループ #1 [Med]: 削除できるのは送信者本人、
+  // または管理人・オーナー (モデレーション) のみ。従来はメンバー確認だけで
+  // senderId 照合が無く、一般メンバーが API 直叩きで他人のメッセージを消せた
+  // (画面の削除ボタンは自分のメッセージのみ)。チャンネル削除 (投稿者・
+  // MANAGE_MESSAGES・オーナー) やピン留め canPin (送信者・管理人・オーナー)
+  // と同じ線引きにする。オーナーは譲渡直後 isAdmin でない場合があるため
+  // creatorId も見る (ピン留めと同じ)。
+  if (msg.senderId !== session.user.id && !member.isAdmin) {
+    const conversation = await prisma.groupConversation.findUnique({
+      where: { id: params.id },
+      select: { creatorId: true },
+    });
+    if (conversation?.creatorId !== session.user.id) {
+      return NextResponse.json({ error: "権限がありません" }, { status: 403 });
+    }
+  }
   // 2026-11-29 2141 #1: ブロック関係があっても削除は許可する。削除の
   // socket emit は msgId のみで内容を含まないため、ブロック相手へ編集
   // 内容が漏れる心配はない。

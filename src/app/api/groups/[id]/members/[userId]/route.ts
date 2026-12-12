@@ -103,28 +103,57 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
     return NextResponse.json({ error: "isAdminが必要です" }, { status: 400 });
   }
 
-  const updated = await prisma.groupMember.update({
-    where: { conversationId_userId: { conversationId: params.id, userId: params.userId } },
+  // 2026-12-12 連続スイープ 0541 グループ #7: 変化判定を更新前読み取り
+  // (target.isAdmin) ではなく updateMany の件数で行う。従来は並走する
+  // 2件が両方「変化あり」と判定し、システムメッセージと通知が二重に
+  // 出た。where に現在の isAdmin が希望値と逆である条件を入れると、
+  // 先に更新した1件だけが count=1 になり、2件目は count=0 で
+  // 副作用 (システムメッセージ・通知・pushGroupUpdated) を出さない。
+  // 対象がこの間に退出した場合も count=0 になるため、下で存在確認して
+  // 404 と「変化なしの再送 (冪等な成功)」を分ける
+  // (2026-12-07 2141 #8 の P2025 捕捉は updateMany 化で不要になった)。
+  // 2026-12-12 連続スイープ 2141 #14: オーナー確認 (loadContext の
+  // 読み取り) と書き込みが原子的でなく、確認後にオーナーを譲渡しても
+  // 任命・解任が通っていた。where に「現 creatorId が自分であること」
+  // (対象がオーナーでないことも兼ねる。対象=自分は上の
+  // params.userId === creatorId 判定で弾かれている) を入れて単一文で
+  // 判定する。
+  const updateRes = await prisma.groupMember.updateMany({
+    where: {
+      conversationId: params.id,
+      userId: params.userId,
+      isAdmin: !body.isAdmin,
+      conversation: { creatorId: session.user.id },
+    },
     data: { isAdmin: body.isAdmin },
-  }).catch((e: any) => {
-    // 2026-12-07 連続スイープ 2141 #8: loadContext と書き込みの間に対象が
-    // 退出すると P2025 が未処理の 500 になる。リアクションと同じく捕捉し、
-    // 任命は 404 として返す。
-    if (e?.code === "P2025") return null;
-    throw e;
   });
-  if (!updated) return NextResponse.json({ error: "このユーザーはグループのメンバーではありません" }, { status: 404 });
+  const adminChanged = updateRes.count > 0;
+  if (!adminChanged) {
+    const stillMember = await prisma.groupMember.findUnique({
+      where: { conversationId_userId: { conversationId: params.id, userId: params.userId } },
+      select: { userId: true },
+    });
+    if (!stillMember) return NextResponse.json({ error: "このユーザーはグループのメンバーではありません" }, { status: 404 });
+    // 対象は残っているのに 0 件 = 変化なしの再送か、この間にオーナーで
+    // なくなった。後者は 403 で止め、冪等な成功に見せない。
+    const conversationNow = await prisma.groupConversation.findUnique({
+      where: { id: params.id },
+      select: { creatorId: true },
+    });
+    if (conversationNow?.creatorId !== session.user.id) {
+      return NextResponse.json({ error: "管理人の任命・解任はオーナーのみ行えます" }, { status: 403 });
+    }
+  }
   // 2026-11-21 21:41 #6: 管理人の任命／解任をグループ部屋の全員へ即時反映し、
   // 対象者へ通知を送る (任命／解任で文言・type を分ける)。
   // 招待経路 (members/route.ts) と同じく pushNotification はソケット配信のみで、
   // 失敗しても任命自体は成功しているためレスポンスは待たない。
-  pushGroupUpdated(params.id);
   // 2026-11-22 0741 #18: 変化なし（既に管理人の人を再度任命する等）の
   // 再送では通知を作らない。連打で同じ行が溜まるのを防ぐ。
   // 2026-11-22 0741 #4: 任命者をミュートした相手・グループ通知を OFF に
   // した相手には DB行＋プッシュを送らない（任命自体は成立する）。
+  if (adminChanged) pushGroupUpdated(params.id);
   const adminNotifType = body.isAdmin ? "group_admin_promoted" : "group_admin_demoted";
-  const adminChanged = target.isAdmin !== body.isAdmin;
   // 2026-12-09 日次 #5: 任命／解任を履歴に残す (変化があったときのみ)。
   if (adminChanged) {
     const [actor, targetUser] = await Promise.all([
@@ -168,7 +197,7 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   // 2026-12-08 0541 #1: 対象メンバーの個人設定 (notifyLevel・
   // disappearSeconds・screenshotProtection・lastReadAt 等) を丸ごと返さない。
   // 呼び出し側は res.ok しか見ないため最小限の3項目に絞る。
-  return NextResponse.json({ conversationId: params.id, userId: params.userId, isAdmin: updated.isAdmin });
+  return NextResponse.json({ conversationId: params.id, userId: params.userId, isAdmin: body.isAdmin });
 }
 
 // メンバーをグループから削除(キック)
@@ -212,11 +241,59 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
   // (対象が権限確認と削除の間に自発退出) のときは、退出側が別途作る
   // 「退出しました」行と矛盾する「削除しました」行を残さないよう、
   // キックのシステムメッセージ作成もスキップする (後片付けは行う)。
+  // 2026-12-12 連続スイープ 2141 #3/#14: 権限確認 (loadContext の
+  // 読み取り) と削除が原子的でなく、確認後に対象へオーナー譲渡されると
+  // 現オーナーをキックして creatorId が退出済みユーザーを指したままに
+  // なり、確認後に自分が解任・キックされても削除が通っていた。
+  // 譲渡・退出と同じ advisory lock で直列化したうえで、削除条件に
+  // 「対象が現 creatorId でない」「自分が現オーナー、または自分が
+  // 管理人かつ対象が非管理人」を入れて単一文で判定する。
   const deletedCount = await prisma.$transaction(async (tx) => {
-    const res = await tx.groupMember.deleteMany({ where: { conversationId: params.id, userId: params.userId } });
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${"group-creator:" + params.id}))`;
+    const res = await tx.groupMember.deleteMany({
+      where: {
+        conversationId: params.id,
+        userId: params.userId,
+        conversation: {
+          creatorId: { not: params.userId },
+          OR: [
+            { creatorId: session.user.id },
+            {
+              AND: [
+                { members: { some: { userId: session.user.id, isAdmin: true } } },
+                { members: { some: { userId: params.userId, isAdmin: false } } },
+              ],
+            },
+          ],
+        },
+      },
+    });
     await refreshGroupMemberHash(tx, params.id);
     return res.count;
   });
+  if (deletedCount === 0) {
+    // 0 件のうち、対象がまだメンバーなら権限条件で弾かれた
+    // (対象がオーナーになった／管理人になった／自分が権限を失った)。
+    // この場合は後片付け (ピン・通知の削除) も行わず 403 を返す。
+    // 対象が既にいない場合だけ従来通り後片付けして ok:true。
+    const stillMember = await prisma.groupMember.findUnique({
+      where: { conversationId_userId: { conversationId: params.id, userId: params.userId } },
+      select: { isAdmin: true },
+    });
+    if (stillMember) {
+      const conversationNow = await prisma.groupConversation.findUnique({
+        where: { id: params.id },
+        select: { creatorId: true },
+      });
+      if (conversationNow?.creatorId === params.userId) {
+        return NextResponse.json({ error: "オーナーをキックすることはできません" }, { status: 403 });
+      }
+      if (stillMember.isAdmin && conversationNow?.creatorId !== session.user.id) {
+        return NextResponse.json({ error: "他の管理人をキックできるのはオーナーのみです" }, { status: 403 });
+      }
+      return NextResponse.json({ error: "メンバーのキックには管理人権限が必要です" }, { status: 403 });
+    }
+  }
   // 2026-11-24 0541 #5: キックされた本人の pinnedGroupIds から当該 ID を
   // 除去する。残すと死んだ ID がピン上限 20 件のカウントに含まれ続ける。
   await removePinnedGroupId(params.userId, params.id);

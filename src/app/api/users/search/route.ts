@@ -25,6 +25,36 @@ export async function GET(req: Request) {
   // alice と同じ結果になる。lists/[id]/members と同じ方式)。
   const q = (searchParams.get("q") || "").trim().replace(/^@/, "").slice(0, 100);
   if (!q) return NextResponse.json([]);
+  // 2026-12-12 日次 検索 #10: limit＋offset の後方互換ページング。
+  // JS 側の再ソート（compareByTextMatch＋フォロー／DM 回数ブースト）と
+  // 相性が悪いため username カーソルではなく offset（表示済み件数）を
+  // 使う。指定が無いときは従来通り先頭 20 件の素の配列を返す（既存の
+  // 呼び出し元 10 箇所は配列を期待するため、既定動作は変えない）。
+  // limit／offset／cursor のいずれか付き時は { users, hasMore, nextCursor }
+  // を返す（nextCursor は次の offset）。cursor は offset の旧名として
+  // 受け付ける。候補は最大 220 件まで集める（前方一致 20＋部分一致 100＋
+  // フォロー中救済 50＋表示名前方一致救済 50）ため、ページングで辿れる
+  // のも最大 220 件まで。
+  const PAGE_SIZE = 20;
+  const cursorParam = searchParams.get("cursor");
+  const offsetParam = searchParams.get("offset");
+  const limitParam = searchParams.get("limit");
+  let offset = 0;
+  for (const p of [cursorParam, offsetParam]) {
+    if (p !== null) {
+      if (!/^\d+$/.test(p)) return NextResponse.json({ error: "カーソルが不正です" }, { status: 400 });
+      offset = Number(p);
+    }
+  }
+  const limitRaw = limitParam === null ? NaN : Number(limitParam);
+  const limit = limitParam === null ? PAGE_SIZE : Math.min(100, Math.max(1, Number.isNaN(limitRaw) ? PAGE_SIZE : limitRaw));
+  const pagedMode = cursorParam !== null || offsetParam !== null || limitParam !== null;
+  const paged = (list: any[]) => {
+    if (!pagedMode) return list.slice(0, PAGE_SIZE);
+    const page = list.slice(offset, offset + limit);
+    const next = offset + page.length;
+    return { users: page, hasMore: next < list.length, nextCursor: next < list.length ? String(next) : null };
+  };
 
   const session = await getServerSession(authOptions);
   const meId = session?.user?.id as string | undefined;
@@ -99,6 +129,10 @@ export async function GET(req: Request) {
         followers: { some: { followerId: meId } },
       },
       select: USER_SELECT,
+      // 2026-12-12 連続スイープ 0741 #6: 救済クエリにも orderBy を付ける。
+      // 従来は順序不定の take: 50 のため、一致ユーザーが取得ごとに漏れたり
+      // 出たりした（exactUsers／contains と同形）。
+      orderBy: [{ username: "asc" }],
       take: 50,
     });
   }
@@ -120,6 +154,9 @@ export async function GET(req: Request) {
         id: { notIn: Array.from(alreadyIds) },
       },
       select: USER_SELECT,
+      // 2026-12-12 連続スイープ 0741 #6: 救済クエリにも orderBy を付ける
+      // （フォロー中ユーザー救済クエリと同型）。
+      orderBy: [{ username: "asc" }],
       take: 50,
     });
   }
@@ -131,9 +168,7 @@ export async function GET(req: Request) {
 
   if (!meId) {
     return NextResponse.json(
-      visibleUsers
-        .sort((a, b) => compareByTextMatch(a, b, normalizedQuery))
-        .slice(0, 20)
+      paged(visibleUsers.sort((a, b) => compareByTextMatch(a, b, normalizedQuery)))
     );
   }
 
@@ -175,10 +210,9 @@ export async function GET(req: Request) {
       if (a._interactionCount !== b._interactionCount) return b._interactionCount - a._interactionCount;
       return a.username.localeCompare(b.username);
     })
-    .slice(0, 20)
     .map(({ _isFollowed, _interactionCount, ...user }) => user);
 
-  return NextResponse.json(rankedUsers);
+  return NextResponse.json(paged(rankedUsers));
 }
 
 function compareByTextMatch(

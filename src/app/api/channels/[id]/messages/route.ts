@@ -15,6 +15,7 @@ import { dmCreateSchema } from "@/lib/validation";
 import { checkVerificationLevel, findBlockedWord } from "@/lib/serverSafety";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 import { getAttachmentKind } from "@/lib/attachments";
+import { parseQuery } from "@/lib/messageSearchQuery";
 
 const forwardedFromInclude = {
   forwardedFrom: {
@@ -109,35 +110,51 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
     // サーバー横断検索と同じく、ブロックしたユーザーのメッセージは除外する。
     const blocks = await prisma.block.findMany({ where: { blockerId: session.user.id }, select: { blockedId: true } });
     const blockedIds = blocks.map((b) => b.blockedId);
-    // 2026-12-07 連続スイープ 2341 #15: from:/has: 演算子に対応する。
-    // 従来は content contains のリテラル検索だけで、from:alice は本文検索
-    // になり、本文が空の画像だけのメッセージは絶対にヒットしなかった。
-    // サーバー検索と同じ演算子セットのうち、チャンネルで意味のある
-    // from: と has: だけを抜き出す（未知の演算子は従来どおりリテラル扱い）。
-    let searchText: string | null = q;
-    let fromName: string | null = null;
-    let hasKind: string | null = null;
-    {
-      const fromQuoted = q.match(/from:"([^"]+)"/i) || q.match(/from:'([^']+)'/i);
-      let rest = q;
-      if (fromQuoted) {
-        fromName = fromQuoted[1].trim().replace(/^@/, "") || null;
-        rest = rest.replace(fromQuoted[0], " ");
-      }
+    // 2026-12-12 日次 検索 #5: DM・グループと同じ共通 parseQuery に寄せる。
+    // 従来のローカルパーサーは from:/has:image|video|file|link と
+    // 「画像／動画／ファイル」語しか扱わず、since:/until:/before:/after:/
+    // has:voice/「ボイス」語は本文の部分一致検索に落ちて実質 0 件だった。
+    // parseQuery は重複 has:/from:・未知の has:・不正日付・逆転した日付範囲も
+    // 400 で知らせる（DM・グループと同型）。「画像」等の日本語の添付語は
+    // parseQuery の text に残るため、ここで has: と同じ扱いに寄せる。
+    const parsed = parseQuery(q);
+    if (parsed.error) return NextResponse.json({ error: parsed.error }, { status: 400 });
+    let searchText: string | null = parsed.text;
+    const fromName: string | null = parsed.from;
+    let hasKind: string | null = parsed.has ?? null;
+    const since: Date | null = parsed.since;
+    const until: Date | null = parsed.until;
+    if (!searchText && !fromName && !hasKind && !since && !until) {
+      return NextResponse.json({ results: [], hasMore: false });
+    }
+    // 2026-12-08 日次 #20: 「画像」「動画」「ファイル」だけの検索語も
+    // has: 演算子と同じ扱いにし、本文のない添付だけのメッセージに届くようにする。
+    // 2026-12-12 日次 検索 #5: 「ボイス」「音声」語も has:voice と同じ扱いにする
+    // （DM・グループと同型。ボイスは #voice 付き URL で保存される）。
+    if (searchText && !hasKind) {
       const textParts: string[] = [];
-      for (const t of rest.split(/\s+/).filter(Boolean)) {
-        const fm = t.match(/^from:(.+)$/i);
-        if (fm && !fromName) { fromName = fm[1].replace(/^@/, ""); continue; }
-        const hm = t.match(/^has:(image|video|file|link)$/i);
-        if (hm) { hasKind = hm[1].toLowerCase(); continue; }
-        // 2026-12-08 日次 #20: 「画像」「動画」「ファイル」だけの検索語も
-        // has: 演算子と同じ扱いにし、本文のない添付だけのメッセージに届くようにする。
-        if (/^(画像|写真|添付|イメージ|images?|photos?|pics?)$/i.test(t) && !hasKind) { hasKind = "image"; continue; }
-        if (/^(動画|ビデオ|videos?)$/i.test(t) && !hasKind) { hasKind = "video"; continue; }
-        if (/^(ファイル|files?)$/i.test(t) && !hasKind) { hasKind = "file"; continue; }
+      for (const t of searchText.split(/\s+/).filter(Boolean)) {
+        if (/^(画像|写真|添付|イメージ|images?|photos?|pics?)$/i.test(t)) { hasKind = "image"; continue; }
+        if (/^(動画|ビデオ|videos?)$/i.test(t)) { hasKind = "video"; continue; }
+        if (/^(ファイル|files?)$/i.test(t)) { hasKind = "file"; continue; }
+        if (/^(ボイス|音声|voice|audio)$/i.test(t)) { hasKind = "voice"; continue; }
         textParts.push(t);
       }
       searchText = textParts.join(" ") || null;
+    }
+    // DM・グループ・サーバー検索と同型: from: のユーザーが存在しない
+    // ときは 400 で知らせる（従来は無言で 0 件になっていた）。
+    if (fromName) {
+      const fromExists = await prisma.user.findFirst({
+        where: {
+          OR: [
+            { username: { contains: fromName, mode: "insensitive" } },
+            { displayName: { contains: fromName, mode: "insensitive" } },
+          ],
+        },
+        select: { id: true },
+      });
+      if (!fromExists) return NextResponse.json({ error: `from: に指定したユーザーが見つかりません: ${fromName}` }, { status: 400 });
     }
     const URL_RE = /https?:\/\/\S+/;
     const hasFilter = (m: any) => {
@@ -147,6 +164,7 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
       if (hasKind === "video") return urls.some((u) => getAttachmentKind(u) === "video");
       if (hasKind === "file") return urls.some((u) => getAttachmentKind(u) === "file");
       if (hasKind === "link") return URL_RE.test(m.content || "");
+      if (hasKind === "voice") return urls.some((u) => typeof u === "string" && u.includes("#voice"));
       return true;
     };
     // has: は添付の種類で判定するため JS で後処理する。その分だけ広めに取る。
@@ -158,6 +176,9 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
           ? { user: { OR: [{ username: { contains: fromName, mode: "insensitive" } }, { displayName: { contains: fromName, mode: "insensitive" } }] } }
           : {}),
         userId: { notIn: blockedIds },
+        // 2026-12-12 日次 検索 #5: since:/until:（before:/after: は別名）は
+        // DB 側で日付絞り込みする（サーバー横断検索と同型）。
+        ...(since || until ? { createdAt: { ...(since ? { gte: since } : {}), ...(until ? { lte: until } : {}) } } : {}),
         ...(beforeDate
           ? beforeIdParam
             ? { OR: [{ createdAt: { lt: beforeDate } }, { createdAt: beforeDate, id: { lt: beforeIdParam } }] }
@@ -338,6 +359,25 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     }
   }
 
+  // 2026-12-12 日次 #2 (通知班): @everyone/@here の連打による
+  // メンション爆撃を防ぐ。権限チェック済みの全体送信だけを対象にし、
+  // サーバー・送信者ごとに 10 分に 5 回まで。メッセージ作成前に弾く
+  // (作った後で弾くと本文だけ残る不整合になる)。権限なしの @everyone
+  // はそもそも全体送信にならないため対象外。
+  {
+    const rlLower = content.toLowerCase();
+    const rlUsesSpecial =
+      /(^|[^a-z0-9_])@everyone(?![a-z0-9_])/.test(rlLower) || /(^|[^a-z0-9_])@here(?![a-z0-9_])/.test(rlLower);
+    if (
+      rlUsesSpecial &&
+      safetyServer &&
+      (await canUseSpecialMention(access.serverId, session.user.id, safetyServer.ownerId)) &&
+      isRateLimited(`special-mention:${access.serverId}:${session.user.id}`, 5, 10 * 60_000)
+    ) {
+      return NextResponse.json({ error: "全体メンションは10分に5回までです。少し待ってください" }, { status: 429 });
+    }
+  }
+
   let safeReplyToId: string | null = null;
   if (replyToId) {
     const replyTarget = await prisma.channelMessage.findFirst({ where: { id: replyToId, channelId: params.id } });
@@ -403,7 +443,11 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   // 返信された相手にも通知する(Discordと同じ)
   if (msg.replyTo?.user?.id) candidateIds.add(msg.replyTo.user.id);
   // @everyone / @here は権限のある人のみ。@here はオンライン中のメンバーだけが対象
+  // 2026-12-12 日次 #2 (通知班): 権限チェック済みの全体送信は後段の
+  // 20 人上限を外す (isSpecialMention)。ロール・個別メンションは 20 人のまま。
+  let isSpecialMention = false;
   if ((usesEveryone || usesHere) && audience && (await canUseSpecialMention(access.serverId, session.user.id, audience.ownerId))) {
+    isSpecialMention = true;
     const isOnline = (id: string) => !!(global as any)._presenceControl?.isOnline?.(id);
     for (const id of audienceIds) if (usesEveryone || isOnline(id)) candidateIds.add(id);
   }
@@ -439,8 +483,10 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   };
   if (mentionedTargets.length > 0) {
     // 2026-11-22 0741 #13: 1メッセージのメンション通知は最大20人まで
-    // （投稿と同じ。@everyone/@here・ロール経由の大量ファンアウトを抑える）。
-    mentionedTargets = mentionedTargets.slice(0, 20);
+    // （投稿と同じ。ロール経由の大量ファンアウトを抑える）。
+    // 2026-12-12 日次 #2 (通知班): @everyone/@here だけ上限を外す
+    // (全員に Notification 行 + MentionReadState を作る)。
+    if (!isSpecialMention) mentionedTargets = mentionedTargets.slice(0, 20);
     await prisma.notification.createMany({
       data: mentionedTargets.map((u) => ({
         type: "mention",
@@ -453,35 +499,44 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
         preview,
       })),
     });
-    await Promise.all(
-      mentionedTargets.map((u) =>
-        prisma.mentionReadState.upsert({
-          where: { userId_channelId: { userId: u.id, channelId: params.id } },
-          update: { count: { increment: 1 }, read: false, lastSeenAt: new Date(), serverId: access.serverId },
-          create: { userId: u.id, channelId: params.id, serverId: access.serverId, count: 1, read: false, lastSeenAt: new Date() },
-        })
-      )
-    );
+    // 2026-12-12 日次 #2 (通知班): @everyone の 500 件ファンアウトを
+    // 100 件ずつチャンク化 (一斉発行の瞬間負荷を抑える)。
+    for (let ci = 0; ci < mentionedTargets.length; ci += 100) {
+      const chunk = mentionedTargets.slice(ci, ci + 100);
+      await Promise.all(
+        chunk.map((u) =>
+          prisma.mentionReadState.upsert({
+            where: { userId_channelId: { userId: u.id, channelId: params.id } },
+            update: { count: { increment: 1 }, read: false, lastSeenAt: new Date(), serverId: access.serverId },
+            create: { userId: u.id, channelId: params.id, serverId: access.serverId, count: 1, read: false, lastSeenAt: new Date() },
+          })
+        )
+      );
+    }
     // DBに保存するだけでなく、リアルタイムにもプッシュする(以前はここが抜けていて、
     // メンションされても通知トーストも赤バッジも出なかった)
-    await Promise.all(
-      mentionedTargets.map((u) =>
-        pushNotification({
-          recipientId: u.id,
-          type: "mention",
-          actorId: session.user.id,
-          actor,
-          entityId: params.id,
-          serverId: access.serverId,
-          // 2026-12-09 連続スイープ 0741 #1: バナー／OS通知タップでも
-          // 該当メッセージへ ?message= で直行できるよう、DB 行と同じ
-          // messageId をペイロードに載せる。
-          messageId: msg.id,
-          contextLabel,
-          preview,
-        })
-      )
-    );
+    // 2026-12-12 日次 #2 (通知班): 100 件ずつチャンク化。
+    for (let ci = 0; ci < mentionedTargets.length; ci += 100) {
+      const chunk = mentionedTargets.slice(ci, ci + 100);
+      await Promise.all(
+        chunk.map((u) =>
+          pushNotification({
+            recipientId: u.id,
+            type: "mention",
+            actorId: session.user.id,
+            actor,
+            entityId: params.id,
+            serverId: access.serverId,
+            // 2026-12-09 連続スイープ 0741 #1: バナー／OS通知タップでも
+            // 該当メッセージへ ?message= で直行できるよう、DB 行と同じ
+            // messageId をペイロードに載せる。
+            messageId: msg.id,
+            contextLabel,
+            preview,
+          })
+        )
+      );
+    }
   }
   // メンションの有無に関わらず、閲覧できるメンバー全員のサーバー/チャンネル未読バッジを更新させる
   pushUnreadChanged(audienceIds, { kind: "channel", channelId: params.id, serverId: access.serverId });
@@ -509,9 +564,15 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     const levels = await getChannelNotifyLevels(plainTargets, params.id, access.serverId);
     plainTargets = plainTargets.filter((id) => canPushPlain(levels.get(id) ?? { muted: false, level: "all" }));
   }
-  if (plainTargets.length > 0) {
+  // 2026-12-12 連続スイープ 2341 #25: 平文ファンアウトは上限なし
+  // Promise.all だったため、500 人サーバーで 1 メッセージが約 500 件の
+  // 同時処理になっていた。メンション側と同じく 100 件ずつチャンク化
+  // する (宛先自体は削らない)。Web Push は realtimeNotify 側で
+  // channel_message を対象外にしている (バナーは従来通り)。
+  for (let ci = 0; ci < plainTargets.length; ci += 100) {
+    const chunk = plainTargets.slice(ci, ci + 100);
     await Promise.all(
-      plainTargets.map((id) =>
+      chunk.map((id) =>
         pushNotification({
           recipientId: id,
           type: "channel_message",

@@ -1,9 +1,10 @@
-// xcord Wiki: ページ詳細 + 編集 (2026-12-09 Team A)。
+// xcord Wiki: ページ詳細 + 編集 + 削除 (2026-12-09 Team A、2026-12-11 改善第1波)。
 // 閲覧は未ログイン可。draft は作成者本人・管理者のみ。
 // 編集はログイン必須。draft の編集は作成者本人・管理者のみ、
-// published の編集はログインユーザー全員可。
-// 荒らし対策は将来の版管理・差し戻しで対応する (全 revision を残すため、
-// 悪意ある編集もいつでも差し戻せる)。現状は編集権限で絞らない。
+// published の編集はログインユーザー全員可。ただし isProtected の
+// ページは管理者のみ編集可。削除済み (deletedAt あり) は全 API で 404 扱い。
+// PATCH は content 未指定でも可 (status / title / isProtected だけの変更は
+// revision を作らない)。baseUpdatedAt 指定時は競合検出 (409)。
 import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -12,6 +13,7 @@ import { isRateLimited } from "@/lib/rateLimit";
 import { getClientIp } from "@/lib/clientIp";
 import { isJsonBodyTooLargeError, parseJsonBody } from "@/lib/safeJson";
 import { prismaErrorResponse } from "@/lib/apiErrors";
+import { logAudit } from "@/lib/auditLog";
 import { wikiPageUpdateSchema } from "@/lib/validation";
 import {
   canEditWikiPage,
@@ -19,6 +21,7 @@ import {
   getWikiViewer,
   normalizeWikiSummary,
   wikiAuthorSelect,
+  type WikiViewer,
 } from "@/lib/wiki";
 
 type PageWithUsers = {
@@ -27,19 +30,22 @@ type PageWithUsers = {
   content: string;
   summary: string | null;
   status: string;
+  isProtected: boolean;
   viewCount: number;
   updatedAt: Date;
   author: { id: string; username: string; displayName: string; avatarUrl: string | null };
   lastEditor: { id: string; username: string; displayName: string; avatarUrl: string | null } | null;
 };
 
-function toDetail(page: PageWithUsers) {
+function toDetail(page: PageWithUsers, viewer: WikiViewer) {
   return {
     slug: page.slug,
     title: page.title,
     content: page.content,
     summary: page.summary,
     status: page.status,
+    isProtected: page.isProtected,
+    canProtect: viewer.isAdmin,
     viewCount: page.viewCount,
     updatedAt: page.updatedAt,
     author: page.author,
@@ -59,7 +65,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ slug: st
       lastEditor: { select: wikiAuthorSelect },
     },
   });
-  if (!page) return NextResponse.json({ error: "ページが見つかりません" }, { status: 404 });
+  if (!page || page.deletedAt) return NextResponse.json({ error: "ページが見つかりません" }, { status: 404 });
 
   const viewer = await getWikiViewer();
   if (!canViewWikiPage(page, viewer)) {
@@ -78,11 +84,14 @@ export async function GET(req: Request, { params }: { params: Promise<{ slug: st
     if (updated) viewCount = updated.viewCount;
   }
 
-  return NextResponse.json(toDetail({ ...page, viewCount }));
+  return NextResponse.json(toDetail({ ...page, viewCount }, viewer));
 }
 
 // PATCH /api/wiki/[slug] — revision を新規作成し、ページを更新する。
-// body { content, summary?, editSummary? }。レート制限 20回/10分。
+// body { content?, summary?, editSummary?, status?, title?, baseUpdatedAt?, isProtected? }。
+// content 未指定時は revision を作らずページフィールドだけ更新する。
+// baseUpdatedAt 指定時は DB の updatedAt とミリ秒単位で照合し、不一致なら 409。
+// isProtected の変更は管理者のみ。レート制限 20回/10分。
 export async function PATCH(req: Request, { params }: { params: Promise<{ slug: string }> }) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
@@ -108,11 +117,30 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ slug: 
 
   const { slug } = await params;
   const page = await prisma.wikiPage.findUnique({ where: { slug } });
-  if (!page) return NextResponse.json({ error: "ページが見つかりません" }, { status: 404 });
+  if (!page || page.deletedAt) return NextResponse.json({ error: "ページが見つかりません" }, { status: 404 });
 
   const viewer = await getWikiViewer();
   if (!canEditWikiPage(page, viewer)) {
     return NextResponse.json({ error: "このページを編集する権限がありません" }, { status: 403 });
+  }
+
+  // isProtected の変更は管理者のみ。
+  if (parsed.data.isProtected !== undefined && !viewer.isAdmin) {
+    return NextResponse.json({ error: "保護設定を変更する権限がありません" }, { status: 403 });
+  }
+
+  // 同時編集の競合検出 (content の有無にかかわらず判定する)。
+  if (parsed.data.baseUpdatedAt !== undefined) {
+    const baseMs = new Date(parsed.data.baseUpdatedAt).getTime();
+    if (Number.isNaN(baseMs)) {
+      return NextResponse.json({ error: "baseUpdatedAt が不正です" }, { status: 400 });
+    }
+    if (baseMs !== page.updatedAt.getTime()) {
+      return NextResponse.json(
+        { error: "他の人がこの記事を更新しました。最新の内容を確認してから保存してください" },
+        { status: 409 },
+      );
+    }
   }
 
   const { content } = parsed.data;
@@ -120,9 +148,34 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ slug: 
   const summary =
     parsed.data.summary !== undefined ? normalizeWikiSummary(parsed.data.summary) : page.summary;
   const editSummary = normalizeWikiSummary(parsed.data.editSummary);
-  const charsAdded = content.length - page.content.length;
+  const pageData: {
+    summary?: string | null;
+    title?: string;
+    status?: string;
+    isProtected?: boolean;
+    updatedById: string;
+    content?: string;
+  } = { updatedById: meId };
+  if (parsed.data.summary !== undefined) pageData.summary = summary;
+  if (parsed.data.title !== undefined) pageData.title = parsed.data.title;
+  if (parsed.data.status !== undefined) pageData.status = parsed.data.status;
+  if (parsed.data.isProtected !== undefined) pageData.isProtected = parsed.data.isProtected;
 
   try {
+    if (content === undefined) {
+      // フィールドだけの更新 (公開・タイトル・保護切替など)。revision は作らない。
+      const updated = await prisma.wikiPage.update({
+        where: { id: page.id },
+        data: pageData,
+        include: {
+          author: { select: wikiAuthorSelect },
+          lastEditor: { select: wikiAuthorSelect },
+        },
+      });
+      return NextResponse.json(toDetail(updated, viewer));
+    }
+
+    const charsAdded = content.length - page.content.length;
     const updated = await prisma.$transaction(async (tx) => {
       await tx.wikiRevision.create({
         data: {
@@ -137,9 +190,9 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ slug: 
       return tx.wikiPage.update({
         where: { id: page.id },
         data: {
+          ...pageData,
           content,
           summary,
-          updatedById: meId,
         },
         include: {
           author: { select: wikiAuthorSelect },
@@ -147,8 +200,49 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ slug: 
         },
       });
     });
-    return NextResponse.json(toDetail(updated));
+    return NextResponse.json(toDetail(updated, viewer));
   } catch (err) {
     return prismaErrorResponse(err, "PATCH /api/wiki/[slug]");
+  }
+}
+
+// DELETE /api/wiki/[slug] — 論理削除 (2026-12-11 Wiki 改善第1波)。
+// ログイン必須。作成者本人または管理者のみ。deletedAt を入れ、revision は残す。
+// 成功時は監査ログに残し、{ ok: true } を返す。
+export async function DELETE(_req: Request, { params }: { params: Promise<{ slug: string }> }) {
+  const session = await getServerSession(authOptions);
+  if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  const meId = session.user.id;
+
+  // 2026-12-12 連続スイープ 0941 #2: 兄弟 PATCH (wiki:edit 20回/10分) と
+  // 同じく削除にもレート制限を付ける (10回/時)。
+  if (isRateLimited(`wiki:delete:${meId}`, 10, 60 * 60_000)) {
+    return NextResponse.json({ error: "削除回数が多すぎます。しばらくしてから再度お試しください" }, { status: 429 });
+  }
+
+  const { slug } = await params;
+  const page = await prisma.wikiPage.findUnique({ where: { slug } });
+  if (!page || page.deletedAt) return NextResponse.json({ error: "ページが見つかりません" }, { status: 404 });
+
+  const viewer = await getWikiViewer();
+  if (!viewer.isAdmin && page.createdById !== meId) {
+    return NextResponse.json({ error: "このページを削除する権限がありません" }, { status: 403 });
+  }
+
+  try {
+    await prisma.wikiPage.update({
+      where: { id: page.id },
+      data: { deletedAt: new Date() },
+    });
+    await logAudit({
+      actorId: meId,
+      action: "wiki.delete",
+      targetType: "wikiPage",
+      targetId: page.id,
+      targetName: page.title,
+    });
+    return NextResponse.json({ ok: true });
+  } catch (err) {
+    return prismaErrorResponse(err, "DELETE /api/wiki/[slug]");
   }
 }

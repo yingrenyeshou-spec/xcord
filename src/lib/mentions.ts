@@ -44,7 +44,10 @@ export function mentionsUser(content: string, username: string): boolean {
 
 // #ハッシュタグ を抽出するユーティリティ(日本語・英数字・アンダースコアに対応)
 // 2026-11-22 0741 #27: 全角 ＃ (U+FF03) も半角 # と同じタグとして扱う。
-const HASHTAG_RE = /[#＃]([\p{L}\p{N}_]{1,50})/gu;
+// 2026-12-12 連続スイープ 2341 #42: 51文字以上はタグとして扱わない。
+// 従来は {1,50} で切り詰めてトレンドに載せていたため、タグページの
+// 境界判定と一致せず到達できなかった。後続がタグ文字なら不一致にする。
+const HASHTAG_RE = /[#＃]([\p{L}\p{N}_]{1,50})(?![\p{L}\p{N}_])/gu;
 export function extractHashtags(content: string): string[] {
   const matches = content.match(HASHTAG_RE) || [];
   const tags = matches.map((m) => m.slice(1).toLowerCase());
@@ -65,7 +68,9 @@ const TRAILING_PUNCT = /[.,;:!?)\]}'"]+$/;
 export function tokenizeContent(content: string): ContentToken[] {
   const parts: ContentToken[] = [];
   // 2026-11-22 0741 #27: 全角 ＃ (U+FF03) のハッシュタグもリンク化する。
-  const regex = /(@[a-zA-Z0-9_]{3,20})|(https?:\/\/[^\s<>"']+)|(:[a-zA-Z0-9_]{2,20}:)|([#＃][\p{L}\p{N}_]{1,50})/gu;
+  // 2026-12-12 連続スイープ 2341 #42: 51文字以上のハッシュタグは
+  // リンク化しない (抽出・トレンド・タグ検索の上限50文字と統一)。
+  const regex = /(@[a-zA-Z0-9_]{3,20})|(https?:\/\/[^\s<>"']+)|(:[a-zA-Z0-9_]{2,20}:)|([#＃][\p{L}\p{N}_]{1,50}(?![\p{L}\p{N}_]))/gu;
   let lastIndex = 0;
   let match: RegExpExecArray | null;
 

@@ -117,18 +117,44 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     return NextResponse.json({ error: "この投票は単一選択です" }, { status: 400 });
   }
 
-  // 自分の既存票を全削除 → 送られてきた optionIds を新規追加
-  await prisma.$transaction([
-    prisma.pollVote.deleteMany({ where: { pollId: poll.id, userId: session.user.id } }),
-    prisma.pollVote.createMany({
-      data: requested.map((oid) => ({
-        pollId: poll.id,
-        optionId: oid,
-        userId: session.user.id!,
-      })),
-      skipDuplicates: true,
-    }),
-  ]);
+  // 自分の既存票を全削除 → 送られてきた optionIds を新規追加。
+  // 2026-12-12 連続スイープ 1941 #14: バッチトランザクション (Read Committed)
+  // では未投票状態で2タブ同時投票すると両方の削除が0件のまま別々の選択肢を
+  // 挿入でき、単一選択でも1人に2票入った (ユニーク制約は
+  // (pollId, userId, optionId) のみ)。DMピン／グループピンと同じく
+  // Serializable＋P2034 リトライ (最大3回) で直列化する。tx 内で自分の票を
+  // 先に読むことで述語ロックを張り、並行挿入を直列化失敗として検出させる。
+  // 同じ選択肢への同時投票で P2002 になる場合も再試行する (再試行時は
+  // 先行した票を削除してから入れるため後勝ちの1票に収束する)。
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      await prisma.$transaction(
+        async (tx) => {
+          await tx.pollVote.findMany({
+            where: { pollId: poll.id, userId: session.user.id },
+            select: { id: true },
+          });
+          await tx.pollVote.deleteMany({ where: { pollId: poll.id, userId: session.user.id } });
+          await tx.pollVote.createMany({
+            data: requested.map((oid) => ({
+              pollId: poll.id,
+              optionId: oid,
+              userId: session.user.id!,
+            })),
+            skipDuplicates: true,
+          });
+        },
+        { isolationLevel: "Serializable" }
+      );
+      break;
+    } catch (e: any) {
+      if ((e?.code === "P2034" || e?.code === "P2002") && attempt < 2) continue;
+      if (e?.code === "P2034" || e?.code === "P2002") {
+        return NextResponse.json({ error: "混雑しています。もう一度お試しください" }, { status: 409 });
+      }
+      throw e;
+    }
+  }
 
   const updated = await prisma.poll.findUnique({
     where: { id: poll.id },

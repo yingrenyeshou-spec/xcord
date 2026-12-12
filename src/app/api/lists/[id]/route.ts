@@ -6,6 +6,7 @@ import { isRateLimited } from "@/lib/rateLimit";
 import { userListPatchSchema } from "@/lib/validation";
 import { prismaErrorResponse } from "@/lib/apiErrors";
 import { getExcludedAuthorIds } from "@/lib/postAccess";
+import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 
 // P2-3: リスト 1 件の取得・名前変更・削除。すべて所有者のみ。
 export async function GET(req: Request, { params }: { params: Promise<{ id: string }> }) {
@@ -97,7 +98,21 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
             ...(excludedIdsForCount && excludedIdsForCount.size ? { userId: { notIn: [...excludedIdsForCount] } } : {}),
           },
         });
-  return NextResponse.json({ ...list, members: members.slice(0, membersLimit), memberCount, isMine: list.ownerId === session.user.id });
+  // 2026-12-12 日次 #14: このリストをピンしている人数。所有者が
+  // 公開→非公開に切り替える際の確認表示に使う (人数だけ・誰が
+  // ピンしているかは返さない)。pinnedListIds を持つユーザー数で数え、
+  // ピン留め上限5・リスト50個上限と同じ配列カラムを数える。
+  // 2026-12-12 連続スイープ 2341 #43: 所有者自身のピンは数えない
+  // (非公開化時の掃除も所有者を除外するため、所有者だけピンでも
+  // 「N人がピンしています」警告が出ていた)。
+  const pinCount = await prisma.user.count({
+    where: { pinnedListIds: { has: id }, id: { not: list.ownerId } },
+  });
+  // 2026-12-12 連続スイープ 2341 #38: 生の _count.members を併せて
+  // 返すと、フィルタ済み memberCount との差分からブロック/ミュート
+  // 相手のメンバー有無が分かる。_count も memberCount と同値にする
+  // (所有者はもともと同値。クライアントのフォールバック表示も壊れない)。
+  return NextResponse.json({ ...list, _count: { members: memberCount }, members: members.slice(0, membersLimit), memberCount, pinCount, pinnedCount: pinCount, isMine: list.ownerId === session.user.id });
 }
 
 export async function PATCH(req: Request, { params }: { params: Promise<{ id: string }> }) {
@@ -108,9 +123,18 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
     return NextResponse.json({ error: "操作が多すぎます。少し待ってください" }, { status: 429 });
   }
   const { id } = await params;
-  const parsed = userListPatchSchema.safeParse(await req.json().catch(() => null));
+  // 2026-12-12 日次 #13: 生 req.json() を parseJsonBody に寄せる (1MB 上限・413)。
+  // DM ルートと同じ方式。
+  let rawBody: unknown;
+  try {
+    rawBody = await parseJsonBody(req);
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    throw e;
+  }
+  const parsed = userListPatchSchema.safeParse(rawBody ?? null);
   if (!parsed.success) return NextResponse.json({ error: "入力内容が不正です" }, { status: 400 });
-  const list = await prisma.userList.findUnique({ where: { id }, select: { ownerId: true } });
+  const list = await prisma.userList.findUnique({ where: { id }, select: { ownerId: true, isPublic: true } });
   if (!list || list.ownerId !== session.user.id) {
     return NextResponse.json({ error: "リストが見つかりません" }, { status: 404 });
   }
@@ -124,7 +148,41 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
         ...(parsed.data.bannerUrl !== undefined ? { bannerUrl: parsed.data.bannerUrl } : {}),
       },
     });
-    return NextResponse.json(updated);
+    // 2026-12-12 日次 #14: 公開→非公開にすると、ピンしている他人の
+    // ホームから無言で消えるうえ、死んだ id が固定枠 (5つ) を消費し続けた。
+    // 非公開化が確定したら、所有者以外のピンナーからこの id を外す
+    // (DELETE 時の掃除と同じ allSettled＋アドバイザリロック方式)。
+    // 所有者自身のピンは残す (自分の非公開リストは自分で見られるため)。
+    // ピン側への通知は作らない (所有者の行為を他人に通知しない方針)。
+    const becamePrivate = list.isPublic && updated.isPublic === false;
+    if (becamePrivate) {
+      const pinners = await prisma.user.findMany({
+        where: { pinnedListIds: { has: id }, id: { not: session.user.id } },
+        select: { id: true },
+      });
+      await Promise.allSettled(
+        pinners.map((u) =>
+          prisma.$transaction(async (tx) => {
+            await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${"user-pins:" + u.id}))`;
+            const fresh = await tx.user.findUnique({ where: { id: u.id }, select: { pinnedListIds: true } });
+            const ids = fresh?.pinnedListIds ?? [];
+            if (!ids.includes(id)) return;
+            await tx.user.update({
+              where: { id: u.id },
+              data: { pinnedListIds: ids.filter((x) => x !== id) },
+            });
+          })
+        )
+      );
+    }
+    // 2026-12-12 日次 #14: PATCH 返却に pinnedCount を付ける (案A)。
+    // 非公開化直後は掃除済みのため 0 になる。
+    // 2026-12-12 連続スイープ 2341 #43: 詳細 GET と同じく所有者自身の
+    // ピンは数えない (非公開化直後は掃除済みで 0 になる)。
+    const pinnedCount = await prisma.user.count({
+      where: { pinnedListIds: { has: id }, id: { not: session.user.id } },
+    });
+    return NextResponse.json({ ...updated, pinnedCount });
   } catch (err) {
     return prismaErrorResponse(err, "PATCH /api/lists/[id]");
   }

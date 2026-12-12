@@ -84,7 +84,7 @@ function searchResultAttachmentLabel(r: any): string {
 // 2026-12-11 連続スイープ 1341 #9: ピン留めされたメッセージの一覧
 // (チャンネル画面の PinnedMessagesModal と同型)。行クリックで該当メッセージへ
 // ジャンプし、×ボタンでピン留めを外す。
-function PinnedMessagesModal({ groupId, onClose, onJump, onUnpin }: { groupId: string; onClose: () => void; onJump?: (messageId: string) => void; onUnpin?: (message: any) => Promise<void> | void }) {
+function PinnedMessagesModal({ groupId, meId, isGroupAdmin, onClose, onJump, onUnpin }: { groupId: string; meId?: string; isGroupAdmin?: boolean; onClose: () => void; onJump?: (messageId: string) => void; onUnpin?: (message: any) => Promise<void> | void }) {
   const { data: pinned, mutate } = useSWR(`/api/groups/${groupId}/messages/pinned`, fetcher);
   const pinnedError = !Array.isArray(pinned) && (pinned as any)?.error ? String((pinned as any).error) : null;
   return (
@@ -103,11 +103,26 @@ function PinnedMessagesModal({ groupId, onClose, onJump, onUnpin }: { groupId: s
               <div className="min-w-0 flex-1">
                 <div className="text-sm font-medium">{m.sender.displayName} <span className="text-xs text-muted font-normal" title={new Date(m.createdAt).toLocaleString("ja-JP")}>{formatClockTime(m.createdAt)}</span></div>
                 {m.replyTo && <ReplyReference message={m.replyTo} className="mb-2" />}
-                <div className="text-sm break-words">{m.content}</div>
+                {m.content && <div className="text-sm break-words">{m.content}</div>}
+                {/* 2026-12-12 連続スイープ 0541 グループ #11: 添付のみのピンは
+                    本文が空で空欄になっていたため、本体行と同じ AttachmentGrid
+                    で添付も描画する (ピン一覧 API は images / imageUrl を含む)。
+                    添付クリック (拡大・再生) で行ジャンプが発火しないよう
+                    バブリングを止める。 */}
+                <div onClick={(e) => e.stopPropagation()}>
+                  <AttachmentGrid urls={m.images?.length ? m.images : m.imageUrl ? [m.imageUrl] : []} maxSize={180} />
+                </div>
               </div>
-              <button type="button" title="ピン留めを外す" aria-label="ピン留めを外す" className="shrink-0 self-start text-muted hover:text-primary p-1" onClick={async (e) => { e.stopPropagation(); await onUnpin?.(m); void mutate(); }}>
-                <X size={14} />
-              </button>
+              {/* 2026-12-12 連続スイープ 0541 グループ #11: 解除ボタンは
+                  API の canPin (送信者本人・管理人・オーナー) と同じ範囲
+                  だけに出す。従来は全行に出て、権限のないメンバーが押すと
+                  403 トーストになるだけだった。isGroupAdmin はオーナーを
+                  含む (親の定義)。 */}
+              {(isGroupAdmin || m.senderId === meId) && (
+                <button type="button" title="ピン留めを外す" aria-label="ピン留めを外す" className="shrink-0 self-start text-muted hover:text-primary p-1" onClick={async (e) => { e.stopPropagation(); await onUnpin?.(m); void mutate(); }}>
+                  <X size={14} />
+                </button>
+              )}
             </div>
           ))}
         </div>
@@ -184,9 +199,17 @@ export default function GroupChatPage() {
   // 2026-12-04 1341 #8: 検索の連番ガード。先行クエリの fetch が後続より
   // 遅く返ったときに古い結果で新しい検索を上書きしないためのもの。
   const searchSeqRef = useRef(0);
+  // 2026-12-12 連続スイープ 0541 グループ #2: サーバーが返す次窓カーソル
+  // (nextCursorCreatedAt / nextCursorId) を保持し、次窓取得に使う
+  // (DM検索 0541 #2 と同型)。表示済み最古一致をカーソルにすると
+  // 新規一致0件の窓で進まないため。
+  const searchNextCursorRef = useRef<{ createdAt: string; id: string } | null>(null);
   const runSearch = useCallback(async (query: string) => {
     const trimmed = query.trim();
     const seq = ++searchSeqRef.current;
+    // 検索開始時に保持カーソルをリセットする (旧クエリのカーソルで
+    // 新クエリの次窓を取らない)。
+    searchNextCursorRef.current = null;
     setSearchLoadingMore(false);
     if (!trimmed) {
       setSearchResults([]);
@@ -216,6 +239,10 @@ export default function GroupChatPage() {
       setSearchResults(Array.isArray((data as any)?.results) ? (data as any).results : []);
       setSearchHasMore(!!(data as any)?.hasMore);
       setSearchWindowLimited(!!(data as any)?.windowLimited);
+      searchNextCursorRef.current =
+        (data as any)?.nextCursorCreatedAt && (data as any)?.nextCursorId
+          ? { createdAt: (data as any).nextCursorCreatedAt, id: (data as any).nextCursorId }
+          : null;
     } catch {
       if (seq !== searchSeqRef.current) return;
       setSearchError("検索に失敗しました");
@@ -231,7 +258,14 @@ export default function GroupChatPage() {
   // 絞ってください」と出すだけで、最初の 25 件より先に到達できなかった。
   const loadMoreSearchResults = async () => {
     const trimmed = searchQ.trim();
-    const last = searchResults[searchResults.length - 1];
+    // 2026-12-12 連続スイープ 0541 グループ #2: 0件の窓でも「もっと見る」
+    // を許可する。カーソルはサーバーが返した nextCursor を優先する
+    // (新規一致0件でも窓末尾まで進む。DM検索 0541 #2 と同型)。保持
+    // カーソルが無い場合のみ従来の表示済み最古一致／読み込み済み履歴の
+    // 最古に落とす (重なり分は下の dedupe で除く)。
+    const last = searchNextCursorRef.current
+      ?? searchResults[searchResults.length - 1]
+      ?? (olderMessages.length > 0 ? olderMessages[0] : safeMessages[0]);
     if (!trimmed || !last || searching || searchLoadingMore || !searchHasMore) return;
     // 2026-12-07 blitz #5: runSearch と同じ連番ガード。取得中に新しい
     // クエリを打つと searchSeqRef が進むため、戻った時点で古いページング応答を破棄する。
@@ -251,6 +285,12 @@ export default function GroupChatPage() {
       setSearchResults([...searchResults, ...more.filter((r: any) => !seen.has(r.id))]);
       setSearchHasMore(!!(data as any)?.hasMore);
       setSearchWindowLimited(!!(data as any)?.windowLimited);
+      // 追加取得成功時に保持カーソルを次窓へ更新する (失敗時は旧
+      // カーソルを残し、同じ窓を再試行できるようにする)。
+      searchNextCursorRef.current =
+        (data as any)?.nextCursorCreatedAt && (data as any)?.nextCursorId
+          ? { createdAt: (data as any).nextCursorCreatedAt, id: (data as any).nextCursorId }
+          : null;
     } catch {
       if (seq !== searchSeqRef.current) return;
       setSearchError("検索に失敗しました");
@@ -374,8 +414,17 @@ export default function GroupChatPage() {
   const reactingRef = useRef<Set<string>>(new Set());
   // 2026-12-07 連続スイープ 2141 #9: 削除の送信中ガード用 (reactingRef と同じ)。
   const deletingRef = useRef<Set<string>>(new Set());
+  // 2026-12-12 連続スイープ 0541 グループ #7: ピン留めの送信中ガード用
+  // (deletingRef と同じメッセージID単位)。連打で 2 回目が逆の値を送り、
+  // ピン留め直後に解除されるのを防ぐ。
+  const pinningRef = useRef<Set<string>>(new Set());
   // 送信中ガード: Enter 連打で同じメッセージを 2 通送らない (投稿コンポーザーと同じ方式)。
   const sendingRef = useRef(false);
+  // 2026-12-11 連続スイープ 2141 グループ #10: 退出の送信中ガード (sendingRef と同じ方式)。
+  // ガードが無いとダブルクリックで 2回目の DELETE が 403 になり、退出成功なのに
+  // 「退出に失敗しました」トーストが出た。state はボタン無効化用。
+  const leavingRef = useRef(false);
+  const [leaving, setLeaving] = useState(false);
 
   // 2026-11-23 RT-P1-5: グループDMのタイピング表示 (DM・チャンネルと同じ仕組み)。
   // サーバー側の group:typing ハンドラは未実装のため、サーバーパッチ適用までは
@@ -1100,6 +1149,8 @@ export default function GroupChatPage() {
   // 2026-12-11 連続スイープ 1341 #9: ピン留めの切り替え (チャンネル画面の
   // togglePin と同型)。権限は送信者本人または管理人・オーナー (API 側で判定)。
   const togglePin = async (m: any) => {
+    if (pinningRef.current.has(m.id)) return;
+    pinningRef.current.add(m.id);
     try {
       const res = await fetch(`/api/groups/${groupId}/messages/${m.id}/pin`, {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pinned: !m.pinned }),
@@ -1117,6 +1168,8 @@ export default function GroupChatPage() {
       }
     } catch {
       window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "ピン留めの変更に失敗しました", kind: "discord" } }));
+    } finally {
+      pinningRef.current.delete(m.id);
     }
   };
   const saveEdit = async () => {
@@ -1208,6 +1261,9 @@ export default function GroupChatPage() {
     if (!confirm(isOwner
       ? "あなたはこのグループのオーナーです。退出すると、オーナー権限は最古参のメンバーに自動で譲渡されます。退出しますか?"
       : "このグループを退出しますか?")) return;
+    if (leavingRef.current) return;
+    leavingRef.current = true;
+    setLeaving(true);
     const notifyLeaveFailed = () => {
       window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "グループの退出に失敗しました", kind: "discord" } }));
     };
@@ -1217,6 +1273,9 @@ export default function GroupChatPage() {
       else notifyLeaveFailed();
     } catch {
       notifyLeaveFailed();
+    } finally {
+      leavingRef.current = false;
+      setLeaving(false);
     }
   };
 
@@ -1416,7 +1475,20 @@ export default function GroupChatPage() {
             {searching && <div className="text-xs text-muted mt-2">検索中…</div>}
             {searchError && <div className="text-xs text-red-400 mt-2">{searchError}</div>}
             {!searching && !searchError && searchQ.trim() && searchResults.length === 0 && (
-              <div className="text-xs text-muted mt-2">「{searchQ.trim()}」に一致するメッセージが見つかりませんでした</div>
+              <>
+                <div className="text-xs text-muted mt-2">「{searchQ.trim()}」に一致するメッセージが見つかりませんでした</div>
+                {/* 2026-12-12 連続スイープ 0541 グループ #2: 0件時にも窓切り
+                    注意書きと「もっと見る」を出す (DM版 2141 #2 と同型。直近
+                    500件に一致が無くても古い方に一致があるかもしれないため)。 */}
+                {searchWindowLimited && (
+                  <div className="text-xs text-muted mt-1">直近 500 件の中から検索しています</div>
+                )}
+                {searchHasMore && (
+                  <button onClick={() => void loadMoreSearchResults()} disabled={searchLoadingMore} className="w-full text-left text-xs text-primary px-2 py-1.5 rounded hover:bg-tertiary disabled:opacity-40">
+                    {searchLoadingMore ? "読み込み中…" : "もっと見る"}
+                  </button>
+                )}
+              </>
             )}
             {searchResults.length > 0 && (
               <div className="mt-2 max-h-64 overflow-y-auto space-y-1">
@@ -1496,8 +1568,12 @@ export default function GroupChatPage() {
             // 2026-12-09 日次 #5: システムメッセージ行は吹き出しにせず、
             // 中央寄せのグレー行で表示する (Discord のシステムメッセージと同型)。
             if (m.isSystem) {
+              // 2026-12-12 連続スイープ 2141 #15: 検索はシステムメッセージも
+              // ヒットさせる (加入・退出等の履歴検索として有用) のに、行に
+              // data-message-id が無くクリックしてもジャンプできなかった。
+              // 通常行と同じ data-message-id とハイライトを付ける。
               return (
-                <div key={m.id} className="flex justify-center mt-2">
+                <div key={m.id} data-message-id={m.id} className={`group-message-row flex justify-center mt-2 ${replyHighlightId === m.id ? "is-reply-highlight" : ""}`}>
                   <div className="text-xs text-muted bg-tertiary/50 rounded-full px-3 py-1 text-center max-w-full">
                     {m.content}
                     <span className="ml-2 opacity-70">{formatClockTime(m.createdAt)}</span>
@@ -1599,7 +1675,12 @@ export default function GroupChatPage() {
                             m.images?.length で判定する。2026-12-07 連続スイープ
                             0541 #9: imageUrl だけのメッセージも画像扱いにする。 */}
                         {isMine && (!!m.content || (m.images?.length ?? 0) > 0 || !!m.imageUrl) && <button onClick={() => startEdit(m)} className="text-muted hover:text-primary p-1"><Pencil size={12} /></button>}
-                        {isMine && <button onClick={(e) => deleteMessage(m.id, e.shiftKey)} className="text-muted hover:text-red-400 p-1" title="削除(Shift+クリックで確認なしで削除)"><Trash2 size={12} /></button>}
+                        {/* 2026-12-12 連続スイープ 2141 #7: 削除 API は送信者・管理人・
+                            オーナーを許可するのに、画面のボタンは isMine のみで
+                            モデレーション削除が画面から実行できなかった。ピン留めと
+                            同じ (isMine || isGroupAdmin) にする (isGroupAdmin は
+                            isOwner || isAdmin でオーナーを含む)。 */}
+                        {(isMine || isGroupAdmin) && <button onClick={(e) => deleteMessage(m.id, e.shiftKey)} className="text-muted hover:text-red-400 p-1" title="削除(Shift+クリックで確認なしで削除)"><Trash2 size={12} /></button>}
                       </div>
                     )}
                   </div>
@@ -1708,7 +1789,7 @@ export default function GroupChatPage() {
             onAdded={() => mutateGroup()}
             canInvite={isGroupAdmin || !group?.onlyAdminsInvite}
           />
-          <button onClick={leaveGroup} className="w-full mt-3 text-sm text-red-400 hover:bg-red-500/10 rounded p-2 flex items-center gap-2">
+          <button onClick={leaveGroup} disabled={leaving} className="w-full mt-3 text-sm text-red-400 hover:bg-red-500/10 rounded p-2 flex items-center gap-2 disabled:opacity-40 disabled:cursor-wait">
             <LogOut size={14} /> グループを退出
           </button>
         </aside>
@@ -1727,6 +1808,8 @@ export default function GroupChatPage() {
       {showPinned && (
         <PinnedMessagesModal
           groupId={groupId}
+          meId={meId}
+          isGroupAdmin={isGroupAdmin}
           onClose={() => setShowPinned(false)}
           onJump={(messageId) => { setShowPinned(false); void jumpToReply(messageId); }}
           onUnpin={(m) => togglePin(m)}
@@ -1771,12 +1854,21 @@ function GroupMemberRow({
   viewerIsOwner: boolean; viewerIsAdmin: boolean; onChanged: () => void;
 }) {
   const [menuOpen, setMenuOpen] = useState(false);
+  // 2026-12-12 連続スイープ 0541 グループ #9: キックの送信中ガード
+  // (二重送信を防ぐ。別タブ並走は下の 404 成功扱いで吸収する)。
+  const kickingRef = useRef(false);
+  // 2026-12-12 連続スイープ 0541 グループ #7: 管理人任命・解任の送信中
+  // ガード (kickingRef / pinningRef と同型)。二重送信を防ぐ。別タブ並走は
+  // サーバー側の updateMany 件数判定で吸収する。
+  const togglingAdminRef = useRef(false);
   // 管理人の任命/解任はオーナーのみ。キックはオーナーは誰でも、副管理人は一般メンバーのみ可能。
   const canToggleAdmin = viewerIsOwner && !isSelf && !isTargetOwner;
   const canKick = !isSelf && !isTargetOwner && (viewerIsOwner || (viewerIsAdmin && !member.isAdmin));
   const canManage = canToggleAdmin || canKick;
 
   const toggleAdmin = async () => {
+    if (togglingAdminRef.current) return;
+    togglingAdminRef.current = true;
     setMenuOpen(false);
     // 2026-11-17 13:41 #4: 失敗時に無言にしない (AddMemberBox と同じ方式)。
     const notifyFailed = (text: string) => {
@@ -1793,24 +1885,31 @@ function GroupMemberRow({
       }
     } catch {
       notifyFailed("管理人の変更に失敗しました");
+    } finally {
+      togglingAdminRef.current = false;
     }
   };
   const kick = async () => {
     setMenuOpen(false);
     if (!confirm(`${member.user.displayName} をグループから削除しますか?`)) return;
+    if (kickingRef.current) return;
+    kickingRef.current = true;
     // 2026-11-17 13:41 #4: 失敗時に無言にしない (AddMemberBox と同じ方式)。
     const notifyFailed = (text: string) => {
       window.dispatchEvent(new CustomEvent("app:toast", { detail: { text, kind: "discord" } }));
     };
     try {
       const res = await fetch(`/api/groups/${groupId}/members/${member.user.id}`, { method: "DELETE" });
-      if (res.ok) onChanged();
-      else {
-        const data = await res.json().catch(() => ({}));
-        notifyFailed((data as any)?.error || "グループからの削除に失敗しました");
-      }
+      const data = await res.json().catch(() => ({}));
+      // 404 でも「対象のユーザーはメンバーではありません」なら既にキック
+      // 済み (別タブ並走の 2 回目) のため成功扱いにする (deleteMessage と
+      // 同型)。グループ自体が無い 404 (「見つかりません」) は失敗のまま。
+      if (res.ok || (res.status === 404 && (data as any)?.error === "対象のユーザーはメンバーではありません")) onChanged();
+      else notifyFailed((data as any)?.error || "グループからの削除に失敗しました");
     } catch {
       notifyFailed("グループからの削除に失敗しました");
+    } finally {
+      kickingRef.current = false;
     }
   };
 
@@ -1863,6 +1962,12 @@ function GroupMemberRow({
 }
 
 function AddMemberBox({ groupId, memberIds, onAdded, canInvite }: { groupId: string; memberIds: string[]; onAdded: () => void; canInvite: boolean }) {
+  // 2026-12-11 連続スイープ 2141 グループ #9: 招待の送信中ガード (同ファイルの sendingRef と同じ方式)。
+  // ガードが無いと confirm を 2回通した POST が 2回飛び、2回目はサーバーが
+  // { alreadyMember: true } を返すため「すでにメンバーです」と誤表示された。
+  // state はボタン無効化用。
+  const addingRef = useRef(false);
+  const [adding, setAdding] = useState(false);
   const [q, setQ] = useState("");
   // 入力のたびに /api/users/search を叩かないよう、300ms デバウンスした
   // クエリを SWR のキーにする (右レールと同じ方式)。
@@ -1883,6 +1988,9 @@ function AddMemberBox({ groupId, memberIds, onAdded, canInvite }: { groupId: str
     // キックと同じく confirm() で確認してから送る。
     const label = user.displayName || user.username || user.id;
     if (!window.confirm(`${label} をこのグループに招待しますか？`)) return;
+    if (addingRef.current) return;
+    addingRef.current = true;
+    setAdding(true);
     const userId = user.id;
     const notifyFailed = (text: string) => {
       window.dispatchEvent(new CustomEvent("app:toast", { detail: { text, kind: "discord" } }));
@@ -1907,6 +2015,9 @@ function AddMemberBox({ groupId, memberIds, onAdded, canInvite }: { groupId: str
       }
     } catch {
       notifyFailed("メンバーの追加に失敗しました");
+    } finally {
+      addingRef.current = false;
+      setAdding(false);
     }
   };
 
@@ -1925,7 +2036,7 @@ function AddMemberBox({ groupId, memberIds, onAdded, canInvite }: { groupId: str
       {debouncedQ && visibleUsers.length > 0 && (
         <div className="mt-1.5 space-y-1 max-h-32 overflow-y-auto">
           {visibleUsers.map((u: any) => (
-            <button key={u.id} onClick={() => add(u)} className="w-full flex items-center gap-2 p-1.5 rounded hover:bg-tertiary text-left text-sm">
+            <button key={u.id} onClick={() => add(u)} disabled={adding} className="w-full flex items-center gap-2 p-1.5 rounded hover:bg-tertiary text-left text-sm disabled:opacity-40 disabled:cursor-wait">
               <Avatar src={u.avatarUrl} name={u.displayName} size={24} />
               {u.displayName}
             </button>

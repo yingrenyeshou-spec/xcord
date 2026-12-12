@@ -7,7 +7,7 @@ import { getSocket } from "@/lib/socket";
 import FloatingCallWindow from "@/components/FloatingCallWindow";
 import { usePeerVolume } from "@/hooks/usePeerVolume";
 import { callMediaErrorMessage } from "@/lib/callMediaError";
-import { setDmCallAudioState } from "@/components/GlobalCallManager";
+import { setDmCallAudioState, setDmCallDeafenedState } from "@/components/GlobalCallManager";
 import CallDeviceSettings from "@/components/CallDeviceSettings";
 import { applyCallSpeaker, CALL_DEVICE_CHANGED_EVENT } from "@/lib/callDevices";
 
@@ -444,6 +444,26 @@ export default function CallModal({ callId, myUserId, partnerName, video, onEnd,
   useEffect(() => {
     setDmCallAudioState(audioEnabled, elapsed);
   }, [audioEnabled, elapsed]);
+
+  // 2026-12-11 連続スイープ 2141 通話 #11: デフン状態も同じくモジュール変数へ
+  // 同期する（上の audioEnabled effect と対）。バー側はこれを読んでミュート
+  // ボタンを無効化し、デフン解除ボタンを出す。
+  useEffect(() => {
+    setDmCallDeafenedState(deafened);
+  }, [deafened]);
+
+  // 2026-12-11 連続スイープ 2141 通話 #11: フルスクリーン内バーからの
+  // デフン切替も toggleDeafen 経由にする（ミュート切替の
+  // app:call-toggle-mute-request と同型）。バーは CallModal のボタンを
+  // 経由しないため、ここで受けないとデフン解除ができない。
+  useEffect(() => {
+    const onDeafenReq = () => {
+      if (endingRef.current) return;
+      toggleDeafen();
+    };
+    window.addEventListener("app:call-toggle-deafen-request", onDeafenReq);
+    return () => window.removeEventListener("app:call-toggle-deafen-request", onDeafenReq);
+  }, [toggleDeafen]);
 
   // 2026-12-07 blitz I班 #12: 呼び出し中に発信側がタブを閉じる／リロードすると
   // 相手の着信バナーが70秒残る。beforeunload／pagehide で call:cancel を送る。

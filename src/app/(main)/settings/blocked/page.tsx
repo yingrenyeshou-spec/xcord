@@ -22,7 +22,9 @@ export default function BlockedMutedPage() {
   // (`block:${username}` / `mute:${username}`)。従来は busyUser を
   // 共有し、同じユーザーのブロック解除とミュート解除が互いに
   // 黙って捨てられた。
-  const [busyKey, setBusyKey] = useState<string | null>(null);
+  // 2026-12-12 連続スイープ 2341 #24: 操作単位の集合にする (単一値共有
+  // だと他行の完了が実行中行のガードを外す)。
+  const [busyKeys, setBusyKeys] = useState<Set<string>>(new Set());
   // 2026-12-10 日次 #17: 解除失敗は window.alert() ではなく、親しい友達
   // ページの removeError と同じくインラインのエラー行＋再試行ボタンにする。
   const [blockError, setBlockError] = useState<{ username: string; message: string } | null>(null);
@@ -46,10 +48,19 @@ export default function BlockedMutedPage() {
   const blockCursorRef = useRef<{ cursor: string | null; cursorId: string | null } | null>(null);
   const muteCursorRef = useRef<{ cursor: string | null; cursorId: string | null } | null>(null);
 
+  // 2026-12-12 連続スイープ 2341 #16: 世代トークン。解除で読み直す前に
+  // 飛行していた「もっと見る」の応答が解除済み行を復活させない。
+  const blockGenRef = useRef(0);
+  const muteGenRef = useRef(0);
   const blocked: any[] = data?.blocked ?? [];
   const muted: any[] = data?.muted ?? [];
-  const allBlocked = [...blocked, ...extraBlocked.filter((u: any) => !blocked.some((q: any) => q.id === u.id))];
-  const allMuted = [...muted, ...extraMuted.filter((u: any) => !muted.some((q: any) => q.id === u.id))];
+  // 2341 #16: 境界ずれの重複は描画時に id で dedup する。
+  const dedupById = (list: any[]) => {
+    const seen = new Set<string>();
+    return list.filter((u: any) => !seen.has(u.id) && (seen.add(u.id), true));
+  };
+  const allBlocked = dedupById([...blocked, ...extraBlocked]);
+  const allMuted = dedupById([...muted, ...extraMuted]);
   const blockHasMore = extraBlockHasMore ?? !!data?.hasMore;
   const muteHasMore = extraMuteHasMore ?? !!data?.muteHasMore;
   const blockCursor = blockCursorRef.current?.cursor ?? data?.nextCursor ?? null;
@@ -59,11 +70,13 @@ export default function BlockedMutedPage() {
 
   const loadMoreBlocked = async () => {
     if (loadingMoreBlocked || !blockHasMore || !blockCursor) return;
+    const gen = blockGenRef.current;
     setLoadingMoreBlocked(true);
     setMoreBlockedError(false);
     try {
       const q = new URLSearchParams({ cursor: blockCursor, ...(blockCursorId ? { cursorId: blockCursorId } : {}) });
       const page = await fetcher(`/api/me/blocks?${q.toString()}`);
+      if (gen !== blockGenRef.current) return;
       const list = Array.isArray(page?.blocked) ? page.blocked : [];
       setExtraBlocked((prev) => {
         const existing = new Set([...blocked, ...prev].map((u: any) => u.id));
@@ -77,18 +90,20 @@ export default function BlockedMutedPage() {
         setExtraBlockHasMore(false);
       }
     } catch {
-      setMoreBlockedError(true);
+      if (gen === blockGenRef.current) setMoreBlockedError(true);
     } finally {
-      setLoadingMoreBlocked(false);
+      if (gen === blockGenRef.current) setLoadingMoreBlocked(false);
     }
   };
   const loadMoreMuted = async () => {
     if (loadingMoreMuted || !muteHasMore || !muteCursor) return;
+    const gen = muteGenRef.current;
     setLoadingMoreMuted(true);
     setMoreMutedError(false);
     try {
       const q = new URLSearchParams({ muteCursor, ...(muteCursorId ? { muteCursorId } : {}) });
       const page = await fetcher(`/api/me/blocks?${q.toString()}`);
+      if (gen !== muteGenRef.current) return;
       const list = Array.isArray(page?.muted) ? page.muted : [];
       setExtraMuted((prev) => {
         const existing = new Set([...muted, ...prev].map((u: any) => u.id));
@@ -102,15 +117,15 @@ export default function BlockedMutedPage() {
         setExtraMuteHasMore(false);
       }
     } catch {
-      setMoreMutedError(true);
+      if (gen === muteGenRef.current) setMoreMutedError(true);
     } finally {
-      setLoadingMoreMuted(false);
+      if (gen === muteGenRef.current) setLoadingMoreMuted(false);
     }
   };
 
   const unblock = async (username: string) => {
-    if (busyKey === `block:${username}`) return;
-    setBusyKey(`block:${username}`);
+    if (busyKeys.has(`block:${username}`)) return;
+    setBusyKeys((prev) => new Set(prev).add(`block:${username}`));
     setBlockError(null);
     try {
       // 2026-12-09 連続スイープ 0741 #2: 送信前の fresh チェックをやめる。
@@ -122,9 +137,11 @@ export default function BlockedMutedPage() {
       if (res.ok) {
         // DevicesTab の logout と同じく追加ページも取り直す
         // (解除済み行が追加ページに残らないよう)。
+        blockGenRef.current++;
         setExtraBlocked([]);
         blockCursorRef.current = null;
         setExtraBlockHasMore(null);
+        setLoadingMoreBlocked(false);
         mutate();
       }
       else setBlockError({ username, message: data.error || "ブロックの変更に失敗しました" });
@@ -133,12 +150,12 @@ export default function BlockedMutedPage() {
     } catch {
       setBlockError({ username, message: "ブロックの解除に失敗しました。通信を確認してもう一度お試しください" });
     } finally {
-      setBusyKey(null);
+      setBusyKeys((prev) => { const next = new Set(prev); next.delete(`block:${username}`); return next; });
     }
   };
   const unmute = async (username: string) => {
-    if (busyKey === `mute:${username}`) return;
-    setBusyKey(`mute:${username}`);
+    if (busyKeys.has(`mute:${username}`)) return;
+    setBusyKeys((prev) => new Set(prev).add(`mute:${username}`));
     setMuteError(null);
     try {
       // 2026-12-09 連続スイープ 0741 #2: unblock と同じく fresh チェックを
@@ -146,9 +163,11 @@ export default function BlockedMutedPage() {
       const res = await fetch(`/api/users/${username}/mute`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "unmute" }) });
       const data = await res.json().catch(() => ({}));
       if (res.ok) {
+        muteGenRef.current++;
         setExtraMuted([]);
         muteCursorRef.current = null;
         setExtraMuteHasMore(null);
+        setLoadingMoreMuted(false);
         mutate();
       }
       else setMuteError({ username, message: data.error || "ミュートの変更に失敗しました" });
@@ -157,7 +176,7 @@ export default function BlockedMutedPage() {
     } catch {
       setMuteError({ username, message: "ミュートの解除に失敗しました。通信を確認してもう一度お試しください" });
     } finally {
-      setBusyKey(null);
+      setBusyKeys((prev) => { const next = new Set(prev); next.delete(`mute:${username}`); return next; });
     }
   };
 
@@ -185,7 +204,7 @@ export default function BlockedMutedPage() {
                 <Avatar src={u.avatarUrl} name={u.displayName} size={32} />
                 <span>@{u.username}</span>
               </Link>
-              <button onClick={() => unblock(u.username)} disabled={busyKey === `block:${u.username}`} className="btn-ghost text-sm border border-app disabled:opacity-50">解除</button>
+              <button onClick={() => unblock(u.username)} disabled={busyKeys.has(`block:${u.username}`)} className="btn-ghost text-sm border border-app disabled:opacity-50">解除</button>
             </div>
           ))}
           {moreBlockedError && <div className="text-sm text-red-400 py-2">追加の読み込みに失敗しました<button onClick={() => loadMoreBlocked()} className="underline ml-2">再試行</button></div>}
@@ -209,7 +228,7 @@ export default function BlockedMutedPage() {
                 <Avatar src={u.avatarUrl} name={u.displayName} size={32} />
                 <span>@{u.username}</span>
               </Link>
-              <button onClick={() => unmute(u.username)} disabled={busyKey === `mute:${u.username}`} className="btn-ghost text-sm border border-app disabled:opacity-50">解除</button>
+              <button onClick={() => unmute(u.username)} disabled={busyKeys.has(`mute:${u.username}`)} className="btn-ghost text-sm border border-app disabled:opacity-50">解除</button>
             </div>
           ))}
           {moreMutedError && <div className="text-sm text-red-400 py-2">追加の読み込みに失敗しました<button onClick={() => loadMoreMuted()} className="underline ml-2">再試行</button></div>}

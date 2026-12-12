@@ -74,35 +74,71 @@ export default function BookmarksPage() {
   const [extraPosts, setExtraPosts] = useState<any[]>([]);
   const [loadingMore, setLoadingMore] = useState(false);
   const [hasMore, setHasMore] = useState(true);
+  // 2026-12-12 連続スイープ 2341 #41: loadMore の世代ガード。
+  // フォルダ/検索条件の変更で世代を進め、旧条件の応答は破棄する。
+  const loadMoreSeqRef = useRef(0);
+  // 2026-12-12 連続スイープ 2341 #35: サーバー返却の生カーソルを
+  // 保持して使う (表示末尾行からの再走査を防ぐ)。
+  const cursorRef = useRef<{ cursor: string | null; cursorId: string | null } | null>(null);
+  // 読み切りフラグ (探索ページと同じ)。loadMore で hasMore が false に
+  // なった後、1ページ目の再取得や追加分 state の変化で復活させない。
+  const exhaustedRef = useRef(false);
   useEffect(() => {
     setExtraPosts([]);
     setHasMore(true);
+    loadMoreSeqRef.current++;
+    cursorRef.current = null;
+    exhaustedRef.current = false;
+    setLoadingMore(false);
   }, [folder, debouncedQ]);
   useEffect(() => {
-    if (posts) setHasMore(serverHasMore ?? posts.length >= 50);
-  }, [posts, serverHasMore]);
+    if (posts) {
+      setHasMore(exhaustedRef.current ? false : serverHasMore ?? posts.length >= 50);
+      // 2026-12-12 連続スイープ 2341 #35: 追加ページが無い間は
+      // 1ページ目応答の生カーソルを保持する。
+      if (extraPosts.length === 0 && bookmarksData && !Array.isArray(bookmarksData)) {
+        cursorRef.current = bookmarksData.nextCursor
+          ? { cursor: bookmarksData.nextCursor, cursorId: bookmarksData.nextCursorId ?? null }
+          : null;
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [posts, serverHasMore, extraPosts.length]);
 
   const loadMore = async () => {
     if (loadingMore || !hasMore) return;
     const all = [...(posts || []), ...extraPosts];
     const last = all[all.length - 1];
-    if (!last) return;
-    const cursor = last.bookmarkCreatedAt || last.createdAt;
-    const cursorId = last.bookmarkId || last.id;
+    // 2026-12-12 連続スイープ 2341 #35: サーバー返却カーソルを優先し、
+    // 無い場合だけ表示末尾行 (ブックマーク日時/id) にフォールバック。
+    const cursor = cursorRef.current?.cursor ?? last?.bookmarkCreatedAt ?? last?.createdAt;
+    const cursorId = cursorRef.current?.cursorId ?? last?.bookmarkId ?? last?.id;
     if (!cursor) return;
+    // 2026-12-12 連続スイープ 2341 #41: 世代を進め、応答時に世代が
+    // 変わっていれば旧条件への混入として破棄する。
+    const seq = ++loadMoreSeqRef.current;
     setLoadingMore(true);
     try {
       const data = await fetcher(`${key}&cursor=${encodeURIComponent(cursor)}${cursorId ? `&cursorId=${encodeURIComponent(cursorId)}` : ""}`);
+      if (seq !== loadMoreSeqRef.current) return;
+      cursorRef.current =
+        data && !Array.isArray(data) && data.hasMore && data.nextCursor
+          ? { cursor: data.nextCursor, cursorId: data.nextCursorId ?? null }
+          : null;
       const list = Array.isArray(data) ? data : (data?.posts ?? []);
       setExtraPosts((prev) => {
         const existing = new Set([...(posts || []), ...prev].map((p: any) => p.id));
         return [...prev, ...list.filter((p: any) => !existing.has(p.id))];
       });
-      setHasMore(!Array.isArray(data) && typeof data?.hasMore === "boolean" ? data.hasMore : list.length >= 50);
+      const nextHasMore = !Array.isArray(data) && typeof data?.hasMore === "boolean" ? data.hasMore : list.length >= 50;
+      setHasMore(nextHasMore);
+      if (!nextHasMore) exhaustedRef.current = true;
     } catch {
-      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "続きのブックマークを読み込めませんでした", kind: "discord" } }));
+      if (seq === loadMoreSeqRef.current) {
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "続きのブックマークを読み込めませんでした", kind: "discord" } }));
+      }
     } finally {
-      setLoadingMore(false);
+      if (seq === loadMoreSeqRef.current) setLoadingMore(false);
     }
   };
 
@@ -138,6 +174,12 @@ export default function BookmarksPage() {
   const createFolder = () => {
     const name = newFolderName.trim().slice(0, 30);
     if (!name) return;
+    // 2026-12-12 連続スイープ 1541 #9: "all" は「すべて」表示の予約名
+    // (サーバーも拒否する)。作れてしまうとそのフォルダだけ表示できない。
+    if (name.toLowerCase() === "all") {
+      alert("「all」というフォルダ名は使用できません");
+      return;
+    }
     setExtraFolders((prev) => (prev.includes(name) ? prev : [...prev, name]));
     setFolder(name);
     setNewFolderName("");
@@ -222,7 +264,7 @@ export default function BookmarksPage() {
           </div>
         )}
 
-        {posts?.length === 0 && (
+        {posts?.length === 0 && extraPosts.length === 0 && !hasMore && (
           <div className="p-10 text-center text-muted animate-fade-in">
             <Bookmark size={40} className="mx-auto mb-3 opacity-40" />
             <div className="font-bold text-primary mb-1">

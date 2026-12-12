@@ -22,9 +22,21 @@ const fetcher = async (url: string) => {
 // リストのトップ: 自分のリスト（作成・管理）と公開リストの発見。
 export default function ListsPage() {
   const router = useRouter();
+  // 2026-12-12 日次 #11: 公開リストの名前・説明文検索。入力は 300ms
+  // デバウンスし、確定した語で SWR キーを変える。語が変わると
+  // カーソル・追加ページ・読み切りをリセットする (下の effect)。
+  const [publicQuery, setPublicQuery] = useState("");
+  const [debouncedPublicQuery, setDebouncedPublicQuery] = useState("");
+  useEffect(() => {
+    const t = window.setTimeout(() => setDebouncedPublicQuery(publicQuery.trim()), 300);
+    return () => window.clearTimeout(t);
+  }, [publicQuery]);
+  const publicListsKey = debouncedPublicQuery
+    ? `/api/lists/public?q=${encodeURIComponent(debouncedPublicQuery)}`
+    : "/api/lists/public";
   // 2026-12-07 blitz C2 (2341 #9): 429 時に無限リトライしないよう
   // shouldRetryOnError: false を付ける (探索ページの検索キーと同じ方式)。
-  const { data: publicLists, error: publicListsError, mutate: mutatePublicLists } = useSWR("/api/lists/public", fetcher, { shouldRetryOnError: false });
+  const { data: publicLists, error: publicListsError, mutate: mutatePublicLists } = useSWR(publicListsKey, fetcher, { shouldRetryOnError: false });
   // 2026-11-20 07:41 #20: 公開リストのページング。20 件ずつ「もっと見る」で
   // 追加する (複合カーソル)。
   const [extraLists, setExtraLists] = useState<any[]>([]);
@@ -45,9 +57,24 @@ export default function ListsPage() {
   // が false になった後、ページ1の再取得（mutate・フォーカス再検証）で
   // hasMore が true に戻らないよう、探索ページと同じ exhaustedRef で保持する。
   const exhaustedListsRef = useRef(false);
+  // 2026-12-12 連続スイープ 2341 #41: loadMore の世代ガード。
+  // 検索語の変更で世代を進め、旧条件の応答は破棄する。
+  const loadMoreListsSeqRef = useRef(0);
   // 先頭リストの id。公開リストの先頭が変わったときだけ読み切りを解除する
   // （新しい公開リストが増えた場合。編集だけでは先頭 id は変わらない）。
   const firstListIdRef = useRef<string | null>(null);
+  // 2026-12-12 日次 #11: 検索語が変わったら追加ページ・カーソル・
+  // 読み切りを捨てる。従来のままでは前検索の追加ページが混ざった。
+  useEffect(() => {
+    setExtraLists([]);
+    listCursorRef.current = null;
+    exhaustedListsRef.current = false;
+    setHasMoreLists(true);
+    firstListIdRef.current = null;
+    loadMoreListsSeqRef.current++;
+    setLoadingMoreLists(false);
+    setLoadMoreListsError(false);
+  }, [debouncedPublicQuery]);
   const serverListCursor = Array.isArray(publicLists) ? null : (publicLists?.nextCursor ?? null);
   const serverListCursorId = Array.isArray(publicLists) ? null : (publicLists?.nextCursorId ?? null);
   // 2026-11-22 1541 #18: /api/lists/public は { items, hasMore } を返す
@@ -82,10 +109,14 @@ export default function ListsPage() {
     const cursor = listCursorRef.current?.cursor ?? serverListCursor ?? last?.createdAt;
     const cursorId = listCursorRef.current?.cursorId ?? serverListCursorId ?? last?.id;
     if (!cursor) return;
+    const seq = ++loadMoreListsSeqRef.current;
     setLoadingMoreLists(true);
     setLoadMoreListsError(false);
     try {
-      const data = await fetcher(`/api/lists/public?cursor=${encodeURIComponent(cursor)}&cursorId=${encodeURIComponent(cursorId)}`);
+      // 2026-12-12 日次 #11: 検索中は q を引き継いで次ページを読む。
+      const qParam = debouncedPublicQuery ? `&q=${encodeURIComponent(debouncedPublicQuery)}` : "";
+      const data = await fetcher(`/api/lists/public?cursor=${encodeURIComponent(cursor)}&cursorId=${encodeURIComponent(cursorId)}${qParam}`);
+      if (seq !== loadMoreListsSeqRef.current) return;
       const list = Array.isArray(data) ? data : (data?.items ?? []);
       setExtraLists((prev) => {
         const existing = new Set([...publicListItems, ...prev].map((l: any) => l.id));
@@ -103,9 +134,9 @@ export default function ListsPage() {
       }
     } catch {
       // 2026-11-23 設定班 2341 #11: 「もっと見る」の失敗も無言で終わらせない。
-      setLoadMoreListsError(true);
+      if (seq === loadMoreListsSeqRef.current) setLoadMoreListsError(true);
     } finally {
-      setLoadingMoreLists(false);
+      if (seq === loadMoreListsSeqRef.current) setLoadingMoreLists(false);
     }
   };
   const [name, setName] = useState("");
@@ -186,9 +217,17 @@ export default function ListsPage() {
 
         <section className="px-4 py-4">
           <h2 className="font-bold flex items-center gap-1.5 mb-3"><Globe size={16} /> 公開リスト</h2>
+          {/* 2026-12-12 日次 #11: 公開リストの検索ボックス (名前・説明文の部分一致)。 */}
+          <input
+            className="input w-full mb-3"
+            placeholder="公開リストを検索 (名前・説明文)"
+            value={publicQuery}
+            maxLength={50}
+            onChange={(e) => setPublicQuery(e.target.value)}
+          />
           {!publicLists && !publicListsError && <div className="text-sm text-muted">読み込み中...</div>}
           {publicListsError && <div className="text-sm text-red-400">公開リストの読み込みに失敗しました<button className="underline ml-2" onClick={() => mutatePublicLists()}>再読み込み</button></div>}
-          {!publicListsError && publicListItems.length === 0 && publicLists && <div className="text-sm text-muted">公開リストはまだありません。</div>}
+          {!publicListsError && publicListItems.length === 0 && publicLists && <div className="text-sm text-muted">{debouncedPublicQuery ? `「${debouncedPublicQuery}」に一致する公開リストはありません。` : "公開リストはまだありません。"}</div>}
           {loadMoreListsError && <div className="text-sm text-red-400">追加の読み込みに失敗しました<button className="underline ml-2" onClick={() => loadMoreLists()}>再試行</button></div>}
           <div className="space-y-1">
             {allPublicLists?.map((l: any) => (
@@ -197,7 +236,7 @@ export default function ListsPage() {
                 <span className="flex-1 min-w-0">
                   <span className="font-medium truncate block">{l.name}</span>
                   <span className="text-xs text-muted truncate block">
-                    @{l.owner?.username} · メンバー {l._count?.members ?? 0}人
+                    @{l.owner?.username} · メンバー {(l.memberCount ?? l._count?.members) ?? 0}人
                     {l.description ? ` · ${l.description}` : ""}
                   </span>
                 </span>

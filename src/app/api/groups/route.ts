@@ -34,6 +34,13 @@ export async function GET() {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
 
+  // 2026-12-11 連続スイープ 2141 グループ #5: DM一覧 (dm-list 30回/分) と同型。
+  // 1回あたりメンバー＋最新メッセージ include＋未読集計の生 SQL を伴う重い一覧 GET
+  // (通常利用は /dm の 60秒ポーリングで 1回/分程度)。
+  if (isRateLimited(`group-list:${session.user.id}`, 30, 60_000)) {
+    return NextResponse.json({ error: "操作が多すぎます。少し待ってください" }, { status: 429 });
+  }
+
   // 2026-12-09 日次 #1: 一覧の最新メッセージ取得にも履歴GETと同じ
   // ブロック送信者の除外を付ける。無いとブロックした相手のメッセージ本文が
   // 一覧プレビューで読めてしまった (履歴・未読集計は除外済み)。

@@ -144,6 +144,20 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
     return NextResponse.json({ error: "変更する項目がありません" }, { status: 400 });
   }
 
-  const updated = await prisma.scheduledPost.update({ where: { id: params.id }, data });
-  return NextResponse.json({ ok: true, post: updated });
+  // 2026-12-12 連続スイープ 1941 #15: 読んでから update({ where: { id } })
+  // するだけだと、検証中に公開ワーカーが公開＋行削除した場合に P2025 で
+  // 500 になった。条件付き更新 (id＋authorId) にして件数0なら404にする
+  // (公開済み／取消済み)。ワーカーが claim 削除をコミット前ならこの
+  // updateMany は行ロックで待ち、コミット後に0件になる。
+  // updatedAt は明示的に進める (ワーカー側の版確認に使う。updateMany で
+  // @updatedAt が自動更新されるかは Prisma の版に依存するため当てにしない)。
+  const editedAt = new Date();
+  const res = await prisma.scheduledPost.updateMany({
+    where: { id: params.id, authorId: me },
+    data: { ...data, updatedAt: editedAt },
+  });
+  if (res.count === 0) {
+    return NextResponse.json({ error: "予約投稿が見つかりません" }, { status: 404 });
+  }
+  return NextResponse.json({ ok: true, post: { ...existing, ...data, updatedAt: editedAt } });
 }

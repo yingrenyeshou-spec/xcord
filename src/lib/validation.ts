@@ -6,7 +6,31 @@ export const forbiddenControlChars = /^[^\u0000-\u0008\u000B\u000C\u000E-\u001F\
 export const safeText = (max: number) =>
   z.string().trim().min(1).max(max).regex(forbiddenControlChars, "制御文字は使用できません");
 
-export const usernameSchema = z.string().trim().min(3).max(24).regex(/^[a-z0-9_]+$/i);
+// 2026-12-12 連続スイープ 2341 #23: 登録最大24字・改名最大20字の
+// 不整合を 20字に統一する (登録画面・改名・メンション抽出はいずれも
+// 20字上限)。既存の 21〜24字ユーザーはログイン・表示に影響しない。
+export const usernameSchema = z.string().trim().min(3).max(20).regex(/^[a-z0-9_]+$/i);
+
+// 2026-12-12 連続スイープ 2341 #21: SNS ハンドルの正規化・検証を
+// PATCH /api/me と共通化する (登録・復旧経路が無検証で迂回できた)。
+export function normalizeSocialHandle(value: string): string {
+  return value
+    .trim()
+    .replace(/^@+/, "")
+    .replace(/^https?:\/\/(?:www\.)?(?:x\.com|twitter\.com|instagram\.com)\//i, "")
+    .replace(/^@+/, "")
+    .replace(/\s/g, "")
+    .replace(/[?#].*$/, "")
+    .replace(/\/$/, "");
+}
+export const SOCIAL_HANDLE_RE = /^[A-Za-z0-9_]{1,50}$/;
+/** 正規化済みハンドルが有効ならその値、空なら null、不正なら undefined。 */
+export function parseSocialHandle(value: string | null | undefined): string | null | undefined {
+  if (value == null) return null;
+  const normalized = normalizeSocialHandle(value);
+  if (!normalized) return null;
+  return SOCIAL_HANDLE_RE.test(normalized) ? normalized : undefined;
+}
 export const passwordSchema = z.string().min(8).max(128);
 
 // アクセントカラーは #RRGGBB 形式のみ。任意の文字列を許すと、プロフィール
@@ -293,9 +317,15 @@ export const wikiPageCreateSchema = z.object({
 });
 
 export const wikiPageUpdateSchema = z.object({
-  content: z.string().trim().min(1).max(50000).regex(forbiddenControlChars, "制御文字は使用できません"),
+  content: z.string().trim().min(1).max(50000).regex(forbiddenControlChars, "制御文字は使用できません").optional(),
   summary: z.string().trim().max(200).regex(forbiddenControlChars, "制御文字は使用できません").optional().nullable(),
   editSummary: z.string().trim().max(200).regex(forbiddenControlChars, "制御文字は使用できません").optional().nullable(),
+  // 2026-12-11 Wiki 改善第1波: status / title / baseUpdatedAt / isProtected を追加。
+  // content 未指定の PATCH (公開・タイトル・保護切替のみ) も受け付ける。
+  status: z.enum(["draft", "published"]).optional(),
+  title: z.string().trim().min(1).max(100).regex(forbiddenControlChars, "制御文字は使用できません").optional(),
+  baseUpdatedAt: z.string().optional(),
+  isProtected: z.boolean().optional(),
 });
 
 export const wikiRevertSchema = z.object({

@@ -3,6 +3,7 @@ import { prisma } from "@/lib/prisma";
 import { requireAdminSession } from "@/lib/requireAdmin";
 import { pushNotification } from "@/lib/realtimeNotify";
 import { removeChannelMessageMentions } from "@/lib/channelMentions";
+import { decrementPostReplyNotifOnReplyDelete } from "@/lib/postReplyNotif";
 import { shouldNotify, getNotifyExcludedRecipientIds } from "@/lib/notifyPrefs";
 import { isJsonBodyTooLargeError, parseJsonBody } from "@/lib/safeJson";
 import { logAudit } from "@/lib/auditLog";
@@ -43,7 +44,7 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
       // 2026-11-21: 通報対応の削除もゴミ箱行きにする (完全削除ではなく、
       // 誤って消した場合に投稿者・管理者が復元できるように)。
       // deleteMany は拡張の対象外のため、updateMany で deletedAt を付ける。
-      const targetPost = await prisma.post.findUnique({ where: { id: report.targetId }, select: { authorId: true, parentId: true } });
+      const targetPost = await prisma.post.findUnique({ where: { id: report.targetId }, select: { authorId: true, parentId: true, createdAt: true } });
       if (targetPost) targetAuthorId = targetPost.authorId;
       await prisma.post.updateMany({ where: { id: report.targetId }, data: { deletedAt: new Date() } });
       // 2026-12-10 日次 #3 (C班): 通報解決のソフト削除でも pinnedPostIds から外す。
@@ -59,12 +60,15 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
       if (targetPost?.parentId) {
         const parent = await prisma.post.findUnique({ where: { id: targetPost.parentId }, select: { authorId: true } });
         if (parent) {
-          await prisma.postReplyNotifState.updateMany({
-            where: { userId: parent.authorId, postId: targetPost.parentId, count: { gt: 0 } },
-            data: { count: { decrement: 1 } },
-          });
-          await prisma.postReplyNotifState.deleteMany({
-            where: { userId: parent.authorId, postId: targetPost.parentId, count: { lte: 0 } },
+          // 2026-12-12 連続スイープ 2341 #27: 既読リセット前の返信を
+          // 消しても別の未読分を減算しない (通常 DELETE と同じ
+          // 共有ヘルパー。lastActor の取り直しも含む)。
+          await decrementPostReplyNotifOnReplyDelete({
+            parentPostId: targetPost.parentId,
+            parentAuthorId: parent.authorId,
+            deletedReplyId: report.targetId,
+            deletedReplyAuthorId: targetPost.authorId,
+            deletedReplyCreatedAt: targetPost.createdAt,
           });
         }
       }

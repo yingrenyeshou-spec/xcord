@@ -346,28 +346,40 @@ export default function QuickSwitcher() {
 
   const q = searchTerm.toLowerCase();
   const matches = (i: SwitcherItem) => !q || (i.keywords || i.label).toLowerCase().includes(q);
-  const filteredStatic = prefixMode ? [] : q ? staticItems.filter((i) => i.label.toLowerCase().includes(q)) : staticItems;
+  // 2026-12-12 連続スイープ 1541 #14: 「最近」に出す履歴行は下の
+  // セクションから除く。従来は同じ項目が両方に出て、item.id キーの
+  // ref Map が後勝ちで上書きされ、キーボード選択のスクロール追従が
+  // 下の重複行へ飛んだ (履歴はクエリ空のときだけ表示)。
+  const historyIdSet = new Set(!rawQuery ? history.map((h) => h.id) : []);
+  const notInHistory = (i: SwitcherItem) => !historyIdSet.has(i.id);
+  const filteredStatic = prefixMode ? [] : (q ? staticItems.filter((i) => i.label.toLowerCase().includes(q)) : staticItems).filter(notInHistory);
   const filteredChannels =
     prefixMode === "@" || prefixMode === "*"
       ? []
       : prefixMode === "!"
-        ? channelItems.filter((i) => i.kind === "voice" && matches(i)).slice(0, q ? 20 : 6)
+        ? channelItems.filter((i) => i.kind === "voice" && matches(i) && notInHistory(i)).slice(0, q ? 20 : 6)
         : prefixMode === "#"
-          ? channelItems.filter((i) => i.kind !== "voice" && matches(i)).slice(0, q ? 20 : 6)
+          ? channelItems.filter((i) => i.kind !== "voice" && matches(i) && notInHistory(i)).slice(0, q ? 20 : 6)
           : q
-            ? channelItems.filter((i) => (i.keywords || i.label).toLowerCase().includes(q))
-            : channelItems.slice(0, 6);
+            ? channelItems.filter((i) => (i.keywords || i.label).toLowerCase().includes(q) && notInHistory(i)).slice(0, 20)
+            : channelItems.filter(notInHistory).slice(0, 6);
   const filteredDms =
     prefixMode && prefixMode !== "@"
       ? []
       : q
-        ? dmItems.filter((i) => (i.keywords || i.label).toLowerCase().includes(q))
-        : dmItems.slice(0, 6);
-  const filteredServers = prefixMode === "*" ? serverItems.filter(matches) : [];
+        ? dmItems.filter((i) => (i.keywords || i.label).toLowerCase().includes(q) && notInHistory(i)).slice(0, 20)
+        : dmItems.filter(notInHistory).slice(0, 6);
+  // 2026-12-12 連続スイープ 0741 #7: サーバー一覧も 20 件に切る。
+  // 従来は無制限で、参加サーバー全件が描画されうる。
+  const filteredServers = prefixMode === "*" ? serverItems.filter((i) => matches(i) && notInHistory(i)).slice(0, 20) : [];
   // D3: 履歴はクエリが空のときだけ「最近」に出す。
   const historyItems: SwitcherItem[] =
     !rawQuery && history.length > 0
-      ? history.map((h) => {
+      ? history
+          // 1541 #14: 履歴内に同じ id が残っていても1行だけ出す
+          // (ref Map のキー衝突を履歴内でも起こさない)。
+          .filter((h, idx) => history.findIndex((x) => x.id === h.id) === idx)
+          .map((h) => {
           // 2026-12-07 連続スイープ 2341 #26: 表示時に現在の項目と突き
           // 合わせ、改名後の最新ラベルを使う（存在しない行は上の effect で
           // 履歴自体から消えている。読込前は保存時のラベルのまま）。
@@ -389,15 +401,15 @@ export default function QuickSwitcher() {
                     : h.kind === "nav"
                       ? staticItems.find((s) => s.id === h.id)?.icon
                       : undefined,
-          };
-        })
+            };
+          })
       : [];
 
   const sections = [
     { title: "最近", items: historyItems },
     // 2026-11-28 日次 #8: プレフィックス絞り込みが #/!/* のときはユーザー欄を
     // 出さない（@ のときだけ出す。絞り込み無しのときは従来どおり出す）。
-    { title: "ユーザー", items: prefixMode && prefixMode !== "@" ? [] : userResults },
+    { title: "ユーザー", items: prefixMode && prefixMode !== "@" ? [] : userResults.filter(notInHistory) },
     { title: "移動", items: filteredStatic },
     { title: "サーバー", items: filteredServers },
     { title: "サーバー・チャンネル", items: filteredChannels },

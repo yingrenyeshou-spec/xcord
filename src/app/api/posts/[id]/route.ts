@@ -14,6 +14,7 @@ import { requireAdminSession } from "@/lib/requireAdmin";
 import { extractMentions } from "@/lib/mentions";
 import { runChatCommand } from "@/lib/chatCommands";
 import { isJsonBodyTooLargeError, parseJsonBody } from "@/lib/safeJson";
+import { decrementPostReplyNotifOnReplyDelete } from "@/lib/postReplyNotif";
 
 const authorSelect = {
   id: true,
@@ -690,6 +691,9 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
       // editedAt を更新する (従来は公開範囲だけの編集でも「編集済み」が付いた。
       // 履歴行も同じ contentChanged で作るため条件は一致する)。
       ...(contentChanged ? { editedAt: new Date() } : {}),
+      // 2026-12-12 連続スイープ 1941 #22: 本文が変わったら言語判定も捨てる
+      // (次回翻訳時に再判定される。古い判定のままだと翻訳ボタンの出し分けがずれる)。
+      ...(content !== post.content ? { detectedLang: null } : {}),
     },
     include: {
       author: { select: authorSelect },
@@ -740,6 +744,13 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
         data: { preview: content ? content.slice(0, 140) : null },
       })
       .catch(() => {});
+    // 2026-12-12 連続スイープ 1941 #22: 翻訳・AI要約キャッシュは postId
+    // キーで無条件に返るため、本文 (・画像) が変わったら両方捨てる。
+    // 捨てないと古い本文の訳文・要約が出続ける。失敗しても編集は成功させる。
+    await Promise.all([
+      prisma.postTranslation.deleteMany({ where: { postId: params.id } }).catch(() => {}),
+      prisma.postAiSummary.deleteMany({ where: { postId: params.id } }).catch(() => {}),
+    ]);
   }
 
   // 本文が変わったら PostMention 行を作り直す (作成時と同じ抽出ロジック)。
@@ -842,7 +853,7 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   const oldRank = POST_VISIBILITIES.indexOf(post.visibility as PostVisibility);
   const newRank = POST_VISIBILITIES.indexOf(visibility);
   if (newRank > oldRank) {
-    await pushPostVisibilityNarrowed(params.id, session.user.id, visibility);
+    await pushPostVisibilityNarrowed(params.id, post.authorId, visibility);
   } else if (newRank < oldRank) {
     if (visibility === "public") {
       pushPost(widenBroadcast);
@@ -852,31 +863,37 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
       // フォロワーへ targeted 配信する (POST 作成時の 1141 #2 と同型)。
       // 自分も含め、別タブの自分の画面にも届ける (0341 #6 と同型)。
       if (post.author?.isPrivate) {
+        // 2026-12-12 連続スイープ 1941 #21: 配信先は編集者ではなく作者基準。
+        // 管理者が他人の投稿を編集すると、管理者のフォロワー (作者の閲覧権限が
+        // 無い人) へ本文が届き、本来の閲覧層には届かなかった。編集者本人は
+        // 別タブ更新用に末尾へ足す (編集権限があるため漏れにはならない)。
         const targets = await prisma.follow
-          .findMany({ where: { followingId: session.user.id }, select: { followerId: true } })
+          .findMany({ where: { followingId: post.authorId }, select: { followerId: true } })
           .catch(() => [] as { followerId: string }[]);
-        const ids = [...targets.map((t) => t.followerId), session.user.id];
+        const ids = [...targets.map((t) => t.followerId), post.authorId, session.user.id];
         await pushPostToUsers(widenBroadcast, ids, { allowPrivateAuthor: true });
         await pushPostUpdatedToUsers(updatedBroadcast, ids, { allowPrivateAuthor: true });
       }
     } else {
       // 返信の広げはホーム配信の対象外 (作成時と同じく送らない) が、
       // narrowed は送る (詳細ページも購読しており、見られなくなった人の行を外すため)。
-      await pushPostVisibilityNarrowed(params.id, session.user.id, visibility);
+      await pushPostVisibilityNarrowed(params.id, post.authorId, visibility);
       if (!responsePost.parentId) {
         if (visibility === "followers") {
+          // 2026-12-12 連続スイープ 1941 #21: 作者のフォロワー基準 (上と同じ)。
           const targets = await prisma.follow
-            .findMany({ where: { followingId: session.user.id }, select: { followerId: true } })
+            .findMany({ where: { followingId: post.authorId }, select: { followerId: true } })
             .catch(() => [] as { followerId: string }[]);
           // 2026-12-11 連続スイープ 0341 #2: 鍵アカ作者の広げも落とさず送る
-          // (POST 作成時と同じく allowPrivateAuthor を付ける)。自分も含める
-          // (0341 #6 と同型。別タブの自分の画面にも届ける)。
-          await pushPostToUsers(widenBroadcast, [...targets.map((t) => t.followerId), session.user.id], { allowPrivateAuthor: true });
+          // (POST 作成時と同じく allowPrivateAuthor を付ける)。作者本人と
+          // 編集者も含める (0341 #6 と同型。別タブの画面にも届ける)。
+          await pushPostToUsers(widenBroadcast, [...targets.map((t) => t.followerId), post.authorId, session.user.id], { allowPrivateAuthor: true });
         } else if (visibility === "close") {
+          // 2026-12-12 連続スイープ 1941 #21: 作者の親しい友達基準 (上と同じ)。
           const targets = await prisma.closeFriend
-            .findMany({ where: { ownerId: session.user.id }, select: { targetId: true } })
+            .findMany({ where: { ownerId: post.authorId }, select: { targetId: true } })
             .catch(() => [] as { targetId: string }[]);
-          await pushPostToUsers(widenBroadcast, [...targets.map((t) => t.targetId), session.user.id], { allowPrivateAuthor: true });
+          await pushPostToUsers(widenBroadcast, [...targets.map((t) => t.targetId), post.authorId, session.user.id], { allowPrivateAuthor: true });
         }
       }
     }
@@ -888,8 +905,9 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
     // 2026-12-11 連続スイープ 1941 #11: トップレベル限定投稿も同じく
     // targeted 配信する (従来は返信のみで、トップレベルは残件だった)。
     if (visibility !== "public") {
-      const audience = await postAudienceUserIds(session.user.id, visibility).catch(() => [session.user.id]);
-      await pushPostUpdatedToUsers(updatedBroadcast, audience, { allowPrivateAuthor: true });
+      // 2026-12-12 連続スイープ 1941 #21: 閲覧層は作者基準。編集者は末尾に追加。
+      const audience = await postAudienceUserIds(post.authorId, visibility).catch(() => [post.authorId]);
+      await pushPostUpdatedToUsers(updatedBroadcast, [...audience, session.user.id], { allowPrivateAuthor: true });
     }
   }
   return NextResponse.json(responsePost);
@@ -930,12 +948,15 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
   if (post.parentId) {
     const parent = await prisma.post.findUnique({ where: { id: post.parentId }, select: { authorId: true } });
     if (parent) {
-      await prisma.postReplyNotifState.updateMany({
-        where: { userId: parent.authorId, postId: post.parentId, count: { gt: 0 } },
-        data: { count: { decrement: 1 } },
-      });
-      await prisma.postReplyNotifState.deleteMany({
-        where: { userId: parent.authorId, postId: post.parentId, count: { lte: 0 } },
+      // 2026-12-12 連続スイープ 2341 #27: 既読リセット前の返信を
+      // 消しても別の未読分を減算しないよう、減算可否の判定ごと
+      // 共有ヘルパーへ寄せる (lastActor の取り直しも含む)。
+      await decrementPostReplyNotifOnReplyDelete({
+        parentPostId: post.parentId,
+        parentAuthorId: parent.authorId,
+        deletedReplyId: post.id,
+        deletedReplyAuthorId: post.authorId,
+        deletedReplyCreatedAt: post.createdAt,
       });
     }
   }

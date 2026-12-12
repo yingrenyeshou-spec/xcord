@@ -77,6 +77,12 @@ export async function GET(_: Request, context: { params: Promise<{ id: string }>
   const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  // 2026-12-12 連続スイープ 0541 グループ #12: 兄弟 GET (グループ一覧・
+  // 履歴・検索) と同じくユーザー単位 30回/分。従来は無制限だった
+  // (メンバー全員 include の重い取得)。
+  if (isRateLimited(`group-detail:${session.user.id}`, 30, 60_000)) {
+    return NextResponse.json({ error: "取得回数が多すぎます。少し待ってください" }, { status: 429 });
+  }
   if (!(await ensureMember(params.id, session.user.id))) {
     return NextResponse.json({ error: "このグループのメンバーではありません" }, { status: 403 });
   }
@@ -171,15 +177,56 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   // update の前に取る (update 後の読み直しでは旧名が取れない)。
   // 2026-12-10 連続スイープ 0541 #10: アイコン・招待制限の変更も
   // 履歴に残すため、変更前の値も一緒に取る。
-  const oldValues =
-    "name" in data || "iconUrl" in data || "onlyAdminsInvite" in data
-      ? await prisma.groupConversation.findUnique({
-          where: { id: params.id },
-          select: { name: true, iconUrl: true, onlyAdminsInvite: true },
-        })
-      : null;
+  // 2026-12-12 連続スイープ 2141 #14: 権限確認 (上の読み取り) と書き込みが
+  // 原子的でなく、確認後に解任・キック・オーナー譲渡されても設定変更が
+  // 通っていた。権限を updateMany の where 条件に入れて単一文で判定する
+  // (メンバーであること常時、名前・アイコンは管理人／オーナー、
+  // onlyAdminsInvite はオーナーのみ)。旧値は同じトランザクション内で
+  // 更新前に取る。
+  const settingsResult = await prisma.$transaction(async (tx) => {
+    const old =
+      "name" in data || "iconUrl" in data || "onlyAdminsInvite" in data
+        ? await tx.groupConversation.findUnique({
+            where: { id: params.id },
+            select: { name: true, iconUrl: true, onlyAdminsInvite: true },
+          })
+        : null;
+    const res = await tx.groupConversation.updateMany({
+      where: {
+        id: params.id,
+        AND: [
+          { members: { some: { userId: session.user.id } } },
+          ...("name" in data || "iconUrl" in data
+            ? [{ OR: [{ creatorId: session.user.id }, { members: { some: { userId: session.user.id, isAdmin: true } } }] }]
+            : []),
+          ...("onlyAdminsInvite" in data ? [{ creatorId: session.user.id }] : []),
+        ],
+      },
+      data,
+    });
+    if (res.count === 0) return { group: null, oldValues: old };
+    const updated = await tx.groupConversation.findUnique({ where: { id: params.id } });
+    return { group: updated, oldValues: old };
+  });
+  if (!settingsResult.group) {
+    // 0件 = 確認と書き込みの間に権限を失った (解任・キック・譲渡)。
+    // 理由に合う文言で 403 を返す。
+    const [memberNow, conversationNow] = await Promise.all([
+      prisma.groupMember.findUnique({
+        where: { conversationId_userId: { conversationId: params.id, userId: session.user.id } },
+        select: { isAdmin: true },
+      }),
+      prisma.groupConversation.findUnique({ where: { id: params.id }, select: { creatorId: true } }),
+    ]);
+    if (!memberNow) return NextResponse.json({ error: "このグループのメンバーではありません" }, { status: 403 });
+    if ("onlyAdminsInvite" in data && conversationNow?.creatorId !== session.user.id) {
+      return NextResponse.json({ error: "この設定の変更はオーナーのみ行えます" }, { status: 403 });
+    }
+    return NextResponse.json({ error: "グループ名・アイコンの変更は管理人のみ行えます" }, { status: 403 });
+  }
+  const oldValues = settingsResult.oldValues;
   const oldName = "name" in data ? oldValues?.name ?? null : undefined;
-  const group = await prisma.groupConversation.update({ where: { id: params.id }, data });
+  const group = settingsResult.group;
   // 2026-12-09 日次 #5: 名前変更を履歴に残す (実際に変わったときのみ)。
   if (oldName !== undefined && oldName !== group.name) {
     const actor = await prisma.user.findUnique({ where: { id: session.user.id }, select: { displayName: true } });
@@ -246,6 +293,13 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
   // update が P2025 → 500 になる問題も、updateMany / deleteMany
   // (件数で結果を見るため行が無くても throw しない) で回避する。
   const result = await prisma.$transaction(async (tx) => {
+    // 2026-12-12 連続スイープ 2141 #3: 譲渡・キックと同じ advisory lock で
+    // 直列化し、creatorId はトランザクション内で読み直す。従来は
+    // トランザクション前の読み取りで自動譲渡要否を判定していたため、
+    // その間に自分へ譲渡されると自動譲渡が走らず creatorId が退出済みの
+    // 自分を指したままになり、逆に自分から譲渡済みだと新オーナーを
+    // 上書きして自動譲渡していた。
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${"group-creator:" + params.id}))`;
     const deleted = await tx.groupMember.deleteMany({ where: { conversationId: params.id, userId: session.user.id } });
     // 非メンバー(既に退出済み含む)の退出は 403。count を見ずに ok:true を返すと
     // 誤操作が成功に見え、pushGroupMemberRemoved まで発火してしまう。
@@ -256,7 +310,11 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
       return { notMember: false, deletedGroup: true, successorId: null as string | null };
     }
     let successorId: string | null = null;
-    if (conversation.creatorId === session.user.id) {
+    const current = await tx.groupConversation.findUnique({
+      where: { id: params.id },
+      select: { creatorId: true },
+    });
+    if (current?.creatorId === session.user.id) {
       // オーナー退出時: 管理人を優先し、次に最古参の残りメンバーへ creatorId を自動譲渡する。
       // 譲渡しないと管理人の任命・招待制限の変更が誰にもできなくなりグループが管理不能になる。
       // 後継者がまだメンバーであることを update の条件に含め、並走する退出で
@@ -269,7 +327,7 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
         });
         if (!successor) break;
         const transferred = await tx.groupConversation.updateMany({
-          where: { id: params.id, members: { some: { userId: successor.userId } } },
+          where: { id: params.id, creatorId: session.user.id, members: { some: { userId: successor.userId } } },
           data: { creatorId: successor.userId },
         });
         if (transferred.count > 0) {

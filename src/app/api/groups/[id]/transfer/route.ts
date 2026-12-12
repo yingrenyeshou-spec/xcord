@@ -92,9 +92,23 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   // updateMany の members.some 条件で、譲渡先がこの間に退出していたら
   // 0件になり、creatorId が退出済みユーザーを指すのを防ぐ (退出 DELETE
   // 内の自動譲渡と同じ方式)。
+  // 2026-12-12 連続スイープ 0541 グループ #6: where に creatorId 条件も
+  // 入れる。オーナー確認はトランザクション外の読み取りのため、並走する
+  // 2件の譲渡が両方確認を通り、後勝ちで上書きしつつ両方「譲渡成功」
+  // (システムメッセージ・通知も2重) になっていた。先に譲渡した時点で
+  // creatorId が変わるため、2件目は 0件になってここで止まる。副作用
+  // (システムメッセージ・通知・pushGroupUpdated) は下の transferred
+  // 確認より後にあるため、実際に更新できたときだけ実行される。
   const transferred = await prisma.$transaction(async (tx) => {
+    // 2026-12-12 連続スイープ 2141 #3: creatorId を変える操作 (譲渡・
+    // 退出の自動譲渡・キック) をグループ単位の advisory lock で直列化する。
+    // 条件付き updateMany だけでは、譲渡先の退出トランザクションが
+    // メンバー削除を未コミットのまま creatorId を読み終え、その後に
+    // 譲渡が members.some を旧行で通して creatorId が退出済みユーザーを
+    // 指す並走が残る (退出・キック側も同じロックを取る)。
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${"group-creator:" + params.id}))`;
     const res = await tx.groupConversation.updateMany({
-      where: { id: params.id, members: { some: { userId: targetUserId } } },
+      where: { id: params.id, creatorId: session.user.id, members: { some: { userId: targetUserId } } },
       data: { creatorId: targetUserId },
     });
     if (res.count === 0) return false;
@@ -105,6 +119,15 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     return true;
   });
   if (!transferred) {
+    // 0件の理由を分ける: 並走譲渡で既にオーナーでなくなっていれば 403、
+    // オーナーのままなら譲渡先がこの間に退出したケースで従来通り 404。
+    const current = await prisma.groupConversation.findUnique({
+      where: { id: params.id },
+      select: { creatorId: true },
+    });
+    if (current && current.creatorId !== session.user.id) {
+      return NextResponse.json({ error: "オーナーの譲渡はオーナーのみ行えます" }, { status: 403 });
+    }
     return NextResponse.json({ error: "譲渡先はグループのメンバーである必要があります" }, { status: 404 });
   }
 

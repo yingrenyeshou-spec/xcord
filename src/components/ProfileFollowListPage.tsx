@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import useSWR from "swr";
 import { ArrowLeft, Search, UserPlus, UserCheck, Loader2 } from "lucide-react";
-import { useEffect, useMemo, useState, type MouseEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import Avatar from "@/components/Avatar";
 import UserBadge from "@/components/UserBadge";
 import LoadingScreen from "@/components/LoadingScreen";
@@ -49,25 +49,50 @@ export default function ProfileFollowListPage({ type }: { type: FollowListType }
   const [loadingMore, setLoadingMore] = useState(false);
   const [hasMore, setHasMore] = useState(true);
   const baseItems: any[] = Array.isArray(data?.items) ? data.items : [];
+  // 2026-12-12 連続スイープ 1541 #15: 世代ガード。loadMore の飛行中に
+  // 検索語・タブ・ユーザーが変わると、旧クエリの応答が新しい一覧へ
+  // 混ざっていた (クリア effect は追加分を捨てるだけで、後から届く
+  // 旧応答は止められなかった)。切替で世代を進め、古い世代の応答は
+  // extraItems・hasMore・loadingMore のどれも触らない。
+  const loadSeqRef = useRef(0);
+  // 初回取得側: keepPreviousData で切替直後は旧 data が残るため、その
+  // オブジェクトを記録し、hasMore 反映から除外する (新クエリの応答が
+  // 届くまで旧 hasMore で「もっと見る」を出し入れしない)。
+  const staleDataRef = useRef<any>(null);
+  // 直前コミットの data。切替レンダーで data がこれと同じなら
+  // keepPreviousData の旧データ、違えば新クエリのキャッシュ即時表示。
+  const lastDataRef = useRef<any>(null);
   useEffect(() => {
     // タブ切替・ユーザー切替・検索語切替時は追加分を捨てる。
+    loadSeqRef.current++;
+    staleDataRef.current = data === lastDataRef.current ? data : null;
     setExtraItems([]);
     setLoadingMore(false);
     setHasMore(true);
+    // data は切替直前の旧データを記録するためだけに読む。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [username, type, debouncedQuery]);
   useEffect(() => {
-    if (data) setHasMore(!!(data as any).hasMore);
+    if (data && data !== staleDataRef.current) setHasMore(!!(data as any).hasMore);
+  }, [data]);
+  // 上の2 effect の後に宣言し、切替レンダーでは直前コミットの値を保つ。
+  useEffect(() => {
+    lastDataRef.current = data;
   }, [data]);
   const loadMore = async () => {
     if (loadingMore || !hasMore) return;
     const all = [...baseItems, ...extraItems];
     const last = all[all.length - 1];
     if (!last?.followedAt) return;
+    // 1541 #15: 開始時の世代を捕まえ、応答時に世代が変わっていれば
+    // 旧クエリへの混入として破棄する。
+    const seq = loadSeqRef.current;
     setLoadingMore(true);
     try {
       const page = await fetcher(
         `/api/users/${encodeURIComponent(username)}/follows?type=${type}${qParam}&cursor=${encodeURIComponent(new Date(last.followedAt).toISOString())}${last.followId ? `&cursorId=${encodeURIComponent(last.followId)}` : ""}`
       );
+      if (seq !== loadSeqRef.current) return;
       const list: any[] = Array.isArray(page?.items) ? page.items : [];
       setExtraItems((prev) => {
         const existing = new Set([...baseItems, ...prev].map((i: any) => i.id));
@@ -77,13 +102,23 @@ export default function ProfileFollowListPage({ type }: { type: FollowListType }
     } catch {
       // 失敗時は hasMore を変えず、「もっと見る」を残して再試行できるようにする。
     } finally {
-      setLoadingMore(false);
+      // 1541 #15: 古い世代の完了で、新クエリ側の読み込み中表示を消さない。
+      if (seq === loadSeqRef.current) setLoadingMore(false);
     }
   };
 
   // 2026-11-26 日次 Team C #22: 検索はサーバー側で済んでいるため、
   // クライアント側フィルタはしない (読み込み済み分だけの絞り込みに戻るため)。
-  const items = useMemo(() => [...baseItems, ...extraItems], [baseItems, extraItems]);
+  // 2026-12-12 連続スイープ 2341 #16: 境界ずれで先頭ページと追加ページが
+  // 重なっても描画時に id で dedup する。
+  const items = useMemo(() => {
+    const seen = new Set<string>();
+    return [...baseItems, ...extraItems].filter((i: any) => {
+      if (seen.has(i.id)) return false;
+      seen.add(i.id);
+      return true;
+    });
+  }, [baseItems, extraItems]);
 
   if (error) {
     return (

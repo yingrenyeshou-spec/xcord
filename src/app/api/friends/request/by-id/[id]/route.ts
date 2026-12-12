@@ -6,6 +6,7 @@ import { pairIds } from "@/lib/friends";
 import { shouldNotify, getNotifyExcludedRecipientIds } from "@/lib/notifyPrefs";
 import { pushNotification } from "@/lib/realtimeNotify";
 import { isRateLimited } from "@/lib/rateLimit";
+import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 
 // PATCH /api/friends/request/by-id/[id] → 申請に対する承認/却下
 // body.action = "accept" | "reject" | "cancel"
@@ -19,7 +20,15 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
     return NextResponse.json({ error: "操作が多すぎます。少し待ってください" }, { status: 429 });
   }
 
-  const body = await req.json().catch(() => ({}));
+  // 2026-12-12 連続スイープ 2341 #14: 生 req.json() を parseJsonBody
+  // (1MB 上限・413 定型) に寄せる。
+  let body: any;
+  try {
+    body = (await parseJsonBody(req)) ?? {};
+  } catch (e) {
+    if (isJsonBodyTooLargeError(e)) return NextResponse.json({ error: "リクエストボディが大きすぎます" }, { status: 413 });
+    throw e;
+  }
   const action = String(body.action || "");
   const fr = await prisma.friendRequest.findUnique({ where: { id: params.id } });
   if (!fr || fr.status !== "pending") return NextResponse.json({ error: "申請が見つかりません" }, { status: 404 });
@@ -31,12 +40,33 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
     // (request/[username]/route.ts) に引っかかり、自分で取り消しただけ
     // なのに 24 時間再送できなかった。status は素の String のため
     // スキーマ変更は不要。
-    await prisma.friendRequest.update({ where: { id: fr.id }, data: { status: "cancelled", resolvedAt: new Date() } });
+    // 2026-12-12 連続スイープ 2341 #7: pending 条件付き更新で確定させる。
+    // 確認後に承認/却下が並走していたら 0件になり、確定済み状態を
+    // 上書きしない。#1: 旧データの同ペア cancelled 行は先に消す
+    // (@@unique 違反で取消できないため)。
+    await prisma.friendRequest.deleteMany({
+      where: { senderId: fr.senderId, receiverId: fr.receiverId, status: "cancelled", id: { not: fr.id } },
+    });
+    const cancelled = await prisma.friendRequest.updateMany({
+      where: { id: fr.id, status: "pending" },
+      data: { status: "cancelled", resolvedAt: new Date() },
+    });
+    if (cancelled.count === 0) return NextResponse.json({ error: "申請が見つかりません" }, { status: 404 });
     return NextResponse.json({ ok: true });
   }
   if (action === "reject") {
     if (fr.receiverId !== me) return NextResponse.json({ error: "受信者のみ拒否可能" }, { status: 403 });
-    await prisma.friendRequest.update({ where: { id: fr.id }, data: { status: "rejected", resolvedAt: new Date() } });
+    // 2026-12-12 連続スイープ 2341 #7: pending 条件付き更新で確定させる
+    // (取消と並走したら 0件で現在状態を尊重する)。#1: 旧データの
+    // 同ペア rejected 行は先に消す。
+    await prisma.friendRequest.deleteMany({
+      where: { senderId: fr.senderId, receiverId: fr.receiverId, status: "rejected", id: { not: fr.id } },
+    });
+    const rejected = await prisma.friendRequest.updateMany({
+      where: { id: fr.id, status: "pending" },
+      data: { status: "rejected", resolvedAt: new Date() },
+    });
+    if (rejected.count === 0) return NextResponse.json({ error: "申請が見つかりません" }, { status: 404 });
     return NextResponse.json({ ok: true });
   }
   if (action === "accept") {
@@ -57,35 +87,50 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
       return NextResponse.json({ error: "ブロック関係のため承認できません" }, { status: 403 });
     }
     const [userAId, userBId] = pairIds(fr.senderId, fr.receiverId);
-    await prisma.$transaction([
-      prisma.friendship.upsert({
+    // 2026-12-12 連続スイープ 2341 #7: pending 条件付き更新を先に確定
+    // させてから副作用 (Friendship・DM解錠・通知) を行う。従来は
+    // id のみの無条件 update を含む一括 Tx で、取消と承認が並走すると
+    // 取消済みでも Friendship + DM解錠が成立した。確定できなかった
+    // 側は副作用も通知もしない (#32 フレンド側の通知重複もこれで防ぐ)。
+    // #1: 旧データの同ペア accepted 行は先に消す (@@unique 違反回避)。
+    const claimed = await prisma.$transaction(async (tx) => {
+      await tx.friendRequest.deleteMany({
+        where: { senderId: fr.senderId, receiverId: fr.receiverId, status: "accepted", id: { not: fr.id } },
+      });
+      const updated = await tx.friendRequest.updateMany({
+        where: { id: fr.id, status: "pending" },
+        data: { status: "accepted", resolvedAt: new Date() },
+      });
+      if (updated.count === 0) return false;
+      await tx.friendship.upsert({
         where: { userAId_userBId: { userAId, userBId } },
         update: {},
         create: { userAId, userBId, source: "manual" },
-      }),
-      prisma.friendRequest.update({ where: { id: fr.id }, data: { status: "accepted", resolvedAt: new Date() } }),
+      });
       // 2026-12-07 連続スイープ 2341 #6: 逆方向の pending が残っている
       // と承認後も受信一覧に幽霊申請が残るため、承認時に一緒に消す。
-      prisma.friendRequest.deleteMany({
+      await tx.friendRequest.deleteMany({
         where: { senderId: me, receiverId: fr.senderId, status: "pending" },
-      }),
+      });
       // 2026-12-06 日次スイープ #16: 友達承認で DM を解錠する。DM 可否は
       // フォロー基準のため、Friendship だけでは DM 承認バナーが出続けた。
       // 両方向 accepted を立てる（片方向だけだと逆方向の初回送信が
       // ensureDMRequest の逆 accepted 判定に依存する）。直接 upsert のため
       // #2 の却下クールダウン（ensureDMRequest 内だけ）と衝突しない。
       // 却下済み行があっても承認で上書きし、declinedAt を消す。
-      prisma.dMRequest.upsert({
+      await tx.dMRequest.upsert({
         where: { fromUserId_toUserId: { fromUserId: fr.senderId, toUserId: fr.receiverId } },
         create: { fromUserId: fr.senderId, toUserId: fr.receiverId, status: "accepted" },
         update: { status: "accepted", declinedAt: null },
-      }),
-      prisma.dMRequest.upsert({
+      });
+      await tx.dMRequest.upsert({
         where: { fromUserId_toUserId: { fromUserId: fr.receiverId, toUserId: fr.senderId } },
         create: { fromUserId: fr.receiverId, toUserId: fr.senderId, status: "accepted" },
         update: { status: "accepted", declinedAt: null },
-      }),
-    ]);
+      });
+      return true;
+    });
+    if (!claimed) return NextResponse.json({ error: "申請が見つかりません" }, { status: 404 });
     // 2026-12-07 blitz C1 (2341 #6): 承認を申請者へ通知する。従来は
     // 通知行もプッシュも無く、申請者は承認されたことを知る手段が無かった。
     // フォロー申請の承認 (follow-requests/[id]) と同形: ミュート・

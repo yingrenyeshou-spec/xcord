@@ -45,7 +45,11 @@ export default function ExplorePage() {
   const { data: users, error: usersError, mutate: mutateUsers } = useSWR(
     // 2026-11-28 日次 #12: 空白だけの検索は SWR キーを null にする。
     // 従来は " " が truthy で検索が走り、「見つかりませんでした」が出た。
-    debouncedQ.trim() && !aiMode ? `/api/users/search?q=${encodeURIComponent(debouncedQ)}` : null,
+    // 2026-12-12 連続スイープ 1541 #13: 1ページ目も offset=0 付きで
+    // 取得し、応答 { users, hasMore } の hasMore で「もっと見る」を
+    // 制御する。従来は素の配列で件数しか分からず、ちょうど20件の
+    // ときボタンが出て押しても空振りした。
+    debouncedQ.trim() && !aiMode ? `/api/users/search?q=${encodeURIComponent(debouncedQ)}&offset=0` : null,
     fetcher,
     { shouldRetryOnError: false }
   );
@@ -67,6 +71,26 @@ export default function ExplorePage() {
   // 切替で世代を進め、飛行中の旧クエリの応答は破棄する。検索・最新投稿で別世代。
   const loadMoreSearchSeqRef = useRef(0);
   const loadMorePostsSeqRef = useRef(0);
+  // 2026-12-12 連続スイープ 2341 #35: サーバー返却の生カーソル
+  // (nextCursor/nextCursorId) を保持して使う。従来は表示末尾行から
+  // カーソルを作っていたため、非表示行が並ぶと再走査が繰り返され
+  // 古い一致に到達できなかった。
+  const searchCursorRef = useRef<{ cursor: string | null; cursorId: string | null } | null>(null);
+  // 2026-12-12 日次 検索 #10: ユーザー欄の「もっと見る」。API の offset
+  // ページング（表示済み件数のオフセット）で 20 件ずつ追加する。
+  // 投稿の「もっと見る」と同じく世代ガード＋読み切りフラグを持つ。
+  const [extraUsers, setExtraUsers] = useState<any[]>([]);
+  const [loadingMoreUsers, setLoadingMoreUsers] = useState(false);
+  const [usersExhausted, setUsersExhausted] = useState(false);
+  const [moreUsersError, setMoreUsersError] = useState(false);
+  const loadMoreUsersSeqRef = useRef(0);
+  // 1541 #13: 1ページ目は { users, hasMore } 形式。旧形式 (配列) が
+  // 返ってきた場合も読めるよう両対応する (配列時は 20 件で続きありと
+  // みなす従来判定)。
+  const firstUsers: any[] = Array.isArray(users) ? users : (users?.users ?? []);
+  const usersHasMore = Array.isArray(users) ? users.length >= 20 : !!users?.hasMore;
+  // SWR の users（1ページ目）＋追加分を合わせた表示用リスト。
+  const userList: any[] = [...firstUsers, ...extraUsers];
   // 2026-12-09 連続スイープ 1541 #10: 読み切りフラグ。loadMore で hasMore
   // が false になった後、ページ1の再取得（mutate・フォーカス再検証）で
   // hasMore が true に戻らないよう、検索・最新投稿で別々に保持する。
@@ -78,26 +102,51 @@ export default function ExplorePage() {
     setMoreSearchError(false);
     exhaustedSearchRef.current = false;
     loadMoreSearchSeqRef.current++;
+    searchCursorRef.current = null;
+    setExtraUsers([]);
+    setUsersExhausted(false);
+    setMoreUsersError(false);
+    loadMoreUsersSeqRef.current++;
   }, [debouncedQ]);
   useEffect(() => {
     // 2026-12-09 連続スイープ 1541 #10: 読み切り後はページ1の再取得で
     // hasMore を true に戻さない（exhaustedRef が立っている間は false のまま）。
-    if (searchPosts) setHasMoreSearch(exhaustedSearchRef.current ? false : searchHasMore);
-  }, [searchPosts]);
+    if (searchPosts) {
+      setHasMoreSearch(exhaustedSearchRef.current ? false : searchHasMore);
+      // 2026-12-12 連続スイープ 2341 #35: 追加ページが無い間は
+      // 1ページ目応答の生カーソルを保持する (追加後は loadMore 側で進める)。
+      if (extraSearchPosts.length === 0 && !Array.isArray(searchPosts)) {
+        searchCursorRef.current = searchPosts.nextCursor
+          ? { cursor: searchPosts.nextCursor, cursorId: searchPosts.nextCursorId ?? null }
+          : null;
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchPosts, extraSearchPosts.length]);
 
   const loadMoreSearch = async () => {
     if (!debouncedQ.trim() || loadingMoreSearch || !hasMoreSearch) return;
     const all = [...searchItems, ...extraSearchPosts];
     const last = all[all.length - 1];
-    if (!last?.createdAt) return;
+    // 2026-12-12 連続スイープ 2341 #35: サーバー返却カーソルを優先し、
+    // 無い場合 (旧形式) だけ表示末尾行にフォールバックする。
+    // 表示が0件でもカーソルがあれば前進できる。
+    const cursor = searchCursorRef.current?.cursor ?? last?.createdAt;
+    const cursorId = searchCursorRef.current?.cursorId ?? last?.id;
+    if (!cursor) return;
     // 2026-11-29 連続スイープ 2341 #5: 世代を進め、応答時に世代が
     // 変わっていれば旧クエリへの混入として破棄する。
     const seq = ++loadMoreSearchSeqRef.current;
     setLoadingMoreSearch(true);
     setMoreSearchError(false);
     try {
-      const data = await fetcher(`/api/posts?scope=search&q=${encodeURIComponent(debouncedQ)}&cursor=${encodeURIComponent(last.createdAt)}&cursorId=${encodeURIComponent(last.id)}`);
+      const data = await fetcher(`/api/posts?scope=search&q=${encodeURIComponent(debouncedQ)}&cursor=${encodeURIComponent(cursor)}${cursorId ? `&cursorId=${encodeURIComponent(cursorId)}` : ""}`);
       if (seq !== loadMoreSearchSeqRef.current) return;
+      // 2026-12-12 連続スイープ 2341 #35: 次の生カーソルを保持する。
+      searchCursorRef.current =
+        data && !Array.isArray(data) && data.hasMore && data.nextCursor
+          ? { cursor: data.nextCursor, cursorId: data.nextCursorId ?? null }
+          : null;
       const list = Array.isArray(data) ? data : (data?.items ?? []);
       setExtraSearchPosts((prev) => {
         const existing = new Set([...searchItems, ...prev].map((p: any) => p.id));
@@ -108,9 +157,35 @@ export default function ExplorePage() {
       // ページ1の再取得で hasMore が復活しないようにする。
       if ((data?.hasMore ?? list.length >= 50) === false) exhaustedSearchRef.current = true;
     } catch {
-      setMoreSearchError(true);
+      if (seq === loadMoreSearchSeqRef.current) setMoreSearchError(true);
     } finally {
-      setLoadingMoreSearch(false);
+      if (seq === loadMoreSearchSeqRef.current) setLoadingMoreSearch(false);
+    }
+  };
+  // 2026-12-12 日次 検索 #10: ユーザー欄の「もっと見る」。表示済み件数を
+  // offset にして次の 20 件を取る（投稿の loadMoreSearch と同型の世代ガード）。
+  const loadMoreUsers = async () => {
+    if (!debouncedQ.trim() || loadingMoreUsers || usersExhausted) return;
+    const shown = [...firstUsers, ...extraUsers];
+    if (shown.length < 20) return;
+    const seq = ++loadMoreUsersSeqRef.current;
+    setLoadingMoreUsers(true);
+    setMoreUsersError(false);
+    try {
+      const data = await fetcher(`/api/users/search?q=${encodeURIComponent(debouncedQ)}&offset=${shown.length}`);
+      if (seq !== loadMoreUsersSeqRef.current) return;
+      const list = Array.isArray(data) ? data : (data?.users ?? []);
+      setExtraUsers((prev) => {
+        const existing = new Set([...shown, ...prev].map((u: any) => u.id));
+        return [...prev, ...list.filter((u: any) => !existing.has(u.id))];
+      });
+      // ページング付きの応答は hasMore を返す。配列で返ってきた場合（想定外）は
+      // 20 件未満で読み切りとみなす。
+      if (Array.isArray(data) ? list.length < 20 : (!data?.hasMore || list.length === 0)) setUsersExhausted(true);
+    } catch {
+      if (seq === loadMoreUsersSeqRef.current) setMoreUsersError(true);
+    } finally {
+      if (seq === loadMoreUsersSeqRef.current) setLoadingMoreUsers(false);
     }
   };
   // 2026-11-21 B8 #9: 429 等のエラー時は SWR の error を拾って再試行を出す
@@ -399,10 +474,10 @@ export default function ExplorePage() {
       {!aiMode && q.trim() && q === debouncedQ && users && (
         <div className="card modal-panel">
           <div className="font-bold mb-2">ユーザー</div>
-          {users.length === 0 ? (
+          {userList.length === 0 ? (
             <div className="text-muted text-sm">見つかりませんでした</div>
           ) : (
-            users.map((u: any, i: number) => (
+            userList.map((u: any, i: number) => (
               <Link key={u.id} href={`/profile/${u.username}`} className="flex items-center gap-2 p-2 rounded hover:bg-tertiary transition-colors animate-fade-up" style={{ animationDelay: `${i * 30}ms` }}>
                 <Avatar src={u.avatarUrl} name={u.displayName} size={36} />
                 <div>
@@ -415,6 +490,16 @@ export default function ExplorePage() {
               </Link>
             ))
           )}
+          {/* 2026-12-12 日次 検索 #10: ユーザー欄の「もっと見る」。
+              2026-12-12 連続スイープ 1541 #13: 表示条件は件数ではなく
+              1ページ目応答の hasMore（ちょうど20件で空振りしない）。
+              追加分を読み切ったら usersExhausted で消す。 */}
+          {userList.length > 0 && usersHasMore && !usersExhausted && (
+            <button onClick={loadMoreUsers} disabled={loadingMoreUsers} className="w-full py-2 text-sm text-muted hover:text-primary disabled:opacity-50">
+              {loadingMoreUsers ? "読み込み中…" : "もっと見る"}
+            </button>
+          )}
+          {moreUsersError && <div className="text-sm text-red-400 text-center py-2">追加の読み込みに失敗しました</div>}
         </div>
       )}
 
@@ -448,7 +533,7 @@ export default function ExplorePage() {
               ))}
             </div>
           )}
-          {searchPosts && searchItems.length === 0 && <div className="text-muted text-sm p-2">一致する投稿は見つかりませんでした</div>}
+          {searchPosts && searchItems.length === 0 && extraSearchPosts.length === 0 && !hasMoreSearch && <div className="text-muted text-sm p-2">一致する投稿は見つかりませんでした</div>}
           {/* 2026-11-23 0341 #12: 削除後の再取得による二重表示を防ぐため、
               描画時に id で dedup する (最新の投稿と同じ方式)。 */}
           {[...searchItems, ...extraSearchPosts.filter((p: any) => !searchItems.some((q: any) => q.id === p.id))].map((p: any, i: number) => <PostCard key={p.id} post={p} onDelete={() => mutateSearchPosts()} index={i} />)}

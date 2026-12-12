@@ -9,7 +9,7 @@ import { Vote, Users } from "lucide-react";
 import { PollShape, formatPollRemaining, largestRemainderPercentages } from "@/lib/pollTypes";
 import { formatCount } from "@/lib/utils";
 
-export default function PollDisplay({ poll: initial, readOnly = false }: { poll: PollShape; readOnly?: boolean }) {
+export default function PollDisplay({ poll: initial, readOnly = false, onVote }: { poll: PollShape; readOnly?: boolean; onVote?: (poll: PollShape) => void }) {
   const [poll, setPoll] = useState<PollShape>(initial);
   const [pending, setPending] = useState<string[]>([]); // 複数選択時の一時選択
   const [busy, setBusy] = useState(false);
@@ -96,6 +96,9 @@ export default function PollDisplay({ poll: initial, readOnly = false }: { poll:
       }
       if (res.ok) {
         setPoll(data);
+        // 2026-12-12 連続スイープ 1941 #1: 投票成功 (myVotes 付き) を親へ
+        // 通知し、windowing でカードが再マウントされても巻き戻らないようにする。
+        onVote?.(data);
         setPending([]);
         setChangingVote(false);
       } else {

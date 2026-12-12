@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import useSWR from "swr";
 import { Plus, Trash2, Play } from "lucide-react";
 import StoryViewerModal from "@/components/StoryViewerModal";
@@ -30,7 +30,8 @@ export default function HighlightsSection({ user, isMe }: { user: any; isMe: boo
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState(false);
   // 2026-11-29 連続スイープ 1541 #33: 削除中のハイライト id (連打ガード)。
-  const [deletingId, setDeletingId] = useState<string | null>(null);
+  // 2026-12-12 連続スイープ 2341 #24: 行単位の集合にする。
+  const [deletingIds, setDeletingIds] = useState<Set<string>>(new Set());
   const [error, setError] = useState<string | null>(null);
   const { data: mineData, error: mineError, mutate: mutateMine } = useSWR(showForm && isMe ? "/api/stories/mine" : null, fetcher, { shouldRetryOnError: false });
   // 2026-12-09 連続スイープ 1541 #7: /api/stories/mine は {items, hasMore,
@@ -40,11 +41,27 @@ export default function HighlightsSection({ user, isMe }: { user: any; isMe: boo
   const [loadingMoreMine, setLoadingMoreMine] = useState(false);
   const [hasMoreMine, setHasMoreMine] = useState(false);
   const [moreMineError, setMoreMineError] = useState<string | null>(null);
+  const loadMineGenRef = useRef(0);
+  // 2026-12-12 連続スイープ 2341 #24: ユーザー切替でモーダル・フォーム・
+  // 追加ページをリセットする。従来は旧ユーザーのハイライトモーダルが
+  // 新ユーザーの名前で開いたままになった。
+  useEffect(() => {
+    loadMineGenRef.current++;
+    setViewing(null);
+    setShowForm(false);
+    setTitle("");
+    setSelected(new Set());
+    setError(null);
+    setExtraMine([]);
+    setHasMoreMine(false);
+    setLoadingMoreMine(false);
+  }, [user?.id]);
   useEffect(() => {
     if (mineData) setHasMoreMine(Array.isArray(mineData) ? false : !!mineData.hasMore);
   }, [mineData]);
   const loadMoreMine = async () => {
     if (loadingMoreMine || !hasMoreMine) return;
+    const gen = loadMineGenRef.current;
     const all = [...mine, ...extraMine];
     const last = all[all.length - 1];
     if (!last?.createdAt) return;
@@ -52,6 +69,7 @@ export default function HighlightsSection({ user, isMe }: { user: any; isMe: boo
     setMoreMineError(null);
     try {
       const data = await fetcher(`/api/stories/mine?cursor=${encodeURIComponent(last.createdAt)}&cursorId=${encodeURIComponent(last.id)}`);
+      if (gen !== loadMineGenRef.current) return;
       const list = Array.isArray(data) ? data : (data?.items ?? []);
       setExtraMine((prev) => {
         const existing = new Set([...mine, ...prev].map((s: any) => s.id));
@@ -59,9 +77,9 @@ export default function HighlightsSection({ user, isMe }: { user: any; isMe: boo
       });
       setHasMoreMine(Array.isArray(data) ? false : !!data.hasMore);
     } catch {
-      setMoreMineError("追加の読み込みに失敗しました");
+      if (gen === loadMineGenRef.current) setMoreMineError("追加の読み込みに失敗しました");
     } finally {
-      setLoadingMoreMine(false);
+      if (gen === loadMineGenRef.current) setLoadingMoreMine(false);
     }
   };
 
@@ -73,11 +91,13 @@ export default function HighlightsSection({ user, isMe }: { user: any; isMe: boo
   // 従来は extraMine / hasMoreMine が残り、再度開くと前回の追加ページが並んだ。
   const toggleForm = () => {
     if (showForm) {
+      loadMineGenRef.current++;
       setTitle("");
       setSelected(new Set());
       setError(null);
       setExtraMine([]);
       setHasMoreMine(false);
+      setLoadingMoreMine(false);
     }
     setShowForm((v) => !v);
   };
@@ -127,8 +147,10 @@ export default function HighlightsSection({ user, isMe }: { user: any; isMe: boo
       // 2026-12-10 連続スイープ 2341 #2: 作成成功時も追加ページ分を
       // リセットする。従来は toggleForm の閉じる操作にしかリセットが
       // 無く、作成成功で閉じた場合は次回開いたときに古い追加ページが並んだ。
+      loadMineGenRef.current++;
       setExtraMine([]);
       setHasMoreMine(false);
+      setLoadingMoreMine(false);
       await mutate();
     } catch {
       setError("通信に失敗しました。もう一度お試しください");
@@ -142,9 +164,9 @@ export default function HighlightsSection({ user, isMe }: { user: any; isMe: boo
     // busy ガードを付ける。従来は fetch(DELETE) を素で await し、通信失敗は
     // 未処理 reject でエラー表示なし、ダブルクリックで 2 回目の DELETE が
     // 404 になり削除成功後に「削除に失敗しました」が出た。
-    if (deletingId) return;
+    if (deletingIds.has(id)) return;
     if (!confirm(`ハイライト「${hTitle}」を削除しますか? 中のストーリー本体は消えません。`)) return;
-    setDeletingId(id);
+    setDeletingIds((prev) => new Set(prev).add(id));
     setError(null);
     try {
       const res = await fetch(`/api/highlights/${id}`, { method: "DELETE" });
@@ -157,7 +179,7 @@ export default function HighlightsSection({ user, isMe }: { user: any; isMe: boo
     } catch {
       setError("通信に失敗しました。もう一度お試しください");
     } finally {
-      setDeletingId(null);
+      setDeletingIds((prev) => { const next = new Set(prev); next.delete(id); return next; });
     }
   };
 
@@ -259,7 +281,7 @@ export default function HighlightsSection({ user, isMe }: { user: any; isMe: boo
               {isMe && (
                 <button
                   onClick={() => deleteHighlight(h.id, h.title)}
-                  disabled={deletingId === h.id}
+                  disabled={deletingIds.has(h.id)}
                   className="absolute top-0 right-0 w-5 h-5 rounded-full bg-black/70 text-white flex items-center justify-center disabled:opacity-50"
                   title="ハイライトを削除"
                   aria-label="ハイライトを削除"

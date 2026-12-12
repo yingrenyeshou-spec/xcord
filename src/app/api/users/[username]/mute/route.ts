@@ -4,6 +4,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { isRateLimited } from "@/lib/rateLimit";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
+import { decrementMentionBadgesForActor } from "@/lib/mentionBadgeCleanup";
 
 export async function POST(req: Request, context: { params: Promise<{ username: string }> }) {
   const params = await context.params;
@@ -79,6 +80,9 @@ export async function POST(req: Request, context: { params: Promise<{ username: 
     await prisma.notification.deleteMany({
       where: { type: "post", recipientId: session.user.id, actorId: target.id, read: false },
     });
+    // 2026-12-12 連続スイープ 2341 #26: mention 行を消す前に、未読
+    // チャンネルメンション分だけ MentionReadState (赤バッジ) を減算する。
+    await decrementMentionBadgesForActor(session.user.id, target.id);
     await prisma.notification.deleteMany({
       where: {
         recipientId: session.user.id,

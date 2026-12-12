@@ -35,43 +35,66 @@ export async function GET(req: Request) {
     return NextResponse.json({ error: "カーソルが不正です" }, { status: 400 });
   }
 
-  const rawReqs = await prisma.dMRequest.findMany({
-    where: {
-      toUserId: me,
-      status: "pending",
-      AND: [
-        ...(beforeDate
-          ? [
-              beforeIdParam
-                ? { OR: [{ createdAt: { lt: beforeDate } }, { createdAt: beforeDate, id: { lt: beforeIdParam } }] }
-                : { createdAt: { lt: beforeDate } },
-            ]
-          : []),
-      ],
-    },
-    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-    take: 101,
-    include: { fromUser: { select: { id: true, username: true, displayName: true, avatarUrl: true } } },
-  });
-  const hasMore = rawReqs.length > 100;
-  const reqs = rawReqs.slice(0, 100);
-  // 2026-11-21 21:41 #10: ブロック関係のある送信者の申請行は一覧から除外する
-  // (申請一覧だけがブロックを無視して全文プレビューを返していた)。
-  const blockedFromIds = new Set<string>();
-  if (reqs.length > 0) {
-    const fromIds = reqs.map((r) => r.fromUserId);
-    const blocks = await prisma.block.findMany({
+  // 2026-12-12 連続スイープ 0541 DM #6 [Low]: hasMore と可視件数は
+  // ブロック送信者の除外「後」で決める。従来は take: 101 の生件数で
+  // hasMore を取ってから除外していたため、最新 100 件が全てブロック送信者
+  // だと可視 0 件・hasMore false になり、クライアントは申請セクション自体
+  // を描かず (dm/page.tsx:493) 古い申請へ辿れなかった。除去後に 100 件に
+  // 満たず、まだ生行が残っている間はカーソルを進めて次の窓を取り直す
+  // (1窓あたり最大 10 窓・約1000行まで。ブロック済み送信者からの pending
+  // がそれ以上溜まることは想定しない)。返すのは可視のみの先頭 100 件で、
+  // カーソルは末尾の可視行の createdAt/id のためクライアントの
+  // before/beforeId ページングはそのまま使える。
+  const fetchWindow = (cursorDate: Date | null, cursorId: string | null) =>
+    prisma.dMRequest.findMany({
       where: {
-        OR: [
-          { blockerId: me, blockedId: { in: fromIds } },
-          { blockerId: { in: fromIds }, blockedId: me },
+        toUserId: me,
+        status: "pending",
+        AND: [
+          ...(cursorDate
+            ? [
+                cursorId
+                  ? { OR: [{ createdAt: { lt: cursorDate } }, { createdAt: cursorDate, id: { lt: cursorId } }] }
+                  : { createdAt: { lt: cursorDate } },
+              ]
+            : []),
         ],
       },
-      select: { blockerId: true, blockedId: true },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      take: 101,
+      include: { fromUser: { select: { id: true, username: true, displayName: true, avatarUrl: true } } },
     });
-    for (const b of blocks) blockedFromIds.add(b.blockerId === me ? b.blockedId : b.blockerId);
+  const collectedReqs: Awaited<ReturnType<typeof fetchWindow>> = [];
+  let windowCursorDate: Date | null = beforeDate;
+  let windowCursorId: string | null = beforeIdParam;
+  let exhausted = false;
+  for (let page = 0; page < 10 && collectedReqs.length <= 100 && !exhausted; page++) {
+    const rawReqs = await fetchWindow(windowCursorDate, windowCursorId);
+    if (rawReqs.length < 101) exhausted = true;
+    // 2026-11-21 21:41 #10: ブロック関係のある送信者の申請行は一覧から除外する
+    // (申請一覧だけがブロックを無視して全文プレビューを返していた)。
+    const blockedFromIds = new Set<string>();
+    if (rawReqs.length > 0) {
+      const fromIds = rawReqs.map((r) => r.fromUserId);
+      const blocks = await prisma.block.findMany({
+        where: {
+          OR: [
+            { blockerId: me, blockedId: { in: fromIds } },
+            { blockerId: { in: fromIds }, blockedId: me },
+          ],
+        },
+        select: { blockerId: true, blockedId: true },
+      });
+      for (const b of blocks) blockedFromIds.add(b.blockerId === me ? b.blockedId : b.blockerId);
+    }
+    for (const r of rawReqs) if (!blockedFromIds.has(r.fromUserId)) collectedReqs.push(r);
+    if (collectedReqs.length > 100 || exhausted) break;
+    const lastRaw = rawReqs[rawReqs.length - 1];
+    windowCursorDate = lastRaw.createdAt;
+    windowCursorId = lastRaw.id;
   }
-  const visibleReqs = reqs.filter((r) => !blockedFromIds.has(r.fromUserId));
+  const hasMore = collectedReqs.length > 100;
+  const visibleReqs = collectedReqs.slice(0, 100);
   const previews = await Promise.all(
     visibleReqs.map((r) =>
       prisma.directMessage.findFirst({
@@ -130,11 +153,26 @@ export async function POST(req: Request) {
     const ownRequest = await prisma.dMRequest.findUnique({
       where: { fromUserId_toUserId: { fromUserId: me, toUserId } },
     });
-    if (!ownRequest) return NextResponse.json({ error: "申請が見つかりません" }, { status: 404 });
+    // 2026-12-11 連続スイープ 2141 #4: 取り消しを冪等にする。承認／却下
+    // 経路が非 pending でも {ok: true, status} を返すのと同型。
+    // 行なし＝既に取り消し済み（2回目・2タブ並走）として成功を返す。
+    if (!ownRequest) return NextResponse.json({ ok: true, status: "cancelled" });
     if (ownRequest.status !== "pending") {
-      return NextResponse.json({ error: "この申請は既に処理済みのため取り消せません" }, { status: 409 });
+      return NextResponse.json({ ok: true, status: ownRequest.status });
     }
-    await prisma.dMRequest.delete({ where: { id: ownRequest.id } });
+    // 2026-12-12 連続スイープ 0541 DM #5: pending 条件付き削除にする。
+    // 確認後に承認／却下が並走した場合、無条件削除だと accepted／declined
+    // 行まで消えてしまう。0件なら現在状態を返し、通知も送らない。
+    const deleted = await prisma.dMRequest.deleteMany({
+      where: { id: ownRequest.id, status: "pending" },
+    });
+    if (deleted.count === 0) {
+      const current = await prisma.dMRequest.findUnique({
+        where: { fromUserId_toUserId: { fromUserId: me, toUserId } },
+        select: { status: true },
+      });
+      return NextResponse.json({ ok: true, status: current?.status ?? "cancelled" });
+    }
     await pushNotification({ recipientId: toUserId, type: "dm_request_cancelled", actorId: me, entityId: me });
     return NextResponse.json({ ok: true, status: "cancelled" });
   }
@@ -166,25 +204,36 @@ export async function POST(req: Request) {
   // トランザクションで accepted にする (フォロー承認時の両方向 accepted 化と
   // 同型)。片方だけだと、逆方向の pending が残って相手の履歴 GET が 403 の
   // ままになり、会話が片方向だけ開いた半開き状態になる。
+  // 2026-12-12 連続スイープ 0541 DM #5: pending 条件付き更新にする。
+  // 確認後に取り消し／承認／却下が並走した場合、無条件更新だと確定済み
+  // 状態を上書きしてしまう。0件なら現在状態を返し、逆方向更新も通知も
+  // 実行しない（行が消えていれば取り消し済みとして "cancelled"）。
   const updated = await prisma.$transaction(async (tx) => {
-    const self = await tx.dMRequest.update({
-      where: { id: request.id },
+    const self = await tx.dMRequest.updateMany({
+      where: { id: request.id, status: "pending" },
       // 2026-12-06 日次スイープ #2: 却下時刻を記録する（却下後24hの再申請
       // クールダウン用）。承認時は却下時刻を消す。
       data: {
         status: action === "accept" ? "accepted" : "declined",
         declinedAt: action === "accept" ? null : new Date(),
       },
-      select: { status: true },
     });
+    if (self.count === 0) return null;
     if (action === "accept") {
       await tx.dMRequest.updateMany({
         where: { fromUserId: me, toUserId: fromUserId, status: "pending" },
         data: { status: "accepted", declinedAt: null },
       });
     }
-    return self;
+    return { status: action === "accept" ? "accepted" : "declined" };
   });
+  if (!updated) {
+    const current = await prisma.dMRequest.findUnique({
+      where: { fromUserId_toUserId: { fromUserId, toUserId: me } },
+      select: { status: true },
+    });
+    return NextResponse.json({ ok: true, status: current?.status ?? "cancelled" });
+  }
   // 2026-11-24 1341 #3: 承認を送信者へソケットで即時通知する。送信者側の
   // DM画面は dmRequest 用 SWR に refreshInterval が無く、通知が無いと
   // フォーカス再検証まで「承認待ちです」バナーが残る。pushNotification は
