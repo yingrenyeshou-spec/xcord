@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { pushGroupMemberRemoved, pushGroupMessage, pushGroupUpdated, pushNotification, pushUnreadChanged } from "@/lib/realtimeNotify";
+import { notifyNotificationsRemoved, pushGroupMemberRemoved, pushGroupMessage, pushGroupUpdated, pushNotification, pushUnreadChanged } from "@/lib/realtimeNotify";
 import { encrypt } from "@/lib/dmCrypto";
 import { decryptMessage } from "@/lib/dmPrivacy";
 import { getNotifyExcludedRecipientIds, shouldNotify } from "@/lib/notifyPrefs";
@@ -171,7 +171,12 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   let adminNotifiable = false;
   if (adminChanged) {
     const adminExcluded = await getNotifyExcludedRecipientIds(session.user.id, [params.userId]);
-    adminNotifiable = !adminExcluded.has(params.userId) && (await shouldNotify(params.userId, adminNotifType));
+    // 2026-12-13 連続スイープ 1541 #13: グループ内ミュート (notifyLevel
+    // "none") も見る。コメントは従来からそう主張していたが未実装だった。
+    adminNotifiable =
+      target.notifyLevel !== "none" &&
+      !adminExcluded.has(params.userId) &&
+      (await shouldNotify(params.userId, adminNotifType));
   }
   if (adminNotifiable) {
     // 2026-11-22 2341 #11: 任命／解任も DB の通知行に残す (招待と同じ理由)。
@@ -299,13 +304,15 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
   await removePinnedGroupId(params.userId, params.id);
   // 2026-11-22 0741 #9: キックされた人の、このグループへの招待／任命／解任
   // 行はもう開けないため一緒に消す（削除済みグループへのデッドリンク防止）。
-  await prisma.notification.deleteMany({
+  const removedKickNotifs = await prisma.notification.deleteMany({
     where: {
-      type: { in: ["group_invite", "group_admin_promoted", "group_admin_demoted", "group_owner_transferred", "group_call_started", "group_call_ended"]},
+      type: { in: ["group_invite", "group_admin_promoted", "group_admin_demoted", "group_owner_transferred", "group_call_started", "group_call_ended"] },
       recipientId: params.userId,
       entityId: params.id,
     },
   });
+  // 2026-12-13 連続スイープ 1541 #16: ベルキャッシュ・他端末も更新する。
+  if (removedKickNotifs.count > 0) notifyNotificationsRemoved([params.userId]);
   // キックされたメンバーのソケットを group 部屋から外す。外さないと
   // 開いたままの画面へ新着メッセージが復号済みで送られ続ける。
   // (内部で失敗してもキック自体は成功しているため、レスポンスは待たない)

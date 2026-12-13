@@ -77,6 +77,7 @@ model User {
   bookmarks             Bookmark[]
   comments              Comment[]
   postReactions         PostReaction[]
+  superReactionUsages   SuperReactionUsage[]
   channelReactions      ChannelReaction[]
   dmReactions           DMReaction[]
   groupMessageReactions GroupMessageReaction[]
@@ -312,6 +313,20 @@ model PostReaction {
 
   @@unique([userId, postId, emoji])
   @@index([postId])
+}
+
+// 2026-12-13 連続スイープ 1941 #17: スーパーリアクション日次上限の使用台帳。
+// 現存行数で数えると「付ける→外す」で上限を繰り返し使えたため、
+// 作成のたびに台帳へ1行残し、解除しても戻らないようにする。
+model SuperReactionUsage {
+  id        String   @id @default(cuid())
+  userId    String
+  surface   String // "post" | "channel" | "dm" | "group"
+  targetId  String?
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+
+  @@index([userId, createdAt])
 }
 
 model ChannelReaction {
@@ -1258,11 +1273,18 @@ model DMRequest {
   fromUser   User      @relation("DMRequestFrom", fields: [fromUserId], references: [id], onDelete: Cascade)
   toUserId   String
   toUser     User      @relation("DMRequestTo", fields: [toUserId], references: [id], onDelete: Cascade)
-  status     String    @default("pending") // "pending" | "accepted" | "declined"
+  status     String    @default("pending") // "pending" | "accepted" | "declined" | "cancelled"
   createdAt  DateTime  @default(now())
   // 2026-12-06 日次スイープ #2: 却下された時刻。却下後24hの再申請
   // クールダウンに使う（友達申請の rejected + resolvedAt と同じ流儀）。
+  // 2026-12-13 1341 #3: 取り消し (cancelled) でも同じ列を取消時刻として
+  // 使い、24hクールダウンを共有する。
   declinedAt DateTime?
+  // 2026-12-13 1341 #3: この時刻以前に fromUser が送ったメッセージは
+  // toUser へ出さない境界。取り消し／却下の時点で立て、クールダウン中の
+  // 送信のたびに進め、再申請・承認後も消さない (取消済み本文の復活防止)。
+  // 送信者本人は全件閲覧できる。
+  hiddenBeforeAt DateTime?
 
   @@unique([fromUserId, toUserId])
   @@index([toUserId, status])
@@ -1411,6 +1433,10 @@ model Webhook {
   @@index([channelId])
 }
 
+// 2026-12-13 連続スイープ 0341 #20: 同一通報者・同一対象の open 通報は
+// 部分ユニークインデックス Report_open_reporter_target_key で1件に制限
+// (migration 20261213040000_report_open_unique。Prisma スキーマでは
+// 部分ユニークを表現できないため生SQLマイグレーションのみ)。
 model Report {
   id           String    @id @default(cuid())
   reporterId   String

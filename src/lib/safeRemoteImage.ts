@@ -25,6 +25,19 @@ function ipv6ToBytes(input: string): number[] | null {
   let value = input.toLowerCase();
   const zoneIndex = value.indexOf("%");
   if (zoneIndex !== -1) value = value.slice(0, zoneIndex);
+  // 2026-12-13 連続スイープ: 埋め込み IPv4 表記 (64:ff9b::169.254.169.254
+  // や ::127.0.0.1) はグループ判定で弾かれて素通りしていた。末尾の
+  // ドット表記を16進2グループへ展開してから判定する。
+  if (value.includes(".")) {
+    const lastColon = value.lastIndexOf(":");
+    if (lastColon === -1) return null;
+    const v4 = value.slice(lastColon + 1);
+    if (net.isIP(v4) !== 4) return null;
+    const octets = v4.split(".").map(Number);
+    const hi = ((octets[0] << 8) | octets[1]).toString(16);
+    const lo = ((octets[2] << 8) | octets[3]).toString(16);
+    value = `${value.slice(0, lastColon)}:${hi}:${lo}`;
+  }
   if (!value.includes("::")) {
     const groups = value.split(":");
     if (groups.length !== 8) return null;
@@ -87,6 +100,8 @@ export function isForbiddenAddress(address: string): boolean {
       ["198.51.100.0", 24],
       ["203.0.113.0", 24],
       ["224.0.0.0", 4],
+      // 2026-12-13 連続スイープ: 240.0.0.0/4 (予約。255.255.255.255 含む)
+      ["240.0.0.0", 4],
     ].some(([network, bits]) => inCidr4(address, String(network), Number(bits)));
   }
   if (family === 6) {
@@ -104,6 +119,13 @@ export function isForbiddenAddress(address: string): boolean {
       { bytes: [0xfe, 0x80, 0, 0], bits: 10 }, // Link local
       { bytes: [0xff, 0, 0, 0], bits: 8 }, // Multicast
       { bytes: [0x20, 0x01, 0x0d, 0xb8], bits: 32 }, // Documentation space
+      // 2026-12-13 連続スイープ: 変換系プレフィックスは埋め込んだ IPv4
+      // (内部アドレス含む) へ到達し得るため丸ごと遮断する。
+      { bytes: [0x00, 0x64, 0xff, 0x9b], bits: 96 }, // NAT64 64:ff9b::/96
+      { bytes: [0x00, 0x64, 0xff, 0x9b, 0x00, 0x01], bits: 48 }, // local-use NAT64 64:ff9b:1::/48
+      { bytes: [0x20, 0x02, 0, 0], bits: 16 }, // 6to4 2002::/16
+      { bytes: [0x20, 0x01, 0, 0], bits: 32 }, // Teredo 2001::/32
+      { bytes: [0, 0, 0, 0], bits: 96 }, // ::/96 (IPv4-compatible 等。:: と ::1 含む)
     ].some((item) => ipv6InPrefix(normalized, [...item.bytes, ...Array(12).fill(0)], item.bits));
   }
   return true;
@@ -172,8 +194,29 @@ async function resolvePublicAddress(hostname: string): Promise<ResolvedAddress> 
   return resolvePublicAddressForHost(hostname);
 }
 
-function requestImage(url: URL, resolved: ResolvedAddress): Promise<{ status: number; contentType: string; location: string | null; body: Buffer }> {
-  return new Promise((resolve, reject) => {
+function requestImage(
+  url: URL,
+  resolved: ResolvedAddress,
+  deadlineAt: number,
+): Promise<{ status: number; contentType: string; location: string | null; body: Buffer }> {
+  return new Promise((resolvePromise, rejectPromise) => {
+    // 2026-12-13 連続スイープ: timeout オプションは無通信タイマーのため、
+    // 少しずつ流し続ける相手には効かない。開始時刻からの全体デッドライン
+    // (リダイレクト全体で1つ) を別タイマーで持ち、超過で切断する。
+    let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+    const resolve = (v: { status: number; contentType: string; location: string | null; body: Buffer }) => {
+      if (deadlineTimer) clearTimeout(deadlineTimer);
+      resolvePromise(v);
+    };
+    const reject = (e: unknown) => {
+      if (deadlineTimer) clearTimeout(deadlineTimer);
+      rejectPromise(e);
+    };
+    const remainingMs = deadlineAt - Date.now();
+    if (remainingMs <= 0) {
+      reject(new Error("編集元画像の取得がタイムアウトしました"));
+      return;
+    }
     const req = https.request(
       {
         protocol: "https:",
@@ -187,7 +230,7 @@ function requestImage(url: URL, resolved: ResolvedAddress): Promise<{ status: nu
           Accept: "image/jpeg,image/png,image/gif,image/webp",
           "User-Agent": "Xcord-SafeImageFetcher/1.0",
         },
-        timeout: REQUEST_TIMEOUT_MS,
+        timeout: remainingMs,
       },
       (response) => {
         const contentType = (response.headers["content-type"] || "").split(";")[0].trim().toLowerCase();
@@ -227,6 +270,11 @@ function requestImage(url: URL, resolved: ResolvedAddress): Promise<{ status: nu
         response.on("error", reject);
       },
     );
+    deadlineTimer = setTimeout(
+      () => req.destroy(new Error("編集元画像の取得がタイムアウトしました")),
+      remainingMs,
+    );
+    deadlineTimer.unref?.();
     req.on("timeout", () => req.destroy(new Error("編集元画像の取得がタイムアウトしました")));
     req.on("error", reject);
     req.end();
@@ -234,13 +282,15 @@ function requestImage(url: URL, resolved: ResolvedAddress): Promise<{ status: nu
 }
 
 export async function fetchTrustedImage(rawUrl: string): Promise<{ mimeType: string; buffer: Buffer }> {
+  // 全体デッドラインはリダイレクト追従を含めて1つ (DNS 解決時間も含む)。
+  const deadlineAt = Date.now() + REQUEST_TIMEOUT_MS;
   let current = new URL(rawUrl);
   if (current.username || current.password) throw new Error("認証情報付きURLは利用できません");
   for (let redirects = 0; redirects <= MAX_REDIRECTS; redirects += 1) {
     if (current.protocol !== "https:") throw new Error("編集元画像のURLはHTTPSのみ利用できます");
     if (current.port && current.port !== "443") throw new Error("443番ポート以外のURLは利用できません");
     const resolved = await resolvePublicAddress(current.hostname);
-    const response = await requestImage(current, resolved);
+    const response = await requestImage(current, resolved, deadlineAt);
     if ([301, 302, 303, 307, 308].includes(response.status)) {
       if (!response.location) throw new Error("編集元画像のリダイレクト先がありません");
       current = new URL(response.location, current);
@@ -265,11 +315,27 @@ function requestPinned(
   url: URL,
   resolved: ResolvedAddress,
   maxBytes: number,
-  timeoutMs: number,
+  deadlineAt: number,
 ): Promise<{ status: number; contentType: string; location: string | null; body: Buffer }> {
   const isHttps = url.protocol === "https:";
   const lib = isHttps ? https : http;
-  return new Promise((resolve, reject) => {
+  return new Promise((resolvePromise, rejectPromise) => {
+    // requestImage と同じく全体デッドライン (無通信タイマーだけでは
+    // 少しずつ流し続ける相手を切れない)。
+    let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+    const resolve = (v: { status: number; contentType: string; location: string | null; body: Buffer }) => {
+      if (deadlineTimer) clearTimeout(deadlineTimer);
+      resolvePromise(v);
+    };
+    const reject = (e: unknown) => {
+      if (deadlineTimer) clearTimeout(deadlineTimer);
+      rejectPromise(e);
+    };
+    const remainingMs = deadlineAt - Date.now();
+    if (remainingMs <= 0) {
+      reject(new Error("取得がタイムアウトしました"));
+      return;
+    }
     const req = lib.request(
       {
         protocol: url.protocol,
@@ -283,7 +349,7 @@ function requestPinned(
           Accept: "text/html,application/json,text/*,*/*;q=0.1",
           "User-Agent": "Xcord-SafeFetcher/1.0",
         },
-        timeout: timeoutMs,
+        timeout: remainingMs,
       } as any,
       (response) => {
         const contentType = (response.headers["content-type"] || "").split(";")[0].trim().toLowerCase();
@@ -318,6 +384,8 @@ function requestPinned(
         response.on("error", reject);
       },
     );
+    deadlineTimer = setTimeout(() => req.destroy(new Error("取得がタイムアウトしました")), remainingMs);
+    deadlineTimer.unref?.();
     req.on("timeout", () => req.destroy(new Error("取得がタイムアウトしました")));
     req.on("error", reject);
     req.end();
@@ -352,12 +420,92 @@ export async function readCappedBody(res: Response, maxBytes: number): Promise<B
   return Buffer.concat(chunks);
 }
 
+// 固定ホスト向け fetch の共通ヘルパー (2026-12-13 連続スイープ)。
+// 従来の fetchWithTimeout (ai.ts / aiTools.ts) はヘッダ受信でタイマーを
+// 解除していたため、本文読みが無期限・一部無上限だった。ここでは
+// デッドラインを本文を読み切るまで保持し (超過で abort)、本文バイト数
+// にも上限を付ける (超過で打ち切り)。呼び出し側は通常の Response と
+// 同じく text() / json() / readCappedBody で読める。
+export async function fetchWithDeadline(
+  url: string,
+  init: RequestInit,
+  timeoutMs: number,
+  maxBodyBytes: number,
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  timer.unref?.();
+  let res: Response;
+  try {
+    res = await fetch(url, { ...init, signal: controller.signal });
+  } catch (err) {
+    clearTimeout(timer);
+    if (err instanceof Error && err.name === "AbortError") {
+      throw new Error(`timeout after ${timeoutMs}ms`);
+    }
+    throw err;
+  }
+  const declared = Number(res.headers.get("content-length") || 0);
+  if (Number.isFinite(declared) && declared > maxBodyBytes) {
+    clearTimeout(timer);
+    await res.body?.cancel().catch(() => {});
+    throw new Error(`応答が大きすぎます (${declared} bytes)`);
+  }
+  // 本文を持てないステータスはそのまま返す (new Response が投げるため)。
+  if (!res.body || [101, 103, 204, 205, 304].includes(res.status)) {
+    clearTimeout(timer);
+    return res;
+  }
+  const reader = res.body.getReader();
+  let total = 0;
+  const stream = new ReadableStream<Uint8Array>({
+    async pull(streamController) {
+      try {
+        const { done, value } = await reader.read();
+        if (done) {
+          clearTimeout(timer);
+          streamController.close();
+          return;
+        }
+        if (!value) return;
+        total += value.length;
+        if (total > maxBodyBytes) {
+          clearTimeout(timer);
+          await reader.cancel().catch(() => {});
+          streamController.error(new Error(`応答が大きすぎます (>${maxBodyBytes} bytes)`));
+          return;
+        }
+        streamController.enqueue(value);
+      } catch (err) {
+        // デッドライン超過による abort もここへ来る (本文読みの打ち切り)。
+        clearTimeout(timer);
+        streamController.error(
+          err instanceof Error && err.name === "AbortError"
+            ? new Error(`timeout after ${timeoutMs}ms`)
+            : err,
+        );
+      }
+    },
+    async cancel(reason) {
+      clearTimeout(timer);
+      await reader.cancel(reason).catch(() => {});
+    },
+  });
+  return new Response(stream, {
+    status: res.status,
+    statusText: res.statusText,
+    headers: res.headers,
+  });
+}
+
 async function fetchPinnedRaw(
   rawUrl: string,
   opts: { maxBytes?: number; timeoutMs?: number; maxRedirects?: number } = {},
 ): Promise<{ finalUrl: string; status: number; contentType: string; body: Buffer }> {
   const maxBytes = opts.maxBytes ?? MAX_FETCH_TEXT_BYTES;
   const timeoutMs = opts.timeoutMs ?? REQUEST_TIMEOUT_MS;
+  // 全体デッドラインはリダイレクト追従を含めて1つ (DNS 解決時間も含む)。
+  const deadlineAt = Date.now() + timeoutMs;
   const maxRedirects = opts.maxRedirects ?? MAX_REDIRECTS;
   let current = new URL(rawUrl);
   if (current.username || current.password) throw new Error("認証情報付きURLは利用できません");
@@ -372,7 +520,7 @@ async function fetchPinnedRaw(
       throw new Error("既定ポート以外のURLは利用できません");
     }
     const resolved = await resolvePublicAddressForHost(current.hostname);
-    const response = await requestPinned(current, resolved, maxBytes, timeoutMs);
+    const response = await requestPinned(current, resolved, maxBytes, deadlineAt);
     if ([301, 302, 303, 307, 308].includes(response.status)) {
       if (!response.location) throw new Error("リダイレクト先がありません");
       current = new URL(response.location, current);

@@ -1,4 +1,4 @@
-import { pushServerEvent } from "@/lib/realtimeNotify";
+import { pushServerEvent, recheckServerVoiceAccess } from "@/lib/realtimeNotify";
 import { channelNameSchema, titleSchema } from "@/lib/validation";
 import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
@@ -211,6 +211,11 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   });
 
   pushServerEvent(params.id, "server:channel-update", { action: "updated", channel });
+  // 2026-12-13 連続スイープ 0541 #1: 非公開化・許可リスト変更で閲覧権を
+  // 失った人をボイス部屋・voice-list: 購読・channel: 部屋から追い出す。
+  if (typeof body.isPrivate === "boolean" || hasRoleList || hasMemberList || hasRoleOverrides || hasMemberOverrides) {
+    recheckServerVoiceAccess(params.id);
+  }
   await logAudit({ serverId: params.id, actorId: session.user.id, action: "channel.update", targetType: "channel", targetId: channel.id, targetName: channel.name });
   return NextResponse.json(channel);
 }

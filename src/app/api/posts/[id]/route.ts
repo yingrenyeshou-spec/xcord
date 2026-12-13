@@ -9,7 +9,8 @@ import { postEditSchema } from "@/lib/validation";
 import { hasActiveTimeout } from "@/lib/timeout";
 import { shapePoll } from "@/lib/pollTypes";
 import { isRateLimited } from "@/lib/rateLimit";
-import { postAudienceUserIds, pushPost, pushPostCounts, pushPostDeleted, pushPostUpdated, pushPostToUsers, pushPostUpdatedToUsers, pushPostVisibilityNarrowed } from "@/lib/realtimeNotify";
+import { getClientIp } from "@/lib/clientIp";
+import { notifyNotificationsRemoved, postAudienceUserIds, pushPost, pushPostCounts, pushPostDeleted, pushPostUpdated, pushPostToUsers, pushPostUpdatedToUsers, pushPostVisibilityNarrowed } from "@/lib/realtimeNotify";
 import { requireAdminSession } from "@/lib/requireAdmin";
 import { extractMentions } from "@/lib/mentions";
 import { runChatCommand } from "@/lib/chatCommands";
@@ -59,6 +60,11 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
   const params = await context.params;
   const session = await getServerSession(authOptions);
   const meId = session?.user?.id;
+  // 2026-12-13: 祖先・返信 BFS を含む重い GET に 30回/分を付ける
+  // (フィード GET と同じく未認証は IP 単位)。
+  if (isRateLimited(`post-detail:${meId ?? `ip:${getClientIp(req.headers)}`}`, 30, 60_000)) {
+    return NextResponse.json({ error: "操作が多すぎます。少し待ってください" }, { status: 429 });
+  }
   // JWT の isAdmin クレームは降格後も最大 30 日残るため、閲覧の迂回に使う
   // 管理者判定は DB で再確認する (クレームが管理者のときだけ照会)。
   const isAdmin = session?.user?.isAdmin ? !!(await requireAdminSession()) : false;
@@ -184,6 +190,36 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
   const replyParams = new URL(req.url).searchParams;
   const repliesParentId = (replyParams.get("repliesParentId") || "").trim();
   const isChildFetch = repliesParentId.length > 0;
+  // 2026-12-13 連続スイープ 1941 #29: repliesParentId がこの投稿の
+  // スレッド内 (自身・祖先・子孫) であることを検証する。従来は任意の
+  // 投稿 ID を指定でき、限定／削除済み親への返信列挙や親作者 username
+  // 取得ができた (子自体は canView で絞られていた)。祖先チェーンを
+  // 再帰 CTE で辿り、どちら向きでも到達できればスレッド内とする。
+  // 削除済みの親 (capped 経由の子取得) も辿れるよう deletedAt は見ない。
+  if (isChildFetch && repliesParentId !== params.id) {
+    const rows = await prisma.$queryRaw<{ ok: boolean }[]>`
+      WITH RECURSIVE up_from_parent AS (
+        SELECT id, "parentId", 0 AS depth FROM "Post" WHERE id = ${repliesParentId}
+        UNION ALL
+        SELECT p.id, p."parentId", u.depth + 1
+        FROM "Post" p JOIN up_from_parent u ON p.id = u."parentId"
+        WHERE u.depth < 500
+      ), up_from_post AS (
+        SELECT id, "parentId", 0 AS depth FROM "Post" WHERE id = ${params.id}
+        UNION ALL
+        SELECT p.id, p."parentId", u.depth + 1
+        FROM "Post" p JOIN up_from_post u ON p.id = u."parentId"
+        WHERE u.depth < 500
+      )
+      SELECT (
+        EXISTS (SELECT 1 FROM up_from_parent WHERE id = ${params.id})
+        OR EXISTS (SELECT 1 FROM up_from_post WHERE id = ${repliesParentId})
+      ) AS ok
+    `.catch(() => [] as { ok: boolean }[]);
+    if (!rows[0]?.ok) {
+      return NextResponse.json({ error: "返信が見つかりません" }, { status: 404 });
+    }
+  }
 
   // P1-13: 閲覧数。2026-12-08 連続スイープ 0141 #5: GET での加算はやめた
   // (GET はミドルウェアの Origin チェック対象外のため、他サイトからの
@@ -439,10 +475,13 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
   // 作者も replyToUsername 解決用に入れる（親自体は allReplies に無いため）。
   let childParent: any = null;
   if (isChildFetch) {
-    childParent = await prisma.post.findUnique({
+    // 2026-12-13 連続スイープ 1941 #29: 見られない親 (限定・鍵アカ・
+    // ブロック／ミュート) の作者 username を replyToUsername で漏らさない。
+    const foundChildParent = await prisma.post.findUnique({
       where: { id: repliesParentId },
-      select: { id: true, author: { select: authorSelect } },
+      select: { id: true, authorId: true, visibility: true, author: { select: authorSelect } },
     }).catch(() => null);
+    if (foundChildParent && canView(foundChildParent)) childParent = foundChildParent;
   }
   const byId = new Map<string, any>([
     [post.id, post],
@@ -466,11 +505,12 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
     const missingParents = await prisma.post
       .findMany({
         where: { id: { in: missingParentIds } },
-        select: { id: true, author: { select: { username: true } } },
+        select: { id: true, authorId: true, visibility: true, author: { select: { username: true, isPrivate: true } } },
       })
-      .catch(() => [] as { id: string; author: { username: string | null } | null }[]);
+      .catch(() => [] as { id: string; authorId: string; visibility: string; author: { username: string | null; isPrivate: boolean } | null }[]);
     for (const mp of missingParents) {
-      if (mp?.id && mp.author?.username) byId.set(mp.id, mp);
+      // 2026-12-13 連続スイープ 1941 #29: 見られない親の username は出さない。
+      if (mp?.id && mp.author?.username && canView(mp)) byId.set(mp.id, mp);
     }
   }
   // 2026-11-21 B8 #7: 返信カードの _count.replies は不可視の返信も数えるため、
@@ -527,7 +567,28 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
     visibleTopLevelReplyCount === null
       ? shape(post)
       : { ...shape(post), _count: { ...(post as any)._count, replies: visibleTopLevelReplyCount } };
-  return NextResponse.json({ ...detailPost, ancestors: ancestors.map(shape), ancestorsTruncated, ancestorsGap, replies: shapedReplies, repliesNextCursor, repliesHasMore, cappedReplyIds });
+  // 2026-12-13 日次 #10: 返信可否をサーバー判定で返す (投稿作成側
+  // posts/route.ts の replyPolicy 判定と同じ)。従来は詳細ページが
+  // 「フォロー中のアカウントのみ」を無条件許可して返信欄を開かせ、
+  // 送信時に 403 になっていた。
+  const replyPolicy = (post as any).replyPolicy || "everyone";
+  let canReply = false;
+  if (meId) {
+    if (post.authorId === meId || replyPolicy === "everyone") {
+      canReply = true;
+    } else if (replyPolicy === "following") {
+      canReply = !!(await prisma.follow.findUnique({
+        where: { followerId_followingId: { followerId: post.authorId, followingId: meId } },
+        select: { id: true },
+      }));
+    } else if (replyPolicy === "mentioned") {
+      canReply = !!(await prisma.postMention.findUnique({
+        where: { postId_userId: { postId: post.id, userId: meId } },
+        select: { postId: true },
+      }));
+    }
+  }
+  return NextResponse.json({ ...detailPost, canReply, ancestors: ancestors.map(shape), ancestorsTruncated, ancestorsGap, replies: shapedReplies, repliesNextCursor, repliesHasMore, cappedReplyIds });
 }
 
 // P1-9: 投稿の編集 (本文・画像・公開範囲)。投稿者本人または管理者のみ。
@@ -585,7 +646,14 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   // 注意: postEditSchema は expectedEditedAt を知らない (zod が落とす) ため、
   // rawBody から直接読む。validation.ts は他班の所管のため触らない。
   const expectedEditedAtRaw = (rawBody as any)?.expectedEditedAt;
+  // 2026-12-13 連続スイープ 0341 #19: 上の事前チェックだけでは、チェック後
+  // 〜更新までの間に他タブが保存すると両方通っていた (非原子的)。
+  // 期待値を保持し、下の updateMany の where に editedAt 条件として入れて
+  // 原子的に照合する。undefined = 未指定 (従来通り上書き、既存クライアント
+  // 互換)、null = 未編集であること、Date = その版であることを期待する。
+  let expectedEditedAt: Date | null | undefined;
   if (expectedEditedAtRaw === null) {
+    expectedEditedAt = null;
     if (post.editedAt) {
       return NextResponse.json(
         {
@@ -601,18 +669,18 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
     if (Number.isNaN(expectedMs)) {
       return NextResponse.json({ error: "expectedEditedAt が不正です" }, { status: 400 });
     }
-    if (post.editedAt) {
-      const currentMs = new Date(post.editedAt).getTime();
-      if (currentMs !== expectedMs) {
-        return NextResponse.json(
-          {
-            error: "他の場所で編集されました。最新の内容を確認してから再度編集してください",
-            code: "EDIT_CONFLICT",
-            currentEditedAt: new Date(post.editedAt).toISOString(),
-          },
-          { status: 409 }
-        );
-      }
+    expectedEditedAt = new Date(expectedMs);
+    // 2026-12-13 連続スイープ 0341 #19: editedAt 付きの版を期待しているのに
+    // 現在が未編集 (null) の場合も不一致として 409 にする (従来は素通り)。
+    if (!post.editedAt || new Date(post.editedAt).getTime() !== expectedMs) {
+      return NextResponse.json(
+        {
+          error: "他の場所で編集されました。最新の内容を確認してから再度編集してください",
+          code: "EDIT_CONFLICT",
+          currentEditedAt: post.editedAt ? new Date(post.editedAt).toISOString() : null,
+        },
+        { status: 409 }
+      );
     }
   }
 
@@ -666,16 +734,32 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
       ? (body.attachmentMeta || []).filter((m: any) => images.includes(m.url))
       : (post as any).attachmentMeta ?? null;
 
-  // B-46: 編集履歴。内容が変わった場合だけ、編集前の本文・画像を残す。
-  const contentChanged = content !== post.content || JSON.stringify(images) !== JSON.stringify(post.images);
-  if (contentChanged) {
-    await prisma.postEdit.create({
-      data: { postId: params.id, content: post.content, images: post.images, editorId: session.user.id },
-    }).catch(() => {});
-  }
+  // 2026-12-13 日次 #29: alt だけの編集も内容変更として扱う
+  // (従来は attachmentMeta の差分を見ておらず editedAt が進まなかった)。
+  const contentChanged =
+    content !== post.content ||
+    JSON.stringify(images) !== JSON.stringify(post.images) ||
+    JSON.stringify(attachmentMeta ?? []) !== JSON.stringify((post as any).attachmentMeta ?? []);
 
-  const updated = await prisma.post.update({
-    where: { id: params.id },
+  // 2026-12-13 連続スイープ 0341 #19: editedAt は前回より必ず進める。
+  // 同一ミリ秒で連続編集されると editedAt が変わらず、後続の CAS が
+  // 古い版のまま通ってしまうため。
+  const nextEditedAt = (() => {
+    const now = new Date();
+    const prevMs = post.editedAt ? new Date(post.editedAt).getTime() : 0;
+    return now.getTime() > prevMs ? now : new Date(prevMs + 1);
+  })();
+
+  // 2026-12-13 連続スイープ 0341 #19: update は id だけだったため、
+  // 事前チェック後に他タブが保存しても上書きしていた。editedAt 条件付き
+  // updateMany (CAS) にし、0件なら競合として 409 を返す。deletedAt: null も
+  // 条件に入れ、編集中にゴミ箱へ入った投稿を更新・配信しない。
+  const cas = await prisma.post.updateMany({
+    where: {
+      id: params.id,
+      deletedAt: null,
+      ...(expectedEditedAt !== undefined ? { editedAt: expectedEditedAt } : {}),
+    },
     data: {
       content,
       images,
@@ -690,11 +774,41 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
       // 2026-11-28 0341 #15: 本文または画像が実際に変わったときだけ
       // editedAt を更新する (従来は公開範囲だけの編集でも「編集済み」が付いた。
       // 履歴行も同じ contentChanged で作るため条件は一致する)。
-      ...(contentChanged ? { editedAt: new Date() } : {}),
+      ...(contentChanged ? { editedAt: nextEditedAt } : {}),
       // 2026-12-12 連続スイープ 1941 #22: 本文が変わったら言語判定も捨てる
       // (次回翻訳時に再判定される。古い判定のままだと翻訳ボタンの出し分けがずれる)。
       ...(content !== post.content ? { detectedLang: null } : {}),
     },
+  });
+  if (cas.count === 0) {
+    // 0件は「編集中に他所で編集された」か「ゴミ箱へ入った/消えた」のどちらか。
+    const current = await prisma.post.findFirst({
+      where: { id: params.id },
+      select: { editedAt: true },
+    });
+    if (!current) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
+    return NextResponse.json(
+      {
+        error: "他の場所で編集されました。最新の内容を確認してから再度編集してください",
+        code: "EDIT_CONFLICT",
+        currentEditedAt: current.editedAt ? new Date(current.editedAt).toISOString() : null,
+      },
+      { status: 409 }
+    );
+  }
+  // B-46: 編集履歴。内容が変わった場合だけ、編集前の本文・画像を残す。
+  // 2026-12-13 連続スイープ 0341 #19: CAS 成功後に作る (409 のときに
+  // 余分な履歴行を残さない)。CAS が通った時点で editedAt の版は期待通り
+  // なので、post.content / post.images は編集前の内容として正しい。
+  if (contentChanged) {
+    await prisma.postEdit.create({
+      data: { postId: params.id, content: post.content, images: post.images, editorId: session.user.id },
+    }).catch(() => {});
+  }
+  // updateMany は include を返せないため、更新後の行を取り直す。
+  // deletedAt: null を明示し、直後にゴミ箱へ入っていたら配信せず 404 にする。
+  const updated = await prisma.post.findFirst({
+    where: { id: params.id, deletedAt: null },
     include: {
       author: { select: authorSelect },
       _count: { select: { reposts: true, replies: true, quotedBy: true } },
@@ -730,6 +844,7 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
       },
     },
   });
+  if (!updated) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
 
   // 2026-12-10 連続スイープ 1541 #9: 本文が変わったら、投稿に紐づく通知行
   // (いいね/リアクション/リポスト/メンション/購読) の preview も新しい文面に
@@ -738,12 +853,36 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   // ない (PostReplyNotifState に一本化) ため対象外。失敗しても編集自体は
   // 成功させる。
   if (contentChanged) {
-    await prisma.notification
-      .updateMany({
-        where: { entityId: params.id, type: { in: ["like", "reaction", "repost", "mention", "post", "announcement"] }, preview: { not: null } },
-        data: { preview: content ? content.slice(0, 140) : null },
-      })
-      .catch(() => {});
+    // 2026-12-13 連続スイープ 1541 #3: 公開範囲を狭める編集でも新本文を
+    // 全受信者の preview に書いていた (announcement は全ユーザー宛)。
+    // 閲覧可能な層 (public は全員、限定は postAudienceUserIds＋管理者) の
+    // 行だけ新文面にし、それ以外は preview を null 化する。visibility だけ
+    // 狭める編集 (本文不変) でも同じ処理が要るため下の分岐で扱う。
+    const previewTypes = ["like", "reaction", "repost", "mention", "post", "announcement"];
+    if (visibility === "public" && !post.author?.isPrivate) {
+      await prisma.notification
+        .updateMany({
+          where: { entityId: params.id, type: { in: previewTypes }, preview: { not: null } },
+          data: { preview: content ? content.slice(0, 140) : null },
+        })
+        .catch(() => {});
+    } else {
+      const audience = visibility === "public"
+        ? (await prisma.follow.findMany({ where: { followingId: post.authorId }, select: { followerId: true } }).catch(() => [] as { followerId: string }[])).map((f) => f.followerId)
+        : await postAudienceUserIds(post.authorId, visibility).catch(() => [post.authorId]);
+      const admins = await prisma.user.findMany({ where: { isAdmin: true }, select: { id: true } }).catch(() => [] as { id: string }[]);
+      const viewableIds = Array.from(new Set([...audience, post.authorId, ...admins.map((a) => a.id)]));
+      await Promise.all([
+        prisma.notification.updateMany({
+          where: { entityId: params.id, type: { in: previewTypes }, preview: { not: null }, recipientId: { in: viewableIds } },
+          data: { preview: content ? content.slice(0, 140) : null },
+        }).catch(() => {}),
+        prisma.notification.updateMany({
+          where: { entityId: params.id, type: { in: previewTypes }, preview: { not: null }, recipientId: { notIn: viewableIds } },
+          data: { preview: null },
+        }).catch(() => {}),
+      ]);
+    }
     // 2026-12-12 連続スイープ 1941 #22: 翻訳・AI要約キャッシュは postId
     // キーで無条件に返るため、本文 (・画像) が変わったら両方捨てる。
     // 捨てないと古い本文の訳文・要約が出続ける。失敗しても編集は成功させる。
@@ -751,6 +890,21 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
       prisma.postTranslation.deleteMany({ where: { postId: params.id } }).catch(() => {}),
       prisma.postAiSummary.deleteMany({ where: { postId: params.id } }).catch(() => {}),
     ]);
+  } else if (POST_VISIBILITIES.indexOf(visibility) > POST_VISIBILITIES.indexOf(post.visibility as PostVisibility)) {
+    // 2026-12-13 連続スイープ 1541 #3: 本文不変で公開範囲だけ狭めても、
+    // 見られなくなった受信者の preview (旧本文) を null 化する。
+    const audience = await postAudienceUserIds(post.authorId, visibility).catch(() => [post.authorId]);
+    const admins = await prisma.user.findMany({ where: { isAdmin: true }, select: { id: true } }).catch(() => [] as { id: string }[]);
+    const viewableIds = Array.from(new Set([...audience, post.authorId, ...admins.map((a) => a.id)]));
+    await prisma.notification.updateMany({
+      where: {
+        entityId: params.id,
+        type: { in: ["like", "reaction", "repost", "mention", "post", "announcement"] },
+        preview: { not: null },
+        recipientId: { notIn: viewableIds },
+      },
+      data: { preview: null },
+    }).catch(() => {});
   }
 
   // 本文が変わったら PostMention 行を作り直す (作成時と同じ抽出ロジック)。
@@ -781,17 +935,24 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
     // actorId・serverId: null で投稿メンション行だけを対象にする
     // (チャンネルメンションは messageId 付きで entityId が別)。
     // 失敗しても編集自体は成功させる。
-    await prisma.notification
-      .deleteMany({
-        where: {
-          entityId: params.id,
-          type: "mention",
-          actorId: post.authorId,
-          serverId: null,
-          ...(newMentionedIds.length > 0 ? { recipientId: { notIn: newMentionedIds } } : {}),
-        },
-      })
-      .catch(() => {});
+    // 2026-12-13 連続スイープ 1541 #16: 消した受信者のベルキャッシュ・
+    // 他端末も更新する (削除前に宛先を集める)。
+    const removedMentionWhere = {
+      entityId: params.id,
+      type: "mention",
+      actorId: post.authorId,
+      serverId: null,
+      ...(newMentionedIds.length > 0 ? { recipientId: { notIn: newMentionedIds } } : {}),
+    };
+    const removedMentionRows = await prisma.notification
+      .findMany({ where: removedMentionWhere, select: { recipientId: true } })
+      .catch(() => [] as { recipientId: string }[]);
+    const removedMentionRes = await prisma.notification
+      .deleteMany({ where: removedMentionWhere })
+      .catch(() => null);
+    if (removedMentionRes && removedMentionRes.count > 0) {
+      notifyNotificationsRemoved(removedMentionRows.map((r) => r.recipientId));
+    }
   }
 
   // クライアントは編集後に一覧を再取得する前提。ここでは更新後の投稿をそのまま返す
@@ -929,7 +1090,16 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
   if (post.authorId !== session.user.id && !(await requireAdminSession())) {
     return NextResponse.json({ error: "権限がありません" }, { status: 403 });
   }
-  await prisma.post.update({ where: { id: params.id }, data: { deletedAt: new Date() } });
+  // 2026-12-13 連続スイープ 1941 #19: ゴミ箱化の CAS。deletedAt が
+  // 付いていない行だけを移し、勝った側だけが後段の副作用 (通知削除・
+  // 返信通知の減算・配信) を実行する。従来は無条件 update で、2タブ
+  // 同時削除だと返信通知の減算が2回走っていた。負けた側は通常の
+  // 2回目削除と同じ 404 にする。
+  const trashed = await prisma.post.updateMany({
+    where: { id: params.id, deletedAt: null },
+    data: { deletedAt: new Date() },
+  });
+  if (trashed.count === 0) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
   // 2026-12-10 日次 #3: ピン留め中の投稿をゴミ箱に入れたら作者の
   // pinnedPostIds から外す。外さないと上限5件のカウントに残り続け、
   // 表示4件なのに新規ピン留めが400になる。array_remove はピン留めの
@@ -938,9 +1108,17 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
   await prisma.$executeRaw`UPDATE "User" SET "pinnedPostIds" = array_remove("pinnedPostIds", ${params.id}) WHERE id = ${post.authorId}`.catch(() => {});
   // ゴミ箱に入った投稿に紐づく通知(いいね/リアクション/リポスト/メンションなど)も消す
   // (復元しても通知は戻らない。投稿自体は完全に復元される)。
-  await prisma.notification.deleteMany({ where: { entityId: params.id } });
+  // 2026-12-13 連続スイープ 1541 #16: 削除前に宛先を集め、ベルキャッシュ・
+  // 他端末へも反映する (最大30秒古いバッジが残っていた)。
+  const removedNotifRows = await prisma.notification
+    .findMany({ where: { entityId: params.id }, select: { recipientId: true } })
+    .catch(() => [] as { recipientId: string }[]);
+  const removedNotifRes = await prisma.notification.deleteMany({ where: { entityId: params.id } });
   // 返信通知のグループ状態も一緒に消す (通知一覧に本文プレビューが残らないように)。
-  await prisma.postReplyNotifState.deleteMany({ where: { postId: params.id } });
+  const removedReplyStateRes = await prisma.postReplyNotifState.deleteMany({ where: { postId: params.id } });
+  if (removedNotifRes.count > 0 || removedReplyStateRes.count > 0) {
+    notifyNotificationsRemoved([...removedNotifRows.map((r) => r.recipientId), post.authorId]);
+  }
   // 2026-11-22 1541 #3: 削除した投稿が返信なら、親投稿の返信グループの
   // 件数も 1 減らす。従来は減らず、返信件数・バッジが永久に膨らんだ。
   // 0 件になったグループ行は消す (復元しても通知は戻らない仕様のため、

@@ -8,6 +8,7 @@ import { filterNotifiable, shouldNotify } from "@/lib/notifyPrefs";
 import { pushNotification, pushPost, pushPostToUsers } from "@/lib/realtimeNotify";
 import { canViewPost, getCloseFriendOwnerIds, getFollowingIds, normalizeVisibility } from "@/lib/visibility";
 import { hasActiveTimeout } from "@/lib/timeout";
+import { getExcludedAuthorIds } from "@/lib/postAccess";
 
 // src/app/api/posts/route.ts の canViewPrivateAccount と同じ判定
 // (鍵アカの投稿は、フォロワー・本人・管理者だけが引用できる)。
@@ -153,10 +154,14 @@ export async function POST(req: Request) {
               // と同じ引用チェックを適用する。予約後に引用元が見られなくなった
               // (鍵アカ化・限定化・close/self 化) 場合は公開せずスキップし、
               // 行は残して次回以降に再試行されるようにする。
-              const [author, followingIds, closeFriendOwnerIds] = await Promise.all([
+              const [author, followingIds, closeFriendOwnerIds, excludedAuthorIds] = await Promise.all([
                 prisma.user.findUnique({ where: { id: sp.authorId }, select: { isAdmin: true } }),
                 getFollowingIds(sp.authorId),
                 getCloseFriendOwnerIds(sp.authorId),
+                // 2026-12-13 連続スイープ 1941 #2: 公開時も通常投稿と同じく
+                // ブロック／ミュート除外集合を通す (予約後にブロック／ミュート
+                // 関係になった引用がそのまま公開されていた)。
+                getExcludedAuthorIds(sp.authorId),
               ]);
               const quoteAccountAllowed = canViewPrivateAccount({
                 meId: sp.authorId,
@@ -173,7 +178,12 @@ export async function POST(req: Request) {
                 followingIds,
                 closeFriendOwnerIds,
               });
-              if (!quoteAccountAllowed || !quoteVisibilityAllowed || ["close", "self"].includes(quoted.visibility)) {
+              if (
+                !quoteAccountAllowed ||
+                !quoteVisibilityAllowed ||
+                ["close", "self"].includes(quoted.visibility) ||
+                (!author?.isAdmin && quoted.authorId !== sp.authorId && excludedAuthorIds.has(quoted.authorId))
+              ) {
                 // 2026-11-21 B8 #4: 引用元が見られなくなった予約は、予約時刻から
                 // 24時間以上過ぎたら引用を外して公開する（60秒ごとの再試行が
                 // 永遠に続いて永久に公開されないのを防ぐ。鍵アカ化・限定化は
@@ -207,7 +217,7 @@ export async function POST(req: Request) {
             logger.warn("scheduled-post publish skipped: empty post", { scheduledPostId: sp.id, authorId: sp.authorId });
             continue;
           }
-          const result = await prisma.$transaction(async (tx) => {
+          const txResult = await prisma.$transaction(async (tx) => {
             // 2026-12-12 連続スイープ 1941 #15: 公開前に予約行を「claim」する。
             // 読んだ版 (updatedAt＋編集可能な全項目) と一致する行だけを削除
             // できたら公開に進む。読んでからここまでの間に編集 (本文・日時・
@@ -256,7 +266,15 @@ export async function POST(req: Request) {
               },
             });
 
-            // メンション：PostMention 行 + 通知（通常投稿と同じ扱い）。
+            // 2026-12-13 連続スイープ 0341 #1: メンション通知はここでは作らず、
+            // 対象だけ集めてトランザクション後に送る。通常投稿
+            // (posts/route.ts の notifiedRecipientIds) の優先順位
+            // (引用→返信→購読者→メンション) に合わせ、引用・購読者で
+            // 通知済みの相手へメンション通知を重ねないため。予約投稿は
+            // トップレベル固定で返信通知は無い。PostMention 行は従来通り
+            // ここで全員分作る (返信制限の判定用)。
+            let mentionNotifyTargets: string[] = [];
+            // メンション：PostMention 行 + 通知対象の収集（通常投稿と同じ扱い）。
             const mentionedUsernames = extractMentions(sp.content, { specialMentionsEnabled: true });
             if (mentionedUsernames.length > 0) {
               const mentionedUsers = await tx.user.findMany({
@@ -295,35 +313,32 @@ export async function POST(req: Request) {
                     notifyTargets = [];
                   }
                 }
-                if (notifyTargets.length > 0) {
-                  // 2026-11-22 0741 #13: 1投稿のメンション通知は最大20人まで
-                  // （通常投稿と同じ。PostMention 行は全員分作る）。
-                  notifyTargets = notifyTargets.slice(0, 20);
-                  // 2026-12-07 blitz 2341 #7: メンション通知行にプレビューが
-                  // 無く、通知一覧に本文が出なかった。pushNotification 側と
-                  // 同じ preview を保存する。
-                  await tx.notification.createMany({
-                    data: notifyTargets.map((id) => ({ type: "mention", recipientId: id, actorId: sp.authorId, entityId: post.id, preview: sp.content ? sp.content.slice(0, 140) : null })),
-                  });
-                  notifyTargets.forEach((id) =>
-                    pushNotification({ recipientId: id, type: "mention", actorId: sp.authorId, entityId: post.id, preview: sp.content.slice(0, 140) })
-                  );
-                }
+                // 2026-12-13 連続スイープ 0341 #1: 20人上限は引用・購読者との
+                // 重複排除の後に当てる (通常投稿と同じ。実際に通知する人数)。
+                mentionNotifyTargets = notifyTargets;
               }
             }
 
-            return post;
+            return { post, mentionNotifyTargets };
           });
-          if (!result) {
+          if (!txResult) {
             logger.warn("scheduled-post publish deferred: edited or cancelled concurrently", { scheduledPostId: sp.id });
             continue;
           }
+          const result = txResult.post;
+          // 2026-12-13 連続スイープ 0341 #1: 同一投稿で受信者が重なると
+          // 引用・購読者・メンションの通知が二重・三重に届いていた
+          // (通常投稿は 2026-12-12 2341 #28 で統一済み、ワーカー未移植)。
+          // 優先順位は通常投稿と同じ引用→購読者→メンションとし、1人1件にする。
+          // ゲート (通知設定・ブロック/ミュート) で送らなかった相手は集合に
+          // 入れないため、後段の種別で送れる場合はそちらで届く。
+          const notifiedRecipientIds = new Set<string>();
 
           // 2026-11-20 03:41 #14: 予約経由の引用でも、通常投稿
           // (posts/route.ts:1214-1231) と同じく引用元へ type "repost" の通知を送る
           // (可視性に応じた preview ガード付き)。公開範囲に関わらず送る。
           // 2026-11-22 0741 #15: 引用は専用の notifyQuotes でゲートする。
-          if (publishQuotePostId && result.quotePost && result.quotePost.authorId !== sp.authorId && (await shouldNotify(result.quotePost.authorId, "quote"))) {
+          if (publishQuotePostId && result.quotePost && result.quotePost.authorId !== sp.authorId && !notifiedRecipientIds.has(result.quotePost.authorId) && (await shouldNotify(result.quotePost.authorId, "quote"))) {
             // 2026-11-20 11:41 #1: 通常投稿 (posts/route.ts の
             // isNotifyExcluded) と同じブロック/ミュート除外を適用する。
             // 引用元が予約者をブロック/ミュート、または予約者が引用元を
@@ -337,18 +352,25 @@ export async function POST(req: Request) {
             ]);
             const quoteNotifyExcluded = !!(blockedByRecipient || blockedByAuthor || mutedByRecipient);
             if (!quoteNotifyExcluded) {
+              // 2026-12-13 連続スイープ 1941 #7: 通常投稿 (posts/route.ts の
+              // 引用通知) と同じく、見られない限定引用では通知行もプッシュも
+              // 作らない (preview null でも存在と件数が漏れていた)。DB 行にも
+              // preview を保存する (従来は無く通知一覧に本文が出なかった)。
               const recipientCanView = await recipientCanViewPublishedPost(result.quotePost.authorId, sp.authorId, sp.visibility, spAuthorIsPrivate);
-              await prisma.notification.create({
-                data: { type: "repost", recipientId: result.quotePost.authorId, actorId: sp.authorId, entityId: result.id },
-              });
-              await pushNotification({
-                recipientId: result.quotePost.authorId,
-                type: "repost",
-                actorId: sp.authorId,
-                entityId: result.id,
-                preview: recipientCanView ? (sp.content ? sp.content.slice(0, 140) : null) : null,
-                isQuote: true,
-              });
+              if (recipientCanView) {
+                await prisma.notification.create({
+                  data: { type: "repost", recipientId: result.quotePost.authorId, actorId: sp.authorId, entityId: result.id, preview: sp.content ? sp.content.slice(0, 140) : null },
+                });
+                await pushNotification({
+                  recipientId: result.quotePost.authorId,
+                  type: "repost",
+                  actorId: sp.authorId,
+                  entityId: result.id,
+                  preview: sp.content ? sp.content.slice(0, 140) : null,
+                  isQuote: true,
+                });
+                notifiedRecipientIds.add(result.quotePost.authorId);
+              }
             }
           }
 
@@ -399,6 +421,8 @@ export async function POST(req: Request) {
               }
               // 2026-11-22 0741 #14: 投稿通知を全体 OFF にしている購読者には送らない。
               if (subIds.length > 0) subIds = await filterNotifiable(subIds, "post");
+              // 2026-12-13 連続スイープ 0341 #1: 引用で通知済みの購読者は除く。
+              if (subIds.length > 0) subIds = subIds.filter((id) => !notifiedRecipientIds.has(id));
               if (subIds.length > 0) {
                 await prisma.notification.createMany({
                   data: subIds.map((id) => ({
@@ -409,17 +433,23 @@ export async function POST(req: Request) {
                     preview: sp.content ? sp.content.slice(0, 140) : null,
                   })),
                 });
-                await Promise.all(
-                  subIds.map((id) =>
-                    pushNotification({
-                      recipientId: id,
-                      type: "post",
-                      actorId: sp.authorId,
-                      entityId: result.id,
-                      preview: sp.content ? sp.content.slice(0, 140) : null,
-                    })
-                  )
-                );
+                // 2026-12-13 連続スイープ 1541 #17: 100件チャンク＋actor 渡し。
+                for (let ci = 0; ci < subIds.length; ci += 100) {
+                  const chunk = subIds.slice(ci, ci + 100);
+                  await Promise.all(
+                    chunk.map((id) =>
+                      pushNotification({
+                        recipientId: id,
+                        type: "post",
+                        actorId: sp.authorId,
+                        actor: result.author,
+                        entityId: result.id,
+                        preview: sp.content ? sp.content.slice(0, 140) : null,
+                      })
+                    )
+                  );
+                }
+                for (const id of subIds) notifiedRecipientIds.add(id);
               }
             }
           } else if (sp.visibility === "close") {
@@ -462,6 +492,39 @@ export async function POST(req: Request) {
               { ...result, poll: null, reactions: [], liked: false, reposted: false, bookmarked: false },
               [sp.authorId],
               { allowPrivateAuthor: true }
+            );
+          }
+          // 2026-12-13 連続スイープ 0341 #1: メンション通知は最後に送る
+          // (通常投稿の優先順位。引用・購読者で通知済みの相手は除く)。
+          // 2026-11-22 0741 #13: 1投稿のメンション通知は最大20人まで
+          // （通常投稿と同じ。PostMention 行は全員分作成済み）。
+          const mentionTargets = txResult.mentionNotifyTargets
+            .filter((id) => !notifiedRecipientIds.has(id))
+            .slice(0, 20);
+          if (mentionTargets.length > 0) {
+            // 2026-12-07 blitz 2341 #7: メンション通知行にプレビューが
+            // 無く、通知一覧に本文が出なかった。pushNotification 側と
+            // 同じ preview を保存する。
+            await prisma.notification.createMany({
+              data: mentionTargets.map((id) => ({
+                type: "mention",
+                recipientId: id,
+                actorId: sp.authorId,
+                entityId: result.id,
+                preview: sp.content ? sp.content.slice(0, 140) : null,
+              })),
+            });
+            await Promise.all(
+              mentionTargets.map((id) =>
+                pushNotification({
+                  recipientId: id,
+                  type: "mention",
+                  actorId: sp.authorId,
+                  actor: result.author,
+                  entityId: result.id,
+                  preview: sp.content ? sp.content.slice(0, 140) : null,
+                })
+              )
             );
           }
           publishedIds.push(result.id);

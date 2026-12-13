@@ -5,6 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { canViewChannel } from "@/lib/permissions";
 import { getAttachmentKind } from "@/lib/attachments";
 import { isRateLimited } from "@/lib/rateLimit";
+import { getExcludedAuthorIds } from "@/lib/postAccess";
 
 // GET /api/servers/[id]/messages/search?q=<検索語>&before=<ISO>&beforeId=<id>
 // サーバー内のメッセージを検索する（Discord の検索ボックス相当）。
@@ -17,18 +18,31 @@ const URL_RE = /https?:\/\/\S+/;
 // 未知の has: /演算子・不正な日付は黙ってリテラル検索に落とさず 400 を返す。
 // 日付は投稿検索と同じ JST 解釈 (+09:00)。存在しない日付 (2026-02-30 等)
 // は Date の繰り上がりを採用せず 400 にする。
-function parseQuery(q: string): { text: string | null; from: string | null; has: string | null; before: Date | null; after: Date | null; error?: string } {
+function parseQuery(q: string): { text: string[]; from: string | null; has: string | null; before: Date | null; after: Date | null; error?: string } {
   // 2026-11-21 B2 (投稿検索と同形): from:"山田 太郎" を空白で割る前に抜き出す。
   let from: string | null = null;
   let rest = q;
+  // 2026-12-13 連続スイープ 1541 #66: from:"" のような空の from は 400。
+  if (/from:""/i.test(rest) || /from:''/i.test(rest)) {
+    return { text: [], from: null, has: null, before: null, after: null, error: "from: の後にユーザー名を入力してください（例: from:名前）" };
+  }
   const fromQuoted = rest.match(/from:"([^"]+)"/i) || rest.match(/from:'([^']+)'/i);
   if (fromQuoted) {
-    from = fromQuoted[1].trim().replace(/^@/, "") || null;
+    from = fromQuoted[1].trim().replace(/^@/, "").trim() || null;
+    if (!from) {
+      return { text: [], from: null, has: null, before: null, after: null, error: "from: の後にユーザー名を入力してください（例: from:名前）" };
+    }
     rest = rest.replace(fromQuoted[0], " ");
   } else if (/from:"[^"]*$/i.test(rest) || /from:'[^']*$/i.test(rest)) {
-    return { text: null, from: null, has: null, before: null, after: null, error: "from: の引用符が閉じていません（例: from:\"山田 太郎\"）" };
+    return { text: [], from: null, has: null, before: null, after: null, error: "from: の引用符が閉じていません（例: from:\"山田 太郎\"）" };
   }
-  const tokens = rest.split(/\s+/).filter(Boolean);
+  // 2026-12-13 連続スイープ 0741 #32/#33: 引用符フレーズは1トークンとして
+  // 抜き出し、演算子判定を飛ばして本文のリテラルにする (共通パーサーと
+  // 同型)。未閉じ引用符は 400。
+  if ((rest.match(/"/g) || []).length % 2 === 1) {
+    return { text: [], from: null, has: null, before: null, after: null, error: '引用符 "..." は閉じて入力してください（例: "hello world"）' };
+  }
+  const tokens = rest.match(/"[^"]*"|\S+/g) ?? [];
   const text: string[] = [];
   let has: string | null = null;
   let before: Date | null = null;
@@ -42,29 +56,52 @@ function parseQuery(q: string): { text: string | null; from: string | null; has:
     return Number.isNaN(dt.getTime()) ? null : dt;
   };
   for (const t of tokens) {
-    const m = t.match(/^from:(.+)$/i);
-    if (m) {
-      if (from !== null) return { text: null, from: null, has: null, before: null, after: null, error: `from: は1つまで指定できます: ${t}` };
-      from = m[1].replace(/^@/, "");
+    if (t.startsWith('"') && t.endsWith('"') && t.length >= 2) {
+      const literal = t.slice(1, -1);
+      if (literal) text.push(literal);
       continue;
     }
-    const hm = t.match(/^has:(image|video|file|link|voice)$/i);
-    if (hm) { has = hm[1].toLowerCase(); continue; }
+    if (t.includes('"')) {
+      return { text: [], from: null, has: null, before: null, after: null, error: `引用符 "..." は閉じて入力してください: ${t}（例: "hello world"）` };
+    }
+    if (/^from:$/i.test(t)) {
+      return { text: [], from: null, has: null, before: null, after: null, error: "from: の後にユーザー名を入力してください（例: from:名前）" };
+    }
+    const m = t.match(/^from:(.+)$/i);
+    if (m) {
+      if (from !== null) return { text: [], from: null, has: null, before: null, after: null, error: `from: は1つまで指定できます: ${t}` };
+      // 2026-12-13 連続スイープ 1541 #66: from:@ だけの空 from は 400。
+      from = m[1].replace(/^@/, "").trim();
+      if (!from) return { text: [], from: null, has: null, before: null, after: null, error: "from: の後にユーザー名を入力してください（例: from:名前）" };
+      continue;
+    }
     const hum = t.match(/^has:(.+)$/i);
-    if (hum) return { text: null, from: null, has: null, before: null, after: null, error: `対応していない has: 演算子です: ${t}（使えるのは has:image / has:video / has:file / has:link / has:voice）` };
+    if (hum) {
+      // 2026-12-13 連続スイープ 0741 #33: 共通パーサーと同じく has: の
+      // 重複は無言上書きせず 400。日本語別名も共通パーサーに揃える。
+      let kind = hum[1].toLowerCase();
+      const kindAlias: Record<string, string> = { "画像": "image", "動画": "video", "ファイル": "file", "リンク": "link", "ボイス": "voice", "音声": "voice" };
+      if (kindAlias[kind]) kind = kindAlias[kind];
+      if (!["image", "video", "file", "link", "voice"].includes(kind)) {
+        return { text: [], from: null, has: null, before: null, after: null, error: `対応していない has: 演算子です: ${t}（使えるのは has:image / has:video / has:file / has:link / has:voice）` };
+      }
+      if (has !== null) return { text: [], from: null, has: null, before: null, after: null, error: `has: は1つまで指定できます: ${t}` };
+      has = kind;
+      continue;
+    }
     const bm = t.match(/^before:(\d{4}-\d{2}-\d{2})$/);
     if (bm) {
       const d = parseJstDate(bm[1], true);
-      if (!d) return { text: null, from: null, has: null, before: null, after: null, error: `日付が正しくありません: ${bm[1]}` };
-      if (before !== null) return { text: null, from: null, has: null, before: null, after: null, error: `before: は1つまで指定できます: ${t}` };
+      if (!d) return { text: [], from: null, has: null, before: null, after: null, error: `日付が正しくありません: ${bm[1]}` };
+      if (before !== null) return { text: [], from: null, has: null, before: null, after: null, error: `before: は1つまで指定できます: ${t}` };
       before = d;
       continue;
     }
     const am = t.match(/^after:(\d{4}-\d{2}-\d{2})$/);
     if (am) {
       const d = parseJstDate(am[1], false);
-      if (!d) return { text: null, from: null, has: null, before: null, after: null, error: `日付が正しくありません: ${am[1]}` };
-      if (after !== null) return { text: null, from: null, has: null, before: null, after: null, error: `after: は1つまで指定できます: ${t}` };
+      if (!d) return { text: [], from: null, has: null, before: null, after: null, error: `日付が正しくありません: ${am[1]}` };
+      if (after !== null) return { text: [], from: null, has: null, before: null, after: null, error: `after: は1つまで指定できます: ${t}` };
       after = d;
       continue;
     }
@@ -74,32 +111,37 @@ function parseQuery(q: string): { text: string | null; from: string | null; has:
     const sm = t.match(/^since:(\d{4}-\d{2}-\d{2})$/);
     if (sm) {
       const d = parseJstDate(sm[1], false);
-      if (!d) return { text: null, from: null, has: null, before: null, after: null, error: `日付が正しくありません: ${sm[1]}` };
-      if (after !== null) return { text: null, from: null, has: null, before: null, after: null, error: `after: / since: は1つまで指定できます: ${t}` };
+      if (!d) return { text: [], from: null, has: null, before: null, after: null, error: `日付が正しくありません: ${sm[1]}` };
+      if (after !== null) return { text: [], from: null, has: null, before: null, after: null, error: `after: / since: は1つまで指定できます: ${t}` };
       after = d;
       continue;
     }
     const um = t.match(/^until:(\d{4}-\d{2}-\d{2})$/);
     if (um) {
       const d = parseJstDate(um[1], true);
-      if (!d) return { text: null, from: null, has: null, before: null, after: null, error: `日付が正しくありません: ${um[1]}` };
-      if (before !== null) return { text: null, from: null, has: null, before: null, after: null, error: `before: / until: は1つまで指定できます: ${t}` };
+      if (!d) return { text: [], from: null, has: null, before: null, after: null, error: `日付が正しくありません: ${um[1]}` };
+      if (before !== null) return { text: [], from: null, has: null, before: null, after: null, error: `before: / until: は1つまで指定できます: ${t}` };
       before = d;
       continue;
     }
     // 0埋めなしの日付 (before:2026-1-5 等) は正規表現に合わず、従来は
     // 黙って本文検索に落ちて 0 件になっていた。
     if (/^before:/i.test(t) || /^after:/i.test(t) || /^since:/i.test(t) || /^until:/i.test(t)) {
-      return { text: null, from: null, has: null, before: null, after: null, error: `日付は YYYY-MM-DD 形式で入力してください: ${t}（例: before:2026-01-05）` };
+      return { text: [], from: null, has: null, before: null, after: null, error: `日付は YYYY-MM-DD 形式で入力してください: ${t}（例: before:2026-01-05）` };
     }
     // 未対応の演算子 (has:audio 等) は黙ってリテラル検索にせず 400 で知らせる。
     // URL (https://...) と時刻 (12:30 等) は演算子ではないため対象外。
     if (/^[a-zA-Z][a-zA-Z0-9_]*:/.test(t) && !t.includes("://")) {
-      return { text: null, from: null, has: null, before: null, after: null, error: `対応していない検索演算子です: ${t}（使えるのは from: / has:image / has:video / has:file / has:link / has:voice / before:YYYY-MM-DD / after:YYYY-MM-DD / since:YYYY-MM-DD / until:YYYY-MM-DD）` };
+      return { text: [], from: null, has: null, before: null, after: null, error: `対応していない検索演算子です: ${t}（使えるのは from: / has:image / has:video / has:file / has:link / has:voice / before:YYYY-MM-DD / after:YYYY-MM-DD / since:YYYY-MM-DD / until:YYYY-MM-DD）` };
     }
     text.push(t);
   }
-  return { text: text.join(" ") || null, from, has, before, after };
+  // 2026-12-13 連続スイープ 0741 #33: 逆転した日付範囲は無言0件にせず
+  // 400 (共通パーサー・投稿検索と同じ)。
+  if (after && before && after > before) {
+    return { text: [], from: null, has: null, before: null, after: null, error: "after: / since: が before: / until: より後の日付になっています" };
+  }
+  return { text, from, has, before, after };
 }
 
 export async function GET(req: Request, context: { params: Promise<{ id: string }> }) {
@@ -112,10 +154,10 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
   // 2026-12-08 連続スイープ 0741 #7: 投稿検索と同じく 200 字で切り詰める
   // （巨大な LIKE パターンを DB に投げない）。
   const q = (searchParams.get("q") || "").trim().slice(0, 200);
-  if (!q) return NextResponse.json({ results: [], hasMore: false });
+  if (!q) return NextResponse.json({ results: [], hasMore: false, nextCursorCreatedAt: null, nextCursorId: null });
   const { text, from, has, before, after, error } = parseQuery(q);
   if (error) return NextResponse.json({ error }, { status: 400 });
-  if (!text && !from && !has && !before && !after) return NextResponse.json({ results: [], hasMore: false });
+  if (text.length === 0 && !from && !has && !before && !after) return NextResponse.json({ results: [], hasMore: false, nextCursorCreatedAt: null, nextCursorId: null });
 
   // INPUT #11: 重い検索 (最大 200 件取得＋JS フィルタ) に 30回/分。
   if (isRateLimited(`msg-search:${me}`, 30, 60_000)) {
@@ -152,11 +194,13 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
   const visibleChannelIds = server.channels
     .filter((c) => canViewChannel(c, { isOwner, roles: myRoles, serverMemberId: meMember.id }))
     .map((c) => c.id);
-  if (visibleChannelIds.length === 0) return NextResponse.json({ results: [], hasMore: false });
+  if (visibleChannelIds.length === 0) return NextResponse.json({ results: [], hasMore: false, nextCursorCreatedAt: null, nextCursorId: null });
   const channelById = new Map(server.channels.map((c) => [c.id, c]));
 
-  const blocks = await prisma.block.findMany({ where: { blockerId: me }, select: { blockedId: true } });
-  const blockedIds = new Set(blocks.map((b) => b.blockedId));
+  // 2026-12-13 連続スイープ 0741 #36: 除外は自分がブロックした相手だけ
+  // でなく双方向ブロック＋ミュート (getExcludedAuthorIds。投稿検索と同じ)。
+  // 従来は被ブロック／ミュート相手のメッセージが検索結果に残っていた。
+  const blockedIds = await getExcludedAuthorIds(me);
 
   // 2026-12-08 連続スイープ 0741 #11: from: のユーザーが存在しない
   // ときは 400 で知らせる。従来は無言で空結果になり、タイプミスが
@@ -164,6 +208,10 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
   if (from) {
     const fromExists = await prisma.user.findFirst({
       where: {
+        // 2026-12-13 連続スイープ 0741 #36: 存在確認にも除外集合を当てる。
+        // 除外相手だけに当たる場合は不存在と同じ 400 にし、存在確認の
+        // オラクルにしない (投稿検索 2341 #39 と同じ)。
+        ...(blockedIds.size > 0 ? { id: { notIn: Array.from(blockedIds) } } : {}),
         OR: [
           { username: { contains: from, mode: "insensitive" } },
           { displayName: { contains: from, mode: "insensitive" } },
@@ -190,8 +238,13 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
   }
   const where: any = {
     channelId: { in: visibleChannelIds },
-    ...(and.length ? { AND: and } : {}),
-    ...(text ? { content: { contains: text, mode: "insensitive" } } : {}),
+    ...(blockedIds.size > 0 ? { userId: { notIn: Array.from(blockedIds) } } : {}),
+    // 2026-12-13 連続スイープ 1541 #66: 各キーワードを AND で判定。
+    ...(text.length > 0
+      ? { AND: [...and, ...text.map((t) => ({ content: { contains: t, mode: "insensitive" as const } }))] }
+      : and.length
+        ? { AND: and }
+        : {}),
     ...(from
       ? {
           user: {
@@ -230,5 +283,15 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
   // 2026-11-24 日次 #13: hasMore はフィルタ後の件数だけでは決めない。
   // 200 件ウィンドウが満杯（＝DB 側に続きがありうる）なら、フィルタ後の
   // 件数が limit 以下でも hasMore: true にする。ウィンドウ外の一致を見落とさないため。
-  return NextResponse.json({ results, hasMore: filtered.length > limit || window_.length >= 200 });
+  // 2026-12-13 連続スイープ 0741 #30: 次窓のカーソルをサーバーが返す
+  // (グループ検索と同じフィールド名)。従来は一致0件＋hasMore のとき
+  // クライアントが results 末尾を無条件参照してクラッシュした。
+  // 一致が limit を超える場合は最後に返した一致、それ以下は窓末尾。
+  const nextCursorRow = filtered.length > limit ? results[results.length - 1] : window_[window_.length - 1];
+  return NextResponse.json({
+    results,
+    hasMore: filtered.length > limit || window_.length >= 200,
+    nextCursorCreatedAt: nextCursorRow ? new Date(nextCursorRow.createdAt).toISOString() : null,
+    nextCursorId: nextCursorRow ? nextCursorRow.id : null,
+  });
 }

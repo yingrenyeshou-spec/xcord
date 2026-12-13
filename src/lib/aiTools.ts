@@ -9,7 +9,7 @@ import { prisma } from "./prisma";
 import { logger } from "./logger";
 import { getCloseFriendOwnerIds, getFollowingIds, canViewPost } from "./visibility";
 import { checkPromptInjection, chatComplete } from "./ai";
-import { fetchPinnedText, readCappedBody } from "./safeRemoteImage";
+import { fetchPinnedText, readCappedBody, fetchWithDeadline } from "./safeRemoteImage";
 import { extractTitleInner, stripHtmlToText } from "./htmlText";
 
 export interface ToolDef {
@@ -238,14 +238,11 @@ function truncate(s: string, max = MAX_RESULT_CHARS): string {
   return s.length > max ? s.slice(0, max) + "\n…(以下省略)" : s;
 }
 
+// 2026-12-13 連続スイープ: ヘッダ受信でタイマーを解除すると本文読みが
+// 無期限になるため、本文を読み切るまでデッドラインを保持する
+// fetchWithDeadline へ寄せる (上限は readCappedBody と同じ 2MB)。
 async function fetchWithTimeout(url: string, init: RequestInit = {}, timeoutMs = TOOL_TIMEOUT_MS): Promise<Response> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    return await fetch(url, { ...init, signal: controller.signal });
-  } finally {
-    clearTimeout(timer);
-  }
+  return fetchWithDeadline(url, init, timeoutMs, 2_000_000);
 }
 
 // ---- web_search: DuckDuckGo HTML版をスクレイピング(APIキー不要) ----

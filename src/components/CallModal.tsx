@@ -1,6 +1,6 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { PhoneOff, Video, VideoOff, Mic, MicOff, ScreenShare, ScreenShareOff, Headphones, Minus, Maximize2, Volume2 } from "lucide-react";
+import { PhoneOff, Video, VideoOff, Mic, MicOff, ScreenShare, ScreenShareOff, Headphones, Minus, Maximize2, Volume2, PictureInPicture2 } from "lucide-react";
 import { useWebRTCCall } from "@/hooks/useWebRTCCall";
 import { shouldShowRemoteVideo } from "@/lib/remoteVideo";
 import { getSocket } from "@/lib/socket";
@@ -10,6 +10,7 @@ import { callMediaErrorMessage } from "@/lib/callMediaError";
 import { setDmCallAudioState, setDmCallDeafenedState } from "@/components/GlobalCallManager";
 import CallDeviceSettings from "@/components/CallDeviceSettings";
 import { applyCallSpeaker, CALL_DEVICE_CHANGED_EVENT } from "@/lib/callDevices";
+import { formatCallDuration } from "@/lib/voiceFormat";
 
 interface CallModalProps {
   callId: string;
@@ -42,12 +43,34 @@ interface CallModalProps {
 // 二重再生を防ぐ（ボイスチャンネルの PeerTile と同じ方式）。
 function RemoteAudio({ stream, volume, deafened }: { stream: MediaStream | null; volume: number; deafened: boolean }) {
   const ref = useRef<HTMLAudioElement | null>(null);
+  // 2026-12-13 連続スイープ 0541 #30: 自動再生が拒否されると従来は
+  // 無音のままだった。拒否を検知したら再生ボタンを出し、次の
+  // ポインタ／キー操作でも再試行する。
+  const [playBlocked, setPlayBlocked] = useState(false);
+  const tryPlay = useCallback(() => {
+    const el = ref.current;
+    if (!el || !el.srcObject) return;
+    // srcObject 差し替え直後の AbortError で誤表示しないよう、実際に
+    // 止まっているときだけブロック表示にする。
+    void el.play().then(() => setPlayBlocked(false)).catch(() => setPlayBlocked(!!ref.current?.paused));
+  }, []);
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
     el.srcObject = stream ?? null;
-    if (stream) void el.play().catch(() => {});
-  }, [stream]);
+    if (stream) tryPlay();
+    else setPlayBlocked(false);
+  }, [stream, tryPlay]);
+  useEffect(() => {
+    if (!playBlocked) return;
+    const retry = () => tryPlay();
+    window.addEventListener("pointerdown", retry);
+    window.addEventListener("keydown", retry);
+    return () => {
+      window.removeEventListener("pointerdown", retry);
+      window.removeEventListener("keydown", retry);
+    };
+  }, [playBlocked, tryPlay]);
   useEffect(() => {
     if (ref.current) ref.current.volume = volume;
   }, [volume]);
@@ -59,18 +82,41 @@ function RemoteAudio({ stream, volume, deafened }: { stream: MediaStream | null;
   useEffect(() => {
     const apply = () => { if (ref.current) void applyCallSpeaker(ref.current); };
     void apply();
-    window.addEventListener(CALL_DEVICE_CHANGED_EVENT, apply);
-    return () => window.removeEventListener(CALL_DEVICE_CHANGED_EVENT, apply);
+    // 2026-12-13 連続スイープ 0541 #30: スピーカー選択が非対応・失敗
+    // でも無言だった。ユーザーが明示的に選んだときだけ知らせる
+    // （初期適用・既定への戻しでは出さない）。
+    const onDeviceChanged = (e: Event) => {
+      const d = (e as CustomEvent<{ kind?: string; deviceId?: string | null }>).detail;
+      if (!ref.current) return;
+      void applyCallSpeaker(ref.current).then((ok) => {
+        if (!ok && d?.kind === "audiooutput" && d?.deviceId) {
+          window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "このブラウザではスピーカーを切り替えられませんでした（OSの既定出力のままです）" } }));
+        }
+      });
+    };
+    window.addEventListener(CALL_DEVICE_CHANGED_EVENT, onDeviceChanged);
+    return () => window.removeEventListener(CALL_DEVICE_CHANGED_EVENT, onDeviceChanged);
   }, [stream]);
-  return <audio ref={ref} autoPlay playsInline className="hidden" aria-hidden="true" />;
+  return (
+    <>
+      <audio ref={ref} autoPlay playsInline className="hidden" aria-hidden="true" />
+      {playBlocked && (
+        <button
+          type="button"
+          onClick={tryPlay}
+          className="fixed bottom-24 left-1/2 -translate-x-1/2 z-[120] rounded-full bg-red-500 text-white text-sm font-bold px-4 py-2 shadow-2xl flex items-center gap-2"
+        >
+          <Volume2 size={16} /> 音声が再生されていません。タップして再生
+        </button>
+      )}
+    </>
+  );
 }
 
-// 通話時間を mm:ss で表示
-function formatDuration(sec: number) {
-  const m = Math.floor(sec / 60);
-  const s = sec % 60;
-  return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
-}
+// 2026-12-13 連続スイープ 0541 #28: 通話時間の形式はボイス側と共通の
+// formatCallDuration に揃える。従来のローカル実装は mm:ss のみで、
+// 1時間超で「75:00」のようにフルスクリーンバー（h:mm:ss）と食い違った。
+const formatDuration = formatCallDuration;
 
 // 1:1 通話モーダル。通話時間の表示 / 切断時の DB ログ保存 / 「不在着信」「何分電話したか」の記録を行う
 export default function CallModal({ callId, myUserId, partnerName, video, onEnd, autoStart, partnerUserId, isCaller, floating, onMinimize, onRestoreFullscreen }: CallModalProps) {
@@ -100,9 +146,20 @@ export default function CallModal({ callId, myUserId, partnerName, video, onEnd,
   const localVideoRef = useCallback((el: HTMLVideoElement | null) => {
     if (el && localStream) el.srcObject = localStream;
   }, [localStream]);
+  // 2026-12-13 連続スイープ 0541 #30: PiP 用に要素自体も保持する。
+  const remoteVideoElRef = useRef<HTMLVideoElement | null>(null);
   const remoteVideoRef = useCallback((el: HTMLVideoElement | null) => {
+    remoteVideoElRef.current = el;
     if (el && remotePeers[0]?.stream) el.srcObject = remotePeers[0].stream;
   }, [remotePeers]);
+  const togglePip = useCallback(() => {
+    const el = remoteVideoElRef.current;
+    if (!el) return;
+    try {
+      if (document.pictureInPictureElement) void document.exitPictureInPicture().catch(() => {});
+      else if (document.pictureInPictureEnabled) void el.requestPictureInPicture().catch(() => {});
+    } catch {}
+  }, []);
   // D5: 自分の共有画面の表示用。
   const localScreenVideoRef = useCallback((el: HTMLVideoElement | null) => {
     if (el) el.srcObject = localScreenStream;
@@ -120,6 +177,39 @@ export default function CallModal({ callId, myUserId, partnerName, video, onEnd,
   // 2026-12-07 blitz I班 #11: 相手ごとの音量（ボイスチャンネルと同じ
   // usePeerVolume・localStorage 永続化）。常駐 <audio> に適用する。
   const [partnerVolume, setPartnerVolume] = usePeerVolume(partnerUserId ?? "");
+  // 2026-12-13 連続スイープ 0541 #30: 相手音量の同期。usePeerVolume は
+  // 変更イベントを送るだけで受信しないため、ボイス側タイルや別タブで
+  // 変えてもこのスライダー・音量に反映されなかった。イベントと
+  // storage を購読して追従する（自分の変更のエコーは値一致で弾く）。
+  const partnerVolumeRef = useRef(partnerVolume);
+  partnerVolumeRef.current = partnerVolume;
+  useEffect(() => {
+    if (!partnerUserId) return;
+    const applyVolume = (v: unknown) => {
+      if (typeof v !== "number" || !Number.isFinite(v)) return;
+      const clamped = Math.min(1, Math.max(0, v));
+      if (Math.abs(clamped - partnerVolumeRef.current) < 0.001) return;
+      partnerVolumeRef.current = clamped;
+      setPartnerVolume(clamped);
+    };
+    const onVolumeChanged = (e: Event) => {
+      const d = (e as CustomEvent<{ userId?: string; volume?: number }>).detail;
+      if (d?.userId === partnerUserId) applyVolume(d.volume);
+    };
+    const onStorage = (e: StorageEvent) => {
+      if (e.key !== "xcord.peerVolumes" || !e.newValue) return;
+      try {
+        const map = JSON.parse(e.newValue);
+        applyVolume(map?.[partnerUserId]);
+      } catch {}
+    };
+    window.addEventListener("xcord:peer-volume-changed", onVolumeChanged);
+    window.addEventListener("storage", onStorage);
+    return () => {
+      window.removeEventListener("xcord:peer-volume-changed", onVolumeChanged);
+      window.removeEventListener("storage", onStorage);
+    };
+  }, [partnerUserId, setPartnerVolume]);
   const toggleDeafen = () => {
     const next = !deafened;
     setDeafened(next);
@@ -152,6 +242,21 @@ export default function CallModal({ callId, myUserId, partnerName, video, onEnd,
   // が再発火して再招待ループに入るのを防ぐ（再招待ではなく終了する）。
   const everConnectedRef = useRef(false);
   const [elapsed, setElapsed] = useState(0);
+  // 2026-12-13 連続スイープ 0541 #28: 通話時間は時刻差で測る。
+  // 従来は setInterval で +1 していたため、バックグラウンドで
+  // タイマーが間引かれると表示も終了記録（durationSec）も遅れた。
+  const elapsedBaseRef = useRef(0);
+  const connectedSinceRef = useRef<number | null>(null);
+  const getElapsedSec = useCallback(() => {
+    const since = connectedSinceRef.current;
+    return elapsedBaseRef.current + (since ? Math.max(0, Math.floor((Date.now() - since) / 1000)) : 0);
+  }, []);
+  // 2026-12-13 連続スイープ 0541 #28: 再接続中表示用。一度繋がった後に
+  // 切れた／ソケットが切れている間は「呼び出し中」ではなく「再接続中」。
+  const [everConnected, setEverConnected] = useState(false);
+  const [socketDisconnected, setSocketDisconnected] = useState(false);
+  // 2026-12-13 連続スイープ 0541 #28: 終了処理中表示（PATCH 滞留対策と対）。
+  const [ending, setEnding] = useState(false);
   const [callError, setCallError] = useState("");
   // #14 (2026-11-21): startCall が失敗したかどうか。再招待インターバルは
   // このフラグで止める（失敗したまま 60 秒呼び出し続けると、相手が応答しても
@@ -230,7 +335,10 @@ export default function CallModal({ callId, myUserId, partnerName, video, onEnd,
 
   // WebRTC 接続が完了した時に "answeredAt" を記録
   useEffect(() => {
-    if (connected) everConnectedRef.current = true;
+    if (connected) {
+      everConnectedRef.current = true;
+      setEverConnected(true);
+    }
     if (connected && !answeredRef.current && partnerUserId) {
       answeredRef.current = true;
       fetch(`/api/dm/${partnerUserId}/call`, {
@@ -241,12 +349,28 @@ export default function CallModal({ callId, myUserId, partnerName, video, onEnd,
     }
   }, [connected, callId, partnerUserId]);
 
-  // 通話タイマー
+  // 通話タイマー（時刻差方式。切断中は止め、再接続で続きから数える）
   useEffect(() => {
-    if (!connected) return;
-    const t = setInterval(() => setElapsed((s) => s + 1), 1000);
-    return () => clearInterval(t);
-  }, [connected]);
+    if (!connected) {
+      if (connectedSinceRef.current) {
+        elapsedBaseRef.current = getElapsedSec();
+        connectedSinceRef.current = null;
+        setElapsed(elapsedBaseRef.current);
+      }
+      return;
+    }
+    connectedSinceRef.current = Date.now();
+    const tick = () => setElapsed(getElapsedSec());
+    tick();
+    const t = setInterval(tick, 1000);
+    // バックグラウンド復帰直後に即時補正する（間引き分の遅れを残さない）。
+    const onVisible = () => { if (!document.hidden) tick(); };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      clearInterval(t);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [connected, getElapsedSec]);
 
   // opts.silent: 置き換えられた旧タブの終了 (#3 フォローアップ)。メディア停止と
   // モーダルを閉じるだけ行い、call:cancel と PATCH end は送らない。
@@ -257,6 +381,7 @@ export default function CallModal({ callId, myUserId, partnerName, video, onEnd,
   const handleEnd = async (status: "completed" | "cancelled" | "declined" | "failed" = "completed", opts?: { silent?: boolean }) => {
     if (endingRef.current) return;
     endingRef.current = true;
+    setEnding(true);
     clearJoinRetries();
     callListenersCleanupRef.current?.();
     callListenersCleanupRef.current = null;
@@ -275,11 +400,22 @@ export default function CallModal({ callId, myUserId, partnerName, video, onEnd,
       // 「通話完了 0:00」として残る）。
       const finalStatus = startFailedRef.current && status === "completed" ? "failed" : status;
       try {
-        await fetch(`/api/dm/${partnerUserId}/call`, {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ callId, action: "end", status: finalStatus, durationSec: elapsed }),
-        });
+        // 2026-12-13 連続スイープ 0541 #28: 終了 PATCH が滞留すると
+        // モーダルが閉じなかった。4秒で打ち切り、記録はサーバー側の
+        // 掃除・相手側 PATCH に任せて必ず閉じる。durationSec は
+        // 表示 state ではなく時刻差の実測値を使う（背景遅れ対策）。
+        const controller = new AbortController();
+        const abortTimer = window.setTimeout(() => controller.abort(), 4000);
+        try {
+          await fetch(`/api/dm/${partnerUserId}/call`, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ callId, action: "end", status: finalStatus, durationSec: getElapsedSec() }),
+            signal: controller.signal,
+          });
+        } finally {
+          window.clearTimeout(abortTimer);
+        }
       } catch {}
     }
     onEnd();
@@ -300,6 +436,13 @@ export default function CallModal({ callId, myUserId, partnerName, video, onEnd,
       // 判断する (着信直後の切断を逃さないため)。未知の socketId 付きの
       // peer-left は無視する。サーバー側も call:leave で部屋在籍を確認する。
       if (socketId && remotePeerSocketIdsRef.current.size > 0 && !remotePeerSocketIdsRef.current.has(socketId)) return;
+      // 2026-12-13 連続スイープ 0541 #28: 相手の退出を無言で閉じない。
+      // ただし一度も繋がっていない（呼び出し中に相手が切った）場合は
+      // GlobalCallManager の call:cancelled トーストと重なるため、
+      // 接続済みだったときだけ出す。
+      if (everConnectedRef.current) {
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "相手が通話を終了しました" } }));
+      }
       void handleEndRef.current("completed");
     };
     // 2026-11-19: サーバーが call:join を拒否した場合 (期限切れの通話・
@@ -393,14 +536,18 @@ export default function CallModal({ callId, myUserId, partnerName, video, onEnd,
     const s = getSocket();
     let timer: number | undefined;
     const onDisconnect = () => {
+      // 2026-12-13 連続スイープ 0541 #28: 再接続中表示に切り替える。
+      setSocketDisconnected(true);
       window.clearTimeout(timer);
       timer = window.setTimeout(() => {
         void handleEndRef.current("failed");
       }, 15_000);
     };
     const onConnect = () => {
+      setSocketDisconnected(false);
       window.clearTimeout(timer);
     };
+    if (!s.connected) setSocketDisconnected(true);
     s.on("disconnect", onDisconnect);
     s.on("connect", onConnect);
     return () => {
@@ -423,6 +570,40 @@ export default function CallModal({ callId, myUserId, partnerName, video, onEnd,
     return () => window.clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [connected]);
+
+  // 2026-12-13 連続スイープ 2141 #15: 着信側にも接続待ちタイムアウトを
+  // 付ける。従来は60秒タイムアウトが発信側のみ・切断後15秒終了が
+  // everConnected 必須だったため、応答後に相手不在・ICE 不成立だと
+  // 「接続中…」のままモーダルが無期限に残った。
+  // (a) 未接続のまま60秒で終了する（発信側の呼び出し上限と同値）。
+  useEffect(() => {
+    if (isCaller || connected || startFailed || everConnectedRef.current) return;
+    const t = window.setTimeout(() => {
+      if (connectedRef.current || everConnectedRef.current) return;
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "相手と接続できませんでした" } }));
+      void handleEndRef.current("failed");
+    }, 60_000);
+    return () => window.clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isCaller, connected, startFailed]);
+
+  // (b) ピアが現れた後に dropPeer で消えた（ICE 失敗等）場合も、
+  // 未接続のまま15秒で終了する。ピアが戻ればタイマーは解除される。
+  const hadRemotePeerRef = useRef(false);
+  useEffect(() => {
+    if (remotePeers.length > 0) {
+      hadRemotePeerRef.current = true;
+      return;
+    }
+    if (isCaller || connected || !hadRemotePeerRef.current || everConnectedRef.current) return;
+    const t = window.setTimeout(() => {
+      if (connectedRef.current) return;
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "相手と接続できませんでした" } }));
+      void handleEndRef.current("failed");
+    }, 15_000);
+    return () => window.clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isCaller, connected, remotePeers.length]);
 
   // 2026-12-10 連続スイープ 0541 通話 #7: フルスクリーン内バーからの
   // ミュート切替も handleToggleAudio 経由にする。素の toggleAudio()
@@ -484,6 +665,25 @@ export default function CallModal({ callId, myUserId, partnerName, video, onEnd,
     };
   }, [isCaller, partnerUserId, callId]);
 
+  // 2026-12-13 連続スイープ 2141 #51: 現在のカメラ状態の ref 版（再招待用）。
+  // 初期値はマウント時 video。useWebRTCCall の videoEnabled 初期値は true
+  // 固定のため、初回レンダーの値では同期しない（音声発信で video:true の
+  // 再招待を送ってしまう）。startCall 確定時・トグル時の変化から追従し、
+  // 呼び出し中は変化を即座に再招待へ載せて相手バナーを更新する。
+  const videoEnabledRef = useRef(video);
+  const videoEnabledSyncedRef = useRef(false);
+  useEffect(() => {
+    if (!videoEnabledSyncedRef.current) {
+      videoEnabledSyncedRef.current = true;
+      return;
+    }
+    videoEnabledRef.current = videoEnabled;
+    if (isCaller && partnerUserId && !connectedRef.current && !everConnectedRef.current && !startFailedRef.current) {
+      getSocket().emit("call:invite", { to: partnerUserId, callId, video: videoEnabled });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [videoEnabled]);
+
   // 発信側の呼び出し中: 招待を繰り返し送り、60秒応答がなければ自動で切る。
   // call:incoming は一度きりの socket イベントで、相手の接続が一瞬切れていたり
   // 画面の読み込み中だったりすると着信画面が一生出ないため、5秒おきに再送する。
@@ -501,7 +701,10 @@ export default function CallModal({ callId, myUserId, partnerName, video, onEnd,
     if (everConnectedRef.current) return;
     const RING_TIMEOUT_MS = 60_000;
     const startedAt = Date.now();
-    const sendInvite = () => getSocket().emit("call:invite", { to: partnerUserId, callId, video });
+    // 2026-12-13 連続スイープ 2141 #51: 再招待には現在のカメラ状態を載せる。
+    // マウント時 video 固定だと、呼び出し中にカメラONにしても相手の
+    // 着信バナーが音声のままだった。
+    const sendInvite = () => getSocket().emit("call:invite", { to: partnerUserId, callId, video: videoEnabledRef.current });
     sendInvite();
     const t = window.setInterval(() => {
       if (Date.now() - startedAt >= RING_TIMEOUT_MS) {
@@ -520,17 +723,36 @@ export default function CallModal({ callId, myUserId, partnerName, video, onEnd,
   // 着信は TopBannerCenter のバナー経由で表示される。handleAccept /
   // handleDecline も同分岐専用だったため一緒に削除した。
 
+  // 2026-12-13 連続スイープ 0541 #28: 状態ラベル。一度繋がった後の切断・
+  // ソケット切断中は「再接続中…」、着信側の接続待ちは「接続中…」とし、
+  // 従来のように全て「呼び出し中…」にしない。
+  const reconnecting = !connected && (everConnected || socketDisconnected);
+  const statusLabel = connected
+    ? `通話中 ${formatDuration(elapsed)}`
+    : reconnecting
+      ? "再接続中…"
+      : isCaller
+        ? "呼び出し中…"
+        : "接続中…";
+  const partnerStatusText = connected
+    ? partnerName
+    : reconnecting
+      ? `${partnerName} と再接続中...`
+      : isCaller
+        ? `${partnerName} を呼び出し中...`
+        : `${partnerName} と接続中...`;
+
   // ゲーム中（floating）：全画面ではなくドラッグできる小さい窓で表示する。
   // 中身は同じ（相手映像・自分の PiP・ミュート／カメラ／終了）。最小化しても
   // マウントは維持されるため通話は止まらない。終了ボタンだけが通話を切る。
-  if (floating) {
-    return (
+  // 2026-12-13 連続スイープ 0541 #30: RemoteAudio は floating／全画面の
+  // 分岐の外に置く。分岐の中にあると最小化切替のたびに再マウントされ、
+  // srcObject の付け直しで相手音声が途切れた。
+  const callContent = floating ? (
       <FloatingCallWindow
         title={partnerName}
-        subtitle={connected ? `通話中 ${formatDuration(elapsed)}` : "呼び出し中…"}
+        subtitle={statusLabel}
       >
-        {/* #1: 相手音声の常駐・隠し再生口（音声のみ通話・相手カメラOFFでも聞こえる）。 */}
-        <RemoteAudio stream={remotePeers[0]?.stream ?? null} volume={partnerVolume} deafened={deafened} />
         <div className="p-3 space-y-3">
           <div className="relative w-full aspect-video bg-black rounded-lg overflow-hidden">
             {callError && !connected && (
@@ -538,7 +760,7 @@ export default function CallModal({ callId, myUserId, partnerName, video, onEnd,
             )}
             {/* D5: 自分が共有中は自分の画面をメインに、相手が共有中は相手の映像
                 （共有画面そのもの）がそのままメインに出る。 */}
-            {screenSharing && localScreenStream ? (
+            {screenSharing && localScreenStream && !(remoteScreenSharing && showRemoteVideo) ? (
               // 2026-12-07 連続スイープ 2141 #2: 画面共有は object-contain
               // (object-cover だと縦長・ウルトラワイド画面の端が切れる。
               // ScreenShareView と同じ)。
@@ -552,13 +774,13 @@ export default function CallModal({ callId, myUserId, partnerName, video, onEnd,
                 <div className="w-14 h-14 rounded-full accent-bg flex items-center justify-center text-xl font-bold mb-2">
                   {partnerName?.[0]?.toUpperCase()}
                 </div>
-                <div className="text-sm">{connected ? partnerName : `${partnerName} を呼び出し中...`}</div>
+                <div className="text-sm">{partnerStatusText}</div>
               </div>
             )}
             {screenSharing && (
               <div className="absolute top-2 left-2 z-10 bg-black/50 backdrop-blur px-2 py-0.5 rounded-full text-white text-[11px] flex items-center gap-1"><ScreenShare size={11} /> あなたの画面を共有中</div>
             )}
-            {!screenSharing && remoteScreenSharing && showRemoteVideo && (
+            {remoteScreenSharing && showRemoteVideo && (
               <div className="absolute top-2 left-2 z-10 bg-black/50 backdrop-blur px-2 py-0.5 rounded-full text-white text-[11px] flex items-center gap-1"><ScreenShare size={11} /> 相手が画面を共有中</div>
             )}
             {/* 2026-11-29 2141 #16: 相手のミュート表示。call:audio で受信した
@@ -571,8 +793,14 @@ export default function CallModal({ callId, myUserId, partnerName, video, onEnd,
               <video ref={localVideoRef} autoPlay playsInline muted
                 className="absolute bottom-2 right-2 w-20 h-14 rounded-lg object-cover border-2 border-white/20" />
             )}
+            {/* 2026-12-13 連続スイープ 0541 #30: 双方共有時は相手画面をメインにし、
+                自分の画面は左下の小窓で確認できるようにする (従来は相手画面が見えなかった)。 */}
+            {screenSharing && localScreenStream && remoteScreenSharing && showRemoteVideo && (
+              <video ref={localScreenVideoRef} autoPlay playsInline muted
+                className="absolute bottom-2 left-2 w-24 h-14 rounded-lg object-contain bg-black border-2 border-white/20" />
+            )}
           </div>
-          <div className="flex gap-3 justify-center">
+          <div className="flex gap-2 justify-center flex-wrap">
             <button onClick={handleToggleAudio} disabled={deafened} className={`w-10 h-10 rounded-full flex items-center justify-center disabled:opacity-60 ${audioEnabled ? "bg-secondary text-white" : "bg-red-500 text-white"}`} title={audioEnabled ? "ミュート" : "ミュート解除"}>
               {audioEnabled ? <Mic size={17} /> : <MicOff size={17} />}
             </button>
@@ -593,25 +821,29 @@ export default function CallModal({ callId, myUserId, partnerName, video, onEnd,
                 <Maximize2 size={17} />
               </button>
             )}
-            <button onClick={() => handleEnd("completed")} className="w-10 h-10 rounded-full bg-red-500 text-white flex items-center justify-center hover:bg-red-600" title="通話終了 (相手にも伝わります)">
+            {/* 2026-12-13 連続スイープ 0541 #30: PiP（相手映像があるときだけ）。 */}
+            {showRemoteVideo && (
+              <button onClick={togglePip} className="w-10 h-10 rounded-full flex items-center justify-center bg-secondary text-white" title="ピクチャーインピクチャー">
+                <PictureInPicture2 size={17} />
+              </button>
+            )}
+            <button onClick={() => handleEnd("completed")} disabled={ending} className="w-10 h-10 rounded-full bg-red-500 text-white flex items-center justify-center hover:bg-red-600 disabled:opacity-60" title={ending ? "終了しています…" : "通話終了 (相手にも伝わります)"}>
               <PhoneOff size={17} />
             </button>
           </div>
           {/* #11: 相手の音量（ボイスチャンネルと同じ usePeerVolume）。 */}
           <div className="flex items-center justify-center gap-1.5" title="相手の音量">
             <Volume2 size={14} className="text-muted shrink-0" />
-            <input type="range" min={0} max={100} step={10} value={Math.round(partnerVolume * 100)} onChange={(e) => setPartnerVolume(Number(e.target.value) / 100)} className="w-28 accent-emerald-500" aria-label="相手の音量" />
+            <input type="range" min={0} max={100} step={5} value={Math.round(partnerVolume * 100)} onChange={(e) => setPartnerVolume(Number(e.target.value) / 100)} className="w-44 h-8 accent-emerald-500" aria-label="相手の音量" />
           </div>
         </div>
       </FloatingCallWindow>
-    );
-  }
-
-  return (
-    <div className="modal-overlay fixed inset-0 bg-black/90 flex flex-col items-center justify-center z-[100]">
-      {/* #1: 相手音声の常駐・隠し再生口（音声のみ通話・相手カメラOFFでも聞こえる）。 */}
-      <RemoteAudio stream={remotePeers[0]?.stream ?? null} volume={partnerVolume} deafened={deafened} />
-      <div className="relative w-full max-w-4xl aspect-video bg-black rounded-lg overflow-hidden mx-4">
+  ) : (
+    // 2026-12-13 連続スイープ 0541 #28: モバイル横画面では映像の高さが
+    // 画面を超え、操作ボタンが画面外になっていた。映像幅を
+    // 「画面高さ−ボタン分」から逆算して収め、全体もスクロール可能にする。
+    <div className="modal-overlay fixed inset-0 bg-black/90 flex flex-col items-center justify-center z-[100] overflow-y-auto py-3">
+      <div className="relative aspect-video bg-black rounded-lg overflow-hidden shrink-0" style={{ width: "min(56rem, calc(100vw - 2rem), max(12rem, calc((100dvh - 10.5rem) * 16 / 9)))" }}>
         {/* 接続確立後は通話時間カウンターを表示 (リクエスト: 「どのくらい電話したか」) */}
         {callError && !connected && (
           <div className="absolute top-3 left-3 right-3 z-10 bg-red-500/90 text-white px-3 py-2 rounded-xl text-xs text-center">{callError}</div>
@@ -627,7 +859,7 @@ export default function CallModal({ callId, myUserId, partnerName, video, onEnd,
             <ScreenShare size={12} /> あなたの画面を共有中
           </div>
         )}
-        {!screenSharing && remoteScreenSharing && showRemoteVideo && (
+        {remoteScreenSharing && showRemoteVideo && (
           <div className="absolute top-3 left-3 z-10 bg-black/50 backdrop-blur px-2.5 py-1 rounded-full text-white text-xs flex items-center gap-2" style={{ top: connected ? 52 : 12 }}>
             <ScreenShare size={12} /> 相手が画面を共有中
           </div>
@@ -639,7 +871,7 @@ export default function CallModal({ callId, myUserId, partnerName, video, onEnd,
           </div>
         )}
         {/* D5: 自分が共有中は自分の画面をメインに表示する。 */}
-        {screenSharing && localScreenStream ? (
+        {screenSharing && localScreenStream && !(remoteScreenSharing && showRemoteVideo) ? (
           // 2026-12-07 連続スイープ 2141 #2: 画面共有は object-contain
           // (object-cover だと縦長・ウルトラワイド画面の端が切れる)。
           <video ref={localScreenVideoRef} autoPlay playsInline muted className="w-full h-full object-contain" />
@@ -652,15 +884,19 @@ export default function CallModal({ callId, myUserId, partnerName, video, onEnd,
             <div className="w-20 h-20 rounded-full accent-bg flex items-center justify-center text-2xl font-bold mb-3">
               {partnerName?.[0]?.toUpperCase()}
             </div>
-            <div>{connected ? partnerName : `${partnerName} を呼び出し中...`}</div>
+            <div>{partnerStatusText}</div>
           </div>
         )}
         {videoEnabled && localStream && (
           <video ref={localVideoRef} autoPlay playsInline muted
             className="absolute bottom-3 right-3 w-32 h-24 rounded-lg object-cover border-2 border-white/20" />
         )}
+        {screenSharing && localScreenStream && remoteScreenSharing && showRemoteVideo && (
+          <video ref={localScreenVideoRef} autoPlay playsInline muted
+            className="absolute bottom-3 left-3 w-40 h-24 rounded-lg object-contain bg-black border-2 border-white/20" />
+        )}
       </div>
-      <div className="flex gap-4 mt-6 items-center">
+      <div className="flex gap-3 sm:gap-4 mt-4 sm:mt-6 items-center justify-center flex-wrap px-3 max-w-full">
         <button onClick={handleToggleAudio} disabled={deafened} className={`w-12 h-12 rounded-full flex items-center justify-center disabled:opacity-60 ${audioEnabled ? "bg-secondary text-white" : "bg-red-500 text-white"}`} title={audioEnabled ? "ミュート" : "ミュート解除"}>
           {audioEnabled ? <Mic size={20} /> : <MicOff size={20} />}
         </button>
@@ -675,21 +911,39 @@ export default function CallModal({ callId, myUserId, partnerName, video, onEnd,
         </button>
         {/* 2026-12-10 連続スイープ 0541 通話 #15: デバイス選択。 */}
         <CallDeviceSettings onSwitchAudio={switchAudioInput} onSwitchVideo={switchVideoInput} />
-        {/* #11: 相手の音量（ボイスチャンネルと同じ usePeerVolume）。 */}
-        <div className="flex items-center gap-1.5" title="相手の音量">
-          <Volume2 size={18} className="text-white/70 shrink-0" />
-          <input type="range" min={0} max={100} step={10} value={Math.round(partnerVolume * 100)} onChange={(e) => setPartnerVolume(Number(e.target.value) / 100)} className="w-20 accent-emerald-500" aria-label="相手の音量" />
-        </div>
+        {/* 2026-12-13 連続スイープ 0541 #30: PiP（相手映像があるときだけ）。 */}
+        {showRemoteVideo && (
+          <button onClick={togglePip} className="w-12 h-12 rounded-full flex items-center justify-center bg-secondary text-white" title="ピクチャーインピクチャー">
+            <PictureInPicture2 size={20} />
+          </button>
+        )}
         {/* #3: 最小化（通話は続き、フローティング窓になる）。 */}
         {onMinimize && (
           <button onClick={onMinimize} className="w-12 h-12 rounded-full flex items-center justify-center bg-secondary text-white" title="最小化（通話は続きます）">
             <Minus size={20} />
           </button>
         )}
-        <button onClick={() => handleEnd("completed")} className="w-12 h-12 rounded-full bg-red-500 text-white flex items-center justify-center hover:bg-red-600" title="通話終了 (相手にも伝わります)">
+        <button onClick={() => handleEnd("completed")} disabled={ending} className="w-12 h-12 rounded-full bg-red-500 text-white flex items-center justify-center hover:bg-red-600 disabled:opacity-60" title={ending ? "終了しています…" : "通話終了 (相手にも伝わります)"}>
           <PhoneOff size={20} />
         </button>
       </div>
+      {/* #11/#30: 相手の音量。ボタン列の中の細いスライダーはモバイルで
+          掴みにくかったため別行にして幅と高さを確保する。 */}
+      <div className="flex items-center justify-center gap-2 mt-2 px-3" title="相手の音量">
+        <Volume2 size={18} className="text-white/70 shrink-0" />
+        <input type="range" min={0} max={100} step={5} value={Math.round(partnerVolume * 100)} onChange={(e) => setPartnerVolume(Number(e.target.value) / 100)} className="w-52 max-w-[70vw] h-8 accent-emerald-500" aria-label="相手の音量" />
+        <span className="text-white/70 text-xs w-10">{Math.round(partnerVolume * 100)}%</span>
+      </div>
+      {ending && <div className="text-white/70 text-xs mt-1" role="status">終了しています…</div>}
     </div>
+  );
+
+  return (
+    <>
+      {/* #1: 相手音声の常駐・隠し再生口（音声のみ通話・相手カメラOFFでも聞こえる）。
+          floating／全画面の切替で再マウントされないよう分岐の外に置く（#30）。 */}
+      <RemoteAudio stream={remotePeers[0]?.stream ?? null} volume={partnerVolume} deafened={deafened} />
+      {callContent}
+    </>
   );
 }

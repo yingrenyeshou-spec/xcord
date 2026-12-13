@@ -95,6 +95,10 @@ export default function PostThreadPage() {
   // PostCard 側の楽観更新・post:counts 購読はカードのローカル state だけを
   // 更新するため、詳細ページでも post:counts を購読して並び替えへ反映する。
   const [liveCounts, setLiveCounts] = useState<Record<string, { likes?: number; reposts?: number }>>({});
+  // 2026-12-13 連続スイープ 0341 #4: 追加読込の完了時に「まだ同じ投稿を
+  // 表示しているか」を判定するための現在 postId (非同期完了時の照合用)。
+  const currentPostIdRef = useRef(postId);
+  currentPostIdRef.current = postId;
   useEffect(() => { setExtraReplies([]); setExtraCursor(undefined); setLiveCounts({}); }, [postId]);
   // 2026-11-21 B8 #1: ミュート/ブロックした作者、feedHide した作者・投稿、
   // センシティブ非表示、ミュートワード該当（本文・引用・投票文）を弾く
@@ -115,6 +119,11 @@ export default function PostThreadPage() {
   useEffect(() => { replyFilterRef.current = replyFilter; }, [replyFilter]);
   const isHiddenReply = (reply: any, f: typeof replyFilter) => {
     if (!reply?.id) return false;
+    // 2026-12-13 連続スイープ 0341 #22: 自分の返信・祖先は全フィルタ免除
+    // (従来はセンシティブ非表示だけ本人除外で、自分のミュートワードに
+    // 当たる自分の返信が詳細ページから消えていた)。
+    const replyAuthorId = reply.author?.id || reply.authorId;
+    if (replyAuthorId && replyAuthorId === session?.user?.id) return false;
     if (f.mutedAuthorIds.has(reply.author?.id) || f.blockedAuthorIds.has(reply.author?.id)) return true;
     if (f.hiddenPostIds.has(reply.id) || f.hiddenAuthorIds.has(reply.author?.id)) return true;
     if (f.sensitiveHide && reply.isSensitive && reply.author?.id !== session?.user?.id) return true;
@@ -258,7 +267,10 @@ export default function PostThreadPage() {
         : reply;
       // 2026-12-09 連続スイープ 1941 #10: 引用先作者が除外対象なら引用枠だけ隠す
       // (ホームの stripHiddenQuote と同型。REST 再取得分はサーバー側で既に隠れている)。
-      const stripped = stripHiddenQuote(withReplyTo, replyFilterRef.current);
+      // 2026-12-13 連続スイープ 1941 #20: ライブ追加分に印を付ける
+      // (「返信をもっと見る」の初回カーソルを REST 取得分だけから作るため。
+      // ライブ新着をカーソルにすると未取得の中間返信が永久に飛ぶ)。
+      const stripped = { ...stripHiddenQuote(withReplyTo, replyFilterRef.current), __liveReply: true };
       setExtraReplies((prev) => (prev.some((x: any) => x.id === reply.id) ? prev : [...prev, stripped]));
     };
     // 11:41 #14: 公開範囲を狭められた投稿の即時反映 (ホームの
@@ -342,16 +354,22 @@ export default function PostThreadPage() {
   const nextRepliesCursor = extraCursor === undefined ? (post?.repliesNextCursor ?? null) : extraCursor;
   const loadMoreReplies = async () => {
     if (!nextRepliesCursor || loadingMoreReplies) return;
+    // 2026-12-13 連続スイープ 0341 #4: 開始時の postId を保持し、完了時に
+    // 別投稿へ遷移していたら結果を捨てる (従来は無条件に set して混入した)。
+    const startPostId = postId;
     setLoadingMoreReplies(true);
     try {
       const [iso, id] = String(nextRepliesCursor).split("|");
-      const data = await fetcher(`/api/posts/${postId}?repliesCursor=${encodeURIComponent(iso)}&repliesCursorId=${encodeURIComponent(id || "")}`);
+      const data = await fetcher(`/api/posts/${startPostId}?repliesCursor=${encodeURIComponent(iso)}&repliesCursorId=${encodeURIComponent(id || "")}`);
+      if (currentPostIdRef.current !== startPostId) return;
       const seen = new Set([...(post?.replies || []), ...extraReplies].map((x: any) => x.id));
       const fresh = (data?.replies || []).filter((r: any) => !seen.has(r.id));
       setExtraReplies((prev) => [...prev, ...fresh]);
       setExtraCursor(data?.repliesNextCursor ?? null);
     } catch {
-      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "返信の読み込みに失敗しました", kind: "discord" } }));
+      if (currentPostIdRef.current === startPostId) {
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "返信の読み込みに失敗しました", kind: "discord" } }));
+      }
     } finally {
       setLoadingMoreReplies(false);
     }
@@ -421,19 +439,31 @@ export default function PostThreadPage() {
       // 絞り済みのため、既読の子が全て非表示対象だとフィルタ後の子は 0 件に
       // なり、カーソル無しで先頭 50 件を再取得して 0 件になる。フィルタ前の
       // 既読子 (post.replies + extraReplies) からも最大 createdAt を見る。
-      const allKnownChildren = [...(post?.replies || []), ...extraReplies].filter((r: any) => r.parentId === parentId);
+      // 2026-12-13 連続スイープ 1941 #20: ただしライブ追加分 (__liveReply)
+      // は除く。REST 取得分は古い順の連続した範囲だが、ライブ新着だけが
+      // 先に届くと、その間の未取得の中間返信をカーソルが飛び越えてしまう。
+      const allKnownChildren = [...(post?.replies || []), ...extraReplies].filter((r: any) => r.parentId === parentId && !r.__liveReply);
       if (allKnownChildren.length > 0) {
-        const newest = allKnownChildren.reduce((a: any, b: any) =>
-          new Date(a.createdAt).getTime() >= new Date(b.createdAt).getTime() ? a : b
-        );
+        // API の並び順 (createdAt, id) と同じ複合キーで最新を選ぶ
+        // (同ミリ秒の子が複数あるとき小さい id を選ぶと再取得が増える)。
+        const newest = allKnownChildren.reduce((a: any, b: any) => {
+          const at = new Date(a.createdAt).getTime();
+          const bt = new Date(b.createdAt).getTime();
+          if (at !== bt) return at > bt ? a : b;
+          return String(a.id) >= String(b.id) ? a : b;
+        });
         cursor = `${new Date(newest.createdAt).toISOString()}|${newest.id}`;
       }
     }
+    // 2026-12-13 連続スイープ 0341 #4: loadMoreReplies と同じく開始時の
+    // postId を保持し、別投稿へ遷移後の完了分は捨てる。
+    const startPostId = postId;
     setLoadingChildId(parentId);
     try {
       const [iso, id] = cursor ? String(cursor).split("|") : ["", ""];
       const qs = cursor ? `&repliesCursor=${encodeURIComponent(iso)}&repliesCursorId=${encodeURIComponent(id || "")}` : "";
-      const data = await fetcher(`/api/posts/${postId}?repliesParentId=${encodeURIComponent(parentId)}${qs}`);
+      const data = await fetcher(`/api/posts/${startPostId}?repliesParentId=${encodeURIComponent(parentId)}${qs}`);
+      if (currentPostIdRef.current !== startPostId) return;
       const seen = new Set([...(post?.replies || []), ...extraReplies].map((x: any) => x.id));
       const fresh = (data?.replies || []).filter((r: any) => !seen.has(r.id));
       setExtraReplies((prev) => [...prev, ...fresh]);
@@ -442,7 +472,9 @@ export default function PostThreadPage() {
         setExtraCappedIds((prev) => Array.from(new Set([...prev, ...data.cappedReplyIds])));
       }
     } catch {
-      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "返信の読み込みに失敗しました", kind: "discord" } }));
+      if (currentPostIdRef.current === startPostId) {
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "返信の読み込みに失敗しました", kind: "discord" } }));
+      }
     } finally {
       setLoadingChildId(null);
     }
@@ -450,11 +482,24 @@ export default function PostThreadPage() {
   const autoFocusReply = searchParams?.get("reply") === "1";
 
   // 返信制限：メンション限定で自分がメンションされていない場合は返信欄を出さない。
-  // 「フォロー中のアカウント」はサーバー側で判定するため、ここでは開いたまま失敗時にトーストを出す。
+  // 2026-12-13 日次 #10: 「フォロー中のアカウントのみ」は詳細 GET の
+  // canReply (サーバー判定) を正とする。従来は無条件許可で返信欄を
+  // 開かせ、対象外のユーザーは送信時に 403 になっていた。canReply が
+  // 無い旧レスポンスでは従来のクライアント判定に落とす。
   const myUsername = (session?.user as any)?.username || "";
   const myId = session?.user?.id;
   const replyPolicy = post?.replyPolicy || "everyone";
-  const canReply = !post || post.authorId === myId || replyPolicy === "everyone" || replyPolicy === "following" || (replyPolicy === "mentioned" && myUsername !== "" && mentionsUser(post.content || "", myUsername));
+  const canReply =
+    !post ||
+    (typeof post.canReply === "boolean"
+      ? post.canReply
+      : post.authorId === myId || replyPolicy === "everyone" || replyPolicy === "following" || (replyPolicy === "mentioned" && myUsername !== "" && mentionsUser(post.content || "", myUsername)));
+  const replyBlockedReason =
+    replyPolicy === "following"
+      ? "返信は、投稿者がフォローしているアカウントのみ可能です。"
+      : replyPolicy === "mentioned"
+        ? "返信は、メンションされたアカウントのみ可能です。"
+        : "返信は制限されています。";
 
   // 2026-11-22 日次 #5: 通信障害などで取得に失敗したときはスケルトンの
   // ままにせず、エラー表示＋再試行ボタンを出す。
@@ -551,7 +596,7 @@ export default function PostThreadPage() {
       </div>
       ) : (
       <div className="border-b border-app p-4 text-sm text-muted">
-        返信は制限されています。
+        {replyBlockedReason}
       </div>
       )}
 

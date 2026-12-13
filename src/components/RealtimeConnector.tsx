@@ -12,9 +12,12 @@ import { isFighterScreenActive } from "@/lib/fighterNet";
 // ミュート中か、DM通知レベルが "none" なら true。相手ごとに 5 分キャッシュする。
 // 判定に失敗したときは false（従来どおり表示する。fail-open）。
 const dmSilencedCache = new Map<string, { silenced: boolean; at: number }>();
-async function isDmPartnerSilenced(partnerId: string): Promise<boolean> {
+async function isDmPartnerSilenced(partnerId: string, userId: string): Promise<boolean> {
   if (!partnerId) return false;
-  const cached = dmSilencedCache.get(partnerId);
+  // 2026-12-13 連続スイープ 1541 #21: キーに自分のIDを含める。相手IDだけだと
+  // アカウント切替後も最大5分、前アカウントのミュート判定が残っていた。
+  const cacheKey = `${userId}:${partnerId}`;
+  const cached = dmSilencedCache.get(cacheKey);
   if (cached && Date.now() - cached.at < 5 * 60_000) return cached.silenced;
   let silenced = false;
   try {
@@ -36,7 +39,7 @@ async function isDmPartnerSilenced(partnerId: string): Promise<boolean> {
   } catch {
     // 取得失敗時は表示する（fail-open）。
   }
-  dmSilencedCache.set(partnerId, { silenced, at: Date.now() });
+  dmSilencedCache.set(cacheKey, { silenced, at: Date.now() });
   return silenced;
 }
 
@@ -244,6 +247,10 @@ export default function RealtimeConnector({
         // 2026-12-10 連続スイープ 1541 #4: 終了通知もバナー対象にする
         // (開始と同じく通知レベル "all" のメンバーにだけサーバーが送る)。
         "group_call_ended",
+        // 2026-12-13 連続スイープ 0741 #26: 通報解決・認証審査・
+        // 通報による削除・パスワードリセットもバナー／効果音対象に
+        // する (文言関数は既にあったが bannerTypes に無く死にコード)。
+        "report_resolved", "verification_reviewed", "report_removed", "password_reset",
       ];
       // UI効果音（C提案）：見ている画面の通知・取り込み中は鳴らさない。
       // バナー対象の通知だけ鳴らす（バナーのON/OFFとは独立した設定）。
@@ -293,7 +300,7 @@ export default function RealtimeConnector({
           // チェックに失敗したときは従来どおり表示する（fail-open）。
           // 判定は相手ごとに 5 分キャッシュする（不在着信のたびに 3 本の
           // API を叩かないため）。即時反映は DM 画面の不在着信ログで行う。
-          void isDmPartnerSilenced(detail.fromId).then((silenced) => {
+          void isDmPartnerSilenced(detail.fromId, userId).then((silenced) => {
             if (silenced) return;
             // 2026-12-06 日次 #12: ミュート判定の非同期チェック中に DM を
             // 開いた・取り込み中にした場合は表示しない。チェック前の
@@ -422,7 +429,9 @@ export default function RealtimeConnector({
     const onFighterStart = () => {
       if (isFighterScreenActive()) return;
       if (muted()) return;
-      pushBanner({
+      // 2026-12-13 連続スイープ 1541 #21: バナーOFF設定でも対戦バナーだけ
+      // 出ていた。バナーは設定に従い、効果音は独立設定として従来通り鳴らす。
+      if (notifyBanner !== false) pushBanner({
         tag: "fighter-match-found",
         kind: "notification",
         title: "スマブラ",
@@ -551,10 +560,14 @@ function toastMeta(n: any): { avatarUrl?: string | null; href: string } {
     case "group_message":
       return { avatarUrl: n.actor?.avatarUrl, href: n.entityId ? `/groups/${n.entityId}` : "/home" };
     // 2026-11-22 2341 #11: グループ招待・管理人任命／解任の行き先はグループ画面。
+    // 2026-12-13 日次 低優先a: 下の group_call_ended と束ねられ
+    // 通知一覧へ飛んでいた (一覧 linkFor・Web Push はグループ画面で
+    // 不整合)。グループ画面に統一する。
     case "group_invite":
     case "group_admin_promoted":
     case "group_admin_demoted":
     case "group_owner_transferred":
+      return { avatarUrl: n.actor?.avatarUrl, href: n.entityId ? `/groups/${n.entityId}` : "/home" };
     // 2026-12-07 blitz J班 #20: グループ通話の開始通知もグループ画面へ。
     // 2026-12-10 連続スイープ 1541 #4: 終了通知のタップ先は通知一覧。
     // 終わった通話への参加誘導 (グループ画面) にはしない。
@@ -618,6 +631,8 @@ function bannerTitleText(n: any): { title: string; text: string } {
   switch (n?.type) {
     case "dm": {
       const sender = n.message?.sender?.displayName || who || "だれか";
+      // 2026-12-13 連続スイープ 1541 #1: 消える/スクショ防止は定型文のみ。
+      if (n.hidePreview) return { title: sender, text: "DM が届きました" };
       const body = n.message?.content?.slice(0, 100) || "";
       return { title: sender, text: body ? `DM: ${body}` : "DM が届きました" };
     }
@@ -728,6 +743,8 @@ function notifText(n: any) {
     }
     case "dm": {
       const who = n.message?.sender?.displayName || "";
+      // 2026-12-13 連続スイープ 1541 #1: OS通知センターに期限後も残るため定型文のみ。
+      if (n.hidePreview) return who ? `${who}さんからDMが届きました` : "DMが届きました";
       const body = n.message?.content?.slice(0, 50) || "";
       return who ? `${who}さんからDM: ${body}` : `DM: ${body}`;
     }

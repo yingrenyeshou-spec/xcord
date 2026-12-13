@@ -8,10 +8,8 @@ import { checkAiUserCap, AiCapExceededError } from "@/lib/aiProviderRouter";
 import { checkAiAnonCap, recordAiAnonUsage, AI_ANON_DAILY_LIMIT, AI_ANON_MONTHLY_LIMIT } from "@/lib/aiAnonCap";
 import { logger } from "@/lib/logger";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
-import { buildVisibilityWhere, getCloseFriendOwnerIds, getFollowingIds, canViewPost } from "@/lib/visibility";
 import { getExcludedAuthorIds } from "@/lib/postAccess";
 import { getClientIp } from "@/lib/clientIp";
-import { requireAdminSession } from "@/lib/requireAdmin";
 
 // サイト内AI検索(簡易RAG)。
 // 1) クエリからキーワードを抜き出し、投稿本文を全文検索(contains)で複数件取得
@@ -33,7 +31,6 @@ function extractKeywords(query: string): string[] {
         // になりフレーズ一致検索に落ち、複数語クエリが 0 件になっていた
         // (日本語の1文字単語は猫・犬・雨・花・月など普通にある)。
         .filter((w) => w.length >= 1)
-        .slice(0, 6)
     )
   );
 }
@@ -41,10 +38,9 @@ function extractKeywords(query: string): string[] {
 export async function POST(req: Request) {
   const session = await getServerSession(authOptions);
   const meId = session?.user?.id;
-  // 2026-11-22 0741 #25: JWT の isAdmin は降格後も最大30日残るため、
-  // DB で再確認する（投稿ルート・リストTLと同じ requireAdminSession）。
-  // 従来は JWT を信じて鍵・限定投稿を LLM に渡せていた。
-  const isAdmin = session?.user?.isAdmin ? !!(await requireAdminSession()) : false;
+  // 2026-12-13 連続スイープ 0741 #29: AI 文脈は公開投稿だけに限る
+  // (下の候補条件参照)。管理者でも限定投稿は外部 LLM へ送らないため、
+  // isAdmin 判定自体を持たない。
 
   // 2026-11-29 連続スイープ 2341 S5: body パース／空クエリの 400 を
   // レート制限より前に移す。従来は空送信でも 10回/分の枠を消費していた。
@@ -62,8 +58,17 @@ export async function POST(req: Request) {
     }
     body = {};
   }
-  const query = String(body.query || "").trim().slice(0, 200);
+  // 2026-12-13 連続スイープ 0741 #41: 非文字列クエリの型強制
+  // (オブジェクトが "[object Object]" 化) と 200 文字超の無言切り捨てを
+  // やめ、400 で知らせる。
+  if (body?.query !== undefined && body?.query !== null && typeof body.query !== "string") {
+    return NextResponse.json({ error: "検索キーワードは文字列で入力してください" }, { status: 400 });
+  }
+  const query = typeof body?.query === "string" ? body.query.trim() : "";
   if (!query) return NextResponse.json({ error: "検索キーワードを入力してください" }, { status: 400 });
+  if (query.length > 200) {
+    return NextResponse.json({ error: "検索キーワードは200文字までです" }, { status: 400 });
+  }
 
   // 未ログイン時は IP 別のバケットにする (全員共有の "anon" だと
   // 1 人の連打で他の全ログアウトユーザーの検索も 429 になる)。
@@ -96,15 +101,17 @@ export async function POST(req: Request) {
   }
 
   const keywords = extractKeywords(query);
+  // 2026-12-13 連続スイープ 0741 #41: キーワードの無言破棄 (従来は
+  // 先頭6語だけ) をやめる。投稿検索の条件上限と同じ10語まで受け付け、
+  // 超えたら 400 で知らせる。
+  if (keywords.length > 10) {
+    return NextResponse.json({ error: `検索キーワードは10語までです（現在${keywords.length}語）。条件を減らしてください` }, { status: 400 });
+  }
   const searchTerms = keywords.length > 0 ? keywords : [query];
 
   // 2026-11-21 B2: ブロック/ミュートした相手の投稿は候補から除外する
   // (通常検索と同じ getExcludedAuthorIds。DB 条件に入れる)。
   const excludedIds = await getExcludedAuthorIds(meId);
-  const [followingIds, closeFriendOwnerIds] = await Promise.all([
-    getFollowingIds(meId),
-    getCloseFriendOwnerIds(meId),
-  ]);
   // 2026-11-22 0741 #26: 通常検索と同じくミュートワード・feedHide を
   // 適用する。従来はミュートした単語を含む投稿が AI の回答文と
   // 「参照した投稿」に出ていた。
@@ -124,28 +131,22 @@ export async function POST(req: Request) {
   // 重ねる。除外集合はブロック/ミュート + 「興味なし」作者
   // (表示側 quoteHidden の判定と揃える)。
   const quoteExcludedIds = new Set<string>([...excludedIds, ...hiddenAuthorIds]);
-  const quotePrivateFilter = isAdmin
-    ? {}
-    : {
-        OR: [
-          { author: { isPrivate: false } },
-          ...(meId ? [{ authorId: meId }] : []),
-          ...(followingIds.size > 0 ? [{ authorId: { in: Array.from(followingIds) } }] : []),
-        ],
-      };
+  // 2026-12-13 連続スイープ 0741 #29: 引用先も公開投稿 (visibility=public
+  // かつ鍵アカウントでない) のときだけ一致・文脈の対象にする。従来は
+  // 「閲覧者本人に見えるか」で絞っていたため、self／親しい友達限定／
+  // フォロワー限定・鍵アカ投稿の本文・投票・引用が外部 LLM へ送られた。
   const quoteVisibleAnd: any[] = [
     { deletedAt: null },
+    { visibility: "public" },
+    { author: { isPrivate: false } },
     ...(quoteExcludedIds.size > 0 ? [{ authorId: { notIn: Array.from(quoteExcludedIds) } }] : []),
-    ...[quotePrivateFilter, buildVisibilityWhere({ meId, isAdmin, followingIds, closeFriendOwnerIds })].filter(
-      (o) => Object.keys(o).length > 0
-    ),
   ];
   const quoteMatchWhere = (cond: any) => ({ quotePost: { is: { AND: [cond, ...quoteVisibleAnd] } } });
   const canViewQuote = (p: any): boolean => {
     const q = p.quotePost;
     if (!q || q.deletedAt || quoteExcludedIds.has(q.authorId)) return false;
-    if (q.author?.isPrivate && !isAdmin && q.authorId !== meId && !followingIds.has(q.authorId)) return false;
-    return canViewPost({ meId, isAdmin, authorId: q.authorId, visibility: q.visibility, followingIds, closeFriendOwnerIds });
+    // 2026-12-13 連続スイープ 0741 #29: 公開投稿の引用先だけ。
+    return q.visibility === "public" && !q.author?.isPrivate;
   };
   // 2026-11-23 設定班 0741 #7 / 2341 #9 (同一原因のため1件として修正):
   // ミュートワード判定を本文だけでなく引用文・投票文にも広げる。
@@ -176,8 +177,10 @@ export async function POST(req: Request) {
     visibility: string | null;
     author: { isPrivate: boolean };
   }) => {
-    if (p.author.isPrivate && !isAdmin && p.authorId !== meId && !followingIds.has(p.authorId)) return false;
-    return isAdmin || canViewPost({ meId, isAdmin, authorId: p.authorId, visibility: p.visibility, followingIds, closeFriendOwnerIds });
+    // 2026-12-13 連続スイープ 0741 #29: 候補は公開投稿だけ
+    // (self／親しい友達限定／フォロワー限定・鍵アカは本人のものでも
+    // 外部 LLM へ送らない)。
+    return !p.author.isPrivate && p.visibility === "public";
   };
   // 検索語は本文・投票・「見られる引用先」のどれかで一致した場合だけ残す。
   const quoteMatchOk = (p: any): boolean => {
@@ -199,6 +202,10 @@ export async function POST(req: Request) {
     const batch = await prisma.post.findMany({
       where: {
         AND: [
+          // 2026-12-13 連続スイープ 0741 #29: DB 側でも公開投稿だけに絞る
+          // (後段の isVisibleCandidate と二重判定)。
+          { visibility: "public" },
+          { author: { isPrivate: false } },
           // 2026-11-22 1541 #14: 通常検索と同じく、引用文・投票の質問・投票の
           // 選択肢ラベルも検索対象にする。従来は本文のみで、投票の文言で検索しても
           // 見つからなかった。
@@ -282,9 +289,31 @@ export async function POST(req: Request) {
       for (const p of visible) visibleReplyCounts.set(p.id, 0);
       for (const r of replies) {
         if (!r.parentId || excludedIds.has(r.authorId)) continue;
-        if (r.author?.isPrivate && !isAdmin && r.authorId !== meId && !followingIds.has(r.authorId)) continue;
-        if (!canViewPost({ meId, isAdmin, authorId: r.authorId, visibility: r.visibility, followingIds, closeFriendOwnerIds })) continue;
+        // 2026-12-13 連続スイープ 0741 #29: 返信件数も公開返信だけ数える。
+        if (r.author?.isPrivate || r.visibility !== "public") continue;
         visibleReplyCounts.set(r.parentId, (visibleReplyCounts.get(r.parentId) ?? 0) + 1);
+      }
+    }
+  }
+
+  // 2026-12-13 連続スイープ 1541 #75: reposts 件数も返信数と同じ可視判定
+  // で数える。従来は未フィルタの生カウントで、ブロック／ミュート／
+  // 「興味なし」／鍵アカウントのリポスター分まで数えていた。
+  const visibleRepostCounts = new Map<string, number>();
+  {
+    const repostRows = await prisma.repost
+      .findMany({
+        where: { postId: { in: visible.map((p) => p.id) } },
+        select: { postId: true, userId: true, user: { select: { isPrivate: true } } },
+        take: 2000,
+      })
+      .catch(() => [] as any[]);
+    if (repostRows.length < 2000) {
+      for (const p of visible) visibleRepostCounts.set(p.id, 0);
+      for (const r of repostRows) {
+        if (excludedIds.has(r.userId) || hiddenAuthorIds.has(r.userId)) continue;
+        if (r.user?.isPrivate) continue;
+        visibleRepostCounts.set(r.postId, (visibleRepostCounts.get(r.postId) ?? 0) + 1);
       }
     }
   }
@@ -332,7 +361,7 @@ export async function POST(req: Request) {
         author: p.author,
         createdAt: p.createdAt,
         replies: visibleReplyCounts.get(p.id) ?? p._count.replies,
-        reposts: p._count.reposts,
+        reposts: visibleRepostCounts.get(p.id) ?? p._count.reposts,
       })),
     });
   } catch (err) {

@@ -29,10 +29,19 @@ const fetcher = async (url: string) => {
 // images ありだけでは「画像を送信しました」と誤表示される。添付の種類を
 // 見てボイスメッセージと表示する (グループ一覧のプレビューも同じ方式)。
 function previewText(lastMessage: any): string {
+  // 2026-12-13 連続スイープ 2141 #20: 消える/スクショ防止メッセージは
+  // API 側で定型文に差し替え済みだが、画面側でも hidePreview を見て
+  // 本文を出さない (二重の防壁)。
+  if (lastMessage?.hidePreview) return "メッセージ";
   if (lastMessage?.content) return lastMessage.content;
   const urls: string[] = [...(lastMessage?.images || []), ...(lastMessage?.imageUrl ? [lastMessage.imageUrl] : [])];
-  if (urls.some((u) => getAttachmentKind(u) === "audio")) return "ボイスメッセージ";
-  if (urls.length > 0) return "画像を送信しました";
+  // 2026-12-13 連続スイープ 0541 #29: 動画・ファイルも一律
+  // 「画像を送信しました」になっていたため種類で出し分ける。
+  const kinds = new Set(urls.map((u) => getAttachmentKind(u)));
+  if (kinds.has("audio")) return "ボイスメッセージ";
+  if (kinds.has("video")) return "動画を送信しました";
+  if (kinds.has("image")) return "画像を送信しました";
+  if (kinds.has("file")) return "ファイルを送信しました";
   return "メッセージ";
 }
 
@@ -135,6 +144,12 @@ export default function DMListPage() {
         dmMutateTimer.current = null;
         mutate();
         mutateGroups();
+        // 2026-12-13 連続スイープ 2141 #24: 申請の追加ページ分は
+        // 1ページ目の再取得では検証できないため、取消・他端末での
+        // 処理後もプレビューとボタンが残った。通知駆動の更新時に
+        // 追加分を破棄し、必要なら「さらに表示」で取り直させる。
+        setExtraRequests([]);
+        setExtraRequestsHasMore(null);
         // 2026-12-07 連続スイープ 2341 #1: dm_request を受けたとき申請
         // 一覧も即時更新する（60秒ポーリング待ちにしない）。
         mutateRequests();
@@ -257,7 +272,9 @@ export default function DMListPage() {
     return items.filter((item) => {
       if (item.kind === "dm") {
         const p = item.data.partner;
-        return (p.displayName || "").toLowerCase().includes(needle) || (p.username || "").toLowerCase().includes(needle) || (item.data.lastMessage?.content || "").toLowerCase().includes(needle);
+        // #20: hidePreview の定型文は検索対象にしない。
+        const previewContent = item.data.lastMessage?.hidePreview ? "" : item.data.lastMessage?.content || "";
+        return (p.displayName || "").toLowerCase().includes(needle) || (p.username || "").toLowerCase().includes(needle) || previewContent.toLowerCase().includes(needle);
       }
       const g = item.data;
       // 2026-12-04 1341 #9: 名前付きグループもメンバー名で絞り込めるように

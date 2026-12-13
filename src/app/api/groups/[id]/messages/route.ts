@@ -8,7 +8,7 @@ import { extractMentions } from "@/lib/mentions";
 import { dmCreateSchema } from "@/lib/validation";
 import { hasActiveTimeout } from "@/lib/timeout";
 import { encrypt } from "@/lib/dmCrypto";
-import { decryptMessages, getGroupExpiresAt, notExpiredWhere } from "@/lib/dmPrivacy";
+import { decryptMessages, notExpiredWhere } from "@/lib/dmPrivacy";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 
 const userSelect = { id: true, username: true, displayName: true, avatarUrl: true } as const;
@@ -223,12 +223,19 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   if (!content && images.length === 0 && !parsed.data.imageUrl) return NextResponse.json({ error: "内容が空です" }, { status: 400 });
 
   let safeReplyToId: string | null = null;
+  // 2026-12-13 連続スイープ 0541 #15: 返信先の送信者は下の通知判定で
+  // メンション扱いにするため、送信者 ID を保持する。
+  let replySenderId: string | null = null;
   if (replyToId) {
     // 期限切れメッセージへの返信は通さない (引用で全文が蘇るのを防ぐ)。
     const replyTarget = await prisma.groupMessage.findFirst({
       where: { id: replyToId, conversationId: params.id, AND: [notExpiredWhere()] },
     });
     if (!replyTarget) return NextResponse.json({ error: "返信先メッセージが見つかりません" }, { status: 400 });
+    // 2026-12-13 1341 #25: システムメッセージ (加入・退出等の履歴行) へは
+    // 返信できない。編集・削除・ピン・転送・リアクションは 403 なのに
+    // 返信だけ API 直叩きで素通りし、履歴行を引用できていた。
+    if (replyTarget.isSystem) return NextResponse.json({ error: "システムメッセージには返信できません" }, { status: 403 });
     // 2026-11-29 2141 #6: 返信先の送信者との間にブロック関係（双方向
     // どちらか）があれば返信できない（グループリアクションと同じ確認）。
     // 無いとブロックした相手のメッセージへ返信でき、引用がブロックした
@@ -244,30 +251,80 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     });
     if (replyBlock) return NextResponse.json({ error: "ブロック関係のため返信できません" }, { status: 403 });
     safeReplyToId = replyTarget.id;
+    replySenderId = replyTarget.senderId;
   }
 
   // 消えるメッセージ: 送信者のこのグループでの設定が > 0 なら expiresAt を付ける。
   // 本文は保存時に暗号化する (空文字は画像のみメッセージのため暗号化しない)。
   // メンション抽出と通知プレビューは暗号化前の平文で行う。
-  const expiresAt = await getGroupExpiresAt(session.user.id, params.id);
   const storedContent = content ? encrypt(content) : content;
-  const msg = await prisma.groupMessage.create({
-    // 2026-12-07 blitz #4: DM送信と同じく imageUrl を保存する。
-    // images[0] があればそちらを優先し、無ければ単体の imageUrl を使う。
-    data: { conversationId: params.id, senderId: session.user.id, content: storedContent, expiresAt, imageUrl: images[0] || parsed.data.imageUrl || null, images, replyToId: safeReplyToId },
-    include: { sender: { select: userSelect }, ...replyInclude() },
-  });
+  // 2026-12-13 連続スイープ 2141 #27: メンバー確認 (冒頭) と作成が
+  // 非原子で、キック競合で権限喪失後の送信が成立した。キック・退出・
+  // 譲渡と同じ advisory lock の Tx 内でメンバー・返信先 (実在・
+  // 非システム・期限・ブロック) を再確認してから作る。expiresAt の
+  // 設定読み取りも同じ Tx 内で行う (getGroupExpiresAt と同じ計算)。
+  let msg: any;
+  let expiresAt: Date | null = null;
+  try {
+    msg = await prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${"group-creator:" + params.id}))`;
+      const memberNow = await tx.groupMember.findUnique({
+        where: { conversationId_userId: { conversationId: params.id, userId: session.user.id } },
+        select: { disappearSeconds: true },
+      });
+      if (!memberNow) throw new Error("GROUP_SEND_FORBIDDEN");
+      if (safeReplyToId) {
+        const replyNow = await tx.groupMessage.findFirst({
+          where: { id: safeReplyToId, conversationId: params.id, AND: [notExpiredWhere()] },
+          select: { senderId: true, isSystem: true },
+        });
+        if (!replyNow) throw new Error("GROUP_SEND_REPLY_GONE");
+        if (replyNow.isSystem) throw new Error("GROUP_SEND_REPLY_SYSTEM");
+        const replyBlockNow = await tx.block.findFirst({
+          where: {
+            OR: [
+              { blockerId: session.user.id, blockedId: replyNow.senderId },
+              { blockerId: replyNow.senderId, blockedId: session.user.id },
+            ],
+          },
+          select: { id: true },
+        });
+        if (replyBlockNow) throw new Error("GROUP_SEND_REPLY_BLOCKED");
+      }
+      const seconds = memberNow.disappearSeconds ?? 0;
+      expiresAt = seconds > 0 ? new Date(Date.now() + seconds * 1000) : null;
+      return tx.groupMessage.create({
+        // 2026-12-07 blitz #4: DM送信と同じく imageUrl を保存する。
+        // images[0] があればそちらを優先し、無ければ単体の imageUrl を使う。
+        data: { conversationId: params.id, senderId: session.user.id, content: storedContent, expiresAt, imageUrl: images[0] || parsed.data.imageUrl || null, images, replyToId: safeReplyToId },
+        include: { sender: { select: userSelect }, ...replyInclude() },
+      });
+    });
+  } catch (e: any) {
+    if (e?.message === "GROUP_SEND_FORBIDDEN") return NextResponse.json({ error: "このグループのメンバーではありません" }, { status: 403 });
+    if (e?.message === "GROUP_SEND_REPLY_GONE") return NextResponse.json({ error: "返信先メッセージが見つかりません" }, { status: 400 });
+    if (e?.message === "GROUP_SEND_REPLY_SYSTEM") return NextResponse.json({ error: "システムメッセージには返信できません" }, { status: 403 });
+    if (e?.message === "GROUP_SEND_REPLY_BLOCKED") return NextResponse.json({ error: "ブロック関係のため返信できません" }, { status: 403 });
+    throw e;
+  }
 
   // グループのメンバー全員(送信者以外)へプッシュ。ただし各メンバーの通知設定(すべて/メンションのみ/オフ)に従う。
   // 以前は Socket.IO の `group:send` がそのグループ画面を開いている人にしか届かず、
   // 開いていないメンバーは新着メッセージに一切気づけなかった。
   const conversation = await prisma.groupConversation.findUnique({
     where: { id: params.id },
-    select: { name: true, members: { select: { userId: true, notifyLevel: true, user: { select: { username: true } } } } },
+    select: { name: true, members: { select: { userId: true, notifyLevel: true, screenshotProtection: true, user: { select: { username: true } } } } },
   });
   // グループDMには「全員へ通知」の特別な仕組みがないため、@everyone/@hereは通常のメンションと
   // 同一視しない(Discordのサーバーチャンネルと同じ扱いに揃える)
   const mentionedUsernames = new Set(extractMentions(content, { specialMentionsEnabled: true }));
+  // 2026-12-13 連続スイープ 0541 #15: 返信先の送信者はメンション扱いにする
+  // (チャンネル側 channelMentions.ts と同じ)。従来は本文中の @username
+  // しか見ず、「メンションのみ」設定の相手へ返信しても通知されなかった。
+  if (replySenderId && replySenderId !== session.user.id) {
+    const replySender = (conversation?.members || []).find((m) => m.userId === replySenderId);
+    if (replySender) mentionedUsernames.add(replySender.user.username.toLowerCase());
+  }
   const recipients = (conversation?.members || []).filter((m) => m.userId !== session.user.id);
   // ブロック関係のあるメンバーには通知を送らない（送信者をブロックしている／送信者にブロックされている）。
   // メンション通知も同じ除外。
@@ -322,9 +379,23 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
           recipientId: m.userId,
           type: "group_message",
           actorId: session.user.id,
+          // 2026-12-13 連続スイープ 1541 #17: actor を渡し受信者ごとのDB照会を無くす。
+          actor: msg.sender,
           entityId: params.id,
           contextLabel: conversation?.name || "グループ",
-          preview: content ? content.slice(0, 140) : null,
+          // 2026-12-13 連続スイープ 0741 #16: 消えるメッセージは
+          // プレビューに本文を入れない (期限後もバナー・Web Push に
+          // 残るため。1:1 DM の pushDmMessage と同じ定型文)。
+          // 2026-12-13 日次 低優先f: スクショ防止ON (送信者・受信者
+          // どちらか) でも DM と同じく Push 本文を定型文に差し替える。
+          preview:
+            expiresAt ||
+            m.screenshotProtection ||
+            (conversation?.members || []).some((sm) => sm.userId === session.user.id && sm.screenshotProtection)
+              ? "新しいメッセージが届きました"
+              : content
+                ? content.slice(0, 140)
+                : null,
           forceWebPush: mentionedUsernames.has(m.user.username.toLowerCase()),
         })
       )

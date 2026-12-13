@@ -9,8 +9,14 @@ import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 import { safeText } from "@/lib/validation";
 import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
 import { isRateLimited } from "@/lib/rateLimit";
+import { clearHands } from "@/lib/stageHands";
 
-// ページング用クエリの解析。未指定なら undefined (従来通り全件)。
+// ページング用クエリの解析。未指定なら undefined。
+// 2026-12-13: 未指定時の既定 take。クライアントはメンバー50人超の
+// サーバーで全メンバー取得のためクエリ無しでも呼ぶ (メンション候補・
+// 権限判定用) ため、通常のサーバーでは全件返る値にする。スレッドも同様。
+const DEFAULT_MEMBERS_TAKE = 1000;
+const DEFAULT_THREADS_TAKE = 500;
 function parsePagingParam(raw: string | null, max: number): number | undefined {
   if (raw === null) return undefined;
   const n = Number(raw);
@@ -22,8 +28,29 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
   const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  // 2026-12-13: 重い include 取得の前に 30回/分のレート制限を付ける。
+  if (isRateLimited(`server:get:${session.user.id}`, 30, 60_000)) {
+    return NextResponse.json({ error: "操作が多すぎます。少し待ってください" }, { status: 429 });
+  }
+  // 2026-12-13: メンバー確認を重い include 取得より先に行う。
+  // 非メンバーに全メンバー・全チャンネルを DB から引かせない。
+  // 404 (不存在) と 403 (非メンバー) の区別は従来通り保つため、
+  // 存在確認は軽い select で先に行う。
+  const serverMeta = await prisma.server.findUnique({
+    where: { id: params.id },
+    select: { id: true },
+  });
+  if (!serverMeta) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
+  // メンバー確認はページング窓の外で別クエリ (userId_serverId) で行う
+  // (2026-12-06 日次スイープ #1。窓の中から本人を探すと 51人目以降に
+  // 参加した正規メンバーが 403 になっていた)。
+  const me = await prisma.serverMember.findUnique({
+    where: { userId_serverId: { userId: session.user.id, serverId: params.id } },
+    include: { roles: { include: { role: true } } },
+  });
+  if (!me) return NextResponse.json({ error: "このサーバーのメンバーではありません" }, { status: 403 });
 
-  // #32: メンバー・スレッドのページング (クエリ無指定時は従来通り全件)。
+  // #32: メンバー・スレッドのページング (クエリ無指定時は既定上限まで)。
   const query = new URL(req.url).searchParams;
   const membersLimit = parsePagingParam(query.get("membersLimit"), 500);
   const membersOffset = parsePagingParam(query.get("membersOffset"), 100000);
@@ -32,8 +59,6 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
   const paginating =
     membersLimit !== undefined || membersOffset !== undefined ||
     threadsLimit !== undefined || threadsOffset !== undefined;
-  const paginatingMembers = membersLimit !== undefined || membersOffset !== undefined;
-  const paginatingThreads = threadsLimit !== undefined || threadsOffset !== undefined;
 
   const server = await prisma.server.findUnique({
     where: { id: params.id },
@@ -44,7 +69,9 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
       },
       categories: { orderBy: { position: "asc" } },
       members: {
-        ...(paginatingMembers ? { take: membersLimit, skip: membersOffset, orderBy: { joinedAt: "asc" as const } } : {}),
+        take: membersLimit ?? DEFAULT_MEMBERS_TAKE,
+        skip: membersOffset ?? 0,
+        orderBy: { joinedAt: "asc" as const },
         include: {
           user: { select: { id: true, username: true, displayName: true, avatarUrl: true, bannerUrl: true, accentColor: true, customStatus: true, avatarDecoration: true, badges: true, isAdmin: true, isBot: true, createdAt: true, bio: true } },
           roles: { include: { role: true } },
@@ -54,17 +81,6 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
     },
   });
   if (!server) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
-
-  // 2026-12-06 日次スイープ #1: メンバー確認はページング窓の外で別クエリ
-  // (userId_serverId) で行う。従来は take: membersLimit で切った窓の中から
-  // 本人を探していたため、51人目以降に参加した正規メンバーが 403 になって
-  // サーバーを一切開けなかった。窓の中身 (shapedMembers) は従来通り
-  // ページングされたまま返す（「もっと見る」の総件数・順序は不変）。
-  const me = await prisma.serverMember.findUnique({
-    where: { userId_serverId: { userId: session.user.id, serverId: params.id } },
-    include: { roles: { include: { role: true } } },
-  });
-  if (!me) return NextResponse.json({ error: "このサーバーのメンバーではありません" }, { status: 403 });
 
   const shapedMembers = server.members.map((m) => ({ ...m, roles: m.roles.map((mr) => mr.role) }));
   const isOwner = server.ownerId === session.user.id;
@@ -78,7 +94,8 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
   const threads = await prisma.channel.findMany({
     where: { serverId: params.id, threadOfId: { not: null } },
     orderBy: [{ archivedAt: "asc" }, { createdAt: "desc" }],
-    ...(paginatingThreads ? { take: threadsLimit, skip: threadsOffset } : {}),
+    take: threadsLimit ?? DEFAULT_THREADS_TAKE,
+    skip: threadsOffset ?? 0,
     include: {
       allowedRoles: true,
       allowedMembers: true,
@@ -98,8 +115,11 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
   // 概要ページで文言を分けるため、非スレッドの総数を返す（フィルタ前）。
   const totalChannels = await prisma.channel.count({ where: { serverId: params.id, threadOfId: null } });
 
-  // ページング指定時のみ総件数も返す (クライアントの「もっと見る」判定用)。
-  const totals = paginating
+  // ページング指定時と、既定上限で頭打ちになった可能性があるときは
+  // 総件数も返す (クライアントの「もっと見る」判定用)。
+  const needsTotals =
+    paginating || server.members.length >= DEFAULT_MEMBERS_TAKE || threads.length >= DEFAULT_THREADS_TAKE;
+  const totals = needsTotals
     ? {
         membersTotal: await prisma.serverMember.count({ where: { serverId: params.id } }),
         threadsTotal: await prisma.channel.count({ where: { serverId: params.id, threadOfId: { not: null } } }),
@@ -276,7 +296,25 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
   // 削除前にメンバーを控えておき、全員のサーバーレールから消す(以前はオーナーにしか通知されず、
   // 他のメンバーは再読み込みするまで削除済みサーバーが残り、開くとエラーになっていた)
   const memberIds = (await prisma.serverMember.findMany({ where: { serverId: params.id }, select: { userId: true } })).map((m) => m.userId);
+  // 2026-12-13 1341 #4: 削除前にボイス／ステージチャンネルを控える。
+  // 従来は server:deleted 送信のみで、参加中のボイス通話・voice-list:
+  // 購読がサーバー削除後も無期限に続いた (チャンネル削除は追い出し済み)。
+  const voiceChannelIds = (await prisma.channel.findMany({
+    where: { serverId: params.id, type: { in: ["voice", "stage"] } },
+    select: { id: true },
+  })).map((c) => c.id);
   await prisma.server.delete({ where: { id: params.id } });
+  // 2026-12-13 1341 #4: チャンネル削除と同じ追い出し＋購読掃除
+  // (_evictVoiceChannel が voice-list: / channel: / voice: 部屋も外す)。
+  // StageSpeaker はリレーションが無くカスケードしないため明示的に消し、
+  // 挙手も掃除する。削除後に呼ぶことで再 join の墓標も立つ。
+  for (const channelId of voiceChannelIds) {
+    (global as any)._evictVoiceChannel?.(channelId);
+    clearHands(channelId);
+  }
+  if (voiceChannelIds.length > 0) {
+    await prisma.stageSpeaker.deleteMany({ where: { channelId: { in: voiceChannelIds } } }).catch(() => null);
+  }
   // 2026-11-22 2341 #10: 削除したサーバーのチャンネルメンション通知と
   // メンション未読状態を掃除する。Notification.serverId はリレーションが
   // ないただの String のためカスケードせず、残ると未読バッジの幽霊カウント

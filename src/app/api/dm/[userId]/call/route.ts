@@ -54,6 +54,12 @@ export async function POST(req: Request, context: { params: Promise<{ userId: st
     }),
   ]);
   if (calleeMutedCaller || calleeNotifySetting?.level === "none") {
+    // 2026-12-13 連続スイープ 0541 #30: ミュート相手への発信は通常の
+    // 5回/分制限 (下のトランザクション内) の前に return していたため、
+    // 相手を変えれば不在着信ログを制限なく作れた。同じバケットで制限する。
+    if (isRateLimited(`dm-call:${session.user.id}`, 5, 60_000)) {
+      return NextResponse.json({ error: "通話を開始できませんでした" }, { status: 403 });
+    }
     // 同じペアの不在着信ログが 60 秒以内にあれば作り直さない
     // （403 の連打で不在着信ログが増え続けるのを防ぐ）。
     const recentMissed = await prisma.dMCallLog.findFirst({
@@ -181,8 +187,35 @@ export async function POST(req: Request, context: { params: Promise<{ userId: st
   // 2026-11-19: fromName も載せる。着信側は dm:call-log (start) を
   // call:incoming のフォールバック経路でバナー表示するため、名前が無いと
   // 「通話」だけの無名バナーになってしまう (PATCH 側は既に載せている)。
-  const callerForPush = await prisma.user.findUnique({ where: { id: session.user.id }, select: { displayName: true } });
-  pushDmCallUpdate({ fromId: session.user.id, toId: target.id, callId: log.id, phase: "start", status: "ringing", video, fromName: callerForPush?.displayName ?? null });
+  // 2026-12-13 連続スイープ 2141 #38: 発信者がボイス参加中 (別タブ・
+  // API 直叩き) のまま発信すると、socket 側 call:invite は在籍中発信を
+  // 捨てるのに start プッシュだけ相手に届き、応答しても空部屋の
+  // ゴースト着信になる。POST 時点でボイス在籍中なら start プッシュ
+  // だけ抑止する (ログ作成・レスポンスは従来どおり。正規フローは
+  // POST 後にボイスを抜けてから invite するため、着信は invite 経由で
+  // 正常に鳴る)。在籍情報は server.js が global._voiceRooms に公開して
+  // いる Map (channelId -> socketId -> { userId }) を全部屋走査する
+  // (groups/active-calls・voiceRooms.ts と同じ経路)。global が無い環境
+  // (next dev 単体) では判定できないため従来どおり送る。
+  const voiceRooms = (globalThis as any)._voiceRooms as
+    | Map<string, Map<string, { userId: string }>>
+    | undefined;
+  let callerInVoice = false;
+  if (voiceRooms) {
+    for (const room of voiceRooms.values()) {
+      for (const participant of room.values()) {
+        if (participant?.userId === session.user.id) {
+          callerInVoice = true;
+          break;
+        }
+      }
+      if (callerInVoice) break;
+    }
+  }
+  if (!callerInVoice) {
+    const callerForPush = await prisma.user.findUnique({ where: { id: session.user.id }, select: { displayName: true } });
+    pushDmCallUpdate({ fromId: session.user.id, toId: target.id, callId: log.id, phase: "start", status: "ringing", video, fromName: callerForPush?.displayName ?? null });
+  }
   return NextResponse.json({ ok: true, video, callId: log.id });
 }
 
@@ -293,11 +326,18 @@ export async function PATCH(req: Request, context: { params: Promise<{ userId: s
     // 終了済み・missed／declined／failed／cancelled を後から「応答済み」
     // (completed) に書き換えられないようにする。
     if (record.status !== "ringing") return NextResponse.json({ error: "この通話はもう応答できません" }, { status: 409 });
+    // 2026-12-13 連続スイープ 2141 #40: ringing の鮮度チェック。
+    // 掃除 (90秒超・1分ごと) までの最大約150秒間、陳腐化 ringing への
+    // API 直叩き answer で誰もいない completed 化ができ、未終了
+    // completed が次回発信を最大24時間塞いでいた。POST 側の再利用条件
+    // と同じ startedAt > now-90s を要求する。
+    const ringingCutoff = new Date(Date.now() - 90 * 1000);
+    if (record.startedAt <= ringingCutoff) return NextResponse.json({ error: "この通話はもう応答できません" }, { status: 409 });
     // 2026-12-12 連続スイープ 2141 DM #17: 確認と更新の間に end が
     // 並走すると、終了済みログを completed へ上書きできた。ringing
     // 条件付き更新にし、0件なら 409（プッシュも送らない）。
     const answered = await prisma.dMCallLog.updateMany({
-      where: { id: record.id, status: "ringing" },
+      where: { id: record.id, status: "ringing", startedAt: { gt: ringingCutoff } },
       data: { answeredAt: new Date(), status: "completed" },
     });
     if (answered.count === 0) return NextResponse.json({ error: "この通話はもう応答できません" }, { status: 409 });
@@ -317,13 +357,22 @@ export async function PATCH(req: Request, context: { params: Promise<{ userId: s
     for (let attempt = 0; attempt < 2 && !ended; attempt++) {
       const endable = current.status === "ringing" || (current.status === "completed" && !current.endedAt);
       if (!endable) return NextResponse.json({ error: "この通話は既に終了しています" }, { status: 409 });
-      resolvedStatus = finalStatus;
-      // 2026-11-22 1341 #4: 着信側が一度も応答していないまま通話が終わった場合は
-      // 「不在着信」として残す。従来は発信者 (from) が PATCH したときだけ変換し、
-      // 着信側が call:peer-left で handleEnd("completed") した場合は completed の
-      // ままだった（発信側がタブを閉じると着信側に不在着信バッジが付かない）。
-      // declined / failed はそのまま残す。
-      if (!current.answeredAt && (finalStatus === "completed" || finalStatus === "cancelled")) {
+      // 2026-12-13 連続スイープ 0541 #30: 最終ステータスはクライアント
+      // 申告をそのまま信じず、応答有無と終了した側からサーバーで決める。
+      // 従来は当事者が declined / missed / failed / completed を自由に
+      // 偽装できた (通話後に「拒否」へ、未応答を「完了」へ等)。
+      // - 応答済み: 常に completed
+      // - 未応答で着信側が declined: declined (拒否は着信側だけが宣言できる)
+      // - 未応答で発信側が failed: failed (マイク拒否等の開始失敗)
+      // - それ以外の未応答終了: missed (不在着信。2026-11-22 1341 #4 の
+      //   completed / cancelled → missed 変換を含む)
+      if (current.answeredAt) {
+        resolvedStatus = "completed";
+      } else if (meId === current.toId && finalStatus === "declined") {
+        resolvedStatus = "declined";
+      } else if (meId === current.fromId && finalStatus === "failed") {
+        resolvedStatus = "failed";
+      } else {
         resolvedStatus = "missed";
       }
       // durationSec はクライアント申告を信用しない。サーバー側で answeredAt

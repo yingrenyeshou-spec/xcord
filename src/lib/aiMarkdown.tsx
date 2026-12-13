@@ -93,6 +93,38 @@ function nextHeadingId(
   return count === 1 ? base : `${base}-${count}`;
 }
 
+// 見出し行の線形パース (2026-12-13 連続スイープ: 見出し regex の三次式 ReDoS 対策)。
+// 旧 /^(#{1,6})\s+(.+?)\s*#*\s*$/ は「# a」+ 空白1600字 +「b」のような行で
+// バックトラックが三次式になり数秒止まった (実測 1705ms)。同じ解釈を
+// 手続き型で再現する: 先頭の # (1〜6個) + 空白の後に本文が続き、末尾の
+// 「空白* #* 空白*」は見出し記号として落とす (本文は最短 = 末尾記号は最長)。
+// 旧 regex との一致は通常ケース49件 + 小アルファベット全数97,656件で確認済み。
+const HEADING_WS_RE = /\s/;
+function parseHeadingLine(line: string): { level: number; text: string } | null {
+  let level = 0;
+  while (level < line.length && line[level] === "#") level++;
+  if (level === 0 || level > 6) return null;
+  if (level >= line.length || !HEADING_WS_RE.test(line[level])) return null;
+  let start = level;
+  while (start < line.length && HEADING_WS_RE.test(line[start])) start++;
+  if (start === line.length) {
+    // # の後が空白だけ: 旧 regex は \s+ を1字戻して最後の空白を本文にする
+    // ("# " は不一致、"#  " は本文 " ")。その挙動をそのまま残す。
+    if (line.length - level < 2) return null;
+    return { level, text: line[line.length - 1] };
+  }
+  // 末尾の「空白* #* 空白*」を後ろから線形に剥がす。
+  let end = line.length;
+  while (end > start && HEADING_WS_RE.test(line[end - 1])) end--;
+  while (end > start && line[end - 1] === "#") end--;
+  while (end > start && HEADING_WS_RE.test(line[end - 1])) end--;
+  if (end === start) end = start + 1; // 本文は最低1字 ("# ##" の本文は "#")
+  const text = line.slice(start, end);
+  // 旧 regex の . は行終端文字 (U+2028 等) を跨げないため、本文に含む行は不一致。
+  if (/[\n\r\u2028\u2029]/.test(text)) return null;
+  return { level, text };
+}
+
 // 目次用: Markdown文字列から見出し一覧を抜き出す (wiki改善第1波)。
 // renderAiMarkdown と同じ slug 化・重複採番規則を使うため、返る id は
 // 描画される見出しの id と一致する (引用内・フェンス内の見出しを除く)。
@@ -109,10 +141,10 @@ export function extractMarkdownHeadings(
       continue;
     }
     if (inFence) continue;
-    const m = /^(#{1,6})\s+(.+?)\s*#*\s*$/.exec(line);
+    const m = parseHeadingLine(line);
     if (!m) continue;
-    const text = stripAiMarkdown(m[2]);
-    out.push({ level: m[1].length, text, id: nextHeadingId(text, state) });
+    const text = stripAiMarkdown(m.text);
+    out.push({ level: m.level, text, id: nextHeadingId(text, state) });
   }
   return out;
 }
@@ -122,6 +154,11 @@ const MAX_LINK_LENGTH = 2048;
 function isSafeLink(href: string): boolean {
   const h = href.trim();
   if (!h || h.length > MAX_LINK_LENGTH) return false;
+  // 2026-12-13 連続スイープ: /\evil.example や /\t/evil.example は
+  // ブラウザの URL 解釈で //evil.example (プロトコル相対) になり得るため、
+  // 空白・バックスラッシュを含む href は相対・絶対を問わず弾く
+  // (正規の URL は %20 等にエンコードされている)。
+  if (/[\s\\]/.test(h)) return false;
   // 2026-12-11 連続スイープ 1741 #5: https://xcord.com@evil.example/ の
   // ような userinfo 付き URL を弾く (safeHref と同じ判定)。表示テキストと
   // 実際のホストが食い違うフィッシングを防ぐ。
@@ -371,16 +408,74 @@ function renderInlineNodes(nodes: InlineNode[], keyPrefix: string): ReactNode[] 
 // プレビュー表示用: Markdown記法を外して素のテキストにする。
 // ツール実行結果の4行プレビューなど、Markdown描画しない場所で使う。
 // (** がそのまま見えるのを防ぐ。リンクは表示テキストだけ残す。)
+// 2026-12-13 連続スイープ 0141 #7: 画像/リンク除去の線形走査。
+// 従来の /!\[([^\]]*)\]\([^)]*\)/g 等は `![` の繰り返しで二次式
+// になり、Wiki 本文上限5万字の見出し1行で閲覧タブが数秒止まった。
+// 正規表現と同じ意味 (alt/表示テキストに ] を含まない、URL に ) を
+// 含まない) で indexOf 走査する。`]` の次が `(` でない場合は、その
+// `]` より前の `[` はどれも一致しないため一括で読み飛ばす。
+function stripMdLinks(text: string): string {
+  let out = "";
+  let i = 0;
+  const n = text.length;
+  while (i < n) {
+    const open = text.indexOf("[", i);
+    if (open === -1) break;
+    const close = text.indexOf("]", open + 1);
+    if (close === -1) break;
+    if (text[close + 1] !== "(") {
+      out += text.slice(i, close + 1);
+      i = close + 1;
+      continue;
+    }
+    const paren = text.indexOf(")", close + 2);
+    if (paren === -1) break;
+    const start = open > i && text[open - 1] === "!" ? open - 1 : open;
+    out += text.slice(i, start);
+    out += text.slice(open + 1, close);
+    i = paren + 1;
+  }
+  return out + text.slice(i);
+}
+
+// 斜体 *...* の除去 (2026-12-13 連続スイープ: 二次式 ReDoS 対策)。
+// 旧 /\*([^*]*[\p{L}][^*]*)\*/gu は閉じ * のない「*」+文字5万字で
+// バックトラックが二次式になり数秒止まった (実測 2771ms)。
+// 中身に * を含めない以上、閉じは次の * に限られるため indexOf 走査で
+// 同じ意味を線形に再現する (中身に文字を含むものだけ外す。2*3 のような
+// 式は残す)。旧 regex との一致は通常ケース24件 + 全数97,656件で確認済み。
+function stripItalicStars(text: string): string {
+  const parts: string[] = [];
+  let i = 0;
+  const n = text.length;
+  while (i < n) {
+    const open = text.indexOf("*", i);
+    if (open === -1) break;
+    const close = text.indexOf("*", open + 1);
+    if (close === -1) break;
+    const content = text.slice(open + 1, close);
+    if (/[\p{L}]/u.test(content)) {
+      parts.push(text.slice(i, open), content);
+      i = close + 1;
+    } else {
+      // この * では一致しない。次に開きになり得るのは閉じ位置の * だけ
+      // (中身に * は無い) なので、そこまでを素通しして再開する。
+      parts.push(text.slice(i, close));
+      i = close;
+    }
+  }
+  parts.push(text.slice(i));
+  return parts.join("");
+}
+
 export function stripAiMarkdown(text: string): string {
-  return text
-    .replace(/```[a-zA-Z0-9_+-]*\n?/g, "")
-    .replace(/```/g, "")
-    .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
-    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
-    .replace(/(\*\*|__)(.*?)\1/g, "$2")
-    .replace(/~~(.*?)~~/g, "$1")
-    // 斜体 *...* (中身に文字を含むものだけ。2*3 のような式は残す)
-    .replace(/\*([^*]*[\p{L}][^*]*)\*/gu, "$1")
+  return stripItalicStars(
+    stripMdLinks(text)
+      .replace(/```[a-zA-Z0-9_+-]*\n?/g, "")
+      .replace(/```/g, "")
+      .replace(/(\*\*|__)(.*?)\1/g, "$2")
+      .replace(/~~(.*?)~~/g, "$1")
+  )
     // 斜体 _..._ (前後が空白・括弧・文頭/文末のものだけ。snake_case は残す)
     .replace(/(^|[\s(「『（])_([^_\n]+)_(?=$|[\s)。.！？!?,。、」』）])/g, "$1$2")
     .replace(/`([^`]*)`/g, "$1")
@@ -601,13 +696,13 @@ export function renderAiMarkdown(content: string, depth = 0): ReactNode {
       i++;
       continue;
     }
-    const heading = /^(#{1,6})\s+(.+?)\s*#*\s*$/.exec(line);
+    const heading = parseHeadingLine(line);
     if (heading) {
-      const level = heading[1].length;
+      const level = heading.level;
       // 見出し id は extractMarkdownHeadings と同じ規則で採番する
       // (2026-12-11 wiki改善第1波: 目次用)。
-      const id = nextHeadingId(stripAiMarkdown(heading[2]), articleHeadingState);
-      const children = renderInlineNodes(parseInline(heading[2]), nextKey());
+      const id = nextHeadingId(stripAiMarkdown(heading.text), articleHeadingState);
+      const children = renderInlineNodes(parseInline(heading.text), nextKey());
       if (level === 1) {
         blocks.push(
           <h1 key={nextKey()} id={id} className="text-xl font-bold mt-3 mb-1.5 leading-6">

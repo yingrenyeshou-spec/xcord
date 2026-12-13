@@ -3,7 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
-import { pushGroupMemberRemoved, pushGroupMessage, pushGroupUpdated, pushNotification, pushUnreadChanged } from "@/lib/realtimeNotify";
+import { notifyNotificationsRemoved, pushGroupMemberRemoved, pushGroupMessage, pushGroupUpdated, pushNotification, pushUnreadChanged } from "@/lib/realtimeNotify";
 import { encrypt } from "@/lib/dmCrypto";
 import { decryptMessage } from "@/lib/dmPrivacy";
 import { isRateLimited } from "@/lib/rateLimit";
@@ -125,7 +125,10 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   // 管理人かどうかは GroupMember.isAdmin、オーナーは creatorId で見る
   // (作成時にオーナーは isAdmin=true だが、譲渡で creatorId が移った後継者は
   // isAdmin ではない場合があるため両方を見る)。
-  if (typeof body.name === "string" || typeof body.iconUrl === "string") {
+  // 2026-12-13 連続スイープ 0541 #13: name / iconUrl の null (削除) も
+  // 変更として扱い、権限確認の対象にする (従来は string のときだけで、
+  // null は無視されて名前・アイコンを消せなかった)。
+  if (typeof body.name === "string" || typeof body.iconUrl === "string" || body.name === null || body.iconUrl === null) {
     const [member, conversation] = await Promise.all([
       prisma.groupMember.findUnique({
         where: { conversationId_userId: { conversationId: params.id, userId: session.user.id } },
@@ -146,6 +149,8 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
       return NextResponse.json({ error: "グループ名に制御文字は使用できません" }, { status: 400 });
     }
     data.name = nameRaw || null;
+  } else if (body.name === null) {
+    data.name = null;
   }
   // B1 (2026-11-21 01:41 #5): グループアイコンも投稿画像と同じ allowlist で弾く。
   // safeHref + https だけだと任意ホストが通り、グループアイコンが
@@ -156,6 +161,8 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
       return NextResponse.json({ error: "グループアイコンはアップロードした画像を指定してください" }, { status: 400 });
     }
     data.iconUrl = iconUrl || null;
+  } else if (body.iconUrl === null) {
+    data.iconUrl = null;
   }
   if (typeof body.onlyAdminsInvite === "boolean") {
     const conversation = await prisma.groupConversation.findUnique({
@@ -359,13 +366,19 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
   // 2026-11-22 0741 #9: 退出した本人の、このグループへの招待／任命／解任
   // 行はもう開けないため消す。グループ自体が削除された場合は全員分の
   // 同種の行を消す（削除済みグループへのデッドリンク防止）。
-  await prisma.notification.deleteMany({
-    where: {
-      type: { in: ["group_invite", "group_admin_promoted", "group_admin_demoted", "group_owner_transferred", "group_call_started", "group_call_ended"]},
-      entityId: params.id,
-      ...(result.deletedGroup ? {} : { recipientId: session.user.id }),
-    },
-  });
+  const removedGroupNotifWhere = {
+    type: { in: ["group_invite", "group_admin_promoted", "group_admin_demoted", "group_owner_transferred", "group_call_started", "group_call_ended"] },
+    entityId: params.id,
+    ...(result.deletedGroup ? {} : { recipientId: session.user.id }),
+  };
+  const removedGroupNotifRows = await prisma.notification
+    .findMany({ where: removedGroupNotifWhere, select: { recipientId: true } })
+    .catch(() => [] as { recipientId: string }[]);
+  const removedGroupNotifs = await prisma.notification.deleteMany({ where: removedGroupNotifWhere });
+  // 2026-12-13 連続スイープ 1541 #16: ベルキャッシュ・他端末も更新する。
+  if (removedGroupNotifs.count > 0) {
+    notifyNotificationsRemoved(removedGroupNotifRows.map((r) => r.recipientId));
+  }
   // 2026-11-23 2141 #11: オーナー自動譲渡のとき新オーナーへ通知を送る。
   // 従来は group:updated の無言の更新だけで、後継者は自分がオーナーに
   // なったことに気付かなかった。任命／解任と同じ方式 (DB行＋プッシュ、
@@ -373,7 +386,12 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
   if (result.successorId) {
     const successorId = result.successorId;
     const excluded = await getNotifyExcludedRecipientIds(session.user.id, [successorId]);
-    if (!excluded.has(successorId) && (await shouldNotify(successorId, "group_owner_transferred"))) {
+    // 2026-12-13 連続スイープ 1541 #13: グループ内ミュート (notifyLevel "none") を見る。
+    const successorMember = await prisma.groupMember.findUnique({
+      where: { conversationId_userId: { conversationId: params.id, userId: successorId } },
+      select: { notifyLevel: true },
+    });
+    if (successorMember?.notifyLevel !== "none" && !excluded.has(successorId) && (await shouldNotify(successorId, "group_owner_transferred"))) {
       prisma.notification.create({
         data: {
           type: "group_owner_transferred",
@@ -417,7 +435,7 @@ export async function DELETE(_: Request, context: { params: Promise<{ id: string
   }
   // 2026-12-07 連続スイープ 0541 #8: 退出で通話部屋が空になった場合、
   // 終了通知を出す (キックと同じく pushGroupMemberRemoved の完了後に判定)。
-  void pushGroupMemberRemoved(params.id, session.user.id)
+  void pushGroupMemberRemoved(params.id, session.user.id, "left")
     .then(() => (global as any)._notifyGroupCallEndedIfEmpty?.(params.id))
     .catch(() => {});
   return NextResponse.json({ ok: true });

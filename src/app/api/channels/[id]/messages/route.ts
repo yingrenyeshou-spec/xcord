@@ -16,6 +16,7 @@ import { checkVerificationLevel, findBlockedWord } from "@/lib/serverSafety";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 import { getAttachmentKind } from "@/lib/attachments";
 import { parseQuery } from "@/lib/messageSearchQuery";
+import { getExcludedAuthorIds } from "@/lib/postAccess";
 
 const forwardedFromInclude = {
   forwardedFrom: {
@@ -72,6 +73,12 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
   const params = await context.params;
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "未認証" }, { status: 401 });
+  // 2026-12-13: 検索分岐だけにあった 30回/分を GET 全体に広げる。
+  // 通常履歴・around も include 付きの重い取得のため、メンバー確認の
+  // DB 照会より前に弾く。検索分岐の専用バケットはそのまま残す。
+  if (isRateLimited(`channel-msg-get:${session.user.id}`, 30, 60_000)) {
+    return NextResponse.json({ error: "操作が多すぎます。少し待ってください" }, { status: 429 });
+  }
   const access = await ensureMember(params.id, session.user.id);
   if (!access.ok) return NextResponse.json({ error: "このチャンネルへのアクセス権がありません" }, { status: 403 });
 
@@ -107,9 +114,10 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
     if (isRateLimited(`channel-msg-search:${session.user.id}`, 30, 60_000)) {
       return NextResponse.json({ error: "検索が多すぎます。少し待ってください" }, { status: 429 });
     }
-    // サーバー横断検索と同じく、ブロックしたユーザーのメッセージは除外する。
-    const blocks = await prisma.block.findMany({ where: { blockerId: session.user.id }, select: { blockedId: true } });
-    const blockedIds = blocks.map((b) => b.blockedId);
+    // 2026-12-13 連続スイープ 0741 #36: 除外は双方向ブロック＋ミュート
+    // (getExcludedAuthorIds。サーバー横断検索・投稿検索と同じ)。従来は
+    // 自分がブロックした相手だけで、被ブロック／ミュート相手が残っていた。
+    const blockedIds = Array.from(await getExcludedAuthorIds(session.user.id));
     // 2026-12-12 日次 検索 #5: DM・グループと同じ共通 parseQuery に寄せる。
     // 従来のローカルパーサーは from:/has:image|video|file|link と
     // 「画像／動画／ファイル」語しか扱わず、since:/until:/before:/after:/
@@ -119,34 +127,38 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
     // parseQuery の text に残るため、ここで has: と同じ扱いに寄せる。
     const parsed = parseQuery(q);
     if (parsed.error) return NextResponse.json({ error: parsed.error }, { status: 400 });
-    let searchText: string | null = parsed.text;
+    let searchTerms: string[] = parsed.text;
     const fromName: string | null = parsed.from;
     let hasKind: string | null = parsed.has ?? null;
     const since: Date | null = parsed.since;
     const until: Date | null = parsed.until;
-    if (!searchText && !fromName && !hasKind && !since && !until) {
-      return NextResponse.json({ results: [], hasMore: false });
+    if (searchTerms.length === 0 && !fromName && !hasKind && !since && !until) {
+      return NextResponse.json({ results: [], hasMore: false, nextCursorCreatedAt: null, nextCursorId: null });
     }
     // 2026-12-08 日次 #20: 「画像」「動画」「ファイル」だけの検索語も
     // has: 演算子と同じ扱いにし、本文のない添付だけのメッセージに届くようにする。
     // 2026-12-12 日次 検索 #5: 「ボイス」「音声」語も has:voice と同じ扱いにする
     // （DM・グループと同型。ボイスは #voice 付き URL で保存される）。
-    if (searchText && !hasKind) {
+    if (searchTerms.length > 0 && !hasKind) {
       const textParts: string[] = [];
-      for (const t of searchText.split(/\s+/).filter(Boolean)) {
+      for (const t of searchTerms) {
         if (/^(画像|写真|添付|イメージ|images?|photos?|pics?)$/i.test(t)) { hasKind = "image"; continue; }
         if (/^(動画|ビデオ|videos?)$/i.test(t)) { hasKind = "video"; continue; }
         if (/^(ファイル|files?)$/i.test(t)) { hasKind = "file"; continue; }
         if (/^(ボイス|音声|voice|audio)$/i.test(t)) { hasKind = "voice"; continue; }
         textParts.push(t);
       }
-      searchText = textParts.join(" ") || null;
+      searchTerms = textParts;
     }
     // DM・グループ・サーバー検索と同型: from: のユーザーが存在しない
     // ときは 400 で知らせる（従来は無言で 0 件になっていた）。
     if (fromName) {
       const fromExists = await prisma.user.findFirst({
         where: {
+          // 2026-12-13 連続スイープ 0741 #36: 存在確認にも除外集合を
+          // 当てる。除外相手だけに当たる場合は不存在と同じ 400 にし、
+          // 存在確認のオラクルにしない (投稿検索 2341 #39 と同じ)。
+          ...(blockedIds.length > 0 ? { id: { notIn: blockedIds } } : {}),
           OR: [
             { username: { contains: fromName, mode: "insensitive" } },
             { displayName: { contains: fromName, mode: "insensitive" } },
@@ -171,7 +183,11 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
     const messages = await prisma.channelMessage.findMany({
       where: {
         channelId: params.id,
-        ...(searchText ? { content: { contains: searchText, mode: "insensitive" } } : {}),
+        // 2026-12-13 連続スイープ 1541 #66: 各キーワードを AND で判定
+        // (従来は空白結合のフレーズ一致)。
+        ...(searchTerms.length > 0
+          ? { AND: searchTerms.map((t) => ({ content: { contains: t, mode: "insensitive" as const } })) }
+          : {}),
         ...(fromName
           ? { user: { OR: [{ username: { contains: fromName, mode: "insensitive" } }, { displayName: { contains: fromName, mode: "insensitive" } }] } }
           : {}),
@@ -197,12 +213,28 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
       },
     });
     const filtered = hasKind ? messages.filter(hasFilter) : messages;
-    // 2026-12-09 連続スイープ 0741 #6: グループ検索（2341 #27）と同じく、
-    // 窓いっぱいの 200件の中にちょうど 50件の一致があると、窓より古い一致が
-    // まだある可能性があるのに hasMore が false になった。窓が満杯かつ一致が
-    // 50件以上なら続きがあるとみなす。has: 無し時は take: 51 のため
-    // messages.length >= 200 は常に false で従来式と等価。
-    return NextResponse.json({ results: filtered.slice(0, 50), hasMore: filtered.length > 50 || (messages.length >= 200 && filtered.length >= 50) });
+    // 2026-12-13 連続スイープ 1541 #63: 返信先・転送元プレビューは作者
+    // 除外を通っていなかった。検索結果本体から除外した相手の本文が
+    // プレビュー経由で漏れるため、返却前に作者が除外集合なら null 化する。
+    const excludedIdSet = new Set(blockedIds);
+    for (const m of filtered as any[]) {
+      if (m.replyTo?.user?.id && excludedIdSet.has(m.replyTo.user.id)) m.replyTo = null;
+      if (m.forwardedFrom?.user?.id && excludedIdSet.has(m.forwardedFrom.user.id)) m.forwardedFrom = null;
+    }
+    // 2026-12-13 連続スイープ 0741 #31: 窓200件が満杯なら一致が50件未満
+    // (0件含む) でも hasMore=true とし、次窓のカーソル (窓末尾) を返す
+    // (グループ／DM／サーバー横断検索と同じ)。従来は一致50件未満だと
+    // 窓より古い一致へ辿れなかった。has: 無し時は take: 51 のため
+    // messages.length >= 200 は常に false で従来式と等価。一致が50件を
+    // 超える場合は取りこぼし防止に最後に返した一致をカーソルにする。
+    const results = filtered.slice(0, 50);
+    const nextCursorRow = filtered.length > 50 ? results[results.length - 1] : messages[messages.length - 1];
+    return NextResponse.json({
+      results,
+      hasMore: filtered.length > 50 || messages.length >= 200,
+      nextCursorCreatedAt: nextCursorRow ? new Date(nextCursorRow.createdAt).toISOString() : null,
+      nextCursorId: nextCursorRow ? nextCursorRow.id : null,
+    });
   }
 
   // B-36: around — 指定メッセージを含む前後 12 件＋対象（計 25 件）。
@@ -462,15 +494,18 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   const notifiableIds = await filterNotifiable(unblockedIds, "mention");
   // チャンネルをミュート中／通知レベル「なし」のメンバーにはメンション通知を送らない
   // （read-states の未読・メンション非表示と同じ判定: muted または notifyLevel=none）。
-  let mentionedTargets = notifiableIds.map((id) => ({ id }));
+  // 2026-12-13 連続スイープ 0741 #17: サーバー／チャンネルミュート・
+  // notifyLevel "none" の人も宛先から外さない。Notification 行と
+  // MentionReadState (赤バッジ) は作り、バナー・Web Push だけ
+  // silent で止める (read-states の「ミュートしても赤バッジは残す」
+  // と整合。従来は行自体が無く解除後も過去メンションが出なかった)。
+  let mentionedTargets = notifiableIds.map((id) => ({ id, silent: false }));
   if (notifiableIds.length > 0) {
-    // 2026-11-28 0741 #1: サーバー全体のミュート / notifyLevel "none" の
-    // 人にはメンションのプッシュも送らない (赤バッジ自体は残す。
-    // 判定は channelNotify の effectiveLevel で 3 箇所共有)。
     const levels = await getChannelNotifyLevels(notifiableIds, params.id, access.serverId);
-    mentionedTargets = notifiableIds
-      .filter((id) => canPushMention(levels.get(id) ?? { muted: false, level: "all" }))
-      .map((id) => ({ id }));
+    mentionedTargets = notifiableIds.map((id) => ({
+      id,
+      silent: !canPushMention(levels.get(id) ?? { muted: false, level: "all" }),
+    }));
   }
   // 2026-11-23 RT-P1-6: actor はメンション通知と平文通知の両方で使うため
   // ここで定義する (従来はメンション分岐の中だけにあった)。
@@ -533,6 +568,7 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
             messageId: msg.id,
             contextLabel,
             preview,
+            silent: u.silent,
           })
         )
       );

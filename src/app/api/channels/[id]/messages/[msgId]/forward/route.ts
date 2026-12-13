@@ -133,6 +133,15 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   if (target.archivedAt) {
     return NextResponse.json({ error: "このスレッドはアーカイブされています" }, { status: 403 });
   }
+  // 2026-12-13 日次 #8: 通常送信 (messages/route.ts) と同じく、フォーラム
+  // 親チャンネルへの直投稿と、お知らせチャンネルへの権限なし投稿を転送でも
+  // 禁止する (従来は転送で両方迂回できた)。
+  if (target.type === "forum") {
+    return NextResponse.json({ error: "フォーラムチャンネルには直接投稿できません" }, { status: 400 });
+  }
+  if (target.isAnnouncement && !hasServerPermission("MANAGE_MESSAGES", { isOwner, roles })) {
+    return NextResponse.json({ error: "お知らせチャンネルには管理者のみ投稿できます" }, { status: 403 });
+  }
   // B-52: チャンネルごとの送信上書き（拒否されると投稿できない）。
   if (!canSendInChannel(
     { allowedRoles: target.allowedRoles, allowedMembers: target.allowedMembers },
@@ -257,12 +266,16 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   // 従来は notifiableIds をそのまま使い、ミュートを無視していた。
   // 2026-11-28 0741 #1: サーバー全体のミュート / notifyLevel も同じく
   // 弾く (判定は channelNotify の effectiveLevel で通常送信と共有)。
-  let mentionedTargets = notifiableIds.map((id) => ({ id }));
+  // 2026-12-13 連続スイープ 0741 #17: 通常送信と同じく、ミュート・
+  // notifyLevel "none" の人も行と赤バッジは作りバナー・Web Push
+  // だけ silent で止める。
+  let mentionedTargets = notifiableIds.map((id) => ({ id, silent: false }));
   if (notifiableIds.length > 0) {
     const levels = await getChannelNotifyLevels(notifiableIds, targetChannelId, target.serverId);
-    mentionedTargets = notifiableIds
-      .filter((id) => canPushMention(levels.get(id) ?? { muted: false, level: "all" }))
-      .map((id) => ({ id }));
+    mentionedTargets = notifiableIds.map((id) => ({
+      id,
+      silent: !canPushMention(levels.get(id) ?? { muted: false, level: "all" }),
+    }));
   }
   const actor = {
     id: msg.user.id,
@@ -320,6 +333,7 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
             messageId: msg.id,
             contextLabel,
             preview,
+            silent: u.silent,
           })
         )
       );
@@ -336,9 +350,11 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     const levels = await getChannelNotifyLevels(plainTargets, targetChannelId, target.serverId);
     plainTargets = plainTargets.filter((id) => canPushPlain(levels.get(id) ?? { muted: false, level: "all" }));
   }
-  if (plainTargets.length > 0) {
+  // 2026-12-13 連続スイープ 1541 #17: 平文ファンアウトも100件チャンク化する。
+  for (let ci = 0; ci < plainTargets.length; ci += 100) {
+    const chunk = plainTargets.slice(ci, ci + 100);
     await Promise.all(
-      plainTargets.map((id) =>
+      chunk.map((id) =>
         pushNotification({
           recipientId: id,
           type: "channel_message",

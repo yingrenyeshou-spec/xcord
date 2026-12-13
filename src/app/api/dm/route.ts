@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { declinedHiddenPartnerIds, pendingRequestSenderIds } from "@/lib/dmRequests";
+import { cancelledHiddenPartnerIds, declinedHiddenPartnerIds, incomingDmHiddenBefore, pendingRequestSenderIds } from "@/lib/dmRequests";
 import { decryptMessage, notExpiredWhere } from "@/lib/dmPrivacy";
 import { isRateLimited } from "@/lib/rateLimit";
 
@@ -135,10 +135,27 @@ export async function GET() {
   // が除外するため、ここでは却下だけが残っている相手だけが弾かれる）。
   const declinedHidden = await declinedHiddenPartnerIds(uid);
   const declinedHiddenSet = new Set(declinedHidden);
+  // 2026-12-13 1341 #3: 取り消された側はフォロー中でも一覧に出さない
+  // (却下のフォロー例外を取消には適用しない)。取り消した送信者本人は
+  // ここに入らないため自分の会話として残る。
+  const cancelledHiddenSet = new Set(await cancelledHiddenPartnerIds(uid));
+  // 2026-12-13 1341 #3: 再申請・承認後も取消・却下前の相手の分は
+  // プレビュー・未読数に出さない。
+  const hiddenBeforeByPartner = await incomingDmHiddenBefore(uid);
   const followedPartnerIds = new Set((follows as any[]).map((f: any) => f.followingId));
   const visiblePartnerIds = partnerIds.filter(
-    (id) => followedPartnerIds.has(id) || (!pendingSenders.includes(id) && !declinedHiddenSet.has(id))
+    (id) => !cancelledHiddenSet.has(id) && (followedPartnerIds.has(id) || (!pendingSenders.includes(id) && !declinedHiddenSet.has(id)))
   );
+  // 境界以前の未読は数から引く (相手が境界を持つ場合だけ追加集計)。
+  for (const [partnerId, before] of hiddenBeforeByPartner) {
+    if (!unreadByPartner.has(partnerId)) continue;
+    const hiddenUnread = await prisma.directMessage.count({
+      where: { senderId: partnerId, receiverId: uid, read: false, createdAt: { lte: before }, AND: [notExpiredWhere()] },
+    });
+    const rest = (unreadByPartner.get(partnerId) || 0) - hiddenUnread;
+    if (rest > 0) unreadByPartner.set(partnerId, rest);
+    else unreadByPartner.delete(partnerId);
+  }
   // P0-1 (2026-11-19 軽量化): 従来は相手ごとに findFirst を 1 回ずつ発行する
   // N+1 だった。1 回の findMany（新しい順・相手数×20件の窓）で全相手分を
   // 取得し、JS で相手ごとに最新 1 件へ振り分ける。DM一覧は 30 秒ポーリング
@@ -163,28 +180,44 @@ export async function GET() {
   });
   for (const m of windowRows) {
     const partnerId = m.senderId === uid ? m.receiverId : m.senderId;
+    // 2026-12-13 1341 #3: 境界以前の相手の分をプレビューにしない。
+    const hiddenBefore = m.senderId === partnerId ? hiddenBeforeByPartner.get(partnerId) : undefined;
+    if (hiddenBefore && m.createdAt <= hiddenBefore) continue;
     if (visiblePartnerSet.has(partnerId) && !latestByPartner.has(partnerId)) latestByPartner.set(partnerId, m);
   }
   const missingPartnerIds = visiblePartnerIds.filter((id) => !latestByPartner.has(id));
   if (missingPartnerIds.length > 0) {
+    // 2026-12-13 連続スイープ 2141 #25: 補完取得の条件自体に境界を
+    // 入れる。従来は最新1件を取ってから境界以前の相手分を continue
+    // していたため、表示可能な自分の送信分があるのに会話自体が
+    // 一覧から消えた。
     const extra = await Promise.all(
-      missingPartnerIds.map((partnerId) =>
-        prisma.directMessage.findFirst({
+      missingPartnerIds.map((partnerId) => {
+        const hiddenBefore = hiddenBeforeByPartner.get(partnerId);
+        return prisma.directMessage.findFirst({
           where: {
             OR: [
               { senderId: uid, receiverId: partnerId },
-              { senderId: partnerId, receiverId: uid },
+              {
+                senderId: partnerId,
+                receiverId: uid,
+                ...(hiddenBefore ? { createdAt: { gt: hiddenBefore } } : {}),
+              },
             ],
             AND: [notExpiredWhere()],
           },
           orderBy: { createdAt: "desc" },
           include: userSelect,
-        })
-      )
+        });
+      })
     );
     for (const m of extra) {
       if (!m) continue;
-      latestByPartner.set(m.senderId === uid ? m.receiverId : m.senderId, m);
+      const partnerId = m.senderId === uid ? m.receiverId : m.senderId;
+      // 2026-12-13 1341 #3: 補完取得でも境界以前の相手の分は出さない。
+      const hiddenBefore = m.senderId === partnerId ? hiddenBeforeByPartner.get(partnerId) : undefined;
+      if (hiddenBefore && m.createdAt <= hiddenBefore) continue;
+      latestByPartner.set(partnerId, m);
     }
   }
   const latestMessages = visiblePartnerIds
@@ -204,6 +237,25 @@ export async function GET() {
   // 未読に加算しない (最終段の mutedPartnerIds による 0 化と二重の安全策)。
   for (const mutedId of mutedPartnerIds) missedByPartner.delete(mutedId);
 
+  // 2026-12-13 連続スイープ 2141 #20: スクショ防止 ON (自分・相手
+  // どちらか) の会話と消えるメッセージ (expiresAt 付き) は、一覧
+  // プレビューに本文・添付を出さない (バナー/Push の hidePreview と
+  // 同じ線引き。従来は全文返却で一覧表示・検索対象になっていた)。
+  const screenshotRows = visiblePartnerIds.length > 0
+    ? await prisma.dMNotifySetting.findMany({
+        where: {
+          screenshotProtection: true,
+          OR: [
+            { userId: uid, partnerId: { in: visiblePartnerIds } },
+            { userId: { in: visiblePartnerIds }, partnerId: uid },
+          ],
+        },
+        select: { userId: true, partnerId: true },
+      })
+    : [];
+  const screenshotPartnerIds = new Set(
+    screenshotRows.map((r) => (r.userId === uid ? r.partnerId : r.userId))
+  );
   const map = new Map<string, any>();
   for (const m of latestMessages) {
     if (!m) continue;
@@ -212,9 +264,13 @@ export async function GET() {
     // (復号済み)・未読数は一覧に出さない。通話ループと同じ除外で、
     // ブロック相手の行自体を作らない (会話画面は履歴 GET が 403 のため)。
     if (blockedPartnerIds.has(partner.id)) continue;
+    const decrypted = decryptMessage(m);
+    const hidePreview = !!m.expiresAt || screenshotPartnerIds.has(partner.id);
     map.set(partner.id, {
       partner,
-      lastMessage: decryptMessage(m),
+      lastMessage: hidePreview
+        ? { ...decrypted, content: "メッセージ", images: [], imageUrl: null, replyTo: null, hidePreview: true }
+        : decrypted,
       unreadCount: unreadByPartner.get(partner.id) || 0,
       isPinned: pinnedDmIds.includes(partner.id),
     });
@@ -232,7 +288,7 @@ export async function GET() {
     // フォロー外フレンドからの不在着信だけで、未承認・ブロック中の相手が
     // DM一覧に出てしまうのを防ぐ（却下後に通話しても再表示されない）。
     // 2026-12-06 日次スイープ #2: 却下済みの相手の通話も同じく弾く。
-    if ((!followedPartnerIds.has(partnerId) && (pendingSenderSet.has(partnerId) || declinedHiddenSet.has(partnerId))) || blockedPartnerIds.has(partnerId)) continue;
+    if (cancelledHiddenSet.has(partnerId) || (!followedPartnerIds.has(partnerId) && (pendingSenderSet.has(partnerId) || declinedHiddenSet.has(partnerId))) || blockedPartnerIds.has(partnerId)) continue;
     const activityAt = c.endedAt || c.startedAt;
     const existing = map.get(partnerId);
     if (existing && new Date(existing.lastMessage.createdAt) >= new Date(activityAt)) continue;

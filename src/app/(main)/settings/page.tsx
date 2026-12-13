@@ -20,9 +20,9 @@ import { AVATAR_DECORATION_IDS, AVATAR_DECORATION_LABELS, BADGE_META, EQUIPPABLE
 import { SavedAccount, readSavedAccounts, removeSavedAccount, renameSavedAccount, saveAccount, activateSavedAccount, ensureSwitchToken, ensureSwitchTokenDetailed, switchAccountWithPassword, getSwitchTokenStatus } from "@/lib/savedAccounts";
 import Avatar from "@/components/Avatar";
 import { isValidAccentColor } from "@/lib/validation";
-import { isActivityHidden, setActivityHidden } from "@/lib/activity";
+import { setActivityHidden } from "@/lib/activity";
 import { getUiSoundPrefs, setUiSoundPrefs, playUiSound, type UiSoundPrefs } from "@/lib/uiSounds";
-import {isAllowedPostImageUrl, optimizedAvatarUrl} from "@/lib/imagekitUrl";
+import {isAllowedPostImageUrl, optimizedAvatarUrl, cssBackgroundUrl} from "@/lib/imagekitUrl";
 
 const fetcher = async (url: string) => {
   const r = await fetch(url);
@@ -179,6 +179,10 @@ export default function SettingsPage() {
   // 2026-11-30 連続スイープ 2341 #29: 外観 PATCH の世代カウンタ（アバター
   // アップロードと同じ方式）。遅い古い PATCH が新しいテーマを上書きしない。
   const appearanceGenRef = useRef(0);
+  // 2026-12-13 連続スイープ 1541 #44: 外観 PATCH を直列化するキュー。
+  // 世代ガードだけでは到着順逆転でサーバー値が古いテーマに戻った。
+  const appearanceChainRef = useRef<Promise<void>>(Promise.resolve());
+  const appearanceRequestSeqRef = useRef(0);
   const meRef = useRef<any>(null);
   // 2026-11-29 連続スイープ 1541 #19: msg 自動消去タイマー。
   const msgTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -231,7 +235,7 @@ export default function SettingsPage() {
   // Discord風アクティビティ表示の公開設定。
   // 2026-12-10 連続スイープ 1541 #1: サーバー側 (User.hideActivity) が正。
   // localStorage はこの端末の送信ゲート用キャッシュで、me 読込時に
-  // サーバー値で上書きする (旧来の端末ローカル設定はサーバーへ移行する)。
+  // サーバー値で上書きする (ローカル値からサーバーへは移行しない)。
   const [hideActivity, setHideActivity] = useState(false);
   // 2026-12-10 連続スイープ 0741 #9: プロフィールタブの改名用と
   // パスワードタブで state を分ける。従来は1つの state を共用し、
@@ -273,6 +277,9 @@ export default function SettingsPage() {
   const [bgmSong, setBgmSong] = useState<IllitSongId>("magnetic");
   const [bgmVolume, setBgmVolume] = useState(1);
   const [bgmArtist, setBgmArtist] = useState<MusicArtistId | "all">("all");
+  // 2026-12-13 連続スイープ 1541 #48: BGM 曲リストは全曲を一度に
+  // 描画せず、表示件数を区切る（アーティスト切替で先頭に戻す）。
+  const [bgmVisibleCount, setBgmVisibleCount] = useState(60);
 
   useEffect(() => {
     setSavedAccounts(readSavedAccounts());
@@ -298,11 +305,9 @@ export default function SettingsPage() {
     notifyIllitBgmChanged();
   };
 
-  // Discord風アクティビティ表示の公開設定は localStorage のみ (SSRとの不一致を
-  // 避けるためマウント後に読む)。
-  useEffect(() => {
-    setHideActivity(isActivityHidden());
-  }, []);
+  // 2026-12-13 連続スイープ 0741 #6: トグル初期値は localStorage
+  // (アカウント共通キー) から読まない。me 読込時にサーバー値で同期する
+  // まで既定 false のままにする (別アカウントの値で表示・操作しない)。
 
   // 2026-11-20 07:41 #3: フォーム state は初回だけサーバー値で初期化する。
   // 従来は me が変わるたびに全項目を上書きしていたため、別タブでの保存
@@ -319,10 +324,52 @@ export default function SettingsPage() {
   // 消えないよう、最新フォーム値を ref で読む。
   const profileFieldsRef = useRef<any>({});
   const appearanceRef = useRef({ theme: "dark", accentColor: "#5865F2" });
+  // 2026-12-13 連続スイープ 1541 K3: プロフィール本文系の差分基準は
+  // 初期化時（＋未編集項目の同期時）スナップショットにする。従来は
+  // 最新の me と比べていたため、他端末で bio 等が変わると未編集の
+  // 古いローカル値が「差分」として送信され、他端末の変更を巻き戻した。
+  const profileBaselineRef = useRef<any>(null);
+  const profileSnapshot = (m: any): any => ({
+    displayName: m.displayName || "",
+    bio: m.bio || "",
+    location: m.location || "",
+    website: m.website || "",
+    birthday: m.birthday ? new Date(m.birthday).toISOString().slice(0, 10) : "",
+    avatarUrl: m.avatarUrl || "",
+    bannerUrl: m.bannerUrl || "",
+    xHandle: normalizeSocialHandle(m.xHandle),
+    instagramHandle: normalizeSocialHandle(m.instagramHandle),
+    username: m.username || "",
+    customStatus: m.customStatus || "",
+    aiPersonaNotes: m.aiPersonaNotes || "",
+    avatarDecoration: m.avatarDecoration || null,
+    badges: m.badges || [],
+  });
+  // 2026-12-13 連続スイープ 1541 #31: 現在アカウントを「端末から削除」
+  // したら、このセッション中は me 再取得で再保存しない。
+  const forgottenCurrentRef = useRef(new Set<string>());
   useEffect(() => {
     if (me) {
       meRef.current = me;
       const prevMe = prevMeRef.current;
+      // 2026-12-13 連続スイープ 1541 #22: 別タブでアカウント切替され
+      // me.id が変わったら、旧アカウントのフォーム・機密欄を新
+      // アカウントへ書き込む前にクリアしてリロードする。
+      if (prevMe?.id && me.id && prevMe.id !== me.id) {
+        setProfileCurrentPassword("");
+        setPasswordCurrentPassword("");
+        setNewPassword("");
+        setNewPassword2("");
+        setSwitchPassword("");
+        setRecoveryCode(null);
+        setRecoveryCodeExpiresAt(null);
+        try {
+          sessionStorage.removeItem("xcord:preview:theme");
+          sessionStorage.removeItem("xcord:preview:accent");
+        } catch {}
+        location.reload();
+        return;
+      }
       if (!formInitializedRef.current) {
         formInitializedRef.current = true;
         setDisplayName(me.displayName || "");
@@ -345,21 +392,13 @@ export default function SettingsPage() {
         setIsPrivate(!!me.isPrivate);
         setHideOnlineStatus(!!me.hideOnlineStatus);
         // 2026-12-10 連続スイープ 1541 #1: hideActivity はサーバー値を正とする。
-        // サーバーが非公開ならこの端末の送信ゲート (localStorage) も同期する。
-        // 逆に旧来の端末ローカル設定だけが残っている場合はサーバーへ移行する
-        // (以後はアカウント全体に効く)。
+        // 2026-12-13 連続スイープ 0741 #6: localStorage はアカウント共通の
+        // 単一キーのため、別アカウント/他端末で OFF にした設定を、古い
+        // localStorage=true が「移行」として PATCH true で巻き戻していた。
+        // 移行は廃止し、サーバー値をこの端末の送信ゲートへ常に同期する
+        // (サーバー false なら古い true キャッシュも上書きして消す)。
         setHideActivity(!!me.hideActivity);
-        if (me.hideActivity) {
-          setActivityHidden(true);
-        } else if (isActivityHidden()) {
-          // トグル表示も移行後の値（非公開）に合わせておく。
-          setHideActivity(true);
-          fetch("/api/me", {
-            method: "PATCH",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ hideActivity: true }),
-          }).catch(() => {});
-        }
+        setActivityHidden(!!me.hideActivity);
         setNotifyPrefs({
           notifyLikes: me.notifyLikes !== false,
           notifyReposts: me.notifyReposts !== false,
@@ -375,6 +414,7 @@ export default function SettingsPage() {
         });
         setNotifyBanner(me.notifyBanner !== false);
         setSensitiveVisibility(["show", "blur", "hide"].includes(me.sensitiveVisibility) ? me.sensitiveVisibility : "blur");
+        profileBaselineRef.current = profileSnapshot(me);
       } else if (prevMe) {
         // 2341 #10: 即時保存系だけ、未編集の項目を新しいサーバー値へ同期する。
         // プロフィール本文系は編集中の入力を消さないため同期せず、
@@ -395,6 +435,35 @@ export default function SettingsPage() {
         const prevSensitive = ["show", "blur", "hide"].includes(prevMe.sensitiveVisibility) ? prevMe.sensitiveVisibility : "blur";
         const nextSensitive = ["show", "blur", "hide"].includes(me.sensitiveVisibility) ? me.sensitiveVisibility : "blur";
         syncImmediate(sensitiveVisibility, prevSensitive, nextSensitive, setSensitiveVisibility);
+        // K3: プロフィール本文系も未編集項目だけ新しいサーバー値へ
+        // 同期し、差分基準（baseline）もその項目だけ進める。編集中の
+        // 項目は入力も基準もそのままなので、保存時にその項目だけ送る。
+        const prevSnap = profileSnapshot(prevMe);
+        const nextSnap = profileSnapshot(me);
+        if (!profileBaselineRef.current) profileBaselineRef.current = { ...prevSnap };
+        const syncProfileField = (local: any, key: string, setter: (v: any) => void) => {
+          if (local === prevSnap[key]) {
+            if (nextSnap[key] !== prevSnap[key]) setter(nextSnap[key]);
+            profileBaselineRef.current[key] = nextSnap[key];
+          }
+        };
+        syncProfileField(displayName, "displayName", setDisplayName);
+        syncProfileField(bio, "bio", setBio);
+        syncProfileField(profileLocation, "location", setProfileLocation);
+        syncProfileField(website, "website", setWebsite);
+        syncProfileField(birthday, "birthday", setBirthday);
+        syncProfileField(avatarUrl, "avatarUrl", setAvatarUrl);
+        syncProfileField(bannerUrl, "bannerUrl", setBannerUrl);
+        syncProfileField(xHandle, "xHandle", setXHandle);
+        syncProfileField(instagramHandle, "instagramHandle", setInstagramHandle);
+        syncProfileField(username, "username", setUsername);
+        syncProfileField(customStatus, "customStatus", setCustomStatus);
+        syncProfileField(aiPersonaNotes, "aiPersonaNotes", setAiPersonaNotes);
+        syncProfileField(avatarDecoration, "avatarDecoration", setAvatarDecoration);
+        if (JSON.stringify(equippedBadges) === JSON.stringify(prevSnap.badges)) {
+          if (JSON.stringify(nextSnap.badges) !== JSON.stringify(prevSnap.badges)) setEquippedBadges(nextSnap.badges);
+          profileBaselineRef.current.badges = nextSnap.badges;
+        }
         const notifyKeys = Object.keys(notifyPrefs) as (keyof typeof notifyPrefs)[];
         const mergedNotify = { ...notifyPrefs };
         let notifyChanged = false;
@@ -420,10 +489,12 @@ export default function SettingsPage() {
       // 2026-11-29 連続スイープ 1541 #21: refetch のたびに lastUsedAt を
       // 書き換えないよう、切替時フラグなし（= 既存の lastUsedAt を維持）で保存する。
       // 実際の切替時は activate/パスワード切替経路が lastUsedAt を更新する。
-      saveAccount({ username: me.username, displayName: me.displayName, avatarUrl: me.avatarUrl }, { updateLastUsedAt: false });
+      // #31: 「端末から削除」した現在アカウントは再保存しない。
+      const forgottenCurrent = forgottenCurrentRef.current.has(String(me.username || "").toLowerCase());
+      if (!forgottenCurrent) saveAccount({ username: me.username, displayName: me.displayName, avatarUrl: me.avatarUrl }, { updateLastUsedAt: false });
       // 切替トークンが未発行の場合だけ再発行を試みる（トークンがある場合は
       // 再発行しない。他端末の未使用トークンを潰さないため）。
-      ensureSwitchToken({ username: me.username, displayName: me.displayName, avatarUrl: me.avatarUrl });
+      if (!forgottenCurrent) ensureSwitchToken({ username: me.username, displayName: me.displayName, avatarUrl: me.avatarUrl });
       setSavedAccounts(readSavedAccounts());
     }
   }, [me]);
@@ -439,6 +510,14 @@ export default function SettingsPage() {
   appearanceRef.current = { theme, accentColor };
   const syncProfileFormFromUser = (u: any, sent?: any) => {
     if (!u) return;
+    // K3: 保存成功時のサーバー値を差分基準にする。保存中に再編集した
+    // 項目は基準と食い違うため、次回保存でその分だけ送られる。
+    if (profileBaselineRef.current) {
+      const snap = profileSnapshot({ ...meRef.current, ...u });
+      for (const key of Object.keys(snap)) {
+        if (u[key] !== undefined || key === "location" || key === "birthday") profileBaselineRef.current[key] = snap[key];
+      }
+    }
     const cur = profileFieldsRef.current;
     const untouched = (field: string) => !sent || cur[field] === sent[field];
     if (untouched("displayName")) {
@@ -484,21 +563,23 @@ export default function SettingsPage() {
     // 一括送信で、開いたままの設定画面から保存すると他端末／他タブの
     // 変更を古い値で巻き戻した。
     const sent = { displayName, bio, profileLocation, website, xHandle, instagramHandle, username };
+    // K3: 差分は初期化時スナップショット（baseline）基準。最新 me と
+    // 比べると、他端末で変わった未編集項目まで古い値で送ってしまう。
+    const base = profileBaselineRef.current ?? profileSnapshot(me);
     const payload: any = {};
-    if (displayName !== (me.displayName || "")) payload.displayName = displayName;
-    if (bio !== (me.bio || "")) payload.bio = bio;
-    if (profileLocation !== (me.location || "")) payload.location = profileLocation;
-    if (website !== (me.website || "")) payload.website = website;
-    const meBirthday = me.birthday ? new Date(me.birthday).toISOString().slice(0, 10) : "";
-    if (birthday !== meBirthday) payload.birthday = birthday || null;
-    if (normalizeSocialHandle(xHandle) !== normalizeSocialHandle(me.xHandle)) payload.xHandle = normalizeSocialHandle(xHandle);
-    if (normalizeSocialHandle(instagramHandle) !== normalizeSocialHandle(me.instagramHandle)) payload.instagramHandle = normalizeSocialHandle(instagramHandle);
-    if (customStatus !== (me.customStatus || "")) payload.customStatus = customStatus;
-    if (aiPersonaNotes !== (me.aiPersonaNotes || "")) payload.aiPersonaNotes = aiPersonaNotes;
-    if (avatarDecoration !== (me.avatarDecoration || null)) payload.avatarDecoration = avatarDecoration;
-    if (JSON.stringify(equippedBadges) !== JSON.stringify(me.badges || [])) payload.badges = equippedBadges;
-    if (avatarUrl !== (me.avatarUrl || "")) payload.avatarUrl = avatarUrl;
-    if (bannerUrl !== (me.bannerUrl || "")) payload.bannerUrl = bannerUrl;
+    if (displayName !== base.displayName) payload.displayName = displayName;
+    if (bio !== base.bio) payload.bio = bio;
+    if (profileLocation !== base.location) payload.location = profileLocation;
+    if (website !== base.website) payload.website = website;
+    if (birthday !== base.birthday) payload.birthday = birthday || null;
+    if (normalizeSocialHandle(xHandle) !== base.xHandle) payload.xHandle = normalizeSocialHandle(xHandle);
+    if (normalizeSocialHandle(instagramHandle) !== base.instagramHandle) payload.instagramHandle = normalizeSocialHandle(instagramHandle);
+    if (customStatus !== base.customStatus) payload.customStatus = customStatus;
+    if (aiPersonaNotes !== base.aiPersonaNotes) payload.aiPersonaNotes = aiPersonaNotes;
+    if (avatarDecoration !== base.avatarDecoration) payload.avatarDecoration = avatarDecoration;
+    if (JSON.stringify(equippedBadges) !== JSON.stringify(base.badges || [])) payload.badges = equippedBadges;
+    if (avatarUrl !== base.avatarUrl) payload.avatarUrl = avatarUrl;
+    if (bannerUrl !== base.bannerUrl) payload.bannerUrl = bannerUrl;
     // 2026-11-26 日次 #17: ユーザー名変更はプロフィール保存と別リクエストにする。
     // 従来は1つのPATCHにまとめていたため、パスワード間違いでプロフィール側の
     // 変更も一緒に捨てられていた。先にプロフィールだけ保存し、成功したら
@@ -659,14 +740,21 @@ export default function SettingsPage() {
     // 2026-11-29 連続スイープ 1541 #20: 保存中／連打ガード。従来は
     // ボタンが !me のときだけ無効で、ダブルクリックで PATCH が重複した。
     if (savingAi) return;
+    // K3: 未編集なら送らない（他端末の変更を古いメモで巻き戻さない）。
+    const sentAiNotes = aiPersonaNotes;
+    if (sentAiNotes === (profileBaselineRef.current?.aiPersonaNotes ?? me.aiPersonaNotes ?? "")) {
+      setMsg("変更はありません");
+      return;
+    }
     setSavingAi(true);
     try {
       const res = await fetch("/api/me", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ aiPersonaNotes }),
+        body: JSON.stringify({ aiPersonaNotes: sentAiNotes }),
       });
       if (res.ok) {
+        if (profileBaselineRef.current) profileBaselineRef.current.aiPersonaNotes = sentAiNotes;
         setMsg("AI向けデータを保存しました");
         mutate();
       } else {
@@ -700,7 +788,11 @@ export default function SettingsPage() {
     }
     try {
       sessionStorage.setItem("xcord:preview:theme", nextTheme);
-      sessionStorage.setItem("xcord:preview:accent", nextAccent);
+      // 2026-12-13 連続スイープ 1541 #33: 不正な色はプレビューに
+      // 書かない。残ると UiModeApplier がサーバーの色を適用できず、
+      // 次アカウントの外観まで古いプレビューに固定された。
+      if (isValidAccentColor(nextAccent)) sessionStorage.setItem("xcord:preview:accent", nextAccent);
+      else sessionStorage.removeItem("xcord:preview:accent");
     } catch {}
     window.dispatchEvent(new Event("xcord:appearance-preview"));
   };
@@ -742,12 +834,24 @@ export default function SettingsPage() {
   // 検証ロジックは従来の saveAppearance と同じ (#RRGGBB 検証。
   // 不正な場合はテーマだけ保存する)。
   const appearanceSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const persistAppearance = async (nextTheme: string, nextAccent: string) => {
+  const persistAppearance = (nextTheme: string, nextAccent: string) => {
     applyAppearancePreview(nextTheme, nextAccent);
+    // 2026-12-13 連続スイープ 1541 #44: PATCH を直列化する。並行送信
+    // だと到着順逆転で古いテーマがサーバーに残り、再取得で巻き戻った。
+    const seq = ++appearanceRequestSeqRef.current;
+    const run = () => persistAppearanceNow(nextTheme, nextAccent, seq);
+    appearanceChainRef.current = appearanceChainRef.current.then(run, run);
+    return appearanceChainRef.current;
+  };
+  const persistAppearanceNow = async (nextTheme: string, nextAccent: string, seq: number) => {
+    // 直列化待ちの間に古い PATCH の完了処理でプレビューが消えていたら、
+    // 最新の要求分だけ再適用する。
+    if (seq === appearanceRequestSeqRef.current) applyAppearancePreview(nextTheme, nextAccent);
     // 2026-11-30 連続スイープ 2341 #29: 世代カウンタで古い PATCH の完了を
     // 無視する。デバウンス中の PATCH と新しい変更が並走し、遅い古い方が
     // あと勝ちで新しいテーマを上書きするのを防ぐ。
-    const gen = ++appearanceGenRef.current;
+    const gen = seq;
+    appearanceGenRef.current = seq;
     // 2026-11-22 2341 #6: アクセントカラーの形式を保存前に検証する。
     // 従来は不正な値だとサーバーが 400 を返し、テーマ変更ごと失われていた。
     // 不正な場合はテーマだけ保存し、その旨を伝える。
@@ -755,14 +859,28 @@ export default function SettingsPage() {
     // 2026-12-12 連続スイープ 2341 #4: 不正な色だけでテーマもサーバー値と
     // 同じなら PATCH を送らない。従来はテーマだけの PATCH → mutate 再取得
     // → effect 再実行の循環で約30回送り続け 429 になった。
-    if (!accentOk && nextTheme === (meRef.current?.theme || "dark")) return;
+    if (!accentOk && nextTheme === (meRef.current?.theme || "dark")) {
+      // #33: 早期 return 時もプレビューを消す（残すと次アカウントの
+      // 外観まで固定される）。入力途中の不正な色自体は消さない。
+      try {
+        sessionStorage.removeItem("xcord:preview:theme");
+        sessionStorage.removeItem("xcord:preview:accent");
+      } catch {}
+      window.dispatchEvent(new Event("xcord:appearance-preview"));
+      return;
+    }
     try {
+      // #44: 直列化キューがハングした PATCH で永久に止まらないよう
+      // 15秒で打ち切る。
+      const controller = new AbortController();
+      const abortTimer = setTimeout(() => controller.abort(), 15000);
       const res = await fetch("/api/me", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(accentOk ? { theme: nextTheme, accentColor: nextAccent } : { theme: nextTheme }),
-      });
-      if (gen !== appearanceGenRef.current) return;
+        signal: controller.signal,
+      }).finally(() => clearTimeout(abortTimer));
+      if (gen !== appearanceRequestSeqRef.current) return;
       if (res.ok) {
         try {
           sessionStorage.removeItem("xcord:preview:theme");
@@ -780,7 +898,7 @@ export default function SettingsPage() {
       // 2026-11-28 0741 #3: 従来は try/catch が無く、通信失敗時に
       // 未処理 reject になっていた。デバウンス呼び出し (void) のため
       // 呼び出し側でも拾えない。
-      if (gen !== appearanceGenRef.current) return;
+      if (gen !== appearanceRequestSeqRef.current) return;
       setMsg("外観の保存に失敗しました");
       clearAppearancePreviewAndReapplyServer();
     }
@@ -796,7 +914,18 @@ export default function SettingsPage() {
     // 保存する (不正な色のまま止まっても再取得→再PATCH が循環しない)。
     const themeDiff = theme !== (me.theme || "dark");
     const accentDiff = isValidAccentColor(accentColor) && accentColor !== (me.accentColor || "#5865F2");
-    if (!themeDiff && !accentDiff) return;
+    if (!themeDiff && !accentDiff) {
+      // #33: サーバー値と同一／不正な色だけのときは、残っている
+      // プレビュー（前アカウント分含む）を消してサーバー値を適用する。
+      try {
+        if (sessionStorage.getItem("xcord:preview:theme") || sessionStorage.getItem("xcord:preview:accent")) {
+          sessionStorage.removeItem("xcord:preview:theme");
+          sessionStorage.removeItem("xcord:preview:accent");
+          window.dispatchEvent(new Event("xcord:appearance-preview"));
+        }
+      } catch {}
+      return;
+    }
     if (appearanceSaveTimerRef.current) clearTimeout(appearanceSaveTimerRef.current);
     appearancePendingRef.current = { theme, accent: accentColor };
     appearanceSaveTimerRef.current = setTimeout(() => {
@@ -877,7 +1006,12 @@ export default function SettingsPage() {
   const patchPrivacy = async (patch: { isPrivate?: boolean; hideOnlineStatus?: boolean; hideActivity?: boolean }, successMessage: string) => {
     // 2026-11-29 連続スイープ 1541 #9: 連打ガード。togglePrivate からの
     // fire-and-forget 連打でも PATCH は1本だけにする。
-    if (privacySavingRef.current) return;
+    if (privacySavingRef.current) {
+      // 2026-12-13 連続スイープ 1541 #41: 無言で捨てず伝える
+      // （鍵解除の確認後に何も起きないように見えた）。
+      setMsg("別の設定を保存中です。少し待ってからもう一度お試しください");
+      return;
+    }
     privacySavingRef.current = true;
     setPrivacySaving(true);
     try {
@@ -921,6 +1055,10 @@ export default function SettingsPage() {
     // フェッチ中のダブルクリックで fetch と confirm() が2重に走った。
     if (togglePrivateInFlightRef.current) return;
     togglePrivateInFlightRef.current = true;
+    // #41: 申請件数の取得・確認ダイアログの間もプライバシー系
+    // スイッチを無効化する。従来はこの間に他スイッチを押すと
+    // patchPrivacy が先行し、確認後の鍵解除が無言で捨てられた。
+    setPrivacySaving(true);
     try {
     if (!isPrivate) {
       await patchPrivacy({ isPrivate: true }, "鍵アカウントを有効化しました");
@@ -955,6 +1093,7 @@ export default function SettingsPage() {
     await patchPrivacy({ isPrivate: false }, "鍵アカウントを解除しました");
     } finally {
       togglePrivateInFlightRef.current = false;
+      setPrivacySaving(false);
     }
   };
 
@@ -1101,6 +1240,10 @@ export default function SettingsPage() {
     // だけ漏れていた)。同ファイルの他の破壊的操作 (復旧コード再発行・
     // アカウント削除・端末ログアウト) はすべて confirm 付き。
     if (!window.confirm("保存済みアカウントを削除しますか？次回からパスワード入力が必要になります。")) return;
+    // #31: 現在アカウントならセッション中は再保存しないフラグを立てる。
+    if (me?.username && username.toLowerCase() === String(me.username).toLowerCase()) {
+      forgottenCurrentRef.current.add(username.toLowerCase());
+    }
     // 2026-11-29 連続スイープ 1541 #7: write 失敗（容量超過等）でも
     // 未処理 reject にならないよう成否を見て、行が残る場合は伝える。
     void removeSavedAccount(username).then((ok) => {
@@ -1186,6 +1329,14 @@ export default function SettingsPage() {
     }
   };
 
+  // #48: BGM 曲リストの表示分（選択中の曲は範囲外でも出す）。
+  const bgmSongList = bgmArtist === "all" ? playableMusicSongs() : getMusicSongsByArtist(bgmArtist).filter(isMusicSongPlayable);
+  const visibleBgmSongs = (() => {
+    const head = bgmSongList.slice(0, bgmVisibleCount);
+    const selected = bgmSongList.find((s) => s.id === bgmSong);
+    return selected && !head.some((s) => s.id === selected.id) ? [...head, selected] : head;
+  })();
+
   return (
     <div className="settings-page-shell">
       {/* 2026-12-10 連続スイープ 0741 #4: ?tab= 同期（SettingsTabSync）。
@@ -1263,7 +1414,7 @@ export default function SettingsPage() {
         <div className="card space-y-4">
           <div className="overflow-hidden rounded-3xl border border-app bg-tertiary/40">
             {/* 2026-11-27 AI-UI第2波 2-5 (5-7): 未設定時は本家Xと同じ無地グレー。画像がある場合は従来どおり表示する。 */}
-            <div className={`h-36 ${bannerUrl && isAllowedPostImageUrl(bannerUrl) ? "bg-gradient-to-r from-purple-600 to-blue-600" : "bg-tertiary"}`} style={{ backgroundImage: bannerUrl && isAllowedPostImageUrl(bannerUrl) ? `url(${bannerUrl})` : undefined, backgroundSize: "cover", backgroundPosition: "center" }} />
+            <div className={`h-36 ${bannerUrl && isAllowedPostImageUrl(bannerUrl) ? "bg-gradient-to-r from-purple-600 to-blue-600" : "bg-tertiary"}`} style={{ backgroundImage: bannerUrl && isAllowedPostImageUrl(bannerUrl) ? cssBackgroundUrl(bannerUrl) : undefined, backgroundSize: "cover", backgroundPosition: "center" }} />
             <div className="px-4 pb-4">
               <div className="flex items-end gap-3 -mt-8">
                 <div className="relative w-16 h-16 shrink-0">
@@ -1460,7 +1611,7 @@ export default function SettingsPage() {
               <>
                 <div className="flex flex-wrap gap-2 mt-2.5">
                   <button
-                    onClick={() => setBgmArtist("all")}
+                    onClick={() => { setBgmArtist("all"); setBgmVisibleCount(60); }}
                     aria-pressed={bgmArtist === "all"}
                     className={`px-3 py-2 rounded-full text-sm font-bold ${bgmArtist === "all" ? "bg-[var(--accent)] text-white" : "border border-app hover:bg-tertiary"}`}
                   >
@@ -1469,7 +1620,7 @@ export default function SettingsPage() {
                   {MUSIC_ARTISTS.map((a) => (
                     <button
                       key={a.id}
-                      onClick={() => setBgmArtist(a.id)}
+                      onClick={() => { setBgmArtist(a.id); setBgmVisibleCount(60); }}
                       aria-pressed={bgmArtist === a.id}
                       className={`px-3 py-2 rounded-full text-sm font-bold ${bgmArtist === a.id ? "text-white" : "border border-app hover:bg-tertiary"}`}
                       style={bgmArtist === a.id ? { background: a.gradient } : undefined}
@@ -1479,7 +1630,7 @@ export default function SettingsPage() {
                   ))}
                 </div>
                 <div className="grid grid-cols-2 gap-2 mt-2.5 max-h-96 overflow-y-auto pr-1">
-                  {(bgmArtist === "all" ? playableMusicSongs() : getMusicSongsByArtist(bgmArtist).filter(isMusicSongPlayable)).map((s) => (
+                  {visibleBgmSongs.map((s) => (
                     <button
                       key={s.id}
                       onClick={() => changeIllitBgmSong(s.id)}
@@ -1496,6 +1647,11 @@ export default function SettingsPage() {
                     </button>
                   ))}
                 </div>
+                {bgmVisibleCount < bgmSongList.length && (
+                  <button type="button" onClick={() => setBgmVisibleCount((c) => c + 60)} className="w-full py-2 text-sm text-muted hover:text-primary">
+                    もっと見る（残り{bgmSongList.length - bgmVisibleCount}曲）
+                  </button>
+                )}
               </>
             )}
           </div>
@@ -1897,7 +2053,7 @@ function ProfileImagePicker({
         className={`group relative overflow-hidden border border-app bg-tertiary/40 active:scale-[0.99] transition ${wide ? `w-full ${rounded}` : `inline-flex ${rounded}`}`}
       >
         {wide ? (
-          <div className={`h-36 w-full ${showPreview ? "bg-gradient-to-r from-purple-600 to-blue-600" : "bg-tertiary"} ${rounded}`} style={showPreview ? { backgroundImage: `url(${preview})`, backgroundSize: "cover", backgroundPosition: "center" } : undefined}>
+          <div className={`h-36 w-full ${showPreview ? "bg-gradient-to-r from-purple-600 to-blue-600" : "bg-tertiary"} ${rounded}`} style={showPreview ? { backgroundImage: cssBackgroundUrl(preview), backgroundSize: "cover", backgroundPosition: "center" } : undefined}>
             {!showPreview && <div className="w-full h-full flex items-center justify-center text-sm text-muted">{fallbackText}</div>}
           </div>
         ) : (
@@ -2231,7 +2387,9 @@ function PostNotifySubscriptionsCard() {
     if (unsubscribing.has(username)) return;
     setUnsubscribing((prev) => new Set(prev).add(username));
     try {
-      const res = await fetch(`/api/users/${username}/notify-posts`, { method: "POST" });
+      // 2026-12-13 連続スイープ 0741 #15: 解除専用の desired-state 指定。
+      // 古い一覧からの再送でも再購読にならない。
+      const res = await fetch(`/api/users/${username}/notify-posts`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "unsubscribe" }) });
       if (res.ok) mutate();
       else alert((await res.json().catch(() => ({}))).error || "通知の解除に失敗しました");
     } catch {

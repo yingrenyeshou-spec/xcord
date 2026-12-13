@@ -3906,7 +3906,11 @@ export function cycleIllitRepeat(): IllitRepeatMode {
 export function getIllitBgmVolume(): number {
   try {
     if (typeof window === "undefined" || typeof localStorage === "undefined") return illitVolume;
-    const v = Number(localStorage.getItem(ILLIT_BGM_VOLUME_KEY));
+    // 2026-12-13 日次 #4: 未保存時は Number(null)===0 で音量 0 に
+    // なっていた。生値が無いときは既定値 (illitVolume) を返す。
+    const raw = localStorage.getItem(ILLIT_BGM_VOLUME_KEY);
+    if (raw == null || raw.trim() === "") return illitVolume;
+    const v = Number(raw);
     if (Number.isFinite(v) && v >= 0 && v <= 1) {
       illitVolume = v;
       return v;
@@ -3917,11 +3921,18 @@ export function getIllitBgmVolume(): number {
   }
 }
 
-export function setIllitBgmVolume(v: number): void {
+export function setIllitBgmVolume(v: number, opts?: { persist?: boolean }): void {
   const clamped = Math.min(1, Math.max(0, v));
   illitVolume = clamped;
   if (illitAudioEl) illitAudioEl.volume = clamped;
   if (illitFlacGain) illitFlacGain.gain.value = clamped;
+  // 2026-12-13 日次 #14: ゲーム中のダッキング適用は永続化しない
+  // (persist:false)。保存するとリロード後にダッキング済み音量を
+  // ユーザー音量と誤認し、さらに 0.35 倍されて二重に下がっていた。
+  if (opts?.persist === false) {
+    emitIllitPlayer();
+    return;
+  }
   try {
     if (typeof window !== "undefined" && typeof localStorage !== "undefined") {
       localStorage.setItem(ILLIT_BGM_VOLUME_KEY, String(clamped));
@@ -3943,7 +3954,12 @@ export function saveIllitBgmState(force = false): void {
     if (!force && now - illitLastStateSave < 5000) return;
     illitLastStateSave = now;
     let positionSec = 0;
-    if (illitSong.audioFile && illitFlacActive) {
+    if (illitPendingSeek && illitPendingSeek.songId === illitSong.id) {
+      // 2026-12-13 日次 #6: 音源読み込み待ちでシーク未適用の間は、
+      // 予約位置を保存する (要素が無い間の定期保存が位置を 0 付近で
+      // 上書きし、リロード復帰の位置が消えていた)。
+      positionSec = Math.max(0, illitPendingSeek.positionSec);
+    } else if (illitSong.audioFile && illitFlacActive) {
       positionSec = Math.max(0, illitFlacPosition() ?? 0);
     } else if (illitSong.audioFile && illitAudioEl && Number.isFinite(illitAudioEl.currentTime)) {
       positionSec = Math.max(0, illitAudioEl.currentTime);
@@ -4026,8 +4042,16 @@ function seekIllitTo(positionSec: number): void {
 }
 
 /** リロード後の初回だけ、保存した再生状態から途中再開する。
- * 復帰できたら true。曲が再生できない・期限切れ・設定がオフのときは false。 */
-function restoreIllitBgmState(): boolean {
+ * 復帰できたら true。曲が再生できない・期限切れのときは false。
+ * 2026-12-13 日次 #6: paused=true のときは曲・キュー・位置だけを
+ * 一時停止状態として復元し、再生は始めない (BGM 設定オフでも
+ * リロード後の再開を失わないため。従来は設定オフで stopIllitBgm が
+ * キューごと消し、再開が全曲の先頭からになっていた)。
+ * 現行の復元は playIllitQueue/startIllitBgm で自動再生を始めるため、
+ * 復元直後に pauseIllitBgm で止める。音源の非同期読み込み完了側は
+ * illitSuspended を見て鳴らさない (FLAC/Opus とも対応済み) ので、
+ * 読み込みが後から終わっても音は出ず、位置はシーク予約で残る。 */
+function restoreIllitBgmState(paused = false): boolean {
   if (illitRestoreAttempted) return false;
   illitRestoreAttempted = true;
   try {
@@ -4063,12 +4087,14 @@ function restoreIllitBgmState(): boolean {
         playIllitQueue(valid, valid.indexOf(s.songId));
         illitLoopCount = Math.min(Math.max(0, s.loopCount || 0), Math.max(0, illitSongLoops(song) - 1));
         seekIllitTo(pos);
+        if (paused) pauseIllitBgm();
         return true;
       }
     }
     startIllitBgm(s.songId);
     illitLoopCount = 0;
     seekIllitTo(pos);
+    if (paused) pauseIllitBgm();
     return true;
   } catch {
     return false;
@@ -4184,6 +4210,13 @@ export function applyIllitBgmSettings(): void {
     // 復帰できなければ設定の曲を頭から再生する。
     if (illitTimer == null && illitSong == null && restoreIllitBgmState()) return;
     startIllitBgm(getIllitBgmSong());
+  } else if (illitTimer == null && illitSong == null) {
+    // 2026-12-13 日次 #6: BGM 設定オフでも、保存した再生状態は
+    // 一時停止として復元する (再生は始めない)。ミニプレイヤーの
+    // 再生ボタンでキュー・位置そのまま再開できる。復元できる状態が
+    // 無ければ何もしない (従来の stopIllitBgm は空のキューを消すだけ
+    // だったが、再開時の手がかりまで消していた)。
+    restoreIllitBgmState(true);
   } else {
     stopIllitBgm();
   }

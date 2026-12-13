@@ -85,8 +85,15 @@ function searchResultAttachmentLabel(r: any): string {
 // (チャンネル画面の PinnedMessagesModal と同型)。行クリックで該当メッセージへ
 // ジャンプし、×ボタンでピン留めを外す。
 function PinnedMessagesModal({ groupId, meId, isGroupAdmin, onClose, onJump, onUnpin }: { groupId: string; meId?: string; isGroupAdmin?: boolean; onClose: () => void; onJump?: (messageId: string) => void; onUnpin?: (message: any) => Promise<void> | void }) {
-  const { data: pinned, mutate } = useSWR(`/api/groups/${groupId}/messages/pinned`, fetcher);
-  const pinnedError = !Array.isArray(pinned) && (pinned as any)?.error ? String((pinned as any).error) : null;
+  const { data: pinned, error: pinnedLoadError, mutate } = useSWR(`/api/groups/${groupId}/messages/pinned`, fetcher);
+  // 2026-12-13 日次 低優先c: fetcher は !ok で throw するためエラーは
+  // SWR の error に入る。読み込み中 (pinned undefined) と合わせて表示し、
+  // 真っ白なモーダルにしない。
+  const pinnedError = pinnedLoadError
+    ? "ピン留めの読み込みに失敗しました"
+    : !Array.isArray(pinned) && (pinned as any)?.error
+      ? String((pinned as any).error)
+      : null;
   return (
     <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50" onClick={onClose}>
       <div className="card w-[420px] max-h-[70vh] flex flex-col" onClick={(e) => e.stopPropagation()}>
@@ -96,6 +103,7 @@ function PinnedMessagesModal({ groupId, meId, isGroupAdmin, onClose, onJump, onU
         </div>
         <div className="overflow-y-auto flex-1 space-y-3">
           {pinnedError && <div className="text-sm text-red-400">{pinnedError}</div>}
+          {!pinnedError && pinned === undefined && <div className="text-sm text-muted">読み込み中…</div>}
           {!pinnedError && pinned?.length === 0 && <div className="text-sm text-muted">ピン留めされたメッセージはありません</div>}
           {Array.isArray(pinned) && pinned.map((m: any) => (
             <div key={m.id} className="flex gap-2 rounded-lg p-1 cursor-pointer hover:bg-tertiary" onClick={() => onJump?.(m.id)}>
@@ -131,7 +139,21 @@ function PinnedMessagesModal({ groupId, meId, isGroupAdmin, onClose, onJump, onU
   );
 }
 
+// 2026-12-13 連続スイープ 0541 #27/#29: グループ切替時は key で再マウントする。
+// 同じ [id] ルートでは再マウントされず、進行中の非同期処理 (送信・検索・
+// 過去読み込み・返信ジャンプ) の完了が切替先の画面 state を汚したり、
+// 通話パネル (callVideo) が残って切替先グループの通話へ自動参加したり
+// していた。再マウントなら旧インスタンスの setState は破棄され、SWR の
+// bound mutate は旧キー側だけを更新する。下書きは sessionStorage から
+// 復元されるため失われない。通話自体は VoiceCallContext 側で継続し、
+// パネルだけ閉じる (切替先へは参加しない)。
 export default function GroupChatPage() {
+  const params = useParams();
+  const groupId = params?.id as string;
+  return <GroupChatPageInner key={groupId || "none"} />;
+}
+
+function GroupChatPageInner() {
   const params = useParams();
   const router = useRouter();
   const groupId = params?.id as string;
@@ -339,6 +361,10 @@ export default function GroupChatPage() {
   // 返信ジャンプ時の一時ハイライト対象 (DM 画面と同じ)。
   const [replyHighlightId, setReplyHighlightId] = useState<string | null>(null);
   const [hasMoreHistory, setHasMoreHistory] = useState(true);
+  // 2026-12-13 1341 #10: 読み切り済み (最古まで取得済み) を記録する。
+  // 最新窓が50件に戻っても読み切り済みなら hasMoreHistory を戻さない
+  // (DM版 0541 #12 と同じ区別)。
+  const historyExhaustedRef = useRef(false);
   const [loadingMore, setLoadingMore] = useState(false);
   // 2026-11-27 2141 #2 [Low]: 返信ジャンプのギャップ埋め（DM版 2026-11-26 0541 #5 と同じ）。
   // jumpToReply の around 窓と最新 50 件の間に未読込の区間ができたとき、その境界を記録する。
@@ -361,53 +387,95 @@ export default function GroupChatPage() {
   // 2026-11-26 0541 #10: グループごとの下書き (本文＋返信先) を
   // sessionStorage に保存し、グループ切替時に復元する (DM画面の
   // スクロール位置 `scrollpos:dm:<id>` と同じ方式・同じ保存先)。
-  // キー: `draft:group:<groupId>` (本文)、`draft:group:<groupId>:replyTo`
-  // (返信先メッセージの JSON)。本文・返信先の変化で即保存し、groupId の
-  // 変化で直前のグループ分を保存してから次のグループ分を復元する。
+  // キーは下の #28 の通りユーザー ID 付き。本文・返信先の変化で即保存し、
+  // groupId / アカウントの変化で直前の分を保存してから次を復元する。
   // 送信成功時は setText("") / setReplyTo(null) が走り、保存 effect が
   // キーを消す (送信済み下書きが残らない)。
   const textRef = useRef(text);
   textRef.current = text;
   const replyToRef = useRef(replyTo);
   replyToRef.current = replyTo;
-  const draftGroupIdRef = useRef<string | null>(null);
+  // 2026-12-13 連続スイープ 2141 #28: 下書きキーはユーザー ID 付きに
+  // する。従来はグループ ID のみで、アカウント切替後に前アカウントの
+  // 下書き本文と返信引用がそのまま復元された。返信先はオブジェクト
+  // 全体ではなく ID のみ保存し、復元時に around 取得で再検証する
+  // (メンバー資格・期限切れ・自分がブロックした送信者は API 側で
+  // 除外されるため、検証を通った行だけを引用表示する)。
+  // キー: `draft:group:<meId>:<groupId>` (本文)、
+  //       `draft:group:<meId>:<groupId>:replyToId` (返信先 ID)。
+  const draftKeyRef = useRef<string | null>(null);
+  const draftRestoreSeqRef = useRef(0);
   // 復元直後の保存 effect はスキップする (復元前の古い本文で新グループの
   // キーを上書きしないため。復元した値は既に保存済みと等しい)。
   const skipNextDraftSaveRef = useRef(false);
-  const saveGroupDraft = useCallback((id: string, t: string, r: any | null) => {
+  const saveGroupDraft = useCallback((key: string, t: string, r: any | null) => {
     try {
-      const key = `draft:group:${id}`;
       if (t) sessionStorage.setItem(key, t);
       else sessionStorage.removeItem(key);
-      const replyKey = `${key}:replyTo`;
-      if (r) sessionStorage.setItem(replyKey, JSON.stringify(r));
+      const replyKey = `${key}:replyToId`;
+      if (r?.id) sessionStorage.setItem(replyKey, String(r.id));
       else sessionStorage.removeItem(replyKey);
     } catch {}
   }, []);
   useEffect(() => {
-    if (!groupId) return;
-    if (draftGroupIdRef.current && draftGroupIdRef.current !== groupId) {
-      saveGroupDraft(draftGroupIdRef.current, textRef.current, replyToRef.current);
+    if (!groupId || !meId) return;
+    const key = `draft:group:${meId}:${groupId}`;
+    if (draftKeyRef.current === key) return;
+    if (draftKeyRef.current) {
+      saveGroupDraft(draftKeyRef.current, textRef.current, replyToRef.current);
     }
-    draftGroupIdRef.current = groupId;
+    const hadPreviousKey = draftKeyRef.current !== null;
+    draftKeyRef.current = key;
     skipNextDraftSaveRef.current = true;
+    const seq = ++draftRestoreSeqRef.current;
     try {
-      setText(sessionStorage.getItem(`draft:group:${groupId}`) || "");
-      const savedReply = sessionStorage.getItem(`draft:group:${groupId}:replyTo`);
-      setReplyTo(savedReply ? JSON.parse(savedReply) : null);
+      // 旧キー (ユーザー ID なし) は前アカウントのものかもしれない
+      // ため読まずに消す。
+      sessionStorage.removeItem(`draft:group:${groupId}`);
+      sessionStorage.removeItem(`draft:group:${groupId}:replyTo`);
+      // セッション確定前に打ち始めた本文は上書きしない。
+      if (hadPreviousKey || !textRef.current) {
+        setText(sessionStorage.getItem(key) || "");
+      }
+      const savedReplyId = sessionStorage.getItem(`${key}:replyToId`);
+      setReplyTo(null);
+      if (savedReplyId) {
+        void (async () => {
+          try {
+            const res = await fetch(`/api/groups/${groupId}/messages?around=${encodeURIComponent(savedReplyId)}`);
+            if (!res.ok) throw new Error("reply restore failed");
+            const rows = await res.json().catch(() => []);
+            if (seq !== draftRestoreSeqRef.current || draftKeyRef.current !== key) return;
+            const target = Array.isArray(rows) ? rows.find((m: any) => m.id === savedReplyId) : null;
+            if (target && !target.isSystem && !(target.expiresAt && new Date(target.expiresAt).getTime() <= Date.now())) {
+              setReplyTo(target);
+            } else {
+              // 期限切れ・削除・ブロック・資格喪失で検証を通らない
+              // 返信先は保存分も消す。
+              try { sessionStorage.removeItem(`${key}:replyToId`); } catch {}
+            }
+          } catch {
+            if (seq === draftRestoreSeqRef.current && draftKeyRef.current === key) {
+              try { sessionStorage.removeItem(`${key}:replyToId`); } catch {}
+            }
+          }
+        })();
+      }
     } catch {
       setText("");
       setReplyTo(null);
     }
-  }, [groupId, saveGroupDraft]);
+  }, [groupId, meId, saveGroupDraft]);
   useEffect(() => {
-    if (!groupId) return;
+    if (!groupId || !meId) return;
+    const key = `draft:group:${meId}:${groupId}`;
+    if (draftKeyRef.current !== key) return;
     if (skipNextDraftSaveRef.current) {
       skipNextDraftSaveRef.current = false;
       return;
     }
-    saveGroupDraft(groupId, text, replyTo);
-  }, [groupId, text, replyTo, saveGroupDraft]);
+    saveGroupDraft(key, text, replyTo);
+  }, [groupId, meId, text, replyTo, saveGroupDraft]);
   const bottomRef = useRef<HTMLDivElement>(null);
   const messagesViewportRef = useRef<HTMLDivElement>(null);
   // リアクション連打ガード: 同じメッセージ+絵文字への送信中は2回目を送らない。
@@ -664,6 +732,7 @@ export default function GroupChatPage() {
   useEffect(() => {
     setOlderMessages([]);
     setHasMoreHistory(true);
+    historyExhaustedRef.current = false;
     setLoadingMore(false);
     // 2026-11-27 2141 #2: ギャップ埋めの状態も前のグループのものは捨てる。
     setHistoryGap(null);
@@ -672,15 +741,28 @@ export default function GroupChatPage() {
     setImages([]);
     setTypingUsers([]);
     setCallParticipants([]);
+    // 2026-12-13 連続スイープ 0541 #29: 通話パネルも閉じる (残すと
+    // 切替先グループの通話へ自動参加する)。key 再マウントでも初期化
+    // されるが、意図を明示するためここでも落とす。
+    setCallVideo(null);
     // 2026-12-10 連続スイープ 0541 #8: 新着区切りも前のグループのものは捨てる。
     unreadCapturedFor.current = null;
     setFirstUnreadId(null);
   }, [groupId]);
 
-  // 最初の取得が 50 件未満なら、それ以上古いメッセージは無い。
+  // 最新窓が 50 件未満で過去分も未読込なら、それ以上古いメッセージは無い。
+  // 2026-12-13 1341 #10: 逆に窓が 50 件に戻ったら (49 件のグループを
+  // 開いたまま連投で窓が滑り最古が窓外へ出た場合) hasMoreHistory を
+  // true へ戻す。従来は一度 false になると切替まで戻らなかった。
+  // 読み切り済み (historyExhaustedRef) は戻さない。
   useEffect(() => {
-    if (Array.isArray(messages) && messages.length < 50) setHasMoreHistory(false);
-  }, [messages]);
+    if (!Array.isArray(messages)) return;
+    if (messages.length >= 50) {
+      if (!historyExhaustedRef.current) setHasMoreHistory(true);
+    } else if (olderMessages.length === 0) {
+      setHasMoreHistory(false);
+    }
+  }, [messages, olderMessages.length]);
 
   // 2026-12-10 連続スイープ 0541 #8: 新着区切りの最初の取得。サーバー確定の
   // 最初のレスポンスでのみ、最新 50 件から最初の未読 (自分以外・read:false)
@@ -712,7 +794,7 @@ export default function GroupChatPage() {
         window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "過去メッセージの読み込みに失敗しました", kind: "discord" } }));
         return;
       }
-      if (older.length < 50) setHasMoreHistory(false);
+      if (older.length < 50) { setHasMoreHistory(false); historyExhaustedRef.current = true; }
       if (older.length === 0) return;
       const prevIds = new Set(merged.map((m: any) => m.id));
       const fresh = older.filter((m: any) => !prevIds.has(m.id));
@@ -755,6 +837,7 @@ export default function GroupChatPage() {
         }
         if (!Array.isArray(batch) || batch.length === 0) {
           setHasMoreHistory(false);
+          historyExhaustedRef.current = true;
           setHistoryGap(null);
           return true;
         }
@@ -775,7 +858,7 @@ export default function GroupChatPage() {
         // 既知のメッセージに当たった＝around 窓に到達したのでギャップは閉じた。
         // 50 件未満＝それより古い履歴は無いので同じく閉じた。
         if (hitKnown || batch.length < 50) {
-          if (batch.length < 50) setHasMoreHistory(false);
+          if (batch.length < 50) { setHasMoreHistory(false); historyExhaustedRef.current = true; }
           setHistoryGap(null);
           return true;
         }
@@ -945,7 +1028,7 @@ export default function GroupChatPage() {
     // 2026-11-21 21:41 #5: 他人のキック／退出でもメンバーリストと人数を
     // 更新するため、userId が自分以外なら mutateGroup() だけして返す
     // (退出・遷移・トーストは自分の場合のみ)。
-    const onMemberRemoved = ({ conversationId, userId }: any) => {
+    const onMemberRemoved = ({ conversationId, userId, reason }: any) => {
       if (conversationId !== groupId) return;
       if (userId && userId !== meId) {
         mutateGroup();
@@ -960,7 +1043,9 @@ export default function GroupChatPage() {
         vc.leave();
         setCallVideo(null);
       }
-      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "グループから削除されました", kind: "discord" } }));
+      // 2026-12-13 日次 低優先e: 自分で退出した場合 (reason: "left") は
+      // 「削除されました」ではなく退出として表示する。
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: reason === "left" ? "グループを退出しました" : "グループから削除されました", kind: "discord" } }));
       mutate();
       mutateGroup();
       // 2026-11-19 13:41 #10: キックされた本人が使えない画面に残らないよう、
@@ -984,7 +1069,14 @@ export default function GroupChatPage() {
     const onMemberAdded = (payload: any) => {
       if (payload?.groupId !== groupId) return;
       mutateGroup();
-      if (payload?.userId === meId) {
+      // 2026-12-13 1341 #24: グループ作成時は userIds に全員が入る。
+      if (payload?.userId === meId || (Array.isArray(payload?.userIds) && payload.userIds.includes(meId))) {
+        // 2026-12-13 日次 #18: 非メンバーで開いていた画面は join:group が
+        // 拒否され履歴も403のままだった。招待されたら部屋へ入り直し、
+        // 履歴・通知設定も再取得して復旧させる。
+        if (s.connected) s.emit("join:group", groupId);
+        mutate();
+        mutateNotif();
         window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "グループに追加されました", kind: "discord" } }));
       }
     };
@@ -1017,7 +1109,22 @@ export default function GroupChatPage() {
     // group:<id> 部屋から外れたままになり、group:new／edited／deleted／
     // reaction／typing／call-state 等のライブ更新が一切届かなくなる。
     const onReconnect = () => { if (s.connected) s.emit("join:group", groupId); void refreshOlderMessages(); };
+    // 2026-12-13 連続スイープ 0541 #29: join:group のレート制限超過時は
+    // サーバーが room:denied (rate-limited) を返す。少し待って再参加する
+    // (従来は無言でライブ更新が止まったままだった)。
+    let joinRetryTimer: ReturnType<typeof setTimeout> | null = null;
+    let joinRetries = 0;
+    const onRoomDenied = (data: any) => {
+      if (data?.type !== "group" || data?.reason !== "rate-limited" || data?.id !== groupId) return;
+      if (joinRetries >= 5 || joinRetryTimer) return;
+      joinRetries += 1;
+      joinRetryTimer = setTimeout(() => {
+        joinRetryTimer = null;
+        if (s.connected) s.emit("join:group", groupId);
+      }, 7000);
+    };
     s.on("connect", onReconnect);
+    s.on("room:denied", onRoomDenied);
     s.on("group:new", onNew);
     s.on("group:typing", onTyping);
     s.on("group:reaction", onReaction);
@@ -1033,7 +1140,8 @@ export default function GroupChatPage() {
       typingActiveRef.current = false;
       typingTimers.current.forEach((t) => clearTimeout(t));
       typingTimers.current.clear();
-      s.emit("leave:group", groupId); s.off("connect", onReconnect); s.off("group:new", onNew); s.off("group:typing", onTyping); s.off("group:reaction", onReaction); s.off("group:edited", onEdited); s.off("group:deleted", onDeleted); s.off("group:member-removed", onMemberRemoved); s.off("group:call-state", onCallState); s.off("group:updated", onGroupUpdated); s.off("group:member-added", onMemberAdded); };
+      if (joinRetryTimer) clearTimeout(joinRetryTimer);
+      s.emit("leave:group", groupId); s.off("connect", onReconnect); s.off("room:denied", onRoomDenied); s.off("group:new", onNew); s.off("group:typing", onTyping); s.off("group:reaction", onReaction); s.off("group:edited", onEdited); s.off("group:deleted", onDeleted); s.off("group:member-removed", onMemberRemoved); s.off("group:call-state", onCallState); s.off("group:updated", onGroupUpdated); s.off("group:member-added", onMemberAdded); };
   }, [groupId, mutate, mutateGroup, markRead, meId, router, refreshOlderMessages]);
 
   // 2026-11-27 1341 #8: ウィンドウフォーカス／タブ復帰時にも古い履歴を再検
@@ -1073,6 +1181,10 @@ export default function GroupChatPage() {
       } else {
         window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: (data as any)?.error || "リアクションに失敗しました。", kind: "discord" } }));
       }
+    } catch {
+      // 2026-12-13 連続スイープ 0541 #29: 通信失敗 (fetch の reject) も
+      // 無言の未処理 rejection にせず、失敗をトーストで知らせる。
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "リアクションに失敗しました。", kind: "discord" } }));
     } finally {
       reactingRef.current.delete(key);
     }
@@ -1097,6 +1209,12 @@ export default function GroupChatPage() {
     if (sendingRef.current) return;
     sendingRef.current = true;
     const finalText = runChatCommand(text) ?? text;
+    // 2026-12-13 1341 #11: 送信時点の内容を控える。往復中に入力した
+    // 次の本文・添付・返信先を送信成功クリアで消さないため、成功時は
+    // 現在値が送信時点と一致するときだけクリアする (DM版 2141 #12)。
+    const sentText = text;
+    const sentImages = images;
+    const sentReplyToId = replyTo?.id ?? null;
     // 2026-12-09 連続スイープ 2141 #2 [Low]: コマンド展開後の長さも送信前に確認する。
     // MentionInput の maxLength は入力時の長さで切るが、展開で膨らむ分はここでしか見られない。
     // 超過時はサーバーの汎用400ではなく理由を出して送らない (DM版 日次 #6 と同じ)。
@@ -1118,7 +1236,9 @@ export default function GroupChatPage() {
       });
       const msg = await res.json().catch(() => ({}));
       if (res.ok) {
-        setText(""); setImages([]); setReplyTo(null);
+        setText((prev) => (prev === sentText ? "" : prev));
+        setImages((prev) => (prev.length === sentImages.length && prev.every((u, i) => u === sentImages[i]) ? [] : prev));
+        setReplyTo((prev: any) => ((prev?.id ?? null) === sentReplyToId ? null : prev));
         stopGroupTyping();
         playUiSound("send");
         // サーバーは pushGroupMessage を呼んでからレスポンスを返すため、
@@ -1465,7 +1585,7 @@ export default function GroupChatPage() {
               <Search size={16} className="text-muted shrink-0" />
               <input
                 className="input flex-1"
-                placeholder="メッセージを検索（from:名前 / has:画像・ボイス / since:日付 でも絞れます）"
+                placeholder={'メッセージを検索（from:名前 / 空白入りは from:"名前 苗字" / has:image / since:2026-01-01）'}
                 value={searchQ}
                 onChange={(e) => setSearchQ(e.target.value)}
                 autoFocus
@@ -1655,7 +1775,7 @@ export default function GroupChatPage() {
                           <div className={`text-[10px] mt-1 ${isMine ? "text-white/70" : "text-muted"}`}>
                             {formatClockTime(m.createdAt)}
                           </div>
-                          <ReactionBar reactions={aggregateReactions(m.reactions, meId)} onToggle={(emoji) => react(m.id, emoji)} />
+                          <ReactionBar reactions={aggregateReactions(m.reactions, meId)} onToggle={(emoji) => react(m.id, emoji)} groupMessageId={m.id} />
                         </>
                       )}
                     </div>
@@ -1730,7 +1850,8 @@ export default function GroupChatPage() {
             {/* 2026-12-09 日次 #2/#6: multiline 化 (Enter＝送信・Shift+Enter＝改行。
                 multiline だけだと Enter は改行になり送信できなくなるため、
                 チャンネル画面と同じく submitOnEnter も渡す)＋2000字上限。 */}
-            <MentionInput className="input flex-1" placeholder="メッセージを入力... (@でメンション)" value={text} onChange={handleGroupTextChange} onSubmit={send} multiline submitOnEnter mobileEnterCreatesNewLine maxLength={2000} />
+            {/* 2026-12-13 連続スイープ 0541 #29: メンション候補はグループメンバー内に限定する (serverMembers を渡さないと全ユーザー検索になる)。 */}
+            <MentionInput className="input flex-1" placeholder="メッセージを入力... (@でメンション)" value={text} onChange={handleGroupTextChange} onSubmit={send} multiline submitOnEnter mobileEnterCreatesNewLine maxLength={2000} serverMembers={group?.members || []} />
             <button type="button" onClick={() => setShowGif((v) => !v)} className="btn" title="GIF" aria-label="GIF">
               <span className="text-[11px] font-extrabold leading-none">GIF</span>
             </button>
@@ -1771,7 +1892,9 @@ export default function GroupChatPage() {
             <div className="text-sm text-muted py-2">該当するメンバーがいません</div>
           ) : filteredMembers.map((m: any) => (
             <GroupMemberRow
-              key={m.id}
+              // 2026-12-13 日次 低優先b: API のメンバー select に id が無く
+              // 全員 key=undefined だった。グループ内で一意な userId を使う。
+              key={m.userId}
               member={m}
               groupId={groupId}
               isSelf={m.user.id === meId}

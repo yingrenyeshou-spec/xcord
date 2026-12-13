@@ -21,7 +21,7 @@ import { EmptyState, StreakBadge, pickLoadingQuip } from "@/components/SiteCraft
 import ListsSection from "@/components/ListsSection";
 import PublicListsSection from "@/components/PublicListsSection";
 import HighlightsSection from "@/components/HighlightsSection";
-import { optimizedImageUrl, isAllowedPostImageUrl } from "@/lib/imagekitUrl";
+import { optimizedImageUrl, isAllowedPostImageUrl, cssBackgroundUrl } from "@/lib/imagekitUrl";
 import { getAttachmentKind } from "@/lib/attachments";
 import { findAttachmentMeta } from "@/lib/videoLimits";
 import { getSocket } from "@/lib/socket";
@@ -104,6 +104,10 @@ export default function ProfilePage() {
     fetcher,
     { shouldRetryOnError: false }
   );
+  // 2026-12-13 連続スイープ 1541 #30: メディアタブでもセンシティブ
+  // 設定（ぼかし/非表示）を適用するため、自分の設定を読む。
+  const { data: meSensitiveData } = useSWR(tab === "media" ? "/api/me" : null, fetcher, { shouldRetryOnError: false });
+  const sensitiveVisibility = ["show", "blur", "hide"].includes(meSensitiveData?.sensitiveVisibility) ? meSensitiveData.sensitiveVisibility : "blur";
   const { data: pinnedPosts, mutate: mutatePinned } = useSWR(
     tab === "posts" && canViewPosts && pinnedIds.length > 0 ? `/api/posts?scope=ids&ids=${pinnedIds.join(",")}` : null,
     fetcher,
@@ -125,6 +129,11 @@ export default function ProfilePage() {
   const [extraMedia, setExtraMedia] = useState<any[]>([]);
   const [loadingMore, setLoadingMore] = useState(false);
   const [hasMorePosts, setHasMorePosts] = useState(true);
+  // 2026-12-13 連続スイープ 1541 #32: いいねタブはサーバー返却の
+  // nextCursor/nextCursorId を保持して使う。表示末尾の likedAt から
+  // 作ると、隠れた区間（見られない投稿が続く範囲）で同じカーソルを
+  // 無限に再要求した。
+  const [likesCursor, setLikesCursor] = useState<{ cursor: string; cursorId: string | null } | null>(null);
   const [hasMoreMedia, setHasMoreMedia] = useState(true);
   // 2026-12-12 連続スイープ 2341 #9: 「もっと見る」の世代トークン
   // (ProfileFollowListPage と同じ方式)。飛行中にタブ／ユーザーが
@@ -137,6 +146,7 @@ export default function ProfilePage() {
     setLoadingMore(false);
     setHasMorePosts(true);
     setHasMoreMedia(true);
+    setLikesCursor(null);
   }, [tab, username]);
   // 2026-11-29 連続スイープ 2341 #16: タブ切替はクリック時に extras を
   // setTab の前に消す。useEffect（描画後）での消去だけだと、切替直後の
@@ -146,6 +156,7 @@ export default function ProfilePage() {
     setExtraPosts([]);
     setExtraMedia([]);
     setLoadingMore(false);
+    setLikesCursor(null);
     setTab(next);
   };
   useEffect(() => {
@@ -153,8 +164,11 @@ export default function ProfilePage() {
     // サーバー駆動の hasMore を使う (件数では判定しない。ちょうど 50 件で
     // 「もっと見る」が空振りするのを防ぐ)。旧形式の配列のまま返る場合も両対応する。
     if (!posts) return;
-    if (!Array.isArray(posts)) setHasMorePosts(!!posts?.hasMore);
-    else setHasMorePosts(posts.length >= 50);
+    if (!Array.isArray(posts)) {
+      setHasMorePosts(!!posts?.hasMore);
+      // #32: 先頭ページのサーバーカーソルを保持する。
+      if (tab === "likes") setLikesCursor(posts?.nextCursor ? { cursor: posts.nextCursor, cursorId: posts.nextCursorId ?? null } : null);
+    } else setHasMorePosts(posts.length >= 50);
   }, [posts, tab]);
   useEffect(() => {
     // 2026-11-22 1541 #17: サーバー返却の hasMore を使う (件数では判定しない)。
@@ -165,7 +179,8 @@ export default function ProfilePage() {
   // (サーバー駆動の hasMore)。旧形式の配列のまま返る場合も両対応する。
   // API エラー時 ({ error }) は空配列にし、スプレッドで落ちないようにする。
   const postsList: any[] = Array.isArray(posts) ? posts : (posts?.posts ?? []);
-  const showMorePosts = !!postsList && postsList.length > 0 && hasMorePosts;
+  // #32: いいねタブは表示0件でもサーバーカーソルがあれば続きを辿れる。
+  const showMorePosts = !!postsList && hasMorePosts && (postsList.length > 0 || (tab === "likes" && !!likesCursor));
   // 2026-12-12 連続スイープ 2341 #16: 境界ずれで先頭ページと追加ページが
   // 重なっても描画時に dedup する (リポスト行は repostId 単位)。
   const visiblePosts: any[] = (() => {
@@ -229,9 +244,12 @@ export default function ProfilePage() {
     if (!user || loadingMore || !hasMorePosts) return;
     const all = [...(postsList || []), ...extraPosts];
     const last = all[all.length - 1];
-    if (!last) return;
-    const cursor = tab === "posts" ? last._sortAt || last.createdAt : tab === "likes" ? last.likedAt || last.createdAt : last.createdAt;
-    const cursorId = tab === "posts" ? last.repostId || last.id : tab === "likes" ? last.likeReactionId || last.id : last.id;
+    // #32: いいねタブはサーバーカーソルを優先する（表示0件の区間も
+    // 前進できる）。無い場合だけ表示末尾から作る。
+    const serverCursor = tab === "likes" ? likesCursor : null;
+    if (!last && !serverCursor) return;
+    const cursor = serverCursor?.cursor ?? (tab === "posts" ? last._sortAt || last.createdAt : tab === "likes" ? last.likedAt || last.createdAt : last.createdAt);
+    const cursorId = serverCursor ? serverCursor.cursorId : tab === "posts" ? last.repostId || last.id : tab === "likes" ? last.likeReactionId || last.id : last.id;
     if (!cursor) return;
     const gen = loadGenRef.current;
     setLoadingMore(true);
@@ -246,6 +264,8 @@ export default function ProfilePage() {
       });
       // 2026-11-28 0341 #18: 投稿・返信・いいねタブはサーバー返却の hasMore を使う (件数では判定しない)。
       setHasMorePosts(data && !Array.isArray(data) ? !!data.hasMore : list.length >= 50);
+      // #32: 次ページのサーバーカーソルを保持する。
+      if (tab === "likes") setLikesCursor(data && !Array.isArray(data) && data.nextCursor ? { cursor: data.nextCursor, cursorId: data.nextCursorId ?? null } : null);
     } catch {
       // 2026-11-20 07:41 #5: 追加読み込みの失敗時は hasMore を変えず、
       // 「もっと見る」を残して再試行できるようにする。
@@ -281,6 +301,32 @@ export default function ProfilePage() {
     user && meId !== user.id ? `/api/friends/status/${username}` : null, fetcher,
     { shouldRetryOnError: false }
   );
+  // 2026-12-13 連続スイープ 1541 #22: 別タブでアカウント切替され
+  // 閲覧者が変わったら、フォロー／ベル等のローカル状態をリセットし
+  // 全データを新アカウント基準で取り直す（旧アカウントの状態が
+  // 新アカウントの表示・操作に残らないようにする）。
+  const prevMeIdRef = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    const prev = prevMeIdRef.current;
+    prevMeIdRef.current = meId;
+    if (prev === undefined || prev === meId) return;
+    setFollowing(null);
+    setFollowRequested(null);
+    setPostNotifySubscribed(null);
+    setMenuOpen(false);
+    setShowReport(false);
+    loadGenRef.current++;
+    setExtraPosts([]);
+    setExtraMedia([]);
+    setLoadingMore(false);
+    setLikesCursor(null);
+    mutate();
+    mutatePosts();
+    mutateMedia();
+    mutatePinned();
+    mutateFriend();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [meId]);
   const presence = usePresence(user?.id ? [user.id] : []);
   // Discord風アクティビティ表示: このユーザーが今していること。
   const activities = useActivity(user?.id ? [user.id] : []);
@@ -530,7 +576,13 @@ export default function ProfilePage() {
     const targetUsername = username;
     setNotifyBusy(true);
     try {
-      const res = await fetch(`/api/users/${targetUsername}/notify-posts`, { method: "POST" });
+      // 2026-12-13 連続スイープ 0741 #15: 現在表示中の状態から
+      // desired-state を送る (古い画面のトグル再送で反転しない)。
+      const res = await fetch(`/api/users/${targetUsername}/notify-posts`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: isPostNotifySubscribed ? "unsubscribe" : "subscribe" }),
+      });
       // 2026-11-23 19:41 #12: 非 JSON の 500 でも alert を出さず未処理の
       // reject になっていた (togglePin と同じ .catch 付きにする)。
       const data = await res.json().catch(() => ({}));
@@ -596,7 +648,13 @@ export default function ProfilePage() {
     const targetUsername = username;
     setBlockBusy(true);
     try {
-      const res = await fetch(`/api/users/${targetUsername}/block`, { method: "POST" });
+      // 2026-12-13 連続スイープ 0741 #3: desired-state で送る
+      // (失敗後の再送が解除に反転しない)。
+      const res = await fetch(`/api/users/${targetUsername}/block`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: user?.isBlocked ? "unblock" : "block" }),
+      });
       const data = await res.json().catch(() => ({}));
       if (profileUsernameRef.current !== targetUsername) return;
       if (res.ok) {
@@ -727,7 +785,7 @@ export default function ProfilePage() {
       </header>
       {/* 2026-11-27 AI-UI第2波 2-5 (5-7): 未設定バナーは本家Xと同じ無地グレー。
           画像がある場合は従来どおり表示し、グラデーションは画像の下の予備として残す。 */}
-      <div className={`profile-banner ${user.bannerUrl && isAllowedPostImageUrl(user.bannerUrl) ? "bg-gradient-to-r from-violet-700 via-blue-600 to-indigo-600" : "bg-tertiary"}`} style={{ backgroundImage: user.bannerUrl && isAllowedPostImageUrl(user.bannerUrl) ? `url(${optimizedImageUrl(user.bannerUrl, 1200)})` : undefined, backgroundSize: "cover", backgroundPosition: "center" }} />
+      <div className={`profile-banner ${user.bannerUrl && isAllowedPostImageUrl(user.bannerUrl) ? "bg-gradient-to-r from-violet-700 via-blue-600 to-indigo-600" : "bg-tertiary"}`} style={{ backgroundImage: user.bannerUrl && isAllowedPostImageUrl(user.bannerUrl) ? cssBackgroundUrl(optimizedImageUrl(user.bannerUrl, 1200)) : undefined, backgroundSize: "cover", backgroundPosition: "center" }} />
       <div className="profile-inner">
         <div className="profile-header-row flex items-end justify-between -mt-12 gap-x-4 gap-y-2 flex-wrap md:-mt-[68px]">
           <div className="flex items-end gap-4">
@@ -973,7 +1031,9 @@ export default function ProfilePage() {
                 グリッドが無言の空白になるとき、表示できるものが無いと出す。 */}
             {!mediaError && mediaItems.length > 0 && visibleMedia.every((p: any) => {
               const src = p.images?.[0] || p.imageUrl;
-              return !src || !isAllowedPostImageUrl(src);
+              // #30: センシティブ非表示設定で全件隠れる場合も空表示にする。
+              const hiddenSensitive = !!p.isSensitive && !isMe && p.authorId !== meId && sensitiveVisibility === "hide";
+              return hiddenSensitive || !src || !isAllowedPostImageUrl(src);
             }) && (
               <div className="p-8 text-center text-muted">表示できるメディアがありません</div>
             )}
@@ -987,6 +1047,10 @@ export default function ProfilePage() {
                   // 2026-11-25 0341 #4: 拡張子だけの動画判定だと #voice の .webm
                   // (ボイスメッセージ) が「動画」タイルになる。getAttachmentKind
                   // で #voice を音声として扱い、音声タイルにする。
+                  // #30: PostCard と同じ判定（自分の投稿は除外）。
+                  const isSensitiveTile = !!p.isSensitive && !isMe && p.authorId !== meId;
+                  if (isSensitiveTile && sensitiveVisibility === "hide") return null;
+                  const sensitiveBlurred = isSensitiveTile && sensitiveVisibility === "blur";
                   const kind = getAttachmentKind(src);
                   const isVideo = kind === "video";
                   const isAudio = kind === "audio";
@@ -998,14 +1062,17 @@ export default function ProfilePage() {
                   return (
                     <Link key={p.id} href={`/post/${p.id}`} className="relative aspect-square rounded-lg overflow-hidden bg-tertiary/30 block group">
                       {isVideo ? (
-                        <video src={src} preload="metadata" className="w-full h-full object-cover" />
+                        <video src={src} preload={sensitiveBlurred ? "none" : "metadata"} className={`w-full h-full object-cover ${sensitiveBlurred ? "blur-xl scale-110" : ""}`} />
                       ) : isAudio ? (
                         <span className="w-full h-full flex flex-col items-center justify-center gap-1 text-muted">
                           <Mic size={22} />
                           <span className="text-[10px]">音声</span>
                         </span>
                       ) : (
-                        <img src={optimizedImageUrl(src, 600)} loading="lazy" className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform" alt="" />
+                        <img src={optimizedImageUrl(src, 600)} loading="lazy" className={`w-full h-full object-cover transition-transform ${sensitiveBlurred ? "blur-xl scale-110" : "group-hover:scale-[1.03]"}`} alt="" />
+                      )}
+                      {sensitiveBlurred && (
+                        <span className="absolute inset-0 flex items-center justify-center text-white text-[11px] font-bold bg-black/30">センシティブな内容</span>
                       )}
                       {isVideo && (
                         <span className="absolute bottom-1.5 right-1.5 bg-black/70 text-white text-[10px] px-1.5 py-0.5 rounded tabular-nums">{videoDurationLabel ?? "動画"}</span>
@@ -1062,7 +1129,7 @@ export default function ProfilePage() {
                 ))}
               </div>
             )}
-            {!postsError && posts !== undefined && postsList?.length === 0 && (
+            {!postsError && posts !== undefined && postsList?.length === 0 && !(tab === "likes" && hasMorePosts && likesCursor) && (
               <EmptyState
                 art={tab === "likes" ? "💔" : tab === "replies" ? "💬" : "🌱"}
                 title={tab === "likes" ? "まだいいねした投稿がありません" : tab === "replies" ? "まだ返信がありません" : "まだ投稿がありません"}

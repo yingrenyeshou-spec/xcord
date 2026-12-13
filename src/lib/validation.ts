@@ -31,7 +31,16 @@ export function parseSocialHandle(value: string | null | undefined): string | nu
   if (!normalized) return null;
   return SOCIAL_HANDLE_RE.test(normalized) ? normalized : undefined;
 }
-export const passwordSchema = z.string().min(8).max(128);
+// 2026-12-13 連続スイープ 1541 #29: bcrypt は 72 バイト超を黙って
+// 切り捨てるため、新規パスワード (登録・変更・復旧) は UTF-8 で
+// 72 バイト以内を要求する。ログイン照合 (auth.ts の bcrypt.compare)
+// にはこのスキーマを使わないため、72 バイト超の既存パスワードの
+// ユーザーも従来どおりログインできる (変更時に初めて上限がかかる)。
+export const passwordSchema = z
+  .string()
+  .min(8)
+  .max(128)
+  .refine((v) => new TextEncoder().encode(v).length <= 72, "パスワードは72バイト以内で入力してください");
 
 // アクセントカラーは #RRGGBB 形式のみ。任意の文字列を許すと、プロフィール
 // カードの linear-gradient() 補間経由で CSS インジェクション (url() による

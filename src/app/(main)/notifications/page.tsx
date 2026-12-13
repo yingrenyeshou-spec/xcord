@@ -22,6 +22,9 @@ const TYPE_PARAMS: Record<string, string> = {
   // 2026-12-07 blitz C1フォローアップ: friend_accepted もフォロー系
   // （follow_request と同じく「フォロー」絞り込みに含める）。
   follow: "follow,follow_request,friend_accepted",
+  // 2026-12-13 連続スイープ 0741 #27: リポスト／投稿通知の絞り込み。
+  repost: "repost",
+  post: "post",
   // 2026-12-08 連続スイープ 0741 #12: グループ通知とお知らせ・その他
   // の絞り込み（TYPE_FILTERS の新項目用）。
   group: "group_invite,group_admin_promoted,group_admin_demoted,group_owner_transferred,group_call_started,group_call_ended",
@@ -40,6 +43,8 @@ const TYPE_FILTERS = [
   { id: "like", label: "いいね" },
   { id: "comment", label: "返信" },
   { id: "follow", label: "フォロー" },
+  { id: "repost", label: "リポスト" },
+  { id: "post", label: "投稿通知" },
   // 2026-12-08 連続スイープ 0741 #12: 従来は上記4つだけで、グループ・
   // 全体通知・ゲーム開催に絞れなかった。
   { id: "group", label: "グループ" },
@@ -96,6 +101,11 @@ export default function NotificationsPage() {
   // 限定する。従来は [data] 依存で再検証のたびに先頭ページのカーソルへ戻り、
   // loadMore が進めたカーソルが消えて同じページを再取得していた。
   const cursorSyncedKeyRef = useRef<string | null>(null);
+  // 2026-12-13 連続スイープ 1541 #15: 先頭行のキーと loadMore 世代。
+  // 再検証で先頭が変わるとページ境界の1件が baseItems から押し出され、
+  // 進んだカーソルの先にあるため二度と取得できなかった。
+  const headKeyRef = useRef<string | null>(null);
+  const loadEpochRef = useRef(0);
   // 2026-12-10 連続スイープ 1541 #8: loadMore の世代ガード用に最新の swrKey
   // を ref で保持する (タブ／種類切替時に飛行中の fetch の結果を捨てるため)。
   const swrKeyRef = useRef(swrKey);
@@ -104,8 +114,23 @@ export default function NotificationsPage() {
   }, [swrKey]);
   useEffect(() => {
     if (!data) return;
-    if (cursorSyncedKeyRef.current === swrKey) return;
+    const items: any[] = Array.isArray(data) ? data : ((data as any)?.items ?? []);
+    const headKey = items.length > 0 ? `${rowKey(items[0])}:${items[0].createdAt ?? ""}` : "";
+    if (cursorSyncedKeyRef.current === swrKey) {
+      // 先頭が変わった再検証では追加分とカーソルをリセットし直す。
+      // 境界の1件が押し出されて消えるのを防ぐ (追加分は再取得できる)。
+      if (headKeyRef.current !== null && headKeyRef.current !== headKey) {
+        headKeyRef.current = headKey;
+        loadEpochRef.current += 1;
+        setExtraItems([]);
+        setLoadingMore(false);
+        setHasMore(!!((data as any)?.nextCursor || (data as any)?.nextReplyCursor));
+        nextCursorRef.current = { cursor: (data as any)?.nextCursor ?? null, cursorId: (data as any)?.nextCursorId ?? null, replyCursor: (data as any)?.nextReplyCursor ?? null, replyCursorId: (data as any)?.nextReplyCursorId ?? null };
+      }
+      return;
+    }
     cursorSyncedKeyRef.current = swrKey;
+    headKeyRef.current = headKey;
     setHasMore(!!((data as any)?.nextCursor || (data as any)?.nextReplyCursor));
     nextCursorRef.current = { cursor: (data as any)?.nextCursor ?? null, cursorId: (data as any)?.nextCursorId ?? null, replyCursor: (data as any)?.nextReplyCursor ?? null, replyCursorId: (data as any)?.nextReplyCursorId ?? null };
   }, [data, swrKey]);
@@ -134,20 +159,60 @@ export default function NotificationsPage() {
   // グループとみなす）、他は rowKey で弾く。先勝ち（baseItems 優先）。
   const dedupKey = (n: any) =>
     (n.type === "like" || n.type === "reaction") && n.entityId ? `${n.type}:${n.entityId}` : rowKey(n);
+  // 2026-12-13 日次 低優先d: 重複するいいね／リアクショングループは
+  // 捨てずに束ね直す。従来は先勝ちで後半を捨てていたため、ページ
+  // 境界で割れたグループ (先頭ページ末尾＋次ページ先頭) の後半の
+  // actors が消え「他N人」が少なく出ていた (loadMore の束ね直しは
+  // extraItems 内だけが対象で、先頭ページ側のグループと合わさら
+  // なかった)。actors は id で重複除去して和集合にし、再取得で
+  // 同じグループが重なった場合も二重に数えない。count は重なった
+  // actor 分を差し引いて合算する。
   const dedupList = (items: any[]) => {
-    const seen = new Set<string>();
-    return items.filter((n: any) => {
+    const out: any[] = [];
+    const indexByKey = new Map<string, number>();
+    for (const n of items) {
       const k = dedupKey(n);
-      if (seen.has(k)) return false;
-      seen.add(k);
-      return true;
-    });
+      const idx = indexByKey.get(k);
+      if (idx === undefined) {
+        indexByKey.set(k, out.length);
+        out.push(n);
+        continue;
+      }
+      if (!((n.type === "like" || n.type === "reaction") && n.entityId)) continue;
+      const t = out[idx];
+      const seenActorIds = new Set((t.actors || []).map((a: any) => a?.id).filter(Boolean));
+      const overlap = (n.actors || []).filter((a: any) => a?.id && seenActorIds.has(a.id)).length;
+      const actors = [
+        ...(t.actors || []),
+        ...(n.actors || []).filter((a: any) => !a?.id || !seenActorIds.has(a.id)),
+      ];
+      out[idx] = {
+        ...t,
+        actors,
+        count: Math.max(actors.length, (t.count || 1) + (n.count || 1) - overlap),
+        read: t.read && n.read,
+      };
+    }
+    return out;
   };
   // 2026-11-21 B2 (daily #6): 「未読のみ」は unreadKeys だけでなく
   // n.read も見る。別タブで既読になった通知が残り続けないようにする。
-  const list = tab === "unread"
+  // 2026-12-13 連続スイープ 0741 #27: 個別削除した行を楽観的に隠す。
+  const [hiddenKeys, setHiddenKeys] = useState<Set<string>>(new Set());
+  // 2026-12-13 日次 低優先c: 返信グループは id が無く rowKey が
+  // comment:<postId> になるため、そのまま隠すと削除後に同じ投稿へ
+  // 新しい返信が来ても同じキーで隠れ続け、一覧に表示されなかった。
+  // 隠すキーは削除した時点のグループ (最終返信時刻・件数・既読) に
+  // 限定し、新しい返信で作り直されたグループは表示する。
+  const hiddenKey = (n: any) =>
+    n._kind === "reply-group"
+      ? `${rowKey(n)}:${n.createdAt ?? ""}:${n.count ?? ""}:${n.read ? 1 : 0}`
+      : rowKey(n);
+  const [deletingKeys, setDeletingKeys] = useState<Set<string>>(new Set());
+  const list = (tab === "unread"
     ? dedupList([...baseItems, ...extraItems]).filter((n: any) => !n.read && unreadKeys?.has(rowKey(n)))
-    : dedupList([...baseItems, ...extraItems]);
+    : dedupList([...baseItems, ...extraItems])
+  ).filter((n: any) => !hiddenKeys.has(hiddenKey(n)));
 
   // 追加ページの読み込み。窓の境界で割れたいいね/リアクショングループは
   // 同じキー (type:entityId) で束ね直す。重複行は rowKey で弾く。
@@ -157,6 +222,7 @@ export default function NotificationsPage() {
     // タブ／種類が切り替わっていたら結果を捨てる (旧タブの行・カーソルが
     // 新タブへ混ざるのを防ぐ)。
     const keyAtStart = swrKey;
+    const epochAtStart = loadEpochRef.current;
     const { cursor, cursorId, replyCursor, replyCursorId } = nextCursorRef.current;
     if (!cursor && !replyCursor) return;
     setLoadingMore(true);
@@ -174,6 +240,8 @@ export default function NotificationsPage() {
       // 適用すると旧タブの行が新タブへ再追加され、カーソルも旧タブの
       // ものに置き換わってしまう。
       if (swrKeyRef.current !== keyAtStart) return;
+      // 先頭変化でリセットされていたら旧カーソルの結果を捨てる。
+      if (loadEpochRef.current !== epochAtStart) return;
       const items: any[] = Array.isArray(page) ? page : (page?.items ?? []);
       setExtraItems((prev) => {
         const all = [...baseItems, ...prev];
@@ -240,6 +308,8 @@ export default function NotificationsPage() {
       // カーソルへ同期し直す（同期済みキーを外さないと hasMore が進んだ先の
       // ままになり「もっと見る」が出なくなる）。
       cursorSyncedKeyRef.current = null;
+      headKeyRef.current = null;
+      loadEpochRef.current += 1;
       await mutate();
     } catch {
       window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "既読にできませんでした。もう一度お試しください", kind: "discord" } }));
@@ -270,6 +340,40 @@ export default function NotificationsPage() {
       if (!linkFor(n)) await mutate();
     } catch {
       // 既読化の失敗は遷移を止めない (次回の一覧取得で直る)。
+    }
+  };
+
+  // 2026-12-13 連続スイープ 0741 #27: 個別削除 (DELETE
+  // /api/notifications/[id])。従来 API はあったが呼ぶ UI が無かった。
+  // 楽観的に行を隠し、失敗したら戻して知らせる。
+  const deleteOne = async (n: any) => {
+    const id = n._kind === "reply-group" ? `reply:${n.entityId}` : n.id;
+    if (!id) return;
+    const key = rowKey(n);
+    // 2026-12-13 日次 低優先c: 隠すのは削除時点のグループだけ
+    // (hiddenKey 参照)。deletingKeys は行単位の rowKey のまま。
+    const hKey = hiddenKey(n);
+    if (deletingKeys.has(key)) return;
+    setDeletingKeys((prev) => new Set(prev).add(key));
+    setHiddenKeys((prev) => new Set(prev).add(hKey));
+    try {
+      const res = await fetch(`/api/notifications/${encodeURIComponent(id)}`, { method: "DELETE" });
+      if (!res.ok) throw new Error("delete failed");
+      refreshUnreadSoon();
+      await mutate();
+    } catch {
+      setHiddenKeys((prev) => {
+        const next = new Set(prev);
+        next.delete(hKey);
+        return next;
+      });
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "通知を削除できませんでした。もう一度お試しください", kind: "discord" } }));
+    } finally {
+      setDeletingKeys((prev) => {
+        const next = new Set(prev);
+        next.delete(key);
+        return next;
+      });
     }
   };
 
@@ -469,6 +573,24 @@ export default function NotificationsPage() {
                 <div className="notif-time">{timeAgo(n.createdAt)}</div>
               </div>
             </div>
+            {/* 2026-12-13 連続スイープ 0741 #27: 個別削除ボタン。
+                行全体が Link のため遷移・既読化を止めてから削除する。 */}
+            {(n.id || n._kind === "reply-group") && (
+              <button
+                type="button"
+                aria-label="この通知を削除"
+                title="この通知を削除"
+                disabled={deletingKeys.has(rowKey(n))}
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  void deleteOne(n);
+                }}
+                className="shrink-0 self-start rounded-full p-1.5 text-muted transition-colors hover:bg-secondary/50 hover:text-primary disabled:opacity-50"
+              >
+                <Trash2 size={16} />
+              </button>
+            )}
           </div>
         );
         // 2026-11-28 日次 #4: 行き先の無い通知（report_resolved）は Link にせず

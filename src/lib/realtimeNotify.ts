@@ -44,7 +44,10 @@ function webPushUrlFor(params: {
       ? `/servers/${serverId}/channels/${entityId}?message=${messageId}`
       : `/servers/${serverId}/channels/${entityId}`;
   }
-  if (type === "like" || type === "reaction" || type === "repost" || type === "comment" || type === "post" || type === "mention") {
+  // 2026-12-13 連続スイープ 1541 #21: announcement も投稿へ (一覧 linkFor と同じ)。
+  // group_call_ended は終わった通話への誘導にせず通知一覧へ (バナー側 toastMeta と同じ)。
+  if (type === "group_call_ended") return "/notifications";
+  if (type === "like" || type === "reaction" || type === "repost" || type === "comment" || type === "post" || type === "mention" || type === "announcement") {
     return entityId ? `/post/${entityId}` : "/notifications";
   }
   if (type === "follow" || type === "friend_accepted") {
@@ -115,6 +118,10 @@ export async function pushNotification(params: {
   // group_message) でも Web Push する明示指定。グループ内メンション
   // のように種別が平文と同一でもメンション相当の宛先だけに使う。
   forceWebPush?: boolean;
+  // 2026-12-13 連続スイープ 0741 #17: サーバー／チャンネルミュート中の
+  // メンション用。DB 行と赤バッジは作るがバナー・OS通知・効果音・
+  // Web Push は出さない。バッジ件数キャッシュの無効化だけ行う。
+  silent?: boolean;
   // 2026-12-10 連続スイープ 2341 #5: 返信 (comment) の親投稿ID。
   // entityId は返信自身の投稿IDのため、親スレッドを開いていても
   // 閲覧中判定が外れてバナー・OS通知・効果音が鳴っていた。親投稿IDを
@@ -146,7 +153,7 @@ export async function pushNotification(params: {
     // 2026-12-12 連続スイープ 2341 #25: 平文チャンネル／グループ
     // メッセージは全員ファンアウトのため Web Push 対象外
     // (forceWebPush 明示時のみ送る。メンション種別は対象のまま)。
-    if (!PLAIN_MESSAGE_TYPES.has(params.type) || params.forceWebPush) {
+    if (!params.silent && (!PLAIN_MESSAGE_TYPES.has(params.type) || params.forceWebPush)) {
       void sendWebPushToUser(params.recipientId, {
         title: actor?.displayName || "xcord",
         body: params.preview || params.contextLabel || "新しい通知があります",
@@ -159,6 +166,7 @@ export async function pushNotification(params: {
         tag: webPushTagFor(params),
       }).catch(() => {});
     }
+    if (params.silent) return;
     const io = (global as any)._io;
     if (!io) return; // ローカルの `next dev` 単体起動時など、Socket.IOが無い環境では何もしない
 
@@ -541,13 +549,41 @@ export async function pushDmMessage(message: any) {
   };
   let needsRequest = true;
   let muted = false;
+  // 2026-12-13 連続スイープ 2141 #18: 新着配信だけブロック確認が無く、
+  // 送信処理中に受信者がブロックすると履歴 403 なのに dm:new＋本文
+  // バナー＋Push が届いた。編集・削除・リアクション共通ゲート
+  // (dmLiveDeliveryNeedsRequest) と同じく双方向ブロックを見て、
+  // ブロック時は送信者本人の端末にだけ送る (fail-closed)。
+  let blockedPair = false;
+  // 2026-12-13 連続スイープ 0541 #25: 消えるメッセージ (expiresAt 付き) や
+  // スクショ防止ONの会話では、Web Push 通知に本文を入れない (期限後も
+  // 通知に本文が残ってしまうため)。判定できない場合は安全側で隠す。
+  let hidePushBody = !!view.expiresAt;
   try {
-    needsRequest = await dmRequestNeeded(message.senderId, message.receiverId);
+    const [requestNeeded, blockRow] = await Promise.all([
+      dmRequestNeeded(message.senderId, message.receiverId),
+      prisma.block.findFirst({
+        where: {
+          OR: [
+            { blockerId: message.senderId, blockedId: message.receiverId },
+            { blockerId: message.receiverId, blockedId: message.senderId },
+          ],
+        },
+        select: { id: true },
+      }),
+    ]);
+    needsRequest = requestNeeded;
+    blockedPair = !!blockRow;
+    if (blockedPair) needsRequest = true;
     if (!needsRequest) {
-      const [setting, mutedByReceiver] = await Promise.all([
+      const [setting, senderSetting, mutedByReceiver] = await Promise.all([
         prisma.dMNotifySetting.findUnique({
           where: { userId_partnerId: { userId: message.receiverId, partnerId: message.senderId } },
-          select: { level: true },
+          select: { level: true, screenshotProtection: true },
+        }),
+        prisma.dMNotifySetting.findUnique({
+          where: { userId_partnerId: { userId: message.senderId, partnerId: message.receiverId } },
+          select: { screenshotProtection: true },
         }),
         // 2026-11-23 設定班 0741 #2: 受信者による送信者のミュートも見る。
         prisma.mute.findFirst({
@@ -556,16 +592,21 @@ export async function pushDmMessage(message: any) {
         }),
       ]);
       muted = setting?.level === "none" || !!mutedByReceiver;
+      if (setting?.screenshotProtection || senderSetting?.screenshotProtection) hidePushBody = true;
     }
   } catch (err) {
     console.error("[pushDmMessage] request/mute check failed", err);
+    hidePushBody = true;
     // fail-closed: 承認状況が分からなければ受信者へ配信しない
   }
   if (!needsRequest) {
     const room = [message.senderId, message.receiverId].sort().join(":");
     if (io) io.to(`dm:${room}`).emit("dm:new", view);
     if (!muted) {
-      if (io) io.to(`user:${message.receiverId}`).emit("notification:new", { type: "dm", from: message.senderId, message: view });
+      // 2026-12-13 連続スイープ 1541 #1: 消える/スクショ防止メッセージは
+      // バナー・OS通知でも本文を出さない (Web Push の hidePushBody と同じ判定)。
+      // hidePreview を付け、クライアントは定型文に差し替える。
+      if (io) io.to(`user:${message.receiverId}`).emit("notification:new", { type: "dm", from: message.senderId, message: view, hidePreview: hidePushBody });
       // 2026-12-12 日次 #1 (通知班): DM も Web Push で届ける
       // (ミュート/通知なしの相手には送らない。成否は処理を止めない)。
       void (async () => {
@@ -575,7 +616,9 @@ export async function pushDmMessage(message: any) {
         }).catch(() => null);
         await sendWebPushToUser(message.receiverId, {
           title: sender?.displayName || "xcord",
-          body: (view.content || "").slice(0, 140) || "新しいメッセージが届きました",
+          body: hidePushBody
+            ? "新しいメッセージが届きました"
+            : (view.content || "").slice(0, 140) || "新しいメッセージが届きました",
           url: `/dm/${message.senderId}`,
           // 2026-12-12 連続スイープ 1541 #4/#12: 種別を渡し (dnd 抑制は
           // 送信側で判定)、タグは相手単位にする (別相手の DM が
@@ -596,7 +639,9 @@ export async function pushDmMessage(message: any) {
   // バッジ側が行うと主張していたが、実際は /api/unread・/api/dm が
   // prisma.mute を参照しておらず主張は誤りだった。本修正で両 API に
   // ミュート除外を追加し、コメントの主張どおりにした。
-  if (io) io.to(`user:${message.receiverId}`).emit("unread:changed", { kind: "dm", partnerId: message.senderId });
+  // #18: ブロック時は未読の合図も送らない (バッジ集計は除外済みだが、
+  // 新着のタイミング自体をブロック相手へ知らせない)。
+  if (io && !blockedPair) io.to(`user:${message.receiverId}`).emit("unread:changed", { kind: "dm", partnerId: message.senderId });
 }
 
 /**
@@ -620,6 +665,17 @@ export function pushUnreadChanged(userIds: string[], payload: Record<string, any
  * Socket.IOサーバー側の在席情報へ直接反映する。クライアントのemitに頼ると、
  * 古いタブの設定で上書きされたり、emit自体が欠落して表示がずれるため、APIが正とする。
  */
+// 2026-12-13 連続スイープ 0741 #23: 通知行を削除した側の共通後処理。
+// 生成時 (pushNotification) と違い削除経路はバッジ件数キャッシュの
+// 無効化も他端末への unread:changed も無く、ベル件数が最大30秒
+// 古いままだった。削除した受信者全員分をここでまとめて行う。
+export function notifyNotificationsRemoved(userIds: string[]) {
+  const ids = Array.from(new Set((userIds || []).filter(Boolean)));
+  if (ids.length === 0) return;
+  for (const id of ids) invalidateNotificationCountCache(id);
+  pushUnreadChanged(ids, { kind: "notifications" });
+}
+
 export function pushPresenceSettings(userId: string, settings: { hidden?: boolean; status?: string }) {
   try {
     const ctl = (global as any)._presenceControl;
@@ -630,21 +686,88 @@ export function pushPresenceSettings(userId: string, settings: { hidden?: boolea
   }
 }
 
+// 2026-12-13 1341 #13: DM のライブ配信ゲート (リアクション・編集・削除
+// 共通)。server.js canDmTypeBetween と同じ対称判定 (どちら向きかの
+// accepted／どちらかのフォローで通す。承認した側が返信前に操作しても
+// 相手にライブで届く)。ブロックと却下・取消クールダウン (24h) は
+// 除外する。hiddenCheck があれば、取消・却下前のメッセージ自体は
+// 承認後も相手へライブ配信しない (2026-12-13 1341 #3)。
+// 例外時は fail-closed (true) を返す。
+async function dmLiveDeliveryNeedsRequest(
+  senderId: string,
+  receiverId: string,
+  hiddenCheck?: { fromUserId: string; toUserId: string; createdAt: Date | string } | null
+): Promise<boolean> {
+  try {
+    const [blocked, follows, accepted, declinedRows, hiddenRow] = await Promise.all([
+      prisma.block.findFirst({
+        where: { OR: [{ blockerId: senderId, blockedId: receiverId }, { blockerId: receiverId, blockedId: senderId }] },
+        select: { id: true },
+      }),
+      prisma.follow.findFirst({
+        where: { OR: [{ followerId: senderId, followingId: receiverId }, { followerId: receiverId, followingId: senderId }] },
+        select: { followerId: true },
+      }),
+      prisma.dMRequest.findFirst({
+        where: {
+          OR: [{ fromUserId: senderId, toUserId: receiverId }, { fromUserId: receiverId, toUserId: senderId }],
+          status: "accepted",
+        },
+        select: { id: true },
+      }),
+      prisma.dMRequest.findMany({
+        where: {
+          OR: [{ fromUserId: senderId, toUserId: receiverId }, { fromUserId: receiverId, toUserId: senderId }],
+          status: { in: ["declined", "cancelled"] },
+        },
+        select: { declinedAt: true, createdAt: true },
+      }),
+      hiddenCheck
+        ? prisma.dMRequest.findUnique({
+            where: { fromUserId_toUserId: { fromUserId: hiddenCheck.fromUserId, toUserId: hiddenCheck.toUserId } },
+            select: { hiddenBeforeAt: true },
+          })
+        : Promise.resolve(null),
+    ]);
+    if (
+      hiddenCheck &&
+      hiddenRow?.hiddenBeforeAt &&
+      new Date(hiddenCheck.createdAt).getTime() <= hiddenRow.hiddenBeforeAt.getTime()
+    ) {
+      return true;
+    }
+    const declinedInCooldown = !accepted && declinedRows.some((r) => {
+      const declinedAt = r.declinedAt ?? r.createdAt;
+      return declinedAt && Date.now() - new Date(declinedAt).getTime() < 24 * 60 * 60 * 1000;
+    });
+    return !!blocked || declinedInCooldown || (!follows && !accepted);
+  } catch (err) {
+    console.error("[dmLiveDeliveryNeedsRequest] request check failed", err);
+    return true;
+  }
+}
+
 export async function pushDmReaction(senderId: string, receiverId: string, data: any) {
   const io = (global as any)._io;
   if (!io || !senderId || !receiverId) return;
-  // 21:41 #3 (ソケット側): pushDmMessageEdited と同じ申請ゲート。
-  // 承認前は受信者へ送らず、送信者本人の端末にだけ送る
-  // (ブロック/承認前の相手にリアクションがライブで届かないようにする)。
-  // 呼び出し元は await していないため、内部で例外を握りつぶして
-  // 未処理の rejected promise にしない。
-  let needsRequest = true;
-  try {
-    needsRequest = await dmRequestNeeded(senderId, receiverId);
-  } catch (err) {
-    console.error("[pushDmReaction] request check failed", err);
-    // fail-closed: 承認状況が分からなければ受信者へ配信しない
+  // 21:41 #3 (ソケット側): 承認前は受信者へ送らず、送信者本人の端末に
+  // だけ送る (ブロック/承認前の相手にリアクションがライブで届かない
+  // ようにする)。呼び出し元は await していないため、内部で例外を
+  // 握りつぶして未処理の rejected promise にしない。
+  // 2026-12-13 連続スイープ 0541 #24: 対称判定 (上の共通ゲート)。
+  // 2026-12-13 1341 #3: 取消・却下前のメッセージへのリアクションも
+  // 相手へ出さないため、対象メッセージの送信方向・時刻で境界を見る。
+  let hiddenCheck: { fromUserId: string; toUserId: string; createdAt: Date } | null = null;
+  if (data?.messageId) {
+    try {
+      const target = await prisma.directMessage.findUnique({
+        where: { id: data.messageId },
+        select: { senderId: true, receiverId: true, createdAt: true },
+      });
+      if (target) hiddenCheck = { fromUserId: target.senderId, toUserId: target.receiverId, createdAt: target.createdAt };
+    } catch {}
   }
+  const needsRequest = await dmLiveDeliveryNeedsRequest(senderId, receiverId, hiddenCheck);
   try {
     if (!needsRequest) {
       io.to(`dm:${[senderId, receiverId].sort().join(":")}`).emit("dm:reaction", data);
@@ -678,28 +801,50 @@ export async function pushDmReaction(senderId: string, receiverId: string, data:
  * userId を見ず、通話中のグループと一致すれば leave() するため、残り全員へ
  * 送ると通話中の全員が通話から抜けてしまう。
  */
-function emitToGroupMembers(conversationId: string, event: string, payload: Record<string, unknown>) {
+// 2026-12-13 1341 #23: group:<id> 部屋・メンバー全員の user:<id> 部屋・
+// 追加対象本人の user:<id> 部屋を 1 回の io.to([...rooms]) で指定する。
+// 従来は経路ごとに別々に emit していたため、複数部屋に入っている
+// 同じソケットへ 2〜3 重に届いた。io.to(配列) は部屋をまたいでも
+// ソケットごとに 1 回だけ配信する。メンバー取得に失敗した場合は
+// group 部屋＋追加対象本人だけへ送る (招待対象本人はまだ group 部屋に
+// 入っていないため user: 部屋が必須)。
+function emitToGroupRooms(
+  conversationId: string,
+  event: string,
+  payload: Record<string, unknown>,
+  extraUserIds: string[] = []
+) {
+  const emit = (memberIds: string[]) => {
+    const io = (global as any)._io;
+    if (!io) return;
+    const rooms = [
+      `group:${conversationId}`,
+      ...Array.from(new Set([...memberIds, ...extraUserIds])).map((id) => `user:${id}`),
+    ];
+    try {
+      io.to(rooms).emit(event, payload);
+    } catch {}
+  };
   prisma.groupMember
     .findMany({ where: { conversationId }, select: { userId: true } })
-    .then((members) => {
-      const io = (global as any)._io;
-      if (!io) return;
-      for (const m of members) {
-        try {
-          io.to(`user:${m.userId}`).emit(event, payload);
-        } catch {}
-      }
-    })
-    .catch(() => {});
+    .then((members) => emit(members.map((m) => m.userId)))
+    .catch(() => emit([]));
 }
 
-export function pushGroupMemberAdded(conversationId: string, userId: string) {
+// 2026-12-13 1341 #24: 追加対象は複数人を受け付け、ペイロードに
+// userIds (全員) を入れる。userId は従来互換で先頭の1人。
+// グループ作成時に全員分を1回で送れるようにするため。
+export function pushGroupMemberAdded(conversationId: string, userId: string | string[]) {
   try {
     const io = (global as any)._io;
-    if (!io || !conversationId || !userId) return;
-    io.to(`group:${conversationId}`).emit("group:member-added", { groupId: conversationId, userId });
-    io.to(`user:${userId}`).emit("group:member-added", { groupId: conversationId, userId });
-    emitToGroupMembers(conversationId, "group:member-added", { groupId: conversationId, userId });
+    const userIds = (Array.isArray(userId) ? userId : [userId]).filter(Boolean);
+    if (!io || !conversationId || userIds.length === 0) return;
+    emitToGroupRooms(
+      conversationId,
+      "group:member-added",
+      { groupId: conversationId, userId: userIds[0], userIds },
+      userIds
+    );
   } catch (err) {
     console.error("[pushGroupMemberAdded] failed", err);
   }
@@ -715,9 +860,10 @@ export function pushGroupUpdated(conversationId: string) {
   try {
     const io = (global as any)._io;
     if (!io || !conversationId) return;
-    io.to(`group:${conversationId}`).emit("group:updated", { groupId: conversationId });
-    // 2026-12-07 連続スイープ 2141 #6: DM一覧の RealtimeConnector にも届ける。
-    emitToGroupMembers(conversationId, "group:updated", { groupId: conversationId });
+    // 2026-12-07 連続スイープ 2141 #6: DM一覧の RealtimeConnector にも
+    // 届けるためメンバー全員の user: 部屋も含める。
+    // 2026-12-13 1341 #23: 1 回の io.to([...rooms]) にまとめて重複排除。
+    emitToGroupRooms(conversationId, "group:updated", { groupId: conversationId });
   } catch (err) {
     console.error("[pushGroupUpdated] failed", err);
   }
@@ -769,13 +915,13 @@ export async function pushDmMessageEdited(message: any) {
     content: decryptForDisplay(message.content ?? ""),
     replyTo: message.replyTo ? { ...message.replyTo, content: decryptForDisplay(message.replyTo.content ?? "") } : message.replyTo,
   };
-  let needsRequest = true;
-  try {
-    needsRequest = await dmRequestNeeded(message.senderId, message.receiverId);
-  } catch (err) {
-    console.error("[pushDmMessageEdited] request check failed", err);
-    // fail-closed: 承認状況が分からなければ受信者へ配信しない
-  }
+  // 2026-12-13 1341 #13: 方向依存の dmRequestNeeded から対称判定へ。
+  // 取消・却下前のメッセージの編集本文も相手へ出さない (#3)。
+  const needsRequest = await dmLiveDeliveryNeedsRequest(message.senderId, message.receiverId, {
+    fromUserId: message.senderId,
+    toUserId: message.receiverId,
+    createdAt: message.createdAt,
+  });
   if (!needsRequest) {
     const room = [message.senderId, message.receiverId].sort().join(":");
     io.to(`dm:${room}`).emit("dm:edited", view);
@@ -784,17 +930,16 @@ export async function pushDmMessageEdited(message: any) {
   }
 }
 
-export async function pushDmMessageDeleted(senderId: string, receiverId: string, msgId: string) {
+export async function pushDmMessageDeleted(senderId: string, receiverId: string, msgId: string, createdAt?: Date | string) {
   const io = (global as any)._io;
   if (!io || !senderId || !receiverId || !msgId) return;
   const payload = { id: msgId, senderId, receiverId };
-  let needsRequest = true;
-  try {
-    needsRequest = await dmRequestNeeded(senderId, receiverId);
-  } catch (err) {
-    console.error("[pushDmMessageDeleted] request check failed", err);
-    // fail-closed: 承認状況が分からなければ受信者へ配信しない
-  }
+  // 2026-12-13 1341 #13: 編集・リアクションと同じ対称判定。
+  const needsRequest = await dmLiveDeliveryNeedsRequest(
+    senderId,
+    receiverId,
+    createdAt ? { fromUserId: senderId, toUserId: receiverId, createdAt } : null
+  );
   if (!needsRequest) {
     const room = [senderId, receiverId].sort().join(":");
     io.to(`dm:${room}`).emit("dm:deleted", payload);
@@ -819,6 +964,96 @@ export function pushGroupMessageDeleted(conversationId: string, msgId: string) {
 }
 
 /**
+ * サーバーキック／BAN／退出時に、対象ユーザーをそのサーバーの全ボイス
+ * 部屋と voice-list: 購読 (および server: / channel: 部屋) から追い出す
+ * (2026-12-13 連続スイープ 0541 #1)。従来はメンバー削除・通知掃除・
+ * イベント送信のみで、キック後もボイスで聞く・話す・画面共有が無期限に
+ * 続き、購読情報も漏れていた (グループ側 pushGroupMemberRemoved には
+ * 追い出しがあったのにサーバー側に無かった)。
+ * 本体は server.js の evictServerVoiceUser (global._evictServerVoiceUser)。
+ * voice:join の挿入とユーザー単位ロックで直列化するため、参加処理と
+ * 競合しても追い出しが後勝ちする。server.js が動いていない環境
+ * (next dev 単体) では global._voiceRooms / _io で最低限の追い出しを行う。
+ */
+export async function pushServerMemberRemoved(serverId: string, userId: string): Promise<void> {
+  if (!serverId || !userId) return;
+  try {
+    const evict = (global as any)._evictServerVoiceUser;
+    if (typeof evict === "function") {
+      await evict(userId, serverId, { reason: "removed", scope: "server" });
+      return;
+    }
+    const io = (global as any)._io;
+    if (!io) return;
+    const channels = await prisma.channel
+      .findMany({ where: { serverId }, select: { id: true, type: true } })
+      .catch(() => [] as { id: string; type: string }[]);
+    const voiceRooms = (global as any)._voiceRooms as Map<string, Map<string, any>> | undefined;
+    for (const channel of channels) {
+      if (channel.type === "voice" || channel.type === "stage") {
+        const room = voiceRooms?.get(channel.id);
+        if (room) {
+          const removedSocketIds: string[] = [];
+          for (const [socketId, participant] of Array.from(room.entries())) {
+            if (participant?.userId !== userId) continue;
+            removedSocketIds.push(socketId);
+            room.delete(socketId);
+            const live = io.sockets.sockets.get(socketId);
+            if (live) {
+              live.leave(`voice:${channel.id}`);
+              if (live.data?.voiceChannelId === channel.id) live.data.voiceChannelId = null;
+              live.emit("voice:join-denied", { channelId: channel.id, reason: "removed" });
+            }
+          }
+          if (removedSocketIds.length > 0) {
+            if (room.size === 0) voiceRooms?.delete(channel.id);
+            for (const socketId of removedSocketIds) {
+              io.to(`voice:${channel.id}`).emit("voice:peer-left", { socketId });
+            }
+            const participants = Array.from(room.values()).map((participant) => {
+              const out: Record<string, unknown> = {};
+              for (const [key, value] of Object.entries(participant || {})) {
+                if (!key.startsWith("_")) out[key] = value;
+              }
+              return out;
+            });
+            io.to(`voice:${channel.id}`).emit("voice:state", { channelId: channel.id, participants });
+            io.to(`voice-list:${channel.id}`).emit("voice:state", { channelId: channel.id, participants });
+          }
+        }
+      }
+    }
+    const sockets = await io.in(`user:${userId}`).fetchSockets().catch(() => []);
+    for (const fetched of sockets) {
+      const live = io.sockets.sockets.get(fetched.id);
+      if (!live) continue;
+      for (const channel of channels) {
+        live.leave(`voice-list:${channel.id}`);
+        live.leave(`channel:${channel.id}`);
+      }
+      live.leave(`server:${serverId}`);
+    }
+  } catch (err) {
+    console.error("[pushServerMemberRemoved] failed", err);
+  }
+}
+
+/**
+ * プライベート権限の剥奪・ロール変更後に、閲覧権を失った人をボイス部屋・
+ * voice-list: 購読・channel: 部屋から追い出す再確認 (0541 #1)。
+ * 本体は server.js の recheckServerVoiceAccess。fire-and-forget で呼ぶ。
+ */
+export function recheckServerVoiceAccess(serverId: string): void {
+  if (!serverId) return;
+  try {
+    const recheck = (global as any)._recheckServerVoiceAccess;
+    if (typeof recheck === "function") void recheck(serverId);
+  } catch (err) {
+    console.error("[recheckServerVoiceAccess] failed", err);
+  }
+}
+
+/**
  * キックされたメンバーを group:<id> のソケット部屋から外す。
  * 外さないと、開いたままのグループ画面へ復号済みの新着メッセージが
  * 送られ続けてしまう (REST はキック後に 403 になるがソケット配信は止まらない)。
@@ -830,9 +1065,18 @@ export function pushGroupMessageDeleted(conversationId: string, msgId: string) {
  * 聞き続け・話し続けられる。voice:leave / disconnect と同じく
  * voice:peer-left + group:call-state を送る。
  */
-export async function pushGroupMemberRemoved(conversationId: string, userId: string) {
+// 2026-12-13 日次 低優先e: reason で「自分で退出 (left)」と「削除された
+// (removed)」を区別して本人へ伝える (従来は退出でも削除表示だった)。
+export async function pushGroupMemberRemoved(conversationId: string, userId: string, reason: "left" | "removed" = "removed") {
   const io = (global as any)._io;
   if (!io || !conversationId || !userId) return;
+  // 2026-12-13 連続スイープ 0541 #1/#8: join:group / voice:join の
+  // 確認〜参加と同じロックを最初から取り、追い出しが後勝ちするようにする。
+  let releaseVoiceLock: (() => void) | null = null;
+  try {
+    const acquire = (global as any)._acquireVoiceUserLock;
+    if (typeof acquire === "function") releaseVoiceLock = await acquire(userId);
+  } catch {}
   try {
     const sockets = await io.in(`group:${conversationId}`).fetchSockets();
     for (const s of sockets) {
@@ -850,6 +1094,10 @@ export async function pushGroupMemberRemoved(conversationId: string, userId: str
   // voice:signal / voice:toggle-audio / voice:audio-level が通り続けるため、
   // voiceRooms からも削除し、残りの参加者へ voice:peer-left と
   // group:call-state を送る (voice:leave / disconnect と同じ配信)。
+  // 2026-12-13 連続スイープ 0541 #1: voice-list:group:<id> 購読も外す
+  // (従来は購読が残り、キック後も参加者・ミュート／カメラ／共有／
+  // 発言レベルが届き続けた)。voice:join の挿入と同じロックを取り、
+  // 参加処理と競合しても追い出しが後勝ちするようにする。
   try {
     const voiceChannelId = `group:${conversationId}`;
     const voiceRooms = (global as any)._voiceRooms as Map<string, Map<string, any>> | undefined;
@@ -866,6 +1114,7 @@ export async function pushGroupMemberRemoved(conversationId: string, userId: str
           // 切断時の掃除 (server.js disconnect) が二重に走らないよう、
           // 参加中のボイス部屋記録を消しておく。
           if (live.data?.voiceChannelId === voiceChannelId) live.data.voiceChannelId = null;
+          live.emit("voice:join-denied", { channelId: voiceChannelId, reason: "removed" });
         }
       }
       if (removedSocketIds.length > 0) {
@@ -881,15 +1130,27 @@ export async function pushGroupMemberRemoved(conversationId: string, userId: str
           avatarUrl: p.avatarUrl,
         }));
         io.to(`group:${conversationId}`).emit("group:call-state", { groupId: conversationId, participants });
+        // 0541 #18: 部屋が空になったら終了判定も呼ぶ (呼び出し側ルートも
+        // 呼ぶが、ここでも保証する。二重発火は server.js 側で防がれる)。
+        if (room.size === 0) (global as any)._notifyGroupCallEndedIfEmpty?.(conversationId);
       }
+    }
+    // 本人の全ソケットから voice-list: 購読を外す (通話参加者でなくても
+    // 購読だけしている場合があるため、部屋の有無に関わらず行う)。
+    const userSockets = await io.in(`user:${userId}`).fetchSockets().catch(() => []);
+    for (const fetched of userSockets) {
+      const live = io.sockets.sockets.get(fetched.id);
+      if (live) live.leave(`voice-list:group:${conversationId}`);
     }
   } catch (err) {
     console.error("[pushGroupMemberRemoved] voice evict failed", err);
+  } finally {
+    releaseVoiceLock?.();
   }
   try {
     // 2026-11-21 21:41 #5: 本人への通知に userId を付ける
     // (ページ側が自分か他人かを区別できるようにする)。
-    io.to(`user:${userId}`).emit("group:member-removed", { conversationId, userId });
+    io.to(`user:${userId}`).emit("group:member-removed", { conversationId, userId, reason });
   } catch (err) {
     console.error("[pushGroupMemberRemoved] notify failed", err);
   }
@@ -905,8 +1166,8 @@ export async function pushGroupMemberRemoved(conversationId: string, userId: str
   // (member-removed 自体は残りメンバーへ送らない。VoiceCallContext の受信処理が
   // userId を見ずに leave() するため)。
   try {
-    io.to(`group:${conversationId}`).emit("group:updated", { groupId: conversationId });
-    emitToGroupMembers(conversationId, "group:updated", { groupId: conversationId });
+    // 2026-12-13 1341 #23: pushGroupUpdated と同じく1回の配信にまとめる。
+    emitToGroupRooms(conversationId, "group:updated", { groupId: conversationId });
   } catch (err) {
     console.error("[pushGroupMemberRemoved] group update failed", err);
   }
@@ -1060,7 +1321,11 @@ export function pushGroupReaction(conversationId: string, data: any, audienceUse
   try {
     const io = (global as any)._io;
     if (!io) return;
-    if (audienceUserIds && audienceUserIds.length > 0) {
+    // 2026-12-13 連続スイープ 2141 #26: 空配列 (配信先なし) と未指定
+    // (部屋全体) を区別する。従来は空配列でも部屋全体へフォールバック
+    // し、キック競合で audience が空になるとブロック相手全員へ
+    // リアクター ID・絵文字が漏れた。
+    if (audienceUserIds !== undefined) {
       for (const userId of audienceUserIds) {
         io.to(`user:${userId}`).emit("group:reaction", data);
       }

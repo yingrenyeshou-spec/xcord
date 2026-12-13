@@ -59,7 +59,7 @@ import VoiceCallEvents from "@/components/VoiceCallEvents";
 import { formatCallDuration } from "@/lib/voiceFormat";
 import { useMicLevel, speakingRingStyle } from "@/hooks/useVoiceActivity";
 import { runChatCommand } from "@/lib/chatCommands";
-import {isAllowedPostImageUrl, optimizedAvatarUrl, optimizedImageUrl} from "@/lib/imagekitUrl";
+import {isAllowedPostImageUrl, optimizedAvatarUrl, optimizedImageUrl, cssBackgroundUrl} from "@/lib/imagekitUrl";
 import { recordChannelVisit } from "@/lib/recentChannels";
 
 // 通知レベル（グループDMの NOTIFY_OPTIONS と同じ文言）。
@@ -877,7 +877,7 @@ export default function ChannelPage() {
         className={`fixed inset-y-0 left-0 z-40 w-[86vw] max-w-[320px] bg-secondary flex flex-col border-r border-app transform transition-transform duration-200 md:static md:left-0 md:translate-x-0 md:w-[var(--col-w,240px)] ${showChannels ? "translate-x-0 mobile-channel-drawer-with-rail" : "-translate-x-full md:translate-x-0"}`}>
         <div
           className={`channel-sidebar-header relative ${server.bannerUrl ? "has-banner" : ""}`}
-          style={server.bannerUrl && isAllowedPostImageUrl(server.bannerUrl) ? { backgroundImage: `linear-gradient(180deg, rgba(0,0,0,.1), rgba(0,0,0,.65)), url(${server.bannerUrl})` } : undefined}
+          style={server.bannerUrl && isAllowedPostImageUrl(server.bannerUrl) ? { backgroundImage: `linear-gradient(180deg, rgba(0,0,0,.1), rgba(0,0,0,.65)), ${cssBackgroundUrl(server.bannerUrl)}` } : undefined}
         >
           {/* N-02 (B班 2026-11-24): 本家と同じく名前＋シェブロンのドロップダウン1つ。
               従来のボタン5個（招待・イベント・通知・退出・設定）はメニュー内に集約。
@@ -2264,7 +2264,7 @@ function ServerProfileCard({
         className="h-16 w-full relative"
         style={
           targetUser.bannerUrl && isAllowedPostImageUrl(targetUser.bannerUrl)
-            ? { backgroundImage: `url(${targetUser.bannerUrl})`, backgroundSize: "cover", backgroundPosition: "center" }
+            ? { backgroundImage: cssBackgroundUrl(targetUser.bannerUrl), backgroundSize: "cover", backgroundPosition: "center" }
             // accentColor は #RRGGBB のみ使用し、それ以外 (既存の不正値) は既定色に
             // フォールバックする。未検証の値を linear-gradient() に補間すると
             // url() 経由の CSS インジェクション (他サーバーへの GET) になる。
@@ -2660,7 +2660,7 @@ function TextChannelPanel({
     (members || []).map((m: any) => [m.userId, m])
   );
 
-  const { data: searchResults } = useSWR(
+  const { data: searchResults, mutate: mutateSearch } = useSWR(
     showSearch && debouncedSearchQuery.trim() ? `/api/channels/${channelId}/messages?q=${encodeURIComponent(debouncedSearchQuery)}` : null,
     fetcher
   );
@@ -2675,11 +2675,15 @@ function TextChannelPanel({
   // クエリ切替で世代を進め、飛行中の旧クエリ応答は破棄する
   // （ServerSearchModal・探索ページと同じ方式）。
   const searchLoadMoreSeqRef = useRef(0);
+  // 2026-12-13 連続スイープ 0741 #31: サーバー返却の次カーソルを保持する
+  // (一致0件の窓でも窓末尾から次窓へ進める。グループ検索と同じ方式)。
+  const searchCursorRef = useRef<{ createdAt: string; id: string } | null>(null);
   useEffect(() => {
     setSearchExtra([]);
     setSearchExtraHasMore(null);
     setSearchLoadingMore(false);
     searchLoadMoreSeqRef.current++;
+    searchCursorRef.current = null;
   }, [debouncedSearchQuery]);
   const searchFirstPage: any[] = Array.isArray(searchResults) ? searchResults : (searchResults?.results ?? []);
   const searchFirstHasMore = Array.isArray(searchResults) ? searchFirstPage.length >= 50 : !!searchResults?.hasMore;
@@ -2692,9 +2696,30 @@ function TextChannelPanel({
     }
     return out;
   })();
+  // 2026-12-13 日次 #19: リアクション・編集・削除・ピンの差分更新を検索
+  // 結果 (1ページ目 SWR + 追加ページ searchExtra) にも適用する。従来は
+  // 本体一覧だけ更新され、検索表示が古いまま残っていた。検索応答は
+  // 配列形と { results, hasMore } 形の両方があるため形を保って書き換える。
+  const applySearchDiff = (fn: (list: any[]) => any[]) => {
+    mutateSearch(
+      (prev: any) => (Array.isArray(prev) ? fn(prev) : Array.isArray(prev?.results) ? { ...prev, results: fn(prev.results) } : prev),
+      { revalidate: false }
+    );
+    setSearchExtra((prev: any[]) => fn(prev));
+  };
+  // 2026-12-13 連続スイープ 0741 #31: 追加ページが無い間は1ページ目
+  // 応答の次カーソルを保持する。
+  useEffect(() => {
+    if (searchExtra.length === 0 && searchResults && !Array.isArray(searchResults)) {
+      searchCursorRef.current =
+        searchResults.nextCursorCreatedAt && searchResults.nextCursorId
+          ? { createdAt: searchResults.nextCursorCreatedAt, id: searchResults.nextCursorId }
+          : null;
+    }
+  }, [searchResults, searchExtra.length]);
   const loadMoreSearch = async () => {
-    if (searchLoadingMore || !searchHasMore || !searchList.length) return;
-    const last = searchList[searchList.length - 1];
+    const last = searchCursorRef.current ?? searchList[searchList.length - 1];
+    if (searchLoadingMore || !searchHasMore || !last) return;
     // 2026-12-08 連続スイープ 0741 #5: 世代を進め、応答時に世代が
     // 変わっていれば旧クエリへの混入として破棄する。
     const seq = ++searchLoadMoreSeqRef.current;
@@ -2711,6 +2736,10 @@ function TextChannelPanel({
         return [...prev, ...items.filter((m: any) => !seen.has(m.id))];
       });
       setSearchExtraHasMore(hasMore);
+      searchCursorRef.current =
+        !Array.isArray(page) && page?.nextCursorCreatedAt && page?.nextCursorId
+          ? { createdAt: page.nextCursorCreatedAt, id: page.nextCursorId }
+          : null;
     } catch {
       // 失敗時は hasMore を残し、再試行できるようにする。
     } finally {
@@ -2861,6 +2890,7 @@ function TextChannelPanel({
     const onReaction = (data: any) => {
       mutate((prev: any[] = []) => applyChannelReaction(prev, data), { revalidate: false });
       setOlderMessages((prev: any[]) => applyChannelReaction(prev, data));
+      applySearchDiff((prev) => applyChannelReaction(prev, data));
     };
     // 2026-11-23 RT-P0-1: 他クライアントの編集・削除を局所更新する。
     // PATCH は user / reactions を含まない生行のため既存メッセージへマージする
@@ -2869,11 +2899,13 @@ function TextChannelPanel({
       if (!msg?.id || msg.channelId !== channelId) return;
       mutate((prev: any[] = []) => (Array.isArray(prev) ? prev.map((m) => (m.id === msg.id ? { ...m, ...msg } : m)) : prev), { revalidate: false });
       setOlderMessages((prev: any[]) => prev.map((m) => (m.id === msg.id ? { ...m, ...msg } : m)));
+      applySearchDiff((prev) => prev.map((m) => (m.id === msg.id ? { ...m, ...msg } : m)));
     };
     const onDeleted = ({ id }: any) => {
       if (!id) return;
       mutate((prev: any[] = []) => (Array.isArray(prev) ? prev.filter((m) => m.id !== id) : prev), { revalidate: false });
       setOlderMessages((prev: any[]) => prev.filter((m) => m.id !== id));
+      applySearchDiff((prev) => prev.filter((m) => m.id !== id));
     };
     const onTyping = (data: { channelId: string; userId?: string; name: string; active?: boolean }) => {
       if (data.channelId !== channelId || data.userId === meId) return;
@@ -3144,6 +3176,10 @@ function TextChannelPanel({
     if (!content.trim() && baseImages.length === 0 && pendingFiles.length === 0) return;
     if (sendingRef.current) return;
     sendingRef.current = true;
+    // 2026-12-13 日次 #13: 送信開始時点の下書きを控える。成功時に無条件で
+    // 消すと、送信中に入力した次の下書きまで消えていた。現在値が控えた
+    // 値と一致する項目だけ消す (下の成功時処理)。
+    const draftSnapshot = { text, images, replyTo, pendingFiles };
     // D1: 添付は送信時にまとめてアップロードする（選んだ瞬間には上げない）。
     let finalImages = baseImages;
     if (pendingFiles.length > 0 && !opts?.images) {
@@ -3178,8 +3214,15 @@ function TextChannelPanel({
         const customMatches = finalText.match(/:[a-zA-Z0-9_]+:/g) || [];
         [...unicodeMatches, ...customMatches].forEach(recordEmojiUse);
         if (!opts?.keepDraft) {
-          setText(""); setImages([]); setReplyTo(null);
-          setPendingFiles((prev) => { prev.forEach((p) => URL.revokeObjectURL(p.url)); return []; });
+          // 2026-12-13 日次 #13: 送信中に書き換わった項目は残す。
+          setText((prev) => (prev === draftSnapshot.text ? "" : prev));
+          setImages((prev) => (prev === draftSnapshot.images ? [] : prev));
+          setReplyTo((prev: any) => ((prev?.id ?? null) === (draftSnapshot.replyTo?.id ?? null) ? null : prev));
+          setPendingFiles((prev) => {
+            const sent = new Set(draftSnapshot.pendingFiles);
+            prev.forEach((p) => { if (sent.has(p)) URL.revokeObjectURL(p.url); });
+            return prev.filter((p) => !sent.has(p));
+          });
         }
         stopTyping();
         // 送信後は既読リセット(送信前ガードをリセットし、次の既読更新を通す)
@@ -3217,6 +3260,7 @@ function TextChannelPanel({
       const payload = { messageId, emoji, reacted: typeof (data as any)?.reacted === "boolean" ? (data as any).reacted : true, userId: meId };
       mutate((prev: any[] = []) => applyChannelReaction(prev, payload), { revalidate: false });
       setOlderMessages((prev: any[]) => applyChannelReaction(prev, payload));
+      applySearchDiff((prev) => applyChannelReaction(prev, payload));
     }
     else {
       window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: (data as any)?.error || "リアクションに失敗しました。", kind: "discord" } }));
@@ -3253,6 +3297,7 @@ function TextChannelPanel({
         if (updated?.id) {
           mutate((prev: any[] = []) => (Array.isArray(prev) ? prev.map((m) => (m.id === updated.id ? { ...m, ...updated } : m)) : prev), { revalidate: false });
           setOlderMessages((prev: any[]) => prev.map((m) => (m.id === updated.id ? { ...m, ...updated } : m)));
+          applySearchDiff((prev) => prev.map((m) => (m.id === updated.id ? { ...m, ...updated } : m)));
         } else { mutate(); }
       }
       else {
@@ -3266,7 +3311,11 @@ function TextChannelPanel({
     if (!skipConfirm && !confirm("このメッセージを削除しますか?")) return;
     try {
       const res = await fetch(`/api/channels/${channelId}/messages/${msgId}`, { method: "DELETE" });
-      if (res.ok) mutate((prev: any[] = []) => prev.filter((m) => m.id !== msgId), { revalidate: false });
+      if (res.ok) {
+        mutate((prev: any[] = []) => prev.filter((m) => m.id !== msgId), { revalidate: false });
+        setOlderMessages((prev: any[]) => prev.filter((m) => m.id !== msgId));
+        applySearchDiff((prev) => prev.filter((m) => m.id !== msgId));
+      }
       else {
         const data = await res.json().catch(() => ({}));
         window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: (data as any)?.error || "メッセージの削除に失敗しました。", kind: "discord" } }));
@@ -3309,7 +3358,9 @@ function TextChannelPanel({
   // メッセージを未読に戻す：そのメッセージの直前まで既読位置を巻き戻す。
   // markChannelRead の自動既読が打ち消さないよう、最下部から離れるまで抑制する。
   const markUnread = async (m: any) => {
-    const at = new Date(new Date(m.createdAt).getTime() - 1000).toISOString();
+    // 2026-12-13 日次 #25: 巻き戻しは対象の1ミリ秒前まで。1秒前だと
+    // 直前の別メッセージまで未読に戻っていた。
+    const at = new Date(new Date(m.createdAt).getTime() - 1).toISOString();
     suppressAutoMarkRef.current = true;
     try {
       await fetch("/api/read-states", {
@@ -3333,6 +3384,7 @@ function TextChannelPanel({
         if ((updated as any)?.id) {
           mutate((prev: any[] = []) => (Array.isArray(prev) ? prev.map((m) => (m.id === (updated as any).id ? { ...m, ...updated } : m)) : prev), { revalidate: false });
           setOlderMessages((prev: any[]) => prev.map((m) => (m.id === (updated as any).id ? { ...m, ...updated } : m)));
+          applySearchDiff((prev) => prev.map((m) => (m.id === (updated as any).id ? { ...m, ...updated } : m)));
         } else { mutate(); }
       }
       else {
@@ -3544,7 +3596,7 @@ function TextChannelPanel({
             <button type="button" role="tab" aria-selected={searchScope === "channel"} onClick={() => setSearchScope("channel")} className={`px-2 py-1 rounded text-xs ${searchScope === "channel" ? "bg-secondary text-primary font-medium shadow-sm" : "text-muted hover:text-primary"}`}>このチャンネル</button>
             <button type="button" role="tab" aria-selected={searchScope === "server"} onClick={() => { setSearchScope("server"); setShowServerSearch(true); }} className={`px-2 py-1 rounded text-xs ${searchScope === "server" ? "bg-secondary text-primary font-medium shadow-sm" : "text-muted hover:text-primary"}`}>サーバー全体</button>
           </div>
-          <input autoFocus className="input flex-1 min-w-0" placeholder="このチャンネル内を検索（from:名前 / has:画像・ボイス / since:日付 でも絞れます）" value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} />
+          <input autoFocus className="input flex-1 min-w-0" placeholder={'このチャンネル内を検索（from:名前 / 空白入りは from:"名前 苗字" / has:画像・ボイス / since:日付）'} value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} />
           <button onClick={() => { setShowSearch(false); setSearchQuery(""); setSearchScope("channel"); }} className="text-muted hover:text-primary"><X size={16} /></button>
         </div>
       )}
@@ -4566,7 +4618,12 @@ function VoiceChatSidebar({
     setShowSearch(false);
     setSearchQuery("");
   }, [channelId]);
-  useEffect(() => { if (messages?.length) markChannelRead(); }, [channelId, messages?.length]);
+  // 2026-12-13 日次 #25: メッセージ数が変わるたび無条件に既読化すると、
+  // 過去ログを読んでいる最中の新着や非表示タブでも未読が消えていた。
+  // 最下部付近かつ表示中のときだけ既読化する (テキスト側 onNew と同じ)。
+  useEffect(() => {
+    if (messages?.length && isNearBottomRef.current && document.visibilityState === "visible") markChannelRead();
+  }, [channelId, messages?.length]);
 
   const roleByUserId = new Map<string, any>(
     (members || []).map((m: any) => [m.userId, topColorRole(m.roles) || null])
@@ -4580,7 +4637,7 @@ function VoiceChatSidebar({
     (members || []).map((m: any) => [m.userId, m])
   );
 
-  const { data: searchResults } = useSWR(
+  const { data: searchResults, mutate: mutateSearch } = useSWR(
     showSearch && debouncedSearchQuery.trim() ? `/api/channels/${channelId}/messages?q=${encodeURIComponent(debouncedSearchQuery)}` : null,
     fetcher
   );
@@ -4594,11 +4651,15 @@ function VoiceChatSidebar({
   // 2026-12-08 連続スイープ 0741 #5: 「さらに表示」の世代ガード
   // （テキスト側と同じ。クエリ切替で世代を進め、飛行中の旧クエリ応答は破棄する）。
   const searchLoadMoreSeqRef = useRef(0);
+  // 2026-12-13 連続スイープ 0741 #31: サーバー返却の次カーソルを保持する
+  // (一致0件の窓でも窓末尾から次窓へ進める。グループ検索と同じ方式)。
+  const searchCursorRef = useRef<{ createdAt: string; id: string } | null>(null);
   useEffect(() => {
     setSearchExtra([]);
     setSearchExtraHasMore(null);
     setSearchLoadingMore(false);
     searchLoadMoreSeqRef.current++;
+    searchCursorRef.current = null;
   }, [debouncedSearchQuery]);
   const searchFirstPage: any[] = Array.isArray(searchResults) ? searchResults : (searchResults?.results ?? []);
   const searchFirstHasMore = Array.isArray(searchResults) ? searchFirstPage.length >= 50 : !!searchResults?.hasMore;
@@ -4611,9 +4672,30 @@ function VoiceChatSidebar({
     }
     return out;
   })();
+  // 2026-12-13 日次 #19: リアクション・編集・削除・ピンの差分更新を検索
+  // 結果 (1ページ目 SWR + 追加ページ searchExtra) にも適用する。従来は
+  // 本体一覧だけ更新され、検索表示が古いまま残っていた。検索応答は
+  // 配列形と { results, hasMore } 形の両方があるため形を保って書き換える。
+  const applySearchDiff = (fn: (list: any[]) => any[]) => {
+    mutateSearch(
+      (prev: any) => (Array.isArray(prev) ? fn(prev) : Array.isArray(prev?.results) ? { ...prev, results: fn(prev.results) } : prev),
+      { revalidate: false }
+    );
+    setSearchExtra((prev: any[]) => fn(prev));
+  };
+  // 2026-12-13 連続スイープ 0741 #31: 追加ページが無い間は1ページ目
+  // 応答の次カーソルを保持する。
+  useEffect(() => {
+    if (searchExtra.length === 0 && searchResults && !Array.isArray(searchResults)) {
+      searchCursorRef.current =
+        searchResults.nextCursorCreatedAt && searchResults.nextCursorId
+          ? { createdAt: searchResults.nextCursorCreatedAt, id: searchResults.nextCursorId }
+          : null;
+    }
+  }, [searchResults, searchExtra.length]);
   const loadMoreSearch = async () => {
-    if (searchLoadingMore || !searchHasMore || !searchList.length) return;
-    const last = searchList[searchList.length - 1];
+    const last = searchCursorRef.current ?? searchList[searchList.length - 1];
+    if (searchLoadingMore || !searchHasMore || !last) return;
     // 2026-12-08 連続スイープ 0741 #5: 世代を進め、応答時に世代が
     // 変わっていれば旧クエリへの混入として破棄する。
     const seq = ++searchLoadMoreSeqRef.current;
@@ -4630,6 +4712,10 @@ function VoiceChatSidebar({
         return [...prev, ...items.filter((m: any) => !seen.has(m.id))];
       });
       setSearchExtraHasMore(hasMore);
+      searchCursorRef.current =
+        !Array.isArray(page) && page?.nextCursorCreatedAt && page?.nextCursorId
+          ? { createdAt: page.nextCursorCreatedAt, id: page.nextCursorId }
+          : null;
     } catch {
       // 失敗時は hasMore を残し、再試行できるようにする。
     } finally {
@@ -4693,6 +4779,7 @@ function VoiceChatSidebar({
     const onReaction = (data: any) => {
       mutate((prev: any[] = []) => applyChannelReaction(prev, data), { revalidate: false });
       setOlderMessages((prev: any[]) => applyChannelReaction(prev, data));
+      applySearchDiff((prev) => applyChannelReaction(prev, data));
     };
     // 2026-11-23 RT-P0-1: 他クライアントの編集・削除を局所更新する。
     // PATCH は user / reactions を含まない生行のため既存メッセージへマージする
@@ -4701,11 +4788,13 @@ function VoiceChatSidebar({
       if (!msg?.id || msg.channelId !== channelId) return;
       mutate((prev: any[] = []) => (Array.isArray(prev) ? prev.map((m) => (m.id === msg.id ? { ...m, ...msg } : m)) : prev), { revalidate: false });
       setOlderMessages((prev: any[]) => prev.map((m) => (m.id === msg.id ? { ...m, ...msg } : m)));
+      applySearchDiff((prev) => prev.map((m) => (m.id === msg.id ? { ...m, ...msg } : m)));
     };
     const onDeleted = ({ id }: any) => {
       if (!id) return;
       mutate((prev: any[] = []) => (Array.isArray(prev) ? prev.filter((m) => m.id !== id) : prev), { revalidate: false });
       setOlderMessages((prev: any[]) => prev.filter((m) => m.id !== id));
+      applySearchDiff((prev) => prev.filter((m) => m.id !== id));
     };
     const onTyping = (data: { channelId: string; userId?: string; name: string; active?: boolean }) => {
       if (data.channelId !== channelId || data.userId === meId) return;
@@ -4972,6 +5061,9 @@ function VoiceChatSidebar({
     if (sendingRef.current) return;
     sendingRef.current = true;
     setSending(true);
+    // 2026-12-13 日次 #13: テキスト側と同じく送信開始時点の下書きを控え、
+    // 成功時は現在値が一致する項目だけ消す。
+    const draftSnapshot = { text, images, replyTo, pendingFiles };
     // D1: 添付は送信時にまとめてアップロードする（選んだ瞬間には上げない）。
     let finalImages = baseImages;
     if (pendingFiles.length > 0 && !opts?.images) {
@@ -5008,8 +5100,15 @@ function VoiceChatSidebar({
         const customMatches = finalText.match(/:[a-zA-Z0-9_]+:/g) || [];
         [...unicodeMatches, ...customMatches].forEach(recordEmojiUse);
         if (!opts?.keepDraft) {
-          setText(""); setImages([]); setReplyTo(null);
-          setPendingFiles((prev) => { prev.forEach((p) => URL.revokeObjectURL(p.url)); return []; });
+          // 2026-12-13 日次 #13: 送信中に書き換わった項目は残す。
+          setText((prev) => (prev === draftSnapshot.text ? "" : prev));
+          setImages((prev) => (prev === draftSnapshot.images ? [] : prev));
+          setReplyTo((prev: any) => ((prev?.id ?? null) === (draftSnapshot.replyTo?.id ?? null) ? null : prev));
+          setPendingFiles((prev) => {
+            const sent = new Set(draftSnapshot.pendingFiles);
+            prev.forEach((p) => { if (sent.has(p)) URL.revokeObjectURL(p.url); });
+            return prev.filter((p) => !sent.has(p));
+          });
         }
         getSocket().emit("channel:typing", { channelId, active: false });
         lastTypingEmitRef.current = 0;
@@ -5041,6 +5140,7 @@ function VoiceChatSidebar({
       const payload = { messageId, emoji, reacted: typeof (data as any)?.reacted === "boolean" ? (data as any).reacted : true, userId: meId };
       mutate((prev: any[] = []) => applyChannelReaction(prev, payload), { revalidate: false });
       setOlderMessages((prev: any[]) => applyChannelReaction(prev, payload));
+      applySearchDiff((prev) => applyChannelReaction(prev, payload));
     }
     else {
       window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: (data as any)?.error || "リアクションに失敗しました。", kind: "discord" } }));
@@ -5084,6 +5184,7 @@ function VoiceChatSidebar({
         if (updated?.id) {
           mutate((prev: any[] = []) => (Array.isArray(prev) ? prev.map((m) => (m.id === updated.id ? { ...m, ...updated } : m)) : prev), { revalidate: false });
           setOlderMessages((prev: any[]) => prev.map((m) => (m.id === updated.id ? { ...m, ...updated } : m)));
+          applySearchDiff((prev) => prev.map((m) => (m.id === updated.id ? { ...m, ...updated } : m)));
         } else { mutate(); }
       }
       else {
@@ -5097,7 +5198,11 @@ function VoiceChatSidebar({
     if (!skipConfirm && !confirm("このメッセージを削除しますか?")) return;
     try {
       const res = await fetch(`/api/channels/${channelId}/messages/${msgId}`, { method: "DELETE" });
-      if (res.ok) mutate((prev: any[] = []) => prev.filter((m) => m.id !== msgId), { revalidate: false });
+      if (res.ok) {
+        mutate((prev: any[] = []) => prev.filter((m) => m.id !== msgId), { revalidate: false });
+        setOlderMessages((prev: any[]) => prev.filter((m) => m.id !== msgId));
+        applySearchDiff((prev) => prev.filter((m) => m.id !== msgId));
+      }
       else {
         const data = await res.json().catch(() => ({}));
         window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: (data as any)?.error || "メッセージの削除に失敗しました。", kind: "discord" } }));
@@ -5140,7 +5245,9 @@ function VoiceChatSidebar({
   // メッセージを未読に戻す：そのメッセージの直前まで既読位置を巻き戻す。
   // markChannelRead の自動既読が打ち消さないよう、最下部から離れるまで抑制する。
   const markUnread = async (m: any) => {
-    const at = new Date(new Date(m.createdAt).getTime() - 1000).toISOString();
+    // 2026-12-13 日次 #25: 巻き戻しは対象の1ミリ秒前まで。1秒前だと
+    // 直前の別メッセージまで未読に戻っていた。
+    const at = new Date(new Date(m.createdAt).getTime() - 1).toISOString();
     suppressAutoMarkRef.current = true;
     try {
       await fetch("/api/read-states", {
@@ -5164,6 +5271,7 @@ function VoiceChatSidebar({
         if ((updated as any)?.id) {
           mutate((prev: any[] = []) => (Array.isArray(prev) ? prev.map((m) => (m.id === (updated as any).id ? { ...m, ...updated } : m)) : prev), { revalidate: false });
           setOlderMessages((prev: any[]) => prev.map((m) => (m.id === (updated as any).id ? { ...m, ...updated } : m)));
+          applySearchDiff((prev) => prev.map((m) => (m.id === (updated as any).id ? { ...m, ...updated } : m)));
         } else { mutate(); }
       }
       else {
@@ -5226,7 +5334,7 @@ function VoiceChatSidebar({
             <button type="button" role="tab" aria-selected={searchScope === "server"} onClick={() => { setSearchScope("server"); setShowServerSearch(true); }} className={`px-2 py-1 rounded text-xs ${searchScope === "server" ? "bg-secondary text-primary font-medium shadow-sm" : "text-muted hover:text-primary"}`}>サーバー全体</button>
           </div>
           <div className="flex items-center gap-2">
-            <input autoFocus className="input flex-1 min-w-0 text-sm" placeholder="このチャンネル内を検索（from:名前 / has:画像・ボイス / since:日付 でも絞れます）" value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} />
+            <input autoFocus className="input flex-1 min-w-0 text-sm" placeholder={'このチャンネル内を検索（from:名前 / 空白入りは from:"名前 苗字" / has:画像・ボイス / since:日付）'} value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} />
             <button onClick={() => { setShowSearch(false); setSearchQuery(""); setSearchScope("channel"); }} className="text-muted hover:text-primary"><X size={14} /></button>
           </div>
         </div>

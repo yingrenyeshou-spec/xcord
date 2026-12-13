@@ -99,6 +99,15 @@ export default function GlobalCallManager() {
   const activeCallRef = useRef(activeCall);
   useEffect(() => { incomingRef.current = incoming; }, [incoming]);
   useEffect(() => { activeCallRef.current = activeCall; }, [activeCall]);
+  // 2026-12-13 連続スイープ 2141 #49: activeCall の変更は全経路ここを通し、
+  // ref と二重発信ガード用モジュール変数を同期的に更新する。effect 同期
+  // だけだと応答直後（effect 反映前）の別着信を話し中拒否できなかった。
+  const applyActiveCall = (next: typeof activeCall) => {
+    activeCallRef.current = next;
+    activeCallIdForGuard = next?.callId ?? null;
+    activeCallNameForGuard = next?.partnerName ?? null;
+    setActiveCall(next);
+  };
   // busy 自動拒否の PATCH は1通話につき1回だけ（発信側が5秒おきに再送してくるため）
   const busyDeclinedRef = useRef<Set<string>>(new Set());
   // 2026-12-12 連続スイープ 2141 通話 #4: 応答／拒否の実行中ガード。
@@ -106,6 +115,14 @@ export default function GlobalCallManager() {
   // 二重応答・応答後の拒否・拒否後の応答をここで一元管理する。
   // 拒否だけは応答実行中でも割り込める (拒否が勝つ。下記 declineCall)。
   const respondingRef = useRef<{ callId: string; action: "accept" | "decline" } | null>(null);
+  // 2026-12-13 連続スイープ 0541 #30: 応答／拒否の処理中表示用。
+  // acceptCall は answer PATCH のリトライで数秒かかり、その間バナーが
+  // 無反応に見えて連打されていた。respondingRef の表示版。
+  const [responding, setResponding] = useState<"accept" | "decline" | null>(null);
+  // 2026-12-13 連続スイープ 0541 #28: 着信の最終受信時刻（発信側の5秒おき
+  // 再 invite で更新）。ソケット再接続後に新しい invite が来なければ、
+  // 切断中にキャンセルされた着信としてバナーを消す判定に使う。
+  const lastIncomingAtRef = useRef(0);
   // 2026-11-22 05:41 #17: busyDeclinedRef が無制限に増えないよう、追加から
   // 90秒後にエントリを消す (発信側の再送は5秒間隔・呼び出し上限60秒のため、
   // 90秒あれば重複 PATCH 防止の役目は果たす)。サイズ上限 1000 件も付け、
@@ -139,6 +156,23 @@ export default function GlobalCallManager() {
     stopRingtone();
   };
 
+  // 2026-12-13 連続スイープ 0541 #28: 着信時の OS 通知＋バイブ。
+  // socket 経路（call:incoming）とフォールバック経路（dm:call-log）の
+  // 両方から呼ぶ。同じ着信で両経路が来ても2回目は current 一致で
+  // 早期 return するため二重には出ない。
+  const notifyIncomingOs = (info: IncomingCallInfo) => {
+    if (typeof window === "undefined") return;
+    // OS 通知は osNotify 経由で参照を保持し、clearIncoming で close() できる。
+    if ("Notification" in window && document.hidden && Notification.permission === "granted") {
+      showOsNotification(
+        `${info.fromName || "だれか"} から着信`,
+        info.video ? "ビデオ通話の着信です" : "音声通話の着信です",
+        `call-${info.callId || "incoming"}`,
+      );
+    }
+    navigator.vibrate?.([180, 120, 180, 120, 260]);
+  };
+
   useEffect(() => {
     if (!meId) return;
     const s = getSocket();
@@ -149,7 +183,23 @@ export default function GlobalCallManager() {
       if (current) {
         // 同じ通話の再送は無視する(発信側は5秒おきに call:invite を再送する)。
         // ここで decline すると、表示中の着信が自分の再送で消えてしまう。
-        if (current.callId === data?.callId) return;
+        if (current.callId === data?.callId) {
+          // 2026-12-13 連続スイープ 0541 #28: 再接続後の生存確認用に
+          // 最終受信時刻だけ更新する。
+          if (incomingRef.current?.callId === data?.callId) {
+            lastIncomingAtRef.current = Date.now();
+            // 2026-12-13 連続スイープ 2141 #51: 呼び出し中のカメラON/OFFは
+            // 再招待の video フラグで届く。同一 callId の再 invite では
+            // video だけ更新し、バナーの音声／ビデオ表示を追従させる。
+            if (incomingRef.current.video !== !!data?.video) {
+              const updated = { ...incomingRef.current, video: !!data?.video };
+              incomingRef.current = updated;
+              setIncoming(updated);
+              emitIncomingCall(updated);
+            }
+          }
+          return;
+        }
         // 通話中・着信表示中は「話し中」: 発信側へ call:decline を即返し、
         // 後続の着信は受け取らない。call:declined を受けた発信側は
         // activeCall を消し、再送ループも止まる。
@@ -186,28 +236,34 @@ export default function GlobalCallManager() {
       }
       const info: IncomingCallInfo = { callId: data?.callId, from: data?.from, fromName: data?.fromName, video: !!data?.video };
       setIncoming(info);
+      incomingRef.current = info;
+      lastIncomingAtRef.current = Date.now();
       emitIncomingCall(info);
       startRingtone(info.callId);
-      if (typeof window !== "undefined") {
-        // 2026-11-24 calls-persist N-3: OS 通知は osNotify 経由で参照を保持し、
-        // clearIncoming で close() できるようにする。
-        if ("Notification" in window && document.hidden && Notification.permission === "granted") {
-          showOsNotification(
-            `${data?.fromName || "だれか"} から着信`,
-            data?.video ? "ビデオ通話の着信です" : "音声通話の着信です",
-            `call-${data?.callId || "incoming"}`,
-          );
-        }
-        navigator.vibrate?.([180, 120, 180, 120, 260]);
-      }
+      notifyIncomingOs(info);
     };
     const onCancelled = ({ callId }: any = {}) => {
+      // 2026-12-13 連続スイープ 0541 #28: 相手のキャンセルを無言で
+      // 閉じない。応答済み（activeCall あり）なら終了として、着信表示中
+      // だけなら取り消しとして知らせる。別通話のキャンセルでは出さない。
+      const hadActive = !!activeCallRef.current && (!callId || activeCallRef.current.callId === callId);
+      const hadIncoming = !!incomingRef.current && (!callId || incomingRef.current.callId === callId);
       clearIncoming(callId);
-      setActiveCall((current) => (callId && current?.callId && current.callId !== callId ? current : null));
+      if (!callId || activeCallRef.current?.callId === callId) applyActiveCall(null);
+      if (hadActive) {
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "相手が通話を終了しました" } }));
+      } else if (hadIncoming) {
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "相手が発信を取り消しました" } }));
+      }
     };
     const onDeclined = ({ callId }: any = {}) => {
       const current = activeCallRef.current;
-      setActiveCall((cur) => (callId && cur?.callId && cur.callId !== callId ? cur : null));
+      if (!callId || current?.callId === callId) applyActiveCall(null);
+      // 2026-12-13 連続スイープ 0541 #28: 相手の拒否を無言で閉じない
+      // （話し中拒否も同じ文言。理由はサーバーから届かないため断定しない）。
+      if (current && (!callId || current.callId === callId)) {
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "相手が通話に出られませんでした" } }));
+      }
       // C-P1-1 残り: 発信側も declined を PATCH する。相手側の PATCH
       // （話し中拒否・通常拒否）がネットワーク不良等で届かなかった場合でも、
       // DMCallLog が ringing のまま残らないようにする。相手側が既に
@@ -224,6 +280,35 @@ export default function GlobalCallManager() {
       }
     };
 
+    // 2026-12-13 連続スイープ 0541 #28: 着信中にソケットが切れると
+    // call:cancelled を取りこぼし、70秒バックストップまで鳴り続けた。
+    // 発信側は5秒おきに invite を再送するため、再接続後12秒待っても
+    // 新しい invite が来なければ切断中にキャンセルされたとみなして消す
+    // （まだ呼び出し中なら再送で lastIncomingAtRef が更新される）。
+    // 切断が12秒続いた場合も消す（再接続後に invite が来れば再表示される）。
+    let disconnectTimer: number | undefined;
+    let reconnectCheckTimer: number | undefined;
+    const onSocketDisconnect = () => {
+      window.clearTimeout(disconnectTimer);
+      if (!incomingRef.current) return;
+      disconnectTimer = window.setTimeout(() => {
+        if (incomingRef.current) clearIncoming(incomingRef.current.callId);
+      }, 12_000);
+    };
+    const onSocketConnect = () => {
+      window.clearTimeout(disconnectTimer);
+      const target = incomingRef.current;
+      if (!target) return;
+      const connectedAt = Date.now();
+      window.clearTimeout(reconnectCheckTimer);
+      reconnectCheckTimer = window.setTimeout(() => {
+        if (incomingRef.current?.callId === target.callId && lastIncomingAtRef.current < connectedAt) {
+          clearIncoming(target.callId);
+        }
+      }, 12_000);
+    };
+    s.on("disconnect", onSocketDisconnect);
+    s.on("connect", onSocketConnect);
     s.on("call:incoming", onIncoming);
     s.on("call:cancelled", onCancelled);
     s.on("call:declined", onDeclined);
@@ -268,6 +353,10 @@ export default function GlobalCallManager() {
     s.on("call:cancel-failed", onCancelFailed);
     s.on("call:decline-failed", onDeclineFailed);
     return () => {
+      window.clearTimeout(disconnectTimer);
+      window.clearTimeout(reconnectCheckTimer);
+      s.off("disconnect", onSocketDisconnect);
+      s.off("connect", onSocketConnect);
       s.off("call:incoming", onIncoming);
       s.off("call:cancelled", onCancelled);
       s.off("call:declined", onDeclined);
@@ -289,7 +378,17 @@ export default function GlobalCallManager() {
       if (!d || d.toId !== meId || d.fromId === meId || !d.callId) return;
       if (d.phase === "start" && d.status === "ringing") {
         const current = activeCallRef.current || incomingRef.current;
-        if (current?.callId === d.callId) return;
+        if (current?.callId === d.callId) {
+          // 2026-12-13 連続スイープ 2141 #51: socket 経路と同じく、
+          // 同一 callId では video フラグだけ更新する。
+          if (incomingRef.current?.callId === d.callId && incomingRef.current.video !== !!d.video) {
+            const updated = { ...incomingRef.current, video: !!d.video };
+            incomingRef.current = updated;
+            setIncoming(updated);
+            emitIncomingCall(updated);
+          }
+          return;
+        }
         if (current) {
           // 通話中・着信表示中は call:incoming と同じく話し中拒否。
           if (d.fromId) getSocket().emit("call:decline", { to: d.fromId, callId: d.callId });
@@ -318,8 +417,14 @@ export default function GlobalCallManager() {
         }
         const info: IncomingCallInfo = { callId: d.callId, from: d.fromId, fromName: d.fromName || "通話", video: !!d.video };
         setIncoming(info);
+        incomingRef.current = info;
+        lastIncomingAtRef.current = Date.now();
         emitIncomingCall(info);
         startRingtone(info.callId);
+        // 2026-12-13 連続スイープ 0541 #28: フォールバック経路でも
+        // socket 経路と同じ OS 通知・バイブを出す（従来はバナーと
+        // 着信音だけで、画面を見ていないと気づけなかった）。
+        notifyIncomingOs(info);
       } else if ((d.phase === "answer" || d.phase === "end") && incomingRef.current?.callId === d.callId) {
         // 別タブ・別端末で応答/終了された着信バナーを消す。
         clearIncoming(d.callId);
@@ -338,7 +443,14 @@ export default function GlobalCallManager() {
     // 2026-12-09 日次 #17: ミュート状態・通話時間も載せる（ボイス欄と同型）。
     // 2026-12-11 連続スイープ 2141 通話 #11: 通話が終わったらデフン状態も
     // 初期値へ戻す（次回通話のバーに前回のデフンが残らないように）。
-    if (!activeCall) activeCallDeafenedForGuard = false;
+    if (!activeCall) {
+      activeCallDeafenedForGuard = false;
+      // 2026-12-13 連続スイープ 0541 #30: ミュート・通話時間も初期値へ
+      // 戻す。残すと次回通話の開始イベントに前回値が載り、フルスクリーン
+      // バーへ前回の状態が一瞬表示される。
+      activeCallAudioEnabledForGuard = true;
+      activeCallElapsedForGuard = 0;
+    }
     window.dispatchEvent(new CustomEvent("app:dm-call-state", { detail: { active: !!activeCall, partnerName: activeCall?.partnerName, callId: activeCall?.callId, audioEnabled: activeCallAudioEnabledForGuard, elapsed: activeCallElapsedForGuard, deafened: activeCallDeafenedForGuard } }));
     // 2026-11-22 05:41 #12: 二重発信ガード用のモジュール変数も同期する。
     activeCallIdForGuard = activeCall?.callId ?? null;
@@ -358,7 +470,11 @@ export default function GlobalCallManager() {
         window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "通話中です。現在の通話を終了してから発信してください", kind: "discord" } }));
         return;
       }
-      setActiveCall({ ...next, autoStart: true, isCaller: true });
+      // 2026-12-13 連続スイープ 2141 #14: 同一 callId の着信が残っている
+      // 状態で発信が始まったら、着信バナー・着信音を先に消す。残すと
+      // 「拒否」で成立した通話まで切れてしまう。
+      if (next?.callId && incomingRef.current?.callId === next.callId) clearIncoming(next.callId);
+      applyActiveCall({ ...next, autoStart: true, isCaller: true });
     };
     window.addEventListener("app:start-call", handler);
     return () => window.removeEventListener("app:start-call", handler);
@@ -368,7 +484,7 @@ export default function GlobalCallManager() {
   // activeCall を null にすると CallModal がアンマウントされ、その
   // クリーンアップが endCall()（call:leave 送信＋メディア停止）を呼ぶ。
   useEffect(() => {
-    const onEndReq = () => setActiveCall(null);
+    const onEndReq = () => applyActiveCall(null);
     window.addEventListener("app:call-end-request", onEndReq);
     return () => window.removeEventListener("app:call-end-request", onEndReq);
   }, []);
@@ -432,16 +548,22 @@ export default function GlobalCallManager() {
   const acceptCall = async () => {
     const target = incomingRef.current;
     if (!target) return;
+    // 2026-12-13 連続スイープ 2141 #14: 既に同じ callId で通話が成立して
+    // いるなら着信表示だけ消す（answer PATCH の再送・二重開始をしない）。
+    if (activeCallRef.current?.callId === target.callId) {
+      clearIncoming(target.callId);
+      return;
+    }
     // 2026-12-12 連続スイープ 2141 通話 #4: 応答／拒否の実行中は二重に
     // 走らせない (バナーの連打・応答と拒否の同時押し対策)。
     // 別通話の拒否 PATCH が残っているだけなら、この着信の応答は通す。
     if (respondingRef.current && (respondingRef.current.callId === target.callId || respondingRef.current.action === "accept")) return;
     respondingRef.current = { callId: target.callId, action: "accept" };
+    setResponding("accept");
     try {
-    // 2026-11-22 1341 #1: ボイスチャンネル参加中のまま DM通話に応答すると
-    // 両方のマイクが生きる。応答前にボイス側へ退出要求を送る
-    // （VoiceCallContext が app:voice-leave を受けて leave() する）。
-    window.dispatchEvent(new CustomEvent("app:voice-leave"));
+    // 2026-12-13 1341 #21: ボイス退出 (app:voice-leave) はここでは送らない。
+    // answer PATCH 待機中にキャンセル／拒否されると DM通話に入れないのに
+    // ボイスだけ退出してしまうため、着信存続確認後・setActiveCall 直前に送る。
     // フルスクリーン中に応答した場合、通話画面（CallModal）はフルスクリーン要素の
     // 外側にあるため見えない。先にフルスクリーンを抜けてから通話を開始する。
     try {
@@ -489,17 +611,30 @@ export default function GlobalCallManager() {
       if (incomingRef.current?.callId === target.callId) clearIncoming(target.callId);
       return;
     }
-    setActiveCall({ callId: target.callId, partnerUserId: target.from, partnerName: target.fromName, video: target.video, autoStart: true, isCaller: false });
+    // 2026-12-13 1341 #21: answer 試行と着信存続確認が済み、実際に
+    // DM通話へ入る直前にボイス側へ退出要求を送る (両マイク同時稼働防止。
+    // answer PATCH が最終失敗でも CallModal の接続時 PATCH に任せて通話へ
+    // 入る既存フォールバックでは、ここで退出しないと両方生きてしまう)。
+    window.dispatchEvent(new CustomEvent("app:voice-leave"));
+    applyActiveCall({ callId: target.callId, partnerUserId: target.from, partnerName: target.fromName, video: target.video, autoStart: true, isCaller: false });
     clearIncoming(target.callId);
     } finally {
       if (respondingRef.current?.callId === target.callId && respondingRef.current.action === "accept") {
         respondingRef.current = null;
+        setResponding(null);
       }
     }
   };
   const declineCall = async () => {
     const target = incomingRef.current;
     if (!target) return;
+    // 2026-12-13 連続スイープ 2141 #14: 既に同じ callId で通話が成立して
+    // いるなら着信表示だけ消す。call:decline＋PATCH end declined を送ると
+    // 成立した通話が切れてしまう。
+    if (activeCallRef.current?.callId === target.callId) {
+      clearIncoming(target.callId);
+      return;
+    }
     // 2026-12-12 連続スイープ 2141 通話 #4: 拒否の二重実行は弾く。
     // ただし応答実行中 (answer PATCH 待機中) の拒否は割り込ませる:
     // 先に着信を消すことで acceptCall 側の完了時再確認が通話開始を
@@ -507,6 +642,7 @@ export default function GlobalCallManager() {
     // こちらの end PATCH (declined) と call:decline で相手側は終了する。
     if (respondingRef.current?.action === "decline" && respondingRef.current.callId === target.callId) return;
     respondingRef.current = { callId: target.callId, action: "decline" };
+    setResponding("decline");
     try {
       getSocket().emit("call:decline", { to: target.from, callId: target.callId });
       clearIncoming(target.callId);
@@ -520,12 +656,23 @@ export default function GlobalCallManager() {
     } finally {
       if (respondingRef.current?.callId === target.callId && respondingRef.current.action === "decline") {
         respondingRef.current = null;
+        setResponding(null);
       }
     }
   };
 
   return (
     <>
+      {/* 2026-12-13 連続スイープ 0541 #30: 応答／拒否の処理中表示。
+          バナー自体（TopBannerCenter）は所有外のため、ここで小さな
+          ピルを重ねる。フルスクリーン中は要素外で見えない場合があるが、
+          通常画面では無反応に見える問題を解消する。 */}
+      {responding && (
+        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[130] pointer-events-none rounded-full bg-neutral-900/95 text-white text-sm px-4 py-2 shadow-2xl ring-1 ring-white/10 flex items-center gap-2" role="status" aria-live="polite">
+          <span className="w-3.5 h-3.5 rounded-full border-2 border-white/30 border-t-white animate-spin" />
+          {responding === "accept" ? "応答しています…" : "拒否しています…"}
+        </div>
+      )}
       {activeCall && (
         <CallModal
           key={activeCall.callId}
@@ -539,7 +686,11 @@ export default function GlobalCallManager() {
           floating={inGames || dmMinimized}
           onMinimize={inGames ? undefined : () => setDmMinimized(true)}
           onRestoreFullscreen={dmMinimized && !inGames ? () => setDmMinimized(false) : undefined}
-          onEnd={() => setActiveCall(null)}
+          onEnd={() => {
+            // 2026-12-13 連続スイープ 2141 #49: 旧モーダルの cleanup が
+            // 遅れて呼んでも、新しい通話まで消さないよう callId を照合する。
+            if (activeCallRef.current?.callId === activeCall.callId) applyActiveCall(null);
+          }}
         />
       )}
     </>

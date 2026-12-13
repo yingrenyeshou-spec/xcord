@@ -20,7 +20,7 @@
 
 import { logger } from "./logger";
 import { recordAiUsage, checkAiUserCap, AiCapExceededError } from "./aiProviderRouter";
-import { readCappedBody } from "./safeRemoteImage";
+import { readCappedBody, fetchWithDeadline } from "./safeRemoteImage";
 
 export type AiProvider = "openrouter" | "gemini" | "groq";
 
@@ -177,19 +177,17 @@ const GROQ_KEYS = parseApiKeys(process.env.GROQ_API_KEYS, process.env.GROQ_API_K
 // 1回の試行あたりの上限を決めて、超えたら次のキー/失敗として扱う。
 const AI_REQUEST_TIMEOUT_MS = Number(process.env.AI_REQUEST_TIMEOUT_MS || 20000);
 
-async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs = AI_REQUEST_TIMEOUT_MS): Promise<Response> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    return await fetch(url, { ...init, signal: controller.signal });
-  } catch (err) {
-    if (err instanceof Error && err.name === "AbortError") {
-      throw new Error(`timeout after ${timeoutMs}ms`);
-    }
-    throw err;
-  } finally {
-    clearTimeout(timer);
-  }
+// 2026-12-13 連続スイープ: ヘッダ受信でタイマーを解除すると本文読み
+// (res.text() / res.json()) が無期限・無上限になるため、本文を読み切る
+// までデッドラインを保持し上限も付ける fetchWithDeadline へ寄せる。
+// 既定上限 4MB (AI の JSON 応答として十分)。画像生成だけ 10MB を渡す。
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs = AI_REQUEST_TIMEOUT_MS,
+  maxBodyBytes = 4_000_000,
+): Promise<Response> {
+  return fetchWithDeadline(url, init, timeoutMs, maxBodyBytes);
 }
 
 // ラウンドロビン用のカーソル(プロセス内メモリ保持。再起動でリセットされるが問題ない)
@@ -692,7 +690,7 @@ export async function fetchPollinationsImage(
   const url = buildPollinationsUrl(prompt, opts);
   // 生成には時間がかかることがあるため 120 秒まで待つ。無期限ハングはさせない。
   // 本文は上限付きで読む (生成画像は 1K PNG でも数 MB。10MB 上限)。
-  const res = await fetchWithTimeout(url, {}, 120_000);
+  const res = await fetchWithTimeout(url, {}, 120_000, 10_000_000);
   if (!res.ok) throw new Error(`Pollinations error ${res.status}`);
   const buffer = await readCappedBody(res, 10_000_000);
   return { buffer, contentType: res.headers.get("content-type") || "image/jpeg" };

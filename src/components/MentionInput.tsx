@@ -7,6 +7,11 @@ import { CHAT_COMMANDS, type ChatCommandMeta } from "@/lib/chatCommands";
 import { ALL_EMOJIS } from "./EmojiPicker";
 import { topColorRole } from "@/lib/permissions";
 import { getRecentHashtags, filterHashtagCandidates } from "@/lib/recentHashtags";
+// 2026-12-13 連続スイープ 1941 #15: メンション補完の直前文字は抽出側
+// (src/lib/mentions.ts) と共通の集合を使う (補完したのに通知されない穴)。
+import { MENTION_BOUNDARY_SOURCE } from "@/lib/mentions";
+// 2026-12-13 連続スイープ 1941 #32: 文字数クランプは書記素単位で切る。
+import { sliceToMaxUnits } from "@/lib/grapheme";
 import {isAllowedPostImageUrl, optimizedAvatarUrl, optimizedImageUrl} from "@/lib/imagekitUrl";
 import UserBadge from "./UserBadge";
 
@@ -106,9 +111,11 @@ const SPECIAL_SUGGESTIONS: Suggestion[] = [
   },
 ];
 
+// 2026-12-13 連続スイープ 1941 #15: 直前文字は抽出・表示と共通集合。
+const DETECT_MENTION_RE = new RegExp(`(?:^|${MENTION_BOUNDARY_SOURCE})@([a-zA-Z0-9_]{0,24})$`);
 function detectMention(text: string, cursor: number) {
   const before = text.slice(0, cursor);
-  const match = before.match(/(?:^|[\s、。，．・（）「」『』【】〈〉《》［］｛｝])@([a-zA-Z0-9_]{0,24})$/);
+  const match = before.match(DETECT_MENTION_RE);
   if (!match) return null;
 
   return {
@@ -212,10 +219,11 @@ const MentionInput = forwardRef<MentionInputHandle, MentionInputProps>(function 
     const trimmed = text.trim();
     if (trimmed.length <= maxLength) return text;
     notifyTruncated();
-    const excess = trimmed.length - maxLength;
     const lead = text.slice(0, text.length - text.trimStart().length);
     const trail = text.slice(text.trimEnd().length);
-    return lead + trimmed.slice(0, trimmed.length - excess) + trail;
+    // 2026-12-13 連続スイープ 1941 #32: UTF-16 slice だと上限境界の
+    // 絵文字を割って高サロゲート単独が残るため、書記素単位で切る。
+    return lead + sliceToMaxUnits(trimmed, maxLength) + trail;
   };
 
   // "mention" = @ユーザー検索, "emoji" = :カスタム絵文字, "command" = /ショートカットコマンド, "channel" = #チャンネル, "hashtag" = #ハッシュタグ
@@ -343,10 +351,12 @@ const MentionInput = forwardRef<MentionInputHandle, MentionInputProps>(function 
     const input = inputRef.current;
     const start = input?.selectionStart ?? value.length;
     const end = input?.selectionEnd ?? value.length;
-    const next = value.slice(0, start) + inserted + value.slice(end);
+    // 2026-12-13 連続スイープ 1941 #32: 絵文字ピッカー挿入もクランプを
+    // 通す (従来は上限を超えて投稿ボタンが無効になっていた)。
+    const next = clampMaxLength(value.slice(0, start) + inserted + value.slice(end));
     onChange(next);
     requestAnimationFrame(() => {
-      const position = start + inserted.length;
+      const position = Math.min(start + inserted.length, next.length);
       input?.focus();
       input?.setSelectionRange(position, position);
       updateSuggestions(next, position);
@@ -565,10 +575,13 @@ const MentionInput = forwardRef<MentionInputHandle, MentionInputProps>(function 
     const cursor = input?.selectionStart ?? value.length;
     const before = value.slice(0, triggerStart);
     const after = value.slice(cursor);
-    onChange(`${before}${inserted}${after}`);
+    // 2026-12-13 連続スイープ 1941 #32: 補完挿入もクランプを通す
+    // (従来は上限を超えたまま入り、投稿ボタンが無効になっていた)。
+    const next = clampMaxLength(`${before}${inserted}${after}`);
+    onChange(next);
     closeDropdown();
     requestAnimationFrame(() => {
-      const position = before.length + inserted.length;
+      const position = Math.min(before.length + inserted.length, next.length);
       input?.focus();
       input?.setSelectionRange(position, position);
     });
@@ -671,6 +684,10 @@ const MentionInput = forwardRef<MentionInputHandle, MentionInputProps>(function 
   }, [open]);
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement | HTMLInputElement>) => {
+    // 2026-12-13 日次 #3: IME 変換中は一切処理しない。変換確定の Enter が
+    // 送信・候補確定になり、矢印キーも IME の候補移動と競合していた。
+    // isComposing が立たない環境向けに composingRef も併せて見る。
+    if (event.nativeEvent.isComposing || composingRef.current) return;
     if (open) {
       if (event.key === "ArrowDown") {
         event.preventDefault();

@@ -21,6 +21,7 @@ import PostImages from "./PostImages";
 import ImageUploadButton from "./ImageUploadButton";
 import { isAllowedPostImageUrl, optimizedAvatarUrl } from "@/lib/imagekitUrl";
 import { type AttachmentMeta } from "@/lib/videoLimits";
+import { getAttachmentKind } from "@/lib/attachments";
 import CharCountRing from "./CharCountRing";
 import VisibilityPicker, { type Visibility } from "./VisibilityPicker";
 import PollDisplay from "./PollDisplay";
@@ -246,6 +247,11 @@ function PostCard({
   const [repostMenuPlacement, setRepostMenuPlacement] = useState<{ vertical: "down" | "up"; horizontal: "left" | "right" }>({ vertical: "down", horizontal: "left" });
   const [shareMenuPlacement, setShareMenuPlacement] = useState<{ vertical: "down" | "up"; horizontal: "left" | "right" }>({ vertical: "down", horizontal: "right" });
   const [moreMenuPlacement, setMoreMenuPlacement] = useState<{ vertical: "down" | "up"; horizontal: "left" | "right" }>({ vertical: "down", horizontal: "right" });
+  // 2026-12-13 連続スイープ 0341 #23: メニューの外側クリック判定用 ref
+  // (「…」は自分用・他人用で同じ ref を共有し、どちらか一方だけ描画される)。
+  const moreMenuRef = useRef<HTMLDivElement>(null);
+  const repostMenuRef = useRef<HTMLDivElement>(null);
+  const shareMenuRef = useRef<HTMLDivElement>(null);
   const [quoteOpen, setQuoteOpen] = useState(false);
   const [quoteText, setQuoteText] = useState("");
   const [quoteLoading, setQuoteLoading] = useState(false);
@@ -259,6 +265,15 @@ function PostCard({
   // 投票との相互排他は該当なし)。
   const [quoteImages, setQuoteImages] = useState<string[]>([]);
   const [quoteMeta, setQuoteMeta] = useState<AttachmentMeta[]>([]);
+  // 2026-12-13 連続スイープ 0341 #3: 引用の画像アップロード進行中フラグ
+  // (コンポーザーの uploadingCount と同じ流儀。state はボタン無効化用、
+  // ref は Enter 送信など再描画前の経路のガード用)。
+  const [quoteUploading, setQuoteUploading] = useState(false);
+  const quoteUploadingRef = useRef(false);
+  const handleQuoteUploadingChange = (uploading: boolean) => {
+    quoteUploadingRef.current = uploading;
+    setQuoteUploading(uploading);
+  };
   // 「…」メニュー用のミュート/ブロック状態。投稿には含まれていないため、
   // メニューを開いたときにだけ /api/users/[username] から取得する。
   const [menuRelation, setMenuRelation] = useState<{ isMuted: boolean; isBlocked: boolean } | null>(null);
@@ -282,6 +297,36 @@ function PostCard({
     };
   };
 
+  // 2026-12-13 連続スイープ 0341 #23: メニューは外側クリック / Esc で
+  // 閉じる (AccountSwitcher 等の既存メニューと同じ document 購読方式)。
+  // 従来は閉じる手段が無く、複数カードのメニューが同時表示できた。
+  // 他カードのボタン押下も外側クリックとして先に閉じるため同時表示にならない。
+  useEffect(() => {
+    if (!showMoreMenu && !showRepostMenu && !showShareMenu) return;
+    const onClick = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (moreMenuRef.current?.contains(target)) return;
+      if (repostMenuRef.current?.contains(target)) return;
+      if (shareMenuRef.current?.contains(target)) return;
+      setShowMoreMenu(false);
+      setShowRepostMenu(false);
+      setShowShareMenu(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setShowMoreMenu(false);
+        setShowRepostMenu(false);
+        setShowShareMenu(false);
+      }
+    };
+    document.addEventListener("mousedown", onClick);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onClick);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [showMoreMenu, showRepostMenu, showShareMenu]);
+
   const isMine = meId === post.author.id;
   // センシティブ表示設定（閲覧者側）。センシティブな投稿・引用のときだけ /api/me を読む。
   // SWR はキーで共有されるため一覧で何度呼ばれても取得は1回だけ。未取得時は既定の blur。
@@ -299,9 +344,18 @@ function PostCard({
   const quoteSensitiveBlurred = isQuoteSensitive && sensitiveVisibility === "blur" && !quoteSensitiveRevealed;
   const hideQuoteSensitive = isQuoteSensitive && sensitiveVisibility === "hide";
   // 返信制限：メンション限定で自分がメンションされていない場合は返信ボタンを出さない。
-  // 「フォロー中のアカウント」はクライアント側で判定できないため、サーバー側で弾く。
+  // 2026-12-13 日次 #10: 「フォロー中のアカウントのみ」はフィードの
+  // post だけでは判定できないが、詳細 GET が返す canReply がある場合は
+  // それを正としてボタンを無効化する (無い場合は詳細ページで理由表示)。
   const myUsername = (session?.user as any)?.username || "";
-  const replyBlocked = !isMine && post.replyPolicy === "mentioned" && myUsername !== "" && !mentionsUser(post.content || "", myUsername);
+  const replyBlocked =
+    !isMine &&
+    ((post as any).canReply === false ||
+      (post.replyPolicy === "mentioned" && myUsername !== "" && !mentionsUser(post.content || "", myUsername)));
+  const replyBlockedTitle =
+    post.replyPolicy === "following"
+      ? "投稿者がフォローしているアカウントのみ返信できます"
+      : "メンションされたアカウントのみ返信できます";
   const images: string[] = post.images?.length ? post.images : (post.imageUrl ? [post.imageUrl] : []);
   // P1-9: 編集後の表示はローカルで上書きする (一覧の SWR 再取得を待たずに反映する。
   // 投稿が変わったら上書きを捨てる)。
@@ -314,6 +368,8 @@ function PostCard({
     setEditing(false); setEditContent(""); setEditImages([]); setEditMeta([]);
     setEditVisibility("public"); setEditReplyPolicy("everyone"); setEditIsSensitive(false); setEditError(null); setEditConflict(false);
     setQuoteOpen(false); setQuoteText(""); setQuoteVisibility("public"); setQuoteImages([]); setQuoteMeta([]);
+    setQuoteUploading(false); quoteUploadingRef.current = false; setEditUploading(false); editUploadingRef.current = false;
+    setShowMoreMenu(false); setShowRepostMenu(false); setShowShareMenu(false);
   }, [post.id]);
   // 2026-11-23 0341 #13: 自分の編集のローカル上書き (editOverride) は、
   // サーバー側の editedAt が上書きより新しい＝他端末・他タブで再度編集された
@@ -348,6 +404,13 @@ function PostCard({
   const [editReplyPolicy, setEditReplyPolicy] = useState("everyone");
   const [editIsSensitive, setEditIsSensitive] = useState(false);
   const [editSaving, setEditSaving] = useState(false);
+  // 2026-12-13 連続スイープ 0341 #3: 編集の画像アップロード進行中フラグ。
+  const [editUploading, setEditUploading] = useState(false);
+  const editUploadingRef = useRef(false);
+  const handleEditUploadingChange = (uploading: boolean) => {
+    editUploadingRef.current = uploading;
+    setEditUploading(uploading);
+  };
   // 11:41 #17: saveEdit の二重送信ガード用 ref ロック
   // (state だけだと再描画前の連打を防げない。いいねの likeBusyRef と同じ方式)。
   const editSavingRef = useRef(false);
@@ -372,6 +435,9 @@ function PostCard({
     // 11:41 #17: ref ロックで再描画前の連打も防ぐ。
     // 成功・失敗いずれでも finally で解除する。
     if (editSavingRef.current) return;
+    // 2026-12-13 連続スイープ 0341 #3: アップロード中に保存すると添付が
+    // 落ち、完了後に editImages へ残って次回編集に混ざるため弾く。
+    if (editUploadingRef.current) return;
     editSavingRef.current = true;
     setEditSaving(true);
     setEditError(null);
@@ -409,7 +475,10 @@ function PostCard({
         visibility: data.visibility ?? editVisibility,
         replyPolicy: data.replyPolicy ?? editReplyPolicy,
         isSensitive: data.isSensitive !== undefined ? data.isSensitive : editIsSensitive,
-        editedAt: data.editedAt ?? new Date().toISOString(),
+        // 2026-12-13 連続スイープ 1941 #10: 公開範囲だけの編集では
+        // サーバーが editedAt を進めず null のまま返す。現在時刻で捏造すると
+        // 次回編集の expectedEditedAt が実在しない版を指して常時409になる。
+        editedAt: data.editedAt ?? null,
         attachmentMeta: data.attachmentMeta ?? editMeta.filter((m) => editImages.includes(m.url)),
       });
       setEditing(false);
@@ -584,6 +653,10 @@ function PostCard({
       setJustReposted(true);
       window.setTimeout(() => setJustReposted(false), 500);
     }
+    // 2026-12-13 日次 #9: 別タブ・別端末で先に操作されていた場合、
+    // サーバーのトグル結果は楽観反転と逆になる。応答の reposted を正とし、
+    // 食い違えば表示と件数を実状態へ補正する (応答に件数は無いため差分補正)。
+    let actualReposted = !prev;
     // 2026-11-22 日次 #9: 失敗時に無言で戻さない（del() と同じく alert を出す）。
     try {
       const res = await fetch(`/api/posts/${post.id}/repost`, { method: "POST" });
@@ -594,6 +667,11 @@ function PostCard({
         alert(data.error || "リポストに失敗しました");
         return;
       }
+      if (typeof data?.reposted === "boolean") actualReposted = data.reposted;
+      if (actualReposted !== !prev) {
+        setReposted(actualReposted);
+        setRpCount((c: number) => Math.max(0, c + (prev ? 1 : -1)));
+      }
       // 2026-12-06 日次 #3: リポスト成功時に onPosted で行をローカル挿入する。
       // フォロワー限定・close・self のリポストはサーバー配信だけでは自分の
       // 端末に出ない (home の onNew は表示済み原投稿のリポストを弾く) ため、
@@ -601,7 +679,7 @@ function PostCard({
       // 含めているが、home の prependPost が repostId で重複除去するため
       // ソケット到着と二重表示にはならない。repostId が無い (旧レスポンス)
       // ときは挿入しない (id が無い行は重複除去できないため)。
-      if (!prev && data?.repostId) {
+      if (!prev && actualReposted && data?.repostId) {
         onPosted?.({
           ...post,
           reposted: true,
@@ -630,7 +708,8 @@ function PostCard({
       repostBusyRef.current = false;
     }
     // 2026-12-12 連続スイープ 1941 #1: 成功時のみ親の posts を更新する。
-    onRepostChange?.(!prev, post);
+    // 2026-12-13 日次 #9: 親へも楽観値ではなくサーバーの実状態を渡す。
+    onRepostChange?.(actualReposted, post);
     // 通知は /api/posts/[id]/repost 側(サーバー)で保存 + プッシュ済み。
     // 以前はここでも emit しており、二重に通知が届くことがあった。
   };
@@ -639,6 +718,10 @@ function PostCard({
     // 2026-11-20 19:41 #8: ref ロックで再描画前の連打も防ぐ (saveEdit と同じ方式)。
     // state だけだと連打で同一引用が2件作られる。成功・失敗いずれでも finally で解除する。
     if (quoteLoadingRef.current) return;
+    // 2026-12-13 連続スイープ 0341 #3: アップロード中に送信すると添付が
+    // 落ち、完了後に quoteImages へ残って次回の引用に混ざるため弾く
+    // (Enter 送信もここを通る)。
+    if (quoteUploadingRef.current) return;
     // 2026-11-29 連続スイープ 1941 #13: 引用の引用はサーバーが 400 にする
     // (posts/route.ts:1748-1752) ため、送信側でも先に弾く
     // (ボタン側でも無効化している。念のための二重ガード)。
@@ -720,16 +803,29 @@ function PostCard({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ emoji: "❤️" }),
       });
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        const data = await res.json().catch(() => ({}));
         const err: any = new Error(data.error || "いいねに失敗しました");
         err.status = res.status;
         throw err;
       }
+      // 2026-12-13 日次 #9: 応答の reacted を正とする。別タブ・別端末で
+      // 先に操作されていた場合は楽観反転と逆になるため、表示と件数を
+      // 実状態へ補正する (応答に件数は無いため差分補正)。
+      const actualLiked = typeof data?.reacted === "boolean" ? data.reacted : !wasLiked;
+      if (actualLiked !== !wasLiked) {
+        setReactions((prev) => {
+          const idx = prev.findIndex((r) => r.emoji === "❤️");
+          if (idx < 0) return prev;
+          const updated = [...prev];
+          updated[idx] = { ...updated[idx], count: Math.max(0, updated[idx].count + (wasLiked ? 1 : -1)), reacted: actualLiked };
+          return updated;
+        });
+      }
       playUiSound("react");
       // 2026-12-08 1141 #4: 成功したときだけ親へ通知する (失敗時はローカルを戻すだけ)。
-      onLikeChange?.(!wasLiked, post);
-      onReactionChange?.("❤️", !wasLiked, post);
+      onLikeChange?.(actualLiked, post);
+      onReactionChange?.("❤️", actualLiked, post);
       // 通知は /api/posts/[id]/reaction 側(サーバー)で保存 + プッシュ済み
     } catch (e: any) {
       // 2026-11-22 日次 #9: 失敗時に無言で戻さない。
@@ -772,14 +868,26 @@ function PostCard({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ emoji: "super:❤️" }),
       });
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        const data = await res.json().catch(() => ({}));
         const err: any = new Error(data.error || "スーパーいいねに失敗しました");
         err.status = res.status;
         throw err;
       }
+      // 2026-12-13 日次 #9: toggleLike と同じく応答の reacted を正とし、
+      // 楽観反転と食い違えば表示と件数を実状態へ補正する。
+      const actualSuper = typeof data?.reacted === "boolean" ? data.reacted : !wasSuper;
+      if (actualSuper !== !wasSuper) {
+        setReactions((prev) => {
+          const idx = prev.findIndex((r) => r.emoji === "super:❤️");
+          if (idx < 0) return prev;
+          const updated = [...prev];
+          updated[idx] = { ...updated[idx], count: Math.max(0, updated[idx].count + (wasSuper ? 1 : -1)), reacted: actualSuper };
+          return updated;
+        });
+      }
       playUiSound("react");
-      onReactionChange?.("super:❤️", !wasSuper, post);
+      onReactionChange?.("super:❤️", actualSuper, post);
     } catch (e: any) {
       // 2026-11-29 連続スイープ 1941 #17: toggleLike と同じく、投稿が
       // 削除済み (404) のときはアラートを出さず表示だけ元に戻す。
@@ -810,14 +918,21 @@ function PostCard({
       setJustBookmarked(true);
       window.setTimeout(() => setJustBookmarked(false), 400);
     }
+    // 2026-12-13 日次 #9: 応答の bookmarked を正とする (別タブ・別端末で
+    // 先に操作されていた場合に楽観反転のまま逆転しないように)。
+    let actualBookmarked = !wasBookmarked;
     // 2026-11-22 日次 #9: 失敗時に無言で戻さない。
     try {
       const res = await fetch(`/api/posts/${post.id}/bookmark`, { method: "POST" });
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        const data = await res.json().catch(() => ({}));
         setBookmarked(wasBookmarked);
         alert(data.error || "ブックマークに失敗しました");
         return;
+      }
+      if (typeof data?.bookmarked === "boolean") {
+        actualBookmarked = data.bookmarked;
+        setBookmarked(actualBookmarked);
       }
     } catch {
       setBookmarked(wasBookmarked);
@@ -827,15 +942,20 @@ function PostCard({
       bookmarkBusyRef.current = false;
     }
     // 11:41 #13: 成功したときだけ親へ通知する (失敗時はローカルを戻すだけ)。
-    onBookmarkChange?.(!wasBookmarked, post);
+    onBookmarkChange?.(actualBookmarked, post);
   };
 
   // プロフィール画面の toggleMute / toggleBlock と同じ API を使う。
   // 2026-12-07 日次 #13: 取得した関係を返す。取得中は二重で走らせず、
   // 失敗時は null を返して呼び出し側で再取得・中断を決める (未取得の
   // ままトグルすると反転が逆になるため、取得完了まで押させない)。
-  const loadMenuRelation = async (): Promise<{ isMuted: boolean; isBlocked: boolean } | null> => {
-    if (menuRelation) return menuRelation;
+  // 2026-12-13 連続スイープ 1941 #18: メニューを開くたびに再取得する
+  // (force)。従来は永久キャッシュで、別画面・別タブでミュート済みでも
+  // ラベルが旧表示のままになり、押すと意図と逆に解除されていた。
+  // 再取得に失敗したら古いキャッシュを捨てる (ラベル既定表示のまま押されても
+  // toggle 側が再取得を試み、失敗すれば何もしないため逆転しない)。
+  const loadMenuRelation = async (force = false): Promise<{ isMuted: boolean; isBlocked: boolean } | null> => {
+    if (menuRelation && !force) return menuRelation;
     if (menuRelationLoadingRef.current) return null;
     menuRelationLoadingRef.current = true;
     setMenuRelationLoading(true);
@@ -847,8 +967,9 @@ function PostCard({
         setMenuRelation(rel);
         return rel;
       }
+      if (force) setMenuRelation(null);
       return null;
-    } catch { return null; } finally {
+    } catch { if (force) setMenuRelation(null); return null; } finally {
       menuRelationLoadingRef.current = false;
       setMenuRelationLoading(false);
     }
@@ -865,10 +986,18 @@ function PostCard({
     }
     menuBusyRef.current = true;
     try {
-      const res = await fetch(`/api/users/${post.author.username}/mute`, { method: "POST" });
+      // 2026-12-13 連続スイープ 1941 #18: ブロック側と同じく desired-state
+      // で送る (ラベル表示時点の意図を送るため、状態がずれていても
+      // 解除／ミュートが意図と逆転しない)。表示は応答の muted を正とする。
+      const desiredMuted = !rel.isMuted;
+      const res = await fetch(`/api/users/${post.author.username}/mute`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: desiredMuted ? "mute" : "unmute" }),
+      });
       const data = await res.json().catch(() => ({}));
       if (res.ok) {
-        setMenuRelation((prev) => ({ isMuted: !(prev?.isMuted ?? rel!.isMuted), isBlocked: prev?.isBlocked ?? false }));
+        setMenuRelation((prev) => ({ isMuted: typeof data?.muted === "boolean" ? data.muted : desiredMuted, isBlocked: prev?.isBlocked ?? rel!.isBlocked }));
         setShowMoreMenu(false);
         // 2026-11-26 1141 #5: 成功時だけ再検証する (失敗時は呼ばない)。
         mutate("/api/me/blocks");
@@ -892,7 +1021,13 @@ function PostCard({
     if (menuBusyRef.current) return;
     menuBusyRef.current = true;
     try {
-      const res = await fetch(`/api/users/${post.author.username}/block`, { method: "POST" });
+      // 2026-12-13 連続スイープ 0741 #3: desired-state で送る
+      // (失敗後の再送が解除に反転しない)。
+      const res = await fetch(`/api/users/${post.author.username}/block`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: rel.isBlocked ? "unblock" : "block" }),
+      });
       const data = await res.json().catch(() => ({}));
       if (res.ok) {
         setMenuRelation((prev) => ({ isMuted: prev?.isMuted ?? false, isBlocked: !(prev?.isBlocked ?? false) }));
@@ -1113,7 +1248,7 @@ function PostCard({
                 </span>
               )}
               {isMine && (
-                <div className="relative ml-auto">
+                <div ref={moreMenuRef} className="relative ml-auto">
                   <button
                     onClick={(e) => { e.stopPropagation(); const next = !showMoreMenu; if (next) setMoreMenuPlacement(computeMenuPlacement(e.currentTarget)); setShowMoreMenu(next); setShowRepostMenu(false); setShowShareMenu(false); }}
                     className="icon-action icon-action-round text-muted hover:text-primary"
@@ -1156,9 +1291,9 @@ function PostCard({
                   ときだけ出す（興味なしはおすすめから外すだけで、ミュート・
                   ブロックとは別。フォローや DM には影響しない）。 */}
               {!isMine && (
-                <div className="relative ml-auto">
+                <div ref={moreMenuRef} className="relative ml-auto">
                   <button
-                    onClick={(e) => { e.stopPropagation(); const next = !showMoreMenu; if (next) { setMoreMenuPlacement(computeMenuPlacement(e.currentTarget)); loadMenuRelation(); } setShowMoreMenu(next); setShowRepostMenu(false); setShowShareMenu(false); }}
+                    onClick={(e) => { e.stopPropagation(); const next = !showMoreMenu; if (next) { setMoreMenuPlacement(computeMenuPlacement(e.currentTarget)); loadMenuRelation(true); } setShowMoreMenu(next); setShowRepostMenu(false); setShowShareMenu(false); }}
                     className="icon-action icon-action-round text-muted hover:text-primary"
                     style={{ "--hover-bg": "rgba(255,255,255,.08)" } as React.CSSProperties}
                     title="その他"
@@ -1198,7 +1333,9 @@ function PostCard({
               )}
             </div>
             {showReport && <ReportModal targetType="post" targetId={post.id} targetLabel={`@${post.author?.username} の投稿`} onClose={() => setShowReport(false)} />}
-            {showEditHistory && <EditHistoryModal postId={post.id} currentContent={post.content} currentImages={post.images} onClose={() => setShowEditHistory(false)} />}
+            {/* 2026-12-13 連続スイープ 0341 #21: 編集直後は post.content が古いため
+                ローカル上書き込みの displayContent / displayImages を渡す。 */}
+            {showEditHistory && <EditHistoryModal postId={post.id} currentContent={displayContent} currentImages={displayImages} onClose={() => setShowEditHistory(false)} />}
             {showAnalytics && <PostAnalyticsModal postId={post.id} onClose={() => setShowAnalytics(false)} />}
             <div className="relative">
               <div className={sensitiveBlurred ? "blur-md select-none pointer-events-none" : undefined}>
@@ -1207,12 +1344,19 @@ function PostCard({
               {post.author.isPrivate && <div className="text-[11px] text-muted mb-1 inline-flex items-center gap-1"><Lock size={11} /> 鍵アカウント</div>}
               {editing ? (
                 <div data-no-thread-link onClick={(e) => e.stopPropagation()}>
-                  <textarea
-                    value={editContent}
-                    onChange={(e) => setEditContent(e.target.value.slice(0, 500))}
+                  {/* 2026-12-13 日次 #29: 編集も作成時と同じ MentionInput に
+                      する (メンション補完あり。500字超過の切り捨ては
+                      MentionInput がトーストで知らせる。従来は素の textarea
+                      で無言切り捨てだった)。 */}
+                  <MentionInput
+                    multiline
                     rows={4}
                     className="input w-full min-h-[90px] resize-y text-[15px] leading-6"
                     placeholder="投稿内容"
+                    value={editContent}
+                    onChange={setEditContent}
+                    maxLength={500}
+                    onSubmit={saveEdit}
                   />
                   <div className="mt-1 text-right text-xs text-muted">{editContent.length} / 500</div>
                 </div>
@@ -1373,7 +1517,35 @@ function PostCard({
                       setEditMeta((m) => m.filter((x) => next.includes(x.url)));
                     }}
                     onMeta={(meta) => setEditMeta((prev) => [...prev, ...meta])}
+                    onUploadingChange={handleEditUploadingChange}
                   />
+                  {/* 2026-12-13 日次 #29: alt テキストも編集できるようにする
+                      (作成時 PostComposer と同じ入力欄。編集APIは
+                      attachmentMeta の alt 更新を受け付ける)。メタが無い
+                      画像は kind だけのメタを合成して alt を持たせる。 */}
+                  {editImages.map((src, i) => {
+                    const kind = getAttachmentKind(src);
+                    if (kind !== "image" && kind !== "video") return null;
+                    const meta = editMeta.find((m) => m.url === src);
+                    return (
+                      <input
+                        key={`${src}-${i}`}
+                        value={meta?.alt || ""}
+                        onChange={(e) => {
+                          const alt = e.target.value;
+                          setEditMeta((prev) =>
+                            prev.some((m) => m.url === src)
+                              ? prev.map((m) => (m.url === src ? { ...m, alt } : m))
+                              : [...prev, { url: src, kind, alt }]
+                          );
+                        }}
+                        maxLength={200}
+                        placeholder={`altテキスト（${i + 1}枚目）`}
+                        className="mt-1.5 w-full bg-tertiary rounded px-2 py-1 text-xs outline-none"
+                        onClick={(e) => e.stopPropagation()}
+                      />
+                    );
+                  })}
                 </div>
                 <div>
                   <div className="text-xs text-muted mb-1">公開範囲</div>
@@ -1418,8 +1590,8 @@ function PostCard({
                   </div>
                 )}
                 <div className="flex gap-2 justify-end">
-                  <button className="btn-ghost" onClick={() => setEditing(false)} disabled={editSaving}>キャンセル</button>
-                  <button className="btn" onClick={saveEdit} disabled={editSaving || editContent.length > 500}>{editSaving ? "保存中…" : "保存"}</button>
+                  <button className="btn-ghost" onClick={() => setEditing(false)} disabled={editSaving || editUploading}>キャンセル</button>
+                  <button className="btn" onClick={saveEdit} disabled={editSaving || editUploading || editContent.length > 500}>{editSaving ? "保存中…" : editUploading ? "アップロード中…" : "保存"}</button>
                 </div>
               </div>
             )}
@@ -1496,7 +1668,7 @@ function PostCard({
                   <MessageCircle size={actionIconSize} /> {size !== "large" && (<span key={replyCount} className="count-bump tabular-nums">{formatCount(replyCount)}</span>)}
                 </Link>
               ) : replyBlocked ? (
-                <span className="icon-action opacity-40" title="メンションされたアカウントのみ返信できます" aria-disabled={true}>
+                <span className="icon-action opacity-40" title={replyBlockedTitle} aria-disabled={true}>
                   <MessageCircle size={actionIconSize} /> {size !== "large" && (<span className="tabular-nums">{formatCount(replyCount)}</span>)}
                 </span>
               ) : (
@@ -1509,7 +1681,7 @@ function PostCard({
                   <MessageCircle size={actionIconSize} /> {size !== "large" && (<span className="tabular-nums">{formatCount(replyCount)}</span>)}
                 </Link>
               )}
-              <div className={`relative ${showRepostMenu ? "z-30" : ""}`}>
+              <div ref={repostMenuRef} className={`relative ${showRepostMenu ? "z-30" : ""}`}>
                 <button type="button" onClick={(e) => { e.stopPropagation(); const next = !showRepostMenu; if (next) setRepostMenuPlacement(computeMenuPlacement(e.currentTarget)); setShowRepostMenu(next); setShowShareMenu(false); setShowMoreMenu(false); }} className={`repost-btn icon-action hover:text-[var(--action-repost)] ${reposted ? "text-[var(--action-repost)]" : ""} ${justReposted ? "just-reposted" : ""}`} style={{ "--hover-bg": "var(--action-repost-bg)" } as React.CSSProperties}>
                   <span className="repost-icon"><Repeat2 size={actionIconSize} /></span>
                   <span className="burst-ring" />
@@ -1564,7 +1736,7 @@ function PostCard({
               >
                 <Bookmark size={actionIconSizeSm} className="like-icon" fill={bookmarked ? "currentColor" : "none"} />
               </button>
-              <div className={`relative ${showShareMenu ? "z-30" : ""}`}>
+              <div ref={shareMenuRef} className={`relative ${showShareMenu ? "z-30" : ""}`}>
                 <button type="button" onClick={(e) => { e.stopPropagation(); const next = !showShareMenu; if (next) setShareMenuPlacement(computeMenuPlacement(e.currentTarget)); setShowShareMenu(next); setShowRepostMenu(false); setShowMoreMenu(false); }} className="icon-action icon-action-round hover:text-[var(--action-share)]" style={{ "--hover-bg": "var(--action-share-bg)" } as React.CSSProperties} title="共有">
                   {copied ? <Check size={actionIconSizeSm} className="text-green-400" /> : <Share2 size={actionIconSizeSm} />}
                 </button>
@@ -1591,7 +1763,7 @@ function PostCard({
       </article>
 
       {quoteOpen && (
-        <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50" data-no-thread-link onClick={() => setQuoteOpen(false)}>
+        <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50" data-no-thread-link onClick={() => { if (!quoteUploading) setQuoteOpen(false); }}>
           <div className="card w-full max-w-xl modal-panel" onClick={(e) => e.stopPropagation()}>
             <div className="font-bold text-lg mb-3">引用</div>
             <MentionInput
@@ -1616,6 +1788,7 @@ function PostCard({
                 }}
                 onMeta={(meta) => setQuoteMeta((prev) => [...prev, ...meta])}
                 disabled={quoteLoading}
+                onUploadingChange={handleQuoteUploadingChange}
               />
             </div>
             <div className="mt-3 rounded-2xl border border-app p-3 bg-tertiary/30">
@@ -1635,8 +1808,8 @@ function PostCard({
                 <CharCountRing length={quoteText.length} max={500} />
               </div>
               <div className="flex gap-2">
-                <button className="btn-ghost" onClick={() => setQuoteOpen(false)}>キャンセル</button>
-                <button className="btn" onClick={submitQuote} disabled={quoteLoading || quoteText.length > 500 || (!quoteText.trim() && quoteImages.length === 0)}>{quoteLoading ? "送信中..." : "投稿"}</button>
+                <button className="btn-ghost" onClick={() => setQuoteOpen(false)} disabled={quoteLoading || quoteUploading}>キャンセル</button>
+                <button className="btn" onClick={submitQuote} disabled={quoteLoading || quoteUploading || quoteText.length > 500 || (!quoteText.trim() && quoteImages.length === 0)}>{quoteLoading ? "送信中..." : quoteUploading ? "アップロード中…" : "投稿"}</button>
               </div>
             </div>
           </div>

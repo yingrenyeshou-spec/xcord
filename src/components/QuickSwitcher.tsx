@@ -5,6 +5,7 @@ import useSWR from "swr";
 import { Search, Home, Bell, Mail, Settings, Compass, Bookmark, Users, Hash, Volume2, Keyboard } from "lucide-react";
 import Avatar from "./Avatar";
 import { registerEsc } from "@/lib/escStack";
+import { useSession } from "next-auth/react";
 
 type SwitcherKind = "channel" | "voice" | "dm" | "user" | "nav" | "server";
 
@@ -30,6 +31,8 @@ type SwitcherItem = {
 // 主要画面へすぐ移動できるコマンドパレット。Ctrl/Cmd+K、またはサイドバーの検索ボタンで開く。
 export default function QuickSwitcher() {
   const router = useRouter();
+  const { data: session } = useSession();
+  const meId = session?.user?.id ?? null;
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [highlight, setHighlight] = useState(0);
@@ -41,9 +44,23 @@ export default function QuickSwitcher() {
   const inputRef = useRef<HTMLInputElement>(null);
   const itemRefs = useRef(new Map<string, HTMLButtonElement>());
   // D3: 直近の移動履歴（localStorage、最大8件）。クエリが空のときに「最近」として出す。
-  const HISTORY_KEY = "xcord:quickswitcher-history";
+  // 2026-12-13 連続スイープ 1541 #64: 履歴キーはアカウント別にする。
+  // 従来はアカウント共通で、切替後に前任者のDM相手・チャンネル名が見えた。
+  // 未ログイン時は履歴を読まない・書かない。旧共通キーは開いたときに消す。
+  const LEGACY_HISTORY_KEY = "xcord:quickswitcher-history";
+  const HISTORY_KEY = meId ? `xcord:quickswitcher-history:${meId}` : null;
   type HistoryEntry = { id: string; label: string; sub?: string; href: string; kind: SwitcherKind; avatarUrl?: string | null };
   const [history, setHistory] = useState<HistoryEntry[]>([]);
+  // 2026-12-13 連続スイープ 1541 #72: 履歴行は全フィールドを型検証する
+  // (壊れた行で表示・移動が誤動作しないように)。
+  const isValidHistoryEntry = (h: any): h is HistoryEntry =>
+    !!h &&
+    typeof h.id === "string" && h.id.length > 0 &&
+    typeof h.label === "string" && h.label.length > 0 &&
+    typeof h.href === "string" && h.href.startsWith("/") && !h.href.startsWith("//") &&
+    ["channel", "voice", "dm", "user", "nav", "server"].includes(h.kind) &&
+    (h.sub === undefined || typeof h.sub === "string") &&
+    (h.avatarUrl === undefined || h.avatarUrl === null || typeof h.avatarUrl === "string");
 
   // 2026-12-07 連続スイープ 1541 #11: 500/401 時に開いている間ずっと
   // 無限リトライしないよう shouldRetryOnError: false を付ける
@@ -80,18 +97,30 @@ export default function QuickSwitcher() {
     });
   }, [open ]);
 
+  // 2026-12-13 連続スイープ 1541 #64: アカウントが変わったら表示中の
+  // 履歴も即消す (開いたまま切替えた場合に前任者の行を残さない)。
+  useEffect(() => {
+    setHistory([]);
+  }, [meId]);
+
   // D3: 開くたびに履歴を読み直す。
   // 2026-12-07 連続スイープ 2341 #26: 読み直し時に href の無い死んだ行を
   // 落とす（#25 の修正前に保存された { href: undefined } の残り）。
   useEffect(() => {
     if (!open) return;
+    try { localStorage.removeItem(LEGACY_HISTORY_KEY); } catch {}
+    if (!HISTORY_KEY) {
+      setHistory([]);
+      return;
+    }
     try {
       const parsed = JSON.parse(localStorage.getItem(HISTORY_KEY) || "[]");
-      setHistory(Array.isArray(parsed) ? parsed.filter((h: any) => h && typeof h.href === "string" && h.href) : []);
+      setHistory(Array.isArray(parsed) ? parsed.filter(isValidHistoryEntry) : []);
     } catch {
       setHistory([]);
     }
-  }, [open ]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, HISTORY_KEY]);
 
   // 2026-12-07 連続スイープ 2341 #26: サーバー／DM 一覧が読めたら履歴を
   // 現在のものと突き合わせて絞り、退出・削除したサーバー／チャンネルや
@@ -108,12 +137,13 @@ export default function QuickSwitcher() {
         if (h.kind === "server" || h.kind === "channel" || h.kind === "voice" || h.kind === "dm") return validIds.has(h.id);
         return true;
       });
-      if (next.length !== prev.length) {
+      if (next.length !== prev.length && HISTORY_KEY) {
         try { localStorage.setItem(HISTORY_KEY, JSON.stringify(next)); } catch {}
       }
       return next;
     });
-  }, [open, servers, conversations]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, servers, conversations, HISTORY_KEY]);
 
   // 2026-12-09 連続スイープ 0741 #8: ユーザー行も開くときに現在値で検証する。
   // user 行の id は `user-<ユーザーID>`、href は保存時の `/profile/<ユーザー名>`。
@@ -190,9 +220,11 @@ export default function QuickSwitcher() {
           return [h];
         });
         if (changed) {
-          try {
-            localStorage.setItem(HISTORY_KEY, JSON.stringify(next));
-          } catch {}
+          if (HISTORY_KEY) {
+            try {
+              localStorage.setItem(HISTORY_KEY, JSON.stringify(next));
+            } catch {}
+          }
           return next;
         }
         return prev;
@@ -201,7 +233,8 @@ export default function QuickSwitcher() {
     return () => {
       cancelled = true;
     };
-  }, [open, history]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, history, HISTORY_KEY]);
 
   // D3: プレフィックス絞り込み（Discord）。# チャンネル / @ ユーザー・DM / ! ボイス / * サーバー。
   const rawQuery = query.trim();
@@ -232,12 +265,12 @@ export default function QuickSwitcher() {
       setUserSearchError(null);
       return;
     }
+    // 2026-12-13 連続スイープ 1541 #72: デバウンス待ちの間も旧クエリの
+    // 候補を残さない (Enter・クリックで誤移動できるため即クリア)。
+    setUserResults([]);
+    setUserSearchError(null);
     const controller = new AbortController();
     const timer = window.setTimeout(async () => {
-      // 2026-11-28 日次 #11: 新しい検索の開始時に古い結果を消す。
-      // 429 等で失敗しても前のクエリの結果が残らないようにする。
-      setUserResults([]);
-      setUserSearchError(null);
       try {
         const res = await fetch(`/api/users/search?q=${encodeURIComponent(searchTerm)}`, { signal: controller.signal });
         if (!res.ok) {
@@ -432,9 +465,14 @@ export default function QuickSwitcher() {
       return;
     }
     if (!item.href) return;
-    // D3: 移動履歴に残す（localStorage、最大8件）。
+    // D3: 移動履歴に残す（localStorage、最大8件。アカウント別キー）。
+    if (!HISTORY_KEY) {
+      router.push(item.href);
+      return;
+    }
     try {
-      const prev: HistoryEntry[] = JSON.parse(localStorage.getItem(HISTORY_KEY) || "[]");
+      const parsedPrev = JSON.parse(localStorage.getItem(HISTORY_KEY) || "[]");
+      const prev: HistoryEntry[] = Array.isArray(parsedPrev) ? parsedPrev.filter(isValidHistoryEntry) : [];
       const next = [
         { id: item.id, label: item.label, sub: item.sub, href: item.href, kind: item.kind || "nav", avatarUrl: item.avatarUrl || null },
         ...prev.filter((h) => h.href !== item.href),
@@ -465,6 +503,9 @@ export default function QuickSwitcher() {
       e.preventDefault();
       setHighlight((h) => Math.max(h - 10, 0));
     } else if (e.key === "Enter") {
+      // 2026-12-13 連続スイープ 0741 #40: IME 変換確定の Enter で
+      // 移動しない (変換中は無視する)。
+      if (e.nativeEvent.isComposing) return;
       e.preventDefault();
       if (flatItems[safeHighlight]) go(flatItems[safeHighlight]);
     }
@@ -485,6 +526,9 @@ export default function QuickSwitcher() {
             onChange={(e) => {
               setQuery(e.target.value);
               setHighlight(0);
+              // 2026-12-13 連続スイープ 1541 #72: 入力した瞬間に旧候補を消す。
+              setUserResults([]);
+              setUserSearchError(null);
             }}
             onKeyDown={handleKeyDown}
             placeholder="サーバー・チャンネル・DM・ユーザーへ移動..."

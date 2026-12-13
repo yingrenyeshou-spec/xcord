@@ -1,8 +1,8 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getSocket } from "@/lib/socket";
-import { applyCallSpeaker, callAudioConstraints, callVideoConstraints, getUserMediaWithSavedMicFallback, getUserMediaWithSavedVideoFallback, setCallDeviceId } from "@/lib/callDevices";
-import { getIceServers } from "@/lib/iceServers";
+import { applyCallSpeaker, CALL_DEVICE_CHANGED_EVENT, callAudioConstraints, callVideoConstraints, getUserMediaWithSavedMicFallback, getUserMediaWithSavedVideoFallback, setCallDeviceId } from "@/lib/callDevices";
+import { ensureIceServers, getIceServers } from "@/lib/iceServers";
 import { captureScreen, captureGameCanvas } from "@/lib/screenCapture";
 import { acquireCallWakeLock, releaseCallWakeLock } from "@/lib/callWakeLock";
 import { playUiSound } from "@/lib/uiSounds";
@@ -28,6 +28,23 @@ export interface VoicePeer {
   stream?: MediaStream;
 }
 
+// 2026-12-13 連続スイープ 0541 #28/#30: offer作成等の無限待ち防止と、
+// メッシュ映像のビットレート上限 (人数分そのまま送ると上りが破綻する)。
+function withCallTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  return Promise.race([
+    promise,
+    new Promise<T>((_, reject) => window.setTimeout(() => reject(new Error("call-timeout")), ms)),
+  ]);
+}
+function applyVideoSenderBitrate(sender: RTCRtpSender, isScreen: boolean) {
+  try {
+    const params = sender.getParameters();
+    if (!params.encodings || params.encodings.length === 0) return;
+    params.encodings.forEach((enc) => { enc.maxBitrate = isScreen ? 1_500_000 : 600_000; });
+    void sender.setParameters(params).catch(() => {});
+  } catch {}
+}
+
 function loadVoicePref(key: string, fallback: boolean): boolean {
   try {
     const v = localStorage.getItem(key);
@@ -45,6 +62,8 @@ export interface VoiceCallEvent {
 }
 
 export function useVoiceChannel(options?: { deafened?: boolean }) {
+  // TURN 構成 (/api/ice-servers) を通話開始前に先読みしておく。
+  useEffect(() => { void ensureIceServers(); }, []);
   // #13 (2026-11-21): サウンドボードは <video> 経由ではないため、デフン
   // （PeerTile の muted）では止まらない。呼び出し側（VoiceCallContext）
   // からデフン状態を受け取り、ref 経由で最新の値を読む（joinInner の
@@ -59,10 +78,13 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
   useEffect(() => {
     deafenedRef.current = !!options?.deafened;
     if (options?.deafened) {
-      const track = localStreamRef.current?.getAudioTracks()[0];
-      if (track) track.enabled = false;
+      // 2026-12-13 連続スイープ 2141 #9: ミュートは全音声トラックへ適用する
+      // ([0] だけだと重複した2本目が開いたまま残りうる)。
+      localStreamRef.current?.getAudioTracks().forEach((t) => { t.enabled = false; });
+      // 2026-12-13 連続スイープ 0541 #28: 再生中のサウンドボードも止める。
+      stopSoundboardAudios();
     }
-  }, [options?.deafened]);
+  }, [options?.deafened]); // eslint-disable-line react-hooks/exhaustive-deps
   const [joined, setJoined] = useState(false);
   const [localStream, setLocalStream] = useState<MediaStream | null>(null);
   const [peers, setPeers] = useState<VoicePeer[]>([]);
@@ -99,6 +121,50 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
   // 再試行までの待機タイマー (disconnected 猶予 / 両側同時再開の衝突回避)。
   const iceRestartAttemptsRef = useRef<Map<string, number>>(new Map());
   const iceRecoveryTimersRef = useRef<Map<string, number>>(new Map());
+  // 2026-12-13 連続スイープ 0541 #6/#28: ICE失敗で落としたピアの再offer用。
+  // droppedPeersRef = 一度PCがあったのに落とした相手 (初回参加者は相手が
+  // offer する側なので含めない)。knownPeerIdsRef = voice:state／
+  // peer-joined で在籍が確認できた相手 (未知シグナルの孤児PC防止)。
+  const droppedPeersRef = useRef<Set<string>>(new Set());
+  const knownPeerIdsRef = useRef<Set<string>>(new Set());
+  const voiceStateReceivedRef = useRef(false);
+  const reofferTimersRef = useRef<Map<string, number>>(new Map());
+  const reofferCooldownRef = useRef<Map<string, number>>(new Map());
+  const reofferAttemptsRef = useRef<Map<string, number>>(new Map());
+  const reofferInFlightRef = useRef<Set<string>>(new Set());
+  const iceRestartInFlightRef = useRef<Set<string>>(new Set());
+  const attemptReofferRef = useRef<((socketId: string) => void) | null>(null);
+  const clearReofferTimer = (socketId: string) => {
+    const t = reofferTimersRef.current.get(socketId);
+    if (t !== undefined) { window.clearTimeout(t); reofferTimersRef.current.delete(socketId); }
+  };
+  // 2026-12-13 連続スイープ 0541 #28: 再生中サウンドボード (デフン／退出で止める)。
+  const soundboardAudiosRef = useRef<Set<HTMLAudioElement>>(new Set());
+  const stopSoundboardAudios = useCallback(() => {
+    soundboardAudiosRef.current.forEach((a) => { try { a.pause(); } catch {} });
+    soundboardAudiosRef.current.clear();
+  }, []);
+  // 2026-12-13 連続スイープ 0541 #30: サウンドボードの出力先切替競合。
+  // setSinkId 完了前に play() すると旧出力先で鳴り、再生中の切替も
+  // 効かなかった。切替イベントで再生中要素へ付け直し、再生開始側は
+  // 世代が安定するまで apply を繰り返してから play する。
+  const soundboardSpeakerGenRef = useRef(0);
+  useEffect(() => {
+    const onDeviceChanged = (e: Event) => {
+      const kind = (e as CustomEvent<{ kind?: string }>).detail?.kind;
+      if (kind && kind !== "audiooutput") return;
+      soundboardSpeakerGenRef.current++;
+      soundboardAudiosRef.current.forEach((a) => { void applyCallSpeaker(a); });
+    };
+    window.addEventListener(CALL_DEVICE_CHANGED_EVENT, onDeviceChanged);
+    return () => window.removeEventListener(CALL_DEVICE_CHANGED_EVENT, onDeviceChanged);
+  }, []);
+  // PTT: Vキー押下中かどうか。
+  const pttKeyHeldRef = useRef(false);
+  // ゲーム画面共有の監視から stopScreenShare を呼ぶための前方参照。
+  const stopScreenShareRef = useRef<(() => Promise<void>) | null>(null);
+  // 画面共有の開始／停止の世代 (ブラウザ側停止と再開始の競合防止)。
+  const screenShareGenRef = useRef(0);
   const clearIceRecoveryTimer = (socketId: string) => {
     const t = iceRecoveryTimersRef.current.get(socketId);
     if (t !== undefined) {
@@ -107,12 +173,33 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
     }
   };
 
-  const dropPeer = useCallback((socketId: string) => {
+  const dropPeer = useCallback((socketId: string, rememberForReoffer = true) => {
     clearIceRecoveryTimer(socketId);
     iceRestartAttemptsRef.current.delete(socketId);
-    pcsRef.current.get(socketId)?.close();
+    iceRestartInFlightRef.current.delete(socketId);
+    const pc = pcsRef.current.get(socketId);
+    if (pc) pc.onconnectionstatechange = null;
+    pc?.close();
     pcsRef.current.delete(socketId);
     setPeers((prev) => prev.filter((p) => p.socketId !== socketId));
+    // 2026-12-13 連続スイープ 0541 #6: サーバー上は参加者のままなので、
+    // 落としただけだと次の voice:state でタイルだけ復活するゾンビになる。
+    // 明示的な退出・一覧からの消失 (rememberForReoffer=false) 以外は
+    // 少し待って再offerを試みる (voice:state が来なくても復帰できるよう
+    // タイマーでも駆動する。クールダウン／回数上限は attemptReoffer 側)。
+    if (rememberForReoffer && channelIdRef.current && knownPeerIdsRef.current.has(socketId)) {
+      droppedPeersRef.current.add(socketId);
+      clearReofferTimer(socketId);
+      const timer = window.setTimeout(() => {
+        reofferTimersRef.current.delete(socketId);
+        attemptReofferRef.current?.(socketId);
+      }, 4000);
+      reofferTimersRef.current.set(socketId, timer);
+    } else {
+      droppedPeersRef.current.delete(socketId);
+      clearReofferTimer(socketId);
+      pendingCandidatesRef.current.delete(socketId);
+    }
   }, []);
   // ステージの聴衆かどうか（StagePanel が設定）。聴衆の間は PTT でもマイクを有効化しない。
   const stageAudienceRef = useRef(false);
@@ -121,23 +208,24 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
   const [stageAudience, setStageAudienceState] = useState(false);
   // 参加処理の実行中フラグ（二重参加ガード用）。
   const joiningRef = useRef(false);
-  // 2026-11-29 2141 #3: カメラ切替の実行中ガード。連打で getUserMedia が
-  // 二重に走り映像トラックが2本になるのを防ぐ（1回目が落ち着くまで2回目を無視）。
-  const togglingVideoRef = useRef(false);
-  // 2026-12-11 連続スイープ 0541 通話 #6: マイク再取得の連打ガード
-  // （useWebRTCCall.toggleAudio の togglingAudioRef と同型。ボイス側だけ漏れていた）。
-  const togglingAudioRef = useRef(false);
+  // 2026-12-13 連続スイープ 2141 #9: マイク／カメラ差し替えの共有ガード。
+  // 従来は操作ごとに別ガード (カメラ切替・マイク再取得・デバイス切替・
+  // NS切替・PTT再取得) で、切替＋NS切替の並走でトラックが2本残り、
+  // ミュートが送信中トラックに効かなくなった。全差し替え経路で1本を共有し、
+  // 実行中は後発の差し替えを無視する (同期の enabled 切替は対象外で、
+  // 確定時に最新 ref 群から enabled を決めるため競合しない)。
+  const deviceReplacementRef = useRef(false);
+  // 2026-12-13 連続スイープ 2141 #46: WakeLock をこのフックが取得済みか。
+  // 取得は参加確定時のみだが解放は cleanup 無条件だったため、未取得の
+  // cleanup が他保持者 (DM通話) の参照カウントを減らしていた。
+  const wakeLockHeldRef = useRef(false);
   // 2026-12-12 連続スイープ 2141 通話 #5: ended マイク再取得中の
-  // ミュート押下の意図。再取得中は togglingAudioRef で2回目を弾くため、
+  // ミュート押下の意図。再取得中は共有ガードで2回目を弾くため、
   // そのままでは「再取得中にミュートしたのに新マイクが開く」。押下のたびに
   // 反転し、確定時に最新意図で enabled／state を決める (null=再取得中でない)。
   const pendingAudioIntentRef = useRef<boolean | null>(null);
-  // 2026-12-11 連続スイープ 0541 通話 #1: デバイス切替の連打ガード
-  // （togglingVideoRef と同型）。switchAudioInput／switchVideoInput 共用。
-  const switchingDeviceRef = useRef(false);
-  // 2026-12-07 blitz I班 #5: ノイズ抑制切替の実行中ガード（togglingVideoRef と同型）。
-  const togglingNoiseSuppressionRef = useRef(false);
-  // 2026-12-07 blitz I班 #23: 画面共有の実行中ガード（togglingVideoRef と同型）。
+  // デバイス切替・NS切替のガードは上の deviceReplacementRef を共有する (#9)。
+  // 2026-12-07 blitz I班 #23: 画面共有の実行中ガード。
   const togglingScreenShareRef = useRef(false);
   // 2026-12-07 blitz I班 #17: マイク／カメラ状態の最新値（onended・
   // devicechange ハンドラから読むため ref で持つ。state だけだと
@@ -146,6 +234,14 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
   const videoEnabledRef = useRef(false);
   useEffect(() => { audioEnabledRef.current = audioEnabled; }, [audioEnabled]);
   useEffect(() => { videoEnabledRef.current = videoEnabled; }, [videoEnabled]);
+  // 2026-12-13 1341 #8: マイクトラックを開けてよいかは旧トラックの
+  // enabled ではなく最新 ref 群で決める。切断済み (ended) トラックは
+  // enabled=true のまま残るため、それを新トラックへコピーすると
+  // ミュート表示のまま新マイクが開いてしまう。
+  const micTrackEnabledFromRefs = useCallback(() => (
+    audioEnabledRef.current && !deafenedRef.current && !stageAudienceRef.current
+      && (!pttEnabledRef.current || pttKeyHeldRef.current)
+  ), []);
   // 2026-12-07 blitz I班 #17: カメラ／マイクのデバイス切断検知。
   // トラックが ended になったら state を OFF に倒して相手へ送り、トーストで知らせる。
   // leave()・世代切れで止めたトラックの onended は無視する（gen 照合・
@@ -155,6 +251,16 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
     if (gen !== joinGenRef.current) return;
     if (!localStreamRef.current?.getAudioTracks().includes(track)) return;
     if (!audioEnabledRef.current) return;
+    // 2026-12-13 連続スイープ 0541 #28: PTT中はミュートボタンが無効
+    // (toggleAudio が早期 return) なため、案内どおり操作しても復旧できなかった。
+    // 意図 (audioEnabled) は残し、次回Vキー押下で再取得する。
+    if (pttEnabledRef.current) {
+      pttKeyHeldRef.current = false;
+      setPttActive(false);
+      if (channelIdRef.current) getSocket().emit("voice:toggle-audio", { channelId: channelIdRef.current, audio: false });
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "マイクが切断されました。マイクを接続し直してから、Vキーを押し直してください", kind: "discord" } }));
+      return;
+    }
     setAudioEnabled(false);
     audioEnabledRef.current = false;
     if (channelIdRef.current) getSocket().emit("voice:toggle-audio", { channelId: channelIdRef.current, audio: false });
@@ -169,6 +275,40 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
     if (channelIdRef.current) getSocket().emit("voice:toggle-video", { channelId: channelIdRef.current, video: false });
     window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "カメラが切断されました。カメラを接続し直してから、カメラボタンでオンにし直してください", kind: "discord" } }));
   }, []);
+  // 2026-12-13 連続スイープ 0541 #28: OS側のマイク／カメラ mute 検知。
+  // track.enabled は true のまま無音／黒画面が送られるため、相手へ OFF を
+  // 知らせ、unmute で意図どおりに戻す。state (意図) 自体は変えない。
+  const handleTrackMuted = useCallback((kind: "audio" | "video", track: MediaStreamTrack, gen: number, muted: boolean) => {
+    if (gen !== joinGenRef.current) return;
+    const stream = localStreamRef.current;
+    if (!stream || !stream.getTracks().includes(track)) return;
+    if (kind === "audio") {
+      if (muted) {
+        if (channelIdRef.current) getSocket().emit("voice:toggle-audio", { channelId: channelIdRef.current, audio: false });
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "マイクがOS側でミュートされています", kind: "discord" } }));
+      } else {
+        const audible = audioEnabledRef.current && !deafenedRef.current && !stageAudienceRef.current
+          && (!pttEnabledRef.current || pttKeyHeldRef.current);
+        track.enabled = audible;
+        if (channelIdRef.current) getSocket().emit("voice:toggle-audio", { channelId: channelIdRef.current, audio: audible });
+      }
+    } else {
+      // 画面共有中はカメラではなく画面が送られているため通知しない。
+      if (screenTrackRef.current && screenTrackRef.current.readyState === "live") return;
+      if (muted) {
+        if (channelIdRef.current) getSocket().emit("voice:toggle-video", { channelId: channelIdRef.current, video: false });
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "カメラがOS側でミュートされています", kind: "discord" } }));
+      } else if (videoEnabledRef.current) {
+        track.enabled = true;
+        if (channelIdRef.current) getSocket().emit("voice:toggle-video", { channelId: channelIdRef.current, video: true });
+      }
+    }
+  }, []);
+  const attachTrackMuteHandlers = useCallback((track: MediaStreamTrack, gen: number) => {
+    const kind = track.kind === "video" ? "video" : "audio";
+    track.onmute = () => handleTrackMuted(kind, track, gen, true);
+    track.onunmute = () => handleTrackMuted(kind, track, gen, false);
+  }, [handleTrackMuted]);
   // 2026-11-29 2141 #15: 参加判定の verdict（承諾／拒否／5秒タイムアウト）が
   // 解決済みかどうか。解決後に遅れて voice:join-denied が届いた場合だけ
   // app:voice-join-denied を送る（解決前は join() が throw してコンテキストの
@@ -210,7 +350,8 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
   // 2026-11-25 班C（チケット cmwvfwz7l）：ゲーム画面共有の離脱検出用。
   // canvas.captureStream のトラックは canvas が DOM から消えても ended に
   // ならない（最後のフレームを出し続ける）ため、1秒ごとに canvas の存否を
-  // 見る。消えたらトラックを止め、onended 経由で stopScreenShare() が走る。
+  // 見る。消えたら stopScreenShare() を直接呼ぶ (track.stop() は
+  // ended を発火しないため、止めるだけでは「共有中」表示が残る)。
   const gameShareCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const gameShareWatchRef = useRef<number | null>(null);
   const stopGameShareWatch = useCallback(() => {
@@ -234,7 +375,11 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
       }
       if (gone) {
         stopGameShareWatch();
-        screenTrackRef.current?.stop();
+        // 2026-12-13 連続スイープ 0541 #4: MediaStreamTrack.stop() は
+        // ended を発火しない。直接停止処理を呼ぶ。
+        const stop = stopScreenShareRef.current;
+        if (stop) void stop();
+        else screenTrackRef.current?.stop();
       }
     }, 1000);
   }, [stopGameShareWatch]);
@@ -265,17 +410,46 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
   }, []);
 
   const cleanup = useCallback(() => {
-    // 2026-12-07 blitz I班 #15: 通話終了時に WakeLock を解放する
-    // （未取得なら何もしない。参照カウントで多重解放を防ぐ）。
-    releaseCallWakeLock();
+    // 2026-12-13 連続スイープ 2141 #1 [High]: 参加拒否・別タブ置き換え・
+    // キック (onJoinDenied 経由) でも世代を進める。従来は leave() のみで、
+    // 取得中 (許可待ち) のカメラ／マイク差し替えが cleanup 後も確定して
+    // 誰にも止められないトラックが漏れた。
+    joinGenRef.current++;
+    // 2026-12-13 連続スイープ 2141 #46: WakeLock は取得した場合だけ1回解放する。
+    if (wakeLockHeldRef.current) {
+      wakeLockHeldRef.current = false;
+      releaseCallWakeLock();
+    }
     detachListeners();
     stopGameShareWatch();
     iceRecoveryTimersRef.current.forEach((t) => window.clearTimeout(t));
     iceRecoveryTimersRef.current.clear();
     iceRestartAttemptsRef.current.clear();
-    pcsRef.current.forEach((pc) => pc.close());
+    pcsRef.current.forEach((pc) => { pc.onconnectionstatechange = null; pc.close(); });
     pcsRef.current.clear();
     pendingCandidatesRef.current.clear();
+    // 2026-12-13 連続スイープ 0541 #3: 参加拒否・別タブ置き換えでも
+    // 画面／画面音声トラックを必ず止め、共有状態を初期化する。止めないと
+    // 次回参加時の createPC が生きている画面を無条件で載せてしまう。
+    screenShareGenRef.current++;
+    screenTrackRef.current?.stop();
+    screenTrackRef.current = null;
+    screenAudioTrackRef.current?.stop();
+    screenAudioTrackRef.current = null;
+    cameraTrackRef.current = null;
+    setScreenSharing(false);
+    stopSoundboardAudios();
+    droppedPeersRef.current.clear();
+    knownPeerIdsRef.current.clear();
+    voiceStateReceivedRef.current = false;
+    reofferTimersRef.current.forEach((t) => window.clearTimeout(t));
+    reofferTimersRef.current.clear();
+    reofferCooldownRef.current.clear();
+    reofferAttemptsRef.current.clear();
+    reofferInFlightRef.current.clear();
+    iceRestartInFlightRef.current.clear();
+    pttKeyHeldRef.current = false;
+    setPttActive(false);
     setPeers([]);
     setJoined(false);
     setLocalScreenStream(null);
@@ -289,7 +463,7 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
     // screenTrackRef に残し、次回参加時の createPC が無条件で載せる。
     channelIdRef.current = null;
     userIdRef.current = null;
-  }, [detachListeners, stopGameShareWatch]);
+  }, [detachListeners, stopGameShareWatch, stopSoundboardAudios]);
 
   // A2 (2026-11-19): ICE 失敗時の再接続。restartIce() があれば呼び、
   // さらに iceRestart 付き offer を送り直す (restartIce() だけでは
@@ -297,6 +471,12 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
   // その場で切断扱いにしてトーストを出す (フォールバック)。
   // 2 回試してダメなら諦める (無限リトライしない)。
   const restartIceForPeer = useCallback(async (pc: RTCPeerConnection, targetSocketId: string, channelId: string) => {
+    // 2026-12-13 1341 #18: 作り直された後の古い PC への再開・切断は
+    // 新しい PC を巻き込むため、現在の PC でなければ何もしない。
+    if (pcsRef.current.get(targetSocketId) !== pc) return;
+    // 2026-12-13 連続スイープ 0541 #28: 再試行の実行中ガード。failed の
+    // 連発で offer が何本も飛ぶのを防ぐ。
+    if (iceRestartInFlightRef.current.has(targetSocketId)) return;
     const attempts = iceRestartAttemptsRef.current.get(targetSocketId) || 0;
     if (attempts >= 2) {
       dropPeer(targetSocketId);
@@ -304,15 +484,24 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
       return;
     }
     iceRestartAttemptsRef.current.set(targetSocketId, attempts + 1);
+    iceRestartInFlightRef.current.add(targetSocketId);
     try {
       const restartIce = (pc as unknown as { restartIce?: unknown }).restartIce;
       if (typeof restartIce === "function") (restartIce as () => void).call(pc);
-      const offer = await pc.createOffer({ iceRestart: true });
-      await pc.setLocalDescription(offer);
+      const offer = await withCallTimeout(pc.createOffer({ iceRestart: true }), 10000);
+      await withCallTimeout(pc.setLocalDescription(offer), 10000);
       getSocket().emit("voice:signal", { channelId, targetSocketId, signal: { type: "offer", sdp: offer } });
+      // answer が返らない場合も期限を切って次回再試行／切断へ進める。
+      window.setTimeout(() => {
+        if (pcsRef.current.get(targetSocketId) !== pc) return;
+        if (pc.connectionState === "connected" || pc.connectionState === "closed") return;
+        void restartIceForPeer(pc, targetSocketId, channelId);
+      }, 15000);
     } catch {
       dropPeer(targetSocketId);
       window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "接続が切れました。通話を切り直してください" } }));
+    } finally {
+      iceRestartInFlightRef.current.delete(targetSocketId);
     }
   }, [dropPeer]);
 
@@ -338,14 +527,24 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
 
   const createPC = useCallback((targetSocketId: string, channelId: string, stream: MediaStream, userId: string) => {
     const pc = new RTCPeerConnection({ iceServers: getIceServers() });
-    stream.getTracks().forEach((t) => pc.addTrack(t, stream));
+    const screenTrack = screenTrackRef.current;
+    const sharingScreen = !!screenTrack && screenTrack.readyState === "live";
+    // 2026-12-13 連続スイープ 0541 #7: 画面共有中はカメラを追加しない。
+    // 既存参加者向けは replaceTrack で1本だが、新規参加・PC作り直しでは
+    // カメラ＋画面の2 sender になりカメラ映像まで届いていた。映像 sender
+    // は画面1本だけにし、共有終了時は stopScreenShare がカメラへ戻す。
+    stream.getTracks().forEach((t) => {
+      if (sharingScreen && t.kind === "video") return;
+      const sender = pc.addTrack(t, stream);
+      if (t.kind === "video") applyVideoSenderBitrate(sender, false);
+    });
     // 画面共有中は画面トラックも新規参加者向けの PC に載せる。画面トラックは
     // localStream には入っておらず localScreenStream にしか無いため、ここで
     // 足さないと共有開始後の途中参加者・再接続後の作り直しで共有画面が届かない。
     // 終了済みのトラックは載せない (ref の掃除より onended が先に来る場合がある)。
-    const screenTrack = screenTrackRef.current;
-    if (screenTrack && screenTrack.readyState === "live" && !stream.getTracks().includes(screenTrack)) {
-      pc.addTrack(screenTrack, new MediaStream([screenTrack]));
+    if (sharingScreen && screenTrack && !stream.getTracks().includes(screenTrack)) {
+      const sender = pc.addTrack(screenTrack, new MediaStream([screenTrack]));
+      applyVideoSenderBitrate(sender, true);
     }
     // #12: 画面共有のシステム音声も同じく新規参加者向けに載せる（映像と同じ扱い）。
     const screenAudioTrack = screenAudioTrackRef.current;
@@ -398,6 +597,10 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
         // 回復したので再試行回数と待機タイマーをリセットする。
         iceRestartAttemptsRef.current.delete(targetSocketId);
         clearIceRecoveryTimer(targetSocketId);
+        droppedPeersRef.current.delete(targetSocketId);
+        reofferAttemptsRef.current.delete(targetSocketId);
+        reofferCooldownRef.current.delete(targetSocketId);
+        clearReofferTimer(targetSocketId);
       } else if (state === "failed") {
         clearIceRecoveryTimer(targetSocketId);
         handleIceFailure(pc, targetSocketId, channelId);
@@ -421,15 +624,66 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
       }
     };
     pcsRef.current.set(targetSocketId, pc);
+    // 2026-12-13 連続スイープ 0541 #28: 接続中・answer待ち・ICE再開待ちに
+    // タイムアウトが無く、相手が応答しないと永遠に「接続中」のままだった。
+    // 30秒で接続できなければ ICE 再開 (上限到達時は dropPeer→再offer) へ回す。
+    window.setTimeout(() => {
+      if (pcsRef.current.get(targetSocketId) !== pc) return;
+      if (pc.connectionState === "connected" || pc.connectionState === "closed") return;
+      if (channelIdRef.current !== channelId) return;
+      handleIceFailure(pc, targetSocketId, channelId);
+    }, 30000);
     return pc;
   }, [dropPeer, handleIceFailure]);
+
+  // 2026-12-13 連続スイープ 0541 #6: 落としたピアへの再offer。
+  // クールダウン15秒・最大5回・実行中ガード付きで無限ループを防ぐ。
+  const attemptReoffer = useCallback(async (socketId: string) => {
+    const channelId = channelIdRef.current;
+    const stream = localStreamRef.current;
+    const userId = userIdRef.current;
+    if (!channelId || !stream || !userId) return;
+    if (!knownPeerIdsRef.current.has(socketId)) return;
+    if (pcsRef.current.has(socketId) || reofferInFlightRef.current.has(socketId)) return;
+    const attempts = reofferAttemptsRef.current.get(socketId) || 0;
+    if (attempts >= 5) return;
+    const last = reofferCooldownRef.current.get(socketId) || 0;
+    const wait = 15000 - (Date.now() - last);
+    if (last && wait > 0) {
+      clearReofferTimer(socketId);
+      const timer = window.setTimeout(() => {
+        reofferTimersRef.current.delete(socketId);
+        attemptReofferRef.current?.(socketId);
+      }, wait);
+      reofferTimersRef.current.set(socketId, timer);
+      return;
+    }
+    reofferCooldownRef.current.set(socketId, Date.now());
+    reofferAttemptsRef.current.set(socketId, attempts + 1);
+    reofferInFlightRef.current.add(socketId);
+    let pc: RTCPeerConnection | null = null;
+    try {
+      pc = createPC(socketId, channelId, stream, userId);
+      const offer = await withCallTimeout(pc.createOffer(), 10000);
+      await withCallTimeout(pc.setLocalDescription(offer), 10000);
+      if (channelIdRef.current !== channelId || pcsRef.current.get(socketId) !== pc) return;
+      getSocket().emit("voice:signal", { channelId, targetSocketId: socketId, signal: { type: "offer", sdp: offer } });
+    } catch {
+      // 2026-12-13 1341 #18: 失敗した PC が現在の PC のときだけ落とす
+      // (作り直した新しい PC を古い処理の失敗で切断しない)。
+      if (pc && pcsRef.current.get(socketId) === pc) dropPeer(socketId);
+    } finally {
+      reofferInFlightRef.current.delete(socketId);
+    }
+  }, [createPC, dropPeer]);
+  useEffect(() => { attemptReofferRef.current = attemptReoffer; }, [attemptReoffer]);
 
   const joinInner = useCallback(async (
     channelId: string,
     userId: string,
     name: string,
     video: boolean,
-    extras?: { displayName?: string; avatarUrl?: string }
+    extras?: { displayName?: string; avatarUrl?: string; stageAudience?: boolean }
   ) => {
     // 2026-11-22 1341 #2: この参加試行の世代を取る。getUserMedia の待機中に
     // leave() されると世代が進むため、戻った時点で参加を取りやめる。
@@ -437,26 +691,42 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
     channelIdRef.current = channelId;
     userIdRef.current = userId;
     // 2026-12-12 連続スイープ 2141 通話 #1: 前チャンネルの聴衆フラグを
-    // 持ち越さない。ステージ参加時は StagePanel が参加確定後に立て直す。
-    stageAudienceRef.current = false;
-    setStageAudienceState(false);
+    // 持ち越さない。
+    // 2026-12-13 1341 #5: ステージ可否は参加前に確定して extras で受け取る。
+    // StagePanel の effect だけに頼ると、参加処理中に別画面へ移動した場合に
+    // フラグが立たず聴衆が話せてしまう。初期マイク／カメラもこの値で閉じる。
+    const initialStageAudience = !!extras?.stageAudience;
+    stageAudienceRef.current = initialStageAudience;
+    setStageAudienceState(initialStageAudience);
     // 2026-12-04 1341 #11: カメラ付きの取得に失敗したら音声のみで1回だけ
     // 取り直す。カメラ拒否・他アプリ使用中だけでボイス参加全体を潰さない。
     // video=false での失敗はそのまま throw する (従来どおり)。
     let stream: MediaStream;
     try {
-      stream = await getUserMediaWithSavedMicFallback(() => navigator.mediaDevices.getUserMedia({
+      // 2026-12-13 連続スイープ 2141 #39: 保存済みカメラ抜去時の
+      // フォールバックも付ける (従来はマイクのみで、抜去カメラだと毎回
+      // 音声のみ参加＋トーストになった。DM側と同型の二重フォールバック)。
+      stream = await getUserMediaWithSavedMicFallback(() => getUserMediaWithSavedVideoFallback(() => navigator.mediaDevices.getUserMedia({
         video: callVideoConstraints(video),
         audio: callAudioConstraints({ noiseSuppression: noiseSuppressionRef.current }),
-      }));
+      })));
     } catch (e) {
-      if (!video) throw e;
+      // 2026-12-13 連続スイープ 0541 #30: 取得失敗後も参加先 ref が残ると
+      // 画面共有等が「参加中」と誤認する。世代が進んでいなければ忘れる。
+      const clearTargetOnFailure = () => {
+        if (joinGen === joinGenRef.current && channelIdRef.current === channelId) {
+          channelIdRef.current = null;
+          userIdRef.current = null;
+        }
+      };
+      if (!video) { clearTargetOnFailure(); throw e; }
       try {
         stream = await getUserMediaWithSavedMicFallback(() => navigator.mediaDevices.getUserMedia({
           video: false,
           audio: callAudioConstraints({ noiseSuppression: noiseSuppressionRef.current }),
         }));
       } catch {
+        clearTargetOnFailure();
         throw e;
       }
       video = false;
@@ -468,19 +738,26 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
       stream.getTracks().forEach((t) => t.stop());
       return false;
     }
-    const audioTrack = stream.getAudioTracks()[0];
-    // PTT 中は参加直後から無音（Vキーを押すまで話せない）。
-    const initialAudio = pttEnabledRef.current ? false : audioEnabled;
-    if (audioTrack) audioTrack.enabled = initialAudio;
+    // 2026-12-13 連続スイープ 0541 #5: 取得完了時点で最新の ref 群から
+    // 初期状態を決める。許可待ちの間にデフン／ミュート／聴衆化／PTT切替
+    // されても、参加開始時点の古い audioEnabled でマイクが開かない。
+    // audioEnabled (意図) 自体は最新値を保ち、トラックとサーバー申告だけ
+    // デフン・聴衆・PTT で閉じる。
+    const audioIntent = audioEnabledRef.current;
+    const initialAudio = audioIntent && !deafenedRef.current && !stageAudienceRef.current && !pttEnabledRef.current;
+    stream.getAudioTracks().forEach((t) => { t.enabled = initialAudio; });
+    const effectiveVideo = video && !stageAudienceRef.current;
+    stream.getVideoTracks().forEach((t) => { t.enabled = effectiveVideo; });
     localStreamRef.current = stream;
     setLocalStream(stream);
     // 2026-12-07 blitz I班 #17: カメラ／マイクのトラックに onended を付ける。
     // デバイスを抜くとトラックが ended になり、state を OFF に倒してトーストを出す。
-    stream.getAudioTracks().forEach((t) => { t.onended = () => handleAudioTrackEnded(t, joinGen); });
-    stream.getVideoTracks().forEach((t) => { t.onended = () => handleVideoTrackEnded(t, joinGen); });
-    setVideoEnabled(video);
-    videoEnabledRef.current = video;
-    audioEnabledRef.current = audioEnabled;
+    stream.getAudioTracks().forEach((t) => { t.onended = () => handleAudioTrackEnded(t, joinGen); attachTrackMuteHandlers(t, joinGen); });
+    stream.getVideoTracks().forEach((t) => { t.onended = () => handleVideoTrackEnded(t, joinGen); attachTrackMuteHandlers(t, joinGen); });
+    setVideoEnabled(effectiveVideo);
+    videoEnabledRef.current = effectiveVideo;
+    setAudioEnabled(audioIntent);
+    audioEnabledRef.current = audioIntent;
     setJoined(true);
 
     const s = getSocket();
@@ -504,7 +781,7 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
       channelId,
       userId,
       name,
-      video,
+      video: effectiveVideo,
       audio: initialAudio,
       displayName: extras?.displayName,
       avatarUrl: extras?.avatarUrl,
@@ -516,34 +793,92 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
       // dropPeer する。voice:peer-left の取りこぼしで画面から消えた相手の
       // PC が残り続け、マイク送信・受信を続けるのを防ぐ。
       const liveIds = new Set(((participants as any[]) || []).map((p: any) => p?.socketId).filter(Boolean));
+      voiceStateReceivedRef.current = true;
+      knownPeerIdsRef.current = new Set(Array.from(liveIds).filter((id) => id !== s.id));
       for (const sid of Array.from(pcsRef.current.keys())) {
-        if (!liveIds.has(sid)) dropPeer(sid);
+        if (!liveIds.has(sid)) dropPeer(sid, false);
+      }
+      for (const sid of Array.from(droppedPeersRef.current)) {
+        if (!liveIds.has(sid)) { droppedPeersRef.current.delete(sid); clearReofferTimer(sid); }
+      }
+      for (const sid of Array.from(pendingCandidatesRef.current.keys())) {
+        if (!liveIds.has(sid)) pendingCandidatesRef.current.delete(sid);
+      }
+      // 2026-12-13 連続スイープ 0541 #6: 一覧にいるのに PC が無い相手
+      // (ICE失敗で落としたゾンビ) へ再offerする。初回参加者は
+      // droppedPeersRef に無いため対象外 (相手が offer する)。
+      for (const sid of knownPeerIdsRef.current) {
+        if (pcsRef.current.has(sid)) continue;
+        if (droppedPeersRef.current.has(sid)) {
+          attemptReofferRef.current?.(sid);
+        } else if (!reofferTimersRef.current.has(sid)) {
+          // 再接続直後など、相手の offer を取りこぼした場合の救済。
+          // 通常は相手が offer して PC ができるため、6秒待って
+          // まだ無ければこちらから offer する (glare は onSignal 側で解消)。
+          const timer = window.setTimeout(() => {
+            reofferTimersRef.current.delete(sid);
+            if (knownPeerIdsRef.current.has(sid) && !pcsRef.current.has(sid)) {
+              attemptReofferRef.current?.(sid);
+            }
+          }, 6000);
+          reofferTimersRef.current.set(sid, timer);
+        }
       }
       setPeers((prev) => {
         const selfSocketId = s.id;
-        return participants
+        const next = participants
           .filter((p: any) => p.socketId !== selfSocketId)
           .map((p: any) => {
             const existing = prev.find((e) => e.socketId === p.socketId);
             return { ...p, speakingLevel: existing?.speakingLevel ?? 0, stream: existing?.stream };
           });
+        // 2026-12-13 連続スイープ 0541 #30: 内容が同じなら配列を作り直さない。
+        const unchanged = prev.length === next.length && prev.every((e, i) => {
+          const n = next[i];
+          return e.socketId === n.socketId && e.userId === n.userId && e.name === n.name
+            && e.displayName === n.displayName && e.avatarUrl === n.avatarUrl
+            && e.video === n.video && e.audio === n.audio
+            && e.screenSharing === n.screenSharing && e.deafened === n.deafened
+            && e.stream === n.stream;
+        });
+        return unchanged ? prev : next;
       });
     };
     const onAudioChanged = ({ socketId, audio }: any) => {
-      setPeers((prev) => prev.map((p) => (p.socketId === socketId ? { ...p, audio: !!audio, speakingLevel: audio ? p.speakingLevel : 0 } : p)));
+      setPeers((prev) => {
+        const peer = prev.find((p) => p.socketId === socketId);
+        if (!peer || peer.audio === !!audio) return prev;
+        return prev.map((p) => (p.socketId === socketId ? { ...p, audio: !!audio, speakingLevel: audio ? p.speakingLevel : 0 } : p));
+      });
     };
     const onAudioLevel = ({ socketId, level }: any) => {
-      setPeers((prev) => prev.map((p) => (p.socketId === socketId ? { ...p, speakingLevel: Math.min(1, Math.max(0, Number(level) || 0)) } : p)));
+      // 2026-12-13 連続スイープ 0541 #30: 受信のたび全ピア配列を再生成
+      // しない。0.05刻みに丸め、変化が無ければ prev をそのまま返す。
+      const quantized = Math.round(Math.min(1, Math.max(0, Number(level) || 0)) * 20) / 20;
+      setPeers((prev) => {
+        const peer = prev.find((p) => p.socketId === socketId);
+        if (!peer || peer.speakingLevel === quantized) return prev;
+        return prev.map((p) => (p.socketId === socketId ? { ...p, speakingLevel: quantized } : p));
+      });
     };
     // D5: 他人のデフン状態の変更。voice:state でも流れるが、こちらで即時反映する。
     const onDeafenChanged = ({ socketId, deafened }: any) => {
-      setPeers((prev) => prev.map((p) => (p.socketId === socketId ? { ...p, deafened: !!deafened } : p)));
+      setPeers((prev) => {
+        const peer = prev.find((p) => p.socketId === socketId);
+        if (!peer || peer.deafened === !!deafened) return prev;
+        return prev.map((p) => (p.socketId === socketId ? { ...p, deafened: !!deafened } : p));
+      });
     };
     const onPeerJoined = async ({ socketId, userId: peerUserId, displayName, name }: any) => {
       // D5: 参加の視覚フィードバック用に名前付きで記録する。
       // voice:peer-joined は他参加者にだけ届く（自分には voice:state が来る）。
       pushCallEvent("join", displayName || name || "参加者");
-      playUiSound("join");
+      knownPeerIdsRef.current.add(socketId);
+      droppedPeersRef.current.delete(socketId);
+      reofferAttemptsRef.current.delete(socketId);
+      reofferCooldownRef.current.delete(socketId);
+      // 2026-12-13 連続スイープ 0541 #28: デフン中は参加音も鳴らさない。
+      if (!deafenedRef.current) playUiSound("join");
       // 2026-12-07 blitz I班 #4: 既存PCを閉じてから作り直す。
       // voice:peer-joined の二重到着で孤児PCが残ると、古いマイク／カメラを
       // 送り続ける（DM側 2026-11-27 1341 #11 と同型。ハンドラを先に外すのは
@@ -558,21 +893,45 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
       }
       // #15: offer 作成・送信の失敗を握りつぶさない。未処理の rejected promise
       // になると無言で接続が止まるため、失敗時はピアを外してトーストを出す。
+      let pc: RTCPeerConnection | null = null;
       try {
-        const pc = createPC(socketId, channelId, stream, userId);
-        const offer = await pc.createOffer();
-        await pc.setLocalDescription(offer);
+        pc = createPC(socketId, channelId, stream, userId);
+        const offer = await withCallTimeout(pc.createOffer(), 10000);
+        await withCallTimeout(pc.setLocalDescription(offer), 10000);
         s.emit("voice:signal", { channelId, targetSocketId: socketId, signal: { type: "offer", sdp: offer } });
       } catch {
-        dropPeer(socketId);
-        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "通話の接続に失敗しました" } }));
+        // 2026-12-13 1341 #18: 失敗した PC が現在の PC のときだけ落とす。
+        if (pc && pcsRef.current.get(socketId) === pc) {
+          dropPeer(socketId);
+          window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "通話の接続に失敗しました" } }));
+        }
       }
     };
     const onSignal = async ({ fromSocketId, signal }: any) => {
+      // 2026-12-13 連続スイープ 0541 #28: 未知・退出済みピアからの
+      // シグナルで孤児PCを作らない。voice:state 受信後は在籍確認できた
+      // 相手だけ受ける (state 前は従来どおり受ける。順序競合で正規の
+      // offer を落とさないため)。answer／candidate は PC が無ければ
+      // 作らず、candidate は上限付きでキューだけする。
+      const known = knownPeerIdsRef.current.has(fromSocketId);
+      if (voiceStateReceivedRef.current && !known) return;
+      if (!pcsRef.current.has(fromSocketId) && signal?.type === "answer") return;
+      if (!pcsRef.current.has(fromSocketId) && signal?.type === "candidate") {
+        const pending = pendingCandidatesRef.current.get(fromSocketId) || [];
+        if (pending.length < 50) {
+          pending.push(signal.candidate);
+          pendingCandidatesRef.current.set(fromSocketId, pending);
+        }
+        return;
+      }
       // #15: setRemoteDescription / createAnswer 等の失敗を握りつぶさない。
+      // 2026-12-13 1341 #18: catch で同一性を確認するため、処理中の PC を
+      // 外側にも記録する (glare で作り直したら記録も更新する)。
+      let signalPc: RTCPeerConnection | null = null;
       try {
         let pc = pcsRef.current.get(fromSocketId);
         if (!pc) pc = createPC(fromSocketId, channelId, stream, userId);
+        signalPc = pc;
         // 先に届いた ICE 候補を offer／answer 適用後に流し込む（DM通話と同じ方式）。
         const flushPendingCandidates = async () => {
           const pending = pendingCandidatesRef.current.get(fromSocketId) || [];
@@ -594,15 +953,16 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
             pc.close();
             pcsRef.current.delete(fromSocketId);
             pc = createPC(fromSocketId, channelId, stream, userId);
+            signalPc = pc;
             // 2026-12-07 blitz I班 #24(b): 作り直した PC は ICE 再試行回数を
             // リセットする。引き継ぐと、2回失敗した直後の作り直しが次の一失敗で
             // 即切断される。
             iceRestartAttemptsRef.current.delete(fromSocketId);
           }
-          await pc.setRemoteDescription(new RTCSessionDescription(signal.sdp));
+          await withCallTimeout(pc.setRemoteDescription(new RTCSessionDescription(signal.sdp)), 10000);
           await flushPendingCandidates();
-          const answer = await pc.createAnswer();
-          await pc.setLocalDescription(answer);
+          const answer = await withCallTimeout(pc.createAnswer(), 10000);
+          await withCallTimeout(pc.setLocalDescription(answer), 10000);
           s.emit("voice:signal", { channelId, targetSocketId: fromSocketId, signal: { type: "answer", sdp: answer } });
         } else if (signal.type === "answer") {
           // 2026-11-26 1341 #12 (Team C): glare で両側が PC を作り直した直後
@@ -612,22 +972,26 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
           // offer 分岐の !== "stable" ガードと同じ考え方。安定済み＝既に
           // 有効なリモート記述があるため、この answer は陳腐。
           if (pc.signalingState === "stable") return;
-          await pc.setRemoteDescription(new RTCSessionDescription(signal.sdp));
+          await withCallTimeout(pc.setRemoteDescription(new RTCSessionDescription(signal.sdp)), 10000);
           await flushPendingCandidates();
         } else if (signal.type === "candidate") {
           // ICE 候補が remote SDP より先に届くことがある。未設定時はキューし、
           // offer／answer 適用後に流し込む。黙って捨てると接続が間欠的に失敗する。
           if (!pc.remoteDescription) {
             const pending = pendingCandidatesRef.current.get(fromSocketId) || [];
-            pending.push(signal.candidate);
+            if (pending.length < 50) pending.push(signal.candidate);
             pendingCandidatesRef.current.set(fromSocketId, pending);
           } else {
             try { await pc.addIceCandidate(new RTCIceCandidate(signal.candidate)); } catch {}
           }
         }
       } catch {
-        dropPeer(fromSocketId);
-        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "通話の接続に失敗しました" } }));
+        // 2026-12-13 1341 #18: 失敗した PC が現在の PC のときだけ落とす
+        // (古い offer 処理の遅延失敗が作り直した新しい PC を切断しない)。
+        if (signalPc && pcsRef.current.get(fromSocketId) === signalPc) {
+          dropPeer(fromSocketId);
+          window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "通話の接続に失敗しました" } }));
+        }
       }
     };
     const onPeerLeft = ({ socketId }: any) => {
@@ -635,8 +999,11 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
       // （接続失敗時の dropPeer 経路では出さない。あくまで明示的な退出のみ）
       const leaving = peersRef.current.find((p) => p.socketId === socketId);
       if (leaving) pushCallEvent("leave", leaving.displayName || leaving.name || "参加者");
-      playUiSound("leave");
-      dropPeer(socketId);
+      if (!deafenedRef.current) playUiSound("leave");
+      knownPeerIdsRef.current.delete(socketId);
+      reofferAttemptsRef.current.delete(socketId);
+      reofferCooldownRef.current.delete(socketId);
+      dropPeer(socketId, false);
     };
     // B-39: 参加を拒否された（満員・タイムアウト）。取得済みのマイク／カメラを止め、
     // 参加前の状態に戻す。leave() は voice:leave を送るので使わない
@@ -669,7 +1036,9 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
           ? "タイムアウト中はボイスチャンネルに参加できません"
           : reason === "channel-deleted"
             ? "チャンネルが削除されたため、通話を終了しました"
-            : "ボイスチャンネルに参加できませんでした";
+            : reason === "removed"
+              ? "権限が無くなったため、通話を終了しました"
+              : "ボイスチャンネルに参加できませんでした";
       window.dispatchEvent(new CustomEvent("app:toast", { detail: { text } }));
     };
 
@@ -699,6 +1068,9 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
       // #13: デフン中はサウンドボードも聞こえない（Discord と同じ）。
       // <video> の muted では止まらないため、ここで再生自体をスキップする。
       if (deafenedRef.current) return;
+      // 2026-12-13 1341 #16: 同時再生は1本まで。長尺音声を3秒ごとに
+      // 重ねて鳴らせないよう、既存の再生（開始待ち含む）を止めてから鳴らす。
+      stopSoundboardAudios();
       try {
         const audio = new Audio(audioUrl);
         // #13: 鳴らした相手の音量設定（PeerTile のスライダーと同じ
@@ -712,10 +1084,26 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
           } catch {}
         }
         audio.volume = 0.8 * peerVolume;
+        soundboardAudiosRef.current.add(audio);
+        audio.onended = () => soundboardAudiosRef.current.delete(audio);
         // 2026-12-12 連続スイープ 通話 #9: 選択済みスピーカーへ出す
         // （付けないと OS 既定から鳴り、通話音声と出力先が食い違う）。
-        void applyCallSpeaker(audio);
-        void audio.play().catch(() => {});
+        // 2026-12-13 連続スイープ 0541 #30: setSinkId 完了を待ってから
+        // 再生する。待機中に出力先が切り替わったら最新で付け直す。
+        // 待機中にデフン／退出したら鳴らさない。
+        void (async () => {
+          let gen = soundboardSpeakerGenRef.current;
+          await applyCallSpeaker(audio);
+          while (gen !== soundboardSpeakerGenRef.current) {
+            gen = soundboardSpeakerGenRef.current;
+            await applyCallSpeaker(audio);
+          }
+          if (deafenedRef.current || channelIdRef.current !== channelId || !soundboardAudiosRef.current.has(audio)) {
+            soundboardAudiosRef.current.delete(audio);
+            return;
+          }
+          await audio.play().catch(() => {});
+        })();
       } catch {}
     };
     soundboardHandlerRef.current = onSoundboardPlayed;
@@ -754,9 +1142,13 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
       return false;
     }
     // 2026-12-07 blitz I班 #15: 通話中は画面スリープを防ぐ（参加が確定した時点で取得）。
-    acquireCallWakeLock();
+    // 2026-12-13 連続スイープ 2141 #46: 取得済みなら二重取得しない。
+    if (!wakeLockHeldRef.current) {
+      wakeLockHeldRef.current = true;
+      acquireCallWakeLock();
+    }
     return true;
-  }, [createPC, audioEnabled, dropPeer, pushCallEvent, handleAudioTrackEnded, handleVideoTrackEnded, cleanup]);
+  }, [createPC, dropPeer, pushCallEvent, handleAudioTrackEnded, handleVideoTrackEnded, attachTrackMuteHandlers, cleanup, stopSoundboardAudios]);
 
   // 二重参加ガード付きの参加処理。連打・二重実行で getUserMedia と
   // ソケットハンドラが重複登録されるのを防ぐ。参加ボタン側は joining で無効化する。
@@ -769,7 +1161,7 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
     userId: string,
     name: string,
     video: boolean,
-    extras?: { displayName?: string; avatarUrl?: string }
+    extras?: { displayName?: string; avatarUrl?: string; stageAudience?: boolean }
   ): Promise<boolean> => {
     if (joiningRef.current) return false;
     // 既に同じチャンネルに参加済み（ストリーム取得済み）なら何もしない。
@@ -781,30 +1173,37 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
       // 参加音・カメラ再送をしない。
       const joinedOk = await joinInner(channelId, userId, name, video, extras);
       if (!joinedOk) return false;
-      playUiSound("join");
+      if (!deafenedRef.current) playUiSound("join");
       // #15 フォローアップ (2026-11-21 2141): サーバーは join 時の申告フラグを
       // 無視して video=false で初期化するため、カメラONで参加した場合は
       // join 直後に toggle で送り直す。同じソケットからの emit は順序通りに
-      // 処理されるため join の後になる。画面共有・デフンは参加時点では OFF
-      // のため送り直しは不要 (共有開始・デフン操作時に toggle が送られる)。
+      // 処理されるため join の後になる。
       // 2026-12-04 1341 #11: カメラ取得に失敗して音声のみで参加した場合は
       // ビデオトラックが無いため再送しない (送ると相手にカメラONと誤表示される)。
-      if (video && localStreamRef.current?.getVideoTracks().length) {
+      if (videoEnabledRef.current && localStreamRef.current?.getVideoTracks().some((t) => t.enabled)) {
         getSocket().emit("voice:toggle-video", { channelId, video: true });
+      }
+      // 2026-12-13 連続スイープ 2141 #13: verdict 待ち中 (setJoined 済みだが
+      // サーバー部屋へ未挿入) のミュート／画面共有トグルは部屋挿入前で
+      // 捨てられるため、参加成功直後に現在の音声状態と画面共有も再送する
+      // (映像・デフンだけ再送していた双子漏れ)。音声は最新 ref 群で決める。
+      getSocket().emit("voice:toggle-audio", { channelId, audio: micTrackEnabledFromRefs() });
+      if (screenTrackRef.current && screenTrackRef.current.readyState === "live") {
+        getSocket().emit("voice:toggle-screenshare", { channelId, screenSharing: true });
       }
       return true;
     } finally {
       joiningRef.current = false;
       setJoining(false);
     }
-  }, [joinInner]);
+  }, [joinInner, micTrackEnabledFromRefs]);
 
   const leave = useCallback(() => {
     // 2026-11-22 1341 #2: getUserMedia 待機中の参加試行を取り消す。
     // 世代を進めないと、許可後に joinInner が参加を完了してしまう。
     joinGenRef.current++;
     // 参加していない状態での leave（アンマウント時の掃除など）では音も鳴らさない。
-    if (channelIdRef.current) {
+    if (channelIdRef.current && !deafenedRef.current) {
       playUiSound("leave");
     }
     const s = getSocket();
@@ -826,18 +1225,17 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
   }, [cleanup, detachListeners]);
 
   const toggleVideo = useCallback(async () => {
-    // 2026-11-29 2141 #3: カメラON連打ガード。1回目の getUserMedia 待機中に
-    // 2回目が走ると両方とも track===undefined を見て getUserMedia＋addTrack し、
-    // 映像トラックが2本になる。1回目が落ち着くまで2回目は無視する。
-    if (togglingVideoRef.current) return;
     const stream = localStreamRef.current;
     if (!stream) return;
     // 2026-12-07 blitz #1: この切替試行の世代を取る。getUserMedia の待機中に
     // leave() されると世代が進むため、戻った時点で取得したカメラを即止めて抜ける
     // (joinInner の joinGen と同じ方式)。ガード無しだと許可後に addTrack され、
     // ブラウザのカメラ表示が残り続ける。
+    // 2026-12-13 連続スイープ 2141 #9: 共有ガードは再取得経路だけが取る。
+    // 同期の ON／OFF は差し替え実行中でも通し、確定側が最新 ref 群で
+    // enabled を決める (OFF を弾くと差し替え完了でカメラが開いたままになる)。
     const toggleGen = joinGenRef.current;
-    togglingVideoRef.current = true;
+    let replacementGuardHeld = false;
     try {
     const newState = !videoEnabled;
     // 2026-11-23 0541 #1: ステージの聴衆はカメラを出せない。OFF にする分
@@ -859,18 +1257,21 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
 
     // 音声のみで参加した場合、映像トラックがまだ無いのでカメラを新たに取得して追加する
     if (newState && !track) {
+      if (deviceReplacementRef.current) return;
+      deviceReplacementRef.current = true;
+      replacementGuardHeld = true;
       try {
         // 2026-12-11 連続スイープ 2141 通話 #3: 保存済みカメラ抜去時の
         // OverconstrainedError は既定カメラで取り直す（マイクと同型）。
         const camStream = await getUserMediaWithSavedVideoFallback(() => navigator.mediaDevices.getUserMedia({ video: callVideoConstraints(true) }));
         // 2026-12-07 blitz #1: 待機中に抜けていたら、取得したカメラを即止めて抜ける。
-        if (toggleGen !== joinGenRef.current) {
+        if (toggleGen !== joinGenRef.current || localStreamRef.current !== stream) {
           camStream.getTracks().forEach((t) => t.stop());
           return;
         }
         track = camStream.getVideoTracks()[0];
         // 2026-12-07 blitz I班 #17: 新しく取得したカメラにも onended を付ける。
-        if (track) track.onended = () => handleVideoTrackEnded(track as MediaStreamTrack, toggleGen);
+        if (track) { track.onended = () => handleVideoTrackEnded(track as MediaStreamTrack, toggleGen); attachTrackMuteHandlers(track, toggleGen); }
         stream.addTrack(track);
         setLocalStream(new MediaStream(stream.getTracks()));
 
@@ -884,11 +1285,44 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
         const channelId = channelIdRef.current;
         const userId = userIdRef.current;
         if (channelId && userId && !sharingScreen) {
+          // 2026-12-13 連続スイープ 0541 #28: カメラ切断後の再取得では
+          // 古い映像 sender (ended／null) が残っている。addTrack すると
+          // sender が2本になり、共有開始後もカメラが送られうるため、
+          // 既存 sender へ replaceTrack する (再ネゴ不要)。sender が
+          // 無い相手だけ addTrack＋再ネゴし、1人失敗しても成功した
+          // 相手の分は巻き戻さない (全員失敗のときだけ例外で戻す)。
+          let succeeded = 0;
+          let attempted = 0;
           for (const [socketId, pc] of pcsRef.current.entries()) {
-            pc.addTrack(track, stream);
-            const offer = await pc.createOffer();
-            await pc.setLocalDescription(offer);
-            getSocket().emit("voice:signal", { channelId, targetSocketId: socketId, signal: { type: "offer", sdp: offer } });
+            attempted += 1;
+            let addedSender: RTCRtpSender | null = null;
+            try {
+              const videoSenders = pc.getSenders().filter((snd) => snd.track?.kind === "video" || snd.track === null);
+              const reusable = videoSenders.find((snd) => !snd.track || snd.track.readyState === "ended");
+              if (reusable) {
+                await withCallTimeout(reusable.replaceTrack(track), 10000);
+                applyVideoSenderBitrate(reusable, false);
+                for (const extra of videoSenders) {
+                  if (extra !== reusable && extra.track && extra.track !== track) {
+                    try { await extra.replaceTrack(null); } catch {}
+                  }
+                }
+              } else {
+                addedSender = pc.addTrack(track, stream);
+                const offer = await withCallTimeout(pc.createOffer(), 10000);
+                await withCallTimeout(pc.setLocalDescription(offer), 10000);
+                getSocket().emit("voice:signal", { channelId, targetSocketId: socketId, signal: { type: "offer", sdp: offer } });
+              }
+              succeeded += 1;
+            } catch {
+              // 追加しただけの sender は外す。既存 sender の差し替え失敗時は
+              // sender 自体を残し、次回ONで再利用できるようにする。
+              if (addedSender) { try { pc.removeTrack(addedSender); } catch {} }
+            }
+          }
+          if (attempted > 0 && succeeded === 0) throw new Error("camera-renegotiate-failed");
+          if (attempted > succeeded) {
+            window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "一部の参加者へカメラ映像を送れませんでした" } }));
           }
         }
         // 2026-12-07 blitz #1: 再ネゴシエーションの待機中に抜けていたら、
@@ -916,7 +1350,8 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
           stream.removeTrack(track);
           for (const pc of pcsRef.current.values()) {
             const sender = pc.getSenders().find((s) => s.track === track);
-            if (sender) { try { pc.removeTrack(sender); } catch {} }
+            // removeTrack すると sender が再利用できなくなるため null 差し替え。
+            if (sender) { try { await sender.replaceTrack(null); } catch {} }
           }
           track.stop();
           setLocalStream(new MediaStream(stream.getTracks()));
@@ -952,11 +1387,12 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
     setVideoEnabled(effectiveVideo);
     videoEnabledRef.current = effectiveVideo;
     if (channelIdRef.current) getSocket().emit("voice:toggle-video", { channelId: channelIdRef.current, video: effectiveVideo });
-    if (track) track.enabled = effectiveVideo;
+    // 2026-12-13 連続スイープ 2141 #9: OFF／ON は全映像トラックへ適用する。
+    stream.getVideoTracks().forEach((t) => { t.enabled = effectiveVideo; });
     } finally {
-      togglingVideoRef.current = false;
+      if (replacementGuardHeld) deviceReplacementRef.current = false;
     }
-  }, [videoEnabled, handleVideoTrackEnded]);
+  }, [videoEnabled, handleVideoTrackEnded, attachTrackMuteHandlers]);
 
   const toggleAudio = useCallback(async () => {
     // PTT 中はボタン操作を無視し、Vキーだけがマイクを制御する。
@@ -976,6 +1412,7 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
     // OFF にするだけなら state だけ倒す（再取得しない）。
     if (track && track.readyState === "ended") {
       if (!nextAudioEnabled) {
+        stream?.getAudioTracks().forEach((t) => { t.enabled = false; });
         setAudioEnabled(false);
         audioEnabledRef.current = false;
         if (channelIdRef.current) getSocket().emit("voice:toggle-audio", { channelId: channelIdRef.current, audio: false });
@@ -986,13 +1423,13 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
       // 2本目のトラックが localStream に残る。1回目が落ち着くまで
       // 2回目は無視する（同期の enabled 切替だけの経路は await が
       // 無いためガード不要で、再取得経路だけを守る）。
-      if (togglingAudioRef.current) {
+      if (deviceReplacementRef.current) {
         // 2026-12-12 連続スイープ 2141 通話 #5: 再取得中の押下は無視せず
         // 意図として反転記録する (確定時に反映)。
         if (pendingAudioIntentRef.current !== null) pendingAudioIntentRef.current = !pendingAudioIntentRef.current;
         return;
       }
-      togglingAudioRef.current = true;
+      deviceReplacementRef.current = true;
       pendingAudioIntentRef.current = true;
       try {
         // 2026-12-11 連続スイープ 2141 通話 #1: この再取得試行の世代を取る。
@@ -1013,8 +1450,14 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
           newStream.getTracks().forEach((t) => t.stop());
           return;
         }
+        // 2026-12-13 連続スイープ 2141 #9: 旧トラックが既にストリームから
+        // 外れていたら確定しない (別経路の差し替えと競合した残骸を残さない)。
+        if (!stream.getAudioTracks().includes(track)) {
+          newTrack.stop();
+          return;
+        }
         const gen = joinGenRef.current;
-        newTrack.onended = () => handleAudioTrackEnded(newTrack, gen);
+        newTrack.onended = () => handleAudioTrackEnded(newTrack, gen); attachTrackMuteHandlers(newTrack, gen);
         // 2026-12-12 連続スイープ 2141 通話 #5: 確定までは無効にしておく
         // (旧マイクは ended で元々無音のため、開けたまま差し替える理由が無い。
         // replaceTrack 待機中にミュート／デフン／降格されても漏れない)。
@@ -1032,6 +1475,16 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
         stream.removeTrack(track);
         try { track.stop(); } catch {}
         stream.addTrack(newTrack);
+        // 2026-12-13 連続スイープ 2141 #9: 重複した旧音声トラックが残って
+        // いたら止めて外す (ミュートが効かない2本目を残さない)。
+        stream.getAudioTracks().filter((t) => t !== newTrack).forEach((t) => {
+          stream.removeTrack(t);
+          try { t.stop(); } catch {}
+          for (const pc of pcsRef.current.values()) {
+            const sender = pc.getSenders().find((s) => s.track === t);
+            if (sender) { try { pc.removeTrack(sender); } catch {} }
+          }
+        });
         setLocalStream(new MediaStream(stream.getTracks()));
         // 2026-12-12 連続スイープ 2141 通話 #5: 無条件に開けない。再取得中の
         // ミュート押下 (pendingAudioIntentRef)・デフン・聴衆化を確定時点で
@@ -1046,45 +1499,76 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
       } catch {
         window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "マイクを取得できませんでした", kind: "discord" } }));
       } finally {
-        togglingAudioRef.current = false;
+        deviceReplacementRef.current = false;
         pendingAudioIntentRef.current = null;
       }
       return;
     }
-    if (track) track.enabled = nextAudioEnabled;
+    // 2026-12-13 連続スイープ 2141 #9: ミュート／解除は全音声トラックへ
+    // 適用する ([0] のみだと未送信の2本目が開いたまま、表示と食い違う)。
+    stream?.getAudioTracks().forEach((t) => { t.enabled = nextAudioEnabled; });
     setAudioEnabled(nextAudioEnabled);
     audioEnabledRef.current = nextAudioEnabled;
     if (channelIdRef.current) getSocket().emit("voice:toggle-audio", { channelId: channelIdRef.current, audio: nextAudioEnabled });
-  }, [audioEnabled, handleAudioTrackEnded]);
+  }, [audioEnabled, handleAudioTrackEnded, attachTrackMuteHandlers]);
 
   // 画面共有: getDisplayMediaで取得したトラックに、送信中の映像トラックを差し替える(replaceTrack)
   const stopScreenShare = useCallback(async () => {
     stopGameShareWatch();
     const channelId = channelIdRef.current;
-    screenTrackRef.current?.stop();
-    screenTrackRef.current = null;
+    // 2026-12-13 連続スイープ 0541 #28: 停止処理中に再開始されたら、
+    // 古い停止処理が新しい共有の sender／表示を上書きしないよう世代で守る。
+    const stopGen = ++screenShareGenRef.current;
+    const stoppingTrack = screenTrackRef.current;
+    stoppingTrack?.stop();
+    if (screenTrackRef.current === stoppingTrack) screenTrackRef.current = null;
     // #12: 画面共有のシステム音声トラックも止め、各 PC から外す。
-    // トラックを止めれば受信側は無音になる（再ネゴシエーションは不要）。
+    // 2026-12-13 連続スイープ 0541 #30: sender 除去は m-line の無効化を
+    // 相手へ伝える再ネゴシエーションが要る (止めるだけでは相手側に
+    // ミュート済みトラックが残る)。除去した PC を覚えて後で offer する。
     const screenAudioTrack = screenAudioTrackRef.current;
     screenAudioTrackRef.current = null;
+    const renegotiateTargets: string[] = [];
     if (screenAudioTrack) {
-      for (const pc of pcsRef.current.values()) {
+      for (const [socketId, pc] of pcsRef.current.entries()) {
         const sender = pc.getSenders().find((s) => s.track === screenAudioTrack);
-        if (sender) { try { pc.removeTrack(sender); } catch {} }
+        if (sender) { try { pc.removeTrack(sender); renegotiateTargets.push(socketId); } catch {} }
       }
       screenAudioTrack.stop();
     }
     setLocalScreenStream(null);
     const camTrack = cameraTrackRef.current;
     for (const pc of pcsRef.current.values()) {
-      const sender = pc.getSenders().find((s) => s.track?.kind === "video");
+      if (screenShareGenRef.current !== stopGen) return;
+      const videoSenders = pc.getSenders().filter((snd) => snd.track?.kind === "video");
+      const sender = videoSenders.find((snd) => snd.track === stoppingTrack) || videoSenders[0];
       // 2026-12-07 blitz I班 #22: replaceTrack の例外で後続が止まらないよう
       // try/catch で囲む。失敗しても setScreenSharing(false) と false 送信まで進める。
-      try { await sender?.replaceTrack(camTrack || null); } catch {}
+      try {
+        await sender?.replaceTrack(camTrack && camTrack.readyState === "live" ? camTrack : null);
+        if (sender) applyVideoSenderBitrate(sender, false);
+      } catch {}
+      for (const extra of videoSenders) {
+        if (extra !== sender) { try { await extra.replaceTrack(null); } catch {} }
+      }
     }
+    if (screenShareGenRef.current !== stopGen) return;
     setScreenSharing(false);
     if (channelId) getSocket().emit("voice:toggle-screenshare", { channelId, screenSharing: false });
+    if (channelId) {
+      for (const socketId of renegotiateTargets) {
+        if (screenShareGenRef.current !== stopGen) return;
+        const pc = pcsRef.current.get(socketId);
+        if (!pc || pc.signalingState !== "stable") continue;
+        try {
+          const offer = await withCallTimeout(pc.createOffer(), 10000);
+          await withCallTimeout(pc.setLocalDescription(offer), 10000);
+          getSocket().emit("voice:signal", { channelId, targetSocketId: socketId, signal: { type: "offer", sdp: offer } });
+        } catch {}
+      }
+    }
   }, [stopGameShareWatch]);
+  useEffect(() => { stopScreenShareRef.current = stopScreenShare; }, [stopScreenShare]);
 
   // 画面共有トラックの送信開始（toggleScreenShare / shareGameScreen 共通）。
   // 取得元（getDisplayMedia かゲーム canvas か）によらず、送信の流れは同じ：
@@ -1097,10 +1581,20 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
   ): Promise<boolean> => {
     const channelId = channelIdRef.current;
     if (!channelId) return false;
+    // 2026-12-13 1341 #9: ピッカー表示中に降格された場合に備え、取得後に
+    // 聴衆かどうかを再確認する。聴衆ならトラックを止めて中止する
+    // (開始前チェックだけではピッカー表示中の降格を拾えない)。
+    if (stageAudienceRef.current) {
+      screenTrack.stop();
+      screenAudioTrack?.stop();
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "ステージの聴衆は画面共有できません", kind: "discord" } }));
+      return false;
+    }
     // 2026-12-07 blitz #1: この共有試行の世代を取る。replaceTrack／再ネゴの
     // 待機中に leave() されると世代が進むため、確定前に取得したトラックを
     // 止めて共有開始を取りやめる（toggleVideo と同じ方式）。
     const shareGen = joinGenRef.current;
+    const startGen = ++screenShareGenRef.current;
     screenTrackRef.current = screenTrack;
     // 2026-11-26 1341 #14 (Team C): onended はトラック取得直後に設定する。
     // 従来は再ネゴシエーション完了後 (:785) だったため、共有開始直後の短い
@@ -1108,7 +1602,10 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
     // 残った。ロールバック時 (renegotiated === 0) の screenTrack.stop() で
     // onended が発火しても、stopScreenShare は ref が null 済みで無害
     // (screenSharing はまだ true になっていない)。
-    screenTrack.onended = () => { stopScreenShare(); };
+    screenTrack.onended = () => {
+      // 再開始済みの新しい共有を古いトラックの ended で止めない。
+      if (screenTrackRef.current === screenTrack) void stopScreenShare();
+    };
     // 自分の共有画面を専用エリアに映すためのストリーム (localStream はカメラのまま)。
     setLocalScreenStream(new MediaStream([screenTrack]));
     // 現在のカメラ映像トラックを覚えておく(共有終了時に戻すため)
@@ -1125,16 +1622,45 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
     // ブラウザの「画面を共有中」表示が残る。失敗したら共有自体を取りやめる。
     const addedVideoSenders: { pc: RTCPeerConnection; sender: RTCRtpSender }[] = [];
     let shareFailed = false;
+    // 2026-12-13 1341 #17: 共有開始のロールバック。追加しただけの sender は
+    // 外し、カメラから差し替えた sender はカメラへ戻す。区別せず
+    // removeTrack するとカメラ sender まで壊れ、以後カメラを送れなくなる。
+    const rollbackShareSenders = async (onlyPc?: RTCPeerConnection) => {
+      for (const pc of pcsRef.current.values()) {
+        if (onlyPc && pc !== onlyPc) continue;
+        const sender = pc.getSenders().find((snd) => snd.track === screenTrack);
+        if (sender) {
+          if (addedVideoSenders.some((a) => a.pc === pc && a.sender === sender)) {
+            try { pc.removeTrack(sender); } catch {}
+          } else {
+            try { await sender.replaceTrack(cameraTrackRef.current ?? null); } catch {}
+          }
+        }
+        if (screenAudioTrack) {
+          const audioSender = pc.getSenders().find((snd) => snd.track === screenAudioTrack);
+          if (audioSender) { try { pc.removeTrack(audioSender); } catch {} }
+        }
+      }
+    };
     for (const [socketId, pc] of pcsRef.current.entries()) {
       try {
-        const sender = pc.getSenders().find((s) => s.track?.kind === "video");
-        if (sender) await sender.replaceTrack(screenTrack);
+        const videoSenders = pc.getSenders().filter((snd) => snd.track?.kind === "video" || snd.track === null);
+        const sender = videoSenders.find((snd) => snd.track?.kind === "video") || videoSenders[0];
+        if (sender) {
+          await withCallTimeout(sender.replaceTrack(screenTrack), 10000);
+          applyVideoSenderBitrate(sender, true);
+          // 映像 sender が複数残っていたら画面以外は止める (カメラ漏れ防止)。
+          for (const extra of videoSenders) {
+            if (extra !== sender && extra.track) { try { await extra.replaceTrack(null); } catch {} }
+          }
+        }
         // #1(a): ストリーム無しで addTrack すると受信側の ontrack で
         // e.streams が空になり、既存ストリーム (音声含む) が undefined で
         // 上書きされて共有者の声が止まる。ローカルストリームを渡すことで
         // 受信側は音声＋画面の入ったストリームを受け取る。
         else {
           const added = pc.addTrack(screenTrack, localStreamRef.current ?? new MediaStream([screenTrack]));
+          applyVideoSenderBitrate(added, true);
           addedVideoSenders.push({ pc, sender: added });
           renegotiateTargets.push(socketId);
         }
@@ -1153,16 +1679,7 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
     if (shareFailed) {
       // 追加しただけの sender は外し、差し替え済みの sender はカメラへ戻す。
       // 戻せなくても共有トラックは下で止めるため黒画面は残らない。
-      for (const { pc, sender } of addedVideoSenders) { try { pc.removeTrack(sender); } catch {} }
-      const cameraTrack = cameraTrackRef.current;
-      for (const pc of pcsRef.current.values()) {
-        const sender = pc.getSenders().find((s) => s.track === screenTrack);
-        if (sender) { try { await sender.replaceTrack(cameraTrack ?? null); } catch {} }
-        if (screenAudioTrack) {
-          const audioSender = pc.getSenders().find((s) => s.track === screenAudioTrack);
-          if (audioSender) { try { pc.removeTrack(audioSender); } catch {} }
-        }
-      }
+      await rollbackShareSenders();
       screenTrack.stop();
       screenTrackRef.current = null;
       screenAudioTrack?.stop();
@@ -1179,18 +1696,15 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
       const pc = pcsRef.current.get(socketId);
       if (!pc) continue;
       try {
-        const offer = await pc.createOffer();
-        await pc.setLocalDescription(offer);
+        const offer = await withCallTimeout(pc.createOffer(), 10000);
+        await withCallTimeout(pc.setLocalDescription(offer), 10000);
         getSocket().emit("voice:signal", { channelId, targetSocketId: socketId, signal: { type: "offer", sdp: offer } });
         renegotiated += 1;
       } catch {
-        const added = pc.getSenders().find((s) => s.track === screenTrack);
-        if (added) { try { pc.removeTrack(added); } catch {} }
-        // #12: 追加したシステム音声の sender も外す。
-        if (screenAudioTrack) {
-          const addedAudio = pc.getSenders().find((s) => s.track === screenAudioTrack);
-          if (addedAudio) { try { pc.removeTrack(addedAudio); } catch {} }
-        }
+        // 2026-12-13 1341 #17: この PC だけ通常経路と同じロールバックを
+        // する。カメラから差し替えた sender を removeTrack すると
+        // カメラ sender まで壊れるため、追加 sender と区別する。
+        await rollbackShareSenders(pc);
         window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "画面共有を開始できませんでした" } }));
       }
     }
@@ -1198,6 +1712,10 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
     // UI は共有中なのに誰にも画面が届かないため、取得したトラックを止めて
     // 共有開始自体を取りやめる (#16 のロールバックと同じ考え方)。
     if (renegotiateTargets.length > 0 && renegotiated === 0) {
+      // 2026-12-13 1341 #17: 再ネゴ対象でなかった PC (カメラから差し替え
+      // 済み) も含め全 PC を戻す。共有トラックを止めるだけだと差し替え
+      // 済み sender が止まった画面を指したままカメラへ戻らない。
+      await rollbackShareSenders();
       screenTrack.stop();
       screenTrackRef.current = null;
       screenAudioTrack?.stop();
@@ -1215,7 +1733,8 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
     // stopScreenShare が走るが、この関数はそのまま進んで「共有中」表示と
     // 開始シグナルだけが残っていた。確定前に ref 一致と live を確認し、
     // 止まっていたら sender をカメラへ戻して取りやめる。
-    const stoppedDuringStart = screenTrackRef.current !== screenTrack || screenTrack.readyState !== "live";
+    // 2026-12-13 1341 #9: 開始処理中に聴衆になった場合も確定前に中止する。
+    const stoppedDuringStart = screenTrackRef.current !== screenTrack || screenTrack.readyState !== "live" || screenShareGenRef.current !== startGen || stageAudienceRef.current;
     if (shareGen !== joinGenRef.current || channelIdRef.current !== channelId || stoppedDuringStart) {
       for (const pc of pcsRef.current.values()) {
         const sender = pc.getSenders().find((s) => s.track === screenTrack);
@@ -1230,7 +1749,7 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
       screenAudioTrack?.stop();
       if (screenAudioTrack && screenAudioTrackRef.current === screenAudioTrack) screenAudioTrackRef.current = null;
       if (!screenTrackRef.current) setLocalScreenStream(null);
-      setScreenSharing(false);
+      if (!screenTrackRef.current) setScreenSharing(false);
       return false;
     }
     // 2026-11-26 1341 #14: onended は関数冒頭 (トラック取得直後) で設定済み。
@@ -1241,7 +1760,7 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
   }, [stopScreenShare]);
 
   const toggleScreenShare = useCallback(async () => {
-    // 2026-12-07 blitz I班 #23: 連打ガード（togglingVideoRef と同型）。
+    // 2026-12-07 blitz I班 #23: 連打ガード。
     // ピッカーが2回開き、1枚目の共有トラックが漏れるのを防ぐ。
     if (togglingScreenShareRef.current) return;
     togglingScreenShareRef.current = true;
@@ -1326,7 +1845,13 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
     }
   }, [stopScreenShare, startScreenShareWithTrack, toggleScreenShare, startGameShareWatch]);
 
-  useEffect(() => () => { localStreamRef.current?.getTracks().forEach((t) => t.stop()); }, []); // eslint-disable-line
+  // 2026-12-13 連続スイープ 0541 #9: アンマウント時は leave() 相当の
+  // 後始末を一度だけ実行する (世代を進め、voice:leave 送信、PC・画面共有・
+  // リスナー・WakeLock・サウンドボードを全て落とす)。従来はローカル
+  // トラック停止だけで、参加取得中なら取得後に参加が継続しうる状態だった。
+  const leaveRef = useRef(leave);
+  leaveRef.current = leave;
+  useEffect(() => () => { leaveRef.current(); }, []);
 
   // ジョイン中はローカルのマイクレベルを計測し ~10fps でサーバに転送、
   // サーバ側 room の speakingLevel を更新してブロードキャストする。
@@ -1341,8 +1866,12 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
     let analyser: AnalyserNode | null = null;
     let source: MediaStreamAudioSourceNode | null = null;
     let buf: Uint8Array | null = null;
-    let lastNonZeroAt = performance.now();
+    // 2026-12-13 連続スイープ 0541 #28: 参加直後は lastNonZeroAt が
+    // 「今」だったため、話していなくても減衰式でほぼ最大レベルが送られた。
+    let lastNonZeroAt = performance.now() - 1000;
     let startedAt = performance.now();
+    let hasSpoken = false;
+    let lastSentLevel = 0;
 
     try {
       ctx = new AudioCtx();
@@ -1372,15 +1901,18 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
           sum += v * v;
         }
         const rms = Math.sqrt(sum / buf.length);
-        const gated = rms < 0.01 ? 0 : Math.min(1, rms * 2.6);
-        if (gated > 0) lastNonZeroAt = performance.now();
+        // マイクが閉じている (ミュート／デフン／PTT解放／聴衆) 間は送らない。
+        const micOpen = (localStreamRef.current?.getAudioTracks() ?? []).some((t) => t.enabled && t.readyState === "live");
+        const gated = !micOpen || rms < 0.01 ? 0 : Math.min(1, rms * 2.6);
+        if (gated > 0) { lastNonZeroAt = performance.now(); hasSpoken = true; }
         const since = performance.now() - lastNonZeroAt;
-        const decayed = gated > 0 ? gated : Math.max(0, (350 - since) / 350);
+        const decayed = gated > 0 ? gated : hasSpoken ? Math.max(0, (350 - since) / 350) : 0;
         const channelId = channelIdRef.current;
         const uid = userIdRef.current;
         if (channelId && uid && performance.now() - startedAt > 200) {
-          if (decayed > 0 || performance.now() - lastNonZeroAt < 600) {
+          if (decayed > 0 || lastSentLevel > 0) {
             getSocket().emit("voice:audio-level", { channelId, userId: uid, level: decayed });
+            lastSentLevel = decayed;
           }
         }
       };
@@ -1396,16 +1928,19 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
     } catch {
       return;
     }
-  }, [joined]);
+  // 2026-12-13 連続スイープ 2141 #12: マイク差し替え (切替・NS・再取得) で
+  // localStream が作り直されたらアナライザも作り直す。従来は [joined] のみで
+  // 旧トラック固定になり、差し替え後はレベルが常に0だった。
+  }, [joined, localStream, localStream?.getAudioTracks()[0]?.id]);
 
   // ノイズ抑制の切替。通話中は音声トラックだけ取り直して差し替える
   // （replaceTrack。映像や接続はそのまま）。
   const toggleNoiseSuppression = useCallback(async () => {
-    // 2026-12-07 blitz I班 #5: 連打ガード（togglingVideoRef と同型）。
+    // 2026-12-07 blitz I班 #5: 連打ガード。
     // 1回目の getUserMedia 待機中に2回目が走るとマイクが2本生き、
     // ミュートボタンが送信中のマイクを制御しなくなる。
-    if (togglingNoiseSuppressionRef.current) return;
-    togglingNoiseSuppressionRef.current = true;
+    if (deviceReplacementRef.current) return;
+    deviceReplacementRef.current = true;
     try {
     const next = !noiseSuppressionRef.current;
     noiseSuppressionRef.current = next;
@@ -1431,6 +1966,15 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
         return;
       }
       const newTrack = newStream.getAudioTracks()[0];
+      // 2026-12-13 連続スイープ 2141 #9: 旧トラックが既に外れていたら
+      // 確定せず表示を戻す (別経路の差し替えと競合した残骸を残さない)。
+      if (newTrack && !stream.getAudioTracks().includes(oldTrack)) {
+        newTrack.stop();
+        noiseSuppressionRef.current = !next;
+        setNoiseSuppressionState(!next);
+        try { localStorage.setItem("xcord.voice.noiseSuppression", !next ? "1" : "0"); } catch {}
+        return;
+      }
       if (!newTrack) {
         newStream.getTracks().forEach((t) => t.stop());
         noiseSuppressionRef.current = !next;
@@ -1438,10 +1982,11 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
         try { localStorage.setItem("xcord.voice.noiseSuppression", !next ? "1" : "0"); } catch {}
         return;
       }
-      newTrack.enabled = oldTrack.enabled;
+      // 2026-12-13 1341 #8: 旧トラックの enabled ではなく最新 ref 群で決める。
+      newTrack.enabled = micTrackEnabledFromRefs();
       // 2026-12-12 連続スイープ 0541 通話 #3: 新トラックにも onended を付ける
       // （toggleAudio の再取得経路と同型。デバイス抜去時に state を OFF へ倒す）。
-      newTrack.onended = () => handleAudioTrackEnded(newTrack, nsGen);
+      newTrack.onended = () => handleAudioTrackEnded(newTrack, nsGen); attachTrackMuteHandlers(newTrack, nsGen);
       // 2026-12-08 0541 #9: replaceTrack は1台ずつ try/catch する
       // (toggleAudio の再取得と同じ方式)。失敗した PC があるまま進むと
       // 新マイクが誰にも止められず残る。全台失敗なら新マイクを止めて
@@ -1467,10 +2012,11 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
         return;
       }
       // 2026-12-12 連続スイープ 2141 通話 #5: 差し替え待機中のミュート／
-      // デフン／PTT／降格は旧トラックの enabled に反映されているため、
-      // 確定直前に旧トラックの最新値で新トラックを設定し直す (取得時の
-      // コピーだけだと待機中のミュートが新マイクに効かない)。
-      newTrack.enabled = oldTrack.enabled;
+      // デフン／PTT／降格を確定直前に反映する (取得時のコピーだけだと
+      // 待機中のミュートが新マイクに効かない)。
+      // 2026-12-13 1341 #8: 切断済み旧トラックの enabled=true を引き継が
+      // ないよう、最新 ref 群で決める。
+      newTrack.enabled = micTrackEnabledFromRefs();
       if (attempted > 0 && replaced === 0) {
         newTrack.stop();
         noiseSuppressionRef.current = !next;
@@ -1481,12 +2027,24 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
       oldTrack.stop();
       stream.removeTrack(oldTrack);
       stream.addTrack(newTrack);
+      // 2026-12-13 連続スイープ 2141 #9: 重複した旧音声トラックを残さない。
+      stream.getAudioTracks().filter((t) => t !== newTrack).forEach((t) => {
+        stream.removeTrack(t);
+        try { t.stop(); } catch {}
+        for (const pc of pcsRef.current.values()) {
+          const sender = pc.getSenders().find((s) => s.track === t);
+          if (sender) { try { pc.removeTrack(sender); } catch {} }
+        }
+      });
       // 2026-11-29 2141 #17: トラック交換後に state のストリームも更新する。
       // toggleVideo は setLocalStream(new MediaStream(...)) で state をコピーに
       // するため、ref 側の元オブジェクトでだけ removeTrack/addTrack しても
       // state 側は止まった旧マイクを指したままになり、LocalTile の useMicLevel
       // が旧トラックを読み続けて発話リングが 0 のままになる。
       setLocalStream(new MediaStream(stream.getTracks()));
+      // 2026-12-13 1341 #8: 確定後のマイク状態をサーバーへ再送する
+      // (切断時に audio:false が送られたまま等、表示とずれたままにしない)。
+      if (channelIdRef.current) getSocket().emit("voice:toggle-audio", { channelId: channelIdRef.current, audio: newTrack.enabled });
     } catch {
       // 2026-12-12 連続スイープ 0541 通話 #3: 取得に失敗した場合は
       // 元のトラックのままにし、表示も元に戻す（全台 replaceTrack 失敗時の
@@ -1496,9 +2054,9 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
       try { localStorage.setItem("xcord.voice.noiseSuppression", !next ? "1" : "0"); } catch {}
     }
     } finally {
-      togglingNoiseSuppressionRef.current = false;
+      deviceReplacementRef.current = false;
     }
-  }, []);
+  }, [handleAudioTrackEnded, attachTrackMuteHandlers]);
 
   // ステージの聴衆かどうかを StagePanel から設定する。聴衆の間は PTT でも
   // マイクを有効化しない（サーバー側の拒否は別途。ここはクライアント側ゲート）。
@@ -1514,12 +2072,24 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
     // 昇格時 (false) は何もしない (カメラは本人が付け直す)。
     if (next && !wasAudience && channelIdRef.current) {
       if (screenTrackRef.current) void stopScreenShare();
-      const videoTrack = localStreamRef.current?.getVideoTracks()[0];
-      if (videoTrack && videoTrack.enabled) {
-        videoTrack.enabled = false;
+      const videoTracks = localStreamRef.current?.getVideoTracks() ?? [];
+      if (videoTracks.some((t) => t.enabled)) {
+        videoTracks.forEach((t) => { t.enabled = false; });
         setVideoEnabled(false);
         videoEnabledRef.current = false;
         getSocket().emit("voice:toggle-video", { channelId: channelIdRef.current, video: false });
+      }
+    }
+    // 2026-12-13 1341 #5: 聴衆からスピーカーへ戻ったとき、マイク意図
+    // (audioEnabled) が残っていればトラックを開け直す。参加前確定で
+    // 聴衆として入った場合は意図が残ったままトラックだけ閉じているため、
+    // ここで戻さないと表示はマイクONなのに声が届かない。強制ミュート
+    // 済み (意図 false) の場合は micTrackEnabledFromRefs が false を返す。
+    if (!next && wasAudience && channelIdRef.current) {
+      const audioTrack = localStreamRef.current?.getAudioTracks()[0];
+      if (audioTrack && audioTrack.readyState === "live") {
+        audioTrack.enabled = micTrackEnabledFromRefs();
+        getSocket().emit("voice:toggle-audio", { channelId: channelIdRef.current, audio: audioTrack.enabled });
       }
     }
   }, [stopScreenShare]);
@@ -1530,10 +2100,11 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
   // (toggleAudio でミュートしたときと同じ見た目・復元挙動にする。PTT を切った
   // 時の復元も audioEnabled=false のままになるため、降格中の誤復元が無い)。
   const forceMuteAudio = useCallback(() => {
-    const track = localStreamRef.current?.getAudioTracks()[0];
-    if (track) track.enabled = false;
+    // 2026-12-13 連続スイープ 2141 #9: 強制ミュートも全音声トラックへ。
+    localStreamRef.current?.getAudioTracks().forEach((t) => { t.enabled = false; });
     setAudioEnabled(false);
     audioEnabledRef.current = false;
+    pttKeyHeldRef.current = false;
     setPttActive(false);
     if (channelIdRef.current) getSocket().emit("voice:toggle-audio", { channelId: channelIdRef.current, audio: false });
   }, []);
@@ -1543,13 +2114,13 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
     setPttEnabledState(next);
     pttEnabledRef.current = next;
     try { localStorage.setItem("xcord.voice.ptt", next ? "1" : "0"); } catch {}
-    const track = localStreamRef.current?.getAudioTracks()[0];
-    if (!track) {
+    const tracks = localStreamRef.current?.getAudioTracks() ?? [];
+    if (tracks.length === 0) {
       setPttActive(false);
       return;
     }
     if (next) {
-      track.enabled = false;
+      tracks.forEach((t) => { t.enabled = false; });
       if (channelIdRef.current) getSocket().emit("voice:toggle-audio", { channelId: channelIdRef.current, audio: false });
     } else {
       // 聴衆のまま PTT を切った場合はマイクを戻さない（戻すと聴衆が話せてしまう）。
@@ -1557,11 +2128,62 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
       // true のままのため、デフンを見ないと PTTオン→デフン→PTTオフで
       // track.enabled=true + voice:toggle-audio(audio:true) になり声が漏れる。
       const restore = stageAudienceRef.current || deafenedRef.current ? false : audioEnabled;
-      track.enabled = restore;
+      tracks.forEach((t) => { t.enabled = restore; });
       if (channelIdRef.current) getSocket().emit("voice:toggle-audio", { channelId: channelIdRef.current, audio: restore });
     }
+    pttKeyHeldRef.current = false;
     setPttActive(false);
   }, [audioEnabled]);
+
+  // 2026-12-13 連続スイープ 0541 #28: PTT中に切断されたマイクの再取得。
+  // 次回Vキー押下で呼び、押下が続いていればそのまま開く。
+  const reacquirePttMic = useCallback(async () => {
+    if (deviceReplacementRef.current) return;
+    const stream = localStreamRef.current;
+    if (!stream) return;
+    deviceReplacementRef.current = true;
+    const reGen = joinGenRef.current;
+    try {
+      const newStream = await getUserMediaWithSavedMicFallback(() => navigator.mediaDevices.getUserMedia({
+        audio: callAudioConstraints({ noiseSuppression: noiseSuppressionRef.current }),
+      }));
+      if (reGen !== joinGenRef.current) { newStream.getTracks().forEach((t) => t.stop()); return; }
+      const newTrack = newStream.getAudioTracks()[0];
+      if (!newTrack) { newStream.getTracks().forEach((t) => t.stop()); return; }
+      newTrack.onended = () => handleAudioTrackEnded(newTrack, reGen);
+      attachTrackMuteHandlers(newTrack, reGen);
+      newTrack.enabled = false;
+      const oldTrack = stream.getAudioTracks()[0];
+      // 2026-12-13 連続スイープ 2141 #9: 旧トラックが既に外れていたら確定しない。
+      if (oldTrack && !stream.getAudioTracks().includes(oldTrack)) { newTrack.stop(); return; }
+      for (const pc of pcsRef.current.values()) {
+        const sender = pc.getSenders().find((snd) => snd.track === oldTrack)
+          || pc.getSenders().find((snd) => snd.track?.kind === "audio" && snd.track !== screenAudioTrackRef.current);
+        try { await sender?.replaceTrack(newTrack); } catch {}
+      }
+      if (reGen !== joinGenRef.current) { newTrack.stop(); return; }
+      if (oldTrack) { stream.removeTrack(oldTrack); try { oldTrack.stop(); } catch {} }
+      stream.addTrack(newTrack);
+      // 2026-12-13 連続スイープ 2141 #9: 重複した旧音声トラックを残さない。
+      stream.getAudioTracks().filter((t) => t !== newTrack).forEach((t) => {
+        stream.removeTrack(t);
+        try { t.stop(); } catch {}
+        for (const pc of pcsRef.current.values()) {
+          const sender = pc.getSenders().find((s) => s.track === t);
+          if (sender) { try { pc.removeTrack(sender); } catch {} }
+        }
+      });
+      setLocalStream(new MediaStream(stream.getTracks()));
+      const open = pttKeyHeldRef.current && !deafenedRef.current && !stageAudienceRef.current;
+      newTrack.enabled = open;
+      setPttActive(open);
+      if (channelIdRef.current) getSocket().emit("voice:toggle-audio", { channelId: channelIdRef.current, audio: open });
+    } catch {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "マイクを取得できませんでした", kind: "discord" } }));
+    } finally {
+      deviceReplacementRef.current = false;
+    }
+  }, [handleAudioTrackEnded, attachTrackMuteHandlers]);
 
   // PTT: V キーを押している間だけマイクをオンにする（入力欄では発火しない）。
   useEffect(() => {
@@ -1572,6 +2194,9 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
     };
     const down = (e: KeyboardEvent) => {
       if (e.code !== "KeyV" || e.repeat || isTypingTarget(e.target)) return;
+      // 2026-12-13 連続スイープ 0541 #28: Ctrl+V (貼り付け)／Alt+V／
+      // Cmd+V ではマイクを開かない。
+      if (e.ctrlKey || e.altKey || e.metaKey) return;
       // 2026-12-09 日次 #19: /games 配下では PTT を一時停止する。Vキーは
       // Fortnite の屋根建築キー（src/lib/fortniteSettings.ts:863 の
       // buildRoof 既定 KeyV）と衝突し、建築するたびに声が漏れるため。
@@ -1586,27 +2211,32 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
       // 念のためトラックが開いていたらここで閉じる (デフンへの遷移時に
       // 止める effect と二重の防壁)。
       if (deafenedRef.current) {
-        const t = localStreamRef.current?.getAudioTracks()[0];
-        if (t) t.enabled = false;
+        localStreamRef.current?.getAudioTracks().forEach((t) => { t.enabled = false; });
         return;
       }
+      pttKeyHeldRef.current = true;
       const track = localStreamRef.current?.getAudioTracks()[0];
-      if (track) track.enabled = true;
+      if (!track || track.readyState === "ended") {
+        // 切断済みマイクは押し直しで再取得する (案内どおりで復旧できる)。
+        void reacquirePttMic();
+        return;
+      }
+      localStreamRef.current?.getAudioTracks().forEach((t) => { t.enabled = true; });
       if (channelIdRef.current) getSocket().emit("voice:toggle-audio", { channelId: channelIdRef.current, audio: true });
       setPttActive(true);
     };
     const up = (e: KeyboardEvent) => {
       if (e.code !== "KeyV") return;
-      const track = localStreamRef.current?.getAudioTracks()[0];
-      if (track) track.enabled = false;
+      pttKeyHeldRef.current = false;
+      localStreamRef.current?.getAudioTracks().forEach((t) => { t.enabled = false; });
       if (channelIdRef.current) getSocket().emit("voice:toggle-audio", { channelId: channelIdRef.current, audio: false });
       setPttActive(false);
     };
     // 2026-11-22 1341 #5: Vキーを押したまま Alt+Tab すると keyup が別アプリへ
     // 行き、マイクが開いたままになる。フォーカスを失った時点でマイクを閉じる。
     const onBlur = () => {
-      const track = localStreamRef.current?.getAudioTracks()[0];
-      if (track) track.enabled = false;
+      pttKeyHeldRef.current = false;
+      localStreamRef.current?.getAudioTracks().forEach((t) => { t.enabled = false; });
       if (channelIdRef.current) getSocket().emit("voice:toggle-audio", { channelId: channelIdRef.current, audio: false });
       setPttActive(false);
     };
@@ -1617,25 +2247,26 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
       window.removeEventListener("keydown", down);
       window.removeEventListener("keyup", up);
       window.removeEventListener("blur", onBlur);
+      pttKeyHeldRef.current = false;
       setPttActive(false);
     };
-  }, [joined, pttEnabled]);
+  }, [joined, pttEnabled, reacquirePttMic]);
 
   // 2026-12-10 連続スイープ 0541 通話 #15: 通話中のデバイス切替
   // （useWebRTCCall と同型。replaceTrack で差し替え、失敗しても通話は
   // 続く。ミュート／PTT 状態は旧トラックの enabled を引き継ぐ）。
   const switchAudioInput = useCallback(async (deviceId: string): Promise<boolean> => {
     // 2026-12-11 連続スイープ 0541 通話 #1: 切替の連打ガード
-    // （togglingVideoRef と同型）。1回目の getUserMedia 待機中に2回目が
+    // （共有ガード deviceReplacementRef）。1回目の getUserMedia 待機中に2回目が
     // 走ると両方とも addTrack し、古いトラックの replaceTrack は片方だけが
     // 勝って送信されないマイクが残る。1回目が落ち着くまで2回目は無視する。
     // 保存デバイスIDの書き換えもガードの後にし、無視された切替が保存だけ
     // 進むのを防ぐ。
-    if (switchingDeviceRef.current) return false;
+    if (deviceReplacementRef.current) return false;
     setCallDeviceId("audioinput", deviceId);
     const stream = localStreamRef.current;
     if (!stream) return true;
-    switchingDeviceRef.current = true;
+    deviceReplacementRef.current = true;
     const oldTrack = stream.getAudioTracks()[0];
     // 2026-12-11 連続スイープ 2141 通話 #1: この切替試行の世代を取る。
     // getUserMedia の待機中に leave() されると世代が進むため、戻った時点で
@@ -1656,9 +2287,15 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
         newStream.getTracks().forEach((t) => t.stop());
         return false;
       }
+      // 2026-12-13 連続スイープ 2141 #9: 旧トラックが既に外れていたら確定しない。
+      if (oldTrack && !stream.getAudioTracks().includes(oldTrack)) {
+        newTrack.stop();
+        return false;
+      }
       const gen = joinGenRef.current;
-      newTrack.onended = () => handleAudioTrackEnded(newTrack, gen);
-      newTrack.enabled = oldTrack ? oldTrack.enabled : audioEnabledRef.current;
+      newTrack.onended = () => handleAudioTrackEnded(newTrack, gen); attachTrackMuteHandlers(newTrack, gen);
+      // 2026-12-13 1341 #8: 旧トラックの enabled ではなく最新 ref 群で決める。
+      newTrack.enabled = micTrackEnabledFromRefs();
       if (oldTrack) {
         for (const pc of pcsRef.current.values()) {
           const sender = pc.getSenders().find((s) => s.track === oldTrack);
@@ -1675,12 +2312,20 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
         return false;
       }
       // 2026-12-12 連続スイープ 2141 通話 #5: 差し替え待機中のミュート／
-      // デフン／PTT／降格を確定直前に反映する。旧トラックがあればその
-      // 最新 enabled が正 (全操作が旧トラックに効く)。無ければ最新 ref 群で決める。
-      newTrack.enabled = oldTrack
-        ? oldTrack.enabled
-        : audioEnabledRef.current && !deafenedRef.current && !stageAudienceRef.current && !pttEnabledRef.current;
+      // デフン／PTT／降格を確定直前に反映する。
+      // 2026-12-13 1341 #8: 切断済み旧トラックの enabled=true を引き継が
+      // ないよう、旧トラックの有無によらず最新 ref 群で決める。
+      newTrack.enabled = micTrackEnabledFromRefs();
       stream.addTrack(newTrack);
+      // 2026-12-13 連続スイープ 2141 #9: 重複した旧音声トラックを残さない。
+      stream.getAudioTracks().filter((t) => t !== newTrack).forEach((t) => {
+        stream.removeTrack(t);
+        try { t.stop(); } catch {}
+        for (const pc of pcsRef.current.values()) {
+          const sender = pc.getSenders().find((s) => s.track === t);
+          if (sender) { try { pc.removeTrack(sender); } catch {} }
+        }
+      });
       setLocalStream(new MediaStream(stream.getTracks()));
       if (!oldTrack) {
         // 音声トラックが無い状態では追加＋再ネゴシエーションが必要。
@@ -1705,20 +2350,23 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
         }
         // 2026-12-12 連続スイープ 2141 通話 #5: 再ネゴ待機中のミュート等も
         // 確定直前に反映する (旧トラック無し経路)。
-        newTrack.enabled = audioEnabledRef.current && !deafenedRef.current && !stageAudienceRef.current && !pttEnabledRef.current;
+        // 2026-12-13 1341 #8: 最新 ref 群で決める。
+        newTrack.enabled = micTrackEnabledFromRefs();
       }
+      // 2026-12-13 1341 #8: 確定後のマイク状態をサーバーへ再送する。
+      if (channelIdRef.current) getSocket().emit("voice:toggle-audio", { channelId: channelIdRef.current, audio: newTrack.enabled });
       return true;
     } catch {
       return false;
     } finally {
-      switchingDeviceRef.current = false;
+      deviceReplacementRef.current = false;
     }
   }, [handleAudioTrackEnded]);
 
   const switchVideoInput = useCallback(async (deviceId: string): Promise<boolean> => {
     // 2026-12-11 連続スイープ 0541 通話 #1: 切替の連打ガード
-    // （switchAudioInput と共用の switchingDeviceRef）。
-    if (switchingDeviceRef.current) return false;
+    // （2026-12-13 2141 #9 で全差し替え経路と共有する deviceReplacementRef）。
+    if (deviceReplacementRef.current) return false;
     setCallDeviceId("videoinput", deviceId);
     const stream = localStreamRef.current;
     if (!stream) return true;
@@ -1727,7 +2375,7 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
     // cameraTrackRef に覚える（共有終了時に stopScreenShare が復帰させる）。
     const oldTrack = stream.getVideoTracks()[0];
     if (!oldTrack) return true; // カメラOFF中は次回ON時から使う
-    switchingDeviceRef.current = true;
+    deviceReplacementRef.current = true;
     // 2026-12-11 連続スイープ 2141 通話 #1: この切替試行の世代を取る。
     // getUserMedia の待機中に leave() されると世代が進むため、戻った時点で
     // 取得したカメラを即止めて抜ける（toggleVideo と同じ方式）。
@@ -1747,8 +2395,13 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
         camStream.getTracks().forEach((t) => t.stop());
         return false;
       }
+      // 2026-12-13 連続スイープ 2141 #9: 旧トラックが既に外れていたら確定しない。
+      if (!stream.getVideoTracks().includes(oldTrack)) {
+        newTrack.stop();
+        return false;
+      }
       const gen = joinGenRef.current;
-      newTrack.onended = () => handleVideoTrackEnded(newTrack, gen);
+      newTrack.onended = () => handleVideoTrackEnded(newTrack, gen); attachTrackMuteHandlers(newTrack, gen);
       newTrack.enabled = videoEnabledRef.current;
       // 2026-12-12 連続スイープ 0541 通話 #4: 画面共有中は映像 sender が
       // 画面トラックで塞がっているため replaceTrack しない。ローカル
@@ -1778,12 +2431,22 @@ export function useVoiceChannel(options?: { deafened?: boolean }) {
       if (!sharingScreen && cameraTrackRef.current === oldTrack) cameraTrackRef.current = newTrack;
       try { oldTrack.stop(); } catch {}
       stream.addTrack(newTrack);
+      // 2026-12-13 連続スイープ 2141 #9: 重複した旧映像トラックを残さない
+      // (OFF でも撮り続ける2本目を防ぐ。画面共有トラックは localStream 外)。
+      stream.getVideoTracks().filter((t) => t !== newTrack).forEach((t) => {
+        stream.removeTrack(t);
+        try { t.stop(); } catch {}
+        for (const pc of pcsRef.current.values()) {
+          const sender = pc.getSenders().find((s) => s.track === t);
+          if (sender) { try { pc.removeTrack(sender); } catch {} }
+        }
+      });
       setLocalStream(new MediaStream(stream.getTracks()));
       return true;
     } catch {
       return false;
     } finally {
-      switchingDeviceRef.current = false;
+      deviceReplacementRef.current = false;
     }
   }, [handleVideoTrackEnded]);
 

@@ -110,10 +110,14 @@ export default function DMChatPage() {
   // どれも履歴は読めないため messagesBlocked はそのまま使う。
   const messagesErrorText = messagesError || (messagesLoadError as any)?.serverError || "";
   const messagesDeclined = messagesErrorText.includes("却下");
+  // 2026-12-13 1341 #3: 取り消し 403 は却下・ブロックと分けて表示する。
+  const messagesCancelled = messagesErrorText.includes("取り消され");
   const messagesPendingApproval = messagesErrorText.includes("承認が必要");
-  const blockedDisplayText = messagesDeclined
-    ? "メッセージ申請が却下されたため表示できません"
-    : messagesPendingApproval
+  const blockedDisplayText = messagesCancelled
+    ? "メッセージ申請が取り消されたため表示できません"
+    : messagesDeclined
+      ? "メッセージ申請が却下されたため表示できません"
+      : messagesPendingApproval
       ? "メッセージ申請の承認が必要です"
       : "ブロック中のため表示できません";
   // 2026-11-29 2141 #12 [Low] 画面側: 存在しないユーザー ID の DM は履歴 GET が
@@ -218,6 +222,13 @@ export default function DMChatPage() {
   const watermarkText = `${meName || "あなた"} · ${new Date().toLocaleDateString("ja-JP")}`;
   const isIncomingPending = dmRequest?.status === "pending" && dmRequest?.direction === "incoming";
   const isOutgoingPending = dmRequest?.status === "pending" && dmRequest?.direction === "outgoing";
+  // 2026-12-13 連続スイープ 2141 #22: 取消・却下クールダウン中は
+  // 送信しても相手に表示されず、再申請・承認後も hiddenBeforeAt の
+  // 内側に入って出ない (dmRequests.ts)。バナーが pending のみで
+  // 無言だったため「届いたつもり」になった。outgoing の
+  // cancelled / declined でも警告バナーを出す。
+  const isOutgoingCancelled = dmRequest?.status === "cancelled" && dmRequest?.direction === "outgoing";
+  const isOutgoingDeclined = dmRequest?.status === "declined" && dmRequest?.direction === "outgoing";
   const respondRequest = async (action: "accept" | "decline") => {
     // 2026-11-17 13:41 #3: 失敗時に無言にしない (一覧側と同じ)。
     const notifyFailed = () => {
@@ -282,6 +293,28 @@ export default function DMChatPage() {
 
   const [text, setText] = useState("");
   const [images, setImages] = useState<string[]>([]);
+  // 2026-12-13 連続スイープ 0541 #11: 画像アップロード飛行中は送信を止める
+  // (完了前に送ると添付なしで送信され、完了分が次の添付に残る)。
+  const [uploadingImages, setUploadingImages] = useState(false);
+  // 2026-12-13 連続スイープ 0541 #10: 下書きは相手ごとに保存・復元する。
+  // 従来は切替リセットが text だけ消しておらず、A 宛ての下書きが B の
+  // 入力欄に残って誤送信できた。切替 effect で旧相手分を退避し、
+  // 切替先の保存分 (無ければ空) を復元する。
+  const draftsRef = useRef<Map<string, string>>(new Map());
+  const textRef = useRef("");
+  textRef.current = text;
+  const draftOtherIdRef = useRef<string | undefined>(otherId);
+  useEffect(() => {
+    if (draftOtherIdRef.current === otherId) return;
+    const prevId = draftOtherIdRef.current;
+    if (prevId) {
+      if (textRef.current) draftsRef.current.set(prevId, textRef.current);
+      else draftsRef.current.delete(prevId);
+    }
+    draftOtherIdRef.current = otherId;
+    // 初回に otherId が未確定→確定しただけの遷移では入力を消さない。
+    if (prevId !== undefined) setText(otherId ? draftsRef.current.get(otherId) ?? "" : "");
+  }, [otherId]);
   const [showGif, setShowGif] = useState(false);
 
   // GIF ピッカーで選んだ GIF を画像添付として追加する（最大4件）。
@@ -308,6 +341,9 @@ export default function DMChatPage() {
   const [typing, setTyping] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editText, setEditText] = useState("");
+  // 2026-12-13 連続スイープ 0541 #29: 編集保存の送信中ガード。
+  const [savingEdit, setSavingEdit] = useState(false);
+  const savingEditRef = useRef(false);
   // 2026-12-09 日次 #7: 転送モーダルに渡すメッセージ（null で閉じる）。
   const [forwardMessage, setForwardMessage] = useState<any>(null);
   const [replyTo, setReplyTo] = useState<any | null>(null);
@@ -354,12 +390,18 @@ export default function DMChatPage() {
   }, [nextExpiryMs]);
   const [hasMoreHistory, setHasMoreHistory] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
+  // 2026-12-13 連続スイープ 0541 #12: 「過去読み込みで末尾まで読み切った」
+  // 状態。最新窓が上限件数に戻ったとき hasMore を true へ戻すが、
+  // 読み切り済みの会話では戻さない (区別しないと読み切り後も
+  // 「さらに古い」ボタンが復活する)。
+  const historyExhaustedRef = useRef(false);
   // 2026-11-26 1341 #5: 通話履歴のページング用。最新 30 件は SWR の
   // callLogs、それより古い分を olderCallLogs にためる（メッセージの
   // olderMessages と同じ分離方式。SWR の再取得で古い分が消えないようにする）。
   const [olderCallLogs, setOlderCallLogs] = useState<any[]>([]);
   const [hasMoreCalls, setHasMoreCalls] = useState(true);
   const [loadingMoreCalls, setLoadingMoreCalls] = useState(false);
+  const callsExhaustedRef = useRef(false);
   // 2026-11-26 0541 #5: 返信ジャンプでできた未読込ギャップ（around 窓の最新
   // と最新 50 件の最古の間）。boundary は最新 50 件の最古メッセージ。
   const [historyGap, setHistoryGap] = useState<{ boundaryId: string; boundaryCreatedAt: string } | null>(null);
@@ -389,6 +431,21 @@ export default function DMChatPage() {
   // 値のままなので、描画ごとに ref へ写して比較する。
   const currentOtherIdRef = useRef(otherId);
   currentOtherIdRef.current = otherId;
+  // 2026-12-13 連続スイープ 0541 #11: アップロード完了時の添付追加を
+  // 開始した会話にだけ反映する。key={otherId} で再マウントしても
+  // 飛行中の Promise は止まらず、親の setImages を呼んで切替先の
+  // 添付に入ってしまうため、開始時点の otherId を捕捉した
+  // ラッパーで完了時の追加を破棄する。アップロード中表示も同じく
+  // 旧会話の完了通知で切替先の状態を消さない。
+  const guardedSetImages = (updater: string[] | ((prev: string[]) => string[])) => {
+    if (currentOtherIdRef.current !== otherId) return;
+    if (typeof updater === "function") setImages(updater);
+    else setImages(updater);
+  };
+  const handleUploadingChange = (uploading: boolean) => {
+    if (currentOtherIdRef.current !== otherId) return;
+    setUploadingImages(uploading);
+  };
   // 入力中表示の消去タイマー (新しい typing が来たら前のタイマーを消す) と
   // 送信側のスロットル用 (チャンネルと同じ方式)。
   const typingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -415,6 +472,7 @@ export default function DMChatPage() {
       setFirstUnreadId(null);
       setOlderMessages([]);
       setHasMoreHistory(true);
+      historyExhaustedRef.current = false;
       setLoadingMore(false);
       setHistoryGap(null);
       setFillingGap(false);
@@ -426,6 +484,14 @@ export default function DMChatPage() {
       // (:690) のクリアだけでは、添付したまま別会話へ移ると画像・ボイスが
       // 残り、誤送信できた。通話ログのページング用 state も一緒に初期化する。
       setImages([]);
+      // 2026-12-13 連続スイープ 0541 #11/#23: アップロード中表示と
+      // 相手の「入力中...」表示も切替で消す。typing は従来リセット
+      // 対象外で、cleanup はタイマー clear のみだったため切替先に
+      // 永久に残った。
+      setUploadingImages(false);
+      setTyping(false);
+      if (typingTimerRef.current) clearTimeout(typingTimerRef.current);
+      typingTimerRef.current = null;
       // 2026-12-04 1341 #4: 会話切替時に GIF／通知／プライバシーメニューも
       // 閉じる。開いたままだと切替先の画面に前の会話のメニューが残る。
       // 録音中のボイスは VoiceMessageRecorder の resetKey={otherId} で
@@ -442,6 +508,7 @@ export default function DMChatPage() {
       setForwardMessage(null);
       setOlderCallLogs([]);
       setHasMoreCalls(true);
+      callsExhaustedRef.current = false;
       setLoadingMoreCalls(false);
     }
   }, [otherId]);
@@ -452,15 +519,30 @@ export default function DMChatPage() {
     setFirstUnreadId(first?.id ?? null);
   }, [messages, otherId, isValidating]);
 
-  // 最初の取得が 50 件未満なら、それ以上古いメッセージは無い。
+  // 最新窓が 50 件未満で過去分も未読込なら、それ以上古いメッセージは無い。
+  // 2026-12-13 連続スイープ 0541 #12: 逆に窓が 50 件に戻ったら
+  // (49 件の会話を開いたまま連投で窓が滑り最古が窓外へ出た場合)
+  // hasMore を true へ戻す。従来は一度 false になると切替まで戻らず、
+  // 過去分に届かなかった。読み切り済み (historyExhaustedRef) は戻さない。
   useEffect(() => {
-    if (Array.isArray(messages) && messages.length < 50) setHasMoreHistory(false);
-  }, [messages]);
+    if (!Array.isArray(messages)) return;
+    if (messages.length >= 50) {
+      if (!historyExhaustedRef.current) setHasMoreHistory(true);
+    } else if (olderMessages.length === 0) {
+      setHasMoreHistory(false);
+    }
+  }, [messages, olderMessages.length]);
 
-  // 2026-11-26 1341 #5: 通話ログの初回取得が 30 件未満なら、それより古い通話は無い。
+  // 2026-11-26 1341 #5: 通話ログも同じ (30 件未満なら古い通話は無い)。
+  // #12: 窓が 30 件に戻ったら true へ戻す (読み切り済みは除く)。
   useEffect(() => {
-    if (Array.isArray(callLogs) && callLogs.length < 30) setHasMoreCalls(false);
-  }, [callLogs]);
+    if (!Array.isArray(callLogs)) return;
+    if (callLogs.length >= 30) {
+      if (!callsExhaustedRef.current) setHasMoreCalls(true);
+    } else if (olderCallLogs.length === 0) {
+      setHasMoreCalls(false);
+    }
+  }, [callLogs, olderCallLogs.length]);
 
   // さらに古いメッセージを読み込む。追加した分だけスクロール位置を補正して、
   // 読んでいた場所が飛ばないようにする（チャンネル画面と同じ仕組み）。
@@ -488,7 +570,7 @@ export default function DMChatPage() {
         window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "過去メッセージの読み込みに失敗しました", kind: "discord" } }));
         return;
       }
-      if (older.length < 50) setHasMoreHistory(false);
+      if (older.length < 50) { setHasMoreHistory(false); historyExhaustedRef.current = true; }
       if (older.length === 0) return;
       const prevIds = new Set(merged.map((m: any) => m.id));
       const fresh = older.filter((m: any) => !prevIds.has(m.id));
@@ -530,7 +612,7 @@ export default function DMChatPage() {
         window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "古い通話の読み込みに失敗しました", kind: "discord" } }));
         return;
       }
-      if (older.length < 30) setHasMoreCalls(false);
+      if (older.length < 30) { setHasMoreCalls(false); callsExhaustedRef.current = true; }
       if (older.length === 0) return;
       const prevIds = new Set(merged.map((c: any) => c.id));
       const fresh = older.filter((c: any) => !prevIds.has(c.id));
@@ -554,6 +636,10 @@ export default function DMChatPage() {
   // ボタンで再試行できる。ギャップが閉じたら true、残ったら false を返す。
   const fillHistoryGap = async (boundary: { id: string; createdAt: string }, knownIds: Set<string>): Promise<boolean> => {
     if (fillingGapRef.current) return false;
+    // 2026-12-13 1341 #7: 取得中に会話を切り替えたら、前の相手の
+    // メッセージを切替先へ書かない (loadMoreHistory と同じガード)。
+    const targetOtherId = otherId;
+    const stillCurrent = () => currentOtherIdRef.current === targetOtherId;
     fillingGapRef.current = true;
     setFillingGap(true);
     try {
@@ -561,13 +647,17 @@ export default function DMChatPage() {
       for (let page = 0; page < 20; page++) {
         let batch: any;
         try {
-          batch = await fetcher(`/api/dm/${otherId}?before=${encodeURIComponent(cursor.createdAt)}&beforeId=${encodeURIComponent(cursor.id)}`);
+          batch = await fetcher(`/api/dm/${targetOtherId}?before=${encodeURIComponent(cursor.createdAt)}&beforeId=${encodeURIComponent(cursor.id)}`);
         } catch {
-          window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "間のメッセージの読み込みに失敗しました", kind: "discord" } }));
+          if (stillCurrent()) {
+            window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "間のメッセージの読み込みに失敗しました", kind: "discord" } }));
+          }
           return false;
         }
+        if (!stillCurrent()) return false;
         if (!Array.isArray(batch) || batch.length === 0) {
           setHasMoreHistory(false);
+          historyExhaustedRef.current = true;
           setHistoryGap(null);
           return true;
         }
@@ -575,8 +665,13 @@ export default function DMChatPage() {
         const hitKnown = batch.some((m: any) => knownIds.has(m.id));
         if (fresh.length > 0) {
           setOlderMessages((prev: any[]) => {
-            const seen = new Set<string>();
-            const all = [...prev, ...fresh].filter((m: any) => (seen.has(m.id) ? false : (seen.add(m.id), true)));
+            // 2026-12-13 連続スイープ 0541 #29: 重なった行は新しく
+            // 取得したコピーを優先する (従来は古いコピーが残り
+            // 編集・削除が反映されなかった)。
+            const byId = new Map<string, any>();
+            for (const m of prev) byId.set(m.id, m);
+            for (const m of fresh) byId.set(m.id, m);
+            const all = Array.from(byId.values());
             all.sort((a: any, b: any) => {
               const d = new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
               return d !== 0 ? d : (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
@@ -588,7 +683,7 @@ export default function DMChatPage() {
         // 既知のメッセージに当たった＝around 窓に到達したのでギャップは閉じた。
         // 50 件未満＝それより古い履歴は無いので同じく閉じた。
         if (hitKnown || batch.length < 50) {
-          if (batch.length < 50) setHasMoreHistory(false);
+          if (batch.length < 50) { setHasMoreHistory(false); historyExhaustedRef.current = true; }
           setHistoryGap(null);
           return true;
         }
@@ -598,8 +693,12 @@ export default function DMChatPage() {
       // 20 ページ（1000 件）でも埋まらない巨大なギャップは手動再試行に残す。
       return false;
     } finally {
-      fillingGapRef.current = false;
-      setFillingGap(false);
+      // 2026-12-13 1341 #7: 切替先で始めたギャップ埋めの表示・フラグを
+      // 前の会話の完了で消さない。
+      if (stillCurrent()) {
+        fillingGapRef.current = false;
+        setFillingGap(false);
+      }
     }
   };
 
@@ -620,8 +719,10 @@ export default function DMChatPage() {
     // 30 秒間隔のため、連打にはならない）。
     if (!opts?.force && Date.now() - lastOlderRefreshRef.current < 30000) return;
     lastOlderRefreshRef.current = Date.now();
+    // 2026-12-13 1341 #7: 開始時の相手を捕捉し、切替後は書かない。
+    const targetOtherId = otherId;
+    const stillCurrent = () => currentOtherIdRef.current === targetOtherId;
     const latestOldest = latest[0];
-    const knownIds = new Set<string>(older.map((m: any) => m.id));
     const oldestLoadedId = older[0].id;
     const cmpMsg = (a: any, b: any) => {
       const d = new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
@@ -629,19 +730,38 @@ export default function DMChatPage() {
     };
     let cursor = { id: latestOldest.id, createdAt: latestOldest.createdAt };
     const fresh: any[] = [];
+    // 2026-12-13 1341 #12: force (窓スライド) 時は境界の1ページだけ
+    // 取得する。従来はスライドのたび読み込み済み全範囲 (最大20ページ)
+    // を再取得し、履歴GETのレート制限 (30回/分) を使い切っていた。
+    // 全範囲の再検証はフォーカス／再接続時の非 force 経路が担う。
+    // 2026-12-13 連続スイープ 2141 #21: ただし窓が50件超スライド
+    // すると1ページでは既知履歴に届かず、間に到達不能なギャップが
+    // 残った。force 時も既知 ID を含むページに当たるまで辿る
+    // (通常の小さいスライドは1ページ目で当たって終わるため、
+    // レート制限への影響は従来通り。上限20ページ)。
+    const maxPages = 20;
+    const knownOlderIds = new Set(older.map((m: any) => m.id));
     try {
-      for (let page = 0; page < 20; page++) {
-        const batch = await fetcher(`/api/dm/${otherId}?before=${encodeURIComponent(cursor.createdAt)}&beforeId=${encodeURIComponent(cursor.id)}`);
+      for (let page = 0; page < maxPages; page++) {
+        const batch = await fetcher(`/api/dm/${targetOtherId}?before=${encodeURIComponent(cursor.createdAt)}&beforeId=${encodeURIComponent(cursor.id)}`);
+        if (!stillCurrent()) return;
         if (!Array.isArray(batch) || batch.length === 0) break;
         fresh.push(...batch);
-        if (batch.some((m: any) => m.id === oldestLoadedId) || batch.some((m: any) => knownIds.has(m.id))) break;
+        // #21: force 時は既知 ID に当たった時点でギャップが閉じた
+        // ため打ち切る (全範囲の再検証は非 force 経路が担う)。
+        if (opts?.force && batch.some((m: any) => knownOlderIds.has(m.id))) break;
+        // 2026-12-13 連続スイープ 0541 #29: 既知 ID を含む最初の
+        // バッチで打ち切ると、それより古い読み込み済み範囲の
+        // 編集・削除が再検証されない。読み込み済みの最古に
+        // 到達するまで (または履歴が尽きるまで) 辿る。
+        if (batch.some((m: any) => m.id === oldestLoadedId)) break;
         if (batch.length < 50) break;
         cursor = { id: batch[0].id, createdAt: batch[0].createdAt };
       }
     } catch {
       return;
     }
-    if (fresh.length === 0) return;
+    if (!stillCurrent() || fresh.length === 0) return;
     const freshById = new Map<string, any>(fresh.map((m: any) => [m.id, m]));
     // 再取得した範囲の最古（＝再検証の下限）。
     const oldestFresh = fresh.reduce((a: any, b: any) => (cmpMsg(a, b) <= 0 ? a : b));
@@ -679,22 +799,27 @@ export default function DMChatPage() {
     if (!otherId || older.length === 0 || latest.length === 0) return;
     if (!opts?.force && Date.now() - lastOlderCallRefreshRef.current < 30000) return;
     lastOlderCallRefreshRef.current = Date.now();
+    // 2026-12-13 1341 #7: 開始時の相手を捕捉し、切替後は書かない。
+    const targetOtherId = otherId;
+    const stillCurrent = () => currentOtherIdRef.current === targetOtherId;
     const cmpCall = (a: any, b: any) => {
       const d = new Date(a.startedAt).getTime() - new Date(b.startedAt).getTime();
       return d !== 0 ? d : (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
     };
     const latestOldest = latest.reduce((a: any, b: any) => (cmpCall(a, b) <= 0 ? a : b));
-    const knownIds = new Set<string>(older.map((c: any) => c.id));
     const oldestLoaded = older.reduce((a: any, b: any) => (cmpCall(a, b) <= 0 ? a : b));
     const oldestLoadedId = oldestLoaded.id;
     let cursor = { id: latestOldest.id, startedAt: latestOldest.startedAt };
     const fresh: any[] = [];
     try {
       for (let page = 0; page < 20; page++) {
-        const batch = await fetcher(`/api/dm/${otherId}/call?before=${encodeURIComponent(cursor.startedAt)}&beforeId=${encodeURIComponent(cursor.id)}`);
+        const batch = await fetcher(`/api/dm/${targetOtherId}/call?before=${encodeURIComponent(cursor.startedAt)}&beforeId=${encodeURIComponent(cursor.id)}`);
+        if (!stillCurrent()) return;
         if (!Array.isArray(batch) || batch.length === 0) break;
         fresh.push(...batch);
-        if (batch.some((c: any) => c.id === oldestLoadedId) || batch.some((c: any) => knownIds.has(c.id))) break;
+        // #29: メッセージ側と同じく、既知 ID を含む最初のバッチで
+        // 打ち切らず読み込み済みの最古まで辿る。
+        if (batch.some((c: any) => c.id === oldestLoadedId)) break;
         if (batch.length < 30) break;
         const lastBatch = batch[batch.length - 1];
         cursor = { id: lastBatch.id, startedAt: lastBatch.startedAt };
@@ -702,7 +827,7 @@ export default function DMChatPage() {
     } catch {
       return;
     }
-    if (fresh.length === 0) return;
+    if (!stillCurrent() || fresh.length === 0) return;
     const freshById = new Map<string, any>(fresh.map((c: any) => [c.id, c]));
     const oldestFresh = fresh.reduce((a: any, b: any) => (cmpCall(a, b) <= 0 ? a : b));
     setOlderCallLogs((prev: any[]) => {
@@ -873,6 +998,10 @@ export default function DMChatPage() {
     const onReaction = (data: any) => {
       mutate((prev: any[] = []) => applyDmReaction(prev, data), { revalidate: false });
       setOlderMessages((prev) => applyDmReaction(prev, data));
+      // 2026-12-13 連続スイープ 2141 #23: 検索結果 state にも差分を
+      // 適用する (従来は編集・削除・期限切れに追随しなかった)。
+      setSearchResults((prev) => applyDmReaction(prev, data));
+      setSearchExtra((prev) => applyDmReaction(prev, data));
     };
     // 相手がメッセージを編集・削除したら、自分の画面にも即時反映する。
     // (最新 50 件だけでなく、読み込んだ過去分 olderMessages 側も差し替える)
@@ -881,6 +1010,9 @@ export default function DMChatPage() {
       if (!((msg.senderId === meId && msg.receiverId === otherId) || (msg.senderId === otherId && msg.receiverId === meId))) return;
       mutate((prev: any[] = []) => (Array.isArray(prev) ? prev.map((m) => (m.id === msg.id ? { ...m, ...msg } : m)) : prev), { revalidate: false });
       setOlderMessages((prev) => prev.map((m) => (m.id === msg.id ? { ...m, ...msg } : m)));
+      // #23: 検索結果の本文も編集に追随させる。
+      setSearchResults((prev) => prev.map((m) => (m.id === msg.id ? { ...m, ...msg } : m)));
+      setSearchExtra((prev) => prev.map((m) => (m.id === msg.id ? { ...m, ...msg } : m)));
     };
     const onDeleted = ({ id, senderId, receiverId }: any) => {
       if (!id) return;
@@ -889,6 +1021,9 @@ export default function DMChatPage() {
       // いた返信の replyTo も墓石に差し替える（再取得まで古い引用が残らない）。
       mutate((prev: any[] = []) => (Array.isArray(prev) ? applyReplyTombstone(prev.filter((m) => m.id !== id), id) : prev), { revalidate: false });
       setOlderMessages((prev) => applyReplyTombstone(prev.filter((m) => m.id !== id), id));
+      // #23: 削除された行は検索結果からも除く。
+      setSearchResults((prev) => prev.filter((m) => m.id !== id));
+      setSearchExtra((prev) => prev.filter((m) => m.id !== id));
     };
     const onTyping = ({ from, active }: any) => {
       if (from === otherId) {
@@ -900,10 +1035,12 @@ export default function DMChatPage() {
           return;
         }
         setTyping(true);
-        // 古いタイマーを消してから 2 秒後に消す。消さないと、相手がまだ
-        // 入力中なのに古いタイマーで表示が消えてしまう。
+        // 古いタイマーを消してから消す。消さないと、相手がまだ入力中なのに
+        // 古いタイマーで表示が消えてしまう。
+        // 2026-12-13 日次 低優先a: 送信側は >2000ms 間隔で送るため消去が
+        // 2000ms だと毎回一瞬消えて点滅した。グループと同じ 4000ms にする。
         if (typingTimerRef.current) clearTimeout(typingTimerRef.current);
-        typingTimerRef.current = setTimeout(() => setTyping(false), 2000);
+        typingTimerRef.current = setTimeout(() => setTyping(false), 4000);
       }
     };
     // 2026-11-26 0541 #8: ソケット再接続時に読み込み済みの古い履歴も再検証
@@ -913,7 +1050,23 @@ export default function DMChatPage() {
     // dm:<pair> 部屋から外れたままになり、dm:new／edited／deleted／
     // reaction／typing 等のライブ更新が一切届かなくなる。
     const onReconnect = () => { if (s.connected) s.emit("join:dm", { a: meId, b: otherId }); void refreshOlderMessages(); };
+    // 2026-12-13 連続スイープ 0541 #29: join:dm のレート制限 (10回/分) に
+    // 当たると従来は無言で部屋参加が落ちライブ更新が止まった。サーバーが
+    // room:denied (rate-limited) を返すようになったため、少し待って再参加する。
+    let joinRetryTimer: ReturnType<typeof setTimeout> | null = null;
+    let joinRetries = 0;
+    const onRoomDenied = (data: any) => {
+      if (data?.type !== "dm" || data?.reason !== "rate-limited") return;
+      if (data.id !== [meId, otherId].sort().join(":")) return;
+      if (joinRetries >= 5 || joinRetryTimer) return;
+      joinRetries += 1;
+      joinRetryTimer = setTimeout(() => {
+        joinRetryTimer = null;
+        if (s.connected) s.emit("join:dm", { a: meId, b: otherId });
+      }, 7000);
+    };
     s.on("connect", onReconnect);
+    s.on("room:denied", onRoomDenied);
     s.on("dm:new", onNew);
     s.on("dm:reaction", onReaction);
     s.on("dm:edited", onEdited);
@@ -926,7 +1079,9 @@ export default function DMChatPage() {
         s.emit("dm:typing", { from: meId, to: otherId, active: false });
       }
       dmTypingActiveRef.current = false;
+      if (joinRetryTimer) clearTimeout(joinRetryTimer);
       s.off("connect", onReconnect);
+      s.off("room:denied", onRoomDenied);
       s.off("dm:new", onNew);
       s.off("dm:reaction", onReaction);
       s.off("dm:edited", onEdited);
@@ -1017,10 +1172,19 @@ export default function DMChatPage() {
   useEffect(() => {
     if (!otherId) return;
     const onDmRead = (e: any) => {
-      const { readerId } = e.detail || {};
+      const { readerId, readAt } = e.detail || {};
       if (readerId !== otherId) return;
-      mutate((prev: any[] = []) => (Array.isArray(prev) ? prev.map((m) => (m.senderId === meId ? { ...m, read: true } : m)) : prev), { revalidate: false });
-      setOlderMessages((prev) => prev.map((m: any) => (m.senderId === meId ? { ...m, read: true } : m)));
+      // 2026-12-13 連続スイープ 0541 #29: readAt 以前に送った分だけ
+      // 既読化する。従来は全メッセージを無条件に既読化し、既読化と
+      // 競合して届いた未読のはずの新着にも「既読」が付いた。
+      // readAt が読めない場合は誤表示を避けて何もせず、30 秒
+      // ポーリングの再取得に任せる。
+      const readAtMs = readAt ? new Date(readAt).getTime() : NaN;
+      if (!Number.isFinite(readAtMs)) return;
+      const markReadUpTo = (m: any) =>
+        m.senderId === meId && !m.read && new Date(m.createdAt).getTime() <= readAtMs ? { ...m, read: true } : m;
+      mutate((prev: any[] = []) => (Array.isArray(prev) ? prev.map(markReadUpTo) : prev), { revalidate: false });
+      setOlderMessages((prev) => prev.map(markReadUpTo));
     };
     window.addEventListener("app:dm-read", onDmRead);
     return () => window.removeEventListener("app:dm-read", onDmRead);
@@ -1069,6 +1233,12 @@ export default function DMChatPage() {
     // 2026-11-29 2141 #12: 存在しない相手への送信はしない（コンポーザー側でも
     // 無効化しているが二重の防壁）。
     if (userNotFound) return;
+    // 2026-12-13 連続スイープ 0541 #11: アップロード飛行中は送らない
+    // (送信ボタン無効化だけでは Enter 送信を止められない)。
+    if (uploadingImages) {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "アップロード中です。完了後に送信してください", kind: "discord" } }));
+      return;
+    }
     if (!text.trim() && images.length === 0) return;
     if (sendingRef.current) return;
     sendingRef.current = true;
@@ -1076,6 +1246,7 @@ export default function DMChatPage() {
     // 本文・添付・返信先を成功時クリアで消さないため、送信時点の
     // 内容を控えておく。
     const sentText = text;
+    const sentOtherId = otherId;
     const sentImages = images;
     const sentReplyToId = replyTo?.id ?? null;
     const finalText = runChatCommand(text) ?? text;
@@ -1103,17 +1274,25 @@ export default function DMChatPage() {
       });
       const msg = await res.json().catch(() => ({}));
       if (res.ok) {
+        // 送信済みの下書きは保存分からも消す (往復中に切替していた
+        // 場合、戻ったときに送信済み本文が復元されないように)。
+        if (sentOtherId) draftsRef.current.delete(sentOtherId);
         // 送信時点から変わっていないものだけクリアする（往復中に
-        // 打ち始めた次の本文・追加した添付は残す）。
-        setText((prev) => (prev === sentText ? "" : prev));
-        setImages((prev) =>
-          prev.length === sentImages.length && prev.every((u, i) => u === sentImages[i]) ? [] : prev
-        );
+        // 打ち始めた次の本文・追加した添付は残す）。往復中に会話を
+        // 切り替えていたら切替先の入力・添付・返信先は触らない。
+        if (currentOtherIdRef.current === sentOtherId) {
+          setText((prev) => (prev === sentText ? "" : prev));
+          setImages((prev) =>
+            prev.length === sentImages.length && prev.every((u, i) => u === sentImages[i]) ? [] : prev
+          );
+        }
         // 2026-11-24 1341 #5: 送信世代を進める。送信前に録音を開始し、送信後に
         // アップロードが完了したボイスは、古い世代として onRecorded を破棄する
         // (VoiceMessageRecorder 側で世代を比較する)。
         sendGenerationRef.current += 1;
-        setReplyTo((prev) => ((prev?.id ?? null) === sentReplyToId ? null : prev));
+        if (currentOtherIdRef.current === sentOtherId) {
+          setReplyTo((prev) => ((prev?.id ?? null) === sentReplyToId ? null : prev));
+        }
         // 2026-11-23 RT-P1-4: 送信したら入力中表示を即消す。
         if (dmTypingActiveRef.current) {
           dmTypingActiveRef.current = false;
@@ -1158,7 +1337,7 @@ export default function DMChatPage() {
   };
 
   const saveEdit = async () => {
-    if (!editingId) return;
+    if (!editingId || savingEditRef.current) return;
     // 2026-11-23 2141 #8: 空のまま保存すると API が 400「内容が空です」で
     // 弾くのに、従来は汎用トーストだけで何が悪いか分からなかった。
     // 空なら送らずに理由を出し、400 の文言もそのまま表示する。
@@ -1175,22 +1354,29 @@ export default function DMChatPage() {
     const notifyEditFailed = (message?: string) => {
       window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: message || "メッセージの編集に失敗しました", kind: "discord" } }));
     };
+    const targetId = editingId;
+    savingEditRef.current = true;
+    setSavingEdit(true);
     try {
-      const res = await fetch(`/api/dm/messages/${editingId}`, {
+      const res = await fetch(`/api/dm/messages/${targetId}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ content: editText }),
       });
       if (res.ok) {
-        setEditingId(null);
+        // 往復中に別の編集を開いていたらそちらは閉じない。
+        setEditingId((prev) => (prev === targetId ? null : prev));
         mutate();
         // 2026-11-27 1341 #6 (B班): 古い履歴側も同じ編集で更新する。
         // 従来は最新 50 件の SWR だけだったため、ソケット断中は古い
         // メッセージの編集が画面に反映されなかった。PATCH の返り（更新後
         // の表示内容）で olderMessages 側も差し替える（onEdited と同じ形）。
         const data = await res.json().catch(() => ({}));
-        if ((data as any)?.id) {
+        if ((data as any)?.id && (data as any)?.receiverId === currentOtherIdRef.current) {
           setOlderMessages((prev) => prev.map((m) => (m.id === (data as any).id ? { ...m, ...(data as any) } : m)));
+          // #23: 自分の編集も検索結果へ反映する。
+          setSearchResults((prev) => prev.map((m) => (m.id === (data as any).id ? { ...m, ...(data as any) } : m)));
+          setSearchExtra((prev) => prev.map((m) => (m.id === (data as any).id ? { ...m, ...(data as any) } : m)));
         }
       } else {
         const data = await res.json().catch(() => ({}));
@@ -1198,6 +1384,9 @@ export default function DMChatPage() {
       }
     } catch {
       notifyEditFailed();
+    } finally {
+      savingEditRef.current = false;
+      setSavingEdit(false);
     }
   };
 
@@ -1227,6 +1416,9 @@ export default function DMChatPage() {
         // 2026-11-27 1341 #6 (B班): 古い履歴側も同じ削除で更新する
         // （onDeleted と同じ形。ソケット断中でも画面から消える）。
         setOlderMessages((prev) => applyReplyTombstone(prev.filter((m) => m.id !== msgId), msgId));
+        // #23: 自分の削除も検索結果から除く。
+        setSearchResults((prev) => prev.filter((m) => m.id !== msgId));
+        setSearchExtra((prev) => prev.filter((m) => m.id !== msgId));
       }
       else notifyDeleteFailed();
     } catch {
@@ -1253,10 +1445,16 @@ export default function DMChatPage() {
         // は冪等なのでソケット経由の二重適用でも同じ結果になる）。
         mutate((prev: any[] = []) => applyDmReaction(prev, data), { revalidate: false });
         setOlderMessages((prev) => applyDmReaction(prev, data));
+        setSearchResults((prev) => applyDmReaction(prev, data));
+        setSearchExtra((prev) => applyDmReaction(prev, data));
       } else {
         // 失敗時も無言にしない (チャンネル側の react() と同じ方式)。
         window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: (data as any)?.error || "リアクションに失敗しました。", kind: "discord" } }));
       }
+    } catch {
+      // 2026-12-13 連続スイープ 0541 #29: 通信失敗も無言にしない
+      // (従来は catch が無く未処理 rejection になっていた)。
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "リアクションに失敗しました。", kind: "discord" } }));
     } finally {
       reactingRef.current.delete(key);
     }
@@ -1282,27 +1480,39 @@ export default function DMChatPage() {
     };
     if (scrollToTarget()) return;
     if (jumpFetchingRef.current) return;
+    // 2026-12-13 1341 #7: 取得中に会話を切り替えたら、前の相手の
+    // around 窓を切替先へ書かず、トースト・スクロールも出さない。
+    const targetOtherId = otherId;
+    const stillCurrent = () => currentOtherIdRef.current === targetOtherId;
     jumpFetchingRef.current = true;
     // 2026-11-24 0541 #4: 対象が無い・読み込めないときに無言で return
     // すると「何も起きない」ように見える。期限切れ・削除済みの返信元は
     // around が [] を返すため、理由をトーストで出す (グループ版 2141 #13 と同じ)。
     const notifyJumpFailed = (text: string) => {
+      if (!stillCurrent()) return;
       window.dispatchEvent(new CustomEvent("app:toast", { detail: { text, kind: "discord" } }));
     };
     try {
-      const res = await fetch(`/api/dm/${otherId}?around=${encodeURIComponent(replyId)}`);
+      const res = await fetch(`/api/dm/${targetOtherId}?around=${encodeURIComponent(replyId)}`);
+      if (!stillCurrent()) return;
       if (!res.ok) {
         notifyJumpFailed("返信元のメッセージを読み込めませんでした");
         return;
       }
       const around = await res.json().catch(() => []);
+      if (!stillCurrent()) return;
       if (!Array.isArray(around) || around.length === 0 || !around.some((m: any) => m.id === replyId)) {
         notifyJumpFailed("返信元のメッセージが見つかりませんでした");
         return;
       }
       setOlderMessages((prev: any[]) => {
-        const seen = new Set<string>();
-        const all = [...prev, ...around].filter((m: any) => (seen.has(m.id) ? false : (seen.add(m.id), true)));
+        // 2026-12-13 連続スイープ 0541 #29: 重なった行は around の
+        // 新しいコピーを優先する (従来は古いコピーが優先され、
+        // 編集・削除が反映されなかった)。
+        const byId = new Map<string, any>();
+        for (const m of prev) byId.set(m.id, m);
+        for (const m of around) byId.set(m.id, m);
+        const all = Array.from(byId.values());
         all.sort((a: any, b: any) => {
           const d = new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
           return d !== 0 ? d : (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
@@ -1323,8 +1533,8 @@ export default function DMChatPage() {
           void fillHistoryGap({ id: latestOldest.id, createdAt: latestOldest.createdAt }, knownIds);
         }
       }
-      // 描画を待ってからスクロールする。
-      requestAnimationFrame(() => requestAnimationFrame(() => { scrollToTarget(); }));
+      // 描画を待ってからスクロールする (切替後は切替先を動かさない)。
+      requestAnimationFrame(() => requestAnimationFrame(() => { if (stillCurrent()) scrollToTarget(); }));
     } catch {
       notifyJumpFailed("返信元のメッセージを読み込めませんでした");
     } finally {
@@ -1387,10 +1597,25 @@ export default function DMChatPage() {
     const seen = new Set<string>();
     const out: any[] = [];
     for (const m of [...searchResults, ...searchExtra]) {
+      // #23: 期限切れは検索結果の描画からも外す (履歴描画と同じ)。
+      if (isExpired(m)) continue;
       if (!seen.has(m.id)) { seen.add(m.id); out.push(m); }
     }
     return out;
-  }, [searchResults, searchExtra]);
+  }, [searchResults, searchExtra, isExpired]);
+  // #23: 検索結果だけにある消えるメッセージも期限で消えるよう、
+  // 次の期限までのタイマーを別に張る (履歴側の nextExpiryMs は
+  // 検索 state 宣言より前にあるため含められない)。
+  useEffect(() => {
+    let next = Infinity;
+    for (const m of [...searchResults, ...searchExtra]) {
+      const t = m?.expiresAt ? new Date(m.expiresAt).getTime() : NaN;
+      if (Number.isFinite(t) && t > nowMs && t < next) next = t;
+    }
+    if (next === Infinity) return;
+    const t = window.setTimeout(() => setNowMs(Date.now()), Math.max(0, next - Date.now()));
+    return () => window.clearTimeout(t);
+  }, [searchResults, searchExtra, nowMs]);
   const loadMoreSearch = useCallback(async () => {
     if (searchLoadingMore || !searchHasMore) return;
     // 2026-12-11 連続スイープ 2141 #2: 0件の窓でも「さらに表示」を許可する。
@@ -1519,6 +1744,10 @@ export default function DMChatPage() {
       // data.callId は API 側で生成された DMCallLog の id。ここで生成済みなので
       // GlobalCallManager 側では新たに作成させず、この id をそのまま使わせる。
       startOutgoingCall(otherId, partnerName, effectiveVideo, meId, meName, data.callId);
+    } catch {
+      // 2026-12-13 連続スイープ 0541 #29: 通信失敗も無言にしない
+      // (従来は catch が無く未処理 rejection になっていた)。
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "通話を開始できませんでした", kind: "discord" } }));
     } finally {
       callingRef.current = false;
     }
@@ -1544,17 +1773,20 @@ export default function DMChatPage() {
   // 承認前の会話 (自分宛ての pending 申請あり) は履歴を描画しない
   // (API 側も 403 を返す。SWR の古いキャッシュが残っていても表示しないための二重の防壁)。
   const allMessages = useMemo(() => {
-    if (isIncomingPending) return [];
+    // 2026-12-13 1341 #26: ブロック・却下・取消で履歴GETが403になったら、
+    // 読み込み済みの古い履歴だけ表示し続けない (通話ログ側と同じ抑制)。
+    if (isIncomingPending || messagesBlocked) return [];
     // 2026-11-22 05:41 #1: 取得後に期限を迎えたものも描画から外す。
     const live = (list: any[]) => list.filter((m) => !isExpired(m));
     if (!olderMessages.length) return live(safeMessages);
-    const seen = new Set<string>();
-    const out: any[] = [];
-    for (const m of [...olderMessages, ...safeMessages]) {
-      if (!seen.has(m.id) && !isExpired(m)) { seen.add(m.id); out.push(m); }
-    }
-    return out;
-  }, [olderMessages, safeMessages, isIncomingPending, isExpired]);
+    // 2026-12-13 連続スイープ 0541 #29: 窓が滑って重なった行は
+    // 最新 50 件側の新しいコピーを優先する (Map の上書きは
+    // 挿入位置を変えないため時系列順は保たれる)。
+    const byId = new Map<string, any>();
+    for (const m of olderMessages) if (!isExpired(m)) byId.set(m.id, m);
+    for (const m of safeMessages) if (!isExpired(m)) byId.set(m.id, m);
+    return Array.from(byId.values());
+  }, [olderMessages, safeMessages, isIncomingPending, messagesBlocked, isExpired]);
 
   // 2026-11-26 0541 #6 [Low]: 未読 50 件超のとき「新着メッセージ」区切りが
   // ずれる問題の補正。最初の取得は最新 50 件だけから firstUnreadId を取る
@@ -1596,11 +1828,13 @@ export default function DMChatPage() {
     // 2026-12-10 連続スイープ 0541 #1: SWR の窓スライドで最新 30 件と
     // olderCallLogs が重なることがあるため id で重複除去する（重なった
     // 行が二重に描画されていた）。
-    const seenCallIds = new Set<string>();
-    const allCallLogs = [...olderCallLogs, ...(Array.isArray(callLogs) ? callLogs : [])].filter((c: any) => (seenCallIds.has(c.id) ? false : (seenCallIds.add(c.id), true)));
+    const callById = new Map<string, any>();
+    for (const c of olderCallLogs) callById.set(c.id, c);
+    for (const c of Array.isArray(callLogs) ? callLogs : []) callById.set(c.id, c);
+    const allCallLogs = Array.from(callById.values());
     const callItems = isIncomingPending || messagesBlocked ? [] : allCallLogs.map((c: any) => ({ type: "call" as const, id: `call-${c.id}`, time: c.startedAt, data: c }));
     return [...msgItems, ...callItems].sort((a, b) => new Date(a.time).getTime() - new Date(b.time).getTime());
-  }, [allMessages, callLogs, isIncomingPending, messagesBlocked]);
+  }, [allMessages, callLogs, olderCallLogs, isIncomingPending, messagesBlocked]);
 
   let lastReadMineId: string | null = null;
   allMessages.forEach((m: any) => {
@@ -1777,7 +2011,7 @@ export default function DMChatPage() {
             <Search size={16} className="text-muted shrink-0" />
             <input
               className="input flex-1"
-              placeholder="会話内を検索（from:名前 / has:画像・ボイス / since:日付 でも絞れます）"
+              placeholder={'会話内を検索（from:名前 / 空白入りは from:"名前 苗字" / has:画像・ボイス / since:日付）'}
               value={searchQ}
               onChange={(e) => setSearchQ(e.target.value)}
               autoFocus
@@ -1819,7 +2053,11 @@ export default function DMChatPage() {
               {/* 2026-12-09 日次 #4: 50件で打ち切られることを伝え、「さらに表示」で古い一致へ辿る。 */}
               {searchHasMore && (
                 <div className="pt-1">
-                  <div className="text-xs text-muted px-2 pb-1">50件で切れています</div>
+                  {/* 2026-12-13 1341 #28: hasMore は検索窓500件が満杯でも
+                      true になるため、表示済みが50件のときだけ出す。 */}
+                  {searchList.length >= 50 && (
+                    <div className="text-xs text-muted px-2 pb-1">50件で切れています</div>
+                  )}
                   <button type="button" className="btn-ghost border border-app text-xs w-full py-1.5 rounded-lg" onClick={() => void loadMoreSearch()} disabled={searchLoadingMore}>
                     {searchLoadingMore ? "読み込み中…" : "さらに表示"}
                   </button>
@@ -1854,6 +2092,13 @@ export default function DMChatPage() {
             承認待ちです。{partnerUser?.displayName || "相手"} が承認するまで、相手にメッセージは表示されません。
           </span>
           <button type="button" className="btn-ghost border border-app text-sm shrink-0" onClick={() => void cancelRequest()}>取り消す</button>
+        </div>
+      )}
+      {(isOutgoingCancelled || isOutgoingDeclined) && (
+        <div className="px-4 py-2 border-b border-app bg-tertiary/40 text-sm text-muted">
+          {isOutgoingCancelled
+            ? "メッセージ申請を取り消したため、しばらくの間は送信しても相手に表示されません。期間が過ぎてから送信すると再び申請になります。"
+            : "メッセージ申請が却下されたため、しばらくの間は送信しても相手に表示されません。期間が過ぎてから送信すると再び申請になります。"}
         </div>
       )}
 
@@ -2029,6 +2274,8 @@ export default function DMChatPage() {
                               value={editText}
                               onChange={(e) => setEditText(e.target.value)}
                               onKeyDown={(e) => {
+                                // 2026-12-13 日次 #3: IME 変換確定の Enter で保存しない。
+                                if (e.nativeEvent.isComposing) return;
                                 if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); saveEdit(); }
                                 if (e.key === "Escape") setEditingId(null);
                               }}
@@ -2037,7 +2284,7 @@ export default function DMChatPage() {
                             <div className="flex items-center justify-between gap-2 mt-1">
                               <span className="text-[11px] text-white/60">{editText.trim().length > 0 ? `${editText.trim().length}/2000字` : "Enterで保存・Shift+Enterで改行"}</span>
                               <span className="flex items-center gap-1">
-                                <button onClick={saveEdit} disabled={!editText.trim()} title={editText.trim() ? "保存" : "メッセージが空です"} className="text-white disabled:opacity-40"><Check size={16} /></button>
+                                <button onClick={saveEdit} disabled={!editText.trim() || savingEdit} title={editText.trim() ? "保存" : "メッセージが空です"} className="text-white disabled:opacity-40"><Check size={16} /></button>
                                 <button onClick={() => setEditingId(null)} className="text-white/80"><X size={16} /></button>
                               </span>
                             </div>
@@ -2051,13 +2298,13 @@ export default function DMChatPage() {
                                 <MentionText content={m.content} edited={!!m.editedAt} />
                               </div>
                             )}
-                            <AttachmentGrid urls={imageUrls} maxSize={220} />
+                            <AttachmentGrid urls={imageUrls} maxSize={220} protectedMode={screenshotProtection} watermarkText={watermarkText} />
                             {!startsBlock && (
                               <div className="discord-message-foot">
                                 <span title={new Date(m.createdAt).toLocaleString("ja-JP")}>{formatClockTime(m.createdAt)}</span>
                               </div>
                             )}
-                            <ReactionBar reactions={reactions} onToggle={(emoji) => react(m.id, emoji)} />
+                            <ReactionBar reactions={reactions} onToggle={(emoji) => react(m.id, emoji)} dmMessageId={m.id} />
                           </>
                         )}
                       </div>
@@ -2118,12 +2365,12 @@ export default function DMChatPage() {
         )}
         {images.length > 0 && (
           <div className="chat-composer-attachments">
-            <ImageUploadButton images={images} setImages={setImages} folder="dm" />
+            <ImageUploadButton key={otherId} images={images} setImages={guardedSetImages} folder="dm" onUploadingChange={handleUploadingChange} />
           </div>
         )}
         {showGif && <GifPicker onSelect={addGif} onClose={() => setShowGif(false)} />}
         <div className="chat-composer-row">
-          {images.length === 0 && <ImageUploadButton images={images} setImages={setImages} folder="dm" />}
+          {images.length === 0 && <ImageUploadButton key={otherId} images={images} setImages={guardedSetImages} folder="dm" onUploadingChange={handleUploadingChange} />}
           <MentionInput
             className="chat-composer-input"
             placeholder={`@${partnerUser?.username || "相手"} にメッセージを送信`}
@@ -2161,7 +2408,7 @@ export default function DMChatPage() {
             <span className="text-[11px] font-extrabold leading-none">GIF</span>
           </button>
           <VoiceMessageRecorder folder="dm" disabled={images.length >= 4} generationRef={sendGenerationRef} resetKey={otherId} onRecorded={addRecorded} />
-          <button className="chat-composer-send shrink-0" onClick={send} disabled={!text.trim() && images.length === 0} aria-label="送信"><Send size={16} /></button>
+          <button className="chat-composer-send shrink-0" onClick={send} disabled={uploadingImages || (!text.trim() && images.length === 0)} aria-label="送信"><Send size={16} /></button>
         </div>
         {/* 2026-12-09 日次 #6: 残り字数カウンター（入力があるときだけ表示）。 */}
         {text.trim().length > 0 && (

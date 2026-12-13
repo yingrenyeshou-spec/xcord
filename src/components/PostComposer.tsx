@@ -62,7 +62,12 @@ type QuoteTarget = {
 };
 
 // スレッド追加分（2件目以降）の1件。
+// 2026-12-13 連続スイープ 1941 #4/#14: index ではなく安定 ID で同一性を
+// 追う (送信中・アップロード中に追加分を消す／足すと index がずれ、
+// 別の追加分に画像が付いたり送信済み分と取り違えたりしていた)。
+// ID はクライアント内のみ (下書き保存時はサーバー sanitize で落ちる)。
 type ExtraPost = {
+  id: string;
   content: string;
   images: string[];
   attachmentMeta: AttachmentMeta[];
@@ -73,6 +78,11 @@ type ExtraPost = {
 // 既存メタには alt を混ぜ、メタの無い URL (GIF・メタなし復元画像) で alt が
 // 入力されているものには { url, kind, alt } のメタを合成する。従来は既存
 // メタへ混ぜるだけだったため、GIF の alt が無言で落ちていた。
+const newExtraId = (): string =>
+  typeof crypto !== "undefined" && "randomUUID" in crypto
+    ? crypto.randomUUID()
+    : `ex-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+
 const buildAttachmentMetaWithAlt = (
   imgs: string[],
   metas: AttachmentMeta[],
@@ -106,6 +116,7 @@ export default function PostComposer({
   maxVisibility,
   compact = false,
   autoFocus = false,
+  registerFlushDraft,
 }: {
   // 2026-12-06 日次 #11: 第2引数でスレッド追加の部分失敗を伝える。
   // 失敗時はモーダル版コンポーザーが閉じずに残りを再試行できるようにする。
@@ -117,9 +128,18 @@ export default function PostComposer({
   maxVisibility?: Visibility;
   compact?: boolean;
   autoFocus?: boolean;
+  // 2026-12-13 日次 #11: モーダルを閉じる前に自動下書きを即時保存する
+  // ための関数を親へ登録する (true=保存済み/入力なし、false=保存不可)。
+  registerFlushDraft?: (fn: (() => Promise<boolean>) | null) => void;
 }) {
   const { data: session } = useSession();
   const { data: me } = useSWR(session?.user ? "/api/me" : null, fetcher);
+  // 2026-12-13 連続スイープ 1941 #6: アカウント下書きのキャッシュを
+  // アカウント別に引くための userId (セッション由来)。
+  const userId: string | null = session?.user?.id ?? null;
+  // 公開範囲・返信制限・センシティブを手で変えたら、アカウント下書きの
+  // 非同期復元で上書きしないための印。
+  const settingsTouchedRef = useRef(false);
 
   const [content, setContent] = useState("");
   const [images, setImages] = useState<string[]>([]);
@@ -189,21 +209,35 @@ export default function PostComposer({
   const [consumeDraftId, setConsumeDraftId] = useState<string | null>(null);
   const [quoteDraft, setQuoteDraft] = useState<QuoteTarget | null>(quote ?? null);
   const activeQuote = quoteDraft;
+  // 2026-12-13 連続スイープ 0341 #12: 下書き復元時の引用取得 (非同期) が
+  // 終わるまで投稿・予約・手動保存を無効化するためのフラグと世代番号
+  // (復元を続けて行ったとき、遅れた前回の取得結果で上書きしないため)。
+  const [quoteRestoring, setQuoteRestoring] = useState(false);
+  const quoteRestoreGenRef = useRef(0);
   const autoDraftIdRef = useRef<string | null>(null);
   const lastSavedRef = useRef<string>("");
   // 2026-11-23 1141 #7: 自動下書きのタイマー／世代管理。投稿成功時に
   // タイマーを破棄し世代を進めることで、投稿済み内容が下書きとして復活しないようにする。
   const autoDraftTimerRef = useRef<number | null>(null);
   const draftGenRef = useRef(0);
+  // 2026-12-13 連続スイープ 1941 #4: 送信成功した内容の下書きスナップ
+  // ショット。送信中に打った分を含む自動保存が世代不一致で来たとき、
+  // 投稿済み内容そのものなら行を消し、追記分を含むなら行を残す判定用。
+  const submittedDraftSnapshotRef = useRef<string | null>(null);
+  // 2026-12-13 日次 #23: 引用を×で外した直後は自動下書きを即時保存し、
+  // 下書き側の引用状態も消す (8秒待つと閉じたときに引用が復活する)。
+  const quoteRemovedRef = useRef(false);
   // 2026-11-24 1941 #14: 添付済みファイルの署名 (name+size+lastModified)
   // →URL の対応表。同じファイルを2回選ぶ／貼る重複添付を弾く。
   // ImageUploadButton と handlePastedFiles で共有する (URL は毎回変わるため
   // 比較に使えない)。添付を外したら対応する署名も消す (選び直せるように)。
   const mainSignatureMapRef = useRef<Map<string, string>>(new Map());
-  const extraSignatureMapsRef = useRef<Map<number, Map<string, string>>>(new Map());
-  const getExtraSignatureMap = (i: number): Map<string, string> => {
-    let m = extraSignatureMapsRef.current.get(i);
-    if (!m) { m = new Map(); extraSignatureMapsRef.current.set(i, m); }
+  // 2026-12-13 連続スイープ 1941 #14: 追加分の署名表は index でなく
+  // 追加分 ID で引く (削除で index がずれても表が追従する)。
+  const extraSignatureMapsRef = useRef<Map<string, Map<string, string>>>(new Map());
+  const getExtraSignatureMap = (extraId: string): Map<string, string> => {
+    let m = extraSignatureMapsRef.current.get(extraId);
+    if (!m) { m = new Map(); extraSignatureMapsRef.current.set(extraId, m); }
     return m;
   };
   const forgetUrlsFromMap = (map: Map<string, string>, urls: string[]) => {
@@ -211,14 +245,9 @@ export default function PostComposer({
       if (urls.includes(url)) map.delete(sig);
     }
   };
-  // 追加分を1件消す・送信後に残りを詰めるとき、添付署名表の index も追従させる。
-  const reindexExtraSignatureMaps = (removedIndex: number) => {
-    const next = new Map<number, Map<string, string>>();
-    for (const [k, v] of extraSignatureMapsRef.current.entries()) {
-      if (k < removedIndex) next.set(k, v);
-      else if (k > removedIndex) next.set(k - 1, v);
-    }
-    extraSignatureMapsRef.current = next;
+  // 追加分を消すとき、その追加分の添付署名表も一緒に消す。
+  const forgetExtraSignatureMap = (extraId: string) => {
+    extraSignatureMapsRef.current.delete(extraId);
   };
   const clearSignatureMaps = () => {
     mainSignatureMapRef.current.clear();
@@ -227,7 +256,10 @@ export default function PostComposer({
   // 2026-11-23 日次 #9: スレッド追加の途中失敗後、再試行で連鎖が切れないよう
   // 最後に成功した投稿 ID を保持する (次の送信で残りの追加分はここへの返信になる)。
   const [resumeThreadId, setResumeThreadId] = useState<string | null>(null);
-  const submittingRef = useRef(false);
+  // 2026-12-13 連続スイープ 1941 #33: 投稿と予約で共通の送信ロック。
+  // 従来は別々の ref + loading state 頼みで、同 tick の連打
+  // (予約確定直後の Ctrl+Enter 等) で通常投稿と予約が両方送れた。
+  const sendLockRef = useRef(false);
   // 2026-12-12 連続スイープ 1941 #5/#10: 全経路 (ボタン／ペースト／ドロップ、
   // メイン・追加分) で共有するアップロード進行中カウンタ。進行中は投稿・
   // 予約を無効化し (canSubmit／schedulePost)、別経路の添付開始も断る。
@@ -243,9 +275,6 @@ export default function PostComposer({
   };
   const handleMainUploadingChange = (uploading: boolean) => changeUploading(true, uploading ? 1 : -1);
   const handleExtraUploadingChange = (uploading: boolean) => changeUploading(false, uploading ? 1 : -1);
-  // 2026-11-20 11:41 連続スイープ #15: 予約送信の二重送信ガード用 ref。
-  // loading は state のため再描画前の連打を防げないので、submit と同じく ref でロックする。
-  const scheduleRef = useRef(false);
   // 日次 11-16 #2: 手動下書き保存の連打ガード (ref + ボタンの disabled)。
   const savingDraftRef = useRef(false);
   const [savingManualDraft, setSavingManualDraft] = useState(false);
@@ -281,29 +310,99 @@ export default function PostComposer({
     imagesRef.current = images;
   }, [images]);
 
+  // 2026-12-13 連続スイープ 1941 #4: 送信成功時のクリアで .mov 警告を
+  // 最新状態から判定し直すため、メタも ref で追う。
+  const attachmentMetaRef = useRef<AttachmentMeta[]>([]);
+  useEffect(() => {
+    attachmentMetaRef.current = attachmentMeta;
+  }, [attachmentMeta]);
+
+  // 2026-12-13 連続スイープ 1941 #4: 送信中に変更されたかを成功時に
+  // 判定するため、投票・引用・予約日時も ref で追う。
+  const pollRef = useRef<PollComposerValue | null>(null);
+  useEffect(() => {
+    pollRef.current = poll;
+  }, [poll]);
+  const quoteIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    quoteIdRef.current = activeQuote?.id ?? null;
+  }, [activeQuote?.id]);
+  const scheduleDateRef = useRef("");
+  useEffect(() => {
+    scheduleDateRef.current = scheduleDate;
+  }, [scheduleDate]);
+  const scheduleTimeRef = useRef("");
+  useEffect(() => {
+    scheduleTimeRef.current = scheduleTime;
+  }, [scheduleTime]);
+
   // 2026-11-26 アカウント同期 Team C: 開いた時にサーバーの下書きを復元する。
   // トップレベル投稿のみ。入力が空のときだけ復元し、既存の /api/drafts 経由の
   // 復元 (DraftsMenu) や入力中の内容を上書きしない。サーバー未実装・失敗時は
   // loadDraft が localStorage キャッシュを返す (無ければ何もしない)。
-  const accountDraftRestoredRef = useRef(false);
+  // 2026-12-13 連続スイープ 1941 #1/#6: 復元は userId が取れてから
+  // アカウントごとに1回だけ行い、本文と一緒に公開範囲・返信制限・
+  // センシティブも戻す (従来は本文のみで、設定が既定の public に
+  // 戻ったまま復元されていた)。入力中・設定を手で変えた後は上書きしない。
+  const accountDraftRestoredForRef = useRef<string | null>(null);
   useEffect(() => {
-    if (parentId || accountDraftRestoredRef.current) return;
-    accountDraftRestoredRef.current = true;
-    loadDraft()
+    if (parentId || !userId || accountDraftRestoredForRef.current === userId) return;
+    accountDraftRestoredForRef.current = userId;
+    loadDraft(userId)
       .then((draft) => {
-        if (draft && contentRef.current.trim() === "") setContent(draft);
+        // 本文が空の下書き (画像だけのリッチ下書き等) の設定はここでは
+        // 適用しない (本文とセットのときだけ戻す)。
+        if (!draft || !draft.content || contentRef.current.trim() !== "") return;
+        setContent(draft.content);
+        if (!settingsTouchedRef.current) {
+          if (draft.visibility && VISIBILITY_ORDER.includes(draft.visibility as Visibility)) {
+            setVisibility(draft.visibility as Visibility);
+          }
+          if (draft.replyPolicy && ["everyone", "following", "mentioned"].includes(draft.replyPolicy)) {
+            setReplyPolicy(draft.replyPolicy as ReplyPolicy);
+          }
+          if (typeof draft.isSensitive === "boolean") setIsSensitive(draft.isSensitive);
+        }
       })
       .catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [userId]);
 
   // 2026-11-26 アカウント同期 Team C: 入力時にアカウント下書きへデバウンス保存
   // (saveDraft 内で1秒デバウンス + キャッシュ即時更新。返信モードは対象外)。
   // 投稿成功で content が空になれば saveDraft("") がサーバー下書きも消す。
+  // 2026-12-13 連続スイープ 0341 #2: アカウント下書きは本文のみで、PUT は
+  // 行全体を本文のみの下書きに置き換える (account/draft route 参照)。
+  // そのため (a) マウント直後の空文字では送らない (ホームとモーダルが
+  // 同時マウントすると、空のモーダル側が既存下書きを消していた。
+  // 一度でも本文が入った後の空文字=削除・投稿完了は従来通り送る)、
+  // (b) 画像・投票・引用・スレッド追加分がある間は送らない (その間は
+  // リッチ自動保存が正で、本文のみ PUT が添付等を消してしまうため。
+  // 引用の復元取得中も同様)。
+  // 2026-12-13 連続スイープ 1941 #1: PUT には公開範囲・返信制限・
+  // センシティブも含める (従来は本文のみで、サーバー側で行全体が
+  // public/everyone/false に戻っていた)。設定だけの変更でも送る。
+  const accountDraftHadContentRef = useRef(false);
   useEffect(() => {
-    if (parentId) return;
-    saveDraft(content);
-  }, [content]);
+    if (parentId || !userId) return;
+    if (content) accountDraftHadContentRef.current = true;
+    if (content === "" && !accountDraftHadContentRef.current) return;
+    if (
+      quoteRestoring ||
+      images.length > 0 ||
+      poll ||
+      activeQuote?.id ||
+      extras.some((ex) => ex.content.trim() || ex.images.length > 0)
+    ) {
+      return;
+    }
+    saveDraft(userId, {
+      content,
+      visibility: effectiveVisibility,
+      replyPolicy,
+      isSensitive,
+    });
+  }, [content, quoteRestoring, images.length, poll, activeQuote?.id, extras, userId, effectiveVisibility, replyPolicy, isSensitive]);
 
   // 2026-11-23 日次 #11: 引用を付けるとセンシティブ切替は隠れるが設定値が
   // 残ったまま送られていたため、引用が付いた時点で false にリセットする。
@@ -425,6 +524,8 @@ export default function PostComposer({
     // 2026-12-12 連続スイープ 1941 #5: アップロード中は投稿ボタンを無効に
     // する理由を出す (完了前に投稿すると添付が次の入力欄に残っていた)。
     (uploadingCount > 0 ? "画像をアップロード中です。完了後に投稿できます" : null) ??
+    // 2026-12-13 連続スイープ 0341 #12: 引用の復元取得中は理由を出して無効化。
+    (quoteRestoring ? "引用元の投稿を読み込んでいます。完了後に投稿できます" : null) ??
     // 2026-12-09 連続スイープ 1941 #11: 投票の選択肢が 2 つ未満でも
     // pollValid でボタンが無効になるのに理由が出なかった (重複警告は
     // PollComposer 側にあるが、未入力の選択肢には何も出ない)。
@@ -449,6 +550,9 @@ export default function PostComposer({
     !loading &&
     // 2026-12-12 連続スイープ 1941 #5: アップロード進行中は投稿できない。
     uploadingCount === 0 &&
+    // 2026-12-13 連続スイープ 0341 #12: 引用の復元取得が終わるまでは
+    // 投稿できない (完了前に投稿すると引用なしで投稿されていた)。
+    !quoteRestoring &&
     // 2026-11-29 連続スイープ 1941 #7: 文字数はトリム後の長さで判定する
     // (サーバーは z.string().trim().max(500))。末尾の空白・改行が多い本文
     // (495字＋改行10個) はサーバーでは有効なため、クライアントでも通す。
@@ -548,7 +652,8 @@ export default function PostComposer({
     // 2026-11-24 1941 #14: 同じファイルを2回貼る／選ぶ重複を弾く。署名は
     // name+size+lastModified (URL は毎回変わるため比較に使えない)。
     // ボタン経路と署名表を共有するため、ボタンで付けたファイルもここで弾ける。
-    const sigMap = target ? getExtraSignatureMap(target.index) : mainSignatureMapRef.current;
+    const targetExtraId = target ? extras[target.index]?.id : undefined;
+    const sigMap = target ? getExtraSignatureMap(targetExtraId ?? "") : mainSignatureMapRef.current;
     const newFiles: File[] = [];
     const seenInBatch = new Set<string>();
     let dupCount = 0;
@@ -582,19 +687,20 @@ export default function PostComposer({
         // 2026-11-28 0341 #8: アップロード中に対象の追加分が削除されていたら、
         // 画像を無言で捨てずに知らせる (updateExtraWith は存在しない追加分に
         // 対して何もしないため、従来はアップロード済みの画像が消えていた)。
-        // 追加分の削除時は署名表も一緒に消える (reindexExtraSignatureMaps)
+        // 追加分の削除時は署名表も一緒に消える (forgetExtraSignatureMap)
         // ため、署名表の有無で対象の追加分の存否が分かる。手前の追加分が
-        // 削除されて index がずれていても、署名表は追従するため正しい
-        // 追加分に付く。extrasRef でも存在を二重確認する (送信済みで
-        // 追加分が空になった場合など、署名表だけでは分からないため)。
+        // 削除されて index がずれていても、ID で引くため正しい追加分に
+        // 付く。extrasRef でも存在を二重確認する (送信済みで追加分が
+        // 空になった場合など、署名表だけでは分からないため)。
         let targetIndex = target ? target.index : -1;
         if (target) {
           const found = Array.from(extraSignatureMapsRef.current.entries()).find(([, m]) => m === sigMap);
-          if (!found || !extrasRef.current[found[0]]) {
+          const idx = found ? extrasRef.current.findIndex((ex) => ex.id === found[0]) : -1;
+          if (!found || idx < 0) {
             window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "追加分が削除されたため画像を添付できませんでした", kind: "discord" } }));
             return;
           }
-          targetIndex = found[0];
+          targetIndex = idx;
         }
         // 2026-12-12 連続スイープ 0341 #4: 完了時の残り枠は ref の最新状態から
         // 計算する (開始時の slots は古いクロージャのため、GIF・ボタン経路で
@@ -637,18 +743,41 @@ export default function PostComposer({
     }
   };
 
+  // 2026-12-13 連続スイープ 1941 #16: スレッド部分失敗の再試行先
+  // (resumeThreadId) を追加分の先頭要素に載せて下書きへ保存する
+  // (サーバー側 sanitizeExtrasDraft が付け直して保持する)。リロード後に
+  // 下書き復元しても残り追加分をそのまま送信できるようにするため。
+  const buildExtrasDraftPayload = (exs: ExtraPost[], resume: string | null) =>
+    exs.map((ex, i) => (resume && i === 0 ? { ...ex, resumeThreadId: resume } : ex));
+
   // --------- 自動下書き ---------
   useEffect(() => {
     // 返信モードでは下書きを作らない。復元時に返信先 (parentId) が戻らず
     // トップレベルの投稿になってしまうため (restoreDraft は replyToId を戻さない)。
     if (parentId) return;
+    // 2026-12-13 連続スイープ 0341 #12: 引用の復元取得中は自動保存しない
+    // (引用なしの状態で保存され、復元元の自動下書きから引用が消えるため。
+    // 取得完了後に quote が入って effect が再実行され保存される)。
+    if (quoteRestoring) return;
     // 日次 11-16 #1: 自動下書きにも動画メタ・alt を含める (復元時に失われないように)。
     // 19:41 #4: 返信ポリシー・センシティブも含める (変更だけでも再保存されるように)。
     // 2026-11-19 03:41 連続スイープ D4: スレッド追加分 (extras) も含める。
     const hasExtras = extras.some((ex) => ex.content.trim() || ex.images.length > 0);
-    const snapshot = JSON.stringify({ content, images, visibility: effectiveVisibility, poll, quoteMode, quoteId: activeQuote?.id ?? null, parentId: parentId ?? null, attachmentMeta, altByUrl, replyPolicy, isSensitive, extras });
+    const snapshot = JSON.stringify({ content, images, visibility: effectiveVisibility, poll, quoteMode, quoteId: activeQuote?.id ?? null, parentId: parentId ?? null, attachmentMeta, altByUrl, replyPolicy, isSensitive, extras, resumeThreadId });
+    // 2026-12-13 日次 #23: 引用を外した直後の1回だけ即時保存する。
+    // 入力が引用だけだった場合は自動下書き行自体を消す (残すと復元時に
+    // 外したはずの引用が戻る)。
+    const quoteJustRemoved = quoteRemovedRef.current;
+    quoteRemovedRef.current = false;
+    if (!content.trim() && images.length === 0 && !poll && !activeQuote && !hasExtras) {
+      if (quoteJustRemoved && autoDraftIdRef.current) {
+        fetch(`/api/drafts/${autoDraftIdRef.current}`, { method: "DELETE" }).catch(() => {});
+        autoDraftIdRef.current = null;
+        lastSavedRef.current = "";
+      }
+      return;
+    }
     if (snapshot === lastSavedRef.current) return;
-    if (!content.trim() && images.length === 0 && !poll && !activeQuote && !hasExtras) return;
     // 2026-11-23 1141 #7: 投稿直後に自動下書きの送信が走ると、投稿済みの
     // 内容が下書きとして復活していた。タイマー ID と世代を記録し、投稿成功時
     // (世代が進んだとき) は応答を破棄し、作られた下書き行があれば削除する。
@@ -658,30 +787,97 @@ export default function PostComposer({
         const res = await fetch("/api/drafts", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ content, images, visibility: effectiveVisibility, quotePostId: activeQuote?.id || null, quoteMode: activeQuote ? quoteMode : "none", replyToId: parentId || null, pollDraft: poll, isAuto: true, attachmentMeta: attachmentMeta.filter((m) => images.includes(m.url)), altByUrl: Object.fromEntries(Object.entries(altByUrl).filter(([url]) => images.includes(url))), replyPolicy, isSensitive, extrasDraft: extras }),
+          body: JSON.stringify({ content, images, visibility: effectiveVisibility, quotePostId: activeQuote?.id || null, quoteMode: activeQuote ? quoteMode : "none", replyToId: parentId || null, pollDraft: poll, isAuto: true, attachmentMeta: attachmentMeta.filter((m) => images.includes(m.url)), altByUrl: Object.fromEntries(Object.entries(altByUrl).filter(([url]) => images.includes(url))), replyPolicy, isSensitive, extrasDraft: buildExtrasDraftPayload(extras, resumeThreadId) }),
         });
         if (res.ok) {
           const data = await res.json();
           if (genAtSchedule !== draftGenRef.current) {
-            // 送信が走っている間に投稿が成功していた: この下書き行は不要なので消す。
-            if (data?.id) fetch(`/api/drafts/${data.id}`, { method: "DELETE" }).catch(() => {});
+            // 送信が走っている間に投稿が成功していた。
+            // 2026-12-13 連続スイープ 1941 #4: 投稿済み内容そのものの
+            // 下書きなら消すが、送信中に打った追記分を含むなら行を残して
+            // 追記分を失わない (次の自動保存で残り分だけに上書きされる)。
+            if (snapshot !== submittedDraftSnapshotRef.current && data?.id) {
+              autoDraftIdRef.current = data.id;
+              lastSavedRef.current = snapshot;
+            } else if (data?.id) {
+              fetch(`/api/drafts/${data.id}`, { method: "DELETE" }).catch(() => {});
+            }
             return;
           }
           autoDraftIdRef.current = data?.id ?? autoDraftIdRef.current;
           lastSavedRef.current = snapshot;
         }
       } catch { /* 無視 */ }
-    }, 8000);
+    }, quoteJustRemoved ? 0 : 8000);
     autoDraftTimerRef.current = t;
     return () => {
       window.clearTimeout(t);
       if (autoDraftTimerRef.current === t) autoDraftTimerRef.current = null;
     };
-  }, [content, images, effectiveVisibility, poll, quoteMode, activeQuote?.id, parentId, attachmentMeta, altByUrl, replyPolicy, isSensitive, extras]);
+  }, [content, images, effectiveVisibility, poll, quoteMode, activeQuote?.id, parentId, attachmentMeta, altByUrl, replyPolicy, isSensitive, extras, quoteRestoring, resumeThreadId]);
+
+  // 2026-12-13 日次 #11: 自動下書きの即時保存。モーダルを閉じる直前に
+  // 親 (ComposePostModal) から呼ばれる。従来は8秒タイマーだけだったため、
+  // 8秒未満の書きかけ (画像・投票・スレッド追加分) が閉じると消えていた。
+  // 保存できない場合 (アップロード中・引用復元中・通信失敗) は false を
+  // 返し、親が確認ダイアログを出す。
+  const flushAutoDraftNow = async (): Promise<boolean> => {
+    if (parentId) return true;
+    const hasExtras = extras.some((ex) => ex.content.trim() || ex.images.length > 0);
+    if (!content.trim() && images.length === 0 && !poll && !activeQuote && !hasExtras) return true;
+    if (uploadingCount > 0 || quoteRestoring) return false;
+    const snapshot = JSON.stringify({ content, images, visibility: effectiveVisibility, poll, quoteMode, quoteId: activeQuote?.id ?? null, parentId: parentId ?? null, attachmentMeta, altByUrl, replyPolicy, isSensitive, extras, resumeThreadId });
+    if (snapshot === lastSavedRef.current) return true;
+    const genAtFlush = draftGenRef.current;
+    try {
+      const res = await fetch("/api/drafts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ content, images, visibility: effectiveVisibility, quotePostId: activeQuote?.id || null, quoteMode: activeQuote ? quoteMode : "none", replyToId: parentId || null, pollDraft: poll, isAuto: true, attachmentMeta: attachmentMeta.filter((m) => images.includes(m.url)), altByUrl: Object.fromEntries(Object.entries(altByUrl).filter(([url]) => images.includes(url))), replyPolicy, isSensitive, extrasDraft: buildExtrasDraftPayload(extras, resumeThreadId) }),
+      });
+      if (!res.ok) return false;
+      const data = await res.json().catch(() => ({}));
+      if (genAtFlush !== draftGenRef.current) {
+        // 2026-12-13 連続スイープ 1941 #4: 自動保存タイマー側と同じ判定。
+        if (snapshot !== submittedDraftSnapshotRef.current && data?.id) {
+          autoDraftIdRef.current = data.id;
+          lastSavedRef.current = snapshot;
+        } else if (data?.id) {
+          fetch(`/api/drafts/${data.id}`, { method: "DELETE" }).catch(() => {});
+        }
+        return true;
+      }
+      autoDraftIdRef.current = data?.id ?? autoDraftIdRef.current;
+      lastSavedRef.current = snapshot;
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const flushAutoDraftRef = useRef(flushAutoDraftNow);
+  flushAutoDraftRef.current = flushAutoDraftNow;
+  useEffect(() => {
+    if (!registerFlushDraft) return;
+    registerFlushDraft(() => flushAutoDraftRef.current());
+    return () => registerFlushDraft(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const saveManualDraft = async () => {
     // 日次 11-16 #2: 連打で同じ下書きが重複しないよう、保存中は再入不可にする。
     if (savingDraftRef.current) return;
+    // 2026-12-13 連続スイープ 1941 #13: アップロード中・送信中に手動保存
+    // すると添付なしの下書きが無言で保存されるため、完了まで受け付けない。
+    if (uploadingCountRef.current > 0 || sendLockRef.current) {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "アップロード中・送信中は下書きを保存できません。完了後に保存してください", kind: "discord" } }));
+      return;
+    }
+    // 2026-12-13 連続スイープ 0341 #12: 引用の復元取得中に手動保存すると
+    // 引用なしで上書きされるため、完了まで受け付けない。
+    if (quoteRestoring) {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "引用元の投稿を読み込んでいます。完了後に保存してください", kind: "discord" } }));
+      return;
+    }
     // 2026-11-19 03:41 連続スイープ D4: 追加分だけ入っている場合も保存対象にする。
     const hasExtras = extras.some((ex) => ex.content.trim() || ex.images.length > 0);
     if (!content.trim() && images.length === 0 && !poll && !activeQuote && !hasExtras) return;
@@ -692,7 +888,7 @@ export default function PostComposer({
       // 行を PATCH で更新する (従来は常に POST で新規行を作り、復元元と
       // 重複していた)。復元元が既に消えていた場合 (404) は新規作成に落とす。
       // PATCH 成功後も consumeDraftId は残し、次回以降の保存も同じ行を更新する。
-      const draftBody = { content, images, visibility: effectiveVisibility, quotePostId: activeQuote?.id || null, quoteMode: activeQuote ? quoteMode : "none", replyToId: parentId || null, pollDraft: poll, isAuto: false, attachmentMeta: attachmentMeta.filter((m) => images.includes(m.url)), altByUrl: Object.fromEntries(Object.entries(altByUrl).filter(([url]) => images.includes(url))), replyPolicy, isSensitive, extrasDraft: extras };
+      const draftBody = { content, images, visibility: effectiveVisibility, quotePostId: activeQuote?.id || null, quoteMode: activeQuote ? quoteMode : "none", replyToId: parentId || null, pollDraft: poll, isAuto: false, attachmentMeta: attachmentMeta.filter((m) => images.includes(m.url)), altByUrl: Object.fromEntries(Object.entries(altByUrl).filter(([url]) => images.includes(url))), replyPolicy, isSensitive, extrasDraft: buildExtrasDraftPayload(extras, resumeThreadId) };
       let res = await fetch(consumeDraftId ? `/api/drafts/${consumeDraftId}` : "/api/drafts", {
         method: consumeDraftId ? "PATCH" : "POST",
         headers: { "Content-Type": "application/json" },
@@ -720,6 +916,14 @@ export default function PostComposer({
   };
 
   const restoreDraft = async (d: DraftRecord) => {
+    // 2026-12-13 連続スイープ 1941 #13: アップロード中・送信中に復元
+    // すると、完了した添付が復元した下書きへ混入したり、送信成功時の
+    // クリアで復元内容が消えたりするため、完了まで受け付けない。
+    if (uploadingCountRef.current > 0 || sendLockRef.current) {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "アップロード中・送信中は下書きを復元できません。完了後に再度お試しください", kind: "discord" } }));
+      return;
+    }
+    settingsTouchedRef.current = true;
     // 2026-11-20 11:41 連続スイープ #20: 入力中の内容がある状態で下書きを復元すると
     // 今の入力が無確認で上書きされるため、確認を挟む。入力が空の場合は確認なしで復元する。
     // DraftsMenu 側に確認はなく、ここに集約する (二重ダイアログなし)。
@@ -732,6 +936,12 @@ export default function PostComposer({
     if (hasUnsavedInput && !window.confirm("入力中の内容があります。下書きを復元すると今の入力が上書きされます。復元しますか？")) {
       return;
     }
+    // 2026-12-13 連続スイープ 0341 #12: 引用は取得完了を待たず即座に消し、
+    // 取得中フラグを立てる (従来は取得完了まで前の引用が残り、完了前に
+    // 投稿すると前の引用のまま／引用なしで投稿されていた)。
+    const quoteGen = ++quoteRestoreGenRef.current;
+    setQuoteDraft(null);
+    setQuoteRestoring(!!d.quotePostId);
     setContent(d.content || "");
     setImages(d.images || []);
     // 2026-11-24 1941 #14: 復元した画像は URL のみで元ファイルの署名が分から
@@ -756,6 +966,10 @@ export default function PostComposer({
     // 壊れた要素 (content・images の型が違うもの) は落とし、添付メタ・alt は
     // 対応する画像にだけ絞る (サーバー側 sanitizeExtrasDraft と同じ形)。
     const draftExtras = (d as any).extrasDraft;
+    // 2026-12-13 連続スイープ 1941 #16: 下書きに保存された再試行先。
+    const draftResumeThreadId: string | null = Array.isArray(draftExtras)
+      ? (draftExtras.find((ex: any) => ex && typeof ex.resumeThreadId === "string" && ex.resumeThreadId)?.resumeThreadId ?? null)
+      : null;
     // 2026-11-26 1141 #8: 復元後の警告判定にも使うため、絞った追加分を変数に残す。
     let restoredExtras: ExtraPost[] = [];
     if (Array.isArray(draftExtras)) {
@@ -770,7 +984,7 @@ export default function PostComposer({
               ex.altByUrl && typeof ex.altByUrl === "object" && !Array.isArray(ex.altByUrl)
                 ? (Object.fromEntries(Object.entries(ex.altByUrl).filter(([url, v]) => typeof url === "string" && typeof v === "string" && exImages.includes(url))) as Record<string, string>)
                 : {};
-            return { content: typeof ex.content === "string" ? ex.content.slice(0, 500) : "", images: exImages, attachmentMeta: exMeta, altByUrl: exAlt };
+            return { id: newExtraId(), content: typeof ex.content === "string" ? ex.content.slice(0, 500) : "", images: exImages, attachmentMeta: exMeta, altByUrl: exAlt };
           })
           .filter((ex: { content: string; images: string[] }) => ex.content.trim() || ex.images.length > 0);
     }
@@ -794,11 +1008,16 @@ export default function PostComposer({
       (d.images || []).length > 0 ||
       !!(d as any).quotePostId ||
       !!(d as any).pollDraft;
-    if (draftHasMainContent) setResumeThreadId(null);
+    // 2026-12-13 連続スイープ 1941 #16: 下書き側に再試行先があれば
+    // それを復元する (リロード後でも残り追加分を送信できる)。
+    if (draftResumeThreadId) setResumeThreadId(draftResumeThreadId);
+    else if (draftHasMainContent) setResumeThreadId(null);
     if (d.quotePostId) {
       try {
         const res = await fetch(`/api/posts?scope=ids&ids=${encodeURIComponent(d.quotePostId)}`);
         const rows = await res.json();
+        // 取得中に別の復元が始まっていたら、この結果は捨てる。
+        if (quoteGen !== quoteRestoreGenRef.current) return;
         const p = Array.isArray(rows) ? rows[0] : null;
         if (res.ok && p) {
           setQuoteDraft({
@@ -817,22 +1036,134 @@ export default function PostComposer({
           if (!(p.images?.length) && !p.imageUrl) setQuoteMode("normal");
         } else {
           setQuoteDraft(null);
+          setQuoteMode("normal");
           alert("引用元の投稿を読み込めませんでした。公開範囲や削除状態を確認してください。");
         }
       } catch {
+        if (quoteGen !== quoteRestoreGenRef.current) return;
         setQuoteDraft(null);
+        setQuoteMode("normal");
         alert("引用元の投稿を読み込めませんでした。通信状態を確認してください。");
+      } finally {
+        if (quoteGen === quoteRestoreGenRef.current) setQuoteRestoring(false);
       }
-    } else {
-      setQuoteDraft(null);
     }
+  };
+
+  // 2026-12-13 連続スイープ 1941 #4: 送信開始時のスナップショット。
+  // 成功時はスナップショットと一致する分だけクリアし、通信中に入力・
+  // 添付・変更した分は残す (従来は無条件クリアで消えていた)。
+  type SubmitSnapshot = {
+    content: string;
+    images: string[];
+    attachmentMeta: AttachmentMeta[];
+    altByUrl: Record<string, string>;
+    poll: PollComposerValue | null;
+    quoteId: string | null;
+    quoteMode: "normal" | "image-only";
+    visibility: Visibility;
+    replyPolicy: ReplyPolicy;
+    isSensitive: boolean;
+    extras: ExtraPost[];
+    consumeDraftId: string | null;
+    autoDraftId: string | null;
+    resumeThreadId: string | null;
+    scheduleDate: string;
+    scheduleTime: string;
+    scheduledAt: string;
+  };
+  const captureSubmitSnapshot = (): SubmitSnapshot => ({
+    content,
+    images,
+    attachmentMeta,
+    altByUrl,
+    poll,
+    quoteId: activeQuote?.id ?? null,
+    quoteMode,
+    visibility,
+    replyPolicy,
+    isSensitive,
+    extras,
+    consumeDraftId,
+    autoDraftId: autoDraftIdRef.current,
+    resumeThreadId,
+    scheduleDate,
+    scheduleTime,
+    scheduledAt,
+  });
+  // 自動下書きの snapshot と同じ形 (世代不一致時の判定用)。
+  const draftSnapshotOf = (snap: SubmitSnapshot): string =>
+    JSON.stringify({
+      content: snap.content,
+      images: snap.images,
+      visibility: clampVisibility(snap.visibility, maxVisibility),
+      poll: snap.poll,
+      quoteMode: snap.quoteMode,
+      quoteId: snap.quoteId,
+      parentId: parentId ?? null,
+      attachmentMeta: snap.attachmentMeta,
+      altByUrl: snap.altByUrl,
+      replyPolicy: snap.replyPolicy,
+      isSensitive: snap.isSensitive,
+      extras: snap.extras,
+      resumeThreadId: snap.resumeThreadId,
+    });
+  const resetSubmittedSettings = (snap: SubmitSnapshot) => {
+    setVisibility((prev) => (prev === snap.visibility ? defaultVisibility : prev));
+    setReplyPolicy((prev) => (prev === snap.replyPolicy ? "everyone" : prev));
+    setIsSensitive((prev) => (prev === snap.isSensitive ? false : prev));
+  };
+  const clearSubmittedMain = (snap: SubmitSnapshot, resetSettings: boolean) => {
+    setContent((prev) => (prev === snap.content ? "" : prev));
+    const snapImageCounts = new Map<string, number>();
+    for (const url of snap.images) snapImageCounts.set(url, (snapImageCounts.get(url) ?? 0) + 1);
+    setImages((prev) =>
+      prev.filter((url) => {
+        const n = snapImageCounts.get(url) ?? 0;
+        if (n <= 0) return true;
+        snapImageCounts.set(url, n - 1);
+        return false;
+      })
+    );
+    const snapMetaUrls = new Set(snap.attachmentMeta.map((m) => m.url));
+    setAttachmentMeta((prev) => prev.filter((m) => !snapMetaUrls.has(m.url)));
+    setAltByUrl((prev) => {
+      const next = { ...prev };
+      for (const [url, alt] of Object.entries(snap.altByUrl)) {
+        if (next[url] === alt) delete next[url];
+      }
+      return next;
+    });
+    setPoll((prev) => (prev === snap.poll ? null : prev));
+    // 2026-11-25 0341 #1: 引用も消す。無いと次投稿に同じ引用が黙って付く。
+    setQuoteDraft((prev) => ((prev?.id ?? null) === snap.quoteId ? null : prev));
+    setQuoteMode((prev) => (prev === snap.quoteMode ? "normal" : prev));
+    setConsumeDraftId((prev) => (prev === snap.consumeDraftId ? null : prev));
+    // 送信済みの添付の署名だけ消す (通信中に足した添付の署名は残す)。
+    forgetUrlsFromMap(mainSignatureMapRef.current, snap.images);
+    // .mov 警告は残っている添付から判定し直す。
+    const remainingImages = imagesRef.current.filter((url) => !snap.images.includes(url));
+    setVideoWarning(
+      hasMovVideo(remainingImages, attachmentMetaRef.current, extrasRef.current)
+        ? MOV_WARNING_TEXT
+        : null
+    );
+    // 予約パネルは通信中に日時を変えていなければ閉じて消す。
+    if (scheduleDateRef.current === snap.scheduleDate && scheduleTimeRef.current === snap.scheduleTime) {
+      setShowSchedule(false);
+      setScheduleDate("");
+      setScheduleTime("");
+    }
+    if (resetSettings) resetSubmittedSettings(snap);
   };
 
   const submit = async () => {
     // React stateの反映前に連打されても二重投稿しないようrefでもロックする。
-    if (!canSubmit || submittingRef.current || uploadingCountRef.current > 0) return;
-    submittingRef.current = true;
+    // 2026-12-13 連続スイープ 1941 #33: 予約と共通のロックで相互排他する。
+    if (!canSubmit || sendLockRef.current || uploadingCountRef.current > 0) return;
+    sendLockRef.current = true;
     setLoading(true);
+    const snap = captureSubmitSnapshot();
     try {
       // 2026-11-29 連続スイープ 1941 #2: 送信前に制御文字を検査し、具体的な
       // エラーで止める (サーバーの汎用 400「入力内容が不正です」にしない)。
@@ -847,7 +1178,7 @@ export default function PostComposer({
       // 2026-11-20 11:41 連続スイープ #21: 展開後の文字数で 500 字制限を判定する
       // (canSubmit も展開後で判定しているが、ランダム系コマンドは描画時と送信時で
       // 展開結果が変わりうるため送信時にも確認する)。ここでの return は finally で
-      // submittingRef を解除する。
+      // sendLockRef を解除する。
       // 2026-11-29 連続スイープ 1941 #7: 判定はトリム後の長さで行う。
       if (finalContent.trim().length > 500) {
         alert("展開後の文字数が500字を超えています。短くしてから投稿してください。");
@@ -858,8 +1189,8 @@ export default function PostComposer({
       // メインだけ投稿されてスレッドが切れていた。ランダム系コマンドは
       // 描画時と送信時で展開結果が変わりうるため、ここでも改めて展開する。
       // ループ内のチェックはそのまま残す (送信直前の再確認)。
-      for (let i = 0; i < extras.length; i++) {
-        const exContent = runChatCommand(extras[i].content) ?? extras[i].content;
+      for (let i = 0; i < snap.extras.length; i++) {
+        const exContent = runChatCommand(snap.extras[i].content) ?? snap.extras[i].content;
         if (exContent.trim().length > 500) {
           alert(`スレッドの${i + 2}件目の展開後の文字数が500字を超えています。短くしてから投稿してください。`);
           return;
@@ -876,15 +1207,15 @@ export default function PostComposer({
       }
       // 2026-11-23 日次 #9: スレッド追加の再試行 (本文なし・追加分のみ) は
       // 新規トップ投稿を作らず、前回成功した投稿への返信として送る。
-      const isThreadResume = !finalContent.trim() && images.length === 0 && !activeQuote && !pollPayload && !!resumeThreadId;
+      const isThreadResume = !finalContent.trim() && snap.images.length === 0 && !snap.quoteId && !pollPayload && !!snap.resumeThreadId;
       let data: any = {};
       if (isThreadResume) {
-        data = { id: resumeThreadId };
+        data = { id: snap.resumeThreadId };
       } else {
         const res = await fetch("/api/posts", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ content: finalContent, images, visibility: effectiveVisibility, replyPolicy, isSensitive, parentId: parentId || null, quotePostId: activeQuote?.id || null, quoteMode: activeQuote ? quoteMode : "none", poll: pollPayload, consumeDraftId: consumeDraftId || autoDraftIdRef.current, attachmentMeta: buildAttachmentMetaWithAlt(images, attachmentMeta, altByUrl) }),
+          body: JSON.stringify({ content: finalContent, images: snap.images, visibility: effectiveVisibility, replyPolicy: snap.replyPolicy, isSensitive: snap.isSensitive, parentId: parentId || null, quotePostId: snap.quoteId, quoteMode: snap.quoteId ? snap.quoteMode : "none", poll: pollPayload, consumeDraftId: snap.consumeDraftId || snap.autoDraftId, attachmentMeta: buildAttachmentMetaWithAlt(snap.images, snap.attachmentMeta, snap.altByUrl) }),
         });
         data = await res.json().catch(() => ({}));
         if (!res.ok) {
@@ -900,30 +1231,29 @@ export default function PostComposer({
         window.clearTimeout(autoDraftTimerRef.current);
         autoDraftTimerRef.current = null;
       }
+      submittedDraftSnapshotRef.current = draftSnapshotOf(snap);
       draftGenRef.current += 1;
       // 投稿APIは consumeDraftId 1件だけを削除する。復元した下書きを投稿した
       // 場合、別行の自動下書きが残るため、異なるIDがあればここで一緒に消す。
-      const leftoverDraftId = consumeDraftId && autoDraftIdRef.current && consumeDraftId !== autoDraftIdRef.current ? autoDraftIdRef.current : null;
-      // 2026-11-25 0341 #1: 引用も消す (schedulePost と同じ)。無いと次投稿に同じ引用が黙って付く。
-      setContent(""); setImages([]); setAttachmentMeta([]); setVideoWarning(null); setPoll(null); setIsSensitive(false); setQuoteMode("normal"); setQuoteDraft(null); setAltByUrl({});
-      setVisibility(defaultVisibility); setReplyPolicy("everyone"); setConsumeDraftId(null);
-      // 2026-11-24 1941 #14: メインの添付が消えたので署名も消す (次回また選べる)。
-      mainSignatureMapRef.current.clear();
-      autoDraftIdRef.current = null; lastSavedRef.current = "";
+      // 2026-12-13 連続スイープ 1941 #4: 判定は送信開始時の ID で行う
+      // (通信中に自動保存が作った行は追記分を含むため消さない)。
+      const leftoverDraftId = snap.consumeDraftId && snap.autoDraftId && snap.consumeDraftId !== snap.autoDraftId ? snap.autoDraftId : null;
+      // 2026-12-13 連続スイープ 1941 #4: スナップショット一致分だけ消す。
+      // 公開範囲等の設定は追加分にも使うため、全件成功後に戻す (下記)。
+      clearSubmittedMain(snap, false);
+      if (autoDraftIdRef.current === snap.autoDraftId) autoDraftIdRef.current = null;
+      lastSavedRef.current = "";
       if (leftoverDraftId) {
         fetch(`/api/drafts?ids=${encodeURIComponent(leftoverDraftId)}`, { method: "DELETE" }).catch(() => {});
       }
-      // 2026-11-23 0341 #20: 通常投稿の成功後に予約パネルを閉じて日時を消す
-      // (従来は開いたまま古い日時が残り、次を誤って予約しかねなかった)。
-      setShowSchedule(false); setScheduleDate(""); setScheduleTime("");
       const { _notif, ...post } = data;
       // スレッド追加：2件目以降を前の投稿への返信として順に投稿する。
       // 途中で失敗した場合はそこで止め（それまでの投稿は残る）、投稿できな
       // かった分は入力欄に残して再試行できるようにする。成功した分だけ消す。
       let threadParentId: string | null = (post as any)?.id || null;
       let failedIndex = -1;
-      for (let i = 0; i < extras.length; i++) {
-        const ex = extras[i];
+      for (let i = 0; i < snap.extras.length; i++) {
+        const ex = snap.extras[i];
         if ((!ex.content.trim() && ex.images.length === 0) || !threadParentId) continue;
         // 2026-11-20 19:41 #12: スレッド追加分もチャットコマンドを展開する
         // (通常投稿と同じ)。展開後の 500 字超はその場で止める。
@@ -940,7 +1270,7 @@ export default function PostComposer({
             headers: { "Content-Type": "application/json" },
             // 2026-11-17 19:41 連続スイープ #3: 追加分にもセンシティブと
             // 添付メタ (alt 混ぜ済み) を送る。メイン送信と同じ形。
-            body: JSON.stringify({ content: exContent, images: ex.images, visibility: effectiveVisibility, replyPolicy, isSensitive, parentId: threadParentId, attachmentMeta: buildAttachmentMetaWithAlt(ex.images, ex.attachmentMeta || [], ex.altByUrl || {}) }),
+            body: JSON.stringify({ content: exContent, images: ex.images, visibility: effectiveVisibility, replyPolicy: snap.replyPolicy, isSensitive: snap.isSensitive, parentId: threadParentId, attachmentMeta: buildAttachmentMetaWithAlt(ex.images, ex.attachmentMeta || [], ex.altByUrl || {}) }),
           });
           const d = await r.json().catch(() => ({}));
           if (!r.ok) {
@@ -955,27 +1285,70 @@ export default function PostComposer({
           break;
         }
       }
-      setExtras(failedIndex === -1 ? [] : extras.slice(failedIndex));
-      // 2026-11-24 1941 #14: 投稿済みの追加分の署名を消し、残った分の index を詰める。
-      if (failedIndex === -1) {
-        extraSignatureMapsRef.current.clear();
-      } else {
-        const nextExtraMaps = new Map<number, Map<string, string>>();
-        for (const [k, v] of extraSignatureMapsRef.current.entries()) {
-          if (k >= failedIndex) nextExtraMaps.set(k - failedIndex, v);
+      // 2026-12-13 連続スイープ 1941 #4: 投稿済みの追加分は、通信中に
+      // 編集されていないものだけ消す。編集した分・通信中に足した分・
+      // 失敗以降の分は残す (従来は開始時クロージャで上書きしていた)。
+      const snapExtraById = new Map(snap.extras.map((ex) => [ex.id, ex]));
+      const consumedExtraIds = new Set(
+        snap.extras.slice(0, failedIndex === -1 ? snap.extras.length : failedIndex).map((ex) => ex.id)
+      );
+      const typedDuringSend =
+        contentRef.current !== snap.content ||
+        imagesRef.current.length !== snap.images.length ||
+        imagesRef.current.some((url, i) => url !== snap.images[i]) ||
+        pollRef.current !== snap.poll ||
+        quoteIdRef.current !== snap.quoteId ||
+        extrasRef.current.some((ex) => {
+          const before = snapExtraById.get(ex.id);
+          return !before || JSON.stringify(ex) !== JSON.stringify(before);
+        });
+      setExtras((prev) =>
+        prev.filter((ex) => {
+          if (!consumedExtraIds.has(ex.id)) return true;
+          const before = snapExtraById.get(ex.id);
+          return !before || JSON.stringify(ex) !== JSON.stringify(before);
+        })
+      );
+      // .mov 警告は残っている添付から判定し直す。
+      const survivingExtras = extrasRef.current.filter((ex) => {
+        if (!consumedExtraIds.has(ex.id)) return true;
+        const before = snapExtraById.get(ex.id);
+        return !before || JSON.stringify(ex) !== JSON.stringify(before);
+      });
+      setVideoWarning(
+        hasMovVideo(
+          imagesRef.current.filter((url) => !snap.images.includes(url)),
+          attachmentMetaRef.current,
+          survivingExtras
+        )
+          ? MOV_WARNING_TEXT
+          : null
+      );
+      // 投稿済みで未編集の追加分の署名表だけ消す。
+      for (const ex of extrasRef.current) {
+        if (!consumedExtraIds.has(ex.id)) continue;
+        const before = snapExtraById.get(ex.id);
+        if (before && JSON.stringify(ex) === JSON.stringify(before)) {
+          forgetExtraSignatureMap(ex.id);
         }
-        extraSignatureMapsRef.current = nextExtraMaps;
       }
       // 2026-11-23 日次 #9: 途中で失敗したら最後の成功投稿 ID を保持し、
       // 再試行時に残りをその返信として送れるようにする。全て成功したら消す。
-      setResumeThreadId(failedIndex === -1 ? null : threadParentId);
+      // 設定 (公開範囲等) は全件成功したときだけ既定に戻す。部分失敗時は
+      // 残りの再試行でも同じ設定で送れるよう残す。
+      if (failedIndex === -1) {
+        setResumeThreadId((prev) => (prev === snap.resumeThreadId ? null : prev));
+        resetSubmittedSettings(snap);
+      } else {
+        setResumeThreadId(threadParentId);
+      }
       // 2026-12-07 日次 #7: 投稿に成功した分のハッシュタグを最近使った
       // タグとして記録する (ハッシュタグ補完の候補元)。失敗した追加分の
       // タグは投稿されていないため記録しない。
       recordRecentHashtags(finalContent);
-      for (let i = 0; i < extras.length; i++) {
+      for (let i = 0; i < snap.extras.length; i++) {
         if (failedIndex !== -1 && i >= failedIndex) break;
-        recordRecentHashtags(extras[i].content);
+        recordRecentHashtags(snap.extras[i].content);
       }
       playUiSound("send");
       // 2026-12-04 1141 #11: スレッド再試行の成功時も onPosted を呼ぶ
@@ -990,13 +1363,15 @@ export default function PostComposer({
       // 2026-12-06 日次 #11: onPosted に部分失敗フラグを渡す。モーダル側は
       // 失敗時は閉じず、ホーム側はメイン投稿だけ先頭へ挿入する (ホーム直置き
       // の onPosted=prependPost は閉じるものがないため第2引数を無視する)。
-      if (!isThreadResume) onPosted({ ...post, liked: false, reposted: false, bookmarked: false }, { partialFailure: failedIndex !== -1 });
-      else if (failedIndex === -1) onPosted(null);
+      // 2026-12-13 連続スイープ 1941 #4: 通信中に打った分があるときは
+      // モーダルを閉じない (閉じると追記分が見えなくなる)。
+      if (!isThreadResume) onPosted({ ...post, liked: false, reposted: false, bookmarked: false }, { partialFailure: failedIndex !== -1 || typedDuringSend });
+      else if (failedIndex === -1 && !typedDuringSend) onPosted(null);
     } catch (error) {
       console.error("[PostComposer] submit failed", error);
       alert("通信に失敗しました。入力内容は残しているので、接続を確認して再度お試しください。");
     } finally {
-      submittingRef.current = false;
+      sendLockRef.current = false;
       setLoading(false);
     }
   };
@@ -1004,13 +1379,25 @@ export default function PostComposer({
   const schedulePost = async () => {
     // 2026-11-20 11:41 連続スイープ #15: submit と同じく ref ロックで二重送信を防ぐ
     // (loading は state のため再描画前の連打を防げない)。成功・失敗いずれも finally で解除する。
+    // 2026-12-13 連続スイープ 1941 #33: 通常投稿と共通ロックで相互排他する
+    // (同 tick の連打で通常＋予約が両方作られるのを防ぐ)。
+    if (sendLockRef.current) {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "送信中です。完了後に再度お試しください", kind: "discord" } }));
+      return;
+    }
     // 2026-12-12 連続スイープ 1941 #5: アップロード中は予約しない
     // (完了前に予約すると添付が予約に入らず入力欄に残っていた)。
     if (uploadingCountRef.current > 0) {
       window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "画像をアップロード中です。完了後に予約してください", kind: "discord" } }));
       return;
     }
-    if (!scheduledAt || loading || scheduleRef.current) return;
+    // 2026-12-13 連続スイープ 0341 #12: 引用の復元取得中は予約しない
+    // (完了前に予約すると引用なしで予約されていた)。
+    if (quoteRestoring) {
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "引用元の投稿を読み込んでいます。完了後に予約してください", kind: "discord" } }));
+      return;
+    }
+    if (!scheduledAt || loading) return;
     // 2026-11-20 11:41 連続スイープ #16: 投票・スレッド追加は予約に含まれないため、
     // それらがある状態では予約しない (UI でも「予約する」ボタンを disabled にしている)。
     // ここは念のためのガードで、extras が残ったまま予約される経路を断つ。
@@ -1018,8 +1405,11 @@ export default function PostComposer({
       window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "投票・スレッド追加があるときは予約できません。", kind: "discord" } }));
       return;
     }
-    scheduleRef.current = true;
+    sendLockRef.current = true;
     setLoading(true);
+    // 2026-12-13 連続スイープ 1941 #4: 成功時はスナップショット一致分
+    // だけクリアし、通信中の追記・添付・変更は残す。
+    const snap = captureSubmitSnapshot();
     try {
       // 2026-11-29 連続スイープ 1941 #2: 予約送信も通常投稿と同じく制御文字を
       // 送信前に検査し、具体的なエラーで止める。
@@ -1039,7 +1429,7 @@ export default function PostComposer({
       const res = await fetch("/api/scheduled-posts", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ content: finalContent, images, visibility: effectiveVisibility, replyPolicy, isSensitive, quotePostId: activeQuote?.id || null, quoteMode: activeQuote ? quoteMode : "none", scheduledAt: new Date(scheduledAt).toISOString(), attachmentMeta: buildAttachmentMetaWithAlt(images, attachmentMeta, altByUrl) }),
+        body: JSON.stringify({ content: finalContent, images: snap.images, visibility: effectiveVisibility, replyPolicy: snap.replyPolicy, isSensitive: snap.isSensitive, quotePostId: snap.quoteId, quoteMode: snap.quoteId ? snap.quoteMode : "none", scheduledAt: new Date(snap.scheduledAt).toISOString(), attachmentMeta: buildAttachmentMetaWithAlt(snap.images, snap.attachmentMeta, snap.altByUrl) }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
@@ -1053,29 +1443,28 @@ export default function PostComposer({
         window.clearTimeout(autoDraftTimerRef.current);
         autoDraftTimerRef.current = null;
       }
+      submittedDraftSnapshotRef.current = draftSnapshotOf(snap);
       draftGenRef.current += 1;
       // 予約は consumeDraftId を送らないため、復元分・自動分とも残る。両方消す。
-      const draftIdsToDelete = [consumeDraftId, autoDraftIdRef.current].filter(Boolean) as string[];
-      setContent(""); setImages([]); setAttachmentMeta([]); setVideoWarning(null); setPoll(null); setIsSensitive(false); setQuoteMode("normal");
-      setQuoteDraft(null); setAltByUrl({});
+      // 2026-12-13 連続スイープ 1941 #4: 判定は送信開始時の ID で行う
+      // (通信中に自動保存が作った行は追記分を含むため消さない)。
+      const draftIdsToDelete = [snap.consumeDraftId, snap.autoDraftId].filter(Boolean) as string[];
+      clearSubmittedMain(snap, true);
       // 2026-11-26 1141 #4: 予約成功で入力が空になるので、古いスレッドへの
       // 再試行 ID も消す (残っていると次の新規スレッドが古いスレッドへの
       // 返信になる。予約は extras があると弾かれるため追加分は空)。
-      setResumeThreadId(null);
-      // 2026-11-24 1941 #14: 予約で添付が消えたので署名も消す。
-      mainSignatureMapRef.current.clear();
-      setVisibility(defaultVisibility); setReplyPolicy("everyone"); setConsumeDraftId(null);
-      autoDraftIdRef.current = null; lastSavedRef.current = "";
+      setResumeThreadId((prev) => (prev === snap.resumeThreadId ? null : prev));
+      if (autoDraftIdRef.current === snap.autoDraftId) autoDraftIdRef.current = null;
+      lastSavedRef.current = "";
       if (draftIdsToDelete.length > 0) {
         fetch(`/api/drafts?ids=${encodeURIComponent(draftIdsToDelete.join(","))}`, { method: "DELETE" }).catch(() => {});
       }
-      setShowSchedule(false); setScheduleDate(""); setScheduleTime("");
-      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: `予約しました（${new Date(scheduledAt).toLocaleString("ja-JP", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}）`, kind: "discord" } }));
+      window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: `予約しました（${new Date(snap.scheduledAt).toLocaleString("ja-JP", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}）`, kind: "discord" } }));
     } catch (error) {
       console.error("[PostComposer] schedule failed", error);
       window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "通信に失敗しました。", kind: "discord" } }));
     } finally {
-      scheduleRef.current = false;
+      sendLockRef.current = false;
       setLoading(false);
     }
   };
@@ -1104,11 +1493,11 @@ export default function PostComposer({
 
         {/* 公開範囲ピル(Xの「全員が返信できます」相当。常時表示) */}
         <div className="x-composer-audience">
-          <VisibilityPicker value={effectiveVisibility} onChange={setVisibility} compact maxVisibility={maxVisibility} />
-          <ReplyPolicyPicker value={replyPolicy} onChange={setReplyPolicy} compact />
+          <VisibilityPicker value={effectiveVisibility} onChange={(v) => { settingsTouchedRef.current = true; setVisibility(v); }} compact maxVisibility={maxVisibility} />
+          <ReplyPolicyPicker value={replyPolicy} onChange={(v) => { settingsTouchedRef.current = true; setReplyPolicy(v); }} compact />
           {!activeQuote && (
             <label className="inline-flex items-center gap-1.5 text-xs text-muted cursor-pointer select-none">
-              <input type="checkbox" checked={isSensitive} onChange={(e) => setIsSensitive(e.target.checked)} className="accent-[var(--accent)]" />
+              <input type="checkbox" checked={isSensitive} onChange={(e) => { settingsTouchedRef.current = true; setIsSensitive(e.target.checked); }} className="accent-[var(--accent)]" />
               センシティブな内容を含む
             </label>
           )}
@@ -1118,7 +1507,8 @@ export default function PostComposer({
               // 2026-11-27 AI-UI 第3波 B-C02: 手動保存はツールバーから下書きメニューへ移行。
               // disabled 条件は旧ツールバーの Save ボタンと同じ（saveManualDraft のガードと一致）。
               onSave={saveManualDraft}
-              onSaveDisabled={(!content.trim() && images.length === 0 && !poll && !activeQuote && !extras.some((ex) => ex.content.trim() || ex.images.length > 0)) || savingManualDraft}
+              onSaveDisabled={(!content.trim() && images.length === 0 && !poll && !activeQuote && !extras.some((ex) => ex.content.trim() || ex.images.length > 0)) || savingManualDraft || quoteRestoring || uploadingCount > 0 || loading}
+              restoreDisabled={uploadingCount > 0 || loading}
               compact
             />
           )}
@@ -1204,6 +1594,22 @@ export default function PostComposer({
               <Avatar src={activeQuote.author.avatarUrl} name={activeQuote.author.displayName} size={16} />
               <span className="font-semibold text-primary">{activeQuote.author.displayName}</span>
               <span>@{activeQuote.author.username}</span>
+              {/* 2026-12-13 日次 #23: 引用を外す×ボタン (従来は下書き復元で
+                  付いた引用を外す手段が無かった)。外したら自動下書きも
+                  即時保存して下書き側の引用状態を消す。 */}
+              <button
+                type="button"
+                onClick={() => {
+                  quoteRemovedRef.current = true;
+                  setQuoteDraft(null);
+                  setQuoteMode("normal");
+                }}
+                className="ml-auto text-muted hover:text-primary p-1 rounded-full hover:bg-tertiary transition-colors"
+                aria-label="引用を外す"
+                title="引用を外す"
+              >
+                <X size={14} />
+              </button>
             </div>
             {quoteMode === "normal" && (
               <p className="line-clamp-2 text-primary/90">{activeQuote.content}</p>
@@ -1237,7 +1643,7 @@ export default function PostComposer({
 
         {/* スレッド追加の投稿（2件目以降） */}
         {extras.map((ex, i) => (
-          <div key={i} className="mt-2 rounded-2xl border border-app p-3">
+          <div key={ex.id} className="mt-2 rounded-2xl border border-app p-3">
             <div className="flex items-center justify-between mb-1">
               <span className="text-xs text-muted">{i + 2}件目</span>
               <button type="button" onClick={() => {
@@ -1257,7 +1663,7 @@ export default function PostComposer({
                   if (!hasMovVideo(images, attachmentMeta, next)) setVideoWarning(null);
                   return next;
                 });
-                reindexExtraSignatureMaps(i);
+                forgetExtraSignatureMap(ex.id);
               }} className="text-muted hover:text-primary flex min-h-[44px] min-w-[44px] items-center justify-center rounded-full" title="この投稿を削除" aria-label="この投稿を削除">
                 <X size={14} />
               </button>
@@ -1280,22 +1686,29 @@ export default function PostComposer({
               <ImageUploadButton
                 images={ex.images}
                 setImages={(action: any) => {
+                  // 2026-12-13 連続スイープ 1941 #14: アップロード中に
+                  // その追加分が削除されていたら、index のずれた別の
+                  // 追加分に付けずに知らせる (ペースト経路と同型)。
+                  if (!extrasRef.current.some((cur) => cur.id === ex.id)) {
+                    window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "追加分が削除されたため画像を添付できませんでした", kind: "discord" } }));
+                    return;
+                  }
                   // 2026-11-26 1141 #3: クロージャの ex.images ではなく最新の
                   // prev から次の画像一覧を組み立てる (ボタン経由の追加・削除が
                   // ペースト完了と競合して先の画像を消すのを防ぐ)。
                   // 2026-11-26 1141 #8: .mov 動画が無くなったら警告も消す。
                   // 中の setState は同じ値の冪等な呼び出しのため、二重実行でも安全。
                   setExtras((prev) =>
-                    prev.map((cur, j) => {
-                      if (j !== i) return cur;
+                    prev.map((cur) => {
+                      if (cur.id !== ex.id) return cur;
                       const next: string[] = typeof action === "function" ? action(cur.images) : action;
                       // 画像を外した分はメタ・alt も一緒に消す (メインの削除ボタンと同じ)。
                       // 2026-11-24 1941 #14: 外された添付の署名も消す。
-                      forgetUrlsFromMap(getExtraSignatureMap(i), cur.images.filter((u) => !next.includes(u)));
+                      forgetUrlsFromMap(getExtraSignatureMap(ex.id), cur.images.filter((u) => !next.includes(u)));
                       const nextMeta = (cur.attachmentMeta || []).filter((m) => next.includes(m.url));
                       const movLeft =
                         images.some((u) => isMovAttachment(u, attachmentMeta)) ||
-                        prev.some((o, k) => k !== i && o.images.some((u) => isMovAttachment(u, o.attachmentMeta || []))) ||
+                        prev.some((o) => o.id !== ex.id && o.images.some((u) => isMovAttachment(u, o.attachmentMeta || []))) ||
                         next.some((u) => isMovAttachment(u, nextMeta));
                       if (!movLeft) setVideoWarning(null);
                       return {
@@ -1307,10 +1720,20 @@ export default function PostComposer({
                     })
                   );
                 }}
-                signatureMap={getExtraSignatureMap(i)}
+                signatureMap={getExtraSignatureMap(ex.id)}
                 disabled={uploadingCount > 0}
                 onUploadingChange={handleExtraUploadingChange}
-                onMeta={(meta) => updateExtraWith(i, (ex) => ({ ...ex, attachmentMeta: [...(ex.attachmentMeta || []), ...meta] }))}
+                onMeta={(meta) => {
+                  // 2026-12-13 連続スイープ 1941 #14: 削除済みの追加分の
+                  // メタを別の追加分に付けない (ID で引く)。
+                  setExtras((prev) =>
+                    prev.map((cur) =>
+                      cur.id === ex.id
+                        ? { ...cur, attachmentMeta: [...(cur.attachmentMeta || []), ...meta] }
+                        : cur
+                    )
+                  );
+                }}
                 onVideoWarning={(w) => setVideoWarning(w)}
               />
             </div>
@@ -1420,7 +1843,7 @@ export default function PostComposer({
             {!parentId && extras.length < 5 && (
               <button
                 type="button"
-                onClick={() => setExtras((prev) => [...prev, { content: "", images: [], attachmentMeta: [], altByUrl: {} }])}
+                onClick={() => setExtras((prev) => [...prev, { id: newExtraId(), content: "", images: [], attachmentMeta: [], altByUrl: {} }])}
                 disabled={!hasMainContent && !resumeThreadId}
                 className="x-tool-btn disabled:opacity-40"
                 title={!hasMainContent && !resumeThreadId ? "本文を入力してから追加できます" : "スレッドに追加"}
@@ -1472,7 +1895,7 @@ export default function PostComposer({
                     </div>
                     <div className="flex justify-end gap-2">
                       <button className="px-3 py-1.5 text-sm rounded hover:bg-tertiary" onClick={() => setShowSchedule(false)}>キャンセル</button>
-                      <button className="px-3 py-1.5 text-sm rounded accent-bg text-white disabled:opacity-50" disabled={!scheduleInRange || loading || !!poll || extras.length > 0 || uploadingCount > 0 || (!content.trim() && images.length === 0)} onClick={schedulePost}>予約する</button>
+                      <button className="px-3 py-1.5 text-sm rounded accent-bg text-white disabled:opacity-50" disabled={!scheduleInRange || loading || !!poll || extras.length > 0 || uploadingCount > 0 || quoteRestoring || (!content.trim() && images.length === 0)} onClick={schedulePost}>予約する</button>
                     </div>
                     {/* 2026-12-08 1141 #8: 範囲外のときは理由を表示する (従来はボタンが無言で無効だった)。 */}
                     {(scheduleDate || scheduleTime) && !scheduleInRange && (

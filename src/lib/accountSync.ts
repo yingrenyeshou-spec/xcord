@@ -25,7 +25,12 @@ export const ACCOUNT_SYNC_DEBOUNCE_MS = 1000;
 export const ACCOUNT_SYNC_MIGRATED_FLAG = "accountSyncMigrated";
 
 const PROGRESS_CACHE_PREFIX = "xcord.account.progress.cache.";
-const DRAFT_CACHE_KEY = "xcord.account.draft.cache";
+// 2026-12-13 連続スイープ 1941 #6: 下書きキャッシュはアカウント別キーにする。
+// 従来は固定キーで、共用PCでアカウントを切り替えた後に取得が失敗すると
+// 前アカウントの本文が復元され、編集すると現アカウントの下書きとして
+// PUT されていた。旧固定キーは所有者が不明なため読まずに消す。
+const DRAFT_CACHE_PREFIX = "xcord.account.draft.cache.";
+const LEGACY_DRAFT_CACHE_KEY = "xcord.account.draft.cache";
 
 // 各ゲームの既存 localStorage キー (Team A 調査が無いため src/ を grep して把握)。
 // save: メインのセーブキー。merge: 同じ data に畳み込む追加キー
@@ -210,57 +215,145 @@ export async function loadAllProgress(): Promise<Record<string, unknown>> {
 
 // --------- 投稿下書き ---------
 
-function readDraftCache(): string | null {
-  return readCache(DRAFT_CACHE_KEY);
+// 2026-12-13 連続スイープ 1941 #1: アカウント下書きは本文だけでなく
+// 公開範囲・返信制限・センシティブも一緒に保存・復元する。従来は本文
+// のみの PUT が行全体を既定値 (public/everyone/false) に戻していたため、
+// 「自分のみ」で書いてリッチ自動保存 (8秒) 前に閉じると public のまま
+// 復元され、気づかず投稿すると意図しない公開になっていた。
+export type AccountDraft = {
+  content: string;
+  visibility?: string;
+  replyPolicy?: string;
+  isSensitive?: boolean;
+};
+
+function draftCacheKey(userId: string): string {
+  return `${DRAFT_CACHE_PREFIX}${userId}`;
 }
 
-function writeDraftCache(content: string): void {
-  writeCache(DRAFT_CACHE_KEY, content);
+function removeLegacyDraftCache(): void {
+  try {
+    storage()?.removeItem(LEGACY_DRAFT_CACHE_KEY);
+  } catch {
+    // 消せなくても読まないので実害はない。
+  }
 }
 
-/** サーバーの下書き (content 文字列) を読む。失敗時はキャッシュ、無ければ null。 */
-export async function loadDraft(): Promise<string | null> {
+function readDraftCache(userId: string): AccountDraft | null {
+  const raw = readCache(draftCacheKey(userId));
+  if (!raw) return null;
+  const parsed = parseLocalValue(raw);
+  if (isRecord(parsed) && typeof parsed.content === "string") {
+    return {
+      content: parsed.content,
+      visibility: typeof parsed.visibility === "string" ? parsed.visibility : undefined,
+      replyPolicy: typeof parsed.replyPolicy === "string" ? parsed.replyPolicy : undefined,
+      isSensitive: typeof parsed.isSensitive === "boolean" ? parsed.isSensitive : undefined,
+    };
+  }
+  return null;
+}
+
+function writeDraftCache(userId: string, draft: AccountDraft): void {
+  writeCache(draftCacheKey(userId), JSON.stringify(draft));
+}
+
+// 最後に確認したアカウント。アカウント切替後に旧アカウントの保留中 PUT が
+// 新アカウントへ送られないよう、migrate / load / save のたびに更新し、
+// PUT 直前に照合する。
+let lastSeenDraftUserId: string | null = null;
+let draftTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingDraft: { userId: string; draft: AccountDraft } | null = null;
+
+function noteDraftUser(userId: string): void {
+  if (lastSeenDraftUserId !== null && lastSeenDraftUserId !== userId) {
+    // 切替が判明したら旧アカウントの保留分は捨てる (新アカウントへ送らない)。
+    if (draftTimer) clearTimeout(draftTimer);
+    draftTimer = null;
+    pendingDraft = null;
+  }
+  lastSeenDraftUserId = userId;
+}
+
+/**
+ * サーバーの下書き (本文＋公開範囲・返信制限・センシティブ) を読む。
+ * 失敗時は同一アカウントのキャッシュだけを返す (無ければ null)。
+ * userId が取れない場合はキャッシュもサーバーも読まない
+ * (前アカウントの本文を復元しないため)。
+ */
+export async function loadDraft(userId: string | null | undefined): Promise<AccountDraft | null> {
+  removeLegacyDraftCache();
+  if (!userId) return null;
+  noteDraftUser(userId);
   const { ok, json } = await fetchJson("/api/account/draft");
   if (ok && isRecord(json) && typeof json.content === "string") {
-    writeDraftCache(json.content);
-    return json.content;
+    const draft: AccountDraft = {
+      content: json.content,
+      visibility: typeof json.visibility === "string" ? json.visibility : undefined,
+      replyPolicy: typeof json.replyPolicy === "string" ? json.replyPolicy : undefined,
+      isSensitive: typeof json.isSensitive === "boolean" ? json.isSensitive : undefined,
+    };
+    writeDraftCache(userId, draft);
+    return draft;
   }
   if (ok && typeof json === "string") {
-    writeDraftCache(json);
-    return json;
+    const draft: AccountDraft = { content: json };
+    writeDraftCache(userId, draft);
+    return draft;
   }
-  return readDraftCache();
+  return readDraftCache(userId);
 }
 
-let draftTimer: ReturnType<typeof setTimeout> | null = null;
-let pendingDraft: string | null = null;
-
-function putDraftNow(content: string): void {
+function putDraftNow(userId: string, draft: AccountDraft, retry = 0): void {
   pendingDraft = null;
+  // アカウント切替後に旧アカウントの保留分を新アカウントへ送らない。
+  if (lastSeenDraftUserId !== null && lastSeenDraftUserId !== userId) return;
   void fetchJson("/api/account/draft", {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ content }),
-  }).catch(() => {
-    // 失敗時はキャッシュに残っているので次回 load で復旧できる。
-  });
+    body: JSON.stringify({
+      content: draft.content,
+      visibility: draft.visibility,
+      replyPolicy: draft.replyPolicy,
+      isSensitive: draft.isSensitive,
+    }),
+  })
+    .then(({ status }) => {
+      // 2026-12-13 連続スイープ 0341 #11: 429 のときは無言で捨てず、
+      // 10秒後に再送する (最大6回≒60秒。レート制限の窓は60秒)。
+      // 間に新しい入力があればそちらの保存が優先されるため再送しない
+      // (draftTimer が立っている／キャッシュが変わっている場合)。
+      if (status !== 429 || retry >= 6) return;
+      if (draftTimer !== null || readDraftCache(userId)?.content !== draft.content) return;
+      pendingDraft = { userId, draft };
+      draftTimer = setTimeout(() => {
+        draftTimer = null;
+        putDraftNow(userId, draft, retry + 1);
+      }, 10_000);
+    })
+    .catch(() => {
+      // 429 以外の失敗時はキャッシュに残っているので次回 load で復旧できる。
+    });
 }
 
 /**
  * 下書きを保存する。キャッシュは即時更新し、サーバーへの PUT は 1秒デバウンス。
  * 空文字かつキャッシュも空 (消すものが無い) の場合は送らない。
- * 変化なしの場合も送らない。
+ * 変化なしの場合も送らない。userId が取れない場合は何もしない。
  */
-export function saveDraft(content: string): void {
-  const cached = readDraftCache();
-  if (cached === content && pendingDraft === null) return;
-  writeDraftCache(content);
-  if (content === "" && (cached === null || cached === "")) return;
-  pendingDraft = content;
+export function saveDraft(userId: string | null | undefined, draft: AccountDraft): void {
+  removeLegacyDraftCache();
+  if (!userId) return;
+  noteDraftUser(userId);
+  const cached = readDraftCache(userId);
+  if (JSON.stringify(cached ?? null) === JSON.stringify(draft) && pendingDraft === null) return;
+  writeDraftCache(userId, draft);
+  if (draft.content === "" && (cached === null || cached.content === "")) return;
+  pendingDraft = { userId, draft };
   if (draftTimer) clearTimeout(draftTimer);
   draftTimer = setTimeout(() => {
     draftTimer = null;
-    putDraftNow(content);
+    putDraftNow(userId, draft);
   }, ACCOUNT_SYNC_DEBOUNCE_MS);
 }
 
@@ -299,7 +392,11 @@ export async function migrateLocalToServer(userKey?: string): Promise<MigrateRes
     return { ok: true, skipped: true, alreadyMigrated: true, migratedGames: [], draftIncluded: false, reason: "already-migrated" };
   }
   const progress = collectLocalProgress();
-  const draft = readDraftCache();
+  // 2026-12-13 連続スイープ 1941 #6: 下書きは同一アカウントのキャッシュ
+  // だけを取り込む (旧固定キーは所有者不明のため読まずに消す)。
+  removeLegacyDraftCache();
+  if (userKey) noteDraftUser(userKey);
+  const draft = userKey ? readDraftCache(userKey)?.content ?? null : null;
   const { ok, status, json } = await fetchJson("/api/account/migrate", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -322,6 +419,20 @@ export async function migrateLocalToServer(userKey?: string): Promise<MigrateRes
     return { ok: false, skipped: false, alreadyMigrated: false, migratedGames: [], draftIncluded: false, reason: status === 0 ? "network-error" : `http-${status}` };
   }
   const skippedByServer = isRecord(json) && json.skipped === true;
+  // 2026-12-13 連続スイープ 0741 #10: 上限超過で取り込めなかった分が
+  // ある間はローカルの移行済みフラグも立てず、次回ログイン時に
+  // 再送できるようにする (サーバー側 progressMigratedAt も未設定)。
+  const skippedEntries = isRecord(json) && typeof json.skippedEntries === "number" ? json.skippedEntries : 0;
+  if (skippedEntries > 0) {
+    return {
+      ok: false,
+      skipped: false,
+      alreadyMigrated: false,
+      migratedGames: Object.keys(progress),
+      draftIncluded: draft !== null && draft !== "",
+      reason: `skipped-entries-${skippedEntries}`,
+    };
+  }
   writeCache(flagKey, "1");
   return {
     ok: true,
@@ -344,6 +455,6 @@ export function flushPendingSaves(): void {
   if (draftTimer) {
     clearTimeout(draftTimer);
     draftTimer = null;
-    if (pendingDraft !== null) putDraftNow(pendingDraft);
+    if (pendingDraft !== null) putDraftNow(pendingDraft.userId, pendingDraft.draft);
   }
 }

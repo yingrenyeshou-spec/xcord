@@ -10,6 +10,7 @@ import {
 } from "@/lib/notificationCountCache";
 import { pushUnreadChanged } from "@/lib/realtimeNotify";
 import { canViewPost, getFollowingIds, getCloseFriendOwnerIds } from "@/lib/visibility";
+import { canViewChannel } from "@/lib/permissions";
 
 // 未読バッジ用の軽量カウント。GET の一覧と同じ数え方にするため、
 // 2026-11-22 1541 #4: 対象は未読の最新 200 件に限る。従来は最新 200 件
@@ -41,19 +42,35 @@ async function countUnreadNotifications(me: string): Promise<number> {
   if (channelMentions.length > 0) {
     const mentionServerIds = Array.from(new Set(channelMentions.map((n) => n.serverId as string)));
     const mentionChannelIds = Array.from(new Set(channelMentions.map((n) => n.entityId as string)));
+    // 2026-12-13 連続スイープ 1541 #4: メンバー＋存在だけでなく
+    // canViewChannel (非公開チャンネルのロール/個別許可) でも判定する。
+    // ロール剥奪・非公開化で見られなくなった行のプレビュー・件数を残さない。
     const [myMemberships, existingChannels] = await Promise.all([
-      prisma.serverMember.findMany({ where: { userId: me, serverId: { in: mentionServerIds } }, select: { serverId: true } }),
-      prisma.channel.findMany({ where: { id: { in: mentionChannelIds } }, select: { id: true } }),
+      prisma.serverMember.findMany({
+        where: { userId: me, serverId: { in: mentionServerIds } },
+        select: { id: true, serverId: true, server: { select: { ownerId: true } }, roles: { select: { role: { select: { id: true, permissions: true } } } } },
+      }),
+      prisma.channel.findMany({
+        where: { id: { in: mentionChannelIds } },
+        select: { id: true, serverId: true, isPrivate: true, allowedRoles: { select: { roleId: true } }, allowedMembers: { select: { serverMemberId: true } } },
+      }),
     ]);
-    const memberServerIds = new Set(myMemberships.map((m) => m.serverId));
-    const existingChannelIds = new Set(existingChannels.map((c) => c.id));
+    const memberByServerId = new Map(myMemberships.map((m) => [m.serverId, m]));
+    const channelById = new Map(existingChannels.map((c) => [c.id, c]));
     ghostMentionIds = new Set(
       channelMentions
-        .filter((n) => !memberServerIds.has(n.serverId as string) || !existingChannelIds.has(n.entityId as string))
+        .filter((n) => {
+          const ch = channelById.get(n.entityId as string);
+          const m = ch ? memberByServerId.get(ch.serverId) : undefined;
+          if (!ch || !m) return true;
+          return !canViewChannel(ch, { isOwner: m.server.ownerId === me, roles: m.roles.map((r) => r.role), serverMemberId: m.id });
+        })
         .map((n) => n.id)
     );
   }
-  const POST_LINKED_TYPES = new Set(["like", "reaction", "repost", "mention", "post"]);
+  // 2026-12-13 連続スイープ 1541 #3: announcement も投稿紐付けにする
+  // (entityId=投稿ID。削除・公開範囲縮小で見られなくなった行を弾く)。
+  const POST_LINKED_TYPES = new Set(["like", "reaction", "repost", "mention", "post", "announcement"]);
   // チャンネル@メンション (serverId 付き) は entityId がチャンネルIDのため
   // 投稿存在チェックの対象外。対象にすると存在しない投稿として数え落とされる。
   const isPostLinked = (n: { type: string; entityId: string | null; serverId?: string | null }) =>
@@ -72,7 +89,7 @@ async function countUnreadNotifications(me: string): Promise<number> {
   // 2026-11-23 設定班 0741 #1: 同じ行が post 型 (購読通知) にも残るため
   // 対象を post 型にも広げる。post 行の entityId は購読対象者の新投稿で、
   // 投稿者＝actor のため同じ判定が使える。
-  const mentionPosts = postLinked.filter((n) => (n.type === "mention" || n.type === "post") && !n.serverId);
+  const mentionPosts = postLinked.filter((n) => (n.type === "mention" || n.type === "post" || n.type === "repost" || n.type === "announcement") && !n.serverId);
   const privateMentionAuthorIds = Array.from(
     new Set(
       mentionPosts
@@ -189,7 +206,7 @@ async function countUnreadNotifications(me: string): Promise<number> {
       // 投稿へのメンション行は数えない。
       // 2026-11-23 設定班 0741 #1: post 型 (購読通知) にも同じチェックを広げる。
       if (
-        (n.type === "mention" || n.type === "post") &&
+        (n.type === "mention" || n.type === "post" || n.type === "repost" || n.type === "announcement") &&
         !n.serverId &&
         (post as any).author?.isPrivate &&
         post.authorId !== me &&
@@ -199,7 +216,7 @@ async function countUnreadNotifications(me: string): Promise<number> {
       }
       // 2026-11-28 0741 #9: 公開→フォロワー限定への編集で見られなく
       // なった投稿への mention/post 行は数えない。
-      if ((n.type === "mention" || n.type === "post") && !n.serverId && unviewablePostIds.has(n.entityId as string)) {
+      if ((n.type === "mention" || n.type === "post" || n.type === "repost" || n.type === "announcement") && !n.serverId && unviewablePostIds.has(n.entityId as string)) {
         continue;
       }
       if (n.type === "like" && n.actorId && !heartSet.has(`${n.actorId}:${n.entityId}`)) continue;
@@ -257,7 +274,7 @@ async function cleanupStaleNotifications(me: string): Promise<void> {
     select: { id: true, type: true, entityId: true, actorId: true, serverId: true },
   });
   if (recent.length === 0) return;
-  const POST_LINKED = new Set(["like", "reaction", "repost", "mention", "post"]);
+  const POST_LINKED = new Set(["like", "reaction", "repost", "mention", "post", "announcement"]);
   const GROUP_TYPES = new Set(["group_invite", "group_admin_promoted", "group_admin_demoted", "group_owner_transferred"]);
   const isPostLinked = (n: { type: string; entityId: string | null; serverId: string | null }) =>
     POST_LINKED.has(n.type) && !!n.entityId && !(n.type === "mention" && n.serverId);
@@ -470,7 +487,9 @@ export async function GET(req: Request) {
 
     // 投稿系の通知は、元ツイート削除 or いいね/リポスト取り消し済みなら除外する
     // (チャンネル@メンションは entityId がチャンネルIDのため対象外)。
-    const POST_LINKED_TYPES = new Set(["like", "reaction", "repost", "mention", "post"]);
+    // 2026-12-13 連続スイープ 1541 #3: announcement も投稿紐付けにする
+  // (entityId=投稿ID。削除・公開範囲縮小で見られなくなった行を弾く)。
+  const POST_LINKED_TYPES = new Set(["like", "reaction", "repost", "mention", "post", "announcement"]);
     const isPostLinked = (n: { type: string; entityId: string | null; serverId?: string | null }) =>
       POST_LINKED_TYPES.has(n.type) && !!n.entityId && !(n.type === "mention" && n.serverId);
     const postLinked = notifs.filter(isPostLinked);
@@ -499,7 +518,7 @@ export async function GET(req: Request) {
     // 2026-11-22 0741 #16: 鍵アカ化＋フォロー解除で見られなくなった投稿への
     // メンション行は一覧で陳腐化として消す。
     // 2026-11-23 設定班 0741 #1: post 型 (購読通知) にも同じチェックを広げる。
-    const mentionPostNotifs = postLinked.filter((n) => (n.type === "mention" || n.type === "post") && !n.serverId);
+    const mentionPostNotifs = postLinked.filter((n) => (n.type === "mention" || n.type === "post" || n.type === "repost" || n.type === "announcement") && !n.serverId);
     const privateMentionAuthorIds = Array.from(
       new Set(
         mentionPostNotifs
@@ -586,16 +605,30 @@ export async function GET(req: Request) {
     const channelMentionNotifs = notifs.filter((n) => n.type === "mention" && n.serverId && n.entityId);
     const mentionServerIds = Array.from(new Set(channelMentionNotifs.map((n) => n.serverId as string)));
     const mentionChannelIds = Array.from(new Set(channelMentionNotifs.map((n) => n.entityId as string)));
+    // 2026-12-13 連続スイープ 1541 #4: 集計側と同じく canViewChannel でも
+    // 判定する (非公開チャンネルの閲覧権限を失った行を一覧に残さない)。
     const [myMemberships, existingChannels] = await Promise.all([
       mentionServerIds.length
-        ? prisma.serverMember.findMany({ where: { userId: me, serverId: { in: mentionServerIds } }, select: { serverId: true } })
+        ? prisma.serverMember.findMany({
+            where: { userId: me, serverId: { in: mentionServerIds } },
+            select: { id: true, serverId: true, server: { select: { ownerId: true } }, roles: { select: { role: { select: { id: true, permissions: true } } } } },
+          })
         : [],
       mentionChannelIds.length
-        ? prisma.channel.findMany({ where: { id: { in: mentionChannelIds } }, select: { id: true } })
+        ? prisma.channel.findMany({
+            where: { id: { in: mentionChannelIds } },
+            select: { id: true, serverId: true, isPrivate: true, allowedRoles: { select: { roleId: true } }, allowedMembers: { select: { serverMemberId: true } } },
+          })
         : [],
     ]);
-    const memberServerIds = new Set(myMemberships.map((m) => m.serverId));
-    const existingChannelIds = new Set(existingChannels.map((c) => c.id));
+    const memberByServerId = new Map<string, any>(myMemberships.map((m: any) => [m.serverId, m] as [string, any]));
+    const channelById = new Map<string, any>(existingChannels.map((c: any) => [c.id, c] as [string, any]));
+    const canViewMentionChannel = (channelId: string) => {
+      const ch: any = channelById.get(channelId);
+      const m: any = ch ? memberByServerId.get(ch.serverId) : undefined;
+      if (!ch || !m) return false;
+      return canViewChannel(ch, { isOwner: m.server.ownerId === me, roles: m.roles.map((r: any) => r.role), serverMemberId: m.id });
+    };
 
     const staleIds: string[] = [];
     const liveNotifs = notifs.filter((n) => {
@@ -623,7 +656,7 @@ export async function GET(req: Request) {
       if (n.type === "mention" && n.serverId) {
         // メンバーでなくなったサーバー・削除されたチャンネルへの
         // メンションは陳腐化として消す (daily #5)。
-        if (n.entityId && (!memberServerIds.has(n.serverId) || !existingChannelIds.has(n.entityId))) {
+        if (n.entityId && !canViewMentionChannel(n.entityId)) {
           staleIds.push(n.id);
           return false;
         }
@@ -638,7 +671,7 @@ export async function GET(req: Request) {
       // 投稿へのメンション行は開けないため陳腐化として消す。
       // 2026-11-23 設定班 0741 #1: post 型 (購読通知) も同じく消す。
       if (
-        (n.type === "mention" || n.type === "post") &&
+        (n.type === "mention" || n.type === "post" || n.type === "repost" || n.type === "announcement") &&
         !n.serverId &&
         post.author?.isPrivate &&
         post.authorId !== me &&
@@ -649,7 +682,7 @@ export async function GET(req: Request) {
       }
       // 2026-11-28 0741 #9: 公開→フォロワー限定への編集で見られなく
       // なった投稿への mention/post 行は陳腐化として消す。
-      if ((n.type === "mention" || n.type === "post") && !n.serverId && unviewablePostIds.has(n.entityId as string)) {
+      if ((n.type === "mention" || n.type === "post" || n.type === "repost" || n.type === "announcement") && !n.serverId && unviewablePostIds.has(n.entityId as string)) {
         staleIds.push(n.id);
         return false;
       }
@@ -775,12 +808,20 @@ export async function GET(req: Request) {
     // 弾く（無ければ親投稿文へのフォールバックが走る）。除外対象ばかりで
     // 500 件に収まらないグループは親投稿文にフォールバックする。
     const latestReplyByPost = new Map<string, string>();
+    // 2026-12-13 連続スイープ 1541 #2: プレビュー・actor は閲覧可能な
+    // 最新返信から取る。限定返信 (self/対象外close/鍵アカ) の本文・
+    // 投稿者が親投稿者へ漏れていた。
+    const latestViewableReplyByPost = new Map<string, { content: string; author: any }>();
+    const postsWithAnyReply = new Set<string>();
     if (replyGroups.length) {
       const postIds = replyGroups.map((r) => r.postId);
-      const [blockedByMe, blockedMe, mutedByMe] = await Promise.all([
+      const [blockedByMe, blockedMe, mutedByMe, followingIds, closeFriendOwnerIds, meRow] = await Promise.all([
         prisma.block.findMany({ where: { blockerId: me }, select: { blockedId: true } }),
         prisma.block.findMany({ where: { blockedId: me }, select: { blockerId: true } }),
         prisma.mute.findMany({ where: { muterId: me }, select: { mutedId: true } }),
+        getFollowingIds(me),
+        getCloseFriendOwnerIds(me),
+        prisma.user.findUnique({ where: { id: me }, select: { isAdmin: true } }),
       ]);
       const excludedReplyAuthorIds = new Set([
         ...blockedByMe.map((b) => b.blockedId),
@@ -793,13 +834,23 @@ export async function GET(req: Request) {
           deletedAt: null,
           authorId: { notIn: Array.from(excludedReplyAuthorIds) },
         },
-        select: { parentId: true, content: true, createdAt: true },
+        select: {
+          parentId: true, content: true, createdAt: true, authorId: true, visibility: true,
+          author: { select: { id: true, username: true, displayName: true, avatarUrl: true, isPrivate: true, isVerified: true, isAdmin: true } },
+        },
         orderBy: { createdAt: "desc" },
         take: 500,
       });
       for (const r of replies) {
-        if (!r.parentId || latestReplyByPost.has(r.parentId)) continue;
+        if (!r.parentId) continue;
+        postsWithAnyReply.add(r.parentId);
+        if (latestViewableReplyByPost.has(r.parentId)) continue;
+        const viewable =
+          canViewPost({ meId: me, isAdmin: !!meRow?.isAdmin, authorId: r.authorId, visibility: r.visibility, followingIds, closeFriendOwnerIds }) &&
+          (!r.author?.isPrivate || r.authorId === me || !!meRow?.isAdmin || followingIds.has(r.authorId));
+        if (!viewable) continue;
         if (r.content) latestReplyByPost.set(r.parentId, r.content);
+        latestViewableReplyByPost.set(r.parentId, { content: r.content, author: r.author });
       }
     }
 
@@ -844,8 +895,16 @@ export async function GET(req: Request) {
       // 2026-11-21: ゴミ箱の投稿への返信グループは表示しない
       // (投稿本文のプレビューが通知一覧に漏れるため)。
       if (!r.post || (r.post as any).deletedAt) continue;
+      // 閲覧可能な返信がある場合はその投稿者を actor にする。返信はあるが
+      // どれも閲覧不可なら actor も出さない (限定返信の投稿者を漏らさない)。
+      // 返信が1件も残っていない場合だけ従来の lastActor にフォールバックする。
+      const viewableReply = latestViewableReplyByPost.get(r.postId);
       const fullActor = r.lastActorId ? replyActorById.get(r.lastActorId) : null;
-      const actor = fullActor || (r.lastActorName ? { displayName: r.lastActorName } : null);
+      const actor = viewableReply
+        ? viewableReply.author
+        : postsWithAnyReply.has(r.postId)
+          ? null
+          : fullActor || (r.lastActorName ? { displayName: r.lastActorName } : null);
       groups.push({
         _kind: "reply-group",
         type: "comment",
@@ -933,8 +992,9 @@ export async function PATCH() {
   if (isRateLimited(`notifications-patch:${session.user.id}`, 30, 60_000)) {
     return NextResponse.json({ error: "取得回数が多すぎます。少し待ってください" }, { status: 429 });
   }
-  // 既読化したらバッジキャッシュを即破棄する（最大 30 秒残り続けるのを防ぐ）。
-  invalidateNotificationCountCache(session.user.id);
+  // 2026-12-13 連続スイープ 1541 #12: キャッシュ破棄は更新の後に行う。
+  // 先に破棄すると、更新前に走った ?count=1 が旧件数を30秒キャッシュし
+  // バッジが復活していた (世代ガードは破棄後の書込しか止められない)。
   await prisma.notification.updateMany({
     where: { recipientId: session.user.id, read: false },
     data: { read: true },
@@ -971,11 +1031,14 @@ export async function PATCH() {
   // しまう (middleware の CSRF チェックは GET を除外するため)。
   // PATCH はユーザー操作かつ Origin チェック対象のため、ここで掃除する。
   // (a) 作成されなくなったデッド comment 行 (2026-11-21 B2 以降は作られない)。
+  // 既読化が済んだのでバッジキャッシュを破棄し、全端末へ即時反映させる。
+  invalidateNotificationCountCache(session.user.id);
+  pushUnreadChanged([session.user.id], { kind: "notifications" });
+  // 掃除はベストエフォート。失敗しても既読化済みの応答を 500 にしない
+  // (2026-12-13 連続スイープ 1541 #12)。
   await prisma.notification.deleteMany({ where: { recipientId: session.user.id, type: "comment" } }).catch(() => {});
   // (b) 陳腐化した行 (最新 500 件の窓で判定。一覧・バッジ側は表示から
   // 弾いているため、ここで消えなくても見た目は変わらない)。
-  await cleanupStaleNotifications(session.user.id);
-  // 自分の全端末へ即時反映させる (バッジが最大 60 秒残るのを防ぐ)。
-  pushUnreadChanged([session.user.id], { kind: "notifications" });
+  await cleanupStaleNotifications(session.user.id).catch(() => {});
   return NextResponse.json({ ok: true });
 }

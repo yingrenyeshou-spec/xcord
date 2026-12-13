@@ -43,7 +43,10 @@ export default function SidebarNav({ uiMode = "hybrid" }: { uiMode?: string }) {
     } catch {
       setLastServerId(null);
     }
-  }, []);
+    // 2026-12-13 日次 #低d: 同一セッション内で別サーバーを開いて
+    // 戻ってきても「サーバー」リンクが古い行き先を指し続けないよう、
+    // 画面遷移のたびに読み直す (書き込みはチャンネル画面側)。
+  }, [pathname]);
 
   useEffect(() => {
     if (!me?.username) return;

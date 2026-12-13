@@ -13,6 +13,7 @@ import { shapePoll } from "@/lib/pollTypes";
 import { getExcludedAuthorIds } from "@/lib/postAccess";
 import { applyReactionSummaries } from "@/lib/reactionSummary";
 import { requireAdminSession } from "@/lib/requireAdmin";
+import { canViewListOwner } from "@/lib/listAccess";
 
 // 2026-12-08 連続スイープ 0741 #6: 返信件数を可視件数に寄せるための
 // 局所コピー（posts route の applyVisibleReplyCounts と同じ数え方。
@@ -128,7 +129,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
 
   const list = await prisma.userList.findUnique({
     where: { id },
-    include: { members: { select: { userId: true } } },
+    include: { members: { select: { userId: true } }, owner: { select: { isPrivate: true } } },
   });
   // 公開リストのタイムラインは誰でも見られる（ブロック関係は除外）。
   if (!list || (list.ownerId !== meId && !list.isPublic)) {
@@ -144,13 +145,25 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
       },
     });
     if (blocked) return NextResponse.json({ error: "リストが見つかりません" }, { status: 404 });
+    // 2026-12-13 連続スイープ 0741 #28: 鍵アカウント所有者の公開リストは
+    // フォロワー (・管理者) 以外には出さない (詳細・プロフィール経由と同じ)。
+    if (!(await canViewListOwner({ meId, ownerId: list.ownerId, ownerPrivate: list.owner?.isPrivate, isAdmin }))) {
+      return NextResponse.json({ error: "リストが見つかりません" }, { status: 404 });
+    }
   }
   const memberIds = list.members.map((m) => m.userId);
+  // 2026-12-13 連続スイープ 1541 #70: emptyReason の詳細は所有者だけに
+  // 返す。非所有者には、メンバー構成や隠れた投稿の存在が分かる理由
+  // (all_excluded / no_visible_posts) を出さず汎用文言に落とす。
+  // no_members (詳細のメンバー数で分かる) と all_hidden (自分の
+  // 「興味なし」設定＋解除導線) は非所有者にも残す。
+  const reasonFor = (r: string): string | null =>
+    list.ownerId === meId || r === "no_members" || r === "all_hidden" ? r : null;
   // 2026-12-12 日次 #15: 空の理由を emptyReason で区別して返す。
   // no_members: メンバー0人 / all_excluded: 全員ブロック・ミュートで除外 /
   // all_hidden: 全員「興味なし」(feedHide 作者単位) で除外。
   // フィールド追加のみで、既存の呼び出し元は無しでも壊れない。
-  if (memberIds.length === 0) return NextResponse.json({ items: [], hasMore: false, nextCursor: null, nextCursorId: null, emptyReason: "no_members" });
+  if (memberIds.length === 0) return NextResponse.json({ items: [], hasMore: false, nextCursor: null, nextCursorId: null, emptyReason: reasonFor("no_members") });
 
   // 2026-11-20 07:41 #5: posts route と同じミュートワード・feedHide フィルタ。
   const [followingIds, closeFriendOwnerIds, excludedIds, mutedWordRows, hides] = await Promise.all([
@@ -163,11 +176,11 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
     prisma.feedHide.findMany({ where: { userId: meId }, select: { postId: true, authorId: true } }),
   ]);
   const visibleMemberIds = memberIds.filter((uid) => !excludedIds.has(uid));
-  if (visibleMemberIds.length === 0) return NextResponse.json({ items: [], hasMore: false, nextCursor: null, nextCursorId: null, emptyReason: "all_excluded" });
+  if (visibleMemberIds.length === 0) return NextResponse.json({ items: [], hasMore: false, nextCursor: null, nextCursorId: null, emptyReason: reasonFor("all_excluded") });
   const hiddenAuthorIds = new Set(hides.map((h) => h.authorId).filter((x): x is string => !!x));
   const hiddenPostIds = new Set(hides.map((h) => h.postId).filter((x): x is string => !!x));
   const feedVisibleMemberIds = visibleMemberIds.filter((uid) => !hiddenAuthorIds.has(uid));
-  if (feedVisibleMemberIds.length === 0) return NextResponse.json({ items: [], hasMore: false, nextCursor: null, nextCursorId: null, emptyReason: "all_hidden" });
+  if (feedVisibleMemberIds.length === 0) return NextResponse.json({ items: [], hasMore: false, nextCursor: null, nextCursorId: null, emptyReason: reasonFor("all_hidden") });
 
   const mutedWords = mutedWordRows.map((w) => w.word.toLowerCase()).filter(Boolean);
   // 2026-12-12 連続スイープ 2341 #34: 引用先が見られるかの判定を
@@ -293,6 +306,15 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
         // 2026-11-21: ゴミ箱の引用先を shaped で null にするため。
         deletedAt: true,
         author: { select: { id: true, username: true, displayName: true, avatarUrl: true, isPrivate: true, isVerified: true, isAdmin: true } },
+        // 2026-12-13 連続スイープ 1941 #25: 引用先の投票も取る
+        // (通常フィード posts/route.ts と同じ。リストタブだけ引用枠に
+        // 投票が出なかった)。
+        poll: {
+          include: {
+            options: { include: { _count: { select: { votes: true } } } },
+            votes: { where: { userId: meId }, select: { optionId: true, userId: true } },
+          },
+        },
       },
     },
   };
@@ -441,7 +463,9 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
       liked: (p.reactions || []).some((r: any) => r.emoji === "❤️" && (r.reacted ?? r.userId === meId)),
       reposted: (p.reposts && p.reposts.length > 0) || false,
       bookmarked: bookmarkedIds.has(p.id),
-      quotePost: canViewQuoted ? p.quotePost : null,
+      quotePost: canViewQuoted
+        ? { ...p.quotePost, poll: p.quotePost.poll ? shapePoll(p.quotePost.poll, meId) : null }
+        : null,
       // 2026-12-07 blitz 1941 #6: 隠れた引用に専用文言を出すため
       // quoteHidden を立てる (ホーム側の shapePost と同じ式。従来は
       // 無く、引用コメントだけが文脈なしで残っていた)。
@@ -470,7 +494,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
     const rawCount = await prisma.post.count({
       where: { authorId: { in: feedVisibleMemberIds }, parentId: null },
     });
-    if (rawCount > 0) emptyReason = "no_visible_posts";
+    if (rawCount > 0) emptyReason = reasonFor("no_visible_posts");
   }
   return NextResponse.json({
     items: shaped,

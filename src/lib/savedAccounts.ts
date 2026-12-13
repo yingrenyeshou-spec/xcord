@@ -43,6 +43,13 @@ export function switchTokenStatusLabel(status: SwitchTokenStatus): string {
 
 const STORAGE_KEY = "xcord:saved-accounts";
 
+// 2026-12-13 日次 #17: ユーザー名はサーバー側で小文字化されて保存
+// されるため、端末側も小文字に統一する。大文字で入力すると別行が
+// でき、切替トークンが片方に取り残されて死んでいた。
+function normalizeUsername(username: string): string {
+  return username.trim().toLowerCase();
+}
+
 export function readSavedAccounts(): SavedAccount[] {
   if (typeof window === "undefined") return [];
   try {
@@ -64,10 +71,12 @@ export function readSavedAccounts(): SavedAccount[] {
     if (changed) {
       try { window.localStorage.setItem(STORAGE_KEY, JSON.stringify(sanitized.slice(0, 12))); } catch {}
     }
-    return sanitized
+    const rows = sanitized
       .filter((item) => item && typeof item.username === "string")
       .map((item) => ({
-        username: String(item.username),
+        // 2026-12-13 日次 #17: 読み込み時に小文字化し、既存の大文字
+        // 行も下の統合で 1 行にまとめる。
+        username: normalizeUsername(String(item.username)),
         displayName: typeof item.displayName === "string" ? item.displayName : "",
         bio: typeof item.bio === "string" ? item.bio : "",
         // B1以前に保存された任意ホストのアバター／バナーは描画側で弾く
@@ -88,6 +97,26 @@ export function readSavedAccounts(): SavedAccount[] {
             : undefined,
       }))
       .sort((a, b) => +new Date(b.lastUsedAt) - +new Date(a.lastUsedAt));
+    // 2026-12-13 日次 #17: 大文字/小文字で二重化した既存行を統合する。
+    // 最新行を本体とし、空の項目と切替トークンは古い行から補う
+    // (トークンが古い行にだけ残っている場合に捨てないため)。
+    const byUsername = new Map<string, SavedAccount>();
+    for (const row of rows) {
+      if (!row.username) continue;
+      const kept = byUsername.get(row.username);
+      if (!kept) {
+        byUsername.set(row.username, row);
+        continue;
+      }
+      if (!kept.switchToken && row.switchToken) {
+        kept.switchToken = row.switchToken;
+        kept.switchTokenStatus = row.switchTokenStatus;
+      }
+      for (const field of ["displayName", "bio", "avatarUrl", "bannerUrl", "xHandle", "instagramHandle", "theme", "accentColor", "uiMode"] as const) {
+        if (!kept[field] && row[field]) kept[field] = row[field];
+      }
+    }
+    return [...byUsername.values()];
   } catch {
     return [];
   }
@@ -109,21 +138,26 @@ export function saveAccount(
   account: Omit<SavedAccount, "lastUsedAt"> & { lastUsedAt?: string },
   opts?: { updateLastUsedAt?: boolean },
 ): boolean {
-  const trimmedUsername = account.username.trim();
+  const trimmedUsername = normalizeUsername(account.username);
   if (!trimmedUsername) return false;
   const existing = readSavedAccounts().find((item) => item.username === trimmedUsername);
   const nextToken = account.switchToken ?? existing?.switchToken ?? "";
+  // 2026-12-13 連続スイープ 1541 #42: 明示的な null は「削除済み」
+  // として空で上書きする。従来は未指定（undefined）と同じ扱いで
+  // 旧アバター・bio が残り続けた。未指定の項目だけ旧値を保持する。
+  const pickField = (value: string | null | undefined, prev: string | null | undefined) =>
+    value === undefined ? prev ?? "" : value ?? "";
   const nextAccount: SavedAccount = {
     username: trimmedUsername,
-    displayName: account.displayName ?? existing?.displayName ?? "",
-    bio: account.bio ?? existing?.bio ?? "",
-    avatarUrl: account.avatarUrl ?? existing?.avatarUrl ?? "",
-    bannerUrl: account.bannerUrl ?? existing?.bannerUrl ?? "",
-    xHandle: account.xHandle ?? existing?.xHandle ?? "",
-    instagramHandle: account.instagramHandle ?? existing?.instagramHandle ?? "",
-    theme: account.theme ?? existing?.theme ?? "",
-    accentColor: account.accentColor ?? existing?.accentColor ?? "",
-    uiMode: account.uiMode ?? existing?.uiMode ?? "",
+    displayName: pickField(account.displayName, existing?.displayName),
+    bio: pickField(account.bio, existing?.bio),
+    avatarUrl: pickField(account.avatarUrl, existing?.avatarUrl),
+    bannerUrl: pickField(account.bannerUrl, existing?.bannerUrl),
+    xHandle: pickField(account.xHandle, existing?.xHandle),
+    instagramHandle: pickField(account.instagramHandle, existing?.instagramHandle),
+    theme: pickField(account.theme, existing?.theme),
+    accentColor: pickField(account.accentColor, existing?.accentColor),
+    uiMode: pickField(account.uiMode, existing?.uiMode),
     switchToken: nextToken,
     switchTokenStatus:
       account.switchTokenStatus ?? existing?.switchTokenStatus ?? (nextToken ? "valid" : "missing"),
@@ -145,8 +179,8 @@ export function saveAccount(
 // 既にある場合は旧名行だけを消す。移行しないと旧名の死んだ行が残り続け、
 // タップしても切替に失敗するだけになる。
 export function renameSavedAccount(oldUsername: string, newUsername: string): void {
-  const oldName = oldUsername.trim();
-  const newName = newUsername.trim();
+  const oldName = normalizeUsername(oldUsername);
+  const newName = normalizeUsername(newUsername);
   if (!oldName || !newName || oldName === newName) return;
   if (typeof window === "undefined") return;
   const accounts = readSavedAccounts();
@@ -172,7 +206,7 @@ export function renameSavedAccount(oldUsername: string, newUsername: string): vo
 // revoke がまだ未実装で 404 を返す場合はローカル削除のみで完了扱いにする。
 // いずれの場合もローカル削除は revoke の成否に関わらず行う。
 export async function removeSavedAccount(username: string): Promise<boolean> {
-  const trimmed = username.trim();
+  const trimmed = normalizeUsername(username);
   if (!trimmed) return false;
   // 2026-12-12 連続スイープ 2341 #15: ローカル削除前に切替トークンを
   // 控え、revoke へ提示する。現在ログイン中でないアカウントでも
@@ -199,7 +233,7 @@ export async function removeSavedAccount(username: string): Promise<boolean> {
 }
 
 export async function cacheCurrentSessionToken(account: { username: string; displayName?: string | null; avatarUrl?: string | null }): Promise<{ issued: boolean }> {
-  const trimmed = account.username.trim();
+  const trimmed = normalizeUsername(account.username);
   const existing = readSavedAccounts().find((a) => a.username === trimmed);
   const hadToken = Boolean(existing?.switchToken);
   try {
@@ -257,7 +291,7 @@ export type EnsureSwitchTokenResult = { ok: boolean; cooldown: boolean; retryAft
 // 待ってから」と表示できる。従来の ensureSwitchToken は boolean のまま残し、
 // 他の呼び出し元（SidebarNav / AccountSwitcher）の挙動は変えない。
 export async function ensureSwitchTokenDetailed(account: { username: string; displayName?: string | null; avatarUrl?: string | null }): Promise<EnsureSwitchTokenResult> {
-  const username = account.username.trim();
+  const username = normalizeUsername(account.username);
   if (!username || typeof window === "undefined") return { ok: false, cooldown: false };
   const saved = readSavedAccounts().find((a) => a.username === username);
   if (saved?.switchToken && getSwitchTokenStatus(saved) === "valid") return { ok: true, cooldown: false };
@@ -299,7 +333,7 @@ export type ActivateResult = {
 };
 
 export async function activateSavedAccount(username: string): Promise<ActivateResult> {
-  const account = readSavedAccounts().find((a) => a.username === username);
+  const account = readSavedAccounts().find((a) => a.username === normalizeUsername(username));
   if (!account?.switchToken) {
     return { ok: false, error: "この端末に保存されたログインがありません。パスワードを入力してください", kind: "failed" };
   }
@@ -393,7 +427,7 @@ async function saveRotatedSwitchToken(account: SavedAccount, nextToken: string):
 // パスワードでログインし直すことで、この端末に紐付いた新しいトークンが発行される。
 // トークン発行に失敗しても切り替え自体は成功（次回表示時に ensureSwitchToken が再試行する）。
 export async function switchAccountWithPassword(username: string, password: string): Promise<{ ok: boolean; error?: string }> {
-  const name = username.trim();
+  const name = normalizeUsername(username);
   if (!name || !password) {
     return { ok: false, error: "切り替えるアカウント名とパスワードを入力してください" };
   }

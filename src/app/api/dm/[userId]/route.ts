@@ -8,20 +8,25 @@ import { dmCreateSchema } from "@/lib/validation";
 import { prismaErrorResponse } from "@/lib/apiErrors";
 import { pushDmMessage } from "@/lib/realtimeNotify";
 import { hasActiveTimeout } from "@/lib/timeout";
-import { declinedHiddenPartnerIds, ensureDMRequest } from "@/lib/dmRequests";
+import { cancelledHiddenPartnerIds, declinedHiddenPartnerIds, dmHiddenBeforeAt, ensureDMRequest } from "@/lib/dmRequests";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 import { encrypt } from "@/lib/dmCrypto";
 import { decryptMessage, decryptMessages, getDmExpiresAt, notExpiredWhere } from "@/lib/dmPrivacy";
 import { parseQuery } from "@/lib/messageSearchQuery";
 import { getAttachmentKind } from "@/lib/attachments";
+import { getExcludedAuthorIds } from "@/lib/postAccess";
 
 // 引用元 (replyTo) にも期限切れフィルタを付ける (V-M5)。notExpiredWhere() は
 // 呼び出し時の時刻で評価する必要があるため、include は関数化する。
 // 期限切れの引用元は replyTo: null として返る (親の全文が蘇らない)。
-function replyInclude() {
+function replyInclude(hidden?: { senderId: string; before: Date } | null) {
   return {
     replyTo: {
-      where: notExpiredWhere(),
+      // 2026-12-13 1341 #3: 取消・却下前の相手のメッセージは引用経由でも
+      // 出さない (replyTo: null になり墓石表示に流れる)。
+      where: hidden
+        ? { AND: [notExpiredWhere(), { NOT: { senderId: hidden.senderId, createdAt: { lte: hidden.before } } }] }
+        : notExpiredWhere(),
       select: {
         id: true,
         content: true,
@@ -120,9 +125,24 @@ export async function GET(req: Request, context: { params: Promise<{ userId: str
   // クールダウン中の送信者からのメッセージは保存だけされ、ライブ配信も
   // dmRequestNeeded が止めるため、却下した側には届かない。
   const declinedHidden = await declinedHiddenPartnerIds(me);
+  // 2026-12-13 1341 #3: 取り消された側は、送信者をフォロー中でも
+  // 表示しない (却下のフォロー例外を取消には適用しない)。取り消した
+  // 送信者本人は cancelledHiddenPartnerIds に入らないため閲覧できる。
+  const cancelledHidden = await cancelledHiddenPartnerIds(me);
+  if (cancelledHidden.includes(other)) {
+    return NextResponse.json({ error: "メッセージ申請が取り消されたため表示できません" }, { status: 403 });
+  }
   if (declinedHidden.includes(other) && !followsSender) {
     return NextResponse.json({ error: "メッセージ申請が却下されたため表示できません" }, { status: 403 });
   }
+  // 2026-12-13 1341 #3: 再申請・承認後も、取消・却下 (とクールダウン中
+  // の送信) より前に相手が送った分は出さない。検索・around・通常取得の
+  // 全経路に同じ境界を付ける。
+  const hiddenBefore = await dmHiddenBeforeAt(other, me);
+  const hiddenClause = hiddenBefore
+    ? [{ NOT: { senderId: other, receiverId: me, createdAt: { lte: hiddenBefore } } }]
+    : [];
+  const replyHidden = hiddenBefore ? { senderId: other, before: hiddenBefore } : null;
 
   // P0-7: カーソルページング（チャンネル/グループと同じ契約）。
   // `before=<ISO時刻>` でそれより前の 50 件を新しい順に取り、時系列に反転して返す。
@@ -156,13 +176,18 @@ export async function GET(req: Request, context: { params: Promise<{ userId: str
     const parsed = parseQuery(qParam);
     if (parsed.error) return NextResponse.json({ error: parsed.error }, { status: 400 });
     const { text, from, since, until, has } = parsed;
-    if (!text && !from && !since && !until && !has) return NextResponse.json({ results: [], hasMore: false, nextCursorCreatedAt: null, nextCursorId: null });
+    if (text.length === 0 && !from && !since && !until && !has) return NextResponse.json({ results: [], hasMore: false, nextCursorCreatedAt: null, nextCursorId: null });
     // グループ検索と同じく、from: のユーザーが存在しないときは 400。
     // 1:1 の会話のため、存在するが会話の相手でない from: は
     // フィルタで 0 件になる (誤用ではないため 400 にしない)。
     if (from) {
+      // 2026-12-13 連続スイープ 1541 #62: 存在確認に除外集合 (双方向
+      // ブロック＋ミュート) を当てる。従来は全ユーザー対象で、除外相手の
+      // 存在確認オラクルになっていた (チャンネル・グループ検索と同じ)。
+      const excludedIds = await getExcludedAuthorIds(me);
       const fromExists = await prisma.user.findFirst({
         where: {
+          ...(excludedIds.size > 0 ? { id: { notIn: Array.from(excludedIds) } } : {}),
           OR: [
             { username: { contains: from, mode: "insensitive" } },
             { displayName: { contains: from, mode: "insensitive" } },
@@ -194,6 +219,7 @@ export async function GET(req: Request, context: { params: Promise<{ userId: str
               ]
             : []),
           notExpiredWhere(),
+          ...hiddenClause,
           // since:/until: はグループ検索と同じく DB 側で日付絞り込みする。
           ...(since || until
             ? [{ createdAt: { ...(since ? { gte: since } : {}), ...(until ? { lte: until } : {}) } }]
@@ -205,22 +231,22 @@ export async function GET(req: Request, context: { params: Promise<{ userId: str
       include: {
         sender: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
         reactions: { select: { userId: true, emoji: true } },
-        ...replyInclude(),
+        ...replyInclude(replyHidden),
       },
     });
-    const needle = text ? text.toLowerCase() : null;
+    const needles = text.map((t) => t.toLowerCase());
     // 2026-12-09 日次 #13: 「画像」「写真」「添付」等の検索語は添付あり
     // メッセージにもヒットさせる（チャンネル検索 2026-12-08 #20 と同型）。
     // 従来は本文のみの includes 判定で、本文が空の画像・GIF・ボイスだけの
     // メッセージは一致し得なかった。
-    const wantsAttachment = !!needle && /^(画像|写真|添付|イメージ|images?|photos?|pics?|動画|ビデオ|videos?|ファイル|files?)$/i.test(needle);
+    const wantsAttachment = needles.length === 1 && /^(画像|写真|添付|イメージ|images?|photos?|pics?|動画|ビデオ|videos?|ファイル|files?)$/i.test(needles[0]);
     const hasAttachment = (m: any) => (Array.isArray(m.images) && m.images.length > 0) || !!m.imageUrl;
     // 2026-12-10 連続スイープ 0541 #9 [Low]: 「ボイス」「音声」等の検索語は
     // ボイスメッセージにもヒットさせる。ボイスは本文空＋#voice 付き URL で
     // 保存されるため本文検索では一致し得ない（日次 #13 の残り）。
     // 添付全般ではなく #voice 付きのものだけを対象にする（「ボイス」で
     // 画像までヒットしないようにする）。
-    const wantsVoice = !!needle && /^(ボイス|音声|voice|audio)$/i.test(needle);
+    const wantsVoice = needles.length === 1 && /^(ボイス|音声|voice|audio)$/i.test(needles[0]);
     const hasVoice = (m: any) =>
       [...(Array.isArray(m.images) ? m.images : []), ...(m.imageUrl ? [m.imageUrl] : [])].some(
         (u: any) => typeof u === "string" && u.includes("#voice")
@@ -240,8 +266,9 @@ export async function GET(req: Request, context: { params: Promise<{ userId: str
         const name = `${m.sender?.username || ""} ${m.sender?.displayName || ""}`.toLowerCase();
         if (!name.includes(fromNeedle)) return false;
       }
-      if (needle) {
-        const contentHit = (m.content || "").toLowerCase().includes(needle);
+      if (needles.length > 0) {
+        // 2026-12-13 連続スイープ 1541 #66: 各キーワードを AND で判定。
+        const contentHit = needles.every((n) => (m.content || "").toLowerCase().includes(n));
         const attachmentHit = wantsAttachment && hasAttachment(m) && hasNonVoiceAttachment(m);
         const voiceHit = wantsVoice && hasVoice(m);
         if (!contentHit && !attachmentHit && !voiceHit) return false;
@@ -298,7 +325,9 @@ export async function GET(req: Request, context: { params: Promise<{ userId: str
       !(
         (target.senderId === me && target.receiverId === other) ||
         (target.senderId === other && target.receiverId === me)
-      )
+      ) ||
+      // 2026-12-13 1341 #3: 取消・却下前の相手の分は around でも出さない。
+      (hiddenBefore && target.senderId === other && target.createdAt <= hiddenBefore)
     ) {
       return NextResponse.json([]);
     }
@@ -311,7 +340,7 @@ export async function GET(req: Request, context: { params: Promise<{ userId: str
     const aroundInclude = {
       sender: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
       reactions: { select: { userId: true, emoji: true } },
-      ...replyInclude(),
+      ...replyInclude(replyHidden),
     };
     const older = await prisma.directMessage.findMany({
       where: {
@@ -319,6 +348,7 @@ export async function GET(req: Request, context: { params: Promise<{ userId: str
           pairWhere,
           { OR: [{ createdAt: { lt: target.createdAt } }, { createdAt: target.createdAt, id: { lte: target.id } }] },
           notExpiredWhere(),
+          ...hiddenClause,
         ],
       },
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
@@ -331,6 +361,7 @@ export async function GET(req: Request, context: { params: Promise<{ userId: str
           pairWhere,
           { OR: [{ createdAt: { gt: target.createdAt } }, { createdAt: target.createdAt, id: { gt: target.id } }] },
           notExpiredWhere(),
+          ...hiddenClause,
         ],
       },
       orderBy: [{ createdAt: "asc" }, { id: "asc" }],
@@ -360,6 +391,7 @@ export async function GET(req: Request, context: { params: Promise<{ userId: str
           : []),
         // 消えるメッセージ: 期限切れのものは表示しない
         notExpiredWhere(),
+        ...hiddenClause,
       ],
     },
     orderBy: [{ createdAt: "desc" }, { id: "desc" }],
@@ -367,7 +399,7 @@ export async function GET(req: Request, context: { params: Promise<{ userId: str
     include: {
       sender: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
       reactions: { select: { userId: true, emoji: true } },
-      ...replyInclude(),
+      ...replyInclude(replyHidden),
     },
   });
 
@@ -451,6 +483,12 @@ export async function POST(req: Request, context: { params: Promise<{ userId: st
       },
     });
     if (!replyTarget) return NextResponse.json({ error: "返信先メッセージが見つかりません" }, { status: 400 });
+    // 2026-12-13 1341 #3: 取消・却下前のメッセージへ返信すると引用で
+    // 本文が相手へ復活する。返信先の送信者→受信者方向の境界以前なら弾く。
+    const replyHiddenBefore = await dmHiddenBeforeAt(replyTarget.senderId, replyTarget.receiverId);
+    if (replyHiddenBefore && replyTarget.createdAt <= replyHiddenBefore) {
+      return NextResponse.json({ error: "返信先メッセージが見つかりません" }, { status: 400 });
+    }
     safeReplyToId = replyTarget.id;
   }
 

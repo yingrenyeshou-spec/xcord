@@ -80,6 +80,15 @@ export function VoiceCallProvider({ children }: { children: React.ReactNode }) {
   // voice.joining は state のため反映が遅れることがあるので、参加処理の
   // 実行中はここに同期的に先を記録しておく (join() の二重参加ガード用)。
   const pendingJoinRef = useRef<string | null>(null);
+  // 2026-12-13 連続スイープ 2141 #11: 参加verdict待ち中の参加先と引数。
+  // targetRef／lastJoinRef は参加成功後にしか入らないため、verdict待ち中に
+  // 切断→再接続すると voice:join が再送されず、5秒フォールバックで
+  // 「参加中」ゾンビ (サーバー部屋にいないのにマイクだけ生きる) になった。
+  // 参加開始時に記録し、再接続再送の対象に含める。
+  const pendingJoinTargetRef = useRef<{
+    target: VoiceCallTarget;
+    args: { userId: string; name: string; video: boolean; extras?: { displayName?: string; avatarUrl?: string } };
+  } | null>(null);
   // D5: toggleDeafen・再接続時の再送から最新のデフン状態を読むための ref。
   const deafenedRef = useRef(false);
   // D5: 通話の経過時間。参加した瞬間を起点に1秒刻みで進める。
@@ -131,9 +140,13 @@ export function VoiceCallProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     const s = getSocket();
     const onConnect = () => {
-      const t = targetRef.current;
+      // 2026-12-13 連続スイープ 2141 #11: verdict待ち中の参加も再送対象に
+      // 含める (参加処理中は pending 側を優先する。チャンネル移動時は
+      // targetRef が旧チャンネルのまま残るため)。
+      const pending = pendingJoinTargetRef.current;
+      const t = pending?.target ?? targetRef.current;
       const v = voiceRef.current;
-      const args = lastJoinRef.current;
+      const args = pending?.args ?? lastJoinRef.current;
       if (!t || !v.joined || !args) return;
       s.emit("voice:join", {
         channelId: t.channelId,
@@ -151,11 +164,34 @@ export function VoiceCallProvider({ children }: { children: React.ReactNode }) {
         avatarUrl: args.extras?.avatarUrl,
       });
       // #15 フォローアップ (2026-11-21 2141): サーバーは join 時の申告フラグを
-      // 無視して全て false で初期化するため、join 再送の直後に現在の状態を
-      // toggle で送り直す。false のものはサーバー初期値と一致するため送らない。
-      if (v.videoEnabled) s.emit("voice:toggle-video", { channelId: t.channelId, video: true });
-      if (v.screenSharing) s.emit("voice:toggle-screenshare", { channelId: t.channelId, screenSharing: true });
-      if (deafenedRef.current) s.emit("voice:toggle-deafen", { channelId: t.channelId, deafened: true });
+      // 無視して全て false で初期化するため、現在の状態を toggle で送り直す。
+      // 2026-12-13 連続スイープ 0541 #16: join 直後に送るとサーバーの
+      // 部屋挿入 (DB処理) 前で捨てられていた。自分の socketId を含む
+      // voice:state (=join完了) を受けてから送り、3秒来なければ
+      // フォールバックで送る。ミュート状態も含める。
+      let resent = false;
+      const resendState = () => {
+        if (resent) return;
+        resent = true;
+        s.off("voice:state", onJoinConfirmed);
+        window.clearTimeout(fallbackTimer);
+        const cur = voiceRef.current;
+        const effectiveChannelId = pendingJoinTargetRef.current?.target.channelId ?? targetRef.current?.channelId;
+        if (!cur.joined || effectiveChannelId !== t.channelId) return;
+        if (cur.videoEnabled) s.emit("voice:toggle-video", { channelId: t.channelId, video: true });
+        if (cur.screenSharing) s.emit("voice:toggle-screenshare", { channelId: t.channelId, screenSharing: true });
+        if (deafenedRef.current) s.emit("voice:toggle-deafen", { channelId: t.channelId, deafened: true });
+        s.emit("voice:toggle-audio", {
+          channelId: t.channelId,
+          audio: cur.audioEnabled && !cur.pttEnabled && !deafenedRef.current && !cur.stageAudience,
+        });
+      };
+      const onJoinConfirmed = ({ channelId: cid, participants }: any) => {
+        if (cid !== t.channelId) return;
+        if (Array.isArray(participants) && participants.some((p: any) => p?.socketId === s.id)) resendState();
+      };
+      const fallbackTimer = window.setTimeout(resendState, 3000);
+      s.on("voice:state", onJoinConfirmed);
     };
     s.on("connect", onConnect);
     return () => {
@@ -166,7 +202,11 @@ export function VoiceCallProvider({ children }: { children: React.ReactNode }) {
   // #8: DM通話の開始・終了を GlobalCallManager から受け取る。
   useEffect(() => {
     const onDmCallState = (e: Event) => {
-      setDmCallActive(!!(e as CustomEvent<{ active?: boolean }>).detail?.active);
+      const active = !!(e as CustomEvent<{ active?: boolean }>).detail?.active;
+      // 2026-12-13 連続スイープ 2141 #10: ref も同期的に更新する
+      // (effect 経由だと fetch 直後の再確認に間に合わないことがある)。
+      dmCallActiveRef.current = active;
+      setDmCallActive(active);
     };
     window.addEventListener("app:dm-call-state", onDmCallState);
     return () => window.removeEventListener("app:dm-call-state", onDmCallState);
@@ -270,12 +310,47 @@ export function VoiceCallProvider({ children }: { children: React.ReactNode }) {
       voice.leave();
     }
     pendingJoinRef.current = nextTarget.channelId;
+    // 2026-12-13 連続スイープ 2141 #11: verdict待ち中の切断→再接続でも
+    // voice:join を再送できるよう、参加開始時に参加先と引数を記録する。
+    pendingJoinTargetRef.current = { target: nextTarget, args: { userId, name, video, extras } };
+    // 2026-12-13 1341 #5: ステージ可否を参加前に確定する。StagePanel の
+    // effect だけに頼ると、参加処理 (マイク許可待ち) 中に別画面へ移動した
+    // 場合に聴衆フラグが立たず、常駐バーから話せてしまう。非ステージ
+    // チャンネルは API がエラーを返すため null (不明＝従来どおり) になる。
+    const fetchStageAudience = async (): Promise<boolean | null> => {
+      if (!nextTarget.serverId) return null;
+      try {
+        const res = await Promise.race([
+          fetch(`/api/servers/${nextTarget.serverId}/channels/${nextTarget.channelId}/stage`),
+          new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 3000)),
+        ]);
+        if (!res || !res.ok) return null;
+        const data = await res.json().catch(() => null);
+        return typeof data?.isSpeaker === "boolean" ? !data.isSpeaker : null;
+      } catch {
+        return null;
+      }
+    };
     try {
       // 2026-12-04 1341 #10: voice.join() が false (別の参加処理が実行中)
       // を返したら対象を書き換えずに帰る。従来は join の前に targetRef／
       // setTarget を書き換えていたため、実際は A に残ったまま表示だけ B
       // になる二重参加が起きた。target の確定は参加成功の後で行う。
-      const ok = await voice.join(nextTarget.channelId, userId, name, video, extras);
+      // 2026-12-13 1341 #5: 参加前に確定した聴衆かどうかを join へ渡し、
+      // 初期マイク／カメラの時点で閉じる。
+      const initialStageAudience = await fetchStageAudience();
+      // 2026-12-13 連続スイープ 2141 #10: ステージ判定 fetch (最大3秒) の
+      // 間に DM通話へ応答していたら参加を取りやめる。DM中チェックは
+      // 参加冒頭のみで、fetch中の app:voice-leave は世代キャンセルが
+      // 効かず、ボイスとDM両マイクが生きてしまった。
+      if (dmCallActiveRef.current) {
+        throw new Error("dm-call-active");
+      }
+      if (initialStageAudience !== null) prevSpeakerRef.current = !initialStageAudience;
+      const ok = await voice.join(nextTarget.channelId, userId, name, video, {
+        ...extras,
+        stageAudience: initialStageAudience === true,
+      });
       if (!ok) return false;
       targetRef.current = nextTarget;
       setTarget(nextTarget);
@@ -284,6 +359,23 @@ export function VoiceCallProvider({ children }: { children: React.ReactNode }) {
       // 常に false で入るため、入室直後に送り直す。
       if (deafenedRef.current) {
         getSocket().emit("voice:toggle-deafen", { channelId: nextTarget.channelId, deafened: true });
+      }
+      // 2026-12-13 1341 #5: 参加完了時にも常駐側でステージ状態を取得し直す。
+      // 参加処理中の昇格／降格は target 未確定で stage:speakers 購読に
+      // 届かないため、ここで初期状態を確定させる。取得中に stage:speakers
+      // で新しい状態が入っていたら (prevSpeakerRef が変わっていたら)
+      // 古い取得結果で上書きしない。
+      if (nextTarget.serverId) {
+        const prevAtFetchStart = prevSpeakerRef.current;
+        void fetchStageAudience().then((audience) => {
+          if (audience === null) return;
+          if (targetRef.current?.channelId !== nextTarget.channelId) return;
+          if (prevSpeakerRef.current !== prevAtFetchStart) return;
+          prevSpeakerRef.current = !audience;
+          const cur = voiceRef.current;
+          cur.setStageAudience(audience);
+          if (audience && (cur.audioEnabled || cur.pttActive)) cur.forceMuteAudio();
+        });
       }
       return true;
     } catch (e) {
@@ -295,7 +387,9 @@ export function VoiceCallProvider({ children }: { children: React.ReactNode }) {
       // onJoinDenied が既に理由付きトーストを出しているため、汎用トーストは
       // 出さない。throw はそのまま伝え、GroupCallPanel は onClose() でパネルを
       // 閉じる（チャンネル画面・GameVideoCall も catch 済みのため安全）。
-      if ((e as Error)?.message !== "voice-join-denied") {
+      if ((e as Error)?.message === "dm-call-active") {
+        window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "DM通話中です。DM通話を終了してから参加してください", kind: "discord" } }));
+      } else if ((e as Error)?.message !== "voice-join-denied") {
         // 2026-12-07 blitz I班 #14(a): マイク／カメラ取得の失敗はエラー種別
         // ごとの文言＋設定案内にする（CallModal と同じ callMediaErrorMessage）。
         const text = isMediaError(e)
@@ -311,10 +405,16 @@ export function VoiceCallProvider({ children }: { children: React.ReactNode }) {
       // 失敗・false のいずれでも) で参加先の記録を消す。消さないと次の
       // 参加が別チャンネル扱いで throw され続ける。
       pendingJoinRef.current = null;
+      pendingJoinTargetRef.current = null;
     }
   }, [voice]);
 
   const leave = useCallback(() => {
+    // 2026-12-13 1341 #29b: デフン中に退出すると、デフン開始時に
+    // toggleAudio で落としたマイク意図が残り、次回参加もミュートのまま
+    // だった。デフン前にマイクがONだった場合は意図を復元する
+    // (退出後はストリームが無いため toggleAudio は意図だけを戻す)。
+    const restoreMicIntent = deafenedRef.current && micWasOnBeforeDeafenRef.current && !voice.audioEnabled;
     voice.leave();
     targetRef.current = null;
     setTarget(null);
@@ -324,6 +424,7 @@ export function VoiceCallProvider({ children }: { children: React.ReactNode }) {
     setDeafened(false);
     deafenedRef.current = false;
     micWasOnBeforeDeafenRef.current = false;
+    if (restoreMicIntent) voice.toggleAudio();
   }, [voice]);
 
   // 2026-11-22 1341 #1: DM通話の応答・発信時に GlobalCallManager が送る

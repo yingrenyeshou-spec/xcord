@@ -596,7 +596,16 @@ export async function GET(req: Request) {
     if (isRateLimited(`post-search:${meId ?? `ip:${getClientIp(req.headers)}`}`, 30, 60_000)) {
       return NextResponse.json({ error: "検索が多すぎます。少し待ってください" }, { status: 429 });
     }
-    const excludeIds = Array.from(await getExcludeIds());
+    // 2026-12-13 連続スイープ 0741 #35: 投稿検索にも feedHide (興味なし)
+    // を効かせる。作者単位は getReposterExcludeIds (ミュート／ブロック＋
+    // feedHide 作者)、投稿単位は下の buildWhere で除く。from: 存在確認も
+    // 同じ除外集合を使う。
+    const excludeIds = Array.from(await getReposterExcludeIds());
+    const searchHiddenPostIds = meId
+      ? (await prisma.feedHide.findMany({ where: { userId: meId }, select: { postId: true } }).catch(() => [] as { postId: string | null }[]))
+          .map((h) => h.postId)
+          .filter(Boolean) as string[]
+      : [];
     // 高度な検索の演算子: from:ユーザー名 / has:image|video|media|link|poll / since:YYYY-MM-DD /
     // until:YYYY-MM-DD / #ハッシュタグ。残りは本文の部分一致。
     // 2026-11-21 B2: from:"John Doe" の引用符付き表示名に対応する。
@@ -793,6 +802,8 @@ export async function GET(req: Request) {
           : {}),
         ...(since || until ? { createdAt: { ...(since ? { gte: since } : {}), ...(until ? { lte: until } : {}) } } : {}),
         ...(hasSet.has("poll") ? { poll: { isNot: null } } : {}),
+        // 2026-12-13 連続スイープ 0741 #35: 投稿単位の feedHide。
+        ...(searchHiddenPostIds.length > 0 ? { id: { notIn: searchHiddenPostIds } } : {}),
       };
       if (cursor) {
         const cursorCond = cursor.id
@@ -1156,6 +1167,13 @@ export async function GET(req: Request) {
     // 従来は canViewPrivateAccount / canViewPost / ミュートワードだけ見ており、
     // ブックマーク後に作者をブロック/ミュートしても全文が表示され続けた。
     const bookmarkExcludeIds = await getExcludeIds();
+    // 2026-12-13 連続スイープ 0741 #35: ブックマーク一覧にも feedHide
+    // (興味なし。作者単位・投稿単位の両方) を効かせる。
+    const bookmarkHides = await prisma.feedHide
+      .findMany({ where: { userId: meId }, select: { postId: true, authorId: true } })
+      .catch(() => [] as { postId: string | null; authorId: string | null }[]);
+    const bookmarkHiddenAuthorIds = new Set(bookmarkHides.map((h) => h.authorId).filter(Boolean));
+    const bookmarkHiddenPostIds = new Set(bookmarkHides.map((h) => h.postId).filter(Boolean));
     for (let b = 0; b < MAX_BATCHES && kept.length < PAGE_SIZE; b++) {
       const where: any = {
         userId: meId,
@@ -1188,6 +1206,7 @@ export async function GET(req: Request) {
         if (!canViewPrivateAccount({ meId, isAdmin, authorId: p.authorId, authorPrivate: p.author?.isPrivate, allowedAuthorIds })) continue;
         if (!canViewPost({ meId, isAdmin, authorId: p.authorId, visibility: p.visibility, followingIds: allowedAuthorIds, closeFriendOwnerIds })) continue;
         if (bookmarkExcludeIds.has(p.authorId)) continue;
+        if (bookmarkHiddenAuthorIds.has(p.authorId) || bookmarkHiddenPostIds.has(p.id)) continue;
         // 11:41 #2: ミュートワードに当たる投稿をブックマーク一覧からも除く。
         if (isMutedPost(p)) continue;
         kept.push({ bookmark: bm, post: p });
@@ -1622,8 +1641,25 @@ export async function GET(req: Request) {
     // 2026-12-06 日次 #18: scope=all と同じ {items, hasMore, nextCursor,
     // nextCursorId} を返す。51 件目があれば次ページあり。
     const last = page[page.length - 1];
+    // 2026-12-13 日次 #27: 「おすすめ」が実質時系列だったため、取得済み
+    // ページ内だけ簡易スコア (いいね/リポスト/返信＋新しさ減衰) で
+    // 並べ替える。ページングのカーソルは並べ替え前の時系列末尾 (last)
+    // のまま返すため、欠落・重複は起きない (過去に offset ランキングで
+    // 欠落した問題の再発防止)。アナウンスのブースト分は先頭固定。
+    const boostedCount = Math.min(visibleBoosted.length, page.length);
+    const scoreOf = (p: any) => {
+      const likes = (p.reactions || []).find((r: any) => r.emoji === "❤️")?.count || 0;
+      const engagement = likes + (p._count?.reposts || 0) * 2 + (p._count?.replies || 0) * 1.5;
+      const ageHours = Math.max(0, (Date.now() - new Date(p._sortAt || p.createdAt).getTime()) / 3_600_000);
+      // 6時間で半減する減衰 × log エンゲージメント (新しさ優位を保つ)。
+      return Math.pow(0.5, ageHours / 6) * (1 + Math.log1p(engagement));
+    };
+    const sortedPage = [
+      ...page.slice(0, boostedCount),
+      ...page.slice(boostedCount).sort((a, b) => scoreOf(b) - scoreOf(a)),
+    ];
     return NextResponse.json({
-      items: page.map((p) => shape(p)),
+      items: sortedPage.map((p) => shape(p)),
       // 2026-12-09 連続スイープ 1941 #1: 5 バッチで打ち切られても未枯渇なら
       // hasMore を true にする (検索・ハッシュタグと同じ形。0 件のときは false)。
       hasMore: page.length > 0 && ([...visibleBoosted, ...collected].length > PAGE_SIZE || !exhausted),
@@ -2097,6 +2133,15 @@ export async function POST(req: Request) {
     getFollowingIds(session.user.id),
     getCloseFriendOwnerIds(session.user.id),
   ]);
+  // 2026-12-13 連続スイープ 1941 #2: 返信・引用ゲートにも詳細 GET・
+  // いいね等 (canInteractWithPost) と同じ除外集合を通す。従来は鍵アカ＋
+  // visibility のみで、ブロック／ミュート関係でも ID を知れば API 直叩きで
+  // 返信・引用を作成でき第三者に表示されていた (通知だけ除外されていた)。
+  // 除外集合は postAccess と同じ「自分がミュートした相手＋双方向ブロック」
+  // (相手が自分をミュートした場合は通知除外のみで、作成自体は従来どおり)。
+  // 管理者・自分自身の投稿への返信／引用は canInteractWithPost と同じく対象外。
+  const excludedAuthorIdsForWrite =
+    body.parentId || quotePostId ? await getExcludedAuthorIds(session.user.id) : new Set<string>();
 
   if (body.parentId) {
     const parent = await prisma.post.findUnique({
@@ -2128,7 +2173,11 @@ export async function POST(req: Request) {
       followingIds: followingIdsForWrite,
       closeFriendOwnerIds: closeFriendOwnerIdsForWrite,
     });
-    if (!accountAllowed || !visibilityAllowed) {
+    if (
+      !accountAllowed ||
+      !visibilityAllowed ||
+      (!isAdmin && parent.authorId !== session.user.id && excludedAuthorIdsForWrite.has(parent.authorId))
+    ) {
       return NextResponse.json({ error: "この投稿に返信する権限がありません" }, { status: 403 });
     }
 
@@ -2190,7 +2239,12 @@ export async function POST(req: Request) {
       followingIds: followingIdsForWrite,
       closeFriendOwnerIds: closeFriendOwnerIdsForWrite,
     });
-    if (!quoteAccountAllowed || !quoteVisibilityAllowed || ["close", "self"].includes(quoted.visibility)) {
+    if (
+      !quoteAccountAllowed ||
+      !quoteVisibilityAllowed ||
+      ["close", "self"].includes(quoted.visibility) ||
+      (!isAdmin && quoted.authorId !== session.user.id && excludedAuthorIdsForWrite.has(quoted.authorId))
+    ) {
       return NextResponse.json({ error: "この投稿を引用する権限がありません" }, { status: 403 });
     }
     // 2026-11-20 11:41 #19: 引用の引用は禁止する。表示は 1 段まで
@@ -2324,26 +2378,34 @@ export async function POST(req: Request) {
     // 2026-11-22 0741 #15: 引用は専用の notifyQuotes でゲートする
     // （従来は repost トグルを共有していた）。
     if (quoted && quoted.authorId !== session.user.id && !notifiedRecipientIds.has(quoted.authorId) && (await shouldNotify(quoted.authorId, "quote")) && !(await isNotifyExcluded(quoted.authorId))) {
+      // 2026-12-13 連続スイープ 1541 #2/#3: 見られない限定引用は通知自体を
+      // 作らない (メンション経路 F-P1-1 と同じ。preview null でも存在と
+      // 件数が漏れ、編集で preview が書き換わる経路もあった)。
       const recipientCanView = await recipientCanViewNewPost(quoted.authorId);
-      await prisma.notification.create({
-        data: { type: "repost", recipientId: quoted.authorId, actorId: session.user.id, entityId: post.id },
-      });
-      await pushNotification({
-        recipientId: quoted.authorId,
-        type: "repost",
-        actorId: session.user.id,
-        entityId: post.id,
-        preview: recipientCanView ? (content ? content.slice(0, 140) : null) : null,
-        isQuote: true,
-      });
-      notifiedRecipientIds.add(quoted.authorId);
+      if (recipientCanView) {
+        await prisma.notification.create({
+          data: { type: "repost", recipientId: quoted.authorId, actorId: session.user.id, entityId: post.id, preview: content ? content.slice(0, 140) : null },
+        });
+        await pushNotification({
+          recipientId: quoted.authorId,
+          type: "repost",
+          actorId: session.user.id,
+          entityId: post.id,
+          preview: content ? content.slice(0, 140) : null,
+          isQuote: true,
+        });
+        notifiedRecipientIds.add(quoted.authorId);
+      }
     }
   }
 
   if (body.parentId) {
     const parent = await prisma.post.findUnique({ where: { id: body.parentId }, select: { authorId: true, content: true } });
     if (parent && parent.authorId !== session.user.id && !notifiedRecipientIds.has(parent.authorId) && (await shouldNotify(parent.authorId, "comment")) && !(await isNotifyExcluded(parent.authorId))) {
+      // 2026-12-13 連続スイープ 1541 #2: 親投稿者が見られない限定返信は
+      // バナーも返信グループ加算もしない (プレビュー・件数の漏れ防止)。
       const recipientCanView = await recipientCanViewNewPost(parent.authorId);
+      if (recipientCanView) {
       // 2026-11-21 B2 (0741 #1): comment 行は一覧・集計で表示されない
       // デッド行のため作らない。返信通知は下の PostReplyNotifState に
       // 一本化し、バナーは pushNotification が担う。
@@ -2354,7 +2416,7 @@ export async function POST(req: Request) {
         entityId: post.id,
         // 2026-12-10 連続スイープ 2341 #5: 親投稿IDも載せる（閲覧中判定用）。
         parentId: body.parentId,
-        preview: recipientCanView ? (content ? content.slice(0, 140) : null) : null,
+        preview: content ? content.slice(0, 140) : null,
       });
       await prisma.postReplyNotifState.upsert({
         where: { userId_postId: { userId: parent.authorId, postId: body.parentId } },
@@ -2376,6 +2438,7 @@ export async function POST(req: Request) {
         },
       });
       notifiedRecipientIds.add(parent.authorId);
+      }
     }
   }
 
@@ -2426,17 +2489,23 @@ export async function POST(req: Request) {
         });
         notifySubscriberIds = subIds;
         for (const id of subIds) notifiedRecipientIds.add(id);
-        await Promise.all(
-          notifySubscriberIds.map((id) =>
-            pushNotification({
-              recipientId: id,
-              type: "post",
-              actorId: session.user.id,
-              entityId: post.id,
-              preview: content ? content.slice(0, 140) : null,
-            })
-          )
-        );
+        // 2026-12-13 連続スイープ 0741 #20: 購読者ファンアウトは
+        // 全件並行ではなく100件チャンク。
+        for (let ci = 0; ci < notifySubscriberIds.length; ci += 100) {
+          const chunk = notifySubscriberIds.slice(ci, ci + 100);
+          await Promise.all(
+            chunk.map((id) =>
+              pushNotification({
+                recipientId: id,
+                type: "post",
+                actorId: session.user.id,
+                actor: post.author,
+                entityId: post.id,
+                preview: content ? content.slice(0, 140) : null,
+              })
+            )
+          );
+        }
       }
     }
   }
@@ -2514,6 +2583,7 @@ export async function POST(req: Request) {
             recipientId: id,
             type: "mention",
             actorId: session.user.id,
+            actor: post.author,
             entityId: post.id,
             preview: content ? content.slice(0, 140) : null,
           })
@@ -2622,6 +2692,14 @@ export async function POST(req: Request) {
       // guardTimelinePost が鍵アカを一律に落としていた)。
       await pushPostToUsers(result, [...targets.map((t) => t.followerId), session.user.id], { allowPrivateAuthor: true });
     })();
+  }
+  // 2026-12-13 連続スイープ 0341 #13: 自分のみ (self) の投稿も作者本人の
+  // `user:<id>` ルームへライブ配信する (予約ワーカーには self 分岐が
+  // あったが通常投稿には無く、別タブ・別端末の自分の画面に届かなかった)。
+  // 作成したタブは onPosted + ownPostedKeysRef で重複除去される
+  // (close / followers 分岐で自分を含めるのと同じ理由)。
+  if (!body.parentId && visibility === "self") {
+    void pushPostToUsers(result, [session.user.id], { allowPrivateAuthor: true });
   }
   // 2026-11-20 11:41 #2: 返信作成時も post:reply を配信する
   // (詳細ページが購読し、parentId === postId のものだけ一覧へ追加する)。

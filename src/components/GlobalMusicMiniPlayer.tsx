@@ -68,6 +68,7 @@ import {
   type IllitPlayerState,
 } from "@/lib/illitBgm";
 import { recordMusicPlay } from "@/lib/musicDiscovery";
+import { loadMusicQueueSnapshot } from "@/lib/musicQueue";
 import {
   recordCompleteEvent,
   recordPlayEvent,
@@ -405,14 +406,21 @@ export default function GlobalMusicMiniPlayer() {
   useEffect(() => {
     if (!mounted) return;
     duckedRef.current = ducked;
-    setIllitBgmVolume(ducked ? userVolume * DUCK_FACTOR : userVolume);
+    // 2026-12-13 日次 #14: ダッキング適用値は保存しない (保存すると
+    // リロードで二重に下がる)。通常音量に戻すときだけ保存する。
+    setIllitBgmVolume(ducked ? userVolume * DUCK_FACTOR : userVolume, {
+      persist: !ducked,
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pathname, duckInGames, userVolume, mounted]);
 
   // /music の音量スライダー等、他所で音量が変わったときの追従。
   // ダッキング中は適用値 (小さくした音量) が飛んでくるため無視する。
   useEffect(() => {
-    if (!mounted || duckedRef.current) return;
+    // 2026-12-13 日次 #14: リスナーは常時登録する。従来は mounted 時に
+    // ダッキング中だと未登録のままになり、ゲームを離れても他所の
+    // 音量変更に追従しなかった (ダッキング中の無視は内側で判定)。
+    if (!mounted) return;
     const onPlayer = () => {
       if (duckedRef.current) return;
       const v = getIllitPlayerState().volume;
@@ -458,6 +466,14 @@ export default function GlobalMusicMiniPlayer() {
     const last = lastQueueRef.current;
     if (last.songId && last.ids.length > 0) {
       playIllitQueue(last.ids, last.index);
+      return;
+    }
+    // 2026-12-13 日次 #6: リロード直後 (エンジンにも lastQueueRef にも
+    // 無い) は保存済みキューを優先する。fromStart を付けないので
+    // 曲ごとの記憶位置から再開する (全曲の先頭に戻さない)。
+    const snapshot = loadMusicQueueSnapshot();
+    if (snapshot && snapshot.orderIds.length > 0) {
+      playIllitQueue(snapshot.orderIds, snapshot.currentPos);
       return;
     }
     const ids = playableBgmSongIds();
@@ -955,7 +971,9 @@ export default function GlobalMusicMiniPlayer() {
   return createPortal(
     <>
       <div
-        className="fixed z-[65] select-none"
+        // 2026-12-13 日次 #低a: フルスクリーン再生/MV モーダル (z-50)
+        // より下、モバイルナビ (45)・投稿FAB (46) より上にする。
+        className="fixed z-[49] select-none"
         style={{ left: geom.x, top: geom.y, touchAction: "none" }}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}

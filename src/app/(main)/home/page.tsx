@@ -216,6 +216,65 @@ export default function HomePage() {
   // まだ空 (古いタブの値) で照合に使えない。数えた時点でキーをここに
   // 残し、先頭ページの読込完了時に重複分だけ newCount から引く。
   const pendingNewIdsRef = useRef<Set<string>>(new Set());
+  // 2026-12-13 連続スイープ 0341 #8: 新着ピルに数えた投稿のキー集合。
+  // 従来は件数 (newCount) だけを増やす一方で、数えた投稿が削除・限定化
+  // されても減らなかった。キー (素は id、リポスト行は `rp-${repostId}`)
+  // ごとに投稿 id・作者・リポスターを控え、newCount は常にこの集合の
+  // サイズと一致させる (countNewPost / dropNewPillKeys / resetNewPill
+  // 経由でのみ変える)。同じキーの二重カウントもここで弾く。
+  const newPillKeysRef = useRef(new Map<string, { postId: string; authorId?: string; reposterId?: string }>());
+  const countNewPost = useCallback(
+    (key: string, entry: { postId: string; authorId?: string; reposterId?: string }) => {
+      if (newPillKeysRef.current.has(key)) return;
+      newPillKeysRef.current.set(key, entry);
+      setNewCount(newPillKeysRef.current.size);
+    },
+    []
+  );
+  const dropNewPillKeys = useCallback(
+    (shouldDrop: (key: string, entry: { postId: string; authorId?: string; reposterId?: string }) => boolean) => {
+      let changed = false;
+      newPillKeysRef.current.forEach((entry, key) => {
+        if (shouldDrop(key, entry)) {
+          newPillKeysRef.current.delete(key);
+          changed = true;
+        }
+      });
+      if (changed) setNewCount(newPillKeysRef.current.size);
+    },
+    []
+  );
+  const resetNewPill = useCallback(
+    (keep?: Map<string, { postId: string; authorId?: string; reposterId?: string }>) => {
+      newPillKeysRef.current = keep ?? new Map();
+      setNewCount(newPillKeysRef.current.size);
+    },
+    []
+  );
+  // 2026-12-13 連続スイープ 0341 #6: refresh / loadMore の所有者。
+  // finally でフラグを解除してよいのは、そのフラグを立てた処理自身だけ
+  // (タブ切替後に遅れて終わった旧タブの処理が、新タブで始まった処理の
+  // フラグを消して二重実行を許すのを防ぐ)。
+  const refreshOwnerRef = useRef(0);
+  const loadMoreOwnerRef = useRef(0);
+  // 2026-12-13 連続スイープ 1941 #11: refresh／先頭ページ読込の最中は
+  // loadMore を始めない。refresh 開始後に始まった loadMore は進んだ後の
+  // requestId を捕捉するため無効化されず、旧カーソルのページを新一覧に
+  // 継ぎ足して中間の欠落を作っていた。state の refreshing は再描画まで
+  // 遅れるため、開始時に同期で立てる ref で判定する (所有者番号付き)。
+  const refreshingRef = useRef(0);
+  const firstPageLoadingRef = useRef(0);
+  // 2026-12-13 連続スイープ 1941 #22: 先頭ページ読込中 (posts が null) に
+  // prependPost された自分の投稿の保留キュー。従来は own キーだけ記録
+  // して挿入を捨て、ソケットエコーも弾かれて表示もピルも出なかった。
+  // 一覧が入った時点で先頭へ合流させる (スコープが変わっていたら捨てる)。
+  const pendingPrependRef = useRef<{ scope: string; post: any }[]>([]);
+  // 2026-12-13 連続スイープ 1941 #26: 削除／限定化イベントを受けた投稿
+  // id の墓標 (id → 時刻)。フォロー確認の非同期待ち中に削除・限定化
+  // された投稿は行が無いためイベントが残らず、確認完了後に挿入されて
+  // 復活していた。確認完了時に墓標と照合する。復元・再公開を永久に
+  // 弾かないよう 60 秒で失効させる。
+  const tombstoneRef = useRef(new Map<string, number>());
   // 03:41 #1/#2: ソケットハンドラや失敗時の復旧から最新の一覧を読む用。
   const postsRef = useRef<any[] | null>(null);
   // 前のタブの投稿を、切り替え先の読み込み失敗時に誤表示しないための識別子。
@@ -230,11 +289,39 @@ export default function HomePage() {
   // 2026-12-06 日次 #18: おすすめ/フォロー中/すべて は API が
   // {items, hasMore} を返す (scope=all と同じ形)。サーバー主導の hasMore
   // はここに保持する (配列のまま返る close 等では null のまま)。
-  const feedPageRef = useRef<{ hasMore: boolean | null }>({ hasMore: null });
+  // 2026-12-13 連続スイープ 1941 #5: nextCursor/nextCursorId も保持する。
+  // おすすめはページ内をスコア順に並べ替えるため、表示末尾行から
+  // カーソルを作ると時系列末尾とずれ、次ページがほぼ同じ 50 件に
+  // なって進まなかった。サーバーは並べ替え前の時系列末尾を返す。
+  const feedPageRef = useRef<{ hasMore: boolean | null; nextCursor: string | null; nextCursorId: string | null }>({
+    hasMore: null,
+    nextCursor: null,
+    nextCursorId: null,
+  });
   useEffect(() => {
     postsRef.current = posts;
     postIdsRef.current = new Set((posts || []).map((p: any) => (p.repostId ? `rp-${p.repostId}` : p.id)));
   }, [posts]);
+  // 1941 #22: 読込中に保留した自分の投稿を、一覧が入った時点で先頭へ
+  // 合流させる。先頭ページに既に含まれていれば重複させない。読込中に
+  // タブが変わっていた分は捨てる (切替先の一覧に混ぜない。元のタブへ
+  // 戻ればサーバー取得で出る)。
+  useEffect(() => {
+    if (!posts || pendingPrependRef.current.length === 0) return;
+    const pending = pendingPrependRef.current;
+    pendingPrependRef.current = [];
+    const mine = pending.filter((e) => e.scope === scope).map((e) => e.post);
+    if (mine.length === 0) return;
+    setPosts((prev) => {
+      if (!prev) return prev;
+      const keyOf = (p: any) => (p.repostId ? `rp-${p.repostId}` : p.id);
+      const existingKeys = new Set(prev.map(keyOf));
+      const fresh = mine.filter((p: any) => !existingKeys.has(keyOf(p)));
+      if (fresh.length === 0) return prev;
+      const freshIds = new Set(fresh.map((p: any) => p.id));
+      return [...fresh, ...prev.filter((item: any) => !(fresh.some((p: any) => p.repostId) && freshIds.has(item.id) && !item.repostId))];
+    });
+  }, [posts, scope]);
   // 03:41 #6: onNew (ソケットハンドラ) は登録時の値を閉じ込めるため、
   // ミュート/ブロック/feedHide/ミュートワード/センシティブ設定は ref 経由で読む。
   const newPostFilterRef = useRef({
@@ -261,9 +348,20 @@ export default function HomePage() {
   // フォロー直後の新着を取りこぼす窓を 60 秒から 10 秒に縮める。
   const followCheckCacheRef = useRef(new Map<string, { value: boolean; at: number }>());
   useEffect(() => {
+    // 2026-12-13 連続スイープ 1941 #21: /api/me/blocks は先頭 200 件の
+    // ユーザー情報に加え、ミュート／ブロック双方向の全件 ID
+    // (mutedIds/blockedIds/blockedByIds) を返す。ライブ判定は REST の
+    // 除外 (双方向＋全件) と同じ集合を使う (従来は自分をブロックした
+    // 相手と 201 件目以降が漏れ、ライブ挿入されてリロードで消えていた)。
+    // ID フィールドが無い旧応答では従来の 200 件にフォールバックする。
     newPostFilterRef.current = {
-      mutedAuthorIds: new Set((blocksData?.muted || []).map((u: any) => u.id)),
-      blockedAuthorIds: new Set((blocksData?.blocked || []).map((u: any) => u.id)),
+      mutedAuthorIds: new Set(
+        Array.isArray(blocksData?.mutedIds) ? blocksData.mutedIds : (blocksData?.muted || []).map((u: any) => u.id)
+      ),
+      blockedAuthorIds: new Set([
+        ...(Array.isArray(blocksData?.blockedIds) ? blocksData.blockedIds : (blocksData?.blocked || []).map((u: any) => u.id)),
+        ...(Array.isArray(blocksData?.blockedByIds) ? blocksData.blockedByIds : []),
+      ]),
       hiddenPostIds: new Set((Array.isArray(feedHideData) ? feedHideData : []).map((h: any) => h.postId).filter(Boolean)),
       hiddenAuthorIds: new Set((Array.isArray(feedHideData) ? feedHideData : []).map((h: any) => h.authorId).filter(Boolean)),
       mutedWordsLower: mutedWords.map((w) => w.toLowerCase()),
@@ -277,9 +375,24 @@ export default function HomePage() {
   // （サーバー側も取得時に除外するため、再読込後の状態と一致する）。
   // ミュート／ブロック解除時は除去対象が無いので何もしない。
   useEffect(() => {
-    const muted = new Set((blocksData?.muted || []).map((u: any) => u.id));
-    const blocked = new Set((blocksData?.blocked || []).map((u: any) => u.id));
+    // 1941 #21: 表示済み行の除去もライブ判定と同じ全件＋双方向の集合で
+    // 行う (再検証で判明した「自分をブロックした相手」の行も REST と
+    // 同じく外す)。
+    const muted = new Set<string>(
+      Array.isArray(blocksData?.mutedIds) ? blocksData.mutedIds : (blocksData?.muted || []).map((u: any) => u.id)
+    );
+    const blocked = new Set<string>([
+      ...(Array.isArray(blocksData?.blockedIds) ? blocksData.blockedIds : (blocksData?.blocked || []).map((u: any) => u.id)),
+      ...(Array.isArray(blocksData?.blockedByIds) ? blocksData.blockedByIds : []),
+    ]);
     if (muted.size === 0 && blocked.size === 0) return;
+    // 2026-12-13 連続スイープ 0341 #8: ピルに数えた分も、ミュート／
+    // ブロックした作者・リポスターのものは減らす (表示済み行の除去と同じ)。
+    dropNewPillKeys(
+      (_key, entry) =>
+        (!!entry.authorId && (muted.has(entry.authorId) || blocked.has(entry.authorId))) ||
+        (!!entry.reposterId && (muted.has(entry.reposterId) || blocked.has(entry.reposterId)))
+    );
     setPosts((prev) => {
       if (!prev || prev.length === 0) return prev;
       let changed = false;
@@ -297,7 +410,40 @@ export default function HomePage() {
       });
       return changed ? next : prev;
     });
-  }, [blocksData]);
+  }, [blocksData, dropNewPillKeys]);
+  // 2026-12-13 連続スイープ 1941 #24: 別タブ／別画面で「興味なし」に
+  // した作者・投稿も、ミュート／ブロックと同じく表示済み行を即座に外す。
+  // 従来は feedHide の更新が到着判定 ref にしか効かず、表示済み行が
+  // リロードまで残っていた (REST は全スコープで feedHide を除外する)。
+  useEffect(() => {
+    const list = Array.isArray(feedHideData) ? feedHideData : [];
+    const hiddenPostIds = new Set<string>(list.map((h: any) => h.postId).filter(Boolean));
+    const hiddenAuthorIds = new Set<string>(list.map((h: any) => h.authorId).filter(Boolean));
+    if (hiddenPostIds.size === 0 && hiddenAuthorIds.size === 0) return;
+    dropNewPillKeys(
+      (_key, entry) =>
+        hiddenPostIds.has(entry.postId) ||
+        (!!entry.authorId && hiddenAuthorIds.has(entry.authorId)) ||
+        (!!entry.reposterId && hiddenAuthorIds.has(entry.reposterId))
+    );
+    setPosts((prev) => {
+      if (!prev || prev.length === 0) return prev;
+      let changed = false;
+      const next = prev.flatMap((p: any) => {
+        if (hiddenPostIds.has(p.id)) { changed = true; return []; }
+        if (hiddenAuthorIds.has(p.author?.id)) { changed = true; return []; }
+        if (p.repostedBy?.id && hiddenAuthorIds.has(p.repostedBy.id)) { changed = true; return []; }
+        // 引用先が「興味なし」対象なら行は残して引用枠だけ隠す
+        // (ミュート／ブロックの除去・REST の shapePost と同じ表示)。
+        const qAuthorId = p.quotePost?.author?.id || p.quotePost?.authorId;
+        if ((p.quotePost?.id && hiddenPostIds.has(p.quotePost.id)) || (qAuthorId && hiddenAuthorIds.has(qAuthorId))) {
+          if (p.quotePost) { changed = true; return [{ ...p, quotePost: null, quoteHidden: true }]; }
+        }
+        return [p];
+      });
+      return changed ? next : prev;
+    });
+  }, [feedHideData, dropNewPillKeys]);
   // 03:41 #7: センシティブ「表示しない」設定で PostCard が null を返す投稿を
   // 除いた、実際に描かれる投稿。visiblePosts があっても描画が 0 件なら
   // 空表示ではなく設定による非表示の注記を出す。
@@ -381,14 +527,18 @@ export default function HomePage() {
     const data = await fetcher(`/api/posts?scope=${scope}`);
     if (!data) return undefined;
     // 2026-12-06 日次 #18: おすすめ/フォロー中/すべて は {items, hasMore}
-    // 形 (scope=all と同じ)。旧形式の配列のまま返るスコープ (close 等)
-    // も両対応する。カーソルは従来通り一覧の末尾から作るため、ここでは
-    // hasMore だけ ref に保持する。
+    // 形 (scope=all と同じ)。旧形式の配列のまま返るスコープも両対応する。
+    // 1941 #5: hasMore と一緒にサーバーの nextCursor/nextCursorId も
+    // ref に保持する (おすすめのランキング末尾行をカーソルにしない)。
     if (!Array.isArray(data)) {
-      feedPageRef.current = { hasMore: !!data.hasMore };
+      feedPageRef.current = {
+        hasMore: !!data.hasMore,
+        nextCursor: data.nextCursor ?? null,
+        nextCursorId: data.nextCursorId ?? null,
+      };
       return Array.isArray(data.items) ? data.items : undefined;
     }
-    feedPageRef.current = { hasMore: null };
+    feedPageRef.current = { hasMore: null, nextCursor: null, nextCursorId: null };
     return data;
   }, [scope]);
 
@@ -401,8 +551,11 @@ export default function HomePage() {
       setHasMore(listPageRef.current.hasMore);
       return;
     }
-    setCursor(list.length > 0 ? list[list.length - 1]._sortAt || list[list.length - 1].createdAt : null);
-    setCursorId(list.length > 0 ? list[list.length - 1].repostId || list[list.length - 1].id : null);
+    // 1941 #5: サーバーの nextCursor/nextCursorId を優先する (リスト分岐
+    // と同じ)。refresh の merged (到着行＋先頭ページ) でも、カーソルは
+    // 先頭ページの時系列末尾のままで正しい。無い場合だけ表示末尾行から作る。
+    setCursor(feedPageRef.current.nextCursor ?? (list.length > 0 ? list[list.length - 1]._sortAt || list[list.length - 1].createdAt : null));
+    setCursorId(feedPageRef.current.nextCursorId ?? (list.length > 0 ? list[list.length - 1].repostId || list[list.length - 1].id : null));
     // 2026-12-06 日次 #18: サーバー主導の hasMore があればそれを使う
     // (ちょうど 50 件の境界で空フェッチが 1 回走るのを防ぐ)。無ければ
     // 従来の件数推定。
@@ -416,7 +569,7 @@ export default function HomePage() {
     setPosts(null);
     setFeedError(false);
     setHasMore(true);
-    setNewCount(0);
+    resetNewPill();
     // 2026-11-29 19:41 #8: 「新しい投稿」バッジも消す (残すとタブ切替後の
     // 新しい一覧で同じ投稿にバッジが付く)。
     setLivePostId(null);
@@ -424,6 +577,7 @@ export default function HomePage() {
     // 前の読込で残ったキーを捨てる (タブ切替でもここで捨てられる)。
     pendingNewIdsRef.current.clear();
     const requestId = ++requestIdRef.current;
+    firstPageLoadingRef.current = requestId;
     try {
       const list = await fetchFirstPage();
       // タブ切替で新しい読み込みが始まっていたら、この古い結果は破棄する。
@@ -437,25 +591,32 @@ export default function HomePage() {
       // 出る二重カウントを防ぐ)。0 未満にはしない。含まれていない分は
       // ピルに残し、タップ／最上部スクロールで拾う。
       const firstPageKeys = new Set(list.map((p: any) => (p.repostId ? `rp-${p.repostId}` : p.id)));
-      let overlap = 0;
-      pendingNewIdsRef.current.forEach((k) => {
-        if (firstPageKeys.has(k)) overlap++;
-      });
       pendingNewIdsRef.current.clear();
-      if (overlap > 0) setNewCount((c) => Math.max(0, c - overlap));
+      // 2026-12-13 連続スイープ 0341 #8: 重複分は件数の引き算ではなく
+      // キー集合から外す (残ったキーは後の削除・限定化で減らせる)。
+      dropNewPillKeys((k) => firstPageKeys.has(k));
       applyFirstPageMeta(list);
     } catch {
       if (requestId !== requestIdRef.current) return;
       // 読み込みに失敗してもスケルトンのまま止めず、再試行できる状態にする。
       setPosts(canRestorePrevious ? prevPosts : []);
       setFeedError(true);
+      // 2026-12-13 連続スイープ 0341 #8: 復元した一覧に既にある投稿は
+      // 読込中に数えていてもピルから外す (表示済みなのにピルが残る)。
+      if (canRestorePrevious && prevPosts) {
+        const restoredKeys = new Set(prevPosts.map((p: any) => (p.repostId ? `rp-${p.repostId}` : p.id)));
+        dropNewPillKeys((k) => restoredKeys.has(k));
+      }
       if (!canRestorePrevious) {
         setCursor(null);
         setCursorId(null);
         setHasMore(false);
       }
+    } finally {
+      // 1941 #11: 読込中フラグを解除するのは立てた処理自身だけ。
+      if (firstPageLoadingRef.current === requestId) firstPageLoadingRef.current = 0;
     }
-  }, [scope, fetchFirstPage, applyFirstPageMeta]);
+  }, [scope, fetchFirstPage, applyFirstPageMeta, resetNewPill, dropNewPillKeys]);
 
   // 手動更新 (今の一覧を消さずに読み直す)。
   const [refreshing, setRefreshing] = useState(false);
@@ -469,8 +630,22 @@ export default function HomePage() {
     // 経由でなくても (自分の投稿の onPosted 等) ここで拾える。
     const postKey = (p: any) => (p.repostId ? `rp-${p.repostId}` : p.id);
     const beforeKeys = new Set((postsRef.current || []).map(postKey));
+    // 2026-12-13 連続スイープ 0341 #6: requestId は try の外で採番し、
+    // catch / finally でも照合できるようにする (従来は try 内宣言で
+    // catch から見えず、タブ切替後に遅れた失敗が新タブへ副作用を出した)。
+    const requestId = ++requestIdRef.current;
+    refreshOwnerRef.current = requestId;
+    refreshingRef.current = requestId;
+    // 2026-12-13 連続スイープ 0341 #9: リストタブでは手動更新のたびに
+    // メンバー集合も取り直す (従来は未取得時のみで、タブ滞在中に
+    // メンバーが増減してもライブ判定が古い集合のままだった)。
+    // 取得中も loaded は落とさず旧集合で判定を続け、成功時に差し替える
+    // (失敗時は旧集合のまま再試行タイマーが回る)。タブ切替後は
+    // fetchListMembers 側の listId 照合で旧リストの結果を捨てる。
+    if (scope.startsWith("list:")) {
+      fetchListMembers(scope.slice(5));
+    }
     try {
-      const requestId = ++requestIdRef.current;
       const list = await fetchFirstPage();
       // タブ切替で新しい読み込みが始まっていたら、この古い結果は破棄する。
       if (requestId !== requestIdRef.current) return false;
@@ -487,9 +662,15 @@ export default function HomePage() {
         return !beforeKeys.has(k) && !snapshotKeys.has(k);
       });
       const arrivedKeys = new Set(arrived.map(postKey));
-      let countedOnly = 0;
+      // 2026-12-13 連続スイープ 0341 #8: ピルに残すのは、取得中に数えて
+      // スナップショットにも挿入済み行にも無いキーだけ (キー集合ごと
+      // 差し替える。取得中に削除された分はピル集合から外れているため
+      // ここでも残らない)。
+      const keepPill = new Map<string, { postId: string; authorId?: string; reposterId?: string }>();
       pendingNewIdsRef.current.forEach((k) => {
-        if (!snapshotKeys.has(k) && !arrivedKeys.has(k)) countedOnly++;
+        if (snapshotKeys.has(k) || arrivedKeys.has(k)) return;
+        const entry = newPillKeysRef.current.get(k);
+        if (entry) keepPill.set(k, entry);
       });
       pendingNewIdsRef.current.clear();
       // リポスト行が届いた投稿の素の行は、スナップショット側にあっても
@@ -506,26 +687,25 @@ export default function HomePage() {
       // 0 にしていたため、通信失敗時にピルが消えたまま新着が反映されなかった。
       // 取得中に届いてスナップショットに無い分は残す (0 にすると再取得の
       // 手がかりが消える。1941 #4)。
-      setNewCount(countedOnly);
-      // 2026-12-09 19:41 #3: メンバー取得に失敗したままのリストタブでは、
-      // 手動更新の成功を機にメンバーも取り直す (再試行タイマーだけでは
-      // 回復しない場合の回復経路)。
-      if (scope.startsWith("list:") && !listMembersLoadedRef.current) {
-        fetchListMembers(scope.slice(5));
-      }
+      resetNewPill(keepPill);
       return true;
     } catch {
+      // 2026-12-13 連続スイープ 0341 #6: タブ切替で新しい読み込みが
+      // 始まっていたら、この古い失敗は新タブへ反映しない (従来は
+      // 新タブの一覧に feedError が付き、読込中なら空一覧にしていた)。
+      if (requestId !== requestIdRef.current) return false;
       // 初回読み込み中に手動更新した場合も、スケルトンだけが残らないようにする。
       // 失敗時はピルを残し、後からタップで再試行できるようにする。
       setPosts((current) => current ?? []);
       setFeedError(true);
       return false;
     } finally {
-      // refreshing は常に解除する (loadFirstPage はこのフラグを使わないため、
-      // 古い refresh の finally が新しい読み込みを邪魔することはない)。
-      setRefreshing(false);
+      // 2026-12-13 連続スイープ 0341 #6: refreshing を解除するのは
+      // 立てた処理自身だけ (所有者照合)。
+      if (refreshOwnerRef.current === requestId) setRefreshing(false);
+      if (refreshingRef.current === requestId) refreshingRef.current = 0;
     }
-  }, [fetchFirstPage, refreshing, scope, applyFirstPageMeta, fetchListMembers]);
+  }, [fetchFirstPage, refreshing, scope, applyFirstPageMeta, fetchListMembers, resetNewPill]);
 
   useEffect(() => {
     loadFirstPage();
@@ -571,13 +751,36 @@ export default function HomePage() {
     // (onNew の deliver() と同じ規則。先頭への挿入で表示中の内容がずれるのを防ぐ)。
     // モーダルからの投稿もここを通る (app:post-created → prependPost)。
     if ((scrollRef.current?.scrollTop ?? 0) >= 40) {
-      setNewCount((c) => c + 1);
+      // 2026-12-13 連続スイープ 0341 #7: 表示済みの投稿 (素の行・
+      // リポスト行のどちらか) のリポストは数えない。ソケット経路
+      // (onNew) は表示済み原投稿のリポストをスクロール中に弾くのに、
+      // PostCard の onPosted 経由のこちらは無条件に数え、深く
+      // スクロール中に表示中投稿をリポストすると自分のリポストで
+      // 新着ピルが +1 されていた。
+      if ((postsRef.current || []).some((p: any) => p.id === post.id)) return;
+      // 2026-12-13 連続スイープ 0341 #8: キー集合で数える。読込・更新の
+      // 最中なら pendingNewIdsRef にも残し、完了時の照合で
+      // スナップショットに含まれる分をピルから外せるようにする。
+      const key = post.repostId ? `rp-${post.repostId}` : post.id;
+      pendingNewIdsRef.current.add(key);
+      countNewPost(key, { postId: post.id, authorId: post.author?.id, reposterId: post.repostedBy?.id });
       return;
     }
     // 自分の投稿は「新しい投稿」バッジ付きで先頭へ (投稿直後の即時反映用)。
     if (post.author?.id === session?.user?.id) {
       setLivePostId(post.id);
       window.setTimeout(() => setLivePostId((id) => (id === post.id ? null : id)), 5200);
+    }
+    // 1941 #22: 先頭ページ読込中 (posts が null) は捨てずに保留し、
+    // 一覧が入った時点で合流させる (own キーは記録済みのためソケット
+    // エコーは弾かれるが、保留分が表示される)。
+    if (!postsRef.current) {
+      const key = post.repostId ? `rp-${post.repostId}` : post.id;
+      pendingPrependRef.current = [
+        ...pendingPrependRef.current.filter((e) => (e.post.repostId ? `rp-${e.post.repostId}` : e.post.id) !== key),
+        { scope, post },
+      ];
+      return;
     }
     setPosts((prev) => {
       // 初回読込中はAPIの正規レスポンスを優先し、完了済みの一覧だけを即時更新する。
@@ -618,7 +821,7 @@ export default function HomePage() {
       }
       return [incoming, ...withoutDuplicate];
     });
-  }, [session?.user?.id, scope]);
+  }, [session?.user?.id, scope, countNewPost]);
   // P2-1: 「興味なし」を送り、表示からも即座に外す (解除は /api/feed/hide の
   // DELETE 経由で後から可能だが、ホーム画面に解除 UI は置かない)。
   const handleNotInterested = useCallback(async (kind: "post" | "author", post: any) => {
@@ -637,6 +840,13 @@ export default function HomePage() {
     newPostFilterRef.current.hiddenPostIds.add(post.id);
     if (kind === "author" && post.author?.id) newPostFilterRef.current.hiddenAuthorIds.add(post.author.id);
     if (kind === "post") newPostFilterRef.current.hiddenPostIds.add(post.id);
+    // 2026-12-13 連続スイープ 0341 #8: ピルに数えた分も外す
+    // (投稿単位はその投稿、作者単位はその作者・リポスターの分)。
+    dropNewPillKeys((_key, entry) =>
+      kind === "post"
+        ? entry.postId === post.id
+        : !!post.author?.id && (entry.authorId === post.author.id || entry.reposterId === post.author.id)
+    );
     mutateFeedHide(
       (current: any) => {
         const list = Array.isArray(current) ? current : [];
@@ -662,14 +872,19 @@ export default function HomePage() {
         return [p];
       })
     );
-  }, [mutateFeedHide]);
+  }, [mutateFeedHide, dropNewPillKeys]);
 
   // 投稿の削除：その投稿だけを一覧から外す。loadFirstPage() だと
   // 先頭ページを読み直してスケルトン表示になり、スクロール位置も
   // 先頭へ跳ぶため、削除では使わない (handleNotInterested と同じ方式)。
-  const handleDeletePost = useCallback((post: any) => {
-    setPosts((prev) => (prev || []).filter((p: any) => p.id !== post.id));
-  }, []);
+  const handleDeletePost = useCallback(
+    (post: any) => {
+      // 2026-12-13 連続スイープ 0341 #8: ピルに数えた分があれば減らす。
+      dropNewPillKeys((_key, entry) => entry.postId === post.id);
+      setPosts((prev) => (prev || []).filter((p: any) => p.id !== post.id));
+    },
+    [dropNewPillKeys]
+  );
 
   // 2026-12-12 連続スイープ 1941 #1: windowing で画面外に出たカードは
   // アンマウントされ、再マウント時に親 posts の古い値で初期化されて
@@ -754,12 +969,17 @@ export default function HomePage() {
   }, []);
 
   const loadMore = useCallback(async () => {
-    if (loadingMore || !hasMore) return;
+    // 1941 #11: refresh／先頭ページ読込中は始めない (旧カーソルの
+    // ページを新一覧に継ぎ足す欠落防止)。refresh 終了で refreshing が
+    // 変わり loadMore が作り直されるため、センチネル observer も張り
+    // 直されて、画面内に残っていればそのまま再発火する。
+    if (loadingMore || !hasMore || refreshing || refreshingRef.current !== 0 || firstPageLoadingRef.current !== 0) return;
     if (Date.now() < loadMoreRetryAfterRef.current) return;
     setLoadingMore(true);
     // 番号は増やさない (先頭ページの読み込みを無効化してはいけない) が、
     // タブ切替で先頭ページが読み直されたらこの古い追加分は破棄する。
     const requestId = requestIdRef.current;
+    loadMoreOwnerRef.current = requestId;
     try {
       if (scope.startsWith("list:")) {
         // 固定リストはタイムライン API の cursor で次の 50 件を足す。
@@ -800,10 +1020,21 @@ export default function HomePage() {
         const fresh = list.filter((p: any) => !existingIds.has(p.repostId ? `rp-${p.repostId}` : p.id));
         return [...(prev || []), ...fresh];
       });
-      setCursor(list.length > 0 ? list[list.length - 1]._sortAt || list[list.length - 1].createdAt : cursor);
-      setCursorId(list.length > 0 ? list[list.length - 1].repostId || list[list.length - 1].id : cursorId);
+      // 1941 #5: 追加ページでもサーバーの nextCursor/nextCursorId を
+      // 使う (おすすめの表示末尾行はランキング順で時系列末尾ではない)。
+      if (!Array.isArray(data)) {
+        setCursor(data.nextCursor ?? (list.length > 0 ? list[list.length - 1]._sortAt || list[list.length - 1].createdAt : cursor));
+        setCursorId(data.nextCursorId ?? (list.length > 0 ? list[list.length - 1].repostId || list[list.length - 1].id : cursorId));
+      } else {
+        setCursor(list.length > 0 ? list[list.length - 1]._sortAt || list[list.length - 1].createdAt : cursor);
+        setCursorId(list.length > 0 ? list[list.length - 1].repostId || list[list.length - 1].id : cursorId);
+      }
       setHasMore(!Array.isArray(data) ? !!data.hasMore : list.length >= PAGE_SIZE);
     } catch {
+      // 2026-12-13 連続スイープ 0341 #6: タブ切替後に遅れて失敗した
+      // 旧タブの追加読込は、新タブに再試行抑止・タイマー・トーストを
+      // 持ち込まない (成功経路と同じ requestId 照合)。
+      if (requestId !== requestIdRef.current) return;
       loadMoreRetryAfterRef.current = Date.now() + 10_000;
       if (loadMoreRetryTimerRef.current !== null) window.clearTimeout(loadMoreRetryTimerRef.current);
       loadMoreRetryTimerRef.current = window.setTimeout(() => {
@@ -817,9 +1048,11 @@ export default function HomePage() {
       }, 10_000);
       window.dispatchEvent(new CustomEvent("app:toast", { detail: { text: "続きの投稿を読み込めませんでした。もう一度お試しください", kind: "discord" } }));
     } finally {
-      setLoadingMore(false);
+      // 2026-12-13 連続スイープ 0341 #6: loadingMore を解除するのは
+      // 立てた処理自身だけ (所有者照合。catch の早期 return でも通る)。
+      if (loadMoreOwnerRef.current === requestId) setLoadingMore(false);
     }
-  }, [scope, cursor, cursorId, hasMore, loadingMore]);
+  }, [scope, cursor, cursorId, hasMore, loadingMore, refreshing]);
 
   useEffect(() => {
     loadMoreRef.current = loadMore;
@@ -940,7 +1173,7 @@ export default function HomePage() {
           // ここで弾く (postIdsRef は読込中はまだ空のため)。
           if (pendingNewIdsRef.current.has(key)) return;
           pendingNewIdsRef.current.add(key);
-          setNewCount((c) => c + 1);
+          countNewPost(key, { postId: post.id, authorId: post.author?.id, reposterId: post.repostedBy?.id });
           return;
         }
         // 2026-12-07 blitz 1941 #4: 一覧があるときもキーを残す。refresh()
@@ -952,7 +1185,7 @@ export default function HomePage() {
         if ((scrollRef.current?.scrollTop ?? 0) < 40) {
           prependPost(post);
         } else {
-          setNewCount((c) => c + 1);
+          countNewPost(key, { postId: post.id, authorId: post.author?.id, reposterId: post.repostedBy?.id });
         }
       };
       const scopeNow = scopeRef.current;
@@ -1018,6 +1251,42 @@ export default function HomePage() {
           deliver();
           return;
         }
+        // 1941 #26: 確認待ち中に削除／限定化された投稿を、確認完了後に
+        // そのまま挿入しない。墓標があれば scope=ids で再取得し、まだ
+        // 見られる場合だけ最新値で配信する (限定化されても見られる
+        // フォロワー等は落とさない。削除・見られなくなった分は落とす)。
+        const deliverAfterRecheck = () => {
+          if (postIdsRef.current.has(key)) return;
+          if (post.repostId && postIdsRef.current.has(post.id) && (scrollRef.current?.scrollTop ?? 0) >= 40) return;
+          if (isHiddenPost(post)) return;
+          const tombAt = tombstoneRef.current.get(post.id);
+          if (!tombAt || Date.now() - tombAt > 60_000) {
+            deliver();
+            return;
+          }
+          refetchSinglePost(post.id).then((refetched) => {
+            if (scopeRef.current !== scopeNow) return;
+            // 再取得中に再度削除／限定化されたら墓標が更新されるため落とす。
+            if (tombstoneRef.current.get(post.id) !== tombAt) return;
+            if (!refetched || !refetched.visible || !refetched.post) return;
+            if (postIdsRef.current.has(key)) return;
+            const fresh = post.repostId
+              ? { ...refetched.post, repostedBy: post.repostedBy, repostId: post.repostId, _sortAt: post._sortAt }
+              : refetched.post;
+            if (isHiddenPost(fresh)) return;
+            // deliver() は元の post を閉じ込めているため、最新値の
+            // 挿入／カウントはここで同じ規則で行う。
+            if (!postsRef.current) {
+              if (pendingNewIdsRef.current.has(key)) return;
+              pendingNewIdsRef.current.add(key);
+              countNewPost(key, { postId: fresh.id, authorId: fresh.author?.id, reposterId: fresh.repostedBy?.id });
+            } else {
+              pendingNewIdsRef.current.add(key);
+              if ((scrollRef.current?.scrollTop ?? 0) < 40) prependPost(fresh);
+              else countNewPost(key, { postId: fresh.id, authorId: fresh.author?.id, reposterId: fresh.repostedBy?.id });
+            }
+          }).catch(() => {});
+        };
         fetcher(`/api/users/${encodeURIComponent(username)}`)
           .then((u: any) => {
             const following = u?.isFollowing === true;
@@ -1026,19 +1295,15 @@ export default function HomePage() {
             if (scopeRef.current !== scopeNow) return;
             // 2026-12-04 11:41 #8: 確認中に表示済みになった／ミュート・削除
             // された投稿を配信しないよう、配信直前に再確認する。
-            if (postIdsRef.current.has(key)) return;
-            // 2026-12-07 日次 #9: 表示済みの素の投稿のリポストは、スクロール
-            // 中 (件数だけ数える場合) にのみ配信しない。先頭にいるときは
-            // deliver() → prependPost で行を置き換える。
-            if (post.repostId && postIdsRef.current.has(post.id) && (scrollRef.current?.scrollTop ?? 0) >= 40) return;
-            if (isHiddenPost(post)) return;
-            if (following) deliver();
+            // 1941 #26: 削除／限定化の墓標照合も含める。
+            if (following) deliverAfterRecheck();
           })
           .catch(() => {
             // 確認に失敗したら数える側に倒す (従来の挙動)。
             // 2026-12-04 11:41 #8: フォールバックも deliver() 経由にする。
+            // 1941 #26: 失敗時も表示済み／墓標の再確認は通す。
             if (scopeRef.current !== scopeNow) return;
-            deliver();
+            deliverAfterRecheck();
           });
         return;
       }
@@ -1078,6 +1343,11 @@ export default function HomePage() {
       // pushPostDeleted は { postId } を送る (文字列の旧形式も許容)。
       const deletedId = typeof payload === "string" ? payload : payload?.postId;
       if (!deletedId) return;
+      // 1941 #26: フォロー確認待ちの投稿が後から復活しないよう墓標を残す。
+      tombstoneRef.current.set(deletedId, Date.now());
+      // 2026-12-13 連続スイープ 0341 #8: ピルに数えた投稿の削除は
+      // 件数からも引く (素の行・リポスト行のどちらのキーでも)。
+      dropNewPillKeys((_key, entry) => entry.postId === deletedId);
       setPosts((prev) => {
         // 2026-11-29 19:41 #1: 読込中 (posts: null) は null のまま返す。
         if (!prev) return prev;
@@ -1097,6 +1367,11 @@ export default function HomePage() {
     // 2026-12-09 19:41 #7: onVisibilityNarrowed でも使うため、onRepostRemoved
     // の中からここへ引き上げた。
     const sortFeedRows = (list: any[]) => {
+      // 2026-12-13 連続スイープ 1941 #23: おすすめはスコア順のため
+      // 時系列に並び直さない (他人のリポスト解除／限定化だけで表示中の
+      // ランキングが組み替わっていた)。対象行はその場で置換／除去され、
+      // 順位は次回取得で再計算される。
+      if (scopeRef.current === "recommended") return list;
       // 2026-12-12 連続スイープ 1941 #18: 先頭のブースト済みアナウンス
       // (サーバーが作成時刻より前に置く。_sortAt は持たない) は再ソート
       // 対象から外して先頭ブロックのまま残す。全体を時系列で並べ直すと
@@ -1127,6 +1402,9 @@ export default function HomePage() {
     const onRepostRemoved = async (payload: any) => {
       const removedId = typeof payload === "string" ? payload : payload?.repostId;
       if (!removedId) return;
+      // 2026-12-13 連続スイープ 0341 #8: ピルに数えたリポスト行の
+      // 解除は件数からも引く (表示済み行なら数えていないため無効)。
+      dropNewPillKeys((key) => key === `rp-${removedId}`);
       const row = (postsRef.current || []).find((p: any) => p.repostId === removedId);
       if (!row) {
         setPosts((prev) => {
@@ -1189,6 +1467,10 @@ export default function HomePage() {
         const username = row.author?.username;
         if (username) {
           const userData = await fetcher(`/api/users/${encodeURIComponent(username)}`).catch(() => undefined);
+          // 2026-12-13 連続スイープ 0341 #6: 確認中にタブが切り替わって
+          // いたら、旧タブの判定 (フォロー中タブ基準) を新タブの一覧へ
+          // 適用しない (おすすめ等では素の行が残るはずの行を消していた)。
+          if (scopeRef.current !== scopeNow) return;
           if (userData && typeof userData.isFollowing === "boolean") {
             if (userData.isFollowing) keepAsPlain();
             else removeRow();
@@ -1201,6 +1483,10 @@ export default function HomePage() {
       // 2026-12-11 連続スイープ 0341 #5: 再取得の一時的な失敗時は素の行を残す
       // (fail-open)。従来は失敗時に removeRow() し、まだ見られるはずの行を消していた。
       const refetched = await refetchSinglePost(row.id);
+      // 2026-12-13 連続スイープ 0341 #6: 再取得中にタブが切り替わって
+      // いたら旧タブの判定を新タブの一覧へ適用しない (上のフォロー
+      // 確認と同じ照合)。
+      if (scopeRef.current !== scopeNow) return;
       if (refetched === null) {
         keepAsPlain();
       } else if (refetched.visible) {
@@ -1218,6 +1504,9 @@ export default function HomePage() {
     const onVisibilityNarrowed = async (payload: any) => {
       const narrowedId = payload?.postId;
       if (!narrowedId) return;
+      // 1941 #26: フォロー確認待ちの投稿が限定化前の内容で挿入されない
+      // よう墓標を残す (まだ見られる場合は確認側の再取得で最新値を出す)。
+      tombstoneRef.current.set(narrowedId, Date.now());
       // 2026-12-08 1141 #3: 作者本人も早期 return しない。公開→限定へ
       // 狭めた本人の他タブは、scope=ids で再取得して行を残したまま最新値へ
       // 更新する (従来は return し、何も届かなかった)。
@@ -1233,7 +1522,14 @@ export default function HomePage() {
       const refetched = await refetchSinglePost(narrowedId);
       if (refetched === null) return;
       const stillVisible = refetched.visible;
+      // 2026-12-13 連続スイープ 0341 #8: 見られなくなった投稿はピルの
+      // 件数からも引く (まだ見られる場合は数えたまま残す)。
+      if (!stillVisible) dropNewPillKeys((_key, entry) => entry.postId === narrowedId);
       const freshPost = stillVisible ? refetched.post : null;
+      // 1941 #23: 対象行 (本体・引用枠とも) が無ければ一覧に触らない
+      // (全体の再ソートで無関係な行まで並び替えていた)。
+      const current = postsRef.current;
+      if (current && !current.some((p: any) => p.id === narrowedId || p.quotePost?.id === narrowedId)) return;
       setPosts((prev) => {
         // 2026-11-29 19:41 #1: 読込中 (posts: null) は null のまま返す。
         if (!prev) return prev;
@@ -1262,6 +1558,10 @@ export default function HomePage() {
     };
     const onUpdated = (updated: any) => {
       if (!updated?.id) return;
+      // 2026-12-13 連続スイープ 0341 #8: 編集でミュートワード等に
+      // 該当するようになった投稿は、ピルに数えた分も引く (表示済み行は
+      // 下の flatMap が外す)。
+      if (isHiddenPost(updated)) dropNewPillKeys((_key, entry) => entry.postId === updated.id);
       setPosts((prev) => {
         // 2026-11-29 19:41 #1: 読込中 (posts: null) は null のまま返す。
         if (!prev) return prev;
@@ -1331,10 +1631,100 @@ export default function HomePage() {
         });
       });
     };
+    // 2026-12-13 連続スイープ 0341 #5: windowing で画面外に出たカードは
+    // アンマウントされ、カード内の post:counts / poll:updated 購読
+    // (PostCard) が止まるため、他人のいいね件数・投票結果が親 posts の
+    // 古い値のまま再マウント時に戻っていた。ホーム側でも同じイベントを
+    // 購読して親 posts の該当行 (素の行・リポスト行・引用枠) を更新し、
+    // 再マウント時の初期値を最新にする。表示中カードは従来どおり
+    // カード内購読でも更新される (同じサーバー絶対値のため二重加算に
+    // ならない。reactions の reacted / poll の myVotes は手元のものを
+    // 温存し、❤️・スーパーいいね行が無い場合は新規追加しない
+    // (PostCard の 0341 #2 / 1941 #20 と同じ理由)。
+    const applyCountsToRow = (p: any, payload: any) => {
+      let next = p;
+      const countPatch: any = {};
+      if (typeof payload.reposts === "number" && p._count?.reposts !== payload.reposts) countPatch.reposts = payload.reposts;
+      if (typeof payload.replies === "number" && p._count?.replies !== payload.replies) countPatch.replies = payload.replies;
+      if (typeof payload.quotes === "number" && p._count?.quotedBy !== payload.quotes) countPatch.quotedBy = payload.quotes;
+      if (Object.keys(countPatch).length > 0) {
+        next = { ...next, _count: { ...(p._count || {}), ...countPatch } };
+      }
+      const raw = Array.isArray(p.reactions) ? p.reactions : null;
+      if (raw && (typeof payload.likes === "number" || typeof payload.superLikes === "number")) {
+        let reactions = raw;
+        let reactionsChanged = false;
+        const patchReactionCount = (emoji: string, count: number) => {
+          const idx = reactions.findIndex((r: any) => r.emoji === emoji && typeof r.count === "number");
+          if (idx < 0 || reactions[idx].count === count) return;
+          reactions = [...reactions];
+          reactions[idx] = { ...reactions[idx], count };
+          reactionsChanged = true;
+        };
+        if (typeof payload.likes === "number") patchReactionCount("❤️", payload.likes);
+        if (typeof payload.superLikes === "number") patchReactionCount("super:❤️", payload.superLikes);
+        if (reactionsChanged) next = { ...next, reactions };
+      }
+      return next;
+    };
+    const onCounts = (payload: any) => {
+      if (!payload?.postId) return;
+      const rows = postsRef.current;
+      if (!rows || !rows.some((p: any) => p.id === payload.postId || p.quotePost?.id === payload.postId)) return;
+      setPosts((prev) => {
+        if (!prev) return prev;
+        let changed = false;
+        const next = prev.map((p: any) => {
+          let row = p;
+          if (p.id === payload.postId) row = applyCountsToRow(row, payload);
+          if (row.quotePost?.id === payload.postId) {
+            const quote = applyCountsToRow(row.quotePost, payload);
+            if (quote !== row.quotePost) row = { ...row, quotePost: quote };
+          }
+          if (row !== p) changed = true;
+          return row;
+        });
+        return changed ? next : prev;
+      });
+    };
+    const mergePollIntoRow = (p: any, poll: any) => {
+      if (!p.poll) return p;
+      const myVotes = p.poll.myVotes?.length ? p.poll.myVotes : poll.myVotes ?? [];
+      const sameTotals =
+        p.poll.totalVotes === poll.totalVotes &&
+        Array.isArray(p.poll.options) &&
+        Array.isArray(poll.options) &&
+        p.poll.options.length === poll.options.length &&
+        p.poll.options.every((o: any, i: number) => o.id === poll.options[i].id && o.count === poll.options[i].count);
+      if (sameTotals && myVotes === p.poll.myVotes) return p;
+      return { ...p, poll: { ...poll, myVotes } };
+    };
+    const onPollUpdated = (payload: any) => {
+      if (!payload?.postId || !payload.poll) return;
+      const rows = postsRef.current;
+      if (!rows || !rows.some((p: any) => p.id === payload.postId || p.quotePost?.id === payload.postId)) return;
+      setPosts((prev) => {
+        if (!prev) return prev;
+        let changed = false;
+        const next = prev.map((p: any) => {
+          let row = p;
+          if (p.id === payload.postId) row = mergePollIntoRow(row, payload.poll);
+          if (row.quotePost?.id === payload.postId) {
+            const quote = mergePollIntoRow(row.quotePost, payload.poll);
+            if (quote !== row.quotePost) row = { ...row, quotePost: quote };
+          }
+          if (row !== p) changed = true;
+          return row;
+        });
+        return changed ? next : prev;
+      });
+    };
     s.on("post:deleted", onDeleted);
     s.on("post:updated", onUpdated);
     s.on("post:repost-removed", onRepostRemoved);
     s.on("post:visibility-narrowed", onVisibilityNarrowed);
+    s.on("post:counts", onCounts);
+    s.on("poll:updated", onPollUpdated);
     return () => {
       s.off("post:new", onNew);
       s.off("post:reply", onReply);
@@ -1342,10 +1732,12 @@ export default function HomePage() {
       s.off("post:updated", onUpdated);
       s.off("post:repost-removed", onRepostRemoved);
       s.off("post:visibility-narrowed", onVisibilityNarrowed);
+      s.off("post:counts", onCounts);
+      s.off("poll:updated", onPollUpdated);
     };
     // prependPost は scope を閉じ込めるため deps に入れる (タブ切替で
     // ハンドラを登録し直し、古いスコープへの誤挿入を防ぐ)。
-  }, [session?.user?.id, prependPost]);
+  }, [session?.user?.id, prependPost, countNewPost, dropNewPillKeys]);
 
   // 2026-11-28 0341 #1: モーダルコンポーザーからの投稿を即時反映する
   // (ComposePostModal が app:post-created で投稿を渡す。ホームの

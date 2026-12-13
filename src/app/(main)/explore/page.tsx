@@ -107,6 +107,11 @@ export default function ExplorePage() {
     setUsersExhausted(false);
     setMoreUsersError(false);
     loadMoreUsersSeqRef.current++;
+    // 2026-12-13 連続スイープ 1541 #65: 検索語切替時に loadMore の
+    // loading も戻す。世代を進めるだけだと finally が旧世代として
+    // loading を戻さず、「もっと見る」が永久に固まっていた。
+    setLoadingMoreSearch(false);
+    setLoadingMoreUsers(false);
   }, [debouncedQ]);
   useEffect(() => {
     // 2026-12-09 連続スイープ 1541 #10: 読み切り後はページ1の再取得で
@@ -204,6 +209,7 @@ export default function ExplorePage() {
     setMorePostsError(false);
     exhaustedPostsRef.current = false;
     loadMorePostsSeqRef.current++;
+    setLoadingMorePosts(false);
   }, [q]);
   // 2026-11-22 1541 #18: scope=all は { items, hasMore } を返す
   // (サーバー駆動の hasMore)。旧形式の配列のまま返る場合も両対応する。
@@ -240,9 +246,9 @@ export default function ExplorePage() {
       // ページ1の再取得で hasMore が復活しないようにする。
       if ((data && !Array.isArray(data) ? !!data.hasMore : list.length >= 50) === false) exhaustedPostsRef.current = true;
     } catch {
-      setMorePostsError(true);
+      if (seq === loadMorePostsSeqRef.current) setMorePostsError(true);
     } finally {
-      setLoadingMorePosts(false);
+      if (seq === loadMorePostsSeqRef.current) setLoadingMorePosts(false);
     }
   };
   // 2026-12-06 連続スイープ 0741 #7: 429 時に無限リトライしないよう
@@ -408,7 +414,7 @@ export default function ExplorePage() {
             placeholder={aiMode ? "AIに質問する内容を入力..." : "ユーザー名・投稿を検索..."}
             value={q}
             onChange={(e) => { setQ(e.target.value); setAiQueried(false); }}
-            onKeyDown={(e) => { if (e.key === "Enter" && aiMode) runAiSearch(); }}
+            onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing && aiMode) runAiSearch(); }}
           />
           <button
             type="button"

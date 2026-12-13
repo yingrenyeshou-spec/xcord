@@ -8,32 +8,18 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { isValidDecorationId, sanitizeBadgeIds } from "@/lib/badges";
 import { isRateLimited } from "@/lib/rateLimit";
-import { isAllowedPostImageUrl } from "@/lib/imagekitUrl";
+import { isValidProfileImageUrl } from "@/lib/imagekitUrl";
 import { parseJsonBody, isJsonBodyTooLargeError } from "@/lib/safeJson";
 import { bioSchema, forbiddenControlChars, isValidAccentColor, isValidThemeId, passwordSchema } from "@/lib/validation";
 import { isReservedUsername } from "@/lib/reserved-paths";
 import { isUsernameReservedForOther, reserveOldUsername } from "@/lib/usernameReservation";
 import { deleteImageKitAttachments } from "@/lib/imagekit-server";
+import { ensureMutualFollowFriendship } from "@/lib/friends";
 
 // 2026-12-12 連続スイープ 2341 #24: アバター/バナーに DM添付・動画・
-// PDF 等の ImageKit URL を設定できていた。許可ホスト判定に加え、
-// 画像拡張子 (アップロード検証で許可される jpeg/png/gif/webp) で
-// あることと、DM フォルダ配下でないことを要求する。Giphy は GIF
-// ピッカー由来のため従来どおり許可する。
-function isValidProfileImageUrl(v: string): boolean {
-  if (!isAllowedPostImageUrl(v)) return false;
-  try {
-    const u = new URL(v);
-    const host = u.hostname.toLowerCase();
-    if (host === "giphy.com" || host.endsWith(".giphy.com")) return true;
-    const segments = u.pathname.toLowerCase().split("/").filter(Boolean);
-    if (segments.includes("dm")) return false;
-    const last = segments[segments.length - 1] || "";
-    return /\.(jpe?g|png|gif|webp)$/.test(last);
-  } catch {
-    return false;
-  }
-}
+// PDF 等の ImageKit URL を設定できていたため厳格判定を入れた。
+// 2026-12-13 連続スイープ 0741 #8: 判定は lib/imagekitUrl.ts の
+// isValidProfileImageUrl へ共有し、復旧経路も同じ判定を通す。
 
 const USERNAME_RE = /^[a-z0-9_]{3,20}$/;
 
@@ -106,6 +92,9 @@ export async function GET() {
       sensitiveVisibility: true,
     },
   });
+  // 2026-12-13 連続スイープ 1541 #57: ユーザー行が無いセッション
+  // (削除直後など) で null を 200 で返さず、PATCH と同じ 404 にする。
+  if (!user) return NextResponse.json({ error: "見つかりません" }, { status: 404 });
   return NextResponse.json(user);
 }
 
@@ -129,6 +118,35 @@ export async function PATCH(req: Request) {
   }
   if (body.newPassword !== undefined && typeof body.newPassword !== "string") {
     return NextResponse.json({ error: "新しいパスワードが正しくありません" }, { status: 400 });
+  }
+  // 2026-12-13 連続スイープ 1541 #56: 既知フィールドの型違いを
+  // 無言で捨てて部分適用のまま ok:true にしない。型が違う項目が
+  // 1つでもあれば全体を 400 にする (未知フィールドは将来互換の
+  // ため従来どおり無視する)。null は「クリア」として受け付ける
+  // 項目だけ許可する。
+  if (typeof body !== "object" || Array.isArray(body)) {
+    return NextResponse.json({ error: "リクエストの形式が不正です" }, { status: 400 });
+  }
+  const stringFields = ["displayName", "theme", "accentColor", "uiMode", "status", "aiPersonaNotes", "sensitiveVisibility", "username"] as const;
+  const nullableStringFields = ["bio", "location", "website", "birthday", "avatarUrl", "bannerUrl", "xHandle", "instagramHandle", "customStatus", "avatarDecoration"] as const;
+  const booleanFields = ["isPrivate", "hideOnlineStatus", "hideActivity", "notifyLikes", "notifyReposts", "notifyReplies", "notifyMentions", "notifyFollows", "notifyGameHosted", "notifyAnnouncement", "notifyPosts", "notifyFollowRequests", "notifyQuotes", "notifyGroups", "notifyBanner"] as const;
+  for (const key of stringFields) {
+    if (body[key] !== undefined && typeof body[key] !== "string") {
+      return NextResponse.json({ error: `${key} の形式が不正です` }, { status: 400 });
+    }
+  }
+  for (const key of nullableStringFields) {
+    if (body[key] !== undefined && body[key] !== null && typeof body[key] !== "string") {
+      return NextResponse.json({ error: `${key} の形式が不正です` }, { status: 400 });
+    }
+  }
+  for (const key of booleanFields) {
+    if (body[key] !== undefined && typeof body[key] !== "boolean") {
+      return NextResponse.json({ error: `${key} の形式が不正です` }, { status: 400 });
+    }
+  }
+  if (body.badges !== undefined && (!Array.isArray(body.badges) || body.badges.some((b: unknown) => typeof b !== "string"))) {
+    return NextResponse.json({ error: "badges の形式が不正です" }, { status: 400 });
   }
   // 2026-11-29 連続スイープ 2341 #34: body 検証（パース＋必須フィールド
   // の存在確認）をレート制限より前に移す。従来は空／不正なリクエストでも
@@ -155,6 +173,8 @@ export async function PATCH(req: Request) {
     const parsed = bioSchema.safeParse(body.bio);
     if (!parsed.success) return NextResponse.json({ error: "自己紹介に制御文字は使用できません" }, { status: 400 });
     data.bio = parsed.data ?? null;
+  } else if (body.bio === null) {
+    data.bio = null;
   }
   if (typeof body.location === "string") {
     // 2026-11-29 連続スイープ 1541 #25: 上限超過は 400 にする（従来は黙って切り捨て）。
@@ -162,6 +182,8 @@ export async function PATCH(req: Request) {
     const v = body.location.trim() || null;
     if (v !== null && !forbiddenControlChars.test(v)) return NextResponse.json({ error: "場所に制御文字は使用できません" }, { status: 400 });
     data.location = v;
+  } else if (body.location === null) {
+    data.location = null;
   }
   if (typeof body.website === "string") {
     // 2026-11-29 連続スイープ 1541 #25: 上限超過は 400 にする（従来は黙って切り捨て）。
@@ -182,6 +204,8 @@ export async function PATCH(req: Request) {
     } else {
       data.website = null;
     }
+  } else if (body.website === null) {
+    data.website = null;
   }
   if (typeof body.birthday === "string" || body.birthday === null) {
     if (body.birthday === null) data.birthday = null;
@@ -240,6 +264,8 @@ export async function PATCH(req: Request) {
       } else if (!isValidProfileImageUrl(v)) return NextResponse.json({ error: "アバター画像はアップロードした画像を指定してください" }, { status: 400 });
       else data.avatarUrl = v;
     }
+  } else if (body.avatarUrl === null) {
+    data.avatarUrl = null;
   }
   if (typeof body.bannerUrl === "string") {
     const v = body.bannerUrl.trim();
@@ -257,6 +283,8 @@ export async function PATCH(req: Request) {
       } else if (!isValidProfileImageUrl(v)) return NextResponse.json({ error: "バナー画像はアップロードした画像を指定してください" }, { status: 400 });
       else data.bannerUrl = v;
     }
+  } else if (body.bannerUrl === null) {
+    data.bannerUrl = null;
   }
   // 2026-11-29 連続スイープ 1541 #26: ハンドルもクライアントと同じ正規化をサーバー側で行い、
   // 文字種 ^[A-Za-z0-9_]{1,50}$ を要求する。#25 と整合し、50 文字超も 400 にする
@@ -310,6 +338,8 @@ export async function PATCH(req: Request) {
     const v = body.customStatus.trim() || null;
     if (v !== null && !forbiddenControlChars.test(v)) return NextResponse.json({ error: "ステータスに制御文字は使用できません" }, { status: 400 });
     data.customStatus = v;
+  } else if (body.customStatus === null) {
+    data.customStatus = null;
   }
   if (typeof body.aiPersonaNotes === "string") {
     // 2026-11-29 連続スイープ 1541 #25: 上限超過は 400 にする（従来は黙って切り捨て）。
@@ -319,11 +349,13 @@ export async function PATCH(req: Request) {
     data.aiPersonaNotes = v;
   }
   if (typeof body.avatarDecoration === "string" || body.avatarDecoration === null) {
-    // 2026-11-28 0741 #5: 不正な値は無視する (従来は null を代入して
-    // 装備中のデコレーションを消していた)。null は明示の解除として残す。
-    if (body.avatarDecoration === null || isValidDecorationId(body.avatarDecoration)) {
-      data.avatarDecoration = body.avatarDecoration;
+    // 2026-12-13 連続スイープ 1541 #56: 不正なデコレーション ID も
+    // theme 等の enum と同じく 400 にする (従来は無言で捨てて
+    // ok:true だった)。null は明示の解除として残す。
+    if (body.avatarDecoration !== null && !isValidDecorationId(body.avatarDecoration)) {
+      return NextResponse.json({ error: "デコレーションが不正です" }, { status: 400 });
     }
+    data.avatarDecoration = body.avatarDecoration;
   }
   if (Array.isArray(body.badges)) data.badges = sanitizeBadgeIds(body.badges);
   for (const key of ["notifyLikes", "notifyReposts", "notifyReplies", "notifyMentions", "notifyFollows", "notifyGameHosted", "notifyAnnouncement", "notifyPosts", "notifyFollowRequests", "notifyQuotes", "notifyGroups", "notifyBanner"] as const) {
@@ -393,7 +425,7 @@ export async function PATCH(req: Request) {
     // 末尾だけ違う長いパスワード同士が同じハッシュで認証できていた。
     // 非文字列は上の 0741 #6 チェックで既に 400 済みのため、ここでは文字列として扱える。
     if (!passwordSchema.safeParse(body.newPassword).success) {
-      return NextResponse.json({ error: "パスワードは8文字以上128文字以内で入力してください" }, { status: 400 });
+      return NextResponse.json({ error: "パスワードは8文字以上128文字以内・72バイト以内で入力してください" }, { status: 400 });
     }
     // 2026-12-10 日次 #4: 現在のパスワードと同じ新パスワードは 400 にする。
     // 従来は通って「変更した」表示が出るのに実質無変更で、他端末が全て
@@ -406,56 +438,96 @@ export async function PATCH(req: Request) {
     data.passwordHash = await bcrypt.hash(body.newPassword, 10);
   }
 
-  // 2026-11-20 07:41 #4: 公開化する際は、公開化前の isPrivate を覚えておく
-  // (更新後に読むと既に false になっているため)。
-  let wasPrivate = false;
-  if (body.isPrivate === false) {
-    const current = await prisma.user.findUnique({ where: { id: session.user.id }, select: { isPrivate: true } });
-    wasPrivate = !!current?.isPrivate;
-  }
-
   // 2026-11-27 連続スイープ #12: 空／無効のみのボディでは data が {} になり
   // Prisma の検証エラーで 500 になるため、更新項目が無ければ 400 を返す。
   if (Object.keys(data).length === 0) {
     return NextResponse.json({ error: "変更する項目がありません" }, { status: 400 });
   }
 
-  // 2026-12-12 連続スイープ 2341 #24: 差し替え/削除で旧アバター・
-  // バナーを消すため、更新前の URL を控える。
-  const previousUrls =
-    "avatarUrl" in data || "bannerUrl" in data ? await getCurrentUrls() : null;
-
   // 2026-12-12 連続スイープ 2341 #6: user.update・公開化時の一括承認・
   // パスワード変更時のセッション失効を単一トランザクションにする。
-  // 従来は先に user.update してから後段処理を行う非原子構成で、失効に
-  // 失敗すると「500 なのにパスワード変更済み・攻撃者セッション残留」、
-  // 公開化の承認に失敗すると再送しても申請が永久に承認されなかった。
+  // 2026-12-13 連続スイープ 1541 #34/#35/K2: 現在値 (username・
+  // passwordHash・isPrivate・旧アバター/バナー) は Tx 内で読み直す。
+  // 改名・パスワード変更は「照合した時点の username/passwordHash」
+  // を条件にした updateMany (CAS) で行い、並行 PATCH が先に変えて
+  // いたら 409 にする (後勝ち上書き・旧名予約の取りこぼし防止)。
+  // 鍵解除の一括承認はミュート・ブロック相手を除外し、承認後に
+  // 相互フォローのフレンド同期を行う。
   let updated: any;
+  let previousUrls: { avatarUrl: string | null; bannerUrl: string | null } | null = null;
+  let approvedRequesterIds: string[] = [];
   try {
-    updated = await prisma.$transaction(async (tx) => {
-      const user = await tx.user.update({ where: { id: session.user.id }, data });
+    const txResult = await prisma.$transaction(async (tx) => {
+      const current = await tx.user.findUnique({
+        where: { id: session.user.id },
+        select: { username: true, passwordHash: true, isPrivate: true, avatarUrl: true, bannerUrl: true },
+      });
+      if (!current) throw new Error("ME_NOT_FOUND");
+      const sensitiveChange = !!(data.username || body.newPassword);
+      if (sensitiveChange && me && (current.username !== me.username || current.passwordHash !== me.passwordHash)) {
+        throw new Error("ME_CONFLICT");
+      }
+      const where: any = { id: session.user.id };
+      if (sensitiveChange && me) {
+        where.username = me.username;
+        where.passwordHash = me.passwordHash;
+      }
+      const res = await tx.user.updateMany({ where, data });
+      if (res.count === 0) {
+        const stillThere = await tx.user.findUnique({ where: { id: session.user.id }, select: { id: true } });
+        throw new Error(stillThere ? "ME_CONFLICT" : "ME_NOT_FOUND");
+      }
+      const user = await tx.user.findUnique({ where: { id: session.user.id } });
+      if (!user) throw new Error("ME_NOT_FOUND");
+      const approvedIds: string[] = [];
       // 2026-11-20 07:41 #4: 鍵解除 (公開化) したら、残っている
-      // フォロー申請を全て承認する (Follow 化して申請行を消す)。
+      // フォロー申請を承認する (Follow 化して申請行を消す)。
       // 通知は送らない (公開化という本人の操作による一括承認のため)。
-      if (body.isPrivate === false && wasPrivate) {
+      // K2: 自分がミュートしている相手・ブロック関係の相手の申請は
+      // 一括承認の対象から外し、pending のまま残す。
+      if (body.isPrivate === false && current.isPrivate) {
         const pendings = await tx.followRequest.findMany({
           where: { targetId: session.user.id, status: "pending" },
           select: { id: true, requesterId: true },
         });
         if (pendings.length > 0) {
-          await tx.follow.createMany({
-            data: pendings.map((pend) => ({ followerId: pend.requesterId, followingId: session.user.id })),
-            skipDuplicates: true,
-          });
-          await tx.followRequest.deleteMany({ where: { id: { in: pendings.map((pend) => pend.id) } } });
-          // 承認済みになった申請の follow_request 通知行も消す。
-          await tx.notification.deleteMany({
-            where: {
-              type: "follow_request",
-              recipientId: session.user.id,
-              actorId: { in: pendings.map((pend) => pend.requesterId) },
-            },
-          });
+          const requesterIds = pendings.map((pend) => pend.requesterId);
+          const [mutes, blocks] = await Promise.all([
+            tx.mute.findMany({
+              where: { muterId: session.user.id, mutedId: { in: requesterIds } },
+              select: { mutedId: true },
+            }),
+            tx.block.findMany({
+              where: {
+                OR: [
+                  { blockerId: session.user.id, blockedId: { in: requesterIds } },
+                  { blockedId: session.user.id, blockerId: { in: requesterIds } },
+                ],
+              },
+              select: { blockerId: true, blockedId: true },
+            }),
+          ]);
+          const excluded = new Set<string>([
+            ...mutes.map((m) => m.mutedId),
+            ...blocks.map((b) => (b.blockerId === session.user.id ? b.blockedId : b.blockerId)),
+          ]);
+          const targets = pendings.filter((pend) => !excluded.has(pend.requesterId));
+          if (targets.length > 0) {
+            await tx.follow.createMany({
+              data: targets.map((pend) => ({ followerId: pend.requesterId, followingId: session.user.id })),
+              skipDuplicates: true,
+            });
+            await tx.followRequest.deleteMany({ where: { id: { in: targets.map((pend) => pend.id) } } });
+            // 承認済みになった申請の follow_request 通知行も消す。
+            await tx.notification.deleteMany({
+              where: {
+                type: "follow_request",
+                recipientId: session.user.id,
+                actorId: { in: targets.map((pend) => pend.requesterId) },
+              },
+            });
+            approvedIds.push(...targets.map((pend) => pend.requesterId));
+          }
         }
       }
       if (body.newPassword) {
@@ -482,14 +554,43 @@ export async function PATCH(req: Request) {
           data: { username: data.username },
         });
       }
-      return user;
+      return {
+        user,
+        previousUrls:
+          "avatarUrl" in data || "bannerUrl" in data
+            ? { avatarUrl: current.avatarUrl, bannerUrl: current.bannerUrl }
+            : null,
+        approvedIds,
+      };
     });
+    updated = txResult.user;
+    previousUrls = txResult.previousUrls;
+    approvedRequesterIds = txResult.approvedIds;
   } catch (err: any) {
+    // 2026-12-13 連続スイープ 1541 #57: ユーザー行が無い場合は 404。
+    if (err?.message === "ME_NOT_FOUND") {
+      return NextResponse.json({ error: "見つかりません" }, { status: 404 });
+    }
+    // 1541 #34: 並行 PATCH が先に改名・パスワード変更していた場合。
+    if (err?.message === "ME_CONFLICT") {
+      return NextResponse.json({ error: "他の端末で変更されました。再読み込みしてください" }, { status: 409 });
+    }
     // 並走する PATCH が先に同じユーザー名を取った場合 (P2002) は 409 にする (500 にしない)。
     if (err?.code === "P2002") {
       return NextResponse.json({ error: "そのユーザー名は既に使われています" }, { status: 409 });
     }
     throw err;
+  }
+  // 2026-12-13 連続スイープ 1541 #35: 一括承認で相互フォローに
+  // なった相手のフレンド同期 (Friendship 作成・申請状態の同期)。
+  // ensureMutualFollowFriendship は全体 prisma を使うため、Follow が
+  // コミットされた後に呼ぶ。失敗しても公開化自体は成功扱いにする。
+  for (const requesterId of approvedRequesterIds) {
+    try {
+      await ensureMutualFollowFriendship(session.user.id, requesterId);
+    } catch {
+      // 同期はログイン時・フォロー成立時にも行われるため握りつぶす。
+    }
   }
   // 2026-12-11 連続スイープ 0741 #4: hideActivity を ON にしたら、開いて
   // いる他人の画面に残っているアクティビティを消す合図を送る。
@@ -499,13 +600,18 @@ export async function PATCH(req: Request) {
   }
   // 2026-12-12 連続スイープ 2341 #23: 手放した旧 username を 30日間
   // 予約する (第三者の即時再利用によるなりすまし防止)。
+  // 2026-12-13 連続スイープ 1541 #34: 予約に失敗したら応答に含める
+  // (従来は握りつぶして ok:true だけ返していた)。
+  let usernameReservationFailed = false;
   if (data.username && me?.username && me.username !== data.username) {
-    await reserveOldUsername(String(me.username), session.user.id);
+    usernameReservationFailed = !(await reserveOldUsername(String(me.username), session.user.id));
   }
   // 2026-12-12 連続スイープ 2341 #24: 差し替え/削除された旧アバター・
-  // バナーを ImageKit から消す (既存の deleteImageKitAttachments を
-  // 接続。メッセージ添付としての参照は同関数が確認する)。他の
-  // ユーザーのプロフィールや投稿から参照されている URL は消さない。
+  // バナーを ImageKit から消す。2026-12-13 連続スイープ 1541 #26:
+  // 参照確認は deleteImageKitAttachments 側の共通ヘルパー
+  // (isAttachmentUrlReferenced、全モデル横断) に寄せる。従来の
+  // User/Post だけの確認ではリストバナー等で使われている同一 URL
+  // を消して壊していた。
   if (previousUrls) {
     const staleUrls = Array.from(
       new Set(
@@ -516,17 +622,7 @@ export async function PATCH(req: Request) {
     );
     for (const staleUrl of staleUrls) {
       try {
-        const [userRef, postRef] = await Promise.all([
-          prisma.user.findFirst({
-            where: { OR: [{ avatarUrl: staleUrl }, { bannerUrl: staleUrl }] },
-            select: { id: true },
-          }),
-          prisma.post.findFirst({
-            where: { OR: [{ imageUrl: staleUrl }, { images: { has: staleUrl } }] },
-            select: { id: true },
-          }),
-        ]);
-        if (!userRef && !postRef) await deleteImageKitAttachments([staleUrl]);
+        await deleteImageKitAttachments([staleUrl]);
       } catch {
         // 旧画像の削除失敗でプロフィール更新自体は失敗させない。
       }
@@ -622,7 +718,24 @@ export async function PATCH(req: Request) {
   const { passwordHash: _ph, ...safeUser } = updated as any;
   // 2026-11-29 連続スイープ 2341 #13: 改名時のメンション書き換え結果を
   // 返す（失敗があればクライアントに分かるようにする）。
-  return NextResponse.json({ ok: true, user: safeUser, ...(mentionRewrite ? { mentionRewrite } : {}) });
+  return NextResponse.json({ ok: true, user: safeUser, ...(mentionRewrite ? { mentionRewrite } : {}), ...(usernameReservationFailed ? { usernameReservationFailed: true } : {}) });
+}
+
+// 2026-12-13 連続スイープ 0741 #4: attachmentMeta / story meta /
+// extrasDraft の JSON から添付 URL (url・posterUrl・images) を集める。
+function collectMetaUrls(meta: unknown, out: (string | null | undefined)[]): void {
+  if (!meta || typeof meta !== "object") return;
+  if (Array.isArray(meta)) {
+    for (const item of meta) collectMetaUrls(item, out);
+    return;
+  }
+  const m = meta as Record<string, unknown>;
+  if (typeof m.url === "string") out.push(m.url);
+  if (typeof m.posterUrl === "string") out.push(m.posterUrl);
+  if (Array.isArray(m.images)) {
+    for (const u of m.images) if (typeof u === "string") out.push(u);
+  }
+  if (m.attachmentMeta) collectMetaUrls(m.attachmentMeta, out);
 }
 
 export async function DELETE(req: Request) {
@@ -650,83 +763,529 @@ export async function DELETE(req: Request) {
   const ok = await bcrypt.compare(currentPassword, me.passwordHash);
   if (!ok) return NextResponse.json({ error: "現在のパスワードが違います" }, { status: 400 });
 
-  // 他のメンバーがいるサーバーのオーナーは削除できない。サーバーは ownerId が
-  // onDelete: Cascade のため、削除するとサーバーごと消えて他メンバーに影響する。
-  // 譲渡 (/api/servers/[id]/transfer) かサーバー削除を先に行ってもらう。
-  // メンバーが自分だけのサーバーはカスケードで一緒に消えて問題ない。
-  const ownedServers = await prisma.server.findMany({
-    where: { ownerId: session.user.id },
-    select: { id: true, name: true, _count: { select: { members: true } } },
-  });
-  const blocking = ownedServers.filter((s) => s._count.members > 1);
-  if (blocking.length > 0) {
-    return NextResponse.json(
-      { error: `他のメンバーがいるサーバーのオーナーのため削除できません。先にサーバーを譲渡または削除してください: ${blocking.map((s) => s.name).slice(0, 3).join("、")}` },
-      { status: 400 },
+  const myId = session.user.id;
+  // 2026-12-13 連続スイープ 1541 #23/#24/#27/#28/#36/#55:
+  // 事前チェック (所有サーバーのメンバー数・最後の管理者)・
+  // 添付収集・Wiki/トーナメントの譲渡をすべて削除 Tx 内で行う。
+  // 従来は判定・収集が Tx 外で、競合で他メンバー入りサーバー/
+  // グループごと消えたり添付が残ったりした。対象行 (User・
+  // Server・GroupConversation・WikiPage・Tournament) は
+  // SELECT ... FOR UPDATE でロックし、メンバー参加・譲渡との
+  // 競合を塞ぐ。添付収集は画像あり行だけに絞り、カーソルで
+  // 500件ずつチャンク収集する (無制限全件取得の解消)。
+  let attachmentUrlsToClean: (string | null | undefined)[] = [];
+  try {
+    attachmentUrlsToClean = await prisma.$transaction(
+      async (tx) => {
+        // アカウント削除同士を直列化する (最後の管理者判定のため)。
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${"account-delete"}))`;
+        const lockedMe = await tx.$queryRaw<Array<{ id: string; username: string; passwordHash: string; isAdmin: boolean; avatarUrl: string | null; bannerUrl: string | null }>>`
+          SELECT id, username, "passwordHash", "isAdmin", "avatarUrl", "bannerUrl" FROM "User" WHERE id = ${myId} FOR UPDATE`;
+        if (lockedMe.length === 0) throw new Error("DELETE_NOT_FOUND");
+        const meRow = lockedMe[0];
+        // パスワード照合後に変更されていたら、古いパスワードでの
+        // 削除を止める。
+        if (meRow.passwordHash !== me.passwordHash) throw new Error("DELETE_PASSWORD_CHANGED");
+        // #36: 最後の管理者は削除できない (管理者0人を防ぐ)。
+        if (meRow.isAdmin) {
+          const admins = await tx.$queryRaw<Array<{ id: string }>>`
+            SELECT id FROM "User" WHERE "isAdmin" = true FOR UPDATE`;
+          if (admins.length <= 1) {
+            throw new Error("DELETE_BLOCKED:唯一の管理者のため削除できません。先に他のユーザーを管理者にしてください");
+          }
+        }
+        // 他のメンバーがいるサーバーのオーナーは削除できない。
+        // サーバーは ownerId が onDelete: Cascade のため、削除すると
+        // サーバーごと消えて他メンバーに影響する。譲渡
+        // (/api/servers/[id]/transfer) かサーバー削除を先に行ってもらう。
+        // メンバーが自分だけのサーバーはカスケードで一緒に消えて問題ない。
+        await tx.$queryRaw`SELECT id FROM "Server" WHERE "ownerId" = ${myId} FOR UPDATE`;
+        const ownedServers = await tx.server.findMany({
+          where: { ownerId: myId },
+          select: { id: true, name: true, iconUrl: true, bannerUrl: true, _count: { select: { members: true } } },
+        });
+        const blocking = ownedServers.filter((sv) => sv._count.members > 1);
+        if (blocking.length > 0) {
+          throw new Error(
+            `DELETE_BLOCKED:他のメンバーがいるサーバーのオーナーのため削除できません。先にサーバーを譲渡または削除してください: ${blocking.map((sv) => sv.name).slice(0, 3).join("、")}`
+          );
+        }
+        // 自分が作ったグループは作成者を他のメンバーへ譲る (グループ自体は残す)。
+        await tx.$queryRaw`SELECT id FROM "GroupConversation" WHERE "creatorId" = ${myId} FOR UPDATE`;
+        const createdGroups = await tx.groupConversation.findMany({
+          where: { creatorId: myId },
+          select: { id: true, iconUrl: true, _count: { select: { members: true } } },
+        });
+
+        // ---- 添付 URL のチャンク収集 (#27/#28) ----
+        const urls: (string | null | undefined)[] = [
+          meRow.avatarUrl,
+          meRow.bannerUrl,
+          ...ownedServers.filter((sv) => sv._count.members <= 1).flatMap((sv) => [sv.iconUrl, sv.bannerUrl]),
+          ...createdGroups.filter((g) => g._count.members <= 1).map((g) => g.iconUrl),
+        ];
+        const collectChunked = async <T extends { id: string }>(
+          fetchPage: (cursor: string | null) => Promise<T[]>,
+          pick: (row: T) => void
+        ) => {
+          let cursor: string | null = null;
+          for (;;) {
+            const rows = await fetchPage(cursor);
+            if (rows.length === 0) break;
+            for (const row of rows) pick(row);
+            if (rows.length < 500) break;
+            cursor = rows[rows.length - 1].id;
+          }
+        };
+        // ゴミ箱入り (deletedAt 付き) の投稿も含めるため deletedAt を明示する
+        // (prisma 拡張の自動 deletedAt: null を回避)。
+        await collectChunked(
+          (cursor) =>
+            tx.post.findMany({
+              where: {
+                authorId: myId,
+                AND: [
+                  { OR: [{ deletedAt: null }, { deletedAt: { not: null } }] },
+                  { OR: [{ imageUrl: { not: null } }, { images: { isEmpty: false } }, { attachmentMeta: { not: Prisma.DbNull } }] },
+                ],
+                ...(cursor ? { id: { gt: cursor } } : {}),
+              },
+              orderBy: { id: "asc" },
+              take: 500,
+              select: { id: true, imageUrl: true, images: true, attachmentMeta: true },
+            }),
+          (r) => {
+            urls.push(r.imageUrl, ...r.images);
+            collectMetaUrls(r.attachmentMeta, urls);
+          }
+        );
+        await collectChunked(
+          (cursor) =>
+            tx.postEdit.findMany({
+              where: { editorId: myId, images: { isEmpty: false }, ...(cursor ? { id: { gt: cursor } } : {}) },
+              orderBy: { id: "asc" },
+              take: 500,
+              select: { id: true, images: true },
+            }),
+          (r) => urls.push(...r.images)
+        );
+        await collectChunked(
+          (cursor) =>
+            tx.story.findMany({
+              where: { authorId: myId, ...(cursor ? { id: { gt: cursor } } : {}) },
+              orderBy: { id: "asc" },
+              take: 500,
+              select: { id: true, mediaUrl: true, meta: true },
+            }),
+          (r) => {
+            urls.push(r.mediaUrl);
+            collectMetaUrls(r.meta, urls);
+          }
+        );
+        await collectChunked(
+          (cursor) =>
+            tx.directMessage.findMany({
+              where: {
+                AND: [
+                  { OR: [{ senderId: myId }, { receiverId: myId }] },
+                  { OR: [{ imageUrl: { not: null } }, { images: { isEmpty: false } }] },
+                ],
+                ...(cursor ? { id: { gt: cursor } } : {}),
+              },
+              orderBy: { id: "asc" },
+              take: 500,
+              select: { id: true, imageUrl: true, images: true },
+            }),
+          (r) => urls.push(r.imageUrl, ...r.images)
+        );
+        await collectChunked(
+          (cursor) =>
+            tx.groupMessage.findMany({
+              where: {
+                senderId: myId,
+                OR: [{ imageUrl: { not: null } }, { images: { isEmpty: false } }],
+                ...(cursor ? { id: { gt: cursor } } : {}),
+              },
+              orderBy: { id: "asc" },
+              take: 500,
+              select: { id: true, imageUrl: true, images: true },
+            }),
+          (r) => urls.push(r.imageUrl, ...r.images)
+        );
+        await collectChunked(
+          (cursor) =>
+            tx.channelMessage.findMany({
+              where: {
+                userId: myId,
+                OR: [{ imageUrl: { not: null } }, { images: { isEmpty: false } }, { webhookAvatarUrl: { not: null } }],
+                ...(cursor ? { id: { gt: cursor } } : {}),
+              },
+              orderBy: { id: "asc" },
+              take: 500,
+              select: { id: true, imageUrl: true, images: true, webhookAvatarUrl: true },
+            }),
+          (r) => urls.push(r.imageUrl, ...r.images, r.webhookAvatarUrl)
+        );
+        await collectChunked(
+          (cursor) =>
+            tx.scheduledPost.findMany({
+              where: {
+                authorId: myId,
+                OR: [{ images: { isEmpty: false } }, { attachmentMeta: { not: Prisma.DbNull } }],
+                ...(cursor ? { id: { gt: cursor } } : {}),
+              },
+              orderBy: { id: "asc" },
+              take: 500,
+              select: { id: true, images: true, attachmentMeta: true },
+            }),
+          (r) => {
+            urls.push(...r.images);
+            collectMetaUrls(r.attachmentMeta, urls);
+          }
+        );
+        await collectChunked(
+          (cursor) =>
+            tx.postDraft.findMany({
+              where: {
+                userId: myId,
+                OR: [
+                  { images: { isEmpty: false } },
+                  { attachmentMeta: { not: Prisma.DbNull } },
+                  { extrasDraft: { not: Prisma.DbNull } },
+                ],
+                ...(cursor ? { id: { gt: cursor } } : {}),
+              },
+              orderBy: { id: "asc" },
+              take: 500,
+              select: { id: true, images: true, attachmentMeta: true, extrasDraft: true },
+            }),
+          (r) => {
+            urls.push(...r.images);
+            collectMetaUrls(r.attachmentMeta, urls);
+            collectMetaUrls(r.extrasDraft, urls);
+          }
+        );
+        await collectChunked(
+          (cursor) =>
+            tx.userList.findMany({
+              where: { ownerId: myId, bannerUrl: { not: null }, ...(cursor ? { id: { gt: cursor } } : {}) },
+              orderBy: { id: "asc" },
+              take: 500,
+              select: { id: true, bannerUrl: true },
+            }),
+          (r) => urls.push(r.bannerUrl)
+        );
+        await collectChunked(
+          (cursor) =>
+            tx.webhook.findMany({
+              where: { creatorId: myId, avatarUrl: { not: null }, ...(cursor ? { id: { gt: cursor } } : {}) },
+              orderBy: { id: "asc" },
+              take: 500,
+              select: { id: true, avatarUrl: true },
+            }),
+          (r) => urls.push(r.avatarUrl)
+        );
+        await collectChunked(
+          (cursor) =>
+            tx.gameStep.findMany({
+              where: { authorId: myId, imageUrl: { not: null }, ...(cursor ? { id: { gt: cursor } } : {}) },
+              orderBy: { id: "asc" },
+              take: 500,
+              select: { id: true, imageUrl: true },
+            }),
+          (r) => urls.push(r.imageUrl)
+        );
+        // #28: 絵文字・サウンド・トーナメント候補画像も収集する。
+        // 絵文字/候補は行が残る場合 (譲渡されたサーバー/トーナメント)
+        // 削除後の参照確認で保護される。
+        await collectChunked(
+          (cursor) =>
+            tx.serverEmoji.findMany({
+              where: { creatorId: myId, ...(cursor ? { id: { gt: cursor } } : {}) },
+              orderBy: { id: "asc" },
+              take: 500,
+              select: { id: true, imageUrl: true },
+            }),
+          (r) => urls.push(r.imageUrl)
+        );
+        await collectChunked(
+          (cursor) =>
+            tx.serverSound.findMany({
+              where: { createdById: myId, ...(cursor ? { id: { gt: cursor } } : {}) },
+              orderBy: { id: "asc" },
+              take: 500,
+              select: { id: true, audioUrl: true },
+            }),
+          (r) => urls.push(r.audioUrl)
+        );
+        await collectChunked(
+          (cursor) =>
+            tx.tournamentCandidate.findMany({
+              where: {
+                imageUrl: { not: null },
+                OR: [{ nominatorId: myId }, { tournament: { creatorId: myId } }],
+                ...(cursor ? { id: { gt: cursor } } : {}),
+              },
+              orderBy: { id: "asc" },
+              take: 500,
+              select: { id: true, imageUrl: true },
+            }),
+          (r) => urls.push(r.imageUrl)
+        );
+
+        // ---- グループ作成者の譲渡 ----
+        for (const g of createdGroups) {
+          const next = await tx.groupMember.findFirst({
+            where: { conversationId: g.id, userId: { not: myId } },
+            orderBy: [{ isAdmin: "desc" }, { joinedAt: "asc" }],
+            select: { userId: true },
+          });
+          if (next) {
+            await tx.groupConversation.update({ where: { id: g.id }, data: { creatorId: next.userId } });
+          }
+        }
+        // 2026-11-20 07:41 #7: 自分が唯一の管理者のグループ (作成者でないものも
+        // 含む) は、最も古い残存メンバーを管理者に昇格させる。
+        const adminGroups = await tx.groupMember.findMany({
+          where: { userId: myId, isAdmin: true },
+          select: { conversationId: true },
+        });
+        for (const g of adminGroups) {
+          const otherAdmin = await tx.groupMember.findFirst({
+            where: { conversationId: g.conversationId, userId: { not: myId }, isAdmin: true },
+            select: { id: true },
+          });
+          if (otherAdmin) continue;
+          const oldest = await tx.groupMember.findFirst({
+            where: { conversationId: g.conversationId, userId: { not: myId } },
+            orderBy: { joinedAt: "asc" },
+            select: { id: true },
+          });
+          if (oldest) {
+            await tx.groupMember.update({ where: { id: oldest.id }, data: { isAdmin: true } });
+          }
+        }
+
+        // ---- #24: Wiki 記事の作成者譲渡 ----
+        // 他人の編集が入った記事を丸ごと消さない。最も編集回数の多い
+        // 他編集者へ作成者を譲り、譲渡先が無い記事だけ削除する
+        // (マイグレーション回避のため FK は変えない)。
+        await tx.$queryRaw`SELECT id FROM "WikiPage" WHERE "createdById" = ${myId} FOR UPDATE`;
+        let wikiCursor: string | null = null;
+        for (;;) {
+          const pages = await tx.wikiPage.findMany({
+            where: { createdById: myId, ...(wikiCursor ? { id: { gt: wikiCursor } } : {}) },
+            orderBy: { id: "asc" },
+            take: 200,
+            select: { id: true, updatedById: true },
+          });
+          if (pages.length === 0) break;
+          for (const page of pages) {
+            const editors = await tx.wikiRevision.groupBy({
+              by: ["editorId"],
+              where: { pageId: page.id, editorId: { not: myId } },
+              _count: { _all: true },
+              orderBy: { _count: { editorId: "desc" } },
+              take: 1,
+            });
+            const nextCreator =
+              editors[0]?.editorId ?? (page.updatedById && page.updatedById !== myId ? page.updatedById : null);
+            if (nextCreator) {
+              await tx.wikiPage.update({ where: { id: page.id }, data: { createdById: nextCreator } });
+            } else {
+              await tx.wikiPage.delete({ where: { id: page.id } });
+            }
+          }
+          if (pages.length < 200) break;
+          wikiCursor = pages[pages.length - 1].id;
+        }
+
+        // ---- #24: トーナメントの作成者譲渡 ----
+        // 進行中トーナメントを丸ごと消さない。候補の推薦者・投票者
+        // (参加者) のうち最も早い他ユーザーへ譲り、譲渡先が無い
+        // 場合のみ削除する。
+        await tx.$queryRaw`SELECT id FROM "Tournament" WHERE "creatorId" = ${myId} FOR UPDATE`;
+        let tournamentCursor: string | null = null;
+        for (;;) {
+          const tournaments = await tx.tournament.findMany({
+            where: { creatorId: myId, ...(tournamentCursor ? { id: { gt: tournamentCursor } } : {}) },
+            orderBy: { id: "asc" },
+            take: 200,
+            select: { id: true },
+          });
+          if (tournaments.length === 0) break;
+          for (const t of tournaments) {
+            const nominator = await tx.tournamentCandidate.findFirst({
+              where: { tournamentId: t.id, nominatorId: { not: null }, AND: [{ nominatorId: { not: myId } }] },
+              orderBy: { createdAt: "asc" },
+              select: { nominatorId: true },
+            });
+            let nextCreator = nominator?.nominatorId ?? null;
+            if (!nextCreator) {
+              const voter = await tx.tournamentVote.findFirst({
+                where: { match: { tournamentId: t.id }, userId: { not: myId } },
+                orderBy: { createdAt: "asc" },
+                select: { userId: true },
+              });
+              nextCreator = voter?.userId ?? null;
+            }
+            if (nextCreator) {
+              await tx.tournament.update({ where: { id: t.id }, data: { creatorId: nextCreator } });
+            } else {
+              await tx.tournament.delete({ where: { id: t.id } });
+            }
+          }
+          if (tournaments.length < 200) break;
+          tournamentCursor = tournaments[tournaments.length - 1].id;
+        }
+
+        // User への FK がない行はカスケードで消えないため、ここで明示的に掃除する。
+        // AccountRecoveryToken はあえて残す: 復旧フロー (/recover) がこの行を鍵に
+        // アカウントを再作成するため。消すと復旧が不可能になる。
+        await tx.gameResult.deleteMany({ where: { userId: myId } });
+        await tx.gameProgress.deleteMany({ where: { userId: myId } });
+        // 2026-12-12 連続スイープ 2341 #12: FighterReplay は User への
+        // FK が無く (userId 文字列のみ) カスケードしないため明示削除する。
+        await tx.fighterReplay.deleteMany({ where: { userId: myId } });
+        await tx.fighterRating.deleteMany({ where: { userId: myId } });
+        await tx.stageSpeaker.deleteMany({ where: { userId: myId } });
+        await tx.postMention.deleteMany({ where: { userId: myId } });
+        // #28: ServerSound は FK が無く行が孤児化するため明示削除する。
+        await tx.serverSound.deleteMany({ where: { createdById: myId } });
+        // #55: 伝言ゲームのチェーン起点 (FK なし) を匿名化する。
+        await tx.gameChain.updateMany({ where: { originUserId: myId }, data: { originUserId: "" } });
+        // #55: サポートチケットは保持期限の仕様が未定のため行は残し、
+        // username・連絡先・理由・件名・手順を匿名化する
+        // (userId は削除時に SetNull される)。
+        await tx.supportTicket.updateMany({
+          where: { userId: myId },
+          data: { username: "(deleted)", contactInfo: "", reason: "", title: "", steps: "" },
+        });
+        // 投稿・DM・フォロー・通知・セッション等はすべて onDelete: Cascade/SetNull で
+        // 連鎖削除される (LoginSession が消えるため、残った JWT も API で 401 になる)。
+        await tx.user.delete({ where: { id: myId } });
+        return urls;
+      },
+      { maxWait: 10_000, timeout: 60_000 },
     );
+  } catch (err: any) {
+    if (err?.message === "DELETE_NOT_FOUND") {
+      return NextResponse.json({ error: "見つかりません" }, { status: 404 });
+    }
+    if (err?.message === "DELETE_PASSWORD_CHANGED") {
+      return NextResponse.json({ error: "現在のパスワードが違います" }, { status: 400 });
+    }
+    if (typeof err?.message === "string" && err.message.startsWith("DELETE_BLOCKED:")) {
+      return NextResponse.json({ error: err.message.slice("DELETE_BLOCKED:".length) }, { status: 400 });
+    }
+    throw err;
+  }
+  // #55: 旧 username の予約行 (FK なし) を消す。テーブル未着地でも
+  // 削除自体を失敗させないよう Tx 外でベストエフォートにする。
+  try {
+    await prisma.$executeRaw`DELETE FROM "UsernameReservation" WHERE "userId" = ${myId}`;
+  } catch {
+    // テーブル未着地など。予約行は期限切れで自然に無効になる。
   }
 
-  // 自分が作ったグループは作成者を他のメンバーへ譲る (グループ自体は残す)。
-  // 譲らないと creatorId が onDelete: Cascade でグループごと消えてしまう。
-  // 譲る相手がいないグループはカスケードで一緒に消えて問題ない。
-  const createdGroups = await prisma.groupConversation.findMany({
-    where: { creatorId: session.user.id },
-    select: { id: true },
-  });
-  const myId = session.user.id;
-
-  await prisma.$transaction(
-    async (tx) => {
-      for (const g of createdGroups) {
-        const next = await tx.groupMember.findFirst({
-          where: { conversationId: g.id, userId: { not: myId } },
-          orderBy: [{ isAdmin: "desc" }, { joinedAt: "asc" }],
-          select: { userId: true },
-        });
-        if (next) {
-          await tx.groupConversation.update({ where: { id: g.id }, data: { creatorId: next.userId } });
+  // 添付掃除はベストエフォート (失敗してもアカウント削除自体は完了扱い)。
+  // 2026-12-13 連続スイープ 0741 #4: 削除前に、残った行が同じ URL を
+  // 参照していないか全モデル横断で一括確認する (他ユーザーが同じ URL を
+  // アバター・投稿等に使っている場合は消さない)。参照確認に失敗した
+  // 場合は安全側に倒して一切消さない。メッセージ系の参照は
+  // deleteImageKitAttachments 側でも再確認される (#voice 変種含む)。
+  try {
+    const urls = [...new Set(attachmentUrlsToClean.filter((u): u is string => typeof u === "string" && u.length > 0))];
+    const referenced = new Set<string>();
+    const urlSet = new Set(urls);
+    const markRows = (rows: Record<string, unknown>[], fields: string[]) => {
+      for (const row of rows) {
+        for (const field of fields) {
+          const v = row[field];
+          if (typeof v === "string" && urlSet.has(v)) referenced.add(v);
+          if (Array.isArray(v)) {
+            for (const u of v) if (typeof u === "string" && urlSet.has(u)) referenced.add(u);
+          }
         }
       }
-      // 2026-11-20 07:41 #7: 自分が唯一の管理者のグループ (作成者でないものも
-      // 含む) は、最も古い残存メンバーを管理者に昇格させる。昇格させないと
-      // 管理者 0 人になり、招待・キック等の管理操作が誰にもできなくなる。
-      const adminGroups = await tx.groupMember.findMany({
-        where: { userId: myId, isAdmin: true },
-        select: { conversationId: true },
-      });
-      for (const g of adminGroups) {
-        const otherAdmin = await tx.groupMember.findFirst({
-          where: { conversationId: g.conversationId, userId: { not: myId }, isAdmin: true },
-          select: { id: true },
-        });
-        if (otherAdmin) continue;
-        const oldest = await tx.groupMember.findFirst({
-          where: { conversationId: g.conversationId, userId: { not: myId } },
-          orderBy: { joinedAt: "asc" },
-          select: { id: true },
-        });
-        if (oldest) {
-          await tx.groupMember.update({ where: { id: oldest.id }, data: { isAdmin: true } });
-        }
-      }
-      // User への FK がない行はカスケードで消えないため、ここで明示的に掃除する。
-      // AccountRecoveryToken はあえて残す: 復旧フロー (/recover) がこの行を鍵に
-      // アカウントを再作成するため。消すと復旧が不可能になる。
-      await tx.gameResult.deleteMany({ where: { userId: myId } });
-      await tx.gameProgress.deleteMany({ where: { userId: myId } });
-      // 2026-12-12 連続スイープ 2341 #12: FighterReplay は User への
-      // FK が無く (userId 文字列のみ) カスケードしないため明示削除する。
-      // 残すと削除後も共有リプレイ (最大20件×2MB) が取得できてしまう。
-      await tx.fighterReplay.deleteMany({ where: { userId: myId } });
-      await tx.fighterRating.deleteMany({ where: { userId: myId } });
-      await tx.stageSpeaker.deleteMany({ where: { userId: myId } });
-      await tx.postMention.deleteMany({ where: { userId: myId } });
-      // 投稿・DM・フォロー・通知・セッション等はすべて onDelete: Cascade/SetNull で
-      // 連鎖削除される (LoginSession が消えるため、残った JWT も API で 401 になる)。
-      await tx.user.delete({ where: { id: myId } });
-    },
-    { maxWait: 10_000, timeout: 60_000 },
-  );
+    };
+    for (let i = 0; i < urls.length; i += 500) {
+      const chunk = urls.slice(i, i + 500);
+      const inChunk = { in: chunk };
+      const hasChunk = { hasSome: chunk };
+      const [
+        userRefs,
+        postRefs,
+        postEditRefs,
+        storyRefs,
+        dmRefs,
+        gmRefs,
+        cmRefs,
+        scheduledRefs,
+        draftRefs,
+        listRefs,
+        serverRefs,
+        groupRefs,
+        webhookRefs,
+        emojiRefs,
+        soundRefs,
+        gameStepRefs,
+        candidateRefs,
+      ] = await Promise.all([
+        prisma.user.findMany({ where: { OR: [{ avatarUrl: inChunk }, { bannerUrl: inChunk }] }, select: { avatarUrl: true, bannerUrl: true } }),
+        prisma.post.findMany({
+          where: {
+            AND: [
+              { OR: [{ deletedAt: null }, { deletedAt: { not: null } }] },
+              { OR: [{ imageUrl: inChunk }, { images: hasChunk }] },
+            ],
+          },
+          select: { imageUrl: true, images: true },
+        }),
+        prisma.postEdit.findMany({ where: { images: hasChunk }, select: { images: true } }),
+        prisma.story.findMany({ where: { mediaUrl: inChunk }, select: { mediaUrl: true } }),
+        prisma.directMessage.findMany({ where: { OR: [{ imageUrl: inChunk }, { images: hasChunk }] }, select: { imageUrl: true, images: true } }),
+        prisma.groupMessage.findMany({ where: { OR: [{ imageUrl: inChunk }, { images: hasChunk }] }, select: { imageUrl: true, images: true } }),
+        prisma.channelMessage.findMany({
+          where: { OR: [{ imageUrl: inChunk }, { images: hasChunk }, { webhookAvatarUrl: inChunk }] },
+          select: { imageUrl: true, images: true, webhookAvatarUrl: true },
+        }),
+        prisma.scheduledPost.findMany({ where: { images: hasChunk }, select: { images: true } }),
+        prisma.postDraft.findMany({ where: { images: hasChunk }, select: { images: true } }),
+        prisma.userList.findMany({ where: { bannerUrl: inChunk }, select: { bannerUrl: true } }),
+        prisma.server.findMany({ where: { OR: [{ iconUrl: inChunk }, { bannerUrl: inChunk }] }, select: { iconUrl: true, bannerUrl: true } }),
+        prisma.groupConversation.findMany({ where: { iconUrl: inChunk }, select: { iconUrl: true } }),
+        prisma.webhook.findMany({ where: { avatarUrl: inChunk }, select: { avatarUrl: true } }),
+        prisma.serverEmoji.findMany({ where: { imageUrl: inChunk }, select: { imageUrl: true } }),
+        prisma.serverSound.findMany({ where: { audioUrl: inChunk }, select: { audioUrl: true } }),
+        prisma.gameStep.findMany({ where: { imageUrl: inChunk }, select: { imageUrl: true } }),
+        prisma.tournamentCandidate.findMany({ where: { imageUrl: inChunk }, select: { imageUrl: true } }),
+      ]);
+      markRows(userRefs as never, ["avatarUrl", "bannerUrl"]);
+      markRows(postRefs as never, ["imageUrl", "images"]);
+      markRows(postEditRefs as never, ["images"]);
+      markRows(storyRefs as never, ["mediaUrl"]);
+      markRows(dmRefs as never, ["imageUrl", "images"]);
+      markRows(gmRefs as never, ["imageUrl", "images"]);
+      markRows(cmRefs as never, ["imageUrl", "images", "webhookAvatarUrl"]);
+      markRows(scheduledRefs as never, ["images"]);
+      markRows(draftRefs as never, ["images"]);
+      markRows(listRefs as never, ["bannerUrl"]);
+      markRows(serverRefs as never, ["iconUrl", "bannerUrl"]);
+      markRows(groupRefs as never, ["iconUrl"]);
+      markRows(webhookRefs as never, ["avatarUrl"]);
+      markRows(emojiRefs as never, ["imageUrl"]);
+      markRows(soundRefs as never, ["audioUrl"]);
+      markRows(gameStepRefs as never, ["imageUrl"]);
+      markRows(candidateRefs as never, ["imageUrl"]);
+    }
+    const deletable = urls.filter((u) => !referenced.has(u));
+    for (let i = 0; i < deletable.length; i += 10) {
+      await Promise.all(deletable.slice(i, i + 10).map((u) => deleteImageKitAttachments([u])));
+    }
+  } catch {
+    // 参照確認・削除の失敗でアカウント削除自体は失敗させない。
+  }
 
   return NextResponse.json({ ok: true });
 }

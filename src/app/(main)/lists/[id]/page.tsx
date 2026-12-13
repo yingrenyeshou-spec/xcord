@@ -53,6 +53,15 @@ export default function ListTimelinePage() {
           ? "メンバーの投稿は、「興味なし」に設定しているため表示できません。"
           : "メンバーの投稿はまだありません";
   const [timelineNext, setTimelineNext] = useState<{ cursor: string | null; cursorId: string | null } | null>(null);
+  // 2026-12-13 連続スイープ 1541 #61: loadMore でカーソルを進めたら、
+  // 追加ページが空 (extraPosts 0件) でもページ1再取得の effect が
+  // カーソルを1ページ目へ巻き戻さないようにする。従来は空ページのたびに
+  // 同じカーソルを無限に再要求していた。
+  const timelineCursorAdvancedRef = useRef(false);
+  const resetTimelineNext = () => {
+    timelineCursorAdvancedRef.current = false;
+    setTimelineNext(null);
+  };
   // 2026-11-20 07:41 #9: タイムラインのページング。50 件ずつ「もっと見る」で
   // 追加する (複合カーソル。サーバー側は補充ループ付き)。
   const [extraPosts, setExtraPosts] = useState<any[]>([]);
@@ -71,7 +80,7 @@ export default function ListTimelinePage() {
   useEffect(() => {
     setExtraPosts([]);
     setHasMore(true);
-    setTimelineNext(null);
+    resetTimelineNext();
     setMoreError(null);
     exhaustedRef.current = false;
     loadMoreSeqRef.current++;
@@ -97,7 +106,7 @@ export default function ListTimelinePage() {
       // 追加ページを読んだ後に上書きしない（先頭ページの再取得で
       // 1ページ目のカーソルに戻り、2ページ目以降が空振り・重複する）。
       // 追加ページが無いときだけページ1のカーソルを採用する。
-      if (!Array.isArray(posts) && extraPosts.length === 0) setTimelineNext({ cursor: posts.nextCursor ?? null, cursorId: posts.nextCursorId ?? null });
+      if (!Array.isArray(posts) && extraPosts.length === 0 && !timelineCursorAdvancedRef.current) setTimelineNext({ cursor: posts.nextCursor ?? null, cursorId: posts.nextCursorId ?? null });
     }
   }, [posts, extraPosts]);
   const loadMore = async () => {
@@ -117,20 +126,11 @@ export default function ListTimelinePage() {
     // いた。1ページ目の可視投稿が 0 件でも hasMore が true なら
     // timelineNext にはページ1応答の nextCursor が入っている（サーバーは
     // hasMore が true のとき nextCursor を必ず返す）。
-    const cursor =
-      all.length === 0
-        ? timelineNext?.cursor ?? undefined
-        : extraPosts.length > 0 && timelineNext?.cursor
-          ? timelineNext.cursor
-          : last?._sortAt || last?.createdAt;
+    // 2026-12-13 連続スイープ 1541 #61: サーバー返却カーソルがあれば常に
+    // それを優先する (追加ページが空でも進んだカーソルを使う)。
+    const cursor = timelineNext?.cursor ?? last?._sortAt ?? last?.createdAt;
     const cursorId =
-      all.length === 0
-        ? timelineNext?.cursorId ?? undefined
-        : extraPosts.length > 0 && timelineNext?.cursorId
-          ? timelineNext.cursorId
-          : last
-            ? `p:${last.id}|r:${last.repostId || ""}`
-            : undefined;
+      timelineNext?.cursorId ?? (last ? `p:${last.id}|r:${last.repostId || ""}` : undefined);
     if (!cursor) return;
     // 2026-11-29 連続スイープ 2341 #5: 世代を進め、応答時に世代が
     // 変わっていれば旧リストへの混入として破棄する。
@@ -149,7 +149,10 @@ export default function ListTimelinePage() {
       // 2026-12-09 連続スイープ 1541 #10: 読み切ったら exhausted を立て、
       // ページ1の再取得で hasMore が復活しないようにする。
       if (Array.isArray(data) ? list.length < 50 : !data.hasMore) exhaustedRef.current = true;
-      if (!Array.isArray(data)) setTimelineNext({ cursor: data.nextCursor ?? null, cursorId: data.nextCursorId ?? null });
+      if (!Array.isArray(data)) {
+        timelineCursorAdvancedRef.current = true;
+        setTimelineNext({ cursor: data.nextCursor ?? null, cursorId: data.nextCursorId ?? null });
+      }
       // 2026-11-29 連続スイープ 1541 #44: catch でエラー state を立てる。
       // 従来は try/finally のみで、追加読込の失敗が無言だった (探索・
       // タグページは moreSearchError／morePostsError／moreError で表示する)。
@@ -322,7 +325,7 @@ export default function ListTimelinePage() {
       // 2026-12-09 連続スイープ 1541 #10: 追加ページをクリアしたら
       // 読み切りフラグも戻す（新メンバーの投稿でまた読めるようになる）。
       exhaustedRef.current = false;
-      setTimelineNext(null);
+      resetTimelineNext();
     } catch {
       setError("追加に失敗しました。通信を確認してもう一度お試しください");
     } finally {
@@ -349,7 +352,7 @@ export default function ListTimelinePage() {
         // 2026-12-09 連続スイープ 1541 #10: 追加ページをクリアしたら
         // 読み切りフラグも戻す。
         exhaustedRef.current = false;
-        setTimelineNext(null);
+        resetTimelineNext();
       } else {
         const data = await res.json().catch(() => ({}));
         setError(data.error || "削除に失敗しました");
@@ -363,22 +366,37 @@ export default function ListTimelinePage() {
   // feedHide の DELETE ?authorId= を表示中のメンバー全員分呼ぶ
   // (membersLimit 分まで。解除後に TL を取り直す)。
   const [unhiding, setUnhiding] = useState(false);
+  const [unhideError, setUnhideError] = useState<string | null>(null);
   const unhideAllMembers = useCallback(async () => {
     const ids = (list?.members ?? []).map((m: any) => m.userId).filter(Boolean);
     if (ids.length === 0 || unhiding) return;
     setUnhiding(true);
+    setUnhideError(null);
     try {
-      await Promise.allSettled(
-        ids.map((uid: string) => fetch(`/api/feed/hide?authorId=${encodeURIComponent(uid)}`, { method: "DELETE" }))
-      );
+      // 2026-12-13 連続スイープ 1541 #67: 一括解除APIを1回呼ぶ。従来は
+      // 最大500件の並行 DELETE で 30回/分制限に当たり、無言で部分解除に
+      // なっていた。失敗したら件数と再試行を出す。
+      const res = await fetch("/api/feed/hide", {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ authorIds: ids }),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        setUnhideError(data.error || `「興味なし」の解除に失敗しました（${ids.length}人分）。もう一度お試しください`);
+        return;
+      }
       await mutatePosts();
       setExtraPosts([]);
       setHasMore(true);
       exhaustedRef.current = false;
-      setTimelineNext(null);
+      resetTimelineNext();
+    } catch {
+      setUnhideError(`「興味なし」の解除に失敗しました（${ids.length}人分）。通信を確認してもう一度お試しください`);
     } finally {
       setUnhiding(false);
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [list, mutatePosts, unhiding]);
 
   const togglePublic = useCallback(async () => {
@@ -569,7 +587,7 @@ export default function ListTimelinePage() {
                     placeholder="@ユーザー名でメンバーを追加"
                     value={username}
                     onChange={(e) => setUsername(e.target.value)}
-                    onKeyDown={(e) => { if (e.key === "Enter") addMember(); }}
+                    onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) addMember(); }}
                     onBlur={() => window.setTimeout(() => setMemberSuggestOpen(false), 150)}
                     onFocus={() => { if (memberSuggestions.length > 0) setMemberSuggestOpen(true); }}
                   />
@@ -646,6 +664,7 @@ export default function ListTimelinePage() {
                 {unhiding ? "解除中…" : "「興味なし」を解除して表示する"}
               </button>
             )}
+            {unhideError && <div className="mt-2 text-sm text-red-400">{unhideError}</div>}
           </div>
         )}
         {/* 2026-11-29 連続スイープ 1541 #43: 描画時に id で dedup する。
